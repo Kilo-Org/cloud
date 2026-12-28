@@ -11,9 +11,10 @@ import {
   serverSecretFromSts,
   serverSecretReadInstalled,
 } from '@kilocode/web-shared/lib/server-secret';
-import { createDrizzleClient, pg, type DrizzleClient } from '@kilocode/db/client';
+import { createDrizzleClient, logPoolError, pg, type DrizzleClient } from '@kilocode/db/client';
 import {
   computeDatabaseUrl,
+  DatabaseTlsPolicyError,
   getDatabaseClientConfig,
   postgresConnectionTarget,
   selectedPostgresUrlVariable,
@@ -26,6 +27,56 @@ import { parseIPv6 } from '@kilocode/web-shared/lib/cloudflare-ip';
 import { firstForwardedHop } from '@kilocode/web-shared/lib/http/forwarded-hop';
 export const { Client, Pool } = pg;
 const { VERCEL_REGION, NODE_ENV } = process.env;
+
+// Shared through globalThis so jest.resetModules() / jest.isolateModules() cannot lose
+// dirty-database tracking: a module copy dropped from the registry still leaves the flag.
+const DB_TOUCHED = Symbol.for('kilocode.test.dbTouched');
+const PG_TOUCH_TRACKED = Symbol.for('kilocode.test.pgTouchTracked');
+
+type GlobalStore = { [key: symbol]: boolean | undefined };
+
+/** Marks that this process ran a real Postgres query or opened a connection. */
+export function markDbTouched(): void {
+  (globalThis as unknown as GlobalStore)[DB_TOUCHED] = true;
+}
+
+/** Whether any real Postgres query or connection ran since the last reset. */
+export function wasDbTouched(): boolean {
+  return (globalThis as unknown as GlobalStore)[DB_TOUCHED] === true;
+}
+
+/** Clears the lazy DB-touch flag, so a unit-only test file can skip database cleanup. */
+export function resetDbTouched(): void {
+  (globalThis as unknown as GlobalStore)[DB_TOUCHED] = false;
+}
+
+// Every real query goes through a Pool or Client prototype, whether it comes from drizzle,
+// a transaction, raw SQL, or a directly constructed pg client. Wrapping the prototypes marks
+// every database use without false negatives; each wrapper forwards the call unchanged.
+type TouchedPgPrototype = {
+  query: (this: object, ...args: unknown[]) => unknown;
+  connect: (this: object, ...args: unknown[]) => unknown;
+};
+
+function trackPgTouches(prototype: object): void {
+  const tracked = prototype as unknown as { [key: symbol]: boolean | undefined };
+  if (tracked[PG_TOUCH_TRACKED]) return;
+  tracked[PG_TOUCH_TRACKED] = true;
+  const target = prototype as unknown as TouchedPgPrototype;
+  const query = target.query;
+  const connect = target.connect;
+  target.query = function (this: object, ...args: unknown[]) {
+    markDbTouched();
+    return Reflect.apply(query, this, args);
+  };
+  target.connect = function (this: object, ...args: unknown[]) {
+    markDbTouched();
+    return Reflect.apply(connect, this, args);
+  };
+}
+
+trackPgTouches(pg.Pool.prototype);
+trackPgTouches(pg.Client.prototype);
 
 // Environment validation. A missing required variable fails at module load through
 // `requireEnv`, and a malformed one fails through `requireIntegerEnv`, so every
@@ -56,9 +107,9 @@ export function requireIntegerEnv(name: string, value: string | undefined): numb
 const IS_SCRIPT = process.env.IS_SCRIPT === 'true';
 
 /**
- * Where the pools get their connection URLs. Scripts and the app's env arm keep their eager
- * environment pools, chosen at load as before. With `SECRETS_SOURCE=sts` the pools are only
- * shells at load: a Next bundle may load this module before `instrumentation.ts` runs
+ * Where the pools get their connection URLs. Scripts and processes outside a Vercel deployment
+ * keep their eager environment pools, chosen at load as before. A deployed function's pools are
+ * only shells at load: a Next bundle may load this module before `instrumentation.ts` runs
  * `register()`, so which names that read enrolls is unknowable at load and the source of each
  * URL is selected on first use instead (`primaryUrlOnFirstUse`, `readReplicaUrlFromSecrets`).
  * A database name the installed read does not enroll keeps its environment value; only an
@@ -66,10 +117,7 @@ const IS_SCRIPT = process.env.IS_SCRIPT === 'true';
  * DB credentials.
  */
 const POSTGRES_URL_VARIABLE = selectedPostgresUrlVariable();
-const environmentUrl =
-  !IS_SCRIPT && process.env.SECRETS_SOURCE !== undefined && process.env.SECRETS_SOURCE !== 'env'
-    ? null
-    : environmentPostgresUrl();
+const environmentUrl = IS_SCRIPT || process.env.VERCEL !== '1' ? environmentPostgresUrl() : null;
 
 function environmentPostgresUrl(): string {
   // Base url + test worker suffix (shared). It selects POSTGRES_URL_PRODUCTION or
@@ -98,11 +146,7 @@ export function primaryDatabaseHost(): string {
   if (environmentUrl !== null) {
     return postgresConnectionTarget(environmentUrl).host;
   }
-  if (
-    process.env.SECRETS_SOURCE === 'sts' &&
-    serverSecretReadInstalled() &&
-    !serverSecretFromSts(POSTGRES_URL_VARIABLE)
-  ) {
+  if (serverSecretReadInstalled() && !serverSecretFromSts(POSTGRES_URL_VARIABLE)) {
     return postgresConnectionTarget(computeDatabaseUrl()).host;
   }
   throw new Error('primaryDatabaseHost() is unavailable when database URLs come from STS');
@@ -254,6 +298,12 @@ function warnUnknownDisabledReplicas(unknownDisabled: string[]): void {
   );
 }
 
+function warnSkippedReplica(name: string, error: unknown): void {
+  // Parse errors can contain credentials. Only the fixed TLS policy message is safe to log.
+  const reason = error instanceof DatabaseTlsPolicyError ? error.message : 'its URL is invalid';
+  console.warn(`Skipping read replica ${name}: ${reason}`);
+}
+
 /**
  * Get the read replica URLs based on deployment region, on the environment path.
  * - US deployments use the US replica (POSTGRES_REPLICA_US_URL) for lower latency
@@ -271,9 +321,8 @@ function getReplicaUrls(primaryUrl: string): string[] {
     try {
       getDatabaseClientConfig(replica.url);
       return true;
-    } catch {
-      // The URL and the parse error can both contain credentials, so only the name is logged.
-      console.warn(`Skipping read replica ${replica.name}: its URL is invalid`);
+    } catch (error) {
+      warnSkippedReplica(replica.name, error);
       return false;
     }
   });
@@ -300,14 +349,16 @@ const sharedPoolConfig: Partial<pg.PoolConfig> = {
   idleTimeoutMillis,
 };
 
-type PoolKind = 'primary' | 'replica' | 'tagged-writer';
+type PoolKind = 'primary' | 'replica' | 'tagged-writer' | 'checkout-lock' | 'seat-update-lock';
 
-// A total table over every pool kind, so adding a fourth kind fails to compile
+// A total table over every pool kind, so adding a new kind fails to compile
 // until someone decides whether its death should end the instance.
 const EXIT_ON_POOL_ERROR: Record<PoolKind, boolean> = {
   primary: true,
   replica: false,
   'tagged-writer': false,
+  'checkout-lock': false,
+  'seat-update-lock': false,
 };
 
 // Primary pool - writes go here; script runs (IS_SCRIPT) connect to POSTGRES_SCRIPT_URL
@@ -328,6 +379,30 @@ const taggedWriterPoolConfig = {
 // because a request reads from one replica only and needs the capacity it had
 // before.
 const replicaPoolConfig = { ...sharedPoolConfig, application_name: `${appName}-replica` };
+
+// Session-level advisory locks held across the Stripe calls of a checkout would otherwise
+// occupy primary-pool connections: slow checkouts could exhaust the pool before their own
+// queries and commit transactions ran. This auxiliary pool keeps those connections off the
+// primary pool; it opens connections only while a checkout runs and closes idle ones.
+// Checkout is a low-concurrency path, so the pool is capped at two connections like the
+// tagged-writer pool: the aggregate across ~2,200 Vercel instances must stay within
+// Supabase's ~500 connection ceiling, and additional concurrent checkouts queue for a
+// connection (up to `POSTGRES_CONNECT_TIMEOUT`) instead of multiplying that envelope.
+const checkoutLockPoolConfig = {
+  ...sharedPoolConfig,
+  max: 2,
+  application_name: `${appName}-checkout-lock`,
+};
+
+// Session-level advisory locks held across the Stripe calls of an organization seat update
+// would otherwise occupy primary-pool connections. Like the checkout lock pool, this auxiliary
+// pool keeps those connections off the primary pool, opens them only while a seat update runs,
+// and caps at two connections so seat updates stay within the same connection envelope.
+const seatUpdateLockPoolConfig = {
+  ...sharedPoolConfig,
+  max: 2,
+  application_name: `${appName}-seat-update-lock`,
+};
 
 /**
  * Whether an idle-client pool error should terminate the process. Pure and
@@ -353,6 +428,12 @@ const replicaPoolConfig = { ...sharedPoolConfig, application_name: `${appName}-r
  * whole instance would repeat the replica escalation described above: a
  * write-only blip becomes a whole-instance outage.
  *
+ * A dead *checkout-lock* pool does not either. Checkouts fail per request while the
+ * primary pool and the rest of the instance keep serving traffic.
+ *
+ * A dead *seat-update-lock* pool does not either. Seat updates fail per request while the
+ * primary pool and the rest of the instance keep serving traffic.
+ *
  * In test mode nothing exits: `pool.end()` during cleanup emits idle-client
  * errors, and a listener must stay attached so Node does not treat the emit as
  * an unhandled throw.
@@ -364,21 +445,33 @@ export function shouldExitOnPoolError(poolKind: PoolKind, nodeEnv = process.env.
 
 // The idle-client error listener of each pool kind, attached to every pool once it exists.
 const POOL_ERROR_LISTENERS: Record<PoolKind, (error: Error) => void> = {
-  primary: err => {
-    console.error('Unexpected error on idle client (primary)', err);
+  primary: error => {
+    logPoolError('primary', error);
     if (shouldExitOnPoolError('primary')) {
       process.exit(-1);
     }
   },
-  replica: err => {
-    console.error('Unexpected error on idle client (replica)', err);
+  replica: error => {
+    logPoolError('replica', error);
     if (shouldExitOnPoolError('replica')) {
       process.exit(-1);
     }
   },
   'tagged-writer': error => {
-    console.error('Unexpected error on idle client (tagged writer)', { error_name: error.name });
+    logPoolError('tagged-writer', error);
     if (shouldExitOnPoolError('tagged-writer')) {
+      process.exit(-1);
+    }
+  },
+  'checkout-lock': error => {
+    logPoolError('checkout-lock', error);
+    if (shouldExitOnPoolError('checkout-lock')) {
+      process.exit(-1);
+    }
+  },
+  'seat-update-lock': error => {
+    logPoolError('seat-update-lock', error);
+    if (shouldExitOnPoolError('seat-update-lock')) {
       process.exit(-1);
     }
   },
@@ -388,10 +481,13 @@ const POOL_ERROR_LISTENERS: Record<PoolKind, (error: Error) => void> = {
 type Databases = {
   pool: pg.Pool;
   taggedWriterPool: pg.Pool;
+  checkoutLockPool: pg.Pool;
+  seatUpdateLockPool: pg.Pool;
   db: DrizzleClient['db'];
   taggedWriterDb: DrizzleClient['db'];
   readDb: DrizzleClient['db'];
   usesSeparateReplica: boolean;
+  primaryWriteHost: () => Promise<string>;
   /** The pools that exist now, each once, for `closeAllDrizzleConnections`. */
   openPools: () => pg.Pool[];
 };
@@ -405,13 +501,26 @@ function environmentDatabases(postgresUrl: string): Databases {
     connectionString: postgresUrl,
     poolConfig: primaryPoolConfig,
     logger: queryLogger,
+    onPoolError: POOL_ERROR_LISTENERS.primary,
   });
   const taggedWriter = createDrizzleClient({
     connectionString: postgresUrl,
     poolConfig: taggedWriterPoolConfig,
     logger: queryLogger,
+    onPoolError: POOL_ERROR_LISTENERS['tagged-writer'],
   });
-  taggedWriter.pool.on('error', POOL_ERROR_LISTENERS['tagged-writer']);
+  const checkoutLock = createDrizzleClient({
+    connectionString: postgresUrl,
+    poolConfig: checkoutLockPoolConfig,
+    logger: queryLogger,
+    onPoolError: POOL_ERROR_LISTENERS['checkout-lock'],
+  });
+  const seatUpdateLock = createDrizzleClient({
+    connectionString: postgresUrl,
+    poolConfig: seatUpdateLockPoolConfig,
+    logger: queryLogger,
+    onPoolError: POOL_ERROR_LISTENERS['seat-update-lock'],
+  });
 
   const replicaUrls = getReplicaUrls(postgresUrl);
   const usesSeparateReplica = replicaUrls[0] !== postgresUrl;
@@ -421,11 +530,18 @@ function environmentDatabases(postgresUrl: string): Databases {
           connectionString,
           poolConfig: replicaPoolConfig,
           logger: queryLogger,
+          onPoolError: POOL_ERROR_LISTENERS.replica,
         })
       )
     : [primary];
   const replicaPools = usesSeparateReplica ? replicas.map(replica => replica.pool) : [];
-  const pools = [primary.pool, taggedWriter.pool, ...replicaPools];
+  const pools = [
+    primary.pool,
+    taggedWriter.pool,
+    checkoutLock.pool,
+    seatUpdateLock.pool,
+    ...replicaPools,
+  ];
 
   // Attach pools to ensure idle connections close before suspension
   // Skip in test environment as it interferes with Jest's cleanup
@@ -434,18 +550,16 @@ function environmentDatabases(postgresUrl: string): Databases {
       attachDatabasePool(databasePool);
     }
   }
-  primary.pool.on('error', POOL_ERROR_LISTENERS.primary);
-  for (const replicaPool of replicaPools) {
-    replicaPool.on('error', POOL_ERROR_LISTENERS.replica);
-  }
-
   return {
     pool: primary.pool,
     taggedWriterPool: taggedWriter.pool,
+    checkoutLockPool: checkoutLock.pool,
+    seatUpdateLockPool: seatUpdateLock.pool,
     db: primary.db,
     taggedWriterDb: taggedWriter.db,
     readDb: createReadDb(replicas.map(replica => replica.db)),
     usesSeparateReplica,
+    primaryWriteHost: async () => postgresConnectionTarget(postgresUrl).host,
     openPools: () => pools,
   };
 }
@@ -476,6 +590,9 @@ function lazyDatabase(
   build: () => Promise<pg.Pool>
 ): LazyDatabase {
   const idle = new pg.Pool(poolConfig);
+  // The stand-in is never used to connect, but a pool must always carry a listener so an
+  // emitted `error` event can never become an uncaught exception.
+  idle.on('error', error => logPoolError('database', error));
   // A database credential change requires a redeploy, just as it does with environment pools.
   let built: pg.Pool | null = null;
   let building: Promise<pg.Pool> | null = null;
@@ -540,12 +657,13 @@ function openPool(kind: PoolKind, url: string, poolConfig: Partial<pg.PoolConfig
       connectionString: url,
       poolConfig,
       logger: queryLogger,
+      onPoolError: POOL_ERROR_LISTENERS[kind],
     });
-  } catch {
+  } catch (error) {
+    if (error instanceof DatabaseTlsPolicyError) throw error;
     // The parse error can carry the URL, which holds the password, so only the pool kind is named.
     throw new Error(`The ${kind} database URL is invalid`);
   }
-  client.pool.on('error', POOL_ERROR_LISTENERS[kind]);
   if (process.env.NODE_ENV !== 'test') {
     attachDatabasePool(client.pool);
   }
@@ -581,9 +699,8 @@ async function replicaPoolFromSecrets(
   if (!url) return primary.ready();
   try {
     return openPool('replica', url, replicaPoolConfig);
-  } catch {
-    // `openPool` has already dropped the parse error, which can carry credentials.
-    console.warn(`Skipping read replica ${slot.name}: its URL is invalid`);
+  } catch (error) {
+    warnSkippedReplica(slot.name, error);
     return primary.ready();
   }
 }
@@ -626,9 +743,8 @@ function euReplicaGroup(
       let replicaPool: pg.Pool;
       try {
         replicaPool = openPool('replica', url, replicaPoolConfig);
-      } catch {
-        // `openPool` has already dropped the parse error, which can carry credentials.
-        console.warn(`Skipping read replica ${slot.name}: its URL is invalid`);
+      } catch (error) {
+        warnSkippedReplica(slot.name, error);
         states[index] = { status: 'unconfigured' };
         return;
       }
@@ -688,15 +804,16 @@ function euReplicaGroup(
 }
 
 /**
- * The lazy pools for an app whose selector is STS. Nothing is read at load: each pool selects
- * its URL on the first query that needs it, inside a request, where an enrolled name can be
- * read with the function's identity and an unenrolled one still answers from the environment.
- * The region, NODE_ENV and POSTGRES_REPLICAS_DISABLED are not secrets, so the replica
- * slots are chosen here as the environment path chooses its replica URLs, and a disabled or
- * out-of-region replica's URL is never read. EU slots resolve together (`euReplicaGroup`).
+ * The lazy pools for a deployed app. Nothing is read at load: each pool selects its URL on the
+ * first query that needs it, inside a request, where an enrolled name can be read with the
+ * function's identity and an unenrolled one still answers from the environment. The region,
+ * NODE_ENV and POSTGRES_REPLICAS_DISABLED are not secrets, so the replica slots are chosen here
+ * as the environment path chooses its replica URLs, and a disabled or out-of-region replica's
+ * URL is never read. EU slots resolve together (`euReplicaGroup`).
  */
 function secretDatabases(): Databases {
-  // The primary and tagged-writer pools share one URL selection; a failed one is forgotten.
+  // The primary, tagged-writer, checkout-lock and seat-update-lock pools share one URL
+  // selection; a failed one is forgotten.
   let primaryUrl: Promise<string> | null = null;
   const sharedPrimaryUrl = (): Promise<string> => {
     primaryUrl ??= primaryUrlOnFirstUse().then(
@@ -713,6 +830,12 @@ function secretDatabases(): Databases {
   );
   const taggedWriter = lazyDatabase(taggedWriterPoolConfig, async () =>
     openPool('tagged-writer', await sharedPrimaryUrl(), taggedWriterPoolConfig)
+  );
+  const checkoutLock = lazyDatabase(checkoutLockPoolConfig, async () =>
+    openPool('checkout-lock', await sharedPrimaryUrl(), checkoutLockPoolConfig)
+  );
+  const seatUpdateLock = lazyDatabase(seatUpdateLockPoolConfig, async () =>
+    openPool('seat-update-lock', await sharedPrimaryUrl(), seatUpdateLockPoolConfig)
   );
 
   const slots = readReplicaSlots();
@@ -733,14 +856,17 @@ function secretDatabases(): Databases {
     const index = euSlots.indexOf(slot);
     return lazyDatabase(replicaPoolConfig, () => euGroup.poolFor(index));
   });
-  const lazyDatabases = [primary, taggedWriter, ...replicas];
+  const lazyDatabases = [primary, taggedWriter, checkoutLock, seatUpdateLock, ...replicas];
 
   return {
     pool: primary.pool,
     taggedWriterPool: taggedWriter.pool,
+    checkoutLockPool: checkoutLock.pool,
+    seatUpdateLockPool: seatUpdateLock.pool,
     db: primary.db,
     taggedWriterDb: taggedWriter.db,
     readDb: createReadDb(replicas.map(replica => replica.db)),
+    primaryWriteHost: async () => postgresConnectionTarget(await sharedPrimaryUrl()).host,
     // Slot-based on this path: whether a slot's URL matches the primary's is known only on use.
     usesSeparateReplica: replicas.some(replica => replica !== primary),
     // A replica slot that fell back shares the primary's pool, so each pool is listed once.
@@ -757,6 +883,9 @@ function secretDatabases(): Databases {
 const databases =
   environmentUrl === null ? secretDatabases() : environmentDatabases(environmentUrl);
 
+/** Host selected by the primary writer, including the lazy STS database configuration. */
+export const primaryDatabaseWriteHost = databases.primaryWriteHost;
+
 /**
  * The primary pool. On the lazy path this is a stand-in until the first query builds the real
  * pool: its gauges read 0 and its `options` are the pool settings until then.
@@ -764,6 +893,16 @@ const databases =
 export const pool = databases.pool;
 export const taggedWriterPool = databases.taggedWriterPool;
 export const taggedWriterDb = databases.taggedWriterDb;
+/**
+ * The session advisory lock for Kilo Pass checkout. Kept apart from `pool` so holding a
+ * lock across external Stripe calls cannot occupy the primary pool's connections.
+ */
+export const checkoutLockPool = databases.checkoutLockPool;
+/**
+ * The session advisory lock for organization Stripe seat updates. Kept apart from `pool` so
+ * holding a lock across external Stripe calls cannot occupy the primary pool's connections.
+ */
+export const seatUpdateLockPool = databases.seatUpdateLockPool;
 export const usesSeparateReplica = databases.usesSeparateReplica;
 
 // Pool observability is handled centrally by /api/cron/db-pool-metrics,
@@ -861,23 +1000,109 @@ export async function closeAllDrizzleConnections(): Promise<void> {
 
 export type DrizzleTransaction = Parameters<Parameters<typeof db.transaction>[0]>[0];
 
-// Public tables that are not partitions; a partitioned root covers its partitions.
+// Application tables that are not partitions; a partitioned root covers its partitions.
 const cleanupRoots = drizzleSql`
   roots AS (
-    SELECT c.oid, c.relname
+    SELECT c.oid, c.relname, n.nspname
     FROM pg_class c
     JOIN pg_namespace n ON n.oid = c.relnamespace
-    WHERE n.nspname = 'public'
+    WHERE n.nspname IN ('public', 'web_uts_authority', 'web_uts_import')
       AND c.relkind IN ('r', 'p')
       AND c.relname <> 'migrations'
       AND NOT EXISTS (SELECT 1 FROM pg_inherits i WHERE i.inhrelid = c.oid)
   )
 `;
 
+/** Tables `cleanupDbForTest` restores a seed row to, so their heaps keep that row's pages. */
+export const SEEDED_CLEANUP_TABLES = ['legacy_device_auth_issuance'] as const;
+
+const VACUUM_TRUNCATE_ATTEMPTS = 50;
+const VACUUM_TRUNCATE_RETRY_MS = 25;
+// Bound total truncation retries well below Jest's 5s default hook timeout so a background reader
+// (such as Postgres autovacuum) cannot turn this best-effort shrink into a hook timeout.
+const VACUUM_TRUNCATE_BUDGET_MS = 1_500;
+
+export type CleanupVacuumAttempt = {
+  /** Zero-based attempt number; the first VACUUM is attempt 0. */
+  attempt: number;
+  /** The emptied relations whose heap, or whose leaf partitions, still had pages. */
+  untruncated: readonly string[];
+};
+
 /**
- * Leaves the database as `TRUNCATE <every public table> RESTART IDENTITY CASCADE`
- * would: every table and partition empty, every owned identity/serial sequence
+ * The emptied relations that still hold pages once this attempt finished, in the same
+ * qualified-name form. A partitioned table has no pages of its own: its leaves hold every row, so
+ * each requested relation is followed through `pg_inherits` to the physical heaps.
+ */
+async function untruncatedHeaps(tables: readonly string[]): Promise<string[]> {
+  const { rows } = await primaryDb.execute<{ name: string }>(drizzleSql`
+    WITH RECURSIVE requested AS (
+      SELECT c.oid, format('%I.%I', n.nspname, c.relname) AS name
+      FROM pg_class c
+      JOIN pg_namespace n ON n.oid = c.relnamespace
+      WHERE format('%I.%I', n.nspname, c.relname) = ANY(ARRAY[${drizzleSql.join(
+        tables.map(name => drizzleSql`${name}`),
+        drizzleSql`, `
+      )}]::text[])
+    ), descendants AS (
+      SELECT requested.oid AS root, requested.oid AS relation FROM requested
+      UNION ALL
+      SELECT descendants.root, inherits.inhrelid
+      FROM descendants
+      JOIN pg_inherits inherits ON inherits.inhparent = descendants.relation
+    )
+    SELECT DISTINCT requested.name
+    FROM requested
+    JOIN descendants ON descendants.root = requested.oid
+    JOIN pg_class c ON c.oid = descendants.relation
+    WHERE c.relkind = 'r' AND pg_relation_size(c.oid) > 0
+    ORDER BY requested.name
+  `);
+  return rows.map(row => row.name);
+}
+
+/**
+ * VACUUM truncates an emptied heap only while no transaction can still see the rows the cleanup
+ * deleted: a snapshot taken before that DELETE keeps every page until it ends. A test database
+ * can have such a reader, which is why a single pass left pages behind intermittently, so retry
+ * while it finishes.
+ */
+async function vacuumEmptyHeaps(
+  tables: readonly string[],
+  onVacuumAttempt?: (attempt: CleanupVacuumAttempt) => void | Promise<void>
+): Promise<void> {
+  if (tables.length === 0) return;
+  // CI Postgres is ephemeral. One pass truncates every heap a normal cleanup emptied, while
+  // retrying for up to 1.5s when a reader pins a snapshot only spends hook time across hundreds
+  // of files. Pages left behind are harmless: the next cleanup selects tables by
+  // pg_relation_size, never by emptiness alone. Passing onVacuumAttempt opts into the retries.
+  if (process.env.CI === 'true' && onVacuumAttempt === undefined) {
+    await primaryDb.execute(drizzleSql.raw(`VACUUM ${tables.join(', ')}`));
+    return;
+  }
+  // The seeded tables keep a restored row, so their pages are expected and cannot reach zero.
+  const seeded = new Set(SEEDED_CLEANUP_TABLES.map(name => `public.${name}`));
+  const deadline = Date.now() + VACUUM_TRUNCATE_BUDGET_MS;
+  let pending = [...tables];
+  for (let attempt = 0; attempt < VACUUM_TRUNCATE_ATTEMPTS; attempt++) {
+    if (attempt > 0) {
+      if (attempt > 1 && Date.now() >= deadline) return;
+      const { promise, resolve } = Promise.withResolvers<void>();
+      setTimeout(resolve, VACUUM_TRUNCATE_RETRY_MS);
+      await promise;
+    }
+    await primaryDb.execute(drizzleSql.raw(`VACUUM ${pending.join(', ')}`));
+    pending = (await untruncatedHeaps(pending)).filter(name => !seeded.has(name));
+    await onVacuumAttempt?.({ attempt, untruncated: pending });
+    if (pending.length === 0) return;
+  }
+}
+
+/**
+ * Leaves the database as `TRUNCATE <every application table> RESTART IDENTITY CASCADE`
+ * would: every application table and partition empty, every owned identity/serial sequence
  * restarted. Sequence restarts roll back with the deletes if cleanup fails.
+ * Migration-seeded runtime controls are restored to their initial state.
  * TRUNCATE recreates the files of all ~250 tables and their indexes on every
  * call; this only deletes from tables whose heap has pages. A table without
  * pages holds no tuples, so the set never misses rows.
@@ -888,12 +1113,20 @@ const cleanupRoots = drizzleSql`
  * which is safe because every table holding rows is emptied in the same
  * transaction. It needs a superuser, as the test and dev Postgres roles are.
  */
-export async function cleanupDbForTest(): Promise<void> {
+export async function cleanupDbForTest({
+  onVacuumAttempt,
+}: {
+  /**
+   * Observes each truncation attempt. A reader that holds an older snapshot can release it here,
+   * so the retry path runs without a timing race.
+   */
+  onVacuumAttempt?: (attempt: CleanupVacuumAttempt) => void | Promise<void>;
+} = {}): Promise<void> {
   // Use primary for test cleanup to ensure consistency
   const emptied = await primaryDb.transaction(async tx => {
     const { rows: roots } = await tx.execute<{ name: string }>(drizzleSql`
       WITH ${cleanupRoots}
-      SELECT format('%I', relname) AS name FROM roots ORDER BY relname
+      SELECT format('%I.%I', nspname, relname) AS name FROM roots ORDER BY nspname, relname
     `);
     if (roots.length === 0) return [];
     // Blocks writers on every table until commit, as TRUNCATE's lock did, so the
@@ -923,10 +1156,10 @@ export async function cleanupDbForTest(): Promise<void> {
           AND d.deptype IN ('a', 'i')
         JOIN pg_sequence s ON s.seqrelid = d.objid
       )
-      SELECT 'table' AS kind, format('%I', roots.relname) AS sql
+      SELECT 'table' AS kind, format('%I.%I', roots.nspname, roots.relname) AS sql
       FROM roots
       JOIN tree ON tree.root = roots.oid
-      GROUP BY roots.oid, roots.relname
+      GROUP BY roots.oid, roots.nspname, roots.relname
       HAVING bool_or(pg_relation_size(tree.rel) > 0)
       UNION ALL
       SELECT 'sequence', format('ALTER SEQUENCE %s RESTART', seqrelid::regclass)
@@ -945,10 +1178,11 @@ export async function cleanupDbForTest(): Promise<void> {
     }
     statements.push(...sequenceResets);
     if (statements.length > 0) await tx.execute(drizzleSql.raw(statements.join(';\n')));
+    await tx.insert(schema.legacy_device_auth_issuance).values({ id: 1, retired: false });
     return tables;
   });
 
   // Shrinks the emptied heaps back to zero pages, as TRUNCATE leaves them, so the
   // next file inserts into a fresh heap and the next cleanup skips these tables.
-  if (emptied.length > 0) await primaryDb.execute(drizzleSql.raw(`VACUUM ${emptied.join(', ')}`));
+  await vacuumEmptyHeaps(emptied, onVacuumAttempt);
 }

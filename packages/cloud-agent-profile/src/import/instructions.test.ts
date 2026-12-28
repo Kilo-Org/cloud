@@ -1,4 +1,5 @@
 import { describe, expect, test } from 'vitest';
+import * as z from 'zod';
 import {
   instructionNameForPath,
   instructionNameSchema,
@@ -9,6 +10,27 @@ import {
 function isValidName(name: string): boolean {
   return instructionNameSchema.safeParse(name).success;
 }
+
+describe('instructionNameSchema', () => {
+  test('publishes its length and slug constraints to JSON Schema', () => {
+    const schema = z.toJSONSchema(instructionNameSchema, { io: 'input' });
+    expect(schema).toMatchObject({
+      type: 'string',
+      minLength: 1,
+      maxLength: MAX_IMPORT_INSTRUCTION_NAME_LENGTH,
+      pattern: '^[a-z0-9][a-z0-9-]*$',
+    });
+  });
+
+  test('rejects empty, over-long, non-slug, and reserved names', () => {
+    expect(isValidName('')).toBe(false);
+    expect(isValidName('a'.repeat(MAX_IMPORT_INSTRUCTION_NAME_LENGTH + 1))).toBe(false);
+    expect(isValidName('Cloud-Agent')).toBe(false);
+    expect(isValidName('path/like')).toBe(false);
+    expect(isValidName('cloud-agent')).toBe(false);
+    expect(isValidName('cloud-agent-notes')).toBe(true);
+  });
+});
 
 describe('slugifyInstructionName', () => {
   test('keeps the plain slug for an ASCII path', () => {

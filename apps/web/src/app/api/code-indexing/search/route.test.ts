@@ -56,6 +56,16 @@ describe('POST /api/code-indexing/search', () => {
     });
   });
 
+  test('returns 413 for a body over the byte bound', async () => {
+    mockAvailability.enabled = true;
+    const response = await POST(
+      createRequest(JSON.stringify({ query: 'x'.repeat(256 * 1024), projectId: 'project-1' }))
+    );
+
+    expect(response.status).toBe(413);
+    expect(mockedHandleTRPCRequest).not.toHaveBeenCalled();
+  });
+
   test('returns 400 for an absent body', async () => {
     mockAvailability.enabled = true;
     const response = await POST(createRequest());

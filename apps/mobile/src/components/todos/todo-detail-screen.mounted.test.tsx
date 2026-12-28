@@ -47,6 +47,9 @@ vi.mock('react-native-safe-area-context', () => ({
 vi.mock('react-native-keyboard-controller', () => ({
   KeyboardAvoidingView: 'KeyboardAvoidingView',
 }));
+vi.mock('expo-router', () => ({
+  useFocusEffect: () => undefined,
+}));
 vi.mock('expo-haptics', () => ({
   notificationAsync: vi.fn(),
   NotificationFeedbackType: { Success: 'success' },

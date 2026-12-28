@@ -2,7 +2,7 @@ import type { NextRequest } from 'next/server';
 import { NextResponse } from 'next/server';
 import { db, sql } from '@kilocode/web-shared/lib/drizzle';
 import { kilocode_users, credit_transactions } from '@kilocode/db/schema';
-import { asc, count, desc, ilike, eq } from 'drizzle-orm';
+import { asc, count, desc, ilike, eq, isNull } from 'drizzle-orm';
 import {
   describePaymentMethods,
   getPaymentStatusByUserIds,
@@ -16,24 +16,22 @@ import { toGuiCreditCategory } from '@kilocode/web-shared/lib/PromoCreditCategor
 import { getPromoCreditCategory } from '@kilocode/web-shared/lib/promoCreditCategories';
 import { getUserFromAuth } from '@kilocode/web-shared/lib/user/server';
 import type { FailureResult } from '@kilocode/web-shared/lib/maybe-result';
+import { escapeLikePattern } from '@/lib/sql-like';
+import {
+  PAID_CREDIT_CATEGORY_KEY,
+  PAID_CREDIT_CATEGORY_METADATA,
+} from '@/lib/admin/credit-category-stats';
 import * as z from 'zod';
 import {
   DEFAULT_PAGE_SIZE,
   MAX_PAGE_NUMBER,
-  PAGE_SIZE_OPTIONS,
+  isPageSize,
 } from '@kilocode/web-shared/types/pagination';
 
 const creditCategoryUsersQuerySchema = z.object({
   page: z.coerce.number().int().min(1).max(MAX_PAGE_NUMBER).default(1),
-  limit: z.coerce
-    .number()
-    .int()
-    .refine(limit => PAGE_SIZE_OPTIONS.some(option => option === limit))
-    .default(DEFAULT_PAGE_SIZE),
+  limit: z.coerce.number().int().refine(isPageSize).default(DEFAULT_PAGE_SIZE),
 });
-
-// Postgres LIKE treats backslash as the default escape character.
-const escapeLikePattern = (value: string) => value.replace(/[%_\\]/g, '\\$&');
 
 // An absent or empty query parameter keeps the default value.
 const readOptionalParam = (searchParams: URLSearchParams, name: string) => {
@@ -63,25 +61,22 @@ export async function GET(
     return NextResponse.json({ error: 'Invalid pagination parameters' }, { status: 400 });
   }
   const { page, limit } = parsedQuery.data;
-  const search = escapeLikePattern(searchParams.get('search') || '');
+  const rawSearch = (searchParams.get('search') ?? '').trim();
+  const search = rawSearch ? escapeLikePattern(rawSearch) : '';
   const sortBy = searchParams.get('sortBy') || 'created_at';
   const sortOrder = searchParams.get('sortOrder') || 'desc';
 
-  const creditCategoryConfig =
-    key === '<null:paid>' ? undefined : await getPromoCreditCategory(key);
-  if (!creditCategoryConfig && key !== '<null:paid>') {
+  // Shared sentinel for paid credits (credit_transactions.credit_category IS NULL): skip promo
+  // lookup, query NULL rows, and return synthetic Paid Credits metadata.
+  const isPaidCreditCategory = key === PAID_CREDIT_CATEGORY_KEY;
+  const creditCategoryConfig = isPaidCreditCategory ? undefined : await getPromoCreditCategory(key);
+  if (!creditCategoryConfig && !isPaidCreditCategory) {
     return NextResponse.json({ error: 'Credit category not found' }, { status: 404 });
   }
 
   const creditCategory = creditCategoryConfig
     ? toGuiCreditCategory(creditCategoryConfig)
-    : {
-        credit_category: 'paid',
-        adminUI_label: 'Paid Credits',
-        description: 'Credits purchased by users',
-        customer_requirement_name: undefined,
-        organization_requirement_name: undefined,
-      };
+    : PAID_CREDIT_CATEGORY_METADATA;
 
   const fieldMap = {
     google_user_name: kilocode_users.google_user_name,
@@ -95,10 +90,9 @@ export async function GET(
   const dbSortOrder = sortOrder.toLowerCase() === 'asc' ? 'asc' : 'desc';
   const offset = (page - 1) * limit;
 
-  const creditCategoryFilter =
-    key === '<null:paid>'
-      ? sql`${credit_transactions.credit_category} IS NULL`
-      : eq(credit_transactions.credit_category, key);
+  const creditCategoryFilter = isPaidCreditCategory
+    ? isNull(credit_transactions.credit_category)
+    : eq(credit_transactions.credit_category, key);
   const completeFilter = search
     ? sql`${creditCategoryFilter} AND ${ilike(kilocode_users.google_user_email, `%${search}%`)}`
     : creditCategoryFilter;
@@ -116,6 +110,7 @@ export async function GET(
       transaction_amount: credit_transactions.amount_microdollars,
       transaction_date: credit_transactions.created_at,
       credit_transaction_id: credit_transactions.id,
+      total_count: sql<number>`COUNT(*) OVER()::int`,
     })
     .from(kilocode_users)
     .innerJoin(credit_transactions, eq(kilocode_users.id, credit_transactions.kilo_user_id))
@@ -124,17 +119,31 @@ export async function GET(
     .limit(limit)
     .offset(offset);
 
-  const totalQuery = db
-    .select({ count: count() })
-    .from(kilocode_users)
-    .innerJoin(credit_transactions, eq(kilocode_users.id, credit_transactions.kilo_user_id))
-    .where(completeFilter);
+  const users = await usersQuery;
 
-  const [users, totalResult] = await Promise.all([usersQuery, totalQuery]);
-  const total = totalResult[0].count;
-  const userIds = users.map(user => user.id);
-  const paymentMethodsByUserId = await getPaymentStatusByUserIds(userIds);
-  const usersWithValidationCredits = await getUsersWithAnyFreeWelcomeCredits(userIds);
+  let total: number;
+  if (users.length > 0) {
+    total = users[0].total_count;
+  } else if (offset === 0) {
+    total = 0;
+  } else {
+    const [totalResult] = await db
+      .select({ count: count() })
+      .from(kilocode_users)
+      .innerJoin(credit_transactions, eq(kilocode_users.id, credit_transactions.kilo_user_id))
+      .where(completeFilter);
+    total = totalResult.count;
+  }
+
+  const userIds = [...new Set(users.map(user => user.id))];
+  let paymentMethodsByUserId: Awaited<ReturnType<typeof getPaymentStatusByUserIds>> = {};
+  let usersWithValidationCredits = new Set<string>();
+  if (userIds.length > 0) {
+    [paymentMethodsByUserId, usersWithValidationCredits] = await Promise.all([
+      getPaymentStatusByUserIds(userIds),
+      getUsersWithAnyFreeWelcomeCredits(userIds),
+    ]);
+  }
 
   const adminUsers: CreditTransactionWithUser[] = users.map(user => ({
     kilo_user_id: user.id,

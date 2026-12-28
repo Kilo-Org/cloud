@@ -278,5 +278,6 @@ Covered domains must use this contract's canonical terms in code, docs, task des
 - `docs/adr/0003-org-kilo-pass-source-of-truth.md` records org-owned agreement, provider-anchored issuance, allocation, bonus, migration, and operational decisions.
 - `.plans/code-review-analytics.md` defines prospective Review Analytics collection, taxonomy, persistence, and metric semantics.
 - `.specs/security-agent.md` defines Security Agent Auto Remediation and notification guarantees.
+- `docs/auto-routing-settings-inheritance.md` summarizes platform mode precedence and Custom router inheritance.
 - `.plans/security-agent-notifications.md` records notification implementation and rollout design.
 - `.plans/security-agent-audit-report.md` records Security Agent Audit Report implementation and evidence design.

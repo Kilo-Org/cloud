@@ -21,6 +21,9 @@ import {
   type TextInput,
   View,
 } from 'react-native';
+
+import { providerPrScopedKey } from '@kilocode/app-shared/provider-review';
+
 import { ComposerInlineError } from '@/components/pr-review/composer-inline-error';
 import {
   PrFormSheetFooter,
@@ -42,11 +45,7 @@ import { clearDraft, prConversationCommentDraftKey, saveDraft } from '@/lib/pers
 import { useDraftFlushOnBackground } from '@/lib/persist/use-draft-flush';
 import { useFencedDraftLoad } from '@/lib/persist/use-draft-load';
 import { classifyPrInlineFailure, type PrInlineFailure } from '@/lib/pr-review/inline-failure';
-import {
-  type ProviderPrRef,
-  providerPrRefKey,
-  providerPrRefLabel,
-} from '@/lib/pr-review/provider-pr-ref';
+import { type ProviderPrRef, providerPrRefLabel } from '@/lib/pr-review/provider-pr-ref';
 import { useAddPrCommentMutation } from '@/lib/pr-review/discussion/use-review-discussion-mutations';
 
 type PrConversationCommentComposerProps = Readonly<{
@@ -95,7 +94,7 @@ export function PrConversationCommentComposer({
   // restored while the user id is unknown.
   const { userId, isLoading: isIdentityLoading } = useCurrentUserId();
   const baseDraftKey = prConversationCommentDraftKey(owner, repo, number);
-  const commentDraftKey = prRef ? `${baseDraftKey}@${providerPrRefKey(prRef)}` : baseDraftKey;
+  const commentDraftKey = providerPrScopedKey(prRef, baseDraftKey);
   const draft = useFencedDraftLoad({ userId, isIdentityLoading, entityKey: commentDraftKey });
   useDraftFlushOnBackground(userId, commentDraftKey, true);
 
@@ -182,7 +181,7 @@ export function PrConversationCommentComposer({
     }
     setAwaitingGate(true);
     gateAttemptRef.current = attempt;
-    const outcome = await ensureTermsAcceptedOutcome();
+    const outcome = await ensureTermsAcceptedOutcome({ userId });
     // A newer attempt may own the slot by now (the user cancelled this one and
     // started another while this gate was pending): only the owner clears it.
     if (gateAttemptRef.current === attempt) {
@@ -220,6 +219,7 @@ export function PrConversationCommentComposer({
       const classified = await classifyPrInlineFailure(error, {
         surface: 'conversation',
         ...(prRef ? { platform: prRef.platform } : {}),
+        userId,
         announce: 'toast',
       });
       if (classified.kind === 'failure') {

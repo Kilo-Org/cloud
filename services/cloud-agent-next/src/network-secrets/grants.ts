@@ -2,8 +2,10 @@ import { z } from 'zod';
 import {
   assertNetworkSecretDestinations,
   networkSecretsSchema,
+  networkSecretKeyNameSchema,
   networkSecretStoredPolicySchema,
-  networkSecretEnvelopeSchema,
+  boundNetworkSecretEnvelopeSchema,
+  awsNetworkSecretRefSchema,
   NETWORK_SECRET_LIMITS,
 } from '@kilocode/worker-utils/network-secrets';
 import {
@@ -15,20 +17,23 @@ import type { ControlPlaneCredentialSource } from '../shared/control-plane-proto
 import { CLOUD_AGENT_SESSION_SYNC_ORIGIN } from '@kilocode/worker-utils/cloud-agent-session-sync';
 import { NetworkSecretConfigurationError } from './errors.js';
 
+const grantFields = networkSecretStoredPolicySchema.extend({
+  key: networkSecretKeyNameSchema,
+  alias: z
+    .string()
+    .max(512)
+    .refine(alias => parseControlPlaneCredential(alias)?.purpose === 'secret'),
+});
+/**
+ * A Cloudflare grant carries the envelope, a legacy RSA or AAD-bound KMS envelope; an EC2 grant
+ * names its stack's SSM parameter version.
+ */
 export const networkSecretGrantsSchema = z
   .array(
-    networkSecretStoredPolicySchema.extend({
-      key: z
-        .string()
-        .min(1)
-        .max(128)
-        .regex(/^[A-Za-z_][A-Za-z0-9_]*$/),
-      alias: z
-        .string()
-        .max(512)
-        .refine(alias => parseControlPlaneCredential(alias)?.purpose === 'secret'),
-      envelope: networkSecretEnvelopeSchema,
-    })
+    z.union([
+      grantFields.extend({ envelope: boundNetworkSecretEnvelopeSchema }),
+      grantFields.extend({ aws: awsNetworkSecretRefSchema }),
+    ])
   )
   .max(NETWORK_SECRET_LIMITS.MAX_SECRETS);
 export type NetworkSecretGrant = z.infer<typeof networkSecretGrantsSchema>[number];

@@ -47,6 +47,49 @@ cloud-agent-next refactor.
 If a Kilo Cloud sandbox image build fails with a certificate error while
 downloading `glab`, see [Docker build TLS trust](../../../../.kilo/skills/cloud-agent-sandbox/SKILL.md#docker-build-tls-trust).
 
+## Sandbox v1 SDK Factory check
+
+Start the local cloud-agent and UTS stack with `pnpm dev:start cloud-agent uts`.
+Use the per-worktree database and billing fixtures from the setup above. Mint three
+PATs on local UTS for the same funded test user, one for each of
+`sandboxes.v1.read`, `sandboxes.v1.use`, and `sandboxes.v1.config`.
+Pass them in `SANDBOX_E2E_READ_PAT`, `SANDBOX_E2E_USE_PAT`, and
+`SANDBOX_E2E_CONFIG_PAT`. Set `SANDBOX_E2E_URL` to the loopback URL for
+`cloud-agent-next` from `pnpm dev:status --json`.
+
+```bash
+pnpm exec tsx services/cloud-agent-next/test/e2e/sandbox-v1-sdk.ts
+```
+
+The check reads the live OpenAPI document, runs the sandbox workflow using one
+use PAT, and verifies scope selection through profile CRUD. It deletes both
+resources and checks that they are gone. It uses `kilo/fake-deterministic` for
+inference and fails when a required local service or credential is missing.
+
+## Local acceptance check (manual QA)
+
+One command proves the documented local stack can complete a Cloud Agent turn and serve it to a
+browser, using the same rollback-safe credential paths as production:
+
+```bash
+pnpm --filter web exec playwright install chromium   # once per machine
+KILO_PORT_OFFSET=auto pnpm dev:start --no-attach cloud-agent
+pnpm dev:seed cloud-agent:billing-skus   # once per local database
+pnpm dev:check:cloud-agent
+```
+
+`pnpm install` adds the Playwright package but not its Chromium binary. The check verifies the
+binary before it starts a session and stops with the install command if it is missing.
+
+The check waits for the Worker, the Web app, and the fake model to answer, so it can run
+immediately after `dev:start` returns. It then starts a fake-model session, completes a cold turn
+and a warm follow-up on the same workspace, loads the transcript at `/cloud/chat?sessionId=…`, and
+opens the session in two browsers. It renames the session in the first browser and requires the
+second browser to show the new title through the Session Ingest relay without a reload. It writes
+screenshots and `session.json` to `.e2e-evidence/cloud-agent-check/`, deletes the session and its
+local row, and exits non-zero on the first failed step. Set `CLOUD_AGENT_CHECK_KEEP=1` to keep the
+session for inspection.
+
 ## Kilo v2 drain checks
 
 Drain completion applies only to Kilo v2 (`0.0.0-v2-85` or newer), not the default v1 runtime.
@@ -91,7 +134,6 @@ Missing containment support fails preparation instead of selecting direct creden
 Cloudflare's outbound handler intercepts ports 80 and 443. Sandbox-facing endpoints
 must traverse that handler. Start `cloudflare-git-token-service` with its capability
 encryption configuration. Modern resource-token issuance is required.
-Vercel uses its verified team issuer and physical session ID for managed SCM admission.
 
 Saved non-contained allocations must stop before a contained replacement starts.
 Old grants remain readable for cleanup but cannot authorize execution or renewal.
@@ -104,21 +146,18 @@ For a repository without `README`, pass an existing file path to the containment
 Run the local Workers checks without starting a sandbox or shared services:
 
 ```bash
-KOJO_SLOT=2 pnpm --filter cloud-agent-next exec vitest run --config vitest.workers.config.ts test/integration/scm-broker-parity.test.ts test/integration/scm-broker-admission.test.ts test/integration/sandbox-control-v2-credentials.test.ts
+KOJO_SLOT=2 pnpm --filter cloud-agent-next exec vitest run --config vitest.workers.config.ts test/integration/scm-broker-parity.test.ts test/integration/sandbox-control-v2-credentials-grants.test.ts test/integration/sandbox-control-v2-credentials-diagnostics.test.ts test/integration/sandbox-control-v2-credentials-delivery.test.ts
 ```
 
-The parity suite calls both adapters, alias resolution, and real token-service redemption.
-Credential stores, Vercel identity contracts, namespace transport, and upstream responses are synthetic.
+The parity suite calls the Containers outbound handler, alias resolution, and real token-service redemption.
+Credential stores, namespace transport, and upstream responses are synthetic.
 GitLab uses integration OAuth identity/version pins; Bitbucket uses an OAuth credential identity pin.
 The tests cover project/repository operations, identity/traversal denial, manual redirects, and a
 2,097,169-byte GitLab push. The lifecycle suite uses real DO storage and synthetic provider adapters.
 It verifies reconstruction, mixed scopes, all-request admission, release, and failed policy publication.
-Registered Vercel routes and native unrestricted cases cover configured GitLab port 8443 and wrong-port denial.
+Native unrestricted cases cover configured GitLab port 8443 and wrong-port denial.
 Native restricted egress keeps its existing non-default-port denial.
 
-Live Vercel GitHub checks passed for clone, fetch, push dry-run, and a model-backed
-checkout read. Invalid aliases, missing identity, and a foreign sandbox identity
-were rejected. See [local setup evidence](../../scripts/setup-local-vercel.md).
 GitLab and Bitbucket parity checks remain synthetic. Maximum ingress sizes and
 long-duration forwarding remain unverified. Native HTTP/high-port startup guards
 remain required; host Docker routing is not a containment substitute.
@@ -825,9 +864,7 @@ control tokens and stream tickets only when they are signed with
 `NEXTAUTH_SECRET_DEV`, so a token for `https://api.kilo.ai` cannot drive a
 passing run.
 Session/control tokens, organization tokens, and delegated/runtime tokens are
-refused as the **source** with a diagnostic. Neither token is printed. A
-`503 Service Unavailable` from the exchange means Cloud Agent token issuance is
-disabled on the backend (`CLOUD_AGENT_RESOURCE_TOKENS_ENABLED`).
+refused as the **source** with a diagnostic. Neither token is printed.
 
 Exact run command, from `services/cloud-agent-next`:
 
@@ -954,9 +991,7 @@ pnpm --filter cloud-agent-next exec tsx test/e2e/matrix.ts --profile local --onl
 
 The local Docker profile mints a modern control token with a runtime admission.
 The `local-http` and `deployed` profiles exchange their source token for a
-short-lived control token; `local-http` therefore needs
-`SHARED_RESOURCE_TOKENS_ENABLED=true` and
-`CLOUD_AGENT_RESOURCE_TOKENS_ENABLED=true` on the local web app.
+short-lived control token on the configured Web backend.
 
 `matrix.ts` runs every entry in `SHARED_SCENARIOS` under one concurrency pool,
 one scenario per child process (`run.ts`), passing each scenario's
@@ -1001,19 +1036,11 @@ children killed by a signal or the watchdog. The retry starts after 60 s in a
 fresh child and fake-LLM scope and appears on a `retried:` line. If the second
 attempt fails, the matrix reports a failure.
 
-The `Cloud Agent E2E` GitHub workflow (`.github/workflows/cloud-agent-e2e.yml`)
-runs on manual dispatch from `main` only; its schedule returns with the deployed
-profile (see above). Its `deploy` job (input `deploy`, default on) deploys the
-stack; its `build` job installs the driver with `--ignore-scripts` and hands the
-installed `node_modules` trees over; its `preflight` job checks the variables,
-a non-production `CLOUD_AGENT_E2E_BACKEND_URL` and the Worker's Access secret
-names; its `tests` job reads the Access service token from STS
-(`ci-cloud-agent-e2e`), proves the closed path, runs `matrix.ts --profile
-deployed` with the package's own `tsx` and uploads `e2e.log`. Its `parallel`
-input defaults to `4` and sets `E2E_PARALLEL`; `only` selects scenarios. Job
-failure is the runner's exit code.
-The workflow keeps its workflow-level `concurrency` only. Use `run.ts <name> _`
-for a focused single scenario.
+The deployed stack is driven from an operator machine with `run.ts` and
+`matrix.ts`; the repository deploys and tests it through the scripts in
+`test/e2e/deploy/`. The `parallel` input of `matrix.ts` defaults to `4` and sets
+`E2E_PARALLEL`; `only` selects scenarios. The process exit code is the failure.
+Use `run.ts <name> _` for a focused single scenario.
 
 The gate's session release is bounded: `interruptSession` (15 s) then
 `deleteSession` (45 s), newest first. The 45 s delete bound is a CLIENT budget,
@@ -1232,7 +1259,9 @@ reusable catalog of planned and existing scenarios, see
 | `drain-linked-child` | Control-plane `unified` start: a foreground `task` whose child parks on a gate. The completion callback must not arrive during an 8s hold, then must arrive after release. This checks the task lifecycle; the foreground tool already blocks the parent reply. The callback sink is registered through `updateSession` because `start` does not accept `callbackTarget`. Runs in the default matrix selected by `matrix.ts`. |
 | `drain-background-child` | Control-plane background `task`. Requires the parent completion text while the child gate remains held, then checks that no completion callback arrives during an 8s hold. This tests drain after the parent replies. Runs in the default matrix. |
 | `drain-scheduled-cron` | Control-plane `cron_create` with a 20s delay. The scheduling callback must complete well before the resume text, and the resume must still appear. Disabled in the default matrix because the control-plane permission map denies `cron_create`; `--only` still runs it. |
-| `drain-scheduled-wakeup` | Same contract for `schedule_wakeup`. Disabled in the default matrix because the control-plane permission map denies `schedule_wakeup`; `--only` still runs it. |
+| `drain-scheduled-wakeup` | The scheduling callback completes before the wakeup turn. Use a registered workspace with an eligible Kilo v2 organization and set `E2E_WAKEUP_PROFILE_ID` to its shared profile. For local short wakeups, run `node scripts/prepare-kilo2-local.mjs <organization-uuid> --wakeups` from the service directory before starting the Worker. |
+
+The `--wakeups` option sets `CLOUD_WAKEUP_ORG_IDS` to the supplied local organization UUID in the generated dev config. Use that config to start or restart the local Cloud Agent Worker. Without this opt-in, wakeups are off.
 
 The three callback scenarios are shared definitions. Their `callbacks` capability
 is provided by the profile: a host HTTP sink under local Docker, and the e2e
@@ -1342,7 +1371,7 @@ What it proves (each observation is recorded in the result message):
 
 What it does **not** prove:
 
-- Hosted providers (`cloudflare`, `cloudflare-containers`, `vercel`) are never
+- Hosted providers (`cloudflare-containers`, `aws-ec2`) are never
   exercised; only the local Docker sandbox and the local Worker are.
 - Real hosted preview domains and production cookie scoping are not covered (the
   local stack uses `*.localhost`, so the preview host and the worker host share

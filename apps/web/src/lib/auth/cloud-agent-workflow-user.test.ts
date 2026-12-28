@@ -6,16 +6,6 @@ import { insertTestUser } from '@kilocode/web-shared/tests/helpers/user.helper';
 import { generateCloudAgentWorkflowToken } from '@/lib/auth/kilo-token-signing';
 import { prepareCloudAgentWorkflowUser } from './cloud-agent-workflow-user';
 
-const issuance = { enabled: true };
-jest.mock('@kilocode/web-shared/lib/config.server', () => ({
-  ...jest.requireActual('@kilocode/web-shared/lib/config.server'),
-  isResourceTokenIssuanceEnabled: () => issuance.enabled,
-}));
-
-beforeEach(() => {
-  issuance.enabled = true;
-});
-
 test('preserves a null pepper and issues modern review admission with the persisted value', async () => {
   const user = await insertTestUser({ api_token_pepper: null });
   const prepared = await prepareCloudAgentWorkflowUser(user);
@@ -56,14 +46,9 @@ test('preserves a pepper assigned after the user snapshot was loaded', async () 
   expect((await prepareCloudAgentWorkflowUser(user)).api_token_pepper).toBe('concurrent-rotation');
 });
 
-test('preserves existing peppers and leaves legacy issuance unchanged', async () => {
+test('preserves existing peppers', async () => {
   const existing = await insertTestUser({ api_token_pepper: 'existing-pepper' });
   expect(await prepareCloudAgentWorkflowUser(existing)).toBe(existing);
-  issuance.enabled = false;
-  const user = await insertTestUser({ api_token_pepper: null });
-  expect(await prepareCloudAgentWorkflowUser(user)).toBe(user);
-  const [persisted] = await db.select().from(kilocode_users).where(eq(kilocode_users.id, user.id));
-  expect(persisted.api_token_pepper).toBeNull();
 });
 
 test('fails closed if the user was deleted', async () => {

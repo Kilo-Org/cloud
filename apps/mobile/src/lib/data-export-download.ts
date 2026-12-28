@@ -1,6 +1,7 @@
+import { USER_DATA_EXPORT_ARCHIVE_FILENAME } from '@kilocode/uts-contracts';
 import { i18n } from '@/i18n';
 import { getShareFailureKind, shareRemoteFile } from '@/lib/share-remote-file';
-import { assertSurfaceFailureHandled } from '@/lib/surface-feedback';
+import { selectShareFailureMessage } from '@/lib/share-failure-message';
 
 const DATA_EXPORT_CACHE_DIRECTORY = 'data-exports';
 
@@ -11,9 +12,6 @@ const DATA_EXPORT_CACHE_DIRECTORY = 'data-exports';
  */
 const DATA_EXPORT_DEADLINE_MS = 5 * 60_000;
 
-/** The name the export worker gives the artifact it serves. */
-const DATA_EXPORT_FILENAME = 'kilo-data-export.jsonl.gz';
-
 /**
  * Copy for a failed export download. A retryable failure is answered by taking
  * the artifact again; `sharing-unavailable` means the device has no share
@@ -21,22 +19,9 @@ const DATA_EXPORT_FILENAME = 'kilo-data-export.jsonl.gz';
  * Neither is something the reader can fix from this screen.
  */
 export function getDataExportFailureMessage(error: unknown): string {
-  const kind = getShareFailureKind(error);
-  switch (kind) {
-    case 'sharing-unavailable': {
-      return i18n.t('organization.invoices.sharingUnavailable');
-    }
-    case 'file-unavailable': {
-      return i18n.t('common.fileUnavailable');
-    }
-    case 'retry':
-    case 'general': {
-      return i18n.t('profile.dataExport.downloadFailed');
-    }
-    default: {
-      return assertSurfaceFailureHandled(kind);
-    }
-  }
+  return selectShareFailureMessage(getShareFailureKind(error), () =>
+    i18n.t('profile.dataExport.downloadFailed')
+  );
 }
 
 /**
@@ -56,7 +41,8 @@ export async function shareDataExport({
     url: downloadUrl,
     cacheDirectoryName: DATA_EXPORT_CACHE_DIRECTORY,
     cacheKey: exportId,
-    filename: DATA_EXPORT_FILENAME,
+    filename: USER_DATA_EXPORT_ARCHIVE_FILENAME,
     deadlineMs: DATA_EXPORT_DEADLINE_MS,
+    maxBytes: null,
   });
 }

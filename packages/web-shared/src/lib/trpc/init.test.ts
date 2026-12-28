@@ -1,11 +1,23 @@
+jest.mock('@kilocode/web-shared/lib/user/server', () => {
+  const actual = jest.requireActual<Record<string, unknown>>(
+    '@kilocode/web-shared/lib/user/server'
+  );
+  return {
+    ...actual,
+    getUserFromAuth: jest.fn(),
+  };
+});
+
 import { afterEach, beforeEach, describe, expect, test } from '@jest/globals';
 import * as z from 'zod';
 import { TRPCError } from '@trpc/server';
 import type { CloudAgentAuthority } from '@kilocode/worker-utils/cloud-agent-authority';
+import { getUserFromAuth } from '@kilocode/web-shared/lib/user/server';
 import {
   adminProcedure,
   baseProcedure,
   createCallerFactory,
+  createTRPCContext,
   createTRPCRouter,
   requireStaffAuthority,
   type TRPCContext,
@@ -16,9 +28,54 @@ import {
   UNSCOPED_TARGET,
   type AdminAccessEvent,
 } from '@kilocode/web-shared/lib/admin/admin-access-log';
-import { staffRefusalKind } from '@kilocode/web-shared/lib/admin/admin-guard';
+import {
+  staffRefusalKind,
+  staffRefusalTrpcError,
+} from '@kilocode/web-shared/lib/admin/admin-guard';
 import { resetAdminNetworkConfigForTest } from '@kilocode/web-shared/lib/admin/admin-network';
+import { setAdminStepUpEnabledForTest } from '@kilocode/web-shared/lib/config.server';
+
+import { APP_URL } from '@kilocode/web-shared/lib/constants';
 import { defineTestUser, insertTestUser } from '@kilocode/web-shared/tests/helpers/user.helper';
+
+const mockedGetUserFromAuth = jest.mocked(getUserFromAuth);
+
+describe('createTRPCContext resolvedAuth', () => {
+  afterEach(() => {
+    mockedGetUserFromAuth.mockReset();
+  });
+
+  test('reuses request-resolved auth without reading it again', async () => {
+    const user = defineTestUser({ id: 'user-resolved' });
+    const context = await createTRPCContext({
+      req: new Request('https://example.test/api/trpc/user.getMe'),
+      resolvedAuth: { user, authFailedResponse: null },
+    });
+
+    expect(context.user).toBe(user);
+    expect(mockedGetUserFromAuth).not.toHaveBeenCalled();
+  });
+
+  test('ignores resolved auth when a UTS scope is set', async () => {
+    const resolvedUser = defineTestUser({ id: 'user-resolved' });
+    const verifiedUser = defineTestUser({ id: 'user-verified' });
+    mockedGetUserFromAuth.mockResolvedValue({
+      user: verifiedUser,
+      authFailedResponse: null,
+    });
+
+    const context = await createTRPCContext({
+      req: new Request('https://example.test/api/trpc/user.getMe'),
+      uts: { scope: 'kilo-api:profile.read' },
+      resolvedAuth: { user: resolvedUser, authFailedResponse: null },
+    });
+
+    expect(context.user).toBe(verifiedUser);
+    expect(mockedGetUserFromAuth).toHaveBeenCalledWith(
+      expect.objectContaining({ uts: { scope: 'kilo-api:profile.read' } })
+    );
+  });
+});
 
 const testRouter = createTRPCRouter({
   ping: adminProcedure.query(() => 'ok'),
@@ -40,7 +97,15 @@ const testRouter = createTRPCRouter({
 const createCaller = createCallerFactory(testRouter);
 
 function ctxFor(overrides: Partial<TRPCContext> & Pick<TRPCContext, 'user'>): TRPCContext {
-  return { authViaToken: false, tokenSource: null, ip: null, ...overrides };
+  // A browser session with a bound web session id, as every staff request has; a test that wants
+  // a legacy unbound session overrides `webSessionId`.
+  return {
+    authViaToken: false,
+    tokenSource: null,
+    ip: null,
+    webSessionId: 'test-web-session',
+    ...overrides,
+  };
 }
 
 let events: AdminAccessEvent[];
@@ -317,6 +382,151 @@ describe('adminProcedure admin network allowlist', () => {
   });
 });
 
+describe('adminProcedure origin check', () => {
+  const originRouter = createTRPCRouter({
+    write: adminProcedure
+      .meta({ adminAudit: { kind: 'exempt', reason: 'origin check fixture' } })
+      .mutation(() => 'ok'),
+  });
+  const createOriginCaller = createCallerFactory(originRouter);
+
+  /** A staff browser session whose mutation arrived over HTTP POST, as `proxy.ts` stamps it. */
+  async function postCallerWith(headers: Record<string, string>) {
+    return createOriginCaller(
+      ctxFor({
+        user: await insertTestUser({ is_admin: true }),
+        credential: 'session',
+        headersList: new Headers({ 'x-http-method': 'POST', ...headers }),
+      })
+    );
+  }
+
+  test.each([
+    ['a sibling origin', { origin: 'https://evil.kilo.test' }],
+    ['a same-site page without Origin', { 'sec-fetch-site': 'same-site' }],
+    ['neither Origin nor Fetch Metadata', {}],
+  ])('refuses a POST mutation from %s', async (_label, headers) => {
+    const caller = await postCallerWith(headers);
+
+    const error = await caller.write().catch((caught: unknown) => caught);
+
+    expect(staffRefusalKind(error)).toBe('cross_origin');
+  });
+
+  test.each([
+    ['the app Origin', { origin: APP_URL }],
+    ['Sec-Fetch-Site same-origin', { 'sec-fetch-site': 'same-origin' }],
+  ])('admits a POST mutation carrying %s', async (_label, headers) => {
+    const caller = await postCallerWith(headers);
+
+    await expect(caller.write()).resolves.toBe('ok');
+  });
+
+  test.each([
+    ['no method stamp', { cookie: 'session=fixture' }],
+    ['a safe method stamp', { 'x-http-method': 'GET', cookie: 'session=fixture' }],
+  ])('refuses a cross-site mutation whose request carries %s', async (_label, headers) => {
+    const caller = createOriginCaller(
+      ctxFor({
+        user: await insertTestUser({ is_admin: true }),
+        credential: 'session',
+        headersList: new Headers({ ...headers, 'sec-fetch-site': 'cross-site' }),
+      })
+    );
+
+    const error = await caller.write().catch((caught: unknown) => caught);
+
+    expect(staffRefusalKind(error)).toBe('cross_origin');
+  });
+});
+
+describe('baseProcedure CSRF origin check', () => {
+  const csrfRouter = createTRPCRouter({
+    write: baseProcedure.mutation(() => 'ok'),
+    read: baseProcedure.query(() => 'ok'),
+  });
+  const createCsrfCaller = createCallerFactory(csrfRouter);
+
+  function callerWith(overrides: Partial<TRPCContext>) {
+    return createCsrfCaller(ctxFor({ user: defineTestUser({}), ...overrides }));
+  }
+
+  test.each([
+    ['a sibling origin', { origin: 'https://evil.kilo.test' }],
+    ['a same-site page without Origin', { 'sec-fetch-site': 'same-site' }],
+    ['neither Origin nor Fetch Metadata', {}],
+  ])('refuses a cookie-session mutation from %s', async (_label, headers) => {
+    const caller = callerWith({
+      credential: 'session',
+      headersList: new Headers({ 'x-http-method': 'POST', cookie: 's=1', ...headers }),
+    });
+
+    await expect(caller.write()).rejects.toMatchObject({ code: 'FORBIDDEN' });
+  });
+
+  test.each([
+    ['the app Origin', { origin: APP_URL }],
+    ['Sec-Fetch-Site same-origin', { 'sec-fetch-site': 'same-origin' }],
+  ])('admits a cookie-session mutation carrying %s', async (_label, headers) => {
+    const caller = callerWith({
+      credential: 'session',
+      headersList: new Headers({ 'x-http-method': 'POST', cookie: 's=1', ...headers }),
+    });
+
+    await expect(caller.write()).resolves.toBe('ok');
+  });
+
+  test('a bearer mutation is unaffected', async () => {
+    const caller = callerWith({
+      credential: 'human_bearer',
+      authViaToken: true,
+      headersList: new Headers({ 'x-http-method': 'POST', origin: 'https://evil.kilo.test' }),
+    });
+
+    await expect(caller.write()).resolves.toBe('ok');
+  });
+
+  test('an in-process caller is unaffected', async () => {
+    const caller = callerWith({ credential: 'session' });
+
+    await expect(caller.write()).resolves.toBe('ok');
+  });
+
+  test('a cookie-session query is unaffected', async () => {
+    const caller = callerWith({
+      credential: 'session',
+      headersList: new Headers({
+        'x-http-method': 'GET',
+        cookie: 's=1',
+        origin: 'https://evil.kilo.test',
+      }),
+    });
+
+    await expect(caller.read()).resolves.toBe('ok');
+  });
+});
+
+describe('staffRefusalKind for issuer session refusals', () => {
+  test.each([
+    [{ kind: 'session_ended' } as const, 'UNAUTHORIZED', 'session_ended'],
+    [
+      { kind: 'session_unavailable', retryAfterSeconds: 7 } as const,
+      'SERVICE_UNAVAILABLE',
+      'session_unavailable',
+    ],
+  ])('names %j and keeps its %s status', (refusal, code, kind) => {
+    const error = staffRefusalTrpcError(refusal);
+
+    expect(error.code).toBe(code);
+    expect(staffRefusalKind(error)).toBe(kind);
+  });
+
+  test('does not claim an ordinary sign-out or outage of the request context', () => {
+    expect(staffRefusalKind(new TRPCError({ code: 'UNAUTHORIZED' }))).toBeNull();
+    expect(staffRefusalKind(new TRPCError({ code: 'SERVICE_UNAVAILABLE' }))).toBeNull();
+  });
+});
+
 describe('baseProcedure audit context', () => {
   test('publishes the procedure path and type so elevations inside a resolver are attributable', async () => {
     const caller = createCaller(
@@ -339,8 +549,12 @@ describe('baseProcedure audit context', () => {
 });
 
 describe('requireStaffAuthority', () => {
-  const originalSwitch = process.env.ADMIN_STEP_UP_ENABLED;
+  const setStepUpEnabled = (enabled: boolean) => {
+    setAdminStepUpEnabledForTest(enabled);
+  };
+
   const orgTarget = { kind: 'organization', id: 'org-1' } as const;
+
   const staffRouter = createTRPCRouter({
     twice: baseProcedure.query(async ({ ctx }) => {
       const first = await requireStaffAuthority(ctx, {
@@ -387,11 +601,11 @@ describe('requireStaffAuthority', () => {
   const createStaffCaller = createCallerFactory(staffRouter);
 
   beforeEach(() => {
-    process.env.ADMIN_STEP_UP_ENABLED = 'false';
+    setStepUpEnabled(false);
   });
 
   afterEach(() => {
-    process.env.ADMIN_STEP_UP_ENABLED = originalSwitch;
+    setAdminStepUpEnabledForTest(undefined);
   });
 
   test('admits an admin browser session once per procedure call and action', async () => {
@@ -443,20 +657,33 @@ describe('requireStaffAuthority', () => {
     });
   });
 
-  test('runs the caller check before the proof, so a refused check never reaches it', async () => {
-    process.env.ADMIN_STEP_UP_ENABLED = 'true';
+  test('refuses a legacy session with no web session id before the caller check', async () => {
+    setStepUpEnabled(true);
     const admin = await insertTestUser({ is_admin: true });
-    // No web session id: a proof check would refuse with SESSION_UNBOUND.
+
+    // No web session id: no step-up proof could ever bind this session, so it never holds staff
+    // authority, and the caller's own check is not reached.
+    const caller = createStaffCaller(
+      ctxFor({ user: admin, credential: 'session', webSessionId: undefined })
+    );
+
+    await expect(caller.checked({ allow: false })).rejects.toMatchObject({
+      code: 'FORBIDDEN',
+      cause: expect.objectContaining({ code: 'SESSION_UNBOUND' }),
+    });
+  });
+
+  test('runs the caller check before the proof, so a refused check never reaches it', async () => {
+    setStepUpEnabled(true);
+    const admin = await insertTestUser({ is_admin: true });
     const caller = createStaffCaller(ctxFor({ user: admin, credential: 'session' }));
 
     await expect(caller.checked({ allow: false })).rejects.toMatchObject({
       code: 'NOT_FOUND',
       message: 'No support grant',
     });
-    await expect(caller.checked({ allow: true })).rejects.toMatchObject({
-      code: 'FORBIDDEN',
-      cause: expect.objectContaining({ code: 'SESSION_UNBOUND' }),
-    });
+    const refusal = await caller.checked({ allow: true }).catch((error: unknown) => error);
+    expect(staffRefusalKind(refusal)).toBe('step_up');
   });
 
   test('refuses, instead of asking for a second proof, an operation a measured decision does not cover', async () => {
@@ -477,7 +704,7 @@ describe('requireStaffAuthority', () => {
     const ctx = {
       user: admin,
       credential: 'session' as const,
-      trpcPath: 'organizations.sso.updateSsoDomain',
+      trpcPath: 'organizations.sso.addSsoDomain',
       trpcType: 'mutation',
       adminAdmission: upstream,
     };

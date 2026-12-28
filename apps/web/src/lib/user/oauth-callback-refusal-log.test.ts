@@ -20,6 +20,8 @@ jest.mock('next/headers', () => ({
 }));
 
 import { afterEach, beforeEach, describe, expect, it } from '@jest/globals';
+import { createHmac } from 'node:crypto';
+import { getEnvVariable } from '@kilocode/web-shared/lib/dotenvx';
 import { readAuthOptions } from '@/lib/user/next-auth-options';
 import { setAuthActionSinkForTest, type AuthActionEvent } from '@/lib/auth/auth-audit';
 
@@ -55,7 +57,9 @@ describe('an OAuth callback refusal outside tests', () => {
         method: 'github',
         failureReason: 'oauth_callback_error',
         stored: false,
-        ip: '203.0.113.7',
+        ipHash: createHmac('sha256', getEnvVariable('NEXTAUTH_SECRET'))
+          .update('auth-audit-ip:v1:203.0.113.0/24')
+          .digest('base64url'),
       }),
     ]);
     expect(JSON.stringify(events)).not.toContain('state mismatch');

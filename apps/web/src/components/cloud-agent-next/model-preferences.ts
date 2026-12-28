@@ -1,10 +1,13 @@
+import { CODE_REVIEW_PLATFORMS } from '@kilocode/app-shared/code-review';
 import { safeLocalStorage } from '@/lib/localStorage';
 import type { ModelOption } from '@/components/shared/ModelCombobox';
 import type { RepositoryOption, RepositoryPlatform } from '@/components/shared/RepositoryCombobox';
 
-const MODEL_STORAGE_KEY_PREFIX = 'cloud-agent:last-used-model';
-const VARIANTS_STORAGE_KEY_PREFIX = 'cloud-agent:last-used-variants';
 const REPO_STORAGE_KEY_PREFIX = 'cloud-agent:last-used-repo';
+
+function isRepositoryPlatform(value: unknown): value is RepositoryPlatform {
+  return typeof value === 'string' && (CODE_REVIEW_PLATFORMS as readonly string[]).includes(value);
+}
 
 type LastUsedRepo = {
   fullName: string;
@@ -29,9 +32,7 @@ export function parseLastUsedRepo(rawValue: string | null): LastUsedRepo | null 
       'fullName' in parsed &&
       typeof parsed.fullName === 'string' &&
       'platform' in parsed &&
-      (parsed.platform === 'github' ||
-        parsed.platform === 'gitlab' ||
-        parsed.platform === 'bitbucket')
+      isRepositoryPlatform(parsed.platform)
     ) {
       return {
         fullName: parsed.fullName,
@@ -69,17 +70,13 @@ export function getPreferredInitialRepo({
   recentRepos,
   onlyAvailableRepo,
   lastUsedRepo,
-  isLoadingGitHubRepos,
-  isLoadingGitLabRepos,
-  isLoadingBitbucketRepos,
+  isLoadingByPlatform,
 }: {
   availableRepos: RepositoryOption[];
   recentRepos: RepositoryOption[];
   onlyAvailableRepo?: RepositoryOption;
   lastUsedRepo: LastUsedRepo | null;
-  isLoadingGitHubRepos: boolean;
-  isLoadingGitLabRepos: boolean;
-  isLoadingBitbucketRepos: boolean;
+  isLoadingByPlatform: Record<RepositoryPlatform, boolean>;
 }): RepositoryOption | undefined {
   if (lastUsedRepo) {
     const matches = availableRepos.filter(
@@ -91,32 +88,12 @@ export function getPreferredInitialRepo({
     );
     if (matches.length === 1) return matches[0];
 
-    const isSavedRepoLoading =
-      lastUsedRepo.platform === 'github'
-        ? isLoadingGitHubRepos
-        : lastUsedRepo.platform === 'gitlab'
-          ? isLoadingGitLabRepos
-          : isLoadingBitbucketRepos;
-    if (isSavedRepoLoading) return undefined;
+    if (isLoadingByPlatform[lastUsedRepo.platform]) return undefined;
   }
 
-  if (isLoadingGitHubRepos || isLoadingGitLabRepos || isLoadingBitbucketRepos) return undefined;
+  if (CODE_REVIEW_PLATFORMS.some(platform => isLoadingByPlatform[platform])) return undefined;
 
   return recentRepos[0] ?? onlyAvailableRepo;
-}
-
-export function getLastUsedModelStorageKey(organizationId?: string) {
-  return organizationId
-    ? `${MODEL_STORAGE_KEY_PREFIX}:organization:${organizationId}`
-    : `${MODEL_STORAGE_KEY_PREFIX}:personal`;
-}
-
-export function getLastUsedModel(organizationId?: string) {
-  return safeLocalStorage.getItem(getLastUsedModelStorageKey(organizationId));
-}
-
-export function setLastUsedModel(model: string, organizationId?: string) {
-  safeLocalStorage.setItem(getLastUsedModelStorageKey(organizationId), model);
 }
 
 export function getPreferredInitialModel({
@@ -137,44 +114,6 @@ export function getPreferredInitialModel({
   }
 
   return modelOptions[0]?.id;
-}
-
-export function getLastUsedVariantsStorageKey(organizationId?: string) {
-  return organizationId
-    ? `${VARIANTS_STORAGE_KEY_PREFIX}:organization:${organizationId}`
-    : `${VARIANTS_STORAGE_KEY_PREFIX}:personal`;
-}
-
-function readLastUsedVariants(organizationId?: string): Record<string, string> {
-  const raw = safeLocalStorage.getItem(getLastUsedVariantsStorageKey(organizationId));
-  if (!raw) return {};
-
-  try {
-    const parsed: unknown = JSON.parse(raw);
-    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return {};
-
-    const result: Record<string, string> = {};
-    for (const [key, value] of Object.entries(parsed)) {
-      if (typeof value === 'string') result[key] = value;
-    }
-    return result;
-  } catch {
-    return {};
-  }
-}
-
-export function getLastUsedVariant(modelId: string, organizationId?: string): string | null {
-  return readLastUsedVariants(organizationId)[modelId] ?? null;
-}
-
-export function setLastUsedVariant(
-  modelId: string,
-  variant: string,
-  organizationId?: string
-): void {
-  const map = readLastUsedVariants(organizationId);
-  map[modelId] = variant;
-  safeLocalStorage.setItem(getLastUsedVariantsStorageKey(organizationId), JSON.stringify(map));
 }
 
 export function getPreferredInitialVariant({

@@ -5,6 +5,12 @@ import worker from '../../src/index';
 import { instrument, jsonResponse } from '../../src/metrics';
 import { grant, newSessionID, personal, sha256, testEnv } from '../helpers';
 import type { Env } from '../../src/env';
+import {
+  eraseAuthorization,
+  eraseStsConfig,
+  stubEraseKeySet,
+  testSigner,
+} from './sts-token-fixture';
 
 beforeEach(() => {
   vi.spyOn(Math, 'random').mockReturnValue(0.5);
@@ -173,14 +179,17 @@ it('normalizes account-erasure metrics and exception logs without user identifie
   const ctx = createExecutionContext();
   const userID = `oauth/private-${crypto.randomUUID()}`;
   const namespace = testEnv.SESSION_SYNC_TENANT_DO;
+  const signer = await testSigner();
+  stubEraseKeySet(signer);
   try {
     const response = await worker.fetch(
       new Request(`https://session-sync.test/internal/users/${encodeURIComponent(userID)}/erase`, {
         method: 'POST',
-        headers: { 'X-Internal-Secret': 'internal-test-secret-0123456789abcdef' },
+        headers: await eraseAuthorization(signer),
       }),
       {
         ...testEnv,
+        ...eraseStsConfig,
         SESSION_SYNC_METRICS: { writeDataPoint },
         SESSION_SYNC_TENANT_DO: {
           idFromName: namespace.idFromName.bind(namespace),
@@ -206,6 +215,7 @@ it('normalizes account-erasure metrics and exception logs without user identifie
       encodeURIComponent(userID)
     );
   } finally {
+    vi.unstubAllGlobals();
     logged.mockRestore();
   }
 });

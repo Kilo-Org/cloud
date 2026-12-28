@@ -2,11 +2,11 @@
 
 import { useEffect, useState } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import Editor from '@monaco-editor/react';
 import { toast } from 'sonner';
 import { useTRPC } from '@/lib/trpc/utils';
 import { Button } from '@/components/ui/button';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
+import { JsonConfigEditor } from '@/app/admin/components/JsonConfigEditor';
 import { CustomPricingConfigSchema, type CustomPricingConfig } from '@kilocode/db/schema-types';
 import { EMPTY_CUSTOM_PRICING_CONFIG } from '@kilocode/web-shared/lib/ai-gateway/custom-pricing.constants';
 import { deepStrict } from '@/lib/zod/deep-strict';
@@ -95,47 +95,34 @@ export function CustomPricingContent() {
     <div className="flex w-full flex-col gap-y-6">
       <Card>
         <CardHeader>
-          <CardTitle>Custom Pricing</CardTitle>
+          <CardTitle>Free and expensive models</CardTitle>
           <CardDescription>
-            Replaces the inference cost Kilo bills for paid, non-BYOK requests to these models.
-            Prices are USD per million tokens; the first tier starts at context length 0 and only it
-            is shown in the catalog. A <code>null</code> cache price bills cache tokens at the
-            prompt price. <code>discountPercentage</code> only labels the model name.{' '}
-            <code>fallbackOnly</code> prices apply only when the upstream reports no cost and are
-            not shown in the catalog. Latest aliases (<code>~</code> model IDs) are billed at their
-            target model&apos;s custom pricing and cannot have entries of their own. Changes apply
-            within about a minute.
+            Choose which models are free to use and which show a high-cost warning{' '}
+            <code>($$$$)</code> in the catalog. The warning doesn’t change the price and never
+            appears on free models. Changes take effect within about a minute.
           </CardDescription>
         </CardHeader>
         <CardContent className="flex flex-col gap-4">
           {!hasStoredConfig && (
             <p className="text-muted-foreground text-sm">
-              No configuration stored. The gateway applies no custom pricing.
+              No additional free models or high-cost warnings configured.
             </p>
           )}
-          <div className="border-input overflow-hidden rounded-md border">
-            <Editor
-              height="560px"
-              defaultLanguage="json"
-              value={json}
-              onChange={(value: string | undefined) => {
-                setJson(value ?? '');
-                setValidationError(null);
-                setHasChanges(true);
-              }}
-              theme="vs-dark"
-              options={{
-                minimap: { enabled: false },
-                fontSize: 13,
-                lineNumbers: 'on',
-                scrollBeyondLastLine: false,
-                automaticLayout: true,
-                tabSize: 2,
-                formatOnPaste: true,
-                ariaLabel: 'Custom pricing configuration JSON',
-              }}
-            />
-          </div>
+          <p className="text-muted-foreground text-sm">
+            Enter exact model IDs in <code>free_models</code> to make additional models free or in{' '}
+            <code>expensive_models</code> to show the warning. Built-in rules such as the{' '}
+            <code>:free</code> suffix still apply.
+          </p>
+          <JsonConfigEditor
+            value={json}
+            onChange={value => {
+              setJson(value);
+              setValidationError(null);
+              setHasChanges(true);
+            }}
+            height="320px"
+            ariaLabel="Custom pricing configuration JSON"
+          />
 
           {validationError && (
             <pre

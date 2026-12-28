@@ -34,7 +34,7 @@ type LinearIntegrationDetailsProps = {
  * state and the server answer cannot drift apart.
  */
 export const LINEAR_MANAGEMENT_REQUIRED_MESSAGE =
-  'Only organization owners, admins, and billing managers can connect or change the organization Linear integration.';
+  'Only organization owners and admins can connect or change the organization Linear integration.';
 
 const linearConnectionErrorMessages: Record<string, string> = {
   workspace_already_connected:
@@ -73,8 +73,10 @@ export function LinearIntegrationDetails({
     refetch,
   } = useQuery(trpc.linear.getInstallation.queryOptions(input));
 
-  const { data: openRouterModels, isLoading: isLoadingModels } =
-    useModelSelectorList(organizationId);
+  const { data: openRouterModels, isLoading: isLoadingModels } = useModelSelectorList(
+    organizationId,
+    Boolean(installationData?.installation)
+  );
 
   const modelOptions = useMemo<ModelOption[]>(() => {
     return (
@@ -88,14 +90,8 @@ export function LinearIntegrationDetails({
     );
   }, [openRouterModels]);
 
-  const [selectedModel, setSelectedModel] = useState<string>('');
+  const displayedModel = installationData?.installation?.modelSlug ?? '';
   const [isStartingLinearConnection, setIsStartingLinearConnection] = useState(false);
-
-  useEffect(() => {
-    if (installationData?.installation?.modelSlug) {
-      setSelectedModel(installationData.installation.modelSlug);
-    }
-  }, [installationData?.installation?.modelSlug]);
 
   const uninstallApp = useMutation(
     trpc.linear.uninstallApp.mutationOptions({
@@ -189,7 +185,6 @@ export function LinearIntegrationDetails({
   };
 
   const handleModelChange = (modelSlug: string) => {
-    setSelectedModel(modelSlug);
     updateModel.mutate(
       { modelSlug, organizationId },
       {
@@ -333,7 +328,7 @@ export function LinearIntegrationDetails({
                   label="AI Model"
                   helperText="Select the AI model to use when responding to Linear issues"
                   models={modelOptions}
-                  value={selectedModel}
+                  value={displayedModel}
                   onValueChange={handleModelChange}
                   isLoading={isLoadingModels}
                   placeholder="Select a model"

@@ -286,6 +286,30 @@ describe('findUpstreamUrlViolation', () => {
     expect(resolve).not.toHaveBeenCalled();
   });
 
+  it('suppresses a resolver rejection that settles after an already-aborted signal', async () => {
+    const controller = new AbortController();
+    const reason = new Error('budget exceeded');
+    controller.abort(reason);
+    controller.signal.throwIfAborted = () => {};
+    const work = Promise.withResolvers<string[]>();
+    const resolve = jest.fn(() => work.promise);
+    const unhandled = jest.fn();
+    process.on('unhandledRejection', unhandled);
+    try {
+      await expect(check('https://llm.example.com/v1', resolve, controller.signal)).rejects.toBe(
+        reason
+      );
+      expect(resolve).toHaveBeenCalledTimes(1);
+
+      work.reject(new Error('resolver failed after abort'));
+      await after(0);
+
+      expect(unhandled).not.toHaveBeenCalled();
+    } finally {
+      process.off('unhandledRejection', unhandled);
+    }
+  });
+
   it('gives the resolver a signal that aborts when the caller aborts', async () => {
     const resolve = neverResolves();
     const controller = new AbortController();

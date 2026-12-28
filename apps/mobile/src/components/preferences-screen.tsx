@@ -22,12 +22,16 @@ import { Section } from '@/components/ui/section';
 import { SegmentedControl } from '@/components/ui/segmented-control';
 import {
   setThemePreference,
+  THEME_PREFERENCES,
   type ThemePreference,
   useThemePreference,
 } from '@/lib/hooks/use-theme-preference';
 import { SCREEN_BODY_CLASS } from '@/lib/layout';
 import { PROFILE_TAB_HREF } from '@/lib/profile-navigation';
-import { PREFERENCES_HUB_SETTINGS } from '@/lib/settings-search/preference-sources';
+import {
+  APPEARANCE_OPTION_SETTINGS,
+  PREFERENCES_HUB_SETTINGS,
+} from '@/lib/settings-search/preference-sources';
 
 /**
  * Preferences hub: each group s1 split into a subpage is one navigation row
@@ -95,19 +99,16 @@ export function PreferencesScreen({ settingsTarget }: Readonly<{ settingsTarget?
         <Section label={t(PREFERENCES_HUB_SETTINGS.appearance.label)}>
           <SettingsTarget
             item={PREFERENCES_HUB_SETTINGS.appearance}
-            targetIds={[
-              PREFERENCES_HUB_SETTINGS.appearanceSystem.id,
-              PREFERENCES_HUB_SETTINGS.appearanceLight.id,
-              PREFERENCES_HUB_SETTINGS.appearanceDark.id,
-            ]}
+            targetIds={THEME_PREFERENCES.map(
+              preference => APPEARANCE_OPTION_SETTINGS[preference].id
+            )}
           >
             <SegmentedControl<ThemePreference>
               accessibilityLabel={t(PREFERENCES_HUB_SETTINGS.appearance.label)}
-              options={[
-                { value: 'system', label: t(PREFERENCES_HUB_SETTINGS.appearanceSystem.label) },
-                { value: 'light', label: t(PREFERENCES_HUB_SETTINGS.appearanceLight.label) },
-                { value: 'dark', label: t(PREFERENCES_HUB_SETTINGS.appearanceDark.label) },
-              ]}
+              options={THEME_PREFERENCES.map(preference => ({
+                value: preference,
+                label: t(APPEARANCE_OPTION_SETTINGS[preference].label),
+              }))}
               value={themePreference}
               onChange={setThemePreference}
             />

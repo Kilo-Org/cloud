@@ -5,16 +5,13 @@ import { layerSqliteStore } from './sqlite.js';
 
 /**
  * The store on Expo's SQLite, which is how a React Native app reaches one.
- *
  * It names no package. The database arrives already open, exactly as on Node,
  * and what this file needs of one is the asynchronous statement API below — so
  * an Expo database satisfies it structurally, and the plugin depends on nothing.
  *
  * Every call is asynchronous on purpose. React Native runs one JavaScript
  * thread, and a synchronous statement holds it from the first bind to the last
- * row: a session load, or the migration set applied when the store is built,
- * would paint no frame until it finished. The async statement API does the same
- * work on a native thread, so the JavaScript thread is free while it runs.
+ * row; the async statement API does the work on a native thread instead.
  */
 
 /**
@@ -46,6 +43,8 @@ interface ExpoDatabase {
  * statements wait per SQL text, and an extra one is finalized instead of kept.
  */
 const MAX_IDLE = 4;
+/** Distinct SQL texts kept; eviction drops the least recently used pool. */
+const MAX_POOLS = 64;
 
 interface Pool {
   readonly idle: ExpoStatement[];
@@ -53,30 +52,57 @@ interface Pool {
   closed: boolean;
 }
 
-const poolFor = (pools: Map<string, Pool>, sql: string, released: boolean): Pool => {
+interface PoolCache {
+  readonly pools: Map<string, Pool>;
+  latest: string | undefined;
+}
+
+const newPool = (cache: PoolCache, sql: string): Pool => {
+  const made: Pool = { idle: [], closed: false };
+  cache.pools.set(sql, made);
+  cache.latest = sql;
+  return made;
+};
+
+const poolFor = (cache: PoolCache, sql: string, released: boolean): Pool => {
   if (released) {
-    /* A store that is already released keeps nothing: the call still runs, and
-       what it prepared is finalized on the way out. */
     return { idle: [], closed: true };
   }
-  const held = pools.get(sql);
-  if (held !== undefined) {
-    return held;
+  const held = cache.pools.get(sql);
+  if (held === undefined) {
+    return newPool(cache, sql);
   }
-  const made: Pool = { idle: [], closed: false };
-  pools.set(sql, made);
-  return made;
+  if (cache.latest !== sql) {
+    cache.pools.delete(sql);
+    cache.pools.set(sql, held);
+    cache.latest = sql;
+  }
+  return held;
+};
+
+/** Closes the oldest pool and drains its idle statements for the caller to finalize. */
+const evictOldest = (pools: Map<string, Pool>): ExpoStatement[] => {
+  const oldest = pools.entries().next().value;
+  if (oldest === undefined) {
+    return [];
+  }
+  const [sql, pool] = oldest;
+  pools.delete(sql);
+  pool.closed = true;
+  return pool.idle.splice(0);
+};
+
+const evictOverflow = async (pools: Map<string, Pool>): Promise<void> => {
+  const evicted = evictOldest(pools);
+  if (evicted.length > 0) {
+    await Promise.all(evicted.map(finalize));
+  }
 };
 
 const take = async (pool: Pool, database: ExpoDatabase, sql: string): Promise<ExpoStatement> =>
   pool.idle.pop() ?? database.prepareAsync(sql);
 
-/**
- * Finalizing is the last thing done with a handle, and nothing a caller can do
- * changes its outcome: a statement the runtime refuses to finalize goes when the
- * database closes. So a failure here never replaces the answer, or the error,
- * of the call it followed.
- */
+/** A failed finalize goes when the database closes; it never replaces the call's answer or error. */
 const finalize = async (statement: ExpoStatement): Promise<void> => {
   try {
     await statement.finalizeAsync();
@@ -86,14 +112,9 @@ const finalize = async (statement: ExpoStatement): Promise<void> => {
 };
 
 /**
- * A statement whose cursor state is known goes back for the next caller; one
- * that threw does not, because a run that failed part way leaves the cursor
- * somewhere this adapter cannot see, and a later read of it would answer with
- * rows of the failed run. So it is finalized and the next caller prepares its
- * own.
- *
- * A statement that comes back after the store was released is finalized here
- * too, so no native handle outlives the store.
+ * A known cursor goes back for the next caller; one that threw is finalized,
+ * because a failed run leaves it in a state a later read cannot trust. A
+ * statement that comes back after release is finalized here too.
  */
 const put = async (pool: Pool, statement: ExpoStatement, known: boolean): Promise<void> => {
   if (known && !pool.closed && pool.idle.length < MAX_IDLE) {
@@ -116,18 +137,9 @@ const release = async (pools: Map<string, Pool>): Promise<void> => {
 };
 
 /**
- * One connection, one line at a time for writes and any number of readers.
- *
- * A read is two awaits — run the statement, then take the rows — so the
- * JavaScript thread runs other work in between. Without this, another statement
- * on the same connection can run inside that gap, and SQLite does not support
- * writing to a table while a cursor is open on it. A synchronous adapter cannot
- * meet that case by construction; an asynchronous one meets it here.
- *
- * Readers do not wait for each other, which is the point: loading two sessions
- * at once is the launch path. Each one waits at most for one statement of a
- * write, never for a whole transaction, and a queued writer is served before a
- * reader that arrives after it, so neither side starves.
+ * One connection, one line at a time for writes and any number of readers: a
+ * read spans two awaits, and SQLite cannot write while a cursor is open. Readers
+ * share; a writer takes the connection alone, queued ahead of later readers.
  */
 interface Gate {
   readonly share: <A>(work: () => Promise<A>) => Promise<A>;
@@ -249,13 +261,16 @@ const runOn = async (
  * the other half: a read never straddles one.
  */
 const expoDriver = (database: ExpoDatabase): SqlDriver => {
-  const pools = new Map<string, Pool>();
+  const cache: PoolCache = { pools: new Map(), latest: undefined };
   const gate = gateOfDatabase(database);
   let released = false;
 
   const driver = (sql: string, params: readonly SqlValue[], method: SqlMethod) =>
     (method === 'run' ? gate.alone : gate.share)(async () => {
-      const pool = poolFor(pools, sql, released);
+      const pool = poolFor(cache, sql, released);
+      if (cache.pools.size > MAX_POOLS) {
+        await evictOverflow(cache.pools);
+      }
       const statement = await take(pool, database, sql);
       let known = false;
       try {
@@ -268,9 +283,10 @@ const expoDriver = (database: ExpoDatabase): SqlDriver => {
     });
 
   return Object.assign(driver, {
+    handle: database,
     close: () => {
       released = true;
-      return release(pools);
+      return release(cache.pools);
     },
   });
 };

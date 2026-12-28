@@ -13,6 +13,10 @@ import m0010 from './0010_pairing_user_code.sql';
 import m0011 from './0011_pending_expires_index.sql';
 import m0012 from './0012_living_blade.sql';
 import m0013 from './0013_backfill_previous_refresh_token.sql';
+import m0014 from './0014_oauth_store_expiry_indexes.sql';
+import m0015 from './0015_drop_pending_authorizations.sql';
+import m0016 from './0016_refresh_token_role.sql';
+import m0017 from './0017_refresh_token_history_legacy.sql';
 
 export default {
   journal,
@@ -31,5 +35,9 @@ export default {
     m0011,
     m0012,
     m0013,
+    m0014,
+    m0015,
+    m0016,
+    m0017,
   },
 };

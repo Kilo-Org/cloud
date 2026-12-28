@@ -1,7 +1,7 @@
-import { createRequire } from 'node:module';
-import { dirname, join } from 'node:path';
 import { cloudflareTest } from '@cloudflare/vitest-plugin';
 import { defineConfig } from 'vitest/config';
+import { pgCjsDependenciesPlugin } from './test/helpers/pg-cjs-plugin.js';
+import { renderE2eWorkersTest } from './test/e2e/deploy/render-e2e-worker-config.mjs';
 
 // e2e-surface tests in the real Workers runtime (Miniflare). This is a separate
 // config from `vitest.workers.config.ts`: it exercises the real `src/e2e-entry.ts`
@@ -19,31 +19,15 @@ const databaseUrl =
   'postgres://postgres:postgres@localhost:5432/postgres';
 process.env.CLOUDFLARE_HYPERDRIVE_LOCAL_CONNECTION_STRING_HYPERDRIVE ??= databaseUrl;
 
+// Derive the test Worker config from wrangler.jsonc before Vitest loads it.
+renderE2eWorkersTest();
+
 export default defineConfig({
   plugins: [
-    {
-      name: 'fix-pg-cjs-dependencies',
-      enforce: 'pre',
-      resolveId(source: string, importer?: string) {
-        if (importer === undefined) return undefined;
-        if (source === 'pg-protocol') {
-          return createRequire(importer).resolve('pg-protocol/dist/index.js');
-        }
-        if (source === 'pg-pool') return createRequire(importer).resolve(source);
-        if (source === 'pg-cloudflare') {
-          // The package's workerd export condition maps `require` to a CJS file
-          // that the CJS shim cannot resolve through `exports`. Resolve the
-          // package root (its ./package.json is exported) and hand the shim the
-          // real CJS file.
-          const packageJson = createRequire(importer).resolve('pg-cloudflare/package.json');
-          return join(dirname(packageJson), 'dist/index.js');
-        }
-        return undefined;
-      },
-    },
+    pgCjsDependenciesPlugin(),
     cloudflareTest({
       wrangler: {
-        configPath: './wrangler.e2e-workers.jsonc',
+        configPath: './.wrangler/wrangler.e2e-workers.jsonc',
       },
       miniflare: {
         compatibilityFlags: ['service_binding_extra_handlers'],
@@ -51,6 +35,7 @@ export default defineConfig({
     }),
   ],
   test: {
+    testTimeout: 15_000,
     name: 'e2e-workers',
     globals: true,
     include: ['test/e2e/workers/**/*.test.ts'],

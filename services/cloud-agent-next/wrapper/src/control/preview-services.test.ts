@@ -1,8 +1,13 @@
 import { afterEach, describe, expect, it } from 'bun:test';
 import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'fs';
+import { readFile as fsReadFile, readdir as fsReaddir, readlink as fsReadlink } from 'fs/promises';
 import { tmpdir } from 'os';
 import { join } from 'path';
-import { PreviewServiceScanTimeoutError, scanPreviewServices } from './preview-services';
+import {
+  PreviewServiceScanTimeoutError,
+  scanPreviewServices,
+  type PreviewServiceScanOptions,
+} from './preview-services';
 
 const temporaryDirectories: string[] = [];
 
@@ -16,6 +21,7 @@ type FakeProcess = {
   pid: number;
   ppid?: number;
   argv: string[];
+  exe?: string;
   cwd?: string;
   socketInodes?: number[];
 };
@@ -43,6 +49,7 @@ function makeProcRoot(processes: FakeProcess[]): string {
       `${process.pid} (${process.argv[0] ?? 'x'}) S ${process.ppid ?? 1} 1 1 0`
     );
     writeFileSync(join(directory, 'cmdline'), process.argv.join('\0') + '\0');
+    if (process.exe !== undefined) symlinkSync(process.exe, join(directory, 'exe'));
     mkdirSync(join(directory, 'fd'));
     for (const [index, inode] of (process.socketInodes ?? []).entries()) {
       symlinkSync(`socket:[${inode}]`, join(directory, 'fd', String(index + 3)));
@@ -60,12 +67,95 @@ function writeTcp(root: string, tcp: string[], tcp6: string[] = []): void {
   writeFileSync(join(root, 'net', 'tcp6'), tcp6.join('\n'));
 }
 
+function makeScanFixture(): string {
+  const root = makeProcRoot([
+    { pid: 200, argv: ['node', 'next'], cwd: 'web-app', socketInodes: [40] },
+  ]);
+  writeTcp(root, [tcpLine(5000, 40)]);
+  return root;
+}
+
+function hang<T>(): Promise<T> {
+  return new Promise<T>(() => {});
+}
+
+function captureOutcome(promise: Promise<unknown>, fallbackMs = 400): Promise<unknown> {
+  return new Promise(resolve => {
+    const timer = setTimeout(() => resolve('hung'), fallbackMs);
+    promise.then(
+      value => {
+        clearTimeout(timer);
+        resolve(value);
+      },
+      error => {
+        clearTimeout(timer);
+        resolve(error);
+      }
+    );
+  });
+}
+
+type StallScenario = {
+  name: string;
+  prepare?: (root: string) => void;
+  options: (root: string) => Partial<PreviewServiceScanOptions>;
+};
+
+function stallScenarios(): StallScenario[] {
+  return [
+    {
+      name: 'listener table read',
+      prepare: root => rmSync(join(root, 'net'), { recursive: true, force: true }),
+      options: () => ({ readFile: () => hang<string>() }),
+    },
+    {
+      name: 'process table directory read',
+      options: root => ({
+        readdir: path => (path === root ? hang<string[]>() : fsReaddir(path)),
+      }),
+    },
+    {
+      name: 'process table file read',
+      options: root => ({
+        readFile: path =>
+          path === join(root, '200', 'stat') ? hang<string>() : fsReadFile(path, 'utf8'),
+      }),
+    },
+    {
+      name: 'process table executable read',
+      options: root => ({
+        readlink: path => (path === join(root, '200', 'exe') ? hang<string>() : fsReadlink(path)),
+      }),
+    },
+    {
+      name: 'fd directory read',
+      options: root => ({
+        readdir: path => (path === join(root, '200', 'fd') ? hang<string[]>() : fsReaddir(path)),
+      }),
+    },
+    {
+      name: 'fd link read',
+      options: root => ({
+        readlink: path =>
+          path === join(root, '200', 'fd', '3') ? hang<string>() : fsReadlink(path),
+      }),
+    },
+    {
+      name: 'cwd link read',
+      options: root => ({
+        readlink: path => (path === join(root, '200', 'cwd') ? hang<string>() : fsReadlink(path)),
+      }),
+    },
+  ];
+}
+
 describe('preview service discovery scanner', () => {
   it('lists tcp and tcp6 listeners, dedupes by port and derives safe names', async () => {
     const root = makeProcRoot([
       {
         pid: 100,
-        argv: ['node', '/usr/local/bin/kilo', 'serve', '--port=0'],
+        argv: ['/usr/local/bin/kilo', 'serve', '--port=0'],
+        exe: '/usr/local/bin/kilo',
         socketInodes: [10],
       },
       {
@@ -105,6 +195,17 @@ describe('preview service discovery scanner', () => {
       { port: 3001, name: 'Next.js', description: 'in web-app' },
       { port: 3002, name: 'Vite', description: 'in frontend' },
       { port: 3003, name: 'HTTP server' },
+    ]);
+  });
+
+  it('does not hide a kilo argv listener with an unlisted executable path', async () => {
+    const root = makeProcRoot([
+      { pid: 200, argv: ['kilo', 'serve'], exe: '/tmp/kilo', socketInodes: [30] },
+    ]);
+    writeTcp(root, [tcpLine(5000, 30)]);
+
+    expect(await scanPreviewServices({ procRoot: root })).toEqual([
+      { port: 5000, name: 'Static server' },
     ]);
   });
 
@@ -203,6 +304,164 @@ describe('preview service discovery scanner', () => {
     expect(error).toBeInstanceOf(PreviewServiceScanTimeoutError);
   });
 
+  it('races stalled listener, ownership and directory reads against the deadline', async () => {
+    for (const scenario of stallScenarios()) {
+      const root = makeScanFixture();
+      scenario.prepare?.(root);
+      const outcome = await captureOutcome(
+        scanPreviewServices({
+          procRoot: root,
+          deadlineMs: 15,
+          ...scenario.options(root),
+        })
+      );
+      if (!(outcome instanceof PreviewServiceScanTimeoutError)) {
+        throw new Error(
+          `${scenario.name}: expected PreviewServiceScanTimeoutError, got ${
+            outcome instanceof Error ? outcome.message : JSON.stringify(outcome)
+          }`
+        );
+      }
+    }
+  });
+
+  it('races stalled listener, ownership and directory reads against AbortSignal', async () => {
+    for (const scenario of stallScenarios()) {
+      const root = makeScanFixture();
+      scenario.prepare?.(root);
+      const controller = new AbortController();
+      const abortTimer = setTimeout(() => controller.abort(), 10);
+      const outcome = await captureOutcome(
+        scanPreviewServices({
+          procRoot: root,
+          signal: controller.signal,
+          ...scenario.options(root),
+        })
+      );
+      clearTimeout(abortTimer);
+      if (!(outcome instanceof PreviewServiceScanTimeoutError)) {
+        throw new Error(
+          `${scenario.name}: expected PreviewServiceScanTimeoutError, got ${
+            outcome instanceof Error ? outcome.message : JSON.stringify(outcome)
+          }`
+        );
+      }
+    }
+  });
+
+  it('stops dispatching procfs reads after cancellation when in-flight reads settle', async () => {
+    const root = makeScanFixture();
+    const reads: string[] = [];
+    let resolveFirst!: (text: string) => void;
+    const outcome = await captureOutcome(
+      scanPreviewServices({
+        procRoot: root,
+        deadlineMs: 15,
+        readFile: path => {
+          reads.push(path);
+          if (reads.length === 1) {
+            return new Promise<string>(resolve => {
+              resolveFirst = resolve;
+            });
+          }
+          return hang<string>();
+        },
+      })
+    );
+    if (!(outcome instanceof PreviewServiceScanTimeoutError)) {
+      throw new Error(
+        `expected PreviewServiceScanTimeoutError, got ${
+          outcome instanceof Error ? outcome.message : JSON.stringify(outcome)
+        }`
+      );
+    }
+    expect(reads).toHaveLength(1);
+    resolveFirst(tcpLine(5000, 40));
+    await new Promise<void>(resolve => setImmediate(resolve));
+    await new Promise<void>(resolve => setImmediate(resolve));
+    expect(reads).toHaveLength(1);
+  });
+
+  it('stops process table reads after cancellation once the root read settles', async () => {
+    const root = makeScanFixture();
+    const controller = new AbortController();
+    const directoryReads: string[] = [];
+    const fileReads: string[] = [];
+    let releaseRoot!: (names: string[]) => void;
+    let rootStarted!: () => void;
+    const started = new Promise<void>(resolve => {
+      rootStarted = resolve;
+    });
+    const scan = scanPreviewServices({
+      procRoot: root,
+      signal: controller.signal,
+      readdir: path => {
+        directoryReads.push(path);
+        if (path !== root) return fsReaddir(path);
+        return new Promise<string[]>(resolve => {
+          releaseRoot = resolve;
+          rootStarted();
+        });
+      },
+      readFile: path => {
+        fileReads.push(path);
+        return fsReadFile(path, 'utf8');
+      },
+    });
+    await started;
+    controller.abort();
+    const rootError = await scan.then(
+      () => undefined,
+      reason => reason
+    );
+    expect(rootError).toBeInstanceOf(PreviewServiceScanTimeoutError);
+    const readsBeforeRelease = fileReads.length;
+    releaseRoot(['200']);
+    await new Promise<void>(resolve => setImmediate(resolve));
+    await new Promise<void>(resolve => setImmediate(resolve));
+    expect(directoryReads).toEqual([root]);
+    expect(fileReads).toHaveLength(readsBeforeRelease);
+    expect(fileReads.some(path => path.startsWith(join(root, '200')))).toBe(false);
+  });
+
+  it('stops process table reads after cancellation once the stat read settles', async () => {
+    const root = makeScanFixture();
+    const controller = new AbortController();
+    const fileReads: string[] = [];
+    let releaseStat!: (text: string) => void;
+    let statStarted!: () => void;
+    const started = new Promise<void>(resolve => {
+      statStarted = resolve;
+    });
+    const statPath = join(root, '200', 'stat');
+    const scan = scanPreviewServices({
+      procRoot: root,
+      signal: controller.signal,
+      readFile: path => {
+        fileReads.push(path);
+        if (path !== statPath) return fsReadFile(path, 'utf8');
+        return new Promise<string>(resolve => {
+          releaseStat = resolve;
+          statStarted();
+        });
+      },
+    });
+    await started;
+    controller.abort();
+    const statError = await scan.then(
+      () => undefined,
+      reason => reason
+    );
+    expect(statError).toBeInstanceOf(PreviewServiceScanTimeoutError);
+    const readsBeforeRelease = fileReads.length;
+    releaseStat('200 (node) S 1 1 1 0');
+    await new Promise<void>(resolve => setImmediate(resolve));
+    await new Promise<void>(resolve => setImmediate(resolve));
+    expect(fileReads.filter(path => path === statPath)).toHaveLength(1);
+    expect(fileReads).toHaveLength(readsBeforeRelease);
+    expect(fileReads.some(path => path.endsWith('/cmdline'))).toBe(false);
+  });
+
   it('removes the deadline abort listener when the scan finishes', async () => {
     const root = makeProcRoot([{ pid: 200, argv: ['node', 'next'], socketInodes: [40] }]);
     writeTcp(root, [tcpLine(5000, 40)]);
@@ -241,5 +500,141 @@ describe('preview service discovery scanner', () => {
       reason => reason
     );
     expect(error).toBeInstanceOf(PreviewServiceScanTimeoutError);
+  });
+
+  it('overlaps process and fd scans while keeping lowest-PID ownership deterministic', async () => {
+    const root = makeProcRoot([
+      { pid: 200, argv: ['node', 'next'] },
+      { pid: 100, argv: ['node', 'vite'] },
+    ]);
+    writeTcp(root, [tcpLine(5000, 70)]);
+
+    let activeReaddir = 0;
+    let peakReaddir = 0;
+    let activeReadlink = 0;
+    let peakReadlink = 0;
+    const pendingReaddir = new Map<string, (names: string[]) => void>();
+    const pendingReadlink = new Map<string, (target: string) => void>();
+    let releaseBothReaddir!: () => void;
+    const bothReaddirStarted = new Promise<void>(resolve => {
+      releaseBothReaddir = resolve;
+    });
+    let releaseLinks!: () => void;
+    const linksStarted = new Promise<void>(resolve => {
+      releaseLinks = resolve;
+    });
+
+    const scan = scanPreviewServices({
+      procRoot: root,
+      readdir: path => {
+        if (path === root) return fsReaddir(path);
+        activeReaddir += 1;
+        peakReaddir = Math.max(peakReaddir, activeReaddir);
+        return new Promise<string[]>(resolve => {
+          pendingReaddir.set(path, names => {
+            activeReaddir -= 1;
+            resolve(names);
+          });
+          if (pendingReaddir.size === 2) releaseBothReaddir();
+        });
+      },
+      readlink: path => {
+        if (!path.includes('/fd/')) return Promise.resolve('/');
+        activeReadlink += 1;
+        peakReadlink = Math.max(peakReadlink, activeReadlink);
+        return new Promise<string>(resolve => {
+          pendingReadlink.set(path, target => {
+            activeReadlink -= 1;
+            resolve(target);
+          });
+          if (pendingReadlink.size === 4) releaseLinks();
+        });
+      },
+    });
+
+    await bothReaddirStarted;
+    expect(peakReaddir).toBeGreaterThan(1);
+    expect(peakReaddir).toBeLessThanOrEqual(16);
+    for (const resolve of pendingReaddir.values()) resolve(['3', '4']);
+    pendingReaddir.clear();
+
+    await linksStarted;
+    expect(peakReadlink).toBeGreaterThan(1);
+    expect(peakReadlink).toBeLessThanOrEqual(32);
+
+    const pathOf = (pid: number, fd: string): string => join(root, String(pid), 'fd', fd);
+    // The higher-PID process resolves its socket first...
+    pendingReadlink.get(pathOf(200, '3'))!('socket:[70]');
+    await Promise.resolve();
+    await Promise.resolve();
+    // ...but the lower-PID process must still win when it resolves later.
+    pendingReadlink.get(pathOf(100, '3'))!('socket:[70]');
+    await Promise.resolve();
+    await Promise.resolve();
+    pendingReadlink.get(pathOf(200, '4'))!('/dev/null');
+    pendingReadlink.get(pathOf(100, '4'))!('/dev/null');
+    pendingReadlink.clear();
+
+    expect(await scan).toEqual([{ port: 5000, name: 'Vite' }]);
+  });
+
+  it('caps in-flight process and fd scans', async () => {
+    const processes = Array.from({ length: 20 }, (_, index) => ({
+      pid: 100 + index,
+      argv: ['node', 'serve'],
+    }));
+    const root = makeProcRoot(processes);
+    // Unowned listener prevents early exit so every candidate process is scanned.
+    writeTcp(root, [tcpLine(5000, 999)]);
+    const fdNames = Array.from({ length: 70 }, (_, index) => String(index + 3));
+
+    let activeReaddir = 0;
+    let peakReaddir = 0;
+    let activeReadlink = 0;
+    let peakReadlink = 0;
+    const pending: Array<() => void> = [];
+    let finished = false;
+
+    const scan = scanPreviewServices({
+      procRoot: root,
+      readdir: path => {
+        if (path === root) return fsReaddir(path);
+        activeReaddir += 1;
+        peakReaddir = Math.max(peakReaddir, activeReaddir);
+        return new Promise<string[]>(resolve => {
+          pending.push(() => {
+            activeReaddir -= 1;
+            resolve(fdNames);
+          });
+        });
+      },
+      readlink: () => {
+        activeReadlink += 1;
+        peakReadlink = Math.max(peakReadlink, activeReadlink);
+        return new Promise<string>(resolve => {
+          pending.push(() => {
+            activeReadlink -= 1;
+            resolve('/dev/null');
+          });
+        });
+      },
+    }).then(services => {
+      finished = true;
+      return services;
+    });
+
+    for (let iteration = 0; iteration < 10_000 && !finished; iteration += 1) {
+      await new Promise<void>(resolve => setImmediate(resolve));
+      if (pending.length > 0) {
+        for (const resolve of pending.splice(0)) resolve();
+      }
+    }
+
+    expect(finished).toBe(true);
+    expect(await scan).toEqual([]);
+    expect(peakReaddir).toBeGreaterThan(1);
+    expect(peakReaddir).toBeLessThanOrEqual(16);
+    expect(peakReadlink).toBeGreaterThan(1);
+    expect(peakReadlink).toBeLessThanOrEqual(32);
   });
 });

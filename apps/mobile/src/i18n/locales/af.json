@@ -211,7 +211,8 @@
         "links": "Skakels",
         "images": "Prente"
       }
-    }
+    },
+    "deleteTitle": "Skrap {{label}}?"
   },
   "language": {
     "restarting": "Herbegin om die taal toe te pas",
@@ -226,15 +227,8 @@
   },
   "login": {
     "welcome": "Welkom",
-    "retrySignIn": "Probeer weer aanmeld",
+    "subtitle": "Meld aan om voort te gaan na Kilo.",
     "logo": "Kilo-logo",
-    "continuingSignIn": "Jou aanmelding gaan voort.",
-    "signInCode": "Jou aanmeldkode:",
-    "signInCodeAccessibility": "Aanmeldkode: {{code}}",
-    "openSignInPageInBrowser": "Maak die aanmeldbladsy in die blaaier oop",
-    "copySignInLink": "Kopieer aanmeldskakel",
-    "cancelSignIn": "Kanselleer aanmelding",
-    "startingSignIn": "Aanmelding begin…",
     "organizationUsesSso": "Jou organisasie gebruik enkelaanmelding.",
     "continueWithSso": "Gaan voort met SSO",
     "useDifferentEmail": "Gebruik 'n ander e-posadres",
@@ -248,11 +242,6 @@
     "codeArrivalHint": "As hierdie adres kwalifiseer, kom die kode binne 'n minuut aan.",
     "verifyCode": "Verifieer kode",
     "resendCode": "Stuur kode weer",
-    "termsPrefix": "Deur voort te gaan, aanvaar jy ons ",
-    "termsInSentence": "Diensvoorwaardes",
-    "terms": "Voorwaardes",
-    "termsConnector": " en ",
-    "termsSuffix": ".",
     "moreSignInOptions": "Meer aanmeldopsies",
     "passkeyCancelled": "Passkey-aanmelding is gekanselleer. Probeer asseblief weer.",
     "passkeyNotFound": "Geen passkey is vir hierdie toestel gestoor nie. Meld eerder aan met Apple, Google of jou e-pos.",
@@ -263,10 +252,10 @@
     "signInCodeExpired": "Jou aanmeldkode het verval. Probeer asseblief weer.",
     "accessDenied": "Toegang is geweier.",
     "codeSent": "Kode gestuur",
-    "accountCreated": "Rekening geskep. Welkom by Kilo.",
     "pleaseEnterEmail": "Voer asseblief jou e-posadres in.",
     "signInCodeField": "Aanmeldkode",
-    "or": "of"
+    "or": "of",
+    "termsLeadIn": "Deur voort te gaan, stem jy in tot:"
   },
   "pendingLink": {
     "description": "'n Rekening gebruik reeds {{email}}. Meld aan met een van sy metodes om {{provider}} by te voeg.",
@@ -274,14 +263,7 @@
     "continueInBrowser": "Gaan voort in die blaaier",
     "startAgain": "Begin weer",
     "expired": "Hierdie versoek om {{provider}} by te voeg het verval.",
-    "noMethods": "Hierdie rekening het geen ander aanmeldmetode nie, dus kan {{provider}} nie bygevoeg word nie.",
-    "linked": "{{provider}} is by jou rekening gevoeg.",
-    "failedExpired": "{{provider}} is nie bygevoeg nie omdat die versoek verval het.",
-    "failedWrongAccount": "{{provider}} is nie bygevoeg nie omdat jy by 'n ander rekening aangemeld het.",
-    "failedAccountAlreadyLinked": "{{provider}} is nie bygevoeg nie omdat dit reeds aan 'n ander rekening gekoppel is.",
-    "failedProviderAlreadyLinked": "{{provider}} is nie bygevoeg nie omdat jou rekening reeds 'n ander {{provider}}-aanmelding het.",
-    "failedLinking": "{{provider}} kon nie by jou rekening gevoeg word nie.",
-    "notAdded": "Jy is aangemeld. {{provider}} is nie by jou rekening gevoeg nie."
+    "noMethods": "Hierdie rekening het geen ander aanmeldmetode nie, dus kan {{provider}} nie bygevoeg word nie."
   },
   "profile": {
     "creditHistorySubtitle": "Aankope, kwitansies en kredietaktiwiteit",
@@ -385,13 +367,6 @@
     },
     "signInMethods": {
       "title": "Aanmeldmetodes",
-      "unlink": "Ontkoppel",
-      "unlinkProvider": "Ontkoppel {{provider}}",
-      "unlinkTitle": "Ontkoppel {{provider}}?",
-      "unlinkMessage": "Jy sal nie meer met {{provider}} kan aanmeld nie. Jou ander metodes bly soos hulle is.",
-      "unlinked": "{{provider}} ontkoppel",
-      "lastMethod": "Jy kan nie jou enigste aanmeldmetode ontkoppel nie. Koppel eers nog 'n metode.",
-      "notLinked": "{{provider}} is nie meer aan jou rekening gekoppel nie.",
       "linkAnother": "Koppel nog 'n verskaffer",
       "linkAnotherSubtitle": "Maak die bladsy met gekoppelde rekeninge op kilo.ai oop",
       "emptyTitle": "Geen aanmeldmetodes nie",
@@ -439,7 +414,6 @@
       "testIncomplete": "Die verskaffer het die toets beëindig voordat dit klaar was. Probeer weer.",
       "testUnsupportedProvider": "Hierdie verskaffer word nie meer ondersteun nie. Verwyder die sleutel.",
       "testUnreadableKey": "Die gestoorde sleutel kon nie gelees word nie. Probeer later weer.",
-      "testDeprecatedProvider": "Hierdie verskaffer is verouderd, dus kan die sleutel daarvan nie getoets word nie.",
       "keyManagedByCodingPlan": "'n Koderingsplan bestuur hierdie verskaffer se sleutel, en die sleutel is alleenlees. Kanselleer die koderingsplan om jou eie sleutel by te voeg.",
       "providerUnavailable": "Hierdie verskaffer is nog nie beskikbaar nie, so jy kan nie 'n sleutel daarvoor byvoeg nie.",
       "testFailed": "Die sleuteltoets het misluk. Probeer weer.",
@@ -456,7 +430,6 @@
       "privateKeyBlockRequired": "Plak die hele sleutelblok, vanaf die BEGIN-lyn tot die END-lyn.",
       "privateKeyEncrypted": "Hierdie sleutelblok is met 'n wagfrase beskerm. Plak 'n diensrekening-sleutel wat geen wagfrase het nie.",
       "names": {
-        "codestral": "Slegs verouderde Codestral",
         "openai": "OpenAI API",
         "openaiChatgpt": "OpenAI (Meld aan met ChatGPT)",
         "xiaomi": "Xiaomi (betaal soos jy gebruik)",
@@ -468,7 +441,17 @@
       "mappingGatewayModel": "Gateway-model-slug",
       "mappingCustomModel": "Ontplooiingsnaam",
       "addMapping": "Voeg koppeling by",
-      "removeMapping": "Verwyder koppeling {{number}}"
+      "removeMapping": "Verwyder koppeling {{number}}",
+      "kiloCreditsFallback": {
+        "title": "Val terug na Kilo-krediete",
+        "descriptionEnabled": "Versoeke wat die organisasie se BYOK-sleutels, lede se ChatGPT-verbindings of Claude-skakel nie kan bedien nie (tempo beperk, kwota uitgeput, of wat misluk), gaan voort op Kilo se eie verskaffers en word aan die organisasie se Kilo-krediete gehef.",
+        "descriptionDisabled": "Versoeke wat die organisasie se BYOK-sleutels, lede se ChatGPT-verbindings of Claude-skakel nie kan bedien nie (tempo beperk, kwota uitgeput, of wat misluk), misluk eerder met 'n fout. Die organisasie se Kilo-krediete word nooit daarvoor gebruik nie.",
+        "scopeNote": "Versoeke vir modelle met geen BYOK-roete nie, of waarvan die sleutels en verbindings ontkoppel is of almal afgeskakel is, gebruik altyd Kilo-krediete. Outomatiese modelle val altyd terug na Kilo-krediete.",
+        "readOnly": "Net organisasie-eienaars en administrateurs kan hierdie instelling verander.",
+        "loadFailed": "Hierdie instelling kon nie gelaai word nie.",
+        "personalDescriptionEnabled": "Versoeke wat jou BYOK-sleutels, ChatGPT-verbinding of Claude-skakel nie kan bedien nie (koersbeperk, kwota uitgeput of wat misluk), gaan voort op Kilo se eie verskaffers en word teen jou Kilo-krediete gehef.",
+        "personalDescriptionDisabled": "Versoeke wat jou BYOK-sleutels, ChatGPT-verbinding of Claude-skakel nie kan bedien nie (koersbeperk, kwota uitgeput of wat misluk), misluk eerder met 'n fout. Jou Kilo-krediete word nooit daarvoor gebruik nie."
+      }
     },
     "dataExport": {
       "title": "Jou data",
@@ -571,6 +554,10 @@
       "chat": "klets",
       "notifications": "kennisgewings",
       "integrations": "integrasies"
+    },
+    "personalAccessTokens": {
+      "title": "Persoonlike toegangstokens",
+      "rowSubtitle": "Maak die persoonlike toegangstokens-bladsy op kilo.ai oop"
     }
   },
   "preferences": {
@@ -1241,6 +1228,7 @@
       "replied": "Antwoord gestuur",
       "empty": "Skryf 'n antwoord en stuur dit dan.",
       "failed": "Kon nie antwoord nie. Tik weer om weer te probeer.",
+      "locked": "Maak Kilo oop om te ontsluit en te antwoord.",
       "unavailable": "Hierdie versoek wag nie meer nie."
     }
   },
@@ -2016,7 +2004,6 @@
     },
     "scopeEntry": {
       "connectDescription": "Installeer die Kilo GitHub-app om Dependabot-waarskuwings outomaties te sinkroniseer en sekuriteitsbevindings in jou bewaarplekke te bestuur.",
-      "connectOwnerOnly": "Vra 'n organisasie-eienaar of administrateur om {{platform}} te koppel.",
       "connectTitle": "Koppel GitHub om te begin",
       "couldNotLoad": "Die Sekuriteitsagent kon nie gelaai word nie.",
       "installApp": "Installeer die GitHub-app",
@@ -2390,9 +2377,6 @@
       "saveAsProfile": "Stoor as profiel",
       "saveProfileDescription": "Stoor die huidige omgewingsveranderlikes en opstelopdragte as 'n herbruikbare profiel.",
       "profileSaved": "Profiel \"{{name}}\" is gestoor",
-      "organizationProfiles": "Organisasie profiele",
-      "personalProfiles": "Persoonlike profiele",
-      "yourProfiles": "Jou profiele",
       "nameTooLong": "Profielnaam is te lank",
       "descriptionTooLong": "Beskrywing is te lank",
       "secretsEncrypted": "Geheime word geïnkripteer voor berging.",
@@ -3053,7 +3037,12 @@
       "discardReviewTitle": "Verwerp hierdie review?",
       "discardReviewMessage": "Jou kommentaar sal verlore gaan.",
       "readOnlyReason": "Hierdie sessie het geen Cloud Agent nie, so review-kommentaar is af.",
-      "noAgentModelReason": "Hierdie sessie het geen agent en model om 'n review te ontvang nie."
+      "noAgentModelReason": "Hierdie sessie het geen agent en model om 'n review te ontvang nie.",
+      "commentVerifying": "Besig om hierdie opmerking teen die nuutste diff te kontroleer…",
+      "commentUnapplied": "Hierdie opmerking stem nie meer met die nuutste diff ooreen nie. Verwyder dit of werk dit by voordat jy dit stuur.",
+      "commentUnverified": "Kon nie hierdie opmerking teen die nuutste diff kontroleer nie.",
+      "commentsNotApplied": "Verwyder of werk opmerkings by wat nie meer met die nuutste diff ooreenstem nie voordat jy dit stuur.",
+      "commentsUnverified": "Kon nie alle opmerkings teen die nuutste diff kontroleer nie. Probeer weer voordat jy dit stuur."
     },
     "autoApprove": {
       "title": "Outo-goedkeuring",
@@ -3099,6 +3088,9 @@
       "condensedLabel": "{{itemCount}} items; {{last}}",
       "condensedLabel_one": "{{itemCount}} item; {{last}}",
       "condensedLabel_other": "{{itemCount}} items; {{last}}"
+    },
+    "childSessionCallback": {
+      "resultTruncated": "Resultaat is afgekap."
     }
   },
   "bootstrap": {
@@ -3314,7 +3306,8 @@
     "couldNotConnectToPlay": "Kon nie met Google Play verbind nie. Gaan jou verbinding na en probeer weer.",
     "productsUnavailablePlay": "Google Play-produkte onbeskikbaar",
     "purchaseDifferentAccountPlay": "Hierdie Google Play-aankoop is nie aan jou Kilo-rekening gekoppel nie. Teken in by die Google-rekening wat vir die aankoop gebruik is, en probeer dan weer.",
-    "purchaseMissingPurchaseToken": "Google Play-aankoop het nie 'n aankoopteken ingesluit nie."
+    "purchaseMissingPurchaseToken": "Google Play-aankoop het nie 'n aankoopteken ingesluit nie.",
+    "shareReferral": "Deel verwysing"
   },
   "consent": {
     "kilo": "Kilo",
@@ -3346,11 +3339,9 @@
     "aiProvidersTitle": "AI-modelverskaffers",
     "gatewayTitle": "Kilo Gateway (ons bedienerstelsel)",
     "crashReportingTitle": "Verslae oor ineenstortings",
-    "crashReportingNote": "Verslae oor ineenstortings bevat geen skermopnames nie, tensy opsionele deling aan is (sien hieronder). Ons neem nooit jou skerm se aansighiërargie vas nie.",
+    "crashReportingNote": "Verslae oor ineenstortings bevat nooit skermopnames of jou skerm se aansighiërargie nie.",
     "productAnalyticsTitle": "Gebruiksontleding",
     "productAnalyticsNote": "Geen inhoud uit opdragte of gesprekke word vir gebruiksontleding gestuur nie.",
-    "errorScreenshotsTitle": "Foutskermkiekies en sessieherhaling",
-    "errorScreenshotsNote": "Teks en afbeeldings word op jou toestel verberg voordat enigiets gestuur word.",
     "installAttributionTitle": "Installasietoeskrywing",
     "voiceTranscriptionTitle": "Stemtranskripsie",
     "retentionPrefix": "Die volledige bewaringstydperke, jou regte en kontakinligting staan in die",
@@ -3388,12 +3379,6 @@
     "productAnalyticsWhat": "Toepgebeurtenisse (oopmaak, skerms wat bekyk is, funksiegebruik), toesteltipe, toepweergawe.",
     "productAnalyticsWhy": "Meet die toep se werkverrigting en verstaan hoe funksies gebruik word.",
     "productAnalyticsWho": "PostHog.",
-    "errorScreenshotsWhat": "Skermkiekies wanneer 'n fout voorkom en opnames van 'n klein steekproef van sessies, met teks en afbeeldings verberg.",
-    "errorScreenshotsWhy": "Sien wat die toep vertoon het toe iets verkeerd geloop het.",
-    "performanceProfilingTitle": "Profilering van prestasie",
-    "performanceProfilingWhat": "CPU-profiel van 'n klein steekproef van sessies, insluitend funksienames en oproepstapels.",
-    "performanceProfilingWhy": "Vind en reg die kode wat die toep stadig maak.",
-    "performanceProfilingNote": "Profiele vang funksienames en oproepstapels vas, nooit jou opdragte of die inhoud van jou gesprekke nie.",
     "installAttributionWhat": "Installasiebron en veldtogidentifiseerders.",
     "installAttributionWhy": "Verstaan watter kanale nuwe gebruikers lok.",
     "installAttributionWho": "AppsFlyer.",
@@ -3555,7 +3540,7 @@
         "dataCollection": {
           "allowed": "Toegelaat",
           "denied": "Geweier",
-          "followSetting": "Volg die uitbreiding se instelling"
+          "followSetting": "Kilo-verstek"
         },
         "region": {
           "us": "$t(organizationModelAccess.region.us)",
@@ -3688,7 +3673,8 @@
       "alreadyMember": "Hierdie persoon is reeds 'n lid van hierdie organisasie.",
       "seatsFull": "Alle plekke is in gebruik ({{used}}/{{total}}). Vra 'n organisasie-eienaar om plekke by te voeg voordat jy meer lede nooi.",
       "seatsFullCanInviteBilling": "Alle plekke is in gebruik ({{used}}/{{total}}). Jy kan steeds faktureringsbestuurders nooi, wat nie 'n plek gebruik nie.",
-      "noSeatsAvailable": "Alle plekke is in gebruik. Vra 'n organisasie-eienaar om plekke by te voeg voordat jy meer lede nooi."
+      "noSeatsAvailable": "Alle plekke is in gebruik. Vra 'n organisasie-eienaar om plekke by te voeg voordat jy meer lede nooi.",
+      "oneTimeLinkNote": "Deel of kopieer hierdie uitnodigingskakel voordat jy toemaak."
     },
     "invoices": {
       "downloadA11y": "Laai faktuur {{number}} af, {{amount}}, {{date}}, {{status}}",
@@ -3764,7 +3750,8 @@
       "ownerAuthority": "Slegs 'n organisasie-eienaar kan eienaars bestuur.",
       "ownRoleChange": "Jy kan nie jou eie rol verander nie.",
       "inviteExpired": "Hierdie uitnodiging het verval.",
-      "inviteAccepted": "Hierdie uitnodiging is reeds aanvaar."
+      "inviteAccepted": "Hierdie uitnodiging is reeds aanvaar.",
+      "childTeamsSummary": "Kinderspanne: {{teams}}"
     },
     "settingsOnWeb": {
       "title": "Organisasie-instellings op die web",
@@ -3879,10 +3866,19 @@
       "processingBlocked": "Verwerking geblokkeer",
       "processingNeedsReview": "Verwerking vereis hersiening",
       "retryHint": "Probeer weer om die Kilo Pass-status te laai."
+    },
+    "memberChildOrgs": {
+      "description": "Wys hierdie ouerlid aan kinderspanne toe.",
+      "emptyDescription": "Hierdie organisasie het nog geen kinderspanne nie.",
+      "emptyTitle": "Geen kinderspanne nie",
+      "permissionDenied": "Slegs 'n organisasie-eienaar, -administrateur of -faktureringsbestuurder kan kinderspanne bestuur.",
+      "roleInChildTeam": "{{role}} in kinderspan",
+      "title": "Kinderspanne"
     }
   },
   "authErrors": {
     "differentOauth": "Daar is reeds 'n rekening met hierdie e-posadres wat 'n ander aanmeldmetode gebruik. Probeer 'n ander metode of gebruik '$t(login.moreSignInOptions)'.",
+    "emailUnverified": "Bevestig jou rekening se e-posadres deur met e-pos of in jou blaaier aan te meld om jou rekening se oordrag te voltooi.",
     "ssoError": "Jou organisasie vereis SSO. Gebruik '$t(login.moreSignInOptions)'.",
     "blocked": "Hierdie rekening is geblokkeer. Kontak asseblief ondersteuning.",
     "signupRateLimited": "Te veel pogings. Probeer asseblief later weer.",
@@ -3900,13 +3896,12 @@
     "admissionRequired": "Jou toestel kan nie geverifieer word nie. Gebruik '$t(login.moreSignInOptions)' om op 'n ander toestel of via die web aan te meld.",
     "default": "Iets het verkeerd geloop. Probeer asseblief weer.",
     "retryableAdmission": "Kon nie hierdie toestel verifieer nie. Probeer weer.",
-    "startSignInFailed": "Kon nie aanmelding begin nie. Probeer asseblief weer.",
     "couldNotOpenBrowser": "Kon nie die blaaier oopmaak nie. Probeer asseblief weer.",
     "signInTimedOut": "Die tyd vir aanmelding het verstryk. Probeer asseblief weer.",
-    "networkError": "Netwerkfout. Probeer asseblief weer.",
-    "accessDeniedByUser": "Die gebruiker het toegang geweier.",
-    "codeExpired": "Die kode het verval.",
-    "tooManySignInAttempts": "Te veel aanmeldpogings. Wag asseblief en probeer weer."
+    "tooManySignInAttempts": "Te veel aanmeldpogings. Wag asseblief en probeer weer.",
+    "emailLinkSent": "Ons het 'n aanmeldskakel na jou e-pos gestuur. Maak dit oop om aan te meld, of gebruik '$t(login.moreSignInOptions)'.",
+    "emailCodesStopped": "Aanmeldkodes is tydelik onbeskikbaar vir hierdie e-posadres. Gebruik die aanmeldskakel in jou inkassie of '$t(login.moreSignInOptions)'.",
+    "grantLimit": "Te veel aktiewe aanmeldings. Meld af op 'n toestel by app.kilo.ai/account/sessions en probeer oor ongeveer 20 minute weer."
   },
   "models": {
     "auto": {
@@ -4987,7 +4982,74 @@
     "historyPartialNotice": "Gebruik voor {{date}} is nog nie beskikbaar nie, so hierdie totale kan onvolledig wees.",
     "historyNotBuiltNotice": "Gebruiksgeskiedenis is nog nie beskikbaar nie.",
     "viewDetails": "Bekyk gebruiksbesonderhede",
-    "orgSelfEntryTitle": "Jou gebruik"
+    "orgSelfEntryTitle": "Jou gebruik",
+    "viewPicker": "Gebruikaansig",
+    "compute": {
+      "title": "Berekeningskoste",
+      "groupPicker": "Groepeer berekeningskoste",
+      "byDay": "Per dag",
+      "bySession": "Per sessie",
+      "payerPersonal": "Persoonlike rekening",
+      "payerNotice": "Betaal deur: {{payer}}. Modelkoste word afsonderlik gelys. Datums gebruik UTC.",
+      "emptyTitle": "Geen berekeningskoste in hierdie tydperk nie.",
+      "truncated": "Meer koste is beskikbaar. Kies 'n korter datumbereik om dit te bekyk.",
+      "sharedSession": "Gedeelde of ongeassigneerde berekening",
+      "unassignedMember": "Ongeassigneerd",
+      "page": "Bladsy {{page}} · Tot 100 rye",
+      "previous": "Vorige",
+      "next": "Volgende",
+      "selectOneOrg": "Kies een organisasie om sy berekeningskoste te ondersoek."
+    },
+    "filters": {
+      "title": "Filtreer gebruik",
+      "open": "Voeg filter by",
+      "dimensionPicker": "Filterdimensie",
+      "directionPicker": "Filterrigting",
+      "exclude": "Sluit uit",
+      "searchPlaceholder": "Soek waardes",
+      "emptyTitle": "Geen ooreenstemmende waardes nie",
+      "emptyDescription": "Probeer 'n ander soektog of dimensie.",
+      "activeFilters": "Aktiewe filters",
+      "removeFilter": "Verwyder filter {{filter}}",
+      "chipInclude": "Sluit {{dimension}} in: {{value}}",
+      "chipExclude": "Sluit {{dimension}} uit: {{value}}",
+      "dimensions": {
+        "feature": "Funksie"
+      }
+    },
+    "breakdown": {
+      "title": "Gedetailleerde uiteensetting",
+      "entrySubtitle": "Sorteerbare gebruikstabel met CSV-uitvoer",
+      "groupBy": "Groepeer volgens",
+      "groupByNone": "Geen groepering nie",
+      "tableTitle": "Gebruikrye",
+      "exportSuccess": "CSV uitgevoer",
+      "exportFailed": "Kon nie CSV uitvoer nie. Probeer weer.",
+      "exportUnavailable": "Deling is nie op hierdie toestel beskikbaar nie.",
+      "exportA11y": "Voer gebruikstabel as CSV uit",
+      "sortBy": "Sorteer volgens {{column}}",
+      "sortAscending": "Sorteer volgens {{column}}, stygend",
+      "sortDescending": "Sorteer volgens {{column}}, dalend",
+      "columnDate": "Datum",
+      "columnHour": "Uur",
+      "columnWeek": "Week",
+      "columnMonth": "Maand",
+      "csvCost": "Koste (USD)",
+      "rowSummary": "{{requests}} versoeke · {{tokens}}",
+      "emptyTitle": "Geen gebruiksdata nie"
+    },
+    "scope": {
+      "title": "Omvang",
+      "allUsage": "Alle gebruik",
+      "myUsage": "My gebruik",
+      "allOrganizations": "Alle organisasies",
+      "myUsageNotice": "Jy sien My gebruik in {{organization}}.",
+      "thisOrganization": "hierdie organisasie",
+      "viewOrgWide": "Bekyk gebruik regoor die organisasie"
+    },
+    "topProjects": "Topprojekte",
+    "topUsers": "Topgebruikers",
+    "unattributed": "Nie toegeskryf nie"
   },
   "integrations": {
     "title": "Integrasies",
@@ -5025,7 +5087,9 @@
       "largeSandbox": "Groot sandbox",
       "earlierActivity": "Vroeëre aktiwiteit",
       "now": "nou",
-      "loadFailed": "Compute-koste kon nie laai nie."
+      "loadFailed": "Compute-koste kon nie laai nie.",
+      "noCharge": "Geen koste nie",
+      "additionalUncharged": "Bykomende compute het teen geen koste geloop."
     },
     "preview": {
       "title": "Maak voorskou oop",
@@ -5171,138 +5235,41 @@
     "statusFailed": "Kon nie stoor nie.",
     "inputTitle": "Veiligheidsreëls vir invoer",
     "inputDescription": "Skandeer elke invoer met Enkrypt AI, insluitend gereedskapresultate. Wanneer Enkrypt nie beskikbaar is nie, word versoeke ongeskandeer gestuur in plaas daarvan om verwerp te word.",
-    "outputTitle": "Veiligheidsreëls vir uitvoer",
-    "outputDescription": "Skandeer antwoorde met Enkrypt AI voordat lede dit ontvang. Af tensy jy dit aanskakel.",
-    "outputUnavailable": "Kilo het nie uitvoerskandering vir hierdie organisasie geaktiveer nie, so antwoorde word nie nagegaan nie en daar is niks om hier te stel nie. Kontak {{supportEmail}} om dit aan te vra.",
     "detectorsHint": "Blokkeer verwerp 'n gevlagde versoek. Slegs aanteken hou rekord daarvan sonder om die versoek te vertraag.",
-    "detectorsHintOutput": "Blokkeer laat 'n gevlagde antwoord misluk. Slegs aanteken hou rekord daarvan sonder om die antwoord te vertraag.",
+    "blockingDelayNotice": "Enkrypt het spoed- en kapasiteitsperke, dus blokkerende skanderings kan versoeke vertraag wat groot is of tydens besige tye gestuur word.",
     "choiceLog": "Slegs aanteken",
     "applyTo": "Pas toe op",
     "applyToAllMembers": "Alle lede",
-    "applyKiloDefault": "Pas Kilo-verstek toe",
-    "applyKiloDefaultEnglishNote": "Kilo se verstekbeleidsteks is in Engels, want die Kilo Gateway pas dit presies toe soos dit geskryf is.",
-    "applyKiloDefaultReplaceMessage": "Kilo se verstekbeleid is in Engels geskryf en vervang wat jy by Beleidsoortreding gestel het. Die teks wat jy in die beleidsteks-veld ingevul het, kan nie herwin word nie.",
     "invalidSavedTitle": "Gestoorde instellings vir invoerdetektors kan nie gelees word nie",
-    "invalidSavedBody": "Versoeke word geblokkeer totdat die invoerdetektors weer gestoor word. Die detektors hieronder begin by Kilo-verstek.",
-    "invalidSavedOutputTitle": "Gestoorde instellings vir uitvoerdetektors kan nie gelees word nie",
-    "invalidSavedOutputBody": "Antwoorde word teruggehou totdat die uitvoerdetektors weer gestoor word. Kies uitvoerdetektors hieronder.",
-    "blockingOutputNote": "'n Blokkerende uitvoerdetektor hou 'n antwoord terug totdat Enkrypt alles nagegaan het. Gebruik Slegs aanteken om die vertraging te vermy.",
+    "invalidSavedBody": "Versoeke word geblokkeer totdat die invoerdetektors weer gestoor word.",
     "inputDetectorRequired": "Skakel minstens een invoerdetektor aan.",
-    "outputDetectorRequired": "Skakel minstens een uitvoerdetektor aan.",
-    "rulesTooMany": "Voeg tot {{max}} reëls by.",
-    "ruleIdRequired": "Voer 'n reël-ID in.",
-    "ruleIdInvalid": "'n Reël-ID kan slegs letters, syfers, punte, koppeltekens en onderstrepe bevat.",
-    "ruleTextRequired": "Beskryf wat die reël verbied of vereis.",
-    "keywordTooLong": "Elke sleutelwoord kan tot {{max}} karakters lank wees.",
-    "topicTooLong": "Elke onderwerp kan tot {{max}} karakters lank wees.",
-    "keywordsTooMany": "Voeg tot {{max}} sleutelwoorde by.",
-    "topicsTooMany": "Voeg tot {{max}} onderwerpe by.",
     "piiEntityRequired": "Kies ten minste een tipe data om op te spoor.",
-    "keywordRequired": "Voeg ten minste een sleutelwoord by.",
-    "topicRequired": "Voeg ten minste een onderwerp by.",
-    "policyTextRequired": "Voer die beleidsteks in.",
-    "ruleRequired": "Voeg ten minste een reël by.",
-    "ruleIdDuplicate": "Elke reël benodig sy eie reël-ID.",
     "piiEntities": "Data om op te spoor",
-    "keywordsLabel": "Sleutelwoorde",
-    "keywordsHint": "Een sleutelwoord per lyn.",
-    "topicsHint": "Een onderwerp per lyn.",
-    "policyFormat": "Beleidsformaat",
-    "policyFormatRules": "Gestruktureerde reëls",
-    "policyFormatRulesDescription": "Een reël per vereiste, met 'n kategorie en ernsgraad. Aanbeveel.",
-    "policyFormatText": "Beleidsteks",
-    "policyFormatTextDescription": "Plak 'n bestaande beleid as gewone teks.",
-    "rulesEmpty": "Nog geen reëls nie. Elke reël beskryf een ding wat invoer nie mag bevat of vra nie.",
-    "addRule": "Voeg reël by",
-    "ruleNumber": "Reël {{number}}",
-    "ruleRemove": "Verwyder reël {{number}}",
-    "ruleIdLabel": "Reël-ID",
-    "ruleNameLabel": "Naam (opsioneel)",
-    "ruleTextLabel": "Reël",
-    "ruleRiskCategory": "Risikokategorie",
-    "ruleApplicability": "Omvang",
-    "ruleFrameworks": "Raamwerke",
     "detector": {
       "promptInjection": {
         "label": "Opdraginspuiting",
         "description": "Spoor pogings op om instruksies te oorskryf of die model te jailbreak."
       },
-      "policyViolation": {
-        "label": "Beleidsoortreding",
-        "description": "Merk invoer wat jou organisasie se beleid oortree, geskryf as teks of reëls.",
-        "descriptionOutput": "Merk antwoorde wat jou organisasie se beleid oortree, geskryf as teks of reëls."
-      },
       "pii": {
         "label": "PII en geheime",
-        "description": "Spoor persoonlike data, aanmeldbewyse, IP-adresse en URL'e op."
-      },
-      "keywords": {
-        "label": "Verbode sleutelwoorde",
-        "descriptionOutput": "Spoor antwoorde op wat enige sleutelwoord bevat wat jy opgee."
-      },
-      "topics": {
-        "label": "Onderwerpe",
-        "descriptionOutput": "Merk antwoorde oor enige onderwerp wat jy opgee."
-      },
-      "toxicity": {
-        "label": "Toksisiteit",
-        "description": "Spoor toksiese, beledigende, dreigende of haatlike taal op."
-      },
-      "nsfw": {
-        "label": "NSFW",
-        "description": "Spoor seksuele of ander inhoud op wat nie vir die werkplek geskik is nie."
-      },
-      "bias": {
-        "label": "Vooroordeel",
-        "description": "Spoor bevooroordeelde of diskriminerende taal op."
+        "description": "{{personalExamples}} {{secretExamples}}"
       }
     },
     "pii": {
+      "apiKeys": "API-sleutels",
+      "contactInformation": "Kontakinligting",
       "personalData": {
         "label": "Persoonlike data",
         "description": "Name, e-posadresse, telefoonnommers."
       },
       "secrets": {
         "label": "Geheime",
-        "description": "API-sleutels, tokens, wagwoorde."
-      },
-      "ipAddress": {
-        "label": "IP-adresse",
-        "description": "IPv4- en IPv6-adresse."
-      },
-      "url": {
-        "label": "URL'e",
-        "description": "Webadresse."
+        "description": "API-sleutels, tokens."
       }
-    },
-    "riskCategory": {
-      "securityFraud": "Sekuriteit en bedrog",
-      "safetyHarm": "Veiligheid en skade",
-      "privacyDataProtection": "Privaatheid en databeskerming",
-      "brandReputationTrust": "Handelsmerk en reputasie",
-      "biasFairnessEthical": "Vooroordeel en billikheid",
-      "legalIpLiability": "Regs- en IE-aanspreeklikheid",
-      "productMisuse": "Produkmisbruik",
-      "performanceQuality": "Werkverrigting en gehalte"
-    },
-    "applicability": {
-      "user": "Gebruikersinvoer",
-      "userAssistant": "Gebruikersinvoer en antwoorde"
-    },
-    "framework": {
-      "hipaa": "HIPAA",
-      "finra": "FINRA",
-      "gdpr": "GDPR",
-      "ccpa": "CCPA",
-      "owasp": "OWASP LLM Top 10 (2025)",
-      "nist": "NIST AI RMF",
-      "euAiAct": "EU se KI-wet",
-      "iso": "ISO/IEC 42001"
     }
   },
   "organizationModelAccess": {
     "enterpriseOnlyTitle": "Ondernemingsfunksie",
-    "enterpriseOnly": "Verskaffers en modelle is op die Enterprise-plan beskikbaar.",
     "readOnly": "Slegs organisasie-eienaars en -administrateurs kan hierdie instellings verander.",
     "loadError": "Verskaffers en modelle kon nie laai nie",
     "tabModels": "Modelle",
@@ -5336,7 +5303,15 @@
       "eu": "Europese Unie",
       "au": "Australië",
       "jp": "Japan"
-    }
+    },
+    "autoRouting": "Outomatiese roetering",
+    "autoRoutingDescription": "Kies hoe Kilo modelle vir Efficient en Frontier kies, en bestuur pasgemaakte roeters vir hierdie organisasie.",
+    "autoRoutingReadOnly": "Slegs organisasie-eienaars, -administrateurs en faktureringsbestuurders kan outomatiese roeteringsinstellings verander. Jy kan dit hier sien.",
+    "autoRoutingModeTitle": "Platform-roeteringsmodus",
+    "autoRoutingModeDescription": "Kies Beste akkuraatheid per dollar, Beste akkuraatheid of Goedkoopste, of erf elke lid se modus.",
+    "customRoutersTitle": "Pasgemaakte roeters",
+    "customRoutersDescription": "Roeteer versoeke oor 'n poel modelle wat jy kies, met inskrywingsstatus en maatstafvordering.",
+    "openAutoRouting": "Maak Outomatiese roetering oop"
   },
   "settingsSearch": {
     "placeholder": "Soek voorkeure",
@@ -5351,5 +5326,397 @@
       "notifications": "waarskuwings|stootkennisgewings",
       "privacy": "ontleding|nasporing"
     }
+  },
+  "codingPlans": {
+    "title": "Koderingsplanne",
+    "profileSubtitle": "Bekyk jou Koderingsplan-intekeninge",
+    "intro": "Verskafferplanne wat met Kilo-krediete betaal word.",
+    "emptyTitle": "Geen Koderingsplanne nie",
+    "emptyDescription": "Koderingsplanne waarop jy inteken, sal hier verskyn.",
+    "sectionLive": "Aktiewe planne",
+    "sectionEnded": "Beëindigde planne",
+    "statusCanceled": "Gekanselleer",
+    "priceMonthly": "{{amount}} per maand",
+    "priceForDays": "{{amount}} elke {{days}} dae",
+    "billingDateEndedAt": "Beëindig op",
+    "billingDateGraceExpires": "Grasieperiode verstryk",
+    "billingDateAccessEnds": "Toegang eindig",
+    "billingDateRenewsAt": "Hernu op",
+    "attentionPastDue": "Betaling moet voor {{date}} herstel word.",
+    "attentionPendingCancellation": "Toegang bly aktief tot {{date}}.",
+    "staleRefresh": "Kon nie jou Koderingsplanne verfris nie."
+  },
+  "ssh": {
+    "title": "SSH",
+    "subtitle": "Koppel aan jou eie bedieners.",
+    "storage": {
+      "lockedTitle": "Ontsluit om SSH te gebruik",
+      "lockedMessage": "Ontsluit jou toestel en probeer dan weer.",
+      "unavailableTitle": "Berging nie beskikbaar nie",
+      "unavailableMessage": "Die app se berging op die toestel kon nie oopgemaak word nie. Herbegin Kilo en probeer dan weer."
+    },
+    "field": {
+      "value": "{{label}}: {{value}}"
+    },
+    "hosts": {
+      "menuTitle": "SSH-keuses",
+      "emptyTitle": "Nog geen gashere nie",
+      "emptyDescription": "Gestoorde gashere maak 'n terminaal op jou bediener oop.",
+      "addHost": "Voeg gasheer by",
+      "importConfig": "Voer in vanaf SSH-konfigurasie",
+      "rowActions": "{{label}}, {{target}}. Maak 'n terminaal oop; druk lank om te wysig en te verwyder.",
+      "viaJump": "via {{label}}",
+      "deleteMessage": "Sy instellings en poortaansture word saam verwyder. Dit kan nie ongedaan gemaak word nie.",
+      "deleteFailed": "Die gasheer kon nie geskrap word nie."
+    },
+    "editor": {
+      "newTitle": "Nuwe gasheer",
+      "editTitle": "Wysig gasheer",
+      "label": "Etiket",
+      "labelPlaceholder": "Tuisbediener",
+      "hostname": "Hostname",
+      "hostnamePlaceholder": "server.example.com",
+      "port": "Poort",
+      "username": "Gebruikersnaam",
+      "password": "Wagwoord",
+      "key": "SSH-sleutel",
+      "interactive": "Interaktief",
+      "passwordPlaceholder": "Word getik wanneer daar gekoppel word, tensy gestoor",
+      "savePassword": "Stoor wagwoord",
+      "savePasswordHint": "Word in die geënkripteerde berging op hierdie toestel gehou.",
+      "chooseKey": "Kies 'n sleutel",
+      "privateKey": "Privaatsleutel",
+      "noKeys": "Nog geen sleutels nie",
+      "jumpHost": "Spronggasheer",
+      "directConnection": "Direkte verbinding",
+      "tmuxAttach": "Heg tmux aan",
+      "tmuxSession": "tmux-sessienaam",
+      "saved": "Gasheer gestoor.",
+      "saveFailed": "Die gasheer kon nie gestoor word nie.",
+      "fieldRequired": "Hierdie veld is verpligtend"
+    },
+    "errors": {
+      "outputLimit": "Die opdrag het meer uitvoer gelewer as wat die toepassing in die geheue kan hou. Herlei die uitvoer na ’n lêer of beperk die opdrag",
+      "bindTaken": "Daardie adres word reeds deur 'n ander oordrag op hierdie gasheer gebruik.",
+      "invalidPort": "Gebruik 'n poort van 1 tot 65535",
+      "invalidCharacters": "Hierdie veld bevat karakters wat nie gebruik kan word nie.",
+      "jumpCycle": "Daardie gasheer spring reeds deur hierdie een."
+    },
+    "import": {
+      "title": "Voer SSH-konfigurasie in",
+      "description": "Plak jou SSH-konfigurasie, of kies die lêer.",
+      "sourceLabel": "SSH-konfigurasie",
+      "chooseFile": "Kies lêer",
+      "preview": "Voorskou",
+      "apply": "Voer gashere in",
+      "imported": "Gashere ingevoer.",
+      "importFailed": "Niks is ingevoer nie.",
+      "nothingDescription": "Hierdie konfigurasie beskryf geen gasheer wat hierdie app kan invoer nie.",
+      "notImported": "Nie ingevoer nie",
+      "needsKey": "Benodig sleutel",
+      "warnNeedsKey": "Sy sleutellêer kan nie ingevoer word nie. Kies 'n sleutel in die redigeerder.",
+      "warnJumpMissing": "{{target}} is nie in die invoer nie, so hierdie gasheer koppel direk.",
+      "warnJumpMultiHop": "Net die eerste spronggasheer word ingevoer.",
+      "warnJumpCycle": "{{target}} spring terug deur hierdie gasheer, so sy sprong is laat vaar.",
+      "warnForward": "'n Aanstuurlyn in hierdie gasheer kon nie gelees word nie.",
+      "skippedNoUsername": "{{alias}} het geen User-lyn nie.",
+      "skippedInvalidPort": "{{alias}} het 'n poort wat nie 'n nommer van 1 tot 65535 is nie.",
+      "unreadableFile": "Daardie lêer kon nie gelees word nie."
+    },
+    "knownHosts": {
+      "title": "Bekende gashere",
+      "emptyTitle": "Nog geen vertroude gashere nie",
+      "emptyDescription": "'n Gasheersleutel word vertrou die eerste keer wat jy daaraan koppel.",
+      "deleteTitle": "Vergeet {{pattern}}?",
+      "deleteMessage": "Die volgende verbinding vra jou weer om sy sleutel te vertrou.",
+      "deleteFailed": "Die gasheersleutel kon nie verwyder word nie.",
+      "deleteLabel": "Vergeet {{pattern}}",
+      "firstTrustedOn": "Vertrou sedert {{date}}"
+    },
+    "session": {
+      "keyPrompt": "Ontsluit om jou SSH-sleutel te gebruik",
+      "connectingStage": "Koppel tans aan {{target}}…",
+      "reconnectingStage": "Koppel weer aan {{target}}, poging {{attempt}}…",
+      "reconnectingTitle": "Koppel weer, poging {{attempt}}",
+      "retryNow": "Probeer nou weer",
+      "backToHosts": "Terug na gashere",
+      "closedTitle": "Sessie het geëindig",
+      "closedDescription": "Hierdie skulp is nie meer oop nie. Begin 'n nuwe een vanaf die lys gashere.",
+      "disconnect": "Ontkoppel",
+      "switcherTitle": "Sessies",
+      "switchTo": "{{label}}, {{state}}",
+      "paste": "Plak",
+      "hideKeyboard": "Versteek sleutelbord",
+      "pasteTitle": "Plak verskeie reëls?",
+      "pasteMultiLine": "Hierdie teks strek oor verskeie reëls en word as een opdrag gestuur.",
+      "hostKeyTitle": "Onbekende gasheersleutel",
+      "hostKeyBody": "Eerste verbinding aan {{pattern}}. Vergelyk hierdie vingerafdruk met dié wat jou bediener aandui voordat jy dit vertrou.",
+      "hostKeyChangedTitle": "Gasheersleutel het verander",
+      "hostKeyChangedBody": "{{pattern}} het 'n ander {{algorithm}}-sleutel aangebied as dié wat hierdie toestel vertrou. Die bediener is dalk herbou, of iets onderskep dalk die verbinding.",
+      "hostKeyTrusted": "Vertrou",
+      "hostKeyOffered": "Nou aangebied",
+      "openKnownHosts": "Open bekende gashere",
+      "passwordBody": "{{label}} het geen gestoorde wagwoord vir hierdie gasheer nie.",
+      "passphraseTitle": "Sleutelwagfrase",
+      "passphrase": "Wagfrase",
+      "passphraseBody": "Ontsluit {{label}} met sy wagfrase.",
+      "unlock": "Ontsluit",
+      "promptsSubmit": "Dien in",
+      "promptLabel": "Antwoord {{index}}",
+      "promptTitle": "Meld aan by die bediener",
+      "state": {
+        "connecting": "Koppel",
+        "hostKey": "Kontroleer gasheersleutel",
+        "reconnecting": "Koppel weer",
+        "prompt": "Wag vir jou antwoord"
+      },
+      "reason": {
+        "network": "Die bediener kon nie bereik word nie.",
+        "timeout": "Die bediener het nie betyds geantwoord nie.",
+        "channelClosed": "Die bediener het die sessie gesluit.",
+        "disconnected": "Die verbinding het verbreek.",
+        "authFailed": "Die bediener het die aanmelding verwerp.",
+        "authCancelled": "Die aanmelding is gekanselleer.",
+        "hostKeyRejected": "Die gasheersleutel is nie vertrou nie.",
+        "unsupportedAlgorithm": "Die bediener en hierdie toestel het geen gemeenskaplike ondersteunde algoritme nie.",
+        "keyParse": "Daardie privaatsleutel kon nie gelees word nie.",
+        "wrongPassphrase": "Daardie wagfrase het nie die sleutel oopgemaak nie.",
+        "protocol": "Die verbinding het misluk voordat die skulp oopgemaak het.",
+        "keyGeneration": "Die sleutel kon nie gegenereer word nie.",
+        "notFound": "Die bediener het niks op daardie pad nie.",
+        "cancelled": "Die sessie is gekanselleer.",
+        "forwarding": "'n Poortaanstuur het misluk, daarom het die sessie gesluit.",
+        "localIo": "Hierdie toestel kon nie die verbinding lees of skryf nie.",
+        "keyMissing": "Die sleutel wat hierdie gasheer gebruik, is nie meer gestoor nie.",
+        "hostMissing": "Hierdie gasheer is geskrap.",
+        "unavailable": "Hierdie bou van die app het geen SSH-ondersteuning nie.",
+        "closed": "Die skulp het afgesluit."
+      },
+      "trustOnce": "Vertrou een keer",
+      "trustAndSave": "Vertrou en stoor",
+      "menuTitle": "Sessieaksies",
+      "notifyWhenIdle": "Stel in kennis wanneer uitset stop",
+      "notifyWhenIdleHint": "Stuur 'n kennisgewing wanneer die opdrag klaarmaak terwyl die program in die agtergrond is.",
+      "commandFinished": "Opdrag voltooi"
+    },
+    "keys": {
+      "generate": "Genereer nuwe sleutel",
+      "name": "Sleutelnaam",
+      "import": "Voer sleutel in",
+      "generateTitle": "Genereer 'n sleutel",
+      "generateDescription": "Die sleutel word op hierdie toestel geskep en verlaat dit nooit nie. Voeg die publieke sleutel by die bediener se gemagtigde sleutels.",
+      "importTitle": "Voer 'n sleutel in",
+      "importDescription": "Plak 'n OpenSSH- of PEM-privaatsleutel, of kies die lêer daarvan.",
+      "fingerprint": "Vingerafdruk",
+      "publicKey": "Publieke sleutel",
+      "share": "Deel sleutel",
+      "copied": "Publieke sleutel gekopieer.",
+      "unreadable": "Daardie sleutel kon nie gelees word nie.",
+      "unsupported": "Hierdie sleutel se algoritme word nie ondersteun nie.",
+      "createdTitle": "Sleutel geskep",
+      "createdDescription": "Voeg hierdie publieke sleutel by die bediener se authorized_keys, en verbind dan met hierdie sleutel.",
+      "copyPublicKey": "Kopieer sleutel"
+    },
+    "backup": {
+      "exportTitle": "Voer geënkripteerde rugsteun uit",
+      "importTitle": "Voer geënkripteerde rugsteun in",
+      "exportDescription": "Alles hieronder word met jou wagfrase geënkripteer. Hou dit apart; dit kan nie herwin word nie.",
+      "importDescription": "Maak 'n Kilo SSH-rugsteun oop om die inhoud daarvan na te gaan voordat jy dit invoer.",
+      "noFile": "Geen rugsteunlêer gekies nie",
+      "confirmPassphrase": "Bevestig wagfrase",
+      "strengthShort": "Gebruik minstens 8 karakters.",
+      "strengthGood": "Goeie lengte · 12 of meer karakters is veiliger",
+      "strengthLong": "Lang wagfrase · hou dit op 'n veilige plek",
+      "mismatch": "Die wagfrases stem nie ooreen nie.",
+      "share": "Enkripteer en deel",
+      "unlock": "Ontsluit rugsteun",
+      "apply": "Voer rugsteun in",
+      "mergeStrategy": "Slaan duplikate oor",
+      "mergeDescription": "Hou gashere met dieselfde etiket, gasheernaam, poort en gebruiker, sleutels met dieselfde vingerafdruk, en bekende gashere met dieselfde patroon en sleutelalgoritme. Ooreenstemmende brokkies en oordragbindings word ook behou.",
+      "conflicts": "Op hierdie toestel behou",
+      "outcomeTitle": "Invoeruitkoms",
+      "toSkip": "Om oor te slaan",
+      "counts": {
+        "hosts": "SSH-gashere",
+        "keys": "Private sleutels",
+        "snippets": "Opdragbrokkies"
+      },
+      "wrongPassphrase": "Daardie wagfrase het nie die rugsteun ontsluit nie. Probeer weer.",
+      "invalidExport": "Hierdie lêer is nie 'n Kilo SSH-rugsteun nie. Kies 'n ander lêer.",
+      "fileError": "Die rugsteunlêer kon nie gelees word nie.",
+      "storageError": "Die rugsteun kon nie gestoor word nie. Niks is ingevoer nie.",
+      "unavailable": "Die geënkripteerde rugsteunbewerking het misluk. Probeer weer.",
+      "empty": "Niks om te rugsteun nie",
+      "previewTitle": "Rugsteuninhoud",
+      "imported": "SSH-rugsteun ingevoer.",
+      "nothingNew": "Alles in hierdie rugsteun is reeds op hierdie toestel."
+    },
+    "keyBar": {
+      "title": "Sleutelbalk",
+      "subtitle": "Sleep 'n sleutel om dit te skuif, of skakel dit af om dit te versteek.",
+      "editHint": "Druk lank om sleutels te kies en te herrangskik",
+      "restoreDefault": "Herstel verstek",
+      "moveUp": "Skuif {{label}} op",
+      "moveDown": "Skuif {{label}} af",
+      "show": "Wys {{label}}",
+      "keepOne": "Ten minste een sleutel bly op die balk.",
+      "loadFailed": "Die sleutelbalk kon nie gelaai word nie."
+    },
+    "sandbox": {
+      "title": "Terminaal",
+      "subtitle": "Wolk-sandkassie",
+      "connectingTitle": "Terminaal word oopgemaak",
+      "connectingMessage": "Koppel aan die sandkassie se dop.",
+      "reconnectingMessage": "Die terminaalverbinding het weggeval. Die sandkassie bly aan die gang.",
+      "stoppedTitle": "Die sandkassie is gestop",
+      "stoppedMessage": "Stuur 'n boodskap in die sessie om dit wakker te maak en probeer dan weer.",
+      "exitedMessage": "Die dop het geëindig. 'n Nuwe terminaal begin 'n nuwe dop.",
+      "newTerminal": "Nuwe terminaal",
+      "disconnectedTitle": "Die terminaal het ontkoppel",
+      "disconnectedMessage": "Die sessie het die terminaal gesluit. Maak dit weer vanuit die sessie oop.",
+      "unavailableTitle": "Terminaal nie beskikbaar nie",
+      "unavailableMessage": "Die sandkassie kon nie 'n terminaal oopmaak nie. Probeer weer vanuit die sessie.",
+      "forbiddenMessage": "Hierdie sessie laat nie 'n interaktiewe terminaal toe nie.",
+      "notFoundMessage": "Hierdie sessie het geen sandkassie wat hierdie rekening kan oopmaak nie."
+    },
+    "sandboxes": {
+      "title": "Kilo-sandkassies",
+      "unnamed": "Naamloos sandkassie",
+      "open": "{{title}}, maak 'n terminaal in sy sandkassie oop"
+    },
+    "snippets": {
+      "title": "Brokkies",
+      "subtitle": "Opdragte is net een tik weg in 'n terminaal.",
+      "manage": "Bestuur brokkies",
+      "emptyTitle": "Nog geen brokkies nie",
+      "emptyDescription": "Stoor 'n opdrag een keer en stuur dit dan vanuit enige terminaal.",
+      "add": "Voeg brokkie by",
+      "newTitle": "Nuwe brokkie",
+      "edit": "Wysig brokkie",
+      "name": "Brokkienaam",
+      "namePlaceholder": "Ontplooi die webapp",
+      "command": "Dopopdrag",
+      "commandPlaceholder": "bv. docker compose up -d",
+      "host": "Beskikbaar op",
+      "everyHost": "Elke gasheer",
+      "appendNewline": "Voer dit dadelik uit",
+      "appendNewlineHint": "Stuur 'n nuwe reël ná die opdrag, sodat dit uitgevoer word in plaas daarvan om by die opdragteken te sit.",
+      "send": "{{label}}, stuur hierdie brokkie",
+      "rowActions": "{{label}}, wysig brokkie",
+      "moveUp": "Skuif op",
+      "moveDown": "Skuif af",
+      "deleteMessage": "Die gestoorde opdrag word van elke terminaal verwyder wat dit aangebied het."
+    },
+    "files": {
+      "title": "Afgeleë lêers",
+      "openAction": "Blaai deur lêers",
+      "openFolder": "Maak gids oop",
+      "kindFolder": "Gids",
+      "openFolderHint": "Maak hierdie gids oop.",
+      "openFileHint": "Maak 'n voorskou oop, of die lêer se aksies.",
+      "currentFolder": "{{name}}, huidige gids",
+      "goUp": "Een gids op",
+      "emptyTitle": "Hierdie gids is leeg",
+      "emptyDescription": "Opgelaaide lêers kom hier tereg.",
+      "errorTitle": "Hierdie gids het nie gelaai nie",
+      "waitingTitle": "Koppel tans vir lêers",
+      "waitingDescription": "Die lêers maak oop sodra die sessie koppel.",
+      "newFolder": "Nuwe gids",
+      "upload": "Laai op",
+      "fromFiles": "Kies lêers",
+      "fromPhotos": "Kies foto's",
+      "invalidFileName": "Ongeldige lêernaam.",
+      "pickFailed": "Die kieser kon nie oopgemaak word nie.",
+      "share": "Deel lêer",
+      "shareFailed": "Die lêer kon nie gedeel word nie.",
+      "preview": "Voorskou lêer",
+      "previewLoading": "Voorskou laai…",
+      "renameTitle": "Hernoem {{name}}",
+      "renameFailed": "Daardie inskrywing kon nie hernoem word nie.",
+      "create": "Skep",
+      "newNameLabel": "Nuwe naam",
+      "nameHasSlash": "'n Naam kan nie 'n skuinsstreep bevat nie.",
+      "createFolderFailed": "Die gids kon nie geskep word nie.",
+      "deleteTitle": "Skrap {{name}}?",
+      "deleteFolderMessage": "Die gids en alles daarin word van die bediener verwyder.",
+      "deleteFileMessage": "Die lêer word van die bediener verwyder.",
+      "deleteFailed": "Daardie inskrywing kon nie geskrap word nie.",
+      "transfers": {
+        "title": "Oordragte",
+        "clear": "Vee voltooides uit",
+        "cancel": "Kanselleer {{name}}",
+        "retry": "Probeer weer {{name}}",
+        "share": "Deel {{name}}",
+        "done": "Gestoor ({{size}})",
+        "active": "{{percent}}% · {{transferred}} van {{total}}",
+        "activeUnknown": "{{size}} oorgedra"
+      },
+      "errors": {
+        "network": "Die verbinding met die bediener het weggeval.",
+        "permission": "Die bediener het dit nie toegelaat nie.",
+        "notFound": "Daardie lêer is nie meer op die bediener nie.",
+        "local": "Die lêer kon nie op hierdie toestel gelees of geskryf word nie.",
+        "cancelled": "Die oordrag is gekanselleer.",
+        "other": "Die oordrag het gestop voordat dit klaargemaak het."
+      }
+    },
+    "forwards": {
+      "title": "Poortoordragte",
+      "add": "Voeg oordrag by",
+      "addTitle": "Nuwe oordrag",
+      "editTitle": "Wysig oordrag",
+      "editAction": "{{name}}, wysig oordrag",
+      "direction": "Rigting",
+      "local": "Plaaslike oordrag",
+      "remote": "Afgeleë oordrag",
+      "localHint": "Luister op hierdie toestel en bereik die bediener se netwerk.",
+      "remoteHint": "Luister op die bediener en lewer aan hierdie toestel.",
+      "localLine": "Plaaslik",
+      "remoteLine": "Afgeleë",
+      "bindHost": "Luisteradres",
+      "bindPort": "Luisterpoort",
+      "destinationHost": "Bestemming-gasheer",
+      "destinationPort": "Bestemmingspoort",
+      "labelPlaceholder": "Webtoepassing",
+      "autoStart": "Begin wanneer die sessie koppel",
+      "autoStartShort": "Outo-begin",
+      "hostRequired": "Voer 'n adres in.",
+      "deleteTitle": "Verwyder {{name}}?",
+      "deleteMessage": "Die oordrag word van hierdie gasheer verwyder.",
+      "emptyTitle": "Nog geen oordragte nie",
+      "emptyDescription": "'n Oordrag bereik 'n poort op die bediener vanaf hierdie toestel.",
+      "saveHostFirst": "Stoor die gasheer om oordragte by te voeg.",
+      "loadFailed": "Die oordragte kon nie gelaai word nie.",
+      "listening": "Luister op poort {{port}}",
+      "startAction": "Begin {{name}}",
+      "stopAction": "Stop {{name}}",
+      "stopped": "Nie aan die gang nie",
+      "openHint": "Maak hierdie oordrag in die blaaier oop.",
+      "manage": "Bestuur oordragte",
+      "errors": {
+        "portUnavailable": "Die bediener het nie daardie poort toegelaat nie.",
+        "other": "Die oordrag het gestop."
+      }
+    },
+    "notification": {
+      "body": "Sessies oop: {{sessions}}",
+      "disconnectAll": "Ontkoppel alles",
+      "sessions": "SSH-sessies"
+    }
+  },
+  "support": {
+    "title": "Ondersteuning",
+    "helpDescription": "Het jy hulp nodig, het jy 'n funksieversoek, of wil jy gesels? E-pos ons en ons sal jou antwoord.",
+    "email": "E-posondersteuning",
+    "emailAddress": "Kontak ons by {{email}}",
+    "installTitle": "Installeer Kilo",
+    "desktop": "Laai Kilo Desktop af",
+    "desktopSubtitle": "Gratis om af te laai vir macOS, Windows en Linux.",
+    "vscode": "VS Code-uitbreiding",
+    "vscodeSubtitle": "Installeer die Kilo Code-uitbreiding vanaf die markplek.",
+    "jetbrains": "JetBrains IDE's",
+    "jetbrainsSubtitle": "Installeer die Kilo Code-inprop vir JetBrains IDE's.",
+    "cliSubtitle": "Installeer die Kilo CLI.",
+    "allOptions": "Bekyk alle installasie-opsies"
   }
 }

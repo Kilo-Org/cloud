@@ -1,3 +1,6 @@
+import { readFileSync } from 'node:fs';
+import { resolve } from 'node:path';
+
 const writeEmailToLocalOutboxMock = jest.fn<Promise<string>, [unknown]>(
   async () => '/repo/dev/logs/emails/message.html'
 );
@@ -21,20 +24,13 @@ jest.mock('@kilocode/web-shared/lib/email-local-outbox', () => ({
 jest.mock('@sentry/nextjs', () => ({
   captureMessage: (...args: unknown[]) => captureMessageMock(...args),
 }));
-jest.mock('@kilocode/web-shared/lib/email-neverbounce', () => ({
-  verifyEmail: jest.fn(async () => true),
-}));
 
 import Mailgun from 'mailgun.js';
 import { installServerSecretRead } from '@kilocode/web-shared/lib/server-secret';
 import { sendAccountDeletionCompletedEmail } from '@kilocode/web-shared/lib/email';
 import { sendStoreCreditWebTipEmail } from '@kilocode/web-shared/lib/store-credit-web-tip-email';
 import { sendAutoRoutingPoolNoticeEmail } from '@kilocode/web-shared/lib/auto-routing-pool-notice-email';
-import { verifyEmail } from '@kilocode/web-shared/lib/email-neverbounce';
-import {
-  getEmailVerificationRecipient,
-  sendViaMailgun,
-} from '@kilocode/web-shared/lib/email-mailgun';
+import { sendViaMailgun } from '@kilocode/web-shared/lib/email-mailgun';
 
 const mailgunConstructorMock = jest.mocked(Mailgun);
 const mailgunInstance = mailgunConstructorMock.mock.results[0]?.value as {
@@ -53,7 +49,6 @@ function latestMessagesCreateMock(): jest.Mock {
 const originalAutomatedTest = process.env.IS_IN_AUTOMATED_TEST;
 const originalNodeEnvironment = process.env.NODE_ENV;
 const originalTargetEnvironment = process.env.VERCEL_TARGET_ENV;
-const originalStagingSink = process.env.STAGING_EMAIL_REDIRECT_TO;
 const originalVercelEnvironment = process.env.VERCEL_ENV;
 const originalAutomatedTestOutbox = process.env.LOCAL_EMAIL_OUTBOX_IN_AUTOMATED_TEST;
 const originalMailgunKey = process.env.MAILGUN_API_KEY;
@@ -68,14 +63,15 @@ function restoreEnvironmentVariable(name: string, value: string | undefined): vo
 
 beforeEach(() => {
   delete process.env.IS_IN_AUTOMATED_TEST;
-  process.env.MAILGUN_API_KEY = 'test-mailgun-key';
+  // Clients are memoized by (key, timeout), so a fresh key per test keeps each
+  // case on its own constructed client.
+  process.env.MAILGUN_API_KEY = `test-mailgun-key-${crypto.randomUUID()}`;
 });
 
 afterEach(() => {
   restoreEnvironmentVariable('IS_IN_AUTOMATED_TEST', originalAutomatedTest);
   restoreEnvironmentVariable('NODE_ENV', originalNodeEnvironment);
   restoreEnvironmentVariable('VERCEL_TARGET_ENV', originalTargetEnvironment);
-  restoreEnvironmentVariable('STAGING_EMAIL_REDIRECT_TO', originalStagingSink);
   restoreEnvironmentVariable('VERCEL_ENV', originalVercelEnvironment);
   restoreEnvironmentVariable('LOCAL_EMAIL_OUTBOX_IN_AUTOMATED_TEST', originalAutomatedTestOutbox);
   restoreEnvironmentVariable('MAILGUN_API_KEY', originalMailgunKey);
@@ -95,6 +91,14 @@ const message = {
 };
 
 describe('Mailgun email boundary', () => {
+  it('pins the Mailgun SDK used by the email boundary', () => {
+    const packageJson = JSON.parse(
+      readFileSync(resolve(__dirname, '../../package.json'), 'utf8')
+    ) as { dependencies: Record<string, string> };
+
+    expect(packageJson.dependencies['mailgun.js']).toBe('14.1.2');
+  });
+
   it('defaults production Reply-To to support without changing the sender', async () => {
     restoreEnvironmentVariable('NODE_ENV', 'production');
     process.env.VERCEL_TARGET_ENV = 'production';
@@ -116,7 +120,6 @@ describe('Mailgun email boundary', () => {
     const key = '  synthetic+key%:/=  ';
     process.env.MAILGUN_API_KEY = key;
 
-    expect(getEmailVerificationRecipient(message.to)).toBe(message.to);
     await expect(sendViaMailgun(message)).resolves.toBe(true);
     expect(mailgunClientMock).toHaveBeenCalledWith({ username: 'api', key });
 
@@ -126,6 +129,7 @@ describe('Mailgun email boundary', () => {
       to: 'customer@example.com',
       subject: 'Transactional message',
       html: '<p>Hello</p>',
+      'o:tracking-clicks': 'no',
     });
   });
 
@@ -193,16 +197,28 @@ describe('Mailgun email boundary', () => {
       'mail.example.test',
       expect.objectContaining({ 'o:tag': 'marketing' })
     );
+    expect(latestMessagesCreateMock().mock.calls[0][1]).not.toHaveProperty('o:tracking-clicks');
 
     await sendAccountDeletionCompletedEmail(message.to);
     const transactionalMessage = latestMessagesCreateMock().mock.calls[0][1];
     expect(transactionalMessage).not.toHaveProperty('o:tag');
+    expect(transactionalMessage).toHaveProperty('o:tracking-clicks', 'no');
+  });
+
+  it('disables click tracking for transactional messages with capability links', async () => {
+    restoreEnvironmentVariable('NODE_ENV', 'production');
+    process.env.VERCEL_TARGET_ENV = 'production';
+
+    await expect(sendViaMailgun(message)).resolves.toBe(true);
+    expect(latestMessagesCreateMock()).toHaveBeenCalledWith(
+      'mail.example.test',
+      expect.objectContaining({ 'o:tracking-clicks': 'no' })
+    );
   });
 
   it('renders the pool notice through the real mail boundary without bypassing provider suppressions', async () => {
     restoreEnvironmentVariable('NODE_ENV', 'production');
     process.env.VERCEL_TARGET_ENV = 'production';
-    jest.mocked(verifyEmail).mockClear();
 
     await expect(
       sendAutoRoutingPoolNoticeEmail({
@@ -219,7 +235,6 @@ describe('Mailgun email boundary', () => {
       })
     ).resolves.toEqual({ sent: true });
 
-    expect(verifyEmail).toHaveBeenCalledWith(message.to, { suppressDiagnostics: true });
     const payload = latestMessagesCreateMock().mock.calls[0][1] as {
       html: string;
       subject: string;
@@ -243,79 +258,14 @@ describe('Mailgun email boundary', () => {
       to: message.to,
       subject: payload.subject,
       html: payload.html,
+      'o:tracking-clicks': 'no',
     });
-  });
-
-  it('does not hand a NeverBounce-rejected pool notice to Mailgun', async () => {
-    restoreEnvironmentVariable('NODE_ENV', 'production');
-    process.env.VERCEL_TARGET_ENV = 'production';
-    jest.mocked(verifyEmail).mockResolvedValueOnce(false);
-    await expect(
-      sendAutoRoutingPoolNoticeEmail({
-        to: message.to,
-        cutoverAt: '2099-11-01T12:00:00.000Z',
-        routers: [{ id: 'personal', modelId: 'kilo-auto/custom/efficient', organization: null }],
-      })
-    ).resolves.toEqual({ sent: false, reason: 'neverbounce_rejected' });
-    expect(mailgunClientMock).not.toHaveBeenCalled();
-  });
-
-  it('never gives Mailgun the external staging recipient or Reply-To', async () => {
-    restoreEnvironmentVariable('NODE_ENV', 'production');
-    process.env.VERCEL_TARGET_ENV = 'staging';
-    process.env.STAGING_EMAIL_REDIRECT_TO = 'staging-email@kilocode.ai';
-
-    expect(getEmailVerificationRecipient(message.to)).toBe('staging-email@kilocode.ai');
-    await expect(sendViaMailgun(message)).resolves.toBe(true);
-
-    expect(latestMessagesCreateMock()).toHaveBeenCalledWith('mail.example.test', {
-      from: 'Kilo Code <hi@app.kilocode.ai>',
-      'h:Reply-To': 'staging-email@kilocode.ai',
-      to: 'staging-email@kilocode.ai',
-      subject: '[STAGING to: customer@example.com] Transactional message',
-      html: '<p>Hello</p>',
-    });
-  });
-
-  it.each([
-    undefined,
-    '',
-    'staging@example.com',
-    'staging@subdomain.kilocode.ai',
-    'staging@kilocode.ai.example.com',
-    'first@kilocode.ai,second@kilocode.ai',
-  ])('fails closed before Mailgun when the staging sink is unsafe: %s', async sink => {
-    restoreEnvironmentVariable('NODE_ENV', 'production');
-    process.env.VERCEL_TARGET_ENV = 'staging';
-    restoreEnvironmentVariable('STAGING_EMAIL_REDIRECT_TO', sink);
-
-    await expect(sendViaMailgun(message)).rejects.toThrow('STAGING_EMAIL_REDIRECT_TO');
-    expect(mailgunClientMock).not.toHaveBeenCalled();
-  });
-
-  it('removes line breaks from the intended recipient in the staging subject', async () => {
-    restoreEnvironmentVariable('NODE_ENV', 'production');
-    process.env.VERCEL_TARGET_ENV = 'staging';
-    process.env.STAGING_EMAIL_REDIRECT_TO = 'staging-email@kilocode.ai';
-
-    await sendViaMailgun({
-      ...message,
-      to: 'customer@example.com\r\nBcc: victim@example.com',
-    });
-
-    expect(latestMessagesCreateMock()).toHaveBeenCalledWith(
-      'mail.example.test',
-      expect.objectContaining({
-        subject: '[STAGING to: customer@example.com Bcc: victim@example.com] Transactional message',
-      })
-    );
   });
 
   it('captures local messages without constructing a Mailgun client', async () => {
     delete process.env.VERCEL_TARGET_ENV;
     restoreEnvironmentVariable('NODE_ENV', 'development');
 
-    expect(getEmailVerificationRecipient(message.to)).toBeNull();
     await expect(sendViaMailgun(message)).resolves.toBe(true);
 
     expect(writeEmailToLocalOutboxMock).toHaveBeenCalledWith(message);
@@ -326,7 +276,6 @@ describe('Mailgun email boundary', () => {
     restoreEnvironmentVariable('NODE_ENV', 'test');
     process.env.VERCEL_TARGET_ENV = 'production';
 
-    expect(getEmailVerificationRecipient(message.to)).toBe(message.to);
     await expect(sendViaMailgun(message)).resolves.toBe(true);
 
     expect(writeEmailToLocalOutboxMock).not.toHaveBeenCalled();
@@ -379,7 +328,7 @@ describe('Mailgun email boundary', () => {
     );
   });
 
-  it.each(['preview', 'development', 'qa'])(
+  it.each(['preview', 'staging', 'development', 'qa'])(
     'suppresses %s without calling Mailgun',
     async target => {
       restoreEnvironmentVariable('NODE_ENV', 'production');
@@ -387,7 +336,6 @@ describe('Mailgun email boundary', () => {
       const read = jest.fn(async () => 'unneeded');
       installServerSecretRead(Object.assign(read, { fromSts: () => true }));
 
-      expect(getEmailVerificationRecipient(message.to)).toBeNull();
       await expect(sendViaMailgun(message)).resolves.toBe(true);
 
       expect(writeEmailToLocalOutboxMock).not.toHaveBeenCalled();

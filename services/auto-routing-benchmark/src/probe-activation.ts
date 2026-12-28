@@ -1,10 +1,10 @@
 import type { AutoRouter } from '@kilocode/auto-routing-contracts';
 import { and, eq, lte, sql } from 'drizzle-orm';
 import { drizzle } from 'drizzle-orm/d1';
-import { PROBE_CASES } from './datasets/probe-cases';
-import { ACTIVE_MEASUREMENT_REVISION, PWD_BASE_CASE_ID } from './measurement-revision';
+import { ACTIVE_MEASUREMENT_REVISION, PROBE_REMEASURE_CASE_IDS } from './measurement-revision';
 import { benchmarkProfiles, probeActivations, profileRemeasures } from './db-schema';
 import { profileFailureResetAssignments } from './profile-failure';
+import { readyProfileSql } from './profile-readiness';
 import { noLiveBenchmarkChunks } from './profile-entry-claims';
 import { dispatchLockHeld } from './scheduler';
 
@@ -18,12 +18,9 @@ export const PROBE_ACTIVATION_REQUESTED_AT = '2026-11-20T00:00:00.000Z';
 
 /**
  * The cases a revision-3 run of a pair already measured re-runs: the probe cuts and the one
- * decider case whose grading changed, mirrored from `minimumCaseRevisions`.
+ * decider case whose grading changed, from the shared remeasure definition.
  */
-export const PROBE_ACTIVATION_CASE_IDS: readonly string[] = [
-  ...PROBE_CASES.map(benchCase => benchCase.id),
-  PWD_BASE_CASE_ID,
-];
+export const PROBE_ACTIVATION_CASE_IDS: readonly string[] = PROBE_REMEASURE_CASE_IDS;
 
 /**
  * Ready pairs queued in `profile_remeasures` by migration `0035_probe_activation`: a run
@@ -165,8 +162,7 @@ export async function applyProbeActivations(
         WHERE ${probeActivations.router} = ${router}
           AND ${probeActivations.required_revision} <= ${revision}
           AND ${probeActivations.action} = 'remeasure'
-          AND ${benchmarkProfiles.status} = 'ready'
-          AND ${benchmarkProfiles.run_id} IS NOT NULL
+          AND ${sql.raw(readyProfileSql('benchmark_profiles'))}
           AND EXISTS (
             SELECT 1 FROM json_each(${caseIds}) AS probe
             WHERE NOT EXISTS (

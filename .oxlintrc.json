@@ -1,7 +1,115 @@
 {
   "$schema": "./node_modules/oxlint/configuration_schema.json",
   "plugins": ["typescript", "nextjs"],
-  "jsPlugins": [{ "name": "drizzle", "specifier": "./oxlint-plugin-drizzle.js" }],
+  "jsPlugins": [
+    { "name": "drizzle", "specifier": "./oxlint-plugin-drizzle.js" },
+    { "name": "credentialed-fetch", "specifier": "./tools/oxlint/credentialed-fetch/index.ts" },
+    { "name": "strict-utf8-json", "specifier": "./tools/oxlint/strict-utf8-json/index.ts" },
+    { "name": "zod-utf8-byte-length", "specifier": "./tools/oxlint/zod-utf8-byte-length/index.ts" },
+    { "name": "canonical-org-uuid", "specifier": "./tools/oxlint/canonical-org-uuid/index.ts" },
+    { "name": "clipboard-write", "specifier": "./tools/oxlint/clipboard-write/index.ts" },
+    {
+      "name": "no-render-browser-globals",
+      "specifier": "./tools/oxlint/no-render-browser-globals/index.ts"
+    },
+    {
+      "name": "cloned-upstream-response",
+      "specifier": "./tools/oxlint/cloned-upstream-response/index.ts"
+    },
+    {
+      "name": "error-narrowing",
+      "specifier": "./tools/oxlint/error-narrowing/index.ts"
+    },
+    {
+      "name": "unique-constraint-cause-chain",
+      "specifier": "./tools/oxlint/unique-constraint-cause-chain/index.ts"
+    },
+    { "name": "a11y-button-name", "specifier": "./tools/oxlint/a11y-button-name/index.ts" },
+    {
+      "name": "new-tab-noopener",
+      "specifier": "./tools/oxlint/new-tab-noopener/index.ts"
+    },
+    {
+      "name": "service-fetch-deadline",
+      "specifier": "./tools/oxlint/service-fetch-deadline/index.ts"
+    },
+    {
+      "name": "service-response-body",
+      "specifier": "./tools/oxlint/service-response-body/index.ts"
+    },
+    {
+      "name": "service-request-body",
+      "specifier": "./tools/oxlint/service-request-body/index.ts"
+    },
+    {
+      "name": "fetch-response-body",
+      "specifier": "./tools/oxlint/fetch-response-body/index.ts"
+    },
+    {
+      "name": "no-abort-signal-timeout",
+      "specifier": "./tools/oxlint/no-abort-signal-timeout/index.ts"
+    },
+    {
+      "name": "guarded-stream-cancel",
+      "specifier": "./tools/oxlint/guarded-stream-cancel/index.ts"
+    },
+    {
+      "name": "no-unguarded-parse-in-math",
+      "specifier": "./tools/oxlint/no-unguarded-parse-in-math/index.ts"
+    },
+    {
+      "name": "trpc-error-http-status",
+      "specifier": "./tools/oxlint/trpc-error-http-status/index.ts"
+    },
+    {
+      "name": "trpc-error-envelope",
+      "specifier": "./tools/oxlint/trpc-error-envelope/index.ts"
+    },
+    {
+      "name": "no-nested-component",
+      "specifier": "./tools/oxlint/no-nested-component/index.ts"
+    },
+    {
+      "name": "web-trpc-error-envelope",
+      "specifier": "./tools/oxlint/web-trpc-error-envelope/index.ts"
+    },
+    {
+      "name": "query-retry-codes",
+      "specifier": "./tools/oxlint/query-retry-codes/index.ts"
+    },
+    {
+      "name": "hono-body-limit",
+      "specifier": "./tools/oxlint/hono-body-limit/index.ts"
+    },
+    {
+      "name": "no-request-origin-redirect",
+      "specifier": "./tools/oxlint/no-request-origin-redirect/index.ts"
+    },
+    {
+      "name": "guarded-web-storage",
+      "specifier": "./tools/oxlint/guarded-web-storage/index.ts"
+    },
+    {
+      "name": "no-script-process-exit",
+      "specifier": "./tools/oxlint/no-script-process-exit/index.ts"
+    },
+    {
+      "name": "pagination-int",
+      "specifier": "./tools/oxlint/pagination-int/index.ts"
+    },
+    {
+      "name": "git-url-normalization",
+      "specifier": "./tools/oxlint/git-url-normalization/index.ts"
+    },
+    {
+      "name": "guarded-request-json",
+      "specifier": "./tools/oxlint/guarded-request-json/index.ts"
+    },
+    {
+      "name": "http-status-408",
+      "specifier": "./tools/oxlint/http-status-408/index.ts"
+    }
+  ],
   "options": {
     "typeAware": true
   },
@@ -117,7 +225,10 @@
     "@next/next/no-head-import-in-document": "error",
     "@next/next/no-script-component-in-head": "error",
     "drizzle/enforce-delete-with-where": ["error", { "drizzleObjectName": ["db", "ctx.db"] }],
-    "drizzle/enforce-update-with-where": ["error", { "drizzleObjectName": ["db", "ctx.db"] }]
+    "drizzle/enforce-update-with-where": ["error", { "drizzleObjectName": ["db", "ctx.db"] }],
+    "drizzle/credential-delete-owner": "error",
+    "no-unguarded-parse-in-math/no-unguarded-parse-in-math": "error",
+    "zod-utf8-byte-length/require-utf8-byte-length": "error"
   },
   "overrides": [
     {
@@ -151,6 +262,689 @@
             "checksVoidReturn": false
           }
         ]
+      }
+    },
+    {
+      // Credentialed fetches must refuse redirects. Tests and fixtures build fake
+      // credentials and transports, so the rule stays off for those trees.
+      "files": [
+        "packages/**/*.ts",
+        "services/uts/src/**/*.ts",
+        "services/security-auto-analysis/src/**/*.ts",
+        "services/auto-routing-benchmark/src/**/*.ts"
+      ],
+      "excludeFiles": [
+        "**/*.test.ts",
+        "**/*.test.tsx",
+        "**/__tests__/**/*.ts",
+        "**/__tests__/**/*.tsx",
+        "**/test/**/*.ts",
+        "**/tests/**/*.ts",
+        "**/fixtures/**/*.ts",
+        "**/*-fixture.ts"
+      ],
+      "rules": {
+        "credentialed-fetch/require-redirect-refusal": "error"
+      }
+    },
+    {
+      // HTTP status classifiers that treat 4xx responses as permanent while
+      // excluding 429 (Too Many Requests) must also exclude 408 (Request
+      // Timeout) so clients can retry timed-out requests. The rule matches
+      // conjunctive permanent-classifier chains; disjunctive retryable
+      // classifiers are deferred, as are the pre-existing production sites
+      // below.
+      "files": ["services/**/*.ts", "apps/web/src/**/*.ts", "packages/**/*.ts"],
+      "excludeFiles": [
+        // Pre-existing production classifiers deferred for separate review.
+        "services/internal-read-proxy/src/upstream.ts",
+        "services/security-auto-analysis/src/gateway-model.ts",
+        "services/cloud-agent-next/scripts/runtime-publish-store.ts",
+        "apps/web/src/lib/integrations/platforms/gitlab/credential-broker-client.ts",
+        "apps/web/src/lib/integrations/platforms/gitlab/project-token-handles.ts",
+        "**/*.test.ts",
+        "**/*.test.tsx",
+        "**/__tests__/**/*.ts",
+        "**/__tests__/**/*.tsx",
+        "**/test/**/*.ts",
+        "**/test/**/*.tsx",
+        "**/tests/**/*.ts",
+        "**/tests/**/*.tsx",
+        "**/fixtures/**/*.ts",
+        "**/fixtures/**/*.tsx",
+        "**/*-fixture.ts",
+        "**/*-fixture.tsx"
+      ],
+      "rules": {
+        "http-status-408/require-408-retryable-with-429": "error"
+      }
+    },
+    {
+      // Verification parsers read protocol bytes with TextDecoder before JSON.parse,
+      // so invalid UTF-8 must fail closed instead of being replaced with U+FFFD.
+      "files": ["packages/verify/src/**/*.ts"],
+      "excludeFiles": [
+        "**/*.test.ts",
+        "**/__tests__/**/*.ts",
+        "**/test/**/*.ts",
+        "**/tests/**/*.ts",
+        "**/fixtures/**/*.ts",
+        "**/*-fixture.ts"
+      ],
+      "rules": {
+        "strict-utf8-json/require-fatal-utf8-decoder": "error"
+      }
+    },
+    {
+      // Client components must not read browser globals during render; those reads
+      // can diverge between server rendering and client hydration. The claw tree is
+      // end-of-life and off-limits to repository tooling, so those files are excluded.
+      "files": ["apps/web/src/**/*.tsx"],
+      "excludeFiles": ["apps/web/src/app/(app)/claw/**/*.tsx"],
+      "rules": {
+        "no-render-browser-globals/no-render-browser-globals": "error"
+      }
+    },
+    {
+      // Organization UUID inputs must canonicalize to lowercase at the boundaries
+      // that already uphold the canonical lowercase UUID contract.
+      "files": [
+        "apps/web/src/routers/auto-routing-router.ts",
+        "apps/web/src/routers/custom-router-benchmarks-router.ts",
+        "apps/web/src/app/api/cloud-agent-next/write-admission/route.ts",
+        "apps/web/src/lib/cloud-agent/workspace-tab-state.ts",
+        "packages/web-shared/src/routers/organizations/utils.ts"
+      ],
+      "rules": {
+        "canonical-org-uuid/require-lowercase-org-uuid": "error"
+      }
+    },
+    {
+      // REST route handlers map TRPCError codes to HTTP statuses only through
+      // getHTTPStatusCodeFromError() or trpcErrorResponse() so every client
+      // refusal keeps its standard status.
+      "files": [
+        "apps/web/src/app/api/auto-routing/mode/route.ts",
+        "apps/web/src/app/api/cloud-agent-next/sessions/stream-ticket/route.ts",
+        "apps/web/src/app/api/code-indexing/delete/route.ts",
+        "apps/web/src/app/api/code-indexing/upsert-by-file/route.ts",
+        "apps/web/src/app/api/upload-cli-session-blob-v2/route.ts"
+      ],
+      "rules": {
+        "trpc-error-http-status/require-standard-status-mapping": "error"
+      }
+    },
+    {
+      // Incoming request bodies are parsed with request.json(), which rejects on
+      // malformed JSON. Every API route handler must handle that rejection via
+      // .catch(...) or await inside try { ... } catch so invalid bodies return a
+      // controlled 4xx response instead of an unhandled error.
+      "files": ["apps/web/src/app/**/route.ts"],
+      "excludeFiles": [
+        "**/*.test.ts",
+        "**/*.test.tsx",
+        "**/__tests__/**/*.ts",
+        "**/__tests__/**/*.tsx",
+        "**/test/**/*.ts",
+        "**/test/**/*.tsx",
+        "**/tests/**/*.ts",
+        "**/tests/**/*.tsx",
+        "**/fixtures/**/*.ts",
+        "**/fixtures/**/*.tsx",
+        "**/*-fixture.ts",
+        "**/*-fixture.tsx"
+      ],
+      "rules": {
+        "guarded-request-json/require-guarded-request-json": "error"
+      }
+    },
+    {
+      // Clipboard writes must handle promise rejections so denied clipboard
+      // access surfaces instead of becoming an unhandled rejection.
+      "files": [
+        "apps/web/src/app/(app)/claw/components/InboundEmailStep.tsx",
+        "apps/web/src/components/CopyableCommand.tsx",
+        "apps/web/src/components/admin/useCopyToClipboard.ts",
+        "apps/web/src/components/organizations/ServiceAccountCredentialsPanel.tsx",
+        "apps/web/src/components/organizations/members/InviteMemberDialog.tsx",
+        "apps/web/src/components/shared/CopyButton.tsx",
+        "apps/web/src/components/shared/CopyMessageButton.tsx"
+      ],
+      "rules": {
+        "clipboard-write/require-rejection-handling": "error"
+      }
+    },
+    {
+      // Cloned upstream responses are inspected without consuming the streamed
+      // response, so whole-body reads on the clone must go through the bounded
+      // error-body reader instead of buffering arbitrary bytes.
+      "files": ["packages/web-shared/src/lib/ai-gateway/**/*.ts", "apps/ai-gateway/src/**/*.ts"],
+      "excludeFiles": [
+        "**/*.test.ts",
+        "**/*.test.tsx",
+        "**/__tests__/**/*.ts",
+        "**/__tests__/**/*.tsx",
+        "**/test/**/*.ts",
+        "**/tests/**/*.ts",
+        "**/fixtures/**/*.ts",
+        "**/*-fixture.ts"
+      ],
+      "rules": {
+        "cloned-upstream-response/no-unbounded-body-read": "error"
+      }
+    },
+    {
+      // An Error-only instanceof guard misses DOMException timeout and abort errors
+      // where DOMException is not an Error subclass, so name checks must accept both.
+      "files": ["packages/web-shared/src/lib/ai-gateway/**/*.ts"],
+      "excludeFiles": [
+        "**/*.test.ts",
+        "**/*.test.tsx",
+        "**/__tests__/**/*.ts",
+        "**/__tests__/**/*.tsx",
+        "**/test/**/*.ts",
+        "**/tests/**/*.ts",
+        "**/fixtures/**/*.ts",
+        "**/*-fixture.ts"
+      ],
+      "rules": {
+        "error-narrowing/no-error-only-abort-timeout-check": "error"
+      }
+    },
+    {
+      // PostgreSQL unique-constraint errors arrive wrapped in DrizzleQueryError,
+      // so a top-level `.constraint` comparison or unique-index message check
+      // misses the violation. Code must walk the bounded `.cause` chain or
+      // delegate to the shared database-error helpers. Tests and fixtures
+      // exercise both wrapped and unwrapped error shapes and stay outside this
+      // rule.
+      "files": ["apps/web/src/**/*.{ts,tsx}"],
+      "excludeFiles": [
+        "**/*.test.ts",
+        "**/*.test.tsx",
+        "**/__tests__/**/*.ts",
+        "**/__tests__/**/*.tsx",
+        "**/test/**/*.ts",
+        "**/test/**/*.tsx",
+        "**/tests/**/*.ts",
+        "**/tests/**/*.tsx",
+        "**/fixtures/**/*.ts",
+        "**/fixtures/**/*.tsx",
+        "**/*-fixture.ts",
+        "**/*-fixture.tsx"
+      ],
+      "rules": {
+        "unique-constraint-cause-chain/require-cause-chain-inspection": "error"
+      }
+    },
+    {
+      // New-tab links and popups must keep noopener and noreferrer so opened
+      // pages cannot reach window.opener. Tests and fixtures exercise invalid
+      // shapes and stay outside this rule.
+      "files": ["apps/web/src/components/organizations/**/*.tsx"],
+      "excludeFiles": [
+        "**/*.test.ts",
+        "**/*.test.tsx",
+        "**/__tests__/**/*.ts",
+        "**/__tests__/**/*.tsx",
+        "**/test/**/*.ts",
+        "**/test/**/*.tsx",
+        "**/tests/**/*.ts",
+        "**/tests/**/*.tsx",
+        "**/fixtures/**/*.ts",
+        "**/fixtures/**/*.tsx",
+        "**/*-fixture.ts",
+        "**/*-fixture.tsx"
+      ],
+      "rules": {
+        "new-tab-noopener/require-noopener-noreferrer": "error"
+      }
+    },
+    {
+      // SQL LIKE/ILIKE patterns must escape `%`, `_` and `\` in user input so
+      // literal search terms match literally instead of acting as wildcards.
+      // Tests and fixtures exercise invalid pattern shapes, and the end-of-life
+      // kiloclaw router is excluded because repository tooling may not edit it.
+      "files": ["apps/web/src/**/*.ts", "apps/web/src/**/*.tsx"],
+      "excludeFiles": [
+        "apps/web/src/routers/kiloclaw-router.ts",
+        "**/*.test.ts",
+        "**/*.test.tsx",
+        "**/__tests__/**/*.ts",
+        "**/__tests__/**/*.tsx",
+        "**/test/**/*.ts",
+        "**/test/**/*.tsx",
+        "**/tests/**/*.ts",
+        "**/tests/**/*.tsx",
+        "**/fixtures/**/*.ts",
+        "**/fixtures/**/*.tsx",
+        "**/*-fixture.ts",
+        "**/*-fixture.tsx"
+      ],
+      "rules": {
+        "drizzle/require-escaped-like-pattern": "error"
+      }
+    },
+    {
+      // Bounded pagination inputs must reject fractional values so non-integers
+      // cannot reach SQL LIMIT/OFFSET clauses. Tests and fixtures exercise
+      // invalid shapes, and end-of-life Kiloclaw routers are excluded because
+      // repository tooling may not edit them.
+      "files": ["apps/web/src/routers/**/*.ts"],
+      "excludeFiles": [
+        "apps/web/src/routers/kiloclaw-router.ts",
+        "apps/web/src/routers/admin-kiloclaw-instances-router.ts",
+        "apps/web/src/routers/admin-kiloclaw-versions-router.ts",
+        "apps/web/src/routers/organizations/organization-kiloclaw-router.ts",
+        "**/*.test.ts",
+        "**/*.test.tsx",
+        "**/__tests__/**/*.ts",
+        "**/__tests__/**/*.tsx",
+        "**/test/**/*.ts",
+        "**/test/**/*.tsx",
+        "**/tests/**/*.ts",
+        "**/tests/**/*.tsx",
+        "**/fixtures/**/*.ts",
+        "**/fixtures/**/*.tsx",
+        "**/*-fixture.ts",
+        "**/*-fixture.tsx"
+      ],
+      "rules": {
+        "pagination-int/require-int": "error"
+      }
+    },
+    {
+      // Icon-only buttons must expose an accessible name so assistive
+      // technology can announce their purpose. End-of-life product trees are
+      // excluded because repository tooling may not edit them.
+      "files": ["apps/web/src/**/*.tsx"],
+      "excludeFiles": [
+        "apps/web/src/app/(app)/claw/**/*.tsx",
+        "apps/web/src/app/admin/components/Kiloclaw*/**/*.tsx",
+        "apps/web/src/app/admin/components/Kiloclaw*.tsx"
+      ],
+      "rules": {
+        "a11y-button-name/require-accessible-name": "error"
+      }
+    },
+    {
+      // Browser localStorage and sessionStorage calls throw when storage is
+      // blocked, restricted, or full. Require a try/catch guard within the same
+      // function so checkout and page flows degrade instead of throwing.
+      // Tests, fixtures, and end-of-life Claw trees stay outside this rule.
+      "files": ["apps/web/src/**/*.{ts,tsx}"],
+      "excludeFiles": [
+        "apps/web/src/app/(app)/claw/**/*.ts",
+        "apps/web/src/app/(app)/claw/**/*.tsx",
+        "apps/web/src/app/admin/components/Kiloclaw*/**/*.tsx",
+        "apps/web/src/app/admin/components/Kiloclaw*.tsx",
+        "apps/web/src/routers/kiloclaw-router.ts",
+        "**/*.test.ts",
+        "**/*.test.tsx",
+        "**/__tests__/**/*.ts",
+        "**/__tests__/**/*.tsx",
+        "**/test/**/*.ts",
+        "**/test/**/*.tsx",
+        "**/tests/**/*.ts",
+        "**/tests/**/*.tsx",
+        "**/fixtures/**/*.ts",
+        "**/fixtures/**/*.tsx",
+        "**/*-fixture.ts",
+        "**/*-fixture.tsx"
+      ],
+      "rules": {
+        "guarded-web-storage/require-try-catch": "error"
+      }
+    },
+    {
+      // Web query error predicates must inspect both flat `data` and serialized
+      // `shape.data` tRPC envelopes, or delegate to getQueryErrorCode().
+      // End-of-life product trees are excluded because repository tooling may
+      // not edit them.
+      "files": ["apps/web/src/**/*.{ts,tsx}"],
+      "excludeFiles": [
+        "apps/web/src/app/(app)/claw/**/*.ts",
+        "apps/web/src/app/(app)/claw/**/*.tsx",
+        "apps/web/src/app/admin/components/Kiloclaw*/**/*.tsx",
+        "apps/web/src/app/admin/components/Kiloclaw*.tsx",
+        "apps/web/src/routers/kiloclaw-router.ts",
+        "**/*.test.ts",
+        "**/*.test.tsx",
+        "**/__tests__/**/*.ts",
+        "**/__tests__/**/*.tsx",
+        "**/test/**/*.ts",
+        "**/test/**/*.tsx",
+        "**/tests/**/*.ts",
+        "**/tests/**/*.tsx",
+        "**/fixtures/**/*.ts",
+        "**/fixtures/**/*.tsx",
+        "**/*-fixture.ts",
+        "**/*-fixture.tsx"
+      ],
+      "rules": {
+        "web-trpc-error-envelope/require-envelope-helper": "error"
+      }
+    },
+    {
+      // React Query retry predicates that filter tRPC error codes through
+      // getQueryErrorCode() must delegate to isRetryableQueryError or
+      // NON_RETRYABLE_QUERY_ERROR_CODES instead of checking a partial subset of
+      // non-retryable codes. End-of-life product trees are excluded because
+      // repository tooling may not edit them.
+      "files": ["apps/web/src/**/*.{ts,tsx}"],
+      "excludeFiles": [
+        "apps/web/src/app/(app)/claw/**/*.ts",
+        "apps/web/src/app/(app)/claw/**/*.tsx",
+        "apps/web/src/app/admin/components/Kiloclaw*/**/*.tsx",
+        "apps/web/src/app/admin/components/Kiloclaw*.tsx",
+        "apps/web/src/routers/kiloclaw-router.ts",
+        "**/*.test.ts",
+        "**/*.test.tsx",
+        "**/__tests__/**/*.ts",
+        "**/__tests__/**/*.tsx",
+        "**/test/**/*.ts",
+        "**/test/**/*.tsx",
+        "**/tests/**/*.ts",
+        "**/tests/**/*.tsx",
+        "**/fixtures/**/*.ts",
+        "**/fixtures/**/*.tsx",
+        "**/*-fixture.ts",
+        "**/*-fixture.tsx"
+      ],
+      "rules": {
+        "query-retry-codes/require-canonical-non-retryable-codes": "error"
+      }
+    },
+    {
+      // Components defined inside another function get a new identity on every
+      // render, so React unmounts and remounts them instead of updating. Tests,
+      // fixtures, and end-of-life Kiloclaw trees stay outside this rule.
+      "files": ["apps/web/src/**/*.tsx"],
+      "excludeFiles": [
+        "**/*.test.ts",
+        "**/*.test.tsx",
+        "**/__tests__/**/*.ts",
+        "**/__tests__/**/*.tsx",
+        "**/test/**/*.ts",
+        "**/test/**/*.tsx",
+        "**/tests/**/*.ts",
+        "**/tests/**/*.tsx",
+        "**/fixtures/**/*.ts",
+        "**/fixtures/**/*.tsx",
+        "**/*-fixture.ts",
+        "**/*-fixture.tsx",
+        "apps/web/src/app/(app)/claw/**/*.tsx",
+        "apps/web/src/app/admin/components/Kiloclaw*/**/*.tsx",
+        "apps/web/src/app/admin/components/Kiloclaw*.tsx"
+      ],
+      "rules": {
+        "no-nested-component/no-nested-component": "error"
+      }
+    },
+    {
+      // Web query error classifiers in cloud-agent-next and subscriptions must
+      // read tRPC envelope fields through the shared helpers so direct `data`
+      // and serialized `shape.data` envelopes are classified consistently.
+      // Tests, fixtures, and the non-tRPC assistant message error reader stay
+      // outside this rule.
+      "files": [
+        "apps/web/src/components/cloud-agent-next/**/*.ts",
+        "apps/web/src/components/cloud-agent-next/**/*.tsx",
+        "apps/web/src/components/subscriptions/**/*.ts",
+        "apps/web/src/components/subscriptions/**/*.tsx"
+      ],
+      "excludeFiles": [
+        "**/*.test.ts",
+        "**/*.test.tsx",
+        "**/__tests__/**/*.ts",
+        "**/__tests__/**/*.tsx",
+        "**/test/**/*.ts",
+        "**/test/**/*.tsx",
+        "**/tests/**/*.ts",
+        "**/tests/**/*.tsx",
+        "**/fixtures/**/*.ts",
+        "**/fixtures/**/*.tsx",
+        "**/*-fixture.ts",
+        "**/*-fixture.tsx",
+        "apps/web/src/components/cloud-agent-next/message-error.ts"
+      ],
+      "rules": {
+        "web-trpc-error-envelope/require-envelope-field-helper": "error"
+      }
+    },
+    {
+      // Outbound fetch calls in the git-token-service must carry an unconditional
+      // abort deadline signal so an unresponsive upstream cannot hang the Worker.
+      "files": ["services/git-token-service/src/**/*.ts"],
+      "excludeFiles": [
+        "**/*.test.ts",
+        "**/*.test.tsx",
+        "**/__tests__/**/*.ts",
+        "**/__tests__/**/*.tsx",
+        "**/test/**/*.ts",
+        "**/tests/**/*.ts",
+        "**/fixtures/**/*.ts",
+        "**/*-fixture.ts"
+      ],
+      "rules": {
+        "service-fetch-deadline/require-abort-deadline": "error"
+      }
+    },
+    {
+      // Outbound fetch and service-binding responses in covered services must be
+      // read through bounded stream helpers so a large or slow upstream body
+      // cannot buffer unbounded bytes.
+      "files": [
+        "services/cloud-agent-next/src/**/*.ts",
+        "services/git-token-service/src/**/*.ts",
+        "services/uts/src/**/*.ts"
+      ],
+      "excludeFiles": [
+        "**/*.test.ts",
+        "**/*.test.tsx",
+        "**/__tests__/**/*.ts",
+        "**/__tests__/**/*.tsx",
+        "**/test/**/*.ts",
+        "**/tests/**/*.ts",
+        "**/fixtures/**/*.ts",
+        "**/*-fixture.ts"
+      ],
+      "rules": {
+        "service-response-body/no-unbounded-body-read": "error"
+      }
+    },
+    {
+      // Incoming HTTP request bodies in cloud-agent-next must be read through
+      // bounded stream helpers so a large or slow request cannot buffer
+      // unbounded bytes. Pre-existing production sites below are deferred for
+      // separate bounded-body migration review.
+      "files": ["services/cloud-agent-next/src/**/*.ts"],
+      "excludeFiles": [
+        "services/cloud-agent-next/src/server.ts",
+        "services/cloud-agent-next/src/aws-stack-proxy/release-health.ts",
+        "**/*.test.ts",
+        "**/*.test.tsx",
+        "**/__tests__/**/*.ts",
+        "**/__tests__/**/*.tsx",
+        "**/test/**/*.ts",
+        "**/tests/**/*.ts",
+        "**/fixtures/**/*.ts",
+        "**/*-fixture.ts"
+      ],
+      "rules": {
+        "service-request-body/no-unbounded-request-body-read": "error"
+      }
+    },
+    {
+      // Hono route handlers that parse JSON request bodies must register
+      // hono/body-limit bodyLimit middleware so a request cannot buffer an
+      // unbounded body. Tests and fixtures exercise invalid shapes and stay
+      // outside this rule.
+      "files": ["services/session-ingest/src/**/*.ts"],
+      "excludeFiles": [
+        "**/*.test.ts",
+        "**/*.test.tsx",
+        "**/__tests__/**/*.ts",
+        "**/__tests__/**/*.tsx",
+        "**/test/**/*.ts",
+        "**/test/**/*.tsx",
+        "**/tests/**/*.ts",
+        "**/tests/**/*.tsx",
+        "**/fixtures/**/*.ts",
+        "**/fixtures/**/*.tsx",
+        "**/*-fixture.ts",
+        "**/*-fixture.tsx"
+      ],
+      "rules": {
+        "hono-body-limit/require-body-limit": "error"
+      }
+    },
+    {
+      // Redirects and Location headers must resolve against the configured app
+      // origin, not the incoming request origin, which differs behind proxies or
+      // wildcard bindings and can drop host-scoped cookies. Tests and fixtures
+      // exercise invalid shapes and stay outside this rule.
+      "files": [
+        "apps/web/src/app/**/*.ts",
+        "apps/web/src/app/**/*.tsx",
+        "apps/web/src/lib/**/*.ts"
+      ],
+      "excludeFiles": [
+        "**/*.test.ts",
+        "**/*.test.tsx",
+        "**/__tests__/**/*.ts",
+        "**/__tests__/**/*.tsx",
+        "**/test/**/*.ts",
+        "**/test/**/*.tsx",
+        "**/tests/**/*.ts",
+        "**/tests/**/*.tsx",
+        "**/fixtures/**/*.ts",
+        "**/fixtures/**/*.tsx",
+        "**/*-fixture.ts",
+        "**/*-fixture.tsx"
+      ],
+      "rules": {
+        "no-request-origin-redirect/no-request-origin-redirect": "error"
+      }
+    },
+    {
+      // Fetch response bodies in cloud-agent-next, encryption, git-token-service,
+      // and UTS must be canceled, consumed, or returned before an early exit so
+      // unread response streams do not leak.
+      "files": [
+        "packages/encryption/src/**/*.ts",
+        "services/cloud-agent-next/src/**/*.ts",
+        "services/git-token-service/src/**/*.ts",
+        "services/uts/src/**/*.ts"
+      ],
+      "excludeFiles": [
+        "**/*.test.ts",
+        "**/*.test.tsx",
+        "**/__tests__/**/*.ts",
+        "**/__tests__/**/*.tsx",
+        "**/test/**/*.ts",
+        "**/tests/**/*.ts",
+        "**/fixtures/**/*.ts",
+        "**/*-fixture.ts"
+      ],
+      "rules": {
+        "fetch-response-body/require-cancel-on-early-exit": "error"
+      }
+    },
+    {
+      // AbortSignal.timeout timers cannot be cancelled in workerd, so they stay
+      // pinned open after the bounded work settles. Use fetchWithTimeout or
+      // withTimeoutSignal from worker-utils instead.
+      "files": ["packages/worker-utils/src/**/*.ts"],
+      "excludeFiles": [
+        "**/*.test.ts",
+        "**/*.test.tsx",
+        "**/__tests__/**/*.ts",
+        "**/__tests__/**/*.tsx",
+        "**/test/**/*.ts",
+        "**/tests/**/*.ts",
+        "**/fixtures/**/*.ts",
+        "**/*-fixture.ts"
+      ],
+      "rules": {
+        "no-abort-signal-timeout/no-abort-signal-timeout": "error"
+      }
+    },
+    {
+      // Awaited stream and response body cancellations can reject when the
+      // stream is already closed, cancelled or errored, so they must handle
+      // rejection without masking the caller's domain error.
+      "files": ["packages/worker-utils/src/**/*.ts"],
+      "excludeFiles": [
+        "**/*.test.ts",
+        "**/*.test.tsx",
+        "**/__tests__/**/*.ts",
+        "**/__tests__/**/*.tsx",
+        "**/test/**/*.ts",
+        "**/tests/**/*.ts",
+        "**/fixtures/**/*.ts",
+        "**/*-fixture.ts"
+      ],
+      "rules": {
+        "guarded-stream-cancel/require-rejection-handling": "error"
+      }
+    },
+    {
+      // Shared observability and cloud-agent-next error classifiers must read
+      // tRPC client errors through the dual-envelope helpers instead of direct
+      // `.data` or `.shape.data` reads. Tests and fixtures exercise invalid
+      // shapes and stay outside this rule.
+      "files": [
+        "packages/web-shared/src/lib/observability/**/*.ts",
+        "apps/web/src/lib/cloud-agent-next/**/*.ts"
+      ],
+      "excludeFiles": [
+        "**/*.test.ts",
+        "**/*.test.tsx",
+        "**/__tests__/**/*.ts",
+        "**/__tests__/**/*.tsx",
+        "**/test/**/*.ts",
+        "**/tests/**/*.ts",
+        "**/fixtures/**/*.ts",
+        "**/*-fixture.ts"
+      ],
+      "rules": {
+        "trpc-error-envelope/require-shape-aware-reader": "error"
+      }
+    },
+    {
+      // Git URL helpers parse clone URLs whose host and `.git` suffix may appear
+      // in any case. Keep suffix handling case-insensitive and lowercase hosts
+      // before comparing them with known git platform hosts.
+      "files": [
+        "packages/worker-utils/src/git-url.ts",
+        "packages/worker-utils/src/gitlab-url.ts",
+        "packages/worker-utils/src/normalize-git-url.ts",
+        "apps/web/src/components/cloud-agent-next/utils/git-utils.ts"
+      ],
+      "rules": {
+        "git-url-normalization/require-case-insensitive-git-suffix": "error",
+        "git-url-normalization/require-lowercase-git-host": "error"
+      }
+    },
+    {
+      // Script modules run through apps/web/src/scripts/index.ts must let the
+      // runner close Drizzle connections and flush piped stdout before exiting
+      // instead of terminating the process directly.
+      "files": ["apps/web/src/scripts/**/*.ts"],
+      "excludeFiles": [
+        "apps/web/src/scripts/index.ts",
+        "**/*.test.ts",
+        "**/*.test.tsx",
+        "**/__tests__/**/*.ts",
+        "**/__tests__/**/*.tsx",
+        "**/test/**/*.ts",
+        "**/tests/**/*.ts",
+        "**/fixtures/**/*.ts",
+        "**/*-fixture.ts"
+      ],
+      "rules": {
+        "no-script-process-exit/no-script-process-exit": "error"
       }
     },
     {
@@ -197,7 +991,6 @@
         "services/git-token-service/**/*.ts",
         "services/gmail-push/**/*.ts",
         "services/kilo-mcp/**/*.ts",
-        "services/kilo-ops/**/*.ts",
         "services/latency-ingest/**/*.ts",
         "services/model-eval-ingest/**/*.ts",
         "services/notifications/**/*.ts",
@@ -271,6 +1064,22 @@
         "@typescript-eslint/no-unsafe-assignment": "off",
         "@typescript-eslint/no-unsafe-return": "off",
         "@typescript-eslint/unbound-method": "off"
+      }
+    },
+    {
+      // Tests and local seeds delete sign-in methods and passkeys to reset fixtures. In production
+      // code every delete, and every call to a helper that deletes them without queuing a UTS
+      // effect (deleteUserPasskeys, anonymizeCloudUserData without capture), carries a disable
+      // comment naming the UTS effect that covers it.
+      "files": [
+        "dev/seed/**/*.ts",
+        "**/*.test.ts",
+        "**/*.test.tsx",
+        "**/__tests__/**/*.ts",
+        "**/__tests__/**/*.tsx"
+      ],
+      "rules": {
+        "drizzle/credential-delete-owner": "off"
       }
     }
   ]

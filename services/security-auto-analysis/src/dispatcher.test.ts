@@ -91,7 +91,7 @@ describe('dispatchDueOwners remediation launch recovery', () => {
       const workerEnv = {
         ...env(),
         SECURITY_AGENT_COMMAND_ACCEPTED_TIMEOUT_MS: acceptedCommandTimeoutMs,
-      };
+      } as unknown as CloudflareEnv;
 
       await dispatchDueOwners(workerEnv, 'dispatch-123');
 

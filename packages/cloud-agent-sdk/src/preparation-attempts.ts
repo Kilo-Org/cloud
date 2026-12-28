@@ -1,3 +1,6 @@
+import { PREPARATION_CANCELLED_MESSAGE } from '@kilocode/app-shared/cloud-agent-error';
+
+import { PREPARATION_STEP_KEYS } from './preparation-steps';
 import type { PreparationAttempt, PreparationStepSnapshot } from './types';
 
 /**
@@ -6,8 +9,8 @@ import type { PreparationAttempt, PreparationStepSnapshot } from './types';
  * cold start happened.
  */
 const SYNTHETIC_PREPARATION_STEPS = new Set<PreparationStepSnapshot['key']>([
-  'sandbox_provision',
-  'sandbox_boot',
+  PREPARATION_STEP_KEYS.sandboxProvision,
+  PREPARATION_STEP_KEYS.sandboxBoot,
 ]);
 
 /**
@@ -27,8 +30,8 @@ export function isNoOpCompletedPreparationAttempt(attempt: PreparationAttempt): 
  * Stop. It stores the reason code itself, so a reader that renders the attempt
  * or the replayed cloud status would otherwise show the raw code as a failure.
  */
-const PREPARATION_CANCELLED_CODE = 'preparation_cancelled';
-const PREPARATION_CANCELLED_MESSAGE = 'Environment preparation was stopped';
+export const PREPARATION_CANCELLED_CODE = 'preparation_cancelled';
+export { PREPARATION_CANCELLED_MESSAGE };
 
 export function isPreparationCancellation(value: string | undefined): boolean {
   if (value === undefined) return false;

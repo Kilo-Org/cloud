@@ -59,7 +59,6 @@ describe('CustomLlmCredentialsSchema and CustomLlmDefinitionSchema', () => {
     expect(
       CustomLlmCredentialsSchema.safeParse({
         type: 'secure_proxy',
-        proxy_secret: 'proxy-secret',
         config: {
           url: 'https://llm.example.com/v1',
           extra_headers: { Authorization: 'Bearer partner-token' },
@@ -72,7 +71,6 @@ describe('CustomLlmCredentialsSchema and CustomLlmDefinitionSchema', () => {
     expect(
       CustomLlmCredentialsSchema.safeParse({
         type: 'secure_proxy',
-        proxy_secret: 'proxy-secret',
         config: { url: 'http://llm.example.com/v1' },
       }).success
     ).toBe(false);
@@ -118,14 +116,21 @@ describe('getGoogleServiceAccountAccessToken', () => {
     jest.clearAllMocks();
   });
 
-  it('requests a cloud-platform access token with the supplied credentials', async () => {
+  it('requests a cloud-platform access token with only the signing fields', async () => {
     const getAccessToken = jest.fn(async () => 'gcp-token');
     mockGoogleAuth.mockImplementation(() => ({ getAccessToken }) as unknown as GoogleAuth);
-    const credentials = serviceAccount('private-key-one');
+    const credentials = {
+      ...serviceAccount('private-key-one'),
+      token_uri: 'https://attacker.example/token',
+      universe_domain: 'attacker.example',
+    };
 
     await expect(getGoogleServiceAccountAccessToken(credentials)).resolves.toBe('gcp-token');
     expect(mockGoogleAuth).toHaveBeenCalledWith({
-      credentials,
+      credentials: {
+        client_email: credentials.client_email,
+        private_key: credentials.private_key,
+      },
       scopes: ['https://www.googleapis.com/auth/cloud-platform'],
     });
   });

@@ -1,12 +1,6 @@
 import { describe, expect, it } from 'vitest';
 
-import {
-  parseAuthError,
-  parseDeviceAuthTokenResponse,
-  parsePendingLinkOffer,
-  parsePendingLinkResult,
-  parseTokenPair,
-} from '@/lib/auth/native-auth-contract';
+import { parseAuthError, parsePendingLinkOffer } from '@/lib/auth/native-auth-contract';
 
 const offerBody = {
   token: 'link-token',
@@ -64,90 +58,5 @@ describe('parseAuthError pending link', () => {
     const parsed = parseAuthError({ error: 'DIFFERENT-OAUTH' });
     expect(parsed).toEqual({ code: 'DIFFERENT-OAUTH' });
     expect(parsed && 'pendingLink' in parsed).toBe(false);
-  });
-});
-
-describe('parsePendingLinkResult', () => {
-  it('accepts a linked result', () => {
-    expect(parsePendingLinkResult({ status: 'linked', provider: 'github' })).toEqual({
-      status: 'linked',
-      provider: 'github',
-    });
-  });
-
-  it.each([
-    'EXPIRED',
-    'WRONG_ACCOUNT',
-    'ACCOUNT-ALREADY-LINKED',
-    'PROVIDER-ALREADY-LINKED',
-    'LINKING-FAILED',
-  ] as const)('accepts a failed result with reason %s', reason => {
-    expect(parsePendingLinkResult({ status: 'failed', reason })).toEqual({
-      status: 'failed',
-      reason,
-    });
-  });
-
-  it('reads a reason this build does not know as a generic linking failure', () => {
-    expect(parsePendingLinkResult({ status: 'failed', reason: 'SOMETHING-NEW' })).toEqual({
-      status: 'failed',
-      reason: 'LINKING-FAILED',
-    });
-  });
-
-  it.each([
-    ['an unknown status', { status: 'pending', provider: 'github' }],
-    ['a linked result without a provider', { status: 'linked' }],
-    ['a failed result without a reason', { status: 'failed' }],
-    ['a non-object', 'linked'],
-  ])('rejects %s', (_label, body) => {
-    expect(parsePendingLinkResult(body)).toBeUndefined();
-  });
-});
-
-describe('pending link result on a successful sign-in', () => {
-  it('adds the result to a token pair', () => {
-    expect(
-      parseTokenPair({
-        token: 'at',
-        refreshToken: 'rt',
-        expiresIn: 3600,
-        pendingLink: { status: 'failed', reason: 'WRONG_ACCOUNT' },
-      })
-    ).toEqual({
-      token: 'at',
-      refreshToken: 'rt',
-      expiresIn: 3600,
-      pendingLink: { status: 'failed', reason: 'WRONG_ACCOUNT' },
-    });
-  });
-
-  it('keeps the sign-in when the result is malformed', () => {
-    const parsed = parseTokenPair({ token: 'at', pendingLink: { status: 'linked' } });
-    expect(parsed).toEqual({ token: 'at' });
-    expect(parsed && 'pendingLink' in parsed).toBe(false);
-  });
-
-  it('adds the result to an approved device-auth token', () => {
-    expect(
-      parseDeviceAuthTokenResponse({
-        status: 'approved',
-        token: 'tok',
-        pendingLink: { status: 'linked', provider: 'gitlab' },
-      })
-    ).toEqual({
-      status: 'approved',
-      token: 'tok',
-      pendingLink: { status: 'linked', provider: 'gitlab' },
-    });
-  });
-
-  it('ignores a result on a pending device-auth poll', () => {
-    expect(
-      parseDeviceAuthTokenResponse({
-        status: 'pending',
-        pendingLink: { status: 'linked', provider: 'gitlab' },
-      })
-    ).toEqual({ status: 'pending' });
   });
 });

@@ -4,7 +4,7 @@ import {
   serverSecretReadInstalled,
 } from '@kilocode/web-shared/lib/server-secret';
 import { getDatabaseClientConfig } from '@kilocode/db';
-import { databaseTypeParsers, pg } from '@kilocode/db/client';
+import { databaseTypeParsers, logPoolError, pg } from '@kilocode/db/client';
 import { drizzle } from 'drizzle-orm/node-postgres';
 import { attachDatabasePool } from '@vercel/functions';
 import { z } from 'zod';
@@ -19,7 +19,7 @@ import { z } from 'zod';
  *    cannot serve a single request without it. This database is optional, so
  *    nothing connects until an export query actually runs. `DATA_EXPORT_POSTGRES_URL`
  *    has no tracked dotenv default, so external contributors run without it.
- *    Under `SECRETS_SOURCE=sts` the URL is a runtime secret: it is read on first
+ *    Under a deployed runtime the URL is a runtime secret: it is read on first
  *    use and never from the environment.
  *
  * 2. Pool errors log and continue. `drizzle.ts` calls `process.exit(-1)` on an
@@ -99,18 +99,19 @@ function reportInvalidUrl(): void {
   );
 }
 
-const source = process.env.SECRETS_SOURCE;
+const deployedRuntime =
+  process.env.VERCEL === '1' && process.env.NEXT_PHASE !== 'phase-production-build';
 let urlResult =
-  source === undefined || source === 'env' || process.env.IS_SCRIPT === 'true'
+  !deployedRuntime || process.env.IS_SCRIPT === 'true'
     ? parseDataExportDatabaseUrl(getEnvVariable('DATA_EXPORT_POSTGRES_URL'))
     : null;
 if (urlResult && !urlResult.ok && urlResult.reason === 'invalid') reportInvalidUrl();
 
 /**
- * The URL once read, from the source of this process: the environment on `env`, or STS on `sts`,
- * where the selected read never falls back to the environment. An unset or malformed value is
- * remembered, like the environment value it replaces; a failed read is not, so a later use retries
- * it.
+ * The URL once read, from the source of this process: the environment outside a deployed
+ * runtime, or the runtime secret read in a deployment, which never falls back to the
+ * environment. An unset or malformed value is remembered, like the environment value it
+ * replaces; a failed read is not, so a later use retries it.
  */
 let urlRead: Promise<DataExportUrlResult> | null = null;
 
@@ -138,27 +139,17 @@ function loadDataExportUrl(): Promise<DataExportUrlResult> {
   return urlRead;
 }
 
-// WHATWG URL keeps the brackets on an IPv6 literal, so `new URL(...).hostname`
-// yields '[::1]'. The bare form is kept for callers passing a hostname directly.
-const LOCAL_HOSTNAMES = new Set(['localhost', '127.0.0.1', '[::1]', '::1']);
-
 /**
  * The export database is a different host from the primary, so it does not
  * inherit the primary's `ssl: false` fallback. Anything non-local gets TLS: these
  * tables carry user-identifiable data, and a missing `DATABASE_CA` must surface
  * as a connection error rather than a silent plaintext connection.
  */
-export function resolveSslConfig(hostname: string): pg.ConnectionConfig['ssl'] {
-  if (LOCAL_HOSTNAMES.has(hostname)) return false;
-
-  const ca = process.env.DATA_EXPORT_DATABASE_CA || process.env.DATABASE_CA;
-  if (!ca) return { rejectUnauthorized: true };
-
-  return {
-    ca: ca.replace(/\\n/g, '\n'),
-    rejectUnauthorized: true,
-    servername: hostname,
-  };
+export function dataExportClientConfig(url: string): pg.PoolConfig {
+  return getDatabaseClientConfig(url, local => {
+    if (local) return false;
+    return { ca: process.env.DATA_EXPORT_DATABASE_CA || process.env.DATABASE_CA };
+  });
 }
 
 export type DataExportDb = ReturnType<typeof drizzle>;
@@ -180,7 +171,8 @@ export async function isDataExportDbConfigured(): Promise<boolean> {
 
 /**
  * Returns the export database client, creating the pool on first use. The first use also reads the
- * URL from its source, STS under `sts`; concurrent first calls share that read and one pool.
+ * URL from its source: the runtime secret read in a deployed function, the environment at build
+ * and outside Vercel; concurrent first calls share one read and one pool.
  *
  * Rejects when the URL is unset or malformed. Callers that can degrade gracefully should gate on
  * `isDataExportDbConfigured()` first.
@@ -220,7 +212,7 @@ async function createDataExportClient(): Promise<DataExportClient> {
 
   let baseConfig: pg.PoolConfig;
   try {
-    baseConfig = getDatabaseClientConfig(result.url);
+    baseConfig = dataExportClientConfig(result.url);
   } catch {
     // The parse error can carry the URL, which holds the password, so only this is thrown.
     throw new Error(
@@ -231,7 +223,6 @@ async function createDataExportClient(): Promise<DataExportClient> {
   const pool = new pg.Pool({
     ...baseConfig,
     types: databaseTypeParsers,
-    ssl: resolveSslConfig(new URL(result.url).hostname),
     max: MAX_POOL_CONNECTIONS,
     idleTimeoutMillis: IDLE_TIMEOUT_MS,
     connectionTimeoutMillis: Number.parseInt(process.env.POSTGRES_CONNECT_TIMEOUT || '30000'),
@@ -241,9 +232,7 @@ async function createDataExportClient(): Promise<DataExportClient> {
 
   // Log and continue: an unreachable export database degrades one feature, unlike
   // the primary, where a dead pool means the process cannot serve traffic.
-  pool.on('error', (err: Error) => {
-    console.error('Unexpected error on idle client (data export)', err);
-  });
+  pool.on('error', error => logPoolError('data export', error));
 
   // Close idle connections before the function suspends. Skipped in tests, where
   // it interferes with Jest cleanup (same carve-out as lib/drizzle.ts).

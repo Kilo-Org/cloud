@@ -62,8 +62,12 @@ export function ggufDownloads({
   let loadFailed = false;
   let snapshot: GgufDownloadsSnapshot = { models, download: null, failure, loadFailed };
   const listeners = new Set<() => void>();
+  let cancelProgress: () => void = () => undefined;
 
   const publish = () => {
+    // A lifecycle publish supersedes any queued progress: a stale trailing flush
+    // must never land after pause, cancel, failure, verifying, or completion.
+    cancelProgress();
     const download = active === undefined ? null : downloadProgress(active);
     snapshot = { models, download, failure, loadFailed };
     notifySubscribers(listeners);
@@ -185,6 +189,7 @@ export function ggufDownloads({
   };
 
   const onProgress = createProgressReporter({ storage, activeDownload: () => active, publish });
+  cancelProgress = onProgress.cancel;
 
   /** A resume the server refused: drop the partial file and download it again from zero. */
   const restart = (download: Active) => {
@@ -336,10 +341,6 @@ export function ggufDownloads({
         discard(download);
         publish();
       }
-    },
-    dismissFailure: () => {
-      failure = null;
-      publish();
     },
     remove: async (fileId: string) => {
       // Same list, same rule: a removal rewrites the index it could not read.

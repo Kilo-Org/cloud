@@ -13,6 +13,7 @@ import {
 } from '@/components/ui/icons';
 import {
   isPreparationCancellation,
+  PREPARATION_STEP_KEYS,
   type PreparationAttempt,
   type PreparationStepSnapshot,
 } from '@kilocode/cloud-agent-sdk';
@@ -22,6 +23,7 @@ import { Text } from '@/components/ui/text';
 import { i18n } from '@/i18n';
 import { formatNumber } from '@/lib/format';
 import { ROW_TARGET_CLASS } from '@/lib/a11y/tap-target';
+import { useTransitionAnnouncement } from '@/lib/a11y/status-announcement';
 import { useThemeColors } from '@/lib/hooks/use-theme-colors';
 import { cn } from '@/lib/utils';
 
@@ -36,6 +38,7 @@ import {
   hasReportedCommandFailure,
   incompleteRestoreText,
   preparationGroupExpandedByDefault,
+  workspaceResetText,
 } from './preparation-group-state';
 import { hasStepDetails, PreparationStepDetails } from './preparation-step-details';
 
@@ -45,8 +48,6 @@ const ROW_TOUCH_SLOP = { top: 5, bottom: 5 } as const;
 const STEP_CARET_SIZE = 14;
 /** The status column of a child row: every drawn mark fits this box. */
 const STEP_STATUS_SIZE = 16;
-/** Start commands carry no "Setup command N" wording; the command text names them. */
-const START_COMMANDS_STEP_KEY = 'start_commands';
 
 export function PreparationGroup({ attempt }: { attempt: PreparationAttempt }) {
   const { t } = useTranslation();
@@ -62,6 +63,12 @@ export function PreparationGroup({ attempt }: { attempt: PreparationAttempt }) {
     );
   }, [attempt.id, attempt.status, incompleteReport, reportedFailure]);
   const copy = groupCopy(attempt, incompleteReport, t);
+  // Retained completed/failed rows and recycled cells stay silent; only a
+  // title change on an attempt that mounted running is a transition to state.
+  useTransitionAnnouncement(copy.title, {
+    active: attempt.status === 'running',
+    resetKey: attempt.id,
+  });
   // The header names one step — the restore report, or the stage that failed —
   // so the body does not list that step under the same words again. It keeps
   // that step's own evidence instead, which the row would otherwise be the only
@@ -172,6 +179,10 @@ type GroupCopy = {
   stopped: boolean;
 };
 
+function plainCopy(title: string): GroupCopy {
+  return { title, detail: undefined, namedStep: undefined, stopped: false };
+}
+
 /**
  * What a group's header says, and the step it has thereby already named. The
  * restore status owns both when the attempt carries it. Otherwise the header
@@ -197,21 +208,15 @@ function groupCopy(
       stopped: false,
     };
   }
+  const resetText = workspaceResetText(attempt);
+  if (resetText !== undefined) {
+    return { title: resetText, detail: undefined, namedStep: undefined, stopped: false };
+  }
   if (attempt.status === 'running') {
-    return {
-      title: t('agentChat.preparation.preparingEnvironment'),
-      detail: undefined,
-      namedStep: undefined,
-      stopped: false,
-    };
+    return plainCopy(t('agentChat.preparation.preparingEnvironment'));
   }
   if (attempt.status === 'completed') {
-    return {
-      title: t('agentChat.preparation.preparationComplete'),
-      detail: undefined,
-      namedStep: undefined,
-      stopped: false,
-    };
+    return plainCopy(t('agentChat.preparation.preparationComplete'));
   }
   const cancelled =
     isPreparationCancellation(attempt.safeError) ||
@@ -219,12 +224,7 @@ function groupCopy(
       step => step.status === 'failed' && isPreparationCancellation(step.safeError)
     );
   if (cancelled) {
-    return {
-      title: t('agentChat.session.stopped'),
-      detail: undefined,
-      namedStep: undefined,
-      stopped: true,
-    };
+    return { ...plainCopy(t('agentChat.session.stopped')), stopped: true };
   }
   const stage = failedStageStep(attempt);
   if (stage !== undefined) {
@@ -238,12 +238,7 @@ function groupCopy(
     };
   }
   if (attempt.safeError === undefined || attempt.safeError === '') {
-    return {
-      title: t('agentChat.preparation.preparationFailed'),
-      detail: undefined,
-      namedStep: undefined,
-      stopped: false,
-    };
+    return plainCopy(t('agentChat.preparation.preparationFailed'));
   }
   const sentence = splitFailureSentence(preparationErrorText(attempt.safeError, t));
   return { title: sentence.title, detail: sentence.detail, namedStep: undefined, stopped: false };
@@ -281,7 +276,7 @@ function PreparationStepRow({
   const hasDetails = hasStepDetails(step, true);
   const cancelled = isPreparationCancellation(step.safeError);
   const label =
-    step.kind === 'setup_command' && phaseKey === START_COMMANDS_STEP_KEY
+    step.kind === 'setup_command' && phaseKey === PREPARATION_STEP_KEYS.startCommands
       ? (step.command ?? preparationStepLabel(step, t))
       : (setupCommandLabel(step, t) ?? preparationStepLabel(step, t));
   const DetailsIcon = expanded ? ChevronUp : ChevronDown;

@@ -6,6 +6,7 @@ import { DOWNLOAD_HOLD_STATE_KEY } from '../../src/shared/browser-download-hold-
 import { LOCAL_AGENT_ERROR_CODES } from '../../src/shared/local-agents/jsonrpc';
 import { DISPOSE_BROWSER_CALLER_MESSAGE } from '../../src/shared/tab-debugger';
 import { ONCE_DOWNLOAD_PATH, startDownloadFixture } from './download-fixture';
+import { withFixtureCleanups } from './fixture-cleanup';
 import { mockKiloApi } from './kilo-api-fixture';
 import { startFakeHub } from './local-agents-hub-fixture';
 import { activateTab, openPairedAgentSession } from './local-agents-fixture';
@@ -108,7 +109,10 @@ const readHoldRecord = (page: Page): Promise<unknown> =>
  * every write of the session has already landed, so the assertions read one whole record
  * rather than one caught mid-write.
  */
-const settledHoldRecord = async (page: Page): Promise<unknown> => {
+const settledHoldRecord = async (
+  page: Page,
+  settled: (value: unknown) => boolean = () => true
+): Promise<unknown> => {
   const read = async (): Promise<string> => JSON.stringify(await readHoldRecord(page));
   let previous = await read();
 
@@ -120,7 +124,11 @@ const settledHoldRecord = async (page: Page): Promise<unknown> => {
     const next = await read();
 
     if (next === previous) {
-      return JSON.parse(previous) as unknown;
+      const value = JSON.parse(previous) as unknown;
+
+      if (settled(value)) {
+        return value;
+      }
     }
 
     previous = next;
@@ -174,17 +182,19 @@ const expectNothingSaved = async (downloadsPath: string): Promise<void> => {
 
 test('a session whose browser caller was disposed keeps no tab or approval of its own', async () => {
   test.setTimeout(180_000);
-  const fixture = await startDownloadFixture();
-  const hub = await startFakeHub();
-  const launch = await launchRealDownloadBrowser();
-  const { context, downloadsPath, extensionId } = launch;
-  await mockKiloApi(context, {});
-  await context.addInitScript({
-    content:
-      "Object.defineProperty(chrome.permissions, 'request', { value: () => Promise.resolve(true) });",
-  });
-
-  try {
+  await withFixtureCleanups(async cleanups => {
+    const fixture = await startDownloadFixture();
+    cleanups.push(() => fixture.close());
+    const hub = await startFakeHub();
+    cleanups.push(() => hub.close());
+    const launch = await launchRealDownloadBrowser();
+    cleanups.push(() => launch.close());
+    const { context, downloadsPath, extensionId } = launch;
+    await mockKiloApi(context, {});
+    await context.addInitScript({
+      content:
+        "Object.defineProperty(chrome.permissions, 'request', { value: () => Promise.resolve(true) });",
+    });
     const sidePanel = await context.newPage();
     const agentPage = await context.newPage();
 
@@ -222,13 +232,19 @@ test('a session whose browser caller was disposed keeps no tab or approval of it
 
     expect(token).not.toBe('');
 
-    const beforeDispose = await settledHoldRecord(sidePanel);
+    const beforeDispose = await settledHoldRecord(
+      sidePanel,
+      record => holdRecordOf(record)[session.sessionHandle] !== undefined
+    );
 
     // 2. The session's browser caller is disposed, which ends the session's downloads: the
     // Record holds nothing for it from here on. The tab group stays, so the next call is admitted.
     const released = await disposeBrowserCaller(sidePanel, session);
 
-    const afterDispose = await settledHoldRecord(sidePanel);
+    const afterDispose = await settledHoldRecord(
+      sidePanel,
+      record => holdRecordOf(record)[session.sessionHandle] === undefined
+    );
 
     // The dispose reached the session the guarded call ran in, and the record holds nothing for
     // It from here on. Its `released` count is the leases the caller still held, and a call gives
@@ -276,9 +292,5 @@ test('a session whose browser caller was disposed keeps no tab or approval of it
 
     // The repeat's own request is answered with a page, so no file was written at all.
     await expectNothingSaved(downloadsPath);
-  } finally {
-    await launch.close();
-    await hub.close();
-    await fixture.close();
-  }
+  });
 });

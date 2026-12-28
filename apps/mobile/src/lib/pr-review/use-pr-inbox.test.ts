@@ -15,6 +15,7 @@ type InboxPage = { items: unknown[]; nextCursor: string | null };
 type LooseOptions = {
   enabled?: boolean;
   staleTime?: number;
+  retry?: boolean;
   maxPages?: number;
   getNextPageParam?: (lastPage: InboxPage) => string | undefined;
 };
@@ -31,8 +32,8 @@ function makeTrpc() {
   } as unknown as Trpc;
 }
 
-function build(enabled: boolean): LooseOptions {
-  return buildPrInboxQueryOptions(makeTrpc(), enabled) as unknown as LooseOptions;
+function build(enabled: boolean, options?: { retry?: boolean }): LooseOptions {
+  return buildPrInboxQueryOptions(makeTrpc(), enabled, options) as unknown as LooseOptions;
 }
 
 describe('buildPrInboxQueryOptions', () => {
@@ -57,5 +58,11 @@ describe('buildPrInboxQueryOptions', () => {
 
   it('caps the inbox at 20 pages', () => {
     expect(build(true).maxPages).toBe(20);
+  });
+
+  it('marks a speculative first page non-retryable only when asked', () => {
+    expect(build(true, { retry: false }).retry).toBe(false);
+    expect(build(true, { retry: true }).retry).toBeUndefined();
+    expect(build(true).retry).toBeUndefined();
   });
 });

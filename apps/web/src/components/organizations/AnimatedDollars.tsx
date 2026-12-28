@@ -20,7 +20,7 @@ export function AnimatedDollars({ dollars, className }: AnimatedMicrodollarsProp
       prefix="$"
       separator=","
       preserveValue
-      className={cn(className, colorClass)}
+      className={cn('tabular-nums', className, colorClass)}
     />
   );
 }

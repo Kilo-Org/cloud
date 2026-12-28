@@ -7,6 +7,7 @@ import { i18n } from '@/i18n';
 import { cloudAgentFileLabel } from '@kilocode/app-shared/cloud-agent';
 import { formatNumber } from '@/lib/format';
 
+import { type RemoteMcpToolView } from '@/lib/chat/remote-mcp-state';
 import { type SessionModelOption } from '@/lib/hooks/use-session-model-options';
 
 import { CompactionSeparator } from './compaction-separator';
@@ -35,6 +36,7 @@ type PartRendererProps = {
   defaultReasoningExpanded?: boolean;
   onOpenChildSession?: OpenChildSession;
   modelOptions?: SessionModelOption[];
+  resolveRemoteMcpView?: (toolName: string) => RemoteMcpToolView | undefined;
 };
 
 export function PartRenderer({
@@ -45,6 +47,7 @@ export function PartRenderer({
   defaultReasoningExpanded,
   onOpenChildSession,
   modelOptions,
+  resolveRemoteMcpView,
 }: Readonly<PartRendererProps>) {
   const { t } = useTranslation();
   if (!partRendersContent(part)) {
@@ -66,6 +69,7 @@ export function PartRenderer({
           renderPart={props => <PartRenderer {...props} />}
           onOpenChildSession={onOpenChildSession}
           modelOptions={modelOptions}
+          resolveRemoteMcpView={resolveRemoteMcpView}
         />
       </MessageErrorBoundary>
     );

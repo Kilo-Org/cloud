@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useId, useRef, useState } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { toast } from 'sonner';
 import { Button } from '@/components/ui/button';
@@ -14,6 +14,8 @@ import {
 import {
   clientConfigurationFields,
   newNamedPolicy,
+  organizationLockChange,
+  organizationLockField,
   type NamedPolicyEditorValue,
   type NamedPolicyKind,
 } from './named-policy-ui';
@@ -22,6 +24,28 @@ type ClientConfiguration = Extract<
   NamedPolicyEditorValue,
   { kind: 'client_configuration' }
 >['document'];
+
+const EMPTY_POLICY_ID = '00000000-0000-0000-0000-000000000000';
+
+function isNotFoundError(error: unknown) {
+  if (typeof error !== 'object' || error === null) return false;
+  const candidate = error as {
+    code?: unknown;
+    data?: { code?: unknown };
+    shape?: { data?: { code?: unknown } };
+  };
+  return (
+    candidate.code === 'NOT_FOUND' ||
+    candidate.data?.code === 'NOT_FOUND' ||
+    candidate.shape?.data?.code === 'NOT_FOUND'
+  );
+}
+
+function incompatiblePolicyMessage(schemaVersion: number, activeSchemaVersion: number) {
+  return schemaVersion === activeSchemaVersion
+    ? `This schema ${schemaVersion} policy cannot be edited because its document is invalid.`
+    : `This schema ${schemaVersion} policy cannot be edited while schema ${activeSchemaVersion} is active.`;
+}
 
 export function NamedPolicyEditorPanel({
   organizationId,
@@ -35,11 +59,67 @@ export function NamedPolicyEditorPanel({
   onClose: () => void;
 }) {
   const api = useTRPC().organizations.groups.adminPermissionPolicy;
-  const list = useQuery(api.list.queryOptions({ organizationId }));
+  const isEdit = policyId !== null;
+  const list = useQuery({
+    ...api.list.queryOptions({ organizationId }),
+    enabled: !isEdit,
+  });
+  const selected = useQuery({
+    ...api.get.queryOptions({ organizationId, policyId: policyId ?? EMPTY_POLICY_ID }),
+    enabled: isEdit,
+  });
   const queryClient = useQueryClient();
-  const invalidate = () => queryClient.invalidateQueries({ queryKey: api.pathKey() });
+  const invalidate = () => {
+    void queryClient.invalidateQueries({ queryKey: api.pathKey() });
+  };
   const create = useMutation(api.create.mutationOptions({ onSuccess: invalidate }));
   const update = useMutation(api.update.mutationOptions({ onSuccess: invalidate }));
+
+  if (isEdit) {
+    if (selected.isError) {
+      return (
+        <p role="alert" className="type-body text-muted-foreground p-5">
+          {isNotFoundError(selected.error) ? 'Policy not found.' : 'Unable to load policy.'}
+        </p>
+      );
+    }
+    if (!selected.data) {
+      return (
+        <p role="status" className="type-body text-muted-foreground p-5">
+          Loading policy...
+        </p>
+      );
+    }
+    const response = selected.data;
+    const policy = response.policy;
+    const existing =
+      policy.compatible && policy.schema_version === response.activeSchemaVersion
+        ? policy
+        : undefined;
+    if (!existing) {
+      return (
+        <p role="alert" className="type-body text-muted-foreground p-5">
+          {incompatiblePolicyMessage(policy.schema_version, response.activeSchemaVersion)}
+        </p>
+      );
+    }
+    return (
+      <NamedPolicyEditorForm
+        policy={existing}
+        storedOrganizationLock={existing.restrict_to_organization === true}
+        organizationLocksEnabled={response.organizationLocksEnabled === true}
+        readOnly={!response.writesEnabled}
+        busy={create.isPending || update.isPending}
+        submitLabel="Save changes"
+        onSubmit={async ({ kind: _kind, schema_version: _schemaVersion, ...policy }) => {
+          await update.mutateAsync({ organizationId, policyId: existing.id, ...policy });
+          toast.success('Policy saved.');
+          onClose();
+        }}
+        onClose={onClose}
+      />
+    );
+  }
 
   if (list.isError) {
     return (
@@ -55,32 +135,18 @@ export function NamedPolicyEditorPanel({
       </p>
     );
   }
-  const existing = policyId ? list.data.policies.find(policy => policy.id === policyId) : undefined;
-  if (policyId && !existing) {
-    return (
-      <p role="alert" className="type-body text-muted-foreground p-5">
-        Policy not found.
-      </p>
-    );
-  }
 
   return (
     <NamedPolicyEditorForm
-      policy={existing ?? newNamedPolicy(defaultKind, list.data.policies)}
-      selectNameOnOpen={!existing}
+      policy={newNamedPolicy(defaultKind, list.data.policies)}
+      storedOrganizationLock={false}
+      organizationLocksEnabled={list.data.organizationLocksEnabled === true}
+      readOnly={!list.data.writesEnabled}
+      selectNameOnOpen
       busy={create.isPending || update.isPending}
-      submitLabel={existing ? 'Save changes' : 'Create policy'}
-      onSubmit={async policy => {
-        if (existing) {
-          await update.mutateAsync({
-            organizationId,
-            policyId: existing.id,
-            name: policy.name,
-            document: policy.document,
-          });
-        } else {
-          await create.mutateAsync({ organizationId, ...policy });
-        }
+      submitLabel="Create policy"
+      onSubmit={async ({ kind, schema_version: _schemaVersion, ...policy }) => {
+        await create.mutateAsync({ organizationId, kind, ...policy });
         toast.success('Policy saved.');
         onClose();
       }}
@@ -89,8 +155,110 @@ export function NamedPolicyEditorPanel({
   );
 }
 
-export function NamedPolicyEditorForm({
+export function NamedPolicyDraftEditorPanel({
+  organizationId,
+  policyId,
   policy,
+  onApply,
+  onClose,
+}: {
+  organizationId: string;
+  policyId: string;
+  policy?: NamedPolicyEditorValue & { id: string };
+  onApply: (policy: NamedPolicyEditorValue) => void;
+  onClose: () => void;
+}) {
+  const api = useTRPC().organizations.groups.adminPermissionPolicy;
+  const hasDraft = policy !== undefined;
+  const list = useQuery({
+    ...api.list.queryOptions({ organizationId }),
+    enabled: hasDraft,
+    refetchOnMount: false,
+  });
+  const fetched = useQuery({
+    ...api.get.queryOptions({ organizationId, policyId }),
+    enabled: !hasDraft,
+  });
+
+  if (policy !== undefined) {
+    if (list.isError) {
+      return (
+        <p role="alert" className="type-body text-muted-foreground p-5">
+          Unable to load policy.
+        </p>
+      );
+    }
+    if (!list.data) {
+      return (
+        <p role="status" className="type-body text-muted-foreground p-5">
+          Loading policy...
+        </p>
+      );
+    }
+    const response = list.data;
+    const storedOrganizationLock =
+      response.policies.find(saved => saved.id === policyId)?.restrict_to_organization === true;
+    return (
+      <NamedPolicyEditorForm
+        policy={policy}
+        storedOrganizationLock={storedOrganizationLock}
+        organizationLocksEnabled={response.organizationLocksEnabled === true}
+        readOnly={!response.writesEnabled}
+        submitLabel="Apply"
+        onSubmit={edited => {
+          onApply(edited);
+          onClose();
+        }}
+        onClose={onClose}
+      />
+    );
+  }
+
+  if (fetched.isError) {
+    return (
+      <p role="alert" className="type-body text-muted-foreground p-5">
+        {isNotFoundError(fetched.error) ? 'Policy not found.' : 'Unable to load policy.'}
+      </p>
+    );
+  }
+  if (!fetched.data) {
+    return (
+      <p role="status" className="type-body text-muted-foreground p-5">
+        Loading policy...
+      </p>
+    );
+  }
+
+  const { policy: fetchedPolicy, activeSchemaVersion } = fetched.data;
+  if (!fetchedPolicy.compatible || fetchedPolicy.schema_version !== activeSchemaVersion) {
+    return (
+      <p role="alert" className="type-body text-muted-foreground p-5">
+        {incompatiblePolicyMessage(fetchedPolicy.schema_version, activeSchemaVersion)}
+      </p>
+    );
+  }
+
+  return (
+    <NamedPolicyEditorForm
+      policy={fetchedPolicy}
+      storedOrganizationLock={fetchedPolicy.restrict_to_organization === true}
+      organizationLocksEnabled={fetched.data.organizationLocksEnabled === true}
+      readOnly={!fetched.data.writesEnabled}
+      submitLabel="Apply"
+      onSubmit={edited => {
+        onApply(edited);
+        onClose();
+      }}
+      onClose={onClose}
+    />
+  );
+}
+
+function NamedPolicyEditorForm({
+  policy,
+  storedOrganizationLock,
+  organizationLocksEnabled,
+  readOnly = false,
   selectNameOnOpen = false,
   busy = false,
   submitLabel,
@@ -98,6 +266,9 @@ export function NamedPolicyEditorForm({
   onClose,
 }: {
   policy: NamedPolicyEditorValue;
+  storedOrganizationLock: boolean;
+  organizationLocksEnabled: boolean;
+  readOnly?: boolean;
   selectNameOnOpen?: boolean;
   busy?: boolean;
   submitLabel: string;
@@ -105,13 +276,21 @@ export function NamedPolicyEditorForm({
   onClose: () => void;
 }) {
   const kind = policy.kind;
+  const disabled = readOnly || busy;
+  const lockFieldId = useId();
   const [name, setName] = useState(policy.name);
-  const [permissionsDraft, setPermissionsDraft] = useState<PermissionDraft>(() => ({
-    view: 'rules',
-    document: policy.kind === 'agent_permissions' ? policy.document : {},
-  }));
+  const [permissionsDraft, setPermissionsDraft] = useState<PermissionDraft>(() => {
+    return {
+      schemaVersion: 2,
+      view: 'rules',
+      document: policy.kind === 'agent_permissions' ? policy.document : {},
+    };
+  });
   const [clientConfiguration, setClientConfiguration] = useState<ClientConfiguration>(
     policy.kind === 'client_configuration' ? policy.document : {}
+  );
+  const [restrictToOrganization, setRestrictToOrganization] = useState(
+    policy.restrictToOrganization
   );
   const [error, setError] = useState<string | null>(null);
   const nameInputRef = useRef<HTMLInputElement>(null);
@@ -121,7 +300,7 @@ export function NamedPolicyEditorForm({
     // one), so defer a frame to keep the name selected and focused.
     const frame = requestAnimationFrame(() => {
       const input = nameInputRef.current;
-      if (!input) return;
+      if (!input || input.disabled) return;
       input.focus();
       if (selectNameOnOpen) input.select();
     });
@@ -129,6 +308,7 @@ export function NamedPolicyEditorForm({
   }, [selectNameOnOpen]);
 
   async function save() {
+    if (disabled) return;
     setError(null);
     const trimmedName = name.trim();
     try {
@@ -138,14 +318,20 @@ export function NamedPolicyEditorForm({
           setError(parsed.error);
           return;
         }
-        await onSubmit({ kind, name: trimmedName, document: parsed.value });
+        await onSubmit({ kind, name: trimmedName, schema_version: 2, document: parsed.value });
       } else {
         const document = Object.fromEntries(
           clientConfigurationFields
             .filter(field => clientConfiguration[field.key])
             .map(field => [field.key, true])
         );
-        await onSubmit({ kind, name: trimmedName, document });
+        const next = {
+          kind,
+          name: trimmedName,
+          document,
+          ...organizationLockChange(organizationLocksEnabled, restrictToOrganization),
+        };
+        await onSubmit({ ...next, schema_version: 2 });
       }
     } catch (mutationError) {
       setError(
@@ -157,6 +343,7 @@ export function NamedPolicyEditorForm({
   return (
     <div className="flex min-h-full flex-col">
       <div className="flex flex-1 flex-col gap-4 p-5">
+        {readOnly && <p className="type-label text-muted-foreground">Read only.</p>}
         <div className="grid gap-1.5">
           <Label htmlFor="named-policy-name">Name</Label>
           <Input
@@ -164,14 +351,14 @@ export function NamedPolicyEditorForm({
             id="named-policy-name"
             value={name}
             maxLength={80}
-            disabled={busy}
+            disabled={disabled}
             onChange={event => setName(event.target.value)}
           />
         </div>
         {kind === 'agent_permissions' ? (
           <AgentPermissionsEditor
             draft={permissionsDraft}
-            busy={busy}
+            busy={disabled}
             onChange={draft => {
               setPermissionsDraft(draft);
               setError(null);
@@ -185,7 +372,7 @@ export function NamedPolicyEditorForm({
                 <Checkbox
                   className="mt-0.5"
                   checked={clientConfiguration[field.key] === true}
-                  disabled={busy}
+                  disabled={disabled}
                   onCheckedChange={checked =>
                     setClientConfiguration(current => ({ ...current, [field.key]: checked }))
                   }
@@ -196,6 +383,29 @@ export function NamedPolicyEditorForm({
                 </span>
               </label>
             ))}
+            {organizationLocksEnabled && (
+              <label className="flex items-start gap-3">
+                <Checkbox
+                  className="mt-0.5 shrink-0"
+                  aria-labelledby={`${lockFieldId}-label`}
+                  aria-describedby={`${lockFieldId}-description`}
+                  checked={restrictToOrganization ?? storedOrganizationLock}
+                  disabled={disabled}
+                  onCheckedChange={setRestrictToOrganization}
+                />
+                <span className="grid gap-0.5">
+                  <span id={`${lockFieldId}-label`} className="type-body font-medium">
+                    {organizationLockField.label}
+                  </span>
+                  <span
+                    id={`${lockFieldId}-description`}
+                    className="type-label text-muted-foreground"
+                  >
+                    {organizationLockField.description}
+                  </span>
+                </span>
+              </label>
+            )}
           </fieldset>
         )}
       </div>
@@ -207,11 +417,13 @@ export function NamedPolicyEditorForm({
         )}
         <div className="flex flex-wrap justify-end gap-2">
           <Button variant="outline" disabled={busy} onClick={onClose}>
-            Cancel
+            {readOnly ? 'Close' : 'Cancel'}
           </Button>
-          <Button disabled={busy || !name.trim()} onClick={() => void save()}>
-            {submitLabel}
-          </Button>
+          {!readOnly && (
+            <Button disabled={busy || !name.trim()} onClick={() => void save()}>
+              {submitLabel}
+            </Button>
+          )}
         </div>
       </div>
     </div>

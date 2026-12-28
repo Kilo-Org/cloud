@@ -1,8 +1,18 @@
 import 'server-only';
 import { getEnvVariable } from '@kilocode/web-shared/lib/dotenvx';
-import { signStreamTicket, type StreamTicketPayload } from '@/lib/cloud-agent/stream-ticket';
+import { discordStreamReference } from '@kilocode/uts-contracts';
+import { issueDiscordRunStreamTicket, DiscordRunStreamError } from './discord-run-stream';
 import { createWebSocketManager } from './websocket-manager';
-import { createEventProcessor, type ProcessedMessage } from './processor';
+import {
+  createChatProcessor,
+  createMemoryStorage,
+  createServiceState,
+  isChatEvent,
+  normalize,
+  type ProcessedMessage,
+  type SessionStorage,
+} from '@kilocode/cloud-agent-sdk';
+import { orderMessageIds } from '@kilocode/cloud-agent-sdk/storage/helpers';
 import type { CloudAgentEvent, StreamError } from './event-types';
 import type { CloudAgentNextClient } from './cloud-agent-client';
 import { InsufficientCreditsError } from './cloud-agent-client';
@@ -21,6 +31,8 @@ const CLOUD_AGENT_NEXT_API_URL = getEnvVariable('CLOUD_AGENT_NEXT_API_URL');
 
 const DEFAULT_STREAM_TIMEOUT_MS = 15 * 60 * 1000;
 const COMPLETE_GRACE_MS = 1000; // Wait 1s after 'complete' for final events
+const TICKET_ISSUE_ATTEMPTS = 3;
+const TICKET_ISSUE_RETRY_MS = 200;
 // The chat surface posts at most 2000 characters of a reply, so the detail
 // lines are sized to whatever that leaves after the header, the error text and
 // the omitted-line note.
@@ -34,29 +46,61 @@ const OMITTED_NOTE_RESERVE = 40;
  * Resolution order for the base URL:
  *   1. NEXT_PUBLIC_CLOUD_AGENT_NEXT_WS_URL  (preferred, purpose-built for WS)
  *   2. CLOUD_AGENT_NEXT_API_URL              (fallback, the tRPC API base)
+ *
+ * The stream ticket travels in this URL, so an absolute or protocol-relative
+ * value must stay on one of those two configured origins, and plaintext is
+ * accepted only outside production.
  */
 export function resolveStreamUrl(streamUrl: string): string {
   if (!streamUrl) {
     throw new Error('Cloud Agent stream URL is missing');
   }
 
-  let url: URL;
-  if (/^(wss?|https?):\/\//i.test(streamUrl)) {
-    url = new URL(streamUrl);
-  } else {
-    const baseUrl = CLOUD_AGENT_NEXT_WS_URL || CLOUD_AGENT_NEXT_API_URL;
-    if (!baseUrl) {
-      throw new Error(
-        'Neither NEXT_PUBLIC_CLOUD_AGENT_NEXT_WS_URL nor CLOUD_AGENT_NEXT_API_URL is configured'
-      );
-    }
-    url = new URL(streamUrl, baseUrl);
+  const configuredUrls = [CLOUD_AGENT_NEXT_WS_URL, CLOUD_AGENT_NEXT_API_URL].filter(Boolean);
+  const [baseUrl] = configuredUrls;
+  if (!baseUrl) {
+    throw new Error(
+      'Neither NEXT_PUBLIC_CLOUD_AGENT_NEXT_WS_URL nor CLOUD_AGENT_NEXT_API_URL is configured'
+    );
   }
 
-  if (url.protocol === 'http:') url.protocol = 'ws:';
-  else if (url.protocol === 'https:') url.protocol = 'wss:';
+  const url = toWebSocketUrl(streamUrl, baseUrl);
+  if (
+    !configuredUrls.some(configured => toWebSocketUrl(configured, baseUrl).origin === url.origin)
+  ) {
+    throw new Error('Cloud Agent stream URL is not on the configured Cloud Agent origin');
+  }
+  if (url.protocol !== 'wss:' && process.env.NODE_ENV === 'production') {
+    throw new Error('Cloud Agent stream URL must use a secure WebSocket');
+  }
 
   return url.toString();
+}
+
+function toWebSocketUrl(value: string, baseUrl: string): URL {
+  const url = new URL(value, baseUrl);
+  if (url.protocol === 'http:') url.protocol = 'ws:';
+  else if (url.protocol === 'https:') url.protocol = 'wss:';
+  return url;
+}
+
+/** Retries ticket issuance for transient failures; rethrows the last failure. */
+async function issueTicketWithRetry(issue: () => Promise<string>): Promise<string> {
+  for (let attempt = 1; ; attempt++) {
+    try {
+      return await issue();
+    } catch (error) {
+      if (
+        attempt >= TICKET_ISSUE_ATTEMPTS ||
+        !(error instanceof DiscordRunStreamError && error.retryable)
+      ) {
+        throw error;
+      }
+      const { promise, resolve } = Promise.withResolvers<void>();
+      setTimeout(resolve, attempt * TICKET_ISSUE_RETRY_MS);
+      await promise;
+    }
+  }
 }
 
 type MessagePart = ProcessedMessage['parts'][number];
@@ -75,6 +119,25 @@ export function extractTextFromMessage(message: ProcessedMessage): string {
     .map(part => part.text ?? '')
     .join('')
     .trim();
+}
+
+function readRootSessionMessages(
+  storage: SessionStorage,
+  rootSessionId: string
+): ProcessedMessage[] {
+  const ids: string[] = [];
+  const infos = new Map<string, ProcessedMessage['info']>();
+  for (const id of storage.getMessageIds()) {
+    const info = storage.getMessageInfo(id);
+    if (!info || info.sessionID !== rootSessionId) continue;
+    ids.push(id);
+    infos.set(id, info);
+  }
+  return orderMessageIds(ids, infos).flatMap(id => {
+    const info = infos.get(id);
+    if (!info) return [];
+    return [{ info, parts: [...storage.getParts(id)] as ProcessedMessage['parts'] }];
+  });
 }
 
 /**
@@ -107,8 +170,6 @@ export type RunSessionInput = {
   client: CloudAgentNextClient;
   /** Fields forwarded to prepareSession. */
   prepareInput: PrepareSessionInput;
-  /** Payload fields for signing the WebSocket stream ticket. */
-  ticketPayload: Pick<StreamTicketPayload, 'userId' | 'organizationId'>;
   /** Stream timeout in ms (default: 15 minutes). */
   streamTimeoutMs?: number;
   /** Optional log prefix for console messages (e.g. '[SlackBot]'). */
@@ -139,13 +200,7 @@ export type RunSessionResult = {
  * Run a cloud-agent-next session to completion, returning the final text result.
  */
 export async function runSessionToCompletion(input: RunSessionInput): Promise<RunSessionResult> {
-  const {
-    client,
-    prepareInput,
-    ticketPayload,
-    logPrefix = '[CloudAgentNext]',
-    onSessionReady,
-  } = input;
+  const { client, prepareInput, logPrefix = '[CloudAgentNext]', onSessionReady } = input;
   const streamTimeoutMs = input.streamTimeoutMs ?? DEFAULT_STREAM_TIMEOUT_MS;
 
   const log = createBoundedStatusLog();
@@ -186,11 +241,18 @@ export async function runSessionToCompletion(input: RunSessionInput): Promise<Ru
   }
 
   let streamUrl: string;
+  let streamReference: string;
   try {
     const initiated = await client.initiateFromPreparedSession({
       cloudAgentSessionId: sessionId,
+      discordRunStream: true,
     });
     streamUrl = initiated.streamUrl;
+    const parsed = discordStreamReference.safeParse({
+      reference: initiated.discordRunStreamReference,
+    });
+    if (!parsed.success) throw new Error('Discord session stream authorization is unavailable.');
+    streamReference = parsed.data.reference;
   } catch (error) {
     if (error instanceof InsufficientCreditsError) {
       console.error(`${logPrefix} Insufficient credits: session not started`);
@@ -236,13 +298,19 @@ export async function runSessionToCompletion(input: RunSessionInput): Promise<Ru
     };
   }
 
-  const ticketFields: StreamTicketPayload = {
-    userId: ticketPayload.userId,
-    kiloSessionId,
-    cloudAgentSessionId: sessionId,
-    organizationId: ticketPayload.organizationId,
-  };
-  const { ticket } = await signStreamTicket(ticketFields);
+  const issueTicket = async () => issueDiscordRunStreamTicket(streamReference);
+  let ticket: string;
+  try {
+    ticket = await issueTicketWithRetry(issueTicket);
+  } catch (error) {
+    console.error(`${logPrefix} Discord stream ticket issuance failed:`, error);
+    return {
+      response: `Live updates are unavailable for this run. Cloud Agent session ${sessionId} continues without them.`,
+      sessionId,
+      hasError: true,
+      statusMessages: [...log.entries()],
+    };
+  }
 
   let resolveStream: (() => void) | undefined;
   let completeGraceTimeoutId: ReturnType<typeof setTimeout> | undefined;
@@ -257,32 +325,14 @@ export async function runSessionToCompletion(input: RunSessionInput): Promise<Ru
     resolveStream?.();
   };
 
-  const processor = createEventProcessor({
-    callbacks: {
-      onMessageCompleted: (_sid, _mid, message) => {
-        if (message.info.role !== 'assistant') return;
-        const text = extractTextFromMessage(message);
-        if (text) completionResult = text;
-
-        if (message.info.error) {
-          const errData = message.info.error as { data?: { message?: string } };
-          hasError = true;
-          errorMessage = errData?.data?.message ?? 'Assistant message failed.';
-        }
-      },
-      onSessionStatusChanged: status => {
-        if (status.type === 'busy') {
-          hasSeenBusy = true;
-        }
-        if (status.type === 'idle' && hasSeenBusy) {
-          resolveOnce();
-        }
-      },
-      onError: error => {
-        hasError = true;
-        errorMessage = error;
-        resolveOnce();
-      },
+  const sessionStorage = createMemoryStorage();
+  const chatProcessor = createChatProcessor(sessionStorage);
+  const serviceState = createServiceState({
+    rootSessionId: kiloSessionId,
+    onError: error => {
+      hasError = true;
+      errorMessage = error;
+      resolveOnce();
     },
   });
 
@@ -299,7 +349,22 @@ export async function runSessionToCompletion(input: RunSessionInput): Promise<Ru
     url: wsUrl,
     ticket,
     onEvent: (event: CloudAgentEvent) => {
-      processor.processEvent(event);
+      const normalized = normalize(event);
+      if (normalized) {
+        if (isChatEvent(normalized)) {
+          chatProcessor.process(normalized);
+        } else {
+          serviceState.process(normalized);
+          if (normalized.type === 'session.status' && normalized.sessionId === kiloSessionId) {
+            const activity = serviceState.getActivity();
+            if (activity.type === 'busy' || activity.type === 'retrying') {
+              hasSeenBusy = true;
+            } else if (activity.type === 'idle' && hasSeenBusy) {
+              resolveOnce();
+            }
+          }
+        }
+      }
 
       switch (event.streamEventType) {
         case 'complete': {
@@ -367,10 +432,7 @@ export async function runSessionToCompletion(input: RunSessionInput): Promise<Ru
       errorMessage = `${error.code}: ${error.message}`;
       resolveOnce();
     },
-    onRefreshTicket: async () => {
-      const refreshed = await signStreamTicket(ticketFields);
-      return refreshed.ticket;
-    },
+    onRefreshTicket: issueTicket,
   });
 
   console.log(`${logPrefix} Connecting to stream for session ${sessionId}...`);
@@ -384,6 +446,25 @@ export async function runSessionToCompletion(input: RunSessionInput): Promise<Ru
 
   await streamDone;
   wsManager.disconnect();
+  if (streamTimeoutRef.id) {
+    clearTimeout(streamTimeoutRef.id);
+    streamTimeoutRef.id = undefined;
+  }
+
+  let assistantErrorMessage: string | undefined;
+  for (const message of readRootSessionMessages(sessionStorage, kiloSessionId)) {
+    if (message.info.role !== 'assistant') continue;
+    const text = extractTextFromMessage(message);
+    if (text) completionResult = text;
+    if (message.info.error) {
+      const errData = message.info.error as { data?: { message?: string } };
+      assistantErrorMessage = errData?.data?.message ?? 'Assistant message failed.';
+    }
+  }
+  if (assistantErrorMessage !== undefined && errorMessage === undefined) {
+    hasError = true;
+    errorMessage = assistantErrorMessage;
+  }
 
   console.log(
     `${logPrefix} Stream completed. statusMessages=${log.entries().length}, dropped=${log.droppedCount()}, hasResult=${!!completionResult}`

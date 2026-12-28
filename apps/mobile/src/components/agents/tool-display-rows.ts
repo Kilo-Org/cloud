@@ -3,7 +3,10 @@ import { readBackgroundResult } from '@kilocode/cloud-agent-sdk/background-resul
 import { buildToolDetailSummary } from '@kilocode/app-shared/tool-detail';
 
 import { i18n } from '@/i18n';
+import { formatList, formatNumber } from '@/lib/format';
 import { truncateText } from './tool-card-utils';
+import { TOOL_LABEL_KEYS } from './tool-label-keys';
+import { withToolPartInput } from './tool-part-input';
 
 export type ToolDisplay = {
   title: string;
@@ -26,12 +29,32 @@ export type ToolDisplay = {
   headerTitleOnly?: boolean;
 };
 
+/**
+ * The read row's offset/limit badge. Kept beside the other display builders so
+ * `includeBadge: false` skips all badge construction, including i18n/formatting.
+ */
+export function readToolBadge(
+  offset: number | undefined,
+  limit: number | undefined
+): string | undefined {
+  const parts: string[] = [];
+  if (offset !== undefined) {
+    parts.push(`L${offset}`);
+  }
+  if (limit !== undefined) {
+    parts.push(
+      // i18n-dup-ok: 'agentChat.toolCard.linesBadge_other' is this counted message's plural other category — the bare key carries that copy by i18next convention, and every catalog inflects the family by its own count rules.
+      i18n.t('agentChat.toolCard.linesBadge', {
+        count: limit,
+        displayCount: formatNumber(limit, i18n.language),
+      })
+    );
+  }
+  return parts.length > 0 ? formatList(parts, i18n.language) : undefined;
+}
+
 /** The search tools whose row title names the tool from the catalog. */
-const SEARCH_TOOL_LABEL_KEYS = {
-  websearch: 'agentChat.toolCard.toolWebSearch',
-  codesearch: 'agentChat.toolCard.toolCodeSearch',
-  webfetch: 'agentChat.toolCard.toolWebFetch',
-} as const;
+type SearchToolLabelId = 'websearch' | 'codesearch' | 'webfetch';
 
 /**
  * A search tool row: the title names the tool from the catalog — the same key
@@ -39,12 +62,12 @@ const SEARCH_TOOL_LABEL_KEYS = {
  * URL. A call with neither repeats the label, as the other rows do.
  */
 export function searchToolDisplay(
-  tool: keyof typeof SEARCH_TOOL_LABEL_KEYS,
+  tool: SearchToolLabelId,
   fields: Readonly<{ query?: string; url?: string }>
 ): ToolDisplay {
   // eslint-disable-next-line @typescript-eslint/prefer-nullish-coalescing -- empty query must fall back to url; ?? would skip ''
   const search = fields.query || fields.url;
-  const label = i18n.t(SEARCH_TOOL_LABEL_KEYS[tool]);
+  const label = i18n.t(TOOL_LABEL_KEYS[tool]);
   return {
     title: label,
     subtitle: search ? truncateText(search, 60) : label,
@@ -68,7 +91,7 @@ export function summaryToolDisplay(part: ToolPart, title: string): ToolDisplay {
   const state = part.state;
   const stateTitle =
     state.status === 'running' || state.status === 'completed' ? state.title : undefined;
-  const detail = buildToolDetailSummary(part);
+  const detail = buildToolDetailSummary(withToolPartInput(part));
   const summary = detail.name === part.tool ? detail.summary : undefined;
   // A tool that reports its own id as the state title names nothing the reader
   // can use, so the row keeps the catalog name instead. Any other state title is

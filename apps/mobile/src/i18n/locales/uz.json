@@ -211,7 +211,8 @@
         "links": "Havolalar",
         "images": "Rasmlar"
       }
-    }
+    },
+    "deleteTitle": "{{label}} o‘chirilsinmi?"
   },
   "language": {
     "restarting": "Tilni qo'llash uchun qayta ishga tushirilmoqda",
@@ -226,15 +227,8 @@
   },
   "login": {
     "welcome": "Xush kelibsiz",
-    "retrySignIn": "Qayta kirishga urinish",
+    "subtitle": "Kilo-da davom etish uchun tizimga kiring.",
     "logo": "Kilo logotipi",
-    "continuingSignIn": "Kirish davom ettirilmoqda.",
-    "signInCode": "Kirish kodingiz:",
-    "signInCodeAccessibility": "Kirish kodi: {{code}}",
-    "openSignInPageInBrowser": "Brauzerda kirish sahifasini ochish",
-    "copySignInLink": "Kirish havolasini nusxalash",
-    "cancelSignIn": "Kirishni bekor qilish",
-    "startingSignIn": "Kirish boshlanmoqda…",
     "organizationUsesSso": "Tashkilotingiz yagona kirish tizimidan foydalanadi.",
     "continueWithSso": "SSO bilan davom etish",
     "useDifferentEmail": "Boshqa elektron pochta manzilidan foydalanish",
@@ -248,11 +242,6 @@
     "codeArrivalHint": "Agar bu manzil talablarga mos kelsa, kod bir daqiqa ichida keladi.",
     "verifyCode": "Kodni tekshirish",
     "resendCode": "Kodni qayta yuborish",
-    "termsPrefix": "Davom etish orqali quyidagi hujjatlarga rozilik bildirasiz: ",
-    "termsInSentence": "Xizmat shartlari",
-    "terms": "Shartlar",
-    "termsConnector": " va ",
-    "termsSuffix": ".",
     "moreSignInOptions": "Boshqa kirish usullari",
     "passkeyCancelled": "Kirish kaliti bilan kirish bekor qilindi. Qayta urinib koʻring.",
     "passkeyNotFound": "Bu qurilma uchun kirish kaliti saqlanmagan. Buning oʻrniga Apple, Google yoki elektron pochtangiz bilan kiring.",
@@ -263,10 +252,10 @@
     "signInCodeExpired": "Kirish kodingizning amal qilish muddati tugadi. Iltimos, qayta urinib ko'ring.",
     "accessDenied": "Kirish rad etildi.",
     "codeSent": "Kod yuborildi",
-    "accountCreated": "Hisob yaratildi. Kiloga xush kelibsiz.",
     "pleaseEnterEmail": "Iltimos, elektron pochta manzilingizni kiriting.",
     "signInCodeField": "Kirish kodi",
-    "or": "yoki"
+    "or": "yoki",
+    "termsLeadIn": "Davom etish orqali quyidagilarga rozilik bildirasiz:"
   },
   "pendingLink": {
     "description": "{{email}} allaqachon bir hisob tomonidan ishlatilmoqda. {{provider}} qo'shish uchun uning usullaridan biri bilan kiring.",
@@ -274,14 +263,7 @@
     "continueInBrowser": "Brauzerda davom etish",
     "startAgain": "Qaytadan boshlash",
     "expired": "{{provider}} qo'shish bo'yicha bu so'rovning muddati tugagan.",
-    "noMethods": "Bu hisobda boshqa kirish usuli yo'q, shuning uchun {{provider}} qo'shib bo'lmaydi.",
-    "linked": "{{provider}} hisobingizga qo'shildi.",
-    "failedExpired": "So'rov muddati tugagani uchun {{provider}} qo'shilmadi.",
-    "failedWrongAccount": "Boshqa hisobga kirganingiz uchun {{provider}} qo'shilmadi.",
-    "failedAccountAlreadyLinked": "{{provider}} allaqachon boshqa hisobga bog'langani uchun qo'shilmadi.",
-    "failedProviderAlreadyLinked": "Hisobingizda allaqachon boshqa {{provider}} orqali kirish mavjudligi uchun {{provider}} qo'shilmadi.",
-    "failedLinking": "{{provider}} hisobingizga qo'shib bo'lmadi.",
-    "notAdded": "Siz tizimga kirdingiz. {{provider}} hisobingizga qo'shilmadi."
+    "noMethods": "Bu hisobda boshqa kirish usuli yo'q, shuning uchun {{provider}} qo'shib bo'lmaydi."
   },
   "profile": {
     "creditHistorySubtitle": "Xaridlar, cheklar va kredit harakatlari",
@@ -385,13 +367,6 @@
     },
     "signInMethods": {
       "title": "Kirish usullari",
-      "unlink": "Uzish",
-      "unlinkProvider": "{{provider}} aloqasini uzish",
-      "unlinkTitle": "{{provider}} aloqasi uzilsinmi?",
-      "unlinkMessage": "Endi {{provider}} orqali tizimga kira olmaysiz. Boshqa usullaringiz o'zgarishsiz qoladi.",
-      "unlinked": "{{provider}} aloqasi uzildi",
-      "lastMethod": "Yagona kirish usulingizning aloqasini uza olmaysiz. Avval boshqa usulni bog'lang.",
-      "notLinked": "{{provider}} endi hisobingizga bog'lanmagan.",
       "linkAnother": "Boshqa provayderni bog'lash",
       "linkAnotherSubtitle": "kilo.ai saytidagi bog'langan hisoblar sahifasini ochadi",
       "emptyTitle": "Kirish usullari yo'q",
@@ -439,7 +414,6 @@
       "testIncomplete": "Provayder sinovni yakunlanishidan oldin to'xtatdi. Qayta urinib ko'ring.",
       "testUnsupportedProvider": "Bu provayder endi qo'llab-quvvatlanmaydi. Kalitni olib tashlang.",
       "testUnreadableKey": "Saqlangan kalitni o'qib bo'lmadi. Keyinroq qayta urinib ko'ring.",
-      "testDeprecatedProvider": "Bu provayder eskirgan, shuning uchun uning kalitini sinab bo'lmaydi.",
       "keyManagedByCodingPlan": "Kodlash tarifi ushbu provayderning kalitini boshqaradi va kalit faqat o'qish uchun. O'z kalitingizni qo'shish uchun kodlash tarifini bekor qiling.",
       "providerUnavailable": "Bu provayder hali mavjud emas, shuning uchun unga kalit qoʻshib boʻlmaydi.",
       "testFailed": "Kalit sinovi muvaffaqiyatsiz tugadi. Qayta urinib ko'ring.",
@@ -456,7 +430,6 @@
       "privateKeyBlockRequired": "Butun kalit blokini BEGIN qatoridan END qatorigacha joylang.",
       "privateKeyEncrypted": "Bu kalit bloki parol iborasi bilan himoyalangan. Parol iborasi bo'lmagan xizmat hisobi kalitini joylang.",
       "names": {
-        "codestral": "Faqat eski Codestral",
         "openai": "OpenAI API",
         "openaiChatgpt": "OpenAI (ChatGPT bilan kirish)",
         "xiaomi": "Xiaomi (foydalanishga qarab to'lov)",
@@ -468,7 +441,17 @@
       "mappingGatewayModel": "Gateway modeli slugi",
       "mappingCustomModel": "Deployment nomi",
       "addMapping": "Moslashuv qo'shish",
-      "removeMapping": "{{number}}-moslashuvni olib tashlash"
+      "removeMapping": "{{number}}-moslashuvni olib tashlash",
+      "kiloCreditsFallback": {
+        "title": "Kilo kreditlariga o‘tish",
+        "descriptionEnabled": "Tashkilotning BYOK kalitlari, a'zolarning ChatGPT ulanishlari yoki Claude havolasi xizmat ko'rsata olmaydigan so'rovlar (tezlik cheklangan, kvota tugagan yoki xatolik berayotgan) Kilo'ning o'z provayderlarida davom ettiriladi va tashkilotning Kilo kreditlaridan yechiladi.",
+        "descriptionDisabled": "Tashkilotning BYOK kalitlari, a'zolarning ChatGPT ulanishlari yoki Claude havolasi xizmat ko'rsata olmaydigan so'rovlar (tezlik cheklangan, kvota tugagan yoki xatolik berayotgan) buning o‘rniga xatolik bilan muvaffaqiyatsiz tugaydi. Ular uchun tashkilotning Kilo kreditlari hech qachon ishlatilmaydi.",
+        "scopeNote": "BYOK yo‘nalishi bo‘lmagan yoki kalitlari va ulanishlari uzilgan yoki barchasi o‘chirilgan modellarga qilingan so‘rovlar har doim Kilo kreditlaridan foydalanadi. Avtomatik modellar har doim Kilo kreditlariga o‘tadi.",
+        "readOnly": "Bu sozlamani faqat tashkilot egalari va administratorlari o‘zgartira oladi.",
+        "loadFailed": "Bu sozlamani yuklab bo‘lmadi.",
+        "personalDescriptionEnabled": "BYOK kalitlaringiz, ChatGPT ulanishi yoki Claude havolasi bajara olmaydigan so'rovlar (tezlik cheklangan, kvota tugagan yoki ishlamay qolgan) Kilo'ning o'z provayderlarida davom etadi va Kilo kreditlaringizdan yechiladi.",
+        "personalDescriptionDisabled": "BYOK kalitlaringiz, ChatGPT ulanishi yoki Claude havolasi bajara olmaydigan so'rovlar (tezlik cheklangan, kvota tugagan yoki ishlamay qolgan) buning o'rniga xato bilan yakunlanadi. Ular uchun Kilo kreditlaringiz hech qachon ishlatilmaydi."
+      }
     },
     "dataExport": {
       "title": "Ma'lumotlaringiz",
@@ -571,6 +554,10 @@
       "chat": "suhbat",
       "notifications": "bildirishnomalar",
       "integrations": "integratsiyalar"
+    },
+    "personalAccessTokens": {
+      "title": "Shaxsiy kirish tokenlari",
+      "rowSubtitle": "kilo.ai saytida shaxsiy kirish tokenlari sahifasini ochadi"
     }
   },
   "preferences": {
@@ -1241,6 +1228,7 @@
       "replied": "Javob yuborildi",
       "empty": "Javob yozing, so‘ngra yuboring.",
       "failed": "Javob berilmadi. Qayta urinish uchun yana bosing.",
+      "locked": "Qulfni ochib javob berish uchun Kiloni oching.",
       "unavailable": "Bu so‘rov endi kutmaydi."
     }
   },
@@ -2016,7 +2004,6 @@
     },
     "scopeEntry": {
       "connectDescription": "Dependabot ogohlantirishlarini avtomatik sinxronlash va repozitoriyalaringizdagi xavfsizlik muammolarini boshqarish uchun Kilo GitHub ilovasini o'rnating.",
-      "connectOwnerOnly": "Tashkilot egasi yoki administratoridan {{platform}}ni ulashini so'rang.",
       "connectTitle": "Boshlash uchun GitHubni ulang",
       "couldNotLoad": "Xavfsizlik agentini yuklab bo'lmadi.",
       "installApp": "GitHub ilovasini o'rnatish",
@@ -2390,9 +2377,6 @@
       "saveAsProfile": "Profil sifatida saqlash",
       "saveProfileDescription": "Joriy muhit o'zgaruvchilari va sozlash buyruqlarini qayta foydalanish mumkin bo'lgan profil sifatida saqlang.",
       "profileSaved": "“{{name}}” profili saqlandi",
-      "organizationProfiles": "Tashkilot profillari",
-      "personalProfiles": "Shaxsiy profillar",
-      "yourProfiles": "Profillaringiz",
       "nameTooLong": "Profil nomi juda uzun",
       "descriptionTooLong": "Tavsif juda uzun",
       "secretsEncrypted": "Sirlar saqlashdan oldin shifrlangan.",
@@ -3053,7 +3037,12 @@
       "discardReviewTitle": "Bu sharh bekor qilinsinmi?",
       "discardReviewMessage": "Izohlaringiz yo'qoladi.",
       "readOnlyReason": "Bu seansda Cloud Agent yo'q, shuning uchun sharh izohlari o'chirilgan.",
-      "noAgentModelReason": "Bu seansda sharhni qabul qiladigan agent va model yo'q."
+      "noAgentModelReason": "Bu seansda sharhni qabul qiladigan agent va model yo'q.",
+      "commentVerifying": "Ushbu izoh so'nggi diff bilan tekshirilmoqda…",
+      "commentUnapplied": "Bu izoh endi so'nggi diffga mos kelmaydi. Yuborishdan oldin uni o'chiring yoki yangilang.",
+      "commentUnverified": "Ushbu izohni so'nggi diff bilan tekshirib bo'lmadi.",
+      "commentsNotApplied": "Yuborishdan oldin so'nggi diffga endi mos kelmaydigan izohlarni o'chiring yoki yangilang.",
+      "commentsUnverified": "Barcha izohlarni so'nggi diff bilan tekshirib bo'lmadi. Yuborishdan oldin qayta urinib ko'ring."
     },
     "autoApprove": {
       "title": "Avtomatik tasdiqlash",
@@ -3099,6 +3088,9 @@
       "condensedLabel": "{{itemCount}} element; {{last}}",
       "condensedLabel_one": "{{itemCount}} element; {{last}}",
       "condensedLabel_other": "{{itemCount}} element; {{last}}"
+    },
+    "childSessionCallback": {
+      "resultTruncated": "Natija qisqartirildi."
     }
   },
   "bootstrap": {
@@ -3314,7 +3306,8 @@
     "couldNotConnectToPlay": "Google Play'ga ulanib bo'lmadi. Ulanishingizni tekshiring va qayta urinib ko'ring.",
     "productsUnavailablePlay": "Google Play mahsulotlari mavjud emas",
     "purchaseDifferentAccountPlay": "Bu Google Play xaridi Kilo hisobingizga bog'lanmagan. Xarid uchun ishlatilgan Google hisobiga kiring va qayta urinib ko'ring.",
-    "purchaseMissingPurchaseToken": "Google Play xaridi xarid tokenini o'z ichiga olmadi."
+    "purchaseMissingPurchaseToken": "Google Play xaridi xarid tokenini o'z ichiga olmadi.",
+    "shareReferral": "Referalni ulashish"
   },
   "consent": {
     "kilo": "Kilo",
@@ -3346,11 +3339,9 @@
     "aiProvidersTitle": "AI modellarining provayderlari",
     "gatewayTitle": "Kilo Gateway (serverimiz)",
     "crashReportingTitle": "Nosozlik hisobotlari",
-    "crashReportingNote": "Ixtiyoriy ulashish yoqilmasa, nosozlik hisobotlariga ekran suratlari kiritilmaydi (quyiga qarang). Ekraningizdagi elementlarning ierarxik tuzilmasi hech qachon yozib olinmaydi.",
+    "crashReportingNote": "Nosozlik hisobotlariga ekran suratlari yoki ekraningizdagi elementlarning ierarxik tuzilmasi hech qachon kiritilmaydi.",
     "productAnalyticsTitle": "Ilovadan foydalanish tahlili",
     "productAnalyticsNote": "Ilovadan foydalanishni tahlil qilish xizmatiga so'rov yoki suhbat mazmuni yuborilmaydi.",
-    "errorScreenshotsTitle": "Xato paytidagi ekran suratlari va sessiya yozuvlari",
-    "errorScreenshotsNote": "Ma'lumotlar yuborilishidan oldin matn va rasmlar qurilmangizning o'zida yashiriladi.",
     "installAttributionTitle": "O'rnatish manbasini aniqlash",
     "voiceTranscriptionTitle": "Nutqni matnga aylantirish",
     "retentionPrefix": "Barcha saqlash muddatlari, huquqlaringiz va aloqa ma'lumotlari keltirilgan hujjat:",
@@ -3388,12 +3379,6 @@
     "productAnalyticsWhat": "Ilovadagi hodisalar (ochilishi, ko'rilgan ekranlar, funksiyalardan foydalanish), qurilma turi, ilova versiyasi.",
     "productAnalyticsWhy": "Ilova samaradorligini o'lchash va funksiyalardan qanday foydalanilishini tushunish.",
     "productAnalyticsWho": "PostHog.",
-    "errorScreenshotsWhat": "Xato yuz berganda olingan ekran suratlari va kam sonli sessiyalarning yozuvlari. Ulardagi matn va rasmlar yashirilgan bo'ladi.",
-    "errorScreenshotsWhy": "Xatolik yuz berganida ilova ekranida nima bo'lganini ko'rish.",
-    "performanceProfilingTitle": "Unumdorlikni profillash",
-    "performanceProfilingWhat": "Kam sonli sessiyalardan olingan CPU profillari, funksiya nomlari va chaqiruv steklari bilan.",
-    "performanceProfilingWhy": "Ilovani sekinlashtiradigan kodni topib tuzatish.",
-    "performanceProfilingNote": "Profillarda faqat funksiya nomlari va chaqiruv steklari bo'ladi, so'rovlaringiz yoki suhbat mazmuni hech qachon bo'lmaydi.",
     "installAttributionWhat": "O'rnatish manbasi va reklama kampaniyalarining identifikatorlari.",
     "installAttributionWhy": "Qaysi kanallar yangi foydalanuvchilarni olib kelishini tushunish.",
     "installAttributionWho": "AppsFlyer.",
@@ -3555,7 +3540,7 @@
         "dataCollection": {
           "allowed": "Ruxsat etilgan",
           "denied": "Taqiqlangan",
-          "followSetting": "Kengaytma sozlamasiga amal qiladi"
+          "followSetting": "Kilo standarti"
         },
         "region": {
           "us": "$t(organizationModelAccess.region.us)",
@@ -3688,7 +3673,8 @@
       "alreadyMember": "Bu shaxs allaqachon ushbu tashkilotning a'zosi.",
       "seatsFull": "Barcha o'rinlar band ({{used}}/{{total}}). Ko'proq a'zo taklif qilishdan oldin tashkilot egasidan o'rinlar qo'shishni so'rang.",
       "seatsFullCanInviteBilling": "Barcha o'rinlar band ({{used}}/{{total}}). Siz hali ham o'rin egallamaydigan to'lov menejerlarini taklif qilishingiz mumkin.",
-      "noSeatsAvailable": "Barcha o'rinlar band. Ko'proq a'zo taklif qilishdan oldin tashkilot egasidan o'rinlar qo'shishni so'rang."
+      "noSeatsAvailable": "Barcha o'rinlar band. Ko'proq a'zo taklif qilishdan oldin tashkilot egasidan o'rinlar qo'shishni so'rang.",
+      "oneTimeLinkNote": "Yopishdan oldin ushbu taklifnoma havolasini ulashing yoki nusxalab oling."
     },
     "invoices": {
       "downloadA11y": "{{number}} raqamli hisob-fakturani yuklab olish, {{amount}}, {{date}}, {{status}}",
@@ -3764,7 +3750,8 @@
       "ownerAuthority": "Faqat tashkilot egasi egalarni boshqarishi mumkin.",
       "ownRoleChange": "Siz o'z rolingizni o'zgartira olmaysiz.",
       "inviteExpired": "Ushbu taklifnomaning muddati tugagan.",
-      "inviteAccepted": "Ushbu taklifnoma allaqachon qabul qilingan."
+      "inviteAccepted": "Ushbu taklifnoma allaqachon qabul qilingan.",
+      "childTeamsSummary": "Quyi jamoalar: {{teams}}"
     },
     "settingsOnWeb": {
       "title": "Veb-saytdagi tashkilot sozlamalari",
@@ -3879,10 +3866,19 @@
       "processingBlocked": "Qayta ishlash bloklandi",
       "processingNeedsReview": "Qayta ishlash jarayonini tekshirish kerak",
       "retryHint": "Kilo Pass holatini qayta yuklaydi."
+    },
+    "memberChildOrgs": {
+      "description": "Bu ota a'zoni quyi jamoalarga tayinlang.",
+      "emptyDescription": "Bu tashkilotda hali quyi jamoalar yo'q.",
+      "emptyTitle": "Quyi jamoalar yo'q",
+      "permissionDenied": "Quyi jamoalarni faqat tashkilot egasi, administratori yoki to'lov menejeri boshqara oladi.",
+      "roleInChildTeam": "{{role}} quyi jamoada",
+      "title": "Quyi jamoalar"
     }
   },
   "authErrors": {
     "differentOauth": "Bu elektron pochta manziliga boshqa kirish usulidan foydalanadigan hisob allaqachon bog'langan. Boshqa usulni sinab ko'ring yoki '$t(login.moreSignInOptions)' orqali davom eting.",
+    "emailUnverified": "Hisobni ko‘chirishni yakunlash uchun elektron pochta orqali yoki brauzerda tizimga kiring va hisobingizning elektron pochta manzilini tasdiqlang.",
     "ssoError": "Tashkilotingiz SSO orqali kirishni talab qiladi. '$t(login.moreSignInOptions)' orqali davom eting.",
     "blocked": "Bu hisob bloklangan. Iltimos, qo‘llab-quvvatlash xizmatiga murojaat qiling.",
     "signupRateLimited": "Juda ko'p urinish bo'ldi. Keyinroq qayta urinib ko'ring.",
@@ -3900,13 +3896,12 @@
     "admissionRequired": "Qurilmangizni tekshirib bo‘lmadi. Boshqa qurilmada yoki veb-sayt orqali kirish uchun '$t(login.moreSignInOptions)' dan foydalaning.",
     "default": "Xatolik yuz berdi. Qayta urinib ko‘ring.",
     "retryableAdmission": "Bu qurilmani tekshirib boʻlmadi. Qayta urinib koʻring.",
-    "startSignInFailed": "Kirishni boshlab bo'lmadi. Iltimos, qayta urinib ko'ring.",
     "couldNotOpenBrowser": "Brauzerni ochib bo'lmadi. Iltimos, qayta urinib ko'ring.",
     "signInTimedOut": "Kirish uchun ajratilgan vaqt tugadi. Qayta urinib ko'ring.",
-    "networkError": "Tarmoq xatosi. Iltimos, qayta urinib ko'ring.",
-    "accessDeniedByUser": "Foydalanuvchi kirishga ruxsat bermadi.",
-    "codeExpired": "Kodning amal qilish muddati tugadi.",
-    "tooManySignInAttempts": "Kirish urinishlari juda ko'p. Iltimos, kuting va qayta urinib ko'ring."
+    "tooManySignInAttempts": "Kirish urinishlari juda ko'p. Iltimos, kuting va qayta urinib ko'ring.",
+    "emailLinkSent": "Elektron pochtangizga kirish havolasini yubordik. Kirish uchun uni oching yoki '$t(login.moreSignInOptions)' dan foydalaning.",
+    "emailCodesStopped": "Bu elektron pochta uchun kirish kodlari vaqtincha mavjud emas. Pochtangizdagi kirish havolasidan yoki '$t(login.moreSignInOptions)' dan foydalaning.",
+    "grantLimit": "Faol kirishlar juda ko‘p. app.kilo.ai/account/sessions sahifasida biror qurilmadan chiqing va taxminan 20 daqiqadan so‘ng qayta urinib ko‘ring."
   },
   "models": {
     "auto": {
@@ -4987,7 +4982,74 @@
     "historyPartialNotice": "{{date}} dan oldingi foydalanish hozircha mavjud emas, shuning uchun bu jamilar to'liq bo'lmasligi mumkin.",
     "historyNotBuiltNotice": "Foydalanish tarixi hozircha mavjud emas.",
     "viewDetails": "Foydalanish tafsilotlarini ko'rish",
-    "orgSelfEntryTitle": "Sizning foydalanishingiz"
+    "orgSelfEntryTitle": "Sizning foydalanishingiz",
+    "viewPicker": "Foydalanish ko'rinishi",
+    "compute": {
+      "title": "Hisoblash xarajatlari",
+      "groupPicker": "Hisoblash xarajatlarini guruhlash",
+      "byDay": "Kun bo'yicha",
+      "bySession": "Sessiya bo'yicha",
+      "payerPersonal": "Shaxsiy hisob",
+      "payerNotice": "To'lovchi: {{payer}}. Model xarajatlari alohida ko'rsatilgan. Sanalar UTC bo'yicha.",
+      "emptyTitle": "Bu davrda hisoblash xarajatlari yo'q.",
+      "truncated": "Ko'proq xarajatlar mavjud. Ularni ko'rish uchun qisqaroq sana oralig'ini tanlang.",
+      "sharedSession": "Umumiy yoki tayinlanmagan hisoblash",
+      "unassignedMember": "Tayinlanmagan",
+      "page": "Sahifa {{page}} · 100 qatorgacha",
+      "previous": "Oldingi",
+      "next": "Keyingi",
+      "selectOneOrg": "Hisoblash xarajatlarini ko'rish uchun bitta tashkilotni tanlang."
+    },
+    "filters": {
+      "title": "Foydalanish filtri",
+      "open": "Filtr qo'shish",
+      "dimensionPicker": "Filtr o'lchovi",
+      "directionPicker": "Filtr yo'nalishi",
+      "exclude": "Istisno qilish",
+      "searchPlaceholder": "Qiymatlarni qidirish",
+      "emptyTitle": "Mos qiymatlar yo'q",
+      "emptyDescription": "Boshqa qidiruv yoki o'lchovni sinab ko'ring.",
+      "activeFilters": "Faol filtrlar",
+      "removeFilter": "{{filter}} filtrini olib tashlash",
+      "chipInclude": "Kiritish — {{dimension}}: {{value}}",
+      "chipExclude": "Istisno qilish — {{dimension}}: {{value}}",
+      "dimensions": {
+        "feature": "Funksiya"
+      }
+    },
+    "breakdown": {
+      "title": "Batafsil taqsimot",
+      "entrySubtitle": "CSV eksporti bilan saralanadigan foydalanish jadvali",
+      "groupBy": "Guruhlash",
+      "groupByNone": "Guruhlashsiz",
+      "tableTitle": "Foydalanish qatorlari",
+      "exportSuccess": "CSV eksport qilindi",
+      "exportFailed": "CSV eksport qilib bo'lmadi. Qayta urinib ko'ring.",
+      "exportUnavailable": "Bu qurilmada ulashish mavjud emas.",
+      "exportA11y": "Foydalanish jadvalini CSV sifatida eksport qilish",
+      "sortBy": "{{column}} bo'yicha saralash",
+      "sortAscending": "{{column}} bo'yicha saralash, o'sish tartibida",
+      "sortDescending": "{{column}} bo'yicha saralash, kamayish tartibida",
+      "columnDate": "Sana",
+      "columnHour": "Soat",
+      "columnWeek": "Hafta",
+      "columnMonth": "Oy",
+      "csvCost": "Xarajat (USD)",
+      "rowSummary": "{{requests}} ta so'rov · {{tokens}}",
+      "emptyTitle": "Foydalanish ma'lumotlari yo'q"
+    },
+    "scope": {
+      "title": "Qamrov",
+      "allUsage": "Barcha foydalanish",
+      "myUsage": "Mening foydalanishim",
+      "allOrganizations": "Barcha tashkilotlar",
+      "myUsageNotice": "Siz {{organization}} tashkilotida Mening foydalanishimni ko'ryapsiz.",
+      "thisOrganization": "ushbu tashkilot",
+      "viewOrgWide": "Tashkilot bo'ylab foydalanishni ko'rish"
+    },
+    "topProjects": "Yetakchi loyihalar",
+    "topUsers": "Yetakchi foydalanuvchilar",
+    "unattributed": "Tayinlanmagan"
   },
   "integrations": {
     "title": "Integratsiyalar",
@@ -5025,7 +5087,9 @@
       "largeSandbox": "Katta sandbox",
       "earlierActivity": "Avvalgi faollik",
       "now": "hozir",
-      "loadFailed": "Compute to‘lovlarini yuklab bo‘lmadi."
+      "loadFailed": "Compute to‘lovlarini yuklab bo‘lmadi.",
+      "noCharge": "To‘lov olinmaydi",
+      "additionalUncharged": "Qo‘shimcha compute to‘lovsiz ishladi."
     },
     "preview": {
       "title": "Oldindan ko‘rishni ochish",
@@ -5171,138 +5235,41 @@
     "statusFailed": "Saqlab bo'lmadi.",
     "inputTitle": "Kirish himoya to'siqlari",
     "inputDescription": "Har bir kirishni Enkrypt AI bilan skanerlaydi, jumladan asbob natijalarini. Enkrypt mavjud bo'lmaganda so'rovlar rad etilish o'rniga skanerlanmasdan yuboriladi.",
-    "outputTitle": "Chiqish himoya to'siqlari",
-    "outputDescription": "A'zolar javoblarni olishidan oldin ularni Enkrypt AI bilan skanerlaydi. Siz yoqmaguningizcha o'chirilgan.",
-    "outputUnavailable": "Kilo bu tashkilot uchun chiqishni skanerlashni yoqmagan, shuning uchun javoblar tekshirilmaydi va bu yerda sozlanadigan hech narsa yo'q. Buni so'rash uchun {{supportEmail}} bilan bog'laning.",
     "detectorsHint": "Bloklash belgilangan so'rovni rad etadi. Faqat jurnalga yozish uni kechiktirmasdan qayd etadi.",
-    "detectorsHintOutput": "Bloklash belgilangan javobni rad etadi. Faqat jurnalga yozish uni kechiktirmasdan qayd etadi.",
+    "blockingDelayNotice": "Enkrypt tezligi va sig'imi cheklangan, shuning uchun bloklovchi skanerlashlar katta so'rovlarni yoki gavjum paytlarda yuborilgan so'rovlarni kechiktirishi mumkin.",
     "choiceLog": "Faqat jurnalga yozish",
     "applyTo": "Qo'llash",
     "applyToAllMembers": "Barcha a'zolarga",
-    "applyKiloDefault": "Kilo standartini qo'llash",
-    "applyKiloDefaultEnglishNote": "Kilo standart siyosatining matni ingliz tilida, chunki Kilo Gateway uni yozilganidek aynan qo'llaydi.",
-    "applyKiloDefaultReplaceMessage": "Kilo standart siyosati ingliz tilida yozilgan va Siyosat buzilishi bo'limida belgilaganlaringizni almashtiradi. Siyosat matni maydoniga kiritgan matnni tiklab bo'lmaydi.",
     "invalidSavedTitle": "Saqlangan kirish detektori sozlamalarini o'qib bo'lmaydi",
-    "invalidSavedBody": "Kirish detektorlari qayta saqlanmaguncha so'rovlar bloklanadi. Quyidagi detektorlar Kilo standartidan boshlanadi.",
-    "invalidSavedOutputTitle": "Saqlangan chiqish detektori sozlamalarini o'qib bo'lmaydi",
-    "invalidSavedOutputBody": "Chiqish detektorlari qayta saqlanmaguncha javoblar ushlab turiladi. Quyida chiqish detektorlarini tanlang.",
-    "blockingOutputNote": "Bloklovchi chiqish detektori Enkrypt barchasini tekshirmaguncha javobni ushlab turadi. Kechikishdan qochish uchun faqat jurnalga yozishdan foydalaning.",
+    "invalidSavedBody": "Kirish detektorlari qayta saqlanmaguncha so'rovlar bloklanadi.",
     "inputDetectorRequired": "Kamida bitta kirish detektorini yoqing.",
-    "outputDetectorRequired": "Kamida bitta chiqish detektorini yoqing.",
-    "rulesTooMany": "{{max}} tagacha qoida qo'shing.",
-    "ruleIdRequired": "Qoida identifikatorini kiriting.",
-    "ruleIdInvalid": "Qoida identifikatorida faqat harflar, raqamlar, nuqtalar, chiziqchalar va pastki chiziqlardan foydalanish mumkin.",
-    "ruleTextRequired": "Qoida nimani taqiqlashi yoki talab qilishini tavsiflang.",
-    "keywordTooLong": "Har bir kalit so'z {{max}} belgigacha bo'lishi mumkin.",
-    "topicTooLong": "Har bir mavzu {{max}} belgigacha bo'lishi mumkin.",
-    "keywordsTooMany": "{{max}} tagacha kalit so'z qo'shing.",
-    "topicsTooMany": "{{max}} tagacha mavzu qo'shing.",
     "piiEntityRequired": "Aniqlash uchun kamida bitta ma'lumot turini tanlang.",
-    "keywordRequired": "Kamida bitta kalit so'z qo'shing.",
-    "topicRequired": "Kamida bitta mavzu qo'shing.",
-    "policyTextRequired": "Siyosat matnini kiriting.",
-    "ruleRequired": "Kamida bitta qoida qo'shing.",
-    "ruleIdDuplicate": "Har bir qoida uchun alohida qoida ID bo'lishi kerak.",
     "piiEntities": "Aniqlanadigan ma'lumotlar",
-    "keywordsLabel": "Kalit so'zlar",
-    "keywordsHint": "Har satrda bitta kalit so'z.",
-    "topicsHint": "Har satrda bitta mavzu.",
-    "policyFormat": "Siyosat formati",
-    "policyFormatRules": "Tuzilgan qoidalar",
-    "policyFormatRulesDescription": "Har bir talab uchun bitta qoida, kategoriya va jiddiylik darajasi bilan. Tavsiya etiladi.",
-    "policyFormatText": "Siyosat matni",
-    "policyFormatTextDescription": "Mavjud siyosatni oddiy matn sifatida joylashtiring.",
-    "rulesEmpty": "Hali qoidalar yo'q. Har bir qoida kirishlarda bo'lmasligi yoki so'ralmasligi kerak bo'lgan bitta narsani tavsiflaydi.",
-    "addRule": "Qoida qo'shish",
-    "ruleNumber": "{{number}}-qoida",
-    "ruleRemove": "{{number}}-qoidani olib tashlash",
-    "ruleIdLabel": "Qoida identifikatori",
-    "ruleNameLabel": "Nomi (ixtiyoriy)",
-    "ruleTextLabel": "Qoida",
-    "ruleRiskCategory": "Xavf kategoriyasi",
-    "ruleApplicability": "Qamrov",
-    "ruleFrameworks": "Ramkalar",
     "detector": {
       "promptInjection": {
         "label": "Ko'rsatma inyeksiyasi",
         "description": "Ko'rsatmalarni bekor qilish yoki modelni cheklovlardan chiqarishga urinishlarni aniqlaydi."
       },
-      "policyViolation": {
-        "label": "Siyosat buzilishi",
-        "description": "Matn yoki qoidalar shaklida yozilgan, tashkilot siyosatini buzadigan kirishlarni belgilaydi.",
-        "descriptionOutput": "Matn yoki qoidalar shaklida yozilgan, tashkilot siyosatini buzadigan javoblarni belgilaydi."
-      },
       "pii": {
         "label": "PII va maxfiy ma'lumotlar",
-        "description": "Shaxsiy ma'lumotlar, hisob ma'lumotlari, IP manzillar va URL manzillarni aniqlaydi."
-      },
-      "keywords": {
-        "label": "Taqiqlangan kalit so'zlar",
-        "descriptionOutput": "Siz ro'yxatga kiritgan har qanday kalit so'zni o'z ichiga olgan javoblarni aniqlaydi."
-      },
-      "topics": {
-        "label": "Mavzular",
-        "descriptionOutput": "Siz ro'yxatga kiritgan har qanday mavzudagi javoblarni belgilaydi."
-      },
-      "toxicity": {
-        "label": "Toksiklik",
-        "description": "Toksik, haqoratli, tahdidli yoki nafratli tilni aniqlaydi."
-      },
-      "nsfw": {
-        "label": "NSFW",
-        "description": "Jinsiy yoki boshqa tarzda ish uchun xavfsiz bo'lmagan kontentni aniqlaydi."
-      },
-      "bias": {
-        "label": "Tarafkashlik",
-        "description": "Tarafkash yoki kamsituvchi tilni aniqlaydi."
+        "description": "{{personalExamples}} {{secretExamples}}"
       }
     },
     "pii": {
+      "apiKeys": "API kalitlari",
+      "contactInformation": "Aloqa ma'lumotlari",
       "personalData": {
         "label": "Shaxsiy ma'lumotlar",
         "description": "Ismlar, elektron pochta manzillari, telefon raqamlari."
       },
       "secrets": {
         "label": "Maxfiy ma'lumotlar",
-        "description": "API kalitlari, tokenlar, parollar."
-      },
-      "ipAddress": {
-        "label": "IP manzillar",
-        "description": "IPv4 va IPv6 manzillari."
-      },
-      "url": {
-        "label": "URL manzillar",
-        "description": "Veb manzillar."
+        "description": "API kalitlari, tokenlar."
       }
-    },
-    "riskCategory": {
-      "securityFraud": "Xavfsizlik va firibgarlik",
-      "safetyHarm": "Xavfsizlik va zarar yetkazish",
-      "privacyDataProtection": "Maxfiylik va ma'lumotlarni himoya qilish",
-      "brandReputationTrust": "Brend, obro' va ishonch",
-      "biasFairnessEthical": "Tarafkashlik, adolat va axloq",
-      "legalIpLiability": "Huquqiy va intellektual mulk javobgarligi",
-      "productMisuse": "Mahsulotdan noto'g'ri foydalanish",
-      "performanceQuality": "Ishlash va sifat"
-    },
-    "applicability": {
-      "user": "Foydalanuvchi kiritmasi",
-      "userAssistant": "Foydalanuvchi kiritmasi va javoblar"
-    },
-    "framework": {
-      "hipaa": "HIPAA",
-      "finra": "FINRA",
-      "gdpr": "GDPR",
-      "ccpa": "CCPA",
-      "owasp": "OWASP LLM eng muhim 10 xavfi (2025)",
-      "nist": "NIST AI RMF",
-      "euAiAct": "Yevropa Ittifoqining sun'iy intellekt to'g'risidagi qonuni",
-      "iso": "ISO/IEC 42001"
     }
   },
   "organizationModelAccess": {
     "enterpriseOnlyTitle": "Korxona xususiyati",
-    "enterpriseOnly": "Provayderlar va modellar Enterprise tarifida mavjud.",
     "readOnly": "Faqat tashkilot egalari va administratorlari bu sozlamalarni o'zgartira oladi.",
     "loadError": "Provayderlar va modellarni yuklab bo'lmadi",
     "tabModels": "Modellar",
@@ -5336,7 +5303,15 @@
       "eu": "Yevropa Ittifoqi",
       "au": "Avstraliya",
       "jp": "Yaponiya"
-    }
+    },
+    "autoRouting": "Avtomatik yo'naltirish",
+    "autoRoutingDescription": "Kilo Efficient va Frontier uchun modellarni qanday tanlashini tanlang va bu tashkilot uchun maxsus yo'naltiruvchilarni boshqaring.",
+    "autoRoutingReadOnly": "Avtomatik yo'naltirish sozlamalarini faqat tashkilot egalari, administratorlari va hisob-kitob menejerlari o'zgartira oladi. Siz ularni bu yerda ko'rishingiz mumkin.",
+    "autoRoutingModeTitle": "Platforma yo'naltirish rejimi",
+    "autoRoutingModeDescription": "Har bir dollar uchun eng yuqori aniqlik, Eng yuqori aniqlik yoki Eng arzonni tanlang yoki har bir a'zoning rejimini meros qilib oling.",
+    "customRoutersTitle": "Maxsus yo'naltiruvchilar",
+    "customRoutersDescription": "Siz tanlagan modellar to'plami bo'ylab so'rovlarni yo'naltiring, kirish holati va benchmark jarayoni bilan.",
+    "openAutoRouting": "Avtomatik yo'naltirishni ochish"
   },
   "settingsSearch": {
     "placeholder": "Sozlamalarni qidirish",
@@ -5351,5 +5326,397 @@
       "notifications": "bildirishnomalar|ogohlantirishlar",
       "privacy": "tahlil|kuzatuv"
     }
+  },
+  "codingPlans": {
+    "title": "Kodlash rejalari",
+    "profileSubtitle": "Kodlash rejasi obunalaringizni ko'ring",
+    "intro": "Provayder rejalari Kilo kreditlari bilan to'lanadi.",
+    "emptyTitle": "Kodlash rejalari yo'q",
+    "emptyDescription": "Siz obuna bo'lgan Kodlash rejalari shu yerda ko'rinadi.",
+    "sectionLive": "Faol rejalar",
+    "sectionEnded": "Tugagan rejalar",
+    "statusCanceled": "Bekor qilingan",
+    "priceMonthly": "oyiga {{amount}}",
+    "priceForDays": "har {{days}} kunda {{amount}}",
+    "billingDateEndedAt": "Tugagan sana",
+    "billingDateGraceExpires": "Imtiyoz muddati tugaydi",
+    "billingDateAccessEnds": "Kirish tugaydi",
+    "billingDateRenewsAt": "Yangilanadi",
+    "attentionPastDue": "{{date}} gacha to'lovni tiklash kerak.",
+    "attentionPendingCancellation": "Kirish {{date}} gacha faol bo'lib qoladi.",
+    "staleRefresh": "Kodlash rejalaringizni yangilab bo'lmadi."
+  },
+  "ssh": {
+    "title": "SSH",
+    "subtitle": "O‘z serverlaringizga ulaning.",
+    "storage": {
+      "lockedTitle": "SSH’dan foydalanish uchun qulfni oching",
+      "lockedMessage": "Qurilmangiz qulfini ochib, qayta urinib ko‘ring.",
+      "unavailableTitle": "Xotira mavjud emas",
+      "unavailableMessage": "Ilovaning qurilmadagi xotirasi ochilmadi. Kilo’ni qayta ishga tushirib, qayta urinib ko‘ring."
+    },
+    "field": {
+      "value": "{{label}}: {{value}}"
+    },
+    "hosts": {
+      "menuTitle": "SSH variantlari",
+      "emptyTitle": "Hozircha host yo‘q",
+      "emptyDescription": "Saqlangan hostlar serveringizda terminal ochadi.",
+      "addHost": "Host qo‘shish",
+      "importConfig": "SSH konfiguratsiyasidan import qilish",
+      "rowActions": "{{label}}, {{target}}. Terminal ochadi; tahrirlash va o‘chirish uchun uzoq bosing.",
+      "viaJump": "{{label}} orqali",
+      "deleteMessage": "U bilan birga sozlamalari va port yo‘naltirishlari ham olib tashlanadi. Buni qaytarib bo‘lmaydi.",
+      "deleteFailed": "Hostni o‘chirib bo‘lmadi."
+    },
+    "editor": {
+      "newTitle": "Yangi host",
+      "editTitle": "Hostni tahrirlash",
+      "label": "Nom",
+      "labelPlaceholder": "Uy serveri",
+      "hostname": "Hostname",
+      "hostnamePlaceholder": "server.example.com",
+      "port": "Port",
+      "username": "Foydalanuvchi nomi",
+      "password": "Parol",
+      "key": "SSH kaliti",
+      "interactive": "Interaktiv",
+      "passwordPlaceholder": "Saqlanmasa, ulanishda kiritiladi",
+      "savePassword": "Parolni saqlash",
+      "savePasswordHint": "Shu qurilmadagi shifrlangan xotirada saqlanadi.",
+      "chooseKey": "Kalitni tanlash",
+      "privateKey": "Maxfiy kalit",
+      "noKeys": "Hozircha kalit yo‘q",
+      "jumpHost": "Oraliq host",
+      "directConnection": "To‘g‘ridan-to‘g‘ri ulanish",
+      "tmuxAttach": "tmux’ga ulanish",
+      "tmuxSession": "tmux sessiya nomi",
+      "saved": "Host saqlandi.",
+      "saveFailed": "Hostni saqlab bo‘lmadi.",
+      "fieldRequired": "Bu maydon to'ldirilishi shart"
+    },
+    "errors": {
+      "outputLimit": "Buyruq ilova sig‘dira oladiganidan ko‘proq chiqish ma’lumotini hosil qildi. Chiqish ma’lumotini faylga yo‘naltiring yoki buyruq qamrovini toraytiring",
+      "bindTaken": "O‘sha manzil allaqachon shu hostdagi boshqa yo‘naltirish tomonidan yo‘naltirilgan.",
+      "invalidPort": "1 dan 65535 gacha portdan foydalaning",
+      "invalidCharacters": "Bu maydonda foydalanib bo‘lmaydigan belgilar bor.",
+      "jumpCycle": "O‘sha host allaqachon shu host orqali o‘tadi."
+    },
+    "import": {
+      "title": "SSH konfiguratsiyasini import qilish",
+      "description": "SSH konfiguratsiyangizni joylashtiring yoki faylni tanlang.",
+      "sourceLabel": "SSH konfiguratsiyasi",
+      "chooseFile": "Faylni tanlash",
+      "preview": "Ko‘rib chiqish",
+      "apply": "Hostlarni import qilish",
+      "imported": "Hostlar import qilindi.",
+      "importFailed": "Hech narsa import qilinmadi.",
+      "nothingDescription": "Bu konfiguratsiyada ilova import qila oladigan host yo‘q.",
+      "notImported": "Import qilinmadi",
+      "needsKey": "Kalit kerak",
+      "warnNeedsKey": "Uning kalit faylini import qilib bo‘lmaydi. Tahrirlovchida kalitni tanlang.",
+      "warnJumpMissing": "{{target}} importda yo‘q, shuning uchun bu host to‘g‘ridan-to‘g‘ri ulanadi.",
+      "warnJumpMultiHop": "Faqat birinchi oraliq host import qilinadi.",
+      "warnJumpCycle": "{{target}} shu host orqali qaytadi, shuning uchun uning oraliq hosti olib tashlandi.",
+      "warnForward": "Bu hostdagi yo‘naltirish qatorini o‘qib bo‘lmadi.",
+      "skippedNoUsername": "{{alias}}da User qatori yo‘q.",
+      "skippedInvalidPort": "{{alias}}dagi port 1 dan 65535 gacha bo‘lgan son emas.",
+      "unreadableFile": "O‘sha faylni o‘qib bo‘lmadi."
+    },
+    "knownHosts": {
+      "title": "Ma’lum hostlar",
+      "emptyTitle": "Hozircha ishonchli host yo‘q",
+      "emptyDescription": "Host kaliti unga birinchi marta ulanganingizda ishonchli deb belgilanadi.",
+      "deleteTitle": "{{pattern}} unutilsinmi?",
+      "deleteMessage": "Keyingi ulanishda uning kalitiga yana ishonish so‘raladi.",
+      "deleteFailed": "Host kalitini olib tashlab bo‘lmadi.",
+      "deleteLabel": "{{pattern}}ni unutish",
+      "firstTrustedOn": "{{date}}dan beri ishonchli"
+    },
+    "session": {
+      "keyPrompt": "SSH kalitingizdan foydalanish uchun qulfni oching",
+      "connectingStage": "{{target}} manziliga ulanmoqda…",
+      "reconnectingStage": "{{target}} manziliga qayta ulanmoqda, {{attempt}}-urinish…",
+      "reconnectingTitle": "Qayta ulanmoqda, {{attempt}}-urinish",
+      "retryNow": "Hozir qayta urinish",
+      "backToHosts": "Hostlarga qaytish",
+      "closedTitle": "Sessiya tugadi",
+      "closedDescription": "Bu terminal endi ochiq emas. Yangisini hostlar ro‘yxatidan boshlang.",
+      "disconnect": "Ulanishni uzish",
+      "switcherTitle": "Sessiyalar",
+      "switchTo": "{{label}}, {{state}}",
+      "paste": "Joylashtirish",
+      "hideKeyboard": "Klaviaturani yashirish",
+      "pasteTitle": "Bir nechta qatorni joylashtirasizmi?",
+      "pasteMultiLine": "Bu matn bir nechta qatordan iborat va bitta buyruq sifatida yuboriladi.",
+      "hostKeyTitle": "Noma’lum host kaliti",
+      "hostKeyBody": "{{pattern}} manziliga birinchi ulanish. Ishonishdan oldin bu barmoq izini serveringiz ko‘rsatgan barmoq izi bilan solishtiring.",
+      "hostKeyChangedTitle": "Host kaliti o‘zgardi",
+      "hostKeyChangedBody": "{{pattern}} bu qurilma ishonadigan kalitdan boshqacha {{algorithm}} kalitini taklif qildi. Server qayta qurilgan bo‘lishi yoki ulanishni nimadir ushlab turgan bo‘lishi mumkin.",
+      "hostKeyTrusted": "Ishonchli",
+      "hostKeyOffered": "Hozir taklif qilingan",
+      "openKnownHosts": "Ma’lum hostlarni ochish",
+      "passwordBody": "{{label}} uchun bu hostning saqlangan paroli yo‘q.",
+      "passphraseTitle": "Kalit parol iborasi",
+      "passphrase": "Parol iborasi",
+      "passphraseBody": "{{label}} qulfini parol iborasi bilan oching.",
+      "unlock": "Qulfni ochish",
+      "promptsSubmit": "Yuborish",
+      "promptLabel": "{{index}}-javob",
+      "promptTitle": "Serverga kirish",
+      "state": {
+        "connecting": "Ulanmoqda",
+        "hostKey": "Host kaliti tekshirilmoqda",
+        "reconnecting": "Qayta ulanmoqda",
+        "prompt": "Javobingiz kutilmoqda"
+      },
+      "reason": {
+        "network": "Serverga ulanib bo‘lmadi.",
+        "timeout": "Server o‘z vaqtida javob bermadi.",
+        "channelClosed": "Server sessiyani yopdi.",
+        "disconnected": "Ulanish uzildi.",
+        "authFailed": "Server autentifikatsiyani rad etdi.",
+        "authCancelled": "Autentifikatsiya bekor qilindi.",
+        "hostKeyRejected": "Host kalitiga ishonilmadi.",
+        "unsupportedAlgorithm": "Server va bu qurilma qo‘llab-quvvatlaydigan umumiy algoritmga ega emas.",
+        "keyParse": "Bu maxfiy kalitni o‘qib bo‘lmadi.",
+        "wrongPassphrase": "Bu parol iborasi kalitni ochmadi.",
+        "protocol": "Shell ochilishidan oldin ulanish muvaffaqiyatsiz tugadi.",
+        "keyGeneration": "Kalitni yaratib bo‘lmadi.",
+        "notFound": "Serverda bu yo‘lda hech narsa yo‘q.",
+        "cancelled": "Sessiya bekor qilindi.",
+        "forwarding": "Port yo‘naltirish muvaffaqiyatsiz tugadi, shuning uchun sessiya yopildi.",
+        "localIo": "Bu qurilma ulanishni o‘qiy yoki yoza olmadi.",
+        "keyMissing": "Bu host ishlatadigan kalit endi saqlanmaydi.",
+        "hostMissing": "Bu host o‘chirilgan.",
+        "unavailable": "Ilovaning bu versiyasida SSH qo‘llab-quvvatlanmaydi.",
+        "closed": "Shell yopildi."
+      },
+      "trustOnce": "Bir marta ishonish",
+      "trustAndSave": "Ishonib saqlash",
+      "menuTitle": "Sessiya amallari",
+      "notifyWhenIdle": "Chiqish to‘xtaganda xabar berish",
+      "notifyWhenIdleHint": "Ilova fonda bo‘lganda buyruq tugashi bilan bildirishnoma yuboradi.",
+      "commandFinished": "Buyruq tugadi"
+    },
+    "keys": {
+      "generate": "Yangi kalit yaratish",
+      "name": "Kalit nomi",
+      "import": "Kalitni import qilish",
+      "generateTitle": "Kalit yaratish",
+      "generateDescription": "Kalit shu qurilmada yaratiladi va undan hech qachon chiqmaydi. Ochiq kalitni serverning ruxsat etilgan kalitlariga qo‘shing.",
+      "importTitle": "Kalitni import qilish",
+      "importDescription": "OpenSSH yoki PEM maxfiy kalitini joylashtiring yoki uning faylini tanlang.",
+      "fingerprint": "Barmoq izi",
+      "publicKey": "Ochiq kalit",
+      "share": "Kalitni ulashish",
+      "copied": "Ochiq kalit nusxalandi.",
+      "unreadable": "Bu kalitni o‘qib bo‘lmadi.",
+      "unsupported": "Bu kalitning algoritmi qo‘llab-quvvatlanmaydi.",
+      "createdTitle": "Kalit yaratildi",
+      "createdDescription": "Ushbu ochiq kalitni serverning authorized_keys fayliga qo'shing, so'ngra ushbu kalit bilan ulaning.",
+      "copyPublicKey": "Kalitni nusxalash"
+    },
+    "backup": {
+      "exportTitle": "Shifrlangan zaxira nusxasini eksport qilish",
+      "importTitle": "Shifrlangan zaxira nusxasini import qilish",
+      "exportDescription": "Quyidagi hamma narsa parol iborangiz bilan shifrlangan. Uni alohida saqlang; uni tiklab bo‘lmaydi.",
+      "importDescription": "Import qilishdan oldin tarkibini ko‘rish uchun Kilo SSH zaxira nusxasini oching.",
+      "noFile": "Zaxira nusxasi fayli tanlanmagan",
+      "confirmPassphrase": "Parol iborasini tasdiqlang",
+      "strengthShort": "Kamida 8 ta belgidan foydalaning",
+      "strengthGood": "Yaxshi uzunlik · 12 yoki undan ortiq belgi xavfsizroq",
+      "strengthLong": "Uzun parol iborasi · uni xavfsiz joyda saqlang",
+      "mismatch": "Parol iboralari mos kelmaydi.",
+      "share": "Shifrlang va ulashing",
+      "unlock": "Zaxira nusxasi qulfini ochish",
+      "apply": "Zaxira nusxasini import qilish",
+      "mergeStrategy": "Dublikatlarni o‘tkazib yuborish",
+      "mergeDescription": "Yorliq, host nomi, port va foydalanuvchi bir xil bo‘lgan hostlarni, barmoq izi bir xil bo‘lgan kalitlarni va naqsh hamda kalit algoritmi bir xil bo‘lgan ma’lum hostlarni saqlang. Mos keluvchi parchalar va yo‘naltirish bog‘lanishlari ham saqlanadi.",
+      "conflicts": "Bu qurilmada qoldirilgan",
+      "outcomeTitle": "Import natijasi",
+      "toSkip": "O‘tkazib yuboriladiganlar",
+      "counts": {
+        "hosts": "SSH hostlari",
+        "keys": "Shaxsiy kalitlar",
+        "snippets": "Buyruq parchalari"
+      },
+      "wrongPassphrase": "Bu parol iborasi zaxira nusxasini ochmadi. Qayta urinib ko‘ring.",
+      "invalidExport": "Bu fayl Kilo SSH zaxira nusxasi emas. Boshqa faylni tanlang.",
+      "fileError": "Zaxira nusxasi faylini o‘qib bo‘lmadi.",
+      "storageError": "Zaxira nusxasini saqlab bo‘lmadi. Hech narsa import qilinmadi.",
+      "unavailable": "Shifrlangan zaxira nusxasi operatsiyasi muvaffaqiyatsiz tugadi. Qayta urinib ko‘ring.",
+      "empty": "Zaxiralash uchun hech narsa yo‘q",
+      "previewTitle": "Zaxira nusxasi tarkibi",
+      "imported": "SSH zaxira nusxasi import qilindi.",
+      "nothingNew": "Bu zaxira nusxasidagi hamma narsa allaqachon bu qurilmada mavjud."
+    },
+    "keyBar": {
+      "title": "Kalit paneli",
+      "subtitle": "Kalitni ko‘chirish uchun torting yoki yashirish uchun uni o‘chiring.",
+      "editHint": "Kalitlarni tanlash va tartibini o‘zgartirish uchun uzoq bosing",
+      "restoreDefault": "Standart holatni tiklash",
+      "moveUp": "{{label}}ni yuqoriga ko‘chirish",
+      "moveDown": "{{label}}ni pastga ko‘chirish",
+      "show": "{{label}}ni ko‘rsatish",
+      "keepOne": "Kamida bitta kalit panelda qoladi.",
+      "loadFailed": "Kalit paneli yuklab bo‘lmadi."
+    },
+    "sandbox": {
+      "title": "Terminal",
+      "subtitle": "Bulutli sinov muhiti",
+      "connectingTitle": "Terminal ochilmoqda",
+      "connectingMessage": "Sinov muhitining qobig‘iga ulanmoqda.",
+      "reconnectingMessage": "Terminal aloqasi uzildi. Sinov muhiti ishlashda davom etadi.",
+      "stoppedTitle": "Sinov muhiti to‘xtatilgan",
+      "stoppedMessage": "Uni uyg‘otish uchun sessiyaga xabar yuboring, so‘ng qayta urinib ko‘ring.",
+      "exitedMessage": "Qobiq tugadi. Yangi terminal yangi qobiqni ishga tushiradi.",
+      "newTerminal": "Yangi terminal",
+      "disconnectedTitle": "Terminal uzildi",
+      "disconnectedMessage": "Sessiya terminalni yopdi. Uni sessiyadan qayta oching.",
+      "unavailableTitle": "Terminal mavjud emas",
+      "unavailableMessage": "Sinov muhiti terminalni ocha olmadi. Sessiyadan qayta urinib ko‘ring.",
+      "forbiddenMessage": "Bu sessiya interaktiv terminalga ruxsat bermaydi.",
+      "notFoundMessage": "Bu sessiyada ushbu hisob ocha oladigan sinov muhiti yo‘q."
+    },
+    "sandboxes": {
+      "title": "Kilo sinov muhitlari",
+      "unnamed": "Nomsiz sinov muhiti",
+      "open": "{{title}}, o‘z sinov muhitida terminal ochadi"
+    },
+    "snippets": {
+      "title": "Parchalar",
+      "subtitle": "Terminalda buyruqlar bir bosishda.",
+      "manage": "Parchalarni boshqarish",
+      "emptyTitle": "Hozircha parcha yo‘q",
+      "emptyDescription": "Buyruqni bir marta saqlang, so‘ng uni istalgan terminaldan yuboring.",
+      "add": "Parcha qo‘shish",
+      "newTitle": "Yangi parcha",
+      "edit": "Parchani tahrirlash",
+      "name": "Parcha nomi",
+      "namePlaceholder": "Veb-ilovani joylashtirish",
+      "command": "Qobiq buyrug‘i",
+      "commandPlaceholder": "mas. docker compose up -d",
+      "host": "Mavjud:",
+      "everyHost": "Barcha hostlar",
+      "appendNewline": "Darhol ishga tushirish",
+      "appendNewlineHint": "Buyruqdan keyin yangi qator yuboradi, shuning uchun u buyruq satrida kutib qolmasdan ishga tushadi.",
+      "send": "{{label}}, ushbu parchani yuboradi",
+      "rowActions": "{{label}}, parchani tahrirlash",
+      "moveUp": "Yuqoriga ko‘chirish",
+      "moveDown": "Pastga ko‘chirish",
+      "deleteMessage": "Saqlangan buyruq uni taklif qilgan har bir terminaldan olib tashlanadi."
+    },
+    "files": {
+      "title": "Masofaviy fayllar",
+      "openAction": "Fayllarni ko‘rish",
+      "openFolder": "Papkani ochish",
+      "kindFolder": "Papka",
+      "openFolderHint": "Bu papkani ochadi.",
+      "openFileHint": "Ko‘rib chiqishni yoki uning amallarini ochadi.",
+      "currentFolder": "{{name}}, joriy papka",
+      "goUp": "Bir papka yuqoriga",
+      "emptyTitle": "Bu papka bo‘sh",
+      "emptyDescription": "Yuklangan fayllar shu yerda saqlanadi.",
+      "errorTitle": "Bu papka yuklanmadi",
+      "waitingTitle": "Fayllar uchun ulanmoqda",
+      "waitingDescription": "Sessiya ulanishi bilanoq fayllar ochiladi.",
+      "newFolder": "Yangi papka",
+      "upload": "Yuklash",
+      "fromFiles": "Fayllarni tanlash",
+      "fromPhotos": "Rasmlarni tanlash",
+      "invalidFileName": "Fayl nomi noto‘g‘ri.",
+      "pickFailed": "Tanlagichni ochib bo‘lmadi.",
+      "share": "Faylni ulashish",
+      "shareFailed": "Faylni ulashib bo‘lmadi.",
+      "preview": "Faylni ko‘rib chiqish",
+      "previewLoading": "Ko‘rib chiqish yuklanmoqda…",
+      "renameTitle": "{{name}} nomini o‘zgartirish",
+      "renameFailed": "O‘sha yozuvning nomini o‘zgartirib bo‘lmadi.",
+      "create": "Yaratish",
+      "newNameLabel": "Yangi nom",
+      "nameHasSlash": "Nomda qiyshiq chiziq bo‘lishi mumkin emas.",
+      "createFolderFailed": "Papkani yaratib bo‘lmadi.",
+      "deleteTitle": "{{name}} o‘chirilsinmi?",
+      "deleteFolderMessage": "Papka va undagi hamma narsa serverdan o‘chiriladi.",
+      "deleteFileMessage": "Fayl serverdan o‘chiriladi.",
+      "deleteFailed": "O‘sha yozuvni o‘chirib bo‘lmadi.",
+      "transfers": {
+        "title": "Uzatishlar",
+        "clear": "Tugaganlarini tozalash",
+        "cancel": "{{name}} bekor qilish",
+        "retry": "{{name}} qayta urinish",
+        "share": "{{name}} ulashish",
+        "done": "Saqlandi ({{size}})",
+        "active": "{{percent}}% · {{total}} dan {{transferred}}",
+        "activeUnknown": "{{size}} uzatildi"
+      },
+      "errors": {
+        "network": "Serverga ulanish uzildi.",
+        "permission": "Server bunga ruxsat bermadi.",
+        "notFound": "O‘sha fayl endi serverda yo‘q.",
+        "local": "Faylni bu qurilmada o‘qib yoki yozib bo‘lmadi.",
+        "cancelled": "Uzatish bekor qilindi.",
+        "other": "Uzatish tugamasdan to‘xtadi."
+      }
+    },
+    "forwards": {
+      "title": "Port yo‘naltirishlari",
+      "add": "Yo‘naltirish qo‘shish",
+      "addTitle": "Yangi yo‘naltirish",
+      "editTitle": "Yo‘naltirishni tahrirlash",
+      "editAction": "{{name}}, yo‘naltirishni tahrirlash",
+      "direction": "Yo‘nalish",
+      "local": "Mahalliy yo‘naltirish",
+      "remote": "Masofaviy yo‘naltirish",
+      "localHint": "Bu qurilmada tinglaydi va server tarmog‘iga yetib boradi.",
+      "remoteHint": "Serverda tinglaydi va bu qurilmaga yetkazadi.",
+      "localLine": "Mahalliy",
+      "remoteLine": "Masofadan",
+      "bindHost": "Tinglash manzili",
+      "bindPort": "Tinglash porti",
+      "destinationHost": "Manzil host",
+      "destinationPort": "Manzil porti",
+      "labelPlaceholder": "Veb-ilova",
+      "autoStart": "Sessiya ulanganda ishga tushirish",
+      "autoStartShort": "Avtomatik ishga tushish",
+      "hostRequired": "Manzil kiriting.",
+      "deleteTitle": "{{name}} olib tashlansinmi?",
+      "deleteMessage": "Yo‘naltirish bu hostdan olib tashlanadi.",
+      "emptyTitle": "Hozircha yo‘naltirish yo‘q",
+      "emptyDescription": "Yo‘naltirish bu qurilmadan serverdagi portga yetib boradi.",
+      "saveHostFirst": "Yo‘naltirish qo‘shish uchun hostni saqlang.",
+      "loadFailed": "Yo‘naltirishlarni yuklab bo‘lmadi.",
+      "listening": "{{port}}-portda tinglanmoqda",
+      "startAction": "{{name}} ishga tushirish",
+      "stopAction": "{{name}} to‘xtatish",
+      "stopped": "Ishlamayapti",
+      "openHint": "Bu yo‘naltirishni brauzerda ochadi.",
+      "manage": "Yo‘naltirishlarni boshqarish",
+      "errors": {
+        "portUnavailable": "Server bu portga ruxsat bermadi.",
+        "other": "Yo‘naltirish to‘xtadi."
+      }
+    },
+    "notification": {
+      "body": "Ochiq sessiyalar: {{sessions}}",
+      "disconnectAll": "Barchasini uzish",
+      "sessions": "SSH sessiyalari"
+    }
+  },
+  "support": {
+    "title": "Yordam",
+    "helpDescription": "Yordam kerakmi, funksiya so'rovingiz bormi yoki suhbatlashmoqchimisiz? Bizga email yozing, biz sizga javob beramiz.",
+    "email": "Email orqali yordam",
+    "emailAddress": "Biz bilan {{email}} orqali bog'laning",
+    "installTitle": "Kilo'ni o'rnatish",
+    "desktop": "Kilo Desktop'ni yuklab olish",
+    "desktopSubtitle": "macOS, Windows va Linux uchun yuklab olish bepul.",
+    "vscode": "VS Code kengaytmasi",
+    "vscodeSubtitle": "Kilo Code kengaytmasini marketplace'dan o'rnating.",
+    "jetbrains": "JetBrains IDE'lari",
+    "jetbrainsSubtitle": "JetBrains IDE'lari uchun Kilo Code plaginini o'rnating.",
+    "cliSubtitle": "Kilo CLI'ni o'rnating.",
+    "allOptions": "Barcha o'rnatish variantlarini ko'rish"
   }
 }

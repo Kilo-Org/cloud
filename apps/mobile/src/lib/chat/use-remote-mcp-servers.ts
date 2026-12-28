@@ -1,6 +1,7 @@
 import { useCallback, useState, useSyncExternalStore } from 'react';
 import { useTranslation } from 'react-i18next';
-import { toast } from 'sonner-native';
+
+import { announcingToast } from '@/lib/a11y/announcing-toast';
 
 import { ensureRemoteMcp, remoteMcpState, subscribeRemoteMcp } from './remote-mcp';
 import { signInRemoteMcpServer } from './remote-mcp-oauth';
@@ -97,7 +98,7 @@ export function useRemoteMcpServers(place: ChatPlace | null): RemoteMcpServers {
       back to the generic copy, because the store kept its value either way. */
   const failed = useCallback(
     (error: unknown): false => {
-      toast.error(t(refusalKey(error) ?? 'common.somethingWentWrong'));
+      announcingToast.error(t(refusalKey(error) ?? 'common.somethingWentWrong'));
       return false;
     },
     [t]
@@ -111,7 +112,7 @@ export function useRemoteMcpServers(place: ChatPlace | null): RemoteMcpServers {
         /* A server turned on may never have been discovered — a chat that had
            it off never asked it — so it is reached now rather than leaving the
            chat on the tools it already had. */
-        void ensureRemoteMcp(place, { retry: true });
+        void ensureRemoteMcp(place, { retry: true, serverId: id });
       }
     },
     [place]
@@ -135,7 +136,7 @@ export function useRemoteMcpServers(place: ChatPlace | null): RemoteMcpServers {
       setRetryingIds(current => new Set(current).add(id));
       void (async () => {
         try {
-          await ensureRemoteMcp(place, { retry: true });
+          await ensureRemoteMcp(place, { retry: true, serverId: id });
           await refreshChatTools();
         } catch (error) {
           failed(error);
@@ -162,9 +163,9 @@ export function useRemoteMcpServers(place: ChatPlace | null): RemoteMcpServers {
         try {
           const outcome = await signInRemoteMcpServer(server);
           if (outcome === 'failed') {
-            toast.error(t('modelChat.mcpOAuth.signInFailed', { name: server.name }));
+            announcingToast.error(t('modelChat.mcpOAuth.signInFailed', { name: server.name }));
           }
-          await ensureRemoteMcp(place, { retry: true });
+          await ensureRemoteMcp(place, { retry: true, serverId: id });
           await refreshChatTools();
         } catch (error) {
           failed(error);
@@ -198,9 +199,9 @@ export function useRemoteMcpServers(place: ChatPlace | null): RemoteMcpServers {
     async (draft: RemoteMcpServerDraft): Promise<boolean> => {
       setSaving(true);
       try {
-        addRemoteMcpServer(draft);
+        const added = addRemoteMcpServer(draft);
         if (place !== null) {
-          await ensureRemoteMcp(place, { retry: true });
+          await ensureRemoteMcp(place, { retry: true, serverId: added.id });
         }
         await refreshChatTools();
         return true;
@@ -219,7 +220,7 @@ export function useRemoteMcpServers(place: ChatPlace | null): RemoteMcpServers {
       try {
         updateRemoteMcpServer(id, draft);
         if (place !== null) {
-          await ensureRemoteMcp(place, { retry: true });
+          await ensureRemoteMcp(place, { retry: true, serverId: id });
         }
         await refreshChatTools();
         return true;

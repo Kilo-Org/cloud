@@ -24,6 +24,7 @@
 let available = true;
 const waiters = new Set<() => void>();
 const listeners = new Set<() => void>();
+const changeListeners = new Set<(available: boolean) => void>();
 
 /** Thrown instead of calling the keychain while protected data is unavailable. */
 export class ProtectedDataUnavailableError extends Error {
@@ -56,27 +57,45 @@ export function subscribeToProtectedDataAvailable(listener: () => void): () => v
   };
 }
 
+/**
+ * Calls `listener` on every transition between locked and unlocked with the new
+ * state. Unlike {@link subscribeToProtectedDataAvailable}, a lock is reported too,
+ * so in-memory credentials can be dropped immediately.
+ */
+export function subscribeToProtectedDataChange(listener: (available: boolean) => void): () => void {
+  changeListeners.add(listener);
+  return () => {
+    changeListeners.delete(listener);
+  };
+}
+
 /** Records the native state; a change to available releases every waiter and
  *  notifies every subscriber. */
 export function setProtectedDataAvailable(next: boolean): void {
-  const becameAvailable = next && !available;
+  const previous = available;
+  const becameAvailable = next && !previous;
   available = next;
-  if (!next) {
+  if (next) {
+    const released = [...waiters];
+    waiters.clear();
+    for (const release of released) {
+      release();
+    }
+    if (becameAvailable) {
+      // Snapshot first: a listener may unsubscribe (or subscribe) while it runs,
+      // and the notification describes the set as it stood at the transition.
+      const notified = [...listeners];
+      for (const listener of notified) {
+        listener();
+      }
+    }
+  }
+  if (next === previous) {
     return;
   }
-  const released = [...waiters];
-  waiters.clear();
-  for (const release of released) {
-    release();
-  }
-  if (!becameAvailable) {
-    return;
-  }
-  // Snapshot first: a listener may unsubscribe (or subscribe) while it runs,
-  // and the notification describes the set as it stood at the transition.
-  const notified = [...listeners];
-  for (const listener of notified) {
-    listener();
+  const changed = [...changeListeners];
+  for (const listener of changed) {
+    listener(next);
   }
 }
 

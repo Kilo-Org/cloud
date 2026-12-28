@@ -258,7 +258,7 @@ export function createLimitTestDb(
             state.lockCalls += 1;
             return chain;
           },
-          limit: () => Promise.resolve(resolve()),
+          limit: () => chain,
           then,
         };
         return chain;
@@ -277,10 +277,13 @@ export function createLimitTestDb(
         }
         if (table === agent_environment_profile_vars) {
           upserts += 1;
-          const key = keyOf(row);
-          if (key !== undefined && !varKeys.has(key)) {
-            varKeys.add(key);
-            rowCount += 1;
+          const rows = Array.isArray(row) ? row : [row];
+          for (const item of rows) {
+            const key = keyOf(item);
+            if (key !== undefined && !varKeys.has(key)) {
+              varKeys.add(key);
+              rowCount += 1;
+            }
           }
           return Promise.resolve();
         }
@@ -359,6 +362,8 @@ export function createLimitTestDb(
 
   const channel = { select, insert, update, delete: remove, execute };
   const db = {
+    // `withProfileTransaction` recognizes a pool-backed database by `$client`.
+    $client: {},
     select,
     insert,
     update,

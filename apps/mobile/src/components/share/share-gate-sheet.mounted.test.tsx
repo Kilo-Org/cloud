@@ -417,6 +417,32 @@ describe('ShareGateSheet spawn operationKey wiring', () => {
     });
   });
 
+  it('commits a newer share after an earlier share already committed', async () => {
+    const firstShareId = putSharePayload({ text: 'first', files: [], failedFiles: [] });
+    const renderer = await mountGate(firstShareId);
+    spawnMock.mockResolvedValueOnce(readyOutcome());
+
+    await pressSpawn(captureListProps().onSpawnInstance);
+    expect(routerBack).toHaveBeenCalledTimes(1);
+    expect(takePendingShareNavigation()?.href).toContain(`shareId=${firstShareId}`);
+
+    const secondShareId = putSharePayload({ text: 'second', files: [], failedFiles: [] });
+    act(() => {
+      renderer.update(createElement(ShareGateSheet, { shareId: secondShareId }));
+    });
+    await flushAsync();
+
+    spawnMock.mockResolvedValueOnce(readyOutcome());
+    await pressSpawn(captureListProps().onSpawnInstance);
+
+    expect(routerBack).toHaveBeenCalledTimes(2);
+    expect(takePendingShareNavigation()?.href).toContain(`shareId=${secondShareId}`);
+
+    act(() => {
+      renderer.unmount();
+    });
+  });
+
   it('rotates the operationKey after a typed non-retryable spawn rejection', async () => {
     const shareId = putSharePayload({ text: 'hello', files: [], failedFiles: [] });
     const renderer = await mountGate(shareId);

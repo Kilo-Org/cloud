@@ -1,3 +1,6 @@
+import { existsSync } from 'node:fs';
+import { dirname, resolve } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { MAX_GIT_BRANCH_LENGTH } from '@kilocode/session-ingest-contracts';
 import { describe, it, expect } from 'vitest';
 import {
@@ -18,6 +21,12 @@ import {
 } from './user-connection-protocol';
 
 const validSessionId = 'ses_12345678901234567890123456';
+
+it('does not keep a separate legacy ws-protocol module', () => {
+  expect(existsSync(resolve(dirname(fileURLToPath(import.meta.url)), 'ws-protocol.ts'))).toBe(
+    false
+  );
+});
 
 describe('CLIOutboundMessageSchema', () => {
   it('parses valid heartbeat', () => {
@@ -130,6 +139,7 @@ describe('CLIOutboundMessageSchema', () => {
     { headSha: 'x'.repeat(65) },
     { platform: '' },
     { prNumber: -1 },
+    { prNumber: 2_147_483_648 },
     { prUrl: 'x'.repeat(2049) },
   ])('rejects malformed PR input rather than treating it as absent: %j', invalid => {
     expect(
@@ -824,6 +834,36 @@ describe('WebInboundMessageSchema', () => {
 });
 
 describe('SessionEventPayloadSchema', () => {
+  it('parses workspace updates without a session ID', () => {
+    const event = {
+      type: 'workspace.updated',
+      data: { worktreeId: 'worktree_11111111-1111-4111-8111-111111111111' },
+    };
+    expect(SessionEventPayloadSchema.parse(event)).toEqual(event);
+    expect(SessionEventPayloadSchema.safeParse({ ...event, data: {} }).success).toBe(false);
+  });
+
+  it.each([undefined, null, 'worktree_11111111-1111-4111-8111-111111111111'])(
+    'accepts deletion events with worktree ID %s',
+    worktreeId => {
+      const data = {
+        source: 'v2',
+        sessionId: validSessionId,
+        parentSessionId: null,
+        organizationId: null,
+        gitUrl: null,
+        gitBranch: null,
+        createdOnPlatform: 'web',
+        deletedAt: '2026-01-01T00:00:02.000Z',
+        ...(worktreeId === undefined ? {} : { worktreeId }),
+      };
+      expect(SessionEventPayloadSchema.parse({ type: 'session.deleted', data })).toEqual({
+        type: 'session.deleted',
+        data,
+      });
+    }
+  );
+
   const session = {
     source: 'v2',
     sessionId: validSessionId,
@@ -1083,14 +1123,12 @@ describe('CLIOutboundMessageSchema heartbeat session bounds', () => {
     ).toBe(true);
   });
 
-  it('refuses a heartbeat one session over the session limit', () => {
-    const result = CLIOutboundMessageSchema.safeParse(heartbeat(rows(MAX_HEARTBEAT_SESSIONS + 1)));
-    expect(result.success).toBe(false);
-    if (!result.success) {
-      expect(result.error.issues).toContainEqual(
-        expect.objectContaining({ path: ['sessions'], code: 'too_big' })
-      );
-    }
+  it('parses a heartbeat one session over the session limit', () => {
+    // The relay's live bound is enforced when the frame is handled; a larger
+    // frame still carries the connection's liveness.
+    expect(
+      CLIOutboundMessageSchema.safeParse(heartbeat(rows(MAX_HEARTBEAT_SESSIONS + 1))).success
+    ).toBe(true);
   });
 
   it('parses a session whose values sit at their limits', () => {
@@ -1135,6 +1173,12 @@ describe('CLIOutboundMessageSchema heartbeat session bounds', () => {
     const title = `${'a'.repeat(MAX_HEARTBEAT_TITLE_LENGTH - 1)}😀`;
     const [session] = parsedRows([row({ title })]);
     expect(session?.title).toBe('a'.repeat(MAX_HEARTBEAT_TITLE_LENGTH - 1));
+  });
+
+  it('shortens an over-limit gitUrl without leaving a lone surrogate', () => {
+    const gitUrl = `${'u'.repeat(MAX_HEARTBEAT_GIT_URL_LENGTH - 1)}😀`;
+    const [session] = parsedRows([row({ gitUrl })]);
+    expect(session?.gitUrl).toBe('u'.repeat(MAX_HEARTBEAT_GIT_URL_LENGTH - 1));
   });
 
   it('treats an over-limit wake time as absent', () => {

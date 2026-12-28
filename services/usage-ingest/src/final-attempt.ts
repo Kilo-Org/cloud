@@ -1,12 +1,13 @@
 import { parseQueuedUsage } from './queued-usage';
-
-/** `max_retries` of the consumer in every wrangler.jsonc environment. */
-const QUEUE_MAX_RETRIES = 20;
+import { QUEUE_MAX_RETRIES } from './retry-policy';
 
 function usageIdentity(body: unknown) {
   const parsed = parseQueuedUsage(body);
   if (parsed.kind === 'llm') return { usage_kind: 'llm', usage_id: parsed.usage.core.id };
   if (parsed.kind === 'invalid') return { usage_kind: parsed.usageKind };
+  if (parsed.kind === 'enkrypt_usage_batch') {
+    return { usage_kind: parsed.kind, usage_id: parsed.records[0].id };
+  }
   return { usage_kind: parsed.kind, usage_id: parsed.record.id };
 }
 

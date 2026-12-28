@@ -1,25 +1,44 @@
 'use client';
 
 import { useState, useMemo } from 'react';
-import {
-  useOrganizationWithMembers,
-  useOrganizationTrialStatus,
-} from '@/app/api/organizations/hooks';
+import { usePathname } from 'next/navigation';
+import { useOrganizationTrial } from '@/app/api/organizations/hooks';
 import { FreeTrialWarningDialog } from './FreeTrialWarningDialog';
 import { FreeTrialWarningBanner } from './FreeTrialWarningBanner';
 import { UpgradeTrialDialog } from './UpgradeTrialDialog';
-import {
-  getDaysRemainingInTrial,
-  isStatusReadOnly,
-} from '@kilocode/web-shared/lib/organizations/trial-utils';
+import { isStatusReadOnly } from '@kilocode/web-shared/lib/organizations/trial-utils';
+import { canManageOrganizationBilling } from '@kilocode/app-shared/organizations';
 import { OrganizationUpgradeProvider } from '@/contexts/OrganizationUpgradeContext';
 import { LockableContainerProvider } from '@/contexts/LockableContainerContext';
-import { useRoleTesting } from '@/contexts/RoleTestingContext';
+import { useEffectiveOrganizationRole } from './OrganizationContextWrapper';
 import { PageContainer } from '@/components/layouts/PageContainer';
 import type { OrganizationRole } from '@kilocode/web-shared/lib/organizations/organization-types';
 
+function isOrganizationPaymentDetailsPath(
+  pathname: string | null | undefined,
+  organizationId: string
+) {
+  if (!pathname) return false;
+
+  const segments = pathname.split('/').filter(Boolean);
+  if (segments.length !== 3) return false;
+
+  const [rootSegment, organizationSegment, pageSegment] = segments;
+  if (rootSegment !== 'organizations' || pageSegment !== 'payment-details') return false;
+
+  let decodedOrganizationSegment = organizationSegment;
+  try {
+    decodedOrganizationSegment = decodeURIComponent(organizationSegment);
+  } catch {
+    // Keep the raw segment when it is not valid percent-encoding.
+  }
+
+  return decodedOrganizationSegment.toLowerCase() === organizationId.toLowerCase();
+}
+
 type OrganizationTrialWrapperProps = {
   organizationId: string;
+  organizationName: string;
   role: OrganizationRole;
   children: React.ReactNode;
   /** When true, render children directly without the PageContainer max-width wrapper. */
@@ -28,6 +47,7 @@ type OrganizationTrialWrapperProps = {
 
 export function OrganizationTrialWrapper({
   organizationId,
+  organizationName,
   role,
   children,
   fullBleed = false,
@@ -35,20 +55,25 @@ export function OrganizationTrialWrapper({
   const [softLockDismissed, setSoftLockDismissed] = useState(false);
   const [showUpgradeDialog, setShowUpgradeDialog] = useState(false);
 
-  const { data: organizationData } = useOrganizationWithMembers(organizationId);
-  const trialStatus = useOrganizationTrialStatus(organizationId);
-  const { assumedRole } = useRoleTesting();
+  const pathname = usePathname();
+  const { data: trial, isError } = useOrganizationTrial(organizationId);
+  const { userRole: currentRole } = useEffectiveOrganizationRole(role);
 
-  const isTrialLoading = trialStatus === 'loading' || trialStatus === 'error';
-  const isLocked = !isTrialLoading && isStatusReadOnly(trialStatus);
-  const daysRemaining = organizationData
-    ? getDaysRemainingInTrial(
-        organizationData.free_trial_end_at ?? null,
-        organizationData.created_at
-      )
-    : 0;
-
-  const currentRole = assumedRole === 'KILO ADMIN' ? 'owner' : assumedRole || role;
+  const trialStatus = isError ? undefined : trial?.status;
+  const isLocked = trialStatus !== undefined && isStatusReadOnly(trialStatus);
+  const canManageBilling = canManageOrganizationBilling(currentRole);
+  const checkoutOrganization = !isError && canManageBilling ? trial?.checkoutOrganization : null;
+  const allowReadOnlyInvoiceAccess =
+    trialStatus === 'trial_expired_hard' &&
+    canManageBilling &&
+    isOrganizationPaymentDetailsPath(pathname, organizationId);
+  const invoicesHref =
+    trialStatus === 'trial_expired_hard' && canManageBilling
+      ? `/organizations/${organizationId}/payment-details`
+      : undefined;
+  const contactBilling = trial?.isParentManaged
+    ? "Contact your parent organization's billing owner to subscribe."
+    : "Contact your organization's billing owner to subscribe.";
 
   // Provide upgrade dialog trigger to all child components via context
   const contextValue = useMemo(
@@ -67,36 +92,40 @@ export function OrganizationTrialWrapper({
         }}
       >
         {/* Trial Lock Dialog - shows on top of everything when in lock state */}
-        {isLocked && organizationData && !isTrialLoading && !softLockDismissed && (
+        {isLocked && trial && !softLockDismissed && !allowReadOnlyInvoiceAccess && (
           <FreeTrialWarningDialog
             trialStatus={trialStatus}
-            daysExpired={Math.abs(daysRemaining)}
-            organization={organizationData}
+            daysExpired={Math.abs(trial.daysRemaining)}
+            organization={{ name: organizationName }}
             onClose={
               trialStatus === 'trial_expired_soft' ? () => setSoftLockDismissed(true) : undefined
             }
-            onUpgradeClick={() => setShowUpgradeDialog(true)}
+            onUpgradeClick={checkoutOrganization ? contextValue.openUpgradeDialog : undefined}
+            contactBilling={contactBilling}
+            invoicesHref={invoicesHref}
           />
         )}
 
         {/* Upgrade Dialog - separate from lock dialog */}
-        {showUpgradeDialog && organizationData && (
+        {showUpgradeDialog && checkoutOrganization && (
           <UpgradeTrialDialog
             open={showUpgradeDialog}
             onOpenChange={setShowUpgradeDialog}
-            organizationId={organizationId}
-            organizationName={organizationData.name}
-            currentPlan={organizationData.plan}
+            organizationId={checkoutOrganization.id}
+            organizationName={checkoutOrganization.name}
+            currentPlan={checkoutOrganization.plan}
           />
         )}
 
         <div className="w-full">
-          {trialStatus !== 'subscribed' && !isTrialLoading && organizationData && (
+          {trialStatus && trialStatus !== 'subscribed' && trial && (
             <FreeTrialWarningBanner
-              organization={organizationData}
-              daysRemaining={daysRemaining}
-              userRole={currentRole}
-              onUpgradeClick={() => setShowUpgradeDialog(true)}
+              plan={trial.plan}
+              trialStatus={trialStatus}
+              trialEndsAt={trial.trialEndsAt}
+              daysRemaining={trial.daysRemaining}
+              onUpgradeClick={checkoutOrganization ? contextValue.openUpgradeDialog : undefined}
+              contactBilling={contactBilling}
             />
           )}
 

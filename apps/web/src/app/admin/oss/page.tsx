@@ -4,6 +4,8 @@ import { useState, useCallback, useMemo } from 'react';
 import Link from 'next/link';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { useTRPC } from '@/lib/trpc/utils';
+import { extractRepoName, normalizeGithubUrl, parseCsv, type CsvRow, type SkippedRow } from './csv';
+import { downloadCsv } from '@/lib/admin-csv';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
 import { Button } from '@/components/ui/button';
 import { Badge } from '@/components/ui/badge';
@@ -27,6 +29,16 @@ import {
   DialogTitle,
 } from '@/components/ui/dialog';
 import { toast } from 'sonner';
+import { useDebouncedValue } from '@/components/organizations/guardrails/mcp-and-skills/use-debounced-value';
+import { getTierName, skippedRowsCsv, sponsorshipsCsv } from './export-csv';
+import {
+  OSS_TIERS,
+  OSS_TIER_CONFIG,
+  getOssTierName,
+  normalizeOssCreditsForTier,
+  ossTierAllowsCredits,
+  type OssTier,
+} from '@/lib/oss-sponsorship/constants';
 import {
   Upload,
   FileSpreadsheet,
@@ -42,169 +54,12 @@ import {
   X,
 } from 'lucide-react';
 
-type CsvRow = {
-  githubUrl: string;
-  email: string;
-  creditsDollars: number;
-  tier: 1 | 2 | 3;
-};
-
-type SkippedRow = {
-  lineNumber: number;
-  rawLine: string;
-  reason: string;
-};
-
 type ImportResult = {
   email: string;
   orgId: string | null;
   success: boolean;
   error?: string;
 };
-
-/**
- * Extract repository name from a GitHub URL.
- * Examples:
- * - https://github.com/owner/repo -> repo
- * - https://github.com/owner/repo.git -> repo
- * - github.com/owner/repo -> repo
- */
-function extractRepoName(githubUrl: string): string | null {
-  try {
-    let url = githubUrl.trim();
-    if (!url.startsWith('http://') && !url.startsWith('https://')) {
-      url = 'https://' + url;
-    }
-    const parsed = new URL(url);
-    if (!['github.com', 'www.github.com'].includes(parsed.hostname.toLowerCase())) {
-      return null;
-    }
-    const pathParts = parsed.pathname.split('/').filter(Boolean);
-    if (pathParts.length < 2) {
-      return null;
-    }
-    const repoName = pathParts[1].replace(/\.git$/, '');
-    return repoName || null;
-  } catch {
-    return null;
-  }
-}
-
-function parseCsv(text: string): { rows: CsvRow[]; skippedRows: SkippedRow[] } {
-  const lines = text.trim().split('\n');
-  const rows: CsvRow[] = [];
-  const skippedRows: SkippedRow[] = [];
-  const seenRepos = new Set<string>();
-
-  for (let i = 0; i < lines.length; i++) {
-    const line = lines[i].trim();
-    if (!line) continue;
-
-    if (
-      i === 0 &&
-      (line.toLowerCase().includes('github') || line.toLowerCase().includes('email'))
-    ) {
-      continue;
-    }
-
-    const parts = line.split(',').map(p => p.trim());
-
-    if (parts.length !== 4) {
-      skippedRows.push({
-        lineNumber: i + 1,
-        rawLine: line,
-        reason: `Expected 4 columns (github, email, credits, tier), got ${parts.length}`,
-      });
-      continue;
-    }
-
-    const [githubUrl, email, creditsStr, tierStr] = parts;
-
-    if (!githubUrl) {
-      skippedRows.push({
-        lineNumber: i + 1,
-        rawLine: line,
-        reason: 'Missing GitHub URL',
-      });
-      continue;
-    }
-
-    const repoName = extractRepoName(githubUrl);
-    if (!repoName) {
-      skippedRows.push({
-        lineNumber: i + 1,
-        rawLine: line,
-        reason: `Invalid GitHub URL "${githubUrl}"`,
-      });
-      continue;
-    }
-
-    const repoNameLower = repoName.toLowerCase();
-    if (seenRepos.has(repoNameLower)) {
-      skippedRows.push({
-        lineNumber: i + 1,
-        rawLine: line,
-        reason: `Duplicate repository "${repoName}" in this upload`,
-      });
-      continue;
-    }
-    seenRepos.add(repoNameLower);
-
-    if (!email || !email.includes('@')) {
-      skippedRows.push({
-        lineNumber: i + 1,
-        rawLine: line,
-        reason: `Invalid email "${email}"`,
-      });
-      continue;
-    }
-
-    const creditsDollars = parseFloat(creditsStr);
-    if (isNaN(creditsDollars) || creditsDollars < 0) {
-      skippedRows.push({
-        lineNumber: i + 1,
-        rawLine: line,
-        reason: `Invalid credits value "${creditsStr}"`,
-      });
-      continue;
-    }
-
-    const tier = parseInt(tierStr, 10);
-    if (![1, 2, 3].includes(tier)) {
-      skippedRows.push({
-        lineNumber: i + 1,
-        rawLine: line,
-        reason: `Tier must be 1, 2, or 3, got "${tierStr}"`,
-      });
-      continue;
-    }
-
-    rows.push({ githubUrl, email, creditsDollars, tier: tier as 1 | 2 | 3 });
-  }
-
-  return { rows, skippedRows };
-}
-
-function generateSkippedRowsCsv(skippedRows: SkippedRow[]): string {
-  const header = 'Line Number,Raw Line,Reason';
-  const rows = skippedRows.map(
-    row =>
-      `${row.lineNumber},"${row.rawLine.replace(/"/g, '""')}","${row.reason.replace(/"/g, '""')}"`
-  );
-  return [header, ...rows].join('\n');
-}
-
-function downloadCsv(content: string, filename: string) {
-  const blob = new Blob([content], { type: 'text/csv;charset=utf-8;' });
-  const url = URL.createObjectURL(blob);
-  const link = document.createElement('a');
-  link.href = url;
-  link.download = filename;
-  document.body.appendChild(link);
-  link.click();
-  document.body.removeChild(link);
-  URL.revokeObjectURL(url);
-}
 
 function CsvUploadSection() {
   const trpc = useTRPC();
@@ -273,7 +128,12 @@ function CsvUploadSection() {
 
   const handleImport = () => {
     if (parsedRows.length === 0) return;
-    processOssCsvMutation.mutate(parsedRows);
+    processOssCsvMutation.mutate(
+      parsedRows.map(row => ({
+        ...row,
+        creditsDollars: normalizeOssCreditsForTier(row.tier, row.creditsDollars),
+      }))
+    );
   };
 
   const handleClear = () => {
@@ -284,8 +144,7 @@ function CsvUploadSection() {
 
   const handleDownloadSkipped = () => {
     if (skippedRows.length === 0) return;
-    const csvContent = generateSkippedRowsCsv(skippedRows);
-    downloadCsv(csvContent, 'skipped-rows.csv');
+    downloadCsv(skippedRowsCsv(skippedRows), 'skipped-rows.csv');
   };
 
   const getRepoName = (githubUrl: string) => extractRepoName(githubUrl) || 'Unknown';
@@ -382,9 +241,11 @@ function CsvUploadSection() {
                         </div>
                       </TableCell>
                       <TableCell className="font-mono text-sm">{row.email}</TableCell>
-                      <TableCell>${row.creditsDollars.toFixed(2)}</TableCell>
                       <TableCell>
-                        <Badge variant="secondary">Tier {row.tier}</Badge>
+                        ${normalizeOssCreditsForTier(row.tier, row.creditsDollars).toFixed(2)}
+                      </TableCell>
+                      <TableCell>
+                        <Badge variant="secondary">{getOssTierName(row.tier)}</Badge>
                       </TableCell>
                     </TableRow>
                   ))}
@@ -478,14 +339,21 @@ function AddExistingOrgSection() {
   const queryClient = useQueryClient();
   const [searchQuery, setSearchQuery] = useState('');
   const [selectedOrg, setSelectedOrg] = useState<SelectedOrg>(null);
-  const [tier, setTier] = useState<1 | 2 | 3>(1);
+  const [tier, setTier] = useState<OssTier>(1);
   const [monthlyTopUpDollars, setMonthlyTopUpDollars] = useState<number>(100);
   const [addInitialGrant, setAddInitialGrant] = useState(true);
   const [dialogOpen, setDialogOpen] = useState(false);
+  const allowsCredits = ossTierAllowsCredits(tier);
+  const effectiveMonthlyTopUpDollars = normalizeOssCreditsForTier(tier, monthlyTopUpDollars);
+  const effectiveAddInitialGrant = effectiveMonthlyTopUpDollars > 0 && addInitialGrant;
+
+  const trimmedSearchQuery = searchQuery.trim();
+  const debouncedSearchQuery = useDebouncedValue(trimmedSearchQuery, 300);
+  const isSearchQueryDebouncing = debouncedSearchQuery !== trimmedSearchQuery;
 
   const searchQueryOptions = trpc.admin.ossSponsorship.searchOrganizations.queryOptions(
-    { query: searchQuery },
-    { enabled: searchQuery.length >= 2 }
+    { query: debouncedSearchQuery },
+    { enabled: debouncedSearchQuery.length >= 2 && trimmedSearchQuery.length >= 2 }
   );
   const { data: searchResults = [], isLoading: isSearching } = useQuery(searchQueryOptions);
 
@@ -521,8 +389,8 @@ function AddExistingOrgSection() {
     addToOssMutation.mutate({
       organizationId: selectedOrg.id,
       tier,
-      monthlyTopUpDollars,
-      addInitialGrant,
+      monthlyTopUpDollars: effectiveMonthlyTopUpDollars,
+      addInitialGrant: effectiveAddInitialGrant,
     });
   };
 
@@ -547,69 +415,76 @@ function AddExistingOrgSection() {
               onChange={e => setSearchQuery(e.target.value)}
               className="max-w-md"
             />
-            {searchQuery.length > 0 && searchQuery.length < 2 && (
+            {trimmedSearchQuery.length > 0 && trimmedSearchQuery.length < 2 && (
               <p className="text-muted-foreground text-sm">Type at least 2 characters to search</p>
             )}
           </div>
 
-          {isSearching && <div className="text-muted-foreground py-4 text-sm">Searching...</div>}
-
-          {!isSearching && searchQuery.length >= 2 && searchResults.length === 0 && (
-            <div className="text-muted-foreground py-4 text-sm">
-              No organizations found matching &quot;{searchQuery}&quot;
-            </div>
+          {trimmedSearchQuery.length >= 2 && (isSearching || isSearchQueryDebouncing) && (
+            <div className="text-muted-foreground py-4 text-sm">Searching...</div>
           )}
 
-          {searchResults.length > 0 && (
-            <div className="overflow-auto rounded-lg border">
-              <Table>
-                <TableHeader>
-                  <TableRow>
-                    <TableHead>Organization Name</TableHead>
-                    <TableHead>Plan</TableHead>
-                    <TableHead>Require Seats</TableHead>
-                    <TableHead>Suppress Trial</TableHead>
-                    <TableHead>Action</TableHead>
-                  </TableRow>
-                </TableHeader>
-                <TableBody>
-                  {searchResults.map(org => (
-                    <TableRow key={org.id}>
-                      <TableCell>
-                        <div className="space-y-1">
-                          <p className="font-medium">{org.name}</p>
-                          <p className="text-muted-foreground font-mono text-xs">
-                            {org.id.slice(0, 8)}...
-                          </p>
-                        </div>
-                      </TableCell>
-                      <TableCell>
-                        <Badge variant={org.plan === 'enterprise' ? 'default' : 'secondary'}>
-                          {org.plan}
-                        </Badge>
-                      </TableCell>
-                      <TableCell>
-                        <Badge variant={org.requireSeats ? 'secondary' : 'outline'}>
-                          {org.requireSeats ? 'Yes' : 'No'}
-                        </Badge>
-                      </TableCell>
-                      <TableCell>
-                        <Badge variant={org.suppressTrialMessaging ? 'outline' : 'secondary'}>
-                          {org.suppressTrialMessaging ? 'Yes' : 'No'}
-                        </Badge>
-                      </TableCell>
-                      <TableCell>
-                        <Button size="sm" variant="outline" onClick={() => handleSelectOrg(org)}>
-                          <Plus className="mr-1 h-4 w-4" />
-                          Add to OSS
-                        </Button>
-                      </TableCell>
+          {!isSearching &&
+            !isSearchQueryDebouncing &&
+            trimmedSearchQuery.length >= 2 &&
+            searchResults.length === 0 && (
+              <div className="text-muted-foreground py-4 text-sm">
+                No organizations found matching &quot;{trimmedSearchQuery}&quot;
+              </div>
+            )}
+
+          {!isSearchQueryDebouncing &&
+            trimmedSearchQuery.length >= 2 &&
+            searchResults.length > 0 && (
+              <div className="overflow-auto rounded-lg border">
+                <Table>
+                  <TableHeader>
+                    <TableRow>
+                      <TableHead>Organization Name</TableHead>
+                      <TableHead>Plan</TableHead>
+                      <TableHead>Require Seats</TableHead>
+                      <TableHead>Suppress Trial</TableHead>
+                      <TableHead>Action</TableHead>
                     </TableRow>
-                  ))}
-                </TableBody>
-              </Table>
-            </div>
-          )}
+                  </TableHeader>
+                  <TableBody>
+                    {searchResults.map(org => (
+                      <TableRow key={org.id}>
+                        <TableCell>
+                          <div className="space-y-1">
+                            <p className="font-medium">{org.name}</p>
+                            <p className="text-muted-foreground font-mono text-xs">
+                              {org.id.slice(0, 8)}...
+                            </p>
+                          </div>
+                        </TableCell>
+                        <TableCell>
+                          <Badge variant={org.plan === 'enterprise' ? 'default' : 'secondary'}>
+                            {org.plan}
+                          </Badge>
+                        </TableCell>
+                        <TableCell>
+                          <Badge variant={org.requireSeats ? 'secondary' : 'outline'}>
+                            {org.requireSeats ? 'Yes' : 'No'}
+                          </Badge>
+                        </TableCell>
+                        <TableCell>
+                          <Badge variant={org.suppressTrialMessaging ? 'outline' : 'secondary'}>
+                            {org.suppressTrialMessaging ? 'Yes' : 'No'}
+                          </Badge>
+                        </TableCell>
+                        <TableCell>
+                          <Button size="sm" variant="outline" onClick={() => handleSelectOrg(org)}>
+                            <Plus className="mr-1 h-4 w-4" />
+                            Add to OSS
+                          </Button>
+                        </TableCell>
+                      </TableRow>
+                    ))}
+                  </TableBody>
+                </Table>
+              </div>
+            )}
         </CardContent>
       </Card>
 
@@ -629,40 +504,46 @@ function AddExistingOrgSection() {
               <select
                 id="tier"
                 value={tier}
-                onChange={e => setTier(Number(e.target.value) as 1 | 2 | 3)}
+                onChange={e => setTier(Number(e.target.value) as OssTier)}
                 className="bg-background border-input w-full rounded-md border px-3 py-2"
               >
-                <option value={1}>Tier 1</option>
-                <option value={2}>Tier 2</option>
-                <option value={3}>Tier 3</option>
+                {OSS_TIERS.map(value => (
+                  <option key={value} value={value}>
+                    {OSS_TIER_CONFIG[value].name} (Tier {value})
+                  </option>
+                ))}
               </select>
             </div>
 
-            <div className="space-y-2">
-              <Label htmlFor="monthlyTopUp">Monthly Top-up (USD)</Label>
-              <Input
-                id="monthlyTopUp"
-                type="number"
-                min={0}
-                step={1}
-                value={monthlyTopUpDollars}
-                onChange={e => setMonthlyTopUpDollars(Number(e.target.value))}
-              />
-              <p className="text-muted-foreground text-sm">
-                Amount to top up to each month if balance falls below
-              </p>
-            </div>
+            {allowsCredits && (
+              <>
+                <div className="space-y-2">
+                  <Label htmlFor="monthlyTopUp">Monthly Top-up (USD)</Label>
+                  <Input
+                    id="monthlyTopUp"
+                    type="number"
+                    min={0}
+                    step={1}
+                    value={monthlyTopUpDollars}
+                    onChange={e => setMonthlyTopUpDollars(Number(e.target.value))}
+                  />
+                  <p className="text-muted-foreground text-sm">
+                    Amount to top up to each month if balance falls below
+                  </p>
+                </div>
 
-            <div className="flex items-center space-x-2">
-              <Checkbox
-                id="addInitialGrant"
-                checked={addInitialGrant}
-                onCheckedChange={checked => setAddInitialGrant(checked === true)}
-              />
-              <Label htmlFor="addInitialGrant" className="cursor-pointer">
-                Add initial grant in this amount
-              </Label>
-            </div>
+                <div className="flex items-center space-x-2">
+                  <Checkbox
+                    id="addInitialGrant"
+                    checked={addInitialGrant}
+                    onCheckedChange={checked => setAddInitialGrant(checked === true)}
+                  />
+                  <Label htmlFor="addInitialGrant" className="cursor-pointer">
+                    Add initial grant in this amount
+                  </Label>
+                </div>
+              </>
+            )}
 
             <div className="rounded-lg border border-blue-500/20 bg-blue-500/10 p-3 text-sm">
               <p className="mb-2 font-medium">This will:</p>
@@ -670,10 +551,14 @@ function AddExistingOrgSection() {
                 <li>Set the organization plan to Enterprise</li>
                 <li>Disable seat requirements</li>
                 <li>Suppress trial messaging</li>
-                {addInitialGrant && monthlyTopUpDollars > 0 && (
-                  <li>Grant ${monthlyTopUpDollars} in initial credits</li>
+                {effectiveAddInitialGrant && (
+                  <li>Grant ${effectiveMonthlyTopUpDollars} in initial credits</li>
                 )}
-                <li>Set ${monthlyTopUpDollars}/month as the top-up amount</li>
+                {allowsCredits ? (
+                  <li>Set ${effectiveMonthlyTopUpDollars}/month as the top-up amount</li>
+                ) : (
+                  <li className="text-yellow-400">No credits will be granted (Seed tier)</li>
+                )}
                 <li className="font-medium text-green-400">No email will be sent</li>
               </ul>
             </div>
@@ -715,22 +600,14 @@ type Filters = {
   hasGitHubIntegration: 'all' | 'yes' | 'no';
   hasCodeReviewsEnabled: 'all' | 'yes' | 'no';
   isOnboardingComplete: 'all' | 'yes' | 'no';
-  tier: 'all' | 1 | 2 | 3;
+  tier: 'all' | OssTier;
 };
 
-function getTierName(tier: number | null): string {
-  if (tier === 1) return 'Premier';
-  if (tier === 2) return 'Growth';
-  if (tier === 3) return 'Seed';
-  return 'Unknown';
-}
+const PAGE_SIZE = 50;
+const EXPORT_PAGE_SIZE = 200;
 
 function SponsorshipsTable() {
   const trpc = useTRPC();
-
-  const { data, isLoading, error } = useQuery(
-    trpc.admin.ossSponsorship.listOssSponsorships.queryOptions()
-  );
 
   const [sortField, setSortField] = useState<SortField>('createdAt');
   const [sortDirection, setSortDirection] = useState<SortDirection>('desc');
@@ -742,99 +619,53 @@ function SponsorshipsTable() {
     isOnboardingComplete: 'all',
     tier: 'all',
   });
+  const queryClient = useQueryClient();
+  const [isExporting, setIsExporting] = useState(false);
+  const debouncedSearchQuery = useDebouncedValue(filters.search.trim(), 300);
+  const filterKey = [
+    debouncedSearchQuery,
+    filters.hasKiloAccount,
+    filters.hasGitHubIntegration,
+    filters.hasCodeReviewsEnabled,
+    filters.isOnboardingComplete,
+    filters.tier,
+    sortField,
+    sortDirection,
+  ].join('\0');
+  const [pageState, setPageState] = useState({ filterKey, page: 0 });
+  if (pageState.filterKey !== filterKey) {
+    setPageState({ filterKey, page: 0 });
+  }
+  const page = pageState.filterKey === filterKey ? pageState.page : 0;
+  const setPage = useCallback(
+    (nextPage: number) => setPageState({ filterKey, page: nextPage }),
+    [filterKey]
+  );
 
-  const sponsorships = useMemo(() => data ?? [], [data]);
+  const listFilters = {
+    search: debouncedSearchQuery || undefined,
+    tier: filters.tier === 'all' ? undefined : filters.tier,
+    hasKiloAccount: filters.hasKiloAccount === 'all' ? undefined : filters.hasKiloAccount,
+    hasGitHubIntegration:
+      filters.hasGitHubIntegration === 'all' ? undefined : filters.hasGitHubIntegration,
+    hasCodeReviewsEnabled:
+      filters.hasCodeReviewsEnabled === 'all' ? undefined : filters.hasCodeReviewsEnabled,
+    isOnboardingComplete:
+      filters.isOnboardingComplete === 'all' ? undefined : filters.isOnboardingComplete,
+    sortField,
+    sortDirection,
+  };
 
-  const filteredAndSortedSponsorships = useMemo(() => {
-    let result = [...sponsorships];
+  const { data, isLoading, error } = useQuery(
+    trpc.admin.ossSponsorship.listOssSponsorships.queryOptions({
+      ...listFilters,
+      limit: PAGE_SIZE,
+      offset: page * PAGE_SIZE,
+    })
+  );
 
-    if (filters.search) {
-      const searchLower = filters.search.toLowerCase();
-      result = result.filter(
-        s =>
-          s.organizationName.toLowerCase().includes(searchLower) ||
-          (s.email && s.email.toLowerCase().includes(searchLower)) ||
-          s.organizationId.toLowerCase().includes(searchLower)
-      );
-    }
-
-    if (filters.hasKiloAccount !== 'all') {
-      result = result.filter(s =>
-        filters.hasKiloAccount === 'yes' ? s.hasKiloAccount : !s.hasKiloAccount
-      );
-    }
-
-    if (filters.hasGitHubIntegration !== 'all') {
-      result = result.filter(s =>
-        filters.hasGitHubIntegration === 'yes' ? s.hasGitHubIntegration : !s.hasGitHubIntegration
-      );
-    }
-
-    if (filters.hasCodeReviewsEnabled !== 'all') {
-      result = result.filter(s =>
-        filters.hasCodeReviewsEnabled === 'yes' ? s.hasCodeReviewsEnabled : !s.hasCodeReviewsEnabled
-      );
-    }
-
-    if (filters.isOnboardingComplete !== 'all') {
-      result = result.filter(s =>
-        filters.isOnboardingComplete === 'yes' ? s.isOnboardingComplete : !s.isOnboardingComplete
-      );
-    }
-
-    if (filters.tier !== 'all') {
-      result = result.filter(s => s.tier === filters.tier);
-    }
-
-    result.sort((a, b) => {
-      let comparison = 0;
-
-      switch (sortField) {
-        case 'organizationName':
-          comparison = a.organizationName.localeCompare(b.organizationName);
-          break;
-        case 'email':
-          comparison = (a.email || '').localeCompare(b.email || '');
-          break;
-        case 'hasKiloAccount':
-          comparison = Number(a.hasKiloAccount) - Number(b.hasKiloAccount);
-          break;
-        case 'hasGitHubIntegration':
-          comparison = Number(a.hasGitHubIntegration) - Number(b.hasGitHubIntegration);
-          break;
-        case 'hasCodeReviewsEnabled':
-          comparison = Number(a.hasCodeReviewsEnabled) - Number(b.hasCodeReviewsEnabled);
-          break;
-        case 'isOnboardingComplete':
-          comparison = Number(a.isOnboardingComplete) - Number(b.isOnboardingComplete);
-          break;
-        case 'hasCompletedCodeReview':
-          comparison = Number(a.hasCompletedCodeReview) - Number(b.hasCompletedCodeReview);
-          break;
-        case 'hasKiloClawInstance':
-          comparison = Number(a.hasKiloClawInstance) - Number(b.hasKiloClawInstance);
-          break;
-        case 'lastCodeReviewDate':
-          comparison =
-            new Date(a.lastCodeReviewDate || 0).getTime() -
-            new Date(b.lastCodeReviewDate || 0).getTime();
-          break;
-        case 'tier':
-          comparison = (a.tier || 0) - (b.tier || 0);
-          break;
-        case 'monthlyCreditsUsd':
-          comparison = (a.monthlyCreditsUsd || 0) - (b.monthlyCreditsUsd || 0);
-          break;
-        case 'createdAt':
-          comparison = new Date(a.createdAt).getTime() - new Date(b.createdAt).getTime();
-          break;
-      }
-
-      return sortDirection === 'asc' ? comparison : -comparison;
-    });
-
-    return result;
-  }, [sponsorships, filters, sortField, sortDirection]);
+  const sponsorships = useMemo(() => data?.items ?? [], [data]);
+  const total = data?.total ?? 0;
 
   const handleSort = (field: SortField) => {
     if (sortField === field) {
@@ -856,50 +687,42 @@ function SponsorshipsTable() {
     );
   };
 
-  const handleExportCsv = () => {
-    const headers = [
-      'Organization Name',
-      'Organization ID',
-      'Owner Email',
-      'Kilo User ID',
-      'Has Kilo Account',
-      'GitHub Integration',
-      'Code Reviews Enabled',
-      'Onboarding Complete',
-      'Has Completed Code Review',
-      'Has KiloClaw Instance',
-      'Last Code Review Date',
-      'Tier',
-      'Monthly Credits (USD)',
-      'Current Balance (USD)',
-      'Created At',
-    ];
-
-    const rows = filteredAndSortedSponsorships.map(s => [
-      `"${s.organizationName.replace(/"/g, '""')}"`,
-      s.organizationId,
-      s.email || '',
-      s.kiloUserId || '',
-      s.hasKiloAccount ? 'Yes' : 'No',
-      s.hasGitHubIntegration ? 'Yes' : 'No',
-      s.hasCodeReviewsEnabled ? 'Yes' : 'No',
-      s.isOnboardingComplete ? 'Yes' : 'No',
-      s.hasCompletedCodeReview ? 'Yes' : 'No',
-      s.hasKiloClawInstance ? 'Yes' : 'No',
-      s.lastCodeReviewDate ? new Date(s.lastCodeReviewDate).toISOString() : '',
-      getTierName(s.tier),
-      s.monthlyCreditsUsd?.toFixed(2) || '0',
-      s.currentBalanceUsd?.toFixed(2) || '0',
-      new Date(s.createdAt).toISOString(),
-    ]);
-
-    const csvContent = [headers.join(','), ...rows.map(row => row.join(','))].join('\n');
-    downloadCsv(csvContent, `oss-sponsorships-${new Date().toISOString().split('T')[0]}.csv`);
-    toast.success(`Exported ${filteredAndSortedSponsorships.length} sponsorships`);
+  const handleExportCsv = async () => {
+    setIsExporting(true);
+    try {
+      const rows: NonNullable<typeof data>['items'] = [];
+      let offset = 0;
+      let exportTotal = 0;
+      do {
+        const result = await queryClient.fetchQuery(
+          trpc.admin.ossSponsorship.listOssSponsorships.queryOptions(
+            {
+              ...listFilters,
+              limit: EXPORT_PAGE_SIZE,
+              offset,
+            },
+            { staleTime: 0 }
+          )
+        );
+        rows.push(...result.items);
+        exportTotal = result.total;
+        offset += result.items.length;
+        if (result.items.length === 0) break;
+      } while (offset < exportTotal);
+      downloadCsv(
+        sponsorshipsCsv(rows),
+        `oss-sponsorships-${new Date().toISOString().split('T')[0]}.csv`
+      );
+      toast.success(`Exported ${rows.length} sponsorships`);
+    } catch (exportError) {
+      toast.error(exportError instanceof Error ? exportError.message : 'Failed to export CSV');
+    } finally {
+      setIsExporting(false);
+    }
   };
 
   const hasActiveFilters =
-    filters.search !== '' ||
+    filters.search.trim() !== '' ||
     filters.hasKiloAccount !== 'all' ||
     filters.hasGitHubIntegration !== 'all' ||
     filters.hasCodeReviewsEnabled !== 'all' ||
@@ -940,16 +763,14 @@ function SponsorshipsTable() {
           <div>
             <CardTitle>OSS Sponsorships</CardTitle>
             <CardDescription>
-              {filteredAndSortedSponsorships.length === sponsorships.length
-                ? `${sponsorships.length} total`
-                : `${filteredAndSortedSponsorships.length} of ${sponsorships.length} shown`}
+              {hasActiveFilters ? `${total} matching` : `${total} total`}
             </CardDescription>
           </div>
           <Button
             variant="outline"
             size="sm"
             onClick={handleExportCsv}
-            disabled={isLoading || filteredAndSortedSponsorships.length === 0}
+            disabled={isLoading || isExporting || total === 0}
           >
             <Download className="mr-2 h-4 w-4" />
             Export CSV
@@ -1028,15 +849,17 @@ function SponsorshipsTable() {
             onChange={e =>
               setFilters(prev => ({
                 ...prev,
-                tier: e.target.value === 'all' ? 'all' : (Number(e.target.value) as 1 | 2 | 3),
+                tier: e.target.value === 'all' ? 'all' : (Number(e.target.value) as OssTier),
               }))
             }
             className="bg-background border-input rounded-md border px-3 py-2 text-sm"
           >
             <option value="all">Tier: All</option>
-            <option value="1">Premier</option>
-            <option value="2">Growth</option>
-            <option value="3">Seed</option>
+            {OSS_TIERS.map(value => (
+              <option key={value} value={value}>
+                {OSS_TIER_CONFIG[value].name}
+              </option>
+            ))}
           </select>
           {hasActiveFilters && (
             <Button variant="ghost" size="sm" onClick={clearFilters}>
@@ -1048,12 +871,12 @@ function SponsorshipsTable() {
 
         {isLoading ? (
           <div className="text-muted-foreground py-8 text-center">Loading sponsorships...</div>
-        ) : sponsorships.length === 0 ? (
-          <div className="text-muted-foreground py-8 text-center">No OSS sponsorships found</div>
-        ) : filteredAndSortedSponsorships.length === 0 ? (
+        ) : total === 0 ? (
           <div className="text-muted-foreground py-8 text-center">
-            No sponsorships match your filters
+            {hasActiveFilters ? 'No sponsorships match your filters' : 'No OSS sponsorships found'}
           </div>
+        ) : sponsorships.length === 0 ? (
+          <div className="text-muted-foreground py-8 text-center">No sponsorships on this page</div>
         ) : (
           <div className="overflow-auto rounded-lg border">
             <Table>
@@ -1170,7 +993,7 @@ function SponsorshipsTable() {
                 </TableRow>
               </TableHeader>
               <TableBody>
-                {filteredAndSortedSponsorships.map(sponsorship => (
+                {sponsorships.map(sponsorship => (
                   <TableRow key={sponsorship.organizationId}>
                     <TableCell>
                       <div className="space-y-1">
@@ -1270,6 +1093,31 @@ function SponsorshipsTable() {
             </Table>
           </div>
         )}
+        {total > 0 && (
+          <div className="flex items-center justify-between gap-3">
+            <p className="text-muted-foreground text-sm">
+              Showing {page * PAGE_SIZE + 1}–{Math.min((page + 1) * PAGE_SIZE, total)} of {total}
+            </p>
+            <div className="flex items-center gap-2">
+              <Button
+                variant="outline"
+                size="sm"
+                disabled={page === 0}
+                onClick={() => setPage(Math.max(0, page - 1))}
+              >
+                Previous
+              </Button>
+              <Button
+                variant="outline"
+                size="sm"
+                disabled={(page + 1) * PAGE_SIZE >= total}
+                onClick={() => setPage(page + 1)}
+              >
+                Next
+              </Button>
+            </div>
+          </div>
+        )}
       </CardContent>
     </Card>
   );
@@ -1281,12 +1129,14 @@ function ManualEntrySection() {
   const [githubUrl, setGithubUrl] = useState('');
   const [email, setEmail] = useState('');
   const [creditsDollars, setCreditsDollars] = useState<number>(0);
-  const [tier, setTier] = useState<1 | 2 | 3>(1);
+  const [tier, setTier] = useState<OssTier>(1);
 
   const repoName = useMemo(() => extractRepoName(githubUrl), [githubUrl]);
   const isGithubUrlValid = githubUrl === '' || repoName !== null;
   const isEmailValid = email === '' || email.includes('@');
-  const isCreditsValid = creditsDollars >= 0;
+  const allowsCredits = ossTierAllowsCredits(tier);
+  const isCreditsValid = !allowsCredits || creditsDollars >= 0;
+  const effectiveCreditsDollars = normalizeOssCreditsForTier(tier, creditsDollars);
   const canSubmit = githubUrl !== '' && repoName !== null && email.includes('@') && isCreditsValid;
 
   const processOssCsvMutation = useMutation(
@@ -1315,11 +1165,13 @@ function ManualEntrySection() {
   const handleSubmit = (e: React.FormEvent) => {
     e.preventDefault();
     if (!canSubmit) return;
+    const normalizedGithubUrl = normalizeGithubUrl(githubUrl);
+    if (!normalizedGithubUrl) return;
     processOssCsvMutation.mutate([
       {
-        githubUrl: githubUrl.match(/^https?:\/\//) ? githubUrl : `https://${githubUrl}`,
+        githubUrl: normalizedGithubUrl,
         email,
-        creditsDollars,
+        creditsDollars: effectiveCreditsDollars,
         tier,
       },
     ]);
@@ -1368,31 +1220,35 @@ function ManualEntrySection() {
                 <p className="text-destructive text-sm">Invalid email address</p>
               )}
             </div>
-            <div className="space-y-2">
-              <Label htmlFor="manual-credits">Credits (USD)</Label>
-              <Input
-                id="manual-credits"
-                type="number"
-                min={0}
-                step={1}
-                value={creditsDollars}
-                onChange={e => setCreditsDollars(Number(e.target.value))}
-              />
-              {!isCreditsValid && (
-                <p className="text-destructive text-sm">Credits must be non-negative</p>
-              )}
-            </div>
+            {allowsCredits && (
+              <div className="space-y-2">
+                <Label htmlFor="manual-credits">Credits (USD)</Label>
+                <Input
+                  id="manual-credits"
+                  type="number"
+                  min={0}
+                  step={1}
+                  value={creditsDollars}
+                  onChange={e => setCreditsDollars(Number(e.target.value))}
+                />
+                {!isCreditsValid && (
+                  <p className="text-destructive text-sm">Credits must be non-negative</p>
+                )}
+              </div>
+            )}
             <div className="space-y-2">
               <Label htmlFor="manual-tier">Tier</Label>
               <select
                 id="manual-tier"
                 value={tier}
-                onChange={e => setTier(Number(e.target.value) as 1 | 2 | 3)}
+                onChange={e => setTier(Number(e.target.value) as OssTier)}
                 className="bg-background border-input w-full rounded-md border px-3 py-2"
               >
-                <option value={1}>Tier 1 — Premier</option>
-                <option value={2}>Tier 2 — Growth</option>
-                <option value={3}>Tier 3 — Seed</option>
+                {OSS_TIERS.map(value => (
+                  <option key={value} value={value}>
+                    Tier {value} — {OSS_TIER_CONFIG[value].name}
+                  </option>
+                ))}
               </select>
             </div>
           </div>

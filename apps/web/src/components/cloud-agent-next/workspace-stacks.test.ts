@@ -1,4 +1,5 @@
-import { describe, expect, it } from '@jest/globals';
+import { describe, expect, it, jest } from '@jest/globals';
+import { QueryClient, QueryObserver } from '@tanstack/react-query';
 import {
   buildWorkspaceStacks,
   getMostUrgentStackStatus,
@@ -177,6 +178,66 @@ describe('selectWorkspaceStack', () => {
   });
 });
 
+function trackedNode(
+  worktreeId: string,
+  counts: { worktreeIdReads: number; branchReads: number },
+  overrides: Partial<WorkspaceStackNode> = {}
+): WorkspaceStackNode {
+  const base = node(worktreeId, overrides);
+  return {
+    ...base,
+    get worktreeId() {
+      counts.worktreeIdReads += 1;
+      return base.worktreeId;
+    },
+    get branch() {
+      counts.branchReads += 1;
+      return base.branch;
+    },
+  };
+}
+
+describe('workspace stack structural work counts', () => {
+  it('builds many stacks with linear node reads', () => {
+    const count = 200;
+    const ids = Array.from({ length: count }, (_, index) => `wt-${index}`);
+    const counts = { worktreeIdReads: 0, branchReads: 0 };
+    const nodes = ids.map(id => trackedNode(id, counts));
+
+    const stacks = buildWorkspaceStacks(nodes);
+
+    expect(counts.worktreeIdReads).toBeLessThan(count * 12);
+    expect(stacks.map(stack => stack.rootWorktreeId)).toEqual(ids);
+  });
+
+  it('traverses and sorts only the selected component', () => {
+    const counts = { worktreeIdReads: 0, branchReads: 0 };
+    const selectedRoot = trackedNode('selected-root', counts, { branch: 'feat/selected' });
+    const selectedChild = trackedNode('selected-child', counts, {
+      parentWorktreeId: 'selected-root',
+      branch: 'feat/selected-child',
+    });
+    const unrelatedRoot = trackedNode('other-root', counts, { branch: 'feat/other-root' });
+    const unrelatedCount = 60;
+    const unrelatedChildren = Array.from({ length: unrelatedCount }, (_, index) =>
+      trackedNode(`other-${index}`, counts, {
+        parentWorktreeId: 'other-root',
+        branch: `feat/${String((index * 37) % unrelatedCount).padStart(3, '0')}`,
+      })
+    );
+    const allNodes = [selectedRoot, selectedChild, unrelatedRoot, ...unrelatedChildren];
+
+    const selection = selectWorkspaceStack(allNodes, 'selected-child');
+
+    expect(counts.branchReads).toBeLessThan(unrelatedCount * 2);
+    expect(selection.stack?.entries.map(entry => entry.node.worktreeId)).toEqual([
+      'selected-root',
+      'selected-child',
+    ]);
+    expect(selection.ancestorIds).toEqual(['selected-root', 'selected-child']);
+  });
+});
+
 describe('resolveStackedWorkspaceAvailability', () => {
   it('keeps the root action available from the fallback before preflight loads', () => {
     expect(
@@ -236,12 +297,90 @@ describe('resolveStackedWorkspaceAvailability', () => {
       }).canCreateStackedWorkspace
     ).toBe(false);
   });
+
+  it('shows the known preflight error instead of the generic disabled reason', () => {
+    const errorMessage =
+      'The GitHub organization IP allow list blocks Kilo from reading this branch.';
+    expect(
+      resolveStackedWorkspaceAvailability({
+        source: undefined,
+        isPending: false,
+        isError: true,
+        ipAllowListMessage: errorMessage,
+        fallbackCanCreate: true,
+        fallbackDisabledReason: null,
+      })
+    ).toEqual({
+      canCreateStackedWorkspace: false,
+      createStackedWorkspaceDisabledReason: errorMessage,
+    });
+  });
+
+  it('blocks stacking after a denied refresh retains a successful preflight', async () => {
+    const client = new QueryClient();
+    const source = { basePushed: true, branch: 'feat/root' };
+    const denial = new Error('The GitHub organization IP allow list blocks this branch check.');
+    const observer = new QueryObserver(client, {
+      queryKey: ['stacked-workspace-source'],
+      queryFn: jest
+        .fn<() => Promise<typeof source>>()
+        .mockResolvedValueOnce(source)
+        .mockRejectedValueOnce(denial),
+      retry: false,
+    });
+    const fallback = { fallbackCanCreate: true, fallbackDisabledReason: null };
+
+    try {
+      const before = await observer.refetch();
+      expect(
+        resolveStackedWorkspaceAvailability({
+          ...fallback,
+          source: before.data,
+          isPending: before.isPending,
+          isError: before.isError,
+        })
+      ).toMatchObject({ canCreateStackedWorkspace: true });
+
+      const after = await observer.refetch();
+      expect(after).toMatchObject({ data: source, error: denial, isRefetchError: true });
+      expect(
+        resolveStackedWorkspaceAvailability({
+          ...fallback,
+          source: after.data,
+          isPending: after.isPending,
+          isError: after.isError,
+          ipAllowListMessage: after.error?.message,
+        })
+      ).toEqual({
+        canCreateStackedWorkspace: false,
+        createStackedWorkspaceDisabledReason: denial.message,
+      });
+      expect(
+        resolveStackedWorkspaceAvailability({
+          ...fallback,
+          source: after.data,
+          isPending: after.isPending,
+          isError: after.isError,
+        })
+      ).toMatchObject({ canCreateStackedWorkspace: true });
+    } finally {
+      client.clear();
+    }
+  });
 });
 
 describe('getMostUrgentStackStatus', () => {
-  it('prefers attention over running and failed, and idle for none', () => {
-    expect(getMostUrgentStackStatus(['idle', 'failed', 'busy'])).toBe('running');
-    expect(getMostUrgentStackStatus(['busy', 'permission'])).toBe('attention');
-    expect(getMostUrgentStackStatus([null, 'completed'])).toBe('idle');
+  it('prefers attention over running and failed, and returns null for none', () => {
+    expect(getMostUrgentStackStatus(['idle', 'failed', 'busy'])).toBe('busy');
+    expect(getMostUrgentStackStatus(['busy', 'permission'])).toBe('permission');
+    expect(getMostUrgentStackStatus([null, 'completed'])).toBeNull();
+  });
+
+  it('preserves the original status of the most urgent member', () => {
+    expect(getMostUrgentStackStatus(['question', 'permission'])).toBe('question');
+    expect(getMostUrgentStackStatus(['busy', 'retry'])).toBe('busy');
+    expect(getMostUrgentStackStatus(['retry', 'busy'])).toBe('retry');
+    expect(getMostUrgentStackStatus(['failed', 'system_interrupted'])).toBe('failed');
+    expect(getMostUrgentStackStatus(['system_interrupted', 'failed'])).toBe('system_interrupted');
   });
 });

@@ -1,0 +1,37 @@
+name: 'Axiom deploy annotation'
+description: 'Post a best-effort production deploy annotation to Axiom; a missing token or a failed request only warns'
+inputs:
+  token:
+    description: 'Axiom annotation token (AXIOM_ANNOTATION_TOKEN from the STS bundle); empty skips the annotation'
+    required: false
+    default: ''
+  datasets:
+    description: 'Comma-separated Axiom datasets the annotation scopes to, for example vercel'
+    required: true
+  service:
+    description: 'Service name in the annotation title and type, lowercase kebab-case'
+    required: true
+  sha:
+    description: 'Deployed commit SHA'
+    required: true
+  version:
+    description: 'Released version, when the caller has one'
+    required: false
+    default: ''
+  url:
+    description: 'Link to the deploy run'
+    required: false
+    default: ''
+runs:
+  using: 'composite'
+  steps:
+    - name: Annotate production deployment in Axiom
+      shell: bash
+      env:
+        INPUT_TOKEN: ${{ inputs.token }}
+        INPUT_DATASETS: ${{ inputs.datasets }}
+        INPUT_SERVICE: ${{ inputs.service }}
+        INPUT_SHA: ${{ inputs.sha }}
+        INPUT_VERSION: ${{ inputs.version }}
+        INPUT_URL: ${{ inputs.url }}
+      run: bash "$GITHUB_ACTION_PATH/annotate.sh"

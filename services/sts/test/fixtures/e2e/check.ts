@@ -13,7 +13,7 @@ import { E2E_SCOPES } from './scopes';
 const BASE = 'http://localhost:8827';
 const ISSUER = BASE;
 // STS_ENVIRONMENT of wrangler.sts.jsonc: the `env` claim the test STS writes into every token.
-const ENVIRONMENT = 'staging';
+const ENVIRONMENT = 'development';
 
 function check(condition: boolean, what: string, detail: unknown = ''): void {
   console.log(

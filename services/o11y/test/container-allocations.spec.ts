@@ -34,6 +34,7 @@ function makeEnv(token = 'test-token') {
   });
   return {
     env: {
+      STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
       O11Y_CF_ACCOUNT_ID: 'test-account',
       O11Y_ALERT_STATE: { get, put, delete: del } as unknown as KVNamespace,
       STS: stsBundle({
@@ -68,7 +69,10 @@ describe('queryContainerAllocations', () => {
       provisioning: 1,
       stopping: 1,
     });
-    const urls = fetchFn.mock.calls.map(([input]) => new URL(String(input)));
+    const urls = fetchFn.mock.calls.map(
+      ([input]) =>
+        new URL(typeof input === 'string' ? input : input instanceof URL ? input.href : input.url)
+    );
     expect(urls.map(url => url.pathname)).toEqual([
       '/client/v4/accounts/test-account/containers/applications',
       '/client/v4/accounts/test-account/containers/applications',
@@ -170,6 +174,7 @@ describe('evaluateContainerAllocations', () => {
     O11Y_CF_ACCOUNT_ID: string;
     O11Y_ALERT_STATE: KVNamespace;
     STS: Env['STS'];
+    STS_BROKER_CALLER_HMAC_KEY?: string;
   };
 
   beforeEach(() => {
@@ -210,10 +215,10 @@ describe('evaluateContainerAllocations', () => {
       await evaluateContainerAllocations(env, async () => counts, notify);
 
       expect(log).toHaveBeenCalledTimes(1);
-      expect(JSON.parse(log.mock.calls[0][0])).toEqual({
+      expect(JSON.parse(String(log.mock.calls[0][0]))).toEqual({
         metric: 'container_allocations',
         application: application.name,
-        observedAt: expect.any(String),
+        observedAt: expect.any(String) as string,
         allocatedInstances: total,
         ...counts,
       });

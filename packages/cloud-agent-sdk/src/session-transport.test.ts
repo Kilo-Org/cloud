@@ -961,6 +961,57 @@ describe('delivery callback plumbing', () => {
   });
 });
 
+describe('Cloud delivery queue authority', () => {
+  it.each([{ queued: ['delivered'] }, { queued: [] }])(
+    'ignores Kilo queue snapshots after handoff (queued: $queued)',
+    async ({ queued }) => {
+      const session = createCloudAgentResolvedSession(createMockApi());
+      await connectSession(session);
+      const deliver = (streamEventType: string, data: unknown) => {
+        mockWs.onmessage?.({
+          data: JSON.stringify({
+            eventId: 0,
+            sessionId: cloudAgentSessionId,
+            streamEventType,
+            timestamp: new Date().toISOString(),
+            data,
+          }),
+        } as MessageEvent);
+      };
+
+      try {
+        deliver('connected', {});
+        deliver('cloud.message.queued', { messageId: 'delivered', content: 'First prompt' });
+        deliver('cloud.message.sent', { messageId: 'delivered' });
+        expect(session.state.getPendingMessages().has('delivered')).toBe(false);
+
+        deliver('kilocode', {
+          type: 'message.updated',
+          properties: { info: assistantMsg('reply', 'delivered', kiloSessionId) },
+        });
+        deliver('kilocode', {
+          type: 'session.status',
+          properties: { sessionID: kiloSessionId, status: { type: 'busy' } },
+        });
+        deliver('cloud.message.queued', { messageId: 'waiting', content: 'Next prompt' });
+        deliver('kilocode', {
+          type: 'session.queue.changed',
+          properties: { sessionID: kiloSessionId, queued },
+        });
+
+        expect([...session.state.getPendingMessages()]).toEqual([
+          ['waiting', { status: 'queued' }],
+        ]);
+        expect(session.state.getActiveMessageId()).toBe('delivered');
+        expect(session.state.getActivity()).toEqual({ type: 'busy' });
+        expect(session.storage.getMessageInfo('reply')).toMatchObject({ parentID: 'delivered' });
+      } finally {
+        session.destroy();
+      }
+    }
+  );
+});
+
 describe('queued message cancellation replay', () => {
   it.each(['live', 'replay', 'after replay'] as const)(
     'keeps a failed prompt before a successful retry (%s failure)',
@@ -2240,7 +2291,7 @@ describe('workspace DO-only session transport', () => {
     const associatedPr = {
       url: 'https://github.com/Kilo-Org/cloud/pull/42',
       number: 42,
-      state: 'open',
+      state: 'open' as const,
       title: 'Preserve metadata',
       headSha: 'a'.repeat(40),
       lastSyncedAt: '2026-10-19T21:00:00.000Z',
@@ -2589,7 +2640,15 @@ describe('workspace DO-only session transport', () => {
         expect(fixture.store.get(fixture.manager.atoms.messagesList)[0]?.parts).toEqual([
           { ...textless, text: 'streamed delta' },
         ]);
-        deliver(2, 15, 'message.part.updated', { part: { ...textless, text: '' } });
+        deliver(2, 15, 'message.part.updated', { part: { ...textless, text: null } });
+        expect(fixture.store.get(fixture.manager.atoms.messagesList)[0]?.parts).toEqual([
+          { ...textless, text: 'streamed delta' },
+        ]);
+        deliver(2, 16, 'message.part.updated', { part: { ...textless, text: 42 } });
+        expect(fixture.store.get(fixture.manager.atoms.messagesList)[0]?.parts).toEqual([
+          { ...textless, text: 'streamed delta' },
+        ]);
+        deliver(2, 17, 'message.part.updated', { part: { ...textless, text: '' } });
         expect(fixture.store.get(fixture.manager.atoms.messagesList)[0]?.parts).toEqual([
           { ...textless, text: '' },
         ]);

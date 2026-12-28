@@ -23,11 +23,17 @@ import {
   resetAdmissionCountersForTests,
 } from './native-admission-counters';
 
+const GCP_ACCOUNT_TYPE = 'service_account';
+const testHexId = (byte: number) => Buffer.alloc(20, byte).toString('hex');
+const VALID_CERT_DIGEST = 'ab'.repeat(32);
+const OTHER_CERT_DIGEST = 'cd'.repeat(32);
+const freshTimestamp = () => String(Date.now());
+
 // Values are read lazily (via getters) so tests can vary the configuration.
 const mockConfig = {
   GOOGLE_PLAY_INTEGRITY_PACKAGE_NAME: 'com.kilocode.kiloapp',
   GOOGLE_PLAY_INTEGRITY_SERVICE_ACCOUNT_KEY: '',
-  GOOGLE_PLAY_INTEGRITY_CERT_DIGESTS: 'test-cert-digest',
+  GOOGLE_PLAY_INTEGRITY_CERT_DIGESTS: VALID_CERT_DIGEST,
 };
 
 const mockGetEnvVariable = jestGlobal.fn((name: string) =>
@@ -46,12 +52,33 @@ jest.mock('@kilocode/web-shared/lib/config.server', () => ({
   get GOOGLE_PLAY_INTEGRITY_CERT_DIGESTS() {
     return mockConfig.GOOGLE_PLAY_INTEGRITY_CERT_DIGESTS;
   },
+  isConfirmedProductionRuntime: () =>
+    process.env.VERCEL_ENV === 'production' && process.env.VERCEL_TARGET_ENV === 'production',
 }));
 jest.mock('@sentry/nextjs', () => ({
   captureMessage: jest.fn(),
 }));
 jest.mock('@kilocode/web-shared/lib/utils.server', () => ({
   warnExceptInTest: jest.fn(),
+}));
+
+const mockMintVercelWifAccessToken = jestGlobal.fn<
+  (options: { serviceAccountEmail: string; scopes: string[] }) => Promise<{
+    accessToken: string;
+    expiresAt: number;
+  }>
+>();
+const mockInvalidateVercelWifAccessToken =
+  jestGlobal.fn<
+    (options: { serviceAccountEmail: string; scopes: string[] }, rejectedToken: string) => void
+  >();
+jest.mock('../gcp/vercel-wif-auth', () => ({
+  mintVercelWifAccessToken: (options: { serviceAccountEmail: string; scopes: string[] }) =>
+    mockMintVercelWifAccessToken(options),
+  invalidateVercelWifAccessToken: (
+    options: { serviceAccountEmail: string; scopes: string[] },
+    rejectedToken: string
+  ) => mockInvalidateVercelWifAccessToken(options, rejectedToken),
 }));
 
 const mockCaptureMessage = jest.mocked(captureMessage);
@@ -107,30 +134,6 @@ describe('verifyPlayIntegrity without credentials', () => {
     expect(aggregateLines()).toStrictEqual([]);
   });
 
-  test('fails closed when the enrolled service-account read rejects', async () => {
-    mockCaptureMessage.mockClear();
-    mockGetEnvVariable.mockClear();
-    mockConfig.GOOGLE_PLAY_INTEGRITY_SERVICE_ACCOUNT_KEY = 'env-fixture';
-    globalThis.__kilocodeServerSecretRead = Object.assign(
-      async () => {
-        throw new Error('sts unavailable');
-      },
-      { fromSts: (name: string) => name === 'WEB_GOOGLE_PLAY_INTEGRITY_SERVICE_ACCOUNT_KEY' }
-    );
-
-    // The environment fixture still holds a key; a failed enrolled read must
-    // surface as an infrastructure fault, never fall back to it.
-    await expect(verifyPlayIntegrity('fake-token', 'fake-challenge')).rejects.toThrow(
-      'sts unavailable'
-    );
-    expect(mockGetEnvVariable).not.toHaveBeenCalledWith(
-      'GOOGLE_PLAY_INTEGRITY_SERVICE_ACCOUNT_KEY'
-    );
-    expect(mockCaptureMessage).not.toHaveBeenCalledWith(
-      'google_play_integrity_missing_credentials'
-    );
-  });
-
   test.each([undefined, '', ' , , '])(
     'reports and throws on a %s certificate-digest allowlist',
     async allowlist => {
@@ -171,6 +174,116 @@ describe('verifyPlayIntegrity without credentials', () => {
   });
 });
 
+// ── Keyless production ────────────────────────────────────────────────────
+
+describe('verifyPlayIntegrity keyless production', () => {
+  const originalFetch = global.fetch;
+  const mockFetch = jest.fn();
+  const configured: typeof mockConfig = { ...mockConfig };
+
+  beforeAll(() => {
+    global.fetch = mockFetch as unknown as typeof fetch;
+  });
+
+  afterAll(() => {
+    global.fetch = originalFetch;
+  });
+
+  beforeEach(() => {
+    Object.assign(mockConfig, configured);
+    process.env.VERCEL_ENV = 'production';
+    process.env.VERCEL_TARGET_ENV = 'production';
+    mockFetch.mockReset();
+    mockMintVercelWifAccessToken.mockReset();
+    mockInvalidateVercelWifAccessToken.mockReset();
+    mockMintVercelWifAccessToken.mockResolvedValue({
+      accessToken: 'wif-access-token',
+      expiresAt: Date.now() + 3_600_000,
+    });
+    resetAccessTokenCacheForTests();
+    resetAdmissionCountersForTests();
+    mockCaptureMessage.mockClear();
+    mockGetEnvVariable.mockClear();
+  });
+
+  afterEach(() => {
+    Object.assign(mockConfig, configured);
+    delete process.env.VERCEL_ENV;
+    delete process.env.VERCEL_TARGET_ENV;
+    globalThis.__kilocodeServerSecretRead = undefined;
+  });
+
+  test('mints through Vercel OIDC and reads no static key', async () => {
+    // Production holds no static key: a read would throw and fail the verify.
+    const staticRead = jest.fn(async () => {
+      throw new Error('static key read');
+    });
+    globalThis.__kilocodeServerSecretRead = Object.assign(staticRead, { fromSts: () => true });
+    mockFetch.mockResolvedValueOnce(verdictWithAppVerdict('PLAY_RECOGNIZED'));
+
+    const result = await verifyPlayIntegrity('integrity-token', 'challenge-value');
+
+    expect(result).toEqual({ ok: true, packageName: 'com.kilocode.kiloapp' });
+    expect(mockMintVercelWifAccessToken).toHaveBeenCalledWith({
+      serviceAccountEmail: 'play-integrity-server@kilo-app-integrity.iam.gserviceaccount.com',
+      scopes: ['https://www.googleapis.com/auth/playintegrity'],
+    });
+    expect(staticRead).not.toHaveBeenCalled();
+    expect(mockGetEnvVariable).not.toHaveBeenCalledWith(
+      'GOOGLE_PLAY_INTEGRITY_SERVICE_ACCOUNT_KEY'
+    );
+    // The keyless path makes no token call of its own: only the decode call.
+    expect(mockFetch).toHaveBeenCalledTimes(1);
+    expect(mockFetch).toHaveBeenCalledWith(
+      'https://playintegrity.googleapis.com/v1/com.kilocode.kiloapp:decodeIntegrityToken',
+      expect.objectContaining({
+        headers: expect.objectContaining({ Authorization: 'Bearer wif-access-token' }),
+      })
+    );
+  });
+
+  test('drops a refused keyless token so the next admission mints a new one', async () => {
+    mockFetch.mockResolvedValueOnce({ ok: false, status: 403 });
+
+    await expect(verifyPlayIntegrity('integrity-token', 'challenge-value')).rejects.toThrow(
+      'Play Integrity API returned 403'
+    );
+    expect(mockInvalidateVercelWifAccessToken).toHaveBeenCalledWith(
+      {
+        serviceAccountEmail: 'play-integrity-server@kilo-app-integrity.iam.gserviceaccount.com',
+        scopes: ['https://www.googleapis.com/auth/playintegrity'],
+      },
+      'wif-access-token'
+    );
+
+    mockFetch.mockResolvedValueOnce(verdictWithAppVerdict('PLAY_RECOGNIZED'));
+    await expect(verifyPlayIntegrity('integrity-token', 'challenge-value')).resolves.toEqual({
+      ok: true,
+      packageName: 'com.kilocode.kiloapp',
+    });
+    expect(mockMintVercelWifAccessToken).toHaveBeenCalledTimes(2);
+  });
+
+  test('surfaces a failed mint as an infrastructure fault', async () => {
+    mockMintVercelWifAccessToken.mockRejectedValue(new Error('WIF refused'));
+
+    await expect(verifyPlayIntegrity('integrity-token', 'challenge-value')).rejects.toThrow(
+      'Failed to obtain Play Integrity access token'
+    );
+    expect(mockCaptureMessage).toHaveBeenCalledWith('google_play_integrity_auth_failure');
+    expect(mockFetch).not.toHaveBeenCalled();
+  });
+
+  test('still requires the certificate allowlist', async () => {
+    mockConfig.GOOGLE_PLAY_INTEGRITY_CERT_DIGESTS = '';
+
+    await expect(verifyPlayIntegrity('integrity-token', 'challenge-value')).rejects.toThrow(
+      'Google Play Integrity certificate allowlist not configured'
+    );
+    expect(mockMintVercelWifAccessToken).not.toHaveBeenCalled();
+  });
+});
+
 // ── Decode endpoint resource path ─────────────────────────────────────────
 
 describe('verifyPlayIntegrity decode endpoint', () => {
@@ -182,7 +295,9 @@ describe('verifyPlayIntegrity decode endpoint', () => {
     // valid RSA private key.
     const { privateKey } = generateKeyPairSync('rsa', { modulusLength: 2048 });
     mockConfig.GOOGLE_PLAY_INTEGRITY_SERVICE_ACCOUNT_KEY = JSON.stringify({
+      type: GCP_ACCOUNT_TYPE,
       client_email: 'play-integrity@example.iam.gserviceaccount.com',
+      private_key_id: testHexId(0xaa),
       private_key: privateKey.export({ type: 'pkcs8', format: 'pem' }),
       token_uri: 'https://oauth2.googleapis.com/token',
     });
@@ -217,10 +332,11 @@ describe('verifyPlayIntegrity decode endpoint', () => {
           requestDetails: {
             requestPackageName: 'com.kilocode.kiloapp',
             nonce: expectedNonce,
+            timestampMillis: freshTimestamp(),
           },
           appIntegrity: {
             appRecognitionVerdict: 'PLAY_RECOGNIZED',
-            certificateSha256Digest: ['test-cert-digest'],
+            certificateSha256Digest: [VALID_CERT_DIGEST],
             packageName: 'com.kilocode.kiloapp',
           },
           deviceIntegrity: {
@@ -263,10 +379,11 @@ describe('verifyPlayIntegrity decode endpoint', () => {
           requestDetails: {
             requestPackageName: 'com.kilocode.kiloapp',
             requestHash: expectedHash,
+            timestampMillis: freshTimestamp(),
           },
           appIntegrity: {
             appRecognitionVerdict: 'PLAY_RECOGNIZED',
-            certificateSha256Digest: ['test-cert-digest'],
+            certificateSha256Digest: [VALID_CERT_DIGEST],
             packageName: 'com.kilocode.kiloapp',
           },
           deviceIntegrity: { deviceRecognitionVerdict: ['MEETS_DEVICE_INTEGRITY'] },
@@ -277,6 +394,86 @@ describe('verifyPlayIntegrity decode endpoint', () => {
     const result = await verifyPlayIntegrity('test-integrity-token', 'challenge-value');
 
     expect(result).toEqual({ ok: true, packageName: 'com.kilocode.kiloapp' });
+  });
+
+  test.each([
+    ['over five minutes old', Date.now() - 6 * 60_000],
+    ['more than a minute in the future', Date.now() + 2 * 60_000],
+  ])('refuses a verdict %s as an invalid token', async (_name, timestampMillis) => {
+    mockFetch.mockResolvedValueOnce({
+      ok: true,
+      json: async () => ({ access_token: 'test-access-token' }),
+    });
+    const requestHash = createHash('sha256').update('challenge-value').digest('base64');
+    mockFetch.mockResolvedValueOnce({
+      ok: true,
+      json: async () => ({
+        tokenPayloadExternal: {
+          requestDetails: {
+            requestPackageName: 'com.kilocode.kiloapp',
+            requestHash,
+            timestampMillis: String(timestampMillis),
+          },
+          appIntegrity: {
+            appRecognitionVerdict: 'PLAY_RECOGNIZED',
+            certificateSha256Digest: [VALID_CERT_DIGEST],
+            packageName: 'com.kilocode.kiloapp',
+          },
+          deviceIntegrity: { deviceRecognitionVerdict: ['MEETS_DEVICE_INTEGRITY'] },
+        },
+      }),
+    });
+
+    const result = await verifyPlayIntegrity('test-integrity-token', 'challenge-value');
+
+    expect(result).toEqual({
+      ok: false,
+      error: 'INVALID_TOKEN',
+      diagnostics: {
+        appRecognition: 'play_recognized',
+        certificatePresent: true,
+        deviceIntegrity: 'meets_device_integrity',
+      },
+    });
+    expect(mockCaptureMessage).not.toHaveBeenCalled();
+  });
+
+  test('matches certificate digests canonically across encodings', async () => {
+    const configured = mockConfig.GOOGLE_PLAY_INTEGRITY_CERT_DIGESTS;
+    try {
+      mockConfig.GOOGLE_PLAY_INTEGRITY_CERT_DIGESTS = VALID_CERT_DIGEST.toUpperCase()
+        .match(/../g)!
+        .join(':');
+      mockFetch.mockResolvedValueOnce({
+        ok: true,
+        json: async () => ({ access_token: 'test-access-token' }),
+      });
+      const requestHash = createHash('sha256').update('challenge-value').digest('base64');
+      const base64urlDigest = Buffer.from(VALID_CERT_DIGEST, 'hex').toString('base64url');
+      mockFetch.mockResolvedValueOnce({
+        ok: true,
+        json: async () => ({
+          tokenPayloadExternal: {
+            requestDetails: {
+              requestPackageName: 'com.kilocode.kiloapp',
+              requestHash,
+              timestampMillis: freshTimestamp(),
+            },
+            appIntegrity: {
+              appRecognitionVerdict: 'PLAY_RECOGNIZED',
+              certificateSha256Digest: [base64urlDigest],
+              packageName: 'com.kilocode.kiloapp',
+            },
+            deviceIntegrity: { deviceRecognitionVerdict: ['MEETS_DEVICE_INTEGRITY'] },
+          },
+        }),
+      });
+
+      const result = await verifyPlayIntegrity('test-integrity-token', 'challenge-value');
+      expect(result).toEqual({ ok: true, packageName: 'com.kilocode.kiloapp' });
+    } finally {
+      mockConfig.GOOGLE_PLAY_INTEGRITY_CERT_DIGESTS = configured;
+    }
   });
 
   test('counts a standard request whose requestHash binds another challenge', async () => {
@@ -292,10 +489,11 @@ describe('verifyPlayIntegrity decode endpoint', () => {
           requestDetails: {
             requestPackageName: 'com.kilocode.kiloapp',
             requestHash: otherHash,
+            timestampMillis: freshTimestamp(),
           },
           appIntegrity: {
             appRecognitionVerdict: 'PLAY_RECOGNIZED',
-            certificateSha256Digest: ['test-cert-digest'],
+            certificateSha256Digest: [VALID_CERT_DIGEST],
             packageName: 'com.kilocode.kiloapp',
           },
           deviceIntegrity: { deviceRecognitionVerdict: ['MEETS_DEVICE_INTEGRITY'] },
@@ -333,10 +531,13 @@ describe('verifyPlayIntegrity decode endpoint', () => {
       ok: true,
       json: async () => ({
         tokenPayloadExternal: {
-          requestDetails: { requestPackageName: 'com.kilocode.kiloapp' },
+          requestDetails: {
+            requestPackageName: 'com.kilocode.kiloapp',
+            timestampMillis: freshTimestamp(),
+          },
           appIntegrity: {
             appRecognitionVerdict: 'PLAY_RECOGNIZED',
-            certificateSha256Digest: ['test-cert-digest'],
+            certificateSha256Digest: [VALID_CERT_DIGEST],
             packageName: 'com.kilocode.kiloapp',
           },
           deviceIntegrity: { deviceRecognitionVerdict: ['MEETS_DEVICE_INTEGRITY'] },
@@ -370,7 +571,11 @@ describe('verifyPlayIntegrity decode endpoint', () => {
     mockFetch.mockResolvedValueOnce(
       Response.json({
         tokenPayloadExternal: {
-          requestDetails: { requestPackageName: 'com.kilocode.kiloapp', requestHash },
+          requestDetails: {
+            requestPackageName: 'com.kilocode.kiloapp',
+            requestHash,
+            timestampMillis: freshTimestamp(),
+          },
           appIntegrity: { appRecognitionVerdict: 'UNEVALUATED' },
         },
       })
@@ -477,10 +682,14 @@ describe('verifyPlayIntegrity decode endpoint', () => {
     mockFetch.mockResolvedValueOnce(
       Response.json({
         tokenPayloadExternal: {
-          requestDetails: { requestPackageName: 'com.kilocode.kiloapp', requestHash },
+          requestDetails: {
+            requestPackageName: 'com.kilocode.kiloapp',
+            requestHash,
+            timestampMillis: freshTimestamp(),
+          },
           appIntegrity: {
             appRecognitionVerdict: 'PLAY_RECOGNIZED',
-            certificateSha256Digest: ['some-other-signer-digest'],
+            certificateSha256Digest: [OTHER_CERT_DIGEST],
             packageName: 'com.kilocode.kiloapp',
           },
           deviceIntegrity: { deviceRecognitionVerdict: ['MEETS_DEVICE_INTEGRITY'] },
@@ -500,7 +709,7 @@ describe('verifyPlayIntegrity decode endpoint', () => {
       },
     });
     // The digest Google returned never leaves the verifier.
-    expect(JSON.stringify(result)).not.toContain('some-other-signer-digest');
+    expect(JSON.stringify(result)).not.toContain(OTHER_CERT_DIGEST);
   });
 
   test('reports an unevaluated app with no certificate that also failed device integrity', async () => {
@@ -511,7 +720,11 @@ describe('verifyPlayIntegrity decode endpoint', () => {
     mockFetch.mockResolvedValueOnce(
       Response.json({
         tokenPayloadExternal: {
-          requestDetails: { requestPackageName: 'com.kilocode.kiloapp', requestHash },
+          requestDetails: {
+            requestPackageName: 'com.kilocode.kiloapp',
+            requestHash,
+            timestampMillis: freshTimestamp(),
+          },
           appIntegrity: { appRecognitionVerdict: 'UNEVALUATED' },
           deviceIntegrity: { deviceRecognitionVerdict: [] },
         },
@@ -537,10 +750,14 @@ describe('verifyPlayIntegrity decode endpoint', () => {
     mockFetch.mockResolvedValueOnce(
       Response.json({
         tokenPayloadExternal: {
-          requestDetails: { requestPackageName: 'com.kilocode.kiloapp', requestHash },
+          requestDetails: {
+            requestPackageName: 'com.kilocode.kiloapp',
+            requestHash,
+            timestampMillis: freshTimestamp(),
+          },
           appIntegrity: {
             appRecognitionVerdict: 'UNRECOGNIZED_VERSION',
-            certificateSha256Digest: ['test-cert-digest'],
+            certificateSha256Digest: [VALID_CERT_DIGEST],
             packageName: 'com.kilocode.kiloapp',
           },
           deviceIntegrity: { deviceRecognitionVerdict: ['MEETS_VIRTUAL_INTEGRITY'] },
@@ -567,10 +784,14 @@ describe('verifyPlayIntegrity decode endpoint', () => {
     mockFetch.mockResolvedValueOnce(
       Response.json({
         tokenPayloadExternal: {
-          requestDetails: { requestPackageName: 'com.kilocode.kiloapp', requestHash },
+          requestDetails: {
+            requestPackageName: 'com.kilocode.kiloapp',
+            requestHash,
+            timestampMillis: freshTimestamp(),
+          },
           appIntegrity: {
             appRecognitionVerdict: 'PLAY_RECOGNIZED',
-            certificateSha256Digest: ['test-cert-digest'],
+            certificateSha256Digest: [VALID_CERT_DIGEST],
             packageName: 'com.kilocode.kiloapp',
           },
           deviceIntegrity: { deviceRecognitionVerdict: ['SOME_FUTURE_LABEL'] },
@@ -605,10 +826,11 @@ function verdictWithAppVerdict(appRecognitionVerdict: string) {
         requestDetails: {
           requestPackageName: 'com.kilocode.kiloapp',
           requestHash: createHash('sha256').update('challenge-value', 'utf8').digest('base64'),
+          timestampMillis: freshTimestamp(),
         },
         appIntegrity: {
           appRecognitionVerdict,
-          certificateSha256Digest: ['test-cert-digest'],
+          certificateSha256Digest: [VALID_CERT_DIGEST],
           packageName: 'com.kilocode.kiloapp',
         },
         deviceIntegrity: { deviceRecognitionVerdict: ['MEETS_DEVICE_INTEGRITY'] },
@@ -629,10 +851,11 @@ function verdictWithDeviceVerdicts(deviceRecognitionVerdict: string[]) {
         requestDetails: {
           requestPackageName: 'com.kilocode.kiloapp',
           requestHash: createHash('sha256').update('challenge-value', 'utf8').digest('base64'),
+          timestampMillis: freshTimestamp(),
         },
         appIntegrity: {
           appRecognitionVerdict: 'PLAY_RECOGNIZED',
-          certificateSha256Digest: ['test-cert-digest'],
+          certificateSha256Digest: [VALID_CERT_DIGEST],
           packageName: 'com.kilocode.kiloapp',
         },
         deviceIntegrity: { deviceRecognitionVerdict },
@@ -650,7 +873,9 @@ describe('verifyPlayIntegrity access token cache', () => {
   beforeAll(() => {
     const { privateKey } = generateKeyPairSync('rsa', { modulusLength: 2048 });
     mockConfig.GOOGLE_PLAY_INTEGRITY_SERVICE_ACCOUNT_KEY = JSON.stringify({
+      type: GCP_ACCOUNT_TYPE,
       client_email: 'cache-test@example.iam.gserviceaccount.com',
+      private_key_id: testHexId(0xbb),
       private_key: privateKey.export({ type: 'pkcs8', format: 'pem' }),
       token_uri: 'https://oauth2.googleapis.com/token',
     });
@@ -673,10 +898,11 @@ describe('verifyPlayIntegrity access token cache', () => {
         requestDetails: {
           requestPackageName: 'com.kilocode.kiloapp',
           requestHash: hash,
+          timestampMillis: freshTimestamp(),
         },
         appIntegrity: {
           appRecognitionVerdict: 'PLAY_RECOGNIZED',
-          certificateSha256Digest: ['test-cert-digest'],
+          certificateSha256Digest: [VALID_CERT_DIGEST],
           packageName: 'com.kilocode.kiloapp',
         },
         deviceIntegrity: { deviceRecognitionVerdict: ['MEETS_DEVICE_INTEGRITY'] },
@@ -986,7 +1212,9 @@ describe('verifyPlayIntegrity access token cache', () => {
 
       const { privateKey } = generateKeyPairSync('rsa', { modulusLength: 2048 });
       mockConfig.GOOGLE_PLAY_INTEGRITY_SERVICE_ACCOUNT_KEY = JSON.stringify({
+        type: GCP_ACCOUNT_TYPE,
         client_email: rotatedEmail,
+        private_key_id: testHexId(0xcc),
         private_key: privateKey.export({ type: 'pkcs8', format: 'pem' }),
         token_uri: 'https://oauth2.googleapis.com/token',
       });
@@ -1043,6 +1271,36 @@ describe('verifyPlayIntegrity access token cache', () => {
 
       const result = await verifyPlayIntegrity('integrity-1', 'challenge-1');
       expect(result).toEqual({ ok: true, packageName: 'com.kilocode.kiloapp' });
+    } finally {
+      mockConfig.GOOGLE_PLAY_INTEGRITY_SERVICE_ACCOUNT_KEY = originalKey;
+    }
+  });
+
+  test('falls back to the canonical token endpoint when token_uri is omitted', async () => {
+    const originalKey = mockConfig.GOOGLE_PLAY_INTEGRITY_SERVICE_ACCOUNT_KEY;
+    try {
+      const { privateKey } = generateKeyPairSync('rsa', { modulusLength: 2048 });
+      const minted = 'fallback-value';
+      mockConfig.GOOGLE_PLAY_INTEGRITY_SERVICE_ACCOUNT_KEY = JSON.stringify({
+        type: GCP_ACCOUNT_TYPE,
+        client_email: 'fallback@example.iam.gserviceaccount.com',
+        private_key_id: testHexId(0xdd),
+        private_key: privateKey.export({ type: 'pkcs8', format: 'pem' }),
+      });
+      mockFetch.mockResolvedValueOnce({
+        ok: true,
+        json: async () => ({ access_token: minted, expires_in: 3600 }),
+      });
+      const hash = createHash('sha256').update('challenge-fallback', 'utf8').digest('base64');
+      mockFetch.mockResolvedValueOnce(validVerdict(hash));
+
+      const result = await verifyPlayIntegrity('integrity-fallback', 'challenge-fallback');
+      expect(result).toEqual({ ok: true, packageName: 'com.kilocode.kiloapp' });
+      expect(mockFetch).toHaveBeenNthCalledWith(
+        1,
+        new URL('/token', 'https://oauth2.googleapis.com').href,
+        expect.objectContaining({ method: 'POST' })
+      );
     } finally {
       mockConfig.GOOGLE_PLAY_INTEGRITY_SERVICE_ACCOUNT_KEY = originalKey;
     }

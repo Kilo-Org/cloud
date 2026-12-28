@@ -147,6 +147,18 @@ describe('BenchmarkChargesCard markup', () => {
     expect(failed).toContain('Retry');
   });
 
+  it('omits a retry action when the failure is not retryable', () => {
+    const failed = renderToStaticMarkup(
+      React.createElement(BenchmarkChargesCard, {
+        data: undefined,
+        loading: false,
+        isError: true,
+      })
+    );
+    expect(failed).toContain('Benchmark charges could not load');
+    expect(failed).not.toContain('Retry');
+  });
+
   it('renders pool and model rows with the pool total intact', () => {
     const html = renderToStaticMarkup(
       React.createElement(BenchmarkChargesCard, {

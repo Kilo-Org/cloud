@@ -12,9 +12,13 @@ jest.mock('@kilocode/web-shared/lib/user/server', () => ({
   getUserFromAuth: jest.fn(),
 }));
 jest.mock('@kilocode/web-shared/routers/organizations/utils', () => ({
+  ...jest.requireActual<Record<string, unknown>>(
+    '@kilocode/web-shared/routers/organizations/utils'
+  ),
   ensureMemberOrganizationAccess: jest.fn(),
 }));
 jest.mock('@sentry/nextjs', () => ({
+  ...jest.requireActual<object>('@sentry/nextjs'),
   captureException: jest.fn(),
   captureMessage: jest.fn(),
 }));
@@ -43,10 +47,39 @@ jest.mock('@/lib/integrations/oauth/workspace-installation-lock', () => ({
   ),
 }));
 jest.mock('@/lib/bot', () => {
+  const locks = new Map<string, { threadId: string; token: string; expiresAt: number }>();
+  let nextToken = 0;
+  const state = {
+    acquireLock: async (threadId: string, ttlMs: number) => {
+      const existing = locks.get(threadId);
+      if (existing && existing.expiresAt > Date.now()) return null;
+      const lock = { threadId, token: `lock-${++nextToken}`, expiresAt: Date.now() + ttlMs };
+      locks.set(threadId, lock);
+      return lock;
+    },
+    extendLock: async (
+      lock: { threadId: string; token: string; expiresAt: number },
+      ttlMs: number
+    ) => {
+      const existing = locks.get(lock.threadId);
+      if (!existing || existing.token !== lock.token || existing.expiresAt <= Date.now()) {
+        return false;
+      }
+      existing.expiresAt = Date.now() + ttlMs;
+      return true;
+    },
+    releaseLock: async (lock: { threadId: string; token: string }) => {
+      const existing = locks.get(lock.threadId);
+      if (existing && existing.token === lock.token) locks.delete(lock.threadId);
+    },
+    get: async () => null,
+    set: async () => undefined,
+    delete: async () => undefined,
+  };
   const bot = {
     initialize: jest.fn(async () => undefined),
     getAdapter: jest.fn(() => ({ getInstallation: jest.fn(async () => null) })),
-    getState: jest.fn(() => ({})),
+    getState: jest.fn(() => state),
   };
   return { getBot: async () => bot };
 });

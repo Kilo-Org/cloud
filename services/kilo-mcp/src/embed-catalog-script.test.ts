@@ -1,11 +1,16 @@
-import { rmSync, writeFileSync } from 'node:fs';
+import { execFileSync } from 'node:child_process';
+import { cpSync, existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
+import { fileURLToPath } from 'node:url';
 
+import { CatalogRowSchema } from '@kilocode/uts-contracts';
 import { describe, expect, it, vi } from 'vitest';
 import { EMBEDDING_DIMENSIONS, EMBEDDING_METRIC, EMBEDDING_MODEL } from '../src/embedding';
 import type { Catalog } from '../src/types';
 import {
+  AUTH_RETRY_DELAY_MS,
+  AUTH_RETRY_TIMEOUT_MS,
   CfApiError,
   EMBED_BATCH_SIZE,
   PRUNE_BATCH_SIZE,
@@ -101,6 +106,60 @@ function hasIds(value: unknown): value is { ids: string[] } {
   const { ids } = value;
   return Array.isArray(ids) && ids.every(id => typeof id === 'string');
 }
+
+/** One scripted HTTP reply: an error envelope or a success envelope. */
+type HttpReply = { status: number; body: unknown };
+
+type FakeFetch = (
+  url: string,
+  init?: Record<string, unknown>
+) => Promise<{ ok: boolean; status: number; json(): Promise<unknown> }>;
+
+/** A fetch fake whose status and body, HTTP errors included, come from `reply`. */
+function httpFake(reply: (call: RecordedCall) => HttpReply): {
+  fetchImpl: FakeFetch;
+  calls: RecordedCall[];
+} {
+  const calls: RecordedCall[] = [];
+  const fetchImpl: FakeFetch = async (url, init) => {
+    const call: RecordedCall = {
+      url,
+      method: init?.['method'] as string | undefined,
+      headers: init?.['headers'] as Record<string, string> | undefined,
+      body: init?.['body'] as string | undefined,
+    };
+    calls.push(call);
+    const { status, body } = reply(call);
+    return { ok: status >= 200 && status < 300, status, json: async () => body };
+  };
+  return { fetchImpl, calls };
+}
+
+/** A fake clock: `sleep` advances the clock instead of waiting and records each wait. */
+type FakeClock = {
+  now: () => number;
+  sleep: (ms: number) => Promise<void>;
+  sleeps: number[];
+};
+
+function fakeClock(): FakeClock {
+  const sleeps: number[] = [];
+  let time = 0;
+  return {
+    now: () => time,
+    sleep: async ms => {
+      sleeps.push(ms);
+      time += ms;
+    },
+    sleeps,
+  };
+}
+
+/** The 401 envelope a Cloudflare node returns before it has the new token. */
+const AUTH_PROPAGATION_ERROR: HttpReply = {
+  status: 401,
+  body: { success: false, errors: [{ code: 10000, message: 'Authentication error' }] },
+};
 
 describe('ensureIndex', () => {
   it('creates the index with the pinned dimensions and metric when it does not exist', async () => {
@@ -363,5 +422,421 @@ describe('parseCatalog', () => {
   it('rejects an unknown kind (subscription)', () => {
     const subscription = rowOf('agentProfiles.onChanged', 'subscription');
     expect(() => parseCatalog({ 'agentProfiles.onChanged': subscription })).toThrow(/not a valid/);
+  });
+
+  it('rejects malformed admin and debug guard markers', () => {
+    const base = rowOf('debug.ping', 'query');
+    expect(() => parseCatalog({ 'debug.ping': { ...base, admin: false } })).toThrow(/not a valid/);
+    expect(() => parseCatalog({ 'debug.ping': { ...base, debug: 'true' } })).toThrow(/not a valid/);
+    expect(() => parseCatalog({ 'debug.ping': { ...base, admin: null } })).toThrow(/not a valid/);
+    expect(() => parseCatalog({ 'debug.ping': { ...base, debug: 1 } })).toThrow(/not a valid/);
+  });
+
+  it('accepts literal-true admin and debug guard markers', () => {
+    const debug = { ...rowOf('debug.ping', 'query'), debug: true as const };
+    expect(parseCatalog({ 'debug.ping': debug })).toEqual({ 'debug.ping': debug });
+    const admin = { ...rowOf('admin.users.list', 'query'), admin: true as const };
+    expect(parseCatalog({ 'admin.users.list': admin })).toEqual({ 'admin.users.list': admin });
+  });
+
+  it('matches CatalogRowSchema acceptance and output for every row shape', () => {
+    const base = rowOf('proc.list', 'query');
+    const candidates: Array<{ label: string; row: unknown }> = [
+      { label: 'base query', row: base },
+      { label: 'mutation', row: rowOf('proc.list', 'mutation') },
+      { label: 'unknown kind', row: rowOf('proc.list', 'subscription') },
+      { label: 'missing kind', row: { ...base, kind: undefined } },
+      { label: 'non-string path', row: { ...base, path: 42 } },
+      { label: 'non-string summary', row: { ...base, summary: 1 } },
+      { label: 'non-string searchBlob', row: { ...base, searchBlob: null } },
+      { label: 'non-array tags', row: { ...base, tags: 'tag' } },
+      { label: 'non-string tag', row: { ...base, tags: [1] } },
+      { label: 'null inputSchema', row: { ...base, inputSchema: null } },
+      { label: 'array inputSchema', row: { ...base, inputSchema: [] } },
+      { label: 'string inputSchema', row: { ...base, inputSchema: 'x' } },
+      { label: 'nested inputSchema', row: { ...base, inputSchema: { a: { b: [1] } } } },
+      { label: 'admin true', row: { ...base, admin: true } },
+      { label: 'admin false', row: { ...base, admin: false } },
+      { label: 'admin string', row: { ...base, admin: 'true' } },
+      { label: 'admin null', row: { ...base, admin: null } },
+      { label: 'admin number', row: { ...base, admin: 1 } },
+      { label: 'debug true', row: { ...base, debug: true } },
+      { label: 'debug false', row: { ...base, debug: false } },
+      { label: 'debug string', row: { ...base, debug: 'true' } },
+      { label: 'debug null', row: { ...base, debug: null } },
+      { label: 'debug number', row: { ...base, debug: 1 } },
+      { label: 'both guards', row: { ...base, admin: true, debug: true } },
+      { label: 'unknown keys stripped', row: { ...base, extra: 'ignored' } },
+      { label: 'null row', row: null },
+      { label: 'array row', row: [] },
+      { label: 'string row', row: 'proc.list' },
+    ];
+
+    for (const { label, row } of candidates) {
+      const key =
+        typeof row === 'object' &&
+        row !== null &&
+        typeof (row as Record<string, unknown>)['path'] === 'string'
+          ? ((row as Record<string, unknown>)['path'] as string)
+          : 'proc.list';
+      const schemaResult = CatalogRowSchema.safeParse(row);
+      if (schemaResult.success) {
+        expect(parseCatalog({ [key]: row }), label).toEqual({ [key]: schemaResult.data });
+      } else {
+        expect(() => parseCatalog({ [key]: row }), label).toThrow(/not a valid/);
+      }
+    }
+  });
+
+  it('rejects a row whose path differs from its catalog key even though CatalogRowSchema accepts it', () => {
+    const row = rowOf('a.list', 'query');
+    expect(CatalogRowSchema.safeParse(row).success).toBe(true);
+    expect(() => parseCatalog({ 'b.list': row })).toThrow(/not a valid/);
+  });
+});
+
+describe('embed-catalog bare-checkout runtime', () => {
+  it('loads under bare Node with no installed node_modules', () => {
+    const root = mkdtempSync(join(tmpdir(), 'kilo-mcp-embed-bare-'));
+    try {
+      const pkgRoot = join(root, 'nested', 'pkg');
+      const scriptsDir = join(pkgRoot, 'scripts');
+      const srcDir = join(pkgRoot, 'src');
+      mkdirSync(scriptsDir, { recursive: true });
+      mkdirSync(srcDir, { recursive: true });
+      const scriptPath = join(scriptsDir, 'embed-catalog.ts');
+      const here = dirname(fileURLToPath(import.meta.url));
+      cpSync(join(here, '../scripts/embed-catalog.ts'), scriptPath);
+      cpSync(join(here, '../src/embedding.ts'), join(srcDir, 'embedding.ts'));
+
+      const output = execFileSync(
+        process.execPath,
+        [
+          '--input-type=module',
+          '-e',
+          'import { pathToFileURL } from "node:url"; const m = await import(pathToFileURL(process.argv[2]).href); if (typeof m.parseCatalog !== "function" || typeof m.embedAndUpsert !== "function") process.exit(2); console.log("loaded");',
+          'not-the-script',
+          scriptPath,
+        ],
+        {
+          cwd: root,
+          encoding: 'utf8',
+        }
+      );
+
+      expect(output).toContain('loaded');
+      expect(existsSync(join(root, 'node_modules'))).toBe(false);
+      expect(existsSync(join(root, 'nested', 'node_modules'))).toBe(false);
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+});
+
+describe('auth retry (401 code 10000)', () => {
+  const retryOf = (clock: FakeClock, timeoutMs = 30_000) => ({
+    timeoutMs,
+    delayMs: 1_000,
+    now: clock.now,
+    sleep: clock.sleep,
+  });
+
+  it('retries a propagating 401 on the embed endpoint, then upserts', async () => {
+    const vector = Array.from({ length: EMBEDDING_DIMENSIONS }, () => 0.5);
+    const clock = fakeClock();
+    const log = vi.fn();
+    let attempts = 0;
+    const { fetchImpl, calls } = httpFake(call => {
+      if (!call.url.includes('/ai/run/')) {
+        return { status: 200, body: { success: true, result: { count: 1 } } };
+      }
+      attempts += 1;
+      return attempts === 1
+        ? AUTH_PROPAGATION_ERROR
+        : { status: 200, body: { success: true, result: { data: [vector] } } };
+    });
+    const outcome = await embedAndUpsert({
+      ...ENV,
+      catalog: catalogOf(1),
+      fetchImpl,
+      log,
+      // Only the clock and sleep are injected: the production timeout and
+      // delay defaults must drive this retry.
+      authRetry: { now: clock.now, sleep: clock.sleep },
+    });
+    expect(outcome).toEqual({ vectors: 1 });
+    expect(calls.filter(call => call.url.includes('/ai/run/'))).toHaveLength(2);
+    expect(AUTH_RETRY_TIMEOUT_MS).toBeGreaterThan(AUTH_RETRY_DELAY_MS);
+    expect(clock.sleeps).toEqual([AUTH_RETRY_DELAY_MS]);
+    expect(log).toHaveBeenCalledWith(
+      expect.stringContaining(`retrying in ${AUTH_RETRY_DELAY_MS}ms`)
+    );
+  });
+
+  it('retries a propagating 401 on the upsert endpoint', async () => {
+    const vector = Array.from({ length: EMBEDDING_DIMENSIONS }, () => 0.5);
+    const clock = fakeClock();
+    let attempts = 0;
+    const { fetchImpl, calls } = httpFake(call => {
+      if (call.url.includes('/ai/run/')) {
+        return { status: 200, body: { success: true, result: { data: [vector] } } };
+      }
+      attempts += 1;
+      return attempts === 1
+        ? AUTH_PROPAGATION_ERROR
+        : { status: 200, body: { success: true, result: { count: 1 } } };
+    });
+    const outcome = await embedAndUpsert({
+      ...ENV,
+      catalog: catalogOf(1),
+      fetchImpl,
+      authRetry: retryOf(clock),
+    });
+    expect(outcome).toEqual({ vectors: 1 });
+    expect(calls.filter(call => call.url.includes('/upsert'))).toHaveLength(2);
+    expect(clock.sleeps).toEqual([1_000]);
+  });
+
+  it('retries a propagating 401 on delete_by_ids', async () => {
+    const clock = fakeClock();
+    let attempts = 0;
+    const { fetchImpl, calls } = httpFake(() => {
+      attempts += 1;
+      return attempts === 1
+        ? AUTH_PROPAGATION_ERROR
+        : { status: 200, body: { success: true, result: { mutationId: 'm1' } } };
+    });
+    const outcome = await pruneRemovedPaths(
+      { ...ENV, catalog: catalogOf(1), fetchImpl, authRetry: retryOf(clock) },
+      ['gone.lastRelease']
+    );
+    expect(outcome).toEqual({ deleted: ['gone.lastRelease'] });
+    expect(calls).toHaveLength(2);
+    expect(clock.sleeps).toEqual([1_000]);
+  });
+
+  it('retries a propagating 401 on the index lookup, then creates the missing index', async () => {
+    const clock = fakeClock();
+    let lookups = 0;
+    const { fetchImpl } = httpFake(call => {
+      if (call.method === 'POST') {
+        return { status: 200, body: { success: true, result: {} } };
+      }
+      lookups += 1;
+      if (lookups === 1) return AUTH_PROPAGATION_ERROR;
+      return {
+        status: 404,
+        body: { success: false, errors: [{ code: 7000, message: 'index not found' }] },
+      };
+    });
+    const outcome = await ensureIndex({
+      ...ENV,
+      catalog: {},
+      fetchImpl,
+      authRetry: retryOf(clock),
+    });
+    expect(outcome).toEqual({ created: true, indexName: ENV.VECTORIZE_INDEX_NAME });
+    expect(lookups).toBe(2);
+    expect(clock.sleeps).toEqual([1_000]);
+  });
+
+  it('stops retrying once the timeout budget is spent and reports the 401', async () => {
+    const clock = fakeClock();
+    const { fetchImpl, calls } = httpFake(() => AUTH_PROPAGATION_ERROR);
+    const error = await embedAndUpsert({
+      ...ENV,
+      catalog: catalogOf(1),
+      fetchImpl,
+      authRetry: retryOf(clock, 3_000),
+    }).then(
+      () => undefined,
+      (thrown: unknown) => thrown
+    );
+    if (!(error instanceof CfApiError)) throw new Error('expected a CfApiError');
+    expect(error.status).toBe(401);
+    expect(error.message).toContain('code 10000');
+    // Attempts at 0ms, 1000ms, 2000ms and 3000ms: the last one has no budget left.
+    expect(calls).toHaveLength(4);
+    expect(clock.sleeps).toEqual([1_000, 1_000, 1_000]);
+  });
+
+  it('fails a 401 with another error code on the first attempt', async () => {
+    const clock = fakeClock();
+    const { fetchImpl, calls } = httpFake(() => ({
+      status: 401,
+      body: { success: false, errors: [{ code: 9109, message: 'Invalid access token' }] },
+    }));
+    const error = await embedAndUpsert({
+      ...ENV,
+      catalog: catalogOf(1),
+      fetchImpl,
+      authRetry: retryOf(clock),
+    }).then(
+      () => undefined,
+      (thrown: unknown) => thrown
+    );
+    if (!(error instanceof CfApiError)) throw new Error('expected a CfApiError');
+    expect(error.status).toBe(401);
+    expect(error.message).toContain('code 9109');
+    expect(calls).toHaveLength(1);
+    expect(clock.sleeps).toEqual([]);
+  });
+
+  it('fails a 401 with no error detail on the first attempt', async () => {
+    const clock = fakeClock();
+    const { fetchImpl, calls } = httpFake(() => ({
+      status: 401,
+      body: { success: false, errors: [] },
+    }));
+    const error = await embedAndUpsert({
+      ...ENV,
+      catalog: catalogOf(1),
+      fetchImpl,
+      authRetry: retryOf(clock),
+    }).then(
+      () => undefined,
+      (thrown: unknown) => thrown
+    );
+    if (!(error instanceof CfApiError)) throw new Error('expected a CfApiError');
+    expect(error.status).toBe(401);
+    expect(error.message).toContain('no error detail');
+    expect(calls).toHaveLength(1);
+    expect(clock.sleeps).toEqual([]);
+  });
+
+  it('never retries a 403 even when it carries code 10000', async () => {
+    const clock = fakeClock();
+    const { fetchImpl, calls } = httpFake(() => ({
+      status: 403,
+      body: { success: false, errors: [{ code: 10000, message: 'Authentication error' }] },
+    }));
+    const error = await embedAndUpsert({
+      ...ENV,
+      catalog: catalogOf(1),
+      fetchImpl,
+      authRetry: retryOf(clock),
+    }).then(
+      () => undefined,
+      (thrown: unknown) => thrown
+    );
+    if (!(error instanceof CfApiError)) throw new Error('expected a CfApiError');
+    expect(error.status).toBe(403);
+    expect(error.message).toContain('code 10000');
+    expect(calls).toHaveLength(1);
+    expect(clock.sleeps).toEqual([]);
+  });
+
+  it('sends no second request when the sleep wakes past the deadline', async () => {
+    let time = 0;
+    let first = true;
+    const sleeps: number[] = [];
+    const { fetchImpl, calls } = httpFake(() => {
+      if (first) {
+        first = false;
+        // The 401 arrives 29.9 s into the 30 s budget.
+        time = 29_900;
+      }
+      return AUTH_PROPAGATION_ERROR;
+    });
+    const error = await embedAndUpsert({
+      ...ENV,
+      catalog: catalogOf(1),
+      fetchImpl,
+      authRetry: {
+        timeoutMs: 30_000,
+        delayMs: 1_000,
+        now: () => time,
+        sleep: async ms => {
+          sleeps.push(ms);
+          // The wake overshoots the deadline by 50 ms.
+          time = 30_050;
+        },
+      },
+    }).then(
+      () => undefined,
+      (thrown: unknown) => thrown
+    );
+    if (!(error instanceof CfApiError)) throw new Error('expected a CfApiError');
+    expect(error.status).toBe(401);
+    expect(error.message).toContain('code 10000');
+    expect(calls).toHaveLength(1);
+    expect(sleeps).toEqual([100]);
+  });
+
+  it.each([
+    ['Infinity', Number.POSITIVE_INFINITY],
+    ['-1', -1],
+    ['NaN', Number.NaN],
+  ])('rejects timeoutMs %s before sending a request', async (_label, timeoutMs) => {
+    const { fetchImpl, calls } = httpFake(() => AUTH_PROPAGATION_ERROR);
+    await expect(
+      embedAndUpsert({ ...ENV, catalog: catalogOf(1), fetchImpl, authRetry: { timeoutMs } })
+    ).rejects.toThrow(RangeError);
+    expect(calls).toHaveLength(0);
+  });
+
+  it.each([
+    ['0', 0],
+    ['-1', -1],
+    ['Infinity', Number.POSITIVE_INFINITY],
+    ['NaN', Number.NaN],
+  ])('rejects delayMs %s before sending a request', async (_label, delayMs) => {
+    const { fetchImpl, calls } = httpFake(() => AUTH_PROPAGATION_ERROR);
+    await expect(
+      embedAndUpsert({ ...ENV, catalog: catalogOf(1), fetchImpl, authRetry: { delayMs } })
+    ).rejects.toThrow(RangeError);
+    expect(calls).toHaveLength(0);
+  });
+
+  it('disables retries with an explicit timeoutMs of 0', async () => {
+    const clock = fakeClock();
+    const { fetchImpl, calls } = httpFake(() => AUTH_PROPAGATION_ERROR);
+    const error = await embedAndUpsert({
+      ...ENV,
+      catalog: catalogOf(1),
+      fetchImpl,
+      authRetry: { timeoutMs: 0, now: clock.now, sleep: clock.sleep },
+    }).then(
+      () => undefined,
+      (thrown: unknown) => thrown
+    );
+    if (!(error instanceof CfApiError)) throw new Error('expected a CfApiError');
+    expect(error.status).toBe(401);
+    expect(calls).toHaveLength(1);
+    expect(clock.sleeps).toEqual([]);
+  });
+});
+
+describe('malformed Cloudflare responses', () => {
+  const indexPath = `/accounts/${ENV.CLOUDFLARE_ACCOUNT_ID}/vectorize/v2/indexes/${ENV.VECTORIZE_INDEX_NAME}`;
+
+  it('rejects a successful response whose body is not valid JSON', async () => {
+    const fetchImpl: FakeFetch = async () => ({
+      ok: true,
+      status: 200,
+      json: async () => {
+        throw new SyntaxError('Unexpected token');
+      },
+    });
+    const error = await ensureIndex({ ...ENV, catalog: {}, fetchImpl }).then(
+      () => undefined,
+      (thrown: unknown) => thrown
+    );
+    if (!(error instanceof CfApiError)) throw new Error('expected a CfApiError');
+    expect(error.status).toBe(200);
+    expect(error.message).toContain(`GET ${indexPath}`);
+    expect(error.message).toContain('HTTP 200');
+  });
+
+  it('rejects a successful response whose body is JSON null', async () => {
+    const { fetchImpl } = httpFake(() => ({ status: 200, body: null }));
+    const error = await ensureIndex({ ...ENV, catalog: {}, fetchImpl }).then(
+      () => undefined,
+      (thrown: unknown) => thrown
+    );
+    if (!(error instanceof CfApiError)) throw new Error('expected a CfApiError');
+    expect(error.status).toBe(200);
+    expect(error.message).toContain(`GET ${indexPath}`);
+    expect(error.message).toContain('HTTP 200');
   });
 });

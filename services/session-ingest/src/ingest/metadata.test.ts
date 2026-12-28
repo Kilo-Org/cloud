@@ -8,6 +8,7 @@ import {
 import { deliverGlanceableSnapshot } from '../../../notifications/src/lib/glanceable-delivery';
 import type { ExpoPushMessage } from '../../../notifications/src/lib/expo-push';
 import type { RefreshGlanceableSessionsParams } from '@kilocode/notifications';
+import type { SessionLiveSummary } from '@kilocode/session-ingest-contracts';
 import type { SessionEventDbRow } from '../session-events';
 
 vi.mock('cloudflare:workers', () => ({
@@ -41,6 +42,8 @@ vi.mock('../session-events', () => ({
     updatedAt: '2026-07-25T00:00:00.000Z',
   })),
   notifyUserSessionEvent: vi.fn(),
+  toNullableIsoString: (value: string | Date | null) =>
+    value === null ? null : (value instanceof Date ? value : new Date(value)).toISOString(),
 }));
 
 vi.mock('../services/workspace-checkout', () => ({
@@ -51,10 +54,14 @@ vi.mock('../services/worktree-deletion', () => ({
   isWorktreeDeleting: vi.fn(async () => false),
 }));
 
+vi.mock('../services/session-creation-fence', () => ({
+  sessionRetirementForCreation: vi.fn(async () => ({ kind: 'available' })),
+}));
+
 import { getWorkerDb } from '@kilocode/db/client';
 import { recordWorkspaceCheckout } from '../services/workspace-checkout';
 import { getSessionAccessCacheDO } from '../dos/SessionAccessCacheDO';
-import { notifyUserSessionEvent } from '../session-events';
+import { mapSessionEventRow, notifyUserSessionEvent } from '../session-events';
 import {
   applyMetadataChanges,
   CLI_DISCONNECT_ATTENTION_RESET_STATUS,
@@ -75,6 +82,10 @@ function createTransactionDb(options: {
   /** After the conditional update, status read-back (simulates concurrent overwrite). */
   persistedStatus?: string | null;
   rowMissing?: boolean;
+  /** Organization stored on the row. Defaults to a personal session. */
+  organizationId?: string | null;
+  /** Whether the user still has effective access to the stored organization. */
+  organizationMember?: boolean;
 }) {
   const updateWhere = vi.fn(async () => undefined);
   const updateSet = vi.fn(() => ({ where: updateWhere }));
@@ -113,7 +124,7 @@ function createTransactionDb(options: {
         updated_at: '2026-01-01T00:00:01.000Z',
         title: 'T',
         created_on_platform: 'cli',
-        organization_id: null,
+        organization_id: options.organizationId ?? null,
         git_url: null,
         git_branch: null,
         parent_session_id: null,
@@ -132,12 +143,23 @@ function createTransactionDb(options: {
     });
   }
 
+  const membershipRows = options.organizationMember
+    ? [{ directRole: 'owner', inheritedRole: null }]
+    : [{ directRole: null, inheritedRole: null }];
   const select = vi.fn(() => ({
-    from: vi.fn(() => ({
-      where: vi.fn(() => ({
-        limit: vi.fn(() => limitResult()),
-      })),
-    })),
+    from: vi.fn(() => {
+      let isMembership = false;
+      const chain = {
+        leftJoin: vi.fn(() => {
+          isMembership = true;
+          return chain;
+        }),
+        where: vi.fn(() => ({
+          limit: vi.fn(() => (isMembership ? Promise.resolve(membershipRows) : limitResult())),
+        })),
+      };
+      return chain;
+    }),
   }));
 
   const transaction = vi.fn(async (fn: (tx: unknown) => Promise<unknown>) =>
@@ -148,8 +170,10 @@ function createTransactionDb(options: {
 }
 
 type ApplyMetadataDbOptions = {
-  /** Membership join row count (0 = unauthorized / missing / soft-deleted). */
+  /** Membership join row count for direct-match queries (0 = unauthorized / missing / soft-deleted). */
   membershipRows?: number;
+  /** Effective-membership rows for notification gating (defaults to membershipRows). */
+  effectiveMembershipRows?: number;
   /** When set, the next non-lock session select is treated as a parent lookup. */
   parentExists?: boolean;
   parentCloudAgentScopeId?: string;
@@ -164,11 +188,26 @@ type ApplyMetadataDbOptions = {
   parentSessionId?: string | null;
   createsCycle?: boolean;
   scopeRootMissing?: boolean;
+  /** Simulates a parent conditional UPDATE whose WHERE clause matched no row. */
+  parentUpdateMissed?: boolean;
   /** Title stored on the row before applyMetadataChanges runs. Defaults to the creation placeholder (NULL). */
   initialTitle?: string | null;
+  /** created_on_platform stored on the row before applyMetadataChanges runs. Defaults to NULL. */
+  initialCreatedOnPlatform?: string | null;
   /** git_url stored on the row before applyMetadataChanges runs. Defaults to NULL. */
   initialGitUrl?: string | null;
+  /** git_branch stored on the row before applyMetadataChanges runs. Defaults to NULL. */
+  initialGitBranch?: string | null;
+  /** PR host (the `platform` column) stored on the row before applyMetadataChanges runs. */
+  initialPrPlatform?: string | null;
+  initialPrUrl?: string | null;
+  initialPrNumber?: number | null;
+  initialPrHeadRef?: string | null;
+  initialPrHeadSha?: string | null;
+  initialPrLinkVerifiedAt?: string | null;
+  initialLiveSummary?: unknown;
   initialOrganizationId?: string | null;
+  initialBriefingExcerptScopeChangedAt?: string | null;
   beforeCommit?: () => Promise<void>;
 };
 
@@ -178,20 +217,33 @@ type ApplyMetadataDbOptions = {
  * Distinguishes query kinds by chain shape:
  * - membership (hasOrganizationAccess): select → from → innerJoin → where → limit
  * - status lock: select → from → where → limit → for('update')
- * - parent / read-back: select → from → where → limit (awaited without for)
+ * - parent: select → from → where → limit (awaited without for)
  */
 function createApplyMetadataDb(options: ApplyMetadataDbOptions = {}) {
   const updateSets: unknown[] = [];
-  const updateWhere = vi.fn(async () => undefined);
+  let latestUpdateValues: Record<string, unknown> | null = null;
+  const updateWhere = vi.fn(() => ({
+    returning: vi.fn(async () => {
+      queryLog.push('update');
+      if (
+        latestUpdateValues &&
+        (isNoopParentUpdate(latestUpdateValues) ||
+          (options.parentUpdateMissed && isParentOnlyUpdate(latestUpdateValues)))
+      )
+        return [];
+      return [persistedSessionRow()];
+    }),
+  }));
   const updateSet = vi.fn((values: unknown) => {
     updateSets.push(values);
+    latestUpdateValues = values as Record<string, unknown>;
     return { where: updateWhere };
   });
   // Named without the substring "update" so oxlint drizzle rules do not flag test spies.
   const applyUpdate = vi.fn(() => ({ set: updateSet }));
 
   const queryLog: Array<
-    'session-initial' | 'session-lock' | 'membership' | 'parent' | 'read-back'
+    'session-initial' | 'session-lock' | 'membership' | 'parent' | 'update' | 'read-back'
   > = [];
   let initialReadDone = false;
   let parentLookupDone = false;
@@ -200,7 +252,11 @@ function createApplyMetadataDb(options: ApplyMetadataDbOptions = {}) {
 
   function currentSessionState() {
     return {
+      sessionId: 'ses_1',
+      createdAt: '2026-01-01T00:00:00.000Z',
+      updatedAt: '2026-01-01T00:00:01.000Z',
       title: options.initialTitle ?? null,
+      createdOnPlatform: options.initialCreatedOnPlatform ?? null,
       status: options.initialStatus ?? 'idle',
       statusUpdatedAt: options.initialStatusUpdatedAt ?? null,
       statusTransitionId: options.initialStatusTransitionId ?? null,
@@ -208,9 +264,30 @@ function createApplyMetadataDb(options: ApplyMetadataDbOptions = {}) {
       cloudAgentSessionScopeId: options.cloudAgentSessionScopeId ?? null,
       cloudAgentSessionId: options.cloudAgentSessionId ?? null,
       gitUrl: options.initialGitUrl ?? null,
+      gitBranch: options.initialGitBranch ?? null,
+      platform: options.initialPrPlatform ?? null,
+      prUrl: options.initialPrUrl ?? null,
+      prNumber: options.initialPrNumber ?? null,
+      prHeadRef: options.initialPrHeadRef ?? null,
+      prHeadSha: options.initialPrHeadSha ?? null,
+      prLinkVerifiedAt: options.initialPrLinkVerifiedAt ?? null,
       organizationId: options.initialOrganizationId ?? null,
+      briefingExcerptScopeChangedAt: options.initialBriefingExcerptScopeChangedAt ?? null,
       worktreeId: options.cloudAgentWorktreeId ?? null,
+      liveSummary: options.initialLiveSummary ?? null,
     };
+  }
+
+  function isParentOnlyUpdate(values: Record<string, unknown>): boolean {
+    const keys = Object.keys(values);
+    return keys.length === 1 && keys[0] === 'parent_session_id';
+  }
+
+  function isNoopParentUpdate(values: Record<string, unknown>): boolean {
+    return (
+      isParentOnlyUpdate(values) &&
+      (values.parent_session_id ?? null) === (options.parentSessionId ?? null)
+    );
   }
 
   function persistedSessionRow(): SessionEventDbRow {
@@ -277,6 +354,18 @@ function createApplyMetadataDb(options: ApplyMetadataDbOptions = {}) {
     return thenable;
   }
 
+  const effectiveMembershipChain = {
+    leftJoin: vi.fn(() => effectiveMembershipChain),
+    where: vi.fn(() => ({
+      limit: vi.fn(async () => {
+        queryLog.push('membership');
+        const count = options.effectiveMembershipRows ?? options.membershipRows ?? 0;
+        return count > 0
+          ? [{ directRole: 'owner', inheritedRole: null }]
+          : [{ directRole: null, inheritedRole: null }];
+      }),
+    })),
+  };
   const select = vi.fn(() => ({
     from: vi.fn(() => ({
       innerJoin: vi.fn(() => ({
@@ -288,6 +377,7 @@ function createApplyMetadataDb(options: ApplyMetadataDbOptions = {}) {
           }),
         })),
       })),
+      leftJoin: effectiveMembershipChain.leftJoin,
       where: vi.fn((condition: SQL) => {
         lastCondition = condition;
         return { limit: vi.fn(() => sessionLimitResult()) };
@@ -488,6 +578,60 @@ describe('resetAttentionStatusOnCliDisconnect', () => {
     expect(refreshParams).toEqual([]);
   });
 
+  it('clears a removed organization member attention status without notifying or refreshing', async () => {
+    const db = createTransactionDb({
+      initialStatus: 'permission',
+      organizationId: '11111111-1111-4111-8111-111111111111',
+      organizationMember: false,
+    });
+    vi.mocked(getWorkerDb).mockReturnValue(db as never);
+    const refresh = vi.fn(async () => undefined);
+    const env = {
+      HYPERDRIVE: { connectionString: 'postgres://unused' },
+      NOTIFICATIONS: { refreshGlanceableSessions: refresh },
+    } as never;
+
+    await resetAttentionStatusOnCliDisconnect(env, 'usr_1', 'ses_1');
+
+    expect(db.applyUpdate).toHaveBeenCalled();
+    expect(db.updateSet).toHaveBeenCalledWith({
+      status: CLI_DISCONNECT_ATTENTION_RESET_STATUS,
+      status_updated_at: expect.any(String),
+    });
+    expect(notifyUserSessionEvent).not.toHaveBeenCalled();
+    expect(refresh).not.toHaveBeenCalled();
+  });
+
+  it('notifies and refreshes an active organization member on attention reset', async () => {
+    const db = createTransactionDb({
+      initialStatus: 'permission',
+      organizationId: '11111111-1111-4111-8111-111111111111',
+      organizationMember: true,
+    });
+    vi.mocked(getWorkerDb).mockReturnValue(db as never);
+    const refresh = vi.fn(async () => undefined);
+    const env = {
+      HYPERDRIVE: { connectionString: 'postgres://unused' },
+      NOTIFICATIONS: { refreshGlanceableSessions: refresh },
+    } as never;
+
+    await resetAttentionStatusOnCliDisconnect(env, 'usr_1', 'ses_1');
+
+    expect(notifyUserSessionEvent).toHaveBeenCalledWith(
+      env,
+      'usr_1',
+      expect.objectContaining({
+        type: 'session.status.updated',
+        data: expect.objectContaining({
+          previousStatus: 'permission',
+          status: CLI_DISCONNECT_ATTENTION_RESET_STATUS,
+        }),
+      }),
+      undefined
+    );
+    expect(refresh).toHaveBeenCalledTimes(1);
+  });
+
   it('clears a busy row whose owning CLI is gone and emits session.status.updated', async () => {
     const db = createTransactionDb({
       initialStatus: 'busy',
@@ -619,6 +763,7 @@ describe('applyMetadataChanges', () => {
 
   beforeEach(() => {
     vi.mocked(recordWorkspaceCheckout).mockClear();
+    vi.mocked(mapSessionEventRow).mockClear();
     vi.mocked(getWorkerDb).mockReset();
     vi.mocked(notifyUserSessionEvent).mockReset();
     vi.mocked(getSessionAccessCacheDO).mockReset();
@@ -682,6 +827,50 @@ describe('applyMetadataChanges', () => {
     );
   });
 
+  it('skips rewriting an unchanged liveSummary regardless of key order and writes a changed one', async () => {
+    const stored: SessionLiveSummary = {
+      step: { verb: 'editing', target: 'a.ts' },
+      plan: { done: 1, total: 2, current: 'b' },
+      changes: { files: 1, added: 2, removed: 3 },
+      failure: null,
+    };
+    const reordered: SessionLiveSummary = {
+      failure: null,
+      changes: { removed: 3, added: 2, files: 1 },
+      plan: { current: 'b', total: 2, done: 1 },
+      step: { target: 'a.ts', verb: 'editing' },
+    };
+    const db = createApplyMetadataDb({ initialLiveSummary: stored });
+    vi.mocked(getWorkerDb).mockReturnValue(db as never);
+
+    await applyMetadataChanges(
+      env,
+      'usr_1',
+      'ses_1',
+      new Map([['status', 'idle']]),
+      undefined,
+      undefined,
+      { liveSummary: reordered }
+    );
+    expect(db.updateSets).toEqual([]);
+    expect(db.applyUpdate).not.toHaveBeenCalled();
+
+    const changed: SessionLiveSummary = {
+      ...stored,
+      step: { verb: 'reading', target: 'a.ts' },
+    };
+    await applyMetadataChanges(
+      env,
+      'usr_1',
+      'ses_1',
+      new Map([['status', 'idle']]),
+      undefined,
+      undefined,
+      { liveSummary: changed }
+    );
+    expect(db.updateSets).toEqual([{ live_summary: changed }]);
+  });
+
   it("records a Cloud Agent workspace chat's reported branch on its workspace", async () => {
     const db = createApplyMetadataDb({
       cloudAgentWorktreeId: 'worktree_1',
@@ -697,6 +886,14 @@ describe('applyMetadataChanges', () => {
       gitUrl: 'https://github.com/acme/widgets',
       gitBranch: 'kilo/feature',
     });
+    // The branch alone is a non-status change, so the open UI is notified even
+    // when the completion already published the same idle status.
+    expect(notifyUserSessionEvent).toHaveBeenCalledWith(
+      env,
+      'usr_1',
+      expect.objectContaining({ type: 'session.updated' }),
+      undefined
+    );
   });
 
   it('does not record a branch for a session outside a workspace or a cleared branch', async () => {
@@ -832,7 +1029,6 @@ describe('applyMetadataChanges', () => {
     );
     expect(db.updateSets[0]).toMatchObject({
       status: 'busy',
-      status_updated_at: occurredAt,
       status_transition_id: '01ARZ3NDEKTSV4RRFFQ69G5FAW',
     });
     expect(computeSessionMetadataUpdates(new Map([['status', 'idle']]))).toMatchObject({
@@ -981,7 +1177,10 @@ describe('applyMetadataChanges', () => {
   });
 
   it('clears the organization excerpt before moving the session into personal scope', async () => {
-    const db = createApplyMetadataDb({ initialOrganizationId: 'org_owned' });
+    const db = createApplyMetadataDb({
+      initialOrganizationId: 'org_owned',
+      effectiveMembershipRows: 1,
+    });
     vi.mocked(getWorkerDb).mockReturnValue(db as never);
     await applyMetadataChanges(env, 'usr_1', 'ses_1', new Map([['orgId', null]]));
     expect(db.updateSets).toEqual([
@@ -1004,7 +1203,142 @@ describe('applyMetadataChanges', () => {
     const db = createApplyMetadataDb({ membershipRows: 1, initialOrganizationId: 'org_owned' });
     vi.mocked(getWorkerDb).mockReturnValue(db as never);
     await applyMetadataChanges(env, 'usr_1', 'ses_1', new Map([['orgId', 'org_owned']]));
-    expect(db.updateSets).toEqual([{ organization_id: 'org_owned' }]);
+    expect(db.membershipQueryCount()).toBe(1);
+    expect(db.applyUpdate).not.toHaveBeenCalled();
+    expect(db.updateSets).toEqual([]);
+    expect(getSessionAccessCacheDO).not.toHaveBeenCalled();
+    expect(notifyUserSessionEvent).not.toHaveBeenCalled();
+  });
+
+  it('refuses reassigning an organization session to another organization even for a member of both', async () => {
+    const db = createApplyMetadataDb({
+      membershipRows: 1,
+      effectiveMembershipRows: 1,
+      initialOrganizationId: 'org_owned',
+    });
+    vi.mocked(getWorkerDb).mockReturnValue(db as never);
+    const warnSpy = vi.mocked(console.warn);
+
+    await applyMetadataChanges(env, 'usr_1', 'ses_1', new Map([['orgId', 'org_other']]));
+
+    expect(db.membershipQueryCount()).toBe(1);
+    expect(db.applyUpdate).not.toHaveBeenCalled();
+    expect(db.updateSets).toEqual([]);
+    expect(getSessionAccessCacheDO).not.toHaveBeenCalled();
+    expect(notifyUserSessionEvent).not.toHaveBeenCalled();
+    expect(warnSpy).toHaveBeenCalledWith(
+      'Refusing to reassign organization_id for an existing organization session',
+      expect.objectContaining({
+        kiloUserId: 'usr_1',
+        sessionId: 'ses_1',
+        organizationId: 'org_other',
+      })
+    );
+  });
+
+  it('keeps other metadata updates while refusing a different organization id', async () => {
+    const db = createApplyMetadataDb({
+      membershipRows: 1,
+      effectiveMembershipRows: 1,
+      initialOrganizationId: 'org_owned',
+      initialStatus: 'idle',
+    });
+    vi.mocked(getWorkerDb).mockReturnValue(db as never);
+
+    await applyMetadataChanges(
+      env,
+      'usr_1',
+      'ses_1',
+      new Map([
+        ['orgId', 'org_other'],
+        ['title', 'Kept title'],
+        ['gitUrl', 'https://github.com/acme/repo.git'],
+        ['status', 'busy'],
+      ])
+    );
+
+    expect(db.membershipQueryCount()).toBe(1);
+    expect(db.updateSets).toHaveLength(1);
+    const written = db.updateSets[0] as Record<string, unknown>;
+    expect(written).not.toHaveProperty('organization_id');
+    expect(written).not.toHaveProperty('briefing_excerpt');
+    expect(written).not.toHaveProperty('briefing_excerpt_scope_changed_at');
+    expect(written.title).toBe('Kept title');
+    expect(written.git_url).toBe('https://github.com/acme/repo');
+    expect(written.status).toBe('busy');
+    expect(getSessionAccessCacheDO).not.toHaveBeenCalled();
+  });
+
+  it('refuses assigning an organization after a session was moved to personal scope', async () => {
+    const cleared = createApplyMetadataDb({
+      effectiveMembershipRows: 1,
+      initialOrganizationId: 'org_owned',
+    });
+    vi.mocked(getWorkerDb).mockReturnValue(cleared as never);
+    await applyMetadataChanges(env, 'usr_1', 'ses_1', new Map([['orgId', null]]));
+    const clearedFields = cleared.updateSets[0] as Record<string, unknown>;
+    expect(cleared.updateSets).toHaveLength(1);
+    expect(clearedFields.organization_id).toBeNull();
+    expect(clearedFields.briefing_excerpt_scope_changed_at).toEqual(expect.any(String));
+
+    vi.mocked(notifyUserSessionEvent).mockClear();
+    vi.mocked(getSessionAccessCacheDO).mockClear();
+    cacheRemove.mockClear();
+    const db = createApplyMetadataDb({
+      membershipRows: 1,
+      effectiveMembershipRows: 1,
+      initialOrganizationId: null,
+      initialBriefingExcerptScopeChangedAt:
+        clearedFields.briefing_excerpt_scope_changed_at as string,
+    });
+    vi.mocked(getWorkerDb).mockReturnValue(db as never);
+    const warnSpy = vi.mocked(console.warn);
+
+    await applyMetadataChanges(env, 'usr_1', 'ses_1', new Map([['orgId', 'org_other']]));
+
+    expect(db.membershipQueryCount()).toBe(0);
+    expect(db.applyUpdate).not.toHaveBeenCalled();
+    expect(db.updateSets).toEqual([]);
+    expect(getSessionAccessCacheDO).not.toHaveBeenCalled();
+    expect(cacheRemove).not.toHaveBeenCalled();
+    expect(notifyUserSessionEvent).not.toHaveBeenCalled();
+    expect(warnSpy).toHaveBeenCalledWith(
+      'Refusing organization_id assignment for a session with prior organization scope',
+      expect.objectContaining({
+        kiloUserId: 'usr_1',
+        sessionId: 'ses_1',
+        organizationId: 'org_other',
+      })
+    );
+  });
+
+  it('keeps other metadata updates after a personal-scope organization claim', async () => {
+    const db = createApplyMetadataDb({
+      membershipRows: 1,
+      effectiveMembershipRows: 1,
+      initialOrganizationId: null,
+      initialBriefingExcerptScopeChangedAt: '2026-07-25T00:00:00.000Z',
+      initialStatus: 'idle',
+    });
+    vi.mocked(getWorkerDb).mockReturnValue(db as never);
+
+    await applyMetadataChanges(
+      env,
+      'usr_1',
+      'ses_1',
+      new Map([
+        ['orgId', 'org_other'],
+        ['title', 'Kept title'],
+        ['status', 'busy'],
+      ])
+    );
+
+    expect(db.updateSets).toHaveLength(1);
+    const written = db.updateSets[0] as Record<string, unknown>;
+    expect(written).not.toHaveProperty('organization_id');
+    expect(written).not.toHaveProperty('briefing_excerpt_scope_changed_at');
+    expect(written.title).toBe('Kept title');
+    expect(written.status).toBe('busy');
   });
 
   it.each([
@@ -1036,6 +1370,107 @@ describe('applyMetadataChanges', () => {
       });
     }
   );
+
+  it('returns the persisted row from the main metadata UPDATE without a read-back SELECT', async () => {
+    const db = createApplyMetadataDb({ initialTitle: null });
+    vi.mocked(getWorkerDb).mockReturnValue(db as never);
+
+    await applyMetadataChanges(env, 'usr_1', 'ses_1', new Map([['title', 'Agent title']]));
+
+    expect(db.queryLog).not.toContain('read-back');
+    expect(db.updateSets).toEqual([{ title: 'Agent title' }]);
+    expect(vi.mocked(mapSessionEventRow)).toHaveBeenLastCalledWith(
+      expect.objectContaining({ title: 'Agent title' })
+    );
+    expect(notifyUserSessionEvent).toHaveBeenCalledWith(
+      env,
+      'usr_1',
+      expect.objectContaining({ type: 'session.updated' }),
+      undefined
+    );
+  });
+
+  it('returns the persisted row from a parent UPDATE without a read-back SELECT', async () => {
+    const db = createApplyMetadataDb({ parentExists: true });
+    vi.mocked(getWorkerDb).mockReturnValue(db as never);
+
+    await applyMetadataChanges(env, 'usr_1', 'ses_1', new Map([['parentId', 'ses_parent']]));
+
+    expect(db.queryLog).not.toContain('read-back');
+    expect(db.updateSets).toEqual([{ parent_session_id: 'ses_parent' }]);
+    expect(vi.mocked(mapSessionEventRow)).toHaveBeenLastCalledWith(
+      expect.objectContaining({ parent_session_id: 'ses_parent' })
+    );
+  });
+
+  it('returns the persisted row from combined main and parent UPDATEs without a read-back SELECT', async () => {
+    const db = createApplyMetadataDb({ initialTitle: null, parentExists: true });
+    vi.mocked(getWorkerDb).mockReturnValue(db as never);
+
+    await applyMetadataChanges(
+      env,
+      'usr_1',
+      'ses_1',
+      new Map([
+        ['title', 'Combined'],
+        ['parentId', 'ses_parent'],
+      ])
+    );
+
+    expect(db.queryLog).not.toContain('read-back');
+    expect(db.updateSets).toEqual([{ title: 'Combined' }, { parent_session_id: 'ses_parent' }]);
+    expect(vi.mocked(mapSessionEventRow)).toHaveBeenLastCalledWith(
+      expect.objectContaining({ title: 'Combined', parent_session_id: 'ses_parent' })
+    );
+  });
+
+  it('skips an identical parent UPDATE while preserving the main UPDATE row', async () => {
+    const db = createApplyMetadataDb({
+      initialTitle: null,
+      parentSessionId: 'ses_parent',
+      parentExists: true,
+    });
+    vi.mocked(getWorkerDb).mockReturnValue(db as never);
+
+    await applyMetadataChanges(
+      env,
+      'usr_1',
+      'ses_1',
+      new Map([
+        ['title', 'Updated title'],
+        ['parentId', 'ses_parent'],
+      ])
+    );
+
+    expect(db.queryLog).not.toContain('read-back');
+    expect(db.updateSets).toEqual([{ title: 'Updated title' }]);
+    expect(vi.mocked(mapSessionEventRow)).toHaveBeenLastCalledWith(
+      expect.objectContaining({ title: 'Updated title', parent_session_id: 'ses_parent' })
+    );
+  });
+
+  it('does not emit a notification when the parent conditional UPDATE matches no row', async () => {
+    const db = createApplyMetadataDb({
+      initialStatus: 'busy',
+      parentExists: true,
+      parentUpdateMissed: true,
+    });
+    vi.mocked(getWorkerDb).mockReturnValue(db as never);
+
+    await applyMetadataChanges(
+      env,
+      'usr_1',
+      'ses_1',
+      new Map([
+        ['status', 'busy'],
+        ['parentId', 'ses_parent'],
+      ])
+    );
+
+    expect(db.queryLog).not.toContain('read-back');
+    expect(db.updateSets).toEqual([{ parent_session_id: 'ses_parent' }]);
+    expect(notifyUserSessionEvent).not.toHaveBeenCalled();
+  });
 
   it('refuses parent lineage when the authenticated user does not own the parent', async () => {
     const db = createApplyMetadataDb({ parentExists: false });
@@ -1092,7 +1527,7 @@ describe('applyMetadataChanges', () => {
         new Map([['status', 'busy']]),
         delivery.ctx
       );
-      await vi.waitFor(() => expect(db.queryLog).toContain('read-back'));
+      await vi.waitFor(() => expect(db.queryLog).toContain('update'));
       expect(db.readCommittedSession().status).toBe('idle');
       expect(delivery.messages).toEqual([]);
       commit.resolve();
@@ -1147,6 +1582,7 @@ describe('applyMetadataChanges', () => {
         const db = createApplyMetadataDb({
           initialOrganizationId: organizationId,
           membershipRows: 0,
+          effectiveMembershipRows: organizationId === null ? 0 : 1,
         });
         vi.mocked(getWorkerDb).mockReturnValue(db as never);
         const delivery = metadataDelivery(db);
@@ -1303,6 +1739,61 @@ describe('applyMetadataChanges', () => {
     );
   });
 
+  it('persists no metadata for a removed organization member', async () => {
+    const db = createApplyMetadataDb({
+      initialStatus: 'idle',
+      initialOrganizationId: '11111111-1111-4111-8111-111111111111',
+      effectiveMembershipRows: 0,
+    });
+    vi.mocked(getWorkerDb).mockReturnValue(db as never);
+    const delivery = metadataDelivery(db);
+
+    await applyMetadataChanges(
+      delivery.env as never,
+      'usr_1',
+      'ses_1',
+      new Map([['status', 'permission']]),
+      delivery.ctx
+    );
+    await Promise.all(delivery.tasks);
+
+    expect(db.updateSets).toEqual([]);
+    expect(db.applyUpdate).not.toHaveBeenCalled();
+    expect(db.membershipQueryCount()).toBe(1);
+    expect(notifyUserSessionEvent).not.toHaveBeenCalled();
+    expect(delivery.refreshParams).toEqual([]);
+  });
+
+  it('emits metadata events and glanceable refreshes for an active organization member', async () => {
+    const db = createApplyMetadataDb({
+      initialStatus: 'idle',
+      initialOrganizationId: '11111111-1111-4111-8111-111111111111',
+      effectiveMembershipRows: 1,
+    });
+    vi.mocked(getWorkerDb).mockReturnValue(db as never);
+    const delivery = metadataDelivery(db);
+
+    await applyMetadataChanges(
+      delivery.env as never,
+      'usr_1',
+      'ses_1',
+      new Map([['status', 'permission']]),
+      delivery.ctx
+    );
+    await Promise.all(delivery.tasks);
+
+    expect(db.membershipQueryCount()).toBe(1);
+    expect(notifyUserSessionEvent).toHaveBeenCalledWith(
+      delivery.env,
+      'usr_1',
+      expect.objectContaining({ type: 'session.status.updated' }),
+      delivery.ctx
+    );
+    expect(delivery.refreshParams).toEqual([
+      { userId: 'usr_1', cliSessionIds: ['ses_1'], approvalChangedSessionIds: ['ses_1'] },
+    ]);
+  });
+
   it('preserves the worktree ID when broadcasting metadata updates', async () => {
     const cloudAgentWorktreeId = 'worktree_11111111-1111-4111-8111-111111111111';
     const db = createApplyMetadataDb({ cloudAgentWorktreeId });
@@ -1398,7 +1889,7 @@ describe('applyMetadataChanges', () => {
 
   it('refuses organization_id for a soft-deleted org while persisting the rest', async () => {
     // Soft-deleted orgs yield no membership join row (deleted_at IS NULL filter).
-    const db = createApplyMetadataDb({ membershipRows: 0 });
+    const db = createApplyMetadataDb({ membershipRows: 0, initialStatus: 'busy' });
     vi.mocked(getWorkerDb).mockReturnValue(db as never);
     const warnSpy = vi.mocked(console.warn);
 
@@ -1452,13 +1943,16 @@ describe('applyMetadataChanges', () => {
     expect(getSessionAccessCacheDO).not.toHaveBeenCalled();
   });
 
-  it('clears organization_id on explicit null without a membership query', async () => {
-    const db = createApplyMetadataDb();
+  it('clears organization_id on explicit null after verifying effective access', async () => {
+    const db = createApplyMetadataDb({
+      initialOrganizationId: 'org_owned',
+      effectiveMembershipRows: 1,
+    });
     vi.mocked(getWorkerDb).mockReturnValue(db as never);
 
     await applyMetadataChanges(env, 'usr_1', 'ses_1', new Map([['orgId', null]]));
 
-    expect(db.membershipQueryCount()).toBe(0);
+    expect(db.membershipQueryCount()).toBe(1);
     expect(db.updateSets).toEqual([expect.objectContaining({ organization_id: null })]);
     expect(getSessionAccessCacheDO).toHaveBeenCalledWith(env, { kiloUserId: 'usr_1' });
     expect(cacheRemove).toHaveBeenCalledWith('ses_1');
@@ -1536,7 +2030,6 @@ describe('applyMetadataChanges', () => {
         git_branch: 'feature/provenance',
         status: 'busy',
         status_updated_at: expect.any(String),
-        status_transition_id: null,
       },
     ]);
     expect(notifyUserSessionEvent).toHaveBeenCalledWith(
@@ -1803,7 +2296,10 @@ describe('applyMetadataChanges', () => {
   });
 
   it('stores head ref and SHA and clears prior verification for the link', async () => {
-    const db = createApplyMetadataDb({ initialGitUrl: 'https://github.com/acme/widgets' });
+    const db = createApplyMetadataDb({
+      initialGitUrl: 'https://github.com/acme/widgets',
+      initialPrLinkVerifiedAt: '2026-07-25T00:00:00.000Z',
+    });
     vi.mocked(getWorkerDb).mockReturnValue(db as never);
 
     await applyMetadataChanges(
@@ -1911,7 +2407,11 @@ describe('applyMetadataChanges', () => {
   });
 
   it('clears the PR-link triple and emits session.updated', async () => {
-    const db = createApplyMetadataDb();
+    const db = createApplyMetadataDb({
+      initialPrPlatform: 'github',
+      initialPrUrl: 'https://github.com/acme/widgets/pull/42',
+      initialPrNumber: 42,
+    });
     vi.mocked(getWorkerDb).mockReturnValue(db as never);
 
     await applyMetadataChanges(
@@ -2028,7 +2528,10 @@ describe('applyMetadataChanges', () => {
       );
 
       expect(db.updateSets).toEqual([
-        expect.objectContaining({ git_url: 'https://github.com/acme/repo' }),
+        expect.objectContaining({
+          git_url: 'https://github.com/acme/repo',
+          pr_link_verified_at: null,
+        }),
       ]);
       expect(notifyUserSessionEvent).toHaveBeenCalledWith(
         env,
@@ -2037,6 +2540,237 @@ describe('applyMetadataChanges', () => {
         undefined
       );
     });
+
+    it('invalidates pr_link_verified_at when git_url changes to another repo or null', async () => {
+      const db = createApplyMetadataDb({
+        initialGitUrl: 'https://github.com/acme/repo-a',
+      });
+      vi.mocked(getWorkerDb).mockReturnValue(db as never);
+
+      await applyMetadataChanges(
+        env,
+        'usr_1',
+        'ses_1',
+        new Map([['gitUrl', 'https://github.com/acme/repo-b']])
+      );
+      expect(db.updateSets[0]).toEqual(
+        expect.objectContaining({
+          git_url: 'https://github.com/acme/repo-b',
+          pr_link_verified_at: null,
+        })
+      );
+
+      const dbClear = createApplyMetadataDb({
+        initialGitUrl: 'https://github.com/acme/repo-a',
+      });
+      vi.mocked(getWorkerDb).mockReturnValue(dbClear as never);
+      await applyMetadataChanges(env, 'usr_1', 'ses_1', new Map([['gitUrl', null]]));
+      expect(dbClear.updateSets[0]).toEqual(
+        expect.objectContaining({
+          git_url: null,
+          pr_link_verified_at: null,
+        })
+      );
+    });
+
+    it('treats a normalized-equivalent git_url as a no-op', async () => {
+      const db = createApplyMetadataDb({
+        initialGitUrl: 'https://github.com/acme/repo-a',
+        initialPrLinkVerifiedAt: '2026-07-25T00:00:00.000Z',
+      });
+      vi.mocked(getWorkerDb).mockReturnValue(db as never);
+
+      await applyMetadataChanges(
+        env,
+        'usr_1',
+        'ses_1',
+        new Map([['gitUrl', 'git@github.com:acme/repo-a.git']])
+      );
+
+      expect(db.applyUpdate).not.toHaveBeenCalled();
+      expect(db.updateSets).toEqual([]);
+      expect(notifyUserSessionEvent).not.toHaveBeenCalled();
+    });
+  });
+
+  it('does not rewrite an identical full metadata delivery while notifying its branch', async () => {
+    const occurredAt = '2026-07-24T07:59:00.000Z';
+    const transitionId = '01ARZ3NDEKTSV4RRFFQ69G5FAW';
+    const db = createApplyMetadataDb({
+      membershipRows: 1,
+      initialTitle: 'Agent title',
+      initialCreatedOnPlatform: 'cli',
+      initialOrganizationId: 'org_owned',
+      initialGitUrl: 'https://github.com/acme/widgets',
+      initialGitBranch: 'main',
+      initialStatus: 'busy',
+      initialStatusUpdatedAt: occurredAt,
+      initialStatusTransitionId: transitionId,
+      initialPrPlatform: 'github',
+      initialPrUrl: 'https://github.com/acme/widgets/pull/42',
+      initialPrNumber: 42,
+      initialPrHeadRef: 'fix/typo',
+      initialPrHeadSha: 'abc123',
+      initialPrLinkVerifiedAt: '2026-07-25T00:00:00.000Z',
+      parentSessionId: null,
+    });
+    vi.mocked(getWorkerDb).mockReturnValue(db as never);
+
+    await applyMetadataChanges(
+      env,
+      'usr_1',
+      'ses_1',
+      new Map([
+        ['title', 'Agent title'],
+        ['parentId', null],
+        ['platform', 'cli'],
+        ['orgId', 'org_owned'],
+        ['gitUrl', 'git@github.com:acme/widgets.git'],
+        ['gitBranch', 'main'],
+        ['status', 'busy'],
+        ['statusOccurredAt', occurredAt],
+        ['statusTransitionId', transitionId],
+        ['prPlatform', 'github'],
+        ['prUrl', 'https://github.com/acme/widgets/pull/42'],
+        ['prNumber', '42'],
+        ['prHeadRef', 'fix/typo'],
+        ['prHeadSha', 'abc123'],
+      ])
+    );
+
+    // Organization authorization is still re-evaluated even when the value matches.
+    expect(db.membershipQueryCount()).toBe(1);
+    expect(db.applyUpdate).not.toHaveBeenCalled();
+    expect(db.updateSets).toEqual([]);
+    expect(getSessionAccessCacheDO).not.toHaveBeenCalled();
+    expect(recordWorkspaceCheckout).not.toHaveBeenCalled();
+    expect(notifyUserSessionEvent).toHaveBeenCalledWith(
+      env,
+      'usr_1',
+      expect.objectContaining({ type: 'session.updated' }),
+      undefined
+    );
+  });
+
+  it('updates newer status ordering metadata without emitting a status event when status is unchanged', async () => {
+    const db = createApplyMetadataDb({
+      initialStatus: 'idle',
+      initialStatusUpdatedAt: '2026-07-24T08:00:00.000Z',
+      initialStatusTransitionId: '01ARZ3NDEKTSV4RRFFQ69G5FAV',
+    });
+    vi.mocked(getWorkerDb).mockReturnValue(db as never);
+
+    await applyMetadataChanges(
+      env,
+      'usr_1',
+      'ses_1',
+      new Map([
+        ['status', 'idle'],
+        ['statusOccurredAt', '2026-07-24T08:05:00.000Z'],
+        ['statusTransitionId', '01ARZ3NDEKTSV4RRFFQ69G5FAW'],
+      ])
+    );
+
+    expect(db.updateSets).toEqual([
+      {
+        status_updated_at: '2026-07-24T08:05:00.000Z',
+        status_transition_id: '01ARZ3NDEKTSV4RRFFQ69G5FAW',
+      },
+    ]);
+    expect(notifyUserSessionEvent).not.toHaveBeenCalled();
+  });
+
+  it('does not rewrite status ordering metadata for a repeated untimestamped status', async () => {
+    const db = createApplyMetadataDb({
+      initialStatus: 'busy',
+      initialStatusUpdatedAt: '2026-07-24T08:00:00.000Z',
+      initialStatusTransitionId: '01ARZ3NDEKTSV4RRFFQ69G5FAW',
+    });
+    vi.mocked(getWorkerDb).mockReturnValue(db as never);
+
+    await applyMetadataChanges(env, 'usr_1', 'ses_1', new Map([['status', 'busy']]));
+
+    expect(db.applyUpdate).not.toHaveBeenCalled();
+    expect(db.updateSets).toEqual([]);
+    expect(notifyUserSessionEvent).not.toHaveBeenCalled();
+  });
+
+  it('treats a repeated cursorless status snapshot with a PostgreSQL timestamp as a no-op', async () => {
+    const db = createApplyMetadataDb({
+      initialStatus: 'busy',
+      initialStatusUpdatedAt: '2026-07-24 08:00:00+00',
+    });
+    vi.mocked(getWorkerDb).mockReturnValue(db as never);
+
+    await applyMetadataChanges(
+      env,
+      'usr_1',
+      'ses_1',
+      new Map([
+        ['status', 'busy'],
+        ['statusOccurredAt', '2026-07-24T08:00:00.000Z'],
+      ])
+    );
+
+    expect(db.applyUpdate).not.toHaveBeenCalled();
+    expect(db.updateSets).toEqual([]);
+    expect(notifyUserSessionEvent).not.toHaveBeenCalled();
+  });
+
+  it('does not reset PR verification on a duplicate PR-link delivery', async () => {
+    const db = createApplyMetadataDb({
+      initialGitUrl: 'https://github.com/acme/widgets',
+      initialPrPlatform: 'github',
+      initialPrUrl: 'https://github.com/acme/widgets/pull/42',
+      initialPrNumber: 42,
+      initialPrHeadRef: 'fix/typo',
+      initialPrHeadSha: 'abc123',
+      initialPrLinkVerifiedAt: '2026-07-25T00:00:00.000Z',
+    });
+    vi.mocked(getWorkerDb).mockReturnValue(db as never);
+
+    await applyMetadataChanges(
+      env,
+      'usr_1',
+      'ses_1',
+      new Map([
+        ['prPlatform', 'github'],
+        ['prUrl', 'https://github.com/acme/widgets/pull/42'],
+        ['prNumber', '42'],
+        ['prHeadRef', 'fix/typo'],
+        ['prHeadSha', 'abc123'],
+      ])
+    );
+
+    expect(db.applyUpdate).not.toHaveBeenCalled();
+    expect(db.updateSets).toEqual([]);
+    expect(notifyUserSessionEvent).not.toHaveBeenCalled();
+  });
+
+  it('records a workspace checkout and notifies on a duplicate branch report without rewriting metadata', async () => {
+    const db = createApplyMetadataDb({
+      cloudAgentWorktreeId: 'worktree_1',
+      cloudAgentSessionId: 'workspace_1',
+      initialGitUrl: 'https://github.com/acme/widgets',
+      initialGitBranch: 'kilo/feature',
+    });
+    vi.mocked(getWorkerDb).mockReturnValue(db as never);
+
+    await applyMetadataChanges(env, 'usr_1', 'ses_1', new Map([['gitBranch', 'kilo/feature']]));
+
+    expect(db.applyUpdate).not.toHaveBeenCalled();
+    expect(db.updateSets).toEqual([]);
+    expect(recordWorkspaceCheckout).toHaveBeenCalledWith(db, 'usr_1', {
+      worktreeId: 'worktree_1',
+      gitUrl: 'https://github.com/acme/widgets',
+      gitBranch: 'kilo/feature',
+    });
+    expect(notifyUserSessionEvent).toHaveBeenCalledWith(
+      env,
+      'usr_1',
+      expect.objectContaining({ type: 'session.updated' }),
+      undefined
+    );
   });
 });
 

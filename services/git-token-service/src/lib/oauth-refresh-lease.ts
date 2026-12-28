@@ -1,4 +1,5 @@
 import type { WorkerDb } from '@kilocode/db/client';
+import { GITHUB_DISCONNECT_RESERVATION_PREFIX } from '@kilocode/db/github-identity';
 import { oauth_refresh_exchange_leases } from '@kilocode/db/schema';
 import { and, eq, isNotNull, sql } from 'drizzle-orm';
 
@@ -20,12 +21,34 @@ export type RefreshLeaseScope =
  */
 export const REFRESH_LEASE_SETTLE_MS = 5_000;
 
+export type RefreshLeaseClaimInput = RefreshLeaseScope & {
+  attemptId: string;
+  providerRequestBudgetMs: number;
+  /**
+   * Extra lease time for the holder's commit transaction after the provider
+   * request: a fresh Worker DB connection and its bounded lock waits must not
+   * let the lease expire before the rotated credential is persisted.
+   */
+  commitWaitBudgetMs?: number;
+};
+
+export function refreshLeaseMs(
+  input: Pick<RefreshLeaseClaimInput, 'providerRequestBudgetMs' | 'commitWaitBudgetMs'>
+): number {
+  return input.providerRequestBudgetMs + REFRESH_LEASE_SETTLE_MS + (input.commitWaitBudgetMs ?? 0);
+}
+
 export function newRefreshLeaseAttemptId(): string {
   return crypto.randomUUID();
 }
 
+/** Attempt id for a disconnect reservation, distinct from a refresh exchange lease. */
+export function newGitHubDisconnectReservationId(): string {
+  return `${GITHUB_DISCONNECT_RESERVATION_PREFIX}${newRefreshLeaseAttemptId()}`;
+}
+
 function leaseExpiry(leaseMs: number) {
-  return sql`now() + (${leaseMs}::int * interval '1 millisecond')`;
+  return sql`clock_timestamp() + (${leaseMs}::int * interval '1 millisecond')`;
 }
 
 /**
@@ -33,14 +56,15 @@ function leaseExpiry(leaseMs: number) {
  *
  * Succeeds only when no other attempt holds a live lease; a taken-over lease is
  * the only row the statement may overwrite. Both the expiry it writes and the
- * takeover predicate use the database clock, so worker clock skew cannot make a
- * stale attempt look live.
+ * takeover predicate use the database wall clock (`clock_timestamp()`), so
+ * worker clock skew cannot make a stale attempt look live and an already-open
+ * transaction cannot shorten the lease below the provider exchange budget.
  */
-export async function claimRefreshLease(
-  tx: RefreshLeaseTransaction,
-  input: RefreshLeaseScope & { attemptId: string; providerRequestBudgetMs: number }
-): Promise<boolean> {
-  const leaseMs = input.providerRequestBudgetMs + REFRESH_LEASE_SETTLE_MS;
+export function buildClaimRefreshLeaseQuery(
+  tx: WorkerDb | RefreshLeaseTransaction,
+  input: RefreshLeaseClaimInput
+) {
+  const leaseMs = refreshLeaseMs(input);
   const owned =
     input.kind === 'platform-oauth-credential'
       ? { platform_oauth_credential_id: input.credentialId }
@@ -49,7 +73,7 @@ export async function claimRefreshLease(
     input.kind === 'platform-oauth-credential'
       ? oauth_refresh_exchange_leases.platform_oauth_credential_id
       : oauth_refresh_exchange_leases.user_github_app_token_id;
-  const [claimed] = await tx
+  return tx
     .insert(oauth_refresh_exchange_leases)
     .values({
       ...owned,
@@ -60,9 +84,16 @@ export async function claimRefreshLease(
       target: uniqueColumn,
       targetWhere: isNotNull(uniqueColumn),
       set: { attempt_id: input.attemptId, expires_at: leaseExpiry(leaseMs) },
-      setWhere: sql`${oauth_refresh_exchange_leases.expires_at} <= now()`,
+      setWhere: sql`${oauth_refresh_exchange_leases.expires_at} <= clock_timestamp()`,
     })
     .returning({ attemptId: oauth_refresh_exchange_leases.attempt_id });
+}
+
+export async function claimRefreshLease(
+  tx: RefreshLeaseTransaction,
+  input: RefreshLeaseClaimInput
+): Promise<boolean> {
+  const [claimed] = await buildClaimRefreshLeaseQuery(tx, input);
   return claimed?.attemptId === input.attemptId;
 }
 

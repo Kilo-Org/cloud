@@ -87,6 +87,8 @@ describe('notification Open destination', () => {
         `/(app)/agent-chat/${encodeURIComponent(kiloSessionId)}`
       );
       expect(actions.approveLabel).toBe('common.approve');
+      expect(actions.approveSessionId).toBe(kiloSessionId);
+      expect(actions.approvePermissionId).toBe('perm_1');
     }
   );
 
@@ -95,6 +97,8 @@ describe('notification Open destination', () => {
 
     expect(resolveIncomingUrl(actions.openUrl)).toBe('/(app)/(tabs)/(2_agents)');
     expect(actions.approveLabel).toBeNull();
+    expect(actions.approveSessionId).toBeNull();
+    expect(actions.approvePermissionId).toBeNull();
   });
 
   it('offers Open but not Approve while the ask names no request', () => {
@@ -115,6 +119,8 @@ describe('notification Open destination', () => {
 
     expect(resolveIncomingUrl(actions.openUrl)).toBe('/(app)/agent-chat/ses_1');
     expect(actions.approveLabel).toBeNull();
+    expect(actions.approveSessionId).toBeNull();
+    expect(actions.approvePermissionId).toBeNull();
   });
 });
 
@@ -127,6 +133,8 @@ const CARD: LiveUpdateCard = {
   openLabel: 'Open',
   openUrl: 'kiloapp:///cloud/sessions/ses_1',
   approveLabel: 'Approve',
+  approveSessionId: 'ses_1',
+  approvePermissionId: 'perm_1',
   newAgentLabel: null,
   newAgentUrl: 'kiloapp:///cloud/sessions/new',
 };

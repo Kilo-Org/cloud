@@ -1,10 +1,14 @@
 /* eslint-disable max-lines -- one press-routing suite for the aggregate and session cards, sharing one mock harness */
 import { type UserInteractionEvent } from 'expo-widgets';
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
+import { WIDGET_STORE_CLASS_MARKER } from '@/lib/auth/secure-store-gated';
+import { _setScopeStoreForTests } from '@/lib/glanceable/scope';
 import { type WaitingAsk } from '@/lib/glanceable/waiting-ask';
+import { ACTIVE_USER_ID_KEY, ORGANIZATION_STORAGE_KEY } from '@/lib/storage-keys';
 
 import { GLANCEABLE_APPROVE_TARGET, handleGlanceableInteraction } from './interaction';
+import type * as SessionCardScope from './session-card-scope';
 
 const mocks = vi.hoisted(() => ({
   getInstances: vi.fn(),
@@ -23,7 +27,10 @@ const mocks = vi.hoisted(() => ({
   beginSessionCardPress: vi.fn<(key: string) => unknown>(() => null),
   pressKey: (sessionId: string, approvalKey: string | null) =>
     `${sessionId}\u0000${approvalKey ?? ''}`,
-  readStoredValue: vi.fn<(key: string) => Promise<string | null>>(),
+  getItemAsync: vi.fn<(key: string) => Promise<string | null>>(),
+  readSessionCardScopes: vi.fn(),
+  liveActivityEnabled: true,
+  whenLiveActivityPreferenceLoaded: vi.fn<() => Promise<boolean>>(),
   /** The approving flag as the sink would hold it, read at each render. */
   approving: false,
   renderedApproving: [] as boolean[],
@@ -60,6 +67,12 @@ vi.mock('@/lib/glanceable/waiting-ask', () => ({
   readWaitingAsk: mocks.readWaitingAsk,
   recordWaitingAsk: mocks.recordWaitingAsk,
 }));
+// The press resolves the Live Activity switch itself; the real store needs the
+// native SecureStore module, which this test does not load.
+vi.mock('@/lib/hooks/use-live-activity-preference', () => ({
+  getLiveActivityEnabled: () => mocks.liveActivityEnabled,
+  whenLiveActivityPreferenceLoaded: mocks.whenLiveActivityPreferenceLoaded,
+}));
 // The persisted glanceable holds the scope key the mirrored ask is fenced
 // against; the real store needs the native SecureStore module.
 vi.mock('@/lib/glanceable/persist', () => ({
@@ -71,7 +84,10 @@ vi.mock('./session-card-press', () => ({
   beginSessionCardPress: mocks.beginSessionCardPress,
   sessionCardPressKey: mocks.pressKey,
 }));
-vi.mock('@/lib/auth/secure-store-value', () => ({ readStoredValue: mocks.readStoredValue }));
+vi.mock('./session-card-scope', async importOriginal => {
+  const actual = await importOriginal<typeof SessionCardScope>();
+  return { ...actual, readSessionCardScopes: mocks.readSessionCardScopes };
+});
 
 /** The ActivityKit id expo-widgets renders a Live Activity's content under. */
 const ACTIVITY_ID = 'activity-1';
@@ -101,8 +117,8 @@ async function approveFromCard() {
 }
 
 /** When a mock was called, relative to every other mock; fails when never called. */
-function callOrder(mock: { mock: { invocationCallOrder: number[] } }): number {
-  const order = mock.mock.invocationCallOrder[0];
+function callOrder(mock: { mock: { invocationCallOrder: number[] } }, index = 0): number {
+  const order = mock.mock.invocationCallOrder[index];
   if (order === undefined) {
     throw new Error('expected the mock to have been called');
   }
@@ -112,6 +128,8 @@ function callOrder(mock: { mock: { invocationCallOrder: number[] } }): number {
 describe('handleGlanceableInteraction', () => {
   beforeEach(() => {
     vi.clearAllMocks();
+    mocks.liveActivityEnabled = true;
+    mocks.whenLiveActivityPreferenceLoaded.mockResolvedValue(true);
     mocks.approving = false;
     mocks.renderedApproving = [];
     mocks.getInstances.mockReturnValue([{ getId: () => ACTIVITY_ID }]);
@@ -186,6 +204,16 @@ describe('handleGlanceableInteraction', () => {
     expect(mocks.runGlanceableApprove).not.toHaveBeenCalled();
   });
 
+  it('reports an undeclared target before reading the Live Activity switch', async () => {
+    mocks.whenLiveActivityPreferenceLoaded.mockResolvedValue(false);
+
+    await expect(handleGlanceableInteraction(event(ACTIVITY_ID, 'dismiss'))).resolves.toEqual({
+      kind: 'unhandled',
+    });
+
+    expect(mocks.whenLiveActivityPreferenceLoaded).not.toHaveBeenCalled();
+  });
+
   it('routes Approve through the shared flow and republishes the tray', async () => {
     await expect(approveFromCard()).resolves.toEqual({ kind: 'approved' });
 
@@ -215,6 +243,44 @@ describe('handleGlanceableInteraction', () => {
     expect(mocks.renderedApproving[0]).toBe(true);
   });
 
+  it('overlaps the approving render with the answer and clears the card before the tray poll', async () => {
+    const optimistic = Promise.withResolvers<undefined>();
+    const renders: { approving: boolean; options?: { skipRestore?: boolean } }[] = [];
+    mocks.renderStoredSnapshotWithNotice.mockImplementation(
+      async (options?: { skipRestore?: boolean }) => {
+        renders.push({ approving: mocks.approving, options });
+        if (renders.length === 1) {
+          await optimistic.promise;
+        }
+      }
+    );
+    let answerStarted = false;
+    mocks.runGlanceableApprove.mockImplementation(() => {
+      answerStarted = true;
+      return Promise.resolve({ kind: 'approved' });
+    });
+
+    const press = approveFromCard();
+    await vi.waitFor(() => {
+      expect(answerStarted).toBe(true);
+    });
+
+    // The pill is set before the answer starts, and its render overlaps the
+    // answer instead of blocking it.
+    expect(mocks.approving).toBe(true);
+    expect(renders).toEqual([{ approving: true, options: { skipRestore: true } }]);
+
+    optimistic.resolve(undefined);
+    await expect(press).resolves.toEqual({ kind: 'approved' });
+
+    // The cleared state is drawn before the multi-poll tray refresh runs.
+    expect(renders.map(render => render.approving)).toEqual([true, false]);
+    expect(renders.every(render => render.options?.skipRestore === true)).toBe(true);
+    expect(callOrder(mocks.renderStoredSnapshotWithNotice, 1)).toBeLessThan(
+      callOrder(mocks.refreshGlanceableSnapshot)
+    );
+  });
+
   it.each([
     ['approved', ASK],
     ['gone', ASK],
@@ -230,6 +296,54 @@ describe('handleGlanceableInteraction', () => {
     expect(mocks.approving).toBe(false);
     // The last thing the card was handed no longer carries the pill.
     expect(mocks.renderedApproving.at(-1)).toBe(false);
+  });
+
+  it('refuses to approve when the Live Activity switch is off', async () => {
+    mocks.liveActivityEnabled = false;
+
+    await expect(approveFromCard()).resolves.toEqual({ kind: 'none' });
+
+    expect(mocks.whenLiveActivityPreferenceLoaded).toHaveBeenCalledTimes(1);
+    expect(mocks.runGlanceableApprove).not.toHaveBeenCalled();
+    expect(mocks.setGlanceableActionApproving).not.toHaveBeenCalled();
+    expect(mocks.renderStoredSnapshotWithNotice).not.toHaveBeenCalled();
+  });
+
+  it('refuses to approve when the stored Live Activity switch cannot be confirmed', async () => {
+    mocks.whenLiveActivityPreferenceLoaded.mockResolvedValue(false);
+
+    await expect(approveFromCard()).resolves.toEqual({ kind: 'retryable' });
+
+    expect(mocks.runGlanceableApprove).not.toHaveBeenCalled();
+    expect(mocks.setGlanceableActionApproving).not.toHaveBeenCalled();
+    expect(mocks.toastError).not.toHaveBeenCalled();
+  });
+
+  it('waits for the stored Live Activity switch before deciding', async () => {
+    mocks.liveActivityEnabled = true;
+    mocks.whenLiveActivityPreferenceLoaded.mockImplementation(async () => {
+      await Promise.resolve();
+      mocks.liveActivityEnabled = false;
+      return true;
+    });
+
+    await expect(approveFromCard()).resolves.toEqual({ kind: 'none' });
+
+    expect(mocks.whenLiveActivityPreferenceLoaded).toHaveBeenCalledTimes(1);
+    expect(mocks.runGlanceableApprove).not.toHaveBeenCalled();
+  });
+
+  it('clears Approving… silently and keeps Approve when the answer is locked', async () => {
+    mocks.runGlanceableApprove.mockResolvedValue({ kind: 'locked' });
+
+    await expect(approveFromCard()).resolves.toEqual({ kind: 'locked' });
+
+    expect(mocks.approving).toBe(false);
+    expect(mocks.renderedApproving.at(-1)).toBe(false);
+    expect(mocks.toastError).not.toHaveBeenCalled();
+    expect(mocks.setGlanceableActionNotice).not.toHaveBeenCalled();
+    expect(mocks.recordWaitingAsk).not.toHaveBeenCalled();
+    expect(mocks.refreshGlanceableSnapshot).not.toHaveBeenCalled();
   });
 
   it('ends Approving… when the answer throws or the republish fails', async () => {
@@ -398,16 +512,37 @@ describe('handleGlanceableInteraction on a session card', () => {
 
   beforeEach(() => {
     vi.clearAllMocks();
+    mocks.liveActivityEnabled = true;
+    mocks.whenLiveActivityPreferenceLoaded.mockResolvedValue(true);
     mocks.getInstances.mockReturnValue([{ getId: () => ACTIVITY_ID }]);
     mocks.findSessionCard.mockImplementation(id =>
       id === SESSION_ACTIVITY_ID ? card(WAITING) : null
     );
-    mocks.readStoredValue.mockResolvedValue('org-1');
+    mocks.getItemAsync.mockImplementation(key => {
+      if (key === WIDGET_STORE_CLASS_MARKER.key) {
+        return Promise.resolve(WIDGET_STORE_CLASS_MARKER.value);
+      }
+      if (key === ACTIVE_USER_ID_KEY) {
+        return Promise.resolve('user-1');
+      }
+      if (key === ORGANIZATION_STORAGE_KEY) {
+        return Promise.resolve('org-1');
+      }
+      return Promise.resolve(null);
+    });
+    _setScopeStoreForTests({ getItemAsync: mocks.getItemAsync });
+    mocks.readSessionCardScopes.mockResolvedValue(
+      new Map([['session-3', { userId: 'user-1', organizationId: 'org-1', revision: 1 }]])
+    );
     mocks.runGlanceableApprove.mockResolvedValue({ kind: 'approved' });
     mocks.renderSessionCardPress.mockResolvedValue(undefined);
     mocks.beginSessionCardPress.mockReturnValue(pressAttempt);
     mocks.changeLanguage.mockResolvedValue(undefined);
     mocks.language.whenLanguagePreferenceLoaded.mockResolvedValue(undefined);
+  });
+
+  afterEach(() => {
+    _setScopeStoreForTests(null);
   });
 
   it('answers the exact request the card shows, never the recorded ask', async () => {
@@ -436,6 +571,35 @@ describe('handleGlanceableInteraction on a session card', () => {
     expect(pressAttempt.fail).not.toHaveBeenCalled();
   });
 
+  it('runs the optimistic card render concurrently with the answer', async () => {
+    const optimistic = Promise.withResolvers<undefined>();
+    mocks.renderSessionCardPress.mockImplementationOnce(() => optimistic.promise);
+    let answerStarted = false;
+    mocks.runGlanceableApprove.mockImplementation(() => {
+      answerStarted = true;
+      return Promise.resolve({ kind: 'approved' });
+    });
+
+    const press = handleGlanceableInteraction(
+      event(SESSION_ACTIVITY_ID, GLANCEABLE_APPROVE_TARGET)
+    );
+    await vi.waitFor(
+      () => {
+        expect(answerStarted).toBe(true);
+      },
+      { timeout: 500 }
+    );
+
+    // The optimistic render is still pending; the answer did not wait for it,
+    // and the post-answer render waits for both.
+    expect(mocks.renderSessionCardPress).toHaveBeenCalledTimes(1);
+    expect(mocks.runGlanceableApprove).toHaveBeenCalledTimes(1);
+
+    optimistic.resolve(undefined);
+    await expect(press).resolves.toEqual({ kind: 'approved' });
+    expect(mocks.renderSessionCardPress).toHaveBeenCalledTimes(2);
+  });
+
   it('keeps Approve with the failure line after a retryable failure', async () => {
     mocks.runGlanceableApprove.mockResolvedValue({ kind: 'retryable' });
 
@@ -455,7 +619,7 @@ describe('handleGlanceableInteraction on a session card', () => {
   });
 
   it('turns an unreadable stored scope into a retryable press with the failure line', async () => {
-    mocks.readStoredValue.mockRejectedValue(new Error('keychain locked'));
+    mocks.getItemAsync.mockRejectedValue(new Error('keychain locked'));
 
     await expect(
       handleGlanceableInteraction(event(SESSION_ACTIVITY_ID, GLANCEABLE_APPROVE_TARGET))
@@ -466,6 +630,110 @@ describe('handleGlanceableInteraction on a session card', () => {
       kind: 'approve-failed',
       notice: 'glanceable.approveFailed',
     });
+  });
+
+  it('turns an unconfirmed stored scope into a retryable press with the failure line', async () => {
+    mocks.getItemAsync.mockImplementation(key =>
+      Promise.resolve(key === ACTIVE_USER_ID_KEY ? 'user-1' : null)
+    );
+
+    await expect(
+      handleGlanceableInteraction(event(SESSION_ACTIVITY_ID, GLANCEABLE_APPROVE_TARGET))
+    ).resolves.toEqual({ kind: 'retryable' });
+
+    expect(mocks.runGlanceableApprove).not.toHaveBeenCalled();
+    expect(pressAttempt.fail).toHaveBeenCalledWith({
+      kind: 'approve-failed',
+      notice: 'glanceable.approveFailed',
+    });
+  });
+
+  it('turns an unreadable session-card scope store into a retryable press', async () => {
+    mocks.readSessionCardScopes.mockResolvedValue(null);
+
+    await expect(
+      handleGlanceableInteraction(event(SESSION_ACTIVITY_ID, GLANCEABLE_APPROVE_TARGET))
+    ).resolves.toEqual({ kind: 'retryable' });
+
+    expect(mocks.runGlanceableApprove).not.toHaveBeenCalled();
+    expect(pressAttempt.fail).toHaveBeenCalledWith({
+      kind: 'approve-failed',
+      notice: 'glanceable.approveFailed',
+    });
+  });
+
+  it('answers nothing when the session card scope does not match the active account', async () => {
+    mocks.readSessionCardScopes.mockResolvedValue(
+      new Map([['session-3', { userId: 'other-user', organizationId: 'org-1', revision: 1 }]])
+    );
+
+    await expect(
+      handleGlanceableInteraction(event(SESSION_ACTIVITY_ID, GLANCEABLE_APPROVE_TARGET))
+    ).resolves.toEqual({ kind: 'none' });
+
+    expect(mocks.runGlanceableApprove).not.toHaveBeenCalled();
+    expect(mocks.toastError).not.toHaveBeenCalled();
+  });
+
+  it('answers nothing when signed out during a session-card press', async () => {
+    mocks.getItemAsync.mockImplementation(key => {
+      if (key === WIDGET_STORE_CLASS_MARKER.key) {
+        return Promise.resolve(WIDGET_STORE_CLASS_MARKER.value);
+      }
+      return Promise.resolve(null);
+    });
+
+    await expect(
+      handleGlanceableInteraction(event(SESSION_ACTIVITY_ID, GLANCEABLE_APPROVE_TARGET))
+    ).resolves.toEqual({ kind: 'none' });
+
+    expect(mocks.runGlanceableApprove).not.toHaveBeenCalled();
+    expect(mocks.toastError).not.toHaveBeenCalled();
+  });
+
+  it('refuses a session-card press when the Live Activity switch is off', async () => {
+    mocks.liveActivityEnabled = true;
+    mocks.whenLiveActivityPreferenceLoaded.mockImplementation(async () => {
+      await Promise.resolve();
+      mocks.liveActivityEnabled = false;
+      return true;
+    });
+
+    await expect(
+      handleGlanceableInteraction(event(SESSION_ACTIVITY_ID, GLANCEABLE_APPROVE_TARGET))
+    ).resolves.toEqual({ kind: 'none' });
+
+    expect(mocks.whenLiveActivityPreferenceLoaded).toHaveBeenCalledTimes(1);
+    expect(mocks.runGlanceableApprove).not.toHaveBeenCalled();
+    expect(mocks.beginSessionCardPress).not.toHaveBeenCalled();
+  });
+
+  it('refuses a session-card press when the stored Live Activity switch cannot be confirmed', async () => {
+    mocks.whenLiveActivityPreferenceLoaded.mockResolvedValue(false);
+
+    await expect(
+      handleGlanceableInteraction(event(SESSION_ACTIVITY_ID, GLANCEABLE_APPROVE_TARGET))
+    ).resolves.toEqual({ kind: 'retryable' });
+
+    expect(mocks.runGlanceableApprove).not.toHaveBeenCalled();
+    expect(mocks.beginSessionCardPress).not.toHaveBeenCalled();
+    expect(mocks.toastError).not.toHaveBeenCalled();
+  });
+
+  it('clears Approving… silently and keeps Approve when a session-card answer is locked', async () => {
+    mocks.runGlanceableApprove.mockResolvedValue({ kind: 'locked' });
+
+    await expect(
+      handleGlanceableInteraction(event(SESSION_ACTIVITY_ID, GLANCEABLE_APPROVE_TARGET))
+    ).resolves.toEqual({ kind: 'locked' });
+
+    expect(mocks.toastError).not.toHaveBeenCalled();
+    expect(pressAttempt.fail).not.toHaveBeenCalled();
+    expect(pressAttempt.abandon).toHaveBeenCalledTimes(1);
+    expect(mocks.renderSessionCardPress.mock.calls.map(call => call.slice(1))).toEqual([
+      [PRESS_KEY],
+      [PRESS_KEY, false],
+    ]);
   });
 
   it('answers nothing when the card carries no approval key', async () => {

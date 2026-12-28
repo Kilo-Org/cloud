@@ -1,6 +1,12 @@
 import { CODE_REVIEW_TERMINAL_REASONS } from '@kilocode/db/schema-types';
 import { CODE_REVIEW_ACTION_REQUIRED_REASONS } from './action-required-shared';
-import { getCodeReviewTerminalReasonCopy } from './terminal-reason-copy';
+import type * as TerminalReasonCopyModule from './terminal-reason-copy';
+import {
+  getCodeReviewTerminalReasonCopy,
+  listAuthoredSummaryBodies,
+  MODEL_NOT_FOUND_SUMMARY_BODY,
+  REVIEW_SUMMARY_NOT_PUBLISHED_MARKER,
+} from './terminal-reason-copy';
 
 /**
  * Derived rather than hardcoded so the invariants below automatically cover any
@@ -134,5 +140,91 @@ describe('getCodeReviewTerminalReasonCopy', () => {
     expect(getCodeReviewTerminalReasonCopy('constructor')).toBeNull();
     expect(getCodeReviewTerminalReasonCopy('__proto__')).toBeNull();
     expect(getCodeReviewTerminalReasonCopy('toString')).toBeNull();
+  });
+
+  // The notice keeps the canonical marker so a later run can replace it, but
+  // carries a fixed subtype so the GitLab verifier does not read it as a
+  // published summary. It must not claim every inline finding is stale: the
+  // review may have posted findings for this run.
+  it('marks the missing-summary notice separately from a genuine summary', () => {
+    const copy = getCodeReviewTerminalReasonCopy('review_summary_not_published');
+
+    expect(copy).toMatchObject({
+      label: 'Summary not published',
+      message: 'The review finished, but its summary was not published to the merge request.',
+      checkSummary: 'The review finished, but its summary was not published to the merge request.',
+    });
+    expect(REVIEW_SUMMARY_NOT_PUBLISHED_MARKER).toBe('<!-- kilo-review-summary-missing -->');
+    expect(copy?.summaryBody.startsWith('<!-- kilo-review -->')).toBe(true);
+    expect(copy?.summaryBody).toContain('<!-- kilo-review-summary-missing -->');
+    expect(copy?.summaryBody).not.toMatch(/earlier review/i);
+  });
+
+  it('exposes every fixed authored notice to the GitLab verifier', () => {
+    const bodies = new Set(listAuthoredSummaryBodies());
+    for (const reason of CODE_REVIEW_TERMINAL_REASONS) {
+      const copy = getCodeReviewTerminalReasonCopy(reason);
+      if (copy) expect(bodies.has(copy.summaryBody)).toBe(true);
+    }
+    expect(bodies.has(MODEL_NOT_FOUND_SUMMARY_BODY)).toBe(true);
+  });
+
+  it('gives each workspace and repository setup failure a recovery step', () => {
+    const expected: Record<string, { label: string; checkTitle: string; remedy: string }> = {
+      workspace_setup_failed: {
+        label: 'Workspace setup failed',
+        checkTitle: 'Kilo Code Review could not set up its workspace',
+        remedy: 'Re-run the review',
+      },
+      repository_clone_failed: {
+        label: 'Repository clone failed',
+        checkTitle: 'Kilo Code Review could not clone the repository',
+        remedy: 're-run the review',
+      },
+      repository_auth_failed: {
+        label: 'Repository access denied',
+        checkTitle: 'Kilo Code Review could not access the repository',
+        remedy: 'Reconnect the repository integration',
+      },
+      repository_checkout_failed: {
+        label: 'Repository checkout failed',
+        checkTitle: 'Kilo Code Review could not check out the commit',
+        remedy: 're-run the review',
+      },
+      setup_command_failed: {
+        label: 'Setup command failed',
+        checkTitle: 'Kilo Code Review setup command failed',
+        remedy: 'Check your setup command',
+      },
+    };
+
+    for (const [reason, { label, checkTitle, remedy }] of Object.entries(expected)) {
+      const copy = getCodeReviewTerminalReasonCopy(reason);
+      expect(copy).not.toBeNull();
+      expect(copy).toMatchObject({ label, checkTitle });
+      const wording = copy?.summaryBody.replace(/\s+/g, ' ');
+      expect(wording).toContain('inline comments');
+      expect(wording).toContain(remedy);
+    }
+  });
+
+  // The marker must come from the shared publication contract rather than a
+  // local literal, so the web notice and the GitHub publisher sanitizer cannot
+  // drift apart.
+  it('derives the missing-summary marker from the shared review contract', () => {
+    jest.isolateModules(() => {
+      jest.doMock('@kilocode/app-shared/code-review', () => ({
+        REVIEW_SUMMARY_MARKER: '<!-- drift-review -->',
+        REVIEW_SUMMARY_MISSING_MARKER: '<!-- drift-sentinel -->',
+      }));
+      const isolated =
+        // eslint-disable-next-line @typescript-eslint/no-require-imports
+        require('./terminal-reason-copy') as typeof TerminalReasonCopyModule;
+      expect(isolated.REVIEW_SUMMARY_NOT_PUBLISHED_MARKER).toBe('<!-- drift-sentinel -->');
+      const copy = isolated.getCodeReviewTerminalReasonCopy('review_summary_not_published');
+      expect(copy?.summaryBody.startsWith('<!-- drift-review -->')).toBe(true);
+      expect(copy?.summaryBody).toContain('<!-- drift-sentinel -->');
+    });
+    jest.dontMock('@kilocode/app-shared/code-review');
   });
 });

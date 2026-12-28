@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// The sha256 of a sequence of repository files at a revision, for the workflow stamp.
+// The sha512 of a sequence of repository files at a revision, for the workflow stamp.
 //
 // Usage: node scripts/workflow-fingerprint.mjs --path <repo path> [--path <repo path> ...] [--ref <sha>]
 // Prints the hex digest on stdout; a file it cannot read produces no output and
@@ -53,7 +53,7 @@ function fromWorktree(path) {
 }
 
 function fingerprint({ paths, ref }) {
-  const hash = createHash('sha256');
+  const hash = createHash('sha512');
   for (const path of paths) {
     const content = ref ? (fromGit(ref, path) ?? fromApi(ref, path)) : fromWorktree(path);
     if (!content) return '';

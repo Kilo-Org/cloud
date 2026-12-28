@@ -234,6 +234,18 @@ describe('scrubEvent', () => {
     });
   });
 
+  it('redacts a malformed non-object trace context', () => {
+    const token = 'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9';
+    const event = {
+      exception: { values: [{ type: 'TypeError' }] },
+      contexts: { trace: `trace ${token}` },
+    };
+
+    const result = scrubEvent(event);
+
+    expect(result.contexts.trace).not.toContain(token);
+  });
+
   it('leaves structured network and trace contexts intact', () => {
     const event = {
       exception: { values: [{ type: 'TypeError' }] },

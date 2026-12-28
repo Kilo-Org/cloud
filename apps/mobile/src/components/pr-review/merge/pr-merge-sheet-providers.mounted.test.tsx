@@ -5,6 +5,7 @@ import { type ProviderPrRef, providerPrRefKey } from '@/lib/pr-review/provider-p
 import {
   baseProps,
   button,
+  chipChecked,
   draftKey,
   edit,
   hosts,
@@ -79,6 +80,31 @@ describe('PrMergeSheet provider behavior', () => {
     });
   });
 
+  it('offers GitLab merge and squash without rebase and falls back to the first allowed method', async () => {
+    const renderer = await mount({
+      prRef: gitlab,
+      mergeState: allowed,
+      initialMethod: 'rebase',
+      repo: { ...baseProps.repo, allowMergeCommit: false, allowSquashMerge: true },
+    });
+    expect(
+      hosts(renderer, 'Pressable')
+        .map(node => node.props.accessibilityLabel)
+        .filter(label => label !== undefined)
+    ).toEqual(['Create a merge commit', 'Squash and merge']);
+    expect(chipChecked(renderer, 'Create a merge commit')).toBe(true);
+    await edit(renderer, 'Commit title', 'GitLab title');
+    await edit(renderer, 'Commit message', 'GitLab message');
+    await submit(renderer);
+    expect(state.merge.mutateAsync).toHaveBeenCalledExactlyOnceWith({
+      expectedHeadSha: baseProps.headSha,
+      squash: false,
+      deleteBranch: true,
+      commitTitle: 'GitLab title',
+      commitMessage: 'GitLab message',
+    });
+  });
+
   it('replaces a blocked form with restrictions and keeps Discard available', async () => {
     const renderer = await mount({
       prRef: gitlab,
@@ -144,7 +170,6 @@ describe('PrMergeSheet provider behavior', () => {
       expectedHeadSha: baseProps.headSha,
     });
     expect(storedDraft('u1', key)).toBeNull();
-    expect(baseProps.onRefetch).toHaveBeenCalledOnce();
     expect(baseProps.onDismiss).toHaveBeenCalledOnce();
   });
 

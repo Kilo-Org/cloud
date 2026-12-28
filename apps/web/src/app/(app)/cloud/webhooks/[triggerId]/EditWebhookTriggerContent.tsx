@@ -7,7 +7,6 @@ import { useRouter } from 'next/navigation';
 import Link from 'next/link';
 import { toast } from 'sonner';
 import { getWebhookRoutes } from '@/lib/webhook-routes';
-import { modelNameWithRetirement } from '@kilocode/web-shared/lib/ai-gateway/providers/openrouter/retirement';
 
 import { Button } from '@/components/ui/button';
 import { Skeleton } from '@/components/ui/skeleton';
@@ -18,10 +17,8 @@ import {
   type TriggerFormProps,
 } from '@/components/webhook-triggers/TriggerForm';
 import { useInvokeWebhookTrigger } from '@/components/webhook-triggers';
-import type { GitHubRepository } from '@/components/webhook-triggers/types';
+import { useWebhookTriggerModelOptions } from '@/components/webhook-triggers/hooks/useWebhookTriggerModelOptions';
 import type { RepositoryOption } from '@/components/shared/RepositoryCombobox';
-import type { ModelOption } from '@/components/shared/ModelCombobox';
-import { useModelSelectorList } from '@/lib/hooks/use-openrouter-models';
 import { Badge } from '@/components/ui/badge';
 import { ArrowLeft, Webhook, ExternalLink, RefreshCw } from 'lucide-react';
 
@@ -29,6 +26,8 @@ type EditWebhookTriggerContentProps = {
   params: Promise<{ triggerId: string }>;
   organizationId?: string;
 };
+
+const EMPTY_REPOSITORIES: RepositoryOption[] = [];
 
 export function EditWebhookTriggerContent({
   params,
@@ -55,70 +54,64 @@ export function EditWebhookTriggerContent({
     trpc.webhookTriggers.get.queryOptions({
       triggerId,
       organizationId: organizationId ?? undefined,
+      includeCapabilities: true,
     })
   );
 
-  const {
-    data: capabilities,
-    isPending: isLoadingCapabilities,
-    isError: hasCapabilitiesError,
-    refetch: refetchCapabilities,
-  } = useQuery(
+  const isEditableTrigger =
+    triggerData !== undefined &&
+    triggerData.canEdit !== false &&
+    triggerData.targetType !== 'kiloclaw_chat';
+  const shouldRetryCapabilities = isEditableTrigger && triggerData?.capabilitiesError === true;
+
+  // Keep the fallback query disabled so capabilities are never fetched on mount;
+  // it exists only for the form's manual retry after the combined read degraded.
+  const { isFetching: isRetryingCapabilities, refetch: refetchCapabilities } = useQuery(
     trpc.webhookTriggers.capabilities.queryOptions(
       {
         organizationId,
         githubRepo: triggerData?.githubRepo || undefined,
       },
-      { enabled: triggerData !== undefined }
+      { enabled: false }
     )
   );
+  type RetryCapabilities = NonNullable<Awaited<ReturnType<typeof refetchCapabilities>>['data']>;
+  const [retriedCapabilities, setRetriedCapabilities] = useState<{
+    source: typeof triggerData;
+    capabilities: RetryCapabilities;
+  }>();
 
-  // Fetch GitHub repositories (use org-scoped query when in org context)
-  const {
-    data: githubRepoData,
-    isLoading: isLoadingRepos,
-    error: repoError,
-  } = useQuery(
-    organizationId
-      ? trpc.organizations.cloudAgentNext.listGitHubRepositories.queryOptions({
-          organizationId,
-          forceRefresh: false,
-        })
-      : trpc.cloudAgentNext.listGitHubRepositories.queryOptions({
-          forceRefresh: false,
-        })
-  );
+  const retriedForCurrentRead =
+    shouldRetryCapabilities && retriedCapabilities?.source === triggerData
+      ? retriedCapabilities.capabilities
+      : undefined;
+  const capabilities =
+    retriedForCurrentRead ??
+    (triggerData
+      ? {
+          canSetSandboxAllocation: triggerData.canSetSandboxAllocation ?? false,
+          sandboxSelection: triggerData.sandboxSelection,
+        }
+      : undefined);
+  const hasCapabilitiesError = shouldRetryCapabilities && !retriedForCurrentRead;
+  const isLoadingCapabilities =
+    shouldRetryCapabilities && isRetryingCapabilities && !retriedForCurrentRead;
 
-  // Fetch models
-  const { data: modelsData, isLoading: isLoadingModels } = useModelSelectorList(
+  const handleRetryCapabilities = useCallback(async () => {
+    try {
+      const result = await refetchCapabilities();
+      if (result.data && triggerData) {
+        setRetriedCapabilities({ source: triggerData, capabilities: result.data });
+      }
+    } catch {
+      // Keep the error alert so the user can retry again.
+    }
+  }, [refetchCapabilities, triggerData]);
+
+  // Fetch models only for triggers that render the editable form
+  const { modelOptions, isLoading: isLoadingModels } = useWebhookTriggerModelOptions(
     organizationId,
-    true,
-    'shared_services'
-  );
-
-  // Transform repositories to RepositoryOption format
-  const repositories = useMemo<RepositoryOption[]>(() => {
-    const repos = (githubRepoData?.repositories || []) as GitHubRepository[];
-    return repos.map(repo => ({
-      id: repo.id,
-      fullName: repo.fullName,
-      private: repo.private,
-      platform: 'github' as const,
-    }));
-  }, [githubRepoData?.repositories]);
-
-  // Transform models to ModelOption format
-  const modelOptions = useMemo<ModelOption[]>(
-    () =>
-      (modelsData?.data || []).map(model => ({
-        id: model.id,
-        name: modelNameWithRetirement(model),
-        isFree: model.isFree,
-        mayTrainOnYourPrompts: model.mayTrainOnYourPrompts,
-        hasUserByokAvailable: model.hasUserByokAvailable,
-        variants: model.opencode?.variants ? Object.keys(model.opencode.variants) : undefined,
-      })),
-    [modelsData?.data]
+    isEditableTrigger
   );
 
   // Transform trigger data to form initial data
@@ -144,6 +137,7 @@ export function EditWebhookTriggerContent({
       bodySchema: triggerData.bodySchema,
       autoCommit: triggerData.autoCommit ?? undefined,
       condenseOnComplete: triggerData.condenseOnComplete ?? undefined,
+      skipIfRunning: triggerData.skipIfRunning ?? false,
       isActive: triggerData.isActive,
       webhookAuthHeader: triggerData.webhookAuthHeader ?? undefined,
       webhookAuthConfigured: triggerData.webhookAuthConfigured,
@@ -199,6 +193,7 @@ export function EditWebhookTriggerContent({
         bodySchema: formData.bodySchema,
         autoCommit: formData.autoCommit ?? null,
         condenseOnComplete: formData.condenseOnComplete ?? null,
+        skipIfRunning: formData.skipIfRunning,
         isActive: formData.isActive,
         webhookAuth: formData.webhookAuth.enabled
           ? {
@@ -342,7 +337,7 @@ export function EditWebhookTriggerContent({
           </div>
           <p className="text-muted-foreground mt-2">
             {creatorRunLock
-              ? 'This trigger runs as its creator. Only the creator, an organization owner, or an admin can edit it.'
+              ? 'This trigger runs as its creator. Only the trigger creator can edit it.'
               : 'Your organization role does not allow editing webhook triggers.'}
           </p>
           <div className="mt-4 flex flex-wrap gap-2">
@@ -360,7 +355,7 @@ export function EditWebhookTriggerContent({
             <CardTitle className="text-lg">Trigger Details</CardTitle>
             <CardDescription>
               {creatorRunLock
-                ? 'Editing is restricted to the trigger creator, organization owners, and admins.'
+                ? 'Editing is restricted to the trigger creator.'
                 : 'Ask an organization owner or admin if this trigger needs a change.'}
             </CardDescription>
           </CardHeader>
@@ -529,16 +524,15 @@ export function EditWebhookTriggerContent({
           mode="edit"
           organizationId={organizationId}
           initialData={initialData}
-          repositories={repositories}
-          isLoadingRepositories={isLoadingRepos}
-          repositoriesError={repoError?.message}
+          repositories={EMPTY_REPOSITORIES}
+          isLoadingRepositories={false}
           models={modelOptions}
           isLoadingModels={isLoadingModels}
           canSetSandboxAllocation={capabilities?.canSetSandboxAllocation ?? false}
           sandboxSelection={capabilities?.sandboxSelection}
           isLoadingCapabilities={isLoadingCapabilities}
           hasCapabilitiesError={hasCapabilitiesError}
-          onRetryCapabilities={() => void refetchCapabilities()}
+          onRetryCapabilities={handleRetryCapabilities}
           onSubmit={handleSubmit}
           onSaveAndInvoke={
             !isKiloclawChat && isScheduled && triggerData?.canRun ? handleSaveAndInvoke : undefined

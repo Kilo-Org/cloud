@@ -7,8 +7,13 @@ import {
   cloudAgentSessionRaiseShape,
   pushDataSchema,
 } from './push-data';
+import { spendAlertRuleKindSchema } from '@kilocode/app-shared/organizations';
+import { securityFindingNotificationKindSchema } from '@kilocode/app-shared/security-agent';
 import { refineSpendAlertScope, spendAlertScopeShape } from './spend-alert-scope';
 
+// Internal worker routes shared by the web client and the notifications worker.
+export const NOTIFICATIONS_DISPATCH_PATH = '/internal/v1/dispatch';
+export const NOTIFICATIONS_GLANCEABLE_REFRESH_PATH = '/internal/v1/glanceable-refresh';
 // The pre-localized copy a producer may attach to a push.
 // Old producers omit these; remove the optionals when every producer sends keys.
 const i18nCopyFields = {
@@ -156,7 +161,7 @@ export type SendCloudAgentSessionNotificationResult = z.infer<
   typeof sendCloudAgentSessionNotificationOutputSchema
 >;
 
-// Aggregate refreshes carry identity only; the server reads current status and scope.
+// Aggregate refresh requests carry identity plus the optional hint lists; the server reads current status and scope.
 
 /**
  * The refresh hint lists, declared once so the input schema and the subset
@@ -240,11 +245,15 @@ export type RefreshGlanceableSessionsParams = z.infer<typeof refreshGlanceableSe
 // `end`, so the web router asks for one at registration instead of waiting for
 // the next agent-session transition to drive a delivery pass.
 
-export const glanceableScopeRefreshRequestSchema = z.object({
+/** The user/organization scope a glanceable snapshot covers. */
+export const glanceableScopeSchema = z.object({
   userId: nonEmptyStringSchema,
   organizationId: nonEmptyStringSchema.nullable(),
 });
-export type GlanceableScopeRefreshRequest = z.infer<typeof glanceableScopeRefreshRequestSchema>;
+export type GlanceableScope = z.infer<typeof glanceableScopeSchema>;
+
+export const glanceableScopeRefreshRequestSchema = glanceableScopeSchema;
+export type GlanceableScopeRefreshRequest = GlanceableScope;
 
 // ── sendSessionReadyNotification ────────────────────────────────────
 
@@ -270,11 +279,16 @@ export type SendSessionReadyNotificationResult = z.infer<
 // `sendCloudAgentSessionNotification`; intentionally not folded into that
 // RPC so the existing completed/failed/interrupted enum stays unchanged.
 
+// Shared with session ingest's `agent_notification` item schema; declared once
+// here so the RPC and ingest limits cannot drift.
+export const AGENT_SESSION_NOTIFICATION_ID_MAX_LENGTH = 64;
+export const AGENT_SESSION_NOTIFICATION_MESSAGE_MAX_LENGTH = 500;
+
 export const sendAgentSessionNotificationInputSchema = z.object({
   userId: nonEmptyStringSchema,
   cliSessionId: nonEmptyStringSchema,
-  notificationId: nonEmptyStringSchema.max(64),
-  message: nonEmptyStringSchema.max(500),
+  notificationId: nonEmptyStringSchema.max(AGENT_SESSION_NOTIFICATION_ID_MAX_LENGTH),
+  message: nonEmptyStringSchema.max(AGENT_SESSION_NOTIFICATION_MESSAGE_MAX_LENGTH),
 });
 export type SendAgentSessionNotificationParams = z.infer<
   typeof sendAgentSessionNotificationInputSchema
@@ -413,7 +427,7 @@ export const internalDispatchSpendAlertRequestSchema = z
     kind: z.literal('spend_alert'),
     recipientUserIds: recipientUserIdsSchema,
     ...spendAlertScopeShape,
-    alertKind: z.enum(['threshold', 'anomaly']),
+    alertKind: spendAlertRuleKindSchema,
     scopeName: nonEmptyStringSchema,
     amountUsd: z.number().nonnegative(),
     thresholdUsd: z.number().nonnegative(),
@@ -429,7 +443,7 @@ export const internalDispatchSecurityFindingRequestSchema = z.object({
   recipientUserId: nonEmptyStringSchema,
   notificationId: nonEmptyStringSchema,
   ...securityFindingPayloadShape,
-  notificationKind: z.enum(['new_finding', 'sla_warning', 'sla_breach']),
+  notificationKind: securityFindingNotificationKindSchema,
   severity: nonEmptyStringSchema,
   repoFullName: nonEmptyStringSchema,
   title: nonEmptyStringSchema,

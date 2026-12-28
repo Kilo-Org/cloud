@@ -114,14 +114,14 @@ function SessionRow({ session, disabled, onPress }: SessionRowProps) {
 
 export function DeviceSessionsScreen() {
   const router = useRouter();
-  const { signOut, token } = useAuth();
+  const { signOut, hasSession } = useAuth();
   const trpc = useTRPC();
   const { t, i18n } = useTranslation();
   const { confirm, dialog } = useConfirmDialog();
 
   const { data, isPending, isError, isFetching, refetch } = useQuery({
     ...trpc.user.listDeviceSessions.queryOptions(),
-    enabled: token != null,
+    enabled: hasSession,
   });
 
   const state = classifyDeviceSessionsState({

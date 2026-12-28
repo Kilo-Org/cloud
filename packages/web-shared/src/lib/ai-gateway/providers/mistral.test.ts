@@ -72,7 +72,7 @@ describe('applyMistralThinkingRequestTransform', () => {
     expect(request.body.reasoning_effort).toBe('medium');
   });
 
-  it('prefers the reasoning object effort over reasoning_effort', () => {
+  it('prefers reasoning.effort over reasoning_effort', () => {
     const request = chatRequest(undefined, {
       reasoning: { effort: 'low' },
       reasoning_effort: 'high',

@@ -1,3 +1,4 @@
+import { compareBuilderSnapshotBase } from './builder-snapshot-base.js';
 import { describe, expect, it } from 'vitest';
 import {
   SNAPSHOT_ELIGIBLE_LIFETIME_MS,
@@ -9,9 +10,9 @@ import {
   snapshotEligibility,
   snapshotImageCompatibility,
   type PublishedSnapshot,
-  type SnapshotCompatibility,
 } from './policy.js';
-import { vercelSnapshotBaseImage } from '../byoc/vercel-snapshot-compatibility.js';
+import { awsEc2FilesystemBase } from '../byoc/aws-ec2-provider.js';
+import { EC2_TEST_CONFIG } from '../../test/fixtures/aws-ec2.js';
 import type { SessionEnvironmentReference } from './reference.js';
 
 const NOW = 1_800_000_000_000;
@@ -19,6 +20,7 @@ const CURRENT = {
   provider: 'cloudflare-containers' as const,
   baseImage: 'registry.example/runtime-free:1',
   runtimeAbi: 'abi',
+  compareBase: compareBuilderSnapshotBase,
 };
 const HOUR = 60 * 60_000;
 
@@ -266,79 +268,43 @@ describe('snapshotEligibility', () => {
     ).toBe(true);
   });
 
-  it('scopes a Vercel snapshot to its provider, credential, team and project', () => {
-    const identity = {
-      credentialId: 'credential-1',
-      teamId: 'team-1',
-      projectId: 'project-1',
-      runtimeBuildId: 'runtime-1',
-      baseSnapshotId: 'snap-base-1',
-    };
-    const baseImage = vercelSnapshotBaseImage(identity);
-    const vercel: SnapshotCompatibility = {
-      provider: 'vercel',
-      baseImage,
-      runtimeAbi: 'abi',
-    };
+  it('keeps an AWS environment snapshot current across launch template revisions', () => {
+    const connectionId = '33333333-3333-4333-8333-333333333333';
     const snapshot = published({
-      provider: 'vercel',
-      baseImage,
-      builderInstance: 'vercel',
+      provider: 'aws-ec2',
+      baseImage: awsEc2FilesystemBase(connectionId, EC2_TEST_CONFIG),
+      builderInstance: 'aws-ec2-8g',
       runtimeRelease: null,
     });
-    expect(compatibleWith(snapshot, vercel)).toBe(true);
-    expect(snapshotEligibility(snapshot, REFERENCE, NOW, vercel)).toEqual({
+    const current = {
+      ...CURRENT,
+      provider: 'aws-ec2' as const,
+      baseImage: awsEc2FilesystemBase(connectionId, {
+        ...EC2_TEST_CONFIG,
+        launchTemplateVersion: EC2_TEST_CONFIG.launchTemplateVersion + 1,
+      }),
+    };
+    expect(snapshotEligibility(snapshot, REFERENCE, NOW, current)).toEqual({
       eligible: true,
       stale: false,
     });
-    // A runtime release is not part of a Vercel base identity.
-    expect(replacementNeeded(snapshot, 2, NOW, vercel)).toBe(false);
-    // A newer base in the same account is used while its replacement builds.
-    const rebuiltBase = {
-      ...vercel,
-      baseImage: vercelSnapshotBaseImage({
-        ...identity,
-        runtimeBuildId: 'runtime-2',
-        baseSnapshotId: 'snap-base-2',
-      }),
-    };
-    expect(snapshotImageCompatibility(snapshot, rebuiltBase)).toBe('previous');
-    expect(snapshotEligibility(snapshot, REFERENCE, NOW, rebuiltBase)).toEqual({
-      eligible: true,
-      stale: true,
-      staleReason: 'image',
-    });
-    expect(replacementNeeded(snapshot, 2, NOW, rebuiltBase)).toBe(true);
-    // Another provider, credential, team or project is incompatible.
-    expect(compatibleWith(snapshot, { ...vercel, provider: 'cloudflare-containers' })).toBe(false);
-    for (const account of [
-      { credentialId: 'credential-2' },
-      { teamId: 'team-2' },
-      { projectId: 'project-2' },
-    ]) {
-      const other = { ...vercel, baseImage: vercelSnapshotBaseImage({ ...identity, ...account }) };
-      expect(snapshotImageCompatibility(snapshot, other)).toBe('incompatible');
-    }
-    expect(compatibleWith(snapshot, { ...vercel, baseImage: 'not-a-vercel-identity' })).toBe(false);
-    expect(compatibleWith(snapshot, { ...vercel, runtimeAbi: 'abi-2' })).toBe(false);
+    expect(replacementNeeded(snapshot, 2, NOW, current)).toBe(false);
   });
 
-  it('never treats an unreadable Vercel account as compatible', () => {
-    const baseImage = vercelSnapshotBaseImage({
-      credentialId: 'credential-1',
-      teamId: 'team-1',
-      projectId: 'project-1',
-      runtimeBuildId: 'runtime-1',
-      baseSnapshotId: 'snap-base-1',
-    });
+  it('never reuses a snapshot built on the retired Vercel compute', () => {
     const snapshot = published({
       provider: 'vercel',
-      baseImage,
+      baseImage: 'vercel-base',
       builderInstance: 'vercel',
       runtimeRelease: null,
     });
     expect(
-      compatibleWith(snapshot, { provider: 'vercel', baseImage: null, runtimeAbi: 'abi' })
+      compatibleWith(snapshot, {
+        provider: 'vercel',
+        baseImage: 'vercel-base',
+        runtimeAbi: 'abi',
+        compareBase: compareBuilderSnapshotBase,
+      })
     ).toBe(false);
   });
 });

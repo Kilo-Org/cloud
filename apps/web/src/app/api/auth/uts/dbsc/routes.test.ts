@@ -1,0 +1,340 @@
+import { generateKeyPairSync, sign, type KeyObject } from 'node:crypto';
+import { z } from 'zod';
+import {
+  existingBrowserSessionSetup,
+  type BrowserSessionSetup,
+} from '@kilocode/web-shared/lib/uts-bff/browser-session';
+import { browserSessionCookieNames } from '@kilocode/web-shared/lib/uts-bff/browser-session-config';
+import {
+  dbscRefreshScope,
+  dbscRegistrationScope,
+  mintDbscChallenge,
+  mintDbscSessionIdentifier,
+  openDbscSessionIdentifier,
+  verifyDbscChallenge,
+} from '@kilocode/web-shared/lib/uts-bff/dbsc';
+import { readNextAuthSecret } from '@kilocode/web-shared/lib/tokens';
+import { checkScopedUtsBrowserSession } from '@kilocode/web-shared/lib/user/server';
+import { POST as register } from './register/route';
+import { POST as refresh } from './refresh/route';
+
+jest.mock('@kilocode/web-shared/lib/uts-bff/browser-session', () => ({
+  ...jest.requireActual('@kilocode/web-shared/lib/uts-bff/browser-session'),
+  existingBrowserSessionSetup: jest.fn(),
+}));
+jest.mock('@kilocode/web-shared/lib/user/server', () => ({
+  checkScopedUtsBrowserSession: jest.fn(),
+}));
+jest.mock('@kilocode/web-shared/lib/tokens', () => ({
+  ...jest.requireActual('@kilocode/web-shared/lib/tokens'),
+  readNextAuthSecret: jest.fn(),
+}));
+
+const SECRET = 'test-only-dbsc-secret';
+const APP = 'https://app.example.test';
+const REGISTER_URL = `${APP}/api/auth/uts/dbsc/register`;
+const REFRESH_URL = `${APP}/api/auth/uts/dbsc/refresh`;
+const GENERATION = '0f6d0a6e-1c1d-4a3b-9b6e-8f0e4c2a1b11';
+const SESSION_COOKIE = '__Host-kilo-web-authority-synthetic=synthetic-credential';
+const setup = {
+  appOrigin: APP,
+  environment: 'production',
+  cookies: browserSessionCookieNames('production'),
+} as BrowserSessionSetup;
+
+const deviceKey = generateKeyPairSync('ec', { namedCurve: 'P-256' });
+const otherKey = generateKeyPairSync('ec', { namedCurve: 'P-256' });
+
+function segment(value: unknown): string {
+  return Buffer.from(JSON.stringify(value)).toString('base64url');
+}
+
+/** A Chrome-shaped DBSC proof (`typ: dbsc+jwt`, ES256, raw r||s signature). */
+function signProof(
+  privateKey: KeyObject,
+  header: Record<string, unknown>,
+  payload: Record<string, unknown>
+): string {
+  const input = `${segment({ alg: 'ES256', typ: 'dbsc+jwt', ...header })}.${segment(payload)}`;
+  const signature = sign('sha256', Buffer.from(input), {
+    key: privateKey,
+    dsaEncoding: 'ieee-p1363',
+  });
+  return `${input}.${signature.toString('base64url')}`;
+}
+
+function post(
+  handler: (request: Request) => Promise<Response>,
+  url: string,
+  headers: Record<string, string>,
+  cookie: string | null = SESSION_COOKIE
+) {
+  return handler(
+    new Request(url, {
+      method: 'POST',
+      headers: { ...(cookie === null ? {} : { cookie }), ...headers },
+    })
+  );
+}
+
+function expectOnlyBoundCookie(response: Response): void {
+  expect(response.headers.getSetCookie()).toEqual([
+    expect.stringMatching(
+      /^__Host-kilo-web-dbsc=\d+\.[A-Za-z0-9_-]{43}; Max-Age=600; Path=\/; HttpOnly; Secure; SameSite=Lax$/
+    ),
+  ]);
+}
+
+const checkSession = jest.mocked(checkScopedUtsBrowserSession);
+
+beforeEach(() => {
+  jest.mocked(existingBrowserSessionSetup).mockReset().mockReturnValue(setup);
+  jest.mocked(readNextAuthSecret).mockReset().mockResolvedValue(SECRET);
+  checkSession.mockReset().mockResolvedValue({ status: 'active', generation: GENERATION });
+});
+
+describe('POST /api/auth/uts/dbsc/register', () => {
+  function registrationProof(privateKey = deviceKey.privateKey, generation = GENERATION) {
+    const challenge = mintDbscChallenge(SECRET, dbscRegistrationScope(APP, generation));
+    return signProof(
+      privateKey,
+      { jwk: deviceKey.publicKey.export({ format: 'jwk' }) },
+      { jti: challenge }
+    );
+  }
+
+  test('binds the device key to the live UTS session and sets the bound cookie', async () => {
+    const response = await post(register, REGISTER_URL, {
+      'secure-session-response': registrationProof(),
+    });
+
+    expect(response.status).toBe(200);
+    expect(response.headers.get('cache-control')).toBe('no-store');
+    expect(checkSession).toHaveBeenCalledWith(SESSION_COOKIE);
+    const instructions: unknown = await response.json();
+    expect(instructions).toEqual({
+      session_identifier: expect.any(String),
+      refresh_url: '/api/auth/uts/dbsc/refresh',
+      scope: { origin: APP, include_site: false, scope_specification: expect.any(Array) },
+      credentials: [
+        {
+          type: 'cookie',
+          name: '__Host-kilo-web-dbsc',
+          attributes: 'Path=/; HttpOnly; Secure; SameSite=Lax',
+        },
+      ],
+    });
+    const identifier = z
+      .object({ session_identifier: z.string() })
+      .parse(instructions).session_identifier;
+    const bound = openDbscSessionIdentifier(SECRET, APP, identifier);
+    expect(bound?.generation).toBe(GENERATION);
+    expect(bound?.publicKey.key.export({ format: 'jwk' })).toEqual(
+      deviceKey.publicKey.export({ format: 'jwk' })
+    );
+    expectOnlyBoundCookie(response);
+  });
+
+  test('a request without a live UTS session is refused with 401', async () => {
+    checkSession.mockResolvedValue({ status: 'inactive' });
+    const response = await post(register, REGISTER_URL, {
+      'secure-session-response': registrationProof(),
+    });
+    expect(response.status).toBe(401);
+    expect(response.headers.getSetCookie()).toEqual([]);
+  });
+
+  test('a callback-initiated POST with no cookies answers 401 without reading the session', async () => {
+    const response = await post(
+      register,
+      REGISTER_URL,
+      { 'secure-session-response': registrationProof() },
+      null
+    );
+    expect(response.status).toBe(401);
+    expect(response.headers.getSetCookie()).toEqual([]);
+    expect(checkSession).not.toHaveBeenCalled();
+  });
+
+  test('a proof not signed by its own key is refused with 400 before any session read', async () => {
+    const response = await post(register, REGISTER_URL, {
+      'secure-session-response': registrationProof(otherKey.privateKey),
+    });
+    expect(response.status).toBe(400);
+    expect(await response.json()).toEqual({ error: 'invalid_proof' });
+    expect(checkSession).not.toHaveBeenCalled();
+    expect(response.headers.getSetCookie()).toEqual([]);
+  });
+
+  test('a missing proof is refused with 400', async () => {
+    const response = await post(register, REGISTER_URL, {});
+    expect(response.status).toBe(400);
+    expect(checkSession).not.toHaveBeenCalled();
+  });
+
+  test('a challenge issued to another generation is refused with 400', async () => {
+    const response = await post(register, REGISTER_URL, {
+      'secure-session-response': registrationProof(deviceKey.privateKey, 'generation-other'),
+    });
+    expect(response.status).toBe(400);
+    expect(await response.json()).toEqual({ error: 'invalid_challenge' });
+    expect(response.headers.getSetCookie()).toEqual([]);
+  });
+
+  test('a session that could not be checked answers 503 with Retry-After', async () => {
+    checkSession.mockResolvedValue({ status: 'unavailable', retryAfterSeconds: 5 });
+    const response = await post(register, REGISTER_URL, {
+      'secure-session-response': registrationProof(),
+    });
+    expect(response.status).toBe(503);
+    expect(response.headers.get('retry-after')).toBe('5');
+    expect(response.headers.getSetCookie()).toEqual([]);
+  });
+
+  test('a deployment without browser sessions answers 404', async () => {
+    jest.mocked(existingBrowserSessionSetup).mockReturnValue(null);
+    const response = await post(register, REGISTER_URL, {
+      'secure-session-response': registrationProof(),
+    });
+    expect(response.status).toBe(404);
+  });
+});
+
+describe('POST /api/auth/uts/dbsc/refresh', () => {
+  const identifier = mintDbscSessionIdentifier(
+    SECRET,
+    APP,
+    { alg: 'ES256', key: deviceKey.publicKey },
+    GENERATION
+  );
+
+  function refreshProof(challenge: string, privateKey = deviceKey.privateKey) {
+    return signProof(privateKey, {}, { jti: challenge });
+  }
+
+  function challengeFrom(response: Response): string {
+    expect(response.status).toBe(403);
+    const header = response.headers.get('secure-session-challenge') ?? '';
+    const match = /^"([^"]+)";id="([^"]+)"$/.exec(header);
+    expect(match?.[2]).toBe(identifier);
+    return match?.[1] ?? '';
+  }
+
+  test('without a proof it answers 403 with a fresh challenge and reads no session', async () => {
+    const response = await post(refresh, REFRESH_URL, { 'sec-secure-session-id': identifier });
+    const challenge = challengeFrom(response);
+    expect(verifyDbscChallenge(SECRET, challenge, dbscRefreshScope(APP, identifier))).toBe(true);
+    expect(checkSession).not.toHaveBeenCalled();
+    expect(response.headers.getSetCookie()).toEqual([]);
+  });
+
+  test('the challenge dance renews the bound cookie for the live UTS session', async () => {
+    const challenge = challengeFrom(
+      await post(refresh, REFRESH_URL, { 'sec-secure-session-id': identifier })
+    );
+    const response = await post(refresh, REFRESH_URL, {
+      'sec-secure-session-id': identifier,
+      'secure-session-response': refreshProof(challenge),
+    });
+
+    expect(response.status).toBe(200);
+    expect(await response.json()).toMatchObject({ session_identifier: identifier });
+    expectOnlyBoundCookie(response);
+  });
+
+  test('the spec’s quoted sf-string header forms are accepted', async () => {
+    const challenge = mintDbscChallenge(SECRET, dbscRefreshScope(APP, identifier));
+    const response = await post(refresh, REFRESH_URL, {
+      'sec-secure-session-id': `"${identifier}"`,
+      'secure-session-response': `"${refreshProof(challenge)}"`,
+    });
+    expect(response.status).toBe(200);
+  });
+
+  test('an expired challenge is answered with a new one, not a termination', async () => {
+    const stale = mintDbscChallenge(
+      SECRET,
+      dbscRefreshScope(APP, identifier),
+      Date.now() - 121_000
+    );
+    const response = await post(refresh, REFRESH_URL, {
+      'sec-secure-session-id': identifier,
+      'secure-session-response': refreshProof(stale),
+    });
+    const fresh = challengeFrom(response);
+    expect(fresh).not.toBe(stale);
+    expect(checkSession).not.toHaveBeenCalled();
+  });
+
+  test('a revoked UTS session ends the DBSC session with `continue: false`', async () => {
+    checkSession.mockResolvedValue({ status: 'inactive' });
+    const challenge = mintDbscChallenge(SECRET, dbscRefreshScope(APP, identifier));
+    const response = await post(refresh, REFRESH_URL, {
+      'sec-secure-session-id': identifier,
+      'secure-session-response': refreshProof(challenge),
+    });
+    expect(response.status).toBe(200);
+    expect(await response.json()).toEqual({ session_identifier: identifier, continue: false });
+    expect(response.headers.getSetCookie()).toEqual([]);
+  });
+
+  test('a session replaced by a newer sign-in ends the DBSC session', async () => {
+    checkSession.mockResolvedValue({
+      status: 'active',
+      generation: '7e1c2b9a-4d4f-4c3e-9a51-2f7d1e6b0c22',
+    });
+    const challenge = mintDbscChallenge(SECRET, dbscRefreshScope(APP, identifier));
+    const response = await post(refresh, REFRESH_URL, {
+      'sec-secure-session-id': identifier,
+      'secure-session-response': refreshProof(challenge),
+    });
+    expect(await response.json()).toEqual({ session_identifier: identifier, continue: false });
+    expect(response.headers.getSetCookie()).toEqual([]);
+  });
+
+  test('a session that could not be checked answers 503 and keeps the DBSC session', async () => {
+    checkSession.mockResolvedValue({ status: 'unavailable', retryAfterSeconds: null });
+    const challenge = mintDbscChallenge(SECRET, dbscRefreshScope(APP, identifier));
+    const response = await post(refresh, REFRESH_URL, {
+      'sec-secure-session-id': identifier,
+      'secure-session-response': refreshProof(challenge),
+    });
+    expect(response.status).toBe(503);
+    expect(response.headers.getSetCookie()).toEqual([]);
+  });
+
+  test('a proof signed by another key is refused with 400', async () => {
+    const challenge = mintDbscChallenge(SECRET, dbscRefreshScope(APP, identifier));
+    const response = await post(refresh, REFRESH_URL, {
+      'sec-secure-session-id': identifier,
+      'secure-session-response': refreshProof(challenge, otherKey.privateKey),
+    });
+    expect(response.status).toBe(400);
+    expect(checkSession).not.toHaveBeenCalled();
+  });
+
+  test('a challenge issued to another DBSC session is answered with a new challenge', async () => {
+    const other = mintDbscSessionIdentifier(
+      SECRET,
+      APP,
+      { alg: 'ES256', key: otherKey.publicKey },
+      GENERATION
+    );
+    const foreign = mintDbscChallenge(SECRET, dbscRefreshScope(APP, other));
+    const response = await post(refresh, REFRESH_URL, {
+      'sec-secure-session-id': identifier,
+      'secure-session-response': refreshProof(foreign),
+    });
+    challengeFrom(response);
+  });
+
+  test('a request without `Sec-Secure-Session-Id` is refused with 400', async () => {
+    const response = await post(refresh, REFRESH_URL, {});
+    expect(response.status).toBe(400);
+  });
+
+  test('an identifier this server never issued ends the DBSC session', async () => {
+    const response = await post(refresh, REFRESH_URL, { 'sec-secure-session-id': 'session-id' });
+    expect(await response.json()).toEqual({ session_identifier: 'session-id', continue: false });
+  });
+});

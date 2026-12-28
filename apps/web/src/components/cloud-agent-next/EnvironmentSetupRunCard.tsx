@@ -16,6 +16,7 @@ import {
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Alert, AlertDescription } from '@/components/ui/alert';
+import { getQueryErrorCode } from '@/lib/trpc/query-error';
 import {
   useEnvironmentSetupEnabled,
   useEnvironmentSetupRunMutations,
@@ -26,6 +27,7 @@ import { EnvironmentSetupConfirmDialog } from './EnvironmentSetupConfirmDialog';
 import {
   environmentSetupStatusLabels,
   canContinueEnvironmentSetup,
+  canPublishEnvironmentSetupRun,
   formatEnvironmentSetupDiff,
   formatSetupDuration,
 } from './environment-setup-display';
@@ -74,6 +76,7 @@ export function EnvironmentSetupRunCard({
   const Icon = statusIcons[run.status];
   const stopped = run.agentState?.kind === 'stopped' || run.status === 'failed';
   const canContinue = canContinueEnvironmentSetup(run);
+  const canPublish = canPublishEnvironmentSetupRun(run);
   const reason =
     run.agentState?.kind === 'stopped'
       ? run.agentState.reason
@@ -90,6 +93,24 @@ export function EnvironmentSetupRunCard({
       onClick={() => void act(() => mutations.cancel.mutateAsync(input))}
     >
       {label}
+    </Button>
+  );
+  const publishButton = (
+    <Button
+      size="sm"
+      disabled={busy}
+      onClick={() =>
+        setConfirmation({
+          title: 'Publish setup draft',
+          description:
+            'The latest test results were reported by the agent rather than confirmed by the server. Publish this draft anyway?',
+          onConfirm: async () => {
+            await mutations.publish.mutateAsync(input);
+          },
+        })
+      }
+    >
+      Publish
     </Button>
   );
   return (
@@ -125,6 +146,7 @@ export function EnvironmentSetupRunCard({
                 >
                   {allowMore ? 'Allow more tests' : 'Continue'}
                 </Button>
+                {canPublish && publishButton}
                 {cancelButton('Discard')}
               </div>
             )}
@@ -250,7 +272,7 @@ export function EnvironmentSetupRunCard({
                           } catch (caught) {
                             if (
                               !(caught instanceof TRPCClientError) ||
-                              caught.data?.code !== 'CONFLICT'
+                              getQueryErrorCode(caught) !== 'CONFLICT'
                             ) {
                               throw caught;
                             }
@@ -305,6 +327,11 @@ export function EnvironmentSetupRunCard({
                   Publish anyway
                 </Button>
                 {cancelButton('Discard')}
+              </>
+            ) : !canContinue && canPublish ? (
+              <>
+                {publishButton}
+                {cancelButton('Cancel')}
               </>
             ) : !canContinue && isOpenEnvironmentSetupRun(run.status) ? (
               cancelButton('Cancel')

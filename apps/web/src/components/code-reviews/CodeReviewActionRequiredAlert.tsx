@@ -30,16 +30,21 @@ export function CodeReviewActionRequiredAlert({
   const isMailto = recoveryHref.startsWith('mailto:');
 
   const cta = (
-    <Button variant="outline" size="sm" asChild>
+    <Button
+      variant="outline"
+      size="sm"
+      asChild
+      className="min-h-11 focus-visible:ring-[3px] focus-visible:ring-ring/50 sm:min-h-9"
+    >
       {isMailto ? (
         <a href={recoveryHref}>
           {copy.recoveryLabel}
-          <ExternalLink className="h-3 w-3" />
+          <ExternalLink className="h-3 w-3" aria-hidden="true" />
         </a>
       ) : (
         <Link href={recoveryHref}>
           {copy.recoveryLabel}
-          <ExternalLink className="h-3 w-3" />
+          <ExternalLink className="h-3 w-3" aria-hidden="true" />
         </Link>
       )}
     </Button>
@@ -47,8 +52,8 @@ export function CodeReviewActionRequiredAlert({
 
   return (
     <Alert variant="destructive" className={compact ? 'py-3' : undefined}>
-      <TriangleAlert className="h-4 w-4" />
-      <AlertTitle>{copy.title}</AlertTitle>
+      <TriangleAlert className="h-4 w-4" aria-hidden="true" />
+      <AlertTitle className="line-clamp-none">{copy.title}</AlertTitle>
       <AlertDescription className="space-y-3">
         <p>{copy.description}</p>
         {cta}

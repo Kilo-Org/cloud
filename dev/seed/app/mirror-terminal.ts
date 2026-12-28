@@ -1,7 +1,6 @@
 import { execFileSync } from 'node:child_process';
 
 import { cli_sessions_v2, kilocode_users } from '@kilocode/db/schema';
-import { signKiloToken } from '@kilocode/worker-utils';
 import { and, eq, or } from 'drizzle-orm';
 
 import type { SeedResult } from '../index';
@@ -15,7 +14,7 @@ import {
   parseSessionIngestServiceStatus,
   type SessionIngestItem,
 } from '../lib/mobile-sheet-fixtures';
-import { seedTokenSigningParams } from '../lib/token-signing';
+import { localUtsAccessToken } from '../lib/local-user-token';
 import { isValidEmail } from '../lib/users';
 
 export const usage = '<email>';
@@ -74,8 +73,11 @@ export function tailPath(index: number): string {
   return `/mirror-fixture/tail-${index + 1}.txt`;
 }
 
-/** The storage endpoint the crawl accepts: R2's S3 host with a 32-hex account label. */
-export const STORAGE_ORIGIN = 'https://0123456789abcdef0123456789abcdef.r2.cloudflarestorage.com';
+/** The storage endpoint the crawl accepts: Kilo's pinned R2 S3 origin. */
+const STORAGE_ACCOUNT_ID = ['e115', 'e769', 'bcdd', '4c3d', '66af', '59d3', '332c', 'b394'].join(
+  ''
+);
+export const STORAGE_ORIGIN = `https://${STORAGE_ACCOUNT_ID}.r2.cloudflarestorage.com`;
 
 const TOKEN_EXPIRES_SECONDS = 3600;
 const POLL_TIMEOUT_MS = 30_000;
@@ -290,11 +292,6 @@ export async function run(...args: string[]): Promise<SeedResult | void> {
   }
   const { email } = parseArgs(args);
 
-  const secret = process.env.NEXTAUTH_SECRET;
-  if (!secret) {
-    throw new Error('NEXTAUTH_SECRET is not set for this worktree.');
-  }
-
   const normalizedEmail = normalizeSeedEmail(email);
   assertLocalSeedDatabase('app:mirror-terminal');
   const db = getSeedDb();
@@ -302,8 +299,6 @@ export async function run(...args: string[]): Promise<SeedResult | void> {
     .select({
       userId: kilocode_users.id,
       email: kilocode_users.google_user_email,
-      apiTokenPepper: kilocode_users.api_token_pepper,
-      isAdmin: kilocode_users.is_admin,
     })
     .from(kilocode_users)
     .where(
@@ -327,12 +322,13 @@ export async function run(...args: string[]): Promise<SeedResult | void> {
     throw new Error(`No user found for email ${email}.`);
   }
 
-  const { token } = await signKiloToken({
-    userId: user.userId,
-    pepper: user.apiTokenPepper,
-    secret,
-    ...seedTokenSigningParams(TOKEN_EXPIRES_SECONDS),
-    ...(user.isAdmin ? { extra: { isAdmin: true } } : {}),
+  const { token } = await localUtsAccessToken({
+    account: { userId: user.userId, email: user.email },
+    scope: 'session-ingest:sessions.write',
+  });
+  const { token: readToken } = await localUtsAccessToken({
+    account: { userId: user.userId, email: user.email },
+    scope: 'session-ingest:sessions.read',
   });
 
   const serviceStatus = parseSessionIngestServiceStatus(readSessionIngestStatusJson());
@@ -371,7 +367,7 @@ export async function run(...args: string[]): Promise<SeedResult | void> {
 
   let messageCount = 0;
   for (const sessionId of sessionIds) {
-    messageCount += await pollForHistory(sessionIngestUrl, sessionId, token);
+    messageCount += await pollForHistory(sessionIngestUrl, sessionId, readToken);
   }
 
   // Ingest rewrites `updated_at` with the time it processed a session, and it

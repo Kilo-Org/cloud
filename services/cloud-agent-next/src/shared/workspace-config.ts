@@ -1,7 +1,10 @@
-import type {
-  AttachmentSpec,
-  ControlPlaneRouteSpec,
-  WorkspaceConfig,
+import {
+  RUNTIME_PROFILE_FIELDS,
+  WORKSPACE_CONFIG_FIELDS,
+  WORKSPACE_ENV_FIELDS,
+  type AttachmentSpec,
+  type ControlPlaneRouteSpec,
+  type WorkspaceConfig,
 } from './control-plane-protocol.js';
 
 export function workspaceConfigRuntimeKey(
@@ -10,73 +13,50 @@ export function workspaceConfigRuntimeKey(
   return spec.runtimeIsolation === 'per-session' ? spec.sessionId : spec.directory;
 }
 
-type RuntimeProfileFields = Pick<
+type RuntimeProfileFields = Pick<ControlPlaneRouteSpec, (typeof RUNTIME_PROFILE_FIELDS)[number]>;
+type WorkspaceConfigInput = Pick<
   ControlPlaneRouteSpec,
-  | 'runtimeSkills'
-  | 'runtimeInstructions'
-  | 'runtimeAgents'
-  | 'builtinAgents'
-  | 'modelContextLimits'
-  | 'webSearchDisabled'
-  | 'webSearchProvider'
-  | 'kiloCommands'
+  (typeof WORKSPACE_ENV_FIELDS)[number] | (typeof RUNTIME_PROFILE_FIELDS)[number]
 >;
 
+// These two fields have always been omitted when falsy, so a `false` flag or
+// empty provider never materializes into a projected payload.
+const FALSY_OMITTED_FIELDS: ReadonlySet<string> = new Set([
+  'webSearchDisabled',
+  'webSearchProvider',
+]);
+
+function presentFields<T extends object, K extends keyof T>(
+  source: T,
+  fields: readonly K[]
+): Partial<Pick<T, K>> {
+  const result: Record<string, unknown> = {};
+  for (const field of fields) {
+    const value = source[field];
+    if (value === undefined) continue;
+    if (FALSY_OMITTED_FIELDS.has(field as string) && !value) continue;
+    result[field as string] = value;
+  }
+  return result as Partial<Pick<T, K>>;
+}
+
 export function projectRuntimeProfileFields(spec: RuntimeProfileFields): RuntimeProfileFields {
-  return {
-    ...(spec.runtimeSkills === undefined ? {} : { runtimeSkills: spec.runtimeSkills }),
-    ...(spec.runtimeInstructions === undefined
-      ? {}
-      : { runtimeInstructions: spec.runtimeInstructions }),
-    ...(spec.runtimeAgents === undefined ? {} : { runtimeAgents: spec.runtimeAgents }),
-    ...(spec.builtinAgents === undefined ? {} : { builtinAgents: spec.builtinAgents }),
-    ...(spec.modelContextLimits === undefined
-      ? {}
-      : { modelContextLimits: spec.modelContextLimits }),
-    ...(spec.webSearchDisabled ? { webSearchDisabled: spec.webSearchDisabled } : {}),
-    ...(spec.webSearchProvider ? { webSearchProvider: spec.webSearchProvider } : {}),
-    ...(spec.kiloCommands === undefined ? {} : { kiloCommands: spec.kiloCommands }),
-  };
+  return presentFields(spec, RUNTIME_PROFILE_FIELDS);
 }
 
 export function workspaceConfigFromSpec(
-  spec: Pick<
-    ControlPlaneRouteSpec,
-    'env' | 'secretEnvKeys' | 'setupCommands' | 'startCommands' | 'environmentSetupCommandCount'
-  > &
-    RuntimeProfileFields,
+  spec: WorkspaceConfigInput,
   mcp: WorkspaceConfig['mcp']
 ): WorkspaceConfig {
   return {
     ...(mcp === undefined ? {} : { mcp }),
-    ...(spec.env === undefined ? {} : { env: spec.env }),
-    ...(spec.secretEnvKeys === undefined ? {} : { secretEnvKeys: spec.secretEnvKeys }),
-    ...(spec.setupCommands === undefined ? {} : { setupCommands: spec.setupCommands }),
-    ...(spec.startCommands === undefined ? {} : { startCommands: spec.startCommands }),
-    ...(spec.environmentSetupCommandCount === undefined
-      ? {}
-      : { environmentSetupCommandCount: spec.environmentSetupCommandCount }),
-    ...projectRuntimeProfileFields(spec),
+    ...presentFields(spec, WORKSPACE_ENV_FIELDS),
+    ...presentFields(spec, RUNTIME_PROFILE_FIELDS),
   };
 }
 
 export function attachmentSpecFromRouteSpec(spec: ControlPlaneRouteSpec): AttachmentSpec {
-  const {
-    mcp: _mcp,
-    env: _env,
-    secretEnvKeys: _secretEnvKeys,
-    setupCommands: _setupCommands,
-    startCommands: _startCommands,
-    environmentSetupCommandCount: _environmentSetupCommandCount,
-    runtimeSkills: _runtimeSkills,
-    runtimeInstructions: _runtimeInstructions,
-    runtimeAgents: _runtimeAgents,
-    builtinAgents: _builtinAgents,
-    modelContextLimits: _modelContextLimits,
-    webSearchDisabled: _webSearchDisabled,
-    webSearchProvider: _webSearchProvider,
-    kiloCommands: _kiloCommands,
-    ...attachment
-  } = spec;
-  return attachment;
+  const attachment: Record<string, unknown> = { ...spec };
+  for (const field of WORKSPACE_CONFIG_FIELDS) delete attachment[field];
+  return attachment as AttachmentSpec;
 }

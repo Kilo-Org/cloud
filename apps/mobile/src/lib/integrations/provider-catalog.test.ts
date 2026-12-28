@@ -59,11 +59,12 @@ describe('canManageProvider', () => {
   });
 
   // Mirrors the server procedure each action actually calls:
-  // - `githubApps.uninstallApp` and `slack.uninstallApp` pass
+  // - `githubApps.uninstallApp` and `slack.uninstallApp`, the `slack` connect,
+  //   and every organization Linear procedure and route pass
   //   ORGANIZATION_MANAGE_ROLES explicitly;
-  // - `slack`, `linear`, `discord` and `gitlab` connects, plus `linear`,
-  //   `discord` and `gitlab` disconnects, go through `resolveAuthorizedOwner`,
-  //   whose default is ORGANIZATION_BILLING_ROLES;
+  // - `discord` and `gitlab` connects, plus `discord` and `gitlab`
+  //   disconnects, go through `resolveAuthorizedOwner`, whose default is
+  //   ORGANIZATION_BILLING_ROLES;
   // - every organization GitLab connect starts at `resolveGitLabOAuthOwner`,
   //   which asks for ORGANIZATION_BILLING_ROLES on the OAuth start and on the
   //   callback, so a member is turned away for a first connect too.
@@ -80,8 +81,8 @@ describe('canManageProvider', () => {
     { provider: 'gitlab', action: 'disconnect', allowed: ['owner', 'admin', 'billing_manager'] },
     { provider: 'discord', action: 'connect', allowed: ['owner', 'admin', 'billing_manager'] },
     { provider: 'discord', action: 'disconnect', allowed: ['owner', 'admin', 'billing_manager'] },
-    { provider: 'linear', action: 'connect', allowed: ['owner', 'admin', 'billing_manager'] },
-    { provider: 'linear', action: 'disconnect', allowed: ['owner', 'admin', 'billing_manager'] },
+    { provider: 'linear', action: 'connect', allowed: ['owner', 'admin'] },
+    { provider: 'linear', action: 'disconnect', allowed: ['owner', 'admin'] },
     // Bitbucket is connected in the app: the row runs the organization
     // procedures its sheet calls, and each is an `organizationBillingProcedure`
     // (owner, admin, billing manager).
@@ -203,12 +204,12 @@ describe('blockedConnectionRoles', () => {
     );
   });
 
-  it('names the manage roles for a billing manager, blocked on GitHub and Slack alone', () => {
-    // GitHub and Slack ask for ORGANIZATION_MANAGE_ROLES, so a billing manager
-    // is blocked there and nowhere else — connected or not, since both actions
-    // follow the same set.
+  it('names the manage roles for a billing manager, blocked on GitHub, Slack and Linear', () => {
+    // GitHub, Slack and Linear ask for ORGANIZATION_MANAGE_ROLES, so a billing
+    // manager is blocked there and nowhere else — connected or not, since both
+    // actions follow the same set.
     const result = blockedConnectionRoles({
-      rows: rows(['github', 'slack', 'bitbucket']),
+      rows: rows(['github', 'slack', 'linear', 'bitbucket']),
       scope: 'organization',
       role: 'billing_manager',
     });

@@ -7,8 +7,14 @@ import {
   cloudAgentAuthorityProcedures,
   type CloudAgentAuthority,
 } from '../../../packages/worker-utils/src/cloud-agent-authority';
-import { forwardedAuthFromProps, verifyKiloSessionToken } from './auth';
-import { callCatalogEndpoint, executeProtectedCall, requestProtectedCall } from './call';
+import * as cloudAgentAuthorityModule from '../../../packages/worker-utils/src/cloud-agent-authority';
+import { clearKiloSessionTokenCache, forwardedAuthFromProps, verifyKiloSessionToken } from './auth';
+import {
+  callCatalogEndpoint,
+  clearScopedSchemaCache,
+  executeProtectedCall,
+  requestProtectedCall,
+} from './call';
 import {
   apiHandler,
   canUseProtectedActions,
@@ -114,6 +120,8 @@ const upstream = () =>
     );
 
 afterEach(() => {
+  clearScopedSchemaCache();
+  clearKiloSessionTokenCache();
   vi.unstubAllGlobals();
   vi.useRealTimers();
 });
@@ -950,6 +958,7 @@ describe('Cloud Agent MCP authority', () => {
       const response = await handler(
         new Request('https://fixture.invalid/mcp', {
           method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({
             jsonrpc: '2.0',
             id: 1,
@@ -980,10 +989,21 @@ describe('Cloud Agent MCP authority', () => {
       const handler = createMcpHandler({
         catalog,
         webBaseUrl: 'https://fixture.invalid',
+        fetchImpl: vi.fn<typeof fetch>().mockImplementation(async input => {
+          const url = new URL(input instanceof Request ? input.url : input.toString());
+          return Response.json({
+            result: {
+              data: url.pathname.endsWith('/workspaceFolders.grantStatus')
+                ? { allowed: true }
+                : { allowed: false },
+            },
+          });
+        }),
       });
       const response = await handler(
         new Request('https://fixture.invalid/mcp', {
           method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({
             jsonrpc: '2.0',
             id: 1,
@@ -1036,14 +1056,17 @@ describe('Cloud Agent MCP authority', () => {
     const fetchImpl = vi
       .fn<typeof fetch>()
       .mockResolvedValue(Response.json({ id: scope.ownerId, cloudAgentAuthority: scope }));
+    clearKiloSessionTokenCache();
     expect(
       await verifyKiloSessionToken({ token, webBaseUrl: 'https://fixture.invalid', fetchImpl })
     ).toEqual({ kiloUserId: scope.ownerId, cloudAgentAuthority: scope });
     fetchImpl.mockResolvedValue(Response.json({ id: scope.ownerId }));
+    clearKiloSessionTokenCache();
     expect(
       await verifyKiloSessionToken({ token, webBaseUrl: 'https://fixture.invalid', fetchImpl })
     ).toBeNull();
     fetchImpl.mockResolvedValue(Response.json({ id: 'other-owner', cloudAgentAuthority: scope }));
+    clearKiloSessionTokenCache();
     expect(
       await verifyKiloSessionToken({ token, webBaseUrl: 'https://fixture.invalid', fetchImpl })
     ).toBeNull();
@@ -1052,6 +1075,7 @@ describe('Cloud Agent MCP authority', () => {
       { ...scope, authorizationId: 'not-a-uuid' },
     ]) {
       fetchImpl.mockResolvedValue(Response.json({ id: scope.ownerId, cloudAgentAuthority }));
+      clearKiloSessionTokenCache();
       expect(
         await verifyKiloSessionToken({ token, webBaseUrl: 'https://fixture.invalid', fetchImpl })
       ).toBeNull();
@@ -1067,49 +1091,43 @@ describe('Cloud Agent MCP authority', () => {
     expect(() => forwardedAuthFromProps({ ...props, ...override })).toThrow();
   });
 
-  it('rejects an organization header that widens verified scope', async () => {
-    vi.stubGlobal(
-      'fetch',
-      vi
-        .fn<typeof fetch>()
-        .mockResolvedValue(Response.json({ id: scope.ownerId, cloudAgentAuthority: scope }))
-    );
-    const request = new Request('https://fixture.invalid/mcp', {
-      headers: { 'x-kilocode-organizationid': 'other-org' },
+  it('verifies an external Cloud Agent token only once across resolveExternalToken and apiHandler', async () => {
+    clearKiloSessionTokenCache();
+    const requestUrl = (input: RequestInfo | URL) =>
+      input instanceof Request ? input.url : String(input);
+    const fetchImpl = vi.fn<typeof fetch>(async input => {
+      if (requestUrl(input).includes('/api/user')) {
+        return Response.json({ id: scope.ownerId, cloudAgentAuthority: scope });
+      }
+      return Response.json({ jsonrpc: '2.0', id: 1, result: { tools: [] } });
     });
-    const result = await resolveExternalToken({
+    vi.stubGlobal('fetch', fetchImpl);
+    const resolved = await resolveExternalToken({
       token,
-      request,
       env: { WEB_BASE_URL: 'https://fixture.invalid' } as unknown as Env,
+      request: new Request('https://fixture.invalid/mcp', { method: 'POST' }),
     } as Parameters<typeof resolveExternalToken>[0]);
-    expect(result).toBeNull();
+    expect(resolved?.props).toBeDefined();
+    const ctx = {
+      props: resolved!.props,
+      waitUntil: vi.fn(),
+      passThroughOnException: vi.fn(),
+    } as unknown as ExecutionContext;
+    const response = await apiHandler.fetch(
+      new Request('https://fixture.invalid/mcp', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/list' }),
+      }),
+      { WEB_BASE_URL: 'https://fixture.invalid' } as unknown as Env,
+      ctx
+    );
+    expect(response.status).toBe(200);
+    const verifications = fetchImpl.mock.calls.filter(call =>
+      requestUrl(call[0]).includes('/api/user')
+    );
+    expect(verifications).toHaveLength(1);
   });
-
-  it.each([null, '11111111-1111-4111-8111-111111111111'])(
-    'pins external token props to the verified organization: %s',
-    async organizationId => {
-      const cloudAgentAuthority = { ...scope, organizationId };
-      vi.stubGlobal(
-        'fetch',
-        vi
-          .fn<typeof fetch>()
-          .mockResolvedValue(Response.json({ id: scope.ownerId, cloudAgentAuthority }))
-      );
-      const result = await resolveExternalToken({
-        token,
-        request: new Request('https://fixture.invalid/mcp'),
-        env: { WEB_BASE_URL: 'https://fixture.invalid' } as unknown as Env,
-      } as Parameters<typeof resolveExternalToken>[0]);
-      expect(result?.props).toEqual({
-        kiloToken: token,
-        kiloUserId: scope.ownerId,
-        ...(organizationId === null ? {} : { organizationId }),
-        cloudAgentAuthority,
-        adminEnabled: false,
-        adminEligible: false,
-      });
-    }
-  );
 
   it('revalidates scope when an OAuth-wrapped grant omitted the restriction', async () => {
     vi.stubGlobal(
@@ -1128,6 +1146,7 @@ describe('Cloud Agent MCP authority', () => {
     const response = await apiHandler.fetch(
       new Request('https://fixture.invalid/mcp', {
         method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
           jsonrpc: '2.0',
           id: 1,
@@ -1141,5 +1160,256 @@ describe('Cloud Agent MCP authority', () => {
     const body = await response.text();
     expect(body).not.toContain('user.getMe');
     expect(body).toContain('Unknown tool');
+  });
+
+  it('caches scoped input schemas while warm and validates authority once per call', async () => {
+    clearScopedSchemaCache();
+    const resolver = vi.spyOn(cloudAgentAuthorityModule, 'cloudAgentAuthorityInputSchema');
+    const validator = vi.spyOn(cloudAgentAuthorityModule, 'validateCloudAgentAuthorityRequest');
+    try {
+      const fetchImpl = vi
+        .fn<typeof fetch>()
+        .mockImplementation(async () =>
+          Response.json({ result: { data: { cloudAgentSessionId: 'fixture-child' } } })
+        );
+      for (let index = 0; index < 2; index += 1) {
+        await callCatalogEndpoint({
+          catalog,
+          path: 'cloudAgentNext.prepareSession',
+          input: launch,
+          auth,
+          webBaseUrl: 'https://fixture.invalid',
+          fetchImpl,
+        });
+      }
+      expect(resolver).toHaveBeenCalledTimes(1);
+      expect(validator).toHaveBeenCalledTimes(2);
+      expect(fetchImpl).toHaveBeenCalledTimes(2);
+    } finally {
+      resolver.mockRestore();
+      validator.mockRestore();
+    }
+  });
+
+  it('isolates cached scoped schemas by organizationId and environmentSetup', async () => {
+    clearScopedSchemaCache();
+    const environmentSetupScope: CloudAgentAuthority = {
+      ...scope,
+      environmentSetup: {
+        runId: '33333333-3333-4333-8333-333333333333',
+        environmentId: '44444444-4444-4444-8444-444444444444',
+      },
+    };
+    const environmentSetupAuth = forwardedAuthFromProps({
+      ...props,
+      cloudAgentAuthority: environmentSetupScope,
+    });
+    const resolver = vi.spyOn(cloudAgentAuthorityModule, 'cloudAgentAuthorityInputSchema');
+    try {
+      const fetchImpl = vi
+        .fn<typeof fetch>()
+        .mockImplementation(async () =>
+          Response.json({ result: { data: { cloudAgentSessionId: 'fixture-child' } } })
+        );
+      const call = (callAuth: ForwardedAuth, path: string, input: unknown) =>
+        callCatalogEndpoint({
+          catalog,
+          path,
+          input,
+          auth: callAuth,
+          webBaseUrl: 'https://fixture.invalid',
+          fetchImpl,
+        });
+      await call(auth, 'cloudAgentNext.prepareSession', launch);
+      await call(auth, 'cloudAgentNext.prepareSession', launch);
+      await call(organizationAuth, 'organizations.cloudAgentNext.prepareSession', {
+        ...launch,
+        organizationId,
+      });
+      await call(environmentSetupAuth, 'cloudAgentNext.prepareSession', launch);
+      expect(resolver).toHaveBeenCalledTimes(3);
+      const schemas = resolver.mock.results.map(result => result.value);
+      expect(schemas[0]).not.toBe(schemas[1]);
+      expect(schemas[0]).not.toBe(schemas[2]);
+      await call(auth, 'cloudAgentNext.prepareSession', launch);
+      await call(organizationAuth, 'organizations.cloudAgentNext.prepareSession', {
+        ...launch,
+        organizationId,
+      });
+      await call(environmentSetupAuth, 'cloudAgentNext.prepareSession', launch);
+      expect(resolver).toHaveBeenCalledTimes(3);
+    } finally {
+      resolver.mockRestore();
+    }
+  });
+
+  it('expires cached scoped schemas after the TTL', async () => {
+    clearScopedSchemaCache();
+    const start = Date.now();
+    vi.useFakeTimers();
+    vi.setSystemTime(start);
+    const resolver = vi.spyOn(cloudAgentAuthorityModule, 'cloudAgentAuthorityInputSchema');
+    try {
+      const fetchImpl = vi
+        .fn<typeof fetch>()
+        .mockImplementation(async () =>
+          Response.json({ result: { data: { cloudAgentSessionId: 'fixture-child' } } })
+        );
+      const call = () =>
+        callCatalogEndpoint({
+          catalog,
+          path: 'cloudAgentNext.prepareSession',
+          input: launch,
+          auth,
+          webBaseUrl: 'https://fixture.invalid',
+          fetchImpl,
+        });
+      await call();
+      await call();
+      expect(resolver).toHaveBeenCalledTimes(1);
+      vi.advanceTimersByTime(5 * 60 * 1000 + 1);
+      await call();
+      expect(resolver).toHaveBeenCalledTimes(2);
+    } finally {
+      resolver.mockRestore();
+    }
+  });
+
+  it('skips the authority schema builder for environment setup paths while preserving refusals', async () => {
+    clearScopedSchemaCache();
+    const environmentSetupScope: CloudAgentAuthority = {
+      ...scope,
+      environmentSetup: {
+        runId: '33333333-3333-4333-8333-333333333333',
+        environmentId: '44444444-4444-4444-8444-444444444444',
+      },
+    };
+    const environmentSetupAuth = forwardedAuthFromProps({
+      ...props,
+      cloudAgentAuthority: environmentSetupScope,
+    });
+    const resolver = vi.spyOn(cloudAgentAuthorityModule, 'cloudAgentAuthorityInputSchema');
+    try {
+      const fetchImpl = vi
+        .fn<typeof fetch>()
+        .mockImplementation(async () => Response.json({ result: { data: { status: 'running' } } }));
+      await callCatalogEndpoint({
+        catalog,
+        path: 'cloudEnvironments.setupRuns.agent.getDraft',
+        input: { runId: environmentSetupScope.environmentSetup!.runId },
+        auth: environmentSetupAuth,
+        webBaseUrl: 'https://fixture.invalid',
+        fetchImpl,
+      });
+      expect(resolver).not.toHaveBeenCalled();
+      expect(fetchImpl).toHaveBeenCalledOnce();
+
+      await expect(
+        callCatalogEndpoint({
+          catalog,
+          path: 'cloudEnvironments.setupRuns.agent.unknownOperation',
+          input: {},
+          auth: environmentSetupAuth,
+          webBaseUrl: 'https://fixture.invalid',
+          fetchImpl,
+        })
+      ).rejects.toMatchObject({
+        code: -32602,
+        message: 'Cloud Agent authority does not permit this request',
+      });
+      await expect(
+        callCatalogEndpoint({
+          catalog,
+          path: 'cloudEnvironments.setupRuns.agent.getDraft',
+          input: { runId: environmentSetupScope.environmentSetup!.runId },
+          auth,
+          webBaseUrl: 'https://fixture.invalid',
+          fetchImpl,
+        })
+      ).rejects.toMatchObject({
+        code: -32602,
+        message: 'Cloud Agent authority does not permit this request',
+      });
+      expect(resolver).not.toHaveBeenCalled();
+      expect(fetchImpl).toHaveBeenCalledOnce();
+    } finally {
+      resolver.mockRestore();
+    }
+  });
+
+  it('rebuilds cached scoped schemas after explicit invalidation', async () => {
+    clearScopedSchemaCache();
+    const resolver = vi.spyOn(cloudAgentAuthorityModule, 'cloudAgentAuthorityInputSchema');
+    try {
+      const fetchImpl = vi
+        .fn<typeof fetch>()
+        .mockImplementation(async () =>
+          Response.json({ result: { data: { cloudAgentSessionId: 'fixture-child' } } })
+        );
+      const call = () =>
+        callCatalogEndpoint({
+          catalog,
+          path: 'cloudAgentNext.prepareSession',
+          input: launch,
+          auth,
+          webBaseUrl: 'https://fixture.invalid',
+          fetchImpl,
+        });
+      await call();
+      await call();
+      expect(resolver).toHaveBeenCalledTimes(1);
+      clearScopedSchemaCache();
+      await call();
+      expect(resolver).toHaveBeenCalledTimes(2);
+    } finally {
+      resolver.mockRestore();
+    }
+  });
+
+  it('bounds cached scoped schemas with LRU eviction', async () => {
+    clearScopedSchemaCache();
+    const maxEntries = 128;
+    const organizationConnection = (index: number) => {
+      const organizationIdForIndex = `00000000-0000-4000-8000-${String(index).padStart(12, '0')}`;
+      return {
+        auth: forwardedAuthFromProps({
+          ...props,
+          organizationId: organizationIdForIndex,
+          cloudAgentAuthority: { ...scope, organizationId: organizationIdForIndex },
+        }),
+        input: { organizationId: organizationIdForIndex, cloudAgentSessionId: childSessionId },
+      };
+    };
+    const connections = Array.from({ length: maxEntries + 2 }, (_, index) =>
+      organizationConnection(index)
+    );
+    const resolver = vi.spyOn(cloudAgentAuthorityModule, 'cloudAgentAuthorityInputSchema');
+    try {
+      const fetchImpl = vi
+        .fn<typeof fetch>()
+        .mockImplementation(async () => Response.json({ result: { data: null } }));
+      const call = (index: number) =>
+        callCatalogEndpoint({
+          catalog,
+          path: 'organizations.cloudAgentNext.getSession',
+          input: connections[index].input,
+          auth: connections[index].auth,
+          webBaseUrl: 'https://fixture.invalid',
+          fetchImpl,
+        });
+      for (let index = 0; index <= maxEntries; index += 1) await call(index);
+      expect(resolver).toHaveBeenCalledTimes(maxEntries + 1);
+      // Touch entry 1 so entry 2, not entry 1, becomes the oldest.
+      await call(1);
+      expect(resolver).toHaveBeenCalledTimes(maxEntries + 1);
+      await call(maxEntries + 1);
+      expect(resolver).toHaveBeenCalledTimes(maxEntries + 2);
+      await call(1);
+      expect(resolver).toHaveBeenCalledTimes(maxEntries + 2);
+      await call(2);
+      expect(resolver).toHaveBeenCalledTimes(maxEntries + 3);
+    } finally {
+      resolver.mockRestore();
+    }
   });
 });

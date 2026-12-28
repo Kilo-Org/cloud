@@ -4,11 +4,18 @@ import {
   runInDurableObject,
   waitOnExecutionContext,
 } from 'cloudflare:test';
+import { type LiveEnvelope, liveEnvelopeSchema } from '@kilocode/session-ingest-contracts';
+import {
+  SESSION_SYNC_LIVE_AUDIENCE,
+  sessionSyncRelayResource,
+} from '@kilocode/worker-utils/cloud-agent-session-sync';
 import { eq, gte } from 'drizzle-orm';
 import { drizzle } from 'drizzle-orm/durable-sqlite';
 import { afterEach, expect, it, vi } from 'vitest';
 import { z } from 'zod';
 
+import { app } from '../../src/app';
+import * as auth from '../../src/auth';
 import {
   relayCommands,
   relayRates,
@@ -21,18 +28,9 @@ import type { Env } from '../../src/env';
 import { LIVE_LIMITS } from '../../src/live/protocol';
 import { mintTicket, type LiveRole, type LiveTicket } from '../../src/live/ticket';
 import type { Principal } from '../../src/protocol';
-import { grant, newSessionID, personal, testEnv } from '../helpers';
+import { client, grant, member, newSessionID, personal, testEnv } from '../helpers';
 
-const envelopeSchema = z.object({
-  v: z.literal(1),
-  channel: z.enum(['events', 'commands', 'control']),
-  seq: z.number(),
-  from: z.string(),
-  at: z.number(),
-  type: z.string(),
-  body: z.unknown(),
-});
-type Envelope = z.infer<typeof envelopeSchema>;
+type Envelope = LiveEnvelope;
 const sockets = new Map<WebSocket, Promise<CloseEvent>>();
 const drainDeferred: Array<() => Promise<void>> = [];
 
@@ -51,7 +49,7 @@ function inbox(ws: WebSocket): Inbox {
   const messages: Envelope[] = [];
   const pending: Array<{ type: string; resolve: (message: Envelope) => void }> = [];
   ws.addEventListener('message', event => {
-    const message = envelopeSchema.parse(JSON.parse(String(event.data)));
+    const message = liveEnvelopeSchema.parse(JSON.parse(String(event.data)));
     const index = pending.findIndex(item => item.type === message.type);
     const waiter = index < 0 ? undefined : pending.splice(index, 1)[0];
     if (waiter) waiter.resolve(message);
@@ -96,10 +94,11 @@ function setSocketExpiry(instance: unknown, state: DurableObjectState, exp: numb
   const relay = instance as { saveAttachment: (ws: WebSocket, attachment: unknown) => void };
   for (const ws of state.getWebSockets()) {
     const attachment = z
-      .object({ ticket: z.object({ exp: z.number() }).passthrough() })
+      .object({ ticket: z.object({ exp: z.number(), iat: z.number() }).passthrough() })
       .passthrough()
       .parse(ws.deserializeAttachment());
-    relay.saveAttachment(ws, { ...attachment, ticket: { ...attachment.ticket, exp } });
+    const iat = Math.min(Math.max(attachment.ticket.iat, exp - 120), exp - 1);
+    relay.saveAttachment(ws, { ...attachment, ticket: { ...attachment.ticket, exp, iat } });
   }
 }
 
@@ -174,6 +173,35 @@ async function setup() {
   return { principal, sessionID, stub, ticket, connect, command };
 }
 
+async function reconstructRelay(state: DurableObjectState): Promise<SessionRelayDO> {
+  const initialize = vi.spyOn(state, 'blockConcurrencyWhile');
+  try {
+    const restored = new SessionRelayDO(state, testEnv);
+    const initialization = initialize.mock.results.at(-1);
+    if (initialization?.type !== 'return') throw new Error('Relay initialization was not captured');
+    await initialization.value;
+    return restored;
+  } finally {
+    initialize.mockRestore();
+  }
+}
+
+function presenceWatchStub(
+  namespace: Env['SESSION_PRESENCE_DO'],
+  calls: boolean[],
+  observe?: (watching: boolean) => void | Promise<void>
+): Env['SESSION_PRESENCE_DO'] {
+  return {
+    idFromName: namespace.idFromName.bind(namespace),
+    get: () => ({
+      watch: async ({ watching }: { watching: boolean }) => {
+        calls.push(watching);
+        await observe?.(watching);
+      },
+    }),
+  } as unknown as Env['SESSION_PRESENCE_DO'];
+}
+
 type RelayStub = DurableObjectStub<SessionRelayDO>;
 
 /**
@@ -233,6 +261,16 @@ async function subscribe(stream: Inbox, afterSeq = 0) {
   return stream.next('subscribed');
 }
 
+it('routes relay stubs by the canonical tenant/session object name', () => {
+  const principal = personal(`relay-${crypto.randomUUID()}`);
+  const sessionID = newSessionID();
+  const stub = getRelayStub(testEnv, principal.tenant, sessionID);
+  const canonical = JSON.stringify([principal.tenant.type, principal.tenant.id, sessionID]);
+  expect(stub.id.equals(testEnv.SESSION_RELAY_DO.idFromName(canonical))).toBe(true);
+  const otherSession = JSON.stringify([principal.tenant.type, principal.tenant.id, newSessionID()]);
+  expect(stub.id.equals(testEnv.SESSION_RELAY_DO.idFromName(otherSession))).toBe(false);
+});
+
 it('verifies tickets inside the DO and rejects tickets routed to another tenant/session', async () => {
   const fixture = await setup();
   for (const token of [
@@ -252,6 +290,174 @@ it('verifies tickets inside the DO and rejects tickets routed to another tenant/
   }
   expect((await fixture.stub.fetch(new Request('https://relay.test/'))).status).toBe(426);
 });
+
+it('upgrades a registered relay with its one-use viewer ticket', async () => {
+  const { principal, sessionID } = await setup();
+  const registered = await client(principal).register(sessionID, crypto.randomUUID());
+  expect(registered.ok).toBe(true);
+  await registered.arrayBuffer();
+  vi.spyOn(auth, 'authorizeUtsAccount').mockResolvedValue(undefined);
+  const token = 'A'.repeat(43);
+  const marker = await sessionSyncRelayResource('viewer', sessionID);
+  let used = false;
+  const receiverEnv: Env = {
+    ...testEnv,
+    UTS_TICKETS: {
+      async redeem(value, audience, purpose, resource) {
+        if (
+          used ||
+          value !== token ||
+          audience !== SESSION_SYNC_LIVE_AUDIENCE ||
+          purpose !== 'stream' ||
+          resource !== marker
+        ) {
+          return { status: 'invalid_ticket' };
+        }
+        used = true;
+        return {
+          status: 'redeemed',
+          redemption: {
+            sub: principal.userID,
+            sid: crypto.randomUUID(),
+            client_id: 'kilo-cli',
+            purpose,
+            audience,
+            resource,
+          },
+        };
+      },
+    },
+  };
+  const connect = (role: 'viewer' | 'runner') =>
+    app.request(
+      `/v1/sessions/${sessionID}/live?role=${role}`,
+      { headers: { upgrade: 'websocket', authorization: `Bearer ${token}` } },
+      receiverEnv
+    );
+  expect((await connect('runner')).status).toBe(401);
+  const response = await connect('viewer');
+  expect(response.status).toBe(101);
+  if (!response.webSocket) throw new Error('Missing relay WebSocket');
+  expect((await inbox(response.webSocket).next('hello')).body).toMatchObject({
+    runnerConnected: false,
+  });
+  expect((await connect('viewer')).status).toBe(401);
+});
+
+it('enforces live session authorization on legacy relay upgrades', async () => {
+  const orgID = crypto.randomUUID();
+  const owner = member(`relay-owner-${crypto.randomUUID()}`, orgID);
+  const intruder = member(`relay-intruder-${crypto.randomUUID()}`, orgID);
+  const sessionID = newSessionID();
+  const registered = await client(owner).register(sessionID, crypto.randomUUID());
+  expect(registered.status).toBe(201);
+  await registered.arrayBuffer();
+
+  const ticketResponse = await client(owner).send('POST', `/v1/sessions/${sessionID}/live-ticket`, {
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ role: 'viewer' }),
+  });
+  expect(ticketResponse.status).toBe(200);
+  const { ticket: ownerTicket } = z
+    .object({ ticket: z.string() })
+    .parse(await ticketResponse.json());
+
+  const connect = (id: string, token: string) =>
+    app.request(
+      `/v1/sessions/${id}/live`,
+      { headers: { upgrade: 'websocket', authorization: `Bearer ${token}` } },
+      testEnv
+    );
+
+  // Valid active legacy session upgrades transparently.
+  const admitted = await connect(sessionID, ownerTicket);
+  expect(admitted.status).toBe(101);
+  if (!admitted.webSocket) throw new Error('Missing relay WebSocket');
+  expect((await inbox(admitted.webSocket).next('hello')).body).toMatchObject({
+    runnerConnected: false,
+  });
+
+  // A signed legacy ticket for another member in the same organization is rejected by session ACL.
+  const intruderTicket = (
+    await mintTicket(
+      new Request('https://session-sync.test/ticket', {
+        headers: { authorization: `Bearer ${await grant(intruder)}` },
+      }),
+      testEnv,
+      intruder,
+      'session-relay',
+      'viewer',
+      sessionID
+    )
+  ).ticket;
+  const forbidden = await connect(sessionID, intruderTicket);
+  expect(forbidden.status).toBe(403);
+  expect(await forbidden.json()).toMatchObject({ error: { code: 'creator_mismatch' } });
+
+  // A signed legacy ticket for an unregistered session is rejected before reaching the relay DO.
+  const unregisteredID = newSessionID();
+  const unregisteredTicket = (
+    await mintTicket(
+      new Request('https://session-sync.test/ticket', {
+        headers: { authorization: `Bearer ${await grant(owner)}` },
+      }),
+      testEnv,
+      owner,
+      'session-relay',
+      'viewer',
+      unregisteredID
+    )
+  ).ticket;
+  const missing = await connect(unregisteredID, unregisteredTicket);
+  expect(missing.status).toBe(404);
+  expect(await missing.json()).toMatchObject({ error: { code: 'session_not_found' } });
+
+  // Deleting the session revokes upgrades even while the previously minted ticket is unexpired.
+  const deleted = await client(owner).remove(sessionID);
+  expect(deleted.status).toBe(200);
+  await deleted.arrayBuffer();
+  const revoked = await connect(sessionID, ownerTicket);
+  expect(revoked.status).toBe(410);
+  expect(await revoked.json()).toMatchObject({ error: { code: 'session_deleted' } });
+});
+
+it.each(['relay', 'presence'])(
+  'does not dispatch a %s command after its grant expires',
+  async kind => {
+    const { principal, sessionID, command } = await setup();
+    const registered = await client(principal).register(sessionID, crypto.randomUUID());
+    expect(registered.ok).toBe(true);
+    await registered.arrayBuffer();
+    const token = await grant(principal);
+    const clock = vi.spyOn(Date, 'now');
+    const later = Date.now() + 61_000;
+    let read = false;
+    const body = new ReadableStream(
+      {
+        pull(controller) {
+          read = true;
+          clock.mockReturnValue(later);
+          controller.enqueue(new TextEncoder().encode(JSON.stringify(command('expired-grant'))));
+          controller.close();
+        },
+      },
+      { highWaterMark: 0 }
+    );
+    const path =
+      kind === 'relay'
+        ? `/v1/sessions/${sessionID}/commands`
+        : '/v1/presence/instances/fixture-instance/commands';
+    const response = await app.request(
+      path,
+      { method: 'POST', headers: { authorization: `Bearer ${token}` }, body },
+      testEnv
+    );
+    clock.mockRestore();
+    expect(read).toBe(true);
+    expect(response.status).toBe(401);
+    expect(await response.json()).toMatchObject({ error: { code: 'invalid_grant' } });
+  }
+);
 
 it('accepts bearer tickets, replaces the same runner, and reports ISO reconnect/reauth deadlines', async () => {
   const fixture = await setup();
@@ -401,7 +607,7 @@ it('coalesces a repeated subscribe to the entries a socket has not received', as
     captureRelaySend(server, frames);
     try {
       await instance.webSocketMessage(server, JSON.stringify({ type: 'subscribe', afterSeq: 0 }));
-      const sent = frames.map(frame => envelopeSchema.parse(JSON.parse(frame)));
+      const sent = frames.map(frame => liveEnvelopeSchema.parse(JSON.parse(frame)));
       return {
         frames: sent.map(envelope => envelope.type),
         body: sent.at(-1)?.body,
@@ -428,7 +634,7 @@ it('coalesces a repeated subscribe to the entries a socket has not received', as
     captureRelaySend(server, frames);
     try {
       await instance.webSocketMessage(server, JSON.stringify({ type: 'subscribe', afterSeq: 0 }));
-      const sent = frames.map(frame => envelopeSchema.parse(JSON.parse(frame)));
+      const sent = frames.map(frame => liveEnvelopeSchema.parse(JSON.parse(frame)));
       // Private relay state holds the delivered position this test needs to check.
       const relay = instance as unknown as { delivered: WeakMap<WebSocket, number> };
       return {
@@ -457,7 +663,7 @@ it('coalesces a repeated subscribe to the entries a socket has not received', as
     captureRelaySend(server, frames);
     try {
       await instance.webSocketMessage(server, JSON.stringify({ type: 'subscribe', afterSeq: 3 }));
-      return frames.map(frame => envelopeSchema.parse(JSON.parse(frame)).type);
+      return frames.map(frame => liveEnvelopeSchema.parse(JSON.parse(frame)).type);
     } finally {
       vi.mocked(server.send).mockRestore();
     }
@@ -493,7 +699,7 @@ it('resumes a reconstructed subscribed socket from its valid cursor without a pe
       const runnerServer = relaySocket(state, saved => saved.ticket.role === 'runner');
       const frames: string[] = [];
       captureRelaySend(viewerServer, frames);
-      const sent = () => frames.splice(0).map(frame => envelopeSchema.parse(JSON.parse(frame)));
+      const sent = () => frames.splice(0).map(frame => liveEnvelopeSchema.parse(JSON.parse(frame)));
       try {
         await restored.webSocketMessage(
           viewerServer,
@@ -599,6 +805,32 @@ it('queues HTTP and socket commands together, delivers in order, dedupes, and re
   });
 });
 
+it('supports controller socket commands without re-reading the inserted row or formatting HTTP', async () => {
+  const fixture = await setup();
+  const controller = await fixture.connect('controller');
+  const statements = await recordStatements(fixture.stub);
+  const before = statements().length;
+  controller.ws.send(JSON.stringify(fixture.command('direct', { prompt: 'direct' })));
+  expect((await controller.next('command_status')).body).toEqual({
+    commandID: 'direct',
+    status: 'queued',
+  });
+  const commandLookups = statements()
+    .slice(before)
+    .filter(
+      statement =>
+        /^\s*select\b/i.test(statement) &&
+        /\bfrom\s+[`"]?relay_commands\b/i.test(statement) &&
+        /\bcommand_id\b/i.test(statement)
+    );
+  expect(commandLookups).toHaveLength(1);
+  controller.ws.send(JSON.stringify({ channel: 'commands', type: 'send_message', body: null }));
+  expect((await controller.next('error')).body).toEqual({
+    code: 'invalid_request',
+    message: 'Invalid command frame',
+  });
+});
+
 it('redelivers unacknowledged queueable commands when the runner reconnects', async () => {
   const fixture = await setup();
   const token = await fixture.ticket('controller');
@@ -631,12 +863,10 @@ it('replays the retained mailbox on reconnect without rewriting delivered rows',
   expect(first.body).toMatchObject({ commandID: 'replay-a', payload: { prompt: 'replay-a' } });
   expect(second.body).toMatchObject({ commandID: 'replay-b', payload: { prompt: 'replay-b' } });
   // The first hand-off changes exactly two rows of `relay_commands`, one per retained command, and
-  // exactly two statements assign `delivered_at`: one for `replay-a` and one for `replay-b`. The
-  // connect's expiry sweep issues `UPDATE relay_commands` statements too, but they carry a
-  // status/payload predicate and touch no row, so neither the count nor the text records them as
-  // deliveries.
+  // exactly one batched statement assigns `delivered_at` for both rows. The gated expiry sweep
+  // issues no write statements, so the statement text records only the hand-off.
   expect((await writes()) - beforeFirst.writes).toBe(2);
-  expect(statements().slice(beforeFirst.statements).filter(recordsDelivery)).toHaveLength(2);
+  expect(statements().slice(beforeFirst.statements).filter(recordsDelivery)).toHaveLength(1);
   runner.ws.close();
   const beforeReplay = { writes: await writes(), statements: statements().length };
   const replacement = await fixture.connect('runner');
@@ -674,7 +904,7 @@ it('keeps a queued command unrecorded when the runner hand-off send fails, then 
   const controller = await fixture.connect('controller');
   const announced = Promise.withResolvers<'announced'>();
   const recordStatus = (event: MessageEvent) => {
-    const frame = envelopeSchema.parse(JSON.parse(String(event.data)));
+    const frame = liveEnvelopeSchema.parse(JSON.parse(String(event.data)));
     if (frame.type === 'command_status') announced.resolve('announced');
   };
   controller.ws.addEventListener('message', recordStatus);
@@ -743,6 +973,52 @@ it('keeps a queued command unrecorded when the runner hand-off send fails, then 
   });
 });
 
+it('reports expired status when a live-only command hand-off fails and closes the runner', async () => {
+  const fixture = await setup();
+  const controller = await fixture.connect('controller');
+  const runner = await fixture.connect('runner');
+  const token = await fixture.ticket('controller');
+  const closed = whenClosed(runner.ws);
+  const originalSend = WebSocket.prototype.send;
+  const failing = vi.spyOn(WebSocket.prototype, 'send').mockImplementation(function (
+    this: WebSocket,
+    raw
+  ) {
+    if (
+      typeof raw === 'string' &&
+      raw.includes('"channel":"commands"') &&
+      raw.includes('live-only-fail')
+    )
+      throw new Error('Synthetic live-only command transport failure');
+    originalSend.call(this, raw);
+  });
+  try {
+    const response = await rpcResponse(
+      fixture.stub.command({
+        ticket: token,
+        command: fixture.command('live-only-fail', { prompt: 'live' }, { liveOnly: true }),
+      })
+    );
+    expect(response.status).toBe(200);
+    expect(await response.json()).toEqual({ commandID: 'live-only-fail', status: 'expired' });
+    expect((await controller.next('command_status')).body).toEqual({
+      commandID: 'live-only-fail',
+      status: 'expired',
+    });
+  } finally {
+    failing.mockRestore();
+  }
+  expect((await closed).code).toBe(1011);
+  await runInDurableObject(fixture.stub, (_instance, state) => {
+    const row = drizzle(state.storage)
+      .select()
+      .from(relayCommands)
+      .where(eq(relayCommands.command_id, 'live-only-fail'))
+      .get();
+    expect(row).toMatchObject({ status: 'expired', payload: null, bytes: 0 });
+  });
+});
+
 it('sends no frame and changes no row when a runner connects to an empty mailbox', async () => {
   const fixture = await setup();
   const statements = await recordStatements(fixture.stub);
@@ -757,14 +1033,329 @@ it('sends no frame and changes no row when a runner connects to an empty mailbox
   const observed = await Promise.race([runner.next('send_message'), silence.promise]);
   expect(observed).toBe('timeout');
   const window = statements().slice(before.statements);
-  // The expiry sweep issues `UPDATE relay_commands` statements even for an empty mailbox, so the
-  // probe shows those statements write no row, and the statements that would add or record a
-  // command are what a connect must not run at all.
+  // The gated expiry sweep writes nothing when no deadline is due, so a connect to an empty
+  // mailbox runs neither a delivery write nor an insert.
   expect((await writes()) - before.writes).toBe(0);
   expect(window.filter(recordsDelivery)).toEqual([]);
   expect(
     window.filter(statement => /insert\s+into\s+[`"]?relay_commands/i.test(statement))
   ).toEqual([]);
+});
+
+it('skips SQLite and socket scans when cached relay deadlines are not due', async () => {
+  const fixture = await setup();
+  const runner = await fixture.connect('runner');
+  const viewer = await fixture.connect('viewer');
+  await subscribe(viewer);
+  runner.ws.send(JSON.stringify({ channel: 'events', type: 'warm' }));
+  await viewer.next('warm');
+  await runInDurableObject(fixture.stub, async (instance, state) => {
+    const relay = instance as unknown as {
+      nextRateExpiryAt: number | null | undefined;
+      sweep: (force?: boolean) => void;
+      schedule: () => Promise<void>;
+    };
+    // Clear the viewer's rate window and cached expiry so a minute-boundary crossing cannot make
+    // the zero-I/O sweep due during this assertion.
+    drizzle(state.storage).delete(relayRates).run();
+    relay.nextRateExpiryAt = null;
+    const queries = vi.spyOn(state.storage.sql, 'exec');
+    const socketReads = vi.spyOn(state, 'getWebSockets');
+    try {
+      relay.sweep();
+      await relay.schedule();
+      expect(queries).not.toHaveBeenCalled();
+      expect(socketReads).not.toHaveBeenCalled();
+    } finally {
+      queries.mockRestore();
+      socketReads.mockRestore();
+    }
+  });
+});
+
+it('batches mailbox replay updates in bounded chunks of at most 90 commands', async () => {
+  const fixture = await setup();
+  const now = Date.now();
+  await runInDurableObject(fixture.stub, (_instance, state) => {
+    const db = drizzle(state.storage);
+    for (let i = 0; i < 95; i++)
+      db.insert(relayCommands)
+        .values({
+          command_id: `chunk-${i}`,
+          from: fixture.principal.userID,
+          type: 'send_message',
+          payload: JSON.stringify({ index: i }),
+          bytes: 4,
+          live_only: false,
+          created_at: now,
+          expires_at: now + LIVE_LIMITS.mailboxDefaultMs,
+          delivered_at: null,
+          status: 'queued',
+          finished_at: null,
+        })
+        .run();
+  });
+  const statements = await recordStatements(fixture.stub);
+  const runner = await fixture.connect('runner');
+  for (let i = 0; i < 95; i++) {
+    expect((await runner.next('send_message')).body).toMatchObject({ commandID: `chunk-${i}` });
+  }
+  const delivery = statements().filter(recordsDelivery);
+  expect(delivery).toHaveLength(2);
+  expect(delivery.every(statement => (statement.match(/\?/g) ?? []).length <= 92)).toBe(true);
+  await runInDurableObject(fixture.stub, (_instance, state) => {
+    const rows = drizzle(state.storage).select().from(relayCommands).all();
+    expect(rows.every(row => row.status === 'delivered' && row.delivered_at !== null)).toBe(true);
+  });
+});
+
+it('stops a batched mailbox hand-off at the failing command without recording unsent rows', async () => {
+  const fixture = await setup();
+  const now = Date.now();
+  await runInDurableObject(fixture.stub, (_instance, state) => {
+    const db = drizzle(state.storage);
+    for (const commandID of ['batch-1', 'batch-2', 'batch-3'])
+      db.insert(relayCommands)
+        .values({
+          command_id: commandID,
+          from: fixture.principal.userID,
+          type: 'send_message',
+          payload: JSON.stringify({ commandID }),
+          bytes: 4,
+          live_only: false,
+          created_at: now,
+          expires_at: now + LIVE_LIMITS.mailboxDefaultMs,
+          delivered_at: null,
+          status: 'queued',
+          finished_at: null,
+        })
+        .run();
+  });
+  const runnerToken = await fixture.ticket('runner');
+  const originalSend = WebSocket.prototype.send;
+  const seen: string[] = [];
+  const closed = Promise.withResolvers<CloseEvent>();
+  await runInDurableObject(fixture.stub, async instance => {
+    const failing = vi.spyOn(WebSocket.prototype, 'send').mockImplementation(function (
+      this: WebSocket,
+      raw
+    ) {
+      if (typeof raw === 'string') {
+        seen.push(raw);
+        if (raw.includes('batch-2')) throw new Error('Synthetic mid-batch transport failure');
+      }
+      originalSend.call(this, raw);
+    });
+    try {
+      const response = await instance.fetch(
+        new Request('https://relay.test/', {
+          headers: { upgrade: 'websocket', authorization: `Bearer ${runnerToken}` },
+        })
+      );
+      expect(response.status).toBe(101);
+      if (!response.webSocket) throw new Error('Runner did not upgrade');
+      response.webSocket.addEventListener('close', closed.resolve, { once: true });
+      response.webSocket.accept();
+    } finally {
+      failing.mockRestore();
+    }
+  });
+  expect((await closed.promise).code).toBe(1011);
+  expect(seen.some(raw => raw.includes('batch-1'))).toBe(true);
+  expect(seen.some(raw => raw.includes('batch-3'))).toBe(false);
+  await runInDurableObject(fixture.stub, (_instance, state) => {
+    const rows = drizzle(state.storage)
+      .select()
+      .from(relayCommands)
+      .all()
+      .map(row => ({ commandID: row.command_id, status: row.status, delivered: row.delivered_at }));
+    expect(rows).toEqual([
+      { commandID: 'batch-1', status: 'delivered', delivered: expect.any(Number) },
+      { commandID: 'batch-2', status: 'queued', delivered: null },
+      { commandID: 'batch-3', status: 'queued', delivered: null },
+    ]);
+  });
+});
+
+it('commits already-sent mailbox commands before runner close cleanup on mid-batch failure', async () => {
+  const fixture = await setup();
+  const controller = await fixture.connect('controller');
+  const observed: Array<{ type: string; body: unknown }> = [];
+  const onMessage = (event: MessageEvent) => {
+    const frame = liveEnvelopeSchema.parse(JSON.parse(String(event.data)));
+    observed.push({ type: frame.type, body: frame.body });
+  };
+  controller.ws.addEventListener('message', onMessage);
+  const now = Date.now();
+  await runInDurableObject(fixture.stub, (_instance, state) => {
+    const db = drizzle(state.storage);
+    for (const item of [
+      { commandID: 'live-1', liveOnly: true },
+      { commandID: 'live-2', liveOnly: true },
+      { commandID: 'durable-3', liveOnly: false },
+    ]) {
+      db.insert(relayCommands)
+        .values({
+          command_id: item.commandID,
+          from: fixture.principal.userID,
+          type: 'send_message',
+          payload: JSON.stringify({ commandID: item.commandID }),
+          bytes: 8,
+          live_only: item.liveOnly,
+          created_at: now,
+          expires_at: now + LIVE_LIMITS.mailboxDefaultMs,
+          delivered_at: null,
+          status: 'queued',
+          finished_at: null,
+        })
+        .run();
+    }
+  });
+  const runnerToken = await fixture.ticket('runner');
+  const originalSend = WebSocket.prototype.send;
+  const closed = Promise.withResolvers<CloseEvent>();
+  await runInDurableObject(fixture.stub, async instance => {
+    const failing = vi.spyOn(WebSocket.prototype, 'send').mockImplementation(function (
+      this: WebSocket,
+      raw
+    ) {
+      if (typeof raw === 'string' && raw.includes('"channel":"commands"') && raw.includes('live-2'))
+        throw new Error('Synthetic mid-batch live-only transport failure');
+      originalSend.call(this, raw);
+    });
+    try {
+      const response = await instance.fetch(
+        new Request('https://relay.test/', {
+          headers: { upgrade: 'websocket', authorization: `Bearer ${runnerToken}` },
+        })
+      );
+      expect(response.status).toBe(101);
+      if (!response.webSocket) throw new Error('Runner did not upgrade');
+      response.webSocket.addEventListener('close', closed.resolve, { once: true });
+      response.webSocket.accept();
+    } finally {
+      failing.mockRestore();
+    }
+  });
+  expect((await closed.promise).code).toBe(1011);
+  // Wait for the final runner_status frame to arrive on the controller socket.
+  expect((await controller.next('runner_status')).body).toEqual({ runnerConnected: false });
+  controller.ws.removeEventListener('message', onMessage);
+  expect(observed).toEqual([
+    { type: 'command_status', body: { commandID: 'live-1', status: 'delivered' } },
+    { type: 'command_status', body: { commandID: 'live-2', status: 'expired' } },
+    { type: 'runner_status', body: { runnerConnected: false } },
+  ]);
+  await runInDurableObject(fixture.stub, (_instance, state) => {
+    const rows = drizzle(state.storage)
+      .select()
+      .from(relayCommands)
+      .all()
+      .map(row => ({
+        commandID: row.command_id,
+        status: row.status,
+        delivered: row.delivered_at !== null,
+        hasPayload: row.payload !== null,
+      }));
+    expect(rows).toEqual([
+      { commandID: 'live-1', status: 'delivered', delivered: true, hasPayload: false },
+      { commandID: 'live-2', status: 'expired', delivered: false, hasPayload: false },
+      { commandID: 'durable-3', status: 'queued', delivered: false, hasPayload: true },
+    ]);
+  });
+});
+
+it('removes failed control sockets from attachment caches and prunes stale entries on sweep', async () => {
+  const fixture = await setup();
+  const viewer = await fixture.connect('viewer');
+  const closed = whenClosed(viewer.ws);
+  await runInDurableObject(fixture.stub, async (instance, state) => {
+    const db = drizzle(state.storage);
+    const server = relaySocket(state, attachment => attachment.ticket.role === 'viewer');
+    const relay = instance as unknown as {
+      attachments: Map<WebSocket, unknown>;
+      earliestSocketExpAt: number | null;
+      earliestViewerExpAt: number | null;
+      earliestReauthAt: number | null;
+      watchSerial: Promise<void>;
+      sweep: (force?: boolean) => void;
+      schedule: () => Promise<void>;
+    };
+    await relay.watchSerial;
+    db.delete(relayRates).where(gte(relayRates.count, 0)).run();
+    db.delete(relayWatches).where(gte(relayWatches.user_id, '')).run();
+    // Place the viewer inside the reauth window so alarm() sends reauth_required.
+    setSocketExpiry(instance, state, Math.floor(Date.now() / 1000) + 5);
+    const failing = vi.spyOn(server, 'send').mockImplementation(() => {
+      throw new Error('Synthetic control transport failure');
+    });
+    try {
+      await instance.alarm();
+    } finally {
+      failing.mockRestore();
+    }
+    expect(relay.attachments.size).toBe(0);
+    expect(relay.earliestSocketExpAt).toBeNull();
+    expect(relay.earliestViewerExpAt).toBeNull();
+    expect(relay.earliestReauthAt).toBeNull();
+    // Alarm must not enter a 1ms loop for the failed socket; only the 75s watch refresh remains
+    // until watch(false) completes.
+    const scheduledAfterFailure = await state.storage.getAlarm();
+    expect(scheduledAfterFailure === null || scheduledAfterFailure > Date.now() + 10_000).toBe(
+      true
+    );
+    await relay.watchSerial;
+    await relay.schedule();
+    expect(await state.storage.getAlarm()).toBeNull();
+  });
+  expect((await closed).code).toBe(1011);
+
+  // Verify sweep() prunes stale attachment entries not present in ctx.getWebSockets() and restores
+  // the zero-I/O gate once pruned.
+  const staleFixture = await setup();
+  await staleFixture.connect('runner');
+  await runInDurableObject(staleFixture.stub, async (instance, state) => {
+    const relay = instance as unknown as {
+      attachments: Map<WebSocket, unknown>;
+      earliestSocketExpAt: number | null;
+      recomputeSocketDeadlines: () => void;
+      sweep: (force?: boolean) => void;
+      schedule: () => Promise<void>;
+    };
+    const fakeSocket = {} as WebSocket;
+    relay.attachments.set(fakeSocket, {
+      ticket: {
+        version: 1,
+        aud: 'session-relay',
+        env: 'test',
+        tenant: staleFixture.principal.tenant,
+        sessionID: staleFixture.sessionID,
+        userID: staleFixture.principal.userID,
+        role: 'viewer',
+        exp: Math.floor(Date.now() / 1000) - 10,
+        iat: Math.floor(Date.now() / 1000) - 60,
+      },
+      subscribed: false,
+      reauthNotified: false,
+      closed: false,
+    });
+    relay.recomputeSocketDeadlines();
+    expect(relay.earliestSocketExpAt).not.toBeNull();
+    relay.sweep();
+    expect(relay.attachments.has(fakeSocket)).toBe(false);
+    expect(relay.earliestSocketExpAt).toBeGreaterThan(Date.now());
+    const queries = vi.spyOn(state.storage.sql, 'exec');
+    const socketReads = vi.spyOn(state, 'getWebSockets');
+    try {
+      relay.sweep();
+      await relay.schedule();
+      expect(queries).not.toHaveBeenCalled();
+      expect(socketReads).not.toHaveBeenCalled();
+    } finally {
+      queries.mockRestore();
+      socketReads.mockRestore();
+    }
+  });
 });
 
 it('rejects offline liveOnly commands and clears delivered payloads without replaying after disconnection', async () => {
@@ -1565,6 +2156,165 @@ it('rebuilds attachment caches from hibernation metadata and keeps subscription/
   });
 });
 
+it('recomputes cached socket deadlines when persisting a live attachment rejects', async () => {
+  const fixture = await setup();
+  await fixture.connect('viewer');
+  await runInDurableObject(fixture.stub, (instance, state) => {
+    const relay = instance as unknown as {
+      attachments: Map<
+        WebSocket,
+        { ticket: { exp: number }; reauthNotified: boolean; closed: boolean }
+      >;
+      earliestViewerExpAt: number | null;
+      earliestReauthAt: number | null;
+      saveAttachment: (ws: WebSocket, state: unknown) => boolean;
+    };
+    const ws = state.getWebSockets()[0];
+    const attachment = ws && relay.attachments.get(ws);
+    if (!ws || !attachment) throw new Error('Missing viewer attachment');
+    vi.spyOn(ws, 'serializeAttachment').mockImplementation(() => {
+      throw new Error('Socket closed during attachment persistence');
+    });
+    const exp = Math.floor(Date.now() / 1000) + 120;
+    attachment.ticket.exp = exp;
+    attachment.reauthNotified = true;
+    expect(relay.saveAttachment(ws, attachment)).toBe(false);
+    expect(relay.earliestViewerExpAt).toBe(exp * 1000);
+    expect(relay.earliestReauthAt).toBeNull();
+  });
+});
+
+it('hydrates hibernated sockets before sweeping, broadcasting, and scheduling', async () => {
+  const fixture = await setup();
+  await fixture.connect('runner');
+  const viewer = await fixture.connect('viewer');
+  await subscribe(viewer);
+  const now = Date.now();
+  await runInDurableObject(fixture.stub, async (instance, state) => {
+    const db = drizzle(state.storage);
+    db.insert(relayCommands)
+      .values({
+        command_id: 'cold-live-only',
+        from: fixture.principal.userID,
+        type: 'send_message',
+        payload: JSON.stringify({ cold: true }),
+        bytes: 12,
+        live_only: true,
+        created_at: now,
+        expires_at: now + LIVE_LIMITS.mailboxDefaultMs,
+        delivered_at: null,
+        status: 'queued',
+        finished_at: null,
+      })
+      .run();
+    const relay = instance as unknown as {
+      attachments: Map<WebSocket, unknown>;
+      socketsHydrated: boolean;
+      earliestSocketExpAt: number | null;
+      earliestViewerExpAt: number | null;
+      earliestReauthAt: number | null;
+      runnerConnected: boolean;
+      hasWatches: boolean | undefined;
+      nextCommandExpiryAt: number | null | undefined;
+      nextReceiptExpiryAt: number | null | undefined;
+      nextRateExpiryAt: number | null | undefined;
+      hasLiveOnlyPayload: boolean | undefined;
+      sweep: () => void;
+      schedule: () => Promise<void>;
+      broadcastControl: (type: string, body: unknown) => void;
+    };
+    const resetCaches = () => {
+      relay.attachments.clear();
+      relay.socketsHydrated = false;
+      relay.earliestSocketExpAt = null;
+      relay.earliestViewerExpAt = null;
+      relay.earliestReauthAt = null;
+      relay.runnerConnected = false;
+      relay.hasWatches = undefined;
+      relay.nextCommandExpiryAt = undefined;
+      relay.nextReceiptExpiryAt = undefined;
+      relay.nextRateExpiryAt = undefined;
+      relay.hasLiveOnlyPayload = undefined;
+    };
+
+    resetCaches();
+    const viewerServer = relaySocket(state, attachment => attachment.ticket.role === 'viewer');
+    const frames: string[] = [];
+    captureRelaySend(viewerServer, frames);
+    relay.broadcastControl('runner_status', { runnerConnected: true });
+    const frame = liveEnvelopeSchema.parse(JSON.parse(frames[0] ?? '{}'));
+    expect(frame).toMatchObject({ channel: 'control', type: 'runner_status' });
+
+    resetCaches();
+    relay.sweep();
+    const command = db
+      .select()
+      .from(relayCommands)
+      .where(eq(relayCommands.command_id, 'cold-live-only'))
+      .get();
+    expect(command).toMatchObject({ status: 'queued' });
+
+    db.delete(relayCommands).where(gte(relayCommands.ordinal, 0)).run();
+    db.delete(relayWatches).where(gte(relayWatches.user_id, '')).run();
+    resetCaches();
+    await relay.schedule();
+    expect(relay.earliestViewerExpAt).not.toBeNull();
+    expect(await state.storage.getAlarm()).not.toBeNull();
+  });
+
+  const offline = await setup();
+  await runInDurableObject(offline.stub, (instance, state) => {
+    const db = drizzle(state.storage);
+    db.insert(relayCommands)
+      .values({
+        command_id: 'offline-live-only',
+        from: offline.principal.userID,
+        type: 'send_message',
+        payload: JSON.stringify({ cold: true }),
+        bytes: 12,
+        live_only: true,
+        created_at: now,
+        expires_at: now + LIVE_LIMITS.mailboxDefaultMs,
+        delivered_at: null,
+        status: 'queued',
+        finished_at: null,
+      })
+      .run();
+    const relay = instance as unknown as {
+      attachments: Map<WebSocket, unknown>;
+      socketsHydrated: boolean;
+      earliestSocketExpAt: number | null;
+      earliestViewerExpAt: number | null;
+      earliestReauthAt: number | null;
+      runnerConnected: boolean;
+      hasWatches: boolean | undefined;
+      nextCommandExpiryAt: number | null | undefined;
+      nextReceiptExpiryAt: number | null | undefined;
+      nextRateExpiryAt: number | null | undefined;
+      hasLiveOnlyPayload: boolean | undefined;
+      sweep: () => void;
+    };
+    relay.attachments.clear();
+    relay.socketsHydrated = false;
+    relay.earliestSocketExpAt = null;
+    relay.earliestViewerExpAt = null;
+    relay.earliestReauthAt = null;
+    relay.runnerConnected = false;
+    relay.hasWatches = undefined;
+    relay.nextCommandExpiryAt = undefined;
+    relay.nextReceiptExpiryAt = undefined;
+    relay.nextRateExpiryAt = undefined;
+    relay.hasLiveOnlyPayload = undefined;
+    relay.sweep();
+    const command = db
+      .select()
+      .from(relayCommands)
+      .where(eq(relayCommands.command_id, 'offline-live-only'))
+      .get();
+    expect(command).toMatchObject({ status: 'expired', payload: null });
+  });
+});
+
 it('retains watch renewal debt when a viewer reconnects during watch(false)', async () => {
   const fixture = await setup();
   await fixture.connect('viewer');
@@ -1696,6 +2446,160 @@ it('keeps watch stop debt until watch(false) succeeds after a stale watch(true)'
   });
 });
 
+it('refreshes an active viewer watch after a due alarm wakes a reconstructed relay', async () => {
+  const fixture = await setup();
+  const viewer = await fixture.connect('viewer');
+  await runInDurableObject(fixture.stub, async (instance, state) => {
+    const relay = instance as unknown as { watchSerial: Promise<void> };
+    await relay.watchSerial;
+    // Force the persisted watch deadline due before reconstructing the object.
+    await state.storage.put('watchRefreshAt', Date.now() - 1);
+  });
+  const calls: boolean[] = [];
+  let persistedBeforeDispatch: number | undefined;
+  await runInDurableObject(fixture.stub, async (_instance, state) => {
+    const restored = await reconstructRelay(state);
+    const exposed = restored as unknown as { env: Env; watchSerial: Promise<void> };
+    const originalEnv = exposed.env;
+    exposed.env = {
+      ...originalEnv,
+      SESSION_PRESENCE_DO: presenceWatchStub(
+        originalEnv.SESSION_PRESENCE_DO,
+        calls,
+        async watching => {
+          if (watching) {
+            persistedBeforeDispatch = await state.storage.get<number>('watchRefreshAt');
+          }
+        }
+      ),
+    };
+    try {
+      await restored.alarm();
+      await exposed.watchSerial;
+    } finally {
+      exposed.env = originalEnv;
+    }
+  });
+  expect(calls).toEqual([true]);
+  expect(persistedBeforeDispatch).toBeGreaterThan(Date.now());
+  expect(viewer.ws.readyState).toBe(WebSocket.OPEN);
+});
+
+it('retries failed watch(false) cleanup on wake and clears the persisted deadline and alarm', async () => {
+  const fixture = await setup();
+  await fixture.connect('viewer');
+  vi.spyOn(console, 'error').mockImplementation(() => {});
+  const failedCalls: boolean[] = [];
+  await runInDurableObject(fixture.stub, async (instance, state) => {
+    const relay = instance as unknown as { env: Env; watchSerial: Promise<void> };
+    await relay.watchSerial;
+    const originalEnv = relay.env;
+    relay.env = {
+      ...originalEnv,
+      SESSION_PRESENCE_DO: presenceWatchStub(
+        originalEnv.SESSION_PRESENCE_DO,
+        failedCalls,
+        watching => {
+          if (!watching) throw new Error('Synthetic presence outage');
+        }
+      ),
+    };
+    try {
+      const server = relaySocket(state, attachment => attachment.ticket.role === 'viewer');
+      await instance.webSocketClose(server, 1000, 'Viewer left', true);
+      await relay.watchSerial;
+      expect(failedCalls).toEqual([false]);
+      expect(drizzle(state.storage).select().from(relayWatches).all()).toHaveLength(1);
+      // Remove unrelated deadlines and simulate hibernating until the watch deadline is due.
+      drizzle(state.storage).delete(relayRates).where(gte(relayRates.count, 0)).run();
+      await state.storage.put('watchRefreshAt', Date.now() - 1);
+    } finally {
+      relay.env = originalEnv;
+    }
+  });
+  const calls: boolean[] = [];
+  await runInDurableObject(fixture.stub, async (_instance, state) => {
+    const restored = await reconstructRelay(state);
+    const exposed = restored as unknown as { env: Env; watchSerial: Promise<void> };
+    const originalEnv = exposed.env;
+    exposed.env = {
+      ...originalEnv,
+      SESSION_PRESENCE_DO: presenceWatchStub(originalEnv.SESSION_PRESENCE_DO, calls),
+    };
+    try {
+      await restored.alarm();
+      await exposed.watchSerial;
+      expect(calls).toEqual([false]);
+      expect(drizzle(state.storage).select().from(relayWatches).all()).toEqual([]);
+      expect(await state.storage.get('watchRefreshAt')).toBeUndefined();
+      expect(await state.storage.getAlarm()).toBeNull();
+    } finally {
+      exposed.env = originalEnv;
+    }
+  });
+});
+
+it('treats pre-existing watch rows without a persisted deadline as due on the next alarm', async () => {
+  const fixture = await setup();
+  await runInDurableObject(fixture.stub, async (_instance, state) => {
+    await state.storage.delete('watchRefreshAt');
+    drizzle(state.storage)
+      .insert(relayWatches)
+      .values({
+        user_id: fixture.principal.userID,
+        tenant: fixture.principal.tenant,
+        session_id: fixture.sessionID,
+      })
+      .run();
+  });
+  const calls: boolean[] = [];
+  await runInDurableObject(fixture.stub, async (_instance, state) => {
+    const restored = await reconstructRelay(state);
+    const exposed = restored as unknown as { env: Env; watchSerial: Promise<void> };
+    const originalEnv = exposed.env;
+    exposed.env = {
+      ...originalEnv,
+      SESSION_PRESENCE_DO: presenceWatchStub(originalEnv.SESSION_PRESENCE_DO, calls),
+    };
+    try {
+      await restored.alarm();
+      await exposed.watchSerial;
+      expect(calls).toEqual([false]);
+      expect(drizzle(state.storage).select().from(relayWatches).all()).toEqual([]);
+      expect(await state.storage.get('watchRefreshAt')).toBeUndefined();
+      expect(await state.storage.getAlarm()).toBeNull();
+    } finally {
+      exposed.env = originalEnv;
+    }
+  });
+});
+
+it('does not refresh watches when an early alarm fires before the persisted deadline', async () => {
+  const fixture = await setup();
+  await fixture.connect('viewer');
+  const calls: boolean[] = [];
+  await runInDurableObject(fixture.stub, async (instance, state) => {
+    const relay = instance as unknown as { watchSerial: Promise<void> };
+    await relay.watchSerial;
+    const before = await state.storage.get<number>('watchRefreshAt');
+    const restored = await reconstructRelay(state);
+    const exposed = restored as unknown as { env: Env; watchSerial: Promise<void> };
+    const originalEnv = exposed.env;
+    exposed.env = {
+      ...originalEnv,
+      SESSION_PRESENCE_DO: presenceWatchStub(originalEnv.SESSION_PRESENCE_DO, calls),
+    };
+    try {
+      await restored.alarm();
+      await exposed.watchSerial;
+      expect(calls).toEqual([]);
+      expect(await state.storage.get<number>('watchRefreshAt')).toBe(before);
+    } finally {
+      exposed.env = originalEnv;
+    }
+  });
+});
+
 it('contains a failed raw replay send, closes that viewer, and still schedules cleanup', async () => {
   const fixture = await setup();
   const runner = await fixture.connect('runner');
@@ -1773,3 +2677,142 @@ it.each(['invalid', 'closed', 'deserialize-throws'] as const)(
     expect((await closed).code).toBe(corruption === 'closed' ? 1000 : 1008);
   }
 );
+
+it('rejects reconstructed attachments whose ticket exceeds the canonical lifetime', async () => {
+  const fixture = await setup();
+  const viewer = await fixture.connect('viewer');
+  const closed = whenClosed(viewer.ws);
+  await runInDurableObject(fixture.stub, async (_instance, state) => {
+    const server = state.getWebSockets()[0];
+    if (!server) throw new Error('Missing native viewer socket');
+    const saved = server.deserializeAttachment() as {
+      ticket: { exp: number; iat: number };
+    };
+    server.serializeAttachment({
+      ...saved,
+      ticket: { ...saved.ticket, iat: saved.ticket.exp - 121 },
+    });
+    const initialize = vi.spyOn(state, 'blockConcurrencyWhile');
+    try {
+      const restored = new SessionRelayDO(state, testEnv);
+      const initialization = initialize.mock.results.at(-1);
+      if (initialization?.type !== 'return')
+        throw new Error('Relay initialization was not captured');
+      await initialization.value;
+      const cache = restored as unknown as { attachments: Map<WebSocket, unknown> };
+      expect(cache.attachments.size).toBe(0);
+    } finally {
+      initialize.mockRestore();
+    }
+  });
+  expect((await closed).code).toBe(1008);
+});
+
+it.each([1004, 0])('normalizes a peer close code the wire rejects: %i', async code => {
+  const fixture = await setup();
+  const runner = await fixture.connect('runner');
+  const closed = whenClosed(runner.ws);
+  await runInDurableObject(fixture.stub, (instance, state) =>
+    instance.webSocketClose(
+      relaySocket(state, attachment => attachment.ticket.role === 'runner'),
+      code,
+      'Peer sent a reserved code',
+      false
+    )
+  );
+  expect((await closed).code).toBe(1000);
+});
+
+it('cuts an over-long peer close reason on a character boundary', async () => {
+  const fixture = await setup();
+  const runner = await fixture.connect('runner');
+  const closed = whenClosed(runner.ws);
+  await runInDurableObject(fixture.stub, (instance, state) =>
+    instance.webSocketClose(
+      relaySocket(state, attachment => attachment.ticket.role === 'runner'),
+      1000,
+      '🎉'.repeat(50),
+      false
+    )
+  );
+  const event = await closed;
+  expect(event.code).toBe(1000);
+  const bytes = new TextEncoder().encode(event.reason).length;
+  expect(bytes).toBeGreaterThan(0);
+  expect(bytes).toBeLessThanOrEqual(123);
+});
+
+it('finishes relay cleanup when the transport close throws', async () => {
+  const fixture = await setup();
+  const runner = await fixture.connect('runner');
+  const closed = whenClosed(runner.ws);
+  await runInDurableObject(fixture.stub, async (instance, state) => {
+    const server = relaySocket(state, attachment => attachment.ticket.role === 'runner');
+    const realClose = server.close.bind(server);
+    server.close = () => {
+      throw new Error('Synthetic already-closed transport');
+    };
+    try {
+      await expect(instance.webSocketClose(server, 1000, 'gone', false)).resolves.toBeUndefined();
+    } finally {
+      server.close = realClose;
+      realClose(1000, 'Test finished');
+    }
+  });
+  await closed;
+});
+
+it('skips the migrator when the relay schema already holds the newest entry', async () => {
+  const fixture = await setup();
+  const statements = await runInDurableObject(fixture.stub, async (_instance, state) => {
+    const exec = vi.spyOn(state.storage.sql, 'exec');
+    const initialize = vi.spyOn(state, 'blockConcurrencyWhile');
+    try {
+      new SessionRelayDO(state, testEnv);
+      const initialization = initialize.mock.results.at(-1);
+      if (initialization?.type !== 'return')
+        throw new Error('Relay initialization was not captured');
+      await initialization.value;
+      return exec.mock.calls.map(([statement]) => String(statement));
+    } finally {
+      exec.mockRestore();
+      initialize.mockRestore();
+    }
+  });
+  const migrationTable = statements.filter(statement => statement.includes('__drizzle_migrations'));
+  expect(migrationTable).toHaveLength(1);
+  expect(migrationTable[0]).toMatch(/^select created_at from __drizzle_migrations/i);
+});
+
+it('runs the migrator when the relay schema is absent', async () => {
+  const principal = personal(`relay-${crypto.randomUUID()}`);
+  const stub = getRelayStub(testEnv, principal.tenant, newSessionID());
+  const statements = await runInDurableObject(stub, async (_instance, state) => {
+    for (const table of [
+      'relay_state',
+      'relay_commands',
+      'relay_rates',
+      'relay_watches',
+      '__drizzle_migrations',
+    ])
+      state.storage.sql.exec(`DROP TABLE IF EXISTS ${table}`);
+    const exec = vi.spyOn(state.storage.sql, 'exec');
+    const initialize = vi.spyOn(state, 'blockConcurrencyWhile');
+    try {
+      new SessionRelayDO(state, testEnv);
+      const initialization = initialize.mock.results.at(-1);
+      if (initialization?.type !== 'return')
+        throw new Error('Relay initialization was not captured');
+      await initialization.value;
+      return exec.mock.calls.map(([statement]) => String(statement));
+    } finally {
+      exec.mockRestore();
+      initialize.mockRestore();
+    }
+  });
+  expect(
+    statements.some(
+      statement => /create table/i.test(statement) && statement.includes('relay_state')
+    )
+  ).toBe(true);
+});

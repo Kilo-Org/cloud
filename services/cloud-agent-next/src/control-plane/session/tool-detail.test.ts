@@ -1,6 +1,94 @@
 import { expect, it } from 'vitest';
+import {
+  cloudToolPartDetailInputSchema as sdkToolPartDetailInputSchema,
+  cloudToolPartDetailWireSchema as sdkToolPartDetailWireSchema,
+} from '@kilocode/cloud-agent-sdk/tool-part-detail';
+import {
+  cloudToolPartDetailWireSchema,
+  toolPartDetailRequestSchema,
+} from '@kilocode/session-ingest-contracts';
 import type { SessionEventQueries } from './event-queries.js';
-import { MAX_TOOL_DETAIL_BYTES, readToolPartDetail } from './tool-detail.js';
+import {
+  MAX_TOOL_DETAIL_BYTES,
+  readToolPartDetail,
+  toolPartDetailInputSchema,
+} from './tool-detail.js';
+
+it('shares the tool-part detail request and response contracts with clients', () => {
+  const request = {
+    kiloSessionId: 'ses_12345678901234567890123456',
+    messageId: 'msg_1',
+    partId: 'prt_1',
+    callId: 'call_1',
+  };
+  expect(toolPartDetailRequestSchema.parse(request)).toEqual(request);
+  expect(toolPartDetailInputSchema.safeParse(request).success).toBe(true);
+  const sdkRequest = {
+    sessionId: 'workspace_11111111-1111-4111-8111-111111111111',
+    ...request,
+  };
+  expect(sdkToolPartDetailInputSchema.parse(sdkRequest)).toEqual(sdkRequest);
+  expect(
+    sdkToolPartDetailInputSchema.safeParse({ ...sdkRequest, sessionId: 'legacy-session' }).success
+  ).toBe(false);
+  expect(
+    toolPartDetailInputSchema.safeParse({
+      ...request,
+      expectedRootKiloSessionId: request.kiloSessionId,
+    }).success
+  ).toBe(true);
+  expect(toolPartDetailInputSchema.safeParse({ ...request, unexpected: true }).success).toBe(false);
+  for (const detail of [
+    {
+      kind: 'found',
+      source: { version: 'v1' },
+      revision: 1,
+      part: {},
+    },
+    {
+      kind: 'found',
+      source: {
+        version: 'v2',
+        session: {
+          id: request.kiloSessionId,
+          location: { directory: '/workspace/app' },
+          time: { created: 1, updated: 2 },
+        },
+      },
+      revision: 1,
+      message: {},
+    },
+    { kind: 'not_found' },
+    { kind: 'too_large', bytes: 0 },
+  ]) {
+    expect(cloudToolPartDetailWireSchema.safeParse(detail).success).toBe(true);
+    expect(sdkToolPartDetailWireSchema.safeParse(detail).success).toBe(true);
+  }
+  expect(
+    sdkToolPartDetailWireSchema.safeParse({
+      kind: 'found',
+      source: { version: 'v1' },
+      revision: 1,
+    }).success
+  ).toBe(false);
+  expect(
+    sdkToolPartDetailWireSchema.safeParse({
+      kind: 'found',
+      source: {
+        version: 'v2',
+        session: {
+          id: request.kiloSessionId,
+          location: { directory: '/workspace/app' },
+          time: { created: 1, updated: 2 },
+        },
+      },
+      revision: 1,
+    }).success
+  ).toBe(false);
+  expect(cloudToolPartDetailWireSchema.safeParse({ kind: 'too_large', bytes: -1 }).success).toBe(
+    false
+  );
+});
 
 it('accepts native details that fit after projecting sibling tools in a larger stored message', () => {
   const sessionId = 'workspace_11111111-1111-4111-8111-111111111111';

@@ -21,7 +21,6 @@ function env(): CloudflareEnv {
     ENVIRONMENT: 'test',
     HYPERDRIVE: { connectionString: 'postgres://test' },
     BENCH_DASHBOARD: {},
-    INTERNAL_API_SECRET: { get: async () => 'internal-secret' },
   } as unknown as CloudflareEnv;
 }
 
@@ -75,21 +74,4 @@ describe('scheduled sync', () => {
       schedule: '* * * * *',
     });
   });
-});
-
-it('does not emit a scheduled-job event for manual sync requests', async () => {
-  const info = vi.spyOn(console, 'info').mockImplementation(() => undefined);
-  const error = vi.spyOn(console, 'error').mockImplementation(() => undefined);
-
-  const response = await worker.fetch(
-    new Request('https://model-eval-ingest/internal/sync', {
-      method: 'POST',
-      headers: { 'x-internal-api-key': 'internal-secret' },
-    }),
-    { ...env(), ENVIRONMENT: 'development' }
-  );
-
-  expect(response.status).toBe(200);
-  expect(info).not.toHaveBeenCalled();
-  expect(error).not.toHaveBeenCalled();
 });

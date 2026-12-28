@@ -5,7 +5,7 @@ import type { PreviewProviderCoordinates } from '../../src/control-plane/sandbox
 import { previewLabel } from '../../src/preview/host.js';
 import { handlePreviewRequest, type PreviewRouteDeps } from '../../src/preview/route.js';
 import { fetchPreviewUpstream } from '../../src/preview/upstreams.js';
-import { PREVIEW_COOKIE_NAME } from '../../src/shared/preview-headers.js';
+import { PREVIEW_HOST_COOKIE_NAME } from '../../src/shared/preview-headers.js';
 import { PREVIEW_TUNNEL_MAX_HTTP_STREAMS } from '../../src/shared/preview-tunnel-protocol.js';
 import type { Env } from '../../src/types.js';
 import {
@@ -27,7 +27,7 @@ afterEach(async () => {
 
 const SESSION_ID = 'workspace_33333333-3333-4333-8333-333333333333';
 const PORT = 5173;
-const ORIGIN = `http://${previewLabel(SESSION_ID, PORT)}.preview.test`;
+const ORIGIN = `https://${previewLabel(SESSION_ID, PORT)}.preview.test`;
 const routeEnv = { ...env, PREVIEW_HOST_SUFFIX: 'preview.test' } as unknown as Env;
 
 type RouteTunnel = { peer: TunnelPeer; deps: PreviewRouteDeps; cookie: string };
@@ -37,7 +37,7 @@ async function routeTunnel(): Promise<RouteTunnel> {
   const peer = await connectTunnelPeer(previewTunnelStub(sandboxId, allocationId), allocationId);
   const coordinates: PreviewProviderCoordinates = {
     transport: 'wrapper-tunnel',
-    provider: 'vercel',
+    provider: 'aws-ec2',
     logicalSandboxId: sandboxId,
     allocationRef: allocationId,
   };
@@ -65,7 +65,7 @@ async function routeTunnel(): Promise<RouteTunnel> {
     },
     secret
   );
-  return { peer, deps, cookie: `${PREVIEW_COOKIE_NAME}=${token}` };
+  return { peer, deps, cookie: `${PREVIEW_HOST_COOKIE_NAME}=${token}` };
 }
 
 function browserRequest(tunnel: RouteTunnel, path: string, init: RequestInit = {}): Request {
@@ -88,13 +88,13 @@ describe('preview route through the wrapper tunnel', () => {
       ['location', `http://localhost:${PORT}/login`],
       ['set-cookie', 'a=1; Domain=example.com; Secure; Path=/'],
       ['set-cookie', 'b=2; Path=/'],
-      ['set-cookie', `${PREVIEW_COOKIE_NAME}=forged; Path=/`],
+      ['set-cookie', `${PREVIEW_HOST_COOKIE_NAME}=forged; Path=/`],
       ['x-frame-options', 'ALLOWALL'],
     ]);
     const response = await pending;
     expect(response.status).toBe(302);
     expect(response.headers.get('location')).toBe(`${ORIGIN}/login`);
-    expect(response.headers.getSetCookie()).toEqual(['a=1; Path=/', 'b=2; Path=/']);
+    expect(response.headers.getSetCookie()).toEqual(['a=1; Secure; Path=/', 'b=2; Path=/']);
     expect(response.headers.get('content-security-policy')).toContain("frame-ancestors 'none'");
     expect(response.headers.get('x-frame-options')).toBe('DENY');
     expect(await response.text()).toBe('moved');

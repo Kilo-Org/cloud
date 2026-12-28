@@ -2,12 +2,14 @@ import 'server-only';
 import { createHmac, hkdfSync } from 'node:crypto';
 import { isIP } from 'node:net';
 import { eq, sql, type SQL } from 'drizzle-orm';
+import { ipv4MappedAddress, parseIPv6 } from '@kilocode/worker-utils/client-geo';
 import * as z from 'zod';
 import { kilocode_users } from '@kilocode/db/schema';
 import { readNextAuthSecret } from '@kilocode/web-shared/lib/tokens';
 import { db } from '@kilocode/web-shared/lib/drizzle';
 import { callerAddressOrNull } from '@/lib/auth/caller-address';
 import { getPostgresErrorCode } from '@/lib/db-errors';
+import { isBlockedAccount } from '@kilocode/web-shared/lib/user/account-status';
 
 /**
  * Sign-in context detection: has this user signed in from this device, or
@@ -98,15 +100,6 @@ export function nativeSignInDevice(admission: {
     : { kind: 'no_install_key' };
 }
 
-function ipv6Hextets(address: string): string[] {
-  const [head = '', tail] = address.split('::');
-  const leading = head === '' ? [] : head.split(':');
-  // Without `::` the address spells every group; with it, the groups after the
-  // leading ones up to the tail are zero, so a short head is padded with zeros.
-  if (tail === undefined || leading.length >= 2) return leading;
-  return [...leading, '0', '0'].slice(0, 2);
-}
-
 /**
  * The provider-sized network of a client address: the IPv4 /16 or the IPv6
  * /32. No ASN source exists, and these prefixes approximate a provider's
@@ -115,18 +108,19 @@ function ipv6Hextets(address: string): string[] {
 export function networkPrefix(address: string | null): string | null {
   if (!address) return null;
   const withoutZone = address.split('%')[0] ?? '';
-  const mapped = /^::ffff:(\d{1,3}(?:\.\d{1,3}){3})$/i.exec(withoutZone)?.[1];
-  const candidate = mapped ?? withoutZone;
-  const version = isIP(candidate);
-  if (version === 4) {
-    const [a, b] = candidate.split('.');
+  if (!withoutZone.includes(':')) {
+    if (isIP(withoutZone) !== 4) return null;
+    const [a, b] = withoutZone.split('.');
     return `${Number(a)}.${Number(b)}.0.0/16`;
   }
-  if (version === 6) {
-    const [a = '0', b = '0'] = ipv6Hextets(candidate.toLowerCase());
-    return `${parseInt(a, 16).toString(16)}:${parseInt(b, 16).toString(16)}::/32`;
+  const hextets = parseIPv6(withoutZone);
+  if (hextets === null) return null;
+  const mapped = ipv4MappedAddress(hextets);
+  if (mapped !== null) {
+    const [a, b] = mapped.split('.');
+    return `${Number(a)}.${Number(b)}.0.0/16`;
   }
-  return null;
+  return `${hextets[0].toString(16)}:${hextets[1].toString(16)}::/32`;
 }
 
 const countrySchema = z.string().regex(/^[A-Z]{2}$/);
@@ -263,12 +257,15 @@ export async function recordSignInContext(params: {
       await tx.execute(sql`SET LOCAL lock_timeout = '2s'`);
       await tx.execute(sql`SET LOCAL statement_timeout = '5s'`);
       const [account] = await tx
-        .select({ blocked_reason: kilocode_users.blocked_reason })
+        .select({
+          blocked_at: kilocode_users.blocked_at,
+          blocked_reason: kilocode_users.blocked_reason,
+        })
         .from(kilocode_users)
         .where(eq(kilocode_users.id, userId))
         .for('no key update');
       // A soft-deleted account keeps its row with a soft-delete blocked reason.
-      if (!account || account.blocked_reason !== null) return { kind: 'account_inactive' };
+      if (!account || isBlockedAccount(account)) return { kind: 'account_inactive' };
 
       const { rows } = await tx.execute(sql`
         WITH recent AS (

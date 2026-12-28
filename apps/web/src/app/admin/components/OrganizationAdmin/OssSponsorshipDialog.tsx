@@ -14,16 +14,14 @@ import {
   DialogTitle,
 } from '@/components/ui/dialog';
 import { useEnableOssSponsorship } from '@/app/api/organizations/hooks';
+import {
+  OSS_TIERS,
+  OSS_TIER_CONFIG,
+  normalizeOssCreditsForTier,
+  ossTierAllowsCredits,
+  type OssTier,
+} from '@/lib/oss-sponsorship/constants';
 import { toast } from 'sonner';
-
-type OssTier = 1 | 2 | 3;
-
-// Tier names: 1 = Premier, 2 = Growth, 3 = Seed
-const TIER_NAMES: Record<OssTier, string> = {
-  1: 'Premier',
-  2: 'Growth',
-  3: 'Seed',
-};
 
 type Props = {
   organizationId: string;
@@ -46,12 +44,12 @@ export function OssSponsorshipDialog({
 
   const enableOssMutation = useEnableOssSponsorship();
 
-  // Seed tier (3) always has 0 credits
-  const isSeedTier = tier === 3;
-  const effectiveMonthlyCredits = isSeedTier ? 0 : monthlyCredits;
+  const allowsCredits = ossTierAllowsCredits(tier);
+  const effectiveMonthlyCredits = normalizeOssCreditsForTier(tier, monthlyCredits);
+  const effectiveAddInitialGrant = effectiveMonthlyCredits > 0 && addInitialGrant;
 
   const handleSubmit = () => {
-    if (effectiveMonthlyCredits > 0 && addInitialGrant) {
+    if (effectiveAddInitialGrant) {
       setConfirmDialogOpen(true);
     } else {
       executeEnableOss();
@@ -64,16 +62,15 @@ export function OssSponsorshipDialog({
         organizationId,
         tier,
         monthlyTopUpDollars: effectiveMonthlyCredits,
-        addInitialGrant,
+        addInitialGrant: effectiveAddInitialGrant,
         sendEmail,
       },
       {
         onSuccess: () => {
-          const tierName = TIER_NAMES[tier];
+          const tierName = OSS_TIER_CONFIG[tier].name;
           const creditsMsg =
             effectiveMonthlyCredits > 0 ? `, $${effectiveMonthlyCredits}/mo top-up` : '';
-          const initialMsg =
-            addInitialGrant && effectiveMonthlyCredits > 0 ? ` with initial grant` : '';
+          const initialMsg = effectiveAddInitialGrant ? ` with initial grant` : '';
           const emailMsg = sendEmail ? `, email sent to owners` : '';
           toast.success(
             `Enabled OSS Sponsorship for ${organizationName} (${tierName}${creditsMsg}${initialMsg}${emailMsg})`
@@ -124,13 +121,16 @@ export function OssSponsorshipDialog({
                 onChange={e => setTier(Number(e.target.value) as OssTier)}
                 className="bg-background border-input w-full rounded-md border px-3 py-2"
               >
-                <option value={1}>Premier (Tier 1)</option>
-                <option value={2}>Growth (Tier 2)</option>
-                <option value={3}>Seed (Tier 3 - no credits)</option>
+                {OSS_TIERS.map(value => (
+                  <option key={value} value={value}>
+                    {OSS_TIER_CONFIG[value].name} (Tier {value}
+                    {ossTierAllowsCredits(value) ? '' : ' - no credits'})
+                  </option>
+                ))}
               </select>
             </div>
 
-            {!isSeedTier && (
+            {allowsCredits && (
               <>
                 <div className="space-y-2">
                   <Label htmlFor="monthlyCredits">Monthly Credits (USD)</Label>
@@ -180,17 +180,17 @@ export function OssSponsorshipDialog({
                 <li>Disable seat requirements</li>
                 <li>Suppress trial messaging</li>
                 <li>Extend trial end date by 1 year</li>
-                {!isSeedTier && effectiveMonthlyCredits > 0 && (
+                {allowsCredits && effectiveMonthlyCredits > 0 && (
                   <>
                     <li>Set ${effectiveMonthlyCredits}/month as the credit top-up amount</li>
-                    {!addInitialGrant && (
+                    {!effectiveAddInitialGrant && (
                       <li className="text-yellow-400">
                         Monthly top-up will start on next reset cycle (no immediate credits)
                       </li>
                     )}
                   </>
                 )}
-                {isSeedTier && (
+                {!allowsCredits && (
                   <li className="text-yellow-400">No credits will be granted (Seed tier)</li>
                 )}
                 {sendEmail ? (

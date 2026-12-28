@@ -65,9 +65,10 @@ type Continued =
 interface Pending {
   readonly waiting: Ref.Ref<readonly Waiting[]>;
   /**
-   * One token per entry added, carrying its identifier. The driver waits on
-   * this rather than polling. A token whose entry was cancelled before the
-   * driver reached it finds an empty run and starts no round.
+   * A single wakeup token, offered whenever the line grows. The driver waits on
+   * this rather than polling, and the one-slot queue drops redundant tokens:
+   * coalesced tool results and cancelled entries do not build a backlog of
+   * wakeups, and a token that arrives after the line emptied starts no round.
    */
   readonly arrived: Queue.Queue<string>;
   /** Where an entry's identifier comes from. The line makes its own names. */
@@ -77,7 +78,7 @@ interface Pending {
 const makePending = (entropy: EntropySourceService): Effect.Effect<Pending> =>
   Effect.all({
     waiting: Ref.make<readonly Waiting[]>([]),
-    arrived: Queue.unbounded<string>(),
+    arrived: Queue.dropping<string>(1),
     entropy: Effect.succeed(entropy),
   });
 
@@ -140,9 +141,10 @@ const takeRun = (pending: Pending): Effect.Effect<readonly Waiting[]> =>
 /**
  * Rings the bell again for a line that still holds something.
  *
- * A round the driver gave up on took nothing out of the line, but the token
- * that pointed at it is spent. Without this the entries wait for whatever joins
- * next, which for the last message a caller sends is forever.
+ * A round the driver gave up on took nothing out of the line, and two messages
+ * share one wakeup when they arrive together, so the line needs a token for
+ * whatever is still waiting. A token already in the one-slot queue is enough;
+ * the extra offer is harmlessly dropped then.
  */
 const wake = (pending: Pending): Effect.Effect<void> =>
   Effect.flatMap(Ref.get(pending.waiting), held => {

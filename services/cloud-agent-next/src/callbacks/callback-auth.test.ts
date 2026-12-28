@@ -1,14 +1,35 @@
 import type { MintRequest, MintResult } from '@kilocode/sts-contracts';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { CALLBACK_ROUTES, callbackAuth, callbackRouteOf } from './callback-auth.js';
-import { deliverCallbackJob } from './delivery.js';
+import {
+  CALLBACK_ROUTES,
+  callbackAuth,
+  callbackRouteOf,
+  selectWebhookCallbackAuth,
+  webhookCallbackSenderAuth,
+} from './callback-auth.js';
+import {
+  CALLBACK_DELIVERY_ATTEMPT_HEADER,
+  CALLBACK_DELIVERY_ATTEMPT_LIMIT_HEADER,
+} from '@kilocode/worker-utils/callback-delivery-attempt';
+import { CALLBACK_DELIVERY_MAX_ATTEMPTS, deliverCallbackJob } from './delivery.js';
 import type { ExecutionCallbackPayload } from './types.js';
 
+/** The delivery counters every HTTP callback request carries. */
+const deliveryHeaders = (attempt: number) => ({
+  [CALLBACK_DELIVERY_ATTEMPT_HEADER]: String(attempt),
+  [CALLBACK_DELIVERY_ATTEMPT_LIMIT_HEADER]: String(CALLBACK_DELIVERY_MAX_ATTEMPTS),
+});
+
 const MINTED = 'minted.callback.token';
+const PRODUCTION = {
+  ENVIRONMENT: 'production',
+  STS_BROKER_CALLER_HMAC_KEY: 'synthetic-cloud-agent-next-test-broker-key',
+} as const;
 const BOT_URL = 'https://app.kilo.ai/api/internal/bot-session-callback/bot-1?currentStep=2';
 const SECURITY_URL = 'https://app.kilo.ai/api/internal/security-analysis-callback/finding-1';
 const REVIEW_URL = 'https://app.kilo.ai/api/internal/code-review-status/review_1';
 const WEBHOOK_URL = 'https://hooks.kilosessions.ai/api/callbacks/execution';
+const WEBHOOK_CAPABILITY = 'c'.repeat(43);
 const SAA_URL =
   'https://security-auto-analysis.kilosessions.ai/internal/security-analysis-callback/0f0e-1?attempt=a';
 const WEB_REMEDIATION_URL =
@@ -62,8 +83,6 @@ describe('callbackRouteOf', () => {
     [SECURITY_URL, 'web:security-analysis.callback'],
     [REVIEW_URL, 'web:code-review.agent-callback'],
     [WEBHOOK_URL, 'webhook-agent-ingest:execution.callback'],
-    [SAA_URL, 'security-auto-analysis:analysis.callback'],
-    [SAA_REMEDIATION_URL, 'security-auto-analysis:remediation.callback'],
   ])('maps %s to %s', (url, scope) => {
     expect(callbackRouteOf(url)?.scope).toBe(scope);
   });
@@ -79,7 +98,10 @@ describe('callbackRouteOf', () => {
     'https://hooks.kilosessions.ai/api/callbacks/execution/extra',
     'workspace:session-1',
     'not a url',
-    // The web app has no remediation callback route; phase 4 adds the entry if one lands.
+    // Security Auto Analysis callbacks go over the service binding, and the web app has no
+    // remediation callback route.
+    SAA_URL,
+    SAA_REMEDIATION_URL,
     WEB_REMEDIATION_URL,
   ])('maps nothing for %s', url => {
     expect(callbackRouteOf(url)).toBeNull();
@@ -93,30 +115,123 @@ describe('callbackRouteOf', () => {
 });
 
 describe('callbackAuth', () => {
-  it('keeps the stored headers of an unlisted target and never mints', async () => {
+  it.each([
+    'https://example.com/api/internal/bot-session-callback/bot-1',
+    'https://app.kilo.ai/api/internal/bot-session-callback/bot-1/extra',
+  ])('keeps the stored headers of unlisted target %s and never mints', async url => {
     const STS = mintBinding();
-    const target = { url: 'https://example.com/callback', headers: { Authorization: 'theirs' } };
+    const headers = { Authorization: 'theirs', 'X-Bot-Callback-Proof': 'proof' };
 
-    expect(await callbackAuth({ STS, CALLBACK_SENDER_AUTH_WEB: 'sts' }, target)).toEqual({
+    expect(await callbackAuth({ STS, ...PRODUCTION }, { url, headers })).toEqual({
       kind: 'headers',
-      headers: { 'Content-Type': 'application/json', Authorization: 'theirs' },
+      headers: { 'Content-Type': 'application/json', ...headers },
     });
     expect(STS.mintTokens).not.toHaveBeenCalled();
   });
 
-  it.each([undefined, '', 'legacy'])(
-    'keeps the receiver-issued token and never mints when the switch is %j',
-    async CALLBACK_SENDER_AUTH_WEB => {
+  it.each([SAA_URL, SAA_REMEDIATION_URL])(
+    'keeps the stored headers of the retired Security Auto Analysis route %s',
+    async url => {
       const STS = mintBinding();
-      const target = { url: BOT_URL, headers: { 'X-Bot-Callback-Token': 'derived' } };
 
-      expect(await callbackAuth({ STS, CALLBACK_SENDER_AUTH_WEB }, target)).toEqual({
+      expect(
+        await callbackAuth(
+          { ...PRODUCTION, STS },
+          { url, headers: { 'X-Callback-Token': 'derived' } }
+        )
+      ).toEqual({
         kind: 'headers',
-        headers: { 'Content-Type': 'application/json', 'X-Bot-Callback-Token': 'derived' },
+        headers: { 'Content-Type': 'application/json', 'X-Callback-Token': 'derived' },
       });
       expect(STS.mintTokens).not.toHaveBeenCalled();
     }
   );
+
+  it('keeps the receiver-issued token in local development', async () => {
+    const STS = mintBinding();
+    const target = { url: BOT_URL, headers: { 'X-Bot-Callback-Token': 'derived' } };
+
+    expect(await callbackAuth({ STS }, target)).toEqual({
+      kind: 'headers',
+      headers: { 'Content-Type': 'application/json', 'X-Bot-Callback-Token': 'derived' },
+    });
+    expect(STS.mintTokens).not.toHaveBeenCalled();
+  });
+
+  it('pins a production webhook job with a live capability to STS', async () => {
+    const STS = mintBinding();
+    const target = {
+      url: WEBHOOK_URL,
+      headers: {
+        'X-Callback-Token': 'derived',
+        'X-Webhook-Callback-Capability': WEBHOOK_CAPABILITY,
+        'X-Webhook-Callback-Capability-Expires-At': String(Date.now() + 60_000),
+      },
+    };
+    const pinned = selectWebhookCallbackAuth(
+      webhookCallbackSenderAuth({
+        ENVIRONMENT: 'production',
+      }),
+      target
+    );
+    expect(pinned).toBe('sts');
+
+    expect(await callbackAuth({ ...PRODUCTION, STS }, target, undefined, pinned)).toEqual({
+      kind: 'headers',
+      headers: {
+        'Content-Type': 'application/json',
+        'X-Webhook-Callback-Capability': WEBHOOK_CAPABILITY,
+        Authorization: `Bearer ${MINTED}`,
+      },
+    });
+    expect(STS.mintTokens).toHaveBeenCalledWith(
+      {
+        tokens: [
+          {
+            audience: 'webhook-agent-ingest',
+            scope: 'webhook-agent-ingest:execution.callback',
+          },
+        ],
+      },
+      expect.any(String)
+    );
+  });
+
+  it('delivers local webhook callbacks over HTTP without minting', async () => {
+    const STS = mintBinding();
+    const fetch = vi.fn(async (_url: string, _init: RequestInit) => new Response(null));
+    vi.stubGlobal('fetch', fetch);
+    const target = {
+      url: WEBHOOK_URL,
+      headers: { 'X-Callback-Token': 'derived', 'x-webhook-request-id': 'request-1' },
+    };
+
+    expect(
+      await deliverCallbackJob(target, payload, 1, {
+        env: { STS },
+      })
+    ).toEqual({ type: 'success' });
+    expect(STS.mintTokens).not.toHaveBeenCalled();
+    expect(fetch).toHaveBeenCalledWith(WEBHOOK_URL, {
+      method: 'POST',
+      headers: expect.objectContaining({ 'Content-Type': 'application/json', ...target.headers }),
+      body: JSON.stringify(payload),
+      signal: expect.any(AbortSignal),
+      redirect: 'manual',
+    });
+  });
+
+  it('treats a legacy webhook job without its stored token as terminal', async () => {
+    const STS = mintBinding();
+    expect(
+      await callbackAuth({ STS }, { url: WEBHOOK_URL, headers: {} }, undefined, 'legacy')
+    ).toEqual({
+      kind: 'unavailable',
+      reason: 'webhook_callback_capability_unavailable',
+      terminal: true,
+    });
+    expect(STS.mintTokens).not.toHaveBeenCalled();
+  });
 
   it('sends the STS bearer and preserves the webhook execution capability', async () => {
     const STS = mintBinding();
@@ -124,7 +239,8 @@ describe('callbackAuth', () => {
       url: WEBHOOK_URL,
       headers: {
         'X-Callback-Token': 'derived',
-        'X-Webhook-Callback-Capability': 'binding-credential',
+        'X-Webhook-Callback-Capability': WEBHOOK_CAPABILITY,
+        'X-Webhook-Callback-Capability-Expires-At': String(Date.now() + 60_000),
         authorization: 'stale',
         'x-webhook-namespace': 'ns',
         'x-webhook-trigger-id': 'trigger',
@@ -133,70 +249,217 @@ describe('callbackAuth', () => {
     };
 
     expect(
-      await callbackAuth({ STS, CALLBACK_SENDER_AUTH_WEBHOOK_AGENT_INGEST: 'sts' }, target)
+      await callbackAuth(
+        { STS, ...PRODUCTION },
+        target,
+        undefined,
+        selectWebhookCallbackAuth('sts', target)
+      )
     ).toEqual({
       kind: 'headers',
       headers: {
         'Content-Type': 'application/json',
-        'X-Webhook-Callback-Capability': 'binding-credential',
+        'X-Webhook-Callback-Capability': WEBHOOK_CAPABILITY,
         'x-webhook-namespace': 'ns',
         'x-webhook-trigger-id': 'trigger',
         'x-webhook-request-id': 'request',
         Authorization: `Bearer ${MINTED}`,
       },
     });
-    expect(STS.mintTokens).toHaveBeenCalledWith({
-      tokens: [
-        {
-          audience: 'webhook-agent-ingest',
-          scope: 'webhook-agent-ingest:execution.callback',
-        },
-      ],
-    });
+    expect(STS.mintTokens).toHaveBeenCalledWith(
+      {
+        tokens: [
+          {
+            audience: 'webhook-agent-ingest',
+            scope: 'webhook-agent-ingest:execution.callback',
+          },
+        ],
+      },
+      expect.any(String)
+    );
   });
 
-  it('applies each receiver switch only to its own routes', async () => {
+  it.each<[string, Record<string, string>]>([
+    ['missing', {}],
+    ['missing expiry', { 'X-Webhook-Callback-Capability': WEBHOOK_CAPABILITY }],
+    [
+      'invalid',
+      {
+        'X-Webhook-Callback-Capability': 'invalid',
+        'X-Webhook-Callback-Capability-Expires-At': String(Date.now() + 60_000),
+      },
+    ],
+    [
+      'expired',
+      {
+        'X-Webhook-Callback-Capability': WEBHOOK_CAPABILITY,
+        'X-Webhook-Callback-Capability-Expires-At': '1',
+      },
+    ],
+  ])(
+    'does not pin or deliver a production job when the capability is %s',
+    async (_label, capabilityHeaders) => {
+      const STS = mintBinding();
+      const fetch = vi.fn();
+      vi.stubGlobal('fetch', fetch);
+      const target = {
+        url: WEBHOOK_URL,
+        headers: { ...capabilityHeaders, 'X-Callback-Token': 'derived' },
+      };
+      const webhookAuth = selectWebhookCallbackAuth('sts', target);
+      expect(webhookAuth).toBeUndefined();
+      await expect(
+        deliverCallbackJob(target, payload, 1, {
+          env: { STS, ...PRODUCTION },
+          webhookAuth,
+        })
+      ).resolves.toEqual({
+        type: 'failed',
+        error: 'callback credential unavailable: webhook_callback_capability_unavailable',
+      });
+      expect(fetch).not.toHaveBeenCalled();
+      expect(STS.mintTokens).not.toHaveBeenCalled();
+    }
+  );
+
+  it('refuses a stored legacy pin in production but drains it locally', async () => {
     const STS = mintBinding();
-    const env = {
-      STS,
-      CALLBACK_SENDER_AUTH_WEB: undefined,
-      CALLBACK_SENDER_AUTH_SECURITY_AUTO_ANALYSIS: 'sts',
+    const fetch = vi.fn(async (_url: string, _init: RequestInit) => new Response(null));
+    vi.stubGlobal('fetch', fetch);
+    const target = {
+      url: WEBHOOK_URL,
+      headers: { 'X-Callback-Token': 'derived', Authorization: 'stale' },
     };
 
-    expect(
-      await callbackAuth(env, { url: SECURITY_URL, headers: { 'X-Callback-Token': 'derived' } })
-    ).toEqual({
-      kind: 'headers',
-      headers: { 'Content-Type': 'application/json', 'X-Callback-Token': 'derived' },
+    await expect(
+      deliverCallbackJob(target, payload, 1, {
+        env: { STS, ...PRODUCTION },
+        webhookAuth: 'legacy',
+      })
+    ).resolves.toEqual({
+      type: 'failed',
+      error: 'callback credential unavailable: webhook_callback_capability_unavailable',
     });
-    expect(
-      await callbackAuth(env, { url: SAA_URL, headers: { 'X-Callback-Token': 'derived' } })
-    ).toEqual({
-      kind: 'headers',
-      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${MINTED}` },
+    expect(fetch).not.toHaveBeenCalled();
+
+    await expect(
+      deliverCallbackJob(target, payload, 1, { env: { STS }, webhookAuth: 'legacy' })
+    ).resolves.toEqual({ type: 'success' });
+    expect(fetch).toHaveBeenCalledOnce();
+    expect(fetch.mock.calls[0]?.[1].headers).toEqual({
+      'Content-Type': 'application/json',
+      'X-Callback-Token': 'derived',
+      ...deliveryHeaders(1),
     });
-    expect(STS.mintTokens).toHaveBeenCalledTimes(1);
-  });
-
-  it('refuses an unknown switch value for a listed route', async () => {
-    const STS = mintBinding();
-
-    expect(
-      await callbackAuth({ STS, CALLBACK_SENDER_AUTH_WEB: 'both' }, { url: REVIEW_URL })
-    ).toEqual({ kind: 'unavailable', reason: 'invalid_auth' });
     expect(STS.mintTokens).not.toHaveBeenCalled();
   });
 
+  it('does not send a legacy request after a mint denial for a live capability', async () => {
+    const STS = mintBinding(deny);
+    const fetch = vi.fn();
+    vi.stubGlobal('fetch', fetch);
+    expect(
+      await deliverCallbackJob(
+        {
+          url: WEBHOOK_URL,
+          headers: {
+            'X-Callback-Token': 'derived',
+            'X-Webhook-Callback-Capability': WEBHOOK_CAPABILITY,
+            'X-Webhook-Callback-Capability-Expires-At': String(Date.now() + 60_000),
+          },
+        },
+        payload,
+        1,
+        { env: { STS, ...PRODUCTION }, webhookAuth: 'sts' }
+      )
+    ).toMatchObject({ type: 'retry' });
+    expect(STS.mintTokens).toHaveBeenCalledOnce();
+    expect(fetch).not.toHaveBeenCalled();
+  });
+
+  it('redelivers a pinned STS job without its HMAC after the capability expires', async () => {
+    const now = Date.now();
+    const clock = vi.spyOn(Date, 'now').mockReturnValue(now);
+    try {
+      const STS = mintBinding();
+      const fetch = vi
+        .fn(async (_url: string, _request: RequestInit) => new Response(null, { status: 403 }))
+        .mockResolvedValueOnce(new Response(null, { status: 503 }));
+      vi.stubGlobal('fetch', fetch);
+      const target = {
+        url: WEBHOOK_URL,
+        headers: {
+          'X-Callback-Token': 'derived',
+          'X-Webhook-Callback-Capability': WEBHOOK_CAPABILITY,
+          'X-Webhook-Callback-Capability-Expires-At': String(now + 60_000),
+        },
+      };
+      const job = {
+        target,
+        payload,
+        webhookAuth: selectWebhookCallbackAuth('sts', target),
+      };
+      const env = { STS, ...PRODUCTION };
+      expect(
+        await deliverCallbackJob(job.target, job.payload, 1, {
+          env,
+          webhookAuth: job.webhookAuth,
+        })
+      ).toMatchObject({ type: 'retry' });
+
+      clock.mockReturnValue(now + 60_001);
+      const redelivery = structuredClone(job);
+      expect(
+        await deliverCallbackJob(redelivery.target, redelivery.payload, 2, {
+          env,
+          webhookAuth: redelivery.webhookAuth,
+        })
+      ).toMatchObject({ type: 'failed' });
+      expect(fetch.mock.calls.map(([, request]) => request.headers)).toEqual([
+        {
+          'Content-Type': 'application/json',
+          'X-Webhook-Callback-Capability': WEBHOOK_CAPABILITY,
+          Authorization: `Bearer ${MINTED}`,
+          ...deliveryHeaders(1),
+        },
+        {
+          'Content-Type': 'application/json',
+          'X-Webhook-Callback-Capability': WEBHOOK_CAPABILITY,
+          Authorization: `Bearer ${MINTED}`,
+          ...deliveryHeaders(2),
+        },
+      ]);
+    } finally {
+      clock.mockRestore();
+    }
+  });
+
+  it('retains the Code Review attempt proof in production', async () => {
+    const STS = mintBinding();
+    const headers = { 'X-Callback-Token': 'legacy', 'X-Code-Review-Attempt-Proof': 'proof' };
+    const target = { url: REVIEW_URL, headers };
+    expect(await callbackAuth({ STS }, target)).toEqual({
+      kind: 'headers',
+      headers: { 'Content-Type': 'application/json', ...headers },
+    });
+    expect(STS.mintTokens).not.toHaveBeenCalled();
+    expect(await callbackAuth({ STS, ...PRODUCTION }, target)).toEqual({
+      kind: 'headers',
+      headers: {
+        'Content-Type': 'application/json',
+        'X-Code-Review-Attempt-Proof': 'proof',
+        Authorization: `Bearer ${MINTED}`,
+      },
+    });
+  });
+
   it('reports a missing binding and a denial without a token', async () => {
-    expect(await callbackAuth({ CALLBACK_SENDER_AUTH_WEB: 'sts' }, { url: REVIEW_URL })).toEqual({
+    expect(await callbackAuth(PRODUCTION, { url: REVIEW_URL })).toEqual({
       kind: 'unavailable',
       reason: 'sts_binding_missing',
     });
     expect(
-      await callbackAuth(
-        { STS: mintBinding(deny), CALLBACK_SENDER_AUTH_WEB: 'sts' },
-        { url: REVIEW_URL }
-      )
+      await callbackAuth({ STS: mintBinding(deny), ...PRODUCTION }, { url: REVIEW_URL })
     ).toEqual({
       kind: 'unavailable',
       reason: 'token_denied',
@@ -205,26 +468,126 @@ describe('callbackAuth', () => {
   });
 });
 
+const webCallbacks = [
+  [BOT_URL, 'X-Bot-Callback-Token', 'X-BoT-Callback-Proof', 'web:bot-session.callback'],
+  [
+    SECURITY_URL,
+    'X-Callback-Token',
+    'X-Security-Analysis-Attempt-Proof',
+    'web:security-analysis.callback',
+  ],
+] as const;
+
 describe('deliverCallbackJob under sts', () => {
-  it('posts with the STS token to a listed route', async () => {
-    const fetchMock = vi.fn(async () => new Response(null, { status: 204 }));
+  it.each(webCallbacks)(
+    'posts an STS bearer without the legacy header to %s',
+    async (url, legacyHeader, proofHeader, scope) => {
+      const STS = mintBinding();
+      const fetchMock = vi.fn(async () => new Response(null, { status: 204 }));
+      vi.stubGlobal('fetch', fetchMock);
+
+      const result = await deliverCallbackJob(
+        {
+          url,
+          headers: { [legacyHeader]: 'derived', [proofHeader]: 'proof', authorization: 'stale' },
+        },
+        payload,
+        1,
+        {
+          env: { STS, ...PRODUCTION },
+          ctx: { waitUntil: vi.fn() },
+        }
+      );
+
+      expect(result).toEqual({ type: 'success' });
+      expect(STS.mintTokens).toHaveBeenCalledWith(
+        { tokens: [{ audience: 'web', scope }] },
+        expect.any(String)
+      );
+      expect(fetchMock).toHaveBeenCalledExactlyOnceWith(
+        url,
+        expect.objectContaining({
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            [proofHeader]: 'proof',
+            Authorization: `Bearer ${MINTED}`,
+            ...deliveryHeaders(1),
+          },
+        })
+      );
+    }
+  );
+
+  it.each(webCallbacks)(
+    'sends nothing after an STS mint refusal for %s',
+    async (url, legacyHeader, proofHeader) => {
+      const STS = mintBinding(deny);
+      const fetchMock = vi.fn();
+      vi.stubGlobal('fetch', fetchMock);
+
+      const result = await deliverCallbackJob(
+        { url, headers: { [legacyHeader]: 'derived', [proofHeader]: 'proof' } },
+        payload,
+        1,
+        { env: { STS, ...PRODUCTION } }
+      );
+
+      expect(result).toEqual({ type: 'retry', delaySeconds: 60 });
+      expect(STS.mintTokens).toHaveBeenCalledOnce();
+      expect(fetchMock).not.toHaveBeenCalled();
+    }
+  );
+
+  it.each(webCallbacks)(
+    'fails a proofless %s delivery without sending or minting',
+    async (url, legacyHeader, proofHeader) => {
+      const STS = mintBinding();
+      const fetchMock = vi.fn(async () => new Response(null, { status: 204 }));
+      vi.stubGlobal('fetch', fetchMock);
+
+      const stored = { [legacyHeader]: 'derived', 'X-Callback-Context': 'context' };
+      for (const headers of [stored, { ...stored, [proofHeader]: ' ' }]) {
+        fetchMock.mockClear();
+        const result = await deliverCallbackJob({ url, headers }, payload, 1, {
+          env: { STS, ...PRODUCTION },
+        });
+
+        expect(result).toEqual({
+          type: 'failed',
+          error: 'callback credential unavailable: web_proof_unavailable',
+        });
+        expect(fetchMock).not.toHaveBeenCalled();
+      }
+      expect(STS.mintTokens).not.toHaveBeenCalled();
+    }
+  );
+
+  it('fails an unpinned webhook job under sts without sending or reading the legacy token', async () => {
+    const STS = mintBinding();
+    const fetchMock = vi.fn();
     vi.stubGlobal('fetch', fetchMock);
 
     const result = await deliverCallbackJob(
-      { url: BOT_URL, headers: { 'X-Bot-Callback-Token': 'derived' } },
+      {
+        url: WEBHOOK_URL,
+        headers: {
+          'X-Callback-Token': 'derived',
+          'X-Webhook-Callback-Capability': WEBHOOK_CAPABILITY,
+          'X-Webhook-Callback-Capability-Expires-At': String(Date.now() + 60_000),
+        },
+      },
       payload,
       1,
-      { env: { STS: mintBinding(), CALLBACK_SENDER_AUTH_WEB: 'sts' }, ctx: { waitUntil: vi.fn() } }
+      { env: { STS, ...PRODUCTION } }
     );
 
-    expect(result).toEqual({ type: 'success' });
-    expect(fetchMock).toHaveBeenCalledWith(
-      BOT_URL,
-      expect.objectContaining({
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${MINTED}` },
-      })
-    );
+    expect(result).toEqual({
+      type: 'failed',
+      error: 'callback credential unavailable: webhook_callback_capability_unavailable',
+    });
+    expect(fetchMock).not.toHaveBeenCalled();
+    expect(STS.mintTokens).not.toHaveBeenCalled();
   });
 
   it('sends nothing and retries when there is no token', async () => {
@@ -232,41 +595,11 @@ describe('deliverCallbackJob under sts', () => {
     vi.stubGlobal('fetch', fetchMock);
 
     const result = await deliverCallbackJob({ url: REVIEW_URL }, payload, 1, {
-      env: { STS: mintBinding(deny), CALLBACK_SENDER_AUTH_WEB: 'sts' },
+      env: { STS: mintBinding(deny), ...PRODUCTION },
     });
 
     expect(result).toEqual({ type: 'retry', delaySeconds: 60 });
     expect(fetchMock).not.toHaveBeenCalled();
-  });
-
-  it('mints the remediation scope only for the Security Auto Analysis route', async () => {
-    const STS = mintBinding();
-    const env = {
-      STS,
-      CALLBACK_SENDER_AUTH_WEB: 'sts',
-      CALLBACK_SENDER_AUTH_SECURITY_AUTO_ANALYSIS: 'sts',
-    };
-
-    expect(
-      await callbackAuth(env, { url: SAA_REMEDIATION_URL, headers: { 'X-Callback-Token': 'd' } })
-    ).toEqual({
-      kind: 'headers',
-      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${MINTED}` },
-    });
-    expect(
-      await callbackAuth(env, { url: WEB_REMEDIATION_URL, headers: { 'X-Callback-Token': 'd' } })
-    ).toEqual({
-      kind: 'headers',
-      headers: { 'Content-Type': 'application/json', 'X-Callback-Token': 'd' },
-    });
-    expect(STS.mintTokens).toHaveBeenCalledWith({
-      tokens: [
-        {
-          audience: 'security-auto-analysis',
-          scope: 'security-auto-analysis:remediation.callback',
-        },
-      ],
-    });
   });
 });
 

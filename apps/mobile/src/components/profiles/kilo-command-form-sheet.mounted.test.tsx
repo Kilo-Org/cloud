@@ -10,6 +10,14 @@ import {
 import { type KiloCommandSource } from '@/components/profiles/profile-kilo-commands-model';
 import { MAX_PROFILE_KILO_COMMANDS } from '@/lib/agent-profile-forms';
 import { resetFormDraftsForTests } from '@/lib/form-draft';
+import {
+  booleanHandler,
+  findAll,
+  findField,
+  findOne,
+  layoutField,
+  voidHandler,
+} from '@/test/mounted-tree.test-helpers';
 import { act, type ReactTestInstance, TestRenderer } from '@/test/renderer';
 import { renderWithProviders } from '@/test/render-with-providers';
 
@@ -73,62 +81,10 @@ vi.mock('@/components/ui/dialog', () => ({
   }),
 }));
 
-function findAll(root: ReactTestInstance, type: string): ReactTestInstance[] {
-  return root.findAll(node => typeof node.type === 'string' && node.type === type);
-}
-
-/** A host stub keeps the component's own props untyped; these suites call one handler each. */
-function voidHandler(value: unknown): () => void {
-  if (typeof value !== 'function') {
-    throw new TypeError('expected a handler prop');
-  }
-  return value as () => void;
-}
-
-/** The sheet's dismissal request answers whether it may close. */
-function booleanHandler(value: unknown): () => boolean {
-  if (typeof value !== 'function') {
-    throw new TypeError('expected a handler prop');
-  }
-  return value as () => boolean;
-}
-
-function findOne(root: ReactTestInstance, type: string): ReactTestInstance {
-  const node = findAll(root, type)[0];
-  if (!node) {
-    throw new Error(`${type} was not rendered`);
-  }
-  return node;
-}
-
-function findField(root: ReactTestInstance, label: string): ReactTestInstance {
-  const field = findAll(root, 'FormField').find(node => node.props.label === label);
-  if (!field) {
-    throw new Error(`field ${label} was not rendered`);
-  }
-  return field;
-}
-
 function callHandler(node: ReactTestInstance, name: string): void {
   const handler = voidHandler(node.props[name]);
   act(() => {
     handler();
-  });
-}
-
-/** A host stub's layout prop, read from the renderer's untyped props. */
-type ContainerLayout = (event: { nativeEvent: { layout: { y: number } } }) => void;
-
-/** Register a field block's offset the way the scroll view reports it after layout. */
-function layoutField(root: ReactTestInstance, label: string, y: number): void {
-  const handler: unknown = findField(root, label).props.containerOnLayout;
-  if (typeof handler !== 'function') {
-    throw new TypeError(`field ${label} has no layout handler`);
-  }
-  // Checked to be a function above; the stub props carry no call signature.
-  const onLayout = handler as ContainerLayout;
-  act(() => {
-    onLayout({ nativeEvent: { layout: { y } } });
   });
 }
 

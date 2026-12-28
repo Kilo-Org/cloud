@@ -24,6 +24,11 @@ vi.mock('drizzle-orm/durable-sqlite/migrator', () => ({
   migrate: drizzleMocks.migrate,
 }));
 
+vi.mock('../services/session-creation-fence', () => ({
+  isSessionRetired: vi.fn(async () => false),
+  readCommittedSessionRetirement: vi.fn(async () => false),
+}));
+
 import { SessionIngestDO } from './SessionIngestDO';
 
 /**

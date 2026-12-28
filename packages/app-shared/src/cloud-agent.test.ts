@@ -1,6 +1,50 @@
 import { describe, expect, it } from 'vitest';
+import {
+  CLOUD_AGENT_PATH_ID_PREFIX_PATTERN,
+  CLOUD_AGENT_SESSION_ID_PATTERN,
+  CLOUD_AGENT_WORKSPACE_KIND_PATTERN,
+  KILO_SESSION_ID_PREFIX,
+  RETIRED_CLOUD_AGENT_SESSION_PREFIXES,
+  WORKSPACE_SESSION_ID_PREFIX,
+  WORKTREE_ID_PREFIX,
+} from '@kilocode/session-ingest-contracts';
 
-import { cloudAgentFileLabel } from './cloud-agent';
+import {
+  CLOUD_AGENT_INSUFFICIENT_CREDITS_MESSAGE,
+  CLOUD_AGENT_MIN_BALANCE_DOLLARS,
+  CLOUD_AGENT_MIN_BALANCE_MICRODOLLARS,
+  COMPUTE_CHARGES_MAX_RANGE_DAYS,
+  COMPUTE_CHARGES_MAX_RANGE_MS,
+  cloudAgentAttachmentKey,
+  cloudAgentFileLabel,
+  meetsCloudAgentMinimumBalance,
+  parseGitHubPrUrl,
+} from './cloud-agent';
+
+describe('cloudAgentAttachmentKey', () => {
+  it('interpolates the default cloud-agent service segment without altering inputs', () => {
+    expect(
+      cloudAgentAttachmentKey({
+        userId: 'oauth/user-1',
+        messageUuid: 'message-1',
+        filename: 'notes.txt',
+      })
+    ).toBe('oauth/user-1/cloud-agent/message-1/notes.txt');
+  });
+
+  it('keeps an explicit service segment for app-builder sessions', () => {
+    expect(
+      cloudAgentAttachmentKey({
+        userId: 'user-1',
+        messageUuid: '123e4567-e89b-12d3-a456-426614174000',
+        filename: '123e4567-e89b-12d3-a456-426614174001.png',
+        service: 'app-builder',
+      })
+    ).toBe(
+      'user-1/app-builder/123e4567-e89b-12d3-a456-426614174000/123e4567-e89b-12d3-a456-426614174001.png'
+    );
+  });
+});
 
 describe('cloudAgentFileLabel', () => {
   it('strips a personal session workspace root', () => {
@@ -99,5 +143,124 @@ describe('cloudAgentFileLabel', () => {
 
   it('leaves a path outside a cloud workspace untouched', () => {
     expect(cloudAgentFileLabel('/Users/me/project/src/a.ts')).toBe('/Users/me/project/src/a.ts');
+  });
+
+  it('derives path stripping from the canonical cloud agent id prefixes', () => {
+    expect(KILO_SESSION_ID_PREFIX).toBe('ses_');
+    expect(RETIRED_CLOUD_AGENT_SESSION_PREFIXES).toEqual(['sess_', 'agent_']);
+    expect(WORKSPACE_SESSION_ID_PREFIX).toBe('workspace_');
+    expect(WORKTREE_ID_PREFIX).toBe('worktree_');
+    expect(CLOUD_AGENT_WORKSPACE_KIND_PATTERN).toBe('(?:sessions|worktrees)');
+    expect(CLOUD_AGENT_PATH_ID_PREFIX_PATTERN).toBe('(?:ses_|sess_|agent_|workspace_|worktree_)');
+    expect(CLOUD_AGENT_SESSION_ID_PATTERN).toMatch(/^workspace_\[0-9a-f\]/);
+
+    const uuid = '12345678-1234-4234-8234-123456789abc';
+    expect(
+      cloudAgentFileLabel(
+        `/workspace/user-1/sessions/${WORKSPACE_SESSION_ID_PREFIX}${uuid}/src/a.ts`
+      )
+    ).toBe('src/a.ts');
+    expect(
+      cloudAgentFileLabel(`/workspace/user-1/worktrees/${WORKTREE_ID_PREFIX}${uuid}/src/a.ts`)
+    ).toBe('src/a.ts');
+  });
+});
+
+describe('Compute charges maximum range contract', () => {
+  it('derives the millisecond limit from the canonical day count', () => {
+    expect(COMPUTE_CHARGES_MAX_RANGE_DAYS).toBe(366);
+    expect(COMPUTE_CHARGES_MAX_RANGE_MS).toBe(31_622_400_000);
+  });
+});
+
+describe('Cloud Agent minimum balance contract', () => {
+  it('derives the microdollar floor and refusal message from the dollar threshold', () => {
+    expect(CLOUD_AGENT_MIN_BALANCE_DOLLARS).toBe(1);
+    expect(CLOUD_AGENT_MIN_BALANCE_MICRODOLLARS).toBe(1_000_000);
+    expect(CLOUD_AGENT_INSUFFICIENT_CREDITS_MESSAGE).toBe(
+      'Insufficient credits: $1 minimum required'
+    );
+  });
+
+  it('admits the threshold exactly and refuses below it', () => {
+    expect(meetsCloudAgentMinimumBalance(CLOUD_AGENT_MIN_BALANCE_DOLLARS)).toBe(true);
+    expect(meetsCloudAgentMinimumBalance(CLOUD_AGENT_MIN_BALANCE_DOLLARS - 0.01)).toBe(false);
+  });
+});
+
+describe('parseGitHubPrUrl', () => {
+  it('parses HTTP(S) PR URLs with subpaths, query strings, fragments and slash', () => {
+    expect(parseGitHubPrUrl('https://GitHub.com/Kilo/repo/pull/42')).toEqual({
+      owner: 'Kilo',
+      repo: 'repo',
+      number: 42,
+    });
+    expect(parseGitHubPrUrl('http://www.github.com/Kilo/repo/pull/42/files')).toEqual({
+      owner: 'Kilo',
+      repo: 'repo',
+      number: 42,
+    });
+    expect(
+      parseGitHubPrUrl('https://github.com/Kilo/repo/pull/42?diff=split#discussion_r1')
+    ).toEqual({
+      owner: 'Kilo',
+      repo: 'repo',
+      number: 42,
+    });
+    expect(parseGitHubPrUrl('https://github.com/Kilo/repo/pull/42/')).toEqual({
+      owner: 'Kilo',
+      repo: 'repo',
+      number: 42,
+    });
+  });
+
+  it('parses SSH PR URLs', () => {
+    expect(parseGitHubPrUrl('git@github.com:Kilo/repo/pull/42')).toEqual({
+      owner: 'Kilo',
+      repo: 'repo',
+      number: 42,
+    });
+    expect(parseGitHubPrUrl('ssh://git@github.com/Kilo/repo/pull/42')).toEqual({
+      owner: 'Kilo',
+      repo: 'repo',
+      number: 42,
+    });
+    expect(parseGitHubPrUrl('ssh://git@github.com:22/Kilo/repo/pull/42/files')).toEqual({
+      owner: 'Kilo',
+      repo: 'repo',
+      number: 42,
+    });
+  });
+
+  it('validates owner and repo names and rejects dot segments', () => {
+    expect(parseGitHubPrUrl('https://github.com/my-org/a-b_c.d/pull/1')).toEqual({
+      owner: 'my-org',
+      repo: 'a-b_c.d',
+      number: 1,
+    });
+    expect(parseGitHubPrUrl('https://github.com/acme.corp/repo/pull/42')).toBeNull();
+    expect(parseGitHubPrUrl('https://github.com/my_org/repo/pull/42')).toBeNull();
+    expect(parseGitHubPrUrl('https://github.com/owner/../pull/5')).toBeNull();
+    expect(parseGitHubPrUrl('https://github.com/./repo/pull/5')).toBeNull();
+    expect(parseGitHubPrUrl('git@github.com:owner/../pull/5')).toBeNull();
+    expect(parseGitHubPrUrl('git@github.com:owner/./pull/5')).toBeNull();
+  });
+
+  it('requires a strict positive decimal PR number', () => {
+    expect(parseGitHubPrUrl('https://github.com/kilo/repo/pull/42e1')).toBeNull();
+    expect(parseGitHubPrUrl('https://github.com/kilo/repo/pull/0x10')).toBeNull();
+    expect(parseGitHubPrUrl('https://github.com/kilo/repo/pull/+42')).toBeNull();
+    expect(parseGitHubPrUrl('https://github.com/kilo/repo/pull/42.')).toBeNull();
+    expect(parseGitHubPrUrl('https://github.com/kilo/repo/pull/0')).toBeNull();
+  });
+
+  it('rejects non-PR URLs, non-GitHub hosts and malformed input', () => {
+    expect(parseGitHubPrUrl('https://github.com/kilo/repo/issues/42')).toBeNull();
+    expect(parseGitHubPrUrl('https://github.com/kilo/repo/tree/main')).toBeNull();
+    expect(parseGitHubPrUrl('https://gitlab.com/kilo/repo/pull/42')).toBeNull();
+    expect(parseGitHubPrUrl('https://github.com/kilo/repo/pull/abc')).toBeNull();
+    expect(parseGitHubPrUrl('https://github.com/kilo/re po/pull/42')).toBeNull();
+    expect(parseGitHubPrUrl('not-a-url')).toBeNull();
+    expect(parseGitHubPrUrl('')).toBeNull();
   });
 });

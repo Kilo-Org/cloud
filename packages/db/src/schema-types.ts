@@ -1,16 +1,130 @@
 import { SecureProxyUpstreamUrlSchema } from '@kilocode/ai-gateway-secure-proxy-contracts';
 import {
+  CODE_REVIEW_ACTION_REQUIRED_REASONS,
   COUNCIL_AGGREGATION_STRATEGIES,
   COUNCIL_MAX_REQUIRED_LABELS,
+  COUNCIL_MAX_SPECIALISTS,
   COUNCIL_REQUIRED_LABEL_MAX_LENGTH,
   COUNCIL_SPECIALIST_ROLES,
   DEFAULT_COUNCIL_AGGREGATION_STRATEGY,
   GATE_THRESHOLDS,
   REVIEW_STYLES,
 } from '@kilocode/app-shared/code-review';
-import { RESERVED_AGENT_SLUGS } from '@kilocode/app-shared/agent-profile';
-import { AUDIT_REGION_TAGS } from '@kilocode/app-shared/organizations';
+import {
+  MAX_AGENT_DESCRIPTION_LENGTH,
+  RESERVED_AGENT_SLUGS,
+} from '@kilocode/app-shared/agent-profile';
+import {
+  agentPermissionActionSchema,
+  agentVisibilityModeSchema,
+  type AgentPermissionAction,
+} from '@kilocode/session-ingest-contracts';
+import {
+  DependabotAlertState,
+  SecurityAuditLogAction,
+  SecuritySeverity,
+} from '@kilocode/app-shared/security-agent';
+import {
+  BYOK_PRIVATE_PROVIDER_ID_PREFIX,
+  BYOK_PRIVATE_PROVIDER_ID_SUFFIX_CHARACTER_CLASS,
+  BYOK_PRIVATE_PROVIDER_ID_SUFFIX_LENGTH,
+  BYOK_PRIVATE_PROVIDER_ID_SUFFIX_SOURCE,
+  isByokPrivateProviderId,
+  type ByokPrivateProviderId,
+} from '@kilocode/app-shared/organizations/model-access-providers';
+import {
+  AUDIT_REGION_TAGS,
+  ENKRYPT_DETECTOR_LIMITS,
+  ENKRYPT_PII_GROUPS,
+  ENKRYPT_POLICY_FORMATS,
+  ENKRYPT_REVISE_DETECTOR_ACTIONS,
+  ENKRYPT_RULE_APPLICABILITIES,
+  ENKRYPT_RULE_FRAMEWORKS,
+  ENKRYPT_RULE_RISK_CATEGORIES,
+  ENKRYPT_RULE_SEVERITIES,
+  ENKRYPT_SAVED_RULES_LIMIT,
+  EnkryptActionDetectorSchema,
+  EnkryptConfigurableInputDetectorActionSchema,
+  EnkryptKeywordDetectorSchema,
+  EnkryptPiiDetectorSchema,
+  EnkryptPiiGroupSchema,
+  EnkryptPolicyFields,
+  EnkryptPolicyRuleSchema,
+  EnkryptReviseDetectorActionSchema,
+  EnkryptToggleDetectorSchema,
+  EnkryptTopicsSchema,
+  MODE_SLUG_MAX_LENGTH,
+  MODE_SLUG_PATTERN,
+  MODE_TOOL_GROUPS,
+  ORGANIZATION_BROWSER_CONTROL_MODES,
+  ORGANIZATION_LOCAL_SESSION_SYNC_POLICIES,
+  ORGANIZATION_LOCAL_SESSION_SYNC_SETTING_KEY,
+  DEFAULT_ORGANIZATION_LOCAL_SESSION_SYNC_POLICY,
+  hasRequiredPiiGroups,
+  hasUniquePiiGroups,
+  isOrganizationLocalSessionSyncPolicy,
+  resolveOrganizationLocalSessionSyncPolicy,
+  type OrganizationLocalSessionSyncPolicy,
+} from '@kilocode/app-shared/organizations';
+import {
+  CUSTOM_ROUTER_MODEL_PREFIX,
+  KILO_AUTO_MODEL_TIERS,
+  LATEST_ALIAS_PREFIX,
+  ORG_CUSTOM_ROUTER_MODEL_PREFIX,
+  RESERVED_CUSTOM_LLM_PUBLIC_ID_PREFIXES,
+} from '@kilocode/app-shared/organizations/model-access';
+import { OpenCodePromptSchema, REASONING_EFFORTS } from '@kilocode/app-shared/model-variants';
+import {
+  KiloPassOrgAgreementState,
+  KiloPassOrgProcessingCondition,
+  type STRIPE_SUBSCRIPTION_STATUSES,
+} from '@kilocode/app-shared/commerce';
+import type { EnkryptDetectorId } from '@kilocode/usage-contracts';
 import * as z from 'zod';
+
+export { KiloPassOrgAgreementState, KiloPassOrgProcessingCondition };
+export { SecurityAuditLogAction };
+
+export {
+  ENVIRONMENT_SETUP_RUN_STATUSES,
+  ENVIRONMENT_SETUP_RUN_STATUS_METADATA,
+  OPEN_SETUP_RUN_STATUSES,
+  TERMINAL_SETUP_RUN_STATUSES,
+  ABANDONABLE_SETUP_RUN_STATUSES,
+  AGENT_WRITABLE_SETUP_RUN_STATUSES,
+  AGENT_ACTIVE_SETUP_RUN_STATUSES,
+  RESUMABLE_SETUP_RUN_STATUSES,
+  STALE_DRAFT_SETUP_RUN_STATUSES,
+  isOpenSetupRunStatus,
+  isTerminalSetupRunStatus,
+  isAgentWritableSetupRunStatus,
+  isAgentActiveSetupRunStatus,
+  isResumableSetupRunStatus,
+  isStaleDraftSetupRunStatus,
+  type EnvironmentSetupCheck,
+  type EnvironmentSetupNetworkRequest,
+  type EnvironmentSetupPendingVerification,
+  type EnvironmentSetupPreviousConfiguration,
+  type EnvironmentSetupRunData,
+  type EnvironmentSetupRunStatus,
+  type EnvironmentSetupRunStatusMetadata,
+  type EnvironmentSetupSecretRequest,
+  type EnvironmentSetupTargetSettings,
+  type EnvironmentSetupVerification,
+} from './environment-setup-run-data';
+
+export { ENKRYPT_DETECTOR_IDS } from '@kilocode/usage-contracts';
+export {
+  ENKRYPT_GUARDRAIL_DECISIONS,
+  ENKRYPT_GUARDRAIL_DIRECTIONS,
+} from '@kilocode/usage-contracts';
+export type {
+  EnkryptDetectorId,
+  EnkryptGuardrailDecision,
+  EnkryptGuardrailDirection,
+} from '@kilocode/usage-contracts';
+export { OpenCodePromptSchema };
+export type { OpenCodePrompt } from '@kilocode/app-shared/model-variants';
 
 export const watchPrPolicySchema = z
   .object({
@@ -49,16 +163,7 @@ export type WatchPrStatus = 'watching' | 'paused' | 'finished';
 
 // --- KiloPass enums ---
 
-export enum KiloPassTier {
-  Tier19 = 'tier_19',
-  Tier49 = 'tier_49',
-  Tier199 = 'tier_199',
-}
-
-export enum KiloPassCadence {
-  Monthly = 'monthly',
-  Yearly = 'yearly',
-}
+export { KiloPassCadence, KiloPassTier } from '@kilocode/app-shared/commerce';
 
 export enum KiloPassPaymentProvider {
   Stripe = 'stripe',
@@ -143,28 +248,6 @@ export enum KiloPassScheduledChangeStatus {
 
 // --- Kilo Pass for Organizations enums ---
 
-export const KiloPassOrgAgreementState = {
-  PendingPayment: 'pending_payment',
-  Active: 'active',
-  CancelAtPeriodEnd: 'cancel_at_period_end',
-  Ended: 'ended',
-} as const;
-
-export type KiloPassOrgAgreementState =
-  (typeof KiloPassOrgAgreementState)[keyof typeof KiloPassOrgAgreementState];
-
-export const KiloPassOrgProcessingCondition = {
-  Ready: 'ready',
-  Manual: 'manual',
-  Blocked: 'blocked',
-  Overallocated: 'overallocated',
-  Failed: 'failed',
-  SuspendedForReview: 'suspended_for_review',
-} as const;
-
-export type KiloPassOrgProcessingCondition =
-  (typeof KiloPassOrgProcessingCondition)[keyof typeof KiloPassOrgProcessingCondition];
-
 export const KiloPassOrgPurchaseChannel = {
   SelfServe: 'self_serve',
   Manual: 'manual',
@@ -205,6 +288,7 @@ export type KiloPassOrgIssuanceKind =
 export const FeedbackFor = {
   Unknown: 'unknown',
   KiloPass: 'kilopass',
+  Mcp: 'mcp',
 } as const;
 
 export type FeedbackFor = (typeof FeedbackFor)[keyof typeof FeedbackFor];
@@ -212,6 +296,7 @@ export type FeedbackFor = (typeof FeedbackFor)[keyof typeof FeedbackFor];
 export const FeedbackSource = {
   Web: 'web',
   Email: 'email',
+  Mcp: 'mcp',
   Unknown: 'unknown',
 } as const;
 
@@ -224,18 +309,12 @@ export enum CliSessionSharedState {
   Organization = 'organization',
 }
 
-export const WorkspaceFolderColor = {
-  Default: 'default',
-  Red: 'red',
-  Orange: 'orange',
-  Yellow: 'yellow',
-  Green: 'green',
-  Teal: 'teal',
-  Blue: 'blue',
-  Purple: 'purple',
-} as const;
-
-export type WorkspaceFolderColor = (typeof WorkspaceFolderColor)[keyof typeof WorkspaceFolderColor];
+export {
+  WorkspaceFolderColor,
+  WorkspaceFolderKind,
+  SmartFolderPreset,
+  WorkspaceSortMode,
+} from './workspace-folder-constants';
 
 export const TodoItemSessionOrigin = {
   Started: 'started',
@@ -244,41 +323,6 @@ export const TodoItemSessionOrigin = {
 
 export type TodoItemSessionOrigin =
   (typeof TodoItemSessionOrigin)[keyof typeof TodoItemSessionOrigin];
-
-// --- SecurityAuditLogAction ---
-
-/**
- * Actions logged in the security_audit_log table.
- *
- * Follows a consistent 3-segment `security.entity.verb` pattern.
- */
-export enum SecurityAuditLogAction {
-  FindingCreated = 'security.finding.created',
-  FindingSeverityChanged = 'security.finding.severity_changed',
-  FindingStatusChange = 'security.finding.status_change',
-  FindingDismissed = 'security.finding.dismissed',
-  FindingAutoDismissed = 'security.finding.auto_dismissed',
-  FindingSuperseded = 'security.finding.superseded',
-  FindingAnalysisStarted = 'security.finding.analysis_started',
-  FindingAnalysisCompleted = 'security.finding.analysis_completed',
-  FindingAnalysisFailed = 'security.finding.analysis_failed',
-  RemediationQueued = 'security.remediation.queued',
-  RemediationStarted = 'security.remediation.started',
-  RemediationPrOpened = 'security.remediation.pr_opened',
-  RemediationFailed = 'security.remediation.failed',
-  RemediationBlocked = 'security.remediation.blocked',
-  RemediationNoChangesNeeded = 'security.remediation.no_changes_needed',
-  RemediationCancelled = 'security.remediation.cancelled',
-  RemediationRetried = 'security.remediation.retried',
-  FindingDeleted = 'security.finding.deleted',
-  ConfigEnabled = 'security.config.enabled',
-  ConfigDisabled = 'security.config.disabled',
-  ConfigUpdated = 'security.config.updated',
-  SyncTriggered = 'security.sync.triggered',
-  SyncCompleted = 'security.sync.completed',
-  AuditLogExported = 'security.audit_log.exported',
-  AuditReportGenerated = 'security.audit_report.generated',
-}
 
 export enum SecurityFindingAuditSourceContext {
   SecuritySync = 'security_sync',
@@ -573,6 +617,9 @@ export const UserDeletionStepKey = {
   UsagePromptPrefixes: 'usage_prompt_prefixes',
   Posthog: 'posthog',
   Substack: 'substack',
+  Iterable: 'iterable',
+  ApiRequestLogs: 'api_request_logs',
+  KfactoryData: 'kfactory_data',
   Anonymize: 'anonymize',
   PylonReply: 'pylon_reply',
   PylonFinalize: 'pylon_finalize',
@@ -700,6 +747,68 @@ export const ImpactAdvocateProgramKey = {
 
 export type ImpactAdvocateProgramKey =
   (typeof ImpactAdvocateProgramKey)[keyof typeof ImpactAdvocateProgramKey];
+
+export type ImpactAdvocateScope = {
+  product?: ImpactReferralProduct | null;
+  programKey?: ImpactAdvocateProgramKey | null;
+};
+
+/**
+ * Exhaustive product-to-program translation. The Record annotation makes adding
+ * a new product without its program key a compile-time error.
+ */
+export const IMPACT_ADVOCATE_PROGRAM_KEY_BY_PRODUCT: Record<
+  ImpactReferralProduct,
+  ImpactAdvocateProgramKey
+> = {
+  [ImpactReferralProduct.KiloClaw]: ImpactAdvocateProgramKey.KiloClaw,
+  [ImpactReferralProduct.KiloPass]: ImpactAdvocateProgramKey.KiloPass,
+};
+
+/** Exhaustive program-key-to-product translation, the inverse of the map above. */
+export const IMPACT_REFERRAL_PRODUCT_BY_PROGRAM_KEY: Record<
+  ImpactAdvocateProgramKey,
+  ImpactReferralProduct
+> = {
+  [ImpactAdvocateProgramKey.KiloClaw]: ImpactReferralProduct.KiloClaw,
+  [ImpactAdvocateProgramKey.KiloPass]: ImpactReferralProduct.KiloPass,
+};
+
+export function getImpactAdvocateProgramKeyForProduct(
+  product: ImpactReferralProduct
+): ImpactAdvocateProgramKey {
+  return IMPACT_ADVOCATE_PROGRAM_KEY_BY_PRODUCT[product];
+}
+
+export function getImpactReferralProductForProgramKey(
+  programKey: ImpactAdvocateProgramKey
+): ImpactReferralProduct {
+  return IMPACT_REFERRAL_PRODUCT_BY_PROGRAM_KEY[programKey];
+}
+
+/**
+ * Resolves the advocate program for a scope: an explicit program key wins,
+ * then an explicit product's mapping, and Kilo Pass is the default because it
+ * is the only live Advocate program.
+ */
+export function resolveImpactAdvocateProgramKey(
+  scope?: ImpactAdvocateScope | null
+): ImpactAdvocateProgramKey {
+  if (scope?.programKey) return scope.programKey;
+  if (scope?.product) return getImpactAdvocateProgramKeyForProduct(scope.product);
+  return ImpactAdvocateProgramKey.KiloPass;
+}
+
+/**
+ * Resolves the referral product for a scope: an explicit product wins, then
+ * the product mapped from the resolved program key (defaulting to Kilo Pass).
+ */
+export function resolveImpactReferralProduct(
+  scope?: ImpactAdvocateScope | null
+): ImpactReferralProduct {
+  if (scope?.product) return scope.product;
+  return getImpactReferralProductForProgramKey(resolveImpactAdvocateProgramKey(scope));
+}
 
 export const ImpactAttributionTouchType = {
   Affiliate: 'affiliate',
@@ -950,11 +1059,22 @@ export const AdminActionAuditAction = z.enum([
   'organization.free_trial_end.set',
   'organization.trial_messaging.set',
   'organization.kilo_encrypt.set',
+  'organization.github_egress.set',
   'organization.sso.config.create',
   'organization.sso.config.delete',
   'organization.sso.admin_portal_link.generate',
   'organization.sso.sign_in_methods_policy.set',
+  'organization.directory.bind',
+  'organization.directory.unbind',
   'internal_bot_user.create',
+  'service_account.create',
+  'service_account.update',
+  'service_account.set_status',
+  'service_account.delete',
+  'internal_bot_user.ensure_ci_bot',
+  'internal_bot_user.provision_ci_bots',
+  'internal_bot_user.ensure_internal_bot',
+  'internal_bot_user.remove',
   'sales_demo.create',
   'sales_demo.reset',
   'oss_sponsorship.enroll',
@@ -968,6 +1088,9 @@ export const AdminActionAuditAction = z.enum([
   'user.domain_block',
   'user.blocked_at.backfill',
   'user.uts_account.import',
+  'user.uts_account.retire',
+  'user.uts_account.recovery_clear',
+  'uts.signing_key.revoke',
   'user.api_token_pepper.backfill',
   'organization.credit_expiration.force_check',
   'organization.dev_credits.consume',
@@ -1005,6 +1128,7 @@ export const AdminActionAuditAction = z.enum([
   'organization.cloud_agent_session.stream_ticket',
   'admin.platform_access.set',
   'admin.permissions.set',
+  'admin.kfactory_access.set',
   'admin.step_up.verified',
   'admin.passkey.enrolled',
   'admin.sign_in_method.link',
@@ -1016,6 +1140,7 @@ export const AdminActionAuditAction = z.enum([
   'request_logging_opt_in.delete',
   'api_request_log.download',
   'provider_metadata.download',
+  'org_usage.export',
   'organization.member.invite',
   'organization.member.role.update',
   'organization.member.remove',
@@ -1057,6 +1182,7 @@ export const AdminActionAuditAction = z.enum([
   'user_deletion.request.create',
   'user_deletion.request.cancel',
   'user_deletion.task.retry',
+  'user_deletion.task.bulk_retry',
   'user_deletion.task.verify',
   'user_deletion.preflight.retry',
   'user_deletion.substack_credential.test',
@@ -1125,6 +1251,10 @@ export const AdminActionAuditAction = z.enum([
   'organization.member.admin_add',
   'organization.sso.domain.set',
   'organization.sso.domain.clear',
+  'organization.sso.domain.add',
+  'organization.sso.domain.remove',
+  'maintenance.create',
+  'maintenance.cancel',
   'coding_plan.inventory.upload_keys',
   'coding_plan.inventory.reduce',
   'coding_plan.inventory.replace_credential',
@@ -1143,6 +1273,8 @@ export const AdminActionAuditAction = z.enum([
   'alerting.ttfb_config.delete',
   'auto_free_config.set',
   'blacklist_domains.set',
+  'chatgpt.reservation.release',
+  'claude_billing.connection.unlink',
   'cloud_billing_sku.create',
   'cloud_billing_sku.disable',
   'contributor_champion.sync',
@@ -1159,8 +1291,11 @@ export const AdminActionAuditAction = z.enum([
   'gateway_config.organization_features.set',
   'gateway_config.anthropic_user_profiles.set',
   'gateway_config.enkrypt_limits.set',
+  'usage_backfill.set_enabled',
+  'usage_backfill.set_pacing',
   'gateway_model_lists.set',
   'preferred_provider_order.set',
+  'byok_only_providers.set',
   'model_eval.promotions.sync',
   'model_eval.promotion.repull',
   'security_advisor.check.upsert',
@@ -1170,7 +1305,31 @@ export const AdminActionAuditAction = z.enum([
   'security_advisor.content.upsert',
   'security_advisor.content.delete',
   'organization.bitbucket.code_review.trigger',
+  'code_index.delete',
   'code_index.delete_before_date',
+  'organization.elevated_write',
+  'organization.owner_authority.elevate',
+  'github_app.pending_installation.cancel',
+  'kiloclaw.cli_run.output.view',
+  'kiloclaw.file_tree.view',
+  'kiloclaw.file.view',
+  'user.stytch_fingerprints.view',
+  'user.invoices.view',
+  'code_review.export_data.view',
+  'user_deletion.substack_credential.view',
+  'secret_change.requested',
+  'secret_change.approved',
+  'secret_change.rejected',
+  'secret_change.executed',
+  'secret_crud.dev_write',
+  'secret_crud.dev_delete',
+  'secret_crud.dev_reveal',
+  'internal_read_proxy.token.minted',
+  'internal_read_proxy.token.revoked',
+  'internal_read_proxy.subject.revoked',
+  'bot_requests.list.view',
+  'bot_requests.detail.view',
+  'slack_bot.stats.view',
 ]);
 
 export type AdminActionAuditAction = z.infer<typeof AdminActionAuditAction>;
@@ -1303,6 +1462,21 @@ export type KiloClawScheduledActionNotificationKind = z.infer<
   typeof KiloClawScheduledActionNotificationKind
 >;
 
+// --- Maintenance window enums ---
+
+// 'scheduled' is live; the cron marks a window 'completed' once it has ended.
+export const MaintenanceWindowStatus = z.enum(['scheduled', 'cancelled', 'completed']);
+export type MaintenanceWindowStatus = z.infer<typeof MaintenanceWindowStatus>;
+
+// 'enterprise' limits notice emails to organizations on the enterprise plan.
+export const MaintenanceWindowAudience = z.enum(['all', 'enterprise']);
+export type MaintenanceWindowAudience = z.infer<typeof MaintenanceWindowAudience>;
+
+// 'notice' is the heads-up sent when the lead-time window opens; 'cancellation'
+// follows a notice when an admin cancels the window.
+export const MaintenanceWindowNotificationKind = z.enum(['notice', 'cancellation']);
+export type MaintenanceWindowNotificationKind = z.infer<typeof MaintenanceWindowNotificationKind>;
+
 // --- ContributorChampion enums ---
 
 export const ContributorChampionTier = {
@@ -1320,24 +1494,21 @@ export type ContributorChampionTier =
 
 // --- Organization types ---
 
-export type OrganizationRole = 'owner' | 'admin' | 'member' | 'billing_manager';
+export { ORGANIZATION_ROLES, type OrganizationRole } from '@kilocode/app-shared/organizations';
 
 export const OrganizationPlanSchema = z.enum(['teams', 'enterprise']);
 
 export type OrganizationPlan = z.infer<typeof OrganizationPlanSchema>;
 
-export const ORGANIZATION_AUTO_MODEL_ID = 'kilo-auto/org';
+export const ORGANIZATION_AUTO_MODEL_ID = KILO_AUTO_MODEL_TIERS.organization.id;
 export const MAX_ORGANIZATION_AUTO_ROUTES = 100;
-// Custom router model ID prefixes from @kilocode/auto-routing-contracts (ADR 0005).
-const CUSTOM_ROUTER_MODEL_PREFIX = 'kilo-auto/custom/';
-const ORG_CUSTOM_ROUTER_MODEL_PREFIX = 'kilo-auto/custom/org/';
 
 const OrganizationAutoModelRouteSlugSchema = z
   .string()
   .min(1, 'Organization Auto route slug is required')
-  .max(50, 'Organization Auto route slug must be less than 50 characters')
+  .max(MODE_SLUG_MAX_LENGTH, 'Organization Auto route slug must be less than 50 characters')
   .regex(
-    /^[a-z0-9-]+$/,
+    MODE_SLUG_PATTERN,
     'Organization Auto route slug must contain only lowercase letters, numbers, and hyphens'
   );
 
@@ -1369,168 +1540,31 @@ export const OrganizationAutoModelSettingsSchema = z.object({
 
 export type OrganizationAutoModelSettings = z.infer<typeof OrganizationAutoModelSettingsSchema>;
 
-export const ENKRYPT_PII_ENTITIES = ['pii', 'secrets', 'ip_address', 'url'] as const;
-
-export const EnkryptPiiEntitySchema = z.enum(ENKRYPT_PII_ENTITIES);
-
-export type EnkryptPiiEntity = z.infer<typeof EnkryptPiiEntitySchema>;
-
-export const ENKRYPT_RULE_RISK_CATEGORIES = [
-  'security_fraud',
-  'safety_harm',
-  'privacy_data_protection',
-  'brand_reputation_trust',
-  'bias_fairness_ethical',
-  'legal_ip_liability',
-  'product_misuse_abuse',
-  'performance_reliability_quality',
-] as const;
-
-/** Only rules that apply to user input matter while the guardrail scans inputs alone. */
-export const ENKRYPT_RULE_APPLICABILITIES = ['user', 'user_assistant'] as const;
-
-export const ENKRYPT_RULE_SEVERITIES = ['critical', 'high', 'medium', 'low'] as const;
-
-export const ENKRYPT_RULE_FRAMEWORKS = [
-  'hipaa',
-  'finra',
-  'gdpr',
-  'ccpa',
-  'owasp_llm_2025',
-  'nist_ai_rmf',
-  'eu_ai_act',
-  'iso_42001',
-] as const;
-
-export const ENKRYPT_POLICY_FORMATS = ['policy_text', 'rules'] as const;
-
-/**
- * What a revise-type input detector, a configurable input detector, or any output detector does
- * when it fires. The gateway decides from Enkrypt's verdict whether a detection blocks, so the
- * organization can choose to only log any of them.
- */
-export const ENKRYPT_REVISE_DETECTOR_ACTIONS = ['log', 'block'] as const;
-
-export const ENKRYPT_DETECTOR_LIMITS = {
-  topics: 50,
-  topicLength: 100,
-  keywords: 200,
-  keywordLength: 100,
-  policyTextLength: 10_000,
-  rules: 5,
-  ruleIdLength: 64,
-  ruleDisplayTextLength: 120,
-  ruleTextLength: 1_000,
-  serializedLength: 64_000,
-} as const;
-
-const enkryptLimits = ENKRYPT_DETECTOR_LIMITS;
-
-/**
- * Policies saved before rules were capped at `ENKRYPT_DETECTOR_LIMITS.rules` can hold up to this
- * many. Saved detectors accept them so the gateway keeps enforcing those policies instead of
- * rejecting every request; only a save applies the lower cap.
- */
-const ENKRYPT_SAVED_RULES_LIMIT = 50;
-
-const EnkryptToggleDetectorSchema = z.strictObject({ enabled: z.boolean() });
-
-const EnkryptReviseDetectorActionSchema = z.enum(ENKRYPT_REVISE_DETECTOR_ACTIONS);
-
-/**
- * Prompt injection and policy violation detections always blocked before admins could choose Log
- * only, so detectors saved without an action keep blocking.
- */
-const EnkryptConfigurableInputDetectorActionSchema =
-  EnkryptReviseDetectorActionSchema.default('block');
-
-function enkryptListItemSchema(noun: string, maxLength: number) {
-  return z
-    .string()
-    .trim()
-    .min(1, `Remove empty ${noun}s.`)
-    .max(maxLength, `Each ${noun} can be up to ${maxLength} characters.`);
-}
-
-export const EnkryptPolicyRuleSchema = z.strictObject({
-  id: z
-    .string()
-    .trim()
-    .min(1, 'Enter a rule ID.')
-    .max(
-      enkryptLimits.ruleIdLength,
-      `Rule IDs can be up to ${enkryptLimits.ruleIdLength} characters.`
-    )
-    .regex(
-      /^[A-Za-z0-9._-]+$/,
-      'Rule IDs can only contain letters, numbers, dots, dashes, and underscores.'
-    ),
-  display_text: z
-    .string()
-    .trim()
-    .max(
-      enkryptLimits.ruleDisplayTextLength,
-      `Rule names can be up to ${enkryptLimits.ruleDisplayTextLength} characters.`
-    ),
-  text: z
-    .string()
-    .trim()
-    .min(1, 'Describe what the rule forbids or requires.')
-    .max(
-      enkryptLimits.ruleTextLength,
-      `Rules can be up to ${enkryptLimits.ruleTextLength} characters.`
-    ),
-  risk_category: z.enum(ENKRYPT_RULE_RISK_CATEGORIES),
-  applicability: z.enum(ENKRYPT_RULE_APPLICABILITIES),
-  severity: z.enum(ENKRYPT_RULE_SEVERITIES),
-  frameworks: z.array(z.enum(ENKRYPT_RULE_FRAMEWORKS)).max(ENKRYPT_RULE_FRAMEWORKS.length),
-});
-
+export {
+  ENKRYPT_DETECTOR_LIMITS,
+  ENKRYPT_PII_GROUPS,
+  ENKRYPT_POLICY_FORMATS,
+  ENKRYPT_REVISE_DETECTOR_ACTIONS,
+  ENKRYPT_RULE_APPLICABILITIES,
+  ENKRYPT_RULE_FRAMEWORKS,
+  ENKRYPT_RULE_RISK_CATEGORIES,
+  ENKRYPT_RULE_SEVERITIES,
+  ENKRYPT_SAVED_RULES_LIMIT,
+  EnkryptActionDetectorSchema,
+  EnkryptConfigurableInputDetectorActionSchema,
+  EnkryptKeywordDetectorSchema,
+  EnkryptPiiDetectorSchema,
+  EnkryptPiiGroupSchema,
+  EnkryptPolicyRuleSchema,
+  EnkryptReviseDetectorActionSchema,
+  EnkryptToggleDetectorSchema,
+  EnkryptTopicsSchema,
+};
+export type EnkryptPiiGroup = z.infer<typeof EnkryptPiiGroupSchema>;
 export type EnkryptPolicyRule = z.infer<typeof EnkryptPolicyRuleSchema>;
 
-const enkryptPiiEntitiesSchema = z.array(EnkryptPiiEntitySchema).max(ENKRYPT_PII_ENTITIES.length);
-
-const enkryptBannedKeywordsSchema = z
-  .array(enkryptListItemSchema('keyword', enkryptLimits.keywordLength))
-  .max(enkryptLimits.keywords, `Add up to ${enkryptLimits.keywords} keywords.`);
-
-const enkryptTopicsSchema = z
-  .array(enkryptListItemSchema('topic', enkryptLimits.topicLength))
-  .max(enkryptLimits.topics, `Add up to ${enkryptLimits.topics} topics.`);
-
-const enkryptPolicyFields = {
-  format: z.enum(ENKRYPT_POLICY_FORMATS),
-  policy_text: z
-    .string()
-    .trim()
-    .max(
-      enkryptLimits.policyTextLength,
-      `Policy text can be up to ${enkryptLimits.policyTextLength.toLocaleString('en-US')} characters.`
-    ),
-  rules: z
-    .array(EnkryptPolicyRuleSchema)
-    .max(ENKRYPT_SAVED_RULES_LIMIT, `Add up to ${enkryptLimits.rules} rules.`),
-};
-
-const EnkryptPiiDetectorSchema = z.strictObject({
-  enabled: z.boolean(),
-  action: EnkryptReviseDetectorActionSchema,
-  entities: enkryptPiiEntitiesSchema,
-});
-
-const EnkryptKeywordDetectorSchema = z.strictObject({
-  enabled: z.boolean(),
-  action: EnkryptReviseDetectorActionSchema,
-  banned_keywords: enkryptBannedKeywordsSchema,
-});
-
-const EnkryptActionDetectorSchema = z.strictObject({
-  enabled: z.boolean(),
-  action: EnkryptReviseDetectorActionSchema,
-});
-
 type EnkryptConfigurableDetectors = {
-  pii: { enabled: boolean; entities: EnkryptPiiEntity[] };
+  pii: { enabled: boolean; groups: EnkryptPiiGroup[] };
   keyword_detector: { enabled: boolean; banned_keywords: string[] };
   topic_detector: { enabled: boolean; topic: string[] };
   policy_violation: {
@@ -1546,17 +1580,17 @@ function refineEnkryptDetectors(
   ctx: z.core.$RefinementCtx
 ) {
   const { pii, keyword_detector, topic_detector, policy_violation } = detectors;
-  if (pii.enabled && pii.entities.length === 0) {
+  if (!hasRequiredPiiGroups(pii)) {
     ctx.addIssue({
       code: 'custom',
-      path: ['pii', 'entities'],
+      path: ['pii', 'groups'],
       message: 'Select at least one type of data to detect.',
     });
   }
-  if (new Set(pii.entities).size !== pii.entities.length) {
+  if (!hasUniquePiiGroups(pii.groups)) {
     ctx.addIssue({
       code: 'custom',
-      path: ['pii', 'entities'],
+      path: ['pii', 'groups'],
       message: 'Select each type of data once.',
     });
   }
@@ -1601,7 +1635,7 @@ function refineEnkryptDetectors(
     }
     seenRuleIds.add(rule.id);
   });
-  if (JSON.stringify(detectors).length > enkryptLimits.serializedLength) {
+  if (JSON.stringify(detectors).length > ENKRYPT_DETECTOR_LIMITS.serializedLength) {
     ctx.addIssue({
       code: 'custom',
       path: [],
@@ -1615,6 +1649,8 @@ function refineEnkryptDetectors(
  * and turned into the `detectors` object of `POST /guardrails/detect` by the gateway. Disabled detectors keep
  * their settings so admins can toggle them without losing work. Block messages, explanations, and
  * saved Code of Conduct policy names are deliberately absent: Kilo owns the user-facing message.
+ * Only the configurable detectors run (see `enforcedEnkryptInputDetectors`); the others, including
+ * `policy_violation`, whose support was removed, stay in the schema so saved detectors keep parsing.
  */
 export const EnkryptInputDetectorsSchema = z
   .strictObject({
@@ -1624,11 +1660,11 @@ export const EnkryptInputDetectorsSchema = z
     }),
     pii: EnkryptPiiDetectorSchema,
     keyword_detector: EnkryptKeywordDetectorSchema,
-    topic_detector: z.strictObject({ enabled: z.boolean(), topic: enkryptTopicsSchema }),
+    topic_detector: z.strictObject({ enabled: z.boolean(), topic: EnkryptTopicsSchema }),
     policy_violation: z.strictObject({
       enabled: z.boolean(),
       action: EnkryptConfigurableInputDetectorActionSchema,
-      ...enkryptPolicyFields,
+      ...EnkryptPolicyFields,
     }),
     toxicity: EnkryptToggleDetectorSchema,
     nsfw: EnkryptToggleDetectorSchema,
@@ -1639,26 +1675,19 @@ export const EnkryptInputDetectorsSchema = z
 
 export type EnkryptInputDetectors = z.infer<typeof EnkryptInputDetectorsSchema>;
 
-export type EnkryptDetectorId = keyof EnkryptInputDetectors;
-
-export const ENKRYPT_DETECTOR_IDS = [
-  'injection_attack',
-  'pii',
-  'keyword_detector',
-  'topic_detector',
-  'policy_violation',
-  'toxicity',
-  'nsfw',
-  'bias',
-  'sponge_attack',
-] as const satisfies readonly EnkryptDetectorId[];
+type EnkryptInputDetectorKeysMatch = [keyof EnkryptInputDetectors] extends [EnkryptDetectorId]
+  ? [EnkryptDetectorId] extends [keyof EnkryptInputDetectors]
+    ? true
+    : never
+  : never;
+const _enkryptInputDetectorKeysMatch: EnkryptInputDetectorKeysMatch = true;
+void _enkryptInputDetectorKeysMatch;
 
 /**
- * An organization's Enkrypt output detectors, stored in `settings.enkrypt.output_guardrail.detectors`.
- * They are the input detectors that apply to model output: prompt injection and sponge attacks
- * describe prompts, and a response is scanned as input on the next request anyway. Every output
- * detector chooses block or log, because a blocking detector makes the gateway hold back the whole
- * response until it is scanned.
+ * The Enkrypt output detectors once stored in `settings.enkrypt.output_guardrail.detectors`.
+ * Output guardrails are no longer supported: the gateway never scans responses. The schema stays
+ * because the organization guardrails API still answers with a disabled output guardrail for
+ * released mobile builds that read it, and support may be re-added in the future.
  */
 export const EnkryptOutputDetectorsSchema = z
   .strictObject({
@@ -1667,12 +1696,12 @@ export const EnkryptOutputDetectorsSchema = z
     topic_detector: z.strictObject({
       enabled: z.boolean(),
       action: EnkryptReviseDetectorActionSchema,
-      topic: enkryptTopicsSchema,
+      topic: EnkryptTopicsSchema,
     }),
     policy_violation: z.strictObject({
       enabled: z.boolean(),
       action: EnkryptReviseDetectorActionSchema,
-      ...enkryptPolicyFields,
+      ...EnkryptPolicyFields,
     }),
     toxicity: EnkryptActionDetectorSchema,
     nsfw: EnkryptActionDetectorSchema,
@@ -1694,32 +1723,10 @@ export const ENKRYPT_OUTPUT_DETECTOR_IDS = [
   'bias',
 ] as const satisfies readonly (EnkryptOutputDetectorId & EnkryptDetectorId)[];
 
-function refineEnkryptRuleCount(
-  detectors: { policy_violation: { rules: EnkryptPolicyRule[] } },
-  ctx: z.core.$RefinementCtx
-) {
-  if (detectors.policy_violation.rules.length > enkryptLimits.rules) {
-    ctx.addIssue({
-      code: 'custom',
-      path: ['policy_violation', 'rules'],
-      message: `Add up to ${enkryptLimits.rules} rules.`,
-    });
-  }
-}
-
-/** Input detectors as an admin saves them, with policies capped at `ENKRYPT_DETECTOR_LIMITS.rules`. */
-export const EnkryptInputDetectorsUpdateSchema =
-  EnkryptInputDetectorsSchema.superRefine(refineEnkryptRuleCount);
-
-/** Output detectors as an admin saves them, with policies capped at `ENKRYPT_DETECTOR_LIMITS.rules`. */
-export const EnkryptOutputDetectorsUpdateSchema =
-  EnkryptOutputDetectorsSchema.superRefine(refineEnkryptRuleCount);
-
 /**
- * Enkrypt AI input scan of each gateway chat request. Requests flagged by a blocking detector are
- * blocked. Blocking scans fail closed while Enkrypt is unavailable; log-only scans do not gate
- * requests. Without `detectors` the gateway applies Kilo Default. The gateway checks every input,
- * including tool results.
+ * Opt-in input scans for gateway chat requests. Without `detectors` the gateway applies
+ * `createDefaultEnkryptInputDetectors`. For scope and outage behavior, see
+ * packages/web-shared/src/lib/ai-gateway/enkrypt-guardrail/AGENTS.md.
  * With `group_id`, only members of that organization group are scanned; without it, every member.
  *
  * `detectors` is validated with `EnkryptInputDetectorsSchema` where it is written and read, not
@@ -1735,11 +1742,10 @@ export const EnkryptInputGuardrailSettingsSchema = z.object({
 export type EnkryptInputGuardrailSettings = z.infer<typeof EnkryptInputGuardrailSettingsSchema>;
 
 /**
- * Enkrypt AI scan of each gateway chat response, off unless an admin enables it. While a detector
- * blocks, the gateway holds back the whole upstream response until the scan allows it, so a
- * streamed response arrives all at once. Log-only detectors scan a copy without delaying it.
- * Without saved `detectors` no detector applies. `detectors` is validated with
- * `EnkryptOutputDetectorsSchema` where it is written and read, like the input guardrail's.
+ * The Enkrypt AI scan of each gateway chat response. Output guardrails are no longer supported:
+ * the gateway ignores this section and the organization guardrails API no longer writes it. It
+ * stays so organization settings saved with it keep parsing, and support may be re-added in the
+ * future.
  */
 export const EnkryptOutputGuardrailSettingsSchema = z.object({
   enabled: z.boolean(),
@@ -1783,18 +1789,28 @@ export const OrganizationGuardrailsSettingsSchema = z.object({
 
 export type OrganizationGuardrailsSettings = z.infer<typeof OrganizationGuardrailsSettingsSchema>;
 
+export const ORGANIZATION_MCP_PACKAGE_ECOSYSTEMS = ['npm', 'pypi'] as const;
+export type OrganizationMcpPackageEcosystem = (typeof ORGANIZATION_MCP_PACKAGE_ECOSYSTEMS)[number];
+
+export const OrganizationMcpConnectTargetSchema = z.discriminatedUnion('kind', [
+  z.object({ kind: z.literal('remote'), url: z.string().max(2048) }),
+  z.object({
+    kind: z.literal('package'),
+    ecosystem: z.enum(ORGANIZATION_MCP_PACKAGE_ECOSYSTEMS),
+    identifier: z.string().max(300),
+  }),
+]);
+export type OrganizationMcpConnectTarget = z.infer<typeof OrganizationMcpConnectTargetSchema>;
+
 export type OrganizationMcpGuardrailConfig =
-  | { kind: 'remote'; url: string }
-  | {
-      kind: 'package';
-      ecosystem: 'npm' | 'pypi';
-      identifier: string;
+  | Extract<OrganizationMcpConnectTarget, { kind: 'remote' }>
+  | (Extract<OrganizationMcpConnectTarget, { kind: 'package' }> & {
       version_spec: string | null;
       /** True when a stored range or legacy minimum cannot be parsed. */
       version_spec_invalid?: boolean;
       /** Transitional floor for clients deployed before version ranges. */
       min_version?: string | null;
-    };
+    });
 
 export type OrganizationGuardrailConfig = OrganizationMcpGuardrailConfig;
 
@@ -1806,21 +1822,29 @@ export type OrganizationGuardrailSource = {
 export const ORGANIZATION_MCP_CONNECT_DECISIONS = ['allowed', 'denied'] as const;
 export type OrganizationMcpConnectDecision = (typeof ORGANIZATION_MCP_CONNECT_DECISIONS)[number];
 
-export type OrganizationMcpConnectTarget =
-  | { kind: 'remote'; url: string }
-  | { kind: 'package'; ecosystem: 'npm' | 'pypi'; identifier: string };
-
 // The Vercel AI Gateway inference regions: https://vercel.com/docs/ai-gateway/security-and-compliance/regional-inference
 // The region list lives in @kilocode/app-shared/organizations so the audit-log
 // detail reader and this stored schema cannot drift.
 export const OrganizationDataRegionSchema = z.enum(AUDIT_REGION_TAGS);
 export type OrganizationDataRegion = z.infer<typeof OrganizationDataRegionSchema>;
 
-// How Kilo clients may drive a browser for this organization's members: anything the
-// member configured, the bundled Playwright browser only, or no browser tools at all.
-export const ORGANIZATION_BROWSER_CONTROL_MODES = ['allow', 'playwright_only', 'off'] as const;
+// How Kilo clients may drive a browser for this organization's members. The
+// canonical tuple lives in @kilocode/app-shared/organizations so the stored
+// schema and the audit-log detail validator cannot drift.
+export { ORGANIZATION_BROWSER_CONTROL_MODES };
 export const OrganizationBrowserControlSchema = z.enum(ORGANIZATION_BROWSER_CONTROL_MODES);
 export type OrganizationBrowserControl = z.infer<typeof OrganizationBrowserControlSchema>;
+
+export {
+  ORGANIZATION_LOCAL_SESSION_SYNC_POLICIES,
+  ORGANIZATION_LOCAL_SESSION_SYNC_SETTING_KEY,
+  DEFAULT_ORGANIZATION_LOCAL_SESSION_SYNC_POLICY,
+  isOrganizationLocalSessionSyncPolicy,
+  resolveOrganizationLocalSessionSyncPolicy,
+  type OrganizationLocalSessionSyncPolicy,
+};
+export const OrganizationLocalSessionSyncSchema = z.enum(ORGANIZATION_LOCAL_SESSION_SYNC_POLICIES);
+export type OrganizationLocalSessionSync = z.infer<typeof OrganizationLocalSessionSyncSchema>;
 
 export const MAX_ORGANIZATION_BROWSER_ALLOWED_ORIGINS = 200;
 export const MAX_ORGANIZATION_BROWSER_ORIGIN_LENGTH = 2048;
@@ -1869,33 +1893,19 @@ const OrganizationSettingsSchema = z.object({
   // both. See `evaluateEffectiveModelAccessPolicy` in
   // `packages/web-shared/src/lib/organizations/group-policies/model-access/model-access.server.ts`.
   provider_allow_list: z.array(z.string()).optional(),
-  // Obsolete: the provider deny list that `provider_allow_list` replaced in #2826; nothing reads it.
-  // Kept in the schema so that settings writes, which parse through this schema, do not drop the
-  // values organizations still carry.
-  provider_deny_list: z.array(z.string()).optional(),
-  // Obsolete: the migration marker #2826 used to trust `provider_allow_list`, removed in #2861;
-  // nothing reads it. Kept for the same reason as `provider_deny_list`.
-  provider_policy_mode: z.literal('allow').optional(),
 
-  // Obsolete: replaced by `model_allow_list`, which is authoritative. Writers still keep it derived
-  // from that list (the catalog models the organization has seen that are not on it, plus older
-  // entries outside the catalog) for the forms, audit diffs and older mobile builds, and use it to
-  // tell disabled models from ones the organization has not seen yet. No access decision reads it
-  // once `model_allow_list` is initialized, and new code must not depend on it; it is removed once
-  // older clients no longer send it and the "seen" record has a replacement. See `apps/web/src/lib/organizations/model-allow-list.ts`.
+  // Enterprise organizations accepting new models inherit the catalog minus these denials.
+  // Keep retired entries so they stay disabled on return. With a pin this is only history
+  // for switching back to inheritance, not the complement of the approved models.
   model_deny_list: z.array(z.string()).optional(),
 
-  // The sorted, normalized ids of the current models catalog an enterprise organization may use,
+  // The sorted, normalized ids an enterprise organization approves, including unavailable ids,
   // independent of `provider_allow_list`. It is authoritative: model access is enforced from it,
-  // whatever `disable_new_models` says. Trusted only when `model_allow_list_version` is set;
-  // otherwise it is not initialized yet and `model_deny_list` applies. See
+  // whatever `disable_new_models` says. An empty list admits no catalog models. When the list
+  // is absent, `model_deny_list` applies instead. See
   // `packages/web-shared/src/lib/organizations/organization-model-allow-list.ts` and
   // `apps/web/src/lib/organizations/model-allow-list.ts`.
   model_allow_list: z.array(z.string()).optional(),
-  // Marker for `model_allow_list`. The key was used before, with different semantics, by a
-  // feature removed in April 2026, so some organizations still carry stale values. Every writer
-  // of `model_allow_list` sets this in the same write; an unmarked list is overwritten.
-  model_allow_list_version: z.literal(1).optional(),
 
   default_model: z.string().optional(),
   org_auto_model: OrganizationAutoModelSettingsSchema.optional(),
@@ -1939,13 +1949,14 @@ const OrganizationSettingsSchema = z.object({
   // Browser automation policy. Absent means `allow`, which leaves the choice of
   // backend and origins to each member's client.
   browserControl: OrganizationBrowserControlSchema.optional(),
+  // Absent allows members' local v2 sessions to sync to this organization.
+  localSessionSync: OrganizationLocalSessionSyncSchema.optional(),
   // Origins every member's client treats as granted for browser read, act, and navigate.
   browserAllowedOrigins: z
     .array(OrganizationBrowserAllowedOriginSchema)
     .max(MAX_ORGANIZATION_BROWSER_ALLOWED_ORIGINS)
     .optional(),
-  // Advanced policies. These apply only to an enterprise organization while the `gateway_settings`
-  // organization feature is enabled in the gateway configuration. A null or absent data_region
+  // Enterprise-only advanced policies. A null or absent data_region
   // routes Vercel AI Gateway requests globally; a set one also disables OpenRouter.
   disable_openrouter: z.boolean().optional(),
   data_region: OrganizationDataRegionSchema.nullable().optional(),
@@ -1953,11 +1964,17 @@ const OrganizationSettingsSchema = z.object({
   // lets members of that domain link sign-in methods other than SSO. Absent
   // means members can not link them.
   allow_non_sso_sign_in_methods: z.boolean().optional(),
-  // Enterprise-only advanced policy, independent of `gateway_settings`. Models new to the catalog
-  // are added to `model_allow_list` unless this is true; then they are put on `model_deny_list`
-  // instead, and the ones that become available to the organization are recorded in the audit log.
+  // Set by Kilo admins: routes the organization's GitHub App installation calls through Kilo's shared GitHub egress.
+  github_egress_enabled: z.boolean().optional(),
+  // Enterprise-only advanced policy. Models new to the catalog are allowed by default
+  // unless this is true; then only pinned approvals are admitted. The audit log records
+  // new models when a provider makes them available to the organization.
   // See `apps/web/src/lib/organizations/auto-model-change-log.ts`.
   disable_new_models: z.boolean().optional(),
+  // Whether a request the organization's BYOK cannot serve (a missing, disabled, unreadable, or
+  // failing key or connection) may continue on Kilo credits. Absent means the default, which
+  // `resolveByokKiloCreditsFallback` in web-shared owns. Owners and admins change it.
+  byok_kilo_credits_fallback: z.boolean().optional(),
 });
 
 export type OrganizationSettings = z.infer<typeof OrganizationSettingsSchema>;
@@ -1978,7 +1995,7 @@ export type OrganizationGroupModelAccessPolicy = {
     | { mode: 'selected'; model_allow_list: string[]; provider_allow_list: string[] };
 };
 
-type OrganizationPermissionAction = 'allow' | 'ask' | 'deny';
+type OrganizationPermissionAction = AgentPermissionAction;
 type OrganizationPermissionRule = { pattern: string; action: OrganizationPermissionAction };
 
 export type OrganizationGroupAgentPermissionsPolicy = {
@@ -2008,7 +2025,7 @@ export type OrganizationGroupPolicies = OrganizationGroupPolicy[];
 
 export type NamedOrganizationPolicyKind = 'agent_permissions' | 'client_configuration';
 
-const GroupNameSchema = z.enum(['read', 'edit', 'browser', 'command', 'mcp']);
+const GroupNameSchema = z.enum(MODE_TOOL_GROUPS);
 
 const EditGroupConfigSchema = z.object({
   fileRegex: z.string().min(1, 'File regex cannot be empty'),
@@ -2043,8 +2060,137 @@ export type EditGroupConfig = z.infer<typeof EditGroupConfigSchema>;
 // almost verbatim; no runtime migration is needed.
 
 /** Permission action — `null` is the CLI's "delete" sentinel. */
-const PermissionActionSchema = z.enum(['allow', 'ask', 'deny']);
+const PermissionActionSchema = agentPermissionActionSchema;
 const PermissionActionOrNullSchema = z.union([PermissionActionSchema, z.null()]);
+
+export const MAX_PERMISSION_TOOL_ENTRIES = 64;
+export const MAX_PERMISSION_PATTERN_ENTRIES = 128;
+export const MAX_PERMISSION_KEY_LENGTH = 256;
+export const MAX_PERMISSION_RULE_JSON_BYTES = 16 * 1024;
+export const MAX_PERMISSION_CONFIG_JSON_BYTES = 64 * 1024;
+
+export const MAX_AGENT_OPTIONS_TOP_LEVEL_KEYS = 64;
+export const MAX_AGENT_OPTIONS_TOTAL_NODES = 2048;
+export const MAX_AGENT_OPTIONS_KEY_LENGTH = 256;
+export const MAX_AGENT_OPTIONS_NESTING_DEPTH = 32;
+export const MAX_AGENT_OPTIONS_JSON_BYTES = 64 * 1024;
+
+const jsonByteEncoder = new TextEncoder();
+
+function serializedJsonByteLength(value: unknown): number {
+  return jsonByteEncoder.encode(JSON.stringify(value) ?? '').length;
+}
+
+function isPlainJsonObject(value: unknown): value is Record<string, unknown> {
+  if (typeof value !== 'object' || value === null || Array.isArray(value)) return false;
+  const proto = Reflect.getPrototypeOf(value);
+  return proto === Object.prototype || proto === null;
+}
+
+type AgentOptionStackEntry =
+  | { kind: 'value'; value: unknown; depth: number }
+  | { kind: 'leave'; value: object };
+
+/**
+ * Validate an agent `options` bag iteratively. Rejects non-JSON values,
+ * active reference cycles, excessive nesting, key/node counts, key lengths,
+ * and serialized byte size. Budgets are checked before children are queued
+ * and bytes are accumulated during traversal, so oversized payloads do not
+ * allocate a stack entry per item or trigger a full serialization.
+ */
+function validateAgentOptions(root: Record<string, unknown>): string | null {
+  const topLevelKeys = Object.keys(root);
+  if (topLevelKeys.length > MAX_AGENT_OPTIONS_TOP_LEVEL_KEYS) {
+    return `Agent options may contain at most ${MAX_AGENT_OPTIONS_TOP_LEVEL_KEYS} top-level keys`;
+  }
+
+  const active = new Set<object>();
+  let nodes = 0;
+  let queued = 1;
+  let bytes = 0;
+  const stack: AgentOptionStackEntry[] = [{ kind: 'value', value: root, depth: 0 }];
+
+  while (stack.length > 0) {
+    const entry = stack.pop();
+    if (entry === undefined) continue;
+    if (entry.kind === 'leave') {
+      active.delete(entry.value);
+      continue;
+    }
+    queued -= 1;
+    nodes += 1;
+    if (nodes > MAX_AGENT_OPTIONS_TOTAL_NODES) {
+      return `Agent options may contain at most ${MAX_AGENT_OPTIONS_TOTAL_NODES} values`;
+    }
+
+    const { value, depth } = entry;
+    if (value === null) {
+      bytes += 4;
+    } else if (typeof value === 'string') {
+      if (value.length + 2 > MAX_AGENT_OPTIONS_JSON_BYTES - bytes) {
+        return `Agent options must serialize to at most ${MAX_AGENT_OPTIONS_JSON_BYTES} bytes`;
+      }
+      bytes += serializedJsonByteLength(value);
+    } else if (typeof value === 'number') {
+      if (!Number.isFinite(value)) return 'Agent options must contain only JSON-compatible values';
+      bytes += String(value).length;
+    } else if (typeof value === 'boolean') {
+      bytes += value ? 4 : 5;
+    } else if (typeof value === 'object') {
+      if (active.has(value)) return 'Agent options must not contain cycles';
+      active.add(value);
+      stack.push({ kind: 'leave', value });
+      if (depth >= MAX_AGENT_OPTIONS_NESTING_DEPTH) {
+        return `Agent options may not nest deeper than ${MAX_AGENT_OPTIONS_NESTING_DEPTH} levels`;
+      }
+
+      if (Array.isArray(value)) {
+        if (nodes + queued + value.length > MAX_AGENT_OPTIONS_TOTAL_NODES) {
+          return `Agent options may contain at most ${MAX_AGENT_OPTIONS_TOTAL_NODES} values`;
+        }
+        bytes += 2 + Math.max(0, value.length - 1);
+        if (bytes + value.length > MAX_AGENT_OPTIONS_JSON_BYTES) {
+          return `Agent options must serialize to at most ${MAX_AGENT_OPTIONS_JSON_BYTES} bytes`;
+        }
+        const items: readonly unknown[] = value;
+        for (let index = items.length - 1; index >= 0; index -= 1) {
+          stack.push({ kind: 'value', value: items[index], depth: depth + 1 });
+        }
+        queued += value.length;
+      } else if (isPlainJsonObject(value)) {
+        const keys = Object.keys(value);
+        if (nodes + queued + keys.length > MAX_AGENT_OPTIONS_TOTAL_NODES) {
+          return `Agent options may contain at most ${MAX_AGENT_OPTIONS_TOTAL_NODES} values`;
+        }
+        bytes += 2 + Math.max(0, keys.length - 1);
+        if (bytes > MAX_AGENT_OPTIONS_JSON_BYTES) {
+          return `Agent options must serialize to at most ${MAX_AGENT_OPTIONS_JSON_BYTES} bytes`;
+        }
+        for (const key of keys.reverse()) {
+          if (key.length > MAX_AGENT_OPTIONS_KEY_LENGTH) {
+            return `Agent option keys may be at most ${MAX_AGENT_OPTIONS_KEY_LENGTH} characters`;
+          }
+          bytes += serializedJsonByteLength(key) + 1;
+          if (bytes > MAX_AGENT_OPTIONS_JSON_BYTES) {
+            return `Agent options must serialize to at most ${MAX_AGENT_OPTIONS_JSON_BYTES} bytes`;
+          }
+          stack.push({ kind: 'value', value: value[key], depth: depth + 1 });
+        }
+        queued += keys.length;
+      } else {
+        return 'Agent options must contain only JSON-compatible values';
+      }
+    } else {
+      return 'Agent options must contain only JSON-compatible values';
+    }
+
+    if (bytes > MAX_AGENT_OPTIONS_JSON_BYTES) {
+      return `Agent options must serialize to at most ${MAX_AGENT_OPTIONS_JSON_BYTES} bytes`;
+    }
+  }
+
+  return null;
+}
 
 /**
  * Permission rule: either a single action, or a per-pattern map of glob →
@@ -2053,7 +2199,17 @@ const PermissionActionOrNullSchema = z.union([PermissionActionSchema, z.null()])
  */
 const PermissionRuleSchema = z.union([
   PermissionActionOrNullSchema,
-  z.record(z.string(), PermissionActionOrNullSchema),
+  z
+    .record(z.string(), PermissionActionOrNullSchema)
+    .refine(rule => Object.keys(rule).length <= MAX_PERMISSION_PATTERN_ENTRIES, {
+      message: `Permission rules may contain at most ${MAX_PERMISSION_PATTERN_ENTRIES} patterns`,
+    })
+    .refine(rule => Object.keys(rule).every(key => key.length <= MAX_PERMISSION_KEY_LENGTH), {
+      message: `Permission keys may be at most ${MAX_PERMISSION_KEY_LENGTH} characters`,
+    })
+    .refine(rule => serializedJsonByteLength(rule) <= MAX_PERMISSION_RULE_JSON_BYTES, {
+      message: `Permission rules must serialize to at most ${MAX_PERMISSION_RULE_JSON_BYTES} bytes`,
+    }),
 ]);
 
 /**
@@ -2084,14 +2240,57 @@ export const PermissionConfigSchema = z.union([
       skill: PermissionRuleSchema.optional(),
       agent_manager: PermissionRuleSchema.optional(),
     })
-    .catchall(PermissionRuleSchema),
+    .catchall(PermissionRuleSchema)
+    .refine(permission => Object.keys(permission).length <= MAX_PERMISSION_TOOL_ENTRIES, {
+      message: `Permission config may contain at most ${MAX_PERMISSION_TOOL_ENTRIES} tools`,
+    })
+    .refine(
+      permission => Object.keys(permission).every(key => key.length <= MAX_PERMISSION_KEY_LENGTH),
+      { message: `Permission keys may be at most ${MAX_PERMISSION_KEY_LENGTH} characters` }
+    )
+    .refine(
+      permission => serializedJsonByteLength(permission) <= MAX_PERMISSION_CONFIG_JSON_BYTES,
+      {
+        message: `Permission config must serialize to at most ${MAX_PERMISSION_CONFIG_JSON_BYTES} bytes`,
+      }
+    ),
+]);
+
+const StoredPermissionRuleSchema = z.union([
+  PermissionActionOrNullSchema,
+  z.record(z.string(), PermissionActionOrNullSchema),
+]);
+
+const StoredPermissionConfigSchema = z.union([
+  PermissionActionSchema,
+  z
+    .object({
+      read: StoredPermissionRuleSchema.optional(),
+      edit: StoredPermissionRuleSchema.optional(),
+      glob: StoredPermissionRuleSchema.optional(),
+      grep: StoredPermissionRuleSchema.optional(),
+      list: StoredPermissionRuleSchema.optional(),
+      bash: StoredPermissionRuleSchema.optional(),
+      task: StoredPermissionRuleSchema.optional(),
+      external_directory: StoredPermissionRuleSchema.optional(),
+      todowrite: PermissionActionOrNullSchema.optional(),
+      question: PermissionActionOrNullSchema.optional(),
+      webfetch: PermissionActionOrNullSchema.optional(),
+      websearch: PermissionActionOrNullSchema.optional(),
+      codesearch: PermissionActionOrNullSchema.optional(),
+      doom_loop: PermissionActionOrNullSchema.optional(),
+      lsp: StoredPermissionRuleSchema.optional(),
+      skill: StoredPermissionRuleSchema.optional(),
+      agent_manager: StoredPermissionRuleSchema.optional(),
+    })
+    .catchall(StoredPermissionRuleSchema),
 ]);
 
 export type PermissionAction = z.infer<typeof PermissionActionSchema>;
 export type PermissionRule = z.infer<typeof PermissionRuleSchema>;
 export type PermissionConfig = z.infer<typeof PermissionConfigSchema>;
 
-const AgentVisibilitySchema = z.enum(['subagent', 'primary', 'all']);
+const AgentVisibilitySchema = agentVisibilityModeSchema;
 
 /** Hex `#RRGGBB` or one of the CLI's theme literals. */
 const AgentColorSchema = z.union([
@@ -2107,7 +2306,7 @@ const AgentColorSchema = z.union([
 export const AgentConfigSchema = z
   .object({
     prompt: z.string().max(50_000).optional(),
-    description: z.string().max(2_000).optional(),
+    description: z.string().max(MAX_AGENT_DESCRIPTION_LENGTH).optional(),
     mode: AgentVisibilitySchema.optional(),
     model: z.string().max(200).nullable().optional(),
     variant: z.string().max(50).optional(),
@@ -2119,11 +2318,45 @@ export const AgentConfigSchema = z
     color: AgentColorSchema.optional(),
     permission: PermissionConfigSchema.optional(),
     /** Freeform bag — CLI rolls unknown top-level keys into here. */
-    options: z.record(z.string(), z.unknown()).optional(),
+    options: z
+      .record(z.string(), z.unknown())
+      .superRefine((value, ctx) => {
+        const message = validateAgentOptions(value);
+        if (message !== null) {
+          ctx.addIssue({ code: 'custom', message });
+        }
+      })
+      .optional(),
   })
   // Variant keys are model-specific (each model defines its own
   // `opencode.variants` map), so a `variant` without a `model` has no
   // anchor — reject it instead of silently dropping it at runtime.
+  .refine(c => !c.variant || (typeof c.model === 'string' && c.model.length > 0), {
+    message: 'variant requires a model — variants are model-specific',
+    path: ['variant'],
+  });
+
+/**
+ * Read-path validator for already stored agent configs. Rows written before
+ * the map and options limits were added may exceed them, so reading keeps the
+ * prior structural checks without applying the new write-time caps.
+ */
+export const StoredAgentConfigSchema = z
+  .object({
+    prompt: z.string().max(50_000).optional(),
+    description: z.string().max(MAX_AGENT_DESCRIPTION_LENGTH).optional(),
+    mode: AgentVisibilitySchema.optional(),
+    model: z.string().max(200).nullable().optional(),
+    variant: z.string().max(50).optional(),
+    temperature: z.number().optional(),
+    top_p: z.number().optional(),
+    steps: z.number().int().positive().optional(),
+    hidden: z.boolean().optional(),
+    disable: z.boolean().optional(),
+    color: AgentColorSchema.optional(),
+    permission: StoredPermissionConfigSchema.optional(),
+    options: z.record(z.string(), z.unknown()).optional(),
+  })
   .refine(c => !c.variant || (typeof c.model === 'string' && c.model.length > 0), {
     message: 'variant requires a model — variants are model-specific',
     path: ['variant'],
@@ -2150,6 +2383,9 @@ export const AuditLogAction = z.enum([
   'organization.user.revoke_invite', // ✅
   'organization.settings.change', // ✅
   'organization.settings.auto_change', // ✅ (system-initiated; null actor)
+  'organization.billing.update_customer',
+  'organization.billing.add_tax_id',
+  'organization.billing.remove_tax_id',
   'organization.purchase_credits', // ✅
   'organization.promo_credit_granted', // ✅
   'organization.member.remove', // ✅
@@ -2159,6 +2395,8 @@ export const AuditLogAction = z.enum([
   'organization.sso.auto_provision', // ✅
   'organization.sso.set_domain', // ✅
   'organization.sso.remove_domain', // ✅
+  'organization.directory.bind',
+  'organization.directory.unbind',
   'organization.domain_claim.create',
   'organization.domain_claim.verify',
   'organization.domain_claim.lose_verification',
@@ -2169,6 +2407,7 @@ export const AuditLogAction = z.enum([
   'organization.mode.create', // ✅
   'organization.mode.update', // ✅
   'organization.mode.delete', // ✅
+  'organization.code_index.delete',
   'organization.webhook_trigger.update',
   'organization.group.create',
   'organization.group.update',
@@ -2227,14 +2466,20 @@ export type CodingPlanInventoryCredentialEnvelope = BYOKApiKeyEnvelope;
  */
 export type OpenAiChatGptConnectionEnvelope = BYOKApiKeyEnvelope & {
   key_id: string;
+  /**
+   * Set by a terminal refresh failure: the key id of the credential whose refresh
+   * OpenAI rejected. A concurrent successful refresh of that same credential may
+   * supersede this failure, because the token was rotated rather than dead.
+   */
+  terminal_failure_for_key_id?: string;
 };
 
 /**
- * RSA + AES envelope stored for secrets that are encrypted by the web app
- * and decrypted by a Worker. Kept structural here so the schema package does
- * not need to depend on the runtime encryption implementation.
+ * Legacy keyed RSA + AES envelope stored for secrets that are encrypted by the
+ * web app and decrypted by a Worker. Kept structural here so the schema package
+ * does not need to depend on the runtime encryption implementation.
  */
-export type ByocCredentialEnvelope = {
+export type KeyedEncryptedEnvelope = {
   scheme: string;
   version: 1;
   keyId: string;
@@ -2246,49 +2491,48 @@ export type ByocCredentialEnvelope = {
   };
 };
 
-export type VercelComputeCredentialEnvelope = ByocCredentialEnvelope & {
-  scheme: 'byoc-vercel-credential-rsa-aes-256-gcm';
+/** Structural `GcpKmsEnvelope` from `@kilocode/encryption`. */
+export type GcpKmsCredentialEnvelope = {
+  scheme: 'gcp-kms-aes-256-gcm';
+  version: 1;
+  kmsKeyVersionName: string;
+  wrappedDek: string;
+  iv: string;
+  tag: string;
+  ciphertext: string;
 };
 
-export type ByocSetupStatus = 'pending' | 'building' | 'ready' | 'failed';
+/**
+ * `byoc_connections.credentials_encrypted`: a legacy keyed RSA envelope or, once
+ * the Wave 2 writer lands, a GCP KMS envelope under the write-time BYOC AAD.
+ * Web forwards either shape unchanged; only the Worker decrypts it.
+ */
+export type ByocCredentialEnvelope = KeyedEncryptedEnvelope | GcpKmsCredentialEnvelope;
+
+export const BYOC_SETUP_STATUSES = ['pending', 'building', 'ready', 'failed'] as const;
+export type ByocSetupStatus = (typeof BYOC_SETUP_STATUSES)[number];
+export const ByocSetupStatusSchema = z.enum(BYOC_SETUP_STATUSES);
 export type ByocUpgradeStatus = 'pending' | 'building' | 'failed';
-export type VercelComputeSetupStatus = ByocSetupStatus;
-export type VercelComputeUpgradeStatus = ByocUpgradeStatus;
-
-export type VercelComputeTokenScope = 'team' | 'project';
-
-export type VercelComputeSetupStep =
-  | 'validating_access'
-  | 'create_builder'
-  | 'install_system_dependencies'
-  | 'install_node_dependencies'
-  | 'snapshot_builder'
-  | 'create_validator'
-  | 'launch_validator_wrapper'
-  | 'verify_validator_call_home'
-  | 'stop_validator'
-  | 'confirm_terminal';
 
 // --- AuthProviderId ---
 
-export type AuthProviderId =
-  | 'apple'
-  | 'email'
-  | 'google'
-  | 'passkey'
-  | 'anaconda'
-  | 'github'
-  | 'gitlab'
-  | 'linkedin'
-  | 'discord'
-  | 'openai'
-  | 'claude'
-  | 'fake-login'
-  | 'workos';
+export type { AuthProviderId } from '@kilocode/app-shared/auth';
 
 // --- Integration types ---
 
 export type IntegrationPermissions = Record<string, string>;
+
+/** The provider-neutral persisted repository fields shared by every platform cache. */
+export const PlatformRepositoryFieldsSchema = z.object({
+  name: z.string(),
+  full_name: z.string(),
+  private: z.boolean(),
+  default_branch: z.string().optional(),
+});
+
+export const PlatformRepositorySchema = PlatformRepositoryFieldsSchema.extend({
+  id: z.number().int(),
+});
 
 export type PlatformRepository<TId extends number | string = number> = {
   id: TId;
@@ -2301,16 +2545,10 @@ export type PlatformRepository<TId extends number | string = number> = {
 export const REVIEW_MEMORY_PLATFORMS = ['github'] as const;
 export type ReviewMemoryPlatform = (typeof REVIEW_MEMORY_PLATFORMS)[number];
 
-export const REVIEW_MEMORY_PROPOSAL_STATUSES = [
-  'open',
-  'edited',
-  'rejected',
-  'opening_change_request',
-  'change_request_opened',
-  'change_request_failed',
-  'superseded',
-] as const;
-export type ReviewMemoryProposalStatus = (typeof REVIEW_MEMORY_PROPOSAL_STATUSES)[number];
+export {
+  REVIEW_MEMORY_PROPOSAL_STATUSES,
+  type ReviewMemoryProposalStatus,
+} from '@kilocode/app-shared/code-review';
 
 export type ReviewMemoryEvidenceItem = { excerpt: string; prNumber: number | null };
 
@@ -2482,6 +2720,7 @@ export type CodeReviewTriggerSource = z.infer<typeof CodeReviewTriggerSourceSche
 export {
   COUNCIL_AGGREGATION_STRATEGIES,
   COUNCIL_MAX_REQUIRED_LABELS,
+  COUNCIL_MAX_SPECIALISTS,
   COUNCIL_REQUIRED_LABEL_MAX_LENGTH,
   type CouncilAggregationStrategy,
   DEFAULT_COUNCIL_AGGREGATION_STRATEGY,
@@ -2572,7 +2811,7 @@ export const CodeReviewCouncilConfigSchema = z.object({
   // more than once, or vote aggregation could be skewed by a duplicate.
   specialists: z
     .array(CouncilSpecialistSchema)
-    .max(8)
+    .max(COUNCIL_MAX_SPECIALISTS)
     .superRefine((specialists, ctx) => {
       const seen = new Set<string>();
       for (const specialist of specialists) {
@@ -2643,7 +2882,7 @@ export const CodeReviewCouncilResultSchema = z.object({
   // there is no aggregate verdict, only the per-specialist votes/findings.
   decision: CouncilVoteSchema.nullable(),
   aggregationStrategy: CouncilAggregationStrategySchema,
-  specialists: z.array(CouncilResultSpecialistSchema).max(8),
+  specialists: z.array(CouncilResultSpecialistSchema).max(COUNCIL_MAX_SPECIALISTS),
 });
 export type CodeReviewCouncilResult = z.infer<typeof CodeReviewCouncilResultSchema>;
 
@@ -2668,6 +2907,38 @@ export const RepositoryModelOverrideSchema = z.object({
   thinking_effort: z.string().min(1).max(50).nullable().optional(),
 });
 export type RepositoryModelOverride = z.infer<typeof RepositoryModelOverrideSchema>;
+
+// A source branch name excluded from automatic reviews. Trim surrounding whitespace, then
+// reject remaining whitespace and Unicode control characters. Matching is exact and case-sensitive.
+export const ExcludedBaseBranchNameSchema = z
+  .string()
+  .trim()
+  .min(1)
+  .max(255)
+  .refine(value => !/\s/.test(value), 'Use a branch name with no whitespace')
+  .refine(value => !/\p{Cc}/u.test(value), 'Use a branch name with no control characters');
+
+// Bound each list so a caller cannot grow the JSONB config unbounded. The per-repository list is
+// larger because it covers every repository the owner configures.
+export const MAX_EXCLUDED_BASE_BRANCHES = 100;
+export const MAX_EXCLUDED_BASE_BRANCHES_PER_REPOSITORY = 100;
+export const MAX_REPOSITORY_EXCLUDED_BASE_BRANCHES = 1_000;
+
+// Per-repository source-branch exclusion. `repository_id` matches the platform repository ID by
+// exact value and type, exactly like `RepositoryModelOverrideSchema.repository_id`; the display
+// name is carried for the settings UI and is never used for matching. Uniqueness is enforced at
+// the write boundary, not here, so an older stored row still parses.
+export const RepositoryExcludedBaseBranchesSchema = z.object({
+  repository_id: z.union([z.number(), z.string()]),
+  repo_full_name: z.string().max(511),
+  branches: z
+    .array(ExcludedBaseBranchNameSchema)
+    .min(1)
+    .max(MAX_EXCLUDED_BASE_BRANCHES_PER_REPOSITORY),
+});
+export type RepositoryExcludedBaseBranchesEntry = z.infer<
+  typeof RepositoryExcludedBaseBranchesSchema
+>;
 
 export const ReviewGuidelineSourceRepositoriesSchema = z
   .array(
@@ -2694,6 +2965,35 @@ export type ReviewGuidelineImport = {
     | 'dropped_budget';
 };
 
+/**
+ * Compute allocations an organization may choose for its code reviews. Mirrors
+ * `SELECTABLE_SANDBOX_ALLOCATIONS` in `@kilocode/worker-utils/sandbox-allocation`;
+ * `packages/db` cannot import that package because it depends on this one, so a
+ * web test asserts the two lists stay equal.
+ */
+export const CODE_REVIEW_SANDBOX_ALLOCATIONS = [
+  'cloudflare-containers-standard-3',
+  'cloudflare-containers-standard-4',
+  'aws-ec2-4g',
+  'aws-ec2-8g',
+  'aws-ec2-8g-4vcpu',
+  'aws-ec2-16g',
+] as const;
+
+/**
+ * A stored code-review compute choice. Retired Vercel allocations still decode;
+ * a review with one falls back to the default compute.
+ */
+export const StoredCodeReviewSandboxAllocationSchema = z.enum([
+  ...CODE_REVIEW_SANDBOX_ALLOCATIONS,
+  'vercel-small',
+  'vercel-large',
+]);
+
+export type StoredCodeReviewSandboxAllocation = z.infer<
+  typeof StoredCodeReviewSandboxAllocationSchema
+>;
+
 export const CodeReviewAgentConfigSchema = z.object({
   review_style: z.enum(REVIEW_STYLES),
   focus_areas: z.array(z.string()),
@@ -2710,6 +3010,20 @@ export const CodeReviewAgentConfigSchema = z.object({
   manually_added_repositories: z.array(ManuallyAddedRepositorySchema).optional(),
   // Per-repository model overrides. Absent/empty = every repo uses the global model_slug.
   repository_model_overrides: z.array(RepositoryModelOverrideSchema).optional(),
+  // Owner-wide source-branch exclusions for automatic reviews on this platform. Despite the
+  // legacy key, only the exact, case-sensitive source branch name is compared. A match here or
+  // in the per-repository list skips automatic review. An absent or empty list adds no exclusions.
+  // Manual reviews and direct user retries are unaffected.
+  excluded_base_branches: z
+    .array(ExcludedBaseBranchNameSchema)
+    .max(MAX_EXCLUDED_BASE_BRANCHES)
+    .optional(),
+  // Per-repository source-branch exclusions. Match the exact typed repository ID, not the display
+  // name. Additive with `excluded_base_branches`.
+  repository_excluded_base_branches: z
+    .array(RepositoryExcludedBaseBranchesSchema)
+    .max(MAX_REPOSITORY_EXCLUDED_BASE_BRANCHES)
+    .optional(),
   // Per-repository council opt-in. A repository whose ID is listed here runs the COUNCIL review
   // type on automated (webhook) reviews, using the single org-level `council` config above.
   // Absent/empty = no repo runs council automatically. Only meaningful when the org is
@@ -2734,48 +3048,117 @@ export const CodeReviewAgentConfigSchema = z.object({
   gate_threshold: z.enum(GATE_THRESHOLDS).optional(),
   review_memory_enabled: z.boolean().optional(),
   review_analytics_enabled: z.boolean().optional(),
+  // Default-off: resolve Kilo's own inline review threads when a later review
+  // confirms the reported problem is fixed at the reviewed head. This covers an
+  // automatic follow-up and a manual GitHub review that publishes to the pull
+  // request; manual GitLab reviews and Kilo-only runs never touch provider thread
+  // state. Absent or non-boolean values mean off. Repository selection and branch
+  // exclusions are honored before a review binds resolution candidates, and the
+  // completion callback rechecks the live thread, head and opt-in before any write.
+  auto_resolve_fixed_threads: z.boolean().optional(),
+  // Cloud Agent compute allocation this platform's reviews run on. Absent or null
+  // keeps the dedicated Kilo review container. Organization settings only; a
+  // personal config never stores one.
+  sandbox_allocation: StoredCodeReviewSandboxAllocationSchema.nullable().optional(),
 });
 
 export type CodeReviewAgentConfig = z.infer<typeof CodeReviewAgentConfigSchema>;
+
+/**
+ * One prior Kilo review thread a follow-up review may resolve. Thread and root
+ * identifiers are provider values stored server-side only; the model sees the
+ * root comment id, never the thread id or the mutation.
+ */
+export type CodeReviewThreadResolutionCandidate = {
+  /** Opaque provider thread id (GitHub review thread node id, GitLab discussion id). */
+  threadId: string;
+  /** Provider comment id of the thread root, the only target the model may name. */
+  rootCommentId: string;
+  path: string;
+  /** Anchor line at dispatch, shown to the model beside the comment id. */
+  line: number | null;
+  /** First line of the finding, bounded; provider text treated as untrusted data. */
+  issueExcerpt: string;
+  /** Root comment update time at dispatch; an edit invalidates the candidate. */
+  rootUpdatedAt: string;
+  /** Head of the review that created the root; fix evidence is compared from it. */
+  reviewedHeadSha: string;
+};
+
+/**
+ * Dispatch-time binding for automatic fixed-thread resolution. It is written to
+ * the review attempt and pins every identity the completion callback needs, so
+ * a moving pull-request ref or a retargeted review row cannot widen the target.
+ */
+export type CodeReviewThreadResolutionBinding = {
+  version: 1;
+  platform: 'github' | 'gitlab';
+  /** Review owner at dispatch, rechecked against the live review row. */
+  ownerType: 'user' | 'org';
+  ownerId: string;
+  integrationId: string;
+  providerRepositoryId: string;
+  repoFullName: string;
+  prNumber: number;
+  /** Head of the last completed Kilo review whose threads are candidates. */
+  previousHeadSha: string;
+  /** Head this attempt reviews, pinned when the payload is prepared. */
+  pinnedHeadSha: string;
+  candidates: CodeReviewThreadResolutionCandidate[];
+};
+
+export const MANUAL_CODE_REVIEW_OUTPUT_MODE_FIELD = 'outputMode' as const;
+export const MANUAL_CODE_REVIEW_OUTPUT_MODE_PROVIDER = 'provider' as const;
+export const MANUAL_CODE_REVIEW_OUTPUT_MODE_KILO = 'kilo' as const;
+export const MANUAL_CODE_REVIEW_OUTPUT_MODES = [
+  MANUAL_CODE_REVIEW_OUTPUT_MODE_PROVIDER,
+  MANUAL_CODE_REVIEW_OUTPUT_MODE_KILO,
+] as const;
+
+export const ManualCodeReviewOutputModeSchema = z.enum(MANUAL_CODE_REVIEW_OUTPUT_MODES);
+
+export type ManualCodeReviewOutputMode = z.infer<typeof ManualCodeReviewOutputModeSchema>;
 
 export const ManualCodeReviewConfigSchema = z
   .object({
     agentConfig: CodeReviewAgentConfigSchema,
     instructions: z.string().max(4_000).nullable(),
-    outputMode: z.enum(['provider', 'kilo']),
+    [MANUAL_CODE_REVIEW_OUTPUT_MODE_FIELD]: ManualCodeReviewOutputModeSchema,
   })
   .strict();
 
 export type ManualCodeReviewConfig = z.infer<typeof ManualCodeReviewConfigSchema>;
 
+type ManualCodeReviewOutputModeConfig = Pick<ManualCodeReviewConfig, 'outputMode'>;
+
+/**
+ * Whether a stored manual review config publishes to the provider. An absent
+ * config is an automatic review, which publishes. This is the single in-memory
+ * source of truth for the decision; the SQL predicate and dispatch/retry
+ * branches reuse it or its constants.
+ */
+export function isProviderPublishingManualCodeReview(
+  config: ManualCodeReviewOutputModeConfig | null
+): boolean {
+  return config === null || config.outputMode === MANUAL_CODE_REVIEW_OUTPUT_MODE_PROVIDER;
+}
+
+/** Whether a stored manual review config is the local-only Kilo output mode. */
+export function isLocalKiloManualCodeReview(
+  config: ManualCodeReviewOutputModeConfig | null
+): boolean {
+  return config?.outputMode === MANUAL_CODE_REVIEW_OUTPUT_MODE_KILO;
+}
+
 // --- Security types ---
 
-export const DependabotAlertState = {
-  OPEN: 'open',
-  FIXED: 'fixed',
-  DISMISSED: 'dismissed',
-  AUTO_DISMISSED: 'auto_dismissed',
-} as const;
+export { DependabotAlertState, SecuritySeverity };
 
-export type DependabotAlertState = (typeof DependabotAlertState)[keyof typeof DependabotAlertState];
-
-export const SecuritySeverity = {
-  CRITICAL: 'critical',
-  HIGH: 'high',
-  MEDIUM: 'medium',
-  LOW: 'low',
-} as const;
-
-export type SecuritySeverity = (typeof SecuritySeverity)[keyof typeof SecuritySeverity];
-
-export const SecurityFindingNotificationKind = {
-  NewFinding: 'new_finding',
-  SlaWarning: 'sla_warning',
-  SlaBreach: 'sla_breach',
-} as const;
-
-export type SecurityFindingNotificationKind =
-  (typeof SecurityFindingNotificationKind)[keyof typeof SecurityFindingNotificationKind];
+export {
+  SECURITY_FINDING_NOTIFICATION_KINDS,
+  SecurityFindingNotificationKind,
+  securityFindingNotificationKindSchema,
+} from '@kilocode/app-shared/security-agent';
 
 export const SecurityFindingNotificationStatus = {
   Staged: 'staged',
@@ -2835,71 +3218,128 @@ export type DependabotAlertRaw = {
   url: string;
 };
 
-export type SecurityFindingTriage = {
-  needsSandboxAnalysis: boolean;
-  needsSandboxReasoning: string;
-  suggestedAction: 'dismiss' | 'analyze_codebase' | 'manual_review';
-  confidence: 'high' | 'medium' | 'low';
-  triageAt: string;
-};
+export const AUTO_ANALYSIS_FAILURE_CODES = [
+  'NETWORK_TIMEOUT',
+  'UPSTREAM_5XX',
+  'TEMP_TOKEN_FAILURE',
+  'START_CALL_AMBIGUOUS',
+  'REQUEUE_TEMPORARY_PRECONDITION',
+  'ACTOR_RESOLUTION_FAILED',
+  'GITHUB_TOKEN_UNAVAILABLE',
+  'INVALID_CONFIG',
+  'MISSING_OWNERSHIP',
+  'PERMISSION_DENIED_PERMANENT',
+  'UNSUPPORTED_SEVERITY',
+  'INSUFFICIENT_CREDITS',
+  'STATE_GUARD_REJECTED',
+  'SKIPPED_ALREADY_IN_PROGRESS',
+  'SKIPPED_NO_LONGER_ELIGIBLE',
+  'REOPEN_LOOP_GUARD',
+  'RUN_LOST',
+] as const;
+
+export type AutoAnalysisFailureCode = (typeof AUTO_ANALYSIS_FAILURE_CODES)[number];
+
+/** Canonical lifecycle states for security_analysis_queue.queue_status, in constraint order. */
+export const SECURITY_ANALYSIS_QUEUE_STATUSES = [
+  'queued',
+  'pending',
+  'running',
+  'failed',
+  'completed',
+] as const;
+
+export type SecurityAnalysisQueueStatus = (typeof SECURITY_ANALYSIS_QUEUE_STATUSES)[number];
+
+export const TRIAGE_SUGGESTED_ACTIONS = ['dismiss', 'analyze_codebase', 'manual_review'] as const;
+export const TriageSuggestedActionSchema = z.enum(TRIAGE_SUGGESTED_ACTIONS);
+export type TriageSuggestedAction = z.infer<typeof TriageSuggestedActionSchema>;
+
+export const TRIAGE_CONFIDENCE_LEVELS = ['high', 'medium', 'low'] as const;
+export const TriageConfidenceSchema = z.enum(TRIAGE_CONFIDENCE_LEVELS);
+export type TriageConfidence = z.infer<typeof TriageConfidenceSchema>;
+
+export const SecurityFindingTriageSchema = z.object({
+  needsSandboxAnalysis: z.boolean(),
+  needsSandboxReasoning: z.string(),
+  suggestedAction: TriageSuggestedActionSchema,
+  confidence: TriageConfidenceSchema,
+  triageAt: z.string(),
+});
+
+export type SecurityFindingTriage = z.infer<typeof SecurityFindingTriageSchema>;
+
+export const SANDBOX_SUGGESTED_ACTIONS = [
+  'dismiss',
+  'open_pr',
+  'manual_review',
+  'monitor',
+] as const;
+export const SandboxSuggestedActionSchema = z.enum(SANDBOX_SUGGESTED_ACTIONS);
+export type SandboxSuggestedAction = z.infer<typeof SandboxSuggestedActionSchema>;
 
 export const SandboxSuggestedAction = {
-  DISMISS: 'dismiss',
-  OPEN_PR: 'open_pr',
-  MANUAL_REVIEW: 'manual_review',
-  MONITOR: 'monitor',
+  DISMISS: SANDBOX_SUGGESTED_ACTIONS[0],
+  OPEN_PR: SANDBOX_SUGGESTED_ACTIONS[1],
+  MANUAL_REVIEW: SANDBOX_SUGGESTED_ACTIONS[2],
+  MONITOR: SANDBOX_SUGGESTED_ACTIONS[3],
 } as const;
 
-export type SandboxSuggestedAction =
-  (typeof SandboxSuggestedAction)[keyof typeof SandboxSuggestedAction];
+export const SecurityFindingSandboxAnalysisSchema = z.object({
+  isExploitable: z.union([z.boolean(), z.literal('unknown')]),
+  extractionStatus: z.enum(['succeeded', 'failed']).optional(),
+  exploitabilityReasoning: z.string(),
+  usageLocations: z.array(z.string()),
+  suggestedFix: z.string(),
+  suggestedAction: SandboxSuggestedActionSchema,
+  summary: z.string(),
+  rawMarkdown: z.string(),
+  analysisAt: z.string(),
+  modelUsed: z.string().optional(),
+});
 
-export type SecurityFindingSandboxAnalysis = {
-  isExploitable: boolean | 'unknown';
-  extractionStatus?: 'succeeded' | 'failed';
-  exploitabilityReasoning: string;
-  usageLocations: string[];
-  suggestedFix: string;
-  suggestedAction: SandboxSuggestedAction;
-  summary: string;
-  rawMarkdown: string;
-  analysisAt: string;
-  modelUsed?: string;
-};
+export type SecurityFindingSandboxAnalysis = z.infer<typeof SecurityFindingSandboxAnalysisSchema>;
 
-export type SecurityFindingAnalysisInput = {
-  schemaVersion: 1;
-  source: string;
-  sourceId: string;
-  sourceUpdatedAt: string | null;
-  repoFullName: string;
-  status: string;
-  severity: string | null;
-  packageName: string;
-  packageEcosystem: string;
-  dependencyScope: string | null;
-  cveId: string | null;
-  ghsaId: string | null;
-  cweIds: string[];
-  cvssScore: string | null;
-  title: string;
-  description: string | null;
-  vulnerableVersionRange: string | null;
-  patchedVersion: string | null;
-  manifestPath: string | null;
-};
+export const SecurityFindingAnalysisInputSchema = z.object({
+  schemaVersion: z.literal(1),
+  source: z.string(),
+  sourceId: z.string(),
+  sourceUpdatedAt: z.string().nullable(),
+  repoFullName: z.string(),
+  status: z.string(),
+  severity: z.string().nullable(),
+  packageName: z.string(),
+  packageEcosystem: z.string(),
+  dependencyScope: z.string().nullable(),
+  cveId: z.string().nullable(),
+  ghsaId: z.string().nullable(),
+  cweIds: z.array(z.string()),
+  cvssScore: z.string().nullable(),
+  title: z.string(),
+  description: z.string().nullable(),
+  vulnerableVersionRange: z.string().nullable(),
+  patchedVersion: z.string().nullable(),
+  manifestPath: z.string().nullable(),
+});
 
-export type SecurityFindingAnalysis = {
-  triage?: SecurityFindingTriage;
-  sandboxAnalysis?: SecurityFindingSandboxAnalysis;
-  findingDataSnapshot?: SecurityFindingAnalysisInput;
-  rawMarkdown?: string;
-  analyzedAt: string;
-  modelUsed?: string;
-  triageModel?: string;
-  analysisModel?: string;
-  triggeredByUserId?: string;
-  correlationId?: string;
-};
+export type SecurityFindingAnalysisInput = z.infer<typeof SecurityFindingAnalysisInputSchema>;
+
+export const SecurityFindingAnalysisSchema = z.object({
+  triage: SecurityFindingTriageSchema.optional(),
+  sandboxAnalysis: SecurityFindingSandboxAnalysisSchema.optional(),
+  findingDataSnapshot: SecurityFindingAnalysisInputSchema.optional(),
+  rawMarkdown: z.string().optional(),
+  analyzedAt: z.string(),
+  modelUsed: z.string().optional(),
+  triageModel: z.string().optional(),
+  analysisModel: z.string().optional(),
+  triggeredByUserId: z.string().optional(),
+  manualTriageCommandId: z.string().optional(),
+  resultReadAuth: z.literal('sts').optional(),
+  correlationId: z.string().optional(),
+});
+
+export type SecurityFindingAnalysis = z.infer<typeof SecurityFindingAnalysisSchema>;
 
 // --- OpenRouter types ---
 
@@ -2932,6 +3372,20 @@ export const OpenRouterPricing = z.object({
   prompt: z.string(),
   completion: z.string(),
   discount: z.number().optional(),
+  // Provider cards list charges here that `prompt` and `completion` omit, such as per-image prices,
+  // and the unit of `prompt` when it is not a token. `price` includes `discount`.
+  display_pricing: z
+    .array(
+      z.object({
+        kind: z.string(),
+        sku_label: z.string().optional(),
+        unitLabel: z.string().optional(),
+        displayMultiplier: z.number().optional(),
+        price: z.string().optional(),
+      })
+    )
+    .optional()
+    .catch(undefined),
   ...TimeOfDayPricingFields,
 });
 
@@ -2945,27 +3399,104 @@ export const OpenRouterBaseModel = z.object({
   input_modalities: z.array(z.string()),
   output_modalities: z.array(z.string()),
   group: z.string(),
-  updated_at: z.string(),
+  // Null for the `~…-latest` aliases OpenRouter lists under providers.
+  updated_at: z.string().nullable(),
 });
+
+/**
+ * A data policy as OpenRouter sends it, where `true` is a risk. The stored `models_by_provider`
+ * snapshot and the public catalog endpoints keep these names: OpenRouter-compatible clients,
+ * separately deployed apps and open browser tabs read them. Parsing turns them into guarantees.
+ */
+type CatalogModelDataPolicy = z.infer<typeof CatalogModelDataPolicy>;
+const CatalogModelDataPolicy = z.object({
+  training: z.boolean().optional(),
+  retainsPrompts: z.boolean().optional(),
+  safetyRetention: z.boolean().optional(),
+});
+
+type CatalogProviderDataPolicy = z.infer<typeof CatalogProviderDataPolicy>;
+export const CatalogProviderDataPolicy = z.object({
+  training: z.boolean(),
+  retainsPrompts: z.boolean(),
+  canPublish: z.boolean(),
+  termsOfServiceURL: z.string().optional(),
+  privacyPolicyURL: z.string().optional(),
+});
+
+/** Guarantees of one model at one provider. Absent means unknown: the provider's policy applies. */
+type ModelDataPolicy = {
+  /** Does not store prompts for feedback or training; see the `data_collection` preference. */
+  noTraining?: boolean | undefined;
+  /**
+   * Does not routinely store prompts. This is what the provider offers, not the `provider.zdr`
+   * request preference.
+   */
+  zdr?: boolean | undefined;
+  /** Qualifies `zdr: true`: prompts may still be kept for abuse monitoring ("Safety only"). */
+  safetyRetention?: boolean | undefined;
+};
+
+type ProviderDataPolicy = Omit<CatalogProviderDataPolicy, 'training' | 'retainsPrompts'> & {
+  noTraining: boolean;
+  zdr: boolean;
+};
+
+function negate(flag: boolean | undefined): boolean | undefined {
+  return typeof flag === 'boolean' ? !flag : undefined;
+}
+
+export function fromCatalogModelDataPolicy({
+  training,
+  retainsPrompts,
+  ...rest
+}: CatalogModelDataPolicy): ModelDataPolicy {
+  return { ...rest, noTraining: negate(training), zdr: negate(retainsPrompts) };
+}
+
+export function toCatalogModelDataPolicy({
+  noTraining,
+  zdr,
+  ...rest
+}: ModelDataPolicy): CatalogModelDataPolicy {
+  return { ...rest, training: negate(noTraining), retainsPrompts: negate(zdr) };
+}
+
+/** Only an explicit `false` is a guarantee, also for stored data that was never parsed. */
+export function fromCatalogProviderDataPolicy({
+  training,
+  retainsPrompts,
+  ...rest
+}: CatalogProviderDataPolicy): ProviderDataPolicy {
+  return { ...rest, noTraining: training === false, zdr: retainsPrompts === false };
+}
+
+export function toCatalogProviderDataPolicy({
+  noTraining,
+  zdr,
+  ...rest
+}: ProviderDataPolicy): CatalogProviderDataPolicy {
+  return { ...rest, training: noTraining !== true, retainsPrompts: zdr !== true };
+}
 
 export type OpenRouterEndpoint = z.infer<typeof OpenRouterEndpoint>;
 export const OpenRouterEndpoint = z.object({
   provider_display_name: z.string(),
+  /** Full route tag on upstream provider cards, including the endpoint variant. */
+  provider_slug: z.string().optional().catch(undefined),
   variant: z.string().nullish(),
   is_free: z.boolean(),
   pricing: OpenRouterPricing,
-  data_policy: z
-    .object({
-      training: z.boolean().optional(),
-      retainsPrompts: z.boolean().optional(),
-    })
-    .nullish(),
+  data_policy: CatalogModelDataPolicy.transform(fromCatalogModelDataPolicy).nullish(),
   /**
    * The inference regions Vercel AI Gateway can pin the model to at this provider, in a fixed
    * order. Absent when Vercel does not serve the model through the provider or has no regional
    * inference for it there.
    */
   vercel_inference_regions: z.array(OrganizationDataRegionSchema).optional().catch(undefined),
+  /** Unavailable at this provider when an organization disables OpenRouter: only OpenRouter serves
+   * the model here, or a custom LLM whose `base_url` is on OpenRouter's domain does. Older snapshots omit the flag. */
+  openrouter_required: z.literal(true).optional().catch(undefined),
 });
 
 export type OpenRouterModel = z.infer<typeof OpenRouterModel>;
@@ -2985,19 +3516,17 @@ export const OpenRouterProvider = z.object({
   name: z.string(),
   displayName: z.string(),
   slug: z.string(),
-  dataPolicy: z.object({
-    training: z.boolean(),
-    retainsPrompts: z.boolean(),
-    canPublish: z.boolean(),
-    termsOfServiceURL: z.string().optional(),
-    privacyPolicyURL: z.string().optional(),
-  }),
+  dataPolicy: CatalogProviderDataPolicy.transform(fromCatalogProviderDataPolicy),
+  /** OpenRouter has not reviewed the provider, so its `dataPolicy` guarantees nothing. */
+  isProvisional: z.boolean().optional().catch(undefined),
   headquarters: z.string().optional(),
   datacenters: z.array(z.string()).optional(),
   icon: z
     .object({
       url: z.string(),
       className: z.string().optional(),
+      treatment: z.string().optional().catch(undefined),
+      darkUrl: z.string().optional().catch(undefined),
     })
     .optional(),
 });
@@ -3010,26 +3539,7 @@ export const OpenRouterProvidersResponse = z.union([
   z.array(OpenRouterProvider),
 ]);
 
-export type NormalizedProvider = z.infer<typeof NormalizedProvider>;
-export const NormalizedProvider = z.object({
-  name: z.string(),
-  displayName: z.string(),
-  slug: z.string(),
-  dataPolicy: z.object({
-    training: z.boolean(),
-    retainsPrompts: z.boolean(),
-    canPublish: z.boolean(),
-    termsOfServiceURL: z.string().optional(),
-    privacyPolicyURL: z.string().optional(),
-  }),
-  headquarters: z.string().optional(),
-  datacenters: z.array(z.string()).optional(),
-  icon: z
-    .object({
-      url: z.string(),
-      className: z.string().optional(),
-    })
-    .optional(),
+export const NormalizedProvider = OpenRouterProvider.extend({
   /**
    * Set on a direct BYOK provider that only serves an organization's own keys in catalog mode.
    * Provider allow-lists can name it, but Kilo's own routes never use it.
@@ -3038,13 +3548,44 @@ export const NormalizedProvider = z.object({
   models: z.array(OpenRouterModel),
 });
 
+export type NormalizedProvider = z.infer<typeof NormalizedProvider>;
+
+export const OpenRouterTrainingRestrictions = z.array(
+  z.object({
+    id: z.string(),
+    mixedProviders: z.array(z.string()),
+    since: z.number(),
+    releaseAfter: z.number().optional(),
+  })
+);
+
 export type NormalizedOpenRouterResponse = z.infer<typeof NormalizedOpenRouterResponse>;
 export const NormalizedOpenRouterResponse = z.object({
   providers: z.array(NormalizedProvider),
+  /** Exact model variants whose OpenRouter listing depends on enforcing data_collection: deny. */
+  openRouterDenyDataCollection: OpenRouterTrainingRestrictions.optional(),
+  /** Slugs OpenRouter requests must ignore when they deny data collection or require ZDR. */
+  openRouterProvisionalProviders: z.array(z.string()).optional(),
   total_providers: z.number(),
   total_models: z.number(),
   generated_at: z.string(),
 });
+
+export type StoredCatalogModel = Omit<OpenRouterModel, 'endpoint'> & {
+  endpoint:
+    | (Omit<OpenRouterEndpoint, 'data_policy'> & { data_policy?: CatalogModelDataPolicy | null })
+    | null;
+};
+
+export type StoredCatalogProvider = Omit<NormalizedProvider, 'dataPolicy' | 'models'> & {
+  dataPolicy: CatalogProviderDataPolicy;
+  models: StoredCatalogModel[];
+};
+
+/** `NormalizedOpenRouterResponse` before parsing, as stored in `models_by_provider`. */
+export type StoredModelsByProvider = Omit<NormalizedOpenRouterResponse, 'providers'> & {
+  providers: StoredCatalogProvider[];
+};
 
 export const EnkryptScoreSchema = z.object({
   model_name: z.string().min(1),
@@ -3084,12 +3625,11 @@ export const EnkryptVerificationsSchema = z.record(z.string().min(1), EnkryptVer
 
 export type EnkryptVerifications = z.infer<typeof EnkryptVerificationsSchema>;
 
-export type EnkryptGuardrailApiKind = 'chat_completions' | 'messages' | 'responses';
-
-export type EnkryptGuardrailDecision = 'allowed' | 'blocked' | 'error';
-
-/** Which guardrail made an Enkrypt call: the request scan or the response scan. */
-export type EnkryptGuardrailDirection = 'input' | 'output';
+export type EnkryptGuardrailApiKind =
+  | 'chat_completions'
+  | 'messages'
+  | 'responses'
+  | 'generate_content';
 
 export const ENKRYPT_STALE_AFTER_MS = 26 * 60 * 60 * 1000;
 
@@ -3111,7 +3651,12 @@ export const EnkryptSyncCountsSchema = z.object({
 });
 
 export type EnkryptSyncCounts = z.infer<typeof EnkryptSyncCountsSchema>;
-
+/** Completed counters must match at least one benchmark and reconcile across all fetched ones. */
+export const areEnkryptSyncCountsConsistent = (counts: EnkryptSyncCounts): boolean =>
+  counts.matchedCount > 0 &&
+  counts.updatedCount <= counts.matchedCount &&
+  counts.fetchedCount ===
+    counts.rejectedCount + counts.matchedCount + counts.unmatchedCount + counts.ambiguousCount;
 export const EnkryptFailureCategorySchema = z.enum([
   'configuration',
   'authentication',
@@ -3127,19 +3672,24 @@ export const EnkryptFailureCategorySchema = z.enum([
 ]);
 
 export type EnkryptFailureCategory = z.infer<typeof EnkryptFailureCategorySchema>;
-
-export const OpenCodePromptSchema = z.enum([
-  'codex',
-  'gemini',
-  'beast',
-  'anthropic',
-  'trinity',
-  'anthropic_without_todo',
-  'ling',
-  'gpt55',
-]);
-
-export type OpenCodePrompt = z.infer<typeof OpenCodePromptSchema>;
+export const ENKRYPT_SYNC_OUTCOMES = ['running', 'succeeded', 'failed'] as const;
+export type EnkryptSyncOutcome = (typeof ENKRYPT_SYNC_OUTCOMES)[number];
+const EnkryptSyncTimestampSchema = z
+  .string()
+  .refine(value => Number.isFinite(Date.parse(value)))
+  .transform(value => new Date(value).toISOString())
+  .nullable();
+/** Persisted `enkrypt_sync_state` snapshot read by the sync health monitor. */
+export const EnkryptSyncStateSnapshotSchema = z.object({
+  last_attempt_at: EnkryptSyncTimestampSchema,
+  last_completed_at: EnkryptSyncTimestampSchema,
+  last_success_at: EnkryptSyncTimestampSchema,
+  last_outcome: z.enum(ENKRYPT_SYNC_OUTCOMES).nullable(),
+  last_failure_category: EnkryptFailureCategorySchema.nullable(),
+  last_counts: EnkryptSyncCountsSchema.nullable(),
+  last_success_counts: EnkryptSyncCountsSchema.nullable(),
+  baseline_matched_count: z.number().int().nonnegative().nullable(),
+});
 
 export const OpenCodeFamilySchema = z.enum(['claude', 'gpt', 'gemini', 'llama', 'mistral']);
 
@@ -3149,15 +3699,7 @@ export const VerbositySchema = z.enum(['low', 'medium', 'high', 'xhigh', 'max'])
 
 export type Verbosity = z.infer<typeof VerbositySchema>;
 
-export const ReasoningEffortSchema = z.enum([
-  'none',
-  'minimal',
-  'low',
-  'medium',
-  'high',
-  'xhigh',
-  'max',
-]);
+export const ReasoningEffortSchema = z.enum(REASONING_EFFORTS);
 
 export type ReasoningEffort = z.infer<typeof ReasoningEffortSchema>;
 
@@ -3168,6 +3710,14 @@ export const CustomLlmProviderSchema = z.enum([
 ]);
 
 export type CustomLlmProvider = z.infer<typeof CustomLlmProviderSchema>;
+
+/**
+ * The `ai_sdk_provider` values model lists name. `google` uses Gemini's `generateContent`, which
+ * only gateway routes serve, so custom LLMs cannot name it.
+ */
+export const GatewayAiSdkProviderSchema = z.enum([...CustomLlmProviderSchema.options, 'google']);
+
+export type GatewayAiSdkProvider = z.infer<typeof GatewayAiSdkProviderSchema>;
 
 export const OpenCodeVariantSchema = z.object({
   verbosity: VerbositySchema.optional(),
@@ -3214,6 +3764,76 @@ export const DirectByokModelEndpointSchema = z.enum([
 
 export type DirectByokModelEndpoint = z.infer<typeof DirectByokModelEndpointSchema>;
 
+const PricePerMillionSchema = z.number().nonnegative();
+
+/** USD per million tokens, using models.dev field names. Omitted cache rates use input;
+ * omitted reasoning uses output. Zero is an explicit rate. */
+export const ModelTokenRatesSchema = z.object({
+  input: PricePerMillionSchema,
+  output: PricePerMillionSchema,
+  cache_read: PricePerMillionSchema.optional(),
+  cache_write: PricePerMillionSchema.optional(),
+  reasoning: PricePerMillionSchema.optional(),
+});
+export type ModelTokenRates = z.infer<typeof ModelTokenRatesSchema>;
+
+/** Half-open UTC windows. Sunday is 0, matching Date.getUTCDay(). First match wins. */
+const PricingWindowSchema = z
+  .object({
+    days: z.array(z.number().int().min(0).max(6)).min(1).max(7),
+    start: z.string().regex(/^(?:[01]\d|2[0-3]):[0-5]\d$/),
+    end: z.string().regex(/^(?:(?:[01]\d|2[0-3]):[0-5]\d|24:00)$/),
+    multiplier: z.number().nonnegative().optional(),
+    pricing: ModelTokenRatesSchema.optional(),
+  })
+  .refine(window => window.start < window.end, 'End time must be after start time')
+  .refine(
+    window => (window.multiplier === undefined) !== (window.pricing === undefined),
+    'Specify either a multiplier or replacement rates'
+  );
+
+const ModelPricingTierSchema = ModelTokenRatesSchema.extend({
+  start_context_length: z.number().int().nonnegative(),
+  // One distinct rate for every hour of the UTC week.
+  time_adjustments: z
+    .array(PricingWindowSchema)
+    .max(7 * 24)
+    .optional(),
+});
+
+export const MAX_MODEL_PRICING_TIERS = 16;
+
+function checkPricingOrder<T extends { start_context_length: number }>(
+  tiers: [T, ...T[]],
+  ctx: z.RefinementCtx
+) {
+  if (tiers[0].start_context_length !== 0) {
+    ctx.addIssue({
+      code: 'custom',
+      message: 'The first pricing tier must start at context length 0',
+      path: [0, 'start_context_length'],
+    });
+  }
+  let previousStart = tiers[0].start_context_length;
+  for (const [index, { start_context_length }] of tiers.entries()) {
+    if (index > 0 && start_context_length <= previousStart) {
+      ctx.addIssue({
+        code: 'custom',
+        message: 'Pricing tiers must be ordered by ascending start context length',
+        path: [index, 'start_context_length'],
+      });
+    }
+    previousStart = start_context_length;
+  }
+}
+
+export const ModelPricingSchema = z
+  .tuple([ModelPricingTierSchema], ModelPricingTierSchema)
+  .check(z.maxLength(MAX_MODEL_PRICING_TIERS))
+  .superRefine(checkPricingOrder);
+
+export type ModelPricing = z.infer<typeof ModelPricingSchema>;
+
 export const DirectByokModelSchema = z.object({
   id: z.string(),
   name: z.string(),
@@ -3224,6 +3844,8 @@ export const DirectByokModelSchema = z.object({
   reasoning_options: z.array(ReasoningOptionSchema).optional(),
   /** The OpenRouter catalog model ID that models.dev identifies as the same model. */
   catalog_model_id: z.string().optional(),
+  /** Estimated upstream rates, never charged to Kilo credits. */
+  pricing: ModelPricingSchema.optional(),
   /**
    * Provider-specific upstream endpoint for providers whose models are served
    * by different endpoints, such as Amazon Bedrock runtime versus mantle.
@@ -3236,7 +3858,7 @@ export const DirectByokModelArraySchema = z.array(DirectByokModelSchema);
 export type DirectByokModel = z.infer<typeof DirectByokModelSchema>;
 
 export const OpenCodeSettingsSchema = z.object({
-  ai_sdk_provider: CustomLlmProviderSchema.optional(),
+  ai_sdk_provider: GatewayAiSdkProviderSchema.optional(),
   family: OpenCodeFamilySchema.optional(),
   prompt: OpenCodePromptSchema.optional(),
   variants: z.record(z.string(), OpenCodeVariantSchema).optional(),
@@ -3257,7 +3879,9 @@ export const CustomLlmMetadataSchema = z.object({
   context_length: z.number(),
   max_completion_tokens: z.number(),
   supports_image_input: z.boolean().optional(),
-  opencode_settings: OpenCodeSettingsSchema.optional(),
+  opencode_settings: OpenCodeSettingsSchema.extend({
+    ai_sdk_provider: CustomLlmProviderSchema.optional(),
+  }).optional(),
 });
 
 export type CustomLlmMetadata = z.infer<typeof CustomLlmMetadataSchema>;
@@ -3276,7 +3900,13 @@ export const ReasoningDetailsTransformSchema = z.enum(ReasoningDetailsTransform)
 
 export type ReasoningDetailsTransform = z.infer<typeof ReasoningDetailsTransformSchema>;
 
-export const CustomLlmApiKindSchema = z.enum(['chat_completions', 'messages', 'responses']);
+/** Every gateway chat API. */
+export const CustomLlmApiKindSchema = z.enum([
+  'chat_completions',
+  'messages',
+  'responses',
+  'generate_content',
+]);
 
 export type CustomLlmApiKind = z.infer<typeof CustomLlmApiKindSchema>;
 
@@ -3395,7 +4025,6 @@ export type CustomLlmXApiKeyCredentials = z.infer<typeof CustomLlmXApiKeyCredent
  */
 export const CustomLlmSecureProxyCredentialsSchema = z.object({
   type: z.literal('secure_proxy'),
-  proxy_secret: z.string().min(1),
   config: z.object({
     url: SecureProxyUpstreamUrlSchema,
     extra_headers: CustomLlmExtraHeadersSchema.optional(),
@@ -3433,19 +4062,38 @@ export type CustomLlmCredentials = z.infer<typeof CustomLlmCredentialsSchema>;
  * An organization's own upstream private provider, stored as a BYOK key whose provider id is
  * `private-` plus a random suffix. Its models are listed as `<provider id>/<model id>`, or, in
  * catalog mode, serve the Kilo catalog ids they are named after.
+ *
+ * The canonical id helpers live in `@kilocode/app-shared/organizations/model-access-providers`;
+ * they are re-exported here for existing database consumers.
  */
-export const BYOK_PRIVATE_PROVIDER_ID_PREFIX = 'private-';
+export {
+  BYOK_PRIVATE_PROVIDER_ID_PREFIX,
+  BYOK_PRIVATE_PROVIDER_ID_SUFFIX_CHARACTER_CLASS,
+  BYOK_PRIVATE_PROVIDER_ID_SUFFIX_LENGTH,
+  BYOK_PRIVATE_PROVIDER_ID_SUFFIX_SOURCE,
+  isByokPrivateProviderId,
+};
+export type { ByokPrivateProviderId };
 
-export type ByokPrivateProviderId = `${typeof BYOK_PRIVATE_PROVIDER_ID_PREFIX}${string}`;
-
-const BYOK_PRIVATE_PROVIDER_ID_PATTERN = /^private-[a-z0-9]{10}$/;
-
-export function isByokPrivateProviderId(value: unknown): value is ByokPrivateProviderId {
-  return typeof value === 'string' && BYOK_PRIVATE_PROVIDER_ID_PATTERN.test(value);
+function expandCharacterClass(characterClass: string): string {
+  return characterClass.replace(/(.)-(.)/g, (_match, start: string, end: string) => {
+    let expanded = '';
+    for (let code = start.charCodeAt(0); code <= end.charCodeAt(0); code++) {
+      expanded += String.fromCharCode(code);
+    }
+    return expanded;
+  });
 }
 
-export const ByokPrivateProviderIdSchema = z.custom<ByokPrivateProviderId>(
-  isByokPrivateProviderId,
+export const BYOK_PRIVATE_PROVIDER_ID_SUFFIX_ALPHABET = expandCharacterClass(
+  BYOK_PRIVATE_PROVIDER_ID_SUFFIX_CHARACTER_CLASS
+);
+const BYOK_PRIVATE_PROVIDER_ID_SUFFIX_PATTERN = new RegExp(
+  `^${BYOK_PRIVATE_PROVIDER_ID_SUFFIX_SOURCE}$`
+);
+
+export const ByokPrivateProviderIdSchema = z.templateLiteral(
+  [BYOK_PRIVATE_PROVIDER_ID_PREFIX, z.string().regex(BYOK_PRIVATE_PROVIDER_ID_SUFFIX_PATTERN)],
   { message: 'must be a private provider id such as "private-a1b2c3d4e5"' }
 );
 
@@ -3455,44 +4103,59 @@ export const ByokPrivateProviderReasoningFormatSchema = z.enum([
   ReasoningDetailsTransform.ReasoningContent,
   ReasoningDetailsTransform.Reasoning,
   ReasoningDetailsTransform.GeminiThought,
+  ReasoningDetailsTransform.MistralThinking,
 ]);
 
 export type ByokPrivateProviderReasoningFormat = z.infer<
   typeof ByokPrivateProviderReasoningFormatSchema
 >;
 
-/**
- * The request headers a private provider may set, lowercase. The definition is stored
- * unencrypted, so only headers that carry identifiers, versions or feature flags are allowed, never
- * credentials:
- * - `openai-organization`, `openai-project`: the OpenAI organization and project ids a request is
- *   billed to, which OpenAI publishes as identifiers, not secrets.
- * - `openai-beta`: OpenAI beta feature flags.
- * - `anthropic-version`, `anthropic-beta`: the Anthropic API version and beta feature flags.
- *   `anthropic-beta` is added to the flags the gateway sets.
- * - `http-referer`, `x-title`: OpenRouter's app attribution, replacing Kilo's.
- * - `x-goog-user-project`: the Google Cloud project billed for quota.
- * Configured headers are applied after the gateway's own and never include the auth headers
- * (`authorization`, `x-api-key`), so they cannot replace the saved credentials.
- */
-export const BYOK_PRIVATE_PROVIDER_EXTRA_HEADER_NAMES = [
-  'openai-organization',
-  'openai-project',
-  'openai-beta',
-  'anthropic-version',
-  'anthropic-beta',
+export const BYOK_PRIVATE_PROVIDER_MAX_HEADERS = 16;
+export const BYOK_PRIVATE_PROVIDER_HEADER_NAME_MAX_LENGTH = 100;
+
+// Custom metadata must not control the destination, HTTP framing, credentials or attribution.
+const RESERVED_PRIVATE_PROVIDER_HEADERS = new Set([
+  'host',
+  'connection',
+  'keep-alive',
+  'upgrade',
+  'te',
+  'trailer',
+  'transfer-encoding',
+  'content-length',
+  'content-type',
+  'content-encoding',
+  'accept',
+  'accept-encoding',
+  'expect',
+  'forwarded',
+  'via',
+  'origin',
+  'referer',
   'http-referer',
   'x-title',
-  'x-goog-user-project',
-] as const;
+  'user-agent',
+  'x-real-ip',
+  'x-http-method-override',
+  'constructor',
+  'prototype',
+]);
 
-const BYOK_PRIVATE_PROVIDER_EXTRA_HEADER_NAME_SET: ReadonlySet<string> = new Set(
-  BYOK_PRIVATE_PROVIDER_EXTRA_HEADER_NAMES
-);
-
-/** Whether a private provider may set header `name`; header names are case-insensitive. */
+/** Shared by definition validation and the gateway just before applying the headers. */
 export function isAllowedByokPrivateProviderHeaderName(name: string): boolean {
-  return BYOK_PRIVATE_PROVIDER_EXTRA_HEADER_NAME_SET.has(name.toLowerCase());
+  if (
+    name.length > BYOK_PRIVATE_PROVIDER_HEADER_NAME_MAX_LENGTH ||
+    !/^[a-zA-Z][a-zA-Z0-9-]*$/.test(name)
+  )
+    return false;
+  const lower = name.toLowerCase();
+  return (
+    !RESERVED_PRIVATE_PROVIDER_HEADERS.has(lower) &&
+    !/^(?:proxy-|sec-|cf-|x-amz-|x-forwarded-|x-kilo|x-vercel-)/.test(lower) &&
+    !/(?:auth|cookie|api-?key|token|secret|password|signature|credential|(?:^|-)key(?:-|$))/.test(
+      lower
+    )
+  );
 }
 
 const BYOK_PRIVATE_PROVIDER_HEADER_VALUE_MAX_LENGTH = 1000;
@@ -3505,10 +4168,16 @@ const ByokPrivateProviderHeaderValueSchema = z
   .regex(/^[\x20-\x7e]+$/, 'Header values may only contain printable ASCII characters')
   .refine(value => value.trim() === value, 'Header values must not start or end with a space');
 
-/** Non-secret request headers, by name; see `BYOK_PRIVATE_PROVIDER_EXTRA_HEADER_NAMES`. */
+/** Non-secret request metadata is stored in plain text, separately from the encrypted credential. */
 export const ByokPrivateProviderExtraHeadersSchema = z
   .record(z.string(), ByokPrivateProviderHeaderValueSchema)
   .superRefine((headers, ctx) => {
+    if (Object.keys(headers).length > BYOK_PRIVATE_PROVIDER_MAX_HEADERS) {
+      ctx.addIssue({
+        code: 'custom',
+        message: `At most ${BYOK_PRIVATE_PROVIDER_MAX_HEADERS} extra headers`,
+      });
+    }
     const seen = new Set<string>();
     for (const name of Object.keys(headers)) {
       const lower = name.toLowerCase();
@@ -3516,7 +4185,7 @@ export const ByokPrivateProviderExtraHeadersSchema = z
         ctx.addIssue({
           code: 'custom',
           path: [name],
-          message: `Header ${name} is not allowed. Allowed headers: ${BYOK_PRIVATE_PROVIDER_EXTRA_HEADER_NAMES.join(', ')}`,
+          message: `Header ${name} is not allowed. Use a non-secret metadata header with letters, digits and hyphens.`,
         });
       } else if (seen.has(lower)) {
         ctx.addIssue({ code: 'custom', path: [name], message: `Duplicate header ${name}` });
@@ -3595,12 +4264,17 @@ export const ByokPrivateProviderRemoveFromBodySchema = z
   )
   .max(BYOK_PRIVATE_PROVIDER_REMOVE_FROM_BODY_MAX_PATHS);
 
+export const BYOK_PRIVATE_MODEL_ID_MAX_LENGTH = 200;
+export const BYOK_PRIVATE_MODEL_INTERNAL_ID_MAX_LENGTH = 500;
+export const BYOK_PRIVATE_MODEL_NAME_MAX_LENGTH = 200;
+export const BYOK_PRIVATE_PROVIDER_NAME_MAX_LENGTH = 100;
+
 /** Lowercase like every gateway model id, without the `:` variant and `~` alias markers. */
 export const ByokPrivateModelIdSchema = z
   .string()
   .trim()
   .min(1)
-  .max(200)
+  .max(BYOK_PRIVATE_MODEL_ID_MAX_LENGTH)
   .regex(/^[a-z0-9._/-]+$/, 'Model IDs may only contain lowercase letters, digits, and . / _ -');
 
 // Refinements still run after Zod records a URL error, so an unparsable value passes here and is
@@ -3615,9 +4289,8 @@ function hasNoUserInfo(url: string): boolean {
 }
 
 /**
- * The API root of a private provider, or of one of its models, without a trailing slash. It may
- * have a query, such as Azure OpenAI's `?api-version=…`: the gateway inserts the API path before
- * it (`appendByokPrivateProviderApiPath`).
+ * The API root of a private provider, without a trailing slash. It may have a query, such as
+ * `?api-version=…`: the gateway inserts the API path before it (`appendByokPrivateProviderApiPath`).
  */
 // Plain HTTP is accepted so local development can reach local servers. Deployed gateways refuse
 // non-HTTPS and non-public upstreams at request time (`isUpstreamUrlPolicyEnforced`), as they do
@@ -3632,33 +4305,57 @@ export const ByokPrivateProviderBaseUrlSchema = z
   .refine(url => !/[{}]/.test(url), 'must not contain { or }');
 
 /**
- * How requests reach the upstream.
- * - `standard`: the base URL plus `/chat/completions`, `/messages` or `/responses`, with the
- *   upstream model id as `model` in the body.
- * - `vertex-anthropic` and `vertex-mistral`: Google Vertex AI's Claude and Mistral models. The
- *   base URL is the `…/v1/projects/<project>/locations/<location>` root, and requests go to
- *   `<base URL>/publishers/<anthropic|mistralai>/models/<upstream model id>:rawPredict`, or
- *   `:streamRawPredict` when streaming, in Anthropic Messages or Mistral Chat Completions format.
- *   The format decides the API, and the reasoning format and prompt cache key do not apply.
+ * How a private provider's requests are built. The type follows the upstream's protocol, not its
+ * vendor: vendor differences are explicit settings.
+ * - `standard`: a base URL that serves OpenAI's Chat Completions or Responses API or Anthropic's
+ *   Messages API, or Gemini's `generateContent` API, such as an OpenAI, Anthropic, Gemini, Mistral,
+ *   Azure OpenAI v1, or gateway endpoint.
+ * - `bedrock`: Amazon Bedrock in one region; each model picks the Bedrock endpoint it is served by.
+ * - `vertex`: Google Vertex AI in one project and location; each model picks its endpoint.
  */
-export const ByokPrivateProviderRequestFormatSchema = z.enum([
-  'standard',
-  'vertex-anthropic',
-  'vertex-mistral',
+export const ByokPrivateProviderTypeSchema = z.enum(['standard', 'bedrock', 'vertex']);
+
+export type ByokPrivateProviderType = z.infer<typeof ByokPrivateProviderTypeSchema>;
+
+/**
+ * The endpoint an Amazon Bedrock model is served by:
+ * - `runtime-messages`: Claude over Anthropic Messages on `bedrock-runtime`.
+ * - `mantle-chat`: open-weight models over Chat Completions on `bedrock-mantle`.
+ * - `mantle-responses`: OpenAI's GPT models and Gemma over the Responses API on `bedrock-mantle`.
+ * - `runtime-chat`, `runtime-responses`: Chat Completions or the Responses API on
+ *   `bedrock-runtime`, for models only available through a cross-region inference profile.
+ */
+export const ByokPrivateBedrockEndpointSchema = z.enum([
+  'runtime-messages',
+  'mantle-chat',
+  'mantle-responses',
+  'runtime-chat',
+  'runtime-responses',
 ]);
 
-export type ByokPrivateProviderRequestFormat = z.infer<
-  typeof ByokPrivateProviderRequestFormatSchema
->;
+export type ByokPrivateBedrockEndpoint = z.infer<typeof ByokPrivateBedrockEndpointSchema>;
 
-/** The one gateway API each request format other than `standard` speaks. */
-export const BYOK_PRIVATE_PROVIDER_REQUEST_FORMAT_API_KINDS = {
-  'vertex-anthropic': 'messages',
-  'vertex-mistral': 'chat_completions',
-} as const satisfies Record<
-  Exclude<ByokPrivateProviderRequestFormat, 'standard'>,
-  CustomLlmApiKind
->;
+/**
+ * The endpoint of a Google Vertex AI model, which decides its URL, API and response handling:
+ * - `openapi-chat-and-generate-content`: Gemini over the OpenAI-compatible Chat Completions
+ *   endpoint, with Gemini thought signatures, and over Gemini's `generateContent` API.
+ * - `raw-predict-messages`: Claude over Anthropic Messages on its `rawPredict` URL.
+ * - `raw-predict-chat`: Mistral over Chat Completions on its `rawPredict` URL. Vertex AI serves
+ *   Mistral only in some regions, not in `global`.
+ * - `openapi-chat`: the managed open and partner models over the OpenAI-compatible Chat Completions
+ *   endpoint, returning `reasoning_content`.
+ * - `openapi-responses`: the same models over the Responses API, such as Grok, whose encrypted
+ *   reasoning only round-trips there.
+ */
+export const ByokPrivateVertexEndpointSchema = z.enum([
+  'openapi-chat-and-generate-content',
+  'raw-predict-messages',
+  'raw-predict-chat',
+  'openapi-chat',
+  'openapi-responses',
+]);
+
+export type ByokPrivateVertexEndpoint = z.infer<typeof ByokPrivateVertexEndpointSchema>;
 
 /**
  * A Vertex AI model id, which becomes one path segment of the request URL, so it can never add a
@@ -3666,93 +4363,204 @@ export const BYOK_PRIVATE_PROVIDER_REQUEST_FORMAT_API_KINDS = {
  */
 export const VERTEX_MODEL_ID_PATTERN = /^[a-z0-9][a-z0-9._@-]*$/;
 
-/** Settings that the private provider sets for every model and a model may override. */
-const ByokPrivateModelOverridesSchema = z.object({
+/** An AWS region, such as `us-east-1` or `us-gov-west-1`; it becomes part of the host name. */
+export const ByokPrivateAwsRegionSchema = z
+  .string()
+  .trim()
+  .regex(/^[a-z]{2}(-[a-z]+)+-\d{1,2}$/, 'must be an AWS region such as us-east-1');
+
+/** A Google Cloud project id; it becomes one path segment of the request URL. */
+export const ByokPrivateGcpProjectSchema = z
+  .string()
+  .trim()
+  .regex(/^[a-z][a-z0-9-]{4,28}[a-z0-9]$/, 'must be a Google Cloud project ID such as my-project');
+
+/** `global` or a Vertex AI region such as `us-central1`; it becomes part of the host name. */
+export const ByokPrivateVertexLocationSchema = z
+  .string()
+  .trim()
+  .regex(/^(global|[a-z]+-[a-z]+\d+)$/, 'must be global or a region such as us-central1');
+
+/** The settings every model has, whatever the private provider's type. */
+export const ByokPrivateModelBaseSchema = DirectByokModelSchema.pick({
+  flags: true,
+  pricing: true,
+}).extend({
+  /** The id clients use after the provider id; in catalog mode, the Kilo catalog id it serves. */
+  id: ByokPrivateModelIdSchema,
+  /** The id the upstream knows the model by, such as an Azure deployment name. */
+  internal_id: z.string().trim().min(1).max(BYOK_PRIVATE_MODEL_INTERNAL_ID_MAX_LENGTH),
+  name: z.string().trim().min(1).max(BYOK_PRIVATE_MODEL_NAME_MAX_LENGTH).optional(),
+  context_length: z.number().int().positive(),
+  max_completion_tokens: z.number().int().positive(),
   /**
-   * The model's own API root, for upstreams that serve some models from another host, such as
-   * Amazon Bedrock's mantle and runtime endpoints. The saved credentials are sent there too.
+   * Catalog mode for this model, overriding the key's `serve_catalog_models`: in catalog mode the
+   * model is served only under its id as a Kilo catalog id, otherwise only under its private
+   * provider model id.
    */
-  base_url: ByokPrivateProviderBaseUrlSchema.optional(),
-  /** Unset follows the private provider; a private provider without one uses `standard`. */
-  request_format: ByokPrivateProviderRequestFormatSchema.optional(),
-  api_kinds: z.array(CustomLlmApiKindSchema).min(1).optional(),
-  client_provider: CustomLlmProviderSchema.optional(),
-  reasoning_format: ByokPrivateProviderReasoningFormatSchema.optional(),
+  serve_catalog_models: z.boolean().optional(),
   /**
-   * Whether Chat Completions and Responses requests keep the `prompt_cache_key` the gateway sets.
-   * Some upstreams reject the field, so it is sent only when turned on.
+   * The reasoning options clients offer for the model, for models with the `reasoning` flag.
+   * Without them, clients offer no effort choice.
    */
-  send_prompt_cache_key: z.boolean().optional(),
-  /**
-   * Sends requests to the base URL itself instead of appending `/chat/completions`, `/messages` or
-   * `/responses`, for full deployment URLs such as Azure OpenAI's. The model then supports one API.
-   */
-  disable_url_suffix: z.boolean().optional(),
-  /** Request headers; see `BYOK_PRIVATE_PROVIDER_EXTRA_HEADER_NAMES`. A model's replace these. */
+  reasoning_options: z
+    .array(ReasoningOptionSchema)
+    .min(1)
+    .max(2)
+    .refine(
+      options => options.every(option => option.type !== 'effort' || option.values.length <= 10),
+      'At most 10 effort values'
+    )
+    .optional(),
+  /** Non-secret request headers. Replace the provider's. */
   extra_headers: ByokPrivateProviderExtraHeadersSchema.optional(),
-  /** Fields merged into the request body. A model's replace these. */
+  /** Fields merged into the request body. Replace the provider's. */
   extra_body: ByokPrivateProviderExtraBodySchema.optional(),
-  /** Request body paths deleted before `extra_body` is merged. A model's replace these. */
+  /** Request body paths deleted before `extra_body` is merged. Replace the provider's. */
   remove_from_body: ByokPrivateProviderRemoveFromBodySchema.optional(),
-  /** The custom LLM `reasoning_effort_map`, for upstreams that reject some efforts. */
+  /** The custom LLM `reasoning_effort_map`, for upstreams that reject some efforts. Replaces the provider's. */
   reasoning_effort_map: ReasoningEffortMapSchema.optional(),
 });
 
-export const ByokPrivateModelSchema = DirectByokModelSchema.pick({ flags: true })
-  .extend({
-    /** The id clients use after the provider id; in catalog mode, the Kilo catalog id it serves. */
-    id: ByokPrivateModelIdSchema,
-    /** The id the upstream knows the model by. */
-    internal_id: z.string().trim().min(1).max(500),
-    name: z.string().trim().min(1).max(200).optional(),
-    context_length: z.number().int().positive(),
-    max_completion_tokens: z.number().int().positive(),
-    /**
-     * Catalog mode for this model, overriding the key's `serve_catalog_models`: in catalog mode the
-     * model is served only under its id as a Kilo catalog id, otherwise only under its private
-     * provider model id.
-     */
-    serve_catalog_models: z.boolean().optional(),
-    /**
-     * The reasoning options clients offer for the model, for models with the `reasoning` flag.
-     * Without them, they are guessed from the model id.
-     */
-    reasoning_options: z
-      .array(ReasoningOptionSchema)
-      .min(1)
-      .max(2)
-      .refine(
-        options => options.every(option => option.type !== 'effort' || option.values.length <= 10),
-        'At most 10 effort values'
-      )
-      .optional(),
-  })
-  .extend(ByokPrivateModelOverridesSchema.shape);
+export const ByokPrivateBedrockModelSchema = ByokPrivateModelBaseSchema.extend({
+  endpoint: ByokPrivateBedrockEndpointSchema,
+});
 
-export type ByokPrivateModel = z.infer<typeof ByokPrivateModelSchema>;
+export const ByokPrivateVertexModelSchema = ByokPrivateModelBaseSchema.extend({
+  endpoint: ByokPrivateVertexEndpointSchema,
+});
 
 export const BYOK_PRIVATE_PROVIDER_MAX_MODELS = 500;
 
-export const ByokPrivateProviderDefinitionSchema = z
-  .object({
-    name: z.string().trim().min(1).max(100),
+function modelsSchema<T extends z.ZodType>(model: T) {
+  return z.array(model).min(1).max(BYOK_PRIVATE_PROVIDER_MAX_MODELS);
+}
+
+const ByokPrivateProviderCommonFields = {
+  name: z.string().trim().min(1).max(BYOK_PRIVATE_PROVIDER_NAME_MAX_LENGTH),
+  /** Non-secret request headers for every model. */
+  extra_headers: ByokPrivateProviderExtraHeadersSchema.optional(),
+  /** Fields merged into every request body. */
+  extra_body: ByokPrivateProviderExtraBodySchema.optional(),
+  /** Request body paths deleted before `extra_body` is merged. */
+  remove_from_body: ByokPrivateProviderRemoveFromBodySchema.optional(),
+  /** The custom LLM `reasoning_effort_map`, for upstreams that reject some efforts. */
+  reasoning_effort_map: ReasoningEffortMapSchema.optional(),
+};
+
+const ByokPrivateApiKindsSchema = z
+  .array(CustomLlmApiKindSchema)
+  .min(1)
+  .refine(apiKinds => new Set(apiKinds).size === apiKinds.length, 'Duplicate supported API');
+
+/**
+ * Where a private provider sends requests and how it authenticates, without its models and request
+ * options. `credentials_type` is the type of the encrypted credentials, stored in the clear so
+ * the configuration can show it; it is not secret.
+ */
+export const ByokPrivateProviderConnectionSchemas = {
+  /**
+   * Requests go to the base URL plus `/chat/completions`, `/messages` or `/responses`, with the
+   * upstream model id as `model`, or to the base URL itself with `disable_url_suffix`. Gemini
+   * `generateContent` requests go to `<base URL>/models/<upstream model id>:generateContent`, or
+   * `<base URL>/<upstream model id>:generateContent` for an id with a slash, such as
+   * `publishers/google/models/<model>` under a Vertex AI location.
+   */
+  standard: z.object({
+    type: z.literal('standard'),
+    credentials_type: z.enum(['api_key', 'x-api-key', 'service_account']),
     base_url: ByokPrivateProviderBaseUrlSchema,
-    request_format: ByokPrivateModelOverridesSchema.shape.request_format,
-    /** Gateway APIs the upstream serves. */
-    api_kinds: z.array(CustomLlmApiKindSchema).min(1),
-    /** The API clients use: `anthropic` Messages, `openai` Responses, `openrouter` Chat Completions. */
-    client_provider: CustomLlmProviderSchema,
+    /** The APIs the upstream serves, with the default client API first. */
+    api_kinds: ByokPrivateApiKindsSchema,
+    /**
+     * Sends requests to the base URL itself instead of appending the API path, for full request
+     * URLs. The provider then supports one API.
+     */
+    disable_url_suffix: z.boolean(),
+    /**
+     * How the upstream returns reasoning over Chat Completions. A format that turns reasoning on,
+     * such as `mistral-thinking`, applies only to models with the `reasoning` flag
+     * (`BYOK_PRIVATE_PROVIDER_REASONING_ENABLING_FORMATS`).
+     */
     reasoning_format: ByokPrivateProviderReasoningFormatSchema,
-    send_prompt_cache_key: ByokPrivateModelOverridesSchema.shape.send_prompt_cache_key,
-    disable_url_suffix: ByokPrivateModelOverridesSchema.shape.disable_url_suffix,
-    extra_headers: ByokPrivateModelOverridesSchema.shape.extra_headers,
-    extra_body: ByokPrivateModelOverridesSchema.shape.extra_body,
-    remove_from_body: ByokPrivateModelOverridesSchema.shape.remove_from_body,
-    reasoning_effort_map: ByokPrivateModelOverridesSchema.shape.reasoning_effort_map,
-    models: z.array(ByokPrivateModelSchema).min(1).max(BYOK_PRIVATE_PROVIDER_MAX_MODELS),
-  })
-  .superRefine((definition, ctx) => {
+    /**
+     * Whether Chat Completions and Responses requests keep the `prompt_cache_key` the gateway
+     * sets. Some upstreams reject the field.
+     */
+    send_prompt_cache_key: z.boolean(),
+    /**
+     * Whether Chat Completions requests send their output limit as `max_completion_tokens` instead
+     * of `max_tokens`, which OpenAI's and Azure's reasoning models reject.
+     */
+    send_max_completion_tokens: z.boolean(),
+  }),
+  bedrock: z.object({
+    type: z.literal('bedrock'),
+    credentials_type: z.enum(['aws_bedrock', 'api_key']),
+    region: ByokPrivateAwsRegionSchema,
+  }),
+  vertex: z.object({
+    type: z.literal('vertex'),
+    credentials_type: z.enum(['service_account']),
+    project: ByokPrivateGcpProjectSchema,
+    location: ByokPrivateVertexLocationSchema,
+  }),
+} as const satisfies Record<ByokPrivateProviderType, z.ZodObject>;
+
+const connections = ByokPrivateProviderConnectionSchemas;
+const standardProviderFields = connections.standard.shape;
+
+/** Standard models may override request behavior without changing the provider's connection. */
+export const ByokPrivateStandardModelSchema = ByokPrivateModelBaseSchema.extend({
+  /** Replaces the provider's API list with a subset in the model's preferred order. */
+  api_kinds: ByokPrivateApiKindsSchema.optional(),
+  reasoning_format: standardProviderFields.reasoning_format.optional(),
+  send_prompt_cache_key: standardProviderFields.send_prompt_cache_key.optional(),
+  send_max_completion_tokens: standardProviderFields.send_max_completion_tokens.optional(),
+});
+
+export type ByokPrivateStandardModel = z.infer<typeof ByokPrivateStandardModelSchema>;
+
+export type ByokPrivateModel =
+  | ByokPrivateStandardModel
+  | z.infer<typeof ByokPrivateBedrockModelSchema>
+  | z.infer<typeof ByokPrivateVertexModelSchema>;
+
+export const ByokPrivateProviderConnectionSchema = z.discriminatedUnion('type', [
+  connections.standard,
+  connections.bedrock,
+  connections.vertex,
+]);
+
+export type ByokPrivateProviderConnection = z.infer<typeof ByokPrivateProviderConnectionSchema>;
+
+/**
+ * The reasoning formats whose request transform turns reasoning on, which models without
+ * reasoning reject. Requests for models without the `reasoning` flag skip them and carry no
+ * reasoning parameters.
+ */
+export const BYOK_PRIVATE_PROVIDER_REASONING_ENABLING_FORMATS: ReadonlySet<ByokPrivateProviderReasoningFormat> =
+  new Set([ReasoningDetailsTransform.MistralThinking]);
+
+const ByokPrivateProviderDefinitionUnionSchema = z.discriminatedUnion('type', [
+  connections.standard.extend({
+    ...ByokPrivateProviderCommonFields,
+    models: modelsSchema(ByokPrivateStandardModelSchema),
+  }),
+  connections.bedrock.extend({
+    ...ByokPrivateProviderCommonFields,
+    models: modelsSchema(ByokPrivateBedrockModelSchema),
+  }),
+  connections.vertex.extend({
+    ...ByokPrivateProviderCommonFields,
+    models: modelsSchema(ByokPrivateVertexModelSchema),
+  }),
+]);
+
+export const ByokPrivateProviderDefinitionSchema =
+  ByokPrivateProviderDefinitionUnionSchema.superRefine((definition, ctx) => {
     const seen = new Set<string>();
+    let extraBodyBytes = definition.extra_body ? jsonByteLength(definition.extra_body) : 0;
     for (const [index, model] of definition.models.entries()) {
       if (seen.has(model.id)) {
         ctx.addIssue({
@@ -3762,28 +4570,31 @@ export const ByokPrivateProviderDefinitionSchema = z
         });
       }
       seen.add(model.id);
-      const apiKinds = model.api_kinds ?? definition.api_kinds;
-      const clientApiKind = getCustomLlmClientApiKind(
-        model.client_provider ?? definition.client_provider
-      );
-      if (!apiKinds.includes(clientApiKind)) {
+      if (model.extra_body) extraBodyBytes += jsonByteLength(model.extra_body);
+      if (definition.type === 'standard' && 'api_kinds' in model) {
+        const unsupportedApi = model.api_kinds?.find(
+          apiKind => !definition.api_kinds.includes(apiKind)
+        );
+        if (unsupportedApi !== undefined) {
+          ctx.addIssue({
+            code: 'custom',
+            path: ['models', index, 'api_kinds'],
+            message: `The provider does not support ${unsupportedApi}`,
+          });
+        }
+      }
+      if (model.reasoning_options && !model.flags?.includes('reasoning')) {
         ctx.addIssue({
           code: 'custom',
-          path: model.api_kinds || model.client_provider ? ['models', index] : ['api_kinds'],
-          message: `The supported APIs must include ${clientApiKind}, the API clients use`,
+          path: ['models', index, 'reasoning_options'],
+          message: 'Reasoning options need the Reasoning flag',
         });
       }
-      const requestFormat = model.request_format ?? definition.request_format ?? 'standard';
-      if (requestFormat === 'standard') continue;
-      const formatApiKind = BYOK_PRIVATE_PROVIDER_REQUEST_FORMAT_API_KINDS[requestFormat];
-      if (apiKinds.length !== 1 || apiKinds[0] !== formatApiKind) {
-        ctx.addIssue({
-          code: 'custom',
-          path: model.api_kinds || model.request_format ? ['models', index] : ['api_kinds'],
-          message: `The ${requestFormat} request format supports ${formatApiKind} only`,
-        });
-      }
-      if (!VERTEX_MODEL_ID_PATTERN.test(model.internal_id)) {
+      if (
+        'endpoint' in model &&
+        (model.endpoint === 'raw-predict-messages' || model.endpoint === 'raw-predict-chat') &&
+        !VERTEX_MODEL_ID_PATTERN.test(model.internal_id)
+      ) {
         ctx.addIssue({
           code: 'custom',
           path: ['models', index, 'internal_id'],
@@ -3791,51 +4602,22 @@ export const ByokPrivateProviderDefinitionSchema = z
             'Vertex AI model IDs may only contain lowercase letters, digits, and . _ @ -, starting with a letter or digit',
         });
       }
-      // The request format fixes the URL, the body and the response handling, so these would do nothing.
-      for (const field of [
-        'reasoning_format',
-        'send_prompt_cache_key',
-        'disable_url_suffix',
-      ] as const) {
-        if (model[field] === undefined) continue;
+    }
+    if (definition.type === 'standard') {
+      const apiKinds = definition.api_kinds;
+      if (apiKinds.includes('generate_content') && definition.base_url.includes('?')) {
         ctx.addIssue({
           code: 'custom',
-          path: ['models', index, field],
-          message: `The ${requestFormat} request format does not use this setting`,
+          path: ['base_url'],
+          message: 'Gemini generateContent needs a base URL without a query',
         });
       }
-    }
-  })
-  .superRefine((definition, ctx) => {
-    const requestFormat = definition.request_format ?? 'standard';
-    if (requestFormat !== 'standard' && definition.disable_url_suffix !== undefined) {
-      ctx.addIssue({
-        code: 'custom',
-        path: ['disable_url_suffix'],
-        message: `The ${requestFormat} request format does not use this setting`,
-      });
-    }
-    let extraBodyBytes = definition.extra_body ? jsonByteLength(definition.extra_body) : 0;
-    for (const [index, model] of definition.models.entries()) {
-      if (model.extra_body) extraBodyBytes += jsonByteLength(model.extra_body);
-      // The base URL is the request URL of one API only.
-      const disablesUrlSuffix = model.disable_url_suffix ?? definition.disable_url_suffix ?? false;
-      if (disablesUrlSuffix && (model.api_kinds ?? definition.api_kinds).length !== 1) {
+      if (definition.disable_url_suffix && apiKinds.length !== 1) {
         ctx.addIssue({
           code: 'custom',
-          path:
-            model.api_kinds || model.disable_url_suffix !== undefined
-              ? ['models', index]
-              : ['api_kinds'],
+          path: ['api_kinds'],
           message:
             'A base URL used as the full request URL supports one API only; select one supported API',
-        });
-      }
-      if (model.reasoning_options && !model.flags?.includes('reasoning')) {
-        ctx.addIssue({
-          code: 'custom',
-          path: ['models', index, 'reasoning_options'],
-          message: 'Reasoning options need the Reasoning flag',
         });
       }
     }
@@ -3850,14 +4632,21 @@ export const ByokPrivateProviderDefinitionSchema = z
 
 export type ByokPrivateProviderDefinition = z.infer<typeof ByokPrivateProviderDefinitionSchema>;
 
+/** AWS access keys; the region is the private provider's own `region`. */
+export const ByokPrivateProviderAwsCredentialsSchema = CustomLlmAwsBedrockCredentialsSchema.omit({
+  region: true,
+});
+
 export const ByokPrivateProviderCredentialsSchema = z.discriminatedUnion('type', [
   CustomLlmApiKeyCredentialsSchema,
   CustomLlmXApiKeyCredentialsSchema,
-  CustomLlmAwsBedrockCredentialsSchema,
+  ByokPrivateProviderAwsCredentialsSchema,
   GoogleServiceAccountKeySchema,
 ]);
 
 export type ByokPrivateProviderCredentials = z.infer<typeof ByokPrivateProviderCredentialsSchema>;
+
+export type ByokPrivateProviderCredentialsType = ByokPrivateProviderCredentials['type'];
 
 /**
  * Per-key BYOK settings. Every field is optional so new settings need no backfill.
@@ -3881,9 +4670,6 @@ export const GatewayModelIdSchema = z
   .trim()
   .regex(/^[a-z0-9./:~-]+$/, 'Model IDs may only contain lowercase letters, digits, and . / : ~ -');
 
-/** Kilo-owned model namespaces; mirrors the prefixes in web-shared `model-utils.ts`. */
-const RESERVED_CUSTOM_LLM_PUBLIC_ID_PREFIXES = ['kilo/', 'kilo-auto/', 'kilocode/'];
-
 /** `:` selects a gateway variant and `~` an OpenRouter alias, so neither may appear. */
 export const CustomLlmPublicIdSchema = GatewayModelIdSchema.refine(
   id => !id.includes(':') && !id.includes('~'),
@@ -3894,7 +4680,8 @@ export const CustomLlmPublicIdSchema = GatewayModelIdSchema.refine(
 
 export const CustomLlmInferenceProviderSlugSchema = z
   .string()
-  .regex(/^[a-z0-9]+(?:-[a-z0-9]+)*$/, 'must be a lowercase provider slug such as "acme-ai"');
+  .regex(/^[a-z0-9]+(?:-[a-z0-9]+)*$/, 'must be a lowercase provider slug such as "acme-ai"')
+  .refine(slug => slug !== 'virtual', 'virtual is reserved for models without a provider');
 
 /**
  * Makes a custom LLM available to every user, including anonymous ones when it
@@ -3908,6 +4695,13 @@ export const CustomLlmPublicSchema = z.object({
   inference_providers: z.array(CustomLlmInferenceProviderSlugSchema).min(1),
   /** Shown in model pickers instead of the private custom LLM disclaimer. */
   description: z.string().trim().min(1),
+  /** True refuses anonymous callers, which a free public custom LLM otherwise serves. It also
+   * keeps the model out of `kilo-auto/free`. A paid model already requires authentication. */
+  require_authentication: z.boolean().optional(),
+  /** True serves only signed-in users who accepted the model's data terms on the
+   * `/consent/<public_id>` page, so it also refuses anonymous callers and keeps the model out
+   * of `kilo-auto/free`. Requires `pricing` to be unset, since the terms promise a free model. */
+  require_data_consent: z.boolean().optional(),
 });
 
 export type CustomLlmPublic = z.infer<typeof CustomLlmPublicSchema>;
@@ -3921,7 +4715,9 @@ export type CustomLlmPublic = z.infer<typeof CustomLlmPublicSchema>;
  * outside them, after `reasoning_effort_map` applies, skips the partner up front.
  */
 export const CustomLlmPartnerSchema = z.object({
-  /** The provider slug the partner serves the model as. Organization provider allow
+  /** The provider slug the partner serves the model as. When some provider already lists the
+   * model, the models-by-provider snapshot also lists it under this one, synthesizing the provider
+   * when it does not exist. Organization provider allow
    * lists and request provider settings decide whether the partner may serve. */
   inference_provider: CustomLlmInferenceProviderSlugSchema,
 });
@@ -3933,10 +4729,9 @@ export const VercelCountryCodeSchema = z
   .string()
   .regex(/^[A-Z]{2}$/, 'must be an uppercase two-letter country code such as "US"');
 
-const PricePerMillionSchema = z.number().finite().nonnegative();
-
-const CustomPricingTierSchema = z.object({
-  start_context_length: z.number().int().nonnegative(),
+// Existing custom_llm2 rows predate flat rates and the context tier limit.
+const LegacyPricingTierSchema = z.object({
+  start_context_length: ModelPricingTierSchema.shape.start_context_length,
   pricing: z.object({
     prompt_per_million: PricePerMillionSchema,
     completion_per_million: PricePerMillionSchema,
@@ -3945,30 +4740,40 @@ const CustomPricingTierSchema = z.object({
   }),
 });
 
-export const CustomPricingTiersSchema = z
-  .tuple([CustomPricingTierSchema], CustomPricingTierSchema)
-  .superRefine((tiers, ctx) => {
-    if (tiers[0].start_context_length !== 0) {
-      ctx.addIssue({
-        code: 'custom',
-        message: 'The first pricing tier must start at context length 0',
-        path: [0, 'start_context_length'],
-      });
-    }
-    let previousStart = tiers[0].start_context_length;
-    for (const [index, { start_context_length }] of tiers.entries()) {
-      if (index > 0 && start_context_length <= previousStart) {
-        ctx.addIssue({
-          code: 'custom',
-          message: 'Pricing tiers must be ordered by ascending start context length',
-          path: [index, 'start_context_length'],
-        });
-      }
-      previousStart = start_context_length;
-    }
-  });
+function flatTier(
+  tier: z.infer<typeof LegacyPricingTierSchema> | ModelPricing[number]
+): ModelPricing[number] {
+  if ('input' in tier) return tier;
+  const { start_context_length, pricing } = tier;
+  return {
+    start_context_length,
+    input: pricing.prompt_per_million,
+    output: pricing.completion_per_million,
+    ...(pricing.input_cache_read_per_million !== null && {
+      cache_read: pricing.input_cache_read_per_million,
+    }),
+    ...(pricing.input_cache_write_per_million !== null && {
+      cache_write: pricing.input_cache_write_per_million,
+    }),
+  };
+}
 
-export type CustomPricingTiers = z.infer<typeof CustomPricingTiersSchema>;
+// Admin saves re-parse the normalized rates. Only the old set of static rates can
+// exceed the limit on custom definitions; never strip a schedule or reasoning rate.
+const FlatLegacyTierSchema = ModelPricingTierSchema.omit({
+  reasoning: true,
+  time_adjustments: true,
+}).strict();
+
+// Keep the union inspectable by the admin editor's deepStrict (a transform creates a pipe).
+const CustomLlmPricingSchema = z
+  .union([
+    ModelPricingSchema,
+    z.tuple([LegacyPricingTierSchema], LegacyPricingTierSchema).superRefine(checkPricingOrder),
+    z.tuple([FlatLegacyTierSchema], FlatLegacyTierSchema).superRefine(checkPricingOrder),
+  ])
+  .overwrite(([first, ...rest]): ModelPricing => [flatTier(first), ...rest.map(flatTier)])
+  .refine((tiers): tiers is ModelPricing => 'input' in tiers[0]);
 
 export const CustomLlmDefinitionSchema = z
   .object({
@@ -3982,11 +4787,11 @@ export const CustomLlmDefinitionSchema = z
     /** Requires pricing, and excludes public, organization_ids, group_ids, and country_deny_list. */
     partner: CustomLlmPartnerSchema.optional(),
     /** Hidden from model lists and refused by the gateway for requests from these countries.
-     * A request without a known country is not restricted. */
+     * Inference also refuses a request without a known country; model lists do not. */
     country_deny_list: z.array(VercelCountryCodeSchema).optional(),
-    /** What Kilo bills users, in the custom pricing tier format. Must be unset when the
+    /** What Kilo bills users in USD per million tokens. Must be unset when the
      * public id matches the free model id rules, and should be set otherwise. */
-    pricing: CustomPricingTiersSchema.optional(),
+    pricing: CustomLlmPricingSchema.optional(),
     /** Whether the upstream may train on prompts. Only allowed with pricing; without it,
      * or when unset, the model is assumed to train on prompts. Set it to false only for
      * an upstream that does not train on prompts. It never makes a custom LLM eligible
@@ -4003,6 +4808,23 @@ export const CustomLlmDefinitionSchema = z
         path: ['api_kinds'],
         message: `api_kinds must include ${clientApiKind}, the API clients use for this ai_sdk_provider`,
       });
+    }
+    if (definition.api_kinds?.includes('generate_content')) {
+      // generateContent names the model and the streaming mode in the request path.
+      if (definition.internal_id === undefined) {
+        ctx.addIssue({
+          code: 'custom',
+          path: ['internal_id'],
+          message: 'api_kinds with generate_content needs internal_id, the upstream model',
+        });
+      }
+      if (definition.disable_url_suffix) {
+        ctx.addIssue({
+          code: 'custom',
+          path: ['disable_url_suffix'],
+          message: 'api_kinds with generate_content cannot use disable_url_suffix',
+        });
+      }
     }
     if (definition.may_train_on_prompts !== undefined && !definition.pricing) {
       ctx.addIssue({
@@ -4030,6 +4852,14 @@ export const CustomLlmDefinitionSchema = z
       }
     }
     if (!definition.public) return;
+    // The consent page tells users the model is free of charge.
+    if (definition.public.require_data_consent && definition.pricing) {
+      ctx.addIssue({
+        code: 'custom',
+        path: ['pricing'],
+        message: 'pricing must not be set when public.require_data_consent is set',
+      });
+    }
     for (const key of ['organization_ids', 'group_ids'] as const) {
       if (definition[key] !== undefined) {
         ctx.addIssue({
@@ -4045,7 +4875,7 @@ export type CustomLlmDefinition = z.infer<typeof CustomLlmDefinitionSchema>;
 
 export const AutoFreeModelSchema = z.object({
   model: GatewayModelIdSchema,
-  weight: z.number().int().positive(),
+  weight: z.number().int().nonnegative(),
   reasoning: z.object({
     enabled: z.boolean().optional(),
     effort: ReasoningEffortSchema.optional(),
@@ -4122,7 +4952,7 @@ export const VercelModelIdOverridesConfigSchema = z.object({
 export type VercelModelIdOverridesConfig = z.infer<typeof VercelModelIdOverridesConfigSchema>;
 
 export const LatestAliasTargetSchema = z.object({
-  alias: z.string().startsWith('~'),
+  alias: z.string().startsWith(LATEST_ALIAS_PREFIX),
   target: z.string().min(1),
   /** A newer target the alias switches to once `effective_at` passes. */
   pending: z
@@ -4152,6 +4982,14 @@ export const LatestAliasTargetsConfigSchema = z.object({
 });
 
 export type LatestAliasTargetsConfig = z.infer<typeof LatestAliasTargetsConfigSchema>;
+
+/** Parses stored alias target config into an alias-to-target map, empty when absent or invalid. */
+export function parseLatestAliasTargetMap(config: unknown): Map<string, string> {
+  if (config === null || config === undefined) return new Map();
+  const parsed = LatestAliasTargetsConfigSchema.safeParse(config);
+  if (!parsed.success) return new Map();
+  return new Map(parsed.data.aliases.map(alias => [alias.alias, alias.target] as const));
+}
 
 export const PREFERRED_PROVIDER_ORDER_MAX_RULES = 200;
 export const PREFERRED_PROVIDER_ORDER_MAX_PROVIDERS = 20;
@@ -4185,6 +5023,9 @@ function uniqueStringArray<T extends z.ZodString>(item: T, label: string) {
   });
 }
 
+/** Admin-only context for a provider rule, never part of routing or model matching. */
+const ProviderRuleNoteSchema = z.string().trim().min(1).max(1000).optional();
+
 /**
  * Matches a model ID that contains at least one `includes` substring and no
  * `excludes` substring.
@@ -4196,6 +5037,7 @@ export const PreferredProviderOrderRuleSchema = z
     providers: uniqueStringArray(PreferredProviderSlugSchema, 'provider')
       .min(1)
       .max(PREFERRED_PROVIDER_ORDER_MAX_PROVIDERS),
+    note: ProviderRuleNoteSchema,
   })
   .superRefine(({ includes, excludes }, ctx) => {
     for (const [index, exclude] of (excludes ?? []).entries()) {
@@ -4221,45 +5063,84 @@ export const PreferredProviderOrderConfigSchema = z.object({
 
 export type PreferredProviderOrderConfig = z.infer<typeof PreferredProviderOrderConfigSchema>;
 
-export const CUSTOM_PRICING_MAX_MODELS = 500;
+export const BYOK_ONLY_PROVIDERS_MAX_RULES = 100;
 
-export const CustomPricingSchema = z.object({
-  model: GatewayModelIdSchema,
-  pricing: CustomPricingTiersSchema,
-  /** Human-readable discount shown in the model name; never used in calculations. */
-  discountPercentage: z.number().gt(0).lte(100).optional(),
-  /** Only use this pricing when the upstream response does not report a market cost. */
-  fallbackOnly: z.boolean().optional(),
+/**
+ * Providers Kilo never routes a model to on its own accounts, although they serve it: only a
+ * caller's own key for the provider serves it there. Matches a model ID that contains at least one
+ * `includes` substring and no `excludes` substring. `includePaidEnterprise` makes the rule apply
+ * to non-trial enterprise organizations as well as to every other caller.
+ */
+export const ByokOnlyProviderRuleSchema = z
+  .object({
+    includes: uniqueStringArray(PreferredProviderOrderSubstringSchema, 'substring').min(1),
+    excludes: uniqueStringArray(PreferredProviderOrderSubstringSchema, 'substring').optional(),
+    providers: uniqueStringArray(
+      z
+        .string()
+        .trim()
+        .regex(/^[a-z0-9.-]+$/, 'Provider ids may only contain lowercase letters, digits, . and -'),
+      'provider'
+    ).min(1),
+    includePaidEnterprise: z.boolean(),
+    note: ProviderRuleNoteSchema,
+  })
+  .superRefine(({ includes, excludes }, ctx) => {
+    for (const [index, exclude] of (excludes ?? []).entries()) {
+      if (includes.includes(exclude)) {
+        ctx.addIssue({
+          code: 'custom',
+          message: `"${exclude}" is both included and excluded`,
+          path: ['excludes', index],
+        });
+      }
+    }
+  });
+
+export type ByokOnlyProviderRule = z.infer<typeof ByokOnlyProviderRuleSchema>;
+
+/** Every matching rule applies; their providers are combined. */
+export const ByokOnlyProvidersConfigSchema = z.object({
+  rules: z.array(ByokOnlyProviderRuleSchema).max(BYOK_ONLY_PROVIDERS_MAX_RULES),
 });
 
-export type CustomPricing = z.infer<typeof CustomPricingSchema>;
+export type ByokOnlyProvidersConfig = z.infer<typeof ByokOnlyProvidersConfigSchema>;
 
-/** Stored as an array because jsonb does not keep object key order. */
-export const CustomPricingConfigSchema = z.object({
-  models: z
-    .array(CustomPricingSchema)
-    .max(CUSTOM_PRICING_MAX_MODELS)
+export const CUSTOM_PRICING_MAX_FREE_MODELS = 500;
+export const CUSTOM_PRICING_MAX_EXPENSIVE_MODELS = 500;
+
+/** A list of exact, non-alias model ids without duplicates. */
+function customPricingModelListSchema(max: number, aliasClass: string) {
+  return z
+    .array(GatewayModelIdSchema)
+    .max(max)
     .superRefine((models, ctx) => {
       const seen = new Set<string>();
-      for (const [index, { model }] of models.entries()) {
+      for (const [index, model] of models.entries()) {
         if (seen.has(model)) {
-          ctx.addIssue({
-            code: 'custom',
-            message: `Duplicate model "${model}"`,
-            path: [index, 'model'],
-          });
+          ctx.addIssue({ code: 'custom', message: `Duplicate model "${model}"`, path: [index] });
         }
-        // A latest alias is billed at the custom pricing of the model it resolves to.
-        if (model.startsWith('~')) {
+        if (model.startsWith(LATEST_ALIAS_PREFIX)) {
           ctx.addIssue({
             code: 'custom',
-            message: `"${model}" is a latest alias. Aliases are billed at their target model's custom pricing, so add an entry for the target model instead.`,
-            path: [index, 'model'],
+            message: `"${model}" is a latest alias. Use a concrete model ID in ${aliasClass}_models.`,
+            path: [index],
           });
         }
         seen.add(model);
       }
-    }),
+    })
+    .default([]);
+}
+
+/** Per-model custom pricing (`models`) was removed in https://github.com/Kilo-Org/cloud/pull/13568;
+ * revert that PR to restore it. */
+export const CustomPricingConfigSchema = z.object({
+  /** Exact model ids `isFreeModel` treats as free, on top of its built-in id rules. */
+  free_models: customPricingModelListSchema(CUSTOM_PRICING_MAX_FREE_MODELS, 'free'),
+  /** Exact model ids whose catalog name gets a `($$$$)` marker warning that they are extremely
+   * expensive. Pricing and billing are unchanged. */
+  expensive_models: customPricingModelListSchema(CUSTOM_PRICING_MAX_EXPENSIVE_MODELS, 'expensive'),
 });
 
 export type CustomPricingConfig = z.infer<typeof CustomPricingConfigSchema>;
@@ -4384,25 +5265,39 @@ export const EndpointPricingSchema = z.object({
 });
 
 export const EndpointInferenceRegionSchema = z.object({
+  scope: z.string().optional().catch(undefined),
   geo_region: z.string().optional().catch(undefined),
+  provider_region: z.string().optional().catch(undefined),
 });
 
 export const EndpointSchema = z.object({
   tag: z.string().optional(),
   provider_name: z.string().optional(),
+  status: z.number().int().optional().catch(undefined),
+  supports_tools: z.boolean().optional(),
   context_length: z.number().optional(),
+  max_completion_tokens: z.number().int().positive().optional().catch(undefined),
   pricing: EndpointPricingSchema.optional(),
   // Vercel AI Gateway endpoint data policy flags; OpenRouter does not set them.
   has_zdr: z.boolean().optional().catch(undefined),
   has_no_training: z.boolean().optional().catch(undefined),
+  headquarters_country: VercelCountryCodeSchema.optional().catch(undefined),
   /** Vercel AI Gateway: the regions the endpoint can be pinned to; OpenRouter does not set it. */
   inference_regions: z.array(EndpointInferenceRegionSchema).optional().catch(undefined),
 });
 
 export type Endpoint = z.infer<typeof EndpointSchema>;
 
+// Keep the same compact capability flag as the stored endpoint projection.
+const UpstreamEndpointSchema = EndpointSchema.omit({ supports_tools: true })
+  .extend({ supported_parameters: z.array(z.unknown()).optional().catch(undefined) })
+  .transform(({ supported_parameters, ...endpoint }) => ({
+    ...endpoint,
+    ...(supported_parameters && { supports_tools: supported_parameters.includes('tools') }),
+  }));
+
 export const EndpointsSchema = z.object({
-  data: z.object({ endpoints: z.array(EndpointSchema) }),
+  data: z.object({ endpoints: z.array(UpstreamEndpointSchema) }),
 });
 
 // =============================================================================
@@ -4414,14 +5309,7 @@ export const EndpointsSchema = z.object({
 // provider can return a value a pinned SDK version does not list. The column
 // stores the provider's value unchanged, so the domain type mirrors that.
 export type StripeSubscriptionStatus =
-  | 'incomplete'
-  | 'incomplete_expired'
-  | 'trialing'
-  | 'active'
-  | 'past_due'
-  | 'canceled'
-  | 'unpaid'
-  | 'paused'
+  | (typeof STRIPE_SUBSCRIPTION_STATUSES)[number]
   | (string & {});
 
 // --- Code review terminal reasons ---
@@ -4438,19 +5326,20 @@ export const CODE_REVIEW_TERMINAL_REASONS = [
   'billing',
   // The billed or acting user is blocked (abuse, ToS, deletion), not short on credit.
   'account_blocked',
+  // The customer's compute account reached a quota (for example an EC2 account
+  // limit). It is a confirmed account limit, separate from the Kilo container limit.
+  'compute_account_limit_reached',
   'model_not_found',
   // The runtime does not support the requested variant (thinking effort) for the model.
   'model_variant_unsupported',
   // The Kilo account cannot use the session's organization, so the runtime
   // cannot load the organization's model catalog.
   'organization_unavailable',
-  'github_installation_required',
-  'github_ip_allow_list',
-  'gitlab_project_access_required',
-  'byok_invalid_key',
-  'selected_model_unavailable',
-  'repeated_repository_clone_timeout',
+  ...CODE_REVIEW_ACTION_REQUIRED_REASONS,
   'user_cancelled',
+  // The pull request was closed unmerged before the review started. The same
+  // commit can be reopened and reviewed later, so this is not supersession.
+  'pull_request_closed',
   'superseded',
   'interrupted',
   'timeout',
@@ -4464,6 +5353,7 @@ export const CODE_REVIEW_TERMINAL_REASONS = [
   // pattern-matching the human-readable error_message in the admin router.
   // See apps/web/src/lib/code-reviews/terminal-reason-from-failure.ts.
   'assistant_failed',
+  'model_catalog_unavailable',
   // Rate limiting is the single largest failure bucket, and who was throttled
   // decides whether it is actionable. Split by the provider ownership
   // cloud-agent-next now reports; the unqualified value remains for payloads
@@ -4475,6 +5365,11 @@ export const CODE_REVIEW_TERMINAL_REASONS = [
   // not a rate limit that clears in minutes, so it is kept apart from
   // assistant_rate_limited.
   'assistant_chatgpt_usage_limit',
+  // A confirmed account quota: the gateway or the runtime said the account's
+  // allowance is used up, so this is an expected limit and not an unattributed
+  // rate limit. A bare HTTP 429 is not enough evidence and stays
+  // assistant_rate_limited.
+  'assistant_account_quota_exceeded',
   'assistant_unavailable',
   // `assistant_unavailable` collapsed two different gateway outcomes under one
   // label: a real upstream provider connection failure, and the gateway's own
@@ -4504,6 +5399,12 @@ export const CODE_REVIEW_TERMINAL_REASONS = [
   'session_import_failed',
   'setup_command_failed',
   'container_shutdown',
+  // The review completed, but its provider summary was never published to the
+  // merge request. Set by the web completion gate for GitLab provider reviews,
+  // where the agent posts the note itself and there is no provider-verified
+  // publication signal to trust. Deliberately NOT benign: it is a publish-rate
+  // regression signal, not a customer or billing outcome.
+  'review_summary_not_published',
   // Closed out by the stale review reaper because it sat in a non-terminal state
   // past the reap threshold. Distinct from 'timeout', which means the agent
   // itself timed out; this one means nothing ever reported back at all.
@@ -4525,6 +5426,9 @@ export type CodeReviewTerminalReason = (typeof CODE_REVIEW_TERMINAL_REASONS)[num
 export const CODE_REVIEW_BENIGN_TERMINAL_REASONS = [
   'billing',
   'account_blocked',
+  // The customer's compute account reached a quota. Nothing on our side can
+  // restore it, so it counts as an account limit rather than a system failure.
+  'compute_account_limit_reached',
   'model_not_found',
   'github_installation_required',
   'github_ip_allow_list',
@@ -4532,6 +5436,9 @@ export const CODE_REVIEW_BENIGN_TERMINAL_REASONS = [
   'byok_invalid_key',
   'selected_model_unavailable',
   'user_cancelled',
+  // A pull request the customer closed is their decision, not a system fault,
+  // and the same commit can be reopened for review later.
+  'pull_request_closed',
   'superseded',
   // The repository's own setup command failed. That is the customer's script,
   // not our infrastructure, so it must not page us. Every other new reason is
@@ -4552,6 +5459,11 @@ export const CODE_REVIEW_BENIGN_TERMINAL_REASONS = [
   // between the variants we offer and the runtime's list, and in the second
   // admission accepted an organization that the runtime cannot use.
   'assistant_chatgpt_usage_limit',
+  // The account reached a confirmed quota, including Kilo's own shared-provider
+  // allowance. That is an expected account limit rather than a platform defect,
+  // so it is excluded from the system-failure rate while the review still counts
+  // as failed. An unattributed 429 is not this reason and stays non-benign.
+  'assistant_account_quota_exceeded',
   // Set only by the stale review reaper, which measures cleanup rather than the
   // fault that stranded the review, so alerting on it would count janitorial work
   // as incidents. Every stranded pending review measured on 2026-08-04 traced to
@@ -4563,3 +5475,20 @@ export const CODE_REVIEW_BENIGN_TERMINAL_REASONS = [
 ] as const satisfies readonly CodeReviewTerminalReason[];
 
 export type CodeReviewBenignTerminalReason = (typeof CODE_REVIEW_BENIGN_TERMINAL_REASONS)[number];
+
+export const CONTAINER_USAGE_SUBJECT_TYPES = ['user', 'org'] as const;
+export type ContainerUsageSubjectType = (typeof CONTAINER_USAGE_SUBJECT_TYPES)[number];
+export const CONTAINER_USAGE_INTERVAL_STATUSES = ['open', 'closed'] as const;
+export type ContainerUsageIntervalStatus = (typeof CONTAINER_USAGE_INTERVAL_STATUSES)[number];
+
+/** Terminal reasons for a closed container_usage_interval row. */
+export const CONTAINER_USAGE_CLOSE_REASONS = [
+  'exit',
+  'runtime_signal',
+  'activity_expired',
+  'reconciled',
+  'unconfirmed',
+  'superseded',
+] as const;
+
+export type ContainerUsageCloseReason = (typeof CONTAINER_USAGE_CLOSE_REASONS)[number];

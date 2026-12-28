@@ -1,16 +1,29 @@
 import { createServer } from 'node:http';
-import { describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   BenchmarkModelCatalogSchema,
   benchmarkPairUnavailability,
   CATALOG_CONTEXT_TOO_SMALL_REASON,
+  CATALOG_NO_TEXT_OUTPUT_REASON,
+  CATALOG_NO_TOOL_SUPPORT_REASON,
   CATALOG_PAIR_UNAVAILABLE_REASON,
   MIN_BENCHMARK_INPUT_TOKENS,
   catalogCandidatePrices,
+  catalogModelVariants,
+  catalogUsageCostUsd,
   fetchBenchmarkModelCatalog,
   catalogSupportsBenchmarkPair,
+  invalidateBenchmarkModelCatalogCache,
   platformRegistryEntries,
 } from './platform-models';
+
+beforeEach(() => {
+  invalidateBenchmarkModelCatalogCache();
+});
+
+afterEach(() => {
+  vi.restoreAllMocks();
+});
 
 describe('catalog candidate pricing', () => {
   it('keeps normal models usable alongside variable-price virtual models', () => {
@@ -87,6 +100,44 @@ const catalog = BenchmarkModelCatalogSchema.parse({
   ],
 });
 
+describe('catalog usage cost', () => {
+  const model = BenchmarkModelCatalogSchema.parse({
+    data: [{ id: 'vendor/priced', pricing: { prompt: '0.001', completion: '0.002' } }],
+  }).data.at(0);
+  if (!model) throw new Error('priced model missing');
+  const usage = { inputTokens: 10, cachedInputTokens: null, outputTokens: 5 };
+
+  it('prices whole non-negative counts', () => {
+    expect(catalogUsageCostUsd(model, usage)).toBeCloseTo(0.02);
+  });
+
+  it('uses the cache-read rate when present and falls back to the prompt rate otherwise', () => {
+    const cachedUsage = { inputTokens: 1000, cachedInputTokens: 800, outputTokens: 0 };
+    const cachedModel = BenchmarkModelCatalogSchema.parse({
+      data: [
+        {
+          id: 'synthetic/cached',
+          pricing: { prompt: '0.001', completion: '0.002', input_cache_read: '0.0001' },
+        },
+      ],
+    }).data.at(0);
+    if (!cachedModel) throw new Error('cached model missing');
+    expect(catalogUsageCostUsd(cachedModel, cachedUsage)).toBeCloseTo(0.28);
+    expect(catalogUsageCostUsd(model, cachedUsage)).toBeCloseTo(1);
+  });
+
+  it.each([
+    { inputTokens: -10 },
+    { outputTokens: -5 },
+    { cachedInputTokens: -1 },
+    { outputTokens: 1.5 },
+    { outputTokens: Number.POSITIVE_INFINITY },
+    { inputTokens: Number.MAX_VALUE },
+  ])('reports no cost for impossible usage %j', invalid => {
+    expect(catalogUsageCostUsd(model, { ...usage, ...invalid })).toBeNull();
+  });
+});
+
 describe('platform catalog expansion', () => {
   it.each([
     ['an alias and its concrete target', ['~vendor/latest', 'vendor/current']],
@@ -111,6 +162,77 @@ describe('platform catalog expansion', () => {
     ).toEqual([{ model: 'vendor/current', variant: 'thinking' }]);
   });
 
+  it('uses the served variants the pinned v1 CLI resolves and never derives its own', () => {
+    const catalog = BenchmarkModelCatalogSchema.parse({
+      data: [
+        {
+          id: 'vendor/options',
+          opencode: {
+            variants: {
+              low: { reasoning: { effort: 'low' } },
+              high: { reasoning: { effort: 'high' } },
+            },
+            reasoning_options: [{ type: 'effort', values: ['low', 'high'] }],
+          },
+        },
+        {
+          id: 'vendor/options-only',
+          opencode: {
+            reasoning_options: [{ type: 'effort', values: ['low', 'high'] }],
+          },
+        },
+      ],
+    });
+    expect(platformRegistryEntries({ deciderModels: [{ id: 'vendor/options' }] }, catalog)).toEqual(
+      [
+        { model: 'vendor/options', variant: 'low' },
+        { model: 'vendor/options', variant: 'high' },
+      ]
+    );
+    expect(
+      catalogSupportsBenchmarkPair(catalog, { model: 'vendor/options', variant: 'high' })
+    ).toBe(true);
+    expect(catalogSupportsBenchmarkPair(catalog, { model: 'vendor/options', variant: null })).toBe(
+      false
+    );
+    // The CLI has no variant to resolve from reasoning_options, so the pair is the default one.
+    expect(
+      platformRegistryEntries({ deciderModels: [{ id: 'vendor/options-only' }] }, catalog)
+    ).toEqual([{ model: 'vendor/options-only', variant: null }]);
+  });
+
+  // The pinned Kilo CLI reads the catalog's explicit variants, so those are the executable pairs.
+  it('reads explicit variants and ignores malformed options', () => {
+    const catalog = BenchmarkModelCatalogSchema.parse({
+      data: [
+        {
+          id: 'vendor/custom',
+          opencode: {
+            reasoning_options: [{ type: 'effort', values: ['low'] }],
+            variants: { deep: { reasoning: { effort: 'high' } } },
+          },
+        },
+        {
+          id: 'vendor/malformed',
+          opencode: {
+            reasoning_options: 'nope',
+            ai_sdk_provider: 7,
+            variants: { high: { reasoning: { effort: 'high' } } },
+          },
+        },
+      ],
+    });
+    expect(
+      platformRegistryEntries(
+        { deciderModels: [{ id: 'vendor/custom' }, { id: 'vendor/malformed' }] },
+        catalog
+      )
+    ).toEqual([
+      { model: 'vendor/custom', variant: 'deep' },
+      { model: 'vendor/malformed', variant: 'high' },
+    ]);
+  });
+
   it('requests a new concrete pair when an alias is retargeted', () => {
     const config = { deciderModels: [{ id: '~vendor/latest' }] };
     const entriesForTarget = (target: string) =>
@@ -126,6 +248,52 @@ describe('platform catalog expansion', () => {
       );
     expect(entriesForTarget('vendor/old')).toEqual([{ model: 'vendor/old', variant: null }]);
     expect(entriesForTarget('vendor/new')).toEqual([{ model: 'vendor/new', variant: null }]);
+  });
+
+  it('drops malformed alias targets without rejecting or resolving the alias to them', () => {
+    const parsed = BenchmarkModelCatalogSchema.parse({
+      data: [
+        { id: '~vendor/object', alias_target: { name: 'Current', slug: 'vendor/current' } },
+        { id: '~vendor/null', alias_target: null },
+        { id: '~vendor/number', alias_target: 42 },
+        { id: '~vendor/blank', alias_target: '   ' },
+        { id: '~vendor/valid', alias_target: 'vendor/current' },
+        { id: 'vendor/current' },
+      ],
+    });
+    expect(parsed.data.map(model => model.alias_target)).toEqual([
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      'vendor/current',
+      undefined,
+    ]);
+    expect(platformRegistryEntries({ deciderModels: [{ id: '~vendor/object' }] }, parsed)).toEqual(
+      []
+    );
+    expect(platformRegistryEntries({ deciderModels: [{ id: '~vendor/valid' }] }, parsed)).toEqual([
+      { model: 'vendor/current', variant: null },
+    ]);
+    expect(catalogModelVariants(parsed, '~vendor/valid')).toEqual({
+      model: 'vendor/current',
+      variants: [null],
+    });
+    expect(catalogModelVariants(parsed, '~vendor/object')).toBeNull();
+    expect(catalogModelVariants(parsed, '~vendor/blank')).toBeNull();
+  });
+
+  it('returns null for dangling and alias-to-alias catalog entries', () => {
+    const parsed = BenchmarkModelCatalogSchema.parse({
+      data: [
+        { id: '~vendor/dangling', alias_target: 'vendor/missing' },
+        { id: '~vendor/latest', alias_target: 'vendor/current' },
+        { id: '~vendor/chain', alias_target: '~vendor/latest' },
+        { id: 'vendor/current' },
+      ],
+    });
+    expect(catalogModelVariants(parsed, '~vendor/dangling')).toBeNull();
+    expect(catalogModelVariants(parsed, '~vendor/chain')).toBeNull();
   });
 
   it('expands manual and auto models into all and only explicit reasoning configurations', () => {
@@ -213,6 +381,61 @@ describe('platform catalog expansion', () => {
         executable
       )
     ).toEqual([{ model: 'tools/model', variant: null }]);
+  });
+
+  it('centralizes catalog tool and text-output eligibility with legacy defaults', () => {
+    const executable = BenchmarkModelCatalogSchema.parse({
+      data: [
+        { id: 'legacy/model' },
+        { id: 'missing-tools/model', supported_parameters: ['temperature'] },
+        { id: 'empty-tools/model', supported_parameters: [] },
+        { id: 'text/image-model', architecture: { output_modalities: ['text'] } },
+        {
+          id: 'text/image-and-image-model',
+          architecture: { output_modalities: ['text', 'image'] },
+        },
+        { id: 'image/model', architecture: { output_modalities: ['image'] } },
+        { id: 'audio/model', architecture: { output_modalities: ['audio'] } },
+        { id: 'empty-output/model', architecture: { output_modalities: [] } },
+      ],
+    });
+    for (const id of ['legacy/model', 'text/image-model', 'text/image-and-image-model']) {
+      expect(catalogSupportsBenchmarkPair(executable, { model: id, variant: null })).toBe(true);
+    }
+    for (const id of [
+      'missing-tools/model',
+      'empty-tools/model',
+      'image/model',
+      'audio/model',
+      'empty-output/model',
+    ]) {
+      expect(catalogSupportsBenchmarkPair(executable, { model: id, variant: null })).toBe(false);
+    }
+    expect(
+      benchmarkPairUnavailability(executable, { model: 'image/model', variant: null })
+    ).toEqual({ failureClass: 'catalog_absent', reason: CATALOG_NO_TEXT_OUTPUT_REASON });
+    expect(
+      benchmarkPairUnavailability(executable, { model: 'audio/model', variant: null })
+    ).toEqual({ failureClass: 'catalog_absent', reason: CATALOG_NO_TEXT_OUTPUT_REASON });
+    expect(
+      benchmarkPairUnavailability(executable, { model: 'empty-tools/model', variant: null })
+    ).toEqual({ failureClass: 'catalog_absent', reason: CATALOG_NO_TOOL_SUPPORT_REASON });
+    expect(
+      platformRegistryEntries(
+        {
+          deciderModels: [
+            { id: 'legacy/model' },
+            { id: 'text/image-and-image-model' },
+            { id: 'image/model' },
+            { id: 'audio/model' },
+          ],
+        },
+        executable
+      )
+    ).toEqual([
+      { model: 'legacy/model', variant: null },
+      { model: 'text/image-and-image-model', variant: null },
+    ]);
   });
 
   it('rejects a window whose input room after the CLI completion reservation is too small', () => {
@@ -339,4 +562,150 @@ describe('platform catalog expansion', () => {
       );
     }
   }, 20_000);
+});
+
+describe('benchmark model catalog cache', () => {
+  const env = { KILO_WEB_API_BASE_URL: 'https://app.test' };
+
+  function countingFetch() {
+    let calls = 0;
+    const fetchImpl = (async () => {
+      calls += 1;
+      return Response.json({ data: [{ id: `vendor/model-${calls}` }] });
+    }) as typeof fetch;
+    return { fetchImpl, calls: () => calls };
+  }
+
+  it('reuses the parsed catalog across sequential callers', async () => {
+    const { fetchImpl, calls } = countingFetch();
+    const parse = vi.spyOn(BenchmarkModelCatalogSchema, 'parse');
+    const first = await fetchBenchmarkModelCatalog(env, fetchImpl);
+    const second = await fetchBenchmarkModelCatalog(env, fetchImpl);
+    expect(calls()).toBe(1);
+    expect(parse).toHaveBeenCalledTimes(1);
+    expect(second).toBe(first);
+  });
+
+  it('expires cached catalogs after the TTL window', async () => {
+    const { fetchImpl, calls } = countingFetch();
+    const now = vi.spyOn(Date, 'now').mockReturnValue(1_000_000);
+    await fetchBenchmarkModelCatalog(env, fetchImpl);
+    expect(calls()).toBe(1);
+    now.mockReturnValue(1_000_000 + 29_999);
+    await fetchBenchmarkModelCatalog(env, fetchImpl);
+    expect(calls()).toBe(1);
+    now.mockReturnValue(1_000_000 + 30_001);
+    await fetchBenchmarkModelCatalog(env, fetchImpl);
+    expect(calls()).toBe(2);
+  });
+
+  it('bounds the cache and evicts the least recently used catalog entry', async () => {
+    const counts = new Map<string, number>();
+    const fetchImpl = (async (input: Parameters<typeof fetch>[0]) => {
+      const url = input instanceof Request ? input.url : input instanceof URL ? input.href : input;
+      const host = new URL(url).host;
+      counts.set(host, (counts.get(host) ?? 0) + 1);
+      return Response.json({ data: [{ id: 'vendor/model' }] });
+    }) as typeof fetch;
+    const load = (index: number) =>
+      fetchBenchmarkModelCatalog({ KILO_WEB_API_BASE_URL: `https://app-${index}.test` }, fetchImpl);
+    for (let index = 0; index < 32; index += 1) await load(index);
+    await load(0);
+    expect(counts.get('app-0.test')).toBe(1);
+    for (let index = 32; index < 40; index += 1) await load(index);
+    await load(0);
+    await load(1);
+    expect(counts.get('app-0.test')).toBe(1);
+    expect(counts.get('app-1.test')).toBe(2);
+    expect(counts.get('app-39.test')).toBe(1);
+  });
+
+  it('invalidates cached and in-flight lookups', async () => {
+    const { fetchImpl, calls } = countingFetch();
+    await fetchBenchmarkModelCatalog(env, fetchImpl);
+    expect(calls()).toBe(1);
+    invalidateBenchmarkModelCatalogCache();
+    await fetchBenchmarkModelCatalog(env, fetchImpl);
+    expect(calls()).toBe(2);
+
+    let inFlightCalls = 0;
+    let start!: () => void;
+    const started = new Promise<void>(resolve => {
+      start = resolve;
+    });
+    let release!: () => void;
+    const gate = new Promise<void>(resolve => {
+      release = resolve;
+    });
+    const inFlightFetch = (async () => {
+      inFlightCalls += 1;
+      start();
+      await gate;
+      return Response.json({ data: [{ id: 'vendor/model' }] });
+    }) as typeof fetch;
+    const inFlightEnv = { KILO_WEB_API_BASE_URL: 'https://in-flight.test' };
+    const pending = fetchBenchmarkModelCatalog(inFlightEnv, inFlightFetch);
+    await started;
+    invalidateBenchmarkModelCatalogCache();
+    release();
+    await pending;
+    await fetchBenchmarkModelCatalog(inFlightEnv, inFlightFetch);
+    expect(inFlightCalls).toBe(2);
+  });
+
+  it('bypasses the cache when asked and refreshes it with the live catalog', async () => {
+    const fetchImpl = vi.fn<typeof fetch>();
+    fetchImpl
+      .mockResolvedValueOnce(Response.json({ data: [{ id: 'vendor/old' }] }))
+      .mockResolvedValueOnce(Response.json({ data: [{ id: 'vendor/new' }] }));
+    expect((await fetchBenchmarkModelCatalog(env, fetchImpl)).data[0]?.id).toBe('vendor/old');
+    const bypassed = await fetchBenchmarkModelCatalog(env, fetchImpl, { bypassCache: true });
+    expect(bypassed.data[0]?.id).toBe('vendor/new');
+    expect((await fetchBenchmarkModelCatalog(env, fetchImpl)).data[0]?.id).toBe('vendor/new');
+    expect(fetchImpl).toHaveBeenCalledTimes(2);
+  });
+
+  it('never caches failed fetches or schema parse failures', async () => {
+    let httpCalls = 0;
+    const httpFailure = (async () => {
+      httpCalls += 1;
+      return new Response('unavailable', { status: 503 });
+    }) as typeof fetch;
+    await expect(fetchBenchmarkModelCatalog(env, httpFailure)).rejects.toThrow('HTTP 503');
+    await expect(fetchBenchmarkModelCatalog(env, httpFailure)).rejects.toThrow('HTTP 503');
+    expect(httpCalls).toBe(2);
+
+    let parseCalls = 0;
+    const parseFailure = (async () => {
+      parseCalls += 1;
+      return Response.json({ data: 'not-an-array' });
+    }) as typeof fetch;
+    await expect(fetchBenchmarkModelCatalog(env, parseFailure)).rejects.toThrow();
+    await expect(fetchBenchmarkModelCatalog(env, parseFailure)).rejects.toThrow();
+    expect(parseCalls).toBe(2);
+  });
+
+  it('does not share in-flight catalog fetches across concurrent calls', async () => {
+    let calls = 0;
+    let release!: () => void;
+    const gate = new Promise<void>(resolve => {
+      release = resolve;
+    });
+    let bothStarted!: () => void;
+    const bothStartedPromise = new Promise<void>(resolve => {
+      bothStarted = resolve;
+    });
+    const fetchImpl = (async () => {
+      calls += 1;
+      if (calls === 2) bothStarted();
+      await gate;
+      return Response.json({ data: [{ id: 'vendor/model' }] });
+    }) as typeof fetch;
+    const first = fetchBenchmarkModelCatalog(env, fetchImpl);
+    const second = fetchBenchmarkModelCatalog(env, fetchImpl);
+    await bothStartedPromise;
+    release();
+    await Promise.all([first, second]);
+    expect(calls).toBe(2);
+  });
 });

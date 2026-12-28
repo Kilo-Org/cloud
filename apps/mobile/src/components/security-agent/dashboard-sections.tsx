@@ -1,5 +1,10 @@
 /* eslint-disable max-lines -- The dashboard sections share one data contract and navigation scope. */
-import { getAnalysisIncompleteCount } from '@kilocode/app-shared/security-agent';
+import {
+  DEFAULT_SECURITY_FINDING_FILTERS,
+  getAnalysisIncompleteCount,
+  type SecurityFindingFilters,
+  toSecurityFindingParams,
+} from '@kilocode/app-shared/security-agent';
 import { type Href } from 'expo-router';
 import { FolderGit2, Settings, ShieldCheck } from '@/components/ui/icons';
 import { DirectionalArrowRight } from '@/components/ui/directional-icons';
@@ -76,15 +81,20 @@ function repoTrailingLabel(
     : i18n.t('securityAgent.dashboard.notMeasured');
 }
 
-function findingsHref(
-  scope: string,
-  params: Record<string, string | number | boolean | undefined>
-): Href {
+function setSearchParam(search: URLSearchParams, key: string, value: string | undefined): void {
+  if (value !== undefined) {
+    search.set(key, value);
+  }
+}
+
+function findingsHref(scope: string, overrides: Partial<SecurityFindingFilters> = {}): Href {
+  const params = toSecurityFindingParams({
+    ...DEFAULT_SECURITY_FINDING_FILTERS,
+    ...overrides,
+  });
   const search = new URLSearchParams();
   for (const [key, value] of Object.entries(params)) {
-    if (value !== undefined) {
-      search.set(key, String(value));
-    }
+    setSearchParam(search, key, value);
   }
   const query = search.toString();
   const base = getSecurityAgentPath(scope, 'findings') as string;
@@ -158,7 +168,7 @@ function PriorityFindingSection({ scope, data, slaEnabled, nothingRecorded }: Se
               'flex-row items-center justify-between gap-3 px-4 py-3 active:opacity-70'
             )}
             onPress={() => {
-              pushOnce(findingsHref(scope, { status: 'open' }));
+              pushOnce(findingsHref(scope));
             }}
           >
             <View className="flex-row items-center gap-2">
@@ -274,25 +284,25 @@ function CoverageSection({ scope, data, repoFullName, nothingRecorded }: Section
       label: t('securityAgent.dashboard.confirmedExploitable'),
       value: data.analysis.exploitable,
       tone: 'danger',
-      href: findingsHref(scope, { outcomeFilter: 'exploitable', repoFullName }),
+      href: findingsHref(scope, { outcome: 'exploitable', repoFullName: repoFullName ?? null }),
     },
     {
       label: t('securityAgent.dashboard.notExploitable'),
       value: data.analysis.notExploitable,
       tone: 'good',
-      href: findingsHref(scope, { outcomeFilter: 'not_exploitable', repoFullName }),
+      href: findingsHref(scope, { outcome: 'not_exploitable', repoFullName: repoFullName ?? null }),
     },
     {
       label: t('securityAgent.dashboard.needsYourReview'),
       value: data.analysis.needsReview,
       tone: 'warn',
-      href: findingsHref(scope, { outcomeFilter: 'needs_review', repoFullName }),
+      href: findingsHref(scope, { outcome: 'needs_review', repoFullName: repoFullName ?? null }),
     },
     {
       label: t('securityAgent.dashboard.analysisNotComplete'),
       value: analysisIncomplete,
       tone: 'muted',
-      href: findingsHref(scope, { status: 'open', repoFullName }),
+      href: findingsHref(scope, { repoFullName: repoFullName ?? null }),
     },
   ];
 
@@ -388,7 +398,7 @@ function RepoHealthSection({
               'flex-row items-center justify-between gap-3 px-4 py-3 active:opacity-70'
             )}
             onPress={() => {
-              pushOnce(findingsHref(scope, { status: 'open', repoFullName: repo.repoFullName }));
+              pushOnce(findingsHref(scope, { repoFullName: repo.repoFullName }));
             }}
           >
             <View className="min-w-0 flex-1">

@@ -14,11 +14,18 @@ jest.mock('@kilocode/web-shared/lib/ai-gateway/providers/gateway-models-cache', 
 jest.mock('@kilocode/web-shared/lib/user/find-user-by-id', () => ({
   findUserById: jest.fn(),
 }));
+// Use a sentinel header name so the test proves routing reads the shared
+// constant instead of duplicating the literal header name.
+jest.mock('@kilocode/web-shared/lib/ai-gateway/anthropic-user-profiles/header', () => ({
+  ANTHROPIC_USER_PROFILE_HEADER: 'x-test-anthropic-user-profile-header',
+}));
 import { beforeEach, describe, expect, it } from '@jest/globals';
 import type { ClaudeBillingConnectionRow } from '@kilocode/db/schema';
 import type { GatewayRequest } from '@kilocode/web-shared/lib/ai-gateway/providers/openrouter/types';
 import { getGrantedClaudeBillingConnection, type ClaudeBillingGrantedConnection } from './store';
+import type { ConnectionConnector } from '../connector';
 import { getClaudeOperatorToken, isClaudeOperatorConfigured } from './operator';
+import { resetClaudeBillingPayerStateCacheForTest } from './payer-state-cache';
 import {
   buildClaudeBillingProvider,
   checkClaudeBilling,
@@ -26,8 +33,8 @@ import {
   CLAUDE_BILLING_OPERATOR_UNAVAILABLE_MESSAGE,
   CLAUDE_BILLING_REQUIRED_MESSAGE,
 } from './routing';
-import { ClaudeBillingPayerStateParseError } from './payer-state';
 import { APP_URL } from '@kilocode/web-shared/lib/constants';
+import { ANTHROPIC_USER_PROFILE_HEADER } from '@kilocode/web-shared/lib/ai-gateway/anthropic-user-profiles/header';
 import { readDb } from '@kilocode/web-shared/lib/drizzle';
 import { findUserById } from '@kilocode/web-shared/lib/user/find-user-by-id';
 
@@ -58,7 +65,8 @@ const ORGANIZATION_ROW: ClaudeBillingConnectionRow = {
 
 /** A stored row whose grant gives it to the same scope, so both views agree. */
 function granted(
-  connectionRow: ClaudeBillingConnectionRow | null
+  connectionRow: ClaudeBillingConnectionRow | null,
+  connector?: ConnectionConnector
 ): ClaudeBillingGrantedConnection | null {
   return connectionRow
     ? {
@@ -68,11 +76,13 @@ function granted(
           organization_id: connectionRow.organization_id,
           created_by: connectionRow.created_by,
         },
+        ...(connector ? { connector } : {}),
       }
     : null;
 }
 
 beforeEach(() => {
+  resetClaudeBillingPayerStateCacheForTest();
   jest.mocked(getGrantedClaudeBillingConnection).mockReset().mockResolvedValue(granted(row));
   jest.mocked(getClaudeOperatorToken).mockReset().mockResolvedValue('operator-token');
   jest.mocked(isClaudeOperatorConfigured).mockReset().mockReturnValue(true);
@@ -107,11 +117,11 @@ function organizationOwner() {
   return { kind: 'organization', organizationId: ORGANIZATION_ID } as const;
 }
 
-function organizationOnly() {
+function organizationOnly(connector?: ConnectionConnector) {
   jest
     .mocked(getGrantedClaudeBillingConnection)
     .mockImplementation(async owner =>
-      owner.kind === 'organization' ? granted(ORGANIZATION_ROW) : null
+      owner.kind === 'organization' ? granted(ORGANIZATION_ROW, connector) : null
     );
 }
 
@@ -185,7 +195,9 @@ describe('Claude customer-billed routing', () => {
           ? [{ type: 'text', text: 'Previous answer.' }]
           : [{ type: 'thinking' }, { type: 'redacted_thinking' }, { type: 'text' }],
     });
+    expect(headers['anthropic-version']).toBe('2023-06-01');
     for (const header of ['anthropic-beta', 'x-anthropic-beta']) {
+      expect(headers[header]).toContain('oauth-2025-04-20');
       expect(headers[header].split(',')).toEqual(
         expect.arrayContaining([
           'fine-grained-tool-streaming-2025-05-14',
@@ -195,6 +207,44 @@ describe('Claude customer-billed routing', () => {
         ])
       );
     }
+  });
+
+  it('reads the Anthropic version and OAuth beta header from the shared request-headers module', async () => {
+    await jest.isolateModulesAsync(async () => {
+      jest.doMock(
+        '@kilocode/web-shared/lib/ai-gateway/providers/anthropic/request-headers',
+        () => ({
+          ANTHROPIC_VERSION: '2099-01-01',
+          ANTHROPIC_OAUTH_BETA: 'oauth-2099-01-01',
+        })
+      );
+      try {
+        const { buildClaudeBillingProvider: build } = await import('./routing');
+        const provider = build(
+          'operator-token',
+          'claude-fable-5-2',
+          { kind: 'personal', kiloUserId: 'user' },
+          'uprof_test'
+        );
+        const headers: Record<string, string> = {};
+        await provider.transformRequest({
+          provider,
+          model: '~anthropic/latest',
+          request: request(),
+          extraHeaders: headers,
+          originalHeaders: {} as never,
+          userByok: null,
+          kilo_user_id: 'user',
+          organization_id: null,
+          session_id: null,
+        });
+        expect(headers['anthropic-version']).toBe('2099-01-01');
+        expect(headers['anthropic-beta']).toContain('oauth-2099-01-01');
+        expect(headers['x-anthropic-beta']).toContain('oauth-2099-01-01');
+      } finally {
+        jest.dontMock('@kilocode/web-shared/lib/ai-gateway/providers/anthropic/request-headers');
+      }
+    });
   });
 
   it('bills the profile over the Messages API without a Kilo charge', async () => {
@@ -223,9 +273,21 @@ describe('Claude customer-billed routing', () => {
       model: 'claude-sonnet-4-6',
       billing_policy: { type: 'billing_policy', bill_to: 'user_profile' },
     });
-    expect(headers['anthropic-user-profile-id']).toBe('uprof_test');
+    expect(headers[ANTHROPIC_USER_PROFILE_HEADER]).toBe('uprof_test');
     expect(headers['anthropic-beta']).toContain('user-profiles-billing-2026-10-01');
     expect(result.skipBalanceCheck).toBe(true);
+    expect(result.provider.claudeBillingHasRefusal).toBe(false);
+  });
+
+  it('propagates a recorded refusal to the provider', async () => {
+    jest
+      .mocked(getGrantedClaudeBillingConnection)
+      .mockResolvedValue(
+        granted({ ...row, last_refusal_code: 'linked_organization_spend_limit_reached' })
+      );
+    const result = await checkClaudeBilling(input());
+    if (result?.kind !== 'provider') throw new Error('Expected customer-billed provider');
+    expect(result.provider.claudeBillingHasRefusal).toBe(true);
   });
 
   it('does not serve an organization request from a personal connection', async () => {
@@ -265,6 +327,29 @@ describe('Claude customer-billed routing', () => {
     });
     expect(result?.kind).toBe('provider');
     expect(findUserById).toHaveBeenCalledWith('connector', expect.anything());
+  });
+
+  it('serves an organization connection whose connector status was projected', async () => {
+    organizationOnly({ kind: 'present' });
+    const result = await checkClaudeBilling({
+      ...input(),
+      organizationId: ORGANIZATION_ID,
+    });
+    expect(result?.kind).toBe('provider');
+    expect(findUserById).not.toHaveBeenCalled();
+  });
+
+  it('requires a reconnect for a projected gone connector without a user lookup', async () => {
+    organizationOnly({ kind: 'gone' });
+    const result = await checkClaudeBilling({
+      ...input(),
+      organizationId: ORGANIZATION_ID,
+    });
+    expect(result).toEqual({
+      kind: 'reconnect',
+      message: expect.stringContaining('is no longer available'),
+    });
+    expect(findUserById).not.toHaveBeenCalled();
   });
 
   it.each([
@@ -311,7 +396,7 @@ describe('Claude customer-billed routing', () => {
       .mocked(getGrantedClaudeBillingConnection)
       .mockImplementation(async owner =>
         owner.kind === 'organization'
-          ? granted({ ...ORGANIZATION_ROW, created_by: null as never })
+          ? granted({ ...ORGANIZATION_ROW, created_by: null as never }, { kind: 'unrecorded' })
           : null
       );
 
@@ -388,9 +473,44 @@ describe('Claude customer-billed routing', () => {
     expect(getClaudeOperatorToken).not.toHaveBeenCalled();
   });
 
+  it('reports a retryable unavailable instead of throwing when the operator token cannot be fetched', async () => {
+    const error = jest.spyOn(console, 'error').mockImplementation(() => {});
+    jest
+      .mocked(getClaudeOperatorToken)
+      .mockRejectedValue(new Error('federation timed out with secret-detail'));
+
+    try {
+      await expect(checkClaudeBilling(input())).resolves.toEqual({
+        kind: 'unavailable',
+        message: CLAUDE_BILLING_OPERATOR_UNAVAILABLE_MESSAGE,
+        retryable: true,
+      });
+      expect(getClaudeOperatorToken).toHaveBeenCalledTimes(1);
+      expect(error).toHaveBeenCalledWith('[claude-billing] operator token unavailable', {
+        errorType: 'Error',
+      });
+      expect(JSON.stringify(error.mock.calls)).not.toContain('secret-detail');
+    } finally {
+      error.mockRestore();
+    }
+  });
+
+  it('serves again once the operator token can be fetched', async () => {
+    const error = jest.spyOn(console, 'error').mockImplementation(() => {});
+    jest.mocked(getClaudeOperatorToken).mockRejectedValueOnce(new Error('transient'));
+
+    try {
+      expect((await checkClaudeBilling(input()))?.kind).toBe('unavailable');
+      expect((await checkClaudeBilling(input()))?.kind).toBe('provider');
+    } finally {
+      error.mockRestore();
+    }
+  });
+
   it('tells the operator cause apart from the connection cause', async () => {
     jest.mocked(isClaudeOperatorConfigured).mockReturnValue(false);
     const operatorResult = await checkClaudeBilling(input());
+    resetClaudeBillingPayerStateCacheForTest();
     jest.mocked(isClaudeOperatorConfigured).mockReturnValue(true);
     jest
       .mocked(getGrantedClaudeBillingConnection)
@@ -410,17 +530,6 @@ describe('Claude customer-billed routing', () => {
     expect(await checkClaudeBilling(input())).toMatchObject({
       kind: 'unavailable',
       retryable: true,
-    });
-    expect(getClaudeOperatorToken).not.toHaveBeenCalled();
-  });
-
-  it('does not mark a payer reply that violates its contract as retryable', async () => {
-    jest
-      .mocked(getGrantedClaudeBillingConnection)
-      .mockRejectedValueOnce(new ClaudeBillingPayerStateParseError());
-    expect(await checkClaudeBilling(input())).toEqual({
-      kind: 'unavailable',
-      message: `Your Claude link cannot be checked right now. This usually clears after a short wait, and an owner or admin can check the link at any time. Manage the connection at ${APP_URL}/byok.`,
     });
     expect(getClaudeOperatorToken).not.toHaveBeenCalled();
   });
@@ -482,13 +591,6 @@ describe('Claude customer-billed routing', () => {
     });
     if (noRequester?.kind !== 'unavailable') throw new Error('Expected unavailable');
     expect(noRequester.message).toContain(pointer);
-
-    jest
-      .mocked(getGrantedClaudeBillingConnection)
-      .mockRejectedValueOnce(new ClaudeBillingPayerStateParseError());
-    const parseMismatch = await checkClaudeBilling(input());
-    if (parseMismatch?.kind !== 'unavailable') throw new Error('Expected unavailable');
-    expect(parseMismatch.message).toContain(pointer);
 
     jest
       .mocked(getGrantedClaudeBillingConnection)

@@ -1,0 +1,1 @@
+ALTER TYPE "uts"."notice_kind" ADD VALUE 'credential_leaked';

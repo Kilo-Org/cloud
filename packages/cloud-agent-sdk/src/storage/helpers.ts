@@ -1,7 +1,7 @@
 import type { Part, TextPart } from '@kilocode/app-shared/opencode';
 import type { ReadonlyPart } from '../types';
 import { partSettledAt } from '../part-utils';
-import { isPreviewOfStoredTool } from '../tool-detail-marker';
+import { isPreviewOfStoredTool, TOOL_DETAIL_MARKER_FIELD } from '../tool-detail-marker';
 import type { SessionSubscriptionKey } from './types';
 
 function messageIdKey(value: string): string {
@@ -11,23 +11,128 @@ function messageIdKey(value: string): string {
 const partIdKey = (part: Part): string => part.id;
 
 /**
+ * Deep structural equality for the plain JSON-like data stored in messages and
+ * parts. Identity is checked first so unchanged references are O(1); distinct
+ * equal values are compared key by key so an identical update can be skipped.
+ */
+function structurallyEqual(a: unknown, b: unknown): boolean {
+  if (Object.is(a, b)) return true;
+  if (typeof a !== 'object' || a === null || typeof b !== 'object' || b === null) {
+    return false;
+  }
+  if (a instanceof Date || b instanceof Date) {
+    return a instanceof Date && b instanceof Date && a.getTime() === b.getTime();
+  }
+  if (Array.isArray(a) || Array.isArray(b)) {
+    if (!Array.isArray(a) || !Array.isArray(b) || a.length !== b.length) return false;
+    for (let i = 0; i < a.length; i += 1) {
+      if (!structurallyEqual(a[i], b[i])) return false;
+    }
+    return true;
+  }
+  const aRecord = a as Record<string, unknown>;
+  const bRecord = b as Record<string, unknown>;
+  const aKeys = Object.keys(aRecord);
+  const bKeys = Object.keys(bRecord);
+  if (aKeys.length !== bKeys.length) return false;
+  for (const key of aKeys) {
+    if (!Object.prototype.hasOwnProperty.call(bRecord, key)) return false;
+    if (!structurallyEqual(aRecord[key], bRecord[key])) return false;
+  }
+  return true;
+}
+
+/**
  * Insert `item` before the first element whose sort key is not less than the
  * item's key, so equal keys keep their arriving order. Returns a new array and
  * leaves `arr` untouched.
  */
 function insertSortedBy<T>(arr: readonly T[], item: T, key: (value: T) => string): T[] {
-  const result = [...arr];
-  let low = 0;
-  let high = result.length;
   const itemKey = key(item);
+  let low = 0;
+  let high = arr.length;
   while (low < high) {
     const mid = (low + high) >>> 1;
-    const midValue = result[mid];
+    const midValue = arr[mid];
     if (midValue !== undefined && key(midValue) < itemKey) low = mid + 1;
     else high = mid;
   }
-  result.splice(low, 0, item);
+  const result = new Array<T>(arr.length + 1);
+  let write = 0;
+  for (const value of arr) {
+    if (write === low) {
+      result[write] = item;
+      write += 1;
+    }
+    result[write] = value;
+    write += 1;
+  }
+  if (write === low) result[write] = item;
   return result;
+}
+
+function compareStringIds(a: string, b: string): number {
+  return a < b ? -1 : a > b ? 1 : 0;
+}
+
+/** Merge two ascending unique id lists in O(n + m), keeping the base's order on ties. */
+function mergeSortedIds(base: readonly string[], additions: readonly string[]): string[] {
+  const merged: string[] = [];
+  let i = 0;
+  let j = 0;
+  while (i < base.length && j < additions.length) {
+    const a = base[i];
+    const b = additions[j];
+    if (a === undefined || b === undefined) break;
+    if (compareStringIds(a, b) <= 0) {
+      merged.push(a);
+      i += 1;
+    } else {
+      merged.push(b);
+      j += 1;
+    }
+  }
+  for (; i < base.length; i++) {
+    const id = base[i];
+    if (id !== undefined) merged.push(id);
+  }
+  for (; j < additions.length; j++) {
+    const id = additions[j];
+    if (id !== undefined) merged.push(id);
+  }
+  return merged;
+}
+
+/**
+ * Fold a batch's message-id edits into the ordered id list once. `ops` maps a
+ * message id to its last operation in the batch (`true` insert, `false`
+ * delete). A delete-only batch costs one O(N) filter; a batch with insertions
+ * sorts only the new ids and merges them into the base in O(N log N).
+ */
+function applyMessageIdBatch(base: readonly string[], ops: ReadonlyMap<string, boolean>): string[] {
+  let anyInsert = false;
+  const removed = new Set<string>();
+  for (const [id, inserted] of ops) {
+    if (inserted) anyInsert = true;
+    else removed.add(id);
+  }
+  let retained = base as string[];
+  if (removed.size > 0) {
+    const filtered = base.filter(id => !removed.has(id));
+    if (filtered.length !== base.length) retained = filtered;
+  }
+  if (!anyInsert) return retained;
+  const present = new Set(retained);
+  const additions: string[] = [];
+  for (const [id, inserted] of ops) {
+    if (inserted && !present.has(id)) {
+      present.add(id);
+      additions.push(id);
+    }
+  }
+  if (additions.length === 0) return retained;
+  additions.sort(compareStringIds);
+  return mergeSortedIds(retained, additions);
 }
 
 /**
@@ -52,12 +157,12 @@ type PartsSnapshot = Map<string, readonly ReadonlyPart[] | null>;
  * then by part id, so a rebuild only visits the parts of the message it is
  * rebuilding.
  *
- * A view wraps a clone of the part it was built from, so it may be reused only
- * while the part now stored is the very object the view was built from. Every
- * storage path replaces a part object instead of mutating it (`applyTextDeltas`
- * returns a new object and `upsertPart` stores a clone), so a replaced part
- * always misses this cache and is rebuilt, and a reused view can never show
- * content the store has already moved past.
+ * A view wraps the stored part directly, so it may be reused only while the
+ * part now stored is the very object the view was built from. Every storage
+ * path replaces a part object instead of mutating it (`applyTextDeltas` returns
+ * a new object and `upsertPart` stores the incoming part object directly), so
+ * a replaced part always misses this cache and is rebuilt, and a reused view
+ * can never show content the store has already moved past.
  */
 type PartViewCache = Map<string, Map<string, { source: Part; view: ReadonlyPart }>>;
 
@@ -254,25 +359,23 @@ function upsertPartDroppingStaleSyntheticParts(
   evidence: PartOrderingEvidence,
   authoritative = false
 ): Part[] {
+  const incomingId = part.id;
+  const incomingType = part.type;
   const incomingIsSynthetic = Reflect.get(part, 'synthetic') === true;
   // A non-synthetic text or file part drops the synthetic placeholder parts of
   // the same type on its message: the optimistic text row and the optimistic
   // file placeholders both reconcile to one authoritative part set.
   const shouldDropSynthetic =
-    !incomingIsSynthetic && (part.type === 'text' || part.type === 'file');
-  const filtered = shouldDropSynthetic
-    ? arr.filter(
-        existing =>
-          existing.id === part.id ||
-          existing.messageID !== messageId ||
-          existing.type !== part.type ||
-          Reflect.get(existing, 'synthetic') !== true
-      )
-    : arr;
-  const idx = filtered.findIndex(p => p.id === part.id);
+    !incomingIsSynthetic && (incomingType === 'text' || incomingType === 'file');
+  const idx = arr.findIndex(p => p.id === incomingId);
+  const dropsSynthetic = (existing: Part): boolean =>
+    existing.id !== incomingId &&
+    existing.messageID === messageId &&
+    existing.type === incomingType &&
+    Reflect.get(existing, 'synthetic') === true;
 
   if (idx >= 0) {
-    const existing = filtered[idx];
+    const existing = arr[idx];
     const storedEventTime =
       existing === undefined ? undefined : storedPartUpdateTime(evidence, messageId, existing.id);
     if (
@@ -284,12 +387,51 @@ function upsertPartDroppingStaleSyntheticParts(
     }
     // A later history page or replay may carry a bounded preview of a tool call
     // this storage already holds in full; keep the complete copy.
-    if (existing !== undefined && isPreviewOfStoredTool(existing, part)) return arr;
+    if (
+      existing !== undefined &&
+      existing.type === 'tool' &&
+      part.type === 'tool' &&
+      Reflect.get(part, TOOL_DETAIL_MARKER_FIELD) != null &&
+      isPreviewOfStoredTool(existing, part)
+    )
+      return arr;
+    if (
+      existing !== undefined &&
+      structurallyEqual(existing, part) &&
+      !(shouldDropSynthetic && arr.some(dropsSynthetic))
+    ) {
+      rememberPartUpdateTime(
+        evidence,
+        messageId,
+        part.id,
+        eventTime ?? partSettledAt(part) ?? storedEventTime
+      );
+      return arr;
+    }
     // The rejection paths above drop the incoming part, so they must not pay
-    // for a copy of it.
-    const nextPart = clonePart(part);
-    const nextArr = [...filtered];
-    nextArr[idx] = nextPart;
+    // for an allocation or a payload read. Accepted parts are immutable and
+    // stored as is; build the next array in a single allocation.
+    const nextPart = part;
+    let nextArr: Part[];
+    if (shouldDropSynthetic) {
+      nextArr = new Array<Part>(arr.length);
+      let write = 0;
+      for (let i = 0; i < arr.length; i += 1) {
+        if (i === idx) {
+          nextArr[write] = nextPart;
+          write += 1;
+          continue;
+        }
+        const candidate = arr[i];
+        if (candidate === undefined || dropsSynthetic(candidate)) continue;
+        nextArr[write] = candidate;
+        write += 1;
+      }
+      nextArr.length = write;
+    } else {
+      nextArr = [...arr];
+      nextArr[idx] = nextPart;
+    }
     // Remember the ordering evidence the accepted update actually won on: its
     // own event time, else the settle time that ordered it here. Dropping that
     // evidence for an older recorded event time would let a later out-of-order
@@ -303,9 +445,32 @@ function upsertPartDroppingStaleSyntheticParts(
     return nextArr;
   }
 
-  const nextPart = clonePart(part);
+  const nextPart = part;
   rememberPartUpdateTime(evidence, messageId, nextPart.id, eventTime);
-  return insertSortedBy(filtered, nextPart, partIdKey);
+  if (shouldDropSynthetic) {
+    const nextArr = new Array<Part>(arr.length + 1);
+    let write = 0;
+    let inserted = false;
+    const itemKey = partIdKey(nextPart);
+    for (let i = 0; i < arr.length; i += 1) {
+      const candidate = arr[i];
+      if (candidate === undefined || dropsSynthetic(candidate)) continue;
+      if (!inserted && partIdKey(candidate) >= itemKey) {
+        nextArr[write] = nextPart;
+        write += 1;
+        inserted = true;
+      }
+      nextArr[write] = candidate;
+      write += 1;
+    }
+    if (!inserted) {
+      nextArr[write] = nextPart;
+      write += 1;
+    }
+    nextArr.length = write;
+    return nextArr;
+  }
+  return insertSortedBy(arr, nextPart, partIdKey);
 }
 
 const SUPPORTED_DELTA_FIELDS = new Set(['text']);
@@ -330,6 +495,73 @@ function createReadonlyPartView(part: Part): ReadonlyPart {
       return true;
     },
   });
+}
+
+/**
+ * Read-only view whose `text` is materialized on first read, so a presence or
+ * metadata check on a part with buffered deltas does not concatenate them.
+ */
+function createLazyTextPartView(part: Part, readText: () => string): ReadonlyPart {
+  let materialized = false;
+  let text = '';
+  let materialize: (() => string) | null = readText;
+  const resolveText = (): string => {
+    if (!materialized) {
+      text = materialize ? materialize() : '';
+      materialize = null;
+      materialized = true;
+    }
+    return text;
+  };
+  const textDescriptor = Object.getOwnPropertyDescriptor(part, 'text');
+  // Proxy `get` / `getOwnPropertyDescriptor` traps cannot report a different
+  // value for a non-configurable target property (e.g. a frozen `Part`), so
+  // shadow onto a shallow copy only when needed.
+  const targetPart = textDescriptor && !textDescriptor.configurable ? { ...part } : part;
+  return new Proxy(targetPart, {
+    get(target, prop, receiver) {
+      if (prop === 'text') return resolveText();
+      return Reflect.get(target, prop, receiver);
+    },
+    getOwnPropertyDescriptor(target, prop) {
+      const descriptor = Reflect.getOwnPropertyDescriptor(target, prop);
+      if (prop === 'text' && descriptor && 'value' in descriptor) {
+        return { ...descriptor, value: resolveText() };
+      }
+      return descriptor;
+    },
+    set() {
+      return true;
+    },
+    deleteProperty() {
+      return true;
+    },
+    defineProperty() {
+      return true;
+    },
+  });
+}
+
+/**
+ * Merge pending part ids into an ascending stored id list without draining the
+ * pending deltas. Returns a fresh array; ids already stored keep their order.
+ */
+function mergePendingPartIds(
+  storedIds: readonly string[],
+  pendingIds: ReadonlyMap<string, unknown>
+): string[] {
+  const merged = [...storedIds];
+  if (pendingIds.size === 0) return merged;
+  const stored = new Set(storedIds);
+  const additions: string[] = [];
+  for (const partId of pendingIds.keys()) {
+    if (stored.has(partId)) continue;
+    stored.add(partId);
+    additions.push(partId);
+  }
+  if (additions.length === 0) return merged;
+  additions.sort(compareStringIds);
+  return mergeSortedIds(merged, additions);
 }
 
 /**
@@ -401,15 +633,15 @@ function publishPartsChanged(
  * One parts read for the whole message: the cached snapshot when this message
  * already has one, `EMPTY_PARTS` when it stores nothing, else the snapshot
  * recorded for later reads, assembled from the immutable views `views` already
- * holds for the parts that did not change and fresh clone-plus-view builds for
- * the ones that did. A `null` marker (a change that dropped the snapshot) is
- * falsy, so it rebuilds.
+ * holds for the parts that did not change and fresh view builds for the ones
+ * that did. A `null` marker (a change that dropped the snapshot) is falsy, so
+ * it rebuilds.
  *
  * The cache is per message, so a rebuild costs one visit to this message's own
  * parts: a part whose stored object is still the one its cached view came from
  * is reused as is, and a streamed delta batch that replaced a single part
- * clones only that part. Entries are swept after each build to the ids the
- * message still stores, so a deleted part cannot leak its view.
+ * builds a view only for that part. Entries are swept after each build to the
+ * ids the message still stores, so a deleted part cannot leak its view.
  */
 function readPartsSnapshot(
   messageId: string,
@@ -434,7 +666,7 @@ function readPartsSnapshot(
   const built = arr.map(part => {
     const entry = byPart.get(part.id);
     if (entry && entry.source === part) return entry.view;
-    const view = createReadonlyPartView(clonePart(part));
+    const view = createReadonlyPartView(part);
     byPart.set(part.id, { source: part, view });
     return view;
   });
@@ -484,8 +716,13 @@ function createSubscriberRegistry(): SubscriberRegistry {
   const subscribers = new Map<string, Set<() => void>>();
   const notify = (key: SessionSubscriptionKey): void => {
     const subs = subscribers.get(key);
-    if (subs) {
-      for (const cb of subs) cb();
+    if (!subs) return;
+    for (const cb of subs) {
+      try {
+        cb();
+      } catch (error) {
+        console.error(`[Storage] Subscriber threw for ${key}:`, error);
+      }
     }
   };
   return {
@@ -521,13 +758,17 @@ export {
   appendPartTextChunks,
   applyTextDeltas,
   clonePart,
+  createLazyTextPartView,
   createPartViewCache,
   createReadonlyPartView,
   createSeedTextPart,
+  mergePendingPartIds,
   createSubscriberRegistry,
   forgetPartUpdateTime,
+  applyMessageIdBatch,
   insertSortedBy,
   isSupportedDeltaField,
+  structurallyEqual,
   messageIdsKey,
   messageKey,
   messageIdKey,

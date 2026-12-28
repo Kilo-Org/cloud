@@ -231,9 +231,9 @@ export function SheetHeader({
     // flattened header breaks that native pass and the list paints over it.
     <View
       ref={surfaceRef}
-      onLayout={() => {
+      onLayout={event => {
         handleSurfaceLayout();
-        handlePresentedLayout();
+        handlePresentedLayout(event);
         reportToastHeaderLayout?.();
       }}
       collapsable={false}

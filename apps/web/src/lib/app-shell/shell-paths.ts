@@ -1,17 +1,32 @@
-import * as z from 'zod';
+import {
+  APP_SHELL_HANDOFF_PATH,
+  APP_SHELL_PREFIX,
+  isAppShellPlatform,
+  type AppShellTarget,
+  type AppShellPlatform,
+} from '@kilocode/app-shared/auth';
 
-/**
- * The app-shell URL space. Every route in `src/app/(app-shell)/app-shell` lives
- * under this prefix, and the shell session cookie is set with `Path` equal to
- * it, so the browser never presents that cookie outside the shell.
- */
-export const APP_SHELL_PREFIX = '/app-shell';
-
-/** The shell entry point the native app opens with a one-time hand-off token. */
-export const APP_SHELL_HANDOFF_PATH = `${APP_SHELL_PREFIX}/handoff`;
+export {
+  APP_SHELL_HANDOFF_PATH,
+  APP_SHELL_HANDOFF_START_PATH,
+  APP_SHELL_PLATFORMS,
+  APP_SHELL_PREFIX,
+  appShellHandoffStartPath,
+  appShellHandoffTargetQuery,
+  appShellTargetSchema,
+  isAppShellPlatform,
+  type AppShellPlatform,
+  type AppShellTarget,
+} from '@kilocode/app-shared/auth';
 
 /** The terminal shell page for a missing, used, or expired hand-off. */
 export const APP_SHELL_EXPIRED_PATH = `${APP_SHELL_PREFIX}/expired`;
+
+/**
+ * The shell page a signed-in browser lands on when the app's open arrived from
+ * outside this origin. Its button starts the same-origin navigation that mints.
+ */
+export const APP_SHELL_CONTINUE_PATH = `${APP_SHELL_HANDOFF_PATH}/continue`;
 
 /**
  * The terminal shell page for a hand-off whose account the web session path
@@ -20,12 +35,10 @@ export const APP_SHELL_EXPIRED_PATH = `${APP_SHELL_PREFIX}/expired`;
 export const APP_SHELL_ACCOUNT_UNAVAILABLE_PATH = `${APP_SHELL_PREFIX}/account-unavailable`;
 
 /**
- * The providers whose connect/manage page the shell hosts. Bitbucket is absent
- * on purpose: the app connects Bitbucket natively.
+ * The retry page for a session check that could not answer. It is not terminal:
+ * its button re-enters the same start URL with the same target.
  */
-export const APP_SHELL_PLATFORMS = ['github', 'gitlab', 'slack', 'linear', 'discord'] as const;
-
-export type AppShellPlatform = (typeof APP_SHELL_PLATFORMS)[number];
+export const APP_SHELL_UNAVAILABLE_PATH = `${APP_SHELL_PREFIX}/unavailable`;
 
 /** The provider names the shell pages show. */
 export const APP_SHELL_PLATFORM_LABELS = {
@@ -35,35 +48,6 @@ export const APP_SHELL_PLATFORM_LABELS = {
   linear: 'Linear',
   discord: 'Discord',
 } as const satisfies Record<AppShellPlatform, string>;
-
-export function isAppShellPlatform(value: string): value is AppShellPlatform {
-  return (APP_SHELL_PLATFORMS as readonly string[]).includes(value);
-}
-
-const organizationIdSchema = z.uuid();
-const platformSchema = z.enum(APP_SHELL_PLATFORMS);
-
-/**
- * Every page the native app may hand off to, with the identifiers each one
- * needs. The hand-off mutation validates against this union, so a target the
- * app never asked for is refused before a token exists.
- */
-export const appShellTargetSchema = z.discriminatedUnion('page', [
-  z.object({ page: z.literal('github-app'), organizationId: organizationIdSchema.optional() }),
-  z.object({
-    page: z.literal('integration'),
-    platform: platformSchema,
-    organizationId: organizationIdSchema.optional(),
-  }),
-  z.object({ page: z.literal('connected-accounts') }),
-  z.object({ page: z.literal('organization-sso'), organizationId: organizationIdSchema }),
-  z.object({
-    page: z.literal('organization-data-collection'),
-    organizationId: organizationIdSchema,
-  }),
-]);
-
-export type AppShellTarget = z.infer<typeof appShellTargetSchema>;
 
 /**
  * The organization whose membership the hand-off must verify before minting a
@@ -91,10 +75,16 @@ export function buildAppShellTargetPath(target: AppShellTarget): string {
       return integrationPath(target.platform, target.organizationId);
     case 'connected-accounts':
       return `${APP_SHELL_PREFIX}/connected-accounts`;
+    case 'kilo-pass-refer':
+      return `${APP_SHELL_PREFIX}/kilo-pass-refer`;
+    case 'personal-access-tokens':
+      return `${APP_SHELL_PREFIX}/personal-access-tokens`;
     case 'organization-sso':
       return `${APP_SHELL_PREFIX}/organizations/${target.organizationId}/sso`;
     case 'organization-data-collection':
       return `${APP_SHELL_PREFIX}/organizations/${target.organizationId}/data-collection`;
+    case 'organization-auto-routing':
+      return `${APP_SHELL_PREFIX}/organizations/${target.organizationId}/auto-routing`;
   }
 }
 
@@ -123,6 +113,25 @@ export function buildAppShellSignInPath(options: { email?: string; callbackPath:
   const params = new URLSearchParams({ callbackPath: options.callbackPath });
   if (options.email) params.set('email', options.email);
   return `${APP_SHELL_PREFIX}/sign-in?${params.toString()}`;
+}
+
+/**
+ * Roots a shell sign-in may return to. The shell sign-in page starts from an
+ * unauthenticated browser, so the full-web sign-in page — which drops
+ * `/app-shell` callbacks — must never be the destination.
+ */
+const SHELL_SIGN_IN_CALLBACK_ROOTS = [APP_SHELL_PREFIX, '/device-auth'];
+
+export function isAllowedAppShellSignInCallbackPath(
+  callbackPath: string | null
+): callbackPath is string {
+  if (!callbackPath) return false;
+  return SHELL_SIGN_IN_CALLBACK_ROOTS.some(
+    root =>
+      callbackPath === root ||
+      callbackPath.startsWith(`${root}/`) ||
+      callbackPath.startsWith(`${root}?`)
+  );
 }
 
 /**

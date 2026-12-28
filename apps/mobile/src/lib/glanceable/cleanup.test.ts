@@ -29,10 +29,13 @@ import {
   restorePersistedGlanceable,
 } from './persist';
 import {
+  getGlanceableDelivery,
   type GlanceableSink,
   registerGlanceableSink,
+  setGlanceableDelivery,
   unregisterGlanceableSink,
 } from './sink-registry';
+import { getSurfaceExtras, setSurfaceExtras } from './surface-extras';
 import {
   _flushWaitingAskMirrorForTests,
   _resetWaitingAskForTests,
@@ -116,6 +119,35 @@ describe('cleanup', () => {
     } finally {
       unregisterGlanceableSink(sink);
     }
+  });
+
+  it('skips token cleanup when the caller already retired the scope tokens', () => {
+    const previousDelivery = getGlanceableDelivery();
+    const cleanupTokens = vi.fn(() => undefined);
+    setGlanceableDelivery({ ...previousDelivery, cleanupTokens });
+    const { sink, calls } = makeSink();
+    registerGlanceableSink(sink);
+    try {
+      setSurfaceExtras({ newestSessionTitle: 'Private title', actionFeedback: 'approving' });
+
+      writeSignedOutSnapshotAndEnd({ skipTokenCleanup: true });
+
+      expect(cleanupTokens).not.toHaveBeenCalled();
+      expect(calls.map(call => call.type)).toEqual(['publish', 'endImmediate']);
+      expect(lastSnapshot(calls).status).toBe('signed_out');
+      expect(getSurfaceExtras()).toEqual({ newestSessionTitle: null, actionFeedback: null });
+    } finally {
+      unregisterGlanceableSink(sink);
+      setGlanceableDelivery(previousDelivery);
+    }
+  });
+
+  it('drops the session title the surfaces draw beside the snapshot', () => {
+    setSurfaceExtras({ newestSessionTitle: 'Private title', actionFeedback: 'approving' });
+
+    writeSignedOutSnapshotAndEnd();
+
+    expect(getSurfaceExtras()).toEqual({ newestSessionTitle: null, actionFeedback: null });
   });
 
   it('ends the recorded ask with the account it named', async () => {
@@ -293,6 +325,54 @@ describe('cleanup', () => {
         isError: false,
       })
     ).toBe('none');
+  });
+
+  it('never judges membership from cached list data while the selection is unconfirmed', () => {
+    const cachedMissing = {
+      organizationId: 'missing-org',
+      orgs: [{ organizationId: 'kept-org' }],
+      isLoading: false,
+      isError: false,
+    };
+    const cachedPresent = {
+      organizationId: 'kept-org',
+      orgs: [{ organizationId: 'kept-org' }],
+      isLoading: false,
+      isError: false,
+    };
+    for (const status of ['signed-out', 'reading', 'awaiting-default', 'restored'] as const) {
+      expect(planOrgFenceAction({ ...cachedMissing, selectionStatus: status })).toBe('none');
+      expect(planOrgFenceAction({ ...cachedPresent, selectionStatus: status })).toBe('none');
+      expect(planOrgFenceAction({ ...cachedMissing, isError: true, selectionStatus: status })).toBe(
+        'stale'
+      );
+    }
+    expect(
+      planOrgFenceAction({
+        organizationId: 'missing-org',
+        orgs: undefined,
+        isLoading: false,
+        isError: true,
+        selectionStatus: 'restored-unverified',
+      })
+    ).toBe('stale');
+    // A confirmed organization selection still blanks when the settled list omits it.
+    expect(planOrgFenceAction({ ...cachedMissing, selectionStatus: 'organization' })).toBe(
+      'privacy'
+    );
+    expect(planOrgFenceAction({ ...cachedPresent, selectionStatus: 'organization' })).toBe(
+      'confirmed'
+    );
+    // Settled personal phases retain the existing confirmation behavior.
+    expect(
+      planOrgFenceAction({
+        organizationId: null,
+        orgs: [],
+        isLoading: false,
+        isError: false,
+        selectionStatus: 'personal-chosen',
+      })
+    ).toBe('confirmed');
   });
 
   it('keeps the original deadline through repeated org list failures', () => {

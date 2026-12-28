@@ -1,6 +1,8 @@
 import { describe, expect, it } from 'vitest';
 import type { SnapshotAdmission, SnapshotResolution } from '../../environment-build/coordinator.js';
 import type { SessionEnvironmentReference } from '../../environment-build/reference.js';
+import { BUILD_OUTCOMES, BUILD_STATES } from '../../environment-build/sqlite-schema.js';
+import { ACTIVE_STATES, isTerminal, TERMINAL_STATES } from '../../environment-build/store.js';
 import {
   environmentLaunchCandidate,
   environmentSnapshotDecision,
@@ -195,6 +197,9 @@ describe('environment snapshot lookup', () => {
     expect(lookup).toEqual({ kind: 'resolved', resolution: RESOLVED });
     expect(requests).toEqual([{ reference: REFERENCE, actorUserId: 'user-1', provider: 'vercel' }]);
     expect(snapshotStart(RESOLVED)).toEqual({
+      kind: 'environment',
+      buildId: RESOLVED.snapshot!.buildId,
+      provider: 'cloudflare-containers',
       snapshotId: 'snap-1',
       baseImage: 'registry.example/app:1',
     });
@@ -262,7 +267,14 @@ describe.each(ADMISSIONS)('environment snapshot selection with admission %j', ad
           )
         ).toEqual({
           kind: 'start',
-          snapshot: { snapshotId: 'snap-1', baseImage: 'registry.example/app:1' },
+          snapshot: {
+            kind: 'environment',
+            buildId: RESOLVED.snapshot!.buildId,
+            provider: 'cloudflare-containers',
+            snapshotId: 'snap-1',
+            baseImage: 'registry.example/app:1',
+            ...(stale === 'image' ? { currentBaseImage: 'registry.example/app:1' } : {}),
+          },
         });
       }
     }
@@ -291,24 +303,9 @@ describe('environmentSnapshotDecision', () => {
       'This environment was deleted. Choose another environment.',
     ],
     [
-      'scope_mismatch',
-      'environment_snapshot_unavailable',
-      'This session cannot use the environment snapshot. Start a new session.',
-    ],
-    [
       'newer_than_session',
       'environment_snapshot_unavailable',
       'This session cannot use the environment snapshot. Start a new session.',
-    ],
-    [
-      'expired',
-      'environment_snapshot_expired',
-      'Environment snapshot is unavailable. Rebuild the environment.',
-    ],
-    [
-      'incompatible',
-      'environment_snapshot_incompatible',
-      'Environment snapshot is unavailable. Rebuild the environment.',
     ],
     [
       'provider_mismatch',
@@ -322,6 +319,205 @@ describe('environmentSnapshotDecision', () => {
         environmentSnapshotDecision(
           { ...CANDIDATE, buildCommands: 1 },
           { kind: 'resolved', resolution: { ...RESOLVED, snapshot: null, reason } }
+        )
+      ).toEqual({
+        kind: 'blocked',
+        block: {
+          reason: blockReason,
+          detail,
+          environmentId: REFERENCE.environmentId,
+          buildId: BUILD_ID,
+        },
+      });
+    }
+  );
+
+  it.each([
+    { status: 'not_needed' as const },
+    { status: 'skipped' as const, reason: 'revision_superseded' as const },
+  ])('asks for a new session on scope_mismatch when admission is $status', admission => {
+    expect(
+      environmentSnapshotDecision(
+        { ...CANDIDATE, buildCommands: 1 },
+        {
+          kind: 'resolved',
+          resolution: {
+            ...RESOLVED,
+            snapshot: null,
+            reason: 'scope_mismatch',
+            admission,
+          },
+        }
+      )
+    ).toEqual({
+      kind: 'blocked',
+      block: {
+        reason: 'environment_snapshot_unavailable',
+        detail: 'This session cannot use the environment snapshot. Start a new session.',
+        environmentId: REFERENCE.environmentId,
+        buildId: BUILD_ID,
+      },
+    });
+  });
+
+  it.each([
+    [
+      'expired',
+      'environment_snapshot_expired',
+      'Environment snapshot is unavailable. Rebuild the environment.',
+    ],
+    [
+      'incompatible',
+      'environment_snapshot_incompatible',
+      'Environment snapshot is unavailable. Rebuild the environment.',
+    ],
+  ] as const)(
+    'asks to rebuild a %s snapshot when no replacement build was admitted',
+    (reason, blockReason, detail) => {
+      expect(
+        environmentSnapshotDecision(
+          { ...CANDIDATE, buildCommands: 1 },
+          {
+            kind: 'resolved',
+            resolution: {
+              ...RESOLVED,
+              snapshot: null,
+              reason,
+              admission: { status: 'not_needed' },
+            },
+          }
+        )
+      ).toEqual({
+        kind: 'blocked',
+        block: {
+          reason: blockReason,
+          detail,
+          environmentId: REFERENCE.environmentId,
+          buildId: BUILD_ID,
+        },
+      });
+    }
+  );
+
+  it.each([
+    ['expired', 'admitted'],
+    ['expired', 'active'],
+    ['incompatible', 'admitted'],
+    ['incompatible', 'active'],
+    ['scope_mismatch', 'admitted'],
+    ['scope_mismatch', 'active'],
+  ] as const)(
+    'reports building when a %s snapshot has a %s replacement build',
+    (reason, status) => {
+      expect(
+        environmentSnapshotDecision(
+          { ...CANDIDATE, buildCommands: 1 },
+          {
+            kind: 'resolved',
+            resolution: {
+              ...RESOLVED,
+              snapshot: null,
+              reason,
+              admission: { status, buildId: BUILD_ID },
+            },
+          }
+        )
+      ).toEqual({
+        kind: 'blocked',
+        block: {
+          reason: 'environment_building',
+          detail: 'Environment is building. Retry when it finishes.',
+          environmentId: REFERENCE.environmentId,
+          buildId: BUILD_ID,
+        },
+      });
+    }
+  );
+
+  it.each([
+    [
+      'expired',
+      'failed',
+      'failed',
+      'environment_build_failed',
+      'Environment build failed. Check the build logs and rebuild.',
+    ],
+    [
+      'incompatible',
+      'failed',
+      'failed',
+      'environment_build_failed',
+      'Environment build failed. Check the build logs and rebuild.',
+    ],
+    [
+      'expired',
+      'preparing',
+      null,
+      'environment_building',
+      'Environment is building. Retry when it finishes.',
+    ],
+    [
+      'incompatible',
+      'capturing',
+      null,
+      'environment_building',
+      'Environment is building. Retry when it finishes.',
+    ],
+    [
+      'expired',
+      'canceled',
+      'canceled',
+      'environment_build_backoff',
+      'Environment build paused after failures. Try again later.',
+    ],
+    [
+      'incompatible',
+      'canceled',
+      'canceled',
+      'environment_build_backoff',
+      'Environment build paused after failures. Try again later.',
+    ],
+    [
+      'scope_mismatch',
+      'failed',
+      'failed',
+      'environment_build_failed',
+      'Environment build failed. Check the build logs and rebuild.',
+    ],
+    [
+      'scope_mismatch',
+      'preparing',
+      null,
+      'environment_building',
+      'Environment is building. Retry when it finishes.',
+    ],
+    [
+      'scope_mismatch',
+      'canceled',
+      'canceled',
+      'environment_build_backoff',
+      'Environment build paused after failures. Try again later.',
+    ],
+  ] as const)(
+    'reports backoff build status for a %s snapshot when latest build is %s',
+    (reason, state, outcome, blockReason, detail) => {
+      expect(
+        environmentSnapshotDecision(
+          { ...CANDIDATE, buildCommands: 1 },
+          {
+            kind: 'resolved',
+            resolution: {
+              snapshot: null,
+              reason,
+              admission: { status: 'skipped', reason: 'backoff', retryAt: 5 },
+              build: {
+                buildId: BUILD_ID,
+                state,
+                outcome,
+                failureReason: outcome === 'failed' ? 'setup_failed' : null,
+              },
+            },
+          }
         )
       ).toEqual({
         kind: 'blocked',
@@ -368,39 +564,49 @@ describe('environmentSnapshotDecision', () => {
       'Environment snapshots are not supported for this session.',
     ],
     [
+      'network_secret_configuration_invalid',
+      'environment_build_failed',
+      'Network secret configuration is invalid. Check the allowed domains before rebuilding.',
+    ],
+    [
       'unavailable',
       'environment_build_unavailable',
       'Environment snapshot is temporarily unavailable. Try again.',
     ],
-  ] as const)('explains a build skipped for %s', (reason, blockReason, detail) => {
-    expect(
-      environmentSnapshotDecision(
-        { ...CANDIDATE, buildCommands: 1 },
-        {
-          kind: 'resolved',
-          resolution: {
-            snapshot: null,
-            reason: 'missing',
-            admission: { status: 'skipped', reason },
-            build: {
-              buildId: BUILD_ID,
-              state: 'canceled',
-              outcome: 'canceled',
-              failureReason: null,
-            },
+  ] as const)(
+    'explains a build skipped for %s across replaceable snapshot reasons',
+    (skipReason, blockReason, detail) => {
+      for (const reason of ['missing', 'expired', 'incompatible', 'scope_mismatch'] as const) {
+        expect(
+          environmentSnapshotDecision(
+            { ...CANDIDATE, buildCommands: 1 },
+            {
+              kind: 'resolved',
+              resolution: {
+                snapshot: null,
+                reason,
+                admission: { status: 'skipped', reason: skipReason },
+                build: {
+                  buildId: BUILD_ID,
+                  state: 'canceled',
+                  outcome: 'canceled',
+                  failureReason: null,
+                },
+              },
+            }
+          )
+        ).toEqual({
+          kind: 'blocked',
+          block: {
+            reason: blockReason,
+            detail,
+            environmentId: REFERENCE.environmentId,
+            buildId: BUILD_ID,
           },
-        }
-      )
-    ).toEqual({
-      kind: 'blocked',
-      block: {
-        reason: blockReason,
-        detail,
-        environmentId: REFERENCE.environmentId,
-        buildId: BUILD_ID,
-      },
-    });
-  });
+        });
+      }
+    }
+  );
 
   it('explains a missing snapshot with no replacement build', () => {
     expect(
@@ -445,7 +651,13 @@ describe('environmentSnapshotDecision', () => {
       environmentSnapshotDecision(candidate, { kind: 'resolved', resolution: RESOLVED })
     ).toEqual({
       kind: 'start',
-      snapshot: { snapshotId: 'snap-1', baseImage: 'registry.example/app:1' },
+      snapshot: {
+        kind: 'environment',
+        buildId: RESOLVED.snapshot!.buildId,
+        provider: 'cloudflare-containers',
+        snapshotId: 'snap-1',
+        baseImage: 'registry.example/app:1',
+      },
     });
   });
 
@@ -545,7 +757,7 @@ describe('environmentSnapshotDecision', () => {
     });
   });
 
-  it('uses the current image identity for an earlier-image snapshot', () => {
+  it('preserves both base identities for an earlier-image snapshot', () => {
     const resolution: SnapshotResolution = {
       ...RESOLVED,
       snapshot: {
@@ -557,8 +769,12 @@ describe('environmentSnapshotDecision', () => {
       admission: { status: 'admitted', buildId: BUILD_ID },
     };
     expect(snapshotStart(resolution)).toEqual({
+      kind: 'environment',
+      buildId: RESOLVED.snapshot!.buildId,
+      provider: 'cloudflare-containers',
       snapshotId: 'snap-1',
-      baseImage: 'registry.example/app:2',
+      baseImage: 'registry.example/app:previous',
+      currentBaseImage: 'registry.example/app:2',
     });
   });
 
@@ -608,4 +824,69 @@ describe('environmentSnapshotDecision', () => {
       buildId: BUILD_ID,
     });
   });
+});
+
+describe('build state partitions', () => {
+  it('partitions BUILD_STATES exhaustively from BUILD_OUTCOMES', () => {
+    expect(BUILD_STATES).toEqual([
+      'queued',
+      'preparing',
+      'capturing',
+      'publishing',
+      'stopping',
+      'succeeded',
+      'failed',
+      'canceled',
+      'obsolete',
+    ]);
+    expect(BUILD_OUTCOMES).toEqual(['succeeded', 'failed', 'canceled', 'obsolete']);
+    expect(TERMINAL_STATES).toEqual(BUILD_OUTCOMES);
+    expect(ACTIVE_STATES).toEqual(['queued', 'preparing', 'capturing', 'publishing', 'stopping']);
+    expect(ACTIVE_STATES).toEqual(
+      BUILD_STATES.filter(state => !(BUILD_OUTCOMES as readonly string[]).includes(state))
+    );
+    expect(new Set([...ACTIVE_STATES, ...TERMINAL_STATES])).toEqual(new Set(BUILD_STATES));
+    expect(ACTIVE_STATES.filter(state => TERMINAL_STATES.includes(state))).toEqual([]);
+    for (const state of BUILD_STATES) {
+      expect(isTerminal(state)).toBe(TERMINAL_STATES.includes(state));
+    }
+  });
+
+  it('classifies snapshot build activity for every build state', () => {
+    for (const state of BUILD_STATES) {
+      const decision = environmentSnapshotDecision(
+        { ...CANDIDATE, buildCommands: 1 },
+        {
+          kind: 'resolved',
+          resolution: {
+            snapshot: null,
+            reason: 'missing',
+            admission: { status: 'skipped', reason: 'backoff', retryAt: 5 },
+            build: { buildId: BUILD_ID, state, outcome: null, failureReason: null },
+          },
+        }
+      );
+      expect(decision.kind).toBe('blocked');
+      if (decision.kind !== 'blocked') continue;
+      const active = !TERMINAL_STATES.includes(state);
+      if (active) {
+        expect(decision.block.reason).toBe('environment_building');
+      } else {
+        expect(decision.block.reason).not.toBe('environment_building');
+      }
+    }
+  });
+});
+
+describe('BYOC environment snapshot provider identity', () => {
+  it.each(['vercel', 'aws-ec2'] as const)(
+    'preserves %s instead of using native restore',
+    provider => {
+      const snapshot = RESOLVED.snapshot;
+      if (!snapshot) throw new Error('Missing fixture snapshot');
+      expect(snapshotStart({ ...RESOLVED, snapshot: { ...snapshot, provider } })).toMatchObject({
+        provider,
+      });
+    }
+  );
 });

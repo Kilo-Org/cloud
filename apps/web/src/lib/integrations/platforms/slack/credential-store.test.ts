@@ -44,6 +44,8 @@ beforeAll(() => {
 beforeEach(async () => {
   jest.replaceProperty(process, 'env', {
     ...process.env,
+    VERCEL_ENV: 'preview',
+    VERCEL_TARGET_ENV: 'preview',
     SLACK_CREDENTIAL_KEYSET_JSON: testKeyset,
   });
   await db.insert(kilocode_users).values({

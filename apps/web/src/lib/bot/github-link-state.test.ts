@@ -1,5 +1,15 @@
-import { createGitHubBotLinkState, verifyGitHubBotLinkState } from './github-link-state';
+import { createHash } from 'node:crypto';
+import {
+  consumeGitHubBotConsent,
+  createGitHubBotLinkState,
+  rememberGitHubBotConsent,
+  verifyGitHubBotLinkState,
+} from './github-link-state';
 import { createSignedToken } from '@/lib/signed-token';
+import {
+  startUpstashRestTestServer,
+  type UpstashRestTestServer,
+} from '@/tests/helpers/upstash-rest-server.helper';
 
 test.each(['standard', 'lite'] as const)(
   'preserves optional %s app identity',
@@ -70,4 +80,69 @@ test('rejects state after the ten-minute TTL', async () => {
   } finally {
     jest.useRealTimers();
   }
+});
+
+describe('GitHub bot consent persistence (real @upstash/redis automaticDeserialization: false)', () => {
+  let redisServer: UpstashRestTestServer;
+
+  beforeAll(async () => {
+    redisServer = await startUpstashRestTestServer();
+  });
+
+  beforeEach(() => {
+    redisServer.store.clear();
+  });
+
+  afterAll(async () => {
+    await redisServer.close();
+  });
+
+  test('round-trips an organization consent once and rejects replay', async () => {
+    const orgId = '9eaf084e-06c7-4322-b622-9450fbd503be';
+    const state = 'signed.github-state-org';
+
+    await rememberGitHubBotConsent(state, orgId);
+
+    const key = `github-bot-consent:${createHash('sha256').update(state).digest('hex')}`;
+    expect(redisServer.store.get(key)).toEqual({
+      value: JSON.stringify({ organizationId: orgId }),
+      ex: 600,
+    });
+
+    await expect(consumeGitHubBotConsent(state, orgId)).resolves.toBe(true);
+    await expect(consumeGitHubBotConsent(state, orgId)).resolves.toBe(false);
+  });
+
+  test('round-trips a personal (null organization) consent once and rejects missing keys', async () => {
+    const state = 'signed.github-state-personal';
+
+    await expect(consumeGitHubBotConsent(state, null)).resolves.toBe(false);
+
+    await rememberGitHubBotConsent(state, null);
+    await expect(consumeGitHubBotConsent(state, null)).resolves.toBe(true);
+    await expect(consumeGitHubBotConsent(state, null)).resolves.toBe(false);
+  });
+
+  test('rejects a mismatched organization and still consumes the entry', async () => {
+    const orgA = '11111111-1111-4111-8111-111111111111';
+    const orgB = '22222222-2222-4222-8222-222222222222';
+    const state = 'signed.github-state-mismatch';
+
+    await rememberGitHubBotConsent(state, orgA);
+
+    await expect(consumeGitHubBotConsent(state, orgB)).resolves.toBe(false);
+    await expect(consumeGitHubBotConsent(state, orgA)).resolves.toBe(false);
+  });
+
+  test.each<[string, string, string | null]>([
+    ['malformed JSON', '{not-json', null],
+    ['non-UUID organizationId', JSON.stringify({ organizationId: 'not-a-uuid' }), 'not-a-uuid'],
+    ['unexpected extra fields', JSON.stringify({ organizationId: null, extra: true }), null],
+  ])('rejects stored consent with %s', async (_label, raw, expectedOrgId) => {
+    const state = `signed.github-state-bad-${_label}`;
+    const key = `github-bot-consent:${createHash('sha256').update(state).digest('hex')}`;
+    redisServer.store.set(key, { value: raw, ex: 600 });
+
+    await expect(consumeGitHubBotConsent(state, expectedOrgId)).resolves.toBe(false);
+  });
 });

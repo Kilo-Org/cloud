@@ -1,5 +1,8 @@
 import { like, sql, type Column } from 'drizzle-orm';
-import { GONE_OR_DELETING_BLOCK_REASON_PREFIXES } from './user-soft-delete-reasons';
+import {
+  GONE_OR_DELETING_BLOCK_REASON_PREFIXES,
+  RETIRED_INTERNAL_BOT_BLOCK_REASON_PREFIX,
+} from './user-soft-delete-reasons';
 
 // Server path: this module imports drizzle-orm. Browser code must import
 // `@kilocode/db/user-soft-delete-reasons` instead.
@@ -14,4 +17,9 @@ export function goneOrDeletingBlockedReasonSql(column: Column) {
     GONE_OR_DELETING_BLOCK_REASON_PREFIXES.map(prefix => like(column, `${prefix}%`)),
     sql` OR `
   )})`;
+}
+
+/** SQL form of `isRetiredInternalBotBlockedReason`. */
+export function retiredInternalBotBlockedReasonSql(column: Column) {
+  return like(column, `${RETIRED_INTERNAL_BOT_BLOCK_REASON_PREFIX}%`);
 }

@@ -8,9 +8,14 @@ import {
   useMemo,
   useSyncExternalStore,
 } from 'react';
-import { QueryClient, QueryClientProvider, useQueryClient } from '@tanstack/react-query';
+import {
+  InfiniteQueryObserver,
+  QueryClient,
+  QueryClientProvider,
+  useQueryClient,
+} from '@tanstack/react-query';
 import { act, TestRenderer } from '@/test/renderer';
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import {
   type ConversationComment,
@@ -70,6 +75,7 @@ vi.mock('@/lib/trpc', () => ({
     githubPrReview: {
       listReviewThreads: {
         pathFilter: () => ({ queryKey: ['githubPrReview', 'listReviewThreads'] }),
+        infiniteQueryKey: (input: unknown) => ['githubPrReview', 'listReviewThreads', input],
       },
       getPullRequest: {
         queryOptions: (input: unknown) => ({ tag: 'githubPrReview.getPullRequest', input }),
@@ -406,7 +412,11 @@ describe('PrReviewDiscussionList visible content', () => {
 // behaviour the user sees. This harness keeps the REAL mutation and a real
 // QueryClient, seeds the `listReviewThreads` cache, and derives the rows from
 // that cache, so the assertions are on the rendered rows, not the hook.
-const THREADS_KEY = ['githubPrReview', 'listReviewThreads'] as const;
+const THREADS_KEY = [
+  'githubPrReview',
+  'listReviewThreads',
+  { owner: 'octocat', repo: 'hello', number: 7 },
+] as const;
 
 type ThreadsCache = {
   pages: {
@@ -489,9 +499,22 @@ function pressDelete(renderer: TestRenderer.ReactTestRenderer): void {
   });
 }
 
+let stopThreadsObserver: (() => void) | null = null;
+
 function mountHarness(): TestRenderer.ReactTestRenderer {
   const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   queryClient.setQueryData(THREADS_KEY, makeThreadsCache([makeComment(1)]));
+  // The real screen observes the threads query; keep an active observer here so
+  // a reconcile retains the cached rows instead of treating them as unobserved.
+  const observer = new InfiniteQueryObserver(queryClient, {
+    queryKey: THREADS_KEY,
+    // eslint-disable-next-line typescript-eslint/promise-function-async -- conflicting require-await rule
+    queryFn: () => Promise.reject(new Error('offline')),
+    initialPageParam: null,
+    getNextPageParam: () => null,
+    staleTime: Infinity,
+  });
+  stopThreadsObserver = observer.subscribe(() => undefined);
   let renderer: TestRenderer.ReactTestRenderer | null = null;
   act(() => {
     renderer = TestRenderer.create(
@@ -512,6 +535,11 @@ describe('PrReviewDiscussionList optimistic delete (s4, mounted)', () => {
     observed.deleteMutate.mockReset();
     observed.toastError.mockReset();
     observed.alert.mockReset();
+  });
+
+  afterEach(() => {
+    stopThreadsObserver?.();
+    stopThreadsObserver = null;
   });
 
   it('removes the row optimistically and keeps it gone after the write settles', async () => {

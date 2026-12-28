@@ -1,7 +1,9 @@
 import type * as CloudAgentProfile from '@kilocode/cloud-agent-profile';
 import type * as SandboxPlacementModule from './sandbox-placement.js';
+import type * as SessionAccessModule from './session-access.js';
 import type * as SessionIdentityModule from './session-identity.js';
 import { TRPCError } from '@trpc/server';
+import { fetchRequestHandler } from '@trpc/server/adapters/fetch';
 import { getHTTPStatusCodeFromError } from '@trpc/server/http';
 import {
   getSandboxAllocation,
@@ -9,6 +11,9 @@ import {
   sandboxAllocationSchema,
 } from '@kilocode/worker-utils/sandbox-allocation';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { INTERNAL_SERVICE_AUTHORIZATION_HEADER } from '@kilocode/worker-utils/internal-auth-observation';
+import { INTERNAL_PROCEDURES } from './internal-service-auth.js';
+import { serviceToken, stubKeySet, testSigner } from './internal-service-auth.test-fixture.js';
 import * as schemas from './router/schemas.js';
 
 const {
@@ -17,53 +22,103 @@ const {
   createCliSessionMock,
   deleteCliSessionMock,
   mergeProfileConfigurationMock,
+  mergeExplicitProfileConfigurationMock,
   getBuiltinAgentSettingsMock,
+  getCloudAgentUserSettingsMock,
   organizationMembershipLimitMock,
   assertKiloModelAvailableMock,
   getSandboxAllocationCandidatesMock,
   loadEnvironmentForSessionMock,
+  requireCurrentSessionAccessMock,
 } = vi.hoisted(() => ({
   generateSessionIdMock: vi.fn(() => 'workspace_12345678-1234-1234-1234-123456789abc'),
   selectControlPlaneSandboxMock: vi.fn(),
   createCliSessionMock: vi.fn().mockResolvedValue({ created: true }),
   deleteCliSessionMock: vi.fn().mockResolvedValue({ deleted: true }),
   mergeProfileConfigurationMock: vi.fn(),
+  mergeExplicitProfileConfigurationMock: vi.fn().mockResolvedValue({}),
   getBuiltinAgentSettingsMock: vi.fn().mockResolvedValue({}),
+  getCloudAgentUserSettingsMock: vi.fn().mockResolvedValue({
+    builtinAgents: {},
+    modelContextLimits: {},
+    webSearchPreference: 'default',
+    autoGit: { autoCommit: true, autoBranch: true },
+  }),
   organizationMembershipLimitMock: vi.fn(),
   assertKiloModelAvailableMock: vi.fn(),
   getSandboxAllocationCandidatesMock: vi.fn(),
   // Approved origins look up the repository environment; these tests have none.
   loadEnvironmentForSessionMock: vi.fn().mockResolvedValue({ status: 'none' }),
+  requireCurrentSessionAccessMock: vi.fn(),
 }));
+
+vi.mock('./session-access.js', async importOriginal => {
+  const actual = await importOriginal<typeof SessionAccessModule>();
+  requireCurrentSessionAccessMock.mockImplementation(actual.requireCurrentSessionAccess);
+  return { ...actual, requireCurrentSessionAccess: requireCurrentSessionAccessMock };
+});
 
 vi.mock('@kilocode/cloud-agent-profile', async importActual => {
   const actual = await importActual<typeof CloudAgentProfile>();
   return {
     ...actual,
     mergeProfileConfiguration: mergeProfileConfigurationMock,
+    mergeExplicitProfileConfiguration: mergeExplicitProfileConfigurationMock,
     getBuiltinAgentSettings: getBuiltinAgentSettingsMock,
+    getCloudAgentUserSettings: getCloudAgentUserSettingsMock,
     getSandboxAllocationCandidates: getSandboxAllocationCandidatesMock,
     loadEnvironmentForSession: loadEnvironmentForSessionMock,
   };
 });
 
-vi.mock('./db/pg.js', () => ({
-  getPgDb: vi.fn(() => ({
-    mockedDb: true,
-    select: vi.fn(() => ({
-      from: vi.fn(() => ({
-        where: vi.fn(() =>
-          Object.assign(Promise.resolve([]), { limit: organizationMembershipLimitMock })
-        ),
+vi.mock('./db/pg.js', () => {
+  const tableName = (table: unknown) =>
+    String((table as Record<symbol, unknown>)[Symbol.for('drizzle:Name')]);
+  return {
+    getPgDb: vi.fn(() => ({
+      mockedDb: true,
+      select: vi.fn(() => ({
+        from: vi.fn((table: unknown) => {
+          const where = vi.fn(() => {
+            if (tableName(table) === 'organizations') {
+              return { limit: vi.fn(async () => []) };
+            }
+            return Object.assign(Promise.resolve([]), {
+              limit: organizationMembershipLimitMock,
+              orderBy: vi.fn(() => ({ limit: vi.fn(async () => []) })),
+            });
+          });
+          return {
+            where,
+            innerJoin: vi.fn(() => ({ where })),
+            leftJoin: () => ({
+              where: () => ({
+                limit: async () => [
+                  {
+                    billingEntitlement: {
+                      created_at: '2020-01-01T00:00:00.000Z',
+                      free_trial_end_at: '2020-01-15T00:00:00.000Z',
+                      require_seats: true,
+                      settings: {},
+                    },
+                    latestSeatPurchaseStatus: 'active',
+                  },
+                ],
+              }),
+            }),
+          };
+        }),
       })),
     })),
-  })),
-}));
+  };
+});
 
-vi.mock('./telemetry/session-reports.js', () => ({
-  createCloudAgentSessionReport: vi.fn().mockResolvedValue(undefined),
-  recordCloudAgentSandboxIdentity: vi.fn().mockResolvedValue(undefined),
-  recordCloudAgentSessionFailure: vi.fn().mockResolvedValue(undefined),
+vi.mock('./telemetry/report-store.js', () => ({
+  createCloudAgentReportStore: () => ({
+    createSessionReport: vi.fn().mockResolvedValue(undefined),
+    recordSandboxIdentity: vi.fn().mockResolvedValue({ applied: true }),
+    recordSessionFailure: vi.fn().mockResolvedValue({ applied: true }),
+  }),
 }));
 
 vi.mock('./utils/kilo-session-id.js', () => ({
@@ -137,6 +192,7 @@ function createInternalApiContext(options: {
   requestInternalApiKey?: string | null;
   skipBalanceCheck?: boolean;
   doStub?: ReturnType<typeof createMockDOStub>;
+  getSessionStub?: (id: unknown) => ReturnType<typeof createMockDOStub>;
   getTokenForRepo?: ReturnType<typeof vi.fn>;
   getBitbucketToken?: ReturnType<typeof vi.fn>;
 }): TRPCContext {
@@ -177,10 +233,13 @@ function createInternalApiContext(options: {
     authToken: effectiveAuthToken,
     request: { headers } as Request,
     env: {
-      CONTAINER_USAGE_METER: { getBillingMode: vi.fn().mockResolvedValue('shadow') },
+      CONTAINER_USAGE_METER: {
+        getBillingMode: vi.fn().mockResolvedValue('shadow'),
+        getBillingPolicy: vi.fn().mockResolvedValue({ policy: 'shadow', admitted: false }),
+      },
       SANDBOX_SESSION: {
         idFromName: vi.fn((id: string) => ({ id })),
-        get: vi.fn(() => doStub),
+        get: options.getSessionStub ?? vi.fn(() => doStub),
       } as unknown as TRPCContext['env']['SANDBOX_SESSION'],
       SESSION_INGEST: {
         fetch: vi.fn(),
@@ -252,7 +311,12 @@ describe('sandbox selection Worker API', () => {
   const isRetiredAllocation = (allocation: string | { provider: unknown }) => {
     const decoded =
       typeof allocation === 'string' ? allocation : getSandboxAllocation(allocation as never);
-    return decoded === 'cloudflare-shared' || decoded === 'isolated-standard';
+    return (
+      decoded === 'cloudflare-shared' ||
+      decoded === 'isolated-standard' ||
+      decoded === 'vercel-small' ||
+      decoded === 'vercel-large'
+    );
   };
 
   beforeEach(() => {
@@ -260,7 +324,14 @@ describe('sandbox selection Worker API', () => {
     selectControlPlaneSandboxMock.mockReset();
     organizationMembershipLimitMock.mockResolvedValue([{ id: 'membership' }]);
     mergeProfileConfigurationMock.mockResolvedValue({});
+    mergeExplicitProfileConfigurationMock.mockResolvedValue({});
     getBuiltinAgentSettingsMock.mockResolvedValue({});
+    getCloudAgentUserSettingsMock.mockResolvedValue({
+      builtinAgents: {},
+      modelContextLimits: {},
+      webSearchPreference: 'default',
+      autoGit: { autoCommit: true, autoBranch: true },
+    });
     assertKiloModelAvailableMock.mockResolvedValue(undefined);
     getSandboxAllocationCandidatesMock.mockResolvedValue({});
   });
@@ -443,6 +514,57 @@ describe('sandbox selection Worker API', () => {
     }
   );
 
+  it('admits a code-review prepare from the verified code-review workload', async () => {
+    const signer = await testSigner();
+    stubKeySet(signer);
+    try {
+      const service = await serviceToken(signer, {
+        scope: INTERNAL_PROCEDURES.prepareSession.scope,
+        workload: 'kilo-code-review-worker',
+      });
+      const doStub = createMockDOStub();
+      const ctx = createInternalApiContext({
+        doStub,
+        skipBalanceCheck: true,
+        requestInternalApiKey: null,
+      });
+      ctx.request = new Request('https://worker.test/trpc/prepareSession', {
+        headers: { [INTERNAL_SERVICE_AUTHORIZATION_HEADER]: service },
+      });
+      Object.assign(ctx.env, {
+        ENVIRONMENT: 'production',
+        STS_ENVIRONMENT: 'production',
+        SANDBOX_SELECTION_IDS: orgId,
+      });
+      generateSessionIdMock.mockReturnValue('workspace_12345678-1234-1234-1234-123456789abc');
+
+      // The Kilo-hosted size is not a review choice, so the prepare is admitted
+      // and the review registers on the dedicated default. A BYOC choice is
+      // covered by the ledger tests.
+      await appRouter.createCaller(ctx).prepareSession({
+        ...prepareInput,
+        sandboxAllocation: 'cloudflare-containers-standard-3',
+        createdOnPlatform: 'code-review',
+      });
+
+      expect(doStub.registerSessionFromMetadata).toHaveBeenCalledWith(
+        expect.objectContaining({
+          metadata: expect.objectContaining({
+            identity: expect.objectContaining({ createdOnPlatform: 'code-review' }),
+            workspace: expect.objectContaining({
+              sandboxKind: 'code-review',
+              sandboxProvider: 'cloudflare-containers',
+            }),
+          }),
+        })
+      );
+      const registered = doStub.registerSessionFromMetadata.mock.calls.at(-1)?.[0]?.metadata;
+      expect(registered?.workspace?.sandboxAllocation).toBeUndefined();
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
   it.each(['*', 'test-user-123'] as const)(
     'authorizes personal Cloudflare allocation when SANDBOX_SELECTION_IDS is %s',
     async allowlist => {
@@ -500,34 +622,6 @@ describe('sandbox selection Worker API', () => {
       expect(generateSessionIdMock).not.toHaveBeenCalled();
       expect(selectControlPlaneSandboxMock).not.toHaveBeenCalled();
       expect(createCliSessionMock).not.toHaveBeenCalled();
-    }
-  );
-
-  it.each(['small', 'large'] as const)(
-    'rejects BYOC %s before allocation side effects',
-    async instanceType => {
-      const ctx = createInternalApiContext({ skipBalanceCheck: true });
-      ctx.env.SANDBOX_SELECTION_IDS = orgId;
-      const caller = appRouter.createCaller(ctx);
-      const sandboxAllocation = {
-        provider: { id: 'vercel', account: 'byoc' },
-        instanceType,
-      } as const;
-      await expect(
-        caller.prepareSession({ ...prepareInput, sandboxAllocation })
-      ).rejects.toMatchObject({
-        code: 'BAD_REQUEST',
-        message: expect.stringContaining('BYOC'),
-      });
-      await expect(
-        caller.start({ ...startInput, runtime: { sandboxAllocation } })
-      ).rejects.toMatchObject({
-        code: 'BAD_REQUEST',
-        message: expect.stringContaining('BYOC'),
-      });
-      expect(mergeProfileConfigurationMock).not.toHaveBeenCalled();
-      expect(createCliSessionMock).not.toHaveBeenCalled();
-      expect(selectControlPlaneSandboxMock).not.toHaveBeenCalled();
     }
   );
 
@@ -608,6 +702,7 @@ describe('prepareSession endpoint', () => {
   beforeEach(() => {
     vi.clearAllMocks();
     selectControlPlaneSandboxMock.mockReset();
+    getSandboxAllocationCandidatesMock.mockResolvedValue({});
     generateSessionIdMock.mockReturnValue('workspace_12345678-1234-1234-1234-123456789abc');
     createCliSessionMock.mockResolvedValue({ created: true });
     deleteCliSessionMock.mockResolvedValue({ deleted: true });
@@ -769,7 +864,7 @@ describe('prepareSession endpoint', () => {
       setupCommands: ['pnpm install'],
     });
 
-    expect(mergeProfileConfigurationMock).toHaveBeenCalledWith(
+    expect(mergeExplicitProfileConfigurationMock).toHaveBeenCalledWith(
       expect.anything(),
       expect.objectContaining({
         profileId,
@@ -777,6 +872,7 @@ describe('prepareSession endpoint', () => {
         setupCommands: ['pnpm install'],
       })
     );
+    expect(mergeProfileConfigurationMock).not.toHaveBeenCalled();
   });
 
   it('registers full lazy-prep metadata in one DO call', async () => {
@@ -881,7 +977,8 @@ describe('prepareSession endpoint', () => {
   });
 
   it('persists the resolved profile id on the created session, not the requested one', async () => {
-    mergeProfileConfigurationMock.mockResolvedValue({ resolvedProfileId: 'profile-abc123' });
+    const resolvedProfileId = crypto.randomUUID();
+    mergeProfileConfigurationMock.mockResolvedValue({ resolvedProfileId });
     const doStub = createMockDOStub();
     const caller = appRouter.createCaller(createInternalApiContext({ doStub }));
 
@@ -900,7 +997,7 @@ describe('prepareSession endpoint', () => {
         cloudAgentSessionId: expect.any(String),
         kiloUserId: 'test-user-123',
         organizationId: undefined,
-        profileId: 'profile-abc123',
+        profileId: resolvedProfileId,
         createdOnPlatform: 'cloud-agent-web',
         title: expect.stringMatching(/^New session - /),
         gitUrl: 'https://github.com/acme/repo',
@@ -1068,7 +1165,7 @@ describe('prepareSession endpoint', () => {
     ).not.toHaveProperty('token');
   });
 
-  it('persists only generic Bitbucket repository identity after access preflight', async () => {
+  it('persists the trusted Bitbucket review target after repository access preflight', async () => {
     const doStub = createMockDOStub();
     const getBitbucketToken = vi
       .fn()
@@ -1128,6 +1225,10 @@ describe('prepareSession endpoint', () => {
             workspaceUuid: '123e4567-e89b-12d3-a456-426614174020',
             repositoryUuid: '123e4567-e89b-12d3-a456-426614174021',
             bitbucketIntegrationId: integrationId,
+            reviewTarget: {
+              pullRequestId: 42,
+              expectedHeadSha: '0123456789abcdef0123456789abcdef01234567',
+            },
             upstreamBranch: 'feature/bitbucket',
           }),
         }),
@@ -1250,7 +1351,10 @@ describe('prepareSession endpoint', () => {
     expect(doStub.createSessionWithInitialAdmission).toHaveBeenCalledWith(
       expect.objectContaining({
         metadata: expect.objectContaining({
-          identity: expect.objectContaining({ billingOrigin: 'cloud-agent' }),
+          identity: expect.objectContaining({
+            billingOrigin: 'cloud-agent',
+            createdOnPlatform: undefined,
+          }),
         }),
       })
     );
@@ -1555,7 +1659,10 @@ describe('prepareSession endpoint', () => {
         model: 'claude-3',
         githubRepo: 'acme/repo',
       })
-    ).rejects.toThrow('unknown registration outcome');
+    ).rejects.toMatchObject({
+      code: 'SERVICE_UNAVAILABLE',
+      message: 'Session registration could not be confirmed.',
+    });
   });
 
   it('attempts best-effort ownership-row compensation on explicit registration rejection', async () => {
@@ -1604,46 +1711,172 @@ describe('prepareSession endpoint', () => {
     expect(deleteCliSessionMock).toHaveBeenCalled();
   });
 
-  it('retries idempotent registration without compensating an unknown committed state', async () => {
-    const retryableError = Object.assign(new Error('registration response lost'), {
-      retryable: true,
-    });
-    const registerSessionFromMetadata = vi.fn().mockRejectedValue(retryableError);
+  const splitInput = {
+    prompt: 'Initial prompt',
+    mode: 'code',
+    model: 'test/model',
+    githubRepo: 'o/r',
+  } as const;
+  const deploymentReset = new Error('Durable Object reset because its code was updated.');
+  const transientInternalError = Object.assign(new Error('internal error; reference = synthetic'), {
+    retryable: true,
+  });
+  const unconfirmedRegistration = {
+    code: 'SERVICE_UNAVAILABLE',
+    message: 'Session registration could not be confirmed.',
+  };
+
+  it.each([deploymentReset, transientInternalError])(
+    'replays registration on a fresh stub for the same allocation after %s',
+    async error => {
+      const first = createMockDOStub({
+        registerSessionFromMetadata: vi.fn().mockRejectedValue(error),
+      });
+      const replay = createMockDOStub();
+      const getSessionStub = vi.fn().mockReturnValueOnce(first).mockReturnValueOnce(replay);
+      const caller = appRouter.createCaller(createInternalApiContext({ getSessionStub }));
+
+      await expect(caller.prepareSession(splitInput)).resolves.toHaveProperty(
+        'cloudAgentSessionId'
+      );
+      expect(getSessionStub).toHaveBeenCalledTimes(2);
+      expect(getSessionStub.mock.calls[1]).toEqual(getSessionStub.mock.calls[0]);
+      expect(first.registerSessionFromMetadata).toHaveBeenCalledOnce();
+      expect(
+        first.registerSessionFromMetadata.mock.calls[0]?.[0].metadata.initialMessage
+      ).toMatchObject({
+        id: expect.stringMatching(/^msg_/),
+        prompt: splitInput.prompt,
+      });
+      expect(replay.registerSessionFromMetadata).toHaveBeenCalledOnce();
+      expect(replay.registerSessionFromMetadata.mock.calls[0]?.[0]).toBe(
+        first.registerSessionFromMetadata.mock.calls[0]?.[0]
+      );
+      expect(createCliSessionMock).toHaveBeenCalledOnce();
+      expect(selectControlPlaneSandboxMock).toHaveBeenCalledOnce();
+      expect(deleteCliSessionMock).not.toHaveBeenCalled();
+    }
+  );
+
+  it.each(['rejection', 'platform error'])(
+    'returns an unconfirmed, non-retryable HTTP 503 after a replay %s',
+    async outcome => {
+      const registerSessionFromMetadata = vi.fn().mockRejectedValueOnce(transientInternalError);
+      if (outcome === 'rejection') {
+        registerSessionFromMetadata.mockResolvedValueOnce({ success: false, error: 'Rejected' });
+      } else {
+        // A platform reset outside the replay-safe set ends the attempt instead of replaying.
+        registerSessionFromMetadata.mockRejectedValue(
+          new Error('Durable Object exceeded its CPU time limit and was reset.')
+        );
+      }
+      const ctx = createInternalApiContext({
+        doStub: createMockDOStub({ registerSessionFromMetadata }),
+      });
+      const response = await fetchRequestHandler({
+        endpoint: '/trpc',
+        req: new Request('https://example.com/trpc/prepareSession', {
+          method: 'POST',
+          headers: { 'content-type': 'application/json' },
+          body: JSON.stringify(splitInput),
+        }),
+        router: appRouter,
+        createContext: () => ctx,
+      });
+      expect(response.status).toBe(503);
+      expect(await response.json()).toMatchObject({
+        error: {
+          message: unconfirmedRegistration.message,
+          data: {
+            code: unconfirmedRegistration.code,
+            clientError: { retryable: false },
+          },
+        },
+      });
+      expect(registerSessionFromMetadata).toHaveBeenCalledTimes(2);
+      expect(createCliSessionMock).toHaveBeenCalledOnce();
+      expect(deleteCliSessionMock).not.toHaveBeenCalled();
+    }
+  );
+
+  it('stops waiting at the 500 ms deadline without removing ownership', async () => {
+    const firstStarted = Promise.withResolvers<void>();
+    const registerSessionFromMetadata = vi
+      .fn()
+      .mockImplementationOnce(async () => {
+        vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] });
+        firstStarted.resolve();
+        throw deploymentReset;
+      })
+      .mockImplementationOnce(() => new Promise(() => {}));
     const caller = appRouter.createCaller(
       createInternalApiContext({ doStub: createMockDOStub({ registerSessionFromMetadata }) })
     );
+    const outcome = caller.prepareSession(splitInput).catch((error: unknown) => error);
 
-    await expect(
-      caller.prepareSession({
-        prompt: 'Test prompt',
-        mode: 'code',
-        model: 'claude-3',
-        githubRepo: 'acme/repo',
-      })
-    ).rejects.toThrow('registration response lost');
+    try {
+      await firstStarted.promise;
+      await vi.advanceTimersByTimeAsync(499);
+      expect(registerSessionFromMetadata).toHaveBeenCalledTimes(2);
+      await vi.advanceTimersByTimeAsync(1);
+      expect(await outcome).toMatchObject(unconfirmedRegistration);
+      expect(deleteCliSessionMock).not.toHaveBeenCalled();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
 
-    expect(registerSessionFromMetadata).toHaveBeenCalledTimes(3);
+  it.each([
+    'Durable Object is overloaded. Too many requests queued.',
+    'Durable Object exceeded its CPU time limit and was reset.',
+    "Durable Object's isolate exceeded its memory limit and was reset.",
+    'Durable Object storage operation exceeded timeout which caused object to be reset.',
+    'internal error',
+  ])('does not replay %s even with the retry flag', async message => {
+    const registerSessionFromMetadata = vi
+      .fn()
+      .mockRejectedValue(
+        Object.assign(new Error(message), { retryable: true, durableObjectReset: true })
+      );
+    const caller = appRouter.createCaller(
+      createInternalApiContext({ doStub: createMockDOStub({ registerSessionFromMetadata }) })
+    );
+    await expect(caller.prepareSession(splitInput)).rejects.toMatchObject(unconfirmedRegistration);
+    expect(registerSessionFromMetadata).toHaveBeenCalledOnce();
     expect(deleteCliSessionMock).not.toHaveBeenCalled();
   });
 
-  it('retains ownership state when registration outcome remains unknown', async () => {
+  it('does not replay an opaque internal error without the retry flag', async () => {
     const registerSessionFromMetadata = vi
       .fn()
-      .mockRejectedValue(new Error('unknown registration outcome'));
+      .mockRejectedValue(new Error(transientInternalError.message));
     const caller = appRouter.createCaller(
       createInternalApiContext({ doStub: createMockDOStub({ registerSessionFromMetadata }) })
     );
 
-    await expect(
-      caller.prepareSession({
-        prompt: 'Test prompt',
-        mode: 'code',
-        model: 'claude-3',
-        githubRepo: 'acme/repo',
-      })
-    ).rejects.toThrow('unknown registration outcome');
+    await expect(caller.prepareSession(splitInput)).rejects.toMatchObject(unconfirmedRegistration);
+    expect(registerSessionFromMetadata).toHaveBeenCalledOnce();
+    expect(deleteCliSessionMock).not.toHaveBeenCalled();
+  });
 
-    expect(registerSessionFromMetadata).toHaveBeenCalledTimes(1);
+  it('does not replay after the caller cancels', async () => {
+    const abort = new AbortController();
+    const registerSessionFromMetadata = vi.fn().mockImplementationOnce(async () => {
+      abort.abort();
+      throw deploymentReset;
+    });
+    const ctx = createInternalApiContext({
+      doStub: createMockDOStub({ registerSessionFromMetadata }),
+    });
+    ctx.request = new Request('https://example.com/trpc/prepareSession', {
+      headers: ctx.request.headers,
+      signal: abort.signal,
+    });
+
+    await expect(appRouter.createCaller(ctx).prepareSession(splitInput)).rejects.toMatchObject(
+      unconfirmedRegistration
+    );
+    expect(registerSessionFromMetadata).toHaveBeenCalledOnce();
     expect(deleteCliSessionMock).not.toHaveBeenCalled();
   });
 });
@@ -1652,6 +1885,7 @@ describe('start endpoint', () => {
   beforeEach(() => {
     vi.clearAllMocks();
     selectControlPlaneSandboxMock.mockReset();
+    getSandboxAllocationCandidatesMock.mockResolvedValue({});
     generateSessionIdMock.mockReturnValue('workspace_12345678-1234-1234-1234-123456789abc');
     createCliSessionMock.mockResolvedValue({ created: true });
     deleteCliSessionMock.mockResolvedValue({ deleted: true });
@@ -1869,29 +2103,39 @@ describe('start endpoint', () => {
     );
   });
 
-  it.each(['cloud-agent-web', 'slack'])(
-    'resolves implicit profiles for approved grouped %s start',
-    async origin => {
-      const caller = appRouter.createCaller(createInternalApiContext({}));
+  it('resolves implicit profiles for approved grouped cloud-agent-web start', async () => {
+    const caller = appRouter.createCaller(createInternalApiContext({}));
 
-      await caller.start({
-        message: { prompt: 'Approved start' },
-        agent: { mode: 'code', model: 'anthropic/claude-sonnet-4-20250514' },
-        repository: { type: 'github', repo: 'acme/repo' },
-        options: { createdOnPlatform: origin },
-      });
+    await caller.start({
+      message: { prompt: 'Approved start' },
+      agent: { mode: 'code', model: 'anthropic/claude-sonnet-4-20250514' },
+      repository: { type: 'github', repo: 'acme/repo' },
+      options: { createdOnPlatform: 'cloud-agent-web' },
+    });
 
-      expect(mergeProfileConfigurationMock).toHaveBeenCalledWith(
-        expect.anything(),
-        expect.objectContaining({
-          profileId: undefined,
-          owner: { type: 'user', id: 'test-user-123' },
-          repoFullName: 'acme/repo',
-          platform: 'github',
-        })
-      );
-    }
-  );
+    expect(mergeProfileConfigurationMock).toHaveBeenCalledWith(
+      expect.anything(),
+      expect.objectContaining({
+        profileId: undefined,
+        owner: { type: 'user', id: 'test-user-123' },
+        repoFullName: 'acme/repo',
+        platform: 'github',
+      })
+    );
+  });
+
+  it('strips internal automation origins from public start', async () => {
+    const caller = appRouter.createCaller(createInternalApiContext({}));
+
+    await caller.start({
+      message: { prompt: 'Forged origin start' },
+      agent: { mode: 'code', model: 'anthropic/claude-sonnet-4-20250514' },
+      repository: { type: 'github', repo: 'acme/repo' },
+      options: { createdOnPlatform: 'slack' },
+    });
+
+    expect(mergeProfileConfigurationMock).not.toHaveBeenCalled();
+  });
 
   it('passes resolved profile output into grouped start registration', async () => {
     const runtimeAgent = {
@@ -1956,7 +2200,7 @@ describe('start endpoint', () => {
     ).rejects.toThrow('admission failed');
   });
 
-  it('preserves an unknown Durable Object outcome', async () => {
+  it('reports unconfirmed admission when the Durable Object outcome is unknown', async () => {
     const doStub = createMockDOStub({
       createSessionWithInitialAdmission: vi.fn().mockRejectedValue(new Error('rpc unavailable')),
     });
@@ -1968,7 +2212,11 @@ describe('start endpoint', () => {
         agent: { mode: 'code', model: 'anthropic/claude-sonnet-4-20250514' },
         repository: { type: 'github', repo: 'acme/repo' },
       })
-    ).rejects.toThrow('rpc unavailable');
+    ).rejects.toMatchObject({
+      code: 'SERVICE_UNAVAILABLE',
+      message: 'Initial session admission could not be confirmed',
+      cause: expect.objectContaining({ retryable: false }),
+    });
   });
 
   it('resolves organization profile defaults for an authorized member', async () => {
@@ -1995,7 +2243,7 @@ describe('start endpoint', () => {
     expect(createCliSessionMock).toHaveBeenCalled();
   });
 
-  it('resolves implicit profiles for grouped GitHub starts', async () => {
+  it('does not resolve implicit profiles for a forged GitHub automation origin', async () => {
     const caller = appRouter.createCaller(createInternalApiContext({}));
 
     await caller.start({
@@ -2005,14 +2253,7 @@ describe('start endpoint', () => {
       options: { createdOnPlatform: 'github' },
     });
 
-    expect(mergeProfileConfigurationMock).toHaveBeenCalledWith(
-      expect.anything(),
-      expect.objectContaining({
-        profileId: undefined,
-        repoFullName: 'acme/repo',
-        platform: 'github',
-      })
-    );
+    expect(mergeProfileConfigurationMock).not.toHaveBeenCalled();
   });
 
   it('does not resolve implicit profiles for grouped non-approved starts', async () => {
@@ -2186,54 +2427,6 @@ describe('start endpoint', () => {
     ).rejects.toThrow('metadata invalid');
   });
 
-  it('ignores retired platform Vercel enrollment configuration', async () => {
-    const doStub = createMockDOStub();
-    const context = createInternalApiContext({ doStub });
-    Object.assign(context.env, {
-      VERCEL_TOKEN: 'private-vercel-token',
-      VERCEL_TEAM_ID: 'team-id',
-      VERCEL_PROJECT_ID: 'project-id',
-      VERCEL_SANDBOX_SNAPSHOT_ID: 'snapshot-id',
-      VERCEL_SANDBOX_RUNTIME_BUILD_ID: 'runtime-build-id',
-      VERCEL_SANDBOX_RUNTIME: 'node24',
-      VERCEL_SANDBOX_INITIAL_TIMEOUT_MS: '300000',
-      VERCEL_SANDBOX_EXTEND_DURATION_MS: '600000',
-    });
-    const caller = appRouter.createCaller(context);
-
-    await caller.start({
-      message: { prompt: 'Use the enrolled provider' },
-      agent: { mode: 'code', model: 'anthropic/claude-sonnet-4-20250514' },
-      repository: { type: 'github', repo: 'acme/repo' },
-      options: { kilocodeOrganizationId: 'f47ac10b-58cc-4372-a567-0e02b2c3d479' },
-    });
-
-    expect(selectControlPlaneSandboxMock).toHaveBeenCalledWith(
-      expect.objectContaining({
-        sessionId: 'workspace_12345678-1234-1234-1234-123456789abc',
-        orgId: 'f47ac10b-58cc-4372-a567-0e02b2c3d479',
-        env: expect.objectContaining({
-          VERCEL_TOKEN: 'private-vercel-token',
-          VERCEL_SANDBOX_SNAPSHOT_ID: 'snapshot-id',
-          VERCEL_SANDBOX_RUNTIME_BUILD_ID: 'runtime-build-id',
-        }),
-      })
-    );
-    expect(doStub.createSessionWithInitialAdmission).toHaveBeenCalledWith(
-      expect.objectContaining({
-        metadata: expect.objectContaining({
-          workspace: expect.objectContaining({
-            sandboxId: expect.stringMatching(/^sbx-/),
-            sandboxProvider: 'cloudflare-containers',
-          }),
-        }),
-      })
-    );
-    expect(JSON.stringify(doStub.createSessionWithInitialAdmission.mock.calls)).not.toContain(
-      'private-vercel-token'
-    );
-  });
-
   it('compensates the ownership row when grouped Durable Object admission fails', async () => {
     const doStub = createMockDOStub({
       createSessionWithInitialAdmission: vi
@@ -2289,9 +2482,100 @@ describe('start endpoint', () => {
         agent: { mode: 'code', model: 'anthropic/claude-sonnet-4-20250514' },
         repository: { type: 'github', repo: 'acme/repo' },
       })
-    ).rejects.toThrow('rpc unavailable');
+    ).rejects.toMatchObject({ code: 'SERVICE_UNAVAILABLE' });
 
+    expect(doStub.createSessionWithInitialAdmission).toHaveBeenCalledOnce();
     expect(deleteCliSessionMock).not.toHaveBeenCalled();
+  });
+
+  it('does not dispatch initial admission for a pre-aborted start request', async () => {
+    const abort = new AbortController();
+    abort.abort();
+    const doStub = createMockDOStub();
+    const ctx = createInternalApiContext({ doStub });
+    ctx.request = new Request('https://example.com/trpc/start', {
+      headers: ctx.request.headers,
+      signal: abort.signal,
+    });
+
+    await expect(
+      appRouter.createCaller(ctx).start({
+        message: { prompt: 'Already cancelled before admission' },
+        agent: { mode: 'code', model: 'anthropic/claude-sonnet-4-20250514' },
+        repository: { type: 'github', repo: 'acme/repo' },
+      })
+    ).rejects.toMatchObject({
+      code: 'SERVICE_UNAVAILABLE',
+      message: 'Initial session admission could not be confirmed',
+      cause: expect.objectContaining({ retryable: false }),
+    });
+
+    expect(doStub.createSessionWithInitialAdmission).not.toHaveBeenCalled();
+    expect(createCliSessionMock).toHaveBeenCalledOnce();
+    expect(deleteCliSessionMock).not.toHaveBeenCalled();
+  });
+
+  it('bounds a stalled grouped admission and retains ownership after a late commit', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] });
+    try {
+      const dispatched = Promise.withResolvers<void>();
+      const hung = Promise.withResolvers<unknown>();
+      const createSessionWithInitialAdmission = vi.fn(() => {
+        dispatched.resolve();
+        return hung.promise;
+      });
+      const doStub = createMockDOStub({ createSessionWithInitialAdmission });
+      const caller = appRouter.createCaller(createInternalApiContext({ doStub }));
+      let settled = false;
+      const outcome = caller
+        .start({
+          message: { prompt: 'Stalled admission' },
+          agent: { mode: 'code', model: 'anthropic/claude-sonnet-4-20250514' },
+          repository: { type: 'github', repo: 'acme/repo' },
+        })
+        .then(
+          value => {
+            settled = true;
+            return { status: 'fulfilled' as const, value };
+          },
+          error => {
+            settled = true;
+            return { status: 'rejected' as const, error };
+          }
+        );
+
+      await dispatched.promise;
+      await vi.advanceTimersByTimeAsync(29_999);
+      expect(settled).toBe(false);
+      expect(createSessionWithInitialAdmission).toHaveBeenCalledOnce();
+
+      await vi.advanceTimersByTimeAsync(1);
+      await expect(outcome).resolves.toMatchObject({
+        status: 'rejected',
+        error: {
+          code: 'SERVICE_UNAVAILABLE',
+          message: 'Initial session admission could not be confirmed',
+          cause: expect.objectContaining({ retryable: false }),
+        },
+      });
+      expect(createSessionWithInitialAdmission).toHaveBeenCalledOnce();
+      expect(createCliSessionMock).toHaveBeenCalledOnce();
+      expect(deleteCliSessionMock).not.toHaveBeenCalled();
+      expect(vi.getTimerCount()).toBe(0);
+
+      hung.resolve({
+        success: true,
+        outcome: 'queued',
+        compatibilityDelivery: 'queued',
+        messageId: 'msg_018f1e2d3c4bAbCdEfGhIjKlMn',
+      });
+      await Promise.resolve();
+      await vi.advanceTimersByTimeAsync(2_000);
+      expect(createSessionWithInitialAdmission).toHaveBeenCalledOnce();
+      expect(deleteCliSessionMock).not.toHaveBeenCalled();
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it('rejects callbackTarget options before session registration or queueing', async () => {
@@ -2325,6 +2609,7 @@ describe('start endpoint', () => {
 describe('updateSession endpoint', () => {
   beforeEach(() => {
     vi.clearAllMocks();
+    requireCurrentSessionAccessMock.mockResolvedValueOnce({});
   });
 
   it('updates callbackTarget only', async () => {
@@ -2410,5 +2695,29 @@ describe('schema validation', () => {
         mode: 'plan',
       }).success
     ).toBe(false);
+  });
+});
+
+describe('prepareSession code-review allocation provenance', () => {
+  const orgId = '00000000-0000-4000-8000-000000000101';
+
+  it('rejects an allocation with code-review origin from a public caller', async () => {
+    const caller = appRouter.createCaller(createInternalApiContext({ skipBalanceCheck: true }));
+
+    await expect(
+      caller.prepareSession({
+        prompt: 'Test prompt',
+        mode: 'code',
+        model: 'claude-3',
+        githubRepo: 'acme/repo',
+        kilocodeOrganizationId: orgId,
+        sandboxAllocation: 'cloudflare-containers-standard-3',
+        createdOnPlatform: 'code-review',
+      })
+    ).rejects.toMatchObject({
+      code: 'BAD_REQUEST',
+      message: 'Sandbox allocation cannot be combined with code review',
+    });
+    expect(createCliSessionMock).not.toHaveBeenCalled();
   });
 });

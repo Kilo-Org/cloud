@@ -1,12 +1,15 @@
 import { z } from 'zod';
-import { sessionIdSchema as kiloSessionIdSchema } from '@kilocode/session-ingest-contracts';
+import {
+  runtimeHarnessSchema,
+  sessionIdSchema as kiloSessionIdSchema,
+} from '@kilocode/session-ingest-contracts';
 import {
   CloudAgentFailureCodeSchema,
   CloudAgentFailureReasonSchema,
   CloudAgentFailureResponsibilitySchema,
   CloudAgentFailureStageSchema,
   WorkspaceFailureSubtypeSchema,
-} from './cloud-agent-failure.js';
+} from './cloud-agent-failure';
 
 export const CloudAgentRunStatuses = [
   'queued',
@@ -27,6 +30,7 @@ export const CloudAgentRunFailureClassifications = [
   { failureStage: 'pre_dispatch', failureCode: 'payment_required' },
   { failureStage: 'pre_dispatch', failureCode: 'admission_billing_unavailable' },
   { failureStage: 'pre_dispatch', failureCode: 'container_limit_reached' },
+  { failureStage: 'pre_dispatch', failureCode: 'compute_account_limit_reached' },
   { failureStage: 'pre_dispatch', failureCode: 'account_blocked' },
   { failureStage: 'pre_dispatch', failureCode: 'delivery_failure_unknown' },
   { failureStage: 'post_dispatch_no_activity', failureCode: 'wrapper_disconnected' },
@@ -67,7 +71,7 @@ export const CloudAgentRunContainerSchema = z
     snapshotId: OperationalIdentifierSchema.optional(),
     runtimeBuildId: OperationalIdentifierSchema.optional(),
     startSource: z.enum(['image', 'snapshot']).optional(),
-    runtimeHarness: z.enum(['kilo', 'kilo2']).optional(),
+    runtimeHarness: runtimeHarnessSchema.optional(),
   })
   .strict();
 
@@ -103,7 +107,7 @@ const CloudAgentQueueSessionIdentitySchema = z
     }
   });
 
-const CloudAgentFailedRunDiagnosticSchema = z
+export const CloudAgentFailedRunDiagnosticSchema = z
   .object({
     errorMessageRedacted: z.string().min(1).max(MAX_DIAGNOSTIC_MESSAGE_LENGTH),
     errorExpiresAt: IsoTimestampSchema,

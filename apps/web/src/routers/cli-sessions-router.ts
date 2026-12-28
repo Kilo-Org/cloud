@@ -2,49 +2,69 @@ import 'server-only';
 import { baseProcedure, createTRPCRouter } from '@kilocode/web-shared/lib/trpc/init';
 import * as z from 'zod';
 import { db } from '@kilocode/web-shared/lib/drizzle';
-import {
-  eq,
-  and,
-  desc,
-  lt,
-  or,
-  ilike,
-  sql,
-  isNull,
-  notInArray,
-  inArray,
-  type SQL,
-} from 'drizzle-orm';
+import { eq, and, desc, lt, or, ilike, sql, isNull, type SQL } from 'drizzle-orm';
 import { TRPCError } from '@trpc/server';
 import { isValidGitUrl, sanitizeGitUrl } from '@kilocode/worker-utils/git-url';
-import { cliSessions, sharedCliSessions, type CliSession } from '@kilocode/db/schema';
+import {
+  DEFAULT_SESSION_SORT,
+  timestampSessionSortBySchema,
+} from '@kilocode/session-ingest-contracts';
+import {
+  app_reported_messages,
+  cliSessions,
+  sharedCliSessions,
+  type CliSession,
+} from '@kilocode/db/schema';
 import { CliSessionSharedState } from '@/types/cli-session-shared-state';
 import {
   generateSignedUrls,
   deleteBlobs,
   getBlobContent,
   type FolderName,
-  type FileName,
 } from '@/lib/r2/cli-sessions';
+import { escapeLikePattern } from '@/lib/sql-like';
 import {
   blobUrlColumns,
   copySessionBlobs,
-  deleteSharedSessionCopyRow,
+  deleteShareBlobsWithRetry,
   discardReservedFork,
+  presentSessionBlobTypes,
   publishSharedSessionCopy,
   reserveForkedSession,
   sessionBlobRefs,
   sharedSessionCopyColumns,
+  sharedSessionCopyIds,
   sharedSessionCurrentCopyId,
   sharedSessionCurrentCopyIds,
   withOwnerCopyTurn,
   type CopiedSessionBlobUrls,
 } from '@/lib/cli-sessions/session-copies';
-import { ensureOrganizationAccess } from '@kilocode/web-shared/routers/organizations/utils';
+import {
+  assertSignedOrganizationScope,
+  ensureOrganizationAccess,
+} from '@kilocode/web-shared/routers/organizations/utils';
+import {
+  resolveAccessibleOrganizationIds,
+  tenantCondition,
+  type AccessibleOrganizationsContext,
+} from './accessible-organizations';
+import {
+  verifyOrgOwnsSessionV2ByCloudAgentId,
+  verifyUserOwnsSessionV2ByCloudAgentId,
+} from '@/lib/cloud-agent/session-ownership';
 import { getCodeReviewById } from '@/lib/code-reviews/db/code-reviews';
-import { KNOWN_PLATFORMS } from '@kilocode/app-shared/platforms';
-
-const PAGE_SIZE = 10;
+import { errorExceptInTest } from '@kilocode/web-shared/lib/utils.server';
+import {
+  createdOnPlatformCondition,
+  createdOnPlatformField,
+  createdOnPlatformFilter,
+  gitUrlCondition,
+  gitUrlFilter,
+  sessionListLimitSchema,
+  sessionSearchLimitSchema,
+  sessionSearchOffsetSchema,
+  sessionSearchStringSchema,
+} from './session-filters';
 
 const commonSessionFields = {
   session_id: cliSessions.session_id,
@@ -83,8 +103,6 @@ const gitUrlField = z
   .transform(url => (isValidGitUrl(url) ? sanitizeGitUrl(url) : undefined))
   .optional();
 
-const createdOnPlatformField = z.string().min(1).max(100);
-
 const lastModeField = z.string().min(1).max(200).nullable().optional();
 
 const lastModelField = z.string().min(1).max(200).nullable().optional();
@@ -95,20 +113,87 @@ const sessionIdField = z.uuid();
 
 const cloudAgentSessionIdField = z.string().min(1).max(255);
 
+// Portable flag-free patterns shared verbatim by Zod and the generated MCP JSON Schema:
+// valid Gregorian UTC ISO 8601 datetime excluding year 0000 (which PostgreSQL rejects on
+// timestamptz cast), paired with the same RFC 9562 / nil / max UUID grammar as `z.uuid()`.
+const NON_ZERO_YEAR_SOURCE = '(?:[1-9]\\d{3}|0[1-9]\\d{2}|00[1-9]\\d|000[1-9])';
+const NON_ZERO_LEAP_YEAR_SOURCE =
+  '(?:\\d\\d(?:[2468][048]|[13579][26]|0[48])|(?:[2468][048]|[13579][26]|0[48])00)';
+const UTC_ISO_DATETIME_SOURCE = `(?:${NON_ZERO_LEAP_YEAR_SOURCE}-02-29|${NON_ZERO_YEAR_SOURCE}-(?:(?:0[13578]|1[02])-(?:0[1-9]|[12]\\d|3[01])|(?:0[469]|11)-(?:0[1-9]|[12]\\d|30)|02-(?:0[1-9]|1\\d|2[0-8])))T(?:[01]\\d|2[0-3]):[0-5]\\d:[0-5]\\d(?:\\.\\d+)?Z`;
+const UUID_SOURCE =
+  '(?:[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)';
+
+const LEGACY_LIST_CURSOR_PATTERN = new RegExp(`^${UTC_ISO_DATETIME_SOURCE}$`);
+const COMPOSITE_LIST_CURSOR_PATTERN = new RegExp(`^${UTC_ISO_DATETIME_SOURCE}\\|${UUID_SOURCE}$`);
+
+type ParsedListCursor =
+  | { kind: 'timestamp'; timestamp: string }
+  | { kind: 'composite'; timestamp: string; sessionId: string };
+
+function parseListCursor(cursor: string): ParsedListCursor | null {
+  if (LEGACY_LIST_CURSOR_PATTERN.test(cursor)) {
+    return { kind: 'timestamp', timestamp: cursor };
+  }
+  if (!COMPOSITE_LIST_CURSOR_PATTERN.test(cursor)) {
+    return null;
+  }
+  const separator = cursor.indexOf('|');
+  return {
+    kind: 'composite',
+    timestamp: cursor.slice(0, separator),
+    sessionId: cursor.slice(separator + 1),
+  };
+}
+
+/**
+ * Normalize a PostgreSQL timestamptz string to UTC ISO 8601 without losing
+ * sub-millisecond microseconds (`Date#toISOString` truncates to milliseconds).
+ */
+export function formatPgTimestampToUtcIso(pgTimestamp: string): string {
+  const match =
+    /^(\d{4}-\d{2}-\d{2})[ T](\d{2}:\d{2}:\d{2})(?:\.(\d+))?(Z|[+-]\d{2}(?::?\d{2})?)$/.exec(
+      pgTimestamp.trim()
+    );
+  if (!match) {
+    return new Date(pgTimestamp).toISOString();
+  }
+  const [, datePart, timePart, fractionalPart, rawOffset] = match;
+  let offset = rawOffset;
+  if (/^[+-]\d{2}$/.test(offset)) {
+    offset = `${offset}:00`;
+  } else if (/^[+-]\d{4}$/.test(offset)) {
+    offset = `${offset.slice(0, 3)}:${offset.slice(3)}`;
+  }
+  const wholeSecondUtc = new Date(`${datePart}T${timePart}${offset}`).toISOString().slice(0, 19);
+  const trimmedFraction = fractionalPart ? fractionalPart.slice(0, 6).replace(/0+$/, '') : '';
+  return trimmedFraction ? `${wholeSecondUtc}.${trimmedFraction}Z` : `${wholeSecondUtc}Z`;
+}
+
+function encodeListCursor(pgTimestamp: string, sessionId: string): string {
+  return `${formatPgTimestampToUtcIso(pgTimestamp)}|${sessionId}`;
+}
+
+const ListSessionsCursorSchema = z.union([
+  z.string().regex(LEGACY_LIST_CURSOR_PATTERN, 'Invalid pagination cursor'),
+  z.string().regex(COMPOSITE_LIST_CURSOR_PATTERN, 'Invalid pagination cursor'),
+]);
+
 const ListSessionsInputSchema = z.object({
-  cursor: z.iso.datetime().optional(),
-  limit: z.number().min(1).max(50).optional().default(PAGE_SIZE),
-  createdOnPlatform: z.union([z.string(), z.array(z.string()).min(1)]).optional(),
-  orderBy: z.enum(['created_at', 'updated_at']).optional().default('updated_at'),
+  cursor: ListSessionsCursorSchema.optional(),
+  limit: sessionListLimitSchema,
+  createdOnPlatform: createdOnPlatformFilter.optional(),
+  orderBy: timestampSessionSortBySchema.optional().default(DEFAULT_SESSION_SORT),
   organizationId: z.uuid().nullable().optional(),
+  gitUrl: gitUrlFilter.optional(),
 });
 
 const SearchInputSchema = z.object({
-  search_string: z.string().min(1),
-  limit: z.number().min(1).max(50).optional().default(PAGE_SIZE),
-  offset: z.number().min(0).optional().default(0),
-  createdOnPlatform: z.union([z.string(), z.array(z.string()).min(1)]).optional(),
+  search_string: sessionSearchStringSchema,
+  limit: sessionSearchLimitSchema,
+  offset: sessionSearchOffsetSchema,
+  createdOnPlatform: createdOnPlatformFilter.optional(),
   organizationId: z.uuid().nullable().optional(),
+  gitUrl: gitUrlFilter.optional(),
 });
 
 const CreateSessionInputSchema = z.object({
@@ -189,13 +274,7 @@ async function getSessionWithExistsCheck(
   }
 
   if (includeBlobUrls) {
-    const blobTypesToFetch: FileName[] = [];
-
-    if (session.api_conversation_history_blob_url)
-      blobTypesToFetch.push('api_conversation_history');
-    if (session.task_metadata_blob_url) blobTypesToFetch.push('task_metadata');
-    if (session.ui_messages_blob_url) blobTypesToFetch.push('ui_messages');
-    if (session.git_state_blob_url) blobTypesToFetch.push('git_state');
+    const blobTypesToFetch = presentSessionBlobTypes(session);
 
     if (blobTypesToFetch.length > 0) {
       const blobUrls = await generateSignedUrls(sessionId, 'sessions', blobTypesToFetch);
@@ -216,6 +295,7 @@ interface ForkableSession {
   title: string | null;
   session_id: string | null;
   version: number;
+  organization_id: string | null;
 }
 
 async function getForkableSession(
@@ -224,14 +304,9 @@ async function getForkableSession(
 ): Promise<ForkableSession> {
   const [sharedSession] = await db
     .select({
-      share_id: sharedCliSessions.share_id,
+      ...sharedSessionCopyColumns,
       session_id: sharedCliSessions.session_id,
       shared_state: sharedCliSessions.shared_state,
-      api_conversation_history_blob_url: sharedCliSessions.api_conversation_history_blob_url,
-      task_metadata_blob_url: sharedCliSessions.task_metadata_blob_url,
-      ui_messages_blob_url: sharedCliSessions.ui_messages_blob_url,
-      git_state_blob_url: sharedCliSessions.git_state_blob_url,
-      pending_copy_ids: sharedCliSessions.pending_copy_ids,
       title: cliSessions.title,
       version: cliSessions.version,
     })
@@ -252,6 +327,7 @@ async function getForkableSession(
       session_id: sharedSession.session_id,
       title: sharedSession.title,
       version: sharedSession.version ?? 0,
+      organization_id: null,
       // fields used for copying blobs
       source_id: sharedSessionCurrentCopyId(sharedSession),
       source_folder: 'shared-sessions' as const,
@@ -264,6 +340,7 @@ async function getForkableSession(
     session_id: session.session_id,
     title: session.title,
     version: session.version,
+    organization_id: session.organization_id,
     // fields used for copying blobs
     source_id: input.share_or_session_id,
     source_folder: 'sessions' as const,
@@ -401,87 +478,201 @@ async function attachForkedSessionCopy(
  * Used by both list and search procedures to ensure consistent filtering.
  */
 function buildScopeConditions(opts: {
+  tenants: readonly (string | null)[];
   createdOnPlatform?: string | string[];
-  organizationId?: string | null;
+  gitUrl?: string | string[];
 }): SQL[] {
-  const conditions: SQL[] = [];
+  const conditions: SQL[] = [tenantCondition(cliSessions.organization_id, opts.tenants)];
 
-  if (opts.createdOnPlatform) {
-    const platforms = Array.isArray(opts.createdOnPlatform)
-      ? opts.createdOnPlatform
-      : [opts.createdOnPlatform];
+  const platformCondition = createdOnPlatformCondition(
+    cliSessions.created_on_platform,
+    opts.createdOnPlatform
+  );
+  if (platformCondition) conditions.push(platformCondition);
 
-    if (platforms.length === 1 && platforms[0] === 'other') {
-      // "Other" means everything NOT in the known platforms list
-      conditions.push(notInArray(cliSessions.created_on_platform, [...KNOWN_PLATFORMS]));
-    } else if (platforms.length === 1) {
-      conditions.push(eq(cliSessions.created_on_platform, platforms[0]));
-    } else {
-      conditions.push(inArray(cliSessions.created_on_platform, platforms));
-    }
-  }
-
-  if (opts.organizationId !== undefined) {
-    if (opts.organizationId === null) {
-      conditions.push(isNull(cliSessions.organization_id));
-    } else {
-      conditions.push(eq(cliSessions.organization_id, opts.organizationId));
-    }
-  }
+  const gitUrlFilterCondition = gitUrlCondition(cliSessions.git_url, opts.gitUrl);
+  if (gitUrlFilterCondition) conditions.push(gitUrlFilterCondition);
 
   return conditions;
 }
 
+type CliSessionTenantContext = Parameters<typeof ensureOrganizationAccess>[0];
+
+type CliSessionScopeContext = AccessibleOrganizationsContext;
+
+async function assertCloudAgentSessionOwnership(
+  ctx: CliSessionTenantContext,
+  organizationId: string | null,
+  cloudAgentSessionId: string
+): Promise<void> {
+  const owned = organizationId
+    ? await verifyOrgOwnsSessionV2ByCloudAgentId(
+        db,
+        organizationId,
+        ctx.user.id,
+        cloudAgentSessionId
+      )
+    : await verifyUserOwnsSessionV2ByCloudAgentId(db, ctx.user.id, cloudAgentSessionId);
+  if (!owned) {
+    throw new TRPCError({
+      code: 'FORBIDDEN',
+      message: 'Cloud agent session is not owned by this tenant',
+    });
+  }
+}
+
+/**
+ * The stored row's tenant decides: a signed or personal-only delegated
+ * credential acts only in its own tenant, and an organization row also needs
+ * live membership. Ownership (`kilo_user_id`) alone never admits.
+ */
+async function assertCliSessionTenant(
+  ctx: CliSessionTenantContext,
+  session: { organization_id: string | null }
+): Promise<void> {
+  assertSignedOrganizationScope(ctx, session.organization_id ?? undefined);
+  if (session.organization_id) {
+    await ensureOrganizationAccess(ctx, session.organization_id);
+  }
+}
+
+/**
+ * The tenants a list may read, where `null` is the personal tenant: a
+ * personal-only delegated grant reads personal rows only, a signed organization
+ * credential reads its own organization, and any named organization needs live
+ * access. An unfiltered list reads personal rows and the live organizations
+ * whose SSO policy admits the credential.
+ */
+async function resolveCliSessionListTenants(
+  ctx: CliSessionScopeContext,
+  organizationId: string | null | undefined
+): Promise<(string | null)[]> {
+  if (ctx.utsPersonalScopeOnly === true) {
+    assertSignedOrganizationScope(ctx, organizationId ?? undefined);
+    return [null];
+  }
+  if (organizationId === null) {
+    assertSignedOrganizationScope(ctx, undefined);
+    return [null];
+  }
+  const scopedOrganizationId = organizationId ?? ctx.signedOrganizationId;
+  if (scopedOrganizationId === undefined) {
+    return [null, ...(await resolveAccessibleOrganizationIds(ctx))];
+  }
+  await ensureOrganizationAccess(ctx, scopedOrganizationId);
+  return [scopedOrganizationId];
+}
+
+/** The tenant predicate a session write binds to the tenant it authorized. */
+function sessionTenantCondition(organizationId: string | null): SQL {
+  return organizationId === null
+    ? isNull(cliSessions.organization_id)
+    : eq(cliSessions.organization_id, organizationId);
+}
+
+async function createCliSession(
+  ctx: CliSessionScopeContext & { user: { id: string } },
+  input: z.infer<typeof CreateSessionInputSchema>
+) {
+  assertSignedOrganizationScope(ctx, input.organization_id ?? undefined);
+  if (input.organization_id) {
+    await ensureOrganizationAccess(ctx, input.organization_id);
+  }
+
+  if (input.parent_session_id) {
+    const parentSession = await getSessionWithExistsCheck(input.parent_session_id, ctx.user.id);
+    assertSignedOrganizationScope(ctx, parentSession.organization_id ?? undefined);
+
+    if (parentSession.organization_id) {
+      await ensureOrganizationAccess(ctx, parentSession.organization_id);
+    }
+  }
+
+  if (input.cloud_agent_session_id) {
+    await assertCloudAgentSessionOwnership(
+      ctx,
+      input.organization_id ?? null,
+      input.cloud_agent_session_id
+    );
+  }
+
+  const newSessionId = crypto.randomUUID();
+
+  const [newSession] = await db
+    .insert(cliSessions)
+    .values({
+      session_id: newSessionId,
+      kilo_user_id: ctx.user.id,
+      ...input,
+    })
+    .returning(commonSessionFields);
+
+  return newSession;
+}
+
 export const cliSessionsRouter = createTRPCRouter({
   list: baseProcedure.input(ListSessionsInputSchema).query(async ({ ctx, input }) => {
-    const { cursor, limit, createdOnPlatform, orderBy, organizationId } = input;
+    const { cursor, limit, createdOnPlatform, orderBy, gitUrl } = input;
+    const tenants = await resolveCliSessionListTenants(ctx, input.organizationId);
 
     const whereConditions: SQL[] = [
       eq(cliSessions.kilo_user_id, ctx.user.id),
-      ...buildScopeConditions({ createdOnPlatform, organizationId }),
+      ...buildScopeConditions({ tenants, createdOnPlatform, gitUrl }),
     ];
 
     const orderColumn = orderBy === 'updated_at' ? cliSessions.updated_at : cliSessions.created_at;
 
     if (cursor) {
-      whereConditions.push(lt(orderColumn, cursor));
+      const parsedCursor = parseListCursor(cursor);
+      if (!parsedCursor) {
+        throw new TRPCError({ code: 'BAD_REQUEST', message: 'Invalid pagination cursor' });
+      }
+      if (parsedCursor.kind === 'composite') {
+        whereConditions.push(
+          sql`(${orderColumn}, ${cliSessions.session_id}) < (${parsedCursor.timestamp}::timestamptz, ${parsedCursor.sessionId}::uuid)`
+        );
+      } else {
+        whereConditions.push(lt(orderColumn, parsedCursor.timestamp));
+      }
     }
 
     const results = await db
       .select(commonSessionFields)
       .from(cliSessions)
       .where(and(...whereConditions))
-      .orderBy(desc(orderColumn))
+      .orderBy(desc(orderColumn), desc(cliSessions.session_id))
       .limit(limit + 1);
 
     const hasMore = results.length > limit;
     const resultSessions = hasMore ? results.slice(0, limit) : results;
+    const lastSession = resultSessions.at(-1);
 
     const nextCursor =
-      resultSessions.length > 0
-        ? new Date(
-            orderBy === 'updated_at'
-              ? resultSessions[resultSessions.length - 1].updated_at
-              : resultSessions[resultSessions.length - 1].created_at
-          ).toISOString()
+      hasMore && lastSession
+        ? encodeListCursor(
+            orderBy === 'updated_at' ? lastSession.updated_at : lastSession.created_at,
+            lastSession.session_id
+          )
         : null;
 
     return {
       cliSessions: resultSessions,
-      nextCursor: hasMore ? nextCursor : null,
+      nextCursor,
     };
   }),
 
   search: baseProcedure.input(SearchInputSchema).query(async ({ ctx, input }) => {
-    const { search_string, limit, offset, createdOnPlatform, organizationId } = input;
+    const { search_string, limit, offset, createdOnPlatform, gitUrl } = input;
+    const tenants = await resolveCliSessionListTenants(ctx, input.organizationId);
+    const escapedSearch = escapeLikePattern(search_string);
 
     const whereCondition = and(
       eq(cliSessions.kilo_user_id, ctx.user.id),
       or(
-        ilike(cliSessions.title, `%${search_string}%`),
-        sql`${cliSessions.session_id}::text ILIKE ${`%${search_string}%`}`
+        ilike(cliSessions.title, `%${escapedSearch}%`),
+        sql`${cliSessions.session_id}::text ILIKE ${`%${escapedSearch}%`}`
       ),
-      ...buildScopeConditions({ createdOnPlatform, organizationId })
+      ...buildScopeConditions({ tenants, createdOnPlatform, gitUrl })
     );
 
     const [[countResult], results] = await Promise.all([
@@ -510,83 +701,61 @@ export const cliSessionsRouter = createTRPCRouter({
 
   // DO NOT UPDATE THIS METHOD
   // TO BE REMOVED: 2026-01-01
-  create: baseProcedure.input(CreateSessionInputSchema).mutation(async ({ ctx, input }) => {
-    if (input.organization_id) {
-      await ensureOrganizationAccess(ctx, input.organization_id);
-    }
+  create: baseProcedure
+    .input(CreateSessionInputSchema)
+    .mutation(({ ctx, input }) => createCliSession(ctx, input)),
 
-    if (input.parent_session_id) {
-      const parentSession = await getSessionWithExistsCheck(input.parent_session_id, ctx.user.id);
-
-      if (parentSession.organization_id) {
-        await ensureOrganizationAccess(ctx, parentSession.organization_id);
-      }
-    }
-
-    const newSessionId = crypto.randomUUID();
-
-    const [newSession] = await db
-      .insert(cliSessions)
-      .values({
-        session_id: newSessionId,
-        kilo_user_id: ctx.user.id,
-        ...input,
-      })
-      .returning(commonSessionFields);
-
-    return newSession;
-  }),
-
-  createV2: baseProcedure.input(CreateSessionInputSchema).mutation(async ({ ctx, input }) => {
-    if (input.organization_id) {
-      await ensureOrganizationAccess(ctx, input.organization_id);
-    }
-
-    if (input.parent_session_id) {
-      const parentSession = await getSessionWithExistsCheck(input.parent_session_id, ctx.user.id);
-
-      if (parentSession.organization_id) {
-        await ensureOrganizationAccess(ctx, parentSession.organization_id);
-      }
-    }
-
-    const newSessionId = crypto.randomUUID();
-
-    const [newSession] = await db
-      .insert(cliSessions)
-      .values({
-        session_id: newSessionId,
-        kilo_user_id: ctx.user.id,
-        ...input,
-      })
-      .returning(commonSessionFields);
-
-    return newSession;
-  }),
+  createV2: baseProcedure
+    .input(CreateSessionInputSchema)
+    .mutation(({ ctx, input }) => createCliSession(ctx, input)),
 
   get: baseProcedure.input(GetSessionInputSchema).query(async ({ ctx, input }) => {
     const { session_id, include_blob_urls } = input;
 
-    return await getSessionWithExistsCheck(session_id, ctx.user.id, include_blob_urls);
+    const session = await getSessionWithExistsCheck(session_id, ctx.user.id, include_blob_urls);
+    await assertCliSessionTenant(ctx, session);
+    return session;
   }),
 
   update: baseProcedure.input(UpdateSessionInputSchema).mutation(async ({ ctx, input }) => {
     const { session_id, ...fields } = input;
 
     const existingSession = await getSessionWithExistsCheck(session_id, ctx.user.id);
-
-    if (existingSession.organization_id) {
-      await ensureOrganizationAccess(ctx, existingSession.organization_id);
+    await assertCliSessionTenant(ctx, existingSession);
+    const organizationChanged =
+      input.organization_id !== undefined &&
+      input.organization_id !== existingSession.organization_id;
+    if (input.organization_id !== undefined) {
+      assertSignedOrganizationScope(ctx, input.organization_id ?? undefined);
+      if (input.organization_id) {
+        await ensureOrganizationAccess(ctx, input.organization_id);
+      }
+      if (organizationChanged && existingSession.cloud_agent_session_id) {
+        await assertCloudAgentSessionOwnership(
+          ctx,
+          input.organization_id ?? null,
+          existingSession.cloud_agent_session_id
+        );
+      }
     }
-
-    if (input.organization_id) {
-      await ensureOrganizationAccess(ctx, input.organization_id);
-    }
-
+    const observedCloudAgentSessionId = existingSession.cloud_agent_session_id;
     const [updatedSession] = await db
       .update(cliSessions)
       .set({ ...fields })
-      .where(and(eq(cliSessions.session_id, session_id), eq(cliSessions.kilo_user_id, ctx.user.id)))
+      .where(
+        and(
+          eq(cliSessions.session_id, session_id),
+          eq(cliSessions.kilo_user_id, ctx.user.id),
+          sessionTenantCondition(existingSession.organization_id),
+          ...(organizationChanged
+            ? [
+                observedCloudAgentSessionId === null
+                  ? isNull(cliSessions.cloud_agent_session_id)
+                  : eq(cliSessions.cloud_agent_session_id, observedCloudAgentSessionId),
+              ]
+            : [])
+        )
+      )
       .returning(commonSessionFields);
 
     if (!updatedSession) {
@@ -602,31 +771,60 @@ export const cliSessionsRouter = createTRPCRouter({
   delete: baseProcedure.input(DeleteSessionInputSchema).mutation(async ({ ctx, input }) => {
     const { session_id } = input;
 
-    await getSessionWithExistsCheck(session_id, ctx.user.id);
+    const existing = await getSessionWithExistsCheck(session_id, ctx.user.id);
+    await assertCliSessionTenant(ctx, existing);
 
-    const shares = await db
-      .select({ share_id: sharedCliSessions.share_id })
-      .from(sharedCliSessions)
-      .where(eq(sharedCliSessions.session_id, session_id));
-    for (const share of shares) {
-      await deleteSharedSessionCopyRow(share.share_id);
-    }
+    const shareCopyIds = await db.transaction(async tx => {
+      const [locked] = await tx
+        .select({ session_id: cliSessions.session_id })
+        .from(cliSessions)
+        .where(
+          and(
+            eq(cliSessions.session_id, session_id),
+            eq(cliSessions.kilo_user_id, ctx.user.id),
+            sessionTenantCondition(existing.organization_id)
+          )
+        )
+        .for('update');
+      if (!locked) return null;
+      const shares = await tx
+        .delete(sharedCliSessions)
+        .where(eq(sharedCliSessions.session_id, session_id))
+        .returning(sharedSessionCopyColumns);
+      // Legacy reports created before the router wrote owners are attributed through
+      // this session; preserve that ownership before the session FK clears the link.
+      await tx
+        .update(app_reported_messages)
+        .set({ kilo_user_id: ctx.user.id })
+        .where(
+          and(
+            eq(app_reported_messages.cli_session_id, session_id),
+            isNull(app_reported_messages.kilo_user_id)
+          )
+        );
+      await tx
+        .delete(cliSessions)
+        .where(
+          and(
+            eq(cliSessions.session_id, session_id),
+            eq(cliSessions.kilo_user_id, ctx.user.id),
+            sessionTenantCondition(existing.organization_id)
+          )
+        );
+      return [...new Set(shares.flatMap(share => sharedSessionCopyIds(share)))];
+    });
 
-    await deleteBlobs(session_id, sessionBlobRefs('sessions'));
-
-    const [deletedSession] = await db
-      .delete(cliSessions)
-      .where(and(eq(cliSessions.session_id, session_id), eq(cliSessions.kilo_user_id, ctx.user.id)))
-      .returning({
-        session_id: cliSessions.session_id,
-      });
-
-    if (!deletedSession) {
+    if (shareCopyIds === null) {
       throw new TRPCError({
         code: 'NOT_FOUND',
         message: 'Session not found',
       });
     }
+
+    await deleteShareBlobsWithRetry(shareCopyIds).catch(() => {
+      errorExceptInTest('Failed to clean up deleted session share copies', { shareCopyIds });
+    });
+    await deleteBlobs(session_id, sessionBlobRefs('sessions'));
 
     return { success: true, session_id };
   }),
@@ -634,17 +832,20 @@ export const cliSessionsRouter = createTRPCRouter({
   share: baseProcedure.input(ShareSessionInputSchema).mutation(async ({ ctx, input }) => {
     const { session_id, shared_state } = input;
 
-    await getSessionWithExistsCheck(session_id, ctx.user.id);
+    const existing = await getSessionWithExistsCheck(session_id, ctx.user.id);
+    await assertCliSessionTenant(ctx, existing);
 
     return publishSharedSessionCopy({
       kiloUserId: ctx.user.id,
       sessionId: session_id,
       sharedState: shared_state,
+      expectedOrganizationId: existing.organization_id,
     });
   }),
 
   fork: baseProcedure.input(ForkSessionInputSchema).mutation(async ({ ctx, input }) => {
     const forkableSession = await getForkableSession(input, ctx.user.id);
+    await assertCliSessionTenant(ctx, forkableSession);
 
     const title = forkableSession.title
       ? `Forked from "${forkableSession.title}"`
@@ -662,6 +863,7 @@ export const cliSessionsRouter = createTRPCRouter({
         forked_from: forkableSession.session_id,
         created_on_platform: input.created_on_platform,
         version: forkableSession.version,
+        organization_id: forkableSession.organization_id,
       },
     });
   }),
@@ -674,6 +876,28 @@ export const cliSessionsRouter = createTRPCRouter({
       })
     )
     .mutation(async ({ input, ctx }) => {
+      const [existing] = await db
+        .select({ organization_id: cliSessions.organization_id })
+        .from(cliSessions)
+        .where(
+          and(
+            eq(cliSessions.session_id, input.kilo_session_id),
+            eq(cliSessions.kilo_user_id, ctx.user.id)
+          )
+        )
+        .limit(1);
+      if (!existing) {
+        throw new TRPCError({
+          code: 'NOT_FOUND',
+          message: 'Kilo session not found',
+        });
+      }
+      await assertCliSessionTenant(ctx, existing);
+      await assertCloudAgentSessionOwnership(
+        ctx,
+        existing.organization_id,
+        input.cloud_agent_session_id
+      );
       const result = await db
         .update(cliSessions)
         .set({
@@ -682,7 +906,8 @@ export const cliSessionsRouter = createTRPCRouter({
         .where(
           and(
             eq(cliSessions.session_id, input.kilo_session_id),
-            eq(cliSessions.kilo_user_id, ctx.user.id)
+            eq(cliSessions.kilo_user_id, ctx.user.id),
+            sessionTenantCondition(existing.organization_id)
           )
         )
         .returning();
@@ -721,6 +946,7 @@ export const cliSessionsRouter = createTRPCRouter({
         });
       }
 
+      await assertCliSessionTenant(ctx, session);
       return session;
     }),
 
@@ -728,6 +954,7 @@ export const cliSessionsRouter = createTRPCRouter({
     .input(z.object({ session_id: sessionIdField }))
     .query(async ({ ctx, input }) => {
       const session = await getSessionWithExistsCheck(input.session_id, ctx.user.id);
+      await assertCliSessionTenant(ctx, session);
 
       if (!session.ui_messages_blob_url) {
         return { messages: [] };
@@ -742,6 +969,7 @@ export const cliSessionsRouter = createTRPCRouter({
     .input(z.object({ session_id: sessionIdField }))
     .query(async ({ ctx, input }) => {
       const session = await getSessionWithExistsCheck(input.session_id, ctx.user.id);
+      await assertCliSessionTenant(ctx, session);
 
       if (!session.git_state_blob_url) {
         return null;
@@ -756,6 +984,7 @@ export const cliSessionsRouter = createTRPCRouter({
     .input(z.object({ session_id: sessionIdField }))
     .query(async ({ ctx, input }) => {
       const session = await getSessionWithExistsCheck(input.session_id, ctx.user.id);
+      await assertCliSessionTenant(ctx, session);
 
       if (!session.api_conversation_history_blob_url) {
         return { history: [] };
@@ -794,6 +1023,7 @@ export const cliSessionsRouter = createTRPCRouter({
         });
       }
 
+      assertSignedOrganizationScope(ctx, review.owned_by_organization_id ?? undefined);
       if (review.owned_by_organization_id) {
         await ensureOrganizationAccess(ctx, review.owned_by_organization_id);
       } else if (review.owned_by_user_id) {

@@ -1,17 +1,49 @@
-import type { UtsEnvironment } from '@kilocode/uts-contracts';
-import { z } from 'zod';
-import { type IdentityStore, type WaitUntil, withIdentityStore } from '../db/client';
-import { ORG_ROLES } from '../db/enums';
+import type {
+  BrowserInheritedMembership,
+  BrowserReadProxyMintTarget,
+  BrowserRecoveryClearTarget,
+  BrowserSecretCrudWriteTarget,
+  DeviceGrant,
+  UtsEnvironment,
+  UtsOAuthProvider,
+  UtsTicketPurpose,
+} from '@kilocode/uts-contracts';
+import {
+  createIdentityStoreSession,
+  type IdentityStore,
+  identityStoreForSession,
+  type WaitUntil,
+} from '../db/client';
+import {
+  resolvePersonalDomainSsoMode,
+  type PersonalDomainSsoMode,
+} from '../grants/personal-domain-sso-mode';
+import {
+  noPersonalGrantSso,
+  observePersonalDomainSso,
+  resolvePersonalGrantSso,
+  type PersonalGrantSso,
+} from '../grants/personal-sso';
 import type { Minted } from '../grants/store';
-import { type FeedEntry, StatementFeedEntriesSchema } from '../revocation/entries';
+import type { FeedEntry } from '../revocation/entries';
+import {
+  resolveOrgAuthority,
+  sessionSsoAuthority,
+  type AuthorityPorts,
+  type OrgAuthority,
+  type OrgAuthorityAnswer,
+} from '../sso-authority/ports';
+import { mintBrowserToken, prepareBrowserToken } from '../token/browser-store';
 import type { JtiUse } from './client-auth';
+import { listWebDevices } from './devices';
+import { openWebMethodAdd } from './method-add';
+import { endAllWebSessions, endWebSession, revokeWebDevice } from './session-end';
+import { currentHandleSession, exchangeWebCode } from './session-exchange';
+import { codeSessionTarget, liveHandleAuthorityTarget } from '../sso-authority/prefetch';
+import { classifyBrowserSession, readWebSessionWithAssertion } from './session-queries';
+import { issueWebSessionTicket } from './session-tickets';
 
-/**
- * The browser-session statements of the web BFF `kilo-web` (migration 0013). Each call is one SQL
- * statement: a SECURITY DEFINER function that records the client assertion's `jti` and does the
- * work with its audit row, or answers why not. Results arrive as one row whose `outcome` column
- * picks the shape.
- */
+/** Browser-session operations record the proof JTI and related writes atomically. */
 
 /** A browser session as the BFF sees it; `authTime` and `amr` are the current handle's sign-in. */
 export type WebSession = {
@@ -43,6 +75,11 @@ export type WebCodeInput = {
 
 export type WebCodeResult =
   | ({ outcome: 'issued' } & SessionTokens)
+  /**
+   * A valid code whose account a prepared authority hold masks: retryable, and the code stays
+   * unconsumed so the same callback completes once the hold aborts.
+   */
+  | { outcome: 'account_held' }
   | { outcome: 'invalid_grant' | 'invalid_scope' | 'invalid_target' | 'assertion_replay' };
 
 export type HandleInput = {
@@ -53,14 +90,97 @@ export type HandleInput = {
 
 export type ReadResult =
   | { outcome: 'active'; session: WebSession }
-  | { outcome: 'invalid_session' | 'assertion_replay' };
+  | { outcome: 'invalid_session' | 'assertion_replay' }
+  /** A prepared authority hold masks the account: the same handle works once it clears. */
+  | { outcome: 'temporarily_unavailable' };
+
+/** A ticket minted from the live session, for the purpose and audience its scope fixes (C3). */
+export type IssueTicketInput = HandleInput & {
+  ticketHash: Uint8Array;
+  purpose: UtsTicketPurpose;
+  audience: string;
+  resource: string | null;
+  scope: string;
+  orgId: string | null;
+};
+export type IssueTicketResult =
+  | { outcome: 'issued'; expiresAt: Date }
+  | {
+      outcome: 'invalid_session' | 'org_denied' | 'assertion_replay' | 'temporarily_unavailable';
+    };
 
 /** `orgId`: the organization the token binds to, or null for none. */
-export type MintInput = HandleInput & { scope: string; stepUp: boolean; orgId: string | null };
+export type MintInput = HandleInput & {
+  scope: string;
+  stepUp: boolean;
+  orgId: string | null;
+  inheritedMembership?: BrowserInheritedMembership;
+  /** SHA-256 of the single-use secret-CRUD confirmation code (approve scope only). */
+  confirmationCodeHash?: Uint8Array;
+  /** The signing-key kid to bind into `decision_binding` (`uts:keys.revoke-kid` scope only). */
+  revokeKid?: string;
+  /**
+   * The credential-recovery clear target to bind into `decision_binding`
+   * (`uts:recovery.clear` scope only).
+   */
+  recoveryClear?: BrowserRecoveryClearTarget;
+  /**
+   * The production blind-write target to bind into `decision_binding` (`sts:secret-crud` scope
+   * only). Optional for non-write secret-CRUD routes and during the expand rollout while older
+   * Web instances still mint unbound blind-write tokens.
+   */
+  secretCrudWrite?: BrowserSecretCrudWriteTarget;
+  /**
+   * The internal-read-proxy mint target to bind into `decision_binding`
+   * (`internal-read-proxy:staff.manage` scope only). Optional because list/revoke calls share
+   * this scope without a mint binding and older Web instances still mint unbound tokens during
+   * the expand rollout.
+   */
+  readProxyMint?: BrowserReadProxyMintTarget;
+  /** A staff-only scope's account list: only these accounts may be minted it. */
+  staff?: { accountIds: ReadonlySet<string> };
+  /**
+   * The token `jti` a read-only preflight prepared. A confirmation-backed mint passes the
+   * preflight's id so the atomic redemption and its audit event name the signed token's exact id.
+   */
+  tokenId?: string;
+};
+/** The outcomes a mint statement refuses. */
+export type MintRefusalOutcome =
+  | 'invalid_session'
+  | 'org_denied'
+  | 'step_up_required'
+  | 'assertion_replay'
+  | 'staff_required'
+  | 'temporarily_unavailable';
 /** `org_denied`: the subject cannot act in the named organization for this scope (design 5.8). */
 export type MintResult =
   | ({ outcome: 'issued'; sessionId: string; sessionDeadline: Date } & TimedMint)
-  | { outcome: 'invalid_session' | 'org_denied' | 'step_up_required' | 'assertion_replay' };
+  | { outcome: MintRefusalOutcome };
+/**
+ * The mint a read-only preflight validated, including the token id it reserved for signing. A
+ * confirmation-backed caller signs these claims, then commits the confirmation, assertion spend,
+ * session touch and audit with `mint(..., tokenId)` once the signer answered.
+ */
+export type PreparedMint = TimedMint & {
+  sessionId: string;
+  sessionDeadline: Date;
+};
+export type PrepareMintResult =
+  | ({ outcome: 'prepared' } & PreparedMint)
+  | { outcome: MintRefusalOutcome };
+
+/** A Tier A `method_add` pass for a `kilo-web` link start of `provider`. */
+export type MethodAddInput = HandleInput & { provider: UtsOAuthProvider };
+export type MethodAddResult =
+  | {
+      outcome: 'opened';
+      gatePassId: string;
+      sessionId: string;
+      accountId: string;
+      expiresAt: Date;
+    }
+  | { outcome: 'invalid_session' | 'assertion_replay' | 'temporarily_unavailable' };
 
 /** A revoking call's outcome and the feed entries to publish (also on a repeat). */
 export type EndResult =
@@ -69,36 +189,28 @@ export type EndResult =
   /** `invalid_session`: the handle names no stored session (never issued, or replaced). */
   | { outcome: 'invalid_session' | 'assertion_replay' };
 export type EndAllResult =
-  | { outcome: 'ended'; ended: number; feedEntries: FeedEntry[] }
-  | { outcome: 'assertion_replay' };
+  | { outcome: 'ended'; ended: number; replayed?: true; feedEntries: FeedEntry[] }
+  | { outcome: 'assertion_replay' | 'invalid_session' | 'temporarily_unavailable' };
 export type DeviceRevokeResult =
   | { outcome: 'ended'; feedEntries: FeedEntry[] }
-  | { outcome: 'invalid_session' | 'assertion_replay' };
+  | { outcome: 'invalid_session' | 'assertion_replay' | 'temporarily_unavailable' };
 
-export type BridgeInput = {
-  environment: UtsEnvironment;
-  accountId: string;
-  authTime: Date;
-  /** Null unless the authority check confirmed the WorkOS ids. */
-  sso: { connection: string; organization: string | null } | null;
-  assertion: JtiUse;
-  subjectToken: JtiUse;
-  handleHash: Uint8Array;
-  /** A canonical scope set: unique and in ascending byte order. */
-  scopes: readonly string[];
-};
-export type BridgeResult =
-  | ({ outcome: 'issued' } & SessionTokens)
-  | { outcome: 'invalid_grant' | 'invalid_scope' | 'assertion_replay' };
+/** The caller's live device sign-ins, or the reason the handle names none. */
+export type DeviceListResult =
+  | { outcome: 'listed'; devices: DeviceGrant[] }
+  | { outcome: 'invalid_session' | 'assertion_replay' | 'temporarily_unavailable' };
 
 export type WebSessionStore = {
   exchangeCode(input: WebCodeInput): Promise<WebCodeResult>;
   read(input: Omit<HandleInput, 'environment'>): Promise<ReadResult>;
+  issueTicket(input: IssueTicketInput): Promise<IssueTicketResult>;
+  openMethodAdd(input: MethodAddInput): Promise<MethodAddResult>;
+  prepareMint(input: MintInput): Promise<PrepareMintResult>;
   mint(input: MintInput): Promise<MintResult>;
   end(input: HandleInput): Promise<EndResult>;
   endAll(input: HandleInput): Promise<EndAllResult>;
   revokeDevice(input: HandleInput & { sid: string }): Promise<DeviceRevokeResult>;
-  bridge(input: BridgeInput): Promise<BridgeResult>;
+  listDevices(input: HandleInput): Promise<DeviceListResult>;
 };
 
 /** Runs `work` with the statements of one request's identity-store connection. */
@@ -106,272 +218,221 @@ export type WebSessionAccess = <Result>(
   work: (store: WebSessionStore) => Promise<Result>
 ) => Promise<Result>;
 
-export function webSessionAccess(connectionString: string, context: WaitUntil): WebSessionAccess {
-  return work =>
-    withIdentityStore(connectionString, context, store => work(identityStoreWebSessions(store)));
-}
-
-const SessionColumns = {
-  subject_id: z.string().min(1).max(255),
-  web_session_id: z.uuid(),
-  signed_in_at: z.date(),
-  sign_in_methods: z.array(z.string()).min(1),
-  sso_connection: z.string().nullable(),
-  sso_organization: z.string().nullable(),
-  handle_issued: z.date(),
-  idle_end: z.date(),
-  session_end: z.date(),
+export type WebSessionStoreOptions = {
+  personalDomainSsoMode?: PersonalDomainSsoMode;
+  waitUntil?: WaitUntil;
 };
 
-const TokenColumns = {
-  token_ids: z.array(z.uuid()).min(1),
-  token_scopes: z.array(z.string()).min(1),
-  mint_time: z.date(),
-};
-
-function sessionOf(row: z.output<z.ZodObject<typeof SessionColumns>>): WebSession {
-  return {
-    sessionId: row.web_session_id,
-    subject: row.subject_id,
-    authTime: row.signed_in_at,
-    amr: row.sign_in_methods,
-    sso:
-      row.sso_connection === null
-        ? null
-        : { connection: row.sso_connection, organization: row.sso_organization },
-    issuedAt: row.handle_issued,
-    idleExpiresAt: row.idle_end,
-    expiresAt: row.session_end,
+export function webSessionAccess(
+  connectionString: string,
+  context: WaitUntil,
+  ports: AuthorityPorts,
+  options: WebSessionStoreOptions = {}
+): WebSessionAccess {
+  return work => {
+    const session = createIdentityStoreSession(connectionString, context);
+    const store = identityStoreForSession(session);
+    return session.scope(() =>
+      work(
+        identityStoreWebSessions(store, ports, () => session.release(), {
+          ...options,
+          waitUntil: { waitUntil: promise => context.waitUntil(promise) },
+        })
+      )
+    );
   };
 }
 
-const failure = <const Outcomes extends readonly [string, ...string[]]>(outcomes: Outcomes) =>
-  z.object({ outcome: z.enum(outcomes) });
+/**
+ * The authority an organization-bound session action needs, read before its transaction: the
+ * code's or the session handle's account, then that account's live membership.
+ */
+function authorityOf(
+  ports: AuthorityPorts,
+  accountId: string,
+  orgId: string
+): Promise<OrgAuthorityAnswer> {
+  return resolveOrgAuthority(ports, accountId, orgId);
+}
 
-const WebCodeRowSchema = z.discriminatedUnion('outcome', [
-  z.object({
-    outcome: z.literal('issued'),
-    ...SessionColumns,
-    ...TokenColumns,
-    bound_org_id: z.uuid().nullable(),
-    org_role: z.enum(ORG_ROLES).nullable(),
-  }),
-  failure(['invalid_grant', 'invalid_scope', 'invalid_target', 'assertion_replay']),
-]);
-
-const ReadRowSchema = z.discriminatedUnion('outcome', [
-  z.object({ outcome: z.literal('active'), ...SessionColumns }),
-  failure(['invalid_session', 'assertion_replay']),
-]);
-
-const MintRowSchema = z.discriminatedUnion('outcome', [
-  z.object({
-    outcome: z.literal('issued'),
-    subject_id: z.string().min(1).max(255),
-    web_session_id: z.uuid(),
-    session_deadline: z.date(),
-    signed_in_at: z.date(),
-    sign_in_methods: z.array(z.string()).min(1),
-    ...TokenColumns,
-    bound_org_id: z.uuid().nullable(),
-    org_role: z.enum(ORG_ROLES).nullable(),
-  }),
-  failure(['invalid_session', 'org_denied', 'step_up_required', 'assertion_replay']),
-]);
-
-const EndRowSchema = z.discriminatedUnion('outcome', [
-  z.object({
-    outcome: z.literal('ended'),
-    web_session_id: z.uuid(),
-    feed_entries: StatementFeedEntriesSchema,
-  }),
-  z.object({ outcome: z.literal('already_ended'), feed_entries: StatementFeedEntriesSchema }),
-  failure(['invalid_session', 'assertion_replay']),
-]);
-
-const EndAllRowSchema = z.discriminatedUnion('outcome', [
-  z.object({
-    outcome: z.literal('ended'),
-    ended: z.number().int().nonnegative(),
-    feed_entries: StatementFeedEntriesSchema,
-  }),
-  failure(['assertion_replay']),
-]);
-
-const DeviceRevokeRowSchema = z.discriminatedUnion('outcome', [
-  z.object({ outcome: z.literal('ended'), feed_entries: StatementFeedEntriesSchema }),
-  failure(['invalid_session', 'assertion_replay']),
-]);
-
-const BridgeRowSchema = z.discriminatedUnion('outcome', [
-  z.object({ outcome: z.literal('issued'), ...SessionColumns, ...TokenColumns }),
-  failure(['invalid_grant', 'invalid_scope', 'assertion_replay']),
-]);
-
-/** The minted tokens of a session-bound statement: no organization, no role. */
-function sessionMinted(
-  session: WebSession,
-  row: z.output<z.ZodObject<typeof TokenColumns>>
-): TimedMint {
-  return {
-    subjectId: session.subject,
-    orgId: null,
-    orgRole: null,
-    authTime: session.authTime,
-    amr: session.amr,
-    tokenIds: row.token_ids,
-    scopes: row.token_scopes,
-    mintTime: row.mint_time,
-  };
+/**
+ * The live authority of the WorkOS connection a stored proof was minted under, resolved before
+ * the transaction from the pre-read target: `undefined` when no live target named one (the
+ * transaction then answers invalid itself), so every handle read, mint, ticket, and code
+ * exchange refuses a session whose original connection has since been disabled or rotated.
+ */
+async function sessionSsoOf(
+  ports: AuthorityPorts,
+  target: { connection: string | null } | null
+): Promise<OrgAuthority | null | undefined> {
+  if (target === null) return undefined;
+  return await sessionSsoAuthority(ports.sso, target.connection);
 }
 
 /** Every browser-session statement over one identity-store connection. */
-export function identityStoreWebSessions(store: IdentityStore): WebSessionStore {
-  async function one<Row extends z.ZodType>(
-    text: string,
-    values: readonly unknown[],
-    row: Row
-  ): Promise<z.output<Row>> {
-    const result = await store.maybeOne({ text, values }, row);
-    if (result === null) throw new Error('a browser-session function returned no row');
-    return result;
+export function identityStoreWebSessions(
+  store: IdentityStore,
+  ports: AuthorityPorts,
+  release?: () => void,
+  options: WebSessionStoreOptions = {}
+): WebSessionStore {
+  const personalMode = resolvePersonalDomainSsoMode(options.personalDomainSsoMode);
+
+  async function resolveHandleAuthority(
+    orgId: string | null,
+    target: {
+      accountId: string;
+      connection: string | null;
+      primaryEmail?: string | null;
+    } | null
+  ): Promise<{
+    authority: OrgAuthorityAnswer | null;
+    sessionSso: OrgAuthority | null | undefined;
+    personal: PersonalGrantSso;
+  }> {
+    if (orgId === null) {
+      if (target !== null && (target.connection !== null || target.primaryEmail != null)) {
+        release?.();
+      }
+      const personal = await resolvePersonalGrantSso(
+        ports,
+        target === null
+          ? null
+          : {
+              accountId: target.accountId,
+              orgId: null,
+              ssoConnectionId: target.connection,
+              primaryEmail: target.primaryEmail ?? null,
+            },
+        personalMode
+      );
+      return {
+        authority: null,
+        sessionSso: target === null ? undefined : personal.sessionSso,
+        personal,
+      };
+    }
+    if (target !== null) release?.();
+    const [authority, sessionSso] = await Promise.all([
+      target === null ? null : authorityOf(ports, target.accountId, orgId),
+      sessionSsoOf(ports, target),
+    ]);
+    return { authority, sessionSso, personal: noPersonalGrantSso };
   }
-  const handleValues = (input: HandleInput) => [
-    input.environment,
-    input.handleHash,
-    input.assertion.jkt,
-    input.assertion.jti,
-    input.assertion.expiresAt,
-  ];
 
   return {
     async exchangeCode(input) {
-      const values = [
-        input.environment,
-        input.codeHash,
-        input.clientId,
-        input.redirectUri,
-        input.codeChallenge,
-        input.assertion.jkt,
-        input.assertion.jti,
-        input.assertion.expiresAt,
-        input.handleHash,
-        input.scopes,
-        input.resources,
-      ];
-      const row = await one(
-        input.recovery === undefined
-          ? 'SELECT *, now() AS mint_time FROM uts.exchange_web_code($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)'
-          : 'SELECT *, now() AS mint_time FROM uts.exchange_web_recovery_code($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13)',
-        input.recovery === undefined
-          ? values
-          : [...values, input.recovery.subject, input.recovery.freshAfter],
-        WebCodeRowSchema
+      const target = await store.drizzle(db => codeSessionTarget(db, input.codeHash));
+      const { authority, sessionSso, personal } = await resolveHandleAuthority(
+        target?.orgId ?? null,
+        target
       );
-      if (row.outcome !== 'issued') return { outcome: row.outcome };
-      const session = sessionOf(row);
-      return {
-        outcome: 'issued',
-        session,
-        ...sessionMinted(session, row),
-        orgId: row.bound_org_id,
-        orgRole: row.org_role,
-      };
+      return store.transaction(tx => exchangeWebCode(tx, input, authority, sessionSso, personal));
     },
 
     async read(input) {
-      const row = await one(
-        'SELECT * FROM uts.read_web_session($1, $2, $3, $4)',
-        [input.handleHash, input.assertion.jkt, input.assertion.jti, input.assertion.expiresAt],
-        ReadRowSchema
+      // One statement inside a bounded transaction decides all outcomes from one snapshot while
+      // keeping `BEGIN_BOUNDED`'s 1 s `lock_timeout` on the `uts.dpop_proofs` insert: an ended,
+      // expired or revoked session is `invalid_session` whatever the account says; a live
+      // session whose active account a prepared hold masks is a retryable 503, answered before
+      // the assertion spend so the retrying client's proof still works.
+      const target = await store.drizzle(db => liveHandleAuthorityTarget(db, input.handleHash));
+      if (target !== null && target.connection !== null) release?.();
+      const sessionSso = await sessionSsoOf(ports, target);
+      const { state, proofAccepted, connectionLive } = await store.transaction(tx =>
+        readWebSessionWithAssertion(tx, input.handleHash, input.assertion, sessionSso)
       );
-      return row.outcome === 'active'
-        ? { outcome: 'active', session: sessionOf(row) }
-        : { outcome: row.outcome };
+      const admission = classifyBrowserSession(state);
+      if (admission === 'held') {
+        return { outcome: 'temporarily_unavailable' };
+      }
+      if (!proofAccepted) return { outcome: 'assertion_replay' };
+      if (admission !== 'active' || state === undefined || !connectionLive) {
+        return { outcome: 'invalid_session' };
+      }
+      return { outcome: 'active', session: currentHandleSession(state.session) };
+    },
+
+    async issueTicket(input) {
+      const target = await store.drizzle(db => liveHandleAuthorityTarget(db, input.handleHash));
+      const { authority, sessionSso, personal } = await resolveHandleAuthority(input.orgId, target);
+      return store.transaction(tx =>
+        issueWebSessionTicket(tx, input, authority, sessionSso, personal)
+      );
+    },
+
+    async openMethodAdd(input) {
+      const target = await store.drizzle(db => liveHandleAuthorityTarget(db, input.handleHash));
+      if (target !== null && target.connection !== null) release?.();
+      const sessionSso = await sessionSsoOf(ports, target);
+      return store.transaction(tx => openWebMethodAdd(tx, input, sessionSso));
+    },
+
+    async prepareMint(input) {
+      // Read-only preflight: no assertion spend, confirmation redemption, session touch or audit.
+      const target = await store.drizzle(db => liveHandleAuthorityTarget(db, input.handleHash));
+      const { authority, sessionSso, personal } = await resolveHandleAuthority(input.orgId, target);
+      return store.transaction(
+        tx => prepareBrowserToken(tx, input, authority, sessionSso, personal),
+        { accessMode: 'read only' }
+      );
     },
 
     async mint(input) {
-      const row = await one(
-        'SELECT *, now() AS mint_time FROM uts.mint_web_session_token($1, $2, $3, $4, $5, $6, $7, $8)',
-        [...handleValues(input), input.scope, input.stepUp, input.orgId],
-        MintRowSchema
-      );
-      if (row.outcome !== 'issued') return { outcome: row.outcome };
-      return {
-        outcome: 'issued',
-        sessionId: row.web_session_id,
-        sessionDeadline: row.session_deadline,
-        mintTime: row.mint_time,
-        subjectId: row.subject_id,
-        orgId: row.bound_org_id,
-        orgRole: row.org_role,
-        authTime: row.signed_in_at,
-        amr: row.sign_in_methods,
-        tokenIds: row.token_ids,
-        scopes: row.token_scopes,
-      };
+      const target = await store.drizzle(db => liveHandleAuthorityTarget(db, input.handleHash));
+      if (input.orgId === null && personalMode === 'observe' && target !== null) {
+        if (target.connection !== null) release?.();
+        const sessionSso = await sessionSsoOf(ports, target);
+        const result = await store.transaction(tx =>
+          mintBrowserToken(tx, input, null, sessionSso, {
+            mode: 'observe',
+            sessionSso,
+            domainSso: undefined,
+          })
+        );
+        if (result.outcome === 'issued' && target.primaryEmail != null) {
+          const probe = observePersonalDomainSso(ports, {
+            primaryEmail: target.primaryEmail,
+            sessionSso,
+            proof: { connection: target.connection, organization: target.organization },
+            meta: {
+              flow: 'browser_token',
+              clientKind: 'first_party',
+              grantId: result.sessionId,
+            },
+          });
+          if (options.waitUntil !== undefined) {
+            options.waitUntil.waitUntil(probe.catch(() => undefined));
+          } else {
+            release?.();
+            await probe;
+          }
+        }
+        return result;
+      }
+      const { authority, sessionSso, personal } = await resolveHandleAuthority(input.orgId, target);
+      return store.transaction(tx => mintBrowserToken(tx, input, authority, sessionSso, personal));
     },
 
-    async end(input) {
-      const row = await one(
-        'SELECT * FROM uts.end_web_session($1, $2, $3, $4, $5)',
-        handleValues(input),
-        EndRowSchema
-      );
-      if (row.outcome === 'ended') {
-        return { outcome: 'ended', sessionId: row.web_session_id, feedEntries: row.feed_entries };
-      }
-      if (row.outcome === 'already_ended') {
-        return { outcome: 'already_ended', feedEntries: row.feed_entries };
-      }
-      return { outcome: row.outcome };
-    },
-
+    end: input => store.transaction(tx => endWebSession(tx, input)),
     async endAll(input) {
-      const row = await one(
-        'SELECT * FROM uts.end_all_web_sessions($1, $2, $3, $4, $5)',
-        handleValues(input),
-        EndAllRowSchema
-      );
-      return row.outcome === 'ended'
-        ? { outcome: 'ended', ended: row.ended, feedEntries: row.feed_entries }
-        : { outcome: row.outcome };
+      const target = await store.drizzle(db => liveHandleAuthorityTarget(db, input.handleHash));
+      if (target !== null && target.connection !== null) release?.();
+      const sessionSso = await sessionSsoOf(ports, target);
+      return store.transaction(tx => endAllWebSessions(tx, input, sessionSso));
     },
 
     async revokeDevice(input) {
-      const row = await one(
-        'SELECT * FROM uts.revoke_web_device($1, $2, $3, $4, $5, $6)',
-        [...handleValues(input), input.sid],
-        DeviceRevokeRowSchema
-      );
-      return row.outcome === 'ended'
-        ? { outcome: 'ended', feedEntries: row.feed_entries }
-        : { outcome: row.outcome };
+      const target = await store.drizzle(db => liveHandleAuthorityTarget(db, input.handleHash));
+      if (target !== null && target.connection !== null) release?.();
+      const sessionSso = await sessionSsoOf(ports, target);
+      return store.transaction(tx => revokeWebDevice(tx, input, sessionSso));
     },
-
-    async bridge(input) {
-      const row = await one(
-        'SELECT *, now() AS mint_time FROM uts.bridge_legacy_session($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13)',
-        [
-          input.environment,
-          input.accountId,
-          input.authTime,
-          input.sso?.connection ?? null,
-          input.sso?.organization ?? null,
-          input.assertion.jkt,
-          input.assertion.jti,
-          input.assertion.expiresAt,
-          input.subjectToken.jkt,
-          input.subjectToken.jti,
-          input.subjectToken.expiresAt,
-          input.handleHash,
-          input.scopes,
-        ],
-        BridgeRowSchema
-      );
-      if (row.outcome !== 'issued') return { outcome: row.outcome };
-      const session = sessionOf(row);
-      return { outcome: 'issued', session, ...sessionMinted(session, row) };
+    listDevices: async input => {
+      const target = await store.drizzle(db => liveHandleAuthorityTarget(db, input.handleHash));
+      if (target !== null && target.connection !== null) release?.();
+      const sessionSso = await sessionSsoOf(ports, target);
+      return store.transaction(tx => listWebDevices(tx, input, sessionSso));
     },
   };
 }

@@ -3,11 +3,17 @@ import { db } from '@kilocode/web-shared/lib/drizzle';
 import {
   auto_top_up_configs,
   bouncer_credit_event_outbox,
+  organization_memberships,
   organization_service_fee_exemptions,
   organizations,
+  stripe_dispute_cases,
   stripe_service_fee_assessments,
 } from '@kilocode/db/schema';
 import type { User, Organization } from '@kilocode/db/schema';
+import {
+  StripeDisputeCaseStatus,
+  StripeDisputeOwnerClassification,
+} from '@kilocode/db/schema-types';
 import { eq, inArray } from 'drizzle-orm';
 import { insertTestUser } from '@kilocode/web-shared/tests/helpers/user.helper';
 import {
@@ -15,10 +21,15 @@ import {
   addUserToOrganization,
 } from '@kilocode/web-shared/lib/organizations/organizations';
 import {
+  AUTO_TOP_UP_ATTEMPT_LOCK_TIMEOUT_SECONDS,
   DEFAULT_ORG_AUTO_TOP_UP_AMOUNT_CENTS,
   DEFAULT_ORG_AUTO_TOP_UP_THRESHOLD_CENTS,
 } from '@kilocode/web-shared/lib/autoTopUpConstants';
 import type Stripe from 'stripe';
+import { invalidatePaymentMethodInfoCache } from '@/lib/stripePaymentMethodInfo';
+import { getOrganizationAutoTopUpConfigRow } from '@/routers/organizations/organization-auto-top-up-router';
+import { TRPCError } from '@trpc/server';
+import { assertChargeAllowed } from '@kilocode/web-shared/lib/bouncer/charge-gate';
 
 // Mock Stripe client to avoid API calls in tests
 jest.mock('@kilocode/web-shared/lib/stripe-client', () => {
@@ -41,7 +52,14 @@ jest.mock('@kilocode/web-shared/lib/stripe-client', () => {
   return { client, getStripeClient: async () => client };
 });
 
+jest.mock('@kilocode/web-shared/lib/bouncer/charge-gate', () => ({
+  CHARGE_GATE_BLOCKED_MESSAGE: 'We could not start this payment. Contact support.',
+  assertChargeAllowed: jest.fn().mockResolvedValue(undefined),
+  decideCheckoutCharge: jest.fn().mockResolvedValue(null),
+}));
+
 const { client } = jest.requireMock<{ client: Stripe }>('@kilocode/web-shared/lib/stripe-client');
+const mockedAssertChargeAllowed = jest.mocked(assertChargeAllowed);
 
 describe('organization auto-top-up router', () => {
   let ownerUser: User;
@@ -86,6 +104,9 @@ describe('organization auto-top-up router', () => {
       .delete(auto_top_up_configs)
       .where(eq(auto_top_up_configs.owned_by_organization_id, testOrg.id));
     await db
+      .delete(stripe_dispute_cases)
+      .where(eq(stripe_dispute_cases.organization_id, testOrg.id));
+    await db
       .delete(stripe_service_fee_assessments)
       .where(eq(stripe_service_fee_assessments.organization_id, testOrg.id));
     await db
@@ -95,6 +116,10 @@ describe('organization auto-top-up router', () => {
   });
 
   beforeEach(async () => {
+    invalidatePaymentMethodInfoCache();
+    mockedAssertChargeAllowed.mockReset();
+    mockedAssertChargeAllowed.mockResolvedValue(undefined);
+    jest.mocked(client.checkout.sessions.create).mockClear();
     // Reset org state
     await db
       .update(organizations)
@@ -103,6 +128,9 @@ describe('organization auto-top-up router', () => {
     await db
       .delete(auto_top_up_configs)
       .where(eq(auto_top_up_configs.owned_by_organization_id, testOrg.id));
+    await db
+      .delete(stripe_dispute_cases)
+      .where(eq(stripe_dispute_cases.organization_id, testOrg.id));
     // The durable bouncer outbox persists charge attempts across tests; clear only this suite's
     // fixture owners so concurrent suites' rows are untouched.
     await db
@@ -163,6 +191,53 @@ describe('organization auto-top-up router', () => {
       });
     });
 
+    it('caches the payment method lookup across repeat config reads', async () => {
+      await db.insert(auto_top_up_configs).values({
+        owned_by_organization_id: testOrg.id,
+        owned_by_user_id: null,
+        stripe_payment_method_id: 'pm_test_cached_config',
+        amount_cents: 10000,
+        threshold_cents: 10000,
+      });
+      const retrieveMock = jest.mocked(client.paymentMethods.retrieve);
+      retrieveMock.mockClear();
+      retrieveMock.mockResolvedValue({
+        id: 'pm_test_cached_config',
+        type: 'card',
+        card: { last4: '4242', brand: 'visa' },
+        link: null,
+      } as unknown as Stripe.Response<Stripe.PaymentMethod>);
+
+      const caller = await createCallerForUser(ownerUser.id);
+      const first = await caller.organizations.autoTopUp.getConfig({ organizationId: testOrg.id });
+      const second = await caller.organizations.autoTopUp.getConfig({ organizationId: testOrg.id });
+
+      expect(retrieveMock).toHaveBeenCalledTimes(1);
+      expect(second).toEqual(first);
+    });
+
+    it('throws NOT_FOUND for a soft-deleted organization and excludes it from the direct query', async () => {
+      await db
+        .update(organizations)
+        .set({ deleted_at: new Date().toISOString() })
+        .where(eq(organizations.id, testOrg.id));
+      try {
+        // organizationBillingProcedure rejects the deleted organization before getConfig runs,
+        // so assert the query's `deleted_at IS NULL` predicate directly as well.
+        await expect(getOrganizationAutoTopUpConfigRow(testOrg.id)).resolves.toBeUndefined();
+
+        const caller = await createCallerForUser(ownerUser.id);
+        await expect(
+          caller.organizations.autoTopUp.getConfig({ organizationId: testOrg.id })
+        ).rejects.toMatchObject({ code: 'NOT_FOUND' });
+      } finally {
+        await db
+          .update(organizations)
+          .set({ deleted_at: null })
+          .where(eq(organizations.id, testOrg.id));
+      }
+    });
+
     it('throws UNAUTHORIZED for non-owner members', async () => {
       const caller = await createCallerForUser(memberUser.id);
 
@@ -202,6 +277,202 @@ describe('organization auto-top-up router', () => {
       expect(org?.auto_top_up_enabled).toBe(false);
     });
 
+    it('refuses to enable a saved payment method when Bouncer blocks the charge', async () => {
+      await db.insert(auto_top_up_configs).values({
+        owned_by_organization_id: testOrg.id,
+        owned_by_user_id: null,
+        stripe_payment_method_id: 'pm_test_bouncer_blocked',
+        amount_cents: 10000,
+        disabled_reason: 'card_declined',
+      });
+      mockedAssertChargeAllowed.mockRejectedValueOnce(
+        new TRPCError({
+          code: 'FORBIDDEN',
+          message: 'We could not start this payment. Contact support.',
+        })
+      );
+
+      const caller = await createCallerForUser(ownerUser.id);
+      await expect(
+        caller.organizations.autoTopUp.toggle({
+          organizationId: testOrg.id,
+          currentEnabled: false,
+        })
+      ).rejects.toMatchObject({ code: 'FORBIDDEN' });
+
+      expect(mockedAssertChargeAllowed).toHaveBeenCalledWith(
+        expect.objectContaining({
+          userId: ownerUser.id,
+          organizationId: testOrg.id,
+          flow: 'auto_topup',
+        })
+      );
+      const config = await db.query.auto_top_up_configs.findFirst({
+        where: eq(auto_top_up_configs.owned_by_organization_id, testOrg.id),
+      });
+      expect(config?.disabled_reason).toBe('card_declined');
+      const org = await db.query.organizations.findFirst({
+        where: eq(organizations.id, testOrg.id),
+      });
+      expect(org?.auto_top_up_enabled).toBe(false);
+    });
+
+    it('refuses a no-payment-method checkout before creating a Stripe customer when Bouncer blocks', async () => {
+      const orgBefore = await db.query.organizations.findFirst({
+        where: eq(organizations.id, testOrg.id),
+      });
+      const originalCustomerId = orgBefore?.stripe_customer_id ?? null;
+      await db
+        .update(organizations)
+        .set({ stripe_customer_id: null })
+        .where(eq(organizations.id, testOrg.id));
+      mockedAssertChargeAllowed.mockRejectedValueOnce(
+        new TRPCError({
+          code: 'FORBIDDEN',
+          message: 'We could not start this payment. Contact support.',
+        })
+      );
+
+      try {
+        const caller = await createCallerForUser(ownerUser.id);
+        await expect(
+          caller.organizations.autoTopUp.toggle({
+            organizationId: testOrg.id,
+            currentEnabled: false,
+          })
+        ).rejects.toMatchObject({ code: 'FORBIDDEN' });
+
+        expect(client.checkout.sessions.create).not.toHaveBeenCalled();
+        const rows = await db
+          .select()
+          .from(bouncer_credit_event_outbox)
+          .where(eq(bouncer_credit_event_outbox.user_id, ownerUser.id));
+        expect(rows).toHaveLength(0);
+        const org = await db.query.organizations.findFirst({
+          where: eq(organizations.id, testOrg.id),
+        });
+        expect(org?.stripe_customer_id).toBeNull();
+      } finally {
+        await db
+          .update(organizations)
+          .set({ stripe_customer_id: originalCustomerId })
+          .where(eq(organizations.id, testOrg.id));
+      }
+    });
+
+    it.each(['stripe_dispute_accepted', 'stripe_dispute_accepted:dp_toggle_test'])(
+      'rejects enabling when the config is dispute-disabled with "%s"',
+      async reason => {
+        await db.insert(auto_top_up_configs).values({
+          owned_by_organization_id: testOrg.id,
+          owned_by_user_id: null,
+          stripe_payment_method_id: 'pm_test_dispute_locked',
+          amount_cents: 10000,
+          disabled_reason: reason,
+        });
+
+        const caller = await createCallerForUser(ownerUser.id);
+        await expect(
+          caller.organizations.autoTopUp.toggle({
+            organizationId: testOrg.id,
+            currentEnabled: false,
+          })
+        ).rejects.toMatchObject({ code: 'FORBIDDEN' });
+
+        expect(mockedAssertChargeAllowed).not.toHaveBeenCalled();
+        const config = await db.query.auto_top_up_configs.findFirst({
+          where: eq(auto_top_up_configs.owned_by_organization_id, testOrg.id),
+        });
+        expect(config?.disabled_reason).toBe(reason);
+        const org = await db.query.organizations.findFirst({
+          where: eq(organizations.id, testOrg.id),
+        });
+        expect(org?.auto_top_up_enabled).toBe(false);
+      }
+    );
+
+    it('rejects enabling when a concurrent dispute acceptance lands under the lock', async () => {
+      await db.insert(auto_top_up_configs).values({
+        owned_by_organization_id: testOrg.id,
+        owned_by_user_id: null,
+        stripe_payment_method_id: 'pm_test_dispute_race',
+        amount_cents: 10000,
+        disabled_reason: 'card_declined',
+      });
+      mockedAssertChargeAllowed.mockImplementationOnce(async () => {
+        await db
+          .update(auto_top_up_configs)
+          .set({ disabled_reason: 'stripe_dispute_accepted:dp_race' })
+          .where(eq(auto_top_up_configs.owned_by_organization_id, testOrg.id));
+      });
+
+      const caller = await createCallerForUser(ownerUser.id);
+      await expect(
+        caller.organizations.autoTopUp.toggle({
+          organizationId: testOrg.id,
+          currentEnabled: false,
+        })
+      ).rejects.toMatchObject({ code: 'FORBIDDEN' });
+
+      const config = await db.query.auto_top_up_configs.findFirst({
+        where: eq(auto_top_up_configs.owned_by_organization_id, testOrg.id),
+      });
+      expect(config?.disabled_reason).toBe('stripe_dispute_accepted:dp_race');
+      const org = await db.query.organizations.findFirst({
+        where: eq(organizations.id, testOrg.id),
+      });
+      expect(org?.auto_top_up_enabled).toBe(false);
+    });
+
+    it('rejects enabling when an accepted dispute case exists without a config row', async () => {
+      await db.insert(stripe_dispute_cases).values({
+        stripe_dispute_id: `dp_toggle_case_${crypto.randomUUID()}`,
+        stripe_event_id: `evt_toggle_case_${crypto.randomUUID()}`,
+        owner_classification: StripeDisputeOwnerClassification.Organization,
+        organization_id: testOrg.id,
+        status: StripeDisputeCaseStatus.Accepted,
+      });
+
+      const caller = await createCallerForUser(ownerUser.id);
+      await expect(
+        caller.organizations.autoTopUp.toggle({
+          organizationId: testOrg.id,
+          currentEnabled: false,
+        })
+      ).rejects.toMatchObject({ code: 'FORBIDDEN' });
+
+      expect(mockedAssertChargeAllowed).not.toHaveBeenCalled();
+      expect(client.checkout.sessions.create).not.toHaveBeenCalled();
+      const config = await db.query.auto_top_up_configs.findFirst({
+        where: eq(auto_top_up_configs.owned_by_organization_id, testOrg.id),
+      });
+      expect(config).toBeUndefined();
+      const org = await db.query.organizations.findFirst({
+        where: eq(organizations.id, testOrg.id),
+      });
+      expect(org?.auto_top_up_enabled).toBe(false);
+    });
+
+    it('rejects invalid settings before asking Bouncer', async () => {
+      await db.insert(auto_top_up_configs).values({
+        owned_by_organization_id: testOrg.id,
+        owned_by_user_id: null,
+        stripe_payment_method_id: 'pm_test_invalid_before_bouncer',
+        amount_cents: 10000,
+      });
+
+      const caller = await createCallerForUser(ownerUser.id);
+      await expect(
+        caller.organizations.autoTopUp.toggle({
+          organizationId: testOrg.id,
+          currentEnabled: false,
+          thresholdCents: 50000,
+        })
+      ).rejects.toMatchObject({ code: 'BAD_REQUEST' });
+
+      expect(mockedAssertChargeAllowed).not.toHaveBeenCalled();
+    });
+
     it('enables auto-top-up directly when payment method exists', async () => {
       // Create config with payment method
       await db.insert(auto_top_up_configs).values({
@@ -231,6 +502,62 @@ describe('organization auto-top-up router', () => {
         where: eq(auto_top_up_configs.owned_by_organization_id, testOrg.id),
       });
       expect(config?.disabled_reason).toBeNull();
+      expect(mockedAssertChargeAllowed).toHaveBeenCalledTimes(1);
+    });
+
+    it('preserves an active in-flight attempt_started_at lock when re-enabling auto-top-up', async () => {
+      const inFlightStartedAt = new Date().toISOString();
+      await db.insert(auto_top_up_configs).values({
+        owned_by_organization_id: testOrg.id,
+        owned_by_user_id: null,
+        stripe_payment_method_id: 'pm_test_in_flight_lock',
+        amount_cents: 5000,
+        disabled_reason: 'card_declined',
+        attempt_started_at: inFlightStartedAt,
+      });
+
+      const caller = await createCallerForUser(ownerUser.id);
+      const result = await caller.organizations.autoTopUp.toggle({
+        organizationId: testOrg.id,
+        currentEnabled: false,
+      });
+
+      expect(result).toEqual({ enabled: true });
+
+      const config = await db.query.auto_top_up_configs.findFirst({
+        where: eq(auto_top_up_configs.owned_by_organization_id, testOrg.id),
+      });
+      expect(config?.disabled_reason).toBeNull();
+      expect(config?.attempt_started_at).not.toBeNull();
+      expect(new Date(config!.attempt_started_at!).getTime()).toBe(
+        new Date(inFlightStartedAt).getTime()
+      );
+    });
+
+    it('clears an expired attempt_started_at lock when re-enabling auto-top-up', async () => {
+      const expiredStartedAt = new Date(
+        Date.now() - (AUTO_TOP_UP_ATTEMPT_LOCK_TIMEOUT_SECONDS + 60) * 1000
+      ).toISOString();
+      await db.insert(auto_top_up_configs).values({
+        owned_by_organization_id: testOrg.id,
+        owned_by_user_id: null,
+        stripe_payment_method_id: 'pm_test_expired_lock',
+        amount_cents: 5000,
+        attempt_started_at: expiredStartedAt,
+      });
+
+      const caller = await createCallerForUser(ownerUser.id);
+      const result = await caller.organizations.autoTopUp.toggle({
+        organizationId: testOrg.id,
+        currentEnabled: false,
+      });
+
+      expect(result).toEqual({ enabled: true });
+
+      const config = await db.query.auto_top_up_configs.findFirst({
+        where: eq(auto_top_up_configs.owned_by_organization_id, testOrg.id),
+      });
+      expect(config?.attempt_started_at).toBeNull();
     });
 
     it('returns redirectUrl when no payment method exists', async () => {
@@ -325,6 +652,49 @@ describe('organization auto-top-up router', () => {
       expect(params.payment_intent_data?.metadata).toEqual(
         expect.objectContaining({ amountCents: '100000', thresholdCents: '50000' })
       );
+    });
+
+    it('enables auto-top-up on a child organization for a parent owner without a child membership', async () => {
+      const childOwner = await insertTestUser({
+        google_user_email: `${crypto.randomUUID()}@inherited-child-owner.example.com`,
+        is_admin: false,
+      });
+      const child = await createOrganization('Inherited Auto TopUp Child', childOwner.id);
+      await db
+        .update(organizations)
+        .set({ parent_organization_id: testOrg.id, require_seats: false })
+        .where(eq(organizations.id, child.id));
+      await db.insert(auto_top_up_configs).values({
+        owned_by_organization_id: child.id,
+        stripe_payment_method_id: 'pm_inherited_child',
+        amount_cents: 5000,
+      });
+
+      try {
+        const caller = await createCallerForUser(ownerUser.id);
+        const result = await caller.organizations.autoTopUp.toggle({
+          organizationId: child.id,
+          currentEnabled: false,
+        });
+
+        expect(result).toEqual({ enabled: true });
+        const childRow = await db.query.organizations.findFirst({
+          where: eq(organizations.id, child.id),
+        });
+        expect(childRow?.auto_top_up_enabled).toBe(true);
+      } finally {
+        await db
+          .delete(auto_top_up_configs)
+          .where(eq(auto_top_up_configs.owned_by_organization_id, child.id));
+        await db
+          .delete(organization_memberships)
+          .where(eq(organization_memberships.organization_id, child.id));
+        await db
+          .update(organizations)
+          .set({ parent_organization_id: null })
+          .where(eq(organizations.id, child.id));
+        await db.delete(organizations).where(eq(organizations.id, child.id));
+      }
     });
 
     it('throws UNAUTHORIZED for non-owner members', async () => {
@@ -450,6 +820,63 @@ describe('organization auto-top-up router', () => {
   });
 
   describe('removePaymentMethod', () => {
+    it.each(['stripe_dispute_accepted', 'stripe_dispute_accepted:dp_remove_test'])(
+      'refuses to remove the payment method while dispute-disabled with "%s"',
+      async reason => {
+        await db.insert(auto_top_up_configs).values({
+          owned_by_organization_id: testOrg.id,
+          owned_by_user_id: null,
+          stripe_payment_method_id: 'pm_test_remove_disputed',
+          amount_cents: 5000,
+          disabled_reason: reason,
+        });
+
+        const caller = await createCallerForUser(ownerUser.id);
+        await expect(
+          caller.organizations.autoTopUp.removePaymentMethod({ organizationId: testOrg.id })
+        ).rejects.toMatchObject({ code: 'FORBIDDEN' });
+
+        const config = await db.query.auto_top_up_configs.findFirst({
+          where: eq(auto_top_up_configs.owned_by_organization_id, testOrg.id),
+        });
+        expect(config?.disabled_reason).toBe(reason);
+        const org = await db.query.organizations.findFirst({
+          where: eq(organizations.id, testOrg.id),
+        });
+        expect(org?.auto_top_up_enabled).toBe(false);
+      }
+    );
+
+    it('refuses to remove the payment method when an accepted dispute case exists', async () => {
+      await db.insert(auto_top_up_configs).values({
+        owned_by_organization_id: testOrg.id,
+        owned_by_user_id: null,
+        stripe_payment_method_id: 'pm_test_remove_dispute_case',
+        amount_cents: 5000,
+      });
+      await db.insert(stripe_dispute_cases).values({
+        stripe_dispute_id: `dp_remove_case_${crypto.randomUUID()}`,
+        stripe_event_id: `evt_remove_case_${crypto.randomUUID()}`,
+        owner_classification: StripeDisputeOwnerClassification.Organization,
+        organization_id: testOrg.id,
+        status: StripeDisputeCaseStatus.Accepted,
+      });
+
+      const caller = await createCallerForUser(ownerUser.id);
+      await expect(
+        caller.organizations.autoTopUp.removePaymentMethod({ organizationId: testOrg.id })
+      ).rejects.toMatchObject({ code: 'FORBIDDEN' });
+
+      const config = await db.query.auto_top_up_configs.findFirst({
+        where: eq(auto_top_up_configs.owned_by_organization_id, testOrg.id),
+      });
+      expect(config).toBeTruthy();
+      const org = await db.query.organizations.findFirst({
+        where: eq(organizations.id, testOrg.id),
+      });
+      expect(org?.auto_top_up_enabled).toBe(false);
+    });
+
     it('deletes config and disables auto-top-up', async () => {
       await db.insert(auto_top_up_configs).values({
         owned_by_organization_id: testOrg.id,
@@ -482,9 +909,88 @@ describe('organization auto-top-up router', () => {
       });
       expect(org?.auto_top_up_enabled).toBe(false);
     });
+
+    it('invalidates the cached payment method info when removing', async () => {
+      const retrieveMock = jest.mocked(client.paymentMethods.retrieve);
+      retrieveMock.mockClear();
+      retrieveMock.mockResolvedValue({
+        id: 'pm_test_remove_cached',
+        type: 'card',
+        card: { last4: '4242', brand: 'visa' },
+        link: null,
+      } as unknown as Stripe.Response<Stripe.PaymentMethod>);
+
+      await db.insert(auto_top_up_configs).values({
+        owned_by_organization_id: testOrg.id,
+        owned_by_user_id: null,
+        stripe_payment_method_id: 'pm_test_remove_cached',
+        amount_cents: 5000,
+      });
+
+      const caller = await createCallerForUser(ownerUser.id);
+      await caller.organizations.autoTopUp.getConfig({ organizationId: testOrg.id });
+      retrieveMock.mockClear();
+      await caller.organizations.autoTopUp.getConfig({ organizationId: testOrg.id });
+      expect(retrieveMock).not.toHaveBeenCalled();
+
+      await caller.organizations.autoTopUp.removePaymentMethod({ organizationId: testOrg.id });
+
+      await db.insert(auto_top_up_configs).values({
+        owned_by_organization_id: testOrg.id,
+        owned_by_user_id: null,
+        stripe_payment_method_id: 'pm_test_remove_cached',
+        amount_cents: 5000,
+      });
+      await caller.organizations.autoTopUp.getConfig({ organizationId: testOrg.id });
+      expect(retrieveMock).toHaveBeenCalledTimes(1);
+    });
   });
 
   describe('changePaymentMethod', () => {
+    it.each(['stripe_dispute_accepted', 'stripe_dispute_accepted:dp_change_test'])(
+      'rejects changing the payment method while dispute-disabled with "%s"',
+      async reason => {
+        await db.insert(auto_top_up_configs).values({
+          owned_by_organization_id: testOrg.id,
+          owned_by_user_id: null,
+          stripe_payment_method_id: 'pm_test_change_disputed',
+          amount_cents: 10000,
+          disabled_reason: reason,
+        });
+
+        const caller = await createCallerForUser(ownerUser.id);
+        await expect(
+          caller.organizations.autoTopUp.changePaymentMethod({ organizationId: testOrg.id })
+        ).rejects.toMatchObject({ code: 'FORBIDDEN' });
+
+        expect(mockedAssertChargeAllowed).not.toHaveBeenCalled();
+        expect(client.checkout.sessions.create).not.toHaveBeenCalled();
+        const rows = await db
+          .select()
+          .from(bouncer_credit_event_outbox)
+          .where(eq(bouncer_credit_event_outbox.user_id, ownerUser.id));
+        expect(rows).toHaveLength(0);
+      }
+    );
+
+    it('rejects changing the payment method when an accepted dispute case exists', async () => {
+      await db.insert(stripe_dispute_cases).values({
+        stripe_dispute_id: `dp_change_case_${crypto.randomUUID()}`,
+        stripe_event_id: `evt_change_case_${crypto.randomUUID()}`,
+        owner_classification: StripeDisputeOwnerClassification.Organization,
+        organization_id: testOrg.id,
+        status: StripeDisputeCaseStatus.Accepted,
+      });
+
+      const caller = await createCallerForUser(ownerUser.id);
+      await expect(
+        caller.organizations.autoTopUp.changePaymentMethod({ organizationId: testOrg.id })
+      ).rejects.toMatchObject({ code: 'FORBIDDEN' });
+
+      expect(mockedAssertChargeAllowed).not.toHaveBeenCalled();
+      expect(client.checkout.sessions.create).not.toHaveBeenCalled();
+    });
+
     it('returns redirectUrl for Stripe checkout', async () => {
       const caller = await createCallerForUser(ownerUser.id);
       const result = await caller.organizations.autoTopUp.changePaymentMethod({

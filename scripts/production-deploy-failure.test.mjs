@@ -27,7 +27,11 @@ function shouldNotify(run) {
   return (
     workflow.on.workflow_run.workflows.includes(run.name) &&
     runInNewContext(job.if, {
-      github: { repository: 'Kilo-Org/cloud', event: { workflow_run: run } },
+      github: {
+        ref: 'refs/heads/main',
+        repository: 'Kilo-Org/cloud',
+        event: { workflow_run: run },
+      },
     })
   );
 }
@@ -69,8 +73,8 @@ for (const event of ['push', 'pull_request', 'workflow_dispatch']) {
   });
 }
 
-test('does not notify for staging, unrelated workflows, another branch or repository', () => {
-  assert.equal(shouldNotify({ ...failedRun, name: readWorkflow('deploy-staging').name }), false);
+test('does not notify for unrelated workflows, another branch or repository', () => {
+  assert.equal(shouldNotify({ ...failedRun, name: readWorkflow('deploy-workers').name }), false);
   assert.equal(shouldNotify({ ...failedRun, name: 'CI' }), false);
   assert.equal(shouldNotify({ ...failedRun, head_branch: 'feature/test' }), false);
   assert.equal(shouldNotify({ ...failedRun, head_repository: { full_name: 'fork/cloud' } }), false);

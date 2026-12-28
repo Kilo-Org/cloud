@@ -1,11 +1,9 @@
-import {
-  glanceableStatusKind,
-  type GlanceableStatusKind,
-} from '@kilocode/app-shared/glanceable-agents-snapshot';
+import { glanceableStatusKind } from '@kilocode/app-shared/glanceable-agents-snapshot';
 import { useTranslation } from 'react-i18next';
 import { View } from 'react-native';
 
 import { Text } from '@/components/ui/text';
+import { selectSessionRowStatusKind } from '@/lib/session-row-status';
 import {
   isAttentionAcked,
   shouldShowNeedsInput,
@@ -14,6 +12,7 @@ import {
 } from '@/lib/session-attention';
 
 import { formatSessionTotalCost } from './session-list-helpers';
+import { isTerminalSessionStatus } from './session-preview-polling';
 import { type SessionPreviewTarget } from './session-preview-state';
 
 /**
@@ -54,37 +53,45 @@ export function SessionPreviewHeaderMeta({
   /* Which status this header decides from. A live row is re-read every poll and
      wins outright, including when it reports no status: a finished row has no
      raise, so the header must not fall back to the status the target was opened
-     with. A preview that outlives its row carries the row's own status and
-     status time, and re-derives from those: the flag it was opened with may be
-     the `false` a held store reported, which would otherwise keep the state
-     label hidden after the store hydrated. A target that carries no status has
-     nothing to re-derive from and keeps its flag. */
+     with. A preview that outlives its row carries the row's own raw status and
+     status time, and re-derives its labels from those. */
   const previewStatus = liveRow ? liveRow.status : target.status;
   // The same raise identity the row uses: its own status time when it has one,
   // so an ack naming that exact raise is honoured here too.
-  const previewRaiseId = liveRow ? raiseId : (target.statusUpdatedAt ?? target.status ?? null);
-  const needsInput =
-    previewStatus === undefined
-      ? target.needsInput
-      : shouldShowNeedsInput({
+  const previewRaiseId = liveRow ? raiseId : (target.statusUpdatedAt ?? target.status);
+  /* Derive the state kind and liveness once from the authoritative raw status.
+     A finished status (terminal or null) means the session is no longer live
+     and shows no state label at all, so it never falls back to the live flag
+     the preview was opened with. A non-live preview keeps its live flag, so a
+     stored row never draws Working or Idle. */
+  const { needsInput, statusKind, live } = (() => {
+    if (previewStatus === null || isTerminalSessionStatus(previewStatus)) {
+      return { needsInput: false, statusKind: null, live: false };
+    }
+    return {
+      needsInput: shouldShowNeedsInput({
+        status: previewStatus,
+        hydration,
+        isAcked: isAttentionAcked(target.sessionId, {
+          raiseId: previewRaiseId,
           status: previewStatus,
-          hydration,
-          isAcked: isAttentionAcked(target.sessionId, {
-            raiseId: previewRaiseId,
-            status: previewStatus,
-          }),
-        });
-  const liveStatus = liveRow?.status ?? null;
-  const rowStatusKind: GlanceableStatusKind | null =
-    liveStatus === null ? null : glanceableStatusKind(liveStatus);
-  const statusKind = rowStatusKind ?? target.statusKind;
+        }),
+      }),
+      statusKind: glanceableStatusKind(previewStatus),
+      live: liveRow !== undefined || target.live,
+    };
+  })();
 
   // A finished session has no live state, so its card shows the cost alone,
-  // exactly like the row it was opened from. Needs input outranks liveness.
+  // exactly like the row it was opened from. Uses the same precedence as the
+  // visible eyebrow and spoken label: needs input > scheduled > live.
   let stateLabel: string | null = null;
-  if (needsInput) {
+  const status = selectSessionRowStatusKind({ needsInput, statusKind, live });
+  if (status === 'needsInput') {
     stateLabel = t('agents.sessionRow.needsInput');
-  } else if (target.live) {
+  } else if (status === 'scheduled') {
+    stateLabel = t('common.scheduled');
+  } else if (status === 'live') {
     stateLabel = t(statusKind === 'idle' ? 'common.idle' : 'common.working');
   }
   const cost = formatSessionTotalCost(

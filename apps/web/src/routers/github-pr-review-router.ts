@@ -1,22 +1,36 @@
 import 'server-only';
 
+import { KILO_API_UTS_SCOPES } from '@kilocode/uts-contracts';
 import * as z from 'zod';
 import { createHash } from 'node:crypto';
 import { TRPCError } from '@trpc/server';
 import { and, eq } from 'drizzle-orm';
 
 import { baseProcedure, createTRPCRouter } from '@kilocode/web-shared/lib/trpc/init';
+import { assertSignedOrganizationScope } from '@kilocode/web-shared/routers/organizations/utils';
 import { db } from '@kilocode/web-shared/lib/drizzle';
 import { user_terms_acceptances, type OperationLedgerRow } from '@kilocode/db/schema';
-import { PR_OPERATION_SETTLED_EVENT } from '@kilocode/app-shared/analytics';
-import { prIntentFingerprint, type PrLedgerIntent } from '@kilocode/app-shared/pr-review';
+import { buildPrOperationSettledOutboxEvent } from '@kilocode/app-shared/analytics';
+import {
+  OPERATION_IN_PROGRESS_MESSAGE,
+  OPERATION_KEY_REUSE_MISMATCH_MESSAGE as PR_OPERATION_KEY_REUSE_MISMATCH_MESSAGE,
+  OPERATION_PERSISTENCE_FAILED_MESSAGE as PR_LEDGER_PERSISTENCE_FAILED_MESSAGE,
+  OPERATION_REPLAY_FAILED_MESSAGE as PR_REPLAY_FAILED_MESSAGE,
+  OPERATION_RESULT_UNREADABLE_MESSAGE as PR_LEDGER_RESULT_UNREADABLE_MESSAGE,
+  OPERATION_SETTLE_FAILED_MESSAGE as PR_LEDGER_SETTLE_FAILED_MESSAGE,
+  PR_AMBIGUOUS_MESSAGE,
+  PR_CONFLICT_MESSAGE,
+  TERMS_REQUIRED_MESSAGE,
+  prIntentFingerprint,
+  type PrLedgerIntent,
+  type ReviewSide,
+} from '@kilocode/app-shared/pr-review';
 import { CURRENT_UGC_TERMS_VERSION } from '@kilocode/app-shared/moderation';
 import {
   admitOperation,
   markReconcilePending,
   recordOperationAcceptance,
   settleOperation,
-  type OutboxEventInput,
 } from '@kilocode/db/operation-ledger';
 import type { createGitHubPrReviewOctokit } from '@/lib/github-pr-review/client';
 import { withControlPlaneReadBudget } from '@/lib/control-plane-read-budget';
@@ -33,6 +47,7 @@ import {
 import {
   CHECKS_MAX_PAGES,
   CHECKS_PAGE_SIZE,
+  CONVERSATION_COMMENTS_MAX_BYTES,
   CONVERSATION_COMMENTS_MAX_PAGES,
   CONVERSATION_COMMENTS_PAGE_SIZE,
   FILE_LINES_MAX,
@@ -41,18 +56,24 @@ import {
   FILES_MAX_PAGES,
   FILES_PAGE_SIZE,
   INBOX_PAGE_SIZE,
+  REVIEW_THREAD_COMMENTS_BATCH_SIZE,
+  REVIEW_THREAD_COMMENTS_MAX_PAGES,
+  REVIEW_THREAD_COMMENTS_PAGE_SIZE,
+  REVIEW_THREAD_INITIAL_COMMENTS_PAGE_SIZE,
+  REVIEW_THREADS_MAX_BYTES,
   REVIEW_THREADS_PAGE_SIZE,
+  REVIEW_THREADS_READ_TIMEOUT_MS,
 } from '@/lib/github-pr-review/dtos';
 import { throwTrpcFromGraphQlErrors, withGitHubUserTokenRetry } from '@/lib/github-pr-review/retry';
 import { classifyGitHubHttpError } from '@/lib/github-pr-review/errors';
 import { getGitHubUserAccessToken } from '@/lib/integrations/platforms/github/user-token-client';
+import { lastLinkedPage } from '@/lib/integrations/platforms/github/link-header';
 import {
   AutoMergeMethodSchema,
   CommentPositionSchema,
   MergeMethodSchema,
   ReactionContentSchema,
   ReviewEventSchema,
-  ReviewSideSchema,
   buildAddReactionVariables,
   buildCreateReviewCommentParams,
   buildDeleteCommentParams,
@@ -131,27 +152,13 @@ const ListInboxInput = z
   })
   .strict();
 
-const CreateReviewCommentInput = ownerRepoSchema
-  .extend({
-    number: prNumberSchema,
-    body: z.string().min(1).max(65_535),
-    path: z.string().min(1).max(1024),
-    line: z.number().int().positive(),
-    side: ReviewSideSchema,
-    startLine: z.number().int().positive().optional(),
-    startSide: ReviewSideSchema.optional(),
-    commitSha: z.string().min(40).max(64),
-    operationKey: operationKeySchema,
-  })
-  .strict()
-  .refine(v => v.startLine === undefined || v.startLine <= v.line, {
-    message: 'startLine must be <= line',
-    path: ['startLine'],
-  })
-  .refine(v => (v.startLine === undefined) === (v.startSide === undefined), {
-    message: 'startLine and startSide must be provided together',
-    path: ['startSide'],
-  });
+const CreateReviewCommentInput = CommentPositionSchema.extend({
+  ...ownerRepoSchema.shape,
+  number: prNumberSchema,
+  body: z.string().min(1).max(65_535),
+  commitSha: z.string().min(40).max(64),
+  operationKey: operationKeySchema,
+}).strict();
 
 const ReplyToCommentInput = ownerRepoSchema
   .extend({
@@ -271,6 +278,7 @@ const EnableAutoMergeInput = AutoMergeNodeInput.extend({
   method: AutoMergeMethodSchema.optional(),
   commitTitle: z.string().min(1).max(255).optional(),
   commitMessage: z.string().min(1).max(65_535).optional(),
+  expectedHeadOid: z.string().min(40).max(64).optional(),
 }).strict();
 
 // Overview enrichment: the aggregate review decision plus the three sidebar
@@ -326,9 +334,33 @@ const REVIEW_THREADS_QUERY = /* GraphQL */ `
     $number: Int!
     $first: Int!
     $after: String
+    $includeConversation: Boolean!
   ) {
     repository(owner: $owner, name: $name) {
       pullRequest(number: $number) {
+        comments(first: ${CONVERSATION_COMMENTS_PAGE_SIZE}) @include(if: $includeConversation) {
+          pageInfo {
+            hasNextPage
+            endCursor
+          }
+          nodes {
+            databaseId
+            id
+            body
+            createdAt
+            author {
+              login
+              avatarUrl
+            }
+            reactionGroups {
+              content
+              viewerHasReacted
+              reactors(first: 0) {
+                totalCount
+              }
+            }
+          }
+        }
         reviewThreads(first: $first, after: $after) {
           pageInfo {
             hasNextPage
@@ -345,7 +377,7 @@ const REVIEW_THREADS_QUERY = /* GraphQL */ `
             originalLine
             originalStartLine
             diffSide
-            comments(first: 50) {
+            comments(first: ${REVIEW_THREAD_INITIAL_COMMENTS_PAGE_SIZE}) {
               pageInfo {
                 hasNextPage
                 endCursor
@@ -407,6 +439,69 @@ const REVIEW_THREAD_COMMENTS_FOLLOWUP_QUERY = /* GraphQL */ `
     }
   }
 `;
+
+// Overflows from several review threads are fetched in one GraphQL request by
+// aliasing `node(id: …)` for each thread. Aliases are generated for the exact
+// batch size so every declared variable is used; single-thread batches use
+// REVIEW_THREAD_COMMENTS_FOLLOWUP_QUERY instead.
+function buildThreadCommentsBatchQuery(threadCount: number): string {
+  const variableDefs: string[] = [];
+  const selections: string[] = [];
+  for (let i = 0; i < threadCount; i += 1) {
+    variableDefs.push(`$id${i}: ID!`, `$after${i}: String`);
+    selections.push(`
+      t${i}: node(id: $id${i}) {
+        ... on PullRequestReviewThread {
+          comments(first: ${REVIEW_THREAD_COMMENTS_PAGE_SIZE}, after: $after${i}) {
+            pageInfo {
+              hasNextPage
+              endCursor
+            }
+            nodes {
+              databaseId
+              id
+              body
+              createdAt
+              author {
+                login
+                avatarUrl
+              }
+              reactionGroups {
+                content
+                viewerHasReacted
+                reactors(first: 0) {
+                  totalCount
+                }
+              }
+            }
+          }
+        }
+      }`);
+  }
+  const selectionBlock = selections.join('\n');
+  return `query PrReviewThreadCommentsBatch(${variableDefs.join(', ')}) {${selectionBlock}\n}`;
+}
+
+// Canonical full-size batch document, validated against GitHub's GraphQL SDL.
+const REVIEW_THREAD_COMMENTS_BATCH_QUERY = buildThreadCommentsBatchQuery(
+  REVIEW_THREAD_COMMENTS_BATCH_SIZE
+);
+
+// Generated aliased documents are reused per batch size (1..BATCH_SIZE), so
+// repeated follow-up rounds never rebuild the same query string.
+const threadCommentsBatchQueries: Array<string | undefined> = [];
+
+function getThreadCommentsBatchQuery(threadCount: number): string {
+  if (threadCount === REVIEW_THREAD_COMMENTS_BATCH_SIZE) {
+    return REVIEW_THREAD_COMMENTS_BATCH_QUERY;
+  }
+  let query = threadCommentsBatchQueries[threadCount];
+  if (query === undefined) {
+    query = buildThreadCommentsBatchQuery(threadCount);
+    threadCommentsBatchQueries[threadCount] = query;
+  }
+  return query;
+}
 
 // PR conversation (issue) comments — separate from reviewThreads so this
 // connection can be paginated to completion on the first listReviewThreads
@@ -579,7 +674,7 @@ type GraphQlReviewThreadNode = {
   startLine: number | null;
   originalLine: number | null;
   originalStartLine: number | null;
-  diffSide: 'LEFT' | 'RIGHT' | null;
+  diffSide: ReviewSide | null;
   comments: GraphQlCommentConnection;
 };
 
@@ -606,6 +701,7 @@ function normalizeComment(node: GraphQlCommentNode) {
 
 // Exported for unit testing the follow-up pagination loop.
 export const REVIEW_THREAD_COMMENTS_FOLLOWUP_QUERY_FOR_TEST = REVIEW_THREAD_COMMENTS_FOLLOWUP_QUERY;
+export const REVIEW_THREAD_COMMENTS_BATCH_QUERY_FOR_TEST = REVIEW_THREAD_COMMENTS_BATCH_QUERY;
 export const CONVERSATION_COMMENTS_QUERY_FOR_TEST = CONVERSATION_COMMENTS_QUERY;
 
 // All raw PR-Review GraphQL documents defined in this router, collected as a
@@ -616,6 +712,7 @@ export const PR_REVIEW_GRAPHQL_DOCUMENTS = {
   PULL_REQUEST_FRAGMENT_QUERY,
   REVIEW_THREADS_QUERY,
   REVIEW_THREAD_COMMENTS_FOLLOWUP_QUERY,
+  REVIEW_THREAD_COMMENTS_BATCH_QUERY,
   CONVERSATION_COMMENTS_QUERY,
   INBOX_QUERY,
   ENABLE_AUTO_MERGE_MUTATION,
@@ -634,36 +731,449 @@ export const PR_REVIEW_GRAPHQL_DOCUMENTS = {
 export const normalizeReactions_FOR_TEST = normalizeReactions;
 export const normalizeComment_FOR_TEST = normalizeComment;
 
+const REVIEW_THREADS_UNAVAILABLE_MESSAGE = 'Review threads took too long to load. Try again.';
+
+function jsonByteLength(value: unknown): number {
+  return Buffer.byteLength(JSON.stringify(value), 'utf8');
+}
+
+function isHighSurrogate(code: number): boolean {
+  return code >= 0xd800 && code <= 0xdbff;
+}
+
+function isLowSurrogate(code: number): boolean {
+  return code >= 0xdc00 && code <= 0xdfff;
+}
+
+// UTF-8 byte length JSON.stringify emits for the code point at `index` without
+// building the escaped copy. Quotes, backslashes and control characters expand
+// to two or six ASCII bytes, lone surrogates escape to `\uXXXX`, and valid
+// surrogate pairs stay four bytes.
+function jsonStringCodePointByteLength(value: string, index: number): number {
+  const code = value.charCodeAt(index);
+  if (
+    code === 0x22 ||
+    code === 0x5c ||
+    code === 0x08 ||
+    code === 0x0c ||
+    code === 0x0a ||
+    code === 0x0d ||
+    code === 0x09
+  ) {
+    return 2;
+  }
+  if (code < 0x20) return 6;
+  if (code < 0x80) return 1;
+  if (code < 0x800) return 2;
+  if (isHighSurrogate(code)) {
+    return isLowSurrogate(value.charCodeAt(index + 1)) ? 4 : 6;
+  }
+  if (isLowSurrogate(code)) return 6;
+  return 3;
+}
+
+function jsonStringCodePointWidth(value: string, index: number): number {
+  return isHighSurrogate(value.charCodeAt(index)) && isLowSurrogate(value.charCodeAt(index + 1))
+    ? 2
+    : 1;
+}
+
+function jsonStringContentByteLength(value: string): number {
+  let bytes = 0;
+  let index = 0;
+  while (index < value.length) {
+    bytes += jsonStringCodePointByteLength(value, index);
+    index += jsonStringCodePointWidth(value, index);
+  }
+  return bytes;
+}
+
+function sliceJsonStringContentToByteLength(value: string, maxBytes: number): string {
+  if (maxBytes <= 0) return '';
+  let used = 0;
+  let index = 0;
+  while (index < value.length) {
+    const bytes = jsonStringCodePointByteLength(value, index);
+    if (used + bytes > maxBytes) break;
+    used += bytes;
+    index += jsonStringCodePointWidth(value, index);
+  }
+  return value.slice(0, index);
+}
+
+// The mapped comment DTO is serialized as JSON in the response, so its quoted
+// keys, escaped body text and complete reaction objects all count. The +1
+// reserves the array separator before the next comment; the enclosing brackets
+// are accounted for by the response envelope.
+function serializedCommentByteSize(comment: ReturnType<typeof normalizeComment>): number {
+  return (
+    jsonByteLength({
+      commentId: comment.databaseId,
+      nodeId: comment.id,
+      author: comment.author
+        ? { login: comment.author.login, avatarUrl: comment.author.avatarUrl }
+        : null,
+      bodyMarkdown: comment.body,
+      createdAt: comment.createdAt,
+      reactions: comment.reactions.map(reaction => ({
+        content: reaction.content,
+        count: reaction.count,
+        viewerHasReacted: reaction.viewerHasReacted,
+      })),
+    }) + 1
+  );
+}
+
+// Serialized size of the fixed response envelope, including the optional
+// truncation markers and the actual cursor string. Subtracting this before
+// allocating content keeps JSON punctuation and flag keys inside the ceiling.
+function reviewThreadsEnvelopeByteLength(nextCursor: string | null): number {
+  return jsonByteLength({
+    threads: [],
+    conversation: [],
+    nextCursor,
+    truncated: true,
+    threadCommentsTruncated: true,
+    threadsTruncated: true,
+  });
+}
+
+// Serialized metadata size of one review thread with both variable string
+// fields set to null and an empty comments array. The two null placeholders
+// are replaced by their escaped string fields' delta below.
+function threadMetadataBaseByteSize(node: GraphQlReviewThreadNode): number {
+  return jsonByteLength({
+    threadId: node.id,
+    isResolved: node.isResolved,
+    isOutdated: node.isOutdated,
+    subjectType: node.subjectType === 'FILE' ? 'FILE' : 'LINE',
+    path: null,
+    line: node.line ?? null,
+    startLine: node.startLine ?? null,
+    originalLine: node.originalLine ?? null,
+    originalStartLine: node.originalStartLine ?? null,
+    diffSide: node.diffSide === 'LEFT' || node.diffSide === 'RIGHT' ? node.diffSide : null,
+    diffHunk: null,
+    comments: [],
+  });
+}
+
+// A non-null JSON string field is `"..."` while null is 4 bytes, so its
+// serialized delta is escaped content bytes minus 2. A short string can be
+// smaller than null; clamp to 0 so the null placeholder remains an upper bound.
+function jsonStringFieldDeltaByteLength(value: string): number {
+  return Math.max(0, jsonStringContentByteLength(value) - 2);
+}
+
+// Allocates each retained thread's metadata (id, path, diffHunk) from the
+// shared byte budget. Oversized diffHunks/paths are clamped rather than
+// retained whole, and a thread whose identifier + metadata cannot fit is
+// dropped, so the serialized result never exceeds REVIEW_THREADS_MAX_BYTES.
+function retainThreadsWithinByteBudget(
+  nodes: GraphQlReviewThreadNode[],
+  maxBytes: number
+): {
+  threads: Array<{ node: GraphQlReviewThreadNode; path: string | null; diffHunk: string | null }>;
+  usedBytes: number;
+  truncated: boolean;
+} {
+  const threads: Array<{
+    node: GraphQlReviewThreadNode;
+    path: string | null;
+    diffHunk: string | null;
+  }> = [];
+  let usedBytes = 0;
+  let truncated = false;
+  for (const node of nodes) {
+    const remaining = maxBytes - usedBytes;
+    // +1 reserves the JSON comma between retained threads.
+    const baseBytes = threadMetadataBaseByteSize(node) + 1;
+    if (baseBytes > remaining) {
+      truncated = true;
+      continue;
+    }
+    let left = remaining - baseBytes;
+    const originalPath = node.path ?? null;
+    let path = originalPath;
+    let pathDelta = 0;
+    if (originalPath !== null) {
+      if (jsonStringFieldDeltaByteLength(originalPath) > left) {
+        path = sliceJsonStringContentToByteLength(originalPath, left + 2);
+        truncated = true;
+      }
+      pathDelta = jsonStringFieldDeltaByteLength(path ?? '');
+      left -= pathDelta;
+    }
+    const originalDiffHunk = node.comments.nodes[0]?.diffHunk ?? null;
+    let diffHunk = originalDiffHunk;
+    let diffHunkDelta = 0;
+    if (originalDiffHunk !== null) {
+      if (jsonStringFieldDeltaByteLength(originalDiffHunk) > left) {
+        diffHunk = sliceJsonStringContentToByteLength(originalDiffHunk, left + 2);
+        truncated = true;
+      }
+      diffHunkDelta = jsonStringFieldDeltaByteLength(diffHunk ?? '');
+      left -= diffHunkDelta;
+    }
+    usedBytes += baseBytes + pathDelta + diffHunkDelta;
+    threads.push({ node, path, diffHunk });
+  }
+  return { threads, usedBytes, truncated };
+}
+
+type CommentByteBudget = {
+  maxBytes: number;
+  usedBytes: number;
+  truncated: boolean;
+};
+
+function createCommentByteBudget(maxBytes: number): CommentByteBudget {
+  return { maxBytes, usedBytes: 0, truncated: false };
+}
+
+function appendCommentWithinBudget(
+  comments: ReturnType<typeof normalizeComment>[],
+  comment: ReturnType<typeof normalizeComment>,
+  budget: CommentByteBudget
+): void {
+  if (budget.truncated) return;
+  const bytes = serializedCommentByteSize(comment);
+  if (budget.usedBytes + bytes > budget.maxBytes) {
+    budget.truncated = true;
+    return;
+  }
+  budget.usedBytes += bytes;
+  comments.push(comment);
+}
+
+function assertNotAborted(signal: AbortSignal | undefined): void {
+  if (signal?.aborted) {
+    throw new TRPCError({
+      code: 'SERVICE_UNAVAILABLE',
+      message: REVIEW_THREADS_UNAVAILABLE_MESSAGE,
+    });
+  }
+}
+
+async function fetchThreadCommentsPage(args: {
+  octokit: ReturnType<typeof createGitHubPrReviewOctokit>;
+  threadId: string;
+  cursor: string;
+  signal?: AbortSignal;
+}): Promise<GraphQlCommentConnection | null> {
+  const { octokit, threadId, cursor, signal } = args;
+  const response = (await octokit.request('POST /graphql', {
+    query: REVIEW_THREAD_COMMENTS_FOLLOWUP_QUERY,
+    variables: { threadId, first: REVIEW_THREAD_COMMENTS_PAGE_SIZE, after: cursor },
+    ...(signal ? { request: { signal } } : {}),
+  })) as {
+    data: {
+      data: { node: { comments: GraphQlCommentConnection } | null } | null;
+      errors?: unknown;
+    };
+  };
+  throwTrpcFromGraphQlErrors(response.data.errors as never);
+  return response.data.data?.node?.comments ?? null;
+}
+
+async function fetchThreadCommentsBatchPage(args: {
+  octokit: ReturnType<typeof createGitHubPrReviewOctokit>;
+  requests: Array<{ threadId: string; cursor: string }>;
+  signal?: AbortSignal;
+}): Promise<Array<GraphQlCommentConnection | null>> {
+  const { octokit, requests, signal } = args;
+  if (requests.length === 1) {
+    const singleRequest = requests[0];
+    if (singleRequest) {
+      return [
+        await fetchThreadCommentsPage({
+          octokit,
+          threadId: singleRequest.threadId,
+          cursor: singleRequest.cursor,
+          signal,
+        }),
+      ];
+    }
+  }
+  const variables: Record<string, unknown> = {};
+  for (let index = 0; index < requests.length; index += 1) {
+    const request = requests[index];
+    if (!request) continue;
+    variables[`id${index}`] = request.threadId;
+    variables[`after${index}`] = request.cursor;
+  }
+  const response = (await octokit.request('POST /graphql', {
+    query: getThreadCommentsBatchQuery(requests.length),
+    variables,
+    ...(signal ? { request: { signal } } : {}),
+  })) as {
+    data: {
+      data: Record<string, { comments: GraphQlCommentConnection } | null> | null;
+      errors?: unknown;
+    };
+  };
+  throwTrpcFromGraphQlErrors(response.data.errors as never);
+  const connections: Array<GraphQlCommentConnection | null> = new Array(requests.length);
+  for (let index = 0; index < requests.length; index += 1) {
+    connections[index] = response.data.data?.[`t${index}`]?.comments ?? null;
+  }
+  return connections;
+}
+
+type ThreadCommentsState = {
+  collected: ReturnType<typeof normalizeComment>[];
+  cursor: string | null;
+  hasNext: boolean;
+  pagesLoaded: number;
+};
+
+function initialThreadCommentsState(
+  connection: GraphQlCommentConnection,
+  budget: CommentByteBudget
+): ThreadCommentsState {
+  const cursor = connection.pageInfo.endCursor;
+  const nodes = connection.nodes ?? [];
+  const collected: ReturnType<typeof normalizeComment>[] = [];
+  for (const node of nodes) {
+    appendCommentWithinBudget(collected, normalizeComment(node), budget);
+  }
+  return {
+    collected,
+    cursor,
+    hasNext: connection.pageInfo.hasNextPage && Boolean(cursor) && !budget.truncated,
+    pagesLoaded: 1,
+  };
+}
+
+function advanceThreadCommentsState(
+  state: ThreadCommentsState,
+  connection: GraphQlCommentConnection | null,
+  budget: CommentByteBudget
+): void {
+  if (!connection || !connection.nodes) {
+    state.hasNext = false;
+    state.cursor = null;
+    return;
+  }
+  for (const node of connection.nodes) {
+    appendCommentWithinBudget(state.collected, normalizeComment(node), budget);
+  }
+  if (budget.truncated) {
+    state.hasNext = false;
+    return;
+  }
+  const nextCursor = connection.pageInfo.endCursor;
+  if (!connection.pageInfo.hasNextPage || !nextCursor || nextCursor === state.cursor) {
+    state.hasNext = false;
+    state.cursor = nextCursor;
+    return;
+  }
+  state.hasNext = true;
+  state.cursor = nextCursor;
+}
+
 export async function fetchAllThreadComments(args: {
   octokit: ReturnType<typeof createGitHubPrReviewOctokit>;
   threadId: string;
   initialConnection: GraphQlCommentConnection;
-}): Promise<ReturnType<typeof normalizeComment>[]> {
-  const { octokit, threadId, initialConnection } = args;
-  const collected: ReturnType<typeof normalizeComment>[] =
-    initialConnection.nodes.map(normalizeComment);
-  let cursor: string | null = initialConnection.pageInfo.endCursor;
-  let hasNext = initialConnection.pageInfo.hasNextPage;
-  // Follow the comment cursor until GitHub reports no next page, so DTO
-  // threads always carry the complete comment list (no silent truncation).
-  while (hasNext && cursor) {
-    const response = (await octokit.request('POST /graphql', {
-      query: REVIEW_THREAD_COMMENTS_FOLLOWUP_QUERY,
-      variables: { threadId, first: 50, after: cursor },
-    })) as {
-      data: {
-        data: { node: { comments: GraphQlCommentConnection } | null } | null;
-        errors?: unknown;
-      };
-    };
-    throwTrpcFromGraphQlErrors(response.data.errors as never);
-    const node = response.data.data?.node;
-    if (!node) break;
-    collected.push(...node.comments.nodes.map(normalizeComment));
-    hasNext = node.comments.pageInfo.hasNextPage;
-    cursor = node.comments.pageInfo.endCursor;
+  maxBytes?: number;
+  signal?: AbortSignal;
+}): Promise<{ comments: ReturnType<typeof normalizeComment>[]; truncated: boolean }> {
+  const { octokit, threadId, initialConnection, signal } = args;
+  const budget = createCommentByteBudget(args.maxBytes ?? REVIEW_THREADS_MAX_BYTES);
+  const state = initialThreadCommentsState(initialConnection, budget);
+  // Follow the comment cursor until GitHub reports no next page, the
+  // REVIEW_THREAD_COMMENTS_MAX_PAGES ceiling (410 comments), or the byte cap.
+  while (
+    state.hasNext &&
+    state.cursor &&
+    state.pagesLoaded < REVIEW_THREAD_COMMENTS_MAX_PAGES &&
+    !budget.truncated
+  ) {
+    assertNotAborted(signal);
+    const connection = await fetchThreadCommentsPage({
+      octokit,
+      threadId,
+      cursor: state.cursor,
+      signal,
+    });
+    state.pagesLoaded += 1;
+    advanceThreadCommentsState(state, connection, budget);
   }
-  return collected;
+  // A thread that still reports a next page after the loop hit the ceiling.
+  return { comments: state.collected, truncated: budget.truncated || state.hasNext };
+}
+
+export async function fetchAllThreadsComments(args: {
+  octokit: ReturnType<typeof createGitHubPrReviewOctokit>;
+  threads: Array<{ id: string; comments: GraphQlCommentConnection }>;
+  maxBytes?: number;
+  signal?: AbortSignal;
+}): Promise<{ commentsByThread: ReturnType<typeof normalizeComment>[][]; truncated: boolean }> {
+  const { octokit, threads, signal } = args;
+  const budget = createCommentByteBudget(args.maxBytes ?? REVIEW_THREADS_MAX_BYTES);
+  const states: ThreadCommentsState[] = [];
+  let hasFollowUp = false;
+  for (const thread of threads) {
+    const state = initialThreadCommentsState(thread.comments, budget);
+    states.push(state);
+    if (state.hasNext && state.cursor) hasFollowUp = true;
+  }
+  const collected: ReturnType<typeof normalizeComment>[][] = [];
+  for (const state of states) {
+    collected.push(state.collected);
+  }
+  if (!hasFollowUp) {
+    return { commentsByThread: collected, truncated: budget.truncated };
+  }
+
+  // Each outer pass advances every thread that still has a bounded follow-up
+  // page; threads are grouped into sequential batches so overflow bursts never
+  // fan out into one request per thread.
+  const overflow: Array<{ state: ThreadCommentsState; threadId: string; cursor: string }> = [];
+  for (;;) {
+    if (budget.truncated) break;
+    assertNotAborted(signal);
+    overflow.length = 0;
+    for (let index = 0; index < states.length; index += 1) {
+      const state = states[index];
+      const thread = threads[index];
+      if (
+        !state ||
+        !thread ||
+        !state.hasNext ||
+        !state.cursor ||
+        state.pagesLoaded >= REVIEW_THREAD_COMMENTS_MAX_PAGES
+      ) {
+        continue;
+      }
+      overflow.push({ state, threadId: thread.id, cursor: state.cursor });
+    }
+    if (overflow.length === 0) break;
+    for (let offset = 0; offset < overflow.length; offset += REVIEW_THREAD_COMMENTS_BATCH_SIZE) {
+      if (budget.truncated) break;
+      assertNotAborted(signal);
+      const end = Math.min(offset + REVIEW_THREAD_COMMENTS_BATCH_SIZE, overflow.length);
+      const requests = new Array<{ threadId: string; cursor: string }>(end - offset);
+      for (let index = offset; index < end; index += 1) {
+        const entry = overflow[index];
+        if (!entry) continue;
+        requests[index - offset] = { threadId: entry.threadId, cursor: entry.cursor };
+      }
+      const connections = await fetchThreadCommentsBatchPage({ octokit, requests, signal });
+      for (let index = offset; index < end; index += 1) {
+        const entry = overflow[index];
+        if (!entry) continue;
+        entry.state.pagesLoaded += 1;
+        advanceThreadCommentsState(entry.state, connections[index - offset] ?? null, budget);
+      }
+    }
+  }
+  // Any thread left with a next page after the loop reached the ceiling.
+  return {
+    commentsByThread: collected,
+    truncated: budget.truncated || states.some(state => state.hasNext),
+  };
 }
 
 async function fetchConversationCommentsPage(args: {
@@ -672,8 +1182,9 @@ async function fetchConversationCommentsPage(args: {
   repo: string;
   number: number;
   cursor: string | null;
+  signal?: AbortSignal;
 }): Promise<GraphQlCommentConnection | null> {
-  const { octokit, owner, repo, number, cursor } = args;
+  const { octokit, owner, repo, number, cursor, signal } = args;
   const response = (await octokit.request('POST /graphql', {
     query: CONVERSATION_COMMENTS_QUERY,
     variables: {
@@ -683,6 +1194,7 @@ async function fetchConversationCommentsPage(args: {
       first: CONVERSATION_COMMENTS_PAGE_SIZE,
       after: cursor ?? null,
     },
+    ...(signal ? { request: { signal } } : {}),
   })) as {
     data: {
       data: {
@@ -699,38 +1211,79 @@ async function fetchConversationCommentsPage(args: {
   return response.data.data?.repository?.pullRequest?.comments ?? null;
 }
 
-// First-page-only conversation comments. Loops against pageInfo up to
+// Conversation comments arrive on the first REVIEW_THREADS_QUERY page; any
+// follow-up pages (2..CONVERSATION_COMMENTS_MAX_PAGES) are fetched here up to
 // CONVERSATION_COMMENTS_MAX_PAGES × CONVERSATION_COMMENTS_PAGE_SIZE (5 × 100).
 // Past the cap, remaining pages are dropped and the result carries
 // `truncated: true` — same ceiling spirit as bot review-comment
 // pagination (bot/platforms/github.ts).
-export async function fetchAllConversationComments(args: {
+type ConversationCommentsState = {
+  comments: ReturnType<typeof normalizeComment>[];
+  budget: CommentByteBudget;
+  cursor: string | null;
+  hasNext: boolean;
+  pagesLoaded: number;
+};
+
+function initialConversationCommentsState(
+  connection: GraphQlCommentConnection | null,
+  maxBytes: number
+): ConversationCommentsState {
+  const budget = createCommentByteBudget(maxBytes);
+  const comments: ReturnType<typeof normalizeComment>[] = [];
+  if (connection) {
+    for (const node of connection.nodes ?? []) {
+      appendCommentWithinBudget(comments, normalizeComment(node), budget);
+    }
+  }
+  const cursor = connection?.pageInfo.endCursor ?? null;
+  return {
+    comments,
+    budget,
+    cursor,
+    hasNext: Boolean(!budget.truncated && connection?.pageInfo.hasNextPage && cursor),
+    pagesLoaded: 1,
+  };
+}
+
+async function fetchConversationCommentsFollowUps(args: {
   octokit: ReturnType<typeof createGitHubPrReviewOctokit>;
   owner: string;
   repo: string;
   number: number;
+  state: ConversationCommentsState;
+  signal?: AbortSignal;
 }): Promise<{ comments: ReturnType<typeof normalizeComment>[]; truncated: boolean }> {
-  const { octokit, owner, repo, number } = args;
-  const collected: ReturnType<typeof normalizeComment>[] = [];
-  let cursor: string | null = null;
-  for (let page = 1; page <= CONVERSATION_COMMENTS_MAX_PAGES; page += 1) {
+  const { octokit, owner, repo, number, state, signal } = args;
+  if (!state.hasNext || !state.cursor) {
+    return { comments: state.comments, truncated: state.budget.truncated };
+  }
+  let cursor = state.cursor;
+  for (let page = state.pagesLoaded + 1; page <= CONVERSATION_COMMENTS_MAX_PAGES; page += 1) {
+    if (state.budget.truncated) return { comments: state.comments, truncated: true };
+    assertNotAborted(signal);
     const connection = await fetchConversationCommentsPage({
       octokit,
       owner,
       repo,
       number,
       cursor,
+      signal,
     });
-    if (!connection) return { comments: collected, truncated: false };
-    collected.push(...connection.nodes.map(normalizeComment));
+    if (!connection) return { comments: state.comments, truncated: state.budget.truncated };
+    for (const node of connection.nodes ?? []) {
+      appendCommentWithinBudget(state.comments, normalizeComment(node), state.budget);
+    }
+    if (state.budget.truncated) return { comments: state.comments, truncated: true };
     if (!connection.pageInfo.hasNextPage || !connection.pageInfo.endCursor) {
-      return { comments: collected, truncated: false };
+      return { comments: state.comments, truncated: false };
     }
     cursor = connection.pageInfo.endCursor;
+    state.pagesLoaded = page;
   }
   // Fall-through means the cap exhausted every page while GitHub kept
-  // reporting another one; anything else returned above with `truncated: false`.
-  return { comments: collected, truncated: true };
+  // reporting another one.
+  return { comments: state.comments, truncated: true };
 }
 
 async function fetchReviewThreadsPage(args: {
@@ -739,8 +1292,10 @@ async function fetchReviewThreadsPage(args: {
   repo: string;
   number: number;
   cursor: string | null;
+  includeConversation: boolean;
+  signal?: AbortSignal;
 }) {
-  const { octokit, owner, repo, number, cursor } = args;
+  const { octokit, owner, repo, number, cursor, includeConversation, signal } = args;
   const response = (await octokit.request('POST /graphql', {
     query: REVIEW_THREADS_QUERY,
     variables: {
@@ -749,7 +1304,9 @@ async function fetchReviewThreadsPage(args: {
       number,
       first: REVIEW_THREADS_PAGE_SIZE,
       after: cursor ?? null,
+      includeConversation,
     },
+    ...(signal ? { request: { signal } } : {}),
   })) as {
     data: {
       data: {
@@ -759,6 +1316,7 @@ async function fetchReviewThreadsPage(args: {
               pageInfo: { hasNextPage: boolean; endCursor: string | null };
               nodes: GraphQlReviewThreadNode[];
             };
+            comments?: GraphQlCommentConnection | null;
           } | null;
         } | null;
       } | null;
@@ -766,7 +1324,11 @@ async function fetchReviewThreadsPage(args: {
     };
   };
   throwTrpcFromGraphQlErrors(response.data.errors as never);
-  return response.data.data?.repository?.pullRequest?.reviewThreads ?? null;
+  const pullRequest = response.data.data?.repository?.pullRequest ?? null;
+  return {
+    reviewThreads: pullRequest?.reviewThreads ?? null,
+    conversationComments: pullRequest?.comments ?? null,
+  };
 }
 
 // Octokit's `request('POST /graphql', …)` resolves to `{ data: { data, errors } }`
@@ -823,30 +1385,6 @@ const PR_LEDGER_DOMAIN = 'pr' as const;
 // `operation_in_progress` instead of re-executing.
 const PR_LEDGER_LEASE_SECONDS = 120;
 
-// Client-facing CONFLICT markers. `operation_in_progress` keeps the existing
-// mobile pending/retry UI; `operation_key_reuse_mismatch` refuses a key reused
-// for a DIFFERENT intent/resource/request without any effect or replay.
-const OPERATION_IN_PROGRESS_MESSAGE = 'operation_in_progress';
-const PR_AMBIGUOUS_MESSAGE = "Couldn't confirm — check the PR before retrying.";
-const PR_REPLAY_FAILED_MESSAGE = 'This action did not complete. Please try again.';
-const PR_CONFLICT_MESSAGE = 'GitHub reported a conflict for this PR';
-const PR_OPERATION_KEY_REUSE_MISMATCH_MESSAGE = 'operation_key_reuse_mismatch';
-// The GitHub effect committed but the settle failed: the row is still
-// non-terminal, so a success receipt would falsely claim a retry-safe replay.
-// Surface a retryable server error; a same-key retry reconciles and settles.
-const PR_LEDGER_SETTLE_FAILED_MESSAGE =
-  'The action completed, but we could not record the result. Please try again.';
-// The `reconcile_pending` write failed, so the ambiguous marker's promise (a
-// same-key retry reconciles instead of re-executing) does not hold. Return a
-// distinct non-retryable error so the client cannot blind-retry the same key.
-const PR_LEDGER_PERSISTENCE_FAILED_MESSAGE =
-  'We could not record this action. Please try again later.';
-// A settled row whose stored canonical result does not match its intent's
-// result shape cannot be replayed. Reporting a partial object as a success
-// would tell the client an action completed with fields the provider never
-// confirmed, so the row is surfaced as an unreadable result instead.
-const PR_LEDGER_RESULT_UNREADABLE_MESSAGE =
-  'We could not read the recorded result of this action. Please try again.';
 // Retryable copy for an inbox page GitHub did not answer inside the mobile
 // procedure budget. Fixed text: never GitHub's own message.
 const INBOX_UNAVAILABLE_MESSAGE = 'Your review inbox took too long to load. Try again.';
@@ -923,7 +1461,7 @@ async function settleCompletedPrRow(args: {
       status: 'completed',
       outcomeCode: 'ok',
       canonicalResult: args.canonicalResult,
-      outboxEvent: prSettledOutboxEvent({
+      outboxEvent: buildPrOperationSettledOutboxEvent({
         distinctId: args.distinctId,
         intent: args.intent,
         outcome: 'completed',
@@ -964,7 +1502,7 @@ async function settleFailedPrRow(args: {
       rowId: args.row.id,
       status: 'failed',
       outcomeCode: args.outcomeCode,
-      outboxEvent: prSettledOutboxEvent({
+      outboxEvent: buildPrOperationSettledOutboxEvent({
         distinctId: args.distinctId,
         intent: args.intent,
         outcome: 'failed',
@@ -994,7 +1532,7 @@ async function failPrRowAmbiguous(args: {
   try {
     const updated = await markReconcilePending(db, {
       rowId: args.row.id,
-      outboxEvent: prSettledOutboxEvent({
+      outboxEvent: buildPrOperationSettledOutboxEvent({
         distinctId: args.distinctId,
         intent: args.intent,
         outcome: 'ambiguous',
@@ -1016,29 +1554,6 @@ async function failPrRowAmbiguous(args: {
     });
   }
   throw ambiguousPrError();
-}
-
-/** `pr_operation_settled` outbox payload (DEC-05): no free text, no resource keys. */
-function prSettledOutboxEvent(params: {
-  distinctId: string;
-  intent: PrLedgerIntent;
-  outcome: 'completed' | 'failed' | 'ambiguous';
-  reconcileResult?: 'confirmed_completed' | 'confirmed_absent' | 'unresolved';
-  startedAt: number;
-}): OutboxEventInput {
-  return {
-    eventName: PR_OPERATION_SETTLED_EVENT,
-    distinctId: params.distinctId,
-    properties: {
-      source: 'web',
-      surface: 'pr',
-      phase: 'terminal',
-      intent: params.intent,
-      outcome: params.outcome,
-      ...(params.reconcileResult !== undefined ? { reconcile_result: params.reconcileResult } : {}),
-      duration_ms: Math.max(0, Date.now() - params.startedAt),
-    },
-  };
 }
 
 /**
@@ -1109,7 +1624,7 @@ export async function assertTermsAccepted(userId: string): Promise<void> {
     )
     .limit(1);
   if (!row) {
-    throw new TRPCError({ code: 'PRECONDITION_FAILED', message: 'terms_required' });
+    throw new TRPCError({ code: 'PRECONDITION_FAILED', message: TERMS_REQUIRED_MESSAGE });
   }
 }
 
@@ -1690,12 +2205,34 @@ function assertFileWithinReadBudget(bytes: number): void {
 }
 
 // One page of a REST listing, plus the provider's own "there is more" signal:
-// `Link: rel="next"` is present exactly while another page exists.
-type CheckListPage = { items: unknown[]; linkHasNext: boolean | undefined };
+// `Link: rel="next"` is present exactly while another page exists. The last
+// page hint (`Link: rel="last"`) or `total_count` lets us fetch the remaining
+// pages in parallel.
+type CheckListPage = {
+  items: unknown[];
+  linkHasNext: boolean | undefined;
+  linkLastPage?: number | undefined;
+  totalCount?: number | undefined;
+};
 
 function readLinkHasNext(headers: { link?: string } | undefined): boolean | undefined {
   const link = headers?.link;
   return typeof link === 'string' ? link.includes('rel="next"') : undefined;
+}
+
+function readLinkLastPage(headers: { link?: string } | undefined): number | undefined {
+  const parsed = lastLinkedPage(headers?.link);
+  return parsed !== null && Number.isInteger(parsed) && parsed >= 1 ? parsed : undefined;
+}
+
+function advertisedCheckListLastPage(page: CheckListPage): number | undefined {
+  if (typeof page.linkLastPage === 'number' && page.linkLastPage >= 1) {
+    return page.linkLastPage;
+  }
+  if (typeof page.totalCount === 'number' && page.totalCount >= 0) {
+    return Math.ceil(page.totalCount / CHECKS_PAGE_SIZE);
+  }
+  return undefined;
 }
 
 /**
@@ -1707,280 +2244,466 @@ function readLinkHasNext(headers: { link?: string } | undefined): boolean | unde
 async function fetchBoundedCheckList(args: {
   fetchPage: (page: number) => Promise<CheckListPage>;
 }): Promise<{ items: unknown[]; truncated: boolean }> {
-  const items: unknown[] = [];
-  for (let page = 1; page <= CHECKS_MAX_PAGES; page += 1) {
+  const firstPage = await args.fetchPage(1);
+  const items: unknown[] = [...firstPage.items];
+  // The Link header decides, so a page shorter than the requested size can
+  // still have more pages behind it. A response with no Link header (an
+  // older proxy, a test double) falls back to the page-length heuristic,
+  // the same rule listFiles uses.
+  const hasNext = firstPage.linkHasNext ?? firstPage.items.length === CHECKS_PAGE_SIZE;
+  if (!hasNext) return { items, truncated: false };
+  let nextPage = 2;
+  const advertisedLastPage = advertisedCheckListLastPage(firstPage);
+  if (advertisedLastPage !== undefined && advertisedLastPage > 1) {
+    const lastPage = Math.min(advertisedLastPage, CHECKS_MAX_PAGES);
+    const pageNumbers: number[] = [];
+    for (let page = 2; page <= lastPage; page += 1) pageNumbers.push(page);
+    const results = await Promise.allSettled(pageNumbers.map(page => args.fetchPage(page)));
+    // Rethrow the first rejection in page order; allSettled keeps a later
+    // rejection from becoming an unhandled rejection.
+    for (const result of results) {
+      if (result.status === 'rejected') throw result.reason;
+    }
+    let lastFetchedPage: CheckListPage | undefined;
+    for (const result of results) {
+      if (result.status === 'fulfilled') {
+        items.push(...result.value.items);
+        lastFetchedPage = result.value;
+      }
+    }
+    // The advertised last page can underestimate or overestimate the real end
+    // (page size changes, concurrent writes), so the final fetched page's own
+    // next signal decides whether the walk is complete or should continue.
+    const lastPageHasNext =
+      lastFetchedPage &&
+      (lastFetchedPage.linkHasNext ?? lastFetchedPage.items.length === CHECKS_PAGE_SIZE);
+    if (!lastPageHasNext) return { items, truncated: false };
+    if (lastPage >= CHECKS_MAX_PAGES) return { items, truncated: true };
+    nextPage = lastPage + 1;
+  }
+  for (let page = nextPage; page <= CHECKS_MAX_PAGES; page += 1) {
     const { items: pageItems, linkHasNext } = await args.fetchPage(page);
     items.push(...pageItems);
-    // The Link header decides, so a page shorter than the requested size can
-    // still have more pages behind it. A response with no Link header (an
-    // older proxy, a test double) falls back to the page-length heuristic,
-    // the same rule listFiles uses.
-    const hasNext = linkHasNext ?? pageItems.length === CHECKS_PAGE_SIZE;
-    if (!hasNext) return { items, truncated: false };
+    const pageHasNext = linkHasNext ?? pageItems.length === CHECKS_PAGE_SIZE;
+    if (!pageHasNext) return { items, truncated: false };
   }
   return { items, truncated: true };
 }
 
+const personalProcedure = baseProcedure.use(({ ctx, next }) => {
+  assertSignedOrganizationScope(ctx, undefined);
+  return next();
+});
+
 export const githubPrReviewRouter = createTRPCRouter({
-  getPullRequest: baseProcedure.input(GetPullRequestInput).query(async ({ ctx, input }) => {
-    const overview = await withGitHubUserTokenRetry({
-      kiloUserId: ctx.user.id,
-      call: async octokit => {
-        // Start all three legs before awaiting so the authorized overview
-        // retrieval runs in parallel. Raw GitHub errors propagate to
-        // withGitHubUserTokenRetry, which handles 401 rotation and classifies
-        // everything else.
-        const pullsPromise = octokit.pulls.get({
-          owner: input.owner,
-          repo: input.repo,
-          pull_number: input.number,
-        });
-        const reposPromise = octokit.repos.get({
-          owner: input.owner,
-          repo: input.repo,
-        });
-        const graphQlPromise = fetchOverviewGraphQl(octokit, input);
-
-        const [pullsResult, reposResult, graphQlResult] = await Promise.allSettled([
-          pullsPromise,
-          reposPromise,
-          graphQlPromise,
-        ]);
-
-        // Rethrow the first rejection in leg order (pulls, repos, graphql).
-        // Promise.allSettled — not Promise.all — is used so a second rejection
-        // after the first never becomes an unhandled rejection.
-        if (pullsResult.status === 'rejected') throw pullsResult.reason;
-        if (reposResult.status === 'rejected') throw reposResult.reason;
-        if (graphQlResult.status === 'rejected') throw graphQlResult.reason;
-
-        const pr = (pullsResult.value as { data: unknown }).data;
-        const repo = (reposResult.value as { data: unknown }).data;
-        const graphQl = graphQlResult.value;
-
-        return buildOverviewDto({
-          pr: pr as never,
-          repo: repo as never,
-          graphQl,
-          viewer: graphQl?.viewer ?? null,
-        });
-      },
-    });
-    return overview;
-  }),
-
-  listChecks: baseProcedure.input(ListChecksInput).query(async ({ ctx, input }) => {
-    return withGitHubUserTokenRetry({
-      kiloUserId: ctx.user.id,
-      call: async octokit => {
-        // Start both walks before awaiting so their first pages are fetched in
-        // parallel.
-        const checkRunsPromise = fetchBoundedCheckList({
-          fetchPage: async page => {
-            const response = await octokit.checks.listForRef({
-              owner: input.owner,
-              repo: input.repo,
-              ref: input.ref,
-              per_page: CHECKS_PAGE_SIZE,
-              page,
-            });
-            return {
-              items: response.data.check_runs,
-              linkHasNext: readLinkHasNext(response.headers),
-            };
-          },
-        });
-        const statusesPromise = fetchBoundedCheckList({
-          fetchPage: async page => {
-            const response = await octokit.repos.listCommitStatusesForRef({
-              owner: input.owner,
-              repo: input.repo,
-              ref: input.ref,
-              per_page: CHECKS_PAGE_SIZE,
-              page,
-            });
-            return {
-              items: response.data,
-              linkHasNext: readLinkHasNext(response.headers),
-            };
-          },
-        });
-
-        const [checkRunsResult, statusesResult] = await Promise.allSettled([
-          checkRunsPromise,
-          statusesPromise,
-        ]);
-
-        // Rethrow the first rejection in order (check runs, then commit
-        // statuses). Promise.allSettled — not Promise.all — is used so a second
-        // rejection after the first never becomes an unhandled rejection.
-        if (checkRunsResult.status === 'rejected') throw checkRunsResult.reason;
-        if (statusesResult.status === 'rejected') throw statusesResult.reason;
-
-        return buildChecksResult({
-          checkRuns: checkRunsResult.value.items as never,
-          commitStatuses: statusesResult.value.items as never,
-          truncated: checkRunsResult.value.truncated || statusesResult.value.truncated,
-        });
-      },
-    });
-  }),
-
-  listFiles: baseProcedure.input(ListFilesInput).query(async ({ ctx, input }) => {
-    const page = input.cursor ?? 1;
-    return withGitHubUserTokenRetry({
-      kiloUserId: ctx.user.id,
-      call: async octokit => {
-        const response = await octokit.pulls.listFiles({
-          owner: input.owner,
-          repo: input.repo,
-          pull_number: input.number,
-          page,
-          per_page: FILES_PAGE_SIZE,
-        });
-        const link = response.headers?.link;
-        return buildFilesPage({
-          page,
-          perPage: FILES_PAGE_SIZE,
-          rawFiles: response.data as never,
-          // GitHub answers with `Link: rel="next"` exactly while more pages
-          // exist, so the header — not the page length — decides whether the
-          // client keeps paging. A response with no Link header (an older
-          // proxy, a test double) falls back to the page-length heuristic.
-          linkHasNext: typeof link === 'string' ? link.includes('rel="next"') : undefined,
-        });
-      },
-    });
-  }),
-
-  getFileLines: baseProcedure.input(GetFileLinesInput).query(async ({ ctx, input }) => {
-    return withGitHubUserTokenRetry({
-      kiloUserId: ctx.user.id,
-      call: async octokit => {
-        // The window is capped at FILE_LINES_MAX lines and the body at
-        // FILE_READ_MAX_BYTES. The contents metadata reports the blob size and,
-        // for a blob inside GitHub's inline limit, carries the body itself, so
-        // one request answers the read; only a body the metadata leaves out is
-        // fetched from the raw endpoint, and either body is measured against
-        // the budget before any line is sliced.
-        const metadata = await octokit.repos.getContent({
-          owner: input.owner,
-          repo: input.repo,
-          path: input.path,
-          ref: input.ref,
-        });
-        const entry = metadata.data as unknown;
-        if (Array.isArray(entry)) {
-          throw new TRPCError({
-            code: 'BAD_REQUEST',
-            message: 'Requested path is not a file',
+  getPullRequest: personalProcedure
+    .meta({ uts: KILO_API_UTS_SCOPES.pullRequestsRead })
+    .input(GetPullRequestInput)
+    .query(async ({ ctx, input }) => {
+      const overview = await withGitHubUserTokenRetry({
+        kiloUserId: ctx.user.id,
+        call: async octokit => {
+          // Start all three legs before awaiting so the authorized overview
+          // retrieval runs in parallel. Raw GitHub errors propagate to
+          // withGitHubUserTokenRetry, which handles 401 rotation and classifies
+          // everything else.
+          const pullsPromise = octokit.pulls.get({
+            owner: input.owner,
+            repo: input.repo,
+            pull_number: input.number,
           });
-        }
-        const { size, encoding, content } = (entry ?? {}) as {
-          size?: number;
-          encoding?: string;
-          content?: string;
-        };
-        assertFileWithinReadBudget(typeof size === 'number' ? size : 0);
-        let data: string;
-        if (encoding === 'base64' && typeof content === 'string') {
-          data = Buffer.from(content, 'base64').toString('utf8');
-        } else {
-          const response = await octokit.repos.getContent({
+          const reposPromise = octokit.repos.get({
+            owner: input.owner,
+            repo: input.repo,
+          });
+          const graphQlPromise = fetchOverviewGraphQl(octokit, input);
+
+          const [pullsResult, reposResult, graphQlResult] = await Promise.allSettled([
+            pullsPromise,
+            reposPromise,
+            graphQlPromise,
+          ]);
+
+          // Rethrow the first rejection in leg order (pulls, repos, graphql).
+          // Promise.allSettled — not Promise.all — is used so a second rejection
+          // after the first never becomes an unhandled rejection.
+          if (pullsResult.status === 'rejected') throw pullsResult.reason;
+          if (reposResult.status === 'rejected') throw reposResult.reason;
+          if (graphQlResult.status === 'rejected') throw graphQlResult.reason;
+
+          const pr = (pullsResult.value as { data: unknown }).data;
+          const repo = (reposResult.value as { data: unknown }).data;
+          const graphQl = graphQlResult.value;
+
+          return buildOverviewDto({
+            pr: pr as never,
+            repo: repo as never,
+            graphQl,
+            viewer: graphQl?.viewer ?? null,
+          });
+        },
+      });
+      return overview;
+    }),
+
+  listChecks: personalProcedure
+    .meta({ uts: KILO_API_UTS_SCOPES.pullRequestsRead })
+    .input(ListChecksInput)
+    .query(async ({ ctx, input }) => {
+      return withGitHubUserTokenRetry({
+        kiloUserId: ctx.user.id,
+        call: async octokit => {
+          // Start both walks before awaiting so their first pages are fetched in
+          // parallel.
+          const checkRunsPromise = fetchBoundedCheckList({
+            fetchPage: async page => {
+              const response = await octokit.checks.listForRef({
+                owner: input.owner,
+                repo: input.repo,
+                ref: input.ref,
+                per_page: CHECKS_PAGE_SIZE,
+                page,
+              });
+              return {
+                items: response.data.check_runs,
+                linkHasNext: readLinkHasNext(response.headers),
+                linkLastPage: readLinkLastPage(response.headers),
+                totalCount: response.data.total_count,
+              };
+            },
+          });
+          const statusesPromise = fetchBoundedCheckList({
+            fetchPage: async page => {
+              const response = await octokit.repos.getCombinedStatusForRef({
+                owner: input.owner,
+                repo: input.repo,
+                ref: input.ref,
+                per_page: CHECKS_PAGE_SIZE,
+                page,
+              });
+              return {
+                items: response.data.statuses,
+                linkHasNext: readLinkHasNext(response.headers),
+                linkLastPage: readLinkLastPage(response.headers),
+                totalCount: response.data.total_count,
+              };
+            },
+          });
+
+          const [checkRunsResult, statusesResult] = await Promise.allSettled([
+            checkRunsPromise,
+            statusesPromise,
+          ]);
+
+          // Rethrow the first rejection in order (check runs, then commit
+          // statuses). Promise.allSettled — not Promise.all — is used so a second
+          // rejection after the first never becomes an unhandled rejection.
+          if (checkRunsResult.status === 'rejected') throw checkRunsResult.reason;
+          if (statusesResult.status === 'rejected') throw statusesResult.reason;
+
+          return buildChecksResult({
+            checkRuns: checkRunsResult.value.items as never,
+            commitStatuses: statusesResult.value.items as never,
+            truncated: checkRunsResult.value.truncated || statusesResult.value.truncated,
+          });
+        },
+      });
+    }),
+
+  listFiles: personalProcedure
+    .meta({ uts: KILO_API_UTS_SCOPES.pullRequestsRead })
+    .input(ListFilesInput)
+    .query(async ({ ctx, input }) => {
+      const page = input.cursor ?? 1;
+      return withGitHubUserTokenRetry({
+        kiloUserId: ctx.user.id,
+        call: async octokit => {
+          const response = await octokit.pulls.listFiles({
+            owner: input.owner,
+            repo: input.repo,
+            pull_number: input.number,
+            page,
+            per_page: FILES_PAGE_SIZE,
+          });
+          const link = response.headers?.link;
+          return buildFilesPage({
+            page,
+            perPage: FILES_PAGE_SIZE,
+            rawFiles: response.data as never,
+            // GitHub answers with `Link: rel="next"` exactly while more pages
+            // exist, so the header — not the page length — decides whether the
+            // client keeps paging. A response with no Link header (an older
+            // proxy, a test double) falls back to the page-length heuristic.
+            linkHasNext: typeof link === 'string' ? link.includes('rel="next"') : undefined,
+          });
+        },
+      });
+    }),
+
+  getFileLines: personalProcedure
+    .meta({ uts: KILO_API_UTS_SCOPES.pullRequestsRead })
+    .input(GetFileLinesInput)
+    .query(async ({ ctx, input }) => {
+      return withGitHubUserTokenRetry({
+        kiloUserId: ctx.user.id,
+        call: async octokit => {
+          // The window is capped at FILE_LINES_MAX lines and the body at
+          // FILE_READ_MAX_BYTES. The contents metadata reports the blob size and,
+          // for a blob inside GitHub's inline limit, carries the body itself, so
+          // one request answers the read; only a body the metadata leaves out is
+          // fetched from the raw endpoint, and either body is measured against
+          // the budget before any line is sliced.
+          const metadata = await octokit.repos.getContent({
             owner: input.owner,
             repo: input.repo,
             path: input.path,
             ref: input.ref,
-            mediaType: { format: 'raw' },
           });
-          const raw = response.data as unknown;
-          if (typeof raw !== 'string') {
+          const entry = metadata.data as unknown;
+          if (Array.isArray(entry)) {
             throw new TRPCError({
               code: 'BAD_REQUEST',
               message: 'Requested path is not a file',
             });
           }
-          data = raw;
-        }
-        assertFileWithinReadBudget(Buffer.byteLength(data));
-        const cappedEnd = Math.min(input.endLine, input.startLine + FILE_LINES_MAX - 1);
-        return sliceFileLines({
-          rawContent: data,
-          startLine: input.startLine,
-          endLine: cappedEnd,
-        });
-      },
-    });
-  }),
-
-  listReviewThreads: baseProcedure.input(ListReviewThreadsInput).query(async ({ ctx, input }) => {
-    return withGitHubUserTokenRetry({
-      kiloUserId: ctx.user.id,
-      call: async octokit => {
-        const isFirstPage = input.cursor == null;
-        const [connection, conversation] = await Promise.all([
-          fetchReviewThreadsPage({
-            octokit,
-            owner: input.owner,
-            repo: input.repo,
-            number: input.number,
-            cursor: input.cursor ?? null,
-          }),
-          // Conversation comments only on the first page; cursored pages get
-          // an empty, complete list.
-          isFirstPage
-            ? fetchAllConversationComments({
-                octokit,
-                owner: input.owner,
-                repo: input.repo,
-                number: input.number,
-              })
-            : Promise.resolve({ comments: [], truncated: false }),
-        ]);
-        if (!connection) {
-          return buildReviewThreadsResult({
-            threads: [],
-            conversation: conversation.comments,
-            page: 1,
-            hasNextPage: false,
-            endCursor: null,
-            conversationTruncated: conversation.truncated,
-          });
-        }
-        const threads = await Promise.all(
-          connection.nodes.map(async node => {
-            const comments = await fetchAllThreadComments({
-              octokit,
-              threadId: node.id,
-              initialConnection: node.comments,
+          const { size, encoding, content } = (entry ?? {}) as {
+            size?: number;
+            encoding?: string;
+            content?: string;
+          };
+          assertFileWithinReadBudget(typeof size === 'number' ? size : 0);
+          let data: string;
+          if (encoding === 'base64' && typeof content === 'string') {
+            data = Buffer.from(content, 'base64').toString('utf8');
+          } else {
+            const response = await octokit.repos.getContent({
+              owner: input.owner,
+              repo: input.repo,
+              path: input.path,
+              ref: input.ref,
+              mediaType: { format: 'raw' },
             });
-            return {
-              id: node.id,
-              isResolved: node.isResolved,
-              isOutdated: node.isOutdated,
-              subjectType: node.subjectType,
-              path: node.path,
-              line: node.line,
-              startLine: node.startLine,
-              originalLine: node.originalLine,
-              originalStartLine: node.originalStartLine,
-              diffSide: node.diffSide,
-              diffHunk: node.comments.nodes[0]?.diffHunk ?? null,
-              comments,
-            };
-          })
-        );
-        return buildReviewThreadsResult({
-          threads: threads as never,
-          conversation: conversation.comments,
-          page: 1,
-          hasNextPage: connection.pageInfo.hasNextPage,
-          endCursor: connection.pageInfo.endCursor,
-          conversationTruncated: conversation.truncated,
+            const raw = response.data as unknown;
+            if (typeof raw !== 'string') {
+              throw new TRPCError({
+                code: 'BAD_REQUEST',
+                message: 'Requested path is not a file',
+              });
+            }
+            data = raw;
+          }
+          assertFileWithinReadBudget(Buffer.byteLength(data));
+          const cappedEnd = Math.min(input.endLine, input.startLine + FILE_LINES_MAX - 1);
+          return sliceFileLines({
+            rawContent: data,
+            startLine: input.startLine,
+            endLine: cappedEnd,
+          });
+        },
+      });
+    }),
+
+  listReviewThreads: personalProcedure
+    .meta({ uts: KILO_API_UTS_SCOPES.pullRequestsRead })
+    .input(ListReviewThreadsInput)
+    .query(async ({ ctx, input }) => {
+      const execute = (signal: AbortSignal) =>
+        withGitHubUserTokenRetry({
+          kiloUserId: ctx.user.id,
+          call: async octokit => {
+            assertNotAborted(signal);
+            const isFirstPage = input.cursor == null;
+            const page = await fetchReviewThreadsPage({
+              octokit,
+              owner: input.owner,
+              repo: input.repo,
+              number: input.number,
+              cursor: input.cursor ?? null,
+              includeConversation: isFirstPage,
+              signal,
+            });
+            const connection = page.reviewThreads;
+            // Conversation comments only on the first page; cursored pages get
+            // an empty, complete list and never issue a conversation query.
+            const conversationState = initialConversationCommentsState(
+              isFirstPage ? page.conversationComments : null,
+              CONVERSATION_COMMENTS_MAX_BYTES
+            );
+            if (!connection) {
+              // No review threads, but first-page conversation comments may
+              // still need follow-up pages before the result is complete.
+              const conversation = conversationState.hasNext
+                ? await fetchConversationCommentsFollowUps({
+                    octokit,
+                    owner: input.owner,
+                    repo: input.repo,
+                    number: input.number,
+                    state: conversationState,
+                    signal,
+                  })
+                : {
+                    comments: conversationState.comments,
+                    truncated: conversationState.budget.truncated,
+                  };
+              return buildReviewThreadsResult({
+                threads: [],
+                conversation: conversation.comments,
+                page: 1,
+                hasNextPage: false,
+                endCursor: null,
+                conversationTruncated: conversation.truncated,
+              });
+            }
+            const nextCursor = connection.pageInfo.hasNextPage
+              ? connection.pageInfo.endCursor
+              : null;
+            const contentBudget = Math.max(
+              0,
+              REVIEW_THREADS_MAX_BYTES - reviewThreadsEnvelopeByteLength(nextCursor)
+            );
+            const initialConversationBytes = conversationState.comments.reduce(
+              (total, comment) => total + serializedCommentByteSize(comment),
+              0
+            );
+            const retainedThreads = retainThreadsWithinByteBudget(
+              connection.nodes,
+              Math.max(0, contentBudget - initialConversationBytes)
+            );
+            const threadCommentBudget = Math.max(
+              0,
+              contentBudget - initialConversationBytes - retainedThreads.usedBytes
+            );
+
+            // Conversation follow-up pages and review-thread comment follow-up
+            // batches are independent; run them concurrently and cancel the
+            // sibling leg immediately when either rejects.
+            const followUpController = new AbortController();
+            const forwardOuterAbort = () => followUpController.abort(signal.reason);
+            if (signal.aborted) {
+              followUpController.abort(signal.reason);
+            } else {
+              signal.addEventListener('abort', forwardOuterAbort);
+            }
+            let conversationComments!: ReturnType<typeof normalizeComment>[];
+            let conversationTruncated!: boolean;
+            let allThreadComments!: Awaited<ReturnType<typeof fetchAllThreadsComments>>;
+            try {
+              const threadCommentsLeg = fetchAllThreadsComments({
+                octokit,
+                threads: retainedThreads.threads.map(entry => entry.node),
+                maxBytes: threadCommentBudget,
+                signal: followUpController.signal,
+              });
+              const conversationLeg = conversationState.hasNext
+                ? fetchConversationCommentsFollowUps({
+                    octokit,
+                    owner: input.owner,
+                    repo: input.repo,
+                    number: input.number,
+                    state: conversationState,
+                    signal: followUpController.signal,
+                  })
+                : Promise.resolve({
+                    comments: conversationState.comments,
+                    truncated: conversationState.budget.truncated,
+                  });
+              const firstRejection: { hasError: boolean; error: unknown } = {
+                hasError: false,
+                error: undefined,
+              };
+              const abortSiblingOnRejection = (error: unknown) => {
+                if (!firstRejection.hasError) {
+                  firstRejection.hasError = true;
+                  firstRejection.error = error;
+                }
+                followUpController.abort(error);
+              };
+              void threadCommentsLeg.catch(abortSiblingOnRejection);
+              void conversationLeg.catch(abortSiblingOnRejection);
+              const [threadResult, conversationResult] = await Promise.allSettled([
+                threadCommentsLeg,
+                conversationLeg,
+              ]);
+              if (firstRejection.hasError) throw firstRejection.error;
+              if (threadResult.status === 'rejected') throw threadResult.reason;
+              if (conversationResult.status === 'rejected') throw conversationResult.reason;
+              allThreadComments = threadResult.value;
+              conversationComments = conversationResult.value.comments;
+              conversationTruncated = conversationResult.value.truncated;
+            } finally {
+              signal.removeEventListener('abort', forwardOuterAbort);
+            }
+
+            const finalConversationBytes = conversationComments.reduce(
+              (total, comment) => total + serializedCommentByteSize(comment),
+              0
+            );
+            let finalRetainedThreads = retainedThreads;
+            let finalCommentsByThread = allThreadComments.commentsByThread;
+            let threadCommentsTruncated = allThreadComments.truncated;
+            if (finalConversationBytes > initialConversationBytes) {
+              // Conversation follow-up pages grew the shared budget after the
+              // thread legs started; re-clamp thread metadata and trim comments
+              // so the combined response still fits REVIEW_THREADS_MAX_BYTES.
+              const reclamped = retainThreadsWithinByteBudget(
+                connection.nodes,
+                Math.max(0, contentBudget - finalConversationBytes)
+              );
+              const commentsBudget = createCommentByteBudget(
+                Math.max(0, contentBudget - finalConversationBytes - reclamped.usedBytes)
+              );
+              const commentsById = new Map<string, ReturnType<typeof normalizeComment>[]>();
+              retainedThreads.threads.forEach((entry, index) => {
+                commentsById.set(entry.node.id, allThreadComments.commentsByThread[index] ?? []);
+              });
+              finalCommentsByThread = reclamped.threads.map(entry => {
+                const trimmed: ReturnType<typeof normalizeComment>[] = [];
+                for (const comment of commentsById.get(entry.node.id) ?? []) {
+                  appendCommentWithinBudget(trimmed, comment, commentsBudget);
+                }
+                return trimmed;
+              });
+              finalRetainedThreads = {
+                threads: reclamped.threads,
+                usedBytes: reclamped.usedBytes,
+                truncated: retainedThreads.truncated || reclamped.truncated,
+              };
+              threadCommentsTruncated = threadCommentsTruncated || commentsBudget.truncated;
+            }
+
+            const threads = finalRetainedThreads.threads.map((entry, index) => ({
+              id: entry.node.id,
+              isResolved: entry.node.isResolved,
+              isOutdated: entry.node.isOutdated,
+              subjectType: entry.node.subjectType,
+              path: entry.path,
+              line: entry.node.line,
+              startLine: entry.node.startLine,
+              originalLine: entry.node.originalLine,
+              originalStartLine: entry.node.originalStartLine,
+              diffSide: entry.node.diffSide,
+              diffHunk: entry.diffHunk,
+              comments: finalCommentsByThread[index] ?? [],
+            }));
+            return buildReviewThreadsResult({
+              threads: threads as never,
+              conversation: conversationComments,
+              page: 1,
+              hasNextPage: connection.pageInfo.hasNextPage,
+              endCursor: connection.pageInfo.endCursor,
+              conversationTruncated,
+              threadCommentsTruncated,
+              threadsTruncated: finalRetainedThreads.truncated,
+            });
+          },
         });
-      },
-    });
-  }),
+      return withControlPlaneReadBudget({
+        clock: ctx,
+        message: REVIEW_THREADS_UNAVAILABLE_MESSAGE,
+        fallbackTimeoutMs: REVIEW_THREADS_READ_TIMEOUT_MS,
+        read: signal => execute(signal),
+      });
+    }),
 
   // The authorized PR inbox: pull requests requesting the caller's review,
   // paginated through GitHub GraphQL `search`. The query string is
@@ -1990,48 +2713,53 @@ export const githubPrReviewRouter = createTRPCRouter({
   // GitHub can leave the GraphQL read open for minutes; the mobile app budgets
   // the whole procedure, so the request carries the read's deadline signal and
   // a stall answers retryably instead of failing opaquely.
-  listInbox: baseProcedure.input(ListInboxInput).query(async ({ ctx, input }) =>
-    withControlPlaneReadBudget({
-      clock: ctx,
-      message: INBOX_UNAVAILABLE_MESSAGE,
-      read: signal =>
-        withGitHubUserTokenRetry({
-          kiloUserId: ctx.user.id,
-          call: async octokit => {
-            const resp = (await octokit.request('POST /graphql', {
-              query: INBOX_QUERY,
-              variables: {
-                q: INBOX_SEARCH_QUERY,
-                first: INBOX_PAGE_SIZE,
-                after: input.cursor ?? null,
-              },
-              // Octokit reads request options (and so the deadline signal) from
-              // `request`, never from the top level, which is sent to GitHub.
-              request: { signal },
-            })) as {
-              data: {
+  listInbox: personalProcedure
+    .meta({ uts: KILO_API_UTS_SCOPES.pullRequestsRead })
+    .input(ListInboxInput)
+    .query(async ({ ctx, input }) =>
+      withControlPlaneReadBudget({
+        clock: ctx,
+        message: INBOX_UNAVAILABLE_MESSAGE,
+        fallbackTimeoutMs: REVIEW_THREADS_READ_TIMEOUT_MS,
+        read: signal =>
+          withGitHubUserTokenRetry({
+            kiloUserId: ctx.user.id,
+            call: async octokit => {
+              const resp = (await octokit.request('POST /graphql', {
+                query: INBOX_QUERY,
+                variables: {
+                  q: INBOX_SEARCH_QUERY,
+                  first: INBOX_PAGE_SIZE,
+                  after: input.cursor ?? null,
+                },
+                // Octokit reads request options (and so the deadline signal) from
+                // `request`, never from the top level, which is sent to GitHub.
+                request: { signal },
+              })) as {
                 data: {
-                  search: {
-                    pageInfo: { hasNextPage: boolean; endCursor: string | null };
-                    nodes: GraphQlInboxNode[];
+                  data: {
+                    search: {
+                      pageInfo: { hasNextPage: boolean; endCursor: string | null };
+                      nodes: GraphQlInboxNode[];
+                    } | null;
                   } | null;
-                } | null;
-                errors?: unknown;
+                  errors?: unknown;
+                };
               };
-            };
-            throwTrpcFromGraphQlErrors(resp.data.errors as never);
-            const connection = resp.data.data?.search ?? null;
-            return buildInboxResult({
-              nodes: connection?.nodes ?? [],
-              pageInfo: connection?.pageInfo ?? null,
-            });
-          },
-        }),
-    })
-  ),
+              throwTrpcFromGraphQlErrors(resp.data.errors as never);
+              const connection = resp.data.data?.search ?? null;
+              return buildInboxResult({
+                nodes: connection?.nodes ?? [],
+                pageInfo: connection?.pageInfo ?? null,
+              });
+            },
+          }),
+      })
+    ),
 
   // Post a single immediate review comment (no pending review required).
-  createReviewComment: baseProcedure
+  createReviewComment: personalProcedure
+    .meta({ uts: KILO_API_UTS_SCOPES.pullRequestsWrite })
     .input(CreateReviewCommentInput)
     .mutation(async ({ ctx, input }) => {
       await assertTermsAccepted(ctx.user.id);
@@ -2073,71 +2801,77 @@ export const githubPrReviewRouter = createTRPCRouter({
 
   // Reply to an existing review comment (creates a child comment in the
   // same thread).
-  replyToComment: baseProcedure.input(ReplyToCommentInput).mutation(async ({ ctx, input }) => {
-    await assertTermsAccepted(ctx.user.id);
-    return runPrCommentMutation({
-      userId: ctx.user.id,
-      distinctId: ctx.user.google_user_email ?? ctx.user.id,
-      intent: 'reply_comment',
-      input,
-      operationKey: input.operationKey,
-      providerRefKey: 'commentId',
-      parseCanonical: raw => CommentWriteResultSchema.parse(raw),
-      write: async (octokit): Promise<CommentWriteResult> => {
-        const response = await octokit.pulls.createReplyForReviewComment(
-          buildReplyToCommentParams({
+  replyToComment: personalProcedure
+    .meta({ uts: KILO_API_UTS_SCOPES.pullRequestsWrite })
+    .input(ReplyToCommentInput)
+    .mutation(async ({ ctx, input }) => {
+      await assertTermsAccepted(ctx.user.id);
+      return runPrCommentMutation({
+        userId: ctx.user.id,
+        distinctId: ctx.user.google_user_email ?? ctx.user.id,
+        intent: 'reply_comment',
+        input,
+        operationKey: input.operationKey,
+        providerRefKey: 'commentId',
+        parseCanonical: raw => CommentWriteResultSchema.parse(raw),
+        write: async (octokit): Promise<CommentWriteResult> => {
+          const response = await octokit.pulls.createReplyForReviewComment(
+            buildReplyToCommentParams({
+              owner: input.owner,
+              repo: input.repo,
+              number: input.number,
+              commentId: input.commentId,
+              body: input.body,
+            })
+          );
+          return { commentId: response.data.id, nodeId: response.data.node_id };
+        },
+        readRef: async (octokit, commentId) => {
+          const response = await octokit.pulls.getReviewComment({
             owner: input.owner,
             repo: input.repo,
-            number: input.number,
-            commentId: input.commentId,
-            body: input.body,
-          })
-        );
-        return { commentId: response.data.id, nodeId: response.data.node_id };
-      },
-      readRef: async (octokit, commentId) => {
-        const response = await octokit.pulls.getReviewComment({
-          owner: input.owner,
-          repo: input.repo,
-          comment_id: commentId,
-        });
-        return { commentId: response.data.id, nodeId: response.data.node_id };
-      },
-    });
-  }),
+            comment_id: commentId,
+          });
+          return { commentId: response.data.id, nodeId: response.data.node_id };
+        },
+      });
+    }),
 
   // Post a REGULAR PR conversation (issue) comment — not a review-thread
   // reply, not a review. Ledger dedupe (same operationKey replays the
   // canonical result) is the duplicate-submission guard for the GitHub write.
-  addIssueComment: baseProcedure.input(AddIssueCommentInput).mutation(async ({ ctx, input }) => {
-    await assertTermsAccepted(ctx.user.id);
-    return runPrCommentMutation({
-      userId: ctx.user.id,
-      distinctId: ctx.user.google_user_email ?? ctx.user.id,
-      intent: 'add_pr_comment',
-      input,
-      operationKey: input.operationKey,
-      providerRefKey: 'commentId',
-      parseCanonical: raw => CommentWriteResultSchema.parse(raw),
-      write: async (octokit): Promise<CommentWriteResult> => {
-        const response = await octokit.issues.createComment({
-          owner: input.owner,
-          repo: input.repo,
-          issue_number: input.number,
-          body: input.body,
-        });
-        return { commentId: response.data.id, nodeId: response.data.node_id };
-      },
-      readRef: async (octokit, commentId) => {
-        const response = await octokit.issues.getComment({
-          owner: input.owner,
-          repo: input.repo,
-          comment_id: commentId,
-        });
-        return { commentId: response.data.id, nodeId: response.data.node_id };
-      },
-    });
-  }),
+  addIssueComment: personalProcedure
+    .meta({ uts: KILO_API_UTS_SCOPES.pullRequestsWrite })
+    .input(AddIssueCommentInput)
+    .mutation(async ({ ctx, input }) => {
+      await assertTermsAccepted(ctx.user.id);
+      return runPrCommentMutation({
+        userId: ctx.user.id,
+        distinctId: ctx.user.google_user_email ?? ctx.user.id,
+        intent: 'add_pr_comment',
+        input,
+        operationKey: input.operationKey,
+        providerRefKey: 'commentId',
+        parseCanonical: raw => CommentWriteResultSchema.parse(raw),
+        write: async (octokit): Promise<CommentWriteResult> => {
+          const response = await octokit.issues.createComment({
+            owner: input.owner,
+            repo: input.repo,
+            issue_number: input.number,
+            body: input.body,
+          });
+          return { commentId: response.data.id, nodeId: response.data.node_id };
+        },
+        readRef: async (octokit, commentId) => {
+          const response = await octokit.issues.getComment({
+            owner: input.owner,
+            repo: input.repo,
+            comment_id: commentId,
+          });
+          return { commentId: response.data.id, nodeId: response.data.node_id };
+        },
+      });
+    }),
 
   // Edit a posted comment the viewer owns. Unledgered, exactly like
   // `resolveThread`: the update is idempotent (same body → same state), so a
@@ -2145,39 +2879,42 @@ export const githubPrReviewRouter = createTRPCRouter({
   // still runs because an edit publishes new text. GitHub-only: GitLab and
   // Bitbucket have no note-edit seam, so the mobile surface withholds the
   // affordance there.
-  updateComment: baseProcedure.input(UpdateCommentInput).mutation(async ({ ctx, input }) => {
-    await assertTermsAccepted(ctx.user.id);
-    return withGitHubUserTokenRetry({
-      kiloUserId: ctx.user.id,
-      call: async octokit => {
-        // Ownership is enforced HERE, not only by the mobile row: a caller
-        // that skips the app must not edit another author's comment. A missing
-        // comment is not an ownership verdict — the update below reports it.
-        await assertViewerOwnsComment({
-          octokit,
-          owner: input.owner,
-          repo: input.repo,
-          commentId: input.commentId,
-          kind: input.kind,
-        });
-        const params = buildUpdateCommentParams({
-          owner: input.owner,
-          repo: input.repo,
-          commentId: input.commentId,
-          body: input.body,
-        });
-        const response =
-          input.kind === 'review'
-            ? await octokit.pulls.updateReviewComment(params)
-            : await octokit.issues.updateComment(params);
-        return {
-          commentId: response.data.id,
-          nodeId: response.data.node_id,
-          body: response.data.body,
-        };
-      },
-    });
-  }),
+  updateComment: personalProcedure
+    .meta({ uts: KILO_API_UTS_SCOPES.pullRequestsWrite })
+    .input(UpdateCommentInput)
+    .mutation(async ({ ctx, input }) => {
+      await assertTermsAccepted(ctx.user.id);
+      return withGitHubUserTokenRetry({
+        kiloUserId: ctx.user.id,
+        call: async octokit => {
+          // Ownership is enforced HERE, not only by the mobile row: a caller
+          // that skips the app must not edit another author's comment. A missing
+          // comment is not an ownership verdict — the update below reports it.
+          await assertViewerOwnsComment({
+            octokit,
+            owner: input.owner,
+            repo: input.repo,
+            commentId: input.commentId,
+            kind: input.kind,
+          });
+          const params = buildUpdateCommentParams({
+            owner: input.owner,
+            repo: input.repo,
+            commentId: input.commentId,
+            body: input.body,
+          });
+          const response =
+            input.kind === 'review'
+              ? await octokit.pulls.updateReviewComment(params)
+              : await octokit.issues.updateComment(params);
+          return {
+            commentId: response.data.id,
+            nodeId: response.data.node_id,
+            body: response.data.body,
+          };
+        },
+      });
+    }),
 
   // Delete a posted comment the viewer owns. Unledgered for the same reason as
   // `updateComment` plus one more: GitHub 404s an already-deleted comment, so a
@@ -2187,181 +2924,199 @@ export const githubPrReviewRouter = createTRPCRouter({
   // a missing PR / repo or a repo the App cannot see, so the write confirms the
   // PR itself is still reachable before reporting the delete as done. When it
   // is not, the 404 propagates and the client sees the real failure.
-  deleteComment: baseProcedure.input(DeleteCommentInput).mutation(async ({ ctx, input }) => {
-    await withGitHubUserTokenRetry({
-      kiloUserId: ctx.user.id,
-      call: async octokit => {
-        // Ownership is enforced HERE, not only by the mobile row: a caller that
-        // skips the app must not delete another author's comment. The guard
-        // runs before the idempotent-delete handling below so a provider 404
-        // from the guard is never mistaken for a deleted comment.
-        await assertViewerOwnsComment({
-          octokit,
-          owner: input.owner,
-          repo: input.repo,
-          commentId: input.commentId,
-          kind: input.kind,
-        });
-        try {
-          const params = buildDeleteCommentParams({
+  deleteComment: personalProcedure
+    .meta({ uts: KILO_API_UTS_SCOPES.pullRequestsWrite })
+    .input(DeleteCommentInput)
+    .mutation(async ({ ctx, input }) => {
+      await withGitHubUserTokenRetry({
+        kiloUserId: ctx.user.id,
+        call: async octokit => {
+          // Ownership is enforced HERE, not only by the mobile row: a caller that
+          // skips the app must not delete another author's comment. The guard
+          // runs before the idempotent-delete handling below so a provider 404
+          // from the guard is never mistaken for a deleted comment.
+          await assertViewerOwnsComment({
+            octokit,
             owner: input.owner,
             repo: input.repo,
             commentId: input.commentId,
+            kind: input.kind,
           });
-          if (input.kind === 'review') {
-            await octokit.pulls.deleteReviewComment(params);
-          } else {
-            await octokit.issues.deleteComment(params);
+          try {
+            const params = buildDeleteCommentParams({
+              owner: input.owner,
+              repo: input.repo,
+              commentId: input.commentId,
+            });
+            if (input.kind === 'review') {
+              await octokit.pulls.deleteReviewComment(params);
+            } else {
+              await octokit.issues.deleteComment(params);
+            }
+          } catch (error) {
+            if (classifyGitHubHttpError(error).code !== 'NOT_FOUND') {
+              throw error;
+            }
+            // Same 404 boundary as a non-matching comment: a reachable PR means
+            // the comment is gone; a failing read rethrows the provider error,
+            // which the wrapper classifies as NOT_FOUND.
+            await octokit.pulls.get({
+              owner: input.owner,
+              repo: input.repo,
+              pull_number: input.number,
+            });
           }
-        } catch (error) {
-          if (classifyGitHubHttpError(error).code !== 'NOT_FOUND') {
-            throw error;
-          }
-          // Same 404 boundary as a non-matching comment: a reachable PR means
-          // the comment is gone; a failing read rethrows the provider error,
-          // which the wrapper classifies as NOT_FOUND.
-          await octokit.pulls.get({
-            owner: input.owner,
-            repo: input.repo,
-            pull_number: input.number,
-          });
-        }
-      },
-    });
-    return { commentId: input.commentId, deleted: true };
-  }),
+        },
+      });
+      return { commentId: input.commentId, deleted: true };
+    }),
 
   // Submit a pending review with an optional batch of inline comments and
   // an overall event (APPROVE / REQUEST_CHANGES / COMMENT). The confirmed
   // `state` is a bounded GitHub enum (not free text), so it is carried in the
   // canonical result and a replayed submitReview keeps the client's shape.
-  submitReview: baseProcedure.input(SubmitReviewInput).mutation(async ({ ctx, input }) => {
-    await assertTermsAccepted(ctx.user.id);
-    return runPrCommentMutation({
-      userId: ctx.user.id,
-      distinctId: ctx.user.google_user_email ?? ctx.user.id,
-      intent: 'submit_review',
-      input,
-      operationKey: input.operationKey,
-      providerRefKey: 'reviewId',
-      parseCanonical: raw => ReviewWriteResultSchema.parse(raw),
-      write: async (octokit): Promise<ReviewWriteResult> => {
-        const response = await octokit.pulls.createReview(
-          buildSubmitReviewParams({
+  submitReview: personalProcedure
+    .meta({ uts: KILO_API_UTS_SCOPES.pullRequestsWrite })
+    .input(SubmitReviewInput)
+    .mutation(async ({ ctx, input }) => {
+      await assertTermsAccepted(ctx.user.id);
+      return runPrCommentMutation({
+        userId: ctx.user.id,
+        distinctId: ctx.user.google_user_email ?? ctx.user.id,
+        intent: 'submit_review',
+        input,
+        operationKey: input.operationKey,
+        providerRefKey: 'reviewId',
+        parseCanonical: raw => ReviewWriteResultSchema.parse(raw),
+        write: async (octokit): Promise<ReviewWriteResult> => {
+          const response = await octokit.pulls.createReview(
+            buildSubmitReviewParams({
+              owner: input.owner,
+              repo: input.repo,
+              number: input.number,
+              event: input.event,
+              body: input.body,
+              commitSha: input.commitSha,
+              comments: input.comments,
+            })
+          );
+          return {
+            reviewId: response.data.id,
+            nodeId: response.data.node_id,
+            state: response.data.state,
+          };
+        },
+        readRef: async (octokit, reviewId) => {
+          const response = await octokit.pulls.getReview({
             owner: input.owner,
             repo: input.repo,
-            number: input.number,
-            event: input.event,
-            body: input.body,
-            commitSha: input.commitSha,
-            comments: input.comments,
-          })
-        );
-        return {
-          reviewId: response.data.id,
-          nodeId: response.data.node_id,
-          state: response.data.state,
-        };
-      },
-      readRef: async (octokit, reviewId) => {
-        const response = await octokit.pulls.getReview({
-          owner: input.owner,
-          repo: input.repo,
-          pull_number: input.number,
-          review_id: reviewId,
-        });
-        return {
-          reviewId: response.data.id,
-          nodeId: response.data.node_id,
-          state: response.data.state,
-        };
-      },
-    });
-  }),
+            pull_number: input.number,
+            review_id: reviewId,
+          });
+          return {
+            reviewId: response.data.id,
+            nodeId: response.data.node_id,
+            state: response.data.state,
+          };
+        },
+      });
+    }),
 
   // Resolve a review thread (GraphQL — there is no REST endpoint for this).
-  resolveThread: baseProcedure.input(ThreadIdInput).mutation(async ({ ctx, input }) => {
-    const result = await withGitHubUserTokenRetry({
-      kiloUserId: ctx.user.id,
-      call: async octokit => {
-        const variables = buildResolveThreadVariables({
-          threadId: input.threadId,
-        });
-        const payload = await runGraphQlMutation<{
-          resolveReviewThread: {
-            thread: { id: string; isResolved: boolean };
-          } | null;
-        }>({ octokit, query: RESOLVE_THREAD_MUTATION, variables });
-        const thread = requireGraphQlOperation(
-          payload.resolveReviewThread?.thread,
-          'resolveReviewThread'
-        );
-        return { threadId: thread.id, isResolved: thread.isResolved };
-      },
-    });
-    return result;
-  }),
+  resolveThread: personalProcedure
+    .meta({ uts: KILO_API_UTS_SCOPES.pullRequestsWrite })
+    .input(ThreadIdInput)
+    .mutation(async ({ ctx, input }) => {
+      const result = await withGitHubUserTokenRetry({
+        kiloUserId: ctx.user.id,
+        call: async octokit => {
+          const variables = buildResolveThreadVariables({
+            threadId: input.threadId,
+          });
+          const payload = await runGraphQlMutation<{
+            resolveReviewThread: {
+              thread: { id: string; isResolved: boolean };
+            } | null;
+          }>({ octokit, query: RESOLVE_THREAD_MUTATION, variables });
+          const thread = requireGraphQlOperation(
+            payload.resolveReviewThread?.thread,
+            'resolveReviewThread'
+          );
+          return { threadId: thread.id, isResolved: thread.isResolved };
+        },
+      });
+      return result;
+    }),
 
-  unresolveThread: baseProcedure.input(ThreadIdInput).mutation(async ({ ctx, input }) => {
-    const result = await withGitHubUserTokenRetry({
-      kiloUserId: ctx.user.id,
-      call: async octokit => {
-        const variables = buildUnresolveThreadVariables({
-          threadId: input.threadId,
-        });
-        const payload = await runGraphQlMutation<{
-          unresolveReviewThread: {
-            thread: { id: string; isResolved: boolean };
-          } | null;
-        }>({ octokit, query: UNRESOLVE_THREAD_MUTATION, variables });
-        const thread = requireGraphQlOperation(
-          payload.unresolveReviewThread?.thread,
-          'unresolveReviewThread'
-        );
-        return { threadId: thread.id, isResolved: thread.isResolved };
-      },
-    });
-    return result;
-  }),
+  unresolveThread: personalProcedure
+    .meta({ uts: KILO_API_UTS_SCOPES.pullRequestsWrite })
+    .input(ThreadIdInput)
+    .mutation(async ({ ctx, input }) => {
+      const result = await withGitHubUserTokenRetry({
+        kiloUserId: ctx.user.id,
+        call: async octokit => {
+          const variables = buildUnresolveThreadVariables({
+            threadId: input.threadId,
+          });
+          const payload = await runGraphQlMutation<{
+            unresolveReviewThread: {
+              thread: { id: string; isResolved: boolean };
+            } | null;
+          }>({ octokit, query: UNRESOLVE_THREAD_MUTATION, variables });
+          const thread = requireGraphQlOperation(
+            payload.unresolveReviewThread?.thread,
+            'unresolveReviewThread'
+          );
+          return { threadId: thread.id, isResolved: thread.isResolved };
+        },
+      });
+      return result;
+    }),
 
-  addReaction: baseProcedure.input(ReactionInput).mutation(async ({ ctx, input }) => {
-    const result = await withGitHubUserTokenRetry({
-      kiloUserId: ctx.user.id,
-      call: async octokit => {
-        const variables = buildAddReactionVariables({
-          commentNodeId: input.commentNodeId,
-          content: input.content,
-        });
-        const payload = await runGraphQlMutation<{
-          addReaction: { reaction: { content: string } } | null;
-        }>({ octokit, query: ADD_REACTION_MUTATION, variables });
-        const reaction = requireGraphQlOperation(payload.addReaction?.reaction, 'addReaction');
-        return { content: reaction.content };
-      },
-    });
-    return result;
-  }),
+  addReaction: personalProcedure
+    .meta({ uts: KILO_API_UTS_SCOPES.pullRequestsWrite })
+    .input(ReactionInput)
+    .mutation(async ({ ctx, input }) => {
+      const result = await withGitHubUserTokenRetry({
+        kiloUserId: ctx.user.id,
+        call: async octokit => {
+          const variables = buildAddReactionVariables({
+            commentNodeId: input.commentNodeId,
+            content: input.content,
+          });
+          const payload = await runGraphQlMutation<{
+            addReaction: { reaction: { content: string } } | null;
+          }>({ octokit, query: ADD_REACTION_MUTATION, variables });
+          const reaction = requireGraphQlOperation(payload.addReaction?.reaction, 'addReaction');
+          return { content: reaction.content };
+        },
+      });
+      return result;
+    }),
 
-  removeReaction: baseProcedure.input(ReactionInput).mutation(async ({ ctx, input }) => {
-    const result = await withGitHubUserTokenRetry({
-      kiloUserId: ctx.user.id,
-      call: async octokit => {
-        const variables = buildRemoveReactionVariables({
-          commentNodeId: input.commentNodeId,
-          content: input.content,
-        });
-        const payload = await runGraphQlMutation<{
-          removeReaction: { reaction: { content: string } } | null;
-        }>({ octokit, query: REMOVE_REACTION_MUTATION, variables });
-        const reaction = requireGraphQlOperation(
-          payload.removeReaction?.reaction,
-          'removeReaction'
-        );
-        return { content: reaction.content };
-      },
-    });
-    return result;
-  }),
+  removeReaction: personalProcedure
+    .meta({ uts: KILO_API_UTS_SCOPES.pullRequestsWrite })
+    .input(ReactionInput)
+    .mutation(async ({ ctx, input }) => {
+      const result = await withGitHubUserTokenRetry({
+        kiloUserId: ctx.user.id,
+        call: async octokit => {
+          const variables = buildRemoveReactionVariables({
+            commentNodeId: input.commentNodeId,
+            content: input.content,
+          });
+          const payload = await runGraphQlMutation<{
+            removeReaction: { reaction: { content: string } } | null;
+          }>({ octokit, query: REMOVE_REACTION_MUTATION, variables });
+          const reaction = requireGraphQlOperation(
+            payload.removeReaction?.reaction,
+            'removeReaction'
+          );
+          return { content: reaction.content };
+        },
+      });
+      return result;
+    }),
 
   // Merge a pull request. `expectedHeadSha` is the optimistic-concurrency fence
   // (a moved head 409s and the caller re-fetches) and, per P0-D-09, also fences
@@ -2370,122 +3125,135 @@ export const githubPrReviewRouter = createTRPCRouter({
   // PR #N and then delete an arbitrary ref by spoofing `headRef`. With an
   // `operationKey` the merge reconciles same-key retries against authoritative
   // PR state and head lineage before ever re-merging.
-  mergePullRequest: baseProcedure.input(MergePullRequestInput).mutation(async ({ ctx, input }) => {
-    if (input.operationKey === undefined) {
-      return withGitHubUserTokenRetry({
-        kiloUserId: ctx.user.id,
-        call: octokit => runMergeWrite(octokit, input),
-      });
-    }
+  mergePullRequest: personalProcedure
+    .meta({ uts: KILO_API_UTS_SCOPES.pullRequestsMerge })
+    .input(MergePullRequestInput)
+    .mutation(async ({ ctx, input }) => {
+      if (input.operationKey === undefined) {
+        return withGitHubUserTokenRetry({
+          kiloUserId: ctx.user.id,
+          call: octokit => runMergeWrite(octokit, input),
+        });
+      }
 
-    const startedAt = Date.now();
-    const distinctId = ctx.user.google_user_email ?? ctx.user.id;
-    const execute = (row: OperationLedgerRow) =>
-      executePrWriteWithLedger({
-        userId: ctx.user.id,
-        distinctId,
-        row,
-        intent: 'merge',
-        startedAt,
-        // A declined merge (`merged: false`) never settles the row, so a later
-        // same-key retry reconciles instead of blindly re-merging.
-        runWrite: async octokit => {
-          const result = await runMergeWrite(octokit, input);
-          return result.merged
-            ? {
-                kind: 'settle',
-                canonical: { merged: true, sha: result.sha, branchDeleted: result.branchDeleted },
-                response: result,
-              }
-            : { kind: 'no_settle', response: result };
-        },
-      });
-    return runPrLedgerMutation({
-      userId: ctx.user.id,
-      intent: 'merge',
-      operationKey: input.operationKey,
-      resourceKey: prLedgerResourceKey('merge', input),
-      startedAt,
-      execute,
-      reconcile: row =>
-        reconcileMergePrRow({
+      const startedAt = Date.now();
+      const distinctId = ctx.user.google_user_email ?? ctx.user.id;
+      const execute = (row: OperationLedgerRow) =>
+        executePrWriteWithLedger({
           userId: ctx.user.id,
           distinctId,
           row,
+          intent: 'merge',
           startedAt,
-          owner: input.owner,
-          repo: input.repo,
-          number: input.number,
-          expectedHeadSha: input.expectedHeadSha,
-          execute,
-        }),
-      parseCanonical: raw => MergeSettledResultSchema.parse(raw),
-    });
-  }),
+          // A declined merge (`merged: false`) never settles the row, so a later
+          // same-key retry reconciles instead of blindly re-merging.
+          runWrite: async octokit => {
+            const result = await runMergeWrite(octokit, input);
+            return result.merged
+              ? {
+                  kind: 'settle',
+                  canonical: { merged: true, sha: result.sha, branchDeleted: result.branchDeleted },
+                  response: result,
+                }
+              : { kind: 'no_settle', response: result };
+          },
+        });
+      return runPrLedgerMutation({
+        userId: ctx.user.id,
+        intent: 'merge',
+        operationKey: input.operationKey,
+        resourceKey: prLedgerResourceKey('merge', input),
+        startedAt,
+        execute,
+        reconcile: row =>
+          reconcileMergePrRow({
+            userId: ctx.user.id,
+            distinctId,
+            row,
+            startedAt,
+            owner: input.owner,
+            repo: input.repo,
+            number: input.number,
+            expectedHeadSha: input.expectedHeadSha,
+            execute,
+          }),
+        parseCanonical: raw => MergeSettledResultSchema.parse(raw),
+      });
+    }),
 
   // Update a PR's head branch from its base (the "Update branch" button).
   // `expectedHeadSha` is the same stale-screen fence as merge; a mismatch
   // 422s and the classifier surfaces it as BAD_REQUEST / CONFLICT.
-  updateBranch: baseProcedure.input(UpdateBranchInput).mutation(async ({ ctx, input }) => {
-    return withGitHubUserTokenRetry({
-      kiloUserId: ctx.user.id,
-      call: async octokit => {
-        const params = buildUpdateBranchParams({
-          owner: input.owner,
-          repo: input.repo,
-          number: input.number,
-          expectedHeadSha: input.expectedHeadSha,
-        });
-        const response = await octokit.pulls.updateBranch(params);
-        return {
-          message: response.data.message,
-        };
-      },
-    });
-  }),
+  updateBranch: personalProcedure
+    .meta({ uts: KILO_API_UTS_SCOPES.pullRequestsWrite })
+    .input(UpdateBranchInput)
+    .mutation(async ({ ctx, input }) => {
+      return withGitHubUserTokenRetry({
+        kiloUserId: ctx.user.id,
+        call: async octokit => {
+          const params = buildUpdateBranchParams({
+            owner: input.owner,
+            repo: input.repo,
+            number: input.number,
+            expectedHeadSha: input.expectedHeadSha,
+          });
+          const response = await octokit.pulls.updateBranch(params);
+          return {
+            message: response.data.message,
+          };
+        },
+      });
+    }),
 
-  enableAutoMerge: baseProcedure.input(EnableAutoMergeInput).mutation(async ({ ctx, input }) => {
-    const result = await withGitHubUserTokenRetry({
-      kiloUserId: ctx.user.id,
-      call: async octokit => {
-        const variables = buildEnableAutoMergeVariables({
-          prNodeId: input.prNodeId,
-          method: input.method ?? 'MERGE',
-          commitTitle: input.commitTitle,
-          commitMessage: input.commitMessage,
-        });
-        const payload = await runGraphQlMutation<{
-          enablePullRequestAutoMerge: { pullRequest: { id: string } } | null;
-        }>({ octokit, query: ENABLE_AUTO_MERGE_MUTATION, variables });
-        const pullRequest = requireGraphQlOperation(
-          payload.enablePullRequestAutoMerge?.pullRequest,
-          'enablePullRequestAutoMerge'
-        );
-        return { enabled: true as const, prNodeId: pullRequest.id };
-      },
-    });
-    return result;
-  }),
+  enableAutoMerge: personalProcedure
+    .meta({ uts: KILO_API_UTS_SCOPES.pullRequestsMerge })
+    .input(EnableAutoMergeInput)
+    .mutation(async ({ ctx, input }) => {
+      const result = await withGitHubUserTokenRetry({
+        kiloUserId: ctx.user.id,
+        call: async octokit => {
+          const variables = buildEnableAutoMergeVariables({
+            prNodeId: input.prNodeId,
+            method: input.method ?? 'MERGE',
+            commitTitle: input.commitTitle,
+            commitMessage: input.commitMessage,
+            expectedHeadOid: input.expectedHeadOid,
+          });
+          const payload = await runGraphQlMutation<{
+            enablePullRequestAutoMerge: { pullRequest: { id: string } } | null;
+          }>({ octokit, query: ENABLE_AUTO_MERGE_MUTATION, variables });
+          const pullRequest = requireGraphQlOperation(
+            payload.enablePullRequestAutoMerge?.pullRequest,
+            'enablePullRequestAutoMerge'
+          );
+          return { enabled: true as const, prNodeId: pullRequest.id };
+        },
+      });
+      return result;
+    }),
 
-  disableAutoMerge: baseProcedure.input(AutoMergeNodeInput).mutation(async ({ ctx, input }) => {
-    const result = await withGitHubUserTokenRetry({
-      kiloUserId: ctx.user.id,
-      call: async octokit => {
-        const variables = buildDisableAutoMergeVariables({
-          prNodeId: input.prNodeId,
-        });
-        const payload = await runGraphQlMutation<{
-          disablePullRequestAutoMerge: { pullRequest: { id: string } } | null;
-        }>({ octokit, query: DISABLE_AUTO_MERGE_MUTATION, variables });
-        const pullRequest = requireGraphQlOperation(
-          payload.disablePullRequestAutoMerge?.pullRequest,
-          'disablePullRequestAutoMerge'
-        );
-        return { enabled: false as const, prNodeId: pullRequest.id };
-      },
-    });
-    return result;
-  }),
+  disableAutoMerge: personalProcedure
+    .meta({ uts: KILO_API_UTS_SCOPES.pullRequestsMerge })
+    .input(AutoMergeNodeInput)
+    .mutation(async ({ ctx, input }) => {
+      const result = await withGitHubUserTokenRetry({
+        kiloUserId: ctx.user.id,
+        call: async octokit => {
+          const variables = buildDisableAutoMergeVariables({
+            prNodeId: input.prNodeId,
+          });
+          const payload = await runGraphQlMutation<{
+            disablePullRequestAutoMerge: { pullRequest: { id: string } } | null;
+          }>({ octokit, query: DISABLE_AUTO_MERGE_MUTATION, variables });
+          const pullRequest = requireGraphQlOperation(
+            payload.disablePullRequestAutoMerge?.pullRequest,
+            'disablePullRequestAutoMerge'
+          );
+          return { enabled: false as const, prNodeId: pullRequest.id };
+        },
+      });
+      return result;
+    }),
 });
 
 // Re-export the disconnected helper used by callers that want to surface a

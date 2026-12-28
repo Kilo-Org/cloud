@@ -11,18 +11,62 @@ import {
  * `POSTGRES_REPLICAS_DISABLED`.
  */
 const KNOWN_READ_REPLICAS = [
-  { name: 'us-west', side: 'us', urlVariable: 'POSTGRES_REPLICA_US_URL' },
-  { name: 'eu-central-1', side: 'eu', urlVariable: 'POSTGRES_REPLICA_EU_URL' },
-  { name: 'eu-central-2', side: 'eu', urlVariable: 'POSTGRES_REPLICA_EU_URL_2' },
+  {
+    name: 'us-west',
+    side: 'us',
+    urlVariable: 'POSTGRES_REPLICA_US_URL',
+    supabaseRef: 'nfgbhsncmleckmvzblyn-rr-us-west-1-drobh',
+  },
+  {
+    name: 'eu-central-1',
+    side: 'eu',
+    urlVariable: 'POSTGRES_REPLICA_EU_URL',
+    supabaseRef: 'nfgbhsncmleckmvzblyn-rr-eu-central-1-cdhuu',
+  },
+  {
+    name: 'eu-central-2',
+    side: 'eu',
+    urlVariable: 'POSTGRES_REPLICA_EU_URL_2',
+    supabaseRef: 'nfgbhsncmleckmvzblyn-rr-eu-central-1-zoxpu',
+  },
 ] as const;
+
+export const PRIMARY_SUPABASE_REF = 'nfgbhsncmleckmvzblyn';
 
 export const KNOWN_READ_REPLICA_COUNT = KNOWN_READ_REPLICAS.length;
 export const KNOWN_READ_REPLICA_NAMES: readonly string[] = KNOWN_READ_REPLICAS.map(
   replica => replica.name
 );
 
+/** Every canonical database target: the primary plus each known read replica. */
+export const KNOWN_DATABASE_TARGETS: readonly { database: string; ref: string }[] = [
+  { database: 'primary', ref: PRIMARY_SUPABASE_REF },
+  ...KNOWN_READ_REPLICAS.map(replica => ({
+    database: replica.name,
+    ref: replica.supabaseRef,
+  })),
+];
+
+/**
+ * Maps a Supabase project ref to its canonical database label. Known replicas use their
+ * inventory name, the primary uses `primary`, and unrecognized `-rr-` refs fall back to
+ * `replica-<suffix>` so targeted overrides keep a stable label.
+ */
+export function databaseLabelFromRef(ref: string): string {
+  if (ref === PRIMARY_SUPABASE_REF) return 'primary';
+  const known = KNOWN_READ_REPLICAS.find(replica => replica.supabaseRef === ref);
+  if (known) return known.name;
+  const rrIndex = ref.indexOf('-rr-');
+  if (rrIndex === -1) return 'primary';
+  return `replica-${ref.slice(rrIndex + 4)}`;
+}
+
 /** A known replica and the secret that holds its URL, before that URL is read. */
-export type ReadReplicaSlot = (typeof KNOWN_READ_REPLICAS)[number];
+export type ReadReplicaSlot = {
+  name: (typeof KNOWN_READ_REPLICAS)[number]['name'];
+  side: (typeof KNOWN_READ_REPLICAS)[number]['side'];
+  urlVariable: (typeof KNOWN_READ_REPLICAS)[number]['urlVariable'];
+};
 
 export type ReadReplica = {
   name: string;
@@ -59,7 +103,9 @@ export function readReplicaSlots(getEnv = getEnvVariable): ReadReplicaSlots {
       .filter(Boolean)
   );
   return {
-    enabled: KNOWN_READ_REPLICAS.filter(replica => !requested.has(replica.name)),
+    enabled: KNOWN_READ_REPLICAS.filter(replica => !requested.has(replica.name)).map(
+      ({ name, side, urlVariable }): ReadReplicaSlot => ({ name, side, urlVariable })
+    ),
     disabled: [...requested].filter(name => KNOWN_READ_REPLICA_NAMES.includes(name)),
     unknownDisabled: [...requested].filter(name => !KNOWN_READ_REPLICA_NAMES.includes(name)),
   };
@@ -88,18 +134,17 @@ export function readReplicaInventory(getEnv = getEnvVariable): ReadReplicaInvent
 }
 
 /**
- * One replica's URL through the selected secret read. An unenrolled name uses the environment,
+ * One replica's URL through the runtime secret read. An unenrolled name uses the environment,
  * where an unset value means the replica is not configured. Every STS failure rejects.
  */
 export async function readReplicaUrlFromSecrets(slot: ReadReplicaSlot): Promise<string> {
-  // With STS selected but no read installed, the default seam would silently answer from the
-  // environment. Inside a request the instrumentation has installed the read, so this only
-  // fires on an ordering bug; failing closed keeps an enrolled replica URL from being taken
-  // from the environment by accident. Build-time collection installs nothing by design and
-  // has no request identity, so it keeps env.
+  // A deployed runtime installs the read before any request; the build phase installs nothing
+  // by design and has no request identity, so it keeps env. An uninstalled deployed reader
+  // would silently answer from the environment through the default seam, which only fires on
+  // an ordering bug; failing closed keeps an enrolled replica URL from being taken from the
+  // environment by accident.
   if (
-    process.env.SECRETS_SOURCE !== undefined &&
-    process.env.SECRETS_SOURCE !== 'env' &&
+    process.env.VERCEL === '1' &&
     process.env.NEXT_PHASE !== 'phase-production-build' &&
     !serverSecretReadInstalled()
   ) {

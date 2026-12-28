@@ -12,7 +12,43 @@ import {
 } from '@kilocode/notifications';
 
 import type { UserNotificationPreferences } from './cloud-agent-session-push';
+import {
+  DISPATCH_ERROR_MESSAGES,
+  DISPATCH_ERROR_PREFIXES,
+  formatAcceptedBookkeepingFailedError,
+  formatExpoTicketRejectedError,
+} from './dispatch-error';
 import { dispatchInternalPushCore, type InternalDispatchDeps } from './internal-dispatch-push';
+import {
+  AGENT_BRIEFING_PUSH_IDEMPOTENCY_TTL_MS,
+  ORDINARY_PUSH_IDEMPOTENCY_TTL_MS,
+  pushIdempotencyStorageKey,
+  pushIdempotencyTtlMs,
+} from './push-idempotency';
+
+describe('dispatch error wire contract', () => {
+  it('pins the shared message strings to their deployed wire values', () => {
+    expect(DISPATCH_ERROR_PREFIXES).toEqual({
+      expoTicketRejected: 'Expo rejected',
+      acceptedBookkeepingFailed: 'Accepted push bookkeeping failed',
+    });
+    expect(DISPATCH_ERROR_MESSAGES).toEqual({
+      briefingEligibilityReadFailed: 'Briefing eligibility read failed',
+      unclassifiedTicketOutcome: 'Expo returned no classified push ticket outcomes',
+    });
+  });
+
+  it('formats ticket rejection errors with singular and plural counts', () => {
+    expect(formatExpoTicketRejectedError(1)).toBe('Expo rejected 1 push ticket');
+    expect(formatExpoTicketRejectedError(2)).toBe('Expo rejected 2 push tickets');
+  });
+
+  it('formats accepted bookkeeping failures with the diagnostic suffix', () => {
+    expect(formatAcceptedBookkeepingFailedError('connection reset')).toBe(
+      'Accepted push bookkeeping failed: connection reset'
+    );
+  });
+});
 
 const ALL_ON: UserNotificationPreferences = {
   agentPushEnabled: true,
@@ -146,22 +182,36 @@ function fakeDeps(
   } = {}
 ): {
   deps: InternalDispatchDeps;
-  calls: { dispatchPushInputs: DispatchPushInput[] };
+  calls: { dispatchPushInputs: DispatchPushInput[]; preferenceBatches: string[][] };
 } {
-  const calls = { dispatchPushInputs: [] as DispatchPushInput[] };
+  const calls = {
+    dispatchPushInputs: [] as DispatchPushInput[],
+    preferenceBatches: [] as string[][],
+  };
 
-  const readPreferences: InternalDispatchDeps['readPreferences'] = async userId => {
-    const throws =
-      typeof options.preferencesThrows === 'function'
-        ? options.preferencesThrows(userId)
-        : (options.preferencesThrows ?? false);
-    if (throws) throw new Error('prefs db down');
-
-    if (typeof options.preferences === 'function') {
-      return options.preferences(userId);
+  const readPreferencesBatch: InternalDispatchDeps['readPreferencesBatch'] = async userIds => {
+    calls.preferenceBatches.push([...userIds]);
+    for (const userId of userIds) {
+      const throws =
+        typeof options.preferencesThrows === 'function'
+          ? options.preferencesThrows(userId)
+          : (options.preferencesThrows ?? false);
+      if (throws) throw new Error('prefs db down');
     }
-    if (options.preferences === null) return null;
-    return options.preferences ?? ALL_ON;
+
+    const preferences = new Map<string, UserNotificationPreferences>();
+    for (const userId of userIds) {
+      let row: UserNotificationPreferences | null;
+      if (typeof options.preferences === 'function') {
+        row = options.preferences(userId);
+      } else if (options.preferences === null) {
+        row = null;
+      } else {
+        row = options.preferences ?? ALL_ON;
+      }
+      if (row !== null) preferences.set(userId, row);
+    }
+    return preferences;
   };
 
   const dispatchPush =
@@ -169,7 +219,7 @@ function fakeDeps(
     (async () => ({ kind: 'delivered' as const, tokenCount: 1 }) satisfies DispatchPushOutcome);
 
   const deps: InternalDispatchDeps = {
-    readPreferences,
+    readPreferencesBatch,
     getRecipientDOStub: () => ({
       dispatchPush: async (input: DispatchPushInput) => {
         calls.dispatchPushInputs.push(input);
@@ -211,6 +261,28 @@ describe('dispatchInternalPushCore', () => {
         },
       },
     ]);
+  });
+
+  it('derives briefing storage key and retention TTL from the dispatched idempotency key', async () => {
+    const { deps, calls } = fakeDeps();
+    await dispatchInternalPushCore(
+      {
+        kind: 'agent_briefing',
+        userId: 'user-a',
+        localDate: '2026-10-15',
+        expiresAt: '2026-10-15T12:00:00.000Z',
+      },
+      deps
+    );
+    const idempotencyKey = calls.dispatchPushInputs[0]?.idempotencyKey;
+    expect(idempotencyKey).toBeDefined();
+    const storageKey = pushIdempotencyStorageKey(idempotencyKey!);
+    expect(storageKey).toBe('idem:agent-briefing:2026-10-15');
+    expect(pushIdempotencyTtlMs(storageKey)).toBe(AGENT_BRIEFING_PUSH_IDEMPOTENCY_TTL_MS);
+    expect(AGENT_BRIEFING_PUSH_IDEMPOTENCY_TTL_MS).toBe(48 * 60 * 60 * 1000);
+    expect(pushIdempotencyTtlMs(pushIdempotencyStorageKey('low-balance:org-1'))).toBe(
+      ORDINARY_PUSH_IDEMPOTENCY_TTL_MS
+    );
   });
 
   it.each(['suppressed_preference', 'suppressed_expired', 'suppressed_access'] as const)(
@@ -483,6 +555,10 @@ describe('dispatchInternalPushCore', () => {
 
   it.each([
     { error: 'Expo rejected 1 push ticket', expectedReason: 'expo_ticket_rejected' },
+    {
+      error: 'Briefing eligibility read failed',
+      expectedReason: 'eligibility_read_failed',
+    },
     {
       error: 'Accepted push bookkeeping failed: connection reset',
       expectedReason: 'delivery_bookkeeping_failed',
@@ -902,5 +978,41 @@ describe('dispatchInternalPushCore', () => {
 
     expect(result.perRecipient).toEqual([{ userId: 'user-a', outcome: 'delivered' }]);
     expect(calls.dispatchPushInputs).toHaveLength(1);
+    expect(calls.preferenceBatches).toHaveLength(0);
+  });
+
+  it('reads preferences once for the whole deduplicated recipient list', async () => {
+    const { deps, calls } = fakeDeps();
+    const result = await dispatchInternalPushCore(
+      lowBalance({ recipientUserIds: ['user-a', 'user-a', 'user-b'] }),
+      deps
+    );
+
+    expect(result.perRecipient).toEqual([
+      { userId: 'user-a', outcome: 'delivered' },
+      { userId: 'user-b', outcome: 'delivered' },
+    ]);
+    expect(calls.preferenceBatches).toEqual([['user-a', 'user-b']]);
+  });
+
+  it('a batched preference-read throw fails every recipient with zero DO calls', async () => {
+    const { deps, calls } = fakeDeps({ preferencesThrows: true });
+    const result = await dispatchInternalPushCore(spendAlert(), deps);
+
+    expect(result.perRecipient).toEqual([
+      { userId: 'user-a', outcome: 'failed', reason: 'preference_read_failed' },
+      { userId: 'user-b', outcome: 'failed', reason: 'preference_read_failed' },
+    ]);
+    expect(calls.preferenceBatches).toHaveLength(1);
+    expect(calls.dispatchPushInputs).toHaveLength(0);
+  });
+
+  it('empty recipient list returns empty perRecipient without reading preferences', async () => {
+    const { deps, calls } = fakeDeps();
+    const result = await dispatchInternalPushCore(lowBalance({ recipientUserIds: [] }), deps);
+
+    expect(result.perRecipient).toEqual([]);
+    expect(calls.preferenceBatches).toHaveLength(0);
+    expect(calls.dispatchPushInputs).toHaveLength(0);
   });
 });

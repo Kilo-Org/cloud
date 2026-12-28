@@ -1,12 +1,19 @@
 import {
   ORGANIZATION_PARENT_ACCESS_ROLES,
   ORGANIZATION_ROLE_PRIORITY,
+  ORGANIZATION_SESSION_ACCESS_ROLES,
 } from '@kilocode/app-shared/organizations';
 import type { WorkerDb } from '@kilocode/db/client';
-import { organization_memberships, organizations } from '@kilocode/db/schema';
+import {
+  organization_memberships,
+  organization_service_accounts,
+  organizations,
+} from '@kilocode/db/schema';
 import type { OrganizationRole } from '@kilocode/db/schema-types';
 import { and, eq, inArray, isNotNull, isNull, or, sql, type SQL } from 'drizzle-orm';
 import { alias, type AnyPgColumn } from 'drizzle-orm/pg-core';
+
+export { ORGANIZATION_SESSION_ACCESS_ROLES };
 
 type OrganizationMembershipDb = Pick<WorkerDb, 'select'>;
 
@@ -48,6 +55,24 @@ export function liveOrganizationCondition(organization: OrganizationColumns): SQ
   return isNull(organization.deleted_at);
 }
 
+/**
+ * The caller is not a suspended or soft-deleted service account. Regular users
+ * have no `organization_service_accounts` row and pass; only accounts marked
+ * inactive or deleted are denied. The lookup uses the unique `kilo_user_id`
+ * index and adds no bind parameters because the caller's membership column is
+ * compared directly.
+ */
+export function activeMembershipAccountCondition(
+  membership: Pick<OrganizationMembershipColumns, 'kilo_user_id'>
+): SQL {
+  return sql`NOT EXISTS (
+    SELECT 1 FROM ${organization_service_accounts}
+    WHERE ${organization_service_accounts.kilo_user_id} = ${membership.kilo_user_id}
+      AND (${organization_service_accounts.status} <> 'active'
+        OR ${organization_service_accounts.deleted_at} IS NOT NULL)
+  )`;
+}
+
 /** The caller holds a membership row in the organization. */
 function membershipCondition(
   membership: OrganizationMembershipColumns,
@@ -57,7 +82,8 @@ function membershipCondition(
   return (
     and(
       eq(membership.organization_id, organizationIdColumn),
-      eq(membership.kilo_user_id, kiloUserId)
+      eq(membership.kilo_user_id, kiloUserId),
+      activeMembershipAccountCondition(membership)
     ) ?? sql`false`
   );
 }
@@ -83,7 +109,8 @@ export function inheritedParentMembershipJoinCondition(
     and(
       eq(membership.organization_id, targetOrganization.parent_organization_id),
       eq(membership.kilo_user_id, kiloUserId),
-      inArray(membership.role, ORGANIZATION_PARENT_ACCESS_ROLES)
+      inArray(membership.role, ORGANIZATION_PARENT_ACCESS_ROLES),
+      activeMembershipAccountCondition(membership)
     ) ?? sql`false`
   );
 }
@@ -213,7 +240,7 @@ export function personalOrInheritedOrganizationCondition(
  */
 export function activeOrganizationAccessSql(
   organizationIdColumn: AnyPgColumn,
-  kiloUserId: string
+  kiloUserId: string | AnyPgColumn
 ): SQL<boolean> {
   return sql<boolean>`(
     ${organizationIdColumn} IS NULL
@@ -294,10 +321,22 @@ export async function hasOrganizationAccess(
 }
 
 /**
+ * The stronger of a direct membership role and an inherited parent role, by
+ * {@link ORGANIZATION_ROLE_PRIORITY}. A caller holding neither yields `null`.
+ */
+export function resolveEffectiveOrganizationRole(
+  directRole: OrganizationRole | null | undefined,
+  inheritedRole: OrganizationRole | null | undefined
+): OrganizationRole | null {
+  const heldRoles = [directRole, inheritedRole];
+  return ORGANIZATION_ROLE_PRIORITY.find(role => heldRoles.includes(role)) ?? null;
+}
+
+/**
  * The caller's role for acting for the organization. One statement reads the
  * direct membership role in the live organization and the inherited role from
- * its live parent organization, then {@link ORGANIZATION_ROLE_PRIORITY} picks
- * the stronger of the two. A caller with no membership yields `null`.
+ * its live parent organization, then {@link resolveEffectiveOrganizationRole}
+ * picks the stronger of the two. A caller with no membership yields `null`.
  * {@link activeOrganizationAccessSql} holds the same conditions in predicate
  * form. This role is the role for reads: every direct role qualifies, and an
  * inherited parent role qualifies when it is listed in
@@ -334,8 +373,7 @@ export async function findEffectiveOrganizationMemberRole(
   const row = rows[0];
   if (!row) return null;
 
-  const heldRoles = [row.directRole, row.inheritedRole];
-  return ORGANIZATION_ROLE_PRIORITY.find(role => heldRoles.includes(role)) ?? null;
+  return resolveEffectiveOrganizationRole(row.directRole, row.inheritedRole);
 }
 
 /**
@@ -355,7 +393,7 @@ export async function findEffectiveOrganizationMemberRole(
  *   requires a direct membership in the organization, whatever its role. The
  *   Discord bot session surface in
  *   `apps/web/src/lib/discord-bot/discord-session-authorization.ts` also
- *   accepts an inherited parent `owner` or `admin`.
+ *   requires a direct membership, matching the balance it spends.
  * - Runtime delegation: a direct membership whose role is `owner`, `admin` or
  *   `member`, the enum beside `membershipRole` in `./runtime-authorization.ts`.
  */

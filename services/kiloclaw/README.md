@@ -151,12 +151,14 @@ See `.dev.vars.example` for required environment variables. Key ones:
 
 See [AGENTS.md](./AGENTS.md) for the full architecture map, file structure, and development guidelines.
 
-## Worker secret comparison
+## Worker secrets
 
-The optional `SECRETS_COMPARE_ENABLED` hook runs only on the existing production
-cron, once per broker binding in an isolate. It compares nine fixed Worker
-bindings with their STS copies and logs only each canonical name and `match`,
-`mismatch`, or `unproven`. It does not change the source that serves traffic.
-KiloClaw ships with neither the STS binding nor the flag enabled. Leave both
-unset until the production workload identity and exact grant have been reviewed.
-Tenant credentials and developer bindings are not comparison inputs.
+KiloClaw reads its provider credentials (`FLY_API_TOKEN`, `NF_API_TOKEN`, `NF_EDGE_HEADER_VALUE`,
+and the Google Workspace OAuth pair) from its own deployed Worker secrets, and Cloudflare Workers
+Secret Sync keeps the values current. Production user-secret decryption uses the `KMS_GCP`
+federated GCP credential binding (`kiloclaw-env` Cloud KMS key); `AGENT_ENV_VARS_PRIVATE_KEY` is
+local-dev only. It also binds the STS
+`SecretsBroker` (`services/sts/policy/kiloclaw.yaml`), but only to mint its web internal scopes
+(`web:kiloclaw.instance-ready.write`, `web:kiloclaw.scheduled-actions.write`): that policy grants
+no secrets (`secrets: []`), so provider credentials and plain secret copies are unchanged. Tenant
+credentials and developer bindings are never part of that set.

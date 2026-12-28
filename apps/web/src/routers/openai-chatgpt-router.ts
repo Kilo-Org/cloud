@@ -10,17 +10,24 @@ import {
 } from '@kilocode/web-shared/lib/trpc/init';
 import {
   clearOpenAiChatGptConnection,
+  clearOpenAiChatGptConnectionIfCreatedBy,
   readOpenAiChatGptUsageLimit,
-  getOpenAiChatGptConnection,
   getOpenAiChatGptStoredConnectionFromPrimary,
+  hasEnabledOpenAiChatGptConnectionRow,
   openAiChatGptSharedServicesOwner,
+  setOpenAiChatGptConnectionEnabled,
   type OpenAiChatGptOwner,
 } from '@kilocode/web-shared/lib/ai-gateway/openai-chatgpt/store';
 import { openAiChatGptConnectorGone } from '@kilocode/web-shared/lib/ai-gateway/openai-chatgpt/connector';
 import { OPENAI_CHATGPT_SHARED_RECONNECT_MESSAGE } from '@kilocode/web-shared/lib/ai-gateway/openai-chatgpt/routing';
 import { db } from '@kilocode/web-shared/lib/drizzle';
 import { OpenAiChatGptStatusSchema, type OpenAiChatGptStatus } from '@/lib/openai-chatgpt/status';
-import { ensureOrganizationAccess } from '@kilocode/web-shared/routers/organizations/utils';
+import {
+  assertSignedOrganizationScope,
+  ensureOrganizationAccess,
+} from '@kilocode/web-shared/routers/organizations/utils';
+import { canManageOrganization, type OrganizationRole } from '@kilocode/app-shared/organizations';
+import { BITBUCKET_ORGANIZATION_ACCESS_DENIED_MESSAGE } from '@kilocode/app-shared/integrations-errors';
 
 /**
  * The "Sign in with ChatGPT" BYOK connection. A member's connection is
@@ -61,6 +68,26 @@ function requireUserId(user: User | null | undefined): string {
 }
 
 /**
+ * The refusals that come from the caller's missing membership or lost management
+ * role, and no other access rule. Only these refusals let a former owner remove
+ * the shared-services row they connected; an SSO or support-access refusal must
+ * propagate unchanged.
+ */
+class SharedServicesOwnerRemovalRefusal extends TRPCError {
+  constructor(code: 'FORBIDDEN' | 'UNAUTHORIZED', message: string) {
+    super({ code, message });
+  }
+}
+
+function isMissingMembershipRefusal(error: unknown): error is TRPCError {
+  return (
+    error instanceof TRPCError &&
+    error.code === 'UNAUTHORIZED' &&
+    error.message === BITBUCKET_ORGANIZATION_ACCESS_DENIED_MESSAGE
+  );
+}
+
+/**
  * Resolves the account the call operates on. The connection always belongs to
  * the signed-in person; an organization only selects which of their
  * connections applies. Any organization member can manage their own, so the
@@ -72,6 +99,7 @@ async function resolveOwner(
   scope?: 'shared_services'
 ): Promise<OpenAiChatGptOwner> {
   const userId = requireUserId(ctx.user);
+  assertSignedOrganizationScope(ctx, organizationId);
   if (!organizationId) {
     if (scope === 'shared_services') {
       throw new TRPCError({
@@ -81,13 +109,21 @@ async function resolveOwner(
     }
     return { kiloUserId: userId, organizationId: null };
   }
-  const role = await ensureOrganizationAccess(ctx, organizationId);
+  let role: OrganizationRole;
+  try {
+    role = await ensureOrganizationAccess(ctx, organizationId);
+  } catch (error) {
+    if (scope === 'shared_services' && isMissingMembershipRefusal(error)) {
+      throw new SharedServicesOwnerRemovalRefusal('UNAUTHORIZED', error.message);
+    }
+    throw error;
+  }
   if (scope === 'shared_services') {
-    if (role !== 'owner' && role !== 'admin') {
-      throw new TRPCError({
-        code: 'FORBIDDEN',
-        message: 'Only an organization owner or admin can manage the shared-services connection.',
-      });
+    if (!canManageOrganization(role)) {
+      throw new SharedServicesOwnerRemovalRefusal(
+        'FORBIDDEN',
+        'Only an organization owner or admin can manage the shared-services connection.'
+      );
     }
     return openAiChatGptSharedServicesOwner(organizationId);
   }
@@ -95,26 +131,31 @@ async function resolveOwner(
 }
 
 /**
- * An absent row is `disconnected`; a disabled row is `error` with its message;
+ * An absent row is `disconnected`; an errored row is `error` with its message, and so is an
+ * enabled row whose payload is missing or does not parse, without a message;
  * a live shared-services row whose connector account is gone is
  * `reconnect_required`, because only an organization owner or admin can
- * reconnect it.
+ * reconnect it. A `connected` row carries `enabled`, which is false when a
+ * person turned it off without disconnecting it.
  *
- * The payload is read on the primary through `getOpenAiChatGptConnection`, so a
- * terminal refresh failure surfaces its reconnect message and a completed
- * disconnect is reflected at once. Only the shared-services owner adds a second
- * read, `getOpenAiChatGptStoredConnectionFromPrimary`, for the `createdBy` the
- * connector decision needs. The connector account lookup also takes the
- * primary, so the row and the account it names come from the same database and
- * the answer follows the row an owner just saved. Every other owner skips that
- * second stored-connection read. A live connection then reads the recorded plan
- * limit on the primary too, so a limit recorded moments ago is reported at once.
+ * The row is read on the primary, so a terminal refresh failure surfaces its
+ * reconnect message and a completed disconnect or toggle is reflected at once.
+ * The shared-services connector account lookup also takes the primary, so the
+ * row and the account it names come from the same database and the answer
+ * follows the row an owner just saved. An enabled connection then reads the
+ * recorded plan limit on the primary too, so a limit recorded moments ago is
+ * reported at once.
  */
 async function readStatus(owner: OpenAiChatGptOwner): Promise<OpenAiChatGptStatus> {
-  const connection = await getOpenAiChatGptConnection(owner);
-  if (!connection) {
-    return { state: 'disconnected' };
+  const stored = await getOpenAiChatGptStoredConnectionFromPrimary(owner);
+  if (!stored) {
+    // Routing refuses an enabled row whose payload is missing or unparseable, so the card must
+    // offer Reconnect and Disconnect instead of a plain Connect that hides the refusal.
+    return (await hasEnabledOpenAiChatGptConnectionRow(owner))
+      ? { state: 'error' }
+      : { state: 'disconnected' };
   }
+  const { connection } = stored;
 
   const identity = {
     ...(connection.email ? { email: connection.email } : {}),
@@ -134,8 +175,7 @@ async function readStatus(owner: OpenAiChatGptOwner): Promise<OpenAiChatGptStatu
   // absence the organization must fix; a personal or member connection is the
   // caller's own and is never checked for it.
   if (owner.scope === 'shared_services') {
-    const stored = await getOpenAiChatGptStoredConnectionFromPrimary(owner);
-    if (stored && (await openAiChatGptConnectorGone(stored, db))) {
+    if (await openAiChatGptConnectorGone(stored, db, owner.organizationId)) {
       return {
         state: 'reconnect_required',
         ...identity,
@@ -146,12 +186,14 @@ async function readStatus(owner: OpenAiChatGptOwner): Promise<OpenAiChatGptStatu
 
   // The plan limit is read only for a live connection: an errored connection
   // needs the reconnect message, not the usage-limit message, and a connection
-  // whose connector is gone resumes under a new connector.
-  const usageLimit = await readOpenAiChatGptUsageLimit(owner);
+  // whose connector is gone resumes under a new connector. A connection that is
+  // turned off serves no requests, so its limit is not reported either.
+  const usageLimit = stored.isEnabled ? await readOpenAiChatGptUsageLimit(owner) : null;
 
   return {
     state: 'connected',
     ...identity,
+    enabled: stored.isEnabled,
     ...(usageLimit ? { usageLimit } : {}),
   };
 }
@@ -168,8 +210,56 @@ export const openAiChatGptRouter = createTRPCRouter({
     .input(OpenAiChatGptOwnerInputSchema)
     .output(OpenAiChatGptStatusSchema)
     .mutation(async ({ ctx, input }): Promise<OpenAiChatGptStatus> => {
-      const owner = await resolveOwner(ctx, input.organizationId, input.scope);
+      const sharedServicesOrganizationId =
+        input.scope === 'shared_services' ? input.organizationId : undefined;
+      // A former or demoted organization owner lost the management role, so
+      // the role check refuses them below. Authentication and the signed
+      // organization scope are enforced before that refusal can fall back to
+      // removing only the row the caller connected.
+      const callerId = sharedServicesOrganizationId ? requireUserId(ctx.user) : undefined;
+      if (sharedServicesOrganizationId) {
+        assertSignedOrganizationScope(ctx, sharedServicesOrganizationId);
+      }
+      let owner: OpenAiChatGptOwner;
+      try {
+        owner = await resolveOwner(ctx, input.organizationId, input.scope);
+      } catch (error) {
+        if (
+          callerId &&
+          sharedServicesOrganizationId &&
+          error instanceof SharedServicesOwnerRemovalRefusal
+        ) {
+          const cleared = await clearOpenAiChatGptConnectionIfCreatedBy(
+            openAiChatGptSharedServicesOwner(sharedServicesOrganizationId),
+            callerId
+          );
+          if (cleared) return { state: 'disconnected' };
+        }
+        throw error;
+      }
       await clearOpenAiChatGptConnection(owner);
+      return readStatus(owner);
+    }),
+
+  /**
+   * Turns the connection on or off without removing it. A connection that
+   * needs a reconnect cannot be turned on: reconnecting turns it back on.
+   */
+  setEnabled: baseProcedure
+    .input(OpenAiChatGptOwnerInputSchema.extend({ enabled: z.boolean() }))
+    .output(OpenAiChatGptStatusSchema)
+    .mutation(async ({ ctx, input }): Promise<OpenAiChatGptStatus> => {
+      const owner = await resolveOwner(ctx, input.organizationId, input.scope);
+      const result = await setOpenAiChatGptConnectionEnabled(owner, input.enabled);
+      if (result === 'no_connection') {
+        throw new TRPCError({ code: 'NOT_FOUND', message: 'ChatGPT is not connected.' });
+      }
+      if (result === 'not_connected') {
+        throw new TRPCError({
+          code: 'BAD_REQUEST',
+          message: 'Reconnect ChatGPT to turn it on.',
+        });
+      }
       return readStatus(owner);
     }),
 });

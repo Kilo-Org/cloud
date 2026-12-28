@@ -5,9 +5,20 @@ import type { AppEnv } from '../types';
 import { authMiddleware, internalApiMiddleware } from './middleware';
 import { KILO_TOKEN_VERSION, KILOCLAW_AUTH_COOKIE } from '../config';
 import { KILOCLAW_AUDIENCE } from '@kilocode/worker-utils';
+import { findActiveDeviceSession } from '@kilocode/worker-utils/device-session-auth';
+import type * as DeviceSessionAuth from '@kilocode/worker-utils/device-session-auth';
+import {
+  USER_AUTH_OBSERVATION_EVENT,
+  resetUserAuthObservation,
+} from '@kilocode/worker-utils/user-auth-observation';
 import { findPepperByUserId, getWorkerDb } from '../db';
 
 let downstreamExecutions = 0;
+
+vi.mock('@kilocode/worker-utils/device-session-auth', async importOriginal => ({
+  ...(await importOriginal<typeof DeviceSessionAuth>()),
+  findActiveDeviceSession: vi.fn(),
+}));
 
 vi.mock('../db', () => ({
   getWorkerDb: vi.fn(() => ({})),
@@ -47,6 +58,7 @@ function createTestApp() {
   // Internal API route
   app.use('/internal/*', internalApiMiddleware);
   app.get('/internal/status', c => {
+    downstreamExecutions += 1;
     return c.json({ ok: true });
   });
 
@@ -412,6 +424,7 @@ describe('C15 deviceSessionId compatibility', () => {
 
   beforeEach(() => {
     vi.clearAllMocks();
+    vi.mocked(findActiveDeviceSession).mockResolvedValue(true);
     downstreamExecutions = 0;
     app = createTestApp();
   });
@@ -421,7 +434,7 @@ describe('C15 deviceSessionId compatibility', () => {
       kiloUserId: 'user_123',
       apiTokenPepper: pepperFor('user_123'),
       version: KILO_TOKEN_VERSION,
-      deviceSessionId: 'session-abc-789',
+      deviceSessionId: '11111111-1111-4111-8111-111111111111',
     });
 
     const res = await app.request(
@@ -445,39 +458,178 @@ describe('internalApiMiddleware', () => {
     app = createTestApp();
   });
 
-  it('rejects when no INTERNAL_API_SECRET configured', async () => {
-    const res = await app.request('/internal/status', {}, {} as never);
-    expect(res.status).toBe(500);
-  });
-
-  it('rejects when no api key header provided', async () => {
+  it('rejects unmapped routes without credentials', async () => {
     const res = await app.request('/internal/status', {}, {
-      INTERNAL_API_SECRET: 'secret-123',
+      WORKER_ENV: 'development',
     } as never);
-    expect(res.status).toBe(403);
+    expect(res.status).toBe(401);
   });
 
-  it('rejects wrong api key', async () => {
-    const res = await app.request(
-      '/internal/status',
-      { headers: { 'x-internal-api-key': 'wrong-key' } },
-      {
-        INTERNAL_API_SECRET: 'claw-secret',
-      } as never
-    );
-    expect(res.status).toBe(403);
-  });
-
-  it('allows correct api key', async () => {
+  it.each([
+    {},
+    { WORKER_ENV: 'development' },
+    { WORKER_ENV: 'staging' },
+    { WORKER_ENV: 'production' },
+  ])('refuses x-internal-api-key on unmapped routes in every environment (%o)', async workerEnv => {
     const res = await app.request(
       '/internal/status',
       { headers: { 'x-internal-api-key': 'claw-secret' } },
-      {
-        INTERNAL_API_SECRET: 'claw-secret',
-      } as never
+      { ...workerEnv, INTERNAL_API_SECRET: 'claw-secret' } as never
     );
-    expect(res.status).toBe(200);
-    const body = await jsonBody(res);
-    expect(body.ok).toBe(true);
+    expect(res.status).toBe(401);
+    expect(downstreamExecutions).toBe(0);
+  });
+});
+
+describe('authMiddleware device context', () => {
+  const deviceSessionId = '11111111-1111-4111-8111-111111111111';
+
+  beforeEach(() => {
+    vi.mocked(findActiveDeviceSession).mockReset();
+    downstreamExecutions = 0;
+  });
+
+  it.each(['bearer', 'cookie'])(
+    'checks signed device claims from %s authentication',
+    async source => {
+      const app = createTestApp();
+      const token = await signToken({
+        kiloUserId: 'user_123',
+        apiTokenPepper: pepperFor('user_123'),
+        version: KILO_TOKEN_VERSION,
+        deviceSessionId,
+      });
+      const headers = new Headers();
+      if (source === 'bearer') {
+        headers.set('Authorization', `Bearer ${token}`);
+      } else {
+        headers.set('Cookie', `${KILOCLAW_AUTH_COOKIE}=${token}`);
+      }
+      vi.mocked(findActiveDeviceSession).mockResolvedValue(true);
+      expect(
+        (await app.request('/protected/whoami', { headers }, ENV_WITH_HYPERDRIVE)).status
+      ).toBe(200);
+      expect(findActiveDeviceSession).toHaveBeenCalledWith(
+        'postgresql://fake',
+        deviceSessionId,
+        'user_123'
+      );
+      vi.mocked(findActiveDeviceSession).mockResolvedValue(false);
+      expect(
+        (await app.request('/protected/whoami', { headers }, ENV_WITH_HYPERDRIVE)).status
+      ).toBe(401);
+      expect(downstreamExecutions).toBe(1);
+    }
+  );
+
+  it('returns a retryable response for a device lookup failure', async () => {
+    const token = await signToken({
+      kiloUserId: 'user_123',
+      apiTokenPepper: pepperFor('user_123'),
+      version: KILO_TOKEN_VERSION,
+      deviceSessionId,
+    });
+    const log = vi.spyOn(console, 'error').mockImplementation(() => {});
+    try {
+      vi.mocked(findActiveDeviceSession).mockRejectedValue(new Error('Query read timeout'));
+      const response = await createTestApp().request(
+        '/protected/whoami',
+        { headers: { Authorization: `Bearer ${token}` } },
+        ENV_WITH_HYPERDRIVE
+      );
+      expect(response.status).toBe(503);
+      expect(downstreamExecutions).toBe(0);
+      expect(log).toHaveBeenCalledWith(
+        JSON.stringify({
+          event: 'device_session_check_failed',
+          receiver: 'kiloclaw',
+          stage: 'legacy_auth',
+        })
+      );
+    } finally {
+      log.mockRestore();
+    }
+  });
+
+  it('rejects malformed device claims before querying', async () => {
+    const token = await signToken({
+      kiloUserId: 'user_123',
+      apiTokenPepper: pepperFor('user_123'),
+      version: KILO_TOKEN_VERSION,
+      deviceSessionId: 'malformed',
+    });
+    const response = await createTestApp().request(
+      '/protected/whoami',
+      { headers: { Authorization: `Bearer ${token}` } },
+      ENV_WITH_HYPERDRIVE
+    );
+    expect(response.status).toBe(401);
+    expect(findActiveDeviceSession).not.toHaveBeenCalled();
+    expect(downstreamExecutions).toBe(0);
+  });
+
+  it('observes verified legacy user bearers and emits nothing for invalid bearers', async () => {
+    const app = createTestApp();
+    resetUserAuthObservation();
+    const info = vi.spyOn(console, 'info').mockImplementation(() => {});
+    const observed = () =>
+      info.mock.calls
+        .map(call => {
+          if (typeof call[0] !== 'string') return null;
+          try {
+            return JSON.parse(call[0]) as Record<string, unknown>;
+          } catch {
+            return null;
+          }
+        })
+        .filter(line => line?.event === USER_AUTH_OBSERVATION_EVENT);
+    try {
+      const invalid = await signToken(
+        {
+          kiloUserId: 'user_123',
+          apiTokenPepper: pepperFor('user_123'),
+          version: KILO_TOKEN_VERSION,
+        },
+        'wrong-secret'
+      );
+      expect(
+        (
+          await app.request(
+            '/protected/whoami',
+            { headers: { Authorization: `Bearer ${invalid}` } },
+            ENV_WITH_HYPERDRIVE
+          )
+        ).status
+      ).toBe(401);
+      expect(observed()).toEqual([]);
+
+      const valid = await signToken({
+        kiloUserId: 'user_123',
+        apiTokenPepper: pepperFor('user_123'),
+        version: KILO_TOKEN_VERSION,
+      });
+      expect(
+        (
+          await app.request(
+            '/protected/whoami',
+            { headers: { Authorization: `Bearer ${valid}` } },
+            ENV_WITH_HYPERDRIVE
+          )
+        ).status
+      ).toBe(200);
+      expect(observed()).toEqual([
+        expect.objectContaining({
+          event: USER_AUTH_OBSERVATION_EVENT,
+          v: 1,
+          receiver: 'kiloclaw',
+          route: 'user',
+          kind: 'legacy',
+          count: 1,
+        }),
+      ]);
+    } finally {
+      info.mockRestore();
+      resetUserAuthObservation();
+    }
   });
 });

@@ -26,9 +26,12 @@ import {
   type LiveActivityFactory,
 } from 'expo-widgets';
 
-import { type GlanceableLiveActivityContentState } from '@kilocode/notifications/schemas';
+import { ACTIVE_AGENTS_LIVE_ACTIVITY_NAME } from '@kilocode/app-shared/glanceable-agents-snapshot';
+
+import { LAUNCHER_SESSION_URL_PREFIX } from '@/lib/launcher-surfaces';
 
 import { withGlanceableCopy } from './layout-copy';
+import { type GlanceableLiveActivityProps } from './view-props';
 import { withWidgetLogo } from './widget-logo';
 
 // The layout function below is marked with the `'widget'` directive, so Babel
@@ -44,16 +47,12 @@ import { withWidgetLogo } from './widget-logo';
 
 // The pushed content state plus the facts only the app can add: whether the
 // recorded ask is one Approve can answer, the failure line a retryable Approve
-// left on the card, and whether an Approve press is in flight. They stay local
-// fields rather than imports from `./view-props`, because Babel stringifies
-// this function's source and every imported binding would be an undefined
-// global in the widget process. `updatedAt` is optional: a card started by an
-// older server build carries no checked time and draws none.
-type ContentState = Partial<GlanceableLiveActivityContentState> & {
-  canApprove?: boolean;
-  notice?: string;
-  approving?: boolean;
-};
+// left on the card, and whether an Approve press is in flight. The props type is
+// imported type-only so Babel erases it before stringifying this function's
+// source; no imported binding enters the widget process. `updatedAt` is
+// optional: a card started by an older server build carries no checked time and
+// draws none.
+type ContentState = Partial<GlanceableLiveActivityProps>;
 
 /**
  * The approved Live Activity design (round 7). The Lock Screen card is 364pt
@@ -77,6 +76,31 @@ const layout: LiveActivityComponent<ContentState> = (props, activityEnvironment)
   const copySource: string = '__KILO_GLANCEABLE_COPY__';
   const COPY = JSON.parse(copySource.startsWith('{') ? copySource : '{}') as Record<string, string>;
   const locale = COPY.locale ?? 'en';
+  const approveTarget = COPY.approveTarget ?? 'approve';
+  // Mirrors @kilocode/app-shared parseTimestamp: the stringified 'widget'
+  // layout cannot call imported helpers, so Hermes parsing semantics stay
+  // local. Backend timestamps may be PostgreSQL or date-only values.
+  // eslint-disable-next-line unicorn/consistent-function-scoping -- the stringified 'widget' layout cannot hoist helpers to module scope
+  const parseTimestamp = (value: unknown): Date => {
+    // eslint-disable-next-line anti-slop/no-runtime-typeof -- the live activity reads raw pushed content-state JSON, not the typed props vitest renders
+    if (typeof value !== 'string' || value.length === 0) {
+      return new Date(Number.NaN);
+    }
+    if (/^\d{4}-\d{2}-\d{2}$/.test(value)) {
+      const year = Number(value.slice(0, 4));
+      const month = Number(value.slice(5, 7));
+      const day = Number(value.slice(8, 10));
+      const date = new Date(0);
+      date.setFullYear(year, month - 1, day);
+      date.setHours(0, 0, 0, 0);
+      if (date.getMonth() !== month - 1 || date.getDate() !== day) {
+        return new Date(Number.NaN);
+      }
+      return date;
+    }
+    const iso = value.replace(' ', 'T').replace(/([+-]\d{2})$/, '$1:00');
+    return new Date(iso);
+  };
 
   // The counts are stringified here, not formatted: a pushed content state
   // carries raw numbers and this process has no formatter. `COPY.digits` is the
@@ -232,9 +256,9 @@ const layout: LiveActivityComponent<ContentState> = (props, activityEnvironment)
   const notice = approving ? null : (props.notice ?? null);
   const scheduledAt =
     primary?.kind === 'scheduled' && others.length === 0 && props.scheduledAt != null
-      ? new Date(props.scheduledAt)
+      ? parseTimestamp(props.scheduledAt)
       : null;
-  const updatedAt = props.updatedAt == null ? null : new Date(props.updatedAt);
+  const updatedAt = props.updatedAt == null ? null : parseTimestamp(props.updatedAt);
   const checkedAt = updatedAt !== null && Number.isFinite(updatedAt.getTime()) ? updatedAt : null;
   const lastKnown =
     status === 'stale' || status === 'expired' || activityEnvironment.isStale === true;
@@ -325,8 +349,9 @@ const layout: LiveActivityComponent<ContentState> = (props, activityEnvironment)
   );
 
   // The Approve pill, or the muted Approving… pill while the press is in
-  // flight. The target literal must stay equal to `GLANCEABLE_APPROVE_TARGET`
-  // in `interaction.ts`, which `active-agents-live-activity.test.ts` holds it to.
+  // flight. The target comes from the baked `approveTarget` copy, which
+  // `layout-copy.ts` sources from `GLANCEABLE_APPROVE_TARGET` in
+  // `approve-target.ts`.
   const pill = (label: string, width: number, tone: { fill: string; color: string }) => (
     <Text
       modifiers={[
@@ -355,7 +380,7 @@ const layout: LiveActivityComponent<ContentState> = (props, activityEnvironment)
     }
     return (
       <Button
-        target="approve"
+        target={approveTarget}
         modifiers={[buttonStyle('plain'), accessibilityLabel(COPY.approve ?? 'Approve')]}
       >
         {pill(COPY.approve ?? 'Approve', 96, {
@@ -534,7 +559,7 @@ const layout: LiveActivityComponent<ContentState> = (props, activityEnvironment)
             ) : null}
             {!approving && canApprove ? (
               <Button
-                target="approve"
+                target={approveTarget}
                 modifiers={[buttonStyle('plain'), accessibilityLabel(COPY.approve ?? 'Approve')]}
               >
                 <Text
@@ -634,18 +659,17 @@ const layout: LiveActivityComponent<ContentState> = (props, activityEnvironment)
 
 /**
  * The Live Activity's registered name: the native activity type, the key the
- * layout is stored under, and the name a widget-style press would report as its
- * source. Exported because the app's interaction listener has to recognise a
- * press from this surface without repeating the literal.
+ * layout is stored under, and the name a widget-style press reports as its
+ * source. Exported so the interaction listener recognises this surface.
  */
-export const LIVE_ACTIVITY_NAME = 'ActiveAgentsLiveActivity';
+export const LIVE_ACTIVITY_NAME = ACTIVE_AGENTS_LIVE_ACTIVITY_NAME;
 
 /**
  * The whole surface deep-links here, and registration persists it. A
  * push-to-start creates the activity with no JavaScript running, so a URL
  * supplied only at `start` would leave a remotely started card untappable.
  */
-export const OPEN_AGENTS_URL = 'kiloapp:///cloud/sessions';
+export const OPEN_AGENTS_URL = LAUNCHER_SESSION_URL_PREFIX;
 
 export const activeAgentsLiveActivityLayout = layout;
 const registerLayout = () =>

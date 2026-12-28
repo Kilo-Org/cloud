@@ -15,6 +15,9 @@ const mockResolveGitLabAccessToken = jest.fn() as jest.MockedFunction<
 const mockSettleCodeReviewLedgerRowOn = jest.fn() as jest.MockedFunction<
   (...args: any[]) => Promise<void>
 >;
+const mockResolveGitLabCommitStatusRef = jest.fn() as jest.MockedFunction<
+  (...args: any[]) => Promise<string>
+>;
 
 // The real SQL (selection predicate, optimistic lock, attempt terminalization)
 // is exercised against the database in reap-stale-reviews.integration.test.ts;
@@ -75,9 +78,14 @@ jest.mock('@/lib/integrations/platforms/gitlab/adapter', () => ({
   setCommitStatus: (...args: unknown[]) => mockSetCommitStatus(...args),
 }));
 
+jest.mock('@/lib/integrations/platforms/gitlab/commit-status-ref', () => ({
+  resolveGitLabCommitStatusRef: (...args: any[]) => mockResolveGitLabCommitStatusRef(...args),
+}));
+
 jest.mock('@/lib/code-reviews/platform/gitlab-access', () => ({
   resolveGitLabAccessToken: (...args: unknown[]) => mockResolveGitLabAccessToken(...args),
-  getGitLabInstanceUrl: () => 'https://gitlab.com',
+  ensureGitLabReviewInstance: async (_integration: unknown, review: CloudAgentCodeReview) =>
+    review.gitlab_instance_url === 'https://gitlab.com' ? review.gitlab_instance_url : null,
 }));
 
 jest.mock('@/lib/code-reviews/code-review-ledger', () => ({
@@ -153,11 +161,22 @@ function manualConfig(outputMode: 'provider' | 'kilo') {
 
 const githubIntegration = {
   id: 'int-1',
+  platform: 'github',
   platform_installation_id: 'inst-1',
   github_app_type: 'standard',
   metadata: null,
   owned_by_user_id: 'user-1',
   owned_by_organization_id: null,
+  integration_status: 'active',
+  suspended_at: null,
+  auth_invalid_at: null,
+  github_disconnected_at: null,
+};
+
+const gitlabIntegration = {
+  ...githubIntegration,
+  platform: 'gitlab',
+  platform_installation_id: null,
 };
 
 beforeEach(() => {
@@ -169,6 +188,9 @@ beforeEach(() => {
   mockSetCommitStatus.mockResolvedValue(undefined);
   mockResolveGitLabAccessToken.mockResolvedValue('gl-token');
   mockSettleCodeReviewLedgerRowOn.mockResolvedValue(undefined);
+  mockResolveGitLabCommitStatusRef.mockImplementation(
+    async ({ fallbackRef }: { fallbackRef: string }) => fallbackRef
+  );
 });
 
 describe('reapStaleCodeReviews', () => {
@@ -199,7 +221,9 @@ describe('reapStaleCodeReviews', () => {
       'repo',
       555,
       expect.objectContaining({ status: 'completed', conclusion: 'timed_out' }),
-      'standard'
+      'standard',
+      'int-1',
+      'workflow'
     );
     expect(summary).toMatchObject({ terminalized: 1, checksClosed: 1, providerFailures: 0 });
   });
@@ -216,8 +240,14 @@ describe('reapStaleCodeReviews', () => {
   });
 
   it('cancels the commit status for a GitLab review', async () => {
+    mockGetIntegrationById.mockResolvedValue(gitlabIntegration);
     mockSelectStale.mockResolvedValue([
-      makeReview({ platform: 'gitlab', platform_project_id: 42, check_run_id: null }),
+      makeReview({
+        platform: 'gitlab',
+        platform_project_id: 42,
+        check_run_id: null,
+        gitlab_instance_url: 'https://gitlab.com',
+      }),
     ]);
 
     const summary = await reapStaleCodeReviews();
@@ -232,6 +262,61 @@ describe('reapStaleCodeReviews', () => {
     );
     expect(summary).toMatchObject({ checksClosed: 1 });
   });
+
+  // The cron route's maxDuration is 300 s. A row is terminal before its
+  // provider cleanup, so the run must stop claiming while the remaining budget
+  // can still finish every row it already claimed.
+  it('stops claiming rows once the remaining budget cannot cover one more row', async () => {
+    mockGetIntegrationById.mockResolvedValue(gitlabIntegration);
+    const review = (id: string) =>
+      makeReview({
+        id,
+        platform: 'gitlab',
+        platform_project_id: 42,
+        check_run_id: null,
+        gitlab_instance_url: 'https://gitlab.com',
+      });
+    mockSelectStale.mockResolvedValue([review('review-1'), review('review-2'), review('review-3')]);
+    mockRemaining.mockReturnValue(1);
+
+    const clock = { now: 1_000_000 };
+    const dateNow = jest.spyOn(Date, 'now').mockImplementation(() => clock.now);
+    // Each row's provider cleanup takes 60 s, so the third row would start with
+    // less than its 90 s worst case left in the 180 s budget.
+    mockResolveGitLabCommitStatusRef.mockImplementation(async ({ fallbackRef }) => {
+      clock.now += 60_000;
+      return fallbackRef;
+    });
+
+    try {
+      const summary = await reapStaleCodeReviews();
+
+      expect(mockClaim).toHaveBeenCalledTimes(2);
+      expect(mockSetCommitStatus).toHaveBeenCalledTimes(2);
+      expect(summary).toMatchObject({
+        selected: 3,
+        terminalized: 2,
+        checksClosed: 2,
+        remaining: 1,
+      });
+    } finally {
+      dateNow.mockRestore();
+    }
+  });
+
+  it.each([null, 'https://old.gitlab.example.com'])(
+    'closes a stranded GitLab review locally without writing to a different instance (%s)',
+    async gitlab_instance_url => {
+      mockGetIntegrationById.mockResolvedValue(gitlabIntegration);
+      mockSelectStale.mockResolvedValue([
+        makeReview({ platform: 'gitlab', platform_project_id: 42, gitlab_instance_url }),
+      ]);
+      const summary = await reapStaleCodeReviews();
+      expect(summary).toMatchObject({ selected: 1, terminalized: 1, checksClosed: 0 });
+      expect(mockResolveGitLabAccessToken).not.toHaveBeenCalled();
+      expect(mockSetCommitStatus).not.toHaveBeenCalled();
+    }
+  );
 
   // A terminal callback arriving mid-batch wins: the guarded UPDATE claims
   // nothing and the reaper must not then touch the provider.

@@ -6,13 +6,20 @@ import {
   clearPerConversationAtoms,
   compactingConversationIdsAtom,
   contextUsageAtomFamily,
+  conversationStoreAtom,
   draftAtomFamily,
   evictConversationAtoms,
   queuedMessageAtomFamily,
   runningConversationIdsAtom,
+  remoteMcpStoreAtom,
   sessionCostAtomFamily,
   streamingMessageIdAtomFamily,
 } from '@/entrypoints/sidepanel/agent-chat-atoms';
+import {
+  activeConversationIdAtom,
+  conversationModeAtom,
+} from '@/entrypoints/sidepanel/settings-dialog-state';
+import type { StoredAgentConversationStore } from '@/src/shared/agent-conversation-tabs';
 
 describe('per-conversation atom eviction', () => {
   it('evictConversationAtoms resets draft, usage, session cost, and streaming id for a conversation id', () => {
@@ -68,5 +75,62 @@ describe('per-conversation atom eviction', () => {
     clearPerConversationAtoms();
 
     expect(store.get(streamingMessageIdAtomFamily('conversation-streaming-only'))).toBeUndefined();
+  });
+
+  it('derives active conversation mode and id from the canonical store atom', () => {
+    const store = getDefaultStore();
+    const initialStore: StoredAgentConversationStore = {
+      activeConversationId: 'conversation-1',
+      conversations: [
+        { events: [], id: 'conversation-1', mode: 'dangerous', title: 'One', updatedAt: '' },
+        { events: [], id: 'conversation-2', mode: 'safe', title: 'Two', updatedAt: '' },
+      ],
+      openConversationIds: ['conversation-1', 'conversation-2'],
+    };
+    store.set(conversationStoreAtom, initialStore);
+
+    expect(store.get(activeConversationIdAtom)).toBe('conversation-1');
+    expect(store.get(conversationModeAtom)).toBe('dangerous');
+
+    // Switching the active conversation updates both derived atoms.
+    store.set(conversationStoreAtom, { ...initialStore, activeConversationId: 'conversation-2' });
+    expect(store.get(activeConversationIdAtom)).toBe('conversation-2');
+    expect(store.get(conversationModeAtom)).toBe('safe');
+  });
+
+  it('defaults omitted conversation mode to safe and resets derived atoms when store clears', () => {
+    const store = getDefaultStore();
+    store.set(conversationStoreAtom, {
+      activeConversationId: 'conversation-1',
+      conversations: [{ events: [], id: 'conversation-1', title: 'One', updatedAt: '' }],
+      openConversationIds: ['conversation-1'],
+    });
+    expect(store.get(conversationModeAtom)).toBe('safe');
+
+    clearPerConversationAtoms();
+    expect(store.get(conversationStoreAtom)).toBeUndefined();
+    expect(store.get(conversationModeAtom)).toBeUndefined();
+    expect(store.get(activeConversationIdAtom)).toBeUndefined();
+  });
+
+  it('clearPerConversationAtoms empties the shared remote MCP store on sign-out', () => {
+    const store = getDefaultStore();
+    store.set(remoteMcpStoreAtom, {
+      servers: [
+        {
+          allowInSafeMode: false,
+          auth: { token: 'account-a-token', type: 'bearer' },
+          cachedTools: [],
+          displayName: 'Remote MCP',
+          enabled: true,
+          id: 'server-1',
+          slug: 'remote-mcp',
+          status: 'connected',
+          url: 'https://remote.example/mcp',
+        },
+      ],
+    });
+    clearPerConversationAtoms();
+    expect(store.get(remoteMcpStoreAtom)).toStrictEqual({ servers: [] });
   });
 });

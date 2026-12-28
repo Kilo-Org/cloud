@@ -108,6 +108,42 @@ describe('Worker worktree changes procedures', () => {
   });
 
   it.each(['getWorktreeChanges', 'refreshWorktreeChanges', 'getWorktreeFile'] as const)(
+    '%s reuses matching validated session access without a database lookup',
+    async procedure => {
+      const harness = setup();
+      harness.context.validatedSessionAccess = {
+        ...access,
+        kiloUserId: 'user_owner',
+        cloudAgentSessionId: sessionId,
+      };
+      const result = await harness.call(procedure, sessionId);
+      expect(result).toEqual(
+        procedure === 'getWorktreeFile'
+          ? savedFile
+          : procedure === 'getWorktreeChanges'
+            ? { snapshot }
+            : { status: 'offline', snapshot }
+      );
+      expect(queryAccess).not.toHaveBeenCalled();
+      expect(harness.session.get).toHaveBeenCalledTimes(1);
+    }
+  );
+
+  it.each(['getWorktreeChanges', 'refreshWorktreeChanges', 'getWorktreeFile'] as const)(
+    '%s falls back to the database when validated session access does not match',
+    async procedure => {
+      const harness = setup();
+      harness.context.validatedSessionAccess = {
+        ...access,
+        kiloUserId: 'user_other',
+        cloudAgentSessionId: sessionId,
+      };
+      await harness.call(procedure, sessionId);
+      expect(queryAccess).toHaveBeenCalledTimes(1);
+    }
+  );
+
+  it.each(['getWorktreeChanges', 'refreshWorktreeChanges', 'getWorktreeFile'] as const)(
     '%s authorizes existing control sessions without a creation allowlist or runtime work',
     async procedure => {
       const harness = setup();
@@ -189,6 +225,19 @@ describe('Worker worktree changes procedures', () => {
         expect(harness.session.get).not.toHaveBeenCalled();
       });
 
+      it.each(['org_other', null])(
+        'rejects a signed legacy organization credential on a same-owner session in %s',
+        async organizationId => {
+          queryAccess.mockResolvedValue({ ...access, organizationId });
+          const harness = setup();
+          harness.context.legacyTokenOrganizationId = 'org_current';
+          await expect(harness.call(procedure, sessionId)).rejects.toMatchObject({
+            code: 'FORBIDDEN',
+          });
+          expect(harness.session.get).not.toHaveBeenCalled();
+        }
+      );
+
       it.each(['another owner', 'revoked organization membership', 'a deleted organization'])(
         'rejects current access denied for %s before any DO call',
         async () => {
@@ -256,4 +305,55 @@ describe('Worker worktree changes procedures', () => {
       });
     }
   );
+});
+
+describe.each([null, 'org_other'])('same-owner mutation target tenant %s', organizationId => {
+  it.each([
+    [
+      'send',
+      (caller: ReturnType<typeof setup>['caller']) =>
+        caller.send({ cloudAgentSessionId: sessionId, message: { prompt: 'Hello' } }),
+    ],
+    [
+      'answerQuestion',
+      (caller: ReturnType<typeof setup>['caller']) =>
+        caller.answerQuestion({ sessionId, questionId: 'question', answers: [['yes']] }),
+    ],
+    [
+      'rejectQuestion',
+      (caller: ReturnType<typeof setup>['caller']) =>
+        caller.rejectQuestion({ sessionId, questionId: 'question' }),
+    ],
+    [
+      'answerPermission',
+      (caller: ReturnType<typeof setup>['caller']) =>
+        caller.answerPermission({ sessionId, permissionId: 'permission', response: 'once' }),
+    ],
+    [
+      'syncWorktreeBranch',
+      (caller: ReturnType<typeof setup>['caller']) =>
+        caller.syncWorktreeBranch({ cloudAgentSessionId: sessionId }),
+    ],
+    [
+      'restackWorktreeBranch',
+      (caller: ReturnType<typeof setup>['caller']) =>
+        caller.restackWorktreeBranch({ cloudAgentSessionId: sessionId }),
+    ],
+    [
+      'adoptWorktreeBase',
+      (caller: ReturnType<typeof setup>['caller']) =>
+        caller.adoptWorktreeBase({
+          cloudAgentSessionId: sessionId,
+          expectedWorktreeId: 'worktree_12345678-1234-4123-8123-123456789012',
+          baseBranch: 'main',
+          baseSha: 'a'.repeat(40),
+        }),
+    ],
+  ] as const)('refuses %s from a different signed legacy organization', async (_name, run) => {
+    const harness = setup();
+    harness.context.legacyTokenOrganizationId = 'org_current';
+    queryAccess.mockResolvedValueOnce({ ...access, organizationId });
+    await expect(run(harness.caller)).rejects.toMatchObject({ code: 'FORBIDDEN' });
+    expect(harness.session.get).not.toHaveBeenCalled();
+  });
 });

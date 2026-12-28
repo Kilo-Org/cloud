@@ -10,6 +10,7 @@ type Harness = {
   repositories: { platform: string; fullName: string }[];
   reposSettled: boolean;
   providerQueriesResolved: boolean;
+  storedRepo: string | null;
   toastInfo: Mock;
 };
 
@@ -18,8 +19,12 @@ const harness = vi.hoisted((): Harness => ({
   repositories: [],
   reposSettled: false,
   providerQueriesResolved: false,
+  storedRepo: null,
   toastInfo: vi.fn(),
 }));
+
+let selectRepo: ((next: string) => void) | undefined = undefined;
+let renderTrace: { selectedRepo: string; storedRepoSeedPending: boolean }[] = [];
 
 vi.mock('expo-router', () => ({
   useLocalSearchParams: () => harness.params,
@@ -40,17 +45,27 @@ const repositories = [
 ];
 
 function Consumer() {
-  const { selectedRepo, repoSeedPending } = useNewSessionPrefillTargets({
+  const {
+    selectedRepo,
+    setSelectedRepo,
+    repoSeedPending,
+    isSeededRepoSelection,
+    storedRepoSeedPending,
+  } = useNewSessionPrefillTargets({
     repositories: harness.repositories,
     reposSettled: harness.reposSettled,
     providerQueriesResolved: harness.providerQueriesResolved,
     models: [],
     modelsSettled: true,
+    storedRepo: harness.storedRepo,
   });
+  renderTrace.push({ selectedRepo, storedRepoSeedPending });
+  selectRepo = setSelectedRepo;
   return (
     <View>
       <Text accessibilityLabel="Selected repository">{selectedRepo}</Text>
       <Text accessibilityLabel="Seed pending">{repoSeedPending ? 'pending' : 'settled'}</Text>
+      <Text accessibilityLabel="Seeded selection">{isSeededRepoSelection ? 'seeded' : 'user'}</Text>
     </View>
   );
 }
@@ -89,7 +104,10 @@ beforeEach(() => {
   harness.repositories = [];
   harness.reposSettled = false;
   harness.providerQueriesResolved = false;
+  harness.storedRepo = null;
   harness.toastInfo.mockClear();
+  selectRepo = undefined;
+  renderTrace = [];
 });
 
 afterEach(() => {
@@ -154,5 +172,44 @@ describe('new-session prefill repository targets', () => {
 
     expect(labelText('Selected repository')).toBe('');
     expect(labelText('Seed pending')).toBe('pending');
+  });
+
+  it('marks a prefilled repository as seeded and a later picker choice as user-driven', () => {
+    harness.params = { prefillRepo: 'Saved/Repository' };
+    harness.repositories = repositories;
+    harness.reposSettled = true;
+    harness.providerQueriesResolved = true;
+    act(() => {
+      render();
+    });
+
+    expect(labelText('Selected repository')).toBe('github:Saved/Repository');
+    expect(labelText('Seeded selection')).toBe('seeded');
+
+    act(() => {
+      selectRepo?.('gitlab:Saved/Repository');
+    });
+    expect(labelText('Selected repository')).toBe('gitlab:Saved/Repository');
+    expect(labelText('Seeded selection')).toBe('user');
+  });
+
+  it('marks a stored draft repository as seeded and a later picker choice as user-driven', () => {
+    harness.storedRepo = 'github:Saved/Repository';
+    harness.repositories = repositories;
+    harness.reposSettled = true;
+    harness.providerQueriesResolved = true;
+    act(() => {
+      render();
+    });
+
+    expect(renderTrace).toContainEqual({ selectedRepo: '', storedRepoSeedPending: true });
+    expect(labelText('Selected repository')).toBe('github:Saved/Repository');
+    expect(labelText('Seeded selection')).toBe('seeded');
+
+    act(() => {
+      selectRepo?.('github:Other/Repository');
+    });
+    expect(labelText('Selected repository')).toBe('github:Other/Repository');
+    expect(labelText('Seeded selection')).toBe('user');
   });
 });

@@ -45,9 +45,9 @@ not claims that the proposed common-store behavior exists.
 
 | Source | Constraint |
 |---|---|
-| `services/session-sync/src/dos/session-sync/session.ts` | Only the creator-owner is accepted. Source binding is immutable. Tombstones prevent re-registration. Tenant membership does not grant session access. |
+| `services/session-sync/src/dos/session-sync/session.ts` | Only the creator-owner is accepted. Local source binding is immutable; hosted sessions start with a nullable bindable `source_id`, and binding requires the matching `hosted_allocation_id` and `producer_epoch`. Tombstones prevent re-registration. Tenant membership does not grant session access. |
 | `services/session-sync/src/auth.ts` | Human/device exchange rejects delegated and service credentials. Current sync grants last at most five minutes. Hosted producers need a separate brokered capability. |
-| `services/session-sync/src/protocol.ts` and the service README | Current batches have source positions, revisions, exact-body receipts, and entity-key page cursors. Ownership epochs, replica generations, and committed replay cursors below are proposed additions, not an existing takeover API. |
+| `services/session-sync/src/protocol.ts` and the service README | Current batches have source positions, revisions, exact-body receipts, and entity-key page cursors. Hosted sessions already implement ownership epochs and the compare-and-set advance-lease transition with persisted `transitionId` replay. Replica generations and committed replay cursors below remain proposed additions, and local sessions have no takeover API. |
 | Service README, assistant envelopes | Numeric ordinals, part counts/frontiers, and deferred-part checks distinguish complete messages from readable prefixes. |
 | `services/cloud-agent-next/src/control-plane/session/conversation-events.ts` and `native-events.ts` | Cloud materializes keyed native messages/parts and buffers text. Some events are live-only. Existing persistence is not a full immutable SSE archive. |
 | `services/cloud-agent-next/src/control-plane/session/session-do.ts`, `nativeSnapshot` | Cloud snapshots use a fence and log/update/removal phases. Status and pending interactions have separate authority. New runtime generations clear obsolete pending requests. |

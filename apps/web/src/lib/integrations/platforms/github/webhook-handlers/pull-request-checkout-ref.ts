@@ -24,6 +24,22 @@ export function getGitHubPullRequestCheckoutRef(prNumber: number): string {
 }
 
 /**
+ * Classify whether a GitHub pull request comes from a fork.
+ *
+ * Missing, null, or empty repository full names fail closed as forks: a
+ * same-repo PR always carries both names, so an absent one means deleted fork
+ * metadata or incomplete payload data. GitHub repository full names are
+ * case-insensitive.
+ */
+export function isGitHubForkPullRequest(
+  headRepoFullName: string | null | undefined,
+  baseRepoFullName: string | null | undefined
+): boolean {
+  if (!headRepoFullName || !baseRepoFullName) return true;
+  return headRepoFullName.toLowerCase() !== baseRepoFullName.toLowerCase();
+}
+
+/**
  * Resolve which git ref should be checked out for a PR review.
  *
  * GitHub keeps refs/pull/<number>/head available even when the source
@@ -38,7 +54,7 @@ export function resolvePullRequestCheckoutRef(
   // allows this and nulls `head.repo`). Treat null as a fork: this is both accurate and fail-closed
   // for the security-sensitive `fork-pr` council exclusion that consumes this flag. Only an
   // explicit head repo equal to the base repo is treated as non-fork.
-  const isForkPr = headRepoFullName !== payload.repository.full_name;
+  const isForkPr = isGitHubForkPullRequest(headRepoFullName, payload.repository.full_name);
   const checkoutRef = getGitHubPullRequestCheckoutRef(payload.pull_request.number);
 
   return {

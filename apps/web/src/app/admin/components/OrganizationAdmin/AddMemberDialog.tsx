@@ -22,6 +22,7 @@ import {
   SelectTrigger,
   SelectValue,
 } from '@/components/ui/select';
+import { ORGANIZATION_ROLE_LABELS, ORGANIZATION_ROLES } from '@kilocode/app-shared/organizations';
 import type { OrganizationRole } from '@kilocode/web-shared/lib/organizations/organization-types';
 import { Loader2, Search } from 'lucide-react';
 import { toast } from 'sonner';
@@ -63,7 +64,7 @@ export function AddMemberDialog({
   );
 
   const searchUsersQuery = useSearchUsers(
-    organizationData && !parentOrganizationId ? debouncedSearchTerm : ''
+    open && organizationData && !parentOrganizationId ? debouncedSearchTerm : ''
   );
 
   const filteredSearchResults = parentOrganizationId
@@ -90,15 +91,21 @@ export function AddMemberDialog({
     }, 300);
   };
 
+  const clearDebounceTimeout = () => {
+    if (debounceTimeoutRef.current) {
+      clearTimeout(debounceTimeoutRef.current);
+      debounceTimeoutRef.current = null;
+    }
+  };
+
   useEffect(() => {
     return () => {
-      if (debounceTimeoutRef.current) {
-        clearTimeout(debounceTimeoutRef.current);
-      }
+      clearDebounceTimeout();
     };
   }, []);
 
   const handleUserSelect = (user: User) => {
+    clearDebounceTimeout();
     setSelectedUser(user);
     setEmail(user.google_user_email);
     setDebouncedSearchTerm(''); // Clear search results
@@ -131,6 +138,7 @@ export function AddMemberDialog({
   };
 
   const handleReset = () => {
+    clearDebounceTimeout();
     setEmail('');
     setRole('member');
     setSelectedUser(null);
@@ -217,10 +225,11 @@ export function AddMemberDialog({
                 <SelectValue placeholder="Select a role" />
               </SelectTrigger>
               <SelectContent>
-                <SelectItem value="member">Member</SelectItem>
-                <SelectItem value="owner">Owner</SelectItem>
-                <SelectItem value="admin">Admin</SelectItem>
-                <SelectItem value="billing_manager">Billing Manager</SelectItem>
+                {ORGANIZATION_ROLES.map(roleOption => (
+                  <SelectItem key={roleOption} value={roleOption}>
+                    {ORGANIZATION_ROLE_LABELS[roleOption]}
+                  </SelectItem>
+                ))}
               </SelectContent>
             </Select>
           </div>

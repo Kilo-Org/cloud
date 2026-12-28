@@ -26,6 +26,7 @@ vi.mock('expo-secure-store', () => ({
 import * as SecureStore from 'expo-secure-store';
 import {
   ACTIVE_USER_ID_KEY,
+  LIVE_ACTIVITY_KEY,
   ORGANIZATION_STORAGE_KEY,
   SESSION_FILTERS_KEY,
 } from '@/lib/storage-keys';
@@ -123,8 +124,8 @@ describe('account-metadata-write', () => {
     expect(store.has(SESSION_FILTERS_KEY)).toBe(false);
   });
 
-  it.each([ACTIVE_USER_ID_KEY, ORGANIZATION_STORAGE_KEY])(
-    'writes the %s identity hint with the widget class',
+  it.each([ACTIVE_USER_ID_KEY, ORGANIZATION_STORAGE_KEY, LIVE_ACTIVITY_KEY])(
+    'writes the %s widget item with the widget class',
     async key => {
       await setAccountMetadata(key, 'value');
 

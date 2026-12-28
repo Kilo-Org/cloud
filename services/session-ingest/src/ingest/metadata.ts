@@ -1,21 +1,41 @@
 import { and, eq, inArray, isNotNull, or, sql } from 'drizzle-orm';
+import { NEEDS_INPUT_ATTENTION_KINDS } from '@kilocode/notifications';
 import { getWorkerDb } from '@kilocode/db/client';
 import { cli_sessions_v2 } from '@kilocode/db/schema';
 import {
+  sessionLiveSummaryChanged,
   sessionLiveSummarySchema,
+  statusTransitionIdSchema,
   type PublishCloudAgentSessionStatusParams,
 } from '@kilocode/session-ingest-contracts';
-import { hasOrganizationAccess, normalizeGitUrl, withDORetry } from '@kilocode/worker-utils';
+import {
+  hasEffectiveOrganizationAccess,
+  hasOrganizationAccess,
+  normalizeGitUrl,
+} from '@kilocode/worker-utils';
 
 import type { Env } from '../env';
 import { getSessionAccessCacheDO } from '../dos/SessionAccessCacheDO';
 import { isNeedsInputStatus } from '../dos/session-ingest-attention';
-import { mapSessionEventRow, notifyUserSessionEvent } from '../session-events';
+import {
+  mapSessionEventRow,
+  notifyUserSessionEvent,
+  toNullableIsoString,
+  type SessionEventDbRow,
+} from '../session-events';
 import { refreshGlanceableSessions } from '../remote-session-notifications';
 import { SessionStatusSchema } from '../types/user-connection-protocol';
+import { dbFailureFields } from '../util/db-failure';
 import { isDefaultSessionTitle } from './default-session-title';
 import { isWorktreeDeleting } from '../services/worktree-deletion';
+import { sessionRetirementForCreation } from '../services/session-creation-fence';
 import { recordWorkspaceCheckout } from '../services/workspace-checkout';
+import { lockScopedUploadAccess } from './scoped-upload';
+import {
+  hasPrLinkChange,
+  PR_LINK_CHANGE_KEYS,
+  type PrLinkChangeKey,
+} from '../dos/session-ingest-extractors';
 
 /** Stored status written when a CLI disconnects while the session is waiting on input. */
 export const CLI_DISCONNECT_ATTENTION_RESET_STATUS = 'retry' as const;
@@ -30,6 +50,21 @@ export const CLI_DISCONNECT_ATTENTION_RESET_STATUS = 'retry' as const;
  * of defence for the re-attach/cancel race, not the primary guard.
  */
 export const CLI_DISCONNECT_STALE_BUSY_WINDOW_MS = 60_000;
+
+const sessionEventRowColumns = {
+  session_id: cli_sessions_v2.session_id,
+  created_at: cli_sessions_v2.created_at,
+  updated_at: cli_sessions_v2.updated_at,
+  title: cli_sessions_v2.title,
+  created_on_platform: cli_sessions_v2.created_on_platform,
+  organization_id: cli_sessions_v2.organization_id,
+  git_url: cli_sessions_v2.git_url,
+  git_branch: cli_sessions_v2.git_branch,
+  parent_session_id: cli_sessions_v2.parent_session_id,
+  cloud_agent_worktree_id: cli_sessions_v2.cloud_agent_worktree_id,
+  status: cli_sessions_v2.status,
+  status_updated_at: cli_sessions_v2.status_updated_at,
+};
 
 type SessionMetadataUpdates = Partial<
   Pick<
@@ -53,6 +88,16 @@ type SessionMetadataUpdates = Partial<
     | 'live_summary'
   >
 >;
+
+type PrLinkUpdateColumn = 'platform' | 'pr_url' | 'pr_number' | 'pr_head_ref' | 'pr_head_sha';
+
+const PR_LINK_UPDATE_COLUMNS: Record<PrLinkChangeKey, PrLinkUpdateColumn> = {
+  prPlatform: 'platform',
+  prUrl: 'pr_url',
+  prNumber: 'pr_number',
+  prHeadRef: 'pr_head_ref',
+  prHeadSha: 'pr_head_sha',
+};
 
 /**
  * Reduce a pull/merge request URL to its repository URL by dropping the
@@ -119,12 +164,11 @@ export function computeSessionMetadataUpdates(
     updates.status_transition_id =
       occurredAt &&
       Number.isFinite(Date.parse(occurredAt)) &&
-      transitionId &&
-      /^[0-7][0-9A-HJKMNP-TV-Z]{25}$/.test(transitionId)
+      statusTransitionIdSchema.safeParse(transitionId).success
         ? transitionId
         : null;
   }
-  // PR-link triple. `platform` here is the PR host (not created_on_platform); the
+  // PR-link fields. `platform` here is the PR host (not created_on_platform); the
   // change-map string for prNumber is converted back to an integer, or null on clear.
   if (mergedChanges.has('prPlatform')) updates.platform = mergedChanges.get('prPlatform') ?? null;
   if (mergedChanges.has('prUrl')) updates.pr_url = mergedChanges.get('prUrl') ?? null;
@@ -141,13 +185,7 @@ export function computeSessionMetadataUpdates(
   // Any link or head-field change invalidates a prior GitHub verification: the
   // stored evidence no longer describes what the PR was checked against, so the
   // link must be re-verified (and hidden in the meantime) before it is shown.
-  if (
-    mergedChanges.has('prPlatform') ||
-    mergedChanges.has('prUrl') ||
-    mergedChanges.has('prNumber') ||
-    mergedChanges.has('prHeadRef') ||
-    mergedChanges.has('prHeadSha')
-  ) {
+  if (hasPrLinkChange(mergedChanges)) {
     updates.pr_link_verified_at = null;
   }
 
@@ -182,7 +220,8 @@ export async function applyMetadataChanges(
   mergedChanges: Map<string, string | null>,
   ctx?: { waitUntil(promise: Promise<unknown>): void },
   expectedCloudAgentSessionId?: string,
-  cloudAgentProjection?: Pick<PublishCloudAgentSessionStatusParams, 'rename' | 'liveSummary'>
+  cloudAgentProjection?: Pick<PublishCloudAgentSessionStatusParams, 'rename' | 'liveSummary'>,
+  expectedOrganizationId?: string | null
 ): Promise<void> {
   if (mergedChanges.size === 0) return;
 
@@ -195,6 +234,7 @@ export async function applyMetadataChanges(
       ? new Date(rawStatusOccurredAt).toISOString()
       : null;
   const statusTransitionId = updates.status_transition_id ?? null;
+  const branchReported = mergedChanges.has('gitBranch');
   const parentSessionId = mergedChanges.has('parentId')
     ? (mergedChanges.get('parentId') ?? null)
     : undefined;
@@ -213,14 +253,44 @@ export async function applyMetadataChanges(
   /** True only when a PR link/head-field write was actually applied (not rejected as a repo mismatch). */
   let prLinkWriteApplied = false;
 
+  /** Organization access already verified on this transaction, so it need not be queried twice. */
+  let verifiedOrganizationId: string | null = null;
+
+  /** True only when the persisted session is personal or its owner still has live organization access. */
+  let notificationsAllowed = false;
+
   /** The checkout a Cloud Agent workspace chat reported, recorded on its workspace after commit. */
   let workspaceCheckout: { worktreeId: string; gitUrl: string; gitBranch: string } | null = null;
 
   const notification = await db.transaction(async tx => {
+    if (expectedOrganizationId !== undefined) {
+      const access = await lockScopedUploadAccess(
+        tx,
+        kiloUserId,
+        sessionId,
+        expectedOrganizationId
+      );
+      if (!access) return null;
+      if (typeof expectedOrganizationId === 'string') {
+        verifiedOrganizationId = expectedOrganizationId;
+      }
+    }
+    if (mergedChanges.has('orgId') || parentSessionId !== undefined) {
+      const retirement = await sessionRetirementForCreation(tx, {
+        kiloUserId,
+        sessionId,
+        parentSessionId,
+      });
+      if (retirement.kind === 'retired') return null;
+    }
     const selectCurrentRow = () =>
       tx
         .select({
+          sessionId: cli_sessions_v2.session_id,
+          createdAt: cli_sessions_v2.created_at,
+          updatedAt: cli_sessions_v2.updated_at,
           title: cli_sessions_v2.title,
+          createdOnPlatform: cli_sessions_v2.created_on_platform,
           status: cli_sessions_v2.status,
           statusUpdatedAt: cli_sessions_v2.status_updated_at,
           statusTransitionId: cli_sessions_v2.status_transition_id,
@@ -229,8 +299,15 @@ export async function applyMetadataChanges(
           cloudAgentSessionScopeId: cli_sessions_v2.cloud_agent_session_scope_id,
           worktreeId: cli_sessions_v2.cloud_agent_worktree_id,
           gitUrl: cli_sessions_v2.git_url,
+          gitBranch: cli_sessions_v2.git_branch,
+          platform: cli_sessions_v2.platform,
           prUrl: cli_sessions_v2.pr_url,
+          prNumber: cli_sessions_v2.pr_number,
+          prHeadRef: cli_sessions_v2.pr_head_ref,
+          prHeadSha: cli_sessions_v2.pr_head_sha,
+          prLinkVerifiedAt: cli_sessions_v2.pr_link_verified_at,
           organizationId: cli_sessions_v2.organization_id,
+          briefingExcerptScopeChangedAt: cli_sessions_v2.briefing_excerpt_scope_changed_at,
           liveSummary: cli_sessions_v2.live_summary,
         })
         .from(cli_sessions_v2)
@@ -275,22 +352,76 @@ export async function applyMetadataChanges(
       (currentRow.worktreeId && (await isWorktreeDeleting(tx, currentRow.worktreeId)))
     )
       return null;
+    if (
+      currentRow.organizationId !== null &&
+      currentRow.organizationId !== verifiedOrganizationId &&
+      !(await hasEffectiveOrganizationAccess(tx, {
+        kiloUserId,
+        organizationId: currentRow.organizationId,
+      }))
+    ) {
+      return null;
+    }
+    if (currentRow.organizationId !== null) {
+      verifiedOrganizationId = currentRow.organizationId;
+    }
     const cloudAgentSessionScopeId = currentRow.cloudAgentSessionScopeId;
     const hasCloudAgentSessionScope = cloudAgentSessionScopeId != null;
     const isCloudAgentManagedSession =
       hasCloudAgentSessionScope || currentRow.cloudAgentSessionId != null;
+    const normalizedCurrentGitUrl =
+      currentRow.gitUrl == null ? null : normalizeGitUrl(currentRow.gitUrl);
+    const currentSessionRow: SessionEventDbRow = {
+      session_id: currentRow.sessionId,
+      created_at: currentRow.createdAt,
+      updated_at: currentRow.updatedAt,
+      title: currentRow.title,
+      created_on_platform: currentRow.createdOnPlatform,
+      organization_id: currentRow.organizationId,
+      git_url: currentRow.gitUrl,
+      git_branch: currentRow.gitBranch,
+      parent_session_id: currentRow.parentSessionId,
+      cloud_agent_worktree_id: currentRow.worktreeId,
+      status: currentRow.status,
+      status_updated_at: currentRow.statusUpdatedAt,
+    };
+    const currentMetadata = {
+      title: currentRow.title ?? null,
+      created_on_platform: currentRow.createdOnPlatform ?? null,
+      organization_id: currentRow.organizationId ?? null,
+      git_url: normalizedCurrentGitUrl,
+      git_branch: currentRow.gitBranch ?? null,
+      status: currentRow.status ?? null,
+      status_updated_at: toNullableIsoString(currentRow.statusUpdatedAt),
+      status_transition_id: currentRow.statusTransitionId ?? null,
+      platform: currentRow.platform ?? null,
+      pr_url: currentRow.prUrl ?? null,
+      pr_number: currentRow.prNumber ?? null,
+      pr_head_ref: currentRow.prHeadRef ?? null,
+      pr_head_sha: currentRow.prHeadSha ?? null,
+      pr_link_verified_at: currentRow.prLinkVerifiedAt ?? null,
+    } as const;
     if (currentRow.cloudAgentSessionId != null) {
+      delete updates.created_on_platform;
+    }
+    if (
+      updates.created_on_platform !== undefined &&
+      updates.created_on_platform === currentMetadata.created_on_platform
+    ) {
       delete updates.created_on_platform;
     }
 
     const staleStatus =
       precedesStatusTransition(
         { occurredAt: statusOccurredAt, transitionId: statusTransitionId },
-        { occurredAt: currentRow.statusUpdatedAt, transitionId: currentRow.statusTransitionId }
+        {
+          occurredAt: currentMetadata.status_updated_at,
+          transitionId: currentMetadata.status_transition_id,
+        }
       ) ||
       (statusOccurredAt !== null &&
-        currentRow.statusTransitionId !== null &&
-        statusTransitionId === currentRow.statusTransitionId);
+        currentMetadata.status_transition_id !== null &&
+        statusTransitionId === currentMetadata.status_transition_id);
     if (staleStatus) {
       delete updates.status;
       delete updates.status_updated_at;
@@ -304,9 +435,29 @@ export async function applyMetadataChanges(
             // this worker does not know yet (`scheduled`, or any future value)
             // must not throw here and must be reported faithfully as the
             // previous status, never coerced to `idle`.
-            const previousStatus = SessionStatusSchema.nullable().parse(currentRow.status);
+            const previousStatus = SessionStatusSchema.nullable().parse(currentMetadata.status);
             return { changed: status !== previousStatus, previousStatus };
           })();
+
+    // Only persist actual status differences. A repeated snapshot with the same status value
+    // and no explicit timestamp carries no newer ordering metadata: stamping server time or
+    // clearing a producer cursor on replay would regress ordering metadata.
+    if (status !== undefined && !staleStatus) {
+      if (updates.status === currentMetadata.status) {
+        delete updates.status;
+      }
+      if (statusOccurredAt === null && updates.status === undefined) {
+        delete updates.status_updated_at;
+        delete updates.status_transition_id;
+      } else {
+        if (updates.status_updated_at === currentMetadata.status_updated_at) {
+          delete updates.status_updated_at;
+        }
+        if (updates.status_transition_id === currentMetadata.status_transition_id) {
+          delete updates.status_transition_id;
+        }
+      }
+    }
 
     // Agent-generated titles arrive asynchronously and can race a user rename. A session's
     // title starts out as a creation placeholder — NULL, or the default title stamped at
@@ -314,16 +465,16 @@ export async function applyMetadataChanges(
     // it from that placeholder here. Once the title holds anything else — whether from a user
     // rename or an earlier agent-generated write — leave it alone so a later user rename can
     // never be clobbered by an in-flight ingest.
-    if (mergedChanges.has('title')) {
-      if (isDefaultSessionTitle(currentRow.title)) {
-        titleWriteApplied = true;
-      } else {
-        console.warn('Skipping agent-generated title write; title is no longer the placeholder', {
-          kiloUserId,
-          sessionId,
-        });
-        delete updates.title;
-      }
+    if (
+      mergedChanges.has('title') &&
+      updates.title !== currentMetadata.title &&
+      !isDefaultSessionTitle(currentRow.title)
+    ) {
+      console.warn('Skipping agent-generated title write; title is no longer the placeholder', {
+        kiloUserId,
+        sessionId,
+      });
+      delete updates.title;
     }
 
     // A native rename rides every publication from the first one that carried it until one is
@@ -338,11 +489,17 @@ export async function applyMetadataChanges(
     if (
       nativeRename !== undefined &&
       !isDefaultSessionTitle(nativeRename.title) &&
-      (currentRow.statusTransitionId === null ||
-        currentRow.statusTransitionId < nativeRename.transitionId)
+      (currentMetadata.status_transition_id === null ||
+        currentMetadata.status_transition_id < nativeRename.transitionId)
     ) {
       updates.title = nativeRename.title;
-      titleWriteApplied = true;
+    }
+    if (updates.title !== undefined) {
+      if (updates.title === currentMetadata.title) {
+        delete updates.title;
+      } else {
+        titleWriteApplied = true;
+      }
     }
 
     // Kilo v2 has no ingest client, so the Session DO sends its whole current session card
@@ -350,23 +507,20 @@ export async function applyMetadataChanges(
     // publication has a stale status, so it cannot replace a newer summary. An unchanged summary
     // is not rewritten.
     const liveSummary = cloudAgentProjection?.liveSummary;
+    const currentLiveSummary = sessionLiveSummarySchema.safeParse(currentRow.liveSummary);
     if (
       liveSummary !== undefined &&
       !staleStatus &&
-      JSON.stringify(sessionLiveSummarySchema.safeParse(currentRow.liveSummary).data ?? null) !==
-        JSON.stringify(liveSummary)
+      (!currentLiveSummary.success ||
+        sessionLiveSummaryChanged(currentLiveSummary.data, liveSummary))
     ) {
       updates.live_summary = liveSummary;
       liveSummaryWriteApplied = true;
     }
 
     // Membership check only for non-null org claims; run on the same tx as the UPDATE.
-    // Residual: SessionIngestDO.writeIngestMetaIfChanged records the claimed orgId in DO
-    // SQLite and emits a change only when the value differs; after a refused write the DO
-    // believes the org is set while Postgres does not, so re-sending the same orgId later
-    // will not re-emit it. Desirable in the attack case; in the benign case (user genuinely
-    // joins the org afterwards) the session stays personal until the CLI sends a different
-    // value. Follow-up tracked in the PR body.
+    // SessionIngestDO emits every extracted org claim on every delivery, so Postgres
+    // re-evaluates authorization here and owns replay idempotency.
     if (mergedChanges.has('orgId')) {
       const organizationId = mergedChanges.get('orgId') ?? null;
       if (isCloudAgentManagedSession) {
@@ -375,11 +529,43 @@ export async function applyMetadataChanges(
           sessionId,
         });
         delete updates.organization_id;
-      } else if (organizationId !== null) {
-        const authorized = await hasOrganizationAccess(tx, {
+      } else if (
+        organizationId !== null &&
+        currentMetadata.organization_id !== null &&
+        organizationId !== currentMetadata.organization_id
+      ) {
+        console.warn('Refusing to reassign organization_id for an existing organization session', {
           kiloUserId,
+          sessionId,
           organizationId,
         });
+        delete updates.organization_id;
+      } else if (
+        organizationId !== null &&
+        currentMetadata.organization_id === null &&
+        currentRow.briefingExcerptScopeChangedAt != null
+      ) {
+        // A non-null scope-change timestamp on a personal row records that the session
+        // previously belonged to an organization (the timestamp is written atomically with
+        // every applied organization transition, including clears and organization
+        // teardown). Refuse claiming it for any organization so A -> personal -> B cannot
+        // avoid the direct reassignment guard above.
+        console.warn(
+          'Refusing organization_id assignment for a session with prior organization scope',
+          {
+            kiloUserId,
+            sessionId,
+            organizationId,
+          }
+        );
+        delete updates.organization_id;
+      } else if (organizationId !== null) {
+        const authorized =
+          organizationId === verifiedOrganizationId ||
+          (await hasOrganizationAccess(tx, {
+            kiloUserId,
+            organizationId,
+          }));
         if (!authorized) {
           console.warn('Refusing unauthorized organization_id metadata write', {
             kiloUserId,
@@ -388,10 +574,17 @@ export async function applyMetadataChanges(
           });
           delete updates.organization_id;
         } else {
-          organizationIdWriteApplied = true;
+          verifiedOrganizationId = organizationId;
+          if (organizationId !== currentMetadata.organization_id) {
+            organizationIdWriteApplied = true;
+          } else {
+            delete updates.organization_id;
+          }
         }
-      } else {
+      } else if (currentMetadata.organization_id !== null) {
         organizationIdWriteApplied = true;
+      } else {
+        delete updates.organization_id;
       }
     }
 
@@ -399,14 +592,21 @@ export async function applyMetadataChanges(
       if (isCloudAgentManagedSession) {
         // Compatibility: old Cloud Agent rows can start without git_url; remove this heal only after no old worker or null root row remains.
         const inputGitUrl = updates.git_url;
-        if (inputGitUrl != null && currentRow.gitUrl == null) {
-          gitUrlWriteApplied = true;
-        } else {
+        if (!(inputGitUrl != null && currentRow.gitUrl == null)) {
           delete updates.git_url;
         }
-      } else {
-        gitUrlWriteApplied = true;
       }
+      if (updates.git_url !== undefined) {
+        if (updates.git_url === currentMetadata.git_url) {
+          delete updates.git_url;
+        } else {
+          gitUrlWriteApplied = true;
+        }
+      }
+    }
+
+    if (updates.git_branch !== undefined && updates.git_branch === currentMetadata.git_branch) {
+      delete updates.git_branch;
     }
 
     // PR-link evidence gate (never fuzzy): a link whose URL names a repo other
@@ -416,38 +616,55 @@ export async function applyMetadataChanges(
     // git_url this write will store, else the stored one; the effective PR URL
     // is the one this write carries, else the stored one (so a head-only update
     // is still checked against the existing link).
-    const hasPrLinkChange =
-      mergedChanges.has('prPlatform') ||
-      mergedChanges.has('prUrl') ||
-      mergedChanges.has('prNumber') ||
-      mergedChanges.has('prHeadRef') ||
-      mergedChanges.has('prHeadSha');
-    if (hasPrLinkChange) {
-      const effectiveGitUrl = updates.git_url !== undefined ? updates.git_url : currentRow.gitUrl;
-      const effectivePrUrl = updates.pr_url !== undefined ? updates.pr_url : currentRow.prUrl;
+    if (hasPrLinkChange(mergedChanges)) {
+      const effectiveGitUrl =
+        updates.git_url !== undefined ? updates.git_url : currentMetadata.git_url;
+      const effectivePrUrl = updates.pr_url !== undefined ? updates.pr_url : currentMetadata.pr_url;
       if (effectivePrUrl != null && !prUrlMatchesGitUrl(effectivePrUrl, effectiveGitUrl)) {
         console.warn('Dropping session PR link whose repository does not match the session', {
           kiloUserId,
           sessionId,
         });
-        delete updates.pr_url;
-        delete updates.pr_number;
-        delete updates.platform;
-        delete updates.pr_head_ref;
-        delete updates.pr_head_sha;
+        for (const key of PR_LINK_CHANGE_KEYS) {
+          delete updates[PR_LINK_UPDATE_COLUMNS[key]];
+        }
         delete updates.pr_link_verified_at;
       } else {
-        prLinkWriteApplied = true;
+        // Duplicate deliveries of the same link/head fields are no-ops; only an actual
+        // link change invalidates prior verification evidence.
+        let prLinkChanged = false;
+        for (const key of PR_LINK_CHANGE_KEYS) {
+          const column = PR_LINK_UPDATE_COLUMNS[key];
+          if (updates[column] === undefined) continue;
+          if (updates[column] === currentMetadata[column]) {
+            delete updates[column];
+          } else {
+            prLinkChanged = true;
+          }
+        }
+        if (prLinkChanged) {
+          updates.pr_link_verified_at = null;
+          prLinkWriteApplied = true;
+        } else {
+          delete updates.pr_link_verified_at;
+        }
       }
     }
 
-    if (organizationIdWriteApplied && updates.organization_id !== currentRow.organizationId) {
+    // Changing git_url invalidates any prior PR-link verification because the stored evidence
+    // was checked against the previous repository URL.
+    if (gitUrlWriteApplied) {
+      updates.pr_link_verified_at = null;
+    }
+
+    if (organizationIdWriteApplied && updates.organization_id !== currentMetadata.organization_id) {
       updates.briefing_excerpt = null;
       updates.briefing_excerpt_scope_changed_at = new Date().toISOString();
     }
 
+    let persistedRow: SessionEventDbRow | null = null;
     if (Object.keys(updates).length > 0) {
-      await tx
+      const [updatedRow] = await tx
         .update(cli_sessions_v2)
         .set(updates)
         .where(
@@ -455,19 +672,31 @@ export async function applyMetadataChanges(
             eq(cli_sessions_v2.session_id, sessionId),
             eq(cli_sessions_v2.kilo_user_id, kiloUserId)
           )
-        );
+        )
+        .returning(sessionEventRowColumns);
+      if (updatedRow) persistedRow = updatedRow;
     }
 
-    const effectiveGitUrl = updates.git_url !== undefined ? updates.git_url : currentRow.gitUrl;
-    if (currentRow.worktreeId && effectiveGitUrl && updates.git_branch) {
+    // Use the reported branch even when the session row already matches it: a failed
+    // workspace-checkout write is retried by the next duplicate branch report.
+    const incomingGitBranch = branchReported ? (mergedChanges.get('gitBranch') ?? null) : undefined;
+    const effectiveGitUrl =
+      updates.git_url !== undefined ? updates.git_url : currentMetadata.git_url;
+    if (
+      expectedOrganizationId === undefined &&
+      currentRow.worktreeId &&
+      effectiveGitUrl &&
+      incomingGitBranch
+    ) {
       workspaceCheckout = {
         worktreeId: currentRow.worktreeId,
         gitUrl: effectiveGitUrl,
-        gitBranch: updates.git_branch,
+        gitBranch: incomingGitBranch,
       };
     }
 
     let parentSessionIdWriteApplied = false;
+    const currentParentSessionId = currentRow.parentSessionId ?? null;
     if (parentSessionId !== undefined) {
       if (currentRow.cloudAgentSessionId != null) {
         console.warn('Refusing Cloud Agent root parent metadata write', {
@@ -480,10 +709,7 @@ export async function applyMetadataChanges(
             kiloUserId,
             sessionId,
           });
-        } else if (
-          parentSessionId !== sessionId &&
-          parentSessionId !== currentRow.parentSessionId
-        ) {
+        } else if (parentSessionId !== sessionId && parentSessionId !== currentParentSessionId) {
           if (sessionScopeRootLocked) {
             const [parent] = await tx
               .select({ sessionId: cli_sessions_v2.session_id })
@@ -515,7 +741,7 @@ export async function applyMetadataChanges(
                 `)
               : null;
             if (parent && !cycleResult?.rows[0]?.creates_cycle) {
-              await tx
+              const [updatedRow] = await tx
                 .update(cli_sessions_v2)
                 .set({ parent_session_id: parentSessionId })
                 .where(
@@ -524,8 +750,12 @@ export async function applyMetadataChanges(
                     eq(cli_sessions_v2.kilo_user_id, kiloUserId),
                     sql`${cli_sessions_v2.parent_session_id} IS DISTINCT FROM ${parentSessionId}`
                   )
-                );
-              parentSessionIdWriteApplied = true;
+                )
+                .returning(sessionEventRowColumns);
+              if (updatedRow) {
+                persistedRow = updatedRow;
+                parentSessionIdWriteApplied = true;
+              }
             }
           } else {
             console.warn('Refusing Cloud Agent reparent without a session scope root', {
@@ -535,6 +765,8 @@ export async function applyMetadataChanges(
             });
           }
         }
+      } else if (parentSessionId === currentParentSessionId) {
+        // Identical parent lineage on the locked row is a no-op.
       } else if (parentSessionId && parentSessionId !== sessionId) {
         const parentRows = await tx
           .select({ session_id: cli_sessions_v2.session_id })
@@ -548,7 +780,7 @@ export async function applyMetadataChanges(
           .limit(1);
 
         if (parentRows[0]) {
-          await tx
+          const [updatedRow] = await tx
             .update(cli_sessions_v2)
             .set({ parent_session_id: parentSessionId })
             .where(
@@ -557,11 +789,15 @@ export async function applyMetadataChanges(
                 eq(cli_sessions_v2.kilo_user_id, kiloUserId),
                 sql`${cli_sessions_v2.parent_session_id} IS DISTINCT FROM ${parentSessionId}`
               )
-            );
-          parentSessionIdWriteApplied = parentSessionId !== currentRow.parentSessionId;
+            )
+            .returning(sessionEventRowColumns);
+          if (updatedRow) {
+            persistedRow = updatedRow;
+            parentSessionIdWriteApplied = true;
+          }
         }
       } else if (parentSessionId === null) {
-        await tx
+        const [updatedRow] = await tx
           .update(cli_sessions_v2)
           .set({ parent_session_id: null })
           .where(
@@ -570,51 +806,49 @@ export async function applyMetadataChanges(
               eq(cli_sessions_v2.kilo_user_id, kiloUserId),
               sql`${cli_sessions_v2.parent_session_id} IS DISTINCT FROM ${parentSessionId}`
             )
-          );
-        parentSessionIdWriteApplied = currentRow.parentSessionId !== null;
+          )
+          .returning(sessionEventRowColumns);
+        if (updatedRow) {
+          persistedRow = updatedRow;
+          parentSessionIdWriteApplied = true;
+        }
       }
     }
 
     // Refused org/parent/title claims must not emit phantom session.updated events.
+    // A reported branch always notifies, even when Postgres already stores the same
+    // branch: Cloud Agent writes the branch directly and relies on ingest's
+    // session.updated to refresh the open browser chat.
     const changedNonStatus =
       titleWriteApplied ||
       updates.created_on_platform !== undefined ||
       organizationIdWriteApplied ||
       gitUrlWriteApplied ||
-      mergedChanges.has('gitBranch') ||
+      branchReported ||
       prLinkWriteApplied ||
       parentSessionIdWriteApplied;
 
+    if (!persistedRow && !branchReported) return null;
+    const notificationRow = persistedRow ?? currentSessionRow;
+    if (!changedNonStatus && !statusChange.changed && !liveSummaryWriteApplied) return null;
+
+    const organizationId = notificationRow.organization_id;
+    if (
+      organizationId !== null &&
+      organizationId !== verifiedOrganizationId &&
+      !(await hasEffectiveOrganizationAccess(tx, { kiloUserId, organizationId }))
+    ) {
+      return null;
+    }
+    notificationsAllowed = true;
+
     if (!changedNonStatus && !statusChange.changed) return null;
-
-    const [persistedRow] = await tx
-      .select({
-        session_id: cli_sessions_v2.session_id,
-        created_at: cli_sessions_v2.created_at,
-        updated_at: cli_sessions_v2.updated_at,
-        title: cli_sessions_v2.title,
-        created_on_platform: cli_sessions_v2.created_on_platform,
-        organization_id: cli_sessions_v2.organization_id,
-        git_url: cli_sessions_v2.git_url,
-        git_branch: cli_sessions_v2.git_branch,
-        parent_session_id: cli_sessions_v2.parent_session_id,
-        cloud_agent_worktree_id: cli_sessions_v2.cloud_agent_worktree_id,
-        status: cli_sessions_v2.status,
-        status_updated_at: cli_sessions_v2.status_updated_at,
-      })
-      .from(cli_sessions_v2)
-      .where(
-        and(eq(cli_sessions_v2.session_id, sessionId), eq(cli_sessions_v2.kilo_user_id, kiloUserId))
-      )
-      .limit(1);
-
-    if (!persistedRow) return null;
 
     return {
       changedNonStatus,
       changedStatus: statusChange.changed,
       previousStatus: statusChange.previousStatus,
-      session: mapSessionEventRow(persistedRow),
+      session: mapSessionEventRow(notificationRow),
     };
   });
 
@@ -626,11 +860,7 @@ export async function applyMetadataChanges(
 
   if (organizationIdWriteApplied) {
     try {
-      await withDORetry(
-        () => getSessionAccessCacheDO(env, { kiloUserId }),
-        sessionCache => sessionCache.remove(sessionId),
-        'SessionAccessCacheDO.remove'
-      );
+      await getSessionAccessCacheDO(env, { kiloUserId }).remove(sessionId);
     } catch (error) {
       console.error('Failed to invalidate session access after organization scope change', {
         kiloUserId,
@@ -643,7 +873,7 @@ export async function applyMetadataChanges(
   // The session card reads the summary from the row. A status change refreshes the cards below;
   // a summary change under an unchanged status refreshes only a card that follows this session,
   // as the Kilo v1 summary write does.
-  if (liveSummaryWriteApplied && !notification?.changedStatus) {
+  if (notificationsAllowed && liveSummaryWriteApplied && !notification?.changedStatus) {
     const delivery = refreshGlanceableSessions(env, {
       userId: kiloUserId,
       cliSessionIds: [sessionId],
@@ -709,18 +939,37 @@ export async function applyMetadataChanges(
 
 export async function flushPartialMetadataChanges(
   env: Env,
-  params: { r2Key: string; kiloUserId: string; sessionId: string },
+  params: {
+    r2Key: string;
+    kiloUserId: string;
+    sessionId: string;
+    expectedOrganizationId?: string | null;
+  },
   mergedChanges: Map<string, string | null>,
   ctx: { waitUntil(promise: Promise<unknown>): void }
 ): Promise<void> {
   if (mergedChanges.size === 0) return;
   try {
-    await applyMetadataChanges(env, params.kiloUserId, params.sessionId, mergedChanges, ctx);
+    if (params.expectedOrganizationId === undefined) {
+      await applyMetadataChanges(env, params.kiloUserId, params.sessionId, mergedChanges, ctx);
+    } else {
+      await applyMetadataChanges(
+        env,
+        params.kiloUserId,
+        params.sessionId,
+        mergedChanges,
+        ctx,
+        undefined,
+        undefined,
+        params.expectedOrganizationId
+      );
+    }
   } catch (err) {
-    console.error('Failed to flush partial metadata changes after ingest error', {
+    console.error({
+      event: 'partial_metadata_flush_failed',
       r2Key: params.r2Key,
       sessionId: params.sessionId,
-      error: err instanceof Error ? err.message : String(err),
+      ...dbFailureFields('partial_metadata_flush_write', err),
     });
   }
 }
@@ -794,7 +1043,7 @@ export async function resetAttentionStatusOnCliDisconnect(
           eq(cli_sessions_v2.kilo_user_id, kiloUserId),
           // Re-check in WHERE so a concurrent non-eligible write wins.
           or(
-            inArray(cli_sessions_v2.status, ['question', 'permission']),
+            inArray(cli_sessions_v2.status, [...NEEDS_INPUT_ATTENTION_KINDS]),
             and(
               eq(cli_sessions_v2.status, 'busy'),
               isNotNull(cli_sessions_v2.status_updated_at),
@@ -827,6 +1076,15 @@ export async function resetAttentionStatusOnCliDisconnect(
 
     if (!persistedRow) return null;
     if (persistedRow.status !== CLI_DISCONNECT_ATTENTION_RESET_STATUS) return null;
+    if (
+      persistedRow.organization_id !== null &&
+      !(await hasEffectiveOrganizationAccess(tx, {
+        kiloUserId,
+        organizationId: persistedRow.organization_id,
+      }))
+    ) {
+      return null;
+    }
 
     return {
       previousStatus,

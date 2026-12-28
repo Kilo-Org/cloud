@@ -7,7 +7,7 @@ import { captureMessage } from '@sentry/nextjs';
 import { TRPCError } from '@trpc/server';
 import { and, eq, inArray, isNull, or } from 'drizzle-orm';
 
-export const MAX_ORGANIZATIONS_PER_USER = 25;
+export const MAX_ORGANIZATIONS_PER_USER = 50;
 
 export async function enforceOrganizationCreationLimit(
   tx: DrizzleTransaction,

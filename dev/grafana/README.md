@@ -18,7 +18,7 @@ Cloudflare's ClickHouse endpoint should be configured exactly like this:
 - custom header: `Authorization: Bearer <token>`
 - no other datasource options are required by Cloudflare
 
-This repo bakes those settings into datasource provisioning and uses Cloudflare's required ClickHouse plugin: `vertamedia-clickhouse-datasource`. The Altinity plugin's provisioned config maps the Cloudflare URL into `jsonData.dataSourceUrl` and the bearer token into `secureJsonData.xHeaderKey`.
+This repo bakes those settings into datasource provisioning and uses Cloudflare's required ClickHouse plugin, the Altinity ClickHouse plugin (`vertamedia-clickhouse-datasource`). The provisioned config sets the Cloudflare URL in both the top-level `url` field and `jsonData.dataSourceUrl`; the two must match. It sends the token as a custom header using `jsonData.httpHeaderName1: Authorization` and `secureJsonData.httpHeaderValue1: Bearer ${CF_AE_TOKEN}`.
 
 ## Required environment variables
 

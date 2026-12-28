@@ -15,21 +15,22 @@ import {
   auto_routing_custom_routers,
   organization_memberships,
   organizations,
+  type AutoRoutingCustomRouter,
   type User,
 } from '@kilocode/db/schema';
 import {
   getCustomRouterStatus,
+  getCustomRouterStatusesBatch,
   getPaidBenchmarkProgress,
   getPlatformMeasurements,
   lookupCustomRouterBlockedModels,
   pausePoolBenchmark,
-  registerOwnerBenchmarkProfiles,
   requestPaidBenchmarkQuote,
   startPaidBenchmark,
 } from '@kilocode/web-shared/lib/ai-gateway/auto-routing-benchmark-admin-client';
 import {
-  getDirectByokModelsForOrganization,
   getDirectByokModelsForUser,
+  getDirectByokOwnerSnapshot,
 } from '@kilocode/web-shared/lib/ai-gateway/providers/direct-byok';
 import { getEnhancedOpenRouterModels } from '@kilocode/web-shared/lib/ai-gateway/providers/openrouter';
 import { cleanupDbForTest, db } from '@kilocode/web-shared/lib/drizzle';
@@ -43,10 +44,16 @@ import { createTestOrganization } from '@kilocode/web-shared/tests/helpers/organ
 import { insertTestUser } from '@kilocode/web-shared/tests/helpers/user.helper';
 import { TRPCError } from '@trpc/server';
 import { eq, inArray, sql } from 'drizzle-orm';
-import { NextRequest, type NextResponse } from 'next/server';
+import { NextRequest, NextResponse } from 'next/server';
 import { addUserToOrganization } from '@kilocode/web-shared/lib/organizations/organizations';
 import { staffStepUpRefusal } from '@/tests/helpers/staff-refusal.helper';
-import { MAX_CUSTOM_ROUTER_BODY_BYTES, lockOwner } from '@/lib/auto-routing-custom-routers';
+import {
+  MAX_CUSTOM_ROUTER_BODY_BYTES,
+  invalidatePlatformMeasurementsCache,
+  lockAliasPromotionExclusive,
+  lockOwner,
+  withLockedCustomRouterBenchmarkSubject,
+} from '@/lib/auto-routing-custom-routers';
 import { GET as listRouters, POST as createRouter } from './route';
 import {
   DELETE as deleteRouter,
@@ -62,20 +69,28 @@ jest.mock('@kilocode/web-shared/lib/user/server');
 jest.mock('@kilocode/web-shared/lib/organizations/trial-middleware');
 jest.mock('@kilocode/web-shared/lib/ai-gateway/auto-routing-benchmark-admin-client', () => ({
   getCustomRouterStatus: jest.fn(),
+  getCustomRouterStatusesBatch: jest.fn(),
   getPlatformMeasurements: jest.fn(),
   getPaidBenchmarkProgress: jest.fn(),
   lookupCustomRouterBlockedModels: jest.fn(),
   pausePoolBenchmark: jest.fn(),
-  registerOwnerBenchmarkProfiles: jest.fn(),
   requestPaidBenchmarkQuote: jest.fn(),
   startPaidBenchmark: jest.fn(),
 }));
 jest.mock('@kilocode/web-shared/lib/ai-gateway/providers/openrouter', () => ({
   getEnhancedOpenRouterModels: jest.fn(),
 }));
+jest.mock('@kilocode/web-shared/lib/ai-gateway/providers/byok-only-providers-config', () => ({
+  getByokOnlyProvidersConfig: async () => ({
+    rules: [{ includes: ['openai/gpt'], providers: ['openai'], includePaidEnterprise: true }],
+  }),
+}));
+jest.mock('@kilocode/web-shared/lib/ai-gateway/handlers/personal-catalog', () => ({
+  tagPersonalByokAvailability: async (_userId: string, models: unknown[]) => models,
+}));
 jest.mock('@kilocode/web-shared/lib/ai-gateway/providers/direct-byok', () => ({
   getDirectByokModelsForUser: jest.fn(),
-  getDirectByokModelsForOrganization: jest.fn(),
+  getDirectByokOwnerSnapshot: jest.fn(),
 }));
 jest.mock('@kilocode/web-shared/lib/organizations/organization-models', () => ({
   getAvailableModelsForOrganization: jest.fn(),
@@ -84,16 +99,16 @@ jest.mock('@kilocode/web-shared/lib/organizations/organization-models', () => ({
 const mockedGetUserFromAuth = jest.mocked(getUserFromAuth);
 const mockedRequireActiveSubscription = jest.mocked(requireActiveSubscriptionOrTrial);
 const mockedGetStatus = jest.mocked(getCustomRouterStatus);
+const mockedGetStatusesBatch = jest.mocked(getCustomRouterStatusesBatch);
 const mockedGetPlatformMeasurements = jest.mocked(getPlatformMeasurements);
 const mockedBenchmarkProgress = jest.mocked(getPaidBenchmarkProgress);
 const mockedPoolPause = jest.mocked(pausePoolBenchmark);
 const mockedQuote = jest.mocked(requestPaidBenchmarkQuote);
 const mockedStart = jest.mocked(startPaidBenchmark);
 const mockedBlocked = jest.mocked(lookupCustomRouterBlockedModels);
-const mockedRegister = jest.mocked(registerOwnerBenchmarkProfiles);
 const mockedGetEnhanced = jest.mocked(getEnhancedOpenRouterModels);
 const mockedGetByokUser = jest.mocked(getDirectByokModelsForUser);
-const mockedGetByokOrg = jest.mocked(getDirectByokModelsForOrganization);
+const mockedGetByokOrg = jest.mocked(getDirectByokOwnerSnapshot);
 const mockedGetOrgModels = jest.mocked(getAvailableModelsForOrganization);
 
 const SONNET = 'anthropic/claude-sonnet-4';
@@ -147,21 +162,36 @@ function routerBody(overrides: Record<string, unknown> = {}) {
 
 const BASE_URL = 'http://localhost:3000/api/auto-routing/custom-routers';
 
-function request(path: string, init: { method?: string; body?: unknown } = {}) {
+function request(
+  path: string,
+  init: {
+    method?: string;
+    body?: unknown;
+    headers?: Record<string, string | undefined>;
+  } = {}
+) {
+  const headers = new Headers({ 'sec-fetch-site': 'same-origin' });
+  if (init.body !== undefined) headers.set('content-type', 'application/json');
+  for (const [name, value] of Object.entries(init.headers ?? {})) {
+    if (value === undefined) headers.delete(name);
+    else headers.set(name, value);
+  }
   return new NextRequest(`${BASE_URL}${path}`, {
     method: init.method ?? 'GET',
-    headers: init.body === undefined ? undefined : { 'content-type': 'application/json' },
+    headers,
     body: init.body === undefined ? undefined : JSON.stringify(init.body),
   });
 }
 
 const params = (scope: string, slug: string) => ({ params: Promise.resolve({ scope, slug }) });
 
-function signIn(user: User, organizationId?: string) {
+function signIn(user: User, organizationId?: string, signedOrganizationId?: string) {
   mockedGetUserFromAuth.mockResolvedValue({
     user,
     authFailedResponse: null,
+    credential: 'session',
     ...(organizationId ? { organizationId } : {}),
+    ...(signedOrganizationId ? { signedOrganizationId } : {}),
   } as never);
 }
 
@@ -177,6 +207,29 @@ async function list(query = '') {
 
 async function errorOf(response: NextResponse | Response) {
   return { status: response.status, body: (await response.json()) as { error: { code: string } } };
+}
+
+/** Replaces a saved router with a new row under the same owner and slug. */
+async function replaceRouterRow(row: AutoRoutingCustomRouter): Promise<AutoRoutingCustomRouter> {
+  await db.delete(auto_routing_custom_routers).where(eq(auto_routing_custom_routers.id, row.id));
+  const [replacement] = await db
+    .insert(auto_routing_custom_routers)
+    .values({
+      owned_by_organization_id: row.owned_by_organization_id,
+      owned_by_user_id: row.owned_by_user_id,
+      created_by_user_id: row.created_by_user_id,
+      slug: row.slug,
+      name: row.name,
+      base_router: row.base_router,
+      mode: row.mode,
+      entries: row.entries,
+      default_entry_key: row.default_entry_key,
+      legacy_pool: row.legacy_pool,
+      legacy_mode_inherited: row.legacy_mode_inherited,
+    })
+    .returning();
+  if (!replacement) throw new Error('Custom router replacement was not created');
+  return replacement;
 }
 
 function variants(statuses: CustomRouterVariantStatus['status'][]): CustomRouterVariantStatus[] {
@@ -203,11 +256,25 @@ async function probeOwnerLock(
   }
 }
 
+/** Proves whether the exclusive alias-promotion lock is held right now. */
+async function probeAliasPromotionLock(): Promise<{ free: true } | { free: false; error: string }> {
+  try {
+    await db.transaction(async tx => {
+      await tx.execute(sql`SET LOCAL statement_timeout = '500ms'`);
+      await lockAliasPromotionExclusive(tx);
+    });
+    return { free: true };
+  } catch (error) {
+    return { free: false, error: error instanceof Error ? error.message : String(error) };
+  }
+}
+
 describe('/api/auto-routing/custom-routers', () => {
   let user: User;
 
   beforeEach(async () => {
     jest.resetAllMocks();
+    invalidatePlatformMeasurementsCache();
     user = await insertTestUser();
     signIn(user);
     mockedRequireActiveSubscription.mockResolvedValue({ isReadOnly: false, daysRemaining: 30 });
@@ -224,7 +291,7 @@ describe('/api/auto-routing/custom-routers', () => {
     });
     mockedGetEnhanced.mockResolvedValue({ data: [model(SONNET), model(FLASH), model(DENIED)] });
     mockedGetByokUser.mockResolvedValue([model(BYOK)] as never);
-    mockedGetByokOrg.mockResolvedValue([]);
+    mockedGetByokOrg.mockResolvedValue({ enabledKeys: [], models: [] });
     mockedGetOrgModels.mockResolvedValue({ data: [model(SONNET), model(FLASH)] } as never);
     mockedGetStatus.mockImplementation(async request => ({
       status: 200,
@@ -235,10 +302,144 @@ describe('/api/auto-routing/custom-routers', () => {
         })),
       },
     }));
+    mockedGetStatusesBatch.mockImplementation(async requests => ({
+      status: 200,
+      body: {
+        results: requests.map(request => ({
+          ok: true as const,
+          entries: request.entries.map(entry => ({
+            key: customRouterEntryKey(entry),
+            variants: variants(['missing']),
+          })),
+        })),
+      },
+    }));
   });
 
   afterEach(async () => {
     await cleanupDbForTest();
+  });
+
+  test('refuses a cookie-authenticated sibling-origin router write before creating it', async () => {
+    const response = await createRouter(
+      request('', {
+        method: 'POST',
+        body: routerBody(),
+        headers: { origin: 'https://sibling.example', 'sec-fetch-site': 'same-site' },
+      })
+    );
+
+    expect(await errorOf(response)).toEqual({
+      status: 403,
+      body: { error: { code: 'forbidden', message: 'Cross-origin request refused' } },
+    });
+    expect(await db.select().from(auto_routing_custom_routers)).toEqual([]);
+  });
+
+  test.each([
+    ['text/plain', 'text/plain'],
+    ['form encoding', 'application/x-www-form-urlencoded'],
+    ['an absent content type', undefined],
+  ])('refuses a cookie-authenticated router write with %s', async (_label, contentType) => {
+    const response = await createRouter(
+      request('', {
+        method: 'POST',
+        body: routerBody(),
+        headers: { 'content-type': contentType },
+      })
+    );
+
+    expect(await errorOf(response)).toEqual({
+      status: 415,
+      body: {
+        error: {
+          code: 'invalid_request',
+          message: 'Content-Type must be application/json',
+        },
+      },
+    });
+    expect(await db.select().from(auto_routing_custom_routers)).toEqual([]);
+  });
+
+  test('accepts cookie-authenticated JSON content type with charset', async () => {
+    const response = await createRouter(
+      request('', {
+        method: 'POST',
+        body: routerBody(),
+        headers: { 'content-type': 'Application/JSON; charset=utf-8' },
+      })
+    );
+
+    expect(response.status).toBe(201);
+  });
+
+  test('keeps a cookie-authenticated DELETE accepted without a content type', async () => {
+    await create(routerBody({ slug: 'coding' }));
+
+    const response = await deleteRouter(
+      request('/user/coding', { method: 'DELETE' }),
+      params('user', 'coding')
+    );
+
+    expect(response.status).toBe(204);
+  });
+
+  test('keeps a bearer-authenticated router write exempt from browser checks', async () => {
+    mockedGetUserFromAuth.mockResolvedValue({
+      user,
+      authFailedResponse: null,
+      credential: 'human_bearer',
+    } as never);
+
+    const response = await createRouter(
+      request('', {
+        method: 'POST',
+        body: routerBody(),
+        headers: {
+          origin: 'https://evil.example',
+          'sec-fetch-site': 'cross-site',
+          'content-type': undefined,
+        },
+      })
+    );
+
+    expect(response.status).toBe(201);
+  });
+
+  test('an unchecked legacy bearer keeps its 503 and Retry-After', async () => {
+    const refused = NextResponse.json(
+      { success: false, error: 'Account check unavailable' },
+      { status: 503, headers: { 'retry-after': '60' } }
+    );
+    mockedGetUserFromAuth.mockResolvedValue({
+      user: null,
+      authFailedResponse: refused,
+      sessionCheckUnavailable: { retryAfterSeconds: 60 },
+      authorizationRefused: true,
+      credentialsRejected: false,
+    } as never);
+
+    const response = await listRouters(request(''));
+
+    expect(response).toBe(refused);
+    expect(response.status).toBe(503);
+    expect(response.headers.get('retry-after')).toBe('60');
+  });
+
+  test('explains how to add a personal model whose only provider requires BYOK', async () => {
+    mockedGetEnhanced.mockResolvedValue({
+      data: [{ ...model(DENIED), inference_provider_ids: ['openai'] }],
+    });
+    const result = await create(
+      routerBody({
+        entries: [gateway(DENIED)],
+        defaultEntryKey: customRouterEntryKey(gateway(DENIED)),
+      })
+    );
+    expect(result.status).toBe(400);
+    expect(result.body).toMatchObject({
+      error: { message: expect.stringContaining('personal API key or billing connection') },
+    });
   });
 
   describe('migrated owner pools', () => {
@@ -570,7 +771,8 @@ describe('/api/auto-routing/custom-routers', () => {
 
       // Benchmarking a user pool now needs the owner's explicit paid confirmation, so a save must
       // never request platform benchmarks on the owner's behalf.
-      expect(mockedRegister).not.toHaveBeenCalled();
+      expect(mockedQuote).not.toHaveBeenCalled();
+      expect(mockedStart).not.toHaveBeenCalled();
     });
 
     test('refuses a newly added model that is permanently unavailable', async () => {
@@ -809,6 +1011,204 @@ describe('/api/auto-routing/custom-routers', () => {
       expect(row?.entries).toEqual([linked]);
     });
 
+    test('holds no owner or alias lock while a risky edit pauses the live benchmark', async () => {
+      await create(routerBody({ entries: [gateway(SONNET), gateway(FLASH)] }));
+      let ownerLock: Awaited<ReturnType<typeof probeOwnerLock>> | undefined;
+      let aliasLock: Awaited<ReturnType<typeof probeAliasPromotionLock>> | undefined;
+      mockedPoolPause.mockImplementationOnce(async () => {
+        ownerLock = await probeOwnerLock(user);
+        aliasLock = await probeAliasPromotionLock();
+        return { ok: true, body: { status: 'empty' } };
+      });
+
+      const updated = await updateRouter(
+        request('/user/coding', {
+          method: 'PATCH',
+          body: {
+            entries: [gateway(SONNET)],
+            defaultEntryKey: customRouterEntryKey(gateway(SONNET)),
+          },
+        }),
+        params('user', 'coding')
+      );
+
+      expect(updated.status).toBe(200);
+      expect(ownerLock).toEqual({ free: true });
+      expect(aliasLock).toEqual({ free: true });
+      const [row] = await db.select().from(auto_routing_custom_routers);
+      expect(row?.entries).toEqual([gateway(SONNET)]);
+    });
+
+    test('holds no owner or alias lock while a delete pauses the live benchmark', async () => {
+      await create(routerBody());
+      let ownerLock: Awaited<ReturnType<typeof probeOwnerLock>> | undefined;
+      let aliasLock: Awaited<ReturnType<typeof probeAliasPromotionLock>> | undefined;
+      mockedPoolPause.mockImplementationOnce(async () => {
+        ownerLock = await probeOwnerLock(user);
+        aliasLock = await probeAliasPromotionLock();
+        return { ok: true, body: { status: 'empty' } };
+      });
+
+      const deleted = await deleteRouter(
+        request('/user/coding', { method: 'DELETE' }),
+        params('user', 'coding')
+      );
+
+      expect(deleted.status).toBe(204);
+      expect(ownerLock).toEqual({ free: true });
+      expect(aliasLock).toEqual({ free: true });
+      expect(await db.select().from(auto_routing_custom_routers)).toHaveLength(0);
+    });
+
+    test.each(['edit', 'delete'] as const)(
+      'serializes a paid start against a concurrent risky %s',
+      async action => {
+        await create(routerBody({ entries: [gateway(SONNET), gateway(FLASH)] }));
+        const startEntered = Promise.withResolvers<void>();
+        const releaseStart = Promise.withResolvers<void>();
+        const pauseCalled = Promise.withResolvers<void>();
+        const events: string[] = [];
+        mockedPoolPause.mockImplementation(async () => {
+          events.push('pause');
+          pauseCalled.resolve();
+          return { ok: true, body: { status: 'empty' } };
+        });
+        const pendingStart = withLockedCustomRouterBenchmarkSubject(
+          { owner: { type: 'user', id: user.id }, slug: 'coding' },
+          async () => {
+            events.push('start-begin');
+            startEntered.resolve();
+            await releaseStart.promise;
+            events.push('start-end');
+            return 'started';
+          }
+        );
+        await startEntered.promise;
+        const pendingMutation =
+          action === 'edit'
+            ? updateRouter(
+                request('/user/coding', { method: 'PATCH', body: { baseRouter: 'frontier' } }),
+                params('user', 'coding')
+              )
+            : deleteRouter(request('/user/coding', { method: 'DELETE' }), params('user', 'coding'));
+
+        const whileStartHeld = await Promise.race([
+          pauseCalled.promise.then(() => 'paused' as const),
+          new Promise<'waiting'>(resolve => setTimeout(() => resolve('waiting'), 200)),
+        ]);
+        expect(whileStartHeld).toBe('waiting');
+        expect(events).toEqual(['start-begin']);
+
+        releaseStart.resolve();
+        await expect(pendingStart).resolves.toBe('started');
+        const response = await pendingMutation;
+        expect(response.status).toBe(action === 'edit' ? 200 : 204);
+        expect(events).toEqual(['start-begin', 'start-end', 'pause']);
+      }
+    );
+
+    test.each(['register', 'remove'] as const)(
+      'serializes a paid start against a concurrent client-entry %s',
+      async action => {
+        const local = clientEntry('qwen3:8b');
+        await create(routerBody({ entries: [gateway(SONNET), local] }));
+        const startEntered = Promise.withResolvers<void>();
+        const releaseStart = Promise.withResolvers<void>();
+        const pendingStart = withLockedCustomRouterBenchmarkSubject(
+          { owner: { type: 'user', id: user.id }, slug: 'coding' },
+          async () => {
+            startEntered.resolve();
+            await releaseStart.promise;
+            return 'started';
+          }
+        );
+        await startEntered.promise;
+        const pendingMutation =
+          action === 'register'
+            ? registerClientEntry(
+                request('/user/coding/client-entries', {
+                  method: 'POST',
+                  body: { entry: clientEntry('qwen3:14b') },
+                }),
+                params('user', 'coding')
+              )
+            : removeClientEntry(
+                request('/user/coding/client-entries?provider=ollama&model=qwen3%3A8b', {
+                  method: 'DELETE',
+                }),
+                params('user', 'coding')
+              );
+
+        const whileStartHeld = await Promise.race([
+          pendingMutation.then(() => 'done' as const),
+          new Promise<'waiting'>(resolve => setTimeout(() => resolve('waiting'), 200)),
+        ]);
+        expect(whileStartHeld).toBe('waiting');
+
+        releaseStart.resolve();
+        await expect(pendingStart).resolves.toBe('started');
+        expect((await pendingMutation).status).toBe(200);
+      }
+    );
+
+    test('does not apply a risky edit to a router recreated while its old pool pauses', async () => {
+      await create(routerBody({ entries: [gateway(SONNET), gateway(FLASH)] }));
+      const [original] = await db.select().from(auto_routing_custom_routers);
+      if (!original) throw new Error('Expected a saved router');
+      const paused: string[] = [];
+      let replacementId: string | undefined;
+      mockedPoolPause.mockImplementation(async request => {
+        paused.push(request.routerId);
+        if (request.routerId === original.id) {
+          replacementId = (await replaceRouterRow(original)).id;
+        }
+        return { ok: true, body: { status: 'empty' } };
+      });
+
+      const updated = await updateRouter(
+        request('/user/coding', {
+          method: 'PATCH',
+          body: {
+            entries: [gateway(SONNET)],
+            defaultEntryKey: customRouterEntryKey(gateway(SONNET)),
+          },
+        }),
+        params('user', 'coding')
+      );
+
+      expect(updated.status).toBe(200);
+      expect(replacementId).toBeDefined();
+      expect(replacementId).not.toBe(original.id);
+      expect(paused).toEqual([original.id, replacementId]);
+      const [row] = await db.select().from(auto_routing_custom_routers);
+      expect(row?.id).toBe(replacementId);
+      expect(row?.entries).toEqual([gateway(SONNET)]);
+    });
+
+    test('refuses a delete whose router was replaced under the same slug while it paused', async () => {
+      await create(routerBody());
+      const [original] = await db.select().from(auto_routing_custom_routers);
+      if (!original) throw new Error('Expected a saved router');
+      let replacementId: string | undefined;
+      mockedPoolPause.mockImplementationOnce(async request => {
+        expect(request.routerId).toBe(original.id);
+        replacementId = (await replaceRouterRow(original)).id;
+        return { ok: true, body: { status: 'empty' } };
+      });
+
+      const deleted = await errorOf(
+        await deleteRouter(request('/user/coding', { method: 'DELETE' }), params('user', 'coding'))
+      );
+
+      expect(deleted).toMatchObject({
+        status: 404,
+        body: { error: { code: 'router_not_found' } },
+      });
+      const rows = await db.select().from(auto_routing_custom_routers);
+      expect(rows).toHaveLength(1);
+      expect(rows[0]?.id).toBe(replacementId);
+    });
+
     test('an add-only edit neither pauses nor starts work', async () => {
       await create(routerBody());
       mockedPoolPause.mockClear();
@@ -826,7 +1226,6 @@ describe('/api/auto-routing/custom-routers', () => {
 
       expect(updated.status).toBe(200);
       expect(mockedPoolPause).not.toHaveBeenCalled();
-      expect(mockedRegister).not.toHaveBeenCalled();
       expect(mockedQuote).not.toHaveBeenCalled();
       expect(mockedStart).not.toHaveBeenCalled();
     });
@@ -845,6 +1244,100 @@ describe('/api/auto-routing/custom-routers', () => {
       expect(listed.body.routers.map(router => router.modelId)).toEqual([
         'kilo-auto/custom/coding',
       ]);
+    });
+
+    test('a legacy organization-bound bearer token cannot list or mutate personal routers', async () => {
+      const organization = await createTestOrganization('Acme', user.id, 0);
+      await create(routerBody());
+      await create(
+        routerBody({ scope: 'org', slug: 'team' }),
+        `?organizationId=${organization.id}`
+      );
+      signIn(user, organization.id, organization.id);
+
+      const listed = await list();
+      expect(listed.status).toBe(200);
+      expect(listed.body.routers.map(router => router.modelId)).toEqual([
+        'kilo-auto/custom/org/team',
+      ]);
+      expect(listed.body.canCreate).toBe(true);
+
+      expect(
+        await errorOf(await getRouter(request('/user/coding'), params('user', 'coding')))
+      ).toMatchObject({ status: 404, body: { error: { code: 'router_not_found' } } });
+      expect(
+        (
+          await updateRouter(
+            request('/user/coding', { method: 'PATCH', body: { name: 'Stolen' } }),
+            params('user', 'coding')
+          )
+        ).status
+      ).toBe(404);
+      expect(
+        (
+          await deleteRouter(
+            request('/user/coding', { method: 'DELETE' }),
+            params('user', 'coding')
+          )
+        ).status
+      ).toBe(404);
+      expect((await create(routerBody({ scope: 'user', slug: 'stolen' }))).status).toBe(404);
+      expect(
+        (
+          await registerClientEntry(
+            request('/user/coding/client-entries', {
+              method: 'POST',
+              body: { entry: clientEntry('qwen3:8b') },
+            }),
+            params('user', 'coding')
+          )
+        ).status
+      ).toBe(404);
+      expect(
+        (
+          await removeClientEntry(
+            request('/user/coding/client-entries?provider=ollama&model=qwen3%3A8b', {
+              method: 'DELETE',
+            }),
+            params('user', 'coding')
+          )
+        ).status
+      ).toBe(404);
+      const [row] = await db
+        .select()
+        .from(auto_routing_custom_routers)
+        .where(eq(auto_routing_custom_routers.slug, 'coding'));
+      expect(row?.name).toBe('Coding');
+      expect((await getRouter(request('/org/team'), params('org', 'team'))).status).toBe(200);
+    });
+
+    test('a legacy organization-bound bearer token validates its tenant selector and edit rights', async () => {
+      const organization = await createTestOrganization('Acme', user.id, 0);
+      const other = await createTestOrganization('Other', user.id, 0);
+      const member = await insertTestUser();
+      await addUserToOrganization(organization.id, member.id, 'member');
+      await create(
+        routerBody({ scope: 'org', slug: 'team' }),
+        `?organizationId=${organization.id}`
+      );
+      signIn(member);
+      await create(routerBody());
+      signIn(member, organization.id, organization.id);
+
+      const listed = await list();
+      expect(listed.status).toBe(200);
+      expect(listed.body.routers.map(router => [router.modelId, router.canEdit])).toEqual([
+        ['kilo-auto/custom/org/team', false],
+      ]);
+      expect(listed.body.canCreate).toBe(false);
+
+      expect((await list(`?organizationId=${organization.id.toUpperCase()}`)).status).toBe(200);
+      expect(
+        await errorOf(await listRouters(request(`?organizationId=${other.id}`)))
+      ).toMatchObject({ status: 403, body: { error: { code: 'forbidden' } } });
+      expect(await errorOf(await listRouters(request('?organizationId=not-a-uuid')))).toMatchObject(
+        { status: 400, body: { error: { code: 'invalid_request' } } }
+      );
     });
   });
 
@@ -939,7 +1432,6 @@ describe('/api/auto-routing/custom-routers', () => {
         },
       });
       expect(mockedGetPlatformMeasurements).not.toHaveBeenCalled();
-      expect(mockedRegister).not.toHaveBeenCalled();
       expect(await db.select().from(auto_routing_custom_routers)).toHaveLength(0);
     });
 
@@ -969,7 +1461,6 @@ describe('/api/auto-routing/custom-routers', () => {
 
       expect(created.status).toBe(400);
       expect(created.body).toMatchObject({ error: { code: 'invalid_request' } });
-      expect(mockedRegister).not.toHaveBeenCalled();
       expect(await db.select().from(auto_routing_custom_routers)).toHaveLength(0);
     });
 
@@ -985,7 +1476,6 @@ describe('/api/auto-routing/custom-routers', () => {
 
       expect(created.status).toBe(500);
       expect(created.body).toMatchObject({ error: { code: 'internal_error' } });
-      expect(mockedRegister).not.toHaveBeenCalled();
       expect(await db.select().from(auto_routing_custom_routers)).toHaveLength(0);
     });
 
@@ -996,7 +1486,8 @@ describe('/api/auto-routing/custom-routers', () => {
       );
 
       expect(created.status).toBe(201);
-      expect(mockedRegister).not.toHaveBeenCalled();
+      expect(mockedQuote).not.toHaveBeenCalled();
+      expect(mockedStart).not.toHaveBeenCalled();
     });
 
     test('preserves an unchanged link when its model disappears from measurements', async () => {
@@ -1043,7 +1534,6 @@ describe('/api/auto-routing/custom-routers', () => {
 
     test('persists an update that changes only the measurement link', async () => {
       await create(routerBody({ entries: [gateway(BYOK)], defaultEntryKey: `gateway:${BYOK}` }));
-      mockedRegister.mockClear();
       const entry = { ...gateway(BYOK), measuredAs: SONNET };
       const response = await updateRouter(
         request('/user/coding', {
@@ -1058,7 +1548,6 @@ describe('/api/auto-routing/custom-routers', () => {
       expect(summary.entries.map(item => item.entry)).toEqual([entry]);
       const [row] = await db.select().from(auto_routing_custom_routers);
       expect(row?.entries).toEqual([entry]);
-      expect(mockedRegister).not.toHaveBeenCalled();
     });
   });
   describe('validation and limits', () => {
@@ -1096,7 +1585,6 @@ describe('/api/auto-routing/custom-routers', () => {
 
       expect(created.status).toBe(400);
       expect(created.body).toMatchObject({ error: { code: 'invalid_request' } });
-      expect(mockedRegister).not.toHaveBeenCalled();
       expect(await db.select().from(auto_routing_custom_routers)).toHaveLength(0);
     });
 
@@ -1126,7 +1614,6 @@ describe('/api/auto-routing/custom-routers', () => {
         expect(created.status).toBe(400);
         expect(created.body).toMatchObject({ error: { code: 'invalid_request' } });
       }
-      expect(mockedRegister).not.toHaveBeenCalled();
       expect(await db.select().from(auto_routing_custom_routers)).toHaveLength(0);
     });
 
@@ -1134,7 +1621,6 @@ describe('/api/auto-routing/custom-routers', () => {
       'rejects a %s body over the byte limit',
       async route => {
         if (route === 'update') await create(routerBody());
-        mockedRegister.mockClear();
         const padding = 'x'.repeat(MAX_CUSTOM_ROUTER_BODY_BYTES + 1);
 
         const result =
@@ -1154,7 +1640,6 @@ describe('/api/auto-routing/custom-routers', () => {
             message: `Request body must be at most ${MAX_CUSTOM_ROUTER_BODY_BYTES} bytes`,
           },
         });
-        expect(mockedRegister).not.toHaveBeenCalled();
         const rows = await db.select().from(auto_routing_custom_routers);
         expect(rows.map(row => row.name)).toEqual(route === 'update' ? ['Coding'] : []);
       }
@@ -1225,7 +1710,6 @@ describe('/api/auto-routing/custom-routers', () => {
       expect(eleventh.body).toMatchObject({
         error: { code: 'invalid_request', message: expect.stringContaining('at most 10') },
       });
-      expect(mockedRegister).not.toHaveBeenCalled();
       expect(await db.select().from(auto_routing_custom_routers)).toHaveLength(10);
     });
 
@@ -1263,7 +1747,6 @@ describe('/api/auto-routing/custom-routers', () => {
       expect(entriesOnly.status).toBe(400);
       expect(defaultOutsidePool.status).toBe(400);
       expect(unknownModel.status).toBe(400);
-      expect(mockedRegister).not.toHaveBeenCalled();
       const moved = await updateRouter(
         request('/user/coding', {
           method: 'PATCH',
@@ -1279,7 +1762,6 @@ describe('/api/auto-routing/custom-routers', () => {
       expect(defaultOutsidePool.status).toBe(400);
       expect(unknownModel.status).toBe(400);
       expect(moved.status).toBe(200);
-      expect(mockedRegister).not.toHaveBeenCalled();
       const { router } = (await moved.json()) as CustomRouterResponse;
       expect(router.defaultEntryKey).toBe(customRouterEntryKey(gateway(FLASH)));
       expect(router.entries.map(entry => entry.key)).toEqual([
@@ -1322,7 +1804,8 @@ describe('/api/auto-routing/custom-routers', () => {
 
         expect(results.map(result => result.status).sort()).toEqual([201, 400]);
         // A save never admits platform benchmarks, so the losing save cannot have spent anything.
-        expect(mockedRegister).not.toHaveBeenCalled();
+        expect(mockedQuote).not.toHaveBeenCalled();
+        expect(mockedStart).not.toHaveBeenCalled();
         expect(await db.select().from(auto_routing_custom_routers)).toHaveLength(
           race === 'duplicate slug' ? 1 : 10
         );
@@ -1344,7 +1827,8 @@ describe('/api/auto-routing/custom-routers', () => {
 
       expect(results.map(result => result.status)).toEqual([200, 200]);
       // Neither racing save admitted platform benchmarks or requested an estimate.
-      expect(mockedRegister).not.toHaveBeenCalled();
+      expect(mockedQuote).not.toHaveBeenCalled();
+      expect(mockedStart).not.toHaveBeenCalled();
       const [row] = await db.select().from(auto_routing_custom_routers);
       expect(row).toMatchObject({
         name: 'Renamed',
@@ -1371,7 +1855,8 @@ describe('/api/auto-routing/custom-routers', () => {
         body: { error: { code: 'router_not_found' } },
       });
       // A delete previews and pauses the pool's request and never starts work.
-      expect(mockedRegister).not.toHaveBeenCalled();
+      expect(mockedQuote).not.toHaveBeenCalled();
+      expect(mockedStart).not.toHaveBeenCalled();
       expect(await db.select().from(auto_routing_custom_routers)).toHaveLength(0);
     });
   });
@@ -1543,6 +2028,7 @@ describe('/api/auto-routing/custom-routers', () => {
         baseRouter: 'efficient',
         entries,
         clientEvalEntryKeys: [gateway(BYOK), ready, stale, partial].map(customRouterEntryKey),
+        routerId: listed.body.routers[0]?.id,
       });
       expect(
         listed.body.routers[0]?.entries.map(entry => [
@@ -1601,7 +2087,8 @@ describe('/api/auto-routing/custom-routers', () => {
         { ...local, variants: ['think'] },
       ]);
       // A client entry is measured by the owner's CLI; the save never enrolls platform benchmarks.
-      expect(mockedRegister).not.toHaveBeenCalled();
+      expect(mockedQuote).not.toHaveBeenCalled();
+      expect(mockedStart).not.toHaveBeenCalled();
       expect(removed.status).toBe(200);
       const [row] = await db.select().from(auto_routing_custom_routers);
       expect(row?.entries).toEqual([gateway(SONNET)]);
@@ -1811,7 +2298,10 @@ describe('/api/auto-routing/custom-routers', () => {
     beforeEach(() => {
       // A Kilo admin outside the organization reaches the write only through
       // the shared staff guard; these tests start after it admitted them.
-      jest.mocked(requireStaffAuthorityForRequest).mockImplementation(async auth => auth);
+      jest.mocked(requireStaffAuthorityForRequest).mockImplementation(async (auth, params) => {
+        await params.authorize?.(auth.user);
+        return auth;
+      });
     });
 
     async function orgRouter() {
@@ -1830,25 +2320,18 @@ describe('/api/auto-routing/custom-routers', () => {
       );
     }
 
-    test('a Kilo admin outside the organization records the delete', async () => {
+    test('refuses a Kilo admin outside the organization and records no admin row', async () => {
       const organization = await orgRouter();
       const admin = await insertTestUser({ is_admin: true });
       signIn(admin);
 
-      expect((await deleteOrgRouter(organization.id)).status).toBe(204);
-      const rows = await db
-        .select()
-        .from(admin_action_audit_logs)
-        .where(eq(admin_action_audit_logs.actor_id, admin.id));
-      expect(rows).toEqual([
-        expect.objectContaining({
-          action: 'organization.custom_router.delete',
-          outcome: 'success',
-          target_type: 'organization',
-          target_id: organization.id,
-          metadata: { slug: 'team', heldRoles: [] },
-        }),
-      ]);
+      expect((await deleteOrgRouter(organization.id)).status).toBe(403);
+      expect(
+        await db
+          .select()
+          .from(admin_action_audit_logs)
+          .where(eq(admin_action_audit_logs.actor_id, admin.id))
+      ).toEqual([]);
     });
 
     test('an organization owner deleting its own router records no admin row', async () => {
@@ -1858,25 +2341,18 @@ describe('/api/auto-routing/custom-routers', () => {
       expect(await db.select().from(admin_action_audit_logs)).toEqual([]);
     });
 
-    test('a Kilo admin outside the organization records a failed delete with its status', async () => {
+    test('refuses a Kilo admin outside the organization on a missing delete', async () => {
       const organization = await createTestOrganization('Audited', user.id, 0);
       const admin = await insertTestUser({ is_admin: true });
       signIn(admin);
 
-      expect((await deleteOrgRouter(organization.id)).status).toBe(404);
-      const rows = await db
-        .select()
-        .from(admin_action_audit_logs)
-        .where(eq(admin_action_audit_logs.actor_id, admin.id));
-      expect(rows).toEqual([
-        expect.objectContaining({
-          action: 'organization.custom_router.delete',
-          outcome: 'failure',
-          target_type: 'organization',
-          target_id: organization.id,
-          metadata: { slug: 'team', heldRoles: [], errorCode: '404' },
-        }),
-      ]);
+      expect((await deleteOrgRouter(organization.id)).status).toBe(403);
+      expect(
+        await db
+          .select()
+          .from(admin_action_audit_logs)
+          .where(eq(admin_action_audit_logs.actor_id, admin.id))
+      ).toEqual([]);
     });
 
     test('an organization owner whose delete fails records no admin row', async () => {
@@ -1886,73 +2362,246 @@ describe('/api/auto-routing/custom-routers', () => {
       expect(await db.select().from(admin_action_audit_logs)).toEqual([]);
     });
 
-    test('a Kilo admin holding only a member role writes through the staff admission', async () => {
+    test('refuses a Kilo admin holding only a member role without calling the staff guard', async () => {
       const organization = await orgRouter();
       const admin = await insertTestUser({ is_admin: true });
       await addUserToOrganization(organization.id, admin.id, 'member');
       signIn(admin);
 
-      expect((await deleteOrgRouter(organization.id)).status).toBe(204);
-      expect(jest.mocked(requireStaffAuthorityForRequest)).toHaveBeenCalledTimes(1);
-      const rows = await db
-        .select()
-        .from(admin_action_audit_logs)
-        .where(eq(admin_action_audit_logs.actor_id, admin.id));
-      expect(rows).toEqual([
-        expect.objectContaining({
-          action: 'organization.custom_router.delete',
-          outcome: 'success',
-          metadata: { slug: 'team', heldRoles: ['member'] },
-        }),
-      ]);
+      const response = await deleteOrgRouter(organization.id);
+      expect(response.status).toBe(403);
+      await expect(response.json()).resolves.toMatchObject({
+        error: {
+          code: 'forbidden',
+          message:
+            'Only organization owners, admins, and billing managers can edit organization routers',
+        },
+      });
+      expect(jest.mocked(requireStaffAuthorityForRequest)).not.toHaveBeenCalled();
+      expect(
+        await db
+          .select()
+          .from(admin_action_audit_logs)
+          .where(eq(admin_action_audit_logs.actor_id, admin.id))
+      ).toEqual([]);
     });
 
-    test.each([
-      {
-        refusal: 'the staff guard refusal',
-        refuse: (params: Parameters<typeof requireStaffAuthorityForRequest>[1]) =>
-          staffStepUpRefusal(params, '/api/auto-routing/custom-routers'),
-        body: { stepUp: { actionClass: 'support_write' } },
-      },
-      {
-        refusal: 'the editor refusal when support policy denies the admission',
-        refuse: () => {
-          throw new TRPCError({
-            code: 'FORBIDDEN',
-            message: 'Explicit support access is required for this organization',
-          });
+    test('a Kilo admin holding only a member role keeps the router and records no admin row', async () => {
+      const organization = await orgRouter();
+      const admin = await insertTestUser({ is_admin: true });
+      await addUserToOrganization(organization.id, admin.id, 'member');
+      signIn(admin);
+
+      const response = await deleteOrgRouter(organization.id);
+
+      expect(response.status).toBe(403);
+      await expect(response.json()).resolves.toMatchObject({
+        error: {
+          code: 'forbidden',
+          message:
+            'Only organization owners, admins, and billing managers can edit organization routers',
         },
+      });
+      expect(await db.select().from(auto_routing_custom_routers)).toHaveLength(1);
+      expect(
+        await db
+          .select()
+          .from(admin_action_audit_logs)
+          .where(eq(admin_action_audit_logs.actor_id, admin.id))
+      ).toEqual([]);
+    });
+  });
+
+  describe('update validation work', () => {
+    test('skips the eligible catalog when an update adds no gateway entry', async () => {
+      const entries = [gateway(SONNET), gateway(FLASH)];
+      await create(
+        routerBody({
+          entries,
+          defaultEntryKey: customRouterEntryKey(gateway(SONNET)),
+        })
+      );
+      mockedGetEnhanced.mockClear();
+      const reordered = await updateRouter(
+        request('/user/coding', {
+          method: 'PATCH',
+          body: {
+            entries,
+            defaultEntryKey: customRouterEntryKey(gateway(SONNET)),
+          },
+        }),
+        params('user', 'coding')
+      );
+      const missing = await updateRouter(
+        request('/user/missing', {
+          method: 'PATCH',
+          body: { entries, defaultEntryKey: customRouterEntryKey(gateway(SONNET)) },
+        }),
+        params('user', 'missing')
+      );
+
+      expect(reordered.status).toBe(200);
+      expect(await errorOf(missing)).toMatchObject({
+        status: 404,
+        body: { error: { code: 'router_not_found' } },
+      });
+      expect(mockedGetEnhanced).not.toHaveBeenCalled();
+    });
+
+    test('rejects a measuredAs link on a platform-servable entry without a catalog build', async () => {
+      const entry = { ...gateway(SONNET), measuredAs: SONNET };
+      const created = await create(
+        routerBody({
+          slug: 'fresh',
+          entries: [entry],
+          defaultEntryKey: customRouterEntryKey(entry),
+        })
+      );
+      expect(created).toMatchObject({
+        status: 400,
         body: {
           error: {
-            code: 'forbidden',
-            message:
-              'Only organization owners, admins, and billing managers can edit organization routers',
+            code: 'invalid_request',
+            message: 'measuredAs is only for entries the platform cannot serve',
           },
         },
-      },
-    ])(
-      'a Kilo admin holding only a member role gets $refusal, keeps the router and records no admin row',
-      async ({ refuse, body }) => {
-        const organization = await orgRouter();
-        const admin = await insertTestUser({ is_admin: true });
-        await addUserToOrganization(organization.id, admin.id, 'member');
-        signIn(admin);
-        jest
-          .mocked(requireStaffAuthorityForRequest)
-          .mockImplementation(async (_auth, params) => refuse(params));
+      });
+      expect(mockedGetEnhanced).not.toHaveBeenCalled();
 
-        const response = await deleteOrgRouter(organization.id);
+      await create(routerBody());
+      mockedGetEnhanced.mockClear();
+      mockedGetPlatformMeasurements.mockClear();
 
-        expect(response.status).toBe(403);
-        await expect(response.json()).resolves.toMatchObject(body);
-        expect(await db.select().from(auto_routing_custom_routers)).toHaveLength(1);
-        expect(
-          await db
-            .select()
-            .from(admin_action_audit_logs)
-            .where(eq(admin_action_audit_logs.actor_id, admin.id))
-        ).toEqual([]);
-      }
-    );
+      const response = await updateRouter(
+        request('/user/coding', {
+          method: 'PATCH',
+          body: { entries: [entry], defaultEntryKey: customRouterEntryKey(entry) },
+        }),
+        params('user', 'coding')
+      );
+
+      expect(await errorOf(response)).toMatchObject({
+        status: 400,
+        body: {
+          error: {
+            code: 'invalid_request',
+            message: 'measuredAs is only for entries the platform cannot serve',
+          },
+        },
+      });
+      expect(mockedGetEnhanced).not.toHaveBeenCalled();
+      expect(mockedGetPlatformMeasurements).not.toHaveBeenCalled();
+    });
+
+    test('runs independent worker validations concurrently on create and update', async () => {
+      let inFlight = 0;
+      let maxInFlight = 0;
+      const observe = async <T>(value: T): Promise<T> => {
+        inFlight++;
+        maxInFlight = Math.max(maxInFlight, inFlight);
+        await new Promise(resolve => setImmediate(resolve));
+        inFlight--;
+        return value;
+      };
+      mockedBlocked.mockImplementation(async req => observe({ router: req.router, blocked: [] }));
+      mockedGetPlatformMeasurements.mockImplementation(async () =>
+        observe({
+          status: 200,
+          body: {
+            baseRouter: 'efficient',
+            models: [
+              { model: SONNET, variants: [null] },
+              { model: FLASH, variants: [null] },
+            ],
+          },
+        })
+      );
+      const linked = { ...gateway(BYOK), measuredAs: SONNET };
+      const added = gateway(FLASH);
+      const created = await create(
+        routerBody({
+          entries: [linked, added],
+          defaultEntryKey: customRouterEntryKey(added),
+        })
+      );
+      expect(created.status).toBe(201);
+      expect(maxInFlight).toBe(2);
+      maxInFlight = 0;
+      invalidatePlatformMeasurementsCache();
+
+      const relinked = { ...gateway(BYOK), measuredAs: FLASH };
+      const updated = await updateRouter(
+        request('/user/coding', {
+          method: 'PATCH',
+          body: {
+            entries: [relinked, added, gateway(SONNET)],
+            defaultEntryKey: customRouterEntryKey(added),
+          },
+        }),
+        params('user', 'coding')
+      );
+      expect(updated.status).toBe(200);
+      expect(maxInFlight).toBe(2);
+    });
+
+    test('revalidates gateway catalog eligibility without locks after a concurrent removal', async () => {
+      mockedGetEnhanced.mockResolvedValue({
+        data: [model(SONNET), model(DENIED)],
+      });
+      await create(
+        routerBody({
+          entries: [gateway(SONNET), gateway(DENIED)],
+          defaultEntryKey: customRouterEntryKey(gateway(SONNET)),
+        })
+      );
+
+      const catalogReady = Promise.withResolvers<void>();
+      const releaseCatalog = Promise.withResolvers<void>();
+      let catalogRequests = 0;
+      let ownerLock: Awaited<ReturnType<typeof probeOwnerLock>> | undefined;
+      let aliasLock: Awaited<ReturnType<typeof probeAliasPromotionLock>> | undefined;
+      mockedGetEnhanced.mockImplementation(async () => {
+        if (++catalogRequests === 1) {
+          catalogReady.resolve();
+          await releaseCatalog.promise;
+        } else {
+          ownerLock = await probeOwnerLock(user);
+          aliasLock = await probeAliasPromotionLock();
+        }
+        return { data: [model(SONNET), model(FLASH)] };
+      });
+
+      const reintroducing = updateRouter(
+        request('/user/coding', {
+          method: 'PATCH',
+          body: {
+            entries: [gateway(SONNET), gateway(DENIED), gateway(FLASH)],
+            defaultEntryKey: customRouterEntryKey(gateway(SONNET)),
+          },
+        }),
+        params('user', 'coding')
+      );
+      await catalogReady.promise;
+      const removal = await updateRouter(
+        request('/user/coding', {
+          method: 'PATCH',
+          body: {
+            entries: [gateway(SONNET)],
+            defaultEntryKey: customRouterEntryKey(gateway(SONNET)),
+          },
+        }),
+        params('user', 'coding')
+      );
+      expect(removal.status).toBe(200);
+      releaseCatalog.resolve();
+
+      const refused = await errorOf(await reintroducing);
+      expect(refused.status).toBe(400);
+      expect(refused.body).toMatchObject({ error: { code: 'invalid_request' } });
+      expect(ownerLock).toEqual({ free: true });
+      expect(aliasLock).toEqual({ free: true });
+      const [row] = await db.select().from(auto_routing_custom_routers);
+      expect(row?.entries).toEqual([gateway(SONNET)]);
+    });
   });
 });

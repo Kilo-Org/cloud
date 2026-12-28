@@ -3,7 +3,7 @@ import { captureException } from '@sentry/nextjs';
 import { sentryLogger } from '@kilocode/web-shared/lib/utils.server';
 import { verifyTurnstileJWT } from '@/lib/auth/verify-turnstile-jwt';
 import { getLowerDomainFromEmail } from '@kilocode/web-shared/lib/email-address';
-import { getAllUserProviders, getWorkOSOrganization } from '@/lib/user';
+import { getAllUserProviders } from '@/lib/user';
 import { resolveSsoAuthorityForDomain } from '@kilocode/web-shared/lib/organizations/organization-sso-policy';
 import {
   SignInDiscoveryRequestSchema,
@@ -14,6 +14,11 @@ import { isNewAccountEligibleForMagicLink } from '@/lib/auth/email-signin-eligib
 import { isEmailSignupDisabled } from '@/lib/auth/email-signup-switch';
 import { ProdNonSSOAuthProviders } from '@/lib/auth/provider-metadata';
 import { CLAUDE_SIGN_IN_CLIENT_ID } from '@kilocode/web-shared/lib/auth/claude/config';
+import { resolveSsoDiscoveryWorkosOrganization } from '@/lib/auth/sso-discovery-workos-fallback';
+import { isSameOriginSubmission } from '@/lib/auth/same-origin';
+import { BoundedJsonTooLargeError, readBoundedJson } from '@/lib/auth/bounded-json';
+
+const MAX_DISCOVERY_BODY_BYTES = 4 * 1024;
 
 const warnInSentry = sentryLogger('sso-organizations', 'warning');
 
@@ -38,13 +43,17 @@ function discoveryResponse(response: SignInDiscoveryResponse, init?: ResponseIni
 export async function POST(request: Request): Promise<NextResponse> {
   let userProviders: string[] | null = null;
 
+  if (!isSameOriginSubmission(request)) {
+    return NextResponse.json({ error: 'INVALID_ORIGIN' }, { status: 403 });
+  }
+
   try {
-    const turnstileResult = await verifyTurnstileJWT('sso-organizations');
+    const turnstileResult = await verifyTurnstileJWT('sso-organizations', 'discovery');
     if (!turnstileResult.success) {
       return turnstileResult.response;
     }
 
-    const body = await request.json().catch(() => undefined);
+    const body = await readBoundedJson(request, MAX_DISCOVERY_BODY_BYTES);
     const parsedRequest = SignInDiscoveryRequestSchema.safeParse(body);
     if (!parsedRequest.success) {
       return NextResponse.json({ error: 'Invalid email address.' }, { status: 400 });
@@ -64,7 +73,9 @@ export async function POST(request: Request): Promise<NextResponse> {
       userProviders = userProviderInfo.providers;
 
       // User already has WorkOS linked → enforce SSO via their linked domain
+      let checkedHostedDomain: string | null = null;
       if (userProviderInfo.workosHostedDomain) {
+        checkedHostedDomain = userProviderInfo.workosHostedDomain.trim().toLowerCase();
         const ssoResponse = await tryGetSSOResponse(userProviderInfo.workosHostedDomain);
         if (ssoResponse) return ssoResponse;
 
@@ -76,7 +87,7 @@ export async function POST(request: Request): Promise<NextResponse> {
       // Check if PRIMARY email domain has SSO configured → force WorkOS
       // This prevents SSO bypass via linked personal accounts (gmail, etc.)
       const primaryEmailDomain = getLowerDomainFromEmail(userProviderInfo.primaryEmail);
-      if (primaryEmailDomain) {
+      if (primaryEmailDomain && primaryEmailDomain !== checkedHostedDomain) {
         const ssoResponse = await tryGetSSOResponse(primaryEmailDomain);
         if (ssoResponse) {
           return ssoResponse;
@@ -116,6 +127,9 @@ export async function POST(request: Request): Promise<NextResponse> {
       ...(isEmailSignupDisabled() ? { emailSignupDisabled: true } : {}),
     });
   } catch (err: unknown) {
+    if (err instanceof BoundedJsonTooLargeError) {
+      return NextResponse.json({ error: 'PAYLOAD_TOO_LARGE' }, { status: 413 });
+    }
     warnInSentry('sso error');
     captureException(err, {
       tags: { source: 'sso/organizations' },
@@ -147,7 +161,11 @@ async function tryGetSSOResponse(domain: string): Promise<NextResponse | null> {
     );
   }
 
-  const organization = await getWorkOSOrganization(domain);
+  if (authority.workosOrganizationId && authority.workosOrganizationId.trim() !== '') {
+    return discoveryResponse({ kind: 'sso', organizationId: authority.workosOrganizationId });
+  }
+
+  const organization = await resolveSsoDiscoveryWorkosOrganization(domain);
   if (organization) {
     return discoveryResponse({ kind: 'sso', organizationId: organization.id });
   }

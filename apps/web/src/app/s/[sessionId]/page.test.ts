@@ -1,14 +1,10 @@
 import React from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { notFound } from 'next/navigation';
-import {
-  fetchSharedSessionMetadata,
-  fetchSharedSessionSnapshot,
-} from '@/lib/session-ingest-client';
+import { fetchSharedSession } from '@/lib/session-ingest-client';
 import SharedSessionPage from './page';
 
-const mockFetchSharedSessionMetadata = jest.mocked(fetchSharedSessionMetadata);
-const mockFetchSharedSessionSnapshot = jest.mocked(fetchSharedSessionSnapshot);
+const mockFetchSharedSession = jest.mocked(fetchSharedSession);
 const mockNotFound = jest.mocked(notFound);
 
 jest.mock('next/navigation', () => ({
@@ -21,8 +17,7 @@ jest.mock('@kilocode/web-shared/lib/constants', () => ({
   APP_URL: 'https://app.test.example.com',
 }));
 jest.mock('@/lib/session-ingest-client', () => ({
-  fetchSharedSessionMetadata: jest.fn(),
-  fetchSharedSessionSnapshot: jest.fn(),
+  fetchSharedSession: jest.fn(),
 }));
 jest.mock('@/components/AnimatedLogo', () => ({ AnimatedLogo: () => null }));
 jest.mock('@/app/share/[shareId]/open-in-cli-button', () => ({
@@ -53,36 +48,53 @@ jest.mock('./shared-session-date', () => ({
 
 describe('SharedSessionPage', () => {
   beforeEach(() => {
-    mockFetchSharedSessionMetadata.mockReset();
-    mockFetchSharedSessionSnapshot.mockReset();
+    mockFetchSharedSession.mockReset();
     mockNotFound.mockClear();
   });
 
   it('renders metadata, transcript, and keeps the share token in generated links', async () => {
     const shareToken = 'eyJhbGciOiJIUzI1NiJ9.share.token';
-    mockFetchSharedSessionMetadata.mockResolvedValue({
-      title: 'A shared session',
-      ownerName: 'Ada Lovelace',
-      gitUrl: 'https://github.com/owner/repo.git',
-      gitBranch: 'main',
-      createdAt: '2026-08-19T12:00:00.000Z',
-    });
-    mockFetchSharedSessionSnapshot.mockResolvedValue({
-      info: { id: 'ses_1' },
+    mockFetchSharedSession.mockResolvedValue({
+      metadata: {
+        title: 'A shared session',
+        ownerName: 'Ada Lovelace',
+        gitUrl: 'https://github.com/owner/repo.git',
+        gitBranch: 'main',
+        createdAt: '2026-08-19T12:00:00.000Z',
+      },
       messages: [
         {
-          info: { id: 'msg_1', role: 'user', time: { created: 1 } },
-          parts: [{ id: 'p1', type: 'text', text: 'hello' }],
+          info: {
+            id: 'msg_1',
+            sessionID: 'ses_1',
+            role: 'user',
+            time: { created: 1 },
+            agent: 'build',
+            model: { providerID: 'anthropic', modelID: 'claude' },
+          },
+          parts: [
+            {
+              id: 'prt_1',
+              sessionID: 'ses_1',
+              messageID: 'msg_1',
+              type: 'text',
+              text: 'hello',
+            },
+          ],
         },
       ],
+      transcriptUnavailable: false,
+      nextCursor: null,
+      hasMore: false,
+      olderMessageCount: 0,
     });
 
     const html = renderToStaticMarkup(
       await SharedSessionPage({ params: Promise.resolve({ sessionId: shareToken }) })
     );
 
-    expect(mockFetchSharedSessionMetadata).toHaveBeenCalledWith(shareToken);
-    expect(mockFetchSharedSessionSnapshot).toHaveBeenCalledWith(shareToken);
+    expect(mockFetchSharedSession).toHaveBeenCalledTimes(1);
+    expect(mockFetchSharedSession).toHaveBeenCalledWith(shareToken);
     expect(html).toContain('Shared by Ada Lovelace');
     expect(html).toContain('ph-no-capture');
     expect(html).toContain('A shared session');
@@ -100,16 +112,19 @@ describe('SharedSessionPage', () => {
 
   it('falls back to a shared-by heading when the session has no title', async () => {
     const shareToken = 'untitled.share.token';
-    mockFetchSharedSessionMetadata.mockResolvedValue({
-      title: null,
-      ownerName: 'Grace Hopper',
-      gitUrl: null,
-      gitBranch: null,
-      createdAt: null,
-    });
-    mockFetchSharedSessionSnapshot.mockResolvedValue({
-      info: { id: 'ses_2' },
+    mockFetchSharedSession.mockResolvedValue({
+      metadata: {
+        title: null,
+        ownerName: 'Grace Hopper',
+        gitUrl: null,
+        gitBranch: null,
+        createdAt: null,
+      },
       messages: [],
+      transcriptUnavailable: false,
+      nextCursor: null,
+      hasMore: false,
+      olderMessageCount: 0,
     });
 
     const html = renderToStaticMarkup(
@@ -122,16 +137,22 @@ describe('SharedSessionPage', () => {
     expect(html).toContain('data-unavailable="false"');
   });
 
-  it('marks the transcript unavailable when the snapshot fetch fails', async () => {
+  it('marks the transcript unavailable when the snapshot cannot be read', async () => {
     const shareToken = 'snapshot.failure.token';
-    mockFetchSharedSessionMetadata.mockResolvedValue({
-      title: 'Still reachable',
-      ownerName: 'Ada Lovelace',
-      gitUrl: null,
-      gitBranch: null,
-      createdAt: null,
+    mockFetchSharedSession.mockResolvedValue({
+      metadata: {
+        title: 'Still reachable',
+        ownerName: 'Ada Lovelace',
+        gitUrl: null,
+        gitBranch: null,
+        createdAt: null,
+      },
+      messages: [],
+      transcriptUnavailable: true,
+      nextCursor: null,
+      hasMore: false,
+      olderMessageCount: 0,
     });
-    mockFetchSharedSessionSnapshot.mockRejectedValue(new Error('Session ingest snapshot failed'));
 
     const html = renderToStaticMarkup(
       await SharedSessionPage({ params: Promise.resolve({ sessionId: shareToken }) })
@@ -144,14 +165,20 @@ describe('SharedSessionPage', () => {
 
   it('decodes a percent-encoded stored branch in the header', async () => {
     const shareToken = 'encoded.branch.token';
-    mockFetchSharedSessionMetadata.mockResolvedValue({
-      title: 'Encoded branch',
-      ownerName: 'Ada Lovelace',
-      gitUrl: null,
-      gitBranch: 'fix/%E8%AB%8B%E6%B1%82%E6%9B%B8',
-      createdAt: null,
+    mockFetchSharedSession.mockResolvedValue({
+      metadata: {
+        title: 'Encoded branch',
+        ownerName: 'Ada Lovelace',
+        gitUrl: null,
+        gitBranch: 'fix/%E8%AB%8B%E6%B1%82%E6%9B%B8',
+        createdAt: null,
+      },
+      messages: [],
+      transcriptUnavailable: false,
+      nextCursor: null,
+      hasMore: false,
+      olderMessageCount: 0,
     });
-    mockFetchSharedSessionSnapshot.mockResolvedValue({ info: { id: 'ses_3' }, messages: [] });
 
     const html = renderToStaticMarkup(
       await SharedSessionPage({ params: Promise.resolve({ sessionId: shareToken }) })
@@ -163,14 +190,20 @@ describe('SharedSessionPage', () => {
 
   it('paints a plain branch unchanged', async () => {
     const shareToken = 'plain.branch.token';
-    mockFetchSharedSessionMetadata.mockResolvedValue({
-      title: 'Plain branch',
-      ownerName: 'Ada Lovelace',
-      gitUrl: null,
-      gitBranch: 'fix/plain-branch',
-      createdAt: null,
+    mockFetchSharedSession.mockResolvedValue({
+      metadata: {
+        title: 'Plain branch',
+        ownerName: 'Ada Lovelace',
+        gitUrl: null,
+        gitBranch: 'fix/plain-branch',
+        createdAt: null,
+      },
+      messages: [],
+      transcriptUnavailable: false,
+      nextCursor: null,
+      hasMore: false,
+      olderMessageCount: 0,
     });
-    mockFetchSharedSessionSnapshot.mockResolvedValue({ info: { id: 'ses_4' }, messages: [] });
 
     const html = renderToStaticMarkup(
       await SharedSessionPage({ params: Promise.resolve({ sessionId: shareToken }) })
@@ -181,14 +214,20 @@ describe('SharedSessionPage', () => {
 
   it('paints a malformed branch verbatim without throwing', async () => {
     const shareToken = 'malformed.branch.token';
-    mockFetchSharedSessionMetadata.mockResolvedValue({
-      title: 'Malformed branch',
-      ownerName: 'Ada Lovelace',
-      gitUrl: null,
-      gitBranch: 'fix/100%',
-      createdAt: null,
+    mockFetchSharedSession.mockResolvedValue({
+      metadata: {
+        title: 'Malformed branch',
+        ownerName: 'Ada Lovelace',
+        gitUrl: null,
+        gitBranch: 'fix/100%',
+        createdAt: null,
+      },
+      messages: [],
+      transcriptUnavailable: false,
+      nextCursor: null,
+      hasMore: false,
+      olderMessageCount: 0,
     });
-    mockFetchSharedSessionSnapshot.mockResolvedValue({ info: { id: 'ses_5' }, messages: [] });
 
     const html = renderToStaticMarkup(
       await SharedSessionPage({ params: Promise.resolve({ sessionId: shareToken }) })
@@ -197,16 +236,39 @@ describe('SharedSessionPage', () => {
     expect(html).toContain('fix/100%');
   });
 
-  it('uses not-found behavior when metadata cannot be resolved', async () => {
+  it('renders the full nested repository path for GitLab subgroups', async () => {
+    const shareToken = 'nested.repo.token';
+    mockFetchSharedSession.mockResolvedValue({
+      metadata: {
+        title: 'Nested repository',
+        ownerName: 'Ada Lovelace',
+        gitUrl: 'https://gitlab.com/group/subgroup/repo.git',
+        gitBranch: null,
+        createdAt: null,
+      },
+      messages: [],
+      transcriptUnavailable: false,
+      nextCursor: null,
+      hasMore: false,
+      olderMessageCount: 0,
+    });
+
+    const html = renderToStaticMarkup(
+      await SharedSessionPage({ params: Promise.resolve({ sessionId: shareToken }) })
+    );
+
+    expect(html).toContain('group/subgroup/repo');
+  });
+
+  it('uses not-found behavior when the share cannot be resolved', async () => {
     const shareToken = 'rejected.share.token';
-    mockFetchSharedSessionMetadata.mockResolvedValue(null);
-    mockFetchSharedSessionSnapshot.mockResolvedValue(null);
+    mockFetchSharedSession.mockResolvedValue(null);
 
     await expect(
       SharedSessionPage({ params: Promise.resolve({ sessionId: shareToken }) })
     ).rejects.toThrow('NEXT_NOT_FOUND');
 
-    expect(mockFetchSharedSessionMetadata).toHaveBeenCalledWith(shareToken);
+    expect(mockFetchSharedSession).toHaveBeenCalledWith(shareToken);
     expect(mockNotFound).toHaveBeenCalledTimes(1);
   });
 });

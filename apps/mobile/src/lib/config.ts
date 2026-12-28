@@ -1,3 +1,4 @@
+import { KILO_MCP_PUBLIC_ORIGIN } from '@kilocode/uts-contracts';
 import expoConstants from 'expo-constants';
 import { type ENV_KEYS, type OPTIONAL_ENV_KEYS } from './env-keys';
 import {
@@ -42,11 +43,9 @@ export const POSTHOG_API_KEY: string = required('posthogApiKey');
 // KILO_MCP_URL (the device build points at the local stack) overrides it; one
 // that is neither production nor given a value leaves the key undefined, which
 // hides the whole feature.
-const KILO_MCP_URL_PRODUCTION = 'https://mcp.kiloapps.io';
-
 export const KILO_MCP_URL: string | undefined =
   optional('kiloMcpUrl') ??
-  (extra?.isProductionBuild === true ? KILO_MCP_URL_PRODUCTION : undefined);
+  (extra?.isProductionBuild === true ? KILO_MCP_PUBLIC_ORIGIN : undefined);
 // The native remote preview requires a development bundle and an explicit relay.
 export const SESSION_SYNC_URL: string | undefined = __DEV__
   ? process.env.EXPO_PUBLIC_SESSION_SYNC_URL

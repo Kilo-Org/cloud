@@ -1,22 +1,37 @@
 import {
-  MIGRATION_RUN_GRANT,
   STS_ENVIRONMENTS,
+  VERCEL_ISSUER_PREFIX,
   type StsEnvironment,
   type StsScopeRegistry,
 } from '@kilocode/sts-contracts';
 import { parse } from 'yaml';
-import { DEPLOY_TOKEN_ACCOUNT_MAX_OUTSTANDING, type CloudflareDeployPins } from '../constants';
-import { sha256Base64Url } from '../crypto/hash';
+import { z } from 'zod';
 import {
+  CLOUDFLARE_DEPLOY_PERMISSION_GROUPS,
+  CLOUDFLARE_DEPLOY_PINS,
+  CLOUDFLARE_PRODUCTION_ZONES,
+  DEPLOY_TOKEN_ACCOUNT_MAX_OUTSTANDING,
+  FLY_OIDC_ISSUER_PREFIX,
+  GCP_OIDC_ISSUER,
+  GITHUB_OIDC_ISSUER,
+  type CloudflareDeployPins,
+} from '../constants';
+import { sha256Base64Url } from '../crypto/hash';
+import { deployGrantSnapshotKey } from '../deploy-tokens/grant-coverage';
+import { resolveCloudflareCatalogReferences } from './resolve-cloudflare-catalog.mjs';
+import {
+  BOUNCER_PLAN_WORKLOAD,
+  CLOUDFLARE_DEPLOY_GRANT,
+  CloudflareDeployGrantSchema,
+  DB_MIGRATION_LEASE_GRANT,
+  GITHUB_APP_TOKEN_GRANT,
   PolicySchema,
-  RegistrationSchema,
+  bundleFolder,
   cloudflareDeployGrant,
   effectivePolicy,
-  holdsMigrationRun,
-  isLeaseDynamicGrant,
-  isRegistrationDocument,
   policyFileProblems,
-  vercelEnvironmentKey,
+  rawIssuerForPolicyDocument,
+  reservedScriptTagIndex,
   type DynamicGrant,
   type Policy,
 } from './schema';
@@ -35,55 +50,160 @@ export type PolicySnapshotEntry = {
   audiences?: string[];
   scopes?: string[];
   /**
-   * One `<grant>:<maxTtlSeconds>:<defaultTtlSeconds>:<maxActive>` per lease grant, and one
-   * `cloudflare-deploy:<permissionSet>:<ttlSeconds>:<maxActive>:<maxPerHour>:<groups>:<zones>` with
-   * the first 8 characters of each sorted id, so a changed group or zone shows, followed by
-   * `:run<maxPerRun>` when the grant sets it. Absent when the policy has none, so the snapshot and
-   * its hash stay what a reader without leases expects (a rollback to it then parses the stored
-   * snapshot).
+   * One key per dynamic grant:
+   * - `db-migration-lease:<target>:<ttlSeconds>:run<maxPerRun>:hour<maxPerHour>`, followed by
+   *   `:defaultTimeout<ms>` and `:maxTimeout<ms>` when the grant sets them;
+   * - `github-app-token:<installation>:<maxPerHour>:<repositories>:<permissions>`, with
+   *   `+`-joined, sorted repository names and `+`-joined, sorted `name:level` permission pairs,
+   *   followed by `:run<maxPerRun>` when the grant sets it;
+   * - `cloudflare-deploy:<permissionSet>:<ttlSeconds>:<maxActive>:<maxPerHour>:<groups>:<zones>:<scripts>:<routes>`
+   *   with `<groups>` as a JSON array of sorted `[id, scope, name]` tuples (sorted by id), then the
+   *   sorted zone ids, then the sorted
+   *   `intendedScripts` and `intendedRoutes` as JSON arrays, followed by `:run<maxPerRun>` when the
+   *   grant sets it, `:tags:<json>` (`[worker, tag]` pairs sorted by worker) when it maps
+   *   `scriptTags`, `:allScripts` when it allows all scripts, then
+   *   `:routesByScript:<json>` and `:groupsByScript:<json>` when those narrow routes or groups per
+   *   script. Every field that changes what the policy grants or reviews moves the hash.
+   * Absent when the policy has none, so the snapshot and its hash stay what a reader without
+   * dynamic grants expects (a rollback to it then parses the stored snapshot).
    */
   dynamic?: string[];
 };
 
 function dynamicKey(entry: DynamicGrant): string {
-  if (isLeaseDynamicGrant(entry)) {
-    return `${entry.grant}:${entry.maxTtlSeconds}:${entry.defaultTtlSeconds}:${entry.maxActive}`;
+  if (entry.grant === DB_MIGRATION_LEASE_GRANT) {
+    const defaultTimeout =
+      entry.defaultStatementTimeoutMs === undefined
+        ? ''
+        : `:defaultTimeout${entry.defaultStatementTimeoutMs}`;
+    const maxTimeout =
+      entry.maxStatementTimeoutMs === undefined ? '' : `:maxTimeout${entry.maxStatementTimeoutMs}`;
+    return `${entry.grant}:${entry.target}:${entry.ttlSeconds}:run${entry.maxPerRun}:hour${entry.maxPerHour}${defaultTimeout}${maxTimeout}`;
   }
-  if (entry.grant === MIGRATION_RUN_GRANT) return entry.grant;
-  const short = (ids: string[]) =>
-    [...ids]
+  if (entry.grant === GITHUB_APP_TOKEN_GRANT) {
+    const repositories = [...entry.repositories].sort().join('+');
+    const permissions = Object.entries(entry.permissions)
+      .map(([name, level]) => `${name}:${level}`)
       .sort()
-      .map(id => id.slice(0, 8))
       .join('+');
-  const groups = short(entry.permissionGroups.map(group => group.id));
-  const perRun = entry.maxPerRun === undefined ? '' : `:run${entry.maxPerRun}`;
-  return `${entry.grant}:${entry.permissionSet}:${entry.ttlSeconds}:${entry.maxActive}:${entry.maxPerHour}:${groups}:${short(entry.zones)}${perRun}`;
+    const perRun = entry.maxPerRun === undefined ? '' : `:run${entry.maxPerRun}`;
+    return `${entry.grant}:${entry.installation}:${entry.maxPerHour}:${repositories}:${permissions}${perRun}`;
+  }
+  // The full canonical grant: an id swap, a renamed group, a scope or zone change and the review
+  // lists all change what the policy grants or checks, so each moves the hash.
+  return deployGrantSnapshotKey(entry);
 }
 
+/** The verified token claims that select a policy without parsing every sibling policy. */
+export type IssuerClaims = {
+  sub?: string | null;
+  org_id?: string | null;
+  app_id?: string | null;
+  owner_id?: string | null;
+  project_id?: string | null;
+  repository_owner_id?: string | null;
+  repository_id?: string | null;
+  environment?: string | null;
+  /**
+   * Undefined when the token has no `job_workflow_ref`, so a `directWorkflow` policy can fall
+   * back to `workflow_ref`; null when the claim is present but not a string.
+   */
+  job_workflow_ref?: string | null;
+  workflow_ref?: string | null;
+};
+
 /**
- * The loaded policies. The refresher uses the environment-wide view; Vercel staging requests use
- * the narrower view for the verified deployment target. `all` returns the files as written, for
- * identity matching only. A registration is absent from every read except `registered`.
+ * The loaded policies, each environment's view as STS applies it. `all` returns the files as
+ * written, for identity matching only.
  */
 export type PolicyIndex = {
   all(): Policy[];
   forEnvironment(environment: StsEnvironment): Policy[];
+  /**
+   * The parsed policies (as written, before environment merging) whose identity names
+   * `issuer`. On the lazy shipped index only matching files are validated.
+   */
+  byIssuer(issuer: string): Policy[];
+  /** Whether any raw policy document names `issuer`; never parses a policy file. */
+  hasIssuer(issuer: string): boolean;
+  /**
+   * The parsed policies whose raw identity bindings match the verified token claims. Only the
+   * candidate file(s) are validated, never every policy sharing the issuer.
+   */
+  byIssuerClaims(issuer: string, claims: IssuerClaims): Policy[];
+  /** Whether any raw policy document binds this GitHub repository pair. Never parses a file. */
+  matchedGithubRepository(repositoryOwnerId: string, repositoryId: string): boolean;
   has(workload: string): boolean;
-  get(environment: StsEnvironment, workload: string, vercelTarget?: string): Policy | null;
+  get(environment: StsEnvironment, workload: string): Policy | null;
   snapshot(environment: StsEnvironment): PolicySnapshotEntry[];
   aliasApprovals(environment: StsEnvironment): readonly string[];
   hash(environment: StsEnvironment): Promise<string>;
-  /** Hash of the secret grants for a workload or one of its Vercel targets. */
-  workloadHash(
-    environment: StsEnvironment,
-    workload: string,
-    vercelTarget?: string
-  ): Promise<string>;
-  registered(): readonly string[];
+  /** Source folder and hash of the secret grants for a workload. */
+  workloadHash(environment: StsEnvironment, workload: string): Promise<string>;
 };
 
-// Bundles sealed before strict interpolation handling must go through projection, not the fast path.
-const BUNDLE_POLICY_VERSION = 1;
+// Bundles sealed before strict interpolation handling, or before an approved alias blocked the
+// same-name `/shared` fallback, must go through projection rather than the fast path. A bump
+// re-projects every stored bundle on its next read even when its policy file did not change.
+const BUNDLE_POLICY_VERSION = 2;
+
+/** Precomputed token-grant membership for one effective policy: one set per list, built once. */
+export type PolicyMembershipSets = {
+  audiences: ReadonlySet<string>;
+  scopes: ReadonlySet<string>;
+};
+
+const membershipSetsByPolicy = new WeakMap<Policy, PolicyMembershipSets>();
+
+/**
+ * The membership sets of `policy`, built once per policy object. Each environment view caches its
+ * effective policies (`viewOf` below) and precomputes these sets when the view is built, so a
+ * mint reuses them instead of allocating two sets per call; the signer still re-validates every
+ * requested token against them on each mint.
+ */
+export function policyMembershipSets(policy: Policy): PolicyMembershipSets {
+  let sets = membershipSetsByPolicy.get(policy);
+  if (sets === undefined) {
+    sets = { audiences: new Set(policy.audiences), scopes: new Set(policy.scopes) };
+    membershipSetsByPolicy.set(policy, sets);
+  }
+  return sets;
+}
+
+/** Prefix kept outside the digest so BundleDO can verify the source even across policy edits. */
+export function bundlePolicyHashPrefix(policy: Policy): string {
+  return `${bundleFolder(policy).path}:`;
+}
+
+/**
+ * The prefix of a group-bearing bundle's policy hash: the group tag sits before the legacy own
+ * folder prefix, so a reader that knows only the legacy prefix refuses the row before it
+ * decrypts anything and refills instead. Null for a policy without the opt-in.
+ */
+export function groupedBundlePolicyHashPrefix(policy: Policy): string | null {
+  return policy.sharedFolder === undefined
+    ? null
+    : `group:${policy.sharedFolder}:${bundleFolder(policy).path}:`;
+}
+
+/** The policy hash a payload containing a group-derived value carries. */
+export function taggedGroupBundlePolicyHash(policy: Policy, untaggedPolicyHash: string): string {
+  const prefix = groupedBundlePolicyHashPrefix(policy);
+  if (prefix === null) return untaggedPolicyHash;
+  const digest = untaggedPolicyHash.slice(bundlePolicyHashPrefix(policy).length);
+  return `${prefix}${digest}`;
+}
+
+/**
+ * Whether a stored policy hash belongs to this policy: a legacy own-folder hash, or a
+ * group-tagged hash for the policy's current group. A tagged hash for any other group, and a
+ * tagged hash once the opt-in is gone, do not match.
+ */
+export function hasBundlePolicyPrefix(policy: Policy, policyHash: string): boolean {
+  if (policyHash.startsWith(bundlePolicyHashPrefix(policy))) return true;
+  const grouped = groupedBundlePolicyHashPrefix(policy);
+  return grouped !== null && policyHash.startsWith(grouped);
+}
 
 function sortedList(values: readonly string[] | undefined): string {
   return [...(values ?? [])].sort().join(',');
@@ -96,13 +216,39 @@ function sortedAliases(aliases: Policy['aliases']): string[] | undefined {
     .sort();
 }
 
-function canonicalIdentity(policy: Policy): string {
+const identityDigests = new WeakMap<Policy, string>();
+const mintIdentityDigests = new WeakMap<Policy, string>();
+
+export async function policyIdentityDigest(policy: Policy): Promise<string> {
+  const cached = identityDigests.get(policy);
+  if (cached !== undefined) return cached;
+  const digest = await sha256Base64Url(canonicalIdentity(policy, false));
+  identityDigests.set(policy, digest);
+  return digest;
+}
+
+/**
+ * Service-token mint-fence digest: includes `requireRefProtected` so tightening protected-ref
+ * enforcement immediately fences draining HTTP isolates on `TokenSignerDO.mint`, while leaving
+ * `policyIdentityDigest` stable for live deploy-token / GitHub-app sweeps.
+ */
+export async function mintPolicyIdentityDigest(policy: Policy): Promise<string> {
+  const cached = mintIdentityDigests.get(policy);
+  if (cached !== undefined) return cached;
+  const digest = await sha256Base64Url(canonicalIdentity(policy, true));
+  mintIdentityDigests.set(policy, digest);
+  return digest;
+}
+
+function canonicalIdentity(policy: Policy, includeRequireRefProtected = false): string {
   const identity = policy.identity;
   switch (identity.kind) {
     case 'worker-binding':
       return 'worker-binding';
     case 'fly-oidc':
       return `fly-oidc|${identity.org}|${identity.orgId}|${identity.app}|${identity.appId}`;
+    case 'gcp-oidc':
+      return `gcp-oidc|${identity.serviceAccountEmail}|${identity.subject}`;
     case 'github-oidc': {
       const overrides =
         identity.jobWorkflowEvents === undefined
@@ -115,10 +261,64 @@ function canonicalIdentity(policy: Policy): string {
         identity.repoContextRef === undefined
           ? ''
           : `|repo-context-ref:${identity.repoContextRef.callerWorkflowRef}`;
-      return `github-oidc|${identity.repository}|${identity.repositoryId}|${identity.repositoryOwnerId}|${identity.environment ?? ''}|${sortedList(identity.refs)}|${sortedList(identity.jobWorkflowRefs)}|${sortedList(identity.events)}${identity.legacySubject === true ? '|legacy-subject' : ''}${repoContextRef}${overrides}`;
+      const callerWorkflowRefs =
+        identity.callerWorkflowRefs === undefined
+          ? ''
+          : `|caller-workflows:${sortedList(identity.callerWorkflowRefs)}`;
+      // `requireRefProtected` is omitted from `policyIdentityDigest` so tightening it does not
+      // revoke live deploy tokens on DeployTokenDO's sweep, but included in `mintPolicyIdentityDigest`
+      // so TokenSignerDO fences draining isolates against a protected-ref tightening.
+      const refProtected =
+        includeRequireRefProtected && identity.requireRefProtected === true ? '|ref-protected' : '';
+      return `github-oidc|${identity.repository}|${identity.repositoryId}|${identity.repositoryOwnerId}|${identity.environment ?? ''}|${sortedList(identity.refs)}|${sortedList(identity.jobWorkflowRefs)}|${sortedList(identity.events)}${identity.legacySubject === true ? '|legacy-subject' : ''}${identity.directWorkflow === true ? '|direct-workflow' : ''}${refProtected}${repoContextRef}${callerWorkflowRefs}${overrides}`;
     }
     case 'vercel-oidc':
-      return `vercel-oidc|${identity.teamSlug}|${identity.teamId}|${identity.projectId}|${identity.projectName}|${sortedList(identity.environments.map(vercelEnvironmentKey))}`;
+      return `vercel-oidc|${identity.teamSlug}|${identity.teamId}|${identity.projectId}|${identity.projectName}|${sortedList(identity.environments)}`;
+  }
+}
+
+/** The one binding-key formatter shared by parsed and raw policy loading paths. */
+function bindingKeysFor(identity: object): string[] | null {
+  const text = (key: string): string | null => {
+    const value: unknown = Reflect.get(identity, key);
+    return typeof value === 'string' ? value : null;
+  };
+  switch (text('kind')) {
+    case 'worker-binding':
+      return [];
+    case 'fly-oidc': {
+      const orgId = text('orgId');
+      const appId = text('appId');
+      return orgId !== null && appId !== null ? [`fly-oidc|${orgId}|${appId}`] : null;
+    }
+    case 'gcp-oidc': {
+      const subject = text('subject');
+      return subject !== null ? [`gcp-oidc|${subject}`] : null;
+    }
+    case 'github-oidc': {
+      const ownerId = text('repositoryOwnerId');
+      const repoId = text('repositoryId');
+      const envRaw: unknown = Reflect.get(identity, 'environment');
+      const env = envRaw === undefined ? '' : typeof envRaw === 'string' ? envRaw : null;
+      const workflowsRaw: unknown = Reflect.get(identity, 'jobWorkflowRefs');
+      if (
+        ownerId === null ||
+        repoId === null ||
+        env === null ||
+        !Array.isArray(workflowsRaw) ||
+        !workflowsRaw.every((item): item is string => typeof item === 'string')
+      ) {
+        return null;
+      }
+      return workflowsRaw.map(workflow => `github-oidc|${ownerId}|${repoId}|${env}|${workflow}`);
+    }
+    case 'vercel-oidc': {
+      const teamId = text('teamId');
+      const projectId = text('projectId');
+      return teamId !== null && projectId !== null ? [`vercel-oidc|${teamId}|${projectId}`] : null;
+    }
+    default:
+      return null;
   }
 }
 
@@ -128,33 +328,7 @@ function canonicalIdentity(policy: Policy): string {
  * policies share a repository, each for its own environment and workflows.
  */
 function bindingKeys(policy: Policy): string[] {
-  const identity = policy.identity;
-  switch (identity.kind) {
-    case 'worker-binding':
-      return [];
-    case 'fly-oidc':
-      return [`fly-oidc|${identity.orgId}|${identity.appId}`];
-    case 'github-oidc':
-      return identity.jobWorkflowRefs.map(
-        workflow =>
-          `github-oidc|${identity.repositoryOwnerId}|${identity.repositoryId}|${identity.environment ?? ''}|${workflow}`
-      );
-    case 'vercel-oidc':
-      return [`vercel-oidc|${identity.teamId}|${identity.projectId}`];
-  }
-}
-
-/**
- * The workflow files a policy's GitHub identity names, whatever its GitHub environment. A
- * trigger-only policy's files belong to it alone (README "Migration run attestation"): no other
- * policy, in any environment, may name one, so no token of that workflow file opens anything else.
- */
-function workflowKeys(policy: Policy): string[] {
-  const identity = policy.identity;
-  if (identity.kind !== 'github-oidc') return [];
-  return identity.jobWorkflowRefs.map(
-    workflow => `${identity.repositoryOwnerId}|${identity.repositoryId}|${workflow}`
-  );
+  return bindingKeysFor(policy.identity) ?? [];
 }
 
 /**
@@ -162,38 +336,271 @@ function workflowKeys(policy: Policy): string[] {
  * Cloudflare permission groups and zones deploy grants are checked against (default
  * `CLOUDFLARE_DEPLOY_PINS`); tests pass their own.
  */
+export function parsePolicySources(sources: Record<string, string>): Record<string, unknown> {
+  const documents: Record<string, unknown> = {};
+  for (const [file, source] of Object.entries(sources)) {
+    try {
+      const document = parse(source) as unknown;
+      resolveCloudflareCatalogReferences(document, {
+        permissionGroups: CLOUDFLARE_DEPLOY_PERMISSION_GROUPS,
+        productionZones: CLOUDFLARE_PRODUCTION_ZONES,
+      });
+      documents[file] = document;
+    } catch (error) {
+      const detail = error instanceof Error ? error.message : 'unknown parse error';
+      throw new Error(`${file} is not valid YAML: ${detail}`);
+    }
+  }
+  return documents;
+}
+
 export function loadPolicies(
   sources: Record<string, string>,
   options: {
     scopeRegistry?: StsScopeRegistry;
     cloudflareDeployPins?: CloudflareDeployPins;
+    /** Validate every file (and the cross-file checks) at construction, as before. */
+    lazy?: boolean;
   } = {}
 ): PolicyIndex {
-  const policies: Policy[] = [];
-  const registered: string[] = [];
-  for (const [file, source] of Object.entries(sources)) {
-    let document: unknown;
-    try {
-      document = parse(source);
-    } catch (error) {
-      const detail = error instanceof Error ? error.message : 'unknown parse error';
-      throw new Error(`${file} is not valid YAML: ${detail}`);
-    }
-    if (isRegistrationDocument(document)) {
-      const registration = RegistrationSchema.safeParse(document);
-      if (!registration.success) {
+  return loadPolicyDocuments(parsePolicySources(sources), options);
+}
+
+function rawString(record: object, key: string): string | null {
+  const value: unknown = Reflect.get(record, key);
+  return typeof value === 'string' ? value : null;
+}
+
+/**
+ * Extracts identity binding keys directly from a raw policy document without Zod parsing.
+ * Returns `null` when the identity block is structurally malformed so the caller falls back
+ * to full per-file schema parsing and fails closed.
+ */
+function rawBindingKeys(document: object): string[] | null {
+  const identity: unknown = Reflect.get(document, 'identity');
+  if (typeof identity !== 'object' || identity === null || Array.isArray(identity)) return null;
+  return bindingKeysFor(identity);
+}
+
+function issuerBindingKey(issuer: string, bindingKey: string): string {
+  return `${issuer}\u0000${bindingKey}`;
+}
+
+function githubRepositoryKey(repositoryOwnerId: string, repositoryId: string): string {
+  return `${repositoryOwnerId}\u0000${repositoryId}`;
+}
+
+/** The raw binding keys a verified token's claims select, matching `bindingKeysFor`. */
+function bindingKeysForClaims(issuer: string, claims: IssuerClaims): string[] {
+  const text = (key: keyof IssuerClaims): string | null => {
+    const value = claims[key];
+    return typeof value === 'string' ? value : null;
+  };
+  if (issuer === GITHUB_OIDC_ISSUER) {
+    const ownerId = text('repository_owner_id');
+    const repositoryId = text('repository_id');
+    const environment =
+      claims.environment === undefined || claims.environment === null ? '' : claims.environment;
+    const jobWorkflowRef =
+      claims.job_workflow_ref === undefined ? text('workflow_ref') : text('job_workflow_ref');
+    if (ownerId === null || repositoryId === null || jobWorkflowRef === null) return [];
+    return [`github-oidc|${ownerId}|${repositoryId}|${environment}|${jobWorkflowRef}`];
+  }
+  if (issuer === GCP_OIDC_ISSUER) {
+    const subject = text('sub');
+    return subject === null ? [] : [`gcp-oidc|${subject}`];
+  }
+  if (issuer.startsWith(FLY_OIDC_ISSUER_PREFIX)) {
+    const orgId = text('org_id');
+    const appId = text('app_id');
+    return orgId === null || appId === null ? [] : [`fly-oidc|${orgId}|${appId}`];
+  }
+  if (issuer.startsWith(VERCEL_ISSUER_PREFIX)) {
+    const teamId = text('owner_id');
+    const projectId = text('project_id');
+    return teamId === null || projectId === null ? [] : [`vercel-oidc|${teamId}|${projectId}`];
+  }
+  return [];
+}
+
+type RawPolicyIndex = {
+  filesByIssuer: Map<string, string[]>;
+  filesByIssuerBinding: Map<string, string[]>;
+  githubRepositories: Set<string>;
+};
+
+type RawCloudflareDeployGrant = {
+  maxActive: number;
+  maxPerRun?: number;
+  scriptTags?: Record<string, string>;
+};
+
+const RawCloudflareDeployGrantSchema = z.object({
+  maxActive: CloudflareDeployGrantSchema.shape.maxActive,
+  maxPerRun: CloudflareDeployGrantSchema.shape.maxPerRun,
+  scriptTags: CloudflareDeployGrantSchema.shape.scriptTags,
+});
+
+/**
+ * Reads a `cloudflare-deploy` dynamic grant from a raw policy document. Returns `undefined` when
+ * the policy has none, or `null` when `dynamic` is malformed (triggering fail-closed full parse).
+ */
+function rawCloudflareDeployGrant(document: object): RawCloudflareDeployGrant | undefined | null {
+  const dynamic: unknown = Reflect.get(document, 'dynamic');
+  if (dynamic === undefined) return undefined;
+  if (!Array.isArray(dynamic)) return null;
+  let found: RawCloudflareDeployGrant | undefined;
+  for (const entry of dynamic) {
+    if (typeof entry !== 'object' || entry === null || Array.isArray(entry)) return null;
+    if (Reflect.get(entry, 'grant') !== CLOUDFLARE_DEPLOY_GRANT) continue;
+    if (found !== undefined) return null;
+    const parsed = RawCloudflareDeployGrantSchema.safeParse(entry);
+    if (!parsed.success) return null;
+    found = {
+      maxActive: parsed.data.maxActive,
+      ...(parsed.data.maxPerRun !== undefined ? { maxPerRun: parsed.data.maxPerRun } : {}),
+      ...(parsed.data.scriptTags !== undefined ? { scriptTags: parsed.data.scriptTags } : {}),
+    };
+  }
+  return found;
+}
+
+export function loadPolicyDocuments(
+  documentsByFile: Record<string, unknown>,
+  options: {
+    scopeRegistry?: StsScopeRegistry;
+    cloudflareDeployPins?: CloudflareDeployPins;
+    /**
+     * Defer validation: `get`/`has`/`byIssuer` validate only the file they read, and
+     * `all`/`snapshot`/`hash` (plus everything built on them) validate the rest, with
+     * the cross-file checks, on first use. The shipped index uses this so a cold
+     * isolate serving one workload never parses the other policies; the predeploy
+     * test still loads every file eagerly.
+     */
+    lazy?: boolean;
+  } = {}
+): PolicyIndex {
+  // One Cloudflare script tag names one Worker in the account: two policies mapping the same tag
+  // would let either identity mint a token scoped to that script. The identity Workers' scripts
+  // and their exact production tag values stay exclusive to their dedicated deploy policies, so no
+  // other identity can mint for sts, uts, uts-feed, audit-relay, internal-read-proxy or cloud-agent-next. Both
+  // ownership maps derive from the canonical pins so overrides apply on eager and lazy paths alike.
+  const pins = options.cloudflareDeployPins ?? CLOUDFLARE_DEPLOY_PINS;
+  const reservedPins = reservedScriptTagIndex(pins);
+  const checkReservedOwnerLockstep = (
+    workload: string,
+    scriptTags: Readonly<Record<string, string>> | undefined
+  ): void => {
+    for (const [tag, reserved] of Object.entries(pins.reservedScriptTags)) {
+      if (reserved.ownerWorkload !== workload) continue;
+      if (scriptTags?.[reserved.script] !== tag) {
         throw new Error(
-          `${file} does not match the registration schema: ${registration.error.message}`
+          `${workload} must map its reserved script ${reserved.script} to the reserved script tag ${tag}`
         );
       }
-      const { workload } = registration.data;
-      if (file !== `${workload}.yaml`) {
-        throw new Error(`${file} must be named ${workload}.yaml after its workload`);
-      }
-      registered.push(workload);
-      continue;
     }
-    const parsed = PolicySchema.safeParse(document);
+  };
+  type CrossFilePolicyEntry = {
+    workload: string;
+    environments: readonly string[];
+    keys: readonly string[];
+    deployGrant: RawCloudflareDeployGrant | undefined;
+  };
+  const crossFileEntryFromPolicy = (policy: Policy): CrossFilePolicyEntry => ({
+    workload: policy.workload,
+    environments: policy.environments,
+    keys: bindingKeys(policy),
+    deployGrant: cloudflareDeployGrant(policy),
+  });
+  const verifyCrossFileInvariants = (entries: readonly CrossFilePolicyEntry[]): void => {
+    const ordered = [...entries].sort((left, right) => left.workload.localeCompare(right.workload));
+
+    const workloads = new Set<string>();
+    const bindings = new Map<string, string>();
+    for (const entry of ordered) {
+      if (workloads.has(entry.workload)) {
+        throw new Error(`more than one policy file declares workload ${entry.workload}`);
+      }
+      workloads.add(entry.workload);
+      for (const key of entry.keys) {
+        const existing = bindings.get(key);
+        if (existing !== undefined) {
+          throw new Error(`workloads ${existing} and ${entry.workload} declare the same identity`);
+        }
+        bindings.set(key, entry.workload);
+      }
+    }
+
+    // Every unexpired deploy token counts against the environment's share. Per-run grants bound
+    // simultaneous active runs (including resumed runs) by maxActive, so the reservation is
+    // maxActive times maxPerRun. The hourly cap alone does not fit the production share.
+    for (const environment of STS_ENVIRONMENTS) {
+      const most = ordered
+        .filter(entry => entry.environments.includes(environment))
+        .reduce(
+          (sum, entry) =>
+            sum +
+            (entry.deployGrant === undefined
+              ? 0
+              : entry.deployGrant.maxActive * (entry.deployGrant.maxPerRun ?? 1)),
+          0
+        );
+      if (most > DEPLOY_TOKEN_ACCOUNT_MAX_OUTSTANDING) {
+        throw new Error(
+          `the ${environment} cloudflare-deploy policies may hold ${String(most)} tokens at once, above the environment's share of ${String(DEPLOY_TOKEN_ACCOUNT_MAX_OUTSTANDING)}`
+        );
+      }
+    }
+
+    const tagOwners = new Map<string, string>();
+    for (const entry of ordered) {
+      if (entry.deployGrant !== undefined) {
+        checkReservedOwnerLockstep(entry.workload, entry.deployGrant.scriptTags);
+      }
+      const scriptTags = entry.deployGrant?.scriptTags;
+      if (scriptTags === undefined) continue;
+      if (entry.workload === BOUNCER_PLAN_WORKLOAD) {
+        // Even a lazy index must validate the read-only grant before sharing the owner's tags.
+        policyForFile(`${BOUNCER_PLAN_WORKLOAD}.yaml`);
+        const owner = ordered.find(other => other.workload === 'ci-deploy-bouncer');
+        for (const script of ['bouncer', 'bouncer-watch']) {
+          if (
+            !scriptTags[script] ||
+            scriptTags[script] !== owner?.deployGrant?.scriptTags?.[script]
+          ) {
+            throw new Error(`${BOUNCER_PLAN_WORKLOAD} must read ci-deploy-bouncer's ${script} tag`);
+          }
+        }
+        continue;
+      }
+      for (const [script, tag] of Object.entries(scriptTags)) {
+        const dedicated = reservedPins.byScript.get(script);
+        if (dedicated !== undefined && entry.workload !== dedicated.ownerWorkload) {
+          throw new Error(
+            `workload ${entry.workload} maps the ${script} script tag; only ${dedicated.ownerWorkload} may`
+          );
+        }
+        const reserved = reservedPins.byTag.get(tag);
+        if (reserved !== undefined && entry.workload !== reserved.ownerWorkload) {
+          throw new Error(
+            `workload ${entry.workload} maps a script tag value reserved for ${reserved.ownerWorkload}`
+          );
+        }
+        const existing = tagOwners.get(tag);
+        if (existing !== undefined && existing !== entry.workload) {
+          throw new Error(
+            `workloads ${existing} and ${entry.workload} map the same Cloudflare script tag`
+          );
+        }
+        tagOwners.set(tag, entry.workload);
+      }
+    }
+  };
+  const parsedByFile = new Map<string, Policy>();
+  const policyForFile = (file: string): Policy => {
+    const cached = parsedByFile.get(file);
+    if (cached !== undefined) return cached;
+    const parsed = PolicySchema.safeParse(documentsByFile[file]);
     if (!parsed.success) {
       throw new Error(`${file} does not match the policy schema: ${parsed.error.message}`);
     }
@@ -209,149 +616,132 @@ export function loadPolicies(
     if (file !== `${policy.workload}.yaml`) {
       throw new Error(`${file} must be named ${policy.workload}.yaml after its workload`);
     }
-    policies.push(policy);
-  }
-  policies.sort((left, right) => left.workload.localeCompare(right.workload));
-  registered.sort((left, right) => left.localeCompare(right));
+    parsedByFile.set(file, policy);
+    return policy;
+  };
+  const policyForWorkload = (workload: string): Policy | null => {
+    const file = `${workload}.yaml`;
+    return Object.hasOwn(documentsByFile, file) ? policyForFile(file) : null;
+  };
+  let allPolicies: Policy[] | null = null;
+  const ensureAll = (): Policy[] => {
+    if (allPolicies !== null) return allPolicies;
+    const policies: Policy[] = [];
+    for (const file of Object.keys(documentsByFile)) policies.push(policyForFile(file));
+    policies.sort((left, right) => left.workload.localeCompare(right.workload));
+    verifyCrossFileInvariants(policies.map(crossFileEntryFromPolicy));
 
-  const workloads = new Set<string>();
-  const bindings = new Map<string, string>();
-  for (const policy of policies) {
-    if (workloads.has(policy.workload)) {
-      throw new Error(`more than one policy file declares workload ${policy.workload}`);
-    }
-    workloads.add(policy.workload);
-    for (const key of bindingKeys(policy)) {
-      const existing = bindings.get(key);
-      if (existing !== undefined) {
-        throw new Error(`workloads ${existing} and ${policy.workload} declare the same identity`);
+    allPolicies = policies;
+    return policies;
+  };
+  /**
+   * Enforces every cross-file invariant (unique workload & filename, unique identity bindings,
+   * deploy-token account cap, dedicated script/tag owners, and unique script tags) eagerly over
+   * the raw documents even in `lazy: true` mode — without Zod-parsing every file. Any document
+   * with malformed cross-file structure falls back to `policyForFile(file)` and fails closed.
+   */
+  const verifyRawCrossFileInvariants = (): void => {
+    const entries = Object.entries(documentsByFile).map(([file, document]) => {
+      if (typeof document !== 'object' || document === null || Array.isArray(document)) {
+        return crossFileEntryFromPolicy(policyForFile(file));
       }
-      bindings.set(key, policy.workload);
-    }
-  }
-  for (const workload of registered) {
-    if (workloads.has(workload)) {
-      throw new Error(`more than one policy file declares workload ${workload}`);
-    }
-    workloads.add(workload);
-  }
-
-  // Every unexpired deploy token of an environment counts against its share of the account's
-  // tokens. If every policy held its most at once (maxActive, times maxPerRun under per-run
-  // limits), together they must still fit, so no deploy is refused with `account_limit` by
-  // another workload's legitimate tokens.
-  for (const environment of STS_ENVIRONMENTS) {
-    const most = policies
-      .filter(policy => policy.environments.includes(environment))
-      .map(policy => cloudflareDeployGrant(policy))
-      .reduce(
-        (sum, grant) => sum + (grant === undefined ? 0 : grant.maxActive * (grant.maxPerRun ?? 1)),
-        0
-      );
-    if (most > DEPLOY_TOKEN_ACCOUNT_MAX_OUTSTANDING) {
-      throw new Error(
-        `the ${environment} cloudflare-deploy policies may hold ${String(most)} tokens at once, above the environment's share of ${String(DEPLOY_TOKEN_ACCOUNT_MAX_OUTSTANDING)}`
-      );
-    }
-  }
-
-  const triggerWorkflows = new Map<string, string>();
-  for (const policy of policies.filter(holdsMigrationRun)) {
-    for (const key of workflowKeys(policy)) triggerWorkflows.set(key, policy.workload);
-  }
-  for (const policy of policies) {
-    for (const key of workflowKeys(policy)) {
-      const owner = triggerWorkflows.get(key);
-      if (owner !== undefined && owner !== policy.workload) {
-        throw new Error(
-          `workload ${policy.workload} names a workflow file of the trigger-only workload ${owner}`
-        );
+      const workload = rawString(document, 'workload');
+      const envsRaw: unknown = Reflect.get(document, 'environments');
+      const keys = rawBindingKeys(document);
+      const deployGrant = rawCloudflareDeployGrant(document);
+      if (
+        workload === null ||
+        file !== `${workload}.yaml` ||
+        !Array.isArray(envsRaw) ||
+        !envsRaw.every((item): item is string => typeof item === 'string') ||
+        keys === null ||
+        deployGrant === null
+      ) {
+        return crossFileEntryFromPolicy(policyForFile(file));
       }
-    }
-  }
+      return { workload, environments: envsRaw, keys, deployGrant };
+    });
+    verifyCrossFileInvariants(entries);
+  };
+  if (options.lazy === true) verifyRawCrossFileInvariants();
+  else ensureAll();
 
-  const snapshotEntry = (
-    policy: Policy,
-    identity = canonicalIdentity(policy)
-  ): PolicySnapshotEntry => ({
+  const snapshotEntry = (policy: Policy): PolicySnapshotEntry => ({
     workload: policy.workload,
     environments: [...policy.environments].sort(),
-    identity,
+    identity: canonicalIdentity(policy),
     secrets: [...policy.secrets].sort(),
     ...(policy.audiences.length > 0 ? { audiences: [...policy.audiences].sort() } : {}),
     ...(policy.scopes.length > 0 ? { scopes: [...policy.scopes].sort() } : {}),
     ...(policy.dynamic.length > 0 ? { dynamic: policy.dynamic.map(dynamicKey).sort() } : {}),
   });
-  const byWorkload = new Map(policies.map(policy => [policy.workload, policy]));
-  const targetPolicies = new Map<string, Policy>();
-  const stagingIdentities = new Map<string, string>();
-  for (const policy of policies) {
-    if (policy.identity.kind !== 'vercel-oidc' || !policy.environments.includes('staging'))
-      continue;
-    const grants = [];
-    for (const key of Object.keys(policy.environmentGrants).sort()) {
-      if (key === 'production') continue;
-      const applied = effectivePolicy(policy, 'staging', key);
-      targetPolicies.set(`${policy.workload}|${key}`, applied);
-      grants.push([
-        key,
-        sortedList(applied.audiences),
-        sortedList(applied.scopes),
-        sortedList(applied.secrets),
-      ]);
-    }
-    // Include the target assignment in the staging hash, even if the union is unchanged.
-    stagingIdentities.set(
-      policy.workload,
-      `${canonicalIdentity(policy)}|target-grants:${JSON.stringify(grants)}`
-    );
-  }
-
-  // Each environment's view is built once, on first use, so no request allocates a merged policy.
+  // Each environment's view merges one policy at a time on first lookup, so a cold
+  // isolate serving one workload never merges (or parses) the rest. The full served
+  // list is built only by a caller that needs every policy (`forEnvironment`, the
+  // snapshot and hash paths).
   type EnvironmentView = {
-    served: Policy[];
-    servedByWorkload: Map<string, Policy>;
-    entries: PolicySnapshotEntry[];
+    effectiveByWorkload: Map<string, Policy | null>;
+    served?: Policy[];
+    entries?: PolicySnapshotEntry[];
     aliases?: string[];
   };
   const views = new Map<StsEnvironment, EnvironmentView>();
   const viewOf = (environment: StsEnvironment): EnvironmentView => {
     const cached = views.get(environment);
     if (cached !== undefined) return cached;
-    const applied = policies.map(policy => effectivePolicy(policy, environment));
-    const served = applied.filter(policy => policy.environments.includes(environment));
-    const view = {
-      served,
-      servedByWorkload: new Map(served.map(policy => [policy.workload, policy])),
-      // Keep the stored snapshot shape readable across STS versions.
-      entries: applied.map(policy =>
-        snapshotEntry(
-          policy,
-          environment === 'staging' ? stagingIdentities.get(policy.workload) : undefined
-        )
-      ),
-    };
+    const view: EnvironmentView = { effectiveByWorkload: new Map() };
     views.set(environment, view);
     return view;
+  };
+  const effectiveFor = (environment: StsEnvironment, workload: string): Policy | null => {
+    const view = viewOf(environment);
+    if (view.effectiveByWorkload.has(workload)) {
+      return view.effectiveByWorkload.get(workload) ?? null;
+    }
+    const base = policyForWorkload(workload);
+    // Do not negative-cache unknown workload names: `policyForWorkload` is already O(1) via
+    // `Object.hasOwn`, and caching arbitrary unknown strings would grow unboundedly.
+    if (base === null) return null;
+    const applied = base.environments.includes(environment)
+      ? effectivePolicy(base, environment)
+      : null;
+    if (applied !== null) policyMembershipSets(applied);
+    view.effectiveByWorkload.set(workload, applied);
+    return applied;
+  };
+  const servedOf = (environment: StsEnvironment): Policy[] => {
+    const view = viewOf(environment);
+    if (view.served !== undefined) return view.served;
+    const served = ensureAll()
+      .map(policy => effectivePolicy(policy, environment))
+      .filter(policy => policy.environments.includes(environment));
+    // Precompute each served policy's grant membership sets with the view, so no mint against
+    // this view allocates them.
+    for (const policy of served) {
+      policyMembershipSets(policy);
+      view.effectiveByWorkload.set(policy.workload, policy);
+    }
+    view.served = served;
+    return served;
+  };
+  const entriesOf = (environment: StsEnvironment): PolicySnapshotEntry[] => {
+    const view = viewOf(environment);
+    if (view.entries === undefined) {
+      // Sorted by workload so the environment policy hash never depends on source file order.
+      view.entries = servedOf(environment)
+        .map(snapshotEntry)
+        .sort((a, b) => (a.workload < b.workload ? -1 : a.workload > b.workload ? 1 : 0));
+    }
+    return view.entries;
   };
 
   const aliasApprovals = (environment: StsEnvironment): readonly string[] => {
     const view = viewOf(environment);
     if (view.aliases !== undefined) return view.aliases;
     const aliases: string[] = [];
-    for (const policy of view.served) {
-      // The staging union serves the refresher, but grants nothing to a Vercel caller by itself.
-      if (environment === 'staging' && policy.identity.kind === 'vercel-oidc') continue;
+    for (const policy of servedOf(environment)) {
       for (const [name, target] of Object.entries(policy.aliases ?? {})) {
         aliases.push(`${environment}:${policy.workload}:${name}->${target}`);
-      }
-    }
-    if (environment === 'staging') {
-      for (const [key, policy] of targetPolicies) {
-        const vercelTarget = key.slice(policy.workload.length + 1);
-        for (const [name, target] of Object.entries(policy.aliases ?? {})) {
-          aliases.push(`${environment}:${policy.workload}:${vercelTarget}:${name}->${target}`);
-        }
       }
     }
     view.aliases = aliases.sort();
@@ -360,55 +750,127 @@ export function loadPolicies(
 
   // Hashes are kept as strings, never promises, so no request awaits a digest another request
   // started (workerd ties a promise to the request that created it).
+  const EMPTY_POLICIES: Policy[] = [];
+  // Lazily indexed once from raw documents so warm issuer lookups are O(1) without scanning all
+  // documents or caching attacker-controlled unknown issuers or token claims.
+  let rawIndex: RawPolicyIndex | null = null;
+  const rawPolicyIndex = (): RawPolicyIndex => {
+    if (rawIndex !== null) return rawIndex;
+    const filesByIssuer = new Map<string, string[]>();
+    const filesByIssuerBinding = new Map<string, string[]>();
+    const githubRepositories = new Set<string>();
+    for (const [file, document] of Object.entries(documentsByFile)) {
+      if (typeof document !== 'object' || document === null || Array.isArray(document)) {
+        policyForFile(file);
+        continue;
+      }
+      const issuer = rawIssuerForPolicyDocument(document);
+      if (issuer !== null) {
+        const bucket = filesByIssuer.get(issuer);
+        if (bucket === undefined) filesByIssuer.set(issuer, [file]);
+        else bucket.push(file);
+      }
+      const identity: unknown = Reflect.get(document, 'identity');
+      if (
+        typeof identity === 'object' &&
+        identity !== null &&
+        !Array.isArray(identity) &&
+        Reflect.get(identity, 'kind') === 'github-oidc'
+      ) {
+        const ownerId = rawString(identity, 'repositoryOwnerId');
+        const repositoryId = rawString(identity, 'repositoryId');
+        if (ownerId !== null && repositoryId !== null) {
+          githubRepositories.add(githubRepositoryKey(ownerId, repositoryId));
+        }
+      }
+      const keys = rawBindingKeys(document);
+      if (keys === null) {
+        policyForFile(file);
+        continue;
+      }
+      if (issuer === null) continue;
+      for (const key of keys) {
+        const bindingKey = issuerBindingKey(issuer, key);
+        const bucket = filesByIssuerBinding.get(bindingKey);
+        if (bucket === undefined) filesByIssuerBinding.set(bindingKey, [file]);
+        else bucket.push(file);
+      }
+    }
+    rawIndex = { filesByIssuer, filesByIssuerBinding, githubRepositories };
+    return rawIndex;
+  };
+  const policiesByIssuer = new Map<string, Policy[]>();
   const policyHashes = new Map<StsEnvironment, string>();
   const workloadHashes = new Map<string, string>();
   return {
-    all: () => policies,
-    forEnvironment: environment => viewOf(environment).served,
-    has: workload => byWorkload.has(workload),
-    get: (environment, workload, vercelTarget) => {
-      if (vercelTarget !== undefined) {
-        return environment === 'staging'
-          ? (targetPolicies.get(`${workload}|${vercelTarget}`) ?? null)
-          : null;
-      }
-      return viewOf(environment).servedByWorkload.get(workload) ?? null;
+    all: () => ensureAll(),
+    forEnvironment: environment => servedOf(environment),
+    byIssuer: issuer => {
+      const cached = policiesByIssuer.get(issuer);
+      if (cached !== undefined) return cached;
+      const files = rawPolicyIndex().filesByIssuer.get(issuer);
+      if (files === undefined) return EMPTY_POLICIES;
+      const matches = files
+        .map(file => policyForFile(file))
+        .sort((left, right) => left.workload.localeCompare(right.workload));
+      policiesByIssuer.set(issuer, matches);
+      return matches;
     },
-    snapshot: environment => viewOf(environment).entries,
+    hasIssuer: issuer => rawPolicyIndex().filesByIssuer.has(issuer),
+    byIssuerClaims: (issuer, claims) => {
+      const index = rawPolicyIndex();
+      if (!index.filesByIssuer.has(issuer)) return EMPTY_POLICIES;
+      const files = new Set<string>();
+      for (const key of bindingKeysForClaims(issuer, claims)) {
+        const bucket = index.filesByIssuerBinding.get(issuerBindingKey(issuer, key));
+        if (bucket !== undefined) for (const file of bucket) files.add(file);
+      }
+      if (files.size === 0) return EMPTY_POLICIES;
+      return [...files]
+        .map(file => policyForFile(file))
+        .sort((left, right) => left.workload.localeCompare(right.workload));
+    },
+    matchedGithubRepository: (repositoryOwnerId, repositoryId) =>
+      repositoryOwnerId.length > 0 &&
+      repositoryId.length > 0 &&
+      rawPolicyIndex().githubRepositories.has(githubRepositoryKey(repositoryOwnerId, repositoryId)),
+    has: workload => policyForWorkload(workload) !== null,
+    get: (environment, workload) => effectiveFor(environment, workload),
+    snapshot: environment => entriesOf(environment),
     aliasApprovals,
     hash: async environment => {
       const cached = policyHashes.get(environment);
       if (cached !== undefined) return cached;
-      const { entries, served } = viewOf(environment);
+      const entries = entriesOf(environment);
+      const served = servedOf(environment);
       // Hash source constraints without changing the persisted audit snapshot format.
       const aliases = aliasApprovals(environment);
       const localOnly = served.flatMap(policy =>
         (policy.localOnlySecrets ?? []).map(name => [policy.workload, name] as const)
       );
+      const sharedFolders = served.flatMap(policy =>
+        policy.sharedFolder === undefined ? [] : [[policy.workload, policy.sharedFolder] as const]
+      );
       const hash = await sha256Base64Url(
         JSON.stringify(
-          aliases.length === 0 && localOnly.length === 0
+          aliases.length === 0 && localOnly.length === 0 && sharedFolders.length === 0
             ? entries
-            : { entries, aliases, ...(localOnly.length > 0 ? { localOnly: localOnly.sort() } : {}) }
+            : {
+                entries,
+                aliases,
+                ...(localOnly.length > 0 ? { localOnly: localOnly.sort() } : {}),
+                ...(sharedFolders.length > 0 ? { sharedFolders: sharedFolders.sort() } : {}),
+              }
         )
       );
       policyHashes.set(environment, hash);
       return hash;
     },
-    workloadHash: async (environment, workload, vercelTarget) => {
-      const key =
-        vercelTarget === undefined
-          ? `${environment}|${workload}`
-          : `${environment}|${workload}|${vercelTarget}`;
+    workloadHash: async (environment, workload) => {
+      const key = `${environment}|${workload}`;
       const cached = workloadHashes.get(key);
       if (cached !== undefined) return cached;
-      const policy = byWorkload.get(workload);
-      const applied =
-        vercelTarget === undefined
-          ? policy && effectivePolicy(policy, environment)
-          : environment === 'staging'
-            ? targetPolicies.get(`${workload}|${vercelTarget}`)
-            : undefined;
+      const applied = effectiveFor(environment, workload);
       const secrets = [...(applied?.secrets ?? [])].sort();
       const hash = await sha256Base64Url(
         JSON.stringify({
@@ -419,11 +881,12 @@ export function loadPolicies(
           ...(applied?.localOnlySecrets?.length
             ? { localOnly: [...applied.localOnlySecrets].sort() }
             : {}),
+          ...(applied?.sharedFolder === undefined ? {} : { sharedFolder: applied.sharedFolder }),
         })
       );
-      workloadHashes.set(key, hash);
-      return hash;
+      const scopedHash = applied ? `${bundlePolicyHashPrefix(applied)}${hash}` : hash;
+      workloadHashes.set(key, scopedHash);
+      return scopedHash;
     },
-    registered: () => registered,
   };
 }

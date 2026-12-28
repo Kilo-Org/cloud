@@ -1,17 +1,24 @@
 import {
+  checkoutLockPool,
+  seatUpdateLockPool,
   cleanupDbForTest,
   pool,
   db,
   createReadDb,
   isUSRegion,
+  markDbTouched,
   replicaAffinityKey,
   requireIntegerEnv,
+  resetDbTouched,
   selectReplicaIndex,
   selectReplicaUrls,
   shouldExitOnPoolError,
   sql,
+  wasDbTouched,
+  type CleanupVacuumAttempt,
 } from '@kilocode/web-shared/lib/drizzle';
 import type { DrizzleDatabase } from '@kilocode/web-shared/lib/drizzle';
+import type { Client as PgClient, Pool as PgPool, PoolClient } from 'pg';
 import { exa_usage_log, http_ip, http_user_agent } from '@kilocode/db/schema';
 import { insertTestUser } from '@kilocode/web-shared/tests/helpers/user.helper';
 import { createTestOrganization } from '@kilocode/web-shared/tests/helpers/organization.helper';
@@ -20,6 +27,19 @@ import {
   type ServerSecretRead,
 } from '@kilocode/web-shared/lib/server-secret';
 
+/** Ends a pinned reader, destroying the client when the rollback itself fails. */
+async function endPinnedReader(reader: PoolClient, ended: boolean): Promise<'ended' | 'destroyed'> {
+  if (ended) return 'ended';
+  try {
+    await reader.query('ROLLBACK');
+    return 'ended';
+  } catch (error) {
+    // Never return an open or aborted transaction to the pool.
+    reader.release(error as Error);
+    return 'destroyed';
+  }
+}
+
 describe('drizzle', () => {
   describe('pool', () => {
     it('should have application_name set', async () => {
@@ -27,6 +47,35 @@ describe('drizzle', () => {
       const res = await client.query("SELECT current_setting('application_name')");
       expect(res.rows[0].current_setting).toBe('kilocode-web');
       client.release();
+    });
+
+    it('uses a dedicated checkout-lock pool with its own application name', async () => {
+      expect(checkoutLockPool).not.toBe(pool);
+      expect(checkoutLockPool.options.application_name).toBe('kilocode-web-checkout-lock');
+      // Bounded auxiliary pool: the primary pool keeps its own connection envelope.
+      expect(checkoutLockPool.options.max).toBe(2);
+      const client = await checkoutLockPool.connect();
+      try {
+        const res = await client.query("SELECT current_setting('application_name') AS name");
+        expect(res.rows[0]?.name).toBe('kilocode-web-checkout-lock');
+      } finally {
+        client.release();
+      }
+    });
+
+    it('uses a dedicated seat-update-lock pool with its own application name', async () => {
+      expect(seatUpdateLockPool).not.toBe(pool);
+      expect(seatUpdateLockPool).not.toBe(checkoutLockPool);
+      expect(seatUpdateLockPool.options.application_name).toBe('kilocode-web-seat-update-lock');
+      // Bounded auxiliary pool: the primary pool keeps its own connection envelope.
+      expect(seatUpdateLockPool.options.max).toBe(2);
+      const client = await seatUpdateLockPool.connect();
+      try {
+        const res = await client.query("SELECT current_setting('application_name') AS name");
+        expect(res.rows[0]?.name).toBe('kilocode-web-seat-update-lock');
+      } finally {
+        client.release();
+      }
     });
   });
 
@@ -43,14 +92,30 @@ describe('drizzle', () => {
       expect(pool.listenerCount('error')).toBeGreaterThan(0);
     });
 
-    it('does not throw on an idle-client error in test mode', () => {
-      // The test-mode handler catches errors without exit.
-      // Verifying the emit does not throw proves the listener works.
-      const consoleSpy = jest.spyOn(console, 'error').mockImplementation(() => {});
+    it('does not throw on an idle-client error and logs only safe fields', async () => {
+      const warn = jest.spyOn(console, 'warn').mockImplementation(() => {});
       try {
-        expect(() => pool.emit('error', new Error('idle client disconnect'))).not.toThrow();
+        // On the lazy STS path the proxy builds the real pool on first query.
+        await pool.query('SELECT 1');
+        const fatal = Object.assign(
+          new Error(
+            'terminating connection due to conflict with recovery ' +
+              ['postgres:', '//', 'user', ':', 'secret', '@db.example/db'].join('')
+          ),
+          { name: 'error', code: '40001' }
+        );
+        expect(() => pool.emit('error', fatal)).not.toThrow();
+        expect(warn).toHaveBeenCalledWith('Unexpected error on idle database client (primary)', {
+          error_name: 'error',
+          sqlstate: '40001',
+        });
+        expect(JSON.stringify(warn.mock.calls)).not.toContain('secret');
+        expect(JSON.stringify(warn.mock.calls)).not.toContain('terminating connection');
+
+        const result = await pool.query('SELECT 1 AS ok');
+        expect(result.rows[0]).toEqual({ ok: 1 });
       } finally {
-        consoleSpy.mockRestore();
+        warn.mockRestore();
       }
     });
 
@@ -72,10 +137,22 @@ describe('drizzle', () => {
       expect(shouldExitOnPoolError('tagged-writer', 'production')).toBe(false);
     });
 
+    it('does not exit on a checkout-lock pool error outside test mode', () => {
+      // A checkout fails per request while the primary pool keeps serving the instance.
+      expect(shouldExitOnPoolError('checkout-lock', 'production')).toBe(false);
+    });
+
+    it('does not exit on a seat-update-lock pool error outside test mode', () => {
+      // A seat update fails per request while the primary pool keeps serving the instance.
+      expect(shouldExitOnPoolError('seat-update-lock', 'production')).toBe(false);
+    });
+
     it('never exits in test mode, so pool.end() cleanup cannot kill the runner', () => {
       expect(shouldExitOnPoolError('primary', 'test')).toBe(false);
       expect(shouldExitOnPoolError('replica', 'test')).toBe(false);
       expect(shouldExitOnPoolError('tagged-writer', 'test')).toBe(false);
+      expect(shouldExitOnPoolError('checkout-lock', 'test')).toBe(false);
+      expect(shouldExitOnPoolError('seat-update-lock', 'test')).toBe(false);
     });
   });
 
@@ -220,6 +297,22 @@ describe('drizzle', () => {
       );
     });
 
+    it('reports the TLS policy when skipping an unverified environment replica', async () => {
+      const warn = jest.spyOn(console, 'warn').mockImplementation(() => {});
+
+      await expect(
+        readHostAtStartup('sfo1', 'eu-central-1,eu-central-2', {
+          USE_PRODUCTION_DB: 'true',
+          DATABASE_CA: '',
+          POSTGRES_URL_PRODUCTION: 'postgres://primary.example/db?sslmode=verify-full',
+        })
+      ).resolves.toBe('primary.example');
+
+      expect(warn).toHaveBeenCalledWith(
+        expect.stringMatching(/^Skipping read replica us-west: .*requires verified TLS/)
+      );
+    });
+
     it('skips a replica whose URL does not parse, without logging the URL', async () => {
       const warn = jest.spyOn(console, 'warn').mockImplementation(() => {});
       const invalidUrl = 'postgres://user:secret@eu-2.example:notaport/db';
@@ -256,7 +349,9 @@ describe('drizzle', () => {
     function stsEnv(overrides: Record<string, string> = {}): void {
       jest.replaceProperty(process, 'env', {
         ...process.env,
-        SECRETS_SOURCE: 'sts',
+        VERCEL: '1',
+        VERCEL_ENV: 'production',
+        VERCEL_TARGET_ENV: 'production',
         NEXT_PHASE: '',
         VERCEL_REGION: 'fra1',
         USE_PRODUCTION_DB: 'false',
@@ -266,6 +361,51 @@ describe('drizzle', () => {
         ...overrides,
       });
     }
+
+    it('preserves the TLS policy error for an unverified primary', async () => {
+      stsEnv({ NODE_ENV: 'production', DATABASE_CA: '' });
+      installStsRead(async () => 'postgres://primary.example/db?sslmode=require');
+
+      await jest.isolateModulesAsync(async () => {
+        // The class and the pool must come from the same isolated module registry.
+        const { DatabaseTlsPolicyError } = await import('@kilocode/db');
+        const { pool, closeAllDrizzleConnections } =
+          await import('@kilocode/web-shared/lib/drizzle');
+        await expect(pool.query('select 1')).rejects.toBeInstanceOf(DatabaseTlsPolicyError);
+        await closeAllDrizzleConnections();
+      });
+    });
+
+    it.each([
+      ['sfo1', 'us-west'],
+      ['fra1', 'eu-central-1'],
+    ])('distinguishes TLS and malformed URL errors in %s', async (region, name) => {
+      stsEnv({
+        NODE_ENV: 'production',
+        DATABASE_CA: '',
+        VERCEL_REGION: region,
+        POSTGRES_REPLICAS_DISABLED: 'eu-central-2',
+      });
+      const warn = jest.spyOn(console, 'warn').mockImplementation(() => {});
+      installStsRead(async key =>
+        key === 'POSTGRES_URL'
+          ? 'postgres://primary.example:notaport/db'
+          : 'postgres://replica.example/db?sslmode=disable'
+      );
+
+      await jest.isolateModulesAsync(async () => {
+        // Replica routing captures the region at import time.
+        const { readDb, closeAllDrizzleConnections } =
+          await import('@kilocode/web-shared/lib/drizzle');
+        await expect(readDb.$client.query('select 1')).rejects.toThrow(
+          /^The primary database URL is invalid$/
+        );
+        expect(warn).toHaveBeenCalledWith(
+          `Skipping read replica ${name}: Remote production PostgreSQL requires verified TLS: set DATABASE_CA or sslmode=verify-full`
+        );
+        await closeAllDrizzleConnections();
+      });
+    });
 
     it('reads nothing at load, then fails the first use closed when STS fails', async () => {
       stsEnv();
@@ -298,7 +438,7 @@ describe('drizzle', () => {
       const testDatabaseUrl = process.env.POSTGRES_URL;
       stsEnv({ POSTGRES_URL: testDatabaseUrl ?? '' });
       // A read enrolling none of the database names (the original allowlist): `fromSts` is
-      // false for them, so the selector alone must not take the pools off the environment.
+      // false for them, so the installed read must not take the pools off the environment.
       const read = jest.fn(async (_name: string, envValue: string) => envValue);
       const fake: ServerSecretRead = Object.assign(read, { fromSts: () => false });
       installServerSecretRead(fake);
@@ -498,13 +638,88 @@ describe('drizzle', () => {
     }
   });
 
+  describe('lazy database touch tracking', () => {
+    afterEach(resetDbTouched);
+
+    it('marks touched only after a real query or connection, and resets', async () => {
+      resetDbTouched();
+      expect(wasDbTouched()).toBe(false);
+
+      await pool.query('SELECT 1');
+      expect(wasDbTouched()).toBe(true);
+      resetDbTouched();
+      expect(wasDbTouched()).toBe(false);
+
+      await db.execute(sql`SELECT 1`);
+      expect(wasDbTouched()).toBe(true);
+      resetDbTouched();
+
+      const client = await pool.connect();
+      try {
+        expect(wasDbTouched()).toBe(true);
+      } finally {
+        client.release();
+      }
+      resetDbTouched();
+
+      await db.transaction(async tx => {
+        await tx.execute(sql`SELECT 1`);
+      });
+      expect(wasDbTouched()).toBe(true);
+      resetDbTouched();
+
+      markDbTouched();
+      expect(wasDbTouched()).toBe(true);
+    });
+
+    it('shares touch state across module resets and wraps pg prototypes once', async () => {
+      const tracked = Symbol.for('kilocode.test.pgTouchTracked');
+      resetDbTouched();
+      try {
+        await jest.isolateModulesAsync(async () => {
+          const pgModule = jest.requireActual<{
+            Pool: typeof PgPool;
+            Client: typeof PgClient;
+          }>('pg');
+          jest.doMock('pg', () => pgModule);
+          // Dynamic imports re-evaluate the module in a fresh registry.
+          await import('@kilocode/web-shared/lib/drizzle');
+          const poolPrototype = pgModule.Pool.prototype as unknown as Record<symbol, unknown>;
+          const clientPrototype = pgModule.Client.prototype as unknown as Record<symbol, unknown>;
+          expect(poolPrototype[tracked]).toBe(true);
+          expect(clientPrototype[tracked]).toBe(true);
+          const wrappedPoolQuery = pgModule.Pool.prototype.query;
+          const wrappedClientQuery = pgModule.Client.prototype.query;
+
+          jest.resetModules();
+          // The reset clears the module registry, so a dynamic import loads the second copy.
+          const isolated = await import('@kilocode/web-shared/lib/drizzle');
+          expect(pgModule.Pool.prototype.query).toBe(wrappedPoolQuery);
+          expect(pgModule.Client.prototype.query).toBe(wrappedClientQuery);
+
+          await isolated.pool.query('SELECT 1');
+          expect(isolated.wasDbTouched()).toBe(true);
+        });
+        expect(wasDbTouched()).toBe(true);
+      } finally {
+        jest.dontMock('pg');
+        resetDbTouched();
+      }
+    });
+  });
+
   describe('cleanupDbForTest', () => {
+    // `cleanupDbForTest` restores migration-seeded runtime controls to their seeded value
+    // rather than leaving them empty, so the emptiness invariant skips those relations.
+    const SEEDED_CONFIG_RELATIONS = ['legacy_device_auth_issuance'];
+
     async function publicRelations() {
       const { rows } = await db.execute<{ name: string }>(sql`
         SELECT format('%I', c.relname) AS name
         FROM pg_class c
         JOIN pg_namespace n ON n.oid = c.relnamespace
         WHERE n.nspname = 'public' AND c.relkind IN ('r', 'p') AND c.relname <> 'migrations'
+          AND NOT (c.relname = ANY(${sql.param(SEEDED_CONFIG_RELATIONS)}::text[]))
         ORDER BY c.relname
       `);
       return rows.map(row => row.name);
@@ -533,6 +748,34 @@ describe('drizzle', () => {
         WHERE n.nspname = 'public' AND pg_sequence_last_value(s.seqrelid) IS NOT NULL
       `);
       return rows.map(row => row.name);
+    }
+
+    /** Every application heap that still has pages. */
+    async function zeroPageHeaps() {
+      const { rows } = await db.execute<{ name: string }>(sql`
+        SELECT c.relname AS name
+        FROM pg_class c
+        JOIN pg_namespace n ON n.oid = c.relnamespace
+        WHERE n.nspname = 'public'
+          AND c.relkind = 'r'
+          AND c.relname <> 'migrations'
+          AND NOT (c.relname = ANY(${sql.param(SEEDED_CONFIG_RELATIONS)}::text[]))
+          AND pg_relation_size(c.oid) > 0
+      `);
+      return rows;
+    }
+
+    /** Physical pages of a partitioned table's leaves, which hold every row it stores. */
+    async function leafPages(root: string) {
+      const { rows } = await db.execute<{ bytes: string }>(sql`
+        SELECT coalesce(sum(pg_relation_size(c.oid)), 0)::bigint AS bytes
+        FROM pg_class parent
+        JOIN pg_namespace n ON n.oid = parent.relnamespace
+        JOIN pg_inherits inherited ON inherited.inhparent = parent.oid
+        JOIN pg_class c ON c.oid = inherited.inhrelid
+        WHERE n.nspname = 'public' AND parent.relname = ${root}
+      `);
+      return Number(rows[0].bytes);
     }
 
     beforeEach(cleanupDbForTest);
@@ -647,16 +890,106 @@ describe('drizzle', () => {
 
       await cleanupDbForTest();
 
-      const { rows } = await db.execute<{ name: string }>(sql`
-        SELECT c.relname AS name
-        FROM pg_class c
-        JOIN pg_namespace n ON n.oid = c.relnamespace
-        WHERE n.nspname = 'public'
-          AND c.relkind = 'r'
-          AND c.relname <> 'migrations'
-          AND pg_relation_size(c.oid) > 0
-      `);
-      expect(rows).toEqual([]);
+      expect(await zeroPageHeaps()).toEqual([]);
+    });
+
+    it('retries VACUUM until a concurrent reader releases its snapshot', async () => {
+      const reader = await pool.connect();
+      let ended = false;
+      let destroyed = false;
+      try {
+        // A snapshot older than the DELETE keeps every deleted page until it ends, so the first
+        // VACUUM cannot truncate. The horizon is database-wide: reading any table takes one.
+        await reader.query('BEGIN ISOLATION LEVEL REPEATABLE READ');
+        try {
+          await reader.query('SELECT count(*) FROM web_uts_authority.uts_web_authority_outbox');
+
+          const owner = await insertTestUser();
+          await createTestOrganization('Cleanup reader pin', owner.id, 0);
+          // A partitioned table stores its rows only in its leaves, so the page check must follow
+          // pg_inherits instead of trusting the root's own size.
+          await db.insert(exa_usage_log).values({
+            kilo_user_id: owner.id,
+            path: '/search',
+            cost_microdollars: 1,
+          });
+          expect(await leafPages('exa_usage_log')).toBeGreaterThan(0);
+
+          const attempts: CleanupVacuumAttempt[] = [];
+          await cleanupDbForTest({
+            async onVacuumAttempt(attempt) {
+              attempts.push(attempt);
+              // Release the snapshot after the first pass finished without truncating, so the
+              // retry can truncate. Without the retry this test never reaches zero pages.
+              if (!ended) {
+                await reader.query('COMMIT');
+                ended = true;
+              }
+            },
+          });
+
+          expect(attempts.length).toBeGreaterThan(1);
+          expect(attempts[0].untruncated).toContain('public.exa_usage_log');
+          expect(await zeroPageHeaps()).toEqual([]);
+        } finally {
+          // End the pinned transaction however the fixtures or the cleanup failed.
+          destroyed = (await endPinnedReader(reader, ended)) === 'destroyed';
+        }
+      } finally {
+        if (!destroyed) reader.release();
+      }
+    });
+
+    it('ends the pinned reader when the cleanup fails', async () => {
+      const reader = await pool.connect();
+      let ended = false;
+      let destroyed = false;
+      try {
+        await reader.query('BEGIN ISOLATION LEVEL REPEATABLE READ');
+        await insertTestUser();
+        await expect(
+          cleanupDbForTest({
+            async onVacuumAttempt() {
+              throw new Error('cleanup fixture failure');
+            },
+          })
+        ).rejects.toThrow('cleanup fixture failure');
+        // End the transaction through the shared helper, then assert the pool state it leaves.
+        destroyed = (await endPinnedReader(reader, ended)) === 'destroyed';
+        ended = true;
+        // The backend must be idle, never idle in transaction, so no open transaction returns to
+        // the pool even though the cleanup threw.
+        const { rows } = await db.execute<{ open: number }>(sql`
+          SELECT count(*)::int AS open FROM pg_stat_activity
+          WHERE datname = current_database() AND state LIKE 'idle in transaction%'
+        `);
+        expect(rows[0].open).toBe(0);
+      } finally {
+        if (!ended) destroyed = (await endPinnedReader(reader, ended)) === 'destroyed';
+        if (!destroyed) reader.release();
+      }
+    });
+
+    it('returns well within the default 5s hook timeout when a concurrent reader never releases', async () => {
+      const reader = await pool.connect();
+      let ended = false;
+      let destroyed = false;
+      try {
+        await reader.query('BEGIN ISOLATION LEVEL REPEATABLE READ');
+        await reader.query('SELECT count(*) FROM web_uts_authority.uts_web_authority_outbox');
+        await insertTestUser();
+
+        const startedAt = Date.now();
+        await cleanupDbForTest();
+        const elapsedMs = Date.now() - startedAt;
+
+        expect(elapsedMs).toBeLessThan(3_000);
+        expect(await nonEmptyRelations()).toEqual([]);
+      } finally {
+        destroyed = (await endPinnedReader(reader, ended)) === 'destroyed';
+        ended = true;
+        if (!destroyed) reader.release();
+      }
     });
   });
 });

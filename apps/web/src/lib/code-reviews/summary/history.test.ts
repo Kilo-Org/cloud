@@ -336,9 +336,54 @@ describe('stripReviewSummaryHistory', () => {
     const startOnly = `body\n${REVIEW_SUMMARY_HISTORY_START}\nold summary`;
     const endOnly = `body\n${REVIEW_SUMMARY_HISTORY_END}\nold summary`;
     const inlineMarkers = `body mentions ${REVIEW_SUMMARY_HISTORY_START} and ${REVIEW_SUMMARY_HISTORY_END} inline`;
+    const startAtEof = `body\n${REVIEW_SUMMARY_HISTORY_START}`;
 
     expect(stripReviewSummaryHistory(startOnly)).toBe(startOnly);
     expect(stripReviewSummaryHistory(endOnly)).toBe(endOnly);
     expect(stripReviewSummaryHistory(inlineMarkers)).toBe(inlineMarkers);
+    expect(stripReviewSummaryHistory(startAtEof)).toBe(startAtEof);
+  });
+
+  it('strips complete blocks with CRLF endings, empty blocks, and repeated start markers', () => {
+    const emptyBlock = `${REVIEW_SUMMARY_HISTORY_START}\r\n${REVIEW_SUMMARY_HISTORY_END}\r\n`;
+    const repeatedStartBlock = [
+      `  \t${REVIEW_SUMMARY_HISTORY_START} \t\r\ninside`,
+      REVIEW_SUMMARY_HISTORY_START,
+      `${REVIEW_SUMMARY_HISTORY_END}\t`,
+    ].join('\n');
+    const body = ['before', emptyBlock, 'middle', repeatedStartBlock, 'after'].join('\n');
+
+    const result = stripReviewSummaryHistory(body);
+
+    expect(result).toContain('before');
+    expect(result).toContain('middle');
+    expect(result).toContain('after');
+    expect(result).not.toContain('inside');
+    expect(result).not.toContain(REVIEW_SUMMARY_HISTORY_START);
+    expect(result).not.toContain(REVIEW_SUMMARY_HISTORY_END);
+  });
+
+  it('leaves repeated unclosed start markers unchanged in linear time', () => {
+    const unclosed = `body\n${`${REVIEW_SUMMARY_HISTORY_START}\n`.repeat(60_000)}tail`;
+    const startedAt = Date.now();
+
+    const result = stripReviewSummaryHistory(unclosed);
+
+    expect(Date.now() - startedAt).toBeLessThan(2_000);
+    expect(result).toBe(unclosed);
+  });
+
+  it('leaves repeated unclosed start markers unchanged in linear time with an earlier inline end marker', () => {
+    const unclosed = [
+      `body mentions ${REVIEW_SUMMARY_HISTORY_END} inline`,
+      `${REVIEW_SUMMARY_HISTORY_START}\n`.repeat(60_000),
+      'tail',
+    ].join('\n');
+    const startedAt = Date.now();
+
+    const result = stripReviewSummaryHistory(unclosed);
+
+    expect(Date.now() - startedAt).toBeLessThan(2_000);
+    expect(result).toBe(unclosed);
   });
 });

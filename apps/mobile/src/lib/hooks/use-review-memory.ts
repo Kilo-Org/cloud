@@ -140,15 +140,13 @@ export function useReviewMemoryProposalActions(scope: string) {
   const onError = (error: unknown) => {
     announceRefusal(error, canManageBilling, billingAction);
   };
-  const onSettled = async () => {
-    await Promise.all([
-      queryClient.invalidateQueries({
-        queryKey: trpc.reviewMemory.getDashboardSummary.queryKey(ownerInput),
-      }),
-      queryClient.invalidateQueries({
-        queryKey: trpc.reviewMemory.listProposalsPage.pathKey(),
-      }),
-    ]);
+  const onSettled = () => {
+    void queryClient.invalidateQueries({
+      queryKey: trpc.reviewMemory.getDashboardSummary.queryKey(ownerInput),
+    });
+    void queryClient.invalidateQueries({
+      queryKey: trpc.reviewMemory.listProposalsPage.pathKey(),
+    });
   };
   // Reachability is each proposal action's outcome, not a precondition: the
   // default `networkMode: 'online'` pauses a mutation while the device

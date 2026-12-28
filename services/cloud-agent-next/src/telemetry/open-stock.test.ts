@@ -273,7 +273,63 @@ describe('runCloudAgentOpenStockCollection emission', () => {
       collector: AGENT_OPEN_METRIC,
       observedAt,
       status: 'failed',
+      errorName: 'Error',
     });
+  });
+
+  it('attributes wrapped PostgreSQL SQLSTATE without leaking raw error details', async () => {
+    class DatabaseError extends Error {
+      readonly code: string;
+
+      constructor(code: string) {
+        super('secret connection detail');
+        this.name = 'error';
+        this.code = code;
+      }
+    }
+    const wrapped = new Error('stock query failed', { cause: new DatabaseError('57014') });
+    getPgDbMock.mockReturnValue(makeDb(wrapped).db);
+
+    await expect(
+      runCloudAgentOpenStockCollection({} as never, new Date(observedAt))
+    ).resolves.toBeUndefined();
+
+    expect(loggerMock.info).not.toHaveBeenCalled();
+    expect(loggerMock.error).toHaveBeenCalledTimes(1);
+    const record = loggerMock.withFields.mock.calls[0]?.[0] as Record<string, unknown>;
+    expect(record).toEqual({
+      metric: COLLECTION_METRIC,
+      collector: AGENT_OPEN_METRIC,
+      observedAt,
+      status: 'failed',
+      errorName: 'Error',
+      sqlState: '57014',
+    });
+    expect(JSON.stringify(record)).not.toContain('secret connection detail');
+  });
+
+  it('records only bounded error name for non-PostgreSQL socket failures', async () => {
+    const socketError = Object.assign(new Error('connect ECONNREFUSED 127.0.0.1:5432'), {
+      code: 'ECONNREFUSED',
+    });
+    getPgDbMock.mockReturnValue(makeDb(socketError).db);
+
+    await expect(
+      runCloudAgentOpenStockCollection({} as never, new Date(observedAt))
+    ).resolves.toBeUndefined();
+
+    expect(loggerMock.info).not.toHaveBeenCalled();
+    expect(loggerMock.error).toHaveBeenCalledTimes(1);
+    const record = loggerMock.withFields.mock.calls[0]?.[0] as Record<string, unknown>;
+    expect(record).toEqual({
+      metric: COLLECTION_METRIC,
+      collector: AGENT_OPEN_METRIC,
+      observedAt,
+      status: 'failed',
+      errorName: 'Error',
+    });
+    expect(record).not.toHaveProperty('sqlState');
+    expect(JSON.stringify(record)).not.toContain('ECONNREFUSED');
   });
 
   it('logs one agent_open collection row when the database binding throws', async () => {
@@ -290,5 +346,6 @@ describe('runCloudAgentOpenStockCollection emission', () => {
     const record = loggerMock.withFields.mock.calls[0]?.[0] as Record<string, unknown>;
     expect(record.metric).toBe(COLLECTION_METRIC);
     expect(record.collector).toBe(AGENT_OPEN_METRIC);
+    expect(record.errorName).toBe('Error');
   });
 });

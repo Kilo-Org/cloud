@@ -2,12 +2,28 @@ import type { SQL } from 'drizzle-orm';
 import { PgDialect } from 'drizzle-orm/pg-core';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
+  organization_memberships,
+  organization_user_limits,
+  organization_user_usage,
+} from '@kilocode/db/schema';
+import {
   EMAIL_DOMAIN_BLACKLIST_CACHE_TTL_MS,
   canSpendPaidUsage,
   createEmailDomainBlacklistCache,
+  dailyAllowanceLimitJoinCondition,
+  dailyAllowanceUsageJoinCondition,
   emailDomainSuffixes,
   findBlacklistedDomains,
+  findOrganizationMemberBalanceRow,
+  findOrganizationMemberDisplayBalanceRow,
+  findOrganizationMemberDisplayBalanceWithAccessRow,
+  findOrganizationPayerFamily,
+  isBlockedAccount,
   isEmailBlacklistedByDomain,
+  isMemberBalanceEligibleRole,
+  memberBalanceEligibilityCondition,
+  monthlyAllowanceLimitJoinCondition,
+  monthlyAllowanceUsageJoinCondition,
   organizationMemberBalance,
   requestOrganizationId,
 } from './account-access';
@@ -15,6 +31,37 @@ import {
 const organization = { total_microdollars_acquired: 5_000, microdollars_used: 1_000 };
 
 describe('account access rules', () => {
+  it('treats an account as blocked when either blocked column is set', () => {
+    expect(isBlockedAccount({ blocked_at: null, blocked_reason: null })).toBe(false);
+    expect(isBlockedAccount({ blocked_at: '2026-01-01T00:00:00.000Z', blocked_reason: null })).toBe(
+      true
+    );
+    expect(
+      isBlockedAccount({ blocked_at: new Date('2026-01-01T00:00:00.000Z'), blocked_reason: null })
+    ).toBe(true);
+    expect(isBlockedAccount({ blocked_at: null, blocked_reason: 'abuse' })).toBe(true);
+    expect(
+      isBlockedAccount({
+        blocked_at: '2026-01-01T00:00:00.000Z',
+        blocked_reason: 'abuse',
+      })
+    ).toBe(true);
+  });
+
+  it('reads camelCase account projections with the same blocked rule', () => {
+    expect(isBlockedAccount({ blockedAt: null, blockedReason: null })).toBe(false);
+    expect(isBlockedAccount({ blockedAt: '2026-01-01T00:00:00.000Z', blockedReason: null })).toBe(
+      true
+    );
+    expect(isBlockedAccount({ blockedAt: null, blockedReason: 'abuse' })).toBe(true);
+    expect(
+      isBlockedAccount({
+        blockedAt: '2026-01-01T00:00:00.000Z',
+        blockedReason: 'abuse',
+      })
+    ).toBe(true);
+  });
+
   it('lets a signed organization claim win over the mutable header', () => {
     expect(requestOrganizationId('signed-org', 'header-org')).toBe('signed-org');
     expect(requestOrganizationId(undefined, 'header-org')).toBe('header-org');
@@ -63,6 +110,56 @@ describe('account access rules', () => {
     ).toEqual({ balanceMicrodollars: -200, limitedByUserAllowance: true });
   });
 
+  it('enforces daily and monthly limits for bot users even on seat-based organizations', () => {
+    expect(
+      organizationMemberBalance({
+        ...organization,
+        require_seats: true,
+        is_bot: true,
+        microdollar_limit: 1_500,
+        microdollar_usage: 500,
+        monthly_microdollar_limit: 3_000,
+        monthly_microdollar_usage: 2_500,
+      })
+    ).toEqual({ balanceMicrodollars: 500, limitedByUserAllowance: false });
+
+    expect(
+      organizationMemberBalance({
+        ...organization,
+        require_seats: true,
+        is_bot: true,
+        microdollar_limit: 1_500,
+        microdollar_usage: 1_500,
+        monthly_microdollar_limit: 10_000,
+        monthly_microdollar_usage: 1_500,
+      })
+    ).toEqual({ balanceMicrodollars: 0, limitedByUserAllowance: true });
+
+    expect(
+      organizationMemberBalance({
+        ...organization,
+        require_seats: true,
+        is_bot: true,
+        microdollar_limit: null,
+        microdollar_usage: null,
+        monthly_microdollar_limit: 2_000,
+        monthly_microdollar_usage: 2_400,
+      })
+    ).toEqual({ balanceMicrodollars: -400, limitedByUserAllowance: true });
+
+    expect(
+      organizationMemberBalance({
+        ...organization,
+        require_seats: true,
+        is_bot: true,
+        microdollar_limit: null,
+        microdollar_usage: null,
+        monthly_microdollar_limit: null,
+        monthly_microdollar_usage: null,
+      })
+    ).toEqual({ balanceMicrodollars: 4_000, limitedByUserAllowance: false });
+  });
+
   it('requires a positive balance for paid usage', () => {
     expect(canSpendPaidUsage(0.000001)).toBe(true);
     expect(canSpendPaidUsage(0)).toBe(false);
@@ -104,6 +201,195 @@ describe('account access rules', () => {
 });
 
 const dialect = new PgDialect();
+
+function renderSql(fragment: SQL) {
+  const query = dialect.sqlToQuery(fragment);
+  return { sql: query.sql, params: query.params };
+}
+
+// Captures the family lateral passed to `innerJoinLateral` by either payer-family reader.
+function familyQueryDb() {
+  const laterals: SQL[] = [];
+  const chain: Record<string, unknown> = {};
+  const returnChain = () => chain;
+  Object.assign(chain, {
+    from: returnChain,
+    $dynamic: returnChain,
+    innerJoinLateral: (lateral: SQL) => {
+      laterals.push(lateral);
+      return chain;
+    },
+    innerJoin: returnChain,
+    leftJoin: returnChain,
+    where: returnChain,
+    limit: async () => [],
+  });
+  return { db: { select: () => chain } as never, laterals };
+}
+
+async function expectCanonicalSsoDomainQuery(run: (db: never) => Promise<unknown>) {
+  const { db, laterals } = familyQueryDb();
+
+  await run(db);
+
+  expect(laterals).toHaveLength(1);
+  const rendered = dialect.sqlToQuery(laterals[0]!).sql;
+  expect(rendered).toContain('organization_sso_domains');
+  expect(rendered).toContain('min(sso.domain)');
+  expect(rendered).not.toContain('root.sso_domain');
+}
+
+describe('organization payer family query', () => {
+  it('findOrganizationPayerFamily reads canonical organization_sso_domains', () =>
+    expectCanonicalSsoDomainQuery(db => findOrganizationPayerFamily(db, 'org')));
+
+  it('findOrganizationMemberBalanceRow reads canonical organization_sso_domains', () =>
+    expectCanonicalSsoDomainQuery(db => findOrganizationMemberBalanceRow(db, 'org', 'user')));
+
+  it('findOrganizationMemberDisplayBalanceRow skips the payer family lateral', async () => {
+    const { db, laterals } = familyQueryDb();
+    await findOrganizationMemberDisplayBalanceRow(db, 'org', 'user');
+    expect(laterals).toHaveLength(0);
+  });
+});
+
+const ELIGIBLE_BALANCE_ROW = {
+  directRole: 'member',
+  inheritedRole: null,
+  microdollar_limit: 5_000_000,
+  microdollar_usage: 1_000_000,
+  monthly_microdollar_limit: 2_000_000,
+  monthly_microdollar_usage: 500_000,
+  total_microdollars_acquired: 50_000_000,
+  microdollars_used: 12_500_000,
+  require_seats: false,
+  next_credit_expiration_at: null,
+} as const;
+
+function capturingQueryDb(rows: Record<string, unknown>[] = []) {
+  const joins: { table: unknown; condition: unknown }[] = [];
+  let whereCondition: unknown;
+  const chain: Record<string, unknown> = {};
+  const returnChain = () => chain;
+  Object.assign(chain, {
+    from: returnChain,
+    $dynamic: returnChain,
+    innerJoinLateral: returnChain,
+    innerJoin: (table: unknown, condition: unknown) => {
+      joins.push({ table, condition });
+      return chain;
+    },
+    leftJoin: (table: unknown, condition: unknown) => {
+      joins.push({ table, condition });
+      return chain;
+    },
+    where: (condition: unknown) => {
+      whereCondition = condition;
+      return chain;
+    },
+    limit: async () => rows,
+  });
+  return { db: { select: () => chain } as never, joins, where: () => whereCondition };
+}
+
+describe('member balance eligibility and allowance helpers', () => {
+  it('allows only non-billing direct roles to spend within the member allowance', () => {
+    expect(isMemberBalanceEligibleRole('owner')).toBe(true);
+    expect(isMemberBalanceEligibleRole('admin')).toBe(true);
+    expect(isMemberBalanceEligibleRole('member')).toBe(true);
+    expect(isMemberBalanceEligibleRole('billing_manager')).toBe(false);
+    expect(isMemberBalanceEligibleRole(null)).toBe(false);
+    expect(isMemberBalanceEligibleRole(undefined)).toBe(false);
+  });
+
+  it('renders the shared eligibility and UTC allowance join predicates', () => {
+    expect(renderSql(memberBalanceEligibilityCondition(organization_memberships.role))).toEqual({
+      sql: '("organization_memberships"."role" is not null and "organization_memberships"."role" not in ($1))',
+      params: ['billing_manager'],
+    });
+    expect(renderSql(dailyAllowanceLimitJoinCondition(organization_user_limits, 'user-1'))).toEqual(
+      {
+        sql: '("organization_user_limits"."organization_id" = "organizations"."id" and "organization_user_limits"."kilo_user_id" = $1 and "organization_user_limits"."limit_type" = $2)',
+        params: ['user-1', 'daily'],
+      }
+    );
+    expect(renderSql(dailyAllowanceUsageJoinCondition(organization_user_usage, 'user-1'))).toEqual({
+      sql: '("organization_user_usage"."organization_id" = "organizations"."id" and "organization_user_usage"."kilo_user_id" = $1 and "organization_user_usage"."limit_type" = $2 and "organization_user_usage"."usage_date" = (now() AT TIME ZONE \'UTC\')::date)',
+      params: ['user-1', 'daily'],
+    });
+    expect(
+      renderSql(monthlyAllowanceLimitJoinCondition(organization_user_limits, 'user-1'))
+    ).toEqual({
+      sql: '("organization_user_limits"."organization_id" = "organizations"."id" and "organization_user_limits"."kilo_user_id" = $1 and "organization_user_limits"."limit_type" = $2)',
+      params: ['user-1', 'monthly'],
+    });
+    expect(
+      renderSql(monthlyAllowanceUsageJoinCondition(organization_user_usage, 'user-1'))
+    ).toEqual({
+      sql: '("organization_user_usage"."organization_id" = "organizations"."id" and "organization_user_usage"."kilo_user_id" = $1 and "organization_user_usage"."limit_type" = $2 and "organization_user_usage"."usage_date" = date_trunc(\'month\', now() AT TIME ZONE \'UTC\')::date)',
+      params: ['user-1', 'monthly'],
+    });
+  });
+
+  it('full member balance query uses the shared eligibility and UTC allowance predicates', async () => {
+    const { db, joins, where } = capturingQueryDb();
+    await findOrganizationMemberBalanceRow(db, 'org-1', 'user-1');
+
+    const renderedJoins = joins.map(join => dialect.sqlToQuery(join.condition as SQL).sql);
+    expect(renderedJoins).toEqual([
+      '"organization_memberships"."organization_id" = "organizations"."id"',
+      '"kilocode_users"."id" = "organization_memberships"."kilo_user_id"',
+      '("organization_user_limits"."organization_id" = "organizations"."id" and "organization_user_limits"."kilo_user_id" = $1 and "organization_user_limits"."limit_type" = $2)',
+      '("organization_user_usage"."organization_id" = "organizations"."id" and "organization_user_usage"."kilo_user_id" = $1 and "organization_user_usage"."limit_type" = $2 and "organization_user_usage"."usage_date" = (now() AT TIME ZONE \'UTC\')::date)',
+      '("monthly_organization_user_limits"."organization_id" = "organizations"."id" and "monthly_organization_user_limits"."kilo_user_id" = $1 and "monthly_organization_user_limits"."limit_type" = $2)',
+      '("monthly_organization_user_usage"."organization_id" = "organizations"."id" and "monthly_organization_user_usage"."kilo_user_id" = $1 and "monthly_organization_user_usage"."limit_type" = $2 and "monthly_organization_user_usage"."usage_date" = date_trunc(\'month\', now() AT TIME ZONE \'UTC\')::date)',
+    ]);
+    const renderedWhere = dialect.sqlToQuery(where() as SQL);
+    expect(renderedWhere.sql).toContain(
+      '"organization_memberships"."role" is not null and "organization_memberships"."role" not in ('
+    );
+    expect(renderedWhere.params).toContain('billing_manager');
+  });
+
+  it('display balance access reader excludes billing managers and joins monthly limits only for bots', async () => {
+    const billingManager = capturingQueryDb([
+      { ...ELIGIBLE_BALANCE_ROW, directRole: 'billing_manager' },
+    ]);
+    await expect(
+      findOrganizationMemberDisplayBalanceWithAccessRow(billingManager.db, 'org-1', 'user-1', false)
+    ).resolves.toEqual({ hasAccess: true, displayBalanceRow: null });
+    const humanJoins = billingManager.joins.map(
+      join => dialect.sqlToQuery(join.condition as SQL).sql
+    );
+    expect(humanJoins.some(sqlText => sqlText.includes('monthly_organization_user_limits'))).toBe(
+      false
+    );
+    expect(humanJoins.some(sqlText => sqlText.includes("(now() AT TIME ZONE 'UTC')::date"))).toBe(
+      true
+    );
+
+    const bot = capturingQueryDb([ELIGIBLE_BALANCE_ROW]);
+    await expect(
+      findOrganizationMemberDisplayBalanceWithAccessRow(bot.db, 'org-1', 'user-1', true)
+    ).resolves.toMatchObject({
+      hasAccess: true,
+      displayBalanceRow: {
+        microdollar_limit: 5_000_000,
+        monthly_microdollar_limit: 2_000_000,
+        is_bot: true,
+      },
+    });
+    const botJoins = bot.joins.map(join => dialect.sqlToQuery(join.condition as SQL).sql);
+    expect(botJoins.some(sqlText => sqlText.includes('monthly_organization_user_limits'))).toBe(
+      true
+    );
+    expect(
+      botJoins.some(sqlText =>
+        sqlText.includes("date_trunc('month', now() AT TIME ZONE 'UTC')::date")
+      )
+    ).toBe(true);
+  });
+});
 
 // Answers `select domain from blacklisted_domains where domain in (...)` from the given rows,
 // recording each lookup's rendered SQL and domains.

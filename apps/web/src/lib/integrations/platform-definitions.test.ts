@@ -2,6 +2,7 @@ import { PLATFORM } from '@/lib/integrations/core/constants';
 import {
   buildPlatforms,
   getPlatformDefinitionCountForOwner,
+  getPlatformRoute,
 } from '@/lib/integrations/platform-definitions';
 
 describe('integration platform definitions', () => {
@@ -9,6 +10,19 @@ describe('integration platform definitions', () => {
     const platforms = buildPlatforms([]);
 
     expect(platforms.map(platform => platform.id)).not.toContain(PLATFORM.BITBUCKET);
+  });
+
+  it('builds personal and organization routes from the canonical definitions', () => {
+    expect(getPlatformRoute(PLATFORM.GITHUB)).toBe('/integrations/github');
+    expect(getPlatformRoute(PLATFORM.BITBUCKET, 'org-1')).toBe(
+      '/organizations/org-1/integrations/bitbucket'
+    );
+  });
+
+  it('throws when a platform has no route for the requested owner scope', () => {
+    expect(() => getPlatformRoute(PLATFORM.BITBUCKET)).toThrow(
+      'No route defined for platform "bitbucket"'
+    );
   });
 
   it('includes Bitbucket for organization integrations and owner-scoped skeletons', () => {

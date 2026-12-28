@@ -45,7 +45,7 @@ export function FeatureInterestLeaderboard({
             <div>
               <CardTitle className="text-lg">Feature Interest Leaderboard</CardTitle>
               <p className="text-muted-foreground text-sm">
-                Aggregated interest counts per feature (last 90 days)
+                Aggregated interest counts per feature (last 365 days)
               </p>
             </div>
             {leaderboardQuery && (
@@ -53,6 +53,7 @@ export function FeatureInterestLeaderboard({
                 onClick={() => setShowLeaderboardQuery(!showLeaderboardQuery)}
                 className="text-muted-foreground hover:text-foreground transition-colors"
                 title="Show PostHog query"
+                aria-label="Show PostHog query"
               >
                 <HelpCircle className="h-5 w-5" />
               </button>
@@ -124,7 +125,7 @@ export function FeatureInterestLeaderboard({
             <div>
               <CardTitle className="text-lg">Signups by Feature Page</CardTitle>
               <p className="text-muted-foreground text-sm">
-                Single-feature signups by landing page (last 90 days)
+                Single-feature signups by landing page (last 365 days)
               </p>
             </div>
             {bySlugQuery && (
@@ -132,6 +133,7 @@ export function FeatureInterestLeaderboard({
                 onClick={() => setShowBySlugQuery(!showBySlugQuery)}
                 className="text-muted-foreground hover:text-foreground transition-colors"
                 title="Show PostHog query"
+                aria-label="Show PostHog query"
               >
                 <HelpCircle className="h-5 w-5" />
               </button>

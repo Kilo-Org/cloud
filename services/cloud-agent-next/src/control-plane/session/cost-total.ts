@@ -1,4 +1,5 @@
-import { and, asc, eq, gt, gte, lt, lte, sql } from 'drizzle-orm';
+import { and, asc, eq, gt, lte, sql } from 'drizzle-orm';
+import { MESSAGE_ITEM_ID_PREFIX, MESSAGE_ITEM_ID_RANGE } from '@kilocode/session-ingest-contracts';
 import type { DrizzleSqliteDODatabase } from 'drizzle-orm/durable-sqlite';
 import { logger } from '../../logger.js';
 import { costBackfillState, events, sessionCostTotals } from './sqlite-schema.js';
@@ -40,7 +41,7 @@ export function messageCostContribution(
   row: CostRowFields
 ): (CostKey & { dollars: number }) | null {
   if (row.stream_event_type !== 'kilocode') return null;
-  if (row.entity_id === null || !row.entity_id.startsWith('message/')) return null;
+  if (row.entity_id === null || !row.entity_id.startsWith(MESSAGE_ITEM_ID_PREFIX)) return null;
   let parsed: unknown;
   try {
     parsed = JSON.parse(row.payload);
@@ -126,8 +127,8 @@ export function createSessionCostTotals(
       .where(
         and(
           eq(events.session_id, key.sessionId),
-          gte(events.entity_id, 'message/'),
-          lt(events.entity_id, 'message0'),
+          sql`${events.entity_id} >= ${sql.raw(`'${MESSAGE_ITEM_ID_RANGE.start}'`)}`,
+          sql`${events.entity_id} < ${sql.raw(`'${MESSAGE_ITEM_ID_RANGE.end}'`)}`,
           state.complete ? undefined : lte(events.id, state.cursor)
         )
       )
@@ -201,7 +202,7 @@ export function createSessionCostTotals(
             gt(events.id, state.cursor),
             lte(events.id, cutoff),
             sql`+${events.stream_event_type} = 'kilocode'`,
-            sql`+${events.entity_id} >= 'message/' and +${events.entity_id} < 'message0'`
+            sql`+${events.entity_id} >= ${sql.raw(`'${MESSAGE_ITEM_ID_RANGE.start}'`)} and +${events.entity_id} < ${sql.raw(`'${MESSAGE_ITEM_ID_RANGE.end}'`)}`
           )
         )
         .orderBy(asc(events.id))
@@ -231,13 +232,22 @@ export function createSessionCostTotals(
         db.select(costColumns).from(events).where(eq(events.entity_id, entityId)).get() ?? null
       );
     },
-    /** Runs inside the row-write transaction; `before` is the replaced row, if any. */
-    recordWrite(rowId: number, before: StoredCostRow | null): void {
+    /**
+     * Runs inside the row-write transaction; `before` is the replaced row, if any,
+     * and `after` is the exact post-write row fields, so no read-back is needed.
+     */
+    recordWrite(rowId: number, before: StoredCostRow | null, after: CostRowFields): void {
       const state = readState();
       // Rows ahead of the cursor are counted once, when the backfill reaches them.
       if (!state.complete && rowId > state.cursor) return;
-      const after = db.select(costColumns).from(events).where(eq(events.id, rowId)).get();
-      if (after === undefined) return;
+      if (
+        before !== null &&
+        before.session_id === after.session_id &&
+        before.stream_event_type === after.stream_event_type &&
+        before.entity_id === after.entity_id &&
+        before.payload === after.payload
+      )
+        return;
       const beforeContribution = before === null ? null : messageCostContribution(before);
       const afterContribution = messageCostContribution(after);
       if (

@@ -1,24 +1,26 @@
 import * as z from 'zod';
 
+import {
+  ADMISSION_REQUIRED,
+  PASSKEY_MANAGEMENT_ERROR_CODES,
+  type PasskeyManagementOperation,
+} from '@kilocode/app-shared/auth';
+
 import { buildAuthHeaders } from '@/lib/auth/auth-header';
 import { postAuth } from '@/lib/auth/auth-fetch';
+import { ADMISSION_RECOVERY_FAILED } from '@/lib/auth/auth-error-messages';
 import { parseEmailCodeResponse } from '@/lib/auth/native-auth-contract';
 import { resolveAdmission } from '@/lib/auth/resolve-admission';
-import { getAuthTokenForRequest } from '@/lib/auth/token-owner';
-
-/** The route that exchanges fresh primary proof for a management authorization. */
-const AUTHORIZE_ROUTE = '/api/auth/passkey/management/authorize';
-/** Leg 1: bind a pending SSO approval request to this native session. */
-const SSO_START_ROUTE = '/api/auth/passkey/management/sso/start';
-/** Leg 2: collect the grant once the browser leg has approved. */
-const SSO_COLLECT_ROUTE = '/api/auth/passkey/management/sso/collect';
+import { kiloApiAccessToken } from '@/lib/auth/uts-api';
+import { ACCOUNT_SECURITY_WRITE_SCOPE } from '@/lib/auth/uts-config';
+import { PASSKEY_ROUTES } from '@/lib/auth/passkey-routes';
 
 /**
  * What a management authorization is minted for. The server binds each
  * authorization to one operation, so an enrollment proof can never rename or
  * remove a credential, and the reverse.
  */
-export type PasskeyManagementOperation = 'enroll' | 'rename' | 'remove';
+export type { PasskeyManagementOperation };
 
 const authorizationSchema = z.object({
   authorization: z.string().min(1),
@@ -53,6 +55,7 @@ export type ManagementProofFailure =
   | 'invalid-ticket'
   | 'in-progress'
   | 'too-many-attempts'
+  | 'rate-limited'
   | 'sso-required'
   | 'session-ended'
   | 'admission-required'
@@ -76,7 +79,12 @@ export type ManagementAuthorizationResult =
 
 export type ManagementCodeRequestResult =
   | { status: 'sent'; challengeId: string }
-  | { status: 'error'; failure: ManagementProofFailure };
+  | {
+      status: 'error';
+      failure: ManagementProofFailure;
+      /** The failure already showed its own message; the panel must not repeat it. */
+      reported?: boolean;
+    };
 
 function proofFailure(
   errorCode: string | undefined,
@@ -89,7 +97,7 @@ function proofFailure(
       // client parses: both are retried by asking again.
       return 'retryable';
     }
-    case 'PASSKEY_MANAGEMENT_DEVICE_UNSUPPORTED': {
+    case PASSKEY_MANAGEMENT_ERROR_CODES.deviceUnsupported: {
       return 'device-unsupported';
     }
     case 'INVALID_CODE': {
@@ -104,8 +112,13 @@ function proofFailure(
     case 'TOO_MANY_ATTEMPTS': {
       return 'too-many-attempts';
     }
-    case 'ADMISSION_REQUIRED': {
+    case ADMISSION_REQUIRED: {
       return 'admission-required';
+    }
+    case ADMISSION_RECOVERY_FAILED: {
+      // A fresh proof could not be rebuilt after an unknown-key refusal. The
+      // refusal itself was retryable, so asking again is the retry.
+      return 'retryable';
     }
     case 'SSO_ERROR': {
       // The account's domain refused this proof. Only a 403 that names the
@@ -115,7 +128,8 @@ function proofFailure(
       return httpStatus === 403 && ssoOrganizationId !== undefined ? 'sso-required' : 'retryable';
     }
     case 'UNAUTHORIZED':
-    case 'Unauthorized': {
+    case 'Unauthorized':
+    case 'invalid_token': {
       return 'session-ended';
     }
     default: {
@@ -123,6 +137,38 @@ function proofFailure(
       return 'failed';
     }
   }
+}
+
+type TokenOutcome = { ok: true; token: string } | { ok: false; error: unknown };
+
+async function acquireAccessToken(): Promise<TokenOutcome> {
+  try {
+    return { ok: true, token: await kiloApiAccessToken(ACCOUNT_SECURITY_WRITE_SCOPE) };
+  } catch (error) {
+    return { ok: false, error };
+  }
+}
+
+type AdmissionAndHeaders =
+  | { ok: true; admissionBody: Record<string, unknown>; headers: Record<string, string> }
+  | { ok: false; failure: 'reported' | 'admission-required' };
+
+async function resolveAdmissionAndHeaders(requireAdmission = false): Promise<AdmissionAndHeaders> {
+  const tokenOutcome = acquireAccessToken();
+  let admissionBody: Record<string, unknown> = {};
+  try {
+    admissionBody = await resolveAdmission();
+  } catch {
+    return { ok: false, failure: 'reported' };
+  }
+  if (requireAdmission && !admissionBody.admission) {
+    return { ok: false, failure: 'admission-required' };
+  }
+  const token = await tokenOutcome;
+  if (!token.ok) {
+    throw token.error;
+  }
+  return { ok: true, admissionBody, headers: buildAuthHeaders(token.token) };
 }
 
 /**
@@ -133,16 +179,17 @@ function proofFailure(
 async function mintAuthorization(
   body: Record<string, unknown>
 ): Promise<ManagementAuthorizationResult> {
-  let admissionBody: Record<string, unknown> = {};
-  try {
-    admissionBody = await resolveAdmission();
-  } catch {
+  const prepared = await resolveAdmissionAndHeaders();
+  if (!prepared.ok) {
     // resolveAdmission has already shown the retryable admission message.
     return { status: 'error', failure: 'retryable', reported: true };
   }
 
-  const headers = buildAuthHeaders(await getAuthTokenForRequest());
-  const result = await postAuth(AUTHORIZE_ROUTE, { ...body, ...admissionBody }, headers);
+  const result = await postAuth(
+    PASSKEY_ROUTES.managementAuthorize,
+    { ...body, ...prepared.admissionBody },
+    prepared.headers
+  );
   if (!result.ok) {
     return {
       status: 'error',
@@ -161,23 +208,49 @@ async function mintAuthorization(
 }
 
 /**
- * Send a sign-in code to the account's own address, for the email proof. The
- * code is the person's primary credential at the address the account already
- * owns; the reuse of the sign-in route keeps one delivery path, one expiry and
- * one attempt budget for both signing in and managing passkeys.
+ * Send a purpose-bound passkey-management code to the account's own address.
+ * Calling the authenticated management route prevents unauthenticated callers
+ * from requesting or overwriting passkey-management codes and binds the issued
+ * OTP to `passkey_management` so it cannot be redeemed for sign-in or other flows.
  */
-export async function requestManagementCode(email: string): Promise<ManagementCodeRequestResult> {
-  const result = await postAuth('/api/auth/native/otp', { email });
+export async function requestManagementCode(_email: string): Promise<ManagementCodeRequestResult> {
+  const prepared = await resolveAdmissionAndHeaders(true);
+  if (!prepared.ok) {
+    if (prepared.failure === 'reported') {
+      // resolveAdmission has already shown the retryable admission message.
+      return { status: 'error', failure: 'retryable', reported: true };
+    }
+    return { status: 'error', failure: 'admission-required' };
+  }
+  const result = await postAuth(
+    PASSKEY_ROUTES.managementEmailCode,
+    {
+      admission: prepared.admissionBody.admission,
+    },
+    prepared.headers
+  );
   if (!result.ok) {
-    if (result.errorCode === 'TOO_MANY_ATTEMPTS' || result.errorCode === 'RATE_LIMITED') {
+    if (result.errorCode === 'RATE_LIMITED' || result.errorCode === 'SIGNUP-RATE-LIMITED') {
+      return { status: 'error', failure: 'rate-limited' };
+    }
+    if (result.errorCode === 'TOO_MANY_ATTEMPTS') {
       return { status: 'error', failure: 'too-many-attempts' };
     }
-    // A send failure has two answers the panel acts on: the domain needs the
-    // browser approval, or nothing changed and the same choice can be repeated.
+    // A send failure has three answers the panel acts on: the domain needs the
+    // browser approval, the device proof was refused (retrying the same proof
+    // cannot succeed, so the admission copy must stop and explain), or nothing
+    // changed and the same choice can be repeated.
     const failure = proofFailure(result.errorCode, result.httpStatus, result.ssoOrganizationId);
     return {
       status: 'error',
-      failure: failure === 'sso-required' || failure === 'failed' ? failure : 'retryable',
+      failure:
+        failure === 'sso-required' ||
+        failure === 'failed' ||
+        failure === 'admission-required' ||
+        failure === 'session-ended' ||
+        failure === 'device-unsupported'
+          ? failure
+          : 'retryable',
     };
   }
   const parsed = parseEmailCodeResponse(result.data);
@@ -268,14 +341,15 @@ function ssoFailure(errorCode: string | undefined): SsoApprovalFailure {
     case 'SSO_NOT_REQUIRED': {
       return 'sso-not-required';
     }
-    case 'PASSKEY_MANAGEMENT_DEVICE_UNSUPPORTED': {
+    case PASSKEY_MANAGEMENT_ERROR_CODES.deviceUnsupported: {
       return 'device-unsupported';
     }
     case 'UNAUTHORIZED':
-    case 'Unauthorized': {
+    case 'Unauthorized':
+    case 'invalid_token': {
       return 'session-ended';
     }
-    case 'ADMISSION_REQUIRED': {
+    case ADMISSION_REQUIRED: {
       return 'admission-required';
     }
     case 'BLOCKED': {
@@ -301,18 +375,15 @@ function ssoFailure(errorCode: string | undefined): SsoApprovalFailure {
 export async function startPasskeyManagementSso(params: {
   operation: PasskeyManagementOperation;
 }): Promise<SsoApprovalStart> {
-  let admissionBody: Record<string, unknown> = {};
-  try {
-    admissionBody = await resolveAdmission();
-  } catch {
+  const prepared = await resolveAdmissionAndHeaders();
+  if (!prepared.ok) {
     // resolveAdmission has already shown the retryable admission message.
     return { status: 'error', failure: 'reported' };
   }
-  const headers = buildAuthHeaders(await getAuthTokenForRequest());
   const result = await postAuth(
-    SSO_START_ROUTE,
-    { operation: params.operation, ...admissionBody },
-    headers
+    PASSKEY_ROUTES.managementSsoStart,
+    { operation: params.operation, ...prepared.admissionBody },
+    prepared.headers
   );
   if (!result.ok) {
     return { status: 'error', failure: ssoFailure(result.errorCode) };
@@ -338,8 +409,12 @@ export async function startPasskeyManagementSso(params: {
 export async function collectPasskeyManagementSso(params: {
   requestId: string;
 }): Promise<SsoApprovalCollect> {
-  const headers = buildAuthHeaders(await getAuthTokenForRequest());
-  const result = await postAuth(SSO_COLLECT_ROUTE, { requestId: params.requestId }, headers);
+  const headers = buildAuthHeaders(await kiloApiAccessToken(ACCOUNT_SECURITY_WRITE_SCOPE));
+  const result = await postAuth(
+    PASSKEY_ROUTES.managementSsoCollect,
+    { requestId: params.requestId },
+    headers
+  );
   if (!result.ok) {
     if (result.errorCode === 'SSO_APPROVAL_PENDING' || result.httpStatus === 425) {
       return { status: 'pending' };

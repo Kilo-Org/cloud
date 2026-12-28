@@ -1,10 +1,14 @@
-/* eslint-disable max-classes-per-file */
+/* eslint-disable max-classes-per-file, vitest/no-hooks -- pool reset and mock reset must run before every test */
 import { UnauthorizedError } from '@modelcontextprotocol/sdk/client/auth.js';
 // Static despite the vi.mock below: vitest applies the mock before these bindings are used.
 import { StreamableHTTPError } from '@modelcontextprotocol/sdk/client/streamableHttp.js';
-import { describe, expect, it, vi } from 'vitest';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
 import type { RemoteMcpServer } from '../../src/shared/remote-mcp';
-import { loadRemoteMcpStore } from '../../src/shared/remote-mcp-storage';
+import {
+  REMOTE_MCP_STORAGE_KEY,
+  REMOTE_MCP_TOOLS_STORAGE_KEY,
+  loadRemoteMcpStore,
+} from '../../src/shared/remote-mcp-storage';
 import type { RemoteMcpStorageArea } from '../../src/shared/remote-mcp-storage';
 import type { RemoteMcpToolRoute } from '../../src/shared/remote-mcp-tools';
 
@@ -72,7 +76,7 @@ vi.mock('@modelcontextprotocol/sdk/client/streamableHttp.js', () => {
 });
 
 // eslint-disable-next-line import/first
-import { callRemoteMcpTool } from './remote-mcp-client';
+import { callRemoteMcpTool, clearRemoteMcpSessionPool } from './remote-mcp-client';
 
 // eslint-disable-next-line promise/prefer-await-to-then, @typescript-eslint/no-unsafe-type-assertion
 const noopFetch = (() => Promise.resolve(new Response('{}'))) as unknown as typeof fetch;
@@ -100,16 +104,25 @@ const route: RemoteMcpToolRoute = {
 };
 
 const createStorage = (servers: readonly RemoteMcpServer[]): RemoteMcpStorageArea => {
-  let value: unknown = { servers };
+  const values = new Map<string, unknown>([[REMOTE_MCP_STORAGE_KEY, { servers }]]);
   return {
-    getItem: () => value,
-    setItem: (_key, next) => {
-      value = next;
+    getItem: key => values.get(key),
+    setItem: (key, next) => {
+      values.set(key, next);
     },
   };
 };
 
 describe('remote MCP tool call against an OAuth server', () => {
+  beforeEach(() => {
+    clearRemoteMcpSessionPool();
+    mocks.connect.mockReset();
+    mocks.callTool.mockReset();
+    mocks.close.mockReset();
+    mocks.launchWebAuthFlow.mockReset();
+    mocks.transport.authProvider = undefined;
+  });
+
   it('returns a needs-sign-in tool error without starting the browser flow', async () => {
     mocks.launchWebAuthFlow.mockReset();
     mocks.close.mockResolvedValue();
@@ -191,6 +204,68 @@ describe('remote MCP tool call against an OAuth server', () => {
 
     const stored = await loadRemoteMcpStore(storage);
     expect(stored.servers.find(server => server.id === 'srv-1')?.status).toBe('connected');
+  });
+
+  it('records needs_auth without reading the cached tools key', async () => {
+    mocks.launchWebAuthFlow.mockReset();
+    mocks.close.mockResolvedValue();
+    mocks.callTool.mockReset();
+    mocks.connect.mockRejectedValueOnce(new StreamableHTTPError(401, 'Unauthorized'));
+    const values = new Map<string, unknown>([
+      [REMOTE_MCP_STORAGE_KEY, { servers: [oauthServer] }],
+      [REMOTE_MCP_TOOLS_STORAGE_KEY, { tools: { [oauthServer.id]: [] } }],
+    ]);
+    const accesses: string[] = [];
+    const storage: RemoteMcpStorageArea = {
+      getItem: key => {
+        accesses.push(`get:${key}`);
+        return values.get(key);
+      },
+      setItem: (key, next) => {
+        accesses.push(`set:${key}`);
+        values.set(key, next);
+      },
+    };
+
+    const result = await callRemoteMcpTool({
+      arguments: {},
+      fetch: noopFetch,
+      route,
+      server: oauthServer,
+      storageArea: storage,
+    });
+
+    expect(result).toMatchObject({ isError: true });
+    expect(accesses).not.toContain(`get:${REMOTE_MCP_TOOLS_STORAGE_KEY}`);
+    expect(accesses).toContain(`set:${REMOTE_MCP_STORAGE_KEY}`);
+    const stored = await loadRemoteMcpStore(storage);
+    expect(stored.servers.find(server => server.id === 'srv-1')).toMatchObject({
+      lastError: NEEDS_CREDENTIALS_MESSAGE,
+      status: 'needs_auth',
+    });
+  });
+
+  it('invalidates the pooled session on needs_auth so the next call reconnects', async () => {
+    mocks.close.mockResolvedValue();
+    const okResult = { content: [{ text: 'ok', type: 'text' }], isError: false };
+    mocks.connect.mockResolvedValue();
+    mocks.callTool.mockResolvedValueOnce(okResult);
+    mocks.callTool.mockRejectedValueOnce(new StreamableHTTPError(401, 'Unauthorized'));
+    mocks.callTool.mockResolvedValueOnce(okResult);
+
+    await expect(
+      callRemoteMcpTool({ arguments: {}, fetch: noopFetch, route, server: oauthServer })
+    ).resolves.toStrictEqual(okResult);
+    await expect(
+      callRemoteMcpTool({ arguments: {}, fetch: noopFetch, route, server: oauthServer })
+    ).resolves.toMatchObject({ isError: true });
+    await expect(
+      callRemoteMcpTool({ arguments: {}, fetch: noopFetch, route, server: oauthServer })
+    ).resolves.toStrictEqual(okResult);
+
+    expect(mocks.connect).toHaveBeenCalledTimes(2);
+    // eslint-disable-next-line vitest/prefer-called-once
+    expect(mocks.close).toHaveBeenCalledTimes(1);
   });
 
   it('records needs_auth when connect rejects with a 401 transport error', async () => {

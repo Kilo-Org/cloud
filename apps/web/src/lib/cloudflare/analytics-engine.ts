@@ -5,11 +5,6 @@ import { getEnvVariable } from '@kilocode/web-shared/lib/dotenvx';
 import { readServerSecret } from '@kilocode/web-shared/lib/server-secret';
 import { providerApiKeyHeaderValue } from '@kilocode/web-shared/lib/ai-gateway/providers/provider-api-key-header';
 
-export type RunAnalyticsEngineQuery = <Row>(
-  sql: string,
-  rowSchema: z.ZodType<Row>
-) => Promise<Row[]>;
-
 const ResponseEnvelopeSchema = z.object({ data: z.array(z.unknown()) });
 
 export async function queryAnalyticsEngine<Row>(

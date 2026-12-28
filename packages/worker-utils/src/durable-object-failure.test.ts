@@ -1,6 +1,9 @@
 import { describe, it, expect } from 'vitest';
 import {
+  classifyDurableObjectFailure,
+  isDurableObjectOverloaded,
   isTransientDurableObjectFailure,
+  isTransientR2Failure,
   isDurableObjectRetryDeadline,
   isNetworkConnectionLost,
 } from './durable-object-failure.js';
@@ -27,7 +30,38 @@ describe('isTransientDurableObjectFailure', () => {
     for (const message of [
       "Durable Object's isolate exceeded its memory limit and was reset.",
       'Durable Object reset because its code was updated.',
+      "The Durable Object's code has been updated, this version can no longer access storage.",
+      'Internal error in Durable Object storage write caused object to be reset.',
       'Network connection lost.',
+      'broken',
+      'Durable Object is broken.',
+    ]) {
+      expect(isTransientDurableObjectFailure(new Error(message))).toBe(true);
+    }
+  });
+
+  it('accepts a Durable Object storage startup reset with its reference suffix', () => {
+    // The platform does not mark this storage startup failure retryable, and it
+    // appends an instance reference, so only the class text identifies it.
+    for (const message of [
+      'Internal error while starting up Durable Object storage caused object to be reset',
+      'Internal error while starting up Durable Object storage caused object to be reset.',
+      'Internal error while starting up Durable Object storage caused object to be reset; reference = abc123',
+    ]) {
+      expect(isTransientDurableObjectFailure(new Error(message))).toBe(true);
+    }
+  });
+
+  it('accepts Cloudflare internal reference errors and storage timeout resets', () => {
+    for (const message of [
+      'internal error; reference = abc123',
+      'Internal error in Durable Object storage caused object to be reset',
+      'Internal error in Durable Object storage read caused object to be reset; reference = abc123',
+      'Internal error in Durable Object storage write caused object to be reset; reference = abc123',
+      'Internal error in Durable Object storage deleteAll() caused object to be reset; reference = abc123',
+      'Durable Object storage operation exceeded timeout which caused object to be reset.',
+      'Durable Object exceeded its CPU time limit and was reset.',
+      'A call to blockConcurrencyWhile() in a Durable Object waited for too long. The call was canceled and the Durable Object was reset.',
     ]) {
       expect(isTransientDurableObjectFailure(new Error(message))).toBe(true);
     }
@@ -67,6 +101,65 @@ describe('isTransientDurableObjectFailure', () => {
   });
 });
 
+describe('isDurableObjectOverloaded', () => {
+  it('accepts the overload flag and documented overload texts', () => {
+    expect(isDurableObjectOverloaded(Object.assign(new Error('busy'), { overloaded: true }))).toBe(
+      true
+    );
+    expect(
+      isDurableObjectOverloaded(new Error('Durable Object is overloaded. Too much data queued.'))
+    ).toBe(true);
+    expect(
+      isDurableObjectOverloaded(
+        new Error(
+          'Your account is generating too much load on Durable Objects. Please back off and try again later.'
+        )
+      )
+    ).toBe(true);
+  });
+
+  it('rejects transient resets and application errors', () => {
+    expect(
+      isDurableObjectOverloaded(new Error('Durable Object reset because its code was updated.'))
+    ).toBe(false);
+    expect(isDurableObjectOverloaded(new Error('Network connection lost.'))).toBe(false);
+    expect(isDurableObjectOverloaded(new Error('Session not found'))).toBe(false);
+    expect(isDurableObjectOverloaded(null)).toBe(false);
+    expect(isDurableObjectOverloaded('Durable Object is overloaded. Too much data queued.')).toBe(
+      false
+    );
+  });
+});
+
+describe('isTransientR2Failure', () => {
+  it('accepts R2 codes and flags that a retry can clear', () => {
+    for (const error of [
+      new Error('put: We encountered an internal error. Please try again. (10001)'),
+      Object.assign(new Error('storage rejected'), { code: 10001 }),
+      Object.assign(new Error('storage rejected'), { code: '10001' }),
+      Object.assign(new Error('anything'), { retryable: true }),
+      Object.assign(new Error('wrapped'), {
+        cause: new Error('put: We encountered an internal error. Please try again. (10001)'),
+      }),
+    ]) {
+      expect(isTransientR2Failure(error)).toBe(true);
+    }
+  });
+
+  it('rejects validation, permission, and unclassified failures', () => {
+    for (const error of [
+      new Error('put: The object already exists. (10000)'),
+      new Error('put: Access Denied (10003)'),
+      new Error('r2 failed'),
+      Object.assign(new Error('rejected'), { retryable: false, code: 10003 }),
+    ]) {
+      expect(isTransientR2Failure(error)).toBe(false);
+    }
+    expect(isTransientR2Failure(null)).toBe(false);
+    expect(isTransientR2Failure('(10001)')).toBe(false);
+  });
+});
+
 describe('isNetworkConnectionLost', () => {
   it('matches the exact platform connection-lost text', () => {
     expect(isNetworkConnectionLost(new Error('Network connection lost.'))).toBe(true);
@@ -99,8 +192,102 @@ describe('isNetworkConnectionLost', () => {
   });
 });
 
+describe('classifyDurableObjectFailure', () => {
+  it('classifies every documented overload family into a bounded kind', () => {
+    for (const [message, kind] of [
+      ['Durable Object is overloaded. Too many requests queued.', 'overloaded_queued_requests'],
+      ['Durable Object is overloaded. Too much data queued.', 'overloaded_queued_bytes'],
+      ['Durable Object is overloaded. Requests queued for too long.', 'overloaded_queue_timeout'],
+      [
+        'Durable Object is overloaded. Too many requests for the same object within a 10 second window.',
+        'overloaded_object_rate',
+      ],
+      [
+        'Your account is generating too much load on Durable Objects. Please back off and try again later.',
+        'overloaded_account_rate',
+      ],
+    ] as const) {
+      expect(classifyDurableObjectFailure(new Error(message))).toBe(kind);
+    }
+    expect(
+      classifyDurableObjectFailure(
+        Object.assign(new Error('Durable Object is overloaded. Too much data queued.'), {
+          overloaded: true,
+        })
+      )
+    ).toBe('overloaded_queued_bytes');
+    expect(
+      classifyDurableObjectFailure(Object.assign(new Error('busy'), { overloaded: true }))
+    ).toBe('overloaded');
+  });
+
+  it('preserves the event-service reason precedence', () => {
+    expect(
+      classifyDurableObjectFailure(
+        new DOMException('Durable Object retry deadline exceeded', 'TimeoutError')
+      )
+    ).toBe('deadline_exceeded');
+    expect(
+      classifyDurableObjectFailure(
+        Object.assign(new Error('internal error; reference = abc123'), { overloaded: true })
+      )
+    ).toBe('internal_error');
+    expect(
+      classifyDurableObjectFailure(
+        Object.assign(new Error('Network connection lost.'), { overloaded: true })
+      )
+    ).toBe('overloaded');
+    expect(classifyDurableObjectFailure(new Error('Network connection lost.'))).toBe(
+      'connection_lost'
+    );
+  });
+
+  it('keeps documented overload message families ahead of the call-scope deadline', () => {
+    expect(
+      classifyDurableObjectFailure(
+        new DOMException('Durable Object is overloaded. Too much data queued.', 'TimeoutError')
+      )
+    ).toBe('overloaded_queued_bytes');
+    expect(
+      classifyDurableObjectFailure(
+        new DOMException(
+          'Your account is generating too much load on Durable Objects. Please back off and try again later.',
+          'TimeoutError'
+        )
+      )
+    ).toBe('overloaded_account_rate');
+    expect(
+      classifyDurableObjectFailure(
+        new DOMException('internal error; reference = abc123', 'TimeoutError')
+      )
+    ).toBe('internal_error');
+  });
+
+  it('classifies resets including the updated-code text, and falls back to retryable', () => {
+    for (const message of [
+      'Durable Object reset because its code was updated.',
+      "The Durable Object's code has been updated, this version can no longer access storage.",
+      'Internal error in Durable Object storage write caused object to be reset.',
+      'A call to blockConcurrencyWhile() in a Durable Object waited for too long. The call was canceled and the Durable Object was reset.',
+    ]) {
+      expect(classifyDurableObjectFailure(new Error(message))).toBe('reset');
+    }
+    expect(classifyDurableObjectFailure(new Error('Durable Object is broken.'))).toBe('broken');
+    expect(
+      classifyDurableObjectFailure(Object.assign(new Error('anything'), { retryable: true }))
+    ).toBe('retryable');
+  });
+
+  it('returns undefined for unrecognized and non-object values', () => {
+    expect(classifyDurableObjectFailure(new Error('Ticket already consumed'))).toBeUndefined();
+    expect(classifyDurableObjectFailure(new Error('internal error'))).toBeUndefined();
+    expect(classifyDurableObjectFailure(null)).toBeUndefined();
+    expect(classifyDurableObjectFailure('Durable Object is overloaded.')).toBeUndefined();
+  });
+});
+
 describe('isDurableObjectRetryDeadline', () => {
-  it('recognizes the retry scope deadline', () => {
+  it('recognizes the call scope deadline', () => {
     expect(
       isDurableObjectRetryDeadline(
         new DOMException('Durable Object retry deadline exceeded', 'TimeoutError')

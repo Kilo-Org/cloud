@@ -1,3 +1,4 @@
+/* eslint-disable max-lines -- one banner suite drives the connectivity probe, the transport gate, and the settings tree's banner over one harness */
 import { useSyncExternalStore } from 'react';
 import { type MobileRouter } from '@kilocode/trpc/mobile';
 import { onlineManager, QueryClient } from '@tanstack/react-query';
@@ -38,6 +39,7 @@ vi.mock('react-native', () => ({
   Pressable: 'Pressable',
   ActivityIndicator: 'ActivityIndicator',
 }));
+
 vi.mock('react-native-reanimated', () => ({
   default: { View: 'Animated.View' },
   FadeIn: { duration: () => ({}) },
@@ -92,7 +94,9 @@ vi.mock('@/lib/hooks/use-security-agent-mutations', () => ({
 }));
 // The capability read reaches the hook that owns the shared memberships
 // options, and that hook reads the auth token; only the token matters here.
-vi.mock('@/lib/auth/auth-context', () => ({ useAuth: () => ({ token: 'token' }) }));
+vi.mock('@/lib/auth/auth-context', () => ({
+  useAuth: () => ({ hasSession: true, token: 'token' }),
+}));
 vi.mock('@/components/security-agent/audit-report-button', () => ({
   AuditReportButton: 'AuditReportButton',
 }));

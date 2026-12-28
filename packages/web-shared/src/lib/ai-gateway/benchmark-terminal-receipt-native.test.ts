@@ -22,7 +22,7 @@ jest.mock('@kilocode/web-shared/lib/config.server', () => ({
 import type * as UsageWriter from '@kilocode/web-shared/lib/ai-gateway/processUsage';
 import type * as TerminalReceipt from '@kilocode/web-shared/lib/ai-gateway/terminal-no-charge-receipt';
 
-/** The handler as the web route serves it under its legacy credential. */
+/** The handler as the route serves it, with the route's STS authorization replaced by a stub. */
 let handleBenchmarkUsageReceipts: (request: Request) => Promise<Response>;
 let insertUsageRecord: typeof UsageWriter.insertUsageRecord;
 let recordTerminalNoChargeReceipt: typeof TerminalReceipt.recordTerminalNoChargeReceipt;
@@ -31,7 +31,7 @@ beforeAll(async () => {
   jest.resetModules();
   const receipts = await import('./handlers/benchmark-usage-receipts');
   handleBenchmarkUsageReceipts = request =>
-    receipts.handleBenchmarkUsageReceipts(request, receipts.authorizeBenchmarkUsageReceiptsLegacy);
+    receipts.handleBenchmarkUsageReceipts(request, async () => null);
   ({ insertUsageRecord } = await import('@kilocode/web-shared/lib/ai-gateway/processUsage'));
   ({ recordTerminalNoChargeReceipt } =
     await import('@kilocode/web-shared/lib/ai-gateway/terminal-no-charge-receipt'));
@@ -91,9 +91,8 @@ describe('terminal no-charge receipt through the real native writer', () => {
         provider: 'openrouter',
         requested_model: 'openai/gpt-4o',
         is_free: false,
-        custom_llm_pricing: null,
-        promptInfo: { system_prompt_length: 0, system_prompt_kind: null },
-        max_tokens: 5,
+        pricing: null,
+        promptInfo: { system_prompt_kind: null },
         isStreaming: false,
         prior_microdollar_usage: 0,
         project_id: projectId,

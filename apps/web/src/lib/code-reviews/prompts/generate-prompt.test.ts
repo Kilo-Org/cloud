@@ -1,4 +1,5 @@
 import type { CodeReviewAgentConfig } from '@/lib/agent-config/core/types';
+import { REVIEW_SUMMARY_MARKER } from '@kilocode/app-shared/code-review';
 import DEFAULT_PROMPT_TEMPLATE_BITBUCKET from './default-prompt-template-bitbucket.json';
 import DEFAULT_PROMPT_TEMPLATE_GITHUB from './default-prompt-template.json';
 import DEFAULT_PROMPT_TEMPLATE_GITLAB from './default-prompt-template-gitlab.json';
@@ -10,10 +11,12 @@ import {
 import type { ExistingReviewState } from './generate-prompt';
 import {
   REVIEW_INSTRUCTIONS_FILE,
+  cleanReviewInstructions,
   normalizeRepositoryReviewInstructions,
 } from './repository-review-instructions';
 import { REVIEW_SUMMARY_HISTORY_START } from '../summary/history';
 import { resolveReviewGuidelines } from '../resolve-review-guidelines';
+import { getPlatformConfig } from './platform-helpers';
 
 jest.mock('@/lib/integrations/platforms/github/adapter', () => ({
   fetchGitHubRepositoryDefaultBranchSha: jest.fn(async () => 'a'.repeat(40)),
@@ -44,6 +47,31 @@ const baseConfig = {
   custom_instructions: '',
   model_slug: 'test-model',
 } satisfies CodeReviewAgentConfig;
+
+describe('getPlatformConfig', () => {
+  it('exposes only prTerm for each platform', () => {
+    expect(getPlatformConfig('github')).toEqual({ prTerm: 'PR' });
+    expect(getPlatformConfig('gitlab')).toEqual({ prTerm: 'MR' });
+    expect(getPlatformConfig('bitbucket')).toEqual({ prTerm: 'PR' });
+  });
+
+  it('uses platform terminology in generated prompts', async () => {
+    const github = await generateReviewPrompt(baseConfig, 'owner/repo', 42);
+    expect(github.prompt).toContain('# CONTEXT FOR THIS PR');
+    expect(github.prompt).toContain('**PR Number:** 42');
+
+    const gitlab = await generateReviewPrompt(baseConfig, 'group/project', 10, {
+      platform: 'gitlab',
+      gitlabContext: { baseSha: 'base123', startSha: 'start123', headSha: 'head123' },
+    });
+    expect(gitlab.prompt).toContain('# CONTEXT FOR THIS MR');
+    expect(gitlab.prompt).toContain('**MR Number:** 10');
+  });
+
+  it('throws for unknown platforms', () => {
+    expect(() => getPlatformConfig('unknown' as never)).toThrow('Unknown platform: unknown');
+  });
+});
 
 describe('generateReviewPrompt', () => {
   it('renders imported blocks in order, labels every source, and gives repository text precedence', async () => {
@@ -92,6 +120,24 @@ describe('generateReviewPrompt', () => {
     });
     expect(updated).toEqual(original);
   });
+  it('resolves the summary marker placeholder from the shared review contract', async () => {
+    for (const rawTemplate of [DEFAULT_PROMPT_TEMPLATE_GITHUB, DEFAULT_PROMPT_TEMPLATE_GITLAB]) {
+      expect(rawTemplate.summaryFormatIssuesFound).toContain('{REVIEW_SUMMARY_MARKER}');
+      expect(rawTemplate.summaryFormatIssuesFound).not.toContain(REVIEW_SUMMARY_MARKER);
+    }
+
+    const github = await generateReviewPrompt(baseConfig, 'owner/repo', 1);
+    expect(github.prompt).toContain(REVIEW_SUMMARY_MARKER);
+    expect(github.prompt).not.toContain('{REVIEW_SUMMARY_MARKER}');
+
+    const gitlab = await generateReviewPrompt(baseConfig, 'group/project', 10, {
+      platform: 'gitlab',
+      gitlabContext: { baseSha: 'base123', startSha: 'start123', headSha: 'head123' },
+    });
+    expect(gitlab.prompt).toContain(REVIEW_SUMMARY_MARKER);
+    expect(gitlab.prompt).not.toContain('{REVIEW_SUMMARY_MARKER}');
+  });
+
   it('always uses the checked-in GitHub template version and commands', async () => {
     const result = await generateReviewPrompt(baseConfig, 'owner/repo', 42);
 
@@ -384,6 +430,21 @@ describe('normalizeRepositoryReviewInstructions', () => {
       `[${REVIEW_INSTRUCTIONS_FILE} truncated after 20000 characters.]`
     );
     expect(normalized?.truncated).toBe(true);
+  });
+
+  it('removes only unsafe control characters and preserves Unicode while cleaning without per-character splitting', () => {
+    const unsafeCodes = [0, 8, 11, 12, 14, 31, 127];
+    const safeCodes = [9, 10, 32, 126, 0x00a0, 0x20ac];
+    const unsafe = unsafeCodes.map(code => String.fromCharCode(code)).join('');
+    const safe = safeCodes.map(code => String.fromCharCode(code)).join('');
+    const raw = ` \r\n${unsafe}a${safe}b\r\nc\r d\u0001 `;
+    const splitSpy = jest.spyOn(String.prototype, 'split');
+    const result = cleanReviewInstructions(raw);
+    const splitCalled = splitSpy.mock.calls.length > 0;
+    splitSpy.mockRestore();
+
+    expect(splitCalled).toBe(false);
+    expect(result).toBe(`a${safe}b\nc\n d`);
   });
 });
 
@@ -688,7 +749,7 @@ describe('generateReviewPrompt (incremental review)', () => {
     expect(prompt).toContain('INCREMENTAL REVIEW MODE');
     expect(prompt).toContain('prevsha456');
     expect(prompt).toContain('glab mr diff');
-    expect(prompt).toContain('git pull');
+    expect(prompt).not.toContain('git pull');
     expect(prompt).toContain('git diff prevsha456..HEAD');
     expect(prompt).not.toContain('DO NOT fetch or pull');
     expect(prompt).not.toContain('Do not run `git fetch`');
@@ -708,7 +769,7 @@ describe('generateReviewPrompt (incremental review)', () => {
     expect(prompt).not.toContain(REVIEW_SUMMARY_HISTORY_START);
   });
 
-  it('allows GitLab agents to fetch and pull latest changes in standard mode', async () => {
+  it('tells GitLab agents the MR head is already checked out in standard mode', async () => {
     const { prompt } = await generateReviewPrompt(baseConfig, 'group/project', 10, {
       reviewId: 'review-456',
       existingReviewState: existingReviewStateNoSummary,
@@ -717,10 +778,11 @@ describe('generateReviewPrompt (incremental review)', () => {
       previousHeadSha: null,
     });
 
-    expect(prompt).toContain('Before reading files, always fetch from remote');
-    // GitLab checks out a tracking branch and may continue a previous session, so a bare pull
-    // updates the workspace; `git branch` is denied by the command guard.
-    expect(prompt).toContain('git fetch origin\ngit pull\n');
+    expect(prompt).toContain('The MR head is already checked out');
+    // The session checks out a merge-request ref with no tracking branch, so a
+    // bare pull would fail; the checked-out head is the review target.
+    expect(prompt).not.toContain('git pull');
+    expect(prompt).not.toContain('git fetch origin');
     expect(prompt).not.toContain('git branch');
     expect(prompt).toContain('glab mr diff 10');
     expect(prompt).toContain(
@@ -989,5 +1051,50 @@ describe('generateReviewPrompt (existing inline comment attribution)', () => {
     expect(block).toContain('| src/\\`odd\\<path\\>.ts | 7 |');
     expect(block).not.toContain('second line');
     expect(block.split('\n').filter(line => line.startsWith('| src/'))).toHaveLength(1);
+  });
+});
+
+describe('generateReviewPrompt thread resolution section', () => {
+  const candidate = {
+    threadId: 'THREAD_1',
+    rootCommentId: '9001',
+    path: 'src/a.ts',
+    line: 10,
+    issueExcerpt: 'Prior finding',
+    rootUpdatedAt: '2026-01-01T00:00:00Z',
+    reviewedHeadSha: 'a'.repeat(40),
+  };
+
+  it('omits the section when the nonce is missing or empty', async () => {
+    for (const threadResolutionNonce of [undefined, null, '']) {
+      const { prompt } = await generateReviewPrompt(baseConfig, 'owner/repo', 42, {
+        threadResolutionCandidates: [candidate],
+        threadResolutionNonce,
+      });
+      expect(prompt).not.toContain('# RESOLVING FIXED REVIEW THREADS');
+      expect(prompt).not.toContain('RESOLUTION CANDIDATES');
+      expect(prompt).not.toContain('kilo-review-thread-resolution');
+    }
+  });
+
+  it('omits the section when there are no candidates', async () => {
+    const { prompt } = await generateReviewPrompt(baseConfig, 'owner/repo', 42, {
+      threadResolutionCandidates: [],
+      threadResolutionNonce: 'run-scoped-nonce',
+    });
+    expect(prompt).not.toContain('# RESOLVING FIXED REVIEW THREADS');
+  });
+
+  it('embeds the run-scoped nonce and single-marker fence guidance', async () => {
+    const { prompt } = await generateReviewPrompt(baseConfig, 'owner/repo', 42, {
+      threadResolutionCandidates: [candidate],
+      threadResolutionNonce: 'run-scoped-nonce',
+    });
+    expect(prompt).toContain('# RESOLVING FIXED REVIEW THREADS');
+    expect(prompt).toContain('| 9001 | src/a.ts | 10 | Prior finding |');
+    expect(prompt).toContain('<!-- kilo-review-thread-resolution:v1 nonce=run-scoped-nonce\n');
+    expect(prompt).toContain('include at most one marker in the final response');
+    expect(prompt).toContain('on its own line outside any Markdown code fence');
+    expect(prompt).toContain('Keep the `nonce=` header value exactly as given');
   });
 });

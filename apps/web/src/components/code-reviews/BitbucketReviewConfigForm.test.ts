@@ -27,6 +27,17 @@ type ConfigPayload = {
   modelSlug: string;
   thinkingEffort: string | null;
   selectedRepositoryIds: string[];
+  repositoryModelOverrides?: Array<{
+    repositoryId: string;
+    repoFullName: string;
+    modelSlug: string;
+    thinkingEffort: string | null;
+  }>;
+  repositoryExcludedBaseBranches?: Array<{
+    repositoryId: string;
+    repoFullName: string;
+    branches: string[];
+  }>;
 };
 
 type CachedRepository = { id: string; name: string; fullName: string; private: boolean };
@@ -92,14 +103,20 @@ const queryStates: Record<QueryRoute, QueryState> = {
   readiness: { data: defaultReadiness, isLoading: false, error: null },
 };
 
-type MockMutationOptions = { mutationFn?: (variables: unknown) => Promise<unknown> };
+type MockMutationOptions = {
+  mutationFn?: (variables: unknown) => Promise<unknown>;
+  onSuccess?: (data: unknown) => unknown | Promise<unknown>;
+  onError?: (error: unknown) => unknown | Promise<unknown>;
+};
 
 const mockSave = jest.fn<(variables: unknown) => Promise<unknown>>();
+const mockPatch = jest.fn<(variables: unknown) => Promise<unknown>>();
 const mockToggle = jest.fn<(variables: unknown) => Promise<unknown>>();
 const mockRefreshRepositories = jest.fn<(variables: unknown) => Promise<unknown>>();
 const mockTriggerReview = jest.fn<(variables: unknown) => Promise<unknown>>();
 const mockInvalidateQueries = jest.fn<(...args: unknown[]) => Promise<void>>();
 const mockToast = { success: jest.fn(), error: jest.fn() };
+const mockCheckboxRenders = { count: 0 };
 
 function routeQuery(options: { __query?: QueryRoute } | undefined): QueryState {
   const route = options?.__query;
@@ -121,6 +138,9 @@ const mockTrpc = {
       },
       saveReviewConfig: {
         mutationOptions: (options: MockMutationOptions) => ({ ...options, mutationFn: mockSave }),
+      },
+      patchReviewConfig: {
+        mutationOptions: (options: MockMutationOptions) => ({ ...options, mutationFn: mockPatch }),
       },
       toggleReviewAgent: {
         mutationOptions: (options: MockMutationOptions) => ({ ...options, mutationFn: mockToggle }),
@@ -160,7 +180,7 @@ jest.mock('@tanstack/react-query', () => ({
       isLoading: state.isLoading,
       isError: state.error !== null,
       error: state.error,
-      refetch: () => Promise.resolve(undefined),
+      refetch: () => Promise.resolve({ data: routeQuery(options).data }),
     };
   },
   useMutation: (options: MockMutationOptions | undefined) => ({
@@ -168,9 +188,20 @@ jest.mock('@tanstack/react-query', () => ({
     error: null,
     data: undefined,
     mutate: (variables: unknown) => {
-      void options?.mutationFn?.(variables);
+      void (async () => {
+        try {
+          const result = await options?.mutationFn?.(variables);
+          await options?.onSuccess?.(result);
+        } catch (error) {
+          await options?.onError?.(error);
+        }
+      })();
     },
-    mutateAsync: (variables: unknown) => options?.mutationFn?.(variables),
+    mutateAsync: async (variables: unknown) => {
+      const result = await options?.mutationFn?.(variables);
+      await options?.onSuccess?.(result);
+      return result;
+    },
   }),
   useQueryClient: () => ({
     invalidateQueries: (...args: unknown[]) => mockInvalidateQueries(...args),
@@ -193,6 +224,13 @@ jest.mock('@/components/cloud-agent/hooks/useOrganizationModels', () => ({
 
 jest.mock('@/components/code-reviews/CodeReviewComputeNotice', () => ({
   CodeReviewComputeNotice: () => createElement('div', { 'data-testid': 'compute-notice' }),
+}));
+
+// The compute picker fetches sandbox offers through its own tRPC query; this
+// suite covers the form's draft/baseline bookkeeping, and the picker has its
+// own tests.
+jest.mock('./CodeReviewComputeField', () => ({
+  CodeReviewComputeField: () => createElement('div', { 'data-testid': 'compute-field' }),
 }));
 
 jest.mock('@/components/shared/ModelCombobox', () => ({
@@ -282,6 +320,20 @@ jest.mock('@/components/ui/select', () => ({
 }));
 
 jest.mock('sonner', () => ({ toast: mockToast }));
+
+jest.mock('@/components/ui/checkbox', () => {
+  const actual = jest.requireActual('@/components/ui/checkbox') as {
+    Checkbox: React.ComponentType<Record<string, unknown>>;
+  };
+  return {
+    Checkbox: (props: Record<string, unknown>) => {
+      if (typeof props.id === 'string' && props.id.startsWith('repo-')) {
+        mockCheckboxRenders.count += 1;
+      }
+      return createElement(actual.Checkbox, props);
+    },
+  };
+});
 
 jest.mock('next/link', () => ({
   __esModule: true,
@@ -413,6 +465,7 @@ describe('BitbucketReviewConfigForm', () => {
   beforeEach(async () => {
     jest.useFakeTimers();
     jest.clearAllMocks();
+    mockCheckboxRenders.count = 0;
     modelState.modelOptions = [{ id: DEFAULT_MODEL_SLUG, name: 'Claude Sonnet 4', variants: [] }];
     modelState.isLoadingModels = false;
     dom = installDom();
@@ -502,6 +555,21 @@ describe('BitbucketReviewConfigForm', () => {
     });
   }
 
+  function setTextareaValue(field: HTMLTextAreaElement, value: string) {
+    let prototype: object | null = Object.getPrototypeOf(field);
+    let setter: ((next: string) => void) | undefined;
+    while (prototype && !setter) {
+      setter = Object.getOwnPropertyDescriptor(prototype, 'value')?.set;
+      prototype = Object.getPrototypeOf(prototype);
+    }
+    if (!setter) throw new Error('Textarea value setter not found');
+    const set = setter;
+    return act(async () => {
+      set.call(field, value);
+      field.dispatchEvent(new dom.window.Event('input', { bubbles: true }));
+    });
+  }
+
   function mainForm() {
     const form = dom.container.querySelector('form');
     if (!form) throw new Error('Main form missing');
@@ -572,7 +640,13 @@ describe('BitbucketReviewConfigForm', () => {
   }
 
   function thinkingEffortOptions() {
-    return Array.from(dom.container.querySelectorAll('[role="option"]')).map(option => ({
+    // The form now carries a second Select (the target-branch repository picker), so scope the
+    // query to the thinking-effort select: it is the one offering the `__default__` option.
+    const thinkingSelect = Array.from(dom.container.querySelectorAll('[data-select-value]')).find(
+      node => node.querySelector('[role="option"][data-value="__default__"]') !== null
+    );
+    if (!thinkingSelect) throw new Error('Thinking effort select missing');
+    return Array.from(thinkingSelect.querySelectorAll('[role="option"]')).map(option => ({
       value: option.getAttribute('data-value') ?? '',
       label: option.textContent?.trim() ?? '',
       disabled: (option as HTMLButtonElement).disabled,
@@ -621,6 +695,19 @@ describe('BitbucketReviewConfigForm', () => {
     expect(saveButton().disabled).toBe(false);
     expect(alertTitles()).toEqual([]);
     expect(repositoryFooter()).toBe('1 of 1 repositories selected');
+  });
+
+  it('does not re-render repository rows for an unrelated edit', async () => {
+    await render({
+      config: { selectedRepositoryIds: [LISTED_REPOSITORY_ID] },
+    });
+    expect(mockCheckboxRenders.count).toBeGreaterThan(0);
+
+    mockCheckboxRenders.count = 0;
+    await click(reviewStyleButton('strict'));
+    await flush();
+
+    expect(mockCheckboxRenders.count).toBe(0);
   });
 
   it('marks the form dirty for an unrelated edit', async () => {
@@ -727,8 +814,216 @@ describe('BitbucketReviewConfigForm', () => {
     });
     await flush();
 
-    expect(mockSave).toHaveBeenCalledWith(
+    expect(mockPatch).toHaveBeenCalledWith(
       expect.objectContaining({ modelSlug: otherModelSlug, thinkingEffort: null })
+    );
+    expect(mockPatch.mock.calls[0]?.[0]).not.toHaveProperty('selectedRepositoryIds');
+  });
+
+  it('uses the field-merge patch for a settings-only save and keeps the scope out of it', async () => {
+    await render({
+      config: {
+        selectedRepositoryIds: [LISTED_REPOSITORY_ID],
+        repositoryModelOverrides: [
+          {
+            repositoryId: LISTED_REPOSITORY_ID,
+            repoFullName: 'fake-workspace/repo-one',
+            modelSlug: DEFAULT_MODEL_SLUG,
+            thinkingEffort: 'high',
+          },
+        ],
+      },
+    });
+
+    await click(reviewStyleButton('strict'));
+    await flush();
+    await act(async () => {
+      mainForm().dispatchEvent(new dom.window.Event('submit', { bubbles: true, cancelable: true }));
+    });
+    await flush();
+
+    expect(mockSave).not.toHaveBeenCalled();
+    expect(mockPatch).toHaveBeenCalledTimes(1);
+    expect(mockPatch).toHaveBeenCalledWith(
+      expect.objectContaining({
+        reviewStyle: 'strict',
+        repositoryModelOverrides: [
+          {
+            repositoryId: LISTED_REPOSITORY_ID,
+            repoFullName: 'fake-workspace/repo-one',
+            modelSlug: DEFAULT_MODEL_SLUG,
+            thinkingEffort: 'high',
+          },
+        ],
+      })
+    );
+    expect(mockPatch.mock.calls[0]?.[0]).not.toHaveProperty('selectedRepositoryIds');
+    expect(mockPatch.mock.calls[0]?.[0]).not.toHaveProperty('repositorySelectionMode');
+  });
+
+  it('saves a renamed repository override under its current name', async () => {
+    await render({
+      config: {
+        selectedRepositoryIds: [LISTED_REPOSITORY_ID],
+        repositoryModelOverrides: [
+          {
+            repositoryId: LISTED_REPOSITORY_ID,
+            repoFullName: 'fake-workspace/old-name',
+            modelSlug: DEFAULT_MODEL_SLUG,
+            thinkingEffort: 'high',
+          },
+        ],
+      },
+    });
+
+    await click(reviewStyleButton('strict'));
+    await flush();
+    await act(async () => {
+      mainForm().dispatchEvent(new dom.window.Event('submit', { bubbles: true, cancelable: true }));
+    });
+    await flush();
+
+    expect(mockPatch).toHaveBeenCalledWith(
+      expect.objectContaining({
+        repositoryModelOverrides: [
+          {
+            repositoryId: LISTED_REPOSITORY_ID,
+            repoFullName: 'fake-workspace/repo-one',
+            modelSlug: DEFAULT_MODEL_SLUG,
+            thinkingEffort: 'high',
+          },
+        ],
+      })
+    );
+  });
+
+  it('saves a renamed repository override under its current name in the full save', async () => {
+    await render({
+      config: {
+        selectedRepositoryIds: [LISTED_REPOSITORY_ID, UNAVAILABLE_REPOSITORY_ID],
+        repositoryModelOverrides: [
+          {
+            repositoryId: LISTED_REPOSITORY_ID,
+            repoFullName: 'fake-workspace/old-name',
+            modelSlug: DEFAULT_MODEL_SLUG,
+            thinkingEffort: 'high',
+          },
+        ],
+      },
+    });
+
+    await click(removalButton());
+    await flush();
+    await act(async () => {
+      mainForm().dispatchEvent(new dom.window.Event('submit', { bubbles: true, cancelable: true }));
+    });
+    await flush();
+
+    expect(mockSave).toHaveBeenCalledWith(
+      expect.objectContaining({
+        selectedRepositoryIds: [LISTED_REPOSITORY_ID],
+        repositoryModelOverrides: [
+          expect.objectContaining({ repoFullName: 'fake-workspace/repo-one' }),
+        ],
+      })
+    );
+  });
+
+  it('keeps every branch when duplicate saved entries name one repository', async () => {
+    await render({
+      config: {
+        selectedRepositoryIds: [LISTED_REPOSITORY_ID],
+        repositoryExcludedBaseBranches: [
+          {
+            repositoryId: LISTED_REPOSITORY_ID,
+            repoFullName: 'fake-workspace/old-name',
+            branches: ['release'],
+          },
+          {
+            repositoryId: LISTED_REPOSITORY_ID,
+            repoFullName: 'fake-workspace/old-name',
+            branches: ['hotfix'],
+          },
+        ],
+      },
+    });
+
+    await click(reviewStyleButton('strict'));
+    await flush();
+    await act(async () => {
+      mainForm().dispatchEvent(new dom.window.Event('submit', { bubbles: true, cancelable: true }));
+    });
+    await flush();
+
+    expect(mockPatch).toHaveBeenCalledWith(
+      expect.objectContaining({
+        repositoryExcludedBaseBranches: [
+          {
+            repositoryId: LISTED_REPOSITORY_ID,
+            repoFullName: 'fake-workspace/repo-one',
+            branches: ['release', 'hotfix'],
+          },
+        ],
+      })
+    );
+  });
+
+  it('clears a saved per-repository setting only when its card is removed', async () => {
+    await render({
+      config: {
+        selectedRepositoryIds: [LISTED_REPOSITORY_ID],
+        repositoryExcludedBaseBranches: [
+          {
+            repositoryId: LISTED_REPOSITORY_ID,
+            repoFullName: 'fake-workspace/repo-one',
+            branches: ['release'],
+          },
+        ],
+      },
+    });
+
+    const removeButton = dom.container.querySelector(
+      '[aria-label="Remove per-repository settings for fake-workspace/repo-one"]'
+    );
+    if (!removeButton) throw new Error('Remove card button missing');
+    await click(removeButton);
+    await flush();
+
+    expect(statusText()).toBe('Unsaved changes');
+    await act(async () => {
+      mainForm().dispatchEvent(new dom.window.Event('submit', { bubbles: true, cancelable: true }));
+    });
+    await flush();
+
+    expect(mockPatch).toHaveBeenCalledWith(
+      expect.objectContaining({
+        repositoryExcludedBaseBranches: [],
+        repositoryModelOverrides: [],
+      })
+    );
+  });
+
+  it('uses the full save when the review scope changes', async () => {
+    await render({
+      config: { selectedRepositoryIds: [LISTED_REPOSITORY_ID, UNAVAILABLE_REPOSITORY_ID] },
+    });
+
+    // Removing the stale repository is a review-scope edit.
+    await click(removalButton());
+    await flush();
+
+    expect(statusText()).toBe('Unsaved changes');
+    await act(async () => {
+      mainForm().dispatchEvent(new dom.window.Event('submit', { bubbles: true, cancelable: true }));
+    });
+    await flush();
+
+    expect(mockPatch).not.toHaveBeenCalled();
+    expect(mockSave).toHaveBeenCalledWith(
+      expect.objectContaining({
+        repositorySelectionMode: 'selected',
+        selectedRepositoryIds: [LISTED_REPOSITORY_ID],
+      })
     );
   });
 
@@ -751,6 +1046,137 @@ describe('BitbucketReviewConfigForm', () => {
       { value: 'high', label: 'High', disabled: false },
       { value: 'low', label: 'Low (unavailable)', disabled: true },
     ]);
+  });
+
+  it('keeps unsaved edits when a toggle refresh returns unchanged configuration', async () => {
+    await render({
+      config: {
+        selectedRepositoryIds: [LISTED_REPOSITORY_ID],
+        repositoryModelOverrides: [
+          {
+            repositoryId: LISTED_REPOSITORY_ID,
+            repoFullName: 'fake-workspace/repo-one',
+            modelSlug: DEFAULT_MODEL_SLUG,
+            thinkingEffort: 'high',
+          },
+        ],
+      },
+    });
+
+    await click(reviewStyleButton('strict'));
+    await flush();
+    expect(statusText()).toBe('Unsaved changes');
+
+    // Toggling enabled refetches getReviewConfig, which returns a fresh object
+    // whose configuration fields are unchanged; only isEnabled differs.
+    queryStates.config = {
+      data: {
+        ...defaultConfig,
+        isEnabled: true,
+        selectedRepositoryIds: [LISTED_REPOSITORY_ID],
+        repositoryModelOverrides: [
+          {
+            repositoryId: LISTED_REPOSITORY_ID,
+            repoFullName: 'fake-workspace/repo-one',
+            modelSlug: DEFAULT_MODEL_SLUG,
+            thinkingEffort: 'high',
+          },
+        ],
+      },
+      isLoading: false,
+      error: null,
+    };
+    await act(async () => {
+      root?.render(createElement(Component, { organizationId: ORGANIZATION_ID }));
+    });
+    await flush();
+
+    expect(enableSwitch().getAttribute('aria-checked')).toBe('true');
+    expect(statusText()).toBe('Unsaved changes');
+    expect(saveButton().disabled).toBe(false);
+
+    // A genuine server-side change still replaces the draft and baseline.
+    queryStates.config = {
+      data: {
+        ...defaultConfig,
+        isEnabled: true,
+        reviewStyle: 'strict',
+        selectedRepositoryIds: [LISTED_REPOSITORY_ID],
+      },
+      isLoading: false,
+      error: null,
+    };
+    await act(async () => {
+      root?.render(createElement(Component, { organizationId: ORGANIZATION_ID }));
+    });
+    await flush();
+
+    expect(statusText()).toBe('All changes saved');
+  });
+
+  it('resets unsaved edits across organizations with the same config fingerprint', async () => {
+    const config = {
+      ...defaultConfig,
+      selectedRepositoryIds: [LISTED_REPOSITORY_ID],
+    };
+    await render({ config });
+
+    await click(reviewStyleButton('strict'));
+    await flush();
+    expect(statusText()).toBe('Unsaved changes');
+
+    // The next organization's cached config has the same stored values as the
+    // previous organization's last synced config.
+    queryStates.config = {
+      data: { ...config },
+      isLoading: false,
+      error: null,
+    };
+    await act(async () => {
+      root?.render(createElement(Component, { organizationId: 'org-other' }));
+    });
+    await flush();
+
+    expect(statusText()).toBe('All changes saved');
+    expect(saveButton().disabled).toBe(true);
+  });
+
+  it('syncs the server config after a save that normalizes to the stored value', async () => {
+    const storedConfig = {
+      ...defaultConfig,
+      selectedRepositoryIds: [LISTED_REPOSITORY_ID],
+      customInstructions: 'Use British spelling.',
+    };
+    mockPatch.mockImplementationOnce(async () => {
+      // The server trims custom instructions, so the stored value is unchanged.
+      queryStates.config = {
+        data: { ...storedConfig },
+        isLoading: false,
+        error: null,
+      };
+      return { ok: true };
+    });
+    await render({ config: storedConfig });
+
+    const customInstructions = dom.container.querySelector<HTMLTextAreaElement>(
+      '#bitbucket-custom-instructions'
+    );
+    if (!customInstructions) throw new Error('Custom instructions field missing');
+    await setTextareaValue(customInstructions, 'Use British spelling.  ');
+    await flush();
+    expect(statusText()).toBe('Unsaved changes');
+
+    await act(async () => {
+      mainForm().dispatchEvent(new dom.window.Event('submit', { bubbles: true, cancelable: true }));
+    });
+    await flush(6);
+
+    expect(mockPatch).toHaveBeenCalledWith(
+      expect.objectContaining({ customInstructions: 'Use British spelling.' })
+    );
+    expect(statusText()).toBe('All changes saved');
+    expect(saveButton().disabled).toBe(true);
+    expect(customInstructions.value).toBe('Use British spelling.');
   });
 
   it('names the removal action when only stale repositories remain selected', async () => {

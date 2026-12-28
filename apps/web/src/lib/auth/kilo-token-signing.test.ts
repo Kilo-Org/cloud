@@ -1,5 +1,5 @@
 import { getEnvVariable } from '@kilocode/web-shared/lib/dotenvx';
-import { afterEach, describe, it, expect } from '@jest/globals';
+import { describe, it, expect, jest } from '@jest/globals';
 import jwt from 'jsonwebtoken';
 import type { User } from '@kilocode/db/schema';
 import {
@@ -24,10 +24,9 @@ import {
 import {
   generateApiToken,
   generateBoundedInternalServiceToken,
+  generatePurposeLabelledInternalServiceToken,
   generateInternalServiceToken,
-  generateOrganizationApiToken,
   TOKEN_EXPIRY,
-  type BoundedInternalServiceAudience,
 } from './kilo-token-signing';
 
 // Test fixtures
@@ -48,6 +47,10 @@ const mockUser: User = {
   can_view_sessions: false,
   can_manage_credits: false,
   can_export_api_request_logs: false,
+  can_access_factory: false,
+  can_export_org_usage: false,
+  can_use_internal_read_proxy: false,
+  internal_read_proxy_generation: 1,
   total_microdollars_acquired: 0,
   next_credit_expiration_at: null,
   has_validation_stytch: null,
@@ -76,59 +79,33 @@ const mockUser: User = {
   email_domain: null,
   external_id: null,
   personal_account_disabled: false,
+  byok_kilo_credits_fallback: false,
+  has_usage: false,
+  display_name_edited_at: null,
+  avatar_edited_at: null,
   anthropic_user_profile_id: null,
   user_numeric_id: 1,
 };
 
 describe('Token Functions', () => {
-  describe('generateBoundedInternalServiceToken', () => {
-    const boundedTokenFlag = 'BOUNDED_INTERNAL_SERVICE_TOKENS_ENABLED';
-    const originalBoundedTokenFlag = process.env[boundedTokenFlag];
-
-    afterEach(() => {
-      if (originalBoundedTokenFlag === undefined) {
-        delete process.env[boundedTokenFlag];
-      } else {
-        process.env[boundedTokenFlag] = originalBoundedTokenFlag;
-      }
-    });
-
-    async function claimsFor(
-      audience: BoundedInternalServiceAudience = BITBUCKET_REPOSITORY_LIST_AUDIENCE,
-      expiresIn = 300,
-      organizationId?: string
-    ) {
-      const token = await generateBoundedInternalServiceToken(mockUser.id, {
-        audience,
-        expiresIn,
-        organizationId,
+  describe('generatePurposeLabelledInternalServiceToken', () => {
+    it('names internal-service provenance', async () => {
+      const token = await generatePurposeLabelledInternalServiceToken(mockUser.id, {
+        audience: SESSION_INGEST_AUDIENCE,
+        expiresIn: 60 * 60,
       });
-      return jwt.decode(token) as jwt.JwtPayload;
-    }
+      const claims = jwt.decode(token) as jwt.JwtPayload;
 
-    it.each([undefined, 'false', 'unexpected'])(
-      'uses legacy claims when the flag is %s',
-      async value => {
-        if (value === undefined) {
-          delete process.env[boundedTokenFlag];
-        } else {
-          process.env[boundedTokenFlag] = value;
-        }
+      expect(claims.tokenPurpose).toBe('internal-service');
+      expect(claims.credentialExchange).toBe(false);
+      expect(claims.aud).toBe(SESSION_INGEST_AUDIENCE);
+      expect(claims.apiTokenPepper).toBeUndefined();
+      expect(claims.exp! - claims.iat!).toBe(60 * 60);
+    });
+  });
 
-        const claims = await claimsFor();
-
-        expect(claims.aud).toBe(BITBUCKET_REPOSITORY_LIST_AUDIENCE);
-        expect(claims.tokenPurpose).toBeUndefined();
-        expect(claims.credentialExchange).toBeUndefined();
-        expect(claims.apiTokenPepper).toBeUndefined();
-        expect(claims.env).toBeUndefined();
-        expect(claims.exp! - claims.iat!).toBe(300);
-      }
-    );
-
-    it('uses bounded modern claims only when enabled', async () => {
-      process.env[boundedTokenFlag] = 'true';
-
+  describe('generateBoundedInternalServiceToken', () => {
+    it('uses bounded modern claims', async () => {
       const token = await generateBoundedInternalServiceToken(mockUser.id, {
         audience: BITBUCKET_REPOSITORY_LIST_AUDIENCE,
         expiresIn: 300,
@@ -160,21 +137,18 @@ describe('Token Functions', () => {
       expect(isKiloCredentialExchangeEligible(auth, { legacy: 'five-year-api' })).toBe(false);
     });
 
-    it('omits an audience only for legacy-compatible generic service routes', async () => {
-      delete process.env[boundedTokenFlag];
+    it.each([SESSION_INGEST_AUDIENCE, GITHUB_USER_AUTHORIZATION_DISCONNECT_AUDIENCE] as const)(
+      'uses the exact audience %s',
+      async audience => {
+        const token = await generateBoundedInternalServiceToken(mockUser.id, {
+          audience,
+          expiresIn: 300,
+        });
+        expect(jwt.decode(token)).toMatchObject({ aud: audience });
+      }
+    );
 
-      expect((await claimsFor(SESSION_INGEST_AUDIENCE)).aud).toBeUndefined();
-      expect((await claimsFor(GITHUB_USER_AUTHORIZATION_DISCONNECT_AUDIENCE)).aud).toBeUndefined();
-
-      process.env[boundedTokenFlag] = 'true';
-      expect((await claimsFor(GITHUB_USER_AUTHORIZATION_DISCONNECT_AUDIENCE)).aud).toBe(
-        GITHUB_USER_AUTHORIZATION_DISCONNECT_AUDIENCE
-      );
-    });
-
-    it('rejects invalid inputs rather than falling back to legacy signing', async () => {
-      delete process.env[boundedTokenFlag];
-
+    it('rejects invalid inputs', async () => {
       await expect(
         generateBoundedInternalServiceToken(mockUser.id, {
           audience: KILO_API_AUDIENCE as never,
@@ -195,36 +169,30 @@ describe('Token Functions', () => {
       ).rejects.toThrow();
     });
 
-    it.each(['false', 'true'])(
-      'enforces audience lifetime ceilings when enabled=%s',
-      async enabled => {
-        process.env[boundedTokenFlag] = enabled;
-        await expect(
-          generateBoundedInternalServiceToken(mockUser.id, {
-            audience: BITBUCKET_REPOSITORY_LIST_AUDIENCE,
-            expiresIn: 301,
-          })
-        ).rejects.toThrow('lifetime exceeds');
+    it('enforces audience lifetime ceilings', async () => {
+      await expect(
+        generateBoundedInternalServiceToken(mockUser.id, {
+          audience: BITBUCKET_REPOSITORY_LIST_AUDIENCE,
+          expiresIn: 301,
+        })
+      ).rejects.toThrow('lifetime exceeds');
+      await expect(
+        generateBoundedInternalServiceToken(mockUser.id, {
+          audience: SESSION_INGEST_AUDIENCE,
+          expiresIn: 3601,
+        })
+      ).rejects.toThrow('lifetime exceeds');
+      for (const expiresIn of [undefined, 0, -1, 0.5, NaN, Infinity]) {
         await expect(
           generateBoundedInternalServiceToken(mockUser.id, {
             audience: SESSION_INGEST_AUDIENCE,
-            expiresIn: 3601,
-          })
-        ).rejects.toThrow('lifetime exceeds');
-        for (const expiresIn of [undefined, 0, -1, 0.5, NaN, Infinity]) {
-          await expect(
-            generateBoundedInternalServiceToken(mockUser.id, {
-              audience: SESSION_INGEST_AUDIENCE,
-              expiresIn,
-            } as never)
-          ).rejects.toThrow();
-        }
+            expiresIn,
+          } as never)
+        ).rejects.toThrow();
       }
-    );
+    });
 
     it('does not permit callers to add arbitrary bounded-token claims', async () => {
-      process.env[boundedTokenFlag] = 'true';
-
       const claims = jwt.decode(
         await generateBoundedInternalServiceToken(mockUser.id, {
           audience: BITBUCKET_REPOSITORY_LIST_AUDIENCE,
@@ -516,6 +484,45 @@ describe('Token Functions', () => {
       expect(result.kiloUserId).toBeUndefined();
     });
 
+    it.each([
+      ['opaque string', 'not-a-jwt'],
+      ['one dot', 'abc.def'],
+      ['three dots', 'a.b.c.d'],
+      ['empty segment', 'a..c'],
+      ['invalid base64url chars', 'a+b.c/d.e=f'],
+      ['inner whitespace', 'a b.c.d'],
+    ])('rejects a non-JWT bearer (%s) without calling jwt.verify', async (_label, token) => {
+      const verify = jest.spyOn(jwt, 'verify');
+      try {
+        const result = await validateAuthorizationHeader(
+          new Headers({ authorization: `Bearer ${token}` })
+        );
+        expect(result).toEqual({
+          error: expect.stringMatching(/^Invalid token \([a-f0-9-]+\)$/),
+          reason: 'invalid_token',
+        });
+        expect(verify).not.toHaveBeenCalled();
+      } finally {
+        verify.mockRestore();
+      }
+    });
+
+    it('still verifies a JWT-shaped bearer with a wrong signature', async () => {
+      const wrongToken = jwt.sign({ kiloUserId: mockUser.id }, 'wrong-secret', {
+        algorithm: 'HS256',
+      });
+      const verify = jest.spyOn(jwt, 'verify');
+      try {
+        const result = await validateAuthorizationHeader(
+          new Headers({ authorization: `Bearer ${wrongToken}` })
+        );
+        expect(result.reason).toBe('invalid_token');
+        expect(verify).toHaveBeenCalledTimes(1);
+      } finally {
+        verify.mockRestore();
+      }
+    });
+
     it('should return error for JWT token with wrong signature', async () => {
       // Create a token with a different secret
       const wrongToken = jwt.sign(
@@ -661,116 +668,6 @@ describe('Token Functions', () => {
 
       expect(result.error).toBeUndefined();
       expect(result.kiloUserId).toBe(mockUser.id);
-    });
-
-    describe('generateOrganizationApiToken', () => {
-      const organizationId = 'org-123-456';
-      const organizationRole = 'member' as const;
-
-      it('should generate a valid JWT token with organization ID and role', async () => {
-        const result = await generateOrganizationApiToken(
-          mockUser,
-          organizationId,
-          organizationRole
-        );
-
-        expect(typeof result.token).toBe('string');
-        expect(result.token.length).toBeGreaterThan(0);
-        expect(typeof result.expiresAt).toBe('string');
-
-        // Verify expiresAt is a valid ISO date string
-        const expiresAtDate = new Date(result.expiresAt);
-        expect(expiresAtDate.toISOString()).toBe(result.expiresAt);
-
-        // Verify expiresAt is approximately 15 minutes in the future
-        const now = Date.now();
-        const expiresAtMs = expiresAtDate.getTime();
-        const diffMs = expiresAtMs - now;
-        expect(diffMs).toBeGreaterThan(14 * 60 * 1000); // At least 14 minutes
-        expect(diffMs).toBeLessThan(16 * 60 * 1000); // At most 16 minutes
-
-        // Verify token can be decoded
-        const decoded = jwt.decode(result.token) as jwt.JwtPayload & JWTTokenPayload;
-        expect(decoded).toBeTruthy();
-        expect(decoded.kiloUserId).toBe(mockUser.id);
-        expect(decoded.apiTokenPepper).toBe(mockUser.api_token_pepper);
-        expect(decoded.version).toBe(KILO_TOKEN_VERSION);
-        expect(decoded.env).toBe(process.env.NODE_ENV);
-        expect(decoded.organizationId).toBe(organizationId);
-        expect(decoded.organizationRole).toBe(organizationRole);
-      });
-
-      it('should generate tokens with 15 minute expiration', async () => {
-        const result = await generateOrganizationApiToken(
-          mockUser,
-          organizationId,
-          organizationRole
-        );
-        const decoded = jwt.decode(result.token) as jwt.JwtPayload;
-
-        expect(decoded.exp).toBeTruthy();
-        expect(decoded.iat).toBeTruthy();
-
-        // Token should expire in approximately 15 minutes (900 seconds)
-        const actualDuration = decoded.exp! - decoded.iat!;
-        expect(actualDuration).toBe(900);
-      });
-
-      it('should generate different tokens for different organizations', async () => {
-        const result1 = await generateOrganizationApiToken(mockUser, 'org-1', 'owner');
-        const result2 = await generateOrganizationApiToken(mockUser, 'org-2', 'member');
-
-        expect(result1.token).not.toBe(result2.token);
-
-        const decoded1 = jwt.decode(result1.token) as jwt.JwtPayload & JWTTokenPayload;
-        const decoded2 = jwt.decode(result2.token) as jwt.JwtPayload & JWTTokenPayload;
-
-        expect(decoded1.organizationId).toBe('org-1');
-        expect(decoded1.organizationRole).toBe('owner');
-        expect(decoded2.organizationId).toBe('org-2');
-        expect(decoded2.organizationRole).toBe('member');
-      });
-
-      it('should be validated successfully by validateAuthorizationHeader', async () => {
-        const { token } = await generateOrganizationApiToken(
-          mockUser,
-          organizationId,
-          organizationRole
-        );
-        const headers = new Headers();
-        headers.set('authorization', `Bearer ${token}`);
-
-        const result = await validateAuthorizationHeader(headers);
-
-        expect(result.error).toBeUndefined();
-        expect(result.kiloUserId).toBe(mockUser.id);
-        expect(result.apiTokenPepper).toBe(mockUser.api_token_pepper);
-        expect(result.organizationId).toBe(organizationId);
-        expect(result.organizationRole).toBe(organizationRole);
-      });
-
-      it('should expire after 15 minutes', async () => {
-        // Create a token that expired 1 minute ago
-        const expiredToken = jwt.sign(
-          {
-            env: process.env.NODE_ENV,
-            kiloUserId: mockUser.id,
-            apiTokenPepper: mockUser.api_token_pepper,
-            version: KILO_TOKEN_VERSION,
-            organizationId,
-          },
-          getEnvVariable('NEXTAUTH_SECRET'),
-          { algorithm: 'HS256', expiresIn: '-1m' }
-        );
-
-        const headers = new Headers();
-        headers.set('authorization', `Bearer ${expiredToken}`);
-
-        const result = await validateAuthorizationHeader(headers);
-
-        expect(result.error).toMatch(/^Invalid token( \([a-f0-9-]+\))?$/);
-        expect(result.kiloUserId).toBeUndefined();
-      });
     });
   });
 

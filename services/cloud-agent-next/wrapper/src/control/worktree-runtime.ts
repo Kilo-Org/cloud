@@ -1,6 +1,15 @@
-import path from 'node:path';
-
-import { CONTROL_PLANE_SANDBOX_PERMISSION } from '../../../src/shared/control-plane-permission.js';
+import {
+  BITBUCKET_REVIEW_TARGET_ENV,
+  BITBUCKET_TOKEN_ENV,
+  KILO_BITBUCKET_REPOSITORY_SLUG_ENV,
+  KILO_BITBUCKET_REPOSITORY_UUID_ENV,
+  KILO_BITBUCKET_WORKSPACE_SLUG_ENV,
+  KILO_BITBUCKET_WORKSPACE_UUID_ENV,
+} from '../../../src/shared/bitbucket-review-target.js';
+import {
+  CONTROL_PLANE_SANDBOX_PERMISSION,
+  NATIVE_WAKEUP_DENIALS,
+} from '../../../src/shared/control-plane-permission.js';
 import type {
   ControlPlaneRouteSpec,
   ControlPlaneSessionCredentialsPayload,
@@ -11,7 +20,7 @@ import {
   GITHUB_REVIEW_TARGET_ENV,
   serializeGitHubReviewTarget,
 } from '../../../src/shared/github-review-target.js';
-import { buildGitHubReviewPublishConfigContent } from '../github-review-publish-config.js';
+import { applyGitHubReviewPublishConfig } from '../github-review-publish-config.js';
 
 import {
   type ControlErrorCode,
@@ -21,13 +30,17 @@ import {
 import {
   CLOUD_WEB_SEARCH_DISABLED_ENV,
   CLOUD_WEB_SEARCH_PROVIDER_ENV,
-  RESERVED_ENV_VARS,
-  RESERVED_ENV_VAR_PREFIXES,
-  SYSTEM_GIT_CONFIG_ENV,
+  buildSystemGitConfigEnv,
+  isReservedProfileEnvVar,
   isStrippedGitConfigEnvVar,
+  isStrippedInheritedEnvVar,
+  isStrippedRepositorySelectionGitEnvVar,
+  type GitSigningEnvironment,
 } from '../../../src/shared/runtime-environment.js';
 import { kiloServerEnvForOrigin } from '../../../src/shared/kilo-server-env.js';
 import { type WrapperKiloClient } from '../kilo-api.js';
+import { fixedHomeEnvironment } from '../control-plane/workspace-home.js';
+import { isCredentialFreeProxy } from '../control-plane/proxy-url.js';
 
 export type WorktreeKiloAuth = NonNullable<SessionAttachPayload['kilo']>;
 type RuntimeIsolation = 'directory-shared' | 'per-session';
@@ -50,18 +63,20 @@ export type WorktreeKiloRuntime = {
   readonly signal: AbortSignal;
 };
 const MAX_KILO_CONFIG_BYTES = 96 * 1024;
+const PROXY_ENV_NAME = /^(?:https?|all)_proxy$/i;
 const BITBUCKET_METADATA_ENV_VARS = new Set([
-  'KILO_BITBUCKET_WORKSPACE_SLUG',
-  'KILO_BITBUCKET_REPOSITORY_SLUG',
-  'KILO_BITBUCKET_WORKSPACE_UUID',
-  'KILO_BITBUCKET_REPOSITORY_UUID',
+  KILO_BITBUCKET_WORKSPACE_SLUG_ENV,
+  KILO_BITBUCKET_REPOSITORY_SLUG_ENV,
+  KILO_BITBUCKET_WORKSPACE_UUID_ENV,
+  KILO_BITBUCKET_REPOSITORY_UUID_ENV,
+  BITBUCKET_REVIEW_TARGET_ENV,
 ]);
-const INHERITED_GIT_CREDENTIALS = new Set([
+export const INHERITED_GIT_CREDENTIALS = new Set([
   'GH_TOKEN',
   'GITHUB_TOKEN',
   'GITLAB_TOKEN',
   'GITLAB_OAUTH_TOKEN',
-  'BITBUCKET_TOKEN',
+  BITBUCKET_TOKEN_ENV,
   'BITBUCKET_APP_PASSWORD',
 ]);
 
@@ -110,41 +125,44 @@ export function buildWorktreeKiloEnvironment(
     | 'webSearchProvider'
   > & {
     cloudAgentMcp?: ControlPlaneSessionCredentialsPayload['cloudAgentMcp'];
+    /** Present only when the Worker authorized personal commit signing for this workspace. */
+    gitSigning?: GitSigningEnvironment;
   }
 ): Record<string, string> {
   const env: Record<string, string> = {};
-  // The platform sets the control-runtime and session-identity names, and
-  // supplies its own HOME and XDG paths below.
-  const reserved = new Set<string>(RESERVED_ENV_VARS);
-  const isRuntimeOwned = (name: string): boolean =>
-    reserved.has(name) || RESERVED_ENV_VAR_PREFIXES.some(prefix => name.startsWith(prefix));
 
   for (const [name, value] of Object.entries(inherited)) {
     if (
       value !== undefined &&
-      !isRuntimeOwned(name) &&
+      !isStrippedInheritedEnvVar(name) &&
       !INHERITED_GIT_CREDENTIALS.has(name) &&
-      !isStrippedGitConfigEnvVar(name)
+      !isStrippedGitConfigEnvVar(name) &&
+      !isStrippedRepositorySelectionGitEnvVar(name) &&
+      // The agent can read this environment, so a proxy credential stays in the wrapper.
+      (!PROXY_ENV_NAME.test(name) || isCredentialFreeProxy(value))
     ) {
       env[name] = value;
     }
   }
   for (const [name, value] of Object.entries(environment)) {
-    const runtimeOwned =
-      reserved.has(name) || RESERVED_ENV_VAR_PREFIXES.some(prefix => name.startsWith(prefix));
     if (
-      (!runtimeOwned || BITBUCKET_METADATA_ENV_VARS.has(name)) &&
-      !isStrippedGitConfigEnvVar(name)
+      (!isReservedProfileEnvVar(name) || BITBUCKET_METADATA_ENV_VARS.has(name)) &&
+      !isStrippedGitConfigEnvVar(name) &&
+      !isStrippedRepositorySelectionGitEnvVar(name)
     ) {
       env[name] = value;
     }
   }
 
   const modelLimitEntries = buildModelContextLimitEntries(runtimeConfig?.modelContextLimits);
-  let config = JSON.stringify({
+  let config: Record<string, unknown> = {
     autoupdate: false,
     snapshot: false,
-    permission: { ...CONTROL_PLANE_SANDBOX_PERMISSION, ...runtimeConfig?.permission },
+    permission: {
+      ...CONTROL_PLANE_SANDBOX_PERMISSION,
+      ...runtimeConfig?.permission,
+      ...NATIVE_WAKEUP_DENIALS,
+    },
     provider: {
       kilo: {
         options: {
@@ -178,34 +196,18 @@ export function buildWorktreeKiloEnvironment(
           },
         }
       : {}),
-  });
+  };
   if (runtimeConfig?.githubReviewTarget) {
-    const amended = buildGitHubReviewPublishConfigContent({
-      configContentJson: config,
-      binaryPath: GITHUB_REVIEW_MCP_BINARY,
-    });
-    if (amended === null)
-      throw new WorktreeKiloRuntimeError(
-        'protocol_error',
-        'GitHub review publisher configuration is invalid',
-        false
-      );
-    config = amended;
+    config = applyGitHubReviewPublishConfig(config, GITHUB_REVIEW_MCP_BINARY);
   }
-  if (Buffer.byteLength(config, 'utf8') > MAX_KILO_CONFIG_BYTES) {
+  const configContent = JSON.stringify(config);
+  if (Buffer.byteLength(configContent, 'utf8') > MAX_KILO_CONFIG_BYTES) {
     throw new WorktreeKiloRuntimeError('protocol_error', 'Kilo configuration is too large', false);
   }
 
   return {
     ...env,
-    PWD: directory,
-    HOME: home,
-    XDG_DATA_HOME: path.join(home, '.local', 'share'),
-    XDG_CONFIG_HOME: path.join(home, '.config'),
-    XDG_CACHE_HOME: path.join(home, '.cache'),
-    XDG_STATE_HOME: path.join(home, '.local', 'state'),
-    XDG_RUNTIME_DIR: path.join(home, '.run'),
-    KILO_PLATFORM: 'cloud-agent',
+    ...fixedHomeEnvironment(directory, home),
     ...(runtimeConfig?.webSearchDisabled ? { [CLOUD_WEB_SEARCH_DISABLED_ENV]: '1' } : {}),
     ...(runtimeConfig?.webSearchProvider
       ? { [CLOUD_WEB_SEARCH_PROVIDER_ENV]: runtimeConfig.webSearchProvider }
@@ -232,13 +234,13 @@ export function buildWorktreeKiloEnvironment(
     KILO_API_URL: kilo.targets.backendBaseUrl,
     KILO_OPENROUTER_BASE: kilo.targets.providerBaseUrl,
     KILO_SESSION_INGEST_URL: kilo.targets.sessionIngestBaseUrl,
-    KILO_CONFIG_CONTENT: config,
-    OPENCODE_CONFIG_CONTENT: config,
+    KILO_CONFIG_CONTENT: configContent,
+    OPENCODE_CONFIG_CONTENT: configContent,
     // Every process in the sandbox authenticates git through the platform's
     // read-only helper: the wrapper's own clone/fetch, the Kilo CLI and the
     // workspace terminal. The credential itself lives in the per-session record,
     // never in `origin`. Pinned last so profile values cannot displace it.
-    ...SYSTEM_GIT_CONFIG_ENV,
+    ...buildSystemGitConfigEnv(runtimeConfig?.gitSigning),
     GIT_TERMINAL_PROMPT: '0',
   };
 }

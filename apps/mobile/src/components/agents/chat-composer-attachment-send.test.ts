@@ -84,6 +84,10 @@ vi.mock('@/lib/font-scale/system-font-scale-context', () => ({
   useLiveFontScale: () => 1,
 }));
 
+vi.mock('@/lib/app-unlock-status-context', () => ({
+  useAppUnlocked: () => true,
+}));
+
 vi.mock('react-native', () => ({
   Alert: { alert: vi.fn() },
   AppState: {

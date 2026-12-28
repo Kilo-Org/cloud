@@ -1,18 +1,29 @@
+import {
+  MANAGER_AUTH_PATH,
+  MANAGER_JWKS_PATH,
+  MANAGER_PRODUCTION_BASE_URL,
+  MANAGER_PRODUCTION_PROJECT_ID,
+  buildManagerLoginClaims,
+  type ManagerConfig,
+  type ManagerLoginClaims,
+} from '@kilocode/sts-contracts';
 import type { UtsEnvironment } from '@kilocode/uts-contracts';
+import { z } from 'zod';
 import type { UtsConfig } from '../env';
 
 /** Path under the issuer origin that publishes the manager login key set (design 4.2, 5.2). */
-export const MANAGER_AUTH_PATH = '/manager-auth';
-export const MANAGER_JWKS_PATH = `${MANAGER_AUTH_PATH}/.well-known/jwks.json`;
+export { MANAGER_AUTH_PATH, MANAGER_JWKS_PATH, type ManagerConfig, type ManagerLoginClaims };
+
+/**
+ * An identity-store login and the UTC time the rotation asked for the secret name it:
+ * `uts_app_a_20261126_030512`. A new request of the same cycle gets a new name.
+ */
+export const RotationSecretNameSchema = z
+  .string()
+  .regex(/^[a-z][a-z0-9_]{0,62}_[0-9]{8}_[0-9]{6}$/);
 
 /** The only folder UTS writes to in the secrets manager (design 5.2). */
 export const IDENTITY_STORE_FOLDER = '/admin/identity-store';
-
-/** Infisical Cloud, EU region (design 4.1). */
-const INFISICAL_EU = 'https://eu.infisical.com';
-
-/** The project that holds `/admin/identity-store`, the one STS reads its folders from. */
-const MANAGER_PROJECT_ID = '8cf601df-1c5a-4c8f-9e21-7e9af6728b06';
 
 type ManagerIdentity = {
   /** The machine identity `uts-rotation-<environment>`, which logs in with Infisical JWT Auth. */
@@ -30,45 +41,39 @@ export const MANAGER_IDENTITIES: Readonly<Record<UtsEnvironment, ManagerIdentity
     identityId: '35559137-4dbb-466e-9673-1d9ecd3d3ec5',
     environmentSlug: 'production',
   },
-  staging: { identityId: '49efdbc2-f186-4ae0-ba06-941d4b311b21', environmentSlug: 'staging' },
   development: {
     identityId: '00000000-0000-4000-8000-000000000000',
     environmentSlug: 'development',
   },
 };
 
-/** The claims Infisical JWT Auth checks on the login JWT; the identity trusts each value exactly. */
-export type ManagerLoginClaims = { issuer: string; subject: string; audience: string };
-
-export type ManagerConfig = {
-  baseUrl: string;
-  projectId: string;
-  environmentSlug: string;
-  identityId: string;
-  login: ManagerLoginClaims;
-};
-
 /** The login claims of this environment's identity, derived from the issuer origin. */
-export function managerLoginClaims(config: UtsConfig): ManagerLoginClaims {
+export function managerLoginClaims(
+  config: Pick<UtsConfig, 'environment'> & {
+    endpoints: Pick<UtsConfig['endpoints'], 'issuer'>;
+  }
+): ManagerLoginClaims {
   const { identityId } = MANAGER_IDENTITIES[config.environment];
-  return {
-    issuer: `${config.endpoints.issuer}${MANAGER_AUTH_PATH}`,
+  return buildManagerLoginClaims({
+    issuerOrigin: config.endpoints.issuer,
     subject: `uts:${config.environment}:rotation`,
-    audience: `${INFISICAL_EU}/identities/${identityId}`,
-  };
+    managerBaseUrl: MANAGER_PRODUCTION_BASE_URL,
+    identityId,
+  });
 }
 
 /**
- * The manager this environment logs in to. Staging and production always use Infisical Cloud;
+ * The manager this environment logs in to. Production always uses Infisical Cloud;
  * development uses `MANAGER_BASE_URL`, a local stand-in, and has no manager without it.
  */
 export function managerConfig(config: UtsConfig): ManagerConfig | null {
-  const baseUrl = config.environment === 'development' ? config.managerBaseUrl : INFISICAL_EU;
+  const baseUrl =
+    config.environment === 'development' ? config.managerBaseUrl : MANAGER_PRODUCTION_BASE_URL;
   if (baseUrl === null) return null;
   const identity = MANAGER_IDENTITIES[config.environment];
   return {
     baseUrl,
-    projectId: MANAGER_PROJECT_ID,
+    projectId: MANAGER_PRODUCTION_PROJECT_ID,
     environmentSlug: identity.environmentSlug,
     identityId: identity.identityId,
     login: managerLoginClaims(config),

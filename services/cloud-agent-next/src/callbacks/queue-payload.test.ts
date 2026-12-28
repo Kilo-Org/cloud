@@ -113,6 +113,40 @@ describe('fitCallbackJobToQueueLimit', () => {
     expect(result.serializedByteLength).toBeLessThanOrEqual(CALLBACK_QUEUE_MAX_SERIALIZED_BYTES);
   });
 
+  it('truncates escape-heavy oversized errors against JSON-escaped bytes', () => {
+    const errorMessage = '"\\\n\u0001\ud800a\udc00b\u00e9\u{1f600}'.repeat(
+      CALLBACK_QUEUE_MAX_SERIALIZED_BYTES
+    );
+    const job = callbackJob('');
+    job.payload.status = 'failed';
+    delete job.payload.lastAssistantMessageText;
+    job.payload.errorMessage = errorMessage;
+    let headerReads = 0;
+    Object.defineProperty(job.target, 'headers', {
+      enumerable: true,
+      get() {
+        headerReads += 1;
+        return { 'x-callback-context': 'header' };
+      },
+    });
+
+    const result = fitCallbackJobToQueueLimit(job);
+
+    expect(result.status).toBe('ready');
+    if (result.status !== 'ready') return;
+
+    expect(headerReads).toBeLessThanOrEqual(3);
+    const retainedText = result.job.payload.errorMessage ?? '';
+    expect(retainedText.length).toBeGreaterThan(0);
+    expect(retainedText.length).toBeLessThan(errorMessage.length);
+    expect(result.job.payload.errorMessageTruncation).toEqual({
+      originalUtf8ByteLength: new TextEncoder().encode(errorMessage).byteLength,
+      retainedUtf8ByteLength: new TextEncoder().encode(retainedText).byteLength,
+    });
+    expect(actualSerializedCallbackJobByteLength(result.job)).toBe(result.serializedByteLength);
+    expect(result.serializedByteLength).toBeLessThanOrEqual(CALLBACK_QUEUE_MAX_SERIALIZED_BYTES);
+  });
+
   it('truncates oversized failure errors while preserving structured failure fields', () => {
     const errorMessage = 'provider failure: '.repeat(CALLBACK_QUEUE_MAX_SERIALIZED_BYTES);
     const job = callbackJob('');

@@ -1,6 +1,10 @@
 'use client';
 import type { WebhookBodySchema } from '@kilocode/worker-utils/webhook-body-validation';
-import { BodyValidationField } from './BodyValidationField';
+import {
+  BodyValidationField,
+  type BodyValidationFieldHandle,
+  type BodyValidationFieldResult,
+} from './BodyValidationField';
 
 import { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useBrowserViewer } from '@/components/auth/UtsSessionProvider';
@@ -36,7 +40,7 @@ import { ProfileSelector } from '@/components/cloud-agent/ProfileSelector';
 import { environmentMembers, useCloudAgentEnvironments } from '@/hooks/useCloudAgentEnvironments';
 import { RepoProfileBindingsDialog } from '@/components/cloud-agent/RepoProfileBindingsDialog';
 import { RepositoryCombobox, type RepositoryOption } from '@/components/shared/RepositoryCombobox';
-import { LEGACY_MODE_OPTIONS, ModeCombobox } from '@/components/shared/ModeCombobox';
+import { ModeCombobox, NEXT_MODE_OPTIONS } from '@/components/shared/ModeCombobox';
 import { ModelCombobox, type ModelOption } from '@/components/shared/ModelCombobox';
 import { VariantCombobox } from '@/components/shared/VariantCombobox';
 import { InlineDeleteConfirmation } from '@/components/ui/inline-delete-confirmation';
@@ -49,15 +53,25 @@ import {
   DialogTitle,
 } from '@/components/ui/dialog';
 import {
+  MIN_WEBHOOK_SECRET_LENGTH,
+  RESERVED_TRIGGER_IDS,
+  TRIGGER_ID_MAX_LENGTH,
   normalizeTriggerId,
+} from '@kilocode/app-shared/utils';
+import { DIRECT_CLOUD_AGENT_MODES } from '@kilocode/app-shared/agent-profile';
+import {
   triggerIdSchema,
   triggerIdCreateSchema,
-  RESERVED_TRIGGER_IDS,
-  MIN_CREATOR_WEBHOOK_SECRET_LENGTH,
-  CREATOR_WEBHOOK_SECRET_LENGTH_MESSAGE,
   webhookTriggerModeSchema,
 } from '@/lib/webhook-trigger-validation';
-import { triggerChatIdSchema } from '@kilocode/worker-utils/webhook-trigger-target';
+import {
+  supportsSkipIfRunning,
+  TRIGGER_PROMPT_TEMPLATE_MAX_LENGTH,
+  triggerChatIdSchema,
+  WEBHOOK_SECRET_LENGTH_MESSAGE,
+  type TriggerActivationMode,
+  type WebhookTriggerTarget,
+} from '@kilocode/worker-utils/webhook-trigger-target';
 import { ExistingChatField } from './ExistingChatField';
 import { TimezoneSelector } from './TimezoneSelector';
 import { ScheduleBuilder } from './ScheduleBuilder';
@@ -66,11 +80,15 @@ import { Check, Clock, Copy, Loader2, Webhook } from 'lucide-react';
 import { toast } from 'sonner';
 
 const CUSTOM_AGENT_OPTION = '__custom_agent__';
-const BUILTIN_TRIGGER_MODE_OPTIONS = [
-  ...LEGACY_MODE_OPTIONS,
-  { value: 'plan', label: 'Plan', description: 'Plan and design solutions' },
-  { value: 'build', label: 'Build', description: 'Write and modify code' },
-];
+const BODY_SCHEMA_ERROR = 'Fix the body validation schema before saving';
+const BUILTIN_TRIGGER_MODE_OPTIONS = NEXT_MODE_OPTIONS;
+/**
+ * A saved trigger can still carry the Kilo v1 `architect` or `build` value. It
+ * dispatches as the repository agent of that name when the runtime registers
+ * one, otherwise as the runtime agent the mode stands for. Editing must keep it
+ * as a built-in instead of falling back to the free-form custom-agent field.
+ */
+const STORED_TRIGGER_MODE_VALUES = new Set<string>(DIRECT_CLOUD_AGENT_MODES);
 const TRIGGER_MODE_OPTIONS = [
   ...BUILTIN_TRIGGER_MODE_OPTIONS,
   {
@@ -80,14 +98,14 @@ const TRIGGER_MODE_OPTIONS = [
   },
 ];
 
-type CloudAgentTarget = 'cloud_agent' | 'cloud_agent_chat';
+type CloudAgentTarget = Exclude<WebhookTriggerTarget, 'kiloclaw_chat'>;
 
 export type TriggerFormData = {
   triggerId: string;
   targetType?: CloudAgentTarget;
   cloudAgentSessionId?: ReturnType<typeof triggerChatIdSchema.parse>;
   runAsCreator?: boolean;
-  activationMode: 'webhook' | 'scheduled';
+  activationMode: TriggerActivationMode;
   cronExpression?: string;
   cronTimezone?: string;
   githubRepo?: string;
@@ -101,6 +119,7 @@ export type TriggerFormData = {
   bodySchema?: WebhookBodySchema | null;
   autoCommit?: boolean;
   condenseOnComplete?: boolean;
+  skipIfRunning?: boolean;
   isActive?: boolean;
   webhookAuth: {
     enabled: boolean;
@@ -117,7 +136,7 @@ export type TriggerFormProps = {
     targetType?: CloudAgentTarget;
     cloudAgentSessionId?: string | null;
     executionUserId?: string | null;
-    activationMode?: 'webhook' | 'scheduled';
+    activationMode?: TriggerActivationMode;
     cronExpression?: string | null;
     cronTimezone?: string | null;
     githubRepo: string;
@@ -131,6 +150,7 @@ export type TriggerFormProps = {
     bodySchema?: WebhookBodySchema | null;
     autoCommit?: boolean;
     condenseOnComplete?: boolean;
+    skipIfRunning?: boolean;
     isActive?: boolean;
     webhookAuthHeader?: string;
     webhookAuthConfigured?: boolean;
@@ -200,15 +220,18 @@ export function TriggerForm({
     initialData?.cloudAgentSessionId ?? ''
   );
   const isExistingChat = targetType === 'cloud_agent_chat';
+  const canSkipIfRunning = supportsSkipIfRunning(targetType);
   const [runAsCreator, setRunAsCreator] = useState(!!initialData?.executionUserId);
   const isOtherCreator =
-    isEditMode && !!initialData?.executionUserId && initialData.executionUserId !== viewer.id;
+    isEditMode &&
+    !!initialData?.executionUserId &&
+    initialData.executionUserId !== viewer.kiloUserId;
   const creatorLabel = isOtherCreator
     ? 'Webhook creator'
     : viewer.name || viewer.email || 'Your account';
 
   // Form state
-  const [activationMode, setActivationMode] = useState<'webhook' | 'scheduled'>(
+  const [activationMode, setActivationMode] = useState<TriggerActivationMode>(
     initialData?.activationMode ?? 'webhook'
   );
   const [cronExpression, setCronExpression] = useState(initialData?.cronExpression ?? '');
@@ -243,8 +266,7 @@ export function TriggerForm({
     !selectedEnvironment;
   const [agentMode, setAgentMode] = useState(initialData?.mode ?? 'ask');
   const [useCustomAgent, setUseCustomAgent] = useState(
-    !!initialData?.mode &&
-      !BUILTIN_TRIGGER_MODE_OPTIONS.some(option => option.value === initialData.mode)
+    !!initialData?.mode && !STORED_TRIGGER_MODE_VALUES.has(initialData.mode)
   );
   const agentModeResult = webhookTriggerModeSchema.safeParse(agentMode);
   const agentModeError = agentModeResult.success ? null : agentModeResult.error.issues[0].message;
@@ -308,6 +330,7 @@ export function TriggerForm({
   const [condenseOnComplete, setCondenseOnComplete] = useState(
     initialData?.condenseOnComplete ?? false
   );
+  const [skipIfRunning, setSkipIfRunning] = useState(initialData?.skipIfRunning ?? false);
   const [isActive, setIsActive] = useState(initialData?.isActive ?? true);
   const initialWebhookAuthConfigured = initialData?.webhookAuthConfigured ?? false;
   const [webhookAuthEnabled, setWebhookAuthEnabled] = useState(initialWebhookAuthConfigured);
@@ -316,6 +339,7 @@ export function TriggerForm({
   const [showDeleteDialog, setShowDeleteDialog] = useState(false);
   const [isDeleting, setIsDeleting] = useState(false);
   const submissionInFlightRef = useRef(false);
+  const bodyValidationRef = useRef<BodyValidationFieldHandle>(null);
   const [isSaveAndInvoking, setIsSaveAndInvoking] = useState(false);
 
   // Reset form when initialData changes (for edit mode)
@@ -331,10 +355,7 @@ export function TriggerForm({
       setGithubRepo(initialData.githubRepo);
       setEnvironmentId(initialData.environmentId ?? null);
       setAgentMode(initialData.mode ?? 'ask');
-      setUseCustomAgent(
-        !!initialData.mode &&
-          !BUILTIN_TRIGGER_MODE_OPTIONS.some(option => option.value === initialData.mode)
-      );
+      setUseCustomAgent(!!initialData.mode && !STORED_TRIGGER_MODE_VALUES.has(initialData.mode));
       setModel(initialData.model);
       setVariant(initialData.variant);
       setSandboxAllocation(initialData.sandboxAllocation ?? 'automatic');
@@ -344,6 +365,7 @@ export function TriggerForm({
       setBodySchemaValid(true);
       setAutoCommit(initialData.autoCommit ?? false);
       setCondenseOnComplete(initialData.condenseOnComplete ?? false);
+      setSkipIfRunning(initialData.skipIfRunning ?? false);
       setIsActive(initialData.isActive ?? true);
       setWebhookAuthEnabled(initialData.webhookAuthConfigured ?? false);
       setWebhookAuthHeader(initialData.webhookAuthHeader ?? '');
@@ -385,10 +407,8 @@ export function TriggerForm({
     ? null
     : !initialWebhookAuthConfigured && !trimmedWebhookAuthSecret
       ? 'Webhook auth secret is required when enabling authentication'
-      : runAsCreator &&
-          trimmedWebhookAuthSecret &&
-          trimmedWebhookAuthSecret.length < MIN_CREATOR_WEBHOOK_SECRET_LENGTH
-        ? CREATOR_WEBHOOK_SECRET_LENGTH_MESSAGE
+      : trimmedWebhookAuthSecret && trimmedWebhookAuthSecret.length < MIN_WEBHOOK_SECRET_LENGTH
+        ? WEBHOOK_SECRET_LENGTH_MESSAGE
         : null;
 
   // Trigger ID validation — use stricter schema for new triggers
@@ -473,7 +493,7 @@ export function TriggerForm({
     }
 
     if (!isScheduled && !bodySchemaValid) {
-      errors.push('Fix the body validation schema before saving');
+      errors.push(BODY_SCHEMA_ERROR);
     }
 
     if (!isScheduled && webhookAuthHeaderError) {
@@ -532,105 +552,123 @@ export function TriggerForm({
 
   const isFormValid = formErrors.length === 0;
 
-  const getFormData = useCallback((): TriggerFormData | undefined => {
-    if (!isFormValid) {
-      toast.error('Please fix form errors before submitting');
-      return undefined;
-    }
-    const webhookAuthData: TriggerFormData['webhookAuth'] =
-      !isScheduled && webhookAuthEnabled
-        ? {
-            enabled: true,
-            header: trimmedWebhookAuthHeader,
-            secret: trimmedWebhookAuthSecret ? trimmedWebhookAuthSecret : undefined,
-          }
-        : { enabled: false };
+  const getFormData = useCallback(
+    (bodyValidation?: BodyValidationFieldResult): TriggerFormData | undefined => {
+      const formValid = bodyValidation
+        ? bodyValidation.valid && formErrors.every(error => error === BODY_SCHEMA_ERROR)
+        : isFormValid;
+      if (!formValid) {
+        toast.error('Please fix form errors before submitting');
+        return undefined;
+      }
+      const webhookAuthData: TriggerFormData['webhookAuth'] =
+        !isScheduled && webhookAuthEnabled
+          ? {
+              enabled: true,
+              header: trimmedWebhookAuthHeader,
+              secret: trimmedWebhookAuthSecret ? trimmedWebhookAuthSecret : undefined,
+            }
+          : { enabled: false };
 
-    const submittedVariant = isEditMode
-      ? variant === initialData?.variant
-        ? undefined
-        : (variant ?? null)
-      : variant;
-    const submittedSandboxAllocation = isEditMode
-      ? sandboxAllocation === initialSandboxAllocation
-        ? undefined
-        : sandboxAllocation === 'automatic'
-          ? null
-          : sandboxAllocation
-      : sandboxAllocation !== 'automatic'
-        ? sandboxAllocation
-        : undefined;
+      const submittedVariant = isEditMode
+        ? variant === initialData?.variant
+          ? undefined
+          : (variant ?? null)
+        : variant;
+      const submittedSandboxAllocation = isEditMode
+        ? sandboxAllocation === initialSandboxAllocation
+          ? undefined
+          : sandboxAllocation === 'automatic'
+            ? null
+            : sandboxAllocation
+        : sandboxAllocation !== 'automatic'
+          ? sandboxAllocation
+          : undefined;
 
-    return {
-      triggerId,
+      return {
+        triggerId,
+        targetType,
+        ...(isExistingChat && !isEditMode
+          ? { cloudAgentSessionId: triggerChatIdSchema.parse(cloudAgentSessionId) }
+          : {}),
+        runAsCreator: organizationId ? runAsCreator : undefined,
+        activationMode,
+        cronExpression: isScheduled ? cronExpression.trim() : undefined,
+        cronTimezone: isScheduled ? cronTimezone : undefined,
+        ...(!isExistingChat
+          ? {
+              githubRepo,
+              ...(submittedSandboxAllocation !== undefined
+                ? { sandboxAllocation: submittedSandboxAllocation }
+                : {}),
+              profileId:
+                isEditMode && profileId === (initialData?.profileId ?? null)
+                  ? undefined
+                  : profileId,
+              environmentId: environmentIsUnchanged ? undefined : environmentId,
+            }
+          : {}),
+        mode: agentMode,
+        model,
+        ...(submittedVariant !== undefined ? { variant: submittedVariant } : {}),
+        promptTemplate: promptTemplate.trim(),
+        ...(!isScheduled
+          ? { bodySchema: bodyValidation ? bodyValidation.schema : bodySchema }
+          : {}),
+        autoCommit,
+        condenseOnComplete,
+        skipIfRunning: canSkipIfRunning ? skipIfRunning : undefined,
+        isActive: isEditMode ? isActive : undefined,
+        webhookAuth: webhookAuthData,
+      };
+    },
+    [
+      isFormValid,
+      formErrors,
       targetType,
-      ...(isExistingChat && !isEditMode
-        ? { cloudAgentSessionId: triggerChatIdSchema.parse(cloudAgentSessionId) }
-        : {}),
-      runAsCreator: organizationId ? runAsCreator : undefined,
+      isExistingChat,
+      cloudAgentSessionId,
+      profileId,
+      environmentId,
+      environmentIsUnchanged,
+      bodySchema,
+      bodySchemaValid,
+      triggerId,
+      runAsCreator,
+      organizationId,
       activationMode,
-      cronExpression: isScheduled ? cronExpression.trim() : undefined,
-      cronTimezone: isScheduled ? cronTimezone : undefined,
-      ...(!isExistingChat
-        ? {
-            githubRepo,
-            ...(submittedSandboxAllocation !== undefined
-              ? { sandboxAllocation: submittedSandboxAllocation }
-              : {}),
-            profileId:
-              isEditMode && profileId === (initialData?.profileId ?? null) ? undefined : profileId,
-            environmentId: environmentIsUnchanged ? undefined : environmentId,
-          }
-        : {}),
-      mode: agentMode,
+      cronExpression,
+      cronTimezone,
+      isScheduled,
+      githubRepo,
+      agentMode,
       model,
-      ...(submittedVariant !== undefined ? { variant: submittedVariant } : {}),
-      promptTemplate: promptTemplate.trim(),
-      ...(!isScheduled ? { bodySchema } : {}),
+      variant,
+      initialData?.variant,
+      initialData?.profileId,
+      sandboxAllocation,
+      initialSandboxAllocation,
+      promptTemplate,
       autoCommit,
       condenseOnComplete,
-      isActive: isEditMode ? isActive : undefined,
-      webhookAuth: webhookAuthData,
-    };
-  }, [
-    isFormValid,
-    targetType,
-    isExistingChat,
-    cloudAgentSessionId,
-    profileId,
-    environmentId,
-    environmentIsUnchanged,
-    bodySchema,
-    bodySchemaValid,
-    triggerId,
-    runAsCreator,
-    organizationId,
-    activationMode,
-    cronExpression,
-    cronTimezone,
-    isScheduled,
-    githubRepo,
-    agentMode,
-    model,
-    variant,
-    initialData?.variant,
-    initialData?.profileId,
-    sandboxAllocation,
-    initialSandboxAllocation,
-    promptTemplate,
-    autoCommit,
-    condenseOnComplete,
-    isEditMode,
-    isActive,
-    webhookAuthEnabled,
-    trimmedWebhookAuthHeader,
-    trimmedWebhookAuthSecret,
-  ]);
+      skipIfRunning,
+      canSkipIfRunning,
+      isEditMode,
+      isActive,
+      webhookAuthEnabled,
+      trimmedWebhookAuthHeader,
+      trimmedWebhookAuthSecret,
+    ]
+  );
 
   const runSubmission = useCallback(
-    async (submit: (data: TriggerFormData) => Promise<void>, isSaveAndInvokeAction = false) => {
+    async (
+      submit: (data: TriggerFormData) => Promise<void>,
+      isSaveAndInvokeAction = false,
+      bodyValidation?: BodyValidationFieldResult
+    ) => {
       if (isLoading || isDeleting || submissionInFlightRef.current) return;
-      const formData = getFormData();
+      const formData = getFormData(bodyValidation);
       if (!formData) return;
 
       submissionInFlightRef.current = true;
@@ -650,9 +688,10 @@ export function TriggerForm({
   const handleSubmit = useCallback(
     (e: React.FormEvent) => {
       e.preventDefault();
-      void runSubmission(onSubmit);
+      const bodyValidation = isScheduled ? undefined : bodyValidationRef.current?.flush();
+      void runSubmission(onSubmit, false, bodyValidation);
     },
-    [onSubmit, runSubmission]
+    [isScheduled, onSubmit, runSubmission]
   );
 
   const handleSaveAndInvoke = useCallback(() => {
@@ -1137,6 +1176,7 @@ export function TriggerForm({
                 ) : (
                   <ProfileSelector
                     organizationId={runAsCreator ? undefined : organizationId}
+                    currentUserId={viewer.kiloUserId}
                     emptyLabel="Use defaults"
                     savedSelectionLabel={
                       isEditMode && profileId === initialData?.profileId
@@ -1165,6 +1205,7 @@ export function TriggerForm({
 
             <div hidden={isScheduled}>
               <BodyValidationField
+                ref={bodyValidationRef}
                 initialSchema={initialData?.bodySchema}
                 disabled={isLoading}
                 onChange={(schema, valid) => {
@@ -1302,6 +1343,29 @@ export function TriggerForm({
                   Condense context on completion
                 </Label>
               </div>
+
+              {canSkipIfRunning && (
+                <div className="flex items-start gap-3">
+                  <Checkbox
+                    id="skipIfRunning"
+                    checked={skipIfRunning}
+                    onCheckedChange={checked => setSkipIfRunning(checked === true)}
+                    disabled={isLoading}
+                    className="mt-0.5"
+                    aria-describedby="skipIfRunningDescription"
+                  />
+                  <div className="space-y-1">
+                    <Label htmlFor="skipIfRunning" className="cursor-pointer font-normal">
+                      Skip if a previous run is still in progress
+                    </Label>
+                    <p id="skipIfRunningDescription" className="text-muted-foreground text-xs">
+                      {isScheduled
+                        ? 'Scheduled runs are skipped until the current run finishes.'
+                        : 'Webhook requests are acknowledged and skipped while a run is in progress.'}
+                    </p>
+                  </div>
+                </div>
+              )}
 
               {/* Active Toggle (edit mode only) */}
               {isEditMode && (
@@ -1451,7 +1515,7 @@ const TriggerIdField = memo(function TriggerIdField({
         disabled={disabled}
         aria-invalid={!!error}
         className={cn(error && 'border-destructive')}
-        maxLength={64}
+        maxLength={TRIGGER_ID_MAX_LENGTH}
       />
       {error ? (
         <p className="text-destructive text-xs">{error}</p>
@@ -1540,7 +1604,7 @@ const PromptTemplateField = memo(function PromptTemplateField({
         rows={6}
         className="resize-y font-mono text-sm"
         disabled={disabled}
-        maxLength={10000}
+        maxLength={TRIGGER_PROMPT_TEMPLATE_MAX_LENGTH}
       />
       <div className="text-muted-foreground space-y-1 text-xs">
         <p>Available variables:</p>

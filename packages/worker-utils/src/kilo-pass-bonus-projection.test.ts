@@ -1,6 +1,11 @@
 import { describe, expect, it } from 'vitest';
 import type { StripeSubscriptionStatus } from '@kilocode/db/schema-types';
 import {
+  KiloPassTier,
+  computeKiloPassMonthlyRampBonusPercent,
+} from '@kilocode/app-shared/commerce';
+import {
+  computeProjectedKiloPassMonthlyCadenceBonusPercent,
   isKiloPassSubscriptionEndedStatus,
   type KiloPassEndedSubscriptionStatus,
 } from './kilo-pass-bonus-projection';
@@ -34,5 +39,38 @@ describe('kilo pass ended status', () => {
     // @ts-expect-error 'active' is not an ended status.
     const notEnded: KiloPassEndedSubscriptionStatus = 'active';
     expect(isKiloPassSubscriptionEndedStatus(notEnded)).toBe(false);
+  });
+});
+
+describe('kilo pass projected monthly cadence bonus', () => {
+  it.each([KiloPassTier.Tier19, KiloPassTier.Tier49, KiloPassTier.Tier199])(
+    'ramps linearly from 0.05 and caps at 0.40 for %s',
+    tier => {
+      const bonus = (currentStreakMonths: number) =>
+        computeProjectedKiloPassMonthlyCadenceBonusPercent({
+          tier,
+          currentStreakMonths,
+        });
+      for (const [streakMonths, expected] of [
+        [1, 0.05],
+        [2, 0.1],
+        [3, 0.15],
+        [8, 0.4],
+        [100, 0.4],
+      ] as const) {
+        expect(bonus(streakMonths)).toBeCloseTo(expected);
+        expect(computeKiloPassMonthlyRampBonusPercent(tier, streakMonths)).toBeCloseTo(expected);
+      }
+    }
+  );
+
+  it('clamps streak months below 1 to the base ramp', () => {
+    const tier = KiloPassTier.Tier19;
+    expect(
+      computeProjectedKiloPassMonthlyCadenceBonusPercent({ tier, currentStreakMonths: 0 })
+    ).toBeCloseTo(0.05);
+    expect(
+      computeProjectedKiloPassMonthlyCadenceBonusPercent({ tier, currentStreakMonths: -5 })
+    ).toBeCloseTo(0.05);
   });
 });

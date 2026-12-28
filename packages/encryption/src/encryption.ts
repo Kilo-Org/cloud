@@ -6,6 +6,7 @@ import {
   publicEncrypt,
   privateDecrypt,
   constants,
+  type KeyObject,
 } from 'node:crypto';
 
 export class EncryptionConfigurationError extends Error {
@@ -34,6 +35,8 @@ export type EncryptedEnvelope = {
   algorithm: typeof ENCRYPTED_ENVELOPE_ALGORITHM;
   version: typeof ENCRYPTED_ENVELOPE_VERSION;
 };
+
+export type EnvelopePrivateKey = string | Buffer | KeyObject;
 
 /**
  * Validates the serialized envelope shape, naming the field that is wrong.
@@ -132,13 +135,62 @@ export function encryptWithPublicKey(
 }
 
 /**
+ * Unwraps the envelope DEK with the RSA private key. Callers that cache the
+ * unwrapped key are responsible for zeroing it once it is no longer needed.
+ */
+export function decryptEnvelopeDek(encryptedDEK: string, privateKey: EnvelopePrivateKey): Buffer {
+  return privateDecrypt(
+    {
+      key: privateKey,
+      padding: constants.RSA_PKCS1_OAEP_PADDING,
+      oaepHash: 'sha256',
+    },
+    Buffer.from(encryptedDEK, 'base64')
+  );
+}
+
+/**
+ * Decrypts envelope data with an already-unwrapped DEK. Shared by the
+ * private-key and cached-key paths so the wire layout cannot diverge.
+ */
+export function decryptEnvelopeWithDek(
+  envelope: EncryptedEnvelope,
+  dek: Uint8Array,
+  aad?: string
+): string {
+  assertEncryptedEnvelope(envelope);
+
+  const encryptedDataBuffer = Buffer.from(envelope.encryptedData, 'base64');
+
+  // Extract iv (first 16 bytes), encrypted data, and authTag (last 16 bytes)
+  if (encryptedDataBuffer.length < 32) {
+    throw new EncryptionFormatError('Invalid encrypted data: too short');
+  }
+
+  const iv = encryptedDataBuffer.subarray(0, 16);
+  const authTag = encryptedDataBuffer.subarray(encryptedDataBuffer.length - 16);
+  const encryptedData = encryptedDataBuffer.subarray(16, encryptedDataBuffer.length - 16);
+
+  const decipher = createDecipheriv('aes-256-gcm', dek, iv);
+  if (aad !== undefined) {
+    decipher.setAAD(Buffer.from(aad, 'utf8'));
+  }
+  decipher.setAuthTag(authTag);
+
+  let decrypted = decipher.update(encryptedData, undefined, 'utf8');
+  decrypted += decipher.final('utf8');
+
+  return decrypted;
+}
+
+/**
  * Decrypts envelope-encrypted data using RSA private key
  * 1. Decrypt DEK using private key
  * 2. Decrypt data using decrypted DEK
  */
 export function decryptWithPrivateKey(
   envelope: EncryptedEnvelope,
-  privateKeyPem: string | Buffer,
+  privateKeyPem: EnvelopePrivateKey,
   aad?: string
 ): string {
   if (!privateKeyPem) {
@@ -148,37 +200,8 @@ export function decryptWithPrivateKey(
   assertEncryptedEnvelope(envelope);
 
   try {
-    const encryptedDEKBuffer = Buffer.from(envelope.encryptedDEK, 'base64');
-    const dekBuffer = privateDecrypt(
-      {
-        key: privateKeyPem,
-        padding: constants.RSA_PKCS1_OAEP_PADDING,
-        oaepHash: 'sha256',
-      },
-      encryptedDEKBuffer
-    );
-
-    const encryptedDataBuffer = Buffer.from(envelope.encryptedData, 'base64');
-
-    // Extract iv (first 16 bytes), encrypted data, and authTag (last 16 bytes)
-    if (encryptedDataBuffer.length < 32) {
-      throw new EncryptionFormatError('Invalid encrypted data: too short');
-    }
-
-    const iv = encryptedDataBuffer.subarray(0, 16);
-    const authTag = encryptedDataBuffer.subarray(encryptedDataBuffer.length - 16);
-    const encryptedData = encryptedDataBuffer.subarray(16, encryptedDataBuffer.length - 16);
-
-    const decipher = createDecipheriv('aes-256-gcm', dekBuffer, iv);
-    if (aad !== undefined) {
-      decipher.setAAD(Buffer.from(aad, 'utf8'));
-    }
-    decipher.setAuthTag(authTag);
-
-    let decrypted = decipher.update(encryptedData, undefined, 'utf8');
-    decrypted += decipher.final('utf8');
-
-    return decrypted;
+    const dekBuffer = decryptEnvelopeDek(envelope.encryptedDEK, privateKeyPem);
+    return decryptEnvelopeWithDek(envelope, dekBuffer, aad);
   } catch (error) {
     if (error instanceof EncryptionFormatError) {
       throw error;

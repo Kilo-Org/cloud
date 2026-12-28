@@ -9,10 +9,13 @@ import { clearRoutingTableCache } from './routing-table';
 import { clearModelCapabilitiesCache } from './model-capabilities';
 import type * as ModelCapabilitiesModule from './model-capabilities';
 import { AutoRoutingDecisionCacheDO, clearClassificationHotCache } from './decision-cache';
+import { clearAutoRoutingModeCacheForTest } from './routing-mode';
+import { STS_ENV, stsBearer, stsJwks } from './test-support/sts-request-auth';
 
 import { app } from './index';
 import { ClassifierRunError, type ClassifierRunResult } from './model-classifier';
 import type * as DbModule from '@kilocode/db';
+import type * as DecisionEngineModule from './decision-engine';
 import type * as ModelClassifierModule from './model-classifier';
 import type {
   ClassifierOutput,
@@ -21,8 +24,11 @@ import type {
   NormalizedClassifierInput,
   RoutingTable,
 } from '@kilocode/auto-routing-contracts';
-import { CLASSIFIER_WINNER_KV_KEY } from '@kilocode/auto-routing-contracts';
-import { computeContentHashes } from './conversation-identity';
+import {
+  CLASSIFIER_WINNER_KV_KEY,
+  MAX_ROUTING_RECORD_CANDIDATES,
+} from '@kilocode/auto-routing-contracts';
+import { computeContentHashes, deriveConversationKey } from './conversation-identity';
 import {
   toUsageRecordWireBody,
   UsageRecordRequestSchema,
@@ -40,10 +46,25 @@ const dbSelect = vi.hoisted(() => vi.fn());
 const dbFrom = vi.hoisted(() => vi.fn());
 const dbWhereCaps = vi.hoisted(() => vi.fn());
 const getModelCapabilitiesMock = vi.hoisted(() => vi.fn());
+const computeDecisionControl = vi.hoisted(() => ({ calls: 0, throwOnCall: 0 }));
 
 vi.mock('./model-classifier', async importOriginal => {
   const actual = await importOriginal<typeof ModelClassifierModule>();
   return { ...actual, classifyNormalizedInput };
+});
+
+vi.mock('./decision-engine', async importOriginal => {
+  const actual = await importOriginal<typeof DecisionEngineModule>();
+  return {
+    ...actual,
+    computeDecision: (...args: Parameters<typeof actual.computeDecision>) => {
+      computeDecisionControl.calls += 1;
+      if (computeDecisionControl.calls === computeDecisionControl.throwOnCall) {
+        throw new Error('decision computation failed');
+      }
+      return actual.computeDecision(...args);
+    },
+  };
 });
 
 vi.mock('./model-capabilities', async importOriginal => {
@@ -70,20 +91,27 @@ const cacheReadConversationState = vi.fn();
 const cacheRecordClassifierUsage = vi.fn();
 const cachePutEntry = vi.fn();
 const cachePutStickyDecision = vi.fn();
+const cachePutConversationState = vi.fn();
 const cacheIdFromName = vi.fn(() => 'cache-do-id');
 const modeConfigIdFromName = vi.fn((name: string) => name);
 const modeConfigGet = vi.fn();
 const benchmarkFetch = vi.fn();
+let regionalClassifierKey: string | undefined;
 const originalFetch = globalThis.fetch;
 const mockedFetch = vi.fn<typeof globalThis.fetch>();
 
 const env = {
+  ...STS_ENV,
   INTERNAL_API_SECRET_PROD: {
     get: async () => 'classifier-token',
   },
-  KILO_WEB_API_BASE_URL: 'https://web.example.test',
+  KILO_WEB_API_BASE_URL: 'https://app.kilo.ai',
   AUTO_ROUTING_CONFIG: {
     get: configGet,
+    getWithMetadata: async (key: string) => ({
+      value: await configGet(key),
+      metadata: null,
+    }),
     delete: configDelete,
     put: configPut,
   },
@@ -100,6 +128,7 @@ const env = {
       recordClassifierUsage: cacheRecordClassifierUsage,
       putEntry: cachePutEntry,
       putStickyDecision: cachePutStickyDecision,
+      putConversationState: cachePutConversationState,
     }),
   },
   AUTO_ROUTING_MODE_CONFIG: {
@@ -109,6 +138,57 @@ const env = {
   O11Y_CF_ACCOUNT_ID: 'test-account-id',
   O11Y_CF_AE_API_TOKEN: {
     get: analyticsTokenGet,
+  },
+  // A fresh binding per read keeps the client's bundle cache out of these tests, so the secret
+  // mocks reset in `beforeEach` take effect. A rejected analytics token arrives as a missing
+  // name, which fails the read at once instead of waiting out the client's first-load window.
+  get STS() {
+    return {
+      async getBundle() {
+        const analyticsToken = await analyticsTokenGet().then(
+          (value: string) => value,
+          () => undefined
+        );
+        return {
+          status: 'ok' as const,
+          workload: 'auto-routing',
+          environment: 'production' as const,
+          etag: '"auto-routing-fixture"',
+          stale: false,
+          fetchedAt: '2026-12-02T00:00:00.000Z',
+          secrets: {
+            INTERNAL_API_SECRET: { value: 'classifier-token', version: 1 },
+            ...(analyticsToken === undefined
+              ? {}
+              : { O11Y_CF_AE_API_TOKEN: { value: analyticsToken, version: 1 } }),
+            ...(regionalClassifierKey === undefined
+              ? {}
+              : {
+                  AI_GATEWAY_PROVIDER_API_KEY: {
+                    value: regionalClassifierKey,
+                    version: 1,
+                  },
+                }),
+          },
+          missing: analyticsToken === undefined ? ['O11Y_CF_AE_API_TOKEN'] : [],
+        };
+      },
+      // The production deployment pins STS on the outbound web and benchmark senders, so the
+      // suite's fixture issues each requested token instead of relying on the shared secret.
+      async mintTokens(request: { tokens: { audience: string; scope: string }[] }) {
+        return {
+          status: 'ok' as const,
+          tokens: request.tokens.map(({ audience, scope }) => ({
+            status: 'issued' as const,
+            audience,
+            scope,
+            token: `sts-${scope}`,
+            jti: `jti-${scope}`,
+            expiresAt: Math.floor(Date.now() / 1000) + 300,
+          })),
+        };
+      },
+    };
   },
   HYPERDRIVE: {
     connectionString: 'postgres://worker',
@@ -246,6 +326,23 @@ function mockStoredConversation() {
   cachePutEntry.mockImplementation(async (key: string, value: unknown) => {
     store.set(key, value);
   });
+  cachePutConversationState.mockImplementation(
+    async (
+      key: string,
+      value: unknown,
+      sticky: unknown,
+      writeGeneration: number,
+      usage?: UsageRecordRequest | string
+    ) => {
+      await cachePutEntry(key, value);
+      if (sticky) await cachePutStickyDecision(sticky, writeGeneration);
+      if (usage && typeof usage !== 'string') {
+        await writeClassifierUsage(env as unknown as Env, usage);
+        return true;
+      }
+      return false;
+    }
+  );
   return store;
 }
 
@@ -258,12 +355,26 @@ const executionCtx = {
   passThroughOnException: () => {},
 } as unknown as ExecutionContext;
 
-function request(path: string, init: RequestInit = {}) {
-  return app.request(`https://auto-routing.example.com${path}`, init, env, executionCtx);
+/**
+ * Route behavior tests sign in as the production sender: a governed route reached with the
+ * legacy sentinel gets a valid STS token instead. Admission itself is covered by `auth.test.ts`;
+ * every other header is left alone, so the refusal tests keep refusing.
+ */
+async function request(path: string, init: RequestInit = {}) {
+  return send('https://auto-routing.example.com', path, init);
 }
 
 function localRequest(path: string, init: RequestInit = {}) {
-  return app.request(`http://localhost:8810${path}`, init, env, executionCtx);
+  return send('http://localhost:8810', path, init);
+}
+
+async function send(origin: string, path: string, init: RequestInit) {
+  const headers = new Headers(init.headers);
+  if (headers.get('authorization') === 'Bearer classifier-token') {
+    const token = await stsBearer(init.method ?? 'GET', new URL(path, 'https://x').pathname);
+    if (token !== undefined) headers.set('authorization', `Bearer ${token}`);
+  }
+  return app.request(`${origin}${path}`, { ...init, headers }, env, executionCtx);
 }
 
 function decideRequest(payload: unknown) {
@@ -275,6 +386,33 @@ function decideRequest(payload: unknown) {
     },
     body: JSON.stringify(payload),
   });
+}
+
+function previewRequest(payload: unknown, authorization = 'Bearer classifier-token') {
+  return request('/preview', {
+    method: 'POST',
+    headers: { authorization, 'content-type': 'application/json' },
+    body: JSON.stringify(payload),
+  });
+}
+
+function previewPayload(router: 'efficient' | 'frontier') {
+  return {
+    input: {
+      apiKind: 'chat_completions',
+      requestedModel: `kilo-auto/${router}`,
+      systemPromptPrefix: null,
+      userPromptPrefix: 'Add a draft routing preview.',
+      latestUserPromptPrefix: null,
+      messageCount: 1,
+      hasTools: false,
+      stream: false,
+      providerHints: { provider: null, providerOptions: null },
+    },
+    router,
+    userId: 'user-1',
+    organizationId: null,
+  };
 }
 
 /** The counter's test seam; the Worker test pool shares `globalThis` with the module under test. */
@@ -294,14 +432,18 @@ function decisionLogs(log: { mock: { calls: unknown[][] } }): Record<string, unk
 describe('auto routing worker', () => {
   beforeEach(async () => {
     // This suite asserts the exact decision log lines; the item-9 counter has its own suite
-    // (packages/worker-utils/src/backend-auth-middleware.test.ts).
+    // (packages/worker-utils/src/internal-auth-observation.test.ts).
     process.env.INTERNAL_AUTH_OBSERVATION_ENABLED = 'false';
     testGlobals[OBSERVATION_SEAM] = false;
+    regionalClassifierKey = undefined;
     clearClassifierConfigCache();
     clearRoutingTableCache();
     clearModelCapabilitiesCache();
     clearClassificationHotCache();
+    clearAutoRoutingModeCacheForTest();
     backgroundTasks.length = 0;
+    computeDecisionControl.calls = 0;
+    computeDecisionControl.throwOnCall = 0;
     const actualCaps =
       await vi.importActual<typeof ModelCapabilitiesModule>('./model-capabilities');
     getModelCapabilitiesMock.mockReset();
@@ -360,6 +502,24 @@ describe('auto routing worker', () => {
     cachePutStickyDecision.mockImplementation(async (value: unknown) =>
       cachePutEntry('sticky', value)
     );
+    cachePutConversationState.mockReset();
+    cachePutConversationState.mockImplementation(
+      async (
+        key: string,
+        value: unknown,
+        sticky: unknown,
+        writeGeneration: number,
+        usage?: UsageRecordRequest | string
+      ) => {
+        await cachePutEntry(key, value);
+        if (sticky) await cachePutStickyDecision(sticky, writeGeneration);
+        if (usage && typeof usage !== 'string') {
+          await writeClassifierUsage(env as unknown as Env, usage);
+          return true;
+        }
+        return false;
+      }
+    );
     mockedFetch.mockReset();
     mockedFetch.mockImplementation(async (_url, init) => {
       const body = init?.body;
@@ -374,7 +534,7 @@ describe('auto routing worker', () => {
         },
       });
     });
-    globalThis.fetch = mockedFetch;
+    globalThis.fetch = async (input, init) => (await stsJwks(input)) ?? mockedFetch(input, init);
   });
 
   afterEach(async () => {
@@ -383,6 +543,363 @@ describe('auto routing worker', () => {
     delete process.env.INTERNAL_AUTH_OBSERVATION_ENABLED;
     delete testGlobals[OBSERVATION_SEAM];
     vi.restoreAllMocks();
+  });
+
+  describe('draft routing preview', () => {
+    it('passes the organization data-collection policy to the classifier', async () => {
+      const payload = previewPayload('efficient');
+      const classifierProvider = { data_collection: 'deny' };
+      const response = await previewRequest({ ...payload, classifierProvider });
+
+      expect(response.status).toBe(200);
+      expect(classifyNormalizedInput).toHaveBeenCalledWith(
+        env,
+        payload.input,
+        expect.any(String),
+        executionCtx,
+        classifierProvider,
+        expect.any(Number)
+      );
+    });
+
+    it('sends no draft to a classifier the policy does not allow', async () => {
+      vi.spyOn(console, 'warn').mockImplementation(() => {});
+      const response = await previewRequest({
+        ...previewPayload('efficient'),
+        allowedClassifiers: {},
+      });
+
+      expect(response.status).toBe(403);
+      await expect(response.json()).resolves.toEqual({ error: 'classifier_not_allowed' });
+      expect(classifyNormalizedInput).not.toHaveBeenCalled();
+    });
+
+    it('adds the actual classifier cost to the durable Bouncer usage event', async () => {
+      const bouncerSpendWatch = {
+        requestId: '00000000-0000-4000-8000-000000000001',
+        occurredAt: '2026-12-01T00:00:00.000Z',
+        accountId: 'user:user-1',
+        apiKind: 'systemone',
+        inputTokens: 0,
+        outputTokens: 0,
+        clientAttributed: true,
+        hasTools: false,
+        requestedLogprobs: false,
+      };
+      const response = await previewRequest({ ...previewPayload('efficient'), bouncerSpendWatch });
+
+      expect(response.status).toBe(200);
+      expect(await response.json()).not.toHaveProperty('bouncerSpendWatch');
+      await drainBackgroundTasks();
+      expect(cacheRecordClassifierUsage).toHaveBeenCalledExactlyOnceWith(
+        expect.objectContaining({
+          bouncer_usage_event: {
+            request_id: bouncerSpendWatch.requestId,
+            payload: { ...bouncerSpendWatch, costMicrodollars: 1 },
+          },
+        })
+      );
+    });
+
+    it.each(['efficient', 'frontier'] as const)(
+      'uses the %s routing table without affecting the next live pick',
+      async router => {
+        const model = 'google/gemini-2.5-flash-lite';
+        const incumbent = 'anthropic/claude-sonnet-4.6';
+        const store = mockStoredConversation();
+        store.set('sticky', {
+          model: incumbent,
+          variant: null,
+          routeKey: 'implementation/feature_development',
+        });
+
+        const response = await previewRequest(previewPayload(router));
+
+        expect(response.status).toBe(200);
+        expect(benchmarkFetch).toHaveBeenCalledWith(
+          `https://auto-routing-benchmark/admin/routing-table${router === 'frontier' ? '?router=frontier' : ''}`,
+          expect.anything()
+        );
+        expect(await response.json()).toEqual({
+          model,
+          predictedVariant: null,
+          taskType: 'implementation',
+          subtaskType: 'feature_development',
+          classifierAttributes: {
+            contextComplexity: 'medium',
+            reasoningComplexity: 'medium',
+            riskLevel: 'low',
+            executionMode: 'code_change',
+            requiresTools: true,
+          },
+          comparisonContext: {
+            tableVersion: benchmarkRoutingTable.version,
+            tableGeneratedAt: benchmarkRoutingTable.generatedAt,
+            minAccuracy: benchmarkRoutingTable.minAccuracy,
+            eligibleCandidates: [
+              { model, variant: null, accuracy: 0.9, avgCostUsd: 0.002, benchmarkRuns: null },
+              {
+                model: 'google/gemini-2.5-flash',
+                variant: null,
+                accuracy: 0.85,
+                avgCostUsd: 0.002,
+                benchmarkRuns: null,
+              },
+              {
+                model: incumbent,
+                variant: null,
+                accuracy: 0.8,
+                avgCostUsd: 0.005,
+                benchmarkRuns: null,
+              },
+            ],
+            currentModel: null,
+          },
+        });
+        await drainBackgroundTasks();
+        expect(classifyNormalizedInput).toHaveBeenCalledTimes(1);
+        expect(cacheReadConversationState).not.toHaveBeenCalled();
+        expect(cachePutEntry).not.toHaveBeenCalled();
+        expect(cachePutStickyDecision).not.toHaveBeenCalled();
+        expect(cacheRecordClassifierUsage).toHaveBeenCalledExactlyOnceWith(
+          expect.objectContaining({
+            core: expect.objectContaining({
+              model: 'auto-routing/classifier',
+              requested_model: `kilo-auto/${router}`,
+              kilo_user_id: 'user-1',
+              cost: 1,
+            }),
+            metadata: expect.objectContaining({ session_id: null }),
+          })
+        );
+        expect(cacheIdFromName).toHaveBeenLastCalledWith(`${router}:preview:user-1`);
+        expect(mockedFetch).toHaveBeenCalledTimes(1);
+
+        const live = await decideRequest(mirrorPayload({ router }));
+        expect(live.status).toBe(200);
+        expect(await live.json()).toMatchObject({ decision: { model: incumbent } });
+      }
+    );
+
+    it('keeps available classification when there is no model for the draft', async () => {
+      classifyNormalizedInput.mockResolvedValueOnce({
+        ...mockClassifierResult,
+        classification: {
+          ...mockClassification,
+          taskType: 'planning_design',
+          subtaskType: 'technical_planning',
+        },
+      });
+
+      const response = await previewRequest(previewPayload('efficient'));
+
+      expect(response.status).toBe(200);
+      expect(await response.json()).toMatchObject({
+        model: null,
+        taskType: 'planning_design',
+        subtaskType: 'technical_planning',
+        comparisonContext: {
+          tableVersion: benchmarkRoutingTable.version,
+          minAccuracy: benchmarkRoutingTable.minAccuracy,
+          eligibleCandidates: [],
+          currentModel: null,
+        },
+      });
+    });
+
+    it('sends the numbers it has for the current model the gateway verified', async () => {
+      const current = { model: 'anthropic/claude-sonnet-4.6', variant: null };
+      const response = await previewRequest({
+        ...previewPayload('efficient'),
+        currentModel: current,
+      });
+
+      expect(response.status).toBe(200);
+      expect(await response.json()).toMatchObject({
+        comparisonContext: { currentModel: { ...current, accuracy: 0.8, avgCostUsd: 0.005 } },
+      });
+
+      for (const [currentModel, routingPolicy] of [
+        [{ model: 'vendor/unmeasured', variant: null }, undefined],
+        [{ ...current, variant: 'high' }, undefined],
+        [current, { deniedModelIds: [current.model] }],
+      ] as const) {
+        const other = await previewRequest({
+          ...previewPayload('efficient'),
+          currentModel,
+          ...(routingPolicy && { routingPolicy }),
+        });
+        expect(await other.json()).toMatchObject({ comparisonContext: { currentModel: null } });
+      }
+    });
+
+    it("sends each pair's graded run count, including the current model's", async () => {
+      const [first, second, third] =
+        benchmarkRoutingTable.routes['implementation/feature_development'];
+      const table = {
+        ...benchmarkRoutingTable,
+        routes: {
+          'implementation/feature_development': [
+            { ...first, cases: 0 },
+            { ...second, cases: 36 },
+            third,
+          ],
+        },
+      };
+      configGet.mockImplementation(async (key: string) =>
+        key === 'routing_table_v1' ? JSON.stringify(table) : null
+      );
+
+      const response = await previewRequest({
+        ...previewPayload('efficient'),
+        currentModel: { model: second.model, variant: null },
+      });
+
+      expect(response.status).toBe(200);
+      expect(await response.json()).toMatchObject({
+        comparisonContext: {
+          tableGeneratedAt: table.generatedAt,
+          eligibleCandidates: [
+            { model: first.model, benchmarkRuns: 0 },
+            { model: second.model, benchmarkRuns: 36 },
+            { model: third.model, benchmarkRuns: null },
+          ],
+          currentModel: { model: second.model, benchmarkRuns: 36 },
+        },
+      });
+    });
+
+    it('sends no numbers for a pair the route measures more than once', async () => {
+      const [first, ...rest] = benchmarkRoutingTable.routes['implementation/feature_development'];
+      const table = {
+        ...benchmarkRoutingTable,
+        routes: {
+          'implementation/feature_development': [
+            first,
+            ...rest,
+            { ...first, accuracy: 0.95, avgCostUsd: 0.5, cases: 12 },
+          ],
+        },
+      };
+      configGet.mockImplementation(async (key: string) =>
+        key === 'routing_table_v1' ? JSON.stringify(table) : null
+      );
+
+      const response = await previewRequest({
+        ...previewPayload('efficient'),
+        currentModel: { model: first.model, variant: null },
+      });
+
+      expect(response.status).toBe(200);
+      expect(await response.json()).toMatchObject({
+        comparisonContext: {
+          currentModel: null,
+          eligibleCandidates: expect.arrayContaining([
+            {
+              model: first.model,
+              variant: null,
+              accuracy: null,
+              avgCostUsd: null,
+              benchmarkRuns: null,
+            },
+          ]),
+        },
+      });
+    });
+
+    it('includes the chosen legacy variant in the capped list of eligible pairs', async () => {
+      const prefix = Array.from({ length: MAX_ROUTING_RECORD_CANDIDATES }, (_, index) => ({
+        model: `fixture/model-${index}`,
+        variant: 'fast',
+        accuracy: 0.8,
+        avgCostUsd: 0.002,
+        meetsThreshold: true,
+      }));
+      const winner = {
+        model: 'fixture/accurate',
+        reasoningEffort: 'high',
+        accuracy: 0.99,
+        avgCostUsd: 0.005,
+        meetsThreshold: true,
+      };
+      const denied = { ...winner, model: 'fixture/denied', accuracy: 1 };
+      const table = {
+        ...benchmarkRoutingTable,
+        routes: { 'implementation/feature_development': [denied, ...prefix, winner] },
+      };
+      configGet.mockImplementation(async (key: string) =>
+        key === 'routing_table_v1' ? JSON.stringify(table) : null
+      );
+      modeConfigGet.mockImplementation(() => ({ getMode: async () => 'best_accuracy' }));
+
+      const response = await previewRequest({
+        ...previewPayload('efficient'),
+        routingPolicy: { deniedModelIds: [denied.model] },
+      });
+
+      expect(response.status).toBe(200);
+      const eligibleCandidates = prefix
+        .slice(0, -1)
+        .map(({ model, variant }) => ({ model, variant }));
+      expect(await response.json()).toMatchObject({
+        model: winner.model,
+        predictedVariant: 'high',
+        comparisonContext: {
+          tableVersion: table.version,
+          eligibleCandidates: [
+            ...eligibleCandidates.map(pair => ({ ...pair, accuracy: 0.8, avgCostUsd: 0.002 })),
+            { model: winner.model, variant: 'high', accuracy: 0.99, avgCostUsd: 0.005 },
+          ],
+        },
+      });
+    });
+
+    it('rejects a request with session state or an unselected strategy', async () => {
+      const { router: _router, ...missingRouter } = previewPayload('efficient');
+      for (const payload of [
+        { ...previewPayload('efficient'), sessionId: 'task-123' },
+        missingRouter,
+      ]) {
+        const response = await previewRequest(payload);
+        expect(response.status).toBe(400);
+      }
+      expect(classifyNormalizedInput).not.toHaveBeenCalled();
+    });
+
+    it('returns unavailable without running the classifier when the table is missing', async () => {
+      benchmarkFetch.mockImplementation(async (url: string) =>
+        Response.json(url.includes('/admin/classifier-winner') ? { winner: null } : { table: null })
+      );
+
+      const response = await previewRequest(previewPayload('efficient'));
+
+      expect(response.status).toBe(503);
+      expect(classifyNormalizedInput).not.toHaveBeenCalled();
+    });
+
+    it('returns an unavailable error without including classifier failure details', async () => {
+      classifyNormalizedInput.mockRejectedValueOnce(new Error('classifier service failure'));
+      const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+
+      const response = await previewRequest(previewPayload('efficient'));
+
+      expect(response.status).toBe(503);
+      expect(response.headers.get('cache-control')).toBe('no-store');
+      expect(await response.json()).toEqual({ error: 'Routing preview unavailable' });
+      expect(warn).toHaveBeenCalledWith('auto_routing_preview_failed', {
+        reason: 'classifier_error:unexpected_error',
+      });
+      expect(cachePutEntry).not.toHaveBeenCalled();
+      expect(cacheRecordClassifierUsage).not.toHaveBeenCalled();
+      expect(mockedFetch).not.toHaveBeenCalled();
+    });
+
+    it('refuses an unauthorized preview before running the classifier', async () => {
+      const response = await previewRequest(previewPayload('efficient'), 'Bearer invalid');
+
+      expect(response.status).toBe(401);
+      expect(classifyNormalizedInput).not.toHaveBeenCalled();
+    });
   });
 
   describe.each([false, true])('shadow routing (cacheHit=%s)', cacheHit => {
@@ -491,7 +1008,7 @@ describe('auto routing worker', () => {
       await drainBackgroundTasks();
       expect(cacheReadConversationState).toHaveBeenCalledTimes(1);
       expect(cachePutEntry).toHaveBeenCalledTimes(cacheHit ? 1 : 2);
-      expect(cacheRecordClassifierUsage).toHaveBeenCalledTimes(cacheHit ? 0 : 1);
+      expect(cacheRecordClassifierUsage).not.toHaveBeenCalled();
       expect(configPut).not.toHaveBeenCalled();
       expect(decisionLogs(log)).toHaveLength(1);
       expect(decisionLogs(log)[0]).not.toHaveProperty('shadowDiffers');
@@ -523,7 +1040,7 @@ describe('auto routing worker', () => {
         expect(classifyNormalizedInput).toHaveBeenCalledTimes(cacheHit ? 0 : 1);
         expect(cacheReadConversationState).toHaveBeenCalledTimes(1);
         expect(cachePutEntry).toHaveBeenCalledTimes(cacheHit ? 1 : 2);
-        expect(cacheRecordClassifierUsage).toHaveBeenCalledTimes(cacheHit ? 0 : 1);
+        expect(cacheRecordClassifierUsage).not.toHaveBeenCalled();
         expect(configPut).not.toHaveBeenCalled();
         expect(log).toHaveBeenCalledTimes(1);
         expect(JSON.parse(String(log.mock.calls[0]?.[0]))).not.toHaveProperty('shadowDiffers');
@@ -747,6 +1264,18 @@ describe('auto routing worker', () => {
       ]);
     }
 
+    it('reads the routing table once per constrained request', async () => {
+      configGet.mockImplementation(async (key: string) =>
+        key === 'routing_table_v1' ? JSON.stringify(benchmarkRoutingTable) : null
+      );
+      const response = await decideRequest(
+        mirrorPayload({ constraints: { promptTokensEstimate: 100 } })
+      );
+      expect(response.status).toBe(200);
+      const routingTableReads = configGet.mock.calls.filter(([key]) => key === 'routing_table_v1');
+      expect(routingTableReads).toHaveLength(1);
+    });
+
     it('skips a non-vision top candidate on the fresh-classification path', async () => {
       setVisionBenchmark();
       setVisionCaps();
@@ -844,6 +1373,28 @@ describe('auto routing worker', () => {
       });
     });
 
+    it('treats a thrown capability lookup as missing capability data', async () => {
+      getModelCapabilitiesMock.mockRejectedValueOnce(new Error('capabilities unavailable'));
+      const imageResponse = await decideRequest(
+        mirrorPayload({ constraints: { requiredInputModalities: ['image'] } })
+      );
+      expect(imageResponse.status).toBe(200);
+      await expect(imageResponse.json()).resolves.toMatchObject({
+        decision: null,
+        classifierResult: { classification: mockClassification },
+      });
+
+      vi.spyOn(Math, 'random').mockReturnValue(0);
+      getModelCapabilitiesMock.mockRejectedValueOnce(new Error('capabilities unavailable'));
+      const estimateResponse = await decideRequest(
+        mirrorPayload({ constraints: { promptTokensEstimate: 1_000 } })
+      );
+      expect(estimateResponse.status).toBe(200);
+      await expect(estimateResponse.json()).resolves.toMatchObject({
+        decision: { model: 'google/gemini-2.5-flash-lite', sticky: false },
+      });
+    });
+
     it('enforces file modality the same way it enforces image', async () => {
       // 'file' is a first-class modality in the gateway's request-side
       // detector and is in ENFORCED_MODALITIES. A candidate without
@@ -867,10 +1418,8 @@ describe('auto routing worker', () => {
     });
   });
 
-  it('returns health without requiring classifier payload fields', async () => {
-    const response = await request('/health', {
-      headers: { authorization: 'Bearer classifier-token' },
-    });
+  it('returns health as public static liveness without requiring a credential', async () => {
+    const response = await request('/health');
 
     expect(response.status).toBe(200);
     await expect(response.json()).resolves.toEqual({
@@ -938,7 +1487,14 @@ describe('auto routing worker', () => {
         normalized: normalizedInput,
       },
     });
-    expect(classifyNormalizedInput).toHaveBeenCalledWith(env, normalizedInput, 'typesafe/jev-1.13');
+    expect(classifyNormalizedInput).toHaveBeenCalledWith(
+      env,
+      normalizedInput,
+      'typesafe/jev-1.13',
+      executionCtx,
+      undefined,
+      expect.any(Number)
+    );
     expect(writeDataPoint).toHaveBeenCalledWith({
       indexes: ['google/gemini-2.5-flash-lite'],
       blobs: [
@@ -951,6 +1507,7 @@ describe('auto routing worker', () => {
         'medium',
         'code_change',
         '1',
+        'decision',
       ],
       doubles: [expect.any(Number), 0.00000123, 0.82, 0],
     });
@@ -1246,19 +1803,80 @@ describe('auto routing worker', () => {
     });
     expect(writeDataPoint).toHaveBeenCalledWith(
       expect.objectContaining({
+        blobs: expect.arrayContaining(['classified', 'decision']),
         doubles: [0, 0, mockClassification.confidence, 1],
       })
     );
   });
 
-  it('caches fresh classifications for the conversation', async () => {
+  it('sends the sticky write on a cache hit with a fresh matching sticky to advance its generation', async () => {
+    const sticky = {
+      model: 'google/gemini-2.5-flash-lite',
+      variant: null,
+      routeKey: 'implementation/feature_development',
+    };
+    cacheReadConversationState.mockResolvedValueOnce(conversationState(mockClassification, sticky));
+
     const response = await decideRequest(mirrorPayload());
 
     expect(response.status).toBe(200);
+    await drainBackgroundTasks();
+    expect(cachePutStickyDecision).toHaveBeenCalledTimes(1);
+    expect(cachePutStickyDecision).toHaveBeenCalledWith(sticky, expect.any(Number));
+  });
+
+  it('rewrites a fresh sticky entry when the decision changes on a cache hit', async () => {
+    cacheReadConversationState.mockResolvedValueOnce(
+      conversationState(mockClassification, {
+        model: 'other/model',
+        variant: null,
+        routeKey: 'implementation/feature_development',
+      })
+    );
+
+    const response = await decideRequest(mirrorPayload());
+
+    expect(response.status).toBe(200);
+    await drainBackgroundTasks();
+    expect(cachePutStickyDecision).toHaveBeenCalledTimes(1);
+  });
+
+  it('caches fresh classifications for the conversation in one batched RPC', async () => {
+    const response = await decideRequest(mirrorPayload());
+
+    expect(response.status).toBe(200);
+    await drainBackgroundTasks();
+    expect(cachePutConversationState).toHaveBeenCalledTimes(1);
+    expect(cachePutConversationState).toHaveBeenCalledWith(
+      expect.stringMatching(/^efficient:google\/gemini-2\.5-flash-lite:[0-9a-f]{16}$/),
+      expect.objectContaining({ taskType: 'implementation' }),
+      {
+        model: 'google/gemini-2.5-flash-lite',
+        variant: null,
+        routeKey: 'implementation/feature_development',
+      },
+      expect.any(Number),
+      expect.objectContaining({
+        core: expect.objectContaining({ model: 'auto-routing/classifier' }),
+      })
+    );
+    expect(cacheRecordClassifierUsage).not.toHaveBeenCalled();
+  });
+
+  it('falls back to retained cache writes when putConversationState is unavailable', async () => {
+    cachePutConversationState.mockRejectedValueOnce(
+      new Error('The RPC method is not implemented by this Durable Object')
+    );
+
+    const response = await decideRequest(mirrorPayload());
+
+    expect(response.status).toBe(200);
+    await drainBackgroundTasks();
     expect(cachePutEntry).toHaveBeenCalledWith(
       expect.stringMatching(/^efficient:google\/gemini-2\.5-flash-lite:[0-9a-f]{16}$/),
       expect.objectContaining({ taskType: 'implementation' })
     );
+    expect(cachePutStickyDecision).toHaveBeenCalledTimes(1);
   });
 
   it('waits for classification on the first turn', async () => {
@@ -1282,6 +1900,30 @@ describe('auto routing worker', () => {
     });
   });
 
+  it('starts classification within the cold cache read budget when the state read is slow', async () => {
+    const slowCacheRead = Promise.withResolvers<TestConversationState>();
+    cacheReadConversationState.mockReturnValueOnce(slowCacheRead.promise);
+    const pending = decideRequest(mirrorPayload());
+    try {
+      await vi.waitFor(() => expect(classifyNormalizedInput).toHaveBeenCalledTimes(1), {
+        timeout: 2_000,
+        interval: 10,
+      });
+      const budgetMs = classifyNormalizedInput.mock.calls[0][5];
+      expect(budgetMs).toBeGreaterThanOrEqual(500);
+      expect(budgetMs).toBeLessThan(4_200);
+      const response = await pending;
+      expect(response.status).toBe(200);
+      await expect(response.json()).resolves.toMatchObject({
+        cost: 0,
+        classifierResult: { classification: mockClassification },
+      });
+    } finally {
+      slowCacheRead.resolve(conversationState());
+    }
+    await drainBackgroundTasks();
+  });
+
   describe('turn-one speculative classification', () => {
     const classifierModel = 'typesafe/jev-1.13';
     const classifierResult: ClassifierRunResult = {
@@ -1296,18 +1938,23 @@ describe('auto routing worker', () => {
       vi.spyOn(performance, 'now').mockReturnValue(10);
     });
 
+    const untrackedIdentity = { sessionId: null, machineId: null } as const;
+
     async function expectClassifierUsage(
       input: NormalizedClassifierInput,
       kind: ClassifierCallKind,
-      cost: number
+      cost: number,
+      payloadOverrides: Record<string, unknown> = {},
+      mode: 'standalone' | 'coalesced' = 'standalone'
     ) {
       await drainBackgroundTasks();
+      const payload = mirrorPayload({ input, ...payloadOverrides });
       const hashes = await computeContentHashes(input);
       const expected = await buildClassifierUsage(
-        mirrorPayload({ input }),
+        payload,
         {
           scope: 'efficient',
-          conversationKey: 'user:user-1:task:task-123',
+          conversationKey: deriveConversationKey(payload, hashes),
           classifierModel,
           contentHash: hashes.exact,
           kind,
@@ -1317,17 +1964,29 @@ describe('auto routing worker', () => {
         cost,
         new Date(generation).toISOString()
       );
-      expect(cacheRecordClassifierUsage).toHaveBeenCalledTimes(1);
-      expect(cacheRecordClassifierUsage).toHaveBeenCalledWith(toUsageRecordWireBody(expected));
+      const wire = toUsageRecordWireBody(expected);
+      if (mode === 'coalesced') {
+        expect(cacheRecordClassifierUsage).not.toHaveBeenCalled();
+        expect(cachePutConversationState).toHaveBeenCalledWith(
+          expect.any(String),
+          expect.anything(),
+          expect.anything(),
+          expect.any(Number),
+          wire
+        );
+      } else {
+        expect(cacheRecordClassifierUsage).toHaveBeenCalledTimes(1);
+        expect(cacheRecordClassifierUsage).toHaveBeenCalledWith(wire);
+      }
       expect(mockedFetch).toHaveBeenCalledTimes(1);
       const body = mockedFetch.mock.calls[0]?.[1]?.body;
       expect(typeof body).toBe('string');
-      expect(JSON.parse(body as string)).toEqual(toUsageRecordWireBody(expected));
+      expect(JSON.parse(body as string)).toEqual(wire);
     }
 
-    describe.each([1, 2, null])('messageCount=%s', messageCount => {
+    describe.each([1, 2])('messageCount=%s', messageCount => {
       it.each(['classifier', 'cache'] as const)(
-        'overlaps the DO read and classifier when %s settles first',
+        'races the DO read against the classifier when %s settles first',
         async first => {
           const cache = Promise.withResolvers<TestConversationState>();
           const classifier = Promise.withResolvers<ClassifierRunResult>();
@@ -1339,7 +1998,9 @@ describe('auto routing worker', () => {
           vi.spyOn(performance, 'now').mockImplementation(() => now);
           let finished = false;
           const pending = Promise.resolve(
-            decideRequest(mirrorPayload({ input: { ...normalizedInput, messageCount } }))
+            decideRequest(
+              mirrorPayload({ ...untrackedIdentity, input: { ...normalizedInput, messageCount } })
+            )
           ).then(response => {
             finished = true;
             return response;
@@ -1351,14 +2012,20 @@ describe('auto routing worker', () => {
             });
             expect(finished).toBe(false);
             now = 30;
-            if (first === 'classifier') classifier.resolve(classifierResult);
-            else cache.resolve(conversationState());
-            await new Promise<void>(resolve => setImmediate(resolve));
-            expect(finished).toBe(false);
-            now = 70;
-            if (first === 'classifier') cache.resolve(conversationState());
-            else classifier.resolve(classifierResult);
+            if (first === 'classifier') {
+              classifier.resolve(classifierResult);
+              await vi.waitFor(() => expect(finished).toBe(true));
+            } else {
+              cache.resolve(conversationState());
+              await new Promise<void>(resolve => setImmediate(resolve));
+              expect(finished).toBe(false);
+              now = 70;
+              classifier.resolve(classifierResult);
+            }
             const response = await pending;
+            if (first === 'classifier') {
+              expect(cachePutStickyDecision).not.toHaveBeenCalled();
+            }
             await expect(response.json()).resolves.toMatchObject({
               cost: 0,
               classifierResult: { classification: mockClassification },
@@ -1372,15 +2039,10 @@ describe('auto routing worker', () => {
               classifierCostCredits: classifierResult.cost,
               timings: {
                 classifierMs: first === 'classifier' ? 20 : 60,
-                cacheReadMs: first === 'cache' ? 20 : 60,
-                totalMs: 60,
+                cacheReadMs: first === 'classifier' ? null : 20,
+                totalMs: first === 'classifier' ? 20 : 60,
               },
             });
-            expect(cachePutEntry).toHaveBeenCalledWith(
-              expect.stringMatching(/^efficient:typesafe\/jev-1\.13:/),
-              mockClassification
-            );
-            expect(cachePutStickyDecision).toHaveBeenCalledTimes(1);
           } finally {
             cache.resolve(conversationState());
             classifier.resolve(classifierResult);
@@ -1389,11 +2051,276 @@ describe('auto routing worker', () => {
           await expectClassifierUsage(
             { ...normalizedInput, messageCount } as NormalizedClassifierInput,
             'speculative',
-            classifierResult.cost ?? 0
+            classifierResult.cost ?? 0,
+            untrackedIdentity,
+            first === 'cache' ? 'coalesced' : 'standalone'
           );
+          expect(cachePutEntry).toHaveBeenCalledWith(
+            expect.stringMatching(/^efficient:typesafe\/jev-1\.13:/),
+            mockClassification
+          );
+          expect(cachePutStickyDecision).toHaveBeenCalledTimes(1);
         }
       );
     });
+
+    async function startSpeculativeRace(result: ClassifierRunResult = classifierResult) {
+      const store = mockStoredConversation();
+      const cache = Promise.withResolvers<TestConversationState>();
+      const classifier = Promise.withResolvers<ClassifierRunResult>();
+      const mode = Promise.withResolvers<null>();
+      modeConfigGet.mockImplementationOnce(() => ({
+        getMode: () => mode.promise,
+        readStoredSettings: vi.fn(async () => ({ mode: null, pool: null })),
+      }));
+      cacheReadConversationState.mockReturnValueOnce(cache.promise);
+      classifyNormalizedInput.mockReturnValueOnce(classifier.promise);
+      const logSpy = vi.spyOn(console, 'log').mockImplementation(() => {});
+      let finished = false;
+      const pending = Promise.resolve(
+        decideRequest(
+          mirrorPayload({ ...untrackedIdentity, input: { ...normalizedInput, messageCount: 2 } })
+        )
+      ).then(response => {
+        finished = true;
+        return response;
+      });
+      await vi.waitFor(() => {
+        expect(cacheReadConversationState).toHaveBeenCalledTimes(1);
+        expect(classifyNormalizedInput).toHaveBeenCalledTimes(1);
+      });
+      classifier.resolve(result);
+      await new Promise<void>(resolve => setImmediate(resolve));
+      await new Promise<void>(resolve => setImmediate(resolve));
+      expect(finished).toBe(false);
+      return { store, cache, mode, logSpy, pending, isFinished: () => finished };
+    }
+
+    it('preserves a sticky incumbent that settles while routing loads after the speculative win', async () => {
+      const race = await startSpeculativeRace();
+      race.cache.resolve(
+        conversationState(null, {
+          model: 'google/gemini-2.5-flash',
+          variant: null,
+          routeKey: 'implementation/feature_development',
+        })
+      );
+      await new Promise<void>(resolve => setImmediate(resolve));
+      expect(race.isFinished()).toBe(false);
+      race.mode.resolve(null);
+      await expect((await race.pending).json()).resolves.toMatchObject({
+        cost: 0,
+        decision: { model: 'google/gemini-2.5-flash', sticky: true },
+        classifierResult: null,
+      });
+      await drainBackgroundTasks();
+      const [decisionLog] = decisionLogs(race.logSpy);
+      expect(decisionLog).toMatchObject({
+        classification: 'background',
+        incumbentModel: 'google/gemini-2.5-flash',
+        switched: false,
+        timings: { cacheReadMs: 0 },
+      });
+      await expectClassifierUsage(
+        { ...normalizedInput, messageCount: 2 } as NormalizedClassifierInput,
+        'speculative',
+        classifierResult.cost ?? 0,
+        untrackedIdentity,
+        'coalesced'
+      );
+    });
+
+    it('keeps sticky_immediate when the DO settles before routing on a changed route', async () => {
+      const planningResult: ClassifierRunResult = {
+        ...classifierResult,
+        classification: {
+          ...classifierResult.classification,
+          taskType: 'planning_design',
+          subtaskType: 'system_design',
+        },
+      };
+      const race = await startSpeculativeRace(planningResult);
+      race.cache.resolve(
+        conversationState(null, {
+          model: 'google/gemini-2.5-flash',
+          variant: null,
+          routeKey: 'implementation/feature_development',
+        })
+      );
+      await new Promise<void>(resolve => setImmediate(resolve));
+      expect(race.isFinished()).toBe(false);
+      race.mode.resolve(null);
+      await expect((await race.pending).json()).resolves.toMatchObject({
+        cost: 0,
+        decision: { model: 'google/gemini-2.5-flash', sticky: true },
+        classifierResult: null,
+      });
+      await drainBackgroundTasks();
+      expect(race.store.get('sticky')).toMatchObject({
+        model: 'anthropic/claude-sonnet-4.6',
+        routeKey: 'planning_design/system_design',
+      });
+      const [decisionLog] = decisionLogs(race.logSpy);
+      expect(decisionLog).toMatchObject({
+        classification: 'background',
+        incumbentModel: 'google/gemini-2.5-flash',
+        decidedModel: 'anthropic/claude-sonnet-4.6',
+        switched: true,
+        routeChanged: true,
+        timings: { cacheReadMs: 0 },
+      });
+      await expectClassifierUsage(
+        { ...normalizedInput, messageCount: 2 } as NormalizedClassifierInput,
+        'speculative',
+        classifierResult.cost ?? 0,
+        untrackedIdentity,
+        'coalesced'
+      );
+    });
+
+    it('returns without an incumbent when the DO read is still pending after routing loads', async () => {
+      const race = await startSpeculativeRace();
+      race.mode.resolve(null);
+      await expect((await race.pending).json()).resolves.toMatchObject({
+        cost: 0,
+        decision: { model: 'google/gemini-2.5-flash-lite' },
+        classifierResult: { classification: mockClassification },
+      });
+      expect(race.isFinished()).toBe(true);
+      const [decisionLog] = decisionLogs(race.logSpy);
+      expect(decisionLog).toMatchObject({
+        classification: 'speculative',
+        incumbentModel: null,
+        timings: { cacheReadMs: null },
+      });
+      race.cache.resolve(conversationState());
+      await drainBackgroundTasks();
+      await expectClassifierUsage(
+        { ...normalizedInput, messageCount: 2 } as NormalizedClassifierInput,
+        'speculative',
+        classifierResult.cost ?? 0,
+        untrackedIdentity
+      );
+    });
+
+    it.each([
+      {
+        label: 'does not overwrite an existing sticky from a late DO read',
+        lateState: conversationState(null, {
+          model: 'google/gemini-2.5-flash',
+          variant: null,
+          routeKey: 'implementation/feature_development',
+        }),
+        expectedWrites: 0,
+      },
+      {
+        label: 'writes sticky after a late DO read confirms a cold miss',
+        lateState: conversationState(),
+        expectedWrites: 1,
+      },
+    ])('$label', async ({ lateState, expectedWrites }) => {
+      const race = await startSpeculativeRace();
+      race.mode.resolve(null);
+      await expect((await race.pending).json()).resolves.toMatchObject({
+        cost: 0,
+        decision: { model: 'google/gemini-2.5-flash-lite' },
+        classifierResult: { classification: mockClassification },
+      });
+      expect(cachePutStickyDecision).not.toHaveBeenCalled();
+      race.cache.resolve(lateState);
+      await drainBackgroundTasks();
+      expect(cachePutStickyDecision).toHaveBeenCalledTimes(expectedWrites);
+    });
+
+    it.each<{
+      label: string;
+      overrides: Partial<NormalizedClassifierInput>;
+      payloadOverrides?: Record<string, unknown>;
+    }>([
+      {
+        label: 'responses API despite messageCount 1',
+        overrides: { apiKind: 'responses', messageCount: 1 },
+      },
+      {
+        label: 'unknown messageCount (null)',
+        overrides: { messageCount: null },
+      },
+      {
+        label: 'messages API with messageCount 2',
+        overrides: { apiKind: 'messages', messageCount: 2 },
+      },
+      {
+        label: 'chat_completions with messageCount 2 and no system prompt',
+        overrides: { messageCount: 2, systemPromptPrefix: null },
+      },
+      {
+        label: 'request with latestUserPromptPrefix set',
+        overrides: { messageCount: 1, latestUserPromptPrefix: 'Follow-up turn.' },
+      },
+      {
+        label: 'tracked sessionId despite messageCount 1',
+        overrides: { messageCount: 1 },
+        payloadOverrides: { sessionId: 'task-123', machineId: null },
+      },
+      {
+        label: 'tracked machineId despite messageCount 1',
+        overrides: { messageCount: 1 },
+        payloadOverrides: { sessionId: null, machineId: 'machine-1' },
+      },
+    ])(
+      'waits for the DO read on $label',
+      async ({ overrides, payloadOverrides = untrackedIdentity }) => {
+        mockStoredConversation();
+        const cache = Promise.withResolvers<TestConversationState>();
+        const classifier = Promise.withResolvers<ClassifierRunResult>();
+        cacheReadConversationState.mockReturnValueOnce(cache.promise);
+        classifyNormalizedInput.mockReturnValueOnce(classifier.promise);
+        const input: NormalizedClassifierInput = { ...normalizedInput, ...overrides };
+        const stickyState = conversationState(null, {
+          model: 'google/gemini-2.5-flash-lite',
+          variant: null,
+          routeKey: 'implementation/feature_development',
+        });
+        let finished = false;
+        const pending = Promise.resolve(
+          decideRequest(mirrorPayload({ ...payloadOverrides, input }))
+        ).then(response => {
+          finished = true;
+          return response;
+        });
+        try {
+          await vi.waitFor(() => {
+            expect(cacheReadConversationState).toHaveBeenCalledTimes(1);
+            expect(classifyNormalizedInput).toHaveBeenCalledTimes(1);
+          });
+          classifier.resolve(classifierResult);
+          await new Promise<void>(resolve => setImmediate(resolve));
+          await new Promise<void>(resolve => setImmediate(resolve));
+          expect(finished).toBe(false);
+          cache.resolve(stickyState);
+        } finally {
+          cache.resolve(stickyState);
+          classifier.resolve(classifierResult);
+          await pending;
+        }
+        await expect((await pending).json()).resolves.toMatchObject({
+          cost: 0,
+          decision: {
+            model: 'google/gemini-2.5-flash-lite',
+            routing: { labelSource: 'sticky', switched: false },
+          },
+          classifierResult: null,
+        });
+        await drainBackgroundTasks();
+        await expectClassifierUsage(
+          input,
+          'speculative',
+          classifierResult.cost ?? 0,
+          payloadOverrides,
+          'coalesced'
+        );
+      }
+    );
 
     describe.each(['success', 'billed failure'] as const)('cache hit with %s', result => {
       it.each(['before', 'after'] as const)(
@@ -1516,7 +2443,9 @@ describe('auto routing worker', () => {
       await expectClassifierUsage(
         normalizedInput as NormalizedClassifierInput,
         'sync',
-        mockClassifierResult.cost
+        mockClassifierResult.cost,
+        {},
+        'coalesced'
       );
     });
 
@@ -1594,7 +2523,9 @@ describe('auto routing worker', () => {
         await expectClassifierUsage(
           input as NormalizedClassifierInput,
           'speculative',
-          classifierResult.cost ?? 0
+          classifierResult.cost ?? 0,
+          {},
+          result === 'success' ? 'coalesced' : 'standalone'
         );
         const decisionLogs = [...logSpy.mock.calls, ...warnSpy.mock.calls]
           .map(([message]) => JSON.parse(String(message)))
@@ -1623,7 +2554,9 @@ describe('auto routing worker', () => {
         await expectClassifierUsage(
           input as NormalizedClassifierInput,
           'speculative',
-          classifierResult.cost ?? 0
+          classifierResult.cost ?? 0,
+          {},
+          result === 'success' ? 'coalesced' : 'standalone'
         );
         expect(classifyNormalizedInput).toHaveBeenCalledTimes(result === 'success' ? 1 : 3);
       }
@@ -1676,6 +2609,245 @@ describe('auto routing worker', () => {
         classifierResult.cost ?? 0
       );
     });
+  });
+
+  it.each([
+    { path: 'sync', messageCount: 3 },
+    { path: 'speculative', messageCount: 1 },
+    { path: 'background', messageCount: 3 },
+  ])('applies the policy to the $path classifier call', async ({ path, messageCount }) => {
+    if (path === 'background') {
+      mockStoredConversation().set('sticky', {
+        model: 'google/gemini-2.5-flash-lite',
+        variant: null,
+        routeKey: 'implementation/feature_development',
+      });
+    }
+    const classifierProvider = { data_collection: 'deny', zdr: true };
+    const input = { ...normalizedInput, messageCount };
+
+    const denied = await decideRequest(
+      mirrorPayload({ input, classifierProvider, allowedClassifiers: {} })
+    );
+    await expect(denied.json()).resolves.toMatchObject({
+      decision: path === 'background' ? { model: 'google/gemini-2.5-flash-lite' } : null,
+      classifierResult: null,
+    });
+    await drainBackgroundTasks();
+    expect(classifyNormalizedInput).not.toHaveBeenCalled();
+    expect(cacheRecordClassifierUsage).not.toHaveBeenCalled();
+    expect(writeDataPoint).toHaveBeenCalledTimes(1);
+    expect(writeDataPoint).toHaveBeenCalledWith(
+      expect.objectContaining({ blobs: expect.arrayContaining(['policy_denied']) })
+    );
+
+    const allowedClassifiers = {
+      'typesafe/jev-1.13': { model: 'typesafe/jev-1.13', only: ['typesafe'] },
+    };
+    const response = await decideRequest(
+      mirrorPayload({ input, classifierProvider, allowedClassifiers })
+    );
+    expect(response.status).toBe(200);
+    await drainBackgroundTasks();
+
+    expect(classifyNormalizedInput).toHaveBeenCalledTimes(1);
+    expect(classifyNormalizedInput).toHaveBeenCalledWith(
+      env,
+      input,
+      expect.any(String),
+      executionCtx,
+      { ...classifierProvider, only: ['typesafe'] },
+      path === 'background' ? undefined : expect.any(Number)
+    );
+  });
+
+  describe('with an inference region', () => {
+    const MODEL = 'google/gemini-decision-2';
+    const regionalPolicy = {
+      classifierProvider: { data_collection: 'deny' },
+      allowedClassifiers: {},
+      regionalClassifiers: {
+        region: 'eu',
+        models: { [MODEL]: { model: MODEL, only: ['vertex'] } },
+      },
+    };
+    const choice = (value: string) => ({
+      type: 'choice',
+      choice: value,
+      confidence: 0.9,
+      probabilities: { [value]: 1 },
+    });
+    const vercelAnswer = () =>
+      Response.json({
+        answers: {
+          routeKey: choice('implementation/feature_development'),
+          contextComplexity: choice('medium'),
+          reasoningComplexity: choice('medium'),
+          riskLevel: choice('low'),
+          executionMode: choice('code_change'),
+          requiresTools: { type: 'noul', noul: 1 },
+        },
+        provider_metadata: {
+          gateway: { cost: '0', marketCost: '0.00004', routing: { finalProvider: 'vertex' } },
+        },
+      });
+
+    beforeEach(() => {
+      configGet.mockImplementation(async key =>
+        key === 'regional_classifier_model' ? MODEL : null
+      );
+    });
+
+    const paths = [
+      { path: 'sync', messageCount: 3 },
+      { path: 'speculative', messageCount: 1 },
+      { path: 'background', messageCount: 3 },
+    ];
+
+    function storeSticky(path: string) {
+      const store = mockStoredConversation();
+      if (path === 'background') {
+        store.set('sticky', {
+          model: 'google/gemini-2.5-flash-lite',
+          variant: null,
+          routeKey: 'implementation/feature_development',
+        });
+      }
+    }
+
+    it.each(paths)(
+      'classifies the $path call in the region only',
+      async ({ path, messageCount }) => {
+        storeSticky(path);
+        regionalClassifierKey = 'vck-test';
+        cachePutConversationState.mockResolvedValue(true);
+        globalThis.fetch = mockedFetch.mockReset().mockImplementation(async () => vercelAnswer());
+
+        const response = await decideRequest(
+          mirrorPayload({ input: { ...normalizedInput, messageCount }, ...regionalPolicy })
+        );
+        await expect(response.json()).resolves.toMatchObject({
+          decision: { model: 'google/gemini-2.5-flash-lite' },
+        });
+        await drainBackgroundTasks();
+
+        expect(classifyNormalizedInput).not.toHaveBeenCalled();
+        expect(mockedFetch).toHaveBeenCalledTimes(1);
+        const [url, init] = mockedFetch.mock.calls[0];
+        expect(url).toBe('https://ai-gateway.vercel.sh/typesafe/v1/systemone');
+        expect(JSON.parse(init?.body as string).providerOptions.gateway).toEqual({
+          only: ['vertex'],
+          inferenceRegion: { scope: 'zone', geoRegion: 'eu' },
+          disallowPromptTraining: true,
+        });
+        expect(cacheRecordClassifierUsage).not.toHaveBeenCalled();
+        // The cache key names the classifier that ran, so another organization cannot share it.
+        expect(cachePutConversationState).toHaveBeenCalledWith(
+          expect.stringContaining(`:${MODEL}:`),
+          expect.anything(),
+          expect.anything(),
+          expect.anything(),
+          expect.objectContaining({
+            core: expect.objectContaining({ provider: 'vercel', cost: 40 }),
+            metadata: expect.objectContaining({ inference_region: 'eu' }),
+          })
+        );
+      }
+    );
+
+    it.each(paths)('behaves like a denied classifier without the key ($path)', async run => {
+      storeSticky(run.path);
+      globalThis.fetch = mockedFetch.mockReset();
+      const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+
+      const response = await decideRequest(
+        mirrorPayload({
+          input: { ...normalizedInput, messageCount: run.messageCount },
+          ...regionalPolicy,
+        })
+      );
+      await expect(response.json()).resolves.toMatchObject({
+        decision: run.path === 'background' ? { model: 'google/gemini-2.5-flash-lite' } : null,
+        classifierResult: null,
+      });
+      await drainBackgroundTasks();
+
+      expect(mockedFetch).not.toHaveBeenCalled();
+      expect(classifyNormalizedInput).not.toHaveBeenCalled();
+      expect(cacheRecordClassifierUsage).not.toHaveBeenCalled();
+      expect(warn).not.toHaveBeenCalled();
+      expect(writeDataPoint).toHaveBeenCalledExactlyOnceWith(
+        expect.objectContaining({ blobs: expect.arrayContaining(['policy_denied']) })
+      );
+    });
+
+    it('previews in the region with the key and refuses without it', async () => {
+      const { classifierProvider, ...classifiers } = regionalPolicy;
+      const payload = { ...previewPayload('efficient'), classifierProvider, ...classifiers };
+      globalThis.fetch = mockedFetch.mockReset().mockImplementation(async () => vercelAnswer());
+
+      const refused = await previewRequest(payload);
+      expect(refused.status).toBe(403);
+      expect(mockedFetch).not.toHaveBeenCalled();
+
+      regionalClassifierKey = 'vck-test';
+      const served = await previewRequest(payload);
+      expect(served.status).toBe(200);
+      expect(mockedFetch).toHaveBeenCalledTimes(1);
+      expect(classifyNormalizedInput).not.toHaveBeenCalled();
+    });
+
+    it('classifies nothing until an admin sets the regional classifier', async () => {
+      configGet.mockResolvedValue(null);
+      regionalClassifierKey = 'vck-test';
+      globalThis.fetch = mockedFetch.mockReset();
+      const response = await decideRequest(mirrorPayload(regionalPolicy));
+      await expect(response.json()).resolves.toMatchObject({ decision: null });
+      await drainBackgroundTasks();
+      expect(mockedFetch).not.toHaveBeenCalled();
+      expect(classifyNormalizedInput).not.toHaveBeenCalled();
+    });
+
+    it('sets, reports and clears the regional classifier without touching the override', async () => {
+      const stored = new Map<string, string>();
+      configGet.mockImplementation(async key => stored.get(key) ?? null);
+      configPut.mockImplementation(async (key, value) => void stored.set(key, value));
+      configDelete.mockImplementation(async key => void stored.delete(key));
+      const put = async (regionalModel: string | null) => {
+        const response = await request('/admin/classifier-model', {
+          method: 'PUT',
+          headers: {
+            authorization: 'Bearer classifier-token',
+            'content-type': 'application/json',
+          },
+          body: JSON.stringify({ regionalModel }),
+        });
+        expect(response.status).toBe(200);
+        return response.json();
+      };
+
+      regionalClassifierKey = 'vck-test';
+      await expect(put(MODEL)).resolves.toMatchObject({
+        override: null,
+        regional: { model: MODEL, keyConfigured: true },
+      });
+      expect([...stored]).toEqual([['regional_classifier_model', MODEL]]);
+      configGet.mockResolvedValue(null);
+      await expect(put(MODEL)).resolves.toMatchObject({ regional: { model: MODEL } });
+      regionalClassifierKey = undefined;
+      await expect(put(null)).resolves.toMatchObject({
+        regional: { model: null, keyConfigured: false },
+      });
+      expect(stored.size).toBe(0);
+    });
+  });
+
+  it('refuses a data policy it does not understand instead of classifying without it', async () => {
+    const response = await decideRequest(
+      mirrorPayload({ classifierProvider: { data_collection: 'deny', region: 'eu' } })
+    );
+    expect(response.status).toBe(400);
+    expect(classifyNormalizedInput).not.toHaveBeenCalled();
   });
 
   it('returns the incumbent immediately, refreshes the next route, and bills background cost once', async () => {
@@ -1890,9 +3062,23 @@ describe('auto routing worker', () => {
       await expect(response.json()).resolves.toMatchObject({ cost: 0 });
       await drainBackgroundTasks();
       expect(classifyNormalizedInput).toHaveBeenCalledTimes(1);
-      expect(cacheRecordClassifierUsage).toHaveBeenCalledTimes(1);
+      const classifierBudgetMs = classifyNormalizedInput.mock.calls[0]?.[5];
+      if (path === 'background') {
+        expect(classifierBudgetMs).toBeUndefined();
+      } else {
+        expect(classifierBudgetMs).toBeGreaterThanOrEqual(500);
+      }
+      const coalesced = path !== 'billed-failure';
+      if (coalesced) {
+        expect(cacheRecordClassifierUsage).not.toHaveBeenCalled();
+        expect(cachePutConversationState).toHaveBeenCalled();
+      } else {
+        expect(cacheRecordClassifierUsage).toHaveBeenCalledTimes(1);
+      }
       expect(mockedFetch).toHaveBeenCalledTimes(1);
-      const usage = cacheRecordClassifierUsage.mock.calls[0]?.[0];
+      const usage = coalesced
+        ? cachePutConversationState.mock.calls.at(-1)?.[4]
+        : cacheRecordClassifierUsage.mock.calls[0]?.[0];
       expect(UsageRecordRequestSchema.parse(usage)).toMatchObject({
         core: {
           id: expect.any(String),
@@ -1907,9 +3093,9 @@ describe('auto routing worker', () => {
       expect(JSON.parse(body)).toEqual(
         toUsageRecordWireBody(UsageRecordRequestSchema.parse(usage))
       );
-      expect(mockedFetch.mock.calls[0]?.[1]?.headers).toMatchObject({
-        'x-internal-api-key': 'classifier-token',
-      });
+      const headers = new Headers(mockedFetch.mock.calls[0]?.[1]?.headers);
+      expect(headers.get('authorization')).toBe('Bearer sts-web:usage.classifier.record');
+      expect(headers.has('x-internal-api-key')).toBe(false);
     }
   );
 
@@ -1923,8 +3109,13 @@ describe('auto routing worker', () => {
         Array.isArray(key)
           ? new Map(key.filter(item => entries.has(item)).map(item => [item, entries.get(item)]))
           : entries.get(key),
-      put: async (key: string, value: unknown) => {
-        entries.set(key, value);
+      put: async (key: string | Record<string, unknown>, value?: unknown) => {
+        if (typeof key === 'string') entries.set(key, value);
+        else {
+          for (const [entryKey, entryValue] of Object.entries(key)) {
+            entries.set(entryKey, entryValue);
+          }
+        }
       },
       delete: async (keys: string | string[]) => {
         for (const key of Array.isArray(keys) ? keys : [keys]) entries.delete(key);
@@ -1936,7 +3127,12 @@ describe('auto routing worker', () => {
       },
     };
     const cacheDO = new AutoRoutingDecisionCacheDO(
-      { storage } as unknown as DurableObjectState,
+      {
+        storage,
+        waitUntil: (promise: Promise<unknown>) => {
+          backgroundTasks.push(promise);
+        },
+      } as unknown as DurableObjectState,
       env as unknown as Env
     );
     cacheReadConversationState.mockImplementation((key: string) =>
@@ -1949,6 +3145,17 @@ describe('auto routing worker', () => {
     cachePutStickyDecision.mockImplementation(
       (value: Parameters<AutoRoutingDecisionCacheDO['putStickyDecision']>[0], generation: number) =>
         cacheDO.putStickyDecision(value, generation)
+    );
+    cachePutConversationState.mockImplementation(
+      (
+        key: string,
+        value: Parameters<AutoRoutingDecisionCacheDO['putConversationState']>[1],
+        sticky: Parameters<AutoRoutingDecisionCacheDO['putConversationState']>[2],
+        generation: number,
+        usageOrCapability?: Parameters<AutoRoutingDecisionCacheDO['putConversationState']>[4],
+        capability?: string
+      ) =>
+        cacheDO.putConversationState(key, value, sticky, generation, usageOrCapability, capability)
     );
     cacheRecordClassifierUsage.mockImplementation((usage: UsageRecordRequest) =>
       cacheDO.recordClassifierUsage(usage)
@@ -2019,7 +3226,7 @@ describe('auto routing worker', () => {
     });
     await drainBackgroundTasks();
     expect(classifyNormalizedInput).toHaveBeenCalledTimes(2);
-    expect(cacheRecordClassifierUsage).toHaveBeenCalledTimes(2);
+    expect(cacheRecordClassifierUsage).not.toHaveBeenCalled();
     expect(deliveries).toHaveLength(4);
     expect(attempts.size).toBe(2);
     expect([...attempts.values()]).toEqual([2, 2]);
@@ -2043,8 +3250,17 @@ describe('auto routing worker', () => {
       await pending;
       await drainBackgroundTasks();
     }
-    expect(cacheRecordClassifierUsage).toHaveBeenCalledTimes(1);
+    expect(cacheRecordClassifierUsage).not.toHaveBeenCalled();
     expect(mockedFetch).toHaveBeenCalledTimes(1);
+    expect(cachePutConversationState).toHaveBeenCalledWith(
+      expect.any(String),
+      expect.anything(),
+      expect.anything(),
+      expect.any(Number),
+      expect.objectContaining({
+        core: expect.objectContaining({ model: 'auto-routing/classifier' }),
+      })
+    );
   });
 
   it('leaves the sticky route unchanged when background classification fails without usage', async () => {
@@ -2076,6 +3292,100 @@ describe('auto routing worker', () => {
       expect.stringContaining('"event":"auto_routing_background_classify_failed"')
     );
   });
+
+  it('records deferred sync classifier usage when routing fails before the cache write', async () => {
+    mockStoredConversation();
+    computeDecisionControl.calls = 0;
+    computeDecisionControl.throwOnCall = 1;
+    vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const response = await decideRequest(mirrorPayload());
+    await expect(response.json()).resolves.toMatchObject({
+      cost: 0,
+      decision: null,
+      classifierResult: null,
+    });
+    await drainBackgroundTasks();
+    expect(cachePutConversationState).not.toHaveBeenCalled();
+    expect(cacheRecordClassifierUsage).toHaveBeenCalledTimes(1);
+    expect(mockedFetch).toHaveBeenCalledTimes(1);
+  });
+
+  it('records deferred background classifier usage when routing fails before the cache write', async () => {
+    const store = mockStoredConversation();
+    store.set('sticky', {
+      model: 'google/gemini-2.5-flash-lite',
+      variant: null,
+      routeKey: 'implementation/feature_development',
+    });
+    computeDecisionControl.calls = 0;
+    computeDecisionControl.throwOnCall = 2;
+    vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const response = await decideRequest(mirrorPayload());
+    await expect(response.json()).resolves.toMatchObject({
+      cost: 0,
+      classifierResult: null,
+    });
+    await drainBackgroundTasks();
+    expect(cachePutConversationState).not.toHaveBeenCalled();
+    expect(cacheRecordClassifierUsage).toHaveBeenCalledTimes(1);
+    expect(mockedFetch).toHaveBeenCalledTimes(1);
+  });
+
+  it('records deferred speculative classifier usage when a cache-hit decision fails', async () => {
+    const classifier = Promise.withResolvers<ClassifierRunResult>();
+    classifyNormalizedInput.mockReturnValueOnce(classifier.promise);
+    cacheReadConversationState.mockResolvedValueOnce(conversationState(mockClassification));
+    computeDecisionControl.calls = 0;
+    computeDecisionControl.throwOnCall = 1;
+    vi.spyOn(console, 'error').mockImplementation(() => {});
+    vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const response = await decideRequest(
+      mirrorPayload({
+        input: {
+          ...normalizedInput,
+          messageCount: 1,
+          userPromptPrefix: 'A fresh cache-hit turn.',
+        },
+      })
+    );
+    expect(response.status).toBe(500);
+    expect(cacheRecordClassifierUsage).not.toHaveBeenCalled();
+    classifier.resolve(mockClassifierResult as ClassifierRunResult);
+    await drainBackgroundTasks();
+    expect(cachePutConversationState).not.toHaveBeenCalled();
+    expect(cacheRecordClassifierUsage).toHaveBeenCalledTimes(1);
+    expect(mockedFetch).toHaveBeenCalledTimes(1);
+  });
+
+  it.each(['sync', 'background'] as const)(
+    'writes conversation state when usage construction throws on the %s path',
+    async path => {
+      const store = mockStoredConversation();
+      if (path === 'background') {
+        store.set('sticky', {
+          model: 'google/gemini-2.5-flash-lite',
+          variant: null,
+          routeKey: 'implementation/feature_development',
+        });
+      }
+      const originalDigest = crypto.subtle.digest.bind(crypto.subtle);
+      let usageDigestFailed = false;
+      vi.spyOn(crypto.subtle, 'digest').mockImplementation(async (algorithm, data) => {
+        const text = new TextDecoder().decode(data);
+        if (!usageDigestFailed && text.startsWith('["efficient",')) {
+          usageDigestFailed = true;
+          throw new Error('digest unavailable');
+        }
+        return originalDigest(algorithm, data);
+      });
+      const response = await decideRequest(mirrorPayload());
+      await expect(response.json()).resolves.toMatchObject({ cost: 0 });
+      await drainBackgroundTasks();
+      expect(cachePutConversationState).toHaveBeenCalled();
+      expect(cacheRecordClassifierUsage).toHaveBeenCalledTimes(1);
+      expect(mockedFetch).toHaveBeenCalledTimes(1);
+    }
+  );
 
   it('bills a paid background failure immediately and never bills it on a later turn', async () => {
     const store = mockStoredConversation();
@@ -2155,7 +3465,7 @@ describe('auto routing worker', () => {
         olderStartedAt,
       ]);
       await drainBackgroundTasks();
-      expect(cacheRecordClassifierUsage).toHaveBeenCalledTimes(2);
+      expect(cacheRecordClassifierUsage).not.toHaveBeenCalled();
     }
   );
 
@@ -2186,6 +3496,7 @@ describe('auto routing worker', () => {
         sticky: false,
       },
     });
+    await drainBackgroundTasks();
     store.set('sticky', { model: 'anthropic/claude-sonnet-4.6' });
 
     // The second turn (different prompt, same session) classifies to a cheaper route.
@@ -2372,6 +3683,7 @@ describe('auto routing worker', () => {
         '',
         '',
         '',
+        'decision',
       ],
       doubles: [expect.any(Number), 0.00000123, -1, 0],
     });
@@ -2394,7 +3706,7 @@ describe('auto routing worker', () => {
     // SQL queries rely on this exact layout.
     expect(writeDataPoint).toHaveBeenCalledWith({
       indexes: ['unknown'],
-      blobs: ['unknown', '', 'invalid_json', '', '', '', '', '', ''],
+      blobs: ['unknown', '', 'invalid_json', '', '', '', '', '', '', 'decision'],
       doubles: [0, 0, -1, 0],
     });
   });
@@ -2436,7 +3748,7 @@ describe('auto routing worker', () => {
     });
 
     expect(response.status).toBe(401);
-    await expect(response.json()).resolves.toEqual({ error: 'Unauthorized' });
+    expect(response.headers.get('www-authenticate')).toContain('resource_metadata=');
     expect(classifyNormalizedInput).not.toHaveBeenCalled();
   });
 
@@ -2455,6 +3767,10 @@ describe('auto routing worker', () => {
       override: 'google/gemini-2.5-flash-lite',
       benchmarkWinner: null,
       defaultModel: 'typesafe/jev-1.13',
+      regional: {
+        model: null,
+        keyConfigured: false,
+      },
     });
     expect(configGet).toHaveBeenCalledWith('classifier_model');
   });
@@ -2484,6 +3800,10 @@ describe('auto routing worker', () => {
       override: null,
       benchmarkWinner: 'cloudflare/clef',
       defaultModel: 'typesafe/jev-1.13',
+      regional: {
+        model: null,
+        keyConfigured: false,
+      },
     });
   });
 
@@ -2510,6 +3830,10 @@ describe('auto routing worker', () => {
       override: 'google/gemini-2.5-flash-lite:free',
       benchmarkWinner: null,
       defaultModel: 'typesafe/jev-1.13',
+      regional: {
+        model: null,
+        keyConfigured: false,
+      },
     });
     expect(configPut).toHaveBeenCalledWith('classifier_model', 'google/gemini-2.5-flash-lite:free');
   });
@@ -2530,8 +3854,26 @@ describe('auto routing worker', () => {
       override: null,
       benchmarkWinner: null,
       defaultModel: 'typesafe/jev-1.13',
+      regional: {
+        model: null,
+        keyConfigured: false,
+      },
     });
     expect(configDelete).toHaveBeenCalledWith('classifier_model');
+  });
+
+  it('rejects an update that names both classifiers without changing either', async () => {
+    const response = await request('/admin/classifier-model', {
+      method: 'PUT',
+      headers: {
+        authorization: 'Bearer classifier-token',
+        'content-type': 'application/json',
+      },
+      body: JSON.stringify({ model: null, regionalModel: 'lab/regional' }),
+    });
+    expect(response.status).toBe(400);
+    expect(configPut).not.toHaveBeenCalled();
+    expect(configDelete).not.toHaveBeenCalled();
   });
 
   it('rejects blank classifier model updates', async () => {
@@ -2657,10 +3999,14 @@ describe('auto routing worker', () => {
     expect(summarySql).toContain("IF(blob3 = 'classified', 1, 0)");
     expect(summarySql).toContain('FROM auto_routing_classifier_metrics_v2');
     expect(summarySql).not.toContain('invalid_body');
+    for (const [, init] of mockedFetch.mock.calls) {
+      expect(init?.body).toContain("if(blob10 = 'classify_only', 0, 1) = 1");
+      expect(init?.body).not.toContain("blob10 != 'classify_only'");
+    }
   });
 
   it('returns empty analytics locally when the local Analytics Engine secret is absent', async () => {
-    analyticsTokenGet.mockRejectedValueOnce(new Error('Secret "O11Y_CF_AE_API_TOKEN" not found'));
+    analyticsTokenGet.mockRejectedValue(new Error('Secret "O11Y_CF_AE_API_TOKEN" not found'));
 
     const response = await localRequest('/admin/classifier-analytics?period=1h', {
       headers: { authorization: 'Bearer classifier-token' },

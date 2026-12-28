@@ -12,7 +12,7 @@ function readWorkflow(name) {
 const workflow = readWorkflow('notify-main-failure');
 const job = workflow.jobs.notify;
 const failedRun = {
-  name: 'kilo-app Release',
+  name: 'CI',
   conclusion: 'failure',
   event: 'push',
   head_branch: 'main',
@@ -22,12 +22,18 @@ const failedRun = {
   actor: { login: 'merge-author' },
   run_attempt: 2,
 };
+// The mobile release submits on a twice-daily schedule, never on push.
+const releaseRun = { ...failedRun, name: 'kilo-app Release', event: 'schedule' };
 
 function shouldNotify(run) {
   return (
     workflow.on.workflow_run.workflows.includes(run.name) &&
     runInNewContext(job.if, {
-      github: { repository: 'Kilo-Org/cloud', event: { workflow_run: run } },
+      github: {
+        ref: 'refs/heads/main',
+        repository: 'Kilo-Org/cloud',
+        event: { workflow_run: run },
+      },
     })
   );
 }
@@ -42,31 +48,68 @@ test('watches completed main workflows without checking out code or granting per
   assert.ok(job.steps.every(step => step.uses && !step.uses.includes('checkout')));
 });
 
-test('covers every push workflow', () => {
+test('covers every push workflow and the scheduled mobile release', () => {
   const directory = new URL('../.github/workflows/', import.meta.url);
   const pushWorkflows = readdirSync(directory)
     .filter(name => /\.ya?ml$/.test(name))
     .map(name => load(readFileSync(new URL(name, directory), 'utf8')))
     .filter(item => item.on?.push)
-    .map(item => item.name)
-    .sort();
-  assert.deepEqual([...workflow.on.workflow_run.workflows].sort(), pushWorkflows);
+    .map(item => item.name);
+  // The mobile release is scheduled only, and it is watched on purpose: a
+  // failed twice-daily store submission must reach Slack. Exact equality keeps
+  // the list from drifting in either direction.
+  assert.deepEqual(
+    [...workflow.on.workflow_run.workflows].sort(),
+    [...pushWorkflows, 'kilo-app Release'].sort()
+  );
 });
 
 test('notifies for the failed mobile release and CI including initial change-detection failures', () => {
   assert.equal(shouldNotify(failedRun), true);
-  assert.equal(shouldNotify({ ...failedRun, name: 'CI' }), true);
+  assert.equal(shouldNotify(releaseRun), true);
   assert.equal(readWorkflow('ci').jobs['notify-main-failure'], undefined);
 });
 
+test('notifies for the mobile release only on its scheduled run', () => {
+  for (const event of ['workflow_dispatch', 'pull_request', 'workflow_run']) {
+    assert.equal(
+      shouldNotify({ ...releaseRun, event }),
+      false,
+      `a ${event} mobile release run must not notify`
+    );
+  }
+  // A scheduled run of any other watched workflow is not a release run.
+  assert.equal(shouldNotify({ ...failedRun, event: 'schedule' }), false);
+});
+
+test('scheduled Secret Scanning failures notify on canonical main', () => {
+  const scan = { ...failedRun, name: 'Secret Scanning', event: 'schedule' };
+  assert.equal(shouldNotify(scan), true);
+  assert.equal(shouldNotify({ ...scan, event: 'push' }), true);
+  assert.equal(shouldNotify({ ...scan, conclusion: 'success' }), false);
+  for (const conclusion of ['cancelled', 'timed_out']) {
+    const interrupted = { ...scan, conclusion };
+    assert.equal(shouldNotify(interrupted), true, conclusion);
+    assert.equal(shouldNotify({ ...interrupted, event: 'push' }), false);
+    assert.equal(shouldNotify({ ...interrupted, head_branch: 'feature/test' }), false);
+    assert.equal(shouldNotify({ ...interrupted, name: 'Sync Non-Secret Env Vars' }), false);
+  }
+  for (const event of ['pull_request', 'merge_group', 'workflow_dispatch']) {
+    assert.equal(shouldNotify({ ...scan, event }), false, event);
+  }
+  assert.equal(shouldNotify({ ...scan, head_branch: 'feature/test' }), false);
+  assert.equal(shouldNotify({ ...scan, head_repository: { full_name: 'fork/cloud' } }), false);
+});
+
 for (const conclusion of ['cancelled', 'success', 'skipped', 'neutral', 'timed_out', null]) {
-  test(`does not notify for a ${conclusion} run`, () => {
+  test(`does not notify for a ${conclusion} CI or mobile release run`, () => {
     assert.equal(shouldNotify({ ...failedRun, conclusion }), false);
+    assert.equal(shouldNotify({ ...releaseRun, conclusion }), false);
   });
 }
 
 for (const event of ['pull_request', 'workflow_dispatch', 'schedule', 'workflow_run']) {
-  test(`does not notify for ${event} runs`, () => {
+  test(`does not notify for a CI ${event} run`, () => {
     assert.equal(shouldNotify({ ...failedRun, event }), false);
   });
 }
@@ -74,15 +117,6 @@ for (const event of ['pull_request', 'workflow_dispatch', 'schedule', 'workflow_
 test('does not notify for another branch or repository', () => {
   assert.equal(shouldNotify({ ...failedRun, head_branch: 'feature/test' }), false);
   assert.equal(shouldNotify({ ...failedRun, head_repository: { full_name: 'fork/cloud' } }), false);
-});
-
-test('leaves the dispatch-only E2E workflow out', () => {
-  assert.equal(shouldNotify({ ...failedRun, name: 'Cloud Agent E2E' }), false);
-  const e2e = readWorkflow('cloud-agent-e2e');
-  assert.equal(e2e.name, 'Cloud Agent E2E');
-  // Runs only on a manual dispatch from main; its failure is in front of the person who started it.
-  assert.deepEqual(Object.keys(e2e.on), ['workflow_dispatch']);
-  assert.equal(e2e.jobs['notify-failure'], undefined);
 });
 
 test('Slack payload uses the failed run metadata and safely serializes special characters', async () => {

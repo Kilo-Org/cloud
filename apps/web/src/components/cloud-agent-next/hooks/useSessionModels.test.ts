@@ -33,63 +33,74 @@ const emptyRemoteState = {
 } satisfies RemoteModelState;
 
 describe('useSessionModels', () => {
-  it.each([false, true])(
-    'fetches a known selected model catalog only on picker intent=%s',
-    requested => {
-      jest.mocked(useOrganizationModels).mockClear().mockReturnValue({
-        modelOptions: [],
-        isLoadingModels: requested,
-        hasLoadedModels: false,
-        contextLengthByModelId: new Map(),
-      });
+  it.each([
+    {
+      loaded: false,
+      checking: true,
+      failed: false,
+      available: undefined,
+      availability: 'checking',
+    },
+    { loaded: true, checking: false, failed: false, available: false, availability: 'unavailable' },
+    { loaded: true, checking: true, failed: false, available: true, availability: 'checking' },
+    { loaded: true, checking: false, failed: true, available: true, availability: 'catalog-error' },
+    { loaded: true, checking: false, failed: false, available: true, availability: 'available' },
+  ])(
+    'checks a known saved model without picker intent ($availability)',
+    ({ loaded, checking, failed, available, availability }) => {
+      const displayedId = loaded ? 'test/replacement' : gatewayModels[0].id;
+      const savedModel = gatewayModels[0];
+      jest
+        .mocked(useOrganizationModels)
+        .mockClear()
+        .mockReturnValue({
+          modelOptions: loaded ? [{ id: 'test/replacement', name: 'Replacement' }] : [],
+          isLoadingModels: !loaded,
+          hasLoadedModels: loaded,
+          catalogFailed: failed,
+          catalogChecking: checking,
+          cloudAgentModelAvailable: available,
+          refreshCatalog: jest.fn(),
+          invalidateCatalog: jest.fn(),
+          contextLengthByModelId: new Map(),
+        });
       function Picker() {
         const models = useSessionModels({
           activeSessionType: 'cloud-agent',
           remoteModelState: emptyRemoteState,
           observedModel: null,
           remoteModelOverride: null,
-          gatewayModelId: gatewayModels[0].id,
+          gatewayModelId: savedModel.id,
           fetchedSessionData: { organizationId: 'org-owning' },
           sessionIdFromParams: 'session-1',
-          knownModels: [{ ...gatewayModels[0], mayTrainOnYourPrompts: false }],
-          loadGatewayCatalog: requested,
+          knownModels: [{ ...savedModel, mayTrainOnYourPrompts: false }],
         });
-        return createElement('output', null, models.modelOptions[0]?.name);
+        return createElement(
+          'output',
+          null,
+          [
+            models.gatewaySelectionAvailability,
+            models.selectedValue,
+            models.modelOptions[0]?.id,
+          ].join(':')
+        );
       }
-      expect(renderToStaticMarkup(createElement(Picker))).toContain('Claude Sonnet 4');
-      expect(useOrganizationModels).toHaveBeenCalledWith('org-owning', requested);
+      expect(renderToStaticMarkup(createElement(Picker))).toBe(
+        `<output>${availability}:${savedModel.id}:${displayedId}</output>`
+      );
+      expect(useOrganizationModels).toHaveBeenCalledWith('org-owning', true, savedModel.id);
     }
   );
 
-  it('still fetches immediately when the selected model is not known', () => {
-    jest.mocked(useOrganizationModels).mockClear().mockReturnValue({
-      modelOptions: [],
-      isLoadingModels: true,
-      hasLoadedModels: false,
-      contextLengthByModelId: new Map(),
-    });
-    function Picker() {
-      useSessionModels({
-        activeSessionType: 'cloud-agent',
-        remoteModelState: emptyRemoteState,
-        observedModel: null,
-        remoteModelOverride: null,
-        gatewayModelId: 'unknown/model',
-        fetchedSessionData: { organizationId: null },
-        sessionIdFromParams: 'session-1',
-        knownModels: [],
-        loadGatewayCatalog: false,
-      });
-      return null;
-    }
-    renderToStaticMarkup(createElement(Picker));
-    expect(useOrganizationModels).toHaveBeenCalledWith(undefined, true);
-  });
   it.each([false, true])('restores the session model with catalog loading=%s', isLoadingModels => {
     jest.mocked(useOrganizationModels).mockReturnValue({
       modelOptions: isLoadingModels ? [] : gatewayModels,
       isLoadingModels,
       hasLoadedModels: !isLoadingModels,
+      catalogFailed: false,
+      catalogChecking: false,
+      refreshCatalog: jest.fn(),
+      invalidateCatalog: jest.fn(),
       contextLengthByModelId: new Map(),
     });
     function Picker() {
@@ -128,6 +139,10 @@ describe('useSessionModels', () => {
         modelOptions: gatewayModels,
         isLoadingModels: false,
         hasLoadedModels: true,
+        catalogFailed: false,
+        catalogChecking: false,
+        refreshCatalog: jest.fn(),
+        invalidateCatalog: jest.fn(),
         contextLengthByModelId: new Map([[gatewayModels[0].id, 200_000]]),
       });
     function Picker() {
@@ -142,7 +157,6 @@ describe('useSessionModels', () => {
         knownModels: [
           { ...gatewayModels[0], name: 'Old name', variants: [], mayTrainOnYourPrompts: false },
         ],
-        loadGatewayCatalog: false,
       });
       return createElement(
         'output',
@@ -157,7 +171,7 @@ describe('useSessionModels', () => {
     expect(renderToStaticMarkup(createElement(Picker))).toBe(
       '<output>Claude Sonnet 4:none,high:200000</output>'
     );
-    expect(useOrganizationModels).toHaveBeenCalledWith('org-owning', false);
+    expect(useOrganizationModels).toHaveBeenCalledWith('org-owning', true, gatewayModels[0].id);
   });
 
   it('honors a cached empty catalog instead of restoring a model removed by policy', () => {
@@ -165,6 +179,10 @@ describe('useSessionModels', () => {
       modelOptions: [],
       isLoadingModels: false,
       hasLoadedModels: true,
+      catalogFailed: false,
+      catalogChecking: false,
+      refreshCatalog: jest.fn(),
+      invalidateCatalog: jest.fn(),
       contextLengthByModelId: new Map(),
     });
     function Picker() {
@@ -177,7 +195,6 @@ describe('useSessionModels', () => {
         fetchedSessionData: { organizationId: 'org-owning' },
         sessionIdFromParams: 'session-2',
         knownModels: [{ ...gatewayModels[0], mayTrainOnYourPrompts: false }],
-        loadGatewayCatalog: false,
       });
       return createElement(
         'output',
@@ -195,6 +212,10 @@ describe('useSessionModels', () => {
       modelOptions: gatewayModels,
       isLoadingModels: false,
       hasLoadedModels: true,
+      catalogFailed: false,
+      catalogChecking: false,
+      refreshCatalog: jest.fn(),
+      invalidateCatalog: jest.fn(),
       contextLengthByModelId: new Map(),
     });
     function Picker() {
@@ -207,12 +228,11 @@ describe('useSessionModels', () => {
         routeOrganizationId: 'org-other',
         sessionIdFromParams: 'session-unresolved',
         knownModels: [],
-        loadGatewayCatalog: false,
       });
       return createElement('output', null, models.modelOptions.length);
     }
     expect(renderToStaticMarkup(createElement(Picker))).toBe('<output>0</output>');
-    expect(useOrganizationModels).toHaveBeenCalledWith(undefined, false);
+    expect(useOrganizationModels).toHaveBeenCalledWith(undefined, false, undefined);
   });
 });
 
@@ -728,6 +748,57 @@ describe('buildSessionModels', () => {
     });
     expect(result.selectedValue).toBe(cliOption?.id);
     expect(result.selectedVariant).toBe('high');
+  });
+
+  it.each([
+    { catalogName: 'empty providers', providers: [] },
+    {
+      catalogName: 'a provider with no models',
+      providers: [{ id: 'anthropic', name: 'Anthropic', models: [] }],
+    },
+  ])('disables the picker for a v1 catalog with $catalogName', ({ providers }) => {
+    const result = buildSessionModels({
+      activeSessionType: 'remote',
+      remoteModelState: {
+        ownerConnectionId: 'cli-owner',
+        protocol: 'v1',
+        refresh: 'idle',
+        catalog: { protocolVersion: 1, truncated: false, providers },
+      },
+      observedModel: null,
+      remoteModelOverride: null,
+      gatewayModels,
+      gatewayModelsLoading: false,
+      gatewayOrganizationId: 'org-persisted',
+    });
+
+    expect(result.source).toBe('remote-unavailable');
+    expect(result.modelPickerDisabled).toBe(true);
+    expect(result.isLoadingModels).toBe(false);
+    expect(result.modelOptions).toHaveLength(1);
+    expect(result.modelOptions[0]).toMatchObject({ unavailable: true });
+    expect(result.selectedValue).toBe(result.modelOptions[0]?.id);
+  });
+
+  it('reports loading while an empty v1 catalog refreshes', () => {
+    const result = buildSessionModels({
+      activeSessionType: 'remote',
+      remoteModelState: {
+        ownerConnectionId: 'cli-owner',
+        protocol: 'v1',
+        refresh: 'loading',
+        catalog: { protocolVersion: 1, truncated: false, providers: [] },
+      },
+      observedModel: null,
+      remoteModelOverride: null,
+      gatewayModels,
+      gatewayModelsLoading: false,
+      gatewayOrganizationId: 'org-persisted',
+    });
+
+    expect(result.source).toBe('remote-unavailable');
+    expect(result.modelPickerDisabled).toBe(true);
+    expect(result.isLoadingModels).toBe(true);
   });
 });
 

@@ -146,7 +146,7 @@ export type SessionCleanup = (
   sessionId: string,
   label: string,
   kiloSessionId?: string
-) => Promise<void>;
+) => Promise<boolean | void>;
 
 export type OwnedSessionRegistry = {
   /**

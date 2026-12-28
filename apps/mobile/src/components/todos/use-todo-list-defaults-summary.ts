@@ -10,7 +10,9 @@ export function useTodoListDefaultsSummary(
   list: Pick<TodoList, 'organizationId' | 'gitUrl' | 'mode' | 'model'> | undefined
 ): string | null {
   const { t } = useTranslation();
-  const { models } = useAvailableModels(list?.organizationId ?? undefined);
+  const { models } = useAvailableModels(list?.organizationId ?? undefined, 'member', {
+    enabled: Boolean(list?.model),
+  });
   if (!list) {
     return null;
   }

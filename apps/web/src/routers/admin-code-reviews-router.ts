@@ -7,7 +7,7 @@ import {
   organizations,
 } from '@kilocode/db/schema';
 import * as z from 'zod';
-import { sql, and, gte, lt, eq, isNotNull, desc, ilike, or, inArray, type SQL } from 'drizzle-orm';
+import { sql, and, gte, lt, eq, isNotNull, desc, ilike, or, type SQL } from 'drizzle-orm';
 import {
   nonTerminalCodeReviewStatusListSql,
   reconsiderableCodeReviewWorkCondition,
@@ -15,7 +15,31 @@ import {
   staleRunningCodeReviewCutoffSql,
 } from '@/lib/code-reviews/dispatch/dispatch-constants';
 import { CLOUD_AGENT_NEXT_BILLING_ERROR_PATTERNS } from '@kilocode/worker-utils/cloud-agent-next-client';
+import {
+  excludeModelNotFoundSqlCondition,
+  modelNotFoundSqlCondition,
+} from '@/lib/code-reviews/model-not-found';
+import { escapeLikePattern } from '@/lib/sql-like';
 import type { PgColumn } from 'drizzle-orm/pg-core';
+import {
+  CODE_REVIEW_FALLBACK_ERROR_CATEGORIES,
+  CODE_REVIEW_TERMINAL_REASON_LABELS,
+  OWNERSHIP_TYPES,
+  RETRY_ACCOUNTING_MODES,
+  isAllAttemptsMode,
+  type CodeReviewErrorAnalysisData,
+  type CodeReviewErrorCategory,
+  type CodeReviewExportRow,
+  type CodeReviewOverviewStats,
+  type CodeReviewPerformanceRow,
+  type CodeReviewQueueHealthData,
+  type OwnershipType,
+} from '@/app/admin/api/code-reviews/contracts';
+import {
+  organizationActionTarget,
+  recordAdminAction,
+  userActionTarget,
+} from '@kilocode/web-shared/lib/admin/admin-action-audit';
 
 function billingErrorCondition(terminalReasonColumn: PgColumn, errorMessageColumn: PgColumn): SQL {
   return (
@@ -52,15 +76,15 @@ const isBillingAttemptError = billingErrorCondition(
   cloud_agent_code_review_attempts.error_message
 );
 
-const isModelNotFound = sql`(
-  ${cloud_agent_code_reviews.terminal_reason} = 'model_not_found'
-  OR ${cloud_agent_code_reviews.error_message} ILIKE '%model not found%'
-)`;
+const isModelNotFound = modelNotFoundSqlCondition(
+  cloud_agent_code_reviews.terminal_reason,
+  cloud_agent_code_reviews.error_message
+);
 
-const isModelNotFoundAttempt = sql`(
-  ${cloud_agent_code_review_attempts.terminal_reason} = 'model_not_found'
-  OR ${cloud_agent_code_review_attempts.error_message} ILIKE '%model not found%'
-)`;
+const isModelNotFoundAttempt = modelNotFoundSqlCondition(
+  cloud_agent_code_review_attempts.terminal_reason,
+  cloud_agent_code_review_attempts.error_message
+);
 
 const excludeBillingErrors = excludeBillingErrorCondition(
   cloud_agent_code_reviews.terminal_reason,
@@ -72,72 +96,15 @@ const excludeBillingAttemptErrors = excludeBillingErrorCondition(
   cloud_agent_code_review_attempts.error_message
 );
 
-const excludeModelNotFound = sql`COALESCE(${cloud_agent_code_reviews.terminal_reason}, '') <> 'model_not_found'
-  AND COALESCE(${cloud_agent_code_reviews.error_message}, '') NOT ILIKE '%model not found%'`;
+const excludeModelNotFound = excludeModelNotFoundSqlCondition(
+  cloud_agent_code_reviews.terminal_reason,
+  cloud_agent_code_reviews.error_message
+);
 
-const excludeModelNotFoundAttempt = sql`COALESCE(${cloud_agent_code_review_attempts.terminal_reason}, '') <> 'model_not_found'
-  AND COALESCE(${cloud_agent_code_review_attempts.error_message}, '') NOT ILIKE '%model not found%'`;
-
-/**
- * Display label for each structured terminal reason.
- *
- * cloud-agent-next sends a structured `failure` ({ stage, code, subtype }) on
- * the status callback, and the callback now maps it onto `terminal_reason`
- * (see apps/web/src/lib/code-reviews/terminal-reason-from-failure.ts). Reading
- * that column is exact, so it is consulted before any message matching.
- *
- * Reasons deliberately absent (user_cancelled, superseded) are not failures and
- * never reach this expression.
- */
-const TERMINAL_REASON_LABELS: Record<string, string> = {
-  github_installation_required: 'Action Required',
-  github_ip_allow_list: 'Action Required',
-  gitlab_project_access_required: 'Action Required',
-  byok_invalid_key: 'Action Required',
-  selected_model_unavailable: 'Action Required',
-  billing: 'Billing',
-  account_blocked: 'Account Blocked',
-  model_not_found: 'Model Not Found',
-  model_variant_unsupported: 'Model Variant Unsupported',
-  organization_unavailable: 'Organization Unavailable',
-  workspace_capacity: 'Sandbox Capacity',
-  sandbox_connection: 'Sandbox Connection',
-  container_shutdown: 'Container Shutdown',
-  abandoned: 'Abandoned (reaped)',
-  assistant_rate_limited: 'Rate Limited',
-  // Named by owner rather than by the internal `providerOwnership` value.
-  // "managed key" required knowing that 'managed' means Kilo's own credential,
-  // which is the wrong thing to have to recall while triaging: one of these
-  // should page us and the other should not.
-  assistant_rate_limited_byok: 'Rate Limited (customer key)',
-  assistant_rate_limited_managed: 'Rate Limited (Kilo key)',
-  assistant_chatgpt_usage_limit: 'ChatGPT Usage Limit (customer plan)',
-  assistant_unavailable: 'Assistant Unavailable',
-  assistant_provider_disconnect: 'Assistant Provider Disconnect',
-  assistant_gateway_unavailable: 'Assistant Gateway Unavailable',
-  assistant_timeout: 'Assistant Timeout',
-  assistant_unauthorized: 'Assistant Unauthorized',
-  assistant_invalid_request: 'Assistant Invalid Request',
-  assistant_invalid_request_byok: 'Request Rejected (customer provider)',
-  assistant_context_limit: 'Assistant Context Limit',
-  assistant_output_limit: 'Assistant Output Limit',
-  assistant_content_filter: 'Assistant Content Filter',
-  assistant_structured_output: 'Assistant Structured Output',
-  assistant_failed: 'Assistant Error',
-  assistant_no_reply: 'Assistant No Reply',
-  wrapper_failed: 'Agent Wrapper Failure',
-  runtime_startup_failed: 'Runtime Startup Failure',
-  delivery_failed: 'Delivery Failure',
-  workspace_setup_failed: 'Workspace Setup Failure',
-  repository_clone_failed: 'Repository Clone Failure',
-  repository_auth_failed: 'Repository Auth Failure',
-  repository_checkout_failed: 'Repository Checkout Failure',
-  repeated_repository_clone_timeout: 'Repository Clone Failure',
-  session_import_failed: 'Session Import Failure',
-  setup_command_failed: 'Setup Command Failure',
-  timeout: 'Timeout',
-  upstream_error: 'Upstream Server Error',
-};
+const excludeModelNotFoundAttempt = excludeModelNotFoundSqlCondition(
+  cloud_agent_code_review_attempts.terminal_reason,
+  cloud_agent_code_review_attempts.error_message
+);
 
 /**
  * Categorize failures into high-level buckets.
@@ -151,10 +118,11 @@ function buildErrorCategoryExpr(terminalReasonColumn: PgColumn, errorMessageColu
   // Inlined as literals rather than bound parameters: this expression appears in
   // both SELECT and GROUP BY, and parameter placeholders are renumbered per
   // position, so Postgres would no longer recognize the two as the same
-  // expression. Both sides are compile-time constants from TERMINAL_REASON_LABELS,
-  // and quotes are doubled so a label containing an apostrophe stays safe.
+  // expression. Both sides are compile-time constants from
+  // CODE_REVIEW_TERMINAL_REASON_LABELS, and quotes are doubled so a label
+  // containing an apostrophe stays safe.
   const literal = (value: string) => sql.raw(`'${value.replaceAll("'", "''")}'`);
-  const reasonCases = Object.entries(TERMINAL_REASON_LABELS).map(
+  const reasonCases = Object.entries(CODE_REVIEW_TERMINAL_REASON_LABELS).map(
     ([reason, label]) =>
       sql`WHEN ${terminalReasonColumn} = ${literal(reason)} THEN ${literal(label)}`
   );
@@ -177,18 +145,18 @@ function buildErrorCategoryExpr(terminalReasonColumn: PgColumn, errorMessageColu
 
   return sql<string>`CASE
   ${sql.join(reasonCases, sql.raw(' '))}
-  WHEN ${errorMessageColumn} LIKE '%sandbox storage full%' OR ${errorMessageColumn} LIKE '%admission rejected%' OR ${errorMessageColumn} LIKE '%storage full%' THEN 'Sandbox Capacity'
-  WHEN ${errorMessageColumn} LIKE '%connect to the sandbox%' OR ${errorMessageColumn} LIKE '%Sandbox connection failed%' OR ${errorMessageColumn} LIKE '%container shut down%' THEN 'Sandbox Connection'
-  WHEN ${errorMessageColumn} ILIKE '%rate limit%' OR ${anyHttpStatus(429)} THEN 'Rate Limited'
-  WHEN ${errorMessageColumn} LIKE '%timeout%' OR ${errorMessageColumn} LIKE '%Timeout%' OR ${errorMessageColumn} LIKE '%ETIMEDOUT%' OR ${errorMessageColumn} LIKE '%timed out%' THEN 'Timeout'
-  WHEN ${errorMessageColumn} LIKE '%context window%' OR ${errorMessageColumn} LIKE '%token limit%' OR ${errorMessageColumn} LIKE '%too large%' OR ${errorMessageColumn} LIKE '%maximum context length%' THEN 'Context Window Exceeded'
-  WHEN ${errorMessageColumn} ILIKE '%authentication%' OR ${errorMessageColumn} ILIKE '%permission%' OR ${anyHttpStatus(401, 403)} THEN 'Auth / Permission Error'
-  WHEN ${errorMessageColumn} ILIKE '%not found%' OR ${anyHttpStatus(404)} THEN 'Not Found'
-  WHEN ${errorMessageColumn} ILIKE '%internal server%' OR ${anyHttpStatus(500, 502, 503)} THEN 'Upstream Server Error'
-  WHEN ${errorMessageColumn} LIKE '%ECONNREFUSED%' OR ${errorMessageColumn} LIKE '%ECONNRESET%' OR ${errorMessageColumn} LIKE '%socket hang up%' OR ${errorMessageColumn} LIKE '%network%' THEN 'Network Error'
-  WHEN ${errorMessageColumn} LIKE '%parse%' OR ${errorMessageColumn} LIKE '%JSON%' OR ${errorMessageColumn} LIKE '%unexpected token%' THEN 'Parse Error'
-  WHEN ${errorMessageColumn} LIKE '%could not be delivered%' THEN 'Delivery Failure'
-  WHEN ${errorMessageColumn} LIKE '%repository_not_installed%' OR ${errorMessageColumn} LIKE '%app installation required%' THEN 'Action Required'
+  WHEN ${errorMessageColumn} LIKE '%sandbox storage full%' OR ${errorMessageColumn} LIKE '%admission rejected%' OR ${errorMessageColumn} LIKE '%storage full%' THEN ${literal(CODE_REVIEW_FALLBACK_ERROR_CATEGORIES.sandboxCapacity)}
+  WHEN ${errorMessageColumn} LIKE '%connect to the sandbox%' OR ${errorMessageColumn} LIKE '%Sandbox connection failed%' OR ${errorMessageColumn} LIKE '%container shut down%' THEN ${literal(CODE_REVIEW_FALLBACK_ERROR_CATEGORIES.sandboxConnection)}
+  WHEN ${errorMessageColumn} ILIKE '%rate limit%' OR ${anyHttpStatus(429)} THEN ${literal(CODE_REVIEW_FALLBACK_ERROR_CATEGORIES.rateLimited)}
+  WHEN ${errorMessageColumn} LIKE '%timeout%' OR ${errorMessageColumn} LIKE '%Timeout%' OR ${errorMessageColumn} LIKE '%ETIMEDOUT%' OR ${errorMessageColumn} LIKE '%timed out%' THEN ${literal(CODE_REVIEW_FALLBACK_ERROR_CATEGORIES.timeout)}
+  WHEN ${errorMessageColumn} LIKE '%context window%' OR ${errorMessageColumn} LIKE '%token limit%' OR ${errorMessageColumn} LIKE '%too large%' OR ${errorMessageColumn} LIKE '%maximum context length%' THEN ${literal(CODE_REVIEW_FALLBACK_ERROR_CATEGORIES.contextWindowExceeded)}
+  WHEN ${errorMessageColumn} ILIKE '%authentication%' OR ${errorMessageColumn} ILIKE '%permission%' OR ${anyHttpStatus(401, 403)} THEN ${literal(CODE_REVIEW_FALLBACK_ERROR_CATEGORIES.authPermissionError)}
+  WHEN ${errorMessageColumn} ILIKE '%not found%' OR ${anyHttpStatus(404)} THEN ${literal(CODE_REVIEW_FALLBACK_ERROR_CATEGORIES.notFound)}
+  WHEN ${errorMessageColumn} ILIKE '%internal server%' OR ${anyHttpStatus(500, 502, 503)} THEN ${literal(CODE_REVIEW_FALLBACK_ERROR_CATEGORIES.upstreamServerError)}
+  WHEN ${errorMessageColumn} LIKE '%ECONNREFUSED%' OR ${errorMessageColumn} LIKE '%ECONNRESET%' OR ${errorMessageColumn} LIKE '%socket hang up%' OR ${errorMessageColumn} LIKE '%network%' THEN ${literal(CODE_REVIEW_FALLBACK_ERROR_CATEGORIES.networkError)}
+  WHEN ${errorMessageColumn} LIKE '%parse%' OR ${errorMessageColumn} LIKE '%JSON%' OR ${errorMessageColumn} LIKE '%unexpected token%' THEN ${literal(CODE_REVIEW_FALLBACK_ERROR_CATEGORIES.parseError)}
+  WHEN ${errorMessageColumn} LIKE '%could not be delivered%' THEN ${literal(CODE_REVIEW_FALLBACK_ERROR_CATEGORIES.deliveryFailure)}
+  WHEN ${errorMessageColumn} LIKE '%repository_not_installed%' OR ${errorMessageColumn} LIKE '%app installation required%' THEN ${literal(CODE_REVIEW_FALLBACK_ERROR_CATEGORIES.actionRequired)}
   -- Deliberately last: these two are generic buckets, not causes, and the
   -- patterns above refine them into the specific cause. 'sandbox_error' is the
   -- orchestrator's catch-all for a failed session start (most often Sandbox
@@ -196,10 +164,10 @@ function buildErrorCategoryExpr(terminalReasonColumn: PgColumn, errorMessageColu
   -- classified the row, so those rows carry arbitrary error text (rate limits,
   -- timeouts, upstream 5xx from the v1 interrupted-delivery path). Matching
   -- either earlier would mask the specific category.
-  WHEN ${terminalReasonColumn} = 'sandbox_error' THEN 'Sandbox Error'
-  WHEN ${terminalReasonColumn} = 'interrupted' THEN 'Interrupted'
-  WHEN ${errorMessageColumn} IS NULL THEN 'Unknown Error'
-  ELSE 'Other'
+  WHEN ${terminalReasonColumn} = 'sandbox_error' THEN ${literal(CODE_REVIEW_FALLBACK_ERROR_CATEGORIES.sandboxError)}
+  WHEN ${terminalReasonColumn} = 'interrupted' THEN ${literal(CODE_REVIEW_FALLBACK_ERROR_CATEGORIES.interrupted)}
+  WHEN ${errorMessageColumn} IS NULL THEN ${literal(CODE_REVIEW_FALLBACK_ERROR_CATEGORIES.unknownError)}
+  ELSE ${literal(CODE_REVIEW_FALLBACK_ERROR_CATEGORIES.other)}
 END`;
 }
 
@@ -218,11 +186,8 @@ const FilterSchemaShape = {
   endDate: z.string().datetime(), // ISO datetime string
   userId: z.string().min(1).optional(), // Filter by specific user
   organizationId: z.string().uuid().optional(), // Filter by specific organization
-  ownershipType: z.enum(['all', 'personal', 'organization']).optional().default('all'),
-  retryAccountingMode: z
-    .enum(['final_outcome', 'all_attempts'])
-    .optional()
-    .default('final_outcome'),
+  ownershipType: z.enum(OWNERSHIP_TYPES).optional().default('all'),
+  retryAccountingMode: z.enum(RETRY_ACCOUNTING_MODES).optional().default('final_outcome'),
 };
 
 type DateIntervalInput = {
@@ -252,8 +217,21 @@ const intervalLengthValidation = {
   path: ['endDate'],
 };
 
+const ScopeFilterSchema = z.object({
+  userId: z.string().min(1).optional(),
+  organizationId: z.string().uuid().optional(),
+  ownershipType: z.enum(OWNERSHIP_TYPES).optional().default('all'),
+});
+
 const FilterSchema = z
   .object(FilterSchemaShape)
+  .refine(hasAscendingDateInterval, intervalOrderValidation)
+  .refine(hasBoundedDateInterval, intervalLengthValidation);
+const DashboardFilterSchema = z
+  .object({
+    ...FilterSchemaShape,
+    includeQueueHealth: z.boolean().optional().default(true),
+  })
   .refine(hasAscendingDateInterval, intervalOrderValidation)
   .refine(hasBoundedDateInterval, intervalLengthValidation);
 const ErrorSessionsFilterSchema = z
@@ -262,6 +240,7 @@ const ErrorSessionsFilterSchema = z
   .refine(hasBoundedDateInterval, intervalLengthValidation);
 
 type FilterInput = z.infer<typeof FilterSchema>;
+type ScopeFilterInput = z.infer<typeof ScopeFilterSchema>;
 
 /**
  * Helper to build ownership filter conditions.
@@ -273,7 +252,7 @@ type FilterInput = z.infer<typeof FilterSchema>;
 function buildOwnershipFilter(
   userId?: string,
   organizationId?: string,
-  ownershipType?: 'all' | 'personal' | 'organization'
+  ownershipType?: OwnershipType
 ): SQL | undefined {
   const conditions: SQL[] = [];
 
@@ -302,10 +281,50 @@ const validStartedWaitCondition = sql`${cloud_agent_code_reviews.started_at} IS 
 const attemptWaitSecondsExpr = sql<number>`EXTRACT(EPOCH FROM (${cloud_agent_code_review_attempts.started_at} - ${cloud_agent_code_review_attempts.created_at}))`;
 const validAttemptStartedWaitCondition = sql`${cloud_agent_code_review_attempts.started_at} IS NOT NULL AND ${cloud_agent_code_review_attempts.started_at} >= ${cloud_agent_code_review_attempts.created_at}`;
 
+const attemptsJoinCondition = eq(
+  cloud_agent_code_review_attempts.code_review_id,
+  cloud_agent_code_reviews.id
+);
+
+function getRetryAccountingConfig(input: FilterInput) {
+  const allAttempts = isAllAttemptsMode(input.retryAccountingMode);
+  return {
+    allAttempts,
+    table: allAttempts ? cloud_agent_code_review_attempts : cloud_agent_code_reviews,
+    createdAt: allAttempts
+      ? cloud_agent_code_review_attempts.created_at
+      : cloud_agent_code_reviews.created_at,
+    errorMessageColumn: allAttempts
+      ? cloud_agent_code_review_attempts.error_message
+      : cloud_agent_code_reviews.error_message,
+    errorCategory: allAttempts ? attemptErrorCategoryExpr : errorCategoryExpr,
+    billingError: allAttempts ? isBillingAttemptError : isBillingError,
+    modelUnavailable: allAttempts ? isModelNotFoundAttempt : isModelNotFound,
+    excludeBilling: allAttempts ? excludeBillingAttemptErrors : excludeBillingErrors,
+    excludeModelUnavailable: allAttempts ? excludeModelNotFoundAttempt : excludeModelNotFound,
+    startedAt: allAttempts
+      ? cloud_agent_code_review_attempts.started_at
+      : cloud_agent_code_reviews.started_at,
+    completedAt: allAttempts
+      ? cloud_agent_code_review_attempts.completed_at
+      : cloud_agent_code_reviews.completed_at,
+    waitCondition: allAttempts ? validAttemptStartedWaitCondition : validStartedWaitCondition,
+    waitSeconds: allAttempts ? attemptWaitSecondsExpr : waitSecondsExpr,
+    sessionId: allAttempts
+      ? cloud_agent_code_review_attempts.session_id
+      : cloud_agent_code_reviews.session_id,
+    cliSessionId: allAttempts
+      ? cloud_agent_code_review_attempts.cli_session_id
+      : cloud_agent_code_reviews.cli_session_id,
+    attemptId: allAttempts ? cloud_agent_code_review_attempts.id : sql<string | null>`NULL`,
+    attemptNumber: allAttempts
+      ? cloud_agent_code_review_attempts.attempt_number
+      : sql<number | null>`NULL`,
+  };
+}
+
 function accountingCreatedAt(input: FilterInput) {
-  return input.retryAccountingMode === 'all_attempts'
-    ? cloud_agent_code_review_attempts.created_at
-    : cloud_agent_code_reviews.created_at;
+  return getRetryAccountingConfig(input).createdAt;
 }
 
 function accountingDayExpr(input: FilterInput): SQL {
@@ -327,118 +346,536 @@ function buildBaseConditions(input: FilterInput): SQL[] {
   return conditions;
 }
 
-export const adminCodeReviewsRouter = createTRPCRouter({
-  getQueueHealthStats: adminProcedure.input(FilterSchema).query(async ({ input }) => {
-    const ownershipFilter = buildOwnershipFilter(
-      input.userId,
-      input.organizationId,
-      input.ownershipType
-    );
-    const staleQueuedCutoff = staleQueuedCodeReviewCutoffSql();
-    const staleRunningCutoff = staleRunningCodeReviewCutoffSql();
-    const waitingOwnerCondition = reconsiderableCodeReviewWorkCondition(staleQueuedCutoff);
-    const liveQueueCondition = sql`(
-      ${waitingOwnerCondition}
-      OR (
-        ${cloud_agent_code_reviews.status} = 'running'
-        AND COALESCE(
-          ${cloud_agent_code_reviews.started_at},
-          ${cloud_agent_code_reviews.updated_at},
-          ${cloud_agent_code_reviews.created_at}
-        ) < ${staleRunningCutoff}
-      )
-    )`;
+type DashboardOverviewStats = {
+  total_reviews: number;
+  completed_count: number;
+  failed_count: number;
+  cancelled_count: number;
+  interrupted_count: number;
+  in_progress_count: number;
+  avg_duration_seconds: number;
+  wait_started_count: number;
+  avg_wait_seconds: number;
+  p95_wait_seconds: number;
+  p99_wait_seconds: number;
+  max_wait_seconds: number;
+  within_5m_wait_count: number;
+  billing_error_count: number;
+};
 
-    const query = db
-      .select({
-        pending_review_count: sql<number>`COUNT(*) FILTER (WHERE ${cloud_agent_code_reviews.status} = 'pending')`,
-        pending_over_five_minutes_count: sql<number>`COUNT(*) FILTER (
+type DashboardAggregateRow = DashboardOverviewStats & {
+  day: string | null;
+  ownership_type: 'personal' | 'organization' | null;
+  wait_p50_seconds: number;
+  perf_avg_seconds: number;
+  perf_p50_seconds: number;
+  perf_p90_seconds: number;
+  perf_count: number;
+};
+
+const EMPTY_DASHBOARD_OVERVIEW: DashboardOverviewStats = {
+  total_reviews: 0,
+  completed_count: 0,
+  failed_count: 0,
+  cancelled_count: 0,
+  interrupted_count: 0,
+  in_progress_count: 0,
+  avg_duration_seconds: 0,
+  wait_started_count: 0,
+  avg_wait_seconds: 0,
+  p95_wait_seconds: 0,
+  p99_wait_seconds: 0,
+  max_wait_seconds: 0,
+  within_5m_wait_count: 0,
+  billing_error_count: 0,
+};
+
+function mapOverviewStats(
+  input: FilterInput,
+  stats: DashboardOverviewStats
+): CodeReviewOverviewStats {
+  const total = Number(stats.total_reviews) || 0;
+  const completedCount = Number(stats.completed_count) || 0;
+  const failedCount = Number(stats.failed_count) || 0;
+  const cancelledCount = Number(stats.cancelled_count) || 0;
+  const interruptedCount = Number(stats.interrupted_count) || 0;
+  const inProgressCount = Number(stats.in_progress_count) || 0;
+  const billingErrorCount = Number(stats.billing_error_count) || 0;
+  const waitStartedCount = Number(stats.wait_started_count) || 0;
+  const withinFiveMinuteWaitCount = Number(stats.within_5m_wait_count) || 0;
+
+  const terminalCount =
+    completedCount + failedCount + interruptedCount + cancelledCount + billingErrorCount;
+
+  return {
+    totalReviews: total,
+    retryAccountingMode: input.retryAccountingMode,
+    completedCount,
+    failedCount,
+    cancelledCount,
+    interruptedCount,
+    inProgressCount,
+    billingErrorCount,
+    billingRate: terminalCount > 0 ? (billingErrorCount / terminalCount) * 100 : 0,
+    successRate: terminalCount > 0 ? (completedCount / terminalCount) * 100 : 0,
+    failureRate: terminalCount > 0 ? ((failedCount + interruptedCount) / terminalCount) * 100 : 0,
+    cancelledRate: terminalCount > 0 ? (cancelledCount / terminalCount) * 100 : 0,
+    avgDurationSeconds: Number(stats.avg_duration_seconds) || 0,
+    waitStartedCount,
+    avgWaitSeconds: Number(stats.avg_wait_seconds) || 0,
+    p95WaitSeconds: Number(stats.p95_wait_seconds) || 0,
+    p99WaitSeconds: Number(stats.p99_wait_seconds) || 0,
+    maxWaitSeconds: Number(stats.max_wait_seconds) || 0,
+    waitWithinFiveMinuteRate:
+      waitStartedCount > 0 ? (withinFiveMinuteWaitCount / waitStartedCount) * 100 : 0,
+  };
+}
+
+async function getDashboardAggregateData(input: FilterInput) {
+  const config = getRetryAccountingConfig(input);
+  const conditions = buildBaseConditions(input);
+  const dayExpr = accountingDayExpr(input);
+  const {
+    table: statusTable,
+    billingError,
+    excludeBilling,
+    excludeModelUnavailable,
+    modelUnavailable,
+    startedAt: durationStartedAt,
+    completedAt: durationCompletedAt,
+    waitCondition,
+    waitSeconds,
+    createdAt: waitCreatedAt,
+    startedAt: waitStartedAt,
+  } = config;
+
+  const durationExpr = sql`EXTRACT(EPOCH FROM (${durationCompletedAt}::timestamp - ${durationStartedAt}::timestamp))`;
+  const performanceCondition = sql`${statusTable.status} = 'completed' AND ${durationCompletedAt} IS NOT NULL AND ${durationStartedAt} IS NOT NULL`;
+  const groupingSets = sql`GROUPING SETS ((${dayExpr}), (${dayExpr}, ${ownershipTypeExpr}), (${ownershipTypeExpr}), ())`;
+
+  const query = db
+    .select({
+      day: sql<string | null>`${dayExpr}::date::text`,
+      ownership_type: sql<'personal' | 'organization' | null>`${ownershipTypeExpr}`,
+      total_reviews: sql<number>`COUNT(*)`,
+      completed_count: sql<number>`COUNT(*) FILTER (WHERE ${statusTable.status} = 'completed')`,
+      failed_count: sql<number>`COUNT(*) FILTER (WHERE ${statusTable.status} = 'failed' AND ${excludeBilling} AND ${excludeModelUnavailable})`,
+      cancelled_count: sql<number>`COUNT(*) FILTER (WHERE ${statusTable.status} = 'cancelled' OR (${statusTable.status} = 'failed' AND ${modelUnavailable}))`,
+      interrupted_count: sql<number>`COUNT(*) FILTER (WHERE ${statusTable.status} = 'interrupted')`,
+      in_progress_count: sql<number>`COUNT(*) FILTER (WHERE ${statusTable.status} IN (${nonTerminalCodeReviewStatusListSql()}))`,
+      avg_duration_seconds: sql<number>`AVG(${durationExpr}) FILTER (WHERE ${durationCompletedAt} IS NOT NULL AND ${durationStartedAt} IS NOT NULL AND COALESCE(${statusTable.terminal_reason}, '') <> 'abandoned')`,
+      wait_started_count: sql<number>`COUNT(*) FILTER (WHERE ${waitCondition})`,
+      avg_wait_seconds: sql<number>`AVG(${waitSeconds}) FILTER (WHERE ${waitCondition})`,
+      p95_wait_seconds: sql<number>`percentile_cont(0.95) WITHIN GROUP (ORDER BY ${waitSeconds}) FILTER (WHERE ${waitCondition})`,
+      p99_wait_seconds: sql<number>`percentile_cont(0.99) WITHIN GROUP (ORDER BY ${waitSeconds}) FILTER (WHERE ${waitCondition})`,
+      max_wait_seconds: sql<number>`MAX(${waitSeconds}) FILTER (WHERE ${waitCondition})`,
+      within_5m_wait_count: sql<number>`COUNT(*) FILTER (WHERE ${waitCondition} AND ${waitStartedAt} <= ${waitCreatedAt} + INTERVAL '5 minutes')`,
+      billing_error_count: sql<number>`COUNT(*) FILTER (WHERE ${statusTable.status} = 'failed' AND ${billingError})`,
+      wait_p50_seconds: sql<number>`percentile_cont(0.5) WITHIN GROUP (ORDER BY ${waitSeconds}) FILTER (WHERE ${waitCondition})`,
+      perf_avg_seconds: sql<number>`AVG(${durationExpr}) FILTER (WHERE ${performanceCondition})`,
+      perf_p50_seconds: sql<number>`percentile_cont(0.5) WITHIN GROUP (ORDER BY ${durationExpr}) FILTER (WHERE ${performanceCondition})`,
+      perf_p90_seconds: sql<number>`percentile_cont(0.9) WITHIN GROUP (ORDER BY ${durationExpr}) FILTER (WHERE ${performanceCondition})`,
+      perf_count: sql<number>`COUNT(*) FILTER (WHERE ${performanceCondition})`,
+    })
+    .from(cloud_agent_code_reviews);
+
+  const rows: DashboardAggregateRow[] = config.allAttempts
+    ? await query
+        .innerJoin(cloud_agent_code_review_attempts, attemptsJoinCondition)
+        .where(and(...conditions))
+        .groupBy(groupingSets)
+    : await query.where(and(...conditions)).groupBy(groupingSets);
+
+  const overviewRow = rows.find(row => row.day === null && row.ownership_type === null);
+  const overview = mapOverviewStats(input, overviewRow ?? EMPTY_DASHBOARD_OVERVIEW);
+
+  const dayRows = rows
+    .filter(row => row.day !== null && row.ownership_type === null)
+    .sort((a, b) => String(a.day).localeCompare(String(b.day)));
+
+  const daily = dayRows.map(row => ({
+    day: row.day as string,
+    total: Number(row.total_reviews) || 0,
+    completed: Number(row.completed_count) || 0,
+    failed: Number(row.failed_count) || 0,
+    cancelled: Number(row.cancelled_count) || 0,
+    interrupted: Number(row.interrupted_count) || 0,
+    inProgress: Number(row.in_progress_count) || 0,
+    billingErrors: Number(row.billing_error_count) || 0,
+  }));
+
+  const performance = dayRows
+    .filter(row => (Number(row.perf_count) || 0) > 0)
+    .map(row => ({
+      day: row.day as string,
+      avgSeconds: Number(row.perf_avg_seconds) || 0,
+      p50Seconds: Number(row.perf_p50_seconds) || 0,
+      p90Seconds: Number(row.perf_p90_seconds) || 0,
+      count: Number(row.perf_count) || 0,
+    }));
+
+  const waitTime = rows
+    .filter(
+      row =>
+        row.day !== null && row.ownership_type !== null && (Number(row.wait_started_count) || 0) > 0
+    )
+    .sort((a, b) => {
+      const dayCompare = String(a.day).localeCompare(String(b.day));
+      if (dayCompare !== 0) return dayCompare;
+      return String(a.ownership_type).localeCompare(String(b.ownership_type));
+    })
+    .map(row => ({
+      day: row.day as string,
+      ownershipType: row.ownership_type as 'personal' | 'organization',
+      avgSeconds: Number(row.avg_wait_seconds) || 0,
+      p50Seconds: Number(row.wait_p50_seconds) || 0,
+      p95Seconds: Number(row.p95_wait_seconds) || 0,
+      count: Number(row.wait_started_count) || 0,
+    }));
+
+  const ownershipBreakdown = rows
+    .filter(row => row.day === null && row.ownership_type !== null)
+    .sort((a, b) => String(a.ownership_type).localeCompare(String(b.ownership_type)))
+    .map(row => ({
+      type: row.ownership_type as 'personal' | 'organization',
+      count: Number(row.total_reviews) || 0,
+      completed: Number(row.completed_count) || 0,
+      failed: Number(row.failed_count) || 0,
+      waitStartedCount: Number(row.wait_started_count) || 0,
+      avgWaitSeconds: Number(row.avg_wait_seconds) || 0,
+      p95WaitSeconds: Number(row.p95_wait_seconds) || 0,
+    }));
+
+  return { overview, daily, performance, waitTime, ownershipBreakdown };
+}
+
+async function getQueueHealthStatsData(
+  input: ScopeFilterInput
+): Promise<CodeReviewQueueHealthData> {
+  const ownershipFilter = buildOwnershipFilter(
+    input.userId,
+    input.organizationId,
+    input.ownershipType
+  );
+  const staleQueuedCutoff = staleQueuedCodeReviewCutoffSql();
+  const staleRunningCutoff = staleRunningCodeReviewCutoffSql();
+  const waitingOwnerCondition = reconsiderableCodeReviewWorkCondition(staleQueuedCutoff);
+  const liveQueueCondition = sql`(
+    ${waitingOwnerCondition}
+    OR (
+      ${cloud_agent_code_reviews.status} = 'running'
+      AND COALESCE(
+        ${cloud_agent_code_reviews.started_at},
+        ${cloud_agent_code_reviews.updated_at},
+        ${cloud_agent_code_reviews.created_at}
+      ) < ${staleRunningCutoff}
+    )
+  )`;
+
+  const query = db
+    .select({
+      pending_review_count: sql<number>`COUNT(*) FILTER (WHERE ${cloud_agent_code_reviews.status} = 'pending')`,
+      pending_over_five_minutes_count: sql<number>`COUNT(*) FILTER (
+        WHERE ${cloud_agent_code_reviews.status} = 'pending'
+          AND ${cloud_agent_code_reviews.created_at} < ${staleQueuedCutoff}
+      )`,
+      oldest_pending_age_seconds: sql<number>`COALESCE(
+        MAX(EXTRACT(EPOCH FROM (now() - ${cloud_agent_code_reviews.created_at}))) FILTER (
           WHERE ${cloud_agent_code_reviews.status} = 'pending'
-            AND ${cloud_agent_code_reviews.created_at} < ${staleQueuedCutoff}
-        )`,
-        oldest_pending_age_seconds: sql<number>`COALESCE(
-          MAX(EXTRACT(EPOCH FROM (now() - ${cloud_agent_code_reviews.created_at}))) FILTER (
-            WHERE ${cloud_agent_code_reviews.status} = 'pending'
-          ),
-          0
-        )`,
-        stale_queued_claim_count: sql<number>`COUNT(*) FILTER (
-          WHERE ${cloud_agent_code_reviews.status} = 'queued'
-            AND ${cloud_agent_code_reviews.updated_at} < ${staleQueuedCutoff}
-        )`,
-        running_over_ninety_minutes_count: sql<number>`COUNT(*) FILTER (
-          WHERE ${cloud_agent_code_reviews.status} = 'running'
-            AND COALESCE(
-              ${cloud_agent_code_reviews.started_at},
-              ${cloud_agent_code_reviews.updated_at},
-              ${cloud_agent_code_reviews.created_at}
-            ) < ${staleRunningCutoff}
-        )`,
-        owners_with_waiting_reviews_count: sql<number>`COUNT(DISTINCT CASE
-          WHEN ${cloud_agent_code_reviews.owned_by_organization_id} IS NOT NULL
-            THEN CONCAT('org:', ${cloud_agent_code_reviews.owned_by_organization_id}::text)
-          ELSE CONCAT('user:', ${cloud_agent_code_reviews.owned_by_user_id})
-        END) FILTER (WHERE ${waitingOwnerCondition})`,
-      })
-      .from(cloud_agent_code_reviews);
+        ),
+        0
+      )`,
+      stale_queued_claim_count: sql<number>`COUNT(*) FILTER (
+        WHERE ${cloud_agent_code_reviews.status} = 'queued'
+          AND ${cloud_agent_code_reviews.updated_at} < ${staleQueuedCutoff}
+      )`,
+      running_over_ninety_minutes_count: sql<number>`COUNT(*) FILTER (
+        WHERE ${cloud_agent_code_reviews.status} = 'running'
+          AND COALESCE(
+            ${cloud_agent_code_reviews.started_at},
+            ${cloud_agent_code_reviews.updated_at},
+            ${cloud_agent_code_reviews.created_at}
+          ) < ${staleRunningCutoff}
+      )`,
+      owners_with_waiting_reviews_count: sql<number>`COUNT(DISTINCT CASE
+        WHEN ${cloud_agent_code_reviews.owned_by_organization_id} IS NOT NULL
+          THEN CONCAT('org:', ${cloud_agent_code_reviews.owned_by_organization_id}::text)
+        ELSE CONCAT('user:', ${cloud_agent_code_reviews.owned_by_user_id})
+      END) FILTER (WHERE ${waitingOwnerCondition})`,
+    })
+    .from(cloud_agent_code_reviews);
 
-    const queueHealthCondition = ownershipFilter
-      ? and(liveQueueCondition, ownershipFilter)
-      : liveQueueCondition;
-    const result = await query.where(queueHealthCondition);
-    const stats = result[0];
+  const queueHealthCondition = ownershipFilter
+    ? and(liveQueueCondition, ownershipFilter)
+    : liveQueueCondition;
+  const result = await query.where(queueHealthCondition);
+  const stats = result[0];
 
-    return {
-      pendingReviewCount: Number(stats?.pending_review_count) || 0,
-      pendingOverFiveMinutesCount: Number(stats?.pending_over_five_minutes_count) || 0,
-      oldestPendingAgeSeconds: Number(stats?.oldest_pending_age_seconds) || 0,
-      staleQueuedClaimCount: Number(stats?.stale_queued_claim_count) || 0,
-      runningOverNinetyMinutesCount: Number(stats?.running_over_ninety_minutes_count) || 0,
-      ownersWithWaitingReviewsCount: Number(stats?.owners_with_waiting_reviews_count) || 0,
-    };
+  return {
+    pendingReviewCount: Number(stats?.pending_review_count) || 0,
+    pendingOverFiveMinutesCount: Number(stats?.pending_over_five_minutes_count) || 0,
+    oldestPendingAgeSeconds: Number(stats?.oldest_pending_age_seconds) || 0,
+    staleQueuedClaimCount: Number(stats?.stale_queued_claim_count) || 0,
+    runningOverNinetyMinutesCount: Number(stats?.running_over_ninety_minutes_count) || 0,
+    ownersWithWaitingReviewsCount: Number(stats?.owners_with_waiting_reviews_count) || 0,
+  };
+}
+
+async function getCancellationAnalysisData(input: FilterInput) {
+  const config = getRetryAccountingConfig(input);
+  const { createdAt, table: statusTable, modelUnavailable } = config;
+
+  const conditions = [
+    sql`(${statusTable.status} = 'cancelled' OR (${statusTable.status} = 'failed' AND ${modelUnavailable}))`,
+    ...buildBaseConditions(input),
+  ] as SQL[];
+
+  const cancellationReasonExpr = sql<string>`CASE
+    WHEN ${statusTable.terminal_reason} = 'model_not_found' OR ${statusTable.error_message} ILIKE '%model not found%' THEN 'Model no longer available'
+    WHEN ${statusTable.terminal_reason} = 'superseded' OR ${statusTable.error_message} ILIKE '%superseded%' THEN 'Superseded by new commit'
+    WHEN ${statusTable.error_message} ILIKE '%stream timeout%' THEN 'Stream timeout'
+    WHEN ${statusTable.terminal_reason} = 'user_cancelled' OR ${statusTable.error_message} ILIKE '%cancelled%' OR ${statusTable.error_message} ILIKE '%canceled%' THEN 'Explicitly cancelled'
+    WHEN ${statusTable.error_message} ILIKE '%killed%' OR ${statusTable.error_message} ILIKE '%sigkill%' OR ${statusTable.error_message} ILIKE '%sigterm%' THEN 'Process killed'
+    WHEN ${statusTable.terminal_reason} = 'interrupted' OR ${statusTable.error_message} ILIKE '%interrupted%' THEN 'User interrupted'
+    WHEN ${statusTable.error_message} IS NULL THEN 'No reason provided'
+    ELSE 'Other'
+  END`;
+
+  const query = db
+    .select({
+      reason: cancellationReasonExpr,
+      count: sql<number>`COUNT(*)`,
+      first_occurrence: sql<string>`MIN(${createdAt})::text`,
+      last_occurrence: sql<string>`MAX(${createdAt})::text`,
+    })
+    .from(cloud_agent_code_reviews);
+
+  const reasons = config.allAttempts
+    ? await query
+        .innerJoin(cloud_agent_code_review_attempts, attemptsJoinCondition)
+        .where(and(...conditions))
+        .groupBy(cancellationReasonExpr)
+        .orderBy(desc(sql`COUNT(*)`))
+    : await query
+        .where(and(...conditions))
+        .groupBy(cancellationReasonExpr)
+        .orderBy(desc(sql`COUNT(*)`));
+
+  return reasons.map(row => ({
+    reason: row.reason,
+    count: Number(row.count) || 0,
+    firstOccurrence: row.first_occurrence,
+    lastOccurrence: row.last_occurrence,
+  }));
+}
+
+async function getErrorAnalysisData(input: FilterInput): Promise<CodeReviewErrorAnalysisData> {
+  const config = getRetryAccountingConfig(input);
+  const {
+    createdAt,
+    table: statusTable,
+    errorCategory,
+    errorMessageColumn,
+    excludeBilling,
+    excludeModelUnavailable,
+  } = config;
+
+  const conditions = [
+    eq(statusTable.status, 'failed'),
+    excludeBilling,
+    excludeModelUnavailable,
+    ...buildBaseConditions(input),
+  ] as SQL[];
+
+  const rawSubstring = sql`SUBSTRING(${errorMessageColumn} FROM 1 FOR 200)`;
+  // Aggregate once over failed rows, then roll up categories and cut off the
+  // top details inside PostgreSQL. Keeping the detail LIMIT in SQL bounds the
+  // result set even when messages carry dynamic IDs, and computing category
+  // MIN/MAX over native timestamptz values avoids lexicographic ordering bugs
+  // when the session timezone changes UTC offset across DST.
+  const { rows } = await db.execute<{
+    kind: 'category' | 'detail';
+    error_type: string | null;
+    category: string;
+    count: string;
+    first_occurrence: string;
+    last_occurrence: string;
+  }>(sql`
+    WITH grouped AS MATERIALIZED (
+      SELECT
+        COALESCE(${rawSubstring}, 'Unknown Error') AS error_type,
+        ${errorCategory} AS category,
+        COUNT(*) AS error_count,
+        MIN(${createdAt}) AS first_occurrence,
+        MAX(${createdAt}) AS last_occurrence
+      FROM ${cloud_agent_code_reviews}
+      ${
+        config.allAttempts
+          ? sql`INNER JOIN ${cloud_agent_code_review_attempts}
+              ON ${cloud_agent_code_review_attempts.code_review_id} = ${cloud_agent_code_reviews.id}`
+          : sql``
+      }
+      WHERE ${and(...conditions)}
+      GROUP BY ${rawSubstring}, ${errorCategory}
+    ),
+    categories AS (
+      SELECT
+        NULL::text AS error_type,
+        category,
+        SUM(error_count)::bigint AS error_count,
+        MIN(first_occurrence) AS first_occurrence,
+        MAX(last_occurrence) AS last_occurrence
+      FROM grouped
+      GROUP BY category
+    ),
+    top_details AS (
+      SELECT error_type, category, error_count, first_occurrence, last_occurrence
+      FROM grouped
+      ORDER BY error_count DESC, error_type ASC, category ASC
+      LIMIT 50
+    )
+    SELECT
+      'category'::text AS kind,
+      error_type,
+      category,
+      error_count AS count,
+      first_occurrence::text,
+      last_occurrence::text
+    FROM categories
+    UNION ALL
+    SELECT
+      'detail'::text AS kind,
+      error_type,
+      category,
+      error_count AS count,
+      first_occurrence::text,
+      last_occurrence::text
+    FROM top_details
+    ORDER BY kind ASC, count DESC, error_type ASC NULLS FIRST, category ASC
+  `);
+
+  const categories = rows
+    .filter(row => row.kind === 'category')
+    .map(row => ({
+      category: row.category as CodeReviewErrorCategory,
+      count: Number(row.count) || 0,
+      firstOccurrence: row.first_occurrence,
+      lastOccurrence: row.last_occurrence,
+    }))
+    .sort((a, b) => b.count - a.count);
+
+  const details = rows
+    .filter(row => row.kind === 'detail')
+    .map(row => ({
+      errorType: row.error_type ?? 'Unknown Error',
+      category: row.category as CodeReviewErrorCategory,
+      count: Number(row.count) || 0,
+      firstOccurrence: row.first_occurrence,
+      lastOccurrence: row.last_occurrence,
+    }))
+    .sort((a, b) => b.count - a.count);
+
+  return { categories, details };
+}
+
+async function getTopUsersData(input: FilterInput) {
+  if (input.userId) {
+    return [];
+  }
+  const config = getRetryAccountingConfig(input);
+  const baseConditions = buildBaseConditions(input);
+  const baseQuery = db
+    .select({
+      user_id: cloud_agent_code_reviews.owned_by_user_id,
+      email: kilocode_users.google_user_email,
+      name: kilocode_users.google_user_name,
+      review_count: sql<number>`COUNT(*)`,
+      completed_count: sql<number>`COUNT(*) FILTER (WHERE ${config.table.status} = 'completed')`,
+    })
+    .from(cloud_agent_code_reviews);
+  const joinedQuery = config.allAttempts
+    ? baseQuery.innerJoin(cloud_agent_code_review_attempts, attemptsJoinCondition)
+    : baseQuery;
+  const rows = await joinedQuery
+    .leftJoin(kilocode_users, eq(cloud_agent_code_reviews.owned_by_user_id, kilocode_users.id))
+    .where(and(isNotNull(cloud_agent_code_reviews.owned_by_user_id), ...baseConditions))
+    .groupBy(
+      cloud_agent_code_reviews.owned_by_user_id,
+      kilocode_users.google_user_email,
+      kilocode_users.google_user_name
+    )
+    .orderBy(desc(sql`COUNT(*)`))
+    .limit(10);
+  return rows.map(row => ({
+    userId: row.user_id,
+    email: row.email,
+    name: row.name,
+    reviewCount: Number(row.review_count) || 0,
+    completedCount: Number(row.completed_count) || 0,
+  }));
+}
+
+async function getTopOrgsData(input: FilterInput) {
+  if (input.organizationId) {
+    return [];
+  }
+  const config = getRetryAccountingConfig(input);
+  const baseConditions = buildBaseConditions(input);
+  const baseQuery = db
+    .select({
+      org_id: cloud_agent_code_reviews.owned_by_organization_id,
+      org_name: organizations.name,
+      org_plan: organizations.plan,
+      review_count: sql<number>`COUNT(*)`,
+      completed_count: sql<number>`COUNT(*) FILTER (WHERE ${config.table.status} = 'completed')`,
+    })
+    .from(cloud_agent_code_reviews);
+  const joinedQuery = config.allAttempts
+    ? baseQuery.innerJoin(cloud_agent_code_review_attempts, attemptsJoinCondition)
+    : baseQuery;
+  const rows = await joinedQuery
+    .leftJoin(
+      organizations,
+      eq(cloud_agent_code_reviews.owned_by_organization_id, organizations.id)
+    )
+    .where(and(isNotNull(cloud_agent_code_reviews.owned_by_organization_id), ...baseConditions))
+    .groupBy(
+      cloud_agent_code_reviews.owned_by_organization_id,
+      organizations.name,
+      organizations.plan
+    )
+    .orderBy(desc(sql`COUNT(*)`))
+    .limit(10);
+  return rows.map(row => ({
+    orgId: row.org_id,
+    name: row.org_name,
+    plan: row.org_plan,
+    reviewCount: Number(row.review_count) || 0,
+    completedCount: Number(row.completed_count) || 0,
+  }));
+}
+
+export const adminCodeReviewsRouter = createTRPCRouter({
+  getQueueHealthStats: adminProcedure.input(ScopeFilterSchema).query(async ({ input }) => {
+    return getQueueHealthStatsData(input);
   }),
 
-  // Get overview KPIs
   getOverviewStats: adminProcedure.input(FilterSchema).query(async ({ input }) => {
+    const config = getRetryAccountingConfig(input);
     const conditions = buildBaseConditions(input);
-    const statusTable =
-      input.retryAccountingMode === 'all_attempts'
-        ? cloud_agent_code_review_attempts
-        : cloud_agent_code_reviews;
-    const billingError =
-      input.retryAccountingMode === 'all_attempts' ? isBillingAttemptError : isBillingError;
-    const excludeBilling =
-      input.retryAccountingMode === 'all_attempts'
-        ? excludeBillingAttemptErrors
-        : excludeBillingErrors;
-    const excludeModelUnavailable =
-      input.retryAccountingMode === 'all_attempts'
-        ? excludeModelNotFoundAttempt
-        : excludeModelNotFound;
-    const modelUnavailable =
-      input.retryAccountingMode === 'all_attempts' ? isModelNotFoundAttempt : isModelNotFound;
-    const durationStartedAt =
-      input.retryAccountingMode === 'all_attempts'
-        ? cloud_agent_code_review_attempts.started_at
-        : cloud_agent_code_reviews.started_at;
-    const durationCompletedAt =
-      input.retryAccountingMode === 'all_attempts'
-        ? cloud_agent_code_review_attempts.completed_at
-        : cloud_agent_code_reviews.completed_at;
-    const waitCondition =
-      input.retryAccountingMode === 'all_attempts'
-        ? validAttemptStartedWaitCondition
-        : validStartedWaitCondition;
-    const waitSeconds =
-      input.retryAccountingMode === 'all_attempts' ? attemptWaitSecondsExpr : waitSecondsExpr;
-    const waitCreatedAt =
-      input.retryAccountingMode === 'all_attempts'
-        ? cloud_agent_code_review_attempts.created_at
-        : cloud_agent_code_reviews.created_at;
-    const waitStartedAt =
-      input.retryAccountingMode === 'all_attempts'
-        ? cloud_agent_code_review_attempts.started_at
-        : cloud_agent_code_reviews.started_at;
+    const {
+      table: statusTable,
+      billingError,
+      excludeBilling,
+      excludeModelUnavailable,
+      modelUnavailable,
+      startedAt: durationStartedAt,
+      completedAt: durationCompletedAt,
+      waitCondition,
+      waitSeconds,
+      createdAt: waitCreatedAt,
+      startedAt: waitStartedAt,
+    } = config;
 
     const query = db
       .select({
@@ -464,15 +901,11 @@ export const adminCodeReviewsRouter = createTRPCRouter({
       })
       .from(cloud_agent_code_reviews);
 
-    const result =
-      input.retryAccountingMode === 'all_attempts'
-        ? await query
-            .innerJoin(
-              cloud_agent_code_review_attempts,
-              eq(cloud_agent_code_review_attempts.code_review_id, cloud_agent_code_reviews.id)
-            )
-            .where(and(...conditions))
-        : await query.where(and(...conditions));
+    const result = config.allAttempts
+      ? await query
+          .innerJoin(cloud_agent_code_review_attempts, attemptsJoinCondition)
+          .where(and(...conditions))
+      : await query.where(and(...conditions));
 
     const stats = result[0];
     const total = Number(stats.total_reviews) || 0;
@@ -501,11 +934,8 @@ export const adminCodeReviewsRouter = createTRPCRouter({
       inProgressCount,
       billingErrorCount,
       billingRate: terminalCount > 0 ? (billingErrorCount / terminalCount) * 100 : 0,
-      // Success rate = completed / terminal states
       successRate: terminalCount > 0 ? (completedCount / terminalCount) * 100 : 0,
-      // Failure rate = (failed + interrupted) / terminal states
       failureRate: terminalCount > 0 ? ((failedCount + interruptedCount) / terminalCount) * 100 : 0,
-      // Cancelled rate = cancelled / terminal states (the remainder to reach 100%)
       cancelledRate: terminalCount > 0 ? (cancelledCount / terminalCount) * 100 : 0,
       avgDurationSeconds: Number(stats.avg_duration_seconds) || 0,
       waitStartedCount,
@@ -518,33 +948,23 @@ export const adminCodeReviewsRouter = createTRPCRouter({
     };
   }),
 
-  // Get daily time series data
   getDailyStats: adminProcedure.input(FilterSchema).query(async ({ input }) => {
+    const config = getRetryAccountingConfig(input);
     const conditions = buildBaseConditions(input);
     const dayExpr = accountingDayExpr(input);
-    const statusTable =
-      input.retryAccountingMode === 'all_attempts'
-        ? cloud_agent_code_review_attempts
-        : cloud_agent_code_reviews;
-    const billingError =
-      input.retryAccountingMode === 'all_attempts' ? isBillingAttemptError : isBillingError;
-    const excludeBilling =
-      input.retryAccountingMode === 'all_attempts'
-        ? excludeBillingAttemptErrors
-        : excludeBillingErrors;
-    const excludeModelUnavailable =
-      input.retryAccountingMode === 'all_attempts'
-        ? excludeModelNotFoundAttempt
-        : excludeModelNotFound;
-    const modelUnavailable =
-      input.retryAccountingMode === 'all_attempts' ? isModelNotFoundAttempt : isModelNotFound;
+    const {
+      table: statusTable,
+      billingError,
+      excludeBilling,
+      excludeModelUnavailable,
+      modelUnavailable,
+    } = config;
 
     const query = db
       .select({
         day: sql<string>`${dayExpr}::date::text`,
         total: sql<number>`COUNT(*)`,
         completed: sql<number>`COUNT(*) FILTER (WHERE ${statusTable.status} = 'completed')`,
-        // Exclude billing errors from system failure count
         failed: sql<number>`COUNT(*) FILTER (WHERE ${statusTable.status} = 'failed' AND ${excludeBilling} AND ${excludeModelUnavailable})`,
         cancelled: sql<number>`COUNT(*) FILTER (WHERE ${statusTable.status} = 'cancelled' OR (${statusTable.status} = 'failed' AND ${modelUnavailable}))`,
         interrupted: sql<number>`COUNT(*) FILTER (WHERE ${statusTable.status} = 'interrupted')`,
@@ -553,20 +973,16 @@ export const adminCodeReviewsRouter = createTRPCRouter({
       })
       .from(cloud_agent_code_reviews);
 
-    const result =
-      input.retryAccountingMode === 'all_attempts'
-        ? await query
-            .innerJoin(
-              cloud_agent_code_review_attempts,
-              eq(cloud_agent_code_review_attempts.code_review_id, cloud_agent_code_reviews.id)
-            )
-            .where(and(...conditions))
-            .groupBy(dayExpr)
-            .orderBy(dayExpr)
-        : await query
-            .where(and(...conditions))
-            .groupBy(dayExpr)
-            .orderBy(dayExpr);
+    const result = config.allAttempts
+      ? await query
+          .innerJoin(cloud_agent_code_review_attempts, attemptsJoinCondition)
+          .where(and(...conditions))
+          .groupBy(dayExpr)
+          .orderBy(dayExpr)
+      : await query
+          .where(and(...conditions))
+          .groupBy(dayExpr)
+          .orderBy(dayExpr);
 
     return result.map(row => ({
       day: row.day,
@@ -580,16 +996,9 @@ export const adminCodeReviewsRouter = createTRPCRouter({
     }));
   }),
 
-  // Get cancellation reasons analysis
   getCancellationAnalysis: adminProcedure.input(FilterSchema).query(async ({ input }) => {
-    const createdAt = accountingCreatedAt(input);
-    const statusTable =
-      input.retryAccountingMode === 'all_attempts'
-        ? cloud_agent_code_review_attempts
-        : cloud_agent_code_reviews;
-
-    const modelUnavailable =
-      input.retryAccountingMode === 'all_attempts' ? isModelNotFoundAttempt : isModelNotFound;
+    const config = getRetryAccountingConfig(input);
+    const { createdAt, table: statusTable, modelUnavailable } = config;
 
     const conditions = [
       sql`(${statusTable.status} = 'cancelled' OR (${statusTable.status} = 'failed' AND ${modelUnavailable}))`,
@@ -597,7 +1006,7 @@ export const adminCodeReviewsRouter = createTRPCRouter({
     ] as SQL[];
 
     const cancellationReasonExpr = sql<string>`CASE
-      WHEN ${statusTable.terminal_reason} = 'model_not_found' OR ${statusTable.error_message} ILIKE '%model not found%' THEN 'Model no longer available'
+      WHEN ${modelUnavailable} THEN 'Model no longer available'
       WHEN ${statusTable.terminal_reason} = 'superseded' OR ${statusTable.error_message} ILIKE '%superseded%' THEN 'Superseded by new commit'
       WHEN ${statusTable.error_message} ILIKE '%stream timeout%' THEN 'Stream timeout'
       WHEN ${statusTable.terminal_reason} = 'user_cancelled' OR ${statusTable.error_message} ILIKE '%cancelled%' OR ${statusTable.error_message} ILIKE '%canceled%' THEN 'Explicitly cancelled'
@@ -616,20 +1025,16 @@ export const adminCodeReviewsRouter = createTRPCRouter({
       })
       .from(cloud_agent_code_reviews);
 
-    const reasons =
-      input.retryAccountingMode === 'all_attempts'
-        ? await query
-            .innerJoin(
-              cloud_agent_code_review_attempts,
-              eq(cloud_agent_code_review_attempts.code_review_id, cloud_agent_code_reviews.id)
-            )
-            .where(and(...conditions))
-            .groupBy(cancellationReasonExpr)
-            .orderBy(desc(sql`COUNT(*)`))
-        : await query
-            .where(and(...conditions))
-            .groupBy(cancellationReasonExpr)
-            .orderBy(desc(sql`COUNT(*)`));
+    const reasons = config.allAttempts
+      ? await query
+          .innerJoin(cloud_agent_code_review_attempts, attemptsJoinCondition)
+          .where(and(...conditions))
+          .groupBy(cancellationReasonExpr)
+          .orderBy(desc(sql`COUNT(*)`))
+      : await query
+          .where(and(...conditions))
+          .groupBy(cancellationReasonExpr)
+          .orderBy(desc(sql`COUNT(*)`));
 
     return reasons.map(row => ({
       reason: row.reason,
@@ -639,124 +1044,19 @@ export const adminCodeReviewsRouter = createTRPCRouter({
     }));
   }),
 
-  // Get error analysis (excludes billing errors — those have their own KPI bucket)
   getErrorAnalysis: adminProcedure.input(FilterSchema).query(async ({ input }) => {
-    const createdAt = accountingCreatedAt(input);
-    const statusTable =
-      input.retryAccountingMode === 'all_attempts'
-        ? cloud_agent_code_review_attempts
-        : cloud_agent_code_reviews;
-    const errorCategory =
-      input.retryAccountingMode === 'all_attempts' ? attemptErrorCategoryExpr : errorCategoryExpr;
-    const errorMessageColumn =
-      input.retryAccountingMode === 'all_attempts'
-        ? cloud_agent_code_review_attempts.error_message
-        : cloud_agent_code_reviews.error_message;
-    const excludeBilling =
-      input.retryAccountingMode === 'all_attempts'
-        ? excludeBillingAttemptErrors
-        : excludeBillingErrors;
-    const excludeModelUnavailable =
-      input.retryAccountingMode === 'all_attempts'
-        ? excludeModelNotFoundAttempt
-        : excludeModelNotFound;
-
-    const conditions = [
-      eq(statusTable.status, 'failed'),
-      excludeBilling,
-      excludeModelUnavailable,
-      ...buildBaseConditions(input),
-    ] as SQL[];
-
-    // Categorized error summary
-    const categorizedQuery = db
-      .select({
-        category: errorCategory,
-        count: sql<number>`COUNT(*)`,
-        first_occurrence: sql<string>`MIN(${createdAt})::text`,
-        last_occurrence: sql<string>`MAX(${createdAt})::text`,
-      })
-      .from(cloud_agent_code_reviews);
-
-    const categorized =
-      input.retryAccountingMode === 'all_attempts'
-        ? await categorizedQuery
-            .innerJoin(
-              cloud_agent_code_review_attempts,
-              eq(cloud_agent_code_review_attempts.code_review_id, cloud_agent_code_reviews.id)
-            )
-            .where(and(...conditions))
-            .groupBy(errorCategory)
-            .orderBy(desc(sql`COUNT(*)`))
-        : await categorizedQuery
-            .where(and(...conditions))
-            .groupBy(errorCategory)
-            .orderBy(desc(sql`COUNT(*)`));
-
-    // Raw error messages (top 50, for drill-down table)
-    const rawQuery = db
-      .select({
-        error_type: sql<string>`COALESCE(SUBSTRING(${errorMessageColumn} FROM 1 FOR 200), 'Unknown Error')`,
-        category: errorCategory,
-        count: sql<number>`COUNT(*)`,
-        first_occurrence: sql<string>`MIN(${createdAt})::text`,
-        last_occurrence: sql<string>`MAX(${createdAt})::text`,
-      })
-      .from(cloud_agent_code_reviews);
-
-    const raw =
-      input.retryAccountingMode === 'all_attempts'
-        ? await rawQuery
-            .innerJoin(
-              cloud_agent_code_review_attempts,
-              eq(cloud_agent_code_review_attempts.code_review_id, cloud_agent_code_reviews.id)
-            )
-            .where(and(...conditions))
-            .groupBy(sql`SUBSTRING(${errorMessageColumn} FROM 1 FOR 200)`, errorCategory)
-            .orderBy(desc(sql`COUNT(*)`))
-            .limit(50)
-        : await rawQuery
-            .where(and(...conditions))
-            .groupBy(sql`SUBSTRING(${errorMessageColumn} FROM 1 FOR 200)`, errorCategory)
-            .orderBy(desc(sql`COUNT(*)`))
-            .limit(50);
-
-    return {
-      categories: categorized.map(row => ({
-        category: row.category,
-        count: Number(row.count) || 0,
-        firstOccurrence: row.first_occurrence,
-        lastOccurrence: row.last_occurrence,
-      })),
-      details: raw.map(row => ({
-        errorType: row.error_type,
-        category: row.category,
-        count: Number(row.count) || 0,
-        firstOccurrence: row.first_occurrence,
-        lastOccurrence: row.last_occurrence,
-      })),
-    };
+    return getErrorAnalysisData(input);
   }),
 
-  // Get the 20 most recent sessions for a specific error message pattern (drill-down from error table)
   getErrorSessions: adminProcedure.input(ErrorSessionsFilterSchema).query(async ({ input }) => {
     const { errorMessage } = input;
-    const statusTable =
-      input.retryAccountingMode === 'all_attempts'
-        ? cloud_agent_code_review_attempts
-        : cloud_agent_code_reviews;
-    const errorMessageColumn =
-      input.retryAccountingMode === 'all_attempts'
-        ? cloud_agent_code_review_attempts.error_message
-        : cloud_agent_code_reviews.error_message;
-    const excludeBilling =
-      input.retryAccountingMode === 'all_attempts'
-        ? excludeBillingAttemptErrors
-        : excludeBillingErrors;
-    const excludeModelUnavailable =
-      input.retryAccountingMode === 'all_attempts'
-        ? excludeModelNotFoundAttempt
-        : excludeModelNotFound;
+    const config = getRetryAccountingConfig(input);
+    const {
+      table: statusTable,
+      errorMessageColumn,
+      excludeBilling,
+      excludeModelUnavailable,
+    } = config;
 
     const conditions = [
       eq(statusTable.status, 'failed'),
@@ -772,55 +1072,36 @@ export const adminCodeReviewsRouter = createTRPCRouter({
     const query = db
       .select({
         review_id: cloud_agent_code_reviews.id,
-        session_id:
-          input.retryAccountingMode === 'all_attempts'
-            ? cloud_agent_code_review_attempts.session_id
-            : cloud_agent_code_reviews.session_id,
-        cli_session_id:
-          input.retryAccountingMode === 'all_attempts'
-            ? cloud_agent_code_review_attempts.cli_session_id
-            : cloud_agent_code_reviews.cli_session_id,
-        attempt_id:
-          input.retryAccountingMode === 'all_attempts'
-            ? cloud_agent_code_review_attempts.id
-            : sql<string | null>`NULL`,
-        attempt_number:
-          input.retryAccountingMode === 'all_attempts'
-            ? cloud_agent_code_review_attempts.attempt_number
-            : sql<number | null>`NULL`,
+        session_id: config.sessionId,
+        cli_session_id: config.cliSessionId,
+        attempt_id: config.attemptId,
+        attempt_number: config.attemptNumber,
         user_id: cloud_agent_code_reviews.owned_by_user_id,
         org_id: cloud_agent_code_reviews.owned_by_organization_id,
         error_message: errorMessageColumn,
-        created_at:
-          input.retryAccountingMode === 'all_attempts'
-            ? cloud_agent_code_review_attempts.created_at
-            : cloud_agent_code_reviews.created_at,
+        created_at: config.createdAt,
         repo_full_name: cloud_agent_code_reviews.repo_full_name,
         pr_number: cloud_agent_code_reviews.pr_number,
       })
       .from(cloud_agent_code_reviews);
 
-    const rows =
-      input.retryAccountingMode === 'all_attempts'
-        ? await query
-            .innerJoin(
-              cloud_agent_code_review_attempts,
-              eq(cloud_agent_code_review_attempts.code_review_id, cloud_agent_code_reviews.id)
-            )
-            .where(and(...conditions))
-            .orderBy(desc(cloud_agent_code_review_attempts.created_at))
-            .limit(20)
-        : await query
-            .where(and(...conditions))
-            .orderBy(desc(cloud_agent_code_reviews.created_at))
-            .limit(20);
+    const rows = config.allAttempts
+      ? await query
+          .innerJoin(cloud_agent_code_review_attempts, attemptsJoinCondition)
+          .where(and(...conditions))
+          .orderBy(desc(cloud_agent_code_review_attempts.created_at))
+          .limit(20)
+      : await query
+          .where(and(...conditions))
+          .orderBy(desc(cloud_agent_code_reviews.created_at))
+          .limit(20);
 
     return rows.map(row => ({
       reviewId: row.review_id,
       sessionId: row.session_id,
       cliSessionId: row.cli_session_id,
-      attemptId: input.retryAccountingMode === 'all_attempts' ? row.attempt_id : null,
-      attemptNumber: input.retryAccountingMode === 'all_attempts' ? row.attempt_number : null,
+      attemptId: config.allAttempts ? row.attempt_id : null,
+      attemptNumber: config.allAttempts ? row.attempt_number : null,
       userId: row.user_id,
       orgId: row.org_id,
       errorMessage: row.error_message,
@@ -832,34 +1113,21 @@ export const adminCodeReviewsRouter = createTRPCRouter({
 
   // Get user segmentation (note: this doesn't use filters since it shows top users/orgs for selection)
   getUserSegmentation: adminProcedure.input(FilterSchema).query(async ({ input }) => {
-    const { userId, organizationId } = input;
     const baseConditions = buildBaseConditions(input);
-    const statusTable =
-      input.retryAccountingMode === 'all_attempts'
-        ? cloud_agent_code_review_attempts
-        : cloud_agent_code_reviews;
-    const excludeBilling =
-      input.retryAccountingMode === 'all_attempts'
-        ? excludeBillingAttemptErrors
-        : excludeBillingErrors;
-    const excludeModelUnavailable =
-      input.retryAccountingMode === 'all_attempts'
-        ? excludeModelNotFoundAttempt
-        : excludeModelNotFound;
-    const waitCondition =
-      input.retryAccountingMode === 'all_attempts'
-        ? validAttemptStartedWaitCondition
-        : validStartedWaitCondition;
-    const waitSeconds =
-      input.retryAccountingMode === 'all_attempts' ? attemptWaitSecondsExpr : waitSecondsExpr;
+    const config = getRetryAccountingConfig(input);
+    const {
+      table: statusTable,
+      excludeBilling,
+      excludeModelUnavailable,
+      waitCondition,
+      waitSeconds,
+    } = config;
 
-    // Personal vs Org breakdown
     const ownershipBreakdownQuery = db
       .select({
         ownership_type: ownershipTypeExpr,
         count: sql<number>`COUNT(*)`,
         completed: sql<number>`COUNT(*) FILTER (WHERE ${statusTable.status} = 'completed')`,
-        // Exclude billing errors from failed count
         failed: sql<number>`COUNT(*) FILTER (WHERE ${statusTable.status} = 'failed' AND ${excludeBilling} AND ${excludeModelUnavailable})`,
         wait_started_count: sql<number>`COUNT(*) FILTER (WHERE ${waitCondition})`,
         avg_wait_seconds: sql<number>`AVG(${waitSeconds}) FILTER (WHERE ${waitCondition})`,
@@ -867,122 +1135,18 @@ export const adminCodeReviewsRouter = createTRPCRouter({
       })
       .from(cloud_agent_code_reviews);
 
-    const ownershipBreakdown =
-      input.retryAccountingMode === 'all_attempts'
-        ? await ownershipBreakdownQuery
-            .innerJoin(
-              cloud_agent_code_review_attempts,
-              eq(cloud_agent_code_review_attempts.code_review_id, cloud_agent_code_reviews.id)
-            )
-            .where(and(...baseConditions))
-            .groupBy(ownershipTypeExpr)
-        : await ownershipBreakdownQuery.where(and(...baseConditions)).groupBy(ownershipTypeExpr);
+    const ownershipBreakdownPromise = config.allAttempts
+      ? ownershipBreakdownQuery
+          .innerJoin(cloud_agent_code_review_attempts, attemptsJoinCondition)
+          .where(and(...baseConditions))
+          .groupBy(ownershipTypeExpr)
+      : ownershipBreakdownQuery.where(and(...baseConditions)).groupBy(ownershipTypeExpr);
 
-    // Top users (only show if not filtering by specific user)
-    const topUsers = userId
-      ? []
-      : input.retryAccountingMode === 'all_attempts'
-        ? await db
-            .select({
-              user_id: cloud_agent_code_reviews.owned_by_user_id,
-              email: kilocode_users.google_user_email,
-              name: kilocode_users.google_user_name,
-              review_count: sql<number>`COUNT(*)`,
-              completed_count: sql<number>`COUNT(*) FILTER (WHERE ${cloud_agent_code_review_attempts.status} = 'completed')`,
-            })
-            .from(cloud_agent_code_reviews)
-            .innerJoin(
-              cloud_agent_code_review_attempts,
-              eq(cloud_agent_code_review_attempts.code_review_id, cloud_agent_code_reviews.id)
-            )
-            .leftJoin(
-              kilocode_users,
-              eq(cloud_agent_code_reviews.owned_by_user_id, kilocode_users.id)
-            )
-            .where(and(isNotNull(cloud_agent_code_reviews.owned_by_user_id), ...baseConditions))
-            .groupBy(
-              cloud_agent_code_reviews.owned_by_user_id,
-              kilocode_users.google_user_email,
-              kilocode_users.google_user_name
-            )
-            .orderBy(desc(sql`COUNT(*)`))
-            .limit(10)
-        : await db
-            .select({
-              user_id: cloud_agent_code_reviews.owned_by_user_id,
-              email: kilocode_users.google_user_email,
-              name: kilocode_users.google_user_name,
-              review_count: sql<number>`COUNT(*)`,
-              completed_count: sql<number>`COUNT(*) FILTER (WHERE ${cloud_agent_code_reviews.status} = 'completed')`,
-            })
-            .from(cloud_agent_code_reviews)
-            .leftJoin(
-              kilocode_users,
-              eq(cloud_agent_code_reviews.owned_by_user_id, kilocode_users.id)
-            )
-            .where(and(isNotNull(cloud_agent_code_reviews.owned_by_user_id), ...baseConditions))
-            .groupBy(
-              cloud_agent_code_reviews.owned_by_user_id,
-              kilocode_users.google_user_email,
-              kilocode_users.google_user_name
-            )
-            .orderBy(desc(sql`COUNT(*)`))
-            .limit(10);
-
-    // Top organizations (only show if not filtering by specific org)
-    const topOrgs = organizationId
-      ? []
-      : input.retryAccountingMode === 'all_attempts'
-        ? await db
-            .select({
-              org_id: cloud_agent_code_reviews.owned_by_organization_id,
-              org_name: organizations.name,
-              org_plan: organizations.plan,
-              review_count: sql<number>`COUNT(*)`,
-              completed_count: sql<number>`COUNT(*) FILTER (WHERE ${cloud_agent_code_review_attempts.status} = 'completed')`,
-            })
-            .from(cloud_agent_code_reviews)
-            .innerJoin(
-              cloud_agent_code_review_attempts,
-              eq(cloud_agent_code_review_attempts.code_review_id, cloud_agent_code_reviews.id)
-            )
-            .leftJoin(
-              organizations,
-              eq(cloud_agent_code_reviews.owned_by_organization_id, organizations.id)
-            )
-            .where(
-              and(isNotNull(cloud_agent_code_reviews.owned_by_organization_id), ...baseConditions)
-            )
-            .groupBy(
-              cloud_agent_code_reviews.owned_by_organization_id,
-              organizations.name,
-              organizations.plan
-            )
-            .orderBy(desc(sql`COUNT(*)`))
-            .limit(10)
-        : await db
-            .select({
-              org_id: cloud_agent_code_reviews.owned_by_organization_id,
-              org_name: organizations.name,
-              org_plan: organizations.plan,
-              review_count: sql<number>`COUNT(*)`,
-              completed_count: sql<number>`COUNT(*) FILTER (WHERE ${cloud_agent_code_reviews.status} = 'completed')`,
-            })
-            .from(cloud_agent_code_reviews)
-            .leftJoin(
-              organizations,
-              eq(cloud_agent_code_reviews.owned_by_organization_id, organizations.id)
-            )
-            .where(
-              and(isNotNull(cloud_agent_code_reviews.owned_by_organization_id), ...baseConditions)
-            )
-            .groupBy(
-              cloud_agent_code_reviews.owned_by_organization_id,
-              organizations.name,
-              organizations.plan
-            )
-            .orderBy(desc(sql`COUNT(*)`))
-            .limit(10);
+    const [ownershipBreakdown, topUsers, topOrgs] = await Promise.all([
+      ownershipBreakdownPromise,
+      getTopUsersData(input),
+      getTopOrgsData(input),
+    ]);
 
     return {
       ownershipBreakdown: ownershipBreakdown.map(row => ({
@@ -994,31 +1158,14 @@ export const adminCodeReviewsRouter = createTRPCRouter({
         avgWaitSeconds: Number(row.avg_wait_seconds) || 0,
         p95WaitSeconds: Number(row.p95_wait_seconds) || 0,
       })),
-      topUsers: topUsers.map(row => ({
-        userId: row.user_id,
-        email: row.email,
-        name: row.name,
-        reviewCount: Number(row.review_count) || 0,
-        completedCount: Number(row.completed_count) || 0,
-      })),
-      topOrgs: topOrgs.map(row => ({
-        orgId: row.org_id,
-        name: row.org_name,
-        plan: row.org_plan,
-        reviewCount: Number(row.review_count) || 0,
-        completedCount: Number(row.completed_count) || 0,
-      })),
+      topUsers,
+      topOrgs,
     };
   }),
 
-  // Get daily queue wait percentiles (wait time = started_at - created_at)
   getWaitTimeStats: adminProcedure.input(FilterSchema).query(async ({ input }) => {
-    const waitCondition =
-      input.retryAccountingMode === 'all_attempts'
-        ? validAttemptStartedWaitCondition
-        : validStartedWaitCondition;
-    const waitSeconds =
-      input.retryAccountingMode === 'all_attempts' ? attemptWaitSecondsExpr : waitSecondsExpr;
+    const config = getRetryAccountingConfig(input);
+    const { waitCondition, waitSeconds } = config;
     const conditions = [...buildBaseConditions(input), waitCondition] as SQL[];
 
     const dayExpr = accountingDayExpr(input);
@@ -1034,20 +1181,16 @@ export const adminCodeReviewsRouter = createTRPCRouter({
       })
       .from(cloud_agent_code_reviews);
 
-    const result =
-      input.retryAccountingMode === 'all_attempts'
-        ? await query
-            .innerJoin(
-              cloud_agent_code_review_attempts,
-              eq(cloud_agent_code_review_attempts.code_review_id, cloud_agent_code_reviews.id)
-            )
-            .where(and(...conditions))
-            .groupBy(dayExpr, ownershipTypeExpr)
-            .orderBy(dayExpr, ownershipTypeExpr)
-        : await query
-            .where(and(...conditions))
-            .groupBy(dayExpr, ownershipTypeExpr)
-            .orderBy(dayExpr, ownershipTypeExpr);
+    const result = config.allAttempts
+      ? await query
+          .innerJoin(cloud_agent_code_review_attempts, attemptsJoinCondition)
+          .where(and(...conditions))
+          .groupBy(dayExpr, ownershipTypeExpr)
+          .orderBy(dayExpr, ownershipTypeExpr)
+      : await query
+          .where(and(...conditions))
+          .groupBy(dayExpr, ownershipTypeExpr)
+          .orderBy(dayExpr, ownershipTypeExpr);
 
     return result.map(row => ({
       day: row.day,
@@ -1059,20 +1202,9 @@ export const adminCodeReviewsRouter = createTRPCRouter({
     }));
   }),
 
-  // Get daily performance percentiles (execution time = completed_at - started_at)
   getPerformanceStats: adminProcedure.input(FilterSchema).query(async ({ input }) => {
-    const statusTable =
-      input.retryAccountingMode === 'all_attempts'
-        ? cloud_agent_code_review_attempts
-        : cloud_agent_code_reviews;
-    const startedAt =
-      input.retryAccountingMode === 'all_attempts'
-        ? cloud_agent_code_review_attempts.started_at
-        : cloud_agent_code_reviews.started_at;
-    const completedAt =
-      input.retryAccountingMode === 'all_attempts'
-        ? cloud_agent_code_review_attempts.completed_at
-        : cloud_agent_code_reviews.completed_at;
+    const config = getRetryAccountingConfig(input);
+    const { table: statusTable, startedAt, completedAt } = config;
 
     const conditions = [
       eq(statusTable.status, 'completed'),
@@ -1094,54 +1226,60 @@ export const adminCodeReviewsRouter = createTRPCRouter({
       })
       .from(cloud_agent_code_reviews);
 
-    const result =
-      input.retryAccountingMode === 'all_attempts'
-        ? await query
-            .innerJoin(
-              cloud_agent_code_review_attempts,
-              eq(cloud_agent_code_review_attempts.code_review_id, cloud_agent_code_reviews.id)
-            )
-            .where(and(...conditions))
-            .groupBy(dayExpr)
-            .orderBy(dayExpr)
-        : await query
-            .where(and(...conditions))
-            .groupBy(dayExpr)
-            .orderBy(dayExpr);
+    const result = config.allAttempts
+      ? await query
+          .innerJoin(cloud_agent_code_review_attempts, attemptsJoinCondition)
+          .where(and(...conditions))
+          .groupBy(dayExpr)
+          .orderBy(dayExpr)
+      : await query
+          .where(and(...conditions))
+          .groupBy(dayExpr)
+          .orderBy(dayExpr);
 
-    return result.map(row => ({
+    const performance: CodeReviewPerformanceRow[] = result.map(row => ({
       day: row.day,
       avgSeconds: Number(row.avg_seconds) || 0,
       p50Seconds: Number(row.p50_seconds) || 0,
       p90Seconds: Number(row.p90_seconds) || 0,
       count: Number(row.count) || 0,
     }));
+    return performance;
   }),
 
-  // Get CSV export data
-  getExportData: adminProcedure.input(FilterSchema).query(async ({ input }) => {
+  getExportData: adminProcedure.input(FilterSchema).query(async ({ input, ctx }) => {
+    await recordAdminAction(ctx, {
+      action: 'code_review.export_data.view',
+      target: input.userId
+        ? userActionTarget(input.userId)
+        : input.organizationId
+          ? organizationActionTarget(input.organizationId)
+          : null,
+      message: 'Viewed code review export data',
+      metadata: { retryAccountingMode: input.retryAccountingMode },
+    });
+
     const conditions = buildBaseConditions(input);
 
-    if (input.retryAccountingMode === 'all_attempts') {
-      const cappedReviewIds = await db
-        .selectDistinct({
-          id: cloud_agent_code_reviews.id,
-          created_at: cloud_agent_code_reviews.created_at,
-        })
-        .from(cloud_agent_code_reviews)
-        .innerJoin(
-          cloud_agent_code_review_attempts,
-          eq(cloud_agent_code_review_attempts.code_review_id, cloud_agent_code_reviews.id)
-        )
-        .where(and(...conditions))
-        .orderBy(desc(cloud_agent_code_reviews.created_at))
-        .limit(10000);
+    if (isAllAttemptsMode(input.retryAccountingMode)) {
+      const cappedReviewIds = db.$with('capped_review_ids').as(
+        db
+          .selectDistinct({
+            id: cloud_agent_code_reviews.id,
+            created_at: cloud_agent_code_reviews.created_at,
+          })
+          .from(cloud_agent_code_reviews)
+          .innerJoin(
+            cloud_agent_code_review_attempts,
+            eq(cloud_agent_code_review_attempts.code_review_id, cloud_agent_code_reviews.id)
+          )
+          .where(and(...conditions))
+          .orderBy(desc(cloud_agent_code_reviews.created_at))
+          .limit(10000)
+      );
 
-      if (cappedReviewIds.length === 0) {
-        return [];
-      }
-
-      return await db
+      const rows: CodeReviewExportRow[] = await db
+        .with(cappedReviewIds)
         .select({
           id: cloud_agent_code_reviews.id,
           owned_by_organization_id: cloud_agent_code_reviews.owned_by_organization_id,
@@ -1169,27 +1307,21 @@ export const adminCodeReviewsRouter = createTRPCRouter({
           attempt_started_at: cloud_agent_code_review_attempts.started_at,
           attempt_completed_at: cloud_agent_code_review_attempts.completed_at,
         })
-        .from(cloud_agent_code_reviews)
+        .from(cappedReviewIds)
+        .innerJoin(cloud_agent_code_reviews, eq(cloud_agent_code_reviews.id, cappedReviewIds.id))
         .innerJoin(
           cloud_agent_code_review_attempts,
           eq(cloud_agent_code_review_attempts.code_review_id, cloud_agent_code_reviews.id)
         )
-        .where(
-          and(
-            inArray(
-              cloud_agent_code_reviews.id,
-              cappedReviewIds.map(row => row.id)
-            ),
-            ...conditions
-          )
-        )
+        .where(and(...conditions))
         .orderBy(
           desc(cloud_agent_code_reviews.created_at),
           desc(cloud_agent_code_review_attempts.attempt_number)
         );
+      return rows;
     }
 
-    return await db
+    const rows: CodeReviewExportRow[] = await db
       .select({
         id: cloud_agent_code_reviews.id,
         owned_by_organization_id: cloud_agent_code_reviews.owned_by_organization_id,
@@ -1210,12 +1342,39 @@ export const adminCodeReviewsRouter = createTRPCRouter({
       .where(and(...conditions))
       .orderBy(desc(cloud_agent_code_reviews.created_at))
       .limit(10000);
+    return rows;
   }),
 
-  // Search users for filter dropdown
+  getDashboardStats: adminProcedure.input(DashboardFilterSchema).query(async ({ input }) => {
+    const [aggregates, queueHealth, cancellations, errors, topUsers, topOrgs] = await Promise.all([
+      getDashboardAggregateData(input),
+      input.includeQueueHealth ? getQueueHealthStatsData(input) : Promise.resolve(null),
+      getCancellationAnalysisData(input),
+      getErrorAnalysisData(input),
+      getTopUsersData(input),
+      getTopOrgsData(input),
+    ]);
+
+    return {
+      queueHealth,
+      overview: aggregates.overview,
+      daily: aggregates.daily,
+      performance: aggregates.performance,
+      waitTime: aggregates.waitTime,
+      cancellations,
+      errors,
+      segmentation: {
+        ownershipBreakdown: aggregates.ownershipBreakdown,
+        topUsers,
+        topOrgs,
+      },
+    };
+  }),
+
   searchUsers: adminProcedure
     .input(z.object({ query: z.string().min(1) }))
     .query(async ({ input }) => {
+      const escapedQuery = escapeLikePattern(input.query);
       const result = await db
         .select({
           id: kilocode_users.id,
@@ -1225,8 +1384,8 @@ export const adminCodeReviewsRouter = createTRPCRouter({
         .from(kilocode_users)
         .where(
           or(
-            ilike(kilocode_users.google_user_email, `%${input.query}%`),
-            ilike(kilocode_users.google_user_name, `%${input.query}%`),
+            ilike(kilocode_users.google_user_email, `%${escapedQuery}%`),
+            ilike(kilocode_users.google_user_name, `%${escapedQuery}%`),
             eq(kilocode_users.id, input.query)
           )
         )
@@ -1235,7 +1394,6 @@ export const adminCodeReviewsRouter = createTRPCRouter({
       return result;
     }),
 
-  // Search organizations for filter dropdown
   searchOrganizations: adminProcedure
     .input(z.object({ query: z.string().min(1) }))
     .query(async ({ input }) => {

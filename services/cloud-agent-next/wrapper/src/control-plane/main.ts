@@ -1,7 +1,10 @@
 import { constants } from 'node:fs';
 import fsp from 'node:fs/promises';
+import path from 'node:path';
+import { createWrapperWakeups } from './cloud-wakeups.js';
 import {
   CONTROL_PLANE_ALLOCATION_ID_ENV,
+  SANDBOX_SNAPSHOT_RESTORE_CONFIRMED_ENV,
   type ControlPlaneWrapperFrame,
 } from '../../../src/shared/control-plane-protocol.js';
 import {
@@ -16,20 +19,29 @@ import { createControlDiagnostics, type ControlDiagnostics } from '../control/di
 import {
   closeControlWorkload,
   initializeControlWorkload,
-  readWorkloadStats,
+  readWorkloadStatsAsync,
 } from '../control/workload-cgroup.js';
-import { createSetupSpawn } from '../control/setup-cgroup.js';
+import { createSetupCgroup, createSetupSpawn } from '../control/setup-cgroup.js';
 import {
   createControlFileLogUploader,
   type ControlFileLogUploader,
 } from '../control/file-log-uploader.js';
-import { logToFile } from '../utils.js';
+import { logToFile, wrapperLogPath } from '../utils.js';
+import { ATTACHMENT_ROOT, ensureAttachmentRoot } from '../session-bootstrap.js';
 import {
   createWrapperSentryReporter,
   type WrapperSentryContext,
   type WrapperSentryReporter,
 } from '../sentry.js';
 import { createControlPlaneConnection, type ControlPlaneConnection } from './connection.js';
+import { networkEnvironment } from './sandbox-exec.js';
+import { createSandboxRuntime, type SandboxRuntime } from './sandbox-runtime.js';
+import {
+  handOverWorkspace,
+  protectWrapperState,
+  resolveWorkloadIdentity,
+  withWrapperNetwork,
+} from './workload-identity.js';
 import {
   cleanupStaleKiloPidfiles,
   createKiloRuntimes,
@@ -40,7 +52,7 @@ import {
 import { createPreparationManager, runtimeKey, type PreparationManager } from './prepare.js';
 import { createTurnManager, type TurnManager, type TurnManagerDeps } from './turn.js';
 import { createControlPlaneTerminals, type ControlPlaneTerminalRuntime } from './terminals.js';
-import { createNativeStatusReporter } from './native-status.js';
+import { createNativeStatusReporter, nativeStatusIntervalMs } from './native-status.js';
 import { createControlPlaneWorktreeChanges } from './worktree-changes.js';
 import { createControlPlaneWorktreeDeletion } from './worktree-deletion.js';
 import { createControlPlaneWorktreeGit, type PreparedGitContext } from './worktree-git.js';
@@ -78,7 +90,6 @@ import {
 } from '../../../src/shared/preview-tunnel-protocol.js';
 
 const DIAGNOSTICS_FINALIZE_TIMEOUT_MS = 4_000;
-const FILE_LOG_FINALIZE_TIMEOUT_MS = 5_000;
 
 function messageOf(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
@@ -96,6 +107,8 @@ function transferGrantHasArtifactsScope(grant: string): boolean {
     return false;
   }
 }
+
+export { ensureAttachmentRoot };
 
 export async function ensureWorkspaceArtifactRoot(
   root: string = WORKSPACE_ARTIFACT_ROOT
@@ -205,7 +218,9 @@ export function createControlPlaneLifecycle(
       ...(detail ? { detail } : {}),
     });
     await settle(() => deps.diagnostics.finalize(DIAGNOSTICS_FINALIZE_TIMEOUT_MS));
-    await settle(() => deps.fileLogs.finalize(FILE_LOG_FINALIZE_TIMEOUT_MS));
+    // The uploader owns its final deadline so archive collection and a slow
+    // storage write stay inside one bound.
+    await settle(() => deps.fileLogs.finalize());
     if (sentryFlush) await settle(() => sentryFlush);
     deps.exit(exitCode);
   }
@@ -322,6 +337,7 @@ export function createControlPlaneSessionHost(options: {
  * construction order does not change behavior.
  */
 export type ControlPlaneFrameDispatcherDeps = {
+  wakeups?: ReturnType<typeof createWrapperWakeups>;
   preparation: { current?: PreparationManager };
   turns: { current?: TurnManager };
   terminals: { current?: ControlPlaneTerminalRuntime };
@@ -333,6 +349,7 @@ export type ControlPlaneFrameDispatcherDeps = {
   previewTunnel?: { current?: Pick<PreviewTunnelClient, 'demand'> };
   historyRequests?: { current?: ReturnType<typeof createHistoryRequests> };
   transferGrants?: { current?: ReturnType<typeof createTransferGrantRequests> };
+  sandbox?: { current?: SandboxRuntime };
   send: (frame: ControlPlaneWrapperFrame) => void;
   log: (message: string) => void;
 };
@@ -341,7 +358,14 @@ export function createControlPlaneFrameDispatcher(
   deps: ControlPlaneFrameDispatcherDeps
 ): (frame: ControlPlaneWrapperFrame) => void {
   return function onFrame(frame: ControlPlaneWrapperFrame): void {
+    if (deps.sandbox?.current?.handle(frame) === true) return;
     switch (frame.type) {
+      case 'wakeup.result':
+        deps.wakeups?.result(frame);
+        return;
+      case 'wakeup.end':
+        void deps.wakeups?.end(frame.sessionId, frame.id);
+        return;
       case 'worktree.git':
         void deps.worktreeGit?.current?.handle(frame);
         return;
@@ -396,9 +420,10 @@ export function createControlPlaneFrameDispatcher(
         deps.turns.current?.abort(frame.sessionId);
         return;
       case 'session.answer':
-        void deps.turns.current?.answer(frame.sessionId, frame.reply);
+        void deps.turns.current?.answer(frame.sessionId, frame.reply, frame.factory);
         return;
       case 'session.release':
+        deps.wakeups?.release(frame.sessionId);
         deps.turns.current?.release(frame.sessionId);
         deps.preparation.current?.release(frame.sessionId);
         void deps.terminals.current?.forgetSession(frame.sessionId);
@@ -447,13 +472,16 @@ export function createControlPlaneFrameDispatcher(
 async function main(
   env: Record<string, string | undefined>,
   sentry: WrapperSentryReporter,
-  sentryContext: ControlPlaneSentryContext
+  sentryContext: ControlPlaneSentryContext,
+  attachmentRoot: string = ATTACHMENT_ROOT
 ): Promise<ControlPlaneLifecycle | undefined> {
   const uploadUrl = env.CONTROL_LOG_UPLOAD_URL;
   const uploadGrant = env.CONTROL_LOG_UPLOAD_GRANT;
   const url = env.SANDBOX_CONTROL_URL;
   const credential = env.SANDBOX_CONTROL_CREDENTIAL;
   const allocationId = env[CONTROL_PLANE_ALLOCATION_ID_ENV];
+  const snapshotRestoreConfirmed = env[SANDBOX_SNAPSHOT_RESTORE_CONFIRMED_ENV] === allocationId;
+  delete env[SANDBOX_SNAPSHOT_RESTORE_CONFIRMED_ENV];
   // The runtime bootstrap exports inherited names as empty strings when the
   // launch did not set them, so an empty transfer configuration is absent.
   const transferUrl = env.SANDBOX_TRANSFER_URL || undefined;
@@ -503,12 +531,16 @@ async function main(
     ...(logClient === undefined ? {} : { client: logClient, logPathPrefix: 'logs' }),
     projector,
   });
+  const sandboxWorkload = resolveWorkloadIdentity(env);
+  // Runtime environments drop a proxy with credentials; the wrapper's own Git still needs it.
+  const wrapperNetwork = networkEnvironment(env).wrapper;
   const fileLogs = createControlFileLogUploader({
     uploadUrl,
     uploadGrant,
     ...(logClient === undefined ? {} : { client: logClient, logPathPrefix: 'logs' }),
-    wrapperLogPath: env.WRAPPER_LOG_PATH,
+    wrapperLogPath: wrapperLogPath(env),
     environment: env,
+    ...(sandboxWorkload === null ? {} : { workloadUid: sandboxWorkload.uid }),
     onDiagnostic: diagnostics.onDiagnostic,
     projector,
   });
@@ -529,7 +561,7 @@ async function main(
     logToFile('control-plane wrapper is missing its launch environment');
     diagnostics.onDiagnostic('wrapper.lifecycle', { phase: 'start_failed' });
     await settle(() => diagnostics.finalize(DIAGNOSTICS_FINALIZE_TIMEOUT_MS));
-    await settle(() => fileLogs.finalize(FILE_LOG_FINALIZE_TIMEOUT_MS));
+    await settle(() => fileLogs.finalize());
     return undefined;
   }
 
@@ -543,6 +575,33 @@ async function main(
   // Keep the tool/workload cgroup placement for the Kilo server chain.
   const workload = initializeControlWorkload({ env, report: diagnostics.onDiagnostic });
   const artifactsReady = artifactsEnabled && (await ensureWorkspaceArtifactRoot());
+  if (sandboxWorkload !== null && process.getuid?.() === 0) {
+    if (
+      env.HOME !== undefined &&
+      env.HOME.length > 0 &&
+      path.resolve(env.HOME) !== path.resolve(sandboxWorkload.home)
+    ) {
+      await protectWrapperState([env.HOME]).catch(() => undefined);
+    }
+    if (artifactsReady) {
+      await handOverWorkspace(sandboxWorkload, WORKSPACE_ARTIFACT_ROOT).catch(() => undefined);
+    }
+  }
+  // Pre-create root-owned `/tmp/attachments` (0700) before any workload starts
+  // so sticky `/tmp` prevents unprivileged processes from planting symlinks.
+  // Fail startup if the root cannot be established so a tampered or wrong-owned
+  // container never reports ready.
+  if (!ensureAttachmentRoot(attachmentRoot, sandboxWorkload?.gid)) {
+    logToFile(`control-plane wrapper failed to initialize attachment root ${attachmentRoot}`);
+    diagnostics.onDiagnostic('wrapper.lifecycle', {
+      phase: 'start_failed',
+      detail: 'attachment_root_unavailable',
+    });
+    await settle(() => diagnostics.finalize(DIAGNOSTICS_FINALIZE_TIMEOUT_MS));
+    await settle(() => fileLogs.finalize());
+    throw new Error(`Attachment root ${attachmentRoot} is unavailable`);
+  }
+
   // The connection's shutdown callback needs the lifecycle that owns the same
   // connection, so route it through a holder assigned after construction.
   const shutdownRef: { current?: (reason: string | undefined) => void } = {};
@@ -580,6 +639,7 @@ async function main(
   // Wrapper-initiated Cloud history reads answer over the same connection.
   const historyRequestsRef: { current?: ReturnType<typeof createHistoryRequests> } = {};
   const transferClientRef: { current?: ReturnType<typeof createSandboxTransferClient> } = {};
+  const sandboxRef: { current?: SandboxRuntime } = {};
   const artifactSyncRef: { current?: WorkspaceArtifactSync } = {};
   const artifactDiagnostic = (message: string): void => {
     logToFile(message);
@@ -596,11 +656,15 @@ async function main(
       artifacts: artifactsReady,
       log: logToFile,
       workload,
+      ...(sandboxWorkload === null ? {} : { workloadIdentity: sandboxWorkload }),
       onNativeDiagnostic: projector,
+      onTerminalDiagnostic: diagnostics.onDiagnostic,
     },
     turn: {
       emit: frame => connection.send(frame),
       log: logToFile,
+      ...(sandboxWorkload === null ? {} : { workload: sandboxWorkload }),
+      wrapperNetwork,
       onDiagnostic: diagnostics.onDiagnostic,
       onNativeDiagnostic: projector,
       flushArtifacts: () => {
@@ -619,19 +683,44 @@ async function main(
   turnsRef.current = host.turns;
   const harness = runtimeHarness(env);
   const kiloCliVersion = await readKiloCliVersion(harness.cli);
+  const wakeups = createWrapperWakeups({
+    send: frame => connection.sendWakeupRequest(frame),
+    report: diagnostics.onDiagnostic,
+    clear: spec =>
+      liveRuntimeClient(runtimes.get(runtimeKey(spec)))?.clearWakeupInstruction?.(
+        spec.kiloSessionId
+      ),
+  });
+  const releaseRuntime = (key: string) => {
+    runtimes.remove(key);
+    wakeups.releaseKey(key);
+  };
   const connection = createControlPlaneConnection({
     url,
     credential,
     proxyUrl,
     allocationId,
+    ...(snapshotRestoreConfirmed ? { snapshotRestoreConfirmed: true } : {}),
     runtimeHarness: harness.kind,
     runtimeVersions: { kiloCliVersion, wrapperVersion: WRAPPER_VERSION },
     wrapperId: wrapperInstanceId,
     timers,
     log: logToFile,
     onNativeDiagnostic: projector,
-    getHeartbeat: host.getHeartbeat,
+    getProcesses: () => sandboxRef.current?.inventory() ?? [],
+    getHeartbeat: () => {
+      const heartbeat = host.getHeartbeat();
+      return {
+        ...heartbeat,
+        active: heartbeat.active || sandboxRef.current?.active() === true,
+        ...(connection.supportsSandboxV1()
+          ? { processes: sandboxRef.current?.inventory() ?? [] }
+          : {}),
+        workspaceBusy: heartbeat.workspaceBusy === true || sandboxRef.current?.busy() === true,
+      };
+    },
     onFrame: createControlPlaneFrameDispatcher({
+      wakeups,
       preparation: preparationRef,
       turns: turnsRef,
       terminals: terminalsRef,
@@ -643,17 +732,25 @@ async function main(
       previewTunnel: previewTunnelRef,
       historyRequests: historyRequestsRef,
       transferGrants: transferGrantsRef,
+      sandbox: sandboxRef,
       send: frame => connection.send(frame),
       log: logToFile,
     }),
-    onShutdown: reason => shutdownRef.current?.(reason),
+    onShutdown: reason => {
+      shutdownRef.current?.(reason);
+    },
     onConnected: () => {
+      // A reconnected DO may have missed terminal frames; re-sending them is
+      // idempotent and keeps a completed process from looking live.
+      sandboxRef.current?.resume();
       const canRenew = connection.supportsTransferGrants();
       transferClientRef.current?.setConnected(canRenew);
       logClient?.setConnected(canRenew);
       diagnostics.onDiagnostic('wrapper.lifecycle', { phase: 'ready', ok: true });
     },
     onDisconnected: reason => {
+      sandboxRef.current?.disconnected();
+      wakeups.disconnected();
       historyRequestsRef.current?.disconnected();
       transferGrantsRef.current?.disconnected();
       transferClientRef.current?.setConnected(false);
@@ -692,15 +789,27 @@ async function main(
   artifactSyncRef.current?.start();
   terminalsRef.current = createControlPlaneTerminals({
     controlUrl: url,
+    proxyUrl,
     wrapperId: connection.wrapperId,
     runtimes,
   });
+  const workloadCgroup = createSetupCgroup(workload);
   preparationRef.current = createPreparationManager({
+    ...(sandboxWorkload === null ? {} : { sandboxWorkload }),
     timers,
+    onDiagnostic: diagnostics.onDiagnostic,
     onNativeDiagnostic: projector,
     allocationId,
-    onPreparedRoute: spec => turnsRef.current?.registerRoute(spec),
-    onSupersededRoute: spec => turnsRef.current?.releaseSupersededRoute(spec),
+    onPreparedRoute: spec => {
+      turnsRef.current?.registerRoute(spec);
+      wakeups.register(spec, runtimeKey(spec));
+    },
+    onSupersededRoute: spec => {
+      wakeups.release(spec.sessionId);
+      turnsRef.current?.releaseSupersededRoute(spec);
+    },
+    runtimeEnvironment: (spec, runtimeEnv) =>
+      wakeups.environment(spec, runtimeKey(spec), runtimeEnv),
     runtimes: {
       ensure: input => runtimes.ensure(input),
       installCredentials: async (key, nextEnv, cloudAgentMcp) => {
@@ -712,19 +821,31 @@ async function main(
         return !runtime || runtime.isUnavailable();
       },
       getLiveClient: key => liveRuntimeClient(runtimes.get(key)),
-      remove: key => runtimes.remove(key),
-      release: key => runtimes.remove(key),
+      remove: releaseRuntime,
+      release: releaseRuntime,
     },
     // Route preparation output (progress/ready/failed) out over the connection.
     emit: frame => connection.send(frame),
+    supportsGitFailureEvidence: () => connection.supportsGitFailureEvidence(),
     readHistoryPage: request => historyRequests.readPage(request),
     readRecentHistory: request => historyRequests.readRecent(request),
     log: logToFile,
     inheritedEnv: env,
-    spawnSetup: createSetupSpawn(workload),
+    spawnSetup: createSetupSpawn(workload, workloadCgroup),
+  });
+  sandboxRef.current = createSandboxRuntime({
+    preparation: preparationRef,
+    workload: sandboxWorkload,
+    workloadCgroup,
+    send: frame => connection.send(frame),
+    log: logToFile,
+    controlUrl: url,
+    credential,
+    ...(proxyUrl === undefined ? {} : { proxyUrl }),
   });
   // The runtime holds the exact prepared environment: per-worktree HOME, the
-  // pinned credential helper and the profile values. Never the raw wrapper env.
+  // pinned credential helper and the profile values. Never the raw wrapper env:
+  // Git that keeps the wrapper's identity adds only the launch proxy and trust.
   const preparedGitContext = (sessionId: string): PreparedGitContext | null => {
     const route = preparationRef.current?.preparedRoute(sessionId);
     if (route === undefined || route === null) return null;
@@ -733,7 +854,7 @@ async function main(
     const spec = turnsRef.current?.routeSpec(sessionId);
     return {
       directory: route.directory,
-      env: runtime.env,
+      env: withWrapperNetwork(runtime.env, wrapperNetwork, sandboxWorkload ?? undefined),
       ...(spec === undefined ? {} : { spec }),
     };
   };
@@ -742,6 +863,7 @@ async function main(
     isPrepared: sessionId => preparationRef.current?.isPrepared(sessionId) ?? false,
     roots: sessionId => preparationRef.current?.preparedRoute(sessionId)?.roots,
     gitContext: preparedGitContext,
+    ...(sandboxWorkload === null ? {} : { workload: sandboxWorkload }),
     log: logToFile,
   });
   worktreeGitRef.current = createControlPlaneWorktreeGit({
@@ -751,6 +873,7 @@ async function main(
     hasActiveTurnInDirectory: directory =>
       turnsRef.current?.hasActiveTurnInDirectory(directory) ?? false,
     resumeDirectory: directory => turnsRef.current?.resumeDirectory(directory),
+    ...(sandboxWorkload === null ? {} : { workload: sandboxWorkload }),
     log: logToFile,
   });
   worktreeDeletionRef.current = createControlPlaneWorktreeDeletion({
@@ -770,7 +893,9 @@ async function main(
     emit: frame => connection.send(frame),
     preparedRoute: sessionId => preparationRef.current?.preparedRoute(sessionId) ?? null,
     clientFor: key => liveRuntimeClient(runtimes.get(key))?.reads ?? null,
+    ...(sandboxWorkload === null ? {} : { workload: sandboxWorkload }),
     log: logToFile,
+    onDiagnostic: diagnostics.onDiagnostic,
   });
   previewServicesRef.current = createControlPlanePreviewServices({
     emit: frame => connection.send(frame),
@@ -787,6 +912,7 @@ async function main(
       refusedPorts: () => [
         ...(sandboxProvider === undefined ? [] : reservedPreviewPorts(sandboxProvider)),
         ...runtimes.serverPorts(),
+        ...wakeups.ports(),
       ],
       headTimeoutMs: PREVIEW_TUNNEL_HEAD_TIMEOUT_MS,
       socketTimeoutMs: PREVIEW_TUNNEL_SOCKET_TIMEOUT_MS,
@@ -796,14 +922,17 @@ async function main(
   const nativeStatus = createNativeStatusReporter({
     enabled: projector.enabled,
     project: projector,
-    snapshot: () => {
+    intervalMs: nativeStatusIntervalMs(env),
+    snapshot: async () => {
       const connectionState = connection.snapshot();
       const runtimeSummary = runtimes.summary();
       const placement = workload.placement;
-      let stats: ReturnType<typeof readWorkloadStats> | undefined;
+      let stats: Awaited<ReturnType<typeof readWorkloadStatsAsync>> | undefined;
       if (placement) {
         try {
-          stats = readWorkloadStats(placement.parentReference);
+          stats = await readWorkloadStatsAsync(placement.parentReference, {
+            files: ['memory.current', 'memory.peak'],
+          });
         } catch {
           stats = undefined;
         }
@@ -841,6 +970,7 @@ async function main(
     exit: code => process.exit(code),
     log: logToFile,
     stop: async () => {
+      await sandboxRef.current?.shutdown();
       await artifactSyncRef.current?.stop();
       transferGrantsRef.current?.disconnected();
       transferClientRef.current?.stop();
@@ -848,6 +978,7 @@ async function main(
       previewTunnelRef.current?.stop();
       turnsRef.current?.shutdown();
       terminalsRef.current?.shutdown();
+      await wakeups.stop();
       await runtimes.shutdown();
       closeControlWorkload(workload);
     },
@@ -867,7 +998,8 @@ async function main(
  */
 export async function runControlPlaneWrapper(
   env: Record<string, string | undefined> = process.env,
-  sentry?: WrapperSentryReporter
+  sentry?: WrapperSentryReporter,
+  options: { attachmentRoot?: string } = {}
 ): Promise<ControlPlaneLifecycle | undefined> {
   sentry ??= await createWrapperSentryReporter({
     env: {
@@ -885,7 +1017,7 @@ export async function runControlPlaneWrapper(
     wrapperInstanceId: env.CONTROL_WRAPPER_INSTANCE_ID,
   };
   try {
-    return await main(env, sentry, sentryContext);
+    return await main(env, sentry, sentryContext, options.attachmentRoot);
   } catch (error) {
     sentry.capture(error, { ...sentryContext, operation: 'startup', exitCode: 1 });
     await sentry.flush();

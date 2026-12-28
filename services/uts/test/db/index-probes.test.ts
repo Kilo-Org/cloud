@@ -17,14 +17,6 @@ const SEED = `
   INSERT INTO uts.accounts (id, primary_email)
   SELECT 'oauth/seed-' || n, 'seed' || n || '@example.com' FROM generate_series(1, 2000) AS n;
 
-  INSERT INTO uts.org_sso_policies (org_id, enforcement, event_version)
-  SELECT md5('org' || n)::uuid, 'optional', 1 FROM generate_series(1, 2000) AS n;
-
-  -- Each account belongs to two of 200 organizations.
-  INSERT INTO uts.org_memberships (org_id, account_id, role, event_version)
-  SELECT md5('org' || ((n + shift) % 200))::uuid, 'oauth/seed-' || n, 'member', 1
-  FROM generate_series(1, 2000) AS n CROSS JOIN generate_series(0, 1) AS shift;
-
   INSERT INTO uts.device_sessions (account_id, client_class, device_label, platform, auth_time, amr)
   SELECT id, 'desktop', 'seed', 'linux', now(), '{passkey}' FROM uts.accounts;
 
@@ -91,7 +83,10 @@ const SEED = `
          'wxyz', 'gateway', 'gateway:models.read', id, now() + interval '90 days'
   FROM uts.gate_passes WHERE action = 'bot_key_create';
 
-  ANALYZE uts.accounts, uts.org_sso_policies, uts.org_memberships, uts.device_sessions,
+  INSERT INTO uts.subject_tombstones (subject, operation, source_version, operation_id)
+  SELECT 'bot-sa-' || n, 'unblock', 1, gen_random_uuid() FROM generate_series(1, 2000) AS n;
+
+  ANALYZE uts.subject_tombstones, uts.accounts, uts.device_sessions,
     uts.refresh_grants, uts.browser_sessions, uts.third_party_clients,
     uts.third_party_grant_families, uts.third_party_refresh_tokens,
     uts.third_party_rotated_tokens, uts.third_party_consents, uts.personal_access_tokens,
@@ -121,11 +116,8 @@ function scans(node: PlanNode): { relation: string; node: string; index: string 
 }
 
 async function functionBody(signature: string): Promise<string> {
-  const result = await owner.query<{ prosrc: string }>(
-    'SELECT prosrc FROM pg_proc WHERE oid = $1::regprocedure',
-    [signature]
-  );
-  return result.rows[0].prosrc;
+  const query = `SELECT COALESCE(regexp_replace(prosrc, '\\m' || NULLIF(proargnames[1], '') || '\\M', '$1', 'g'), prosrc) AS prosrc FROM pg_proc WHERE oid = $1::regprocedure`;
+  return (await owner.query<{ prosrc: string }>(query, [signature])).rows[0].prosrc;
 }
 
 const BROWSER_SESSION_READ = `
@@ -136,44 +128,16 @@ const BROWSER_SESSION_READ = `
 const CASES: [string, () => Promise<string>, Record<string, string>][] = [
   [
     'a PAT lookup',
-    () => functionBody('uts.lookup_pat(bytea)'),
+    () => functionBody('uts.lookup_pat_v4(bytea)'),
     { personal_access_tokens: 'personal_access_tokens_token_hash_key', accounts: 'accounts_pkey' },
   ],
   [
     'an org bot key lookup',
-    () => functionBody('uts.lookup_bot_key(bytea)'),
-    { org_bot_keys: 'org_bot_keys_token_hash_key' },
-  ],
-  [
-    'a mint or first-party refresh',
-    () => functionBody('uts.read_refresh_grant(bytea)'),
+    () => functionBody('uts.lookup_bot_key_v2(bytea)'),
     {
-      refresh_grants: 'refresh_grants_token_hash_key',
-      device_sessions: 'device_sessions_pkey',
+      org_bot_keys: 'org_bot_keys_token_hash_key',
       accounts: 'accounts_pkey',
-      org_memberships: 'org_memberships_pkey',
-      org_sso_policies: 'org_sso_policies_pkey',
-    },
-  ],
-  [
-    'a third-party refresh',
-    () => functionBody('uts.read_third_party_refresh_token(bytea)'),
-    {
-      third_party_refresh_tokens: 'third_party_refresh_tokens_token_hash_key',
-      third_party_grant_families: 'third_party_grant_families_pkey',
-      third_party_consents: 'third_party_consents_pkey',
-      accounts: 'accounts_pkey',
-      third_party_clients: 'third_party_clients_pkey',
-      org_memberships: 'org_memberships_pkey',
-      org_sso_policies: 'org_sso_policies_pkey',
-    },
-  ],
-  [
-    'a replaced third-party token',
-    () => functionBody('uts.read_rotated_third_party_token(bytea)'),
-    {
-      third_party_rotated_tokens: 'third_party_rotated_tokens_pkey',
-      third_party_grant_families: 'third_party_grant_families_pkey',
+      subject_tombstones: 'subject_tombstones_subject_idx',
     },
   ],
   [

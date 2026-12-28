@@ -1,4 +1,6 @@
 import 'server-only';
+import { createHash } from 'node:crypto';
+import { isLocalStsIssuer } from '@kilocode/web-shared/lib/sts-deployment';
 import {
   KILO_WEB_CLIENT_ID,
   KILO_WEB_RECOVERY_REQUEST_TYP,
@@ -16,21 +18,23 @@ import { stsSecretReadFailureReason } from '@kilocode/web-shared/lib/sts-secret-
 
 /**
  * The `kilo-web` client key (design 5.1; `@kilocode/uts-contracts` `browser-sessions.ts`). Every
- * call the BFF makes to UTS carries a private-key JWT (RFC 7523) signed with this Ed25519 key,
- * whose public half UTS lists in `KILO_WEB_CLIENT_JWKS`.
+ * call the BFF makes to UTS carries a private-key JWT (RFC 7523) signed with this Ed25519 or
+ * P-384 key, whose public half UTS lists in `KILO_WEB_CLIENT_JWKS`.
  *
  * The key is the `UTS_KILO_WEB_CLIENT_KEY` field of the web workload's STS bundle: one private JWK,
  * `kid` = `kilo-web-` plus its RFC 7638 thumbprint. During a rotation `UTS_KILO_WEB_CLIENT_KEY_NEXT`
- * stages the next key until its public half reaches UTS; this module never reads it. Production and
- * staging read the bundle only. Local development reads the same name from its environment, unless
- * `SECRETS_SOURCE=sts`.
+ * stages the next key until its public half reaches UTS; this module never reads it. Production
+ * reads the bundle only. Local development reads the same name from its environment, unless
+ * `STS_URL` names the local STS.
  */
 export const KILO_WEB_CLIENT_KEY_SECRET = 'UTS_KILO_WEB_CLIENT_KEY';
 
 /** UTS refuses an assertion living over 300 s; one request needs far less. */
 const CLIENT_ASSERTION_LIFETIME_SECONDS = 60;
 
-export type KiloWebSigningKey = { kid: string; privateKey: CryptoKey };
+export type KiloWebSigningKeyAlg = 'EdDSA' | 'ES384';
+
+export type KiloWebSigningKey = { kid: string; alg: KiloWebSigningKeyAlg; privateKey: CryptoKey };
 
 /**
  * `unavailable`: temporary (the bundle cannot be read now). `invalid`: the key is missing or
@@ -48,21 +52,38 @@ const KeyBytesSchema = z
   .regex(/^[A-Za-z0-9_-]{43}$/)
   .refine(value => Buffer.from(value, 'base64url').toString('base64url') === value);
 
-const PrivateJwkSchema = z.strictObject({
-  kty: z.literal('OKP'),
-  crv: z.literal('Ed25519'),
-  alg: z.literal('EdDSA'),
-  use: z.literal('sig'),
-  kid: z.string(),
-  x: KeyBytesSchema,
-  d: KeyBytesSchema,
-});
+const P384CoordinateSchema = z
+  .string()
+  .regex(/^[A-Za-z0-9_-]{64}$/)
+  .refine(value => Buffer.from(value, 'base64url').toString('base64url') === value);
+
+const PrivateJwkSchema = z.discriminatedUnion('kty', [
+  z.strictObject({
+    kty: z.literal('OKP'),
+    crv: z.literal('Ed25519'),
+    alg: z.literal('EdDSA'),
+    use: z.literal('sig'),
+    kid: z.string(),
+    x: KeyBytesSchema,
+    d: KeyBytesSchema,
+  }),
+  z.strictObject({
+    kty: z.literal('EC'),
+    crv: z.literal('P-384'),
+    alg: z.literal('ES384'),
+    use: z.literal('sig'),
+    kid: z.string(),
+    x: P384CoordinateSchema,
+    y: P384CoordinateSchema,
+    d: P384CoordinateSchema,
+  }),
+]);
 
 const PROBE = new TextEncoder().encode('kilo-web signing key check');
 
 /**
  * Imports the key from its stored value. It is `ready` only when the JWK has exactly the agreed
- * members, `kid` is `kilo-web-` plus the thumbprint of `x`, and a probe signed with `d` verifies
+ * members, `kid` is `kilo-web-` plus the RFC 7638 thumbprint of the public JWK, and a probe signed with `d` verifies
  * under `x`. The private key is imported non-extractable, for signing only. Any failure is
  * `invalid`, and neither its reason nor the value is kept, so neither can reach a log.
  */
@@ -75,43 +96,54 @@ export async function importKiloWebSigningKey(value: string): Promise<KiloWebSig
   }
   const parsed = PrivateJwkSchema.safeParse(json);
   if (!parsed.success) return { status: 'invalid' };
-  const { kty, crv, kid, x, d } = parsed.data;
-  if (kid !== `kilo-web-${await calculateJwkThumbprint({ kty, crv, x }, 'sha256')}`) {
+  const { kty, crv, alg, kid, x, d } = parsed.data;
+  const thumbprintInput = kty === 'EC' ? { kty, crv, x, y: parsed.data.y } : { kty, crv, x };
+  if (kid !== `kilo-web-${await calculateJwkThumbprint(thumbprintInput, 'sha256')}`) {
     return { status: 'invalid' };
   }
   try {
-    const algorithm = { name: 'Ed25519' };
-    const privateKey = await crypto.subtle.importKey('jwk', { kty, crv, x, d }, algorithm, false, [
-      'sign',
-    ]);
-    const publicKey = await crypto.subtle.importKey('jwk', { kty, crv, x }, algorithm, false, [
+    const importAlgorithm: EcKeyImportParams | Algorithm =
+      kty === 'EC' ? { name: 'ECDSA', namedCurve: 'P-384' } : { name: 'Ed25519' };
+    const operationAlgorithm: EcdsaParams | Algorithm =
+      kty === 'EC' ? { name: 'ECDSA', hash: 'SHA-384' } : { name: 'Ed25519' };
+    const publicJwk = kty === 'EC' ? { kty, crv, x, y: parsed.data.y } : { kty, crv, x };
+    const privateKey = await crypto.subtle.importKey(
+      'jwk',
+      { ...publicJwk, d },
+      importAlgorithm,
+      false,
+      ['sign']
+    );
+    const publicKey = await crypto.subtle.importKey('jwk', publicJwk, importAlgorithm, false, [
       'verify',
     ]);
-    const signature = await crypto.subtle.sign(algorithm, privateKey, PROBE);
-    if (!(await crypto.subtle.verify(algorithm, publicKey, signature, PROBE))) {
+    const signature = await crypto.subtle.sign(operationAlgorithm, privateKey, PROBE);
+    if (!(await crypto.subtle.verify(operationAlgorithm, publicKey, signature, PROBE))) {
       return { status: 'invalid' };
     }
-    return { status: 'ready', key: { kid, privateKey } };
+    return { status: 'ready', key: { kid, alg, privateKey } };
   } catch {
     return { status: 'invalid' };
   }
 }
 
 /**
- * A client assertion for one UTS endpoint: EdDSA, `iss` = `sub` = `kilo-web`, `aud` the exact URL
- * called, a random single-use `jti`, 60 seconds. UTS records the `jti` and refuses it again.
+ * A `private_key_jwt` client assertion for the UTS issuer (RFC 7523 as updated by RFC 10070
+ * section 4): EdDSA or ES384 (the key's alg), `typ: 'client-authentication+jwt'`, `iss` = `sub` = `kilo-web`, `aud` the
+ * issuer identifier, a random single-use `jti`, 60 seconds. UTS records the `jti` and refuses it
+ * again.
  */
 export async function signClientAssertion(
   key: KiloWebSigningKey,
-  endpointUrl: string,
+  issuer: string,
   recovery?: BrowserRecoveryBinding
 ): Promise<string> {
   const issuedAt = Math.floor(Date.now() / 1000);
   return await new SignJWT(recovery === undefined ? {} : { recovery })
-    .setProtectedHeader({ alg: 'EdDSA', kid: key.kid })
+    .setProtectedHeader({ alg: key.alg, kid: key.kid, typ: 'client-authentication+jwt' })
     .setIssuer(KILO_WEB_CLIENT_ID)
     .setSubject(KILO_WEB_CLIENT_ID)
-    .setAudience(endpointUrl)
+    .setAudience(issuer)
     .setIssuedAt(issuedAt)
     .setExpirationTime(issuedAt + CLIENT_ASSERTION_LIFETIME_SECONDS)
     .setJti(Buffer.from(crypto.getRandomValues(new Uint8Array(32))).toString('base64url'))
@@ -130,7 +162,7 @@ export function signBrowserRecoveryRequest(
     code_challenge: input.codeChallenge,
     fresh_after: input.freshAfterMs,
   })
-    .setProtectedHeader({ alg: 'EdDSA', kid: key.kid, typ: KILO_WEB_RECOVERY_REQUEST_TYP })
+    .setProtectedHeader({ alg: key.alg, kid: key.kid, typ: KILO_WEB_RECOVERY_REQUEST_TYP })
     .setIssuer(KILO_WEB_CLIENT_ID)
     .setSubject(KILO_WEB_CLIENT_ID)
     .setAudience(authorizationUrl)
@@ -162,9 +194,41 @@ function failureAnswer(error: unknown): KiloWebSigningKeyAnswer {
 }
 
 /**
- * The key provider of a deployment. It keeps no key itself: each call reads the current value and
- * imports it, so a rotation applies as soon as the bundle serves it. A rejected read's error, which
- * may name the secret, is dropped.
+ * The single-entry import cache, keyed by SHA-256 digest of the raw secret string so plaintext key
+ * material is never retained at module scope. The secret is read on every provider call, so a
+ * rotation takes effect immediately; only the thumbprint, the two `importKey` calls and the
+ * sign/verify probe are skipped for an unchanged value.
+ * `unavailable`/`invalid` read failures are never cached: they carry no digest to key on. An
+ * import that settles `invalid` or rejects leaves the cache too, so one transient failure never
+ * pins the key as unusable for the life of the process.
+ * A mismatched digest replaces the entry synchronously (before any await), so a stale in-flight
+ * import for the old value can never overwrite the entry for the new one.
+ */
+let cachedImport: { digest: string; promise: Promise<KiloWebSigningKeyAnswer> } | null = null;
+
+function importCached(value: string): Promise<KiloWebSigningKeyAnswer> {
+  const digest = createHash('sha256').update(value).digest('hex');
+  if (cachedImport?.digest === digest) return cachedImport.promise;
+  const entry = { digest, promise: importKiloWebSigningKey(value) };
+  // A rejection or a non-`ready` answer is never cached: a transient import failure must not pin
+  // the key as unusable until a rotation. Evicting only the entry this call still owns means an
+  // older failure settling after a rotation leaves the rotated key in place.
+  entry.promise.then(
+    answer => {
+      if (answer.status !== 'ready' && cachedImport === entry) cachedImport = null;
+    },
+    () => {
+      if (cachedImport === entry) cachedImport = null;
+    }
+  );
+  cachedImport = entry;
+  return entry.promise;
+}
+
+/**
+ * The key provider of a deployment. Each call reads the current secret value, so a rotation
+ * applies as soon as the bundle serves it; the import of an unchanged value is reused from the
+ * module-level single-entry cache. A rejected read's error, which may name the secret, is dropped.
  */
 export function kiloWebSigningKeyProvider(
   environment: UtsEnvironment,
@@ -176,10 +240,10 @@ export function kiloWebSigningKeyProvider(
     if (
       environment === 'development' &&
       runtime.VERCEL === undefined &&
-      runtime.SECRETS_SOURCE !== 'sts'
+      !isLocalStsIssuer(runtime.STS_URL)
     ) {
       const value = runtime[KILO_WEB_CLIENT_KEY_SECRET];
-      return value ? await importKiloWebSigningKey(value) : { status: 'invalid' };
+      return value ? await importCached(value) : { status: 'invalid' };
     }
     let value: string;
     try {
@@ -187,6 +251,6 @@ export function kiloWebSigningKeyProvider(
     } catch (error) {
       return failureAnswer(error);
     }
-    return await importKiloWebSigningKey(value);
+    return await importCached(value);
   };
 }

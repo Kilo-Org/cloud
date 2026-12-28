@@ -22,11 +22,11 @@ export const FindingSeverity = z.enum(['critical', 'warn', 'info']);
 export type FindingSeverity = z.infer<typeof FindingSeverity>;
 
 export const AuditFinding = z.object({
-  checkId: z.string(),
+  checkId: z.string().max(256),
   severity: FindingSeverity,
-  title: z.string(),
-  detail: z.string(),
-  remediation: z.string().nullable().optional(),
+  title: z.string().max(2_000),
+  detail: z.string().max(50_000),
+  remediation: z.string().max(50_000).nullable().optional(),
 });
 export type AuditFinding = z.infer<typeof AuditFinding>;
 
@@ -43,8 +43,10 @@ export type AuditFinding = z.infer<typeof AuditFinding>;
  * non-plugin integration path.
  */
 const SEMVER_REGEX = /^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)(?:-[\w.-]+)?(?:\+[\w.-]+)?$/;
+const MAX_VERSION_LENGTH = 128;
 const SemverString = z
   .string()
+  .max(MAX_VERSION_LENGTH)
   .regex(SEMVER_REGEX, 'Must be a semver version string (e.g. "1.2.3")');
 
 export const ShellSecurityRequestSchema = z
@@ -60,7 +62,7 @@ export const ShellSecurityRequestSchema = z
       // and persists this to `security_advisor_scans.plugin_version` on
       // every scan; future schema evolutions may branch on it.
       pluginVersion: SemverString.optional(),
-      openclawVersion: z.string().optional(),
+      openclawVersion: z.string().max(MAX_VERSION_LENGTH).optional(),
     }),
 
     audit: z.object({
@@ -70,13 +72,17 @@ export const ShellSecurityRequestSchema = z
         warn: z.number(),
         info: z.number(),
       }),
-      findings: z.array(AuditFinding),
-      deep: z.record(z.string(), z.unknown()).optional(),
-      secretDiagnostics: z.array(z.unknown()).optional(),
+      findings: z.array(AuditFinding).max(2_000),
+      deep: z
+        .record(z.string().max(256), z.unknown())
+        .refine(deep => Object.keys(deep).length <= 500, 'Too many entries')
+        .optional(),
+      secretDiagnostics: z.array(z.unknown()).max(2_000).optional(),
     }),
 
     publicIp: z
       .string()
+      .max(45)
       .regex(/^(?:\d{1,3}\.){3}\d{1,3}$|^[0-9a-fA-F:]+$/, 'Must be a valid IPv4 or IPv6 address')
       .optional(),
   })

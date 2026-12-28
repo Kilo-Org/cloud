@@ -6,6 +6,7 @@ import {
 } from '@/components/agents/new-session-organization';
 import { readCloneFromKiloSessionId } from '@/components/agents/new-session-prefill';
 import { useOrganization } from '@/lib/organization-context';
+import { parseParam } from '@/lib/route-params';
 
 export type NewSessionOrganizationScope = NewSessionOrganization & {
   isCloneEntry: boolean;
@@ -21,10 +22,7 @@ export function useNewSessionOrganization(): NewSessionOrganizationScope {
   }>();
   const { organizationId, isLoaded } = useOrganization();
   const isCloneEntry = readCloneFromKiloSessionId(searchParams) !== '';
-  // A repeated query key arrives as an array; the first value is the route's.
-  const routeOrganizationId = Array.isArray(searchParams.organizationId)
-    ? searchParams.organizationId[0]
-    : searchParams.organizationId;
+  const routeOrganizationId = parseParam(searchParams.organizationId) ?? undefined;
   const organization = resolveNewSessionOrganization({
     routeOrganizationId,
     isCloneEntry,

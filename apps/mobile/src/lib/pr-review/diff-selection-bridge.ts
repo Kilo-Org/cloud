@@ -9,10 +9,12 @@
 // if both entries remain mounted in the navigation stack: `getDiffSelection`
 // returns null unless the requested PR matches the stored selection.
 
-import { prDiffSelectionSlot, prRouteKey, type RouteKey } from '../route-registry';
-import { type ProviderPrRef, providerPrRefKey } from '@/lib/pr-review/provider-pr-ref';
+import { type ReviewSide } from '@kilocode/app-shared/pr-review';
+import { providerPrIdentityKey } from '@kilocode/app-shared/provider-review';
+import { prDiffSelectionSlot, type RouteKey } from '../route-registry';
+import { type ProviderPrRef } from '@/lib/pr-review/provider-pr-ref';
 
-type DiffSelectionSide = 'LEFT' | 'RIGHT';
+type DiffSelectionSide = ReviewSide;
 
 export type PrIdentity = {
   owner: string;
@@ -33,24 +35,26 @@ export type DiffSelection = PrIdentity & {
   side: DiffSelectionSide;
   line: number;
   startLine?: number;
+  /** Hunk identity for extending a selection range across taps. */
+  hunkKey?: string;
   selectedText: string;
 };
 
-/** Mirrors `viewedFilesKey`: the legacy bytes, plus `@<providerPrRefKey>` for a non-GitHub ref. */
-function bridgeRouteKey(pr: PrIdentity): RouteKey {
-  const legacy = prRouteKey(pr);
-  if (!pr.ref || pr.ref.platform === 'github') {
-    return legacy;
-  }
-  return `${legacy}@${providerPrRefKey(pr.ref)}`;
+/**
+ * The bridge slot key for one PR identity: the legacy bytes, plus
+ * `@<providerPrRefKey>` for a non-GitHub ref, so every slot resolves under
+ * the full provider identity (rule 17).
+ */
+export function prBridgeRouteKey(pr: PrIdentity): RouteKey {
+  return providerPrIdentityKey(pr, pr.ref);
 }
 
 export function setDiffSelection(next: DiffSelection) {
-  prDiffSelectionSlot.set(bridgeRouteKey(next), next);
+  prDiffSelectionSlot.set(prBridgeRouteKey(next), next);
 }
 
 export function getDiffSelection(pr: PrIdentity): DiffSelection | null {
-  return prDiffSelectionSlot.get(bridgeRouteKey(pr)) ?? null;
+  return prDiffSelectionSlot.get(prBridgeRouteKey(pr)) ?? null;
 }
 
 /**
@@ -59,5 +63,13 @@ export function getDiffSelection(pr: PrIdentity): DiffSelection | null {
  * not discard the selection the entry underneath is still holding.
  */
 export function clearDiffSelection(pr: PrIdentity) {
-  prDiffSelectionSlot.clear(bridgeRouteKey(pr));
+  prDiffSelectionSlot.clear(prBridgeRouteKey(pr));
+}
+
+/**
+ * Observe changes to any diff selection slot. Consumers re-read their own
+ * selection with `getDiffSelection`, so unrelated PR updates are harmless.
+ */
+export function subscribeDiffSelection(listener: () => void): () => void {
+  return prDiffSelectionSlot.subscribe(listener);
 }

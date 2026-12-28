@@ -1,60 +1,308 @@
 'use client';
 
-import { useCallback } from 'react';
+import { useCallback, type ReactNode } from 'react';
+import dynamic from 'next/dynamic';
 import { useSearchParams, useRouter, usePathname } from 'next/navigation';
-import { AUTO_SMALL_TARGET_MODELS } from '@kilocode/web-shared/lib/ai-gateway/auto-model';
 import AdminPage from '@/app/admin/components/AdminPage';
+import { cn } from '@/lib/utils';
 import { BreadcrumbItem, BreadcrumbPage } from '@/components/ui/breadcrumb';
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs';
 import { SyncProvidersContent } from '@/app/admin/sync-providers/SyncProvidersContent';
-import { CustomLlmsContent } from '@/app/admin/custom-llms/CustomLlmsContent';
-import { RoutingContent } from '@/app/admin/gateway/RoutingContent';
-import { AutoFreeContent } from '@/app/admin/gateway/AutoFreeContent';
-import { GatewayModelListContent } from '@/app/admin/gateway/GatewayModelListContent';
-import { VercelModelIdOverridesContent } from '@/app/admin/gateway/VercelModelIdOverridesContent';
-import { PreferredProviderOrderContent } from '@/app/admin/gateway/PreferredProviderOrderContent';
-import { CustomPricingContent } from '@/app/admin/gateway/CustomPricingContent';
-import { OrganizationFeaturesContent } from '@/app/admin/gateway/OrganizationFeaturesContent';
-import { AnthropicUserProfilesContent } from '@/app/admin/gateway/AnthropicUserProfilesContent';
-import ApiRequestLogPage from '@/app/admin/api-request-log/page';
-import { ProviderMetadataContent } from '@/app/admin/gateway/ProviderMetadataContent';
-import RequestLoggingOptInsContent from '@/app/admin/request-logging-opt-ins/RequestLoggingOptInsContent';
-import { EnkryptCallsContent } from '@/app/admin/gateway/EnkryptCallsContent';
-import { EnkryptLimitsContent } from '@/app/admin/gateway/EnkryptLimitsContent';
 
-const VALID_TABS: readonly string[] = [
-  'sync-providers',
-  'custom-llms',
-  'routing',
-  'auto-free',
-  'preferred-models',
-  'unavailable-models',
-  'provider-order',
-  'custom-pricing',
-  'organization-features',
-  'anthropic-user-profiles',
-  'api-request-log',
-  'provider-metadata',
-  'enkrypt-calls',
+function TabLoading() {
+  return (
+    <div className="text-muted-foreground py-8 text-sm" role="status">
+      Loading…
+    </div>
+  );
+}
+
+const CustomLlmsContent = dynamic(
+  () =>
+    import('@/app/admin/custom-llms/CustomLlmsContent').then(module => ({
+      default: module.CustomLlmsContent,
+    })),
+  { ssr: false, loading: TabLoading }
+);
+const RoutingContent = dynamic(
+  () =>
+    import('@/app/admin/gateway/RoutingContent').then(module => ({
+      default: module.RoutingContent,
+    })),
+  { ssr: false, loading: TabLoading }
+);
+const AutoFreeContent = dynamic(
+  () =>
+    import('@/app/admin/gateway/AutoFreeContent').then(module => ({
+      default: module.AutoFreeContent,
+    })),
+  { ssr: false, loading: TabLoading }
+);
+const GatewayModelListContent = dynamic(
+  () =>
+    import('@/app/admin/gateway/GatewayModelListContent').then(module => ({
+      default: module.GatewayModelListContent,
+    })),
+  { ssr: false, loading: TabLoading }
+);
+const ModelAliasesContent = dynamic(
+  () =>
+    import('@/app/admin/gateway/ModelAliasesContent').then(module => ({
+      default: module.ModelAliasesContent,
+    })),
+  { ssr: false, loading: TabLoading }
+);
+const VercelModelIdOverridesContent = dynamic(
+  () =>
+    import('@/app/admin/gateway/VercelModelIdOverridesContent').then(module => ({
+      default: module.VercelModelIdOverridesContent,
+    })),
+  { ssr: false, loading: TabLoading }
+);
+const PreferredProviderOrderContent = dynamic(
+  () =>
+    import('@/app/admin/gateway/PreferredProviderOrderContent').then(module => ({
+      default: module.PreferredProviderOrderContent,
+    })),
+  { ssr: false, loading: TabLoading }
+);
+const ByokOnlyProvidersContent = dynamic(
+  () =>
+    import('@/app/admin/gateway/ByokOnlyProvidersContent').then(module => ({
+      default: module.ByokOnlyProvidersContent,
+    })),
+  { ssr: false, loading: TabLoading }
+);
+const CustomPricingContent = dynamic(
+  () =>
+    import('@/app/admin/gateway/CustomPricingContent').then(module => ({
+      default: module.CustomPricingContent,
+    })),
+  { ssr: false, loading: TabLoading }
+);
+const OrganizationFeaturesContent = dynamic(
+  () =>
+    import('@/app/admin/gateway/OrganizationFeaturesContent').then(module => ({
+      default: module.OrganizationFeaturesContent,
+    })),
+  { ssr: false, loading: TabLoading }
+);
+const AnthropicUserProfilesContent = dynamic(
+  () =>
+    import('@/app/admin/gateway/AnthropicUserProfilesContent').then(module => ({
+      default: module.AnthropicUserProfilesContent,
+    })),
+  { ssr: false, loading: TabLoading }
+);
+const ClaudeBillingContent = dynamic(
+  () =>
+    import('@/app/admin/gateway/ClaudeBillingContent').then(module => ({
+      default: module.ClaudeBillingContent,
+    })),
+  { ssr: false, loading: TabLoading }
+);
+const ApiRequestLogPage = dynamic(
+  () => import('@/app/admin/api-request-log/page').then(module => ({ default: module.default })),
+  { ssr: false, loading: TabLoading }
+);
+const ProviderMetadataContent = dynamic(
+  () =>
+    import('@/app/admin/gateway/ProviderMetadataContent').then(module => ({
+      default: module.ProviderMetadataContent,
+    })),
+  { ssr: false, loading: TabLoading }
+);
+const RequestLoggingOptInsContent = dynamic(
+  () =>
+    import('@/app/admin/request-logging-opt-ins/RequestLoggingOptInsContent').then(module => ({
+      default: module.default,
+    })),
+  { ssr: false, loading: TabLoading }
+);
+const EnkryptCallsContent = dynamic(
+  () =>
+    import('@/app/admin/gateway/EnkryptCallsContent').then(module => ({
+      default: module.EnkryptCallsContent,
+    })),
+  { ssr: false, loading: TabLoading }
+);
+const EnkryptLimitsContent = dynamic(
+  () =>
+    import('@/app/admin/gateway/EnkryptLimitsContent').then(module => ({
+      default: module.EnkryptLimitsContent,
+    })),
+  { ssr: false, loading: TabLoading }
+);
+const UsageBackfillContent = dynamic(
+  () =>
+    import('@/app/admin/gateway/UsageBackfillContent').then(module => ({
+      default: module.UsageBackfillContent,
+    })),
+  { ssr: false, loading: TabLoading }
+);
+
+type GatewayTab = {
+  value: string;
+  label: string;
+  className?: string;
+  content: () => ReactNode;
+};
+
+type GatewayGroup = {
+  value: string;
+  label: string;
+  tabs: readonly GatewayTab[];
+};
+
+const GROUPS: readonly GatewayGroup[] = [
+  {
+    value: 'providers',
+    label: 'Providers',
+    tabs: [
+      { value: 'sync-providers', label: 'Sync providers', content: () => <SyncProvidersContent /> },
+      { value: 'custom-llms', label: 'Custom LLMs', content: () => <CustomLlmsContent /> },
+      {
+        value: 'provider-order',
+        label: 'Provider order',
+        content: () => <PreferredProviderOrderContent />,
+      },
+      {
+        value: 'byok-only-providers',
+        label: 'BYOK-only providers',
+        content: () => <ByokOnlyProvidersContent />,
+      },
+      {
+        value: 'routing',
+        label: 'Vercel routing',
+        className: 'flex flex-col gap-y-6',
+        content: () => (
+          <>
+            <RoutingContent />
+            <VercelModelIdOverridesContent />
+          </>
+        ),
+      },
+    ],
+  },
+  {
+    value: 'models',
+    label: 'Models',
+    tabs: [
+      {
+        value: 'preferred-models',
+        label: 'Preferred',
+        content: () => (
+          <GatewayModelListContent
+            list="preferred_models"
+            title="Preferred models"
+            ordered
+            description={
+              <>
+                Choose which models appear first in the catalog and in what order. Kilo tracks stats
+                and checks the health of each listed model except <code>kilo-auto/*</code>.
+              </>
+            }
+          />
+        ),
+      },
+      {
+        value: 'unavailable-models',
+        label: 'Unavailable',
+        content: () => (
+          <GatewayModelListContent
+            list="unavailable_models"
+            title="Unavailable models"
+            ordered={false}
+            description={
+              <>
+                Hide models from the catalog and block both direct and routed requests to them.
+                Entries match exact IDs, so add each variant you want to block, such as{' '}
+                <code>:free</code>, separately.
+              </>
+            }
+          />
+        ),
+      },
+      {
+        value: 'custom-pricing',
+        label: 'Free and expensive models',
+        content: () => <CustomPricingContent />,
+      },
+      { value: 'aliases', label: 'Aliases', content: () => <ModelAliasesContent /> },
+      { value: 'auto-free', label: 'Auto Free', content: () => <AutoFreeContent /> },
+    ],
+  },
+  {
+    value: 'features',
+    label: 'Features',
+    tabs: [
+      {
+        value: 'organization-features',
+        label: 'Organization features',
+        content: () => <OrganizationFeaturesContent />,
+      },
+      {
+        value: 'anthropic-user-profiles',
+        label: 'Anthropic profiles',
+        content: () => <AnthropicUserProfilesContent />,
+      },
+      {
+        value: 'claude-billing',
+        label: 'Claude billing',
+        content: () => <ClaudeBillingContent />,
+      },
+    ],
+  },
+  {
+    value: 'monitoring',
+    label: 'Monitoring',
+    tabs: [
+      {
+        value: 'api-request-log',
+        label: 'API request log',
+        className: '[&>div]:mx-0 [&>div]:py-0 [&>header]:hidden',
+        content: () => (
+          <>
+            <ApiRequestLogPage />
+            <div className="mt-8">
+              <RequestLoggingOptInsContent />
+            </div>
+          </>
+        ),
+      },
+      {
+        value: 'provider-metadata',
+        label: 'Provider metadata',
+        content: () => <ProviderMetadataContent />,
+      },
+      {
+        value: 'usage-backfill',
+        label: 'Usage backfill',
+        content: () => <UsageBackfillContent />,
+      },
+      {
+        value: 'enkrypt-calls',
+        label: 'Enkrypt',
+        className: 'flex flex-col gap-y-6',
+        content: () => (
+          <>
+            <EnkryptLimitsContent />
+            <EnkryptCallsContent />
+          </>
+        ),
+      },
+    ],
+  },
 ];
-type Tab =
-  | 'sync-providers'
-  | 'custom-llms'
-  | 'routing'
-  | 'auto-free'
-  | 'preferred-models'
-  | 'unavailable-models'
-  | 'provider-order'
-  | 'custom-pricing'
-  | 'organization-features'
-  | 'anthropic-user-profiles'
-  | 'api-request-log'
-  | 'provider-metadata'
-  | 'enkrypt-calls';
-const isValidTab = (value: string | null): value is Tab =>
-  value !== null && VALID_TABS.includes(value);
 
-const tabTriggerClass =
+const DEFAULT_GROUP = GROUPS[0];
+const DEFAULT_TAB = DEFAULT_GROUP.tabs[0].value;
+
+function findGroupForTab(tab: string | null): GatewayGroup | undefined {
+  return GROUPS.find(group => group.tabs.some(t => t.value === tab));
+}
+
+const groupTriggerClass =
   'text-muted-foreground hover:text-foreground data-[state=active]:border-foreground data-[state=active]:text-foreground rounded-none border-b-2 border-transparent px-0 py-3 text-sm font-medium transition-colors data-[state=active]:border-0 data-[state=active]:border-b-2 data-[state=active]:bg-transparent data-[state=active]:shadow-none';
 
 export default function AdminGatewayPage() {
@@ -63,12 +311,13 @@ export default function AdminGatewayPage() {
   const pathname = usePathname();
 
   const tabParam = searchParams.get('tab');
-  const activeTab: Tab = isValidTab(tabParam) ? tabParam : 'sync-providers';
+  const activeGroup = findGroupForTab(tabParam) ?? DEFAULT_GROUP;
+  const activeTab = tabParam && findGroupForTab(tabParam) ? tabParam : DEFAULT_TAB;
 
   const onTabChange = useCallback(
     (value: string) => {
       const params = new URLSearchParams(searchParams.toString());
-      if (value === 'sync-providers') {
+      if (value === DEFAULT_TAB) {
         params.delete('tab');
       } else {
         params.set('tab', value);
@@ -77,6 +326,14 @@ export default function AdminGatewayPage() {
       router.replace(`${pathname}${qs ? `?${qs}` : ''}`, { scroll: false });
     },
     [searchParams, router, pathname]
+  );
+
+  const onGroupChange = useCallback(
+    (value: string) => {
+      const group = GROUPS.find(g => g.value === value);
+      if (group) onTabChange(group.tabs[0].value);
+    },
+    [onTabChange]
   );
 
   const breadcrumbs = (
@@ -88,116 +345,36 @@ export default function AdminGatewayPage() {
   return (
     <AdminPage breadcrumbs={breadcrumbs}>
       <div className="flex w-full flex-col">
-        <Tabs value={activeTab} onValueChange={onTabChange}>
+        <Tabs value={activeGroup.value} onValueChange={onGroupChange}>
           <TabsList className="h-auto w-full flex-wrap justify-start gap-x-6 rounded-none border-b bg-transparent p-0">
-            <TabsTrigger value="sync-providers" className={tabTriggerClass}>
-              Sync Providers
-            </TabsTrigger>
-            <TabsTrigger value="custom-llms" className={tabTriggerClass}>
-              Custom LLMs
-            </TabsTrigger>
-            <TabsTrigger value="routing" className={tabTriggerClass}>
-              Vercel Routing
-            </TabsTrigger>
-            <TabsTrigger value="auto-free" className={tabTriggerClass}>
-              Auto Free
-            </TabsTrigger>
-            <TabsTrigger value="preferred-models" className={tabTriggerClass}>
-              Preferred Models
-            </TabsTrigger>
-            <TabsTrigger value="unavailable-models" className={tabTriggerClass}>
-              Unavailable Models
-            </TabsTrigger>
-            <TabsTrigger value="provider-order" className={tabTriggerClass}>
-              Provider Order
-            </TabsTrigger>
-            <TabsTrigger value="custom-pricing" className={tabTriggerClass}>
-              Custom Pricing
-            </TabsTrigger>
-            <TabsTrigger value="organization-features" className={tabTriggerClass}>
-              Organization Features
-            </TabsTrigger>
-            <TabsTrigger value="anthropic-user-profiles" className={tabTriggerClass}>
-              Anthropic profiles
-            </TabsTrigger>
-            <TabsTrigger value="api-request-log" className={tabTriggerClass}>
-              API Request Log
-            </TabsTrigger>
-            <TabsTrigger value="provider-metadata" className={tabTriggerClass}>
-              Provider Metadata
-            </TabsTrigger>
-            <TabsTrigger value="enkrypt-calls" className={tabTriggerClass}>
-              Enkrypt Calls
-            </TabsTrigger>
+            {GROUPS.map(group => (
+              <TabsTrigger key={group.value} value={group.value} className={groupTriggerClass}>
+                {group.label}
+              </TabsTrigger>
+            ))}
           </TabsList>
-          <TabsContent value="sync-providers" className="mt-4">
-            <SyncProvidersContent />
-          </TabsContent>
-          <TabsContent value="custom-llms" className="mt-4">
-            <CustomLlmsContent />
-          </TabsContent>
-          <TabsContent value="routing" className="mt-4 flex flex-col gap-y-6">
-            <RoutingContent />
-            <VercelModelIdOverridesContent />
-          </TabsContent>
-          <TabsContent value="auto-free" className="mt-4">
-            <AutoFreeContent />
-          </TabsContent>
-          <TabsContent value="preferred-models" className="mt-4">
-            <GatewayModelListContent
-              list="preferred_models"
-              title="Preferred Models"
-              ordered
-              description={
-                <>
-                  The model catalog lists these models first, in this order. Model stats and health
-                  checks monitor every listed model except <code>kilo-auto/*</code>.
-                </>
-              }
-            />
-          </TabsContent>
-          <TabsContent value="unavailable-models" className="mt-4">
-            <GatewayModelListContent
-              list="unavailable_models"
-              title="Unavailable Models"
-              ordered={false}
-              description={
-                <>
-                  The gateway hides these models from the catalog and rejects direct requests for
-                  them; <code>kilo-auto</code> can still route to them.{' '}
-                  <code>{AUTO_SMALL_TARGET_MODELS.free}</code> is always treated as unavailable.
-                </>
-              }
-            />
-          </TabsContent>
-          <TabsContent value="provider-order" className="mt-4">
-            <PreferredProviderOrderContent />
-          </TabsContent>
-          <TabsContent value="custom-pricing" className="mt-4">
-            <CustomPricingContent />
-          </TabsContent>
-          <TabsContent value="organization-features" className="mt-4">
-            <OrganizationFeaturesContent />
-          </TabsContent>
-          <TabsContent value="anthropic-user-profiles" className="mt-4">
-            <AnthropicUserProfilesContent />
-          </TabsContent>
-          <TabsContent
-            value="api-request-log"
-            className="mt-4 [&>div]:mx-0 [&>div]:py-0 [&>header]:hidden"
-          >
-            <ApiRequestLogPage />
-            <div className="mt-8">
-              <RequestLoggingOptInsContent />
-            </div>
-          </TabsContent>
-          <TabsContent value="provider-metadata" className="mt-4">
-            <ProviderMetadataContent />
-          </TabsContent>
-          <TabsContent value="enkrypt-calls" className="mt-4 flex flex-col gap-y-6">
-            <EnkryptLimitsContent />
-            <EnkryptCallsContent />
-          </TabsContent>
+          {GROUPS.map(group => (
+            <TabsContent key={group.value} value={group.value} className="mt-4">
+              <Tabs value={activeTab} onValueChange={onTabChange}>
+                <TabsList className="h-auto flex-wrap justify-start">
+                  {group.tabs.map(tab => (
+                    <TabsTrigger key={tab.value} value={tab.value}>
+                      {tab.label}
+                    </TabsTrigger>
+                  ))}
+                </TabsList>
+                {group.tabs.map(tab => (
+                  <TabsContent
+                    key={tab.value}
+                    value={tab.value}
+                    className={cn('mt-4', tab.className)}
+                  >
+                    {tab.value === activeTab ? tab.content() : null}
+                  </TabsContent>
+                ))}
+              </Tabs>
+            </TabsContent>
+          ))}
         </Tabs>
       </div>
     </AdminPage>

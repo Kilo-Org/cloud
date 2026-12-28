@@ -36,7 +36,9 @@ export function workloadMemorySampler(
   const placement = workload?.placement;
   if (!placement) return () => undefined;
   return () => {
-    const stats = readWorkloadStats(placement.parentReference);
+    const stats = readWorkloadStats(placement.parentReference, {
+      files: ['memory.current', 'memory.events'],
+    });
     if (stats.currentBytes === undefined || stats.memoryMaxEvents === undefined) return undefined;
     return {
       currentBytes: stats.currentBytes,

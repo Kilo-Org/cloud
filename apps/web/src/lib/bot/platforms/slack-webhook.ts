@@ -1,12 +1,16 @@
 import crypto from 'node:crypto';
-import type { Chat, WebhookOptions } from 'chat';
+import type { Chat } from 'chat';
 import type { SlackAdapter } from '@chat-adapter/slack';
 import { captureException } from '@sentry/nextjs';
 import { unlinkTeamKiloUsers } from '@/lib/bot-identity';
-import { deleteInstallationByTeamId } from '@/lib/integrations/slack-service';
+import {
+  deleteInstallationByTeamId,
+  deleteSlackAdapterInstallation,
+  ensureSlackAdapterInstallation,
+} from '@/lib/integrations/slack-service';
 import { readServerSecret } from '@kilocode/web-shared/lib/server-secret';
 import { PLATFORM } from '@/lib/integrations/core/constants';
-import { WebhookBodyTooLargeError, readBoundedRawBody } from '@/lib/webhook-body';
+import { createSignedWebhookHandler } from '@/lib/bot/platforms/signed-webhook';
 
 const SLACK_SIGNATURE_VERSION = 'v0';
 const SLACK_SIGNATURE_TOLERANCE_SECONDS = 60 * 5;
@@ -65,30 +69,86 @@ function isSlackAppUninstalledPayload(payload: unknown): payload is SlackAppUnin
   );
 }
 
-async function handleSlackAppUninstalled(
-  teamId: string,
-  chat: Chat,
-  slackAdapter: SlackAdapter
-): Promise<void> {
+function asRecord(value: unknown): Record<string, unknown> | null {
+  return value && typeof value === 'object' && !Array.isArray(value)
+    ? (value as Record<string, unknown>)
+    : null;
+}
+
+function stringField(record: Record<string, unknown> | null, key: string): string | null {
+  const value = record?.[key];
+  return typeof value === 'string' && value.length > 0 ? value : null;
+}
+
+function parseSlackJson(body: string): unknown {
   try {
-    await deleteInstallationByTeamId(teamId);
-    await slackAdapter.deleteInstallation(teamId);
-    await unlinkTeamKiloUsers(chat.getState(), PLATFORM.SLACK, teamId);
-  } catch (error) {
-    captureException(error, {
-      level: 'error',
-      tags: { component: 'kilo-bot', op: 'slack-app-uninstalled' },
-      extra: { teamId },
-    });
+    return JSON.parse(body);
+  } catch {
+    return null;
   }
 }
 
-function cloneSlackRequest(request: Request, body: BodyInit): Request {
-  return new Request(request.url, {
-    method: request.method,
-    headers: request.headers,
-    body,
-  });
+/**
+ * Slack interactivity and slash-command payloads arrive as
+ * `application/x-www-form-urlencoded`: either a JSON `payload` field or flat
+ * fields such as `team_id`. Normalise both into the payload shape
+ * `getSlackInstallationIdFromPayload` reads so repair is not skipped.
+ */
+function parseSlackFormPayload(body: string): unknown {
+  const params = new URLSearchParams(body);
+  const rawPayload = params.get('payload');
+  if (rawPayload !== null) {
+    return parseSlackJson(rawPayload);
+  }
+
+  const record: Record<string, unknown> = {};
+  const teamId = params.get('team_id');
+  if (teamId) record.team_id = teamId;
+  const enterpriseId = params.get('enterprise_id');
+  if (enterpriseId) record.enterprise_id = enterpriseId;
+  const isEnterpriseInstall = params.get('is_enterprise_install');
+  if (isEnterpriseInstall === 'true') {
+    record.is_enterprise_install = true;
+  } else if (isEnterpriseInstall === 'false') {
+    record.is_enterprise_install = false;
+  }
+  return Object.keys(record).length > 0 ? record : null;
+}
+
+/**
+ * Resolve the installation key the adapter store uses for a Slack webhook
+ * payload: the enterprise id for an org-wide install, otherwise the team id.
+ * Returns null for payloads that carry no workspace identity.
+ */
+function getSlackInstallationIdFromPayload(payload: unknown): string | null {
+  const record = asRecord(payload);
+  if (!record) return null;
+
+  const authorizations = Array.isArray(record.authorizations) ? record.authorizations : [];
+  const authorization = asRecord(authorizations[0]);
+  const team = asRecord(record.team);
+  const enterprise = asRecord(record.enterprise);
+
+  const teamId =
+    stringField(record, 'team_id') ??
+    stringField(team, 'id') ??
+    stringField(authorization, 'team_id');
+  const enterpriseId =
+    stringField(record, 'enterprise_id') ??
+    stringField(enterprise, 'id') ??
+    stringField(authorization, 'enterprise_id');
+  const enterpriseInstallFlag =
+    typeof authorization?.is_enterprise_install === 'boolean'
+      ? authorization.is_enterprise_install
+      : typeof record.is_enterprise_install === 'boolean'
+        ? record.is_enterprise_install
+        : null;
+
+  // Only an explicit enterprise-install flag resolves to the enterprise id.
+  // Grid event payloads for workspace-level installs can carry both ids
+  // without `is_enterprise_install: false`; keying those to the enterprise id
+  // would miss the workspace installation stored under the team id.
+  return enterpriseInstallFlag === true ? (enterpriseId ?? teamId) : (teamId ?? enterpriseId);
 }
 
 /**
@@ -97,46 +157,52 @@ function cloneSlackRequest(request: Request, body: BodyInit): Request {
  * the Slack adapter.
  */
 export function createSlackWebhookHandler(chat: Chat, slackAdapter: SlackAdapter) {
-  return async (request: Request, options?: WebhookOptions): Promise<Response> => {
-    let body: string;
-    try {
-      body = new TextDecoder().decode(await readBoundedRawBody(request));
-    } catch (error) {
-      if (error instanceof WebhookBodyTooLargeError) {
-        return new Response('Payload too large', { status: 413 });
-      }
-      throw error;
-    }
+  return createSignedWebhookHandler(
+    verifySlackSignature,
+    async (body, request, options): Promise<Response> => {
+      await chat.initialize();
 
-    const verified = await verifySlackSignature(body, request).catch(() => null);
-    if (verified === null) return new Response('Service unavailable', { status: 503 });
-    if (!verified) {
-      return new Response('Invalid signature', { status: 401 });
-    }
+      const jsonPayload = parseSlackJson(body);
+      const payload = jsonPayload ?? parseSlackFormPayload(body);
 
-    await chat.initialize();
+      if (isSlackAppUninstalledPayload(payload)) {
+        try {
+          await deleteInstallationByTeamId(payload.team_id, {
+            deleteChatSdkInstallation: (teamId, context) =>
+              deleteSlackAdapterInstallation(teamId, slackAdapter, context),
+          });
+          await unlinkTeamKiloUsers(chat.getState(), PLATFORM.SLACK, payload.team_id);
+        } catch (error) {
+          // Every cleanup step is idempotent, so Slack's redelivery finishes it.
+          captureException(error, {
+            tags: { component: 'kilo-bot', op: 'slack-app-uninstalled' },
+            extra: { teamId: payload.team_id },
+          });
+          return new Response('Service unavailable', { status: 503 });
+        }
 
-    let payload: unknown;
-    try {
-      payload = JSON.parse(body);
-    } catch {
-      return slackAdapter.handleWebhook(cloneSlackRequest(request, body), options);
-    }
-
-    if (isSlackAppUninstalledPayload(payload)) {
-      try {
-        await handleSlackAppUninstalled(payload.team_id, chat, slackAdapter);
-      } catch (error) {
-        console.error('[Bot] Failed to handle Slack app_uninstalled event:', error);
-        captureException(error, {
-          tags: { component: 'kilo-bot', op: 'slack-app-uninstalled' },
-          extra: { teamId: payload.team_id },
-        });
+        return new Response('ok', { status: 200 });
       }
 
-      return new Response('ok', { status: 200 });
-    }
+      // Repair a Chat SDK installation left missing or stale by a failed
+      // post-commit sync before the adapter resolves the workspace. A repair
+      // failure is reported and the event still reaches the adapter, so a
+      // database or key outage does not block deliveries the adapter can handle.
+      // A payload without a workspace identity (or an unparseable body) still
+      // reaches the adapter; repair is best-effort before forwarding.
+      const installationId = getSlackInstallationIdFromPayload(payload);
+      if (installationId) {
+        try {
+          await ensureSlackAdapterInstallation(installationId, slackAdapter);
+        } catch (error) {
+          captureException(error, {
+            tags: { component: 'kilo-bot', op: 'slack-webhook-repair' },
+            extra: { installationId },
+          });
+        }
+      }
 
-    return slackAdapter.handleWebhook(cloneSlackRequest(request, body), options);
-  };
+      return slackAdapter.handleWebhook(request, options);
+    }
+  );
 }

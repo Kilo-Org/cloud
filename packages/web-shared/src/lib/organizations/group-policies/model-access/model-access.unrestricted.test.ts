@@ -46,6 +46,7 @@ function context(
       directory_id: null,
       directory_group_id: null,
       directory_idp_id: null,
+      directory_adopted_at: null,
       external_org_id: null,
       anthropic_user_profile_id: null,
       organization_numeric_id: 1,

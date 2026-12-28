@@ -38,7 +38,10 @@ import {
   type LiveActivityFactory,
 } from 'expo-widgets';
 
-import { type SessionLiveActivityContentState } from '@kilocode/notifications/schemas';
+import {
+  SESSION_LIVE_ACTIVITY_NAME,
+  type SessionLiveActivityContentState,
+} from '@kilocode/notifications/schemas';
 
 import { withGlanceableCopy } from './layout-copy';
 import { withWidgetLogo } from './widget-logo';
@@ -74,15 +77,15 @@ const layout: LiveActivityComponent<ContentState> = (props, activityEnvironment)
 
   // The literal, not an imported constant: see the note at the top of the file.
   // eslint-disable-next-line typescript-eslint/no-inferrable-types -- replaced source literal
-  // The quiet window is a literal, because the stringified layout cannot
-  // import it; `session-live-activity.test.ts` holds it to the shared
-  // `SESSION_CARD_QUIET_AFTER_MS` export of `@kilocode/notifications`.
-  // eslint-disable-next-line typescript-eslint/no-inferrable-types -- replaced source literal alongside the copy
-  const QUIET_AFTER_MS: number = 5 * 60 * 1000;
-  // eslint-disable-next-line typescript-eslint/no-inferrable-types -- replaced source literal
   const copySource: string = '__KILO_GLANCEABLE_COPY__';
-  const COPY = JSON.parse(copySource.startsWith('{') ? copySource : '{}') as Record<string, string>;
+  type Copy = Record<string, string> & { quietAfterMs?: number };
+  const COPY = JSON.parse(copySource.startsWith('{') ? copySource : '{}') as Copy;
+  // The quiet window arrives through the baked copy, which `layout-copy.ts`
+  // sources from the shared `SESSION_CARD_QUIET_AFTER_MS`; the fallback matches
+  // it when no copy is baked.
+  const QUIET_AFTER_MS = COPY.quietAfterMs ?? 5 * 60 * 1000;
   const locale = COPY.locale ?? 'en';
+  const approveTarget = COPY.approveTarget ?? 'approve';
   const digits = COPY.digits ?? '';
   const kind = props.statusKind ?? 'running';
   const failureKind = props.failure?.kind ?? null;
@@ -249,12 +252,33 @@ const layout: LiveActivityComponent<ContentState> = (props, activityEnvironment)
     }
     return out;
   };
+  // Mirrors @kilocode/app-shared parseTimestamp: the stringified 'widget'
+  // layout cannot call imported helpers, so Hermes parsing semantics stay
+  // local. Backend timestamps may be PostgreSQL or date-only values.
   // eslint-disable-next-line unicorn/consistent-function-scoping -- see above
-  const usableDate = (value: string | null | undefined) => {
-    if (value == null) {
-      return null;
+  const parseTimestamp = (value: unknown): Date => {
+    // eslint-disable-next-line anti-slop/no-runtime-typeof -- the live activity reads raw pushed content-state JSON, not the typed props vitest renders
+    if (typeof value !== 'string' || value.length === 0) {
+      return new Date(Number.NaN);
     }
-    const date = new Date(value);
+    if (/^\d{4}-\d{2}-\d{2}$/.test(value)) {
+      const year = Number(value.slice(0, 4));
+      const month = Number(value.slice(5, 7));
+      const day = Number(value.slice(8, 10));
+      const date = new Date(0);
+      date.setFullYear(year, month - 1, day);
+      date.setHours(0, 0, 0, 0);
+      if (date.getMonth() !== month - 1 || date.getDate() !== day) {
+        return new Date(Number.NaN);
+      }
+      return date;
+    }
+    const iso = value.replace(' ', 'T').replace(/([+-]\d{2})$/, '$1:00');
+    return new Date(iso);
+  };
+  // eslint-disable-next-line unicorn/consistent-function-scoping -- see above
+  const usableDate = (value: unknown) => {
+    const date = parseTimestamp(value);
     return Number.isFinite(date.getTime()) ? date : null;
   };
   const since = usableDate(props.statusSince);
@@ -336,7 +360,7 @@ const layout: LiveActivityComponent<ContentState> = (props, activityEnvironment)
   const notice = approving || kind !== 'needsInput' ? null : (props.notice ?? null);
   const sessionId = props.sessionId ?? '';
   const openUrl =
-    sessionId.length > 0 ? `kiloapp:///cloud/sessions/${encodeURIComponent(sessionId)}` : null;
+    sessionId.length > 0 ? `${COPY.sessionUrlPrefix ?? ''}/${encodeURIComponent(sessionId)}` : null;
 
   // eslint-disable-next-line max-params -- a text run is its copy, size, colour and weight, named as the design names them
   const text = (
@@ -786,8 +810,8 @@ const layout: LiveActivityComponent<ContentState> = (props, activityEnvironment)
     </ZStack>
   );
   // Approve (or the muted Approving… pill while the press runs) and Open. The
-  // target literal must stay equal to `GLANCEABLE_APPROVE_TARGET` in
-  // `interaction.ts`, which `session-live-activity.test.ts` holds it to.
+  // target comes from the baked `approveTarget` copy, which `layout-copy.ts`
+  // sources from `GLANCEABLE_APPROVE_TARGET` in `approve-target.ts`.
   const actions = (scheme: Scheme) => {
     const open =
       openUrl === null ? null : (
@@ -816,7 +840,7 @@ const layout: LiveActivityComponent<ContentState> = (props, activityEnvironment)
           })
         ) : (
           <Button
-            target="approve"
+            target={approveTarget}
             modifiers={[buttonStyle('plain'), accessibilityLabel(COPY.approve ?? 'Approve')]}
           >
             {pill(COPY.approve ?? 'Approve', { fill: scheme.primary, color: scheme.primaryFg })}
@@ -1072,7 +1096,7 @@ const layout: LiveActivityComponent<ContentState> = (props, activityEnvironment)
           <Spacer minLength={4} />
           {canApprove && !approving ? (
             <Button
-              target="approve"
+              target={approveTarget}
               modifiers={[buttonStyle('plain'), accessibilityLabel(COPY.approve ?? 'Approve')]}
             >
               <Text
@@ -1129,12 +1153,10 @@ const layout: LiveActivityComponent<ContentState> = (props, activityEnvironment)
 };
 
 /**
- * The session card's registered name: the native activity type and the key the
- * layout is stored under. One factory serves every followed session; each
- * card's content state carries its session id.
+ * The session card's registered name comes from `@kilocode/notifications`: one
+ * factory serves every followed session; each card's content state carries its
+ * session id.
  */
-const SESSION_LIVE_ACTIVITY_NAME = 'SessionLiveActivity';
-
 const registerLayout = () =>
   createLiveActivity<ContentState>(
     SESSION_LIVE_ACTIVITY_NAME,

@@ -2,10 +2,7 @@ import 'server-only';
 
 import type Stripe from 'stripe';
 
-import {
-  sendMissedServiceFeeAlert,
-  type MissedServiceFeeAlertInput,
-} from '@kilocode/web-shared/lib/service-fees/alerts';
+import type { MissedServiceFeeAlertInput } from '@kilocode/web-shared/lib/service-fees/alerts';
 import {
   linkServiceFeeAssessmentStripeIds,
   markServiceFeeAssessmentCharged,
@@ -20,7 +17,13 @@ import {
   calculateServiceFeeMinor,
   getNetPretaxLineAmountMinor,
 } from '@kilocode/web-shared/lib/service-fees/calculation';
-import { SERVICE_FEE_ACTIVATION_UNIX_SECONDS } from '@kilocode/web-shared/lib/service-fees/constants';
+import {
+  SERVICE_FEE_ACTIVATION_UNIX_SECONDS,
+  SERVICE_FEE_ASSESSMENT_METADATA_KEYS,
+  SERVICE_FEE_FAILURE_APPLICATION,
+  SERVICE_FEE_FAILURE_MISSING_ASSESSMENT,
+  SERVICE_FEE_FAILURE_RATE_DEVIATION,
+} from '@kilocode/web-shared/lib/service-fees/constants';
 import { createInvoiceServiceFeeAssessmentKey } from '@kilocode/web-shared/lib/service-fees/checkout';
 import { applyDeferredServiceFeeRefunds } from '@/lib/service-fees/refunds';
 import {
@@ -31,11 +34,19 @@ import {
   type InvoiceLineItemListClient,
 } from '@kilocode/web-shared/lib/service-fees/stripe-lines';
 import { SERVICE_FEE_SUPPORTED_CURRENCY } from '@kilocode/web-shared/lib/service-fees/types';
+import {
+  alertSafely,
+  customerId,
+  loadSubscription,
+  unixToDate,
+} from '@/lib/service-fees/stripe-helpers';
 
 export const SERVICE_FEE_RATE_DEVIATION_THRESHOLD_MINOR = 1;
-export const SERVICE_FEE_FAILURE_RATE_DEVIATION = 'service_fee_rate_deviation' as const;
-export const SERVICE_FEE_FAILURE_MISSING_ASSESSMENT = 'missing_assessment' as const;
-export const SERVICE_FEE_FAILURE_APPLICATION = 'fee_application_failed' as const;
+export {
+  SERVICE_FEE_FAILURE_APPLICATION,
+  SERVICE_FEE_FAILURE_MISSING_ASSESSMENT,
+  SERVICE_FEE_FAILURE_RATE_DEVIATION,
+};
 
 export type ServiceFeeSettlementStore = ServiceFeeAssessmentStore & {
   findByStripeInvoiceId?(stripeInvoiceId: string): Promise<ServiceFeeAssessmentRecord | null>;
@@ -276,7 +287,7 @@ async function recordEffectiveRateDeviation(params: {
 
   const metadata = sanitizeServiceFeeAssessmentMetadata({
     ...params.assessment.metadata,
-    service_fee_rate_deviation: true,
+    [SERVICE_FEE_ASSESSMENT_METADATA_KEYS.RATE_DEVIATION]: true,
   });
   const updated = metadata.service_fee_rate_deviation
     ? await params.store.update(params.assessment.assessmentKey, { metadata })
@@ -340,21 +351,6 @@ function invoiceLinePriceId(line: Stripe.InvoiceLineItem): string | null {
   return nonempty(line.pricing?.price_details?.price);
 }
 
-async function loadSubscription(
-  invoice: Stripe.Invoice,
-  stripe: KiloPassServiceFeeSettlementStripe
-): Promise<Stripe.Subscription | null> {
-  const reference = invoice.parent?.subscription_details?.subscription;
-  if (!reference) return null;
-  if (typeof reference !== 'string') return reference;
-  if (!stripe.subscriptions?.retrieve) return null;
-  try {
-    return await stripe.subscriptions.retrieve(reference);
-  } catch {
-    return null;
-  }
-}
-
 function hasPaidEvidence(invoice: Stripe.Invoice): boolean {
   return invoice.status === 'paid' || typeof invoice.status_transitions?.paid_at === 'number';
 }
@@ -400,16 +396,6 @@ function referenceId(value: string | { id?: string } | null | undefined): string
   return null;
 }
 
-function customerId(
-  customer: string | Stripe.Customer | Stripe.DeletedCustomer | null | undefined
-): string | null {
-  if (typeof customer === 'string' && customer.trim()) return customer;
-  if (customer && typeof customer === 'object' && 'id' in customer && customer.id) {
-    return customer.id;
-  }
-  return null;
-}
-
 function nonempty(value: string | null | undefined): string | null {
   if (typeof value !== 'string') return null;
   const trimmed = value.trim();
@@ -418,11 +404,6 @@ function nonempty(value: string | null | undefined): string | null {
 
 function uniqueNonEmpty(values: Array<string | null>): string[] {
   return [...new Set(values.filter((value): value is string => Boolean(value)))];
-}
-
-function unixToDate(value: number | null | undefined): Date | null {
-  if (typeof value !== 'number' || !Number.isFinite(value) || value <= 0) return null;
-  return new Date(value * 1000);
 }
 
 function ignored(
@@ -436,41 +417,4 @@ function ignored(
     grossPaidMinor,
     assessment,
   };
-}
-
-async function alertSafely(params: {
-  assessmentKey: string;
-  flow: ServiceFeeAssessmentRecord['flow'] | 'personal_kilo_pass';
-  kiloUserId?: string | null;
-  organizationId?: string | null;
-  stripeInvoiceId?: string | null;
-  stripePaymentIntentId?: string | null;
-  stripeChargeId?: string | null;
-  livemode?: boolean;
-  eligibleSubtotalMinor: number;
-  expectedFeeMinor: number;
-  failureCode: string;
-  deps: KiloPassServiceFeeSettlementDependencies;
-  now: Date;
-}): Promise<void> {
-  const sendAlert = params.deps.sendAlert ?? sendMissedServiceFeeAlert;
-  try {
-    await sendAlert({
-      assessmentKey: params.assessmentKey,
-      flow: params.flow,
-      kiloUserId: params.kiloUserId,
-      organizationId: params.organizationId,
-      stripeInvoiceId: params.stripeInvoiceId,
-      stripePaymentIntentId: params.stripePaymentIntentId,
-      stripeChargeId: params.stripeChargeId,
-      livemode: params.livemode,
-      eligibleSubtotalMinor: params.eligibleSubtotalMinor,
-      expectedFeeMinor: params.expectedFeeMinor,
-      currency: SERVICE_FEE_SUPPORTED_CURRENCY,
-      failureCode: params.failureCode,
-      attemptedAt: params.now,
-    });
-  } catch {
-    // Alert failure must not change settlement outcome.
-  }
 }

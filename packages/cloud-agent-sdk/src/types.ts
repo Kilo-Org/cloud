@@ -24,8 +24,14 @@ export type {
 } from '@kilocode/app-shared/opencode';
 
 import type { UserMessage, AssistantMessage, Part } from '@kilocode/app-shared/opencode';
+import type { PreparationAttempt } from './preparation-step';
+import type {
+  AssociatedPrBackwardCompat,
+  AutoCommitRecord,
+} from '@kilocode/app-shared/cloud-agent';
 import type * as z from 'zod';
-import type { cloudSessionMetadataSchema } from './schemas';
+import type { cloudSessionMetadataSchema, CloudRuntimeAgents } from './schemas';
+import type { CloudMessageFailedPayload } from './cloud-conversation-schemas';
 
 export type {
   KiloSdkMessageHistory,
@@ -223,34 +229,7 @@ export type SuggestionState = {
   callId?: string | undefined;
 };
 
-/**
- * Slash command catalog item from kilo. Mirrors the wire shape sent over
- * `commands.available` events — `template` is intentionally omitted because
- * kilo handles `$1`/`$2`/`$ARGUMENTS` substitution server-side.
- */
-export type SlashCommandInfo = {
-  name: string;
-  description?: string | undefined;
-  agent?: string | undefined;
-  model?: string | undefined;
-  source?: 'command' | 'mcp' | 'skill' | undefined;
-  hints: string[];
-  subtask?: boolean | undefined;
-};
-
-/**
- * Bound status the wrapper reports beside a `commands.available` catalog.
- *
- * Present only when the wrapper bounded the catalog to the shared 256-command
- * and 512 KiB limits: `dropped` counts the non-skill rows it removed, and
- * `overLimit` means the rows it kept still exceed a bound because the skill
- * rows alone are over it (a skill row is never truncated). A consumer shows a
- * notice for it, so a catalog that is missing rows is never silent.
- */
-export type SlashCommandCatalogStatus = {
-  dropped: number;
-  overLimit: boolean;
-};
+export type { SlashCommandInfo, SlashCommandCatalogStatus } from '@kilocode/app-shared/cloud-agent';
 
 /** Per-user-message delivery state, tracked via server-emitted cloud.message.* events. */
 export type MessageDeliveryState =
@@ -262,55 +241,17 @@ export type MessageDeliveryState =
       attempts?: number | undefined;
     };
 
-export type SessionCommit = {
-  repository?: string | undefined;
-  commitHash: string;
-  commitMessage: string;
-  messageId: string;
-  userMessageId: string;
-  committedAt: string;
+export type SessionCommit = AutoCommitRecord & {
   timestamp?: string | undefined;
-  pushStatus: 'pushed' | 'failed' | 'not_attempted' | 'unknown';
-  commitMessageTruncated?: true | undefined;
 };
 
-export type PreparationAttemptStatus = 'running' | 'completed' | 'failed';
-export type PreparationStepKind = 'phase' | 'setup_command';
-export type PreparationStepStatus = 'running' | 'completed' | 'failed';
-
-export type PreparationStepSnapshot = {
-  id: string;
-  key: string;
-  kind: PreparationStepKind;
-  label: string;
-  status: PreparationStepStatus;
-  startedAt: number;
-  startedRevision?: number | undefined;
-  parentStepId?: string | undefined;
-  completedAt?: number | undefined;
-  revision: number;
-  latestDetail?: string | undefined;
-  /** Capture time of the selected snapshot, in Unix epoch milliseconds. */
-  snapshotCapturedAt?: number | undefined;
-  safeError?: string | undefined;
-  command?: string | undefined;
-  commandIndex?: number | undefined;
-  commandCount?: number | undefined;
-  outputTail?: string | undefined;
-  outputTruncated?: boolean | undefined;
-  exitCode?: number | undefined;
-};
-
-export type PreparationAttempt = {
-  id: string;
-  triggerMessageId: string;
-  status: PreparationAttemptStatus;
-  startedAt: number;
-  completedAt?: number | undefined;
-  safeError?: string | undefined;
-  revision: number;
-  steps: PreparationStepSnapshot[];
-};
+export type {
+  PreparationAttempt,
+  PreparationAttemptStatus,
+  PreparationStepKind,
+  PreparationStepSnapshot,
+  PreparationStepStatus,
+} from './preparation-step';
 
 /**
  * One of the run's queued or failed turns, as the `connected` event replays it.
@@ -325,18 +266,7 @@ export type QueuedMessageSnapshot = {
   delivery?: 'queued' | 'sent' | undefined;
   turnType?: 'command' | undefined;
   completedAt?: number | undefined;
-  terminalFailure?:
-    | {
-        messageId: string;
-        status?: string | undefined;
-        delivery?: 'queued' | 'sent' | undefined;
-        accepted?: boolean | undefined;
-        error?: string | undefined;
-        reason?: string | undefined;
-        billingFailure?: unknown;
-        timestamp: number;
-      }
-    | undefined;
+  terminalFailure?: (CloudMessageFailedPayload & { timestamp: number }) | undefined;
 };
 
 /** Full service state — all non-chat state in one place. */
@@ -424,31 +354,11 @@ export type SessionConfig = {
   providerID?: string | null | undefined;
   variant?: string | null | undefined;
   /** Installed custom agents, including picker visibility and model overrides. */
-  runtimeAgents?:
-    | Array<{
-        slug: string;
-        name: string;
-        mode?: 'primary' | 'subagent' | 'all' | undefined;
-        hidden?: boolean | undefined;
-        disable?: boolean | undefined;
-        model?: string | undefined;
-        variant?: string | undefined;
-      }>
-    | undefined;
+  runtimeAgents?: CloudRuntimeAgents;
 };
 
-export type AssociatedPrData = {
-  url: string;
-  number: number;
-  state: string;
-  title: string | null;
-  headSha: string | null;
-  lastSyncedAt: string;
-  /** PR host (`github`, `gitlab`, …). Populated from `cli_sessions_v2.platform`. */
-  platform?: string | undefined;
-  reviewDecision: 'approved' | 'changes_requested' | 'review_required' | null;
-  reviewDecisionPending: boolean;
-};
+/** Derived from the shared PR contract; older payloads omit the added fields. */
+export type AssociatedPrData = AssociatedPrBackwardCompat;
 
 export type FetchedSessionData = {
   kiloSessionId: KiloSessionId;
@@ -472,6 +382,11 @@ export type FetchedSessionData = {
    * route while leaving both set.
    */
   routeReady?: boolean;
+  /**
+   * Session Sync refused hosted storage for this chat because its tenant storage budget is
+   * exhausted. The chat still runs, but its history cannot be saved; the surface warns once.
+   */
+  hostedStorageLimit?: boolean;
   prompt: string | null;
   initialMessageId: string | null;
   runtimeAgents?: SessionConfig['runtimeAgents'];

@@ -6,8 +6,9 @@ import { fakeModel, type FakeReply } from '../plugins/model/fake.js';
 import { layerAssembler } from '../plugins/prompt/default.js';
 import { layerNodeStore } from '../plugins/store/node.js';
 import type { ModelRequest } from './model.js';
-import type { ResumeContext } from './resume.js';
 import type { SessionHandle } from './handle.js';
+import type { ResumeContext } from './resume.js';
+import { ToolRegistry, type Tool } from './tool.js';
 
 /**
  * What the continue and clone tests share.
@@ -24,13 +25,17 @@ interface Bench {
   readonly run: <A, E>(
     use: Effect.Effect<A, E, ResumeContext>
   ) => Promise<{ readonly value: A; readonly calls: readonly ModelRequest[] }>;
+  /** How many rows one table holds right now. */
+  readonly rows: (table: 'sessions' | 'turns' | 'parts') => number;
 }
 
 /** What a bench varies: the model's answer, and the window it is measured against. */
 interface Setup {
   readonly reply?: FakeReply;
+  readonly replies?: readonly FakeReply[];
   /** Without one the catalog names no window, and nothing ever compacts. */
   readonly window?: number;
+  readonly tools?: readonly Tool[];
 }
 
 /**
@@ -40,8 +45,13 @@ interface Setup {
 const bench = (setup: Setup = {}): Bench => {
   const database = new DatabaseSync(':memory:');
   return {
+    rows: table => {
+      const [row] = database.prepare(`SELECT COUNT(*) FROM ${table}`).all();
+      const [count] = Object.values(row ?? {});
+      return typeof count === 'number' ? count : 0;
+    },
     run: use => {
-      const model = fakeModel([setup.reply ?? { deltas: ['an answer'] }]);
+      const model = fakeModel(setup.replies ?? [setup.reply ?? { deltas: ['an answer'] }]);
       const layers = Layer.mergeAll(
         layerAssembler,
         layerTableCatalog(
@@ -53,6 +63,9 @@ const bench = (setup: Setup = {}): Bench => {
         ),
         layerSeededEntropy(1),
         model.layer,
+        setup.tools === undefined
+          ? Layer.empty
+          : Layer.succeed(ToolRegistry, { tools: setup.tools }),
         layerNodeStore(database)
       );
       return Effect.runPromise(Effect.scoped(Effect.provide(use, layers))).then(value => ({

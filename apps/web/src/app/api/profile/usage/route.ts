@@ -1,87 +1,164 @@
 import type { NextRequest } from 'next/server';
 import { NextResponse } from 'next/server';
+import { z } from 'zod';
+import {
+  admitsSsoPolicy,
+  browserSsoProof,
+  NO_SSO_PROOF,
+  type EffectiveOrganizationSsoPolicy,
+  type SsoProof,
+} from '@kilocode/app-shared/organizations/sso-policy';
 import { getUserFromAuth } from '@kilocode/web-shared/lib/user/server';
 import { KILO_API_UTS_SCOPES } from '@kilocode/web-shared/lib/user/kilo-api-bearer';
+import {
+  loadEffectiveMembershipRows,
+  loadEffectiveMembershipRowsForUser,
+} from '@kilocode/web-shared/lib/organizations/effective-membership';
+import {
+  resolveEffectiveOrganizationSsoPolicy,
+  resolveEffectiveOrganizationSsoPolicies,
+} from '@kilocode/web-shared/lib/organizations/organization-sso-policy';
 import { readDb } from '@kilocode/web-shared/lib/drizzle';
+import { TimePeriodSchema } from '@kilocode/web-shared/lib/organizations/organization-types';
 import { timedUsageQuery } from '@/lib/usage-query';
-import { microdollar_usage } from '@kilocode/db/schema';
-import { eq, sql, desc, isNull, and, gte } from 'drizzle-orm';
+import { getUsageCoverage } from '@/lib/usage-analytics/coverage';
+import { readProfileUsage, type ProfileUsageScope } from '@/lib/profile-usage';
 import { getDateThreshold, type Period } from '@/routers/user-router';
 
-const VALID_PERIODS = new Set(['week', 'month', 'year', 'all']);
+const refusalHeaders = { 'Cache-Control': 'no-store' };
+
+function refusal(error: string, status: number) {
+  return NextResponse.json({ error }, { status, headers: refusalHeaders });
+}
 
 export async function GET(request: NextRequest) {
   const { searchParams } = new URL(request.url);
   const groupByModel = searchParams.get('groupByModel') === 'true';
-  const viewType = searchParams.get('viewType') || 'personal'; // 'personal', 'all', or organization ID
-  const periodParam = searchParams.get('period') || 'week';
-  const period: Period = VALID_PERIODS.has(periodParam) ? (periodParam as Period) : 'week';
+  const rawViewType = searchParams.get('viewType') || 'personal'; // 'personal', 'all', or organization ID
+  const parsedPeriod = TimePeriodSchema.safeParse(searchParams.get('period'));
+  const period: Period = parsedPeriod.success ? parsedPeriod.data : 'week';
 
-  const { user, authFailedResponse, userBearerFamily } = await getUserFromAuth({
+  let viewType: string;
+  if (rawViewType === 'personal' || rawViewType === 'all') {
+    viewType = rawViewType;
+  } else {
+    const parsed = z.uuid().safeParse(rawViewType);
+    if (!parsed.success) return refusal('Invalid organization ID', 400);
+    viewType = parsed.data.toLowerCase();
+  }
+  const requestedOrganizationId =
+    viewType === 'personal' || viewType === 'all' ? undefined : viewType;
+
+  const auth = await getUserFromAuth({
     adminOnly: false,
     uts: {
       scope: KILO_API_UTS_SCOPES.profileRead,
       // An organization view acts in that organization, so an org-bound token must name it.
-      ...(viewType !== 'personal' && viewType !== 'all' && { organizationId: viewType }),
+      ...(requestedOrganizationId !== undefined && { organizationId: requestedOrganizationId }),
     },
   });
 
-  if (authFailedResponse) return authFailedResponse;
+  if (auth.authFailedResponse) return auth.authFailedResponse;
+  const { user, userBearerFamily } = auth;
 
-  const userId = user.id;
-
-  // Build the select object conditionally
-  const selectFields = {
-    date: sql<string>`DATE(${microdollar_usage.created_at})`,
-    ...(groupByModel && {
-      model: sql<
-        string | null
-      >`COALESCE(${microdollar_usage.requested_model}, ${microdollar_usage.model})`,
-    }),
-    total_cost: sql<number>`SUM(${microdollar_usage.cost})::float`,
-    request_count: sql<number>`COUNT(*)::float`,
-    total_input_tokens: sql<number>`SUM(${microdollar_usage.input_tokens})::float`,
-    total_output_tokens: sql<number>`SUM(${microdollar_usage.output_tokens})::float`,
-    total_cache_write_tokens: sql<number>`SUM(${microdollar_usage.cache_write_tokens})::float`,
-    total_cache_hit_tokens: sql<number>`SUM(${microdollar_usage.cache_hit_tokens})::float`,
-  };
-
-  // Build the group by and order by clauses conditionally
-  const groupByClause = [
-    sql`DATE(${microdollar_usage.created_at})`,
-    ...(groupByModel
-      ? [sql`COALESCE(${microdollar_usage.requested_model}, ${microdollar_usage.model})`]
-      : []),
-  ];
-  const orderByClause = [
-    desc(sql`DATE(${microdollar_usage.created_at})`),
-    ...(groupByModel
-      ? [sql`COALESCE(${microdollar_usage.requested_model}, ${microdollar_usage.model})`]
-      : []),
-  ];
-
-  // Build where conditions based on view type
-  const conditions = [eq(microdollar_usage.kilo_user_id, userId)];
-
-  // A UTS bearer reaches `all` only without a signed organization: the gate refuses any `org`
-  // other than the route's, which `all` leaves unset. That personal credential proves no
-  // organization, so it reads personal rows only, never rows attributed to an organization,
-  // including one the user has since left. Other credentials keep the existing `all` view.
-  const personalRowsOnly =
-    viewType === 'personal' || (viewType === 'all' && userBearerFamily === 'uts');
-
-  if (personalRowsOnly) {
-    conditions.push(isNull(microdollar_usage.organization_id));
-  } else if (viewType !== 'all') {
-    conditions.push(eq(microdollar_usage.organization_id, viewType));
+  const signedOrganizationId = auth.signedOrganizationId?.toLowerCase();
+  if (signedOrganizationId !== undefined && signedOrganizationId !== requestedOrganizationId) {
+    return refusal('org_mismatch', 403);
   }
 
-  const dateThreshold = getDateThreshold(period);
-  if (dateThreshold) {
-    conditions.push(gte(microdollar_usage.created_at, dateThreshold));
+  const isUtsBearer = userBearerFamily === 'uts';
+  const isBotCredential = user.is_bot || auth.botId !== undefined;
+  const isBrowserSession =
+    auth.webSessionId !== undefined ||
+    auth.browserSessionFamily !== undefined ||
+    auth.ssoSourceOrganizationId !== undefined ||
+    auth.browserSessionSsoOrganization !== undefined;
+  const ssoProof: SsoProof = isBrowserSession
+    ? browserSsoProof({
+        kiloSourceOrganizationId: auth.ssoSourceOrganizationId,
+        workosOrganizationId: auth.browserSessionSsoOrganization,
+      })
+    : NO_SSO_PROOF;
+
+  const scope = await resolveScope();
+
+  async function resolveScope(): Promise<ProfileUsageScope | NextResponse<{ error: string }>> {
+    if (viewType === 'personal') {
+      if (!isUtsBearer && isBotCredential) return refusal('Access denied', 403);
+      return { kind: 'personal' };
+    }
+
+    if (viewType === 'all') {
+      if (!isUtsBearer && isBotCredential) return refusal('Access denied', 403);
+      // A UTS bearer reaches `all` only without a signed organization: the gate refuses any `org`
+      // other than the route's, which `all` leaves unset. That personal credential proves no
+      // organization, so it reads personal rows only, never rows attributed to an organization,
+      // including one the user has since left.
+      if (isUtsBearer) return { kind: 'personal' };
+
+      let memberships: { organizationId: string }[];
+      try {
+        memberships = await loadEffectiveMembershipRowsForUser(user.id);
+      } catch {
+        return refusal('Organization membership is unavailable', 503);
+      }
+      const organizationIds = [
+        ...new Set(memberships.map(row => row.organizationId.toLowerCase())),
+      ];
+      let policies: Map<string, EffectiveOrganizationSsoPolicy>;
+      if (organizationIds.length === 0) {
+        policies = new Map();
+      } else {
+        try {
+          policies = await resolveEffectiveOrganizationSsoPolicies(organizationIds);
+        } catch {
+          return refusal('Organization SSO policy is unavailable', 503);
+        }
+      }
+      const admittedOrganizationIds = organizationIds.filter(organizationId => {
+        const policy = policies.get(organizationId);
+        return policy !== undefined && admitsSsoPolicy(policy, ssoProof);
+      });
+      return { kind: 'personal_and_organizations', organizationIds: admittedOrganizationIds };
+    }
+
+    // Organization view.
+    if (isUtsBearer) {
+      return { kind: 'organization', organizationId: viewType };
+    }
+    if (isBotCredential) {
+      if (auth.organizationId?.toLowerCase() !== viewType) {
+        return refusal('Access denied', 403);
+      }
+      return { kind: 'organization', organizationId: viewType };
+    }
+
+    let memberships: { organizationId: string }[];
+    try {
+      memberships = await loadEffectiveMembershipRows(user.id, viewType);
+    } catch {
+      return refusal('Organization membership is unavailable', 503);
+    }
+    if (memberships.length === 0) return refusal('Access denied', 403);
+
+    let policy: EffectiveOrganizationSsoPolicy;
+    try {
+      policy = await resolveEffectiveOrganizationSsoPolicy(viewType);
+    } catch {
+      return refusal('Organization SSO policy is unavailable', 503);
+    }
+    if (!admitsSsoPolicy(policy, ssoProof)) return refusal('sso_required', 403);
+    return { kind: 'organization', organizationId: viewType };
   }
 
-  // Query usage data
+  if (scope instanceof NextResponse) return scope;
+
+  const since = getDateThreshold(period);
+  // This is a legacy API that first-party clients no longer call, so it reads only the usage
+  // rollups and never raw `microdollar_usage`. The newest few hours, which the rollups have not
+  // built yet, are missing. That lag is acceptable here, and in exchange the read puts less load
+  // on the database and is much simpler.
+  const coverage = await getUsageCoverage();
   const usage = await timedUsageQuery(
     {
       db: readDb,
@@ -91,14 +168,16 @@ export async function GET(request: NextRequest) {
       period,
       // A failed query's message names its bound parameters, the UTS subject among them.
       omitErrorMessage: userBearerFamily === 'uts',
+      snapshot: true,
     },
     tx =>
-      tx
-        .select(selectFields)
-        .from(microdollar_usage)
-        .where(and(...conditions))
-        .groupBy(...groupByClause)
-        .orderBy(...orderByClause)
+      readProfileUsage(tx, {
+        userId: user.id,
+        scope,
+        since,
+        groupBy: groupByModel ? { model: 'requested' } : {},
+        coverage,
+      })
   );
 
   return NextResponse.json({

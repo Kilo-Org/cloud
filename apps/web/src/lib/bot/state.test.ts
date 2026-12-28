@@ -4,12 +4,13 @@ import { createMemoryState } from '@chat-adapter/state-memory';
 import { createRedisState } from '@chat-adapter/state-redis';
 import { installServerSecretRead } from '@kilocode/web-shared/lib/server-secret';
 import { botIdentityRedisKey } from '@kilocode/web-shared/lib/redis-keys';
-import { unlinkTeamKiloUsers } from '@/lib/bot-identity';
+import { purgeKiloUserLinks, unlinkTeamKiloUsers } from '@/lib/bot-identity';
 import { createChatState } from './state';
 
 const mockRedisConnect = jest.fn<Promise<void>, []>(async () => {});
 const mockRedisClient = new EventEmitter();
 const mockRedisKeys = new Set<string>();
+const mockRedisValues = new Map<string, string>();
 
 jest.mock(
   '@chat-adapter/state-redis',
@@ -21,14 +22,21 @@ jest.mock(
       return {
         connect: mockRedisConnect,
         disconnect: jest.fn(async () => {}),
-        get: jest.fn(async () => options?.url ?? process.env.REDIS_URL),
+        get: jest.fn(
+          async (key: string) => mockRedisValues.get(key) ?? options?.url ?? process.env.REDIS_URL
+        ),
         getClient: () => ({
           async *scanIterator({ MATCH }: { MATCH: string }) {
             const prefix = MATCH.slice(0, -1);
             for (const key of mockRedisKeys) if (key.startsWith(prefix)) yield key;
           },
           async del(keys: string[]) {
-            for (const key of keys) mockRedisKeys.delete(key);
+            for (const key of keys) {
+              mockRedisKeys.delete(key);
+              if (key.startsWith('chat-sdk:cache:')) {
+                mockRedisValues.delete(key.slice('chat-sdk:cache:'.length));
+              }
+            }
           },
         }),
       };
@@ -53,27 +61,25 @@ afterEach(() => {
   globalThis.__kilocodeServerSecretRead = initialRead;
   mockRedisClient.removeAllListeners('error');
   mockRedisKeys.clear();
+  mockRedisValues.clear();
   jest.clearAllMocks();
   jest.restoreAllMocks();
 });
 
-function setSource(source: string | undefined, url: string | undefined): void {
-  jest.replaceProperty(process, 'env', { ...process.env, SECRETS_SOURCE: source, REDIS_URL: url });
+function setRedisUrl(url: string | undefined): void {
+  jest.replaceProperty(process, 'env', { ...process.env, REDIS_URL: url });
 }
 
-it.each([undefined, 'env'])(
-  'keeps legacy adapters and constructor arguments with %s',
-  async source => {
-    setSource(source, undefined);
-    await expect(createChatState().get('key')).resolves.toBe('memory');
-    setSource(source, envUrl);
-    await expect(createChatState().get('key')).resolves.toBe(envUrl);
-    expect(createRedisState).toHaveBeenCalledWith(expect.objectContaining({ url: undefined }));
-  }
-);
+it('uses the environment URL and the memory fallback without an installed read', async () => {
+  setRedisUrl(undefined);
+  await expect(createChatState().get('key')).resolves.toBe('memory');
+  setRedisUrl(envUrl);
+  await expect(createChatState().get('key')).resolves.toBe(envUrl);
+  expect(createRedisState).toHaveBeenCalledWith(expect.objectContaining({ url: envUrl }));
+});
 
 it('reads only on use and shares a single adapter across operations', async () => {
-  setSource('sts', envUrl);
+  setRedisUrl(envUrl);
   const read = jest.fn<Promise<string>, [string, string]>(async () => stsUrl);
   const adapter = createChatState();
   expect(read).not.toHaveBeenCalled();
@@ -86,8 +92,25 @@ it('reads only on use and shares a single adapter across operations', async () =
   expect(read).toHaveBeenCalledTimes(1);
 });
 
-it('deletes only the selected team’s Redis identity links in STS mode', async () => {
-  setSource('sts', envUrl);
+it('purges only links whose stored value matches the deleted user', async () => {
+  setRedisUrl(envUrl);
+  installServerSecretRead(Object.assign(async () => stsUrl, { fromSts: () => true }));
+  const key = botIdentityRedisKey('slack', 'team', 'member');
+  const otherUserKey = botIdentityRedisKey('slack', 'team', 'other-member');
+  const otherKey = botIdentityRedisKey('slack', 'another-team', 'member');
+  const otherUser = `chat-sdk:cache:${otherUserKey}`;
+  const other = `chat-sdk:cache:${otherKey}`;
+  mockRedisKeys.add(`chat-sdk:cache:${key}`).add(otherUser).add(other);
+  mockRedisValues.set(key, 'synthetic-kilo-user');
+  mockRedisValues.set(otherUserKey, 'other-kilo-user');
+  mockRedisValues.set(otherKey, 'synthetic-kilo-user');
+
+  await expect(purgeKiloUserLinks(createChatState(), 'synthetic-kilo-user')).resolves.toBe(2);
+  expect([...mockRedisKeys]).toEqual([otherUser]);
+});
+
+it('deletes only the selected team’s Redis identity links when the read is enrolled', async () => {
+  setRedisUrl(envUrl);
   installServerSecretRead(Object.assign(async () => stsUrl, { fromSts: () => true }));
   const key = `chat-sdk:cache:${botIdentityRedisKey('slack', 'team', 'member')}`;
   const other = `chat-sdk:cache:${botIdentityRedisKey('slack', 'another-team', 'member')}`;
@@ -100,7 +123,7 @@ it('deletes only the selected team’s Redis identity links in STS mode', async 
 });
 
 it('does not use the environment or a memory adapter when the selected read rejects', async () => {
-  setSource('sts', envUrl);
+  setRedisUrl(envUrl);
   installServerSecretRead(async () => {
     throw new Error('STS unavailable');
   });
@@ -111,7 +134,7 @@ it('does not use the environment or a memory adapter when the selected read reje
 });
 
 it('does not log a credential echoed by a Redis error event', async () => {
-  setSource('sts', envUrl);
+  setRedisUrl(envUrl);
   installServerSecretRead(async () => stsUrl);
   const log = jest.spyOn(console, 'error').mockImplementation(() => {});
   await createChatState().connect();
@@ -125,7 +148,7 @@ it('does not log a credential echoed by a Redis error event', async () => {
 
 it.each(['constructor', 'connection'])('sanitizes a Redis %s error', async failure => {
   const malformed = 'redis://fixture:fixture-password@example.test:invalid';
-  setSource('sts', envUrl);
+  setRedisUrl(envUrl);
   installServerSecretRead(async () => malformed);
   const rejectUrl = (): never => {
     throw new Error(new URL(malformed).hostname);

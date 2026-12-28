@@ -1,15 +1,20 @@
-import { resolveKiloBashDefaultTimeoutMs } from './kilo-bash-timeout.js';
-import { reservedPreviewPorts } from './reserved-ports.js';
-import type { AgentSandboxProvider } from './sandbox-provider.js';
+import { resolveKiloBashDefaultTimeoutMs } from './kilo-bash-timeout';
+import { reservedPreviewPorts } from './reserved-ports';
+import type { AgentSandboxProvider } from './sandbox-provider';
 import {
   WORKSPACE_ARTIFACT_EXCLUDED_SEGMENTS,
   WORKSPACE_ARTIFACT_MAX_FILE_BYTES,
   WORKSPACE_ARTIFACT_MAX_FILES,
   WORKSPACE_ARTIFACT_MAX_TOTAL_BYTES,
-} from './workspace-artifacts.js';
+} from './workspace-artifacts';
 
 const COMMAND_TIMEOUT_BUFFER_MS = 30_000;
 const MIB = 1024 * 1024;
+
+/** Shared built-in rules path and reserved instruction name. */
+export const CLOUD_AGENT_RULES_DIRECTORY_SEGMENTS = ['.kilocode', 'rules'] as const;
+export const CLOUD_AGENT_RULES_FILENAME = 'cloud-agent.md';
+export const CLOUD_AGENT_RULES_INSTRUCTION_NAME = 'cloud-agent';
 
 function formatDuration(ms: number): string {
   const totalSeconds = Math.max(0, Math.round(ms / 1000));

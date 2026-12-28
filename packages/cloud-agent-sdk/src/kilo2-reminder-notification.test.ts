@@ -117,6 +117,59 @@ test.each(['', '\n \t\n'])('a reminder with an empty body %j remains a notice', 
   });
 });
 
+test('a non-whitespace gap between reminder blocks stays user content', () => {
+  const text = `<system-reminder>\nFirst.\n</system-reminder>gap<system-reminder>\nSecond.\n</system-reminder>`;
+  const display = readKilo2Messages(session, [reminder(text)])[0];
+
+  expect(display?.info.role).toBe('user');
+  expect(display?.parts[0]).toMatchObject({ type: 'text', text });
+});
+
+test('a stray closing tag after a reminder stays user content', () => {
+  const text = `${agentSwitchReminder}</system-reminder>`;
+  const display = readKilo2Messages(session, [reminder(text)])[0];
+
+  expect(display?.info.role).toBe('user');
+  expect(display?.parts[0]).toMatchObject({ type: 'text', text });
+});
+
+test('a nested opening tag matches the leftmost closing tag', () => {
+  const text = '<system-reminder>outer <system-reminder>inner</system-reminder>';
+  const display = readKilo2Messages(session, [reminder(text)])[0];
+
+  expect(display?.info.role).toBe('assistant');
+  expect(display?.parts[0]).toMatchObject({
+    type: 'tool',
+    tool: 'agent_notice',
+    state: expect.objectContaining({
+      output: 'outer <system-reminder>inner',
+      metadata: expect.objectContaining({
+        backgroundResult: expect.objectContaining({
+          description: 'outer <system-reminder>inner',
+        }),
+      }),
+    }),
+  });
+});
+
+test.each(['', ' \n\t '])('a message with no reminder blocks %j remains user content', text => {
+  const display = readKilo2Messages(session, [reminder(text)])[0];
+
+  expect(display?.info.role).toBe('user');
+});
+
+test('repeated unclosed reminder tags are rejected in linear time', () => {
+  const unclosed = '<system-reminder>'.repeat(50000);
+  for (const text of [unclosed, `${agentSwitchReminder}${unclosed}`]) {
+    const startedAt = Date.now();
+    const display = readKilo2Messages(session, [reminder(text)])[0];
+    const elapsedMs = Date.now() - startedAt;
+
+    expect(display?.info.role).toBe('user');
+    expect(elapsedMs).toBeLessThan(500);
+  }
+});
+
 test('the reminder notice does not replace the user turn parent', () => {
   const display = readKilo2Messages(session, [
     { id: 'msg_user', type: 'user', time: { created: 1 }, text: 'continue' },

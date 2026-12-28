@@ -22,19 +22,24 @@
  *   UTS_E2E_PORT       first of the run's ports (default 9560): the Worker, its inspector, the
  *                      stand-in manager at +2 and the stand-in Cloudflare API at +3
  */
-import { type ChildProcess, spawn } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
-import { createWriteStream, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, writeFileSync } from 'node:fs';
 import { createServer, type IncomingMessage, type ServerResponse } from 'node:http';
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { fileURLToPath } from 'node:url';
+import { MANAGER_LOGIN_PATH } from '@kilocode/sts-contracts';
 import { UTS_ENDPOINTS } from '@kilocode/uts-contracts';
 import { createRemoteJWKSet, jwtVerify } from 'jose';
 import pg from 'pg';
 import { z } from 'zod';
-import { MANAGER_IDENTITIES, MANAGER_JWKS_PATH } from '../src/manager/config';
+import {
+  IDENTITY_STORE_FOLDER,
+  MANAGER_IDENTITIES,
+  MANAGER_JWKS_PATH,
+  managerLoginClaims,
+} from '../src/manager/config';
 import {
   CLOUDFLARE_ACCOUNT_ID,
   HYPERDRIVE_CONFIG_IDS,
@@ -45,7 +50,8 @@ import {
   type RotationPool,
 } from '../src/rotation/config';
 import { LOGIN_SEED_NAMES } from '../src/rotation/secrets';
-import { openE2eStore } from './e2e-store';
+import { createSpawnGuard, startWorker, stopWorker, waitForHttp } from './e2e-worker';
+import { E2E_HYPERDRIVE_LOGINS, e2eHyperdriveEnv, openE2eStore } from './e2e-store';
 
 const PORT = z.coerce
   .number()
@@ -58,7 +64,12 @@ const CLOUDFLARE_PORT = PORT + 3;
 const DATABASE = 'uts_rotation_e2e';
 const PERIOD_SECONDS = 3;
 const DEADLINE_MS = 240_000;
-const { identityId: IDENTITY_ID } = MANAGER_IDENTITIES.development;
+const { identityId: IDENTITY_ID, environmentSlug: ENVIRONMENT_SLUG } =
+  MANAGER_IDENTITIES.development;
+const MANAGER_LOGIN = managerLoginClaims({
+  environment: 'development',
+  endpoints: UTS_ENDPOINTS.development,
+});
 const SWITCH_TOKEN = randomBytes(24).toString('base64url');
 
 const UTS_DIR = resolve(dirname(fileURLToPath(import.meta.url)), '..');
@@ -103,8 +114,8 @@ const ACCESS_TOKEN = randomBytes(24).toString('base64url');
 const jwks = createRemoteJWKSet(new URL(`${MINT}${MANAGER_JWKS_PATH}`), { cacheMaxAge: 0 });
 const CreateSchema = z.strictObject({
   projectId: z.string(),
-  environment: z.literal('development'),
-  secretPath: z.literal('/admin/identity-store'),
+  environment: z.literal(ENVIRONMENT_SLUG),
+  secretPath: z.literal(IDENTITY_STORE_FOLDER),
   secretValue: z.string().min(1),
   type: z.literal('shared'),
 });
@@ -115,7 +126,7 @@ let changeRequestCount = 0;
 
 async function manager(request: IncomingMessage, response: ServerResponse): Promise<void> {
   const url = new URL(request.url ?? '/', `http://127.0.0.1:${MANAGER_PORT}`);
-  if (request.method === 'POST' && url.pathname === '/api/v1/auth/jwt-auth/login') {
+  if (request.method === 'POST' && url.pathname === MANAGER_LOGIN_PATH) {
     const login = z
       .object({ identityId: z.literal(IDENTITY_ID), jwt: z.string() })
       .safeParse(await body(request));
@@ -123,9 +134,9 @@ async function manager(request: IncomingMessage, response: ServerResponse): Prom
     try {
       await jwtVerify(login.data.jwt, jwks, {
         algorithms: ['ES256'],
-        issuer: `${UTS_ENDPOINTS.development.issuer}/manager-auth`,
-        subject: 'uts:development:rotation',
-        audience: `https://eu.infisical.com/identities/${IDENTITY_ID}`,
+        issuer: MANAGER_LOGIN.issuer,
+        subject: MANAGER_LOGIN.subject,
+        audience: MANAGER_LOGIN.audience,
       });
     } catch {
       return send(response, 401, { message: 'invalid jwt' });
@@ -139,7 +150,9 @@ async function manager(request: IncomingMessage, response: ServerResponse): Prom
   if (name === undefined) return send(response, 404, { message: 'no route' });
   if (request.method === 'POST') {
     const create = CreateSchema.safeParse(await body(request));
-    if (!create.success) return send(response, 403, { message: 'outside /admin/identity-store' });
+    if (!create.success) {
+      return send(response, 403, { message: `outside ${IDENTITY_STORE_FOLDER}` });
+    }
     if (managerSecrets.has(name) || changeRequests.has(name)) {
       return send(response, 400, { message: 'exists' });
     }
@@ -150,7 +163,7 @@ async function manager(request: IncomingMessage, response: ServerResponse): Prom
     });
   }
   if (
-    url.searchParams.get('secretPath') !== '/admin/identity-store' ||
+    url.searchParams.get('secretPath') !== IDENTITY_STORE_FOLDER ||
     url.searchParams.get('viewSecretValue') !== 'false'
   ) {
     return send(response, 403, { message: 'describe only' });
@@ -328,25 +341,6 @@ async function logsIn(user: LoginName, password: string): Promise<boolean> {
 
 // ---- the run ---------------------------------------------------------------------------------
 
-let worker: ChildProcess | undefined;
-
-async function waitForHttp(url: string): Promise<void> {
-  for (let attempt = 0; attempt < 90; attempt += 1) {
-    if (
-      await fetch(url).then(
-        () => true,
-        () => false
-      )
-    )
-      return;
-    if (worker?.exitCode !== null && worker?.exitCode !== undefined) {
-      throw new Error(`the mint Worker exited with ${worker.exitCode}; see ${WORK}/mint.log`);
-    }
-    await sleep(1000);
-  }
-  throw new Error(`no answer at ${url}`);
-}
-
 const PhaseSchema = z.object({ phase: z.string(), switchedAt: z.record(z.string(), z.number()) });
 
 async function main(): Promise<void> {
@@ -388,10 +382,13 @@ async function main(): Promise<void> {
     ...Object.fromEntries(LOGIN_NAMES.map(login => [LOGIN_SEED_NAMES[login], seeds[login]])),
   });
   writeFileSync(envFile, `UTS_LOCAL_ROTATION_SECRETS='${localSecrets}'\n`, { mode: 0o600 });
-  const log = createWriteStream(join(WORK, 'mint.log'));
-  worker = spawn(
-    './node_modules/.bin/wrangler',
-    [
+  const logFile = join(WORK, 'mint.log');
+  const logLines: string[] = [];
+  const spawnFailed = createSpawnGuard();
+  const worker = startWorker({
+    label: 'the mint Worker',
+    cwd: UTS_DIR,
+    args: [
       'dev',
       '-c',
       'wrangler.dev.jsonc',
@@ -417,25 +414,26 @@ async function main(): Promise<void> {
       '--env-file',
       envFile,
     ],
-    {
-      cwd: UTS_DIR,
-      detached: true,
-      stdio: ['ignore', 'pipe', 'pipe'],
-      env: {
-        ...process.env,
-        WRANGLER_SEND_METRICS: 'false',
-        XDG_CONFIG_HOME: join(WORK, 'xdg'),
-        CLOUDFLARE_HYPERDRIVE_LOCAL_CONNECTION_STRING_IDENTITY_STORE: localUrl('uts_app_a'),
-        CLOUDFLARE_HYPERDRIVE_LOCAL_CONNECTION_STRING_IDENTITY_STORE_PAT: localUrl('uts_pat_a'),
-        CLOUDFLARE_HYPERDRIVE_LOCAL_CONNECTION_STRING_IDENTITY_STORE_REPLICA:
-          localUrl('uts_reader_a'),
-      },
-    }
-  );
-  worker.stdout?.pipe(log);
-  worker.stderr?.pipe(log);
+    env: e2eHyperdriveEnv({
+      app: localUrl(E2E_HYPERDRIVE_LOGINS.app),
+      pat: localUrl(E2E_HYPERDRIVE_LOGINS.pat),
+      reader: localUrl(E2E_HYPERDRIVE_LOGINS.reader),
+      import: store.urls.import,
+    }),
+    workDir: WORK,
+    logFile,
+    lines: logLines,
+    guard: spawnFailed,
+  });
+  worker.once('exit', (code, signal) => {
+    spawnFailed.fail(new Error(`the mint Worker exited with ${code ?? signal}; see ${logFile}`));
+  });
   try {
-    await waitForHttp(`${MINT}${MANAGER_JWKS_PATH}`);
+    await waitForHttp(
+      `${MINT}${MANAGER_JWKS_PATH}`,
+      `no answer at ${MINT}${MANAGER_JWKS_PATH}`,
+      spawnFailed
+    );
     const started = Date.now();
     const target = [
       { pool: 'app', user: 'uts_app_b' },
@@ -497,7 +495,7 @@ async function main(): Promise<void> {
     const phase = PhaseSchema.parse(await (await fetch(`${MINT}/__dev/rotation`)).json());
     console.log(`   rotation object: ${JSON.stringify(phase)}`);
     check(phase.phase !== 'lost', '4. the rotation object holds every login');
-    const mintLog = readFileSync(join(WORK, 'mint.log'), 'utf8');
+    const mintLog = logLines.join('');
     const values = [...Object.values(seeds), ...managerSecrets.values(), SWITCH_TOKEN];
     check(
       values.every(value => !mintLog.includes(value)),
@@ -509,13 +507,7 @@ async function main(): Promise<void> {
     );
   } finally {
     for (const loop of loops) await loop.stop().catch(() => undefined);
-    if (worker.pid !== undefined) {
-      try {
-        process.kill(-worker.pid, 'SIGTERM');
-      } catch {
-        // The Worker already exited.
-      }
-    }
+    await stopWorker(worker, 5000);
     managerServer.close();
     cloudflareServer.close();
     await store.admin.end();

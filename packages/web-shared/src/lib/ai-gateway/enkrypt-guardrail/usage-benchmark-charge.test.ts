@@ -2,7 +2,7 @@
 import '../benchmark-billing-test-env';
 import { describe, it, expect, beforeEach, jest } from '@jest/globals';
 import { eq } from 'drizzle-orm';
-import { enkrypt_usage, organizations } from '@kilocode/db/schema';
+import { enkrypt_usage_v2, organizations } from '@kilocode/db/schema';
 import { db } from '@kilocode/web-shared/lib/drizzle';
 import { createTestOrganization } from '@kilocode/web-shared/tests/helpers/organization.helper';
 import { insertTestUser } from '@kilocode/web-shared/tests/helpers/user.helper';
@@ -40,7 +40,8 @@ function write(input: {
     kiloUserId: input.kiloUserId,
     sessionId: null,
     microdollarUsageId: crypto.randomUUID(),
-    apiKind: 'chat_completions' as const,
+    requestedModel: 'anthropic/claude-sonnet-4.5',
+    projectId: null,
     decision: 'allowed' as const,
     creditsCost: input.creditsCost ?? 5,
     addedLatencyMs: 10,
@@ -61,6 +62,18 @@ async function fixture() {
     10_000_000
   );
   return { owner, organization };
+}
+
+async function ledgerRows(organizationId: string) {
+  const [row] = await db
+    .select({ organizationNumericId: organizations.organization_numeric_id })
+    .from(organizations)
+    .where(eq(organizations.id, organizationId));
+  if (row?.organizationNumericId == null) throw new Error('organization not found');
+  return db
+    .select()
+    .from(enkrypt_usage_v2)
+    .where(eq(enkrypt_usage_v2.organization_numeric_id, row.organizationNumericId));
 }
 
 async function organizationSpend(organizationId: string) {
@@ -91,9 +104,7 @@ describe('enkrypt guardrail write for a benchmark case', () => {
     );
 
     expect(status).toBe('recorded');
-    const rows = await db.query.enkrypt_usage.findMany({
-      where: eq(enkrypt_usage.organization_id, organization.id),
-    });
+    const rows = await ledgerRows(organization.id);
     expect(rows).toHaveLength(1);
     // Telemetry and the reported credit count are kept...
     expect(rows[0].enkrypt_credits_cost).toBe(5);
@@ -111,9 +122,7 @@ describe('enkrypt guardrail write for a benchmark case', () => {
       write({ organizationId: organization.id, kiloUserId: owner.id, creditsCost: 5 })
     );
 
-    const rows = await db.query.enkrypt_usage.findMany({
-      where: eq(enkrypt_usage.organization_id, organization.id),
-    });
+    const rows = await ledgerRows(organization.id);
     expect(rows).toHaveLength(1);
     expect(rows[0].charged_microdollars).toBeGreaterThan(0);
     expect(await organizationSpend(organization.id)).toBeGreaterThan(spendBefore);

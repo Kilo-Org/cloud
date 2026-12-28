@@ -12,6 +12,7 @@ const originalFetch = global.fetch;
 const mockInfoLogger = jest.fn();
 const mockWarningLogger = jest.fn();
 const mockErrorLogger = jest.fn();
+const mockWarnExceptInTest = jest.fn();
 
 jest.mock('@kilocode/web-shared/lib/utils.server', () => ({
   sentryLogger: (_scope: string, level: string) => {
@@ -19,6 +20,7 @@ jest.mock('@kilocode/web-shared/lib/utils.server', () => ({
     if (level === 'warning') return mockWarningLogger;
     return mockInfoLogger;
   },
+  warnExceptInTest: (...args: unknown[]) => mockWarnExceptInTest(...args),
 }));
 
 describe('affiliate-events', () => {
@@ -145,6 +147,159 @@ describe('affiliate-events', () => {
       summary,
     };
   }
+
+  it('dispatches claimed affiliate events through a bounded-concurrency worker pool', async () => {
+    const { dispatchQueuedAffiliateEvents, recordAffiliateAttributionAndQueueParentEvent } =
+      await import('@/lib/impact/affiliate-events');
+    const maxConcurrency = 10;
+    const totalEvents = maxConcurrency + 2;
+
+    for (let index = 0; index < totalEvents; index += 1) {
+      const user = await insertTestUser();
+      await recordAffiliateAttributionAndQueueParentEvent({
+        userId: user.id,
+        provider: 'impact',
+        trackingId: `impact-click-concurrent-${index}`,
+        customerEmail: user.google_user_email,
+        eventDate: new Date('2026-04-09T10:00:00.000Z'),
+      });
+    }
+
+    let inFlight = 0;
+    let maxInFlight = 0;
+    let releaseGate = () => {};
+    const gate = new Promise<void>(resolve => {
+      releaseGate = resolve;
+    });
+    let resolveConcurrencyReached = () => {};
+    const concurrencyReached = new Promise<void>(resolve => {
+      resolveConcurrencyReached = resolve;
+    });
+    const successResponse = () =>
+      new Response(
+        JSON.stringify({
+          ActionId: '1000.2000.3000',
+          ActionUri: '/Advertisers/impact-account-sid/Actions/1000.2000.3000',
+        }),
+        { status: 200 }
+      );
+
+    const fetchMock: typeof fetch = jest.fn(async () => {
+      inFlight += 1;
+      maxInFlight = Math.max(maxInFlight, inFlight);
+      if (inFlight >= 2) {
+        resolveConcurrencyReached();
+      }
+      await gate;
+      inFlight -= 1;
+      return successResponse();
+    });
+    global.fetch = fetchMock;
+
+    const dispatchPromise = dispatchQueuedAffiliateEvents({ limit: totalEvents });
+    await concurrencyReached;
+    // Let every available worker reach fetch before sampling the peak.
+    await new Promise<void>(resolve => setTimeout(resolve, 0));
+
+    const observedMaxInFlight = maxInFlight;
+    releaseGate();
+
+    const summary = await dispatchPromise;
+    expect(observedMaxInFlight).toBeGreaterThan(1);
+    expect(observedMaxInFlight).toBeLessThanOrEqual(maxConcurrency);
+    expect(summary.claimed).toBe(totalEvents);
+    expect(summary.delivered).toBe(totalEvents);
+  });
+
+  it('reconciles a pending sale-reversal batch with one query per operation', async () => {
+    const { dispatchQueuedAffiliateEvents } = await import('@/lib/impact/affiliate-events');
+    const user = await insertTestUser();
+    const pendingCount = 4;
+
+    await db.insert(user_affiliate_events).values(
+      Array.from({ length: pendingCount }, (_, index) => {
+        const stripeChargeId = `ch_bulk_pending_${index}`;
+        return {
+          user_id: user.id,
+          provider: 'impact' as const,
+          event_type: 'sale' as const,
+          dedupe_key: `affiliate:impact:sale:${stripeChargeId}`,
+          delivery_state: 'delivered' as const,
+          payload_json: {
+            trackingId: 'impact-click-bulk',
+            customerId: user.id,
+            customerEmailHash: 'hashed-email',
+            orderId: `invoice-${stripeChargeId}`,
+            eventDate: '2026-04-09T10:05:00.000Z',
+            stripeChargeId,
+            impactActionId: '1000.2000.3000',
+          },
+          stripe_charge_id: stripeChargeId,
+          impact_action_id: '1000.2000.3000',
+        };
+      })
+    );
+    await db.insert(pending_impact_sale_reversals).values(
+      Array.from({ length: pendingCount }, (_, index) => {
+        const stripeChargeId = `ch_bulk_pending_${index}`;
+        return {
+          stripe_charge_id: stripeChargeId,
+          dispute_id: `dp_bulk_pending_${index}`,
+          amount: 29,
+          currency: 'usd',
+          event_date: new Date('2026-04-10T10:00:00.000Z').toISOString(),
+        };
+      })
+    );
+
+    const queryCounts = {
+      select: 0,
+      update: 0,
+      insert: 0,
+      delete: 0,
+      execute: 0,
+    };
+    const countingDatabase = new Proxy(db, {
+      get(target, property, receiver) {
+        if (typeof property === 'string' && property in queryCounts) {
+          const method = Reflect.get(target, property, receiver) as (...args: unknown[]) => unknown;
+          return (...args: unknown[]) => {
+            queryCounts[property as keyof typeof queryCounts] += 1;
+            return method.apply(target, args);
+          };
+        }
+        return Reflect.get(target, property, receiver);
+      },
+    }) as typeof db;
+
+    const summary = await dispatchQueuedAffiliateEvents({
+      database: countingDatabase,
+      limit: 0,
+    });
+
+    expect(queryCounts).toEqual({
+      select: 2,
+      update: 1,
+      insert: 1,
+      delete: 2,
+      execute: 3,
+    });
+    expect(summary).toEqual({
+      reclaimed: 0,
+      claimed: 0,
+      delivered: 0,
+      retried: 0,
+      failed: 0,
+      unblocked: 0,
+    });
+
+    const remainingPending = await db.select().from(pending_impact_sale_reversals);
+    expect(remainingPending).toHaveLength(0);
+    const reversalEvents = (await getUserAffiliateEvents(user.id)).filter(
+      row => row.event_type === 'sale_reversal'
+    );
+    expect(reversalEvents).toHaveLength(pendingCount);
+  });
 
   it('dedupe keys prevent duplicate parent and child rows', async () => {
     const user = await insertTestUser();
@@ -1092,5 +1247,119 @@ describe('affiliate-events', () => {
       stripe_charge_id: 'ch_sale_test_123',
       payload_json: expect.objectContaining({ disputeId: 'dp_before_sale' }),
     });
+  });
+
+  it('prunes pending sale reversals older than the reconciliation TTL', async () => {
+    const { dispatchQueuedAffiliateEvents } = await import('@/lib/impact/affiliate-events');
+
+    await db.insert(pending_impact_sale_reversals).values({
+      stripe_charge_id: 'ch_expired_pending',
+      dispute_id: 'dp_expired_pending',
+      amount: 29,
+      currency: 'usd',
+      event_date: new Date('2026-01-01T10:00:00.000Z').toISOString(),
+      created_at: new Date(Date.now() - 30 * 24 * 60 * 60 * 1000).toISOString(),
+    });
+
+    await dispatchQueuedAffiliateEvents();
+
+    const pendingAfter = await db.select().from(pending_impact_sale_reversals);
+    expect(pendingAfter).toHaveLength(0);
+  });
+
+  it('gates pending sale reversal retries by exponential backoff while attempting fresh rows', async () => {
+    const { dispatchQueuedAffiliateEvents } = await import('@/lib/impact/affiliate-events');
+    const recentAttemptAt = new Date(Date.now() - 10 * 1000).toISOString();
+
+    await db.insert(pending_impact_sale_reversals).values([
+      {
+        stripe_charge_id: 'ch_recent_attempt',
+        dispute_id: 'dp_recent_attempt',
+        amount: 29,
+        currency: 'usd',
+        event_date: new Date('2026-04-10T10:00:00.000Z').toISOString(),
+        attempt_count: 2,
+        last_attempt_at: recentAttemptAt,
+      },
+      {
+        stripe_charge_id: 'ch_fresh_pending',
+        dispute_id: 'dp_fresh_pending',
+        amount: 29,
+        currency: 'usd',
+        event_date: new Date('2026-04-10T10:00:00.000Z').toISOString(),
+      },
+      {
+        stripe_charge_id: 'ch_backoff_elapsed',
+        dispute_id: 'dp_backoff_elapsed',
+        amount: 29,
+        currency: 'usd',
+        event_date: new Date('2026-04-10T10:00:01.000Z').toISOString(),
+        attempt_count: 1,
+        last_attempt_at: new Date(Date.now() - 5 * 60 * 1000).toISOString(),
+      },
+    ]);
+
+    await dispatchQueuedAffiliateEvents();
+
+    const pendingAfter = await db.select().from(pending_impact_sale_reversals);
+    const byChargeId = new Map(pendingAfter.map(row => [row.stripe_charge_id, row]));
+
+    const recentAttempt = byChargeId.get('ch_recent_attempt');
+    expect(recentAttempt?.attempt_count).toBe(2);
+    expect(Date.parse(recentAttempt?.last_attempt_at ?? '')).toBe(Date.parse(recentAttemptAt));
+    expect(byChargeId.get('ch_fresh_pending')?.attempt_count).toBe(1);
+    expect(byChargeId.get('ch_backoff_elapsed')?.attempt_count).toBe(2);
+
+    const warnedChargeIds = mockWarnExceptInTest.mock.calls.map(
+      ([, fields]) => (fields as { stripe_charge_id?: string } | undefined)?.stripe_charge_id
+    );
+    expect(warnedChargeIds).toEqual(
+      expect.arrayContaining(['ch_fresh_pending', 'ch_backoff_elapsed'])
+    );
+    expect(warnedChargeIds).not.toContain('ch_recent_attempt');
+    expect(mockWarningLogger).not.toHaveBeenCalledWith(
+      'Pending Impact sale reversal still waiting for sale row',
+      expect.anything()
+    );
+  });
+
+  it('deletes pending placeholder when parent sale exists but reversal requires manual follow-up', async () => {
+    const { user, saleEvent } = await createQueuedSaleEvent({
+      stripeChargeId: 'ch_terminal_pending_mapping',
+    });
+    const { dispatchQueuedAffiliateEvents } = await import('@/lib/impact/affiliate-events');
+
+    await db
+      .update(user_affiliate_events)
+      .set({
+        delivery_state: 'delivered',
+        claimed_at: new Date('2026-04-09T10:10:00.000Z').toISOString(),
+        next_retry_at: null,
+      })
+      .where(eq(user_affiliate_events.id, saleEvent.id));
+
+    await db.insert(pending_impact_sale_reversals).values({
+      stripe_charge_id: 'ch_terminal_pending_mapping',
+      dispute_id: 'dp_terminal_pending_mapping',
+      amount: 29,
+      currency: 'usd',
+      event_date: new Date('2026-04-10T10:00:00.000Z').toISOString(),
+    });
+
+    await dispatchQueuedAffiliateEvents();
+
+    const pendingAfter = await db.select().from(pending_impact_sale_reversals);
+    expect(pendingAfter).toHaveLength(0);
+    const reversalEvents = (await getUserAffiliateEvents(user.id)).filter(
+      row => row.event_type === 'sale_reversal'
+    );
+    expect(reversalEvents).toHaveLength(0);
+    expect(mockWarningLogger).toHaveBeenCalledWith(
+      'Impact sale reversal requires manual follow-up because delivered sale mapping is missing',
+      expect.objectContaining({
+        stripe_charge_id: 'ch_terminal_pending_mapping',
+        dispute_id: 'dp_terminal_pending_mapping',
+      })
+    );
   });
 });

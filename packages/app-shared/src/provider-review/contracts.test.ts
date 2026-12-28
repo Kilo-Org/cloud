@@ -1,6 +1,15 @@
 import { describe, expect, it } from 'vitest';
 
-import { gitlabInstanceOrigin, providerPrRefKey, type ProviderPrRef } from './contracts';
+import {
+  gitlabInstanceOrigin,
+  providerFingerprintInput,
+  providerPrCheckRollupStatus,
+  providerPrIdentityKey,
+  providerPrLegacyKey,
+  type ProviderPrRef,
+  providerPrRefKey,
+  providerPrScopedKey,
+} from './contracts';
 
 const GITHUB: ProviderPrRef = { platform: 'github', owner: 'acme', repo: 'api', number: 7 };
 const GITLAB: ProviderPrRef = {
@@ -85,6 +94,107 @@ describe('providerPrRefKey', () => {
     expect(providerPrRefKey({ ...GITHUB, number: 8 })).not.toBe(providerPrRefKey(GITHUB));
     expect(providerPrRefKey({ ...GITLAB, mrIid: 8 })).not.toBe(providerPrRefKey(GITLAB));
     expect(providerPrRefKey({ ...BITBUCKET, prId: 8 })).not.toBe(providerPrRefKey(BITBUCKET));
+  });
+});
+
+describe('providerPrLegacyKey', () => {
+  it('lowercases the repository path and keeps the legacy owner/repo#number shape', () => {
+    expect(providerPrLegacyKey({ owner: 'Acme', repo: 'API', number: 7 })).toBe('acme/api#7');
+  });
+});
+
+describe('providerPrIdentityKey', () => {
+  it('keeps the normalized legacy bytes for an absent or GitHub ref', () => {
+    expect(providerPrIdentityKey({ owner: 'Acme', repo: 'API', number: 7 })).toBe('acme/api#7');
+    expect(providerPrIdentityKey({ owner: 'Acme', repo: 'API', number: 7 }, GITHUB)).toBe(
+      'acme/api#7'
+    );
+  });
+
+  it('appends the provider identity once for GitLab and Bitbucket refs', () => {
+    expect(providerPrIdentityKey({ owner: 'acme', repo: 'api', number: 7 }, GITLAB)).toBe(
+      `acme/api#7@${providerPrRefKey(GITLAB)}`
+    );
+    expect(providerPrIdentityKey({ owner: 'acme', repo: 'api', number: 7 }, BITBUCKET)).toBe(
+      `acme/api#7@${providerPrRefKey(BITBUCKET)}`
+    );
+  });
+});
+
+describe('providerPrScopedKey', () => {
+  it('keeps absent-ref and GitHub legacy key bytes unchanged', () => {
+    expect(providerPrScopedKey(undefined, 'acme/api#7')).toBe('acme/api#7');
+    expect(providerPrScopedKey(GITHUB, 'acme/api#7')).toBe('acme/api#7');
+  });
+
+  it('appends the canonical ref key exactly once for GitLab and Bitbucket', () => {
+    expect(providerPrScopedKey(GITLAB, 'acme/api#7')).toBe(
+      `acme/api#7@${providerPrRefKey(GITLAB)}`
+    );
+    expect(providerPrScopedKey(BITBUCKET, 'acme/api#7')).toBe(
+      `acme/api#7@${providerPrRefKey(BITBUCKET)}`
+    );
+  });
+});
+
+describe('providerFingerprintInput', () => {
+  it('preserves the exact GitLab field names, values, and insertion order', () => {
+    const input = providerFingerprintInput(
+      { platform: 'gitlab', projectPath: 'acme/api', mrIid: 7, instanceHint: 'gitlab.com' },
+      { body: 'hello' }
+    );
+    expect(Object.keys(input)).toEqual([
+      'platform',
+      'projectPath',
+      'instanceHint',
+      'number',
+      'body',
+    ]);
+    expect(input).toEqual({
+      platform: 'gitlab',
+      projectPath: 'acme/api',
+      instanceHint: 'gitlab.com',
+      number: 7,
+      body: 'hello',
+    });
+  });
+
+  it('preserves the exact Bitbucket field names, values, and insertion order', () => {
+    const input = providerFingerprintInput(
+      { platform: 'bitbucket', workspace: 'acme', repoSlug: 'api', prId: 7 },
+      { body: 'hello' }
+    );
+    expect(Object.keys(input)).toEqual(['platform', 'workspace', 'repoSlug', 'number', 'body']);
+    expect(input).toEqual({
+      platform: 'bitbucket',
+      workspace: 'acme',
+      repoSlug: 'api',
+      number: 7,
+      body: 'hello',
+    });
+  });
+});
+
+describe('providerPrCheckRollupStatus', () => {
+  // One canonical table so web and mobile can never drift: every verdict maps
+  // to the same bucket the server rollup and the rendered rows both use.
+  it.each([
+    ['in_progress', null, 'pending'],
+    ['queued', null, 'pending'],
+    ['completed', 'success', 'success'],
+    ['completed', 'SUCCESS', 'success'],
+    ['completed', 'failure', 'failure'],
+    ['completed', 'error', 'failure'],
+    ['completed', 'cancelled', 'failure'],
+    ['completed', 'timed_out', 'failure'],
+    ['completed', 'action_required', 'failure'],
+    ['completed', 'stale', 'failure'],
+    ['completed', 'skipped', 'skipped'],
+    ['completed', 'neutral', 'skipped'],
+    ['completed', null, 'pending'],
+    ['completed', 'something-else', 'pending'],
+  ] as const)('classifies %s/%s as %s', (status, conclusion, expected) => {
+    expect(providerPrCheckRollupStatus(status, conclusion)).toBe(expected);
   });
 });
 

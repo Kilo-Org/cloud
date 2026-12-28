@@ -89,6 +89,8 @@ let generation = 0;
 // rather than guess at a delay; every operation swallows its own failure, so
 // this never rejects.
 let lastWrite: Promise<void> | null = null;
+// The latest delete scheduled by clearScopeNames, so callers can await durability.
+let lastClear: Promise<void> | null = null;
 const listeners = new Set<() => void>();
 // One flush per turn. A remember or a restored name that lands inside a
 // component's mount effect must not re-render a sibling that has not finished
@@ -139,13 +141,13 @@ function serializeRecord(userId: string): string {
   // The record lists the newest name first and stamps each one counting down
   // from the write instant, so a load restores the order without reading a
   // clock per name.
-  const entries: ScopeNameEntry[] = [...names]
-    .toReversed()
-    .map(([organizationId, organizationName], index) => ({
-      organizationId,
-      organizationName,
-      seenAt: now - index,
-    }));
+  // eslint-disable-next-line unicorn/no-array-reverse -- Hermes lacks toReversed()
+  const ordered = [...names].reverse();
+  const entries: ScopeNameEntry[] = ordered.map(([organizationId, organizationName], index) => ({
+    organizationId,
+    organizationName,
+    seenAt: now - index,
+  }));
   return JSON.stringify({ version: 1, userId, entries });
 }
 
@@ -218,10 +220,11 @@ async function restore(): Promise<void> {
     // The names already in memory were painted this run, so they are fresher
     // than anything the record holds: the restored ones fill in behind them,
     // taking the newest slots the cap leaves and landing oldest first.
-    const restored = parsed.entries
+    const retained = parsed.entries
       .filter(entry => !names.has(entry.organizationId))
-      .slice(0, MAX_REMEMBERED_SCOPE_NAMES - names.size)
-      .toReversed();
+      .slice(0, MAX_REMEMBERED_SCOPE_NAMES - names.size);
+    // eslint-disable-next-line unicorn/no-array-reverse -- Hermes lacks toReversed()
+    const restored = retained.reverse();
     if (restored.length === 0) {
       return;
     }
@@ -327,6 +330,14 @@ export function clearScopeNames(): void {
       reportSecureStoreFailure('delete', error);
     }
   });
+  lastClear = lastWrite;
+}
+
+/** Resolve once the durable delete scheduled by clearScopeNames settles. */
+export async function waitForScopeNamesClear(): Promise<void> {
+  if (lastClear !== null) {
+    await lastClear;
+  }
 }
 
 // ── Injection seams used by the pure suites ────────────────────────────────
@@ -355,6 +366,7 @@ export function _resetScopeNamesForTests(): void {
   // must not commit into this one.
   generation += 1;
   lastWrite = null;
+  lastClear = null;
   listeners.clear();
   secureStoreForTests = null;
 }

@@ -8,18 +8,18 @@ import {
   type GlanceableAgentsSnapshot,
   isEligibleGlanceableWork,
   isStartableGlanceableWork,
+  isTerminalGlanceableStatus,
   shouldDiscardGlanceableRevision,
 } from '@kilocode/app-shared/glanceable-agents-snapshot';
-import {
-  buildHomeWidgetDetails,
-  emptyHomeWidgetDetails,
-  type HomeWidgetDetails,
-} from '@kilocode/app-shared/home-widget';
+import { buildHomeWidgetDetails, emptyHomeWidgetDetails } from '@kilocode/app-shared/home-widget';
+import { parseTimestamp } from '@kilocode/app-shared/utils';
+
+import { isSignOutActive, subscribeSignOutActive } from '@/lib/auth/sign-out-state';
 
 import { isGlanceableFixtureHeld } from './fixture-hold';
 import { getFollowedSessionIds, rememberSnapshotRows } from './followed-sessions';
 import {
-  getLastHomeWidgetData,
+  getHomeWidgetDetails,
   hasSameHomeWidgetDetails,
   setHomeWidgetDetails,
 } from './home-widget-data';
@@ -101,9 +101,28 @@ export type GlanceablePublisherOptions = {
    * Returns the unsubscribe, run from `dispose()`.
    */
   subscribeAskBound?: (listener: () => void) => () => void;
+  /**
+   * Whether to subscribe to the sign-out fence clearing so a cache event held
+   * by the fence can be replayed. The app mount keeps its publisher for the
+   * signed-in context and wants it; one-shot publishers are discarded when
+   * their run ends, so they skip it instead of leaving a listener in the
+   * module-level set. Defaults to true.
+   */
+  replayOnSignOutCleared?: boolean;
 };
 
 type TimerHandle = ReturnType<typeof setTimeout>;
+
+/** The latest cache event seen while the sign-out fence held the publisher. */
+type GatedUpdate =
+  | {
+      readonly type: 'sessions';
+      readonly sessions: readonly (NewestSessionRow & WaitingAskRow)[];
+      readonly ctx: GlanceablePublisherContext;
+      readonly checkedAt: number;
+    }
+  | { readonly type: 'error'; readonly ctx: GlanceablePublisherContext }
+  | { readonly type: 'fetchStarted'; readonly ctx: GlanceablePublisherContext };
 
 /**
  * Renew the published deadline once the surface is within this margin of its
@@ -148,12 +167,13 @@ export class GlanceablePublisher {
   private readonly onWaitingAskChange?: (ask: WaitingAsk | null) => void;
   private readonly skipWaitingAskSessionId?: string;
   private readonly unsubscribeAskBound: (() => void) | null;
+  private readonly unsubscribeSignOut: (() => void) | null;
+  /** The latest derive held back by the sign-out fence, replayed when it clears. */
+  private gatedUpdate: GatedUpdate | null = null;
   /** The context of the last emit, so `redraw` can write the frame again. */
   private lastEmitContext: GlanceableSinkContext | null = null;
   private current: GlanceableAgentsSnapshot | null;
   private activityStarted: boolean;
-  /** Home-only details from this publisher's previous tray read. */
-  private homeDetails: HomeWidgetDetails | null = null;
   /**
    * `updatedAt` of the frame the native surface accepted, i.e. the one its stale
    * deadline keys off. A heartbeat whose visible content did not change leaves
@@ -197,6 +217,14 @@ export class GlanceablePublisher {
       options.subscribeAskBound?.(() => {
         this.redraw();
       }) ?? null;
+    this.unsubscribeSignOut =
+      options.replayOnSignOutCleared === false
+        ? null
+        : subscribeSignOutActive(() => {
+            if (!isSignOutActive()) {
+              this.replayGatedUpdate();
+            }
+          });
     this.current = options.initial ?? null;
     this.activityStarted = false;
   }
@@ -236,6 +264,9 @@ export class GlanceablePublisher {
       // Nothing is asking while the publisher is gated: a terminal blank must
       // not leave an approvable ask behind for the action buttons.
       this.noteWaitingAsk(null);
+      if (isSignOutActive()) {
+        this.gatedUpdate = { type: 'sessions', sessions, ctx, checkedAt };
+      }
       return;
     }
     const previousTitle = getSurfaceExtras().newestSessionTitle;
@@ -245,17 +276,14 @@ export class GlanceablePublisher {
     // and cannot be recomputed here. Keep the key already held while the ask it
     // was minted for is still the visible one; a press re-checks the digest, so a
     // stale key can never approve a different request.
-    const heldHomeDetails = getLastHomeWidgetData()?.details ?? this.homeDetails;
+    const heldHomeDetails = getHomeWidgetDetails();
     const nextHomeDetails =
       derivedHomeDetails.approvalKey === null &&
-      heldHomeDetails !== null &&
       heldHomeDetails.approvalKey !== null &&
       hasSameHomeWidgetDetails(heldHomeDetails, derivedHomeDetails)
         ? { ...derivedHomeDetails, approvalKey: heldHomeDetails.approvalKey }
         : derivedHomeDetails;
-    const sameHomeDetails =
-      this.homeDetails !== null && hasSameHomeWidgetDetails(this.homeDetails, nextHomeDetails);
-    this.homeDetails = nextHomeDetails;
+    const sameHomeDetails = hasSameHomeWidgetDetails(heldHomeDetails, nextHomeDetails);
     setHomeWidgetDetails(nextHomeDetails, checkedAt);
     setSurfaceExtras({ ...getSurfaceExtras(), newestSessionTitle: nextTitle });
     getGlanceableDelivery().registerScopeTokens(ctx.organizationId, ctx.userId);
@@ -367,6 +395,9 @@ export class GlanceablePublisher {
   /** First fetch in flight with no snapshot yet: waiting, never started. */
   handleFetchStarted(ctx: GlanceablePublisherContext): void {
     if (this.isGated()) {
+      if (this.gatedUpdate === null && isSignOutActive()) {
+        this.gatedUpdate = { type: 'fetchStarted', ctx };
+      }
       return;
     }
     getGlanceableDelivery().registerScopeTokens(ctx.organizationId, ctx.userId);
@@ -393,7 +424,13 @@ export class GlanceablePublisher {
     // A failed refetch supersedes the ask: the surface now shows stale counts,
     // so a still-recorded waiting session must not stay approvable from it.
     this.noteWaitingAsk(null);
-    if (this.isGated() || this.current === null) {
+    if (this.isGated()) {
+      if (isSignOutActive()) {
+        this.gatedUpdate = { type: 'error', ctx };
+      }
+      return;
+    }
+    if (this.current === null) {
       return;
     }
     // A publisher writes frames of its own scope only. A held frame under any
@@ -438,7 +475,7 @@ export class GlanceablePublisher {
     if (this.current !== null && shouldDiscardGlanceableRevision(incoming, this.current)) {
       return;
     }
-    if (incoming.status !== 'signed_out' && incoming.status !== 'privacy') {
+    if (!isTerminalGlanceableStatus(incoming.status)) {
       getGlanceableDelivery().registerScopeTokens(ctx.organizationId, ctx.userId);
     }
     setHomeWidgetDetails(emptyHomeWidgetDetails());
@@ -460,6 +497,29 @@ export class GlanceablePublisher {
     this.cancelCoalesce();
     this.cancelTerminal();
     this.unsubscribeAskBound?.();
+    this.unsubscribeSignOut?.();
+    this.gatedUpdate = null;
+  }
+
+  /**
+   * Replay the last cache event that landed while the sign-out fence held the
+   * publisher. A failed or aborted transition clears the fence without rebuilding
+   * the publisher, so the update it withheld is still the latest cache state. A
+   * terminal blank or lost org leaves `isGated()` true and owns the surfaces.
+   */
+  private replayGatedUpdate(): void {
+    const pending = this.gatedUpdate;
+    this.gatedUpdate = null;
+    if (pending === null || this.isGated()) {
+      return;
+    }
+    if (pending.type === 'sessions') {
+      this.handleSessions(pending.sessions, pending.ctx, pending.checkedAt);
+    } else if (pending.type === 'error') {
+      this.handleFetchError(pending.ctx);
+    } else {
+      this.handleFetchStarted(pending.ctx);
+    }
   }
 
   private isGated(): boolean {
@@ -467,6 +527,7 @@ export class GlanceablePublisher {
     return (
       this.terminalBlankEpoch() !== this.blankEpochAtStart ||
       this.orgLost() ||
+      isSignOutActive() ||
       isGlanceableFixtureHeld()
     );
   }
@@ -544,7 +605,7 @@ export class GlanceablePublisher {
       this.lastEmitContext = ctx;
     }
     if (writeGlanceableFrame(this.sinks, snapshot, ctx)) {
-      this.lastPublishedAt = Date.parse(snapshot.updatedAt);
+      this.lastPublishedAt = parseTimestamp(snapshot.updatedAt).getTime();
       this.writeFailures = 0;
       return;
     }
@@ -604,7 +665,7 @@ export class GlanceablePublisher {
 
   /** Publish an expired snapshot (zero counts) once the current one lapses. */
   private applyExpiry(now: number, ctx: GlanceablePublisherContext): boolean {
-    if (this.current === null || now < Date.parse(this.current.expiresAt)) {
+    if (this.current === null || now < parseTimestamp(this.current.expiresAt).getTime()) {
       return false;
     }
     const snapshot = buildGlanceableSnapshot({

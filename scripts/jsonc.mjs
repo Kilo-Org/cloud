@@ -1,5 +1,5 @@
 // Converts JSONC (wrangler.jsonc) to JSON with no dependency, so deploy jobs can read a Worker
-// config before any install (scripts/has-named-environment.mjs, scripts/ci/inherit-secret-bindings.mjs).
+// config before any install (scripts/ci/inherit-secret-bindings.mjs).
 
 // Converts JSONC to JSON in one string-aware pass: a comment becomes whitespace
 // (so the tokens around it stay apart), a trailing comma before `}` or `]` is

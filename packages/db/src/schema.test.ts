@@ -1,5 +1,6 @@
 import { afterAll, afterEach, beforeEach, describe, expect, it } from '@jest/globals';
-import { eq, inArray, sql } from 'drizzle-orm';
+import { eq, inArray, sql, type SQL } from 'drizzle-orm';
+import { PgDialect, getTableConfig, type PgTable } from 'drizzle-orm/pg-core';
 import * as fs from 'fs';
 import * as path from 'path';
 import { generateDrizzleJson, generateMigration } from 'drizzle-kit/api';
@@ -8,7 +9,10 @@ import { SCHEMA_CHECK_ENUMS } from './schema';
 import { createDrizzleClient } from './client';
 import { computeDatabaseUrl } from './database-url';
 import {
+  KiloPassAuditLogAction,
+  KiloPassAuditLogResult,
   KiloPassCadence,
+  KiloPassIssuanceSource,
   KiloPassPaymentProvider,
   KiloPassTier,
   UserDeletionCloudSubjectResolution,
@@ -87,6 +91,27 @@ describe('cloud agent stacked workspace schema', () => {
     await schemaTestDb.db
       .delete(schema.organizations)
       .where(inArray(schema.organizations.id, [organizationId, otherOrganizationId]));
+  });
+
+  it('defaults worktrees to version 1 and preserves version 2 on tombstones', async () => {
+    const [legacy, workspace] = await schemaTestDb.db
+      .insert(schema.cloud_agent_worktrees)
+      .values([
+        { worktree_id: `worktree_${crypto.randomUUID()}`, kilo_user_id: userId },
+        { worktree_id: `worktree_${crypto.randomUUID()}`, kilo_user_id: userId, version: 2 },
+      ])
+      .returning();
+    expect(legacy?.version).toBe(1);
+    if (!workspace) throw new Error('Missing workspace after insert');
+    const [tombstone] = await schemaTestDb.db
+      .update(schema.cloud_agent_worktrees)
+      .set({
+        deletion_started_at: sql`now()`,
+        deletion_completed_at: sql`now()`,
+      })
+      .where(eq(schema.cloud_agent_worktrees.worktree_id, workspace.worktree_id))
+      .returning();
+    expect(tombstone?.version).toBe(2);
   });
 
   it('nulls a deleted worktree parent without losing the child base or sidebar position', async () => {
@@ -245,6 +270,1108 @@ it('migration 0345 preserves retry safety around its concurrent indexes', () => 
   expect(statements[0]).toMatch(/END IF;\s*END \$\$;$/);
 });
 
+it('migration 0578 adds retry-safe concurrent effective-date indexes on security_audit_log', () => {
+  const migration = fs.readFileSync(
+    path.join(__dirname, 'migrations/0578_security_audit_log_effective_at_indexes.sql'),
+    'utf8'
+  );
+  const statements = migration.split('--> statement-breakpoint').map(statement => statement.trim());
+  expect(statements).toEqual([
+    'COMMIT;',
+    'SET statement_timeout = 0;',
+    'SET lock_timeout = 0;',
+    'DROP INDEX CONCURRENTLY IF EXISTS "IDX_security_audit_log_org_effective_at";',
+    'CREATE INDEX CONCURRENTLY "IDX_security_audit_log_org_effective_at" ON "security_audit_log" USING btree ("owned_by_organization_id",COALESCE("occurred_at", "created_at"),"id") WHERE "security_audit_log"."owned_by_organization_id" IS NOT NULL;',
+    'DROP INDEX CONCURRENTLY IF EXISTS "IDX_security_audit_log_user_effective_at";',
+    'CREATE INDEX CONCURRENTLY "IDX_security_audit_log_user_effective_at" ON "security_audit_log" USING btree ("owned_by_user_id",COALESCE("occurred_at", "created_at"),"id") WHERE "security_audit_log"."owned_by_user_id" IS NOT NULL;',
+    'RESET lock_timeout;',
+    'RESET statement_timeout;',
+    'BEGIN;',
+  ]);
+
+  const snapshot = JSON.parse(
+    fs.readFileSync(path.join(__dirname, 'migrations/meta/0578_snapshot.json'), 'utf8')
+  ) as { tables: Record<string, { indexes: Record<string, unknown> }> };
+  const indexes = snapshot.tables['public.security_audit_log']?.indexes;
+  expect(indexes?.['IDX_security_audit_log_org_effective_at']).toMatchObject({
+    isUnique: false,
+    concurrently: true,
+    where: `"security_audit_log"."owned_by_organization_id" IS NOT NULL`,
+  });
+  expect(indexes?.['IDX_security_audit_log_user_effective_at']).toMatchObject({
+    isUnique: false,
+    concurrently: true,
+    where: `"security_audit_log"."owned_by_user_id" IS NOT NULL`,
+  });
+});
+
+it('migration 0580 adds retry-safe concurrent auto-dismiss candidate indexes', () => {
+  const migration = fs.readFileSync(
+    path.join(__dirname, 'migrations/0580_security_findings_auto_dismiss_candidates_indexes.sql'),
+    'utf8'
+  );
+  const statements = migration.split('--> statement-breakpoint').map(statement => statement.trim());
+  const predicate = (ownerColumn: string) =>
+    `"security_findings"."status" = 'open' AND "security_findings"."analysis_status" = 'completed' AND ("security_findings"."analysis"->'triage'->>'suggestedAction') = 'dismiss' AND "security_findings"."${ownerColumn}" IS NOT NULL`;
+
+  expect(statements).toEqual([
+    'COMMIT;',
+    'SET statement_timeout = 0;',
+    'SET lock_timeout = 0;',
+    'DROP INDEX CONCURRENTLY IF EXISTS "idx_security_findings_org_auto_dismiss_candidates";',
+    `CREATE INDEX CONCURRENTLY "idx_security_findings_org_auto_dismiss_candidates" ON "security_findings" USING btree ("owned_by_organization_id","id") WHERE ${predicate('owned_by_organization_id')};`,
+    'DROP INDEX CONCURRENTLY IF EXISTS "idx_security_findings_user_auto_dismiss_candidates";',
+    `CREATE INDEX CONCURRENTLY "idx_security_findings_user_auto_dismiss_candidates" ON "security_findings" USING btree ("owned_by_user_id","id") WHERE ${predicate('owned_by_user_id')};`,
+    'RESET lock_timeout;',
+    'RESET statement_timeout;',
+    'BEGIN;',
+  ]);
+
+  const snapshot = JSON.parse(
+    fs.readFileSync(path.join(__dirname, 'migrations/meta/0580_snapshot.json'), 'utf8')
+  ) as { tables: Record<string, { indexes: Record<string, unknown> }> };
+  const indexes = snapshot.tables['public.security_findings']?.indexes;
+  expect(indexes?.['idx_security_findings_org_auto_dismiss_candidates']).toMatchObject({
+    isUnique: false,
+    concurrently: true,
+    where: predicate('owned_by_organization_id'),
+  });
+  expect(indexes?.['idx_security_findings_user_auto_dismiss_candidates']).toMatchObject({
+    isUnique: false,
+    concurrently: true,
+    where: predicate('owned_by_user_id'),
+  });
+});
+
+const PLATFORM_ACCESS_TOKEN_CREDENTIALS_INTEGRATION_INDEX =
+  'IDX_platform_access_token_credentials_platform_integration_id';
+
+it('migration 0583 adds retry-safe non-partial platform_access_token_credentials platform_integration_id index', () => {
+  const migration = fs.readFileSync(
+    path.join(
+      __dirname,
+      'migrations/0583_platform_access_token_credentials_integration_id_index.sql'
+    ),
+    'utf8'
+  );
+  const statements = migration.split('--> statement-breakpoint').map(statement => statement.trim());
+  expect(statements).toEqual([
+    'COMMIT;',
+    'SET statement_timeout = 0;',
+    'SET lock_timeout = 0;',
+    `DROP INDEX CONCURRENTLY IF EXISTS "${PLATFORM_ACCESS_TOKEN_CREDENTIALS_INTEGRATION_INDEX}";`,
+    `CREATE INDEX CONCURRENTLY "${PLATFORM_ACCESS_TOKEN_CREDENTIALS_INTEGRATION_INDEX}" ON "platform_access_token_credentials" USING btree ("platform_integration_id");`,
+    'RESET lock_timeout;',
+    'RESET statement_timeout;',
+    'BEGIN;',
+  ]);
+
+  const dialect = new PgDialect();
+  const tableConfig = getTableConfig(schema.platform_access_token_credentials);
+  const indexes = new Map(tableConfig.indexes.map(index => [index.config.name, index]));
+  const integrationIndex = indexes.get(PLATFORM_ACCESS_TOKEN_CREDENTIALS_INTEGRATION_INDEX);
+  expect(integrationIndex).toBeDefined();
+  if (!integrationIndex) throw new Error('missing platform integration index');
+  expect(integrationIndex.config.unique).toBe(false);
+  expect(integrationIndex.config.concurrently).toBe(true);
+  expect(integrationIndex.config.where).toBeUndefined();
+  expect(
+    integrationIndex.config.columns.map(column =>
+      typeof (column as { name?: unknown }).name === 'string'
+        ? (column as { name: string }).name
+        : dialect.sqlToQuery(column as SQL).sql
+    )
+  ).toEqual(['platform_integration_id']);
+
+  // Existing partial unique indexes leading with the same column remain intact.
+  expect(
+    indexes.get('UQ_platform_access_token_credentials_integration_level')?.config
+  ).toMatchObject({ unique: true });
+  expect(indexes.get('UQ_platform_access_token_credentials_resource')?.config).toMatchObject({
+    unique: true,
+  });
+
+  const journal = JSON.parse(
+    fs.readFileSync(path.join(__dirname, 'migrations/meta/_journal.json'), 'utf8')
+  ) as { entries: { idx: number; when: number; tag: string }[] };
+  const entry = journal.entries.find(
+    candidate => candidate.tag === '0583_platform_access_token_credentials_integration_id_index'
+  );
+  expect(entry).toBeDefined();
+  if (!entry) throw new Error('missing journal entry');
+  expect(entry.idx).toBe(583);
+  for (const earlier of journal.entries.slice(0, journal.entries.indexOf(entry))) {
+    expect(entry.when).toBeGreaterThan(earlier.when);
+  }
+
+  const previousSnapshot = JSON.parse(
+    fs.readFileSync(path.join(__dirname, 'migrations/meta/0582_snapshot.json'), 'utf8')
+  ) as { id: string };
+  const currentSnapshot = JSON.parse(
+    fs.readFileSync(path.join(__dirname, 'migrations/meta/0583_snapshot.json'), 'utf8')
+  ) as {
+    prevId: string;
+    tables: Record<string, { indexes: Record<string, unknown> }>;
+  };
+  expect(currentSnapshot.prevId).toBe(previousSnapshot.id);
+  expect(
+    currentSnapshot.tables['public.platform_access_token_credentials']?.indexes[
+      PLATFORM_ACCESS_TOKEN_CREDENTIALS_INTEGRATION_INDEX
+    ]
+  ).toEqual({
+    name: PLATFORM_ACCESS_TOKEN_CREDENTIALS_INTEGRATION_INDEX,
+    columns: [
+      { expression: 'platform_integration_id', isExpression: false, asc: true, nulls: 'last' },
+    ],
+    isUnique: false,
+    concurrently: true,
+    method: 'btree',
+    with: {},
+  });
+});
+
+it('migration 0588 adds retry-safe concurrent deletion queue list and summary indexes', () => {
+  const migration = fs.readFileSync(
+    path.join(__dirname, 'migrations/0588_user_deletion_queue_indexes.sql'),
+    'utf8'
+  );
+  const statements = migration.split('--> statement-breakpoint').map(statement => statement.trim());
+  expect(statements).toEqual([
+    'COMMIT;',
+    'SET statement_timeout = 0;',
+    'SET lock_timeout = 0;',
+    'DROP INDEX CONCURRENTLY IF EXISTS "IDX_user_deletion_requests_active_created_id";',
+    'CREATE INDEX CONCURRENTLY "IDX_user_deletion_requests_active_created_id" ON "user_deletion_requests" USING btree ("created_at","id") WHERE "user_deletion_requests"."status" IN (\'pending\', \'in_progress\', \'finalizing\');',
+    'DROP INDEX CONCURRENTLY IF EXISTS "IDX_user_deletion_requests_status_created_id";',
+    'CREATE INDEX CONCURRENTLY "IDX_user_deletion_requests_status_created_id" ON "user_deletion_requests" USING btree ("status","created_at","id");',
+    'DROP INDEX CONCURRENTLY IF EXISTS "IDX_user_deletion_requests_completed_at";',
+    'CREATE INDEX CONCURRENTLY "IDX_user_deletion_requests_completed_at" ON "user_deletion_requests" USING btree ("completed_at") WHERE "user_deletion_requests"."status" = \'completed\';',
+    'DROP INDEX CONCURRENTLY IF EXISTS "IDX_user_deletion_steps_attention_request_id";',
+    'CREATE INDEX CONCURRENTLY "IDX_user_deletion_steps_attention_request_id" ON "user_deletion_steps" USING btree ("request_id","step_key") WHERE "user_deletion_steps"."status" IN (\'needs_attention\', \'manual_action_required\') AND "user_deletion_steps"."step_key" <> \'csa_support_db\';',
+    'DROP INDEX CONCURRENTLY IF EXISTS "IDX_user_deletion_steps_rate_limited_request_id";',
+    'CREATE INDEX CONCURRENTLY "IDX_user_deletion_steps_rate_limited_request_id" ON "user_deletion_steps" USING btree ("request_id") WHERE "user_deletion_steps"."step_key" <> \'csa_support_db\' AND ("user_deletion_steps"."rate_limited_since" IS NOT NULL OR ("user_deletion_steps"."status" = \'retry_wait\' AND "user_deletion_steps"."last_error_code" = \'rate_limited\'));',
+    'RESET lock_timeout;',
+    'RESET statement_timeout;',
+    'BEGIN;',
+  ]);
+
+  const dialect = new PgDialect();
+  const indexesFor = (table: PgTable) => {
+    const entries = getTableConfig(table).indexes.map(
+      index =>
+        [
+          index.config.name,
+          {
+            columns: index.config.columns.map(column => {
+              const name = (column as { name?: unknown }).name;
+              return typeof name === 'string' ? name : dialect.sqlToQuery(column as SQL).sql;
+            }),
+            unique: index.config.unique,
+            concurrently: index.config.concurrently,
+            where: index.config.where ? dialect.sqlToQuery(index.config.where).sql : null,
+          },
+        ] as const
+    );
+    return new Map(entries);
+  };
+  const requestIndexes = indexesFor(schema.user_deletion_requests);
+  const stepIndexes = indexesFor(schema.user_deletion_steps);
+  expect(requestIndexes.get('IDX_user_deletion_requests_active_created_id')).toEqual({
+    columns: ['created_at', 'id'],
+    unique: false,
+    concurrently: true,
+    where: `"user_deletion_requests"."status" IN ('pending', 'in_progress', 'finalizing')`,
+  });
+  expect(requestIndexes.get('IDX_user_deletion_requests_status_created_id')).toEqual({
+    columns: ['status', 'created_at', 'id'],
+    unique: false,
+    concurrently: true,
+    where: null,
+  });
+  expect(requestIndexes.get('IDX_user_deletion_requests_completed_at')).toEqual({
+    columns: ['completed_at'],
+    unique: false,
+    concurrently: true,
+    where: `"user_deletion_requests"."status" = 'completed'`,
+  });
+  expect(stepIndexes.get('IDX_user_deletion_steps_attention_request_id')).toEqual({
+    columns: ['request_id', 'step_key'],
+    unique: false,
+    concurrently: true,
+    where: `"user_deletion_steps"."status" IN ('needs_attention', 'manual_action_required') AND "user_deletion_steps"."step_key" <> 'csa_support_db'`,
+  });
+  expect(stepIndexes.get('IDX_user_deletion_steps_rate_limited_request_id')).toEqual({
+    columns: ['request_id'],
+    unique: false,
+    concurrently: true,
+    where: `"user_deletion_steps"."step_key" <> 'csa_support_db' AND ("user_deletion_steps"."rate_limited_since" IS NOT NULL OR ("user_deletion_steps"."status" = 'retry_wait' AND "user_deletion_steps"."last_error_code" = 'rate_limited'))`,
+  });
+
+  const journal = JSON.parse(
+    fs.readFileSync(path.join(__dirname, 'migrations/meta/_journal.json'), 'utf8')
+  ) as { entries: { idx: number; when: number; tag: string }[] };
+  const entry = journal.entries.find(
+    candidate => candidate.tag === '0588_user_deletion_queue_indexes'
+  );
+  expect(entry).toBeDefined();
+  if (!entry) throw new Error('missing journal entry');
+  expect(entry.idx).toBe(588);
+  for (const earlier of journal.entries.slice(0, journal.entries.indexOf(entry))) {
+    expect(entry.when).toBeGreaterThan(earlier.when);
+  }
+});
+
+it('migration 0591 adds retry-safe app_reported_messages ownership, retention indexes, and backfill', () => {
+  const migration = fs.readFileSync(
+    path.join(__dirname, 'migrations/0591_app_reported_messages_ownership_retention.sql'),
+    'utf8'
+  );
+  const statements = migration.split('--> statement-breakpoint').map(statement => statement.trim());
+
+  expect(statements[0]).toBe('COMMIT;');
+  const addColumnIndex = statements.findIndex(statement =>
+    statement.includes('ALTER TABLE "app_reported_messages" ADD COLUMN "kilo_user_id"')
+  );
+  expect(addColumnIndex).toBeGreaterThan(-1);
+  expect(statements[addColumnIndex]).toContain('pg_attribute');
+  expect(statements[addColumnIndex]).toContain('lock_not_available');
+  expect(statements.slice(addColumnIndex - 2, addColumnIndex)).toEqual([
+    'BEGIN;',
+    "SET LOCAL lock_timeout = '1s';",
+  ]);
+  expect(statements[addColumnIndex + 1]).toBe('COMMIT;');
+
+  const addConstraintIndex = statements.findIndex(statement =>
+    statement.includes(
+      'ALTER TABLE "app_reported_messages" ADD CONSTRAINT "app_reported_messages_kilo_user_id_kilocode_users_id_fk"'
+    )
+  );
+  expect(addConstraintIndex).toBeGreaterThan(-1);
+  expect(statements[addConstraintIndex]).toContain('pg_constraint');
+  expect(statements[addConstraintIndex]).toContain('lock_not_available');
+  expect(statements[addConstraintIndex]).toContain('ON DELETE set null ON UPDATE cascade');
+  expect(statements.slice(addConstraintIndex - 2, addConstraintIndex)).toEqual([
+    'BEGIN;',
+    "SET LOCAL lock_timeout = '1s';",
+  ]);
+  expect(statements[addConstraintIndex + 1]).toBe('COMMIT;');
+
+  const concurrentStart = statements.indexOf('SET statement_timeout = 0;');
+  expect(concurrentStart).toBeGreaterThan(addConstraintIndex);
+  expect(statements.slice(concurrentStart)).toEqual([
+    'SET statement_timeout = 0;',
+    'SET lock_timeout = 0;',
+    'DROP INDEX CONCURRENTLY IF EXISTS "idx_app_reported_messages_kilo_user_id";',
+    'CREATE INDEX CONCURRENTLY "idx_app_reported_messages_kilo_user_id" ON "app_reported_messages" USING btree ("kilo_user_id");',
+    'DROP INDEX CONCURRENTLY IF EXISTS "idx_app_reported_messages_created_at";',
+    'CREATE INDEX CONCURRENTLY "idx_app_reported_messages_created_at" ON "app_reported_messages" USING btree ("created_at");',
+    'RESET lock_timeout;',
+    'RESET statement_timeout;',
+    'BEGIN;',
+    expect.stringContaining('UPDATE "app_reported_messages"'),
+  ]);
+  const backfill = statements.at(-1) ?? '';
+  expect(backfill).toContain('FROM "cli_sessions"');
+  expect(backfill).toContain(
+    '"app_reported_messages"."cli_session_id" = "cli_sessions"."session_id"'
+  );
+  expect(backfill).toContain('"app_reported_messages"."kilo_user_id" IS NULL');
+
+  const tableConfig = getTableConfig(schema.app_reported_messages);
+  expect(tableConfig.columns.find(column => column.name === 'kilo_user_id')?.notNull).toBe(false);
+  const indexes = new Map(tableConfig.indexes.map(index => [index.config.name, index.config]));
+  expect(indexes.get('idx_app_reported_messages_kilo_user_id')).toMatchObject({
+    concurrently: true,
+  });
+  expect(indexes.get('idx_app_reported_messages_created_at')).toMatchObject({
+    concurrently: true,
+  });
+
+  const snapshot = JSON.parse(
+    fs.readFileSync(path.join(__dirname, 'migrations/meta/0591_snapshot.json'), 'utf8')
+  ) as {
+    prevId: string;
+    tables: Record<
+      string,
+      {
+        columns: Record<string, { notNull: boolean }>;
+        indexes: Record<string, { concurrently: boolean }>;
+        foreignKeys: Record<string, { tableTo: string; onDelete: string; onUpdate: string }>;
+      }
+    >;
+  };
+  const previousSnapshot = JSON.parse(
+    fs.readFileSync(path.join(__dirname, 'migrations/meta/0590_snapshot.json'), 'utf8')
+  ) as { id: string };
+  expect(snapshot.prevId).toBe(previousSnapshot.id);
+  const table = snapshot.tables['public.app_reported_messages'];
+  expect(table?.columns.kilo_user_id?.notNull).toBe(false);
+  expect(table?.indexes.idx_app_reported_messages_kilo_user_id?.concurrently).toBe(true);
+  expect(table?.indexes.idx_app_reported_messages_created_at?.concurrently).toBe(true);
+  expect(table?.foreignKeys.app_reported_messages_kilo_user_id_kilocode_users_id_fk).toMatchObject({
+    tableTo: 'kilocode_users',
+    onDelete: 'set null',
+    onUpdate: 'cascade',
+  });
+
+  const journal = JSON.parse(
+    fs.readFileSync(path.join(__dirname, 'migrations/meta/_journal.json'), 'utf8')
+  ) as { entries: { idx: number; when: number; tag: string }[] };
+  const entry = journal.entries.find(
+    candidate => candidate.tag === '0591_app_reported_messages_ownership_retention'
+  );
+  expect(entry).toBeDefined();
+  if (!entry) throw new Error('missing journal entry');
+  expect(entry.idx).toBe(591);
+  for (const earlier of journal.entries.slice(0, journal.entries.indexOf(entry))) {
+    expect(entry.when).toBeGreaterThan(earlier.when);
+  }
+});
+
+it('migration 0592 adds retry-safe concurrent id tie-breaker indexes on user_notification_history', () => {
+  const migration = fs.readFileSync(
+    path.join(__dirname, 'migrations/0592_user_notification_history_id_tiebreaker_indexes.sql'),
+    'utf8'
+  );
+  const statements = migration.split('--> statement-breakpoint').map(statement => statement.trim());
+  expect(statements).toEqual([
+    'COMMIT;',
+    'SET statement_timeout = 0;',
+    'SET lock_timeout = 0;',
+    'DROP INDEX CONCURRENTLY IF EXISTS "IDX_user_notification_history_user_created_id";',
+    'CREATE INDEX CONCURRENTLY "IDX_user_notification_history_user_created_id" ON "user_notification_history" USING btree ("user_id","created_at","id");',
+    'DROP INDEX CONCURRENTLY IF EXISTS "IDX_user_notification_history_user_category_created_id";',
+    'CREATE INDEX CONCURRENTLY "IDX_user_notification_history_user_category_created_id" ON "user_notification_history" USING btree ("user_id","category","created_at","id");',
+    'DROP INDEX CONCURRENTLY IF EXISTS "IDX_user_notification_history_created_at_id";',
+    'CREATE INDEX CONCURRENTLY "IDX_user_notification_history_created_at_id" ON "user_notification_history" USING btree ("created_at","id");',
+    'RESET lock_timeout;',
+    'RESET statement_timeout;',
+    'BEGIN;',
+  ]);
+
+  const dialect = new PgDialect();
+  const indexesFor = (table: PgTable) => {
+    const entries = getTableConfig(table).indexes.map(
+      index =>
+        [
+          index.config.name,
+          {
+            columns: index.config.columns.map(column => {
+              const name = (column as { name?: unknown }).name;
+              return typeof name === 'string' ? name : dialect.sqlToQuery(column as SQL).sql;
+            }),
+            unique: index.config.unique,
+            concurrently: index.config.concurrently,
+            where: index.config.where ? dialect.sqlToQuery(index.config.where).sql : null,
+          },
+        ] as const
+    );
+    return new Map(entries);
+  };
+  const indexes = indexesFor(schema.user_notification_history);
+  expect(indexes.get('IDX_user_notification_history_user_created_id')).toEqual({
+    columns: ['user_id', 'created_at', 'id'],
+    unique: false,
+    concurrently: true,
+    where: null,
+  });
+  expect(indexes.get('IDX_user_notification_history_user_category_created_id')).toEqual({
+    columns: ['user_id', 'category', 'created_at', 'id'],
+    unique: false,
+    concurrently: true,
+    where: null,
+  });
+  expect(indexes.get('IDX_user_notification_history_created_at_id')).toEqual({
+    columns: ['created_at', 'id'],
+    unique: false,
+    concurrently: true,
+    where: null,
+  });
+  // The prefix-only indexes stay in place during the expand rollout.
+  expect(indexes.get('IDX_user_notification_history_user_created')).toEqual({
+    columns: ['user_id', 'created_at'],
+    unique: false,
+    concurrently: undefined,
+    where: null,
+  });
+  expect(indexes.get('IDX_user_notification_history_user_category_created')).toEqual({
+    columns: ['user_id', 'category', 'created_at'],
+    unique: false,
+    concurrently: undefined,
+    where: null,
+  });
+  expect(indexes.get('IDX_user_notification_history_created_at')).toEqual({
+    columns: ['created_at'],
+    unique: false,
+    concurrently: undefined,
+    where: null,
+  });
+
+  const journal = JSON.parse(
+    fs.readFileSync(path.join(__dirname, 'migrations/meta/_journal.json'), 'utf8')
+  ) as { entries: { idx: number; when: number; tag: string }[] };
+  const entry = journal.entries.find(
+    candidate => candidate.tag === '0592_user_notification_history_id_tiebreaker_indexes'
+  );
+  expect(entry).toBeDefined();
+  if (!entry) throw new Error('missing journal entry');
+  expect(entry.idx).toBe(592);
+  for (const earlier of journal.entries.slice(0, journal.entries.indexOf(entry))) {
+    expect(entry.when).toBeGreaterThan(earlier.when);
+  }
+
+  const previousSnapshot = JSON.parse(
+    fs.readFileSync(path.join(__dirname, 'migrations/meta/0591_snapshot.json'), 'utf8')
+  ) as { id: string };
+  const currentSnapshot = JSON.parse(
+    fs.readFileSync(path.join(__dirname, 'migrations/meta/0592_snapshot.json'), 'utf8')
+  ) as {
+    prevId: string;
+    tables: Record<string, { indexes: Record<string, unknown> }>;
+  };
+  expect(currentSnapshot.prevId).toBe(previousSnapshot.id);
+  const snapshotIndexes = currentSnapshot.tables['public.user_notification_history']?.indexes;
+  expect(snapshotIndexes?.['IDX_user_notification_history_user_created_id']).toEqual({
+    name: 'IDX_user_notification_history_user_created_id',
+    columns: [
+      { expression: 'user_id', isExpression: false, asc: true, nulls: 'last' },
+      { expression: 'created_at', isExpression: false, asc: true, nulls: 'last' },
+      { expression: 'id', isExpression: false, asc: true, nulls: 'last' },
+    ],
+    isUnique: false,
+    concurrently: true,
+    method: 'btree',
+    with: {},
+  });
+  expect(snapshotIndexes?.['IDX_user_notification_history_user_category_created_id']).toEqual({
+    name: 'IDX_user_notification_history_user_category_created_id',
+    columns: [
+      { expression: 'user_id', isExpression: false, asc: true, nulls: 'last' },
+      { expression: 'category', isExpression: false, asc: true, nulls: 'last' },
+      { expression: 'created_at', isExpression: false, asc: true, nulls: 'last' },
+      { expression: 'id', isExpression: false, asc: true, nulls: 'last' },
+    ],
+    isUnique: false,
+    concurrently: true,
+    method: 'btree',
+    with: {},
+  });
+  expect(snapshotIndexes?.['IDX_user_notification_history_created_at_id']).toEqual({
+    name: 'IDX_user_notification_history_created_at_id',
+    columns: [
+      { expression: 'created_at', isExpression: false, asc: true, nulls: 'last' },
+      { expression: 'id', isExpression: false, asc: true, nulls: 'last' },
+    ],
+    isUnique: false,
+    concurrently: true,
+    method: 'btree',
+    with: {},
+  });
+  expect(snapshotIndexes?.['IDX_user_notification_history_user_created']).toBeDefined();
+  expect(snapshotIndexes?.['IDX_user_notification_history_user_category_created']).toBeDefined();
+  expect(snapshotIndexes?.['IDX_user_notification_history_created_at']).toBeDefined();
+});
+
+it('migration 0593 scopes the forge grant retirement index to queued rows with a retry-safe concurrent index', () => {
+  const migration = fs.readFileSync(
+    path.join(__dirname, 'migrations/0593_user_github_forge_grants_retirement_partial_index.sql'),
+    'utf8'
+  );
+  const statements = migration.split('--> statement-breakpoint').map(statement => statement.trim());
+  expect(statements).toEqual([
+    'COMMIT;',
+    'SET statement_timeout = 0;',
+    'SET lock_timeout = 0;',
+    'DROP INDEX CONCURRENTLY IF EXISTS "idx_user_github_forge_grants_retirement_queued";',
+    `CREATE INDEX CONCURRENTLY "idx_user_github_forge_grants_retirement_queued" ON "user_github_forge_grants" USING btree ("environment","next_retire_attempt_at","grant_id") WHERE "user_github_forge_grants"."next_retire_attempt_at" < 'infinity'::timestamptz;`,
+    'RESET lock_timeout;',
+    'RESET statement_timeout;',
+    'BEGIN;',
+  ]);
+
+  const dialect = new PgDialect();
+  const indexes = new Map(
+    getTableConfig(schema.user_github_forge_grants).indexes.map(index => [
+      index.config.name,
+      {
+        columns: index.config.columns.map(column => {
+          const name = (column as { name?: unknown }).name;
+          return typeof name === 'string' ? name : dialect.sqlToQuery(column as SQL).sql;
+        }),
+        unique: index.config.unique,
+        concurrently: index.config.concurrently,
+        where: index.config.where ? dialect.sqlToQuery(index.config.where).sql : null,
+      },
+    ])
+  );
+  // The base index stays in place during the expand rollout, so existing deployments do not
+  // lose an index before the new partial index is available.
+  expect(indexes.get('idx_user_github_forge_grants_retirement')).toEqual({
+    columns: ['environment', 'next_retire_attempt_at', 'grant_id'],
+    unique: false,
+    concurrently: undefined,
+    where: null,
+  });
+  expect(indexes.get('idx_user_github_forge_grants_retirement_queued')).toEqual({
+    columns: ['environment', 'next_retire_attempt_at', 'grant_id'],
+    unique: false,
+    concurrently: true,
+    where: `"user_github_forge_grants"."next_retire_attempt_at" < 'infinity'::timestamptz`,
+  });
+
+  const journal = JSON.parse(
+    fs.readFileSync(path.join(__dirname, 'migrations/meta/_journal.json'), 'utf8')
+  ) as { entries: { idx: number; when: number; tag: string }[] };
+  const entry = journal.entries.find(
+    candidate => candidate.tag === '0593_user_github_forge_grants_retirement_partial_index'
+  );
+  expect(entry).toBeDefined();
+  if (!entry) throw new Error('missing journal entry');
+  expect(entry.idx).toBe(593);
+  for (const earlier of journal.entries.slice(0, journal.entries.indexOf(entry))) {
+    expect(entry.when).toBeGreaterThan(earlier.when);
+  }
+
+  const previousSnapshot = JSON.parse(
+    fs.readFileSync(path.join(__dirname, 'migrations/meta/0592_snapshot.json'), 'utf8')
+  ) as { id: string };
+  const currentSnapshot = JSON.parse(
+    fs.readFileSync(path.join(__dirname, 'migrations/meta/0593_snapshot.json'), 'utf8')
+  ) as {
+    prevId: string;
+    tables: Record<string, { indexes: Record<string, unknown> }>;
+  };
+  expect(currentSnapshot.prevId).toBe(previousSnapshot.id);
+  expect(
+    currentSnapshot.tables['public.user_github_forge_grants']?.indexes[
+      'idx_user_github_forge_grants_retirement'
+    ]
+  ).toMatchObject({ concurrently: false });
+  expect(
+    currentSnapshot.tables['public.user_github_forge_grants']?.indexes[
+      'idx_user_github_forge_grants_retirement_queued'
+    ]
+  ).toMatchObject({
+    concurrently: true,
+    where: `"user_github_forge_grants"."next_retire_attempt_at" < 'infinity'::timestamptz`,
+  });
+});
+
+it('migration 0595 adds a retry-safe concurrent urgent due index for the authority outbox', () => {
+  const migration = fs.readFileSync(
+    path.join(__dirname, 'migrations/0595_uts_web_authority_outbox_urgent_due_index.sql'),
+    'utf8'
+  );
+  const descriptor = `"web_uts_authority"."uts_web_authority_outbox"`;
+  const predicate = `${descriptor}."dead_reason" IS NULL AND ${descriptor}."kind" = 'revoke' AND coalesce(${descriptor}."body"->>'reason' IN ('account_deleted', 'access_block'), false)`;
+  const statements = migration.split('--> statement-breakpoint').map(statement => statement.trim());
+  expect(statements).toEqual([
+    'COMMIT;',
+    'SET statement_timeout = 0;',
+    'SET lock_timeout = 0;',
+    'DROP INDEX CONCURRENTLY IF EXISTS "web_uts_authority"."uts_web_authority_outbox_urgent_due_idx";',
+    `CREATE INDEX CONCURRENTLY "uts_web_authority_outbox_urgent_due_idx" ON "web_uts_authority"."uts_web_authority_outbox" USING btree ("due_at","operation_id") WHERE ${predicate};`,
+    'RESET lock_timeout;',
+    'RESET statement_timeout;',
+    'BEGIN;',
+  ]);
+
+  const dialect = new PgDialect();
+  const indexes = new Map(
+    getTableConfig(schema.uts_web_authority_outbox).indexes.map(index => [
+      index.config.name,
+      {
+        columns: index.config.columns.map(column => {
+          const name = (column as { name?: unknown }).name;
+          return typeof name === 'string' ? name : dialect.sqlToQuery(column as SQL).sql;
+        }),
+        unique: index.config.unique,
+        concurrently: index.config.concurrently,
+      },
+    ])
+  );
+  // The base due index stays in place during the expand rollout.
+  expect(indexes.get('uts_web_authority_outbox_due_idx')).toEqual({
+    columns: ['due_at', 'operation_id'],
+    unique: false,
+    concurrently: undefined,
+  });
+  expect(indexes.get('uts_web_authority_outbox_urgent_due_idx')).toEqual({
+    columns: ['due_at', 'operation_id'],
+    unique: false,
+    concurrently: true,
+  });
+
+  const journal = JSON.parse(
+    fs.readFileSync(path.join(__dirname, 'migrations/meta/_journal.json'), 'utf8')
+  ) as { entries: { idx: number; when: number; tag: string }[] };
+  const entry = journal.entries.find(
+    candidate => candidate.tag === '0595_uts_web_authority_outbox_urgent_due_index'
+  );
+  expect(entry).toBeDefined();
+  if (!entry) throw new Error('missing journal entry');
+  expect(entry.idx).toBe(595);
+  for (const earlier of journal.entries.slice(0, journal.entries.indexOf(entry))) {
+    expect(entry.when).toBeGreaterThan(earlier.when);
+  }
+
+  const previousSnapshot = JSON.parse(
+    fs.readFileSync(path.join(__dirname, 'migrations/meta/0594_snapshot.json'), 'utf8')
+  ) as { id: string };
+  const currentSnapshot = JSON.parse(
+    fs.readFileSync(path.join(__dirname, 'migrations/meta/0595_snapshot.json'), 'utf8')
+  ) as {
+    prevId: string;
+    tables: Record<string, { indexes: Record<string, unknown> }>;
+  };
+  expect(currentSnapshot.prevId).toBe(previousSnapshot.id);
+  expect(
+    currentSnapshot.tables['web_uts_authority.uts_web_authority_outbox']?.indexes
+      .uts_web_authority_outbox_due_idx
+  ).toMatchObject({
+    concurrently: false,
+    where: `"web_uts_authority"."uts_web_authority_outbox"."dead_reason" IS NULL`,
+  });
+  expect(
+    currentSnapshot.tables['web_uts_authority.uts_web_authority_outbox']?.indexes
+      .uts_web_authority_outbox_urgent_due_idx
+  ).toMatchObject({
+    concurrently: true,
+    where: predicate,
+  });
+});
+
+it('migration 0599 adds a retry-safe concurrent organization membership role index', () => {
+  const migration = fs.readFileSync(
+    path.join(__dirname, 'migrations/0599_organization_memberships_org_role_user_index.sql'),
+    'utf8'
+  );
+  const statements = migration.split('--> statement-breakpoint').map(statement => statement.trim());
+  expect(statements).toEqual([
+    'COMMIT;',
+    'SET statement_timeout = 0;',
+    'SET lock_timeout = 0;',
+    'DROP INDEX CONCURRENTLY IF EXISTS "IDX_organization_memberships_org_role_user";',
+    'CREATE INDEX CONCURRENTLY "IDX_organization_memberships_org_role_user" ON "organization_memberships" USING btree ("organization_id","role","kilo_user_id");',
+    'RESET lock_timeout;',
+    'RESET statement_timeout;',
+    'BEGIN;',
+  ]);
+
+  const dialect = new PgDialect();
+  const tableConfig = getTableConfig(schema.organization_memberships);
+  const indexes = new Map(
+    tableConfig.indexes.map(index => [
+      index.config.name,
+      {
+        columns: index.config.columns.map(column => {
+          const name = (column as { name?: unknown }).name;
+          return typeof name === 'string' ? name : dialect.sqlToQuery(column as SQL).sql;
+        }),
+        unique: index.config.unique,
+        concurrently: index.config.concurrently,
+      },
+    ])
+  );
+  // Existing membership indexes and the organization/user uniqueness constraint remain intact.
+  expect(indexes.get('IDX_organization_memberships_org_id')).toEqual({
+    columns: ['organization_id'],
+    unique: false,
+    concurrently: undefined,
+  });
+  expect(indexes.get('IDX_organization_memberships_user_id')).toEqual({
+    columns: ['kilo_user_id'],
+    unique: false,
+    concurrently: undefined,
+  });
+  expect(indexes.get('IDX_organization_memberships_org_role_user')).toEqual({
+    columns: ['organization_id', 'role', 'kilo_user_id'],
+    unique: false,
+    concurrently: true,
+  });
+  expect(tableConfig.uniqueConstraints.map(constraint => constraint.name)).toContain(
+    'UQ_organization_memberships_org_user'
+  );
+
+  const journal = JSON.parse(
+    fs.readFileSync(path.join(__dirname, 'migrations/meta/_journal.json'), 'utf8')
+  ) as { entries: { idx: number; when: number; tag: string }[] };
+  const entry = journal.entries.find(
+    candidate => candidate.tag === '0599_organization_memberships_org_role_user_index'
+  );
+  expect(entry).toBeDefined();
+  if (!entry) throw new Error('missing journal entry');
+  expect(entry.idx).toBe(599);
+  for (const earlier of journal.entries.slice(0, journal.entries.indexOf(entry))) {
+    expect(entry.when).toBeGreaterThan(earlier.when);
+  }
+
+  const previousSnapshot = JSON.parse(
+    fs.readFileSync(path.join(__dirname, 'migrations/meta/0598_snapshot.json'), 'utf8')
+  ) as { id: string };
+  const currentSnapshot = JSON.parse(
+    fs.readFileSync(path.join(__dirname, 'migrations/meta/0599_snapshot.json'), 'utf8')
+  ) as {
+    prevId: string;
+    tables: Record<
+      string,
+      {
+        indexes: Record<string, unknown>;
+        uniqueConstraints?: Record<string, unknown>;
+      }
+    >;
+  };
+  expect(currentSnapshot.prevId).toBe(previousSnapshot.id);
+  const memberships = currentSnapshot.tables['public.organization_memberships'];
+  expect(memberships?.indexes['IDX_organization_memberships_org_id']).toBeDefined();
+  expect(memberships?.indexes['IDX_organization_memberships_user_id']).toBeDefined();
+  expect(memberships?.uniqueConstraints?.['UQ_organization_memberships_org_user']).toBeDefined();
+  expect(memberships?.indexes['IDX_organization_memberships_org_role_user']).toEqual({
+    name: 'IDX_organization_memberships_org_role_user',
+    columns: [
+      { expression: 'organization_id', isExpression: false, asc: true, nulls: 'last' },
+      { expression: 'role', isExpression: false, asc: true, nulls: 'last' },
+      { expression: 'kilo_user_id', isExpression: false, asc: true, nulls: 'last' },
+    ],
+    isUnique: false,
+    concurrently: true,
+    method: 'btree',
+    with: {},
+  });
+});
+
+it('migration 0602 adds retry-safe concurrent actor email and target id indexes on admin_action_audit_logs', () => {
+  const migration = fs.readFileSync(
+    path.join(__dirname, 'migrations/0602_admin_action_audit_logs_filter_indexes.sql'),
+    'utf8'
+  );
+  const statements = migration.split('--> statement-breakpoint').map(statement => statement.trim());
+  expect(statements).toEqual([
+    'COMMIT;',
+    'SET statement_timeout = 0;',
+    'SET lock_timeout = 0;',
+    'DROP INDEX CONCURRENTLY IF EXISTS "IDX_admin_action_audit_logs_lower_actor_email_created_id";',
+    'CREATE INDEX CONCURRENTLY "IDX_admin_action_audit_logs_lower_actor_email_created_id" ON "admin_action_audit_logs" USING btree (lower("actor_email"),"created_at" DESC NULLS FIRST,"id" DESC NULLS FIRST);',
+    'DROP INDEX CONCURRENTLY IF EXISTS "IDX_admin_action_audit_logs_target_id_created_id";',
+    'CREATE INDEX CONCURRENTLY "IDX_admin_action_audit_logs_target_id_created_id" ON "admin_action_audit_logs" USING btree ("target_id","created_at" DESC NULLS FIRST,"id" DESC NULLS FIRST);',
+    'RESET lock_timeout;',
+    'RESET statement_timeout;',
+    'BEGIN;',
+  ]);
+
+  const dialect = new PgDialect();
+  const tableConfig = getTableConfig(schema.admin_action_audit_logs);
+  const indexes = new Map(
+    tableConfig.indexes.map(index => {
+      const columns = index.config.columns.map(column => {
+        const name = (column as { name?: unknown }).name;
+        const indexConfig = (column as { indexConfig?: { order?: string; nulls?: string } })
+          .indexConfig;
+        const expression =
+          typeof name === 'string'
+            ? name
+            : dialect.sqlToQuery(column as SQL).sql.replaceAll('"admin_action_audit_logs".', '');
+        return {
+          expression,
+          order: indexConfig?.order ?? 'asc',
+          nulls: indexConfig?.nulls ?? 'last',
+        };
+      });
+      return [
+        index.config.name,
+        {
+          columns,
+          unique: index.config.unique,
+          concurrently: index.config.concurrently,
+        },
+      ];
+    })
+  );
+  expect(indexes.get('IDX_admin_action_audit_logs_lower_actor_email_created_id')).toEqual({
+    columns: [
+      { expression: 'lower("actor_email")', order: 'asc', nulls: 'last' },
+      { expression: 'created_at', order: 'desc', nulls: 'first' },
+      { expression: 'id', order: 'desc', nulls: 'first' },
+    ],
+    unique: false,
+    concurrently: true,
+  });
+  expect(indexes.get('IDX_admin_action_audit_logs_target_id_created_id')).toEqual({
+    columns: [
+      { expression: 'target_id', order: 'asc', nulls: 'last' },
+      { expression: 'created_at', order: 'desc', nulls: 'first' },
+      { expression: 'id', order: 'desc', nulls: 'first' },
+    ],
+    unique: false,
+    concurrently: true,
+  });
+  for (const existing of [
+    'IDX_admin_action_audit_logs_created_at',
+    'IDX_admin_action_audit_logs_action_created_at',
+    'IDX_admin_action_audit_logs_actor_id_created_at',
+    'IDX_admin_action_audit_logs_target_created_at',
+  ]) {
+    expect(indexes.has(existing)).toBe(true);
+  }
+
+  const journal = JSON.parse(
+    fs.readFileSync(path.join(__dirname, 'migrations/meta/_journal.json'), 'utf8')
+  ) as { entries: { idx: number; when: number; tag: string }[] };
+  const entry = journal.entries.find(
+    candidate => candidate.tag === '0602_admin_action_audit_logs_filter_indexes'
+  );
+  expect(entry).toBeDefined();
+  if (!entry) throw new Error('missing journal entry');
+  expect(entry.idx).toBe(602);
+  for (const earlier of journal.entries.slice(0, journal.entries.indexOf(entry))) {
+    expect(entry.when).toBeGreaterThan(earlier.when);
+  }
+
+  const previousSnapshot = JSON.parse(
+    fs.readFileSync(path.join(__dirname, 'migrations/meta/0601_snapshot.json'), 'utf8')
+  ) as { id: string };
+  const currentSnapshot = JSON.parse(
+    fs.readFileSync(path.join(__dirname, 'migrations/meta/0602_snapshot.json'), 'utf8')
+  ) as {
+    prevId: string;
+    tables: Record<string, { indexes: Record<string, unknown> }>;
+  };
+  expect(currentSnapshot.prevId).toBe(previousSnapshot.id);
+  const auditLogIndexes = currentSnapshot.tables['public.admin_action_audit_logs']?.indexes;
+  expect(auditLogIndexes?.['IDX_admin_action_audit_logs_created_at']).toBeDefined();
+  expect(auditLogIndexes?.['IDX_admin_action_audit_logs_action_created_at']).toBeDefined();
+  expect(auditLogIndexes?.['IDX_admin_action_audit_logs_actor_id_created_at']).toBeDefined();
+  expect(auditLogIndexes?.['IDX_admin_action_audit_logs_target_created_at']).toBeDefined();
+  expect(auditLogIndexes?.['IDX_admin_action_audit_logs_lower_actor_email_created_id']).toEqual({
+    name: 'IDX_admin_action_audit_logs_lower_actor_email_created_id',
+    columns: [
+      { expression: 'lower("actor_email")', isExpression: true, asc: true, nulls: 'last' },
+      { expression: 'created_at', isExpression: false, asc: false, nulls: 'first' },
+      { expression: 'id', isExpression: false, asc: false, nulls: 'first' },
+    ],
+    isUnique: false,
+    concurrently: true,
+    method: 'btree',
+    with: {},
+  });
+  expect(auditLogIndexes?.['IDX_admin_action_audit_logs_target_id_created_id']).toEqual({
+    name: 'IDX_admin_action_audit_logs_target_id_created_id',
+    columns: [
+      { expression: 'target_id', isExpression: false, asc: true, nulls: 'last' },
+      { expression: 'created_at', isExpression: false, asc: false, nulls: 'first' },
+      { expression: 'id', isExpression: false, asc: false, nulls: 'first' },
+    ],
+    isUnique: false,
+    concurrently: true,
+    method: 'btree',
+    with: {},
+  });
+});
+
+type CreditTransactionIndexDefinition = {
+  columns: string[];
+  unique: boolean;
+  concurrently: boolean | undefined;
+  where: { sql: string; params: unknown[] } | null;
+};
+
+function creditTransactionIndexDefinitions(
+  table: PgTable
+): Map<string, CreditTransactionIndexDefinition> {
+  const dialect = new PgDialect();
+  return new Map(
+    getTableConfig(table).indexes.map(index => {
+      const name = index.config.name;
+      if (name === undefined) throw new Error('Drizzle index is missing a name');
+      const where = index.config.where;
+      return [
+        name,
+        {
+          columns: index.config.columns.map(column => {
+            const name = (column as { name?: unknown }).name;
+            return typeof name === 'string' ? name : dialect.sqlToQuery(column as SQL).sql;
+          }),
+          unique: index.config.unique,
+          concurrently: index.config.concurrently,
+          where: where ? dialect.sqlToQuery(where) : null,
+        },
+      ];
+    })
+  );
+}
+
+const ORG_VISIBLE_LEDGER_INDEX = 'IDX_credit_transactions_org_visible_created_id';
+const ORG_VISIBLE_LEDGER_PREDICATE = `"credit_transactions"."organization_id" IS NOT NULL AND ("credit_transactions"."credit_category" IS NULL OR "credit_transactions"."credit_category" NOT LIKE 'kpo:consumption:%')`;
+
+it('migration 0579 adds retry-safe concurrent visible organization ledger index', () => {
+  const migration = fs.readFileSync(
+    path.join(__dirname, 'migrations/0579_credit_transactions_org_visible_ledger_index.sql'),
+    'utf8'
+  );
+  const statements = migration.split('--> statement-breakpoint').map(statement => statement.trim());
+  expect(statements).toEqual([
+    'COMMIT;',
+    'SET statement_timeout = 0;',
+    'SET lock_timeout = 0;',
+    `DROP INDEX CONCURRENTLY IF EXISTS "${ORG_VISIBLE_LEDGER_INDEX}";`,
+    `CREATE INDEX CONCURRENTLY "${ORG_VISIBLE_LEDGER_INDEX}" ON "credit_transactions" USING btree ("organization_id","created_at","id") WHERE ${ORG_VISIBLE_LEDGER_PREDICATE};`,
+    'RESET lock_timeout;',
+    'RESET statement_timeout;',
+    'BEGIN;',
+  ]);
+
+  const indexes = creditTransactionIndexDefinitions(schema.credit_transactions);
+  expect(indexes.get(ORG_VISIBLE_LEDGER_INDEX)).toEqual({
+    columns: ['organization_id', 'created_at', 'id'],
+    unique: false,
+    concurrently: true,
+    where: { sql: ORG_VISIBLE_LEDGER_PREDICATE, params: [] },
+  });
+  // The additive migration must leave the existing broad organization index intact.
+  expect(indexes.get('IDX_credit_transactions_organization_id')).toEqual({
+    columns: ['organization_id'],
+    unique: false,
+    concurrently: undefined,
+    where: null,
+  });
+
+  const journal = JSON.parse(
+    fs.readFileSync(path.join(__dirname, 'migrations/meta/_journal.json'), 'utf8')
+  ) as { entries: { idx: number; when: number; tag: string }[] };
+  const entry = journal.entries.find(
+    candidate => candidate.tag === '0579_credit_transactions_org_visible_ledger_index'
+  );
+  expect(entry).toBeDefined();
+  if (!entry) throw new Error('missing journal entry');
+  expect(entry.idx).toBe(579);
+  for (const earlier of journal.entries.slice(0, journal.entries.indexOf(entry))) {
+    expect(entry.when).toBeGreaterThan(earlier.when);
+  }
+
+  const previousSnapshot = JSON.parse(
+    fs.readFileSync(path.join(__dirname, 'migrations/meta/0578_snapshot.json'), 'utf8')
+  ) as { id: string };
+  const currentSnapshot = JSON.parse(
+    fs.readFileSync(path.join(__dirname, 'migrations/meta/0579_snapshot.json'), 'utf8')
+  ) as {
+    prevId: string;
+    tables: Record<string, { indexes: Record<string, unknown> }>;
+  };
+  expect(currentSnapshot.prevId).toBe(previousSnapshot.id);
+  expect(
+    currentSnapshot.tables['public.credit_transactions']?.indexes[ORG_VISIBLE_LEDGER_INDEX]
+  ).toEqual({
+    name: ORG_VISIBLE_LEDGER_INDEX,
+    columns: [
+      { expression: 'organization_id', isExpression: false, asc: true, nulls: 'last' },
+      { expression: 'created_at', isExpression: false, asc: true, nulls: 'last' },
+      { expression: 'id', isExpression: false, asc: true, nulls: 'last' },
+    ],
+    isUnique: false,
+    where: ORG_VISIBLE_LEDGER_PREDICATE,
+    concurrently: true,
+    method: 'btree',
+    with: {},
+  });
+});
+
+type LedgerRow = {
+  id: string;
+  organization_id: string;
+  credit_category: string | null;
+  created_at: number;
+};
+
+function sqlLikeToRegExp(pattern: string): RegExp {
+  const escaped = pattern
+    .replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+    .replace(/%/g, '.*')
+    .replace(/_/g, '.');
+  return new RegExp(`^${escaped}$`);
+}
+
+function matchesDeclaredLedgerPredicate(whereSql: string | null, row: LedgerRow): boolean {
+  if (!whereSql) return true;
+  const outer = /^(.*) AND \((.*)\)$/.exec(whereSql);
+  if (!outer) throw new Error(`Unsupported index predicate: ${whereSql}`);
+  const [, organizationClause, visibilityClause] = outer;
+  if (organizationClause !== '"credit_transactions"."organization_id" IS NOT NULL') {
+    throw new Error(`Unsupported organization predicate: ${organizationClause}`);
+  }
+  const visibilityMatches = (visibilityClause ?? '').split(' OR ').some(clause => {
+    if (clause === '"credit_transactions"."credit_category" IS NULL') {
+      return row.credit_category === null;
+    }
+    const notLike = /^"credit_transactions"\."credit_category" NOT LIKE '([^']*)'$/.exec(clause);
+    if (notLike) {
+      return (
+        row.credit_category !== null && !sqlLikeToRegExp(notLike[1] ?? '').test(row.credit_category)
+      );
+    }
+    throw new Error(`Unsupported visibility predicate clause: ${clause}`);
+  });
+  return row.organization_id !== null && visibilityMatches;
+}
+
+it('migration 0579 partial index prunes consumption rows from visible organization ledger work', () => {
+  const organizationId = '00000000-0000-4000-8000-000000000001';
+  const rows: LedgerRow[] = [];
+  for (let index = 0; index < 1200; index++) {
+    const organization_id =
+      index % 6 === 0 ? '00000000-0000-4000-8000-000000000002' : organizationId;
+    const credit_category =
+      index % 5 === 0
+        ? null
+        : index % 5 === 1
+          ? 'purchase'
+          : `kpo:consumption:ai-gateway:${index.toString().padStart(5, '0')}`;
+    rows.push({
+      id: index.toString(16).padStart(8, '0') + '-0000-4000-8000-000000000000',
+      organization_id,
+      credit_category,
+      created_at: index,
+    });
+  }
+  const newestFirst = (a: LedgerRow, b: LedgerRow) =>
+    b.created_at - a.created_at || b.id.localeCompare(a.id);
+  // The paged organization ledger filters to the organization and excludes
+  // internal consumption bookkeeping before ordering and taking page + 1.
+  const queryVisible = rows
+    .filter(
+      row =>
+        row.organization_id === organizationId &&
+        (row.credit_category === null || !row.credit_category.startsWith('kpo:consumption:'))
+    )
+    .sort(newestFirst);
+  const pageSize = 50;
+  const expectedEntries = queryVisible.slice(0, pageSize + 1);
+
+  const indexes = creditTransactionIndexDefinitions(schema.credit_transactions);
+  const declared = indexes.get(ORG_VISIBLE_LEDGER_INDEX);
+  expect(declared).toBeDefined();
+  if (!declared) throw new Error('missing visible organization ledger index');
+  expect(declared.columns).toEqual(['organization_id', 'created_at', 'id']);
+  expect(declared.unique).toBe(false);
+  expect(declared.concurrently).toBe(true);
+
+  const indexEntries = rows
+    .filter(row => matchesDeclaredLedgerPredicate(declared.where?.sql ?? null, row))
+    .filter(row => row.organization_id === organizationId)
+    .sort(newestFirst)
+    .slice(0, pageSize + 1);
+  expect(indexEntries).toEqual(expectedEntries);
+  // Consumption rows must never enter the partial index.
+  expect(
+    rows
+      .filter(row => matchesDeclaredLedgerPredicate(declared.where?.sql ?? null, row))
+      .filter(row => row.credit_category?.startsWith('kpo:consumption:'))
+  ).toEqual([]);
+
+  const indexedWork = indexEntries.length;
+  const fullScanWork = rows.length + queryVisible.length;
+  expect(indexedWork * 2).toBeLessThan(fullScanWork);
+});
+
 it('migration 0370 keeps one busy-table lock per transaction', () => {
   const migration = fs.readFileSync(
     path.join(__dirname, 'migrations/0370_anthropic_user_profiles.sql'),
@@ -311,6 +1438,269 @@ it('migration 0370 keeps one busy-table lock per transaction', () => {
   expect(createTables).not.toContain('ALTER TABLE');
 });
 
+describe('migration 0455 makes the webhook event bodies nullable', () => {
+  const migration = fs.readFileSync(
+    path.join(__dirname, 'migrations/0455_webhook_events_v2_nullable_bodies.sql'),
+    'utf8'
+  );
+  const chunks = migration
+    .split('--> statement-breakpoint')
+    .map(chunk => chunk.replace(/^\s*--.*$/gm, '').trim())
+    .filter(Boolean);
+  const doBlock = chunks.find(chunk => chunk.includes('DO $$'));
+
+  it('retries the lock in its own short transaction', () => {
+    // Replay the transaction boundaries the migrator executes, as in the 0370 test.
+    const transactions: string[][] = [[]];
+    let open = true;
+    for (const chunk of chunks) {
+      if (chunk === 'COMMIT;') {
+        open = false;
+        continue;
+      }
+      if (chunk === 'BEGIN;') {
+        transactions.push([]);
+        open = true;
+        continue;
+      }
+      if (open) transactions.at(-1)!.push(chunk);
+      else transactions.push([chunk]);
+    }
+
+    // The migrator inserts the recording row inside the transaction this last BEGIN opens.
+    expect(chunks.at(-1)).toBe('BEGIN;');
+    expect(chunks.slice(0, 2)).toEqual(['COMMIT;', 'BEGIN;']);
+
+    const altering = transactions.filter(statements =>
+      statements.some(statement => statement.includes('ALTER TABLE "webhook_events_v2"'))
+    );
+    expect(altering).toHaveLength(1);
+    const statements = altering[0]!;
+    const lockTimeout = statements.findIndex(statement =>
+      statement.startsWith('SET LOCAL lock_timeout')
+    );
+    const alter = statements.findIndex(statement => statement.includes('ALTER TABLE'));
+    expect(lockTimeout).toBeGreaterThan(-1);
+    expect(lockTimeout).toBeLessThan(alter);
+
+    expect(doBlock).toBeDefined();
+    expect(statements.filter(statement => statement.includes('ALTER TABLE'))).toEqual([doBlock]);
+    expect(doBlock).toContain(
+      'ALTER TABLE "webhook_events_v2" ALTER COLUMN "payload" DROP NOT NULL;'
+    );
+    expect(doBlock).toContain(
+      'ALTER TABLE "webhook_events_v2" ALTER COLUMN "headers" DROP NOT NULL;'
+    );
+    // A guard on the catalog skips a retry without taking a lock on the table.
+    expect(doBlock).toContain('pg_attribute');
+    expect(doBlock).toContain('attnotnull');
+    expect(doBlock).toContain('lock_not_available');
+    expect(doBlock).toMatch(/END \$\$;$/);
+  });
+
+  it('leaves payload and headers nullable on the table and every partition', async () => {
+    const columns = await schemaTestDb.db.execute<{
+      relation: string;
+      name: string;
+      not_null: boolean;
+    }>(sql`
+      SELECT attrelid::regclass::text AS relation, attname AS name, attnotnull AS not_null
+      FROM pg_attribute
+      WHERE attrelid IN (
+          SELECT 'public.webhook_events_v2'::regclass
+          UNION ALL
+          SELECT inhrelid FROM pg_inherits WHERE inhparent = 'public.webhook_events_v2'::regclass
+        )
+        AND attname IN ('payload', 'headers')
+        AND NOT attisdropped
+    `);
+    const parent = columns.rows.filter(column => column.relation === 'webhook_events_v2');
+    expect(parent.map(column => column.name).sort()).toEqual(['headers', 'payload']);
+    expect(columns.rows.filter(column => column.not_null)).toEqual([]);
+  });
+
+  it('takes no lock on a retry and stores NULL bodies', async () => {
+    const rollback = new Error('rollback webhook_events_v2 migration retry');
+    await expect(
+      schemaTestDb.db.transaction(async tx => {
+        await tx.execute(sql.raw(doBlock!));
+
+        const locks = await tx.execute<{ mode: string }>(sql`
+          SELECT mode FROM pg_locks
+          WHERE pid = pg_backend_pid()
+            AND locktype = 'relation'
+            AND relation = 'public.webhook_events_v2'::regclass
+            AND mode = 'AccessExclusiveLock'
+        `);
+        expect(locks.rows).toEqual([]);
+
+        // A partition far from the live ones, so the insert does not depend on provisioning.
+        await tx.execute(sql`
+          CREATE TABLE webhook_events_v2_migration_test PARTITION OF webhook_events_v2
+          FOR VALUES FROM ('2099-01-01 00:00:00+00') TO ('2099-01-02 00:00:00+00')
+        `);
+        const inserted = await tx.execute<{ payload: unknown; headers: unknown }>(sql`
+          INSERT INTO webhook_events_v2
+            (platform, event_type, event_signature, owned_by_organization_id, created_at)
+          VALUES
+            ('github', 'push', ${`sig-${crypto.randomUUID()}`}, ${crypto.randomUUID()}::uuid,
+             '2099-01-01 12:00:00+00')
+          RETURNING payload, headers
+        `);
+        expect(inserted.rows).toEqual([{ payload: null, headers: null }]);
+        throw rollback;
+      })
+    ).rejects.toBe(rollback);
+  });
+});
+
+it('keeps legacy usage metadata lookups free of foreign key checks', async () => {
+  // The snapshot alone cannot detect a drop skipped by a catalog guard on a truncated name.
+  const result = await schemaTestDb.db.execute(sql`
+    SELECT conname FROM pg_constraint
+    WHERE conrelid = 'public.microdollar_usage_metadata'::regclass AND contype = 'f'
+      AND confrelid IN (
+        'public.http_user_agent'::regclass, 'public.http_ip'::regclass,
+        'public.vercel_ip_city'::regclass, 'public.vercel_ip_country'::regclass,
+        'public.ja4_digest'::regclass
+      )
+  `);
+  expect(result.rows).toEqual([]);
+});
+
+describe('microdollar_usage_v2', () => {
+  it('covers the combined legacy schema except for deliberately replaced or retired fields', async () => {
+    const columns = await schemaTestDb.db.execute<{
+      table_name: string;
+      column_name: string;
+      data_type: string;
+    }>(sql`
+      SELECT table_name, column_name, data_type FROM information_schema.columns
+      WHERE table_schema = 'public'
+        AND table_name IN ('microdollar_usage', 'microdollar_usage_metadata', 'microdollar_usage_v2')
+    `);
+    const replacements = new Map([
+      ['kilo_user_id', 'user_numeric_id'],
+      ['organization_id', 'organization_numeric_id'],
+      ['provider', 'provider_id'],
+      ['model', 'model_id'],
+      ['requested_model', 'requested_model_id'],
+      ['inference_provider', 'inference_provider_id'],
+      ['project_id', 'project_id'],
+      ['machine_id', 'machine_numeric_id'],
+      ['session_id', 'session_numeric_id'],
+      ['parent_session_id', 'parent_session_numeric_id'],
+    ]);
+    const omitted = new Set(['cache_discount', 'routing_candidates', 'routing_candidate_count']);
+    const expected = new Map<string, string>();
+    const actual = new Map<string, string>();
+    for (const { table_name, column_name, data_type } of columns.rows) {
+      if (table_name === 'microdollar_usage_v2') {
+        actual.set(column_name, data_type);
+      } else if (!omitted.has(column_name)) {
+        const replacement = replacements.get(column_name);
+        if (replacement) {
+          const wide = column_name === 'machine_id' || column_name.endsWith('session_id');
+          expected.set(replacement, wide ? 'bigint' : 'integer');
+        } else {
+          expected.set(column_name, data_type);
+        }
+      }
+    }
+    expect(actual).toEqual(expected);
+    // Every request pays for this row. See "Adding columns or indexes" in AGENTS.md
+    // before extending either list.
+    const narrowTypes = new Set(['bigint', 'integer', 'smallint', 'real', 'boolean']);
+    expect(Object.fromEntries([...actual].filter(([, type]) => !narrowTypes.has(type)))).toEqual({
+      id: 'uuid',
+      created_at: 'timestamp with time zone',
+      client_request_id: 'text',
+    });
+  });
+
+  it('has no unlisted indexes', async () => {
+    const parent = await schemaTestDb.db.execute<{ definition: string }>(sql`
+      SELECT pg_get_indexdef(indexrelid) AS definition FROM pg_index
+      WHERE indrelid = 'public.microdollar_usage_v2'::regclass
+    `);
+    expect(parent.rows.map(row => row.definition).sort()).toEqual([
+      'CREATE INDEX "IDX_microdollar_usage_v2_created_at" ON ONLY public.microdollar_usage_v2 USING brin (created_at)',
+      'CREATE INDEX "IDX_microdollar_usage_v2_org_numeric_created_at" ON ONLY public.microdollar_usage_v2 USING btree (organization_numeric_id, created_at) WHERE (organization_numeric_id IS NOT NULL)',
+      'CREATE INDEX "IDX_microdollar_usage_v2_session" ON ONLY public.microdollar_usage_v2 USING btree (session_numeric_id) WHERE (session_numeric_id IS NOT NULL)',
+      'CREATE INDEX "IDX_microdollar_usage_v2_user_created_at" ON ONLY public.microdollar_usage_v2 USING btree (user_numeric_id, created_at) WHERE (user_numeric_id IS NOT NULL)',
+      'CREATE UNIQUE INDEX microdollar_usage_v2_id_created_at_pk ON ONLY public.microdollar_usage_v2 USING btree (id, created_at)',
+    ]);
+
+    const unattached = await schemaTestDb.db.execute<{ definition: string }>(sql`
+      SELECT pg_get_indexdef(pg_index.indexrelid) AS definition
+      FROM pg_inherits partition
+      JOIN pg_index ON pg_index.indrelid = partition.inhrelid
+      WHERE partition.inhparent = 'public.microdollar_usage_v2'::regclass
+        AND NOT EXISTS (SELECT FROM pg_inherits WHERE inhrelid = pg_index.indexrelid)
+    `);
+    expect(unattached.rows).toEqual([]);
+  });
+
+  it('routes UTC month boundaries and configures vacuum on each leaf', async () => {
+    const result = await schemaTestDb.db.execute(sql`
+      SELECT pg_get_partkeydef(p.oid) AS key, bool_and(c.reloptions @> ARRAY[
+        'autovacuum_vacuum_insert_scale_factor=0', 'autovacuum_vacuum_insert_threshold=500000',
+        'autovacuum_freeze_min_age=0', 'autovacuum_vacuum_cost_delay=20',
+        'autovacuum_analyze_scale_factor=0.01'
+      ] AND c.reloptions IS NOT NULL) AS tuned
+      FROM pg_class p JOIN pg_inherits i ON p.oid = i.inhparent
+      JOIN pg_class c ON c.oid = i.inhrelid
+      WHERE p.oid = 'public.microdollar_usage_v2'::regclass GROUP BY p.oid
+    `);
+    expect(result.rows).toEqual([{ key: 'RANGE (created_at)', tuned: true }]);
+    const rollback = new Error('rollback partition probes');
+    await expect(
+      schemaTestDb.db.transaction(async tx => {
+        await tx.execute(sql`SET LOCAL TIME ZONE 'America/Los_Angeles'`);
+        const now = new Date();
+        const dates = [
+          '2025-03-01T00:00:00.000Z',
+          '2025-03-31T23:59:59.999Z',
+          '2025-04-01T00:00:00Z',
+          ...[0, 1, 2].map(offset =>
+            new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth() + offset, 1)).toISOString()
+          ),
+        ];
+        const id = crypto.randomUUID();
+        const [machine] = await tx
+          .insert(schema.usage_machine)
+          .values({ machine_id: id, machine_numeric_id: 2 ** 31 })
+          .returning();
+        const usage = {
+          id,
+          machine_numeric_id: machine.machine_numeric_id,
+          cost: 0,
+          input_tokens: 0,
+          output_tokens: 0,
+          cache_write_tokens: 0,
+          cache_hit_tokens: 0,
+        };
+        await expect(
+          tx.transaction(async nested => {
+            await nested.insert(schema.microdollar_usage_v2).values({
+              ...usage,
+              created_at: '2025-02-28T23:59:59.999999Z',
+            });
+          })
+        ).rejects.toMatchObject({ cause: { code: '23514' } });
+        const rows = await tx
+          .insert(schema.microdollar_usage_v2)
+          .values(dates.map(created_at => ({ ...usage, created_at })))
+          .returning({ leaf: sql<string>`tableoid::regclass::text` });
+        expect(rows.map(row => row.leaf).sort()).toEqual(
+          dates.map(date => `microdollar_usage_v2_${date.slice(0, 7).replace('-', '_')}`).sort()
+        );
+        throw rollback;
+      })
+    ).rejects.toBe(rollback);
+  });
+});
+
 it('migration 0384 keeps insert-triggered autovacuum frequent on microdollar_usage', async () => {
   const result = await schemaTestDb.db.execute<{ reloptions: string[] | null }>(sql`
     SELECT reloptions FROM pg_class WHERE oid = to_regclass('public.microdollar_usage')
@@ -321,6 +1711,89 @@ it('migration 0384 keeps insert-triggered autovacuum frequent on microdollar_usa
       'autovacuum_vacuum_insert_threshold=500000',
     ])
   );
+});
+
+it('migration 0436 freezes usage rows early and throttles their vacuum', async () => {
+  const result = await schemaTestDb.db.execute<{
+    relname: string;
+    reloptions: string[] | null;
+  }>(sql`
+    SELECT relname, reloptions FROM pg_class
+    WHERE oid IN (
+      to_regclass('public.microdollar_usage'),
+      to_regclass('public.microdollar_usage_metadata')
+    )
+  `);
+  const byName = new Map(result.rows.map(row => [row.relname, row.reloptions]));
+  const expected = expect.arrayContaining([
+    'autovacuum_vacuum_insert_scale_factor=0',
+    'autovacuum_vacuum_insert_threshold=500000',
+    'autovacuum_freeze_min_age=0',
+    'autovacuum_vacuum_cost_delay=20',
+  ]);
+
+  expect(byName.get('microdollar_usage')).toEqual(expected);
+  expect(byName.get('microdollar_usage_metadata')).toEqual(expected);
+});
+
+it('migration 0463 drops the unused abuse classification index', async () => {
+  const result = await schemaTestDb.db.execute<{ index: string | null }>(sql`
+    SELECT to_regclass('public.idx_abuse_classification')::text AS index
+  `);
+  expect(result.rows).toEqual([{ index: null }]);
+});
+
+it('migration 0464 drops the abuse classification column and the index that carried it', async () => {
+  const result = await schemaTestDb.db.execute<{
+    agg_index: string | null;
+    usage_column: boolean;
+    view_column: boolean;
+    has_usage_default: string | null;
+    has_usage_not_null: boolean | null;
+  }>(sql`
+    SELECT
+      to_regclass('public.idx_kilo_user_id_abuse_agg1')::text AS agg_index,
+      EXISTS (
+        SELECT 1 FROM information_schema.columns
+        WHERE table_schema = 'public' AND table_name = 'microdollar_usage'
+          AND column_name = 'abuse_classification'
+      ) AS usage_column,
+      EXISTS (
+        SELECT 1 FROM information_schema.columns
+        WHERE table_schema = 'public' AND table_name = 'microdollar_usage_view'
+          AND column_name = 'abuse_classification'
+      ) AS view_column,
+      (SELECT column_default FROM information_schema.columns
+        WHERE table_schema = 'public' AND table_name = 'kilocode_users'
+          AND column_name = 'has_usage') AS has_usage_default,
+      (SELECT is_nullable = 'NO' FROM information_schema.columns
+        WHERE table_schema = 'public' AND table_name = 'kilocode_users'
+          AND column_name = 'has_usage') AS has_usage_not_null
+  `);
+  expect(result.rows).toEqual([
+    {
+      agg_index: null,
+      usage_column: false,
+      view_column: false,
+      has_usage_default: 'false',
+      has_usage_not_null: true,
+    },
+  ]);
+});
+
+it('migration 0462 builds the production microdollar_usage organization index', async () => {
+  const result = await schemaTestDb.db.execute<{ indexdef: string; indisvalid: boolean }>(sql`
+    SELECT pg_get_indexdef(x.indexrelid) AS indexdef, x.indisvalid
+    FROM pg_index x
+    WHERE x.indexrelid = to_regclass('public.idx_microdollar_usage_org_created_at')
+  `);
+  expect(result.rows).toEqual([
+    {
+      indexdef:
+        'CREATE INDEX idx_microdollar_usage_org_created_at ON public.microdollar_usage USING btree (organization_id, created_at) WHERE (organization_id IS NOT NULL)',
+      indisvalid: true,
+    },
+  ]);
 });
 
 it('migration 0345 backfills old owners and folders to activity and copies built-in agent overrides', async () => {
@@ -1020,8 +2493,8 @@ describe('database schema', () => {
     await schemaTestDb.db.transaction(async tx => {
       await tx.execute(sql`SET LOCAL enable_seqscan = off`);
       const plan = await tx.execute(sql`
-        EXPLAIN SELECT * FROM ${schema.enkrypt_usage}
-        WHERE ${schema.enkrypt_usage.microdollar_usage_id} = ${crypto.randomUUID()}::uuid
+        EXPLAIN SELECT * FROM ${schema.enkrypt_usage_v2}
+        WHERE ${schema.enkrypt_usage_v2.microdollar_usage_id} = ${crypto.randomUUID()}::uuid
       `);
       expect(JSON.stringify(plan.rows)).toContain('Index Cond: (microdollar_usage_id =');
     });
@@ -1031,10 +2504,21 @@ describe('database schema', () => {
     await schemaTestDb.db.transaction(async tx => {
       await tx.execute(sql`SET LOCAL enable_seqscan = off`);
       const plan = await tx.execute(sql`
-        EXPLAIN SELECT * FROM ${schema.enkrypt_usage}
-        WHERE ${schema.enkrypt_usage.kilo_user_id} = 'oauth/enkrypt-index-test'
+        EXPLAIN SELECT * FROM ${schema.enkrypt_usage_v2}
+        WHERE ${schema.enkrypt_usage_v2.user_numeric_id} = 987654321
       `);
-      expect(JSON.stringify(plan.rows)).toContain('Index Cond: (kilo_user_id =');
+      expect(JSON.stringify(plan.rows)).toContain('Index Cond: (user_numeric_id =');
+    });
+  });
+
+  it('indexes Enkrypt usage lookups by organization across monthly partitions', async () => {
+    await schemaTestDb.db.transaction(async tx => {
+      await tx.execute(sql`SET LOCAL enable_seqscan = off`);
+      const plan = await tx.execute(sql`
+        EXPLAIN SELECT * FROM ${schema.enkrypt_usage_v2}
+        WHERE ${schema.enkrypt_usage_v2.organization_numeric_id} = 987654321
+      `);
+      expect(JSON.stringify(plan.rows)).toContain('Index Cond: (organization_numeric_id =');
     });
   });
 
@@ -1042,73 +2526,136 @@ describe('database schema', () => {
     const partitioning = await schemaTestDb.db.execute(sql`
       SELECT pg_get_partkeydef(partrelid) AS key
       FROM pg_partitioned_table
-      WHERE partrelid = 'public.enkrypt_usage'::regclass
+      WHERE partrelid = 'public.enkrypt_usage_v2'::regclass
     `);
     expect(partitioning.rows).toEqual([{ key: 'RANGE (created_at)' }]);
 
     const rollback = new Error('rollback Enkrypt partition fixtures');
     await expect(
       schemaTestDb.db.transaction(async tx => {
-        const [apiKind] = await tx
-          .insert(schema.api_kind)
-          .values({ api_kind: 'chat_completions' })
-          .onConflictDoUpdate({
-            target: schema.api_kind.api_kind,
-            set: { api_kind: 'chat_completions' },
-          })
-          .returning();
-        const [decision] = await tx
-          .insert(schema.enkrypt_usage_decision)
-          .values({ decision: 'allowed' })
-          .onConflictDoUpdate({
-            target: schema.enkrypt_usage_decision.decision,
-            set: { decision: 'allowed' },
-          })
-          .returning();
-        if (!apiKind || !decision) throw new Error('Missing Enkrypt lookup fixtures');
-
         const now = new Date();
         const timestamps = [0, 1].map(offset =>
           new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth() + offset, 1)).toISOString()
         );
         const usage = {
           id: crypto.randomUUID(),
-          organization_id: crypto.randomUUID(),
-          kilo_user_id: 'oauth/enkrypt-partition-test',
           microdollar_usage_id: crypto.randomUUID(),
-          api_kind_id: apiKind.api_kind_id,
-          decision_id: decision.decision_id,
+          organization_numeric_id: 987654321,
+          user_numeric_id: 987654321,
+          session_numeric_id: null,
+          requested_model_id: null,
+          project_id: null,
+          decision_id: 1,
+          guardrail_id: 1,
           charged_microdollars: 100,
+          enkrypt_credits_cost: 1,
+          latency_ms: 10,
+          scanned_characters: 100,
+          fired_detector_ids: null,
         };
         await tx
-          .insert(schema.enkrypt_usage)
+          .insert(schema.enkrypt_usage_v2)
           .values(timestamps.map(created_at => ({ ...usage, created_at })));
         const partitions = await tx.execute(sql`
           SELECT tableoid::regclass::text AS name
-          FROM ${schema.enkrypt_usage}
-          WHERE ${schema.enkrypt_usage.id} = ${usage.id}
-          ORDER BY ${schema.enkrypt_usage.created_at}
+          FROM ${schema.enkrypt_usage_v2}
+          WHERE ${schema.enkrypt_usage_v2.id} = ${usage.id}
+          ORDER BY ${schema.enkrypt_usage_v2.created_at}
         `);
         expect(partitions.rows).toEqual(
           timestamps.map(timestamp => ({
-            name: `enkrypt_usage_${timestamp.slice(0, 7).replace('-', '_')}`,
+            name: `enkrypt_usage_v2_${timestamp.slice(0, 7).replace('-', '_')}`,
           }))
         );
         await expect(
           tx.transaction(nested =>
-            nested.insert(schema.enkrypt_usage).values({ ...usage, created_at: timestamps[0] })
+            nested.insert(schema.enkrypt_usage_v2).values({ ...usage, created_at: timestamps[0] })
           )
-        ).rejects.toThrow();
-        await expect(
-          tx.transaction(nested =>
-            nested.insert(schema.enkrypt_usage).values({
-              ...usage,
-              id: crypto.randomUUID(),
-              decision_id: -1,
-              created_at: timestamps[0],
-            })
-          )
-        ).rejects.toThrow();
+        ).rejects.toMatchObject({
+          cause: {
+            code: '23505',
+            constraint: `enkrypt_usage_v2_${timestamps[0].slice(0, 7).replace('-', '_')}_pkey`,
+          },
+        });
+        throw rollback;
+      })
+    ).rejects.toBe(rollback);
+  });
+
+  it('enforces NOT NULL on exactly the required Enkrypt usage columns and accepts NULL on the rest', async () => {
+    const columns = await schemaTestDb.db.execute(sql`
+      SELECT attname AS name, attnotnull AS not_null
+      FROM pg_attribute
+      WHERE attrelid = 'public.enkrypt_usage_v2'::regclass AND attnum > 0 AND NOT attisdropped
+      ORDER BY attnum
+    `);
+    const notNullColumns = [
+      'id',
+      'created_at',
+      'charged_microdollars',
+      'organization_numeric_id',
+      'user_numeric_id',
+      'decision_id',
+      'guardrail_id',
+    ] as const;
+    const nullableColumns = [
+      'session_numeric_id',
+      'microdollar_usage_id',
+      'requested_model_id',
+      'project_id',
+      'enkrypt_credits_cost',
+      'latency_ms',
+      'scanned_characters',
+      'fired_detector_ids',
+    ] as const;
+    expect(
+      columns.rows
+        .filter(column => column.not_null)
+        .map(column => column.name)
+        .sort()
+    ).toEqual([...notNullColumns].sort());
+    expect(
+      columns.rows
+        .filter(column => !column.not_null)
+        .map(column => column.name)
+        .sort()
+    ).toEqual([...nullableColumns].sort());
+
+    const rollback = new Error('rollback Enkrypt NOT NULL fixtures');
+    await expect(
+      schemaTestDb.db.transaction(async tx => {
+        const usage = {
+          id: crypto.randomUUID(),
+          microdollar_usage_id: crypto.randomUUID(),
+          organization_numeric_id: 987654321,
+          user_numeric_id: 987654321,
+          session_numeric_id: 1,
+          requested_model_id: 1,
+          project_id: 1,
+          decision_id: 1,
+          guardrail_id: 1,
+          charged_microdollars: 100,
+          enkrypt_credits_cost: 1,
+          latency_ms: 10,
+          scanned_characters: 100,
+          fired_detector_ids: [1],
+        };
+        // A NULL `created_at` is rejected earlier, as a row no partition accepts (23514).
+        for (const column of notNullColumns.filter(column => column !== 'created_at')) {
+          await expect(
+            tx.transaction(nested =>
+              nested.insert(schema.enkrypt_usage_v2).values({ ...usage, [column]: null as never })
+            )
+          ).rejects.toMatchObject({ cause: { code: '23502', column } });
+        }
+
+        const nulls = Object.fromEntries(nullableColumns.map(column => [column, null]));
+        await tx.insert(schema.enkrypt_usage_v2).values({ ...usage, ...nulls });
+        const [stored] = await tx
+          .select()
+          .from(schema.enkrypt_usage_v2)
+          .where(eq(schema.enkrypt_usage_v2.id, usage.id));
+        expect(stored).toMatchObject(nulls);
         throw rollback;
       })
     ).rejects.toBe(rollback);
@@ -1919,6 +3466,9 @@ describe('database schema', () => {
         'blue',
         'purple',
       ],
+      WorkspaceFolderKind: ['manual', 'smart'],
+      SmartFolderPreset: ['needs_you', 'in_review', 'done'],
+      WorkspaceSortMode: ['manual', 'created', 'activity'],
       KiloPassTier: ['tier_19', 'tier_49', 'tier_199'],
       KiloPassCadence: ['monthly', 'yearly'],
       KiloPassPaymentProvider: ['stripe', 'app_store', 'google_play'],
@@ -2142,6 +3692,9 @@ describe('database schema', () => {
         'usage_prompt_prefixes',
         'posthog',
         'substack',
+        'iterable',
+        'api_request_logs',
+        'kfactory_data',
         'anonymize',
         'pylon_reply',
         'pylon_finalize',
@@ -2273,6 +3826,7 @@ describe('database schema', () => {
       ],
       CustomRouterBaseRouter: ['efficient', 'frontier'],
       CustomRouterMode: ['cost_per_accuracy', 'best_accuracy', 'cheapest'],
+      BitbucketGrantRetirementPlatform: ['bitbucketWorkspace', 'bitbucketCodeReview'],
     };
 
     const actualEnumValues: Record<string, string[]> = {};
@@ -3240,6 +4794,28 @@ describe('user deletion queue invariants', () => {
     });
   });
 
+  it('allows the api request log and kfactory erasure step keys', async () => {
+    await withDeletionTestUser(async ({ userId, email }) => {
+      const [request] = await schemaTestDb.db
+        .insert(schema.user_deletion_requests)
+        .values(requestValues({ userId, email, hmac: `hmac-${crypto.randomUUID()}` }))
+        .returning({ id: schema.user_deletion_requests.id });
+      if (!request) throw new Error('Failed to insert deletion request');
+
+      for (const stepKey of [
+        UserDeletionStepKey.ApiRequestLogs,
+        UserDeletionStepKey.KfactoryData,
+      ]) {
+        await expect(
+          schemaTestDb.db.insert(schema.user_deletion_steps).values({
+            request_id: request.id,
+            step_key: stepKey,
+          })
+        ).resolves.toBeDefined();
+      }
+    });
+  });
+
   it('rejects duplicate catalog keys, skipped status, and mismatched claim fields', async () => {
     await withDeletionTestUser(async ({ userId, email }) => {
       const [request] = await schemaTestDb.db
@@ -3293,6 +4869,422 @@ describe('user deletion queue invariants', () => {
       ).rejects.toMatchObject({
         cause: { constraint: 'user_deletion_steps_manual_evidence_check' },
       });
+    });
+  });
+});
+
+describe('sandbox operation ledger schema', () => {
+  it('has a valid expiry index limited to sandbox v1 receipts', async () => {
+    const { rows } = await schemaTestDb.db.execute(sql`
+      SELECT idx.indisvalid AS valid,
+        pg_get_indexdef(idx.indexrelid, 1, true) AS column_name,
+        pg_get_expr(idx.indpred, idx.indrelid) AS predicate
+      FROM pg_index idx
+      WHERE idx.indrelid = 'public.operation_ledgers'::regclass
+        AND idx.indexrelid = 'public."IDX_operation_ledgers_sandbox_v1_expires_at"'::regclass
+    `);
+    expect(rows).toEqual([
+      { valid: true, column_name: 'expires_at', predicate: "(domain = 'sandbox_v1'::text)" },
+    ]);
+  });
+});
+
+describe('manual request label partitions', () => {
+  const { manual_request_labels: labels, manual_request_label_attempts: attempts } = schema;
+  const { first_step, tool_follow_up } = schema.MANUAL_REQUEST_LABEL_STEP_KIND_CODES;
+  const { claimed, labelled, failed } = schema.MANUAL_REQUEST_LABEL_STATUS_CODES;
+  const rollback = new Error('roll back manual label fixtures');
+
+  // Drizzle's snapshot omits the hand-written partition declarations and month bounds.
+  it('bootstraps both range keys with complete UTC months and no default partition', async () => {
+    await schemaTestDb.db.transaction(async tx => {
+      await tx.execute(sql`SET LOCAL TIME ZONE 'UTC'`);
+      const result = await tx.execute(sql`
+        SELECT parent.relname AS parent, pg_get_partkeydef(parent.oid) AS key,
+          child.relname AS leaf, pg_get_expr(child.relpartbound, child.oid) AS bounds
+        FROM pg_inherits i
+        JOIN pg_class parent ON parent.oid = i.inhparent
+        JOIN pg_class child ON child.oid = i.inhrelid
+        WHERE parent.oid IN ('public.manual_request_labels'::regclass,
+          'public.manual_request_label_attempts'::regclass)
+        ORDER BY parent.relname, child.relname
+      `);
+      const now = new Date();
+      const months = [0, 1, 2, 3].map(i =>
+        new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth() + i, 1))
+          .toISOString()
+          .slice(0, 10)
+      );
+      for (const parent of ['manual_request_label_attempts', 'manual_request_labels']) {
+        const leaves = result.rows.filter(row => row.parent === parent);
+        expect(leaves.map(row => row.bounds)).not.toContain('DEFAULT');
+        for (const [index, start] of months.slice(0, 3).entries()) {
+          expect(leaves).toContainEqual({
+            parent,
+            key: 'RANGE (created_at)',
+            leaf: parent + '_' + start.slice(0, 7).replace('-', '_'),
+            bounds: `FOR VALUES FROM ('${start} 00:00:00+00') TO ('${months[index + 1]} 00:00:00+00')`,
+          });
+        }
+      }
+    });
+  });
+
+  it('keeps numeric keys, compact claims and a required link without insertion-time defaults', async () => {
+    const columns = await schemaTestDb.db.execute(sql`
+      SELECT table_name, column_name, data_type, is_nullable, column_default
+      FROM information_schema.columns WHERE table_schema = 'public'
+        AND table_name IN ('manual_request_labels', 'manual_request_label_attempts')
+        AND column_name IN ('request_claim','user_numeric_id','session_numeric_id','created_at',
+          'label_created_at','session_id','kilo_user_id','turn_message_id')
+      ORDER BY table_name, column_name
+    `);
+    const time = 'timestamp with time zone';
+    const a = 'manual_request_label_attempts';
+    const l = 'manual_request_labels';
+    expect(columns.rows.map(row => Object.values(row))).toEqual([
+      [a, 'created_at', time, 'NO', null],
+      [a, 'label_created_at', time, 'NO', null],
+      [a, 'request_claim', 'bytea', 'NO', null],
+      [a, 'user_numeric_id', 'integer', 'NO', null],
+      [l, 'created_at', time, 'NO', null],
+      [l, 'request_claim', 'bytea', 'NO', null],
+      [l, 'session_numeric_id', 'bigint', 'YES', null],
+      [l, 'user_numeric_id', 'integer', 'NO', null],
+    ]);
+  });
+
+  function fixture(ms: number) {
+    const time = ms.toString(16).padStart(12, '0');
+    return {
+      id: `${time.slice(0, 8)}-${time.slice(8)}-7${crypto.randomUUID().slice(15)}`,
+      at: new Date(ms).toISOString(),
+    };
+  }
+
+  const now = new Date();
+  const boundary = Date.UTC(now.getUTCFullYear(), now.getUTCMonth() + 1, 1);
+  const first = fixture(boundary - 2);
+  const tool = fixture(boundary - 1);
+  const retry = fixture(boundary + 1);
+  const firstClaim = Buffer.from(crypto.getRandomValues(new Uint8Array(32)));
+  const toolClaim = Buffer.from(crypto.getRandomValues(new Uint8Array(32)));
+  const firstLabel = {
+    request_claim: firstClaim,
+    user_numeric_id: 41,
+    requested_model_id: 1,
+    step_kind: first_step,
+    first_usage_id: first.id,
+    created_at: first.at,
+    status: claimed,
+  };
+  const retryAttempt = {
+    usage_id: retry.id,
+    created_at: retry.at,
+    label_created_at: first.at,
+    request_claim: firstClaim,
+    user_numeric_id: 41,
+  };
+
+  it('links a cross-month retry to the original first step and rejects a replay by any user', async () => {
+    await expect(
+      schemaTestDb.db.transaction(async tx => {
+        const usageCount = async () =>
+          (await tx.execute(sql`SELECT count(*) FROM microdollar_usage`)).rows;
+        const before = await usageCount();
+        await tx.insert(labels).values([
+          { ...firstLabel, status: labelled, labelled_at: retry.at, task_type: 1 },
+          {
+            ...firstLabel,
+            step_kind: tool_follow_up,
+            first_usage_id: tool.id,
+            created_at: tool.at,
+            request_claim: toolClaim,
+            status: failed,
+          },
+        ]);
+        expect(
+          await tx.insert(labels).values(firstLabel).onConflictDoNothing().returning()
+        ).toHaveLength(0);
+        await tx.insert(attempts).values([
+          { ...retryAttempt, usage_id: first.id, created_at: first.at },
+          {
+            ...retryAttempt,
+            usage_id: tool.id,
+            created_at: tool.at,
+            label_created_at: tool.at,
+            request_claim: toolClaim,
+          },
+        ]);
+        const counts = async () => {
+          const result = await tx.execute(sql`
+            SELECT (SELECT count(*)::int FROM ${labels} WHERE user_numeric_id = 41) AS labels,
+              (SELECT count(*)::int FROM ${attempts} WHERE user_numeric_id = 41) AS attempts
+          `);
+          return result.rows;
+        };
+        await tx.insert(attempts).values(retryAttempt);
+        expect(await counts()).toEqual([{ labels: 2, attempts: 3 }]);
+        for (const user of [41, 42]) {
+          expect(
+            await tx
+              .insert(attempts)
+              .values({ ...retryAttempt, user_numeric_id: user })
+              .onConflictDoNothing()
+              .returning()
+          ).toHaveLength(0);
+        }
+        expect(await counts()).toEqual([{ labels: 2, attempts: 3 }]);
+        expect(await usageCount()).toEqual(before);
+
+        // A later label with the same claim must never move a recorded attempt.
+        await tx
+          .insert(labels)
+          .values({ ...firstLabel, first_usage_id: retry.id, created_at: retry.at });
+        const other = fixture(boundary + 2);
+        await tx.insert(attempts).values({
+          ...retryAttempt,
+          usage_id: other.id,
+          created_at: other.at,
+          user_numeric_id: 42,
+        });
+        const joined = await tx.execute(sql`
+          SELECT a.usage_id, l.first_usage_id, l.request_claim
+          FROM ${attempts} a LEFT JOIN ${labels} l
+            ON l.request_claim = a.request_claim AND l.created_at = a.label_created_at
+            AND l.user_numeric_id = a.user_numeric_id
+          WHERE a.usage_id IN (${retry.id}, ${other.id}) ORDER BY a.created_at
+        `);
+        expect(joined.rows).toEqual([
+          { usage_id: retry.id, first_usage_id: first.id, request_claim: firstClaim },
+          { usage_id: other.id, first_usage_id: null, request_claim: null },
+        ]);
+        throw rollback;
+      })
+    ).rejects.toBe(rollback);
+  });
+
+  it('migration 0556 backfills raced yearly-upgrade cron issuances idempotently and skips conflicts', async () => {
+    const migration = fs.readFileSync(
+      path.join(__dirname, 'migrations/0556_backfill_raced_yearly_upgrade_issuance_source.sql'),
+      'utf-8'
+    );
+    const rollback = new Error('rollback migration 0556 execution test');
+
+    await expect(
+      schemaTestDb.db.transaction(async tx => {
+        const userId = `kp-m0555-${crypto.randomUUID()}`;
+        await tx.insert(schema.kilocode_users).values({
+          id: userId,
+          google_user_email: `${userId}@example.com`,
+          google_user_name: 'Migration 0555 test',
+          google_user_image_url: '',
+          stripe_customer_id: `cus_${crypto.randomUUID()}`,
+        });
+
+        const subId1 = `sub_m0555_1_${crypto.randomUUID()}`;
+        const subId2 = `sub_m0555_2_${crypto.randomUUID()}`;
+        const [sub1, sub2] = await tx
+          .insert(schema.kilo_pass_subscriptions)
+          .values([
+            {
+              kilo_user_id: userId,
+              payment_provider: KiloPassPaymentProvider.Stripe,
+              provider_subscription_id: subId1,
+              stripe_subscription_id: subId1,
+              tier: KiloPassTier.Tier49,
+              cadence: KiloPassCadence.Yearly,
+              status: 'active',
+            },
+            {
+              kilo_user_id: userId,
+              payment_provider: KiloPassPaymentProvider.Stripe,
+              provider_subscription_id: subId2,
+              stripe_subscription_id: subId2,
+              tier: KiloPassTier.Tier49,
+              cadence: KiloPassCadence.Yearly,
+              status: 'active',
+            },
+          ])
+          .returning({ id: schema.kilo_pass_subscriptions.id });
+
+        const alreadyBoundInvoice = `in_m0553_existing_${crypto.randomUUID()}`;
+        const racedInvoiceEarly = `in_m0553_raced_${crypto.randomUUID()}`;
+        const racedInvoiceLater = `in_m0553_raced_dup_${crypto.randomUUID()}`;
+        const failedInvoice = `in_m0553_failed_${crypto.randomUUID()}`;
+
+        const [
+          racedIssuance,
+          normalCronIssuance,
+          failedAuditIssuance,
+          conflictingIssuance,
+          existingInvoiceIssuance,
+        ] = await tx
+          .insert(schema.kilo_pass_issuances)
+          .values([
+            {
+              kilo_pass_subscription_id: sub1!.id,
+              issue_month: '2026-11-01',
+              source: KiloPassIssuanceSource.Cron,
+              stripe_invoice_id: null,
+            },
+            {
+              kilo_pass_subscription_id: sub1!.id,
+              issue_month: '2026-12-01',
+              source: KiloPassIssuanceSource.Cron,
+              stripe_invoice_id: null,
+            },
+            {
+              kilo_pass_subscription_id: sub1!.id,
+              issue_month: '2026-10-01',
+              source: KiloPassIssuanceSource.Cron,
+              stripe_invoice_id: null,
+            },
+            {
+              kilo_pass_subscription_id: sub2!.id,
+              issue_month: '2026-11-01',
+              source: KiloPassIssuanceSource.Cron,
+              stripe_invoice_id: null,
+            },
+            {
+              kilo_pass_subscription_id: sub2!.id,
+              issue_month: '2026-10-01',
+              source: KiloPassIssuanceSource.StripeInvoice,
+              stripe_invoice_id: alreadyBoundInvoice,
+            },
+          ])
+          .returning({ id: schema.kilo_pass_issuances.id });
+
+        await tx.insert(schema.kilo_pass_audit_log).values([
+          {
+            action: KiloPassAuditLogAction.KiloPassInvoicePaidHandled,
+            result: KiloPassAuditLogResult.Success,
+            kilo_user_id: userId,
+            kilo_pass_subscription_id: sub1!.id,
+            stripe_invoice_id: racedInvoiceEarly,
+            related_monthly_issuance_id: racedIssuance!.id,
+            created_at: '2026-11-17T09:51:34.000Z',
+          },
+          {
+            action: KiloPassAuditLogAction.KiloPassInvoicePaidHandled,
+            result: KiloPassAuditLogResult.Success,
+            kilo_user_id: userId,
+            kilo_pass_subscription_id: sub1!.id,
+            stripe_invoice_id: racedInvoiceLater,
+            related_monthly_issuance_id: racedIssuance!.id,
+            created_at: '2026-11-17T09:55:00.000Z',
+          },
+          {
+            action: KiloPassAuditLogAction.KiloPassInvoicePaidHandled,
+            result: KiloPassAuditLogResult.Failed,
+            kilo_user_id: userId,
+            kilo_pass_subscription_id: sub1!.id,
+            stripe_invoice_id: failedInvoice,
+            related_monthly_issuance_id: failedAuditIssuance!.id,
+            created_at: '2026-10-17T09:51:34.000Z',
+          },
+          {
+            action: KiloPassAuditLogAction.KiloPassInvoicePaidHandled,
+            result: KiloPassAuditLogResult.Success,
+            kilo_user_id: userId,
+            kilo_pass_subscription_id: sub2!.id,
+            stripe_invoice_id: alreadyBoundInvoice,
+            related_monthly_issuance_id: conflictingIssuance!.id,
+            created_at: '2026-11-17T09:51:34.000Z',
+          },
+        ]);
+
+        const runBackfill = async () => {
+          for (const stmt of migration.split('--> statement-breakpoint')) {
+            const trimmed = stmt.trim();
+            if (trimmed) await tx.execute(sql.raw(trimmed));
+          }
+        };
+
+        await runBackfill();
+        await runBackfill();
+
+        const rows = await tx
+          .select({
+            id: schema.kilo_pass_issuances.id,
+            source: schema.kilo_pass_issuances.source,
+            stripeInvoiceId: schema.kilo_pass_issuances.stripe_invoice_id,
+          })
+          .from(schema.kilo_pass_issuances)
+          .where(
+            inArray(schema.kilo_pass_issuances.id, [
+              racedIssuance!.id,
+              normalCronIssuance!.id,
+              failedAuditIssuance!.id,
+              conflictingIssuance!.id,
+              existingInvoiceIssuance!.id,
+            ])
+          );
+
+        const byId = new Map(rows.map(r => [r.id, r]));
+        expect(byId.get(racedIssuance!.id)).toEqual({
+          id: racedIssuance!.id,
+          source: 'stripe_invoice',
+          stripeInvoiceId: racedInvoiceEarly,
+        });
+        expect(byId.get(normalCronIssuance!.id)).toEqual({
+          id: normalCronIssuance!.id,
+          source: 'cron',
+          stripeInvoiceId: null,
+        });
+        expect(byId.get(failedAuditIssuance!.id)).toEqual({
+          id: failedAuditIssuance!.id,
+          source: 'cron',
+          stripeInvoiceId: null,
+        });
+        expect(byId.get(conflictingIssuance!.id)).toEqual({
+          id: conflictingIssuance!.id,
+          source: 'cron',
+          stripeInvoiceId: null,
+        });
+        expect(byId.get(existingInvoiceIssuance!.id)).toEqual({
+          id: existingInvoiceIssuance!.id,
+          source: 'stripe_invoice',
+          stripeInvoiceId: alreadyBoundInvoice,
+        });
+
+        throw rollback;
+      })
+    ).rejects.toBe(rollback);
+  });
+
+  it('rejects inconsistent times, invalid claim lengths and inconsistent label states', async () => {
+    await schemaTestDb.db.transaction(async tx => {
+      for (const [overrides, check] of [
+        [{ created_at: retry.at }, 'time'],
+        [{ first_usage_id: first.id.slice(0, 14) + '4' + first.id.slice(15) }, 'time'],
+        [{ request_claim: Buffer.alloc(31) }, 'claim'],
+        [{ step_kind: 0 }, 'step_kind'],
+        [{ status: 0 }, 'status'],
+        [{ status: labelled }, 'status'],
+        [{ status: failed, task_type: 1 }, 'status'],
+        [{ labelled_at: retry.at }, 'status'],
+      ] as const) {
+        await expect(
+          tx.transaction(savepoint =>
+            savepoint.insert(labels).values({ ...firstLabel, ...overrides })
+          )
+        ).rejects.toMatchObject({
+          cause: { code: '23514', constraint: `manual_request_labels_${check}_check` },
+        });
+      }
+      for (const [overrides, check] of [
+        [{ created_at: first.at }, 'time'],
+        [{ request_claim: Buffer.alloc(33) }, 'claim'],
+      ] as const) {
+        await expect(
+          tx.transaction(savepoint =>
+            savepoint.insert(attempts).values({ ...retryAttempt, ...overrides })
+          )
+        ).rejects.toMatchObject({
+          cause: { code: '23514', constraint: `manual_request_label_attempts_${check}_check` },
+        });
+      }
     });
   });
 });

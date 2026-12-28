@@ -7,7 +7,8 @@
   "types": "./src/index.ts",
   "exports": {
     ".": "./src/index.ts",
-    "./testing": "./src/testing.ts"
+    "./testing": "./src/testing.ts",
+    "./ticket": "./src/ticket.ts"
   },
   "scripts": {
     "typecheck": "tsgo --noEmit",
@@ -15,10 +16,13 @@
     "test": "vitest run"
   },
   "dependencies": {
+    "@kilocode/service-token-client": "workspace:*",
+    "@kilocode/sts-contracts": "workspace:*",
     "@kilocode/uts-contracts": "workspace:*",
     "@kilocode/verify": "workspace:*"
   },
   "devDependencies": {
+    "@types/node": "catalog:",
     "@typescript/native-preview": "catalog:",
     "typescript": "catalog:",
     "vitest": "catalog:vitest5"

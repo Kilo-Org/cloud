@@ -27,26 +27,18 @@
  * The run drops and recreates the database `uts_relay_e2e`, applies the migrations and writes its
  * log under a new temporary directory, whose path it prints.
  */
-import { type ChildProcess, spawn } from 'node:child_process';
+import { type ChildProcess } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
-import {
-  createWriteStream,
-  existsSync,
-  mkdtempSync,
-  readdirSync,
-  readFileSync,
-  rmSync,
-  statSync,
-  writeFileSync,
-} from 'node:fs';
+import { existsSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { fileURLToPath } from 'node:url';
-import { gunzipSync } from 'node:zlib';
 import pg from 'pg';
 import { z } from 'zod';
-import { openE2eStore } from './e2e-store';
+import { createSpawnGuard, startWorker, stopWorker, waitForHttp } from './e2e-worker';
+import { e2eHyperdriveEnv, openE2eStore } from './e2e-store';
+import { readArchive, summarizeRelayLogs } from './relay-archive';
 
 const PORT = z.coerce
   .number()
@@ -80,14 +72,6 @@ const WatermarkSchema = z.object({
 });
 type Watermark = z.infer<typeof WatermarkSchema>;
 
-const ArchivedBatchSchema = z.object({
-  batch: z.looseObject({
-    stream: z.string(),
-    fromSeq: z.number(),
-    events: z.array(z.looseObject({ id: z.string() })),
-  }),
-});
-
 let failures = 0;
 
 function log(step: string, detail: unknown): void {
@@ -113,15 +97,14 @@ function admit(): void {
 }
 
 /** Rejects when a Worker process cannot be spawned; the start-up wait races on it. */
-const { promise: spawnFailed, reject: failSpawn } = Promise.withResolvers<never>();
-spawnFailed.catch(() => undefined);
+const spawnFailed = createSpawnGuard();
 
 function startWrangler(appUrl: string): ChildProcess {
   admit();
-  const file = createWriteStream(join(WORK, 'wrangler.log'), { flags: 'a' });
-  const child = spawn(
-    './node_modules/.bin/wrangler',
-    [
+  return startWorker({
+    label: 'wrangler dev',
+    cwd: UTS_DIR,
+    args: [
       'dev',
       '-c',
       'wrangler.dev.jsonc',
@@ -139,80 +122,16 @@ function startWrangler(appUrl: string): ChildProcess {
       '--persist-to',
       STATE,
     ],
-    {
-      cwd: UTS_DIR,
-      detached: true,
-      stdio: ['ignore', 'pipe', 'pipe'],
-      env: {
-        ...process.env,
-        WRANGLER_REGISTRY_PATH: join(WORK, 'registry'),
-        XDG_CONFIG_HOME: join(WORK, 'xdg'),
-        WRANGLER_SEND_METRICS: 'false',
-        // This run reads only the app binding; Wrangler still checks that each local URL has a
-        // password, so the PAT and replica bindings take the same app login.
-        CLOUDFLARE_HYPERDRIVE_LOCAL_CONNECTION_STRING_IDENTITY_STORE: appUrl,
-        CLOUDFLARE_HYPERDRIVE_LOCAL_CONNECTION_STRING_IDENTITY_STORE_PAT: appUrl,
-        CLOUDFLARE_HYPERDRIVE_LOCAL_CONNECTION_STRING_IDENTITY_STORE_REPLICA: appUrl,
-      },
-    }
-  );
-  const collect = (chunk: Buffer) => {
-    lines.push(chunk.toString());
-    file.write(chunk);
-  };
-  child.stdout?.on('data', collect);
-  child.stderr?.on('data', collect);
-  child.once('exit', () => file.end());
-  child.once('error', error =>
-    failSpawn(new Error(`wrangler dev did not start: ${error.message}`))
-  );
-  return child;
-}
-
-function waitForExit(child: ChildProcess, ms: number): Promise<boolean> {
-  if (child.exitCode !== null || child.signalCode !== null) return Promise.resolve(true);
-  const { promise, resolve } = Promise.withResolvers<boolean>();
-  const onExit = () => {
-    clearTimeout(timer);
-    resolve(true);
-  };
-  const timer = setTimeout(() => {
-    child.off('exit', onExit);
-    resolve(false);
-  }, ms);
-  child.once('exit', onExit);
-  return promise;
-}
-
-async function stop(child: ChildProcess | undefined): Promise<void> {
-  if (child?.pid === undefined) return;
-  if (child.exitCode === null && child.signalCode === null) {
-    try {
-      process.kill(-child.pid, 'SIGTERM');
-    } catch {
-      // The Worker exited between the check and the signal.
-    }
-  }
-  if (!(await waitForExit(child, 10_000))) {
-    try {
-      process.kill(-child.pid, 'SIGKILL');
-    } catch {
-      // The Worker exited between the check and the signal.
-    }
-    await waitForExit(child, 5000);
-  }
-}
-
-async function waitForHttp(url: string): Promise<void> {
-  for (let attempt = 0; attempt < 90; attempt += 1) {
-    const answered = await fetch(url).then(
-      () => true,
-      () => false
-    );
-    if (answered) return;
-    await Promise.race([sleep(1000), spawnFailed]);
-  }
-  throw new Error(`the Worker did not answer at ${url}`);
+    env: {
+      // This run reads only the app binding; Wrangler still checks that each local URL has a
+      // password, so every binding takes the same app login.
+      ...e2eHyperdriveEnv(appUrl),
+    },
+    workDir: WORK,
+    logFile: join(WORK, 'wrangler.log'),
+    lines,
+    guard: spawnFailed,
+  });
 }
 
 function auditEvent(): Record<string, unknown> {
@@ -264,59 +183,6 @@ async function triggerCron(): Promise<void> {
   log('cron', String(response.status));
 }
 
-type Archived = { archived: Map<string, Map<number, string>>; objects: number; conflicts: number };
-
-/** Reads the miniflare R2 blobs of the archive, keeping each stream's sequence to event id. */
-function readArchive(): Archived {
-  const archived = new Map<string, Map<number, string>>();
-  let objects = 0;
-  let conflicts = 0;
-  const walk = (dir: string): string[] => {
-    const files: string[] = [];
-    for (const entry of readdirSync(dir, { withFileTypes: true })) {
-      const path = join(dir, entry.name);
-      if (entry.isDirectory()) files.push(...walk(path));
-      else files.push(path);
-    }
-    return files;
-  };
-  const root = join(STATE, 'v3', 'r2');
-  if (!statSync(root, { throwIfNoEntry: false })?.isDirectory()) {
-    return { archived, objects, conflicts };
-  }
-  for (const path of walk(root)) {
-    let body: unknown;
-    try {
-      body = JSON.parse(gunzipSync(readFileSync(path)).toString('utf8'));
-    } catch {
-      continue;
-    }
-    const parsed = ArchivedBatchSchema.safeParse(body);
-    if (!parsed.success || !parsed.data.batch.stream.startsWith('uts:')) continue;
-    const { stream, fromSeq, events } = parsed.data.batch;
-    objects += 1;
-    let seqs = archived.get(stream);
-    if (seqs === undefined) {
-      seqs = new Map();
-      archived.set(stream, seqs);
-    }
-    for (const [offset, event] of events.entries()) {
-      const seq = fromSeq + offset;
-      const held = seqs.get(seq);
-      if (held !== undefined) {
-        conflicts += 1;
-        if (held !== event.id) console.log(`MISMATCH ${stream} seq ${seq}`);
-      }
-      seqs.set(seq, event.id);
-    }
-  }
-  return { archived, objects, conflicts };
-}
-
-function countMatches(text: string, pattern: RegExp): number {
-  return text.match(pattern)?.length ?? 0;
-}
-
 const SYNTHETIC_SECRETS = JSON.stringify({
   AUDIT_RELAY_AXIOM_TOKEN: 'synthetic-local-token',
   AUDIT_RELAY_SLACK_WEBHOOK_PAGE: `${SYNTHETIC_ORIGIN}/page`,
@@ -330,7 +196,7 @@ const held: { worker?: ChildProcess; admin?: pg.Client; app?: pg.Client; wroteVa
 /** Stops the Worker, deletes the synthetic `.dev.vars` and closes the connections, once. */
 function cleanup(): Promise<void> {
   cleaning ??= (async () => {
-    await stop(held.worker);
+    await stopWorker(held.worker, 10_000);
     if (held.wroteVars) rmSync(VARS_FILE, { force: true });
     await held.app?.end().catch(() => undefined);
     await held.admin?.end().catch(() => undefined);
@@ -368,7 +234,7 @@ async function main(): Promise<void> {
     );
     held.wroteVars = true;
     held.worker = startWrangler(store.urls.app);
-    await waitForHttp(`${BASE}/`);
+    await waitForHttp(`${BASE}/`, `the Worker did not answer at ${BASE}/`, spawnFailed);
     log('wrangler dev', `up on ${BASE}`);
 
     const app = new pg.Client({ connectionString: store.urls.app });
@@ -415,7 +281,7 @@ async function main(): Promise<void> {
     }
 
     await admin.query(
-      'REVOKE EXECUTE ON FUNCTION uts.advance_audit_watermark(smallint, bigint, xid8, bigint, bigint) FROM uts_app'
+      'REVOKE UPDATE (last_seq, last_txid, last_id) ON uts.audit_relay_watermarks FROM uts_app'
     );
     const before = await watermarks(admin);
     await insert(app, 600);
@@ -427,7 +293,7 @@ async function main(): Promise<void> {
       'watermarks unchanged while the app login cannot move them'
     );
     await admin.query(
-      'GRANT EXECUTE ON FUNCTION uts.advance_audit_watermark(smallint, bigint, xid8, bigint, bigint) TO uts_app'
+      'GRANT UPDATE (last_seq, last_txid, last_id) ON uts.audit_relay_watermarks TO uts_app'
     );
     log('crash', 'watermark writes allowed again');
     await insert(app, 6000);
@@ -473,7 +339,7 @@ async function main(): Promise<void> {
       expectedRows.set(stream, [...(expectedRows.get(stream) ?? []), row.event_id]);
     }
 
-    const { archived, objects, conflicts } = readArchive();
+    const { archived, objects, conflicts } = readArchive(join(STATE, 'v3', 'r2'));
     let matched = true;
     for (const [stream, ids] of expectedRows) {
       const seqs = archived.get(stream) ?? new Map<number, string>();
@@ -497,40 +363,14 @@ async function main(): Promise<void> {
 
     await triggerCron();
     await sleep(3000);
-    const text = lines.join('');
-    const eventNames = [
-      ...new Set(
-        [...text.matchAll(/"event":"((?:uts\.)?audit_relay\.[a-z_.]+)"/g)].map(match => match[1])
-      ),
-    ].sort();
-    log(
-      'relay events',
-      Object.fromEntries(
-        eventNames.map(name => [
-          name,
-          countMatches(text, new RegExp(`"event":"${name.replaceAll('.', '\\.')}"`, 'g')),
-        ])
-      )
-    );
-    const failureReasons = [
-      ...new Set([...text.matchAll(/"reason":"(gap|duplicate[a-z_]*)"/g)].map(match => match[1])),
-    ];
-    log(
-      'consumer failures',
-      Object.fromEntries(
-        failureReasons.map(name => [
-          name,
-          countMatches(text, new RegExp(`"reason":"${name}"`, 'g')),
-        ])
-      )
-    );
+    const summary = summarizeRelayLogs(lines.join(''));
+    log('relay events', summary.events);
+    log('consumer failures', summary.terminalSignals);
+    log('duplicate batches', summary.duplicateBatches);
+    check(summary.lagAlerts === 0, 'a cron run after the drain logs no lag alert');
     check(
-      countMatches(text, /"event":"uts\.audit_relay\.lagging"/g) === 0,
-      'a cron run after the drain logs no lag alert'
-    );
-    check(
-      countMatches(text, /"reason":"(gap|duplicate[a-z_]*)"/g) === 0,
-      'the consumer logged no gap and no duplicate'
+      Object.keys(summary.terminalSignals).length === 0,
+      'the consumer logged no terminal signal event'
     );
 
     if (failures === 0) console.log('relay e2e: all checks passed');

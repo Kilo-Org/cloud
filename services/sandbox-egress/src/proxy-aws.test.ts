@@ -1,0 +1,319 @@
+import type { AwsFetch } from '@kilocode/worker-utils/aws-client';
+import type { AwsNetworkSecretRef } from '@kilocode/worker-utils/network-secrets';
+import { describe, expect, it, vi } from 'vitest';
+import { createProxyAws, SecretReadError, type InstanceRole } from './proxy-aws.js';
+
+const identity = {
+  accountId: '123456789012',
+  region: 'us-east-1',
+  instanceId: 'i-0123456789abcdef0',
+} as const;
+const nilUuid = '00000000-0000-0000-0000-000000000000';
+const installation = nilUuid;
+const parameter = `/kilo/${installation}/secrets/${nilUuid}`;
+const otherParameter = `/kilo/${installation}/secrets/${nilUuid.slice(0, -1)}1`;
+const bucket = 'kilo-test-bucket';
+
+function ref(version = 1, parameterName = parameter): AwsNetworkSecretRef {
+  return { installation, parameter: parameterName, version };
+}
+
+function testRole(): InstanceRole {
+  return {
+    identity: async () => identity,
+    credentials: async () => ({
+      accessKeyId: 'AKIAIOSFODNN7EXAMPLE',
+      secretAccessKey: 'secret-access-key-value',
+      sessionToken: 'session-token-value',
+    }),
+    networkState: async () => ({
+      interfaceId: 'eni-01234567',
+      primaryPrivateIp: '10.0.0.1',
+      localIpv4s: ['10.0.0.1'],
+    }),
+  };
+}
+
+function deferred<T = void>() {
+  let resolve!: (value: T | PromiseLike<T>) => void;
+  let reject!: (reason?: unknown) => void;
+  const promise = new Promise<T>((resolved, rejected) => {
+    resolve = resolved;
+    reject = rejected;
+  });
+  return { promise, resolve, reject };
+}
+
+function sleep(ms: number) {
+  return new Promise<void>(resolve => setTimeout(resolve, ms));
+}
+
+function parameterResponse(value: string): Response {
+  return new Response(JSON.stringify({ Parameter: { Value: value } }), {
+    status: 200,
+    headers: { 'content-type': 'application/x-amz-json-1.1' },
+  });
+}
+
+function errorResponse(code: string): Response {
+  return new Response(JSON.stringify({ __type: `com.amazonaws.ssm#${code}` }), {
+    status: 400,
+    headers: { 'content-type': 'application/x-amz-json-1.1' },
+  });
+}
+
+async function requestName(request: Request): Promise<string> {
+  const body = JSON.parse(await request.text()) as { Name: string };
+  return body.Name;
+}
+
+describe('createProxyAws readSecret', () => {
+  it('shares one SSM read across concurrent cold cache misses and serves warm hits from cache', async () => {
+    let calls = 0;
+    const started = deferred();
+    const release = deferred();
+    const fetch: AwsFetch = async request => {
+      calls += 1;
+      await requestName(request);
+      started.resolve();
+      await release.promise;
+      return parameterResponse('secret-value');
+    };
+    const aws = createProxyAws({ role: testRole(), identity, bucket, fetch });
+
+    const first = aws.readSecret(ref(), new AbortController().signal);
+    const second = aws.readSecret(ref(), new AbortController().signal);
+    const third = aws.readSecret(ref(), new AbortController().signal);
+    await started.promise;
+    await sleep(50);
+
+    expect(calls).toBe(1);
+    release.resolve();
+    await expect(Promise.all([first, second, third])).resolves.toEqual([
+      'secret-value',
+      'secret-value',
+      'secret-value',
+    ]);
+    expect(calls).toBe(1);
+
+    await expect(aws.readSecret(ref(), new AbortController().signal)).resolves.toBe('secret-value');
+    expect(calls).toBe(1);
+  });
+
+  it('shares one SSM read across concurrent expired cache misses', async () => {
+    let current = 1_000_000;
+    let calls = 0;
+    let release = deferred();
+    const fetch: AwsFetch = async request => {
+      calls += 1;
+      await requestName(request);
+      await release.promise;
+      return parameterResponse(`value-${calls}`);
+    };
+    const aws = createProxyAws({ role: testRole(), identity, bucket, fetch, now: () => current });
+
+    const first = aws.readSecret(ref(), new AbortController().signal);
+    await vi.waitFor(() => expect(calls).toBe(1));
+    release.resolve();
+    await expect(first).resolves.toBe('value-1');
+
+    current += 60_001;
+    const nextRelease = deferred();
+    release = nextRelease;
+    const second = aws.readSecret(ref(), new AbortController().signal);
+    const third = aws.readSecret(ref(), new AbortController().signal);
+    await vi.waitFor(() => expect(calls).toBe(2));
+    nextRelease.resolve();
+    await expect(Promise.all([second, third])).resolves.toEqual(['value-2', 'value-2']);
+    expect(calls).toBe(2);
+  });
+
+  it('rejects only the aborted caller and keeps the shared read alive', async () => {
+    let calls = 0;
+    const started = deferred();
+    const release = deferred();
+    let upstreamSignal: AbortSignal | undefined;
+    const fetch: AwsFetch = async request => {
+      calls += 1;
+      upstreamSignal = request.signal;
+      await requestName(request);
+      started.resolve();
+      await release.promise;
+      return parameterResponse('shared');
+    };
+    const aws = createProxyAws({ role: testRole(), identity, bucket, fetch });
+
+    const firstController = new AbortController();
+    const first = aws.readSecret(ref(), firstController.signal);
+    const second = aws.readSecret(ref(), new AbortController().signal);
+    await started.promise;
+    expect(calls).toBe(1);
+
+    firstController.abort();
+    const error = await first.catch((caught: unknown) => caught);
+    expect(error).toBeInstanceOf(SecretReadError);
+    expect(error).toMatchObject({ retryable: true });
+    expect(upstreamSignal?.aborted).toBe(false);
+
+    release.resolve();
+    await expect(second).resolves.toBe('shared');
+    expect(calls).toBe(1);
+  });
+
+  it('aborts the shared request and clears the entry when every caller aborts', async () => {
+    let calls = 0;
+    const started = deferred();
+    let firstSignal: AbortSignal | undefined;
+    const unhandled: unknown[] = [];
+    const onUnhandled = (reason: unknown) => {
+      unhandled.push(reason);
+    };
+    process.on('unhandledRejection', onUnhandled);
+    try {
+      const fetch: AwsFetch = async request => {
+        calls += 1;
+        const name = await requestName(request);
+        if (calls === 1) {
+          firstSignal = request.signal;
+          started.resolve();
+          await new Promise<never>((_, reject) => {
+            request.signal.addEventListener('abort', () => reject(new Error('aborted')), {
+              once: true,
+            });
+          });
+        }
+        return parameterResponse(`fresh:${name}`);
+      };
+      const aws = createProxyAws({ role: testRole(), identity, bucket, fetch });
+
+      const firstController = new AbortController();
+      const secondController = new AbortController();
+      const first = aws.readSecret(ref(), firstController.signal);
+      const second = aws.readSecret(ref(), secondController.signal);
+      await started.promise;
+      expect(calls).toBe(1);
+
+      firstController.abort();
+      secondController.abort();
+      const next = aws.readSecret(ref(), new AbortController().signal);
+      const results = await Promise.allSettled([first, second]);
+      for (const result of results) {
+        expect(result.status).toBe('rejected');
+        if (result.status === 'rejected') {
+          expect(result.reason).toBeInstanceOf(SecretReadError);
+          expect(result.reason).toMatchObject({ retryable: true });
+        }
+      }
+      expect(firstSignal?.aborted).toBe(true);
+      await expect(next).resolves.toBe(`fresh:${parameter}:1`);
+      expect(calls).toBe(2);
+      await sleep(50);
+      expect(unhandled).toEqual([]);
+    } finally {
+      process.off('unhandledRejection', onUnhandled);
+    }
+  });
+
+  it('rejects every waiter on failure without caching and retries with fresh flags', async () => {
+    let calls = 0;
+    let respond = deferred<Response>();
+    const fetch: AwsFetch = async request => {
+      calls += 1;
+      await requestName(request);
+      return respond.promise;
+    };
+    const aws = createProxyAws({ role: testRole(), identity, bucket, fetch });
+    const readPair = () =>
+      [
+        aws.readSecret(ref(), new AbortController().signal),
+        aws.readSecret(ref(), new AbortController().signal),
+      ] as const;
+    const expectRejectedPair = async (
+      pair: readonly [Promise<string>, Promise<string>],
+      retryable: boolean
+    ) => {
+      for (const result of await Promise.allSettled(pair)) {
+        expect(result.status).toBe('rejected');
+        if (result.status === 'rejected') {
+          expect(result.reason).toBeInstanceOf(SecretReadError);
+          expect(result.reason).toMatchObject({ retryable });
+        }
+      }
+    };
+
+    const retryablePair = readPair();
+    await vi.waitFor(() => expect(calls).toBe(1));
+    respond.resolve(errorResponse('ThrottlingException'));
+    await expectRejectedPair(retryablePair, true);
+
+    respond = deferred<Response>();
+    const finalPair = readPair();
+    await vi.waitFor(() => expect(calls).toBe(2));
+    respond.resolve(errorResponse('ParameterNotFound'));
+    await expectRejectedPair(finalPair, false);
+
+    respond = deferred<Response>();
+    const invalidPair = readPair();
+    await vi.waitFor(() => expect(calls).toBe(3));
+    respond.resolve(parameterResponse(''));
+    await expectRejectedPair(invalidPair, false);
+
+    respond = deferred<Response>();
+    const retry = aws.readSecret(ref(), new AbortController().signal);
+    await vi.waitFor(() => expect(calls).toBe(4));
+    respond.resolve(parameterResponse('recovered'));
+    await expect(retry).resolves.toBe('recovered');
+  });
+
+  it('keeps reads for different parameters and versions independent', async () => {
+    const release = deferred();
+    const names: string[] = [];
+    const fetch: AwsFetch = async request => {
+      const name = await requestName(request);
+      names.push(name);
+      await release.promise;
+      return parameterResponse(`value:${name}`);
+    };
+    const aws = createProxyAws({ role: testRole(), identity, bucket, fetch });
+
+    const refs = [ref(1), ref(2), ref(1, otherParameter)];
+    const reads = refs.map(target => aws.readSecret(target, new AbortController().signal));
+    try {
+      await vi.waitFor(() => expect(names).toHaveLength(3));
+      expect(new Set(names)).toEqual(
+        new Set(refs.map(target => `${target.parameter}:${target.version}`))
+      );
+    } finally {
+      release.resolve();
+    }
+    await expect(Promise.all(reads)).resolves.toEqual(
+      refs.map(target => `value:${target.parameter}:${target.version}`)
+    );
+  });
+
+  it('bounds shared in-flight reads to 256 entries and falls back to unshared reads', async () => {
+    const release = deferred();
+    let calls = 0;
+    const fetch: AwsFetch = async request => {
+      const name = await requestName(request);
+      calls += 1;
+      await release.promise;
+      return parameterResponse(`value:${name}`);
+    };
+    const aws = createProxyAws({ role: testRole(), identity, bucket, fetch });
+
+    const shared = Array.from({ length: 256 }, (_, index) =>
+      aws.readSecret(ref(index + 1), new AbortController().signal)
+    );
+    const overflowFirst = aws.readSecret(ref(257), new AbortController().signal);
+    const overflowSecond = aws.readSecret(ref(257), new AbortController().signal);
+    try {
+      await vi.waitFor(() => expect(calls).toBe(258), { timeout: 5_000 });
+    } finally {
+      release.resolve();
+    }
+    await expect(Promise.all([...shared, overflowFirst, overflowSecond])).resolves.toHaveLength(
+      258
+    );
+  });
+});

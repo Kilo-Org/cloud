@@ -12,14 +12,21 @@ import { recordReplyFeedbackEvent, type ReviewMemoryOwner } from './db';
 import { isReviewMemoryEnabled } from './settings';
 
 export const REVIEW_MEMORY_FEEDBACK_EXCERPT_MAX_LENGTH = 2_000;
-const REVIEW_MEMORY_PERMISSION_CACHE_TTL_MS = 30 * 60_000;
+const REVIEW_MEMORY_DENIED_PERMISSION_CACHE_TTL_MS = 5 * 60_000;
+const REVIEW_MEMORY_UNAVAILABLE_PERMISSION_CACHE_TTL_MS = 60_000;
+const REVIEW_MEMORY_LOOKUP_WINDOW_MS = 60_000;
+/** GitHub lookups one author can cause in one repository per window. */
+export const REVIEW_MEMORY_LOOKUP_LIMIT = 30;
+const REVIEW_MEMORY_CACHE_MAX_ENTRIES = 5_000;
 
-type RepositoryPermissionCacheEntry = {
-  value: CollaboratorPermission;
+/** Only refusals are cached: a grant is read again for every reply, so a removed collaborator loses it at once. */
+type DeniedPermissionCacheEntry = {
+  value: CollaboratorPermission | null;
   expiresAtMs: number;
 };
 
-const repositoryPermissionCache = new Map<string, RepositoryPermissionCacheEntry>();
+const deniedPermissionCache = new Map<string, DeniedPermissionCacheEntry>();
+const lookupWindows = new Map<string, { count: number; expiresAtMs: number }>();
 const repositoryPermissionInFlight = new Map<string, Promise<CollaboratorPermission | null>>();
 
 export type FetchParentReviewComment = (input: {
@@ -72,6 +79,20 @@ export async function handleGitHubReviewCommentReply(input: {
 
   const installationId = input.payload.installation.id.toString();
   const appType = input.integration.github_app_type ?? 'standard';
+  const permissionInput = {
+    installationId,
+    appType,
+    owner: repoOwner,
+    repo,
+    username: input.payload.comment.user.login,
+  };
+  const authorKey = repositoryPermissionCacheKey(permissionInput);
+  // Anyone can reply on a public pull request, so a known refusal and the
+  // lookup limit are applied before the first GitHub request.
+  const denied = deniedPermissionCache.get(authorKey);
+  if (denied && denied.expiresAtMs > Date.now()) return permissionRefusal(denied.value);
+  if (!reserveLookup(authorKey)) return { recorded: false, reason: 'lookup-rate-limited' };
+
   const fetchParentComment = input.fetchParentComment ?? defaultFetchParentComment;
   const fetchRepositoryPermission =
     input.fetchRepositoryPermission ?? defaultFetchRepositoryPermission;
@@ -86,7 +107,6 @@ export async function handleGitHubReviewCommentReply(input: {
   if (!parent) return { recorded: false, reason: 'parent-comment-not-found' };
   if (
     !isKiloReviewBotAuthor({
-      login: parent.userLogin ?? '',
       type: parent.userType ?? '',
       id: parent.userId,
     })
@@ -94,20 +114,13 @@ export async function handleGitHubReviewCommentReply(input: {
     return { recorded: false, reason: 'not-kilo-comment' };
   }
 
-  const repositoryPermission = await fetchRepositoryPermissionWithCache(fetchRepositoryPermission, {
-    installationId,
-    appType,
-    owner: repoOwner,
-    repo,
-    username: input.payload.comment.user.login,
-  });
-
-  if (repositoryPermission === null) {
-    return { recorded: false, reason: 'repository-permission-unavailable' };
-  }
-
-  if (!isTrustedRepositoryPermission(repositoryPermission)) {
-    return { recorded: false, reason: 'insufficient-repository-permission' };
+  const repositoryPermission = await fetchLiveRepositoryPermission(
+    fetchRepositoryPermission,
+    permissionInput,
+    authorKey
+  );
+  if (repositoryPermission !== 'admin' && repositoryPermission !== 'write') {
+    return permissionRefusal(repositoryPermission);
   }
 
   const result = await recordReplyFeedbackEvent({
@@ -138,24 +151,45 @@ function truncateReviewMemoryFeedbackExcerpt(value: string): string {
   return value.slice(0, REVIEW_MEMORY_FEEDBACK_EXCERPT_MAX_LENGTH);
 }
 
-function isTrustedRepositoryPermission(permission: CollaboratorPermission): boolean {
-  return permission === 'admin' || permission === 'write';
+function permissionRefusal(permission: CollaboratorPermission | null) {
+  return {
+    recorded: false,
+    reason:
+      permission === null
+        ? 'repository-permission-unavailable'
+        : 'insufficient-repository-permission',
+  };
 }
 
-async function fetchRepositoryPermissionWithCache(
-  fetchRepositoryPermission: FetchRepositoryPermission,
-  input: Parameters<FetchRepositoryPermission>[0]
-): Promise<CollaboratorPermission | null> {
-  const cacheKey = repositoryPermissionCacheKey(input);
+function reserveLookup(authorKey: string): boolean {
   const now = Date.now();
-  const cached = repositoryPermissionCache.get(cacheKey);
-  if (cached) {
-    if (cached.expiresAtMs > now) {
-      return cached.value;
-    }
-    repositoryPermissionCache.delete(cacheKey);
+  const current = lookupWindows.get(authorKey);
+  if (current && current.expiresAtMs > now) {
+    if (current.count >= REVIEW_MEMORY_LOOKUP_LIMIT) return false;
+    current.count += 1;
+    return true;
   }
+  setBounded(lookupWindows, authorKey, {
+    count: 1,
+    expiresAtMs: now + REVIEW_MEMORY_LOOKUP_WINDOW_MS,
+  });
+  return true;
+}
 
+/** Stores an entry as the newest one and evicts the oldest past the size bound. */
+function setBounded<V>(map: Map<string, V>, key: string, value: V): void {
+  map.delete(key);
+  map.set(key, value);
+  if (map.size <= REVIEW_MEMORY_CACHE_MAX_ENTRIES) return;
+  const oldest = map.keys().next();
+  if (!oldest.done) map.delete(oldest.value);
+}
+
+async function fetchLiveRepositoryPermission(
+  fetchRepositoryPermission: FetchRepositoryPermission,
+  input: Parameters<FetchRepositoryPermission>[0],
+  cacheKey: string
+): Promise<CollaboratorPermission | null> {
   const inFlight = repositoryPermissionInFlight.get(cacheKey);
   if (inFlight) {
     return inFlight;
@@ -163,10 +197,14 @@ async function fetchRepositoryPermissionWithCache(
 
   const promise = (async () => {
     const permission = await fetchRepositoryPermission(input);
-    if (permission !== null) {
-      repositoryPermissionCache.set(cacheKey, {
+    if (permission !== 'admin' && permission !== 'write') {
+      setBounded(deniedPermissionCache, cacheKey, {
         value: permission,
-        expiresAtMs: Date.now() + REVIEW_MEMORY_PERMISSION_CACHE_TTL_MS,
+        expiresAtMs:
+          Date.now() +
+          (permission === null
+            ? REVIEW_MEMORY_UNAVAILABLE_PERMISSION_CACHE_TTL_MS
+            : REVIEW_MEMORY_DENIED_PERMISSION_CACHE_TTL_MS),
       });
     }
     return permission;

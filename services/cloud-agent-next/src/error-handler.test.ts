@@ -46,6 +46,28 @@ describe('createWorkerErrorHandler', () => {
     );
   });
 
+  it('redacts and bounds tRPC error logs', async () => {
+    const credential = ['SYN', 'opaque', 'value', '42'].join('');
+    const logger = { error: vi.fn() };
+    const app = new Hono();
+    app.use('*', async () => {
+      throw new Error(`upstream refused password=${credential} ${'x'.repeat(20_000)}`);
+    });
+    app.get('*', c => c.text('unreachable'));
+    app.post('*', c => c.text('unreachable'));
+    app.onError(createWorkerErrorHandler(logger));
+
+    const response = await app.request('/trpc/getSession?input=%7B%7D', { method: 'POST' });
+    const logged = JSON.stringify(logger.error.mock.calls);
+
+    expect(response.status).toBe(500);
+    expect(logged).toContain('upstream refused');
+    expect(logged).not.toContain(credential);
+    const fields = logger.error.mock.calls[0]?.[1] as { error: string; stack?: string };
+    expect(fields.error.length).toBeLessThanOrEqual(4 * 1024);
+    expect(fields.stack?.length ?? 0).toBeLessThanOrEqual(16 * 1024);
+  });
+
   it('keeps the generic JSON body for non-tRPC routes', async () => {
     const { app, logger } = createApp();
 

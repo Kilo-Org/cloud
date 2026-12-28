@@ -2,7 +2,6 @@ import type { OpenRouterProviderConfig } from '@kilocode/web-shared/lib/ai-gatew
 import { canRouteToVercel } from '@kilocode/web-shared/lib/ai-gateway/providers/vercel';
 import {
   GatewayUserByokProviderIdSchema,
-  getVercelProviderIdForUserByok,
   isGatewayUserByokProviderId,
   isVercelUserByokProviderAllowed,
   type GatewayUserByokProviderId,
@@ -165,7 +164,7 @@ async function getGatewayRoutedByokCandidateProviders(
   if (isAutoSmallFreeModel(requestedModel)) return [];
   return [
     ...(await getModelInferenceUserByokProviders(requestedModel)),
-    ...(includeGatewayKeys && isGatewayUserByokEligibleModel(requestedModel)
+    ...(includeGatewayKeys && (await isGatewayUserByokEligibleModel(requestedModel))
       ? GatewayUserByokProviderIdSchema.options
       : []),
   ];
@@ -173,8 +172,7 @@ async function getGatewayRoutedByokCandidateProviders(
 
 /**
  * The providers whose keys may serve the model through a gateway. Keys for providers outside the
- * organization allow-list are never decrypted, so a later route that honors the allow-list takes
- * the request, and an undecryptable allowed key still fails closed.
+ * organization allow-list are never decrypted. Selection handles failures of eligible keys.
  */
 export async function getAllowedGatewayRoutedByokProviders(
   requestedModel: string,
@@ -220,8 +218,9 @@ function decideDirectByokKey(
   key: ByokKeyState,
   apiKind: GatewayChatApiKind
 ): DirectByokPlanStep['decision'] {
-  if (!key.isEnabled) return 'disabled';
+  // A key outside catalog mode never serves catalog ids, so whether it is enabled is moot.
   if (!servesModelInCatalogMode(key, provider, model)) return 'not-catalog-mode';
+  if (!key.isEnabled) return 'disabled';
   return getDirectByokModelChatApis(provider, model).includes(apiKind)
     ? 'serves'
     : 'unsupported-api-kind';
@@ -303,12 +302,16 @@ async function planKeySteps(inputs: RoutePlanInputs): Promise<KeyPlanStep[]> {
     if (!gatewayRoutedProviders.includes(key.providerId)) continue;
     const routeOrder = rank(key.providerId);
     if (isGatewayUserByokProviderId(key.providerId)) {
+      // A gateway that does not offer the model never serves it, so whether the key is enabled is
+      // moot; otherwise a disabled key is reported as disabled.
+      const gatewayDecision = await decideGatewayKey(key.providerId);
       steps.push({
         route: 'gateway-byok',
         key,
         routeOrder,
         providerId: key.providerId,
-        decision: key.isEnabled ? await decideGatewayKey(key.providerId) : 'disabled',
+        decision:
+          key.isEnabled || gatewayDecision === 'model-unavailable' ? gatewayDecision : 'disabled',
       });
     } else {
       steps.push({
@@ -316,9 +319,7 @@ async function planKeySteps(inputs: RoutePlanInputs): Promise<KeyPlanStep[]> {
         key,
         routeOrder,
         decision: key.isEnabled ? 'serves' : 'disabled',
-        ignoredByRequest:
-          key.isEnabled &&
-          inputs.requestIgnoredProviders.has(getVercelProviderIdForUserByok(key.providerId)),
+        ignoredByRequest: key.isEnabled && inputs.requestIgnoredProviders.has(key.providerId),
       });
     }
   }
@@ -337,11 +338,10 @@ export function isKeyPlanStep(step: RoutePlanStep): step is KeyPlanStep {
  *
  * - The keys come in the owner's route order, each with its decision.
  * - A "Sign in with ChatGPT" connection takes precedence over every key for an eligible OpenAI
- *   responses request, matching Claude linked billing. The request's `provider.ignore` does not
- *   move it.
+ *   Responses request. For other gateway APIs the same step checks whether using Kilo credits
+ *   requires fallback permission. The request's `provider.ignore` does not move it.
  * - A key the request ignores serves after every other key.
- * - BYOK requests are never billed to Kilo, so when no key serves a catalog id that a catalog-mode
- *   key serves over another API kind, the request fails with the unsupported-API error.
+ * - An API mismatch is a plan step: `selectProvider` decides whether fallback is permitted.
  * - Kilo's paid route comes last.
  */
 export async function planRoutes(inputs: RoutePlanInputs): Promise<RoutePlanStep[]> {

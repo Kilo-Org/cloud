@@ -5,6 +5,12 @@ import {
   formatMicrodollars,
   multiplyCloudBillingRate,
   normalizeCloudBillingSkuRate,
+  MAX_USAGE_WINDOW_MS,
+  USAGE_WINDOW_ORDER_ERROR,
+  USAGE_WINDOW_RANGE_ERROR,
+  validateChargeFilterExclusivity,
+  validateUsageWindowBounds,
+  CHARGE_FILTER_EXCLUSIVITY_ERROR,
 } from '@/lib/cloud-billing-sku';
 
 describe('cloudBillingSkuRateSchema', () => {
@@ -73,5 +79,39 @@ describe('cloud billing amount formatting', () => {
   it('floors exact fractional cents to the ledger microdollar amount', () => {
     expect(cloudBillingAmountMicrodollars('0.123456789012', 3)).toBe(3_703);
     expect(formatMicrodollars(3_703)).toBe('$0.003703');
+  });
+});
+
+describe('validateUsageWindowBounds', () => {
+  const start = 1_000;
+
+  it('requires the end to be after the start', () => {
+    expect(validateUsageWindowBounds(start, start)).toBe(USAGE_WINDOW_ORDER_ERROR);
+    expect(validateUsageWindowBounds(start, start - 1)).toBe(USAGE_WINDOW_ORDER_ERROR);
+  });
+
+  it('allows a window exactly at the maximum length', () => {
+    expect(validateUsageWindowBounds(start, start + MAX_USAGE_WINDOW_MS)).toBeUndefined();
+  });
+
+  it('rejects a window longer than the maximum length', () => {
+    expect(validateUsageWindowBounds(start, start + MAX_USAGE_WINDOW_MS + 1)).toBe(
+      USAGE_WINDOW_RANGE_ERROR
+    );
+  });
+});
+
+describe('validateChargeFilterExclusivity', () => {
+  it('rejects filters targeting both a user and an organization', () => {
+    expect(validateChargeFilterExclusivity('user-1', 'org-1')).toBe(
+      CHARGE_FILTER_EXCLUSIVITY_ERROR
+    );
+  });
+
+  it('allows filters with at most one payer or only whitespace', () => {
+    expect(validateChargeFilterExclusivity('user-1', '')).toBeUndefined();
+    expect(validateChargeFilterExclusivity('', 'org-1')).toBeUndefined();
+    expect(validateChargeFilterExclusivity('   ', 'org-1')).toBeUndefined();
+    expect(validateChargeFilterExclusivity('user-1', '   ')).toBeUndefined();
   });
 });

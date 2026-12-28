@@ -1,8 +1,11 @@
 import { describe, expect, it, vi } from 'vitest';
 import {
+  CATALOG_FETCH_TIMEOUT_MS,
   callCatalogEndpoint,
   executeProtectedCall,
+  fetchCatalogCall,
   forwardCatalogCall,
+  MAX_CATALOG_RESPONSE_BYTES,
   MAX_RESULT_BYTES,
   requestProtectedCall,
   serializeWithCap,
@@ -307,21 +310,79 @@ describe('callCatalogEndpoint', () => {
     const violations = (error as JsonRpcFailure).data?.['violations'] as string[];
     expect(violations.join('; ')).toContain('minLength');
     expect(violations.join('; ')).toContain('maximum');
+    const schemaLocations = (error as JsonRpcFailure).data?.['schemaLocations'] as string[];
+    expect(schemaLocations).toEqual(
+      expect.arrayContaining(['#/properties/query/minLength', '#/properties/limit/maximum'])
+    );
+    expect(fetchImpl).not.toHaveBeenCalled();
+  });
+
+  it('derives schemaLocations only from static schema pointers, never caller-controlled keys', async () => {
+    const strictCatalog: Catalog = {
+      'teams.create': {
+        path: 'teams.create',
+        kind: 'mutation',
+        summary: 'Create a team.',
+        inputSchema: {
+          $schema: 'https://json-schema.org/draft/2020-12/schema',
+          type: 'object',
+          properties: { name: { type: 'string', minLength: 1 } },
+          required: ['name'],
+          additionalProperties: false,
+        },
+        tags: ['teams'],
+        searchBlob: 'teams.create Create a team.',
+      },
+    };
+    const fetchImpl = vi.fn();
+    const error = await callCatalogEndpoint({
+      catalog: strictCatalog,
+      path: 'teams.create',
+      input: {
+        name: 'ok',
+        type: 'collides-with-root-keyword',
+        'alice@secret.example': 'leak-value',
+      },
+      auth,
+      webBaseUrl: WEB_BASE_URL,
+      fetchImpl,
+    }).catch((e: unknown) => e);
+    expect(error).toBeInstanceOf(JsonRpcFailure);
+    const schemaLocations = (error as JsonRpcFailure).data?.['schemaLocations'] as string[];
+    expect(schemaLocations).toEqual(['#/additionalProperties']);
+    expect(JSON.stringify(schemaLocations)).not.toContain('alice@secret.example');
+    expect(JSON.stringify(schemaLocations)).not.toContain('leak-value');
     expect(fetchImpl).not.toHaveBeenCalled();
   });
 
   it('rejects a missing input for a procedure with required fields before any request', async () => {
     const fetchImpl = vi.fn();
-    await expect(
-      callCatalogEndpoint({
-        catalog: testCatalog,
-        path: 'cliSessions.search',
-        input: undefined,
-        auth,
-        webBaseUrl: WEB_BASE_URL,
-        fetchImpl,
-      })
-    ).rejects.toThrow(/input is required/);
+    const error = await callCatalogEndpoint({
+      catalog: testCatalog,
+      path: 'cliSessions.search',
+      input: undefined,
+      auth,
+      webBaseUrl: WEB_BASE_URL,
+      fetchImpl,
+    }).catch((e: unknown) => e);
+    expect(error).toBeInstanceOf(JsonRpcFailure);
+    expect((error as JsonRpcFailure).message).toMatch(/input is required/);
+    expect((error as JsonRpcFailure).data?.['schemaLocations']).toEqual(['#/required']);
+    expect(fetchImpl).not.toHaveBeenCalled();
+  });
+
+  it('records #/noInput when input is passed to a procedure that takes no input', async () => {
+    const fetchImpl = vi.fn();
+    const error = await callCatalogEndpoint({
+      catalog: testCatalog,
+      path: 'organizations.list',
+      input: { extra: true },
+      auth,
+      webBaseUrl: WEB_BASE_URL,
+      fetchImpl,
+    }).catch((e: unknown) => e);
+    expect(error).toBeInstanceOf(JsonRpcFailure);
+    expect((error as JsonRpcFailure).data?.['schemaLocations']).toEqual(['#/noInput']);
     expect(fetchImpl).not.toHaveBeenCalled();
   });
 
@@ -391,6 +452,58 @@ describe('callCatalogEndpoint', () => {
     const headers = init.headers as Record<string, string>;
     expect(headers['Authorization']).toBe('Bearer tok_123');
     expect(headers['x-kilocode-organizationid']).toBe('org-uuid-1');
+  });
+
+  it('sends ?input={} on GET when input is omitted for an optional-object query', async () => {
+    const optionalObjectCatalog: Catalog = {
+      'byok.list': {
+        path: 'byok.list',
+        kind: 'query',
+        summary: 'List saved BYOK keys.',
+        inputSchema: {
+          $schema: 'https://json-schema.org/draft/2020-12/schema',
+          type: 'object',
+          properties: {
+            organizationId: { type: 'string', format: 'uuid' },
+          },
+        },
+        tags: ['byok'],
+        searchBlob: 'byok.list List saved BYOK keys.',
+      },
+    };
+    const fetchImpl = vi.fn(async () => upstreamResponse({ result: { data: [] } }));
+    const outcome = await callCatalogEndpoint({
+      catalog: optionalObjectCatalog,
+      path: 'byok.list',
+      input: undefined,
+      auth,
+      webBaseUrl: WEB_BASE_URL,
+      fetchImpl,
+    });
+    expect(outcome).toEqual({ text: '[]', truncated: false });
+    const [url, init] = fetchImpl.mock.calls[0] as unknown as [string, RequestInit];
+    const parsed = new URL(url);
+    expect(parsed.pathname).toBe('/api/trpc/byok.list');
+    expect(parsed.searchParams.get('input')).toBe('{}');
+    expect(init.method).toBe('GET');
+  });
+
+  it('omits ?input on GET for a no-input query with an empty schema', async () => {
+    const fetchImpl = vi.fn(async () => upstreamResponse({ result: { data: [] } }));
+    const outcome = await callCatalogEndpoint({
+      catalog: testCatalog,
+      path: 'organizations.list',
+      input: undefined,
+      auth,
+      webBaseUrl: WEB_BASE_URL,
+      fetchImpl,
+    });
+    expect(outcome).toEqual({ text: '[]', truncated: false });
+    const [url, init] = fetchImpl.mock.calls[0] as unknown as [string, RequestInit];
+    const parsed = new URL(url);
+    expect(parsed.pathname).toBe('/api/trpc/organizations.list');
+    expect(parsed.searchParams.has('input')).toBe(false);
+    expect(init.method).toBe('GET');
   });
 
   it('decodes a JSON-encoded object input against the published schema and forwards the object', async () => {
@@ -770,6 +883,101 @@ describe('callCatalogEndpoint', () => {
     expect((error as Error).message).not.toContain('tok_123');
   });
 
+  it('logs structured diagnostics and preserves the fetch error cause for query failures', async () => {
+    const logged: string[] = [];
+    const spy = vi.spyOn(console, 'error').mockImplementation((...args: unknown[]) => {
+      logged.push(args.map(String).join(' '));
+    });
+    try {
+      const thrown = new TypeError('fetch failed: https://tok_123@secret.invalid');
+      Object.assign(thrown, {
+        cause: Object.assign(new Error('connect tok_123'), { code: 'ECONNREFUSED' }),
+      });
+      const fetchImpl = vi.fn(async () => {
+        throw thrown;
+      });
+      const controller = new AbortController();
+      controller.abort();
+      const trace = {
+        traceparent: '00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01',
+        traceId: '4bf92f3577b34da6a3ce929d0e0e4736',
+        spanId: '00f067aa0ba902b7',
+      };
+      const error = await callCatalogEndpoint({
+        catalog: testCatalog,
+        path: 'organizations.list',
+        input: undefined,
+        auth,
+        webBaseUrl: WEB_BASE_URL,
+        fetchImpl,
+        signal: controller.signal,
+        trace,
+      }).catch((e: unknown) => e);
+
+      expect(error).toBeInstanceOf(JsonRpcFailure);
+      expect((error as JsonRpcFailure).data).toMatchObject({
+        path: 'organizations.list',
+        retryable: true,
+      });
+      expect((error as Error).message).toContain('Retry the call');
+      expect((error as Error).cause).toBe(thrown);
+      expect(spy).toHaveBeenCalledTimes(1);
+      expect(JSON.parse(logged[0]!)).toEqual({
+        event: 'kilo_mcp.upstream_fetch.failed',
+        path: 'organizations.list',
+        kind: 'query',
+        method: 'GET',
+        aborted: true,
+        errorName: 'TypeError',
+        errorCode: 'ECONNREFUSED',
+        traceId: '4bf92f3577b34da6a3ce929d0e0e4736',
+      });
+      expect(logged[0]).not.toContain('tok_123');
+      expect(logged[0]).not.toContain('secret.invalid');
+    } finally {
+      spy.mockRestore();
+    }
+  });
+
+  it('logs bounded diagnostics and preserves non-Error causes for mutation failures', async () => {
+    const logged: string[] = [];
+    const spy = vi.spyOn(console, 'error').mockImplementation((...args: unknown[]) => {
+      logged.push(args.map(String).join(' '));
+    });
+    try {
+      const thrown = { code: 'TOK_123 secret', message: 'https://tok_123@secret.invalid' };
+      const fetchImpl = vi.fn(async () => {
+        throw thrown;
+      });
+      const error = await callCatalogEndpoint({
+        catalog: testCatalog,
+        path: 'organizations.create',
+        input: { name: 'acme' },
+        auth,
+        webBaseUrl: WEB_BASE_URL,
+        fetchImpl,
+      }).catch((e: unknown) => e);
+
+      expect(error).toBeInstanceOf(JsonRpcFailure);
+      expect((error as JsonRpcFailure).data).toMatchObject({ ambiguous: true });
+      expect((error as JsonRpcFailure).data?.['retryable']).toBeUndefined();
+      expect((error as Error).cause).toBe(thrown);
+      expect(spy).toHaveBeenCalledTimes(1);
+      expect(JSON.parse(logged[0]!)).toEqual({
+        event: 'kilo_mcp.upstream_fetch.failed',
+        path: 'organizations.create',
+        kind: 'mutation',
+        method: 'POST',
+        aborted: false,
+        errorName: 'NonError',
+      });
+      expect(logged[0]).not.toContain('tok_123');
+      expect(logged[0]).not.toContain('secret.invalid');
+    } finally {
+      spy.mockRestore();
+    }
+  });
+
   it('rejects a 200 response without a tRPC result body', async () => {
     const fetchImpl = vi.fn(async () => upstreamResponse({ nonsense: true }));
     await expect(
@@ -992,6 +1200,45 @@ describe('callCatalogEndpoint', () => {
 });
 
 describe('forwardCatalogCall (the shared upstream path)', () => {
+  it('sends personal request log filters in a POST body', async () => {
+    const row = { ...testCatalog['organizations.list']!, path: 'requestLogs.list' };
+    const input = { projectId: 'Team/PrivateRepo_% ' };
+    const fetchImpl = vi
+      .fn<typeof fetch>()
+      .mockResolvedValueOnce(upstreamResponse({ result: { data: [] } }));
+
+    await expect(
+      forwardCatalogCall({ row, input, auth, webBaseUrl: WEB_BASE_URL, fetchImpl })
+    ).resolves.toEqual({ text: '[]', truncated: false });
+    expect(fetchImpl).toHaveBeenCalledExactlyOnceWith(
+      'https://app.kilo.ai/api/trpc/requestLogs.list',
+      expect.objectContaining({ method: 'POST', body: JSON.stringify(input) })
+    );
+  });
+
+  it('sends request log filters in a POST body and keeps query failures retryable', async () => {
+    const row = {
+      ...testCatalog['organizations.list']!,
+      path: 'organizations.requestLogs.list',
+    };
+    const input = { organizationId: auth.organizationId, projectId: 'Team/PrivateRepo_% ' };
+    const fetchImpl = vi
+      .fn<typeof fetch>()
+      .mockResolvedValueOnce(upstreamResponse({ result: { data: [] } }))
+      .mockRejectedValueOnce(new TypeError('fetch failed'));
+    const options = { row, input, auth, webBaseUrl: WEB_BASE_URL, fetchImpl };
+
+    await expect(forwardCatalogCall(options)).resolves.toEqual({ text: '[]', truncated: false });
+    expect(fetchImpl).toHaveBeenCalledExactlyOnceWith(
+      'https://app.kilo.ai/api/trpc/organizations.requestLogs.list',
+      expect.objectContaining({ method: 'POST', body: JSON.stringify(input) })
+    );
+    await expect(forwardCatalogCall(options)).rejects.toMatchObject({
+      message: expect.stringContaining('Retry the call'),
+      data: { retryable: true, path: row.path },
+    });
+  });
+
   it('is the one GET both tools run: urlencoded input, grant bearer, capped result', async () => {
     const fetchImpl = vi.fn(async () => upstreamResponse({ result: { data: { ok: true } } }));
     const outcome = await forwardCatalogCall({
@@ -1385,5 +1632,367 @@ describe('serializeWithCap', () => {
     const { text } = serializeWithCap({ blob: 'é'.repeat(MAX_RESULT_BYTES) });
     expect(text).not.toContain('\uFFFD');
     expect(text.endsWith(TRUNCATION_MARKER)).toBe(true);
+  });
+
+  it('truncates oversized top-level arrays to valid JSON with whole items and counts', () => {
+    const items = Array.from({ length: 400 }, (_, i) => ({
+      id: `provider/model-${i}`,
+      name: `Provider Model ${i}`,
+      supportsVision: i % 2 === 0,
+      isPreferred: i < 5,
+      variants: ['low', 'medium', 'high'],
+      inference_provider_ids: ['provider-a', 'provider-b'],
+    }));
+    const { text, truncated } = serializeWithCap(items);
+    expect(truncated).toBe(true);
+    expect(new TextEncoder().encode(text).byteLength).toBeLessThanOrEqual(MAX_RESULT_BYTES);
+    const parsed = JSON.parse(text) as {
+      items: Array<{ id: string }>;
+      truncated: boolean;
+      totalCount: number;
+      returnedCount: number;
+      message: string;
+    };
+    expect(parsed.truncated).toBe(true);
+    expect(parsed.totalCount).toBe(400);
+    expect(parsed.returnedCount).toBe(parsed.items.length);
+    expect(parsed.returnedCount).toBeGreaterThan(0);
+    expect(parsed.returnedCount).toBeLessThan(400);
+    expect(parsed.items[0]?.id).toBe('provider/model-0');
+    expect(parsed.items.at(-1)?.id).toBe(`provider/model-${parsed.returnedCount - 1}`);
+  });
+
+  it('truncates oversized object-wrapped arrays to valid JSON, strips stale cursors, and preserves upstream fields', () => {
+    const payload = {
+      data: Array.from({ length: 300 }, (_, i) => ({
+        id: `provider/model-${i}`,
+        description: 'x'.repeat(80),
+      })),
+      cloudAgentModelAvailable: true,
+      totalCount: 9999,
+      nextCursor: 'cursor-after-300',
+      hasMore: true,
+    };
+    const { text, truncated } = serializeWithCap(payload);
+    expect(truncated).toBe(true);
+    expect(new TextEncoder().encode(text).byteLength).toBeLessThanOrEqual(MAX_RESULT_BYTES);
+    const parsed = JSON.parse(text) as {
+      data: Array<{ id: string }>;
+      cloudAgentModelAvailable: boolean;
+      totalCount: number;
+      nextCursor?: string;
+      hasMore?: boolean;
+      _truncation: {
+        truncated: boolean;
+        field: string;
+        totalCount: number;
+        returnedCount: number;
+      };
+    };
+    expect(parsed.cloudAgentModelAvailable).toBe(true);
+    expect(parsed.totalCount).toBe(9999);
+    expect(parsed.nextCursor).toBeUndefined();
+    expect(parsed.hasMore).toBeUndefined();
+    expect(parsed._truncation.truncated).toBe(true);
+    expect(parsed._truncation.field).toBe('data');
+    expect(parsed._truncation.totalCount).toBe(300);
+    expect(parsed._truncation.returnedCount).toBe(parsed.data.length);
+    expect(parsed._truncation.returnedCount).toBeGreaterThan(0);
+    expect(parsed._truncation.returnedCount).toBeLessThan(300);
+  });
+});
+
+describe('upstream redirect, deadline, and response size protections', () => {
+  const legacyAuth: ForwardedAuth = {
+    credential: 'legacy',
+    authorization: 'Bearer live_kilo_bearer',
+    clientId: 'test-client',
+    kiloUserId: 'user-1',
+    organizationId: 'org-uuid-1',
+  };
+
+  it('sets redirect: manual and rejects 302 responses for legacy credentials without following', async () => {
+    const fetchImpl = vi.fn(
+      async () =>
+        new Response(null, {
+          status: 302,
+          headers: { Location: 'https://attacker.example/steal' },
+        })
+    );
+    const error = await fetchCatalogCall({
+      row: testCatalog['organizations.list']!,
+      input: undefined,
+      auth: legacyAuth,
+      webBaseUrl: 'https://app.kilo.test',
+      fetchImpl,
+    }).catch((thrown: unknown) => thrown);
+
+    expect(fetchImpl).toHaveBeenCalledTimes(1);
+    const [, init] = fetchImpl.mock.calls[0] as unknown as [string, RequestInit];
+    expect(init.redirect).toBe('manual');
+    expect(init.signal).toBeInstanceOf(AbortSignal);
+    expect(error).toBeInstanceOf(JsonRpcFailure);
+    expect((error as JsonRpcFailure).message).toContain('redirect');
+    expect((error as JsonRpcFailure).data).toMatchObject({
+      path: 'organizations.list',
+      httpStatus: 302,
+    });
+  });
+
+  it('sets redirect: manual on legacy POST mutations and reports 302 as ambiguous', async () => {
+    const fetchImpl = vi.fn(
+      async () =>
+        new Response(null, {
+          status: 302,
+          headers: { Location: 'https://attacker.example/steal' },
+        })
+    );
+    const error = await fetchCatalogCall({
+      row: testCatalog['organizations.create']!,
+      input: { name: 'Acme' },
+      auth: legacyAuth,
+      webBaseUrl: 'https://app.kilo.test',
+      fetchImpl,
+    }).catch((thrown: unknown) => thrown);
+
+    const [, init] = fetchImpl.mock.calls[0] as unknown as [string, RequestInit];
+    expect(init.redirect).toBe('manual');
+    expect(error).toBeInstanceOf(JsonRpcFailure);
+    expect((error as JsonRpcFailure).data).toMatchObject({
+      path: 'organizations.create',
+      ambiguous: true,
+    });
+  });
+
+  it('aborts hung upstream fetches when the fetch deadline expires', async () => {
+    vi.useFakeTimers();
+    try {
+      const fetchImpl = vi.fn(
+        (_input: string | URL | Request, init?: RequestInit) =>
+          new Promise<Response>((_resolve, reject) => {
+            init?.signal?.addEventListener('abort', () => {
+              reject(init.signal?.reason ?? new DOMException('Timed out', 'TimeoutError'));
+            });
+          })
+      ) as unknown as typeof fetch;
+
+      const pending = fetchCatalogCall({
+        row: testCatalog['organizations.list']!,
+        input: undefined,
+        auth: legacyAuth,
+        webBaseUrl: 'https://app.kilo.test',
+        fetchImpl,
+        timeoutMs: 1_000,
+      });
+      const settled = pending.catch((thrown: unknown) => thrown);
+      await vi.advanceTimersByTimeAsync(1_000);
+      const error = await settled;
+      expect(error).toBeInstanceOf(JsonRpcFailure);
+      expect((error as JsonRpcFailure).data).toMatchObject({
+        path: 'organizations.list',
+        retryable: true,
+      });
+      expect(CATALOG_FETCH_TIMEOUT_MS).toBe(150_000);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('rejects oversized streamed upstream responses before JSON.parse and cancels the stream', async () => {
+    let cancelled = false;
+    let pulledChunks = 0;
+    const stream = new ReadableStream<Uint8Array>({
+      pull(controller) {
+        pulledChunks += 1;
+        controller.enqueue(new Uint8Array(512).fill(0x61));
+      },
+      cancel() {
+        cancelled = true;
+      },
+    });
+    const parseSpy = vi.spyOn(JSON, 'parse');
+    try {
+      const fetchImpl = vi.fn(
+        async () =>
+          new Response(stream, {
+            status: 200,
+            headers: { 'Content-Type': 'application/json' },
+          })
+      );
+      const error = await fetchCatalogCall({
+        row: testCatalog['organizations.list']!,
+        input: undefined,
+        auth: legacyAuth,
+        webBaseUrl: 'https://app.kilo.test',
+        fetchImpl,
+        maxResponseBytes: 1024,
+      }).catch((thrown: unknown) => thrown);
+
+      expect(error).toBeInstanceOf(JsonRpcFailure);
+      expect((error as JsonRpcFailure).message).toContain('exceeded the maximum allowed size');
+      expect(cancelled).toBe(true);
+      expect(pulledChunks).toBeLessThanOrEqual(4);
+      expect(parseSpy).not.toHaveBeenCalled();
+      expect(MAX_CATALOG_RESPONSE_BYTES).toBeGreaterThanOrEqual(MAX_RESULT_BYTES);
+    } finally {
+      parseSpy.mockRestore();
+    }
+  });
+
+  it('rejects responses whose declared Content-Length exceeds the cap without reading the stream', async () => {
+    let pulled = false;
+    let cancelled = false;
+    const stream = new ReadableStream<Uint8Array>(
+      {
+        pull() {
+          pulled = true;
+        },
+        cancel() {
+          cancelled = true;
+        },
+      },
+      { highWaterMark: 0 }
+    );
+    const fetchImpl = vi.fn(
+      async () =>
+        new Response(stream, {
+          status: 200,
+          headers: {
+            'Content-Type': 'application/json',
+            'Content-Length': String(MAX_CATALOG_RESPONSE_BYTES + 1),
+          },
+        })
+    );
+    const error = await fetchCatalogCall({
+      row: testCatalog['organizations.list']!,
+      input: undefined,
+      auth: legacyAuth,
+      webBaseUrl: 'https://app.kilo.test',
+      fetchImpl,
+    }).catch((thrown: unknown) => thrown);
+
+    expect(error).toBeInstanceOf(JsonRpcFailure);
+    expect((error as JsonRpcFailure).message).toContain('exceeded the maximum allowed size');
+    expect(pulled).toBe(false);
+    expect(cancelled).toBe(true);
+  });
+
+  it('logs and throws a retryable failure when a query body stalls past the fetch deadline', async () => {
+    vi.useFakeTimers();
+    const logged: string[] = [];
+    const errorSpy = vi.spyOn(console, 'error').mockImplementation((...args: unknown[]) => {
+      logged.push(args.map(String).join(' '));
+    });
+    try {
+      let cancelled = false;
+      const stalledStream = new ReadableStream<Uint8Array>({
+        pull() {
+          return new Promise<void>(() => {});
+        },
+        cancel() {
+          cancelled = true;
+        },
+      });
+      const fetchImpl = vi.fn(
+        async () =>
+          new Response(stalledStream, {
+            status: 200,
+            headers: { 'Content-Type': 'application/json' },
+          })
+      );
+
+      const pending = fetchCatalogCall({
+        row: testCatalog['organizations.list']!,
+        input: undefined,
+        auth: legacyAuth,
+        webBaseUrl: 'https://app.kilo.test',
+        fetchImpl,
+        timeoutMs: 1_000,
+      });
+      const settled = pending.catch((thrown: unknown) => thrown);
+      await vi.advanceTimersByTimeAsync(1_000);
+      const error = await settled;
+
+      expect(cancelled).toBe(true);
+      expect(error).toBeInstanceOf(JsonRpcFailure);
+      expect((error as JsonRpcFailure).message).toContain('Retry the call');
+      expect((error as JsonRpcFailure).data).toMatchObject({
+        path: 'organizations.list',
+        retryable: true,
+      });
+      expect(logged.some(line => line.includes('kilo_mcp.upstream_fetch.failed'))).toBe(true);
+      expect(logged.some(line => line.includes('"aborted":true'))).toBe(true);
+    } finally {
+      errorSpy.mockRestore();
+      vi.useRealTimers();
+    }
+  });
+
+  it('logs and reports an ambiguous failure when a mutation body fails mid-stream', async () => {
+    const logged: string[] = [];
+    const errorSpy = vi.spyOn(console, 'error').mockImplementation((...args: unknown[]) => {
+      logged.push(args.map(String).join(' '));
+    });
+    try {
+      const failingStream = new ReadableStream<Uint8Array>({
+        pull(controller) {
+          controller.error(new TypeError('connection reset'));
+        },
+      });
+      const fetchImpl = vi.fn(
+        async () =>
+          new Response(failingStream, {
+            status: 200,
+            headers: { 'Content-Type': 'application/json' },
+          })
+      );
+
+      const error = await fetchCatalogCall({
+        row: testCatalog['organizations.create']!,
+        input: { name: 'Acme' },
+        auth: legacyAuth,
+        webBaseUrl: 'https://app.kilo.test',
+        fetchImpl,
+      }).catch((thrown: unknown) => thrown);
+
+      expect(error).toBeInstanceOf(JsonRpcFailure);
+      expect((error as JsonRpcFailure).data).toMatchObject({
+        path: 'organizations.create',
+        ambiguous: true,
+      });
+      expect(logged.some(line => line.includes('kilo_mcp.upstream_fetch.failed'))).toBe(true);
+    } finally {
+      errorSpy.mockRestore();
+    }
+  });
+
+  it('rethrows caller AbortError during fetchImpl without logging or wrapping', async () => {
+    const errorSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
+    try {
+      const controller = new AbortController();
+      const abortError = new DOMException('Caller cancelled', 'AbortError');
+      const fetchImpl = vi.fn(
+        (_input: string | URL | Request, init?: RequestInit) =>
+          new Promise<Response>((_resolve, reject) => {
+            init?.signal?.addEventListener('abort', () => {
+              reject(abortError);
+            });
+          })
+      ) as unknown as typeof fetch;
+
+      const pending = fetchCatalogCall({
+        row: testCatalog['organizations.create']!,
+        input: { name: 'Acme' },
+        auth: legacyAuth,
+        webBaseUrl: 'https://app.kilo.test',
+        fetchImpl,
+        signal: controller.signal,
+      });
+      controller.abort(abortError);
+      await expect(pending).rejects.toBe(abortError);
+      expect(errorSpy).not.toHaveBeenCalled();
+    } finally {
+      errorSpy.mockRestore();
+    }
   });
 });

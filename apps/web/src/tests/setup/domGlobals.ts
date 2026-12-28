@@ -55,3 +55,178 @@ if (typeof globalThis.getComputedStyle === 'undefined') {
 if (typeof globalThis.AsyncLocalStorage === 'undefined') {
   globalThis.AsyncLocalStorage = AsyncLocalStorage;
 }
+
+/**
+ * CI tests must not open real connections to public hosts: an unmocked fetch
+ * hangs until the test timeout instead of naming the offending URL. Loopback
+ * and reserved test domains stay reachable so local servers and fake KMS/usage
+ * stubs keep working. Tests that install their own `globalThis.fetch` mock
+ * after setup naturally bypass this guard.
+ */
+const LOOPBACK_HOSTNAMES: Record<string, true> = {
+  localhost: true,
+  '127.0.0.1': true,
+  '::1': true,
+};
+const RESERVED_TEST_SUFFIXES = ['.invalid', '.test', '.example.test'];
+
+export function isAllowedFetchHostname(hostname: string): boolean {
+  const normalized = hostname.toLowerCase().replace(/\.$/, '');
+  const host =
+    normalized.startsWith('[') && normalized.endsWith(']') ? normalized.slice(1, -1) : normalized;
+  if (LOOPBACK_HOSTNAMES[host] === true) return true;
+  return RESERVED_TEST_SUFFIXES.some(suffix => host.endsWith(suffix));
+}
+
+type FetchInputTarget =
+  | { kind: 'relative'; path: string }
+  | { kind: 'url'; raw: string }
+  | { kind: 'unrecognized' };
+
+function fetchInputTarget(input: unknown): FetchInputTarget {
+  if (typeof input === 'string') {
+    if (input.startsWith('/') && !input.startsWith('//')) {
+      return { kind: 'relative', path: input };
+    }
+    return { kind: 'url', raw: input };
+  }
+  if (input instanceof URL) return { kind: 'url', raw: input.href };
+  if (typeof input === 'object' && input !== null && 'url' in input) {
+    const url = input.url;
+    if (typeof url === 'string') return { kind: 'url', raw: url };
+  }
+  return { kind: 'unrecognized' };
+}
+
+function blockedFetchError(url?: string): Error {
+  const detail = url ? ` to ${url}` : ' (unrecognized input)';
+  return new Error(
+    `Blocked external fetch${detail} during CI tests. Mock fetch or set KILO_ALLOW_EXTERNAL_EGRESS=1 to allow public network access.`
+  );
+}
+
+type FetchGuardTarget = { fetch?: typeof fetch };
+
+export function installLoopbackFetchGuard(
+  target: FetchGuardTarget = globalThis,
+  env: Readonly<Record<string, string | undefined>> = process.env
+): void {
+  if (env.CI !== 'true' || env.KILO_ALLOW_EXTERNAL_EGRESS === '1') return;
+  const nativeFetch = target.fetch;
+  if (typeof nativeFetch !== 'function') return;
+  const marked = nativeFetch as typeof fetch & { __kilocodeLoopbackGuard?: boolean };
+  if (marked.__kilocodeLoopbackGuard === true) return;
+
+  const guarded = function (input: RequestInfo | URL, init?: RequestInit): Promise<Response> {
+    const targetInput = fetchInputTarget(input);
+    if (targetInput.kind === 'unrecognized') {
+      throw blockedFetchError();
+    }
+    if (targetInput.kind === 'url') {
+      let parsed: URL;
+      try {
+        // Scheme-relative inputs are remote URLs, not relative paths.
+        parsed = targetInput.raw.startsWith('//')
+          ? new URL(`https:${targetInput.raw}`)
+          : new URL(targetInput.raw);
+      } catch {
+        throw blockedFetchError();
+      }
+      if (!isAllowedFetchHostname(parsed.hostname)) {
+        // Log origin only: userinfo, path segments, query strings, and fragments can carry tokens.
+        throw blockedFetchError(parsed.origin);
+      }
+    }
+    const requestedRedirect =
+      init?.redirect ??
+      (typeof Request !== 'undefined' && input instanceof Request ? input.redirect : undefined);
+    const shouldFollowLoopback = requestedRedirect === undefined || requestedRedirect === 'follow';
+    const baseUrl =
+      targetInput.kind === 'url'
+        ? targetInput.raw.startsWith('//')
+          ? `https:${targetInput.raw}`
+          : targetInput.raw
+        : undefined;
+
+    const initialRedirectInit: RequestInit =
+      typeof Request !== 'undefined' && input instanceof Request
+        ? { method: input.method, headers: input.headers, signal: input.signal, ...init }
+        : { ...init };
+
+    const checkResponse = async (
+      response: Response,
+      currentUrl: string | undefined,
+      currentInit: RequestInit,
+      hopsRemaining: number
+    ): Promise<Response> => {
+      if (response && typeof response.url === 'string' && response.url.length > 0) {
+        let finalUrl: URL | undefined;
+        try {
+          finalUrl = new URL(response.url);
+        } catch {
+          // Ignore non-absolute synthetic mock response URLs.
+        }
+        if (finalUrl && !isAllowedFetchHostname(finalUrl.hostname)) {
+          throw blockedFetchError(finalUrl.origin);
+        }
+      }
+      const isRedirect =
+        response &&
+        typeof response.status === 'number' &&
+        (response.status === 301 ||
+          response.status === 302 ||
+          response.status === 303 ||
+          response.status === 307 ||
+          response.status === 308);
+      const location = isRedirect ? response.headers?.get?.('location') : null;
+      if (!shouldFollowLoopback || !location) {
+        return response;
+      }
+      void response.body?.cancel?.();
+      let nextUrl: URL;
+      try {
+        nextUrl = new URL(location, currentUrl || response.url || undefined);
+      } catch {
+        throw blockedFetchError();
+      }
+      if (!isAllowedFetchHostname(nextUrl.hostname)) {
+        throw blockedFetchError(nextUrl.origin);
+      }
+      if (hopsRemaining <= 0) {
+        throw new TypeError('Too many redirects');
+      }
+      const currentMethod = (currentInit.method ?? 'GET').toUpperCase();
+      const shouldSwitchToGet =
+        (response.status === 303 && currentMethod !== 'GET' && currentMethod !== 'HEAD') ||
+        ((response.status === 301 || response.status === 302) && currentMethod === 'POST');
+      const nextMethod = shouldSwitchToGet ? 'GET' : currentInit.method;
+      const nextInit: RequestInit = {
+        ...currentInit,
+        method: nextMethod,
+        body: shouldSwitchToGet ? undefined : currentInit.body,
+        redirect: 'manual',
+      };
+      const nextResponse = await nativeFetch.call(target, nextUrl.toString(), nextInit);
+      return checkResponse(nextResponse, nextUrl.toString(), nextInit, hopsRemaining - 1);
+    };
+
+    const callInit =
+      shouldFollowLoopback && init !== undefined
+        ? { ...init, redirect: 'manual' as const }
+        : shouldFollowLoopback
+          ? { redirect: 'manual' as const }
+          : init;
+    return Promise.resolve(nativeFetch.call(target, input, callInit)).then(response =>
+      checkResponse(response, baseUrl, initialRedirectInit, 20)
+    );
+  } as typeof fetch & { __kilocodeLoopbackGuard?: boolean };
+  Object.defineProperty(guarded, '__kilocodeLoopbackGuard', {
+    value: true,
+    configurable: false,
+    enumerable: false,
+    writable: false,
+  });
+  target.fetch = guarded;
+}
+
+installLoopbackFetchGuard();

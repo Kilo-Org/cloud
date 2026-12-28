@@ -2,6 +2,16 @@ import 'server-only';
 import type { Account } from 'next-auth';
 import { randomUUID } from 'node:crypto';
 import type { AuthProviderId } from '@kilocode/db/schema-types';
+import {
+  UTS_ANACONDA_ISSUER,
+  UTS_APPLE_ISSUER,
+  UTS_DISCORD_ISSUER,
+  UTS_GITHUB_ISSUER,
+  UTS_GITLAB_ISSUER,
+  UTS_GOOGLE_ISSUER,
+  UTS_LINKEDIN_ISSUER,
+  type UtsEnvironment,
+} from '@kilocode/uts-contracts';
 import { and, eq, gt, inArray, isNotNull, isNull, or, sql } from 'drizzle-orm';
 import {
   kilocode_users,
@@ -9,7 +19,10 @@ import {
   uts_auth_import_handoffs as handoffs,
   uts_mailbox_proof_corrections,
 } from '@kilocode/db/schema';
-import { isBlockedAccount } from '@kilocode/web-shared/lib/user/account-status';
+import {
+  hasPendingDeletionRequest,
+  isBlockedAccount,
+} from '@kilocode/web-shared/lib/user/account-status';
 import { runAfterResponse } from '@/lib/after-response';
 import {
   ANACONDA_CLIENT_ID,
@@ -31,6 +44,14 @@ import {
 import { hosted_domain_specials } from '@kilocode/web-shared/lib/auth/constants';
 import { db, type DrizzleTransaction } from '@kilocode/web-shared/lib/drizzle';
 import { getDeliveredEmailAddress } from '@kilocode/web-shared/lib/email-address';
+import { verifiedProviderEmail } from '@kilocode/web-shared/lib/user/verified-provider-email';
+import { webAccountCopyEnabled } from '@kilocode/web-shared/lib/uts-bff/account-import-config';
+import { webAuthorityEnabled } from '@kilocode/web-shared/lib/uts-bff/web-authority-events';
+import {
+  advanceUserAuthorityVersion,
+  revokeInternalReadProxyForSubjects,
+  withWebAuthorityWriter,
+} from '@kilocode/web-shared/lib/uts-bff/web-authority-outbox';
 import { enqueueUtsAccountImport } from '@kilocode/web-shared/lib/uts-bff/account-import-outbox';
 import { utsBrowserSessionServingEnvironment } from '@kilocode/web-shared/lib/uts-bff/browser-session-config';
 import {
@@ -38,6 +59,7 @@ import {
   googleEmailIsAuthoritative,
   utsAuthMethodObservationSchema,
   utsAuthMethodProofSchema,
+  WORKOS_PROOF_ISSUER,
   type UtsAuthMethodObservation,
 } from '@kilocode/web-shared/lib/uts-bff/auth-method-proof';
 import { warnExceptInTest } from '@kilocode/web-shared/lib/utils.server';
@@ -46,16 +68,16 @@ import { z } from 'zod';
 type Method = { provider: AuthProviderId; provider_account_id: string };
 
 const registrations = {
-  google: { issuer: 'https://accounts.google.com', clientId: GOOGLE_CLIENT_ID },
-  github: { issuer: 'https://github.com/login/oauth', clientId: GITHUB_CLIENT_ID },
-  gitlab: { issuer: 'https://gitlab.com', clientId: GITLAB_CLIENT_ID },
-  discord: { issuer: 'https://discord.com', clientId: DISCORD_OAUTH_CLIENT_ID },
-  apple: { issuer: 'https://appleid.apple.com', clientId: APPLE_CLIENT_ID },
+  google: { issuer: UTS_GOOGLE_ISSUER, clientId: GOOGLE_CLIENT_ID },
+  github: { issuer: UTS_GITHUB_ISSUER, clientId: GITHUB_CLIENT_ID },
+  gitlab: { issuer: UTS_GITLAB_ISSUER, clientId: GITLAB_CLIENT_ID },
+  discord: { issuer: UTS_DISCORD_ISSUER, clientId: DISCORD_OAUTH_CLIENT_ID },
+  apple: { issuer: UTS_APPLE_ISSUER, clientId: APPLE_CLIENT_ID },
   openai: { issuer: OPENAI_ISSUER, clientId: OPENAI_CLIENT_ID },
   claude: { issuer: CLAUDE_OIDC_ISSUER, clientId: CLAUDE_SIGN_IN_CLIENT_ID },
-  anaconda: { issuer: 'https://auth.anaconda.com/api/auth', clientId: ANACONDA_CLIENT_ID },
-  linkedin: { issuer: 'https://www.linkedin.com/oauth', clientId: LINKEDIN_CLIENT_ID },
-  workos: { issuer: 'https://api.workos.com', clientId: WORKOS_CLIENT_ID },
+  anaconda: { issuer: UTS_ANACONDA_ISSUER, clientId: ANACONDA_CLIENT_ID },
+  linkedin: { issuer: UTS_LINKEDIN_ISSUER, clientId: LINKEDIN_CLIENT_ID },
+  workos: { issuer: WORKOS_PROOF_ISSUER, clientId: WORKOS_CLIENT_ID },
 } satisfies Partial<Record<AuthProviderId, { issuer: string; clientId: string | undefined }>>;
 
 const githubPrimarySchema = z.array(
@@ -89,16 +111,13 @@ export function verifiedGitHubPrimary(payload: unknown): string | null {
 }
 
 function readProofEnabled(): boolean {
-  return (
-    process.env.UTS_ACCOUNT_IMPORT_RECORD_PROOF === 'on' &&
-    utsBrowserSessionServingEnvironment() !== null
-  );
+  return webAccountCopyEnabled();
 }
 
 type Receipt = {
   observedAt: string;
   receiptOrder?: string;
-  sourceEnvironment?: 'production' | 'staging' | 'development';
+  sourceEnvironment?: UtsEnvironment;
 };
 const oauthReceipts = new WeakMap<Account, { id: string; result: Promise<Receipt | undefined> }>();
 
@@ -179,7 +198,9 @@ export async function observeUtsAuthMethod(
   account: Account,
   profile: unknown,
   githubEmails: () => Promise<unknown>,
-  receipt: Receipt
+  receipt: Receipt,
+  /** The client that authenticated the callback, when it can differ from the env registration. */
+  clientIdOverride?: string
 ): Promise<UtsAuthMethodObservation | undefined> {
   const provider = method.provider;
   if (
@@ -190,7 +211,10 @@ export async function observeUtsAuthMethod(
   )
     return undefined;
 
-  const registration = registrations[provider];
+  const registration = {
+    ...registrations[provider],
+    ...(clientIdOverride === undefined ? {} : { clientId: clientIdOverride }),
+  };
   const claims = authenticatedClaimSchema.safeParse(profile).data;
   if (account.provider !== provider || !registration.clientId || !claims) return receipt;
   if (
@@ -281,12 +305,12 @@ async function lockProofOwner(tx: DrizzleTransaction, userId: string): Promise<b
     .select({
       blocked_reason: kilocode_users.blocked_reason,
       blocked_at: kilocode_users.blocked_at,
-      deleting: kilocode_users.account_deletion_requested_at,
+      account_deletion_requested_at: kilocode_users.account_deletion_requested_at,
     })
     .from(kilocode_users)
     .where(eq(kilocode_users.id, userId))
-    .for('share');
-  return !!owner && !owner.deleting && !isBlockedAccount(owner);
+    .for('no key update');
+  return !!owner && !hasPendingDeletionRequest(owner) && !isBlockedAccount(owner);
 }
 
 function observationSupersedes(
@@ -372,18 +396,18 @@ async function persistAcceptedProof(
               receiptOrder: observed.receiptOrder,
               sourceEnvironment: observed.sourceEnvironment,
             };
-        const legacyGoogleMailbox =
-          !row.proof &&
-          method.provider === 'google' &&
-          googleEmailIsAuthoritative(
-            mailbox,
-            Boolean(
-              row.hostedDomain &&
-              row.hostedDomain !== hosted_domain_specials.non_workspace_google_account
-            )
-          );
-        const previousMailbox = legacyGoogleMailbox
-          ? mailbox
+        // A proofless legacy row carries the same verified-mailbox credit the
+        // export grants it (`verifiedProviderEmail`): Google-authoritative
+        // addresses and the providers whose writers always verified the
+        // stored address (Anaconda, email). Reconstructing only Google here
+        // missed Anaconda withdrawals, which then skipped the correction,
+        // invalidating-version advance, and read-proxy revocation below.
+        const previousMailbox = !row.proof
+          ? verifiedProviderEmail({
+              provider: method.provider,
+              email: row.email,
+              hosted_domain: row.hostedDomain,
+            })
           : effectiveMethodMailbox(previous, mailbox);
         const currentMailbox = effectiveMethodMailbox(current, mailbox);
         if (
@@ -400,6 +424,36 @@ async function persistAcceptedProof(
             });
           }
           await tx.update(user_auth_provider).set({ uts_import_proof: current }).where(key);
+          const prior = utsAuthMethodProofSchema.safeParse(previous).data;
+          const proofChanged =
+            !previous ||
+            previousMailbox !== currentMailbox ||
+            prior?.issuer !== asserted?.issuer ||
+            prior?.clientId !== asserted?.clientId ||
+            prior?.subject !== asserted?.subject ||
+            prior?.sourceEnvironment !== asserted?.sourceEnvironment ||
+            prior?.googleHostedDomain !== asserted?.googleHostedDomain ||
+            prior?.appleTeamId !== asserted?.appleTeamId ||
+            prior?.workosConnectionId !== asserted?.workosConnectionId ||
+            prior?.workosOrganizationId !== asserted?.workosOrganizationId;
+          if (webAccountCopyEnabled() && proofChanged) {
+            await advanceUserAuthorityVersion(tx, userId, {
+              invalidates: previousMailbox !== null && currentMailbox === null,
+            });
+          }
+          // Mirror UTS's `methodNarrowed` recovery condition across both account-copy and legacy
+          // authority modes (including receipt-only prior proofs where `prior` is undefined).
+          if (webAuthorityEnabled() && proofChanged) {
+            const methodNarrowed =
+              (previousMailbox !== null && previousMailbox !== currentMailbox) ||
+              (asserted?.workosConnectionId !== undefined &&
+                prior?.workosConnectionId !== asserted.workosConnectionId) ||
+              (prior?.workosConnectionId !== undefined &&
+                prior.workosConnectionId !== asserted?.workosConnectionId);
+            if (methodNarrowed) {
+              await revokeInternalReadProxyForSubjects(tx, [userId], 'permission_revoked');
+            }
+          }
         }
       }
     }
@@ -478,7 +532,7 @@ async function advanceHandoff(
 
 async function settleHandoff(id: string, expired = false): Promise<void> {
   // Keep both halves retryable if the joined write fails. Lock user before handoff, as deletion does.
-  await db.transaction(async tx => {
+  const settle = async (tx: DrizzleTransaction) => {
     const [candidate] = await tx
       .select({
         userId: handoffs.user_id,
@@ -546,7 +600,9 @@ async function settleHandoff(id: string, expired = false): Promise<void> {
         })
         .where(eq(handoffs.id, id));
     } else await tx.delete(handoffs).where(eq(handoffs.id, id));
-  });
+  };
+  if (webAccountCopyEnabled()) await withWebAuthorityWriter(settle);
+  else await db.transaction(settle);
 }
 
 export async function settleExpiredUtsAuthHandoffs(): Promise<void> {
@@ -630,6 +686,21 @@ export async function scheduleUtsAuthObservation(
   });
 }
 
+/** Records the proof UTS observed in its own authenticated callback for this exact method. */
+export async function persistUtsSignInProof(
+  tx: DrizzleTransaction,
+  userId: string,
+  method: Method,
+  proof: UtsAuthMethodObservation
+): Promise<void> {
+  if (await lockProofOwner(tx, userId))
+    await persistAcceptedProof(
+      tx,
+      { userId, method, acceptedAt: new Date().toISOString(), enqueue: false },
+      proof
+    );
+}
+
 /** Registers post-response work only once legacy auth has accepted the operation. */
 export async function recordAcceptedUtsAccountImport(
   userId: string,
@@ -684,11 +755,13 @@ export async function recordAcceptedUtsAccountImport(
           : record && typeof observation === 'object'
             ? observation
             : undefined;
-      await db.transaction(async tx => {
+      const persist = async (tx: DrizzleTransaction) => {
         if (!proof || (await lockProofOwner(tx, userId))) {
           await persistAcceptedProof(tx, settlement, proof);
         } else if (enqueue) await enqueueUtsAccountImport(userId, tx);
-      });
+      };
+      if (webAccountCopyEnabled()) await withWebAuthorityWriter(persist);
+      else await db.transaction(persist);
     } catch {
       if (enqueue) await enqueueUtsAccountImport(userId).catch(() => undefined);
       warnExceptInTest('Could not record an accepted Web sign-in for account import');

@@ -1,10 +1,22 @@
 import { randomUUID } from 'node:crypto';
-import { readdirSync } from 'node:fs';
+import { readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
+import { dirname, resolve } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { setTimeout as sleep } from 'node:timers/promises';
+import { parse as parseJsonc } from 'jsonc-parser';
 
 const path = process.env.BENCHMARK_DEPLOY_FIXTURE_DB;
 if (!path) throw new Error('The deployment fixture requires an isolated SQLite path');
+// The deploy script kills its children by signal, and a killed process cannot clean up.
+// Announce liveness so the test can wait for this process, and leave with the parent that
+// spawned it instead of writing into a fixture directory the test is deleting.
+const marker = `${path}.${process.pid}.running`;
+writeFileSync(marker, '');
+process.on('exit', () => rmSync(marker, { force: true }));
+const parent = process.ppid;
+setInterval(() => {
+  if (process.ppid !== parent) process.exit(0);
+}, 20).unref();
 const db = new DatabaseSync(path);
 db.exec('PRAGMA busy_timeout = 5000');
 const args = process.argv.slice(2);
@@ -35,6 +47,16 @@ const assertArguments = () => {
   }
 };
 assertArguments();
+const configErrors = [];
+const config = parseJsonc(readFileSync(flag('--config'), 'utf8'), configErrors, {
+  allowTrailingComma: true,
+});
+const [d1] = config.d1_databases ?? [];
+if (configErrors.length > 0 || typeof d1?.binding !== 'string' || d1.binding.length === 0) {
+  throw new Error('The fixture requires a wrangler config with one D1 binding');
+}
+const d1Binding = d1.binding;
+const migrationsDirectory = resolve(dirname(flag('--config')), d1.migrations_dir ?? 'migrations');
 const liveChunks = () =>
   db
     .prepare(
@@ -47,9 +69,7 @@ const lockHeld = () => {
     .get();
   return Boolean(lock?.token) && lock.lease_until > Date.now();
 };
-const migrationNames = readdirSync(new URL('../../migrations/', import.meta.url)).filter(name =>
-  name.endsWith('.sql')
-);
+const migrationNames = readdirSync(migrationsDirectory).filter(name => name.endsWith('.sql'));
 const pendingMigrations = () => {
   const applied = new Set(
     db
@@ -88,7 +108,7 @@ const pauseAction = checkpoint => {
 
 try {
   if (args.includes('execute')) {
-    if (!args.includes('--remote') || !args.includes('--json') || !args.includes('BENCH_DB')) {
+    if (!args.includes('--remote') || !args.includes('--json') || !args.includes(d1Binding)) {
       throw new Error('Unexpected D1 command flags');
     }
     const sql = flag('--command');
@@ -155,13 +175,42 @@ try {
       }
     }
     if (process.env.BENCHMARK_DEPLOY_FIXTURE_BAD_JSON === kind) output = 'malformed';
-    if (
+    const d1AuthFailures = Number(process.env.BENCHMARK_DEPLOY_FIXTURE_D1_AUTH_FAILURES ?? 0);
+    const d1AuthFailKind = process.env.BENCHMARK_DEPLOY_FIXTURE_D1_AUTH_FAIL_KIND;
+    const d1RetryDelayMs = Number(process.env.BENCHMARK_DEPLOY_FIXTURE_D1_RETRY_DELAY_MS ?? 0);
+    if (d1RetryDelayMs > 0 && count('d1_auth_10000') > 0 && count('d1_retry_delayed') === 0) {
+      event('d1_retry_delayed');
+      await sleep(d1RetryDelayMs);
+    }
+    if (output === 'result' && d1AuthFailures > 0 && count('d1_auth_10000') < d1AuthFailures) {
+      event('d1_auth_10000');
+      output = 'd1_auth_10000';
+    } else if (
+      output === 'result' &&
+      d1AuthFailKind &&
+      kind === d1AuthFailKind &&
+      count('d1_auth_kind_fail') === 0
+    ) {
+      event('d1_auth_kind_fail');
+      output = 'd1_auth_10000';
+    } else if (
       kind === 'applied_migrations' &&
       process.env.BENCHMARK_DEPLOY_FIXTURE_APPLIED_MIGRATIONS === 'fail'
     ) {
       output = 'failure';
     }
-    if (output === 'failure') {
+    if (output === 'd1_auth_10000') {
+      process.stderr.write(
+        JSON.stringify({
+          error: {
+            text: 'A request to the Cloudflare API (/accounts/test/d1/database/test/query) failed.',
+            notes: [{ text: 'Authentication error [code: 10000]' }],
+            code: 10000,
+          },
+        }) + '\n'
+      );
+      process.exitCode = 1;
+    } else if (output === 'failure') {
       process.stderr.write('untrusted-stderr-canary');
       process.exitCode = 1;
     } else if (output === 'malformed') {
@@ -173,7 +222,7 @@ try {
   } else if (args.includes('migrations')) {
     if (
       !args.includes('apply') ||
-      !args.includes('BENCH_DB') ||
+      !args.includes(d1Binding) ||
       !args.includes('--remote') ||
       args.includes('--yes')
     ) {

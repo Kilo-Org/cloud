@@ -211,7 +211,8 @@
         "links": "Mga link",
         "images": "Mga larawan"
       }
-    }
+    },
+    "deleteTitle": "Burahin ang {{label}}?"
   },
   "language": {
     "restarting": "Ini-restart para ilapat ang wika",
@@ -226,15 +227,8 @@
   },
   "login": {
     "welcome": "Maligayang pagdating",
-    "retrySignIn": "Subukang mag-sign in muli",
+    "subtitle": "Mag-sign in upang magpatuloy sa Kilo.",
     "logo": "Logo ng Kilo",
-    "continuingSignIn": "Ipinagpapatuloy ang iyong pag-sign in.",
-    "signInCode": "Ang iyong code sa pag-sign in:",
-    "signInCodeAccessibility": "Code sa pag-sign in: {{code}}",
-    "openSignInPageInBrowser": "Buksan ang pahina ng pag-sign in sa browser",
-    "copySignInLink": "Kopyahin ang link sa pag-sign in",
-    "cancelSignIn": "Kanselahin ang pag-sign in",
-    "startingSignIn": "Sinisimulan ang pag-sign in…",
     "organizationUsesSso": "Gumagamit ng single sign-on ang iyong organisasyon.",
     "continueWithSso": "Magpatuloy gamit ang SSO",
     "useDifferentEmail": "Gumamit ng ibang email",
@@ -248,25 +242,20 @@
     "codeArrivalHint": "Kung maaaring gamitin ang address na ito, darating ang code sa loob ng isang minuto.",
     "verifyCode": "Patunayan ang code",
     "resendCode": "Ipadala muli ang code",
-    "termsPrefix": "Sa pagpapatuloy, sumasang-ayon ka sa aming ",
-    "termsInSentence": "Mga tuntunin ng serbisyo",
-    "terms": "Mga tuntunin",
-    "termsConnector": " at ",
-    "termsSuffix": ".",
     "moreSignInOptions": "Higit pang mga opsyon sa pag-sign in",
     "passkeyCancelled": "Kinansela ang pag-sign in gamit ang passkey. Subukan muli.",
     "passkeyNotFound": "Walang naka-save na passkey para sa device na ito. Mag-sign in gamit ang Apple, Google, o ang iyong email sa halip.",
     "passkeyUnsupported": "Hindi available ang mga passkey sa device na ito. Mag-sign in gamit ang Apple, Google, o ang iyong email sa halip.",
-    "passkeyFailed": "Hindi makapag-sign in gamit ang passkey. Subukan muli.",
+    "passkeyFailed": "Hindi makapag-sign in gamit ang passkey na iyon. Mag-sign in gamit ang Apple, Google, o ang iyong email sa halip.",
     "couldNotCompleteSignIn": "Hindi makumpleto ang pag-sign in. Pakisubukang muli.",
     "sessionEnded": "Natapos na ang sesyon mo. Mag-sign in muli.",
     "signInCodeExpired": "Nag-expire na ang code mo sa pag-sign in. Pakisubukang muli.",
     "accessDenied": "Tinanggihan ang pag-access.",
     "codeSent": "Naipadala ang code",
-    "accountCreated": "Nagawa ang account. Maligayang pagdating sa Kilo.",
     "pleaseEnterEmail": "Pakilagay ang iyong email address.",
     "signInCodeField": "Code sa pag-sign in",
-    "or": "o"
+    "or": "o",
+    "termsLeadIn": "Sa pagpapatuloy, sumasang-ayon ka sa:"
   },
   "pendingLink": {
     "description": "May account na gumagamit ng {{email}}. Mag-sign in gamit ang isa sa mga paraan nito para maidagdag ang {{provider}}.",
@@ -274,14 +263,7 @@
     "continueInBrowser": "Magpatuloy sa browser",
     "startAgain": "Magsimulang muli",
     "expired": "Nag-expire na ang kahilingang ito na idagdag ang {{provider}}.",
-    "noMethods": "Walang ibang paraan ng pag-sign in ang account na ito, kaya hindi maidaragdag ang {{provider}}.",
-    "linked": "Naidagdag ang {{provider}} sa iyong account.",
-    "failedExpired": "Hindi naidagdag ang {{provider}} dahil nag-expire ang kahilingan.",
-    "failedWrongAccount": "Hindi naidagdag ang {{provider}} dahil nag-sign in ka sa ibang account.",
-    "failedAccountAlreadyLinked": "Hindi naidagdag ang {{provider}} dahil naka-link na ito sa ibang account.",
-    "failedProviderAlreadyLinked": "Hindi naidagdag ang {{provider}} dahil may ibang {{provider}} sign-in na ang iyong account.",
-    "failedLinking": "Hindi maidagdag ang {{provider}} sa iyong account.",
-    "notAdded": "Naka-sign in ka na. Hindi naidagdag ang {{provider}} sa iyong account."
+    "noMethods": "Walang ibang paraan ng pag-sign in ang account na ito, kaya hindi maidaragdag ang {{provider}}."
   },
   "profile": {
     "creditHistorySubtitle": "Mga pagbili, resibo, at aktibidad ng credit",
@@ -385,13 +367,6 @@
     },
     "signInMethods": {
       "title": "Mga paraan ng pag-sign in",
-      "unlink": "I-unlink",
-      "unlinkProvider": "I-unlink ang {{provider}}",
-      "unlinkTitle": "I-unlink ang {{provider}}?",
-      "unlinkMessage": "Hindi ka na makakapag-sign in gamit ang {{provider}}. Hindi magbabago ang iba mong paraan ng pag-sign in.",
-      "unlinked": "Na-unlink ang {{provider}}",
-      "lastMethod": "Hindi mo maaaring i-unlink ang tanging paraan mo ng pag-sign in. Mag-link muna ng ibang paraan.",
-      "notLinked": "Hindi na naka-link ang {{provider}} sa account mo.",
       "linkAnother": "Mag-link ng ibang provider",
       "linkAnotherSubtitle": "Bubuksan ang page ng mga nakakonektang akawnt sa kilo.ai",
       "emptyTitle": "Walang paraan ng pag-sign in",
@@ -439,7 +414,6 @@
       "testIncomplete": "Inihinto ng provider ang pagsubok bago ito matapos. Subukan muli.",
       "testUnsupportedProvider": "Hindi na sinusuportahan ang provider na ito. Alisin ang key.",
       "testUnreadableKey": "Hindi mabasa ang nakaimbak na key. Subukan muli mamaya.",
-      "testDeprecatedProvider": "Lipas na ang provider na ito, kaya hindi na masusubukan ang key nito.",
       "keyManagedByCodingPlan": "Pinamamahalaan ng coding plan ang key ng provider na ito, at ang key ay hindi mababago. Kanselahin ang coding plan para makapagdagdag ka ng sarili mong key.",
       "providerUnavailable": "Hindi pa available ang provider na ito, kaya hindi ka pa makakapagdagdag ng key para dito.",
       "testFailed": "Bigo ang pagsubok ng key. Subukan muli.",
@@ -456,7 +430,6 @@
       "privateKeyBlockRequired": "I-paste ang buong key block, mula sa linyang BEGIN hanggang sa linyang END.",
       "privateKeyEncrypted": "Protektado ng passphrase ang key block na ito. I-paste ang service account key na walang passphrase.",
       "names": {
-        "codestral": "Codestral na luma lamang",
         "openai": "OpenAI API",
         "openaiChatgpt": "OpenAI (Mag-sign in gamit ang ChatGPT)",
         "xiaomi": "Xiaomi (bayad sa bawat paggamit)",
@@ -468,7 +441,17 @@
       "mappingGatewayModel": "Gateway model slug",
       "mappingCustomModel": "Deployment name",
       "addMapping": "Magdagdag ng mapping",
-      "removeMapping": "Alisin ang mapping {{number}}"
+      "removeMapping": "Alisin ang mapping {{number}}",
+      "kiloCreditsFallback": {
+        "title": "Mag-fallback sa mga kredito ng Kilo",
+        "descriptionEnabled": "Ang mga request na hindi mapagsilbihan ng mga BYOK key ng organisasyon, ng mga koneksyon sa ChatGPT ng mga miyembro, o ng link ng Claude (naabot ang rate limit, naubos ang quota, o may error) ay magpapatuloy sa sariling mga provider ng Kilo at sisingilin sa mga kredito ng Kilo ng organisasyon.",
+        "descriptionDisabled": "Ang mga request na hindi mapagsilbihan ng mga BYOK key ng organisasyon, ng mga koneksyon sa ChatGPT ng mga miyembro, o ng link ng Claude (naabot ang rate limit, naubos ang quota, o may error) ay magkakaroon na lang ng error. Hindi kailanman gagamitin ang mga kredito ng Kilo ng organisasyon para sa mga ito.",
+        "scopeNote": "Ang mga request para sa mga model na walang BYOK route, o na ang mga key at koneksyon ay naka-disconnect o naka-off lahat, ay laging gumagamit ng mga kredito ng Kilo. Ang mga auto model ay laging nag-fa-fallback sa mga kredito ng Kilo.",
+        "readOnly": "Mga may-ari at admin lang ng organisasyon ang makapagbabago ng setting na ito.",
+        "loadFailed": "Hindi ma-load ang setting na ito.",
+        "personalDescriptionEnabled": "Ang mga request na hindi kayang ihatid ng iyong mga BYOK key, koneksyon sa ChatGPT, o link sa Claude (na-rate limit, naubusan ng quota, o nabigo) ay magpapatuloy sa sariling mga provider ng Kilo at sisingilin sa iyong Kilo credits.",
+        "personalDescriptionDisabled": "Ang mga request na hindi kayang ihatid ng iyong mga BYOK key, koneksyon sa ChatGPT, o link sa Claude (na-rate limit, naubusan ng quota, o nabigo) ay magbabigo na may error sa halip. Hindi kailanman gagamitin ang iyong Kilo credits para sa mga ito."
+      }
     },
     "dataExport": {
       "title": "Ang iyong data",
@@ -571,6 +554,10 @@
       "chat": "usapan",
       "notifications": "mga abiso",
       "integrations": "mga integration"
+    },
+    "personalAccessTokens": {
+      "title": "Mga personal na access token",
+      "rowSubtitle": "Binubuksan ang pahina ng mga personal na access token sa kilo.ai"
     }
   },
   "preferences": {
@@ -842,7 +829,7 @@
       "replyForbidden": "Wala kang pahintulot na sumagot sa pull request na ito.",
       "addCommentCta": "Magkomento sa pull request na ito",
       "fixWithKilo": "Ayusin gamit ang Kilo",
-      "fixWithKiloPrompt": "Pakisagawa ang sumusunod na komento sa pull request: {{link}}",
+      "fixWithKiloPrompt": "Pakitugunan ang sumusunod na komento sa pull request: {{link}}",
       "commentBadRequest": "Hindi ma-post ang komentong ito. Maaaring nagbago ang pull request.",
       "commentForbidden": "Wala kang pahintulot na magkomento sa pull request na ito.",
       "moderation": {
@@ -1241,6 +1228,7 @@
       "replied": "Naipadala ang sagot",
       "empty": "Maglagay ng sagot at pagkatapos ay ipadala ito.",
       "failed": "Hindi nasagot. I-tap muli para subukang muli.",
+      "locked": "Buksan ang Kilo para i-unlock at sagutin.",
       "unavailable": "Hindi na naghihintay ang kahilingang ito."
     }
   },
@@ -1310,7 +1298,7 @@
       "manageAccess": "Pamahalaan ang access",
       "bitbucketNoRepositoriesDescription": "Walang magagamit na repository sa workspace na ito sa Bitbucket.",
       "gitlabNoRepositoriesDescription": "Maaaring kailangan mong magbigay ng access sa mas maraming grupo o proyekto sa GitLab.",
-      "githubNoRepositoriesDescription": "Suriin kung may access ang Kilo GitHub App sa mga imbakan ng code, saka i-refresh.",
+      "githubNoRepositoriesDescription": "Suriin kung may access ang Kilo GitHub App sa mga repositoryo, saka i-refresh.",
       "installGithubApp": "I-install ang GitHub app sa mga repository",
       "installGithubAppDescription": "Bigyan ang Kilo GitHub App ng access sa mga repository na gusto mong suriin.",
       "repositoryAccess": "access sa repository",
@@ -1411,7 +1399,7 @@
         "superseded": "Naroon na"
       },
       "noProposalsDescription": "Lalabas dito ang mga mungkahi mula sa memorya ng pagsusuri kapag nasuri na ng Kilo ang mga tugon ng tagapangalaga ng code.",
-      "changeRequestInProgress": "Bukas nang nagbubukas ang Kilo ng pull request para sa mungkahing ito. Subukan ulit sa ilang sandali.",
+      "changeRequestInProgress": "Nagbubukas na ang Kilo ng pull request para sa mungkahing ito. Subukan muli sa ilang sandali.",
       "changeRequestNotActionable": "Hindi na maaapruba ang mungkahing ito. Isara ito at i-refresh ang listahan.",
       "changeRequestNoGitHubAccess": "Walang koneksyon sa GitHub na may access sa repositoryong ito. I-reconnect ang GitHub na may access dito, pagkatapos ay subukan ulit.",
       "changeRequestMissingPermissions": "Hindi makapagbukas ng pull request ang GitHub App ng Kilo sa repositoryong ito. Kailangang bigyan ng may-ari ng repositoryo ang app ng write access sa contents at pull requests, pagkatapos ay subukan ulit.",
@@ -1445,7 +1433,7 @@
       "startNotFound": "Hindi mabasa ang {{requestNoun}} na iyan mula sa {{provider}}. Pakisuri ang URL at kung naa-access ang repositoryo.",
       "startRateLimited": "Naglilimita ng mga request ang {{provider}} sa ngayon. Subukan ulit pagkalipas ng ilang minuto.",
       "startNotAllowed": "Wala kang access upang simulan ang pagsusuri ng {{requestNoun}} na iyan. Pakisuri ang iyong mga pahintulot at ang plano ng iyong organisasyon.",
-      "startProviderNeedsAttention": "Kailangan ng manu-manong pagsusuri ang karaniwang koneksyon sa {{provider}}. Ikonekta ito at subukan muli.",
+      "startProviderNeedsAttention": "Ang manu-manong pagsusuri ay nangangailangan ng karaniwang koneksyon sa {{provider}}. Ikonekta ito at subukan muli.",
       "startAlreadyRunning": "Tumatakbo na ang pagsusuri ng {{requestNoun}} na iyan.",
       "startRejected": "Hindi masusuri ang {{requestNoun}} na iyan. Tiyaking bukas ito, hindi draft, at tama ang URL.",
       "startProviderUnavailable": "Hindi maabot ang {{provider}} para basahin ang {{requestNoun}} na iyan. Subukan muli.",
@@ -2016,7 +2004,6 @@
     },
     "scopeEntry": {
       "connectDescription": "I-install ang Kilo GitHub App para awtomatikong i-sync ang mga alerto ng Dependabot at pamahalaan ang mga natukoy na isyu sa seguridad sa iyong mga repository.",
-      "connectOwnerOnly": "Sabihan ang isang may-ari ng organisasyon o admin para ikonekta ang {{platform}}.",
       "connectTitle": "Ikonekta ang GitHub para magsimula",
       "couldNotLoad": "Hindi ma-load ang Ahente sa seguridad.",
       "installApp": "I-install ang GitHub App",
@@ -2172,7 +2159,7 @@
       "noMatches": "Walang session na tugma",
       "tryDifferentSearch": "Subukang maghanap gamit ang ibang salita.",
       "tryAdjustFilters": "Subukang baguhin o alisin ang mga filter mo.",
-      "couldNotSearch": "Hindi mahanap ang mga session.",
+      "couldNotSearch": "Hindi ma-search ang mga session.",
       "completedWillAppear": "Lalabas dito ang mga natapos na session.",
       "noPastSessions": "Walang nakaraang session",
       "pastSessions": "Mga nakaraang session",
@@ -2253,12 +2240,12 @@
       "scrollToBottom": "I-scroll sa ibaba",
       "emptyTitle": "Wala pang mensahe",
       "emptyReadOnlyTitle": "Walang mensahe ang sesyong ito",
-      "cloningSession": "Kinokopya ang sesyon",
+      "cloningSession": "Kino-clone ang sesyon",
       "couldNotLoadThisSession": "Hindi ma-load ang sesyong ito.",
       "historyTooLarge": "Sobrang laki ng transkrip ng sesyong ito para i-load.",
       "historyUnavailable": "Hindi mabasa ang transkrip ng sesyong ito.",
       "historyTemporarilyUnavailable": "Pansamantalang hindi available ang transkrip ng sesyong ito.",
-      "cloneFailedRetry": "Hindi makopya ang sesyong ito. Subukang muli.",
+      "cloneFailedRetry": "Hindi ma-clone ang sesyong ito. Subukang muli.",
       "notEnoughCredits": "Kulang ang kredito para sa kahilingang ito. Magdagdag ng kredito at subukang muli.",
       "previousTaskFinishing": "Tinatapos pa ang naunang gawain. Maghintay sandali.",
       "serviceUnavailable": "Hindi magamit ang serbisyo ngayon. Subukang muli.",
@@ -2300,7 +2287,7 @@
       "resume": "Ipagpatuloy ang layunin",
       "editPlaceholder": "Ilarawan ang layunin",
       "removeConfirmTitle": "Alisin ang layunin?",
-      "removeConfirmMessage": "Kinaklaro ng CLI ang layunin ng session na ito.",
+      "removeConfirmMessage": "Inaalis ng CLI ang layunin ng sesyong ito.",
       "updateFailed": "Hindi na-update ang layunin.",
       "sectionAccessibility": "{{status}}. Layunin: {{text}}",
       "collapse": "Itago ang layunin",
@@ -2308,8 +2295,8 @@
     },
     "tasks": {
       "progress": "{{completed}}/{{total}}",
-      "progressAccessibility": "Layunin, {{completed}} sa {{total}} ang natapos",
-      "rowAccessibility": "Layunin, {{completed}} sa {{total}} ang natapos. Kasalukuyang layunin: {{task}}"
+      "progressAccessibility": "Mga gawain, {{completed}} sa {{total}} ang natapos",
+      "rowAccessibility": "Mga gawain, {{completed}} sa {{total}} ang natapos. Kasalukuyang gawain: {{task}}"
     },
     "newSession": {
       "recentlyUsed": "Mga ginamit kamakailan",
@@ -2355,7 +2342,7 @@
       "enterPromptToStart": "Magdagdag ng prompt para magsimula.",
       "enterPromptOrFileToStart": "Magdagdag ng prompt o file para magsimula.",
       "profileLoadingToStart": "Nilo-load pa ang propayl. Maghintay sandali at subukan ulit.",
-      "attachmentUploadingToStart": "Nilo-load pa ang isang kalakip. Alisin ito para magsimula nang wala ito.",
+      "attachmentUploadingToStart": "Ina-upload pa ang isang kalakip. Alisin ito para magsimula nang wala ito.",
       "modelMissingToStart": "Pumili ng modelo para magsimula.",
       "staleRepositoryToStart": "Hindi na available ang napiling imbakan ng code. Pumili ulit ng imbakan ng code para magsimula.",
       "promptPlaceholder": "Ano ang gusto mong gawin?",
@@ -2390,9 +2377,6 @@
       "saveAsProfile": "I-save bilang profile",
       "saveProfileDescription": "I-save ang kasalukuyang mga variable ng kapaligiran at mga utos sa pag-setup bilang isang reusable na profile.",
       "profileSaved": "Na-save ang profile na \"{{name}}\".",
-      "organizationProfiles": "Mga Profile ng Organisasyon",
-      "personalProfiles": "Mga Personal na Profile",
-      "yourProfiles": "Iyong mga Profile",
       "nameTooLong": "Masyadong mahaba ang pangalan ng profile",
       "descriptionTooLong": "Masyadong mahaba ang paglalarawan",
       "secretsEncrypted": "Ang mga lihim ay naka-encrypt bago imbakan.",
@@ -2765,7 +2749,7 @@
     "permissionCard": {
       "title": "Kailangan ng pahintulot",
       "allowQuestion": "Payagan ang {{permission}}?",
-      "subjectExternalDirectory": "direktoryo sa labas ng proyekto",
+      "subjectExternalDirectory": "pag-access sa direktoryo sa labas ng proyekto",
       "subjectDoomLoop": "paulit-ulit na tawag sa tool",
       "subjectAgentManager": "pamamahala ng mga sub-ahente",
       "subjectSandboxEscalation": "pagpapatakbo sa labas ng sandbox",
@@ -2977,7 +2961,7 @@
       "exitSession": "Lumabas sa sesyon",
       "clearSession": "Tapusin ang sesyong ito at magsimula ng bago",
       "compactDescription": "i-compact ang konteksto ng kasalukuyang sesyon",
-      "goalDescription": "Magpatuloy sa paggawa tungo sa layunin ng sesyon. /goal <objective> o pause, resume, clear",
+      "goalDescription": "Magpatuloy sa paggawa tungo sa layunin ng sesyon. /goal <objective> o pause, resume, clear. Maaaring maghintay ang isang layunin sa naka-iskedyul na wakeup, cron task, o background process: pansamantalang pinapahinto ng paghihintay ang layunin hanggang mag-trigger ito at kusang magpapatuloy ang layunin; kinakansela ng /goal pause at /goal clear ang mga naka-set na timer nito. Kung ang layunin ay maghintay para sa isang deploy, build, o CI job, i-iskedyul agad ang paghihintay na iyon; huwag munang siyasatin ang repositoryo.",
       "initDescription": "gabay na pag-set up ng AGENTS.md",
       "resumeClaudeDescription": "i-import ang transkript ng sesyon sa Claude Code",
       "resumeCodexDescription": "i-import ang transkript ng sesyon sa OpenAI Codex",
@@ -3053,7 +3037,12 @@
       "discardReviewTitle": "Itapon ang review na ito?",
       "discardReviewMessage": "Mawawala ang iyong mga komento.",
       "readOnlyReason": "Walang Cloud Agent ang session na ito, kaya naka-off ang mga komento sa review.",
-      "noAgentModelReason": "Walang agent at model ang session na ito para tumanggap ng review."
+      "noAgentModelReason": "Walang agent at model ang session na ito para tumanggap ng review.",
+      "commentVerifying": "Sinusuri ang komentong ito laban sa pinakabagong diff…",
+      "commentUnapplied": "Hindi na tumutugma ang komentong ito sa pinakabagong diff. Alisin o i-update ito bago ipadala.",
+      "commentUnverified": "Hindi masuri ang komentong ito laban sa pinakabagong diff.",
+      "commentsNotApplied": "Alisin o i-update ang mga komentong hindi na tumutugma sa pinakabagong diff bago ipadala.",
+      "commentsUnverified": "Hindi masuri ang lahat ng komento laban sa pinakabagong diff. Subukang muli bago ipadala."
     },
     "autoApprove": {
       "title": "Auto-apruba",
@@ -3099,6 +3088,9 @@
       "condensedLabel": "{{itemCount}} item; {{last}}",
       "condensedLabel_one": "{{itemCount}} item; {{last}}",
       "condensedLabel_other": "{{itemCount}} item; {{last}}"
+    },
+    "childSessionCallback": {
+      "resultTruncated": "Pinaikli ang resulta."
     }
   },
   "bootstrap": {
@@ -3209,7 +3201,7 @@
     "busy": "Kasalukuyang ginagamit ang pagdikta. Subukang muli.",
     "stopped": "Huminto ang pagdikta. I-tap ang mikropono para subukang muli.",
     "unavailableDevice": "Hindi magagamit ang pagdikta sa device na ito.",
-    "unavailableLanguage": "Hindi magagamit ang pagdikta sa wikang nakatakda sa device na ito.",
+    "unavailableLanguage": "Hindi magagamit ang pagdikta para sa wikang ito ng device. I-install ang mga offline na speech file nito o gumamit ng ibang wika ng app.",
     "languageNotInstalledTitle": "Hindi pa handa ang pagdikta para sa {{language}}",
     "languageNotInstalledMessage": "Hindi pa naka-install ang mga offline na speech file para sa {{language}}, at nakasara ang online transcription. Ida-download ang mga file o buksan muli ang online transcription para magamit ang voice input.",
     "downloadOfflineModel": "I-download",
@@ -3314,7 +3306,8 @@
     "couldNotConnectToPlay": "Hindi makakonekta sa Google Play. Suriin ang iyong koneksyon at subukan muli.",
     "productsUnavailablePlay": "Hindi available ang mga product sa Google Play",
     "purchaseDifferentAccountPlay": "Hindi naka-link ang pagbiling ito sa Google Play sa iyong Kilo account. Mag-sign in sa Google account na ginamit sa pagbili, pagkatapos subukan muli.",
-    "purchaseMissingPurchaseToken": "Hindi kasama ang purchase token sa pagbili sa Google Play."
+    "purchaseMissingPurchaseToken": "Hindi kasama ang purchase token sa pagbili sa Google Play.",
+    "shareReferral": "Ibahagi ang referral"
   },
   "consent": {
     "kilo": "Kilo",
@@ -3346,11 +3339,9 @@
     "aiProvidersTitle": "Mga tagapagbigay ng modelo ng AI",
     "gatewayTitle": "Kilo Gateway (ang aming backend)",
     "crashReportingTitle": "Pag-uulat ng pag-crash",
-    "crashReportingNote": "Walang kuha ng screen sa mga ulat ng pag-crash maliban kung pinagana ang opsyonal na pagbabahagi (tingnan sa ibaba). Hindi namin kailanman kinukuha ang pagkakaayos ng mga elemento ng iyong screen.",
+    "crashReportingNote": "Hindi kailanman kasama sa mga ulat ng pag-crash ang mga kuha ng screen o ang pagkakaayos ng mga elemento ng iyong screen.",
     "productAnalyticsTitle": "Pagsusuri sa paggamit ng produkto",
     "productAnalyticsNote": "Walang nilalaman ng prompt o pag-uusap na ipinapadala para sa pagsusuri sa paggamit ng produkto.",
-    "errorScreenshotsTitle": "Mga kuha ng screen kapag may error at muling pag-play ng sesyon",
-    "errorScreenshotsNote": "Tinatakpan ang teksto at mga larawan sa iyong device bago magpadala ng anuman.",
     "installAttributionTitle": "Pagtukoy sa pinagmulan ng pag-install",
     "voiceTranscriptionTitle": "Pagsasalin ng boses sa teksto",
     "retentionPrefix": "Ang buong detalye ng mga tagal ng pag-iimbak, mga karapatan mo, at impormasyon sa pakikipag-ugnayan ay nasa",
@@ -3388,12 +3379,6 @@
     "productAnalyticsWhat": "Mga aktibidad sa app (pagbubukas, mga screen na tiningnan, paggamit ng mga tampok), uri ng device, bersyon ng app.",
     "productAnalyticsWhy": "Para masukat ang pagganap ng app at maunawaan kung paano ginagamit ang mga tampok.",
     "productAnalyticsWho": "PostHog.",
-    "errorScreenshotsWhat": "Mga kuha ng screen kapag may error at mga rekording ng ilang sesyon bilang sample, na may nakatakip sa teksto at mga larawan.",
-    "errorScreenshotsWhy": "Para makita ang ipinakita ng app nang magkaroon ng problema.",
-    "performanceProfilingTitle": "Pag-profile ng performance",
-    "performanceProfilingWhat": "Mga CPU profile mula sa maliit na sample ng mga sesyon, kasama ang mga pangalan ng function at call stacks.",
-    "performanceProfilingWhy": "Hanapin at ayusin ang code na nagpapabagal sa app.",
-    "performanceProfilingNote": "Ang mga profile ay kumukuha ng mga pangalan ng function at call stacks, hindi kailanman ang iyong mga prompt o nilalaman ng pag-uusap.",
     "installAttributionWhat": "Pinagmulan ng pag-install at mga pantukoy ng kampanya.",
     "installAttributionWhy": "Para maunawaan kung saan nanggagaling ang mga bagong gumagamit.",
     "installAttributionWho": "AppsFlyer.",
@@ -3555,7 +3540,7 @@
         "dataCollection": {
           "allowed": "Pinapayagan",
           "denied": "Hindi pinapayagan",
-          "followSetting": "Sumusunod sa setting ng extension"
+          "followSetting": "Default ng Kilo"
         },
         "region": {
           "us": "$t(organizationModelAccess.region.us)",
@@ -3643,7 +3628,7 @@
       "organizationUnavailable": "Hindi ma-access ang organisasyon.",
       "selectDescriptionWithOrganizations": "Kasapi ka ng isa o higit pang organisasyon. Piliin ang account na dapat gamitin ng screen na ito.",
       "selectOrganization": "Pumili ng organisasyon",
-      "unavailableDescription": "Hindi na ma-access ang organisasyong ito. Pumili ng isa mula sa iyong profile para magpatuloy.",
+      "unavailableDescription": "Hindi na ma-access ang organisasyong ito. Pumili ng ibang account mula sa account picker para magpatuloy.",
       "unavailableSessionsDescription": "Hindi na ma-access ang organisasyong ito. Hindi ma-load ang mga session nito.",
       "accessDeniedDescription": "Hilingin sa isang may-ari o admin ng organisasyon na bigyan ka ng pag-access."
     },
@@ -3688,7 +3673,8 @@
       "alreadyMember": "Miembro na ng organisasyong ito ang taong ito.",
       "seatsFull": "Ginagamit na ang lahat ng seat ({{used}}/{{total}}). Hilingin sa isang may-ari ng organisasyon na magdagdag ng mga seat bago mag-imbita ng mas maraming miyembro.",
       "seatsFullCanInviteBilling": "Ginagamit na ang lahat ng seat ({{used}}/{{total}}). Maaari ka pa ring mag-imbita ng mga tagapamahala ng pagsingil, na hindi gumagamit ng seat.",
-      "noSeatsAvailable": "Ginagamit na ang lahat ng seat. Hilingin sa isang may-ari ng organisasyon na magdagdag ng mga seat bago mag-imbita ng mas maraming miyembro."
+      "noSeatsAvailable": "Ginagamit na ang lahat ng seat. Hilingin sa isang may-ari ng organisasyon na magdagdag ng mga seat bago mag-imbita ng mas maraming miyembro.",
+      "oneTimeLinkNote": "Ibahagi o kopyahin ang link ng imbitasyong ito bago isara."
     },
     "invoices": {
       "downloadA11y": "I-download ang talaan ng singil {{number}}, {{amount}}, {{date}}, {{status}}",
@@ -3716,7 +3702,7 @@
       "title": "Babala sa mababang balanse",
       "emailsInvalid": "Isa o higit pang email address ang hindi wasto.",
       "emailsRequired": "Maglagay ng kahit isang email address.",
-      "saveEmailsError": "May mga email address na hindi natanggap. Suriin ang mga ito at subukang muli.",
+      "saveEmailsError": "May mga email address na hindi tinanggap. Suriin ang mga ito at subukang muli.",
       "saveError": "Hindi nai-save ang babala sa mababang balanse.",
       "thresholdPlaceholder": "Maglagay ng halaga",
       "thresholdError": "Maglagay ng halagang mas malaki sa 0."
@@ -3764,7 +3750,8 @@
       "ownerAuthority": "Ang may-ari lamang ng organisasyon ang maaaring mamahala ng mga may-ari.",
       "ownRoleChange": "Hindi mo maaaring baguhin ang iyong sariling tungkulin.",
       "inviteExpired": "Nag-expire na ang imbitasyong ito.",
-      "inviteAccepted": "Tinanggap na ang imbitasyong ito."
+      "inviteAccepted": "Tinanggap na ang imbitasyong ito.",
+      "childTeamsSummary": "Mga child team: {{teams}}"
     },
     "settingsOnWeb": {
       "title": "Mga setting ng organisasyon sa web",
@@ -3879,10 +3866,19 @@
       "processingBlocked": "Naharang ang pagproseso",
       "processingNeedsReview": "Kailangang suriin ang pagproseso",
       "retryHint": "Muling sinusubukang i-load ang status ng Kilo Pass."
+    },
+    "memberChildOrgs": {
+      "description": "Italaga ang parent member na ito sa mga child team.",
+      "emptyDescription": "Wala pang child team ang organisasyong ito.",
+      "emptyTitle": "Walang child team",
+      "permissionDenied": "Ang may-ari, admin o tagapamahala ng pagsingil lang ng organisasyon ang puwedeng pamahalaan ang mga child team.",
+      "roleInChildTeam": "{{role}} sa child team",
+      "title": "Mga child team"
     }
   },
   "authErrors": {
     "differentOauth": "May account nang gumagamit ng email na ito sa ibang paraan ng pag-sign in. Subukan ang ibang paraan o gamitin ang '$t(login.moreSignInOptions)'.",
+    "emailUnverified": "Para matapos ang paglipat ng account mo, kumpirmahin ang email address nito sa pamamagitan ng pag-sign in gamit ang email o sa browser mo.",
     "ssoError": "Nangangailangan ng SSO ang iyong organisasyon. Gamitin ang '$t(login.moreSignInOptions)'.",
     "blocked": "Na-block ang account na ito. Makipag-ugnayan sa support team.",
     "signupRateLimited": "Masyado nang maraming pagsubok. Pakisubukan muli mamaya.",
@@ -3900,13 +3896,12 @@
     "admissionRequired": "Hindi ma-verify ang iyong device. Gamitin ang '$t(login.moreSignInOptions)' para mag-sign in sa ibang device o sa pamamagitan ng web.",
     "default": "Nagkaroon ng problema. Pakisubukan muli.",
     "retryableAdmission": "Hindi mapatunayan ang device na ito. Subukan muli.",
-    "startSignInFailed": "Hindi masimulan ang pag-sign in. Pakisubukan muli.",
     "couldNotOpenBrowser": "Hindi mabuksan ang browser. Pakisubukan muli.",
     "signInTimedOut": "Naubos ang oras para sa pag-sign in. Pakisubukan muli.",
-    "networkError": "May problema sa network. Pakisubukan muli.",
-    "accessDeniedByUser": "Tinanggihan ng user ang access.",
-    "codeExpired": "Wala nang bisa ang code.",
-    "tooManySignInAttempts": "Masyadong maraming pagtatangkang mag-sign in. Pakihintay at subukan muli."
+    "tooManySignInAttempts": "Masyadong maraming pagtatangkang mag-sign in. Pakihintay at subukan muli.",
+    "emailLinkSent": "Nagpadala kami ng link para sa pag-sign in sa iyong email. Buksan ito para mag-sign in, o gamitin ang '$t(login.moreSignInOptions)'.",
+    "emailCodesStopped": "Pansamantalang hindi available ang mga code para sa pag-sign in para sa email na ito. Gamitin ang link para sa pag-sign in sa iyong inbox o ang '$t(login.moreSignInOptions)'.",
+    "grantLimit": "Masyadong maraming aktibong pag-sign in. Mag-sign out sa isang device sa app.kilo.ai/account/sessions at subukan muli pagkalipas ng humigit-kumulang 20 minuto."
   },
   "models": {
     "auto": {
@@ -3915,7 +3910,7 @@
       "efficient": "Awtomatikong Mabisa",
       "small": "Awtomatikong Maliit",
       "free": "Awtomatikong Libre",
-      "organization": "Awtomatikong Organisasyon"
+      "organization": "Awtomatiko ng Organisasyon"
     },
     "dataCollected": "Kinokolekta ang datos",
     "free": "Libre",
@@ -3934,7 +3929,7 @@
     "title": "Mga pinagkakatiwalaang host",
     "subtitle": "Mga host na pinapayagan mong buksan nang hindi na nagtatanong",
     "emptyTitle": "Walang pinagkakatiwalaang host",
-    "emptyDescription": "Kapag pinagkakatiwalaan mo ang host ng isang link, bubuksan ito nang hindi na nagtatanong.",
+    "emptyDescription": "Kapag pinagkakatiwalaan mo ang host ng isang link o host ng larawan, bubuksan ito nang hindi na nagtatanong.",
     "imagesSectionTitle": "Mga pinagkakatiwalaang host ng larawan",
     "imagesSectionDescription": "Naglo-load ang mga larawan mula sa mga host na ito nang hindi na nagtatanong.",
     "imagesSectionEmpty": "Walang pinagkakatiwalaang host ng larawan",
@@ -3962,11 +3957,11 @@
     "finished": "Natapos",
     "followFailed": "Hindi masubaybayan ang sesyon na ito.",
     "approveFailed": "Hindi maaprubahan. I-tap ang $t(common.approve) para subukang muli.",
-    "checked": "Nakumpirma",
+    "checked": "Sinuri",
     "lastKnown": "Huling nalaman",
     "awaitingUpdate": "Naghihintay ng update",
     "nextRun": "Susunod na pagpapatakbo",
-    "wasDue": "Inasahan",
+    "wasDue": "Dapat tumakbo noong",
     "waitingForYou": "Hinihintay ka",
     "nextScheduled": "Susunod na naka-iskedyul",
     "answerNeeded": "Kailangan ng sagot",
@@ -3992,12 +3987,12 @@
       "idle_other": "{{displayCount}} Walang ginagawa"
     },
     "footer": {
-      "checked": "Nakumpirma {{time}}",
+      "checked": "Sinuri {{time}}",
       "lastKnown": "Huling nalaman · {{time}}"
     },
     "wake": {
       "nextRun": "Susunod na pagpapatakbo {{time}}",
-      "wasDue": "Inasahan {{time}}"
+      "wasDue": "Dapat tumakbo noong {{time}}"
     },
     "step": {
       "editing": "Nag-e-edit",
@@ -4223,7 +4218,7 @@
       "switchConfirm": "Lumipat ng sistema",
       "deleteTitle": "Burahin ang sistemang ito ng chat?",
       "deleteMessage": "Burahin ang {{name}} at ang mga nakaimbak nitong kredensyal? Kakailanganin ng mga chat na gumagamit ng sistemang ito ng bagong sistema bago makapagpatuloy.",
-      "completionTokenFieldHelp": "Patlang para sa token ng sagot: gamitin ang max_completion_tokens para sa mga makabagong API, o ang max_tokens kung kailangan ng iyong dulo ng koneksyon ang lumang patlang."
+      "completionTokenFieldHelp": "Patlang para sa token ng sagot: gamitin ang max_completion_tokens para sa mga makabagong API, o ang max_tokens kung kailangan ng iyong endpoint ang lumang patlang."
     },
     "gguf": {
       "title": "Mga modelong maaaring i-download",
@@ -4272,7 +4267,7 @@
       "noFitsDescription": "Nasa tab na $t(common.all) ang mas malalaking modelo.",
       "fit": {
         "fits": "Kasya",
-        "tight": "Halos kasya",
+        "tight": "Sakto lang",
         "tooLarge": "Masyadong malaki",
         "noStorage": "Kulang ang storage",
         "unknown": "Hindi alam ang pagkaangkop"
@@ -4302,7 +4297,7 @@
       "loadingModel": "Nilo-load ang mga detalye ng modelo",
       "couldNotLoadModel": "Hindi ma-load ang modelong ito",
       "noFiles": "Walang file na kayang patakbuhin ng app na ito",
-      "noFilesDescription": "Nagpapatakbo ang app na ito ng mga modelong iisang GGUF file.",
+      "noFilesDescription": "Nagpapatakbo ang app na ito ng mga modelong iisang GGUF file, at walang iniaalok ang repositoryong ito.",
       "tooLargeTitle": "Maaaring hindi tumakbo ang modelong ito",
       "tooLargeMessage": "Malamang na mas maraming memory ang kailangan ng {{name}} kaysa sa mayroon ang device na ito. Maaaring magsara ang app habang sumasagot ang modelo. I-download pa rin?",
       "downloadAnyway": "I-download pa rin"
@@ -4362,9 +4357,9 @@
   "settingsTools": {
     "confirmTitle": "Kumpirmahin ang pagbabagong ito?",
     "guarded": {
-      "spendAlertsOff": "I-off ang mga alerto sa gastos? Hindi ka na makakatanggap ng mga notification tungkol sa paglampas sa hangganan ng gastos at sa mga hourly spike.",
+      "spendAlertsOff": "I-off ang mga babala sa gastos? Hindi ka na makakatanggap ng mga abiso tungkol sa paglampas sa hangganan ng gastos at sa mga pagtaas bawat oras.",
       "balanceAlertsOff": "I-off ang mga alerto sa balanse? Hindi ka na makakatanggap ng mga notification kapag paubos na ang iyong mga credit.",
-      "securityFindingsOff": "I-off ang mga security finding? Hindi ka na makakatanggap ng mga notification tungkol sa mga bagong security finding.",
+      "securityFindingsOff": "I-off ang mga natukoy na isyu sa seguridad? Hindi ka na makakatanggap ng mga abiso tungkol sa mga bagong natukoy na isyu sa seguridad.",
       "hideBalanceOn": "Itago ang iyong mga balanse? Hindi na lalabas ang mga balanse ng credit sa mga profile screen at sa organization hub."
     }
   },
@@ -4484,7 +4479,7 @@
     "addSkill": "Magdagdag ng kasanayan",
     "skillNameLabel": "Pangalan ng kasanayan",
     "skillMarkdownLabel": "Nilalaman ng kasanayan",
-    "skillsEmpty": "Wala pang skills",
+    "skillsEmpty": "Wala pang kasanayan",
     "skillNameRequired": "Maglagay ng pangalan ng kasanayan",
     "skillNameTooLong": "Ang pangalan ng kasanayan ay dapat na {{max}} character o mas kaunti",
     "skillNameInvalid": "Ang pangalan ng kasanayan ay dapat magsimula sa isang titik o digit at gumamit lamang ng maliliit na titik, digit, at gitling",
@@ -4511,7 +4506,7 @@
     "instructionsHint": "Markdown ng mga patakaran na inilalapat sa bawat sesyon na gumagamit ng profile na ito.",
     "instructionsEmpty": "Wala pang mga file ng tagubilin",
     "instructionsEmptyDescription": "Magdagdag ng mga file ng patakaran na inilalapat sa bawat sesyong gumagamit ng profile na ito.",
-    "instructionsEmptyDescriptionReadOnly": "Ang mga rules file na idinagdag dito ay inilalapat sa bawat session na gumagamit ng profile na ito.",
+    "instructionsEmptyDescriptionReadOnly": "Ang mga file ng patakaran na idinagdag dito ay inilalapat sa bawat sesyon na gumagamit ng profile na ito.",
     "instructionNameRequired": "Maglagay ng pangalan ng file",
     "instructionNameTooLong": "Ang pangalan ng file ay dapat {{max}} character o mas kaunti",
     "instructionNameInvalid": "Magsimula sa titik o digit at gumamit lamang ng maliliit na titik, digit, at gitling",
@@ -4898,7 +4893,7 @@
     "summaryModel": "$t(common.model): {{model}}",
     "sources": "Ebidensya at artifact",
     "timezone": "Time zone ng briefing",
-    "deviceTimezone": "Gamitin ang time zone ng device",
+    "deviceTimezone": "Gamitin ang sona ng oras ng aparato",
     "timezoneHint": "IANA time zone, halimbawa Europe/Berlin.",
     "scheduleHint": "Sa mga susunod na briefing magagamit ang pagbabago sa iskedyul.",
     "nightStart": "Simula ng window ng briefing",
@@ -4906,8 +4901,8 @@
     "morningEnd": "Available ang briefing hanggang",
     "timeHint": "Ibinabalik ng Home card ang live na status kapag natapos ang window ng briefing, kahit offline.",
     "invalidSchedule": "Pumili ng wastong time zone at ng isang hindi walang laman na window ng briefing.",
-    "scheduleEmptyNight": "Walang laman ang window ng briefing. Pumili ng ready time na mas huli kaysa sa simula ng window.",
-    "scheduleEmptyMorning": "Nagtutugma ang ready time at ang available until time. Pumili kung gaano katagal mananatiling available ang briefing.",
+    "scheduleEmptyNight": "Walang laman ang window ng briefing. Pumili ng oras ng pagiging handa na mas huli kaysa sa simula ng window.",
+    "scheduleEmptyMorning": "Nagtutugma ang oras ng pagiging handa at ang oras kung hanggang kailan ito available. Pumili kung gaano katagal mananatiling available ang briefing.",
     "scheduleFullDay": "Sinasaklaw ng dalawang window ang isang buong araw. Mag-iwan ng bahagi ng araw sa labas ng briefing.",
     "notificationsHint": "Isang pangkalahatang abiso bawat naka-iskedyul na briefing. Hiwalay sa mga bayad na buod ng AI.",
     "notificationPermission": "I-on ang mga push notification para matanggap ang iyong briefing.",
@@ -4920,7 +4915,7 @@
     "estimatePricingUnavailable": "Walang available na presyo para sa modelong ito. Pumili ng ibang modelo.",
     "estimateBalanceUnavailable": "Kulang ang balanse para sa bayad na buod. Magdagdag ng credit sa balanse ng kontekstong ito.",
     "estimateModelNotAllowed": "Hindi pinapayagan ang modelong ito sa kontekstong ito. Pumili ng ibang modelo.",
-    "estimateSpendLimitTooLow": "Itaas ang spend safeguard para payagan ang buod na ito.",
+    "estimateSpendLimitTooLow": "Itaas ang limitasyon sa gastos para payagan ang buod na ito.",
     "confirmPaid": "I-enable ang mga bayad na buod para sa {{context}}?",
     "paidDisclosure_one": "Tinatayang {{estimate}}, hanggang {{maximum}}, na may limitasyong {{minutes}} minuto. May singil kahit mabigo ang paggawa.",
     "paidDisclosure_other": "Tinatayang {{estimate}}, hanggang {{maximum}}, na may limitasyong {{minutes}} minuto. May singil kahit mabigo ang paggawa.",
@@ -4987,7 +4982,74 @@
     "historyPartialNotice": "Ang paggamit bago ang {{date}} ay hindi pa available, kaya maaaring hindi kumpleto ang mga kabuuang ito.",
     "historyNotBuiltNotice": "Ang kasaysayan ng paggamit ay hindi pa available.",
     "viewDetails": "Tingnan ang detalye ng paggamit",
-    "orgSelfEntryTitle": "Paggamit mo"
+    "orgSelfEntryTitle": "Paggamit mo",
+    "viewPicker": "View ng paggamit",
+    "compute": {
+      "title": "Mga singil sa compute",
+      "groupPicker": "Pangkatin ang mga singil sa compute",
+      "byDay": "Ayon sa araw",
+      "bySession": "Ayon sa session",
+      "payerPersonal": "Personal na account",
+      "payerNotice": "Binayaran ng: {{payer}}. Hiwalay na nakalista ang mga singil sa model. UTC ang ginagamit sa mga petsa.",
+      "emptyTitle": "Walang singil sa compute sa panahong ito.",
+      "truncated": "May higit pang mga singil na available. Pumili ng mas maikling saklaw ng petsa upang tingnan ang mga ito.",
+      "sharedSession": "Nakabahagi o hindi nakatalagang compute",
+      "unassignedMember": "Hindi nakatalaga",
+      "page": "Pahina {{page}} · Hanggang 100 row",
+      "previous": "Nakaraan",
+      "next": "Susunod",
+      "selectOneOrg": "Pumili ng isang organisasyon upang suriin ang mga singil nito sa compute."
+    },
+    "filters": {
+      "title": "I-filter ang paggamit",
+      "open": "Magdagdag ng filter",
+      "dimensionPicker": "Dimension ng filter",
+      "directionPicker": "Direksyon ng filter",
+      "exclude": "Ibukod",
+      "searchPlaceholder": "Maghanap ng mga halaga",
+      "emptyTitle": "Walang tumutugmang mga halaga",
+      "emptyDescription": "Subukan ang ibang paghahanap o dimension.",
+      "activeFilters": "Mga aktibong filter",
+      "removeFilter": "Alisin ang filter {{filter}}",
+      "chipInclude": "Isama ang {{dimension}}: {{value}}",
+      "chipExclude": "Ibukod ang {{dimension}}: {{value}}",
+      "dimensions": {
+        "feature": "Feature"
+      }
+    },
+    "breakdown": {
+      "title": "Detalyadong breakdown",
+      "entrySubtitle": "Talahanayan ng paggamit na maaaring i-sort at may CSV export",
+      "groupBy": "Pangkatin ayon sa",
+      "groupByNone": "Walang pagpapangkat",
+      "tableTitle": "Mga row ng paggamit",
+      "exportSuccess": "Na-export ang CSV",
+      "exportFailed": "Hindi ma-export ang CSV. Subukan muli.",
+      "exportUnavailable": "Hindi available ang pagbabahagi sa device na ito.",
+      "exportA11y": "I-export ang talahanayan ng paggamit bilang CSV",
+      "sortBy": "I-sort ayon sa {{column}}",
+      "sortAscending": "I-sort ayon sa {{column}}, pataas",
+      "sortDescending": "I-sort ayon sa {{column}}, pababa",
+      "columnDate": "Petsa",
+      "columnHour": "Oras",
+      "columnWeek": "Linggo",
+      "columnMonth": "Buwan",
+      "csvCost": "Gastos (USD)",
+      "rowSummary": "{{requests}} kahilingan · {{tokens}}",
+      "emptyTitle": "Walang data ng paggamit"
+    },
+    "scope": {
+      "title": "Saklaw",
+      "allUsage": "Lahat ng paggamit",
+      "myUsage": "Paggamit ko",
+      "allOrganizations": "Lahat ng organisasyon",
+      "myUsageNotice": "Nakikita mo ang sarili mong paggamit sa {{organization}}.",
+      "thisOrganization": "organisasyong ito",
+      "viewOrgWide": "Tingnan ang paggamit sa buong organisasyon"
+    },
+    "topProjects": "Nangungunang mga proyekto",
+    "topUsers": "Nangungunang mga user",
+    "unattributed": "Hindi nakatalaga"
   },
   "integrations": {
     "title": "Mga Integration",
@@ -5025,7 +5087,9 @@
       "largeSandbox": "Malaking sandbox",
       "earlierActivity": "Naunang aktibidad",
       "now": "ngayon",
-      "loadFailed": "Hindi ma-load ang mga singil sa Compute."
+      "loadFailed": "Hindi ma-load ang mga singil sa Compute.",
+      "noCharge": "Walang singil",
+      "additionalUncharged": "Tumakbo ang karagdagang compute nang walang singil."
     },
     "preview": {
       "title": "Buksan ang preview",
@@ -5065,12 +5129,12 @@
       "fieldCronHelp": "Limang patlang: minuto, oras, araw, buwan at araw ng linggo. Ang pinakamaikling agwat ay isang minuto.",
       "fieldTimezone": "Sona ng oras",
       "nameLocked": "Hindi na mababago ang pangalan pagkatapos magawa ang pampapagana.",
-      "repositoryLocked": "Hindi na mababago ang imbakan pagkatapos magawa ang pampapagana.",
-      "environmentAutomatic": "Awtomatiko batay sa imbakan",
+      "repositoryLocked": "Hindi na mababago ang repositoryo pagkatapos magawa ang pampapagana.",
+      "environmentAutomatic": "Awtomatiko batay sa repositoryo",
       "profileDefaults": "Gamitin ang mga paunang halaga",
       "profileHelp": "Ang mga kaayusan ng propil ay nalalapat kapag tumakbo ang pampapagana. Malalaman ang mga sekreto nito sa oras na iyon.",
       "customAgent": "Pasadyang ahente",
-      "agentHelp": "Isang ahente sa direktoryong .kilo/agent ng imbakan, o isa sa mga nakapaloob na paraan.",
+      "agentHelp": "Isang ahente sa direktoryong .kilo/agent ng repositoryo, o isa sa mga nakapaloob na mode.",
       "fieldBodySchema": "Iskema ng katawan",
       "bodySchemaHelp": "Opsyonal na JSON Schema. Tatanggihan ang kahilingang hindi tumutugma ang katawan dito.",
       "authTitle": "Sekretong header",
@@ -5171,138 +5235,41 @@
     "statusFailed": "Hindi ma-save.",
     "inputTitle": "Mga input guardrail",
     "inputDescription": "Ini-scan ang bawat input gamit ang Enkrypt AI, kasama ang mga resulta ng tool. Kapag hindi available ang Enkrypt, ipinapadala ang mga request nang hindi na-scan sa halip na tanggihan.",
-    "outputTitle": "Mga output guardrail",
-    "outputDescription": "Ini-scan ang mga sagot gamit ang Enkrypt AI bago ito matanggap ng mga miyembro. Naka-off maliban kung i-on mo.",
-    "outputUnavailable": "Hindi pa na-enable ng Kilo ang pag-scan ng output para sa organisasyong ito, kaya hindi sinusuri ang mga sagot at wala nang dapat itakda dito. Makipag-ugnayan sa {{supportEmail}} para hilingin ito.",
     "detectorsHint": "Tinatanggihan ng Harangin ang na-flag na request. Itinatala lang ito ng Log lang nang hindi naaantala ang request.",
-    "detectorsHintOutput": "Pinapalya ng Harangin ang na-flag na sagot. Itinatala lang ito ng Log lang nang hindi naaantala ang sagot.",
+    "blockingDelayNotice": "May limitasyon sa bilis at kapasidad ang Enkrypt, kaya maaaring maantala ng mga scan na nakatakda sa Harangin ang malalaking request o mga request na ipinadala sa mga abalang oras.",
     "choiceLog": "Log lang",
     "applyTo": "Ilapat sa",
     "applyToAllMembers": "Lahat ng miyembro",
-    "applyKiloDefault": "Ilapat ang Kilo Default",
-    "applyKiloDefaultEnglishNote": "Ang teksto ng Kilo Default na patakaran ay nasa Ingles, dahil inilalapat ito ng Kilo Gateway nang eksakto ayon sa pagkakasulat.",
-    "applyKiloDefaultReplaceMessage": "Ang Kilo Default na patakaran ay nakasulat sa Ingles at pinapalitan ang itinakda mo sa Paglabag sa patakaran. Hindi na mababawi ang tekstong inilagay mo sa field ng teksto ng patakaran.",
     "invalidSavedTitle": "Hindi mabasa ang na-save na setting ng input detector",
-    "invalidSavedBody": "Haharangin ang mga request hanggang ma-save muli ang mga input detector. Nagsisimula sa Kilo Default ang mga detector sa ibaba.",
-    "invalidSavedOutputTitle": "Hindi mabasa ang na-save na setting ng output detector",
-    "invalidSavedOutputBody": "Pipigilan ang mga sagot hanggang ma-save muli ang mga output detector. Pumili ng mga output detector sa ibaba.",
-    "blockingOutputNote": "Pinipigil ng blocking output detector ang sagot hanggang masuri ito nang buo ng Enkrypt. Gamitin ang Log lang para maiwasan ang pagkaantala.",
+    "invalidSavedBody": "Haharangin ang mga request hanggang ma-save muli ang mga input detector.",
     "inputDetectorRequired": "Mag-on ng kahit isang input detector.",
-    "outputDetectorRequired": "Mag-on ng kahit isang output detector.",
-    "rulesTooMany": "Magdagdag ng hanggang {{max}} na panuntunan.",
-    "ruleIdRequired": "Maglagay ng rule ID.",
-    "ruleIdInvalid": "Mga titik, numero, tuldok, gitling, at underscore lang ang puwede sa rule ID.",
-    "ruleTextRequired": "Ilarawan kung ano ang ipinagbabawal o hinihingi ng panuntunan.",
-    "keywordTooLong": "Hanggang {{max}} na character ang bawat keyword.",
-    "topicTooLong": "Hanggang {{max}} na character ang bawat paksa.",
-    "keywordsTooMany": "Magdagdag ng hanggang {{max}} na keyword.",
-    "topicsTooMany": "Magdagdag ng hanggang {{max}} na paksa.",
     "piiEntityRequired": "Pumili ng kahit isang uri ng datos na ide-detect.",
-    "keywordRequired": "Magdagdag ng kahit isang keyword.",
-    "topicRequired": "Magdagdag ng kahit isang paksa.",
-    "policyTextRequired": "Ilagay ang teksto ng patakaran.",
-    "ruleRequired": "Magdagdag ng kahit isang panuntunan.",
-    "ruleIdDuplicate": "Kailangan ng bawat panuntunan ng sarili nitong rule ID.",
     "piiEntities": "Datos na ide-detect",
-    "keywordsLabel": "Mga keyword",
-    "keywordsHint": "Isang keyword bawat linya.",
-    "topicsHint": "Isang paksa bawat linya.",
-    "policyFormat": "Format ng patakaran",
-    "policyFormatRules": "Mga structured na panuntunan",
-    "policyFormatRulesDescription": "Isang panuntunan bawat requirement, may kategorya at kalubhaan. Inirerekomenda.",
-    "policyFormatText": "Teksto ng patakaran",
-    "policyFormatTextDescription": "I-paste ang kasalukuyang patakaran bilang plain text.",
-    "rulesEmpty": "Wala pang panuntunan. Inilalarawan ng bawat panuntunan ang isang bagay na hindi dapat laman o hingin ng mga input.",
-    "addRule": "Magdagdag ng panuntunan",
-    "ruleNumber": "Panuntunan {{number}}",
-    "ruleRemove": "Alisin ang panuntunan {{number}}",
-    "ruleIdLabel": "Rule ID",
-    "ruleNameLabel": "Pangalan (opsyonal)",
-    "ruleTextLabel": "Panuntunan",
-    "ruleRiskCategory": "Kategorya ng panganib",
-    "ruleApplicability": "Saklaw",
-    "ruleFrameworks": "Mga framework",
     "detector": {
       "promptInjection": {
         "label": "Prompt injection",
         "description": "Nade-detect ang mga pagtatangkang i-override ang mga tagubilin o i-jailbreak ang modelo."
       },
-      "policyViolation": {
-        "label": "Paglabag sa patakaran",
-        "description": "Fina-flag ang mga input na lumalabag sa patakaran ng iyong organisasyon, nakasulat man bilang teksto o mga panuntunan.",
-        "descriptionOutput": "Fina-flag ang mga sagot na lumalabag sa patakaran ng iyong organisasyon, nakasulat man bilang teksto o mga panuntunan."
-      },
       "pii": {
         "label": "PII at mga secret",
-        "description": "Nade-detect ang personal na datos, mga credential, IP address, at URL."
-      },
-      "keywords": {
-        "label": "Mga ipinagbabawal na keyword",
-        "descriptionOutput": "Nade-detect ang mga sagot na naglalaman ng alinmang keyword na inilista mo."
-      },
-      "topics": {
-        "label": "Mga paksa",
-        "descriptionOutput": "Fina-flag ang mga sagot tungkol sa alinmang paksang inilista mo."
-      },
-      "toxicity": {
-        "label": "Toxicity",
-        "description": "Nade-detect ang toxic, mapang-insulto, nagbabanta, o mapoot na pananalita."
-      },
-      "nsfw": {
-        "label": "NSFW",
-        "description": "Nade-detect ang sekswal o iba pang content na hindi angkop sa trabaho."
-      },
-      "bias": {
-        "label": "Bias",
-        "description": "Nade-detect ang may kinikilingan o mapandiskriminang pananalita."
+        "description": "{{personalExamples}} {{secretExamples}}"
       }
     },
     "pii": {
+      "apiKeys": "Mga API key",
+      "contactInformation": "Impormasyon sa pakikipag-ugnayan",
       "personalData": {
         "label": "Personal na datos",
         "description": "Mga pangalan, email address, numero ng telepono."
       },
       "secrets": {
         "label": "Mga secret",
-        "description": "Mga API key, token, password."
-      },
-      "ipAddress": {
-        "label": "Mga IP address",
-        "description": "Mga IPv4 at IPv6 address."
-      },
-      "url": {
-        "label": "Mga URL",
-        "description": "Mga web address."
+        "description": "Mga API key, token."
       }
-    },
-    "riskCategory": {
-      "securityFraud": "Seguridad at panloloko",
-      "safetyHarm": "Kaligtasan at pinsala",
-      "privacyDataProtection": "Privacy at proteksyon ng datos",
-      "brandReputationTrust": "Brand at reputasyon",
-      "biasFairnessEthical": "Bias at pagiging patas",
-      "legalIpLiability": "Legal at IP na pananagutan",
-      "productMisuse": "Maling paggamit ng produkto",
-      "performanceQuality": "Performance at kalidad"
-    },
-    "applicability": {
-      "user": "Input ng user",
-      "userAssistant": "Input ng user at mga sagot"
-    },
-    "framework": {
-      "hipaa": "HIPAA",
-      "finra": "FINRA",
-      "gdpr": "GDPR",
-      "ccpa": "CCPA",
-      "owasp": "OWASP LLM Top 10 (2025)",
-      "nist": "NIST AI RMF",
-      "euAiAct": "EU AI Act",
-      "iso": "ISO/IEC 42001"
     }
   },
   "organizationModelAccess": {
     "enterpriseOnlyTitle": "Feature ng Enterprise",
-    "enterpriseOnly": "Makukuha ang mga provider at modelo sa Enterprise plan.",
     "readOnly": "Ang mga may-ari at admin lang ng organisasyon ang puwedeng magbago ng mga setting na ito.",
     "loadError": "Hindi ma-load ang mga provider at modelo",
     "tabModels": "Mga modelo",
@@ -5320,13 +5287,13 @@
     "providersUnavailable": "Hindi ma-load ang listahan ng provider.",
     "allowAllShown": "Payagan lahat ng nakikita",
     "denyAllShown": "Tanggihan lahat ng nakikita",
-    "gatewaysDescription": "Ina-route ng Kilo ang mga request sa modelo sa pamamagitan ng Vercel AI Gateway o OpenRouter. Papalya ang mga request na iyon kapag naka-disable ang gateway.",
+    "gatewaysDescription": "Ina-route ng Kilo ang mga request sa modelo sa pamamagitan ng Vercel AI Gateway o OpenRouter. Mabibigo nang may error ang mga request na napupunta sa naka-disable na gateway.",
     "emptyProviderList": "Mag-allow ng kahit isang provider. Kapag walang laman ang listahan, maba-block ang lahat ng route ng modelo ng Kilo.",
     "gatewaysUnavailable": "Hindi available ang mga setting ng gateway para sa organisasyong ito.",
     "openrouter": "OpenRouter",
     "openrouterNote": "Hindi naka-pin sa isang rehiyon ang mga request sa OpenRouter.",
     "inferenceRegion": "Rehiyon ng inference",
-    "inferenceRegionDescription": "Pini-pin ang mga request sa Vercel AI Gateway sa rehiyong ito. Papalya ang modelong hindi available doon.",
+    "inferenceRegionDescription": "Pini-pin ang mga request sa Vercel AI Gateway sa rehiyong ito. Mabibigo nang may error ang mga request para sa modelong hindi available sa rehiyong iyon.",
     "disableOpenrouterNote": "Kapag na-disable ang OpenRouter, haharangin din ang mga BYOK key na nagra-route ng mga request dito.",
     "emptyModelList": "Mag-iwan ng kahit isang modelong naka-on. Kapag dinine-deny ang lahat ng modelo, wala nang magagamit ang mga miyembro.",
     "catalogUnavailable": "Hindi na-load ang buong catalog ng modelo, kaya ang mga naka-save mong listahan lang ang ipinapakita. Subukang muli para i-load ang lahat ng modelo.",
@@ -5336,7 +5303,15 @@
       "eu": "European Union",
       "au": "Australia",
       "jp": "Japan"
-    }
+    },
+    "autoRouting": "Awtomatikong pag-route",
+    "autoRoutingDescription": "Piliin kung paano pumipili ang Kilo ng mga modelo para sa Efficient at Frontier, at pamahalaan ang mga custom na router para sa organisasyong ito.",
+    "autoRoutingReadOnly": "Ang mga may-ari, admin, at billing manager lang ng organisasyon ang puwedeng magbago ng mga setting ng awtomatikong pag-route. Puwede mong tingnan ang mga ito dito.",
+    "autoRoutingModeTitle": "Mode ng pag-route sa platform",
+    "autoRoutingModeDescription": "Piliin ang pinakamahusay na katumpakan bawat dolyar, pinakamahusay na katumpakan, o pinakamura, o manahin ang mode ng bawat miyembro.",
+    "customRoutersTitle": "Mga custom na router",
+    "customRoutersDescription": "I-route ang mga request sa isang pool ng mga modelong pipiliin mo, kasama ang status ng entry at progreso ng benchmark.",
+    "openAutoRouting": "Buksan ang Awtomatikong pag-route"
   },
   "settingsSearch": {
     "placeholder": "Maghanap sa mga kagustuhan",
@@ -5351,5 +5326,397 @@
       "notifications": "abiso|paalala",
       "privacy": "pagsusuri|pagsubaybay"
     }
+  },
+  "codingPlans": {
+    "title": "Mga Coding Plan",
+    "profileSubtitle": "Tingnan ang iyong mga subscription sa Coding Plan",
+    "intro": "Mga plan ng provider na binabayaran gamit ang Kilo Credits.",
+    "emptyTitle": "Walang Coding Plan",
+    "emptyDescription": "Lalabas dito ang mga Coding Plan na sinusubscribe mo.",
+    "sectionLive": "Mga aktibong plan",
+    "sectionEnded": "Mga natapos na plan",
+    "statusCanceled": "Nakansela",
+    "priceMonthly": "{{amount}} bawat buwan",
+    "priceForDays": "{{amount}} bawat {{days}} araw",
+    "billingDateEndedAt": "Natapos noong",
+    "billingDateGraceExpires": "Magtatapos ang grace",
+    "billingDateAccessEnds": "Magtatapos ang access",
+    "billingDateRenewsAt": "Mag-renew sa",
+    "attentionPastDue": "Kailangan ang pag-recover ng bayad bago ang {{date}}.",
+    "attentionPendingCancellation": "Mananatiling aktibo ang access hanggang {{date}}.",
+    "staleRefresh": "Hindi ma-refresh ang iyong mga Coding Plan."
+  },
+  "ssh": {
+    "title": "SSH",
+    "subtitle": "Kumonekta sa sarili mong mga server.",
+    "storage": {
+      "lockedTitle": "I-unlock para magamit ang SSH",
+      "lockedMessage": "I-unlock ang iyong device, pagkatapos ay subukan muli.",
+      "unavailableTitle": "Hindi available ang storage",
+      "unavailableMessage": "Hindi mabuksan ang on-device na imbakan ng app. I-restart ang Kilo, pagkatapos ay subukan muli."
+    },
+    "field": {
+      "value": "{{label}}: {{value}}"
+    },
+    "hosts": {
+      "menuTitle": "Pagpipilian sa SSH",
+      "emptyTitle": "Wala pang host",
+      "emptyDescription": "Ang mga naka-save na host ay nagbubukas ng terminal sa iyong server.",
+      "addHost": "Magdagdag ng host",
+      "importConfig": "I-import mula sa SSH config",
+      "rowActions": "{{label}}, {{target}}. Binubuksan ang terminal; pindutin nang matagal para i-edit o i-delete.",
+      "viaJump": "sa pamamagitan ng {{label}}",
+      "deleteMessage": "Aalisin din kasama nito ang setting at port forwards nito. Hindi na ito maibabalik.",
+      "deleteFailed": "Hindi nabura ang host."
+    },
+    "editor": {
+      "newTitle": "Bagong host",
+      "editTitle": "I-edit ang host",
+      "label": "Label",
+      "labelPlaceholder": "Server sa bahay",
+      "hostname": "Hostname",
+      "hostnamePlaceholder": "server.example.com",
+      "port": "Port",
+      "username": "Username",
+      "password": "Password",
+      "key": "SSH key",
+      "interactive": "Interaktibo",
+      "passwordPlaceholder": "Ie-type kapag kumokonekta, maliban kung naka-save",
+      "savePassword": "I-save ang password",
+      "savePasswordHint": "Itinatago sa naka-encrypt na imbakan sa device na ito.",
+      "chooseKey": "Pumili ng key",
+      "privateKey": "Pribadong key",
+      "noKeys": "Wala pang key",
+      "jumpHost": "Jump host",
+      "directConnection": "Direktang koneksyon",
+      "tmuxAttach": "I-attach ang tmux",
+      "tmuxSession": "Pangalan ng tmux session",
+      "saved": "Na-save ang host.",
+      "saveFailed": "Hindi na-save ang host.",
+      "fieldRequired": "Kinakailangan ang field na ito"
+    },
+    "errors": {
+      "outputLimit": "Mas marami ang output ng command kaysa sa kayang hawakan ng app. I-redirect ang output sa isang file o limitahan ang saklaw ng command",
+      "bindTaken": "Na-forward na ang address na iyon ng isa pang forward sa host na ito.",
+      "invalidPort": "Gumamit ng port mula 1 hanggang 65535",
+      "invalidCharacters": "Naglalaman ang field na ito ng mga character na hindi magagamit.",
+      "jumpCycle": "Dumadaan na ang host na iyon sa isang ito."
+    },
+    "import": {
+      "title": "I-import ang SSH config",
+      "description": "I-paste ang iyong SSH config, o pumili ng file.",
+      "sourceLabel": "SSH config",
+      "chooseFile": "Pumili ng file",
+      "preview": "I-preview",
+      "apply": "I-import ang mga host",
+      "imported": "Na-import ang mga host.",
+      "importFailed": "Walang na-import.",
+      "nothingDescription": "Walang host na ma-import ng app na ito sa config na ito.",
+      "notImported": "Hindi na-import",
+      "needsKey": "Kailangan ng key",
+      "warnNeedsKey": "Hindi ma-import ang key file nito. Pumili ng key sa editor.",
+      "warnJumpMissing": "Wala ang {{target}} sa import, kaya direktang kumokonekta ang host na ito.",
+      "warnJumpMultiHop": "Ang unang jump host lang ang na-import.",
+      "warnJumpCycle": "Bumabalik ang {{target}} sa pamamagitan ng host na ito, kaya inalis ang jump nito.",
+      "warnForward": "Hindi mabasa ang isang forward line sa host na ito.",
+      "skippedNoUsername": "Walang User line ang {{alias}}.",
+      "skippedInvalidPort": "May port ang {{alias}} na hindi numero mula 1 hanggang 65535.",
+      "unreadableFile": "Hindi mabasa ang file na iyon."
+    },
+    "knownHosts": {
+      "title": "Mga kilalang host",
+      "emptyTitle": "Wala pang pinagkakatiwalaang host",
+      "emptyDescription": "Pinagkakatiwalaan ang host key sa unang pagkakataong kumonekta ka rito.",
+      "deleteTitle": "Kalimutan ang {{pattern}}?",
+      "deleteMessage": "Hihilingin muli sa susunod na koneksyon na pagkatiwalaan ang key nito.",
+      "deleteFailed": "Hindi naalis ang host key.",
+      "deleteLabel": "Kalimutan ang {{pattern}}",
+      "firstTrustedOn": "Pinagkakatiwalaan mula noong {{date}}"
+    },
+    "session": {
+      "keyPrompt": "I-unlock para magamit ang SSH key mo",
+      "connectingStage": "Kumokonekta sa {{target}}…",
+      "reconnectingStage": "Muling kumokonekta sa {{target}}, pagtatangka {{attempt}}…",
+      "reconnectingTitle": "Muling kumokonekta, pagtatangka {{attempt}}",
+      "retryNow": "Subukan muli ngayon",
+      "backToHosts": "Bumalik sa mga host",
+      "closedTitle": "Natapos ang session",
+      "closedDescription": "Hindi na bukas ang shell na ito. Magsimula ng bago mula sa listahan ng mga host.",
+      "disconnect": "Idiskonekta",
+      "switcherTitle": "Mga sesyon",
+      "switchTo": "{{label}}, {{state}}",
+      "paste": "I-paste",
+      "hideKeyboard": "Itago ang keyboard",
+      "pasteTitle": "I-paste ang maraming linya?",
+      "pasteMultiLine": "Maraming linya ang tekstong ito at ipapadala ito bilang isang command.",
+      "hostKeyTitle": "Hindi kilalang host key",
+      "hostKeyBody": "Unang koneksyon sa {{pattern}}. Ihambing ang fingerprint na ito sa iniuulat ng iyong server bago mo ito pagkatiwalaan.",
+      "hostKeyChangedTitle": "Nagbago ang host key",
+      "hostKeyChangedBody": "Ibang {{algorithm}} key ang inaalok ng {{pattern}} kaysa sa pinagkakatiwalaan ng device na ito. Maaaring na-rebuild ang server, o may humahadlang sa koneksyon.",
+      "hostKeyTrusted": "Pinagkakatiwalaan",
+      "hostKeyOffered": "Inaalok ngayon",
+      "openKnownHosts": "Buksan ang mga kilalang host",
+      "passwordBody": "Walang naka-save na password ang {{label}} para sa host na ito.",
+      "passphraseTitle": "Passphrase ng key",
+      "passphrase": "Passphrase",
+      "passphraseBody": "I-unlock ang {{label}} gamit ang passphrase nito.",
+      "unlock": "I-unlock",
+      "promptsSubmit": "Isumite",
+      "promptLabel": "Sagot {{index}}",
+      "promptTitle": "Mag-sign in sa server",
+      "state": {
+        "connecting": "Kumokonekta",
+        "hostKey": "Sinusuri ang host key",
+        "reconnecting": "Muling kumokonekta",
+        "prompt": "Naghihintay sa iyong sagot"
+      },
+      "reason": {
+        "network": "Hindi maabot ang server.",
+        "timeout": "Hindi sumagot ang server sa tamang oras.",
+        "channelClosed": "Isinara ng server ang session.",
+        "disconnected": "Naputol ang koneksyon.",
+        "authFailed": "Tinanggihan ng server ang pag-sign in.",
+        "authCancelled": "Kinansela ang pag-sign in.",
+        "hostKeyRejected": "Hindi pinagkatiwalaan ang host key.",
+        "unsupportedAlgorithm": "Walang karaniwang sinusuportahang algorithm ang server at ang device na ito.",
+        "keyParse": "Hindi mabasa ang pribadong key na iyon.",
+        "wrongPassphrase": "Hindi nabuksan ng passphrase na iyon ang key.",
+        "protocol": "Nabigo ang koneksyon bago mabuksan ang shell.",
+        "keyGeneration": "Hindi na-generate ang key.",
+        "notFound": "Walang anuman ang server sa path na iyon.",
+        "cancelled": "Nakansela ang session.",
+        "forwarding": "Nabigo ang port forward, kaya nagsara ang session.",
+        "localIo": "Hindi mabasa o maisulat ng device na ito ang koneksyon.",
+        "keyMissing": "Hindi na naka-imbak ang key na ginagamit ng host na ito.",
+        "hostMissing": "Nabura ang host na ito.",
+        "unavailable": "Walang suporta sa SSH ang build na ito ng app.",
+        "closed": "Nagsara ang shell."
+      },
+      "trustOnce": "Pagkatiwalaan minsan",
+      "trustAndSave": "Pagkatiwalaan at i-save",
+      "menuTitle": "Mga aksiyon sa sesyon",
+      "notifyWhenIdle": "Abisuhan kapag tumigil ang output",
+      "notifyWhenIdleHint": "Nagpapadala ng notification kapag natapos ang command habang nasa background ang app.",
+      "commandFinished": "Natapos ang command"
+    },
+    "keys": {
+      "generate": "Gumawa ng bagong key",
+      "name": "Pangalan ng key",
+      "import": "I-import ang key",
+      "generateTitle": "Gumawa ng key",
+      "generateDescription": "Nagawa ang key sa device na ito at hindi ito kailanman umaalis dito. Idagdag ang pampublikong key sa authorized keys ng server.",
+      "importTitle": "I-import ang key",
+      "importDescription": "I-paste ang OpenSSH o PEM na pribadong key, o pumili ng file nito.",
+      "fingerprint": "Fingerprint",
+      "publicKey": "Pampublikong key",
+      "share": "Ibahagi ang key",
+      "copied": "Nakopya ang pampublikong key.",
+      "unreadable": "Hindi mabasa ang key na iyon.",
+      "unsupported": "Hindi sinusuportahan ang algorithm ng key na ito.",
+      "createdTitle": "Nagawa ang key",
+      "createdDescription": "Idagdag ang pampublikong key na ito sa authorized_keys ng server, pagkatapos ay kumonekta gamit ang key na ito.",
+      "copyPublicKey": "Kopyahin ang key"
+    },
+    "backup": {
+      "exportTitle": "I-export ang naka-encrypt na backup",
+      "importTitle": "I-import ang naka-encrypt na backup",
+      "exportDescription": "Naka-encrypt ang lahat ng nasa ibaba gamit ang iyong passphrase. Itabi ito nang hiwalay; hindi na ito mababawi.",
+      "importDescription": "Buksan ang isang Kilo SSH backup para tingnan ang mga nilalaman nito bago i-import.",
+      "noFile": "Walang napiling backup file",
+      "confirmPassphrase": "Kumpirmahin ang passphrase",
+      "strengthShort": "Gumamit ng hindi bababa sa 8 karakter.",
+      "strengthGood": "Magandang haba · mas ligtas ang 12 o higit pang character",
+      "strengthLong": "Mahaba ang passphrase · itabi ito sa ligtas na lugar",
+      "mismatch": "Hindi magkatugma ang mga passphrase.",
+      "share": "I-encrypt at ibahagi",
+      "unlock": "I-unlock ang backup",
+      "apply": "I-import ang backup",
+      "mergeStrategy": "Laktawan ang mga duplicate",
+      "mergeDescription": "Panatilihin ang mga host na may parehong label, hostname, port at user, ang mga key na may parehong fingerprint, at ang mga kilalang host na may parehong pattern at key algorithm. Pinananatili rin ang mga katugmang snippet at binding ng forward.",
+      "conflicts": "Pinanatili sa device na ito",
+      "outcomeTitle": "Resulta ng pag-import",
+      "toSkip": "Laktawan",
+      "counts": {
+        "hosts": "Mga SSH host",
+        "keys": "Mga pribadong key",
+        "snippets": "Mga snippet ng command"
+      },
+      "wrongPassphrase": "Hindi na-unlock ng passphrase na iyon ang backup. Subukan muli.",
+      "invalidExport": "Hindi ito isang Kilo SSH backup. Pumili ng ibang file.",
+      "fileError": "Hindi mabasa ang backup file.",
+      "storageError": "Hindi ma-save ang backup. Walang na-import.",
+      "unavailable": "Nabigo ang operasyon ng naka-encrypt na backup. Subukan muli.",
+      "empty": "Walang mai-backup",
+      "previewTitle": "Mga nilalaman ng backup",
+      "imported": "Na-import ang SSH backup.",
+      "nothingNew": "Nasa device na ito na ang lahat ng laman ng backup na ito."
+    },
+    "keyBar": {
+      "title": "Bar ng key",
+      "subtitle": "I-drag ang isang key para ilipat ito, o i-off ito para itago.",
+      "editHint": "Pindutin nang matagal para pumili at muling ayusin ang mga key",
+      "restoreDefault": "Ibalik sa default",
+      "moveUp": "Ilipat pataas ang {{label}}",
+      "moveDown": "Ilipat pababa ang {{label}}",
+      "show": "Ipakita ang {{label}}",
+      "keepOne": "Hindi bababa sa isang key ang mananatili sa bar.",
+      "loadFailed": "Hindi ma-load ang bar ng key."
+    },
+    "sandbox": {
+      "title": "Terminal",
+      "subtitle": "Sandbox sa cloud",
+      "connectingTitle": "Pagbubukas ng terminal",
+      "connectingMessage": "Kumokonekta sa shell ng sandbox.",
+      "reconnectingMessage": "Naputol ang koneksyon ng terminal. Patuloy na tumatakbo ang sandbox.",
+      "stoppedTitle": "Nakatigil ang sandbox",
+      "stoppedMessage": "Magpadala ng mensahe sa session para gisingin ito, pagkatapos ay subukan muli.",
+      "exitedMessage": "Natapos ang shell. Ang bagong terminal ay magsisimula ng panibagong shell.",
+      "newTerminal": "Bagong terminal",
+      "disconnectedTitle": "Nadiskonekta ang terminal",
+      "disconnectedMessage": "Isinara ng session ang terminal. Buksan itong muli mula sa session.",
+      "unavailableTitle": "Hindi available ang terminal",
+      "unavailableMessage": "Hindi mabuksan ng sandbox ang terminal. Subukan muli mula sa session.",
+      "forbiddenMessage": "Hindi pinapayagan ng session na ito ang interactive na terminal.",
+      "notFoundMessage": "Walang sandbox ang session na ito na mabubuksan ng account na ito."
+    },
+    "sandboxes": {
+      "title": "Mga sandbox ng Kilo",
+      "unnamed": "Walang pamagat na sandbox",
+      "open": "{{title}}, nagbubukas ng terminal sa sandbox nito"
+    },
+    "snippets": {
+      "title": "Mga snippet",
+      "subtitle": "Mga command na maaabot sa isang tap sa terminal.",
+      "manage": "Pamahalaan ang mga snippet",
+      "emptyTitle": "Wala pang snippet",
+      "emptyDescription": "I-save ang isang command nang isang beses, pagkatapos ay ipadala ito mula sa kahit anong terminal.",
+      "add": "Magdagdag ng snippet",
+      "newTitle": "Bagong snippet",
+      "edit": "I-edit ang snippet",
+      "name": "Pangalan ng snippet",
+      "namePlaceholder": "I-deploy ang web app",
+      "command": "Command sa shell",
+      "commandPlaceholder": "hal. docker compose up -d",
+      "host": "Magagamit sa",
+      "everyHost": "Lahat ng host",
+      "appendNewline": "Patakbuhin agad",
+      "appendNewlineHint": "Nagpapadala ng newline pagkatapos ng command, kaya tumatakbo ito sa halip na manatili lamang sa prompt.",
+      "send": "{{label}}, ipinapadala ang snippet na ito",
+      "rowActions": "{{label}}, i-edit ang snippet",
+      "moveUp": "Ilipat pataas",
+      "moveDown": "Ilipat pababa",
+      "deleteMessage": "Tinatanggal ang naka-save na command mula sa bawat terminal na nag-alok nito."
+    },
+    "files": {
+      "title": "Mga remote na file",
+      "openAction": "Mag-browse ng mga file",
+      "openFolder": "Buksan ang folder",
+      "kindFolder": "Direktoryo",
+      "openFolderHint": "Binubuksan ang folder na ito.",
+      "openFileHint": "Binubuksan ang isang preview, o ang mga aksyon nito.",
+      "currentFolder": "{{name}}, kasalukuyang folder",
+      "goUp": "Isang folder pataas",
+      "emptyTitle": "Walang laman ang folder na ito",
+      "emptyDescription": "Dito mapupunta ang mga na-upload na file.",
+      "errorTitle": "Hindi nag-load ang folder na ito",
+      "waitingTitle": "Kumokonekta para sa mga file",
+      "waitingDescription": "Bubukas ang mga file sa sandaling kumonekta ang session.",
+      "newFolder": "Bagong folder",
+      "upload": "I-upload",
+      "fromFiles": "Pumili ng mga file",
+      "fromPhotos": "Pumili ng mga larawan",
+      "invalidFileName": "Hindi valid ang pangalan ng file.",
+      "pickFailed": "Hindi mabuksan ang picker.",
+      "share": "Ibahagi ang file",
+      "shareFailed": "Hindi maibahagi ang file.",
+      "preview": "I-preview ang file",
+      "previewLoading": "Naglo-load ng preview…",
+      "renameTitle": "Palitan ang pangalan ng {{name}}",
+      "renameFailed": "Hindi mapalitan ang pangalan ng entry na iyon.",
+      "create": "Gumawa",
+      "newNameLabel": "Bagong pangalan",
+      "nameHasSlash": "Hindi maaaring maglaman ng slash ang pangalan.",
+      "createFolderFailed": "Hindi nagawa ang folder.",
+      "deleteTitle": "Burahin ang {{name}}?",
+      "deleteFolderMessage": "Tinatanggal sa server ang folder at lahat ng laman nito.",
+      "deleteFileMessage": "Tinatanggal sa server ang file.",
+      "deleteFailed": "Hindi nabura ang entry na iyon.",
+      "transfers": {
+        "title": "Mga transfer",
+        "clear": "Linisin ang mga natapos",
+        "cancel": "Kanselahin ang {{name}}",
+        "retry": "Subukan muli ang {{name}}",
+        "share": "Ibahagi ang {{name}}",
+        "done": "Na-save ({{size}})",
+        "active": "{{percent}}% · {{transferred}} ng {{total}}",
+        "activeUnknown": "{{size}} ang na-transfer"
+      },
+      "errors": {
+        "network": "Naputol ang koneksyon sa server.",
+        "permission": "Hindi ito pinahintulutan ng server.",
+        "notFound": "Wala na sa server ang file na iyon.",
+        "local": "Hindi mabasa o maisulat ang file sa device na ito.",
+        "cancelled": "Kinansela ang transfer.",
+        "other": "Tumigil ang transfer bago ito natapos."
+      }
+    },
+    "forwards": {
+      "title": "Mga port forward",
+      "add": "Magdagdag ng forward",
+      "addTitle": "Bagong forward",
+      "editTitle": "I-edit ang forward",
+      "editAction": "{{name}}, i-edit ang forward",
+      "direction": "Direksyon",
+      "local": "Lokal na forward",
+      "remote": "Remote na forward",
+      "localHint": "Nakikinig sa device na ito at nakakaabot sa network ng server.",
+      "remoteHint": "Nakikinig sa server at naghahatid sa device na ito.",
+      "localLine": "Lokal",
+      "remoteLine": "Malayo",
+      "bindHost": "Address na pakikinggan",
+      "bindPort": "Port na pakikinggan",
+      "destinationHost": "Host ng destinasyon",
+      "destinationPort": "Port ng destinasyon",
+      "labelPlaceholder": "Web app",
+      "autoStart": "Simulan kapag kumonekta ang session",
+      "autoStartShort": "Auto-start",
+      "hostRequired": "Maglagay ng address.",
+      "deleteTitle": "Tanggalin ang {{name}}?",
+      "deleteMessage": "Tinatanggal ang forward mula sa host na ito.",
+      "emptyTitle": "Wala pang forward",
+      "emptyDescription": "Naaabot ng forward ang isang port sa server mula sa device na ito.",
+      "saveHostFirst": "I-save ang host para makapagdagdag ng mga forward.",
+      "loadFailed": "Hindi na-load ang mga forward.",
+      "listening": "Nakikinig sa port {{port}}",
+      "startAction": "Simulan ang {{name}}",
+      "stopAction": "Ihinto ang {{name}}",
+      "stopped": "Hindi tumatakbo",
+      "openHint": "Binubuksan ang forward na ito sa browser.",
+      "manage": "Pamahalaan ang mga forward",
+      "errors": {
+        "portUnavailable": "Hindi pinahintulutan ng server ang port na iyon.",
+        "other": "Tumigil ang forward."
+      }
+    },
+    "notification": {
+      "body": "Mga sesyong bukas: {{sessions}}",
+      "disconnectAll": "Idiskonekta lahat",
+      "sessions": "Mga sesyon ng SSH"
+    }
+  },
+  "support": {
+    "title": "Suporta",
+    "helpDescription": "Kailangan mo ba ng tulong, may feature request, o gusto mo bang mag-chat? I-email kami at babalikan ka namin.",
+    "email": "I-email ang suporta",
+    "emailAddress": "Makipag-ugnayan sa amin sa {{email}}",
+    "installTitle": "I-install ang Kilo",
+    "desktop": "I-download ang Kilo Desktop",
+    "desktopSubtitle": "Libreng i-download para sa macOS, Windows, at Linux.",
+    "vscode": "Extension ng VS Code",
+    "vscodeSubtitle": "I-install ang extension ng Kilo Code mula sa marketplace.",
+    "jetbrains": "Mga JetBrains IDE",
+    "jetbrainsSubtitle": "I-install ang plugin ng Kilo Code para sa mga JetBrains IDE.",
+    "cliSubtitle": "I-install ang Kilo CLI.",
+    "allOptions": "Tingnan ang lahat ng opsyon sa pag-install"
   }
 }

@@ -1,8 +1,13 @@
 import { z } from 'zod';
 import type { AlertSeverity } from './slo-config';
 import { QUEUE_BACKLOG_THRESHOLDS } from './queue-backlog';
-
-const CONSECUTIVE_BELOW_TO_RESOLVE = 3;
+import {
+  ActiveEpisodeStateSchema,
+  EpisodeStateSchema,
+  InactiveEpisodeStateSchema,
+  transitionAlertEpisode,
+  type AlertEpisodeState,
+} from './alert-episode';
 
 /**
  * The last release before the episode rework required an active page state to
@@ -13,28 +18,11 @@ const CONSECUTIVE_BELOW_TO_RESOLVE = 3;
  */
 const LEGACY_PAGE_ESCALATION_INTERVAL = 100_000;
 
-const InactiveTierStateSchema = z.object({
-  active: z.literal(false),
-  consecutiveBelowCount: z.literal(0),
-});
-
-const ActiveTierStateSchema = z.object({
-  active: z.literal(true),
-  consecutiveBelowCount: z
-    .number()
-    .int()
-    .min(0)
-    .max(CONSECUTIVE_BELOW_TO_RESOLVE - 1),
-});
-
-const TierStateSchema = z.discriminatedUnion('active', [
-  InactiveTierStateSchema,
-  ActiveTierStateSchema,
-]);
+const TierStateSchema = EpisodeStateSchema;
 
 const PageStateSchema = z.discriminatedUnion('active', [
-  InactiveTierStateSchema,
-  ActiveTierStateSchema.extend({
+  InactiveEpisodeStateSchema,
+  ActiveEpisodeStateSchema.extend({
     nextThresholdCount: z.number().int().optional(),
   }),
 ]);
@@ -78,6 +66,12 @@ function legacyNextThresholdCount(backlogCount: number): number {
   return QUEUE_BACKLOG_THRESHOLDS.page + (bandsAbovePage + 1) * LEGACY_PAGE_ESCALATION_INTERVAL;
 }
 
+function withNextThresholdCount(state: AlertEpisodeState, nextThresholdCount: number): PageState {
+  return state.active
+    ? { active: true, consecutiveBelowCount: state.consecutiveBelowCount, nextThresholdCount }
+    : state;
+}
+
 /**
  * One tier pages when it crosses its threshold and stays silent until three
  * consecutive observations below the threshold close it. A tick that is above
@@ -87,35 +81,8 @@ function transitionTier(
   state: QueueBacklogTierState,
   aboveThreshold: boolean
 ): { state: QueueBacklogTierState; crossedThreshold: boolean } {
-  if (aboveThreshold) {
-    if (!state.active) {
-      return {
-        state: { active: true, consecutiveBelowCount: 0 },
-        crossedThreshold: true,
-      };
-    }
-
-    if (state.consecutiveBelowCount > 0) {
-      return {
-        state: { active: true, consecutiveBelowCount: 0 },
-        crossedThreshold: false,
-      };
-    }
-
-    return { state, crossedThreshold: false };
-  }
-
-  if (!state.active) return { state, crossedThreshold: false };
-
-  const consecutiveBelowCount = state.consecutiveBelowCount + 1;
-  if (consecutiveBelowCount >= CONSECUTIVE_BELOW_TO_RESOLVE) {
-    return { state: inactiveTierState(), crossedThreshold: false };
-  }
-
-  return {
-    state: { active: true, consecutiveBelowCount },
-    crossedThreshold: false,
-  };
+  const transition = transitionAlertEpisode(state, aboveThreshold ? 'above' : 'below');
+  return { state: transition.state, crossedThreshold: transition.page };
 }
 
 /**
@@ -127,25 +94,22 @@ function transitionPage(
   state: PageState,
   backlogCount: number
 ): { state: PageState; crossedThreshold: boolean } {
+  const storedNextThresholdCount = state.active ? state.nextThresholdCount : undefined;
   if (backlogCount >= QUEUE_BACKLOG_THRESHOLDS.page) {
-    if (!state.active) {
+    const transition = transitionAlertEpisode(state, 'above');
+    if (transition.page) {
       return {
-        state: {
-          active: true,
-          consecutiveBelowCount: 0,
-          nextThresholdCount: legacyNextThresholdCount(backlogCount),
-        },
+        state: withNextThresholdCount(transition.state, legacyNextThresholdCount(backlogCount)),
         crossedThreshold: true,
       };
     }
 
-    if (state.consecutiveBelowCount > 0) {
+    if (transition.stateChanged) {
       return {
-        state: {
-          ...state,
-          consecutiveBelowCount: 0,
-          nextThresholdCount: state.nextThresholdCount ?? legacyNextThresholdCount(backlogCount),
-        },
+        state: withNextThresholdCount(
+          transition.state,
+          storedNextThresholdCount ?? legacyNextThresholdCount(backlogCount)
+        ),
         crossedThreshold: false,
       };
     }
@@ -153,15 +117,18 @@ function transitionPage(
     return { state, crossedThreshold: false };
   }
 
-  if (!state.active) return { state, crossedThreshold: false };
-
-  const consecutiveBelowCount = state.consecutiveBelowCount + 1;
-  if (consecutiveBelowCount >= CONSECUTIVE_BELOW_TO_RESOLVE) {
-    return { state: inactiveTierState(), crossedThreshold: false };
-  }
+  const transition = transitionAlertEpisode(state, 'below');
+  if (!transition.stateChanged) return { state, crossedThreshold: false };
+  if (!transition.state.active) return { state: transition.state, crossedThreshold: false };
 
   return {
-    state: { ...state, consecutiveBelowCount },
+    state: {
+      active: true,
+      consecutiveBelowCount: transition.state.consecutiveBelowCount,
+      ...(storedNextThresholdCount === undefined
+        ? {}
+        : { nextThresholdCount: storedNextThresholdCount }),
+    },
     crossedThreshold: false,
   };
 }

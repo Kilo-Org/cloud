@@ -1,6 +1,6 @@
 import type { AutoRouter } from '@kilocode/auto-routing-contracts';
 import { DECIDER_CASES, FRONTIER_CASES, type DeciderCase } from './datasets/decider-cases';
-import { PROBE_CASES, type ProbeCase } from './datasets/probe-cases';
+import { getProbeCases, PROBE_CASE_IDS, type ProbeCase } from './datasets/probe-cases';
 import type { DeciderCheck } from './grading';
 import { argvAffectedCases, PROMPT_TRANSPORT_REVISION } from './prompt-transport';
 
@@ -56,19 +56,60 @@ function pwdBaseCase(): DeciderCase {
   return { ...found, requiredToolCalls: 1, check: PWD_BASE_CHECK };
 }
 
-const EFFICIENT_PROBE_CASES: readonly MeasuredCase[] = [
-  ...DECIDER_CASES.map(benchCase =>
-    benchCase.id === PWD_BASE_CASE_ID ? pwdBaseCase() : benchCase
-  ),
-  ...PROBE_CASES,
-];
+// The revision-3 efficient case list swaps only the pwd-base grading; build it once
+// without touching any probe transcript.
+const PROBE_ERA_DECIDER_CASES: readonly DeciderCase[] = DECIDER_CASES.map(benchCase =>
+  benchCase.id === PWD_BASE_CASE_ID ? pwdBaseCase() : benchCase
+);
+
+/**
+ * The cases a revision-3 efficient run measures again instead of reusing: the probe cuts and
+ * the one decider case whose grading changed. Activation queueing consumes this same set.
+ */
+export const PROBE_REMEASURE_CASE_IDS: readonly string[] = [...PROBE_CASE_IDS, PWD_BASE_CASE_ID];
+
+const DECIDER_CASE_IDS: readonly string[] = DECIDER_CASES.map(benchCase => benchCase.id);
+const FRONTIER_CASE_IDS: readonly string[] = FRONTIER_CASES.map(benchCase => benchCase.id);
+const PROBE_ERA_EFFICIENT_CASE_IDS: readonly string[] = [...DECIDER_CASE_IDS, ...PROBE_CASE_IDS];
+
+function getEfficientProbeCases(): readonly MeasuredCase[] {
+  return [...PROBE_ERA_DECIDER_CASES, ...getProbeCases()];
+}
+
+/** Case ids for the router and revision, resolvable without building probe transcripts. */
+export function deciderCaseIdsForRouter(router: AutoRouter, revision: number): readonly string[] {
+  if (router === 'frontier') return FRONTIER_CASE_IDS;
+  return revision >= PROBE_REVISION ? PROBE_ERA_EFFICIENT_CASE_IDS : DECIDER_CASE_IDS;
+}
+
+/** Cases one model repetition runs, counted without building probe transcripts. */
+export function deciderCaseCountForRouter(router: AutoRouter, revision: number): number {
+  return deciderCaseIdsForRouter(router, revision).length;
+}
 
 export function deciderCasesForRouter(
   router: AutoRouter,
   revision: number
 ): readonly MeasuredCase[] {
   if (router === 'frontier') return FRONTIER_CASES;
-  return revision >= PROBE_REVISION ? EFFICIENT_PROBE_CASES : DECIDER_CASES;
+  return revision >= PROBE_REVISION ? getEfficientProbeCases() : DECIDER_CASES;
+}
+
+/**
+ * Cases a client eval measures: the router's prompt cases only. A client upload carries only
+ * the final text and runs a plain prompt, so it can neither grade tool evidence nor run a probe.
+ */
+export function clientEvalCasesForRouter(
+  router: AutoRouter,
+  revision: number
+): readonly DeciderCase[] {
+  if (router === 'frontier') return FRONTIER_CASES;
+  return revision >= PROBE_REVISION ? PROBE_ERA_DECIDER_CASES : DECIDER_CASES;
+}
+
+/** Client eval cases planned for one repetition, counted without building probe transcripts. */
+export function clientEvalCaseCountForRouter(router: AutoRouter, revision: number): number {
+  return clientEvalCasesForRouter(router, revision).length;
 }
 
 /**
@@ -85,8 +126,7 @@ export function minimumCaseRevisions(
     minimums[benchCase.id] = PROMPT_TRANSPORT_REVISION;
   }
   if (router === 'efficient' && revision >= PROBE_REVISION) {
-    minimums[PWD_BASE_CASE_ID] = PROBE_REVISION;
-    for (const probeCase of PROBE_CASES) minimums[probeCase.id] = PROBE_REVISION;
+    for (const caseId of PROBE_REMEASURE_CASE_IDS) minimums[caseId] = PROBE_REVISION;
   }
   return minimums;
 }

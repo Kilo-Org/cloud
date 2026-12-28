@@ -101,6 +101,7 @@ vi.mock('@/components/keyboard-motion-provider', () => ({
   KeyboardMotionProvider: 'KeyboardMotionProvider',
   useKeyboardMotionProgress: () => ({ value: 0 }),
   useKeyboardMotionHeight: () => ({ value: 0 }),
+  useKeyboardMotionTransition: () => undefined,
 }));
 
 // `KeyboardFollowPane` reads the keyboard's shared values and reanimated's
@@ -174,11 +175,18 @@ vi.mock('react-native-svg', async () => {
 // throws. Those are the answers a test project has, and the app already reads
 // them that way (`requireOptionalNativeModule` behind a null check).
 // `reloadAppAsync` is the other export the app reads: it restarts the app after
-// a language change, which the test worker has nothing to restart.
+// a language change, which the test worker has nothing to restart. The SSH
+// module answers the Rust core's retryability contract so the app's session
+// policy still exercises the native hand-off without a device.
 vi.mock('expo', () => ({
   reloadAppAsync: () => Promise.resolve(),
   requireOptionalNativeModule: () => null,
   requireNativeModule: (name: string) => {
+    if (name === 'ReactNativeSsh') {
+      return {
+        isRetryableCode: (code: string) => code === 'Network' || code === 'Timeout',
+      };
+    }
     throw new Error(`Cannot find native module '${name}'`);
   },
 }));
@@ -208,6 +216,47 @@ vi.mock('expo-device', () => ({
   deviceType: null,
   totalMemory: 0,
   DeviceType: { UNKNOWN: 0, PHONE: 1, TABLET: 2, DESKTOP: 3, TV: 4 },
+}));
+
+// `expo-secure-store` reads the native keychain, and a test project has none: its
+// module lookup throws before a suite's own state exists. The stub answers like a
+// store holding nothing, which is the state every suite that mocks this module
+// itself (over a hundred of them) starts from. A suite that keeps keychain state
+// mocks this module itself and wins.
+vi.mock('expo-secure-store', () => ({
+  getItemAsync: () => Promise.resolve(null),
+  setItemAsync: () => Promise.resolve(),
+  deleteItemAsync: () => Promise.resolve(),
+  isAvailableAsync: () => Promise.resolve(false),
+  canUseBiometricAuthentication: () => false,
+  AFTER_FIRST_UNLOCK: 'afterFirstUnlock',
+  AFTER_FIRST_UNLOCK_THIS_DEVICE_ONLY: 'afterFirstUnlockThisDeviceOnly',
+  WHEN_PASSCODE_SET_THIS_DEVICE_ONLY: 'whenPasscodeSetThisDeviceOnly',
+  WHEN_UNLOCKED: 'whenUnlocked',
+  WHEN_UNLOCKED_THIS_DEVICE_ONLY: 'whenUnlockedThisDeviceOnly',
+  ALWAYS: 'always',
+  ALWAYS_THIS_DEVICE_ONLY: 'alwaysThisDeviceOnly',
+}));
+
+// `expo-web-browser` opens a real browser session through its native module, which
+// a test project does not have. The stub answers a session the person dismissed:
+// nothing opens, and every caller's cancellation path is the one it reaches. A
+// suite that drives the browser mocks this module itself and wins.
+vi.mock('expo-web-browser', () => ({
+  openAuthSessionAsync: () => Promise.resolve({ type: 'dismiss' }),
+  openBrowserAsync: () => Promise.resolve({ type: 'opened' }),
+  dismissAuthSession: () => undefined,
+  dismissBrowser: () => undefined,
+  warmUpAsync: () => Promise.resolve(),
+  coolDownAsync: () => Promise.resolve(),
+  maybeCompleteAuthSession: () => undefined,
+  WebBrowserResultType: {
+    CANCEL: 'cancel',
+    DISMISS: 'dismiss',
+    OPENED: 'opened',
+    LOCKED: 'locked',
+  },
+  WebBrowserPresentationStyle: { AUTOMATIC: 'automatic', FULL_SCREEN: 'fullScreen' },
 }));
 
 // Haptics are decoration, and the app's wrapper already settles a rejected

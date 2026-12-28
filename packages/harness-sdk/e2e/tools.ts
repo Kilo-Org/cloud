@@ -34,14 +34,15 @@
  *
  * The same line is drawn in `e2e/time.ts`, for the same reason.
  */
-import { Duration, Effect, Fiber, Layer, Stream } from 'effect';
-import type { ApiKind } from '../src/core/catalog.js';
+import { Duration, Effect, Layer } from 'effect';
+import { apiKinds, type ApiKind } from '../src/core/catalog.js';
 import { said } from '../src/core/model.js';
 import { openSession } from '../src/core/run.js';
 import { type Tool, ToolRegistry } from '../src/core/tool.js';
 import { type Asker, questionTool } from '../src/plugins/tools/question.js';
 import { kilo, models, room } from './setup.js';
 import { fail, passed, under, wrongIf } from './report.js';
+import { watch } from './rounds.js';
 
 const system =
   'You are a test harness with tools. Call a tool whenever one answers the ' +
@@ -202,25 +203,14 @@ const runBackgrounded = async (model: string): Promise<boolean | undefined> => {
     });
     /* Watch first: the round the session starts on its own happens whether or
        not anybody is listening, and a late subscriber hears none of it. */
-    const watching = yield* Effect.forkChild(
-      Effect.timeout(
-        Stream.runFold(
-          /* One round and no more. The stream itself never ends: it carries
-             every round the session ever starts on its own. */
-          Stream.takeUntil(session.continued, one => 'failed' in one || one.event.kind === 'done'),
-          () => '',
-          (held: string, one) =>
-            !('failed' in one) && one.event.kind === 'delta' ? held + one.event.text : held
-        ),
-        '60 seconds'
-      )
-    );
+    const watching = yield* watch(session, 1, '60 seconds');
     const first = yield* said(
       session.ask(
         'Ask me for my favourite colour with the question tool, then tell me what I said.'
       )
     );
-    return { first, later: yield* Fiber.await(watching) };
+    const rounds = yield* watching.done;
+    return { first, later: rounds[0]?.text ?? '' };
   });
 
   const got = await Effect.runPromise(
@@ -233,7 +223,7 @@ const runBackgrounded = async (model: string): Promise<boolean | undefined> => {
   }
 
   const { first, later } = got.success;
-  const told = later._tag === 'Success' ? later.value : '';
+  const told = later;
   console.log(`\nasked, not waited: ${JSON.stringify(first)}`);
   console.log(`told later:        ${JSON.stringify(told)}`);
 
@@ -269,23 +259,14 @@ const runWanted = async (model: string): Promise<boolean | undefined> => {
       maxTokens: room,
       tools: ['weather'],
     });
-    const watching = yield* Effect.forkChild(
-      Effect.timeout(
-        Stream.runFold(
-          Stream.takeUntil(session.continued, one => 'failed' in one || one.event.kind === 'done'),
-          () => '',
-          (held: string, one) =>
-            !('failed' in one) && one.event.kind === 'delta' ? held + one.event.text : held
-        ),
-        '60 seconds'
-      )
-    );
+    const watching = yield* watch(session, 1, '60 seconds');
     const first = yield* said(
       session.ask(
         'What is the weather in Oslo? Do not wait for the tool — tell me you have asked, and I will hear the rest when it answers.'
       )
     );
-    return { first, later: yield* Fiber.await(watching) };
+    const rounds = yield* watching.done;
+    return { first, later: rounds[0]?.text ?? '' };
   });
 
   const got = await Effect.runPromise(
@@ -300,7 +281,7 @@ const runWanted = async (model: string): Promise<boolean | undefined> => {
   }
 
   const { first, later } = got.success;
-  const told = later._tag === 'Success' ? later.value : '';
+  const told = later;
   console.log(`\ndid not wait:      ${JSON.stringify(first)}`);
   console.log(`told later:        ${JSON.stringify(told)}`);
 
@@ -333,7 +314,7 @@ for (const model of models) {
   console.log('model', model);
   console.log('\nshape             calls     answered');
 
-  const shapes = ['messages', 'responses', 'chat_completions'] as const;
+  const shapes = apiKinds;
   const called: ApiKind[] = [];
   for (const kind of shapes) {
     if (await twice(kind, () => runShape(model, kind))) {

@@ -1,6 +1,6 @@
 import {
-  GLANCEABLE_STALE_MS,
   type GlanceableAgentsSnapshot,
+  isTerminalGlanceableStatus,
 } from '@kilocode/app-shared/glanceable-agents-snapshot';
 import {
   buildHomeWidgetPresentation,
@@ -11,6 +11,8 @@ import {
 import { type TOptions } from 'i18next';
 
 import {
+  ageGlanceableSnapshot,
+  type GlanceableClockFormat,
   type GlanceableCountFormat,
   glanceableCountLines,
   glanceableScheduledAt,
@@ -27,15 +29,12 @@ import {
   type AndroidWidgetCount,
   type AndroidWidgetHomeCopy,
   buildAndroidHomeCopy,
-  type GlanceableClockFormat,
 } from './home-copy';
-
-export type GlanceableAgoFormat = (at: string) => string;
 
 /** Home-only titles never enter the counts-only ongoing notification snapshot. */
 export type AndroidWidgetProps = {
   home?: HomeWidgetPresentation;
-  homeCopy?: AndroidWidgetHomeCopy;
+  homeCopy: AndroidWidgetHomeCopy;
   // Existing count props remain readable for persisted pre-Home presentations.
   statusLine: string | null;
   countLines: AndroidWidgetCount[];
@@ -63,7 +62,7 @@ function homeSnapshotFor(
   if (flags.orgInvalid) {
     return { ...snapshot, status: 'privacy' };
   }
-  if (snapshot.status === 'signed_out' || snapshot.status === 'privacy') {
+  if (isTerminalGlanceableStatus(snapshot.status)) {
     return snapshot;
   }
   return homeData.snapshot;
@@ -76,7 +75,6 @@ export function buildAndroidWidgetProps(
   flags: GlanceableSurfaceFlags,
   translate: GlanceableTranslate,
   formatCount: GlanceableCountFormat = String,
-  _formatAgo: GlanceableAgoFormat = String,
   formatClock: GlanceableClockFormat = String,
   homeData?: HomeWidgetData
 ): AndroidWidgetProps {
@@ -122,47 +120,50 @@ export function buildCurrentWidgetProps(
   snapshot: GlanceableAgentsSnapshot,
   translate: GlanceableTranslate,
   formatCount: GlanceableCountFormat,
-  formatAgo: GlanceableAgoFormat,
   formatClock: GlanceableClockFormat,
   homeData?: HomeWidgetData
 ): AndroidWidgetProps {
-  const expiresAt = Date.parse(snapshot.expiresAt);
-  let activitySnapshot = snapshot;
-  if (snapshot.status === 'happy' || snapshot.status === 'stale') {
-    if (!Number.isFinite(expiresAt) || expiresAt <= Date.now()) {
-      activitySnapshot = {
-        ...snapshot,
-        status: 'expired',
-        running: 0,
-        needsInput: 0,
-        idle: 0,
-        scheduled: 0,
-        needsInputSince: null,
-        scheduledAt: null,
-      };
-    } else if (
-      snapshot.status === 'happy' &&
-      Date.parse(snapshot.updatedAt) + GLANCEABLE_STALE_MS <= Date.now()
-    ) {
-      activitySnapshot = { ...snapshot, status: 'stale' };
-    }
-  }
   return buildAndroidWidgetProps(
-    activitySnapshot,
+    ageGlanceableSnapshot(snapshot),
     {},
     translate,
     formatCount,
-    formatAgo,
     formatClock,
     homeData ?? { snapshot, details: emptyHomeWidgetDetails() }
   );
 }
 
-/** No account behind a gallery/new-install widget: never invent an empty authenticated tray. */
-export function buildGenericWidgetProps(translate: (key: string) => string): AndroidWidgetProps {
-  const signedOut = translate('glanceable.signedOut');
+function lockedHomePresentation(status: 'signed_out' | 'privacy'): HomeWidgetPresentation {
   return {
-    statusLine: signedOut,
+    status,
+    primaryKind: null,
+    primaryCount: 0,
+    secondaryCounts: [],
+    checkedAt: null,
+    stale: false,
+    scheduledAt: null,
+    awaitingUpdate: false,
+    primaryTitle: null,
+    waitingAgents: [],
+    scheduledAgents: [],
+    canCreate: false,
+    canApprove: false,
+    approvalKey: null,
+  };
+}
+
+/** No account behind a gallery/new-install widget: never invent an empty authenticated tray. */
+export function buildGenericWidgetProps(
+  translate: (key: string) => string,
+  status: 'signed_out' | 'privacy' = 'signed_out'
+): AndroidWidgetProps {
+  const home = lockedHomePresentation(status);
+  const homeCopy = buildAndroidHomeCopy(home, key => translate(key), String, String, null);
+  const statusLine = homeCopy.status ?? '';
+  return {
+    home,
+    homeCopy,
+    statusLine,
     countLines: [],
     primaryLabel: null,
     scheduledTime: null,
@@ -173,6 +174,6 @@ export function buildGenericWidgetProps(translate: (key: string) => string): And
       approveLabel: translate('common.approve'),
       newAgentLabel: translate('glanceable.newAgent'),
     },
-    accessibilityLabel: signedOut,
+    accessibilityLabel: statusLine,
   };
 }

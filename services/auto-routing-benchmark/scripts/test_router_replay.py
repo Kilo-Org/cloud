@@ -45,6 +45,16 @@ class ReplayInvariants(unittest.TestCase):
             self.assertEqual(value['category'], 'invalid_grade_completeness')
             self.assertIsNone(value['resolved'])
 
+    def test_replay_revision_comes_from_study_configuration(self):
+        pinned = json.loads((HERE.parent / 'repo-study' / 'study.json').read_text())['mini_revision']
+        with tempfile.TemporaryDirectory() as temporary:
+            config = Path(temporary) / 'study.json'
+            config.write_text(json.dumps({'mini_revision': '0' * 40}))
+            outputs = iter([pinned + '\n', ''])
+            with mock.patch.object(replay, 'STUDY_CONFIG', config), mock.patch.object(replay.subprocess, 'check_output', side_effect=lambda *args, **kwargs: next(outputs)):
+                with self.assertRaisesRegex(ValueError, 'unchanged pinned mini-SWE-agent source'):
+                    replay.parsers(temporary)
+
     def test_model_configuration_comparison_rejects_action_regex_drift(self):
         config = SimpleNamespace(action_regex='pinned-action-regex', model_kwargs={'temperature': 0})
         replay.validate_model_config(config, {'action_regex': 'pinned-action-regex', 'model_kwargs': {'temperature': 0}})

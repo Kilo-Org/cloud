@@ -1,11 +1,25 @@
 /** @jest-config-loader esbuild-register */
 
+import { withBlacksmith } from '@useblacksmith/jest';
 import type { Config } from 'jest';
+
+const useBlacksmithTestSelection =
+  process.env.BLACKSMITH_TEST_SELECTION === '1' ||
+  (process.env.GITHUB_ACTIONS === 'true' && process.env.BLACKSMITH_TEST_SELECTION !== '0');
+const isDevLocalTestRun = process.argv.some(arg => arg.includes('/dev/local/'));
+// Only node:test files that use the subset emulated by the Jest node:test mock.
+const devLocalJestCompatibleTests = [
+  '<rootDir>/../../dev/local/env-sync/parse.test.ts',
+  '<rootDir>/../../dev/local/mobile-android-build.test.ts',
+  '<rootDir>/../../dev/local/mobile-env.test.ts',
+  '<rootDir>/../../dev/local/runner-compose-env.test.ts',
+  '<rootDir>/../../dev/local/tunnel-health.test.ts',
+];
 
 const config: Config = {
   testEnvironment: 'node',
   transform: {
-    '^.+\\.(t|j)sx?$': [
+    '^.+\\.[cm]?[jt]sx?$': [
       '@swc/jest',
       {
         jsc: {
@@ -24,23 +38,46 @@ const config: Config = {
     ],
   },
   moduleNameMapper: {
+    '^posthog-js/react$': '<rootDir>/src/lib/posthog-react.tsx',
     '^@/lib/integrations/platforms/github/adapter$':
       '<rootDir>/src/tests/setup/__mocks__/lib/integrations/platforms/github/adapter.ts',
     '^@kilocode/db/(.*)$': '<rootDir>/../../packages/db/src/$1',
     '^@kilocode/db$': '<rootDir>/../../packages/db/src/index.ts',
     '^@kilocode/worker-utils/(.*)$': '<rootDir>/../../packages/worker-utils/src/$1',
     '^@kilocode/worker-utils$': '<rootDir>/../../packages/worker-utils/src/index.ts',
+    '^@kilocode/github-egress-client/(.*)$': '<rootDir>/../../packages/github-egress-client/src/$1',
+    '^@kilocode/github-egress-client$':
+      '<rootDir>/../../packages/github-egress-client/src/index.ts',
+    '^@kilocode/worker-uts-auth$': '<rootDir>/../../packages/worker-uts-auth/src/index.ts',
     '^@kilocode/app-shared/(.*)$': '<rootDir>/../../packages/app-shared/src/$1',
     '^@kilocode/web-shared/(.*)$': '<rootDir>/../../packages/web-shared/src/$1',
+    '^@kilocode/uts-contracts$': '<rootDir>/../../packages/uts-contracts/src/index.ts',
     '^@cloud-agent-shared/(.*)$': '<rootDir>/../../services/cloud-agent-next/src/shared/$1',
     '^@cloud-agent-shared$':
       '<rootDir>/../../services/cloud-agent-next/src/shared/slash-commands.ts',
     '^(\\.{1,2}/.+)\\.js$': '$1',
     '^@/(.*)$': '<rootDir>/src/$1',
     '^server-only$': '<rootDir>/src/tests/setup/__mocks__/server-only.js',
+    '^node:test$': '<rootDir>/src/tests/setup/__mocks__/node-test.ts',
   },
-  roots: ['<rootDir>', '<rootDir>/../../packages/web-shared', '<rootDir>/../ai-gateway'],
-  testMatch: ['**/src/**/*.test.ts', '<rootDir>/../../packages/db/src/**/*.test.ts'],
+  roots: [
+    '<rootDir>',
+    '<rootDir>/../../packages/web-shared',
+    '<rootDir>/../ai-gateway',
+    '<rootDir>/../../packages/db/src',
+    ...(isDevLocalTestRun ? ['<rootDir>/../../dev/local'] : []),
+  ],
+  testMatch: [
+    '**/src/**/*.test.ts',
+    '**/src/**/*.test.tsx',
+    '**/src/components/cloud-agent-next/worktree-review-persistence.test.mts',
+    '**/src/components/cloud-agent-next/worktree-review-state.test.mts',
+    '**/src/components/cloud-agent-next/worktree-review.test.mts',
+    // The workspace-tests job runs the other packages/db suites without a database.
+    '!**/packages/db/src/**',
+    '<rootDir>/../../packages/db/src/{schema,kiloclaw-commit-switch-qualification-repository,webhook-events-partitioning,device-session-realtime-outbox}.test.ts',
+    ...(isDevLocalTestRun ? devLocalJestCompatibleTests : []),
+  ],
   testPathIgnorePatterns: [
     '<rootDir>/../../.kilocode/',
     '<rootDir>/../../services/cloud-agent-next/',
@@ -52,17 +89,25 @@ const config: Config = {
     '<rootDir>/../../packages/encryption/',
     '<rootDir>/../../packages/worker-utils/',
     // Script tests are DB-backed and run via `pnpm script`, not jest — except
-    // the mcp-catalog unit tests, which only exercise pure library code.
-    '<rootDir>/src/scripts/(?!mcp-catalog/)',
+    // the mcp-catalog, script-outcome, script-entry-guard, openrouter test-inference,
+    // managed-indexing smoke, ai-attribution admin test, stripe trust backfill,
+    // fix-failed-top-ups, and link-workos tests, which only exercise pure library
+    // code or mocked modules, plus managed-indexing garbage-collect, a DB-backed test
+    // with a mocked Milvus client.
+    '<rootDir>/src/scripts/(?!mcp-catalog/|openrouter/test-inference\\.test\\.ts$|ai-attribution/test-admin-attributions\\.test\\.ts$|lib/script-outcome\\.test\\.ts$|lib/script-entry-guard\\.test\\.ts$|managed-indexing/smoke\\.test\\.ts$|managed-indexing/garbage-collect\\.test\\.ts$|d2025-07-15_fix-failed-top-ups\\.test\\.ts$|d2026-12-02_backfill-organization-stripe-trust-metadata\\.test\\.ts$|orgs/link-workos\\.test\\.ts$)',
     '<rootDir>/../../.worktrees/',
   ],
   modulePathIgnorePatterns: ['<rootDir>/../../.worktrees/'],
   transformIgnorePatterns: [
-    'node_modules/.pnpm/(?!(@assistant-ui|assistant-cloud|assistant-stream|radix-ui|zustand|safe-content-frame|nanoid@|@octokit|universal-user-agent|universal-github-app-jwt|before-after-hook|bottleneck|p-limit|yocto-queue|jose@|ai@|@ai-sdk|@standard-schema|@workflow|eventsource-parser|cbor2|@cto\\.af|htmlparser2@|domhandler@|domutils@|dom-serializer@|domelementtype@|entities@))',
+    'node_modules/.pnpm/(?!(@assistant-ui|assistant-cloud|assistant-stream|radix-ui|zustand|safe-content-frame|nanoid@|@pierre\\+diffs|@octokit|universal-user-agent|universal-github-app-jwt|before-after-hook|bottleneck|p-limit|yocto-queue|jose@|ai@|@ai-sdk|@standard-schema|@workflow|eventsource-parser|cbor2|@cto\\.af|asn1js@|@peculiar\\+utils|htmlparser2@|domhandler@|domutils@|dom-serializer@|domelementtype@|entities@|@linear\\+sdk@))',
   ],
 
   // Parallel execution configuration
   maxWorkers: process.env.JEST_MAX_WORKERS ? process.env.JEST_MAX_WORKERS : '50%',
+  // API router tests import `test-utils` in `beforeAll`; 30s keeps a loaded worker from timing out.
+  testTimeout: process.env.CI === 'true' ? 30_000 : 10_000,
+  // Recycle workers whose heap exceeds the cap so one heavy suite cannot exhaust the shard.
+  workerIdleMemoryLimit: '768MB',
 
   globalSetup: '<rootDir>/src/tests/setup/globalSetup.ts',
   setupFiles: ['<rootDir>/src/tests/setup/domGlobals.ts'],
@@ -71,4 +116,56 @@ const config: Config = {
   silent: process.env.JEST_SILENT === 'true',
 };
 
-export default config;
+// withBlacksmith owns the testSequencer and rejects a config that names one. Install the timing
+// sequencer after wrapping; in GITHUB_ACTIONS it extends Blacksmith's sequencer so selection
+// recording stays intact while --shard uses deterministic duration-weighted partitions.
+const testSequencer = '<rootDir>/src/tests/setup/timing-sequencer.cjs';
+
+export default useBlacksmithTestSelection
+  ? {
+      ...withBlacksmith(config, {
+        dependencies: {
+          // Globs resolve from repository root: map network-backed DB migrations,
+          // per-worker DB partition provisioners (run once per worker, so later
+          // tests do not enter their functions), CI service/env definitions, test
+          // bootstrap files, and pnpm patches that runtime tracking cannot see.
+          '**': [
+            'packages/db/src/migrations/**',
+            'packages/db/src/schema.ts',
+            'packages/db/src/usage-rollup.ts',
+            'apps/web/src/lib/kfactory/migrations/**',
+            'apps/web/src/lib/usage-partitions.ts',
+            'apps/web/src/lib/integrations/db/webhook-event-partitions.ts',
+            'apps/web/src/app/globals.css',
+            'apps/web/public/.well-known/**',
+            'apps/web/public/site.webmanifest',
+            'apps/web/next.config.mjs',
+            'apps/web/src/app/api/internal/sts-canary/**',
+            'apps/web/src/tests/setup/**',
+            'apps/web/.env',
+            'apps/web/.env.test',
+            'apps/web/vercel.json',
+            '.env.local.example',
+            '.kilo/skills/kilo-mcp/SKILL.md',
+            'config/env/**',
+            'docs/kfactory-operations.md',
+            'docs/kfactory-messages-api.md',
+            'docs/kfactory-configurations-api.md',
+            'docs/kfactory-local-planning.md',
+            'docs/kfactory-examples/**',
+            'docs/kfactory-skills/**',
+            'packages/usage-contracts/routing-metadata.md',
+            'packages/web-shared/src/emails/**',
+            'services/*/wrangler.jsonc',
+            'services/kiloclaw/controller/src/agent-id-corpus.json',
+            'tools/admin-audit/**',
+            'services/kilo-mcp/catalog.json',
+            'services/kiloclaw-billing/.dev.vars.example',
+            '.github/workflows/ci.yml',
+            'patches/**',
+          ],
+        },
+      }),
+      testSequencer,
+    }
+  : { ...config, testSequencer };

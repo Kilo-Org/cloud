@@ -6,10 +6,11 @@ import { Skeleton } from '@/components/ui/skeleton';
 import { Badge } from '@/components/ui/badge';
 import { ExternalLink, FileText, DollarSign } from 'lucide-react';
 import type { UnifiedInvoice } from '@/types/billing';
+import type { TimePeriod } from '@kilocode/web-shared/lib/organizations/organization-types';
 
 type Props = {
   organizationId: string;
-  timePeriod?: string;
+  timePeriod?: TimePeriod;
 };
 
 function formatCurrency(amount: number, currency: string): string {
@@ -61,6 +62,7 @@ function InvoiceRow({ invoice }: { invoice: UnifiedInvoice }) {
           <a
             href={invoice.hosted_invoice_url}
             target="_blank"
+            rel="noopener noreferrer"
             className="inline-flex items-center gap-1 text-sm text-blue-600 transition-colors hover:text-blue-300"
           >
             View
@@ -71,6 +73,7 @@ function InvoiceRow({ invoice }: { invoice: UnifiedInvoice }) {
           <a
             href={invoice.invoice_pdf}
             target="_blank"
+            rel="noopener noreferrer"
             className="inline-flex items-center gap-1 text-sm text-blue-600 transition-colors hover:text-blue-300"
           >
             PDF

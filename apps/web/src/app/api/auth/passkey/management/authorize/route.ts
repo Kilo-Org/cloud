@@ -1,32 +1,72 @@
 import { NextResponse } from 'next/server';
 import * as z from 'zod';
 
-import { getUserFromAuth } from '@kilocode/web-shared/lib/user/server';
+import { captureException, captureMessage } from '@sentry/nextjs';
+import { passkeyManagementOperationSchema } from '@kilocode/app-shared/auth';
 import { withRestTiming } from '@kilocode/web-shared/lib/observability/request-timing';
 import {
   commitSignInCode,
+  findEmailCodeChallengePurpose,
   releaseSignInCode,
   reserveSignInCode,
 } from '@kilocode/web-shared/lib/auth/magic-link-tokens';
-import { captureMessage } from '@sentry/nextjs';
+import { MAGIC_LINK_TOKEN_PURPOSE } from '@kilocode/web-shared/lib/auth/email-code-policy';
 import { findUserBySignInCodeEmail } from '@/lib/user';
 import { consumeSignInTicket, readSignInTicket } from '@/lib/auth/passkey';
 import { checkDomainSignInEligibility } from '@/lib/auth/email-signin-eligibility';
+import { BoundedJsonTooLargeError, readBoundedJson } from '@/lib/auth/bounded-json';
 import {
-  countAdmissionCondition,
-  requireAdmissionPayload,
-  verifyAdmissionAsync,
-} from '@/lib/auth/native-admission';
+  persistVerifiedNativeAdmission,
+  verifyNativeAdmissionOrRefuse,
+} from '@/lib/auth/native-admission-gate';
+import { callerAddressFromHeaders } from '@/lib/auth/caller-address';
+import { passkeyManagementRateLimitRefusal } from '@/lib/auth/passkey-management-rate-limit';
+import { safeDbErrorLog } from '@/lib/auth/safe-db-error-log';
+import { sanitizeErrorForTelemetry } from '@/lib/sanitize-error-for-telemetry';
 import {
+  admitPasskeyManagementCaller,
   discardPasskeyManagementAuthorization,
-  hasActiveNativeDeviceSession,
   mintPasskeyManagementAuthorization,
   type MintedPasskeyManagementAuthorization,
 } from '@/lib/auth/passkey-management';
 
 const AUTHORIZE_PATH = '/api/auth/passkey/management/authorize';
+const MAX_AUTHORIZE_BODY_BYTES = 64 * 1024;
 
-const operationSchema = z.enum(['enroll', 'rename', 'remove']);
+const operationSchema = passkeyManagementOperationSchema;
+
+type CleanupOperation = 'discard_authorization' | 'release_sign_in_code';
+type CleanupReason =
+  | 'email_commit_lapsed'
+  | 'email_settlement_error'
+  | 'passkey_ticket_lost_race'
+  | 'passkey_redemption_error';
+
+/**
+ * Best-effort cleanup failures must stay observable without leaking the email,
+ * sign-in code, challenge id, or minted grant id that triggered them.
+ */
+function reportCleanupError(
+  operation: CleanupOperation,
+  reason: CleanupReason,
+  error: unknown,
+  secrets: readonly string[]
+) {
+  const { errorName, code } = safeDbErrorLog(error);
+  console.error(
+    JSON.stringify({
+      event: 'passkey_management_authorize.cleanup_failed',
+      route: AUTHORIZE_PATH,
+      operation,
+      reason,
+      errorName,
+      ...(code ? { code } : {}),
+    })
+  );
+  captureException(sanitizeErrorForTelemetry(error, secrets), {
+    tags: { route: AUTHORIZE_PATH, operation, reason },
+  });
+}
 
 /**
  * The primary proof behind one management grant. Both proofs are existing
@@ -40,7 +80,7 @@ const requestSchema = z.discriminatedUnion('proof', [
     operation: operationSchema,
     email: z.string().email(),
     code: z.string().min(1).max(64),
-    challengeId: z.string().uuid().optional(),
+    challengeId: z.string().uuid(),
     admission: z.unknown().optional(),
   }),
   z.object({
@@ -61,67 +101,47 @@ const requestSchema = z.discriminatedUnion('proof', [
  * response is the grant only: this route never issues an access token, refresh
  * token, or device session.
  *
- * Error contract: 400 invalid request, 401 UNAUTHORIZED for a rejected bearer,
+ * Error contract: 400 invalid request, 401 for a rejected bearer,
  * 401 INVALID_CODE / INVALID_TICKET for a refused primary proof (retry with a
  * new one), 403 PASSKEY_MANAGEMENT_DEVICE_UNSUPPORTED for a credential that
  * may never manage passkeys, 403 ADMISSION_REQUIRED for a missing or refused
  * device proof, 403/503 from the account's SSO/domain eligibility, 425
- * CODE_IN_PROGRESS, 429 TOO_MANY_ATTEMPTS, and 500 INTERNAL_ERROR for a
- * provider fault that is worth retrying.
+ * CODE_IN_PROGRESS, 429 TOO_MANY_ATTEMPTS, 429 RATE_LIMITED or 503
+ * RATE_LIMIT_UNAVAILABLE from the per-account limit, and 500 INTERNAL_ERROR
+ * for a provider fault that is worth retrying.
  */
 export const POST = withRestTiming(AUTHORIZE_PATH, async (request: Request) => {
-  const auth = await getUserFromAuth({
-    adminOnly: false,
-    requestHeaders: request.headers,
-    requestPathname: AUTHORIZE_PATH,
-  });
-  if (auth.authFailedResponse) {
-    return auth.authFailedResponse;
-  }
-  if (!auth.user) {
-    return NextResponse.json({ error: 'UNAUTHORIZED' }, { status: 401 });
-  }
+  const caller = await admitPasskeyManagementCaller(request, AUTHORIZE_PATH);
+  if (!caller.ok) return caller.response;
+  const { user, binding } = caller;
 
-  // A cookie session is the browser's own path and a bearer without a device
-  // session is an ordinary API key: neither may mint a management grant.
-  if (auth.credential !== 'human_bearer' || !auth.deviceSessionId) {
-    return NextResponse.json({ error: 'PASSKEY_MANAGEMENT_DEVICE_UNSUPPORTED' }, { status: 403 });
+  let rawBody: unknown;
+  try {
+    rawBody = await readBoundedJson(request, MAX_AUTHORIZE_BODY_BYTES);
+  } catch (error) {
+    if (error instanceof BoundedJsonTooLargeError) {
+      return NextResponse.json({ error: 'PAYLOAD_TOO_LARGE' }, { status: 413 });
+    }
+    throw error;
   }
-
-  // Read the session on the primary: a revocation written elsewhere must
-  // refuse this request, and a CLI device-auth session may not manage passkeys.
-  const sessionActive = await hasActiveNativeDeviceSession({
-    deviceSessionId: auth.deviceSessionId,
-    userId: auth.user.id,
-  });
-  if (!sessionActive) {
-    return NextResponse.json({ error: 'PASSKEY_MANAGEMENT_DEVICE_UNSUPPORTED' }, { status: 403 });
-  }
-
-  const rawBody: unknown = await request.json().catch(() => undefined);
   const parsed = requestSchema.safeParse(rawBody);
-  if (!parsed.success || typeof rawBody !== 'object' || rawBody === null) {
+  if (!parsed.success) {
     return NextResponse.json({ error: 'INVALID_REQUEST' }, { status: 400 });
   }
   const data = parsed.data;
 
+  const limitRefusal = await passkeyManagementRateLimitRefusal(user.id);
+  if (limitRefusal) return limitRefusal;
+
   // The device proof is verified before any code, ticket, or grant is touched,
   // so a refused device leaves no side effect behind.
-  const admissionPayload = requireAdmissionPayload(rawBody as Record<string, unknown>);
-  if (!admissionPayload) {
-    countAdmissionCondition('native_admission_missing');
-    return NextResponse.json({ error: 'ADMISSION_REQUIRED' }, { status: 403 });
-  }
-  try {
-    const verified = await verifyAdmissionAsync(admissionPayload);
-    if (!verified.ok) {
-      countAdmissionCondition('native_admission_refused');
-      return NextResponse.json({ error: verified.errorCode }, { status: 403 });
-    }
-  } catch {
-    captureMessage('native_admission_unavailable');
-    return NextResponse.json({ error: 'INTERNAL_ERROR' }, { status: 500 });
-  }
+  const admission = await verifyNativeAdmissionOrRefuse(data, {
+    recovery: true,
+    callerAddress: callerAddressFromHeaders(request.headers),
+  });
+  if (!admission.ok) return admission.response;
+  const persisted = await persistVerifiedNativeAdmission(user.id, admission.verification);
+  if (!persisted.ok) return persisted.response;
 
   // The proof must resolve to the account the bearer names. The passkey ticket
   // is read here and redeemed only once the request is going to succeed: a
@@ -130,7 +150,7 @@ export const POST = withRestTiming(AUTHORIZE_PATH, async (request: Request) => {
   // would destroy the client's only proof.
   if (data.proof === 'passkey') {
     const ticket = await readSignInTicket(data.ticket);
-    if (!ticket || ticket.kilo_user_id !== auth.user.id) {
+    if (!ticket || ticket.kilo_user_id !== user.id) {
       return NextResponse.json({ error: 'INVALID_TICKET' }, { status: 401 });
     }
   } else {
@@ -138,14 +158,14 @@ export const POST = withRestTiming(AUTHORIZE_PATH, async (request: Request) => {
     // code for another account is refused without reserving (and so without
     // spending an attempt on) that account's code.
     const codeUser = await findUserBySignInCodeEmail(data.email);
-    if (!codeUser || codeUser.id !== auth.user.id) {
+    if (!codeUser || codeUser.id !== user.id) {
       return NextResponse.json({ error: 'INVALID_CODE' }, { status: 401 });
     }
   }
 
   // Identity is confirmed, so a refused domain is answered for this account
   // only. The grant is as sensitive as a sign-in, so it follows the same rule.
-  const eligibility = await checkDomainSignInEligibility(auth.user.google_user_email);
+  const eligibility = await checkDomainSignInEligibility(user.google_user_email);
   if (!eligibility.ok) {
     return NextResponse.json(
       {
@@ -158,8 +178,34 @@ export const POST = withRestTiming(AUTHORIZE_PATH, async (request: Request) => {
     );
   }
 
+  let settlement: {
+    commit: () => Promise<boolean>;
+    releaseOnError?: () => Promise<void>;
+    invalidError: 'INVALID_CODE' | 'INVALID_TICKET';
+    lostRaceReason: CleanupReason;
+    settlementErrorReason: CleanupReason;
+  };
+
   if (data.proof === 'email') {
-    const reserved = await reserveSignInCode(data.email, data.code, data.challengeId);
+    // ponytail: remove legacy 'sign_in_code' fallback once a new store-released
+    // mobile version strictly above pre-fix 1.0.18 builds (e.g. >= 1.0.19) is
+    // enforced by app_min_versions and passkey_management_legacy_sign_in_code_fallback
+    // drains to 0; contract to strictly ['passkey_management'].
+    const emailCodePurpose =
+      (await findEmailCodeChallengePurpose(data.email, data.challengeId, [
+        MAGIC_LINK_TOKEN_PURPOSE.passkeyManagement,
+        MAGIC_LINK_TOKEN_PURPOSE.signInCode,
+      ])) ?? MAGIC_LINK_TOKEN_PURPOSE.passkeyManagement;
+    if (emailCodePurpose === MAGIC_LINK_TOKEN_PURPOSE.signInCode) {
+      captureMessage('passkey_management_legacy_sign_in_code_fallback: 1');
+    }
+
+    const reserved = await reserveSignInCode(
+      data.email,
+      data.code,
+      data.challengeId,
+      emailCodePurpose
+    );
     if (reserved === 'invalid') {
       return NextResponse.json({ error: 'INVALID_CODE' }, { status: 401 });
     }
@@ -170,56 +216,55 @@ export const POST = withRestTiming(AUTHORIZE_PATH, async (request: Request) => {
       return NextResponse.json({ error: 'CODE_IN_PROGRESS' }, { status: 425 });
     }
 
-    let minted: MintedPasskeyManagementAuthorization | undefined;
-    try {
-      minted = await mintPasskeyManagementAuthorization({
-        userId: auth.user.id,
-        deviceSessionId: auth.deviceSessionId,
-        operation: data.operation,
-      });
-      const committed = await commitSignInCode(data.email, data.code, data.challengeId);
-      if (!committed) {
-        // The reservation lapsed before settlement: the code is spent, so the
-        // grant minted from it must not survive.
-        await discardPasskeyManagementAuthorization(minted.id).catch(() => undefined);
-        return NextResponse.json({ error: 'INVALID_CODE' }, { status: 401 });
-      }
-
-      return NextResponse.json(
-        {
-          authorization: minted.token,
-          operation: minted.operation,
-          expiresIn: minted.expiresIn,
-        },
-        { status: 200, headers: { 'Cache-Control': 'no-store' } }
-      );
-    } catch (error) {
+    settlement = {
+      commit: () => commitSignInCode(data.email, data.code, data.challengeId, emailCodePurpose),
       // Nothing was delivered. Release the reservation (a settlement failure
-      // must not cost the user an attempt) and drop any grant minted for it, so
-      // a failed settlement never leaves a usable authorization behind.
-      await releaseSignInCode(data.email, data.code, data.challengeId).catch(() => undefined);
-      if (minted) {
-        await discardPasskeyManagementAuthorization(minted.id).catch(() => undefined);
-      }
-      throw error;
-    }
+      // must not cost the user an attempt) before dropping any minted grant.
+      releaseOnError: async () => {
+        await releaseSignInCode(data.email, data.code, data.challengeId, emailCodePurpose).catch(
+          error =>
+            reportCleanupError('release_sign_in_code', 'email_settlement_error', error, [
+              data.email,
+              data.code,
+              data.challengeId,
+            ])
+        );
+      },
+      invalidError: 'INVALID_CODE',
+      lostRaceReason: 'email_commit_lapsed',
+      settlementErrorReason: 'email_settlement_error',
+    };
+  } else {
+    settlement = {
+      // Redeem the ticket the account check above read. A concurrent request can
+      // win the single redemption between the read and here; that request mints
+      // its own grant, so this one is dropped.
+      commit: async () => {
+        const redeemed = await consumeSignInTicket(data.ticket);
+        return Boolean(redeemed) && redeemed?.kilo_user_id === user.id;
+      },
+      invalidError: 'INVALID_TICKET',
+      lostRaceReason: 'passkey_ticket_lost_race',
+      settlementErrorReason: 'passkey_redemption_error',
+    };
   }
 
   let minted: MintedPasskeyManagementAuthorization | undefined;
   try {
     minted = await mintPasskeyManagementAuthorization({
-      userId: auth.user.id,
-      deviceSessionId: auth.deviceSessionId,
+      userId: user.id,
+      binding,
       operation: data.operation,
     });
-
-    // Redeem the ticket the account check above read. A concurrent request can
-    // win the single redemption between the read and here; that request mints
-    // its own grant, so this one is dropped.
-    const redeemed = await consumeSignInTicket(data.ticket);
-    if (!redeemed || redeemed.kilo_user_id !== auth.user.id) {
-      await discardPasskeyManagementAuthorization(minted.id).catch(() => undefined);
-      return NextResponse.json({ error: 'INVALID_TICKET' }, { status: 401 });
+    const mintedId = minted.id;
+    const settled = await settlement.commit();
+    if (!settled) {
+      // The proof could not be settled (lapsed reservation or lost ticket
+      // race): the grant minted for it must not survive.
+      await discardPasskeyManagementAuthorization(mintedId).catch(error =>
+        reportCleanupError('discard_authorization', settlement.lostRaceReason, error, [mintedId])
+      );
+      return NextResponse.json({ error: settlement.invalidError }, { status: 401 });
     }
 
     return NextResponse.json(
@@ -231,11 +276,16 @@ export const POST = withRestTiming(AUTHORIZE_PATH, async (request: Request) => {
       { status: 200, headers: { 'Cache-Control': 'no-store' } }
     );
   } catch (error) {
-    // A redemption that throws instead of refusing leaves the proof unspent and
-    // the request unanswered, so the grant minted for it must not survive. The
-    // email branch above keeps the same symmetry.
+    // Nothing was delivered. Release any reservation and drop any grant minted
+    // for it, so a failed settlement never leaves a usable authorization behind.
+    await settlement.releaseOnError?.();
     if (minted) {
-      await discardPasskeyManagementAuthorization(minted.id).catch(() => undefined);
+      const mintedId = minted.id;
+      await discardPasskeyManagementAuthorization(mintedId).catch(error =>
+        reportCleanupError('discard_authorization', settlement.settlementErrorReason, error, [
+          mintedId,
+        ])
+      );
     }
     throw error;
   }

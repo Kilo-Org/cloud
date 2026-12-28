@@ -26,6 +26,10 @@ import { sendBalanceAlertEmail } from '@kilocode/web-shared/lib/email';
 import { dispatchLowBalancePush } from '@kilocode/web-shared/lib/notifications-worker-client';
 import { after } from 'next/server';
 import { subHours } from 'date-fns';
+import {
+  MAX_DAILY_LIMIT_USD,
+  MAX_MONTHLY_LIMIT_USD,
+} from '@kilocode/web-shared/lib/organizations/constants';
 
 import {
   maybePerformAutoTopUp,
@@ -34,7 +38,15 @@ import {
 import {
   accountBalanceMicrodollars,
   findOrganizationMemberBalanceRow,
+  findOrganizationMemberDisplayBalanceRow,
   organizationMemberBalance,
+  type OrganizationMemberDisplayBalanceRow,
+} from '@kilocode/worker-utils/account-access';
+
+export {
+  findOrganizationMemberDisplayBalanceWithAccessRow,
+  type OrganizationMemberDisplayBalanceRow,
+  type OrganizationMemberDisplayBalanceWithAccess,
 } from '@kilocode/worker-utils/account-access';
 
 /**
@@ -56,6 +68,8 @@ export type BalancePayer = {
     createdAt: string;
     microdollarsUsed: number;
     totalMicrodollarsAcquired: number;
+    /** Whether the family is an established paying organization rather than a trial. */
+    trustedOrganization: boolean;
   };
 };
 
@@ -75,7 +89,9 @@ export async function getBalanceAndOrgSettings(
   organizationId: string | undefined,
   user: User,
   fromDb: typeof db = db,
-  funding?: 'usage'
+  funding?: 'usage',
+  /** An organization bot key pays from the organization balance, never a member's allowance. */
+  organizationBot = false
 ): Promise<BalanceAndOrgSettings> {
   const balanceSpan = startInactiveSpan({ name: 'balance-check' });
   let result: BalanceAndOrgSettings;
@@ -83,6 +99,7 @@ export async function getBalanceAndOrgSettings(
     result = await getBalanceForOrganizationUser(organizationId, user.id, {
       fromDb,
       funding,
+      ...(organizationBot && { ignoreUserAllowance: true }),
     });
   } else {
     const { balance, microdollars_used, total_microdollars_acquired } =
@@ -110,6 +127,36 @@ export async function getBalanceAndOrgSettings(
   return result;
 }
 
+type OrganizationBalanceTotals = {
+  microdollars_used: number;
+  total_microdollars_acquired: number;
+};
+
+/**
+ * Applies lazy credit expiry when the organization's next expiry is due at or before
+ * `expireBefore`, returning the totals the balance calculation must use. Shared by the full
+ * and profile-display organization balance paths so both expire identically.
+ */
+async function organizationTotalsAfterExpiry(
+  organizationId: Organization['id'],
+  row: OrganizationBalanceTotals & { next_credit_expiration_at: string | null },
+  expireBefore: Date
+): Promise<OrganizationBalanceTotals> {
+  const needsExpirationComputation =
+    row.next_credit_expiration_at && expireBefore >= new Date(row.next_credit_expiration_at);
+  if (!needsExpirationComputation) {
+    return {
+      microdollars_used: row.microdollars_used,
+      total_microdollars_acquired: row.total_microdollars_acquired,
+    };
+  }
+  const expiryResult = await processOrganizationExpirations(organizationId, expireBefore);
+  return {
+    microdollars_used: expiryResult.microdollars_used,
+    total_microdollars_acquired: expiryResult.total_microdollars_acquired,
+  };
+}
+
 export async function getBalanceForOrganizationUser(
   organizationId: Organization['id'],
   userId: User['id'],
@@ -123,6 +170,8 @@ export async function getBalanceForOrganizationUser(
     now?: Date;
     /** How many hours the cut-off trails `now` by. Defaults to no jitter. */
     expiryJitterHours?: number;
+    /** Read the organization balance alone: a member's daily/monthly allowance does not apply. */
+    ignoreUserAllowance?: boolean;
   } = {}
 ): Promise<BalanceAndOrgSettings> {
   const {
@@ -131,6 +180,7 @@ export async function getBalanceForOrganizationUser(
     funding,
     now = new Date(),
     expiryJitterHours = 0,
+    ignoreUserAllowance = false,
   } = options;
   const startTime = performance.now();
   logExceptInTest(
@@ -159,23 +209,26 @@ export async function getBalanceForOrganizationUser(
     next_credit_expiration_at,
   } = row;
 
-  let { microdollars_used, total_microdollars_acquired } = row;
-
   // Lazy credit expiry check (mirrors user pattern in getBalanceForUser)
   const expireBefore = subHours(now, expiryJitterHours);
-  const needsExpirationComputation =
-    next_credit_expiration_at && expireBefore >= new Date(next_credit_expiration_at);
+  const { microdollars_used, total_microdollars_acquired } = await organizationTotalsAfterExpiry(
+    organizationId,
+    { ...row, next_credit_expiration_at },
+    expireBefore
+  );
 
-  if (needsExpirationComputation) {
-    const expiryResult = await processOrganizationExpirations(organizationId, expireBefore);
-    microdollars_used = expiryResult.microdollars_used;
-    total_microdollars_acquired = expiryResult.total_microdollars_acquired;
-  }
-
+  const withinDailyAllowance =
+    microdollar_limit == null || microdollar_limit > (microdollar_usage || 0);
+  const withinMonthlyAllowance =
+    !row.is_bot ||
+    row.monthly_microdollar_limit == null ||
+    row.monthly_microdollar_limit > (row.monthly_microdollar_usage || 0);
   if (
     funding === 'usage' &&
     auto_top_up_enabled &&
-    (require_seats || microdollar_limit == null || microdollar_limit > (microdollar_usage || 0))
+    ((require_seats && !row.is_bot) ||
+      ignoreUserAllowance ||
+      (withinDailyAllowance && withinMonthlyAllowance))
   ) {
     after(() =>
       maybePerformOrganizationAutoTopUp({
@@ -201,6 +254,7 @@ export async function getBalanceForOrganizationUser(
         row.payerTotalMicrodollarsAcquired -
         row.total_microdollars_acquired +
         total_microdollars_acquired,
+      trustedOrganization: row.payerTrustedOrganization,
     },
   };
 
@@ -226,15 +280,82 @@ export async function getBalanceForOrganizationUser(
   );
 
   return {
-    balance: fromMicrodollars(balanceMicrodollars),
+    // An organization bot key pays from the organization balance: the account balance, not the
+    // member allowance, and the allowance flag stays false so no retry rule reads it.
+    balance: fromMicrodollars(ignoreUserAllowance ? organization_balance : balanceMicrodollars),
     settings,
     plan,
-    balanceLimitedByUserAllowance: limitedByUserAllowance,
+    balanceLimitedByUserAllowance: ignoreUserAllowance ? false : limitedByUserAllowance,
     payer,
   };
 }
 
-export { mutateOrganizationUsage } from '@kilocode/worker-utils/organization-usage';
+/**
+ * The balance the profile display shows: the personal balance, or the member's organization
+ * balance from the narrow display reader. It performs the same lazy credit expiry and member
+ * allowance calculation as `getBalanceForOrganizationUser`, and never triggers auto-top-up.
+ */
+export async function getProfileBalance(
+  organizationId: string | undefined,
+  user: User,
+  options: {
+    fromDb?: typeof db;
+    /** Instant the expiry cut-off is measured from. Defaults to the current time. */
+    now?: Date;
+    /** How many hours the cut-off trails `now` by. Defaults to no jitter. */
+    expiryJitterHours?: number;
+    /**
+     * Display-balance row the caller already read together with membership; `null` means the
+     * caller is not eligible for a member balance. When omitted this function reads it itself.
+     */
+    displayBalanceRow?: OrganizationMemberDisplayBalanceRow | null;
+  } = {}
+): Promise<number> {
+  const balanceSpan = startInactiveSpan({ name: 'balance-check' });
+  try {
+    if (!organizationId) {
+      const { balance } = await getBalanceForUser(user, {
+        now: options.now,
+        expiryJitterHours: options.expiryJitterHours,
+      });
+      return balance;
+    }
+    const { fromDb = db, now = new Date(), expiryJitterHours = 0, displayBalanceRow } = options;
+    const startTime = performance.now();
+    const row =
+      displayBalanceRow !== undefined
+        ? displayBalanceRow
+        : await findOrganizationMemberDisplayBalanceRow(fromDb, organizationId, user.id);
+    if (!row) {
+      logExceptInTest(
+        `[getProfileBalance] Completed balance check for user ${user.id} in org ${organizationId} in ${(performance.now() - startTime).toFixed(2)}ms - balance: 0 (not a member)`
+      );
+      return 0;
+    }
+    const expireBefore = subHours(now, expiryJitterHours);
+    const { microdollars_used, total_microdollars_acquired } = await organizationTotalsAfterExpiry(
+      organizationId,
+      row,
+      expireBefore
+    );
+    const { balanceMicrodollars } = organizationMemberBalance({
+      ...row,
+      total_microdollars_acquired,
+      microdollars_used,
+    });
+    logExceptInTest(
+      `[getProfileBalance] Completed balance check for user ${user.id} in org ${organizationId} in ${(performance.now() - startTime).toFixed(2)}ms - balance: ${fromMicrodollars(balanceMicrodollars)}`
+    );
+    return fromMicrodollars(balanceMicrodollars);
+  } finally {
+    balanceSpan.end();
+  }
+}
+
+export {
+  mergeOrganizationUsage,
+  mutateOrganizationUsage,
+} from '@kilocode/worker-utils/organization-usage';
 import {
   mutateOrganizationUsage,
   type OrganizationUsageMutationResult,
@@ -328,7 +449,25 @@ export async function ingestOrganizationTokenUsage(usage: CoreUsage): Promise<vo
   scheduleOrganizationUsageAutoTopUp(result);
 }
 
-const MAX_DAILY_LIMIT_USD = 2000;
+function maxLimitUsd(limitType: OrganizationUserLimitType): number {
+  return limitType === 'monthly' ? MAX_MONTHLY_LIMIT_USD : MAX_DAILY_LIMIT_USD;
+}
+
+async function assertMonthlyLimitBotUser(
+  dbInstance: DrizzleConnection | DrizzleTransaction,
+  userId: User['id'],
+  limitType: OrganizationUserLimitType
+): Promise<void> {
+  if (limitType !== 'monthly') return;
+  const [user] = await dbInstance
+    .select({ is_bot: kilocode_users.is_bot })
+    .from(kilocode_users)
+    .where(eq(kilocode_users.id, userId))
+    .limit(1);
+  if (!user?.is_bot) {
+    throw new Error('Monthly usage limits are only supported for bot users');
+  }
+}
 
 export async function updateOrganizationUserLimit(
   organizationId: Organization['id'],
@@ -351,8 +490,12 @@ export async function updateOrganizationUserLimit(
         )
       );
   } else {
-    if (dailyUsageLimitUsd < 0 || dailyUsageLimitUsd > MAX_DAILY_LIMIT_USD) {
-      throw new Error(`Daily usage limit must be between $0 and $${MAX_DAILY_LIMIT_USD}`);
+    await assertMonthlyLimitBotUser(dbInstance, userId, limitType);
+    const maxLimit = maxLimitUsd(limitType);
+    if (dailyUsageLimitUsd < 0 || dailyUsageLimitUsd > maxLimit) {
+      throw new Error(
+        `${limitType === 'monthly' ? 'Monthly' : 'Daily'} usage limit must be between $0 and $${maxLimit}`
+      );
     }
 
     // Insert or update limit (including 0 for no usage allowed)
@@ -374,6 +517,45 @@ export async function updateOrganizationUserLimit(
         set: { microdollar_limit: microdollarLimit },
       });
   }
+}
+
+/**
+ * Insert a user's limit only when none exists yet, in one atomic statement: a concurrent
+ * insert or an established cap always wins, never a read-then-write race. Returns whether this
+ * call inserted the limit (`false` means an existing cap was preserved untouched).
+ */
+export async function insertOrganizationUserLimitIfAbsent(
+  organizationId: Organization['id'],
+  userId: User['id'],
+  dailyUsageLimitUsd: number,
+  limitType: OrganizationUserLimitType = 'daily',
+  txn?: DrizzleTransaction
+): Promise<boolean> {
+  const dbInstance = txn || db;
+  await assertMonthlyLimitBotUser(dbInstance, userId, limitType);
+  const maxLimit = maxLimitUsd(limitType);
+  if (dailyUsageLimitUsd < 0 || dailyUsageLimitUsd > maxLimit) {
+    throw new Error(
+      `${limitType === 'monthly' ? 'Monthly' : 'Daily'} usage limit must be between $0 and $${maxLimit}`
+    );
+  }
+  const [inserted] = await dbInstance
+    .insert(organization_user_limits)
+    .values({
+      organization_id: organizationId,
+      kilo_user_id: userId,
+      limit_type: limitType,
+      microdollar_limit: toMicrodollars(dailyUsageLimitUsd),
+    })
+    .onConflictDoNothing({
+      target: [
+        organization_user_limits.organization_id,
+        organization_user_limits.kilo_user_id,
+        organization_user_limits.limit_type,
+      ],
+    })
+    .returning({ id: organization_user_limits.id });
+  return inserted !== undefined;
 }
 
 /**

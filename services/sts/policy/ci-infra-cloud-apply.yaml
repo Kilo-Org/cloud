@@ -1,0 +1,38 @@
+# Kilo-Org/cloud OpenTofu read-only plan & state-import token (infra-apply.yml on main): manual runs
+# and the daily drift check.
+workload: ci-infra-cloud-apply
+environments: [production]
+identity:
+  kind: github-oidc
+  repository: Kilo-Org/cloud
+  repositoryId: '1145038391'
+  repositoryOwnerId: '201822503'
+  environment: production
+  refs: [refs/heads/main]
+  jobWorkflowRefs: [Kilo-Org/cloud/.github/workflows/infra-apply.yml@refs/heads/main]
+  requireRefProtected: true
+  directWorkflow: true
+  events: [schedule, workflow_dispatch]
+secrets: []
+dynamic:
+  - grant: cloudflare-deploy
+    permissionSet: cloud-infra-read
+    permissionGroups:
+      - accessAppsAndPoliciesRead
+      - d1Read
+      - hyperdriveRead
+      - queuesRead
+      - workersKvStorageRead
+      - workersR2StorageRead
+      - zoneRead
+    zones:
+      - kiloapps.io
+      - kiloapps.ai
+      - kiloclaw.ai
+      - kilosessions.ai
+      - kilousercontent.com
+    intendedScripts: []
+    intendedRoutes: []
+    ttlSeconds: 900
+    maxActive: 1
+    maxPerHour: 6

@@ -1,16 +1,17 @@
 import type { User } from '@kilocode/db/schema';
 import {
   BITBUCKET_CODE_REVIEW_PULL_REQUEST_AUDIENCE,
+  BITBUCKET_CODE_REVIEW_PULL_REQUEST_SUMMARY_AUDIENCE,
   BITBUCKET_CODE_REVIEW_WEBHOOK_DELETE_AUDIENCE,
   BITBUCKET_CODE_REVIEW_WEBHOOK_ENSURE_AUDIENCE,
   BITBUCKET_REPOSITORY_LIST_AUDIENCE,
   GITHUB_USER_ACCESS_TOKEN_AUDIENCE,
   GITHUB_USER_AUTHORIZATION_DISCONNECT_AUDIENCE,
   GITLAB_CREDENTIAL_BROKER_AUDIENCE,
-  KILO_GATEWAY_AUDIENCE,
   SESSION_INGEST_AUDIENCE,
   SESSION_INGEST_USER_DELETION_AUDIENCE,
   USER_DATA_EXPORT_AUDIENCE,
+  internalAssertionMaxLifetimeSeconds,
 } from '@kilocode/worker-utils/internal-service-token-audiences';
 import {
   KILO_TOKEN_MAX_LIFETIME_SECONDS,
@@ -18,13 +19,8 @@ import {
   assertKiloTokenLifetimeWithinCap,
 } from '@kilocode/worker-utils/kilo-token';
 import { buildModernKiloTokenPayload } from '@kilocode/worker-utils/kilo-token-policy';
-import type { OrganizationRole } from '@kilocode/web-shared/lib/organizations/organization-types';
 import { readNextAuthSecret, type JWTTokenExtraPayload } from '@kilocode/web-shared/lib/tokens';
 import jwt from 'jsonwebtoken';
-import {
-  isBoundedInternalServiceTokenIssuanceEnabled,
-  isResourceTokenIssuanceEnabled,
-} from '@kilocode/web-shared/lib/config.server';
 
 export { BITBUCKET_REPOSITORY_LIST_AUDIENCE } from '@kilocode/worker-utils/internal-service-token-audiences';
 
@@ -33,6 +29,7 @@ const jwtSigningAlgorithm = 'HS256';
 export const BOUNDED_INTERNAL_SERVICE_AUDIENCES = [
   BITBUCKET_REPOSITORY_LIST_AUDIENCE,
   BITBUCKET_CODE_REVIEW_PULL_REQUEST_AUDIENCE,
+  BITBUCKET_CODE_REVIEW_PULL_REQUEST_SUMMARY_AUDIENCE,
   BITBUCKET_CODE_REVIEW_WEBHOOK_ENSURE_AUDIENCE,
   BITBUCKET_CODE_REVIEW_WEBHOOK_DELETE_AUDIENCE,
   GITLAB_CREDENTIAL_BROKER_AUDIENCE,
@@ -51,13 +48,11 @@ const boundedInternalServiceAudienceSet: ReadonlySet<string> = new Set(
 
 const THIRTY_DAYS_IN_SECONDS = KILO_TOKEN_MAX_LIFETIME_SECONDS;
 const ONE_HOUR_IN_SECONDS = 60 * 60;
-const FIFTEEN_MINUTES_IN_SECONDS = 15 * 60;
 const FIVE_MINUTES_IN_SECONDS = 5 * 60;
 
 export const TOKEN_EXPIRY = {
   thirtyDays: THIRTY_DAYS_IN_SECONDS,
   oneHour: ONE_HOUR_IN_SECONDS,
-  fifteenMinutes: FIFTEEN_MINUTES_IN_SECONDS,
   fiveMinutes: FIVE_MINUTES_IN_SECONDS,
 } as const;
 
@@ -72,7 +67,12 @@ export const TOKEN_EXPIRY = {
  */
 export async function generateInternalServiceToken(
   userId: string,
-  options?: { expiresIn?: number; audience?: string; organizationId?: string }
+  options?: {
+    expiresIn?: number;
+    audience?: string;
+    organizationId?: string;
+    deviceSessionId?: string;
+  }
 ): Promise<string> {
   const expiresIn = options?.expiresIn ?? ONE_HOUR_IN_SECONDS;
   assertKiloTokenLifetimeWithinCap(expiresIn);
@@ -84,6 +84,7 @@ export async function generateInternalServiceToken(
       kiloUserId: userId,
       version: KILO_TOKEN_VERSION,
       ...(options?.organizationId ? { organizationId: options.organizationId } : {}),
+      ...(options?.deviceSessionId ? { deviceSessionId: options.deviceSessionId } : {}),
     },
     await readNextAuthSecret(),
     {
@@ -100,17 +101,78 @@ export async function generateBoundedInternalServiceToken(
     audience: BoundedInternalServiceAudience;
     expiresIn: number;
     organizationId?: string;
+    /**
+     * The verified UTS grant behind the caller, for Session Ingest's relay ticket mint only: it
+     * records the grant on the ticket so redemption and the open socket recheck its revocation.
+     */
+    relayGrant?: { sid: string; issuedAt: number; expiresAt: number; kid?: string };
+    /** Whether that grant's interactive sign-in satisfied organization SSO. */
+    relayGrantSsoAuthenticated?: boolean;
+    /** Verified WorkOS SSO organization provenance of that interactive sign-in. */
+    relayGrantSsoOrganizationId?: string;
+    deviceSessionId?: string;
   }
 ): Promise<string> {
   if (!boundedInternalServiceAudienceSet.has(options.audience)) {
     throw new Error('Unsupported bounded internal service token audience');
   }
-  const maximumLifetime =
-    options.audience === SESSION_INGEST_AUDIENCE ? ONE_HOUR_IN_SECONDS : FIVE_MINUTES_IN_SECONDS;
+  const maximumLifetime = internalAssertionMaxLifetimeSeconds(options.audience);
   if (options.expiresIn > maximumLifetime) {
     throw new Error('Bounded internal service token lifetime exceeds its audience limit');
   }
 
+  const issuedAt = Math.floor(Date.now() / 1000);
+  const relay = options.relayGrant;
+  if (relay && options.audience !== SESSION_INGEST_AUDIENCE) {
+    throw new Error('Only Session Ingest receives a relay grant');
+  }
+  if (
+    options.relayGrantSsoOrganizationId !== undefined &&
+    options.relayGrantSsoAuthenticated !== true
+  ) {
+    throw new Error('Relay grant SSO organization requires SSO authentication');
+  }
+  // Keep the nested claim unchanged so an older Session Ingest deployment still accepts it.
+  const relayClaims = relay && {
+    relayGrant: { sid: relay.sid, issuedAt: relay.issuedAt, expiresAt: relay.expiresAt },
+    ...(relay.kid !== undefined && { relayGrantKid: relay.kid }),
+    ...(options.relayGrantSsoAuthenticated === true && { relayGrantSsoAuthenticated: true }),
+    ...(options.relayGrantSsoAuthenticated === true &&
+      options.relayGrantSsoOrganizationId !== undefined && {
+        relayGrantSsoOrganizationId: options.relayGrantSsoOrganizationId,
+      }),
+  };
+  const payload = buildModernKiloTokenPayload({
+    userId,
+    audience: options.audience,
+    issuedAt,
+    expiresAt: issuedAt + options.expiresIn,
+    tokenPurpose: 'internal-service',
+    credentialExchange: false,
+    extra: {
+      ...(options.organizationId ? { organizationId: options.organizationId } : {}),
+      ...relayClaims,
+      ...(options.deviceSessionId ? { deviceSessionId: options.deviceSessionId } : {}),
+    },
+  });
+
+  return jwt.sign(payload, await readNextAuthSecret(), { algorithm: jwtSigningAlgorithm });
+}
+
+/**
+ * The grandfathered rename relay must name its workload provenance: the receiver admits a personal
+ * legacy rename only for an assertion whose verified purpose is `internal-service`.
+ */
+export async function generatePurposeLabelledInternalServiceToken(
+  userId: string,
+  options: { audience: BoundedInternalServiceAudience; expiresIn: number }
+): Promise<string> {
+  if (!boundedInternalServiceAudienceSet.has(options.audience)) {
+    throw new Error('Unsupported bounded internal service token audience');
+  }
+  if (options.expiresIn > ONE_HOUR_IN_SECONDS) {
+    throw new Error('Purpose-labelled internal service token lifetime exceeds one hour');
+  }
   const issuedAt = Math.floor(Date.now() / 1000);
   const payload = buildModernKiloTokenPayload({
     userId,
@@ -119,22 +181,8 @@ export async function generateBoundedInternalServiceToken(
     expiresAt: issuedAt + options.expiresIn,
     tokenPurpose: 'internal-service',
     credentialExchange: false,
-    extra: options.organizationId ? { organizationId: options.organizationId } : undefined,
   });
-
-  if (isBoundedInternalServiceTokenIssuanceEnabled()) {
-    return jwt.sign(payload, await readNextAuthSecret(), { algorithm: jwtSigningAlgorithm });
-  }
-
-  return await generateInternalServiceToken(userId, {
-    expiresIn: options.expiresIn,
-    audience:
-      options.audience === SESSION_INGEST_AUDIENCE ||
-      options.audience === GITHUB_USER_AUTHORIZATION_DISCONNECT_AUDIENCE
-        ? undefined
-        : options.audience,
-    organizationId: options.organizationId,
-  });
+  return jwt.sign(payload, await readNextAuthSecret(), { algorithm: jwtSigningAlgorithm });
 }
 
 /**
@@ -144,7 +192,11 @@ export async function generateBoundedInternalServiceToken(
 export async function generateApiToken(
   { id, api_token_pepper }: User,
   extraPayload: JWTTokenExtraPayload | undefined,
-  options: { expiresIn: number }
+  options: {
+    expiresIn: number;
+    /** A secret the caller already read, so its read never stalls inside its transaction. */
+    secret?: string;
+  }
 ): Promise<string> {
   assertKiloTokenLifetimeWithinCap(options.expiresIn);
   return jwt.sign(
@@ -155,31 +207,12 @@ export async function generateApiToken(
       version: KILO_TOKEN_VERSION,
       ...extraPayload,
     },
-    await readNextAuthSecret(),
+    options.secret ?? (await readNextAuthSecret()),
     {
       algorithm: jwtSigningAlgorithm,
       expiresIn: options.expiresIn,
     }
   );
-}
-
-export async function generateOrganizationApiToken(
-  user: User,
-  organizationId: string,
-  organizationRole: OrganizationRole
-) {
-  const expiresAt = new Date(Date.now() + FIFTEEN_MINUTES_IN_SECONDS * 1000);
-
-  const token = await generateApiToken(
-    user,
-    { organizationId, organizationRole },
-    { expiresIn: FIFTEEN_MINUTES_IN_SECONDS }
-  );
-
-  return {
-    token,
-    expiresAt: expiresAt.toISOString(),
-  };
 }
 
 /**
@@ -227,6 +260,25 @@ async function signWorkflowKiloToken(options: {
   return jwt.sign(payload, await readNextAuthSecret(), { algorithm: jwtSigningAlgorithm });
 }
 
+export const KILOCLAW_GOOGLE_SETUP_AUDIENCE = 'kiloclaw-google-setup';
+
+export function generateKiloClawGoogleSetupToken(
+  user: User,
+  target: { instanceId: string; organizationId?: string; deviceSessionId?: string }
+): Promise<string> {
+  return signWorkflowKiloToken({
+    user,
+    pepper: {
+      value: user.api_token_pepper,
+      message: 'Google setup requires a current user pepper',
+    },
+    audience: KILOCLAW_GOOGLE_SETUP_AUDIENCE,
+    expiresIn: TOKEN_EXPIRY.oneHour,
+    tokenPurpose: 'delegated-workload',
+    extra: target,
+  });
+}
+
 export async function generateCloudAgentWorkflowToken(
   user: User,
   options: {
@@ -241,20 +293,6 @@ export async function generateCloudAgentWorkflowToken(
   const expiresIn = Math.min(options.expiresIn, ONE_HOUR_IN_SECONDS);
   if (expiresIn <= 0) {
     throw new Error('Workflow control token expiry must be positive');
-  }
-  if (!isResourceTokenIssuanceEnabled('cloud-agent-next')) {
-    // The audience-less payload keeps its compatibility shape. The one-hour
-    // bound and the positive-lifetime refusal apply to both payloads.
-    return await generateApiToken(
-      user,
-      {
-        organizationId: options.organizationId,
-        tokenSource: options.tokenSource,
-        botId: options.botId,
-        createdOnPlatform: options.createdOnPlatform,
-      },
-      { expiresIn }
-    );
   }
   assertMintablePepper(
     user.api_token_pepper,
@@ -280,49 +318,6 @@ export async function generateCloudAgentWorkflowToken(
         authorizationUserId: authorizationUser.id,
         authorizationPepper: authorizationUser.api_token_pepper,
       },
-    },
-  });
-}
-
-/**
- * Generates a gateway credential for a server-side workflow. Unlike resource
- * delegation from an HTTP request, queued workflows have no browser bearer
- * token to delegate from. The workflow owner is therefore the authority and
- * the token is deliberately limited to the gateway and one hour.
- */
-export async function generateWorkflowGatewayToken(
-  user: User,
-  options: {
-    organizationId?: string;
-    tokenSource: string;
-    expiresIn?: number;
-  }
-): Promise<string> {
-  const expiresIn = Math.min(options.expiresIn ?? ONE_HOUR_IN_SECONDS, ONE_HOUR_IN_SECONDS);
-  if (expiresIn <= 0) {
-    throw new Error('Workflow gateway token expiry must be positive');
-  }
-  if (!isResourceTokenIssuanceEnabled('workflow-gateway')) {
-    // The audience-less payload keeps its compatibility shape. The one-hour
-    // bound and the organization claim apply to both payloads.
-    return await generateApiToken(
-      user,
-      { organizationId: options.organizationId, tokenSource: options.tokenSource },
-      { expiresIn }
-    );
-  }
-  return signWorkflowKiloToken({
-    user,
-    pepper: {
-      value: user.api_token_pepper,
-      message: 'Workflow gateway tokens require a current user pepper',
-    },
-    audience: KILO_GATEWAY_AUDIENCE,
-    expiresIn,
-    tokenPurpose: 'delegated-workload',
-    extra: {
-      organizationId: options.organizationId,
-      tokenSource: options.tokenSource,
     },
   });
 }

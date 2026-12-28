@@ -9,9 +9,12 @@ import importlib.util
 import json
 import math
 import multiprocessing
+import os
 from pathlib import Path
 import re
+import shutil
 import sqlite3
+import subprocess
 import sys
 import threading
 import time
@@ -25,16 +28,7 @@ from text_tariffs import resolve_variant
 
 
 MANIFEST = "router-study-manifest.json"
-SPEC_VERSION = 6
-# Legacy ledger ceiling from imported metadata; never by itself permission.
-CAP = Decimal("250")
-# Nested capped-exploration ceilings inside the cumulative new authorization.
-PILOT_CAP_USD = Decimal("60")
-RUN_CAP_USD = Decimal("60")
-MODES = ("efficient", "frontier")
-GATEWAY_MODELS = {mode: f"kilo-auto/{mode}" for mode in MODES}
-ROUTING_TABLE_KEYS = {"efficient": "routing_table_v1", "frontier": "routing_table_frontier_v1"}
-PRICING_MAX_AGE_SECONDS = 7200
+PRICING_MAX_AGE_SECONDS = text_tariffs.QUOTE_MAX_AGE_SECONDS
 LEASE_MARGIN_SECONDS = 600
 SAFE = re.compile(r"[a-z0-9][a-z0-9_-]{0,79}")
 REPO = Path(__file__).resolve().parents[3]
@@ -53,6 +47,42 @@ def helper(name):
 
 
 CAMPAIGN = helper("router-ledger")
+SPEC_VERSION = CAMPAIGN.MANIFEST_VERSION
+# Legacy ledger ceiling from imported metadata; never by itself permission.
+CAP = CAMPAIGN.CAP
+# Nested capped-exploration ceilings inside the cumulative new authorization.
+PILOT_CAP_USD = CAMPAIGN.PILOT_CAP_USD
+RUN_CAP_USD = CAMPAIGN.RUN_CAP_USD
+CAP_PHASE_MONEY_RESERVATION = "phase_money_reservation"
+CAP_AGGREGATE_MONEY_RESERVATION = "aggregate_money_reservation"
+CAP_COST_FORECAST_RESERVATION = "cost_forecast_reservation"
+CAP_PILOT_CAP_RESERVATION = "pilot_cap_reservation"
+CAP_RECORDED_STOP = "recorded_stop"
+CAP_UNKNOWN_CHARGE_STOP = "unknown_charge_stop"
+CAP_DISPATCH_STOP = "dispatch_stop"
+CAP_NEVER_RETRY = "never_retry"
+CAP_GLOBAL_CANDIDATE_CAP = "global_candidate_cap"
+GLOBAL_RESERVATION_CAPS = frozenset({
+    CAP_PHASE_MONEY_RESERVATION,
+    CAP_AGGREGATE_MONEY_RESERVATION,
+    CAP_COST_FORECAST_RESERVATION,
+    CAP_PILOT_CAP_RESERVATION,
+})
+GLOBAL_STOP_CAPS = frozenset({
+    CAP_RECORDED_STOP,
+    CAP_UNKNOWN_CHARGE_STOP,
+    CAP_DISPATCH_STOP,
+    CAP_NEVER_RETRY,
+    CAP_GLOBAL_CANDIDATE_CAP,
+})
+LEGACY_GLOBAL_BUDGET_CAPS = frozenset({
+    "admitted_envelope_reservation",
+    "whole_plan_financing_reservation",
+    "financed_envelope_reservation",
+})
+GLOBAL_BUDGET_CAPS = GLOBAL_STOP_CAPS | GLOBAL_RESERVATION_CAPS | LEGACY_GLOBAL_BUDGET_CAPS
+MODES = CAMPAIGN.MODES
+GATEWAY_MODELS = {mode: f"kilo-auto/{mode}" for mode in MODES}
 
 
 def campaign_path(out):
@@ -143,59 +173,94 @@ def sources(directory):
     return result
 
 
-def variant_label(fields):
-    variant = fields.get("variant")
-    if variant is not None:
-        if not isinstance(variant, str) or not variant:
-            raise ValueError("Invalid router variant")
-        return "variant=" + variant
-    effort = fields.get("reasoningEffort")
-    if effort is not None and (not isinstance(effort, str) or not effort):
-        raise ValueError("Invalid legacy reasoning effort")
-    return "effort=" + (effort or "")
+def _tsx_esm_api():
+    directory = Path(__file__).resolve().parent
+    while True:
+        package = directory / "node_modules" / "tsx" / "package.json"
+        if package.is_file():
+            metadata = json.loads(package.read_text())
+            relative = metadata.get("exports", {}).get("./esm/api", {}).get("import", {}).get("default")
+            if not isinstance(relative, str) or not relative.startswith("./") or ".." in Path(relative).parts:
+                raise ValueError("Unapproved tsx ESM registration API export")
+            return (package.parent / relative).resolve(strict=True)
+        if directory.parent == directory:
+            raise ValueError("Missing installed dependency tsx")
+        directory = directory.parent
 
 
+def _node_binary():
+    node = shutil.which("node")
+    if node is None:
+        raise ValueError("Node is not installed for router snapshot validation")
+    return str(Path(node).resolve(strict=True))
 
 
-def table_pairs(table):
-    pairs = set()
-    for rows in (table.get("routes") or {}).values():
-        for row in rows:
-            model = row.get("model")
-            if not isinstance(model, str) or ":" in model or "/" not in model:
-                raise ValueError("Routing table candidate is not an exact concrete model")
-            pairs.add((model, variant_label(row)))
-    if not pairs:
-        raise ValueError("Frozen routing table has no concrete candidates")
-    return pairs
+SNAPSHOT_BRIDGE_TIMEOUT_SECONDS = 60
 
 
-def mode_pairs(snapshot, mode):
-    key = ROUTING_TABLE_KEYS[mode]
-    pairs = set()
-    for version in ("baseline", "candidate"):
-        kv = snapshot[version]["kv"]
-        if key not in kv:
-            raise ValueError(f"Snapshot lacks the exact {mode} routing table")
-        pairs.update(table_pairs(json.loads(kv[key])))
-    return pairs
+def _snapshot_runtime(runtime):
+    """Bind snapshot resolution to the verified prepared runtime when given."""
+    if runtime is None:
+        return _node_binary(), _tsx_esm_api()
+    if isinstance(runtime, dict) and isinstance(runtime.get("runtime"), dict):
+        runtime = runtime["runtime"]
+    if not isinstance(runtime, dict):
+        raise ValueError("Router snapshot runtime binding must be an execution identity or runtime mapping")
+    node = runtime.get("node")
+    if isinstance(node, dict):
+        node = node.get("path")
+    tsx_esm_api = runtime.get("tsx_esm_api")
+    if not isinstance(node, str) or not node or not isinstance(tsx_esm_api, str) or not tsx_esm_api:
+        raise ValueError("Router snapshot runtime binding lacks Node or tsx ESM API")
+    node_path, tsx_path = Path(node), Path(tsx_esm_api)
+    if not node_path.is_absolute() or not tsx_path.is_absolute():
+        raise ValueError("Router snapshot runtime binding must use absolute paths")
+    return str(node_path), tsx_path
 
 
-DEFAULT_CLASSIFIER_MODEL = "typesafe/jev-1.13"
+def resolve_snapshot(snapshot, runtime=None):
+    """Validate a frozen snapshot through the serving contract resolver."""
+    node, tsx_esm_api = _snapshot_runtime(runtime)
+    bridge = Path(__file__).with_name("router-snapshot.ts")
+    program = (
+        "process.env.TSX_DISABLE_CACHE='1';"
+        f"const {{register}} = await import({json.dumps(tsx_esm_api.as_uri())});"
+        "register({tsconfig:false});"
+        f"await import({json.dumps(bridge.as_uri())});"
+    )
+    environment = {key: os.environ[key] for key in ("PATH", "HOME", "TMPDIR", "LANG", "LC_ALL") if key in os.environ}
+    try:
+        completed = subprocess.run(
+            [node, "--input-type=module", "--eval", program],
+            input=json.dumps(snapshot),
+            text=True,
+            capture_output=True,
+            env=environment,
+            timeout=SNAPSHOT_BRIDGE_TIMEOUT_SECONDS,
+        )
+    except subprocess.TimeoutExpired as error:
+        raise ValueError(f"Router snapshot validation timed out after {SNAPSHOT_BRIDGE_TIMEOUT_SECONDS} seconds") from error
+    if completed.returncode != 0:
+        detail = completed.stderr.strip() or completed.stdout.strip() or f"bridge exited {completed.returncode}"
+        raise ValueError(f"Router snapshot validation failed: {detail}")
+    try:
+        return json.loads(completed.stdout)
+    except json.JSONDecodeError as error:
+        raise ValueError("Router snapshot bridge returned invalid JSON") from error
 
 
-def classifier_model(snapshot):
-    """Classifier model named by the frozen baseline KV, or the contract default."""
-    baseline = snapshot.get("baseline") if isinstance(snapshot, dict) else None
-    kv = baseline.get("kv") if isinstance(baseline, dict) else None
-    if not isinstance(kv, dict):
-        raise ValueError("Snapshot lacks baseline KV for the classifier model")
-    if isinstance(kv.get("classifier_model"), str) and kv["classifier_model"]:
-        return kv["classifier_model"]
-    winner = json.loads(kv.get("classifier_system_one_winner", "null"))
-    if isinstance(winner, dict) and isinstance(winner.get("model"), str) and winner["model"]:
-        return winner["model"]
-    return DEFAULT_CLASSIFIER_MODEL
+def mode_pairs(snapshot, mode, runtime=None):
+    resolved = resolve_snapshot(snapshot, runtime)
+    return {
+        tuple(pair)
+        for version in ("baseline", "candidate")
+        for pair in resolved[version]["routers"][mode]["pairs"]
+    }
+
+
+def classifier_model(snapshot, runtime=None):
+    """Classifier model named by the frozen baseline KV, resolved by the serving contract."""
+    return resolve_snapshot(snapshot, runtime)["baseline"]["classifierModel"]
 
 
 def router_fingerprint(mode):
@@ -203,28 +268,13 @@ def router_fingerprint(mode):
     return digest({"arm": "router", "gateway_model": GATEWAY_MODELS[mode]})
 
 
-def snapshot_contract(snapshot):
+def snapshot_contract(snapshot, runtime=None):
     """Frozen pool pairs from the baseline/candidate routing tables.
 
     The snapshot defines the unchanged pool only. Paid router dispatch goes
     to the live gateway model; no classifier is selected or priced here.
     """
-    if not isinstance(snapshot, dict) or not {"baseline", "candidate"} <= set(snapshot):
-        raise ValueError("Snapshot must contain baseline and candidate KV")
-    pairs = set()
-    for version in ("baseline", "candidate"):
-        entry = snapshot[version]
-        if not isinstance(entry, dict) or set(entry) != {"kv"} or not isinstance(entry["kv"], dict):
-            raise ValueError("Each snapshot version must contain only its KV dictionary")
-        kv = entry["kv"]
-        if not all(isinstance(key, str) and isinstance(value, str) for key, value in kv.items()):
-            raise ValueError("KV values must be exact strings")
-        tables = [json.loads(value) for key, value in kv.items() if key.startswith("routing_table")]
-        if not tables or "model_capabilities_v2" not in kv:
-            raise ValueError("Snapshot lacks routing tables or capability data")
-        for table in tables:
-            pairs |= table_pairs(table)
-    return sorted(pairs)
+    return sorted({tuple(pair) for pair in resolve_snapshot(snapshot, runtime)["pairs"]})
 
 
 def arm_slug(model):
@@ -418,18 +468,26 @@ def catalog_coverage(catalog, pairs):
 
 def freeze_inputs(panel_out, kind, directory, spec, modules):
     validate_spec(spec, modules)
+    execution = helper("router-proof").execution_identity(spec["execution_manifest"])
+    runtime = execution["runtime"]
     bindings, tasks = panel_inputs(panel_out, kind, modules, spec)
     raw = {item["id"]: Path(item["snapshot"]).read_bytes() for item in spec["configurations"]}
     snapshots = {key: json.loads(value) for key, value in raw.items()}
+    resolved = {key: resolve_snapshot(value, runtime) for key, value in snapshots.items()}
     baseline = next(iter(snapshots.values()))["baseline"]
     pairs = set()
     pools = {}
     for item in spec["configurations"]:
         snapshot = snapshots[item["id"]]
-        pairs.update(snapshot_contract(snapshot))
+        resolution = resolved[item["id"]]
+        pairs.update(tuple(pair) for pair in resolution["pairs"])
         if snapshot["baseline"] != baseline:
             raise ValueError("Every candidate snapshot must carry exactly the same real baseline")
-        pools[item["router"]] = sorted(mode_pairs(snapshot, item["router"]))
+        pools[item["router"]] = sorted({
+            tuple(pair)
+            for version in ("baseline", "candidate")
+            for pair in resolution[version]["routers"][item["router"]]["pairs"]
+        })
     for mode in MODES:
         pool_models = {model for model, _ in pools[mode]}
         fixed_models = {entry["model"] for entry in spec["fixed_models"][mode]}
@@ -441,12 +499,11 @@ def freeze_inputs(panel_out, kind, directory, spec, modules):
     catalog = load(spec["variant_catalog"])
     catalog_coverage(catalog, pairs)
     plan = make_plan(spec, tasks)
-    execution = helper("router-proof").execution_identity(spec["execution_manifest"])
     fingerprints = {mode: router_fingerprint(mode) for mode in MODES}
     with CAMPAIGN.readonly(spec["campaign_ledger"]) as db:
         campaign = CAMPAIGN.metadata(db)
         authorization = CAMPAIGN.effective_authorization(db, spec["prospective_grant_id"])
-    approval = {"authorized": True, "action": "freeze-router-study-v6", "prospective_grant_id": spec["prospective_grant_id"], "prospective_grant_approval_sha256": authorization["approval_sha256"], "effective_authorization": CAMPAIGN.authorization_summary(authorization), "spec_sha256": digest(spec), "source_sha256": sources(directory), "snapshot_file_sha256": {key: hashlib.sha256(value).hexdigest() for key, value in raw.items()}, "router_fingerprints": fingerprints, "variant_catalog_sha256": file_hash(spec["variant_catalog"]), "gateway_models": GATEWAY_MODELS, "classifier_model": classifier_model(next(iter(snapshots.values()))), "model_variants": [list(pair) for pair in sorted(pairs)], "mode_pools": {mode: [list(pair) for pair in pools[mode]] for mode in MODES}, "arms": plan["arms"], "execution_plan_sha256": digest(plan), "execution_identity": execution, "campaign_metadata": campaign, **bindings}
+    approval = {"authorized": True, "action": "freeze-router-study-v6", "prospective_grant_id": spec["prospective_grant_id"], "prospective_grant_approval_sha256": authorization["approval_sha256"], "effective_authorization": CAMPAIGN.authorization_summary(authorization), "spec_sha256": digest(spec), "source_sha256": sources(directory), "snapshot_file_sha256": {key: hashlib.sha256(value).hexdigest() for key, value in raw.items()}, "router_fingerprints": fingerprints, "variant_catalog_sha256": file_hash(spec["variant_catalog"]), "gateway_models": GATEWAY_MODELS, "classifier_model": resolved[next(iter(resolved))]["baseline"]["classifierModel"], "model_variants": [list(pair) for pair in sorted(pairs)], "mode_pools": {mode: [list(pair) for pair in pools[mode]] for mode in MODES}, "arms": plan["arms"], "execution_plan_sha256": digest(plan), "execution_identity": execution, "campaign_metadata": campaign, **bindings}
     return approval, plan
 
 
@@ -756,15 +813,6 @@ def load_financing(out, batch, manifest):
     return financing
 
 
-def accounting_tables(db):
-    db.execute("CREATE TABLE IF NOT EXISTS router_accounting (request_id TEXT PRIMARY KEY,old_row_json TEXT NOT NULL,new_row_json TEXT NOT NULL,evidence_sha256 TEXT NOT NULL,at REAL NOT NULL)")
-    db.execute("CREATE TABLE IF NOT EXISTS router_stop_cleared (stop_reason_rowids TEXT NOT NULL,reason TEXT NOT NULL,at REAL NOT NULL)")
-    db.execute("CREATE TABLE IF NOT EXISTS router_dispatches (request_id TEXT PRIMARY KEY,run TEXT NOT NULL,request_sha256 TEXT NOT NULL,created REAL NOT NULL)")
-    for table in ("router_accounting", "router_stop_cleared", "router_dispatches"):
-        for operation in ("UPDATE", "DELETE"):
-            db.execute(f"CREATE TRIGGER IF NOT EXISTS {table}_no_{operation.lower()} BEFORE {operation} ON {table} BEGIN SELECT RAISE(ABORT,'append-only'); END")
-
-
 def active_stops(db, phase=None):
     cleared = {}
     for rowids, at in db.execute("SELECT stop_reason_rowids,at FROM router_stop_cleared"):
@@ -806,7 +854,7 @@ def account_unknown(out, request_id, evidence_path, modules):
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         with sqlite3.connect(out / "budget.sqlite", timeout=60) as db:
             db.execute("BEGIN IMMEDIATE")
-            accounting_tables(db)
+            CAMPAIGN.accounting_tables(db)
             row = next((row for row in modules["study"].request_rows(db) if row["id"] == request_id), None)
             if row is None or row["state"] != "unknown" or row["actual"] is not None:
                 raise ValueError("Accounting requires an unknown request with no known actual charge")
@@ -840,7 +888,7 @@ def clear_stop(out, reason, modules):
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         with sqlite3.connect(out / "budget.sqlite", timeout=60) as db:
             db.execute("BEGIN IMMEDIATE")
-            accounting_tables(db)
+            CAMPAIGN.accounting_tables(db)
             rows = modules["study"].request_rows(db)
             if any(row["state"] != "settled" and not accounted_row_valid(db, row) and not CAMPAIGN.historical_commitment(db, row) for row in rows):
                 raise ValueError("Stop clearing requires all charges settled or append-audited at their full unknown bounds")
@@ -875,9 +923,10 @@ class Budget:
         self.financing_sha = digest(financing) if financing is not None else None
         self.financing_envelopes = {row["run"]: money(row["envelope_usd"]) for row in financing["rows"]} if financing else {}
         self.auto_run = auto_run
+        self._admitted_rows = {}
         with self.connect() as db:
             CAMPAIGN.metadata(db)
-            accounting_tables(db)
+            CAMPAIGN.accounting_tables(db)
             self.authorization = CAMPAIGN.effective_authorization(db)
             self.grant = CAMPAIGN.prospective_grant(db)
             if self.grant is not None and (auto_run is not None or self.pilot_cap <= 0 or self.pilot_cap > PILOT_CAP_USD):
@@ -946,8 +995,13 @@ class Budget:
                 raise ValueError("Prospective authorization allows only pilot and final")
             reason = CAMPAIGN.admission_block(db)
             if grant is not None:
-                frozen_plan = load(Path(manifest["out_root"]) / "execution-plan.json")
-                if row not in selected_rows(Path(manifest["out_root"]), manifest, frozen_plan, phase):
+                plan_key = (manifest.get("out_root"), digest(manifest), phase)
+                admitted_rows = self._admitted_rows.get(plan_key)
+                if admitted_rows is None:
+                    frozen_plan = load(Path(manifest["out_root"]) / "execution-plan.json")
+                    admitted_rows = tuple(selected_rows(Path(manifest["out_root"]), manifest, frozen_plan, phase))
+                    self._admitted_rows[plan_key] = admitted_rows
+                if row not in admitted_rows:
                     raise ValueError("Run is outside the exact grant-bound pilot/final plan")
             rows = self.modules["study"].request_rows(db)
             if reason is None and active_stops(db, phase):
@@ -991,7 +1045,7 @@ class Budget:
         return None
 
     def limited(self, out, run, message, diagnostics):
-        diagnostics = {**diagnostics, "caps": sorted(set(diagnostics.get("caps", [])) | {"recorded_stop"})}
+        diagnostics = {**diagnostics, "caps": sorted(set(diagnostics.get("caps", [])) | {CAP_RECORDED_STOP})}
         self.modules["study"].save(Path(out) / "resource-limits" / run / f"{uuid.uuid4().hex}.json", diagnostics)
         return self.modules["study"].BudgetLimited(message, diagnostics)
 
@@ -1007,33 +1061,33 @@ class Budget:
                 if self.financing_sha is not None:
                     CAMPAIGN.require_current_financing(db, self.financing_sha)
                 if CAMPAIGN.admission_block(db):
-                    raise self.limited(out, run, "Global campaign candidate admissions are stopped", {"caps": ["global_candidate_cap"]})
+                    raise self.limited(out, run, "Global campaign candidate admissions are stopped", {"caps": [CAP_GLOBAL_CANDIDATE_CAP]})
                 if active_stops(db, phase):
-                    raise self.limited(out, run, "Dispatch stopped by a recorded global or phase stop", {"caps": ["recorded_stop"]})
+                    raise self.limited(out, run, "Dispatch stopped by a recorded global or phase stop", {"caps": [CAP_RECORDED_STOP]})
                 if db.execute("SELECT phase,state FROM router_runs WHERE run=?", (run,)).fetchone() != (phase, "active"):
                     raise RuntimeError("A paid request requires its active, never-retried frozen run")
                 rows = study.request_rows(db)
                 if any(row["state"] not in {"settled", "reserved"} and not accounted_row_valid(db, row) and not CAMPAIGN.historical_commitment(db, row) for row in rows):
                     db.execute("INSERT INTO router_stop VALUES (?,?,?,?)", (uuid.uuid4().hex, None, "unknown_or_breached_charge", time.time()))
                     db.execute("COMMIT")
-                    raise self.limited(out, run, "An unknown or breached charge stops all dispatch", {"caps": ["unknown_charge_stop"]})
+                    raise self.limited(out, run, "An unknown or breached charge stops all dispatch", {"caps": [CAP_UNKNOWN_CHARGE_STOP]})
                 if any(row["run"] == run and row["state"] == "accounted_unknown" for row in rows):
-                    raise self.limited(out, run, "An aborted run with an accounted unknown is never retried", {"caps": ["never_retry"]})
+                    raise self.limited(out, run, "An aborted run with an accounted unknown is never retried", {"caps": [CAP_NEVER_RETRY]})
                 held = sum((CAMPAIGN.held(row) for row in rows), Decimal(0))
                 run_held = sum((CAMPAIGN.held(row) for row in rows if row["run"] == run), Decimal(0))
                 tokens = sum((row["tokens"] if row["state"] == "settled" else row["token_bound"]) or 0 for row in rows if row["run"] == run)
                 caps = []
                 if held + bound > self.allowance(phase, db):
-                    caps.append("phase_money_reservation")
+                    caps.append(CAP_PHASE_MONEY_RESERVATION)
                 if held + bound > CAP:
-                    caps.append("aggregate_money_reservation")
+                    caps.append(CAP_AGGREGATE_MONEY_RESERVATION)
                 if self.grant is not None:
                     if run not in self.financing_envelopes:
-                        caps.append("cost_forecast_reservation")
+                        caps.append(CAP_COST_FORECAST_RESERVATION)
                     if CAMPAIGN.plan_liability(db, pending=(run, bound))["total_liability_usd"] > self.allowance(phase, db):
-                        caps.append("phase_money_reservation")
+                        caps.append(CAP_PHASE_MONEY_RESERVATION)
                     if phase == "pilot" and self.pilot_committed(db, rows, pending=(run, bound)) > self.pilot_cap:
-                        caps.append("pilot_cap_reservation")
+                        caps.append(CAP_PILOT_CAP_RESERVATION)
                 run_cap = min(money(cfg["run_cost_limit_usd"]), RUN_CAP_USD) if self.grant is not None else money(cfg["run_cost_limit_usd"])
                 if run_held + bound > run_cap:
                     caps.append("run_money_reservation")
@@ -1041,7 +1095,7 @@ class Budget:
                     caps.append("run_token_reservation")
                 if caps:
                     diagnostics = {"caps": caps, "settled_plus_held_usd": str(held), "run_settled_plus_held_usd": str(run_held), "next_money_bound_usd": str(bound), "kind": kind}
-                    if {"phase_money_reservation", "aggregate_money_reservation", "cost_forecast_reservation", "pilot_cap_reservation"} & set(caps):
+                    if GLOBAL_RESERVATION_CAPS & set(caps):
                         raise self.limited(out, run, "BudgetLimited: reservation exceeds a frozen global cap", diagnostics)
                     raise study.BudgetLimited("BudgetLimited: reservation exceeds a frozen run cap", diagnostics)
                 request_id = uuid.uuid4().hex
@@ -1067,11 +1121,11 @@ class Budget:
                 CAMPAIGN.require_current_financing(db, self.financing_sha)
             if row is None or row[:2] != (run, "reserved") or active != ("active",) or stopped or unknown or CAMPAIGN.admission_block(db) or db.execute("SELECT 1 FROM router_dispatches WHERE request_id=?", (request_id,)).fetchone() is not None:
                 db.execute("COMMIT")
-                raise self.limited(ledger_out, run, "Final dispatch admission denied", {"caps": ["dispatch_stop"]})
+                raise self.limited(ledger_out, run, "Final dispatch admission denied", {"caps": [CAP_DISPATCH_STOP]})
             receipt = self.modules["study"].load(row[2])
             if receipt.get("dispatch_entered") is not False or not isinstance(receipt.get("request_sha256"), str):
                 db.execute("COMMIT")
-                raise self.limited(ledger_out, run, "Receipt is not an unused reserved dispatch", {"caps": ["dispatch_stop"]})
+                raise self.limited(ledger_out, run, "Receipt is not an unused reserved dispatch", {"caps": [CAP_DISPATCH_STOP]})
             db.execute("INSERT INTO router_dispatches VALUES (?,?,?,?)", (request_id, run, receipt["request_sha256"], time.time()))
             db.execute("COMMIT")
         yield
@@ -1141,7 +1195,7 @@ def driver_resource_summary(study, out, ledger_out, run, cfg, result, *, wall_ex
         caps.add("provider_money_or_token_bound_breach")
     return {
         "configured": {key: cfg[key] for key in ("step_limit", "max_input_tokens", "max_output_tokens", "run_token_limit", "wall_seconds", "run_cost_limit_usd")},
-        "action_timeout_seconds": cfg.get("action_timeout_seconds", 60),
+        "action_timeout_seconds": study.action_timeout(cfg),
         "http_request_timeout_seconds": study.http_request_timeout(cfg),
         "caps_fired": sorted(caps),
         "request_ids": [row["id"] for row in rows],
@@ -1221,7 +1275,7 @@ class RoutedModel:
         if self.deadline - time.monotonic() <= 0:
             raise TimeoutError("WallTimeLimited before gateway router dispatch")
         if self.budget.stopped(self.cfg["router_phase"]):
-            raise self.budget.limited(self.out, self.run, "Global stop before gateway router dispatch", {"caps": ["recorded_stop"]})
+            raise self.budget.limited(self.out, self.run, "Global stop before gateway router dispatch", {"caps": [CAP_RECORDED_STOP]})
         if self.model is None:
             candidate = gateway_router_candidate(self.pricing, self.pool, self.row["router"], self.cfg)
             if candidate is None:
@@ -1256,7 +1310,7 @@ class FixedModel:
         if self.deadline - time.monotonic() <= 0:
             raise TimeoutError("WallTimeLimited before fixed solver dispatch")
         if self.budget.stopped(self.cfg["router_phase"]):
-            raise self.budget.limited(self.out, self.run, "Global stop before fixed solver dispatch", {"caps": ["recorded_stop"]})
+            raise self.budget.limited(self.out, self.run, "Global stop before fixed solver dispatch", {"caps": [CAP_RECORDED_STOP]})
         if self.model is None:
             candidate = self.pricing.get(self.pair)
             if candidate is None:
@@ -1521,10 +1575,9 @@ def outcome(out, row, bills, kinds, accounted_ids=(), task=None):
     result = load(result_path)
     evaluation = load(evaluation_path) if evaluation_path.is_file() else {}
     status = result.get("status")
-    global_caps = {"recorded_stop", "unknown_charge_stop", "dispatch_stop", "never_retry", "global_candidate_cap", "phase_money_reservation", "aggregate_money_reservation", "admitted_envelope_reservation", "whole_plan_financing_reservation", "financed_envelope_reservation", "cost_forecast_reservation", "pilot_cap_reservation"}
     caps = list((result.get("resources") or {}).get("caps_fired", []))
     caps += [cap for path in (Path(out) / "resource-limits" / row["run"]).glob("*.json") for cap in load(path).get("caps", [])]
-    if status == "budget_limited" and global_caps.intersection(caps):
+    if status == "budget_limited" and GLOBAL_BUDGET_CAPS & set(caps):
         return None, "global_stop_truncated"
     report = evaluation.get("result")
     case = report[1].get(row["instance_id"], {}) if isinstance(report, list) and len(report) > 1 and isinstance(report[1], dict) else {}
@@ -1683,7 +1736,7 @@ def validate_pilot_evidence(out, manifest, plan, evidence_path):
         raise ValueError("Both router protocol pilots must succeed without unexplained failures")
     if not isinstance(evidence["parser"], dict) or set(evidence["parser"]) != {"revision", "files", "model_settings", "action_regex"} or not evidence["parser"]["files"] or not evidence["parser"]["action_regex"]:
         raise ValueError("Pinned text parser identity and configuration required")
-    if evidence["parser"]["revision"] != helper("router-replay").MINI_REVISION:
+    if evidence["parser"]["revision"] != helper("router-replay").mini_revision():
         raise ValueError("Pilot parser revision differs from the pinned text transport")
     observations = evidence["observations"]
     if not isinstance(observations, list) or len(observations) != len(pilot) or not all(isinstance(item, dict) for item in observations) or [item.get("run") for item in observations] != evidence["runs"]:

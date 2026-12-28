@@ -1,13 +1,17 @@
 import 'server-only';
 
+import { BITBUCKET_TOKEN_MAX_LENGTH } from '@kilocode/app-shared/integrations-errors';
 import {
   BITBUCKET_MAX_REPOSITORY_ITEMS,
   BITBUCKET_WORKSPACE_ACCESS_TOKEN_REQUIRED_SCOPE_LABELS,
   BITBUCKET_WORKSPACE_ACCESS_TOKEN_PROVIDER_CREDENTIAL_TYPE,
+  BitbucketWorkspaceSlugSchema,
   getMissingBitbucketWorkspaceAccessTokenScopes,
   hasBitbucketAccessTokenFamilyPrefix,
+  type BitbucketRepository,
   type BitbucketWorkspaceAccessTokenRequiredScope,
   isValidBitbucketRepositoryPaginationUrl,
+  normalizeBitbucketUuid,
   normalizeBitbucketWorkspaceAccessTokenScopes,
 } from '@kilocode/worker-utils/bitbucket-workspace-access-token';
 import { z } from 'zod';
@@ -18,7 +22,6 @@ const BITBUCKET_WORKSPACE_DISCOVERY_PAGE_LENGTH = 2;
 const BITBUCKET_REPOSITORY_PAGE_LENGTH = 50;
 const BITBUCKET_MAX_REPOSITORY_PAGES = 100;
 const BITBUCKET_MAX_RESPONSE_BYTES = 1_000_000;
-const BITBUCKET_MAX_ACCESS_TOKEN_LENGTH = 8_192;
 const BITBUCKET_MAX_SCOPE_HEADER_LENGTH = 4_096;
 
 const ProviderStringSchema = z
@@ -151,14 +154,7 @@ export class BitbucketWorkspaceAccessTokenError extends Error {
   }
 }
 
-export type BitbucketWorkspaceAccessTokenRepository = {
-  id: string;
-  workspaceUuid: string;
-  name: string;
-  fullName: string;
-  private: boolean;
-  defaultBranch?: string;
-};
+export type BitbucketWorkspaceAccessTokenRepository = BitbucketRepository;
 
 export type BitbucketWorkspaceAccessTokenValidation = {
   workspace: {
@@ -186,21 +182,13 @@ function hasNonVisibleAscii(value: string): boolean {
 }
 
 function isValidBitbucketSlug(value: string): boolean {
-  return (
-    value.length <= 255 && /^[a-z0-9][a-z0-9_.-]*$/.test(value) && value !== '.' && value !== '..'
-  );
-}
-
-function normalizeBitbucketUuid(value: string): string | null {
-  const unbraced = value.startsWith('{') && value.endsWith('}') ? value.slice(1, -1) : value;
-  const normalized = unbraced.toLowerCase();
-  return z.uuid().safeParse(normalized).success ? normalized : null;
+  return BitbucketWorkspaceSlugSchema.safeParse(value).success;
 }
 
 function requireAccessTokenFormat(accessToken: string): void {
   if (
     !hasBitbucketAccessTokenFamilyPrefix(accessToken) ||
-    accessToken.length > BITBUCKET_MAX_ACCESS_TOKEN_LENGTH ||
+    accessToken.length > BITBUCKET_TOKEN_MAX_LENGTH ||
     hasNonVisibleAscii(accessToken)
   ) {
     throw new BitbucketWorkspaceAccessTokenError('invalid_token_format');
@@ -451,6 +439,7 @@ async function listWorkspaceRepositories(input: {
   accessToken: string;
   fetch: typeof fetch;
   recordProviderScopes?: (headers: Headers) => void;
+  initialPage: unknown;
 }): Promise<BitbucketWorkspaceAccessTokenRepository[]> {
   const repositories: BitbucketWorkspaceAccessTokenRepository[] = [];
   const repositoryIds = new Set<string>();
@@ -467,8 +456,18 @@ async function listWorkspaceRepositories(input: {
     }
     visitedEndpoints.add(endpoint);
 
-    const { payload, headers } = await fetchBitbucketJson(endpoint, input.accessToken, input.fetch);
-    input.recordProviderScopes?.(headers);
+    let payload: unknown;
+    if (pageNumber === 0) {
+      payload = input.initialPage;
+    } else {
+      const { payload: nextPayload, headers } = await fetchBitbucketJson(
+        endpoint,
+        input.accessToken,
+        input.fetch
+      );
+      input.recordProviderScopes?.(headers);
+      payload = nextPayload;
+    }
     const page = BitbucketRepositoryPageSchema.safeParse(payload);
     if (!page.success) throw new BitbucketWorkspaceAccessTokenError('invalid_response');
 
@@ -520,11 +519,23 @@ export async function validateBitbucketWorkspaceAccessToken(
     throw new BitbucketWorkspaceAccessTokenError('workspace_mismatch');
   }
 
-  const workspaceResult = await fetchBitbucketJson(
-    workspaceEndpoint(discovered.workspace.slug),
-    input.accessToken,
-    fetchImplementation
-  );
+  const [workspaceResult, membersResult, repositoriesResult] = await Promise.all([
+    fetchBitbucketJson(
+      workspaceEndpoint(discovered.workspace.slug),
+      input.accessToken,
+      fetchImplementation
+    ),
+    fetchBitbucketJson(
+      membersEndpoint(discovered.workspace.slug),
+      input.accessToken,
+      fetchImplementation
+    ),
+    fetchBitbucketJson(
+      repositoriesEndpoint(discovered.workspace.slug),
+      input.accessToken,
+      fetchImplementation
+    ),
+  ]);
   recordProviderScopes(workspaceResult.headers);
   const workspacePayload = BitbucketWorkspacePayloadSchema.safeParse(workspaceResult.payload);
   if (!workspacePayload.success) {
@@ -547,21 +558,18 @@ export async function validateBitbucketWorkspaceAccessToken(
     displayName: workspacePayload.data.name,
   };
 
-  const membersResult = await fetchBitbucketJson(
-    membersEndpoint(workspace.slug),
-    input.accessToken,
-    fetchImplementation
-  );
   recordProviderScopes(membersResult.headers);
   if (!BitbucketMembersPageSchema.safeParse(membersResult.payload).success) {
     throw new BitbucketWorkspaceAccessTokenError('invalid_response');
   }
+  recordProviderScopes(repositoriesResult.headers);
 
   const repositories = await listWorkspaceRepositories({
     workspace,
     accessToken: input.accessToken,
     fetch: fetchImplementation,
     recordProviderScopes,
+    initialPage: repositoriesResult.payload,
   });
   const providerScopes = normalizeBitbucketWorkspaceAccessTokenScopes(
     [...observedProviderScopes].join(' ')

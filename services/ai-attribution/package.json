@@ -20,11 +20,11 @@
   "license": "UNLICENSED",
   "devDependencies": {
     "@swc/jest": "0.2.39",
-    "@types/jest": "29.5.14",
+    "@types/jest": "30.0.0",
     "@types/node": "catalog:",
     "@typescript/native-preview": "catalog:",
     "drizzle-kit": "catalog:",
-    "jest": "29.7.0",
+    "jest": "30.5.2",
     "typescript": "catalog:",
     "wrangler": "catalog:"
   },
@@ -33,7 +33,9 @@
     "@kilocode/encryption": "workspace:*",
     "@kilocode/secrets-client": "workspace:*",
     "@kilocode/sts-contracts": "workspace:*",
+    "@kilocode/uts-contracts": "workspace:*",
     "@kilocode/worker-utils": "workspace:*",
+    "@kilocode/worker-uts-auth": "workspace:*",
     "drizzle-orm": "catalog:",
     "hono": "catalog:",
     "workers-tagged-logger": "catalog:",

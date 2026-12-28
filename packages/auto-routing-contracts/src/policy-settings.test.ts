@@ -55,6 +55,14 @@ describe('policy setting resolution', () => {
     ).toMatchObject({ minAccuracy: 0.95, accuracyNoiseBand: 0.05 });
   });
 
+  it('resolves the fixed accuracy shrink strength per router', () => {
+    expect(resolveEffectivePolicy(base).accuracyShrinkK).toBe(15);
+    expect(resolveEffectivePolicy({ ...base, router: 'efficient' }).accuracyShrinkK).toBe(15);
+    expect(resolveEffectivePolicy({ ...base, router: 'frontier' }).accuracyShrinkK).toBe(30);
+    expect(parseStoredPolicyOverrides({ accuracyShrinkK: 0 })).toEqual({});
+    expect(resolvePolicySettings(base)).not.toHaveProperty('accuracyShrinkK');
+  });
+
   it('treats a null override as cleared and keeps fixed settings fixed', () => {
     const states = resolvePolicySettings({
       ...base,

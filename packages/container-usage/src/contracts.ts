@@ -22,6 +22,17 @@ export type BillingSubject = z.infer<typeof billingSubjectSchema>;
 export const billingModeSchema = z.enum(['shadow', 'paid']);
 export type BillingMode = z.infer<typeof billingModeSchema>;
 
+export const computeBillingPolicySchema = z.enum(['charged', 'exempt', 'shadow']);
+export type ComputeBillingPolicy = z.infer<typeof computeBillingPolicySchema>;
+
+export const billingPolicyAdmissionSchema = z
+  .object({
+    policy: computeBillingPolicySchema,
+    admitted: z.boolean(),
+  })
+  .strict();
+export type BillingPolicyAdmission = z.infer<typeof billingPolicyAdmissionSchema>;
+
 export const billingActorSchema = z
   .object({
     type: z.enum(['user', 'bot']),
@@ -39,6 +50,12 @@ const usageContextBaseSchema = z
     actor: billingActorSchema,
     onBehalfOf: billingSubjectSchema.optional(),
     sessionId: z.string().min(1).max(256).optional(),
+    /**
+     * The workspace that owns compute without a chat. A zero-chat sandbox has no
+     * session, so its usage is attributed to the workspace instead of inventing
+     * a session identity.
+     */
+    workspaceId: z.string().min(1).max(256).optional(),
     metadata: metadataSchema.optional(),
   })
   .strict();
@@ -69,6 +86,13 @@ function validateAttribution(
       message: 'User actors cannot set onBehalfOf',
     });
   }
+  if (context.sessionId !== undefined && context.workspaceId !== undefined) {
+    refinement.addIssue({
+      code: 'custom',
+      path: ['workspaceId'],
+      message: 'Usage is attributed to a session or a workspace, never both',
+    });
+  }
   if (context.subject.type === 'user' && context.actor.id !== context.subject.id) {
     refinement.addIssue({
       code: 'custom',
@@ -81,16 +105,27 @@ function validateAttribution(
 export const usageContextSchema = usageContextBaseSchema.superRefine(validateAttribution);
 export type UsageContext = z.infer<typeof usageContextSchema>;
 
+export const stopReasonSchema = z.enum(['exit', 'runtime_signal', 'activity_expired']);
+export const stopExitCodeSchema = z.number().int().min(-256).max(255);
+export const stopDetailsSchema = z
+  .object({ reason: stopReasonSchema, exitCode: stopExitCodeSchema.optional() })
+  .strict();
+export type StopDetails = z.infer<typeof stopDetailsSchema>;
+
+export const billingEpochMsSchema = z.number().int().nonnegative().finite();
+export const billingSeqSchema = z.number().int().positive().max(2_147_483_647);
+export const billingUsageSinceLastSchema = z.number().int().nonnegative().max(2_147_483_647);
+
 const intervalIdentitySchema = z.object({
   service: serviceSchema,
   instanceId: identifierSchema,
-  startEpochMs: z.number().int().nonnegative().finite(),
+  startEpochMs: billingEpochMsSchema,
 });
 
 export const recordStartInputSchema = usageContextBaseSchema
   .extend({
     idempotencyKey: z.string().min(1).max(1_024),
-    startEpochMs: z.number().int().nonnegative().finite(),
+    startEpochMs: billingEpochMsSchema,
     /**
      * Set when the container has not launched yet. The meter then applies the
      * concurrent-container cap in the same transaction that opens the interval.
@@ -104,8 +139,8 @@ export type RecordStartInput = z.input<typeof recordStartInputSchema>;
 export const recordHeartbeatInputSchema = intervalIdentitySchema
   .extend({
     idempotencyKey: z.string().min(1).max(1_024),
-    seq: z.number().int().positive().max(2_147_483_647),
-    usageSinceLast: z.number().int().nonnegative().max(2_147_483_647).optional(),
+    seq: billingSeqSchema,
+    usageSinceLast: billingUsageSinceLastSchema.optional(),
     context: usageContextSchema,
   })
   .strict();
@@ -114,10 +149,10 @@ export type RecordHeartbeatInput = z.input<typeof recordHeartbeatInputSchema>;
 export const recordStopInputSchema = intervalIdentitySchema
   .extend({
     idempotencyKey: z.string().min(1).max(1_024),
-    seq: z.number().int().positive().max(2_147_483_647),
-    usageSinceLast: z.number().int().nonnegative().max(2_147_483_647),
-    reason: z.enum(['exit', 'runtime_signal', 'activity_expired']),
-    exitCode: z.number().int().min(-256).max(255).optional(),
+    seq: billingSeqSchema,
+    usageSinceLast: billingUsageSinceLastSchema,
+    reason: stopReasonSchema,
+    exitCode: stopExitCodeSchema.optional(),
     context: usageContextSchema,
   })
   .strict();
@@ -142,6 +177,7 @@ export const nonRetryableSkuAdmissionCodes = [
 export const nonRetryableAdmissionCodes = [
   ...nonRetryableSkuAdmissionCodes,
   'invalid_billing_attribution',
+  'shadow_not_admitted',
 ] as const;
 
 export const recordStartFailureCodeSchema = z.enum([
@@ -227,6 +263,9 @@ export type ContainerBillingStatusRpcMethods = {
   getBillingMode: (
     input: z.infer<typeof containerBillingStatusInputSchema>
   ) => Promise<'shadow' | 'paid'>;
+  getBillingPolicy: (
+    input: z.infer<typeof containerBillingStatusInputSchema>
+  ) => Promise<BillingPolicyAdmission>;
 };
 
 export function intervalId(service: string, instanceId: string, startEpochMs: number): string {

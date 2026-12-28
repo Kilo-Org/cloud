@@ -2,7 +2,12 @@
  * Shared constants for the SCIM sync service
  */
 
-import type { EventName } from '@workos-inc/node';
+/**
+ * The deployed Worker name, which is also its STS workload identity. The wrangler manifest's
+ * top-level `name` and `props.caller`, the STS broker proof, and
+ * services/sts/policy/cloudflare-scim-sync.yaml must all agree with this value.
+ */
+export const SCIM_SYNC_WORKLOAD = 'cloudflare-scim-sync';
 
 /**
  * The WorkOS Events API is scoped to the environment its API key belongs to,
@@ -18,29 +23,7 @@ export const LAST_POLL_KEY = 'lastPoll';
 export const CURSOR_KEY = 'cursor';
 export const SEED_CURSOR_KEY = 'seed_cursor';
 
-/**
- * Directory Sync events, as named by the SDK's `EventName` union. Listing them
- * is required: the Events API rejects a request with no `events` filter, and
- * the filter is an allowlist, so an event type missing here is never returned.
- *
- * These ten match both the SDK's union and the published catalog at
- * https://workos.com/docs/events. The SDK also names `dsync.token.created` and
- * `dsync.token.revoked`; they stay out because their payload describes a
- * directory token, which no route here accepts, so listing them would only
- * return events this worker has to park.
- */
-export const DSYNC_EVENTS: EventName[] = [
-  'dsync.activated',
-  'dsync.deleted',
-  'dsync.user.created',
-  'dsync.user.updated',
-  'dsync.user.deleted',
-  'dsync.group.created',
-  'dsync.group.updated',
-  'dsync.group.deleted',
-  'dsync.group.user_added',
-  'dsync.group.user_removed',
-];
+export { DSYNC_EVENTS } from '../dsync-events';
 
 /**
  * Events requested per poll. 100 is the documented maximum of the Events API's
@@ -80,6 +63,18 @@ export const DRAIN_BUDGET_MS = 20_000;
  * indefinitely.
  */
 export const CONFLICT_RETRY_BUDGET_MS = 60 * 60 * 1000;
+
+/**
+ * Maximum consecutive `unavailable` attempts on the same event before it is
+ * parked and the shared cursor advances past it.
+ *
+ * With the default 60-second poll interval and 5-minute exponential backoff
+ * cap, 10 consecutive attempts span ~37 minutes — long enough for transient
+ * outages, network hiccups, or deploy skew to recover, while bounding how long
+ * one poison event (such as a payload triggering a persistent 500 in the app
+ * or database) can stall every other directory behind it.
+ */
+export const UNAVAILABLE_MAX_ATTEMPTS = 10;
 
 /**
  * How long a `parked_events` row is kept, measured from its `parked_at`. The

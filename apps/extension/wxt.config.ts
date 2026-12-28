@@ -1,7 +1,7 @@
 import { defineConfig } from 'wxt';
 import tailwindcss from '@tailwindcss/vite';
-import { loadEnv } from 'vite';
 
+import { buildOutputRoot } from './scripts/build-output-root';
 import { sbomModulesPlugin } from './scripts/sbom-modules-plugin';
 
 const posthogApiKey = process.env['VITE_POSTHOG_API_KEY'];
@@ -13,7 +13,11 @@ if (posthogApiKey === undefined || posthogApiKey.trim().length === 0) {
 
 // See https://wxt.dev/api/config.html
 export default defineConfig({
-  manifest: ({ browser, mode }) => ({
+  manifest: ({ browser }) => ({
+    // A fixed test key keeps the local-E2E extension id (and its callback) stable across runs.
+    ...(browser === 'chrome' && process.env['VITE_EXTENSION_E2E_KEY'] !== undefined
+      ? { key: process.env['VITE_EXTENSION_E2E_KEY'] }
+      : {}),
     action: {
       default_title: 'Kilo',
     },
@@ -23,10 +27,10 @@ export default defineConfig({
           optional: ['technicalAndInteraction'],
           required: ['personallyIdentifyingInfo'],
         },
+        // A separate dev id keeps `wxt -b firefox` off the store identity and its callback family.
         id:
-          browser === 'firefox' &&
-          loadEnv(mode, import.meta.dirname, 'VITE_')['VITE_EXTENSION_UTS_TARGET'] === 'dev'
-            ? 'browser-agent-uts-local@kilo.ai'
+          process.env['NODE_ENV'] === 'development'
+            ? 'browser-agent-dev@kilo.ai'
             : 'browser-agent@kilo.ai',
       },
     },
@@ -37,11 +41,12 @@ export default defineConfig({
         suggested_key: { default: 'Alt+Shift+K' },
       },
     },
+    // Restrict image loads to bundled assets and screenshots while keeping cross-origin GETs out of extension pages.
     // Firefox's MV3 default also carries `upgrade-insecure-requests`, which turns the local agent hub's
     // ws://127.0.0.1 socket into wss:// and the handshake never starts; Chrome's default has no such directive.
-    ...(browser === 'firefox'
-      ? { content_security_policy: { extension_pages: "script-src 'self';" } }
-      : {}),
+    content_security_policy: {
+      extension_pages: "script-src 'self'; object-src 'self'; img-src 'self' data:;",
+    },
     description: 'Side-panel AI chat agent. Use open-weight or frontier models.',
     host_permissions: [
       '<all_urls>',
@@ -53,13 +58,14 @@ export default defineConfig({
     name: 'Kilo Code',
     // Optional permissions never disable installs; Chrome prompts when the switch turns on.
     // `downloads` is optional on purpose: a required permission that adds a warning disables the extension for every existing user until they accept it.
-    optional_permissions: ['downloads', 'nativeMessaging'],
+    optional_permissions: ['downloads', 'nativeMessaging', 'webNavigation'],
     permissions:
       browser === 'firefox'
         ? ['alarms', 'contextMenus', 'identity', 'scripting', 'storage', 'tabGroups', 'tabs']
         : ['alarms', 'contextMenus', 'debugger', 'identity', 'scripting', 'storage', 'tabGroups'],
   }),
   modules: ['@wxt-dev/module-react'],
+  outDir: buildOutputRoot(process.argv),
   vite: () => ({
     plugins: [tailwindcss(), sbomModulesPlugin()],
   }),
@@ -103,6 +109,8 @@ export default defineConfig({
       'packages/app-shared/src/**',
       'packages/cloud-agent-sdk/src/**',
       'packages/session-ingest-contracts/src/**',
+      'packages/sts-contracts/src/assertion-keys.ts',
+      'packages/sts-contracts/src/service-names.ts',
       'packages/uts-contracts/src/**',
     ],
     sourcesRoot: '../..',

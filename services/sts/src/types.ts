@@ -1,36 +1,63 @@
+import { BUNDLE_MAX_MISSING, BUNDLE_MAX_SECRETS } from '@kilocode/sts-contracts';
 import {
+  BundleSecretSchema as SharedBundleSecretSchema,
   SecretNameSchema,
   StsEnvironmentSchema,
   WorkloadNameSchema,
 } from '@kilocode/sts-contracts';
 import { z } from 'zod';
 
-const LegacyBundleSecretSchema = z.strictObject({
-  value: z.string(),
-  version: z.number().int().nonnegative(),
+export const SecretSourceSchema = z.enum(['own', 'shared', 'group']);
+export type SecretSource = z.infer<typeof SecretSourceSchema>;
+/** Provenance values that do not prove a workload read its own folder's copy. */
+export const NON_OWN_SECRET_SOURCES = SecretSourceSchema.options.filter(source => source !== 'own');
+export function isNonOwnSecretSource(source: string | undefined): boolean {
+  return source !== undefined && (NON_OWN_SECRET_SOURCES as readonly string[]).includes(source);
+}
+/** Emitted `sources[i]` value when a delivered secret carries no provenance. */
+export const UNKNOWN_SECRET_SOURCE = 'unknown';
+/** Prefix of the emitted `sources[i]` value encoding a shared reference target. */
+export const SHARED_REF_SOURCE_PREFIX = 'ref:/shared/';
+/** Encodes a shared reference target as the emitted `sources[i]` value. */
+export function formatSharedRefSource(key: string): string {
+  return `${SHARED_REF_SOURCE_PREFIX}${key}`;
+}
+/** Parses a shared reference source; returns the suffix (possibly empty) or undefined. */
+export function parseSharedRefSource(source: string | undefined): string | undefined {
+  return source?.startsWith(SHARED_REF_SOURCE_PREFIX)
+    ? source.slice(SHARED_REF_SOURCE_PREFIX.length)
+    : undefined;
+}
+const BundleSecretSchema = SharedBundleSecretSchema.extend({
   id: z.string().min(1),
-});
-
-const SecretSourceSchema = z.enum(['own', 'shared']);
-const BundleSecretSchema = LegacyBundleSecretSchema.extend({
   sharedTarget: SecretNameSchema.optional(),
   // The required approval if the raw reference could only offer a retained plain value.
   aliasTarget: SecretNameSchema.optional(),
   source: SecretSourceSchema.optional(),
 });
 
+export type StoredBundleSecret = z.infer<typeof BundleSecretSchema>;
+/** Serializes a stored secret in the fixed ETag wire order; `extra` catches unhandled fields. */
+export function serializeBundleSecretForEtag(secret: StoredBundleSecret): unknown[] {
+  const { id, version, value, source, sharedTarget, aliasTarget, ...extra } = secret;
+  const _extra: Record<string, never> = extra;
+  return [id, version, value, source, sharedTarget, ...(aliasTarget ? [aliasTarget] : [])];
+}
+/**
+ * When a served secret last stopped being canonical and began serving as a retained
+ * last-good copy (epoch ms), keyed by folder entry (`path\nname`) in the refresher and by
+ * secret name in a bundle object. It lives in an additive KV sidecar beside the sealed
+ * snapshot/bundle, never inside a sealed payload, so stored copies stay byte-compatible
+ * with a binary that predates retention tracking when this one rolls back.
+ */
+export const RetainedSinceMapSchema = z.record(z.string(), z.number().int().nonnegative());
+export type RetainedSinceMap = z.infer<typeof RetainedSinceMapSchema>;
+
 /** A bundle's secrets as STS stores them: the manager id rides along for change detection. */
 export type BundleSecrets = z.infer<typeof BundleSecretsSchema>;
-export const BundleSecretsSchema = z.record(SecretNameSchema, BundleSecretSchema);
-
-const AliasSecretSchema = BundleSecretSchema.refine(
-  secret => secret.aliasTarget !== undefined || secret.sharedTarget !== undefined
-);
-export const BundleProvenanceSchema = z.record(
-  SecretNameSchema,
-  z.union([AliasSecretSchema, z.strictObject({ source: SecretSourceSchema })])
-);
-export type BundleProvenance = z.infer<typeof BundleProvenanceSchema>;
+export const BundleSecretsSchema = z
+  .record(SecretNameSchema, BundleSecretSchema)
+  .refine(secrets => Object.keys(secrets).length <= BUNDLE_MAX_SECRETS);
 
 /**
  * What the refresher hands a bundle object. `stale` is true when it was built from a manager copy
@@ -39,7 +66,7 @@ export type BundleProvenance = z.infer<typeof BundleProvenanceSchema>;
 export const WorkloadBundleSchema = z.strictObject({
   workload: WorkloadNameSchema,
   secrets: BundleSecretsSchema,
-  missing: z.array(SecretNameSchema),
+  missing: z.array(SecretNameSchema).max(BUNDLE_MAX_MISSING),
   fetchedAt: z.iso.datetime(),
   policyHash: z.string().min(1),
   stale: z.boolean(),
@@ -54,66 +81,11 @@ export const VersionedWorkloadBundleSchema = WorkloadBundleSchema.extend({
 
 export type VersionedWorkloadBundle = z.infer<typeof VersionedWorkloadBundleSchema>;
 
-type LegacyWorkloadBundle = Omit<WorkloadBundle, 'secrets'> & {
-  secrets: Record<string, z.infer<typeof LegacyBundleSecretSchema>>;
-};
-
-type LegacyBundlePayload = { bundle: LegacyWorkloadBundle; provenance?: BundleProvenance };
-
-export function legacyBundle(bundle: WorkloadBundle): LegacyBundlePayload {
-  const secrets: LegacyWorkloadBundle['secrets'] = {};
-  let provenance: BundleProvenance | undefined;
-  let missing = bundle.missing;
-  for (const [name, secret] of Object.entries(bundle.secrets)) {
-    const { value, version, id, source, sharedTarget, aliasTarget } = secret;
-    if (sharedTarget !== undefined || aliasTarget !== undefined) {
-      // A pre-alias recipient cannot enforce alias approvals. Only current recipients get these.
-      provenance ??= {};
-      provenance[name] = secret;
-      if (missing === bundle.missing) missing = [...missing];
-      missing.push(name);
-    } else {
-      secrets[name] = { value, version, id };
-      if (source !== undefined) {
-        provenance ??= {};
-        provenance[name] = { source };
-      }
-    }
-  }
-  const { workload, fetchedAt, policyHash, stale } = bundle;
-  const legacy = { workload, secrets, missing, fetchedAt, policyHash, stale };
-  return provenance === undefined ? { bundle: legacy } : { bundle: legacy, provenance };
-}
-
-export function restoreBundleProvenance(
-  secrets: BundleSecrets,
-  missing: string[],
-  provenance: BundleProvenance
-): string[] {
-  let restored: Set<string> | undefined;
-  for (const [name, entry] of Object.entries(provenance)) {
-    if ('value' in entry) {
-      if (Object.hasOwn(secrets, name) || !missing.includes(name)) {
-        throw new Error('alias provenance does not match its bundle');
-      }
-      secrets[name] = entry;
-      restored ??= new Set();
-      restored.add(name);
-    } else {
-      const secret = secrets[name];
-      if (
-        !Object.hasOwn(secrets, name) ||
-        secret.source !== undefined ||
-        secret.sharedTarget !== undefined ||
-        secret.aliasTarget !== undefined
-      ) {
-        throw new Error('source provenance does not match its bundle');
-      }
-      secret.source = entry.source;
-    }
-  }
-  return restored === undefined ? missing : missing.filter(name => !restored.has(name));
-}
+/** A capped request body read: the document's text, or why it was not read. */
+export type BodyReadResult =
+  | { status: 'ok'; text: string }
+  | { status: 'too_large' }
+  | { status: 'timed_out' };
 
 export type PutBundleResult =
   | { status: 'stored'; changed: boolean; etag: string }
@@ -122,13 +94,14 @@ export type PutBundleResult =
 
 type FillFailure = { status: 'no_policy' } | { status: 'unavailable' };
 
-/** What a fill asks the refresher for: a bundle, or why there is none. */
-export type FillResult = ({ status: 'built' } & LegacyBundlePayload) | FillFailure;
-
 export type VersionedFillResult =
-  | { status: 'built'; bundle: VersionedWorkloadBundle }
-  | FillFailure
-  | { status: 'retry_soon' };
+  | {
+      status: 'built';
+      bundle: VersionedWorkloadBundle;
+      /** Per-secret-name retention stamps for the bundle sidecar; absent on older builders. */
+      retainedSince?: RetainedSinceMap;
+    }
+  | FillFailure;
 
 export const BuildBundleRequestSchema = z.strictObject({
   workload: WorkloadNameSchema,

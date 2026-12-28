@@ -22,10 +22,12 @@ const mockedAuth = vi.hoisted((): { token: string | null } => ({ token: 'session
 const mockedQuery = vi.hoisted(
   (): {
     catalogs: Record<string, unknown>;
+    catalogRequests: unknown[];
     completions: { procedure: string; input: unknown }[];
     invalidateQueries: Mock;
   } => ({
     catalogs: {},
+    catalogRequests: [],
     completions: [],
     invalidateQueries: vi.fn(),
   })
@@ -53,7 +55,13 @@ vi.mock('@/lib/hooks/use-app-lifecycle', () => ({
 }));
 
 vi.mock('@/lib/auth/auth-context', () => ({
-  useAuth: () => ({ token: mockedAuth.token, isLoading: false, isSigningOut: false }),
+  // A UTS grant holds no bearer, so the mount keys on the session; the fake's token stands for it.
+  useAuth: () => ({
+    token: mockedAuth.token,
+    hasSession: mockedAuth.token !== null,
+    isLoading: false,
+    isSigningOut: false,
+  }),
 }));
 
 vi.mock('@tanstack/react-query', () => ({
@@ -84,7 +92,10 @@ vi.mock('@/lib/trpc', () => ({
         mutationOptions: () => ({ procedure: 'credits.completePlayPurchase' }),
       },
       getMobileStoreProducts: {
-        queryOptions: () => ({ procedure: 'credits.getMobileStoreProducts' }),
+        queryOptions: (input?: { supportsCreditExpiry?: boolean }) => {
+          mockedQuery.catalogRequests.push(input);
+          return { procedure: 'credits.getMobileStoreProducts', input };
+        },
       },
     },
     user: {

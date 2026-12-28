@@ -1,10 +1,5 @@
 import { describe, expect, test } from '@jest/globals';
-import type {
-  CustomPricing,
-  CustomPricingConfig,
-  CustomPricingTiers,
-} from '@kilocode/db/schema-types';
-import { TEST_CUSTOM_PRICING_CONFIG } from '@kilocode/web-shared/tests/helpers/custom-pricing.helper';
+import type { ModelPricing } from '@kilocode/db/schema-types';
 import type { JustTheCostsUsageStats } from '@kilocode/web-shared/lib/ai-gateway/processUsage.types';
 import { applyUsagePricing } from '@kilocode/web-shared/lib/ai-gateway/usage-cost';
 
@@ -25,35 +20,15 @@ const makeContext = (
   provider: 'openrouter',
   is_free: false,
   user_byok: false,
-  custom_llm_pricing: null,
+  pricing: null,
   ...overrides,
 });
-
-function fallbackOnlyCustomPricingFor(model: string): CustomPricingConfig {
-  return { models: [{ ...fallbackOnlyCustomPricing, model }] };
-}
-
-const fallbackOnlyCustomPricing: CustomPricing = {
-  model: 'openai/gpt-4.1',
-  pricing: [
-    {
-      start_context_length: 0,
-      pricing: {
-        prompt_per_million: 1,
-        completion_per_million: 2,
-        input_cache_read_per_million: null,
-        input_cache_write_per_million: null,
-      },
-    },
-  ],
-  fallbackOnly: true,
-};
 
 describe('applyUsagePricing', () => {
   test('preserves paid upstream cost while recording market cost', () => {
     const usage = makeUsage();
 
-    applyUsagePricing(usage, makeContext(), TEST_CUSTOM_PRICING_CONFIG);
+    applyUsagePricing(usage, makeContext());
 
     expect(usage).toEqual(makeUsage({ market_cost: 900_000 }));
   });
@@ -61,7 +36,7 @@ describe('applyUsagePricing', () => {
   test('preserves an existing market cost when upstream pricing is unchanged', () => {
     const usage = makeUsage({ market_cost: 1_200_000 });
 
-    applyUsagePricing(usage, makeContext(), TEST_CUSTOM_PRICING_CONFIG);
+    applyUsagePricing(usage, makeContext());
 
     expect(usage.market_cost).toBe(1_200_000);
     expect(usage.cost_mUsd).toBe(900_000);
@@ -70,63 +45,9 @@ describe('applyUsagePricing', () => {
   test('does not treat upstream system BYOK as user BYOK', () => {
     const usage = makeUsage({ is_byok: true });
 
-    applyUsagePricing(usage, makeContext(), TEST_CUSTOM_PRICING_CONFIG);
+    applyUsagePricing(usage, makeContext());
 
     expect(usage.cost_mUsd).toBe(900_000);
-  });
-
-  test('applies custom cache pricing and rounds to whole microdollars', () => {
-    const usage = makeUsage({
-      inputTokens: 1_000_000,
-      outputTokens: 500_000,
-      cacheHitTokens: 200_000,
-      cacheWriteTokens: 100_000,
-    });
-
-    applyUsagePricing(
-      usage,
-      makeContext({ requested_model: 'google/gemini-3.8-flash' }),
-      TEST_CUSTOM_PRICING_CONFIG
-    );
-
-    expect(usage.cost_mUsd).toBe(2_419_167);
-    expect(usage.market_cost).toBe(900_000);
-  });
-
-  test.each([
-    { upstreamCost: 123_000, expected: 123_000 },
-    { upstreamCost: 0, expected: 120_000 },
-  ])(
-    'respects custom fallback-only pricing for upstream cost $upstreamCost',
-    ({ upstreamCost, expected }) => {
-      const usage = makeUsage({ cost_mUsd: upstreamCost });
-
-      applyUsagePricing(usage, makeContext(), fallbackOnlyCustomPricingFor('openai/gpt-4.1'));
-
-      expect(usage.cost_mUsd).toBe(expected);
-      expect(usage.market_cost).toBe(upstreamCost);
-    }
-  );
-
-  test('charges BYOK non-inference costs on top of custom pricing', () => {
-    const usage = makeUsage({ cost_mUsd: 907_000, nonInferenceCost_mUsd: 7000 });
-
-    applyUsagePricing(
-      usage,
-      makeContext({ requested_model: 'google/gemini-3.8-flash' }),
-      TEST_CUSTOM_PRICING_CONFIG
-    );
-
-    expect(usage.cost_mUsd).toBe(112_500 + 7000);
-    expect(usage.market_cost).toBe(907_000);
-  });
-
-  test('applies fallback-only pricing when only non-inference costs were reported', () => {
-    const usage = makeUsage({ cost_mUsd: 7000, nonInferenceCost_mUsd: 7000 });
-
-    applyUsagePricing(usage, makeContext(), fallbackOnlyCustomPricingFor('openai/gpt-4.1'));
-
-    expect(usage.cost_mUsd).toBe(120_000 + 7000);
   });
 
   test.each([
@@ -137,33 +58,96 @@ describe('applyUsagePricing', () => {
   ])('zeroes billed cost for $label while preserving market cost', ({ context }) => {
     const usage = makeUsage();
 
-    applyUsagePricing(usage, context, TEST_CUSTOM_PRICING_CONFIG);
+    applyUsagePricing(usage, context);
 
     expect(usage.cost_mUsd).toBe(0);
     expect(usage.market_cost).toBe(900_000);
   });
 
-  describe('custom LLM pricing', () => {
-    const customLlmPricing: CustomPricingTiers = [
+  test.each([-900_000, Number.NaN, Number.POSITIVE_INFINITY, Number.MAX_SAFE_INTEGER + 1])(
+    'never bills or credits an upstream amount of %p',
+    amount => {
+      const usage = makeUsage({
+        cost_mUsd: amount,
+        market_cost: amount,
+        nonInferenceCost_mUsd: amount,
+        inputTokens: amount,
+        outputTokens: amount,
+        cacheWriteTokens: amount,
+        cacheHitTokens: amount,
+        reasoningTokens: amount,
+      });
+
+      applyUsagePricing(usage, makeContext());
+
+      expect(usage).toMatchObject({
+        cost_mUsd: 0,
+        market_cost: 0,
+        inputTokens: 0,
+        outputTokens: 0,
+        cacheWriteTokens: 0,
+        cacheHitTokens: 0,
+      });
+      expect(usage.nonInferenceCost_mUsd).toBeUndefined();
+      expect(usage.reasoningTokens).toBeUndefined();
+    }
+  );
+
+  test('rounds a fractional token count to the integer the ledger stores', () => {
+    const usage = makeUsage({ inputTokens: 10.6 });
+
+    applyUsagePricing(usage, makeContext());
+
+    expect(usage.inputTokens).toBe(11);
+  });
+
+  describe('route pricing', () => {
+    const pricing: ModelPricing = [
       {
         start_context_length: 0,
-        pricing: {
-          prompt_per_million: 2,
-          completion_per_million: 8,
-          input_cache_read_per_million: 0.5,
-          input_cache_write_per_million: null,
-        },
+        input: 2,
+        output: 8,
+        cache_read: 0.5,
       },
       {
         start_context_length: 200_000,
-        pricing: {
-          prompt_per_million: 4,
-          completion_per_million: 16,
-          input_cache_read_per_million: 1,
-          input_cache_write_per_million: null,
-        },
+        input: 4,
+        output: 16,
+        cache_read: 1,
       },
     ];
+
+    test('direct BYOK estimates only missing inference and keeps gateway extras out of the quote', () => {
+      const context = makeContext({ provider: 'direct-byok', user_byok: true, pricing });
+      const extras = { cost_mUsd: 7000, nonInferenceCost_mUsd: 7000 };
+      const missing = makeUsage(extras);
+      const quotedZero = makeUsage({ ...extras, market_cost: 7000 });
+
+      expect(applyUsagePricing(missing, context)).toBe(0.28);
+      expect(missing).toMatchObject({ cost_mUsd: 0, market_cost: 287_000 });
+      expect(applyUsagePricing(quotedZero, context)).toBeUndefined();
+      expect(quotedZero).toMatchObject({ cost_mUsd: 0, market_cost: 7000 });
+    });
+
+    test('direct BYOK keeps a reported inference charge even without a separate market cost', () => {
+      const usage = makeUsage({ cost_mUsd: 9000, nonInferenceCost_mUsd: 7000 });
+      const context = makeContext({ provider: 'direct-byok', user_byok: true, pricing });
+
+      expect(applyUsagePricing(usage, context)).toBeUndefined();
+      expect(usage).toMatchObject({ cost_mUsd: 0, market_cost: 9000 });
+    });
+
+    test('direct BYOK discards an estimate that overflows only after adding extras', () => {
+      const usage = makeUsage({ cost_mUsd: 1, nonInferenceCost_mUsd: 1, inputTokens: 1 });
+      const context = makeContext({
+        provider: 'direct-byok',
+        user_byok: true,
+        pricing: [{ start_context_length: 0, input: Number.MAX_SAFE_INTEGER, output: 0 }],
+      });
+
+      expect(applyUsagePricing(usage, context)).toBeUndefined();
+      expect(usage).toMatchObject({ cost_mUsd: 0, market_cost: 1 });
+    });
 
     test('bills the tier reached by the input tokens instead of the upstream cost', () => {
       const usage = makeUsage({
@@ -174,55 +158,42 @@ describe('applyUsagePricing', () => {
         outputTokens: 10_000,
       });
 
-      applyUsagePricing(
-        usage,
-        makeContext({ provider: 'custom', custom_llm_pricing: customLlmPricing }),
-        TEST_CUSTOM_PRICING_CONFIG
-      );
+      applyUsagePricing(usage, makeContext({ provider: 'custom', pricing }));
 
       expect(usage.cost_mUsd).toBe(50_000 * 2 + 10_000 * 2 + 40_000 * 0.5 + 10_000 * 8);
       expect(usage.market_cost).toBe(700);
     });
 
+    test('keeps the upstream cost when the custom price exceeds what the ledger can record', () => {
+      const usage = makeUsage({ cost_mUsd: 700, inputTokens: Number.MAX_SAFE_INTEGER });
+
+      applyUsagePricing(usage, makeContext({ provider: 'custom', pricing }));
+
+      expect(usage).toMatchObject({ cost_mUsd: 700, market_cost: 700 });
+    });
+
     test('bills a later tier once the input reaches its start', () => {
       const usage = makeUsage({ cost_mUsd: 0, inputTokens: 250_000, outputTokens: 1000 });
 
-      applyUsagePricing(
-        usage,
-        makeContext({ provider: 'custom', custom_llm_pricing: customLlmPricing }),
-        TEST_CUSTOM_PRICING_CONFIG
-      );
+      applyUsagePricing(usage, makeContext({ provider: 'custom', pricing }));
 
       expect(usage.cost_mUsd).toBe(250_000 * 4 + 1000 * 16);
     });
 
-    test('takes precedence over a custom pricing entry for the same model', () => {
-      const usage = makeUsage({ inputTokens: 1_000_000, outputTokens: 0 });
+    test('charges non-inference costs on top of the tiered cost', () => {
+      const usage = makeUsage({
+        cost_mUsd: 907_000,
+        nonInferenceCost_mUsd: 7000,
+        inputTokens: 100_000,
+        outputTokens: 10_000,
+      });
 
-      applyUsagePricing(
-        usage,
-        makeContext({
-          requested_model: 'google/gemini-3.8-flash',
-          provider: 'custom',
-          custom_llm_pricing: customLlmPricing,
-        }),
-        TEST_CUSTOM_PRICING_CONFIG
-      );
+      expect(
+        applyUsagePricing(usage, makeContext({ provider: 'custom', pricing }))
+      ).toBeUndefined();
 
-      expect(usage.cost_mUsd).toBe(4_000_000);
+      expect(usage.cost_mUsd).toBe(100_000 * 2 + 10_000 * 8 + 7000);
+      expect(usage.market_cost).toBe(907_000);
     });
-  });
-
-  test('zeroes free custom-priced usage without replacing its upstream market cost', () => {
-    const usage = makeUsage();
-
-    applyUsagePricing(
-      usage,
-      makeContext({ requested_model: 'google/gemini-3.8-flash', is_free: true }),
-      TEST_CUSTOM_PRICING_CONFIG
-    );
-
-    expect(usage.cost_mUsd).toBe(0);
-    expect(usage.market_cost).toBe(900_000);
   });
 });

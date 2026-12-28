@@ -1,16 +1,24 @@
 import {
   PaidBenchmarkCaseStatusSchema,
+  isPaidBenchmarkActiveRequestStatus,
+  isPaidBenchmarkLiveRequestStatus,
   type AutoRouter,
   type PaidBenchmarkAdminListResponse,
   type PaidBenchmarkAdminPayer,
+  type PaidBenchmarkAdminProgressResponse,
   type PaidBenchmarkAdminRequest,
 } from '@kilocode/auto-routing-contracts';
 import type { SecretsExecutionContext } from '@kilocode/secrets-client';
+import { formatError } from './error-log';
 import { drainPaidBillingOutbox, type PaidBillingEnv } from './paid-billing';
+import { deliverPaidCaseCancellations } from './run';
 import {
+  paidCoveragePairsCteSql,
+  paidProgressCaseProjection,
   pausePaidBenchmarkRequestStatements,
-  readPaidBenchmarkProgress,
   readPaidBenchmarkRequest,
+  readPaidProgressSnapshotBatch,
+  requestCaseStatusCountsSql,
   type PaidBenchmarkRequestRow,
 } from './paid-case-store';
 
@@ -22,17 +30,23 @@ import {
  * here holds or settles money: D1 only observes what native billing already charged.
  */
 
-const DEFAULT_LIMIT = 50;
+const DEFAULT_LIMIT = 10;
 const MAX_LIMIT = 100;
 
 const ADMIN_REQUEST_COLUMNS = `id, owner_type, owner_id, organization_id, router, router_id,
   status, created_at, activated_at, paused_at, completed_at, estimate_microdollars,
-  maximum_microdollars, charged_microdollars, pause_reason, actor_user_id, failure_reason,
+  maximum_microdollars, pause_reason, actor_user_id, failure_reason,
   failure_retryable`;
 
 type AdminRequestRow = Omit<
   PaidBenchmarkRequestRow,
-  'quote_id' | 'pool_version' | 'engine_identity' | 'context' | 'updated_at' | 'last_staged_at'
+  | 'quote_id'
+  | 'pool_version'
+  | 'engine_identity'
+  | 'context'
+  | 'updated_at'
+  | 'last_staged_at'
+  | 'charged_microdollars'
 >;
 
 type AdminCaseCounts = PaidBenchmarkAdminRequest['counts'];
@@ -89,13 +103,15 @@ function detachKey(requestId: string, ownerType: string | null, ownerId: string 
 }
 
 function emptyCounts(): AdminCaseCounts {
-  return { queued: 0, running: 0, reused: 0, done: 0, failed: 0, paused: 0 };
+  return Object.fromEntries(
+    PaidBenchmarkCaseStatusSchema.options.map(status => [status, 0])
+  ) as AdminCaseCounts;
 }
 
 /** Adds one grouped count to a bucket, ignoring a status the contract does not know. */
 function applyStatusCount(counts: AdminCaseCounts, status: string, count: number): void {
   const parsed = PaidBenchmarkCaseStatusSchema.safeParse(status);
-  if (parsed.success) counts[parsed.data] = count;
+  if (parsed.success) counts[parsed.data] = (counts[parsed.data] ?? 0) + count;
 }
 
 /**
@@ -201,64 +217,67 @@ function requestFields(
  * duplicated onto a sibling.
  */
 const USER_USAGE_SQL = `SELECT u.request_id AS request_id,
-  COUNT(DISTINCT u.model_request_id) AS billed,
+  COUNT(u.model_request_id) AS billed,
   COALESCE(SUM(u.microdollars), 0) AS spend
 FROM paid_attempt_usage u
 WHERE u.platform_covered = 0`;
 
 /**
- * Kilo's cover of the cases this request staged, keyed by the exact case rather than by
+ * Kilo's cover of the cases these requests staged, keyed by the exact case rather than by
  * `request_id`: a platform-covered receipt deliberately carries no paying pool request
- * (`request_id = ''`), so it can never be found by `request_id` — and looking it up that
- * way is what silently dropped all coverage from the admin reads. This is the same
- * canonical union the owner progress reader uses: exact case key, live staged rows only
- * (`reused` is a historical result, not coverage). Kilo spend is reported apart and never
- * credits `charged_microdollars`.
+ * (`request_id = ''`), so it can never be found by `request_id`.
+ *
+ * First skip-scan each request's distinct `(engine_identity, model, variant)` tuples over
+ * `paid_benchmark_request_cases`'s primary key and materialize only pairs that have both a
+ * non-`reused` staged row (covering index probe) and at least one covered receipt (covering
+ * index probe). For those surviving pairs only, drive from `paid_benchmark_request_cases`
+ * into `IX_paid_attempt_usage_covered_case` by all five case-key columns so sparse or
+ * reused-only requests never scan unrelated historical receipts for the same pair. Kilo
+ * spend is reported apart and never credits `charged_microdollars`.
  */
-const PLATFORM_COVERAGE_SQL = `SELECT rc.request_id AS request_id,
-  COUNT(DISTINCT u.model_request_id) AS kilo_covered_requests,
+function platformCoverageSql(requestFilterSql: string): string {
+  return `${paidCoveragePairsCteSql(requestFilterSql)}
+SELECT rc.request_id AS request_id,
+  COUNT(u.model_request_id) AS kilo_covered_requests,
   COALESCE(SUM(u.microdollars), 0) AS kilo_covered_spend
-FROM paid_benchmark_request_cases rc
-JOIN paid_attempt_usage u
+FROM covered_pairs p
+CROSS JOIN paid_benchmark_request_cases rc
+  ON rc.request_id = p.request_id
+  AND rc.engine_identity = p.engine_identity
+  AND rc.model = p.model
+  AND rc.variant = p.variant
+  AND rc.status <> 'reused'
+  AND rc.generation IS NOT NULL
+CROSS JOIN paid_attempt_usage u
   ON u.platform_covered = 1
   AND u.engine_identity = rc.engine_identity
-  AND u.model = rc.model AND u.variant = rc.variant
-  AND u.rep = rc.rep AND u.case_id = rc.case_id
+  AND u.model = rc.model
+  AND u.variant = rc.variant
+  AND u.rep = rc.rep
+  AND u.case_id = rc.case_id
   -- The generation THIS request's row joined, never the run's current one. A cancelled
   -- generation that was later reclaimed bumps the run's counter, so the old request's
   -- paused row must not pick up cover billed to the newer generation, and the newer
   -- generation's request must not inherit the old one's receipts. A row that joined no
   -- generation (staged before the column existed) matches nothing.
   AND u.generation = rc.generation
-WHERE rc.status <> 'reused'`;
+GROUP BY rc.request_id`;
+}
 
 /**
  * Payer split from the one-time model-request assignment. `paid_model_requests` pins each
- * native call to one account (`assignment_id`), and its receipt carries the spend, so the
- * count is one per model request and never double-counts a retried HTTP delivery. A
- * refused candidate keeps its trail in `paid_model_request_attempts`: that is where the
- * detach / no-funds reason comes from, and it never bills.
+ * native call to the request that pays it (`pool_request_id`) and one account
+ * (`assignment_id`), and `UQ_paid_attempt_usage_model_request` guarantees at most one
+ * receipt per model request. Driving from `IX_paid_model_requests_pool_payer` reads only
+ * the page's paying model requests instead of scanning `paid_benchmark_request_cases`.
  */
-/**
- * A model request belongs to the request that actually pays it (`pool_request_id`), never
- * to every request that staged the same shared case. Joining by case key duplicated a
- * shared case's payer and spend across unrelated owner rows; this correlation is exact.
- */
-const MODEL_REQUEST_KEYS = `m.pool_request_id = rc.request_id
-  AND m.engine_identity = rc.engine_identity
-  AND m.model = rc.model
-  AND m.variant = rc.variant
-  AND m.rep = rc.rep
-  AND m.case_id = rc.case_id`;
-
-const PAYER_SPLIT_SQL = `SELECT rc.request_id AS request_id, m.owner_type AS owner_type,
-  m.owner_id AS owner_id, COUNT(DISTINCT r.model_request_id) AS billed,
+const PAYER_SPLIT_SQL = `SELECT m.pool_request_id AS request_id, m.owner_type AS owner_type,
+  m.owner_id AS owner_id, COUNT(r.model_request_id) AS billed,
   COALESCE(SUM(r.microdollars), 0) AS spend
-FROM paid_benchmark_request_cases rc
-JOIN paid_model_requests m ON ${MODEL_REQUEST_KEYS}
+FROM paid_model_requests m
 LEFT JOIN paid_attempt_usage r
   ON r.model_request_id = m.id AND r.platform_covered = 0
-WHERE m.owner_id IS NOT NULL AND m.platform_covered = 0`;
+WHERE m.pool_request_id IS NOT NULL AND m.owner_id IS NOT NULL AND m.platform_covered = 0`;
 
 /** Refused candidates of a payer, aggregated apart so a receipt is never multiplied. */
 const PAYER_DETACH_SQL = `SELECT rc.request_id AS request_id, a.owner_type AS owner_type,
@@ -279,66 +298,6 @@ JOIN (
   AND a.model = rc.model AND a.variant = rc.variant
   AND a.rep = rc.rep AND a.case_id = rc.case_id`;
 
-/**
- * One request in the console's shape. `poolName` and owner labels stay null: the worker has
- * no PostgreSQL, so the web admin route resolves them.
- */
-export async function readPaidBenchmarkAdminRequest(
-  db: D1Database,
-  requestId: string
-): Promise<PaidBenchmarkAdminRequest | null> {
-  const row = await db
-    .prepare(`SELECT ${ADMIN_REQUEST_COLUMNS} FROM paid_benchmark_requests WHERE id = ?`)
-    .bind(requestId)
-    .first<AdminRequestRow>();
-  if (!row) return null;
-  const [counts, user, cover, payers, detachRows] = await Promise.all([
-    db
-      .prepare(
-        `SELECT status, COUNT(*) AS count FROM paid_benchmark_request_cases
-        WHERE request_id = ? GROUP BY status`
-      )
-      .bind(requestId)
-      .all<{ status: string; count: number }>(),
-    db
-      .prepare(`${USER_USAGE_SQL} AND u.request_id = ? GROUP BY u.request_id`)
-      .bind(requestId)
-      .first<UserUsageRow>(),
-    db
-      .prepare(`${PLATFORM_COVERAGE_SQL} AND rc.request_id = ?
-      GROUP BY rc.request_id`)
-      .bind(requestId)
-      .first<CoverageRow>(),
-    db
-      .prepare(`${PAYER_SPLIT_SQL} AND rc.request_id = ?
-      GROUP BY m.owner_type, m.owner_id`)
-      .bind(requestId)
-      .all<Omit<PayerRow, 'request_id'>>(),
-    db
-      .prepare(`${PAYER_DETACH_SQL} AND rc.request_id = ?
-      GROUP BY rc.request_id, a.owner_type, a.owner_id`)
-      .bind(requestId)
-      .all<DetachRow>(),
-  ]);
-  const statusCounts = emptyCounts();
-  for (const entry of counts.results) {
-    applyStatusCount(statusCounts, entry.status, Number(entry.count));
-  }
-  const totals = usageTotals(user, cover);
-  return requestFields(
-    row,
-    statusCounts,
-    totals,
-    payers.results.map(entry => ({ ...entry, request_id: requestId })),
-    new Map(
-      detachRows.results.map(entry => [
-        detachKey(entry.request_id, entry.owner_type, entry.owner_id),
-        entry.detach_reason,
-      ])
-    )
-  );
-}
-
 function encodeListCursor(row: { updated_at: string; id: string }): string {
   return encodeURIComponent(JSON.stringify([row.updated_at, row.id]));
 }
@@ -358,7 +317,8 @@ function decodeListCursor(cursor: string): [string, string] {
 
 /**
  * Newest-first page of paid requests for one router. Usage totals, case counts and payer
- * splits are grouped reads keyed by request id, so a page stays four statements.
+ * splits are grouped reads keyed by request id and run in parallel; closed requests keep the
+ * covering-index case counts while only live requests join the canonical case runs.
  */
 export async function listPaidBenchmarkAdminRequests(
   db: D1Database,
@@ -393,28 +353,53 @@ export async function listPaidBenchmarkAdminRequests(
   if (rows.length === 0) return { requests: [], nextCursor: null };
   const requestIds = rows.map(row => row.id);
   const placeholders = requestIds.map(() => '?').join(', ');
-  const [counts, user, cover, payers, detachRows] = await Promise.all([
-    db
-      .prepare(
-        `SELECT request_id, status, COUNT(*) AS count FROM paid_benchmark_request_cases
-        WHERE request_id IN (${placeholders}) GROUP BY request_id, status`
-      )
-      .bind(...requestIds)
-      .all<{ request_id: string; status: string; count: number }>(),
+  const liveRequestIds: string[] = [];
+  const closedRequestIds: string[] = [];
+  for (const row of rows) {
+    if (isPaidBenchmarkLiveRequestStatus(row.status)) liveRequestIds.push(row.id);
+    else closedRequestIds.push(row.id);
+  }
+  const countFilter = (ids: readonly string[]) =>
+    ids.length === 1
+      ? 'rc.request_id = ?1'
+      : `rc.request_id IN (${ids.map((_, index) => `?${index + 1}`).join(', ')})`;
+  type CountRow = { request_id: string; status: string; count: number };
+  const closedCounts = closedRequestIds.length
+    ? db
+        .prepare(
+          `SELECT rc.request_id, rc.status, COUNT(*) AS count
+          FROM paid_benchmark_request_cases AS rc
+          WHERE ${countFilter(closedRequestIds)}
+          GROUP BY 1, 2`
+        )
+        .bind(...closedRequestIds)
+        .all<CountRow>()
+    : Promise.resolve({ results: [] as CountRow[] });
+  const liveCounts = liveRequestIds.length
+    ? db
+        .prepare(
+          requestCaseStatusCountsSql({
+            requestFilterSql: countFilter(liveRequestIds),
+            requestsKnownLive: true,
+          })
+        )
+        .bind(...liveRequestIds)
+        .all<CountRow>()
+    : Promise.resolve({ results: [] as CountRow[] });
+  const [closedCountRows, liveCountRows, user, cover, payers, detachRows] = await Promise.all([
+    closedCounts,
+    liveCounts,
     db
       .prepare(`${USER_USAGE_SQL} AND u.request_id IN (${placeholders}) GROUP BY u.request_id`)
       .bind(...requestIds)
       .all<UserUsageRow>(),
     db
-      .prepare(
-        `${PLATFORM_COVERAGE_SQL} AND rc.request_id IN (${placeholders})
-        GROUP BY rc.request_id`
-      )
+      .prepare(platformCoverageSql(`r.id IN (${placeholders})`))
       .bind(...requestIds)
       .all<CoverageRow>(),
     db
-      .prepare(`${PAYER_SPLIT_SQL} AND rc.request_id IN (${placeholders})
-      GROUP BY rc.request_id, m.owner_type, m.owner_id`)
+      .prepare(`${PAYER_SPLIT_SQL} AND m.pool_request_id IN (${placeholders})
+      GROUP BY m.pool_request_id, m.owner_type, m.owner_id`)
       .bind(...requestIds)
       .all<PayerRow>(),
     db
@@ -424,7 +409,7 @@ export async function listPaidBenchmarkAdminRequests(
       .all<DetachRow>(),
   ]);
   const countBuckets = new Map<string, AdminCaseCounts>();
-  for (const entry of counts.results) {
+  for (const entry of [...closedCountRows.results, ...liveCountRows.results]) {
     const bucket = countBuckets.get(entry.request_id) ?? emptyCounts();
     applyStatusCount(bucket, entry.status, Number(entry.count));
     countBuckets.set(entry.request_id, bucket);
@@ -462,71 +447,79 @@ export async function listPaidBenchmarkAdminRequests(
 
 /**
  * One request plus a page of its case rows, with each case's billed model requests and
- * spend. The page and its cursor come from the owner progress reader; the usage totals are
- * one grouped read over the request's receipts.
+ * spend. One D1 batch reads the request row, status counts, case page, per-case usage and
+ * coverage, payer split and detach trail from a single atomic snapshot: six statements in
+ * one round trip, with the request row, counts, user receipts and recursive coverage CTE
+ * each executed once.
  */
 export async function readPaidBenchmarkAdminProgress(
   db: D1Database,
   input: { requestId: string; cursor?: string; limit?: number }
-) {
-  const progress = await readPaidBenchmarkProgress(db, input);
-  if (progress.status === 'empty') {
-    return { status: 'empty' as const, request: null, cases: [], nextCursor: null };
+): Promise<PaidBenchmarkAdminProgressResponse> {
+  const result = await readPaidProgressSnapshotBatch<AdminRequestRow>(db, {
+    requestId: input.requestId,
+    cursor: input.cursor,
+    limit: input.limit,
+    requestStatement: db
+      .prepare(`SELECT ${ADMIN_REQUEST_COLUMNS} FROM paid_benchmark_requests WHERE id = ?`)
+      .bind(input.requestId),
+    extraStatements: [
+      db
+        .prepare(
+          `${PAYER_SPLIT_SQL} AND m.pool_request_id = ?
+          GROUP BY m.owner_type, m.owner_id`
+        )
+        .bind(input.requestId),
+      db
+        .prepare(
+          `${PAYER_DETACH_SQL} AND rc.request_id = ?
+          GROUP BY rc.request_id, a.owner_type, a.owner_id`
+        )
+        .bind(input.requestId),
+    ],
+  });
+  if (result.status === 'empty') {
+    return { status: 'empty', request: null, cases: [], nextCursor: null };
   }
-  const [request, usage] = await Promise.all([
-    readPaidBenchmarkAdminRequest(db, input.requestId),
-    // Per-case USER spend only: `request_id` is the paying pool request, and the contract's
-    // case row has no coverage amount (Kilo's cover is a request-level total plus the
-    // `coveredByKilo` flag, both already on the request row and the staged case row).
-    db
-      .prepare(
-        `SELECT u.model, u.variant, u.rep, u.case_id,
-          COUNT(DISTINCT u.model_request_id) AS billed,
-          COALESCE(SUM(u.microdollars), 0) AS spend
-        FROM paid_attempt_usage u
-        WHERE u.platform_covered = 0 AND u.request_id = ?
-        GROUP BY u.model, u.variant, u.rep, u.case_id`
-      )
-      .bind(input.requestId)
-      .all<{
-        model: string;
-        variant: string;
-        rep: number;
-        case_id: string;
-        billed: number;
-        spend: number;
-      }>(),
-  ]);
-  if (!request) {
-    return { status: 'empty' as const, request: null, cases: [], nextCursor: null };
-  }
-  const usageByCase = new Map(
-    usage.results.map(entry => [
-      JSON.stringify([entry.model, entry.variant, entry.rep, entry.case_id]),
-      entry,
-    ])
-  );
+  const { request: row, summary, extraResults } = result;
+  const payerRows =
+    (extraResults[0] as { results: Omit<PayerRow, 'request_id'>[] } | undefined)?.results ?? [];
+  const detachRows = (extraResults[1] as { results: DetachRow[] } | undefined)?.results ?? [];
   return {
-    status: progress.status,
-    request,
-    cases: progress.cases.map(entry => {
-      const totals = usageByCase.get(
-        JSON.stringify([entry.model, entry.variant ?? '', entry.repetition, entry.caseId])
-      );
+    status: row.status,
+    request: requestFields(
+      row,
+      summary.counts,
+      {
+        billed: summary.totals.billed,
+        spend: summary.totals.billedMicrodollars,
+        kilo_covered_requests: summary.totals.covered,
+        kilo_covered_spend: summary.totals.coveredMicrodollars,
+      },
+      payerRows.map(entry => ({ ...entry, request_id: input.requestId })),
+      new Map(
+        detachRows.map(entry => [
+          detachKey(entry.request_id, entry.owner_type, entry.owner_id),
+          entry.detach_reason,
+        ])
+      )
+    ),
+    cases: summary.page.map(entry => {
+      const projected = paidProgressCaseProjection(entry, summary.usageByCase);
       return {
-        id: entry.id,
-        model: entry.model,
-        variant: entry.variant,
-        caseId: entry.caseId,
-        repetition: entry.repetition,
-        status: entry.status,
-        coveredByKilo: entry.coveredByKilo,
-        billedModelRequests: Number(totals?.billed ?? 0),
-        chargedMicrodollars: Number(totals?.spend ?? 0),
-        reason: entry.reason,
+        id: projected.id,
+        model: projected.model,
+        variant: projected.variant,
+        caseId: projected.caseId,
+        repetition: projected.repetition,
+        status: projected.status,
+        coveredByKilo: projected.coveredByKilo,
+        billedModelRequests: projected.billedModelRequests,
+        chargedMicrodollars: projected.chargedMicrodollars,
+        reason: projected.reason,
       };
     }),
-    nextCursor: progress.nextCursor,
+    nextCursor: summary.nextCursor,
   };
 }
 
@@ -538,7 +531,7 @@ export type AdminPauseOutcome = 'paused' | 'already_paused' | 'not_active' | 'no
  * call changed anything. Usage already billed stays billed — the pause cannot unspend it.
  */
 export async function pausePaidBenchmarkAdminRequest(
-  env: PaidBillingEnv,
+  env: PaidBillingEnv & Pick<Env, 'BENCH_RUNNER'>,
   requestId: string,
   options: { fetchImpl?: typeof fetch; ctx?: SecretsExecutionContext } = {}
 ): Promise<AdminPauseOutcome> {
@@ -546,16 +539,35 @@ export async function pausePaidBenchmarkAdminRequest(
   const before = await readPaidBenchmarkRequest(db, requestId);
   if (!before) return 'not_found';
   if (before.status === 'paused') return 'already_paused';
-  if (before.status !== 'preparing' && before.status !== 'active') return 'not_active';
+  if (!isPaidBenchmarkActiveRequestStatus(before.status)) return 'not_active';
   const [closed] = await db.batch(
     pausePaidBenchmarkRequestStatements(db, { requestId, reason: 'owner' })
   );
+  const paused = (closed.meta.changes ?? 0) > 0;
+  // The pause is already committed: the batch fenced the payer set and wrote the durable
+  // cancellation intents. Signal the live runners now, scoped to this request, so an admin
+  // pause stops a running container without waiting for the next cron or wake dispatch.
+  // Delivery is best effort; a failure leaves the intent pending for the next pass and never
+  // fails the committed pause.
+  if (paused) {
+    try {
+      await deliverPaidCaseCancellations(env, { requestId });
+    } catch (error) {
+      console.warn(
+        JSON.stringify({
+          event: 'benchmark_paid_pause_cancel_delivery_failed',
+          requestId,
+          error: formatError(error).error,
+        })
+      );
+    }
+  }
   await drainPaidBillingOutbox(env, {
     requestId,
     fetchImpl: options.fetchImpl,
     ctx: options.ctx,
   });
-  if ((closed.meta.changes ?? 0) > 0) return 'paused';
+  if (paused) return 'paused';
   const after = await readPaidBenchmarkRequest(db, requestId);
   return after?.status === 'paused' ? 'already_paused' : 'not_active';
 }

@@ -1,5 +1,4 @@
 import { cleanupDbForTest } from '@kilocode/web-shared/lib/drizzle';
-import { resolveOpenRouterModelAlias } from '@kilocode/web-shared/lib/ai-gateway/providers/gateway-models-cache';
 import { insertLeaderboardUsage, utcDaysAgo } from '@/tests/helpers/leaderboard-usage.helper';
 import { GET } from './route';
 
@@ -18,17 +17,38 @@ jest.mock('@kilocode/web-shared/lib/cached-fetch', () => ({
     },
 }));
 
-jest.mock('@kilocode/web-shared/lib/ai-gateway/providers/gateway-models-cache', () => ({
-  resolveOpenRouterModelAlias: jest.fn(),
-}));
+jest.mock('@kilocode/web-shared/lib/redis', () => {
+  const globalState = globalThis as typeof globalThis & {
+    __providerUsageRouteRedisMock?: Map<string, string>;
+  };
+  const store = (globalState.__providerUsageRouteRedisMock ??= new Map<string, string>());
+  return {
+    getRedisClient: async () => ({
+      get: async (key: string) => store.get(key) ?? null,
+      set: async (key: string, value: string) => {
+        store.set(key, value);
+        return 'OK';
+      },
+      del: async (key: string) => {
+        store.delete(key);
+        return 1;
+      },
+    }),
+  };
+});
+
+function getMockRouteRedis(): Map<string, string> {
+  const store = (
+    globalThis as typeof globalThis & { __providerUsageRouteRedisMock?: Map<string, string> }
+  ).__providerUsageRouteRedisMock;
+  if (!store) throw new Error('Redis test double was not initialized');
+  return store;
+}
 
 describe('GET /api/public/leaderboard-model-provider-usage', () => {
   beforeEach(async () => {
+    getMockRouteRedis().clear();
     await cleanupDbForTest();
-    jest
-      .mocked(resolveOpenRouterModelAlias)
-      .mockReset()
-      .mockImplementation(async model => model);
   });
 
   test('answers 502 while the rollup has no rows in the window', async () => {
@@ -52,7 +72,7 @@ describe('GET /api/public/leaderboard-model-provider-usage', () => {
         request_count: 30,
       },
       {
-        usage_date: utcDaysAgo(7),
+        usage_date: utcDaysAgo(30),
         requested_model: 'synthetic/alias-test-model',
         inference_provider: 'particle',
         cost_microdollars: 18_000_000,
@@ -62,7 +82,7 @@ describe('GET /api/public/leaderboard-model-provider-usage', () => {
         request_count: 70,
       },
       {
-        usage_date: utcDaysAgo(8),
+        usage_date: utcDaysAgo(31),
         requested_model: 'synthetic/alias-test-model',
         inference_provider: 'particle',
         input_tokens: 100_000_000,
@@ -87,28 +107,44 @@ describe('GET /api/public/leaderboard-model-provider-usage', () => {
     ]);
   });
 
-  test('leaves out a day with an hour that was not built', async () => {
-    await insertLeaderboardUsage(
-      [{ usage_date: utcDaysAgo(1), requested_model: 'acme/partial-day' }],
-      { recordedHours: 23 }
-    );
+  test('keeps providers at 0.05% of a low-volume model and omits smaller shares', async () => {
+    // With 2 million tokens across all providers, the cutoff is exactly 1,000 tokens.
     await insertLeaderboardUsage([
-      { hour_start: `${utcDaysAgo(2)}T00:00:00.000Z`, requested_model: 'acme/complete-day' },
-      { hour_start: `${utcDaysAgo(2)}T23:00:00.000Z`, requested_model: 'acme/complete-day' },
+      { inference_provider: 'bedrock', input_tokens: 1_998_000, output_tokens: 1 },
+      { inference_provider: 'google', input_tokens: 999, output_tokens: 1 },
+      { inference_provider: 'particle', input_tokens: 998, output_tokens: 1 },
     ]);
 
     const response = await GET();
 
     expect(await response.json()).toEqual([
-      expect.objectContaining({ model: 'complete-day', sumTokens: 24_000_000 }),
+      expect.objectContaining({ provider: 'Amazon Bedrock' }),
+      expect.objectContaining({ provider: 'Google', percentageOfModel: 0.05 }),
     ]);
   });
 
-  test('applies the output filter per day, so an hour of only errors still counts', async () => {
+  test('leaves out a day that the daily rollup has not built', async () => {
+    await insertLeaderboardUsage(
+      [{ usage_date: utcDaysAgo(1), requested_model: 'acme/unbuilt-day' }],
+      { recorded: false }
+    );
     await insertLeaderboardUsage([
-      { hour_start: `${utcDaysAgo(1)}T08:00:00.000Z`, request_count: 90 },
+      { usage_date: utcDaysAgo(2), user_numeric_id: 1, requested_model: 'acme/built-day' },
+      { usage_date: utcDaysAgo(2), user_numeric_id: 2, requested_model: 'acme/built-day' },
+    ]);
+
+    const response = await GET();
+
+    expect(await response.json()).toEqual([
+      expect.objectContaining({ model: 'built-day', sumTokens: 24_000_000 }),
+    ]);
+  });
+
+  test('applies the output filter per day, so a row of only errors still counts', async () => {
+    await insertLeaderboardUsage([
+      { user_numeric_id: 1, request_count: 90 },
       {
-        hour_start: `${utcDaysAgo(1)}T09:00:00.000Z`,
+        user_numeric_id: 2,
         input_tokens: 0,
         output_tokens: 0,
         request_count: 10,
@@ -123,19 +159,19 @@ describe('GET /api/public/leaderboard-model-provider-usage', () => {
     ]);
   });
 
-  test('reads only the hours of the seven complete UTC days before today', async () => {
+  test('reads only the 30 complete UTC days before today', async () => {
     await insertLeaderboardUsage([
-      { hour_start: `${utcDaysAgo(8)}T23:00:00.000Z`, requested_model: 'acme/too-old' },
-      { hour_start: `${utcDaysAgo(7)}T00:00:00.000Z`, requested_model: 'acme/first-hour' },
-      { hour_start: `${utcDaysAgo(1)}T23:00:00.000Z`, requested_model: 'acme/last-hour' },
-      { hour_start: `${utcDaysAgo(0)}T00:00:00.000Z`, requested_model: 'acme/today' },
+      { usage_date: utcDaysAgo(31), requested_model: 'acme/too-old' },
+      { usage_date: utcDaysAgo(30), requested_model: 'acme/first-day' },
+      { usage_date: utcDaysAgo(1), requested_model: 'acme/last-day' },
+      { usage_date: utcDaysAgo(0), requested_model: 'acme/today' },
     ]);
 
     const response = await GET();
 
     expect(
       ((await response.json()) as { model: string }[]).map(usage => usage.model).sort()
-    ).toEqual(['first-hour', 'last-hour']);
+    ).toEqual(['first-day', 'last-day']);
   });
 
   test('keeps Claude Platform on AWS separate from Amazon Bedrock for the same model', async () => {
@@ -174,35 +210,110 @@ describe('GET /api/public/leaderboard-model-provider-usage', () => {
     ]);
   });
 
-  test('resolves latest aliases to their current gateway target', async () => {
-    jest
-      .mocked(resolveOpenRouterModelAlias)
-      .mockImplementation(async model =>
-        model === '~deepseek/deepseek-pro-latest' ? 'deepseek/deepseek-v4-pro-0813' : model
-      );
+  test('uses the served router model across gateways but hides direct BYOK names', async () => {
     await insertLeaderboardUsage([
       {
-        requested_model: '~deepseek/deepseek-pro-latest',
-        model: 'deepseek-v4-pro',
-        inference_provider: 'deepseek',
-        input_tokens: 5_000_000,
+        provider: 'vercel',
+        requested_model: 'openrouter/auto',
+        model: 'anthropic/claude-sonnet-4.5',
+        input_tokens: 2_000_000,
         output_tokens: 1_000_000,
       },
       {
-        requested_model: 'deepseek/deepseek-v4-pro-0813',
-        inference_provider: 'deepseek',
-        input_tokens: 5_000_000,
+        provider: 'direct-byok',
+        requested_model: 'openrouter/auto',
+        model: 'acme-internal-coder',
+        input_tokens: 4_000_000,
+        output_tokens: 1_000_000,
+      },
+      {
+        provider: 'openrouter',
+        requested_model: 'openrouter/auto',
+        model: '',
+        input_tokens: 3_000_000,
         output_tokens: 1_000_000,
       },
     ]);
 
     const response = await GET();
 
+    expect(
+      ((await response.json()) as { model: string }[]).map(usage => usage.model)
+    ).toEqual(['openrouter/auto', 'claude-sonnet-4.5']);
+  });
+
+  test('merges a free snapshot across OpenRouter, latest alias and direct requests', async () => {
+    const model = 'recursive/flint-v1.1-20261202:free';
+    await insertLeaderboardUsage([
+      { requested_model: 'openrouter/free', model },
+      { requested_model: '~recursive/flint-latest:free', model },
+      { requested_model: 'recursive/flint-v1.1:free', model },
+    ]);
+
+    const response = await GET();
+
+    expect(await response.json()).toEqual([
+      expect.objectContaining({ model: 'flint-v1.1:free', sumTokens: 36_000_000 }),
+    ]);
+  });
+
+  test('skips rows whose resolved model normalizes to an empty string', async () => {
+    await insertLeaderboardUsage([
+      { requested_model: ':nitro', input_tokens: 4_000_000, output_tokens: 1_000_000 },
+      { requested_model: 'acme/valid', input_tokens: 2_000_000, output_tokens: 1_000_000 },
+    ]);
+
+    const response = await GET();
+
+    expect(response.status).toBe(200);
+    expect(
+      ((await response.json()) as { model: string }[]).map(usage => usage.model)
+    ).toEqual(['valid']);
+  });
+
+  test('answers 502 when every row resolves to an empty model', async () => {
+    await insertLeaderboardUsage([{ requested_model: ':nitro', input_tokens: 4_000_000 }]);
+
+    const response = await GET();
+
+    expect(response.status).toBe(502);
+  });
+
+  test('keeps inference providers on the release they served across an alias change', async () => {
+    const alias = '~deepseek/deepseek-flash-latest';
+    const current = 'deepseek/deepseek-v4.1-flash-1214';
+    await insertLeaderboardUsage([
+      {
+        usage_date: utcDaysAgo(25),
+        provider: 'partner',
+        requested_model: alias,
+        model: 'deepseek-v4-1-flash-1017',
+        inference_provider: 'mistral',
+      },
+      {
+        usage_date: utcDaysAgo(10),
+        provider: 'vercel',
+        requested_model: `${alias}:tee`,
+        model: 'deepseek/deepseek-v4.1-flash-1017',
+        inference_provider: 'mistral',
+      },
+      { provider: 'vercel', requested_model: alias, model: current, inference_provider: 'baseten' },
+    ]);
+
+    const response = await GET();
+
     expect(await response.json()).toEqual([
       expect.objectContaining({
-        model: 'deepseek-v4-pro-0813',
-        provider: 'DeepSeek',
+        model: 'deepseek-v4.1-flash-1017',
+        provider: 'Mistral',
+        sumTokens: 24_000_000,
+        percentageOfModel: 100,
+      }),
+      expect.objectContaining({
+        model: 'deepseek-v4.1-flash-1214',
+        provider: 'Baseten',
         sumTokens: 12_000_000,
+        percentageOfModel: 100,
       }),
     ]);
   });

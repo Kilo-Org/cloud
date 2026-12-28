@@ -49,7 +49,7 @@ const posthogTestDouble = vi.hoisted(() => {
   const storage = {
     sealPostHogStorage: vi.fn(),
     unsealPostHogStorage: vi.fn(),
-    purgePostHogPersistence: vi.fn(),
+    purgePostHogPersistence: vi.fn(() => Promise.resolve(undefined)),
     // oxlint-disable-next-line consistent-type-assertions -- mock must match PostHogCustomStorage interface
     posthogCustomStorage: {} as Record<string, unknown>,
   };

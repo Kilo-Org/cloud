@@ -1,5 +1,6 @@
 import { GLANCEABLE_SNAPSHOT_EXPIRY_MS } from '@kilocode/app-shared/glanceable-agents-snapshot';
 import {
+  glanceableScopeSchema,
   type SessionLiveActivityContentState,
   sessionLiveActivityContentStateSchema,
 } from '@kilocode/notifications';
@@ -56,11 +57,6 @@ export function glanceableRetryDelayMs(attempts: number): number {
   return Math.min(delay, GLANCEABLE_REFRESH_RETRY_MAX_MS);
 }
 
-const scopeSchema = z.object({
-  userId: z.string().min(1),
-  organizationId: z.string().min(1).nullable(),
-});
-
 const refreshStateSchema = z.object({
   revision: z.number().int().positive(),
   updatedAt: z.string().datetime(),
@@ -86,9 +82,7 @@ const deliveryStateSchema = z.object({
 });
 
 /** A refresh deferred until the delivery window elapses. */
-const pendingRefreshSchema = z.object({
-  userId: z.string().min(1),
-  organizationId: z.string().min(1).nullable(),
+const pendingRefreshSchema = glanceableScopeSchema.extend({
   dueAt: z.number(),
   // When the deferral was written. A delivery can tell a record it superseded
   // from one that landed while it was in flight only by write time: both carry
@@ -216,7 +210,7 @@ export async function refreshGlanceableSnapshot(
     attempts?: number;
   } = {}
 ): Promise<void> {
-  const scope = scopeSchema.parse(params);
+  const scope = glanceableScopeSchema.parse(params);
   const key = `glanceable:${JSON.stringify([scope.userId, scope.organizationId])}`;
   const deliveryKey = deliveryStateKey(scope);
   // Rate-limit the device wake per scope. A change inside the interval is
@@ -610,39 +604,6 @@ export async function flushDueGlanceableRefreshesSafely(
     return await flushDueGlanceableRefreshes(storage, deps, nowMs);
   } catch (error) {
     console.warn('Glanceable trailing refresh sweep failed', {
-      error: toDiagnosticError('glanceable_refresh', error).message,
-    });
-    return null;
-  }
-}
-
-/**
- * The NotificationChannelDO alarm's sweep under the staging push gate
- * (`push-gate.ts`), in place of `flushDueGlanceableRefreshesSafely`: nothing is
- * delivered and no due time is rescheduled. A pending record whose change is
- * older than any card can show (`GLANCEABLE_SNAPSHOT_EXPIRY_MS` after it was
- * deferred) is reclaimed. Every other record stays untouched for the trailing
- * flush once the gate reopens, and its expiry is reported so the alarm returns
- * once to reclaim it rather than leaving it stored for good. A failure is
- * contained like the flush's, so the idem/rate-limit GC still runs.
- */
-export async function reclaimUndeliverableGlanceableRefreshesSafely(
-  storage: DurableObjectStorage,
-  nowMs: () => number = Date.now
-): Promise<number | null> {
-  try {
-    const pending = await storage.list<PendingGlanceableRefresh>({ prefix: PENDING_PREFIX });
-    const expired: string[] = [];
-    let earliestExpiry: number | null = null;
-    for (const [key, record] of pending) {
-      const expiresAt = (record.deferredAt ?? record.dueAt) + GLANCEABLE_SNAPSHOT_EXPIRY_MS;
-      if (expiresAt <= nowMs()) expired.push(key);
-      else if (earliestExpiry === null || expiresAt < earliestExpiry) earliestExpiry = expiresAt;
-    }
-    if (expired.length > 0) await storage.delete(expired);
-    return earliestExpiry;
-  } catch (error) {
-    console.warn('Glanceable pending refresh reclaim failed', {
       error: toDiagnosticError('glanceable_refresh', error).message,
     });
     return null;

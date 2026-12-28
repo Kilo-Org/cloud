@@ -70,6 +70,15 @@ const TRIAL_STATES: TrialStateConfig[] = [
 ];
 
 export async function run(...args: string[]) {
+  try {
+    await runBody(...args);
+  } finally {
+    // Close the dedicated local database pool on both success and error paths.
+    await localPool.end();
+  }
+}
+
+async function runBody(...args: string[]) {
   const [email] = args;
 
   console.log('Creating test organizations with different trial end dates...\n');
@@ -161,9 +170,6 @@ export async function run(...args: string[]) {
   createdOrgs.forEach(org => {
     console.log(`  - ${org.name} (${org.id})`);
   });
-
-  // Close database connection
-  await localPool.end();
 }
 
 /**

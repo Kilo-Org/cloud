@@ -17,19 +17,17 @@ import { captureException } from '@sentry/nextjs';
 import type { InternalDispatchSpendAlertRequest } from '@kilocode/notifications/schemas';
 import type { UsageRecordRequest } from '@kilocode/usage-contracts';
 import * as z from 'zod';
-import {
-  registerOwnerBenchmarkProfiles,
-  requestPaidBenchmarkQuote,
-} from './ai-gateway/auto-routing-benchmark-admin-client';
+import { requestPaidBenchmarkQuote } from './ai-gateway/auto-routing-benchmark-admin-client';
 import { createWorkerAdminFetch } from './ai-gateway/worker-admin-fetch';
 import { recordUsageInPrimaryRegion } from './ai-gateway/usage-record-client';
 import { deliverCreditEventWireBody } from './bouncer/client';
+import { installAutoRoutingSender } from './ai-gateway/auto-routing-sender';
 import { installServerSecretRead } from './server-secret';
 import { dispatchSpendAlertPush } from './notifications-worker-client';
 
 // Each shared sender keeps its own header and failure contract: an app (web or AI gateway)
-// installs its read; a process with nothing installed keeps its configured value whatever
-// SECRETS_SOURCE says.
+// installs its read; a process with nothing installed keeps its configured value. Bouncer is not
+// one of them: it authenticates with an STS token alone.
 
 const originalEnv = process.env;
 
@@ -65,7 +63,6 @@ const usageRecord = {} as UsageRecordRequest;
 beforeEach(() => {
   jest.clearAllMocks();
   process.env = { ...originalEnv, INTERNAL_API_SECRET: 'env-only-secret' };
-  delete process.env.SECRETS_SOURCE;
   installedRead.mockResolvedValue(DELIVERED);
   globalThis.__kilocodeServerSecretRead = undefined;
   global.fetch = fetchMock as unknown as typeof fetch;
@@ -78,19 +75,27 @@ afterEach(() => {
 });
 
 describe.each([
-  ['a process with nothing installed and an unrelated SECRETS_SOURCE', false, 'env-only-secret'],
+  ['a process with nothing installed', false, 'env-only-secret'],
   ['an app with the installed read', true, DELIVERED],
 ])('in %s', (_name, installed, expected) => {
   beforeEach(() => {
     if (installed) installServerSecretRead(installedRead);
-    else process.env.SECRETS_SOURCE = 'sts';
+    // The worker admin clients take their bearer from a process-installed auto-routing sender.
+    installAutoRoutingSender(async () => ({
+      kind: 'sts',
+      authorization: `Bearer ${expected}`,
+    }));
   });
 
-  it('bouncer sends x-internal-api-key', async () => {
-    await expect(deliverCreditEventWireBody({ eventId: 'e-1' })).resolves.toMatchObject({
-      delivered: true,
+  it('bouncer neither reads the secret nor sends x-internal-api-key', async () => {
+    await expect(deliverCreditEventWireBody({ eventId: 'e-1' })).resolves.toEqual({
+      delivered: false,
+      permanent: false,
+      status: null,
+      error: 'sts_token_unavailable',
     });
-    expect(sentHeader('x-internal-api-key')).toBe(expected);
+    expect(installedRead).not.toHaveBeenCalled();
+    expect(fetchMock).not.toHaveBeenCalled();
   });
 
   it('notifications sends X-Internal-Secret', async () => {
@@ -113,15 +118,18 @@ describe('when STS cannot deliver the secret', () => {
   beforeEach(() => {
     installServerSecretRead(installedRead);
     installedRead.mockRejectedValue(denial());
+    // No credential: the worker admin client answers not configured without a request.
+    installAutoRoutingSender(async () => ({ kind: 'unavailable', reason: 'misconfigured' }));
   });
 
-  it('bouncer sends nothing and reports a retryable failure, not a missing configuration', async () => {
+  it('bouncer sends nothing, without reading the secret', async () => {
     await expect(deliverCreditEventWireBody({ eventId: 'e-1' })).resolves.toEqual({
       delivered: false,
       permanent: false,
       status: null,
-      error: 'SecretUnavailableError',
+      error: 'sts_token_unavailable',
     });
+    expect(installedRead).not.toHaveBeenCalled();
     expect(fetchMock).not.toHaveBeenCalled();
   });
 
@@ -150,22 +158,6 @@ describe('when STS cannot deliver the secret', () => {
     expect(fetchMock).not.toHaveBeenCalled();
   });
 
-  it('benchmark profile registration answers not configured without a request', async () => {
-    await expect(
-      registerOwnerBenchmarkProfiles({
-        router: 'efficient',
-        ownerType: 'user',
-        ownerId: 'user-1',
-        entries: [],
-      })
-    ).resolves.toEqual({
-      ok: false,
-      status: 500,
-      error: { error: 'Auto routing benchmark worker is not configured' },
-    });
-    expect(fetchMock).not.toHaveBeenCalled();
-  });
-
   it('a paid benchmark call answers not_configured without a request', async () => {
     // Refused before the body is serialized, so its shape does not matter here.
     const quote = {} as Parameters<typeof requestPaidBenchmarkQuote>[0];
@@ -176,16 +168,4 @@ describe('when STS cannot deliver the secret', () => {
     });
     expect(fetchMock).not.toHaveBeenCalled();
   });
-});
-
-it('an empty delivered secret keeps the missing-configuration answer', async () => {
-  installServerSecretRead(installedRead);
-  installedRead.mockResolvedValue('');
-  await expect(deliverCreditEventWireBody({ eventId: 'e-1' })).resolves.toEqual({
-    delivered: false,
-    permanent: true,
-    status: null,
-    error: 'bouncer_not_configured',
-  });
-  expect(fetchMock).not.toHaveBeenCalled();
 });

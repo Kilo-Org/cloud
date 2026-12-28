@@ -20,10 +20,10 @@ type MetricDetailDrawerProps = {
   chartData: Array<{
     date: string;
     timestamp: number;
-    Frequency: number;
-    Depth: number;
-    Coverage: number;
-    total: number;
+    Frequency: number | null;
+    Depth: number | null;
+    Coverage: number | null;
+    total: number | null;
   }>;
 };
 

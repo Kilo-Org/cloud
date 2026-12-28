@@ -7,11 +7,11 @@
     "esModuleInterop": true,
     "skipLibCheck": true,
     "outDir": "./dist",
-    "rootDir": "..",
+    "rootDir": "../../..",
     "declaration": false,
     "noEmit": true,
     "types": ["bun", "node"]
   },
-  "include": ["src/**/*", "../src/shared/**/*"],
+  "include": ["src/**/*", "build.ts", "../src/shared/**/*", "../scripts/sentry-source-maps.ts"],
   "exclude": ["node_modules", "dist"]
 }

@@ -2,7 +2,7 @@
 // so the screen offers Add and per-row Unbind only to a caller it would accept
 // them from, and a member reads the sentence that names who may act. A role
 // still resolving claims neither.
-import { createElement, type ReactNode } from 'react';
+import { createElement, Fragment, type ReactNode } from 'react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { i18n } from '@/i18n';
@@ -32,9 +32,7 @@ const h = vi.hoisted(() => ({
     refetch: vi.fn(),
   },
   profileList: {
-    orgProfiles: [] as TestProfile[],
-    personalProfiles: [] as TestProfile[],
-    effectiveDefaultId: null as string | null,
+    profiles: [] as TestProfile[],
     isLoading: false,
     isError: false,
     error: undefined,
@@ -61,13 +59,31 @@ const permissionState = vi.hoisted(() => ({
   permission: 'allowed' as 'resolving' | 'allowed' | 'read-only',
 }));
 
+vi.mock('@shopify/flash-list', () => ({
+  FlashList: (props: {
+    data?: unknown[];
+    keyExtractor?: (item: unknown, index: number) => string;
+    renderItem?: (info: { item: unknown; index: number }) => ReactNode;
+  }) =>
+    createElement(
+      'FlashList',
+      { ...props, ref: undefined },
+      (props.data ?? []).map((item, index) =>
+        createElement(
+          Fragment,
+          { key: props.keyExtractor?.(item, index) ?? index },
+          props.renderItem?.({ item, index }) ?? null
+        )
+      )
+    ),
+}));
 vi.mock('@/lib/hooks/use-repo-bindings', () => ({
   useRepoBindings: () => bindingsState.bindingsQuery,
   useRepoBindingMutations: () => mutationState,
   useRepoOptions: () => h.repoOptions,
 }));
 vi.mock('@/lib/hooks/use-agent-profiles', () => ({
-  useAgentProfileList: () => h.profileList,
+  useAgentProfileMetadataList: () => h.profileList,
 }));
 vi.mock('@/lib/hooks/use-can-manage-profiles', () => ({
   useOrganizationProfilePermission: () => permissionState.permission,
@@ -163,9 +179,7 @@ describe('RepoBindingsScreen roles', () => {
       isRefetching: false,
     });
     Object.assign(h.profileList, {
-      orgProfiles: [PROFILE],
-      personalProfiles: [PROFILE],
-      effectiveDefaultId: null,
+      profiles: [PROFILE],
       isLoading: false,
       isError: false,
       isRefetching: false,
@@ -270,7 +284,7 @@ describe('RepoBindingsScreen roles', () => {
   });
 
   it('closes the profile picker with the permission that opened it', async () => {
-    h.profileList.orgProfiles = [];
+    h.profileList.profiles = [];
 
     const { renderer, queryClient, unmount } = await mountScreen('org-1');
     pressButton(renderer.root, ADD_LABEL);

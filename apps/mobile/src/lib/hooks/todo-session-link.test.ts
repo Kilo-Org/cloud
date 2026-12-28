@@ -1,0 +1,96 @@
+import { beforeEach, describe, expect, it, vi } from 'vitest';
+
+import { linkStartedTodoSession } from './todo-session-link';
+
+const mocks = vi.hoisted(() => ({
+  linkSession: vi.fn(),
+  rename: vi.fn(),
+  invalidateTodoQueries: vi.fn(),
+  invalidateAgentSessionQueries: vi.fn(),
+  rememberUserSessionTitle: vi.fn(),
+  toastError: vi.fn(),
+}));
+
+vi.mock('@/lib/trpc', () => ({
+  trpcClient: {
+    todos: { items: { linkSession: { mutate: mocks.linkSession } } },
+    cliSessionsV2: { rename: { mutate: mocks.rename } },
+  },
+}));
+vi.mock('sonner-native', () => ({ toast: { error: mocks.toastError } }));
+vi.mock('@/lib/hooks/use-todos', () => ({
+  invalidateTodoQueries: mocks.invalidateTodoQueries,
+}));
+vi.mock('@/lib/agent-session-cache', () => ({
+  invalidateAgentSessionQueries: mocks.invalidateAgentSessionQueries,
+}));
+vi.mock('@/components/agents/session-detail-rename-state', () => ({
+  rememberUserSessionTitle: mocks.rememberUserSessionTitle,
+  SESSION_TITLE_MAX_LENGTH: 100,
+}));
+vi.mock('@/i18n', () => ({
+  i18n: { t: (key: string) => key },
+}));
+
+// eslint-disable-next-line @typescript-eslint/consistent-type-assertions -- test stubs are passed through without touching query client internals
+const queryClient = {} as never;
+// eslint-disable-next-line @typescript-eslint/consistent-type-assertions -- test stubs are passed through without touching trpc internals
+const trpc = {} as never;
+
+function input(title: string | undefined = 'Buy milk') {
+  return {
+    queryClient,
+    trpc,
+    todoId: 'todo-1',
+    sessionId: 'session-1',
+    title,
+  };
+}
+
+beforeEach(() => {
+  vi.clearAllMocks();
+  mocks.linkSession.mockResolvedValue({ listId: 'list-1' });
+  mocks.rename.mockResolvedValue(undefined);
+  mocks.invalidateTodoQueries.mockResolvedValue(undefined);
+  mocks.invalidateAgentSessionQueries.mockResolvedValue(undefined);
+});
+
+describe('linkStartedTodoSession', () => {
+  it('renames without waiting for the todo refetch and stays pending until it settles', async () => {
+    const todoRefetch = Promise.withResolvers<undefined>();
+    mocks.invalidateTodoQueries.mockReturnValue(todoRefetch.promise);
+
+    let settled = false;
+    const linking = (async () => {
+      await linkStartedTodoSession(input());
+      settled = true;
+    })();
+    await vi.waitFor(() => {
+      expect(mocks.rename).toHaveBeenCalledWith({
+        session_id: 'session-1',
+        title: 'Buy milk',
+      });
+    });
+    await Promise.resolve();
+    expect(settled).toBe(false);
+
+    todoRefetch.resolve(undefined);
+    await linking;
+    expect(settled).toBe(true);
+    expect(mocks.rememberUserSessionTitle).toHaveBeenCalledWith('session-1', 'Buy milk');
+    expect(mocks.invalidateAgentSessionQueries).toHaveBeenCalledWith(queryClient, trpc);
+  });
+
+  it('refreshes the linked list and session without renaming when the title is blank', async () => {
+    await linkStartedTodoSession(input('   '));
+
+    expect(mocks.invalidateTodoQueries).toHaveBeenCalledWith(queryClient, trpc, {
+      kind: 'items.linkSession',
+      listId: 'list-1',
+      itemId: 'todo-1',
+      sessionId: 'session-1',
+    });
+    expect(mocks.rename).not.toHaveBeenCalled();
+    expect(mocks.rememberUserSessionTitle).not.toHaveBeenCalled();
+  });
+});

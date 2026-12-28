@@ -1,6 +1,8 @@
 import { useLocalSearchParams, useRouter } from 'expo-router';
 import { type ReactNode, useEffect, useMemo, useState } from 'react';
 
+import { providerPrScopedKey } from '@kilocode/app-shared/provider-review';
+
 import { InvalidRouteState } from '@/components/invalid-route-state';
 import { PrCommentEditSheet } from '@/components/pr-review/discussion/pr-comment-edit-sheet';
 import { PrConversationCommentComposer } from '@/components/pr-review/discussion/pr-conversation-comment-composer';
@@ -21,13 +23,12 @@ import { type PrIdentity } from '@/lib/pr-review/diff-selection-bridge';
 import { subscribeFileNavigatorRequest } from '@/lib/pr-review/file-navigator-bridge';
 import { LONG_BODY, type PrReviewRouteSurface } from '@/lib/pr-review/pr-review-copy-fixture-route';
 import {
-  pendingReviewDraftKey,
   PendingReviewProvider,
+  providerPendingReviewDraftKey,
 } from '@/lib/pr-review/pending-review-provider';
 import {
   githubPrRef,
   parseProviderPrRoute,
-  providerPrRefKey,
   providerPrRefLabel,
   type ProviderPrScope,
   ProviderPrScopeProvider,
@@ -136,11 +137,9 @@ export function PrReviewRouteFixture({ surface }: Readonly<{ surface: PrReviewRo
     [ref, triple]
   );
   const isProvider = ref !== null && ref.platform !== 'github';
-  // The provider layout publishes the scope; the GitHub layout never does, so
-  // the GitHub arm keeps the exact query path it has in the app.
-  const draftEntityKey = isProvider
-    ? `${pendingReviewDraftKey(triple.owner, triple.repo, triple.number)}@${providerPrRefKey(scope.ref)}`
-    : pendingReviewDraftKey(triple.owner, triple.repo, triple.number);
+  // The same provider-scoped key the provider layout derives, and the legacy
+  // GitHub bytes unchanged through the canonical helper.
+  const draftEntityKey = providerPendingReviewDraftKey(scope.ref);
   const eyebrow = isProvider
     ? providerPrRefLabel(scope.ref)
     : `${triple.owner}/${triple.repo}#${triple.number}`;
@@ -173,11 +172,7 @@ export function PrReviewRouteFixture({ surface }: Readonly<{ surface: PrReviewRo
   if (surface === 'screen-conversation-comment') {
     const draftKey = prConversationCommentDraftKey(triple.owner, triple.repo, triple.number);
     content = (
-      <SeedShell
-        seeds={long}
-        entityKey={isProvider ? `${draftKey}@${providerPrRefKey(scope.ref)}` : draftKey}
-        body={LONG_BODY}
-      >
+      <SeedShell seeds={long} entityKey={providerPrScopedKey(scope.ref, draftKey)} body={LONG_BODY}>
         <PrConversationCommentComposer
           owner={triple.owner}
           repo={triple.repo}
@@ -216,11 +211,7 @@ export function PrReviewRouteFixture({ surface }: Readonly<{ surface: PrReviewRo
       parsePositiveIntParam(params.startLine) ?? undefined
     );
     content = (
-      <SeedShell
-        seeds={long}
-        entityKey={isProvider ? `${draftKey}@${providerPrRefKey(scope.ref)}` : draftKey}
-        body={LONG_BODY}
-      >
+      <SeedShell seeds={long} entityKey={providerPrScopedKey(scope.ref, draftKey)} body={LONG_BODY}>
         <PrReviewCommentComposerScreen />
       </SeedShell>
     );

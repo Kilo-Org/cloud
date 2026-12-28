@@ -56,6 +56,11 @@ export function ConnectedAccountsCard({
       <UnlinkAccountDialog
         open={!!showConfirmUnlink}
         providerName={showConfirmUnlink ? getProviderById(showConfirmUnlink).name : ''}
+        notice={
+          showConfirmUnlink === 'openai'
+            ? "You can link this ChatGPT account to this Kilo account again later, but you can't use it with a different Kilo account."
+            : undefined
+        }
         onConfirm={() => {
           if (!showConfirmUnlink) return;
           // The code step confirms the unlink, so the confirmation closes now.
@@ -88,7 +93,7 @@ export function ConnectedAccountsCard({
         />
       )}
 
-      <Card className="h-full w-full rounded-xl shadow-sm">
+      <Card className="w-full rounded-xl shadow-sm">
         <CardContent className="space-y-6 pt-6">
           <div className="space-y-3">
             <div className="flex items-center gap-2">

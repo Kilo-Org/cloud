@@ -81,7 +81,8 @@ export function parseBriefingEstimateLineQuote(
  * and a key change keeps the previous quote through `keepPreviousData`.
  * `invalid` owns the line for unparsable fields, because the disabled query
  * cannot speak for the current limits; its copy shows on the field at fault, so
- * the line itself is announce-only. `offline` and `failed` render only with no
+ * the line renders only an empty height spacer and leaves announcement to that
+ * field's status. `offline` and `failed` render only with no
  * quote cached, each beside the recovery the card offers: connectivity for the
  * offline phase, and the card's Retry for the failed one.
  */

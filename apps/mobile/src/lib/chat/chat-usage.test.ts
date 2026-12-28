@@ -185,6 +185,19 @@ describe('parseChatUsage', () => {
     expect(parseChatUsage(stored)).toEqual({ 'kilo/a': used(5, 0.05) });
   });
 
+  it('omits unknown keys and rejects non-finite, negative, null, and non-numeric counts', () => {
+    const stored = `{
+      "kilo/a": ${JSON.stringify({ ...used(5, 0.05), extra: 'ignored' })},
+      "nonFinite": { "inputTokens": 1e999, "outputTokens": 1, "cacheReadTokens": 0, "cacheWriteTokens": 0 },
+      "nonFiniteCost": { "inputTokens": 5, "outputTokens": 1, "cacheReadTokens": 0, "cacheWriteTokens": 0, "cost": 1e999 },
+      "negative": ${JSON.stringify({ ...used(5), inputTokens: -1 })},
+      "nullCost": ${JSON.stringify({ ...used(5), cost: null })},
+      "nonNumeric": ${JSON.stringify({ ...used(5), outputTokens: '1' })}
+    }`;
+
+    expect(parseChatUsage(stored)).toEqual({ 'kilo/a': used(5, 0.05) });
+  });
+
   it('reads a chat with no column, or a column it cannot parse, as nothing used', () => {
     expect(parseChatUsage(null)).toEqual({});
     expect(parseChatUsage('not json')).toEqual({});

@@ -156,7 +156,7 @@ export function ContextControl({
   failurePlacement?: 'rows' | 'row' | 'none';
 }>) {
   const context = useOrganization();
-  const { token } = useAuth();
+  const { hasSession } = useAuth();
   const { t } = useTranslation();
   const colors = useThemeColors();
   const organizations = useOrganizationsList();
@@ -212,7 +212,7 @@ export function ContextControl({
   const retryBusy =
     providerError === 'save' ? context.isSaving : !providerError && organizations.isFetching;
   const disabled = !isResolved || orgs === undefined;
-  const pickerBusy = pending || (orgs === undefined && token != null && organizations.isPending);
+  const pickerBusy = pending || (orgs === undefined && hasSession && organizations.isPending);
   const field = variant === 'field';
   const rowLabel = rowIsRetry ? (errorMessage ?? label) : label;
   const content = pending ? (

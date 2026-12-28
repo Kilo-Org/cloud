@@ -1,10 +1,9 @@
-const INITIAL_BUFFER_BYTES = 64 * 1024;
 /** Consecutive empty reads tolerated in a body stream. */
 const MAX_EMPTY_READ_RUN = 4096;
 export const SANDBOX_OUTBOUND_BODY_READ_DEADLINE_MS = 30_000;
 
 /**
- * Reads a clone of the request body into one growable buffer while applying
+ * Reads a clone of the request body into one exact-sized buffer while applying
  * maxBytes and a total read deadline; returns `undefined` when either bound is
  * reached.
  */
@@ -13,14 +12,36 @@ export async function readBoundedRequestBodyBytes(
   maxBytes: number,
   deadlineMs = SANDBOX_OUTBOUND_BODY_READ_DEADLINE_MS
 ): Promise<Uint8Array | undefined> {
-  const body: ReadableStream<Uint8Array> | null = request.clone().body;
+  return consumeBoundedRequestBodyBytes(request.clone(), maxBytes, deadlineMs);
+}
+
+export function parseDeclaredContentLength(request: Request): number | 'invalid' | undefined {
+  const raw = request.headers.get('Content-Length');
+  if (raw === null) return undefined;
+  const trimmed = raw.trim();
+  if (!/^[0-9]+$/.test(trimmed)) return 'invalid';
+  const length = Number(trimmed);
+  return Number.isSafeInteger(length) ? length : 'invalid';
+}
+
+export async function consumeBoundedRequestBodyBytes(
+  request: Request,
+  maxBytes: number,
+  deadlineMs = SANDBOX_OUTBOUND_BODY_READ_DEADLINE_MS
+): Promise<Uint8Array | undefined> {
+  const body: ReadableStream<Uint8Array> | null = request.body;
   if (!body) return undefined;
+  const declaredLength = parseDeclaredContentLength(request);
+  if (declaredLength === 'invalid' || (declaredLength !== undefined && declaredLength > maxBytes)) {
+    body.cancel().catch(() => {});
+    return undefined;
+  }
   const reader = body.getReader();
   let deadlineTimer: ReturnType<typeof setTimeout> | undefined;
   const deadline = new Promise<'timeout'>(resolve => {
     deadlineTimer = setTimeout(() => resolve('timeout'), deadlineMs);
   });
-  let buffer = new Uint8Array(Math.min(INITIAL_BUFFER_BYTES, maxBytes));
+  const chunks: Uint8Array[] = [];
   let total = 0;
   let emptyReadRun = 0;
   try {
@@ -34,15 +55,13 @@ export async function readBoundedRequestBodyBytes(
         continue;
       }
       emptyReadRun = 0;
-      if (total + value.byteLength > maxBytes) return undefined;
-      if (total + value.byteLength > buffer.byteLength) {
-        const next = new Uint8Array(
-          Math.min(maxBytes, Math.max(buffer.byteLength * 2, total + value.byteLength))
-        );
-        next.set(buffer);
-        buffer = next;
+      if (
+        total + value.byteLength > maxBytes ||
+        (declaredLength !== undefined && total + value.byteLength > declaredLength)
+      ) {
+        return undefined;
       }
-      buffer.set(value, total);
+      chunks.push(value);
       total += value.byteLength;
     }
   } catch {
@@ -51,5 +70,24 @@ export async function readBoundedRequestBodyBytes(
     clearTimeout(deadlineTimer);
     reader.cancel().catch(() => {});
   }
-  return buffer.subarray(0, total);
+  if (declaredLength !== undefined && total !== declaredLength) return undefined;
+  if (chunks.length === 0) return new Uint8Array(0);
+  if (chunks.length === 1) {
+    const [chunk] = chunks;
+    if (chunk.byteOffset === 0 && chunk.byteLength === chunk.buffer.byteLength) {
+      return Object.getPrototypeOf(chunk) === Uint8Array.prototype
+        ? chunk
+        : new Uint8Array(chunk.buffer, 0, chunk.byteLength);
+    }
+    const copy = new Uint8Array(chunk.byteLength);
+    copy.set(chunk);
+    return copy;
+  }
+  const buffer = new Uint8Array(total);
+  let offset = 0;
+  for (const chunk of chunks) {
+    buffer.set(chunk, offset);
+    offset += chunk.byteLength;
+  }
+  return buffer;
 }

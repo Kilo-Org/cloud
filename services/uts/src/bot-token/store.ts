@@ -1,13 +1,25 @@
-import type { UtsEnvironment } from '@kilocode/uts-contracts';
-import { z } from 'zod';
-import { type IdentityStore, type WaitUntil, withIdentityStore } from '../db/client';
-
-/**
- * The bot-token mint's one statement, `uts.mint_bot_token` (migration `0026_bot_token_mint.sql`).
- * It checks the bot account and its membership and writes the audit row in the same statement:
- * `ai.kilo.uts.bot_token.issued` with the new token's id, or `ai.kilo.uts.bot_token.denied` with
- * the reason. The actor of both rows is the calling workload.
- */
+import {
+  audienceOfScope,
+  gatewayCiBotAccountId,
+  INTERNAL_BOT_ORGANIZATION_ROLES,
+  isGatewayCiBotAccountId,
+  KILO_CI_BOT_PAYER_ORGANIZATION_ID,
+  UtsAudienceSchema,
+  UtsBotAccountSchema,
+  UtsBotTokenLifetimeSchema,
+  UtsScopeSchema,
+  type UtsEnvironment,
+} from '@kilocode/uts-contracts';
+import { sql } from 'drizzle-orm';
+import { writeAuditEvent } from '../audit/write';
+import { type IdentityStore, type UtsDb, type WaitUntil, withIdentityStore } from '../db/client';
+import { accounts } from '../db/schema';
+import { roleAllowsScopes } from '../grants/refresh-queries';
+import { dbInputError } from '../signin/identity-settlement';
+import { orgMembershipOf, type OrgsDirectory } from '../sso-authority/ports';
+import { lockSubjectShared } from '../subjects/authority-locks';
+import { authorityFenceSql, orgAuthorityUnavailable } from '../subjects/selected-sso';
+import { botAccountRevoked } from './revocation';
 
 export type BotTokenInput = {
   environment: UtsEnvironment;
@@ -29,38 +41,114 @@ export type BotTokenAccess = <Result>(
   work: (store: BotTokenStore) => Promise<Result>
 ) => Promise<Result>;
 
-const RowSchema = z.discriminatedUnion('outcome', [
-  z.object({ outcome: z.literal('issued'), token_id: z.uuid() }),
-  z.object({ outcome: z.enum(['account_inactive', 'membership_denied']), token_id: z.null() }),
-]);
+type RunBotTokenTransaction = <Result>(work: (tx: UtsDb) => PromiseLike<Result>) => Promise<Result>;
 
-export function identityStoreBotTokens(store: IdentityStore): BotTokenStore {
+function botTokenStore(orgs: OrgsDirectory, runTransaction: RunBotTokenTransaction): BotTokenStore {
   return {
     async mint(input) {
-      const row = await store.maybeOne(
-        {
-          text: 'SELECT * FROM uts.mint_bot_token($1, $2, $3, $4, $5, $6)',
-          values: [
-            input.environment,
-            input.workload,
-            input.accountId,
-            input.orgId,
-            input.scope,
-            input.lifetimeSeconds,
-          ],
-        },
-        RowSchema
-      );
-      if (row === null) throw new Error('uts.mint_bot_token returned no row');
-      return row.outcome === 'issued'
-        ? { outcome: 'issued', tokenId: row.token_id }
-        : { outcome: row.outcome };
+      if (
+        !UtsBotTokenLifetimeSchema.safeParse(input.lifetimeSeconds).success ||
+        !UtsScopeSchema.safeParse(input.scope).success ||
+        !UtsBotAccountSchema.safeParse(input.accountId).success ||
+        !UtsAudienceSchema.safeParse(input.workload).success
+      )
+        throw dbInputError('22023');
+      const ciBot = isGatewayCiBotAccountId(input.accountId);
+      const orgId = input.orgId.toLowerCase();
+      // Gateway CI bots have no membership row: their registered workload and payer confer
+      // the member role, and neither can be chosen by the caller.
+      const ciMember =
+        ciBot &&
+        gatewayCiBotAccountId(input.workload) === input.accountId &&
+        orgId === KILO_CI_BOT_PAYER_ORGANIZATION_ID;
+      const membership = ciBot ? null : await orgMembershipOf(orgs, input.accountId, orgId);
+      const authorityVersion =
+        membership === null || membership.kind === 'unavailable'
+          ? undefined
+          : membership.authorityVersion;
+      return runTransaction<BotTokenResult>(async tx => {
+        // Every bot class keeps its `active` status after a subject revocation, so the durable
+        // revocation is read for every bot (not only ensurable ones), under the shared subject
+        // lock that orders it against subject writers.
+        // The shared subject lock fences the prepared-hold check as the exclusive one would.
+        // The statement after it (never the lock's own snapshot) reads the account standing,
+        // the prepared-hold existence and, when available, the newer-operation version fence in
+        // one round trip: the anchor keeps the row when the account is absent, so a prepared
+        // hold still answers the retryable refusal.
+        await lockSubjectShared(tx, input.accountId);
+        const fenced = authorityFenceSql(input.accountId, authorityVersion);
+        const { rows } = await tx.execute<{
+          account_status: string | null;
+          revoked: boolean;
+          fenced: boolean;
+        }>(sql`
+          SELECT a.status AS account_status,
+            (${botAccountRevoked(tx, input.accountId, sql`a.revoked_before IS NOT NULL`)}) AS revoked,
+            (${fenced}) AS fenced
+          FROM (SELECT 1) AS anchor
+          LEFT JOIN ${accounts} AS a ON a.id = ${input.accountId}`);
+        const row = rows[0];
+        if (row?.fenced === true) orgAuthorityUnavailable();
+        const accountStatus = row?.account_status;
+        const revoked = row?.revoked ?? false;
+        const active = accountStatus === 'active' && !revoked;
+        if (active && membership?.kind === 'unavailable') orgAuthorityUnavailable();
+        const membershipRole = membership?.kind === 'ok' ? membership.organization.role : null;
+        const role = active ? (ciMember ? 'member' : membershipRole) : null;
+        const denial = !active
+          ? 'account_inactive'
+          : !INTERNAL_BOT_ORGANIZATION_ROLES.some(allowed => allowed === role) ||
+              !roleAllowsScopes([input.scope], role)
+            ? 'membership_denied'
+            : null;
+        const result: BotTokenResult =
+          denial === null
+            ? { outcome: 'issued', tokenId: crypto.randomUUID() }
+            : { outcome: denial };
+        const issued = result.outcome === 'issued';
+        await writeAuditEvent(tx, {
+          environment: input.environment,
+          type: issued ? 'ai.kilo.uts.bot_token.issued' : 'ai.kilo.uts.bot_token.denied',
+          classUid: 6003,
+          activityId: 1,
+          outcome: issued ? 'success' : 'denied',
+          outcomeDetail: denial,
+          accountId: input.accountId,
+          actor: { kind: 'workload', id: input.workload },
+          attributes: {
+            grantType: 'bot_token',
+            org: orgId,
+            orgRole: role,
+            scopes: [input.scope],
+            audiences: [audienceOfScope(input.scope)],
+            ...(issued
+              ? {
+                  tokenRefs: [result.tokenId],
+                  tokenLifetimeSeconds: [String(input.lifetimeSeconds)],
+                }
+              : {}),
+          },
+        });
+        return result;
+      });
     },
   };
 }
 
-/** Each call opens one identity-store connection for its work and closes it in the background. */
-export function botTokenAccess(connectionString: string, context: WaitUntil): BotTokenAccess {
+export function identityStoreBotTokens(store: IdentityStore, orgs: OrgsDirectory): BotTokenStore {
+  return botTokenStore(orgs, work => store.transaction(work));
+}
+
+/** Opens one identity-store connection per mint, after input validation and the org lookup. */
+export function botTokenAccess(
+  connectionString: string,
+  context: WaitUntil,
+  orgs: OrgsDirectory
+): BotTokenAccess {
   return work =>
-    withIdentityStore(connectionString, context, store => work(identityStoreBotTokens(store)));
+    work(
+      botTokenStore(orgs, work =>
+        withIdentityStore(connectionString, context, store => store.transaction(work))
+      )
+    );
 }

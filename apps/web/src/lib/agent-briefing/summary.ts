@@ -1,6 +1,6 @@
 import jwt from 'jsonwebtoken';
 import { z, ZodError } from 'zod';
-import { and, eq, isNull, sql } from 'drizzle-orm';
+import { and, asc, eq, inArray, isNull, lte, sql } from 'drizzle-orm';
 import { TRPCError } from '@trpc/server';
 import { db } from '@kilocode/web-shared/lib/drizzle';
 import {
@@ -21,13 +21,10 @@ import {
   pickerExtraModel,
   pickerModelPricing,
 } from '@kilocode/web-shared/lib/ai-gateway/providers/openrouter';
-import { applyCustomPricingToPricing } from '@kilocode/web-shared/lib/ai-gateway/custom-pricing';
-import { getCustomPricingConfig } from '@kilocode/web-shared/lib/ai-gateway/custom-pricing-config';
 import { getUnavailableModelIds } from '@kilocode/web-shared/lib/ai-gateway/unavailable-models';
 import { getPreferredProviderOrderConfig } from '@kilocode/web-shared/lib/ai-gateway/providers/preferred-provider-order-config';
 import { getVercelPricingMetadata } from '@kilocode/web-shared/lib/ai-gateway/providers/gateway-endpoint-pricing';
 import {
-  applyTieredPricingRates,
   textPricingRates,
   type TextPricingRates,
 } from '@kilocode/web-shared/lib/ai-gateway/request-cost-limit';
@@ -44,7 +41,9 @@ import {
   organizationMemberBalance,
 } from '@kilocode/worker-utils/account-access';
 import {
+  BRIEFING_MAX_DURATION_SECONDS,
   briefingHasActivity,
+  briefingMaxDurationSecondsSchema,
   briefingSummarySchema,
   briefingSummaryErrorSchema,
   redactBriefingExcerpt,
@@ -52,8 +51,10 @@ import {
   type BriefingEstimate,
 } from '@kilocode/app-shared/agent-briefing';
 import {
+  briefingContexts,
   briefingContextSettings,
   assertBriefingSourcesAccessible,
+  type BriefingContextSetting,
   type BriefingReportRow,
 } from './store';
 
@@ -238,21 +239,17 @@ export function briefingPrompt(
  * batch variant, or one missing from a populated model snapshot - is refused as
  * not allowed, so a quote is never issued for a model the picker never offers.
  * The entries the picker builds from code win over a catalog row with the same
- * id and keep their own price, as the picker does. Custom pricing tiers are
- * selected at the input token bound, as gateway admission does.
+ * id and keep their own price, as the picker does.
  */
 async function briefingPriceRates(
-  model: string,
-  inputTokensBound: number
+  model: string
 ): Promise<TextPricingRates & { reasoning: boolean }> {
   const extra = pickerExtraModel(model);
-  const [endpointsMetadata, preferredProviderOrderConfig, customPricingConfig, vercelPricing] =
-    await Promise.all([
-      getOpenRouterModelsMetadataFromDatabase().catch((): GatewayModelMap => ({})),
-      getPreferredProviderOrderConfig(),
-      getCustomPricingConfig(),
-      getVercelPricingMetadata(),
-    ]);
+  const [endpointsMetadata, preferredProviderOrderConfig, vercelPricing] = await Promise.all([
+    getOpenRouterModelsMetadataFromDatabase().catch((): GatewayModelMap => ({})),
+    getPreferredProviderOrderConfig(),
+    getVercelPricingMetadata(),
+  ]);
   const unavailable = await getUnavailableModelIds();
   const hasEndpointsMetadata = Object.keys(endpointsMetadata).length > 0;
   if (
@@ -276,26 +273,19 @@ async function briefingPriceRates(
   if (aliasTarget && !targetExtra && !target) throw new Error('model_pricing_unavailable');
   let rates: TextPricingRates[];
   try {
-    rates = [entry, ...(targetExtra ? [targetExtra] : target ? [target] : [])].map(item =>
-      applyTieredPricingRates(
-        item.id,
+    rates = await Promise.all(
+      [entry, ...(targetExtra ? [targetExtra] : target ? [target] : [])].map(async item =>
         textPricingRates(
-          applyCustomPricingToPricing(
-            customPricingConfig,
-            item.id,
-            item === extra || item === targetExtra
-              ? item.pricing
-              : pickerModelPricing(
-                  item,
-                  endpointsMetadata,
-                  preferredProviderOrderConfig,
-                  vercelPricing,
-                  'worstCase'
-                )
-          )
-        ),
-        customPricingConfig,
-        inputTokensBound
+          item === extra || item === targetExtra
+            ? item.pricing
+            : await pickerModelPricing(
+                item,
+                endpointsMetadata,
+                preferredProviderOrderConfig,
+                vercelPricing,
+                'worstCase'
+              )
+        )
       )
     );
   } catch {
@@ -316,10 +306,7 @@ export async function briefingPriceBound(
 ) {
   if (Buffer.byteLength(prompt, 'utf8') > MAX_INPUT_BYTES) throw new Error('input_too_large');
   const inputTokensBound = Buffer.byteLength(prompt, 'utf8') + 4096;
-  const { inputRate, outputRate, requestCost, reasoning } = await briefingPriceRates(
-    model,
-    inputTokensBound
-  );
+  const { inputRate, outputRate, requestCost, reasoning } = await briefingPriceRates(model);
   const inputCost = Math.ceil((inputTokensBound * inputRate + requestCost) * 1_000_000);
   const available = maxSpendMicrodollars - inputCost;
   const outputCeiling = reasoning ? REASONING_MAX_OUTPUT_TOKENS : MAX_OUTPUT_TOKENS;
@@ -380,9 +367,11 @@ export async function estimateBriefingSummary(
     model?: string;
     maxSpendMicrodollars?: number;
     maxDurationSeconds?: number;
-  }
+  },
+  options?: { setting?: BriefingContextSetting }
 ): Promise<BriefingEstimate> {
-  const setting = await briefingContextSettings(user.id, input.organizationId);
+  const setting =
+    options?.setting ?? (await briefingContextSettings(user.id, input.organizationId));
   const model = input.model ?? setting.model;
   const maxSpendMicrodollars = input.maxSpendMicrodollars ?? setting.maxSpendMicrodollars;
   const maxDurationSeconds = input.maxDurationSeconds ?? setting.maxDurationSeconds;
@@ -454,13 +443,17 @@ const CHARGE_REPAIR_GRACE_MS = 10 * 60_000;
  */
 const CHARGE_QUEUE_DELIVERY_WINDOW_MS = 14 * 86_400_000;
 
-function chargeAccounting(row: BriefingReportRow) {
-  return briefingChargeAccountingSchema.parse(
+function chargeAccountingCandidate(row: Pick<BriefingReportRow, 'summary' | 'generation_id'>) {
+  return (
     row.summary.chargeAccounting ?? {
       baselineCostMicrodollars: 0,
       generations: row.generation_id ? [{ id: row.generation_id, usageId: null }] : [],
     }
   );
+}
+
+function chargeAccounting(row: Pick<BriefingReportRow, 'summary' | 'generation_id'>) {
+  return briefingChargeAccountingSchema.parse(chargeAccountingCandidate(row));
 }
 
 async function generationBilled(reportId: string, generationId: string): Promise<boolean> {
@@ -484,41 +477,54 @@ async function generationBilled(reportId: string, generationId: string): Promise
   );
 }
 
-async function reconcileLockedBriefingCharge(
-  tx: BriefingTransaction,
-  row: BriefingReportRow
-): Promise<BriefingReportRow> {
-  const accounting = chargeAccounting(row);
-  if (accounting.generations.length === 0) return row;
-  const generationIds = accounting.generations.map(generation => generation.id);
-  const charges = await tx
-    .select({
-      generationId: microdollar_usage_metadata.session_id,
-      cost: sql<number>`coalesce(sum(${microdollar_usage.cost}), 0)::float8`,
-      usageIds: sql<string[]>`array_agg(${microdollar_usage.id}::text)`,
-    })
-    .from(microdollar_usage)
-    .innerJoin(microdollar_usage_metadata, eq(microdollar_usage_metadata.id, microdollar_usage.id))
-    .where(
-      and(
-        eq(microdollar_usage.kilo_user_id, row.kilo_user_id),
-        sql`${microdollar_usage_metadata.session_id} = ANY(${sql.param(generationIds)}::text[])`,
-        row.organization_id
-          ? eq(microdollar_usage.organization_id, row.organization_id)
-          : sql`${microdollar_usage.organization_id} IS NULL`
-      )
-    )
-    .groupBy(microdollar_usage_metadata.session_id);
-  const chargesByGeneration = new Map(charges.map(charge => [charge.generationId, charge]));
+type BriefingChargeRow = Pick<
+  BriefingReportRow,
+  | 'id'
+  | 'kilo_user_id'
+  | 'organization_id'
+  | 'summary'
+  | 'generation_id'
+  | 'generation_deadline_at'
+  | 'next_charge_check_at'
+>;
+
+type BriefingChargeUsage = {
+  cost: number;
+  usageIds: string[];
+};
+
+type BriefingChargePatch = {
+  id: string;
+  nextChargeCheckAt: string | null;
+  summary: {
+    costMicrodollars: number;
+    chargeStatus: 'pending' | 'settled';
+    chargeAccounting: ReturnType<typeof chargeAccounting>;
+  };
+};
+
+const chargeKey = (kiloUserId: string, organizationId: string | null, generationId: string) =>
+  JSON.stringify([kiloUserId, organizationId, generationId]);
+
+function briefingChargePatch(
+  row: BriefingChargeRow,
+  accounting: ReturnType<typeof chargeAccounting>,
+  usageFor: (generationId: string) => BriefingChargeUsage | undefined,
+  now: number
+): BriefingChargePatch | null {
+  const rowCharges = new Map<string, BriefingChargeUsage>();
+  for (const generation of accounting.generations) {
+    const charge = usageFor(generation.id);
+    if (charge) rowCharges.set(generation.id, charge);
+  }
   const total =
     accounting.baselineCostMicrodollars +
-    charges.reduce((cost, charge) => cost + Number(charge.cost), 0);
+    Array.from(rowCharges.values()).reduce((cost, charge) => cost + charge.cost, 0);
   // A receipt names its delivery outcome: the ledger row is authoritative once it
   // exists, while a queued delivery can still arrive until the queue's retention
   // window closes. Only receipts without that marker use the request deadline.
-  const now = Date.now();
   const settlements = accounting.generations.map(generation => {
-    const charge = chargesByGeneration.get(generation.id);
+    const charge = rowCharges.get(generation.id);
     if (generation.usageId !== null && charge?.usageIds.includes(generation.usageId) === true)
       return 'settled' as const;
     const final = charge === undefined ? ('unreachable' as const) : ('repaired' as const);
@@ -543,53 +549,148 @@ async function reconcileLockedBriefingCharge(
   );
   const awaitingRows = settlements.includes('waiting');
   const chargeStatus = settled ? 'settled' : 'pending';
-  const summary = briefingSummarySchema.parse(row.summary);
+  const summary = briefingSummarySchema.safeParse(row.summary);
+  if (!summary.success) return null;
   if (
     settled &&
     row.summary.chargeStatus === 'settled' &&
-    summary.chargeStatus === 'settled' &&
+    summary.data.chargeStatus === 'settled' &&
     z.number().nonnegative().catch(-1).parse(row.summary.costMicrodollars) === total &&
     row.next_charge_check_at === null
   )
-    return row;
-  const [updated] = await tx
-    .update(agent_briefing_snapshots)
-    .set({
-      next_charge_check_at: awaitingRows ? new Date(now + 60_000).toISOString() : null,
-      summary: sql`${agent_briefing_snapshots.summary} || ${JSON.stringify({ costMicrodollars: total, chargeStatus, chargeAccounting: accounting })}::jsonb`,
-    })
-    .where(eq(agent_briefing_snapshots.id, row.id))
-    .returning();
-  return updated ?? row;
+    return null;
+  return {
+    id: row.id,
+    nextChargeCheckAt: awaitingRows ? new Date(now + 60_000).toISOString() : null,
+    summary: { costMicrodollars: total, chargeStatus, chargeAccounting: accounting },
+  };
 }
 
-export async function reconcileBriefingCharge(row: BriefingReportRow): Promise<BriefingReportRow> {
-  return db.transaction(async tx => {
-    const [current] = await tx
-      .select()
-      .from(agent_briefing_snapshots)
-      .where(
-        and(
-          eq(agent_briefing_snapshots.id, row.id),
-          eq(agent_briefing_snapshots.kilo_user_id, row.kilo_user_id)
-        )
+export const BRIEFING_CHARGE_BATCH_SIZE = 50;
+
+async function reconcileBriefingChargeChunk(
+  tx: BriefingTransaction,
+  ids: readonly string[],
+  dueBeforeIso: string
+): Promise<number> {
+  const rows = await tx
+    .select({
+      id: agent_briefing_snapshots.id,
+      kilo_user_id: agent_briefing_snapshots.kilo_user_id,
+      organization_id: agent_briefing_snapshots.organization_id,
+      summary: agent_briefing_snapshots.summary,
+      generation_id: agent_briefing_snapshots.generation_id,
+      generation_deadline_at: agent_briefing_snapshots.generation_deadline_at,
+      next_charge_check_at: agent_briefing_snapshots.next_charge_check_at,
+    })
+    .from(agent_briefing_snapshots)
+    .where(
+      and(
+        inArray(agent_briefing_snapshots.id, [...ids]),
+        lte(agent_briefing_snapshots.next_charge_check_at, dueBeforeIso)
       )
-      .for('update');
-    return current ? reconcileLockedBriefingCharge(tx, current) : row;
-  });
+    )
+    .orderBy(asc(agent_briefing_snapshots.id))
+    .for('update', { skipLocked: true });
+  if (rows.length === 0) return 0;
+  const prepared: Array<{
+    row: BriefingChargeRow;
+    accounting: ReturnType<typeof chargeAccounting>;
+  }> = [];
+  const unreadableIds: string[] = [];
+  for (const row of rows) {
+    const accounting = briefingChargeAccountingSchema.safeParse(chargeAccountingCandidate(row));
+    if (!accounting.success || !briefingSummarySchema.safeParse(row.summary).success) {
+      unreadableIds.push(row.id);
+      continue;
+    }
+    prepared.push({ row, accounting: accounting.data });
+  }
+  if (unreadableIds.length > 0) {
+    await tx
+      .update(agent_briefing_snapshots)
+      .set({ next_charge_check_at: null })
+      .where(inArray(agent_briefing_snapshots.id, unreadableIds));
+  }
+  const active = prepared.filter(item => item.accounting.generations.length > 0);
+  const chargesByKey = new Map<string, BriefingChargeUsage>();
+  if (active.length > 0) {
+    const generationIds = Array.from(
+      new Set(active.flatMap(({ accounting }) => accounting.generations.map(g => g.id)))
+    );
+    // User/org scoping is enforced by the chargeKey lookup below, keeping session_id as the sole SQL predicate so PostgreSQL always drives from idx_microdollar_usage_metadata_session_id instead of scanning a user's full microdollar_usage history.
+    const charges = await tx
+      .select({
+        userId: microdollar_usage.kilo_user_id,
+        organizationId: microdollar_usage.organization_id,
+        generationId: microdollar_usage_metadata.session_id,
+        cost: sql<number>`coalesce(sum(${microdollar_usage.cost}), 0)::float8`,
+        usageIds: sql<string[]>`array_agg(${microdollar_usage.id}::text)`,
+      })
+      .from(microdollar_usage)
+      .innerJoin(
+        microdollar_usage_metadata,
+        eq(microdollar_usage_metadata.id, microdollar_usage.id)
+      )
+      .where(
+        sql`${microdollar_usage_metadata.session_id} = ANY(${sql.param(generationIds)}::text[])`
+      )
+      .groupBy(
+        microdollar_usage.kilo_user_id,
+        microdollar_usage.organization_id,
+        microdollar_usage_metadata.session_id
+      );
+    for (const charge of charges) {
+      if (charge.generationId === null) continue;
+      chargesByKey.set(chargeKey(charge.userId, charge.organizationId, charge.generationId), {
+        cost: Number(charge.cost),
+        usageIds: charge.usageIds,
+      });
+    }
+  }
+  const patches: BriefingChargePatch[] = [];
+  for (const { row, accounting } of active) {
+    const patch = briefingChargePatch(
+      row,
+      accounting,
+      generationId =>
+        chargesByKey.get(chargeKey(row.kilo_user_id, row.organization_id, generationId)),
+      Date.now()
+    );
+    if (patch) patches.push(patch);
+  }
+  if (patches.length > 0) {
+    await tx.execute(sql`
+      UPDATE ${agent_briefing_snapshots} AS snapshot
+      SET next_charge_check_at = patch.next_charge_check_at,
+          summary = snapshot.summary || patch.summary::jsonb
+      FROM unnest(
+        ${sql.param(patches.map(patch => patch.id))}::uuid[],
+        ${sql.param(patches.map(patch => patch.nextChargeCheckAt))}::timestamptz[],
+        ${sql.param(patches.map(patch => JSON.stringify(patch.summary)))}::text[]
+      ) AS patch(id, next_charge_check_at, summary)
+      WHERE snapshot.id = patch.id
+    `);
+  }
+  return patches.length;
 }
-/** The context settings the authorization match reads, as live settings report them. */
-type BriefingContextSetting = {
-  enabled: boolean;
-  model: string;
-  maxSpendMicrodollars: number;
-  maxDurationSeconds: number;
-};
+
+export async function reconcileBriefingCharges(
+  ids: readonly string[],
+  dueBeforeIso: string
+): Promise<number> {
+  let updated = 0;
+  for (let offset = 0; offset < ids.length; offset += BRIEFING_CHARGE_BATCH_SIZE) {
+    const chunk = ids.slice(offset, offset + BRIEFING_CHARGE_BATCH_SIZE);
+    updated += await db.transaction(tx => reconcileBriefingChargeChunk(tx, chunk, dueBeforeIso));
+  }
+  return updated;
+}
 
 const briefingAuthorizationSchema = z.object({
   model: z.string(),
   maxSpendMicrodollars: z.number().positive(),
-  maxDurationSeconds: z.number().int().min(1).max(600),
+  maxDurationSeconds: briefingMaxDurationSecondsSchema,
 });
 
 /**
@@ -719,19 +820,25 @@ type BriefingEligibility = {
  * with the code each check reports.
  */
 async function assertBriefingEligible(row: BriefingReportRow): Promise<BriefingEligibility> {
-  const { facts } = await assertBriefingSourcesAccessible(row);
+  const contexts = await briefingContexts(row.kilo_user_id);
+  const [sourcesResult, settingsResult, userResult] = await Promise.allSettled([
+    assertBriefingSourcesAccessible(row, { contexts }),
+    briefingContextSettings(row.kilo_user_id, row.organization_id, { contexts }),
+    db.select().from(kilocode_users).where(eq(kilocode_users.id, row.kilo_user_id)),
+  ]);
+  if (sourcesResult.status === 'rejected') throw sourcesResult.reason;
+  const { facts } = sourcesResult.value;
   if (!briefingHasActivity(facts.scorecard)) throw new Error('permission_unavailable');
-  const setting = await briefingContextSettings(row.kilo_user_id, row.organization_id);
+  if (settingsResult.status === 'rejected') throw settingsResult.reason;
+  const setting = settingsResult.value;
   const authorization = briefingAuthorizationSchema.parse(row.summary.authorization);
   if (!briefingAuthorizationMatches(setting, authorization))
     throw new Error('permission_unavailable');
   // A window closed (or a duration the remaining window cannot hold) before any
   // model request records no admission, and maps to no provider time limit below.
   if (Date.now() >= Date.parse(row.morning_end_at)) throw new Error('not_admitted');
-  const [user] = await db
-    .select()
-    .from(kilocode_users)
-    .where(eq(kilocode_users.id, row.kilo_user_id));
+  if (userResult.status === 'rejected') throw userResult.reason;
+  const [user] = userResult.value;
   if (!user) throw new Error('permission_unavailable');
   return { facts, authorization, user };
 }
@@ -886,8 +993,10 @@ export async function runBriefingSummary(reportId: string): Promise<void> {
         .set({
           generation_id: generationId,
           generation_started_at: startedAt,
-          generation_deadline_at: new Date(Date.now() + 600_000).toISOString(),
-          job_due_at: new Date(Date.now() + 600_000).toISOString(),
+          generation_deadline_at: new Date(
+            Date.now() + BRIEFING_MAX_DURATION_SECONDS * 1000
+          ).toISOString(),
+          job_due_at: new Date(Date.now() + BRIEFING_MAX_DURATION_SECONDS * 1000).toISOString(),
           summary: sql`${agent_briefing_snapshots.summary} || ${JSON.stringify({ status: 'running', startedAt })}::jsonb`,
         })
         .where(
@@ -906,11 +1015,15 @@ export async function runBriefingSummary(reportId: string): Promise<void> {
       // a generation with stale authorization, so the stored authorization and the
       // live settings are required to match again after the slot is held, with the
       // codes these checks report before the claim.
-      const setting = await briefingContextSettings(row.kilo_user_id, row.organization_id);
-      const liveAuthorization = briefingAuthorizationSchema.parse(row.summary.authorization);
-      if (!briefingAuthorizationMatches(setting, liveAuthorization))
+      const contexts = await briefingContexts(row.kilo_user_id);
+      const [settingsResult, sourcesResult] = await Promise.allSettled([
+        briefingContextSettings(row.kilo_user_id, row.organization_id, { contexts }),
+        assertBriefingSourcesAccessible(row, { contexts, facts }),
+      ]);
+      if (settingsResult.status === 'rejected') throw settingsResult.reason;
+      if (!briefingAuthorizationMatches(settingsResult.value, authorization))
         throw new Error('permission_unavailable');
-      await assertBriefingSourcesAccessible(row);
+      if (sourcesResult.status === 'rejected') throw sourcesResult.reason;
     } catch (error) {
       const code = briefingAdmissionCode(error);
       if (CODE_DESCRIBES_ROW[code]) {
@@ -987,7 +1100,7 @@ export async function runBriefingSummary(reportId: string): Promise<void> {
         deadlineMs,
         () => generationBilled(row.id, generationId)
       );
-      await assertBriefingSourcesAccessible(row);
+      await assertBriefingSourcesAccessible(row, { facts });
       const finishedAt = new Date().toISOString();
       await db
         .update(agent_briefing_snapshots)

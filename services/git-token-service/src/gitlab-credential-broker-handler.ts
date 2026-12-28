@@ -1,6 +1,5 @@
-import { z } from 'zod';
 import type { SecretsExecutionContext } from '@kilocode/secrets-client';
-import { GitLabCredentialBroker } from './gitlab-credential-broker.js';
+import type { GitLabCredentialBrokerRequest } from '@kilocode/worker-utils/gitlab-credential';
 import { GitLabCredentialCrypto } from './gitlab-credential-crypto.js';
 import {
   GitLabCredentialService,
@@ -9,57 +8,51 @@ import {
 import { DrizzleGitLabCredentialStore } from './gitlab-credential-store.js';
 import { GitLabOAuthCredentialRefresher } from './gitlab-oauth-credential-refresher.js';
 
-export const GitLabCredentialBrokerRequestSchema = z.discriminatedUnion('credential', [
-  z
-    .object({
-      credential: z.literal('integration'),
-      integrationId: z.uuid(),
-    })
-    .strict(),
-  z
-    .object({
-      credential: z.literal('project-exact'),
-      integrationId: z.uuid(),
-      projectId: z.string().regex(/^[1-9][0-9]*$/),
-    })
-    .strict(),
-]);
-
-export type GitLabCredentialBrokerRequest = z.infer<typeof GitLabCredentialBrokerRequestSchema>;
+export { GitLabCredentialBrokerRequestSchema } from '@kilocode/worker-utils/gitlab-credential';
+export type { GitLabCredentialBrokerRequest };
 
 export function createGitLabCredentialService(
   env: CloudflareEnv,
   ctx?: SecretsExecutionContext
 ): GitLabCredentialService {
-  const crypto = new GitLabCredentialCrypto(env, ctx);
+  const crypto = new GitLabCredentialCrypto(env);
   const refresher = new GitLabOAuthCredentialRefresher(env, { crypto }, ctx);
   return new GitLabCredentialService(new DrizzleGitLabCredentialStore(env), crypto, refresher);
-}
-
-export function createGitLabCredentialBroker(
-  env: CloudflareEnv,
-  ctx?: SecretsExecutionContext
-): GitLabCredentialBroker {
-  const credentialService = createGitLabCredentialService(env, ctx);
-  return new GitLabCredentialBroker({
-    getEncryptedCredential: (actor, selector) => credentialService.getCredential(actor, selector),
-    hasProjectCredentialCandidates: (actor, integrationId) =>
-      credentialService.hasProjectCredentialCandidates(actor, integrationId),
-  });
 }
 
 export async function handleGitLabCredentialBrokerRequest(
   env: CloudflareEnv,
   actor: GitLabCredentialActor,
   selector: GitLabCredentialBrokerRequest,
-  ctx?: SecretsExecutionContext
+  ctx?: SecretsExecutionContext,
+  workflowGrantId?: string,
+  options: { includeIdentity?: boolean; unenrolledFallback?: boolean } = {}
 ) {
-  const result = await createGitLabCredentialBroker(env, ctx).resolveCredential(actor, selector);
+  const { includeIdentity = false, unenrolledFallback = false } = options;
+  const nonUtsProjectExact =
+    workflowGrantId === undefined && selector.credential === 'project-exact';
+  const result = await createGitLabCredentialService(env, ctx).getCredential(
+    actor,
+    selector,
+    workflowGrantId,
+    {
+      // A non-UTS project-exact read stays inside the pre-enrollment fallback, or the short
+      // rollout enrollment lane for an older Web release; the service applies the matching
+      // release fence either way.
+      unenrolledFallback: unenrolledFallback || nonUtsProjectExact,
+      ...(nonUtsProjectExact && !unenrolledFallback ? { enrollmentRead: true } : {}),
+    }
+  );
   if (result.status !== 'available') return result;
   return {
     status: 'available',
     token: result.token,
     instanceUrl: result.instanceUrl,
     glabIsOAuth2: result.glabIsOAuth2,
+    // A rolling deploy: an older Web validates this body with a strict schema that has no
+    // identity fields, so they are only sent when the caller negotiates them.
+    ...(result.source.type === 'project' && includeIdentity
+      ? { credentialId: result.credentialId, credentialVersion: result.credentialVersion }
+      : {}),
   } as const;
 }

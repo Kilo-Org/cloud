@@ -16,7 +16,7 @@
  * credential is ever emitted.
  */
 import { tokenize } from './search';
-import { JsonRpcFailure } from './types';
+import { JSON_RPC_ERROR_CODES, JsonRpcFailure } from './types';
 
 const POSTHOG_CAPTURE_URL = 'https://us.i.posthog.com/i/v0/e/';
 const POSTHOG_TIMEOUT_MS = 5_000;
@@ -70,6 +70,7 @@ export type SessionStartedInput = {
   identity: AnalyticsIdentity | null;
   protocolVersion?: string;
   clientName?: string;
+  sessionHash?: string;
 };
 
 export type ToolCalledInput = {
@@ -79,6 +80,9 @@ export type ToolCalledInput = {
   success: boolean;
   errorClass: string;
   latencyMs: number;
+  truncated?: boolean;
+  schemaLocations?: string[];
+  sessionHash?: string;
 };
 
 export type SearchPerformedInput = {
@@ -88,12 +92,17 @@ export type SearchPerformedInput = {
   queryTokenCount: number;
   queryCharBucket: QueryCharBucket;
   limit: number;
+  topPaths?: string[];
+  usedSemantic?: boolean;
+  sessionHash?: string;
 };
 
 export type CallRejectedInput = {
   identity: AnalyticsIdentity | null;
   reason: CallRejectedReason;
   path?: string;
+  schemaLocations?: string[];
+  sessionHash?: string;
 };
 
 export type OAuthSignInPhase = 'started' | 'succeeded' | 'failed';
@@ -146,11 +155,66 @@ export type OAuthSignInInput = {
   unverifiedTokenUserId?: string;
 };
 
+const SCHEMA_LOCATION_PATTERN = /^#[A-Za-z0-9/_~.-]{0,127}$/;
+const MAX_TELEMETRY_SCHEMA_LOCATIONS = 5;
+const SESSION_HASH_HEX_LENGTH = 16;
+const SESSION_HASH_DOMAIN = 'kilo-mcp-session-v1:';
+
+function sanitizeSchemaLocations(locations: string[] | undefined): string[] | undefined {
+  if (!locations || locations.length === 0) return undefined;
+  const safe: string[] = [];
+  for (const location of locations) {
+    if (!SCHEMA_LOCATION_PATTERN.test(location) || safe.includes(location)) continue;
+    safe.push(location);
+    if (safe.length >= MAX_TELEMETRY_SCHEMA_LOCATIONS) break;
+  }
+  return safe.length > 0 ? safe : undefined;
+}
+
+/**
+ * Derive a non-reversible, domain-separated 64-bit hex correlation hash from a
+ * raw MCP session identifier so multi-step retry loops can be grouped without
+ * logging raw session tokens or headers.
+ */
+export async function hashSessionId(raw: string | null | undefined): Promise<string | undefined> {
+  if (typeof raw !== 'string') return undefined;
+  const trimmed = raw.trim();
+  if (trimmed.length === 0) return undefined;
+  try {
+    const digest = await crypto.subtle.digest(
+      'SHA-256',
+      new TextEncoder().encode(`${SESSION_HASH_DOMAIN}${trimmed}`)
+    );
+    const bytes = new Uint8Array(digest);
+    let hex = '';
+    for (let i = 0; i < SESSION_HASH_HEX_LENGTH / 2; i += 1) {
+      hex += bytes[i].toString(16).padStart(2, '0');
+    }
+    return hex;
+  } catch {
+    return undefined;
+  }
+}
+
+/**
+ * Extract allowlisted static JSON Schema keyword locations from a failed call's
+ * `JsonRpcFailure.data.schemaLocations`, enforcing the privacy pattern here so
+ * arbitrary caller text can never reach telemetry.
+ */
+export function extractSchemaLocationsFromError(error: unknown): string[] | undefined {
+  if (!(error instanceof JsonRpcFailure)) return undefined;
+  const raw = error.data?.['schemaLocations'];
+  if (!Array.isArray(raw)) return undefined;
+  const strings = raw.filter((item): item is string => typeof item === 'string');
+  return sanitizeSchemaLocations(strings);
+}
+
 /** `kilo_mcp_session_started`. */
 export function sessionStartedEvent(input: SessionStartedInput): McpAnalyticsEvent {
   const properties: Record<string, unknown> = {};
   if (input.protocolVersion !== undefined) properties['protocolVersion'] = input.protocolVersion;
   if (input.clientName !== undefined) properties['clientName'] = input.clientName;
+  if (input.sessionHash !== undefined) properties['sessionHash'] = input.sessionHash;
   return { event: 'kilo_mcp_session_started', identity: input.identity, properties };
 }
 
@@ -163,21 +227,29 @@ export function toolCalledEvent(input: ToolCalledInput): McpAnalyticsEvent {
     latencyMs: input.latencyMs,
   };
   if (input.path !== undefined) properties['path'] = input.path;
+  if (input.truncated !== undefined) properties['truncated'] = input.truncated;
+  const safeLocations = sanitizeSchemaLocations(input.schemaLocations);
+  if (safeLocations !== undefined) properties['schemaLocations'] = safeLocations;
+  if (input.sessionHash !== undefined) properties['sessionHash'] = input.sessionHash;
   return { event: 'kilo_mcp_tool_called', identity: input.identity, properties };
 }
 
 /** `kilo_mcp_search_performed`. */
 export function searchPerformedEvent(input: SearchPerformedInput): McpAnalyticsEvent {
+  const properties: Record<string, unknown> = {
+    hitCount: input.hitCount,
+    empty: input.empty,
+    queryTokenCount: input.queryTokenCount,
+    queryCharBucket: input.queryCharBucket,
+    limit: input.limit,
+  };
+  if (input.topPaths !== undefined) properties['topPaths'] = input.topPaths;
+  if (input.usedSemantic !== undefined) properties['usedSemantic'] = input.usedSemantic;
+  if (input.sessionHash !== undefined) properties['sessionHash'] = input.sessionHash;
   return {
     event: 'kilo_mcp_search_performed',
     identity: input.identity,
-    properties: {
-      hitCount: input.hitCount,
-      empty: input.empty,
-      queryTokenCount: input.queryTokenCount,
-      queryCharBucket: input.queryCharBucket,
-      limit: input.limit,
-    },
+    properties,
   };
 }
 
@@ -185,6 +257,9 @@ export function searchPerformedEvent(input: SearchPerformedInput): McpAnalyticsE
 export function callRejectedEvent(input: CallRejectedInput): McpAnalyticsEvent {
   const properties: Record<string, unknown> = { reason: input.reason };
   if (input.path !== undefined) properties['path'] = input.path;
+  const safeLocations = sanitizeSchemaLocations(input.schemaLocations);
+  if (safeLocations !== undefined) properties['schemaLocations'] = safeLocations;
+  if (input.sessionHash !== undefined) properties['sessionHash'] = input.sessionHash;
   return { event: 'kilo_mcp_call_rejected', identity: input.identity, properties };
 }
 
@@ -265,8 +340,59 @@ export function queryShape(query: string): QueryShape {
   return { queryTokenCount, queryCharBucket };
 }
 
-const INVALID_PARAMS = -32602;
-const INTERNAL_ERROR = -32000;
+const ANALYTICS_EVENT_NAMES = new Set([
+  'kilo_mcp_session_started',
+  'kilo_mcp_tool_called',
+  'kilo_mcp_search_performed',
+  'kilo_mcp_call_rejected',
+  'kilo_mcp_oauth_sign_in_started',
+  'kilo_mcp_oauth_sign_in_succeeded',
+  'kilo_mcp_oauth_sign_in_failed',
+]);
+
+type DeliveryFailureReason = 'http_error' | 'timeout' | 'network_error';
+
+/**
+ * Emit one bounded, structured delivery-failure line. Only the allowlisted
+ * event name, a closed reason, and a bounded HTTP status are included; the API
+ * key, payload, headers, response body, and raw error text never are.
+ */
+function logDeliveryFailure(
+  log: (line: string) => void,
+  event: string,
+  reason: DeliveryFailureReason,
+  httpStatus?: number
+): void {
+  try {
+    const detail: { event: string; reason: DeliveryFailureReason; status?: number } = {
+      event: ANALYTICS_EVENT_NAMES.has(event) ? event : 'unknown',
+      reason,
+    };
+    if (
+      reason === 'http_error' &&
+      typeof httpStatus === 'number' &&
+      Number.isInteger(httpStatus) &&
+      httpStatus >= 100 &&
+      httpStatus <= 599
+    ) {
+      detail.status = httpStatus;
+    }
+    log(`[kilo-mcp] analytics delivery_failed ${JSON.stringify(detail)}`);
+  } catch {
+    // Logging is best-effort and must never surface to the caller.
+  }
+}
+
+function deliveryFailureReason(error: unknown): DeliveryFailureReason {
+  const name =
+    typeof error === 'object' && error !== null && 'name' in error
+      ? (error as { name?: unknown }).name
+      : undefined;
+  return name === 'TimeoutError' || name === 'AbortError' ? 'timeout' : 'network_error';
+}
+
+const INVALID_PARAMS = JSON_RPC_ERROR_CODES.INVALID_PARAMS;
+const INTERNAL_ERROR = JSON_RPC_ERROR_CODES.INTERNAL_ERROR;
 
 /**
  * Classify a tool failure into an allowlisted error class. Message content is
@@ -326,9 +452,14 @@ export type McpAnalytics = {
 /**
  * POST one capture with a 5s timeout and consume the body. The fetch runs
  * inside an async function with a local try/catch so a `fetchImpl` that throws
- * synchronously, rejects, or times out can never surface.
+ * synchronously, rejects, or times out can never surface. Non-2xx responses,
+ * timeouts, and transport failures emit one bounded delivery-failure line.
  */
-async function sendCapture(payload: CapturePayload, fetchImpl: typeof fetch): Promise<void> {
+async function sendCapture(
+  payload: CapturePayload,
+  fetchImpl: typeof fetch,
+  log: (line: string) => void
+): Promise<void> {
   try {
     const response = await fetchImpl(POSTHOG_CAPTURE_URL, {
       method: 'POST',
@@ -338,8 +469,12 @@ async function sendCapture(payload: CapturePayload, fetchImpl: typeof fetch): Pr
     });
     // Consume the body so the Worker does not warn about a leaked response.
     await response.text().catch(() => '');
-  } catch {
+    if (!response.ok) {
+      logDeliveryFailure(log, payload.event, 'http_error', response.status);
+    }
+  } catch (error) {
     // Best-effort: a failed capture must never surface to the caller.
+    logDeliveryFailure(log, payload.event, deliveryFailureReason(error));
   }
 }
 
@@ -358,7 +493,9 @@ export function createMcpAnalytics(deps: McpAnalyticsDeps): McpAnalytics {
       log(`[kilo-mcp] analytics ${event.event} ${serialized}`);
       const apiKey = deps.env.NEXT_PUBLIC_POSTHOG_KEY;
       if (!apiKey) return;
-      const promise = sendCapture(buildCapturePayload(event, apiKey), fetchImpl).catch(() => {});
+      const promise = sendCapture(buildCapturePayload(event, apiKey), fetchImpl, log).catch(
+        () => {}
+      );
       if (deps.ctx) deps.ctx.waitUntil(promise);
       else void promise;
     } catch {

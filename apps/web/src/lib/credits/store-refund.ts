@@ -1,5 +1,6 @@
 import { NotificationTypeV2 } from '@apple/app-store-server-library';
 import { and, desc, eq, or, sql } from 'drizzle-orm';
+import type { SQL } from 'drizzle-orm';
 
 import { credit_transactions, kilocode_users, kilo_pass_store_events } from '@kilocode/db/schema';
 import type { db, DrizzleTransaction } from '@kilocode/web-shared/lib/drizzle';
@@ -9,6 +10,10 @@ import {
   restoreCreditRefund,
 } from '@kilocode/web-shared/lib/creditAdjustments';
 
+import {
+  storeCreditRefundCategory,
+  storeCreditRefundReversalCategory,
+} from './store-credit-contract';
 import { storeCreditPaymentId } from './store-products';
 
 export type StoreCreditReversalResult = {
@@ -22,15 +27,6 @@ export type StoreCreditRestorationResult = {
   creditTransactionId: string | null;
   amountMicrodollars: number;
 };
-
-/**
- * The backend contract string for a completion of a store transaction the
- * store has already refunded. Kilo refused to grant the pack, so the client
- * must not treat the purchase as completed; the mobile error mapping matches
- * this exact message.
- */
-export const STORE_PURCHASE_REFUNDED_MESSAGE =
-  'This store purchase has been refunded, so Kilo cannot credit it.';
 
 export type StoreCreditRefundEvent = {
   eventId: string;
@@ -84,6 +80,46 @@ const storeEventOrderKeyMs = sql<number>`COALESCE(
 
 type ProcessedStoreRefundDelivery = StoreCreditRefundEvent & { orderKeyMs: number };
 
+function storeEventNotificationTypeSql() {
+  return sql`(${kilo_pass_store_events.payload_json}->>'notificationType')`;
+}
+
+function storeEventTypeListSql(types: readonly string[]) {
+  return sql`(${sql.join(
+    types.map(type => sql`${type}`),
+    sql`, `
+  )})`;
+}
+
+function storeRefundEventLookup(params: {
+  paymentProvider: KiloPassPaymentProvider;
+  providerTransactionIds: string[];
+}) {
+  const refundTypes = STORE_REFUND_NOTIFICATION_TYPES[params.paymentProvider];
+  const reversedTypes = STORE_REFUND_REVERSED_NOTIFICATION_TYPES[params.paymentProvider];
+  const keys = [...new Set(params.providerTransactionIds)].sort();
+  if (refundTypes.length === 0 || keys.length === 0) return null;
+  const notificationType = storeEventNotificationTypeSql();
+  const allTypes = [...refundTypes, ...reversedTypes];
+  const refundTypeFilter = sql`${notificationType} IN ${storeEventTypeListSql(refundTypes)}`;
+  const keyFilter = keys.flatMap(key => [
+    eq(kilo_pass_store_events.provider_transaction_id, key),
+    // Only Play keys a purchase by a token; an App Store `provider_subscription_id`
+    // is the original transaction id of a subscription, never a credit pack.
+    ...(params.paymentProvider === KiloPassPaymentProvider.GooglePlay
+      ? [eq(kilo_pass_store_events.provider_subscription_id, key)]
+      : []),
+  ]);
+  const match = and(
+    eq(kilo_pass_store_events.payment_provider, params.paymentProvider),
+    sql`${kilo_pass_store_events.processed_at} IS NOT NULL`,
+    sql`${notificationType} IN ${storeEventTypeListSql(allTypes)}`,
+    keyFilter.length === 1 ? keyFilter[0] : or(...keyFilter)
+  );
+  if (!match) return null;
+  return { notificationType, refundTypes, refundTypeFilter, match };
+}
+
 /**
  * The refund or reinstatement delivery the store sent last for a store credit
  * pack, or null when the store never sent one. A refund and a reversal signed
@@ -99,26 +135,8 @@ async function findLatestProcessedStoreRefundDelivery(
   dbOrTx: DrizzleTransaction | typeof db,
   params: { paymentProvider: KiloPassPaymentProvider; providerTransactionIds: string[] }
 ): Promise<ProcessedStoreRefundDelivery | null> {
-  const refundTypes = STORE_REFUND_NOTIFICATION_TYPES[params.paymentProvider];
-  const reversedTypes = STORE_REFUND_REVERSED_NOTIFICATION_TYPES[params.paymentProvider];
-  const keys = [...new Set(params.providerTransactionIds)].sort();
-  if (refundTypes.length === 0 || keys.length === 0) return null;
-
-  const notificationType = sql`(${kilo_pass_store_events.payload_json}->>'notificationType')`;
-  const typeList = (types: readonly string[]) =>
-    sql`(${sql.join(
-      types.map(type => sql`${type}`),
-      sql`, `
-    )})`;
-  const refundTypeFilter = sql`${notificationType} IN ${typeList(refundTypes)}`;
-  const keyFilter = keys.flatMap(key => [
-    eq(kilo_pass_store_events.provider_transaction_id, key),
-    // Only Play keys a purchase by a token; an App Store `provider_subscription_id`
-    // is the original transaction id of a subscription, never a credit pack.
-    ...(params.paymentProvider === KiloPassPaymentProvider.GooglePlay
-      ? [eq(kilo_pass_store_events.provider_subscription_id, key)]
-      : []),
-  ]);
+  const lookup = storeRefundEventLookup(params);
+  if (!lookup) return null;
 
   const events = await dbOrTx
     .select({
@@ -129,18 +147,36 @@ async function findLatestProcessedStoreRefundDelivery(
       orderKeyMs: storeEventOrderKeyMs,
     })
     .from(kilo_pass_store_events)
-    .where(
-      and(
-        eq(kilo_pass_store_events.payment_provider, params.paymentProvider),
-        sql`${kilo_pass_store_events.processed_at} IS NOT NULL`,
-        sql`${notificationType} IN ${typeList([...refundTypes, ...reversedTypes])}`,
-        keyFilter.length === 1 ? keyFilter[0] : or(...keyFilter)
-      )
-    )
-    .orderBy(desc(storeEventOrderKeyMs), sql`${refundTypeFilter} DESC`)
+    .where(lookup.match)
+    .orderBy(desc(storeEventOrderKeyMs), sql`${lookup.refundTypeFilter} DESC`)
     .limit(1);
 
   return events[0] ?? null;
+}
+
+/**
+ * A SQL predicate for whether a store credit pack has an effective refund
+ * event: the last processed refund or reinstatement the store sent for it is a
+ * refund. Shares the notification types, chronology and provider key matching
+ * with findEffectiveStoreCreditRefundEvent.
+ */
+export function hasEffectiveStoreCreditRefundEventSql(params: {
+  paymentProvider: KiloPassPaymentProvider;
+  providerTransactionIds: string[];
+}): SQL {
+  const lookup = storeRefundEventLookup(params);
+  if (!lookup) return sql`FALSE`;
+  return sql`EXISTS (
+    SELECT 1
+    FROM (
+      SELECT ${lookup.notificationType} AS notification_type
+      FROM ${kilo_pass_store_events}
+      WHERE ${lookup.match}
+      ORDER BY ${storeEventOrderKeyMs} DESC, (${lookup.refundTypeFilter}) DESC
+      LIMIT 1
+    ) AS latest
+    WHERE latest.notification_type IN ${storeEventTypeListSql(lookup.refundTypes)}
+  )`;
 }
 
 /**
@@ -224,31 +260,6 @@ function creditPackRestorationDescription(provider: KiloPassPaymentProvider): st
   return provider === KiloPassPaymentProvider.AppStore
     ? 'App Store credit pack refund restoration'
     : 'Google Play credit pack refund restoration';
-}
-
-/**
- * The uniqueness key of a refund clawback on a store credit pack, scoped to the
- * purchase (`<provider>:<providerTransactionId>`), since one pack is one
- * purchase. A purchase the store refunds, reverses, and refunds again gets one
- * clawback per refund cycle, numbered from the first.
- */
-function storeCreditRefundCategory(params: {
-  paymentProvider: KiloPassPaymentProvider;
-  providerTransactionId: string;
-  cycle: number;
-}): string {
-  const base = `store-credit-refund:${params.paymentProvider}:${params.providerTransactionId}`;
-  return params.cycle <= 1 ? base : `${base}:${params.cycle}`;
-}
-
-/** The mirror key of the compensating grant that reinstates such a clawback. */
-function storeCreditRefundReversalCategory(params: {
-  paymentProvider: KiloPassPaymentProvider;
-  providerTransactionId: string;
-  cycle: number;
-}): string {
-  const base = `store-credit-refund-reversal:${params.paymentProvider}:${params.providerTransactionId}`;
-  return params.cycle <= 1 ? base : `${base}:${params.cycle}`;
 }
 
 type StoreCreditRefundCycle = {

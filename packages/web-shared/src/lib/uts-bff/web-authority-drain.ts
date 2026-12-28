@@ -1,33 +1,36 @@
 import 'server-only';
 import { randomUUID } from 'node:crypto';
-import { and, eq, gt, sql, type SQL } from 'drizzle-orm';
+import { and, eq, inArray, sql, type SQL } from 'drizzle-orm';
 import { uts_web_authority_outbox, uts_web_authority_versions } from '@kilocode/db/schema';
 import {
   AuthorityAnswerSchema,
   OperationActorSchema,
   SourceVersionSchema,
-  SsoOrganizationSyncRequestSchema,
   SubjectOperationAnswerSchema,
   SubjectSchema,
   UTS_AUTHORITY_PATH_PREFIX,
   UTS_AUTHORITY_SCOPE,
-  UTS_ENDPOINTS,
-  UTS_INTERNAL_AUDIENCE,
   UTS_SUBJECT_OPERATIONS,
   UTS_SUBJECT_OPERATIONS_PATH_PREFIX,
   UTS_UNCONFIRMED_MAILBOX_PATH,
 } from '@kilocode/uts-contracts';
 import { db } from '@kilocode/web-shared/lib/drizzle';
-import { stsServiceToken } from '@kilocode/web-shared/lib/sts-service-tokens';
+import { readBoundedAuthorityJson, webAuthorityTransportConfig } from './web-authority-transport';
+import { webAccountCopyEnabled } from './account-import-config';
 import {
   isSubjectOperation,
   webAuthorityEnabled,
   webAuthorityPayloads,
-  ssoAuthorityIntentSchema,
-} from './web-authority-outbox';
+} from './web-authority-events';
 import { z } from 'zod';
 
-const batchSize = 16;
+export const WEB_AUTHORITY_BATCH_SIZE = 16;
+/** Due rows sampled when the cron drain has no explicit operation targets. */
+const CANDIDATE_WINDOW_SIZE = WEB_AUTHORITY_BATCH_SIZE * 8;
+/** Bounded keyset retries when a full sampled window yields no claimable row. */
+const MAX_CANDIDATE_WINDOWS = 4;
+/** Ceiling for any one durable retry delay, upstream-supplied or computed. */
+const MAX_RETRY_DELAY_SECONDS = 3600;
 const claimedRow = z.object({
   operation_id: z.uuid(),
   subject: z.string(),
@@ -43,19 +46,23 @@ type Delivery =
   | {
       state: 'retry';
       retryAfter?: number;
-      confirmedSsoDomainConflict?: true;
       confirmedMailboxConflict?: true;
     };
-type Scope =
+type WebAuthoritySender = (row: ClaimedRow, signal?: AbortSignal) => Promise<Delivery>;
+export type WebAuthorityScope =
   | typeof UTS_AUTHORITY_SCOPE
   | (typeof UTS_SUBJECT_OPERATIONS)[keyof typeof UTS_SUBJECT_OPERATIONS]['scope'];
-type WorkosAuthority = { id: string; connectionIds: string[]; verifiedDomains: string[] };
-type SsoLookup = (organization: string) => Promise<WorkosAuthority | null>;
-const ssoBody = SsoOrganizationSyncRequestSchema.omit({
-  operation_id: true,
-  source_version: true,
-  app_organization_id: true,
-});
+
+/**
+ * Rows of a stream or kind this deployment retired. An instance still on the
+ * previous release can enqueue one while the release rolls out; the drain
+ * discards it without delivering it or marking it dead. The same predicate
+ * decides whether an older row still holds its subject back: a straggler is
+ * written after the discard ran, so it must never gate a later event.
+ */
+export function retiredWebAuthorityRow(alias: 'q' | 'previous' | 'retired') {
+  return sql`(${sql.identifier(alias)}.stream = 'organization' OR ${sql.identifier(alias)}.kind IN ('membership', 'sso-organization'))`;
+}
 
 function knownKind(kind: string): kind is keyof typeof webAuthorityPayloads {
   return Object.hasOwn(webAuthorityPayloads, kind);
@@ -66,27 +73,25 @@ export function createWebAuthoritySender({
   mint,
 }: {
   issuer: string;
-  mint: (scope: Scope) => Promise<string>;
-}): (row: ClaimedRow) => Promise<Delivery> {
-  return async row => {
+  mint: (scope: WebAuthorityScope) => Promise<string>;
+}): WebAuthoritySender {
+  return async (row, signal) => {
     const { kind, operation_id, source_version } = row;
+    const payload = knownKind(kind) ? webAuthorityPayloads[kind].safeParse(row.body) : undefined;
     if (
-      !knownKind(kind) ||
+      !payload?.success ||
       !SourceVersionSchema.safeParse(source_version).success ||
-      !(kind === 'sso-organization' ? z.uuid() : SubjectSchema).safeParse(row.subject).success
+      !SubjectSchema.safeParse(row.subject).success ||
+      !OperationActorSchema.safeParse(payload.data.actor).success
     ) {
       return { state: 'dead', reason: 'invalid_event' };
     }
-    const payload = (kind === 'sso-organization' ? ssoBody : webAuthorityPayloads[kind]).safeParse(
-      row.body
-    );
-    if (!payload.success || !OperationActorSchema.safeParse(payload.data.actor).success) {
-      return { state: 'dead', reason: 'invalid_event' };
-    }
+    // The reset payload is the email payload without its optional `move`, so the parsed union no
+    // longer narrows on `move`: an email row reads its move through its own schema.
     const unconfirmedMove =
-      kind === 'email' && 'move' in payload.data && payload.data.move?.kind === 'unconfirmed';
-    const target =
-      kind === 'sso-organization' ? { app_organization_id: row.subject } : { subject: row.subject };
+      kind === 'email' &&
+      webAuthorityPayloads.email.safeParse(payload.data).data?.move?.kind === 'unconfirmed';
+    const target = { subject: row.subject };
     const path = unconfirmedMove
       ? UTS_UNCONFIRMED_MAILBOX_PATH
       : (isSubjectOperation(kind)
@@ -97,22 +102,28 @@ export function createWebAuthoritySender({
       : UTS_AUTHORITY_SCOPE;
     try {
       const token = await mint(scope);
+      signal?.throwIfAborted();
       const response = await fetch(new URL(path, issuer), {
         method: 'POST',
         headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
         body: JSON.stringify({ ...payload.data, ...target, operation_id, source_version }),
         redirect: 'error',
-        signal: AbortSignal.timeout(8_000),
+        signal: signal ?? AbortSignal.timeout(8_000),
       });
       const retryHeader = response.headers.get('retry-after');
+      // The upstream delay is clamped to the same ceiling as the local
+      // backoff: an unclamped six-digit value would stall security work
+      // behind a durable deadline weeks out.
       const retryAfter =
-        retryHeader && /^\d{1,6}$/.test(retryHeader) ? Number(retryHeader) : undefined;
+        retryHeader && /^\d{1,6}$/.test(retryHeader)
+          ? Math.min(Number(retryHeader), MAX_RETRY_DELAY_SECONDS)
+          : undefined;
       // A deployment or grant mismatch can be repaired without discarding committed mutations.
       if ([401, 403, 404, 408, 429].includes(response.status) || response.status >= 500) {
         await response.body?.cancel();
         return { state: 'retry', retryAfter };
       }
-      const body: unknown = await response.json().catch(() => null);
+      const body: unknown = await readBoundedAuthorityJson(response);
       const answer = (
         isSubjectOperation(kind) ? SubjectOperationAnswerSchema : AuthorityAnswerSchema
       ).safeParse(body).data;
@@ -133,18 +144,9 @@ export function createWebAuthoritySender({
         answer.outcome !== 'retry_later' &&
         answer.outcome !== 'refused'
       ) {
-        return kind === 'membership' && answer.outcome === 'no_subject'
-          ? { state: 'dead', reason: 'membership_reconciliation_required' }
-          : { state: 'done' };
+        return { state: 'done' };
       }
       if (response.status === 409 && answer?.outcome === 'retry_later') {
-        if (
-          kind === 'sso-organization' &&
-          answer.error === 'domain_conflict' &&
-          answer.operation_id === operation_id
-        ) {
-          return { state: 'retry', retryAfter, confirmedSsoDomainConflict: true };
-        }
         if (
           unconfirmedMove &&
           answer.error === 'email_taken' &&
@@ -161,7 +163,10 @@ export function createWebAuthoritySender({
         return { state: 'done' };
       if (
         response.status === 409 &&
-        (kind === 'credential-removal' || kind === 'email') &&
+        (kind === 'credential-removal' ||
+          kind === 'credential-reset' ||
+          kind === 'workos-relink' ||
+          kind === 'email') &&
         answer?.outcome === 'refused' &&
         answer.error === 'credential_recovery_required'
       ) {
@@ -177,105 +182,45 @@ export function createWebAuthoritySender({
   };
 }
 
-async function materializeSso(
-  row: ClaimedRow,
-  leaseId: string,
-  lookup: SsoLookup
-): Promise<ClaimedRow | Delivery> {
-  if (row.kind !== 'sso-organization' || ssoBody.safeParse(row.body).success) return row;
-  const intent = ssoAuthorityIntentSchema.safeParse(row.body).data;
-  if (!intent) return { state: 'dead', reason: 'invalid_event' };
-  const versionWhere = and(
-    eq(uts_web_authority_versions.stream, 'organization'),
-    eq(uts_web_authority_versions.subject, row.subject)
-  );
-  const [source] = await db
-    .select({ workosId: uts_web_authority_versions.workos_organization_id })
-    .from(uts_web_authority_versions)
-    .where(versionWhere);
-  let workos: WorkosAuthority | null;
-  try {
-    workos = intent.released && intent.workosOrganizationId ? null : await lookup(row.subject);
-  } catch {
-    return { state: 'retry' };
-  }
-  const released = intent.released || (intent.domain === null && !workos);
-  const workosId = released
-    ? (intent.workosOrganizationId ?? source?.workosId ?? workos?.id)
-    : workos?.id;
-  if (released && !workosId && intent.domain === null) return { state: 'done' };
-  const body = ssoBody.safeParse({
-    actor: intent.actor,
-    workos_organization_id: workosId,
-    workos_connection_ids: released ? [] : workos?.connectionIds,
-    verified_domains: intent.domain === null || released ? [] : [intent.domain],
-    enforcement: released ? 'off' : intent.domain ? 'required' : 'optional',
-  });
-  if (
-    !body.success ||
-    (!released && intent.domain !== null && !workos?.verifiedDomains.includes(intent.domain))
-  ) {
-    return { state: 'retry' };
-  }
-  const frozen = await db.transaction(async tx => {
-    const [version] = await tx
-      .select({ id: uts_web_authority_versions.subject })
-      .from(uts_web_authority_versions)
-      .where(versionWhere)
-      .for('update');
-    if (!version) return false;
-    const updated = await tx
-      .update(uts_web_authority_outbox)
-      .set({ body: body.data })
-      .where(
-        and(
-          eq(uts_web_authority_outbox.operation_id, row.operation_id),
-          eq(uts_web_authority_outbox.lease_id, leaseId)
-        )
-      );
-    if (updated.rowCount !== 1) return false;
-    await tx
-      .update(uts_web_authority_versions)
-      .set({ workos_organization_id: body.data.workos_organization_id })
-      .where(versionWhere);
-    return true;
-  });
-  return frozen ? { ...row, body: body.data } : { state: 'retry' };
+type OrdinarySettlement = {
+  operation_id: string;
+  dead_reason: string | null;
+  retry_delay: number | null;
+};
+
+async function settleAcknowledgements(operations: string[], leaseId: string) {
+  if (operations.length === 0) return [];
+  return db
+    .delete(uts_web_authority_outbox)
+    .where(
+      and(
+        inArray(uts_web_authority_outbox.operation_id, operations),
+        eq(uts_web_authority_outbox.lease_id, leaseId)
+      )
+    )
+    .returning({ operation_id: uts_web_authority_outbox.operation_id });
 }
 
-async function settleSsoDomainConflict(row: ClaimedRow, leaseId: string, retryDelay: number) {
-  return db.transaction(async tx => {
-    // Use the same version → outbox lock order as source enqueue and SSO materialization.
-    const [version] = await tx
-      .select({ sourceVersion: uts_web_authority_versions.source_version })
-      .from(uts_web_authority_versions)
-      .where(
-        and(
-          eq(uts_web_authority_versions.stream, 'organization'),
-          eq(uts_web_authority_versions.subject, row.subject)
-        )
-      )
-      .for('update');
-    const owns = and(
-      eq(uts_web_authority_outbox.stream, 'organization'),
-      eq(uts_web_authority_outbox.operation_id, row.operation_id),
-      eq(uts_web_authority_outbox.lease_id, leaseId),
-      gt(uts_web_authority_outbox.due_at, sql`clock_timestamp()`)
-    );
-    if (version && version.sourceVersion > row.source_version) {
-      const deleted = await tx.delete(uts_web_authority_outbox).where(owns);
-      return deleted.rowCount === 1 ? 'done' : 'expired';
-    }
-    const updated = await tx
-      .update(uts_web_authority_outbox)
-      .set({
-        body: sql`${uts_web_authority_outbox.body} || '{"prewrite_domain_conflict":true}'::jsonb`,
-        due_at: sql`now() + ${retryDelay} * interval '1 second'`,
-        lease_id: null,
-      })
-      .where(owns);
-    return updated.rowCount === 1 ? 'retry' : 'expired';
-  });
+async function settleOrdinaryFailures(operations: OrdinarySettlement[], leaseId: string) {
+  if (operations.length === 0) return [];
+  const values = sql.join(
+    operations.map(
+      ({ operation_id, dead_reason, retry_delay }) =>
+        sql`(${operation_id}::uuid, ${dead_reason}::text, ${retry_delay}::double precision)`
+    ),
+    sql`, `
+  );
+  const { rows } = await db.execute<Pick<OrdinarySettlement, 'operation_id' | 'dead_reason'>>(sql`
+    UPDATE ${uts_web_authority_outbox} q
+    SET lease_id = NULL,
+        dead_reason = CASE WHEN v.retry_delay IS NULL THEN v.dead_reason ELSE q.dead_reason END,
+        due_at = CASE WHEN v.retry_delay IS NULL THEN q.due_at
+          ELSE now() + v.retry_delay * interval '1 second' END
+    FROM (VALUES ${values}) AS v(operation_id, dead_reason, retry_delay)
+    WHERE q.operation_id = v.operation_id AND q.lease_id = ${leaseId}
+    RETURNING q.operation_id, q.dead_reason
+  `);
+  return rows;
 }
 
 async function settleMailboxConflict(row: ClaimedRow, leaseId: string, retryDelay: number) {
@@ -320,16 +265,19 @@ function authorityCandidates(subjects: SQL) {
       q.kind = 'revoke' AND coalesce(q.body->>'reason' IN ('account_deleted', 'access_block'), false) AS urgent,
       q.stream = 'user' AND (
         (q.kind = 'revoke' AND coalesce(q.body->>'reason' IN ('account_recovery', 'account_reset'), false))
-        OR q.kind IN ('credential-removal', 'end-browser-sessions', 'end-device-sessions', 'revoke-api-credentials')
-        OR (q.kind = 'membership' AND q.body @> '{"role":null}'::jsonb)
+        OR q.kind IN ('credential-removal', 'credential-reset', 'workos-relink', 'end-browser-sessions', 'end-device-sessions', 'revoke-api-credentials', 'membership-removed')
       ) AS security_effect
     ) lane
     WHERE ${subjects} AND q.dead_reason IS NULL
+      AND NOT ${retiredWebAuthorityRow('q')}
       AND (q.due_at <= now() OR (lane.security_effect AND q.lease_id IS NOT NULL))
       AND NOT EXISTS (
         SELECT 1 FROM ${uts_web_authority_outbox} previous
         WHERE previous.stream = q.stream AND previous.subject = q.subject
-          AND previous.source_version < q.source_version AND previous.dead_reason IS NULL
+          AND previous.source_version < q.source_version
+          AND NOT ${retiredWebAuthorityRow('previous')}
+          AND (previous.dead_reason IS NULL OR (${webAccountCopyEnabled()} AND q.kind = 'unblock'
+            AND previous.kind = 'revoke' AND previous.body->>'reason' = 'access_block'))
           AND CASE WHEN lane.urgent THEN
             previous.kind = 'revoke' AND previous.body->>'reason' IN ('account_deleted', 'access_block')
           WHEN lane.security_effect THEN NOT (
@@ -342,20 +290,156 @@ function authorityCandidates(subjects: SQL) {
   `;
 }
 
-async function claim(leaseId: string): Promise<ClaimedRow[]> {
+async function claim(leaseId: string, operationIds?: readonly string[]): Promise<ClaimedRow[]> {
+  const targetIds = operationIds
+    ? sql.join(
+        operationIds.map(id => sql`${id}::uuid`),
+        sql`, `
+      )
+    : undefined;
+  const targets = targetIds ? sql`AND candidate.operation_id IN (${targetIds})` : sql``;
   return db.transaction(async tx => {
+    // An instance still on the previous release can enqueue a retired row while the release
+    // rolls out. Discard it before claiming so it neither reaches UTS nor pins readiness; it is
+    // not a dead event, because nothing is wrong with it.
+    await tx.execute(sql`
+      DELETE FROM ${uts_web_authority_outbox} q
+      WHERE q.operation_id IN (
+        SELECT retired.operation_id FROM ${uts_web_authority_outbox} retired
+        WHERE ${retiredWebAuthorityRow('retired')}
+        LIMIT ${WEB_AUTHORITY_BATCH_SIZE * 8}
+      )
+    `);
     // Two invocations can otherwise choose different rows of one subject using different snapshots.
     // Hold the version rows before rechecking eligibility in a fresh statement and taking leases.
-    const locked = await tx.execute<{ operation_id: string }>(sql`
-      SELECT candidate.operation_id FROM (${authorityCandidates(sql`true`)}) candidate
-      JOIN ${uts_web_authority_versions} v USING (stream, subject)
-      WHERE candidate.due_at <= now()
-      ORDER BY candidate.urgent DESC, candidate.due_at, candidate.operation_id
-      LIMIT ${batchSize} FOR UPDATE OF v SKIP LOCKED
-    `);
-    if (locked.rows.length === 0) return [];
+    let lockedRows: { operation_id: string }[] = [];
+    if (targetIds) {
+      const subjects = sql`(q.stream, q.subject) IN (SELECT stream, subject FROM ${uts_web_authority_outbox}
+        WHERE operation_id IN (${targetIds}))`;
+      const locked = await tx.execute<{ operation_id: string }>(sql`
+        SELECT candidate.operation_id FROM (${authorityCandidates(subjects)}) candidate
+        JOIN ${uts_web_authority_versions} v USING (stream, subject)
+        WHERE candidate.due_at <= now()
+        ${targets}
+        ORDER BY candidate.urgent DESC, candidate.due_at, candidate.operation_id
+        LIMIT ${WEB_AUTHORITY_BATCH_SIZE} FOR UPDATE OF v SKIP LOCKED
+      `);
+      lockedRows = locked.rows;
+    } else {
+      // A cron drain samples a bounded window from the due index while skipping subjects already
+      // picked in this batch, then keeps each preselected subject's full lane priority,
+      // predecessor checks, and in-flight security reservations. Window 0 also unions a bounded
+      // sample of due urgent revocations so they preempt an older backlog even when they sort
+      // beyond the sampled due window. Later windows advance the keyset cursor until the batch is
+      // filled or the bounded scan runs out.
+      let after: { dueAt: string; operationId: string } | undefined;
+      const pickedRows: { operation_id: string }[] = [];
+      const excludedSubjects: { stream: string; subject: string }[] = [];
+      for (let windowIndex = 0; windowIndex < MAX_CANDIDATE_WINDOWS; windowIndex++) {
+        const remaining = WEB_AUTHORITY_BATCH_SIZE - pickedRows.length;
+        if (remaining <= 0) break;
+        const cursor = after
+          ? sql`AND (q.due_at, q.operation_id) > (${after.dueAt}::timestamptz, ${after.operationId}::uuid)`
+          : sql``;
+        const excluded =
+          excludedSubjects.length === 0
+            ? sql``
+            : sql`AND NOT EXISTS (
+                SELECT 1 FROM (VALUES ${sql.join(
+                  excludedSubjects.map(
+                    ({ stream, subject }) => sql`(${stream}::text, ${subject}::text)`
+                  ),
+                  sql`, `
+                )}) AS already_picked(stream, subject)
+                WHERE already_picked.stream = q.stream
+                  AND already_picked.subject = q.subject
+              )`;
+        const urgentSubjects =
+          windowIndex === 0
+            ? sql`
+                UNION
+                SELECT urgent.stream, urgent.subject
+                FROM (
+                  SELECT q.stream, q.subject, q.due_at, q.operation_id
+                  FROM ${uts_web_authority_outbox} q
+                  WHERE q.dead_reason IS NULL
+                    AND q.due_at <= now()
+                    AND NOT ${retiredWebAuthorityRow('q')}
+                    AND q.kind = 'revoke'
+                    AND coalesce(q.body->>'reason' IN ('account_deleted', 'access_block'), false)
+                  ORDER BY q.due_at, q.operation_id
+                  LIMIT ${CANDIDATE_WINDOW_SIZE}
+                ) urgent
+              `
+            : sql``;
+        const sampled = await tx.execute<{
+          operation_id: string | null;
+          stream: string | null;
+          subject: string | null;
+          sample_count: number;
+          last_due_at: string | null;
+          last_operation_id: string | null;
+        }>(sql`
+          WITH due_sample AS MATERIALIZED (
+            SELECT q.due_at, q.operation_id, q.stream, q.subject
+            FROM ${uts_web_authority_outbox} q
+            WHERE q.dead_reason IS NULL
+              AND q.due_at <= now()
+              AND NOT ${retiredWebAuthorityRow('q')}
+              ${cursor}
+              ${excluded}
+            ORDER BY q.due_at, q.operation_id
+            LIMIT ${CANDIDATE_WINDOW_SIZE}
+          ), due_subjects AS MATERIALIZED (
+            SELECT DISTINCT stream, subject FROM due_sample
+            ${urgentSubjects}
+          ), picked AS (
+            SELECT candidate.operation_id, candidate.urgent, candidate.due_at,
+              candidate.stream, candidate.subject
+            FROM due_subjects ds
+            CROSS JOIN LATERAL (
+              ${authorityCandidates(sql`q.stream = ds.stream AND q.subject = ds.subject`)}
+            ) candidate
+            JOIN ${uts_web_authority_versions} v
+              ON v.stream = candidate.stream AND v.subject = candidate.subject
+            WHERE candidate.due_at <= now()
+            ORDER BY candidate.urgent DESC, candidate.due_at, candidate.operation_id
+            LIMIT ${remaining} FOR UPDATE OF v SKIP LOCKED
+          )
+          SELECT picked.operation_id, picked.stream, picked.subject, sampled.sample_count,
+            sampled.last_due_at, sampled.last_operation_id
+          FROM (
+            SELECT count(*)::int AS sample_count,
+              (SELECT due_at::text FROM due_sample
+                ORDER BY due_at DESC, operation_id DESC LIMIT 1) AS last_due_at,
+              (SELECT operation_id FROM due_sample
+                ORDER BY due_at DESC, operation_id DESC LIMIT 1) AS last_operation_id
+            FROM due_sample
+          ) sampled
+          LEFT JOIN picked ON true
+          ORDER BY picked.urgent DESC, picked.due_at, picked.operation_id
+        `);
+        const first = sampled.rows[0];
+        if (!first) break;
+        for (const row of sampled.rows) {
+          if (!row.operation_id || !row.stream || !row.subject) continue;
+          pickedRows.push({ operation_id: row.operation_id });
+          excludedSubjects.push({ stream: row.stream, subject: row.subject });
+        }
+        if (pickedRows.length >= WEB_AUTHORITY_BATCH_SIZE) break;
+        if (
+          first.sample_count < CANDIDATE_WINDOW_SIZE ||
+          !first.last_due_at ||
+          !first.last_operation_id
+        )
+          break;
+        after = { dueAt: first.last_due_at, operationId: first.last_operation_id };
+      }
+      lockedRows = pickedRows;
+    }
+    if (lockedRows.length === 0) return [];
     const ids = sql.join(
-      locked.rows.map(row => sql`${row.operation_id}::uuid`),
+      lockedRows.map(row => sql`${row.operation_id}::uuid`),
       sql`, `
     );
     const result = await tx.execute(sql`
@@ -366,14 +450,14 @@ async function claim(leaseId: string): Promise<ClaimedRow[]> {
           (q.stream, q.subject) IN (SELECT stream, subject FROM locked_subjects)
         `)}) candidate JOIN ${uts_web_authority_outbox} q USING (operation_id)
         WHERE q.due_at <= now() AND q.dead_reason IS NULL
+        ${targets}
         FOR UPDATE OF q SKIP LOCKED
       )
       -- A claim consumes the previous no-write proof. A reclaim or a retry without that proof
       -- makes the operation replay-only: a later collision does not resolve the earlier attempt.
       UPDATE ${uts_web_authority_outbox} q SET lease_id = ${leaseId},
         due_at = now() + interval '60 seconds', attempts = q.attempts + 1,
-        body = CASE WHEN q.stream = 'organization' THEN q.body - 'prewrite_domain_conflict'
-          WHEN q.kind = 'email' AND q.body @> '{"move":{"kind":"unconfirmed"}}'::jsonb THEN
+        body = CASE WHEN q.kind = 'email' AND q.body @> '{"move":{"kind":"unconfirmed"}}'::jsonb THEN
             (q.body - 'prewrite_mailbox_conflict') || CASE
               WHEN q.attempts > 0 AND (q.lease_id IS NOT NULL OR NOT (q.body ? 'prewrite_mailbox_conflict'))
               THEN '{"mailbox_replay_only":true}'::jsonb ELSE '{}'::jsonb END
@@ -387,68 +471,145 @@ async function claim(leaseId: string): Promise<ClaimedRow[]> {
   });
 }
 
-const sendProduction = createWebAuthoritySender({
-  issuer: UTS_ENDPOINTS.production.issuer,
-  mint: scope => stsServiceToken('production', { audience: UTS_INTERNAL_AUDIENCE, scope }),
-});
+function configuredSender() {
+  const config = webAuthorityTransportConfig();
+  return config === null ? null : createWebAuthoritySender(config);
+}
 
-export async function drainWebAuthority({
-  lookupSso,
-  send = sendProduction,
-}: {
-  lookupSso: SsoLookup;
-  send?: typeof sendProduction;
-}) {
+/** Attempts only committed effects; failures retain the same leased rows for the cron. */
+export async function pushCommittedWebAuthority(
+  operationIds: readonly string[],
+  {
+    sender: suppliedSender,
+    signal: deadline,
+  }: {
+    sender?: WebAuthoritySender;
+    signal?: AbortSignal;
+  } = {}
+): Promise<void> {
+  if (operationIds.length === 0 || !webAuthorityEnabled()) return;
+  const sender = suppliedSender ?? configuredSender();
+  if (!sender || deadline?.aborted) return;
+  const signal = deadline ?? AbortSignal.timeout(2_000);
+  const { promise: expired, resolve } = Promise.withResolvers<void>();
+  signal.addEventListener('abort', () => resolve(), { once: true });
+  const send = async (row: ClaimedRow) => sender(row, signal);
+  await Promise.race([
+    expired,
+    (async () => {
+      while (!signal.aborted) {
+        const counts = await deliverAuthorityBatch(send, operationIds);
+        if (counts.claimed === 0) return;
+      }
+    })().catch(() => console.warn('[uts-web-authority] committed effects await retry')),
+  ]);
+}
+
+export async function drainWebAuthority({ send }: { send?: WebAuthoritySender } = {}) {
   if (!webAuthorityEnabled()) return { enabled: false } as const;
-  if (
-    send === sendProduction &&
-    (process.env.VERCEL_ENV !== 'production' || process.env.VERCEL_TARGET_ENV !== 'production')
-  ) {
-    return { enabled: false } as const;
-  }
+  const sender = send ?? configuredSender();
+  if (!sender) return { enabled: false } as const;
+  return deliverAuthorityBatch(sender);
+}
+
+async function deliverAuthorityBatch(send: WebAuthoritySender, operationIds?: readonly string[]) {
   const leaseId = randomUUID();
-  const rows = await claim(leaseId);
+  const rows = await claim(leaseId, operationIds);
   const counts = { enabled: true, claimed: rows.length, done: 0, dead: 0, retry: 0, expired: 0 };
-  await Promise.all(
-    rows.map(async row => {
-      const prepared = await materializeSso(row, leaseId, lookupSso);
-      const result = 'state' in prepared ? prepared : await send(prepared);
-      const retryDelay =
-        result.state === 'retry'
-          ? Math.max(
-              result.retryAfter ?? 0,
-              Math.min(15 * 2 ** Math.min(row.attempts - 1, 8), 3_600)
-            )
-          : 0;
-      if (result.state === 'retry' && result.confirmedSsoDomainConflict) {
-        counts[await settleSsoDomainConflict(row, leaseId, retryDelay)]++;
-        return;
-      }
-      if (result.state === 'retry' && result.confirmedMailboxConflict) {
-        counts[await settleMailboxConflict(row, leaseId, retryDelay)]++;
-        return;
-      }
-      const where = and(
-        eq(uts_web_authority_outbox.operation_id, row.operation_id),
-        eq(uts_web_authority_outbox.lease_id, leaseId)
+  if (rows.length === 0) return counts;
+  // `pushCommittedWebAuthority` passes explicit `operationIds` and races a 2s timeout, so settle
+  // each row as soon as its send completes to avoid losing acks behind a slower sibling. Cron
+  // drains (`operationIds === undefined`) batch settlements into two bulk statements.
+  const settleImmediately = operationIds !== undefined;
+  const acknowledgements: string[] = [];
+  const ordinary: OrdinarySettlement[] = [];
+  const deadRows = new Map<string, ClaimedRow>();
+  const recordSettledFailure = (row: ClaimedRow, deadReason: string | null) => {
+    if (deadReason === null) {
+      counts.retry++;
+    } else {
+      counts.dead++;
+      // A settled dead row is an identity event that will never reach UTS.
+      // The settlement itself stays silent in the database, so name the
+      // transition here, once per row, with its reason.
+      console.warn(
+        JSON.stringify({
+          event: 'web.uts_bff.authority_outbox_dead',
+          reason: deadReason,
+          operationId: row.operation_id,
+          kind: knownKind(row.kind) ? row.kind : 'unknown',
+          attempts: row.attempts,
+        })
       );
-      const settled =
-        result.state === 'done'
-          ? await db.delete(uts_web_authority_outbox).where(where)
-          : await db
-              .update(uts_web_authority_outbox)
-              .set(
-                result.state === 'dead'
-                  ? { dead_reason: result.reason, lease_id: null }
-                  : {
-                      due_at: sql`now() + ${retryDelay} * interval '1 second'`,
-                      lease_id: null,
-                    }
-              )
-              .where(where);
-      if (settled.rowCount === 1) counts[result.state]++;
-      else counts.expired++;
+    }
+  };
+  const deliveries = await Promise.allSettled(
+    rows.map(async row => {
+      const result = await send(row);
+      if (result.state === 'done') {
+        if (settleImmediately) {
+          const deleted = await settleAcknowledgements([row.operation_id], leaseId);
+          if (deleted.length > 0) counts.done++;
+          else counts.expired++;
+        } else {
+          acknowledgements.push(row.operation_id);
+        }
+      } else if (result.state === 'dead') {
+        const entry: OrdinarySettlement = {
+          operation_id: row.operation_id,
+          dead_reason: result.reason,
+          retry_delay: null,
+        };
+        if (settleImmediately) {
+          const updated = await settleOrdinaryFailures([entry], leaseId);
+          if (updated.length > 0) recordSettledFailure(row, updated[0].dead_reason);
+          else counts.expired++;
+        } else {
+          deadRows.set(row.operation_id, row);
+          ordinary.push(entry);
+        }
+      } else {
+        const retryDelay = Math.min(
+          Math.max(
+            result.retryAfter ?? 0,
+            Math.min(15 * 2 ** Math.min(row.attempts - 1, 8), 3_600)
+          ),
+          MAX_RETRY_DELAY_SECONDS
+        );
+        if (result.confirmedMailboxConflict) {
+          counts[await settleMailboxConflict(row, leaseId, retryDelay)]++;
+        } else {
+          const entry: OrdinarySettlement = {
+            operation_id: row.operation_id,
+            dead_reason: null,
+            retry_delay: retryDelay,
+          };
+          if (settleImmediately) {
+            const updated = await settleOrdinaryFailures([entry], leaseId);
+            if (updated.length > 0) recordSettledFailure(row, updated[0].dead_reason);
+            else counts.expired++;
+          } else {
+            ordinary.push(entry);
+          }
+        }
+      }
     })
   );
+  if (!settleImmediately) {
+    const [deleted, updated] = await Promise.all([
+      settleAcknowledgements(acknowledgements, leaseId),
+      settleOrdinaryFailures(ordinary, leaseId),
+    ]);
+    counts.done += deleted.length;
+    counts.expired += acknowledgements.length + ordinary.length - deleted.length - updated.length;
+    for (const { operation_id, dead_reason } of updated) {
+      const row = deadRows.get(operation_id);
+      if (!row) counts.retry++;
+      else recordSettledFailure(row, dead_reason);
+    }
+  }
+  for (const delivery of deliveries) {
+    if (delivery.status === 'rejected') throw delivery.reason;
+  }
   return counts;
 }

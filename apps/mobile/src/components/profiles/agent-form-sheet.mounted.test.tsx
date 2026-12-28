@@ -5,7 +5,17 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { AgentFormSheet, type AgentSaveFailure } from '@/components/profiles/agent-form-sheet';
 import { type AgentSource, PERMISSION_TOOLS } from '@/components/profiles/profile-agents-model';
 import { i18n } from '@/i18n';
-import { act, type ReactTestInstance } from '@/test/renderer';
+import {
+  booleanHandler,
+  changeText,
+  findAll,
+  findField,
+  findOne,
+  layoutField,
+  pressSheetCancel as pressCancel,
+  pressSheetDone as pressDone,
+} from '@/test/mounted-tree.test-helpers';
+import { act, type ReactTestInstance, TestRenderer } from '@/test/renderer';
 import { renderWithProviders } from '@/test/render-with-providers';
 import { MAX_PROFILE_AGENTS } from '@/lib/agent-profile-forms';
 import { resetFormDraftsForTests } from '@/lib/form-draft';
@@ -92,37 +102,11 @@ function agentSource(overrides: Partial<AgentSource> = {}): AgentSource {
   };
 }
 
-function findAll(root: ReactTestInstance, type: string): ReactTestInstance[] {
-  return root.findAll(node => typeof node.type === 'string' && node.type === type);
-}
-
 /** The per-tool switches, one per entry in the tool list. */
 function toolSwitches(root: ReactTestInstance): ReactTestInstance[] {
   return findAll(root, 'Switch').filter(node =>
     PERMISSION_TOOLS.includes(node.props.accessibilityLabel as string)
   );
-}
-
-function findField(root: ReactTestInstance, label: string): ReactTestInstance {
-  const field = findAll(root, 'FormField').find(node => node.props.label === label);
-  if (!field) {
-    throw new Error(`field ${label} was not rendered`);
-  }
-  return field;
-}
-
-function findOne(root: ReactTestInstance, type: string): ReactTestInstance {
-  const node = findAll(root, type)[0];
-  if (!node) {
-    throw new Error(`${type} was not rendered`);
-  }
-  return node;
-}
-
-function changeText(root: ReactTestInstance, label: string, value: string): void {
-  act(() => {
-    (findField(root, label).props as { onChangeText: (v: string) => void }).onChangeText(value);
-  });
 }
 
 function pressVariant(root: ReactTestInstance, variant: string): void {
@@ -135,51 +119,6 @@ function pressVariant(root: ReactTestInstance, variant: string): void {
   act(() => {
     (pressable.props as { onPress: () => void }).onPress();
   });
-}
-
-function pressDone(root: ReactTestInstance): void {
-  act(() => {
-    (findOne(root, 'SheetHeader').props as { onDone: () => void }).onDone();
-  });
-}
-
-/** A host stub's layout prop, read from the renderer's untyped props. */
-type ContainerLayout = (event: { nativeEvent: { layout: { y: number } } }) => void;
-
-/** Register a field block's offset the way the scroll view reports it after layout. */
-function layoutField(root: ReactTestInstance, label: string, y: number): void {
-  const handler: unknown = findField(root, label).props.containerOnLayout;
-  if (typeof handler !== 'function') {
-    throw new TypeError(`field ${label} has no layout handler`);
-  }
-  // Checked to be a function above; the stub props carry no call signature.
-  const onLayout = handler as ContainerLayout;
-  act(() => {
-    onLayout({ nativeEvent: { layout: { y } } });
-  });
-}
-
-function pressCancel(root: ReactTestInstance): void {
-  const onCancel = voidHandler(findOne(root, 'SheetHeader').props.onCancel);
-  act(() => {
-    onCancel();
-  });
-}
-
-/** A host stub keeps the component's own props untyped; these suites call one handler each. */
-function voidHandler(value: unknown): () => void {
-  if (typeof value !== 'function') {
-    throw new TypeError('expected a handler prop');
-  }
-  return value as () => void;
-}
-
-/** The sheet's dismissal request answers whether it may close. */
-function booleanHandler(value: unknown): () => boolean {
-  if (typeof value !== 'function') {
-    throw new TypeError('expected a handler prop');
-  }
-  return value as () => boolean;
 }
 
 type ConfirmRequest = {
@@ -214,9 +153,10 @@ function mountSheetWith(
     existingSlugs?: readonly string[];
     draftScope?: string;
     saveFailure?: AgentSaveFailure | null;
+    onFieldEdited?: () => void;
   } = {}
 ) {
-  const { existingSlugs = [], draftScope, saveFailure = null } = options;
+  const { existingSlugs = [], draftScope, saveFailure = null, onFieldEdited } = options;
   return renderWithProviders(
     createElement(AgentFormSheet, {
       draftScope,
@@ -225,6 +165,7 @@ function mountSheetWith(
       organizationId: undefined,
       isSaving: false,
       saveFailure,
+      onFieldEdited: onFieldEdited ?? (() => undefined),
       onClose: () => {
         h.onClose();
       },
@@ -582,6 +523,24 @@ describe('AgentFormSheet save refusal copy', () => {
     unmount();
   });
 
+  it('asks the screen to drop a server-reported slug conflict once the slug changes', async () => {
+    const onFieldEdited = vi.fn<() => void>();
+    const { renderer, unmount } = await mountSheetWith(null, {
+      saveFailure: { kind: 'slug-conflict' },
+      onFieldEdited,
+    });
+
+    expect(findField(renderer.root, 'Agent slug').props.error).toBe(
+      i18n.t('profiles.agents.slugConflict')
+    );
+
+    changeText(renderer.root, 'Agent slug', 'another-agent');
+
+    expect(onFieldEdited).toHaveBeenCalledTimes(1);
+
+    unmount();
+  });
+
   it('shows any other refused create in the destructive tone', async () => {
     const { renderer, unmount } = await mountSheetWith(null, { saveFailure: { kind: 'refused' } });
 
@@ -643,5 +602,116 @@ describe('AgentFormSheet draft', () => {
     const second = await mountSheet(null);
     expect(findField(second.renderer.root, 'Agent slug').props.defaultValue).toBe('');
     second.unmount();
+  });
+
+  it('derives the variant picker from the restored model draft', async () => {
+    h.useAvailableModels.mockReturnValue({
+      models: [
+        modelOption('anthropic/claude', ['low', 'high']),
+        modelOption('openai/gpt', ['medium']),
+      ],
+    });
+
+    const first = await mountSheet(agentSource(), [], 'profiles:agents:test');
+    changeText(first.renderer.root, 'Model override', 'openai/gpt');
+    first.unmount();
+
+    const second = await mountSheet(agentSource(), [], 'profiles:agents:test');
+    expect(findField(second.renderer.root, 'Model override').props.defaultValue).toBe('openai/gpt');
+    const effortLabels = findAll(second.renderer.root, 'Pressable').map(node =>
+      String(node.props.accessibilityLabel)
+    );
+    expect(effortLabels).toContain('medium thinking effort');
+    expect(effortLabels).not.toContain('high thinking effort');
+    second.unmount();
+  });
+});
+
+describe('AgentFormSheet refetched agent', () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+    resetFormDraftsForTests();
+    h.useAvailableModels.mockReturnValue({ models: [] });
+  });
+
+  it('keeps the mount snapshot when the profile refetches while open', () => {
+    const base = agentSource();
+    const mountedAgent: AgentSource = {
+      ...base,
+      config: { ...base.config, permission: 'ask', disable: true },
+    };
+    /* One host whose `agent` prop the case replaces, so the sheet stays mounted
+       the way a refetch leaves it. */
+    function SheetHost({ agent }: Readonly<{ agent: AgentSource }>) {
+      return createElement(AgentFormSheet, {
+        agent,
+        existingSlugs: [],
+        organizationId: undefined,
+        isSaving: false,
+        onFieldEdited: () => undefined,
+        onClose: () => {
+          h.onClose();
+        },
+        onSave: payload => {
+          h.onSave(payload);
+          return Promise.resolve();
+        },
+      });
+    }
+    const mounted: { renderer?: TestRenderer.ReactTestRenderer } = {};
+    act(() => {
+      mounted.renderer = TestRenderer.create(createElement(SheetHost, { agent: mountedAgent }));
+    });
+    const renderer = mounted.renderer;
+    if (!renderer) {
+      throw new Error('the sheet did not mount');
+    }
+
+    act(() => {
+      renderer.update(
+        createElement(SheetHost, {
+          agent: {
+            ...base,
+            name: 'Renamed',
+            config: { ...base.config, permission: { bash: 'deny' }, disable: false },
+          },
+        })
+      );
+    });
+
+    // The fields, title, and permission note stay on what the sheet mounted with.
+    expect(findOne(renderer.root, 'SheetHeader').props.title).toBe('Reviewer');
+    expect(findField(renderer.root, 'Agent name').props.defaultValue).toBe('Reviewer');
+    expect(findField(renderer.root, 'Model override').props.defaultValue).toBe('anthropic/claude');
+    for (const node of toolSwitches(renderer.root)) {
+      expect(node.props.disabled).toBe(true);
+    }
+    expect(
+      findAll(renderer.root, 'Text').some(
+        node => node.props.children === i18n.t('profiles.agents.wholeToolRule', { rule: 'ask' })
+      )
+    ).toBe(true);
+
+    // An untouched sheet is not dirty against the mount snapshot.
+    pressCancel(renderer.root);
+    expect(h.confirm).not.toHaveBeenCalled();
+    expect(h.onClose).toHaveBeenCalledTimes(1);
+
+    // Save merges the mount-time hidden config and permission, not the refetched ones.
+    pressDone(renderer.root);
+    expect(h.onSave).toHaveBeenCalledTimes(1);
+    expect(h.onSave.mock.calls[0]?.[0]).toMatchObject({
+      slug: 'reviewer',
+      name: 'Reviewer',
+      config: {
+        disable: true,
+        permission: 'ask',
+        model: 'anthropic/claude',
+      },
+    });
+
+    act(() => {
+      renderer.unmount();
+    });
   });
 });

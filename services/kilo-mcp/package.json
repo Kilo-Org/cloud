@@ -4,14 +4,15 @@
   "type": "module",
   "description": "Kilo remote MCP worker: catalog search + tRPC call proxy over MCP Streamable HTTP",
   "scripts": {
-    "dev": "wrangler dev --env dev --local",
+    "dev": "node --import tsx ../../dev/local/auth/worker.ts",
     "deploy": "wrangler deploy",
     "cf-typegen": "wrangler types",
     "catalog:ensure-index": "node scripts/embed-catalog.ts ensure-index",
     "catalog:embed": "node scripts/embed-catalog.ts",
     "typecheck": "tsgo --noEmit",
     "lint": "pnpm -w exec oxlint --config .oxlintrc.json services/kilo-mcp/src",
-    "test": "vitest run"
+    "test": "vitest run",
+    "conformance": "node scripts/conformance.mjs"
   },
   "dependencies": {
     "@cfworker/json-schema": "catalog:",
@@ -19,13 +20,17 @@
     "@kilocode/service-token-client": "workspace:*",
     "@kilocode/uts-contracts": "workspace:*",
     "@kilocode/verify": "workspace:*",
+    "@kilocode/worker-uts-auth": "workspace:*",
     "drizzle-orm": "catalog:",
+    "yaml": "catalog:",
     "zod": "catalog:"
   },
   "devDependencies": {
     "@cloudflare/workers-types": "catalog:",
+    "@modelcontextprotocol/conformance": "0.2.0-alpha.12",
     "@types/node": "catalog:",
     "@typescript/native-preview": "catalog:",
+    "@useblacksmith/vitest": "catalog:",
     "drizzle-kit": "catalog:",
     "jsonc-parser": "3.3.1",
     "typescript": "catalog:",

@@ -1,7 +1,10 @@
-import { z } from 'zod';
+import {
+  isBuiltinGatewayToolName,
+  isKiloBrowserToolCallName,
+  isRemoteMcpToolName,
+} from './agent-conversation';
 import type { WebMcpToolCallEvent } from './agent-conversation';
-import { originPatternMatches } from './browser-agent-checks';
-import { KILO_BROWSER_TOOL_PREFIX } from './browser-tool-contract';
+import { originPatternMatches, toBrowserOrigin } from './browser-agent-checks';
 import type { KiloGatewayToolDefinition, WebMcpGatewayToolName } from './kilo-gateway-chat-client';
 import { discoverWebMcpToolsInTab, executeWebMcpToolInTab } from './tab-debugger';
 import type {
@@ -10,19 +13,12 @@ import type {
   WebMcpDiscoveryResult,
   WebMcpToolDescriptor,
 } from './tab-debugger';
-
-const webMcpDiscoveryValueSchema = z.object({
-  documentId: z.string(),
-  tools: z.array(
-    z.object({
-      description: z.string(),
-      inputSchema: z.unknown(),
-      name: z.string(),
-      origin: z.string(),
-      title: z.string(),
-    })
-  ),
-});
+import {
+  isBoundedWebMcpTool,
+  MAX_WEB_MCP_NAME_LENGTH,
+  normalizeInputSchema,
+  normalizeString,
+} from './web-mcp-tool-bounds';
 
 /**
  * The two WebMCP hooks the page-family handlers take for
@@ -48,13 +44,7 @@ export const webMcpDispatchHooks = (
       : async (tabId: number): Promise<WebMcpDiscoveryResult | undefined> => {
           const discovery = await discoverWebMcpToolsInTab({ scriptingApi, tabId });
 
-          if (!discovery.ok) {
-            return undefined;
-          }
-
-          const parsed = webMcpDiscoveryValueSchema.safeParse(discovery.value);
-
-          return parsed.success ? parsed.data : undefined;
+          return discovery.ok ? discovery.value : undefined;
         },
   webMcpExecute:
     scriptingApi === undefined
@@ -74,7 +64,7 @@ export const webMcpDispatchHooks = (
  * The WebMCP tools `browser_webmcp_list` shows. A descriptor that names no
  * origin is withheld from every caller — panel or agent — because
  * `browser_webmcp_call` refuses one, so listing it would offer a tool that call
- * cannot run. An agent caller additionally sees only the descriptors whose
+ * cannot run, and so is one too large to call. An agent caller additionally sees only the descriptors whose
  * origin it holds `read` for: the list is page text, shown under the origin the
  * page claims and withheld when that origin cannot be read. Both browser-tool
  * list paths filter here, so a withheld tool is never reported with its count.
@@ -88,6 +78,7 @@ export const readableWebMcpTools = (
   tools.filter(
     tool =>
       tool.origin !== '' &&
+      isBoundedWebMcpTool(tool) &&
       (readableOrigins === undefined ||
         readableOrigins.some(pattern => originPatternMatches(pattern, tool.origin)))
   );
@@ -108,47 +99,9 @@ export interface WebMcpToolBuildResult {
 const MAX_WEB_MCP_TOOLS = 128;
 const pageNamePattern = /^[A-Za-z0-9_-]+$/;
 
-const RESERVED_GATEWAY_TOOL_NAMES = new Set([
-  'delete_workflow',
-  'get_memory',
-  'get_workflow',
-  'run_workflow',
-  'save_memory',
-  'save_workflow',
-  'search_memories',
-  'search_workflows',
-  'web_search',
-]);
-
-const stringSchema = z.string();
-const jsonRecordSchema = z.record(z.string(), z.unknown());
-
-const normalizeString = (value: unknown): string => {
-  const result = stringSchema.safeParse(value);
-  return result.success ? result.data : '';
-};
-
-const normalizeInputSchema = (inputSchema: unknown): Record<string, unknown> | undefined => {
-  let schema: unknown = inputSchema;
-
-  const asString = stringSchema.safeParse(schema);
-  if (asString.success) {
-    try {
-      schema = JSON.parse(asString.data) as unknown;
-    } catch {
-      return undefined;
-    }
-  }
-
-  const asRecord = jsonRecordSchema.safeParse(schema);
-  return asRecord.success ? asRecord.data : undefined;
-};
-
+// A page must never offer a name owned by a built-in, remote MCP, or browser tool: it would collide in the gateway request and shadow the real effect.
 const isReservedName = (name: string): boolean =>
-  RESERVED_GATEWAY_TOOL_NAMES.has(name) ||
-  name.startsWith('mcp_') ||
-  // A page must never offer a tool the browser set owns: the name would collide in the gateway request and shadow the real effect.
-  name.startsWith(`${KILO_BROWSER_TOOL_PREFIX}browser_`);
+  isBuiltinGatewayToolName(name) || isRemoteMcpToolName(name) || isKiloBrowserToolCallName(name);
 
 const buildDescription = (title: string, description: string): string => {
   if (title !== '' && description !== '') {
@@ -210,12 +163,23 @@ export const buildWebMcpDefinitionSignature = ({
 export const buildWebMcpToolDefinitions = ({
   tabId,
   documentId,
+  tabOrigin,
   tools,
 }: {
   readonly tabId: number;
   readonly documentId: string;
+  readonly tabOrigin: string | undefined;
   readonly tools: readonly WebMcpToolDescriptor[];
 }): WebMcpToolBuildResult => {
+  const verifiedTabOrigin = toBrowserOrigin(tabOrigin);
+
+  if (verifiedTabOrigin === undefined) {
+    return {
+      routes: new Map(),
+      tools: [],
+    };
+  }
+
   if (tools.length > MAX_WEB_MCP_TOOLS) {
     return {
       routes: new Map(),
@@ -231,24 +195,27 @@ export const buildWebMcpToolDefinitions = ({
 
   for (const tool of tools) {
     const name = normalizeString(tool.name);
-    const normalizedSchema = normalizeInputSchema(tool.inputSchema);
+    const normalizedSchema = isBoundedWebMcpTool(tool)
+      ? normalizeInputSchema(tool.inputSchema)
+      : undefined;
+    const origin = normalizeString(tool.origin);
 
     const hasInvalidName = !isWebMcpGatewayToolName(name) || seenNames.has(name);
+    const hasUnverifiedOrigin = origin === '' || origin !== verifiedTabOrigin;
 
-    if (hasInvalidName || normalizedSchema === undefined) {
+    if (hasInvalidName || normalizedSchema === undefined || hasUnverifiedOrigin) {
       omittedNames.push(name);
     } else {
       seenNames.add(name);
 
       const title = normalizeString(tool.title);
       const description = normalizeString(tool.description);
-      const origin = normalizeString(tool.origin);
       const definitionSignature = buildWebMcpDefinitionSignature(tool);
 
       routes.set(name, {
         definitionSignature,
         documentId,
-        origin,
+        origin: verifiedTabOrigin,
         tabId,
       });
       gatewayTools.push({
@@ -266,7 +233,15 @@ export const buildWebMcpToolDefinitions = ({
     routes,
     tools: gatewayTools,
     ...(omittedNames.length > 0
-      ? { warning: `Omitted ${omittedNames.length} WebMCP tool(s): ${omittedNames.join(', ')}.` }
+      ? {
+          warning: `Omitted ${omittedNames.length} WebMCP tool(s): ${omittedNames
+            .map(name =>
+              name.length > MAX_WEB_MCP_NAME_LENGTH
+                ? `${name.slice(0, MAX_WEB_MCP_NAME_LENGTH)}…`
+                : name
+            )
+            .join(', ')}.`,
+        }
       : {}),
   };
 };

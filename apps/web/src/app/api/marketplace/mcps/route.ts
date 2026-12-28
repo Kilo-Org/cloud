@@ -1,8 +1,6 @@
 import type { NextRequest } from 'next/server';
 import { NextResponse } from 'next/server';
-
-const GITHUB_RAW_URL =
-  'https://raw.githubusercontent.com/Kilo-Org/kilo-marketplace/main/mcps/marketplace.yaml';
+import { MARKETPLACE_CATALOG_URLS } from '@/lib/marketplace/catalog-urls';
 
 export const revalidate = 3600; // 1 hour
 
@@ -14,7 +12,7 @@ export const revalidate = 3600; // 1 hour
  */
 export async function GET(_request: NextRequest) {
   try {
-    const response = await fetch(GITHUB_RAW_URL);
+    const response = await fetch(MARKETPLACE_CATALOG_URLS.mcps);
 
     if (!response.ok) {
       console.error(`Failed to fetch MCPs from GitHub: ${response.status} ${response.statusText}`);

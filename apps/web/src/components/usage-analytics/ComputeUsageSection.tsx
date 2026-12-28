@@ -56,7 +56,7 @@ export function ComputeUsageSection({
             {organizationId ? 'Organization compute charges' : 'Personal compute charges'}
           </CardTitle>
           <CardDescription>
-            Paid by: {payerLabel}. Model charges appear separately below. Dates use UTC.
+            Paid by: {payerLabel}. Model charges are listed separately. Dates use UTC.
           </CardDescription>
         </div>
         <Select

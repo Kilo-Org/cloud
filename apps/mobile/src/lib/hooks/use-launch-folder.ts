@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useState } from 'react';
 
 /**
  * The relative launch folder the folder picker confirmed (`""` = the launch
@@ -9,11 +9,17 @@ import { useEffect, useState } from 'react';
 export function useLaunchFolder(
   connectionId: string | undefined
 ): readonly [folderPath: string, setFolderPath: (next: string) => void] {
-  const [folderPath, setFolderPath] = useState('');
+  const [state, setState] = useState<{ connectionId: string | undefined; folderPath: string }>(
+    () => ({ connectionId, folderPath: '' })
+  );
+  if (state.connectionId !== connectionId) {
+    setState({ connectionId, folderPath: '' });
+  }
+  const folderPath = state.connectionId === connectionId ? state.folderPath : '';
 
-  useEffect(() => {
-    setFolderPath('');
-  }, [connectionId]);
+  const setFolderPath = (next: string) => {
+    setState({ connectionId, folderPath: next });
+  };
 
   return [folderPath, setFolderPath] as const;
 }

@@ -12,22 +12,16 @@ import {
   notificationHistoryEntryForPushData,
   type DispatchPushInput,
 } from '@kilocode/notifications';
+import { ORDINARY_PUSH_IDEMPOTENCY_TTL_MS } from './push-idempotency';
 
 export type RecordNotificationHistoryResult = 'recorded' | 'skipped' | 'failed';
 
 /**
- * Width of the dispatch-instance bucket that joins the row's uniqueness key.
- * The worker's idempotency record survives an hour (two days for briefings),
- * and producers reuse one key for distinct events — every later crossing of a
- * balance threshold reuses `low-balance:<organizationId>`. Uniqueness on the key
- * alone would therefore drop those later accepted pushes from history for the
- * whole retention window, so the row identity is the dispatch instance: the key
- * within its acceptance hour. A retry of one dispatch is absorbed; a genuine
- * later dispatch records its own row. A retry that crosses the hour boundary can
- * only happen after the earlier attempt reached the provider and then died, so
- * two rows describe two sends.
+ * The row identity is the dispatch instance: the idempotency key within its
+ * acceptance hour, using the canonical ordinary push idempotency TTL. A retry
+ * of one dispatch is absorbed, while a later dispatch reusing the same key —
+ * such as each balance-threshold crossing — records its own row.
  */
-const DEDUPE_BUCKET_MS = 60 * 60 * 1000;
 
 /**
  * Write one history row for an accepted dispatch.
@@ -64,7 +58,7 @@ export async function recordNotificationHistory(
         fallback_title: input.push.title,
         fallback_body: input.push.body,
         idempotency_key: input.idempotencyKey,
-        dedupe_bucket: Math.floor(now / DEDUPE_BUCKET_MS),
+        dedupe_bucket: Math.floor(now / ORDINARY_PUSH_IDEMPOTENCY_TTL_MS),
       })
       .onConflictDoNothing({
         target: [

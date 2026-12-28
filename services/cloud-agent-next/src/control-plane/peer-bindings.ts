@@ -2,7 +2,7 @@ import type { Env } from '../types.js';
 
 /** Minimal namespace shape both V2 peer resolutions need. */
 export type PeerNamespace<TPeer> = {
-  getByName(name: string): TPeer;
+  getByName(name: string, options?: DurableObjectNamespaceGetDurableObjectOptions): TPeer;
 };
 
 /**

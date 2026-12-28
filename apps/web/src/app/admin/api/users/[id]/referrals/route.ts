@@ -1,13 +1,9 @@
 import type { NextRequest } from 'next/server';
 import { NextResponse } from 'next/server';
 import { getUserFromAuth } from '@kilocode/web-shared/lib/user/server';
-import { findUserById } from '@kilocode/web-shared/lib/user/find-user-by-id';
-import { findUsersByIds } from '@/lib/user';
-import { getReferralCodeForUser, getReferralCodeUsages } from '@/lib/referral';
-import { db } from '@kilocode/web-shared/lib/drizzle';
-import { referral_code_usages } from '@kilocode/db/schema';
+import { readDb } from '@kilocode/web-shared/lib/drizzle';
+import { kilocode_users, referral_code_usages, referral_codes } from '@kilocode/db/schema';
 import { eq } from 'drizzle-orm';
-import { toNonNullish } from '@/lib/utils';
 
 type ReferredUser = {
   id: string;
@@ -35,54 +31,81 @@ export async function GET(
 
   const userId = (await params).id;
 
-  const user = await findUserById(userId);
-  if (!user) return NextResponse.json({ error: 'User not found' }, { status: 404 });
+  const [userRows, referrerRows, referredRows] = await Promise.all([
+    readDb
+      .select({
+        id: kilocode_users.id,
+        code: referral_codes.code,
+        maxRedemptions: referral_codes.max_redemptions,
+      })
+      .from(kilocode_users)
+      .leftJoin(referral_codes, eq(referral_codes.kilo_user_id, kilocode_users.id))
+      .where(eq(kilocode_users.id, userId))
+      .limit(1),
+    readDb
+      .select({
+        id: kilocode_users.id,
+        email: kilocode_users.google_user_email,
+        name: kilocode_users.google_user_name,
+        google_user_image_url: kilocode_users.google_user_image_url,
+        created_at: referral_code_usages.created_at,
+        paid_at: referral_code_usages.paid_at,
+        amount_usd: referral_code_usages.amount_usd,
+      })
+      .from(referral_code_usages)
+      .innerJoin(kilocode_users, eq(kilocode_users.id, referral_code_usages.referring_kilo_user_id))
+      .where(eq(referral_code_usages.redeeming_kilo_user_id, userId)),
+    readDb
+      .select({
+        id: kilocode_users.id,
+        email: kilocode_users.google_user_email,
+        name: kilocode_users.google_user_name,
+        google_user_image_url: kilocode_users.google_user_image_url,
+        created_at: kilocode_users.created_at,
+        paid_at: referral_code_usages.paid_at,
+        amount_usd: referral_code_usages.amount_usd,
+      })
+      .from(referral_code_usages)
+      .innerJoin(kilocode_users, eq(kilocode_users.id, referral_code_usages.redeeming_kilo_user_id))
+      .where(eq(referral_code_usages.referring_kilo_user_id, userId)),
+  ]);
 
-  const refCode = await getReferralCodeForUser(userId);
+  const userRow = userRows[0];
+  if (!userRow) return NextResponse.json({ error: 'User not found' }, { status: 404 });
+
   const code =
-    refCode != null
+    userRow.code != null
       ? {
-          code: refCode.code,
-          maxRedemptions: refCode.max_redemptions ?? 0,
+          code: userRow.code,
+          maxRedemptions: userRow.maxRedemptions ?? 0,
         }
       : null;
 
-  const referrerRows = await db
-    .select()
-    .from(referral_code_usages)
-    .where(eq(referral_code_usages.redeeming_kilo_user_id, userId));
+  const referrers = referrerRows.map(
+    row =>
+      ({
+        id: row.id,
+        email: row.email,
+        name: row.name,
+        created_at: row.created_at,
+        google_user_image_url: row.google_user_image_url,
+        paid_at: row.paid_at,
+        amount_usd: row.amount_usd,
+      }) satisfies ReferredUser
+  );
 
-  const redemptions = await getReferralCodeUsages(userId);
-  const referredIdsSet = redemptions.map(r => r.redeeming_kilo_user_id);
-
-  const lookupIds = [...referredIdsSet, ...referrerRows.map(o => o.referring_kilo_user_id)];
-  const usersById = await findUsersByIds(lookupIds);
-
-  const referrers = referrerRows.map(referrerInfo => {
-    const user = toNonNullish(usersById.get(referrerInfo.referring_kilo_user_id));
-    return {
-      id: user.id,
-      email: user.google_user_email,
-      name: user.google_user_name,
-      created_at: referrerInfo.created_at,
-      google_user_image_url: user.google_user_image_url,
-      paid_at: referrerInfo.paid_at,
-      amount_usd: referrerInfo.amount_usd,
-    } satisfies ReferredUser;
-  });
-
-  const referredUsers = redemptions.map(r => {
-    const redeemingUser = toNonNullish(usersById.get(r.redeeming_kilo_user_id));
-    return {
-      id: redeemingUser.id,
-      email: redeemingUser.google_user_email,
-      name: redeemingUser.google_user_name,
-      created_at: redeemingUser.created_at,
-      paid_at: r.paid_at,
-      amount_usd: r.amount_usd,
-      google_user_image_url: redeemingUser.google_user_image_url,
-    } satisfies ReferredUser;
-  });
+  const referredUsers = referredRows.map(
+    row =>
+      ({
+        id: row.id,
+        email: row.email,
+        name: row.name,
+        created_at: row.created_at,
+        google_user_image_url: row.google_user_image_url,
+        paid_at: row.paid_at,
+        amount_usd: row.amount_usd,
+      }) satisfies ReferredUser
+  );
 
   const payload: AdminUserReferralsResponse = {
     userId,

@@ -14,15 +14,82 @@ import {
   TICKET_COOLDOWN_SECONDS,
   INFO_COOLDOWN_SECONDS,
 } from './slo-config';
+import { dimensionKeyVariants } from './alert-keys';
 
-function alertKey(
+function alertMarkerKeyVariants(
+  severity: AlertSeverity,
+  alertType: string,
+  provider: string,
+  model: string,
+  clientName: string
+) {
+  return dimensionKeyVariants(`o11y:alert:${severity}:${alertType}`, provider, model, clientName);
+}
+
+export function alertMarkerKey(
   severity: AlertSeverity,
   alertType: string,
   provider: string,
   model: string,
   clientName: string
 ): string {
-  return `o11y:alert:${severity}:${alertType}:${provider}:${model}:${clientName}`;
+  return alertMarkerKeyVariants(severity, alertType, provider, model, clientName).canonical;
+}
+
+export type AlertMarkerDimension = {
+  provider: string;
+  model: string;
+  clientName: string;
+};
+
+const KV_BULK_GET_LIMIT = 100;
+
+/**
+ * Check legacy cooldown markers for many dimensions in bounded KV multi-get
+ * batches. Returns a map keyed by `alertMarkerKey`; a missing marker is false.
+ */
+export async function readAlertMarkers(
+  kv: KVNamespace,
+  severity: AlertSeverity,
+  alertType: string,
+  dimensions: Iterable<AlertMarkerDimension>
+): Promise<Map<string, boolean>> {
+  const legacyByCanonical = new Map<string, string | null>();
+  for (const dimension of dimensions) {
+    const { canonical, legacy } = alertMarkerKeyVariants(
+      severity,
+      alertType,
+      dimension.provider,
+      dimension.model,
+      dimension.clientName
+    );
+    if (!legacyByCanonical.has(canonical)) legacyByCanonical.set(canonical, legacy);
+  }
+
+  const fetchKeys: string[] = [];
+  const seen = new Set<string>();
+  for (const [canonical, legacy] of legacyByCanonical) {
+    for (const key of legacy ? [canonical, legacy] : [canonical]) {
+      if (seen.has(key)) continue;
+      seen.add(key);
+      fetchKeys.push(key);
+    }
+  }
+
+  const rawValues = new Map<string, string | null>();
+  for (let offset = 0; offset < fetchKeys.length; offset += KV_BULK_GET_LIMIT) {
+    const chunk = fetchKeys.slice(offset, offset + KV_BULK_GET_LIMIT);
+    const values = await kv.get(chunk);
+    for (const key of chunk) rawValues.set(key, values.get(key) ?? null);
+  }
+
+  const markers = new Map<string, boolean>();
+  for (const [canonical, legacy] of legacyByCanonical) {
+    let raw = rawValues.get(canonical) ?? null;
+    if (raw === null && legacy) raw = rawValues.get(legacy) ?? null;
+    markers.set(canonical, Boolean(raw));
+  }
+  return markers;
 }
 
 const COOLDOWN_SECONDS: Record<AlertSeverity, number> = {
@@ -58,14 +125,23 @@ export async function shouldSuppress(
   model: string,
   clientName: string
 ): Promise<boolean> {
-  const key = alertKey(severity, alertType, provider, model, clientName);
-  const existing = await kv.get(key);
-  if (existing) return true;
-
-  // A higher-severity marker for the same dimension suppresses this alert.
-  for (const higher of HIGHER_SEVERITIES[severity]) {
-    const higherExisting = await kv.get(alertKey(higher, alertType, provider, model, clientName));
-    if (higherExisting) return true;
+  // Check the current severity and each higher severity for the same dimension
+  // sequentially, stopping at the first marker. Keeping one lookup in flight
+  // per dimension preserves the alert I/O concurrency bound.
+  for (const checkSeverity of [severity, ...HIGHER_SEVERITIES[severity]]) {
+    const { canonical, legacy } = alertMarkerKeyVariants(
+      checkSeverity,
+      alertType,
+      provider,
+      model,
+      clientName
+    );
+    const existing = await kv.get(canonical);
+    if (existing === null || existing === undefined) {
+      if (legacy && (await kv.get(legacy))) return true;
+      continue;
+    }
+    if (existing) return true;
   }
 
   return false;
@@ -82,6 +158,8 @@ export async function recordAlertFired(
   model: string,
   clientName: string
 ): Promise<void> {
-  const key = alertKey(severity, alertType, provider, model, clientName);
-  await kv.put(key, new Date().toISOString(), { expirationTtl: cooldownForSeverity(severity) });
+  const { canonical } = alertMarkerKeyVariants(severity, alertType, provider, model, clientName);
+  const value = new Date().toISOString();
+  const ttl = cooldownForSeverity(severity);
+  await kv.put(canonical, value, { expirationTtl: ttl });
 }

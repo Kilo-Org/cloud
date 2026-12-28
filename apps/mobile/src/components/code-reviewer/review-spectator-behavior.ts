@@ -1,39 +1,159 @@
-const TERMINAL_REVIEW_STATUSES = new Set(['completed', 'failed', 'cancelled', 'interrupted']);
+import {
+  getCodeReviewDisplayBehavior,
+  isTerminalReviewStatus,
+} from '@kilocode/app-shared/code-review';
+import {
+  type GetSessionMessagesResult,
+  type SpectatorRow,
+  spectatorRowsFromEntries,
+} from '@/components/code-reviewer/review-spectator-rows';
 
-type CodeReviewStreamSnapshot = {
+export { getCodeReviewDisplayBehavior } from '@kilocode/app-shared/code-review';
+
+type SessionMessageEntry = Extract<GetSessionMessagesResult, { success: true }>['entries'][number];
+
+export type ReviewSpectatorStreamInfo = {
   agentVersion: string;
   status: string;
   organizationId?: string;
+  cloudAgentSessionId: string | null;
 };
 
-type CodeReviewDisplayBehavior = {
-  isHistorical: boolean;
-  isTerminal: boolean;
-  shouldLoadMessages: boolean;
-  shouldPollMessages: boolean;
-  shouldPollStatus: boolean;
+type SessionMessagesWithCursor = Extract<GetSessionMessagesResult, { success: true }> & {
+  entries: SessionMessageEntry[];
+  nextCursor?: string;
+  incremental?: boolean;
+  fromIndex?: number;
+  streamInfo?: ReviewSpectatorStreamInfo;
 };
+
+type SessionMessagesStreamInfoCarrier = {
+  streamInfo?: ReviewSpectatorStreamInfo;
+};
+
+function readStreamInfo(
+  data: GetSessionMessagesResult | undefined
+): ReviewSpectatorStreamInfo | undefined {
+  return data === undefined ? undefined : (data as SessionMessagesStreamInfoCarrier).streamInfo;
+}
+
+/** Extract the latest stream metadata from a transcript success or failure. */
+export function readSessionMessagesStreamInfo(
+  data: GetSessionMessagesResult | undefined
+): ReviewSpectatorStreamInfo | undefined {
+  return readStreamInfo(data);
+}
+
+function clampFromIndex(fromIndex: number | undefined, length: number): number {
+  if (fromIndex === undefined || !Number.isFinite(fromIndex)) {
+    return length;
+  }
+  return Math.min(Math.max(fromIndex, 0), length);
+}
+
+function sharedEntryPrefixLength(
+  nextEntries: readonly SessionMessageEntry[],
+  previousEntries: readonly SessionMessageEntry[],
+  maxLength: number
+): number {
+  const limit = Math.min(nextEntries.length, previousEntries.length, maxLength);
+  let index = 0;
+  while (index < limit && nextEntries[index] === previousEntries[index]) {
+    index += 1;
+  }
+  return index;
+}
+
+/** Extract the incremental cursor from a successful cached transcript response. */
+export function readSessionMessagesCursor(
+  data: GetSessionMessagesResult | undefined
+): string | undefined {
+  if (!data?.success) {
+    return undefined;
+  }
+  return (data as SessionMessagesWithCursor).nextCursor;
+}
 
 /**
- * Same gates as apps/web `getCodeReviewDisplayBehavior`. Org reviews run as
- * bot-owned sessions, so a stream ticket is creator-only (web #5781). In-flight
- * org transcripts must poll `getSessionMessages` instead of opening a socket.
+ * Merge an incremental transcript delta onto the cached transcript. Idle polls
+ * return the cached result object so memoized consumers do no work, and a
+ * transient empty full snapshot keeps the last non-empty transcript and cursor.
  */
-export function getCodeReviewDisplayBehavior(
-  snapshot: CodeReviewStreamSnapshot
-): CodeReviewDisplayBehavior {
-  const isHistorical = snapshot.agentVersion !== 'v2';
-  const isTerminal = TERMINAL_REVIEW_STATUSES.has(snapshot.status);
-  const shouldPollStatus = !isHistorical && !isTerminal;
-  const shouldPollMessages = shouldPollStatus && Boolean(snapshot.organizationId);
-
-  return {
-    isHistorical,
-    isTerminal,
-    shouldLoadMessages: isHistorical || isTerminal || shouldPollMessages,
-    shouldPollMessages,
-    shouldPollStatus,
+export function mergeSessionMessages(
+  previous: GetSessionMessagesResult | undefined,
+  response: GetSessionMessagesResult
+): GetSessionMessagesResult {
+  const streamInfo = readStreamInfo(response) ?? readStreamInfo(previous);
+  const preserveStreamInfo = (result: GetSessionMessagesResult): GetSessionMessagesResult => {
+    if (streamInfo === undefined || readStreamInfo(result) === streamInfo) {
+      return result;
+    }
+    const carrier: SessionMessagesStreamInfoCarrier = { streamInfo };
+    return { ...result, ...carrier };
   };
+  if (!response.success) {
+    return preserveStreamInfo(response);
+  }
+  const next = response as SessionMessagesWithCursor;
+  if (previous === undefined || !previous.success) {
+    return preserveStreamInfo(response);
+  }
+  const cached = previous as SessionMessagesWithCursor;
+  if (next.incremental === true) {
+    const cachedLength = cached.entries.length;
+    const fromIndex = clampFromIndex(next.fromIndex, cachedLength);
+    if (next.entries.length === 0) {
+      if (next.fromIndex === cachedLength && next.nextCursor === cached.nextCursor) {
+        return preserveStreamInfo(previous);
+      }
+      if (cachedLength > 0) {
+        const retained: SessionMessagesWithCursor = { ...next, entries: cached.entries };
+        return preserveStreamInfo(retained);
+      }
+      return preserveStreamInfo(response);
+    }
+    const merged: SessionMessagesWithCursor = {
+      ...next,
+      entries: [...cached.entries.slice(0, fromIndex), ...next.entries],
+    };
+    return preserveStreamInfo(merged);
+  }
+  if (next.entries.length === 0 && cached.entries.length > 0) {
+    return preserveStreamInfo(previous);
+  }
+  return preserveStreamInfo(response);
+}
+
+/**
+ * Map incremental transcript deltas to rows, reusing the cached prefix rows so
+ * an appended delta only maps the incoming entries.
+ */
+export function mergeSpectatorRows(
+  previousRows: SpectatorRow[],
+  previous: GetSessionMessagesResult | undefined,
+  response: GetSessionMessagesResult
+): SpectatorRow[] {
+  if (!response.success) {
+    return [];
+  }
+  const next = response as SessionMessagesWithCursor;
+  if (previous?.success) {
+    if (response === previous) {
+      return previousRows;
+    }
+    const cached = previous as SessionMessagesWithCursor;
+    if (next.incremental === true) {
+      const prefixLength = sharedEntryPrefixLength(
+        next.entries,
+        cached.entries,
+        previousRows.length
+      );
+      const prefix = previousRows.slice(0, prefixLength);
+      const deltaRows = spectatorRowsFromEntries(next.entries.slice(prefixLength), prefixLength);
+      return [...prefix, ...deltaRows];
+    }
+  }
+  return spectatorRowsFromEntries(next.entries);
 }
 
 /** Keep the last non-empty poll so an empty ingest snapshot cannot blank the log. */
@@ -48,15 +168,8 @@ export function retainPolledSpectatorRows<T>(
   return latest;
 }
 
-type StreamInfo = {
-  agentVersion: string;
-  status: string;
-  organizationId?: string;
-  cloudAgentSessionId: string | null;
-};
-
 export function reviewSpectatorStreamInfoInterval(
-  data: ({ success?: boolean } & Partial<StreamInfo>) | undefined
+  data: ({ success?: boolean } & Partial<ReviewSpectatorStreamInfo>) | undefined
 ): number | false {
   if (!data?.success || data.agentVersion === undefined || data.status === undefined) {
     return 2000;
@@ -78,11 +191,11 @@ type ReviewSpectatorMode = {
 };
 
 export function resolveReviewSpectatorMode(
-  info: StreamInfo | null,
+  info: ReviewSpectatorStreamInfo | null,
   parentStatus: string,
   liveRowCount: number
 ): ReviewSpectatorMode {
-  const parentIsTerminal = TERMINAL_REVIEW_STATUSES.has(parentStatus);
+  const parentIsTerminal = isTerminalReviewStatus(parentStatus);
   if (info === null) {
     return {
       isTerminal: parentIsTerminal,
@@ -96,13 +209,14 @@ export function resolveReviewSpectatorMode(
     status: parentIsTerminal ? parentStatus : info.status,
     organizationId: info.organizationId,
   });
+  const cloudAgentSessionId = info.cloudAgentSessionId ?? null;
   return {
     isTerminal: displayBehavior.isTerminal,
     shouldPollMessages: displayBehavior.shouldPollMessages,
     shouldLoadHistory: displayBehavior.shouldLoadMessages && liveRowCount === 0,
     liveCloudId:
-      displayBehavior.shouldLoadMessages || info.cloudAgentSessionId === null
+      displayBehavior.shouldLoadMessages || cloudAgentSessionId === null
         ? null
-        : info.cloudAgentSessionId,
+        : cloudAgentSessionId,
   };
 }

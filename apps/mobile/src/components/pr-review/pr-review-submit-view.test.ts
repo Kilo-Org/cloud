@@ -3,8 +3,38 @@ import { describe, expect, it } from 'vitest';
 import {
   selectGitHubReviewEvents,
   selectPartialSubmitMessage,
+  selectProviderReviewEvent,
+  selectReviewEventOptions,
   selectSubmitCtaLabel,
 } from '@/components/pr-review/pr-review-submit-view';
+
+describe('selectReviewEventOptions', () => {
+  it('defaults to Comment, Request changes, Approve in that order', () => {
+    expect(selectReviewEventOptions().map(option => [option.event, option.labelKey])).toEqual([
+      ['COMMENT', 'prReview.eventChips.comment'],
+      ['REQUEST_CHANGES', 'prReview.eventChips.requestChanges'],
+      ['APPROVE', 'common.approve'],
+    ]);
+  });
+
+  it('renders supplied provider events in their supplied order', () => {
+    expect(
+      selectReviewEventOptions(['approve', 'comment', 'request_changes']).map(
+        option => option.event
+      )
+    ).toEqual(['APPROVE', 'COMMENT', 'REQUEST_CHANGES']);
+  });
+
+  it('renders no options for an empty provider list', () => {
+    expect(selectReviewEventOptions([])).toEqual([]);
+  });
+
+  it('maps every ReviewEvent to its provider submit event', () => {
+    expect(selectProviderReviewEvent('APPROVE')).toBe('approve');
+    expect(selectProviderReviewEvent('REQUEST_CHANGES')).toBe('request_changes');
+    expect(selectProviderReviewEvent('COMMENT')).toBe('comment');
+  });
+});
 
 describe('selectGitHubReviewEvents', () => {
   it('offers only comment on the viewer’s own pull request, ignoring login case', () => {

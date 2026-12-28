@@ -1,7 +1,7 @@
 'use client';
 
 import { useEffect, useRef } from 'react';
-import { useQuery } from '@tanstack/react-query';
+import { useQuery, type QueryFunctionContext } from '@tanstack/react-query';
 import { TRPCClientError } from '@trpc/client';
 import { Loader2, RefreshCw } from 'lucide-react';
 import { Button } from '@/components/ui/button';
@@ -9,6 +9,12 @@ import { SharedSessionTranscript } from '@/app/s/[sessionId]/shared-session-tran
 import { LegacyMessageBubble } from '@/components/cloud-agent-next/LegacyMessageBubble';
 import { MessageErrorBoundary } from '@/components/cloud-agent-next/MessageErrorBoundary';
 import { useTRPC } from '@/lib/trpc/utils';
+import { getQueryErrorCode, isRetryableQueryError } from '@/lib/trpc/query-error';
+import { isActiveWebhookProcessStatus } from '@kilocode/worker-utils/webhook-trigger-target';
+import {
+  mergeWebhookRequestLogs,
+  type WebhookRequestLogsResult,
+} from '@/lib/webhook-request-logs-cursor';
 
 type WebhookRequestLogsProps = {
   triggerId: string;
@@ -20,10 +26,9 @@ type WebhookRequestLogsProps = {
 };
 
 function isAccessError(error: unknown): boolean {
-  return (
-    error instanceof TRPCClientError &&
-    ['UNAUTHORIZED', 'FORBIDDEN', 'NOT_FOUND'].includes(error.data?.code)
-  );
+  if (!(error instanceof TRPCClientError)) return false;
+  const code = getQueryErrorCode(error);
+  return code === 'UNAUTHORIZED' || code === 'FORBIDDEN' || code === 'NOT_FOUND';
 }
 
 export function WebhookRequestLogs({
@@ -33,32 +38,81 @@ export function WebhookRequestLogs({
   adminScope,
 }: WebhookRequestLogsProps) {
   const trpc = useTRPC();
-  const reconcileUntil = useRef(Date.now() + 30_000);
+  const reconciliation = useRef<{ key: string; until: number }>({ key: '', until: 0 });
   const scrollRef = useRef<HTMLDivElement>(null);
   const autoScroll = useRef(true);
+  const queryOptions = adminScope
+    ? trpc.admin.webhookTriggers.getRequestLogs.queryOptions({
+        ...adminScope,
+        triggerId,
+        requestId,
+      })
+    : trpc.webhookTriggers.getRequestLogs.queryOptions({
+        triggerId,
+        requestId,
+        organizationId,
+      });
+  const queryKey = queryOptions.queryKey;
+  const rawQueryFn = queryOptions.queryFn;
+  const queryFn =
+    typeof rawQueryFn === 'function'
+      ? async (context: QueryFunctionContext) => {
+          const previous = context.client.getQueryData<WebhookRequestLogsResult>(queryKey);
+          const cursor = previous?.logsReady ? previous.nextCursor : undefined;
+          const fetchFull = async () =>
+            (await rawQueryFn(context as never)) as WebhookRequestLogsResult;
+          const fetchWithCursor = async (cursorValue: string) => {
+            const cursorOptions = adminScope
+              ? trpc.admin.webhookTriggers.getRequestLogs.queryOptions({
+                  ...adminScope,
+                  triggerId,
+                  requestId,
+                  cursor: cursorValue,
+                })
+              : trpc.webhookTriggers.getRequestLogs.queryOptions({
+                  triggerId,
+                  requestId,
+                  organizationId,
+                  cursor: cursorValue,
+                });
+            const cursorQueryFn = cursorOptions.queryFn;
+            if (typeof cursorQueryFn !== 'function') return fetchFull();
+            return (await cursorQueryFn({
+              ...context,
+              queryKey: cursorOptions.queryKey,
+            } as never)) as WebhookRequestLogsResult;
+          };
+          const raw = cursor ? await fetchWithCursor(cursor) : await fetchFull();
+          const merged = mergeWebhookRequestLogs(previous, raw);
+          if (merged) return merged;
+          // An incremental delta without a matching cached snapshot cannot be
+          // shown on its own; replace the cache with a cursorless full read.
+          return fetchFull();
+        }
+      : rawQueryFn;
   const { data, dataUpdatedAt, error, isLoading, isFetching, refetch } = useQuery({
-    ...(adminScope
-      ? trpc.admin.webhookTriggers.getRequestLogs.queryOptions({
-          ...adminScope,
-          triggerId,
-          requestId,
-        })
-      : trpc.webhookTriggers.getRequestLogs.queryOptions({
-          triggerId,
-          requestId,
-          organizationId,
-        })),
+    ...queryOptions,
+    queryKey,
+    ...(queryFn ? { queryFn } : {}),
     refetchOnMount: 'always',
     refetchInterval: query => {
+      // The worker's processStatus can turn terminal (success/failed) before
+      // final transcript and log entries finish flushing to session storage,
+      // so keep polling for a bounded window after observing an active status
+      // for this request. Already-terminal runs never arm the window, and
+      // switching requests never carries it over.
       if (isAccessError(query.state.error)) return false;
       const status = query.state.data?.processStatus;
-      if (status === 'captured' || status === 'inprogress') {
-        reconcileUntil.current = Date.now() + 30_000;
+      const key = `${triggerId}:${requestId}`;
+      if (isActiveWebhookProcessStatus(status)) {
+        reconciliation.current = { key, until: Date.now() + 30_000 };
         return 3000;
       }
-      return Date.now() < reconcileUntil.current ? 3000 : false;
+      return reconciliation.current.key === key && Date.now() < reconciliation.current.until
+        ? 3000
+        : false;
     },
-    retry: (failureCount, queryError) => !isAccessError(queryError) && failureCount < 3,
+    retry: (failureCount, queryError) => isRetryableQueryError(queryError) && failureCount < 3,
   });
 
   useEffect(() => {
@@ -67,7 +121,7 @@ export function WebhookRequestLogs({
     }
   }, [data]);
 
-  const isActive = data?.processStatus === 'captured' || data?.processStatus === 'inprogress';
+  const isActive = isActiveWebhookProcessStatus(data?.processStatus);
   const errorLogs = data?.logs?.filter(entry => entry.eventType === 'error') ?? [];
   const hasTranscript = Boolean(data?.transcript?.messages.length);
   const incompleteMessageCount =
@@ -85,7 +139,6 @@ export function WebhookRequestLogs({
           size="sm"
           disabled={isFetching || isAccessError(error)}
           onClick={() => {
-            reconcileUntil.current = Date.now() + 30_000;
             void refetch();
           }}
         >

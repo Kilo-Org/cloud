@@ -1,33 +1,21 @@
 import { captureException } from '@sentry/nextjs';
 import { NextResponse } from 'next/server';
-import { timingSafeEqual } from '@kilocode/encryption';
-import { extractBearerToken } from '@kilocode/worker-utils/extract-bearer-token';
-import { readServerSecret } from '@kilocode/web-shared/lib/server-secret';
 import { db, sql } from '@kilocode/web-shared/lib/drizzle';
+import { authorizeInternalStsOnlyRequest } from '@/lib/internal-api-auth';
 import { evaluateDispatchHealth } from '@/lib/cloud-agent/dispatch-health/detector';
+import { WEB_HEALTH_OUTCOME_HEADER } from '@kilocode/sts-contracts';
 import {
   buildCompletedHealthyResponse,
   buildCompletedUnhealthyResponse,
   buildFailedOpenHealthyResponse,
-  type DispatchHealthResponse,
 } from '@/lib/cloud-agent/dispatch-health/health-response';
 
 const DETECTOR_STATEMENT_TIMEOUT_MS = 10_000;
 const NO_STORE_HEADERS = { 'Cache-Control': 'no-store' };
 
-type UnauthorizedResponse = { healthy: false };
-
-export async function GET(
-  request: Request
-): Promise<NextResponse<DispatchHealthResponse | UnauthorizedResponse>> {
-  const token = extractBearerToken(request.headers.get('authorization'));
-
-  const secret = token
-    ? await readServerSecret('CLOUD_AGENT_DISPATCH_HEALTH_SECRET').catch(() => '')
-    : '';
-  if (!token || !secret || !timingSafeEqual(token, secret)) {
-    return NextResponse.json({ healthy: false }, { status: 401, headers: NO_STORE_HEADERS });
-  }
+export async function GET(request: Request): Promise<Response> {
+  const auth = await authorizeInternalStsOnlyRequest(request, 'dispatch_health', 'dispatch_health');
+  if (auth instanceof Response) return auth;
 
   try {
     const evaluation = await db.transaction(async tx => {
@@ -38,7 +26,7 @@ export async function GET(
     if (!evaluation.tripped) {
       return NextResponse.json(buildCompletedHealthyResponse(), {
         status: 200,
-        headers: NO_STORE_HEADERS,
+        headers: { ...NO_STORE_HEADERS, [WEB_HEALTH_OUTCOME_HEADER]: 'healthy' },
       });
     }
 
@@ -51,7 +39,7 @@ export async function GET(
     });
     return NextResponse.json(buildCompletedUnhealthyResponse(evaluation.details), {
       status: 503,
-      headers: NO_STORE_HEADERS,
+      headers: { ...NO_STORE_HEADERS, [WEB_HEALTH_OUTCOME_HEADER]: 'unhealthy' },
     });
   } catch (error) {
     captureException(error, {
@@ -63,7 +51,7 @@ export async function GET(
     });
     return NextResponse.json(buildFailedOpenHealthyResponse(), {
       status: 200,
-      headers: NO_STORE_HEADERS,
+      headers: { ...NO_STORE_HEADERS, [WEB_HEALTH_OUTCOME_HEADER]: 'indeterminate' },
     });
   }
 }

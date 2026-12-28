@@ -1,4 +1,5 @@
 import { type RepositoryModelOverrideInput } from '@kilocode/app-shared/code-review';
+import { useMemo } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Pressable, View } from 'react-native';
 
@@ -55,6 +56,29 @@ export function RepositoryModelOverrides({
   const { t } = useTranslation();
   const pushOnce = useSinglePushRoute();
 
+  // Both indexes keep the first entry for a duplicate key, matching Array.find.
+  const overridesById = useMemo(() => {
+    const byId = new Map<number | string, RepositoryModelOverrideInput>();
+    for (const override of overrides) {
+      const repositoryId = override.repositoryId;
+      if (!byId.has(repositoryId)) {
+        byId.set(repositoryId, override);
+      }
+    }
+    return byId;
+  }, [overrides]);
+
+  const modelsById = useMemo(() => {
+    const byId = new Map<string, ModelOption>();
+    for (const model of models) {
+      const id = model.id;
+      if (!byId.has(id)) {
+        byId.set(id, model);
+      }
+    }
+    return byId;
+  }, [models]);
+
   if (repositories.length === 0) {
     return null;
   }
@@ -63,7 +87,8 @@ export function RepositoryModelOverrides({
     if (!override) {
       return t('codeReviewer.repoModels.defaultModel');
     }
-    const label = modelLabelFromCatalogue(models, override.modelSlug);
+    const model = modelsById.get(override.modelSlug);
+    const label = modelLabelFromCatalogue(model ? [model] : [], override.modelSlug);
     return override.thinkingEffort
       ? `${label} · ${thinkingEffortLabel(override.thinkingEffort)}`
       : label;
@@ -96,7 +121,7 @@ export function RepositoryModelOverrides({
       </Text>
       <RowGroup>
         {repositories.map(repo => {
-          const override = overrides.find(entry => entry.repositoryId === repo.id);
+          const override = overridesById.get(repo.id);
           return (
             <View key={String(repo.id)} className="flex-row items-center gap-3 px-4 py-3">
               <Pressable

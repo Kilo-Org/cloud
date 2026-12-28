@@ -4,6 +4,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 const logoutMock = vi.hoisted(() => ({
   attemptLogoutReconciliation: vi.fn(),
   awaitLogoutReconciliationSettled: vi.fn(),
+  hasPendingPushUnregister: vi.fn(),
 }));
 
 const notificationsMock = vi.hoisted(() => ({
@@ -80,6 +81,7 @@ describe('attemptPushRegistrationReconciliation', () => {
     resetPushRegistrationReconciliationForTests();
     logoutMock.attemptLogoutReconciliation.mockResolvedValue({ kind: 'no-tombstone' });
     logoutMock.awaitLogoutReconciliationSettled.mockResolvedValue(undefined);
+    logoutMock.hasPendingPushUnregister.mockResolvedValue(false);
     notificationsMock.getPlatform.mockReturnValue('ios');
     languageMock.getResolvedLanguage.mockReturnValue('en');
     appMetadataMock.nativeApplicationVersion = '1.0.4';
@@ -529,10 +531,15 @@ describe('subscribeToPushTokenRotation', () => {
     resetPushRegistrationReconciliationForTests();
     logoutMock.attemptLogoutReconciliation.mockResolvedValue({ kind: 'no-tombstone' });
     logoutMock.awaitLogoutReconciliationSettled.mockResolvedValue(undefined);
+    logoutMock.hasPendingPushUnregister.mockResolvedValue(false);
     notificationsMock.getPlatform.mockReturnValue('ios');
     languageMock.getResolvedLanguage.mockReturnValue('en');
     appMetadataMock.nativeApplicationVersion = '1.0.4';
     queryClientMock.invalidateQueries.mockResolvedValue(undefined);
+  });
+
+  afterEach(() => {
+    vi.useRealTimers();
   });
 
   it('defers a rotation event to the shared reconciliation without calling a token getter in the listener', async () => {
@@ -597,5 +604,44 @@ describe('subscribeToPushTokenRotation', () => {
 
     // The stale token is left to Expo's DeviceNotRegistered pruning.
     expect(trpcMock.unregisterPushToken.mutate).not.toHaveBeenCalled();
+  });
+
+  it('cancels a pending rotation timeout on unsubscribe', async () => {
+    vi.useFakeTimers();
+
+    const unsubscribe = subscribeToPushTokenRotation('u1');
+    const listener = expoNotificationsMock.lastListener();
+    if (listener === null) {
+      throw new Error('push token listener was not registered');
+    }
+    listener({ type: 'android', data: 'native-fcm-token' });
+
+    unsubscribe();
+    await vi.advanceTimersByTimeAsync(0);
+
+    expect(notificationsMock.getDevicePushTokenOutcome).not.toHaveBeenCalled();
+    expect(trpcMock.getMyPushTokens.query).not.toHaveBeenCalled();
+  });
+
+  it('cancels all pending rotation timeouts and ignores late events after unsubscribe', async () => {
+    vi.useFakeTimers();
+
+    const unsubscribe = subscribeToPushTokenRotation('u1');
+    const listener = expoNotificationsMock.lastListener();
+    if (listener === null) {
+      throw new Error('push token listener was not registered');
+    }
+    listener({ type: 'android', data: 'native-fcm-token' });
+    listener({ type: 'android', data: 'native-fcm-token' });
+    listener({ type: 'android', data: 'native-fcm-token' });
+
+    unsubscribe();
+    // An already-queued native event can still invoke the listener after
+    // remove(); it must not schedule new work for the stale user.
+    listener({ type: 'android', data: 'native-fcm-token' });
+    await vi.advanceTimersByTimeAsync(0);
+
+    expect(notificationsMock.getDevicePushTokenOutcome).not.toHaveBeenCalled();
+    expect(trpcMock.getMyPushTokens.query).not.toHaveBeenCalled();
   });
 });

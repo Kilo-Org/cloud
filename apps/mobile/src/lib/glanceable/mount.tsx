@@ -1,3 +1,4 @@
+import { isTerminalGlanceableStatus } from '@kilocode/app-shared/glanceable-agents-snapshot';
 import { hashKey, useQueryClient } from '@tanstack/react-query';
 import { useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 
@@ -7,6 +8,7 @@ import {
   buildActiveSessionsTrayInput,
   type CachedActiveSessionsData,
 } from '@/lib/active-sessions-live';
+import { useAppUnlocked } from '@/lib/app-unlock-status-context';
 import { useAuth } from '@/lib/auth/auth-context';
 import { useCurrentUserId } from '@/lib/hooks/use-current-user-id';
 import { useOrganization } from '@/lib/organization-context';
@@ -23,11 +25,8 @@ import { createGlanceablePublisher } from './create-publisher';
 import { getGlanceableFixtureReleases, subscribeGlanceableFixtureReleases } from './fixture-hold';
 import { setGlanceableFixtureScope } from './fixture-harness';
 import { getLastHomeWidgetData, subscribeHomeWidgetData } from './home-widget-data';
-import {
-  clearHomeWidgetRefresh,
-  restoreNativeHomeWidgetData,
-  syncHomeWidgetRefresh,
-} from './home-widget-refresh';
+import { restoreNativeHomeWidgetData } from './home-widget-native-response';
+import { clearHomeWidgetRefresh, syncHomeWidgetRefresh } from './home-widget-refresh';
 import { persistGlanceableSink, restorePersistedGlanceable } from './persist';
 import { type GlanceablePublisher } from './publisher';
 import { registerGlanceableSink } from './sink-registry';
@@ -47,8 +46,9 @@ export function GlanceablePublisherMount(): null {
   const trpc = useTRPC();
   const queryClient = useQueryClient();
   const { organizationId, isLoaded } = useOrganization();
-  const { token, isLoading: authLoading, restoreFailed } = useAuth();
+  const { hasSession, isLoading: authLoading, restoreFailed } = useAuth();
   const { userId } = useCurrentUserId();
+  const appUnlocked = useAppUnlocked();
 
   const input = useMemo(() => buildActiveSessionsTrayInput(organizationId), [organizationId]);
   const queryKey = useMemo(() => trpc.activeSessions.list.queryKey(input), [trpc, input]);
@@ -62,7 +62,7 @@ export function GlanceablePublisherMount(): null {
   const attentionRevision = useSessionAttentionRevision();
   const attentionHydration = useSessionAttentionHydration();
 
-  const signedIn = token != null;
+  const signedIn = hasSession;
 
   // Dev-only: a released fixture hold rebuilds the publisher below, seeded from
   // the persisted fixture snapshot, so its first live write supersedes the
@@ -102,7 +102,7 @@ export function GlanceablePublisherMount(): null {
   }, []);
 
   useEffect(() => {
-    if (!isLoaded || !signedIn || userId === undefined || !restored) {
+    if (!appUnlocked || !isLoaded || !signedIn || userId === undefined || !restored) {
       return undefined;
     }
 
@@ -166,6 +166,7 @@ export function GlanceablePublisherMount(): null {
     queryClient,
     queryKey,
     targetHash,
+    appUnlocked,
     isLoaded,
     signedIn,
     userId,
@@ -203,14 +204,13 @@ export function GlanceablePublisherMount(): null {
       void clearHomeWidgetRefresh();
       return undefined;
     }
+    if (!appUnlocked) {
+      return undefined;
+    }
     const context = { userId, organizationId };
     const sync = () => {
       const data = getLastHomeWidgetData();
-      if (
-        data !== null &&
-        data.snapshot.status !== 'signed_out' &&
-        data.snapshot.status !== 'privacy'
-      ) {
+      if (data !== null && !isTerminalGlanceableStatus(data.snapshot.status)) {
         void syncHomeWidgetRefresh(context);
       }
     };
@@ -230,8 +230,8 @@ export function GlanceablePublisherMount(): null {
     isLoaded,
     authLoading,
     restoreFailed,
+    appUnlocked,
     signedIn,
-    token,
     userId,
     organizationId,
     fixtureReleases,

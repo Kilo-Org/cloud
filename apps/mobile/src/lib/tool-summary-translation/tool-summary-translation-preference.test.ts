@@ -27,7 +27,7 @@ vi.mock('expo-secure-store', () => ({
   }),
 }));
 vi.mock('@sentry/react-native', () => ({ captureException }));
-vi.mock('sonner-native', () => ({ toast: { error: toastError } }));
+vi.mock('@/lib/a11y/announcing-toast', () => ({ announcingToast: { error: toastError } }));
 
 const ENABLED_KEY = 'tool-summary-translation-enabled';
 const MODEL_KEY = 'tool-summary-translation-model';
@@ -155,6 +155,24 @@ describe('tool summary translation model', () => {
 
     const runtime = await import('./tool-summary-translation-runtime');
     expect(runtime.getConfig()).toEqual({ enabled: true, model: DEFAULT_MODEL });
+  });
+});
+
+describe('account boundary', () => {
+  it('returns the opt-in and the model to their defaults in the runtime and on disk', async () => {
+    store.set(ENABLED_KEY, 'true');
+    store.set(MODEL_KEY, JSON.stringify({ id: 'kilo-auto/frontier', name: 'Auto Frontier' }));
+    const mod = await importPreferenceModule();
+    await flushPreferences();
+    const runtime = await import('./tool-summary-translation-runtime');
+    expect(runtime.getConfig().enabled).toBe(true);
+
+    mod.clearToolSummaryTranslationPreference();
+    await flushPreferences();
+
+    expect(runtime.getConfig()).toEqual({ enabled: false, model: DEFAULT_MODEL });
+    expect(store.has(ENABLED_KEY)).toBe(false);
+    expect(store.has(MODEL_KEY)).toBe(false);
   });
 });
 

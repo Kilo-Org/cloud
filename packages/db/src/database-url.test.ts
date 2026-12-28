@@ -2,6 +2,7 @@ import { afterEach, beforeEach, describe, expect, it } from '@jest/globals';
 
 import {
   computeDatabaseUrl,
+  DatabaseTlsPolicyError,
   getDatabaseClientConfig,
   postgresConnectionTarget,
   selectedPostgresUrlVariable,
@@ -115,6 +116,10 @@ describe('selectedPostgresUrlVariable', () => {
 });
 
 describe('getDatabaseClientConfig', () => {
+  beforeEach(() => {
+    withEnv('USE_PRODUCTION_DB', undefined);
+  });
+
   describe('ssl derivation without DATABASE_CA', () => {
     beforeEach(() => {
       delete process.env.DATABASE_CA;
@@ -131,7 +136,7 @@ describe('getDatabaseClientConfig', () => {
         'postgres://user:secret@db.example.com:5432/mydb?sslmode=require'
       );
 
-      expect(config.ssl).toEqual({ rejectUnauthorized: false });
+      expect(config.ssl).toEqual({ minVersion: 'TLSv1.3', rejectUnauthorized: false });
     });
 
     it('encrypts without a certificate check for sslmode=prefer', () => {
@@ -139,7 +144,7 @@ describe('getDatabaseClientConfig', () => {
         'postgres://user:secret@db.example.com:5432/mydb?sslmode=prefer'
       );
 
-      expect(config.ssl).toEqual({ rejectUnauthorized: false });
+      expect(config.ssl).toEqual({ minVersion: 'TLSv1.3', rejectUnauthorized: false });
     });
 
     it('accepts sslmode=no-verify as an encrypted mode', () => {
@@ -147,7 +152,7 @@ describe('getDatabaseClientConfig', () => {
         'postgres://user:secret@db.example.com:5432/mydb?sslmode=no-verify'
       );
 
-      expect(config.ssl).toEqual({ rejectUnauthorized: false });
+      expect(config.ssl).toEqual({ minVersion: 'TLSv1.3', rejectUnauthorized: false });
     });
 
     it('verifies the certificate against the system trust store for sslmode=verify-full', () => {
@@ -155,7 +160,7 @@ describe('getDatabaseClientConfig', () => {
         'postgres://user:secret@db.example.com:5432/mydb?sslmode=verify-full'
       );
 
-      expect(config.ssl).toEqual({ rejectUnauthorized: true });
+      expect(config.ssl).toEqual({ minVersion: 'TLSv1.3', rejectUnauthorized: true });
     });
 
     it('verifies the certificate for sslmode=verify-ca', () => {
@@ -163,7 +168,7 @@ describe('getDatabaseClientConfig', () => {
         'postgres://user:secret@db.example.com:5432/mydb?sslmode=verify-ca'
       );
 
-      expect(config.ssl).toEqual({ rejectUnauthorized: true });
+      expect(config.ssl).toEqual({ minVersion: 'TLSv1.3', rejectUnauthorized: true });
     });
 
     it('keeps TLS off for sslmode=disable', () => {
@@ -195,7 +200,7 @@ describe('getDatabaseClientConfig', () => {
         'postgres://user:secret@db.example.com:5432/mydb?sslmode=REQUIRE'
       );
 
-      expect(config.ssl).toEqual({ rejectUnauthorized: false });
+      expect(config.ssl).toEqual({ minVersion: 'TLSv1.3', rejectUnauthorized: false });
     });
 
     it('rejects an unrecognized sslmode value', () => {
@@ -217,6 +222,53 @@ describe('getDatabaseClientConfig', () => {
         host: 'db.example.com',
         port: 5432,
         database: 'mydb',
+      });
+    });
+  });
+
+  describe('remote production connections', () => {
+    beforeEach(() => {
+      withEnv('NODE_ENV', 'production');
+      delete process.env.DATABASE_CA;
+    });
+
+    it.each(['', 'disable', 'allow', 'no-verify', 'prefer', 'require'])(
+      'rejects unverified connections with sslmode=%s',
+      mode => {
+        const query = mode ? `?sslmode=${mode}` : '';
+        expect(() => getDatabaseClientConfig(`postgres://localhost.example/db${query}`)).toThrow(
+          /verified TLS/
+        );
+      }
+    );
+
+    it('requires verified TLS when development selects the production database', () => {
+      withEnv('NODE_ENV', 'development');
+      withEnv('USE_PRODUCTION_DB', 'true');
+      withEnv('POSTGRES_URL_PRODUCTION', 'postgres://remote/db?sslmode=require');
+
+      expect(() => getDatabaseClientConfig(computeDatabaseUrl())).toThrow(DatabaseTlsPolicyError);
+      expect(getDatabaseClientConfig('postgres://remote/db?sslmode=verify-full').ssl).toEqual({
+        minVersion: 'TLSv1.3',
+        rejectUnauthorized: true,
+      });
+    });
+
+    it.each(['localhost', '127.0.0.1', '[::1]'])('allows plaintext on %s', host => {
+      expect(getDatabaseClientConfig(`postgres://${host}/db`).ssl).toBe(false);
+    });
+
+    it('uses verified TLS with system trust or a configured CA', () => {
+      expect(getDatabaseClientConfig('postgres://remote/db?sslmode=verify-full').ssl).toEqual({
+        minVersion: 'TLSv1.3',
+        rejectUnauthorized: true,
+      });
+      process.env.DATABASE_CA = 'primary-ca';
+      expect(getDatabaseClientConfig('postgres://remote/db?sslmode=disable').ssl).toEqual({
+        minVersion: 'TLSv1.3',
+        rejectUnauthorized: true,
+        ca: 'primary-ca',
+        servername: 'remote',
       });
     });
   });
@@ -273,6 +325,7 @@ describe('getDatabaseClientConfig', () => {
 
       expect(config.ssl).toEqual({
         ca: pem.replace(/\\n/g, '\n'),
+        minVersion: 'TLSv1.3',
         rejectUnauthorized: true,
         servername: 'db.example.com',
       });
@@ -302,6 +355,114 @@ describe('getDatabaseClientConfig', () => {
       const config = getDatabaseClientConfig('postgres://user:secret@db.example.com:5432/mydb');
 
       expect(config.ssl).toMatchObject({ ca: pem.replace(/\\n/g, '\n') });
+    });
+
+    it('suppresses the configured CA when sslOverride is false', () => {
+      process.env.DATABASE_CA = pem;
+
+      const config = getDatabaseClientConfig(
+        'postgres://user:secret@db.example.com:5432/mydb?sslmode=require',
+        false
+      );
+
+      expect(config.ssl).toBe(false);
+    });
+
+    it('allows plaintext on local hosts in production when sslOverride is false', () => {
+      process.env.DATABASE_CA = pem;
+      withEnv('NODE_ENV', 'production');
+
+      for (const host of ['localhost', '127.0.0.1', '[::1]']) {
+        const config = getDatabaseClientConfig(`postgres://${host}/db?sslmode=require`, false);
+        expect(config.ssl).toBe(false);
+      }
+    });
+
+    it('throws instead of inheriting a configured CA on remote production hosts', () => {
+      process.env.DATABASE_CA = pem;
+      withEnv('NODE_ENV', 'production');
+
+      expect(() =>
+        getDatabaseClientConfig('postgres://db.example.com/db?sslmode=require', false)
+      ).toThrow(DatabaseTlsPolicyError);
+    });
+
+    it('passes the local-host flag to a callback sslOverride and honors false', () => {
+      process.env.DATABASE_CA = pem;
+      const seen: boolean[] = [];
+      const override = (local: boolean) => {
+        seen.push(local);
+        return false as const;
+      };
+
+      expect(getDatabaseClientConfig('postgres://localhost/db', override).ssl).toBe(false);
+      expect(getDatabaseClientConfig('postgres://db.example.com/db', override).ssl).toBe(false);
+      expect(seen).toEqual([true, false]);
+    });
+
+    it('throws for remote production hosts when a callback override returns false', () => {
+      process.env.DATABASE_CA = pem;
+      withEnv('NODE_ENV', 'production');
+
+      expect(() =>
+        getDatabaseClientConfig('postgres://db.example.com/db?sslmode=require', () => false)
+      ).toThrow(DatabaseTlsPolicyError);
+    });
+
+    it.each([
+      ['callback {}', () => ({})],
+      ['callback { ca: undefined }', () => ({ ca: undefined })],
+      ["callback { ca: '' }", () => ({ ca: '' })],
+      ["direct { ca: '' }", { ca: '' }],
+    ] as const)(
+      'uses system-trust TLS without the configured CA for CA-less override %s',
+      (_label, override) => {
+        process.env.DATABASE_CA = pem;
+        withEnv('NODE_ENV', 'production');
+
+        const config = getDatabaseClientConfig(
+          'postgres://db.example.com:5432/mydb?sslmode=disable',
+          override
+        );
+
+        expect(config.ssl).toEqual({ minVersion: 'TLSv1.3', rejectUnauthorized: true });
+        expect(config.ssl).not.toHaveProperty('ca');
+        expect(config.ssl).not.toHaveProperty('servername');
+      }
+    );
+
+    it('replaces the configured CA with an explicit direct CA override', () => {
+      process.env.DATABASE_CA = pem;
+      const explicitCa = 'override-ca\\nline';
+
+      const config = getDatabaseClientConfig(
+        'postgres://user:secret@db%2Eexample.com:5432/mydb?sslmode=disable',
+        { ca: explicitCa }
+      );
+
+      expect(config.ssl).toEqual({
+        ca: 'override-ca\nline',
+        minVersion: 'TLSv1.3',
+        rejectUnauthorized: true,
+        servername: 'db.example.com',
+      });
+    });
+
+    it('replaces the configured CA with an explicit callback CA override', () => {
+      process.env.DATABASE_CA = pem;
+      const explicitCa = 'callback-ca\\nline';
+
+      const config = getDatabaseClientConfig(
+        'postgres://user:secret@db.example.com:5432/mydb?sslmode=disable',
+        () => ({ ca: explicitCa })
+      );
+
+      expect(config.ssl).toEqual({
+        ca: 'callback-ca\nline',
+        minVersion: 'TLSv1.3',
+        rejectUnauthorized: true,
+        servername: 'db.example.com',
+      });
     });
   });
 });

@@ -3,32 +3,59 @@ import { listBlacklistedDomains } from '@kilocode/web-shared/lib/blacklist-domai
 import { backfillBlockBlacklistedDomainsBatch } from '@/lib/abuse/block-blacklisted-domains';
 import { getPostgresErrorCode } from '@/lib/db-errors';
 import type { BackfillBatchResult } from '@/lib/backfills/batch';
+import { backfillAppReportedMessageOwnershipBatch } from '@/lib/backfills/app-reported-message-ownership';
 import { backfillBlockedAtBatch } from '@/lib/backfills/blocked-at';
 import { backfillBlockedUserPepperBatch } from '@/lib/backfills/blocked-user-pepper';
 import { backfillEmailDomainBatch } from '@/lib/backfills/email-domain';
+import { BACKFILL_JOBS, BACKFILL_MANIFEST, type BackfillJobId } from '@/lib/backfills/manifest';
 import { backfillNormalizedEmailBatch } from '@/lib/backfills/normalized-email';
 import { backfillSafetyIdentifiersBatch } from '@/lib/backfills/safety-identifiers';
 
 type ScheduledBackfill = {
   name: string;
-  run: () => Promise<BackfillBatchResult>;
+  run: (deadlineAt: number) => Promise<BackfillBatchResult>;
+};
+
+/** Caps the recurring Redis keyspace scan so it cannot starve later work. */
+const BOT_IDENTITY_TTL_BACKFILL_BUDGET_MS = 20_000;
+
+// Exhaustive: adding a job to the manifest fails compilation until its runner is registered.
+const backfillHandlers: Record<BackfillJobId, ScheduledBackfill['run']> = {
+  'normalized-email': () => backfillNormalizedEmailBatch(),
+  'email-domain': () => backfillEmailDomainBatch(),
+  'block-blacklisted-domains': async deadlineAt =>
+    backfillBlockBlacklistedDomainsBatch({
+      deadlineAt,
+      actorId: null,
+      domains: await listBlacklistedDomains(),
+    }),
+  'blocked-at': () => backfillBlockedAtBatch(),
+  'blocked-user-pepper': () => backfillBlockedUserPepperBatch(),
+  'safety-identifiers': () => backfillSafetyIdentifiersBatch(),
 };
 
 // Email domains are filled before blacklisted domains are blocked.
 const scheduledBackfills: ScheduledBackfill[] = [
-  { name: 'normalized_email', run: backfillNormalizedEmailBatch },
-  { name: 'email_domain', run: backfillEmailDomainBatch },
+  ...BACKFILL_JOBS.map(job => ({
+    name: BACKFILL_MANIFEST[job].scheduledName,
+    run: backfillHandlers[job],
+  })),
   {
-    name: 'block_blacklisted_domains',
-    run: async () =>
-      backfillBlockBlacklistedDomainsBatch({
-        actorId: null,
-        domains: await listBlacklistedDomains(),
-      }),
+    name: 'app_reported_messages_ownership',
+    run: () => backfillAppReportedMessageOwnershipBatch(),
   },
-  { name: 'blocked_at', run: backfillBlockedAtBatch },
-  { name: 'blocked_user_pepper', run: backfillBlockedUserPepperBatch },
-  { name: 'safety_identifiers', run: backfillSafetyIdentifiersBatch },
+  {
+    name: 'bot_identity_ttl',
+    run: async deadlineAt => {
+      const [{ backfillKiloUserLinkTtls }, { getBotState }] = await Promise.all([
+        import('@/lib/bot-identity'),
+        import('@/lib/bot/state'),
+      ]);
+      const budgetDeadline = Math.min(deadlineAt, Date.now() + BOT_IDENTITY_TTL_BACKFILL_BUDGET_MS);
+      const result = await backfillKiloUserLinkTtls(getBotState(), { deadlineMs: budgetDeadline });
+      return { processed: result.processed, remaining: result.remaining };
+    },
+  },
 ];
 
 export type ScheduledBackfillOutcome = { name: string } & (
@@ -51,7 +78,7 @@ export async function runScheduledBackfills(params: {
       continue;
     }
     try {
-      outcomes.push({ name, status: 'completed', ...(await run()) });
+      outcomes.push({ name, status: 'completed', ...(await run(params.deadlineAt)) });
     } catch (error) {
       console.error('Scheduled backfill failed', {
         backfill: name,

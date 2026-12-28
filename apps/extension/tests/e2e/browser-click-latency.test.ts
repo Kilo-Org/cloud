@@ -58,7 +58,7 @@ test('the mixed navigate, snapshot, click and screenshot cycle stays inside the 
   const fixture = await startDownloadFixture();
   const hub = await startFakeHub();
   const { context, extensionId, userDataDir } = await launchExtensionContext({
-    grantPermissions: ['downloads'],
+    grantPermissions: ['downloads', 'webNavigation'],
   });
   await mockKiloApi(context, {});
   await context.addInitScript({

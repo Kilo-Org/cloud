@@ -10,7 +10,7 @@ type SsoHintFields = Pick<SignInHint, 'lastAuthMethod' | 'orgId'>;
  * alternative method for it (other methods genuinely cannot work for a domain
  * where SSO is required). That combination makes a stale SSO hint unrecoverable:
  * if the organization stops resolving - deleted in WorkOS, its connection
- * detached, or `organizations.sso_domain` cleared - the redirect fails, the user
+ * detached, or its SSO domains cleared - the redirect fails, the user
  * is bounced back here with an `error`, and the same failing button is rendered
  * again. Every retry reproduces the failure.
  *

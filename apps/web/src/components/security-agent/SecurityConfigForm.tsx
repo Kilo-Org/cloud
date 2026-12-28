@@ -13,7 +13,6 @@ import {
   SlidersHorizontal,
 } from 'lucide-react';
 import { useOrganizationModels } from '@/components/cloud-agent/hooks/useOrganizationModels';
-import type { ModelOption } from '@/components/shared/ModelCombobox';
 import {
   AlertDialog,
   AlertDialogAction,
@@ -32,12 +31,6 @@ import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs';
 import { cn } from '@/lib/utils';
 import type { SecurityAgentUiInteraction } from '@/lib/security-agent/core/schemas';
 import {
-  DEFAULT_SECURITY_AGENT_ANALYSIS_MODEL,
-  DEFAULT_SECURITY_AGENT_REMEDIATION_MODEL,
-  DEFAULT_SECURITY_AGENT_TRIAGE_MODEL,
-  SECURITY_AGENT_MODELS,
-} from '@/lib/security-agent/core/constants';
-import {
   AgentStatusSection,
   AnalysisModeSection,
   AutoAnalysisSection,
@@ -52,9 +45,11 @@ import type {
   SecurityConfigFormState,
   SecurityConfigSavePayload,
   SecurityRepository,
-  SlaConfig,
 } from './security-config-types';
-import { buildSecurityConfigSavePayload } from './security-config-types';
+import {
+  buildSecurityConfigFormState,
+  buildSecurityConfigSavePayload,
+} from './security-config-types';
 import { useSecurityAgent } from './SecurityAgentContext';
 import { SecurityAgentActionBar } from './SecurityAgentActionBar';
 
@@ -81,74 +76,16 @@ type SecurityConfigFormProps = {
   ) => void;
 };
 
-const DEFAULT_SLA_CONFIG: SlaConfig = {
-  critical: 15,
-  high: 30,
-  medium: 45,
-  low: 90,
-};
-
-const DEFAULT_NOTIFICATION_CONFIG = {
-  slaNotificationsEnabled: false,
-  slaNotificationMinSeverity: 'high',
-  slaNotificationWarningDays: 3,
-  newFindingNotificationsEnabled: false,
-  newFindingNotificationMinSeverity: 'high',
-} as const;
-
-const DEFAULT_FORM_CONFIG: SecurityConfigFormState = {
-  slaConfig: DEFAULT_SLA_CONFIG,
-  slaEnabled: true,
-  repositorySelectionMode: 'selected',
-  selectedRepositoryIds: [],
-  triageModelSlug: DEFAULT_SECURITY_AGENT_TRIAGE_MODEL,
-  analysisModelSlug: DEFAULT_SECURITY_AGENT_ANALYSIS_MODEL,
-  analysisMode: 'auto',
-  autoDismissEnabled: false,
-  autoDismissConfidenceThreshold: 'high',
-  autoAnalysisEnabled: false,
-  autoAnalysisMinSeverity: 'high',
-  autoAnalysisIncludeExisting: false,
-  autoRemediationEnabled: false,
-  autoRemediationMinSeverity: 'high',
-  autoRemediationIncludeExisting: false,
-  autoRemediationRequireApproval: true,
-  remediationModelSlug: DEFAULT_SECURITY_AGENT_REMEDIATION_MODEL,
-  ...DEFAULT_NOTIFICATION_CONFIG,
-};
-
 function sortedIds(ids: number[]) {
   return ids.toSorted((left, right) => left - right);
 }
 
 function configFingerprint(config: SecurityConfigFormState) {
-  return JSON.stringify([
-    config.slaConfig.critical,
-    config.slaConfig.high,
-    config.slaConfig.medium,
-    config.slaConfig.low,
-    config.slaEnabled,
-    config.repositorySelectionMode,
-    sortedIds(config.selectedRepositoryIds),
-    config.triageModelSlug,
-    config.analysisModelSlug,
-    config.analysisMode,
-    config.autoDismissEnabled,
-    config.autoDismissConfidenceThreshold,
-    config.autoAnalysisEnabled,
-    config.autoAnalysisMinSeverity,
-    config.autoAnalysisIncludeExisting,
-    config.autoRemediationEnabled,
-    config.autoRemediationMinSeverity,
-    config.autoRemediationIncludeExisting,
-    config.autoRemediationRequireApproval,
-    config.remediationModelSlug,
-    config.slaNotificationsEnabled,
-    config.slaNotificationMinSeverity,
-    config.slaNotificationWarningDays,
-    config.newFindingNotificationsEnabled,
-    config.newFindingNotificationMinSeverity,
-  ]);
+  const payload = buildSecurityConfigSavePayload(config);
+  return JSON.stringify({
+    ...payload,
+    selectedRepositoryIds: sortedIds(payload.selectedRepositoryIds),
+  });
 }
 
 function configsMatch(left: SecurityConfigFormState, right: SecurityConfigFormState) {
@@ -191,21 +128,6 @@ function useSettingsTabTracking(enabled: boolean, initialTab: SettingsTab) {
     const tab = SETTINGS_TABS.find(settingsTab => settingsTab === value);
     if (tab) trackUiInteraction(SETTINGS_TAB_INTERACTIONS[tab]);
   };
-}
-
-const SECURITY_AGENT_DEFAULT_MODEL_OPTIONS: ModelOption[] = SECURITY_AGENT_MODELS.map(model => ({
-  id: model.id,
-  name: model.name,
-  isFree: model.free,
-}));
-
-function withSecurityAgentDefaultModels(models: ModelOption[]) {
-  const seenModelIds = new Set<string>();
-  return [...SECURITY_AGENT_DEFAULT_MODEL_OPTIONS, ...models].filter(model => {
-    if (seenModelIds.has(model.id)) return false;
-    seenModelIds.add(model.id);
-    return true;
-  });
 }
 
 type LocalConfigState = {
@@ -270,7 +192,6 @@ export function SecurityConfigForm({
     }));
   };
   const { modelOptions, isLoadingModels } = useOrganizationModels(organizationId);
-  const securityAgentModelOptions = withSecurityAgentDefaultModels(modelOptions);
   const hasChanges = !configsMatch(state, initialConfig);
   const saveDisabled = !hasChanges || isSaving;
   const repositoryCount =
@@ -415,13 +336,7 @@ export function SecurityConfigForm({
                   type="button"
                   variant="outline"
                   className="min-h-11 w-full sm:min-h-9 sm:w-auto"
-                  onClick={() =>
-                    setState({
-                      ...DEFAULT_FORM_CONFIG,
-                      slaConfig: { ...DEFAULT_FORM_CONFIG.slaConfig },
-                      selectedRepositoryIds: [],
-                    })
-                  }
+                  onClick={() => setState(buildSecurityConfigFormState(undefined))}
                   disabled={isSaving}
                 >
                   <RotateCcw aria-hidden="true" />
@@ -469,11 +384,7 @@ export function SecurityConfigForm({
           />
           {enabled && (
             <>
-              <ModelSection
-                {...stateProps}
-                models={securityAgentModelOptions}
-                isLoading={isLoadingModels}
-              />
+              <ModelSection {...stateProps} models={modelOptions} isLoading={isLoadingModels} />
               <AnalysisModeSection {...stateProps} />
             </>
           )}

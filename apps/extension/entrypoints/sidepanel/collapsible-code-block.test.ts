@@ -2,106 +2,89 @@ import { describe, expect, it } from 'vitest';
 import {
   COLLAPSE_LINE_THRESHOLD,
   COLLAPSE_PREVIEW_LINES,
-  countCodeLines,
-  isCollapsible,
-  previewCode,
-  resolveCodeBlockChrome,
+  summarizeCodeBlock,
 } from './collapsible-code-block';
 
 const lines = (count: number, ending = '\n'): string =>
   Array.from({ length: count }, (_unused, index) => `line-${index + 1}`).join('\n') + ending;
 
-describe('countCodeLines helper', () => {
-  it('returns 0 for the empty string', () => {
-    expect(countCodeLines('')).toBe(0);
-  });
-
-  it('returns 0 for a lone trailing newline', () => {
-    expect(countCodeLines('\n')).toBe(0);
+describe('code block summary', () => {
+  it('returns an empty summary for the empty string and a lone trailing newline', () => {
+    expect(summarizeCodeBlock('')).toStrictEqual({ collapsible: false, lineCount: 0, preview: '' });
+    expect(summarizeCodeBlock('\n')).toStrictEqual({
+      collapsible: false,
+      lineCount: 0,
+      preview: '',
+    });
+    expect(summarizeCodeBlock('\r')).toStrictEqual({
+      collapsible: false,
+      lineCount: 0,
+      preview: '',
+    });
+    expect(summarizeCodeBlock('\r\n')).toStrictEqual({
+      collapsible: false,
+      lineCount: 0,
+      preview: '',
+    });
   });
 
   it('does not count a single trailing newline as a phantom empty line', () => {
-    expect(countCodeLines('a\n')).toBe(1);
-    expect(countCodeLines('a\nb\n')).toBe(2);
+    expect(summarizeCodeBlock('a\n').lineCount).toBe(1);
+    expect(summarizeCodeBlock('a\nb\n').lineCount).toBe(2);
+    expect(summarizeCodeBlock('a').lineCount).toBe(1);
+    expect(summarizeCodeBlock('a\nb').lineCount).toBe(2);
   });
 
-  it('counts content without a trailing newline', () => {
-    expect(countCodeLines('a')).toBe(1);
-    expect(countCodeLines('a\nb')).toBe(2);
-  });
-
-  it('handles CRLF and bare CR', () => {
-    expect(countCodeLines('a\r\nb\r\n')).toBe(2);
-    expect(countCodeLines('a\rb\r')).toBe(2);
-    expect(countCodeLines('a\r\nb\rc\n')).toBe(3);
+  it('handles CRLF and bare CR line endings', () => {
+    expect(summarizeCodeBlock('a\r\nb\r\n').lineCount).toBe(2);
+    expect(summarizeCodeBlock('a\rb\r').lineCount).toBe(2);
+    expect(summarizeCodeBlock('a\r\nb\rc\n').lineCount).toBe(3);
   });
 
   it('counts a real empty line before a trailing newline', () => {
-    expect(countCodeLines('a\n\n')).toBe(2);
-  });
-});
-
-describe('isCollapsible helper', () => {
-  it(`is false at the threshold (${COLLAPSE_LINE_THRESHOLD} lines)`, () => {
-    expect(isCollapsible(lines(COLLAPSE_LINE_THRESHOLD))).toBe(false);
-    expect(isCollapsible(lines(COLLAPSE_LINE_THRESHOLD, ''))).toBe(false);
+    expect(summarizeCodeBlock('a\n\n').lineCount).toBe(2);
   });
 
-  it(`is true above the threshold (${COLLAPSE_LINE_THRESHOLD + 1} lines)`, () => {
-    expect(isCollapsible(lines(COLLAPSE_LINE_THRESHOLD + 1))).toBe(true);
-    expect(isCollapsible(lines(COLLAPSE_LINE_THRESHOLD + 1, ''))).toBe(true);
+  it(`is not collapsible at the threshold (${COLLAPSE_LINE_THRESHOLD} lines)`, () => {
+    expect(summarizeCodeBlock(lines(COLLAPSE_LINE_THRESHOLD))).toMatchObject({
+      collapsible: false,
+      lineCount: COLLAPSE_LINE_THRESHOLD,
+    });
+    expect(summarizeCodeBlock(lines(COLLAPSE_LINE_THRESHOLD, ''))).toMatchObject({
+      collapsible: false,
+      lineCount: COLLAPSE_LINE_THRESHOLD,
+    });
   });
 
-  it('is false for short and empty blocks', () => {
-    expect(isCollapsible('')).toBe(false);
-    expect(isCollapsible(lines(1))).toBe(false);
+  it(`is collapsible above the threshold (${COLLAPSE_LINE_THRESHOLD + 1} lines)`, () => {
+    expect(summarizeCodeBlock(lines(COLLAPSE_LINE_THRESHOLD + 1))).toMatchObject({
+      collapsible: true,
+      lineCount: COLLAPSE_LINE_THRESHOLD + 1,
+    });
+    expect(summarizeCodeBlock(lines(COLLAPSE_LINE_THRESHOLD + 1, ''))).toMatchObject({
+      collapsible: true,
+      lineCount: COLLAPSE_LINE_THRESHOLD + 1,
+    });
   });
-});
 
-describe('previewCode helper', () => {
-  it(`returns the first ${COLLAPSE_PREVIEW_LINES} lines`, () => {
+  it('is not collapsible for short blocks', () => {
+    expect(summarizeCodeBlock(lines(1)).collapsible).toBe(false);
+  });
+
+  it(`previews the first ${COLLAPSE_PREVIEW_LINES} lines`, () => {
     const code = lines(20);
-    const preview = previewCode(code);
+    const { preview } = summarizeCodeBlock(code);
     expect(preview.split('\n')).toHaveLength(COLLAPSE_PREVIEW_LINES);
     expect(preview).toBe(lines(COLLAPSE_PREVIEW_LINES, ''));
   });
 
   it('returns the full short block when under the preview length', () => {
-    expect(previewCode('a\nb')).toBe('a\nb');
-    expect(previewCode('a\nb\n')).toBe('a\nb');
+    expect(summarizeCodeBlock('a\nb').preview).toBe('a\nb');
+    expect(summarizeCodeBlock('a\nb\n').preview).toBe('a\nb');
   });
 
-  it('returns empty for empty input', () => {
-    expect(previewCode('')).toBe('');
-  });
-});
-
-describe('resolveCodeBlockChrome helper', () => {
-  it('returns plain when not collapsible regardless of forceExpanded', () => {
-    expect(resolveCodeBlockChrome({ collapsible: false, forceExpanded: false })).toBe('plain');
-    expect(resolveCodeBlockChrome({ collapsible: false, forceExpanded: true })).toBe('plain');
-  });
-
-  it('returns expanded-no-chrome when collapsible and forceExpanded (this message streaming)', () => {
-    expect(resolveCodeBlockChrome({ collapsible: true, forceExpanded: true })).toBe(
-      'expanded-no-chrome'
-    );
-  });
-
-  it('returns collapsible when collapsible and not forceExpanded (finalized long block)', () => {
-    expect(resolveCodeBlockChrome({ collapsible: true, forceExpanded: false })).toBe('collapsible');
-  });
-
-  it('treats a streaming id for a previous message as forceExpanded false on the current message', () => {
-    // MessageEvent computes forceExpanded as event.id === streamingMessageId.
-    // When streamingMessageId points at a previous message, the current message
-    // Receives forceExpanded: false and a long block must still collapse.
-    const currentMessageForceExpanded = false;
-    expect(
-      resolveCodeBlockChrome({
-        collapsible: true,
-        forceExpanded: currentMessageForceExpanded,
-      })
-    ).toBe('collapsible');
+  it('normalizes mixed line endings and trailing newlines in the preview prefix', () => {
+    expect(summarizeCodeBlock('a\r\nb\rc\n').preview).toBe('a\nb\nc');
+    expect(summarizeCodeBlock(lines(20, '\r\n')).preview).toBe(lines(COLLAPSE_PREVIEW_LINES, ''));
   });
 });

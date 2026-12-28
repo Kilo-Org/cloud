@@ -11,6 +11,7 @@ import {
   RequestLoggingOptInsSchema,
   type RequestLoggingOptIn,
 } from './request-logging-opt-ins';
+import { CreateRequestLoggingOptInSchema } from './request-logging-opt-ins.shared';
 
 const optIns: RequestLoggingOptIn[] = [
   {
@@ -101,6 +102,44 @@ describe('request logging opt-ins', () => {
     expect(resolveRequestLoggingMode(cached, params)).toBeNull();
   });
 
+  test('accepts optional ISO start and rejects invalid start values', () => {
+    expect(
+      RequestLoggingOptInsSchema.parse([{ ...optIns[0], starts_at: '2026-12-01T00:00:00Z' }])
+    ).toHaveLength(1);
+    for (const starts_at of ['invalid', '2026-12-01', null]) {
+      expect(() => RequestLoggingOptInsSchema.parse([{ ...optIns[0], starts_at }])).toThrow();
+    }
+  });
+
+  test('starts matching an unchanged cached opt-in at its start boundary', () => {
+    const startsAt = Date.parse('2026-11-02T12:00:00Z');
+    const now = jest.spyOn(Date, 'now').mockReturnValue(startsAt - 1);
+    const cached = [
+      {
+        ...optIns[0],
+        starts_at: new Date(startsAt).toISOString(),
+        expires_at: new Date(startsAt + 60_000).toISOString(),
+      },
+    ];
+    const params = { accountId: 'account-1', organizationId: null };
+
+    expect(resolveRequestLoggingMode(cached, params)).toBeNull();
+    now.mockReturnValue(startsAt);
+    expect(resolveRequestLoggingMode(cached, params)).toBe('all');
+    now.mockReturnValue(startsAt + 60_000);
+    expect(resolveRequestLoggingMode(cached, params)).toBeNull();
+  });
+
+  test('does not let a scheduled all-requests opt-in override an active errors-only opt-in', () => {
+    jest.spyOn(Date, 'now').mockReturnValue(Date.parse('2026-11-02T12:00:00Z'));
+    expect(
+      resolveRequestLoggingMode([{ ...optIns[0], starts_at: '2026-11-02T12:00:01Z' }, optIns[1]], {
+        accountId: 'account-1',
+        organizationId: 'org-1',
+      })
+    ).toBe('errors_only');
+  });
+
   test('does not let an expired all-requests opt-in override an active errors-only opt-in', () => {
     jest.spyOn(Date, 'now').mockReturnValue(Date.parse('2026-11-02T12:00:00Z'));
     expect(
@@ -109,6 +148,28 @@ describe('request logging opt-ins', () => {
         organizationId: 'org-1',
       })
     ).toBe('errors_only');
+  });
+
+  test('validates create requests through the shared expiry and start window rules', () => {
+    const now = Date.parse('2026-11-02T12:00:00Z');
+    jest.spyOn(Date, 'now').mockReturnValue(now);
+    const input = {
+      target_type: 'account' as const,
+      target_id: 'account-1',
+      reason: 'Investigate request failures',
+      expires_at: new Date(now + 30 * 24 * 60 * 60 * 1000).toISOString(),
+    };
+
+    expect(CreateRequestLoggingOptInSchema.safeParse(input).success).toBe(true);
+    expect(
+      CreateRequestLoggingOptInSchema.safeParse({
+        ...input,
+        expires_at: new Date(now + 31 * 24 * 60 * 60 * 1000).toISOString(),
+      }).success
+    ).toBe(false);
+    expect(
+      CreateRequestLoggingOptInSchema.safeParse({ ...input, starts_at: input.expires_at }).success
+    ).toBe(false);
   });
 
   test('disables all logging when more than ten opt-ins are stored', () => {
@@ -168,6 +229,20 @@ describe('request logging opt-in persistence', () => {
     expect(results.filter(result => result === 'created')).toHaveLength(10);
     expect(results.filter(result => result === 'full')).toHaveLength(2);
     expect(await getRequestLoggingOptIns()).toHaveLength(10);
+  });
+
+  test('counts scheduled opt-ins toward the limit and as duplicates', async () => {
+    const scheduled = makeOptIn({ starts_at: '2099-01-01T00:00:00Z' });
+    const existing = Array.from({ length: 9 }, () => makeOptIn());
+    await db
+      .insert(ai_gateway_request_logging_opt_ins)
+      .values({ opt_ins: [...existing, scheduled] });
+
+    expect(await createRequestLoggingOptIn(makeOptIn({ target_id: scheduled.target_id }))).toBe(
+      'duplicate'
+    );
+    expect(await createRequestLoggingOptIn(makeOptIn())).toBe('full');
+    expect(await getRequestLoggingOptIns()).toEqual([...existing, scheduled]);
   });
 
   test('replaces an expired duplicate without waiting for the cleanup cron', async () => {

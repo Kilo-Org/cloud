@@ -39,5 +39,5 @@
     "types": ["./worker-configuration.d.ts", "node"]
   },
   "exclude": ["test"],
-  "include": ["worker-configuration.d.ts", "src/**/*.ts", "drizzle/**/*"]
+  "include": ["worker-configuration.d.ts", "src/**/*.ts", "scripts/**/*.ts", "drizzle/**/*"]
 }

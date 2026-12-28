@@ -1,0 +1,7 @@
+{
+  "jsPlugins": [{ "name": "no-nested-component", "specifier": "../index.ts" }],
+  "categories": { "correctness": "off" },
+  "rules": {
+    "no-nested-component/no-nested-component": "error"
+  }
+}

@@ -46,9 +46,9 @@ export function modelCostLabel(cost: ModelCost, t: (key: string) => string): str
 }
 
 /** A target the backends no longer resolve sends no tools, so it has none to show. */
-function supportsTools(model: string): boolean {
+function supportsTools(model: string, organizationId?: string): boolean {
   try {
-    return targetSupportsTools(model);
+    return targetSupportsTools(model, organizationId);
   } catch {
     return false;
   }
@@ -95,10 +95,16 @@ export function ModelsSection({
 export function ToolsSection({
   model,
   imagesSupported,
+  organizationId,
   mcp,
-}: Readonly<{ model: string; imagesSupported: boolean; mcp: McpSettings }>) {
+}: Readonly<{
+  model: string;
+  imagesSupported: boolean;
+  organizationId?: string;
+  mcp: McpSettings;
+}>) {
   const { t } = useTranslation();
-  const tools = supportsTools(model);
+  const tools = supportsTools(model, organizationId);
   return (
     <View className="mt-8 gap-4">
       <Text className="text-sm font-semibold text-foreground">{t('profiles.agents.tools')}</Text>

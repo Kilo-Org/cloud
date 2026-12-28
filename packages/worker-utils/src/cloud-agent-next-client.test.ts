@@ -33,7 +33,8 @@ describe('CloudAgentNextFetchClient getEgressAudit', () => {
         requestId: '12345678-1234-4234-9234-123456789abc',
         allocationRef: 'allocation:1',
         timestamp: '2026-10-15T12:00:00.000Z',
-        method: 'GET',
+        method: 'CONNECT',
+        scope: 'connection',
         hostname: 'example.com',
         protocol: 'https:',
         port: 443,
@@ -57,6 +58,7 @@ describe('CloudAgentNextFetchClient getEgressAudit', () => {
       expect(fetchMock).toHaveBeenCalledExactlyOnceWith(expectedUrl.toString(), {
         method: 'GET',
         headers,
+        redirect: 'manual',
       });
     }
   );
@@ -75,6 +77,7 @@ describe('CloudAgentNextFetchClient getEgressAudit', () => {
     { records: [] },
     { records: [], nextCursor: 0 },
     { records: [{ ...audit.records[0], decision: 'unknown' }], nextCursor: null },
+    { records: [{ ...audit.records[0], scope: 'unknown' }], nextCursor: null },
     { records: [{ ...audit.records[0], port: 65536 }], nextCursor: null },
     { records: Array.from({ length: 101 }, () => audit.records[0]), nextCursor: null },
   ])('rejects invalid audit page data: %j', async output => {
@@ -116,6 +119,25 @@ describe('CloudAgentNextFetchClient getEgressAudit', () => {
       });
     }
   );
+});
+
+describe('CloudAgentNextFetchClient transport', () => {
+  it('never follows a redirect on the HTTP transport, so STS headers stay on the receiver', async () => {
+    const fetchMock = mockFetch(200, {
+      result: { data: { cloudAgentSessionId: 'workspace_test', kiloSessionId: 'ses_test' } },
+    });
+    vi.stubGlobal('fetch', fetchMock);
+
+    await createCloudAgentNextFetchClient(BASE_URL).prepareSession(
+      { Authorization: 'Bearer token' },
+      { prompt: 'hello', mode: 'code', model: 'test-model' }
+    );
+
+    expect(fetchMock).toHaveBeenCalledWith(
+      `${BASE_URL}/trpc/prepareSession`,
+      expect.objectContaining({ redirect: 'manual' })
+    );
+  });
 });
 
 describe('CloudAgentNextFetchClient prepareSession', () => {
@@ -176,6 +198,55 @@ describe('CloudAgentNextFetchClient prepareSession', () => {
       `${BASE_URL}/trpc/prepareSession`,
       expect.objectContaining({ body: JSON.stringify(input) })
     );
+  });
+
+  it('accepts optional worktreeId and replayed in the response', async () => {
+    const data = {
+      cloudAgentSessionId: 'agent_123',
+      kiloSessionId: 'ses_123',
+      worktreeId: 'worktree_00000000-0000-4000-8000-000000000001',
+      replayed: true,
+    };
+    vi.stubGlobal('fetch', mockFetch(200, { result: { data } }));
+    const client = createCloudAgentNextFetchClient(BASE_URL);
+
+    await expect(
+      client.prepareSession({}, { prompt: 'hello', mode: 'code', model: 'test-model' })
+    ).resolves.toEqual(data);
+  });
+
+  it.each([
+    { cloudAgentSessionId: 'agent_123' },
+    { kiloSessionId: 'ses_123' },
+    { cloudAgentSessionId: 'agent_123', kiloSessionId: 'ses_123', worktreeId: 'bad-id' },
+    { cloudAgentSessionId: 'agent_123', kiloSessionId: 'ses_123', replayed: 'yes' },
+  ])('rejects an invalid prepareSession response shape: %j', async data => {
+    vi.stubGlobal('fetch', mockFetch(200, { result: { data } }));
+    const client = createCloudAgentNextFetchClient(BASE_URL);
+
+    await expect(
+      client.prepareSession({}, { prompt: 'hello', mode: 'code', model: 'test-model' })
+    ).rejects.toThrow('Unexpected prepareSession response shape');
+  });
+});
+
+describe('CloudAgentNextFetchClient initiateFromPreparedSession', () => {
+  it('accepts a response without optional status', async () => {
+    vi.stubGlobal('fetch', mockFetch(200, { result: { data: { executionId: 'exec_123' } } }));
+    const client = createCloudAgentNextFetchClient(BASE_URL);
+
+    await expect(
+      client.initiateFromPreparedSession({}, { cloudAgentSessionId: 'agent_123' })
+    ).resolves.toEqual({ executionId: 'exec_123' });
+  });
+
+  it('rejects a response missing executionId', async () => {
+    vi.stubGlobal('fetch', mockFetch(200, { result: { data: { status: 'running' } } }));
+    const client = createCloudAgentNextFetchClient(BASE_URL);
+
+    await expect(
+      client.initiateFromPreparedSession({}, { cloudAgentSessionId: 'agent_123' })
+    ).rejects.toThrow('Unexpected initiateFromKilocodeSessionV2 response shape');
   });
 });
 

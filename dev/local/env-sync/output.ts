@@ -32,7 +32,7 @@ function planHasChanges(plan: EnvSyncPlan): boolean {
 
 function displayPlan(plan: EnvSyncPlan): void {
   if (plan.missingEnvLocal) {
-    console.error('⚠ .env.local not found — create it by hand (see DEVELOPMENT.md)');
+    console.error('⚠ .env.local not found — run pnpm dev:setup-env');
     return;
   }
 

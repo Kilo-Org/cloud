@@ -68,19 +68,29 @@ export function sanitizeJsonRefToolResults(request: GatewayRequest) {
     return;
   }
 
+  let patchedParts = 0;
+  const sanitize = (text: string) => {
+    const sanitized = sanitizeJsonRefContent(text);
+    if (sanitized !== text) patchedParts++;
+    return sanitized;
+  };
   for (const message of request.body.messages) {
     if (message.role !== 'tool') {
       continue;
     }
 
     if (typeof message.content === 'string') {
-      message.content = sanitizeJsonRefContent(message.content);
-    } else {
+      message.content = sanitize(message.content);
+    } else if (Array.isArray(message.content)) {
       for (const part of message.content) {
-        if (part.type === 'text') {
-          part.text = sanitizeJsonRefContent(part.text);
-        }
+        if (!isRecord(part) || part.type !== 'text' || typeof part.text !== 'string') continue;
+        part.text = sanitize(part.text);
       }
     }
+  }
+  if (patchedParts > 0) {
+    console.debug('[sanitizeJsonRefToolResults] renamed $ref in tool result text', {
+      patchedParts,
+    });
   }
 }

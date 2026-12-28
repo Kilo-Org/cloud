@@ -1,20 +1,26 @@
 {
   "$schema": "node_modules/wrangler/config-schema.json",
-  // Test configuration for vitest-pool-workers. Every value is local and synthetic.
+  // Test configuration for @cloudflare/vitest-plugin. Every value is local and synthetic.
   "name": "uts-test",
   "main": "src/index.ts",
+  "workers_dev": false,
+  "preview_urls": false,
   "compatibility_date": "2026-06-10",
-  "compatibility_flags": ["nodejs_compat"],
+  "compatibility_flags": ["nodejs_compat", "webcrypto_modern_algorithms"],
   "observability": {
     "enabled": true,
     "traces": { "enabled": false },
   },
   "vars": {
     "UTS_ENVIRONMENT": "development",
+    "STS_BROKER_CALLER_HMAC_KEY": "synthetic-uts-worker-test-broker-key",
     "DO_JURISDICTION": "none",
     "PAT_LOOKUP_CONNECTIONS": "34",
     "WEBAUTHN_RP_ID": "localhost",
     "WEBAUTHN_ORIGINS": "http://localhost:8800",
+    // The privileged-DO RPC caller-auth fixture keys (test/runtime/do-rpc-auth.test.ts), served
+    // through the local bundle in place of STS. Synthetic values only.
+    "UTS_LOCAL_SECRETS": "{\"UTS_DO_RPC_HMAC_KEY\":\"do-rpc-hmac-primary-fixture-key-0001\",\"UTS_DO_RPC_HMAC_KEY_PREVIOUS\":\"do-rpc-hmac-previous-fixture-key-0002\"}",
   },
   "durable_objects": {
     "bindings": [
@@ -35,10 +41,8 @@
     { "tag": "v6", "new_sqlite_classes": ["UtsLoginRotationDO"] },
   ],
   "queues": { "producers": [{ "binding": "AUDIT_QUEUE", "queue": "kilo-audit-uts-local" }] },
-  // The OAuth routes and the account API are served once IDENTITY_STORE exists, the PAT probe
-  // route and the PAT lookup once IDENTITY_STORE_PAT does. Nothing listens on either: the runtime
-  // tests pass their own stores (a lookup through the real binding fails as an unreachable
-  // database would), and test/db runs every statement against the local Postgres.
+  // The account API uses IDENTITY_STORE and PAT lookup uses IDENTITY_STORE_PAT. These test ports
+  // have no listener: runtime tests supply their own stores, and test/db runs against Postgres.
   "hyperdrive": [
     {
       "binding": "IDENTITY_STORE",
@@ -50,11 +54,15 @@
       "id": "uts-test-identity-store-pat",
       "localConnectionString": "postgres://uts_pat_a:unused@127.0.0.1:1/uts",
     },
+    {
+      "binding": "IDENTITY_STORE_OPERATOR",
+      "id": "uts-test-identity-store-operator",
+      "localConnectionString": "postgres://uts_kid_revoker_a:unused@127.0.0.1:1/uts",
+    },
   ],
   // The mint Worker's SignerKeys and FeedReads entrypoints as the development feed Worker binds
   // them, and as callers they refuse; the default entrypoint with the feed Worker's props, which
-  // serves no signer keys; and the PatLookup entrypoint as the development verifier, another
-  // caller and a binding without props.
+  // serves no signer keys.
   "services": [
     {
       "binding": "FEED_MINT",
@@ -77,23 +85,6 @@
       "binding": "DEFAULT_MINT",
       "service": "uts-test",
       "props": { "caller": "uts-feed-local" },
-    },
-    {
-      "binding": "VERIFIER_PAT_LOOKUP",
-      "service": "uts-test",
-      "entrypoint": "PatLookup",
-      "props": { "caller": "uts-verifier-local" },
-    },
-    {
-      "binding": "OTHER_PAT_LOOKUP",
-      "service": "uts-test",
-      "entrypoint": "PatLookup",
-      "props": { "caller": "o11y" },
-    },
-    {
-      "binding": "PROPLESS_PAT_LOOKUP",
-      "service": "uts-test",
-      "entrypoint": "PatLookup",
     },
     {
       "binding": "FEED_READS",
@@ -120,25 +111,6 @@
       "service": "uts-test",
       "entrypoint": "TicketRedeemer",
       "props": { "caller": "o11y" },
-    },
-    // The SubjectRevocation entrypoint as the development caller binds it, as a caller it refuses
-    // and as a binding without props.
-    {
-      "binding": "SUBJECT_REVOCATION",
-      "service": "uts-test",
-      "entrypoint": "SubjectRevocation",
-      "props": { "caller": "uts-subjects-test" },
-    },
-    {
-      "binding": "OTHER_SUBJECT_REVOCATION",
-      "service": "uts-test",
-      "entrypoint": "SubjectRevocation",
-      "props": { "caller": "o11y" },
-    },
-    {
-      "binding": "PROPLESS_SUBJECT_REVOCATION",
-      "service": "uts-test",
-      "entrypoint": "SubjectRevocation",
     },
   ],
 }

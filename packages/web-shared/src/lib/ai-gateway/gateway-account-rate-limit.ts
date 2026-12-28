@@ -1,5 +1,4 @@
 import 'server-only';
-import type { NextRequest } from 'next/server';
 import { KILO_GATEWAY_AUDIENCE } from '@kilocode/worker-utils/internal-service-token-audiences';
 import { getAnonymousUserId } from '@kilocode/web-shared/lib/anonymous';
 import { validateAuthorizationHeader } from '@kilocode/web-shared/lib/tokens';
@@ -57,7 +56,7 @@ export async function gatewayRateLimitKey(
  * is what makes address rotation stop paying.
  */
 export async function isGatewayAccountRateLimited(
-  request: NextRequest,
+  request: Pick<Request, 'headers' | 'url'>,
   accountKey: string
 ): Promise<boolean> {
   return isFirewallRateLimited(request, {

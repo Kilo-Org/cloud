@@ -1,6 +1,6 @@
 'use client';
 
-import { useCallback, useState } from 'react';
+import { useCallback } from 'react';
 import { Settings } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip';
@@ -15,27 +15,35 @@ import { useCloudAgentSettingsDeepLink } from './useCloudAgentSettingsDeepLink';
  * - `/cloud?settings=environments` opens Environments.
  * - `/cloud?settings=profiles` opens the Profiles section for the caller's
  *   personal profiles.
+ * - `/organizations/<id>/cloud?settings=personal-profiles` opens Personal profiles.
  * - `/cloud?settings=sidebar` opens Sidebar.
  * - `/organizations/<id>/cloud?settings=compute` opens Compute.
  *
  * Switching tabs updates `settings` so the URL always reflects the active
  * section, and closing the dialog removes it.
  */
-export function CloudAgentSettingsButton({ organizationId }: { organizationId?: string }) {
-  const {
-    open: initialOpen,
-    initialSection,
-    setSection,
-    clearSection,
-  } = useCloudAgentSettingsDeepLink();
-  const [open, setOpen] = useState(initialOpen);
+export function CloudAgentSettingsButton({
+  organizationId,
+  currentUserId,
+}: {
+  organizationId?: string;
+  currentUserId?: string;
+}) {
+  const { open, initialSection, setSection, clearSection } = useCloudAgentSettingsDeepLink();
+
+  const openDialog = useCallback(() => {
+    if (!open) setSection('general');
+  }, [open, setSection]);
 
   const handleOpenChange = useCallback(
     (nextOpen: boolean) => {
-      setOpen(nextOpen);
-      if (!nextOpen) clearSection();
+      if (nextOpen) {
+        if (!open) setSection('general');
+        return;
+      }
+      clearSection();
     },
-    [clearSection]
+    [open, setSection, clearSection]
   );
 
   return (
@@ -47,7 +55,7 @@ export function CloudAgentSettingsButton({ organizationId }: { organizationId?: 
             size="icon-sm"
             className="text-muted-foreground pointer-coarse:size-11"
             aria-label="Cloud Agent settings"
-            onClick={() => setOpen(true)}
+            onClick={openDialog}
           >
             <Settings />
           </Button>
@@ -56,6 +64,7 @@ export function CloudAgentSettingsButton({ organizationId }: { organizationId?: 
       </Tooltip>
       <CloudAgentSettingsDialog
         organizationId={organizationId}
+        currentUserId={currentUserId}
         initialSection={initialSection}
         onSectionChange={setSection}
         open={open}

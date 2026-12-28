@@ -1,31 +1,17 @@
 import { SELF, env, reset, runInDurableObject } from 'cloudflare:test';
 import { afterEach, describe, expect, it } from 'vitest';
 import { drizzle } from 'drizzle-orm/durable-sqlite';
-import { createEventQueries } from '../../src/session/queries/index.js';
-import type { SandboxControlV2 } from '../../src/control-plane/sandbox/sandbox-do.js';
+import { createSessionEventQueries } from '../../src/control-plane/session/event-queries.js';
 import type { SandboxSessionV2 } from '../../src/control-plane/session/session-do.js';
 import { generateSandboxId } from '../../src/sandbox-id.js';
 import { sessionDoName } from '../../src/session-identity.js';
 import { createMessageId } from '../../src/session/message-id.js';
 import { parseSessionMetadata } from '../../src/persistence/session-metadata.js';
-import {
-  CONTROL_PLANE_PROTOCOL_VERSION,
-  type ControlPlanePromptPayload,
-} from '../../src/shared/control-plane-protocol.js';
-import type {
-  ProviderAdapter,
-  ProviderCreateIntent,
-  ProviderLaunchResult,
-  StopResult,
-} from '../../src/sandbox-control/provider.js';
-import {
-  createFakeCredentialBroker,
-  FAKE_RUNTIME_AUTHORIZED_KILO_TOKEN,
-  FAKE_SANDBOX_CONTAINERS_NAMESPACE,
-  installFakeSandboxEnv,
-} from './helpers/fake-credentials.js';
-import { installFakeRuntimeProxyPeer } from './helpers/fake-session-peer.js';
-import { FakeWrapper } from './helpers/fake-wrapper.js';
+import type { ControlPlanePromptPayload } from '../../src/shared/control-plane-protocol.js';
+import { FAKE_RUNTIME_AUTHORIZED_KILO_TOKEN } from './helpers/fake-credentials.js';
+import { createFakeProvider } from './helpers/fake-provider.js';
+import type { FakeWrapper } from './helpers/fake-wrapper.js';
+import { connectAndHello, installSandbox, startWrapperPump } from './helpers/sandbox-fixture.js';
 import { createSseDataReader, readSseUntil } from './helpers/sse-reader.js';
 import {
   clearTestSessionIngestState,
@@ -33,10 +19,8 @@ import {
 } from './helpers/session-ingest-double.js';
 import { waitFor } from './wait-for.js';
 
-type SandboxControlNamespace = DurableObjectNamespace<SandboxControlV2>;
 type SessionNamespace = DurableObjectNamespace<SandboxSessionV2>;
 
-const sandboxes = (env as unknown as { SANDBOX_CONTROL: SandboxControlNamespace }).SANDBOX_CONTROL;
 const sessions = (env as unknown as { SANDBOX_SESSION: SessionNamespace }).SANDBOX_SESSION;
 
 const USER_ID = 'user_system_feed';
@@ -67,80 +51,6 @@ function metadata(sandboxId: string) {
   });
 }
 
-function createCountingProvider(): {
-  adapter: ProviderAdapter;
-  createCalls: () => number;
-  launchEnvs: Record<string, string>[];
-} {
-  const provider = {
-    createCount: 0,
-    launchEnvs: [] as Record<string, string>[],
-  };
-  const adapter: ProviderAdapter = {
-    async ensureBillingAdmission() {},
-    async create(intent: ProviderCreateIntent) {
-      provider.createCount += 1;
-      return { providerRef: `mem_${intent.intentId}` };
-    },
-    async launch(
-      _ref: string,
-      startup: { env: Record<string, string> }
-    ): Promise<ProviderLaunchResult> {
-      provider.launchEnvs.push({ ...startup.env });
-      return { startSource: 'image' as const };
-    },
-    async observe(ref: string | null) {
-      return { status: 'active' as const, ...(ref === null ? {} : { providerRef: ref }) };
-    },
-    async stop(): Promise<StopResult> {
-      return 'terminal';
-    },
-    async ensureLeaseAtLeast() {},
-    async logs() {
-      return '';
-    },
-  };
-  return { adapter, createCalls: () => provider.createCount, launchEnvs: provider.launchEnvs };
-}
-
-async function installSandbox(sandboxId: string, provider: ProviderAdapter): Promise<void> {
-  const sandboxStub = sandboxes.getByName(sandboxId);
-  const broker = createFakeCredentialBroker();
-  await runInDurableObject(sandboxStub, async instance => {
-    await instance.getAllocationState();
-    installFakeSandboxEnv(instance, broker, {
-      SANDBOX_CONTAINERS: FAKE_SANDBOX_CONTAINERS_NAMESPACE,
-      WORKER_URL: 'https://control.test',
-      KILOCODE_BACKEND_BASE_URL: 'https://control.test',
-      KILO_OPENROUTER_BASE: 'https://control.test',
-      KILO_SESSION_INGEST_URL: 'https://control.test',
-    });
-    Object.assign(instance, { createProviderAdapter: () => provider, provider });
-    installFakeRuntimeProxyPeer(instance);
-  });
-}
-
-/** Answers `session.prepare` with `session.ready`, the one wrapper behavior the route needs. */
-function startWrapperPump(wrapper: FakeWrapper): () => void {
-  let stopped = false;
-  void (async () => {
-    while (!stopped) {
-      const frame = await wrapper.next(250);
-      if (frame === null) continue;
-      try {
-        if (frame.type === 'session.prepare') {
-          wrapper.send({ type: 'session.ready', sessionId: frame.spec.sessionId });
-        }
-      } catch {
-        return;
-      }
-    }
-  })();
-  return () => {
-    stopped = true;
-  };
-}
-
 type ActiveSession = {
   stub: DurableObjectStub<SandboxSessionV2>;
   wrapper: FakeWrapper;
@@ -150,8 +60,8 @@ type ActiveSession = {
 
 async function startReadySession(): Promise<ActiveSession> {
   const sandboxId = await generateSandboxId(cloudAgentSessionId);
-  const provider = createCountingProvider();
-  await installSandbox(sandboxId, provider.adapter);
+  const provider = createFakeProvider();
+  await installSandbox(sandboxId, provider);
 
   const stub = sessions.getByName(sessionDoName(USER_ID, cloudAgentSessionId));
   const message: ControlPlanePromptPayload = {
@@ -166,19 +76,7 @@ async function startReadySession(): Promise<ActiveSession> {
   });
 
   await waitFor(() => expect(provider.launchEnvs).toHaveLength(1));
-  const launchEnv = provider.launchEnvs[0];
-  if (!launchEnv?.SANDBOX_CONTROL_CREDENTIAL || !launchEnv.CONTROL_PLANE_ALLOCATION_ID) {
-    throw new Error('launch environment is missing identity');
-  }
-  const wrapper = await FakeWrapper.connect({
-    sandboxId,
-    credential: launchEnv.SANDBOX_CONTROL_CREDENTIAL,
-  });
-  const welcome = await wrapper.hello({
-    wrapperId: 'wr_system_feed',
-    allocationId: launchEnv.CONTROL_PLANE_ALLOCATION_ID,
-  });
-  expect(welcome).toEqual({ type: 'welcome', protocolVersion: CONTROL_PLANE_PROTOCOL_VERSION });
+  const wrapper = await connectAndHello(provider, sandboxId, 'wr_system_feed');
   const stopPump = startWrapperPump(wrapper);
 
   await waitFor(async () => {
@@ -186,7 +84,7 @@ async function startReadySession(): Promise<ActiveSession> {
     expect(result.type === 'found' ? result.result.status : null).toBe('running');
   });
 
-  return { stub, wrapper, stopPump, createCalls: provider.createCalls };
+  return { stub, wrapper, stopPump, createCalls: () => provider.createCalls };
 }
 
 function isFrame(value: unknown, type: string): value is { type: string; properties: unknown } {
@@ -222,6 +120,20 @@ afterEach(async () => {
 });
 
 describe('hosted system feed', { timeout: 30_000 }, () => {
+  it('returns retryable JSON for an authorized root without a live session registration', async () => {
+    await seedFacadeRoots(kiloSessionId, cloudAgentSessionId);
+
+    const response = await openSystemFeed(USER_ID, kiloSessionId);
+
+    expect(response.status).toBe(503);
+    expect(response.headers.get('retry-after')).toBe('1');
+    expect(response.headers.get('content-type')).toBe('application/json');
+    await expect(response.json()).resolves.toEqual({
+      error: 'KILO_LIVE_RUNTIME_UNAVAILABLE',
+      message: 'Cloud Agent live runtime is not available for the system feed; retry the request',
+    });
+  });
+
   it('bridges preparation, cloud status, and the sandbox snapshot without waking compute', async () => {
     const session = await startReadySession();
     try {
@@ -259,7 +171,7 @@ describe('hosted system feed', { timeout: 30_000 }, () => {
     try {
       await seedFacadeRoots(kiloSessionId, cloudAgentSessionId);
       await runInDurableObject(session.stub, async (_instance, state) => {
-        const queries = createEventQueries(drizzle(state.storage), state.storage.sql);
+        const queries = createSessionEventQueries(drizzle(state.storage), state.storage);
         for (let index = 0; index < 128; index++) {
           queries.insert({
             executionId: `history-${index}`,

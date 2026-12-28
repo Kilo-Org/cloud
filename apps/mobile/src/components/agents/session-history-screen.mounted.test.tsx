@@ -379,7 +379,9 @@ vi.mock('@/lib/trpc', () => ({
     },
   }),
 }));
-vi.mock('@/lib/auth/auth-context', () => ({ useAuth: () => ({ token: 'account' }) }));
+vi.mock('@/lib/auth/auth-context', () => ({
+  useAuth: () => ({ hasSession: true, token: 'account' }),
+}));
 // The shared scope control reaches the skeleton (expo-linear-gradient) and the
 // theme colors (expo-router themes); neither is the subject of this suite.
 vi.mock('@/components/ui/skeleton', () => ({ Skeleton: 'Skeleton' }));
@@ -1226,6 +1228,60 @@ describe('SessionHistoryScreen', () => {
     expect(handleRefetchSpy).toHaveBeenCalledTimes(1);
   });
 
+  it('refetches only search results on route focus while searching', async () => {
+    listState.isSearching = true;
+    await renderScreen();
+
+    act(() => {
+      fireFocus();
+    });
+    expect(searchRefetchSpy).toHaveBeenCalledTimes(1);
+    expect(handleRefetchSpy).not.toHaveBeenCalled();
+  });
+
+  it('refetches only search results on foreground while searching', async () => {
+    listState.isSearching = true;
+    await renderScreen();
+
+    act(() => {
+      fireFocus();
+    });
+    act(() => {
+      appState.emit('background');
+    });
+    act(() => {
+      appState.emit('active');
+    });
+
+    expect(searchRefetchSpy).toHaveBeenCalledTimes(2);
+    expect(handleRefetchSpy).not.toHaveBeenCalled();
+  });
+
+  it('refetches only search results on pull-to-refresh while searching', async () => {
+    listState.isSearching = true;
+    const renderer = await renderScreen();
+    const content = findNodeByType(renderer, 'AgentSessionListContent');
+
+    await act(async () => {
+      await (content.props.refetch as () => Promise<void>)();
+    });
+
+    expect(searchRefetchSpy).toHaveBeenCalledTimes(1);
+    expect(handleRefetchSpy).not.toHaveBeenCalled();
+  });
+
+  it('refetches stored sessions without searching on pull-to-refresh', async () => {
+    const renderer = await renderScreen();
+    const content = findNodeByType(renderer, 'AgentSessionListContent');
+
+    await act(async () => {
+      await (content.props.refetch as () => Promise<void>)();
+    });
+
+    expect(handleRefetchSpy).toHaveBeenCalledTimes(1);
+    expect(searchRefetchSpy).not.toHaveBeenCalled();
+  });
+
   it('refetches stored sessions on foreground while focused', async () => {
     await renderScreen();
 
@@ -1242,6 +1298,7 @@ describe('SessionHistoryScreen', () => {
     });
 
     expect(handleRefetchSpy).toHaveBeenCalledTimes(2);
+    expect(searchRefetchSpy).not.toHaveBeenCalled();
   });
 
   it('does not refetch stored sessions on foreground while unfocused', async () => {

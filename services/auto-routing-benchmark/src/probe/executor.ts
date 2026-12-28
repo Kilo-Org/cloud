@@ -1,7 +1,7 @@
+import { BENCHMARK_PROBE_RESPONSE_MAX_BYTES } from '@kilocode/auto-routing-contracts';
 import type { ProbeCase } from '../datasets/probe-cases';
 import {
   DECIDER_CLI_TIMEOUT_MS,
-  PROBE_GATEWAY_ENDPOINTS,
   fetchProbeThroughRunner,
   trustedCaseStop,
   type BenchmarkCaseStop,
@@ -11,9 +11,11 @@ import {
   type ProbeGatewayEndpoint,
 } from '../cli-runner';
 import { catalogUsageCostUsd, type CatalogModel } from '../platform-models';
-import { probeFamily } from './family';
+import { toSummaryInputTokenUsage } from '../token-usage';
+import { probeEndpointGatewayApi, probeFamily } from './family';
 import { parseProbeStream, type ProbeReply } from './reply';
 import { probeRequestBody, probeTemplate, type ProbeTemplate } from './request';
+import dynamicHeaders from '../../scripts/probe-dynamic-headers.json';
 
 /** The worker cannot build this model's request at all: retrying cannot change that. */
 export class BenchmarkProbeFamilyError extends Error {
@@ -53,17 +55,9 @@ function probeMachineId(): string {
 
 type HeaderSource = 'authorization' | 'apiKey' | 'organization' | 'session' | 'machine';
 
-// Headers whose value is per run. Everything else a template lists is sent verbatim.
-const DYNAMIC_HEADERS: Readonly<Record<string, HeaderSource>> = {
-  authorization: 'authorization',
-  // The Anthropic SDK authenticates with the bare key in `x-api-key`.
-  'x-api-key': 'apiKey',
-  'x-kilocode-organizationid': 'organization',
-  'x-session-id': 'session',
-  'x-session-affinity': 'session',
-  'x-kilocode-taskid': 'session',
-  'x-kilocode-machineid': 'machine',
-};
+// Headers whose value is per run, shared with scripts/probe-gateway.mjs. Everything else a
+// template lists is sent verbatim.
+const DYNAMIC_HEADERS = dynamicHeaders as Readonly<Record<string, HeaderSource>>;
 
 /**
  * The template's headers with this run's values. A `null` token means the transport
@@ -141,6 +135,9 @@ function unbilledFailure(
     lastEventTypes: ['error'],
     tools: emptyTools(),
     timedOut: false,
+    // A direct probe always attempts inference; its catalog was resolved in the Worker
+    // before the request, so its failure can never be a CLI catalog load failure.
+    inferenceAttempted: true,
     ...(stop === undefined ? {} : { stop }),
   };
 }
@@ -158,16 +155,29 @@ function toolsOf(reply: ProbeReply) {
 
 type StreamRead = { body: string; failure: unknown };
 
-async function readStream(response: Response): Promise<StreamRead> {
+/** Shared with the container runner; a longer upstream body ends the read instead of the Worker. */
+export const PROBE_STREAM_MAX_BYTES = BENCHMARK_PROBE_RESPONSE_MAX_BYTES;
+const PROBE_ERROR_BODY_MAX_BYTES = 4 * 1024;
+
+/** Reads a body up to `maxBytes`; past it the body is cancelled and what arrived is returned. */
+async function readStream(response: Response, maxBytes: number): Promise<StreamRead> {
   if (!response.body) return { body: await response.text(), failure: null };
   // A fetch body always reads as byte chunks; the lib types the reader loosely here.
   const reader = response.body.getReader() as ReadableStreamDefaultReader<Uint8Array>;
   const decoder = new TextDecoder();
   let body = '';
+  let bytes = 0;
   try {
     for (;;) {
       const chunk = await reader.read();
       if (chunk.done) break;
+      bytes += chunk.value.byteLength;
+      if (bytes > maxBytes) {
+        void reader.cancel().catch(() => {});
+        const kept = chunk.value.subarray(0, chunk.value.byteLength - (bytes - maxBytes));
+        body += decoder.decode(kept);
+        return { body, failure: new Error(`response body exceeded ${maxBytes} bytes`) };
+      }
       body += decoder.decode(chunk.value, { stream: true });
     }
     body += decoder.decode();
@@ -192,13 +202,14 @@ function measuredReply(
   latencyMs: number,
   exitCode: number
 ): CliRunResult {
+  const { inputTokens, cachedInputTokens } = toSummaryInputTokenUsage(reply);
   return {
     text: reply.text,
     // The gateway bills every call and usually reports the cost; when it leaves the cost out,
     // price the reported tokens at the run's catalog rates rather than recording none.
     costUsd: reply.costUsd ?? catalogUsageCostUsd(request.catalogModel, reply),
-    inputTokens: reply.inputTokens,
-    cachedInputTokens: reply.cachedInputTokens,
+    inputTokens,
+    cachedInputTokens,
     outputTokens: reply.outputTokens,
     reasoningTokens: reply.reasoningTokens,
     latencyMs,
@@ -208,6 +219,7 @@ function measuredReply(
     lastEventTypes: [...reply.lastEventTypes],
     tools: toolsOf(reply),
     timedOut: false,
+    inferenceAttempted: true,
   };
 }
 
@@ -220,9 +232,12 @@ export async function runProbeCaseViaGateway(request: ProbeRunRequest): Promise<
   return runProbe(request, request.kiloToken);
 }
 
+type ProbeTransport = (endpoint: ProbeGatewayEndpoint, init: RequestInit) => Promise<Response>;
+
 async function runProbe(
   request: ProbeRequestFields,
-  kiloToken: string | null
+  kiloToken: string | null,
+  transport?: ProbeTransport
 ): Promise<CliRunResult> {
   const family = probeFamily(request.catalogModel);
   const resolved = probeTemplate(family);
@@ -241,19 +256,15 @@ async function runProbe(
     cutAfterStep: request.benchCase.probe.cutAfterStep,
     today: new Date(startedAt).toDateString(),
   });
-  const path =
-    template.endpoint === 'responses'
-      ? '/api/gateway/v1/responses'
-      : template.endpoint === 'anthropic'
-        ? '/api/gateway/v1/messages'
-        : '/api/gateway/v1/chat/completions';
-  const url = `${request.kiloApiUrl.replace(/\/+$/, '')}${path}`;
+  const gatewayApi = probeEndpointGatewayApi(template.endpoint);
+  const url = `${request.kiloApiUrl.replace(/\/+$/, '')}/api/gateway/v1/${gatewayApi}`;
   const fetchImpl = request.fetchImpl ?? fetch;
+  const send: ProbeTransport = transport ?? ((_endpoint, init) => fetchImpl(url, init));
 
   let response: Response;
   const signal = AbortSignal.timeout(PROBE_TIMEOUT_MS);
   try {
-    response = await fetchImpl(url, {
+    response = await send(gatewayApi, {
       method: 'POST',
       headers: {
         ...probeHeaders(template, {
@@ -277,7 +288,8 @@ async function runProbe(
   // unbilled HTTP failure and records a zero against the model.
   const stop = trustedCaseStop(response);
   if (!response.ok) {
-    const detail = (await response.text().catch(() => '')).slice(0, 400);
+    const { body: errorBody } = await readStream(response, PROBE_ERROR_BODY_MAX_BYTES);
+    const detail = errorBody.slice(0, 400);
     const latencyMs = Date.now() - startedAt;
     const stderr = `HTTP ${response.status} ${detail}`;
     // A stop names why the Worker ended the case, so it wins over the status heuristic:
@@ -297,7 +309,7 @@ async function runProbe(
     return unbilledFailure(`HTTP ${response.status}`, Date.now() - startedAt, stop);
   }
 
-  const read = await readStream(response);
+  const read = await readStream(response, PROBE_STREAM_MAX_BYTES);
   const latencyMs = Date.now() - startedAt;
   const reply = parseProbeStream(template.endpoint, read.body);
   const billed = (reply.costUsd ?? 0) > 0 || (reply.outputTokens ?? 0) > 0;
@@ -338,19 +350,6 @@ async function runProbe(
 /** The timeout a probe request honours, shared with the CLI container path. */
 export const PROBE_TIMEOUT_MS = DECIDER_CLI_TIMEOUT_MS;
 const PROBE_TIMEOUT_DIAGNOSTIC = `probe request timed out after ${PROBE_TIMEOUT_MS}ms`;
-
-const GATEWAY_PATHS: Record<ProbeGatewayEndpoint, string> = {
-  'chat/completions': '/api/gateway/v1/chat/completions',
-  responses: '/api/gateway/v1/responses',
-  messages: '/api/gateway/v1/messages',
-};
-
-function probeEndpointForPath(pathname: string): ProbeGatewayEndpoint | null {
-  for (const endpoint of PROBE_GATEWAY_ENDPOINTS) {
-    if (GATEWAY_PATHS[endpoint] === pathname) return endpoint;
-  }
-  return null;
-}
 
 // The runner object cannot be handed an AbortSignal. Its generation controller is reached
 // through `cancelDeciderCase`; this only relays the caller's own timeout so the result is
@@ -403,29 +402,18 @@ export async function runCancellableProbeCase(
   params: CancellableProbeRequest
 ): Promise<CliRunResult> {
   const { instanceName, execution, inference, ...request } = params;
-  return runProbe(
-    {
-      ...request,
-      fetchImpl: async (input, init) => {
-        const url = new URL(
-          typeof input === 'string' ? input : input instanceof URL ? input.href : input.url
-        );
-        const endpoint = probeEndpointForPath(url.pathname);
-        if (endpoint === null) throw new Error(`probe endpoint not allowed: ${url.pathname}`);
-        const body = init?.body;
-        if (typeof body !== 'string') throw new Error('probe body must be serialized JSON');
-        return abortable(
-          fetchProbeThroughRunner(env, {
-            instanceName,
-            execution,
-            endpoint,
-            inference,
-            body,
-          }),
-          init?.signal
-        );
-      },
-    },
-    null
-  );
+  return runProbe(request, null, (endpoint, init) => {
+    const body = init.body;
+    if (typeof body !== 'string') throw new Error('probe body must be serialized JSON');
+    return abortable(
+      fetchProbeThroughRunner(env, {
+        instanceName,
+        execution,
+        endpoint,
+        inference,
+        body,
+      }),
+      init.signal
+    );
+  });
 }

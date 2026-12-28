@@ -10,6 +10,10 @@ import { cleanupDbForTest, db } from '@kilocode/web-shared/lib/drizzle';
 import { teardownStepKeys } from '@/lib/user/deletion-queue/deletion-catalog';
 import { enqueueUserDeletionTargets } from '@/lib/user/deletion-queue/deletion-enqueue';
 import { persistRejectedPreflight } from '@/lib/user/deletion-queue/deletion-outcomes';
+import {
+  advanceDeletionGates,
+  sweepUnclaimableDeletionGates,
+} from '@/lib/user/deletion-queue/deletion-completion';
 import { runDeletionPreflight } from '@/lib/user/deletion-queue/deletion-preflight';
 import { runClaimedDeletionTask } from '@/lib/user/deletion-queue/deletion-task-runner';
 import {
@@ -24,6 +28,11 @@ jest.mock('@sentry/nextjs', () => ({
 
 jest.mock('@/lib/user/deletion-queue/deletion-preflight', () => ({
   runDeletionPreflight: jest.fn(),
+}));
+
+jest.mock('@/lib/user/deletion-queue/deletion-completion', () => ({
+  advanceDeletionGates: jest.fn(),
+  sweepUnclaimableDeletionGates: jest.fn(),
 }));
 
 jest.mock('@/lib/user/deletion-queue/deletion-task-runner', () => ({
@@ -42,6 +51,8 @@ const captureExceptionMock = jest.mocked(captureException);
 const runDeletionPreflightMock = jest.mocked(runDeletionPreflight);
 const runClaimedDeletionTaskMock = jest.mocked(runClaimedDeletionTask);
 const persistRejectedPreflightMock = jest.mocked(persistRejectedPreflight);
+const advanceDeletionGatesMock = jest.mocked(advanceDeletionGates);
+const sweepUnclaimableDeletionGatesMock = jest.mocked(sweepUnclaimableDeletionGates);
 
 describe('buildDeletionWave', () => {
   beforeEach(async () => {
@@ -133,6 +144,27 @@ describe('runUserDeletionWorker rejected items', () => {
     runDeletionPreflightMock.mockReset();
     runClaimedDeletionTaskMock.mockReset();
     persistRejectedPreflightMock.mockReset();
+    advanceDeletionGatesMock.mockReset();
+    sweepUnclaimableDeletionGatesMock.mockReset();
+  });
+
+  it('does not call advanceDeletionGates after executing a wave of tasks', async () => {
+    await enqueueInProgress({
+      email: `no-duplicate-advance-${crypto.randomUUID()}@example.com`,
+      lastProgressAt: new Date().toISOString(),
+    });
+    runClaimedDeletionTaskMock.mockResolvedValue({
+      kind: 'applied',
+      effectiveOutcome: { kind: 'succeeded' },
+      stepKey: UserDeletionStepKey.Anonymize,
+    });
+
+    const result = await runUserDeletionWorker({ now: Date.now() });
+
+    expect(result.outcome).toBe('success');
+    expect(result.processed).toBeGreaterThan(0);
+    expect(advanceDeletionGatesMock).not.toHaveBeenCalled();
+    expect(sweepUnclaimableDeletionGatesMock).toHaveBeenCalledTimes(1);
   });
 
   it('persists worker_item_rejected for a rejected claimed task and returns failure', async () => {

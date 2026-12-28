@@ -32,8 +32,9 @@ import { Button } from '@/components/ui/button';
 import { Text } from '@/components/ui/text';
 import { appShellHandoffUrl } from '@/lib/app-shell-handoff';
 import { useThemeColors } from '@/lib/hooks/use-theme-colors';
-import { classifyPrReviewQueryState } from '@/lib/pr-review/classify-pr-review-query-state';
+import { resolvePrReviewQueryFailure } from '@/lib/pr-review/classify-pr-review-query-state';
 import { useProviderPrQueries } from '@/lib/pr-review/provider-pr-queries';
+import { isProviderRecoveryPlatform } from '@/lib/pr-review/provider-pr-ref';
 import { useCheckGitHubConnection } from '@/lib/pr-review/use-check-github-connection';
 
 const REVIEW_SUBMIT_PATH = '/(app)/pr-review/[owner]/[repo]/[number]/review-submit' as const;
@@ -70,23 +71,26 @@ export function PrReviewOverview({
   // Bitbucket the same states render without a CTA that cannot work.
   const isGitHub = queries.platform === 'github';
   const isMergeRequest = queries.platform === 'gitlab';
+  const hasProviderRecovery = isProviderRecoveryPlatform(queries.platform);
 
   const pr = useQuery(queries.overviewOptions());
 
-  // The checks card below the description grows downward from whatever frame
-  // it first paints: a head with no runs renders one copy line (plus the
-  // view-on-provider button when the screen published a URL), a head with runs
-  // renders a count header plus one row per status group. The Review button and
-  // PrMergeSection sit below it, so a card that painted a placeholder first and
-  // its body later pushed them down by the difference (30.9 dp on
-  // dev/pr-review-copy-fixture/overview, design gate at b3b389e1), and a
-  // placeholder that reserved the tallest shape pulled them ~100 dp upward
-  // whenever the head had no checks (`pr-review-acme-widgets-1`). No single
-  // placeholder height holds in all three states, so the body paints only once
-  // this read has settled: the card's first frame is its final one and the two
-  // actions never move. The read is enabled by the overview's own answer (it
-  // needs the head SHA), and a failed read settles here too, so the error arm
-  // and the empty/terminal states paint at once.
+  // The checks section owns its own loading card, so the overview body paints
+  // as soon as the PR/MR read answers instead of waiting behind a serial
+  // `listChecks` round trip for the title, description and actions. GitHub
+  // still needs the head SHA from that answer to enable its checks read, while
+  // GitLab and Bitbucket query checks by MR/PR identity and can start in
+  // parallel with the overview read as soon as the provider scope is ready.
+  //
+  // Accepted tradeoff: the settled checks card's height depends on the answer
+  // (the no-checks card, or a count strip plus up to four status rows), so no
+  // single loading placeholder can own every shape — reserving the tallest
+  // pulled the actions below up ~100 dp on a no-checks head, and a shorter one
+  // pushed them down by the difference on a taller head. The loading card
+  // reserves the no-checks card geometry, and the one-time settle shift on the
+  // taller shapes is accepted rather than reintroducing the serial body gate.
+  // The overview copy-fixture surfaces cover the settled shapes in the design
+  // gate.
   //
   // The key carries the head SHA, so a refresh that returns a new commit starts
   // a new read. `keepPreviousData` keeps the card that is already on screen
@@ -94,8 +98,9 @@ export function PrReviewOverview({
   // skeleton on every head change, and the card's own answer would arrive into
   // an empty page.
   const headSha = pr.data?.headSha;
+  const checksEnabled = isGitHub ? headSha !== undefined : queries.isReady;
   const checks = useQuery({
-    ...queries.checksOptions(headSha ?? '', headSha !== undefined),
+    ...queries.checksOptions(headSha ?? '', checksEnabled),
     placeholderData: keepPreviousData,
   });
 
@@ -118,18 +123,15 @@ export function PrReviewOverview({
     })();
   }, [t]);
 
-  const state = pr.isError ? classifyPrReviewQueryState(pr.error) : null;
+  const failure = pr.isError ? resolvePrReviewQueryFailure(pr.error, pr.data !== undefined) : null;
   // A recoverable failure (transient, gateway, or a read that never reached
   // the server) with cached data keeps it on screen: a failed background
   // refetch of a previously loaded PR must not blank the overview — and a
   // reader who went offline has even less reason to lose what they had.
   // Every other state, or a first load with no data, renders the error states
   // below.
-  const keepCachedData =
-    state?.kind === 'retryable' ||
-    state?.kind === 'service-unavailable' ||
-    state?.kind === 'offline';
-  if (state && (!pr.data || !keepCachedData)) {
+  if (failure?.loadFailed) {
+    const state = failure.state;
     if (state.kind === 'not-found') {
       return (
         <EmptyState
@@ -146,13 +148,7 @@ export function PrReviewOverview({
               : t('prReview.terms.unavailableDescription')
           }
           action={
-            isGitHub ? (
-              <StateAction
-                label={t('prReview.installKiloGitHubApp')}
-                icon={Download}
-                onPress={handleInstallApp}
-              />
-            ) : (
+            hasProviderRecovery ? (
               // GitLab folds its connection failures (no integration, inactive
               // integration) into the same NOT_FOUND a deleted merge request
               // produces, so this state cannot be terminal: retry the read and
@@ -160,6 +156,12 @@ export function PrReviewOverview({
               <PrReviewUnavailableActions
                 onRetry={() => void pr.refetch()}
                 isRetrying={pr.isFetching}
+              />
+            ) : (
+              <StateAction
+                label={t('prReview.installKiloGitHubApp')}
+                icon={Download}
+                onPress={handleInstallApp}
               />
             )
           }
@@ -187,7 +189,7 @@ export function PrReviewOverview({
       // the provider's own title/message and re-checks that provider's
       // connection, because the GitHub copy and CTA cannot recover a GitLab or
       // Bitbucket session.
-      if (!isGitHub) {
+      if (hasProviderRecovery) {
         return (
           <DetailScreenScrollView
             className="flex-1"
@@ -264,7 +266,7 @@ export function PrReviewOverview({
   }
 
   const data = pr.data;
-  if (!data || checks.isLoading) {
+  if (!data) {
     return (
       <DetailScreenScrollView
         className="flex-1"

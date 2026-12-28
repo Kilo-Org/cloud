@@ -11,9 +11,11 @@ import {
   LIGHT_PIE_STROKE_COLOR,
   lightPieThemeVariables,
 } from './mermaid-pie-theme';
+import { diagramSurfaceFor, getPalette } from './markdown-palette';
 import { pieThemeVariables } from './mermaid-pie-fills';
 import { darkColors, lightColors } from '@/lib/hooks/theme-colors.generated';
-import { compositeOver, relativeLuminance } from '@/lib/pr-review/diff/syntax-colors';
+import { compositeOver } from '@/lib/pr-review/diff/syntax-colors';
+import { contrastRatio } from '@/test/wcag-contrast.test-helpers';
 
 /** The dark diagram page the fills are painted on: the same composition
  * `markdown-palette` makes for a dark diagram. Derived from the tokens rather
@@ -112,18 +114,6 @@ const LIGHT_MAX_LIGHTNESS_SPREAD = 0.15;
  * (`pie3`/`pie5`), so the same floor guards both.
  */
 const MIN_PAIR_LAB_DISTANCE = 15;
-
-/** WCAG 2.x contrast of two colours the shipped luminance helper parses. */
-function contrastRatio(foreground: string, background: string): number {
-  const foregroundLuminance = relativeLuminance(foreground);
-  const backgroundLuminance = relativeLuminance(background);
-  if (foregroundLuminance === null || backgroundLuminance === null) {
-    throw new Error(`contrastRatio needs two parseable hex colors: ${foreground}, ${background}`);
-  }
-  const lighter = Math.max(foregroundLuminance, backgroundLuminance);
-  const darker = Math.min(foregroundLuminance, backgroundLuminance);
-  return (lighter + 0.05) / (darker + 0.05);
-}
 
 /** One channel pair of a `#rrggbb` colour as a 0–255 integer.
  *
@@ -537,6 +527,19 @@ describe('pie theme variables', () => {
 });
 
 describe('both pie ramps', () => {
+  it('shares the markdown palette diagram page for both schemes', () => {
+    expect(diagramSurfaceFor(darkColors)).toBe(DARK_DIAGRAM_PAGE);
+    expect(diagramSurfaceFor(lightColors)).toBe(LIGHT_DIAGRAM_PAGE);
+    expect(DARK_PIE_SECTION_INK).toBe(diagramSurfaceFor(darkColors));
+    expect(DARK_PIE_STROKE_COLOR).toBe(diagramSurfaceFor(darkColors));
+    expect(LIGHT_PIE_SECTION_INK).toBe(diagramSurfaceFor(lightColors));
+    expect(LIGHT_PIE_STROKE_COLOR).toBe(diagramSurfaceFor(lightColors));
+    expect(DARK_PIE_SECTION_INK).toBe(getPalette('assistant', darkColors).diagramSurface);
+    expect(DARK_PIE_STROKE_COLOR).toBe(getPalette('assistant', darkColors).diagramSurface);
+    expect(LIGHT_PIE_SECTION_INK).toBe(getPalette('assistant', lightColors).diagramSurface);
+    expect(LIGHT_PIE_STROKE_COLOR).toBe(getPalette('assistant', lightColors).diagramSurface);
+  });
+
   it('names each slice in the same hue family in light and dark mode', () => {
     // A series that changes hue between modes renames itself: a reader who knows
     // the Working slice is blue in light mode has to see blue, muted, in dark

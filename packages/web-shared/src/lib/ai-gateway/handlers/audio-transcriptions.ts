@@ -4,18 +4,22 @@ import { getTranscriptionProvider } from '@kilocode/web-shared/lib/ai-gateway/pr
 import { debugSaveLog, debugSaveProxyRequest } from '@kilocode/web-shared/lib/debugUtils';
 import { errorExceptInTest } from '@kilocode/web-shared/lib/utils.server';
 import {
-  countAndStoreTranscriptionUsage,
   invalidRequestResponse,
-} from '@kilocode/web-shared/lib/ai-gateway/llm-proxy-helpers';
+  requestTooLargeResponse,
+} from '@kilocode/web-shared/lib/ai-gateway/proxy-error-responses';
+import {
+  INFERENCE_BODY_LIMIT,
+  readRequestBytes,
+} from '@kilocode/web-shared/lib/ai-gateway/bounded-request-body';
+import { countAndStoreTranscriptionUsage } from '@kilocode/web-shared/lib/ai-gateway/usage-accounting';
 import { providerPreferencesSchema } from '@kilocode/web-shared/lib/ai-gateway/provider-privacy';
 import { isFreeModel } from '@kilocode/web-shared/lib/ai-gateway/is-free-model';
+import { isWellFormedModelId } from '@kilocode/web-shared/lib/ai-gateway/model-utils';
 import {
   buildUpstreamBody,
-  extractTranscriptionPromptInfo,
   TranscriptionRequestSchema,
   type TranscriptionRequest,
 } from '@kilocode/web-shared/lib/ai-gateway/transcriptions/transcription-request';
-import type { PromptInfo } from '@kilocode/web-shared/lib/ai-gateway/processUsage.types';
 import { UPSTREAM_DURATION_BUDGET_MS } from '@kilocode/web-shared/lib/ai-gateway/providers/upstream-request';
 import {
   accountAndRewriteUsageResponse,
@@ -23,10 +27,6 @@ import {
   type ParsedUsageRequest,
   type UsageEndpoint,
 } from '@kilocode/web-shared/lib/ai-gateway/handlers/usage-endpoint-pipeline';
-
-function extractMultipartPromptInfo(): PromptInfo {
-  return { system_prompt_length: 0, system_prompt_kind: null };
-}
 
 function extractMultipartLanguage(formData: FormData): string | null {
   const language = formData.get('language');
@@ -43,11 +43,12 @@ type ParsedTranscriptionRequest =
   | { kind: 'multipart'; file: File; model: string; language: string | null };
 
 async function parseMultipartTranscriptionRequest(
-  request: NextRequest
+  body: Uint8Array<ArrayBuffer>,
+  contentType: string
 ): Promise<Extract<ParsedTranscriptionRequest, { kind: 'multipart' }> | null> {
   let formData: FormData;
   try {
-    formData = await request.formData();
+    formData = await new Response(body, { headers: { 'content-type': contentType } }).formData();
   } catch (error) {
     // A malformed body or a missing boundary rejects instead of returning form
     // data. This is client input, so answer the controlled 400 without
@@ -89,14 +90,22 @@ function parseJsonTranscriptionRequest(
 
 async function parseTranscriptionRequest(
   request: NextRequest
-): Promise<ParsedUsageRequest<ParsedTranscriptionRequest> | null> {
-  const isMultipartRequest = (request.headers.get('content-type') ?? '')
-    .toLowerCase()
-    .startsWith('multipart/form-data');
+): Promise<
+  | ParsedUsageRequest<ParsedTranscriptionRequest>
+  | { kind: 'rejected'; response: NextResponseType }
+  | null
+> {
+  const read = await readRequestBytes(request, INFERENCE_BODY_LIMIT);
+  if (!read.ok) {
+    return read.reason === 'too_large'
+      ? { kind: 'rejected', response: requestTooLargeResponse() }
+      : null;
+  }
+  const contentType = request.headers.get('content-type') ?? '';
 
-  if (isMultipartRequest) {
-    const parsedRequest = await parseMultipartTranscriptionRequest(request);
-    if (!parsedRequest) return null;
+  if (contentType.toLowerCase().startsWith('multipart/form-data')) {
+    const parsedRequest = await parseMultipartTranscriptionRequest(read.value, contentType);
+    if (!parsedRequest || !isWellFormedModelId(parsedRequest.model)) return null;
     debugSaveLog(
       `multipart file="${parsedRequest.file.name}" bytes=${parsedRequest.file.size} model="${parsedRequest.model}"`,
       'log.req.txt'
@@ -106,14 +115,13 @@ async function parseTranscriptionRequest(
       body: parsedRequest,
       model: parsedRequest.model,
       requestProvider: undefined,
-      promptInfo: extractMultipartPromptInfo(),
     };
   }
 
-  const requestBodyText = await request.text();
+  const requestBodyText = new TextDecoder().decode(read.value);
   debugSaveProxyRequest(requestBodyText);
   const parsedRequest = parseJsonTranscriptionRequest(requestBodyText);
-  if (!parsedRequest) return null;
+  if (!parsedRequest || !isWellFormedModelId(parsedRequest.body.model.trim())) return null;
   // OpenRouter's transcription endpoint accepts the same provider preferences
   // as chat, so the organization data-collection policy and provider routes are
   // forwarded with the request instead of rejecting it.
@@ -126,7 +134,6 @@ async function parseTranscriptionRequest(
     body: parsedRequest,
     model: parsedRequest.body.model.trim(),
     requestProvider: requestPrivacy.data,
-    promptInfo: extractTranscriptionPromptInfo(),
   };
 }
 
@@ -138,20 +145,23 @@ const transcriptionsEndpoint: UsageEndpoint<ParsedTranscriptionRequest> = {
   durationBudgetMs: UPSTREAM_DURATION_BUDGET_MS,
   defaultFeature: '',
   allowAnonymousFreeModels: false,
+  // Transcription body preparation never rejects, so bouncer can decide while policies resolve.
+  startBouncerBeforeBody: true,
 
   async parse(request) {
     const parsed = await parseTranscriptionRequest(request);
     return parsed ?? { kind: 'rejected', response: invalidRequestResponse() };
   },
 
-  async resolveProvider({ requestedModelLowerCased, user, organizationId }) {
+  async resolveProvider({ requestedModelLowerCased, user, organizationId, kiloCreditsFallback }) {
     const route = await getTranscriptionProvider({
       requestedModel: requestedModelLowerCased,
       user,
       organizationId,
+      kiloCreditsFallback,
     });
     if ('kind' in route) return route;
-    return { ...route, isFree: isFreeModel(requestedModelLowerCased) };
+    return { ...route, isFree: await isFreeModel(requestedModelLowerCased) };
   },
 
   // Transcriptions only route to OpenRouter, through the owner's OpenRouter key or Kilo's account.
@@ -161,7 +171,7 @@ const transcriptionsEndpoint: UsageEndpoint<ParsedTranscriptionRequest> = {
     body: parsedRequest,
     requestedModel,
     safetyIdentifier,
-    organizationProvider,
+    providerOverrides,
   }) {
     if (parsedRequest.kind === 'multipart') {
       const upstreamForm = new FormData();
@@ -171,22 +181,25 @@ const transcriptionsEndpoint: UsageEndpoint<ParsedTranscriptionRequest> = {
       upstreamForm.append('safety_identifier', safetyIdentifier);
       upstreamForm.append('user', safetyIdentifier);
       // The multipart form takes the provider preferences as a JSON string.
-      if (organizationProvider) {
-        upstreamForm.append('provider', JSON.stringify(organizationProvider));
+      if (providerOverrides) {
+        upstreamForm.append('provider', JSON.stringify(providerOverrides));
       }
       return { body: upstreamForm };
     }
 
     parsedRequest.body.safety_identifier = safetyIdentifier;
     parsedRequest.body.user = safetyIdentifier;
-    if (organizationProvider) {
-      parsedRequest.body.provider = { ...parsedRequest.body.provider, ...organizationProvider };
+    if (providerOverrides) {
+      parsedRequest.body.provider = { ...parsedRequest.body.provider, ...providerOverrides };
     }
     return { body: buildUpstreamBody(parsedRequest.body) };
   },
 
   accountAndRespond: upstream =>
-    accountAndRewriteUsageResponse(upstream, countAndStoreTranscriptionUsage),
+    accountAndRewriteUsageResponse(upstream, {
+      mode: 'clone',
+      countAndStoreUsage: countAndStoreTranscriptionUsage,
+    }),
 };
 
 export async function handleAudioTranscriptionsRequest(

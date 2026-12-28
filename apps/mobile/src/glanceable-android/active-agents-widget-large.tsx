@@ -47,6 +47,7 @@ function listed(f: Frame) {
   const list = scheduled
     ? { top: 206, bottom: 329.7, heading: 232, first: 258, value: copy.headings.nextScheduled }
     : { top: 152, bottom: 314.1, heading: 176, first: 202, value: copy.headings.waitingForYou };
+  const edges = cardEdges(f);
   const layout = (count: number) =>
     stack({
       blocks: [
@@ -90,10 +91,10 @@ function listed(f: Frame) {
         },
       ],
       design: DESIGN,
-      edges: cardEdges(f),
+      edges,
       tailShrink: 20,
     });
-  return layout(fitRows(Math.min(3, rows.length), layout)).nodes;
+  return layout(fitRows(Math.min(3, rows.length), layout)).draw();
 }
 
 /** Working or idle (round 3): the latest title, and the next wake when one is scheduled. */
@@ -185,7 +186,7 @@ function latest(f: Frame) {
         },
         recent(238, 268, 292),
       ];
-  return stack({ blocks, design: DESIGN, edges: cardEdges(f), tailShrink: mixed ? 10 : 20 }).nodes;
+  return stack({ blocks, design: DESIGN, edges: cardEdges(f), tailShrink: mixed ? 10 : 20 }).draw();
 }
 
 function placeholders(f: Frame) {
@@ -212,7 +213,7 @@ function placeholders(f: Frame) {
     design: DESIGN,
     edges: cardEdges(f),
     tailShrink: 20,
-  }).nodes;
+  }).draw();
 }
 
 function empty(f: Frame) {
@@ -250,7 +251,7 @@ function empty(f: Frame) {
     design: DESIGN,
     edges: cardEdges(f),
     tailShrink: 40,
-  }).nodes;
+  }).draw();
 }
 
 export function large(f: Frame): ReactNode[] {

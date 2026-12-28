@@ -2,15 +2,12 @@ import {
   type GgufDownload,
   type GgufDownloadSource,
   type GgufDownloadTask,
-  type GgufInspect,
-  type GgufInspection,
   ggufModelName,
   ggufPartialName,
   ggufProjectorName,
   ggufProjectorPartialName,
   type GgufStorage,
   removeQuietly,
-  type Settled,
   settled,
   STORAGE_HEADROOM_BYTES,
 } from './gguf-records';
@@ -217,36 +214,43 @@ export function transfersOf(source: GgufDownloadSource, fileId: string): readonl
 
 /**
  * Every file with a published hash must hash to it before llama.cpp reads the
- * model, so a wrong file is never loaded. One file at a time bounds memory and CPU.
+ * model, so a wrong file is never loaded. Files hash one at a time to bound
+ * memory and CPU, and a file the device refused to hash is tried once more
+ * without hashing the files already verified before it.
  *
- * A hash the device refused is `unreadable`, not `checksum`: no digest was
- * computed, so nothing about the bytes was decided, and the caller can read them
- * again. Only a digest that came back and differs is the verdict itself.
+ * A hash the device refused every time is `unreadable`, not `checksum`: no
+ * digest was computed, so nothing about the bytes was decided. Only a digest
+ * that came back and differs is the verdict itself, so it stops at once.
  */
-export async function readVerified(
+export async function verifyChecksums(
   storage: GgufStorage,
-  inspect: GgufInspect,
   transfers: readonly GgufTransfer[]
-): Promise<Settled<GgufInspection> | 'checksum' | 'unreadable'> {
-  const [model, projector] = transfers;
-  if (model === undefined) {
-    return { ok: false };
-  }
+): Promise<'verified' | 'checksum' | 'unreadable'> {
   for (const transfer of transfers) {
     if (transfer.sha256 !== undefined) {
       // eslint-disable-next-line no-await-in-loop -- files hash one after another on purpose
-      const hash = await settled(storage.sha256(transfer.part));
-      if (!hash.ok) {
-        return 'unreadable';
-      }
-      if (hash.value !== transfer.sha256) {
-        return 'checksum';
+      const outcome = await verifyChecksum(storage, transfer.part, transfer.sha256);
+      if (outcome !== 'verified') {
+        return outcome;
       }
     }
   }
-  const projectorPath = projector === undefined ? undefined : storage.path(projector.part);
-  const read = await settled(inspect(storage.path(model.part), projectorPath));
-  return read;
+  return 'verified';
+}
+
+async function verifyChecksum(
+  storage: GgufStorage,
+  part: string,
+  sha256: string
+): Promise<'verified' | 'checksum' | 'unreadable'> {
+  for (let pass = 0; pass < PASSES; pass += 1) {
+    // eslint-disable-next-line no-await-in-loop -- files hash one after another on purpose
+    const hash = await settled(storage.sha256(part));
+    if (hash.ok) {
+      return hash.value === sha256 ? 'verified' : 'checksum';
+    }
+  }
+  return 'unreadable';
 }
 
 /** The bytes every transfer will write, or undefined while one has no stated size. */

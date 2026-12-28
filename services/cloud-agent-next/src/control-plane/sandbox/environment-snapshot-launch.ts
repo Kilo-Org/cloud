@@ -1,18 +1,20 @@
 import { withTimeout } from '@kilocode/worker-utils';
 import { workspaceFailureUserMessage } from '@kilocode/worker-utils/cloud-agent-failure';
+import type { WorkspaceSpecRecord } from './workspace-spec.js';
 import type { EnvironmentBuild } from '../../environment-build/environment-build-do.js';
 import type { SnapshotResolution } from '../../environment-build/coordinator.js';
-import {
-  SNAPSHOT_LOOKUP_BUDGET_MS,
-  type PublishedSnapshot,
-} from '../../environment-build/policy.js';
+import { SNAPSHOT_LOOKUP_BUDGET_MS } from '../../environment-build/policy.js';
+import type { BuildAdmission } from '../../environment-build/sqlite-schema.js';
 import {
   sameEnvironmentScope,
   type SessionEnvironmentReference,
 } from '../../environment-build/reference.js';
-import type { BuildState } from '../../environment-build/sqlite-schema.js';
-import type { ProviderSnapshotStart } from '../../sandbox-control/provider.js';
-import type { SnapshotStartFailureReason } from '../../sandbox-containers/snapshot-start-failures.js';
+import { isTerminal } from '../../environment-build/store.js';
+import type {
+  SnapshotProvider,
+  SnapshotRestoreRequest,
+  SnapshotStartFailureReason,
+} from '../../sandbox-control/snapshots.js';
 import {
   environmentWorkspaceDirectory,
   ISOLATED_CONTAINER_WORKSPACE_PATH,
@@ -80,7 +82,25 @@ export function environmentLaunchCandidate(
   return { candidate: { reference, actorUserId, buildCommands } };
 }
 
-export type SnapshotProvider = PublishedSnapshot['provider'];
+/**
+ * The environment candidate a workspace owns before its first chat. A routed
+ * candidate reads the route's admitted environment; a workspace-first one reads
+ * the persisted environment pin, so the requested build is never replaced by a
+ * plain image.
+ */
+export function workspaceEnvironmentLaunchCandidate(
+  workspace: WorkspaceSpecRecord | null
+): EnvironmentCandidateResult {
+  const reference = workspace?.spec.environment ?? null;
+  if (reference === null) return { reason: 'no_environment' };
+  return {
+    candidate: {
+      reference,
+      actorUserId: workspace?.spec.owner.userId ?? '',
+      buildCommands: workspace?.spec.environmentSetupCommandCount ?? 0,
+    },
+  };
+}
 
 export type EnvironmentLookup =
   | { kind: 'resolved'; resolution: SnapshotResolution }
@@ -97,6 +117,8 @@ export async function lookupEnvironmentSnapshot(input: {
   candidate: EnvironmentLaunchCandidate;
   /** The session's pinned provider; the coordinator compares snapshots against it. */
   provider: SnapshotProvider;
+  /** Set for a `/v1` workspace: a build this lookup admits needs its live entitlement. */
+  admission?: BuildAdmission;
   launchDeadlineAt: number;
   now?: () => number;
 }): Promise<EnvironmentLookup> {
@@ -114,6 +136,7 @@ export async function lookupEnvironmentSnapshot(input: {
           reference: input.candidate.reference,
           actorUserId: input.candidate.actorUserId,
           provider: input.provider,
+          ...(input.admission === undefined ? {} : { admission: input.admission }),
         }),
         remaining,
         'Environment snapshot lookup timed out',
@@ -129,22 +152,18 @@ export async function lookupEnvironmentSnapshot(input: {
   return { kind: 'unavailable' };
 }
 
-/**
- * The snapshot a session starts from. The coordinator may publish a snapshot
- * from an earlier base image as compatible; the container
- * restore does not use that image, and startup installs the current runtime
- * over the restored disk, so the provider receives the current image identity.
- */
-export function snapshotStart(resolution: SnapshotResolution): ProviderSnapshotStart | undefined {
-  if (resolution.snapshot === null) return undefined;
-  const baseImage =
-    resolution.snapshot.stale === 'image'
-      ? (resolution.currentBaseImage ?? resolution.snapshot.baseImage)
-      : resolution.snapshot.baseImage;
+export function snapshotStart(resolution: SnapshotResolution): SnapshotRestoreRequest | undefined {
+  const snapshot = resolution.snapshot;
+  if (snapshot === null) return undefined;
   return {
-    snapshotId: resolution.snapshot.snapshotId,
-    baseImage,
-    ...(resolution.snapshot.provider === 'vercel' ? { provider: 'vercel' as const } : {}),
+    kind: 'environment',
+    buildId: snapshot.buildId,
+    snapshotId: snapshot.snapshotId,
+    provider: snapshot.provider,
+    baseImage: snapshot.baseImage,
+    ...(snapshot.stale === 'image' && resolution.currentBaseImage != null
+      ? { currentBaseImage: resolution.currentBaseImage }
+      : {}),
   };
 }
 
@@ -175,7 +194,7 @@ export type EnvironmentSnapshotBlock = {
 };
 
 export type EnvironmentSnapshotDecision =
-  | { kind: 'start'; snapshot: ProviderSnapshotStart | undefined }
+  | { kind: 'start'; snapshot: SnapshotRestoreRequest | undefined }
   | { kind: 'blocked'; block: EnvironmentSnapshotBlock };
 
 // Keep user-facing recovery instructions consistent while retaining precise
@@ -199,15 +218,8 @@ function buildIdOf(resolution: SnapshotResolution): string | null {
   return resolution.build?.buildId ?? null;
 }
 
-const TERMINAL_BUILD_STATES: ReadonlySet<BuildState> = new Set([
-  'succeeded',
-  'failed',
-  'canceled',
-  'obsolete',
-]);
-
 function buildIsActive(resolution: SnapshotResolution): boolean {
-  return resolution.build != null && !TERMINAL_BUILD_STATES.has(resolution.build.state);
+  return resolution.build != null && !isTerminal(resolution.build.state);
 }
 
 function blockedEnvironment(
@@ -238,7 +250,6 @@ function blockedEnvironment(
         environmentId,
         buildId,
       };
-    case 'scope_mismatch':
     case 'newer_than_session':
       return {
         reason: 'environment_snapshot_unavailable',
@@ -246,20 +257,9 @@ function blockedEnvironment(
         environmentId,
         buildId,
       };
+    case 'scope_mismatch':
     case 'expired':
-      return {
-        reason: 'environment_snapshot_expired',
-        detail: ENVIRONMENT_SNAPSHOT_MESSAGES.rebuild,
-        environmentId,
-        buildId,
-      };
     case 'incompatible':
-      return {
-        reason: 'environment_snapshot_incompatible',
-        detail: ENVIRONMENT_SNAPSHOT_MESSAGES.rebuild,
-        environmentId,
-        buildId,
-      };
     case 'missing':
       break;
   }
@@ -349,6 +349,30 @@ function blockedEnvironment(
       }
       break;
     case 'not_needed':
+      if (resolution.reason === 'scope_mismatch') {
+        return {
+          reason: 'environment_snapshot_unavailable',
+          detail: ENVIRONMENT_SNAPSHOT_MESSAGES.newSession,
+          environmentId,
+          buildId,
+        };
+      }
+      if (resolution.reason === 'expired') {
+        return {
+          reason: 'environment_snapshot_expired',
+          detail: ENVIRONMENT_SNAPSHOT_MESSAGES.rebuild,
+          environmentId,
+          buildId,
+        };
+      }
+      if (resolution.reason === 'incompatible') {
+        return {
+          reason: 'environment_snapshot_incompatible',
+          detail: ENVIRONMENT_SNAPSHOT_MESSAGES.rebuild,
+          environmentId,
+          buildId,
+        };
+      }
       return {
         reason: 'environment_not_built',
         detail: 'Environment has no snapshot. Build the environment first.',

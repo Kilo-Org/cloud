@@ -1,15 +1,17 @@
+/* eslint-disable max-lines -- the dense dev-only redirect map keeps every fixture link in one resolver. */
 import { getShareExtensionKey } from 'expo-share-intent';
 
 import { agentChatPickerFixtureRoute } from '@/lib/agent-chat-picker-fixture';
 import { handleAppActionPath } from '@/lib/app-actions/action-url-handler';
-import { MOBILE_USES_UTS } from '@/lib/auth/token-issuer';
 import { takeMobileUtsRedirect } from '@/lib/auth/uts-browser';
 import { takeRemoteMcpRedirect } from '@/lib/chat/remote-mcp-oauth-browser';
 import { contextPickerFixtureRoute } from '@/lib/context-picker-fixture';
 import { redirectSystemPath as mapWebPath } from '@/lib/deep-link-handler';
+import { designGateFixtureRoute } from '@/lib/design-gate-fixture-route';
 import { applyForceStatePath } from '@/lib/force-state-fixture';
 import { handleGlanceableFixturePath } from '@/lib/glanceable/fixture-harness';
 import { handleHomeFixturePath } from '@/lib/home-fixture';
+import { handleSshFixturePath } from '@/lib/ssh/fixture';
 import { instancePickerFixtureRoute } from '@/lib/instance-picker-fixture';
 import { handleLockedKeychainFixturePath } from '@/lib/locked-keychain-fixture';
 import { loginFixtureRoute } from '@/lib/login-fixture';
@@ -36,7 +38,7 @@ export function redirectSystemPath({
   path: string;
   initial: boolean;
 }): string | null {
-  if (MOBILE_USES_UTS && takeMobileUtsRedirect(path)) {
+  if (takeMobileUtsRedirect(path)) {
     return initial ? '/' : null;
   }
   let shareKey: string | null = null;
@@ -69,6 +71,10 @@ export function redirectSystemPath({
   if (__DEV__ && handleHomeFixturePath(path)) {
     return null;
   }
+  // Dev-only SSH fixture links (`kiloapp:///dev/ssh-fixture/<name>`).
+  if (__DEV__ && handleSshFixturePath(path)) {
+    return null;
+  }
   // Dev-only locked-keychain links (`kiloapp:///dev/locked-keychain/<name>`).
   if (__DEV__ && handleLockedKeychainFixturePath(path)) {
     return null;
@@ -99,15 +105,13 @@ export function redirectSystemPath({
     // Dev-only branch, folder, mode and repository sheets, opened with the
     // bridge the composer writes (`dev/<picker>-picker-fixture/<state>`).
     const agentChatPickerRoute = agentChatPickerFixtureRoute(path);
-    if (agentChatPickerRoute) {
-      return agentChatPickerRoute;
-    }
+    // eslint-disable-next-line curly -- keep the dev redirect dense within the file's line budget
+    if (agentChatPickerRoute) return agentChatPickerRoute;
     // Dev-only sign-in states (`dev/login-fixture/<state>`): a screen of its own
     // that writes the resumed sign-in record before the sign-in screen mounts.
     const loginFixture = loginFixtureRoute(path);
-    if (loginFixture) {
-      return loginFixture;
-    }
+    // eslint-disable-next-line curly -- keep the dev redirect dense within the file's line budget
+    if (loginFixture) return loginFixture;
     // Dev-only chat conversation in a fixed state (`dev/chat-fixture/<state>`).
     const chatFixture = /(?:^|\/)dev\/chat-fixture\/([a-z]+)\/?(?:[?#].*)?$/.exec(path);
     if (chatFixture) {
@@ -304,6 +308,109 @@ export function redirectSystemPath({
     if (creditsPackPrices) {
       return `/(app)/credits-pack-prices-fixture?state=${creditsPackPrices[1]}`;
     }
+    // Dev-only compute charges states (`kiloapp:///dev/compute-charges-fixture?state=happy`
+    // or `.../compute-charges-fixture/<state>`): the fixture renders each fixed
+    // answer state without a backend.
+    const computeChargesFixture =
+      /(?:^|\/)dev\/compute-charges-fixture(?:\/([a-z][a-z-]*))?\/?(?:\?([^#]*))?(?:#.*)?$/.exec(
+        path
+      );
+    if (computeChargesFixture) {
+      const state = computeChargesFixture[1];
+      const query = computeChargesFixture[2];
+      if (state !== undefined) {
+        return `/(auth)/compute-charges-fixture?state=${state}`;
+      }
+      return `/(auth)/compute-charges-fixture${query ? `?${query}` : ''}`;
+    }
+    // Dev-only session compute states (`kiloapp:///dev/session-compute-fixture?state=no-usage`,
+    // plus `no-charge`, `charged`, `charged-with-uncharged` and `error`): the
+    // fixture renders each fixed state without a backend.
+    const sessionCompute = /(?:^|\/)dev\/session-compute-fixture(\?.*)?$/.exec(path);
+    // eslint-disable-next-line curly -- keep the dev redirect dense within the file's line budget
+    if (sessionCompute) return `/(auth)/session-compute-fixture${sessionCompute[1] ?? ''}`;
+    // Dev-only subagent callback card states
+    // (`kiloapp:///dev/child-session-callback-fixture/<state>`): the fixture
+    // renders the completed, failed, or interrupted card without a backend.
+    const childSessionCallbackFixture =
+      /(?:^|\/)dev\/child-session-callback-fixture(?:\/(completed|failed|interrupted))?\/?(?:\?([^#]*))?(?:#.*)?$/.exec(
+        path
+      );
+    if (childSessionCallbackFixture) {
+      const state = childSessionCallbackFixture[1];
+      const query = childSessionCallbackFixture[2];
+      if (state !== undefined) {
+        return `/(auth)/child-session-callback-fixture?state=${state}`;
+      }
+      return `/(auth)/child-session-callback-fixture${query ? `?${query}` : ''}`;
+    }
+    // Dev-only Coding Plans list states (`kiloapp:///dev/coding-plans-fixture?state=happy`
+    // or `.../coding-plans-fixture/<state>`): the fixture renders each fixed answer state.
+    const codingPlansFixture =
+      /(?:^|\/)dev\/coding-plans-fixture(?:\/(happy|empty|loading|error))?\/?(?:\?([^#]*))?(?:#.*)?$/.exec(
+        path
+      );
+    if (codingPlansFixture) {
+      const state = codingPlansFixture[1];
+      const query = codingPlansFixture[2];
+      if (state !== undefined) {
+        return `/(auth)/coding-plans-fixture?state=${state}`;
+      }
+      return `/(auth)/coding-plans-fixture${query ? `?${query}` : ''}`;
+    }
+    // Dev-only usage dimension filters (`kiloapp:///dev/usage-filters-fixture/<state>`):
+    // each link opens the filtered bar or one filter-sheet data state.
+    const usageFiltersFixture =
+      /(?:^|\/)dev\/usage-filters-fixture\/(filtered|sheet-happy|sheet-empty|sheet-loading|sheet-error)\/?$/.exec(
+        path
+      );
+    if (usageFiltersFixture) {
+      return `/(auth)/usage-filters-fixture?state=${usageFiltersFixture[1]}`;
+    }
+    // Dev-only usage breakdown states (`kiloapp:///dev/usage-breakdown-fixture/<state>`):
+    // each link opens one fixed table state without a backend.
+    const usageBreakdown =
+      /(?:^|\/)dev\/usage-breakdown-fixture\/(happy|org|empty|loading|error)\/?$/.exec(path);
+    // eslint-disable-next-line curly -- keep the dev redirect dense within the file's line budget
+    if (usageBreakdown) return `/(auth)/usage-breakdown-fixture?state=${usageBreakdown[1]}`;
+    // Dev-only usage breakdown section states (`kiloapp:///dev/usage-breakdowns-fixture/<state>`):
+    // each link opens one fixed ranked-breakdown state without a backend.
+    const usageBreakdowns =
+      /(?:^|\/)dev\/usage-breakdowns-fixture\/(happy|loading|empty|error)\/?$/.exec(path);
+    // eslint-disable-next-line curly -- keep the dev redirect dense within the file's line budget
+    if (usageBreakdowns) return `/(auth)/usage-breakdowns-fixture?state=${usageBreakdowns[1]}`;
+    // Dev-only design-gate fixture states (`dev/usage-scope-fixture/<state>`,
+    // `dev/org-auto-routing-fixture/<state>` and
+    // `dev/byok-kilo-credits-fallback-fixture/<state>`).
+    const designGateFixture = designGateFixtureRoute(path);
+    // eslint-disable-next-line curly -- keep the dev redirect dense within the file's line budget
+    if (designGateFixture) return designGateFixture;
+    // Dev-only Session Changes review verification states
+    // (`kiloapp:///dev/session-changes-review-fixture/<state>`).
+    const sessionChangesReviewFixture =
+      /(?:^|\/)dev\/session-changes-review-fixture\/(happy|verifying|unapplied|unverified)\/?$/.exec(
+        path
+      );
+    if (sessionChangesReviewFixture) {
+      return `/(auth)/session-changes-review-fixture?state=${sessionChangesReviewFixture[1]}`;
+    }
+    // Dev-only Kilo Pass subscription states (`kiloapp:///dev/kilo-pass-fixture/<state>`):
+    // each link opens one fixed screen state without a backend.
+    const kiloPassFixture =
+      /(?:^|\/)dev\/kilo-pass-fixture\/(active|ended|empty|loading|error)\/?$/.exec(path);
+    // eslint-disable-next-line curly -- keep the dev redirect dense within the file's line budget
+    if (kiloPassFixture) return `/(auth)/kilo-pass-fixture?state=${kiloPassFixture[1]}`;
+    const patFixture = /(?:^|\/)dev\/personal-access-tokens-fixture\/?(?:[?#].*)?$/.test(path);
+    // eslint-disable-next-line curly -- keep the dev redirect dense within the file's line budget
+    if (patFixture) return '/(auth)/personal-access-tokens-fixture';
+    const memberChildOrgsFixture =
+      /(?:^|\/)dev\/member-child-orgs-fixture\/(happy|empty|loading|error)\/?$/.exec(path);
+    // eslint-disable-next-line curly -- keep the dev redirect dense within the file's line budget
+    if (memberChildOrgsFixture) {
+      return `/(auth)/member-child-orgs-fixture?state=${memberChildOrgsFixture[1]}`;
+    }
+    // eslint-disable-next-line curly -- keep the dev redirect dense within the file's line budget
+    if (/(?:^|\/)dev\/support-fixture\/?(?:[?#].*)?$/.test(path)) return '/(auth)/support-fixture';
   }
   if (handleAppActionPath({ path, initial })) {
     return null;

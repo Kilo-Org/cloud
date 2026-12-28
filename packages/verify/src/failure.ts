@@ -4,6 +4,17 @@
  * carries a token value.
  */
 
+import {
+  DPOP_ALGORITHMS,
+  NO_STORE_HEADERS,
+  bearerChallengeHeader,
+  type BearerChallengeOptions,
+  type FailureError,
+} from '@kilocode/sts-contracts/service-names';
+
+export { NO_STORE_HEADERS, bearerChallengeHeader };
+export type { BearerChallengeOptions, FailureError };
+
 /** Which rule refused the request. */
 export type FailureReason =
   | 'missing_credential'
@@ -42,18 +53,29 @@ export type FailureReason =
   | 'pat_expired'
   | 'pat_rate_limited'
   | 'pat_client_address_missing'
+  | 'bot_key_not_accepted'
+  | 'bot_key_malformed'
+  | 'bot_key_not_found'
+  | 'bot_key_revoked'
+  | 'bot_key_expired'
+  | 'bot_key_not_eligible'
+  | 'bot_key_lookup_unavailable'
+  | 'bot_key_client_address_missing'
+  | 'bot_key_rate_limited'
+  | 'dpop_required'
+  | 'dpop_unbound_token'
+  | 'dpop_missing'
+  | 'dpop_invalid'
+  | 'dpop_jkt_mismatch'
+  | 'dpop_ath_mismatch'
+  | 'dpop_htm_mismatch'
+  | 'dpop_htu_mismatch'
+  | 'dpop_iat'
+  | 'dpop_replayed'
   | 'jwks_unavailable'
   | 'bootstrap_unavailable'
   | 'feed_unavailable'
   | 'pat_lookup_unavailable';
-
-export type FailureError =
-  | 'invalid_request'
-  | 'invalid_token'
-  | 'insufficient_scope'
-  | 'org_mismatch'
-  | 'temporarily_unavailable'
-  | 'too_many_requests';
 
 export type FailureBody = { error: FailureError; scope?: string };
 
@@ -67,29 +89,33 @@ export type VerifyFailure = {
   body: FailureBody | null;
 };
 
-/** Builds failures that share one `resource_metadata` URL. */
+/** Builds failures that share one `resource_metadata` URL, or name none when the service serves no document. */
 export type Failures = {
   missingCredential(): VerifyFailure;
   invalidToken(reason: FailureReason): VerifyFailure;
+  /** RFC 9449 §7.1 DPoP authentication challenge (`WWW-Authenticate: DPoP ...`). */
+  invalidDpopToken(reason: FailureReason): VerifyFailure;
   insufficientScope(reason: FailureReason, requiredScope: string): VerifyFailure;
   orgMismatch(): VerifyFailure;
   unavailable(reason: FailureReason, retryAfterSeconds: number): VerifyFailure;
-  rateLimited(retryAfterSeconds: number): VerifyFailure;
+  rateLimited(retryAfterSeconds: number, reason?: FailureReason): VerifyFailure;
   /** The request lacks what the check needs from the caller, such as a client address for a PAT. */
   invalidRequest(reason: FailureReason): VerifyFailure;
 };
 
-const NO_STORE = { 'cache-control': 'no-store' };
-
-export function createFailures(resourceMetadataUrl: string): Failures {
-  const metadata = `resource_metadata="${resourceMetadataUrl}"`;
+export function createFailures(resourceMetadataUrl?: string): Failures {
+  const metadata =
+    resourceMetadataUrl === undefined ? '' : `, resource_metadata="${resourceMetadataUrl}"`;
   return {
     missingCredential: () => ({
       ok: false,
       status: 401,
       error: null,
       reason: 'missing_credential',
-      headers: { ...NO_STORE, 'www-authenticate': `Bearer ${metadata}` },
+      headers: {
+        ...NO_STORE_HEADERS,
+        'www-authenticate': bearerChallengeHeader({ resourceMetadataUrl }),
+      },
       body: null,
     }),
     invalidToken: reason => ({
@@ -97,7 +123,21 @@ export function createFailures(resourceMetadataUrl: string): Failures {
       status: 401,
       error: 'invalid_token',
       reason,
-      headers: { ...NO_STORE, 'www-authenticate': `Bearer error="invalid_token", ${metadata}` },
+      headers: {
+        ...NO_STORE_HEADERS,
+        'www-authenticate': bearerChallengeHeader({ error: 'invalid_token', resourceMetadataUrl }),
+      },
+      body: { error: 'invalid_token' },
+    }),
+    invalidDpopToken: reason => ({
+      ok: false,
+      status: 401,
+      error: 'invalid_token',
+      reason,
+      headers: {
+        ...NO_STORE_HEADERS,
+        'www-authenticate': `DPoP error="invalid_token", algs="${DPOP_ALGORITHMS.join(' ')}"${metadata}`,
+      },
       body: { error: 'invalid_token' },
     }),
     insufficientScope: (reason, requiredScope) => ({
@@ -106,8 +146,12 @@ export function createFailures(resourceMetadataUrl: string): Failures {
       error: 'insufficient_scope',
       reason,
       headers: {
-        ...NO_STORE,
-        'www-authenticate': `Bearer error="insufficient_scope", scope="${requiredScope}", ${metadata}`,
+        ...NO_STORE_HEADERS,
+        'www-authenticate': bearerChallengeHeader({
+          error: 'insufficient_scope',
+          scope: requiredScope,
+          resourceMetadataUrl,
+        }),
       },
       body: { error: 'insufficient_scope', scope: requiredScope },
     }),
@@ -116,7 +160,7 @@ export function createFailures(resourceMetadataUrl: string): Failures {
       status: 403,
       error: 'org_mismatch',
       reason: 'org_mismatch',
-      headers: { ...NO_STORE },
+      headers: { ...NO_STORE_HEADERS },
       body: { error: 'org_mismatch' },
     }),
     unavailable: (reason, retryAfterSeconds) => ({
@@ -124,15 +168,15 @@ export function createFailures(resourceMetadataUrl: string): Failures {
       status: 503,
       error: 'temporarily_unavailable',
       reason,
-      headers: { ...NO_STORE, 'retry-after': String(retryAfterSeconds) },
+      headers: { ...NO_STORE_HEADERS, 'retry-after': String(retryAfterSeconds) },
       body: { error: 'temporarily_unavailable' },
     }),
-    rateLimited: retryAfterSeconds => ({
+    rateLimited: (retryAfterSeconds, reason = 'pat_rate_limited') => ({
       ok: false,
       status: 429,
       error: 'too_many_requests',
-      reason: 'pat_rate_limited',
-      headers: { ...NO_STORE, 'retry-after': String(retryAfterSeconds) },
+      reason,
+      headers: { ...NO_STORE_HEADERS, 'retry-after': String(retryAfterSeconds) },
       body: { error: 'too_many_requests' },
     }),
     invalidRequest: reason => ({
@@ -140,7 +184,13 @@ export function createFailures(resourceMetadataUrl: string): Failures {
       status: 400,
       error: 'invalid_request',
       reason,
-      headers: { ...NO_STORE, 'www-authenticate': `Bearer error="invalid_request", ${metadata}` },
+      headers: {
+        ...NO_STORE_HEADERS,
+        'www-authenticate': bearerChallengeHeader({
+          error: 'invalid_request',
+          resourceMetadataUrl,
+        }),
+      },
       body: { error: 'invalid_request' },
     }),
   };

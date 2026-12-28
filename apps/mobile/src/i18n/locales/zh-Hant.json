@@ -210,7 +210,8 @@
         "links": "連結",
         "images": "圖片"
       }
-    }
+    },
+    "deleteTitle": "刪除 {{label}}？"
   },
   "language": {
     "restarting": "正在重新啟動以套用語言",
@@ -225,15 +226,8 @@
   },
   "login": {
     "welcome": "歡迎",
-    "retrySignIn": "重新嘗試登入",
+    "subtitle": "登入以繼續使用 Kilo。",
     "logo": "Kilo 標誌",
-    "continuingSignIn": "正在繼續登入程序。",
-    "signInCode": "你的登入驗證碼：",
-    "signInCodeAccessibility": "登入驗證碼：{{code}}",
-    "openSignInPageInBrowser": "在瀏覽器中開啟登入頁面",
-    "copySignInLink": "複製登入連結",
-    "cancelSignIn": "取消登入",
-    "startingSignIn": "正在啟動登入程序…",
     "organizationUsesSso": "你的組織使用單一登入。",
     "continueWithSso": "透過 SSO 繼續登入",
     "useDifferentEmail": "改用其他電子郵件地址",
@@ -247,11 +241,6 @@
     "codeArrivalHint": "如果此電子郵件地址符合資格，驗證碼會在一分鐘內送達。",
     "verifyCode": "驗證",
     "resendCode": "重新傳送驗證碼",
-    "termsPrefix": "繼續即表示你同意我們的",
-    "termsInSentence": "服務條款",
-    "terms": "條款",
-    "termsConnector": "和",
-    "termsSuffix": "。",
     "moreSignInOptions": "更多登入選項",
     "passkeyCancelled": "通行密鑰登入已取消。請重試。",
     "passkeyNotFound": "此裝置未儲存通行密鑰。請改用 Apple、Google 或電子郵件登入。",
@@ -263,9 +252,9 @@
     "accessDenied": "存取遭拒。",
     "codeSent": "驗證碼已傳送",
     "signInCodeField": "登入驗證碼",
-    "accountCreated": "帳戶已建立。歡迎使用 Kilo。",
     "pleaseEnterEmail": "請輸入你的電子郵件地址。",
-    "or": "或"
+    "or": "或",
+    "termsLeadIn": "繼續即表示你同意："
   },
   "pendingLink": {
     "description": "已有帳戶使用 {{email}}。請使用該帳戶的其中一種方式登入，以新增 {{provider}}。",
@@ -273,14 +262,7 @@
     "continueInBrowser": "在瀏覽器中繼續",
     "startAgain": "重新開始",
     "expired": "這個新增 {{provider}} 的要求已過期。",
-    "noMethods": "這個帳戶沒有其他登入方式，因此無法新增 {{provider}}。",
-    "linked": "已將 {{provider}} 新增至你的帳戶。",
-    "failedExpired": "要求已過期，因此未新增 {{provider}}。",
-    "failedWrongAccount": "你登入了其他帳戶，因此未新增 {{provider}}。",
-    "failedAccountAlreadyLinked": "{{provider}} 已連結至其他帳戶，因此未新增。",
-    "failedProviderAlreadyLinked": "你的帳戶已有其他 {{provider}} 登入方式，因此未新增 {{provider}}。",
-    "failedLinking": "無法將 {{provider}} 新增至你的帳戶。",
-    "notAdded": "你已登入。{{provider}} 未新增至你的帳戶。"
+    "noMethods": "這個帳戶沒有其他登入方式，因此無法新增 {{provider}}。"
   },
   "profile": {
     "creditHistorySubtitle": "購買、收據與點數活動",
@@ -384,13 +366,6 @@
     },
     "signInMethods": {
       "title": "登入方式",
-      "unlink": "移除連結",
-      "unlinkProvider": "取消連結 {{provider}}",
-      "unlinkTitle": "取消連結 {{provider}}？",
-      "unlinkMessage": "你將無法再使用 {{provider}} 登入。其他登入方式不受影響。",
-      "unlinked": "已取消連結 {{provider}}",
-      "lastMethod": "你無法取消連結唯一的登入方式。請先連結其他登入方式。",
-      "notLinked": "{{provider}} 已不再與你的帳號連結。",
       "linkAnother": "連結其他供應商",
       "linkAnotherSubtitle": "開啟 kilo.ai 上的已連結帳戶頁面",
       "emptyTitle": "沒有登入方式",
@@ -438,7 +413,6 @@
       "testIncomplete": "供應商在測試完成前就結束了。請再試一次。",
       "testUnsupportedProvider": "此供應商已不再支援。請移除此金鑰。",
       "testUnreadableKey": "無法讀取已儲存的金鑰。請稍後再試一次。",
-      "testDeprecatedProvider": "此供應商已棄用，因此無法測試其金鑰。",
       "keyManagedByCodingPlan": "程式設計方案會管理此供應商的金鑰，且該金鑰為唯讀。若要新增自己的金鑰，請取消程式設計方案。",
       "providerUnavailable": "此供應商尚未上線，因此無法為其新增金鑰。",
       "testFailed": "金鑰測試失敗。請再試一次。",
@@ -455,7 +429,6 @@
       "privateKeyBlockRequired": "貼上完整金鑰區塊，從 BEGIN 行到 END 行。",
       "privateKeyEncrypted": "此金鑰區塊受密碼短語保護。請貼上沒有密碼短語的服務帳戶金鑰。",
       "names": {
-        "codestral": "舊版僅限 Codestral",
         "openai": "OpenAI API",
         "openaiChatgpt": "OpenAI（使用 ChatGPT 登入）",
         "xiaomi": "Xiaomi（按用量付費）",
@@ -467,7 +440,17 @@
       "mappingGatewayModel": "閘道模型 slug",
       "mappingCustomModel": "部署名稱",
       "addMapping": "新增對應",
-      "removeMapping": "移除對應 {{number}}"
+      "removeMapping": "移除對應 {{number}}",
+      "kiloCreditsFallback": {
+        "title": "改用 Kilo 點數",
+        "descriptionEnabled": "組織的 BYOK 金鑰、成員的 ChatGPT 連線或 Claude 連結無法處理的要求（受到速率限制、超出配額或失敗）將繼續由 Kilo 自家的供應商處理，並計入組織的 Kilo 點數。",
+        "descriptionDisabled": "組織的 BYOK 金鑰、成員的 ChatGPT 連線或 Claude 連結無法處理的要求（受到速率限制、超出配額或失敗）則會改為失敗並傳回錯誤。這些要求絕不會使用組織的 Kilo 點數。",
+        "scopeNote": "針對沒有 BYOK 路由的模型，或金鑰與連線已中斷或全部關閉的模型，其要求一律使用 Kilo 點數。自動模型一律改用 Kilo 點數。",
+        "readOnly": "只有組織擁有者和管理員可以變更此設定。",
+        "loadFailed": "無法載入此設定。",
+        "personalDescriptionEnabled": "你的 BYOK 金鑰、ChatGPT 連線或 Claude 連結無法處理的請求（受到速率限制、額度用盡或失敗）會改由 Kilo 自家的供應商繼續處理，並計入你的 Kilo 點數。",
+        "personalDescriptionDisabled": "你的 BYOK 金鑰、ChatGPT 連線或 Claude 連結無法處理的請求（受到速率限制、額度用盡或失敗）會改為回傳錯誤。你的 Kilo 點數永遠不會用於這些請求。"
+      }
     },
     "dataExport": {
       "title": "你的資料",
@@ -570,6 +553,10 @@
       "chat": "聊天",
       "notifications": "通知",
       "integrations": "整合"
+    },
+    "personalAccessTokens": {
+      "title": "個人存取權杖",
+      "rowSubtitle": "開啟 kilo.ai 上的個人存取權杖頁面"
     }
   },
   "preferences": {
@@ -677,6 +664,7 @@
       "replied": "回覆已傳送",
       "empty": "請先填寫回答，再傳送。",
       "failed": "無法回答。再次點按即可重試。",
+      "locked": "開啟 Kilo 解鎖並回答。",
       "unavailable": "此要求已不再等待。"
     }
   },
@@ -1395,7 +1383,6 @@
     },
     "scopeEntry": {
       "connectDescription": "安裝 Kilo GitHub App，即可自動同步 Dependabot 警報，並管理各個存放庫的資安問題。",
-      "connectOwnerOnly": "請組織擁有者或管理員連結 {{platform}}。",
       "connectTitle": "連結 GitHub 即可開始使用",
       "couldNotLoad": "無法載入資安代理程式。",
       "installApp": "安裝 GitHub App",
@@ -1807,9 +1794,6 @@
       "saveAsProfile": "另存為設定檔",
       "saveProfileDescription": "將目前環境變數和設定命令儲存為可重複使用的設定檔。",
       "profileSaved": "設定檔“{{name}}”已儲存",
-      "organizationProfiles": "組織簡介",
-      "personalProfiles": "個人簡介",
-      "yourProfiles": "您的個人資料",
       "nameTooLong": "個人資料名稱太長",
       "descriptionTooLong": "描述太長",
       "secretsEncrypted": "秘密在儲存之前被加密。",
@@ -2460,7 +2444,12 @@
       "discardReviewTitle": "要捨棄此審查嗎？",
       "discardReviewMessage": "你的留言將會遺失。",
       "readOnlyReason": "此工作階段沒有 Cloud Agent，因此無法留下審查留言。",
-      "noAgentModelReason": "此工作階段沒有可接收審查的 agent 和模型。"
+      "noAgentModelReason": "此工作階段沒有可接收審查的 agent 和模型。",
+      "commentVerifying": "正在比對這則註解與最新的差異…",
+      "commentUnapplied": "這則註解已與最新的差異不符。傳送前請先移除或更新。",
+      "commentUnverified": "無法比對這則註解與最新的差異。",
+      "commentsNotApplied": "傳送前，請移除或更新已與最新差異不符的註解。",
+      "commentsUnverified": "無法比對所有註解與最新的差異。傳送前請重試。"
     },
     "autoApprove": {
       "title": "自動核准",
@@ -2505,6 +2494,9 @@
       "sheetTitle": "工具呼叫",
       "condensedLabel": "{{itemCount}} 個項目; {{last}}",
       "condensedLabel_other": "{{itemCount}} 個項目; {{last}}"
+    },
+    "childSessionCallback": {
+      "resultTruncated": "結果已截斷。"
     }
   },
   "bootstrap": {
@@ -2718,7 +2710,8 @@
     "couldNotConnectToPlay": "無法連線至 Google Play。請檢查連線後再試一次。",
     "productsUnavailablePlay": "Google Play 產品無法使用",
     "purchaseDifferentAccountPlay": "此 Google Play 購買未連結至您的 Kilo 帳戶。請登入用於購買的 Google 帳戶，然後再試一次。",
-    "purchaseMissingPurchaseToken": "Google Play 購買未包含購買權杖。"
+    "purchaseMissingPurchaseToken": "Google Play 購買未包含購買權杖。",
+    "shareReferral": "分享推薦"
   },
   "consent": {
     "kilo": "Kilo",
@@ -2750,11 +2743,9 @@
     "aiProvidersTitle": "AI 模型供應商",
     "gatewayTitle": "Kilo Gateway（我們的後端）",
     "crashReportingTitle": "當機報告",
-    "crashReportingNote": "除非開啟下方的選用分享項目，否則當機報告不會包含螢幕截圖。我們絕不擷取畫面的檢視階層。",
+    "crashReportingNote": "當機報告絕不會包含螢幕截圖或畫面的檢視階層。",
     "productAnalyticsTitle": "產品分析",
     "productAnalyticsNote": "產品分析不會接收任何提示詞或對話內容。",
-    "errorScreenshotsTitle": "錯誤螢幕截圖與工作階段重播",
-    "errorScreenshotsNote": "傳送任何資料前，都會先在你的裝置上遮蔽文字與圖片。",
     "installAttributionTitle": "安裝來源追蹤",
     "voiceTranscriptionTitle": "語音轉文字",
     "retentionPrefix": "完整的資料保留期限、你的權利與聯絡資訊，請參閱",
@@ -2792,12 +2783,6 @@
     "productAnalyticsWhat": "應用程式事件（開啟、檢視的畫面、功能使用）、裝置類型、應用程式版本。",
     "productAnalyticsWhy": "衡量應用程式效能並了解功能的使用方式。",
     "productAnalyticsWho": "PostHog。",
-    "errorScreenshotsWhat": "發生錯誤時的螢幕截圖，以及少量抽樣工作階段的操作錄影，均經過遮蔽處理。",
-    "errorScreenshotsWhy": "查看應用程式在發生問題時顯示的內容。",
-    "performanceProfilingTitle": "效能剖析",
-    "performanceProfilingWhat": "從少量抽樣工作階段取得的 CPU 剖析資料，包括函式名稱與呼叫堆疊。",
-    "performanceProfilingWhy": "找出並修正讓應用程式變慢的程式碼。",
-    "performanceProfilingNote": "剖析資料僅記錄函式名稱與呼叫堆疊，絕不會記錄你的提示詞或對話內容。",
     "installAttributionWhat": "安裝來源與行銷活動識別碼。",
     "installAttributionWhy": "了解哪些管道帶來新使用者。",
     "installAttributionWho": "AppsFlyer。",
@@ -3486,7 +3471,7 @@
         "dataCollection": {
           "allowed": "允許",
           "denied": "拒絕",
-          "followSetting": "跟隨擴充功能設定"
+          "followSetting": "Kilo 預設"
         },
         "region": {
           "us": "$t(organizationModelAccess.region.us)",
@@ -3631,7 +3616,8 @@
       "alreadyMember": "這個人已經是此組織的成員。",
       "seatsFull": "所有席位皆已使用（{{used}}/{{total}}）。請先請組織擁有者增加席位，再邀請更多成員。",
       "seatsFullCanInviteBilling": "所有席位皆已使用（{{used}}/{{total}}）。你仍可邀請帳單管理員，他們不會佔用席位。",
-      "noSeatsAvailable": "所有席位皆已使用。請先請組織擁有者增加席位，再邀請更多成員。"
+      "noSeatsAvailable": "所有席位皆已使用。請先請組織擁有者增加席位，再邀請更多成員。",
+      "oneTimeLinkNote": "關閉前請分享或複製這個邀請連結。"
     },
     "invoices": {
       "downloadA11y": "下載發票 {{number}}，{{amount}}，{{date}}，{{status}}",
@@ -3707,7 +3693,8 @@
       "ownerAuthority": "只有組織擁有者可以管理擁有者。",
       "ownRoleChange": "您無法變更自己的角色。",
       "inviteExpired": "此邀請已過期。",
-      "inviteAccepted": "此邀請已被接受。"
+      "inviteAccepted": "此邀請已被接受。",
+      "childTeamsSummary": "子團隊：{{teams}}"
     },
     "settingsOnWeb": {
       "title": "網頁版組織設定",
@@ -3808,6 +3795,14 @@
       "processingBlocked": "處理受阻",
       "processingNeedsReview": "處理程序待審查",
       "retryHint": "重新載入 Kilo Pass 狀態。"
+    },
+    "memberChildOrgs": {
+      "description": "將此上層成員指派至子團隊。",
+      "emptyDescription": "此組織尚無子團隊。",
+      "emptyTitle": "沒有子團隊",
+      "permissionDenied": "只有組織擁有者、管理員或帳單管理員可以管理子團隊。",
+      "roleInChildTeam": "子團隊中的{{role}}",
+      "title": "子團隊"
     }
   },
   "feedback": {
@@ -3820,6 +3815,7 @@
   },
   "authErrors": {
     "differentOauth": "此電子郵件地址已有帳戶，但使用其他方式登入。請改用其他登入方式，或選擇「$t(login.moreSignInOptions)」。",
+    "emailUnverified": "請透過電子郵件或在瀏覽器中登入，確認帳戶的電子郵件地址，以完成帳戶移轉。",
     "ssoError": "你的組織規定必須使用單一登入（SSO）。請選擇「$t(login.moreSignInOptions)」。",
     "blocked": "此帳戶已封鎖。請聯絡客服。",
     "signupRateLimited": "嘗試次數過多。請稍後再試。",
@@ -3837,13 +3833,12 @@
     "admissionRequired": "無法驗證你的裝置。請選擇「$t(login.moreSignInOptions)」，改用其他裝置或透過網頁登入。",
     "default": "發生錯誤。請再試一次。",
     "retryableAdmission": "無法驗證此裝置。請重試。",
-    "startSignInFailed": "無法開始登入。請再試一次。",
     "couldNotOpenBrowser": "無法開啟瀏覽器。請再試一次。",
     "signInTimedOut": "登入逾時。請再試一次。",
-    "networkError": "網路錯誤。請再試一次。",
-    "accessDeniedByUser": "你已拒絕授權。",
-    "codeExpired": "驗證碼已過期。",
-    "tooManySignInAttempts": "登入嘗試次數過多。請稍候再試。"
+    "tooManySignInAttempts": "登入嘗試次數過多。請稍候再試。",
+    "emailLinkSent": "我們已將登入連結寄到你的電子郵件。開啟連結即可登入，或使用「$t(login.moreSignInOptions)」。",
+    "emailCodesStopped": "此電子郵件地址暫時無法使用驗證碼登入。請使用收件匣中的登入連結，或使用「$t(login.moreSignInOptions)」。",
+    "grantLimit": "有效登入次數過多。請前往 app.kilo.ai/account/sessions 登出一部裝置，並在約 20 分鐘後再試。"
   },
   "models": {
     "auto": {
@@ -4900,7 +4895,74 @@
     "historyPartialNotice": "{{date}}之前的用量暫時無法使用，因此這些總計可能不完整。",
     "historyNotBuiltNotice": "用量記錄暫時無法使用。",
     "viewDetails": "查看用量詳情",
-    "orgSelfEntryTitle": "你的用量"
+    "orgSelfEntryTitle": "你的用量",
+    "viewPicker": "用量檢視",
+    "compute": {
+      "title": "運算費用",
+      "groupPicker": "運算費用分組",
+      "byDay": "依日期",
+      "bySession": "依工作階段",
+      "payerPersonal": "個人帳戶",
+      "payerNotice": "付款人：{{payer}}。模型費用另行列出。日期使用 UTC。",
+      "emptyTitle": "此期間沒有運算費用。",
+      "truncated": "還有更多費用可查看。請選擇較短的日期範圍以檢視。",
+      "sharedSession": "共用或未指派運算",
+      "unassignedMember": "未指派",
+      "page": "第 {{page}} 頁 · 最多 100 列",
+      "previous": "上一頁",
+      "next": "下一頁",
+      "selectOneOrg": "選擇一個組織以檢視其運算費用。"
+    },
+    "filters": {
+      "title": "篩選用量",
+      "open": "新增篩選條件",
+      "dimensionPicker": "篩選維度",
+      "directionPicker": "篩選方向",
+      "exclude": "排除",
+      "searchPlaceholder": "搜尋值",
+      "emptyTitle": "沒有符合的值",
+      "emptyDescription": "請嘗試不同的搜尋或維度。",
+      "activeFilters": "使用中的篩選條件",
+      "removeFilter": "移除篩選條件 {{filter}}",
+      "chipInclude": "包含 {{dimension}}：{{value}}",
+      "chipExclude": "排除 {{dimension}}：{{value}}",
+      "dimensions": {
+        "feature": "功能"
+      }
+    },
+    "breakdown": {
+      "title": "詳細明細",
+      "entrySubtitle": "可排序的用量表格，支援 CSV 匯出",
+      "groupBy": "分組依據",
+      "groupByNone": "不分組",
+      "tableTitle": "用量列",
+      "exportSuccess": "已匯出 CSV",
+      "exportFailed": "無法匯出 CSV。請再試一次。",
+      "exportUnavailable": "此裝置無法使用分享功能。",
+      "exportA11y": "將用量表格匯出為 CSV",
+      "sortBy": "依 {{column}} 排序",
+      "sortAscending": "依 {{column}} 排序，遞增",
+      "sortDescending": "依 {{column}} 排序，遞減",
+      "columnDate": "日期",
+      "columnHour": "小時",
+      "columnWeek": "週",
+      "columnMonth": "月",
+      "csvCost": "費用 (USD)",
+      "rowSummary": "{{requests}} 次請求 · {{tokens}}",
+      "emptyTitle": "沒有用量資料"
+    },
+    "scope": {
+      "title": "範圍",
+      "allUsage": "所有用量",
+      "myUsage": "我的用量",
+      "allOrganizations": "所有組織",
+      "myUsageNotice": "你正在檢視 {{organization}} 中的「我的用量」。",
+      "thisOrganization": "此組織",
+      "viewOrgWide": "檢視整個組織的用量"
+    },
+    "topProjects": "最常用專案",
+    "topUsers": "最常使用者",
+    "unattributed": "未歸屬"
   },
   "integrations": {
     "title": "整合",
@@ -4938,7 +5000,9 @@
       "largeSandbox": "大型沙箱",
       "earlierActivity": "較早的活動",
       "now": "現在",
-      "loadFailed": "無法載入運算費用。"
+      "loadFailed": "無法載入運算費用。",
+      "noCharge": "不收費",
+      "additionalUncharged": "額外的運算未收取費用。"
     },
     "preview": {
       "title": "開啟預覽",
@@ -5084,138 +5148,41 @@
     "statusFailed": "無法儲存。",
     "inputTitle": "輸入護欄",
     "inputDescription": "使用 Enkrypt AI 掃描每個輸入，包括工具結果。當 Enkrypt 無法使用時，請求不會被拒絕，而是在未經掃描的情況下傳送。",
-    "outputTitle": "輸出護欄",
-    "outputDescription": "在成員收到回應前，使用 Enkrypt AI 掃描回應。除非您開啟，否則為關閉狀態。",
-    "outputUnavailable": "Kilo 尚未為這個組織啟用輸出掃描，因此回應不會被檢查，這裡也沒有可設定的項目。如需申請啟用，請聯絡 {{supportEmail}}。",
     "detectorsHint": "封鎖會拒絕被標記的請求。僅記錄只會記錄該請求，不會延遲請求。",
-    "detectorsHintOutput": "封鎖會讓被標記的回應失敗。僅記錄只會記錄該回應，不會延遲回應。",
+    "blockingDelayNotice": "Enkrypt 有速度和容量限制，因此封鎖式掃描可能會延遲較大的請求或在尖峰時段傳送的請求。",
     "choiceLog": "僅記錄",
     "applyTo": "套用至",
     "applyToAllMembers": "所有成員",
-    "applyKiloDefault": "套用 Kilo 預設值",
-    "applyKiloDefaultEnglishNote": "Kilo 的預設政策文字是英文，因為 Kilo Gateway 會完全依原文套用。",
-    "applyKiloDefaultReplaceMessage": "Kilo 的預設政策以英文編寫，並取代你在政策違規中設定的內容。你在政策文字欄位中輸入的文字無法復原。",
     "invalidSavedTitle": "無法讀取已儲存的輸入偵測器設定",
-    "invalidSavedBody": "在重新儲存輸入偵測器之前，請求會遭到封鎖。下方偵測器會從 Kilo 預設值開始。",
-    "invalidSavedOutputTitle": "無法讀取已儲存的輸出偵測器設定",
-    "invalidSavedOutputBody": "在重新儲存輸出偵測器之前，回應會暫不傳送。請在下方選擇輸出偵測器。",
-    "blockingOutputNote": "封鎖型輸出偵測器會保留回應，直到 Enkrypt 檢查完所有內容。使用「僅記錄」可避免延遲。",
+    "invalidSavedBody": "在重新儲存輸入偵測器之前，請求會遭到封鎖。",
     "inputDetectorRequired": "請至少開啟一個輸入偵測器。",
-    "outputDetectorRequired": "請至少開啟一個輸出偵測器。",
-    "rulesTooMany": "最多可新增 {{max}} 條規則。",
-    "ruleIdRequired": "請輸入規則 ID。",
-    "ruleIdInvalid": "規則 ID 只能使用字母、數字、點、連字號與底線。",
-    "ruleTextRequired": "描述此規則禁止或要求的事項。",
-    "keywordTooLong": "每個關鍵字最多可有 {{max}} 個字元。",
-    "topicTooLong": "每個主題最多可有 {{max}} 個字元。",
-    "keywordsTooMany": "最多可新增 {{max}} 個關鍵字。",
-    "topicsTooMany": "最多可新增 {{max}} 個主題。",
     "piiEntityRequired": "請至少選取一種要偵測的資料。",
-    "keywordRequired": "請至少新增一個關鍵字。",
-    "topicRequired": "請至少新增一個主題。",
-    "policyTextRequired": "請輸入政策文字。",
-    "ruleRequired": "請至少新增一條規則。",
-    "ruleIdDuplicate": "每條規則都需要有自己的規則 ID。",
     "piiEntities": "要偵測的資料",
-    "keywordsLabel": "關鍵字",
-    "keywordsHint": "每行一個關鍵字。",
-    "topicsHint": "每行一個主題。",
-    "policyFormat": "政策格式",
-    "policyFormatRules": "結構化規則",
-    "policyFormatRulesDescription": "每個要求一條規則，並包含類別與嚴重性。建議使用。",
-    "policyFormatText": "政策文字",
-    "policyFormatTextDescription": "將現有政策貼上為純文字。",
-    "rulesEmpty": "尚無規則。每條規則描述輸入不得包含或要求的一件事項。",
-    "addRule": "新增規則",
-    "ruleNumber": "規則 {{number}}",
-    "ruleRemove": "移除規則 {{number}}",
-    "ruleIdLabel": "規則 ID",
-    "ruleNameLabel": "名稱（選填）",
-    "ruleTextLabel": "規則",
-    "ruleRiskCategory": "風險類別",
-    "ruleApplicability": "範圍",
-    "ruleFrameworks": "框架",
     "detector": {
       "promptInjection": {
         "label": "提示注入",
         "description": "偵測嘗試覆寫指示或越獄模型的行為。"
       },
-      "policyViolation": {
-        "label": "政策違規",
-        "description": "標記違反您組織政策的輸入，政策以文字或規則撰寫。",
-        "descriptionOutput": "標記違反您組織政策的回應，政策以文字或規則撰寫。"
-      },
       "pii": {
         "label": "PII 與機密",
-        "description": "偵測個人資料、憑證、IP 位址與 URL。"
-      },
-      "keywords": {
-        "label": "禁用關鍵字",
-        "descriptionOutput": "偵測包含您所列任何關鍵字的回應。"
-      },
-      "topics": {
-        "label": "主題",
-        "descriptionOutput": "標記涉及您所列任何主題的回應。"
-      },
-      "toxicity": {
-        "label": "毒性",
-        "description": "偵測有毒、侮辱、威脅或仇恨性語言。"
-      },
-      "nsfw": {
-        "label": "NSFW",
-        "description": "偵測色情或其他不宜在工作場所觀看的內容。"
-      },
-      "bias": {
-        "label": "偏見",
-        "description": "偵測帶有偏見或歧視性的語言。"
+        "description": "{{personalExamples}}{{secretExamples}}"
       }
     },
     "pii": {
+      "apiKeys": "API 金鑰",
+      "contactInformation": "聯絡資訊",
       "personalData": {
         "label": "個人資料",
         "description": "姓名、電子郵件地址、電話號碼。"
       },
       "secrets": {
         "label": "機密",
-        "description": "API 金鑰、權杖、密碼。"
-      },
-      "ipAddress": {
-        "label": "IP 位址",
-        "description": "IPv4 與 IPv6 位址。"
-      },
-      "url": {
-        "label": "URL",
-        "description": "網址。"
+        "description": "API 金鑰、權杖。"
       }
-    },
-    "riskCategory": {
-      "securityFraud": "安全與詐欺",
-      "safetyHarm": "安全與危害",
-      "privacyDataProtection": "隱私與資料保護",
-      "brandReputationTrust": "品牌與聲譽",
-      "biasFairnessEthical": "偏見與公平性",
-      "legalIpLiability": "法律與 IP 責任",
-      "productMisuse": "產品濫用",
-      "performanceQuality": "效能與品質"
-    },
-    "applicability": {
-      "user": "使用者輸入",
-      "userAssistant": "使用者輸入與回應"
-    },
-    "framework": {
-      "hipaa": "HIPAA",
-      "finra": "FINRA",
-      "gdpr": "GDPR",
-      "ccpa": "CCPA",
-      "owasp": "OWASP LLM 十大風險（2025）",
-      "nist": "NIST AI RMF",
-      "euAiAct": "歐盟 AI 法案",
-      "iso": "ISO/IEC 42001"
     }
   },
   "organizationModelAccess": {
     "enterpriseOnlyTitle": "企業版功能",
-    "enterpriseOnly": "供應商與模型僅適用於 Enterprise 方案。",
     "readOnly": "只有組織擁有者與管理員可以變更這些設定。",
     "loadError": "無法載入供應商與模型",
     "tabModels": "模型",
@@ -5249,7 +5216,15 @@
       "eu": "歐盟",
       "au": "澳洲",
       "jp": "日本"
-    }
+    },
+    "autoRouting": "自動路由",
+    "autoRoutingDescription": "選擇 Kilo 為 Efficient 與 Frontier 挑選模型的方式，並管理此組織的自訂路由器。",
+    "autoRoutingReadOnly": "只有組織擁有者、管理員與帳務管理員可以變更自動路由設定。您可以在這裡檢視。",
+    "autoRoutingModeTitle": "平台路由模式",
+    "autoRoutingModeDescription": "選擇「每美元最佳準確度」、「最佳準確度」或「最便宜」，或沿用各成員的模式。",
+    "customRoutersTitle": "自訂路由器",
+    "customRoutersDescription": "將請求路由至您選擇的模型池，並顯示項目狀態與基準測試進度。",
+    "openAutoRouting": "開啟自動路由"
   },
   "settingsSearch": {
     "placeholder": "搜尋偏好設定",
@@ -5264,5 +5239,397 @@
       "notifications": "提醒|推播|通知",
       "privacy": "分析|追蹤|隱私"
     }
+  },
+  "codingPlans": {
+    "title": "Coding 方案",
+    "profileSubtitle": "查看你的 Coding 方案訂閱",
+    "intro": "以 Kilo Credits 付款的供應商方案。",
+    "emptyTitle": "沒有 Coding 方案",
+    "emptyDescription": "你訂閱的 Coding 方案會顯示在這裡。",
+    "sectionLive": "啟用中的方案",
+    "sectionEnded": "已結束的方案",
+    "statusCanceled": "已取消",
+    "priceMonthly": "每月 {{amount}}",
+    "priceForDays": "每 {{days}} 天 {{amount}}",
+    "billingDateEndedAt": "結束於",
+    "billingDateGraceExpires": "寬限期到期",
+    "billingDateAccessEnds": "使用權限結束",
+    "billingDateRenewsAt": "續訂於",
+    "attentionPastDue": "必須在 {{date}} 前恢復付款。",
+    "attentionPendingCancellation": "使用權限會持續有效至 {{date}}。",
+    "staleRefresh": "無法重新整理你的 Coding 方案。"
+  },
+  "ssh": {
+    "title": "SSH",
+    "subtitle": "連線到自己的伺服器。",
+    "storage": {
+      "lockedTitle": "解鎖以使用 SSH",
+      "lockedMessage": "請解鎖裝置，然後再試一次。",
+      "unavailableTitle": "儲存空間無法使用",
+      "unavailableMessage": "無法開啟應用程式的本機儲存區。請重新啟動 Kilo，然後再試一次。"
+    },
+    "field": {
+      "value": "{{label}}：{{value}}"
+    },
+    "hosts": {
+      "menuTitle": "SSH 選項",
+      "emptyTitle": "尚無主機",
+      "emptyDescription": "已儲存的主機會在你的伺服器上開啟終端機。",
+      "addHost": "新增主機",
+      "importConfig": "從 SSH 設定匯入",
+      "rowActions": "{{label}}，{{target}}。開啟終端機；長按可編輯或刪除。",
+      "viaJump": "經由 {{label}}",
+      "deleteMessage": "其設定與連接埠轉送也會一併移除。此操作無法復原。",
+      "deleteFailed": "無法刪除主機。"
+    },
+    "editor": {
+      "newTitle": "新增主機",
+      "editTitle": "編輯主機",
+      "label": "標籤",
+      "labelPlaceholder": "家用伺服器",
+      "hostname": "主機名稱",
+      "hostnamePlaceholder": "server.example.com",
+      "port": "連接埠",
+      "username": "使用者名稱",
+      "password": "密碼",
+      "key": "SSH 金鑰",
+      "interactive": "互動",
+      "passwordPlaceholder": "連線時輸入，除非已儲存",
+      "savePassword": "儲存密碼",
+      "savePasswordHint": "儲存在此裝置的加密儲存區中。",
+      "chooseKey": "選擇金鑰",
+      "privateKey": "私密金鑰",
+      "noKeys": "尚無金鑰",
+      "jumpHost": "跳板主機",
+      "directConnection": "直接連線",
+      "tmuxAttach": "附加 tmux",
+      "tmuxSession": "tmux 工作階段名稱",
+      "saved": "已儲存主機。",
+      "saveFailed": "無法儲存主機。",
+      "fieldRequired": "此欄位為必填"
+    },
+    "errors": {
+      "outputLimit": "此命令產生的輸出超過應用程式的記憶體上限，請將輸出重新導向至檔案，或縮小命令的執行範圍",
+      "bindTaken": "該位址已由這台主機上的另一個轉送進行轉送。",
+      "invalidPort": "請使用 1 到 65535 的連接埠",
+      "invalidCharacters": "此欄位包含無法使用的字元。",
+      "jumpCycle": "該主機已透過這台主機跳轉。"
+    },
+    "import": {
+      "title": "匯入 SSH 設定",
+      "description": "貼上 SSH 設定，或選擇檔案。",
+      "sourceLabel": "SSH 設定",
+      "chooseFile": "選擇檔案",
+      "preview": "預覽",
+      "apply": "匯入主機",
+      "imported": "已匯入主機。",
+      "importFailed": "未匯入任何主機。",
+      "nothingDescription": "這份設定未描述任何本應用程式可匯入的主機。",
+      "notImported": "未匯入",
+      "needsKey": "需要金鑰",
+      "warnNeedsKey": "無法匯入其金鑰檔案。請在編輯器中選擇金鑰。",
+      "warnJumpMissing": "{{target}} 不在匯入項目中，因此此主機會直接連線。",
+      "warnJumpMultiHop": "僅會匯入第一個跳板主機。",
+      "warnJumpCycle": "{{target}} 會經由此主機跳回，因此已捨棄其跳轉。",
+      "warnForward": "無法讀取此主機中的一行轉送設定。",
+      "skippedNoUsername": "{{alias}} 沒有 User 行。",
+      "skippedInvalidPort": "{{alias}} 的連接埠不是 1 到 65535 的數字。",
+      "unreadableFile": "無法讀取該檔案。"
+    },
+    "knownHosts": {
+      "title": "已知主機",
+      "emptyTitle": "尚無受信任的主機",
+      "emptyDescription": "首次連線至主機時，就會信任其主機金鑰。",
+      "deleteTitle": "忘記 {{pattern}}？",
+      "deleteMessage": "下次連線時會再次要求你信任其金鑰。",
+      "deleteFailed": "無法移除主機金鑰。",
+      "deleteLabel": "忘記 {{pattern}}",
+      "firstTrustedOn": "自 {{date}} 起信任"
+    },
+    "session": {
+      "keyPrompt": "解鎖以使用你的 SSH 金鑰",
+      "connectingStage": "正在連線至 {{target}}…",
+      "reconnectingStage": "正在重新連線至 {{target}}，第 {{attempt}} 次嘗試…",
+      "reconnectingTitle": "正在重新連線，第 {{attempt}} 次嘗試",
+      "retryNow": "立即重試",
+      "backToHosts": "返回主機",
+      "closedTitle": "工作階段已結束",
+      "closedDescription": "此終端機已關閉。請從主機清單開啟新的工作階段。",
+      "disconnect": "中斷連線",
+      "switcherTitle": "工作階段",
+      "switchTo": "{{label}}，{{state}}",
+      "paste": "貼上",
+      "hideKeyboard": "隱藏鍵盤",
+      "pasteTitle": "貼上多行內容？",
+      "pasteMultiLine": "這段文字包含多行，將以單一命令送出。",
+      "hostKeyTitle": "未知的主機金鑰",
+      "hostKeyBody": "初次連線至 {{pattern}}。信任前，請先將此指紋與伺服器回報的指紋比對。",
+      "hostKeyChangedTitle": "主機金鑰已變更",
+      "hostKeyChangedBody": "{{pattern}} 提供的 {{algorithm}} 金鑰與此裝置信任的不同。伺服器可能已重建，或有東西正在攔截連線。",
+      "hostKeyTrusted": "已信任",
+      "hostKeyOffered": "目前提供",
+      "openKnownHosts": "開啟已知主機",
+      "passwordBody": "{{label}} 沒有為此主機儲存密碼。",
+      "passphraseTitle": "金鑰通關密語",
+      "passphrase": "通關密語",
+      "passphraseBody": "使用通關密語解鎖 {{label}}。",
+      "unlock": "解鎖",
+      "promptsSubmit": "送出",
+      "promptLabel": "回答 {{index}}",
+      "promptTitle": "登入伺服器",
+      "state": {
+        "connecting": "連線中",
+        "hostKey": "檢查主機金鑰中",
+        "reconnecting": "重新連線中",
+        "prompt": "等待您的回答"
+      },
+      "reason": {
+        "network": "無法連線至伺服器。",
+        "timeout": "伺服器未及時回應。",
+        "channelClosed": "伺服器關閉了工作階段。",
+        "disconnected": "連線中斷了。",
+        "authFailed": "伺服器拒絕了登入。",
+        "authCancelled": "登入已取消。",
+        "hostKeyRejected": "主機金鑰未受信任。",
+        "unsupportedAlgorithm": "伺服器與此裝置沒有共用的支援演算法。",
+        "keyParse": "無法讀取該私密金鑰。",
+        "wrongPassphrase": "該通關密語無法解開金鑰。",
+        "protocol": "在終端機開啟前，連線就失敗了。",
+        "keyGeneration": "無法產生金鑰。",
+        "notFound": "伺服器在該路徑上沒有內容。",
+        "cancelled": "工作階段已取消。",
+        "forwarding": "連接埠轉送失敗，因此工作階段已關閉。",
+        "localIo": "此裝置無法讀取或寫入連線。",
+        "keyMissing": "此主機使用的金鑰已不再儲存。",
+        "hostMissing": "此主機已刪除。",
+        "unavailable": "此版本的應用程式不支援 SSH。",
+        "closed": "終端機已結束。"
+      },
+      "trustOnce": "僅信任一次",
+      "trustAndSave": "信任並儲存",
+      "menuTitle": "工作階段操作",
+      "notifyWhenIdle": "輸出停止時通知",
+      "notifyWhenIdleHint": "當應用程式在背景時，命令完成後會傳送通知。",
+      "commandFinished": "命令已完成"
+    },
+    "keys": {
+      "generate": "產生新金鑰",
+      "name": "金鑰名稱",
+      "import": "匯入金鑰",
+      "generateTitle": "產生金鑰",
+      "generateDescription": "金鑰會在此裝置上建立，永遠不會離開此裝置。請將公開金鑰加入伺服器的授權金鑰。",
+      "importTitle": "匯入金鑰",
+      "importDescription": "貼上 OpenSSH 或 PEM 私密金鑰，或選擇其檔案。",
+      "fingerprint": "指紋",
+      "publicKey": "公開金鑰",
+      "share": "分享金鑰",
+      "copied": "已複製公開金鑰。",
+      "unreadable": "無法讀取該金鑰。",
+      "unsupported": "不支援此金鑰的演算法。",
+      "createdTitle": "金鑰已產生",
+      "createdDescription": "將此公開金鑰新增至伺服器的 authorized_keys，然後使用此金鑰連線。",
+      "copyPublicKey": "複製金鑰"
+    },
+    "backup": {
+      "exportTitle": "匯出加密備份",
+      "importTitle": "匯入加密備份",
+      "exportDescription": "以下所有內容都會以你的通關密語加密。請另外保管通關密語，遺失後將無法復原。",
+      "importDescription": "開啟 Kilo SSH 備份，在匯入前檢視其內容。",
+      "noFile": "未選擇備份檔案",
+      "confirmPassphrase": "確認通關密語",
+      "strengthShort": "請使用至少 8 個字元。",
+      "strengthGood": "長度良好 · 12 個字元以上更安全",
+      "strengthLong": "長通關密語 · 請妥善保管",
+      "mismatch": "通關密語不相符。",
+      "share": "加密並分享",
+      "unlock": "解鎖備份",
+      "apply": "匯入備份",
+      "mergeStrategy": "略過重複項目",
+      "mergeDescription": "依相同標籤、主機名稱、連接埠及使用者保留主機，依相同指紋保留金鑰，並依相同模式及金鑰演算法保留已知主機。相符的指令片段和轉送繫結也會保留。",
+      "conflicts": "保留在此裝置",
+      "outcomeTitle": "匯入結果",
+      "toSkip": "將略過",
+      "counts": {
+        "hosts": "SSH 主機",
+        "keys": "私密金鑰",
+        "snippets": "指令片段"
+      },
+      "wrongPassphrase": "該通關密語無法解鎖此備份。請再試一次。",
+      "invalidExport": "這個檔案不是 Kilo SSH 備份。請選擇其他檔案。",
+      "fileError": "無法讀取備份檔案。",
+      "storageError": "無法儲存備份。未匯入任何項目。",
+      "unavailable": "加密備份作業失敗。請再試一次。",
+      "empty": "沒有可備份的項目",
+      "previewTitle": "備份內容",
+      "imported": "已匯入 SSH 備份。",
+      "nothingNew": "此備份中的所有項目都已在這個裝置上。"
+    },
+    "keyBar": {
+      "title": "金鑰列",
+      "subtitle": "拖曳金鑰以移動，或將其關閉以隱藏。",
+      "editHint": "長按以選擇並重新排序金鑰",
+      "restoreDefault": "還原預設值",
+      "moveUp": "將 {{label}} 上移",
+      "moveDown": "將 {{label}} 下移",
+      "show": "顯示 {{label}}",
+      "keepOne": "列上至少會保留一個金鑰。",
+      "loadFailed": "無法載入金鑰列。"
+    },
+    "sandbox": {
+      "title": "終端機",
+      "subtitle": "雲端沙箱",
+      "connectingTitle": "正在開啟終端機",
+      "connectingMessage": "正在連線到沙箱的殼層。",
+      "reconnectingMessage": "終端機連線中斷。沙箱仍在執行。",
+      "stoppedTitle": "沙箱已停止",
+      "stoppedMessage": "在工作階段中傳送訊息以喚醒它，然後再試一次。",
+      "exitedMessage": "殼層已結束。新終端機會啟動全新的殼層。",
+      "newTerminal": "新增終端機",
+      "disconnectedTitle": "終端機已中斷連線",
+      "disconnectedMessage": "工作階段已關閉終端機。請從工作階段重新開啟。",
+      "unavailableTitle": "終端機無法使用",
+      "unavailableMessage": "沙箱無法開啟終端機。請從工作階段再試一次。",
+      "forbiddenMessage": "此工作階段不允許互動式終端機。",
+      "notFoundMessage": "此工作階段沒有此帳戶可開啟的沙箱。"
+    },
+    "sandboxes": {
+      "title": "Kilo 沙箱",
+      "unnamed": "未命名沙箱",
+      "open": "{{title}}，在其沙箱中開啟終端機"
+    },
+    "snippets": {
+      "title": "指令片段",
+      "subtitle": "在終端機中輕點一下即可使用指令。",
+      "manage": "管理指令片段",
+      "emptyTitle": "尚無指令片段",
+      "emptyDescription": "儲存指令一次，之後即可從任何終端機傳送。",
+      "add": "新增指令片段",
+      "newTitle": "新增指令片段",
+      "edit": "編輯指令片段",
+      "name": "指令片段名稱",
+      "namePlaceholder": "部署網頁應用程式",
+      "command": "殼層指令",
+      "commandPlaceholder": "例如 docker compose up -d",
+      "host": "適用於",
+      "everyHost": "所有主機",
+      "appendNewline": "立即執行",
+      "appendNewlineHint": "在指令後傳送換行字元，讓它直接執行，而不會停在提示字元。",
+      "send": "{{label}}，傳送此指令片段",
+      "rowActions": "{{label}}，編輯指令片段",
+      "moveUp": "上移",
+      "moveDown": "下移",
+      "deleteMessage": "已儲存的指令會從提供它的每個終端機中移除。"
+    },
+    "files": {
+      "title": "遠端檔案",
+      "openAction": "瀏覽檔案",
+      "openFolder": "開啟資料夾",
+      "kindFolder": "資料夾",
+      "openFolderHint": "開啟此資料夾。",
+      "openFileHint": "開啟預覽，或其操作。",
+      "currentFolder": "{{name}}，目前資料夾",
+      "goUp": "上一層資料夾",
+      "emptyTitle": "此資料夾是空的",
+      "emptyDescription": "上傳的檔案會出現在這裡。",
+      "errorTitle": "此資料夾無法載入",
+      "waitingTitle": "正在連線以取得檔案",
+      "waitingDescription": "工作階段連線後，檔案就會開啟。",
+      "newFolder": "新增資料夾",
+      "upload": "上傳",
+      "fromFiles": "選擇檔案",
+      "fromPhotos": "選擇照片",
+      "invalidFileName": "檔案名稱無效。",
+      "pickFailed": "無法開啟選擇器。",
+      "share": "分享檔案",
+      "shareFailed": "無法分享檔案。",
+      "preview": "預覽檔案",
+      "previewLoading": "正在載入預覽…",
+      "renameTitle": "重新命名 {{name}}",
+      "renameFailed": "無法重新命名該項目。",
+      "create": "建立",
+      "newNameLabel": "新名稱",
+      "nameHasSlash": "名稱不能包含斜線。",
+      "createFolderFailed": "無法建立資料夾。",
+      "deleteTitle": "要刪除 {{name}} 嗎？",
+      "deleteFolderMessage": "資料夾及其中的所有內容都會從伺服器移除。",
+      "deleteFileMessage": "檔案會從伺服器移除。",
+      "deleteFailed": "無法刪除該項目。",
+      "transfers": {
+        "title": "傳輸",
+        "clear": "清除已完成的項目",
+        "cancel": "取消 {{name}}",
+        "retry": "重試 {{name}}",
+        "share": "分享 {{name}}",
+        "done": "已儲存 ({{size}})",
+        "active": "{{percent}}% · {{transferred}} / {{total}}",
+        "activeUnknown": "已傳輸 {{size}}"
+      },
+      "errors": {
+        "network": "與伺服器的連線中斷了。",
+        "permission": "伺服器不允許此操作。",
+        "notFound": "該檔案已不在伺服器上。",
+        "local": "無法在此裝置上讀取或寫入該檔案。",
+        "cancelled": "傳輸已取消。",
+        "other": "傳輸在完成前停止了。"
+      }
+    },
+    "forwards": {
+      "title": "連接埠轉送",
+      "add": "新增轉送",
+      "addTitle": "新增轉送",
+      "editTitle": "編輯轉送",
+      "editAction": "{{name}}，編輯轉送",
+      "direction": "方向",
+      "local": "本機轉送",
+      "remote": "遠端轉送",
+      "localHint": "在此裝置上監聽，並連線至伺服器的網路。",
+      "remoteHint": "在伺服器上監聽，並傳送至本裝置。",
+      "localLine": "本機",
+      "remoteLine": "遠端",
+      "bindHost": "監聽位址",
+      "bindPort": "監聽連接埠",
+      "destinationHost": "目標主機",
+      "destinationPort": "目標連接埠",
+      "labelPlaceholder": "Web 應用程式",
+      "autoStart": "工作階段連線時啟動",
+      "autoStartShort": "自動啟動",
+      "hostRequired": "請輸入位址。",
+      "deleteTitle": "移除 {{name}}？",
+      "deleteMessage": "轉送會從此主機移除。",
+      "emptyTitle": "尚無轉送",
+      "emptyDescription": "轉送可從此裝置連線至伺服器上的連接埠。",
+      "saveHostFirst": "請先儲存主機，才能新增轉送。",
+      "loadFailed": "無法載入轉送。",
+      "listening": "正在監聽連接埠 {{port}}",
+      "startAction": "啟動 {{name}}",
+      "stopAction": "停止 {{name}}",
+      "stopped": "未執行",
+      "openHint": "在瀏覽器中開啟此轉送。",
+      "manage": "管理轉送",
+      "errors": {
+        "portUnavailable": "伺服器不允許該連接埠。",
+        "other": "轉送已停止。"
+      }
+    },
+    "notification": {
+      "body": "開啟的工作階段：{{sessions}}",
+      "disconnectAll": "全部中斷連線",
+      "sessions": "SSH 工作階段"
+    }
+  },
+  "support": {
+    "title": "支援",
+    "helpDescription": "需要協助、有功能請求，或想聊聊嗎？寄電子郵件給我們，我們會回覆你。",
+    "email": "寄電子郵件給支援",
+    "emailAddress": "請透過 {{email}} 聯絡我們",
+    "installTitle": "安裝 Kilo",
+    "desktop": "下載 Kilo Desktop",
+    "desktopSubtitle": "可免費下載，適用於 macOS、Windows 和 Linux。",
+    "vscode": "VS Code 擴充功能",
+    "vscodeSubtitle": "從市集安裝 Kilo Code 擴充功能。",
+    "jetbrains": "JetBrains IDE",
+    "jetbrainsSubtitle": "為 JetBrains IDE 安裝 Kilo Code 外掛。",
+    "cliSubtitle": "安裝 Kilo CLI。",
+    "allOptions": "查看所有安裝選項"
   }
 }

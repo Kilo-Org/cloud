@@ -2,12 +2,13 @@
  * Local end-to-end run of the OAuth endpoints against `wrangler dev -c wrangler.dev.jsonc` and the
  * local identity store (README, "Local development"): code, token, refresh, a replayed DPoP proof, a
  * proof of one device key replayed at another grant of that key, a code exchange whose signing
- * fails and its retry, two concurrent exchanges of one code, a second use of a code, third-party
- * rotation, reuse (the family is revoked), a blocked third-party client, a streamed oversized
- * body, revoke and introspect, then the audit rows from the database and a timing of the mint
- * path. Synthetic data only; it prints token ids (`jti`), never a token.
+ * fails after the exchange commits (strict single-use answers 400, and replaying the spent code
+ * revokes its grant), a second use of a code, third-party rotation, reuse (the family is revoked),
+ * a blocked third-party client, a streamed oversized body, revoke and introspect, then the audit
+ * rows from the database and a timing of the mint path. Synthetic data only; it prints token ids
+ * (`jti`), never a token.
  *
- *   UTS_E2E_BASE_URL   the mint Worker, such as http://127.0.0.1:8800
+ *   UTS_E2E_BASE_URL   the mint Worker, such as http://127.0.0.1:8800/
  *   UTS_E2E_ADMIN_URL  admin login to the identity-store database (loopback only), for the seed
  *                      and the audit read
  *   UTS_E2E_APP_URL    app login to the same database, for the statement timing
@@ -15,11 +16,16 @@
  */
 import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import { request } from 'node:http';
-import { UTS_ENDPOINTS } from '@kilocode/uts-contracts';
-import { SignJWT, calculateJwkThumbprint, exportJWK, generateKeyPair } from 'jose';
+import { TokenResponseSchema, UTS_ENDPOINTS } from '@kilocode/uts-contracts';
 import pg from 'pg';
 import { z } from 'zod';
+import { maintainRows } from '../src/audit/outbox';
+import { DEV_ACCOUNT_ID } from '../src/dev-paths';
+import { IdentityStore } from '../src/db/client';
+import { identityStoreGrants } from '../src/grants/store';
+import { devOrgsDirectory, devSsoAuthority } from '../src/sso-authority/dev-resolver';
 import { isLoopbackHost } from './connection';
+import { dpopKey } from './dpop';
 
 const base = z.url().parse(process.env.UTS_E2E_BASE_URL);
 const adminUrl = z.url().parse(process.env.UTS_E2E_ADMIN_URL);
@@ -36,16 +42,9 @@ for (const url of [adminUrl, appUrl]) {
 }
 
 const issuer = UTS_ENDPOINTS.development.issuer;
-const ACCOUNT = 'dev:uts-local';
+const ACCOUNT = DEV_ACCOUNT_ID;
 const THIRD_PARTY = `https://client.example.com/${randomUUID()}`;
 const CALLBACK = 'http://127.0.0.1:4100/callback';
-const TokenSchema = z.looseObject({
-  access_token: z.string(),
-  issued_tokens: z.array(
-    z.object({ access_token: z.string(), audience: z.string(), scope: z.string() })
-  ),
-  refresh_token: z.string().optional(),
-});
 const secrets: string[] = [];
 const sha256 = (value: string) => createHash('sha256').update(value).digest();
 
@@ -57,23 +56,6 @@ function jtiOf(token: string): string {
   secrets.push(token);
   const payload: unknown = JSON.parse(Buffer.from(token.split('.')[1], 'base64url').toString());
   return z.object({ jti: z.string() }).parse(payload).jti;
-}
-
-async function dpop() {
-  const { publicKey, privateKey } = await generateKeyPair('EdDSA', { extractable: true });
-  const jwk = await exportJWK(publicKey);
-  return {
-    jkt: await calculateJwkThumbprint(jwk, 'sha256'),
-    proof: (path: string) =>
-      new SignJWT({
-        jti: randomUUID(),
-        htm: 'POST',
-        htu: `${issuer}${path}`,
-        iat: Math.floor(Date.now() / 1000),
-      })
-        .setProtectedHeader({ alg: 'EdDSA', typ: 'dpop+jwt', jwk })
-        .sign(privateKey),
-  };
 }
 
 async function post(
@@ -188,7 +170,7 @@ async function main() {
   ).rows[0].id;
 
   // First party: code with PKCE and a DPoP key, token, refresh.
-  const device = await dpop();
+  const device = await dpopKey({ issuer });
   const verifier = randomBytes(32).toString('base64url');
   const challenge = sha256(verifier).toString('base64url');
   const code = await authorize({
@@ -213,7 +195,7 @@ async function main() {
     },
     await device.proof('/token')
   );
-  const first = TokenSchema.parse(exchanged.body);
+  const first = TokenResponseSchema.parse(exchanged.body);
   const grant = z.string().parse(first.refresh_token);
   secrets.push(grant);
   log('token (authorization_code)', {
@@ -233,9 +215,11 @@ async function main() {
   );
   log('refresh (first party, DPoP)', {
     status: refreshed.status,
-    jtis: TokenSchema.parse(refreshed.body).issued_tokens.map(token => jtiOf(token.access_token)),
+    jtis: TokenResponseSchema.parse(refreshed.body).issued_tokens.map(token =>
+      jtiOf(token.access_token)
+    ),
   });
-  const otherKey = await dpop();
+  const otherKey = await dpopKey({ issuer });
   const stolen = await post(
     '/token',
     { grant_type: 'refresh_token', refresh_token: grant, client_id: 'kilo-cli' },
@@ -259,7 +243,8 @@ async function main() {
     body: replayed.body,
   });
 
-  // The signing fails after the code exchange committed; the retry gets the same grant.
+  // Signing fails after the code exchange commits: the request answers 400, and replaying the
+  // spent code revokes its grant.
   const retryCode = await authorize({
     response_type: 'code',
     client_id: 'kilo-cli',
@@ -282,66 +267,43 @@ async function main() {
     'Kilo-Dev-Signing': 'unavailable',
   });
   const retried = await post('/token', exchange, await device.proof('/token'));
-  const retriedGrant = z.string().parse(TokenSchema.parse(retried.body).refresh_token);
-  secrets.push(retriedGrant);
-  const grantOfCode = (
-    await admin.query<{ grant_id: string; status: string; grants: number }>(
-      `SELECT code.grant_id, grant_row.status,
-              (SELECT count(*)::int FROM uts.refresh_grants AS other WHERE other.id = code.grant_id) AS grants
-       FROM uts.authorization_codes AS code
-       JOIN uts.refresh_grants AS grant_row ON grant_row.id = code.grant_id
-       WHERE code.code_hash = $1`,
-      [sha256(retryCode)]
-    )
-  ).rows[0];
-  const namedGrant = Buffer.from(retriedGrant.slice(8, 30), 'base64url').toString('hex');
-  log('code exchange, signer unavailable', { status: unsigned.status, body: unsigned.body });
-  log('the same exchange again', {
+  log('code exchange, signer unavailable (strict single-use -> 400)', {
+    status: unsigned.status,
+    body: unsigned.body,
+  });
+  log('replaying the spent code revokes its grant', {
     status: retried.status,
-    sameGrant: namedGrant === grantOfCode.grant_id.replaceAll('-', ''),
-    grantStatus: grantOfCode.status,
-    grantsForCode: grantOfCode.grants,
+    body: retried.body,
   });
 
-  // Two exchanges of one code at once (a client that retried while the first answer was still
-  // on its way): both answers carry the one refresh token the grant holds.
-  const raceCode = await authorize({
+  // Issue a second clean grant on the same device key so shared-proof replay can be checked.
+  const secondCode = await authorize({
     response_type: 'code',
     client_id: 'kilo-cli',
     redirect_uri: CALLBACK,
     code_challenge: challenge,
     code_challenge_method: 'S256',
     scope: 'kilo-api:profile.read',
-    state: 'e2e-race',
+    state: 'e2e-second',
     dpop_jkt: device.jkt,
   });
-  secrets.push(raceCode);
-  const raceExchange = { ...exchange, code: raceCode };
-  const [raceA, raceB] = await Promise.all([
-    device.proof('/token').then(proof => post('/token', raceExchange, proof)),
-    device.proof('/token').then(proof => post('/token', raceExchange, proof)),
-  ]);
-  const raceTokens = [raceA, raceB].map(answer =>
-    z.string().parse(TokenSchema.parse(answer.body).refresh_token)
-  );
-  secrets.push(...raceTokens);
-  const raceRefresh = await post(
-    '/token',
-    { grant_type: 'refresh_token', refresh_token: raceTokens[0], client_id: 'kilo-cli' },
-    await device.proof('/token')
-  );
-  log('two exchanges of one code at once', {
-    statuses: [raceA.status, raceB.status],
-    sameRefreshToken: raceTokens[0] === raceTokens[1],
-    refreshAfterwards: raceRefresh.status,
-  });
+  secrets.push(secondCode);
+  const secondExchange = { ...exchange, code: secondCode };
+  const secondGrant = z
+    .string()
+    .parse(
+      TokenResponseSchema.parse(
+        (await post('/token', secondExchange, await device.proof('/token'))).body
+      ).refresh_token
+    );
+  secrets.push(secondGrant);
 
   // One device key holds both grants: a proof accepted for one is refused at the other.
   const sharedProof = await device.proof('/token');
   const atFirstGrant = await post('/token', { ...refreshOnce, refresh_token: grant }, sharedProof);
   const atOtherGrant = await post(
     '/token',
-    { ...refreshOnce, refresh_token: retriedGrant },
+    { ...refreshOnce, refresh_token: secondGrant },
     sharedProof
   );
   log('one proof at two grants of a key', {
@@ -350,18 +312,14 @@ async function main() {
     body: atOtherGrant.body,
   });
 
-  // A second use of that code with another verifier still revokes the grant.
-  const reused = await post(
-    '/token',
-    { ...exchange, code_verifier: randomBytes(32).toString('base64url') },
-    await device.proof('/token')
-  );
+  // A second use of that code with matching verifier revokes the grant.
+  const reused = await post('/token', secondExchange, await device.proof('/token'));
   const afterCodeReuse = await post(
     '/token',
-    { grant_type: 'refresh_token', refresh_token: retriedGrant, client_id: 'kilo-cli' },
+    { grant_type: 'refresh_token', refresh_token: secondGrant, client_id: 'kilo-cli' },
     await device.proof('/token')
   );
-  log('the code with another verifier', { status: reused.status, body: reused.body });
+  log('replayed first-party code', { status: reused.status, body: reused.body });
   log('refresh of that grant afterwards', {
     status: afterCodeReuse.status,
     body: afterCodeReuse.body,
@@ -379,7 +337,7 @@ async function main() {
     dev_consent_id: consentId,
   });
   secrets.push(thirdCode);
-  const thirdToken = TokenSchema.parse(
+  const thirdToken = TokenResponseSchema.parse(
     (
       await post('/token', {
         grant_type: 'authorization_code',
@@ -400,11 +358,14 @@ async function main() {
     refresh_token: t1,
     client_id: THIRD_PARTY,
   });
-  const t2 = z.string().parse(TokenSchema.parse(rotated.body).refresh_token);
+  const t2 = z.string().parse(TokenResponseSchema.parse(rotated.body).refresh_token);
   secrets.push(t2);
   log('rotate (third party)', { status: rotated.status, rotated: t2 !== t1 });
   const introspected = await post('/introspect', { token: t2, client_id: THIRD_PARTY });
-  log('introspect rotated token', introspected.body);
+  log('third-party introspect refused (RFC 7662)', {
+    status: introspected.status,
+    body: introspected.body,
+  });
   const reuse = await post('/token', {
     grant_type: 'refresh_token',
     refresh_token: t1,
@@ -417,10 +378,6 @@ async function main() {
     client_id: THIRD_PARTY,
   });
   log('current token after reuse', { status: afterReuse.status, body: afterReuse.body });
-  log(
-    'introspect after reuse',
-    (await post('/introspect', { token: t2, client_id: THIRD_PARTY })).body
-  );
 
   // The client authorizes again (its consent stands), and then it is blocked.
   const againCode = await authorize({
@@ -441,7 +398,7 @@ async function main() {
     client_id: THIRD_PARTY,
     code_verifier: verifier,
   });
-  const t3 = z.string().parse(TokenSchema.parse(again.body).refresh_token);
+  const t3 = z.string().parse(TokenResponseSchema.parse(again.body).refresh_token);
   secrets.push(t3);
   await admin.query(`UPDATE uts.third_party_clients SET status = 'blocked' WHERE client_id = $1`, [
     THIRD_PARTY,
@@ -473,12 +430,12 @@ async function main() {
     (await post('/introspect', { token: t3, client_id: THIRD_PARTY })).body
   );
   // The row-maintenance cron ends the blocked client's families in batches.
-  const maintained = await admin.query<{ kind: string; deleted: number }>(
-    'SELECT kind, deleted FROM uts.maintain_oauth_rows()'
-  );
+  const app = new pg.Client({ connectionString: appUrl });
+  await app.connect();
+  const store = new IdentityStore(app);
+  const maintained = await maintainRows(store, 'oauth_rows');
   log('maintenance after the block', {
-    blockedClientFamilies: maintained.rows.find(row => row.kind === 'blocked_client_families')
-      ?.deleted,
+    blockedClientFamilies: maintained.find(row => row.kind === 'blocked_client_families')?.deleted,
     family: await familyOfT3(),
   });
 
@@ -500,8 +457,10 @@ async function main() {
     http.push(performance.now() - started);
     if (response.status !== 200) throw new Error(`timed refresh answered ${response.status}`);
   }
-  const app = new pg.Client({ connectionString: appUrl });
-  await app.connect();
+  const grants = identityStoreGrants(store, {
+    orgs: devOrgsDirectory(),
+    sso: devSsoAuthority(),
+  });
   const statement: number[] = [];
   const grantId = (
     await admin.query<{ id: string }>('SELECT id FROM uts.refresh_grants WHERE token_hash = $1', [
@@ -510,16 +469,21 @@ async function main() {
   ).rows[0].id;
   for (let run = 0; run < timingRuns; run += 1) {
     const started = performance.now();
-    await app.query('SELECT * FROM uts.refresh_first_party($1, $2, $3, $4, $5, $6, $7, $8)', [
-      'development',
-      sha256(grant),
+    const refreshed = await grants.refreshFirstParty({
+      environment: 'development',
+      tokenHash: sha256(grant),
       grantId,
-      'kilo-cli',
-      Buffer.from(device.jkt, 'base64url'),
-      randomUUID(),
-      ['kilo-api:profile.read'],
-      null,
-    ]);
+      clientId: 'kilo-cli',
+      proof: {
+        jkt: Buffer.from(device.jkt, 'base64url'),
+        jti: randomUUID(),
+        iat: Math.floor(Date.now() / 1000),
+      },
+      scopes: ['kilo-api:profile.read'],
+      resources: null,
+    });
+    if (refreshed.outcome !== 'issued')
+      throw new Error(`timed refresh returned ${refreshed.outcome}`);
     statement.push(performance.now() - started);
   }
   await app.end();

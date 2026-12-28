@@ -7,7 +7,7 @@ describe('interruptControlSession', () => {
     const getStub = () => ({ stop });
     const receipt = await interruptControlSession(
       { env: {} as never, ownerId: 'user-a', sessionId: 'workspace-a' },
-      { getStub, retry: async operation => operation(getStub()) }
+      { getStub }
     );
     expect(stop).toHaveBeenCalledOnce();
     expect(receipt).toEqual({ state: 'confirmed' });
@@ -18,7 +18,7 @@ describe('interruptControlSession', () => {
     const getStub = () => ({ stop });
     const receipt = await interruptControlSession(
       { env: {} as never, ownerId: 'user-a', sessionId: 'workspace-a' },
-      { getStub, retry: async operation => operation(getStub()) }
+      { getStub }
     );
     expect(stop).toHaveBeenCalledOnce();
     expect(receipt).toBeUndefined();

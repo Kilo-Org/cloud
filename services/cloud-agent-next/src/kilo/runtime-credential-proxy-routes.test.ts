@@ -1,6 +1,8 @@
+import { EXA_ALLOWED_PATHS, type ExaAllowedPath } from '@kilocode/usage-contracts';
 import { describe, expect, it } from 'vitest';
 import {
   classifyRuntimeCredentialProxyPath,
+  EXA_PROXY_PATHS,
   inferRuntimeCredentialProxyRoute,
   resolveRuntimeCredentialProxyRoute,
   type RuntimeCredentialProxyRoute,
@@ -27,6 +29,10 @@ const organizationReads = [
   [
     `/api/organizations/${organizationId}/modes`,
     `${targets.backendBaseUrl}/api/organizations/${organizationId}/modes`,
+  ],
+  [
+    `/api/organizations/${organizationId}/browser-policy`,
+    `${targets.backendBaseUrl}/api/organizations/${organizationId}/browser-policy`,
   ],
   [
     `/api/openrouter/organizations/${organizationId}/models`,
@@ -199,5 +205,59 @@ describe('runtime facade path classification', () => {
       path: pathname,
       audience,
     });
+  });
+});
+
+describe('runtime Exa proxy allowlist', () => {
+  it('derives the proxy paths from the canonical Exa allowlist', () => {
+    const proxyPaths: readonly `/api/exa${ExaAllowedPath}`[] = EXA_PROXY_PATHS;
+    expect(proxyPaths).toEqual(EXA_ALLOWED_PATHS.map(path => `/api/exa${path}`));
+  });
+
+  it.each(EXA_ALLOWED_PATHS)('admits POST %s through the backend target', path => {
+    const pathname = `/api/exa${path}`;
+    expect(
+      resolveRuntimeCredentialProxyRoute({
+        targets,
+        route: 'exa',
+        method: 'POST',
+        pathname,
+        search: '',
+        kiloSessionId: 'kilo_1',
+      })?.toString()
+    ).toBe(`${targets.backendBaseUrl}${pathname}`);
+    expect(
+      resolveRuntimeCredentialProxyRoute({
+        targets,
+        route: 'exa',
+        method: 'GET',
+        pathname,
+        search: '',
+        kiloSessionId: 'kilo_1',
+      })
+    ).toBeNull();
+    expect(
+      resolveRuntimeCredentialProxyRoute({
+        targets,
+        route: 'exa',
+        method: 'POST',
+        pathname: `${pathname}/extra`,
+        search: '',
+        kiloSessionId: 'kilo_1',
+      })
+    ).toBeNull();
+  });
+
+  it('rejects unlisted Exa paths', () => {
+    expect(
+      resolveRuntimeCredentialProxyRoute({
+        targets,
+        route: 'exa',
+        method: 'POST',
+        pathname: '/api/exa/unlisted',
+        search: '',
+        kiloSessionId: 'kilo_1',
+      })
+    ).toBeNull();
   });
 });

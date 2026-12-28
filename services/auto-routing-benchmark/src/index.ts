@@ -1,20 +1,30 @@
-import { Hono } from 'hono';
+import { Hono, type Context } from 'hono';
+import { routePath } from 'hono/route';
 import {
   AUTO_ROUTERS,
+  BENCHMARK_CASE_RESULT_BODY_MAX_BYTES,
   type AutoRouter,
   type ProductionAutoMetrics,
 } from '@kilocode/auto-routing-contracts';
-import { createErrorHandler, createNotFoundHandler } from '@kilocode/worker-utils';
+import { createNotFoundHandler } from '@kilocode/worker-utils';
 import { registerAdminRoutes } from './admin';
 import { RESOURCE_METADATA_PATH, authMiddleware, protectedResourceMetadata } from './auth';
 import { registerClientEvalRoutes } from './client-eval';
+import { d1DriverCode, d1OverloadEvidence, formatError } from './error-log';
 import type { HonoEnv } from './hono-env';
 import { fetchProductionAutoMetrics, reevaluateSystemOptimalSettings } from './system-optimal';
 import { isRetryableContainerAvailabilityError } from './cli-runner';
+import { DeciderGraderRetryError } from './grading';
+import {
+  verifyCaseResultCapability,
+  type BenchmarkCaseResultClaim,
+} from './case-inference-capability';
+import { readOptionalAutoRoutingBenchmarkSecret, requestContext } from './secrets';
 import {
   processDeadLetter,
   acceptContainerCaseResult,
   processJob,
+  dispatchScheduler,
   drainQueues,
   PLATFORM_SYNC_CRON,
   publishPlatformRoutingTable,
@@ -25,11 +35,7 @@ import {
 } from './run';
 import { continueDailyReconcile, dailyReconcileSubscriptions } from './subscriptions';
 import { registerCaseInferenceRoutes } from './case-inference';
-import {
-  reconcilePaidBenchmarkRequests,
-  reconcilePaidUsageReceipts,
-  registerPaidBenchmarkRoutes,
-} from './paid-benchmark';
+import { reconcilePaidBenchmarkRequests, registerPaidBenchmarkRoutes } from './paid-benchmark';
 
 // Queue name of the dead-letter queue, matched against batch.queue.
 const DLQ_NAME = 'auto-routing-benchmark-dlq';
@@ -52,13 +58,14 @@ async function runDailyPlatformSync(
   router: AutoRouter,
   production: ProductionAutoMetrics | null,
   errors: unknown[],
+  sweep: StepResult<string[]>,
   ctx?: ExecutionContext
 ): Promise<void> {
   const step = async <T>(name: string, run: () => Promise<T>): Promise<StepResult<T>> => {
     try {
       return { ok: true, value: await run() };
     } catch (error) {
-      const message = error instanceof Error ? error.message : String(error);
+      const message = formatError(error).error;
       console.warn(
         JSON.stringify({
           event: 'benchmark_daily_step_failed',
@@ -73,7 +80,7 @@ async function runDailyPlatformSync(
     }
   };
 
-  const sweep = await step('sweep', () => sweepStaleRuns(env, ctx));
+  if (!sweep.ok) errors.push(new Error(`${router} sweep: ${sweep.error}`));
   const aliases = await step('subscriptions', () =>
     dailyReconcileSubscriptions(env, router, { ctx })
   );
@@ -141,10 +148,93 @@ async function runDailyPlatformSync(
 
 export const app = new Hono<HonoEnv>();
 
-// Containers cannot hold the backend secret; the paid-execution claim token
-// authenticates their result instead, so this route precedes the auth middleware.
+const CASE_RESULT_BODY_MAX_BYTES = BENCHMARK_CASE_RESULT_BODY_MAX_BYTES;
+
+function claimMatchesResultBody(claim: BenchmarkCaseResultClaim, body: unknown): boolean {
+  if (typeof body !== 'object' || body === null || Array.isArray(body)) return false;
+  const execution = (body as { execution?: unknown }).execution;
+  if (typeof execution !== 'object' || execution === null || Array.isArray(execution)) return false;
+  const value = execution as Record<string, unknown>;
+  return (
+    value.runId === claim.runId &&
+    value.model === claim.model &&
+    value.variant === claim.variant &&
+    value.rep === claim.rep &&
+    value.caseId === claim.caseId &&
+    value.token === claim.token &&
+    value.attemptStartedAt === claim.attemptStartedAt
+  );
+}
+
+async function readBoundedJsonBody(
+  request: Request
+): Promise<{ ok: true; body: unknown } | { ok: false; status: 400 | 413 }> {
+  const contentLength = request.headers.get('content-length');
+  if (contentLength !== null) {
+    const declared = Number(contentLength);
+    if (Number.isFinite(declared) && declared > CASE_RESULT_BODY_MAX_BYTES)
+      return { ok: false, status: 413 };
+  }
+  const stream = request.body;
+  if (stream === null) return { ok: false, status: 400 };
+  // workers-types types the request body reader loosely here; the bytes are always chunks.
+  const reader = stream.getReader() as ReadableStreamDefaultReader<Uint8Array>;
+  const chunks: Uint8Array[] = [];
+  let total = 0;
+  try {
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      if (value === undefined) continue;
+      total += value.byteLength;
+      if (total > CASE_RESULT_BODY_MAX_BYTES) {
+        await reader.cancel().catch(() => {});
+        return { ok: false, status: 413 };
+      }
+      chunks.push(value);
+    }
+  } finally {
+    reader.releaseLock();
+  }
+  const bytes = new Uint8Array(total);
+  let offset = 0;
+  for (const chunk of chunks) {
+    bytes.set(chunk, offset);
+    offset += chunk.byteLength;
+  }
+  try {
+    const text = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(bytes);
+    return { ok: true, body: JSON.parse(text) as unknown };
+  } catch {
+    return { ok: false, status: 400 };
+  }
+}
+
+// Containers cannot hold the backend secret; a purpose-separated case-result capability
+// authenticates their result instead. The headers are verified before the request body is
+// read or any D1 query runs, so unauthenticated callers cannot exhaust isolate memory or the
+// shared database. This route therefore precedes the auth middleware.
 app.post('/container/case-result', async c => {
-  const accepted = await acceptContainerCaseResult(c.env, await c.req.json().catch(() => null));
+  let secret: string | undefined;
+  try {
+    secret = await readOptionalAutoRoutingBenchmarkSecret(
+      c.env,
+      'BENCHMARK_CASE_CAPABILITY_SECRET',
+      requestContext(c)
+    );
+  } catch {
+    return c.body(null, 503);
+  }
+  if (secret === undefined || secret.trim().length === 0) return c.body(null, 503);
+
+  const claim = await verifyCaseResultCapability([secret], c.req.raw.headers);
+  if (claim === null) return c.body(null, 401);
+
+  const read = await readBoundedJsonBody(c.req.raw);
+  if (!read.ok) return c.body(null, read.status);
+  if (!claimMatchesResultBody(claim, read.body)) return c.body(null, 403);
+
+  const accepted = await acceptContainerCaseResult(c.env, read.body);
   return c.body(null, accepted ? 204 : 404);
 });
 // The same is true of inference: the case capability (an HMAC over the exact paid
@@ -157,15 +247,64 @@ app.use(RESOURCE_METADATA_PATH, async (c, next) => {
   if (metadata !== null) return metadata;
   await next();
 });
-app.use('*', authMiddleware);
+// Static liveness, ahead of the guard: it needs no credential and reads none.
 app.get('/health', c => c.json({ status: 'ok', service: 'auto-routing-benchmark' }));
+app.use('*', authMiddleware);
 
 registerAdminRoutes(app);
 registerClientEvalRoutes(app);
 registerPaidBenchmarkRoutes(app);
 
+/**
+ * `app.onError`: a D1 overload becomes a retryable 503 with a short `Retry-After`, while
+ * every other failure is a generic 500. A failed query repeats its SQL and bound values in its
+ * message, so no error text reaches the client and the log goes through `formatError`.
+ */
+export function benchmarkErrorHandler(
+  err: Error,
+  c: Context<HonoEnv>
+): Response | Promise<Response> {
+  // The registered route, never the request path: a dynamic value such as a run id is not
+  // diagnostic data and must not enter a log event.
+  const route = routePath(c) || '/unknown';
+  const overload = d1OverloadEvidence(err);
+  if (overload !== null) {
+    console.warn(
+      JSON.stringify({
+        event: 'benchmark_d1_overloaded',
+        route,
+        cause: overload,
+      })
+    );
+    return new Response(
+      JSON.stringify({
+        error: 'Service temporarily overloaded',
+        message: 'Benchmark database is temporarily overloaded; retry shortly.',
+      }),
+      {
+        status: 503,
+        headers: { 'content-type': 'application/json', 'Retry-After': '5' },
+      }
+    );
+  }
+  // A non-overload driver fault still hides its reason in the cause; surface only the
+  // allowlisted D1/SQLite code so the log is actionable without exposing anything else the
+  // chain holds.
+  const code = d1DriverCode(err);
+  if (code !== null)
+    console.warn(
+      JSON.stringify({
+        event: 'benchmark_d1_error',
+        route,
+        code,
+      })
+    );
+  console.error('Unhandled error', formatError(err));
+  return c.json({ error: 'Internal server error' }, 500);
+}
+
 app.notFound(createNotFoundHandler());
-app.onError(createErrorHandler());
+app.onError(benchmarkErrorHandler);
 
 export default {
   fetch: app.fetch,
@@ -181,9 +320,8 @@ export default {
     // finished ones, and deliver the durable pin notifications. Never starts a request.
     try {
       const reconciled = await reconcilePaidBenchmarkRequests(env, { ctx });
-      const receipts = await reconcilePaidUsageReceipts(env, { ctx });
       if (
-        receipts.recorded > 0 ||
+        reconciled.receipts.recorded > 0 ||
         reconciled.completed.length > 0 ||
         reconciled.failed.length > 0 ||
         reconciled.closed.length > 0
@@ -193,7 +331,7 @@ export default {
             event: 'benchmark_paid_tick_completed',
             cron: controller.cron,
             reconciled,
-            receipts,
+            receipts: reconciled.receipts,
           })
         );
     } catch (error) {
@@ -202,21 +340,41 @@ export default {
         JSON.stringify({
           event: 'benchmark_paid_tick_failed',
           cron: controller.cron,
-          error: error instanceof Error ? error.message : String(error),
+          error: formatError(error).error,
         })
       );
     }
+    const isDaily = controller.cron === PLATFORM_SYNC_CRON;
+    let sweep: StepResult<string[]>;
+    try {
+      sweep = { ok: true, value: await sweepStaleRuns(env, ctx) };
+    } catch (error) {
+      const message = formatError(error).error;
+      sweep = { ok: false, error: message };
+      console.error(
+        JSON.stringify({
+          event: 'benchmark_scheduled_sweep_failed',
+          cron: controller.cron,
+          error: message,
+        })
+      );
+      if (!isDaily) errors.push(error);
+    }
+    const staleRunIds = sweep.ok ? sweep.value : [];
     for (const router of AUTO_ROUTERS) {
       try {
-        if (controller.cron !== PLATFORM_SYNC_CRON) {
-          const result = await sweepStaleRunsAndDrain(env, router, ctx);
+        if (!isDaily) {
+          const result = await sweepStaleRunsAndDrain(env, router, ctx, {
+            skipStaleSweep: true,
+            skipSchedulerDispatch: true,
+          });
           const aliases = await continueDailyReconcile(env, router, { ctx }).catch(error => {
             console.warn(
               JSON.stringify({
                 event: 'benchmark_daily_alias_continued_failed',
                 cron: controller.cron,
                 router,
-                error: error instanceof Error ? error.message : String(error),
+                error: formatError(error).error,
               })
             );
             return null;
@@ -226,7 +384,7 @@ export default {
               event: 'benchmark_queue_drain_tick_completed',
               cron: controller.cron,
               router,
-              staleRunIds: result.staleRunIds,
+              staleRunIds,
               drained: result.drained,
               ...(aliases && {
                 dailyAliasSync: { platform: aliases.platform, owners: aliases.owners },
@@ -234,7 +392,7 @@ export default {
             })
           );
         } else {
-          await runDailyPlatformSync(controller.cron, env, router, production, errors, ctx);
+          await runDailyPlatformSync(controller.cron, env, router, production, errors, sweep, ctx);
         }
       } catch (error) {
         errors.push(error);
@@ -243,7 +401,21 @@ export default {
             event: 'benchmark_scheduled_router_failed',
             cron: controller.cron,
             router,
-            error: error instanceof Error ? error.message : String(error),
+            error: formatError(error).error,
+          })
+        );
+      }
+    }
+    if (!isDaily) {
+      try {
+        await dispatchScheduler(env, ctx);
+      } catch (error) {
+        errors.push(error);
+        console.error(
+          JSON.stringify({
+            event: 'benchmark_scheduled_dispatch_failed',
+            cron: controller.cron,
+            error: formatError(error).error,
           })
         );
       }
@@ -284,7 +456,8 @@ export default {
             );
           }
         }
-        console.error(
+        const logRetry = error instanceof DeciderGraderRetryError ? console.warn : console.error;
+        logRetry(
           JSON.stringify({
             event: 'benchmark_job_retry',
             runId: message.body.runId,

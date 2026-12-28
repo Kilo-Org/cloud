@@ -2,11 +2,39 @@ import { describe, expect, it } from 'vitest';
 
 import {
   NEEDS_INPUT_ACTION_IDS,
+  NEEDS_INPUT_ATTENTION_KINDS,
   NEEDS_INPUT_KINDS,
+  NEEDS_INPUT_UNKNOWN_KIND,
+  isNeedsInputAttentionKind,
+  needsInputAttentionKindForStatus,
   needsInputCategoryDescriptors,
   needsInputCategoryId,
+  type NeedsInputAttentionKind,
   type NeedsInputKind,
 } from './needs-input-actions';
+
+describe('attention kind vocabulary', () => {
+  it('derives the unknown fallback and full kind list from the attention kinds', () => {
+    expect(NEEDS_INPUT_KINDS).toEqual([...NEEDS_INPUT_ATTENTION_KINDS, NEEDS_INPUT_UNKNOWN_KIND]);
+    expect(NEEDS_INPUT_UNKNOWN_KIND).toBe('unknown');
+    expect(isNeedsInputAttentionKind(NEEDS_INPUT_UNKNOWN_KIND)).toBe(false);
+  });
+
+  it('recognizes every canonical attention kind and rejects everything else', () => {
+    for (const kind of NEEDS_INPUT_ATTENTION_KINDS) {
+      const typed: NeedsInputAttentionKind = kind;
+      expect(isNeedsInputAttentionKind(kind)).toBe(true);
+      expect(needsInputAttentionKindForStatus(kind)).toBe(typed);
+      expect(needsInputAttentionKindForStatus(kind, 'permission')).toBe(typed);
+    }
+
+    for (const status of ['busy', 'idle', 'unknown', '', null, undefined]) {
+      expect(isNeedsInputAttentionKind(status)).toBe(false);
+      expect(needsInputAttentionKindForStatus(status)).toBeNull();
+      expect(needsInputAttentionKindForStatus(status, 'permission')).toBe('permission');
+    }
+  });
+});
 
 describe('NEEDS_INPUT_ACTION_IDS', () => {
   it('pins the ids the server registers and the app dispatches on', () => {

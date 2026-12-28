@@ -7,16 +7,15 @@ jest.mock('@kilocode/web-shared/lib/user/server', () => ({
   getUserFromAuth: (...args: unknown[]) => mockAuth(...args),
 }));
 jest.mock('@/lib/kilo-chat/token', () => ({
-  createKiloChatEventServiceTokenResponse: (...args: unknown[]) => mockMint(...args),
+  issueKiloChatEventServiceToken: (...args: unknown[]) => mockMint(...args),
 }));
 
 const user = { id: 'synthetic-user' };
 const response = {
-  token: 'legacy-event-token',
+  token: 'synthetic-event-token',
   expiresAt: '2026-12-01T12:00:00.000Z',
   userId: 'synthetic-user',
-  issuer: 'legacy',
-  chatIssuer: 'uts',
+  issuer: 'uts',
 };
 
 beforeEach(() => {
@@ -24,12 +23,11 @@ beforeEach(() => {
   mockAuth.mockResolvedValue({ user, authFailedResponse: null });
 });
 
-it('serves the Event legacy mint whatever the Chat issuer switch selects', async () => {
-  mockMint.mockResolvedValue(response);
+it('serves the Event credential minted from the authenticated browser request', async () => {
+  mockMint.mockResolvedValue({ kind: 'issued', response });
   const result = await POST();
   expect(result.status).toBe(200);
   expect(await result.json()).toEqual(response);
-  expect(mockMint).toHaveBeenCalledWith(user);
 });
 
 it('keeps the unauthenticated answer', async () => {
@@ -37,4 +35,17 @@ it('keeps the unauthenticated answer', async () => {
   const result = await POST();
   expect(result.status).toBe(401);
   expect(mockMint).not.toHaveBeenCalled();
+});
+
+it('preserves the retry delay when the Event credential cannot be minted', async () => {
+  mockMint.mockResolvedValue({
+    kind: 'refused',
+    status: 503,
+    error: 'event_service_token_unavailable',
+    retryAfterSeconds: 7,
+  });
+  const result = await POST();
+  expect(result.status).toBe(503);
+  expect(result.headers.get('retry-after')).toBe('7');
+  expect(await result.json()).toEqual({ error: 'event_service_token_unavailable' });
 });

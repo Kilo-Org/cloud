@@ -12,12 +12,13 @@ import {
   type ShellSecurityError,
   type ShellSecurityResponse,
 } from '@/lib/shell-security/schemas';
-import {
-  checkShellSecurityRateLimit,
-  recordShellSecurityScan,
-  type RateLimitResult,
-} from '@/lib/shell-security/rate-limiter';
+import { admitShellSecurityScan, type RateLimitResult } from '@/lib/shell-security/rate-limiter';
 import { trackShellSecurityScanCompleted } from '@/lib/shell-security/posthog-tracking';
+import { BoundedJsonTooLargeError, readBoundedJson } from '@/lib/auth/bounded-json';
+import { isForgeableCookieSubmission } from '@/lib/auth/same-origin';
+
+/** Published plugins send the whole audit with every finding, so this bound is generous. */
+const MAX_SCAN_BODY_BYTES = 1024 * 1024;
 
 // The shell-security plugin is end of life. Every published plugin version
 // renders `report.markdown` verbatim in chat, so this endpoint now returns a
@@ -67,11 +68,11 @@ function errorResponse(
   );
 }
 
-// A failed rate-limit read or scan write can carry the account id and public IP in its query
-// parameters. On a UTS request that error stops here: the log names only the phase, and the
-// caller gets the fixed `internal_error`.
-function utsScanStoreFailure(phase: 'rate_limit' | 'record'): NextResponse<ShellSecurityError> {
-  console.error('[ShellSecurity] scan store failed', { phase });
+// A failed scan admission can carry the account id and public IP in its query parameters. On a UTS
+// request that error stops here: the log names only the event, and the caller gets the fixed
+// `internal_error`.
+function utsScanStoreFailure(): NextResponse<ShellSecurityError> {
+  console.error('[ShellSecurity] scan store failed');
   const response = errorResponse(
     'internal_error',
     'The security checkup is temporarily unavailable.',
@@ -82,7 +83,11 @@ function utsScanStoreFailure(phase: 'rate_limit' | 'record'): NextResponse<Shell
 }
 
 export async function POST(request: NextRequest) {
-  // 1. Auth
+  // 1. Auth. Plugins present a bearer; a session cookie counts only from the app origin, so another
+  // site cannot spend the visitor's daily quota.
+  if (isForgeableCookieSubmission(request)) {
+    return errorResponse('unauthorized', 'Cross-origin request refused', 403);
+  }
   const { user, authFailedResponse, organizationId, userBearerFamily } = await getUserFromAuth({
     adminOnly: false,
     uts: { scope: KILO_API_UTS_SCOPES.shellSecurityAnalyze },
@@ -92,8 +97,12 @@ export async function POST(request: NextRequest) {
   // 2. Parse body
   let body: unknown;
   try {
-    body = await request.json();
-  } catch {
+    body = await readBoundedJson(request, MAX_SCAN_BODY_BYTES);
+  } catch (error) {
+    if (!(error instanceof BoundedJsonTooLargeError)) throw error;
+    return errorResponse('invalid_payload', 'Request body too large', 413);
+  }
+  if (body === undefined) {
     return errorResponse('invalid_payload', 'Invalid JSON body', 400);
   }
 
@@ -119,13 +128,31 @@ export async function POST(request: NextRequest) {
   }
 
   const payload = parseResult.data;
+  const utsBearer = userBearerFamily === 'uts';
 
-  // Log the incoming version fingerprint so we have day-1 observability of
+  // 5. Admit the scan against the daily limit and record it (DB-backed, survives restarts, shared
+  // across replicas). One atomic step, completed before the response. Scan rows are also how we
+  // measure remaining traffic before removing the rest of the feature.
+  let rateLimit: RateLimitResult;
+  try {
+    rateLimit = await admitShellSecurityScan(user.id, organizationId ?? undefined, payload);
+  } catch (error) {
+    if (!utsBearer) throw error;
+    return utsScanStoreFailure();
+  }
+  if (!rateLimit.allowed) {
+    return errorResponse(
+      'rate_limited',
+      `Rate limit exceeded. You can run ${RATE_LIMIT_PER_DAY} scans per day.`,
+      429
+    );
+  }
+
+  // 6. Log the incoming version fingerprint so we have day-1 observability of
   // what plugin and OpenClaw versions are calling us. We don't branch on
   // this yet, but future schema changes will use these values to decide
   // how to interpret a given payload. A UTS request logs only the schema's
   // closed enums: its account id and any caller-chosen version text stay out.
-  const utsBearer = userBearerFamily === 'uts';
   console.log(
     '[ShellSecurity] scan',
     utsBearer
@@ -142,39 +169,12 @@ export async function POST(request: NextRequest) {
         }
   );
 
-  // 5. Rate limit (DB-backed, survives restarts, shared across replicas)
-  let rateLimit: RateLimitResult;
-  try {
-    rateLimit = await checkShellSecurityRateLimit(user.id);
-  } catch (error) {
-    if (!utsBearer) throw error;
-    return utsScanStoreFailure('rate_limit');
-  }
-  if (!rateLimit.allowed) {
-    return errorResponse(
-      'rate_limited',
-      `Rate limit exceeded. You can run ${RATE_LIMIT_PER_DAY} scans per day.`,
-      429
-    );
-  }
-
-  // 6. Record scan in DB (synchronous — must complete before response
-  // so the rate limit counter is accurate under concurrent requests).
-  // Scan rows are also how we measure remaining traffic before removing
-  // the rest of the feature.
-  try {
-    await recordShellSecurityScan(user.id, organizationId ?? undefined, payload);
-  } catch (error) {
-    if (!utsBearer) throw error;
-    return utsScanStoreFailure('record');
-  }
-
   // 7. Fire PostHog event (non-blocking — analytics don't need to block the
   // response). Kept so scan-volume dashboards keep working through the EOL
   // wind-down; finding counts reflect the stub report, not a real analysis.
   // A PostHog event needs a distinct id and this one carries the account,
   // organization and public IP, so a UTS request sends none: its scan is
-  // counted by the row recorded above.
+  // counted by the row admitted above.
   if (!utsBearer) {
     after(() => {
       try {

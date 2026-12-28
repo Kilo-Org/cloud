@@ -1,10 +1,23 @@
 import { atom } from 'jotai';
 import type { AgentMode } from '@/src/shared/agent-conversation';
+import { defaultMode } from '@/src/shared/agent-chat-placeholder';
+import { conversationStoreAtom } from './agent-chat-atoms';
 
 export const settingsDialogOpenAtom = atom(false);
 
-/** The agent mode of the active conversation. Undefined when not yet wired. */
-export const conversationModeAtom = atom<AgentMode | undefined>();
+/** Derived mode of the active conversation. Undefined until a store is loaded. */
+export const conversationModeAtom = atom<AgentMode | undefined>(get => {
+  const store = get(conversationStoreAtom);
+  if (store === undefined) {
+    return;
+  }
+  const active = store.conversations.find(
+    conversation => conversation.id === store.activeConversationId
+  );
+  return active?.mode ?? defaultMode;
+});
 
-/** The id of the active conversation. Undefined when not yet wired. */
-export const activeConversationIdAtom = atom<string | undefined>();
+/** Derived id of the active conversation. Undefined until a store is loaded. */
+export const activeConversationIdAtom = atom<string | undefined>(
+  get => get(conversationStoreAtom)?.activeConversationId
+);

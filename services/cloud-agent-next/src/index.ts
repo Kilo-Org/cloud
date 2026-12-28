@@ -6,13 +6,17 @@ import { SandboxContainers as SandboxContainersBase } from './sandbox-containers
 import { StreamTicketNonceDO as StreamTicketNonceDOBase } from './persistence/StreamTicketNonceDO.js';
 import { UserKiloFacade as UserKiloFacadeBase } from './kilo-facade/user-kilo-facade.js';
 import { PreviewTunnel as PreviewTunnelBase } from './preview-tunnel/preview-tunnel-do.js';
+import { AwsStackProxy as AwsStackProxyBase } from './aws-stack-proxy/aws-stack-proxy-do.js';
 
 export { default } from './server.js';
-export { SandboxContainment, SandboxSmallContainment } from './legacy-runtime-tombstones.js';
+export {
+  SandboxContainment,
+  SandboxSmallContainment,
+  VercelSnapshotBuild,
+} from './legacy-runtime-tombstones.js';
 export { ContainersOutbound } from './sandbox-containers/containers-outbound.js';
 export { SessionSyncAuthorization } from './session-sync-authorization.js';
 export { EnvironmentBuild } from './environment-build/environment-build-do.js';
-export { VercelSnapshotBuild } from './persistence/VercelSnapshotBuild.js';
 // Production `SANDBOX_CONTROL` / `SANDBOX_SESSION` bindings. `wrangler.jsonc`
 // class names stay `SandboxControl` and `SandboxSession`.
 export const SandboxControl = instrumentCloudAgentDurableObject(
@@ -41,3 +45,8 @@ export const UserKiloFacade = instrumentCloudAgentDurableObject(UserKiloFacadeBa
 export type UserKiloFacade = UserKiloFacadeBase;
 export const PreviewTunnel = instrumentCloudAgentDurableObject(PreviewTunnelBase, 'preview-tunnel');
 export type PreviewTunnel = PreviewTunnelBase;
+export const AwsStackProxy = instrumentCloudAgentDurableObject(
+  AwsStackProxyBase,
+  'aws-stack-proxy'
+);
+export type AwsStackProxy = AwsStackProxyBase;

@@ -1,7 +1,10 @@
 /* eslint-disable max-lines -- Shared tool panel and per-state mappers for both conversation renderers */
+/* eslint-disable import/max-dependencies -- Streaming row components read the per-conversation streaming atoms alongside the shared event renderers */
+import { atom, useAtomValue } from 'jotai';
+import type { Atom } from 'jotai';
 import { Loader2 } from 'lucide-react';
 import type { JSX, ReactNode } from 'react';
-import { isValidElement } from 'react';
+import { isValidElement, memo } from 'react';
 import type { Components } from 'react-markdown';
 import ReactMarkdown from 'react-markdown';
 import remarkGfm from 'remark-gfm';
@@ -11,13 +14,32 @@ import type {
   GroupedConversationItem,
 } from '@/src/shared/agent-conversation';
 import { BROWSER_TOOL_CONTRACT, toKiloBrowserToolName } from '@/src/shared/browser-tool-contract';
+import { SUMMARY_PREFIX } from '@/src/shared/agent-context-compaction';
 import { getViewportScreenshotDataUrl } from '@/src/shared/agent-tool-output';
-// Explicit .tsx: collapsible-code-block.ts (pure helpers) shadows the default resolution.
-import { CollapsibleCodeBlock } from './collapsible-code-block.tsx';
+import { CollapsibleCodeBlock } from './collapsible-code-block';
 import { ErrorNotice } from './error-notice';
+import type { StreamingTextState } from './agent-chat-atoms';
+import {
+  streamingAssistantTextAtomFamily,
+  streamingThinkingTextAtomFamily,
+} from './agent-chat-atoms';
 
 // Hoisted so the array reference is stable (react-perf) across renders.
 const remarkPlugins = [remarkGfm];
+
+// Finalized rows subscribe here so every message keeps the same component tree.
+// The streaming-to-finalized transition only swaps its source.
+const emptyStreamingTextAtom = atom<StreamingTextState | undefined>();
+
+const useRenderedStreamingText = (
+  eventId: string,
+  fallbackText: string,
+  streamingAtom: Atom<StreamingTextState | undefined> | undefined
+): string => {
+  const streaming = useAtomValue(streamingAtom ?? emptyStreamingTextAtom);
+
+  return streaming !== undefined && streaming.eventId === eventId ? streaming.text : fallbackText;
+};
 
 /*
  * A `kilo_browser_*` call renders under its Playwright MCP title, so the panel
@@ -89,15 +111,20 @@ const MarkdownLink: Components['a'] = ({ children, href }) =>
     <span>{children}</span>
   );
 
+// Markdown images would trigger zero-click cross-origin GET requests, so never emit an <img> for them.
+const MarkdownImage: Components['img'] = () => null;
+
 // Hoisted so the object reference is stable (react-perf) across renders.
 const linkMarkdownComponents: Components = {
   // eslint-disable-next-line id-length -- react-markdown keys its component map by HTML element name.
   a: MarkdownLink,
+  img: MarkdownImage,
 };
 
 const createAssistantMarkdownComponents = (forceExpanded: boolean): Components => ({
   // eslint-disable-next-line id-length -- react-markdown keys its component map by HTML element name.
   a: MarkdownLink,
+  img: MarkdownImage,
   pre: ({ children }) => {
     const extracted = extractCodeChild(children);
 
@@ -151,55 +178,151 @@ const formatToolValue = (value: unknown): string => {
 const formatToolArguments = (toolArguments: Record<string, unknown>): string | undefined =>
   Object.keys(toolArguments).length === 0 ? undefined : formatToolValue(toolArguments);
 
-const MessageEvent = ({
-  event,
-  streamingMessageId,
+const MessageFrame = ({
+  children,
+  isUser,
 }: {
-  event: Extract<AgentConversationEvent, { readonly type: 'message' }>;
-  streamingMessageId?: string | undefined;
+  children: ReactNode;
+  isUser: boolean;
+}): JSX.Element => (
+  <div className={isUser ? 'flex justify-end' : 'flex justify-start'}>
+    <div
+      className={
+        isUser
+          ? 'max-w-[88%] rounded-lg border border-border bg-surface-raised px-3 py-2 text-sm leading-5 text-foreground'
+          : 'max-w-[88%] rounded-lg px-3 py-2 text-sm leading-5 text-foreground'
+      }
+    >
+      {children}
+    </div>
+  </div>
+);
+
+const MessageMarkdown = ({
+  components,
+  eventId,
+  streamingAtom,
+  text,
+}: {
+  components: Components;
+  eventId: string;
+  streamingAtom?: Atom<StreamingTextState | undefined> | undefined;
+  text: string;
 }): JSX.Element => {
-  const isUser = event.role === 'user';
-  const assistantMarkdownComponents =
-    event.id === streamingMessageId
-      ? assistantMarkdownComponentsStreaming
-      : assistantMarkdownComponentsFinalized;
-  const messageMarkdownComponents = isUser ? linkMarkdownComponents : assistantMarkdownComponents;
+  const renderedText = useRenderedStreamingText(eventId, text, streamingAtom);
 
   return (
-    <div className={isUser ? 'flex justify-end' : 'flex justify-start'}>
-      <div
-        className={
-          isUser
-            ? 'max-w-[88%] rounded-lg border border-border bg-surface-raised px-3 py-2 text-sm leading-5 text-foreground'
-            : 'max-w-[88%] rounded-lg px-3 py-2 text-sm leading-5 text-foreground'
-        }
-      >
-        <div className="agent-message-markdown">
-          <ReactMarkdown components={messageMarkdownComponents} remarkPlugins={remarkPlugins}>
-            {event.text}
-          </ReactMarkdown>
-        </div>
-      </div>
+    <div className="agent-message-markdown">
+      <ReactMarkdown components={components} remarkPlugins={remarkPlugins}>
+        {renderedText}
+      </ReactMarkdown>
     </div>
   );
 };
 
-const ThinkingEvent = ({
+const MessageEvent = ({
+  conversationId,
+  event,
+  streamingMessageId,
+}: {
+  conversationId?: string | undefined;
+  event: Extract<AgentConversationEvent, { readonly type: 'message' }>;
+  streamingMessageId?: string | undefined;
+}): JSX.Element => {
+  const isStreaming = event.id === streamingMessageId;
+  const isUser = event.role === 'user';
+  const isStreamingAssistant = !isUser && isStreaming && conversationId !== undefined;
+  const assistantComponents = isStreaming
+    ? assistantMarkdownComponentsStreaming
+    : assistantMarkdownComponentsFinalized;
+  const components = isUser ? linkMarkdownComponents : assistantComponents;
+
+  return (
+    <MessageFrame isUser={isUser}>
+      <MessageMarkdown
+        components={components}
+        eventId={event.id}
+        streamingAtom={
+          isStreamingAssistant ? streamingAssistantTextAtomFamily(conversationId) : undefined
+        }
+        text={event.text}
+      />
+    </MessageFrame>
+  );
+};
+
+const CompactionSummaryEvent = ({
   event,
 }: {
-  event: Extract<AgentConversationEvent, { readonly type: 'thinking' }>;
+  event: Extract<AgentConversationEvent, { readonly type: 'compaction-summary' }>;
 }): JSX.Element => (
+  <div className="flex justify-start">
+    <div className="max-w-[88%] rounded-lg px-3 py-2 text-sm leading-5 text-foreground">
+      <div className="agent-message-markdown">
+        <ReactMarkdown
+          components={assistantMarkdownComponentsFinalized}
+          remarkPlugins={remarkPlugins}
+        >
+          {event.text.startsWith(SUMMARY_PREFIX) ? event.text : `${SUMMARY_PREFIX}${event.text}`}
+        </ReactMarkdown>
+      </div>
+    </div>
+  </div>
+);
+
+const ThinkingDetails = ({ children }: { children: ReactNode }): JSX.Element => (
   <details className="group rounded-lg border border-border bg-surface-inset px-3 py-2">
     <summary className="cursor-pointer list-none text-xs font-semibold text-foreground-muted outline-none transition hover:text-foreground focus-visible:ring-2 focus-visible:ring-brand-primary-ring focus-visible:ring-offset-2 focus-visible:ring-offset-surface-background">
       thinking
     </summary>
     <div className="agent-message-markdown mt-2 text-xs leading-5 text-foreground-muted">
-      <ReactMarkdown components={linkMarkdownComponents} remarkPlugins={remarkPlugins}>
-        {event.text}
-      </ReactMarkdown>
+      {children}
     </div>
   </details>
 );
+
+const ThinkingMarkdown = ({
+  eventId,
+  streamingAtom,
+  text,
+}: {
+  eventId: string;
+  streamingAtom?: Atom<StreamingTextState | undefined> | undefined;
+  text: string;
+}): JSX.Element => {
+  const renderedText = useRenderedStreamingText(eventId, text, streamingAtom);
+
+  return (
+    <ReactMarkdown components={linkMarkdownComponents} remarkPlugins={remarkPlugins}>
+      {renderedText}
+    </ReactMarkdown>
+  );
+};
+
+const ThinkingEvent = ({
+  conversationId,
+  event,
+  streamingThinkingMessageId,
+}: {
+  conversationId?: string | undefined;
+  event: Extract<AgentConversationEvent, { readonly type: 'thinking' }>;
+  streamingThinkingMessageId?: string | undefined;
+}): JSX.Element => {
+  const isStreamingThinking =
+    conversationId !== undefined && event.id === streamingThinkingMessageId;
+
+  return (
+    <ThinkingDetails>
+      <ThinkingMarkdown
+        eventId={event.id}
+        streamingAtom={
+          isStreamingThinking ? streamingThinkingTextAtomFamily(conversationId) : undefined
+        }
+        text={event.text}
+      />
+    </ThinkingDetails>
+  );
+};
 
 const ToolExchangePanel = ({
   argumentsText,
@@ -309,10 +432,10 @@ const getToolExchangeResultText = (
 
 const ToolExchangeEvent = ({
   item,
-  tabLabels,
+  tabLabel,
 }: {
   item: Extract<GroupedConversationItem, { readonly type: 'tool-exchange' }>;
-  tabLabels?: ReadonlyMap<number, string> | undefined;
+  tabLabel?: string | undefined;
 }): JSX.Element => {
   const { result, toolCall } = item;
 
@@ -345,11 +468,6 @@ const ToolExchangeEvent = ({
 
   const screenshotDataUrl =
     result?.ok === true ? getViewportScreenshotDataUrl(toolCall.name, result.value) : undefined;
-  const tabLabel =
-    'tabId' in toolCall &&
-    (browserToolTitleByKiloName.has(toolCall.name) || toolCall.name === 'run_workflow')
-      ? tabLabels?.get(toolCall.tabId)
-      : undefined;
 
   return (
     <ToolExchangePanel
@@ -423,6 +541,25 @@ export const retryStartEvents = (
   return userIndex === -1 ? events.slice(0, errorIndex) : events.slice(0, userIndex + 1);
 };
 
+/*
+ * Events are immutable, so a superseded copy can be cached per original event
+ * and stays stable across streaming renders. The WeakMap releases entries once
+ * the original event is discarded.
+ */
+const supersededErrorCache = new WeakMap<ConversationErrorEvent, ConversationErrorEvent>();
+
+const stripErrorRetry = (event: ConversationErrorEvent): ConversationErrorEvent => {
+  const cached = supersededErrorCache.get(event);
+
+  if (cached !== undefined) {
+    return cached;
+  }
+
+  const { retry: _retry, ...superseded } = event;
+  supersededErrorCache.set(event, superseded);
+  return superseded;
+};
+
 /** Drops the retry affordance from every error a later user message moved past. */
 export const withRetryOnlyOnLatestError = (
   events: readonly AgentConversationEvent[]
@@ -432,13 +569,56 @@ export const withRetryOnlyOnLatestError = (
   );
 
   return events.map((event, index) => {
-    if (event.type !== 'error' || index > lastUserIndex) {
+    if (event.type !== 'error' || index > lastUserIndex || event.retry === undefined) {
       return event;
     }
 
-    const { retry: _retry, ...superseded } = event;
-    return superseded;
+    return stripErrorRetry(event);
   });
+};
+
+/**
+ * O(1) structural identity for grouped items. `groupConversationEvents`
+ * allocates fresh wrapper objects on every chunk around unchanged events, so
+ * referential wrapper equality would defeat row memoization.
+ */
+export const isSameConversationItem = (
+  previous: GroupedConversationItem,
+  next: GroupedConversationItem
+): boolean => {
+  if (previous === next) {
+    return true;
+  }
+
+  if (previous.type === 'tool-exchange') {
+    return (
+      next.type === 'tool-exchange' &&
+      previous.toolCall === next.toolCall &&
+      previous.result === next.result
+    );
+  }
+
+  return next.type === 'event' && previous.event === next.event;
+};
+
+/** The single tab title a tool exchange displays, if any. */
+export const getConversationItemTabLabel = (
+  item: GroupedConversationItem,
+  tabLabels?: ReadonlyMap<number, string>
+): string | undefined => {
+  if (item.type !== 'tool-exchange') {
+    return undefined;
+  }
+
+  const { toolCall } = item;
+
+  if ('source' in toolCall || 'webMcpOrigin' in toolCall || !('tabId' in toolCall)) {
+    return undefined;
+  }
+
+  return browserToolTitleByKiloName.has(toolCall.name) || toolCall.name === 'run_workflow'
+    ? tabLabels?.get(toolCall.tabId)
+    : undefined;
 };
 
 const ErrorEvent = ({
@@ -457,31 +637,59 @@ const ErrorEvent = ({
   />
 );
 
-export const AgentConversationItemView = ({
+const AgentConversationItemViewImpl = ({
+  conversationId,
   item,
   onRetryError,
   streamingMessageId,
+  streamingThinkingMessageId,
+  tabLabel,
   tabLabels,
 }: {
+  conversationId?: string | undefined;
   item: GroupedConversationItem;
   /** Retries the failed turn or compaction the error event describes. */
   onRetryError?: ((event: ConversationErrorEvent) => void) | undefined;
   streamingMessageId?: string | undefined;
+  streamingThinkingMessageId?: string | undefined;
+  /** Resolved display label for the single tab this row acted on. */
+  tabLabel?: string | undefined;
   /** Display label per tab id, for the tab a tool call acted on. */
   tabLabels?: ReadonlyMap<number, string> | undefined;
 }): JSX.Element => {
   if (item.type === 'tool-exchange') {
-    return <ToolExchangeEvent item={item} tabLabels={tabLabels} />;
+    return (
+      <ToolExchangeEvent
+        item={item}
+        tabLabel={tabLabel ?? getConversationItemTabLabel(item, tabLabels)}
+      />
+    );
   }
 
   const { event } = item;
 
   if (event.type === 'message') {
-    return <MessageEvent event={event} streamingMessageId={streamingMessageId} />;
+    return (
+      <MessageEvent
+        conversationId={conversationId}
+        event={event}
+        streamingMessageId={streamingMessageId}
+      />
+    );
+  }
+
+  if (event.type === 'compaction-summary') {
+    return <CompactionSummaryEvent event={event} />;
   }
 
   if (event.type === 'thinking') {
-    return <ThinkingEvent event={event} />;
+    return (
+      <ThinkingEvent
+        conversationId={conversationId}
+        event={event}
+        streamingThinkingMessageId={streamingThinkingMessageId}
+      />
+    );
   }
 
   if (event.type === 'error') {
@@ -501,3 +709,15 @@ export const AgentConversationItemView = ({
 
   return <StandaloneToolEvent event={event} />;
 };
+
+export const AgentConversationItemView = memo(
+  AgentConversationItemViewImpl,
+  (previous, next) =>
+    previous.conversationId === next.conversationId &&
+    previous.onRetryError === next.onRetryError &&
+    previous.streamingMessageId === next.streamingMessageId &&
+    previous.streamingThinkingMessageId === next.streamingThinkingMessageId &&
+    previous.tabLabel === next.tabLabel &&
+    previous.tabLabels === next.tabLabels &&
+    isSameConversationItem(previous.item, next.item)
+);

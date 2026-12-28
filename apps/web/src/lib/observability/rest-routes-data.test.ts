@@ -10,25 +10,14 @@ jest.mock('next/headers', () => ({
   headers: jest.fn().mockResolvedValue(new Headers()),
 }));
 
-jest.mock('@/lib/device-auth/device-auth', () => {
-  class DeviceAuthPendingLimitError extends Error {}
-  return {
-    DeviceAuthPendingLimitError,
-    ...jest.requireActual('@/lib/device-auth/refusal-codes'),
-    createDeviceAuthRequest: jest.fn(),
-  };
-});
-
-jest.mock('@/lib/auth/pending-link', () => ({
-  getPendingLinkBySecret: jest.fn(),
-}));
-
 jest.mock('@kilocode/web-shared/lib/user/server', () => ({
   getUserFromAuth: jest.fn(),
 }));
 
 jest.mock('@vercel/firewall', () => ({
-  checkRateLimit: jest.fn(),
+  // `checkFirewallRateLimit` destructures the verdict, so the mock must
+  // answer an allowed verdict instead of undefined.
+  checkRateLimit: jest.fn(async () => ({ rateLimited: false })),
 }));
 
 jest.mock('@sentry/nextjs', () => ({
@@ -36,7 +25,6 @@ jest.mock('@sentry/nextjs', () => ({
   captureMessage: jest.fn(),
 }));
 
-import { createDeviceAuthRequest } from '@/lib/device-auth/device-auth';
 import { getUserFromAuth } from '@kilocode/web-shared/lib/user/server';
 import * as codesRoute from '@/app/api/device-auth/codes/route';
 import * as streamTicketRoute from '@/app/api/cloud-agent-next/sessions/stream-ticket/route';
@@ -48,7 +36,6 @@ const MOBILE_HEADERS = {
   'x-kilo-request-id': 'req-123',
 };
 
-const mockCreateDeviceAuthRequest = jest.mocked(createDeviceAuthRequest);
 const mockGetUserFromAuth = jest.mocked(getUserFromAuth);
 
 let logSpy: jest.SpiedFunction<typeof console.log>;
@@ -102,31 +89,12 @@ function expectSingleTimingLine(route: string, method: string, ok = true) {
 
 describe('REST data routes emit one api_timing line', () => {
   test('POST /api/device-auth/codes', async () => {
-    mockCreateDeviceAuthRequest.mockResolvedValue({
-      requestId: 'device-auth-request-1',
-      code: 'poll-value-for-the-requesting-client',
-      userCode: 'ABCD-EFGH',
-      deviceCode: 'device-secret',
-      expiresAt: new Date(Date.now() + 600_000),
-      requestingClient: null,
-    });
-
     const response = await codesRoute.POST(
       makeRequest('https://app.kilo.ai/api/device-auth/codes')
     );
 
-    expect(response.status).toBe(200);
+    expect(response.status).toBe(410);
     expectSingleTimingLine('/api/device-auth/codes', 'POST');
-  });
-
-  test('POST /api/device-auth/codes logs the line when the handler throws', async () => {
-    mockCreateDeviceAuthRequest.mockRejectedValue(new Error('unexpected'));
-
-    await expect(
-      codesRoute.POST(makeRequest('https://app.kilo.ai/api/device-auth/codes'))
-    ).rejects.toThrow('unexpected');
-
-    expectSingleTimingLine('/api/device-auth/codes', 'POST', false);
   });
 
   test('POST /api/cloud-agent-next/sessions/stream-ticket', async () => {

@@ -8,6 +8,8 @@ import type { Kilo2Api } from './kilo2-api.js';
 import { createKilo2Reads, kilo2LocationQuery } from './kilo2-reads.js';
 
 const LIMIT = BACKGROUND_ACTIVITY_INVENTORY_LIMIT;
+const MAX_OWNERSHIP_DEPTH = 32;
+const SESSION_LOOKUP_CHUNK = 8;
 const shellListSchema = z.array(z.object({ id: z.string(), status: z.string() }));
 
 export async function readKilo2BackgroundActivity(
@@ -44,64 +46,152 @@ export async function readKilo2BackgroundActivity(
     return jobs.filter(job => job.kind !== 'shell' || liveShells.has(job.shellID));
   }
 
-  const [readable, questions, permissions] = await Promise.all([
+  const [readable, questions, permissions, root] = await Promise.all([
     readJobs(),
     reads.getQuestions(directory, signal),
     reads.getPermissions(directory, signal),
+    session(sessionID, signal),
   ]);
-  const sessions = new Map<string, Awaited<ReturnType<typeof session>>>();
-  const root = await session(sessionID, signal);
   if (root.location.directory !== directory)
     throw new Error('Background activity directory mismatch');
-  sessions.set(sessionID, root);
-  async function owns(id: string, seen = new Set<string>()): Promise<boolean> {
-    if (id === sessionID) return true;
-    if (seen.has(id) || seen.size >= 32) return false;
-    seen.add(id);
-    let info = sessions.get(id);
-    if (!info) {
-      if (sessions.size >= LIMIT) return false;
-      info = await session(id, signal);
-      sessions.set(id, info);
-    }
-    return (
-      info.location.directory === directory && !!info.parentID && (await owns(info.parentID, seen))
+
+  type SessionInfo = Awaited<ReturnType<typeof session>>;
+  const sessions = new Map<string, SessionInfo>([[sessionID, root]]);
+  const sessionOrder = [sessionID];
+  const inflight = new Map<string, Promise<SessionInfo>>();
+  let fetched = 1;
+
+  function fetchSession(id: string): Promise<SessionInfo | null> {
+    const existing = sessions.get(id);
+    if (existing) return Promise.resolve(existing);
+    const pending = inflight.get(id);
+    if (pending) return pending;
+    if (fetched >= LIMIT) return Promise.resolve(null);
+    fetched += 1;
+    sessionOrder.push(id);
+    const request = session(id, signal).then(
+      info => {
+        inflight.delete(id);
+        sessions.set(id, info);
+        return info;
+      },
+      error => {
+        inflight.delete(id);
+        throw error;
+      }
     );
+    inflight.set(id, request);
+    return request;
   }
-  const jobs = [];
-  for (const job of readable) {
-    if (jobs.length >= LIMIT) break;
-    if (!(await owns(job.sessionID))) continue;
-    if (
-      job.kind === 'subagent' &&
-      (!(await owns(job.childSessionID)) ||
-        sessions.get(job.childSessionID)?.parentID !== job.sessionID)
-    )
-      continue;
-    jobs.push(job);
+
+  const ownershipDepth = new Map<string, number | null>([[sessionID, 0]]);
+
+  async function resolveOwnershipDepth(id: string): Promise<number | null> {
+    const cached = ownershipDepth.get(id);
+    if (cached !== undefined) return cached;
+    const path: string[] = [];
+    const pathSet = new Set<string>();
+    let current = id;
+    let terminalDepth: number | null | undefined;
+    let hitUnknownLimit = false;
+    while (terminalDepth === undefined) {
+      const known = ownershipDepth.get(current);
+      if (known !== undefined) {
+        terminalDepth = known;
+        break;
+      }
+      if (pathSet.has(current)) {
+        terminalDepth = null;
+        break;
+      }
+      if (path.length >= MAX_OWNERSHIP_DEPTH) {
+        hitUnknownLimit = true;
+        break;
+      }
+      pathSet.add(current);
+      path.push(current);
+      const info = await fetchSession(current);
+      if (!info || info.location.directory !== directory || !info.parentID) {
+        terminalDepth = null;
+        break;
+      }
+      current = info.parentID;
+    }
+    if (hitUnknownLimit) {
+      ownershipDepth.set(id, null);
+      return null;
+    }
+    if (terminalDepth === undefined) return null;
+    if (terminalDepth === null) {
+      for (const node of path) ownershipDepth.set(node, null);
+      return null;
+    }
+    let depth = terminalDepth;
+    for (let index = path.length - 1; index >= 0; index--) {
+      depth += 1;
+      ownershipDepth.set(path[index], depth <= MAX_OWNERSHIP_DEPTH ? depth : null);
+    }
+    return ownershipDepth.get(id) ?? null;
   }
-  const waits: Array<{ sessionID: string; kind: 'question' | 'permission' }> = [];
-  for (const [kind, requests] of [
-    ['question', questions],
-    ['permission', permissions],
-  ] as const) {
-    for (const request of requests) {
-      if (await owns(request.sessionID)) waits.push({ sessionID: request.sessionID, kind });
+
+  async function owns(id: string): Promise<boolean> {
+    return (await resolveOwnershipDepth(id)) !== null;
+  }
+
+  function takeChunk<T>(items: readonly T[], start: number, maxItems: number): T[] {
+    const remaining = LIMIT - fetched;
+    const budgeted = remaining > 0 ? remaining : SESSION_LOOKUP_CHUNK;
+    const size = Math.min(SESSION_LOOKUP_CHUNK, maxItems, items.length - start, budgeted);
+    return items.slice(start, start + size);
+  }
+
+  const jobs: typeof readable = [];
+  for (let index = 0; index < readable.length && jobs.length < LIMIT;) {
+    const chunk = takeChunk(readable, index, LIMIT - jobs.length);
+    index += chunk.length;
+    const accepted = await Promise.all(
+      chunk.map(async job => {
+        if (!(await owns(job.sessionID))) return false;
+        if (job.kind !== 'subagent') return true;
+        if (!(await owns(job.childSessionID))) return false;
+        return sessions.get(job.childSessionID)?.parentID === job.sessionID;
+      })
+    );
+    for (let offset = 0; offset < chunk.length && jobs.length < LIMIT; offset++) {
+      if (accepted[offset]) jobs.push(chunk[offset]);
     }
   }
-  const owned = [];
-  for (const info of sessions.values()) {
-    if (await owns(info.id))
-      owned.push({
-        id: info.id,
-        ...(info.parentID ? { parentID: info.parentID } : {}),
-        ...(info.title ? { title: info.title } : {}),
-      });
+
+  const waitRequests = [
+    ...questions.map(request => ({ sessionID: request.sessionID, kind: 'question' as const })),
+    ...permissions.map(request => ({ sessionID: request.sessionID, kind: 'permission' as const })),
+  ];
+  const waits: Array<{ sessionID: string; kind: 'question' | 'permission' }> = [];
+  for (let index = 0; index < waitRequests.length && waits.length < LIMIT;) {
+    const chunk = takeChunk(waitRequests, index, LIMIT - waits.length);
+    index += chunk.length;
+    const accepted = await Promise.all(chunk.map(request => owns(request.sessionID)));
+    for (let offset = 0; offset < chunk.length && waits.length < LIMIT; offset++) {
+      if (accepted[offset]) waits.push(chunk[offset]);
+    }
+  }
+
+  const owned: Array<{ id: string; parentID?: string; title?: string }> = [];
+  for (const id of sessionOrder) {
+    if (owned.length >= LIMIT) break;
+    if ((await resolveOwnershipDepth(id)) === null) continue;
+    const info = sessions.get(id);
+    if (!info) continue;
+    owned.push({
+      id: info.id,
+      ...(info.parentID ? { parentID: info.parentID } : {}),
+      ...(info.title ? { title: info.title } : {}),
+    });
   }
   return backgroundActivityInventorySchema.parse({
     sessionID,
     jobs,
-    sessions: owned.slice(0, LIMIT),
-    waits: waits.slice(0, LIMIT),
+    sessions: owned,
+    waits,
   });
 }

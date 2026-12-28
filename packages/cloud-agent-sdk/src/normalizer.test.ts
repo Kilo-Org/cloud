@@ -1,5 +1,9 @@
 import { normalize, normalizeCliEvent, isChatEvent } from './normalizer';
-import { PREPARATION_OUTPUT_MAX_LENGTH, PREPARATION_OUTPUT_TAIL_MAX_BYTES } from './limits';
+import {
+  PREPARATION_OUTPUT_MAX_LENGTH,
+  PREPARATION_OUTPUT_TAIL_MAX_BYTES,
+  PREPARATION_SNAPSHOT_TIMESTAMP_MAX,
+} from './limits';
 import {
   preparingDataSchema,
   REMOTE_COMMAND_MAX_COMMANDS,
@@ -1034,13 +1038,23 @@ describe('normalize', () => {
     });
   });
 
+  it.each([{ queued: ['m1', 'm2'] }, { queued: [] }])(
+    'ignores Kilo queue snapshots in Cloud events (queued: $queued)',
+    ({ queued }) => {
+      const data = { sessionID: 'ses-1', queued };
+      expect(normalize(createRaw('session.queue.changed', data))).toBeNull();
+      expect(normalize(createKilocode('session.queue.changed', data))).toBeNull();
+    }
+  );
+
   describe('session.queue.changed', () => {
+    // The upstream boundary tests use Cloud-shaped fixtures; validate the CLI payload instead.
+    const normalize = ({ streamEventType, data }: CloudAgentEvent) =>
+      normalizeCliEvent(streamEventType, data);
+
     it('normalizes a populated snapshot with sessionId and queued list', () => {
       const result = normalize(
-        createRaw('session.queue.changed', {
-          sessionID: 'ses-1',
-          queued: ['m1', 'm2', 'm3'],
-        })
+        createRaw('session.queue.changed', { sessionID: 'ses-1', queued: ['m1', 'm2', 'm3'] })
       );
       expect(result).toEqual({
         type: 'queue.changed',
@@ -1050,9 +1064,7 @@ describe('normalize', () => {
     });
 
     it('normalizes an empty snapshot (replay-on-subscribe empty case)', () => {
-      const result = normalize(
-        createRaw('session.queue.changed', { sessionID: 'ses-1', queued: [] })
-      );
+      const result = normalizeCliEvent('session.queue.changed', { sessionID: 'ses-1', queued: [] });
       expect(result).toEqual({
         type: 'queue.changed',
         sessionId: 'ses-1',
@@ -1061,22 +1073,20 @@ describe('normalize', () => {
     });
 
     it('returns null when sessionID is missing', () => {
-      expect(normalize(createRaw('session.queue.changed', { queued: ['m1'] }))).toBeNull();
+      expect(normalizeCliEvent('session.queue.changed', { queued: ['m1'] })).toBeNull();
     });
 
     it('returns null when sessionID is not a string', () => {
-      expect(
-        normalize(createRaw('session.queue.changed', { sessionID: 42, queued: [] }))
-      ).toBeNull();
+      expect(normalizeCliEvent('session.queue.changed', { sessionID: 42, queued: [] })).toBeNull();
     });
 
     it('returns null when queued is missing', () => {
-      expect(normalize(createRaw('session.queue.changed', { sessionID: 'ses-1' }))).toBeNull();
+      expect(normalizeCliEvent('session.queue.changed', { sessionID: 'ses-1' })).toBeNull();
     });
 
     it('returns null when queued is not an array', () => {
       expect(
-        normalize(createRaw('session.queue.changed', { sessionID: 'ses-1', queued: 'm1' }))
+        normalizeCliEvent('session.queue.changed', { sessionID: 'ses-1', queued: 'm1' })
       ).toBeNull();
     });
 
@@ -1094,21 +1104,12 @@ describe('normalize', () => {
     });
 
     it('is classified as a ServiceEvent, not a ChatEvent', () => {
-      const result = normalize(
-        createRaw('session.queue.changed', { sessionID: 'ses-1', queued: ['m1'] })
-      );
-      expect(result).not.toBeNull();
-      expect(isChatEvent(result!)).toBe(false);
-    });
-
-    it('normalizes via normalizeCliEvent without a CloudAgentEvent envelope', () => {
-      expect(
-        normalizeCliEvent('session.queue.changed', { sessionID: 'ses-1', queued: ['m1'] })
-      ).toEqual({
-        type: 'queue.changed',
-        sessionId: 'ses-1',
+      const result = normalizeCliEvent('session.queue.changed', {
+        sessionID: 'ses-1',
         queued: ['m1'],
       });
+      expect(result).not.toBeNull();
+      expect(isChatEvent(result!)).toBe(false);
     });
   });
 
@@ -1783,7 +1784,7 @@ describe('normalize', () => {
       expect(result.stepSnapshot).toEqual(stepSnapshot);
     });
 
-    it.each([0, 1_790_000_000_000, undefined])(
+    it.each([0, 1_790_000_000_000, 8_640_000_000_000_000, undefined])(
       'preserves optional live snapshot capture time %j',
       snapshotCapturedAt => {
         const result = normalize(
@@ -1879,7 +1880,8 @@ describe('normalize', () => {
     });
 
     it('accepts a step snapshot tail within the byte budget', () => {
-      const outputTail = 'é'.repeat(PREPARATION_OUTPUT_TAIL_MAX_BYTES / 2);
+      const outputTail = 'é'.repeat(65_536 / 2);
+      expect(Buffer.byteLength(outputTail)).toBe(PREPARATION_OUTPUT_TAIL_MAX_BYTES);
       expect(normalize(snapshotEvent(outputTail))).toMatchObject({
         type: 'preparing',
         action: 'step_snapshot',
@@ -1888,9 +1890,28 @@ describe('normalize', () => {
     });
 
     it('returns null when a step snapshot tail exceeds the byte budget', () => {
-      const outputTail = 'é'.repeat(PREPARATION_OUTPUT_TAIL_MAX_BYTES / 2 + 1);
-      expect(outputTail.length).toBeLessThan(PREPARATION_OUTPUT_TAIL_MAX_BYTES);
+      const outputTail = 'é'.repeat(65_536 / 2 + 1);
+      expect(outputTail.length).toBeLessThan(65_536);
       expect(normalize(snapshotEvent(outputTail))).toBeNull();
+    });
+
+    it('accepts the maximum snapshot capture timestamp and rejects larger values', () => {
+      const base = {
+        step: 'environment_snapshot',
+        message: 'Using environment snapshot',
+      };
+      expect(
+        preparingDataSchema.safeParse({
+          ...base,
+          snapshotCapturedAt: 8_640_000_000_000_000,
+        }).success
+      ).toBe(true);
+      expect(
+        preparingDataSchema.safeParse({
+          ...base,
+          snapshotCapturedAt: PREPARATION_SNAPSHOT_TIMESTAMP_MAX + 1,
+        }).success
+      ).toBe(false);
     });
 
     it('is classified as a ServiceEvent, not a ChatEvent', () => {
@@ -2172,6 +2193,35 @@ describe('normalize', () => {
         })
       );
       expect(isChatEvent(result!)).toBe(false);
+    });
+  });
+
+  describe('cloud.hosted.status', () => {
+    it('normalizes the hosted storage state for its session', () => {
+      const result = normalize(
+        createRaw('cloud.hosted.status', {
+          cloudSessionId: 'workspace_1',
+          hostedStorageLimit: true,
+        })
+      );
+      expect(result).toEqual({
+        type: 'cloud.hosted.status',
+        cloudSessionId: 'workspace_1',
+        hostedStorageLimit: true,
+      });
+      expect(isChatEvent(result!)).toBe(false);
+    });
+
+    it('returns null without a session or a boolean state', () => {
+      expect(normalize(createRaw('cloud.hosted.status', { hostedStorageLimit: true }))).toBeNull();
+      expect(
+        normalize(
+          createRaw('cloud.hosted.status', {
+            cloudSessionId: 'workspace_1',
+            hostedStorageLimit: 'yes',
+          })
+        )
+      ).toBeNull();
     });
   });
 
@@ -2537,6 +2587,44 @@ describe('normalize', () => {
       ).toBeNull();
     });
 
+    it('accepts an over-limit catalog and preserves every command and status', () => {
+      const commands = Array.from({ length: REMOTE_COMMAND_MAX_COMMANDS + 4 }, (_, index) => ({
+        name: `skill-${index}`,
+        source: 'skill',
+        hints: Array.from({ length: REMOTE_COMMAND_MAX_HINTS + 1 }, (_, hint) => `hint-${hint}`),
+      }));
+      const catalogStatus = { dropped: 2, overLimit: true };
+
+      const result = normalize(createRaw('commands.available', { commands, catalogStatus }));
+
+      expect(result).toEqual({ type: 'commands.available', commands, catalogStatus });
+    });
+
+    it.each([
+      ['commands', Array.from({ length: 4097 }, (_, index) => ({ name: `skill-${index}` }))],
+      ['hints', [{ name: 'skill', hints: Array.from({ length: 257 }, () => 'hint') }]],
+      ['characters', [{ name: 'skill', description: 'x'.repeat(4 * 1024 * 1024) }]],
+    ])('rejects an over-limit catalog with too many %s', (_name, commands) => {
+      const catalogStatus = { dropped: 0, overLimit: true };
+      expect(normalize(createRaw('commands.available', { commands, catalogStatus }))).toBeNull();
+    });
+
+    it('still rejects an over-limit catalog whose catalogStatus is malformed', () => {
+      const commands = Array.from({ length: REMOTE_COMMAND_MAX_COMMANDS + 1 }, (_, index) => ({
+        name: `skill-${index}`,
+        source: 'skill',
+        hints: [],
+      }));
+      expect(
+        normalize(
+          createRaw('commands.available', {
+            commands,
+            catalogStatus: { dropped: 2, overLimit: 'yes' },
+          })
+        )
+      ).toBeNull();
+    });
+
     it('is not a chat event', () => {
       const result = normalize(createRaw('commands.available', { commands: [] }));
       expect(result).not.toBeNull();
@@ -2738,6 +2826,15 @@ describe('normalize', () => {
         normalize(createRaw('cloud.message.failed', { messageId: 'msg', accepted }))
       ).not.toHaveProperty('accepted');
     });
+
+    it.each([{ completionSource: null }, { attempts: 'three' }, { executionId: 42 }])(
+      'keeps a live failure event when legacy scalars are malformed: %p',
+      extra => {
+        expect(
+          normalize(createRaw('cloud.message.failed', { messageId: 'msg', ...extra }))
+        ).toMatchObject({ type: 'cloud.message.failed', messageId: 'msg' });
+      }
+    );
 
     it('maps queued interrupted payload to reason=interrupted', () => {
       const result = normalize(

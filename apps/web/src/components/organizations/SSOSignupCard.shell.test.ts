@@ -18,7 +18,7 @@ jest.mock('@/lib/trpc/utils', () => ({
   useTRPC: () => ({
     organizations: {
       sso: {
-        getConfig: { queryOptions: () => ({}) },
+        getConfig: { queryOptions: (_input: unknown, options: unknown) => options },
         generateAdminPortalLink: { mutationOptions: () => ({}) },
       },
     },
@@ -48,7 +48,7 @@ const organization = {
   require_seats: false,
   created_by_kilo_user_id: null,
   deleted_at: null,
-  sso_domain: null,
+  sso_domains: [],
   parent_organization_id: null,
   plan: 'enterprise',
   free_trial_end_at: '2099-01-01T00:00:00.000Z',
@@ -56,7 +56,7 @@ const organization = {
   callerRole: 'owner',
   members: [],
   childOrganizations: [],
-  effectiveSsoPolicy: { required: false, source: null, domain: null, configurationError: false },
+  effectiveSsoPolicy: { required: false, source: null, domains: [], configurationError: false },
 } satisfies OrganizationWithMembersResponse;
 
 const previousReact = Reflect.get(globalThis, 'React');
@@ -113,6 +113,44 @@ describe('SSOSignupCard', () => {
     expect(render(true)).toContain('data-slot="skeleton"');
   });
 
+  it('keeps the admin portal actions off a shell page with a connected configuration', () => {
+    setStatusQuery({
+      isLoading: false,
+      data: { isDomainVerified: false, hasConnection: true, domain: 'example.com' },
+    });
+
+    const markup = render(true);
+
+    expect(markup).toContain('SSO Configured');
+    expect(markup).not.toContain('<button');
+  });
+
+  it('keeps the admin portal actions off a shell page with a verified domain', () => {
+    setStatusQuery({
+      isLoading: false,
+      data: { isDomainVerified: true, hasConnection: false, domain: 'example.com' },
+    });
+
+    const markup = render(true);
+
+    expect(markup).not.toContain('Complete setup');
+    expect(markup).not.toContain('<button');
+  });
+
+  it('renders the admin portal actions on a page outside the shell', () => {
+    setStatusQuery({
+      isLoading: false,
+      data: { isDomainVerified: false, hasConnection: false, domain: 'example.com' },
+    });
+    expect(render(false)).toContain('Verify</button>');
+
+    setStatusQuery({
+      isLoading: false,
+      data: { isDomainVerified: true, hasConnection: false, domain: 'example.com' },
+    });
+    expect(render(false)).toContain('Complete setup</button>');
+  });
+
   it('shows the setup content, without a link off the shell, when no SSO is configured', () => {
     setStatusQuery({ isLoading: false, data: false });
 
@@ -121,5 +159,67 @@ describe('SSOSignupCard', () => {
     expect(markup).toContain('Single Sign-On (SSO)');
     expect(markup).toContain('SSO is not configured for this organization.');
     expect(markup).not.toContain('kilo.ai/setup-sso');
+  });
+
+  it('renders a server-loaded false status without querying WorkOS on the client', () => {
+    setStatusQuery({ isLoading: true, error: new Error('client read failed') });
+
+    const markup = renderToStaticMarkup(
+      createElement(SSOSignupCard, {
+        organization,
+        role: 'owner' as const,
+        shell: true,
+        initialSsoConfig: false,
+      })
+    );
+
+    expect(markup).toContain('SSO is not configured for this organization.');
+    expect(markup).not.toContain('Could not load SSO settings');
+    expect(mockUseQuery).toHaveBeenCalledWith(expect.objectContaining({ enabled: false }));
+  });
+
+  it('renders a server-loaded configuration without querying WorkOS on the client', () => {
+    setStatusQuery({ isLoading: true, error: new Error('client read failed') });
+
+    const markup = renderToStaticMarkup(
+      createElement(SSOSignupCard, {
+        organization,
+        role: 'owner' as const,
+        shell: true,
+        initialSsoConfig: {
+          kind: 'status',
+          isDomainVerified: false,
+          hasConnection: true,
+          domain: 'example.com',
+        },
+      })
+    );
+
+    expect(markup).toContain('SSO Configured');
+    expect(markup).not.toContain('Could not load SSO settings');
+    expect(mockUseQuery).toHaveBeenCalledWith(expect.objectContaining({ enabled: false }));
+  });
+
+  it('renders inherited SSO immediately without querying WorkOS', () => {
+    setStatusQuery({ isLoading: true, error: new Error('client read failed') });
+
+    const markup = renderToStaticMarkup(
+      createElement(SSOSignupCard, {
+        organization: {
+          ...organization,
+          effectiveSsoPolicy: {
+            required: true,
+            source: 'direct_parent',
+            domains: ['parent.example.com'],
+            configurationError: false,
+          },
+        },
+        role: 'owner' as const,
+        shell: true,
+      })
+    );
+
+    expect(markup).toContain('Managed by parent organization');
+    expect(mockUseQuery).toHaveBeenCalledWith(expect.objectContaining({ enabled: false }));
   });
 });

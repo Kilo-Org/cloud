@@ -5,20 +5,25 @@ import {
   callerLabel,
   observeInternalAuth,
 } from '@kilocode/worker-utils/internal-auth-observation';
-import { observeCodeReviewBinding } from '../internal-caller-auth.js';
 import type { TRPCContext } from '../types.js';
 import { projectTrpcErrorData } from '../trpc-error.js';
 import { validateScopedWorkerPreparation } from '../cloud-agent-authority.js';
+import { PERSONAL_ENVIRONMENT_BUILD_READ_PROCEDURES } from '../shared/personal-environment-build-read.js';
 import { assertCloudAgentManagementRequest } from '../cloud-agent-child-management.js';
 import {
   INTERNAL_API_KEY_HEADER,
   INTERNAL_PROCEDURES,
   checkInternalApiKey,
-  credentialAcceptance,
-  logMisconfigured,
   logStsRefusal,
+  requiresInternalSts,
+  serviceTokenRefusalCause,
   verifyServiceToken,
 } from '../internal-service-auth.js';
+import { SECURITY_AGENT_PLATFORM } from '@kilocode/worker-utils/security-auto-analysis-policy';
+import { botGrantDenied } from '../bot-work-grant.js';
+import { kiloApiWriteSessionKey } from '../uts-write-procedures.js';
+import { validatePersonalRuntimeControl } from '../personal-runtime-control.js';
+import { assertHostedTenantInput, effectiveHostedTenant } from '../hosted-tenant.js';
 
 export const t = initTRPC.context<TRPCContext>().create({
   errorFormatter({ shape, error }) {
@@ -40,10 +45,53 @@ export const publicProcedure = t.procedure.use(opts => {
   return opts.next();
 });
 
-type UtsCustomerPath = 'getPreparationAttempts' | 'getSandboxSelectionOptions' | 'deleteWorktree';
+const utsCustomerIdentities = {
+  getPreparationAttempts: 'utsSessionReaderUserId',
+  getSandboxSelectionOptions: 'utsAllocationOffersUserId',
+  getPreviewOptions: 'utsSessionReaderUserId',
+  deleteWorktree: 'utsSoleWorktreeDeleteUserId',
+  deleteSession: 'utsSessionDeleteUserId',
+  deleteHostedWorkspaceSession: 'utsHostedWorkspaceDeleteUserId',
+} as const;
+type UtsCustomerPath = keyof typeof utsCustomerIdentities | 'environment-build';
+
+/** The read procedures the middleware admits under `sessions.read` for a forwarded UTS grant. */
+const KILO_API_READ_PROCEDURES: Readonly<Record<string, true>> = {
+  getSession: true,
+  getSandboxStatus: true,
+  getWorktreeChanges: true,
+  getWorktreeFile: true,
+  listPreviewServices: true,
+  getWorkspaceSnapshotRecovery: true,
+};
+
+function utsIdentityFor(path: string, customerPath?: string): boolean {
+  return (
+    customerPath === path ||
+    kiloApiWriteSessionKey(path) !== undefined ||
+    KILO_API_READ_PROCEDURES[path] === true
+  );
+}
 
 function customerProcedure(utsPath?: UtsCustomerPath) {
-  return t.procedure.use(({ ctx, next, path }) => {
+  return t.procedure.use(async ({ ctx, next, path, getRawInput }) => {
+    if (effectiveHostedTenant(ctx) !== undefined) assertHostedTenantInput(ctx, await getRawInput());
+    if (ctx.botWorkGrant && path === 'initiateFromKilocodeSessionV2') return next({ ctx });
+    if (ctx.personalRuntimeControl) {
+      const validatedSessionAccess = await validatePersonalRuntimeControl(
+        ctx.env,
+        ctx.personalRuntimeControl,
+        path,
+        await getRawInput()
+      );
+      return next({ ctx: { ...ctx, validatedSessionAccess } });
+    }
+    if (
+      (path === 'getAnalysisCreditAdmission' &&
+        ctx.botWorkGrant?.platform === SECURITY_AGENT_PLATFORM) ||
+      (path === 'getSessionHealth' && ctx.botWorkGrant?.platform === 'code-review')
+    )
+      return next({ ctx });
     if (ctx.cloudAgentAuthority) {
       throw new TRPCError({
         code: 'FORBIDDEN',
@@ -51,13 +99,17 @@ function customerProcedure(utsPath?: UtsCustomerPath) {
       });
     }
     const scopedUserId =
-      path === utsPath
-        ? utsPath === 'deleteWorktree'
-          ? ctx.utsSoleWorktreeDeleteUserId
-          : utsPath === 'getSandboxSelectionOptions'
-            ? ctx.utsAllocationOffersUserId
-            : ctx.utsSessionReaderUserId
-        : undefined;
+      utsPath === 'environment-build'
+        ? PERSONAL_ENVIRONMENT_BUILD_READ_PROCEDURES[path] === true
+          ? path === 'getEnvironmentBuildStatus'
+            ? (ctx.utsEnvironmentBuildReadUserId ?? ctx.utsSessionReaderUserId)
+            : ctx.utsEnvironmentBuildReadUserId
+          : undefined
+        : utsPath !== undefined && path === utsPath
+          ? ctx[utsCustomerIdentities[utsPath]]
+          : utsIdentityFor(path, utsPath)
+            ? ctx.utsSessionReaderUserId
+            : undefined;
     if (scopedUserId === undefined && (!ctx.userId || !ctx.authToken)) {
       throw new TRPCError({
         code: 'UNAUTHORIZED',
@@ -70,10 +122,16 @@ function customerProcedure(utsPath?: UtsCustomerPath) {
 
 export const protectedProcedure = customerProcedure();
 export const cloudAgentPreparationReadProcedure = customerProcedure('getPreparationAttempts');
+export const personalEnvironmentBuildReadProcedure = customerProcedure('environment-build');
 export const cloudAgentSoleWorktreeDeleteProcedure = customerProcedure('deleteWorktree');
+export const cloudAgentPersonalSessionDeleteProcedure = customerProcedure('deleteSession');
+export const cloudAgentHostedWorkspaceDeleteProcedure = customerProcedure(
+  'deleteHostedWorkspaceSession'
+);
 export const cloudAgentAllocationOffersReadProcedure = customerProcedure(
   'getSandboxSelectionOptions'
 );
+export const cloudAgentPreviewOptionsReadProcedure = customerProcedure('getPreviewOptions');
 
 /**
  * Protected procedure that additionally accepts a Cloud Agent parent authority
@@ -81,10 +139,28 @@ export const cloudAgentAllocationOffersReadProcedure = customerProcedure(
  * current canonical parent authorization, and the target child's lineage before
  * the handler runs.
  */
-function managedProcedure(utsPath?: 'getSession' | 'getPendingInteractions') {
+function managedProcedure(
+  utsPath?:
+    | 'getSession'
+    | 'getPendingInteractions'
+    | 'getMessageResult'
+    | 'getSessionMessagesPage'
+    | 'getSessionToolPartDetail'
+) {
   return t.procedure.use(async ({ ctx, next, path, getRawInput }) => {
+    if (effectiveHostedTenant(ctx) !== undefined) assertHostedTenantInput(ctx, await getRawInput());
+    if (ctx.botWorkGrant && path === 'sendMessageV2') return next({ ctx });
+    if (ctx.personalRuntimeControl) {
+      const validatedSessionAccess = await validatePersonalRuntimeControl(
+        ctx.env,
+        ctx.personalRuntimeControl,
+        path,
+        await getRawInput()
+      );
+      return next({ ctx: { ...ctx, validatedSessionAccess } });
+    }
     if (ctx.cloudAgentAuthority) {
-      await assertCloudAgentManagementRequest({
+      const validatedSessionAccess = await assertCloudAgentManagementRequest({
         env: ctx.env,
         authority: ctx.cloudAgentAuthority,
         userId: ctx.userId,
@@ -92,8 +168,19 @@ function managedProcedure(utsPath?: 'getSession' | 'getPendingInteractions') {
         path,
         rawInput: await getRawInput(),
       });
-    } else if (
-      !(path === utsPath && ctx.utsSessionReaderUserId) &&
+      return next({
+        ctx: validatedSessionAccess === undefined ? ctx : { ...ctx, validatedSessionAccess },
+      });
+    }
+    if (
+      // The browser worktree-chat admission is this call's only credential: it was verified for
+      // exactly `createWorktreeChat`, so no reusable bearer is required beside it.
+      !(
+        path === 'createWorktreeChat' &&
+        ctx.worktreeChatAdmission !== undefined &&
+        ctx.worktreeChatAdmission.userId === ctx.userId
+      ) &&
+      !(utsIdentityFor(path, utsPath) && ctx.utsSessionReaderUserId) &&
       (!ctx.userId || !ctx.authToken)
     ) {
       throw new TRPCError({
@@ -107,8 +194,11 @@ function managedProcedure(utsPath?: 'getSession' | 'getPendingInteractions') {
 
 export const cloudAgentManagedProcedure = managedProcedure();
 export const cloudAgentSessionReadProcedure = managedProcedure('getSession');
+export const cloudAgentMessageResultReadProcedure = managedProcedure('getMessageResult');
 export const cloudAgentPendingInteractionsReadProcedure =
   managedProcedure('getPendingInteractions');
+export const cloudAgentSessionHistoryHydrateProcedure = managedProcedure('getSessionMessagesPage');
+export const cloudAgentToolDetailHydrateProcedure = managedProcedure('getSessionToolPartDetail');
 
 export const cloudAgentAuthorityProcedure = t.procedure.use(
   async ({ ctx, next, path, getRawInput }) => {
@@ -118,7 +208,7 @@ export const cloudAgentAuthorityProcedure = t.procedure.use(
         message: 'Cloud Agent authority required',
       });
     }
-    await assertCloudAgentManagementRequest({
+    const validatedSessionAccess = await assertCloudAgentManagementRequest({
       env: ctx.env,
       authority: ctx.cloudAgentAuthority,
       userId: ctx.userId,
@@ -126,14 +216,13 @@ export const cloudAgentAuthorityProcedure = t.procedure.use(
       path,
       rawInput: await getRawInput(),
     });
-    return next({ ctx });
+    return next({
+      ctx: validatedSessionAccess === undefined ? ctx : { ...ctx, validatedSessionAccess },
+    });
   }
 );
 
-type InternalAdmission =
-  | { method: 'legacy_shared_secret' }
-  | { method: 'binding' }
-  | { method: 'sts'; workload: string };
+type InternalAdmission = { method: 'legacy_shared_secret' } | { method: 'sts'; workload: string };
 
 const STS_REFUSAL_CODES: Readonly<Record<number, TRPCError['code']>> = {
   403: 'FORBIDDEN',
@@ -142,25 +231,13 @@ const STS_REFUSAL_CODES: Readonly<Record<number, TRPCError['code']>> = {
 };
 
 /**
- * Consume trusted binding admission, or decide the service header under
- * `INTERNAL_CREDENTIAL_ACCEPT`. An STS token must carry this procedure's scope;
- * an STS refusal is final. The user always comes from `Authorization` alone.
+ * Decide the service credential. An STS token must carry this
+ * procedure's scope; an STS refusal is final. The user always comes from `Authorization` alone.
  */
 async function admitInternalCredential(ctx: TRPCContext, path: string): Promise<InternalAdmission> {
-  if (ctx.codeReviewBindingAction !== undefined) {
-    if (ctx.codeReviewBindingAction !== path) {
-      throw new TRPCError({ code: 'FORBIDDEN', message: 'Internal binding action refused' });
-    }
-    return { method: 'binding' };
-  }
-  const acceptance = credentialAcceptance(ctx.env.INTERNAL_CREDENTIAL_ACCEPT);
-  if (acceptance === null) {
-    logMisconfigured('accept_mode');
-    throw new TRPCError({ code: 'INTERNAL_SERVER_ERROR', message: 'Server misconfigured' });
-  }
   const headers = ctx.request.headers;
-  const credential = acceptance.sts ? headers.get(INTERNAL_SERVICE_AUTHORIZATION_HEADER) : null;
-  if (credential === null && acceptance.legacy) {
+  const credential = headers.get(INTERNAL_SERVICE_AUTHORIZATION_HEADER);
+  if (credential === null && !requiresInternalSts(ctx.env)) {
     const key = await checkInternalApiKey(
       headers.get(INTERNAL_API_KEY_HEADER),
       ctx.env,
@@ -180,9 +257,6 @@ async function admitInternalCredential(ctx: TRPCContext, path: string): Promise<
     }
     return { method: 'legacy_shared_secret' };
   }
-  if (!acceptance.sts) {
-    throw new TRPCError({ code: 'UNAUTHORIZED', message: 'Invalid or missing internal API key' });
-  }
   if (credential !== null && headers.has(INTERNAL_API_KEY_HEADER)) {
     // Two credentials: answer neither, so no request is decided by the weaker one.
     logStsRefusal(path, 400, 'mixed_credentials');
@@ -201,6 +275,7 @@ async function admitInternalCredential(ctx: TRPCContext, path: string): Promise<
     throw new TRPCError({
       code: STS_REFUSAL_CODES[verdict.status] ?? 'UNAUTHORIZED',
       message: 'Service token refused',
+      cause: serviceTokenRefusalCause(verdict.response),
     });
   }
   return { method: 'sts', workload: verdict.workload };
@@ -211,7 +286,35 @@ async function admitInternalCredential(ctx: TRPCContext, path: string): Promise<
 export const internalApiProtectedProcedure = t.procedure.use(
   async ({ ctx, next, path, getRawInput }) => {
     const admission = await admitInternalCredential(ctx, path);
-    if (!ctx.userId || !ctx.authToken) {
+    if (effectiveHostedTenant(ctx) !== undefined) assertHostedTenantInput(ctx, await getRawInput());
+    if (ctx.botWorkGrant) {
+      const { binding, platform } = ctx.botWorkGrant;
+      if ('scope' in binding) {
+        const workload =
+          platform === SECURITY_AGENT_PLATFORM
+            ? 'security-auto-analysis'
+            : platform === 'webhook'
+              ? 'cloudflare-webhook-agent-ingest'
+              : 'kilo-code-review-worker';
+        if (
+          admission.method !== 'sts' ||
+          admission.workload !== workload ||
+          (path !== 'prepareSession' && (platform !== 'code-review' || path !== 'updateSession'))
+        )
+          throw botGrantDenied();
+        observeInternalAuth('cloud-agent-next', path, 'sts', callerLabel(workload));
+        return next({ ctx: { ...ctx, internalServiceWorkload: workload } });
+      }
+      if (path !== 'prepareSession' || admission.method !== 'sts' || admission.workload !== 'web')
+        throw botGrantDenied();
+      observeInternalAuth('cloud-agent-next', path, 'sts', callerLabel(admission.workload));
+      return next({ ctx: { ...ctx, internalServiceWorkload: admission.workload } });
+    }
+    // Security Auto Analysis and Webhook Agent Ingest still send the STS + legacy control bearer
+    // pair until they migrate to UTS work grants, so both admissions stay valid here.
+    // Preparation may carry the caller's verified UTS write grant instead of a Kilo token; the
+    // grant is never ctx.authToken, so code that verifies a Kilo credential cannot receive it.
+    if (!ctx.userId || (!ctx.authToken && ctx.utsPrepareBearer === undefined)) {
       throw new TRPCError({
         code: 'UNAUTHORIZED',
         message: 'Invalid customer token',
@@ -231,10 +334,6 @@ export const internalApiProtectedProcedure = t.procedure.use(
       }
     }
 
-    if (admission.method === 'binding') {
-      observeCodeReviewBinding(path);
-      return next({ ctx });
-    }
     // Every credential passed. Legacy observations use the header label; STS uses its workload.
     if (admission.method === 'legacy_shared_secret') {
       observeInternalAuth(

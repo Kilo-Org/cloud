@@ -1,5 +1,10 @@
-import { z } from 'zod';
+import {
+  parseLegacyWorkspaceTabImport,
+  workspaceTabImportLimits,
+} from '@/lib/cloud-agent/workspace-tab-contract';
 import type { StoredSession } from './types';
+
+export const OPEN_CHAT_TAB_PAGE_SIZE = 50;
 
 export function getWorkspaceControlSession(
   worktreeId: string | null,
@@ -80,18 +85,22 @@ export function resolveWorkspaceControlSession({
 
 const CLOSED_WORKTREE_CHAT_TABS_STORAGE_KEY_PREFIX = 'cloud-agent:closed-worktree-chat-tabs';
 
-const sessionIdsSchema = z.array(z.string()).transform(sessionIds => [...new Set(sessionIds)]);
-const worktreeChatTabsSchema = z.object({
-  closedSessionIds: sessionIdsSchema,
-  sessionOrderByWorktree: z.record(z.string(), sessionIdsSchema),
-});
-
-export type WorktreeChatTabsState = z.infer<typeof worktreeChatTabsSchema>;
+export type WorktreeChatTabsState = {
+  closedSessionIds: string[];
+  sessionOrderByWorktree: Record<string, string[]>;
+};
 
 export type WorktreeChatTabsAction =
   | { type: 'open'; sessionId: string }
   | { type: 'close'; sessionId: string }
   | { type: 'forgetWorktree'; worktreeId: string; sessionIds: readonly string[] }
+  | {
+      type: 'reorder';
+      worktreeId: string;
+      sessionId: string;
+      beforeSessionId: string | null;
+      openSessionIds: readonly string[];
+    }
   | {
       type: 'replace';
       worktreeId: string;
@@ -110,19 +119,74 @@ export function getClosedWorktreeChatTabsStorageKey(
   return `${CLOSED_WORKTREE_CHAT_TABS_STORAGE_KEY_PREFIX}:user:${encodeURIComponent(userId)}:${scope}`;
 }
 
-export function parseWorktreeChatTabs(rawValue: string | null): WorktreeChatTabsState {
-  const emptyState: WorktreeChatTabsState = { closedSessionIds: [], sessionOrderByWorktree: {} };
-  if (!rawValue) return emptyState;
+export function legacyWorkspaceTabImportBatches(rawValue: string): WorktreeChatTabsState[] {
+  const tabs = parseLegacyWorkspaceTabImport(rawValue);
+  if (!tabs) return [];
+  const closedSessionIds = tabs.closedSessionIds;
+  const orderEntries = tabs.sessionOrderByWorktree.filter(
+    ([, sessionIds]) => sessionIds.length > 0
+  );
+  if (closedSessionIds.length === 0 && orderEntries.length === 0) return [];
 
-  try {
-    const parsed: unknown = JSON.parse(rawValue);
-    const result = worktreeChatTabsSchema.safeParse(
-      Array.isArray(parsed) ? { closedSessionIds: parsed, sessionOrderByWorktree: {} } : parsed
-    );
-    return result.success ? result.data : emptyState;
-  } catch {
-    return emptyState;
+  const totalOrderIds = orderEntries.reduce((count, [, ids]) => count + ids.length, 0);
+  if (
+    closedSessionIds.length <= workspaceTabImportLimits.maxClosedSessionIds &&
+    orderEntries.length <= workspaceTabImportLimits.maxWorktrees &&
+    totalOrderIds <= workspaceTabImportLimits.maxTotalOrderSessionIds &&
+    orderEntries.every(
+      ([, ids]) => ids.length <= workspaceTabImportLimits.maxOrderSessionIdsPerWorktree
+    )
+  ) {
+    return [{ closedSessionIds, sessionOrderByWorktree: Object.fromEntries(orderEntries) }];
   }
+
+  const batches: WorktreeChatTabsState[] = [];
+  // Import closed IDs newest-first by chunk so server reverse+append preserves exact order.
+  for (
+    let end = closedSessionIds.length;
+    end > 0;
+    end -= workspaceTabImportLimits.maxClosedSessionIds
+  ) {
+    batches.push({
+      closedSessionIds: closedSessionIds.slice(
+        Math.max(0, end - workspaceTabImportLimits.maxClosedSessionIds),
+        end
+      ),
+      sessionOrderByWorktree: {},
+    });
+  }
+
+  let currentOrders: Record<string, string[]> = {};
+  let currentWorktreeCount = 0;
+  let currentOrderCount = 0;
+  const flushOrders = () => {
+    if (currentWorktreeCount === 0) return;
+    batches.push({ closedSessionIds: [], sessionOrderByWorktree: currentOrders });
+    currentOrders = {};
+    currentWorktreeCount = 0;
+    currentOrderCount = 0;
+  };
+  for (const [worktreeId, sessionIds] of orderEntries) {
+    let offset = 0;
+    while (offset < sessionIds.length) {
+      const remainingTotal = workspaceTabImportLimits.maxTotalOrderSessionIds - currentOrderCount;
+      if (currentWorktreeCount >= workspaceTabImportLimits.maxWorktrees || remainingTotal === 0) {
+        flushOrders();
+      }
+      const capacity = Math.min(
+        workspaceTabImportLimits.maxOrderSessionIdsPerWorktree,
+        workspaceTabImportLimits.maxTotalOrderSessionIds - currentOrderCount
+      );
+      const slice = sessionIds.slice(offset, offset + capacity);
+      currentOrders[worktreeId] = slice;
+      currentWorktreeCount += 1;
+      currentOrderCount += slice.length;
+      offset += slice.length;
+      if (offset < sessionIds.length) flushOrders();
+    }
+  }
+  flushOrders();
+  return batches;
 }
 
 export function reduceWorktreeChatTabs(
@@ -150,6 +214,21 @@ export function reduceWorktreeChatTabs(
       return {
         closedSessionIds: state.closedSessionIds.filter(sessionId => !deletedIds.has(sessionId)),
         sessionOrderByWorktree,
+      };
+    }
+    case 'reorder': {
+      if (action.beforeSessionId === action.sessionId) return state;
+      const order = getOpenWorktreeChatSessionIds(
+        action.openSessionIds,
+        state.closedSessionIds,
+        state.sessionOrderByWorktree[action.worktreeId]
+      ).filter(id => id !== action.sessionId);
+      const beforeIndex =
+        action.beforeSessionId === null ? -1 : order.indexOf(action.beforeSessionId);
+      order.splice(beforeIndex === -1 ? order.length : beforeIndex, 0, action.sessionId);
+      return {
+        ...state,
+        sessionOrderByWorktree: { ...state.sessionOrderByWorktree, [action.worktreeId]: order },
       };
     }
     case 'replace': {
@@ -193,6 +272,35 @@ export function reduceWorktreeChatTabs(
   }
 }
 
+type WorkspaceChatTab = {
+  sessionId: string;
+  createdAt: string;
+  lastActivityAt: string | null;
+};
+
+export type WorkspaceChatTabSummary = {
+  worktreeId: string;
+  openChats?: readonly WorkspaceChatTab[];
+  closedChats?: readonly WorkspaceChatTab[];
+  latestOpenSessionId: string | null;
+};
+
+export function workspaceChatTabsState(
+  workspaces: readonly WorkspaceChatTabSummary[]
+): WorktreeChatTabsState {
+  return {
+    closedSessionIds: workspaces.flatMap(workspace =>
+      [...(workspace.closedChats ?? [])].reverse().map(chat => chat.sessionId)
+    ),
+    sessionOrderByWorktree: Object.fromEntries(
+      workspaces.map(workspace => [
+        workspace.worktreeId,
+        (workspace.openChats ?? []).map(chat => chat.sessionId),
+      ])
+    ),
+  };
+}
+
 export function getOpenWorktreeChatSessionIds(
   sessionIds: readonly string[],
   closedSessionIds: readonly string[],
@@ -210,7 +318,7 @@ export function getClosedWorktreeChatSessionIds(
   closedSessionIds: readonly string[]
 ): string[] {
   const knownIds = new Set(sessionIds);
-  return closedSessionIds.toReversed().filter(sessionId => knownIds.has(sessionId));
+  return [...closedSessionIds].reverse().filter(sessionId => knownIds.has(sessionId));
 }
 
 export function getLatestOpenChatSessionId(
@@ -274,6 +382,18 @@ export function getActiveChatSessionId(
   currentSessionId: string | null
 ): string | null {
   return pending ? pending.target : currentSessionId;
+}
+
+export function visibleChatTabIds(
+  openIds: readonly string[],
+  activeId: string | null,
+  limit = OPEN_CHAT_TAB_PAGE_SIZE
+): string[] {
+  const visible = openIds.slice(0, limit);
+  if (visible.length > 0 && activeId && !visible.includes(activeId) && openIds.includes(activeId)) {
+    visible[visible.length - 1] = activeId;
+  }
+  return visible;
 }
 
 export function getNextOpenChatSessionId(

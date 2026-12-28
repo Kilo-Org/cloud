@@ -1,3 +1,4 @@
+import { THEME_PREFERENCES, type ThemePreference } from '@/lib/theme-preferences';
 import { defineSetting, type SettingsSearchSource } from '@/lib/settings-search/definitions';
 
 /**
@@ -26,12 +27,11 @@ const PREFERENCES_HUB_TOP_SETTINGS = {
   appearance: defineSetting('appearance', 'preferences.appearance', 'appearance'),
 } as const;
 
-/** The three names the Appearance segmented control shows, in screen order. */
 const APPEARANCE_OPTION_SETTINGS = {
-  appearanceSystem: defineSetting('appearance.system', 'preferences.appearanceSystem'),
-  appearanceLight: defineSetting('appearance.light', 'preferences.appearanceLight'),
-  appearanceDark: defineSetting('appearance.dark', 'preferences.appearanceDark'),
-} as const;
+  system: defineSetting('appearance.system', 'preferences.appearanceSystem'),
+  light: defineSetting('appearance.light', 'preferences.appearanceLight'),
+  dark: defineSetting('appearance.dark', 'preferences.appearanceDark'),
+} satisfies Record<ThemePreference, ReturnType<typeof defineSetting>>;
 
 /** Every row below the Appearance section. */
 const PREFERENCES_HUB_REST_SETTINGS = {
@@ -52,7 +52,9 @@ const PREFERENCES_HUB_REST_SETTINGS = {
  */
 const PREFERENCES_HUB_SETTINGS = {
   ...PREFERENCES_HUB_TOP_SETTINGS,
-  ...APPEARANCE_OPTION_SETTINGS,
+  appearanceSystem: APPEARANCE_OPTION_SETTINGS.system,
+  appearanceLight: APPEARANCE_OPTION_SETTINGS.light,
+  appearanceDark: APPEARANCE_OPTION_SETTINGS.dark,
   ...PREFERENCES_HUB_REST_SETTINGS,
 } as const;
 
@@ -99,6 +101,10 @@ const ACCOUNT_SETTINGS = {
   language: defineSetting('account.language', 'common.language', 'language'),
   trustedHosts: defineSetting('account.trusted-hosts', 'trustedHosts.title'),
   passkeys: defineSetting('account.passkeys', 'profile.passkeysTitle'),
+  personalAccessTokens: defineSetting(
+    'account.personal-access-tokens',
+    'profile.personalAccessTokens.title'
+  ),
   providerKeys: defineSetting('account.provider-keys', 'profile.providerKeys.title'),
   dataExport: defineSetting('account.data-export', 'profile.dataExport.title'),
   blockedPeople: defineSetting('account.blocked-people', 'profile.blockedPeople.title'),
@@ -123,7 +129,7 @@ const PREFERENCES_HUB_TOP_SOURCE: SettingsSearchSource = {
 const APPEARANCE_OPTIONS_SOURCE: SettingsSearchSource = {
   context: ['common.preferences', 'preferences.appearance'],
   path: '/(app)/(tabs)/(3_profile)/preferences',
-  settings: Object.values(APPEARANCE_OPTION_SETTINGS),
+  settings: THEME_PREFERENCES.map(preference => APPEARANCE_OPTION_SETTINGS[preference]),
 };
 
 const PREFERENCES_HUB_REST_SOURCE: SettingsSearchSource = {
@@ -168,6 +174,7 @@ export const PREFERENCE_SETTINGS_SOURCES: readonly SettingsSearchSource[] = [
 
 export {
   ACCOUNT_SETTINGS,
+  APPEARANCE_OPTION_SETTINGS,
   GENERAL_SETTINGS,
   PREFERENCES_HUB_SETTINGS,
   TOOL_SUMMARY_TRANSLATION_SETTINGS,

@@ -16,6 +16,13 @@ import { useQuery, useQueryClient, useMutation } from '@tanstack/react-query';
 import { OrganizationCombobox } from './OrganizationCombobox';
 import { ProjectCombobox, FilePathCombobox, BranchCombobox } from './CodeIndexingCombobox';
 
+const PAGE_SIZE = 50;
+
+type DebugCursor = {
+  created_at: string;
+  id: number;
+};
+
 export function AIAttributionDebug() {
   const trpc = useTRPC();
   const confirm = useConfirm();
@@ -23,6 +30,8 @@ export function AIAttributionDebug() {
   const [projectId, setProjectId] = useState('');
   const [filePath, setFilePath] = useState('');
   const [branch, setBranch] = useState('');
+  const [cursor, setCursor] = useState<DebugCursor | null>(null);
+  const [cursorHistory, setCursorHistory] = useState<Array<DebugCursor | null>>([]);
 
   const queryClient = useQueryClient();
 
@@ -31,6 +40,8 @@ export function AIAttributionDebug() {
     project_id: projectId,
     file_path: filePath,
     branch: branch || undefined,
+    limit: PAGE_SIZE,
+    cursor: cursor ?? undefined,
   });
 
   const { data, isLoading, error } = useQuery({
@@ -41,7 +52,11 @@ export function AIAttributionDebug() {
   const deleteAttributionMutation = useMutation(
     trpc.admin.aiAttribution.deleteAttribution.mutationOptions({
       onSuccess: () => {
-        void queryClient.invalidateQueries({ queryKey: queryOptions.queryKey });
+        // Pagination puts every cursor page under its own cache entry, so
+        // invalidate the whole procedure rather than only the current page.
+        void queryClient.invalidateQueries({
+          queryKey: trpc.admin.aiAttribution.getDebugData.pathKey(),
+        });
       },
     })
   );
@@ -67,25 +82,47 @@ export function AIAttributionDebug() {
   const debugData = data?.success ? data.data : null;
   const errorMessage = error?.message ?? (data && !data.success ? data.error : null);
 
+  const resetPagination = () => {
+    setCursor(null);
+    setCursorHistory([]);
+  };
+
+  const handleNextPage = () => {
+    if (!debugData?.nextCursor) return;
+    setCursorHistory(history => [...history, cursor]);
+    setCursor(debugData.nextCursor);
+  };
+
+  const handlePreviousPage = () => {
+    if (cursorHistory.length === 0) return;
+    const previous = cursorHistory[cursorHistory.length - 1] ?? null;
+    setCursorHistory(history => history.slice(0, -1));
+    setCursor(previous);
+  };
+
   const handleOrganizationChange = (value: string) => {
     setOrganizationId(value);
     setProjectId('');
     setFilePath('');
     setBranch('');
+    resetPagination();
   };
 
   const handleProjectChange = (value: string) => {
     setProjectId(value);
     setFilePath('');
     setBranch('');
+    resetPagination();
   };
 
   const handleFilePathChange = (value: string) => {
     setFilePath(value);
+    resetPagination();
   };
 
   const handleBranchChange = (value: string) => {
     setBranch(value);
+    resetPagination();
   };
 
   const getStatusIcon = (status: string) => {
@@ -350,15 +387,13 @@ export function AIAttributionDebug() {
                           <div className="space-y-2">
                             <div className="flex items-center gap-2 text-green-400">
                               <Plus className="h-4 w-4" />
-                              <span className="font-medium">
-                                Lines Added ({attr.lines_added.length})
-                              </span>
+                              <LineCountLabel
+                                label="Lines Added"
+                                shown={attr.lines_added.length}
+                                total={attr.lines_added_count}
+                              />
                             </div>
-                            {attr.lines_added.length === 0 ? (
-                              <div className="text-muted-foreground pl-6 text-sm">
-                                No lines added
-                              </div>
-                            ) : (
+                            {attr.lines_added.length > 0 ? (
                               <div className="max-h-48 overflow-y-auto rounded-lg border bg-black/20 p-2">
                                 {attr.lines_added.map(line => (
                                   <div
@@ -372,6 +407,17 @@ export function AIAttributionDebug() {
                                   </div>
                                 ))}
                               </div>
+                            ) : (attr.lines_added_count ?? 0) === 0 ? (
+                              <div className="text-muted-foreground pl-6 text-sm">
+                                No lines added
+                              </div>
+                            ) : null}
+                            {attr.lines_added.length <
+                              (attr.lines_added_count ?? attr.lines_added.length) && (
+                              <div className="text-muted-foreground pl-6 text-sm">
+                                Showing the first {attr.lines_added.length} of{' '}
+                                {attr.lines_added_count} lines added.
+                              </div>
                             )}
                           </div>
 
@@ -379,15 +425,13 @@ export function AIAttributionDebug() {
                           <div className="space-y-2">
                             <div className="flex items-center gap-2 text-red-400">
                               <Minus className="h-4 w-4" />
-                              <span className="font-medium">
-                                Lines Removed ({attr.lines_removed.length})
-                              </span>
+                              <LineCountLabel
+                                label="Lines Removed"
+                                shown={attr.lines_removed.length}
+                                total={attr.lines_removed_count}
+                              />
                             </div>
-                            {attr.lines_removed.length === 0 ? (
-                              <div className="text-muted-foreground pl-6 text-sm">
-                                No lines removed
-                              </div>
-                            ) : (
+                            {attr.lines_removed.length > 0 ? (
                               <div className="max-h-48 overflow-y-auto rounded-lg border bg-black/20 p-2">
                                 {attr.lines_removed.map(line => (
                                   <div
@@ -401,6 +445,17 @@ export function AIAttributionDebug() {
                                   </div>
                                 ))}
                               </div>
+                            ) : (attr.lines_removed_count ?? 0) === 0 ? (
+                              <div className="text-muted-foreground pl-6 text-sm">
+                                No lines removed
+                              </div>
+                            ) : null}
+                            {attr.lines_removed.length <
+                              (attr.lines_removed_count ?? attr.lines_removed.length) && (
+                              <div className="text-muted-foreground pl-6 text-sm">
+                                Showing the first {attr.lines_removed.length} of{' '}
+                                {attr.lines_removed_count} lines removed.
+                              </div>
                             )}
                           </div>
                         </div>
@@ -409,11 +464,44 @@ export function AIAttributionDebug() {
                   ))}
                 </Accordion>
               )}
+              {(cursorHistory.length > 0 || debugData.nextCursor) && (
+                <div className="mt-4 flex items-center justify-between">
+                  {cursorHistory.length > 0 ? (
+                    <Button variant="outline" size="sm" onClick={handlePreviousPage}>
+                      Previous page
+                    </Button>
+                  ) : (
+                    <span />
+                  )}
+                  {debugData.nextCursor ? (
+                    <Button variant="outline" size="sm" onClick={handleNextPage}>
+                      Next page
+                    </Button>
+                  ) : null}
+                </div>
+              )}
             </CardContent>
           </Card>
         </>
       )}
+      {!debugData && cursorHistory.length > 0 && (
+        <Card>
+          <CardContent className="pt-6">
+            <Button variant="outline" size="sm" onClick={handlePreviousPage}>
+              Previous page
+            </Button>
+          </CardContent>
+        </Card>
+      )}
     </div>
+  );
+}
+
+function LineCountLabel({ label, shown, total }: { label: string; shown: number; total?: number }) {
+  return (
+    <span className="font-medium">
+      {label} ({total ?? shown})
+    </span>
   );
 }
 

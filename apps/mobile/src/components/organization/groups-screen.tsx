@@ -1,4 +1,7 @@
-import { canManageOrganization } from '@kilocode/app-shared/organizations';
+import {
+  canManageOrganization,
+  isOrganizationGroupsEnabled,
+} from '@kilocode/app-shared/organizations';
 import { useRouter } from 'expo-router';
 import { type ReactNode } from 'react';
 import { useTranslation } from 'react-i18next';
@@ -49,7 +52,7 @@ export function OrganizationGroupsScreen() {
   const { t, i18n } = useTranslation();
   const colors = useThemeColors();
   const { organizationId, role, org, isResolving } = useOrgBoundary();
-  const enterprise = org?.plan === 'enterprise';
+  const enterprise = isOrganizationGroupsEnabled(org?.plan);
   const groupsQuery = useOrgGroups(organizationId, enterprise);
   const canManage = canManageOrganization(role);
 

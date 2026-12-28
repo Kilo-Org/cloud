@@ -1,7 +1,6 @@
+/* eslint-disable max-lines -- one wire module: authorize, mint, profile and revoke share its claim checks */
 import {
   FirstPartyRefreshTokenSchema,
-  KILO_API_AUDIENCE,
-  KILO_API_PROFILE_READ_SCOPE,
   KILO_EXTENSION_CALLBACK_PATH,
   KILO_EXTENSION_CLIENT_ID,
   OAuthErrorSchema,
@@ -9,11 +8,18 @@ import {
   UTS_AUTHORIZE_PATH,
   UTS_REVOKE_PATH,
   UTS_TOKEN_PATH,
-  UtsAccessTokenClaimsSchema,
+  UtsClientAccessTokenClaimsSchema,
+  audienceOfScope,
   decodeBase64Url,
   encodeBase64Url,
 } from '@kilocode/uts-contracts';
 import { z } from 'zod';
+import type { ExtensionUtsScope } from './uts-scopes';
+import {
+  EXTENSION_ORG_AGENT_SCOPES,
+  EXTENSION_UTS_SCOPE_LIST,
+  isExtensionUtsScope,
+} from './uts-scopes';
 import type { UtsTarget } from './uts-target';
 import { acceptsCallback } from './uts-target';
 
@@ -22,14 +28,24 @@ const nonce = () => encodeBase64Url(crypto.getRandomValues(new Uint8Array(32)));
 const digest = async (text: string) =>
   encodeBase64Url(new Uint8Array(await crypto.subtle.digest('SHA-256', encoder.encode(text))));
 const encodeJson = (data: unknown) => encodeBase64Url(encoder.encode(JSON.stringify(data)));
-const publicJwkSchema = z.object({
-  crv: z.literal('P-256'),
-  kty: z.literal('EC'),
-  // eslint-disable-next-line id-length -- RFC 7518 JWK member.
-  x: z.base64url().length(43),
-  // eslint-disable-next-line id-length -- RFC 7518 JWK member.
-  y: z.base64url().length(43),
-});
+const publicJwkSchema = z.discriminatedUnion('crv', [
+  z.object({
+    crv: z.literal('P-384'),
+    kty: z.literal('EC'),
+    // eslint-disable-next-line id-length -- RFC 7518 JWK member.
+    x: z.base64url().length(64),
+    // eslint-disable-next-line id-length -- RFC 7518 JWK member.
+    y: z.base64url().length(64),
+  }),
+  z.object({
+    crv: z.literal('P-256'),
+    kty: z.literal('EC'),
+    // eslint-disable-next-line id-length -- RFC 7518 JWK member.
+    x: z.base64url().length(43),
+    // eslint-disable-next-line id-length -- RFC 7518 JWK member.
+    y: z.base64url().length(43),
+  }),
+]);
 const callbackSchema = z.union([
   z.strictObject({ code: z.base64url().length(43), iss: z.string(), state: z.string() }),
   OAuthErrorSchema.extend({ iss: z.string(), state: z.string() }),
@@ -52,6 +68,13 @@ export interface AccountIdentity {
 }
 export type DeviceKeys = CryptoKeyPair;
 
+/** One minted access token and the instant it expires. */
+export interface AccessToken {
+  readonly expiresAt: number;
+  readonly token: string;
+  readonly tokenType?: 'Bearer' | 'DPoP';
+}
+
 type GrantRequest =
   | { grant_type: 'authorization_code'; code: string; code_verifier: string; redirect_uri: string }
   | { grant_type: 'refresh_token'; refresh_token: string };
@@ -64,7 +87,7 @@ interface IdentityApi {
 }
 
 export function generateDeviceKey(): Promise<DeviceKeys> {
-  return crypto.subtle.generateKey({ name: 'ECDSA', namedCurve: 'P-256' }, false, [
+  return crypto.subtle.generateKey({ name: 'ECDSA', namedCurve: 'P-384' }, false, [
     'sign',
     'verify',
   ]);
@@ -72,6 +95,20 @@ export function generateDeviceKey(): Promise<DeviceKeys> {
 
 async function publicJwk(keys: DeviceKeys) {
   return publicJwkSchema.parse(await crypto.subtle.exportKey('jwk', keys.publicKey));
+}
+
+/**
+ * The origins the requested scopes belong to. UTS refuses a request that names a resource no
+ * requested scope belongs to, so this is derived from the scopes every time, never fixed.
+ */
+export function targetResources(
+  target: UtsTarget,
+  scopes: readonly ExtensionUtsScope[]
+): readonly string[] {
+  const origins = scopes.map(scope =>
+    audienceOfScope(scope) === 'kilo-gateway' ? target.gatewayResource : target.resource
+  );
+  return [...new Set(origins)];
 }
 
 // eslint-disable-next-line max-params -- the target, callback, redirect prefix and state are separate boundary inputs
@@ -102,12 +139,14 @@ export function authorizationCode(
   return result.data.code;
 }
 
-// eslint-disable-next-line max-params -- the target, browser identity, device key and abort signal are separate boundary inputs
+// eslint-disable-next-line max-params -- the target, browser identity, device key, organization, abort signal and login hint are separate boundary inputs
 export async function authorize(
   target: UtsTarget,
   identity: IdentityApi,
   keys: DeviceKeys,
-  signal: AbortSignal
+  signal: AbortSignal,
+  organizationId?: string,
+  loginHint?: string
 ) {
   const redirect = identity.getRedirectURL(KILO_EXTENSION_CALLBACK_PATH);
   if (!acceptsCallback(target, redirect)) {
@@ -115,6 +154,8 @@ export async function authorize(
   }
   const state = nonce();
   const verifier = nonce();
+  const scopes: readonly ExtensionUtsScope[] =
+    organizationId === undefined ? EXTENSION_UTS_SCOPE_LIST : EXTENSION_ORG_AGENT_SCOPES;
   // RFC 7638: the schema emits these public members in lexicographic order.
   const jwk = await publicJwk(keys);
   const url = new URL(`${target.issuer}${UTS_AUTHORIZE_PATH}`);
@@ -124,11 +165,18 @@ export async function authorize(
     code_challenge_method: 'S256',
     dpop_jkt: await digest(JSON.stringify(jwk)),
     redirect_uri: redirect,
-    resource: target.resource,
     response_type: 'code',
-    scope: KILO_API_PROFILE_READ_SCOPE,
+    scope: scopes.join(' '),
     state,
+    ...(organizationId === undefined ? {} : { org: organizationId }),
   }).toString();
+  for (const resource of targetResources(target, scopes)) {
+    url.searchParams.append('resource', resource);
+  }
+  const hint = loginHint?.trim();
+  if (hint !== undefined && hint !== '') {
+    url.searchParams.set('login_hint', hint);
+  }
   signal.throwIfAborted();
   const callback = await identity
     .launchWebAuthFlow({ interactive: true, url: url.href })
@@ -145,32 +193,59 @@ export async function authorize(
   };
 }
 
-async function tokenProof(target: UtsTarget, keys: DeviceKeys): Promise<string> {
-  const header = encodeJson({ alg: 'ES256', jwk: await publicJwk(keys), typ: 'dpop+jwt' });
+async function dpopProof(
+  keys: DeviceKeys,
+  {
+    ath,
+    htm,
+    htu,
+    serverNonce,
+  }: { ath?: string; htm: 'GET' | 'POST'; htu: string; serverNonce?: string }
+): Promise<string> {
+  const jwk = await publicJwk(keys);
+  const alg = jwk.crv === 'P-384' ? 'ES384' : 'ES256';
+  const hash = jwk.crv === 'P-384' ? 'SHA-384' : 'SHA-256';
+  const header = encodeJson({ alg, jwk, typ: 'dpop+jwt' });
   const claims = encodeJson({
-    htm: 'POST',
-    htu: `${target.issuer}${UTS_TOKEN_PATH}`,
+    ...(ath === undefined ? {} : { ath }),
+    htm,
+    htu,
     iat: Math.floor(Date.now() / 1000),
     jti: nonce(),
+    ...(serverNonce === undefined ? {} : { nonce: serverNonce }),
   });
   const payload = `${header}.${claims}`;
   const signature = await crypto.subtle.sign(
-    { hash: 'SHA-256', name: 'ECDSA' },
+    { hash, name: 'ECDSA' },
     keys.privateKey,
     encoder.encode(payload)
   );
   return `${payload}.${encodeBase64Url(new Uint8Array(signature))}`;
 }
 
-// eslint-disable-next-line max-params -- the target, path, form fields and optional proof header are separate boundary inputs
+function tokenProof(target: UtsTarget, keys: DeviceKeys, serverNonce?: string): Promise<string> {
+  return dpopProof(keys, {
+    htm: 'POST',
+    htu: `${target.issuer}${UTS_TOKEN_PATH}`,
+    ...(serverNonce === undefined ? {} : { serverNonce }),
+  });
+}
+
 function post(
   target: UtsTarget,
   path: string,
-  fields: Record<string, string>,
-  headers?: HeadersInit
+  {
+    fields,
+    headers,
+    scopes,
+  }: { fields: Record<string, string>; headers?: HeadersInit; scopes: readonly ExtensionUtsScope[] }
 ): Promise<Response> {
+  const body = new URLSearchParams({ ...fields, client_id: KILO_EXTENSION_CLIENT_ID });
+  for (const resource of targetResources(target, scopes)) {
+    body.append('resource', resource);
+  }
   return fetch(`${target.issuer}${path}`, {
-    body: new URLSearchParams({ ...fields, client_id: KILO_EXTENSION_CLIENT_ID }),
+    body,
     cache: 'no-store',
     credentials: 'omit',
     ...(headers === undefined ? {} : { headers }),
@@ -180,25 +255,38 @@ function post(
   });
 }
 
-function accountOf(
+function parseTokenClaims(encoded: string) {
+  try {
+    const payload: unknown = JSON.parse(new TextDecoder().decode(decodeBase64Url(encoded)));
+    return UtsClientAccessTokenClaimsSchema.safeParse(payload);
+  } catch {
+    throw new UtsAuthError('issuer');
+  }
+}
+
+// eslint-disable-next-line max-params -- the token, its scope and the organization it must name are separate inputs
+function claimsOf(
   target: UtsTarget,
-  accessToken: string
+  accessToken: string,
+  scope: ExtensionUtsScope,
+  organizationId?: string
 ): AccountIdentity & { expiresAt: number } {
   // The token comes directly from the pinned issuer. The API receiver checks its signature.
   const [, encoded] = accessToken.split('.');
   if (encoded === undefined) {
     throw new UtsAuthError('issuer');
   }
-  const payload: unknown = JSON.parse(new TextDecoder().decode(decodeBase64Url(encoded)));
-  const claims = UtsAccessTokenClaimsSchema.safeParse(payload);
+  const claims = parseTokenClaims(encoded);
   if (
     !claims.success ||
     claims.data.iss !== target.issuer ||
     claims.data.env !== target.environment ||
     claims.data.client_id !== KILO_EXTENSION_CLIENT_ID ||
-    claims.data.aud !== KILO_API_AUDIENCE ||
-    claims.data.scope !== KILO_API_PROFILE_READ_SCOPE ||
-    claims.data.org !== undefined ||
+    claims.data.aud !== audienceOfScope(scope) ||
+    claims.data.scope !== scope ||
+    (organizationId === undefined
+      ? claims.data.org !== undefined
+      : claims.data.org !== organizationId) ||
     claims.data.act !== undefined ||
     claims.data.req !== undefined ||
     claims.data.bot_user !== undefined ||
@@ -210,20 +298,80 @@ function accountOf(
   return { expiresAt: claims.data.exp * 1000, grantId: claims.data.sid, subject: claims.data.sub };
 }
 
-export async function mintProfileToken(target: UtsTarget, keys: DeviceKeys, fields: GrantRequest) {
-  const response = await post(
-    target,
-    UTS_TOKEN_PATH,
-    { ...fields, resource: target.resource, scope: KILO_API_PROFILE_READ_SCOPE },
-    { DPoP: await tokenProof(target, keys) }
-  );
-  const body: unknown = await response.json().catch(() => null);
+/** RFC 9449 section 8: the latest `DPoP-Nonce` each issuer's token endpoint answered with. */
+const serverNonces = new Map<string, string>();
+
+/**
+ * One `/token` POST whose proof carries the issuer's latest server nonce. A `use_dpop_nonce`
+ * refusal that names a fresh nonce is sent once more with it, never again.
+ */
+async function postToken(
+  target: UtsTarget,
+  keys: DeviceKeys,
+  request: { fields: Record<string, string>; scopes: readonly ExtensionUtsScope[] }
+): Promise<{ body: unknown; response: Response }> {
+  const send = async (serverNonce: string | undefined) => {
+    const response = await post(target, UTS_TOKEN_PATH, {
+      ...request,
+      headers: { DPoP: await tokenProof(target, keys, serverNonce) },
+    });
+    const fresh = response.headers.get('DPoP-Nonce') ?? '';
+    if (fresh !== '') {
+      serverNonces.set(target.issuer, fresh);
+    }
+    const body: unknown = await response.json().catch(() => null);
+    return { body, fresh, response };
+  };
+  const first = await send(serverNonces.get(target.issuer));
+  if (
+    first.response.status !== 400 ||
+    first.fresh === '' ||
+    OAuthErrorSchema.safeParse(first.body).data?.error !== 'use_dpop_nonce'
+  ) {
+    return first;
+  }
+  return send(first.fresh);
+}
+
+export interface MintedTokens {
+  readonly account: AccountIdentity & { expiresAt: number };
+  readonly refreshToken: string | undefined;
+  readonly tokens: ReadonlyMap<ExtensionUtsScope, AccessToken>;
+}
+
+/**
+ * One token request: the exchange returns the grant's refresh credential, a refresh narrows the
+ * granted scopes to the one the caller needs. Response checks hold for both: exactly the asked
+ * scopes, each on its own audience, and no foreign claim.
+ */
+export async function mintTokens(
+  target: UtsTarget,
+  keys: DeviceKeys,
+  {
+    fields,
+    organizationId,
+    scopes,
+  }: {
+    fields: GrantRequest;
+    organizationId?: string;
+    scopes: readonly ExtensionUtsScope[];
+  }
+): Promise<MintedTokens> {
+  const { body, response } = await postToken(target, keys, {
+    fields: { ...fields, scope: scopes.join(' ') },
+    scopes,
+  });
   if (!response.ok) {
     const refusal = OAuthErrorSchema.safeParse(body);
+    /*
+     * A refresh refused for its scopes names an older, narrower opt-in grant: it cannot reach the
+     * product scopes this build needs, so it must be authorized again rather than failing in the
+     * mounted panel with `invalid_scope`.
+     */
     throw new UtsAuthError(
       fields.grant_type === 'refresh_token' &&
         refusal.success &&
-        refusal.data.error === 'invalid_grant'
+        (refusal.data.error === 'invalid_grant' || refusal.data.error === 'invalid_scope')
         ? 'expired'
         : 'issuer'
     );
@@ -232,7 +380,7 @@ export async function mintProfileToken(target: UtsTarget, keys: DeviceKeys, fiel
   if (!result.success) {
     throw new UtsAuthError('issuer');
   }
-  const { access_token, issued_tokens, refresh_token } = result.data;
+  const { issued_tokens, refresh_token } = result.data;
   const refreshToken =
     refresh_token === undefined
       ? undefined
@@ -240,17 +388,35 @@ export async function mintProfileToken(target: UtsTarget, keys: DeviceKeys, fiel
   if (refresh_token !== undefined && refreshToken === undefined) {
     throw new UtsAuthError('issuer');
   }
+  const tokens = new Map<ExtensionUtsScope, AccessToken>();
+  let account: MintedTokens['account'] | undefined = undefined;
   try {
     if (
-      issued_tokens.length !== 1 ||
-      issued_tokens[0]?.audience !== KILO_API_AUDIENCE ||
-      result.data.scope !== KILO_API_PROFILE_READ_SCOPE ||
-      (fields.grant_type === 'authorization_code') !== (refreshToken !== undefined)
+      issued_tokens.length !== scopes.length ||
+      (fields.grant_type === 'authorization_code' && refreshToken === undefined)
     ) {
       throw new UtsAuthError('issuer');
     }
-    const { expiresAt, ...account } = accountOf(target, access_token);
-    return { accessToken: access_token, account, expiresAt, refreshToken };
+    for (const issued of issued_tokens) {
+      if (!isExtensionUtsScope(issued.scope) || !scopes.includes(issued.scope)) {
+        throw new UtsAuthError('issuer');
+      }
+      if (issued.audience !== audienceOfScope(issued.scope) || tokens.has(issued.scope)) {
+        throw new UtsAuthError('issuer');
+      }
+      const claims = claimsOf(target, issued.access_token, issued.scope, organizationId);
+      tokens.set(issued.scope, {
+        expiresAt: claims.expiresAt,
+        token: issued.access_token,
+        tokenType: issued.token_type,
+      });
+      // The grant is the same on every token; the profile scope only adds the account's email read.
+      account ??= claims;
+    }
+    if (account === undefined) {
+      throw new UtsAuthError('issuer');
+    }
+    return { account, refreshToken, tokens };
   } catch (error) {
     if (fields.grant_type === 'authorization_code' && refreshToken !== undefined) {
       await revokeGrant(target, refreshToken);
@@ -259,24 +425,28 @@ export async function mintProfileToken(target: UtsTarget, keys: DeviceKeys, fiel
   }
 }
 
+/** RFC 9449 section 9: the latest `DPoP-Nonce` each resource server answered with. */
+const resourceNonces = new Map<string, string>();
+
 const profileSchema = z.object({ user: z.object({ email: z.email(), id: z.string() }) });
 
-export async function readProfile(
-  target: UtsTarget,
-  token: string,
-  account: AccountIdentity
-): Promise<string> {
-  const response = await fetch(`${target.resource}/api/profile`, {
-    cache: 'no-store',
-    credentials: 'omit',
-    headers: { Authorization: `Bearer ${token}` },
-    redirect: 'error',
-    signal: AbortSignal.timeout(15_000),
-  });
+function dpopNonceChallenge(response: Response): string | undefined {
+  if (response.status !== 401) {
+    return undefined;
+  }
+  const challenge = response.headers.get('WWW-Authenticate') ?? '';
+  if (!/(?:^|[\s,])error\s*=\s*"?use_dpop_nonce"?(?:[\s,]|$)/u.test(challenge)) {
+    return undefined;
+  }
+  const fresh = response.headers.get('DPoP-Nonce') ?? '';
+  return fresh === '' ? undefined : fresh;
+}
+
+async function profileEmail(response: Response, account: AccountIdentity): Promise<string> {
   if (!response.ok) {
     throw new UtsAuthError('profile');
   }
-  const body: unknown = await response.json();
+  const body: unknown = await response.json().catch(() => null);
   const result = profileSchema.safeParse(body);
   if (!result.success || result.data.user.id !== account.subject) {
     throw new UtsAuthError('profile');
@@ -284,10 +454,60 @@ export async function readProfile(
   return result.data.user.email;
 }
 
+// eslint-disable-next-line max-params -- the target, token, account and optional DPoP credentials are separate inputs
+export async function readProfile(
+  target: UtsTarget,
+  token: string,
+  account: AccountIdentity,
+  dpop?: { keys: DeviceKeys; tokenType?: 'Bearer' | 'DPoP' | undefined }
+): Promise<string> {
+  const url = `${target.apiBaseUrl}/api/profile`;
+  if (dpop === undefined || dpop.tokenType !== 'DPoP') {
+    const response = await fetch(url, {
+      cache: 'no-store',
+      credentials: 'omit',
+      headers: { Authorization: `Bearer ${token}` },
+      redirect: 'error',
+      signal: AbortSignal.timeout(15_000),
+    });
+    return profileEmail(response, account);
+  }
+  const ath = await digest(token);
+  const send = async (serverNonce?: string) => {
+    const response = await fetch(url, {
+      cache: 'no-store',
+      credentials: 'omit',
+      headers: {
+        Authorization: `DPoP ${token}`,
+        DPoP: await dpopProof(dpop.keys, {
+          ath,
+          htm: 'GET',
+          htu: url,
+          ...(serverNonce === undefined ? {} : { serverNonce }),
+        }),
+      },
+      redirect: 'error',
+      signal: AbortSignal.timeout(15_000),
+    });
+    const latest = response.headers.get('DPoP-Nonce') ?? '';
+    if (latest !== '') {
+      resourceNonces.set(target.apiBaseUrl, latest);
+    }
+    return response;
+  };
+  const first = await send(resourceNonces.get(target.apiBaseUrl));
+  const fresh = dpopNonceChallenge(first);
+  if (fresh !== undefined) {
+    await first.body?.cancel().catch(() => {});
+    return profileEmail(await send(fresh), account);
+  }
+  return profileEmail(first, account);
+}
+
 export async function revokeGrant(target: UtsTarget, refreshToken: string): Promise<void> {
   const response = await post(target, UTS_REVOKE_PATH, {
-    token: refreshToken,
-    token_type_hint: 'refresh_token',
+    fields: { token: refreshToken, token_type_hint: 'refresh_token' },
+    scopes: EXTENSION_UTS_SCOPE_LIST,
   });
   if (response.status !== 200) {
     throw new UtsAuthError('issuer');

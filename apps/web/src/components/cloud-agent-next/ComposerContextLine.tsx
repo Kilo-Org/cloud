@@ -21,6 +21,7 @@ export function ComposerContextLine({
   cloudAgentSessionId,
   organizationId,
   worktreeId,
+  worktreeChangesOpen = false,
 }: {
   userId: string;
   reserve: boolean;
@@ -32,13 +33,14 @@ export function ComposerContextLine({
   cloudAgentSessionId?: string;
   organizationId?: string;
   worktreeId?: string;
+  worktreeChangesOpen?: boolean;
 }) {
   const { saved } = useSavedWorktreeChanges({
     userId,
     cloudAgentSessionId: cloudAgentSessionId ?? '',
     organizationId,
     worktreeId,
-    enabled: Boolean(cloudAgentSessionId),
+    enabled: Boolean(cloudAgentSessionId) && worktreeChangesOpen,
   });
   const repositories = saved.data?.snapshot?.repositories;
   const hasMultipleRepositories = repositories !== undefined && repositories.length > 1;

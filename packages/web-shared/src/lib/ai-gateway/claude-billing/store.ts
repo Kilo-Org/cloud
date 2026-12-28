@@ -1,13 +1,28 @@
 import 'server-only';
-import { and, asc, eq, inArray, isNull, ne, not, notExists, or, sql, type SQL } from 'drizzle-orm';
+import {
+  and,
+  asc,
+  eq,
+  inArray,
+  isNotNull,
+  isNull,
+  ne,
+  not,
+  notExists,
+  or,
+  sql,
+  type SQL,
+} from 'drizzle-orm';
 import { type AnyPgColumn } from 'drizzle-orm/pg-core';
-import { canManageOrganization } from '@kilocode/app-shared/organizations';
+import {
+  canManageOrganization,
+  ORGANIZATION_MANAGE_ROLES,
+  type OrganizationRole,
+} from '@kilocode/app-shared/organizations';
 import {
   byok_api_keys,
   claude_billing_connection_grants,
   claude_billing_connections,
-  organization_memberships,
-  organizations,
   type ClaudeBillingConnectionRow,
 } from '@kilocode/db/schema';
 import { ClaudeBillingConnectionStatus } from '@kilocode/db/schema-types';
@@ -22,6 +37,18 @@ import {
   type ClaudeBillingOwnerColumns,
 } from './owner';
 import { specificRefusalCodesFor } from './refusal';
+import { classifyConnectionConnectorColumns, type ConnectionConnector } from '../connector';
+import {
+  claudeBillingByokEligibilityOwnerKey,
+  invalidateAllClaudeBillingByokEligibility,
+  invalidateClaudeBillingByokEligibility,
+} from './byok-eligibility-cache';
+import {
+  claudeBillingPayerStateOwnerKey,
+  invalidateAllClaudeBillingPayerState,
+  invalidateClaudeBillingPayerState,
+  readClaudeBillingPayerStateCache,
+} from './payer-state-cache';
 
 export type { ClaudeBillingOwner } from './owner';
 
@@ -188,6 +215,8 @@ export async function activateClaudeBillingGrant(
     .update(claude_billing_connection_grants)
     .set({ payer_connection_id: payerConnectionId, created_by: createdBy, removed_at: null })
     .where(claudeBillingGrantOwnerWhere(owner));
+  invalidateClaudeBillingByokEligibility(claudeBillingByokEligibilityOwnerKey(owner));
+  invalidateClaudeBillingPayerState(claudeBillingPayerStateOwnerKey(owner));
 }
 
 /**
@@ -199,6 +228,12 @@ export async function activateClaudeBillingGrant(
 export type ClaudeBillingGrantedConnection = {
   connection: ClaudeBillingConnectionRow;
   grant: ClaudeBillingOwnerColumns & { created_by: string };
+  /**
+   * The connector status projected in the same query for an organization owner.
+   * Personal owners omit it; a connection read without projection also leaves it
+   * undefined so routing can fall back to resolving the connector.
+   */
+  connector?: ConnectionConnector;
 };
 
 /**
@@ -226,50 +261,136 @@ export async function getGrantedClaudeBillingConnection(
   owner: ClaudeBillingOwner,
   fromDb: DrizzleConnection = db
 ): Promise<ClaudeBillingGrantedConnection | null> {
-  const [granted] = await fromDb
-    .select({
-      connection: claude_billing_connections,
-      grantUserId: claude_billing_connection_grants.kilo_user_id,
-      grantOrganizationId: claude_billing_connection_grants.organization_id,
-      grantCreatedBy: claude_billing_connection_grants.created_by,
-    })
-    .from(claude_billing_connection_grants)
-    .innerJoin(
-      claude_billing_connections,
-      eq(claude_billing_connection_grants.payer_connection_id, claude_billing_connections.id)
+  const organizationOwner = owner.kind === 'organization';
+  const connectorColumns = organizationOwner
+    ? sql`,
+        connector_user.id AS connector_id,
+        connector_user.google_user_email AS connector_google_user_email,
+        connector_user.blocked_reason AS connector_blocked_reason`
+    : sql``;
+  const activeGrantConnectorJoin = organizationOwner
+    ? sql`LEFT JOIN kilocode_users AS connector_user
+        ON connector_user.id = claude_billing_connections.created_by`
+    : sql``;
+  const initialConnectionConnectorJoin = organizationOwner
+    ? sql`LEFT JOIN kilocode_users AS connector_user
+        ON connector_user.id = claude_billing_connections.created_by`
+    : sql``;
+  const initialConnectorColumns = organizationOwner
+    ? sql`,
+        initial_connection.connector_id,
+        initial_connection.connector_google_user_email,
+        initial_connection.connector_blocked_reason`
+    : sql``;
+  const result = await fromDb.execute(sql`
+    WITH active_grant AS MATERIALIZED (
+      SELECT
+        claude_billing_connections.id,
+        claude_billing_connections.kilo_user_id,
+        claude_billing_connections.organization_id,
+        claude_billing_connections.user_profile_id,
+        claude_billing_connections.connection_id,
+        claude_billing_connections.status,
+        claude_billing_connections.last_refusal_code,
+        claude_billing_connections.last_refusal_at::text AS last_refusal_at,
+        claude_billing_connections.connected_at::text AS connected_at,
+        claude_billing_connections.created_at::text AS created_at,
+        claude_billing_connections.updated_at::text AS updated_at,
+        claude_billing_connections.created_by,
+        claude_billing_connection_grants.kilo_user_id AS grant_kilo_user_id,
+        claude_billing_connection_grants.organization_id AS grant_organization_id,
+        claude_billing_connection_grants.created_by AS grant_created_by${connectorColumns}
+      FROM claude_billing_connection_grants
+      INNER JOIN claude_billing_connections
+        ON claude_billing_connection_grants.payer_connection_id = claude_billing_connections.id
+      ${activeGrantConnectorJoin}
+      WHERE ${and(
+        claudeBillingGrantOwnerWhere(owner),
+        isNull(claude_billing_connection_grants.removed_at)
+      )}
+      LIMIT 1
+    ),
+    initial_connection AS (
+      SELECT
+        claude_billing_connections.id,
+        claude_billing_connections.kilo_user_id,
+        claude_billing_connections.organization_id,
+        claude_billing_connections.user_profile_id,
+        claude_billing_connections.connection_id,
+        claude_billing_connections.status,
+        claude_billing_connections.last_refusal_code,
+        claude_billing_connections.last_refusal_at::text AS last_refusal_at,
+        claude_billing_connections.connected_at::text AS connected_at,
+        claude_billing_connections.created_at::text AS created_at,
+        claude_billing_connections.updated_at::text AS updated_at,
+        claude_billing_connections.created_by${connectorColumns}
+      FROM claude_billing_connections
+      ${initialConnectionConnectorJoin}
+      WHERE ${claudeBillingOwnerWhere(owner)}
+      ORDER BY
+        CASE WHEN claude_billing_connections.status = ${ClaudeBillingConnectionStatus.Removed} THEN 1 ELSE 0 END,
+        claude_billing_connections.created_at ASC
+      LIMIT 1
     )
-    .where(
-      and(claudeBillingGrantOwnerWhere(owner), isNull(claude_billing_connection_grants.removed_at))
-    )
-    .limit(1);
-  if (granted) {
-    return {
-      connection: granted.connection,
-      grant: {
-        kilo_user_id: granted.grantUserId,
-        organization_id: granted.grantOrganizationId,
-        created_by: granted.grantCreatedBy,
-      },
-    };
-  }
-
-  const initial = await getClaudeBillingConnection(owner, fromDb);
-  if (!initial) return null;
-  const [anyGrant] = await fromDb
-    .select({ id: claude_billing_connection_grants.id })
-    .from(claude_billing_connection_grants)
-    .where(eq(claude_billing_connection_grants.payer_connection_id, initial.id))
-    .limit(1);
-  return anyGrant
-    ? null
-    : {
-        connection: initial,
-        grant: {
-          kilo_user_id: initial.kilo_user_id,
-          organization_id: initial.organization_id,
-          created_by: initial.created_by,
-        },
-      };
+    SELECT active_grant.*
+    FROM active_grant
+    UNION ALL
+    SELECT
+      initial_connection.id,
+      initial_connection.kilo_user_id,
+      initial_connection.organization_id,
+      initial_connection.user_profile_id,
+      initial_connection.connection_id,
+      initial_connection.status,
+      initial_connection.last_refusal_code,
+      initial_connection.last_refusal_at,
+      initial_connection.connected_at,
+      initial_connection.created_at,
+      initial_connection.updated_at,
+      initial_connection.created_by,
+      initial_connection.kilo_user_id AS grant_kilo_user_id,
+      initial_connection.organization_id AS grant_organization_id,
+      initial_connection.created_by AS grant_created_by${initialConnectorColumns}
+    FROM initial_connection
+    WHERE NOT EXISTS (SELECT 1 FROM active_grant)
+      AND NOT EXISTS (
+        SELECT 1
+        FROM claude_billing_connection_grants
+        WHERE claude_billing_connection_grants.payer_connection_id = initial_connection.id
+      )
+    LIMIT 1
+  `);
+  const [row] = result.rows;
+  if (!row) return null;
+  const connector = organizationOwner
+    ? classifyConnectionConnectorColumns(row.created_by as string | null, {
+        connector_id: (row.connector_id as string | null) ?? null,
+        connector_google_user_email: (row.connector_google_user_email as string | null) ?? null,
+        connector_blocked_reason: (row.connector_blocked_reason as string | null) ?? null,
+      })
+    : undefined;
+  return {
+    connection: {
+      id: row.id as string,
+      kilo_user_id: (row.kilo_user_id as string | null) ?? null,
+      organization_id: (row.organization_id as string | null) ?? null,
+      user_profile_id: row.user_profile_id as string,
+      connection_id: (row.connection_id as string | null) ?? null,
+      status: row.status as ClaudeBillingConnectionStatus,
+      last_refusal_code: (row.last_refusal_code as string | null) ?? null,
+      last_refusal_at: (row.last_refusal_at as string | null) ?? null,
+      connected_at: (row.connected_at as string | null) ?? null,
+      created_at: row.created_at as string,
+      updated_at: row.updated_at as string,
+      created_by: row.created_by as string,
+    },
+    grant: {
+      kilo_user_id: (row.grant_kilo_user_id as string | null) ?? null,
+      organization_id: (row.grant_organization_id as string | null) ?? null,
+      created_by: row.grant_created_by as string,
+    },
+    ...(connector ? { connector } : {}),
+  };
 }
 
 /**
@@ -355,6 +476,8 @@ async function freeClaudeBillingOwnerColumns(
     )
     .limit(1);
   if (!occupant) return;
+  invalidateAllClaudeBillingByokEligibility();
+  invalidateAllClaudeBillingPayerState();
 
   const otherGrant = await selectNextActiveGrant(onDb, occupant.id, owner);
 
@@ -424,7 +547,7 @@ export async function shareClaudeBillingConnection(
   createdBy: string,
   onDb: DrizzleConnection = db
 ): Promise<ClaudeBillingConnectionRow> {
-  return await withClaudeBillingPayerLock(
+  const shared = await withClaudeBillingPayerLock(
     sourceOwner,
     async (tx, source) => {
       if (!source || source.connection.status !== ClaudeBillingConnectionStatus.Connected) {
@@ -444,23 +567,8 @@ export async function shareClaudeBillingConnection(
       if (!livePayer) {
         throw new ClaudeBillingShareError('source_unavailable');
       }
-      if (sourceOwner.kind === 'organization' && source.connection.created_by !== createdBy) {
-        // A grant that names both a person and an organization was written by the
-        // retired member scope and is not live, so it cannot authorize a share.
-        const [callerGrant] = await tx
-          .select({ id: claude_billing_connection_grants.id })
-          .from(claude_billing_connection_grants)
-          .where(
-            and(
-              eq(claude_billing_connection_grants.payer_connection_id, source.connection.id),
-              eq(claude_billing_connection_grants.kilo_user_id, createdBy),
-              liveClaudeBillingGrantWhere()
-            )
-          )
-          .limit(1);
-        if (!callerGrant) {
-          throw new ClaudeBillingShareError('source_forbidden');
-        }
+      if (source.connection.created_by !== createdBy) {
+        throw new ClaudeBillingShareError('source_forbidden');
       }
       await activateClaudeBillingGrant(
         sourceOwner,
@@ -509,6 +617,11 @@ export async function shareClaudeBillingConnection(
     },
     onDb
   );
+  invalidateClaudeBillingByokEligibility(claudeBillingByokEligibilityOwnerKey(sourceOwner));
+  invalidateClaudeBillingByokEligibility(claudeBillingByokEligibilityOwnerKey(targetOwner));
+  invalidateClaudeBillingPayerState(claudeBillingPayerStateOwnerKey(sourceOwner));
+  invalidateClaudeBillingPayerState(claudeBillingPayerStateOwnerKey(targetOwner));
+  return shared;
 }
 
 async function deletePersonalAnthropicByokKey(
@@ -536,6 +649,10 @@ async function reassignPayerOwnerColumns(
     await freeClaudeBillingOwnerColumns(nextOwner, payerConnectionId, tx);
   }
   await writePayerOwnerColumns(tx, payerConnectionId, remaining);
+  if (nextOwner) {
+    invalidateClaudeBillingByokEligibility(claudeBillingByokEligibilityOwnerKey(nextOwner));
+    invalidateClaudeBillingPayerState(claudeBillingPayerStateOwnerKey(nextOwner));
+  }
 }
 
 /**
@@ -560,6 +677,122 @@ export async function withClaudeBillingPayerLock<T>(
   });
 }
 
+async function findCompletableClaudeBillingPayer(
+  owner: ClaudeBillingOwner,
+  userProfileId: string,
+  connectionVersion: string,
+  onDb: DrizzleConnection
+): Promise<ClaudeBillingConnectionRow | null> {
+  const [payer] = await onDb
+    .select()
+    .from(claude_billing_connections)
+    .where(
+      and(
+        eq(claude_billing_connections.user_profile_id, userProfileId),
+        eq(claude_billing_connections.updated_at, connectionVersion),
+        ne(claude_billing_connections.status, ClaudeBillingConnectionStatus.Removed)
+      )
+    )
+    .limit(1);
+  if (!payer) return null;
+
+  const granted = await getGrantedClaudeBillingConnection(owner, onDb);
+  if (!granted || granted.connection.id !== payer.id) return null;
+
+  const otherGrant = await selectNextActiveGrant(onDb, payer.id, owner);
+  return otherGrant ? null : payer;
+}
+
+/**
+ * Whether a pending OAuth approval may still complete for this scope: the payer
+ * is not removed, its version is unchanged, the scope still holds the payer's
+ * active grant (or legacy ungranted ownership), and no other live grant shares
+ * it.
+ */
+export async function canCompleteClaudeBillingConnection(
+  owner: ClaudeBillingOwner,
+  userProfileId: string,
+  connectionVersion: string,
+  fromDb: DrizzleConnection = db
+): Promise<boolean> {
+  return (
+    (await findCompletableClaudeBillingPayer(owner, userProfileId, connectionVersion, fromDb)) !==
+    null
+  );
+}
+
+export type CompleteClaudeBillingConnectionInput = {
+  owner: ClaudeBillingOwner;
+  userProfileId: string;
+  connectionVersion: string;
+  connectionId: string;
+  createdBy: string;
+};
+
+/**
+ * Completes a pending OAuth approval under the payer lock, re-checking that the
+ * scope still solely holds the payer before updating it in place.
+ */
+export async function completeClaudeBillingConnection(
+  input: CompleteClaudeBillingConnectionInput,
+  onDb: DrizzleConnection = db
+): Promise<ClaudeBillingConnectionRow> {
+  const payer = await onDb.transaction(async tx => {
+    const [pendingPayer] = await tx
+      .select({ id: claude_billing_connections.id })
+      .from(claude_billing_connections)
+      .where(eq(claude_billing_connections.user_profile_id, input.userProfileId))
+      .limit(1);
+    if (!pendingPayer) throw new Error('Claude connection disappeared during approval');
+    await lockClaudeBillingPayer(tx, pendingPayer.id);
+
+    const eligible = await findCompletableClaudeBillingPayer(
+      input.owner,
+      input.userProfileId,
+      input.connectionVersion,
+      tx
+    );
+    if (!eligible || eligible.id !== pendingPayer.id) {
+      throw new Error('Claude connection is no longer completable');
+    }
+
+    const [saved] = await tx
+      .update(claude_billing_connections)
+      .set({
+        connection_id: input.connectionId,
+        status: ClaudeBillingConnectionStatus.Connected,
+        connected_at: new Date().toISOString(),
+        last_refusal_code: null,
+        last_refusal_at: null,
+        // The person who linked it last; an organization link is gated on them.
+        created_by: input.createdBy,
+      })
+      .where(
+        and(
+          eq(claude_billing_connections.id, eligible.id),
+          eq(claude_billing_connections.user_profile_id, input.userProfileId),
+          eq(claude_billing_connections.updated_at, input.connectionVersion),
+          ne(claude_billing_connections.status, ClaudeBillingConnectionStatus.Removed)
+        )
+      )
+      .returning();
+    if (!saved) throw new Error('Claude connection disappeared during approval');
+
+    await activateClaudeBillingGrant(input.owner, saved.id, input.createdBy, tx);
+    // A personal link replaces the person's stored Anthropic API key: they no
+    // longer share one, and Kilo never uses a dormant key it did not need. An
+    // organization key stays, because it still serves that organization's
+    // requests.
+    if (input.owner.kind === 'personal') {
+      await deletePersonalAnthropicByokKey(tx, input.owner.kiloUserId);
+    }
+    return saved;
+  });
+  invalidateClaudeBillingByokEligibility(claudeBillingByokEligibilityOwnerKey(input.owner));
+  invalidateClaudeBillingPayerState(claudeBillingPayerStateOwnerKey(input.owner));
+  return payer;
+}
+
 /**
  * The payer `removeClaudeBillingGrant` would retire for this scope, or null when
  * the scope has no link or another live grant keeps its payer. Removal asks this
@@ -582,7 +815,7 @@ export async function removeClaudeBillingGrant(
   owner: ClaudeBillingOwner,
   onDb: DrizzleConnection = db
 ): Promise<UnreferencedClaudeBillingPayer | null> {
-  return await withClaudeBillingPayerLock(
+  const removed = await withClaudeBillingPayerLock(
     owner,
     async (tx, connection) => {
       if (!connection) return null;
@@ -620,6 +853,152 @@ export async function removeClaudeBillingGrant(
     },
     onDb
   );
+  invalidateClaudeBillingByokEligibility(claudeBillingByokEligibilityOwnerKey(owner));
+  invalidateClaudeBillingPayerState(claudeBillingPayerStateOwnerKey(owner));
+  return removed;
+}
+
+export type ClaudeBillingPayerSnapshot = {
+  id: string;
+  connectionId: string | null;
+  updatedAt: string;
+};
+
+export type AdminRetireClaudeBillingPayerResult =
+  | { kind: 'missing' }
+  | { kind: 'changed'; snapshot: ClaudeBillingPayerSnapshot }
+  | {
+      kind: 'retired';
+      payer: UnreferencedClaudeBillingPayer;
+      retiredGrantCount: number;
+      affectedUserIds: string[];
+      affectedOrganizationIds: string[];
+    };
+
+export async function getClaudeBillingPayerSnapshotForAdmin(
+  userProfileId: string,
+  onDb: DrizzleConnection = db
+): Promise<ClaudeBillingPayerSnapshot | null> {
+  const [row] = await onDb
+    .select({
+      id: claude_billing_connections.id,
+      connectionId: claude_billing_connections.connection_id,
+      updatedAt: claude_billing_connections.updated_at,
+    })
+    .from(claude_billing_connections)
+    .where(eq(claude_billing_connections.user_profile_id, userProfileId))
+    .limit(1);
+  return row ?? null;
+}
+
+/**
+ * Retires every active grant on the payer for `userProfileId` and puts the
+ * payer row into the removed state under its payer lock, only if the row still
+ * matches `expected` from before the remote Anthropic unlink. When a reconnect
+ * or row replacement landed while `/unlink` was in flight, returns `changed` so
+ * the caller unlinks again before retiring or deleting the remote profile.
+ */
+export async function retireClaudeBillingPayerForAdmin(
+  userProfileId: string,
+  expected: ClaudeBillingPayerSnapshot | null,
+  onDb: DrizzleConnection = db
+): Promise<AdminRetireClaudeBillingPayerResult> {
+  const result = await onDb.transaction(async tx => {
+    const [initial] = await tx
+      .select({ id: claude_billing_connections.id })
+      .from(claude_billing_connections)
+      .where(eq(claude_billing_connections.user_profile_id, userProfileId))
+      .limit(1);
+    if (!initial) return { kind: 'missing' as const };
+
+    await lockClaudeBillingPayer(tx, initial.id);
+
+    const [payer] = await tx
+      .select({
+        id: claude_billing_connections.id,
+        userProfileId: claude_billing_connections.user_profile_id,
+        connectionId: claude_billing_connections.connection_id,
+        updatedAt: claude_billing_connections.updated_at,
+        kilo_user_id: claude_billing_connections.kilo_user_id,
+        organization_id: claude_billing_connections.organization_id,
+      })
+      .from(claude_billing_connections)
+      .where(
+        and(
+          eq(claude_billing_connections.id, initial.id),
+          eq(claude_billing_connections.user_profile_id, userProfileId)
+        )
+      )
+      .limit(1);
+    if (!payer) return { kind: 'missing' as const };
+
+    if (
+      expected === null ||
+      payer.id !== expected.id ||
+      payer.connectionId !== expected.connectionId ||
+      payer.updatedAt !== expected.updatedAt
+    ) {
+      return {
+        kind: 'changed' as const,
+        snapshot: {
+          id: payer.id,
+          connectionId: payer.connectionId,
+          updatedAt: payer.updatedAt,
+        },
+      };
+    }
+
+    const retiredGrants = await tx
+      .update(claude_billing_connection_grants)
+      .set({ removed_at: new Date().toISOString() })
+      .where(
+        and(
+          eq(claude_billing_connection_grants.payer_connection_id, payer.id),
+          isNull(claude_billing_connection_grants.removed_at)
+        )
+      )
+      .returning({
+        kilo_user_id: claude_billing_connection_grants.kilo_user_id,
+        organization_id: claude_billing_connection_grants.organization_id,
+      });
+
+    await retireClaudeBillingConnection(tx, payer.id);
+
+    const affectedOwners: ClaudeBillingOwner[] = [];
+    const affectedUserIds = new Set<string>();
+    const affectedOrganizationIds = new Set<string>();
+    const payerOwner = ownerFromColumns(payer);
+    if (payerOwner) affectedOwners.push(payerOwner);
+    if (payer.kilo_user_id) affectedUserIds.add(payer.kilo_user_id);
+    if (payer.organization_id) affectedOrganizationIds.add(payer.organization_id);
+    for (const grant of retiredGrants) {
+      const grantOwner = ownerFromColumns(grant);
+      if (grantOwner) affectedOwners.push(grantOwner);
+      if (grant.kilo_user_id) affectedUserIds.add(grant.kilo_user_id);
+      if (grant.organization_id) affectedOrganizationIds.add(grant.organization_id);
+    }
+
+    return {
+      kind: 'retired' as const,
+      payer: { id: payer.id, userProfileId: payer.userProfileId },
+      retiredGrantCount: retiredGrants.length,
+      affectedOwners,
+      affectedUserIds: [...affectedUserIds].sort(),
+      affectedOrganizationIds: [...affectedOrganizationIds].sort(),
+    };
+  });
+
+  if (result.kind !== 'retired') return result;
+  for (const owner of result.affectedOwners) {
+    invalidateClaudeBillingByokEligibility(claudeBillingByokEligibilityOwnerKey(owner));
+  }
+  return {
+    kind: 'retired',
+    payer: result.payer,
+    retiredGrantCount: result.retiredGrantCount,
+    affectedUserIds: result.affectedUserIds,
+    affectedOrganizationIds: result.affectedOrganizationIds,
+  };
 }
 
 function ownerToInput(owner: ClaudeBillingOwner): ClaudeBillingOwnerInput {
@@ -672,53 +1051,82 @@ function compareScopes(
   );
 }
 
+export type ClaudeBillingSharingScopes = {
+  visibleOrgIds: string[];
+  managedOrgIds: string[];
+  orgNames: ReadonlyMap<string, string>;
+};
+
+/**
+ * The organization scopes a person can see or manage for sharing: their live
+ * memberships plus live children of organizations they manage, read in one query.
+ */
+export async function loadClaudeBillingSharingScopes(
+  userId: string,
+  fromDb: DrizzleConnection = db
+): Promise<ClaudeBillingSharingScopes> {
+  const manageRoles = sql.join(
+    ORGANIZATION_MANAGE_ROLES.map(role => sql`${role}`),
+    sql`, `
+  );
+  const result = await fromDb.execute(sql`
+    SELECT
+      memberships.organization_id AS "orgId",
+      org.name AS "orgName",
+      memberships.role AS "role"
+    FROM organization_memberships AS memberships
+    INNER JOIN organizations AS org
+      ON org.id = memberships.organization_id
+    WHERE memberships.kilo_user_id = ${userId}
+      AND org.deleted_at IS NULL
+    UNION ALL
+    SELECT
+      child.id AS "orgId",
+      child.name AS "orgName",
+      memberships.role AS "role"
+    FROM organizations AS child
+    INNER JOIN organizations AS parent
+      ON parent.id = child.parent_organization_id
+    INNER JOIN organization_memberships AS memberships
+      ON memberships.organization_id = parent.id
+    WHERE memberships.kilo_user_id = ${userId}
+      AND memberships.role IN (${manageRoles})
+      AND child.deleted_at IS NULL
+      AND parent.deleted_at IS NULL
+  `);
+  const orgNames = new Map<string, string>();
+  const visibleOrgIds = new Set<string>();
+  const managedOrgIds = new Set<string>();
+  for (const row of result.rows as Array<{
+    orgId: string;
+    orgName: string;
+    role: OrganizationRole;
+  }>) {
+    orgNames.set(row.orgId, row.orgName);
+    visibleOrgIds.add(row.orgId);
+    if (canManageOrganization(row.role)) {
+      managedOrgIds.add(row.orgId);
+    }
+  }
+  return {
+    visibleOrgIds: [...visibleOrgIds],
+    managedOrgIds: [...managedOrgIds],
+    orgNames,
+  };
+}
+
 export async function describeClaudeBillingSharing(
   userId: string,
   targetOwner: ClaudeBillingOwner,
   canManageTarget: boolean,
   current: ClaudeBillingConnectionRow | null,
-  fromDb: DrizzleConnection = db
+  fromDb: DrizzleConnection = db,
+  preloadedScopes?: ClaudeBillingSharingScopes
 ): Promise<ClaudeBillingScopeSharing> {
-  const memberships = await fromDb
-    .select({
-      orgId: organization_memberships.organization_id,
-      orgName: organizations.name,
-      role: organization_memberships.role,
-    })
-    .from(organization_memberships)
-    .innerJoin(organizations, eq(organizations.id, organization_memberships.organization_id))
-    .where(
-      and(eq(organization_memberships.kilo_user_id, userId), isNull(organizations.deleted_at))
-    );
-
-  const orgNames = new Map<string, string>();
-  const memberOrgIds = new Set<string>();
-  const managedOrgIds = new Set<string>();
-  for (const membership of memberships) {
-    orgNames.set(membership.orgId, membership.orgName);
-    memberOrgIds.add(membership.orgId);
-    if (canManageOrganization(membership.role)) {
-      managedOrgIds.add(membership.orgId);
-    }
-  }
-
-  if (managedOrgIds.size > 0) {
-    const childOrgs = await fromDb
-      .select({ orgId: organizations.id, orgName: organizations.name })
-      .from(organizations)
-      .where(
-        and(
-          inArray(organizations.parent_organization_id, [...managedOrgIds]),
-          isNull(organizations.deleted_at)
-        )
-      );
-    for (const child of childOrgs) {
-      orgNames.set(child.orgId, child.orgName);
-      managedOrgIds.add(child.orgId);
-    }
-  }
-
-  const visibleOrgIds = [...new Set([...memberOrgIds, ...managedOrgIds])];
+  const scopes = preloadedScopes ?? (await loadClaudeBillingSharingScopes(userId, fromDb));
+  const orgNames = scopes.orgNames;
+  const managedOrgIds = new Set(scopes.managedOrgIds);
+  const visibleOrgIds = scopes.visibleOrgIds;
   const targetKey = claudeBillingOwnerKey(targetOwner);
   const targetOrganizationId =
     targetOwner.kind === 'personal' ? undefined : targetOwner.organizationId;
@@ -764,55 +1172,58 @@ export async function describeClaudeBillingSharing(
   }
 
   const managedOrgList = [...managedOrgIds];
-  const grantedRows = await fromDb
-    .select({
-      connection: claude_billing_connections,
-      grantUserId: claude_billing_connection_grants.kilo_user_id,
-      grantOrganizationId: claude_billing_connection_grants.organization_id,
-    })
-    .from(claude_billing_connection_grants)
-    .innerJoin(
-      claude_billing_connections,
-      eq(claude_billing_connection_grants.payer_connection_id, claude_billing_connections.id)
-    )
-    .where(
-      and(
-        liveClaudeBillingGrantWhere(),
-        eq(claude_billing_connections.status, ClaudeBillingConnectionStatus.Connected),
-        claudeBillingVisibleWhere(
-          claude_billing_connection_grants.kilo_user_id,
-          claude_billing_connection_grants.organization_id,
-          userId,
-          managedOrgList
-        )
+  const [grantedRows, ungrantedRows] = await Promise.all([
+    fromDb
+      .select({
+        connection: claude_billing_connections,
+        grantUserId: claude_billing_connection_grants.kilo_user_id,
+        grantOrganizationId: claude_billing_connection_grants.organization_id,
+      })
+      .from(claude_billing_connection_grants)
+      .innerJoin(
+        claude_billing_connections,
+        eq(claude_billing_connection_grants.payer_connection_id, claude_billing_connections.id)
       )
-    );
-
-  const ungrantedRows = await fromDb
-    .select()
-    .from(claude_billing_connections)
-    .where(
-      and(
-        eq(claude_billing_connections.status, ClaudeBillingConnectionStatus.Connected),
-        claudeBillingVisibleWhere(
-          claude_billing_connections.kilo_user_id,
-          claude_billing_connections.organization_id,
-          userId,
-          managedOrgList
-        ),
-        notExists(
-          fromDb
-            .select({ id: claude_billing_connection_grants.id })
-            .from(claude_billing_connection_grants)
-            .where(
-              eq(
-                claude_billing_connection_grants.payer_connection_id,
-                claude_billing_connections.id
+      .where(
+        and(
+          liveClaudeBillingGrantWhere(),
+          eq(claude_billing_connections.status, ClaudeBillingConnectionStatus.Connected),
+          eq(claude_billing_connections.created_by, userId),
+          claudeBillingVisibleWhere(
+            claude_billing_connection_grants.kilo_user_id,
+            claude_billing_connection_grants.organization_id,
+            userId,
+            managedOrgList
+          )
+        )
+      ),
+    fromDb
+      .select()
+      .from(claude_billing_connections)
+      .where(
+        and(
+          eq(claude_billing_connections.status, ClaudeBillingConnectionStatus.Connected),
+          eq(claude_billing_connections.created_by, userId),
+          claudeBillingVisibleWhere(
+            claude_billing_connections.kilo_user_id,
+            claude_billing_connections.organization_id,
+            userId,
+            managedOrgList
+          ),
+          notExists(
+            fromDb
+              .select({ id: claude_billing_connection_grants.id })
+              .from(claude_billing_connection_grants)
+              .where(
+                eq(
+                  claude_billing_connection_grants.payer_connection_id,
+                  claude_billing_connections.id
+                )
               )
-            )
+          )
         )
-      )
-    );
+      ),
+  ]);
 
   const byPayer = new Map<
     string,
@@ -853,7 +1264,7 @@ export async function describeClaudeBillingSharing(
     link: ClaudeBillingShareableLink;
   }> = [];
   for (const { payer, scopes } of byPayer.values()) {
-    if (payer.created_by !== userId && !scopes.some(scope => scope.kind === 'personal')) {
+    if (payer.created_by !== userId) {
       continue;
     }
     scopes.sort((a, b) => compareScopes(a, b, targetOrganizationId, orgNames));
@@ -930,6 +1341,8 @@ export async function removeUserClaudeBillingGrants(
       }
     }
   });
+  invalidateAllClaudeBillingByokEligibility();
+  invalidateAllClaudeBillingPayerState();
 }
 
 /**
@@ -938,6 +1351,12 @@ export async function removeUserClaudeBillingGrants(
 type ConnectedClaudeBillingConnectionChange = Partial<
   Pick<ClaudeBillingConnectionRow, 'status' | 'last_refusal_at'>
 > & { last_refusal_code?: string | null | SQL };
+
+/** The payer identity, used to invalidate only its scopes. */
+type ClaudeBillingPayerIdentity = Pick<
+  ClaudeBillingConnectionRow,
+  'id' | 'kilo_user_id' | 'organization_id'
+>;
 
 /**
  * Updates only the connected row that refused the request: the same profile with
@@ -948,9 +1367,10 @@ async function updateConnectedClaudeBillingConnection(
   userProfileId: string,
   connectedAt: string,
   change: ConnectedClaudeBillingConnectionChange,
-  onDb: DrizzleConnection = db
-): Promise<void> {
-  await onDb
+  onDb: DrizzleConnection = db,
+  extraWhere?: SQL
+): Promise<ClaudeBillingPayerIdentity | null> {
+  const [updated] = await onDb
     .update(claude_billing_connections)
     .set({
       ...change,
@@ -960,9 +1380,88 @@ async function updateConnectedClaudeBillingConnection(
       and(
         eq(claude_billing_connections.user_profile_id, userProfileId),
         eq(claude_billing_connections.connected_at, connectedAt),
-        eq(claude_billing_connections.status, ClaudeBillingConnectionStatus.Connected)
+        eq(claude_billing_connections.status, ClaudeBillingConnectionStatus.Connected),
+        extraWhere
       )
-    );
+    )
+    .returning({
+      id: claude_billing_connections.id,
+      kilo_user_id: claude_billing_connections.kilo_user_id,
+      organization_id: claude_billing_connections.organization_id,
+    });
+  return updated ?? null;
+}
+
+function invalidateClaudeBillingPayerStateOwnerColumns(
+  payer: ClaudeBillingPayerIdentity,
+  grants: readonly ClaudeBillingOwnerColumns[],
+  hasRefusal: boolean
+): void {
+  const ownerKeys = new Set<string>();
+  for (const columns of [payer, ...grants]) {
+    const owner = ownerFromColumns(columns);
+    if (owner) ownerKeys.add(claudeBillingPayerStateOwnerKey(owner));
+  }
+  for (const ownerKey of ownerKeys) {
+    const cached = readClaudeBillingPayerStateCache(ownerKey);
+    if (cached.hit && cached.state !== null && cached.state.has_refusal === hasRefusal) continue;
+    invalidateClaudeBillingPayerState(ownerKey);
+  }
+}
+
+/**
+ * Invalidates the cached payer state of every scope that resolves this payer:
+ * its active grantees, plus its own owner columns for a legacy ungranted row.
+ * Scopes whose cached state already carries the new `has_refusal` value keep
+ * their entry, so repeated refusals do not defeat the cache.
+ */
+async function invalidateClaudeBillingPayerStateForPayer(
+  payer: ClaudeBillingPayerIdentity,
+  hasRefusal: boolean,
+  onDb: DrizzleConnection
+): Promise<void> {
+  let grants: ClaudeBillingOwnerColumns[];
+  try {
+    grants = await onDb
+      .select({
+        kilo_user_id: claude_billing_connection_grants.kilo_user_id,
+        organization_id: claude_billing_connection_grants.organization_id,
+      })
+      .from(claude_billing_connection_grants)
+      .where(
+        and(
+          eq(claude_billing_connection_grants.payer_connection_id, payer.id),
+          liveClaudeBillingGrantWhere()
+        )
+      );
+  } catch (error) {
+    // The refusal write is already committed, so leave no stale cache behind
+    // when resolving the payer's scopes fails.
+    invalidateAllClaudeBillingPayerState();
+    throw error;
+  }
+  invalidateClaudeBillingPayerStateOwnerColumns(payer, grants, hasRefusal);
+}
+
+async function findClaudeBillingPayerIdentityByProfile(
+  userProfileId: string,
+  onDb: DrizzleConnection
+): Promise<ClaudeBillingPayerIdentity | null> {
+  try {
+    const [payer] = await onDb
+      .select({
+        id: claude_billing_connections.id,
+        kilo_user_id: claude_billing_connections.kilo_user_id,
+        organization_id: claude_billing_connections.organization_id,
+      })
+      .from(claude_billing_connections)
+      .where(eq(claude_billing_connections.user_profile_id, userProfileId))
+      .limit(1);
+    return payer ?? null;
+  } catch (error) {
+    invalidateAllClaudeBillingPayerState();
+    throw error;
+  }
 }
 
 /**
@@ -987,6 +1486,8 @@ export async function markClaudeBillingUnavailable(
     },
     onDb
   );
+  invalidateAllClaudeBillingByokEligibility();
+  invalidateAllClaudeBillingPayerState();
 }
 
 /** Records a refusal that leaves the connection usable, such as a spend limit. */
@@ -997,7 +1498,7 @@ export async function recordClaudeBillingRefusal(
   onDb: DrizzleConnection = db
 ): Promise<void> {
   const keptCodes = specificRefusalCodesFor(refusalCode);
-  await updateConnectedClaudeBillingConnection(
+  const updated = await updateConnectedClaudeBillingConnection(
     userProfileId,
     connectedAt,
     {
@@ -1013,6 +1514,8 @@ export async function recordClaudeBillingRefusal(
     },
     onDb
   );
+  if (!updated) return;
+  await invalidateClaudeBillingPayerStateForPayer(updated, true, onDb);
 }
 
 /** A request the customer paid for succeeded, so an earlier refusal no longer applies. */
@@ -1021,13 +1524,31 @@ export async function clearClaudeBillingRefusal(
   connectedAt: string,
   onDb: DrizzleConnection = db
 ): Promise<void> {
-  await updateConnectedClaudeBillingConnection(
+  const updated = await updateConnectedClaudeBillingConnection(
     userProfileId,
     connectedAt,
     {
       last_refusal_code: null,
       last_refusal_at: null,
     },
-    onDb
+    onDb,
+    or(
+      isNotNull(claude_billing_connections.last_refusal_code),
+      isNotNull(claude_billing_connections.last_refusal_at)
+    )
   );
+  if (updated) {
+    await invalidateClaudeBillingPayerStateForPayer(updated, false, onDb);
+    return;
+  }
+  // The update matches no row when another instance already cleared the
+  // refusal, a reconnect moved connected_at, or a lagging read cached the old
+  // refusal. Resolve the payer by profile anyway so its scopes do not keep a
+  // stale `has_refusal` until the cache TTL expires.
+  const payer = await findClaudeBillingPayerIdentityByProfile(userProfileId, onDb);
+  if (!payer) {
+    invalidateAllClaudeBillingPayerState();
+    return;
+  }
+  await invalidateClaudeBillingPayerStateForPayer(payer, false, onDb);
 }

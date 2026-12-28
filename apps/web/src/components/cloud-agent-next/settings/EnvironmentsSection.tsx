@@ -25,8 +25,8 @@ import {
   type EnvironmentSummary,
 } from '@/hooks/useCloudAgentEnvironments';
 import {
-  isOpenEnvironmentSetupRun,
-  useEnvironmentSetupRunsForEnvironment,
+  openSetupRunEnvironmentIds,
+  useOpenEnvironmentSetupRuns,
 } from '@/hooks/useEnvironmentSetupRuns';
 import {
   EnvironmentDetailPane,
@@ -53,10 +53,14 @@ export function EnvironmentsSection({
   onSetupStarted,
 }: EnvironmentsSectionProps) {
   const query = useCloudAgentEnvironmentsForOwner({ organizationId, enabled: active });
-  const repoChoices = useEnvironmentRepositoryChoices(organizationId);
   const environments = query.data ?? [];
   const listLoading = query.isLoading && !query.data;
   const listError = query.isError && !query.data;
+  const openSetupRuns = useOpenEnvironmentSetupRuns({
+    organizationId,
+    enabled: active && environments.length > 0,
+  });
+  const setupInProgressIds = openSetupRunEnvironmentIds(openSetupRuns.data);
 
   const [pickerOpen, setPickerOpen] = useState(false);
   const [selectedId, setSelectedId] = useState<string | null>(null);
@@ -65,6 +69,10 @@ export function EnvironmentsSection({
   const [saving, setSaving] = useState(false);
   const [editorPage, setEditorPage] = useState<EnvironmentEditorPage>('overview');
   const [editorVersion, setEditorVersion] = useState(0);
+
+  useEffect(() => {
+    if (!active) setPickerOpen(false);
+  }, [active]);
 
   useEffect(() => {
     if (!active || draft || saving || query.isError) return;
@@ -187,13 +195,12 @@ export function EnvironmentsSection({
             <div className="py-1">
               {environments.map(environment => (
                 <EnvironmentRow
-                  organizationId={organizationId}
-                  active={active}
                   key={environment.id}
                   environment={environment}
                   canManage={canManage}
                   selected={!draft && selectedId === environment.id}
                   disabled={saving}
+                  setupInProgress={setupInProgressIds.has(environment.id)}
                   onSelect={() => selectEnvironment(environment.id)}
                 />
               ))}
@@ -203,7 +210,13 @@ export function EnvironmentsSection({
 
         {canManage && (
           <div className="border-t p-2">
-            <Popover open={pickerOpen} onOpenChange={setPickerOpen}>
+            <Popover
+              open={active && pickerOpen}
+              onOpenChange={nextOpen => {
+                if (!active) return;
+                setPickerOpen(nextOpen);
+              }}
+            >
               <PopoverTrigger asChild>
                 <Button
                   variant="ghost"
@@ -216,42 +229,12 @@ export function EnvironmentsSection({
                 </Button>
               </PopoverTrigger>
               <PopoverContent className="w-[320px] max-w-[calc(100vw-2rem)] p-0" align="start">
-                <Command>
-                  <CommandInput placeholder="Search repositories..." />
-                  <CommandEmpty>No repositories match your search</CommandEmpty>
-                  <CommandList className="max-h-64 overflow-auto">
-                    {(['github', 'gitlab', 'bitbucket'] as const).map(platform => {
-                      const choices = repoChoices.filter(choice => choice.platform === platform);
-                      if (choices.length === 0) return null;
-                      return (
-                        <CommandGroup
-                          key={platform}
-                          heading={
-                            platform === 'github'
-                              ? 'GitHub'
-                              : platform === 'gitlab'
-                                ? 'GitLab'
-                                : 'Bitbucket'
-                          }
-                        >
-                          {choices.map(choice => (
-                            <CommandItem
-                              key={`${platform}:${choice.label}`}
-                              value={`${platform}:${choice.label}`}
-                              onSelect={() => openDraft(choice)}
-                              className="flex items-center gap-2"
-                            >
-                              <GitBranch className="text-muted-foreground size-3.5 shrink-0" />
-                              <span className="flex-1 truncate" title={choice.label}>
-                                {choice.label}
-                              </span>
-                            </CommandItem>
-                          ))}
-                        </CommandGroup>
-                      );
-                    })}
-                  </CommandList>
-                </Command>
+                {active && pickerOpen && (
+                  <EnvironmentRepositoryPickerContent
+                    organizationId={organizationId}
+                    onSelect={openDraft}
+                  />
+                )}
               </PopoverContent>
             </Popover>
           </div>
@@ -321,28 +304,65 @@ export function EnvironmentsSection({
   );
 }
 
-function EnvironmentRow({
+function EnvironmentRepositoryPickerContent({
   organizationId,
-  active,
+  onSelect,
+}: {
+  organizationId?: string;
+  onSelect: (choice: EnvironmentRepositoryChoice) => void;
+}) {
+  const repoChoices = useEnvironmentRepositoryChoices(organizationId);
+  return (
+    <Command>
+      <CommandInput placeholder="Search repositories..." />
+      <CommandEmpty>No repositories match your search</CommandEmpty>
+      <CommandList className="max-h-64 overflow-auto">
+        {(['github', 'gitlab', 'bitbucket'] as const).map(platform => {
+          const choices = repoChoices.filter(choice => choice.platform === platform);
+          if (choices.length === 0) return null;
+          return (
+            <CommandGroup
+              key={platform}
+              heading={
+                platform === 'github' ? 'GitHub' : platform === 'gitlab' ? 'GitLab' : 'Bitbucket'
+              }
+            >
+              {choices.map(choice => (
+                <CommandItem
+                  key={`${platform}:${choice.label}`}
+                  value={`${platform}:${choice.label}`}
+                  onSelect={() => onSelect(choice)}
+                  className="flex items-center gap-2"
+                >
+                  <GitBranch className="text-muted-foreground size-3.5 shrink-0" />
+                  <span className="flex-1 truncate" title={choice.label}>
+                    {choice.label}
+                  </span>
+                </CommandItem>
+              ))}
+            </CommandGroup>
+          );
+        })}
+      </CommandList>
+    </Command>
+  );
+}
+
+function EnvironmentRow({
   environment,
   canManage,
   selected,
   disabled,
+  setupInProgress,
   onSelect,
 }: {
-  organizationId?: string;
-  active: boolean;
   environment: EnvironmentSummary;
   canManage: boolean;
   selected: boolean;
   disabled: boolean;
+  setupInProgress: boolean;
   onSelect: () => void;
 }) {
-  const setupRuns = useEnvironmentSetupRunsForEnvironment(environment.id, {
-    organizationId,
-    enabled: active,
-  });
-  const setupInProgress = setupRuns.data?.some(run => isOpenEnvironmentSetupRun(run.status));
   const members = environmentMembers(environment);
   return (
     <button

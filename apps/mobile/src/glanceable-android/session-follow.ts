@@ -1,5 +1,7 @@
+import { SESSION_CARD_FINISHED_DISMISS_MS } from '@kilocode/app-shared/glanceable-agents-snapshot';
 import {
   buildSessionLiveActivityContentState,
+  isFinishedSessionCardStatus,
   type SessionLiveActivityContentState,
   type SessionLiveActivityRow,
 } from '@kilocode/notifications/schemas';
@@ -39,8 +41,7 @@ import {
  * Update promotion.
  */
 
-/** A finished notification stays in the shade this long after it ends. */
-export const SESSION_FINISHED_DISMISS_MS = 15 * 60 * 1000;
+export const SESSION_FINISHED_DISMISS_MS = SESSION_CARD_FINISHED_DISMISS_MS;
 
 export type SessionFollowContext = SessionCardScope;
 export type SessionLiveUpdateContent = SessionLiveActivityContentState;
@@ -85,8 +86,10 @@ export function isSessionFollowed(sessionId: string): boolean {
 }
 
 /** A card that still represents work the user follows. */
-function isLiveKind(kind: SessionLiveActivityContentState['statusKind']): boolean {
-  return kind !== 'idle' && kind !== 'failed';
+function isLiveKind(
+  kind: SessionLiveActivityContentState['statusKind']
+): kind is 'running' | 'needsInput' | 'scheduled' {
+  return !isFinishedSessionCardStatus(kind);
 }
 
 /** Live counts by status kind of the followed sessions, for the aggregate card. */
@@ -95,7 +98,7 @@ export function followedSessionCounts(): FollowedSessionCounts {
   for (const { content } of followed.values()) {
     // A finished or failed session leaves the set when it ends, so only live
     // kinds are counted here.
-    if (content !== null && content.statusKind !== 'idle' && content.statusKind !== 'failed') {
+    if (content !== null && isLiveKind(content.statusKind)) {
       counts[content.statusKind] += 1;
       if (content.awaitingPermission) {
         counts.needsApproval += 1;

@@ -1,4 +1,5 @@
 import type { WorkerDb } from '@kilocode/db/client';
+import type { GitHubEgressFetch } from '@kilocode/github-egress-client';
 import { organizationWorkflowGitHubConnectionSql } from '@kilocode/db';
 import {
   github_app_installations,
@@ -10,16 +11,19 @@ import {
   SecurityAuditLogAction,
   SecurityFindingAuditSourceContext,
 } from '@kilocode/db/schema-types';
+import { isGitHubRateLimitPhrase } from '@kilocode/worker-utils';
 import { parseDependabotDismissalTarget } from '@kilocode/worker-utils/dependabot-dismissal-target';
 import {
   buildSecurityFindingAuditHumanActor,
   deriveSecurityFindingAuditEventKey,
   insertSecurityFindingAuditEvent,
+  securityFindingAuditOwnerKeyPart,
+  toSecurityFindingAuditOwner,
   type SecurityFindingAuditHumanActor,
-  type SecurityFindingAuditOwner,
 } from '@kilocode/worker-utils/security-finding-audit';
 import { and, asc, eq, isNotNull, isNull, notExists, or, sql } from 'drizzle-orm';
 import type { SecurityDismissMessage } from './index.js';
+import { hasSecurityReviewDismissPermissionSql } from './github-permissions.js';
 
 type FindingDismissalResult = {
   dismissed: boolean;
@@ -31,6 +35,7 @@ type FindingDismissalResult = {
 
 type GitHubDismissalResponseClassification =
   | { outcome: 'succeeded' }
+  | { outcome: 'withdrawn' }
   | { outcome: 'retryable'; reason: string }
   | { outcome: 'failed'; resultCode: string; lastErrorRedacted: string };
 
@@ -44,12 +49,7 @@ function isRateLimitMessage(body: unknown): boolean {
   if (typeof body !== 'object' || body === null || !('message' in body)) return false;
   const message = body.message;
   if (typeof message !== 'string') return false;
-  const normalized = message.toLowerCase();
-  return (
-    normalized.includes('secondary rate limit') ||
-    normalized.includes('rate limit exceeded') ||
-    normalized.includes('abuse detection')
-  );
+  return isGitHubRateLimitPhrase(message);
 }
 
 async function isRateLimitedForbiddenResponse(response: Response): Promise<boolean> {
@@ -88,7 +88,11 @@ async function classifyGitHubDismissalResponse(
         'GitHub authentication failed while dismissing this Dependabot alert. Re-authorize the GitHub App, then retry.',
     };
   }
-  if (response.status === 404 || response.status === 410) {
+  if (response.status === 410) {
+    return { outcome: 'withdrawn' };
+  }
+
+  if (response.status === 404) {
     return {
       outcome: 'failed',
       resultCode: 'GITHUB_ALERT_UNAVAILABLE',
@@ -142,22 +146,13 @@ function findingMatchesOwner(
   return Boolean(owner.userId && finding.owned_by_user_id === owner.userId);
 }
 
-function toAuditOwner(owner: SecurityDismissMessage['owner']): SecurityFindingAuditOwner {
-  if (owner.organizationId) return { type: 'organization', organizationId: owner.organizationId };
-  if (owner.userId) return { type: 'user', userId: owner.userId };
-  throw new Error('Security Finding dismissal owner is missing');
-}
-
 function dismissalEventKey(params: {
   owner: SecurityDismissMessage['owner'];
   findingId: string;
   commandId: string;
 }): string {
-  const ownerPart = params.owner.organizationId
-    ? `organization:${params.owner.organizationId}`
-    : `user:${params.owner.userId}`;
   return deriveSecurityFindingAuditEventKey([
-    ownerPart,
+    securityFindingAuditOwnerKeyPart(params.owner),
     params.findingId,
     SecurityAuditLogAction.FindingDismissed,
     params.commandId,
@@ -213,8 +208,13 @@ async function timedDismissalStage<T>(
 
 export async function processSecurityFindingDismissal(params: {
   db: WorkerDb;
-  gitTokenService: GitTokenService;
+  gitTokenService: DismissTokenService;
   message: SecurityDismissMessage;
+  /**
+   * Resolves the GitHub writeback route for an enrolled organization. Called only at the
+   * writeback, so a local-only or already-dismissed finding never needs egress configuration.
+   */
+  githubEgress?: () => Promise<GitHubEgressFetch | null>;
 }): Promise<FindingDismissalResult> {
   const stageContext = {
     commandId: params.message.commandId,
@@ -247,6 +247,7 @@ export async function processSecurityFindingDismissal(params: {
         owned_by_organization_id: security_findings.owned_by_organization_id,
         owned_by_user_id: security_findings.owned_by_user_id,
         platform_integration_id: security_findings.platform_integration_id,
+        provider_repository_id: security_findings.provider_repository_id,
       })
       .from(security_findings)
       .where(eq(security_findings.id, params.message.findingId))
@@ -277,6 +278,8 @@ export async function processSecurityFindingDismissal(params: {
   }
 
   let resolvedIntegrationId: string | undefined;
+  let sourceWritebackOutcome: 'dismissed' | 'alert_withdrawn' | 'not_applicable' =
+    finding.source === 'dependabot' ? 'dismissed' : 'not_applicable';
   if (finding.source === 'dependabot') {
     const target = parseDependabotDismissalTarget({
       sourceId: finding.source_id,
@@ -302,7 +305,22 @@ export async function processSecurityFindingDismissal(params: {
           id: platform_integrations.id,
           installationId: platform_integrations.platform_installation_id,
           githubAppType: platform_integrations.github_app_type,
-          hasRepositoryAccess: sql<boolean>`(
+          // A finding with an immutable repository ID matches the installation by that ID, so an
+          // ordinary rename keeps it dismissible; older rows without an ID match by name.
+          hasRepositoryAccess: finding.provider_repository_id
+            ? sql<boolean>`(
+            COALESCE(${github_app_installations.repository_access}, ${platform_integrations.repository_access}) = 'all'
+            OR (
+              COALESCE(${github_app_installations.repository_access}, ${platform_integrations.repository_access}) = 'selected'
+              AND EXISTS (
+                SELECT 1
+                FROM jsonb_array_elements(COALESCE(${github_app_installations.repositories}, ${platform_integrations.repositories}, '[]'::jsonb)) AS repository
+                WHERE jsonb_typeof(repository -> 'id') = 'number'
+                  AND repository ->> 'id' = ${finding.provider_repository_id}
+              )
+            )
+          )`
+            : sql<boolean>`(
             (
               COALESCE(${github_app_installations.repository_access}, ${platform_integrations.repository_access}) = 'all'
               AND lower(COALESCE(${github_app_installations.account_login}, ${platform_integrations.platform_account_login})) = lower(${target.repoOwner})
@@ -316,7 +334,9 @@ export async function processSecurityFindingDismissal(params: {
               )
             )
           )`,
-          hasWritePermission: sql<boolean>`COALESCE(${github_app_installations.permissions}, ${platform_integrations.permissions}) ->> 'vulnerability_alerts' = 'write'`,
+          hasWritePermission: hasSecurityReviewDismissPermissionSql(
+            sql`COALESCE(${github_app_installations.permissions}, ${platform_integrations.permissions})`
+          ),
         })
         .from(platform_integrations)
         .leftJoin(
@@ -426,29 +446,47 @@ export async function processSecurityFindingDismissal(params: {
 
     const installationId = integration.installationId;
     const writeback = await timedDismissalStage('github_writeback', stageContext, async () => {
+      // A finding with an immutable repository ID is dismissed by that ID with a token restricted
+      // to it, never by its stored name, which may now belong to another repository. Older rows
+      // without an ID keep the name and the installation token.
+      const repositoryId = finding.provider_repository_id;
       let token: string;
       try {
         // Queued installation IDs and finding links can predate an App reinstall.
-        token = await params.gitTokenService.getToken(
-          installationId,
-          integration.githubAppType ?? 'standard',
-          integration.id
-        );
+        token = repositoryId
+          ? await params.gitTokenService.getRepositoryToken(
+              installationId,
+              integration.githubAppType ?? 'standard',
+              integration.id,
+              Number(repositoryId)
+            )
+          : await params.gitTokenService.getToken(
+              installationId,
+              integration.githubAppType ?? 'standard',
+              integration.id
+            );
       } catch (error) {
         if (error instanceof Error && error.name === 'GitHubInstallationAccessDeniedError') {
           return {
-            dismissed: false,
-            findingSource: finding.source,
-            commandStatus: 'failed' as const,
-            resultCode: 'GITHUB_TOKEN_UNAVAILABLE',
-            lastErrorRedacted:
-              'GitHub App installation is no longer active. Re-authorize GitHub App, then retry.',
+            kind: 'failed' as const,
+            result: {
+              dismissed: false,
+              findingSource: finding.source,
+              commandStatus: 'failed' as const,
+              resultCode: 'GITHUB_TOKEN_UNAVAILABLE',
+              lastErrorRedacted:
+                'GitHub App installation is no longer active. Re-authorize GitHub App, then retry.',
+            },
           };
         }
         throw error;
       }
-      const response = await fetch(
-        `https://api.github.com/repos/${target.repoOwner}/${target.repoName}/dependabot/alerts/${target.alertNumber}`,
+      const alertPath = repositoryId
+        ? `repositories/${repositoryId}`
+        : `repos/${target.repoOwner}/${target.repoName}`;
+      const githubEgress = (await params.githubEgress?.()) ?? null;
+      const response = await (githubEgress ?? fetch)(
+        `https://api.github.com/${alertPath}/dependabot/alerts/${target.alertNumber}`,
         {
           method: 'PATCH',
           headers: {
@@ -467,21 +505,30 @@ export async function processSecurityFindingDismissal(params: {
       );
 
       const classification = await reportGitHubDismissalResponse(response, stageContext);
-      if (classification.outcome === 'succeeded') return null;
+      if (classification.outcome === 'succeeded') {
+        return { kind: 'ok' as const, writebackOutcome: 'dismissed' as const };
+      }
+      if (classification.outcome === 'withdrawn') {
+        return { kind: 'ok' as const, writebackOutcome: 'alert_withdrawn' as const };
+      }
       if (classification.outcome === 'retryable') {
         throw new Error(
           `GitHub Dependabot dismissal failed with ${response.status} for finding ${finding.id}`
         );
       }
       return {
-        dismissed: false,
-        findingSource: finding.source,
-        commandStatus: 'failed' as const,
-        resultCode: classification.resultCode,
-        lastErrorRedacted: classification.lastErrorRedacted,
+        kind: 'failed' as const,
+        result: {
+          dismissed: false,
+          findingSource: finding.source,
+          commandStatus: 'failed' as const,
+          resultCode: classification.resultCode,
+          lastErrorRedacted: classification.lastErrorRedacted,
+        },
       };
     });
-    if (writeback) return writeback;
+    if (writeback.kind === 'failed') return writeback.result;
+    sourceWritebackOutcome = writeback.writebackOutcome;
     resolvedIntegrationId = integration.id;
   }
 
@@ -503,7 +550,7 @@ export async function processSecurityFindingDismissal(params: {
         .where(eq(security_findings.id, finding.id));
 
       await insertSecurityFindingAuditEvent(tx, {
-        owner: toAuditOwner(params.message.owner),
+        owner: toSecurityFindingAuditOwner(params.message.owner),
         finding: { ...finding, status: 'ignored' },
         actor,
         action: SecurityAuditLogAction.FindingDismissed,
@@ -523,8 +570,7 @@ export async function processSecurityFindingDismissal(params: {
           message_id: params.message.messageId,
           trigger: 'worker_queue',
           reason_code: params.message.reason,
-          source_writeback_outcome:
-            finding.source === 'dependabot' ? 'dismissed' : 'not_applicable',
+          source_writeback_outcome: sourceWritebackOutcome,
         },
       });
     })

@@ -7,6 +7,7 @@ jest.mock('@kilocode/web-shared/lib/organizations/organization-sso-policy', () =
 }));
 
 import { eq } from 'drizzle-orm';
+import { NextResponse } from 'next/server';
 
 import { getUserFromSessionForCredentialIssuance } from '@kilocode/web-shared/lib/user/server';
 import { resolveSsoAuthorityForDomain } from '@kilocode/web-shared/lib/organizations/organization-sso-policy';
@@ -59,7 +60,7 @@ async function startRequest(kiloUserId: string, ssoOrganizationId = ORGANIZATION
   const deviceSessionId = await insertNativeSession(kiloUserId);
   return createPasskeyManagementSsoRequest({
     userId: kiloUserId,
-    deviceSessionId,
+    binding: { kind: 'device-session', deviceSessionId: deviceSessionId },
     operation: 'enroll',
     ssoOrganizationId,
   });
@@ -94,6 +95,7 @@ describe('POST /api/auth/passkey/management/approve', () => {
       status: 'required',
       domain: 'example.com',
       sourceOrganizationId: ORGANIZATION_ID,
+      workosOrganizationId: null,
     });
   });
 
@@ -214,6 +216,30 @@ describe('POST /api/auth/passkey/management/approve', () => {
     expect(redirectTarget(response).searchParams.get('error')).toBe('expired');
   });
 
+  it('returns to the approval page when the browser session cannot be checked', async () => {
+    const user = await insertTestUser();
+    const started = await startRequest(user.id);
+    mockSession.mockResolvedValue({
+      user: null,
+      authFailedResponse: NextResponse.json(
+        { success: false, error: 'Session check unavailable' },
+        { status: 503, headers: { 'Retry-After': '7' } }
+      ),
+      sessionCheckUnavailable: { retryAfterSeconds: 7 },
+    } as never);
+
+    const response = await POST(approveRequest(started.requestId));
+
+    expect(response.status).toBe(303);
+    const target = redirectTarget(response);
+    expect(target.pathname).toBe('/passkey-approval');
+    expect(target.searchParams.get('request')).toBe(started.requestId);
+    expect(target.searchParams.get('error')).toBeNull();
+    await expect(
+      readPasskeyManagementSsoRequestForApproval(started.requestId)
+    ).resolves.toMatchObject({ state: 'pending' });
+  });
+
   it('sends an anonymous reader to sign in, leaving the request pending', async () => {
     const user = await insertTestUser();
     const started = await startRequest(user.id);
@@ -225,5 +251,13 @@ describe('POST /api/auth/passkey/management/approve', () => {
     await expect(
       readPasskeyManagementSsoRequestForApproval(started.requestId)
     ).resolves.not.toBeNull();
+  });
+
+  it('returns 413 when the form body exceeds the byte bound before touching session state', async () => {
+    const response = await POST(approveRequest('x'.repeat(17 * 1024)));
+
+    expect(response.status).toBe(413);
+    expect(await response.json()).toEqual({ error: 'PAYLOAD_TOO_LARGE' });
+    expect(mockSession).not.toHaveBeenCalled();
   });
 });

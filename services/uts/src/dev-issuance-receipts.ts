@@ -1,5 +1,12 @@
+import {
+  CredentialIssuanceRetrySchema,
+  utsCredentialIssuanceReceipt,
+  utsCredentialIssuanceReceiptSchema,
+  type UtsCredentialIssuanceLabels,
+} from '@kilocode/sts-contracts';
+import { stubRetryForDeadline, withCallScope } from '@kilocode/worker-utils';
+import { retryable } from 'cloudflare:durable-objects';
 import { DurableObject } from 'cloudflare:workers';
-import { DEFAULT_DO_RETRY_CONFIG, withDORetry } from '@kilocode/worker-utils';
 import { z } from 'zod';
 import { withIdentityStore } from './db/client';
 import type { Env } from './env';
@@ -7,7 +14,7 @@ import { identityStoreBinding } from './grants/binding';
 import type { RecordMintCompletion } from './oauth/token-endpoint';
 import { developmentScopes } from './scopes/development-fixtures';
 
-export const DEV_ISSUANCE_OUTBOX_PATH = '/__dev/credential-issuance';
+export { DEV_ISSUANCE_OUTBOX_PATH } from './dev-issuance-path';
 
 export type IssuanceFixtureEnv = {
   CREDENTIAL_ISSUANCE_RECEIPTS?: string;
@@ -15,37 +22,11 @@ export type IssuanceFixtureEnv = {
   CF_VERSION_METADATA?: WorkerVersionMetadata;
 };
 
-const CodeRetrySchema = z.enum(['initial', 'code_retry']);
-const AuditAttemptSchema = z.object({ id: z.uuid(), retry: CodeRetrySchema });
-const AttributesSchema = z.strictObject({
-  producer: z.literal('uts'),
-  route: z.enum(['oauth_token', 'device_token']),
-  version: z.uuid(),
-  family: z.literal('uts'),
-  flow: z.enum(['authorization_code', 'refresh_token', 'device_code']),
-  retry: CodeRetrySchema.optional(),
-});
-const ReceiptSchema = z.strictObject({
-  specversion: z.literal('1.0'),
-  id: z.uuid(),
-  source: z.literal('kilo:credential-issuance:development'),
-  type: z.literal('ai.kilo.user_credential.issued'),
-  time: z.iso.datetime(),
-  datacontenttype: z.literal('application/json'),
-  data: z.strictObject({
-    classUid: z.literal(6003),
-    activityId: z.union([z.literal(1), z.literal(3)]),
-    outcome: z.literal('success'),
-    actor: z.strictObject({ kind: z.literal('system'), id: z.literal('uts') }),
-    attributes: z.discriminatedUnion('kind', [
-      AttributesSchema.extend({
-        kind: z.literal('access'),
-        change: z.enum(['created', 'validity_extended']),
-        scope: z.string().refine(scope => developmentScopes(scope) !== null),
-      }),
-      AttributesSchema.extend({ kind: z.literal('refresh'), change: z.literal('created') }),
-    ]),
-  }),
+const AuditAttemptSchema = z.object({ id: z.uuid(), retry: CredentialIssuanceRetrySchema });
+const isKnownFixtureScope = (scope: string) => developmentScopes(scope) !== null;
+const ReceiptSchema = utsCredentialIssuanceReceiptSchema({
+  isKnownScope: isKnownFixtureScope,
+  environment: 'development',
 });
 
 type Receipt = z.infer<typeof ReceiptSchema>;
@@ -88,8 +69,18 @@ const AppendSchema = z.strictObject({
 
 /** A single fixture-only SQLite outbox. There is no sender or relay binding. */
 export class CredentialIssuanceFixtureOutbox extends DurableObject<Env> {
+  /* oxlint-disable typescript/unbound-method -- Cloudflare needs the original prototype functions; a bound copy loses the mark. */
+  static {
+    // Pure reads over the fixture's SQLite tables: a replay reads the same rows.
+    retryable(this.prototype.hasCountedRefresh);
+    retryable(this.prototype.read);
+  }
+  /* oxlint-enable typescript/unbound-method */
+
   constructor(ctx: DurableObjectState, env: Env) {
     super(ctx, env);
+    // SQLite storage is synchronous: the tables stand before the constructor returns, so a caller
+    // that builds this object beside another object's state and appends at once still finds them.
     ctx.storage.sql.exec(
       'CREATE TABLE IF NOT EXISTS events (id TEXT PRIMARY KEY, event TEXT NOT NULL)'
     );
@@ -188,25 +179,22 @@ export class CredentialIssuanceFixtureOutbox extends DurableObject<Env> {
 export function issuanceFixtureOutbox(env: IssuanceFixtureEnv) {
   if (env.CREDENTIAL_ISSUANCE_RECEIPTS !== 'true') return null;
   const namespace = env.CREDENTIAL_ISSUANCE_FIXTURE_OUTBOX;
-  return namespace === undefined ? null : () => namespace.getByName('credential-issuance');
+  return namespace === undefined
+    ? null
+    : (options?: DurableObjectNamespaceGetDurableObjectOptions) =>
+        namespace.getByName('credential-issuance', options);
 }
 
 function event(time: string, attributes: ReceiptAttributes): Receipt {
-  return {
-    specversion: '1.0',
-    id: crypto.randomUUID(),
-    source: 'kilo:credential-issuance:development',
-    type: 'ai.kilo.user_credential.issued',
-    time,
-    datacontenttype: 'application/json',
-    data: {
-      classUid: 6003,
-      activityId: attributes.change === 'created' ? 1 : 3,
-      outcome: 'success',
-      actor: { kind: 'system', id: 'uts' },
-      attributes,
-    },
-  };
+  return ReceiptSchema.parse(
+    utsCredentialIssuanceReceipt({
+      environment: 'development',
+      labels: attributes,
+      time,
+      id: crypto.randomUUID(),
+      isKnownScope: isKnownFixtureScope,
+    })
+  );
 }
 
 export function recordFixtureMint(
@@ -225,7 +213,7 @@ export function recordFixtureMint(
         ? { epoch: (preparationEpoch ??= crypto.randomUUID()), sequence: ++preparationSequence }
         : undefined;
     let code: z.infer<typeof CodeObservationSchema> | undefined;
-    let retry: z.infer<typeof CodeRetrySchema> | undefined;
+    let retry: z.infer<typeof CredentialIssuanceRetrySchema> | undefined;
     if (flow === 'authorization_code') {
       const binding = identityStoreBinding(env);
       if (binding.kind !== 'ready') throw new Error('missing fixture identity store');
@@ -264,7 +252,7 @@ export function recordFixtureMint(
     }
     const events: Receipt[] = [];
     if (observation.status === 'prepared') {
-      const attributes: z.infer<typeof AttributesSchema> = {
+      const attributes: Omit<UtsCredentialIssuanceLabels, 'kind' | 'change' | 'scope'> = {
         producer: 'uts',
         route: flow === 'device_code' ? 'device_token' : 'oauth_token',
         version: z.uuid().parse(env.CF_VERSION_METADATA?.id),
@@ -297,22 +285,18 @@ export function recordFixtureMint(
       }
     }
     // Allocate receipt and attempt IDs once; replaying this exact batch cannot insert them twice.
-    const status = await withDORetry(
-      getOutbox,
-      stub => stub.append({ events, code }),
-      'uts.dev.issuance.append'
-    );
+    const status = await getOutbox().append({ events, code });
     if (status === 'pending' && code !== undefined) {
       const { key } = code;
       ctx.waitUntil(
         (async () => {
           // Give in-flight attempts a chance to settle; uncovered attempts will still have no outcome.
           await scheduler.wait(1000);
-          const settled = await withDORetry(
-            getOutbox,
-            stub => stub.hasCountedRefresh(key),
-            'uts.dev.issuance.hasCountedRefresh',
-            { ...DEFAULT_DO_RETRY_CONFIG, scope: { deadlineAt: Date.now() + 250 } }
+          // `stubRetryForDeadline` turns this 250 ms budget into `{ maxRetries: 0 }`, because
+          // Cloudflare rejects a `timeoutMs` below 500.
+          const deadlineAt = Date.now() + 250;
+          const settled = await withCallScope({ deadlineAt }, () =>
+            getOutbox({ retry: stubRetryForDeadline(deadlineAt) }).hasCountedRefresh(key)
           ).catch(() => false);
           if (!settled)
             console.error(

@@ -5,9 +5,10 @@ import {
   cli_sessions_v2,
   cloud_agent_worktrees,
   kilocode_users,
+  organization_memberships,
   organizations,
 } from '@kilocode/db/schema';
-import { and, inArray, isNotNull } from 'drizzle-orm';
+import { and, eq, inArray, isNotNull } from 'drizzle-orm';
 import type { RouteRecord } from '../../src/control-plane/sandbox/routes.js';
 import { readWorkspaceHistorySessions } from '../../src/control-plane/sandbox/workspace-history.js';
 import type { WorkspaceHistorySession } from '../../src/shared/control-plane-protocol.js';
@@ -95,6 +96,11 @@ beforeAll(async () => {
   await client.db
     .insert(organizations)
     .values(orgIds.map(id => ({ id, name: 'Workspace history fixture' })));
+  await client.db.insert(organization_memberships).values({
+    organization_id: orgIds[0],
+    kilo_user_id: users[0],
+    role: 'owner',
+  });
   await client.db.insert(cloud_agent_worktrees).values([
     { worktree_id: worktrees[0], kilo_user_id: users[0] },
     { worktree_id: worktrees[1], kilo_user_id: users[0], organization_id: orgIds[0] },
@@ -167,6 +173,9 @@ afterAll(async () => {
   await client.db
     .delete(cloud_agent_worktrees)
     .where(inArray(cloud_agent_worktrees.worktree_id, worktrees));
+  await client.db
+    .delete(organization_memberships)
+    .where(inArray(organization_memberships.organization_id, orgIds));
   await client.db.delete(organizations).where(inArray(organizations.id, orgIds));
   await client.db.delete(kilocode_users).where(inArray(kilocode_users.id, users));
   await client.pool.end();
@@ -207,6 +216,126 @@ describe('workspace history authorization against PostgreSQL', () => {
           kiloSessionId: route.spec.kiloSessionId,
         })
       ).toEqual([]);
+    }
+  });
+
+  it('unions a manifest chat with the pre-manifest legacy roots of the same workspace', async () => {
+    const worktreeId = `worktree_${randomUUID()}`;
+    const manifestChat = {
+      sessionId: `workspace_${randomUUID()}`,
+      kiloSessionId: `ses_${randomUUID().replace(/-/g, '').slice(0, 26)}`,
+    };
+    await client.db.insert(cloud_agent_worktrees).values({
+      worktree_id: worktreeId,
+      kilo_user_id: users[0],
+      session_manifest: [
+        {
+          sessionId: manifestChat.kiloSessionId,
+          cloudAgentSessionId: manifestChat.sessionId,
+          createdAt: new Date().toISOString(),
+        },
+      ],
+    });
+    try {
+      // The anchor still exists only in the legacy row, as on a partially backfilled workspace.
+      const anchor = await insertSession({
+        kilo_user_id: users[0],
+        cloud_agent_worktree_id: worktreeId,
+      });
+      const route = routeFor(anchor, worktreeId);
+
+      const shadowedSessionId = `workspace_${randomUUID()}`;
+      await client.db.insert(cli_sessions_v2).values({
+        kilo_user_id: users[0],
+        cloud_agent_worktree_id: worktreeId,
+        session_id: manifestChat.kiloSessionId,
+        cloud_agent_session_id: shadowedSessionId,
+      });
+
+      const recent = await readWorkspaceHistorySessions(client.db, route);
+      expect(recent).toHaveLength(2);
+      expect(recent).toEqual(expect.arrayContaining([anchor, manifestChat]));
+      expect(
+        await readWorkspaceHistorySessions(client.db, route, {
+          sessionId: manifestChat.sessionId,
+          kiloSessionId: manifestChat.kiloSessionId,
+        })
+      ).toEqual([manifestChat]);
+      // The manifest entry shadows the legacy row for the same Kilo session id.
+      expect(
+        await readWorkspaceHistorySessions(client.db, route, {
+          sessionId: shadowedSessionId,
+          kiloSessionId: manifestChat.kiloSessionId,
+        })
+      ).toEqual([]);
+    } finally {
+      await client.db
+        .delete(cloud_agent_worktrees)
+        .where(eq(cloud_agent_worktrees.worktree_id, worktreeId));
+    }
+  });
+
+  it('denies organization history after membership removal or organization soft deletion', async () => {
+    const orgId = randomUUID();
+    const worktreeId = `worktree_${randomUUID()}`;
+    await client.db.insert(organizations).values({ id: orgId, name: 'Revoked history fixture' });
+    await client.db.insert(organization_memberships).values({
+      organization_id: orgId,
+      kilo_user_id: users[0],
+      role: 'owner',
+    });
+    await client.db.insert(cloud_agent_worktrees).values({
+      worktree_id: worktreeId,
+      kilo_user_id: users[0],
+      organization_id: orgId,
+    });
+    const values = {
+      kilo_user_id: users[0],
+      cloud_agent_worktree_id: worktreeId,
+      organization_id: orgId,
+    };
+    const anchor = await insertSession(values);
+    const sibling = await insertSession(values);
+    const route = routeFor(anchor, worktreeId, orgId);
+    try {
+      expect(await readWorkspaceHistorySessions(client.db, route)).toEqual(
+        expect.arrayContaining([anchor, sibling])
+      );
+      expect(await readWorkspaceHistorySessions(client.db, route, sibling)).toEqual([sibling]);
+
+      await client.db
+        .delete(organization_memberships)
+        .where(
+          and(
+            eq(organization_memberships.organization_id, orgId),
+            eq(organization_memberships.kilo_user_id, users[0])
+          )
+        );
+      expect(await readWorkspaceHistorySessions(client.db, route)).toEqual([]);
+      expect(await readWorkspaceHistorySessions(client.db, route, sibling)).toEqual([]);
+
+      await client.db.insert(organization_memberships).values({
+        organization_id: orgId,
+        kilo_user_id: users[0],
+        role: 'owner',
+      });
+      await client.db
+        .update(organizations)
+        .set({ deleted_at: new Date().toISOString() })
+        .where(eq(organizations.id, orgId));
+      expect(await readWorkspaceHistorySessions(client.db, route)).toEqual([]);
+      expect(await readWorkspaceHistorySessions(client.db, route, sibling)).toEqual([]);
+    } finally {
+      await client.db
+        .delete(cli_sessions_v2)
+        .where(eq(cli_sessions_v2.cloud_agent_worktree_id, worktreeId));
+      await client.db
+        .delete(organization_memberships)
+        .where(eq(organization_memberships.organization_id, orgId));
+      await client.db
+        .delete(cloud_agent_worktrees)
+        .where(eq(cloud_agent_worktrees.worktree_id, worktreeId));
+      await client.db.delete(organizations).where(eq(organizations.id, orgId));
     }
   });
 });

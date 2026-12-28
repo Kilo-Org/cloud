@@ -1,22 +1,18 @@
 import {
-  canManageOrganization,
-  canManageOrganizationBilling,
-  canManageOrganizationOwners,
+  assignableOrganizationRoles,
+  invitableOrganizationRoles,
   type OrganizationRole,
 } from '@kilocode/app-shared/organizations';
 
 /**
  * Which roles the caller may hand out, in the order the UI draws them.
  *
- * Both lists mirror web (`getAvailableInviteRoles` in InviteMemberDialog.tsx,
- * `getAvailableRoles` in MemberRoleDropdown.tsx) and the server's own rules in
- * organization-members-router.ts: owner management — appointing an owner, or
- * acting on an owner's membership — is reserved for owners
- * (`assertOwnerAuthority`), and an admin holds every other role.
- *
- * Only the organization role decides here. Web also lets Kilo staff
- * (`isKiloAdmin`) hand out any role; that override exists for the staff console
- * and is deliberately not mirrored in the app, which has no staff surface.
+ * Both lists delegate to the shared organization role contract, which also
+ * backs web's invite/member dialogs and the server's own rules: owner
+ * management is reserved for owners (`assertOwnerAuthority`), and an admin
+ * holds every other role. Only the organization role decides here; web's
+ * Kilo staff override is deliberately not mirrored in the app, which has no
+ * staff surface.
  */
 
 /**
@@ -25,16 +21,7 @@ import {
  * plain member and organization-management authority for anything above it.
  */
 export function invitableRoles(role: OrganizationRole | undefined): OrganizationRole[] {
-  if (canManageOrganizationOwners(role)) {
-    return ['owner', 'admin', 'member', 'billing_manager'];
-  }
-  if (canManageOrganization(role)) {
-    return ['admin', 'member', 'billing_manager'];
-  }
-  if (canManageOrganizationBilling(role)) {
-    return ['member'];
-  }
-  return [];
+  return invitableOrganizationRoles(role);
 }
 
 /**
@@ -43,13 +30,7 @@ export function invitableRoles(role: OrganizationRole | undefined): Organization
  * and no owner row for an admin, who cannot act on an owner.
  */
 export function assignableMemberRoles(role: OrganizationRole | undefined): OrganizationRole[] {
-  if (canManageOrganizationOwners(role)) {
-    return ['owner', 'admin', 'member', 'billing_manager'];
-  }
-  if (canManageOrganization(role)) {
-    return ['admin', 'member', 'billing_manager'];
-  }
-  return [];
+  return assignableOrganizationRoles(role);
 }
 
 /**

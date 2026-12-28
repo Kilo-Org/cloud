@@ -1,13 +1,22 @@
 import {
+  KILO_API_MCP_CALL_SCOPE,
   KILO_API_MCP_READ_SCOPE,
+  KILO_MCP_CATALOG_INVOKE_SCOPE,
   KILO_MCP_CATALOG_READ_SCOPE,
+  SecurityPrincipalRequestSchema,
   TokenExchangeResponseSchema,
   TokenExchangeSlowDownSchema,
   UTS_ACCESS_TOKEN_TYPE_URN,
+  UTS_ACR_AAL2,
   UTS_GRANT_TYPES,
+  UTS_WORK_GRANT_TOKEN_TYPE,
   UtsAccessTokenClaimsSchema,
   UtsPublicJwkSchema,
+  WorkGrantLinkSchema,
+  utsScopeEntry,
 } from '@kilocode/uts-contracts';
+import { createExecutionContext } from 'cloudflare:test';
+import { createVerifier } from '@kilocode/verify';
 import {
   SignJWT,
   calculateJwkThumbprint,
@@ -16,7 +25,7 @@ import {
   generateKeyPair,
   jwtVerify,
 } from 'jose';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import type { AccessTokenKeys } from '../../src/account/bearer';
 import {
   type ExchangeService,
@@ -27,8 +36,9 @@ import { newExchangeWindows } from '../../src/exchange/limits';
 import type { DelegatedExchangeInput } from '../../src/grants/store';
 import { handleOAuthRequest } from '../../src/oauth/routes';
 import type { SignerAccess } from '../../src/token/mint';
+import type { WorkSources } from '../../src/workflow-grants/work-source-store';
 import { errorOf, fakeGrants, formRequest, oauthDeps, storeFailure } from './oauth-support';
-import { keySet } from './support';
+import { keySet, utsFeed } from './support';
 import { config } from './test-env';
 
 /**
@@ -134,6 +144,182 @@ async function call(
   return response;
 }
 
+describe('work source exchange', () => {
+  const scope = 'cloud-agent-next:security-analysis.control';
+  const actor = 'security-auto-analysis';
+  const grant = 'aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee';
+  const finding = `finding:${crypto.randomUUID()}`;
+  const target = `${finding}:${'a'.repeat(64)}`;
+  const parent = crypto.randomUUID();
+  const root = `security-config:${crypto.randomUUID()}`;
+  const org = crypto.randomUUID();
+  const resolved = 'exchange/resolved-owner';
+
+  function workExchange() {
+    const exchange = vi.fn(async (input: Parameters<WorkSources['exchange']>[0]) => {
+      if (input.grantId !== grant || input.target !== target)
+        return { outcome: 'invalid_grant' as const };
+      if (!input.linkValidated) {
+        if (input.validateLink === undefined)
+          return {
+            outcome: 'validate_link' as const,
+            parent_grant_id: parent,
+            org_id: org,
+            root,
+          };
+        const validation = await input.validateLink(
+          WorkGrantLinkSchema.parse({ grant_id: parent, target, scope, root, org })
+        );
+        if (validation === 'unavailable') return { outcome: 'unavailable' as const };
+        if (validation !== 'valid') return { outcome: 'invalid_grant' as const };
+      }
+      let resolvedSubject = input.resolvedSubject;
+      if (resolvedSubject === null) {
+        if (input.resolvePrincipal === undefined)
+          return { outcome: 'resolve_principal' as const, org_id: org };
+        const resolvedPrincipal = await input.resolvePrincipal(
+          SecurityPrincipalRequestSchema.parse({ org, target: finding, grant_id: grant })
+        );
+        if (resolvedPrincipal.status === 'unavailable') return { outcome: 'unavailable' as const };
+        if (resolvedPrincipal.status !== 'resolved') return { outcome: 'invalid_grant' as const };
+        resolvedSubject = resolvedPrincipal.subject;
+      }
+      return resolvedSubject === resolved
+        ? {
+            outcome: 'issued' as const,
+            token_id: crypto.randomUUID(),
+            org_id: org,
+            subject_id: resolved,
+            parent_grant_id: parent,
+          }
+        : { outcome: 'invalid_grant' as const };
+    });
+    const service = exchangeService({
+      callers: async () => ({
+        status: 'verified',
+        caller: { workload: actor, scope: 'uts:token-exchange' },
+      }),
+      work: {
+        store: {
+          create: async () => ({ outcome: 'invalid_session' }),
+          findRoot: async () => null,
+          derive: async () => null,
+          exchange,
+          revoke: async () => ({ outcome: 'not_found', feed_entries: [] }),
+        },
+        validateLink: async input =>
+          input.org === org &&
+          input.target === target &&
+          input.root === root &&
+          input.grant_id === parent &&
+          input.scope === scope
+            ? 'valid'
+            : 'not_found',
+        resolvePrincipal: async input =>
+          input.org === org && input.target === finding && input.grant_id === grant
+            ? { status: 'resolved', subject: resolved }
+            : { status: 'not_found' },
+      },
+    });
+    return { exchange, service };
+  }
+
+  async function exchangeBound(
+    subject: string,
+    fields: Record<string, string> = {},
+    work = workExchange()
+  ) {
+    return call(
+      await exchangeRequest(subject, {
+        resource: 'http://localhost:8794',
+        subject_token_type: UTS_WORK_GRANT_TOKEN_TYPE,
+        scope,
+        target,
+        ...fields,
+      }),
+      issuedStore(),
+      work.service
+    );
+  }
+
+  it('binds the selected principal, actor and grant target, and refuses exchanging the issued JWT', async () => {
+    const work = workExchange();
+    const response = await exchangeBound(grant.toUpperCase(), {}, work);
+    expect(response.status).toBe(200);
+    expect(work.exchange).toHaveBeenCalledTimes(1);
+    const body = TokenExchangeResponseSchema.parse(await response.json());
+    const { payload } = await jwtVerify(body.access_token, createLocalJWKSet(await keySet()), {
+      issuer: config.endpoints.issuer,
+      audience: 'cloud-agent-next',
+      typ: 'at+jwt',
+    });
+    expect(UtsAccessTokenClaimsSchema.parse(payload)).toMatchObject({
+      workflow_grant: true,
+      sid: grant,
+      workflow_root: parent,
+      target,
+      sub: resolved,
+      org,
+      act: { sub: actor },
+      scope,
+    });
+    expect((await exchangeBound(body.access_token)).status).toBe(400);
+    expect(
+      (await exchangeBound(body.access_token, { subject_token_type: UTS_ACCESS_TOKEN_TYPE_URN }))
+        .status
+    ).toBe(400);
+  });
+
+  it('rejects a child exchanged with a mixed-case grant ID after child-only revocation', async () => {
+    const response = await exchangeBound(grant.toUpperCase());
+    const { access_token } = TokenExchangeResponseSchema.parse(await response.json());
+    const feed = await utsFeed();
+    const keys = [...(await keySet()).keys, feed.key];
+    const verifier = createVerifier({
+      audience: 'cloud-agent-next',
+      environment: 'development',
+      resourceMetadataUrl: `${config.endpoints.issuer}/.well-known/oauth-protected-resource`,
+      uts: {
+        issuer: config.endpoints.issuer,
+        jwks: async () => ({ body: { keys }, age: 0, oldestAge: 0 }),
+        scopeRegistry: (_audience, scope) => utsScopeEntry(scope),
+        revocation: feed.source,
+      },
+    });
+    const ctx = createExecutionContext();
+    const verify = () => verifier.verify(`Bearer ${access_token}`, { issuer: 'uts', scope }, ctx);
+    expect(await verify()).toMatchObject({ ok: true });
+    vi.useFakeTimers({ toFake: ['Date'] });
+    try {
+      vi.setSystemTime(Date.now() + 31_000);
+      const now = Date.now();
+      feed.entries = [
+        {
+          kind: 'workflow_grant',
+          id: grant,
+          revokedBefore: null,
+          revokedAt: now,
+          expiresAt: now + 1_200_000,
+        },
+      ];
+      expect(await verify()).toMatchObject({ ok: false, status: 401, reason: 'revoked_session' });
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('refuses a changed target and a destination for another actor', async () => {
+    const otherTarget = await exchangeBound(grant, { target: `${finding}:${'b'.repeat(64)}` });
+    expect(await errorOf(otherTarget)).toBe('invalid_grant');
+    const otherActor = await exchangeBound(grant, {
+      scope: 'cloud-agent-next:webhook.org-bot.execute',
+    });
+    expect(await errorOf(otherActor)).toBe('invalid_scope');
+    const override = await exchangeBound(grant, { user_id: 'exchange/some-other-user' });
+    expect(await errorOf(override)).toBe('invalid_request');
+  });
+});
+
 describe('the broker exchange', () => {
   it('issues kilo-api:mcp.read for the subject with act kilo-mcp, its client, sid and org, for 300 seconds', async () => {
     const org = '4b7f8c2e-2f7a-4c1d-9a6e-3c5b1d2e7f80';
@@ -150,9 +336,11 @@ describe('the broker exchange', () => {
     expect(body).toMatchObject({
       issued_token_type: UTS_ACCESS_TOKEN_TYPE_URN,
       token_type: 'Bearer',
-      expires_in: 300,
       scope: KILO_API_MCP_READ_SCOPE,
     });
+    // The remaining lifetime at the moment of the answer, never the nominal 300 inflated.
+    expect(body.expires_in).toBeGreaterThan(290);
+    expect(body.expires_in).toBeLessThanOrEqual(300);
     const { payload } = await jwtVerify(body.access_token, createLocalJWKSet(await keySet()), {
       issuer: config.endpoints.issuer,
       audience: 'kilo-api',
@@ -168,6 +356,7 @@ describe('the broker exchange', () => {
       act: { sub: 'kilo-mcp' },
       req: 'kilo-mcp',
       amr: ['passkey'],
+      acr: UTS_ACR_AAL2,
       env: 'development',
     });
     expect(claims.exp - claims.iat).toBe(300);
@@ -189,6 +378,125 @@ describe('the broker exchange', () => {
     // The statement named the token id in its audit row, and the signed token carries it.
     expect(claims.jti).toBe(tokenId);
     expect(grants.calls).toHaveLength(1);
+  });
+
+  it('B4-38: never emits dlg on an ordinary broker exchange', async () => {
+    const sid = crypto.randomUUID();
+    const response = await call(await exchangeRequest(await subjectToken({ sid })));
+    expect(response.status).toBe(200);
+    const body = TokenExchangeResponseSchema.parse(await response.json());
+    expect(body.delegation_id).toBeUndefined();
+    const claims = UtsAccessTokenClaimsSchema.parse(
+      (await jwtVerify(body.access_token, createLocalJWKSet(await keySet()))).payload
+    );
+    expect(claims.dlg).toBeUndefined();
+    expect(claims.sid).toBe(sid);
+  });
+
+  it.each([
+    ['codeReviews.retrigger', undefined],
+    ['user.listDeviceSessions', 'aaaa0000-0000-4000-8000-000000000001'],
+  ])('signs the exact call target %s and preserves the grant tenant', async (target, org) => {
+    const sid = crypto.randomUUID();
+    const subject = await subjectToken({ scope: KILO_MCP_CATALOG_INVOKE_SCOPE, sid, org });
+    const grants = issuedStore();
+    const response = await call(
+      await exchangeRequest(subject, { scope: KILO_API_MCP_CALL_SCOPE, target }),
+      grants
+    );
+    expect(response.status).toBe(200);
+    const body = TokenExchangeResponseSchema.parse(await response.json());
+    expect(body.scope).toBe(KILO_API_MCP_CALL_SCOPE);
+    const claims = UtsAccessTokenClaimsSchema.parse(
+      (await jwtVerify(body.access_token, createLocalJWKSet(await keySet()))).payload
+    );
+    expect(claims).toMatchObject({
+      sub: ACCOUNT,
+      sid,
+      scope: KILO_API_MCP_CALL_SCOPE,
+      target,
+      act: { sub: 'kilo-mcp' },
+      req: 'kilo-mcp',
+    });
+    expect(claims.org).toBe(org);
+    expect(claims.exp - claims.iat).toBe(300);
+    expect(grants.calls[0]?.input).toMatchObject({
+      subjectScope: KILO_MCP_CATALOG_INVOKE_SCOPE,
+      scope: KILO_API_MCP_CALL_SCOPE,
+      actor: 'kilo-mcp',
+      orgId: org ?? null,
+      lifetimeSeconds: 300,
+    });
+  });
+
+  it('refuses a targetless read exchange from an invoke consent', async () => {
+    const grants = issuedStore();
+    const subject = await subjectToken({ scope: KILO_MCP_CATALOG_INVOKE_SCOPE });
+    const response = await call(await exchangeRequest(subject), grants);
+    expect(response.status).toBe(400);
+    expect(await errorOf(response)).toBe('invalid_scope');
+    expect(grants.calls).toEqual([]);
+  });
+
+  it('refuses an ineligible first-party invoke subject', async () => {
+    const grants = issuedStore();
+    const subject = await subjectToken({
+      scope: KILO_MCP_CATALOG_INVOKE_SCOPE,
+      client_id: 'kilo-cli',
+    });
+    const request = await exchangeRequest(subject, {
+      scope: KILO_API_MCP_CALL_SCOPE,
+      target: 'models.preferred',
+    });
+    const response = await call(request, grants);
+    expect(response.status).toBe(400);
+    expect(await errorOf(response)).toBe('invalid_grant');
+    expect(grants.calls).toEqual([]);
+  });
+
+  it.each<[string, Record<string, string>, string]>([
+    ['the call scope without a target', { scope: KILO_API_MCP_CALL_SCOPE }, 'invalid_request'],
+    ...[
+      'admin.users.list',
+      'debug.badInputError',
+      'organizations.seatPurchases',
+      'activeSessions.createWebTicket',
+      'kiloChat.getToken',
+      'kiloclaw.getGoogleSetupCommand',
+      'organizations.kiloclaw.getGoogleSetupCommand',
+      'dolthub.getInstallationCredentials',
+      'gitlab.regenerateWebhookSecret',
+      'organizations.reviewAgent.rotateGitLabWebhookSecret',
+      'kiloPass.getChurnkeyAuthHash',
+      'kiloPass.getCustomerPortalUrl',
+      'kiloclaw.createBillingPortalSession',
+      'kiloclaw.getCustomerPortalUrl',
+      'organizations.subscription.getCustomerPortalUrl',
+      'kiloclaw.readFile',
+      'kiloclaw.writeFile',
+      'organizations.kiloclaw.readFile',
+      'organizations.kiloclaw.writeFile',
+      'user.resetAPIKey',
+    ].map((target): [string, Record<string, string>, string] => [
+      target,
+      { scope: KILO_API_MCP_CALL_SCOPE, target },
+      'invalid_target',
+    ]),
+    [
+      'a malformed target',
+      { scope: KILO_API_MCP_CALL_SCOPE, target: 'models list' },
+      'invalid_request',
+    ],
+    ['a target on the read scope', { target: 'models.list' }, 'invalid_request'],
+  ])('refuses %s with no statement', async (_name, fields, error) => {
+    const grants = issuedStore();
+    const response = await call(
+      await exchangeRequest(await subjectToken({ scope: KILO_MCP_CATALOG_INVOKE_SCOPE }), fields),
+      grants
+    );
+    expect(response.status).toBe(400);
+    expect(await errorOf(response)).toBe(error);
+    expect(grants.calls).toEqual([]);
   });
 
   it('carries no org when the subject has none, never a new one, and serves a kilo-cli subject', async () => {
@@ -233,7 +541,7 @@ describe('the broker exchange', () => {
     ['an invalid STS token', { status: 'invalid' }, 401, 'invalid_client'],
     [
       'another workload',
-      { status: 'verified', caller: { workload: 'web', scope: 'uts:token-exchange' } },
+      { status: 'verified', caller: { workload: 'unknown-workload', scope: 'uts:token-exchange' } },
       401,
       'invalid_client',
     ],
@@ -259,7 +567,8 @@ describe('the broker exchange', () => {
     );
     expect(response.status).toBe(status);
     expect(await errorOf(response)).toBe(error);
-    if (status === 401) expect(response.headers.get('WWW-Authenticate')).toBe('Bearer');
+    if (status === 401) expect(response.headers.get('WWW-Authenticate')).toBe('Bearer realm="uts"');
+
     if (status === 503) expect(response.headers.get('Retry-After')).not.toBeNull();
     expect(grants.calls).toEqual([]);
   });

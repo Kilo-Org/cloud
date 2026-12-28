@@ -71,12 +71,4 @@ describe('markdown accessibility labels', () => {
       }
     }
   });
-
-  it('leaves a single-brace table row template intact for i18next', () => {
-    for (const language of SUPPORTED_LANGUAGES) {
-      const row = i18n.getFixedT(language)('common.markdownA11y.table.row');
-      expect(row, `${language} table.row {n}`).toContain('{n}');
-      expect(row, `${language} table.row {content}`).toContain('{content}');
-    }
-  });
 });

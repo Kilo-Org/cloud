@@ -1,24 +1,27 @@
-import type { ByocVercelOwner } from './byoc/vercel-owner.js';
-import { byocOwnerSchema, type ByocSource } from './byoc/owner.js';
+import { withAwsSetupOwner } from '@kilocode/worker-utils/aws-onboarding';
+import { type ByocOwner, type ByocSource } from './byoc/owner.js';
 import { z } from 'zod';
 
 import type { AgentSandboxProvider } from './types.js';
 
 export type SandboxProviderBinding =
-  | { kind: 'aws'; source: { kind: 'byoc' } & ByocSource }
+  | { kind: 'aws-ec2'; source: { kind: 'byoc' } & ByocSource }
   | { kind: 'cloudflare' }
   | { kind: 'cloudflare-containers' }
-  // Decode-only legacy binding. Runtime admission rejects retired platform Vercel.
+  // Decode-only legacy bindings: Vercel compute is retired and starts nothing.
   | { kind: 'vercel'; source: { kind: 'platform' } }
-  | { kind: 'vercel'; source: { kind: 'byoc'; credentialId: string } & ByocVercelOwner };
+  | { kind: 'vercel'; source: { kind: 'byoc'; credentialId: string } & ByocOwner };
 
 export const SandboxProviderBindingSchema: z.ZodType<SandboxProviderBinding> = z.discriminatedUnion(
   'kind',
   [
     z
       .object({
-        kind: z.literal('aws'),
-        source: z.object({ kind: z.literal('byoc'), credentialId: z.uuid() }).and(byocOwnerSchema),
+        kind: z.literal('aws-ec2'),
+        source: withAwsSetupOwner({
+          kind: z.literal('byoc'),
+          credentialId: z.uuid(),
+        }),
       })
       .strict(),
     z.object({ kind: z.literal('cloudflare') }).strict(),
@@ -49,7 +52,7 @@ export const SandboxProviderBindingSchema: z.ZodType<SandboxProviderBinding> = z
 ) as z.ZodType<SandboxProviderBinding>;
 
 export function bindingFromLegacyProvider(provider: AgentSandboxProvider): SandboxProviderBinding {
-  if (provider === 'aws') throw new Error('AWS requires a customer connection');
+  if (provider === 'aws-ec2') throw new Error('AWS requires a customer connection');
   return provider === 'vercel'
     ? { kind: 'vercel', source: { kind: 'platform' } }
     : { kind: provider };
@@ -64,11 +67,7 @@ export function sameSandboxProviderBinding(
   right: SandboxProviderBinding
 ): boolean {
   if (left.kind !== right.kind) return false;
-  if (
-    (left.kind !== 'vercel' && left.kind !== 'aws') ||
-    (right.kind !== 'vercel' && right.kind !== 'aws')
-  )
-    return true;
+  if (!('source' in left) || !('source' in right)) return true;
   if (left.source.kind !== right.source.kind) return false;
   if (left.source.kind !== 'byoc' || right.source.kind !== 'byoc') return true;
   if (left.source.credentialId !== right.source.credentialId) return false;

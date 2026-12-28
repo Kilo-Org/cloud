@@ -1,7 +1,7 @@
 import { type Part, type ToolPart } from '@kilocode/cloud-agent-sdk';
 import { type TFunction } from 'i18next';
 
-import { i18n } from '@/i18n';
+import { getLanguageSnapshot, i18n } from '@/i18n';
 import { formatNumber } from '@/lib/format';
 import { partRendersContent } from './message-visibility';
 import { isToolPart } from './part-types';
@@ -89,25 +89,98 @@ export function groupMessageParts(
   return groups;
 }
 
+/** Soft cap on retained per-part row projections; oldest entries are dropped first. */
+export const TOOL_RUN_ROW_CACHE_MAX_ENTRIES = 256;
+/** Age after which a cached per-part row projection is recomputed on the next build. */
+export const TOOL_RUN_ROW_CACHE_TTL_MS = 30_000;
+
+type CachedToolRunRow = {
+  id: number;
+  at: number;
+  language: string;
+  row: ToolRunRow;
+};
+
+// Keyed weakly by object identity: the SDK keeps unchanged parts identity-stable
+// across streaming publishes and replaces a part object whenever it changes, so
+// superseded revisions are collected instead of pinning their full state. The
+// recency list bounds retained projections without holding strong part keys.
+let toolRunRowCache = new WeakMap<ToolPart, CachedToolRunRow>();
+const toolRunRowRecency = new Map<number, CachedToolRunRow>();
+let nextCacheId = 0;
+let cachedLanguage: string | null = null;
+
+/** Drop every cached per-part row projection. Tests call this between cases. */
+export function invalidateToolRunRowCache(): void {
+  toolRunRowCache = new WeakMap();
+  toolRunRowRecency.clear();
+  cachedLanguage = null;
+}
+
+function sweepExpiredRows(now: number, language: string): void {
+  for (const [id, entry] of toolRunRowRecency) {
+    if (entry.language !== language || now - entry.at >= TOOL_RUN_ROW_CACHE_TTL_MS) {
+      toolRunRowRecency.delete(id);
+    }
+  }
+}
+
+function projectToolRunRow(part: ToolPart, now: number, language: string): ToolRunRow {
+  const cached = toolRunRowCache.get(part);
+  if (cached !== undefined && toolRunRowRecency.has(cached.id)) {
+    if (cached.language === language && now - cached.at < TOOL_RUN_ROW_CACHE_TTL_MS) {
+      // Refresh recency so hot parts survive a stream of short-lived ones.
+      toolRunRowRecency.delete(cached.id);
+      toolRunRowRecency.set(cached.id, cached);
+      return cached.row;
+    }
+    toolRunRowRecency.delete(cached.id);
+  }
+  const display = getToolDisplay(part);
+  const row: ToolRunRow = {
+    id: part.id,
+    label: display.subtitle ?? display.title,
+    translatable: display.translatable,
+    status: part.state.status,
+  };
+  if (display.badge !== undefined) {
+    row.badge = display.badge;
+  }
+  if (toolRunRowRecency.size >= TOOL_RUN_ROW_CACHE_MAX_ENTRIES) {
+    sweepExpiredRows(now, language);
+  }
+  const entry: CachedToolRunRow = { id: nextCacheId, at: now, language, row };
+  nextCacheId += 1;
+  toolRunRowCache.set(part, entry);
+  toolRunRowRecency.set(entry.id, entry);
+  while (toolRunRowRecency.size > TOOL_RUN_ROW_CACHE_MAX_ENTRIES) {
+    const oldest = toolRunRowRecency.keys().next();
+    if (oldest.done) {
+      break;
+    }
+    toolRunRowRecency.delete(oldest.value);
+  }
+  return row;
+}
+
 /**
  * One row per part, in order. `label` is the part's own fixed-row label
  * (`display.subtitle ?? display.title`), so a condensed row's label equals what
- * the part would show on its own.
+ * the part would show on its own. Projections are cached per immutable part
+ * object and active language, so a streaming update reprojects only the parts
+ * that were added or replaced while settled parts reuse their rows.
  */
-export function buildToolRunRows(parts: readonly ToolPart[]): ToolRunRow[] {
-  return parts.map(part => {
-    const display = getToolDisplay(part);
-    const row: ToolRunRow = {
-      id: part.id,
-      label: display.subtitle ?? display.title,
-      translatable: display.translatable,
-      status: part.state.status,
-    };
-    if (display.badge !== undefined) {
-      row.badge = display.badge;
-    }
-    return row;
-  });
+export function buildToolRunRows(
+  parts: readonly ToolPart[],
+  language: string = getLanguageSnapshot()
+): ToolRunRow[] {
+  if (cachedLanguage !== language) {
+    toolRunRowCache = new WeakMap();
+    toolRunRowRecency.clear();
+    cachedLanguage = language;
+  }
+  const now = Date.now();
+  return parts.map(part => projectToolRunRow(part, now, language));
 }
 
 /**

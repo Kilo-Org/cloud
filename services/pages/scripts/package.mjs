@@ -18,9 +18,13 @@ import { gunzipSync } from 'node:zlib';
 
 // Where `pnpm run build` puts the package, relative to `wrangler.jsonc`.
 export const OUTPUT = 'dist';
-const PACKAGE_ENTRIES = ['build-receipt.json', 'output', 'public', 'worker', 'wrangler.json'];
+// The output shell directory and its two required files inside a package.
+export const OUTPUT_DIR = 'output';
+export const OUTPUT_MODULE = `${OUTPUT_DIR}/worker.js`;
+export const OUTPUT_CONFIG = `${OUTPUT_DIR}/wrangler.json`;
+const PACKAGE_ENTRIES = ['build-receipt.json', OUTPUT_DIR, 'public', 'worker', 'wrangler.json'];
 /** Every file under `output/`, all of them required. */
-export const OUTPUT_FILES = ['worker.js', 'wrangler.json'];
+export const OUTPUT_FILES = [OUTPUT_MODULE, OUTPUT_CONFIG].map(file => path.posix.basename(file));
 
 export const TAG = /^pages-([0-9a-f]{12})$/;
 export const SHA256 = /^[0-9a-f]{64}$/;
@@ -37,7 +41,7 @@ export function archiveName(tag) {
 // components, is refused before a file is written.
 const SEGMENT = '[A-Za-z0-9_-][A-Za-z0-9._-]*';
 const MEMBER = new RegExp(
-  `^(build-receipt\\.json|wrangler\\.json|output/(worker\\.js|wrangler\\.json)|worker/${SEGMENT}|public/(${SEGMENT}/)*${SEGMENT})$`
+  `^(build-receipt\\.json|wrangler\\.json|${OUTPUT_DIR}/(${OUTPUT_FILES.map(name => name.replaceAll('.', '\\.')).join('|')})|worker/${SEGMENT}|public/(${SEGMENT}/)*${SEGMENT})$`
 );
 
 // Under `public/`, Workers static assets read names starting with `_` (such as
@@ -186,13 +190,13 @@ export function packageFileProblems(directory) {
 
   // `output/` is deployed as a Worker of its own, so it holds exactly its two
   // files and nothing a build could pick up by accident.
-  const output = readdirSync(path.join(directory, 'output')).sort();
+  const output = readdirSync(path.join(directory, OUTPUT_DIR)).sort();
   for (const name of output)
     if (!OUTPUT_FILES.includes(name))
-      problems.push(`output/${name} is not part of a Pages package`);
+      problems.push(`${OUTPUT_DIR}/${name} is not part of a Pages package`);
   for (const name of OUTPUT_FILES)
-    if (!output.includes(name)) problems.push(`The package has no output/${name}`);
-    else if (kind(path.join(directory, 'output', name)) !== 'file')
-      problems.push(`output/${name} must be a regular file`);
+    if (!output.includes(name)) problems.push(`The package has no ${OUTPUT_DIR}/${name}`);
+    else if (kind(path.join(directory, OUTPUT_DIR, name)) !== 'file')
+      problems.push(`${OUTPUT_DIR}/${name} must be a regular file`);
   return problems;
 }

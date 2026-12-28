@@ -108,6 +108,7 @@ export type UpstreamFailureEvidence = {
   upstreamVercelMitigated?: string;
   upstreamVercelError?: string;
   upstreamCfRay?: string;
+  upstreamErrorCode?: string;
   upstreamErrorExcerpt?: string;
 };
 
@@ -126,8 +127,18 @@ const EVIDENCE_HEADERS = [
 
 const MAX_HEADER_LENGTH = 128;
 const MAX_EXCERPT_LENGTH = 160;
+const MAX_ERROR_CODE_LENGTH = 64;
 const MAX_BODY_BYTES = 2048;
 const BODY_READ_TIMEOUT_MS = 500;
+
+// Authentication, authorization and rate-limit refusals carry a provider error
+// payload. Every other failure status keeps only the response headers.
+const RATE_LIMIT_STATUS = 429;
+const EVIDENCE_BODY_STATUSES: ReadonlySet<number> = new Set([401, 403, RATE_LIMIT_STATUS]);
+
+// A provider error code is one machine token: no spaces, quotes, punctuation or
+// long free text. Anything else is dropped instead of logged.
+const ERROR_CODE_SHAPE = /^[A-Za-z0-9][A-Za-z0-9._:-]*$/;
 
 function boundedText(value: string, maximumLength: number): string | undefined {
   const collapsed = value
@@ -179,25 +190,17 @@ async function readBodyPrefix(response: Response): Promise<string | null> {
   }
 }
 
-function errorExcerpt(body: string, contentType: string | null): string | undefined {
-  if (contentType?.includes('json')) {
-    try {
-      const parsed: unknown = JSON.parse(body);
-      if (typeof parsed === 'object' && parsed !== null) {
-        const record = parsed as Record<string, unknown>;
-        const nested =
-          typeof record.error === 'object' && record.error !== null
-            ? (record.error as Record<string, unknown>).message
-            : undefined;
-        const message = [record.error, nested, record.message].find(
-          (value): value is string => typeof value === 'string'
-        );
-        if (message) return boundedText(redactCredentials(message), MAX_EXCERPT_LENGTH);
-      }
-    } catch {
-      // A truncated or invalid JSON body falls back to the text excerpt.
-    }
-  }
+function jsonErrorMessage(record: Record<string, unknown>): string | undefined {
+  const nested =
+    typeof record.error === 'object' && record.error !== null
+      ? (record.error as Record<string, unknown>).message
+      : undefined;
+  return [record.error, nested, record.message].find(
+    (value): value is string => typeof value === 'string'
+  );
+}
+
+function textErrorExcerpt(body: string, contentType: string | null): string | undefined {
   if (contentType?.includes('html')) {
     const title = /<title[^>]*>([^<]*)<\/title>/i.exec(body)?.[1];
     const text =
@@ -209,9 +212,107 @@ function errorExcerpt(body: string, contentType: string | null): string | undefi
 }
 
 /**
- * Reads bounded evidence from a failed upstream response. The body excerpt is
- * read from a clone, only for authentication and authorization statuses, so
- * the caller can still return the original response unchanged.
+ * Names the provider error code when the JSON body carries one. Providers put
+ * it in `error.code`, `error.type` or, for a flat envelope, top-level `code`.
+ */
+function providerErrorCode(record: Record<string, unknown>): string | undefined {
+  const nested =
+    typeof record.error === 'object' && record.error !== null
+      ? (record.error as Record<string, unknown>)
+      : undefined;
+  const candidate = [nested?.code, nested?.type, record.code].find(
+    (value): value is string | number =>
+      (typeof value === 'string' && value.trim() !== '') ||
+      (typeof value === 'number' && Number.isFinite(value))
+  );
+  if (candidate === undefined) return undefined;
+  const code = redactCredentials(String(candidate)).trim().slice(0, MAX_ERROR_CODE_LENGTH);
+  return ERROR_CODE_SHAPE.test(code) ? code : undefined;
+}
+
+function jsonRecord(body: string, contentType: string | null): Record<string, unknown> | undefined {
+  if (!contentType?.includes('json')) return undefined;
+  try {
+    const parsed: unknown = JSON.parse(body);
+    return typeof parsed === 'object' && parsed !== null
+      ? (parsed as Record<string, unknown>)
+      : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+/**
+ * Fixed labels for recognized rate-limit messages. The provider text itself
+ * never reaches the log: a matching row is the only source of a 429 excerpt.
+ */
+const RATE_LIMIT_LABELS: ReadonlyArray<readonly [RegExp, string]> = [
+  [/\btokens? per minute\b|\btpm\b/i, 'tokens per minute limit'],
+  [/\brequests? per minute\b|\brpm\b/i, 'requests per minute limit'],
+  [/\bquota\b|insufficient_quota/i, 'quota exceeded'],
+  [/\boverload(?:ed)?\b/i, 'provider overloaded'],
+  [/\bconcurren\w*/i, 'concurrency limit'],
+];
+
+/**
+ * Reads only the structured provider error message, which is matched against
+ * the fixed label table. A flat `message`, a bare string `error`, raw text and
+ * HTML are not used.
+ */
+function rateLimitErrorMessage(record: Record<string, unknown>): string | undefined {
+  if (typeof record.error !== 'object' || record.error === null) return undefined;
+  const message = (record.error as Record<string, unknown>).message;
+  return typeof message === 'string' ? message : undefined;
+}
+
+/**
+ * Maps the structured provider message or the provider code to one fixed
+ * label. Unrecognized text produces no label, so it never reaches the log.
+ */
+function rateLimitLabel(
+  record: Record<string, unknown>,
+  code: string | undefined
+): string | undefined {
+  const subject = [rateLimitErrorMessage(record), code].filter(Boolean).join(' ');
+  return RATE_LIMIT_LABELS.find(([pattern]) => pattern.test(subject))?.[1];
+}
+
+type ErrorBodyEvidence = Pick<
+  UpstreamFailureEvidence,
+  'upstreamErrorCode' | 'upstreamErrorExcerpt'
+>;
+
+function errorBodyEvidence(body: string, contentType: string | null): ErrorBodyEvidence {
+  const record = jsonRecord(body, contentType);
+  const message = record ? jsonErrorMessage(record) : undefined;
+  if (message) {
+    return {
+      upstreamErrorExcerpt: boundedText(redactCredentials(message), MAX_EXCERPT_LENGTH),
+    };
+  }
+  return {
+    upstreamErrorExcerpt: textErrorExcerpt(body, contentType),
+  };
+}
+
+function rateLimitBodyEvidence(body: string, contentType: string | null): ErrorBodyEvidence {
+  const record = jsonRecord(body, contentType);
+  if (!record) return {};
+  const code = providerErrorCode(record);
+  const label = rateLimitLabel(record, code);
+  const evidence: ErrorBodyEvidence = {};
+  if (code) evidence.upstreamErrorCode = code;
+  if (label) evidence.upstreamErrorExcerpt = label;
+  return evidence;
+}
+
+/**
+ * Reads bounded evidence from a failed upstream response. Authentication and
+ * authorization statuses contribute a redacted text or JSON excerpt. A
+ * rate-limit status contributes the provider error code and, when the
+ * structured provider message matches a known pattern, one fixed label. The
+ * provider message text itself is never logged. The body is read from a clone,
+ * so the caller can still return the original response unchanged.
  */
 export async function readUpstreamFailureEvidence(
   response: Response
@@ -222,15 +323,26 @@ export async function readUpstreamFailureEvidence(
     const bounded = value ? boundedText(value, MAX_HEADER_LENGTH) : undefined;
     if (bounded) evidence[field] = bounded;
   }
-  if (response.status === 401 || response.status === 403) {
+  if (EVIDENCE_BODY_STATUSES.has(response.status)) {
     let body: string | null;
     try {
       body = await readBodyPrefix(response.clone());
     } catch {
       body = null;
     }
-    const excerpt = body ? errorExcerpt(body, response.headers.get('content-type')) : undefined;
-    if (excerpt) evidence.upstreamErrorExcerpt = excerpt;
+    if (body) {
+      const contentType = response.headers.get('content-type');
+      const bodyEvidence =
+        response.status === RATE_LIMIT_STATUS
+          ? rateLimitBodyEvidence(body, contentType)
+          : errorBodyEvidence(body, contentType);
+      if (bodyEvidence.upstreamErrorCode) {
+        evidence.upstreamErrorCode = bodyEvidence.upstreamErrorCode;
+      }
+      if (bodyEvidence.upstreamErrorExcerpt) {
+        evidence.upstreamErrorExcerpt = bodyEvidence.upstreamErrorExcerpt;
+      }
+    }
   }
   return evidence;
 }

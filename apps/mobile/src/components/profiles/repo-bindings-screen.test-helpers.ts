@@ -2,8 +2,11 @@ import { type QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { createElement } from 'react';
 
 import { RepoBindingsScreen } from '@/components/profiles/repo-bindings-screen';
+import { findAll, findOne, pressPressable } from '@/test/mounted-tree.test-helpers';
 import { act, type ReactTestInstance, type ReactTestRenderer } from '@/test/renderer';
 import { renderWithProviders } from '@/test/render-with-providers';
+
+export { findAll, findOne, pressPressable };
 
 /**
  * Shared harness for the repo-bindings mounted tests. The `vi.mock` calls stay
@@ -26,31 +29,6 @@ export function testBinding(overrides: Partial<TestBinding> = {}): TestBinding {
     profileName: 'Backend debugging',
     ...overrides,
   };
-}
-
-export function findAll(root: ReactTestInstance, type: string): ReactTestInstance[] {
-  return root.findAll(node => typeof node.type === 'string' && node.type === type);
-}
-
-export function findOne(root: ReactTestInstance, type: string): ReactTestInstance {
-  const node = findAll(root, type)[0];
-  if (!node) {
-    throw new Error(`${type} was not rendered`);
-  }
-  return node;
-}
-
-/** Press the first Pressable (or Button) carrying an accessibility label. */
-export function pressPressable(root: ReactTestInstance, label: string): void {
-  const pressable = findAll(root, 'Pressable').find(
-    node => node.props.accessibilityLabel === label
-  );
-  if (!pressable) {
-    throw new Error(`pressable ${label} was not rendered`);
-  }
-  act(() => {
-    (pressable.props as { onPress: () => void }).onPress();
-  });
 }
 
 export function findButton(root: ReactTestInstance, label: string): ReactTestInstance {

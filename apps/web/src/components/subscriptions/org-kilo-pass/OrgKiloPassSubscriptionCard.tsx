@@ -1,7 +1,13 @@
 import type { ReactNode } from 'react';
+import { KILO_PASS_TIER_CONFIG } from '@kilocode/app-shared/commerce';
 import { AvailableProductCard } from '@/components/subscriptions/AvailableProductCard';
 import { KiloPassIcon } from '@/components/icons/KiloPassIcon';
 import { SubscriptionCard } from '@/components/subscriptions/SubscriptionCard';
+import { Button } from '@/components/ui/button';
+
+const MIN_KILO_PASS_MONTHLY_PRICE_USD = Math.min(
+  ...Object.values(KILO_PASS_TIER_CONFIG).map(config => config.monthlyPriceUsd)
+);
 
 export type OrgKiloPassCardAgreement = {
   status: string;
@@ -17,18 +23,22 @@ export type OrgKiloPassCardAgreement = {
 
 export function OrgKiloPassSubscriptionCard({
   organizationId,
-  paidSeatCount,
   agreement,
   availableActionLabel = 'Add Kilo Pass',
   availableDetails,
   conditionAlert,
+  seatPurchase,
+  isCheckingSeatSubscription = false,
+  onRetrySeatSubscription,
 }: {
   organizationId: string;
-  paidSeatCount: number;
   agreement?: OrgKiloPassCardAgreement;
   availableActionLabel?: string;
   availableDetails?: ReactNode;
   conditionAlert?: ReactNode;
+  seatPurchase: { paidSeatCount: number } | null | undefined;
+  isCheckingSeatSubscription?: boolean;
+  onRetrySeatSubscription?: () => void;
 }) {
   if (agreement) {
     return (
@@ -58,21 +68,60 @@ export function OrgKiloPassSubscriptionCard({
       title="Kilo Pass for Organizations add-on"
       price={{
         qualifier: 'From',
-        amount: '$19',
+        amount: `$${MIN_KILO_PASS_MONTHLY_PRICE_USD}`,
         cadenceLabel: 'per paid seat/month, billed with seats',
       }}
-      status="Available"
+      status={seatPurchase === undefined ? undefined : 'Available'}
       features={[
-        `Monthly Credits for all ${paidSeatCount} paid seats`,
+        seatPurchase
+          ? `Monthly Credits for all ${seatPurchase.paidSeatCount} paid seats`
+          : 'Monthly Credits for each paid seat',
         'One Credit tier for your organization',
         'Manage all passes from one subscription',
         'Seat and Kilo Pass charges on one invoice',
       ]}
-      cta={{
-        label: availableActionLabel,
-        href: `/organizations/${organizationId}/subscriptions/kilo-pass/setup`,
-      }}
-      details={availableDetails}
+      cta={
+        seatPurchase
+          ? {
+              label: availableActionLabel,
+              href: `/organizations/${organizationId}/subscriptions/kilo-pass/setup`,
+            }
+          : { label: availableActionLabel, disabled: true }
+      }
+      details={
+        !seatPurchase ? (
+          <div className="space-y-2">
+            {seatPurchase === undefined ? (
+              <>
+                <p role="status" className="type-label text-muted-foreground">
+                  {isCheckingSeatSubscription
+                    ? 'Checking your seat subscription…'
+                    : 'Unable to verify your seat subscription. Try again before adding Kilo Pass.'}
+                </p>
+                {onRetrySeatSubscription ? (
+                  <Button
+                    type="button"
+                    variant="outline"
+                    size="sm"
+                    disabled={isCheckingSeatSubscription}
+                    onClick={onRetrySeatSubscription}
+                  >
+                    Retry seat status
+                  </Button>
+                ) : null}
+              </>
+            ) : (
+              <p className="type-label text-muted-foreground">
+                Kilo Pass for Organizations is added to a paid seat subscription. Subscribe to seats
+                first, then add Kilo Pass.
+              </p>
+            )}
+            {availableDetails}
+          </div>
+        ) : (
+          availableDetails
+        )
+      }
     />
   );
 }

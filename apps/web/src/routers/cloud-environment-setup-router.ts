@@ -2,7 +2,12 @@ import { randomUUID } from 'node:crypto';
 import { z } from 'zod';
 import { TRPCError } from '@trpc/server';
 import { captureException } from '@sentry/nextjs';
-import { createTRPCRouter, baseProcedure } from '@kilocode/web-shared/lib/trpc/init';
+import {
+  createTRPCRouter,
+  baseProcedure,
+  type TRPCContext,
+} from '@kilocode/web-shared/lib/trpc/init';
+import { assertSignedOrganizationScope } from '@kilocode/web-shared/routers/organizations/utils';
 import { db } from '@kilocode/web-shared/lib/drizzle';
 import { APP_CLIENT_HEADER, isMobileClient } from '@kilocode/web-shared/lib/app-headers';
 import { egressDomainSchema, egressModeSchema } from '@kilocode/worker-utils/egress-allowlist';
@@ -10,16 +15,19 @@ import { agentVariantSchema } from '@/routers/cloud-agent-next-schemas';
 import {
   getSandboxAllocation,
   CLOUDFLARE_CONTAINERS_DEFAULT_ALLOCATION,
+  CLOUDFLARE_CONTAINERS_SETUP_ALLOCATION,
   getSandboxAllocationProvider,
   isSandboxAllocationAvailable,
 } from '@kilocode/worker-utils/sandbox-allocation';
 import {
-  ENVIRONMENT_KEY_PATTERN,
   ENVIRONMENT_LIMITS,
+  ENVIRONMENT_SETUP_LIMITS,
+  environmentKeySchema,
   createSetupRunWithDraft,
   getEnvironment,
   getSetupRun,
   getSetupRunBySession,
+  listOpenSetupRunsForOwner,
   listSetupRunsForEnvironment,
   attachSetupSession,
   cancelUnstartedSetupRun,
@@ -32,15 +40,16 @@ import {
 } from '@kilocode/cloud-agent-profile';
 import {
   environmentRepositoryListSchema,
-  toEnvironmentRepositoryEntry,
+  toEnvironmentRepositoryEntries,
 } from '@/lib/cloud-agent/environment-repository-input';
 import { assertAllocationSupportsMultiRepository } from '@/lib/cloud-agent/multi-repository-environments';
 import { loadSandboxCapabilities } from '@/lib/cloud-agent-next/sandbox-allocation-offers';
 import { resolveGitHubPrepareParams } from '@/lib/cloud-agent-next/github-prepare-params';
 import { environmentBuildClientFor } from '@/lib/cloud-agent-next/environment-build-client';
 import { requireManageOwner, requireReadOwner } from '@/lib/cloud-agent/environment-setup/access';
-import { publicKey, safeErrorMessage } from '@/lib/cloud-agent/environment-setup/common';
-import { setupRunResponse } from '@/lib/cloud-agent/environment-setup/read';
+import { safeErrorMessage } from '@/lib/cloud-agent/environment-setup/common';
+import { agentSecretEncryption } from '@/lib/cloud-agent/secret-encryption';
+import { setupRunListResponses, setupRunResponse } from '@/lib/cloud-agent/environment-setup/read';
 import { buildSetupPrompt } from '@/lib/cloud-agent/environment-setup/prompt';
 import { ENVIRONMENT_SETUP_SKILL } from '@/lib/cloud-agent/environment-setup/skill';
 import {
@@ -61,9 +70,44 @@ import { cloudEnvironmentSetupAgentRouter } from './cloud-environment-setup-agen
 
 const ownerInput = z.object({ organizationId: z.uuid().optional() });
 const runInput = ownerInput.extend({ runId: z.uuid() });
-const keySchema = z.string().max(ENVIRONMENT_LIMITS.MAX_KEY_LENGTH).regex(ENVIRONMENT_KEY_PATTERN);
+const keySchema = environmentKeySchema;
+
+async function interruptSetupSessions(
+  ctx: TRPCContext,
+  organizationId: string | undefined,
+  run: {
+    id: string;
+    cloud_agent_session_id: string | null;
+    data: { pending_verification: { childSessionId: string | null } | null };
+  },
+  op: 'cancel' | 'publish'
+) {
+  try {
+    const client = await userCloudAgentClient(ctx, organizationId);
+    for (const sessionId of [
+      run.cloud_agent_session_id,
+      run.data.pending_verification?.childSessionId,
+    ]) {
+      if (!sessionId) continue;
+      try {
+        await client.interruptSession(sessionId);
+      } catch (error) {
+        captureException(error, {
+          tags: { source: 'environment-setup', op },
+          extra: { runId: run.id },
+        });
+      }
+    }
+  } catch (error) {
+    captureException(error, {
+      tags: { source: 'environment-setup', op },
+      extra: { runId: run.id },
+    });
+  }
+}
 export const cloudEnvironmentSetupRouter = createTRPCRouter({
   isEnabled: baseProcedure.input(ownerInput).query(async ({ ctx, input }) => {
+    assertSignedOrganizationScope(ctx, input.organizationId);
     try {
       await requireManageOwner(ctx, input.organizationId);
       return { enabled: true, canStart: true };
@@ -80,29 +124,41 @@ export const cloudEnvironmentSetupRouter = createTRPCRouter({
     .input(
       ownerInput.extend({
         repositories: environmentRepositoryListSchema,
-        requirements: z.string().trim().max(8000).default(''),
+        requirements: z
+          .string()
+          .trim()
+          .max(ENVIRONMENT_SETUP_LIMITS.MAX_REQUIREMENTS_LENGTH)
+          .default(''),
         model: z.string().min(1).max(200),
         variant: agentVariantSchema.optional(),
         name: z.string().trim().min(1).max(ENVIRONMENT_LIMITS.MAX_NAME_LENGTH).optional(),
         targetEnvironmentId: z.uuid().optional(),
         egressMode: egressModeSchema.optional(),
-        secrets: z.record(keySchema, z.string().min(1).max(8192)).optional(),
+        secrets: z
+          .record(keySchema, z.string().min(1).max(ENVIRONMENT_LIMITS.MAX_SECRET_VALUE_LENGTH))
+          .refine(secrets => Object.keys(secrets).length <= ENVIRONMENT_LIMITS.MAX_VARS, {
+            message: `At most ${ENVIRONMENT_LIMITS.MAX_VARS} secrets are allowed`,
+          })
+          .optional(),
       })
     )
     .mutation(async ({ ctx, input }) => {
       const owner = await requireManageOwner(ctx, input.organizationId);
-      const entries = await Promise.all(
-        input.repositories.map(repository =>
-          toEnvironmentRepositoryEntry(repository, ctx.user.id, input.organizationId)
-        )
-      );
-      const first = entries[0];
-      if (!first || first.platform !== 'github')
+      if (input.repositories[0]?.platform !== 'github')
         throw new TRPCError({
           code: 'BAD_REQUEST',
           message: 'The first repository must be a GitHub repository.',
         });
-      const capabilities = await loadSandboxCapabilities(ctx, input.organizationId, 'github');
+      const [entries, capabilities] = await Promise.all([
+        toEnvironmentRepositoryEntries(input.repositories, ctx.user.id, input.organizationId),
+        loadSandboxCapabilities(ctx, input.organizationId, 'github'),
+      ]);
+      const first = entries[0];
+      if (!first)
+        throw new TRPCError({
+          code: 'BAD_REQUEST',
+          message: 'The first repository must be a GitHub repository.',
+        });
       const sandboxOptions = capabilities.options
         .flatMap(option => {
           const allocation = getSandboxAllocation(option.allocation);
@@ -124,10 +180,7 @@ export const cloudEnvironmentSetupRouter = createTRPCRouter({
           message:
             'Environment setup needs a sandbox with network auditing, and none is available for this account.',
         });
-      const target = input.targetEnvironmentId
-        ? await getEnvironment(db, input.targetEnvironmentId, owner)
-        : null;
-      const setupAllocation = 'cloudflare-containers-standard-4';
+      const setupAllocation = CLOUDFLARE_CONTAINERS_SETUP_ALLOCATION;
       if (
         !sandboxOptions.includes(setupAllocation) ||
         !sandboxOptions.includes(CLOUDFLARE_CONTAINERS_DEFAULT_ALLOCATION)
@@ -137,7 +190,7 @@ export const cloudEnvironmentSetupRouter = createTRPCRouter({
           message: 'Environment setup needs standard-4 for setup and standard-3 for verification.',
         });
       const { runId, draftEnvironmentId } = await db.transaction(tx =>
-        createSetupRunWithDraft(tx, publicKey, {
+        createSetupRunWithDraft(tx, agentSecretEncryption(), {
           owner,
           createdByUserId: ctx.user.id,
           repositories: entries,
@@ -155,12 +208,14 @@ export const cloudEnvironmentSetupRouter = createTRPCRouter({
       );
       let createdSessionId: string | undefined;
       try {
-        const client = await userCloudAgentClient(ctx, input.organizationId, input.model);
-        const github = await resolveGitHubPrepareParams({
-          userId: ctx.user.id,
-          organizationId: input.organizationId,
-          githubRepo: first.repoFullName,
-        });
+        const [client, github] = await Promise.all([
+          userCloudAgentClient(ctx, input.organizationId, input.model),
+          resolveGitHubPrepareParams({
+            userId: ctx.user.id,
+            organizationId: input.organizationId,
+            githubRepo: first.repoFullName,
+          }),
+        ]);
         const paths = setupRepositoryPaths(entries);
         const result = await client.prepareSession({
           ...github,
@@ -171,7 +226,7 @@ export const cloudEnvironmentSetupRouter = createTRPCRouter({
               path: paths[index],
             })),
             workingDirectory: setupWorkingDirectory(entries),
-            isRefinement: !!target,
+            isRefinement: Boolean(input.targetEnvironmentId),
           }),
           mode: 'code',
           model: input.model,
@@ -245,12 +300,18 @@ export const cloudEnvironmentSetupRouter = createTRPCRouter({
     .query(async ({ ctx, input }) => {
       const owner = await requireReadOwner(ctx, input.organizationId);
       const runs = await listSetupRunsForEnvironment(db, input.environmentId, owner);
-      return Promise.all(
-        runs.map(async run => ({ ...(await setupRunResponse(run, owner)), diff: null }))
-      );
+      return setupRunListResponses(runs, owner);
     }),
+  listOpen: baseProcedure.input(ownerInput).query(async ({ ctx, input }) => {
+    const owner = await requireReadOwner(ctx, input.organizationId);
+    return listOpenSetupRunsForOwner(db, owner);
+  }),
   resolveSecretRequests: baseProcedure
-    .input(runInput.extend({ skipped: z.array(keySchema).max(20) }))
+    .input(
+      runInput.extend({
+        skipped: z.array(keySchema).max(ENVIRONMENT_SETUP_LIMITS.MAX_SECRET_REQUESTS_PER_RUN),
+      })
+    )
     .mutation(async ({ ctx, input }) => {
       const owner = await requireManageOwner(ctx, input.organizationId);
       const result = await db.transaction(tx => resolveSecretRequests(tx, { ...input, owner }));
@@ -265,8 +326,12 @@ export const cloudEnvironmentSetupRouter = createTRPCRouter({
   resolveNetworkRequests: baseProcedure
     .input(
       runInput.extend({
-        approved: z.array(egressDomainSchema).max(20),
-        declined: z.array(egressDomainSchema).max(20),
+        approved: z
+          .array(egressDomainSchema)
+          .max(ENVIRONMENT_SETUP_LIMITS.MAX_NETWORK_HOSTS_PER_REQUEST),
+        declined: z
+          .array(egressDomainSchema)
+          .max(ENVIRONMENT_SETUP_LIMITS.MAX_NETWORK_HOSTS_PER_REQUEST),
       })
     )
     .mutation(async ({ ctx, input }) => {
@@ -280,7 +345,7 @@ export const cloudEnvironmentSetupRouter = createTRPCRouter({
         pending.some(request => request.host === host)
       );
       const result = await db.transaction(tx =>
-        resolveNetworkRequests(tx, publicKey, { ...input, owner })
+        resolveNetworkRequests(tx, agentSecretEncryption(), { ...input, owner })
       );
       if (result.resumed || approved.length || declined.length)
         await sendSetupFollowUp(
@@ -295,7 +360,8 @@ export const cloudEnvironmentSetupRouter = createTRPCRouter({
     .mutation(async ({ ctx, input }) => {
       const owner = await requireManageOwner(ctx, input.organizationId);
       const run = await getSetupRun(db, input.runId, owner);
-      if ((run.status === 'publish_conflict' || run.status === 'failed') && !input.force)
+      const needsConfirmation = run.status === 'publish_conflict' || run.status === 'failed';
+      if (needsConfirmation && !input.force)
         throw new TRPCError({
           code: 'BAD_REQUEST',
           message: 'Confirm to overwrite the changed environment.',
@@ -303,7 +369,17 @@ export const cloudEnvironmentSetupRouter = createTRPCRouter({
       if (!run.draft_environment_id)
         throw new TRPCError({ code: 'NOT_FOUND', message: 'Draft environment not found' });
       assertDraftPublishable(await getEnvironment(db, run.draft_environment_id, owner));
-      return db.transaction(tx => publishSetupRun(tx, { runId: run.id, owner, mode: 'force' }));
+      const mode = input.force || needsConfirmation ? 'force' : 'owner';
+      const result = await db.transaction(tx =>
+        publishSetupRun(tx, { runId: run.id, owner, mode })
+      );
+      if (
+        result.status === 'published' ||
+        result.status === 'publish_conflict' ||
+        (result.status === 'draft_missing' && run.status !== 'cancelled')
+      )
+        await interruptSetupSessions(ctx, input.organizationId, run, 'publish');
+      return result;
     }),
   revert: baseProcedure
     .input(runInput.extend({ force: z.boolean().default(false) }))
@@ -315,28 +391,7 @@ export const cloudEnvironmentSetupRouter = createTRPCRouter({
     const owner = await requireManageOwner(ctx, input.organizationId);
     const run = await getSetupRun(db, input.runId, owner);
     await db.transaction(tx => cancelSetupRun(tx, { runId: run.id, owner }));
-    try {
-      const client = await userCloudAgentClient(ctx, input.organizationId);
-      for (const sessionId of [
-        run.cloud_agent_session_id,
-        run.data.pending_verification?.childSessionId,
-      ]) {
-        if (!sessionId) continue;
-        try {
-          await client.interruptSession(sessionId);
-        } catch (error) {
-          captureException(error, {
-            tags: { source: 'environment-setup', op: 'cancel' },
-            extra: { runId: run.id },
-          });
-        }
-      }
-    } catch (error) {
-      captureException(error, {
-        tags: { source: 'environment-setup', op: 'cancel' },
-        extra: { runId: run.id },
-      });
-    }
+    await interruptSetupSessions(ctx, input.organizationId, run, 'cancel');
     return { success: true };
   }),
   resume: baseProcedure

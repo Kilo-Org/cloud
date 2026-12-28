@@ -593,6 +593,7 @@ describe('accepted active-session outcomes', () => {
       const recovery = deferred<typeof emptyResult>();
       const retry = client.query({
         queryKey: QUERY_KEY,
+        staleTime: 0,
         queryFn: async () => {
           const result = await recovery.promise;
           return result;
@@ -603,7 +604,7 @@ describe('accepted active-session outcomes', () => {
       await retry;
       expect(getActiveSessionsQueryMetadata(query)).toBe(failed);
       recovery.resolve(emptyResult);
-      await client.query({ queryKey: QUERY_KEY, queryFn: () => emptyResult });
+      await client.query({ queryKey: QUERY_KEY, staleTime: 0, queryFn: () => emptyResult });
       expect(getActiveSessionsQueryMetadata(query)).toEqual({
         acceptedRevision: 1,
         acceptedSessionIds: new Set(),
@@ -667,7 +668,7 @@ describe('accepted active-session outcomes', () => {
       const recreated = client.getQueryCache().find({ queryKey: QUERY_KEY, exact: true });
       expect(recreated).not.toBe(query);
       expect(getActiveSessionsQueryMetadata(recreated).acceptedRevision).toBe(0);
-      await client.query({ queryKey: QUERY_KEY, queryFn: () => emptyResult });
+      await client.query({ queryKey: QUERY_KEY, staleTime: 0, queryFn: () => emptyResult });
       expect(getActiveSessionsQueryMetadata(recreated).acceptedRevision).toBe(1);
       expect(published).toEqual([0]);
     }
@@ -731,11 +732,11 @@ describe('accepted active-session outcomes', () => {
         .acceptedRevision
     ).toBe(0);
     expect(published).toEqual([]);
-    await client.query({ queryKey: QUERY_KEY, queryFn: () => emptyResult });
+    await client.query({ queryKey: QUERY_KEY, staleTime: 0, queryFn: () => emptyResult });
     expect(published).toEqual([1]);
     client.setQueryData(QUERY_KEY, emptyResult);
     expect(published).toEqual([1]);
-    await client.query({ queryKey: QUERY_KEY, queryFn: () => emptyResult });
+    await client.query({ queryKey: QUERY_KEY, staleTime: 0, queryFn: () => emptyResult });
     expect(published).toEqual([1, 2]);
     expect(otherPublished).toEqual([]);
     expect(getActiveSessionsQueryMetadata(otherQuery).acceptedRevision).toBe(0);

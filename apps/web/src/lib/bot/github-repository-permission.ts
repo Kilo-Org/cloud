@@ -13,7 +13,11 @@ import {
 } from '@/lib/integrations/github/runtime-authorization';
 import { PLATFORM } from '@/lib/integrations/core/constants';
 
-export const GITHUB_REPOSITORY_PERMISSION_CACHE_TTL_MS = 5 * 60_000;
+/**
+ * How long a refusal is reused. A permission that grants write access is never
+ * reused: a removed collaborator must lose it with the next mention.
+ */
+export const GITHUB_REPOSITORY_DENIAL_CACHE_TTL_MS = 5 * 60_000;
 
 /**
  * Pause before the single retry of a thrown permission lookup. A transient
@@ -35,10 +39,9 @@ type GitHubRepositoryPermissionInput = {
 
 type FetchRepositoryPermission = typeof getCollaboratorPermissionLevel;
 
-type CachedRepositoryPermission = {
-  permission: CollaboratorPermission;
-  expiresAtMs: number;
-};
+type CachedRepositoryPermission =
+  | { kind: 'permission'; permission: CollaboratorPermission | null; expiresAtMs: number }
+  | { kind: 'rate_limit'; resetAt: Date; expiresAtMs: number };
 
 const permissionCache = new Map<string, CachedRepositoryPermission>();
 const permissionRequests = new Map<string, Promise<CollaboratorPermission | null>>();
@@ -69,6 +72,14 @@ function repositoryPermissionCacheKey(input: GitHubRepositoryPermissionInput): s
   ].join(':');
 }
 
+function installationRateLimitCacheKey(input: GitHubRepositoryPermissionInput): string {
+  return ['rate_limit', input.installationId.trim().toLowerCase(), input.appType].join(':');
+}
+
+function grantsWriteAccess(permission: CollaboratorPermission | null): boolean {
+  return permission === 'admin' || permission === 'maintain' || permission === 'write';
+}
+
 export async function getGitHubRepositoryPermission(
   input: GitHubRepositoryPermissionInput,
   fetchPermission: FetchRepositoryPermission = getCollaboratorPermissionLevel
@@ -77,28 +88,61 @@ export async function getGitHubRepositoryPermission(
   const now = Date.now();
   const cached = permissionCache.get(cacheKey);
   if (cached) {
-    if (cached.expiresAtMs > now) return cached.permission;
+    if (cached.expiresAtMs > now) {
+      if (cached.kind === 'rate_limit') throw new GitHubRateLimitError(cached.resetAt);
+      return cached.permission;
+    }
     permissionCache.delete(cacheKey);
+  }
+
+  const rateLimitKey = installationRateLimitCacheKey(input);
+  const cachedRateLimit = permissionCache.get(rateLimitKey);
+  if (cachedRateLimit) {
+    if (cachedRateLimit.expiresAtMs > now) {
+      if (cachedRateLimit.kind === 'rate_limit') {
+        throw new GitHubRateLimitError(cachedRateLimit.resetAt);
+      }
+    } else {
+      permissionCache.delete(rateLimitKey);
+    }
   }
 
   const pending = permissionRequests.get(cacheKey);
   if (pending) return pending;
 
   const request = (async () => {
-    const permission = await fetchPermission(
-      input.installationId,
-      input.owner,
-      input.repo,
-      input.username,
-      input.appType,
-      input.platformIntegrationId
-    );
-    if (permission !== null) {
-      const expiresAtMs = Date.now() + GITHUB_REPOSITORY_PERMISSION_CACHE_TTL_MS;
-      permissionCache.set(cacheKey, { permission, expiresAtMs });
+    try {
+      const permission = await fetchPermission(
+        input.installationId,
+        input.owner,
+        input.repo,
+        input.username,
+        input.appType,
+        input.platformIntegrationId
+      );
+      if (grantsWriteAccess(permission)) return permission;
+      const expiresAtMs = Date.now() + GITHUB_REPOSITORY_DENIAL_CACHE_TTL_MS;
+      // A definitive null (unknown collaborator or inaccessible repository) is
+      // cached too, so repeated mentions do not keep asking GitHub.
+      permissionCache.set(cacheKey, { kind: 'permission', permission, expiresAtMs });
       trimPermissionCache(Date.now());
+      return permission;
+    } catch (error) {
+      if (error instanceof GitHubRateLimitError) {
+        const resetAtMs = error.resetAt.getTime();
+        if (resetAtMs > Date.now()) {
+          // Honor the reset deadline across all lookups for the installation:
+          // do not call GitHub again until the rate-limit window passes.
+          permissionCache.set(installationRateLimitCacheKey(input), {
+            kind: 'rate_limit',
+            resetAt: error.resetAt,
+            expiresAtMs: resetAtMs,
+          });
+          trimPermissionCache(Date.now());
+        }
+      }
+      throw error;
     }
-    return permission;
   })();
 
   permissionRequests.set(cacheKey, request);
@@ -342,10 +386,7 @@ async function hasRepositoryWriteAccess(params: {
     return { status: 'credential_rejected' };
   }
 
-  const { permission } = lookup;
-  return permission === 'admin' || permission === 'maintain' || permission === 'write'
-    ? { status: 'allowed' }
-    : { status: 'denied' };
+  return grantsWriteAccess(lookup.permission) ? { status: 'allowed' } : { status: 'denied' };
 }
 
 /**
@@ -363,19 +404,28 @@ export async function authorizeGitHubRepository(params: {
   repository: string | null | undefined;
   threadRepository?: string | null;
   actorLogin?: string;
+  requireActorWriteAccess?: boolean;
   fetchPermission?: FetchRepositoryPermission;
   retryDelayMs?: number;
 }): Promise<GitHubRepositoryAuthorization> {
   const { platformIntegration, repository, threadRepository, actorLogin } = params;
+  const requireActorWriteAccess = params.requireActorWriteAccess === true;
 
   if (platformIntegration.platform !== PLATFORM.GITHUB) return { allowed: true };
-  // Personally owned GitHub integrations stay owner-controlled.
-  if (!platformIntegration.owned_by_organization_id) return { allowed: true };
+  // Personally owned GitHub integrations stay owner-controlled unless caller
+  // requires actor write access (for example before posting a link prompt).
+  if (!requireActorWriteAccess && !platformIntegration.owned_by_organization_id) {
+    return { allowed: true };
+  }
 
   if (!repository) return notAllowed(null);
 
   if (!actorLogin) {
-    if (threadRepository && isSameRepository(repository, threadRepository)) {
+    if (
+      !requireActorWriteAccess &&
+      threadRepository &&
+      isSameRepository(repository, threadRepository)
+    ) {
       return { allowed: true };
     }
     return notAllowed(repository);

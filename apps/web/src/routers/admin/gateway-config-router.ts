@@ -15,8 +15,12 @@ import type {
   OrganizationFeatures,
 } from '@kilocode/web-shared/lib/ai-gateway/gateway-config';
 import { readOrganizationFeatures } from '@kilocode/web-shared/lib/ai-gateway/organization-features';
+import { readLatestAliasTargets } from '@kilocode/web-shared/lib/ai-gateway/providers/latest-alias-targets';
 import { readEnkryptLimits } from '@kilocode/web-shared/lib/ai-gateway/enkrypt-guardrail/limits';
 import { readAnthropicUserProfilesSettings } from '@kilocode/web-shared/lib/ai-gateway/anthropic-user-profiles/settings';
+import { readConfiguredAnthropicUserProfileHashKey } from '@kilocode/web-shared/lib/ai-gateway/anthropic-user-profiles/hash-key';
+import { isClaudeOperatorConfigured } from '@kilocode/web-shared/lib/ai-gateway/claude-billing/operator';
+import { isClaudeFederationConfigured } from '@kilocode/web-shared/lib/auth/claude/federation-jwt';
 import {
   ai_gateway_config,
   anthropic_user_profile_deletions,
@@ -71,6 +75,11 @@ export const adminGatewayConfigRouter = createTRPCRouter({
       return config;
     }),
 
+  getLatestAliasTargets: adminProcedure.query(async () => {
+    const targets = await readLatestAliasTargets(db);
+    return [...targets.values()];
+  }),
+
   getOrganizationFeatures: adminProcedure.query(async () => {
     return readOrganizationFeatures(db);
   }),
@@ -107,8 +116,6 @@ export const adminGatewayConfigRouter = createTRPCRouter({
         input.org_permission_policy ?? (await readOrganizationFeatures(db)).org_permission_policy;
       const organization_features: OrganizationFeatures = {
         byok_private_providers: input.byok_private_providers,
-        enkrypt_output_guardrail: input.enkrypt_output_guardrail,
-        gateway_settings: input.gateway_settings,
         org_permission_policy: orgPermissionPolicy,
       };
       await mergeIntoConfig({ organization_features });
@@ -130,6 +137,21 @@ export const adminGatewayConfigRouter = createTRPCRouter({
 
   getAnthropicUserProfiles: adminProcedure.query(async () => {
     return readAnthropicUserProfilesSettings(db);
+  }),
+
+  /**
+   * What this deployment is missing to create profiles; the gateway reads its own configuration.
+   * A failed hash key read fails the query rather than reporting the key as missing.
+   */
+  getAnthropicUserProfilesStatus: adminProcedure.query(async () => {
+    const [hashKey, federationConfigured] = await Promise.all([
+      readConfiguredAnthropicUserProfileHashKey(),
+      isClaudeFederationConfigured(),
+    ]);
+    return {
+      hashKeyConfigured: hashKey !== null,
+      operatorConfigured: isClaudeOperatorConfigured() && federationConfigured,
+    };
   }),
 
   setAnthropicUserProfiles: adminProcedure

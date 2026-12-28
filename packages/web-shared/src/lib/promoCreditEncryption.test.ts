@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, jest, test } from '@jest/globals';
 import { encryptWithSymmetricKey } from '@kilocode/web-shared/lib/encryption';
 import { installServerSecretRead } from '@kilocode/web-shared/lib/server-secret';
-import { installSelectedSecretRead } from '@kilocode/web-shared/lib/sts-secret-reader';
+import { installStsSecretRead } from '@kilocode/web-shared/lib/sts-secret-reader';
 import {
   decryptPromoCode,
   PromoCreditKeyUnavailableError,
@@ -92,12 +92,11 @@ describe('promo credit encryption', () => {
     expect(decryptPromoCode(FIXTURE_CIPHERTEXT, decryption)).toBe(FIXTURE_PROMO);
   });
 
-  test('keeps a staging preview on its environment key even when production selects STS', async () => {
+  test('keeps a staging preview on its environment key', async () => {
     setEnvironment('production', MISMATCHED_KEY, FIXTURE_KEY);
     process.env.VERCEL_ENV = 'preview';
     process.env.VERCEL_TARGET_ENV = 'staging';
-    process.env.SECRETS_SOURCE = 'sts';
-    installSelectedSecretRead([ACTIVE_KEY_NAME, LEGACY_KEY_NAME]);
+    installStsSecretRead([ACTIVE_KEY_NAME, LEGACY_KEY_NAME]);
 
     expect(decryptPromoCode(FIXTURE_CIPHERTEXT, await readPromoCodeKey())).toBe(FIXTURE_PROMO);
   });

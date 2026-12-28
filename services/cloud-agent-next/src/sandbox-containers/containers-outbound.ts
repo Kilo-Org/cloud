@@ -4,10 +4,20 @@ import { withRuntimeProxyOrigin } from '../runtime-credential-proxy-origin.js';
 import { EgressAuditRequestSchema } from '../shared/egress-audit.js';
 import { getSentryConfig } from '../shared/sentry.js';
 import { nativeEgressAllowlistSchema } from '../sandbox-control/egress-policy.js';
+import { decodeCloudflareProviderRef } from '../sandbox-control/provider-ref.js';
+import { nativeEgressPolicySchema } from './egress-policy.js';
+import { isolatedRepositoryOutbound } from './isolated-repository-outbound.js';
 import { egressAuditStore, proxySandboxEgress } from '../egress/sandbox-egress.js';
 import { substituteNetworkSecrets } from '../network-secrets/substitution.js';
-import { resolveOutboundCredential } from '../sandbox-control/resolve-outbound-credential.js';
+import {
+  resolveOutboundCredential,
+  type OutboundCredentialTarget,
+} from '../sandbox-control/resolve-outbound-credential.js';
 import type { CloudAgentNextSecretsEnv } from '../secrets.js';
+import {
+  isWebSocketUpgrade,
+  logContainerEgressWebSocketAttempt,
+} from './containers-outbound-diagnostics.js';
 
 type SentryEnv = Parameters<typeof getSentryConfig>[0];
 
@@ -32,14 +42,50 @@ export type ContainersOutboundProps = {
   egressAllowlist?: string[];
   egressAudit?: boolean;
   allocationRef?: string;
+  credentialTarget?: OutboundCredentialTarget;
+  isolatedReadOnlyRepository?: string;
 };
+
+const outboundCredentialTargets: ReadonlySet<string> = new Set<string>([
+  'sandbox',
+  'environment-build',
+]);
 
 export class ContainersOutbound extends WorkerEntrypoint<
   ContainersOutboundEnv,
   ContainersOutboundProps
 > {
   async fetch(request: Request): Promise<Response> {
-    const { containerId, egressAllowlist, egressAudit, allocationRef } = this.ctx.props;
+    if (!isWebSocketUpgrade(request)) return this.handleRequest(request);
+    const startedAt = Date.now();
+    let status = 0;
+    let threw = false;
+    try {
+      const response = await this.handleRequest(request);
+      status = response.status;
+      return response;
+    } catch (error) {
+      threw = true;
+      throw error;
+    } finally {
+      logContainerEgressWebSocketAttempt({
+        request,
+        status,
+        durationMs: Date.now() - startedAt,
+        threw,
+      });
+    }
+  }
+
+  private async handleRequest(request: Request): Promise<Response> {
+    const {
+      containerId,
+      egressAllowlist,
+      egressAudit,
+      allocationRef,
+      credentialTarget,
+      isolatedReadOnlyRepository,
+    } = this.ctx.props;
     if (
       (egressAudit !== undefined && typeof egressAudit !== 'boolean') ||
       (egressAudit === true &&
@@ -47,8 +93,31 @@ export class ContainersOutbound extends WorkerEntrypoint<
     ) {
       return new Response('Egress audit unavailable', { status: 502 });
     }
+    if (credentialTarget !== undefined && !outboundCredentialTargets.has(credentialTarget)) {
+      return new Response('SCM authorization unavailable', { status: 502 });
+    }
     if (!containerId) {
       return new Response('SCM authorization unavailable', { status: 502 });
+    }
+    if (isolatedReadOnlyRepository !== undefined) {
+      const policy = nativeEgressPolicySchema.safeParse({
+        allocationRef,
+        allowlist: egressAllowlist,
+        egressAudit,
+        isolatedReadOnlyRepository,
+      });
+      const ref = decodeCloudflareProviderRef(allocationRef ?? null);
+      if (!policy.success || !ref?.containment || credentialTarget !== 'sandbox') {
+        return new Response('Egress policy unavailable', { status: 502 });
+      }
+      return isolatedRepositoryOutbound({
+        request,
+        env: this.env,
+        ctx: this.ctx,
+        containerId,
+        sandboxId: ref.sandboxId,
+        repository: isolatedReadOnlyRepository,
+      });
     }
     const policy = nativeEgressAllowlistSchema.optional().safeParse(egressAllowlist);
     if (!policy.success) {
@@ -72,8 +141,10 @@ export class ContainersOutbound extends WorkerEntrypoint<
       {
         ...(allowlist === undefined ? {} : { allowlist }),
         routeNetworkSecrets: request =>
-          substituteNetworkSecrets(request, { containerId }, input =>
-            resolveOutboundCredential(this.env, input)
+          substituteNetworkSecrets(
+            request,
+            credentialTarget === undefined ? { containerId } : { containerId, credentialTarget },
+            input => resolveOutboundCredential(this.env, input)
           ),
         ...(egressAudit === true && allocationRef !== undefined
           ? {
@@ -84,7 +155,12 @@ export class ContainersOutbound extends WorkerEntrypoint<
             }
           : {}),
       },
-      upstream => handleManagedScmOutbound(upstream, this.env, { containerId })
+      upstream =>
+        handleManagedScmOutbound(upstream, this.env, {
+          containerId,
+          ...(credentialTarget === undefined ? {} : { credentialTarget }),
+          executionCtx: this.ctx,
+        })
     );
   }
 }

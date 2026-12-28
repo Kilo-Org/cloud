@@ -232,9 +232,8 @@ describe('idle-stop log framing and evidence', () => {
     const excerpt = `wrangler:info\n{
   logTag: 'sandbox_control',
   diagnosticEvent: 'native_stop',
-  provider: 'vercel',
+  provider: 'cloudflare-containers',
   allocationName: 'allocation-name-owned',
-  providerSessionId: 'provider-session-1',
   result: 'terminal',
   time: 3000
 }\n`;
@@ -242,9 +241,8 @@ describe('idle-stop log framing and evidence', () => {
       {
         logTag: 'sandbox_control',
         diagnosticEvent: 'native_stop',
-        provider: 'vercel',
+        provider: 'cloudflare-containers',
         allocationName: 'allocation-name-owned',
-        providerSessionId: 'provider-session-1',
         result: 'terminal',
         time: 3000,
       },
@@ -335,7 +333,7 @@ describe('idle-stop log framing and evidence', () => {
     expect(
       matchIdleStopEvidence(
         [ownedIdleInitiation(), ownedTerminalStop],
-        idleStopInput({ provider: 'vercel' })
+        idleStopInput({ provider: 'aws-ec2' })
       )
     ).toBeNull();
   });

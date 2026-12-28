@@ -1,20 +1,38 @@
-import { describe, it, expect, beforeEach } from '@jest/globals';
-import { cleanupDbForTest, db } from '@kilocode/web-shared/lib/drizzle';
+import '@/tests/setup/mock-device-session-realtime';
+import { closeBlockedAccounts } from '@/lib/auth/device-session-realtime';
+import { describe, it, expect, beforeEach, afterEach } from '@jest/globals';
+import { cleanupDbForTest, db, readDb } from '@kilocode/web-shared/lib/drizzle';
 import { device_sessions, kilocode_users } from '@kilocode/db';
 import { and, eq, inArray, isNull } from 'drizzle-orm';
 import { insertTestUser } from '@kilocode/web-shared/tests/helpers/user.helper';
 import {
   backfillBlockBlacklistedDomainsBatch,
-  findBlacklistedEmailDomains,
+  blacklistedHostCondition,
+  findBlacklistedEmailHosts,
 } from './block-blacklisted-domains';
+
+jest.mock('@kilocode/web-shared/lib/drizzle', () => {
+  const actual = jest.requireActual('@kilocode/web-shared/lib/drizzle');
+  const readDb = new Proxy(
+    {},
+    {
+      get(target, prop, receiver) {
+        if (Reflect.has(target, prop)) return Reflect.get(target, prop, receiver);
+        const value = Reflect.get(actual.readDb, prop, actual.readDb);
+        return typeof value === 'function' ? value.bind(actual.readDb) : value;
+      },
+    }
+  );
+  return { ...actual, readDb };
+});
 
 beforeEach(async () => {
   await cleanupDbForTest();
 });
 
 async function unblockedMatches(domains: string[]): Promise<string[]> {
-  const matchedDomains = (await findBlacklistedEmailDomains(domains)).map(row => row.email_domain);
-  if (matchedDomains.length === 0) return [];
+  const matchedHosts = await findBlacklistedEmailHosts(domains);
+  if (matchedHosts.length === 0) return [];
   const rows = await db
     .select({ id: kilocode_users.id })
     .from(kilocode_users)
@@ -22,21 +40,57 @@ async function unblockedMatches(domains: string[]): Promise<string[]> {
       and(
         isNull(kilocode_users.blocked_reason),
         isNull(kilocode_users.blocked_at),
-        inArray(kilocode_users.email_domain, matchedDomains)
+        blacklistedHostCondition(matchedHosts)
       )
     );
   return rows.map(r => r.id);
 }
 
-describe('findBlacklistedEmailDomains', () => {
-  it('returns each matching domain once with its unblocked user count', async () => {
+describe('findBlacklistedEmailHosts', () => {
+  afterEach(() => {
+    jest.restoreAllMocks();
+  });
+
+  it('runs the grouped scan on an explicit database handle', async () => {
+    await insertTestUser({ google_user_email: 'a@mailinator.com', email_domain: 'mailinator.com' });
+    const originalSelect = readDb.select.bind(readDb);
+    const replicaSelect = jest.spyOn(readDb, 'select').mockImplementation(originalSelect);
+    const primarySelect = jest.spyOn(db, 'select');
+
+    const rows = await findBlacklistedEmailHosts(['mailinator.com'], readDb);
+
+    expect(rows).toEqual([
+      { email_host: 'mailinator.com', email_domain: 'mailinator.com', count: 1 },
+    ]);
+    expect(primarySelect).not.toHaveBeenCalled();
+    expect(replicaSelect).toHaveBeenCalledTimes(1);
+  });
+
+  it('defaults to the primary database when no handle is supplied', async () => {
+    await insertTestUser({ google_user_email: 'a@mailinator.com', email_domain: 'mailinator.com' });
+    const originalSelect = readDb.select.bind(readDb);
+    const replicaSelect = jest.spyOn(readDb, 'select').mockImplementation(originalSelect);
+    const primarySelect = jest.spyOn(db, 'select');
+
+    const rows = await findBlacklistedEmailHosts(['mailinator.com']);
+
+    expect(rows).toEqual([
+      { email_host: 'mailinator.com', email_domain: 'mailinator.com', count: 1 },
+    ]);
+    expect(primarySelect).toHaveBeenCalledTimes(1);
+    expect(replicaSelect).not.toHaveBeenCalled();
+  });
+
+  it('returns each matching host once with its unblocked user count', async () => {
     await insertTestUser({ google_user_email: 'a@mailinator.com', email_domain: 'mailinator.com' });
     await insertTestUser({ google_user_email: 'b@mailinator.com', email_domain: 'mailinator.com' });
     await insertTestUser({ google_user_email: 'c@legit.com', email_domain: 'legit.com' });
 
-    const rows = await findBlacklistedEmailDomains(['mailinator.com']);
+    const rows = await findBlacklistedEmailHosts(['mailinator.com']);
 
-    expect(rows).toEqual([{ email_domain: 'mailinator.com', count: 2 }]);
+    expect(rows).toEqual([
+      { email_host: 'mailinator.com', email_domain: 'mailinator.com', count: 2 },
+    ]);
   });
 
   it('matches users whose email_domain equals a blacklist entry', async () => {
@@ -108,15 +162,41 @@ describe('findBlacklistedEmailDomains', () => {
     expect(matches).toContain(unblocked.id);
   });
 
-  it('excludes users with a null email_domain', async () => {
-    const user = await insertTestUser({
+  it('matches users with a null email_domain by their email host', async () => {
+    const legacy = await insertTestUser({
       google_user_email: 'a@mailinator.com',
+      email_domain: null,
+    });
+    const other = await insertTestUser({
+      google_user_email: 'a@legit.com',
+      email_domain: null,
+    });
+    const notAnAddress = await insertTestUser({
+      google_user_email: 'mailinator.com',
       email_domain: null,
     });
 
     const matches = await unblockedMatches(['mailinator.com']);
 
-    expect(matches).not.toContain(user.id);
+    expect(matches).toContain(legacy.id);
+    expect(matches).not.toContain(other.id);
+    expect(matches).not.toContain(notAnAddress.id);
+  });
+
+  it('matches a blacklist entry below the registrable domain without its siblings', async () => {
+    const onSubdomain = await insertTestUser({
+      google_user_email: 'a@Mail.example.com',
+      email_domain: 'example.com',
+    });
+    const onSibling = await insertTestUser({
+      google_user_email: 'a@example.com',
+      email_domain: 'example.com',
+    });
+
+    const matches = await unblockedMatches(['mail.example.com']);
+
+    expect(matches).toContain(onSubdomain.id);
+    expect(matches).not.toContain(onSibling.id);
   });
 
   it('matches against multiple blacklist entries', async () => {
@@ -193,11 +273,17 @@ describe('backfillBlockBlacklistedDomainsBatch', () => {
       { kilo_user_id: safe.id, user_agent: 'DomainBlockTest/1.0' },
     ]);
 
+    jest
+      .mocked(closeBlockedAccounts)
+      .mockResolvedValueOnce({ 'session-ingest': 1, 'event-service': 0 });
     const result = await backfillBlockBlacklistedDomainsBatch({
       actorId: admin.id,
       domains: ['mailinator.com'],
     });
-    expect(result.processed).toBe(1);
+    expect(result).toMatchObject({
+      processed: 1,
+      unconfirmedClosures: { 'session-ingest': 1, 'event-service': 0 },
+    });
 
     const rows = await db
       .select({
@@ -292,10 +378,14 @@ describe('backfillBlockBlacklistedDomainsBatch', () => {
       api_token_pepper: 'prior-pepper',
     });
 
-    expect(await findBlacklistedEmailDomains(['mailinator.com'])).toEqual([]);
+    expect(await findBlacklistedEmailHosts(['mailinator.com'])).toEqual([]);
     expect(
       await backfillBlockBlacklistedDomainsBatch({ actorId: null, domains: ['mailinator.com'] })
-    ).toEqual({ processed: 0, remaining: false });
+    ).toEqual({
+      processed: 0,
+      remaining: false,
+      unconfirmedClosures: { 'session-ingest': 0, 'event-service': 0 },
+    });
     expect(
       await db.query.kilocode_users.findFirst({ where: eq(kilocode_users.id, user.id) })
     ).toMatchObject({
@@ -304,4 +394,19 @@ describe('backfillBlockBlacklistedDomainsBatch', () => {
       api_token_pepper: 'prior-pepper',
     });
   });
+});
+
+it('returns remaining without starting a batch that cannot fit the deadline', async () => {
+  const user = await insertTestUser({
+    google_user_email: 'user-1@example.com',
+    email_domain: 'example.com',
+  });
+  const result = await backfillBlockBlacklistedDomainsBatch({
+    actorId: null,
+    domains: ['example.com'],
+    deadlineAt: Date.now() + 10_000,
+  });
+  expect(result).toMatchObject({ processed: 0, remaining: true });
+  const row = await db.query.kilocode_users.findFirst({ where: eq(kilocode_users.id, user.id) });
+  expect(row?.blocked_at).toBeNull();
 });

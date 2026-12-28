@@ -14,5 +14,10 @@
       "vitest/globals"
     ]
   },
-  "include": ["worker-configuration.d.ts", "src/**/*.ts", "vitest.config.ts"]
+  "include": [
+    "worker-configuration.d.ts",
+    "src/**/*.ts",
+    "test/postgres/**/*.ts",
+    "vitest*.config.ts"
+  ]
 }

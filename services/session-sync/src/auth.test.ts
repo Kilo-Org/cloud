@@ -12,6 +12,8 @@ import { SignJWT } from 'jose';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import { authorize, exchange, type AuthEnv } from './auth';
+import type { BundleBinding } from '@kilocode/secrets-client';
+import { stsBinding } from '../test/sts-fixture';
 
 const NEXTAUTH_SECRET = 'synthetic-nextauth-secret-0123456789abcdef';
 const GRANT_SECRET = 'synthetic-session-sync-secret-0123456789abcdef';
@@ -25,8 +27,8 @@ const UNREACHABLE_DATABASE = 'postgresql://synthetic:synthetic@127.0.0.1:1/none'
 
 function env(overrides: Partial<AuthEnv> = {}): AuthEnv {
   return {
-    NEXTAUTH_SECRET,
-    SESSION_SYNC_SECRET: GRANT_SECRET,
+    STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
+    STS: stsBinding({ NEXTAUTH_SECRET, SESSION_SYNC_SECRET: GRANT_SECRET }),
     HYPERDRIVE: { connectionString: UNREACHABLE_DATABASE } as Hyperdrive,
     ENVIRONMENT: 'development',
     ...overrides,
@@ -61,12 +63,17 @@ function dataRequest(token?: string): Request {
   });
 }
 
-function exchangeRequest(token: string | undefined, body: unknown = { version: 1 }): Request {
+function exchangeRequest(
+  token: string | undefined,
+  body: unknown = { version: 1 },
+  headers: Record<string, string> = {}
+): Request {
   return new Request('https://session-sync.test/v1/auth/exchange', {
     method: 'POST',
     headers: {
       'Content-Type': 'application/json',
       ...(token === undefined ? {} : { Authorization: `Bearer ${token}` }),
+      ...headers,
     },
     body: typeof body === 'string' ? body : JSON.stringify(body),
   });
@@ -168,30 +175,16 @@ describe('authorize', () => {
   it('reports a weak or missing grant secret as unavailable, not invalid', async () => {
     const token = await grant({}, { secret: 'short' });
     expect(
-      await errorCode(await authorize(dataRequest(token), env({ SESSION_SYNC_SECRET: 'short' })))
+      await errorCode(
+        await authorize(
+          dataRequest(token),
+          env({
+            STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
+            STS: stsBinding({ NEXTAUTH_SECRET, SESSION_SYNC_SECRET: 'short' }),
+          })
+        )
+      )
     ).toEqual({ status: 503, code: 'auth_unavailable' });
-  });
-
-  it('retries a failed secret fetch and caches only the resolved value', async () => {
-    vi.spyOn(console, 'error').mockImplementation(() => undefined);
-    const get = vi
-      .fn<() => Promise<string>>()
-      .mockRejectedValueOnce(new Error('secret store unavailable'))
-      .mockResolvedValue(GRANT_SECRET);
-    const bindingEnv = env({ SESSION_SYNC_SECRET: { get } });
-    const token = await grant();
-
-    expect(await errorCode(await authorize(dataRequest(token), bindingEnv))).toEqual({
-      status: 503,
-      code: 'auth_unavailable',
-    });
-    await expect(authorize(dataRequest(token), bindingEnv)).resolves.toMatchObject({
-      userID: USER,
-    });
-    await expect(authorize(dataRequest(token), bindingEnv)).resolves.toMatchObject({
-      userID: USER,
-    });
-    expect(get).toHaveBeenCalledTimes(2);
   });
 });
 
@@ -201,6 +194,51 @@ describe('exchange', () => {
       status: 401,
       code: 'unauthenticated',
     });
+  });
+
+  it('rate-limits service-binding exchanges per origin proof without CF-Connecting-IP', async () => {
+    const limit = vi.fn(async () => ({ success: true }));
+    for (const proof of ['synthetic-proof-a', 'synthetic-proof-b']) {
+      await exchange(
+        exchangeRequest(undefined, { version: 1 }, { 'x-kilo-runtime-proxy-origin': proof }),
+        env({ EXCHANGE_IP_LIMITER: { limit } })
+      );
+    }
+    expect(limit.mock.calls).toEqual([
+      [{ key: 'cloud-agent:synthetic-proof-a' }],
+      [{ key: 'cloud-agent:synthetic-proof-b' }],
+    ]);
+  });
+
+  it('keys service-binding exchanges by CF-Connecting-IP when both headers are present', async () => {
+    const limit = vi.fn(async () => ({ success: true }));
+    await exchange(
+      exchangeRequest(
+        undefined,
+        { version: 1 },
+        {
+          'CF-Connecting-IP': '192.0.2.10',
+          'x-kilo-runtime-proxy-origin': 'synthetic-proof-a',
+        }
+      ),
+      env({ EXCHANGE_IP_LIMITER: { limit } })
+    );
+    expect(limit).toHaveBeenCalledExactlyOnceWith({ key: '192.0.2.10' });
+  });
+
+  it('falls back to the shared local key for an overlong origin proof', async () => {
+    const limit = vi.fn(async () => ({ success: true }));
+    await exchange(
+      exchangeRequest(
+        undefined,
+        { version: 1 },
+        {
+          'x-kilo-runtime-proxy-origin': 'p'.repeat(129),
+        }
+      ),
+      env({ EXCHANGE_IP_LIMITER: { limit } })
+    );
+    expect(limit).toHaveBeenCalledExactlyOnceWith({ key: 'local' });
   });
 
   it.each<[string, unknown, number, string]>([
@@ -307,6 +345,44 @@ describe('exchange', () => {
       'unsupported_credential',
     ],
     [
+      'a non-exchangeable human-api credential',
+      async () =>
+        (
+          await signModernKiloToken({
+            userId: USER,
+            pepper: PEPPER,
+            secret: NEXTAUTH_SECRET,
+            env: 'development',
+            expiresInSeconds: 3600,
+            audience: 'kilo-api',
+            tokenPurpose: 'human-api',
+            credentialExchange: false,
+          })
+        ).token,
+      403,
+      'unsupported_credential',
+    ],
+    [
+      'a human-api credential bound to a device session',
+      () =>
+        new SignJWT({
+          version: 3,
+          kiloUserId: USER,
+          apiTokenPepper: PEPPER,
+          env: 'development',
+          aud: 'kilo-api',
+          tokenPurpose: 'human-api',
+          credentialExchange: true,
+          deviceSessionId: '00000000-0000-4000-8000-000000000002',
+          iat: nowSeconds(),
+          exp: nowSeconds() + THIRTY_DAYS,
+        })
+          .setProtectedHeader({ alg: 'HS256' })
+          .sign(new TextEncoder().encode(NEXTAUTH_SECRET)),
+      403,
+      'unsupported_credential',
+    ],
+    [
       'a service credential without a pepper',
       async () =>
         (
@@ -349,8 +425,22 @@ describe('exchange', () => {
       'unsupported_credential',
     ],
   ])('rejects %s before any account lookup', async (_name, token, status, code) => {
-    const response = await exchange(exchangeRequest(await token()), env());
-    expect(await errorCode(response)).toEqual({ status, code });
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+    const { ctx, settled } = collectingContext();
+    try {
+      const response = await exchange(exchangeRequest(await token()), env(), ctx);
+      expect(await errorCode(response)).toEqual({ status, code });
+      await settled();
+      if (status === 403) {
+        // The log's code is the response body's code, whichever path refused the credential.
+        const line = warn.mock.calls
+          .map(([value]) => String(value))
+          .find(value => value.includes('session_sync.auth_exchange_denied'));
+        expect(JSON.parse(line ?? '{}')).toMatchObject({ status: 403, code });
+      }
+    } finally {
+      warn.mockRestore();
+    }
   });
 
   it.each<[string, () => Promise<string>]>([
@@ -366,6 +456,39 @@ describe('exchange', () => {
             secret: NEXTAUTH_SECRET,
             expiresInSeconds: THIRTY_DAYS,
             env: 'development',
+            extra: { deviceAuthRequestCode: 'SYNTH-0001' },
+          })
+        ).token,
+    ],
+    [
+      'an exchangeable modern human API credential with a singleton audience array',
+      async () =>
+        (
+          await signModernKiloToken({
+            userId: USER,
+            pepper: PEPPER,
+            secret: NEXTAUTH_SECRET,
+            env: 'development',
+            expiresInSeconds: THIRTY_DAYS,
+            audience: ['kilo-api'],
+            tokenPurpose: 'human-api',
+            credentialExchange: true,
+          })
+        ).token,
+    ],
+    [
+      'an exchangeable modern human API credential with a device authorization request code',
+      async () =>
+        (
+          await signModernKiloToken({
+            userId: USER,
+            pepper: PEPPER,
+            secret: NEXTAUTH_SECRET,
+            env: 'development',
+            expiresInSeconds: THIRTY_DAYS,
+            audience: 'kilo-api',
+            tokenPurpose: 'human-api',
+            credentialExchange: true,
             extra: { deviceAuthRequestCode: 'SYNTH-0001' },
           })
         ).token,
@@ -419,7 +542,10 @@ describe('exchange', () => {
     vi.spyOn(console, 'error').mockImplementation(() => undefined);
     const response = await exchange(
       exchangeRequest(await legacyApiToken()),
-      env({ SESSION_SYNC_SECRET: 'short' })
+      env({
+        STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
+        STS: stsBinding({ NEXTAUTH_SECRET, SESSION_SYNC_SECRET: 'short' }),
+      })
     );
     expect(await errorCode(response)).toEqual({ status: 503, code: 'auth_unavailable' });
   });
@@ -440,6 +566,94 @@ it('limits a verified exchange account before SQL and supplies retry instruction
     error: { code: 'rate_limited', retryAt: expect.any(Number) },
   });
 });
+
+describe('authorize with a UTS access token', () => {
+  const SCOPE = 'session-sync:grants.exchange';
+  const gate = createUtsUserGate({
+    audience: 'session-sync',
+    resourceOriginOf: () => 'https://session-sync.kiloapps.io',
+    routes: {
+      exchange: { scope: SCOPE, requiresSession: true, org: 'forbidden' },
+      organizationExchange: { scope: SCOPE, requiresSession: true, org: 'required' },
+    },
+    scopeRegistry: fixtureScopeRegistry({ [SCOPE]: { allowedClients: [FIXTURE_CLIENT] } }),
+  });
+  const fixture = createUtsFixture();
+
+  async function utsAuthorize(
+    claims: Partial<FixtureClaims> = {},
+    overrides: Partial<AuthEnv> = {}
+  ) {
+    const { feed, mint } = await fixture;
+    const token = await mint({ aud: 'session-sync', scope: SCOPE, sub: USER, ...claims });
+    const pending: Promise<unknown>[] = [];
+    const result = await authorize(
+      dataRequest(token),
+      env({
+        UTS_FEED: feed,
+        ...overrides,
+      }),
+      { waitUntil: promise => void pending.push(promise) },
+      gate
+    );
+    await Promise.allSettled(pending);
+    return result;
+  }
+
+  it('fails closed if the local account database cannot confirm access', async () => {
+    vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    expect(await errorCode(await utsAuthorize())).toEqual({
+      status: 503,
+      code: 'auth_unavailable',
+    });
+  });
+
+  it('refuses a revoked device session and a token without one', async () => {
+    expect(await errorCode(await utsAuthorize({ sid: FIXTURE_REVOKED_SESSION }))).toEqual({
+      status: 401,
+      code: 'invalid_grant',
+    });
+    expect(await errorCode(await utsAuthorize({ sid: undefined }))).toEqual({
+      status: 401,
+      code: 'invalid_grant',
+    });
+  });
+
+  it('routes each bearer family to its own verifier', async () => {
+    // A signed legacy grant runs the grant verifier, never the UTS verifier.
+    await expect(
+      authorize(
+        dataRequest(await grant()),
+        env({ UTS_FEED: (await fixture).feed }),
+        undefined,
+        gate
+      )
+    ).resolves.toEqual({ userID: USER, tenant: { type: 'user', id: USER } });
+    // A UTS token is verified by the gate; the only database here is unreachable, so reaching it
+    // proves the token passed the gate.
+    vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    expect(await errorCode(await utsAuthorize())).toEqual({
+      status: 503,
+      code: 'auth_unavailable',
+    });
+  });
+
+  it('requires a bearer', async () => {
+    expect(await errorCode(await authorize(dataRequest(), env()))).toEqual({
+      status: 401,
+      code: 'unauthenticated',
+    });
+  });
+});
+
+/** A request's `waitUntil`: the refusal returns first, and the test awaits the scheduled line. */
+function collectingContext() {
+  const pending: Promise<unknown>[] = [];
+  return {
+    ctx: { waitUntil: (work: Promise<unknown>) => void pending.push(work) },
+    settled: () => Promise.allSettled(pending),
+  };
+}
 
 describe('exchange with a UTS access token', () => {
   const SCOPE = 'session-sync:grants.exchange';
@@ -466,7 +680,7 @@ describe('exchange with a UTS access token', () => {
     const body = organizationID === undefined ? undefined : { version: 1, organizationID };
     const response = await exchange(
       exchangeRequest(token, body),
-      env({ USER_BEARER_ACCEPT: 'legacy-and-uts', UTS_FEED: feed, ...overrides }),
+      env({ UTS_FEED: feed, ...overrides }),
       { waitUntil: promise => void pending.push(promise) },
       gate
     );
@@ -499,11 +713,6 @@ describe('exchange with a UTS access token', () => {
     expect(limit).not.toHaveBeenCalled();
   });
 
-  it('sends a UTS token to the legacy verifier, which refuses it, in legacy-only mode', async () => {
-    const response = await utsExchange({}, { USER_BEARER_ACCEPT: undefined });
-    expect(await errorCode(response)).toEqual({ status: 401, code: 'invalid_credential' });
-  });
-
   it.each<[string, Partial<FixtureClaims>, number]>([
     ['an organization-bound token', { org: ORGANIZATION }, 403],
     ['a delegated token', { act: { sub: 'sandbox-1' } }, 403],
@@ -519,25 +728,189 @@ describe('exchange with a UTS access token', () => {
     expect(limit).not.toHaveBeenCalled();
   });
 
+  it('logs a refused exchange with its code and the privacy-safe client context', async () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+    try {
+      const { feed, mint } = await fixture;
+      const token = await mint({ aud: 'session-sync', scope: SCOPE, sub: USER });
+      const request = new Request('https://session-sync.test/v1/auth/exchange', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${token}`,
+          'cf-connecting-ip': '203.0.113.77',
+        },
+        body: JSON.stringify({ version: 1, organizationID: ORGANIZATION }),
+      });
+      Object.defineProperty(request, 'cf', { value: { asn: 64512, country: 'US' } });
+      const { ctx, settled } = collectingContext();
+      const response = await exchange(
+        request,
+        env({ UTS_FEED: feed, CLIENT_GEO_HASH_KEY: 'geo-test-key' }),
+        ctx,
+        gate
+      );
+      expect(response.status).toBe(403);
+      await settled();
+      const line = warn.mock.calls
+        .map(([value]) => String(value))
+        .find(value => value.includes('session_sync.auth_exchange_denied'));
+      expect(line).toBeDefined();
+      const record = JSON.parse(line ?? '{}');
+      expect(record).toMatchObject({
+        event: 'session_sync.auth_exchange_denied',
+        status: 403,
+        code: 'org_mismatch',
+        cfAsn: 64512,
+        cfCountry: 'US',
+      });
+      expect(record.clientIpHash).toMatch(/^[0-9a-f]{16}$/);
+      expect(line).not.toContain('203.0.113.77');
+    } finally {
+      warn.mockRestore();
+    }
+  });
+
+  it('logs the gate public code separately from its internal reason', async () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+    try {
+      const { feed, mint } = await fixture;
+      const token = await mint({ aud: 'session-sync', scope: SCOPE, sub: USER, org: ORGANIZATION });
+      // A personal exchange route rejects an organization-bound token: the body says
+      // `org_mismatch`, while the gate's own reason is `org_forbidden`.
+      const { ctx, settled } = collectingContext();
+      const response = await exchange(exchangeRequest(token), env({ UTS_FEED: feed }), ctx, gate);
+      expect(response.status).toBe(403);
+      expect(await response.json()).toMatchObject({ error: 'org_mismatch' });
+      await settled();
+      const line = warn.mock.calls
+        .map(([value]) => String(value))
+        .find(value => value.includes('session_sync.auth_exchange_denied'));
+      expect(JSON.parse(line ?? '{}')).toMatchObject({
+        status: 403,
+        code: 'org_mismatch',
+        gateReason: 'org_forbidden',
+      });
+    } finally {
+      warn.mockRestore();
+    }
+  });
+
+  /** A gate that refuses with a fixed 403: these tests exercise the denial logger itself. */
+  function refusingGate(): typeof gate {
+    return {
+      ...gate,
+      decide: async () => ({
+        kind: 'refused' as const,
+        response: Response.json({ error: 'org_mismatch' }, { status: 403 }),
+        reason: 'org_forbidden',
+        code: 'org_mismatch',
+      }),
+    };
+  }
+
+  it('hashes a staging refusal through its direct Secrets Store binding', async () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+    try {
+      const { ctx, settled } = collectingContext();
+      const request = new Request('https://session-sync.test/v1/auth/exchange', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer kilo_pat_${'A'.repeat(49)}`,
+          'cf-connecting-ip': '203.0.113.77',
+        },
+        body: JSON.stringify({ version: 1, organizationID: ORGANIZATION }),
+      });
+      const response = await exchange(
+        request,
+        env({
+          ENVIRONMENT: 'staging',
+          // The rendered staging Worker binds the Secrets Store item, not a plain string.
+          CLIENT_GEO_HASH_KEY: { get: async () => 'staging-client-geo-key' },
+        }),
+        ctx,
+        refusingGate()
+      );
+      expect(response.status).toBe(403);
+      await settled();
+      const line = warn.mock.calls
+        .map(([value]) => String(value))
+        .find(value => value.includes('session_sync.auth_exchange_denied'));
+      expect(JSON.parse(line ?? '{}').clientIpHash).toMatch(/^[0-9a-f]{16}$/);
+    } finally {
+      warn.mockRestore();
+    }
+  });
+
+  it('returns a refusal without waiting for a stalled STS bundle', async () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+    const pending: Promise<unknown>[] = [];
+    const held = Promise.withResolvers<Awaited<ReturnType<BundleBinding['getBundle']>>>();
+    const stalled: BundleBinding = { getBundle: () => held.promise };
+    // Fake timers keep the client's attempt timeout and backoff controlled; wall-clock
+    // promptness is still measured with `performance.now`.
+    vi.useFakeTimers({
+      toFake: ['setTimeout', 'clearTimeout', 'setInterval', 'clearInterval', 'Date'],
+    });
+    try {
+      const startedAt = performance.now();
+      const response = await exchange(
+        exchangeRequest('kilo_pat_' + 'A'.repeat(49), { version: 1, organizationID: ORGANIZATION }),
+        env({
+          STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
+          ENVIRONMENT: 'production',
+          STS: stalled,
+        }),
+        { waitUntil: (work: Promise<unknown>) => void pending.push(work) },
+        refusingGate()
+      );
+      // The refusal settles while the bundle is still held.
+      expect(response.status).toBe(403);
+      expect(performance.now() - startedAt).toBeLessThan(1_000);
+      // The line is scheduled, not awaited: its key read is still stalled on the bundle.
+      expect(pending).toHaveLength(1);
+    } finally {
+      // Release the held load and drain the scheduled line before the spy goes away, so the
+      // client's retry timers stop and no line lands after `mockRestore`.
+      held.resolve({
+        status: 'ok',
+        workload: 'session-sync',
+        environment: 'production',
+        etag: '"released-bundle"',
+        stale: false,
+        fetchedAt: '2026-12-02T00:00:00.000Z',
+        secrets: { CLIENT_GEO_HASH_KEY: { value: 'released-client-geo-key', version: 1 } },
+        missing: [],
+      });
+      await vi.advanceTimersByTimeAsync(30_000);
+      await Promise.allSettled(pending);
+      vi.useRealTimers();
+      warn.mockRestore();
+    }
+  });
+
   it('refuses a PAT, which never names a session', async () => {
     const { feed } = await fixture;
     const response = await exchange(
       exchangeRequest(`kilo_pat_${'A'.repeat(49)}`),
-      env({ USER_BEARER_ACCEPT: 'uts-only', UTS_FEED: feed }),
+      env({ UTS_FEED: feed }),
       undefined,
       gate
     );
     expect(response.status).toBe(401);
   });
 
-  it('refuses a legacy credential in uts-only mode', async () => {
+  it('sends a legacy credential to the legacy verifier', async () => {
+    vi.spyOn(console, 'error').mockImplementation(() => undefined);
     const response = await exchange(
       exchangeRequest(await legacyApiToken()),
-      env({ USER_BEARER_ACCEPT: 'uts-only' }),
+      env(),
       undefined,
       gate
     );
-    expect(response.status).toBe(401);
+    // The legacy credential passes verification; the only database here is unreachable.
+    expect(await errorCode(response)).toEqual({ status: 503, code: 'auth_unavailable' });
   });
 
   it('limits the verified UTS subject before SQL', async () => {
@@ -561,7 +934,7 @@ describe('exchange with a UTS access token', () => {
       const { calls } = await fixture;
       const feedCallsBefore = { ...calls };
       const secret = {
-        get: vi.fn(async (): Promise<string> => {
+        getBundle: vi.fn(async (): Promise<never> => {
           throw new Error('a missing bearer read a secret');
         }),
       };
@@ -570,8 +943,8 @@ describe('exchange with a UTS access token', () => {
       const response = await exchange(
         request,
         env({
-          NEXTAUTH_SECRET: secret,
-          SESSION_SYNC_SECRET: secret,
+          STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
+          STS: secret as unknown as AuthEnv['STS'],
           EXCHANGE_IP_LIMITER: { limit },
           ...overrides,
         }),
@@ -580,64 +953,32 @@ describe('exchange with a UTS access token', () => {
       );
       expect(limit).toHaveBeenCalledWith({ key: 'local' });
       expect(request.bodyUsed).toBe(false);
-      expect(secret.get).not.toHaveBeenCalled();
+      expect(secret.getBundle).not.toHaveBeenCalled();
       expect(calls).toEqual(feedCallsBefore);
       return response;
     }
 
-    it.each([undefined, 'legacy-only'])(
-      'keeps the legacy answer exactly in mode %s',
-      async mode => {
-        const { feed } = await fixture;
-        const response = await bareExchange({ USER_BEARER_ACCEPT: mode, UTS_FEED: feed });
-        expect(response.status).toBe(401);
-        expect(response.headers.get('cache-control')).toBe('no-store');
-        expect(response.headers.get('www-authenticate')).toBeNull();
-        expect(await response.json()).toEqual(UNAUTHENTICATED);
-      }
-    );
+    it('names the served resource metadata', async () => {
+      const { feed } = await fixture;
+      const response = await bareExchange({ UTS_FEED: feed });
+      expect(response.status).toBe(401);
+      expect(response.headers.get('cache-control')).toBe('no-store');
+      expect(response.headers.get('www-authenticate')).toBe(
+        `Bearer resource_metadata="${METADATA}"`
+      );
+      expect(await response.json()).toEqual(UNAUTHENTICATED);
+    });
 
-    it.each(['legacy-and-uts', 'uts-only'])(
-      'names the served resource metadata in mode %s',
-      async mode => {
-        const { feed } = await fixture;
-        const response = await bareExchange({ USER_BEARER_ACCEPT: mode, UTS_FEED: feed });
-        expect(response.status).toBe(401);
-        expect(response.headers.get('cache-control')).toBe('no-store');
-        expect(response.headers.get('www-authenticate')).toBe(
-          `Bearer resource_metadata="${METADATA}"`
-        );
-        expect(await response.json()).toEqual(UNAUTHENTICATED);
-      }
-    );
-
-    it('names no metadata in legacy-and-uts while the deployment does not serve it', async () => {
-      const response = await bareExchange({ USER_BEARER_ACCEPT: 'legacy-and-uts' });
+    it('names no metadata while the deployment does not serve it', async () => {
+      const response = await bareExchange({});
       expect(response.status).toBe(401);
       expect(response.headers.get('www-authenticate')).toBeNull();
       expect(await response.json()).toEqual(UNAUTHENTICATED);
     });
 
-    it('answers 500 naming no metadata in uts-only while UTS is unconfigured', async () => {
-      vi.spyOn(console, 'error').mockImplementation(() => undefined);
-      const response = await bareExchange({ USER_BEARER_ACCEPT: 'uts-only' });
-      expect(response.status).toBe(500);
-      expect(response.headers.get('www-authenticate')).toBeNull();
-    });
-
-    it('keeps the disabled challenge, which names no metadata', async () => {
-      const { feed } = await fixture;
-      const response = await bareExchange({ USER_BEARER_ACCEPT: 'disabled', UTS_FEED: feed });
-      expect(response.status).toBe(401);
-      expect(response.headers.get('www-authenticate')).toBe('Bearer error="invalid_token"');
-    });
-
     it('answers the IP limit before any challenge', async () => {
       const { feed } = await fixture;
-      const response = await bareExchange(
-        { USER_BEARER_ACCEPT: 'uts-only', UTS_FEED: feed },
-        false
-      );
+      const response = await bareExchange({ UTS_FEED: feed }, false);
       expect(response.status).toBe(429);
       expect(response.headers.get('www-authenticate')).toBeNull();
     });

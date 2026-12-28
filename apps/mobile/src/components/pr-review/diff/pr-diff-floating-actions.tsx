@@ -22,7 +22,6 @@ import { Button } from '@/components/ui/button';
 import { ScreenFooter } from '@/components/ui/screen-footer';
 import { Text } from '@/components/ui/text';
 import { providerPrSheetHref } from '@/components/pr-review/pr-review-provider-sheet-href';
-import { clearDiffSelection } from '@/lib/pr-review/diff-selection-bridge';
 import { type SelectionState } from '@/lib/pr-review/diff-selection';
 import { type DiffViewMode } from '@/lib/pr-review/diff/pr-diff-list-items';
 import { type ProviderPrRef } from '@/lib/pr-review/provider-pr-ref';
@@ -121,10 +120,7 @@ export function PrDiffFloatingActions({
             <Button
               variant="ghost"
               size="sm"
-              onPress={() => {
-                onClearSelection();
-                clearDiffSelection({ owner, repo, number, ref: prRef });
-              }}
+              onPress={onClearSelection}
               accessibilityLabel={t('prReview.floatingActions.clearSelection')}
             >
               <Text>{t('prReview.floatingActions.clear')}</Text>

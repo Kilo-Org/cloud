@@ -1,7 +1,7 @@
 import {
-  SESSION_INGEST_PRODUCTION_ORIGIN,
   STS_SESSION_INGEST_ACTIVE_SESSIONS_READ,
   STS_SESSION_INGEST_SESSION_RENAME_NOTIFY,
+  STS_SESSION_INGEST_WORKSPACE_UPDATES_NOTIFY,
 } from '@kilocode/sts-contracts';
 import { INTERNAL_SERVICE_AUTHORIZATION_HEADER } from '@kilocode/worker-utils/internal-auth-observation';
 import {
@@ -11,43 +11,59 @@ import {
 import { createMiddleware } from 'hono/factory';
 import type { Env } from './env';
 import { requestContext } from './request-context';
+import {
+  isActiveSessionsRead,
+  observeActiveSessionsAuthRefusal,
+} from './active-sessions-auth-observation';
+import {
+  SESSION_INGEST_LOCAL_ORIGIN,
+  SESSION_INGEST_RECEIVER,
+  SESSION_INGEST_RESOURCE_ORIGINS,
+  sessionIngestRoute,
+} from './internal-service-config';
 
 const routes = {
-  active: {
+  active: sessionIngestRoute({
     label: 'active_sessions',
     scope: STS_SESSION_INGEST_ACTIVE_SESSIONS_READ.scope,
     workloads: ['web'],
-    legacyHeader: 'X-Internal-Secret',
-  },
-  rename: {
+  }),
+  rename: sessionIngestRoute({
     label: 'rename_notify',
     scope: STS_SESSION_INGEST_SESSION_RENAME_NOTIFY.scope,
     workloads: ['web'],
-    legacyHeader: 'X-Internal-Secret',
-  },
+  }),
+  workspaceUpdates: sessionIngestRoute({
+    label: 'workspace_updates_notify',
+    scope: STS_SESSION_INGEST_WORKSPACE_UPDATES_NOTIFY.scope,
+    workloads: ['web'],
+  }),
 } satisfies Record<string, InternalRouteContract>;
 
 const serviceReceiver = createInternalServiceReceiver({
-  receiver: 'session-ingest',
+  receiver: SESSION_INGEST_RECEIVER,
   audience: STS_SESSION_INGEST_ACTIVE_SESSIONS_READ.audience,
   routes: Object.values(routes),
   authorizationHeader: INTERNAL_SERVICE_AUTHORIZATION_HEADER,
   resourcePath: '/api',
+  resourceOrigins: SESSION_INGEST_RESOURCE_ORIGINS,
+  localOrigin: SESSION_INGEST_LOCAL_ORIGIN,
 });
 
-function receiverEnv(env: Env) {
-  return {
-    INTERNAL_CREDENTIAL_ACCEPT: env.SESSION_INGEST_WEB_ROUTES_CREDENTIAL_ACCEPT,
-    STS_ENVIRONMENT: env.STS_ENVIRONMENT,
-    STS_RESOURCE_ORIGIN:
-      env.STS_ENVIRONMENT === 'production' ? SESSION_INGEST_PRODUCTION_ORIGIN : undefined,
-  };
+function requiresSts(env: Env): boolean {
+  return env.WORKER_ENV === 'production' || env.STS_ENVIRONMENT === 'production';
+}
+
+function hasLocalIssuer(env: Env): boolean {
+  return env.STS_ENVIRONMENT === 'development' && !!env.STS_ISSUER;
 }
 
 export const webRouteCredentialMetadataPath = serviceReceiver.metadataPath;
 
 export function webRouteCredentialMetadata(env: Env): Response | null {
-  return serviceReceiver.protectedResourceMetadata(receiverEnv(env));
+  return requiresSts(env) || hasLocalIssuer(env)
+    ? serviceReceiver.stsProtectedResourceMetadata(env)
+    : null;
 }
 
 function unsupportedServiceBearer(): Response {
@@ -58,20 +74,28 @@ function unsupportedServiceBearer(): Response {
 }
 
 export function requireWebRouteCredential(route: keyof typeof routes, method: 'GET' | 'POST') {
-  return createMiddleware<{ Bindings: Env }>(async (c, next) => {
+  return createMiddleware<{ Bindings: Env; Variables: { utsRoute?: string } }>(async (c, next) => {
+    // A selected UTS user arm still needs the route's workload proof, and only the
+    // STS proof: a legacy shared secret never stands in for it on that arm.
+    const utsSelected = c.get('utsRoute') !== undefined;
     const hasServiceBearer = c.req.raw.headers.has(INTERNAL_SERVICE_AUTHORIZATION_HEADER);
     // Hono also dispatches HEAD to GET. The service scope is for the explicit method only.
     if (hasServiceBearer && c.req.raw.method !== method) return unsupportedServiceBearer();
     const ctx = requestContext(c);
-    const refusal = await serviceReceiver.admit(
-      c.req.raw,
-      receiverEnv(c.env),
-      routes[route],
-      // Always keep the downstream user check. A switched sender must not silently succeed
-      // with just its user assertion if the service receiver has not been switched yet.
-      async () => (hasServiceBearer ? unsupportedServiceBearer() : null),
-      { waitUntil: promise => ctx?.waitUntil(promise) }
-    );
-    return refusal ?? (await next());
+    const onRefusal = isActiveSessionsRead(c.req.method, c.req.path)
+      ? observeActiveSessionsAuthRefusal
+      : undefined;
+    if (requiresSts(c.env) || (hasServiceBearer && hasLocalIssuer(c.env))) {
+      const refusal = await serviceReceiver.admitSts(c.req.raw, c.env, routes[route], {
+        waitUntil: promise => ctx?.waitUntil(promise),
+        onRefusal,
+      });
+      return refusal ?? (await next());
+    }
+    if (utsSelected || hasServiceBearer) {
+      const response = unsupportedServiceBearer();
+      return onRefusal?.(response, 'service_credential_not_supported') ?? response;
+    }
+    return next();
   });
 }

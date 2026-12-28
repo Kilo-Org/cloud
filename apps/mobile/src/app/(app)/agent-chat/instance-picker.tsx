@@ -69,10 +69,9 @@ export default function InstancePickerScreen() {
   // already-open picker self-populates as CLIs connect/disconnect without
   // needing the parent new-agent screen to keep it warm. The 10s poll
   // (`refetchInterval`) already covers an OS-level foreground return, and
-  // returning to the picker route is covered by the `refetchInstances()`
-  // call in the `useFocusEffect` below, so this query deliberately omits
-  // `refetchOnWindowFocus` — no second fetch is issued at the same moment
-  // as a poll tick.
+  // returning to the picker route is covered by the focus-effect refetch
+  // below, so this query deliberately omits `refetchOnWindowFocus` — no
+  // second fetch is issued at the same moment as a poll tick.
   const trpc = useTRPC();
   const {
     data: instancesData,
@@ -101,8 +100,10 @@ export default function InstancePickerScreen() {
       // app foreground/background transitions, not Expo Router route
       // focus. Route focus (this screen becoming the active route, i.e.
       // the picker sheet opening) is the case AC1's "refetch on focus"
-      // actually describes, so refetch explicitly here too.
-      void refetchInstances();
+      // actually describes, so refetch explicitly here too. Join any
+      // request already in flight (e.g. the mount fetch for a stale cache)
+      // instead of cancelling and restarting it.
+      void refetchInstances({ cancelRefetch: false });
 
       // The bridge outlives a blur: `useRouteRegistry` clears this route's
       // slots when the route unmounts, so a return to a sheet that is still on

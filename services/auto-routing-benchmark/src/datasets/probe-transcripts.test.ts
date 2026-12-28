@@ -2,10 +2,17 @@ import { spawnSync } from 'node:child_process';
 import { mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { runDeciderCheck } from '../grading';
 import { DECIDER_CASES, FRONTIER_CASES } from './decider-cases';
-import { PROBE_TRANSCRIPTS, type ProbeTranscript } from './probe-transcripts';
+import {
+  getProbeTranscriptBuildCount,
+  getProbeTranscripts,
+  PROBE_TRANSCRIPT_METADATA,
+  type ProbeTranscript,
+} from './probe-transcripts';
+
+const PROBE_TRANSCRIPTS = getProbeTranscripts();
 
 // The CLI bash tool (kilo v7.8.27, packages/opencode/src/tool/shell.ts) returns the
 // merged output unmodified unless it exceeds 2000 lines or 50 KiB.
@@ -418,6 +425,97 @@ function withWorkspace<T>(benchCase: ProbeTranscript, fn: (dir: string) => T): T
     rmSync(dir, { recursive: true, force: true });
   }
 }
+
+describe('probe transcript lazy construction', () => {
+  it('builds no transcript on module import and constructs only the requested one', async () => {
+    vi.resetModules();
+    const fresh = await import('./probe-transcripts');
+    expect(fresh.getProbeTranscriptBuildCount()).toBe(0);
+    const transcript = fresh.getProbeTranscript('cont-agent-tool-invoice-rollup');
+    expect(transcript.id).toBe('cont-agent-tool-invoice-rollup');
+    expect(fresh.getProbeTranscriptBuildCount()).toBe(1);
+  });
+
+  it('caches by id, expires after the TTL, and clears explicit invalidation', async () => {
+    vi.resetModules();
+    const fresh = await import('./probe-transcripts');
+    const now = vi.spyOn(Date, 'now').mockReturnValue(1_000);
+    try {
+      const first = fresh.getProbeTranscript('cont-agent-tool-invoice-rollup');
+      expect(fresh.getProbeTranscriptBuildCount()).toBe(1);
+      expect(fresh.getProbeTranscript('cont-agent-tool-invoice-rollup')).toBe(first);
+      expect(fresh.getProbeTranscriptBuildCount()).toBe(1);
+
+      now.mockReturnValue(1_000 + fresh.PROBE_TRANSCRIPT_CACHE_TTL_MS - 1);
+      expect(fresh.getProbeTranscript('cont-agent-tool-invoice-rollup')).toBe(first);
+      expect(fresh.getProbeTranscriptBuildCount()).toBe(1);
+
+      now.mockReturnValue(1_000 + fresh.PROBE_TRANSCRIPT_CACHE_TTL_MS);
+      const rebuilt = fresh.getProbeTranscript('cont-agent-tool-invoice-rollup');
+      expect(rebuilt).not.toBe(first);
+      expect(fresh.getProbeTranscriptBuildCount()).toBe(2);
+
+      fresh.clearProbeTranscriptCache();
+      const cleared = fresh.getProbeTranscript('cont-agent-tool-invoice-rollup');
+      expect(cleared).not.toBe(rebuilt);
+      expect(fresh.getProbeTranscriptBuildCount()).toBe(3);
+    } finally {
+      now.mockRestore();
+    }
+  });
+
+  it('evicts every expired entry when any transcript is accessed', async () => {
+    vi.resetModules();
+    const fresh = await import('./probe-transcripts');
+    const [firstEntry, secondEntry] = fresh.PROBE_TRANSCRIPT_METADATA;
+    if (!firstEntry || !secondEntry) throw new Error('expected at least two probe transcripts');
+    const now = vi.spyOn(Date, 'now').mockReturnValue(1_000);
+    const deletes = vi.spyOn(Map.prototype, 'delete');
+    try {
+      fresh.getProbeTranscript(firstEntry.id);
+      fresh.getProbeTranscript(secondEntry.id);
+      deletes.mockClear();
+      now.mockReturnValue(1_000 + fresh.PROBE_TRANSCRIPT_CACHE_TTL_MS);
+      fresh.getProbeTranscript(firstEntry.id);
+      expect(deletes).toHaveBeenCalledWith(secondEntry.id);
+    } finally {
+      deletes.mockRestore();
+      now.mockRestore();
+    }
+  });
+
+  it('fits every transcript in the cache so a warm dataset read builds nothing', async () => {
+    vi.resetModules();
+    const fresh = await import('./probe-transcripts');
+    const first = fresh.getProbeTranscripts();
+    expect(first).toHaveLength(fresh.PROBE_TRANSCRIPT_METADATA.length);
+    expect(fresh.getProbeTranscriptBuildCount()).toBe(first.length);
+    const second = fresh.getProbeTranscripts();
+    expect(second).toHaveLength(first.length);
+    expect(second[0]).toBe(first[0]);
+    expect(fresh.getProbeTranscriptBuildCount()).toBe(first.length);
+  });
+
+  it('keeps metadata aligned with every generated transcript', () => {
+    const buildsBefore = getProbeTranscriptBuildCount();
+    const transcripts = getProbeTranscripts();
+    expect(getProbeTranscriptBuildCount()).toBe(buildsBefore);
+    expect(transcripts).toHaveLength(PROBE_TRANSCRIPT_METADATA.length);
+    expect(
+      PROBE_TRANSCRIPT_METADATA.map(({ id, taskType, subtaskType }) => ({
+        id,
+        taskType,
+        subtaskType,
+      }))
+    ).toEqual(
+      transcripts.map(({ id, taskType, subtaskType }) => ({
+        id,
+        taskType,
+        subtaskType,
+      }))
+    );
+  });
+});
 
 describe('PROBE_TRANSCRIPTS', () => {
   it('has 9 agentic transcripts, 3 per subtask, with unique ids', () => {

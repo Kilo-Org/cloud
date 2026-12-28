@@ -1,35 +1,37 @@
 import type { OpenRouterModel } from '@kilocode/web-shared/lib/ai-gateway/providers/openrouter/openrouter-types';
 
 /**
- * OpenRouter returns one route per model even when a provider offers routes with different data
- * policies. Report data collection if either that route or the provider-wide policy allows it.
+ * Resolves the offering's own data policy. The provider policy only fills in what the offering
+ * does not report. A provider cannot train on prompts it does not store, so an offering that
+ * trains loses its ZDR guarantee.
  */
-export function withWorstProviderDataPolicy(
+export function withSnapshotDataPolicy(
   model: OpenRouterModel,
-  providerPolicy: { training: boolean; retainsPrompts: boolean }
+  providerPolicy: { noTraining: boolean; zdr: boolean }
 ): OpenRouterModel {
   if (!model.endpoint) return model;
+  const noTraining = modelHasNoTraining(model, providerPolicy.noTraining);
+  const zdr = noTraining && modelHasZdr(model, providerPolicy.zdr);
 
   return {
     ...model,
     endpoint: {
       ...model.endpoint,
       data_policy: {
-        training: providerPolicy.training || model.endpoint.data_policy?.training === true,
-        retainsPrompts:
-          providerPolicy.retainsPrompts || model.endpoint.data_policy?.retainsPrompts === true,
+        noTraining,
+        zdr,
+        ...(zdr && model.endpoint.data_policy?.safetyRetention && { safetyRetention: true }),
       },
     },
   };
 }
 
-export function modelTrains(model: OpenRouterModel, providerTrains: boolean): boolean {
-  return model.endpoint?.data_policy?.training ?? providerTrains;
+/** Whether the offering guarantees no training. A model without its own policy has the provider's. */
+export function modelHasNoTraining(model: OpenRouterModel, providerNoTraining: boolean): boolean {
+  return model.endpoint?.data_policy?.noTraining ?? providerNoTraining;
 }
 
-export function modelRetainsPrompts(
-  model: OpenRouterModel,
-  providerRetainsPrompts: boolean
-): boolean {
-  return model.endpoint?.data_policy?.retainsPrompts ?? providerRetainsPrompts;
+/** Whether the offering guarantees ZDR. A model without its own policy has the provider's. */
+export function modelHasZdr(model: OpenRouterModel, providerZdr: boolean): boolean {
+  return model.endpoint?.data_policy?.zdr ?? providerZdr;
 }

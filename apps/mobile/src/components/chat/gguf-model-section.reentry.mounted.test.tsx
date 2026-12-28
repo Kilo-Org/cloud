@@ -9,85 +9,21 @@ import { createElement } from 'react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import '@/i18n';
-import { ggufModelProvider } from '@/lib/chat/gguf-models';
+import { appState, ggufFsMock } from '@/lib/chat/gguf-models.test-helpers';
 import { act } from '@/test/renderer';
 import { renderWithProviders, type RenderWithProvidersResult } from '@/test/render-with-providers';
 
-import { GgufModelSection } from './gguf-model-section';
-
-const fsMock = vi.hoisted(() => ({
-  files: new Map<string, number>([
-    ['models.json', 0],
-    ['small.gguf', 10],
-  ]),
-  // Text `JSON.parse` rejects until the repair writes a list back.
-  indexText: '{ not json',
-  reads: 0,
-}));
-
-const appState = vi.hoisted(() => ({ addEventListener: vi.fn(() => ({ remove: vi.fn() })) }));
-
-vi.mock('react-native', () => ({
-  View: 'View',
-  AppState: { addEventListener: appState.addEventListener },
-  Platform: { OS: 'android' },
-}));
-
-vi.mock('expo', () => ({
-  requireNativeModule: () => ({ sha256File: () => Promise.resolve('a'.repeat(64)) }),
-}));
-
-vi.mock('expo-crypto', () => ({
-  CryptoDigestAlgorithm: { SHA256: 'SHA256' },
-  digestStringAsync: () => Promise.resolve('digest'),
-}));
-
-vi.mock('llama.rn', () => ({ initLlama: vi.fn() }));
-
-// The in-memory document directory. The first read is refused (the corrupt
-// first attempt the picker reports), the read of the retry the person pressed
-// answers the repaired list, and any later read is refused too: that later read
-// is the one a second load issues during the first load's publish, and the
-// device in this scenario refuses it.
-vi.mock('expo-file-system', () => {
-  function MockDirectory() {
-    return {
-      exists: true,
-      create: () => undefined,
-      list: () => [...fsMock.files.keys()].map(name => ({ name })),
-    };
+// The first read is refused (the corrupt first attempt the picker reports), the
+// read of the retry the person pressed answers the repaired list, and any later
+// read is refused too: that later read is the one a second load issues during
+// the first load's publish, and the device in this scenario refuses it.
+ggufFsMock.indexText = '{ not json';
+ggufFsMock.readIndex = state => {
+  if (state.reads !== 2) {
+    throw new Error('storage unavailable');
   }
-  function MockFile(_directory: unknown, name: string) {
-    return {
-      get exists() {
-        return fsMock.files.has(name);
-      },
-      get size() {
-        return fsMock.files.get(name) ?? 0;
-      },
-      get uri() {
-        return `/documents/gguf-models/${name}`;
-      },
-      delete: () => {
-        fsMock.files.delete(name);
-      },
-      moveSync: () => undefined,
-      writeSync: () => undefined,
-      textSync: () => {
-        fsMock.reads += 1;
-        if (fsMock.reads !== 2) {
-          throw new Error('storage unavailable');
-        }
-        return fsMock.indexText;
-      },
-    };
-  }
-  return {
-    Directory: MockDirectory,
-    File: MockFile,
-    Paths: { document: '/documents', availableDiskSpace: 8_000_000_000 },
-  };
-});
+  return state.indexText;
+};
 
 vi.mock('@/components/ui/button', () => ({ Button: 'Button' }));
 vi.mock('@/components/ui/text', () => ({ Text: 'Text' }));
@@ -144,15 +80,18 @@ function retryButton(result: RenderWithProvidersResult) {
 
 describe('the saved-list retry after a failed read', () => {
   it('replaces the load failure with the model row on one read', async () => {
+    const { ggufModelProvider } = await import('@/lib/chat/gguf-models');
+    const { GgufModelSection } = await import('./gguf-model-section');
+
     view = await renderWithProviders(
       createElement(GgufModelSection, { onBrowse: () => undefined })
     );
 
     // The corrupt first read is reported, and it spent the one read it made.
     expect(textOf(view)).toContain('Could not load models');
-    expect(fsMock.reads).toBe(1);
+    expect(ggufFsMock.reads).toBe(1);
 
-    fsMock.indexText = REPAIRED;
+    ggufFsMock.indexText = REPAIRED;
     const retry = retryButton(view);
     await act(async () => {
       (retry.props.onPress as () => void)();
@@ -163,7 +102,7 @@ describe('the saved-list retry after a failed read', () => {
     // it. A load that ran during the publish would have read again and failed
     // over the list that just arrived, so the read count is part of the verdict.
     const text = textOf(view);
-    expect(fsMock.reads).toBe(2);
+    expect(ggufFsMock.reads).toBe(2);
     expect(text).not.toContain('Could not load models');
     expect(
       view.renderer.root
@@ -171,7 +110,7 @@ describe('the saved-list retry after a failed read', () => {
         .map(node => node.props.name)
     ).toContain('Small model');
     await expect(ggufModelProvider.availability()).resolves.toMatchObject({ status: 'available' });
-    expect(fsMock.reads).toBe(2);
+    expect(ggufFsMock.reads).toBe(2);
     expect(appState.addEventListener).toHaveBeenCalledTimes(1);
   });
 });

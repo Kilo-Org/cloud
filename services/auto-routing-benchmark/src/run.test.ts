@@ -1,17 +1,25 @@
-import { describe, expect, it } from 'vitest';
+import { readFileSync } from 'node:fs';
+import { resolve } from 'node:path';
+import { parse as parseJsonc, type ParseError } from 'jsonc-parser';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { CaseResultRow } from './db';
 import { chunkArray } from '@kilocode/worker-utils/chunk-array';
 import {
   BenchmarkJobMessageSchema,
   buildClassifierMessages,
+  clearEngineIdentityCache,
   computeEngineIdentity,
+  formatDailyCronSchedule,
   getDeciderContainerInstanceName,
+  PLATFORM_SYNC_CRON,
+  PLATFORM_SYNC_SCHEDULE,
   runCasesWithConcurrency,
   summarize,
 } from './run';
 import { deciderCasesForRouter, ENGINE_IDENTITY_REVISION } from './measurement-revision';
 import { pickClassifierWinner } from './winner';
 import { DECIDER_CASES, FRONTIER_CASES } from './datasets/decider-cases';
+import { BenchmarkKindSchema } from '@kilocode/auto-routing-contracts';
 
 function makeRow(overrides: Partial<CaseResultRow> = {}): CaseResultRow {
   return {
@@ -42,6 +50,7 @@ function makeRow(overrides: Partial<CaseResultRow> = {}): CaseResultRow {
     rep: 0,
     timed_out: 0,
     prompt_revision: 2,
+    copied_from_prior: null,
     ...overrides,
   };
 }
@@ -385,6 +394,48 @@ describe('computeEngineIdentity', () => {
   });
 });
 
+describe('computeEngineIdentity memoization', () => {
+  afterEach(() => {
+    clearEngineIdentityCache();
+    vi.restoreAllMocks();
+    vi.useRealTimers();
+  });
+
+  it('serializes the dataset once for repeated calls sharing a normalized key', () => {
+    clearEngineIdentityCache();
+    const stringify = vi.spyOn(JSON, 'stringify');
+    const first = computeEngineIdentity('classifier', 'frontier');
+    const second = computeEngineIdentity('classifier');
+    expect(second).toBe(first);
+    expect(computeEngineIdentity('decider', 'efficient')).toBe(computeEngineIdentity('decider'));
+    expect(stringify).toHaveBeenCalledTimes(2);
+  });
+
+  it('recomputes after the cache TTL expires', () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date('2026-01-01T00:00:00Z'));
+    clearEngineIdentityCache();
+    const stringify = vi.spyOn(JSON, 'stringify');
+    const first = computeEngineIdentity('decider', 'efficient');
+    vi.advanceTimersByTime(5 * 60 * 1000 - 1);
+    expect(computeEngineIdentity('decider', 'efficient')).toBe(first);
+    expect(stringify).toHaveBeenCalledTimes(1);
+    vi.advanceTimersByTime(1);
+    expect(computeEngineIdentity('decider', 'efficient')).toBe(first);
+    expect(stringify).toHaveBeenCalledTimes(2);
+  });
+
+  it('recomputes after explicit cache invalidation', () => {
+    clearEngineIdentityCache();
+    const stringify = vi.spyOn(JSON, 'stringify');
+    const first = computeEngineIdentity('decider', 'frontier');
+    clearEngineIdentityCache();
+    const second = computeEngineIdentity('decider', 'frontier');
+    expect(second).toBe(first);
+    expect(stringify).toHaveBeenCalledTimes(2);
+  });
+});
+
 describe('pickClassifierWinner', () => {
   const summary = (model: string, accuracy: number, avgCostUsd: number | null) => ({
     model,
@@ -593,6 +644,16 @@ describe('decider scheduler message compatibility', () => {
     expect(BenchmarkJobMessageSchema.parse(legacy)).toEqual(legacy);
   });
 
+  it('accepts every canonical benchmark kind in a queue message', () => {
+    for (const kind of BenchmarkKindSchema.options) {
+      const message = { runId: 'r1', kind, model: 'm1' };
+      expect(BenchmarkJobMessageSchema.parse(message)).toEqual(message);
+    }
+    expect(
+      BenchmarkJobMessageSchema.safeParse({ runId: 'r1', kind: 'unknown', model: 'm1' }).success
+    ).toBe(false);
+  });
+
   it('keeps nullable variants and optional classifier repetition compatible', () => {
     expect(
       BenchmarkJobMessageSchema.parse({
@@ -617,38 +678,6 @@ describe('decider scheduler message compatibility', () => {
         shard: 3,
       })
     ).toBe('legacy:m1:max:2:3');
-  });
-});
-
-describe('migration 0005 exact-pair backfill', () => {
-  it('rebuild SQL copies rows and backfills variant from reasoning_effort', async () => {
-    const fs = await import('node:fs/promises');
-    const path = await import('node:path');
-    const { fileURLToPath } = await import('node:url');
-    const migrationPath = path.join(
-      path.dirname(fileURLToPath(import.meta.url)),
-      '../migrations/0005_fuzzy_senator_kelly.sql'
-    );
-    const sql = await fs.readFile(migrationPath, 'utf8');
-
-    // Table rebuilds preserve existing columns via INSERT…SELECT.
-    expect(sql).toContain('CREATE TABLE `__new_run_models`');
-    expect(sql).toContain('CREATE TABLE `__new_model_summaries`');
-    expect(sql).toContain('CREATE TABLE `__new_case_results`');
-    expect(sql).toMatch(/INSERT INTO `__new_run_models`[\s\S]*COALESCE\("reasoning_effort", ''\)/);
-    expect(sql).toMatch(
-      /INSERT INTO `__new_model_summaries`[\s\S]*COALESCE\(rm\."reasoning_effort", ''\)/
-    );
-    expect(sql).toMatch(
-      /INSERT INTO `__new_case_results`[\s\S]*COALESCE\(rm\."reasoning_effort", ''\)/
-    );
-    // routing_table_candidates: additive column + backfill from effort.
-    expect(sql).toContain(
-      "ALTER TABLE `routing_table_candidates` ADD `variant` text DEFAULT '' NOT NULL"
-    );
-    expect(sql).toContain(
-      "UPDATE `routing_table_candidates` SET `variant` = COALESCE(`reasoning_effort`, '')"
-    );
   });
 });
 
@@ -677,5 +706,30 @@ describe('classifier message fan-out', () => {
         expect(body.caseIds).toEqual(chunks[chunkIdx].map(c => c.id));
       }
     }
+  });
+});
+
+describe('platform sync cron parity', () => {
+  it('matches wrangler.jsonc triggers and derives the schedule from the cron', () => {
+    const source = readFileSync(resolve(import.meta.dirname ?? '.', '../wrangler.jsonc'), 'utf8');
+    const errors: ParseError[] = [];
+    const config = parseJsonc(source, errors, { allowTrailingComma: true }) as {
+      triggers?: { crons?: string[] };
+    };
+    expect(errors).toEqual([]);
+
+    const crons = config.triggers?.crons ?? [];
+    expect(crons).toContain(PLATFORM_SYNC_CRON);
+    expect(PLATFORM_SYNC_CRON).toBe('0 5 * * *');
+    expect(PLATFORM_SYNC_SCHEDULE).toBe(formatDailyCronSchedule(PLATFORM_SYNC_CRON));
+    expect(PLATFORM_SYNC_SCHEDULE).toBe('daily at 05:00 UTC');
+  });
+
+  it('rejects non-daily or out-of-range cron expressions', () => {
+    expect(formatDailyCronSchedule('15 6 * * *')).toBe('daily at 06:15 UTC');
+    expect(() => formatDailyCronSchedule('* * * * *')).toThrow();
+    expect(() => formatDailyCronSchedule('0 5 * * 1')).toThrow();
+    expect(() => formatDailyCronSchedule('60 5 * * *')).toThrow();
+    expect(() => formatDailyCronSchedule('0 24 * * *')).toThrow();
   });
 });

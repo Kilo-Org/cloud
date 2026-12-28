@@ -10,12 +10,18 @@
  * cost the rest of its page.
  */
 
-import { PERSONAL_SECURITY_SCOPE } from '@kilocode/app-shared/security-agent';
+import { CODE_REVIEW_PLATFORMS } from '@kilocode/app-shared/code-review';
+import {
+  PERSONAL_SECURITY_SCOPE,
+  SECURITY_FINDING_QUERY_NARROWING_KEYS,
+} from '@kilocode/app-shared/security-agent';
 import { type Query, type QueryClient } from '@tanstack/react-query';
 import { z } from 'zod';
 
+import { AGENT_SESSION_LIST_NARROWING_KEYS } from '@/lib/agent-session-input';
 import { collectUnfilteredPages } from '@/lib/agent-session-pages';
-import { getRecentPrsForIndex } from '@/lib/pr-review/recent-prs';
+import { currentAuthEpoch, isCurrentAuthEpoch } from '@/lib/auth/auth-epoch';
+import { getRecentPrsForIndex, subscribeRecentPrsChanges } from '@/lib/pr-review/recent-prs';
 import { dedupeBy } from '@/lib/query/dedupe-by-id';
 import { sessionDisplayTitle } from '@/lib/session-display-title';
 import {
@@ -31,13 +37,12 @@ import {
   type SystemSearchDocument,
   systemSearchSourceKey,
 } from '@/lib/system-search-entries';
+import { parseTimestamp } from '@/lib/utils';
 
 // ── cache decoding ─────────────────────────────────────────────────────────
 // The cache holds `unknown` payloads, so each known query shape is decoded at
 // this boundary. A page keeps its rows `unknown` so one malformed row is
 // dropped alone; a payload that does not match at all yields no documents.
-
-const queryKeyPathSchema = z.array(z.string()).min(1);
 
 const sessionTimestampNumberSchema = z.number();
 const sessionTimestampTextSchema = z.string();
@@ -71,18 +76,16 @@ function readSessionTimestamp(value: z.infer<typeof sessionTimestampInputSchema>
   if (!text.success) {
     return null;
   }
-  const iso = Date.parse(text.data);
+  const iso = parseTimestamp(text.data).getTime();
   if (!Number.isNaN(iso)) {
     return iso;
   }
   // Postgres renders `YYYY-MM-DD HH:MM:SS[.fff][+TZ]`, which is not the ISO form
-  // every engine parses. Normalise the separator, the offset's hours-only form
-  // and the UTC suffix once, and give up if it still does not read.
-  const normalised = text.data
-    .replace(' ', 'T')
-    .replace(/\s+UTC$/, 'Z')
-    .replace(/([+-]\d{2})$/, '$1:00');
-  const parsed = Date.parse(normalised);
+  // every engine parses. Normalise the UTC suffix once, then let parseTimestamp
+  // rewrite the separator and the offset's hours-only form, and give up if it
+  // still does not read.
+  const normalised = text.data.replace(/\s+UTC$/, 'Z');
+  const parsed = parseTimestamp(normalised).getTime();
   return Number.isNaN(parsed) ? null : parsed;
 }
 
@@ -280,6 +283,10 @@ export async function collectSystemSearchDocuments(
   const collections = collectionsFor(queryClient);
   const seen = new Set<string>();
   for (const query of queryClient.getQueryCache().getAll()) {
+    if (!isSystemSearchQueryKey(query.queryKey)) {
+      // eslint-disable-next-line no-continue -- unrelated cache entries must not reach the decoder or memo
+      continue;
+    }
     const queryHash = query.queryHash;
     seen.add(queryHash);
     const collected = collectOrReuse(collections, query, queryHash);
@@ -319,7 +326,7 @@ export async function collectSystemSearchDocuments(
       collections.delete(queryHash);
     }
   }
-  const recents = await recentPrDocuments();
+  const recents = await recentPrDocuments(queryClient);
   documents.push(...recents.documents);
   for (const source of recents.observedSources) {
     observedSources.add(source);
@@ -460,20 +467,13 @@ const NOT_ENUMERATED: QueryDocuments = {
   observedSource: null,
 };
 
-/** The keys whose presence narrows a source list to a subset of its scope. */
-const SESSION_NARROWING_KEYS = ['createdOnPlatform', 'gitUrl'] as const;
-const FINDING_NARROWING_KEYS = [
-  'status',
-  'severity',
-  'outcomeFilter',
-  'repoFullName',
-  'overdue',
-] as const;
-
 const sessionScopeInputSchema = z.object({ organizationId: z.string().min(1).nullish() });
+const providerInboxPlatformSchema = z
+  .enum(CODE_REVIEW_PLATFORMS)
+  .refine(platform => platform !== 'github');
 const providerInboxInputSchema = z
   .object({
-    platform: z.enum(['gitlab', 'bitbucket']),
+    platform: providerInboxPlatformSchema,
     organizationId: z.string().optional(),
   })
   .strict();
@@ -525,7 +525,7 @@ function documentsFromQuery(query: Query): QueryDocuments {
       // the whole answer the catalog replaces the device's list with.
       sessionsSettled:
         parsed.data.pages.length > 0 &&
-        !hasNarrowingFilter(queryInput(queryKey), SESSION_NARROWING_KEYS),
+        !hasNarrowingFilter(queryInput(queryKey), AGENT_SESSION_LIST_NARROWING_KEYS),
       observedSource: sessionObservedSource(query),
     };
   }
@@ -631,7 +631,10 @@ function findingsFromQuery(query: Query, scope: string): QueryDocuments {
   // The findings list is filtered by status/severity/outcome by default, so a
   // query with any of those keys enumerates only a subset and must not speak
   // for the whole scope. Only the unfiltered list (the "all" status) does.
-  const filtered = hasNarrowingFilter(findingsFilters(query.queryKey), FINDING_NARROWING_KEYS);
+  const filtered = hasNarrowingFilter(
+    findingsFilters(query.queryKey),
+    SECURITY_FINDING_QUERY_NARROWING_KEYS
+  );
   return {
     documents: parsed.data.pages
       .flatMap(page => decodedRows(page.findings, findingRowSchema))
@@ -674,7 +677,7 @@ function sessionListOrganizationId(queryKey: readonly unknown[]): string | null 
  */
 function sessionObservedSource(query: Query): string | null {
   const input = queryInput(query.queryKey);
-  if (hasNarrowingFilter(input, SESSION_NARROWING_KEYS)) {
+  if (hasNarrowingFilter(input, AGENT_SESSION_LIST_NARROWING_KEYS)) {
     return null;
   }
   const scope = sessionScopeInputSchema.safeParse(input);
@@ -821,15 +824,99 @@ function queryInput(queryKey: readonly unknown[]): QueryInput | null {
   return parsed.success ? parsed.data : null;
 }
 
-function queryKeyPath(queryKey: readonly unknown[]): string | null {
-  const segments = queryKeyPathSchema.safeParse(queryKey[0]);
-  return segments.success ? segments.data.join('.') : null;
+/**
+ * The query families the search index reads. Every other cached query is
+ * ignored before decoding or memoizing, so unrelated cache traffic costs the
+ * collector nothing.
+ */
+const SYSTEM_SEARCH_QUERY_FAMILIES: ReadonlySet<string> = new Set([
+  'cliSessionsV2.list',
+  'activeSessions.list',
+  'githubPrReview.listInbox',
+  'providerReview.listInbox',
+  'securityAgent.listFindings',
+  'organizations.securityAgent.listFindings',
+  'organizations.list',
+]);
+
+/** Whether a query key names one of the families the search index reads. */
+export function isSystemSearchQueryKey(queryKey: readonly unknown[]): boolean {
+  const path = queryKeyPath(queryKey);
+  return path !== null && SYSTEM_SEARCH_QUERY_FAMILIES.has(path);
 }
 
-async function recentPrDocuments(): Promise<{
+function queryKeyPath(queryKey: readonly unknown[]): string | null {
+  const segments = queryKey[0];
+  if (!Array.isArray(segments) || segments.length === 0) {
+    return null;
+  }
+  // oxlint-disable-next-line anti-slop/no-runtime-typeof -- query keys come from the untyped react-query cache, so the family segments are decoded at this boundary
+  if (!segments.every(segment => typeof segment === 'string')) {
+    return null;
+  }
+  return segments.join('.');
+}
+
+/** How long a parsed PR recents snapshot stays usable for a client. */
+export const RECENT_PRS_CACHE_TTL_MS = 5 * 60 * 1000;
+
+/** How many recents documents one cached snapshot may hold. */
+export const RECENT_PRS_CACHE_MAX_DOCUMENTS = 50;
+
+type RecentPrsSnapshot = {
+  documents: SystemSearchDocument[];
+  observedSources: string[];
+  storedAt: number;
+  generation: number;
+  epoch: number;
+};
+
+/**
+ * Per-client snapshot of the parsed PR recents. WeakMap so the snapshot goes
+ * with the QueryClient it describes, and generation/epoch stamped so every
+ * invalidation applies to every client at once.
+ */
+const recentPrsByClient = new WeakMap<QueryClient, RecentPrsSnapshot>();
+let recentPrsGeneration = 0;
+let recentPrsSubscriptionInstalled = false;
+
+function ensureRecentPrsSubscription(): void {
+  if (recentPrsSubscriptionInstalled) {
+    return;
+  }
+  recentPrsSubscriptionInstalled = true;
+  subscribeRecentPrsChanges(() => {
+    recentPrsGeneration += 1;
+  });
+}
+
+/**
+ * Drop every cached PR recents snapshot. Called at an account boundary so the
+ * next collection re-reads the stored recents instead of reusing the previous
+ * account's list.
+ */
+export function clearRecentPrsCollectionCache(): void {
+  recentPrsGeneration += 1;
+}
+
+async function recentPrDocuments(queryClient: QueryClient): Promise<{
   documents: SystemSearchDocument[];
   observedSources: string[];
 }> {
+  ensureRecentPrsSubscription();
+  const snapshot = recentPrsByClient.get(queryClient);
+  if (snapshot !== undefined) {
+    const age = Date.now() - snapshot.storedAt;
+    if (
+      snapshot.generation === recentPrsGeneration &&
+      snapshot.epoch === currentAuthEpoch() &&
+      age >= 0 &&
+      age < RECENT_PRS_CACHE_TTL_MS
+    ) {
+      return { documents: snapshot.documents, observedSources: snapshot.observedSources };
+    }
+    recentPrsByClient.delete(queryClient);
+  }
   // SecureStore can fail (locked device, corrupt entry); `undefined` is that
   // failed read, and the index then simply carries no recents and observes no
   // recents scope, so nothing is removed on the strength of a read that did not
@@ -839,14 +926,31 @@ async function recentPrDocuments(): Promise<{
   // for this — Bitbucket's inbox is organization-only and GitLab's personal one
   // is absent in an organization context — so a recents entry would otherwise
   // never leave the index.
+  const generation = recentPrsGeneration;
+  const epoch = currentAuthEpoch();
   const recents = await getRecentPrsForIndex();
   if (recents === undefined) {
+    // A failed read proves nothing; never cache it and drop any prior snapshot.
+    recentPrsByClient.delete(queryClient);
     return { documents: [], observedSources: [] };
   }
-  return {
-    documents: recents.map(entry => recentPrSearchDocument(entry)),
+  const result = {
+    documents: recents
+      .slice(0, RECENT_PRS_CACHE_MAX_DOCUMENTS)
+      .map(entry => recentPrSearchDocument(entry)),
     observedSources: recentPrSourceScopes(),
   };
+  // A write or auth-epoch bump that landed while the read was in flight makes
+  // this result stale, so it must not populate the cache.
+  if (recentPrsGeneration === generation && isCurrentAuthEpoch(epoch)) {
+    recentPrsByClient.set(queryClient, {
+      ...result,
+      storedAt: Date.now(),
+      generation,
+      epoch,
+    });
+  }
+  return result;
 }
 
 /**

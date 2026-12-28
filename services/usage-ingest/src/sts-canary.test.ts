@@ -13,12 +13,16 @@ import { afterEach, beforeAll, describe, expect, it, vi, type MockInstance } fro
 import {
   handleStsCanaryVerify,
   runStsCanary,
+  STS_CANARY_METADATA_PATH,
+  STS_CANARY_RESOURCE_PATH,
+  stsCanaryResourceMetadata,
   WEB_CALL_TIMEOUT_MS,
   type StsCanaryEnv,
 } from './sts-canary';
+import { USAGE_INGEST_RESOURCE_ORIGINS } from './sts';
 import { serviceClaims, signToken, testSigner, type TestSigner } from './sts-canary.test-fixture';
 
-const STS_URL = 'https://sts.kiloapps.io';
+const STS_URL = 'https://sts.kilo-sts.dev';
 const WEB_URL = 'https://app.kilo.ai/api/internal/sts-canary';
 const VERIFY_URL = 'https://usage-ingest.test/sts-canary/verify';
 
@@ -107,7 +111,9 @@ describe('POST /sts-canary/verify', () => {
 
     const missing = await verifyWith(null);
     expect(missing.status).toBe(401);
-    expect(missing.headers.get('www-authenticate')).toContain('resource_metadata=');
+    expect(missing.headers.get('www-authenticate')).toContain(
+      `resource_metadata="${USAGE_INGEST_RESOURCE_ORIGINS.production}${STS_CANARY_METADATA_PATH}"`
+    );
 
     const logged = warn.mock.calls.map(([line]) => String(line)).join('\n');
     expect(logged).toContain('sts_canary_verify_refused');
@@ -116,17 +122,24 @@ describe('POST /sts-canary/verify', () => {
 
   it('refuses 401 a token of another STS environment', async () => {
     stubFetch();
-    const staging = await verifyWith(await signToken(signer, ingestClaims({ env: 'staging' })));
-    expect(staging.status).toBe(401);
+    const other = await verifyWith(await signToken(signer, ingestClaims({ env: 'development' })));
+    expect(other.status).toBe(401);
   });
 
   it('answers 405 for another method and 503 without STS_URL or a valid STS_ENVIRONMENT', async () => {
     expect((await verifyWith(null, 'GET')).status).toBe(405);
     for (const env of [
       {},
-      { STS_ENVIRONMENT: 'production' },
-      { STS_URL },
-      { STS_URL, STS_ENVIRONMENT: 'prod' },
+      {
+        STS_ENVIRONMENT: 'production',
+      },
+      {
+        STS_URL,
+      },
+      {
+        STS_URL,
+        STS_ENVIRONMENT: 'prod',
+      },
     ]) {
       const unconfigured = await handleStsCanaryVerify(
         new Request(VERIFY_URL, { method: 'POST' }),
@@ -138,14 +151,22 @@ describe('POST /sts-canary/verify', () => {
 
   it('answers 503 when STS_ENVIRONMENT disagrees with the environment of STS_URL', async () => {
     stubFetch();
-    const token = await signToken(signer, ingestClaims({ env: 'staging' }));
+    const token = await signToken(signer, ingestClaims({ env: 'development' }));
     for (const env of [
       // A listed issuer under another environment, even with a token of that environment.
-      { STS_URL, STS_ENVIRONMENT: 'staging' },
-      { STS_URL: 'https://sts-staging.kiloapps.io', STS_ENVIRONMENT: 'production' },
+      {
+        STS_URL,
+        STS_ENVIRONMENT: 'development',
+      },
       // An unlisted non-loopback issuer, whatever the environment.
-      { STS_URL: 'https://sts.example.test', STS_ENVIRONMENT: 'staging' },
-      { STS_URL: 'https://sts.example.test', STS_ENVIRONMENT: 'production' },
+      {
+        STS_URL: 'https://sts.example.test',
+        STS_ENVIRONMENT: 'development',
+      },
+      {
+        STS_URL: 'https://sts.example.test',
+        STS_ENVIRONMENT: 'production',
+      },
     ]) {
       const refused = await handleStsCanaryVerify(
         new Request(VERIFY_URL, { method: 'POST', headers: { authorization: `Bearer ${token}` } }),
@@ -162,11 +183,14 @@ describe('POST /sts-canary/verify', () => {
         ? Response.json(signer.jwks)
         : new Response('unexpected', { status: 599 })
     );
-    for (const environment of ['staging'] as const) {
+    for (const environment of ['development'] as const) {
       const token = await signToken(signer, ingestClaims({ iss: loopback, env: environment }));
       const response = await handleStsCanaryVerify(
         new Request(VERIFY_URL, { method: 'POST', headers: { authorization: `Bearer ${token}` } }),
-        { STS_URL: loopback, STS_ENVIRONMENT: environment }
+        {
+          STS_URL: loopback,
+          STS_ENVIRONMENT: environment,
+        }
       );
       expect(response.status).toBe(204);
     }
@@ -179,9 +203,32 @@ describe('POST /sts-canary/verify', () => {
         method: 'POST',
         headers: { authorization: `Bearer ${productionToken}` },
       }),
-      { STS_URL: loopback, STS_ENVIRONMENT: 'production' }
+      {
+        STS_URL: loopback,
+        STS_ENVIRONMENT: 'production',
+      }
     );
     expect(refused.status).toBe(503);
+  });
+});
+
+describe('GET /.well-known/oauth-protected-resource/sts-canary/verify', () => {
+  it('serves the canary metadata from its own STS settings', async () => {
+    const response = stsCanaryResourceMetadata({ STS_URL, STS_ENVIRONMENT: 'production' });
+    expect(response?.status).toBe(200);
+    expect(response?.headers.get('cache-control')).toBe('public, max-age=300');
+    await expect(response?.json()).resolves.toEqual({
+      resource: `${USAGE_INGEST_RESOURCE_ORIGINS.production}${STS_CANARY_RESOURCE_PATH}`,
+      authorization_servers: [STS_URL],
+      scopes_supported: ['usage-ingest:sts.canary'],
+      bearer_methods_supported: ['header'],
+    });
+  });
+
+  it('is absent while the canary STS settings are missing or disagree', () => {
+    expect(stsCanaryResourceMetadata({})).toBeNull();
+    expect(stsCanaryResourceMetadata({ STS_URL })).toBeNull();
+    expect(stsCanaryResourceMetadata({ STS_URL, STS_ENVIRONMENT: 'development' })).toBeNull();
   });
 });
 
@@ -233,16 +280,55 @@ function events(info: MockInstance, error: MockInstance) {
 }
 
 describe('scheduled STS canary', () => {
-  it('does nothing unless STS_CANARY_ENABLED is exactly true', async () => {
-    const calls = stubFetch();
+  it.each([
+    ['another environment’s origin', 'https://staging-app.kilo.ai/api/internal/sts-canary'],
+    ['an unrelated origin', 'https://elsewhere.test/api/internal/sts-canary'],
+    ['the documented path with a query', `${WEB_URL}?x=1`],
+    ['a loopback route in production', 'http://127.0.0.1:8799/api/internal/sts-canary'],
+  ])('refuses %s before minting', async (_label, url) => {
+    const calls = stubFetch(() => Response.json(PASSING_REPORT));
+    const info = vi.spyOn(console, 'info').mockImplementation(() => {});
+    const error = vi.spyOn(console, 'error').mockImplementation(() => {});
     const sts = binding(issue);
     await runStsCanary(
       CONTROLLER,
-      { STS: sts, STS_CANARY_ENABLED: 'false', WEB_STS_CANARY_URL: WEB_URL },
+      {
+        STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
+        STS: sts,
+        STS_URL,
+        STS_ENVIRONMENT: 'production',
+        WEB_STS_CANARY_URL: url,
+      },
       context()
     );
     expect(sts.mintTokens).not.toHaveBeenCalled();
     expect(calls).toEqual([]);
+    expect(events(info, error)).toEqual([
+      expect.objectContaining({
+        outcome: 'failed',
+        exception_name: 'StsCanaryWebUrlRefused',
+      }),
+    ]);
+  });
+
+  it('accepts an explicit loopback web route outside production', async () => {
+    const loopbackWeb = 'http://127.0.0.1:8799/api/internal/sts-canary';
+    const calls = stubFetch(() => Response.json(PASSING_REPORT));
+    vi.spyOn(console, 'info').mockImplementation(() => {});
+    const sts = binding(issue);
+    await runStsCanary(
+      CONTROLLER,
+      {
+        STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
+        STS: sts,
+        STS_URL: 'http://localhost:8825',
+        STS_ENVIRONMENT: 'development',
+        WEB_STS_CANARY_URL: loopbackWeb,
+      },
+      context()
+    );
+    expect(sts.mintTokens).toHaveBeenCalledOnce();
+    expect(calls.map(call => call.url)).toEqual([loopbackWeb]);
   });
 
   it('mints web:sts.canary, calls the web route and logs one succeeded event with each check', async () => {
@@ -251,17 +337,21 @@ describe('scheduled STS canary', () => {
     const error = vi.spyOn(console, 'error').mockImplementation(() => {});
     const sts = binding(issue);
     const env: StsCanaryEnv = {
+      STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
       STS: sts,
-      STS_CANARY_ENABLED: 'true',
       STS_URL,
+      STS_ENVIRONMENT: 'production',
       WEB_STS_CANARY_URL: WEB_URL,
       USAGE_WRITER_PROTECTION_BYPASS: 'bypass-value',
     };
     await runStsCanary(CONTROLLER, env, context());
 
-    expect(sts.mintTokens).toHaveBeenCalledWith({
-      tokens: [{ audience: 'web', scope: 'web:sts.canary' }],
-    });
+    expect(sts.mintTokens).toHaveBeenCalledWith(
+      {
+        tokens: [{ audience: 'web', scope: 'web:sts.canary' }],
+      },
+      expect.any(String)
+    );
     const [web] = calls;
     expect(web.url).toBe(WEB_URL);
     const headers = new Headers(web.init?.headers);
@@ -294,9 +384,10 @@ describe('scheduled STS canary', () => {
     const info = vi.spyOn(console, 'info').mockImplementation(() => {});
     const error = vi.spyOn(console, 'error').mockImplementation(() => {});
     const env = (sts: MintBinding): StsCanaryEnv => ({
+      STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
       STS: sts,
-      STS_CANARY_ENABLED: 'true',
       STS_URL,
+      STS_ENVIRONMENT: 'production',
       WEB_STS_CANARY_URL: WEB_URL,
     });
 
@@ -379,9 +470,10 @@ describe('scheduled STS canary', () => {
     await runStsCanary(
       CONTROLLER,
       {
+        STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
         STS: binding(issue),
-        STS_CANARY_ENABLED: 'true',
         STS_URL,
+        STS_ENVIRONMENT: 'production',
         WEB_STS_CANARY_URL: WEB_URL,
         USAGE_WRITER_PROTECTION_BYPASS: 'bypass-value',
       },
@@ -408,8 +500,8 @@ describe('scheduled STS canary', () => {
         HTTP_ATTEMPT_TIMEOUT_MS
       ) +
       STS_CANARY_HELD_STORE_TIMEOUT_MS;
-    expect(slowestRunMs).toBe(77_000);
-    expect(WEB_CALL_TIMEOUT_MS).toBe(80_000);
+    expect(slowestRunMs).toBe(79_500);
+    expect(WEB_CALL_TIMEOUT_MS).toBe(82_500);
     expect(WEB_CALL_TIMEOUT_MS).toBeGreaterThan(slowestRunMs);
     expect(WEB_CALL_TIMEOUT_MS).toBeLessThan(STS_CANARY_ROUTE_MAX_DURATION_SECONDS * 1000);
   });

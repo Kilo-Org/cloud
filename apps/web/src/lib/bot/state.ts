@@ -1,17 +1,19 @@
 import { createRedisState } from '@chat-adapter/state-redis';
 import { createMemoryState } from '@chat-adapter/state-memory';
 import type { Logger, StateAdapter } from 'chat';
-import {
-  readServerSecret,
-  serverSecretFromSts,
-  serverSecretReadInstalled,
-} from '@kilocode/web-shared/lib/server-secret';
+import { readServerSecret, serverSecretFromSts } from '@kilocode/web-shared/lib/server-secret';
 
 type RedisState = ReturnType<typeof createRedisState>;
 type RedisClient = ReturnType<RedisState['getClient']>;
 type ChatState = StateAdapter & {
   getClient?: () => RedisClient | Promise<RedisClient | undefined>;
 };
+
+let chatState: StateAdapter | undefined;
+
+export function getBotState(): StateAdapter {
+  return (chatState ??= createChatState());
+}
 
 // The adapter can log a Redis protocol error before its connect promise settles.
 // Never pass on SDK messages or error fields, which can contain an echoed credential.
@@ -49,18 +51,13 @@ function createSafeRedisState(url?: string): RedisState {
 }
 
 export function createChatState(): ChatState {
-  const source = process.env.SECRETS_SOURCE;
-  if (source === undefined || source === 'env') {
-    return process.env.REDIS_URL ? createSafeRedisState() : createMemoryState();
-  }
-
   // Chat holds one state for its lifetime. Do not swap Redis connections between operations
   // such as acquiring and releasing the same lock.
   let state: Promise<ChatState> | undefined;
   async function createState(): Promise<ChatState> {
-    if (!serverSecretReadInstalled()) throw new Error('The server secret read is not installed');
     const url = await readServerSecret('REDIS_URL');
     if (url) return createSafeRedisState(url);
+    // An enrolled name is a runtime secret in this deployment, never a missing local value.
     if (serverSecretFromSts('REDIS_URL')) throw new Error('REDIS_URL is not configured');
     return createMemoryState();
   }

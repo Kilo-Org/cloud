@@ -1,9 +1,49 @@
-import { isCronAuthorizationValid } from '@/lib/cron-auth';
+import { cronAuthorizationRefusal } from '@/lib/cron-auth';
 import { captureException } from '@sentry/nextjs';
-import { readServerSecret } from '@kilocode/web-shared/lib/server-secret';
+import { getRedisClient } from '@kilocode/web-shared/lib/redis';
+import { replicationHealthSlotAlertRedisKey } from '@kilocode/web-shared/lib/redis-keys';
 import { NextResponse } from 'next/server';
 
-import { collectReplicationHealth, isReplicationSlotMonitored } from '@/lib/replication-health';
+import {
+  collectReplicationHealth,
+  isReplicationSlotMonitored,
+  replicaWalMetrics,
+  samplePrimaryWal,
+  samplePrimaryWalCounters,
+  type ReplicationSlot,
+} from '@/lib/replication-health';
+
+// Persistent slot problems re-alert at most once per window; a new slot or a changed
+// risk state uses a new key and alerts immediately. The key expires so it cannot leak.
+const SLOT_ALERT_COOLDOWN_SECONDS = 15 * 60;
+
+function slotRiskState(slot: ReplicationSlot): string {
+  return `${slot.wal_status ?? 'unknown'}:${slot.active ? 'active' : 'inactive'}`;
+}
+
+type SlotCooldownClaim =
+  | { status: 'alert' }
+  | { status: 'suppressed' }
+  | { status: 'unavailable'; error: string };
+
+async function claimSlotAlertCooldown(slot: ReplicationSlot): Promise<SlotCooldownClaim> {
+  try {
+    const redis = await getRedisClient();
+    const result = await redis.set(
+      replicationHealthSlotAlertRedisKey(slot.slot_name, slotRiskState(slot)),
+      '1',
+      { nx: true, ex: SLOT_ALERT_COOLDOWN_SECONDS }
+    );
+    if (result === 'OK') return { status: 'alert' };
+    if (result === null) return { status: 'suppressed' };
+    return { status: 'unavailable', error: `Unexpected Redis SET response: ${String(result)}` };
+  } catch (error) {
+    return {
+      status: 'unavailable',
+      error: error instanceof Error ? error.message : String(error),
+    };
+  }
+}
 
 /**
  * Emits replication health to Axiom (via the Vercel log drain) and alerts Sentry
@@ -20,18 +60,23 @@ import { collectReplicationHealth, isReplicationSlotMonitored } from '@/lib/repl
  * caught by roughly a single sample, so its onset and duration were unmeasurable.
  */
 export async function GET(request: Request) {
-  const cronSecret = await readServerSecret('CRON_SECRET').catch(() => '');
-  const authHeader = request.headers.get('authorization');
-  if (!isCronAuthorizationValid(authHeader, cronSecret)) {
-    return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
-  }
+  const refusal = await cronAuthorizationRefusal(request);
+  if (refusal) return refusal;
 
+  // Bracket only this cron's probes. Other callers use the health result for write backpressure.
+  const before = await samplePrimaryWal('before');
   const report = await collectReplicationHealth();
+  const after = await samplePrimaryWal('after');
 
   // Structured JSON → Vercel log drain → Axiom, one line per series.
   for (const replica of report.replicas) {
     console.log(
-      JSON.stringify({ type: 'db_replication_health', ...replica, timestamp: report.timestamp })
+      JSON.stringify({
+        type: 'db_replication_health',
+        ...replica,
+        ...replicaWalMetrics(replica, before, after),
+        timestamp: report.timestamp,
+      })
     );
   }
   if (report.disabledReplicas.length > 0) {
@@ -43,10 +88,7 @@ export async function GET(request: Request) {
       })
     );
   }
-  // The primary's view of each replica. Only the replica probe can see a replica
-  // that stopped streaming, but only the primary can attribute lag to getting the
-  // WAL there (write/flush) versus applying it (replay), which is what the
-  // per-replica probe cannot distinguish on its own.
+  // Sender timing is supplementary: the primary may mask it for the application's role.
   for (const walSender of report.walSenders) {
     console.log(
       JSON.stringify({
@@ -63,30 +105,71 @@ export async function GET(request: Request) {
   }
 
   const problems: string[] = [];
+  const replicaProblems: string[] = [];
   for (const replica of report.replicas) {
     if (replica.status !== 'ok') {
-      problems.push(
+      const problem =
         `replica ${replica.name}: ${replica.status}` +
-          (replica.replay_delay_seconds !== null
-            ? ` (${Math.round(replica.replay_delay_seconds)}s behind)`
-            : replica.error
-              ? ` (${replica.error})`
-              : '')
-      );
+        (replica.replay_delay_seconds !== null
+          ? ` (${Math.round(replica.replay_delay_seconds)}s behind)`
+          : replica.error
+            ? ` (${replica.error})`
+            : '');
+      problems.push(problem);
+      replicaProblems.push(problem);
     }
   }
+  const slotProblems: Array<{ slot: ReplicationSlot; problem: string }> = [];
   for (const slot of report.slots) {
     if (slot.at_risk && isReplicationSlotMonitored(slot.slot_name)) {
-      problems.push(`slot ${slot.slot_name}: wal_status=${slot.wal_status}, active=${slot.active}`);
+      const problem = `slot ${slot.slot_name}: wal_status=${slot.wal_status}, active=${slot.active}`;
+      problems.push(problem);
+      slotProblems.push({ slot, problem });
     }
   }
   // Each report error names its own source: a primary query, the replica inventory, or the
   // POSTGRES_REPLICAS_DISABLED list. Not all of them are primary failures, so add no prefix.
   problems.push(...report.errors);
 
-  if (problems.length > 0) {
-    console.error(JSON.stringify({ type: 'db_replication_health_alert', problems }));
-    captureException(new Error(`Replication health degraded: ${problems.join('; ')}`));
+  const slotAlertProblems: string[] = [];
+  const cooldownFailures: Array<{ slot: string; error: string }> = [];
+  for (const { slot, problem } of slotProblems) {
+    const claim = await claimSlotAlertCooldown(slot);
+    if (claim.status !== 'suppressed') slotAlertProblems.push(problem);
+    if (claim.status === 'unavailable') {
+      cooldownFailures.push({ slot: slot.slot_name, error: claim.error });
+    }
+  }
+
+  if (cooldownFailures.length > 0) {
+    console.error(
+      JSON.stringify({
+        type: 'db_replication_alert_cooldown_unavailable',
+        failures: cooldownFailures,
+        timestamp: report.timestamp,
+      })
+    );
+  }
+
+  const alertProblems = [...replicaProblems, ...slotAlertProblems, ...report.errors];
+  if (alertProblems.length > 0) {
+    console.error(JSON.stringify({ type: 'db_replication_health_alert', problems: alertProblems }));
+    captureException(new Error(`Replication health degraded: ${alertProblems.join('; ')}`));
+  }
+
+  // One cluster-wide series, joined to the replica events by the report timestamp.
+  const primary = after ?? before;
+  if (primary) {
+    const counters = await samplePrimaryWalCounters(primary.server_version_num);
+    if (counters) {
+      console.log(
+        JSON.stringify({
+          type: 'db_replication_wal_counters',
+          ...counters,
+          timestamp: report.timestamp,
+        })
+      );
+    }
   }
 
   return NextResponse.json({

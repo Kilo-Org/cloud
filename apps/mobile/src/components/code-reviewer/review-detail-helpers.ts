@@ -1,7 +1,13 @@
 // Pure helpers for the review-detail screen. Kept dependency-free so they can be
 // unit-tested without mounting the screen or importing React Native / tRPC.
 
-import { isInFlightReviewStatus } from '@kilocode/app-shared/code-review';
+import {
+  classifyCodeReviewCancellation,
+  CODE_REVIEW_DISPATCH_SERVICE_UNAVAILABLE_MESSAGE,
+  type CodeReviewCancellationCause,
+  isCodeReviewActionRequiredReason,
+  isInFlightReviewStatus,
+} from '@kilocode/app-shared/code-review';
 import { i18n } from '@/i18n';
 import { ACTION_REQUIRED_KEYS } from '@/components/code-reviewer/action-required-keys';
 
@@ -50,21 +56,10 @@ export function reviewFailureCopy(
   errorMessage: string | null,
   terminalReason?: string | null
 ): ReviewConclusionCopy {
-  if (
-    terminalReason === 'github_installation_required' ||
-    terminalReason === 'github_ip_allow_list' ||
-    terminalReason === 'gitlab_project_access_required' ||
-    terminalReason === 'byok_invalid_key' ||
-    terminalReason === 'selected_model_unavailable' ||
-    terminalReason === 'repeated_repository_clone_timeout'
-  ) {
+  if (isCodeReviewActionRequiredReason(terminalReason)) {
     return { message: t(ACTION_REQUIRED_KEYS[terminalReason].description), namesRecovery: true };
   }
-  if (
-    errorMessage ===
-    'Dispatch failed: could not reach the code review service. ' +
-      'It may be offline — retry the review once it is running.'
-  ) {
+  if (errorMessage === CODE_REVIEW_DISPATCH_SERVICE_UNAVAILABLE_MESSAGE) {
     return { message: t('codeReviewer.reviewDetail.serviceUnavailable'), namesRecovery: true };
   }
   return { message: t('codeReviewer.reviewDetail.reviewFailed'), namesRecovery: false };
@@ -91,39 +86,11 @@ export function severityLabelKey(severity: string): string {
     : 'common.unknown';
 }
 
-// The cancellation paths store a short internal diagnostic in `error_message`.
-// Both the SQL in apps/web/src/lib/code-reviews/db/code-reviews.ts and the
-// worker client's cancel reasons keep writing those phrases, so the screen maps
-// them to a sentence that explains the outcome instead of echoing the phrase.
-const INTEGRATION_DISCONNECTED_MESSAGE = 'Platform integration disconnected';
-
-// Two of the mapped causes end with their own instruction, so the map carries
-// whether each one names the reader's next step beside its catalog key.
-const CANCELLATION_REASONS = new Map<string, { messageKey: string; namesRecovery: boolean }>([
-  // A Map, not an object literal: the key is the raw `error_message` column, so
-  // an inherited member such as `constructor` would resolve truthy and defeat
-  // the lookup. terminal-reason-copy.ts uses the same shape for the same reason.
-  [
-    'Bitbucket Code Reviewer disabled',
-    {
-      messageKey: 'codeReviewer.reviewDetail.cancelReasonBitbucketReviewerDisabled',
-      namesRecovery: true,
-    },
-  ],
-  [
-    'Bitbucket pull request state superseded this review',
-    {
-      messageKey: 'codeReviewer.reviewDetail.cancelReasonBitbucketPullRequestChanged',
-      namesRecovery: false,
-    },
-  ],
-]);
-
 /**
  * Localized explanation for a review that ended cancelled or interrupted, or
- * null when the row carries no stored message to explain. Every message gets
- * copy: the causes the row can tell apart say so, and the rest fall back to a
- * sentence that names the outcome without inventing a cause.
+ * null when the row carries no stored message to explain. Classification lives
+ * in `@kilocode/app-shared/code-review`, so web and mobile cannot drift on which
+ * persisted diagnostic maps to which cause.
  *
  * `namesRecovery` tells the caller whether that sentence already states its next
  * step. Only the two causes the row can act on end with their own instruction —
@@ -139,38 +106,58 @@ export function reviewCancellationCopy(
     platformLabel: string;
   }
 ): ReviewConclusionCopy | null {
-  if (args.status !== 'cancelled' && args.status !== 'interrupted') {
+  const cause: CodeReviewCancellationCause | null = classifyCodeReviewCancellation(args);
+  if (cause === null) {
     return null;
   }
-  if (!args.errorMessage) {
-    return null;
+
+  switch (cause) {
+    case 'integration_disconnected': {
+      return {
+        message: t('codeReviewer.reviewDetail.cancelReasonIntegrationDisconnected', {
+          platform: args.platformLabel,
+        }),
+        namesRecovery: true,
+      };
+    }
+    case 'bitbucket_reviewer_disabled': {
+      return {
+        message: t('codeReviewer.reviewDetail.cancelReasonBitbucketReviewerDisabled'),
+        namesRecovery: true,
+      };
+    }
+    case 'bitbucket_pull_request_changed': {
+      return {
+        message: t('codeReviewer.reviewDetail.cancelReasonBitbucketPullRequestChanged'),
+        namesRecovery: false,
+      };
+    }
+    case 'superseded': {
+      return {
+        message: t('codeReviewer.reviewDetail.cancelReasonSuperseded'),
+        namesRecovery: false,
+      };
+    }
+    case 'pull_request_closed':
+    case 'pull_request_no_longer_open':
+    case 'pull_request_merged':
+    case 'cancelled': {
+      return {
+        message: t('codeReviewer.reviewDetail.cancelReasonCancelled'),
+        namesRecovery: false,
+      };
+    }
+    case 'interrupted': {
+      return {
+        message: t('codeReviewer.reviewDetail.cancelReasonInterrupted'),
+        namesRecovery: false,
+      };
+    }
+    default: {
+      const exhaustive: never = cause;
+      return exhaustive;
+    }
   }
-  if (args.errorMessage === INTEGRATION_DISCONNECTED_MESSAGE) {
-    return {
-      message: t('codeReviewer.reviewDetail.cancelReasonIntegrationDisconnected', {
-        platform: args.platformLabel,
-      }),
-      namesRecovery: true,
-    };
-  }
-  const reason = CANCELLATION_REASONS.get(args.errorMessage);
-  if (reason) {
-    return { message: t(reason.messageKey), namesRecovery: reason.namesRecovery };
-  }
-  if (args.terminalReason === 'superseded' || args.errorMessage.startsWith('Superseded by ')) {
-    return { message: t('codeReviewer.reviewDetail.cancelReasonSuperseded'), namesRecovery: false };
-  }
-  // The status callback persists a cloud-agent interrupt as `cancelled` with
-  // reason `interrupted`, so the reason decides the outcome sentence.
-  const interrupted = args.status === 'interrupted' || args.terminalReason === 'interrupted';
-  return {
-    message: t(
-      interrupted
-        ? 'codeReviewer.reviewDetail.cancelReasonInterrupted'
-        : 'codeReviewer.reviewDetail.cancelReasonCancelled'
-    ),
-    namesRecovery: false,
-  };
 }
 
 export function gateThresholdLabel(threshold: string): string {

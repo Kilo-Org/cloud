@@ -1,6 +1,6 @@
 'use client';
 
-import { useState } from 'react';
+import { useSyncExternalStore } from 'react';
 import Image from 'next/image';
 import { ChevronDown } from 'lucide-react';
 import { Button } from '@/components/ui/button';
@@ -11,16 +11,16 @@ import {
   DropdownMenuTrigger,
 } from '@/components/ui/dropdown-menu';
 import { EDITOR_OPTIONS, DEFAULT_EDITOR, type EditorOption } from '@/lib/editorOptions';
-import { EDITOR_SOURCE_COOKIE_NAME } from '@/lib/editorSource.client';
+import {
+  getEditorSourceSnapshot,
+  subscribeEditorSource,
+  writeEditorSourceCookie,
+} from '@/lib/editorSource.client';
 import { buildOpenInEditorUrl } from './open-in-editor-url';
 
 const validEditorOptions = EDITOR_OPTIONS.filter(
   editor => editor.visibilityOnInstallPage !== 'hide' || editor.source === 'idea'
 );
-
-const setCookie = (name: string, value: string) => {
-  document.cookie = `${name}=${value}; path=/; max-age=31536000`;
-};
 
 type Props = {
   sessionId: string;
@@ -29,15 +29,20 @@ type Props = {
 };
 
 export function OpenInEditorButton({ sessionId, defaultEditor, pathOverride }: Props) {
-  const [preferredEditor, setPreferredEditor] = useState<EditorOption>(
-    defaultEditor ?? DEFAULT_EDITOR
+  const cookieSource = useSyncExternalStore(
+    subscribeEditorSource,
+    getEditorSourceSnapshot,
+    () => null
   );
+  const preferredEditor =
+    EDITOR_OPTIONS.find(editor => editor.source === cookieSource) ??
+    defaultEditor ??
+    DEFAULT_EDITOR;
 
   const buildUrl = (editor: EditorOption) => buildOpenInEditorUrl(editor, sessionId, pathOverride);
 
   const handleEditorClick = (editor: EditorOption) => {
-    setCookie(EDITOR_SOURCE_COOKIE_NAME, editor.source);
-    setPreferredEditor(editor);
+    writeEditorSourceCookie(editor.source);
   };
 
   return (

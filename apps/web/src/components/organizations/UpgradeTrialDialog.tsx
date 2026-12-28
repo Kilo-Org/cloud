@@ -8,7 +8,13 @@ import type {
   BillingCycle,
   OrganizationPlan,
 } from '@kilocode/web-shared/lib/organizations/organization-types';
-import { seatPrice } from '@kilocode/web-shared/lib/organizations/constants';
+import {
+  MAX_ORGANIZATION_SEATS,
+  MIN_ORGANIZATION_SEATS,
+  annualDiscountPercent,
+  clampOrganizationSeatCount,
+  seatPrice,
+} from '@kilocode/web-shared/lib/organizations/constants';
 import { ENTERPRISE_FEATURES, TEAMS_FEATURES } from './subscription/plan-features';
 import {
   useOrganizationSubscriptionLink,
@@ -16,6 +22,7 @@ import {
   useResubscribeDefaults,
 } from '@/app/api/organizations/hooks';
 import { usePostHog } from 'posthog-js/react';
+import { toast } from 'sonner';
 
 type UpgradeTrialDialogProps = {
   open: boolean;
@@ -65,11 +72,16 @@ export function UpgradeTrialDialog({
     if (resubscribeDefaults && seatUsage) {
       seededFromDefaults.current = true;
       setBillingCycle(resubscribeDefaults.billingCycle);
+      // Keep the seed unclamped: legacy enterprise subscriptions can have more
+      // than the self-serve maximum seats, and resubscribing must not silently
+      // lower their paid quantity.
       setSeatCount(Math.max(resubscribeDefaults.defaultSeatCount, seatUsage.usedSeats));
     }
   }, [resubscribeDefaults, seatUsage]);
-  // Default to current seat usage (excludes billing managers) clamped to 1-100
-  const defaultSeatCount = Math.max(1, Math.min(100, seatUsage?.usedSeats ?? 1));
+  // Default to current seat usage (excludes billing managers) clamped to the shared bounds.
+  const defaultSeatCount = clampOrganizationSeatCount(
+    seatUsage?.usedSeats ?? MIN_ORGANIZATION_SEATS
+  );
   const effectiveSeatCount = seatCount ?? defaultSeatCount;
   const subscriptionLink = useOrganizationSubscriptionLink();
   const hog = usePostHog();
@@ -98,16 +110,23 @@ export function UpgradeTrialDialog({
         billingCycle,
       });
 
-      if (result.url) {
-        window.location.href = result.url;
+      if (!result.url) {
+        throw new Error('Failed to create subscription link: missing checkout URL');
       }
+      window.location.href = result.url;
     } catch (error) {
       console.error('Failed to create subscription link:', error);
+      toast.error(
+        error instanceof Error && error.message
+          ? error.message
+          : 'Failed to create subscription link'
+      );
       setIsPurchasing(false);
     }
   };
 
   const planName = selectedPlan === 'teams' ? 'Teams' : 'Enterprise';
+  const annualSavingsPercent = annualDiscountPercent(selectedPlan);
 
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
@@ -149,15 +168,17 @@ export function UpgradeTrialDialog({
                 Annual
               </button>
             </div>
-            <span
-              className={`rounded-full border border-green-400/30 bg-green-400/10 px-2.5 py-0.5 text-xs font-semibold text-green-400 transition-[opacity,text-decoration-color] ${
-                billingCycle === 'annual'
-                  ? 'opacity-100'
-                  : 'opacity-30 line-through decoration-current'
-              }`}
-            >
-              Save 17%
-            </span>
+            {annualSavingsPercent > 0 && (
+              <span
+                className={`rounded-full border border-green-400/30 bg-green-400/10 px-2.5 py-0.5 text-xs font-semibold text-green-400 transition-[opacity,text-decoration-color] ${
+                  billingCycle === 'annual'
+                    ? 'opacity-100'
+                    : 'opacity-30 line-through decoration-current'
+                }`}
+              >
+                Save {annualSavingsPercent}%
+              </span>
+            )}
           </div>
 
           {/* Plan Cards */}
@@ -191,8 +212,10 @@ export function UpgradeTrialDialog({
             <div className="flex items-center gap-2">
               <button
                 type="button"
-                onClick={() => userSetSeatCount(Math.max(1, effectiveSeatCount - 1))}
-                disabled={effectiveSeatCount <= 1}
+                onClick={() =>
+                  userSetSeatCount(Math.max(MIN_ORGANIZATION_SEATS, effectiveSeatCount - 1))
+                }
+                disabled={effectiveSeatCount <= MIN_ORGANIZATION_SEATS}
                 className="flex h-8 w-8 items-center justify-center rounded-md border border-gray-600 text-gray-300 hover:bg-gray-700 disabled:opacity-30"
               >
                 −
@@ -200,19 +223,21 @@ export function UpgradeTrialDialog({
               <input
                 id="seat-count"
                 type="number"
-                min={1}
-                max={100}
+                min={MIN_ORGANIZATION_SEATS}
+                max={MAX_ORGANIZATION_SEATS}
                 value={effectiveSeatCount}
                 onChange={e => {
                   const val = parseInt(e.target.value, 10);
-                  if (!isNaN(val)) userSetSeatCount(Math.max(1, Math.min(100, val)));
+                  if (!isNaN(val)) userSetSeatCount(clampOrganizationSeatCount(val));
                 }}
                 className="h-8 w-16 rounded-md border border-gray-600 bg-gray-800 text-center text-sm text-white [appearance:textfield] [&::-webkit-inner-spin-button]:appearance-none [&::-webkit-outer-spin-button]:appearance-none"
               />
               <button
                 type="button"
-                onClick={() => userSetSeatCount(Math.min(100, effectiveSeatCount + 1))}
-                disabled={effectiveSeatCount >= 100}
+                onClick={() =>
+                  userSetSeatCount(Math.min(MAX_ORGANIZATION_SEATS, effectiveSeatCount + 1))
+                }
+                disabled={effectiveSeatCount >= MAX_ORGANIZATION_SEATS}
                 className="flex h-8 w-8 items-center justify-center rounded-md border border-gray-600 text-gray-300 hover:bg-gray-700 disabled:opacity-30"
               >
                 +
@@ -242,8 +267,8 @@ export function UpgradeTrialDialog({
           {/* Credit Options */}
           <div className="rounded-lg border border-gray-700 bg-gray-800/50 p-4">
             <h3 className="mb-3 text-center text-sm font-semibold text-white">
-              Credits are not included with seat subscriptions. Choose the credit setup that fits
-              your team.
+              Credits are not included with seat subscriptions. After purchasing seats, choose the
+              credit setup that fits your team.
             </h3>
             <div className="grid grid-cols-1 gap-3 md:grid-cols-3">
               {/* Kilo Pass */}

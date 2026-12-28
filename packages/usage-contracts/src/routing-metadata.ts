@@ -1,3 +1,11 @@
+import type {
+  ClassifierSubtaskType,
+  ClassifierTaskType,
+  ContextComplexity,
+  ExecutionMode,
+  ReasoningComplexity,
+  RiskLevel,
+} from '@kilocode/auto-routing-contracts';
 import { z } from 'zod';
 
 // Persisted codes: append values; never renumber or reuse a retired code.
@@ -8,7 +16,7 @@ export const TASK_TYPE_CODES = {
   planning_design: 4,
   investigation: 5,
   agentic_execution: 6,
-} as const;
+} as const satisfies Record<ClassifierTaskType, number>;
 
 export const SUBTASK_TYPE_CODES = {
   feature_development: 1,
@@ -29,20 +37,42 @@ export const SUBTASK_TYPE_CODES = {
   tool_usage: 16,
   terminal_operations: 17,
   multi_step_execution: 18,
-} as const;
+} as const satisfies Record<ClassifierSubtaskType, number>;
 
-export const CONTEXT_COMPLEXITY_CODES = { small: 1, medium: 2, large: 3 } as const;
+export type TaskTypeLabel = keyof typeof TASK_TYPE_CODES;
+export type SubtaskTypeLabel = keyof typeof SUBTASK_TYPE_CODES;
 
-export const REASONING_COMPLEXITY_CODES = { low: 1, medium: 2, high: 3 } as const;
+/** The labels of a code map in code order, typed for `z.enum`. */
+function codeLabels<Label extends string>(codes: Readonly<Record<Label, number>>): Label[] {
+  return Object.entries<number>(codes)
+    .sort(([, a], [, b]) => a - b)
+    .map(([label]) => label as Label);
+}
 
-export const RISK_LEVEL_CODES = { low: 1, medium: 2, high: 3 } as const;
+export const TASK_TYPE_LABELS: readonly TaskTypeLabel[] = codeLabels(TASK_TYPE_CODES);
+export const SUBTASK_TYPE_LABELS: readonly SubtaskTypeLabel[] = codeLabels(SUBTASK_TYPE_CODES);
+
+export const CONTEXT_COMPLEXITY_CODES = { small: 1, medium: 2, large: 3 } as const satisfies Record<
+  ContextComplexity,
+  number
+>;
+
+export const REASONING_COMPLEXITY_CODES = { low: 1, medium: 2, high: 3 } as const satisfies Record<
+  ReasoningComplexity,
+  number
+>;
+
+export const RISK_LEVEL_CODES = { low: 1, medium: 2, high: 3 } as const satisfies Record<
+  RiskLevel,
+  number
+>;
 
 export const EXECUTION_MODE_CODES = {
   answer_only: 1,
   code_change: 2,
   command_execution: 3,
   multi_step_project: 4,
-} as const;
+} as const satisfies Record<ExecutionMode, number>;
 
 export const ROUTING_OUTCOME_CODES = { auto: 1, fallback: 2, unavailable: 3 } as const;
 
@@ -61,6 +91,7 @@ export const ROUTING_MODE_OVERRIDE_CODES = {
 export const ROUTING_CANDIDATES_MAX_LENGTH = 10;
 export const ROUTING_CANDIDATE_MODEL_MAX_LENGTH = 512;
 export const ROUTING_CANDIDATE_VARIANT_MAX_LENGTH = 128;
+export const ROUTING_CANDIDATE_COUNT_MAX = 2147483647;
 
 const reportModel = z
   .string()
@@ -73,20 +104,23 @@ const reportVariant = z
   .max(ROUTING_CANDIDATE_VARIANT_MAX_LENGTH)
   .refine(value => value.isWellFormed() && !value.includes('\0'));
 
+const candidateCostUsd = z.number().nonnegative().refine(Number.isFinite, 'Expected a finite cost');
+
 export const RoutingCandidateSchema = z.object({
   model: reportModel,
   variant: reportVariant.nullable().default(null),
   accuracy: z.number().min(0).max(1),
-  avgCostUsd: z.number().nonnegative(),
-  estimatedRequestCostUsd: z.number().nonnegative().nullable().default(null),
+  avgCostUsd: candidateCostUsd,
+  estimatedRequestCostUsd: candidateCostUsd.nullable().default(null),
 });
 export type RoutingCandidate = z.infer<typeof RoutingCandidateSchema>;
 
-// Reject an untrustworthy optional list as unknown, never by discarding the usage record.
-export const RoutingCandidatesSchema = z
+export const RoutingCandidateListSchema = z
   .array(RoutingCandidateSchema)
-  .max(ROUTING_CANDIDATES_MAX_LENGTH)
-  .nullable()
+  .max(ROUTING_CANDIDATES_MAX_LENGTH);
+
+// Reject an untrustworthy optional list as unknown, never by discarding the usage record.
+export const RoutingCandidatesSchema = RoutingCandidateListSchema.nullable()
   .default(null)
   .catch(null);
 
@@ -120,7 +154,7 @@ export const RoutingUsageMetadataSchema = z.object({
     .number()
     .int()
     .min(0)
-    .max(2147483647)
+    .max(ROUTING_CANDIDATE_COUNT_MAX)
     .nullable()
     .default(null)
     .catch(null),
@@ -178,3 +212,10 @@ export const RoutingUsageMetadataSchema = z.object({
 });
 
 export type RoutingUsageMetadata = z.infer<typeof RoutingUsageMetadataSchema>;
+
+export const AnswerRoutingUsageSchema = RoutingUsageMetadataSchema.omit({
+  parent_session_id: true,
+});
+export type AnswerRoutingUsage = z.infer<typeof AnswerRoutingUsageSchema>;
+export const DecisionRoutingUsageSchema = AnswerRoutingUsageSchema.omit({ routing_outcome: true });
+export type DecisionRoutingUsage = z.infer<typeof DecisionRoutingUsageSchema>;

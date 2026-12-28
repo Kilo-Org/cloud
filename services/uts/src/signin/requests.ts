@@ -1,5 +1,7 @@
 import type { z } from 'zod';
+import { readBoundedJsonResult } from '../request-body';
 import { jsonResponse } from '../responses';
+import { base64url, sha256 } from '../token/credentials';
 
 /**
  * The JSON calls of the sign-in pages. Each is a `fetch` from a page on the issuer origin, so it
@@ -22,6 +24,42 @@ export function isSameOriginPost(request: Request): boolean {
   );
 }
 
+export async function authorizationFormBinding(
+  sessionId: string,
+  request: Request
+): Promise<string> {
+  return base64url(await sha256(JSON.stringify([sessionId, request.url])));
+}
+
+/**
+ * The IdP-initiated confirmation card's binding: the named connection, the request URL, the
+ * browser session the card was rendered for (`'anonymous'` without one), and the organization and
+ * verified domains the card showed. A POST verifies it against the same state it reads now, so a
+ * browser that signed into another issuer account in another tab, and a connection whose
+ * organization or domains changed, both fail the check instead of starting an unshown flow.
+ */
+export async function idpConfirmationBinding(
+  view: {
+    connectionId: string;
+    sessionId: string;
+    organizationId: string;
+    domains: readonly string[];
+  },
+  request: Request
+): Promise<string> {
+  return base64url(
+    await sha256(
+      JSON.stringify([
+        view.connectionId,
+        view.sessionId,
+        view.organizationId,
+        view.domains,
+        request.url,
+      ])
+    )
+  );
+}
+
 /** The JSON body of a sign-in page call, or the error response; see `isSameOriginPost`. */
 export async function readSameOriginJson<Schema extends z.ZodType>(
   request: Request,
@@ -34,21 +72,10 @@ export async function readSameOriginJson<Schema extends z.ZodType>(
   if (!isSameOriginPost(request)) {
     return jsonResponse({ error: 'forbidden_origin' }, 403);
   }
-  const contentType = request.headers.get('Content-Type') ?? '';
-  if (contentType.split(';')[0].trim().toLowerCase() !== 'application/json') {
-    return jsonResponse({ error: 'invalid_request' }, 415);
-  }
-  if (Number(request.headers.get('Content-Length') ?? '0') > maxBytes) {
-    return jsonResponse({ error: 'invalid_request' }, 413);
-  }
-  const text = await request.text();
-  if (text.length > maxBytes) return jsonResponse({ error: 'invalid_request' }, 413);
-  let value: unknown;
-  try {
-    value = JSON.parse(text);
-  } catch {
-    return jsonResponse({ error: 'invalid_request' }, 400);
-  }
-  const parsed = schema.safeParse(value);
+  const body = await readBoundedJsonResult(request, maxBytes, { requireJsonContentType: true });
+  if (body.status === 'wrong_type') return jsonResponse({ error: 'invalid_request' }, 415);
+  if (body.status === 'too_large') return jsonResponse({ error: 'invalid_request' }, 413);
+  if (body.status !== 'ok') return jsonResponse({ error: 'invalid_request' }, 400);
+  const parsed = schema.safeParse(body.value);
   return parsed.success ? parsed.data : jsonResponse({ error: 'invalid_request' }, 400);
 }

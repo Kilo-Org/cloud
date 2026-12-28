@@ -1,4 +1,5 @@
 import 'server-only';
+import { KILO_API_UTS_SCOPES } from '@kilocode/uts-contracts';
 import {
   cli_sessions_v2,
   todo_item_sessions,
@@ -28,7 +29,17 @@ import {
 import * as z from 'zod';
 import { db, type DrizzleTransaction } from '@kilocode/web-shared/lib/drizzle';
 import { baseProcedure, createTRPCRouter } from '@kilocode/web-shared/lib/trpc/init';
-import { ensureOrganizationAccess } from '@kilocode/web-shared/routers/organizations/utils';
+import {
+  assertSignedOrganizationScope,
+  ensureOrganizationAccess,
+} from '@kilocode/web-shared/routers/organizations/utils';
+import {
+  TODO_LIST_EMOJI_MAX_LENGTH,
+  TODO_LIST_NAME_MAX_LENGTH,
+  TODO_NOTES_MAX_LENGTH,
+  TODO_TITLE_MAX_LENGTH,
+} from '@kilocode/app-shared/utils';
+import { getPostgresErrorCode } from '@/lib/db-errors';
 import { sameGitProject } from '@/lib/todos/git-url-project';
 import { positionBetween } from '@/lib/todos/position';
 
@@ -49,6 +60,7 @@ type TodoList = {
   createdAt: string;
   updatedAt: string;
   openCount: number;
+  totalCount: number;
 };
 
 type TodoLinkedSession = {
@@ -78,19 +90,19 @@ const idSchema = z.uuid().transform(id => id.toLowerCase());
 const organizationIdSchema = idSchema.nullable().optional();
 const neighbourIdSchema = idSchema.nullable().optional();
 const sessionIdSchema = z.string().min(1).max(200);
-const nameSchema = z.string().trim().min(1).max(100);
+const nameSchema = z.string().trim().min(1).max(TODO_LIST_NAME_MAX_LENGTH);
 const emojiSchema = z
   .string()
   .trim()
-  .max(16)
+  .max(TODO_LIST_EMOJI_MAX_LENGTH)
   .nullable()
   .transform(emoji => emoji || null);
 const repositorySchema = z.string().trim().min(1).max(500).nullable();
 const sessionDefaultSchema = z.string().trim().min(1).max(200).nullable();
-const titleSchema = z.string().trim().min(1).max(500);
+const titleSchema = z.string().trim().min(1).max(TODO_TITLE_MAX_LENGTH);
 const notesSchema = z
   .string()
-  .max(10000)
+  .max(TODO_NOTES_MAX_LENGTH)
   .nullable()
   .transform(notes => (notes?.trim() ? notes : null));
 const originSchema = z.enum([TodoItemSessionOrigin.Started, TodoItemSessionOrigin.Linked]);
@@ -113,18 +125,38 @@ async function resolveOrganizationScope(
   ctx: ProcedureContext,
   organizationId: string | null | undefined
 ): Promise<string | null> {
+  assertSignedOrganizationScope(ctx, organizationId ?? undefined);
   if (organizationId === undefined || organizationId === null) return null;
   await ensureOrganizationAccess(ctx, organizationId);
   return organizationId;
 }
 
+/**
+ * A by-id read or write answers to its list's stored tenant: an organization
+ * list needs live membership (and a matching signed tenant), and a personal
+ * list is refused to an organization-bound credential. The shared row
+ * loaders below enforce it, so every procedure that reaches a list or item
+ * by id is covered without repeating the check.
+ */
+async function assertTodoListTenant(
+  ctx: ProcedureContext,
+  organizationId: string | null
+): Promise<void> {
+  assertSignedOrganizationScope(ctx, organizationId ?? undefined);
+  if (organizationId) {
+    await ensureOrganizationAccess(ctx, organizationId);
+  }
+}
+
+/** The tenant predicate a list write binds to the tenant it authorized. */
+function listTenantCondition(organizationId: string | null): SQL {
+  return organizationId === null
+    ? isNull(todo_lists.organization_id)
+    : eq(todo_lists.organization_id, organizationId);
+}
+
 function listScopeCondition(userId: string, organizationId: string | null): SQL | undefined {
-  return and(
-    eq(todo_lists.kilo_user_id, userId),
-    organizationId === null
-      ? isNull(todo_lists.organization_id)
-      : eq(todo_lists.organization_id, organizationId)
-  );
+  return and(eq(todo_lists.kilo_user_id, userId), listTenantCondition(organizationId));
 }
 
 // Serializes every ordering write for one user so concurrent creates and moves
@@ -133,6 +165,98 @@ async function lockPositions(tx: DrizzleTransaction, userId: string): Promise<vo
   await tx.execute(
     sql`SELECT pg_advisory_xact_lock(hashtext('todo_positions'), hashtext(${userId}))`
   );
+}
+
+type OrderedMoveRow = { id: string; parent: string | null; position: string };
+
+type OrderedMoveParams = {
+  tx: DrizzleTransaction;
+  userId: string;
+  authorized: { id: string; parent: string | null };
+  beforeId: string | null | undefined;
+  afterId: string | null | undefined;
+  notFoundMessage: string;
+  parentCondition: (parent: string | null) => SQL;
+};
+
+type ListMoveParams = OrderedMoveParams & {
+  table: typeof todo_lists;
+  parentColumn: typeof todo_lists.organization_id;
+};
+
+type ItemMoveParams = OrderedMoveParams & {
+  table: typeof todo_items;
+  parentColumn: typeof todo_items.list_id;
+};
+
+async function moveOrderedRow(params: ListMoveParams): Promise<TodoListRow | null>;
+async function moveOrderedRow(params: ItemMoveParams): Promise<TodoItemRow | null>;
+async function moveOrderedRow(
+  params: ListMoveParams | ItemMoveParams
+): Promise<TodoListRow | TodoItemRow | null> {
+  const { tx, userId, authorized, beforeId, afterId, notFoundMessage, parentCondition } = params;
+  // Both tables expose the same id, owner, parent, and position columns; query
+  // through one concrete table shape and let the overloads narrow the result.
+  const table = params.table as typeof todo_lists;
+  const parentColumn = params.parentColumn as typeof todo_lists.organization_id;
+  await lockPositions(tx, userId);
+  const ids = [authorized.id];
+  if (beforeId != null) ids.push(beforeId);
+  if (afterId != null) ids.push(afterId);
+  const rows = await tx
+    .select({
+      id: table.id,
+      parent: parentColumn,
+      position: table.position,
+    })
+    .from(table)
+    .where(and(eq(table.kilo_user_id, userId), inArray(table.id, ids)));
+  const byId = new Map<string, OrderedMoveRow>(
+    rows.map(row => [row.id, { id: row.id, parent: row.parent, position: row.position }])
+  );
+  const moved = byId.get(authorized.id);
+  if (!moved || moved.parent !== authorized.parent) {
+    throw notFound(notFoundMessage);
+  }
+  const neighbourPosition = (id: string | null | undefined): string | null => {
+    if (id == null) return null;
+    if (id === moved.id) throw notFound(notFoundMessage);
+    const neighbour = byId.get(id);
+    if (!neighbour || neighbour.parent !== moved.parent) {
+      throw notFound(notFoundMessage);
+    }
+    return neighbour.position;
+  };
+  const siblings = and(
+    eq(table.kilo_user_id, userId),
+    parentCondition(moved.parent),
+    ne(table.id, moved.id)
+  );
+  const position = await positionForMove(
+    neighbourPosition(beforeId),
+    neighbourPosition(afterId),
+    async (direction, key) => {
+      const [row] = await tx
+        .select({
+          position: direction === 'next' ? min(table.position) : max(table.position),
+        })
+        .from(table)
+        .where(
+          and(siblings, direction === 'next' ? gt(table.position, key) : lt(table.position, key))
+        );
+      return row?.position ?? null;
+    }
+  );
+  if (position === null) return null;
+  const [row] = await tx
+    .update(table)
+    .set({ position })
+    .where(
+      and(eq(table.id, moved.id), eq(table.kilo_user_id, userId), parentCondition(moved.parent))
+    )
+    .returning();
+  if (!row) throw notFound(notFoundMessage);
+  return row;
 }
 
 /**
@@ -161,7 +285,7 @@ async function positionForMove(
   return null;
 }
 
-function serializeList(row: TodoListRow, openCount: number): TodoList {
+function serializeList(row: TodoListRow, openCount: number, totalCount: number): TodoList {
   return {
     id: row.id,
     organizationId: row.organization_id,
@@ -176,44 +300,36 @@ function serializeList(row: TodoListRow, openCount: number): TodoList {
     createdAt: toIso(row.created_at),
     updatedAt: toIso(row.updated_at),
     openCount,
+    totalCount,
   };
 }
 
 async function selectLists(executor: Executor, where: SQL | undefined): Promise<TodoList[]> {
   // A left join, not a correlated subquery: Drizzle writes an interpolated
   // column unqualified, so inside a subquery `todo_lists.id` would resolve to
-  // the subquery's own `todo_items.id`.
+  // the subquery's own `todo_items.id`. The join includes finished items so
+  // one pass counts both totals and open items.
   const rows = await executor
-    .select({ list: todo_lists, openCount: count(todo_items.id) })
+    .select({
+      list: todo_lists,
+      openCount: sql<number>`count(${todo_items.id}) filter (where ${todo_items.done_at} is null)`,
+      totalCount: count(todo_items.id),
+    })
     .from(todo_lists)
     .leftJoin(
       todo_items,
       and(
         eq(todo_items.list_id, todo_lists.id),
-        eq(todo_items.kilo_user_id, todo_lists.kilo_user_id),
-        isNull(todo_items.done_at)
+        eq(todo_items.kilo_user_id, todo_lists.kilo_user_id)
       )
     )
     .where(where)
     .groupBy(todo_lists.id)
     .orderBy(asc(todo_lists.position), asc(todo_lists.id));
-  return rows.map(row => serializeList(row.list, Number(row.openCount)));
+  return rows.map(row => serializeList(row.list, Number(row.openCount), Number(row.totalCount)));
 }
 
-async function getList(executor: Executor, userId: string, id: string): Promise<TodoList> {
-  const [list] = await selectLists(
-    executor,
-    and(eq(todo_lists.kilo_user_id, userId), eq(todo_lists.id, id))
-  );
-  if (!list) throw notFound('List not found');
-  return list;
-}
-
-async function requireListRow(
-  executor: Executor,
-  userId: string,
-  id: string
-): Promise<TodoListRow> {
+async function loadListRow(executor: Executor, userId: string, id: string): Promise<TodoListRow> {
   const [row] = await executor
     .select()
     .from(todo_lists)
@@ -222,22 +338,59 @@ async function requireListRow(
   return row;
 }
 
-async function requireItemRow(
+async function requireListRow(
+  executor: Executor,
+  ctx: ProcedureContext,
+  id: string
+): Promise<TodoListRow> {
+  const row = await loadListRow(executor, ctx.user.id, id);
+  await assertTodoListTenant(ctx, row.organization_id);
+  return row;
+}
+
+async function requireItemWithList(
+  executor: Executor,
+  ctx: ProcedureContext,
+  id: string
+): Promise<{ item: TodoItemRow; list: TodoListRow }> {
+  const [row] = await executor
+    .select({ item: todo_items, list: todo_lists })
+    .from(todo_items)
+    .innerJoin(
+      todo_lists,
+      and(
+        eq(todo_lists.id, todo_items.list_id),
+        eq(todo_lists.kilo_user_id, todo_items.kilo_user_id)
+      )
+    )
+    .where(and(eq(todo_items.kilo_user_id, ctx.user.id), eq(todo_items.id, id)));
+  if (!row) throw notFound('To-do not found');
+  await assertTodoListTenant(ctx, row.list.organization_id);
+  return row;
+}
+
+async function countListItems(
   executor: Executor,
   userId: string,
-  id: string
-): Promise<TodoItemRow> {
+  listId: string
+): Promise<{ openCount: number; totalCount: number }> {
   const [row] = await executor
-    .select()
+    .select({
+      openCount: sql<number>`count(${todo_items.id}) filter (where ${todo_items.done_at} is null)`,
+      totalCount: count(todo_items.id),
+    })
     .from(todo_items)
-    .where(and(eq(todo_items.kilo_user_id, userId), eq(todo_items.id, id)));
-  if (!row) throw notFound('To-do not found');
-  return row;
+    .where(and(eq(todo_items.kilo_user_id, userId), eq(todo_items.list_id, listId)));
+  return {
+    openCount: Number(row?.openCount ?? 0),
+    totalCount: Number(row?.totalCount ?? 0),
+  };
 }
 
 async function loadLinkedSessions(
   executor: Executor,
   userId: string,
+  organizationId: string | null,
   itemIds: string[]
 ): Promise<Map<string, TodoLinkedSession[]>> {
   const sessionsByItem = new Map<string, TodoLinkedSession[]>();
@@ -259,7 +412,10 @@ async function loadLinkedSessions(
       cli_sessions_v2,
       and(
         eq(cli_sessions_v2.session_id, todo_item_sessions.session_id),
-        eq(cli_sessions_v2.kilo_user_id, todo_item_sessions.kilo_user_id)
+        eq(cli_sessions_v2.kilo_user_id, todo_item_sessions.kilo_user_id),
+        organizationId === null
+          ? isNull(cli_sessions_v2.organization_id)
+          : eq(cli_sessions_v2.organization_id, organizationId)
       )
     )
     .where(
@@ -290,17 +446,8 @@ async function loadLinkedSessions(
   return sessionsByItem;
 }
 
-async function serializeItems(
-  executor: Executor,
-  userId: string,
-  rows: TodoItemRow[]
-): Promise<TodoItem[]> {
-  const sessionsByItem = await loadLinkedSessions(
-    executor,
-    userId,
-    rows.map(row => row.id)
-  );
-  return rows.map(row => ({
+function serializeItem(row: TodoItemRow, sessions: TodoLinkedSession[]): TodoItem {
+  return {
     id: row.id,
     listId: row.list_id,
     title: row.title,
@@ -309,16 +456,23 @@ async function serializeItems(
     position: row.position,
     createdAt: toIso(row.created_at),
     updatedAt: toIso(row.updated_at),
-    sessions: sessionsByItem.get(row.id) ?? [],
-  }));
+    sessions,
+  };
 }
 
-async function getItem(executor: Executor, userId: string, id: string): Promise<TodoItem> {
-  const [item] = await serializeItems(executor, userId, [
-    await requireItemRow(executor, userId, id),
-  ]);
-  if (!item) throw notFound('To-do not found');
-  return item;
+async function serializeItems(
+  executor: Executor,
+  userId: string,
+  organizationId: string | null,
+  rows: TodoItemRow[]
+): Promise<TodoItem[]> {
+  const sessionsByItem = await loadLinkedSessions(
+    executor,
+    userId,
+    organizationId,
+    rows.map(row => row.id)
+  );
+  return rows.map(row => serializeItem(row, sessionsByItem.get(row.id) ?? []));
 }
 
 async function selectOpenItemsWithList(
@@ -353,6 +507,7 @@ async function selectOpenItemsWithList(
   const items = await serializeItems(
     db,
     userId,
+    organizationId,
     rows.map(row => row.item)
   );
   return rows.flatMap((row, index) => {
@@ -361,8 +516,50 @@ async function selectOpenItemsWithList(
   });
 }
 
+const CANDIDATES_LIMIT = 100;
+
+async function selectOpenItemCandidates(
+  userId: string,
+  organizationId: string | null,
+  listIds: string[],
+  limit: number
+): Promise<Array<{ id: string; listId: string; title: string; listName: string }>> {
+  if (listIds.length === 0 || limit <= 0) return [];
+  return db
+    .select({
+      id: todo_items.id,
+      listId: todo_items.list_id,
+      title: todo_items.title,
+      listName: todo_lists.name,
+    })
+    .from(todo_items)
+    .innerJoin(
+      todo_lists,
+      and(
+        eq(todo_lists.id, todo_items.list_id),
+        eq(todo_lists.kilo_user_id, todo_items.kilo_user_id)
+      )
+    )
+    .where(
+      and(
+        listScopeCondition(userId, organizationId),
+        isNull(todo_lists.archived_at),
+        isNull(todo_items.done_at),
+        inArray(todo_lists.id, listIds)
+      )
+    )
+    .orderBy(
+      asc(todo_lists.position),
+      asc(todo_lists.id),
+      asc(todo_items.position),
+      asc(todo_items.id)
+    )
+    .limit(limit);
+}
+
 const listsRouter = createTRPCRouter({
   list: baseProcedure
+    .meta({ uts: KILO_API_UTS_SCOPES.todosRead })
     .input(
       z.object({
         organizationId: organizationIdSchema,
@@ -381,6 +578,7 @@ const listsRouter = createTRPCRouter({
     }),
 
   create: baseProcedure
+    .meta({ uts: KILO_API_UTS_SCOPES.todosWrite })
     .input(
       z.object({
         organizationId: organizationIdSchema,
@@ -417,11 +615,12 @@ const listsRouter = createTRPCRouter({
         if (!row) {
           throw new TRPCError({ code: 'INTERNAL_SERVER_ERROR', message: 'List creation failed' });
         }
-        return serializeList(row, 0);
+        return serializeList(row, 0, 0);
       });
     }),
 
   update: baseProcedure
+    .meta({ uts: KILO_API_UTS_SCOPES.todosWrite })
     .input(
       z
         .object({
@@ -449,6 +648,7 @@ const listsRouter = createTRPCRouter({
         )
     )
     .mutation(async ({ ctx, input }) => {
+      const existing = await requireListRow(db, ctx, input.id);
       const [row] = await db
         .update(todo_lists)
         .set({
@@ -465,80 +665,87 @@ const listsRouter = createTRPCRouter({
                 ? sql`coalesce(${todo_lists.archived_at}, now())`
                 : null,
         })
-        .where(and(eq(todo_lists.kilo_user_id, ctx.user.id), eq(todo_lists.id, input.id)))
-        .returning({ id: todo_lists.id });
+        .where(
+          and(
+            eq(todo_lists.kilo_user_id, ctx.user.id),
+            eq(todo_lists.id, input.id),
+            listTenantCondition(existing.organization_id)
+          )
+        )
+        .returning();
       if (!row) throw notFound('List not found');
-      return getList(db, ctx.user.id, row.id);
+      const counts = await countListItems(db, ctx.user.id, row.id);
+      return serializeList(row, counts.openCount, counts.totalCount);
     }),
 
-  move: baseProcedure.input(moveInputSchema).mutation(async ({ ctx, input }) =>
-    db.transaction(async tx => {
-      await lockPositions(tx, ctx.user.id);
-      const moved = await requireListRow(tx, ctx.user.id, input.id);
-      const siblings = and(
-        listScopeCondition(ctx.user.id, moved.organization_id),
-        ne(todo_lists.id, moved.id)
-      );
-      const neighbourPosition = async (id: string | null | undefined) => {
-        if (!id) return null;
-        const neighbour = await requireListRow(tx, ctx.user.id, id);
-        if (neighbour.organization_id !== moved.organization_id || neighbour.id === moved.id) {
-          throw notFound('List not found');
-        }
-        return neighbour.position;
-      };
-      const position = await positionForMove(
-        await neighbourPosition(input.beforeId),
-        await neighbourPosition(input.afterId),
-        async (direction, key) => {
-          const [row] = await tx
-            .select({
-              position: direction === 'next' ? min(todo_lists.position) : max(todo_lists.position),
-            })
-            .from(todo_lists)
-            .where(
-              and(
-                siblings,
-                direction === 'next' ? gt(todo_lists.position, key) : lt(todo_lists.position, key)
-              )
-            );
-          return row?.position ?? null;
-        }
-      );
-      if (position !== null) {
-        await tx.update(todo_lists).set({ position }).where(eq(todo_lists.id, moved.id));
+  move: baseProcedure
+    .meta({ uts: KILO_API_UTS_SCOPES.todosWrite })
+    .input(moveInputSchema)
+    .mutation(async ({ ctx, input }) => {
+      const authorized = await requireListRow(db, ctx, input.id);
+      if (input.beforeId == null && input.afterId == null) {
+        const counts = await countListItems(db, ctx.user.id, authorized.id);
+        return serializeList(authorized, counts.openCount, counts.totalCount);
       }
-      return getList(tx, ctx.user.id, moved.id);
-    })
-  ),
+      const updated = await db.transaction(tx =>
+        moveOrderedRow({
+          tx,
+          userId: ctx.user.id,
+          table: todo_lists,
+          parentColumn: todo_lists.organization_id,
+          authorized: { id: authorized.id, parent: authorized.organization_id },
+          beforeId: input.beforeId,
+          afterId: input.afterId,
+          notFoundMessage: 'List not found',
+          parentCondition: listTenantCondition,
+        })
+      );
+      const row = updated ?? authorized;
+      const counts = await countListItems(db, ctx.user.id, row.id);
+      return serializeList(row, counts.openCount, counts.totalCount);
+    }),
 
-  delete: baseProcedure.input(z.object({ id: idSchema })).mutation(async ({ ctx, input }) => {
-    const [row] = await db
-      .delete(todo_lists)
-      .where(and(eq(todo_lists.kilo_user_id, ctx.user.id), eq(todo_lists.id, input.id)))
-      .returning({ id: todo_lists.id });
-    if (!row) throw notFound('List not found');
-    return { id: row.id };
-  }),
+  delete: baseProcedure
+    .meta({ uts: KILO_API_UTS_SCOPES.todosWrite })
+    .input(z.object({ id: idSchema }))
+    .mutation(async ({ ctx, input }) => {
+      const existing = await requireListRow(db, ctx, input.id);
+      const [row] = await db
+        .delete(todo_lists)
+        .where(
+          and(
+            eq(todo_lists.kilo_user_id, ctx.user.id),
+            eq(todo_lists.id, input.id),
+            listTenantCondition(existing.organization_id)
+          )
+        )
+        .returning({ id: todo_lists.id });
+      if (!row) throw notFound('List not found');
+      return { id: row.id };
+    }),
 });
 
 const itemsRouter = createTRPCRouter({
-  list: baseProcedure.input(z.object({ listId: idSchema })).query(async ({ ctx, input }) => {
-    await requireListRow(db, ctx.user.id, input.listId);
-    const rows = await db
-      .select()
-      .from(todo_items)
-      .where(and(eq(todo_items.kilo_user_id, ctx.user.id), eq(todo_items.list_id, input.listId)))
-      .orderBy(
-        sql`${todo_items.done_at} IS NOT NULL`,
-        desc(todo_items.done_at),
-        asc(todo_items.position),
-        asc(todo_items.id)
-      );
-    return serializeItems(db, ctx.user.id, rows);
-  }),
+  list: baseProcedure
+    .meta({ uts: KILO_API_UTS_SCOPES.todosRead })
+    .input(z.object({ listId: idSchema }))
+    .query(async ({ ctx, input }) => {
+      const list = await requireListRow(db, ctx, input.listId);
+      const rows = await db
+        .select()
+        .from(todo_items)
+        .where(and(eq(todo_items.kilo_user_id, ctx.user.id), eq(todo_items.list_id, input.listId)))
+        .orderBy(
+          sql`${todo_items.done_at} IS NOT NULL`,
+          desc(todo_items.done_at),
+          asc(todo_items.position),
+          asc(todo_items.id)
+        );
+      return serializeItems(db, ctx.user.id, list.organization_id, rows);
+    }),
 
   upNext: baseProcedure
+    .meta({ uts: KILO_API_UTS_SCOPES.todosRead })
     .input(
       z.object({
         organizationId: organizationIdSchema,
@@ -555,43 +762,64 @@ const itemsRouter = createTRPCRouter({
       }));
     }),
 
-  get: baseProcedure.input(z.object({ id: idSchema })).query(async ({ ctx, input }) => {
-    const item = await getItem(db, ctx.user.id, input.id);
-    return { ...item, list: await getList(db, ctx.user.id, item.listId) };
-  }),
+  get: baseProcedure
+    .meta({ uts: KILO_API_UTS_SCOPES.todosRead })
+    .input(z.object({ id: idSchema }))
+    .query(async ({ ctx, input }) => {
+      const { item, list } = await requireItemWithList(db, ctx, input.id);
+      const [sessions, counts] = await Promise.all([
+        loadLinkedSessions(db, ctx.user.id, list.organization_id, [item.id]),
+        countListItems(db, ctx.user.id, list.id),
+      ]);
+      return {
+        ...serializeItem(item, sessions.get(item.id) ?? []),
+        list: serializeList(list, counts.openCount, counts.totalCount),
+      };
+    }),
 
   create: baseProcedure
+    .meta({ uts: KILO_API_UTS_SCOPES.todosWrite })
     .input(z.object({ listId: idSchema, title: titleSchema, notes: notesSchema.optional() }))
-    .mutation(async ({ ctx, input }) =>
-      db.transaction(async tx => {
+    .mutation(async ({ ctx, input }) => {
+      await requireListRow(db, ctx, input.listId);
+      const row = await db.transaction(async tx => {
         await lockPositions(tx, ctx.user.id);
-        await requireListRow(tx, ctx.user.id, input.listId);
         const [first] = await tx
           .select({ position: min(todo_items.position) })
           .from(todo_items)
           .where(
             and(eq(todo_items.kilo_user_id, ctx.user.id), eq(todo_items.list_id, input.listId))
           );
-        const [row] = await tx
-          .insert(todo_items)
-          .values({
-            list_id: input.listId,
-            kilo_user_id: ctx.user.id,
-            title: input.title,
-            notes: input.notes ?? null,
-            position: positionBetween(null, first?.position ?? null),
-          })
-          .returning();
-        if (!row) {
-          throw new TRPCError({ code: 'INTERNAL_SERVER_ERROR', message: 'To-do creation failed' });
+        try {
+          const [inserted] = await tx
+            .insert(todo_items)
+            .values({
+              list_id: input.listId,
+              kilo_user_id: ctx.user.id,
+              title: input.title,
+              notes: input.notes ?? null,
+              position: positionBetween(null, first?.position ?? null),
+            })
+            .returning();
+          if (!inserted) {
+            throw new TRPCError({
+              code: 'INTERNAL_SERVER_ERROR',
+              message: 'To-do creation failed',
+            });
+          }
+          return inserted;
+        } catch (error) {
+          if (getPostgresErrorCode(error) === '23503') {
+            throw notFound('List not found');
+          }
+          throw error;
         }
-        const [item] = await serializeItems(tx, ctx.user.id, [row]);
-        if (!item) throw notFound('To-do not found');
-        return item;
-      })
-    ),
+      });
+      return serializeItem(row, []);
+    }),
 
   update: baseProcedure
+    .meta({ uts: KILO_API_UTS_SCOPES.todosWrite })
     .input(
       z
         .object({
@@ -607,6 +835,7 @@ const itemsRouter = createTRPCRouter({
         )
     )
     .mutation(async ({ ctx, input }) => {
+      const { item: existing, list } = await requireItemWithList(db, ctx, input.id);
       const [row] = await db
         .update(todo_items)
         .set({
@@ -619,99 +848,108 @@ const itemsRouter = createTRPCRouter({
                 ? sql`coalesce(${todo_items.done_at}, now())`
                 : null,
         })
-        .where(and(eq(todo_items.kilo_user_id, ctx.user.id), eq(todo_items.id, input.id)))
-        .returning({ id: todo_items.id });
+        .where(
+          and(
+            eq(todo_items.kilo_user_id, ctx.user.id),
+            eq(todo_items.id, input.id),
+            eq(todo_items.list_id, existing.list_id)
+          )
+        )
+        .returning();
       if (!row) throw notFound('To-do not found');
-      return getItem(db, ctx.user.id, row.id);
+      const sessions = await loadLinkedSessions(db, ctx.user.id, list.organization_id, [row.id]);
+      return serializeItem(row, sessions.get(row.id) ?? []);
     }),
 
-  move: baseProcedure.input(moveInputSchema).mutation(async ({ ctx, input }) =>
-    db.transaction(async tx => {
-      await lockPositions(tx, ctx.user.id);
-      const moved = await requireItemRow(tx, ctx.user.id, input.id);
-      const siblings = and(
-        eq(todo_items.kilo_user_id, ctx.user.id),
-        eq(todo_items.list_id, moved.list_id),
-        ne(todo_items.id, moved.id)
-      );
-      const neighbourPosition = async (id: string | null | undefined) => {
-        if (!id) return null;
-        const neighbour = await requireItemRow(tx, ctx.user.id, id);
-        if (neighbour.list_id !== moved.list_id || neighbour.id === moved.id) {
-          throw notFound('To-do not found');
-        }
-        return neighbour.position;
-      };
-      const position = await positionForMove(
-        await neighbourPosition(input.beforeId),
-        await neighbourPosition(input.afterId),
-        async (direction, key) => {
-          const [row] = await tx
-            .select({
-              position: direction === 'next' ? min(todo_items.position) : max(todo_items.position),
-            })
-            .from(todo_items)
-            .where(
-              and(
-                siblings,
-                direction === 'next' ? gt(todo_items.position, key) : lt(todo_items.position, key)
-              )
-            );
-          return row?.position ?? null;
-        }
-      );
-      if (position !== null) {
-        await tx.update(todo_items).set({ position }).where(eq(todo_items.id, moved.id));
+  move: baseProcedure
+    .meta({ uts: KILO_API_UTS_SCOPES.todosWrite })
+    .input(moveInputSchema)
+    .mutation(async ({ ctx, input }) => {
+      const { item: authorized, list } = await requireItemWithList(db, ctx, input.id);
+      if (input.beforeId == null && input.afterId == null) {
+        const sessions = await loadLinkedSessions(db, ctx.user.id, list.organization_id, [
+          authorized.id,
+        ]);
+        return serializeItem(authorized, sessions.get(authorized.id) ?? []);
       }
-      return getItem(tx, ctx.user.id, moved.id);
-    })
-  ),
+      const updated = await db.transaction(tx =>
+        moveOrderedRow({
+          tx,
+          userId: ctx.user.id,
+          table: todo_items,
+          parentColumn: todo_items.list_id,
+          authorized: { id: authorized.id, parent: authorized.list_id },
+          beforeId: input.beforeId,
+          afterId: input.afterId,
+          notFoundMessage: 'To-do not found',
+          parentCondition: parent => eq(todo_items.list_id, parent as string),
+        })
+      );
+      const row = updated ?? authorized;
+      const sessions = await loadLinkedSessions(db, ctx.user.id, list.organization_id, [row.id]);
+      return serializeItem(row, sessions.get(row.id) ?? []);
+    }),
 
-  delete: baseProcedure.input(z.object({ id: idSchema })).mutation(async ({ ctx, input }) => {
-    const [row] = await db
-      .delete(todo_items)
-      .where(and(eq(todo_items.kilo_user_id, ctx.user.id), eq(todo_items.id, input.id)))
-      .returning({ id: todo_items.id });
-    if (!row) throw notFound('To-do not found');
-    return { id: row.id };
-  }),
+  delete: baseProcedure
+    .meta({ uts: KILO_API_UTS_SCOPES.todosWrite })
+    .input(z.object({ id: idSchema }))
+    .mutation(async ({ ctx, input }) => {
+      const { item: existing } = await requireItemWithList(db, ctx, input.id);
+      const [row] = await db
+        .delete(todo_items)
+        .where(
+          and(
+            eq(todo_items.kilo_user_id, ctx.user.id),
+            eq(todo_items.id, input.id),
+            eq(todo_items.list_id, existing.list_id)
+          )
+        )
+        .returning({ id: todo_items.id });
+      if (!row) throw notFound('To-do not found');
+      return { id: row.id };
+    }),
 
   linkSession: baseProcedure
+    .meta({ uts: KILO_API_UTS_SCOPES.todosWrite })
     .input(z.object({ id: idSchema, sessionId: sessionIdSchema, origin: originSchema }))
-    .mutation(async ({ ctx, input }) =>
-      db.transaction(async tx => {
-        const item = await requireItemRow(tx, ctx.user.id, input.id);
-        const [session] = await tx
-          .select({ sessionId: cli_sessions_v2.session_id })
-          .from(cli_sessions_v2)
-          .where(
-            and(
-              eq(cli_sessions_v2.kilo_user_id, ctx.user.id),
-              eq(cli_sessions_v2.session_id, input.sessionId)
-            )
-          );
-        if (!session) throw notFound('Session not found');
-        await tx
-          .insert(todo_item_sessions)
-          .values({
-            todo_item_id: item.id,
-            session_id: session.sessionId,
-            kilo_user_id: ctx.user.id,
-            origin: input.origin,
-          })
-          .onConflictDoUpdate({
-            target: [todo_item_sessions.session_id, todo_item_sessions.kilo_user_id],
-            set: { todo_item_id: item.id, origin: input.origin, linked_at: sql`now()` },
-            setWhere: ne(todo_item_sessions.todo_item_id, item.id),
-          });
-        return getItem(tx, ctx.user.id, item.id);
-      })
-    ),
+    .mutation(async ({ ctx, input }) => {
+      const { item, list } = await requireItemWithList(db, ctx, input.id);
+      const [session] = await db
+        .select({
+          sessionId: cli_sessions_v2.session_id,
+          organizationId: cli_sessions_v2.organization_id,
+        })
+        .from(cli_sessions_v2)
+        .where(
+          and(
+            eq(cli_sessions_v2.kilo_user_id, ctx.user.id),
+            eq(cli_sessions_v2.session_id, input.sessionId)
+          )
+        );
+      if (!session || session.organizationId !== list.organization_id)
+        throw notFound('Session not found');
+      await db
+        .insert(todo_item_sessions)
+        .values({
+          todo_item_id: item.id,
+          session_id: session.sessionId,
+          kilo_user_id: ctx.user.id,
+          origin: input.origin,
+        })
+        .onConflictDoUpdate({
+          target: [todo_item_sessions.session_id, todo_item_sessions.kilo_user_id],
+          set: { todo_item_id: item.id, origin: input.origin, linked_at: sql`now()` },
+          setWhere: ne(todo_item_sessions.todo_item_id, item.id),
+        });
+      const sessions = await loadLinkedSessions(db, ctx.user.id, list.organization_id, [item.id]);
+      return serializeItem(item, sessions.get(item.id) ?? []);
+    }),
 
   unlinkSession: baseProcedure
+    .meta({ uts: KILO_API_UTS_SCOPES.todosWrite })
     .input(z.object({ id: idSchema, sessionId: sessionIdSchema }))
     .mutation(async ({ ctx, input }) => {
-      const item = await requireItemRow(db, ctx.user.id, input.id);
+      const { item, list } = await requireItemWithList(db, ctx, input.id);
       await db
         .delete(todo_item_sessions)
         .where(
@@ -721,10 +959,12 @@ const itemsRouter = createTRPCRouter({
             eq(todo_item_sessions.todo_item_id, item.id)
           )
         );
-      return getItem(db, ctx.user.id, item.id);
+      const sessions = await loadLinkedSessions(db, ctx.user.id, list.organization_id, [item.id]);
+      return serializeItem(item, sessions.get(item.id) ?? []);
     }),
 
   forSession: baseProcedure
+    .meta({ uts: KILO_API_UTS_SCOPES.todosRead })
     .input(z.object({ sessionId: sessionIdSchema }))
     .query(async ({ ctx, input }) => {
       const [row] = await db
@@ -733,6 +973,7 @@ const itemsRouter = createTRPCRouter({
           title: todo_items.title,
           listId: todo_lists.id,
           listName: todo_lists.name,
+          organizationId: todo_lists.organization_id,
         })
         .from(todo_item_sessions)
         .innerJoin(
@@ -749,16 +990,28 @@ const itemsRouter = createTRPCRouter({
             eq(todo_lists.kilo_user_id, todo_items.kilo_user_id)
           )
         )
+        .innerJoin(
+          cli_sessions_v2,
+          and(
+            eq(cli_sessions_v2.session_id, todo_item_sessions.session_id),
+            eq(cli_sessions_v2.kilo_user_id, todo_item_sessions.kilo_user_id),
+            sql`${cli_sessions_v2.organization_id} IS NOT DISTINCT FROM ${todo_lists.organization_id}`
+          )
+        )
         .where(
           and(
             eq(todo_item_sessions.kilo_user_id, ctx.user.id),
             eq(todo_item_sessions.session_id, input.sessionId)
           )
         );
-      return row ?? null;
+      if (row) await assertTodoListTenant(ctx, row.organizationId);
+      return row
+        ? { id: row.id, title: row.title, listId: row.listId, listName: row.listName }
+        : null;
     }),
 
   candidatesForSession: baseProcedure
+    .meta({ uts: KILO_API_UTS_SCOPES.todosRead })
     .input(z.object({ sessionId: sessionIdSchema }))
     .query(async ({ ctx, input }) => {
       const [session] = await db
@@ -774,20 +1027,46 @@ const itemsRouter = createTRPCRouter({
           )
         );
       if (!session) throw notFound('Session not found');
-      // The session's own organization decides the scope; the caller cannot pick another.
+      assertSignedOrganizationScope(ctx, session.organizationId ?? undefined);
+      if (session.organizationId) {
+        try {
+          await ensureOrganizationAccess(ctx, session.organizationId);
+        } catch (error) {
+          if (error instanceof TRPCError && error.code === 'UNAUTHORIZED') return [];
+          throw error;
+        }
+      }
       const organizationId = session.organizationId;
-      const rows = await selectOpenItemsWithList(ctx.user.id, organizationId);
-      const candidates = rows.map(({ item, list }) => ({
-        ...item,
-        listName: list.name,
-        sameRepo:
+      const lists = await db
+        .select({ id: todo_lists.id, gitUrl: todo_lists.git_url })
+        .from(todo_lists)
+        .where(and(listScopeCondition(ctx.user.id, organizationId), isNull(todo_lists.archived_at)))
+        .orderBy(asc(todo_lists.position), asc(todo_lists.id));
+      const sameRepoListIds: string[] = [];
+      const otherListIds: string[] = [];
+      for (const list of lists) {
+        const sameRepo =
           session.gitUrl !== null &&
-          list.git_url !== null &&
-          sameGitProject(session.gitUrl, list.git_url),
-      }));
+          list.gitUrl !== null &&
+          sameGitProject(session.gitUrl, list.gitUrl);
+        if (sameRepo) sameRepoListIds.push(list.id);
+        else otherListIds.push(list.id);
+      }
+      const sameRepoRows = await selectOpenItemCandidates(
+        ctx.user.id,
+        organizationId,
+        sameRepoListIds,
+        CANDIDATES_LIMIT
+      );
+      const otherRows = await selectOpenItemCandidates(
+        ctx.user.id,
+        organizationId,
+        otherListIds,
+        CANDIDATES_LIMIT - sameRepoRows.length
+      );
       return [
-        ...candidates.filter(candidate => candidate.sameRepo),
-        ...candidates.filter(candidate => !candidate.sameRepo),
+        ...sameRepoRows.map(row => ({ ...row, sameRepo: true })),
+        ...otherRows.map(row => ({ ...row, sameRepo: false })),
       ];
     }),
 });

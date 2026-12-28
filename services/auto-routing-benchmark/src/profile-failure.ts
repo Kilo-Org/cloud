@@ -8,8 +8,15 @@ import {
 import { sql, type SQL } from 'drizzle-orm';
 import { stripVTControlCharacters } from 'node:util';
 import { benchmarkProfiles, type BenchmarkProfileRowStatus } from './db-schema';
+import { PROVIDER_UNAVAILABLE_DIAGNOSTIC, THROTTLE_DIAGNOSTIC } from './kilo-events';
+
+/** Stored marker for a Gateway configuration stop; not a wire failure class. */
+export const GATEWAY_MISCONFIGURED_FAILURE_CLASS = 'server_misconfigured' as const;
 
 export type ProfileFailure = { failureClass: BenchmarkProfileFailureClass; reason: string };
+export type BenchmarkLaneFailureClass =
+  | BenchmarkProfileFailureClass
+  | typeof GATEWAY_MISCONFIGURED_FAILURE_CLASS;
 
 type FailureTier = 'terminal' | 'model' | 'infrastructure';
 
@@ -57,6 +64,36 @@ const RETRY_BACKOFF_MAX_HOURS = 24;
 export function parseFailureClass(value: string | null): BenchmarkProfileFailureClass {
   const parsed = BenchmarkProfileFailureClassSchema.safeParse(value);
   return parsed.success ? parsed.data : 'unknown';
+}
+
+/** Stored profile status of a permanent failure. */
+export const PERMANENT_PROFILE_FAILURE_STATUS: BenchmarkProfileRowStatus = 'unavailable';
+
+/** Whether a stored profile row carries a permanent failure verdict. */
+export function isPermanentProfileFailure(row: { status: string | null }): boolean {
+  return row.status === PERMANENT_PROFILE_FAILURE_STATUS;
+}
+
+/** SQL predicate: the `alias` profile row is permanently failed. */
+export function permanentProfileFailureSql(alias: string): string {
+  return `${alias}.status = '${PERMANENT_PROFILE_FAILURE_STATUS}'`;
+}
+
+/**
+ * Canonical pair-level permanent-failure predicate. A permanent verdict belongs to
+ * `(router, model, variant, engine_identity)` at every repetition count of that engine, so
+ * repetition columns are never part of the match. Scope values are SQL expressions over
+ * the profile row or its join partner.
+ */
+export function permanentProfileFailureMatchSql(
+  alias: string,
+  scope: { router: string; model: string; variant: string; engineIdentity: string }
+): string {
+  return `${alias}.router = ${scope.router}
+    AND ${alias}.model = ${scope.model}
+    AND ${alias}.variant = ${scope.variant}
+    AND ${alias}.engine_identity = ${scope.engineIdentity}
+    AND ${permanentProfileFailureSql(alias)}`;
 }
 
 /** The class that says most about the model: a dead lane caused by the model outranks an outage. */
@@ -137,6 +174,37 @@ export function profileFailureAssignments(
   };
 }
 
+/**
+ * Column assignments for a Gateway configuration stop. The stored class stays the
+ * internal marker while the wire parser maps it to `unknown`; reason truncation,
+ * timestamps, status, counters and the one-hour retry window derive from
+ * {@link profileFailureAssignments}. Without a streak the existing counters and
+ * `first_failed_at` are left untouched (a zero-progress stop is not an attempt).
+ */
+export function gatewayMisconfiguredProfileFailureAssignments(
+  failure: ProfileFailure,
+  nowIso: string,
+  streak?: number | SQL
+) {
+  const canonical = profileFailureAssignments(
+    { failureClass: 'unknown', reason: failure.reason },
+    nowIso,
+    streak ?? 0
+  );
+  const shared = {
+    failure_class: GATEWAY_MISCONFIGURED_FAILURE_CLASS,
+    failure_reason: canonical.failure_reason,
+    updated_at: canonical.updated_at,
+    completed_at: canonical.completed_at,
+    status: canonical.status,
+    retry_after: canonical.retry_after,
+  };
+  if (streak === undefined) {
+    return shared;
+  }
+  return { ...canonical, failure_class: GATEWAY_MISCONFIGURED_FAILURE_CLASS };
+}
+
 /** Column assignments that clear failure history: a ready measurement or an admin re-admit. */
 export const profileFailureResetAssignments = {
   failure_reason: null,
@@ -146,6 +214,84 @@ export const profileFailureResetAssignments = {
   first_failed_at: null,
   retry_after: null,
 };
+
+function sqlScalar(value: string | number | null): string {
+  if (value === null) return 'NULL';
+  if (typeof value === 'number') return String(value);
+  return `'${value.replaceAll("'", "''")}'`;
+}
+
+/**
+ * Raw-SQL column assignments that clear failure history, derived from
+ * {@link profileFailureResetAssignments} for D1 statements that join a JSON selection
+ * instead of building a Drizzle update.
+ */
+export function profileFailureResetAssignmentsSql(): Record<string, string> {
+  return Object.fromEntries(
+    Object.entries(profileFailureResetAssignments).map(([column, value]) => [
+      column,
+      sqlScalar(value),
+    ])
+  );
+}
+
+const PROFILE_FAILURE_REASON_PROBE = 'x'.repeat(BENCHMARK_PROFILE_FAILURE_REASON_MAX_LENGTH + 1);
+
+/**
+ * Raw-SQL terminal failure assignments for a catalog refusal, derived from
+ * {@link profileFailureAssignments}. Class and reason come from the per-row selection;
+ * timestamps use the caller's bind. Column membership and the reason length stay tied to
+ * the canonical assignment helper.
+ */
+export function profileFailureTerminalAssignmentsSql(input: {
+  failureClassSql: string;
+  failureReasonSql: string;
+  nowSql: string;
+  firstFailedAtSql?: string;
+}): Record<string, string> {
+  const probe = profileFailureAssignments(
+    { failureClass: 'catalog_absent', reason: PROFILE_FAILURE_REASON_PROBE },
+    '',
+    1
+  );
+  const assignments: Record<string, string> = {};
+  for (const column of Object.keys(probe) as (keyof typeof probe)[]) {
+    switch (column) {
+      case 'failure_class':
+        assignments[column] = input.failureClassSql;
+        break;
+      case 'failure_reason': {
+        const truncated = probe.failure_reason;
+        if (typeof truncated !== 'string') {
+          throw new Error('profileFailureAssignments did not produce a reason string');
+        }
+        assignments[column] = `substr(${input.failureReasonSql}, 1, ${truncated.length})`;
+        break;
+      }
+      case 'failure_attempts':
+      case 'status':
+      case 'retry_after': {
+        const value = probe[column];
+        if (typeof value !== 'string' && typeof value !== 'number' && value !== null) {
+          throw new Error(`profileFailureAssignments produced non-scalar ${column}`);
+        }
+        assignments[column] = sqlScalar(value);
+        break;
+      }
+      case 'first_failed_at':
+        assignments[column] =
+          input.firstFailedAtSql ?? `COALESCE(profile.first_failed_at, ${input.nowSql})`;
+        break;
+      case 'updated_at':
+      case 'completed_at':
+        assignments[column] = input.nowSql;
+        break;
+      default:
+        throw new Error(`Unsupported profile failure assignment column: ${column}`);
+    }
+  }
+  return assignments;
+}
 
 export type ProfileStateRow = {
   status: BenchmarkProfileRowStatus;
@@ -202,7 +348,10 @@ export function parseProfileState(row: ProfileStateRow): ProfileState {
     row.failure_attempts > 0 || row.status === 'failed' || row.status === 'unavailable'
       ? {
           failureClass: parseFailureClass(row.failure_class),
-          attempts: Math.max(row.failure_attempts, 1),
+          attempts:
+            row.status === 'failed' && row.failure_class === GATEWAY_MISCONFIGURED_FAILURE_CLASS
+              ? row.failure_attempts
+              : Math.max(row.failure_attempts, 1),
           firstFailedAt: row.first_failed_at ?? lastFailedAt,
         }
       : null;
@@ -267,12 +416,12 @@ export function wireProfileFailure(state: ProfileState): BenchmarkProfileFailure
 export const UNSUPPORTED_REJECTION_SHARE = 0.95;
 
 /**
- * Errors that are valid measurements or transient conditions, never a capability
- * rejection: content filters, throttles, provider 5xx, empty output, timeouts, dropped
- * connections. Matched against the raw error, before numbers are normalized away.
+ * Profile-specific errors that are valid measurements or transient conditions, never a
+ * capability rejection: content filters, empty output, timeouts, dropped connections.
+ * Throttles and provider outages come from the canonical predicates in kilo-events.ts.
+ * Matched against the raw error, before numbers are normalized away.
  */
-const NOT_A_REJECTION =
-  /content filter|too many requests|rate.?limit|throttl|\b429\b|\b(?:HTTP|status|code)\s*:?\s*5\d\d\b|internal server error|bad gateway|service unavailable|gateway timeout|temporarily unavailable|no output|time ?out|timed out|connection lost|try again|overloaded/i;
+const NOT_A_REJECTION = /content filter|no output|time ?out|timed out|connection lost|try again/i;
 
 /**
  * An entry whose cases nearly all failed with the same provider rejection (tool use
@@ -287,7 +436,13 @@ export function unsupportedRejection(
   for (const row of rows) {
     if (row.timed_out !== 0 || row.error === null) continue;
     const raw = stripVTControlCharacters(row.error);
-    if (NOT_A_REJECTION.test(raw)) continue;
+    if (
+      THROTTLE_DIAGNOSTIC.test(raw) ||
+      PROVIDER_UNAVAILABLE_DIAGNOSTIC.test(raw) ||
+      NOT_A_REJECTION.test(raw)
+    ) {
+      continue;
+    }
     const key = raw
       .replace(/\d+/g, '#')
       .replace(/\s+/g, ' ')

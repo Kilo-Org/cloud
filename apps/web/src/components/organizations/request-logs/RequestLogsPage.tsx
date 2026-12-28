@@ -1,11 +1,22 @@
 'use client';
 
-import { useCallback, useEffect, useState, type KeyboardEvent } from 'react';
+import { useCallback, useEffect, useRef, useState, type KeyboardEvent } from 'react';
 import { useQuery } from '@tanstack/react-query';
-import { usePathname, useRouter, useSearchParams } from 'next/navigation';
+import { useSearchParams } from 'next/navigation';
+import { KILO_AUTO_MODEL_TIERS } from '@kilocode/app-shared/organizations/model-access';
+import {
+  AUTO_ROUTER_MODEL_IDS,
+  CLASSIFIER_SUBTASK_TYPES,
+  CLASSIFIER_TASK_TYPES,
+  ClassifierSubtaskTypeSchema,
+  ClassifierTaskTypeSchema,
+  type ClassifierSubtaskType,
+  type ClassifierTaskType,
+} from '@kilocode/auto-routing-contracts';
 import { AlertTriangle, RefreshCw } from 'lucide-react';
 import { useDebouncedValue } from '@/components/organizations/guardrails/mcp-and-skills/use-debounced-value';
 import { OrganizationPageHeader } from '@/components/organizations/OrganizationPageHeader';
+import { SetPageTitle } from '@/components/SetPageTitle';
 import { Alert, AlertDescription } from '@/components/ui/alert';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
@@ -24,8 +35,10 @@ import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs';
 import {
   REQUEST_LOGS_LIMIT,
   REQUEST_LOGS_MODEL_PREFIX_MAX_LENGTH,
-  REQUEST_LOGS_START_TIME_MAX_AGE_DAYS,
-  isRequestLogStartTimeInBounds,
+  REQUEST_LOGS_PROJECT_ID_MAX_LENGTH,
+  RequestLogAutoModelSchema,
+  getRequestLogStartTimeError,
+  type RequestLogAutoModel,
 } from '@/lib/request-logs/filters';
 import { useTRPC } from '@/lib/trpc/utils';
 import { cn } from '@/lib/utils';
@@ -33,11 +46,17 @@ import { ABSENT_CELL } from './detail-primitives';
 import { formatCount, formatMicrodollarsAsUsd, formatRequestTime } from './format';
 import { EnkryptUsageTab, parseEnkryptFilters } from './EnkryptUsageTab';
 import { RequestLogDetailsSheet, userLabel, type RequestLogRow } from './RequestLogDetailsSheet';
-import { StartTimeFilter, UserFilter, parseStartParam } from './RequestLogFilters';
+import { OptionFilter, StartTimeFilter, UserFilter, parseStartParam } from './RequestLogFilters';
 
-const COLUMNS = [
+/** An organization's request logs, or the signed-in user's personal ones. */
+export type RequestLogsScope =
+  | { kind: 'organization'; organizationId: string; enkryptEnabled: boolean }
+  | { kind: 'personal' };
+
+const ALL_COLUMNS = [
   { label: 'Time' },
-  { label: 'User' },
+  { label: 'User', organizationOnly: true },
+  { label: 'Project ID' },
   { label: 'Model' },
   { label: 'Provider' },
   { label: 'Cost', numeric: true },
@@ -46,14 +65,41 @@ const COLUMNS = [
   { label: 'BYOK' },
 ] as const;
 
-const MODEL_PREFIX_DEBOUNCE_MS = 300;
+/** Every personal request is the user's own, so the personal table has no User column. */
+function columnsFor(scope: RequestLogsScope) {
+  return ALL_COLUMNS.filter(
+    column => scope.kind === 'organization' || !('organizationOnly' in column)
+  );
+}
+
+const FILTER_DEBOUNCE_MS = 300;
+
+const AUTO_MODEL_OPTIONS = [
+  {
+    value: AUTO_ROUTER_MODEL_IDS.efficient,
+    label: KILO_AUTO_MODEL_TIERS.efficient.name,
+  },
+  {
+    value: AUTO_ROUTER_MODEL_IDS.frontier,
+    label: KILO_AUTO_MODEL_TIERS.frontier.name,
+  },
+] as const satisfies readonly { value: RequestLogAutoModel; label: string }[];
+
+function taxonomyOption<T extends string>(value: T) {
+  return { value, label: value.charAt(0).toUpperCase() + value.slice(1).replaceAll('_', ' ') };
+}
+
+const TASK_TYPE_OPTIONS = CLASSIFIER_TASK_TYPES.map(taxonomyOption);
+const SUBTASK_OPTIONS = CLASSIFIER_SUBTASK_TYPES.map(taxonomyOption);
 
 function RequestLogTableRow({
   row,
+  showUser,
   selected,
   onSelect,
 }: {
   row: RequestLogRow;
+  showUser: boolean;
   selected: boolean;
   onSelect: (row: RequestLogRow) => void;
 }) {
@@ -76,9 +122,19 @@ function RequestLogTableRow({
       <TableCell className="whitespace-nowrap tabular-nums" title={row.created_at}>
         {formatRequestTime(row.created_at)}
       </TableCell>
+      {showUser && (
+        <TableCell className="max-w-48">
+          <div className="truncate" title={row.user.email ?? row.user.id}>
+            {userLabel(row.user)}
+          </div>
+        </TableCell>
+      )}
       <TableCell className="max-w-48">
-        <div className="truncate" title={row.user.email ?? row.user.id}>
-          {userLabel(row.user)}
+        <div
+          className="ph-no-capture truncate font-mono text-xs"
+          title={row.project_id ?? undefined}
+        >
+          {row.project_id ?? ABSENT_CELL}
         </div>
       </TableCell>
       <TableCell className="max-w-64">
@@ -99,11 +155,11 @@ function RequestLogTableRow({
   );
 }
 
-function LoadingRows() {
+function LoadingRows({ columnCount }: { columnCount: number }) {
   return Array.from({ length: 8 }, (_, rowIndex) => (
     <TableRow key={rowIndex}>
-      {COLUMNS.map(column => (
-        <TableCell key={column.label}>
+      {Array.from({ length: columnCount }, (_, columnIndex) => (
+        <TableCell key={columnIndex}>
           <Skeleton className="h-4 w-16" />
         </TableCell>
       ))}
@@ -115,9 +171,14 @@ type RequestFilters = {
   startTime: string | null;
   userId: string | null;
   modelPrefix: string;
+  autoModel: RequestLogAutoModel | null;
+  taskType: ClassifierTaskType | null;
+  subtask: ClassifierSubtaskType | null;
 };
 
-type FilterParamUpdate = Partial<Record<'start' | 'user' | 'model', string | null>>;
+type FilterParamUpdate = Partial<
+  Record<'start' | 'user' | 'model' | 'auto' | 'task' | 'subtask', string | null>
+>;
 
 function ModelPrefixFilter({
   modelPrefix,
@@ -127,7 +188,7 @@ function ModelPrefixFilter({
   onChange: (modelPrefix: string) => void;
 }) {
   const [value, setValue] = useState(modelPrefix);
-  const debouncedValue = useDebouncedValue(value.trim(), MODEL_PREFIX_DEBOUNCE_MS);
+  const debouncedValue = useDebouncedValue(value.trim(), FILTER_DEBOUNCE_MS);
 
   useEffect(() => {
     if (debouncedValue !== modelPrefix) onChange(debouncedValue);
@@ -150,33 +211,101 @@ function ModelPrefixFilter({
   );
 }
 
+function ProjectIdFilter({
+  projectId,
+  draft,
+  onDraftChange,
+  onCommit,
+}: {
+  projectId: string;
+  draft: string;
+  onDraftChange: (value: string) => void;
+  onCommit: (value: string) => void;
+}) {
+  const [value, setValue] = useState(draft);
+  const debouncedValue = useDebouncedValue(value, FILTER_DEBOUNCE_MS);
+
+  useEffect(() => {
+    if (debouncedValue !== projectId) onCommit(debouncedValue);
+  }, [debouncedValue, projectId, onCommit]);
+
+  return (
+    <div className="flex flex-col gap-1.5">
+      <Label htmlFor="request-logs-project">Project ID</Label>
+      <Input
+        id="request-logs-project"
+        value={value}
+        maxLength={REQUEST_LOGS_PROJECT_ID_MAX_LENGTH}
+        autoComplete="off"
+        spellCheck={false}
+        className="w-56 font-mono text-xs"
+        onInput={event => {
+          const nextValue = event.currentTarget.value;
+          setValue(nextValue);
+          onDraftChange(nextValue);
+        }}
+      />
+    </div>
+  );
+}
+
 function RequestsTab({
-  organizationId,
+  scope,
   filters,
+  projectId,
+  projectDraft,
+  onProjectIdDraftChange,
+  onProjectIdChange,
   onFiltersChange,
 }: {
-  organizationId: string;
+  scope: RequestLogsScope;
   filters: RequestFilters;
+  projectId: string;
+  projectDraft: string;
+  onProjectIdDraftChange: (value: string) => void;
+  onProjectIdChange: (value: string) => void;
   onFiltersChange: (update: FilterParamUpdate) => void;
 }) {
   const trpc = useTRPC();
-  const [selectedRow, setSelectedRow] = useState<RequestLogRow | null>(null);
+  const [selectedRowId, setSelectedRowId] = useState<string | null>(null);
   const [mountedAt] = useState(() => Date.now());
-  const startTimeError =
-    filters.startTime && !isRequestLogStartTimeInBounds(Date.parse(filters.startTime), mountedAt)
-      ? `Choose a start time within the past ${REQUEST_LOGS_START_TIME_MAX_AGE_DAYS} days.`
-      : null;
-  const logsQuery = useQuery({
+  const startTimeError = getRequestLogStartTimeError(filters.startTime, mountedAt);
+  const listFilters = {
+    startTime: filters.startTime ?? undefined,
+    modelPrefix: filters.modelPrefix || undefined,
+    projectId: projectId || undefined,
+    autoModel: filters.autoModel ?? undefined,
+    taskType: filters.taskType ?? undefined,
+    subtask: filters.subtask ?? undefined,
+  };
+  const enabled = startTimeError === null;
+  const organizationLogsQuery = useQuery({
     ...trpc.organizations.requestLogs.list.queryOptions({
-      organizationId,
-      startTime: filters.startTime ?? undefined,
+      organizationId: scope.kind === 'organization' ? scope.organizationId : '',
       userId: filters.userId ?? undefined,
-      modelPrefix: filters.modelPrefix || undefined,
+      ...listFilters,
     }),
-    enabled: startTimeError === null,
+    enabled: enabled && scope.kind === 'organization',
   });
+  const personalLogsQuery = useQuery({
+    ...trpc.requestLogs.list.queryOptions(listFilters),
+    enabled: enabled && scope.kind === 'personal',
+  });
+  const logsQuery = scope.kind === 'organization' ? organizationLogsQuery : personalLogsQuery;
+  const columns = columnsFor(scope);
   const rows = logsQuery.data ?? [];
-  const isFiltered = filters.userId !== null || filters.modelPrefix !== '';
+  const selectedRow = rows.find(row => row.id === selectedRowId) ?? null;
+  useEffect(() => {
+    if (selectedRowId !== null && selectedRow === null) setSelectedRowId(null);
+  }, [selectedRowId, selectedRow]);
+  const isFiltered = Boolean(
+    (scope.kind === 'organization' && filters.userId) ||
+    filters.modelPrefix ||
+    projectId ||
+    filters.autoModel ||
+    filters.taskType ||
+    filters.subtask
+  );
   const onModelPrefixChange = useCallback(
     (modelPrefix: string) => onFiltersChange({ model: modelPrefix || null }),
     [onFiltersChange]
@@ -193,13 +322,46 @@ function RequestsTab({
             error={startTimeError}
             onChange={startTime => onFiltersChange({ start: startTime })}
           />
-          <UserFilter
-            id="request-logs-user"
-            organizationId={organizationId}
-            userId={filters.userId}
-            onChange={userId => onFiltersChange({ user: userId })}
-          />
+          {scope.kind === 'organization' && (
+            <UserFilter
+              id="request-logs-user"
+              organizationId={scope.organizationId}
+              userId={filters.userId}
+              onChange={userId => onFiltersChange({ user: userId })}
+            />
+          )}
           <ModelPrefixFilter modelPrefix={filters.modelPrefix} onChange={onModelPrefixChange} />
+          <ProjectIdFilter
+            key={scope.kind === 'organization' ? scope.organizationId : 'personal'}
+            projectId={projectId}
+            draft={projectDraft}
+            onDraftChange={onProjectIdDraftChange}
+            onCommit={onProjectIdChange}
+          />
+          <OptionFilter
+            id="request-logs-auto"
+            label="Auto model"
+            allLabel="All models"
+            value={filters.autoModel}
+            options={AUTO_MODEL_OPTIONS}
+            onChange={auto => onFiltersChange({ auto })}
+          />
+          <OptionFilter
+            id="request-logs-task"
+            label="Task type"
+            allLabel="All task types"
+            value={filters.taskType}
+            options={TASK_TYPE_OPTIONS}
+            onChange={task => onFiltersChange({ task })}
+          />
+          <OptionFilter
+            id="request-logs-subtask"
+            label="Subtask"
+            allLabel="All subtasks"
+            value={filters.subtask}
+            options={SUBTASK_OPTIONS}
+            onChange={subtask => onFiltersChange({ subtask })}
+          />
           <Button
             variant="outline"
             size="sm"
@@ -212,8 +374,12 @@ function RequestsTab({
           </Button>
         </div>
         <p className="text-muted-foreground text-sm">
-          Up to {REQUEST_LOGS_LIMIT} of the organization&apos;s gateway requests from the hour
-          before the start time, newest first. Select a request to see how it was routed.
+          Up to {REQUEST_LOGS_LIMIT} of{' '}
+          {scope.kind === 'organization'
+            ? "the organization's gateway requests"
+            : 'your personal gateway requests, made outside any organization,'}{' '}
+          from the hour before the start time, newest first. Select a request to see how it was
+          routed.
         </p>
       </div>
 
@@ -229,7 +395,7 @@ function RequestsTab({
           <Table>
             <TableHeader>
               <TableRow>
-                {COLUMNS.map(column => (
+                {columns.map(column => (
                   <TableHead
                     key={column.label}
                     className={cn('whitespace-nowrap', 'numeric' in column && 'text-right')}
@@ -243,18 +409,18 @@ function RequestsTab({
               {startTimeError ? (
                 <TableRow>
                   <TableCell
-                    colSpan={COLUMNS.length}
+                    colSpan={columns.length}
                     className="text-muted-foreground py-10 text-center"
                   >
                     Choose a valid start time to see requests.
                   </TableCell>
                 </TableRow>
               ) : logsQuery.isPending ? (
-                <LoadingRows />
+                <LoadingRows columnCount={columns.length} />
               ) : rows.length === 0 ? (
                 <TableRow>
                   <TableCell
-                    colSpan={COLUMNS.length}
+                    colSpan={columns.length}
                     className="text-muted-foreground py-10 text-center"
                   >
                     {isFiltered
@@ -267,8 +433,9 @@ function RequestsTab({
                   <RequestLogTableRow
                     key={row.id}
                     row={row}
-                    selected={selectedRow?.id === row.id}
-                    onSelect={setSelectedRow}
+                    showUser={scope.kind === 'organization'}
+                    selected={selectedRowId === row.id}
+                    onSelect={row => setSelectedRowId(row.id)}
                   />
                 ))
               )}
@@ -278,76 +445,101 @@ function RequestsTab({
       )}
 
       <RequestLogDetailsSheet
-        organizationId={organizationId}
+        organizationId={scope.kind === 'organization' ? scope.organizationId : null}
         row={selectedRow}
         onOpenChange={open => {
-          if (!open) setSelectedRow(null);
+          if (!open) setSelectedRowId(null);
         }}
       />
     </div>
   );
 }
 
-export function RequestLogsPage({
-  organizationId,
-  enkryptEnabled,
-}: {
-  organizationId: string;
-  enkryptEnabled: boolean;
-}) {
+export function RequestLogsPage({ scope }: { scope: RequestLogsScope }) {
   const searchParams = useSearchParams();
-  const router = useRouter();
-  const pathname = usePathname();
+  const scopeKey = scope.kind === 'organization' ? scope.organizationId : 'personal';
+  // Project IDs can contain private repository names. Keep them out of page URLs and analytics.
+  const [projectFilter, setProjectFilter] = useState({ scopeKey, value: '' });
+  const projectDraftRef = useRef({ scopeKey, value: '' });
+  const projectId = projectFilter.scopeKey === scopeKey ? projectFilter.value : '';
+  const projectDraft =
+    projectDraftRef.current.scopeKey === scopeKey ? projectDraftRef.current.value : '';
+  useEffect(() => {
+    if (projectDraftRef.current.scopeKey !== scopeKey) {
+      projectDraftRef.current = { scopeKey, value: '' };
+    }
+    setProjectFilter(current =>
+      current.scopeKey === scopeKey ? current : { scopeKey, value: '' }
+    );
+  }, [scopeKey]);
+  const enkryptEnabled = scope.kind === 'organization' && scope.enkryptEnabled;
   const tabParam = searchParams.get('tab');
   const activeTab = tabParam === 'enkrypt' && enkryptEnabled ? 'enkrypt' : 'requests';
   const filters: RequestFilters = {
     startTime: parseStartParam(searchParams.get('start')),
     userId: searchParams.get('user') || null,
     modelPrefix: searchParams.get('model')?.trim() ?? '',
+    autoModel: RequestLogAutoModelSchema.safeParse(searchParams.get('auto')).data ?? null,
+    taskType: ClassifierTaskTypeSchema.safeParse(searchParams.get('task')).data ?? null,
+    subtask: ClassifierSubtaskTypeSchema.safeParse(searchParams.get('subtask')).data ?? null,
   };
 
-  const replaceParams = useCallback(
-    (update: Record<string, string | null>) => {
-      const params = new URLSearchParams(searchParams.toString());
-      for (const [name, value] of Object.entries(update)) {
-        if (value === null) params.delete(name);
-        else params.set(name, value);
-      }
-      const query = params.toString();
-      router.replace(`${pathname}${query ? `?${query}` : ''}`, { scroll: false });
-    },
-    [searchParams, router, pathname]
+  const replaceParams = useCallback((update: Record<string, string | null>) => {
+    // Read the current URL so closely spaced filter changes preserve one another.
+    const url = new URL(window.location.href);
+    for (const [name, value] of Object.entries(update)) {
+      if (value === null) url.searchParams.delete(name);
+      else url.searchParams.set(name, value);
+    }
+    window.history.replaceState(null, '', url);
+  }, []);
+
+  const requestsTab = (
+    <RequestsTab
+      key={scopeKey}
+      scope={scope}
+      filters={filters}
+      projectId={projectId}
+      projectDraft={projectDraft}
+      onProjectIdDraftChange={value => {
+        projectDraftRef.current = { scopeKey, value };
+      }}
+      onProjectIdChange={value => setProjectFilter({ scopeKey, value })}
+      onFiltersChange={replaceParams}
+    />
   );
 
   return (
     <div className="flex w-full flex-col gap-y-6 p-4 md:p-6">
-      <OrganizationPageHeader organizationId={organizationId} title="Request Logs" />
-      <Tabs
-        value={activeTab}
-        onValueChange={value => replaceParams({ tab: value === 'requests' ? null : value })}
-        className="flex flex-col gap-4"
-      >
-        <TabsList className="self-start">
-          <TabsTrigger value="requests">Requests</TabsTrigger>
-          {enkryptEnabled && <TabsTrigger value="enkrypt">Enkrypt</TabsTrigger>}
-        </TabsList>
-        <TabsContent value="requests">
-          <RequestsTab
-            organizationId={organizationId}
-            filters={filters}
-            onFiltersChange={replaceParams}
-          />
-        </TabsContent>
-        {enkryptEnabled && (
-          <TabsContent value="enkrypt">
-            <EnkryptUsageTab
-              organizationId={organizationId}
-              filters={parseEnkryptFilters(searchParams)}
-              onFiltersChange={replaceParams}
-            />
-          </TabsContent>
-        )}
-      </Tabs>
+      {scope.kind === 'organization' ? (
+        <OrganizationPageHeader organizationId={scope.organizationId} title="Request Logs" />
+      ) : (
+        <SetPageTitle title="Request Logs" />
+      )}
+      {scope.kind === 'organization' ? (
+        <Tabs
+          value={activeTab}
+          onValueChange={value => replaceParams({ tab: value === 'requests' ? null : value })}
+          className="flex flex-col gap-4"
+        >
+          <TabsList className="self-start">
+            <TabsTrigger value="requests">Requests</TabsTrigger>
+            {enkryptEnabled && <TabsTrigger value="enkrypt">Enkrypt</TabsTrigger>}
+          </TabsList>
+          <TabsContent value="requests">{requestsTab}</TabsContent>
+          {enkryptEnabled && (
+            <TabsContent value="enkrypt">
+              <EnkryptUsageTab
+                organizationId={scope.organizationId}
+                filters={parseEnkryptFilters(searchParams)}
+                onFiltersChange={replaceParams}
+              />
+            </TabsContent>
+          )}
+        </Tabs>
+      ) : (
+        requestsTab
+      )}
     </div>
   );
 }

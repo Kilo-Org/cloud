@@ -14,25 +14,22 @@
  * - the verification library itself, as a Vercel verifier would run it, over this transport: one
  *   bootstrap per cold start, then the head and list calls it makes in one minute of steady
  *   checks, while a revocation changes the list hash once; the revoked subject is refused;
- * - with `UTS_E2E_FEED_OFF_URL`, a feed Worker without the switch answers 503 with `Retry-After`.
  *
  * It prints each check with its counts and sizes, never a token. Synthetic data only.
  *
  *   UTS_E2E_FEED_URL      the feed Worker, such as http://127.0.0.1:9402
- *   UTS_E2E_FEED_OFF_URL  optional: a feed Worker run with `--var FEED_HTTPS_ENABLED:false`
  *   UTS_E2E_ADMIN_URL     admin login to the identity-store database (loopback only)
  *   UTS_E2E_STS_PORT      loopback port of the stand-in STS; the feed Worker's `STS_URL` names it
  */
-import { createHash, randomUUID } from 'node:crypto';
+import { randomUUID } from 'node:crypto';
 import { setTimeout as sleep } from 'node:timers/promises';
 import {
-  FEED_HEAD_TYPE,
-  FeedHeadPayloadSchema,
   KILO_API_AUDIENCE,
-  RevocationListWireSchema,
+  UTS_ACCOUNT_AUDIENCE,
   UTS_ENDPOINTS,
   UTS_FEED_AUDIENCE,
-  UTS_FEED_KID_PREFIX,
+  UTS_FEED_HEAD_AGE_HEADER,
+  UTS_FEED_HEAD_MAX_SERVED_AGE_MS,
   UTS_FEED_READ_SCOPE,
   UtsBootstrapWireSchema,
   UtsJwksSchema,
@@ -42,17 +39,16 @@ import {
   type FeedFetch,
 } from '@kilocode/uts-contracts';
 import { createVerifier, httpJwksSource } from '@kilocode/verify';
-import { compactVerify, decodeProtectedHeader, importJWK } from 'jose';
 import pg from 'pg';
 import { z } from 'zod';
 import { isLoopbackHost } from './connection';
+import { localDatabaseUrl } from './e2e-store';
 import { startFakeSts } from './fake-sts';
+import { createFeedVerifier } from './feed-verify';
 
 const loopbackHttpUrl = z.url({ protocol: /^http$/ }).refine(url => isLoopbackHost(new URL(url)));
 const feedUrl = loopbackHttpUrl.parse(process.env.UTS_E2E_FEED_URL);
-const feedOffUrl = loopbackHttpUrl.optional().parse(process.env.UTS_E2E_FEED_OFF_URL);
-const adminUrl = z.url().parse(process.env.UTS_E2E_ADMIN_URL);
-if (!isLoopbackHost(new URL(adminUrl))) throw new Error('the end-to-end run uses a local database');
+const adminUrl = localDatabaseUrl('UTS_E2E_ADMIN_URL').toString();
 const sts = await startFakeSts(z.coerce.number().int().parse(process.env.UTS_E2E_STS_PORT));
 
 /** The steady window the library runs in, and the pause between its record checks. */
@@ -82,20 +78,16 @@ const bearer = async (options: Parameters<typeof sts.token>[0] = {}) => ({
   authorization: `Bearer ${await sts.token(options)}`,
 });
 
-/** Verifies a head under the feed key of the published key set; answers its claims. */
-async function openHead(head: string) {
-  const header = z
-    .object({ alg: z.literal('EdDSA'), typ: z.literal(FEED_HEAD_TYPE), kid: z.string() })
-    .parse(decodeProtectedHeader(head));
-  if (!header.kid.startsWith(UTS_FEED_KID_PREFIX)) throw new Error(`not a feed kid ${header.kid}`);
-  const jwks = UtsJwksSchema.parse(await (await fetch(url('/.well-known/jwks.json'))).json());
-  const jwk = jwks.keys.find(key => key.kid === header.kid);
-  if (jwk === undefined) throw new Error(`kid ${header.kid} is not in the key set`);
-  const { payload } = await compactVerify(head, await importJWK(jwk, 'EdDSA'));
-  return {
-    kid: header.kid,
-    ...FeedHeadPayloadSchema.parse(JSON.parse(new TextDecoder().decode(payload))),
-  };
+const feedVerifier = createFeedVerifier(feedUrl);
+
+/** Runs a verification check, returning its failure message instead of throwing. */
+function failure(check: () => unknown): string | undefined {
+  try {
+    check();
+    return undefined;
+  } catch (error) {
+    return error instanceof Error ? error.message : String(error);
+  }
 }
 
 /** Counts each feed request by path and status, with its body size, around a token fetcher. */
@@ -128,7 +120,7 @@ async function refusals() {
   );
   const cases = [
     ['a workload the environment does not admit (o11y)', { workload: 'o11y' }, 403],
-    ['another audience (uts)', { audience: 'uts' }, 403],
+    ['another audience (uts)', { audience: UTS_ACCOUNT_AUDIENCE }, 403],
     ['another scope', { scope: 'uts-feed:revocation.write' }, 403],
     ['another environment (production)', { environment: 'production' }, 401],
     ['an expired token', { expired: true }, 401],
@@ -151,41 +143,44 @@ async function admitted() {
     const headers = await bearer({ workload });
     const head = await get('/revocation/head', headers);
     const text = new TextDecoder().decode(head.body);
-    const opened = await openHead(text);
-    const age = Number(head.response.headers.get('kilo-feed-head-age'));
+    const opened = await feedVerifier.openHead(text);
+    const age = Number(head.response.headers.get(UTS_FEED_HEAD_AGE_HEADER));
     log(
       `${workload}: head 200, verifies under a feed key`,
       { kid: opened.kid, bytes: head.body.byteLength, headAge: age, ms: head.ms },
-      head.response.status === 200 && age <= 20
+      head.response.status === 200 && age <= UTS_FEED_HEAD_MAX_SERVED_AGE_MS / 1000
     );
     const list = await get(`/revocation/list/${opened.list_hash}`, headers);
-    const hash = createHash('sha256').update(list.body).digest('base64url');
-    RevocationListWireSchema.parse(JSON.parse(new TextDecoder().decode(list.body)));
+    const listError = failure(() => feedVerifier.openList(opened.list_hash, list.body));
     log(
       `${workload}: list 200 matches the head's hash`,
       {
         bytes: list.body.byteLength,
         cache: list.response.headers.get('cache-control'),
         ms: list.ms,
+        error: listError,
       },
-      list.response.status === 200 && hash === opened.list_hash
+      list.response.status === 200 && listError === undefined
     );
     const boot = await get('/revocation/bootstrap', headers);
     const body = UtsBootstrapWireSchema.parse(JSON.parse(new TextDecoder().decode(boot.body)));
-    const bootHead = await openHead(body.head);
-    const bootHash = createHash('sha256').update(decodeBase64Url(body.list)).digest('base64url');
+    const bootHead = await feedVerifier.openHead(body.head);
+    const bootError = failure(() =>
+      feedVerifier.openList(bootHead.list_hash, decodeBase64Url(body.list))
+    );
     log(
       `${workload}: bootstrap carries key set, ages, head and list`,
       {
         keys: UtsJwksSchema.parse(body.jwks).keys.length,
         keyAges: body.key_ages,
-        headAge: Number(boot.response.headers.get('kilo-feed-head-age')),
+        headAge: Number(boot.response.headers.get(UTS_FEED_HEAD_AGE_HEADER)),
         bytes: boot.body.byteLength,
         ms: boot.ms,
+        error: bootError,
       },
       boot.response.status === 200 &&
-        bootHash === bootHead.list_hash &&
-        boot.response.headers.get('age') === String(body.key_ages.newest)
+        boot.response.headers.get('age') === String(body.key_ages.newest) &&
+        bootError === undefined
     );
   }
 }
@@ -206,7 +201,7 @@ async function conditional() {
     head304?.status === 304 && head304.bytes === 0
   );
 
-  const opened = await openHead(
+  const opened = await feedVerifier.openHead(
     new TextDecoder().decode((await get('/revocation/head', headers)).body)
   );
   const list304 = await get(`/revocation/list/${opened.list_hash}`, {
@@ -326,7 +321,7 @@ async function library(admin: pg.Client) {
 async function verifyCost() {
   const verifier = createVerifier({
     audience: UTS_FEED_AUDIENCE,
-    environment: 'staging',
+    environment: 'development',
     resourceMetadataUrl: url('/.well-known/oauth-protected-resource'),
     sts: {
       issuer: sts.issuer,
@@ -352,22 +347,6 @@ async function verifyCost() {
   );
 }
 
-async function switchedOff(offUrl: string) {
-  for (const path of ['/revocation/head', '/revocation/bootstrap']) {
-    const response = await fetch(new URL(path, offUrl), {
-      headers: await bearer(),
-      redirect: 'error',
-      signal: AbortSignal.timeout(6000),
-    });
-    await response.body?.cancel();
-    log(
-      `switch off: ${path} answers 503 with Retry-After`,
-      { status: response.status, retryAfter: response.headers.get('retry-after') },
-      response.status === 503 && response.headers.get('retry-after') === '60'
-    );
-  }
-}
-
 async function main() {
   const admin = new pg.Client({ connectionString: adminUrl });
   await admin.connect();
@@ -386,7 +365,6 @@ async function main() {
     await library(admin);
     await verifyCost();
   }
-  if (feedOffUrl !== undefined) await switchedOff(feedOffUrl);
   await admin.end();
   await sts.close();
   console.log(`${failed} failed`);

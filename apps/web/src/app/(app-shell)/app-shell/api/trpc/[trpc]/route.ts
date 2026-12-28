@@ -3,7 +3,8 @@ import { fetchRequestHandler, type FetchCreateContextFnOptions } from '@trpc/ser
 import type { TRPCContext } from '@kilocode/web-shared/lib/trpc/init';
 import { clientIpFromHeaders } from '@kilocode/web-shared/lib/admin/admin-access-log';
 import { appShellProceduresRouter } from '@/routers/app-shell-procedures-router';
-import { requireAppShellUser } from '@/lib/app-shell/session';
+import { readActiveAppShellSession } from '@/lib/app-shell/session';
+import { boundTRPCRequest } from '@/lib/trpc/bounded-trpc-request';
 
 export const maxDuration = 800;
 
@@ -21,8 +22,8 @@ async function createAppShellTRPCContext({
     throw new TRPCError({ code: 'FORBIDDEN', message: 'Cross-origin app-shell request' });
   }
 
-  const user = await requireAppShellUser();
-  if (!user) {
+  const active = await readActiveAppShellSession();
+  if (!active) {
     throw new TRPCError({
       code: 'UNAUTHORIZED',
       message: 'App-shell session required',
@@ -30,16 +31,24 @@ async function createAppShellTRPCContext({
   }
 
   const headersList = new Headers(req.headers);
-  return { user, headersList, ip: clientIpFromHeaders(headersList) };
+  return {
+    user: active.user,
+    browserSso: active.browserSso ?? {},
+    headersList,
+    ip: clientIpFromHeaders(headersList),
+  };
 }
 
-const handler = (req: Request) =>
-  fetchRequestHandler({
+const handler = async (incoming: Request): Promise<Response> => {
+  const req = await boundTRPCRequest(incoming, appShellProceduresRouter);
+  if (req instanceof Response) return req;
+  return fetchRequestHandler({
     endpoint: '/app-shell/api/trpc',
     req,
     router: appShellProceduresRouter,
     createContext: createAppShellTRPCContext,
     allowMethodOverride: true,
   });
+};
 
 export { handler as GET, handler as POST };

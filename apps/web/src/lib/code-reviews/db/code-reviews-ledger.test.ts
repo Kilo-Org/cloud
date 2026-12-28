@@ -20,6 +20,7 @@ jest.mock('@kilocode/db/operation-ledger', () => {
   };
 });
 
+import { createHash } from 'node:crypto';
 import { codeReviewTerminalOutcome } from '../code-review-ledger';
 import { db } from '@kilocode/web-shared/lib/drizzle';
 import {
@@ -40,6 +41,7 @@ import {
 } from './code-reviews';
 
 const REPO = `test-org/ledger-admit-reject-${Date.now()}`;
+const sha = (seed: string) => createHash('sha1').update(seed).digest('hex');
 
 describe('createCodeReview ledger admit is best-effort', () => {
   let testUser: User;
@@ -88,7 +90,7 @@ describe('createCodeReview ledger admit is best-effort', () => {
       prAuthor: 'octocat',
       baseRef: 'main',
       headRef: 'feature/ledger-admit-reject',
-      headSha: 'ledger-admit-reject-head-sha',
+      headSha: sha('ledger-admit-reject-head-sha'),
       platform: 'github',
       triggerSource: 'manual',
     });
@@ -200,7 +202,7 @@ describe('cancel settle is best-effort', () => {
       prAuthor: 'octocat',
       baseRef: 'main',
       headRef: 'feature/ledger-settle-by-id',
-      headSha: 'ledger-settle-by-id-head-sha',
+      headSha: sha('ledger-settle-by-id-head-sha'),
       platform: 'github',
       triggerSource: 'manual',
     });
@@ -242,7 +244,7 @@ describe('cancel settle is best-effort', () => {
       prAuthor: 'octocat',
       baseRef: 'main',
       headRef: 'feature/ledger-settle-disable',
-      headSha: 'ledger-settle-disable-head-sha',
+      headSha: sha('ledger-settle-disable-head-sha'),
       platform: 'bitbucket',
       triggerSource: 'manual',
     });

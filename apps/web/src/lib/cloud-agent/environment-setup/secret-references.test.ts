@@ -56,6 +56,18 @@ function configureIntegration() {
   mockFetchDefaultBranch.mockResolvedValue('main');
 }
 
+function deferred<T>() {
+  let resolve!: (value: T) => void;
+  const promise = new Promise<T>(resolvePromise => {
+    resolve = resolvePromise;
+  });
+  return { promise, resolve };
+}
+
+async function flushTasks(): Promise<void> {
+  await new Promise<void>(resolve => setTimeout(resolve, 0));
+}
+
 describe('verifySecretReferences', () => {
   it('marks a reference verified when the file contains the key', async () => {
     configureIntegration();
@@ -119,5 +131,91 @@ describe('verifySecretReferences', () => {
     expect(result[0].references[0].verified).toBeUndefined();
     expect(mockGetIntegration).not.toHaveBeenCalled();
     expect(mockFetchFile).not.toHaveBeenCalled();
+  });
+
+  it('resolves default branches for distinct repositories concurrently', async () => {
+    configureIntegration();
+    const branches = new Map([
+      ['acme/one', deferred<string>()],
+      ['acme/two', deferred<string>()],
+    ]);
+    const started: string[] = [];
+    mockFetchDefaultBranch.mockImplementation((params: unknown) => {
+      const { owner: repoOwner, repo } = params as { owner: string; repo: string };
+      const repoFullName = `${repoOwner}/${repo}`;
+      started.push(repoFullName);
+      return branches.get(repoFullName)!.promise;
+    });
+    mockFetchFile.mockResolvedValue('API_KEY=');
+
+    const verification = verifySecretReferences(
+      owner,
+      [
+        { platform: 'github', repoFullName: 'acme/one' },
+        { platform: 'github', repoFullName: 'acme/two' },
+      ],
+      [
+        {
+          key: 'API_KEY',
+          reason: 'one',
+          references: [{ repoFullName: 'acme/one', path: '.env', line: 1 }],
+        },
+        {
+          key: 'API_KEY',
+          reason: 'two',
+          references: [{ repoFullName: 'acme/two', path: '.env', line: 1 }],
+        },
+      ]
+    );
+
+    await flushTasks();
+    try {
+      expect(started.sort()).toEqual(['acme/one', 'acme/two']);
+    } finally {
+      mockFetchDefaultBranch.mockResolvedValue('main');
+      for (const branch of branches.values()) branch.resolve('main');
+    }
+
+    const result = await verification;
+    expect(result.map(request => request.references[0].verified)).toEqual([true, true]);
+  });
+
+  it('fetches referenced files concurrently', async () => {
+    configureIntegration();
+    const files = new Map([
+      ['.env.one', deferred<string | null>()],
+      ['.env.two', deferred<string | null>()],
+    ]);
+    const started: string[] = [];
+    mockFetchFile.mockImplementation((params: unknown) => {
+      const { path } = params as { path: string };
+      started.push(path);
+      return files.get(path)!.promise;
+    });
+
+    const verification = verifySecretReferences(owner, repositories, [
+      {
+        key: 'API_KEY',
+        reason: 'one',
+        references: [{ repoFullName: 'acme/widgets', path: '.env.one', line: 1 }],
+      },
+      {
+        key: 'API_KEY',
+        reason: 'two',
+        references: [{ repoFullName: 'acme/widgets', path: '.env.two', line: 1 }],
+      },
+    ]);
+
+    await flushTasks();
+    try {
+      expect(started.sort()).toEqual(['.env.one', '.env.two']);
+    } finally {
+      mockFetchFile.mockResolvedValue('OTHER=1');
+      for (const file of files.values()) file.resolve('OTHER=1');
+    }
+
+    const result = await verification;
+    expect(result.map(request => request.references[0].verified)).toEqual([false, false]);
+    expect(mockFetchDefaultBranch).toHaveBeenCalledTimes(1);
   });
 });

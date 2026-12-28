@@ -1,5 +1,5 @@
 import { kilocode_users, user_admin_notes } from '@kilocode/db/schema';
-import { db } from '@kilocode/web-shared/lib/drizzle';
+import { db, closeAllDrizzleConnections } from '@kilocode/web-shared/lib/drizzle';
 import { grantCreditForCategory } from '@kilocode/web-shared/lib/promotionalCredits';
 import { getStripeClient } from '@kilocode/web-shared/lib/stripe-client';
 import { findUserByStripeCustomerId } from '@/lib/user';
@@ -57,6 +57,17 @@ const eventIDs = [
   'evt_3RlDl3J7A6SsvrfS1p2oWRal',
 ];
 
+function resolveStripeId(
+  value: string | { id?: string | null } | null | undefined
+): string | undefined {
+  if (typeof value === 'string') {
+    return value.length > 0 ? value : undefined;
+  }
+
+  const id = value?.id;
+  return typeof id === 'string' && id.length > 0 ? id : undefined;
+}
+
 export async function fixFailedTopUps() {
   const uniqueCustomerIDs = new Set<string>();
 
@@ -81,13 +92,25 @@ export async function fixFailedTopUps() {
       }
 
       // Refund the payment
+      const paymentIntentId = resolveStripeId(charge.payment_intent);
+      if (!paymentIntentId) {
+        console.warn(`Charge ${eventId} is missing a payment intent ID, skipping refund.`);
+        continue;
+      }
+
       const refund = await client.refunds.create({
-        payment_intent: charge.payment_intent as string,
+        payment_intent: paymentIntentId,
       });
 
       console.info(`Refunded charge ${eventId}:`, refund.id);
 
-      uniqueCustomerIDs.add(charge.customer as string);
+      const customerId = resolveStripeId(charge.customer);
+      if (!customerId) {
+        console.warn(`Charge ${eventId} is missing a customer ID, skipping customer tracking.`);
+        continue;
+      }
+
+      uniqueCustomerIDs.add(customerId);
     } catch (error) {
       console.error(`Error processing charge ${eventId}:`, error);
     }
@@ -126,4 +149,20 @@ export async function fixFailedTopUps() {
   console.info(`Processed ${uniqueCustomerIDs.size} unique customers.`);
 }
 
-void fixFailedTopUps();
+async function main() {
+  try {
+    await fixFailedTopUps();
+  } finally {
+    try {
+      await closeAllDrizzleConnections();
+    } catch (closeError) {
+      console.error('Error closing database connections:', closeError);
+      process.exitCode = 1;
+    }
+  }
+}
+
+void main().catch(error => {
+  console.error('Script failed:', error);
+  process.exitCode = 1;
+});

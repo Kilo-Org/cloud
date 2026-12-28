@@ -1,3 +1,4 @@
+import { retireInstallationBotGrants } from '@/lib/bot-grants';
 import { db, type DrizzleTransaction } from '@kilocode/web-shared/lib/drizzle';
 import { logExceptInTest } from '@kilocode/web-shared/lib/utils.server';
 import { INTEGRATION_STATUS, PLATFORM } from '@/lib/integrations/core/constants';
@@ -13,7 +14,7 @@ import {
   organizations,
   platform_integrations,
 } from '@kilocode/db/schema';
-import { and, eq, isNull, lt, ne, or, sql } from 'drizzle-orm';
+import { and, eq, isNull, lt, ne, notInArray, or, sql } from 'drizzle-orm';
 import {
   getGitHubInstallationHolderRejectionReason,
   type GitHubInstallationHolderRejectionReason,
@@ -35,6 +36,14 @@ import {
   settleCancelledReviews,
 } from '@/lib/code-reviews/db/code-reviews';
 import { assertGitHubInstallationDeletable } from '@/lib/integrations/platforms/github/protected-installation';
+import {
+  fenceInstallationWorkGrants,
+  removedWorkGrantRepositories,
+} from '@kilocode/db/unattended-work-grants';
+import {
+  deleteGitHubReviewRepositoryAssignmentsForInstallation,
+  isOrganizationInGitHubReviewFamily,
+} from '@/lib/integrations/github/review-repository-assignments';
 
 export type DbTransaction = DrizzleTransaction;
 
@@ -138,6 +147,33 @@ function mergeRepositoryCache(
     ...retained.filter(repository => !additions.some(addition => addition.id === repository.id)),
     ...additions,
   ];
+}
+
+function renameRepositoryInCache(
+  current: unknown,
+  renamed: { id: number; name: string; full_name: string; private?: boolean }
+): { repositories: PlatformRepository[]; changed: boolean } {
+  const existing = parsePlatformRepositoryCache(current);
+  let changed = false;
+  const repositories = existing.map(repository => {
+    if (repository.id !== renamed.id) return repository;
+    const nextPrivate = renamed.private ?? repository.private;
+    if (
+      repository.name === renamed.name &&
+      repository.full_name === renamed.full_name &&
+      repository.private === nextPrivate
+    ) {
+      return repository;
+    }
+    changed = true;
+    return {
+      ...repository,
+      name: renamed.name,
+      full_name: renamed.full_name,
+      private: nextPrivate,
+    };
+  });
+  return { repositories, changed };
 }
 
 /**
@@ -339,6 +375,17 @@ export async function connectVerifiedGitHubInstallation(
     ) {
       return { ok: false, reason: 'installation_unavailable' };
     }
+    const removedRepositories = removedWorkGrantRepositories(
+      canonical.repositories,
+      data.repositories
+    );
+    if (removedRepositories.length > 0) {
+      await fenceInstallationWorkGrants(
+        tx,
+        existingMatches.map(({ integration }) => integration.id),
+        removedRepositories
+      );
+    }
     const ownerMatches = existingMatches.filter(
       association =>
         (owner.type === 'user' && association.integration.owned_by_user_id === owner.id) ||
@@ -467,6 +514,8 @@ export async function connectVerifiedGitHubInstallation(
             updated_at: association.integration.updated_at,
           })
           .where(eq(platform_integrations.id, association.integration.id));
+        await fenceInstallationWorkGrants(tx, [association.integration.id]);
+        await retireInstallationBotGrants(tx, [association.integration.id]);
         roleTransfers.push({
           installationId: data.platformInstallationId,
           appType: data.githubAppType,
@@ -476,12 +525,26 @@ export async function connectVerifiedGitHubInstallation(
           successorOwner: `${owner.type}:${owner.id}`,
         });
       }
+      if (roleTransfers.length > 0) {
+        // The reviews delegated inside the old holder's family belong to that
+        // family, not to the organization that just took the workflow role.
+        await deleteGitHubReviewRepositoryAssignmentsForInstallation(canonical.id, tx);
+      }
     }
 
     const requiresSharingAdmission =
       role === 'agent_only' && (!existing || existing.github_disconnected_at !== null);
     if (requiresSharingAdmission) {
-      if (owner.type !== 'org' || !canOrganizationCreateSharedGitHubConnection(owner.id)) {
+      // A sibling or child organization of the workflow holder shares the
+      // installation without the environment allowlist: the family is the
+      // delegation boundary the repository assignments are written inside.
+      const approved =
+        owner.type === 'org' && canOrganizationCreateSharedGitHubConnection(owner.id);
+      const familyAllowed =
+        !approved &&
+        owner.type === 'org' &&
+        (await isOrganizationInGitHubReviewFamily(canonical.id, owner.id, tx));
+      if (owner.type !== 'org' || (!approved && !familyAllowed)) {
         return { ok: false, reason: 'shared_installation_disabled' };
       }
       if (
@@ -628,6 +691,8 @@ export async function disconnectGitHubInstallation(
       )
       .returning({ id: platform_integrations.id });
     if (disconnected.length !== 1) throw new Error('GitHub connection not found');
+    await fenceInstallationWorkGrants(tx, [integrationId]);
+    await retireInstallationBotGrants(tx, [integrationId]);
     // Terminalize this association's own active review work as part of the
     // same disconnect: otherwise a queued/running review keeps its dispatch
     // reservation and never reaches a terminal status, leaving it (and the
@@ -641,6 +706,14 @@ export async function disconnectGitHubInstallation(
   // Settle only after this transaction has committed — see the
   // settleCancelledReviews doc comment for why.
   await settleCancelledReviews(cancelledReviews, 'user_cancelled');
+}
+
+/** Raised when the installation row is already gone inside the uninstall transaction (e.g. a concurrent uninstall or webhook won the race). */
+export class GitHubAppInstallationNotFoundError extends Error {
+  constructor(message = 'GitHub connection not found') {
+    super(message);
+    this.name = 'GitHubAppInstallationNotFoundError';
+  }
 }
 
 export async function uninstallExclusiveGitHubInstallation(input: {
@@ -664,7 +737,7 @@ export async function uninstallExclusiveGitHubInstallation(input: {
         )
       )
       .limit(1);
-    if (!identity?.installationId) throw new Error('GitHub connection not found');
+    if (!identity?.installationId) throw new GitHubAppInstallationNotFoundError();
     if (identity.role !== 'workflow')
       throw new Error('GitHub installation must be disconnected locally');
     // Refused before any local write, so a fixture app installation keeps its association too.
@@ -684,7 +757,7 @@ export async function uninstallExclusiveGitHubInstallation(input: {
         )
       )
       .for('update');
-    if (!lockedTarget) throw new Error('GitHub connection not found');
+    if (!lockedTarget) throw new GitHubAppInstallationNotFoundError();
     // Legacy associations can be unbound, so lock and check siblings by upstream identity.
     await tx
       .select({ id: github_app_installations.id })
@@ -728,6 +801,7 @@ export async function uninstallExclusiveGitHubInstallation(input: {
       tx
     );
     await tx.delete(platform_integrations).where(eq(platform_integrations.id, input.integrationId));
+    await retireInstallationBotGrants(tx, [input.integrationId]);
     return cancelled;
   });
   // Settle only after this transaction has committed — see the
@@ -747,6 +821,7 @@ export async function observeGitHubInstallationLifecycle(
     permissions?: IntegrationPermissions | null;
     scopes?: string[];
     repositoryAccess?: string;
+    recoverLegacyProviderSuspensions?: boolean;
   },
   transaction?: DbTransaction
 ) {
@@ -814,7 +889,7 @@ export async function observeGitHubInstallationLifecycle(
       )
     );
     if (input.state !== 'active') {
-      await tx
+      const suspended = await tx
         .update(platform_integrations)
         .set({
           integration_status: INTEGRATION_STATUS.SUSPENDED,
@@ -828,8 +903,25 @@ export async function observeGitHubInstallationLifecycle(
             associationCondition,
             isNull(platform_integrations.github_disconnected_at)
           )
-        );
+        )
+        .returning({ id: platform_integrations.id });
+      const suspendedIds = suspended.map(({ id }) => id);
+      await fenceInstallationWorkGrants(tx, suspendedIds);
+      await retireInstallationBotGrants(tx, suspendedIds);
     } else {
+      const suspensionRecoveryCondition =
+        input.recoverLegacyProviderSuspensions === true
+          ? and(
+              eq(platform_integrations.integration_status, INTEGRATION_STATUS.SUSPENDED),
+              or(
+                isNull(platform_integrations.suspended_by),
+                notInArray(platform_integrations.suspended_by, [
+                  'local_disconnect',
+                  'github_deleted',
+                ])
+              )
+            )
+          : eq(platform_integrations.suspended_by, 'github_suspended');
       await tx
         .update(platform_integrations)
         .set({
@@ -843,7 +935,7 @@ export async function observeGitHubInstallationLifecycle(
             eq(platform_integrations.platform, PLATFORM.GITHUB),
             associationCondition,
             isNull(platform_integrations.github_disconnected_at),
-            eq(platform_integrations.suspended_by, 'github_suspended')
+            suspensionRecoveryCondition
           )
         );
     }
@@ -921,7 +1013,7 @@ export async function updateGitHubInstallationRepositories(input: {
         updated_at: now,
       })
       .where(eq(github_app_installations.id, canonical.id));
-    await tx
+    const affected = await tx
       .update(platform_integrations)
       .set({ repositories, repositories_synced_at: now, updated_at: now })
       .where(
@@ -930,7 +1022,15 @@ export async function updateGitHubInstallationRepositories(input: {
           eq(platform_integrations.platform, PLATFORM.GITHUB),
           isNull(platform_integrations.github_disconnected_at)
         )
+      )
+      .returning({ id: platform_integrations.id });
+    if (input.repositoryIdsRemoved?.length) {
+      await fenceInstallationWorkGrants(
+        tx,
+        affected.map(row => row.id),
+        input.repositoryIdsRemoved.map(String)
       );
+    }
     await tx
       .update(platform_integrations)
       .set({ repositories, repositories_synced_at: now, updated_at: now })
@@ -943,6 +1043,124 @@ export async function updateGitHubInstallationRepositories(input: {
           isNull(platform_integrations.github_disconnected_at)
         )
       );
+  });
+}
+
+/**
+ * Updates cached repository names for an existing repository ID on a GitHub installation.
+ * Only rewrites an entry already present in the cached snapshot so a rename webhook can never
+ * grant access to an unselected repository.
+ */
+export async function renameGitHubInstallationRepository(input: {
+  installationId: string;
+  appType: 'standard' | 'lite';
+  repository: {
+    id: number;
+    name: string;
+    full_name: string;
+    private?: boolean;
+  };
+}): Promise<boolean> {
+  const now = new Date().toISOString();
+  return db.transaction(async tx => {
+    await tx.execute(
+      sql`SELECT pg_advisory_xact_lock(hashtext(${`${input.appType}:${input.installationId}`}))`
+    );
+    const [canonical] = await tx
+      .select()
+      .from(github_app_installations)
+      .where(
+        and(
+          eq(github_app_installations.github_app_type, input.appType),
+          eq(github_app_installations.installation_id, input.installationId)
+        )
+      )
+      .for('update');
+    if (!canonical) {
+      const legacy = await tx
+        .select({
+          id: platform_integrations.id,
+          repositories: platform_integrations.repositories,
+        })
+        .from(platform_integrations)
+        .where(
+          and(
+            eq(platform_integrations.platform, PLATFORM.GITHUB),
+            eq(platform_integrations.platform_installation_id, input.installationId),
+            effectiveAppTypeCondition(input.appType),
+            isNull(platform_integrations.github_installation_id),
+            isNull(platform_integrations.github_disconnected_at)
+          )
+        )
+        .for('update');
+      let anyChanged = false;
+      for (const integration of legacy) {
+        const next = renameRepositoryInCache(integration.repositories, input.repository);
+        if (!next.changed) continue;
+        anyChanged = true;
+        await tx
+          .update(platform_integrations)
+          .set({ repositories: next.repositories, repositories_synced_at: now, updated_at: now })
+          .where(eq(platform_integrations.id, integration.id));
+      }
+      return anyChanged;
+    }
+
+    const canonicalNext = renameRepositoryInCache(canonical.repositories, input.repository);
+    let anyChanged = canonicalNext.changed;
+
+    if (canonicalNext.changed) {
+      await tx
+        .update(github_app_installations)
+        .set({
+          repositories: canonicalNext.repositories,
+          repositories_synced_at: now,
+          observed_at: now,
+          revision: sql`${github_app_installations.revision} + 1`,
+          updated_at: now,
+        })
+        .where(eq(github_app_installations.id, canonical.id));
+    }
+
+    // Update each connected association cache independently so associations still carrying a
+    // populated cache are renamed even when `canonical.repositories` is null or already updated.
+    const associations = await tx
+      .select({
+        id: platform_integrations.id,
+        repositories: platform_integrations.repositories,
+      })
+      .from(platform_integrations)
+      .where(
+        and(
+          eq(platform_integrations.platform, PLATFORM.GITHUB),
+          isNull(platform_integrations.github_disconnected_at),
+          or(
+            eq(platform_integrations.github_installation_id, canonical.id),
+            and(
+              isNull(platform_integrations.github_installation_id),
+              eq(platform_integrations.platform_installation_id, input.installationId),
+              effectiveAppTypeCondition(input.appType)
+            )
+          )
+        )
+      )
+      .for('update');
+
+    for (const integration of associations) {
+      const associationNext = renameRepositoryInCache(integration.repositories, input.repository);
+      if (!associationNext.changed) continue;
+      anyChanged = true;
+      await tx
+        .update(platform_integrations)
+        .set({
+          repositories: associationNext.repositories,
+          repositories_synced_at: now,
+          updated_at: now,
+        })
+        .where(eq(platform_integrations.id, integration.id));
+    }
+
+    return anyChanged;
   });
 }
 

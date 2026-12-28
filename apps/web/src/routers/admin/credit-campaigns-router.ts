@@ -2,6 +2,7 @@ import { adminProcedure, createTRPCRouter } from '@kilocode/web-shared/lib/trpc/
 import { db } from '@kilocode/web-shared/lib/drizzle';
 import { isUniqueViolation } from '@/lib/db-errors';
 import { creditManagerProcedure } from '@/lib/trpc/admin-procedures';
+import { invalidatePromoCapCache } from '@kilocode/web-shared/lib/promotionalCredits';
 import {
   recordAdminAction,
   setAdminAuditTarget,
@@ -16,79 +17,19 @@ import { TRPCError } from '@trpc/server';
 import * as z from 'zod';
 import { and, count, desc, eq } from 'drizzle-orm';
 import {
-  CREDIT_CAMPAIGN_SLUG_FORMAT,
+  createCampaignInputSchema,
+  updateCampaignInputSchema,
   credit_categoryForSlug,
   getCampaignStats,
   isCreditCategoryCollision,
 } from '@/lib/credit-campaigns';
 
-/**
- * Shared input schema for create/update. Matches the form on the admin
- * UI (which imports these schemas via `z.infer`) so client + server
- * validation can't drift. Money is transported as dollars to match the
- * admin-facing mental model; we convert to microdollars at the
- * storage boundary.
- */
-const campaignInputShape = {
-  slug: z
-    .string()
-    .regex(CREDIT_CAMPAIGN_SLUG_FORMAT, 'Slug must be 5-40 lowercase alphanumerics or hyphens'),
-  amount_usd: z.number().min(0.01).max(1000),
-  credit_expiry_hours: z.number().int().positive().max(87_600).nullable().optional(),
-  campaign_ends_at: z
-    .string()
-    .datetime({ offset: true })
-    .nullable()
-    .optional()
-    .refine(v => v == null || new Date(v).getTime() > Date.now(), {
-      message: 'Campaign end date must be in the future',
-    })
-    .transform(v => v ?? null),
-  total_redemptions_allowed: z.number().int().positive().max(1_000_000),
-  active: z.boolean().default(true),
-  description: z
-    .string()
-    .min(1)
-    .max(1000)
-    .refine(v => v.trim().length > 0, 'Notes cannot be empty or whitespace-only'),
-};
-
-export const createCampaignInputSchema = z.object(campaignInputShape);
-
-/**
- * Update schema omits `slug` (and therefore `credit_category`) because a
- * campaign's category is written into `credit_transactions` at grant time.
- * Changing it after redemptions exist orphans those rows from the cap
- * counter and the admin stats, which would allow over-granting and hide
- * real spend. We make slug immutable rather than trying to migrate
- * historical `credit_transactions` rows to a new category.
- *
- * Also drops the future-only refine on `campaign_ends_at` — on update the
- * current value may already be in the past (a naturally-expired campaign)
- * and blocking edits would force admins to clear the date before touching
- * anything else.
- */
-const campaignUpdateShape = {
-  amount_usd: campaignInputShape.amount_usd,
-  credit_expiry_hours: campaignInputShape.credit_expiry_hours,
-  campaign_ends_at: z
-    .string()
-    .datetime({ offset: true })
-    .nullable()
-    .optional()
-    .transform(v => v ?? null),
-  total_redemptions_allowed: campaignInputShape.total_redemptions_allowed,
-  active: campaignInputShape.active,
-  description: campaignInputShape.description,
-};
-
-export const updateCampaignInputSchema = z.object({
-  id: z.number().int().positive(),
-  ...campaignUpdateShape,
-});
-
-export type CreateCampaignInput = z.infer<typeof createCampaignInputSchema>;
-export type UpdateCampaignInput = z.infer<typeof updateCampaignInputSchema>;
+export {
+  createCampaignInputSchema,
+  updateCampaignInputSchema,
+  type CreateCampaignInput,
+  type UpdateCampaignInput,
+} from '@/lib/credit-campaigns-shared';
 
 export type CampaignWithStats = CreditCampaign & {
   redemption_count: number;
@@ -281,6 +222,7 @@ export const creditCampaignsRouter = createTRPCRouter({
         }
         return { previous: existing, row: updated };
       });
+      invalidatePromoCapCache(row.credit_category);
       await recordAdminAction(ctx, {
         action: 'credit_campaign.update',
         target: null,
@@ -341,10 +283,19 @@ export const creditCampaignsRouter = createTRPCRouter({
         throw new TRPCError({ code: 'NOT_FOUND', message: 'Campaign not found' });
       }
 
+      // Exclude expiration "negative transaction" rows that share the
+      // same credit_category but represent a debit, not a user-facing
+      // redemption. The original row is what admins expect to see in
+      // the redemption list.
+      const redemptionFilter = and(
+        eq(credit_transactions.credit_category, campaign.credit_category),
+        eq(credit_transactions.is_free, true)
+      );
+
       // Only expose fields the admin UI renders. Email is included
       // intentionally (admins need a way to identify who redeemed);
       // no full user row — minimal API responses rule.
-      const rows = await db
+      const rowsQuery = db
         .select({
           transaction_id: credit_transactions.id,
           kilo_user_id: credit_transactions.kilo_user_id,
@@ -355,16 +306,7 @@ export const creditCampaignsRouter = createTRPCRouter({
         })
         .from(credit_transactions)
         .innerJoin(kilocode_users, eq(credit_transactions.kilo_user_id, kilocode_users.id))
-        .where(
-          and(
-            eq(credit_transactions.credit_category, campaign.credit_category),
-            // Exclude expiration "negative transaction" rows that share
-            // the same credit_category but represent a debit, not a
-            // user-facing redemption. The original row is what admins
-            // expect to see in the redemption list.
-            eq(credit_transactions.is_free, true)
-          )
-        )
+        .where(redemptionFilter)
         .orderBy(desc(credit_transactions.created_at))
         .limit(input.limit)
         .offset(input.offset);
@@ -372,17 +314,14 @@ export const creditCampaignsRouter = createTRPCRouter({
       // Return `total` alongside `rows` so the UI can render page
       // navigation ("showing X of Y") without a second round-trip. A
       // separate COUNT(*) query is cleaner than a window function here:
-      // the index scan is identical and drizzle's type inference stays
-      // simple.
-      const [totalRow] = await db
+      // the partial composite index serves both queries identically and
+      // drizzle's type inference stays simple.
+      const totalQuery = db
         .select({ n: count() })
         .from(credit_transactions)
-        .where(
-          and(
-            eq(credit_transactions.credit_category, campaign.credit_category),
-            eq(credit_transactions.is_free, true)
-          )
-        );
+        .where(redemptionFilter);
+
+      const [rows, [totalRow]] = await Promise.all([rowsQuery, totalQuery]);
 
       return { rows, total: totalRow?.n ?? 0 };
     }),

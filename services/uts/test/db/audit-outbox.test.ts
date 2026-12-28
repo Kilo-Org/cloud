@@ -8,21 +8,25 @@ import {
   AuditEventSchema,
   decodeAuditBatch,
   encodeAuditBatch,
+  encodePrevalidatedAuditBatchJson,
 } from '@kilocode/sts-contracts';
 import type pg from 'pg';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
-import { withIdentityStore } from '../../src/db/client';
-import { RelayReadRowSchema } from '../../src/audit/outbox';
+import { IdentityStore, IdentityStoreError, withIdentityStore } from '../../src/db/client';
+import { RelayReadRowSchema, identityStoreOutbox } from '../../src/audit/outbox';
+import type { AuditOutbox } from '../../src/audit/relay';
 import { RELAY_READ, TestDatabase, auditEvent, insertAudit, sqlStateOf } from './harness';
 
 const CHECK_VIOLATION = '23514';
 
 let db: TestDatabase;
 let app: pg.Client;
+let outbox: AuditOutbox;
 
 beforeAll(async () => {
   db = await TestDatabase.create();
   app = await db.connect('uts_app_a');
+  outbox = identityStoreOutbox(new IdentityStore(app));
 });
 afterAll(() => db.drop());
 
@@ -107,6 +111,27 @@ async function encodeWithSplits(events: AuditEvent[], fromSeq = 1): Promise<Uint
     return [
       ...(await encodeWithSplits(events.slice(0, middle), fromSeq)),
       ...(await encodeWithSplits(events.slice(middle), fromSeq + middle)),
+    ];
+  }
+}
+
+/** As `encodeWithSplits`, for prevalidated event JSON text as the relay encodes a database read. */
+async function encodeRawWithSplits(rawEventJsons: string[], fromSeq = 1): Promise<Uint8Array[]> {
+  try {
+    return [
+      await encodePrevalidatedAuditBatchJson({
+        stream: 'uts-development-shard-3',
+        fromSeq,
+        toSeq: fromSeq + rawEventJsons.length - 1,
+        rawEventJsons,
+      }),
+    ];
+  } catch (error) {
+    if (!(error instanceof AuditBatchTooLargeError) || rawEventJsons.length === 1) throw error;
+    const middle = Math.ceil(rawEventJsons.length / 2);
+    return [
+      ...(await encodeRawWithSplits(rawEventJsons.slice(0, middle), fromSeq)),
+      ...(await encodeRawWithSplits(rawEventJsons.slice(middle), fromSeq + middle)),
     ];
   }
 }
@@ -236,7 +261,7 @@ const CONTRACT_CASES: [string, Mutation, { database: boolean; schema: boolean }]
     withAttributes({ service: 'gateway', latencyMs: 12.5, privileged: true, scopes: ['a:b'] }),
     { database: true, schema: true },
   ],
-  ['a staging source', withField('source', 'kilo:uts:staging'), { database: true, schema: true }],
+  ['a staging source', withField('source', 'kilo:uts:staging'), { database: true, schema: false }],
   [
     'a time without fractional seconds',
     withField('time', '2026-02-28T23:59:59Z'),
@@ -470,13 +495,17 @@ describe('relay batches', () => {
     const events = Array.from({ length: AUDIT_BATCH_MAX_EVENTS * 8 + 8 }, (_, index) =>
       mintEvent(index, 1 + (Math.floor(index / 8) % 4))
     );
-    await app.query(
-      `INSERT INTO uts.audit_events (event_id, event_type, event)
-       SELECT (item ->> 'id')::uuid, item ->> 'type', item
-       FROM jsonb_array_elements($1::jsonb) WITH ORDINALITY AS input(item, position)
-       ORDER BY position`,
-      [JSON.stringify(events)]
-    );
+    // Insert in AUDIT_BATCH_MAX_EVENTS chunks so each statement stays inside the app login's
+    // 5-second statement_timeout; ordering by (txid, id) across chunks matches the array order.
+    for (let offset = 0; offset < events.length; offset += AUDIT_BATCH_MAX_EVENTS) {
+      await app.query(
+        `INSERT INTO uts.audit_events (event_id, event_type, event)
+         SELECT (item ->> 'id')::uuid, item ->> 'type', item
+         FROM jsonb_array_elements($1::jsonb) WITH ORDINALITY AS input(item, position)
+         ORDER BY position`,
+        [JSON.stringify(events.slice(offset, offset + AUDIT_BATCH_MAX_EVENTS))]
+      );
+    }
     // Other test files' writes hold back the server-wide horizon, a seed insert of 100,000 rows
     // for several seconds, so the read may wait up to 30 seconds.
     const rows = await vi.waitFor(
@@ -495,11 +524,24 @@ describe('relay batches', () => {
       },
       { timeout: 30_000, interval: 100 }
     );
-    expect(rows.every(row => row.shard === 3)).toBe(true);
+    // Exactly the shard's first unrelayed rows in (txid, id) order, read independently.
+    const expected = await owner.query<{ id_text: string }>(
+      `SELECT id::text AS id_text FROM uts.audit_events
+       WHERE shard = $1
+         AND (txid, id) > (SELECT last_txid, last_id FROM uts.audit_relay_watermarks
+                           WHERE shard = $1)
+       ORDER BY txid, id
+       LIMIT $2`,
+      [3, AUDIT_BATCH_MAX_EVENTS]
+    );
+    expect(rows.map(row => String(row.id))).toEqual(expected.rows.map(row => row.id_text));
 
-    const read = rows.map(row => row.event);
-    const messages = await encodeWithSplits(read);
-    await expectMessagesCarry(messages, read);
+    const rawEvents = rows.map(row => row.event);
+    const messages = await encodeRawWithSplits(rawEvents);
+    await expectMessagesCarry(
+      messages,
+      rawEvents.map(raw => AuditEventSchema.parse(JSON.parse(raw)))
+    );
     console.info(
       `500 mixed mint rows -> ${messages.length} messages of ${messages
         .map(message => message.byteLength)
@@ -571,9 +613,8 @@ describe('relay batches', () => {
   });
 });
 
-describe('uts.advance_audit_watermark', () => {
+describe('the relay watermark advance', () => {
   const INVALID_PARAMETER = '22023';
-  const ADVANCE = `SELECT uts.advance_audit_watermark($1, $2, $3::text::xid8, $4, $5) AS advanced`;
 
   async function insertIntoShard(shard: number, count: number) {
     let inserted = 0;
@@ -612,13 +653,29 @@ describe('uts.advance_audit_watermark', () => {
     to: { txid: bigint; id: bigint },
     toSeq: number
   ) {
-    return await app.query<{ advanced: boolean }>(ADVANCE, [
-      shard,
-      fromSeq,
-      to.txid.toString(),
-      to.id,
-      toSeq,
-    ]);
+    const advanced = await outbox.advance(shard, BigInt(fromSeq), {
+      txid: to.txid,
+      id: to.id,
+      seq: BigInt(toSeq),
+    });
+    return { rows: [{ advanced }] };
+  }
+
+  async function advanceState(
+    shard: number,
+    fromSeq: number,
+    to: { txid: bigint; id: bigint },
+    toSeq: number
+  ): Promise<string> {
+    try {
+      await advance(shard, fromSeq, to, toSeq);
+    } catch (error) {
+      if (error instanceof IdentityStoreError && error.sqlState !== undefined) {
+        return error.sqlState;
+      }
+      throw error;
+    }
+    throw new Error('expected the advance to fail');
   }
 
   it('refuse a move that skips a row, goes back, targets no final row or moves too far', async () => {
@@ -627,17 +684,17 @@ describe('uts.advance_audit_watermark', () => {
     const [first, second, third] = await finalRows(shard);
 
     // Past two rows numbered as one: the skipped row would never be sent.
-    expect(await sqlStateOf(() => advance(shard, 0, second, 1))).toBe(INVALID_PARAMETER);
+    expect(await advanceState(shard, 0, second, 1)).toBe(INVALID_PARAMETER);
     // A row that does not exist in the shard.
-    expect(
-      await sqlStateOf(() => advance(shard, 0, { txid: third.txid, id: third.id + 1_000_000n }, 3))
-    ).toBe(INVALID_PARAMETER);
+    expect(await advanceState(shard, 0, { txid: third.txid, id: third.id + 1_000_000n }, 3)).toBe(
+      INVALID_PARAMETER
+    );
     // More than one batch.
-    expect(await sqlStateOf(() => advance(shard, 0, third, 501))).toBe(INVALID_PARAMETER);
+    expect(await advanceState(shard, 0, third, 501)).toBe(INVALID_PARAMETER);
 
     expect((await advance(shard, 0, first, 1)).rows).toEqual([{ advanced: true }]);
     // Back to the old position, and a stale starting sequence.
-    expect(await sqlStateOf(() => advance(shard, 1, first, 2))).toBe(INVALID_PARAMETER);
+    expect(await advanceState(shard, 1, first, 2)).toBe(INVALID_PARAMETER);
     expect((await advance(shard, 0, second, 2)).rows).toEqual([{ advanced: false }]);
     expect((await advance(shard, 1, second, 2)).rows).toEqual([{ advanced: true }]);
 
@@ -655,9 +712,75 @@ describe('uts.advance_audit_watermark', () => {
     try {
       let row = await insertAudit(open);
       while (row.shard !== shard) row = await insertAudit(open);
-      expect(await sqlStateOf(() => advance(shard, 0, row, 1))).toBe(INVALID_PARAMETER);
+      expect(await advanceState(shard, 0, row, 1)).toBe(INVALID_PARAMETER);
     } finally {
       await open.query('ROLLBACK');
     }
   });
+
+  it('advance once for two queued Drizzle writers on the same watermark', async () => {
+    const isolated = await TestDatabase.create();
+    try {
+      const owner = await isolated.connectAsOwner();
+      const loginA = await isolated.connect('uts_app_a');
+      const loginB = await isolated.connect('uts_app_b');
+      const first = identityStoreOutbox(new IdentityStore(loginA));
+      const second = identityStoreOutbox(new IdentityStore(loginB));
+      let target = await insertAudit(loginA);
+      while (target.shard !== 0) target = await insertAudit(loginA);
+      await vi.waitFor(
+        async () => {
+          const { rows } = await owner.query<{ final: boolean }>(
+            'SELECT $1::xid8 < pg_snapshot_xmin(pg_current_snapshot()) AS final',
+            [String(target.txid)]
+          );
+          expect(rows[0].final).toBe(true);
+        },
+        { timeout: 30_000, interval: 100 }
+      );
+      const pids = await Promise.all(
+        [loginA, loginB].map(
+          async login =>
+            (await login.query<{ pid: number }>('SELECT pg_backend_pid() AS pid')).rows[0].pid
+        )
+      );
+      const blocked = (pid: number) =>
+        vi.waitFor(
+          async () => {
+            const { rows } = await owner.query<{ blocked: boolean }>(
+              'SELECT cardinality(pg_blocking_pids($1)) > 0 AS blocked',
+              [pid]
+            );
+            expect(rows[0].blocked).toBe(true);
+          },
+          { timeout: 600, interval: 5 }
+        );
+      await owner.query('BEGIN');
+      const attempts: Promise<boolean>[] = [];
+      try {
+        await owner.query(
+          'SELECT shard FROM uts.audit_relay_watermarks WHERE shard = 0 FOR UPDATE'
+        );
+        attempts.push(first.advance(0, 0n, { txid: target.txid, id: target.id, seq: 1n }));
+        await blocked(pids[0]);
+        attempts.push(second.advance(0, 0n, { txid: target.txid, id: target.id, seq: 1n }));
+        await blocked(pids[1]);
+      } finally {
+        await owner.query('ROLLBACK');
+      }
+      expect(await Promise.all(attempts)).toEqual([true, false]);
+      const { rows } = await owner.query(
+        `SELECT last_seq, (last_txid, last_id) = ($1::xid8, $2::bigint) AS target
+         FROM uts.audit_relay_watermarks WHERE shard = 0`,
+        [String(target.txid), String(target.id)]
+      );
+      expect(rows).toEqual([{ last_seq: 1n, target: true }]);
+      expect(await first.read(0, 100)).toEqual({
+        status: 'empty',
+        waitingBehindHorizon: false,
+      });
+    } finally {
+      await isolated.drop();
+    }
+  }, 60_000);
 });

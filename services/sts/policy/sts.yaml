@@ -1,0 +1,11 @@
+# STS itself (`services/sts`): mints its own `uts-feed:revocation.read` token in-process
+# (`src/secret-crud/staff-token.ts`) to read the UTS key set and revocation feed through the
+# `uts-feed` `FeedReader` entrypoint when it verifies a staff token. It reads no secrets.
+workload: sts
+environments:
+  - production
+identity:
+  kind: worker-binding
+secrets: []
+scopes:
+  - uts-feed:revocation.read

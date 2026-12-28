@@ -1,4 +1,6 @@
 import { TRPCError } from '@trpc/server';
+import { logger } from '../logger.js';
+import { isTrustedCodeReviewAllocationOrigin } from '../session-identity.js';
 import type { WorkerDb } from '@kilocode/db/client';
 import { getSandboxAllocationCandidates, type ProfileOwner } from '@kilocode/cloud-agent-profile';
 import { repoFullNameFromGitUrl } from '@kilocode/worker-utils/git-url';
@@ -7,17 +9,16 @@ import {
   getSandboxAllocationProvider,
   isSelectableSandboxAllocation,
   type SandboxAllocation,
+  type SandboxSelectionCapabilities,
 } from '@kilocode/worker-utils/sandbox-allocation';
 import { egressRequestSupported } from '@kilocode/worker-utils/sandbox-provider-capabilities';
 import type { SecretsExecutionContext } from '@kilocode/secrets-client';
 import { isMultiRepositoryEnvironment } from '../environment-build/reference.js';
 import {
+  assertSandboxAllocationAvailable,
   getSandboxSelectionCapabilities,
   isSandboxAllocationAvailable,
-  resolveVercelSelectionReadiness,
   type SandboxAllocationCapability,
-  type SessionRepositoryType,
-  type VercelSelectionReadiness,
 } from '../sandbox-selection.js';
 import { requiredProviderCapability } from '../session-identity.js';
 import type { Env } from '../types.js';
@@ -108,20 +109,16 @@ export async function resolveSavedSandboxAllocation(args: {
   /** The invocation's context, for a secret read's bundle revalidation. */
   ctx?: SecretsExecutionContext;
   owner: SelectionOwner;
-  repositoryType: SessionRepositoryType;
   target?: RepositoryAllocationTarget;
   capability?: SandboxAllocationCapability;
   environmentAllocation?: string;
   runtime?: SessionRuntimeIntent;
-  readiness?: VercelSelectionReadiness;
+  /** Precomputed or in-flight selection capabilities, so callers do not fetch them twice. */
+  capabilities?: SandboxSelectionCapabilities | Promise<SandboxSelectionCapabilities>;
 }): Promise<SandboxAllocation | undefined> {
-  const { db, env, owner, repositoryType, target, capability, environmentAllocation } = args;
+  const { db, env, owner, target, capability, environmentAllocation } = args;
   const selectionOptions = {
-    repositoryType,
     ...(capability ? { capability } : {}),
-    ...(args.readiness?.vercelUnavailableReason
-      ? { vercelUnavailableReason: args.readiness.vercelUnavailableReason }
-      : {}),
     ...(args.ctx === undefined ? {} : { ctx: args.ctx }),
   };
   const candidates = await getSandboxAllocationCandidates(db, profileOwner(owner), target);
@@ -132,20 +129,11 @@ export async function resolveSavedSandboxAllocation(args: {
   const allocations = [...selectableAllocations([environmentAllocation]), ...ownerDefaults];
   if (allocations.length === 0) return undefined;
 
-  let capabilities = await getSandboxSelectionCapabilities(env, owner, selectionOptions);
+  const capabilities = await (args.capabilities ??
+    getSandboxSelectionCapabilities(env, owner, selectionOptions));
   if (!capabilities.enabled) return undefined;
 
-  let readiness = args.readiness;
   for (const allocation of allocations) {
-    if (getSandboxAllocationProvider(allocation) === 'vercel' && readiness === undefined) {
-      readiness = await resolveVercelSelectionReadiness(env, owner, capability, args.ctx);
-      capabilities = await getSandboxSelectionCapabilities(env, owner, {
-        ...selectionOptions,
-        ...(readiness.vercelUnavailableReason
-          ? { vercelUnavailableReason: readiness.vercelUnavailableReason }
-          : {}),
-      });
-    }
     // The same check as the picker, so a saved choice that the picker offered is
     // never skipped here.
     if (isSandboxAllocationAvailable(capabilities, allocation)) return allocation;
@@ -193,7 +181,9 @@ export async function withSavedSandboxAllocation(
     return input;
   }
   const capability = allocationCapabilityFor(input, args.billingOrigin);
-  // Code review keeps its trusted `crv-` sandbox, so saved settings never apply.
+  // Code review keeps its trusted `crv-` sandbox unless the payload names an
+  // allocation (the organization's saved compute choice); Cloud Agent saved
+  // settings never apply to it.
   if (capability === 'review') return { ...input, savedSandboxAllocation: null };
   const target = repositoryAllocationTarget(input.repository);
   const saved = await resolveSavedSandboxAllocation({
@@ -201,7 +191,6 @@ export async function withSavedSandboxAllocation(
     env: args.env,
     ...(args.ctx === undefined ? {} : { ctx: args.ctx }),
     owner: { userId: args.userId, orgId: input.options?.kilocodeOrganizationId },
-    repositoryType: input.repository.type,
     ...(target ? { target } : {}),
     ...(capability ? { capability } : {}),
     ...(input.environmentSandboxAllocation
@@ -210,6 +199,94 @@ export async function withSavedSandboxAllocation(
     ...(input.runtime ? { runtime: input.runtime } : {}),
   });
   return { ...input, savedSandboxAllocation: saved ?? null };
+}
+
+/** The same request without a compute choice, so its session runs on the default. */
+export function withoutSandboxAllocation(input: SessionCreateRequest): SessionCreateRequest {
+  const runtime = input.runtime;
+  if (runtime === undefined) return input;
+  const { sandboxAllocation: _dropped, ...rest } = runtime;
+  return {
+    ...input,
+    runtime: Object.keys(rest).length === 0 ? undefined : rest,
+    savedSandboxAllocation: null,
+  };
+}
+
+/**
+ * Whether the trusted code-review caller supplied this allocation. Only that
+ * origin and caller may fall back when the saved choice stops being offered;
+ * a public request keeps the direct refusal.
+ */
+export function isTrustedCodeReviewAllocationRequest(
+  input: Pick<SessionCreateRequest, 'runtime' | 'options'>,
+  args: { billingOrigin?: string; internalServiceWorkload?: string; botGrantPlatform?: string }
+): boolean {
+  if (input.runtime?.sandboxAllocation === undefined) return false;
+  return (
+    allocationCapabilityFor(input, args.billingOrigin) === 'review' &&
+    isTrustedCodeReviewAllocationOrigin({
+      ...(args.internalServiceWorkload === undefined
+        ? {}
+        : { internalServiceWorkload: args.internalServiceWorkload }),
+      ...(args.botGrantPlatform === undefined ? {} : { botGrantPlatform: args.botGrantPlatform }),
+    })
+  );
+}
+
+/**
+ * The trusted code-review Worker forwards the organization's saved compute
+ * choice. If that choice is no longer offered (entitlement lapsed, billing
+ * changed, the key was retired), the review must still run: drop it, run on the
+ * dedicated default and record one structured reason. The reason is the same
+ * one the settings picker shows, because `assertSandboxAllocationAvailable`
+ * owns it. A direct request from any other caller is still refused there.
+ */
+export async function withTrustedCodeReviewAllocationFallback(
+  input: SessionCreateRequest,
+  args: {
+    env: Env;
+    userId: string;
+    billingOrigin?: string;
+    internalServiceWorkload?: string;
+    botGrantPlatform?: string;
+    ctx?: SecretsExecutionContext;
+  }
+): Promise<SessionCreateRequest> {
+  const allocation = input.runtime?.sandboxAllocation;
+  if (
+    allocation === undefined ||
+    !isTrustedCodeReviewAllocationRequest(input, {
+      ...(args.billingOrigin === undefined ? {} : { billingOrigin: args.billingOrigin }),
+      ...(args.internalServiceWorkload === undefined
+        ? {}
+        : { internalServiceWorkload: args.internalServiceWorkload }),
+      ...(args.botGrantPlatform === undefined ? {} : { botGrantPlatform: args.botGrantPlatform }),
+    })
+  ) {
+    return input;
+  }
+  const orgId = input.options?.kilocodeOrganizationId;
+  try {
+    await assertSandboxAllocationAvailable(
+      args.env,
+      { userId: args.userId, ...(orgId === undefined ? {} : { orgId }) },
+      allocation,
+      'review',
+      args.ctx
+    );
+    return input;
+  } catch (error) {
+    if (!(error instanceof TRPCError)) throw error;
+    logger
+      .withFields({
+        orgId: input.options?.kilocodeOrganizationId ?? '(personal)',
+        sandboxAllocation: allocation,
+        reason: error.message,
+      })
+      .warn('Code review compute allocation is unavailable; using the default');
+    return withoutSandboxAllocation(input);
+  }
 }
 
 /**

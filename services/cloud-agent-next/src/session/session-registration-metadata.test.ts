@@ -170,6 +170,31 @@ describe('session registration repository metadata', () => {
     });
   });
 
+  it('persists the GitHub expected head commit from the registration input', async () => {
+    const expectedHeadSha = '0123456789abcdef0123456789abcdef01234567';
+    const result = await buildSessionMetadataFromRegistration({
+      generatedBranch: GENERATED_BRANCH,
+      identity: { sessionId: 'agent_test', userId: 'user_test' },
+      auth: {},
+      agent: { mode: 'code', model: 'kilo/test-model' },
+      repository: {
+        ...GITHUB_REPOSITORY,
+        expectedHeadSha,
+        reviewBaseBranch: 'release/2.x',
+        branch: 'refs/pull/17/head',
+      },
+    });
+
+    expect(result.ok).toBe(true);
+    if (!result.ok) return;
+    expect(result.metadata.repository).toMatchObject({
+      type: 'github',
+      expectedHeadSha,
+      upstreamBranch: 'refs/pull/17/head',
+      reviewBaseBranch: 'release/2.x',
+    });
+  });
+
   it('persists the GitHub user authorization decision from the registration input', async () => {
     const result = await buildSessionMetadataFromRegistration({
       generatedBranch: GENERATED_BRANCH,
@@ -407,5 +432,54 @@ describe('session registration hosted repository metadata', () => {
         },
       })
     ).resolves.toMatchObject({ ok: false });
+  });
+});
+
+describe('session registration GitLab review identity', () => {
+  const base = {
+    generatedBranch: 'kilo/eager-hub-j9o',
+    identity: {
+      sessionId: 'workspace_probe',
+      userId: 'user_fixture',
+      createdOnPlatform: 'code-review',
+      billingOrigin: 'code-review',
+    },
+    auth: {},
+    agent: { mode: 'code', model: 'kilo/test-model' },
+  };
+
+  it('carries the merge request IID into GitLab repository metadata for a review', async () => {
+    const result = await buildSessionMetadataFromRegistration({
+      ...base,
+      repository: {
+        type: 'gitlab',
+        url: 'https://gitlab.example.com/acme/widgets.git',
+        branch: 'refs/merge-requests/7/head',
+        reviewBaseBranch: 'integration/next',
+        mergeRequestIid: 7,
+      },
+    });
+    if (!result.ok) throw new Error(result.error);
+    const metadata = parseSessionMetadata(JSON.parse(JSON.stringify(result.metadata)));
+    expect(metadata.repository).toMatchObject({
+      type: 'gitlab',
+      mergeRequestIid: 7,
+      upstreamBranch: 'refs/merge-requests/7/head',
+      reviewBaseBranch: 'integration/next',
+    });
+  });
+
+  it('omits the merge request IID for an ordinary GitLab session', async () => {
+    const result = await buildSessionMetadataFromRegistration({
+      ...base,
+      repository: {
+        type: 'gitlab',
+        url: 'https://gitlab.example.com/acme/widgets.git',
+        branch: 'main',
+      },
+    });
+    if (!result.ok) throw new Error(result.error);
+    const metadata = parseSessionMetadata(JSON.parse(JSON.stringify(result.metadata)));
+    expect(metadata.repository).not.toHaveProperty('mergeRequestIid');
   });
 });

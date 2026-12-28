@@ -2,7 +2,6 @@ import { execFileSync } from 'node:child_process';
 import { setTimeout as sleep } from 'node:timers/promises';
 
 import { cli_sessions_v2, kilocode_users } from '@kilocode/db/schema';
-import { signKiloToken } from '@kilocode/worker-utils';
 import { and, eq, sql } from 'drizzle-orm';
 
 import type { SeedResult } from '../index';
@@ -15,7 +14,8 @@ import {
   parseSessionIngestServiceStatus,
   type SessionIngestItem,
 } from '../lib/mobile-sheet-fixtures';
-import { seedTokenSigningParams } from '../lib/token-signing';
+import { localUtsAccessToken } from '../lib/local-user-token';
+import { SESSION_INGEST_DEV_CONNECTIONS_MANAGE_SCOPE } from '@kilocode/uts-contracts';
 
 export const usage = '<email> [seconds]';
 
@@ -250,18 +250,13 @@ export async function run(...args: string[]): Promise<SeedResult | void> {
   if (!Number.isFinite(seconds) || seconds <= 0) {
     throw new Error('seconds must be a positive integer');
   }
-  const secret = process.env.NEXTAUTH_SECRET;
-  if (!secret) {
-    throw new Error('NEXTAUTH_SECRET is not set for this worktree.');
-  }
 
   assertLocalSeedDatabase('app:session-tasks');
   const db = getSeedDb();
   const [user] = await db
     .select({
       id: kilocode_users.id,
-      apiTokenPepper: kilocode_users.api_token_pepper,
-      isAdmin: kilocode_users.is_admin,
+      email: kilocode_users.google_user_email,
     })
     .from(kilocode_users)
     .where(eq(kilocode_users.google_user_email, email))
@@ -278,12 +273,13 @@ export async function run(...args: string[]): Promise<SeedResult | void> {
   }
   const baseUrl = `http://localhost:${status.port}`;
 
-  const { token } = await signKiloToken({
-    userId: user.id,
-    pepper: user.apiTokenPepper,
-    secret,
-    ...seedTokenSigningParams(seconds + 600),
-    extra: user.isAdmin ? { isAdmin: true } : undefined,
+  const { token } = await localUtsAccessToken({
+    account: { userId: user.id, email: user.email },
+    scope: 'session-ingest:sessions.write',
+  });
+  const { token: liveToken } = await localUtsAccessToken({
+    account: { userId: user.id, email: user.email },
+    scope: SESSION_INGEST_DEV_CONNECTIONS_MANAGE_SCOPE,
   });
 
   for (const scenario of SCENARIOS) {
@@ -347,7 +343,7 @@ export async function run(...args: string[]): Promise<SeedResult | void> {
     }
   }
 
-  const socket = await openCliSocket(`${baseUrl.replace('http', 'ws')}/api/user/cli`, token);
+  const socket = await openCliSocket(`${baseUrl.replace('http', 'ws')}/api/user/cli`, liveToken);
   const send = (message: unknown) => socket.send(JSON.stringify(message));
   const heartbeat = () =>
     send({

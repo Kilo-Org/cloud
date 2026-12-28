@@ -1,4 +1,6 @@
-import React from 'react';
+import React, { act } from 'react';
+import { createRequire } from 'node:module';
+import { createRoot } from 'react-dom/client';
 import { renderToStaticMarkup } from 'react-dom/server';
 import {
   buildAppReturnOutcomeView,
@@ -8,6 +10,7 @@ import {
   buildGitHubManagementInput,
   getGitHubUserConnectionErrorMessage,
   GitHubIntegrationDetails,
+  SelectedRepositoryBadges,
 } from './GitHubIntegrationDetails';
 
 describe('GitHub user-connect recovery copy', () => {
@@ -77,7 +80,21 @@ describe('GitHub installation management input', () => {
 });
 
 const mockMint = jest.fn();
-const mockButtons: Array<{ children?: React.ReactNode; onClick?: () => Promise<void> }> = [];
+const mockMutate = jest.fn();
+const mockButtons: Array<{
+  children?: React.ReactNode;
+  onClick?: () => void | Promise<void>;
+}> = [];
+let mockInstallationData: unknown;
+let mockPendingCheck: unknown;
+let mockInstallationIsLoading = false;
+const mockIdentityCardProps: Array<{ isInstalled?: boolean }> = [];
+const mockModelSelectorCalls: Array<{ organizationId?: string; enabled?: boolean }> = [];
+const mockQueryEnabledCalls: Array<{ name?: string; enabled?: boolean }> = [];
+const mockComboboxProps: Array<{
+  value?: string;
+  onValueChange?: (value: string) => void;
+}> = [];
 
 jest.mock('@/lib/trpc/utils', () => ({
   useTRPC: () => ({
@@ -94,27 +111,99 @@ jest.mock('@/lib/trpc/utils', () => ({
         'refreshInstallation',
         'updateModel',
         'mintInstallState',
-      ].map(name => [name, { queryOptions: () => ({}), mutationOptions: () => ({}) }])
+      ].map(name => [
+        name,
+        {
+          queryOptions: () => ({ __queryName: name }),
+          mutationOptions: () => ({}),
+          queryKey: () => [],
+        },
+      ])
     ),
   }),
 }));
 jest.mock('@tanstack/react-query', () => ({
   ...jest.requireActual('@tanstack/react-query'),
-  useQuery: () => ({ data: undefined, isLoading: false, refetch: jest.fn() }),
-  useMutation: () => ({ mutateAsync: mockMint, isPending: false }),
+  useQuery: (options?: { __queryName?: string; enabled?: boolean }) => {
+    mockQueryEnabledCalls.push({ name: options?.__queryName, enabled: options?.enabled });
+    const data =
+      options?.__queryName === 'getInstallation'
+        ? mockInstallationData
+        : options?.__queryName === 'checkUserPendingInstallation'
+          ? mockPendingCheck
+          : undefined;
+    return {
+      data,
+      isLoading: options?.__queryName === 'getInstallation' ? mockInstallationIsLoading : false,
+      refetch: jest.fn(),
+    };
+  },
+  useMutation: () => ({ mutate: mockMutate, mutateAsync: mockMint, isPending: false }),
   useQueryClient: () => ({ invalidateQueries: jest.fn() }),
 }));
 jest.mock('@/app/api/organizations/hooks', () => ({ useOrganizationWithMembers: () => ({}) }));
-jest.mock('@/lib/hooks/use-openrouter-models', () => ({ useModelSelectorList: () => ({}) }));
+jest.mock('@/lib/hooks/use-openrouter-models', () => ({
+  useModelSelectorList: (organizationId: string | undefined, enabled?: boolean) => {
+    mockModelSelectorCalls.push({ organizationId, enabled });
+    return {};
+  },
+}));
 jest.mock('@/components/ui/confirm', () => ({ useConfirm: () => jest.fn() }));
 jest.mock('./DevAddGitHubInstallationCard', () => ({ DevAddGitHubInstallationCard: () => null }));
 jest.mock('./OrganizationGitHubInstallations', () => ({
   OrganizationGitHubInstallations: () => null,
 }));
+jest.mock('./GitHubIdentityCard', () => {
+  const react = jest.requireActual<typeof React>('react');
+  return {
+    GitHubIdentityCard: (props: { isInstalled?: boolean }) => {
+      mockIdentityCardProps.push(props);
+      const [count, setCount] = react.useState(0);
+      return react.createElement(
+        'div',
+        { 'data-github-identity-card': 'true' },
+        react.createElement(
+          'button',
+          {
+            'data-github-identity-increment': 'true',
+            onClick: () => setCount(value => value + 1),
+          },
+          `identity-count:${count}`
+        )
+      );
+    },
+  };
+});
+jest.mock('@/components/shared/ModelCombobox', () => ({
+  ModelCombobox: (props: { value?: string; onValueChange?: (value: string) => void }) => {
+    mockComboboxProps.push(props);
+    return React.createElement(
+      'button',
+      {
+        'data-model-selector': 'true',
+        onClick: () => props.onValueChange?.('synthetic/optimistic-selection'),
+      },
+      props.value
+    );
+  },
+}));
 jest.mock('@/components/ui/button', () => ({
-  Button: (props: { children?: React.ReactNode; onClick?: () => Promise<void> }) => {
-    mockButtons.push(props);
-    return jest.requireActual<typeof React>('react').createElement('button', null, props.children);
+  Button: (props: Record<string, unknown> & { children?: React.ReactNode }) => {
+    mockButtons.push({
+      children: props.children,
+      onClick: props.onClick as (() => void | Promise<void>) | undefined,
+    });
+    const buttonProps: Record<string, unknown> = {};
+    for (const key of ['onClick', 'aria-expanded', 'type'] as const) {
+      if (key in props) buttonProps[key] = props[key];
+    }
+    return jest
+      .requireActual<typeof React>('react')
+      .createElement(
+        'button',
+        buttonProps as React.ButtonHTMLAttributes<HTMLButtonElement>,
+        props.children
+      );
   },
 }));
 
@@ -237,6 +326,253 @@ describe('GitHubIntegrationDetails installation setup recovery', () => {
   });
 });
 
+const activeInstallation = {
+  installed: true,
+  installation: {
+    id: 'synthetic-integration',
+    status: 'active',
+    accountLogin: 'synthetic-account',
+    accountType: 'Organization',
+    repositorySelection: 'all',
+    installedAt: '2026-01-01T00:00:00.000Z',
+    installationId: 1,
+    modelSlug: 'synthetic/model',
+  },
+};
+
+const pendingApprovalInstallation = {
+  installed: false,
+  installation: { ...activeInstallation.installation, status: 'awaiting_installation' },
+};
+
+const notInstalled = { installed: false, installation: null };
+
+function renderGated(props: React.ComponentProps<typeof GitHubIntegrationDetails>) {
+  mockModelSelectorCalls.length = 0;
+  mockQueryEnabledCalls.length = 0;
+  mockComboboxProps.length = 0;
+  return renderToStaticMarkup(React.createElement(GitHubIntegrationDetails, props));
+}
+
+function latestModelSelectorEnabled() {
+  return mockModelSelectorCalls.at(-1)?.enabled;
+}
+
+function mockQueryEnabled(name: string) {
+  return mockQueryEnabledCalls.filter(call => call.name === name).at(-1)?.enabled;
+}
+
+describe('GitHubIntegrationDetails model selection state', () => {
+  beforeEach(() => {
+    mockInstallationData = activeInstallation;
+    mockPendingCheck = undefined;
+    mockMutate.mockReset();
+  });
+
+  test('renders the saved server model synchronously and reflects a cleared modelSlug', () => {
+    renderGated({});
+    expect(mockComboboxProps.at(-1)?.value).toBe('synthetic/model');
+
+    mockInstallationData = {
+      ...activeInstallation,
+      installation: { ...activeInstallation.installation, modelSlug: null },
+    };
+    renderGated({});
+    expect(mockComboboxProps.at(-1)?.value).toBe('');
+  });
+
+  test('keeps the server model displayed when the update mutation fails', () => {
+    mockMutate.mockImplementation(
+      (_input: unknown, options?: { onError?: (error: Error) => void }) => {
+        options?.onError?.(new Error('synthetic update failure'));
+      }
+    );
+    const dom = installInteractiveDom();
+    try {
+      const root = createRoot(dom.container);
+      try {
+        act(() => {
+          root.render(React.createElement(GitHubIntegrationDetails, {}));
+        });
+        const selector = dom.container.querySelector<HTMLButtonElement>('[data-model-selector]');
+        expect(selector?.textContent).toBe('synthetic/model');
+
+        act(() => selector?.click());
+
+        expect(mockMutate).toHaveBeenCalledTimes(1);
+        expect(selector?.textContent).toBe('synthetic/model');
+
+        mockInstallationData = {
+          ...activeInstallation,
+          installation: { ...activeInstallation.installation, modelSlug: null },
+        };
+        act(() => {
+          root.render(React.createElement(GitHubIntegrationDetails, {}));
+        });
+        expect(selector?.textContent).toBe('');
+      } finally {
+        act(() => root.unmount());
+      }
+    } finally {
+      dom.cleanup();
+    }
+  });
+});
+
+describe('GitHubIntegrationDetails query gating', () => {
+  beforeEach(() => {
+    mockInstallationData = undefined;
+    mockPendingCheck = undefined;
+  });
+
+  test('enables the model catalog only for the installed management card', () => {
+    mockInstallationData = activeInstallation;
+    renderGated({});
+    expect(latestModelSelectorEnabled()).toBe(true);
+
+    mockInstallationData = pendingApprovalInstallation;
+    renderGated({});
+    expect(latestModelSelectorEnabled()).toBe(false);
+
+    mockInstallationData = notInstalled;
+    renderGated({});
+    expect(latestModelSelectorEnabled()).toBe(false);
+
+    mockInstallationData = undefined;
+    renderGated({});
+    expect(latestModelSelectorEnabled()).toBe(false);
+
+    mockInstallationData = activeInstallation;
+    renderGated({ organizationId: 'organization-id', appReturnPath: '/cloud/sessions' });
+    expect(latestModelSelectorEnabled()).toBe(true);
+
+    mockInstallationData = notInstalled;
+    renderGated({ organizationId: 'organization-id', appReturnPath: '/cloud/sessions' });
+    expect(latestModelSelectorEnabled()).toBe(false);
+
+    mockInstallationData = pendingApprovalInstallation;
+    renderGated({ organizationId: 'organization-id', appReturnPath: '/cloud/sessions' });
+    expect(latestModelSelectorEnabled()).toBe(false);
+  });
+
+  test('skips the model catalog on mismatch and fromApp outcome landings', () => {
+    mockInstallationData = activeInstallation;
+    renderGated({ error: 'install_state_user_mismatch' });
+    expect(latestModelSelectorEnabled()).toBe(false);
+
+    renderGated({ fromApp: true, error: 'installation_failed' });
+    expect(latestModelSelectorEnabled()).toBe(false);
+  });
+
+  test('enables the pending-installation check only for a loaded not-installed state', () => {
+    mockInstallationData = notInstalled;
+    renderGated({});
+    expect(mockQueryEnabled('checkUserPendingInstallation')).toBe(true);
+
+    mockInstallationData = activeInstallation;
+    renderGated({});
+    expect(mockQueryEnabled('checkUserPendingInstallation')).toBe(false);
+
+    mockInstallationData = pendingApprovalInstallation;
+    renderGated({});
+    expect(mockQueryEnabled('checkUserPendingInstallation')).toBe(false);
+
+    mockInstallationData = undefined;
+    renderGated({});
+    expect(mockQueryEnabled('checkUserPendingInstallation')).toBe(false);
+  });
+
+  test('skips the pending-installation check on mismatch and fromApp outcome landings', () => {
+    mockInstallationData = notInstalled;
+    renderGated({ error: 'install_state_user_mismatch' });
+    expect(mockQueryEnabled('checkUserPendingInstallation')).toBe(false);
+
+    renderGated({ fromApp: true, error: 'installation_failed' });
+    expect(mockQueryEnabled('checkUserPendingInstallation')).toBe(false);
+  });
+});
+
+describe('GitHubIntegrationDetails loading state', () => {
+  beforeEach(() => {
+    mockInstallationData = undefined;
+    mockPendingCheck = undefined;
+    mockInstallationIsLoading = true;
+    mockIdentityCardProps.length = 0;
+  });
+
+  afterEach(() => {
+    mockInstallationIsLoading = false;
+  });
+
+  test('mounts GitHubIdentityCard beside the installation skeleton while loading personally', () => {
+    const html = renderGated({});
+    expect(html).toContain('data-github-identity-card="true"');
+    expect(html).toContain('animate-pulse');
+    expect(html).not.toContain('Installation Pending Admin Approval');
+    expect(mockIdentityCardProps).toEqual([{ isInstalled: undefined }]);
+  });
+
+  test('keeps GitHubIdentityCard unmounted while loading in the app shell', () => {
+    const html = renderGated({ appReturnPath: '/cloud/sessions' });
+    expect(html).toContain('animate-pulse');
+    expect(html).not.toContain('data-github-identity-card');
+    expect(mockIdentityCardProps).toHaveLength(0);
+  });
+
+  test('keeps GitHubIdentityCard unmounted while loading an organization installation', () => {
+    const html = renderGated({ organizationId: 'organization-id' });
+    expect(html).not.toContain('data-github-identity-card');
+    expect(mockIdentityCardProps).toHaveLength(0);
+  });
+
+  test('preserves the mounted GitHubIdentityCard instance when loading finishes', () => {
+    const dom = installInteractiveDom();
+    try {
+      const root = createRoot(dom.container);
+      try {
+        mockInstallationData = undefined;
+        mockInstallationIsLoading = true;
+        act(() => {
+          root.render(React.createElement(GitHubIntegrationDetails, {}));
+        });
+        const increment = () => {
+          const button = dom.container.querySelector<HTMLButtonElement>(
+            '[data-github-identity-increment]'
+          );
+          if (!button) throw new Error('GitHubIdentityCard increment control missing');
+          act(() => {
+            button.click();
+          });
+        };
+        increment();
+        expect(dom.container.textContent).toContain('identity-count:1');
+
+        mockInstallationData = activeInstallation;
+        mockInstallationIsLoading = false;
+        act(() => {
+          root.render(React.createElement(GitHubIntegrationDetails, {}));
+        });
+        expect(dom.container.textContent).toContain('identity-count:1');
+        increment();
+        expect(dom.container.textContent).toContain('identity-count:2');
+      } finally {
+        act(() => root.unmount());
+      }
+    } finally {
+      dom.cleanup();
+    }
+  });
+
+  test('keeps GitHubIdentityCard unmounted on mismatch and fromApp outcome landings', () => {
+    mockInstallationIsLoading = false;
+    const mismatch = renderGated({ error: 'install_state_user_mismatch' });
+    expect(mismatch).not.toContain('data-github-identity-card');
+    const fromApp = renderGated({ fromApp: true, error: 'installation_failed' });
+    expect(fromApp).not.toContain('data-github-identity-card');
+    expect(mockIdentityCardProps).toHaveLength(0);
+  });
+});
+
 describe('GitHubIntegrationDetails fromApp outcome CTA behavior', () => {
   it('success: Continue back to /cloud/sessions with github_install=success', () => {
     expect(buildAppReturnOutcomeView({ success: true })).toEqual({
@@ -338,6 +674,24 @@ describe('GitHubIntegrationDetails fromApp outcome CTA behavior', () => {
     );
   });
 
+  it('non-retryable shared-access refusals: Back and no retry', () => {
+    const sharedDisabled = buildAppReturnOutcomeView({ error: 'shared_installation_disabled' });
+    expect(sharedDisabled.kind).toBe('blocked');
+    expect(sharedDisabled.cta).toBe('Back');
+    expect(sharedDisabled.description).toBe(
+      'That GitHub installation is connected elsewhere, and shared access is not approved for this organization.'
+    );
+    expect(sharedDisabled.href).toBe('/cloud/sessions?error=shared_installation_disabled');
+
+    const incompatible = buildAppReturnOutcomeView({ error: 'incompatible_workflow' });
+    expect(incompatible.kind).toBe('blocked');
+    expect(incompatible.cta).toBe('Back');
+    expect(incompatible.description).toBe(
+      'That GitHub installation has an existing workflow that is not yet compatible with shared access.'
+    );
+    expect(incompatible.href).toBe('/cloud/sessions?error=incompatible_workflow');
+  });
+
   it('non-retryable user mismatch: Back, no retry, mismatch copy preserved', () => {
     const view = buildAppReturnOutcomeView({ error: 'install_state_user_mismatch' });
     expect(view.kind).toBe('blocked');
@@ -412,3 +766,174 @@ describe('GitHubIntegrationDetails fromApp outcome CTA behavior', () => {
     );
   });
 });
+
+type SyntheticRepository = { id: number; full_name: string };
+
+function syntheticRepositories(count: number): SyntheticRepository[] {
+  return Array.from({ length: count }, (_, index) => ({
+    id: index + 1,
+    full_name: `org/repository-${index + 1}`,
+  }));
+}
+
+function KeyedSelectedRepositoryBadges({
+  installationId,
+  repositories,
+}: {
+  installationId: number;
+  repositories: SyntheticRepository[];
+}) {
+  return React.createElement(SelectedRepositoryBadges, {
+    key: installationId,
+    repositories,
+  });
+}
+
+describe('GitHubIntegrationDetails selected repository badges', () => {
+  test('initially renders only the first ten repositories with an expandable indicator', () => {
+    const html = renderToStaticMarkup(
+      React.createElement(SelectedRepositoryBadges, {
+        repositories: syntheticRepositories(25),
+      })
+    );
+
+    expect(html).toContain('org/repository-1');
+    expect(html).toContain('org/repository-10');
+    expect(html).not.toContain('org/repository-11');
+    expect(html).not.toContain('org/repository-25');
+    expect(html).toContain('+15 more');
+    expect(html).toContain('aria-expanded="false"');
+  });
+
+  test('renders every repository with no indicator when there are ten or fewer', () => {
+    const repositories = syntheticRepositories(10);
+    const html = renderToStaticMarkup(
+      React.createElement(SelectedRepositoryBadges, { repositories })
+    );
+
+    for (const repository of repositories) {
+      expect(html).toContain(repository.full_name);
+    }
+    expect(html).not.toContain('<button');
+    expect(html).not.toContain('more');
+  });
+
+  test('expands to all repositories and collapses back to the first ten', () => {
+    const dom = installInteractiveDom();
+    try {
+      const root = createRoot(dom.container);
+      try {
+        act(() => {
+          root.render(
+            React.createElement(SelectedRepositoryBadges, {
+              repositories: syntheticRepositories(25),
+            })
+          );
+        });
+
+        const button = dom.container.querySelector('button');
+        expect(button?.getAttribute('aria-expanded')).toBe('false');
+        expect(button?.textContent).toBe('+15 more');
+        expect(dom.container.textContent).not.toContain('org/repository-11');
+
+        act(() => button?.click());
+
+        expect(button?.getAttribute('aria-expanded')).toBe('true');
+        expect(button?.textContent).toBe('Show less');
+        expect(dom.container.textContent).toContain('org/repository-25');
+        expect(dom.container.querySelectorAll('[data-slot="badge"]')).toHaveLength(25);
+
+        act(() => button?.click());
+
+        expect(button?.getAttribute('aria-expanded')).toBe('false');
+        expect(button?.textContent).toBe('+15 more');
+        expect(dom.container.textContent).not.toContain('org/repository-11');
+        expect(dom.container.querySelectorAll('[data-slot="badge"]')).toHaveLength(10);
+      } finally {
+        act(() => root.unmount());
+      }
+    } finally {
+      dom.cleanup();
+    }
+  });
+
+  test('resets expansion when the displayed installation changes', () => {
+    const dom = installInteractiveDom();
+    try {
+      const root = createRoot(dom.container);
+      try {
+        const repositories = syntheticRepositories(25);
+        const renderInstallation = (installationId: number) => {
+          act(() => {
+            root.render(
+              React.createElement(KeyedSelectedRepositoryBadges, {
+                installationId,
+                repositories,
+              })
+            );
+          });
+        };
+
+        renderInstallation(1);
+        const firstButton = dom.container.querySelector('button');
+        act(() => firstButton?.click());
+        expect(dom.container.textContent).toContain('org/repository-25');
+
+        renderInstallation(2);
+        const secondButton = dom.container.querySelector('button');
+        expect(secondButton?.getAttribute('aria-expanded')).toBe('false');
+        expect(secondButton?.textContent).toBe('+15 more');
+        expect(dom.container.textContent).not.toContain('org/repository-11');
+      } finally {
+        act(() => root.unmount());
+      }
+    } finally {
+      dom.cleanup();
+    }
+  });
+});
+
+type LinkedomModule = {
+  parseHTML: (html: string) => {
+    window: Record<string, unknown> & {
+      HTMLElement: typeof HTMLElement;
+      Element: typeof Element;
+      Node: typeof Node;
+      Event: typeof Event;
+      MouseEvent: typeof MouseEvent;
+    };
+    document: Document;
+  };
+};
+
+function installInteractiveDom() {
+  const requireFromHere = createRequire(__filename);
+  const { window, document } = (requireFromHere('linkedom') as LinkedomModule).parseHTML(
+    '<!doctype html><html><body><div id="root"></div></body></html>'
+  );
+  const installed = {
+    window,
+    document,
+    HTMLElement: window.HTMLElement,
+    Element: window.Element,
+    Node: window.Node,
+    Event: window.Event,
+    MouseEvent: window.MouseEvent,
+    IS_REACT_ACT_ENVIRONMENT: true,
+  };
+  const saved = Object.keys(installed).map(
+    name => [name, Object.getOwnPropertyDescriptor(globalThis, name)] as const
+  );
+  Object.assign(globalThis, installed);
+  const container = document.getElementById('root');
+  if (!container) throw new Error('linkedom root missing');
+  return {
+    container,
+    cleanup: () => {
+      for (const [name, descriptor] of saved) {
+        if (descriptor) Object.defineProperty(globalThis, name, descriptor);
+        else Reflect.deleteProperty(globalThis, name);
+      }
+    },
+  };
+}

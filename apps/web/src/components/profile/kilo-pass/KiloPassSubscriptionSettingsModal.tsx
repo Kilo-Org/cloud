@@ -17,15 +17,16 @@ import type { KiloPassTier } from '@kilocode/web-shared/lib/kilo-pass/enums';
 import { KiloPassCadence } from '@kilocode/web-shared/lib/kilo-pass/enums';
 import { getMonthlyPriceUsd } from '@kilocode/web-shared/lib/kilo-pass/bonus';
 import { formatIsoDateString_UsaDateOnlyFormat } from '@/lib/utils';
-import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
+import { useMutation, useQueryClient } from '@tanstack/react-query';
 import { useTRPC } from '@/lib/trpc/utils';
 
-import { getTierName } from './utils';
+import { getKiloPassTierDisplayName } from '@kilocode/app-shared/commerce';
+import { formatKiloPassCadenceLabel } from '@/components/subscriptions/helpers';
 import { getPlanChangeBlockedReason } from './kiloPassPlanChange.logic';
+import { invalidateKiloPassSubscriptionCache } from './kiloPassSubscriptionCache';
 import { useKiloPassSubscriptionInfo } from './useKiloPassSubscriptionInfo';
 import { useKiloPassChurnkeyCancelFlow } from './useKiloPassChurnkeyCancelFlow';
 import {
-  getCadenceLabel,
   UpdateFooter,
   UpdatePanel,
 } from '@/components/profile/kilo-pass/KiloPassSubscriptionSettingsUpdatePanel';
@@ -47,18 +48,13 @@ export function KiloPassSubscriptionSettingsModal(props: SettingsModalProps) {
     onBeforeOpen: onClose,
   });
 
-  const scheduledChangeQuery = useQuery({
-    ...trpc.kiloPass.getScheduledChange.queryOptions(),
-    enabled: isOpen,
-  });
-
   const scheduleChange = useMutation(trpc.kiloPass.scheduleChange.mutationOptions());
   const cancelScheduledChange = useMutation(trpc.kiloPass.cancelScheduledChange.mutationOptions());
 
   const [isCancelingPendingChangeUntilRefetch, setIsCancelingPendingChangeUntilRefetch] =
     useState(false);
 
-  const scheduledChange = scheduledChangeQuery.data?.scheduledChange ?? null;
+  const scheduledChange = subscription.scheduledChange;
 
   const closeModal = () => {
     onClose();
@@ -96,10 +92,6 @@ export function KiloPassSubscriptionSettingsModal(props: SettingsModalProps) {
   const planChangeBlockedReason = getPlanChangeBlockedReason(subscription);
 
   const computedEffectiveAt = useMemo(() => {
-    if (scheduledChange?.effectiveAt) {
-      return scheduledChange.effectiveAt;
-    }
-
     const isCadenceChange = targetCadence !== subscription.cadence;
     if (isCadenceChange) {
       return subscription.nextBillingAt ?? null;
@@ -115,7 +107,6 @@ export function KiloPassSubscriptionSettingsModal(props: SettingsModalProps) {
 
     return subscription.nextBillingAt ?? null;
   }, [
-    scheduledChange?.effectiveAt,
     subscription.cadence,
     subscription.nextBillingAt,
     subscription.nextYearlyIssueAt,
@@ -129,17 +120,8 @@ export function KiloPassSubscriptionSettingsModal(props: SettingsModalProps) {
     : null;
 
   const updateSummary = useMemo(() => {
-    const toTierLabel = getTierName(targetTier);
-    const toCadenceLabel = getCadenceLabel(targetCadence);
-
-    if (scheduledChange && effectiveAtLabel) {
-      const scheduledTierLabel = getTierName(scheduledChange.toTier);
-      const scheduledCadenceLabel = getCadenceLabel(scheduledChange.toCadence);
-      return {
-        title: `Change scheduled → ${scheduledTierLabel} · ${scheduledCadenceLabel}`,
-        body: `Your subscription will switch on ${effectiveAtLabel}. You can cancel the change anytime before then.`,
-      };
-    }
+    const toTierLabel = getKiloPassTierDisplayName(targetTier);
+    const toCadenceLabel = formatKiloPassCadenceLabel(targetCadence);
 
     const isTierChange = targetTier !== subscription.tier;
     const isCadenceChange = targetCadence !== subscription.cadence;
@@ -187,14 +169,7 @@ export function KiloPassSubscriptionSettingsModal(props: SettingsModalProps) {
       title: `Switch to ${toTierLabel} · ${toCadenceLabel}`,
       body,
     };
-  }, [
-    subscription.cadence,
-    subscription.tier,
-    effectiveAtLabel,
-    scheduledChange,
-    targetTier,
-    targetCadence,
-  ]);
+  }, [subscription.cadence, subscription.tier, effectiveAtLabel, targetTier, targetCadence]);
 
   const currentPriceLabel = useMemo(() => {
     const monthly = getMonthlyPriceUsd(subscription.tier);
@@ -220,10 +195,7 @@ export function KiloPassSubscriptionSettingsModal(props: SettingsModalProps) {
       });
       toast(`Change scheduled for ${formatIsoDateString_UsaDateOnlyFormat(result.effectiveAt)}`);
       closeModal();
-      await queryClient.invalidateQueries({ queryKey: trpc.kiloPass.getState.queryKey() });
-      await queryClient.invalidateQueries({
-        queryKey: trpc.kiloPass.getScheduledChange.queryKey(),
-      });
+      await invalidateKiloPassSubscriptionCache({ queryClient, trpc, history: 'billing' });
     } catch (error) {
       const message = error instanceof Error ? error.message : 'Failed to schedule change';
       toast.error(message);
@@ -237,10 +209,7 @@ export function KiloPassSubscriptionSettingsModal(props: SettingsModalProps) {
     try {
       await cancelScheduledChange.mutateAsync();
       toast('Scheduled change canceled');
-      await queryClient.invalidateQueries({ queryKey: trpc.kiloPass.getState.queryKey() });
-      await queryClient.invalidateQueries({
-        queryKey: trpc.kiloPass.getScheduledChange.queryKey(),
-      });
+      await invalidateKiloPassSubscriptionCache({ queryClient, trpc, history: 'billing' });
     } catch (error) {
       const message = error instanceof Error ? error.message : 'Failed to cancel scheduled change';
       toast.error(message);
@@ -294,8 +263,6 @@ export function KiloPassSubscriptionSettingsModal(props: SettingsModalProps) {
             updateSummary={updateSummary}
             planChangeBlockedReason={planChangeBlockedReason}
             onOpenSubscriptionDetails={closeModal}
-            hasScheduledChange={Boolean(scheduledChange)}
-            effectiveAtLabel={effectiveAtLabel}
             onSelectTier={setTargetTier}
             onSelectCadence={setTargetCadence}
           />
@@ -321,11 +288,8 @@ export function KiloPassSubscriptionSettingsModal(props: SettingsModalProps) {
           {showUpdatePanel ? (
             <UpdateFooter
               onBack={() => closeModal()}
-              onCancelPendingChange={handleCancelScheduledChange}
               onScheduleChange={handleScheduleChange}
               isMutating={isMutating}
-              hasPendingChange={pendingChange}
-              isCancelingPendingChange={isCancelingPendingChange}
               isSchedulingChange={scheduleChange.isPending}
               isSameSelection={isSameSelection}
               isPlanChangeBlocked={planChangeBlockedReason !== null}

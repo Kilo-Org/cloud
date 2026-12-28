@@ -8,8 +8,8 @@ export async function register() {
     // The STS reader uses Node APIs; keep it out of the separately built Edge instrumentation.
     const { installWebRuntimeSecrets } = await import('./runtime-secrets');
     installWebRuntimeSecrets();
-    // Names this app in `x-kilo-caller` on every Bouncer call; BOUNCER_CLIENT_AUTH is checked per
-    // call (`bouncer/sts-auth.ts`), and unset sends the legacy key alone. The scopes come from
+    // Names this app in `x-kilo-caller` on every Bouncer call and sends the route's STS token,
+    // the only Bouncer credential (`bouncer/sts-auth.ts`). The scopes come from
     // `BOUNCER_APP_SCOPES`, which a test keeps equal to the production grant of `web.yaml`.
     const { installBouncerAuth } = await import('@kilocode/web-shared/lib/bouncer/sts-auth');
     installBouncerAuth('kilocode-app');

@@ -7,7 +7,8 @@ import {
   CONTROL_PLANE_KILO_MESSAGE_LIMIT,
   CONTROL_PLANE_KILO_RESULT_MAX_BYTES,
 } from '../../../src/shared/control-plane-protocol.js';
-import type { HarnessReads } from './harness.js';
+import { UnsupportedOperationError, type HarnessReads } from './harness.js';
+import type { ControlDiagnosticReporter } from '../../../src/shared/control-diagnostics.js';
 import { rootPathPrefix } from '../../../src/shared/environment-workspace.js';
 import {
   type SessionGitSummaryPayload,
@@ -15,8 +16,9 @@ import {
 } from '../../../src/shared/worktree-changes-wire.js';
 import { collectWorktreeSnapshot } from '../control/worktree-changes.js';
 import { WorktreeFileCaptureError } from '../control/worktree-file-capture.js';
-import { runDirectoryOperation } from '../control/worktree-operations.js';
+import { runDirectoryOperation, WorktreeDeletingError } from '../control/worktree-operations.js';
 import { captureRootSnapshots, snapshotFileDiffs } from './root-changes.js';
+import type { WorkloadIdentity } from './workload-identity.js';
 import { hasEnvironmentRoots, type RouteRoot } from './workspace-roots.js';
 
 /**
@@ -44,12 +46,12 @@ export type ControlPlaneKiloRequestsDeps = {
     payload: SessionGitSummaryPayload,
     signal: AbortSignal
   ) => Promise<WorktreeSnapshotCapture>;
+  /** Unprivileged workload identity to drop privileges to when invoking git. */
+  workload?: WorkloadIdentity;
   log?: (message: string) => void;
+  onDiagnostic?: ControlDiagnosticReporter;
   timeoutMs?: number;
 };
-
-/** The runtime's harness does not serve this native operation. */
-class UnsupportedOperationError extends Error {}
 
 function messageOf(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
@@ -69,7 +71,13 @@ export function createControlPlaneKiloRequests(deps: ControlPlaneKiloRequestsDep
   const captureSnapshot =
     deps.captureSnapshot ??
     ((directory, payload, signal) =>
-      collectWorktreeSnapshot(directory, payload, undefined, signal));
+      collectWorktreeSnapshot(
+        directory,
+        payload,
+        undefined,
+        signal,
+        deps.workload === undefined ? undefined : { workload: deps.workload }
+      ));
 
   function fail(
     requestId: string,
@@ -83,7 +91,7 @@ export function createControlPlaneKiloRequests(deps: ControlPlaneKiloRequestsDep
   async function run(
     client: HarnessReads,
     directory: string,
-    kiloSessionId: string,
+    { sessionId, kiloSessionId }: ControlPlaneKiloRequestFrame['session'],
     operation: ControlPlaneNativeOperation,
     signal: AbortSignal,
     roots: readonly RouteRoot[] | undefined
@@ -106,7 +114,9 @@ export function createControlPlaneKiloRequests(deps: ControlPlaneKiloRequestsDep
         return client.getBackgroundActivity(kiloSessionId, directory, signal);
       case 'session.board':
         if (!client.getAgentBoard) throw new UnsupportedOperationError();
-        return client.getAgentBoard(kiloSessionId, directory, signal);
+        return client.getAgentBoard(kiloSessionId, directory, signal, (event, fields) =>
+          deps.onDiagnostic?.(event, { ...fields, sessionId })
+        );
       case 'session.diff': {
         const nativeDiff = await client.getSessionDiff(kiloSessionId, directory, signal);
         if (!Array.isArray(nativeDiff))
@@ -158,7 +168,7 @@ export function createControlPlaneKiloRequests(deps: ControlPlaneKiloRequestsDep
     try {
       const result = bounded(
         operation,
-        await run(client, route.directory, session.kiloSessionId, operation, signal, route.roots)
+        await run(client, route.directory, session, operation, signal, route.roots)
       );
       const bytes = new TextEncoder().encode(JSON.stringify(result)).length;
       if (bytes > CONTROL_PLANE_KILO_RESULT_MAX_BYTES) {
@@ -193,7 +203,7 @@ export function createControlPlaneKiloRequests(deps: ControlPlaneKiloRequestsDep
         );
         return;
       }
-      if (messageOf(error) === 'worktree_deleting') {
+      if (error instanceof WorktreeDeletingError) {
         deps.emit(fail(requestId, 'not_ready', 'Session directory is not attached', false));
         return;
       }

@@ -11,11 +11,19 @@
  * set. Legacy payloads keep their exact current shapes. New terminal outcome
  * events (`*_settled`) carry the DEC-05 base fields.
  */
+import { PERMISSION_RESPONSES } from '@kilocode/session-ingest-contracts';
 import { z } from 'zod';
-
 import type { SecurityCommandType } from '@kilocode/app-shared/security-agent';
-
+import {
+  KILO_PASS_CADENCES,
+  KILO_PASS_PURCHASE_KINDS,
+  KILO_PASS_TIERS,
+} from '../commerce/kilo-pass-literals';
 import { ORGANIZATION_ROLES } from '../organizations/roles';
+import { PR_INTENTS } from '../pr-review/intent-fingerprint';
+import { isProhibitedPropertyKey, normalizePropertyKey } from './privacy';
+
+export { PERMISSION_RESPONSES };
 
 // ----- shared enums -------------------------------------------------------
 
@@ -31,11 +39,71 @@ export const ANALYTICS_OUTCOMES = [
 
 export const ANALYTICS_SURFACES = ['cloud-agent', 'remote-session'] as const;
 export const SESSION_OPENED_VIA = ['push', 'app'] as const;
-export const PERMISSION_RESPONSES = ['once', 'always', 'reject'] as const;
 export const FEEDBACK_SENTIMENTS = ['positive', 'negative'] as const;
 export const CONSENT_OUTCOME_ACTIONS = ['accepted', 'optional_changed', 'revoked'] as const;
 export const NOTIFICATION_PERMISSION_OUTCOMES = ['granted', 'denied'] as const;
 export const NOTIFICATION_TOKEN_ACTIONS = ['registered', 'unregistered'] as const;
+export const PURCHASE_FAILURE_REASONS = [
+  'user_cancelled',
+  'payment_declined',
+  'network',
+  'store_unavailable',
+  'validation',
+  'unknown',
+] as const;
+export const PURCHASE_FAILURE_STEPS = [
+  'initiate',
+  'payment_sheet',
+  'confirmation',
+  'verification',
+] as const;
+export const UX_FAILURE_CODES = [
+  'generic',
+  'load_failed',
+  'save_failed',
+  'delete_failed',
+  'network',
+  'unauthorized',
+  'validation',
+  'not_found',
+  'timeout',
+  'unknown',
+] as const;
+export type UxFailureCode = (typeof UX_FAILURE_CODES)[number];
+export const UX_FAILURE_FLOWS = [
+  'auth',
+  'billing',
+  'byok',
+  'checkout',
+  'custom_routers',
+  'environment_build',
+  'organizations',
+  'session_share',
+  'sessions',
+  'settings',
+  'unknown',
+] as const;
+export type UxFailureFlow = (typeof UX_FAILURE_FLOWS)[number];
+export const UX_FAILURE_STEPS = [
+  'cancel',
+  'connect',
+  'create',
+  'delete',
+  'destroy',
+  'load',
+  'reprovision',
+  'save',
+  'start',
+  'submit',
+  'unknown',
+] as const;
+export type UxFailureStep = (typeof UX_FAILURE_STEPS)[number];
+
+// Browser extension event vocabularies (shared by the extension producer and
+// the analytics catalog so payload drift fails schema validation).
+export const EXTENSION_SIGN_IN_SOURCES = ['device_auth', 'stored_session', 'uts'] as const;
+export const EXTENSION_SIGN_OUT_REASONS = ['explicit', 'expired'] as const;
+export const EXTENSION_AGENT_MODES = ['safe', 'dangerous', 'agents'] as const;
 
 /**
  * Single authority for the app cold-start outcome vocabulary. The mobile
@@ -67,23 +135,18 @@ export const SESSION_CREATE_ADMISSIONS = ['new', 'takeover'] as const;
 // The four provider-review intents beyond the GitHub set belong to the
 // GitLab/Bitbucket operation ledger (provider-review-router.ts); the ledger
 // taxonomy and the analytics vocabulary stay one list.
-export const PR_INTENTS = [
-  'merge',
-  'submit_review',
-  'create_review_comment',
-  'reply_comment',
-  'add_pr_comment',
-  'resolve_thread',
-  'unresolve_thread',
-  'enable_auto_merge',
-  'disable_auto_merge',
-] as const;
+export { PR_INTENTS };
 export const SECURITY_INTENTS = [
   'manual_sync',
   'dismiss_finding',
   'start_analysis',
   'apply_auto_remediation',
 ] as const;
+export type SecurityLedgerIntent = (typeof SECURITY_INTENTS)[number];
+
+export function isSecurityLedgerIntent(value: string): value is SecurityLedgerIntent {
+  return (SECURITY_INTENTS as readonly string[]).includes(value);
+}
 
 /**
  * Ledger intent per security command type. The ledger intent names predate the
@@ -100,6 +163,55 @@ export const PR_RECONCILE_RESULTS = [
   'confirmed_absent',
   'unresolved',
 ] as const;
+
+// SSH client outcomes. Every value is a closed allowlist: the events carry no
+// host, username, connection target, command, path, or key material.
+export const SSH_AUTH_METHODS = ['password', 'key', 'keyboard_interactive'] as const;
+export const SSH_FAILURE_CATEGORIES = [
+  'none',
+  'unknown',
+  'network',
+  'timeout',
+  'channel_closed',
+  'auth_failed',
+  'auth_cancelled',
+  'host_key_rejected',
+  'unsupported_algorithm',
+  'key_parse',
+  'wrong_passphrase',
+  'protocol',
+  'key_generation',
+  'not_found',
+  'permission_denied',
+  'cancelled',
+  'forwarding',
+  'local_io',
+  'invalid_export',
+  'output_limit',
+  'disconnected',
+  'user',
+  'key_missing',
+  'host_missing',
+  'unavailable',
+] as const;
+export const SSH_OPERATION_OUTCOMES = ['completed', 'failed', 'cancelled'] as const;
+export const SSH_RECONNECT_OUTCOMES = [
+  'succeeded',
+  'failed',
+  'requires_input',
+  'abandoned',
+] as const;
+export const SSH_TRANSFER_DIRECTIONS = ['upload', 'download'] as const;
+export const SSH_FORWARD_DIRECTIONS = ['local', 'remote'] as const;
+export const SSH_TERMINAL_OUTCOMES = ['connected', 'stopped', 'exited', 'failed'] as const;
+
+export type SshAuthMethod = (typeof SSH_AUTH_METHODS)[number];
+export type SshFailureCategory = (typeof SSH_FAILURE_CATEGORIES)[number];
+export type SshOperationOutcome = (typeof SSH_OPERATION_OUTCOMES)[number];
+export type SshReconnectOutcome = (typeof SSH_RECONNECT_OUTCOMES)[number];
+export type SshTransferDirection = (typeof SSH_TRANSFER_DIRECTIONS)[number];
+export type SshForwardDirection = (typeof SSH_FORWARD_DIRECTIONS)[number];
+export type SshTerminalOutcome = (typeof SSH_TERMINAL_OUTCOMES)[number];
 
 // ----- event name constants ------------------------------------------------
 
@@ -119,6 +231,14 @@ export const APP_STARTUP_EVENT = 'app_startup';
 export const CLAW_WEATHER_LOCATION_SELECTED_EVENT = 'claw_weather_location_selected';
 export const CLAW_WEATHER_LOCATION_SKIPPED_EVENT = 'claw_weather_location_skipped';
 
+// Browser extension events. The extension re-exports these constants so its
+// existing imports stay unchanged while the catalog remains the single source.
+export const EXTENSION_SIGNED_IN_EVENT = 'extension_signed_in';
+export const EXTENSION_SIGNED_OUT_EVENT = 'extension_signed_out';
+export const CONVERSATION_CREATED_EVENT = 'conversation_created';
+/** Daily heartbeat: at most one per signed-in user per local day, on panel open. */
+export const EXTENSION_ACTIVE_EVENT = 'extension_active';
+
 /** AppsFlyer-only mirrored event (raw string at the auth call site). */
 export const LOGIN_EVENT = 'login';
 
@@ -130,6 +250,17 @@ export const CONSENT_OUTCOME_EVENT = 'consent_outcome';
 export const NOTIFICATION_PERMISSION_RESPONDED_EVENT = 'notification_permission_responded';
 export const NOTIFICATION_TOKEN_UPDATED_EVENT = 'notification_token_updated';
 export const ORGANIZATION_MEMBER_JOINED_EVENT = 'organization_member_joined';
+export const UX_FAILURE_EVENT = 'ux_failure';
+
+export const SSH_CONNECT_SUCCEEDED_EVENT = 'ssh_connect_succeeded';
+export const SSH_CONNECT_FAILED_EVENT = 'ssh_connect_failed';
+export const SSH_RECONNECT_EVENT = 'ssh_reconnect';
+export const SSH_SFTP_TRANSFER_EVENT = 'ssh_sftp_transfer';
+export const SSH_FORWARD_STARTED_EVENT = 'ssh_forward_started';
+export const SSH_FORWARD_FAILED_EVENT = 'ssh_forward_failed';
+export const SSH_EXPORT_EVENT = 'ssh_export';
+export const SSH_IMPORT_EVENT = 'ssh_import';
+export const SSH_SANDBOX_TERMINAL_EVENT = 'ssh_sandbox_terminal';
 
 // New terminal outcome events (Wave 2 ledger settle path only).
 export const SESSION_CREATE_SETTLED_EVENT = 'session_create_settled';
@@ -179,11 +310,13 @@ export const ANALYTICS_EVENT_SCHEMAS = {
       via: z.enum(SESSION_OPENED_VIA),
     })
     .strict(),
-  [MESSAGE_SENT_EVENT]: z
-    .object({
-      surface: z.enum(ANALYTICS_SURFACES),
-    })
-    .strict(),
+  // Mobile sends `{ surface }`; the browser extension sends `{ mode }`. Each
+  // client shape is its own strict object arm, so an empty, mixed, or
+  // unknown-key payload is rejected.
+  [MESSAGE_SENT_EVENT]: z.union([
+    z.object({ surface: z.enum(ANALYTICS_SURFACES) }).strict(),
+    z.object({ mode: z.enum(EXTENSION_AGENT_MODES) }).strict(),
+  ]),
   // Accepted-phase metadata, not a terminal outcome (recorded exclusion).
   [SESSION_CREATED_EVENT]: z
     .object({
@@ -213,8 +346,30 @@ export const ANALYTICS_EVENT_SCHEMAS = {
     })
     .strict(),
   [KILO_PASS_PURCHASE_STARTED_EVENT]: z.object({}).strict(),
-  [KILO_PASS_PURCHASE_COMPLETED_EVENT]: z.object({}).strict(),
-  [KILO_PASS_PURCHASE_FAILED_EVENT]: z.object({}).strict(),
+  // Mobile emits no properties; the Stripe web path carries the purchase
+  // summary. Each shape is its own strict arm so mixed or partial payloads
+  // are rejected.
+  [KILO_PASS_PURCHASE_COMPLETED_EVENT]: z.union([
+    z.object({}).strict(),
+    z
+      .object({
+        channel: z.literal('stripe'),
+        tier: z.enum(KILO_PASS_TIERS),
+        cadence: z.enum(KILO_PASS_CADENCES),
+        purchase_kind: z.enum(KILO_PASS_PURCHASE_KINDS),
+        amount_paid_usd: z.number().finite().nonnegative(),
+        currency: z.string().regex(/^[a-z]{3}$/),
+        livemode: z.boolean(),
+      })
+      .strict(),
+  ]),
+  [KILO_PASS_PURCHASE_FAILED_EVENT]: z
+    .object({
+      reason: z.enum(PURCHASE_FAILURE_REASONS).optional(),
+      step: z.enum(PURCHASE_FAILURE_STEPS).optional(),
+      duration_ms: metric.optional(),
+    })
+    .strict(),
   [APP_STARTUP_EVENT]: z
     .object({
       outcome: z.enum(STARTUP_OUTCOMES),
@@ -227,8 +382,31 @@ export const ANALYTICS_EVENT_SCHEMAS = {
     })
     .strict(),
 
-  [CLAW_WEATHER_LOCATION_SELECTED_EVENT]: z.object({}).strict(),
+  [CLAW_WEATHER_LOCATION_SELECTED_EVENT]: z
+    .object({
+      source: z.enum(['browser', 'text']),
+    })
+    .strict(),
   [CLAW_WEATHER_LOCATION_SKIPPED_EVENT]: z.object({}).strict(),
+
+  // --- browser extension events ---
+  [EXTENSION_SIGNED_IN_EVENT]: z
+    .object({
+      source: z.enum(EXTENSION_SIGN_IN_SOURCES),
+    })
+    .strict(),
+  [EXTENSION_SIGNED_OUT_EVENT]: z
+    .object({
+      reason: z.enum(EXTENSION_SIGN_OUT_REASONS),
+    })
+    .strict(),
+  // Mobile sends the legacy literal surface; the extension sends either no
+  // payload or the agent mode. Each shape is its own strict object arm.
+  [CONVERSATION_CREATED_EVENT]: z.union([
+    z.object({ surface: z.literal('cloud-agent') }).strict(),
+    z.object({ mode: z.enum(EXTENSION_AGENT_MODES).optional() }).strict(),
+  ]),
+  [EXTENSION_ACTIVE_EVENT]: z.object({}).strict(),
 
   // AppsFlyer-only mirrored auth event (no properties today).
   [LOGIN_EVENT]: z.object({}).strict(),
@@ -254,6 +432,71 @@ export const ANALYTICS_EVENT_SCHEMAS = {
   [ORGANIZATION_MEMBER_JOINED_EVENT]: z
     .object({
       role: z.enum(ORGANIZATION_ROLES),
+    })
+    .strict(),
+  [UX_FAILURE_EVENT]: z
+    .object({
+      surface: z.enum(ANALYTICS_SOURCES),
+      code: z.enum(UX_FAILURE_CODES),
+      flow: z.enum(UX_FAILURE_FLOWS).optional(),
+      step: z.enum(UX_FAILURE_STEPS).optional(),
+    })
+    .strict(),
+
+  // --- SSH client events (closed allowlists only) ---
+  // `category` is the failure category, `none` when the event is an outcome
+  // that did not fail. `authMethod` is the credential type, never a value.
+  [SSH_CONNECT_SUCCEEDED_EVENT]: z
+    .object({
+      category: z.enum(SSH_FAILURE_CATEGORIES),
+      authMethod: z.enum(SSH_AUTH_METHODS),
+    })
+    .strict(),
+  [SSH_CONNECT_FAILED_EVENT]: z
+    .object({
+      category: z.enum(SSH_FAILURE_CATEGORIES),
+      authMethod: z.enum(SSH_AUTH_METHODS),
+    })
+    .strict(),
+  [SSH_RECONNECT_EVENT]: z
+    .object({
+      outcome: z.enum(SSH_RECONNECT_OUTCOMES),
+    })
+    .strict(),
+  [SSH_SFTP_TRANSFER_EVENT]: z
+    .object({
+      direction: z.enum(SSH_TRANSFER_DIRECTIONS),
+      outcome: z.enum(SSH_OPERATION_OUTCOMES),
+      category: z.enum(SSH_FAILURE_CATEGORIES),
+    })
+    .strict(),
+  [SSH_FORWARD_STARTED_EVENT]: z
+    .object({
+      direction: z.enum(SSH_FORWARD_DIRECTIONS),
+      category: z.enum(SSH_FAILURE_CATEGORIES),
+    })
+    .strict(),
+  [SSH_FORWARD_FAILED_EVENT]: z
+    .object({
+      direction: z.enum(SSH_FORWARD_DIRECTIONS),
+      category: z.enum(SSH_FAILURE_CATEGORIES),
+    })
+    .strict(),
+  [SSH_EXPORT_EVENT]: z
+    .object({
+      outcome: z.enum(SSH_OPERATION_OUTCOMES),
+      category: z.enum(SSH_FAILURE_CATEGORIES),
+    })
+    .strict(),
+  [SSH_IMPORT_EVENT]: z
+    .object({
+      outcome: z.enum(SSH_OPERATION_OUTCOMES),
+      category: z.enum(SSH_FAILURE_CATEGORIES),
+    })
+    .strict(),
+  [SSH_SANDBOX_TERMINAL_EVENT]: z
+    .object({
+      outcome: z.enum(SSH_TERMINAL_OUTCOMES),
     })
     .strict(),
 
@@ -305,6 +548,80 @@ export const ANALYTICS_EVENT_SCHEMAS = {
     })
     .strict(),
 } as const satisfies Record<string, z.ZodType>;
+
+const NO_CARVE_OUTS: ReadonlySet<string> = new Set();
+
+/** The zod definition fields the closed-enum check reads, matching the probe
+ *  `event-map.test.ts` uses. */
+type ZodDefProbe = {
+  type?: string;
+  shape?: Record<string, z.ZodType>;
+  innerType?: z.ZodType;
+  options?: readonly z.ZodType[];
+};
+
+/** Reads a schema's definition. Zod exposes no public accessor for it, so the
+ *  cast is the only way to inspect the field kinds this module classifies. */
+function defOf(schema: z.ZodType): ZodDefProbe {
+  return (schema as unknown as { _def: ZodDefProbe })._def;
+}
+
+/** Whether `schema` accepts only a fixed set of literal values, so a payload
+ *  value under that key can never be free text. Optional, nullable, default
+ *  and readonly wrappers are unwrapped; a `z.string()` or any other open
+ *  schema is not a closed enum. */
+function isClosedEnum(schema: z.ZodType): boolean {
+  const def = defOf(schema);
+  switch (def.type) {
+    case 'enum':
+    case 'literal':
+      return true;
+    case 'union':
+      return def.options !== undefined && def.options.length > 0 && def.options.every(isClosedEnum);
+    case 'optional':
+    case 'nullable':
+    case 'default':
+    case 'readonly':
+      return def.innerType !== undefined && isClosedEnum(def.innerType);
+    default:
+      return false;
+  }
+}
+
+/**
+ * The deny-list terms a schema declares as a closed enum —
+ * `auth_method` on the SSH connect events. Keyed by event name so runtime
+ * redaction allows them only there: the same key on another event, on a
+ * free-text property carrying that name, or on an uncataloged dynamic payload
+ * is still scrubbed.
+ */
+export function deriveDenyListCarveOuts(
+  schemas: Record<string, z.ZodType>
+): ReadonlyMap<string, ReadonlySet<string>> {
+  return new Map(
+    Object.entries(schemas).flatMap(([name, schema]) => {
+      const { type, shape } = defOf(schema);
+      if (type !== 'object' || !shape) {
+        return [];
+      }
+      const carvedOut = Object.entries(shape)
+        .filter(([key, value]) => isProhibitedPropertyKey(key) && isClosedEnum(value))
+        .map(([key]) => normalizePropertyKey(key));
+      return carvedOut.length === 0 ? [] : [[name, new Set(carvedOut)] as const];
+    })
+  );
+}
+
+/** Deny-list carve-outs of the cataloged events, derived from their schemas. */
+export const ANALYTICS_DENY_LIST_CARVE_OUTS: ReadonlyMap<
+  string,
+  ReadonlySet<string>
+> = deriveDenyListCarveOuts(ANALYTICS_EVENT_SCHEMAS);
+
+/** The deny-list terms `name`'s schema declares, empty for every other event. */
+export function analyticsCarveOutKeys(name: string): ReadonlySet<string> {
+  return ANALYTICS_DENY_LIST_CARVE_OUTS.get(name) ?? NO_CARVE_OUTS;
+}
 
 /** Inferred event-name → payload type map. */
 export type AnalyticsEventMap = {

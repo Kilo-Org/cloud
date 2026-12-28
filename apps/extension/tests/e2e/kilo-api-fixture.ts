@@ -3,61 +3,23 @@ import { expect } from '@playwright/test';
 import type { BrowserContext, Locator, Page } from '@playwright/test';
 import { z } from 'zod';
 import {
-  KILO_BROWSER_TOOL_NAMES,
-  KILO_BROWSER_TOOL_PREFIX,
-  SAFE_BROWSER_TOOL_NAMES,
-} from '../../src/shared/browser-tool-contract';
-const toolMessageSchema = z.object({
-  content: z.string(),
-  role: z.literal('tool'),
-});
-const userMessageSchema = z.object({
-  content: z.string(),
-  role: z.literal('user'),
-});
-const toolDefinitionSchema = z.object({
-  function: z.object({
-    name: z.unknown().optional(),
-  }),
-});
-const chatRequestSchema = z.object({
-  messages: z.array(z.unknown()).optional(),
-  model: z.string().min(1),
-  tools: z.array(z.unknown()).optional(),
-});
-const toolResultSchema = z.object({
-  value: z.number(),
-});
-const getToolResultHtmlLength = (body: unknown): string => {
-  const request = chatRequestSchema.safeParse(body);
+  chatCompletionStreamResponse,
+  chatRequestSchema,
+  getRequestToolNames,
+  getToolResultHtmlLength,
+  safeToolNames,
+  userMessageSchema,
+} from './gateway-e2e-helpers';
 
-  if (!request.success || request.data.messages === undefined) {
-    return 'unknown';
-  }
-
-  const toolMessage = request.data.messages
-    .map(message => toolMessageSchema.safeParse(message))
-    .find(message => message.success);
-
-  if (toolMessage === undefined || !toolMessage.success) {
-    return 'unknown';
-  }
-
-  const toolResult = toolResultSchema.safeParse(JSON.parse(toolMessage.data.content));
-
-  return toolResult.success ? String(toolResult.data.value) : 'unknown';
-};
-
-// The real gateway always reports a finish_reason; a canned completion without one would look like a truncated stream and trigger the turn runner's transparent retry. Append the terminal chunk unless the fixture pins its own.
-const hasFinishReason = (events: unknown[]): boolean =>
-  events.some(event => JSON.stringify(event).includes('"finish_reason"'));
-
-const chatCompletionStreamResponse = (events: unknown[]): string => {
-  const terminal = hasFinishReason(events)
-    ? []
-    : [{ choices: [{ delta: {}, finish_reason: 'stop' }] }];
-  return `${[...events, ...terminal].map(event => `data: ${JSON.stringify(event)}\n\n`).join('')}data: [DONE]\n\n`;
-};
+export {
+  dangerousBrowserToolNames,
+  dangerousToolNames,
+  expectedToolNamesForMode,
+  safeBrowserToolNames,
+  safeToolNames,
+  workflowToolNames,
+} from './gateway-e2e-helpers';
+export type { ExtensionAgentMode } from './gateway-e2e-helpers';
 
 /*
  * The default turn inspects the selected tab and reports its HTML length. It
@@ -67,50 +29,6 @@ const chatCompletionStreamResponse = (events: unknown[]): string => {
  */
 const evaluateFixtureFunction = '() => document.documentElement.outerHTML.length';
 const chatCompletionsPath = '/api/gateway/v1/chat/completions';
-/** The four workflow tools exposed in both modes (the dangerous-only two are added below). */
-export const workflowToolNames = [
-  'search_workflows',
-  'get_workflow',
-  'save_workflow',
-  'save_memory',
-];
-
-/*
- * The model-facing browser tools are the vendored Playwright MCP contract with
- * the `playwright_` -> `kilo_` prefix rename. Safe mode exposes exactly the
- * upstream read-only entries; danger mode exposes the whole contract, both in
- * upstream order. Derived here so a contract change can never leave the
- * expectation behind the product.
- */
-export const safeBrowserToolNames: readonly string[] = SAFE_BROWSER_TOOL_NAMES.map(
-  name => `${KILO_BROWSER_TOOL_PREFIX}${name}`
-);
-
-export const dangerousBrowserToolNames: readonly string[] = KILO_BROWSER_TOOL_NAMES;
-
-export type ExtensionAgentMode = 'dangerous' | 'safe';
-
-const nonBrowserToolNames = ['web_search', 'search_memories', 'get_memory'] as const;
-
-/**
- * The exact ordered tool list the extension sends to the gateway for a mode:
- * the mode's browser tools, the web/memory tools, then the workflow tools.
- * Shared by `mockKiloApi`'s per-request assertion and by the specs that show
- * each `kilo_` name against its `playwright_` counterpart.
- */
-export const expectedToolNamesForMode = (mode: ExtensionAgentMode): string[] =>
-  mode === 'dangerous'
-    ? [
-        ...dangerousBrowserToolNames,
-        ...nonBrowserToolNames,
-        ...workflowToolNames,
-        'run_workflow',
-        'delete_workflow',
-      ]
-    : [...safeBrowserToolNames, ...nonBrowserToolNames, ...workflowToolNames];
-
-export const safeToolNames = expectedToolNamesForMode('safe');
-export const dangerousToolNames = expectedToolNamesForMode('dangerous');
 interface MockGatewayModel {
   readonly contextLength?: number;
   readonly hasUserByokAvailable?: boolean;
@@ -384,15 +302,7 @@ export const mockKiloApi = async (
       expect(parsedBody.success ? expectedModelIds.includes(parsedBody.data.model) : false).toBe(
         true
       );
-      expect(
-        parsedBody.success && parsedBody.data.tools !== undefined
-          ? parsedBody.data.tools.map(tool => {
-              const parsedTool = toolDefinitionSchema.safeParse(tool);
-
-              return parsedTool.success ? parsedTool.data.function.name : undefined;
-            })
-          : []
-      ).toStrictEqual(toolNames);
+      expect(getRequestToolNames(body)).toStrictEqual(toolNames);
       const userMessages = messages
         .map(message => userMessageSchema.safeParse(message))
         .filter(message => message.success)

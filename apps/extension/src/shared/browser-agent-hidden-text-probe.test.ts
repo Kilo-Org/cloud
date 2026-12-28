@@ -1,7 +1,11 @@
-/* eslint-disable no-new-func, typescript/no-implied-eval, typescript/no-unsafe-call, typescript/no-unsafe-type-assertion -- the probe is page-side source; running that exact string against a test DOM is the point */
+/* eslint-disable eslint/max-lines, no-new-func, typescript/no-implied-eval, typescript/no-unsafe-call, typescript/no-unsafe-type-assertion, typescript/unbound-method -- the probe is page-side source; running that exact string against a test DOM is the point */
 import { describe, expect, it, vi } from 'vitest';
 import { JSDOM } from 'jsdom';
-import { hiddenTextProbeExpression, readFrameHiddenText } from './browser-agent-probes';
+import {
+  MAX_HIDDEN_TEXT_NODES,
+  hiddenTextProbeExpression,
+  readFrameHiddenText,
+} from './browser-agent-probes';
 
 /*
  * The hidden-text probe is page-side source: it runs in the tab's isolated
@@ -61,12 +65,26 @@ const UNSCOPED_HIDDEN_TEXT_PROBE = `(() => {
 interface ProbePage {
   /** Every distinct collapsed text in the page: the names a snapshot of it could print. */
   readonly texts: readonly string[];
-  /** Runs one probe expression in the page; returns its hidden texts and the style reads it made. */
+  /** Runs one probe expression in the page; returns its hidden texts and the work it did. */
   readonly run: (expression: string) => {
+    /** The probe's own answer, as the string the debugger returns. */
+    readonly answer: string;
+    readonly ariaHiddenAttributeReads: number;
+    readonly closestCalls: number;
     readonly getComputedStyleCalls: number;
     readonly hidden: ReadonlySet<string>;
+    readonly viewportReads: number;
+    readonly viewportReadsByKey: Readonly<Record<string, number>>;
+    readonly whitespaceReplacements: number;
   };
   readonly elementCount: number;
+}
+
+interface ProbePageOptions {
+  /** Builds what markup cannot, such as a shadow root. */
+  readonly setup?: (document: Document) => void;
+  readonly htmlAttributes?: Readonly<Record<string, string>>;
+  readonly scroll?: { readonly scrollX: number; readonly scrollY: number };
 }
 
 /**
@@ -76,15 +94,49 @@ interface ProbePage {
  */
 const probePage = (
   html: string,
-  bodyAttributes: Readonly<Record<string, string>> = {}
+  bodyAttributes: Readonly<Record<string, string>> = {},
+  options: ProbePageOptions = {}
 ): ProbePage => {
   const dom = new JSDOM(`<!doctype html><html><body>${html}</body></html>`);
   const { window } = dom;
   const { document } = window;
 
+  for (const [name, value] of Object.entries(options.htmlAttributes ?? {})) {
+    document.documentElement.setAttribute(name, value);
+  }
+
   for (const [name, value] of Object.entries(bodyAttributes)) {
     document.body.setAttribute(name, value);
   }
+
+  options.setup?.(document);
+
+  const { scroll } = options;
+
+  if (scroll !== undefined) {
+    Object.defineProperty(window, 'scrollX', { configurable: true, get: () => scroll.scrollX });
+    Object.defineProperty(window, 'scrollY', { configurable: true, get: () => scroll.scrollY });
+  }
+
+  const rectList = (
+    rects: readonly {
+      readonly height: number;
+      readonly left: number;
+      readonly top: number;
+      readonly width: number;
+    }[]
+  ): DOMRectList => {
+    const list: Record<number | 'item' | 'length', unknown> = {
+      item: (index: number) => rects[index] ?? null,
+      length: rects.length,
+    };
+
+    rects.forEach((rect, index) => {
+      list[index] = rect;
+    });
+
+    return list as unknown as DOMRectList;
+  };
 
   vi.spyOn(window.Element.prototype, 'getClientRects').mockImplementation(function getClientRects(
     this: Element
@@ -92,12 +144,12 @@ const probePage = (
     const spec = this instanceof window.HTMLElement ? this.dataset['rect'] : undefined;
 
     if (spec === 'none') {
-      return [] as unknown as DOMRectList;
+      return rectList([]);
     }
 
     const [left = 10, top = 10, width = 100, height = 20] = (spec ?? '').split(',').map(Number);
 
-    return [{ height, left, top, width }] as unknown as DOMRectList;
+    return rectList([{ height, left, top, width }]);
   });
 
   const texts = new Set<string>();
@@ -111,10 +163,76 @@ const probePage = (
     }
   }
 
+  let ariaHiddenAttributeReads = 0;
+  let closestCalls = 0;
+  let viewportReads = 0;
+  const viewportReadsByKey = new Map<string, number>();
+  const originalGetAttribute = window.Element.prototype.getAttribute;
+  const originalClosest = window.Element.prototype.closest;
+
+  vi.spyOn(window.Element.prototype, 'getAttribute').mockImplementation(function getAttribute(
+    this: Element,
+    name: string
+  ) {
+    if (name === 'aria-hidden') {
+      ariaHiddenAttributeReads += 1;
+    }
+
+    return originalGetAttribute.call(this, name);
+  });
+  vi.spyOn(window.Element.prototype, 'closest').mockImplementation(function closest(
+    this: Element,
+    selector: string
+  ) {
+    closestCalls += 1;
+
+    return originalClosest.call(this, selector);
+  });
+
+  const instrumentGetter = (target: object, key: string): void => {
+    let owner: object | null = target;
+    let descriptor: PropertyDescriptor | undefined = Object.getOwnPropertyDescriptor(target, key);
+
+    while (owner !== null && descriptor === undefined) {
+      descriptor = Object.getOwnPropertyDescriptor(owner, key);
+      owner = Object.getPrototypeOf(owner) as object | null;
+    }
+
+    if (descriptor === undefined) {
+      return;
+    }
+
+    const getter = descriptor.get;
+
+    if (getter === undefined) {
+      return;
+    }
+
+    Object.defineProperty(target, key, {
+      configurable: true,
+      enumerable: descriptor.enumerable ?? false,
+      get(this: object) {
+        viewportReads += 1;
+        viewportReadsByKey.set(key, (viewportReadsByKey.get(key) ?? 0) + 1);
+
+        return getter.call(this) as unknown;
+      },
+    });
+  };
+
+  for (const key of ['scrollHeight', 'scrollWidth']) {
+    instrumentGetter(document.documentElement, key);
+  }
+
+  for (const key of ['innerHeight', 'innerWidth', 'scrollX', 'scrollY']) {
+    instrumentGetter(window, key);
+  }
+
   return {
     elementCount: document.querySelectorAll('*').length,
     run: expression => {
       let getComputedStyleCalls = 0;
+      let whitespaceReplacements = 0;
       const countingGetComputedStyle = (element: Element): CSSStyleDeclaration => {
         getComputedStyleCalls += 1;
 
@@ -127,11 +245,46 @@ const probePage = (
         'NodeFilter',
         `return ${expression};`
       );
-      const payload = JSON.parse(
-        String(evaluate(document, window, countingGetComputedStyle, window.NodeFilter))
-      ) as { hidden: string[] };
+      const originalReplace = String.prototype.replace;
+      const replaceSpy = vi.spyOn(String.prototype, 'replace').mockImplementation(function replace(
+        this: string,
+        search: string | RegExp,
+        replacement: string
+      ) {
+        if (search instanceof RegExp && String(search) === String.raw`/\s+/g`) {
+          whitespaceReplacements += 1;
+        }
 
-      return { getComputedStyleCalls, hidden: new Set(payload.hidden) };
+        return (
+          originalReplace as (this: string, search: string | RegExp, replacement: string) => string
+        ).call(this, search, replacement);
+      } as typeof String.prototype.replace);
+
+      ariaHiddenAttributeReads = 0;
+      closestCalls = 0;
+      viewportReads = 0;
+      viewportReadsByKey.clear();
+
+      let answer = '';
+
+      try {
+        answer = String(evaluate(document, window, countingGetComputedStyle, window.NodeFilter));
+      } finally {
+        replaceSpy.mockRestore();
+      }
+
+      const payload = JSON.parse(answer) as { hidden: string[] };
+
+      return {
+        answer,
+        ariaHiddenAttributeReads,
+        closestCalls,
+        getComputedStyleCalls,
+        hidden: new Set(payload.hidden),
+        viewportReads,
+        viewportReadsByKey: Object.fromEntries(viewportReadsByKey),
+        whitespaceReplacements,
+      };
     },
     texts: [...texts],
   };
@@ -181,6 +334,96 @@ const rowsPage = (cells: string): ProbePage =>
       )
       .join('')
   );
+
+/** Gives each named element of the page an open shadow root with this markup. */
+const attachShadows = (document: Document, shadows: Readonly<Record<string, string>>): void => {
+  for (const [name, html] of Object.entries(shadows)) {
+    for (const host of document.querySelectorAll(name)) {
+      host.attachShadow({ mode: 'open' }).innerHTML = html;
+    }
+  }
+};
+
+describe('hidden text outside the light text nodes', () => {
+  it('finds text a component hides in its open shadow root, or whose host is hidden', () => {
+    const page = probePage(
+      '<x-card></x-card><x-gone style="opacity: 0"></x-gone><x-slot><i>Slotted text</i></x-slot>',
+      {},
+      {
+        setup: document => {
+          attachShadows(document, {
+            'x-card':
+              '<p style="display: none">Shadow secret</p><p>Shadow shown</p><x-inner></x-inner>',
+            'x-gone': '<p>Hidden host text</p>',
+            'x-slot': '<div aria-hidden="true"><slot></slot></div>',
+          });
+        },
+      }
+    );
+
+    expect(
+      page.run(
+        hiddenTextProbeExpression([
+          'Shadow secret',
+          'Shadow shown',
+          'Hidden host text',
+          'Slotted text',
+        ])
+      ).hidden
+    ).toStrictEqual(new Set(['Shadow secret', 'Hidden host text', 'Slotted text']));
+  });
+
+  it('reads the closed shadow roots the debugger handed to its world', () => {
+    const roots = new WeakMap<Element, ShadowRoot>();
+    const page = probePage(
+      '<x-card>Slotted text</x-card>',
+      {},
+      {
+        setup: document => {
+          for (const host of document.querySelectorAll('x-card')) {
+            const root = host.attachShadow({ mode: 'closed' });
+
+            root.innerHTML =
+              '<p style="display: none">Closed secret</p><p>Closed shown</p><div aria-hidden="true"><slot></slot></div>';
+            roots.set(host, root);
+          }
+        },
+      }
+    );
+
+    vi.stubGlobal('__kiloClosedRoots', roots);
+    const { hidden } = page.run(
+      hiddenTextProbeExpression(['Closed secret', 'Closed shown', 'Slotted text'])
+    );
+    vi.unstubAllGlobals();
+
+    expect(hidden).toStrictEqual(new Set(['Closed secret', 'Slotted text']));
+  });
+
+  it('finds the names of hidden elements, and keeps a name a visible element shares', () => {
+    const page = probePage(
+      '<button style="opacity: 0" aria-label="Ghost  label"></button>' +
+        '<img style="visibility: hidden" alt="Ghost image">' +
+        '<input data-rect="none" placeholder="Ghost field">' +
+        '<a aria-hidden="true" title="Ghost title"></a>' +
+        '<button style="display: none" aria-label="Close"></button>' +
+        '<button aria-label="Close"></button><button aria-label="Shown label"></button>'
+    );
+
+    expect(
+      page.run(
+        hiddenTextProbeExpression([
+          'Ghost label',
+          'Ghost image',
+          'Ghost field',
+          'Ghost title',
+          'Close',
+          'Shown label',
+        ])
+      ).hidden
+    ).toStrictEqual(new Set(['Ghost label', 'Ghost image', 'Ghost field', 'Ghost title']));
+  });
+});
 
 describe('candidate-scoped hidden text probe', () => {
   it('agrees with the unscoped probe on every text of a page with each kind of hidden text', () => {
@@ -245,9 +488,246 @@ describe('candidate-scoped hidden text probe', () => {
       page.run(hiddenTextProbeExpression(page.texts)).getComputedStyleCalls
     ).toBeLessThanOrEqual(page.elementCount);
   });
+
+  it('agrees on case-sensitive and nested aria-hidden attributes', () => {
+    const page = probePage(`
+      <p aria-hidden="false">False attribute</p>
+      <p aria-hidden="TRUE">Uppercase attribute</p>
+      <div aria-hidden="true"><section><p aria-hidden="false">Nested false</p></section></div>
+      <div aria-hidden="true"><div><span>Deep hidden</span></div></div>
+    `);
+    const hidden = expectAgreement(page, [...page.texts, 'Missing']);
+
+    expect([...hidden].toSorted()).toStrictEqual(['Deep hidden', 'Nested false']);
+  });
+
+  it('inspects each ancestor for aria-hidden at most once with no closest() calls', () => {
+    const page = rowsPage('<b>cell</b>');
+    const result = page.run(hiddenTextProbeExpression(page.texts));
+
+    expect(result.closestCalls).toBe(0);
+    expect(result.ariaHiddenAttributeReads).toBeLessThanOrEqual(page.elementCount);
+  });
+
+  it('reads viewport and document scroll bounds at most once per probe', () => {
+    const page = rowsPage('<b>cell</b>');
+    const result = page.run(hiddenTextProbeExpression(page.texts));
+
+    expect(result.viewportReads).toBeGreaterThan(0);
+    expect(result.viewportReads).toBeLessThanOrEqual(6);
+    expect(Math.max(...Object.values(result.viewportReadsByKey))).toBeLessThanOrEqual(1);
+
+    const hiddenBody = probePage('<p>Only</p>', { 'aria-hidden': 'true' });
+
+    expect(hiddenBody.run(hiddenTextProbeExpression(['Only'])).viewportReads).toBe(0);
+  });
+
+  it('agrees when the document element is aria-hidden or the viewport is scrolled', () => {
+    const rootHidden = probePage(
+      '<p>Root hidden</p>',
+      {},
+      { htmlAttributes: { 'aria-hidden': 'true' } }
+    );
+
+    expect([...expectAgreement(rootHidden, rootHidden.texts)]).toStrictEqual(['Root hidden']);
+
+    const scrolled = probePage(
+      '<p data-rect="-150,10,100,20">Scrolled into view</p><p data-rect="-301,10,100,20">Still offscreen</p>',
+      {},
+      { scroll: { scrollX: 200, scrollY: 0 } }
+    );
+
+    expect([...expectAgreement(scrolled, scrolled.texts)]).toStrictEqual(['Still offscreen']);
+  });
+
+  it('does not run whitespace-collapsing replacements on trivial text nodes', () => {
+    const page = probePage('<p>Alpha</p> <p>Beta</p><p style="display: none">Gamma</p>');
+    const result = page.run(hiddenTextProbeExpression(['Alpha', 'Beta', 'Gamma']));
+
+    expect([...result.hidden]).toStrictEqual(['Gamma']);
+    expect(result.whitespaceReplacements).toBe(0);
+  });
+
+  it('skips text inside non-rendered element subtrees', () => {
+    const page = probePage(`
+      <script style="display: none">Script secret</script>
+      <style style="display: none">Style secret</style>
+      <noscript style="display: none">Noscript secret</noscript>
+      <template style="display: none"><p>Template secret</p></template>
+      <p style="display: none">Rendered hidden</p>
+    `);
+    const result = page.run(
+      hiddenTextProbeExpression([
+        'Script secret',
+        'Style secret',
+        'Noscript secret',
+        'Template secret',
+        'Rendered hidden',
+      ])
+    );
+
+    expect([...result.hidden]).toStrictEqual(['Rendered hidden']);
+    expect(result.getComputedStyleCalls).toBeLessThanOrEqual(3);
+  });
+
+  it('fails closed and reports unresolved candidates when the text-node scan cap is reached', () => {
+    const filler = `<i>${'x'.repeat(11)}</i>`.repeat(MAX_HIDDEN_TEXT_NODES);
+    const page = probePage(`${filler}<p style="display: none">Late hidden</p>`);
+    const result = page.run(hiddenTextProbeExpression(['Late hidden', 'Absent name']));
+
+    expect([...result.hidden].toSorted()).toStrictEqual(['Absent name', 'Late hidden']);
+    expect(JSON.parse(result.answer)).toMatchObject({ truncated: true });
+
+    const early = probePage(
+      `<p style="display: none">Early hidden</p>${'<i>xxxxxxxxxxx</i>'.repeat(MAX_HIDDEN_TEXT_NODES)}`
+    );
+    const found = early.run(hiddenTextProbeExpression(['Early hidden']));
+
+    expect([...found.hidden]).toStrictEqual(['Early hidden']);
+    // The scan had its answer before the cap, so nothing was left out unchecked.
+    expect(JSON.parse(found.answer)).toMatchObject({ truncated: false });
+  });
+
+  it('does not count short or whitespace-only text nodes toward the scan cap', () => {
+    const page = probePage(
+      `${'<i>x</i>'.repeat(MAX_HIDDEN_TEXT_NODES + 1)}<p style="display: none">Late hidden</p>`
+    );
+    const result = page.run(hiddenTextProbeExpression(['Late hidden', 'Absent name']));
+
+    expect([...result.hidden]).toStrictEqual(['Late hidden']);
+  });
+
+  it('does not report a visibility-visible descendant of a hidden body as hidden', () => {
+    const page = probePage('<p style="visibility: visible">Visible child</p>', {
+      style: 'visibility: hidden',
+    });
+    const result = page.run(hiddenTextProbeExpression(['Visible child']));
+
+    expect([...result.hidden]).toStrictEqual([]);
+  });
+
+  it('reports text hidden by root opacity or root box clipping', () => {
+    const bodyOpacity = probePage('<p>Body opacity</p>', { style: 'opacity: 0' });
+
+    expect([...bodyOpacity.run(hiddenTextProbeExpression(['Body opacity'])).hidden]).toStrictEqual([
+      'Body opacity',
+    ]);
+
+    const rootOpacity = probePage(
+      '<p>Root opacity</p>',
+      {},
+      { htmlAttributes: { style: 'opacity: 0' } }
+    );
+
+    expect([...rootOpacity.run(hiddenTextProbeExpression(['Root opacity'])).hidden]).toStrictEqual([
+      'Root opacity',
+    ]);
+
+    const clippedBody = probePage('<p>Clipped body</p>', { 'data-rect': 'none' });
+
+    expect([...clippedBody.run(hiddenTextProbeExpression(['Clipped body'])).hidden]).toStrictEqual([
+      'Clipped body',
+    ]);
+  });
+
+  it('reports text under an opacity-zero ancestor as hidden', () => {
+    const page = probePage('<div style="opacity: 0"><span>Nested opacity</span></div>');
+
+    expect([...page.run(hiddenTextProbeExpression(['Nested opacity'])).hidden]).toStrictEqual([
+      'Nested opacity',
+    ]);
+  });
+
+  it('bounds normalization of oversized and whitespace-only text nodes without replacements', () => {
+    const page = probePage(
+      `<p style="display: none">${'A'.repeat(200_000)}</p><p style="display: none">${' '.repeat(200_000)}</p><p style="display: none">Short</p>`
+    );
+    const result = page.run(hiddenTextProbeExpression(['Short', 'Absent']));
+
+    expect([...result.hidden]).toStrictEqual(['Short']);
+    expect(result.whitespaceReplacements).toBe(0);
+  });
+
+  it('stops after every non-empty candidate is found', () => {
+    const page = probePage(
+      `<p style="display: none">First</p><p style="display: none">Second</p>${'<i>later</i>'.repeat(20)}`
+    );
+    const result = page.run(hiddenTextProbeExpression(['First', '']));
+
+    expect([...result.hidden]).toStrictEqual(['First']);
+    expect(result.getComputedStyleCalls).toBeLessThanOrEqual(3);
+  });
 });
 
+/** The debugger's answers for a page whose document holds one closed shadow root; `keepRoot` runs when the probe's world gets it. */
+const closedRootSend =
+  (page: ProbePage, keepRoot: () => void) =>
+  (method: string, params: Record<string, unknown> = {}): Promise<Record<string, unknown>> => {
+    switch (method) {
+      case 'DOM.describeNode': {
+        const shadowRoots =
+          params['objectId'] === 'document-1'
+            ? [{ backendNodeId: 4, shadowRootType: 'closed' }]
+            : [];
+
+        return Promise.resolve({ node: { shadowRoots } });
+      }
+      case 'DOM.resolveNode': {
+        return Promise.resolve({ object: { objectId: 'root-4' } });
+      }
+      case 'Page.createIsolatedWorld': {
+        return Promise.resolve({ executionContextId: 9 });
+      }
+      case 'Runtime.callFunctionOn': {
+        keepRoot();
+
+        return Promise.resolve({});
+      }
+      case 'Runtime.evaluate': {
+        const result =
+          params['objectGroup'] === undefined
+            ? { value: page.run(String(params['expression'])).answer }
+            : { objectId: 'document-1' };
+
+        return Promise.resolve({ result });
+      }
+      default: {
+        return Promise.resolve({});
+      }
+    }
+  };
+
 describe('reading a frame’s hidden text', () => {
+  it('hides light text that a closed shadow root shows inside a hidden wrapper', async () => {
+    const roots = new WeakMap<Element, ShadowRoot>();
+    const page = probePage(
+      '<x-card>Slotted text</x-card><p>Shown text</p>',
+      {},
+      {
+        setup: document => {
+          for (const host of document.querySelectorAll('x-card')) {
+            const root = host.attachShadow({ mode: 'closed' });
+
+            root.innerHTML = '<div aria-hidden="true"><slot></slot></div>';
+            roots.set(host, root);
+          }
+        },
+      }
+    );
+    const send = closedRootSend(page, () => {
+      vi.stubGlobal('__kiloClosedRoots', roots);
+    });
+
+    try {
+      // The page's own tree shows the slotted text under a visible host, so the first answer calls it visible.
+      await expect(
+        readFrameHiddenText({ send }, 'main', ['Slotted text', 'Shown text'])
+      ).resolves.toStrictEqual(new Set(['Slotted text']));
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
   it('sends nothing when the snapshot prints no name', async () => {
     const send = vi.fn();
 

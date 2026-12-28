@@ -17,7 +17,11 @@ import { deviceFit, fitsDevice } from '@/lib/chat/device-fit';
 import { GGUF_CATALOG } from '@/lib/chat/gguf-catalog';
 import { type HfListedModel } from '@/lib/chat/hf-catalog';
 import { isHfGone, isHfRestricted } from '@/lib/chat/hf-request';
-import { useDeviceBudget, useHfModelSearch } from '@/lib/chat/use-hf-catalog';
+import {
+  useDeviceBudget,
+  useHfModelSearch,
+  useHfSmallestDownloads,
+} from '@/lib/chat/use-hf-catalog';
 import { useThemeColors } from '@/lib/hooks/use-theme-colors';
 import { useSideInsetStyle } from '@/lib/screen-insets';
 
@@ -51,6 +55,7 @@ export function ModelCatalogScreen() {
     () => models.data?.pages.flatMap(page => page.models) ?? [],
     [models.data?.pages]
   );
+  const smallest = useHfSmallestDownloads(rows, { scope: `${tab}:${query}` });
   const recommended =
     query === ''
       ? GGUF_CATALOG.filter(model => {
@@ -151,9 +156,10 @@ export function ModelCatalogScreen() {
           ref={listRef}
           maintainVisibleContentPosition={{ disabled: true }}
           data={hasPages ? rows : []}
+          extraData={smallest}
           keyExtractor={model => model.id}
           renderItem={({ item }) => (
-            <ModelRow model={item} budget={budget} fitsOnly={tab === 'fits'} />
+            <ModelRow model={item} budget={budget} fitsOnly={tab === 'fits'} smallest={smallest} />
           )}
           ListHeaderComponent={
             <View className="gap-3 pt-2">

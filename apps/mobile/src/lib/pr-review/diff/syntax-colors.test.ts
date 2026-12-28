@@ -9,6 +9,7 @@ import {
   tokenColorForScheme,
   tokenSchemeForSurface,
 } from './syntax-colors';
+import { contrastRatio } from '@/test/wcag-contrast.test-helpers';
 
 vi.mock('react-native', () => ({ useColorScheme: () => 'light' }));
 vi.mock('expo-router', () => ({ DarkTheme: {}, DefaultTheme: {} }));
@@ -33,17 +34,6 @@ const YELLOW_CARD = compositeOver(YELLOW_CODE_TINT, '#FFDD00');
 const DARK_PAGE = '#0E0E10';
 const DARK_GOOD_TILE = compositeOver('#5FCB8E1A', DARK_PAGE);
 const DARK_DANGER_TILE = compositeOver('#F28B7A1A', DARK_PAGE);
-
-function contrastRatio(foreground: string, background: string): number {
-  const foregroundLuminance = relativeLuminance(foreground);
-  const backgroundLuminance = relativeLuminance(background);
-  if (foregroundLuminance === null || backgroundLuminance === null) {
-    throw new Error('contrastRatio needs two parseable hex colors');
-  }
-  const lighter = Math.max(foregroundLuminance, backgroundLuminance);
-  const darker = Math.min(foregroundLuminance, backgroundLuminance);
-  return (lighter + 0.05) / (darker + 0.05);
-}
 
 describe('tokenColorFor', () => {
   it('returns the light color for a known class in light mode', () => {

@@ -4,10 +4,17 @@ import {
   createPromoCreditCategoryDisplayLookup,
   type PromoCreditCategoryLookup,
 } from '@kilocode/web-shared/lib/promoCreditCategories';
+import { isWelcomeDisplayCreditCategory } from '@kilocode/web-shared/lib/legacyWelcomeCreditCategories';
 import { CREDIT_CAMPAIGN_CATEGORY_PREFIX } from '@/lib/credit-campaigns-shared';
+import { parseStoreCreditRefundCategory } from '@/lib/credits/store-credit-contract';
 import { getCodingPlanPrice } from '@/lib/coding-plans/pricing';
-import { computeExpiration, computeCreditLotAllocations } from '@kilocode/db/credit-expiration';
+import {
+  computeExpiration,
+  computeCreditLotAllocations,
+  type ExpiringTransaction,
+} from '@kilocode/db/credit-expiration';
 import { toNonNullish } from '@/lib/utils';
+import { getExpiringCreditGroups } from '@/lib/getExpiringCreditGroups';
 
 type EntityForCreditBlocks = {
   id: string;
@@ -60,7 +67,7 @@ function codingPlanNameOf(
  * categories no writer has classified, which must keep their stored
  * description rather than borrow another writer's wording.
  */
-function deductionOf(
+export function deductionOf(
   creditCategory: string | null,
   codingPlanNamesBySubscription: ReadonlyMap<string, string>
 ): { reason: CreditDeductionReason | null; planName: string | null } {
@@ -96,7 +103,7 @@ function deductionOf(
   }
   // A store refund names the store that refunded, so the client can say which
   // one; a provider it does not know is not guessed at.
-  const refundProvider = creditCategory.match(/^store-credit-refund:([^:]+):/)?.[1];
+  const refundProvider = parseStoreCreditRefundCategory(creditCategory)?.provider;
   if (refundProvider === 'app_store') {
     return { reason: 'refund_app_store', planName: null };
   }
@@ -262,6 +269,35 @@ export async function getCreditBlocks(
   };
 }
 
+/**
+ * Computes the expiring credit groups a full credit-block read would report,
+ * from only the open positive expiring grant rows. The expiration computation
+ * runs at the latest expiry so every open expiring lot is classified just as
+ * `getCreditBlocks` classifies it, and the groups are normalized and sorted
+ * exactly like `getExpiringCreditGroups` normalizes and sorts its input.
+ */
+export function computeExpiringCreditGroups(
+  transactions: readonly ExpiringTransaction[],
+  entity: EntityForCreditBlocks,
+  now: Date
+) {
+  if (transactions.length === 0) return [];
+  const openLots = [...transactions];
+  const max_expiration_date = openLots.reduce(
+    (max, t) => (t.expiry_date && new Date(t.expiry_date) > max ? new Date(t.expiry_date) : max),
+    now
+  );
+  const expirationResult = computeExpiration(openLots, entity, max_expiration_date, entity.id);
+  const expiringById = new Map(openLots.map(t => [t.id, t]));
+  const blocks = expirationResult.newTransactions
+    .map(t => {
+      const block = toNonNullish(expiringById.get(t.original_transaction_id || ''));
+      return { expiry_date: block.expiry_date, balance_mUsd: -t.amount_microdollars };
+    })
+    .filter(t => t.balance_mUsd > 0);
+  return getExpiringCreditGroups(blocks);
+}
+
 export const CreditGrantReasonSchema = z.enum([
   'referral',
   'welcome',
@@ -332,16 +368,6 @@ const STANDING_PROGRAM_CREDIT_REASONS: Readonly<Record<string, CreditGrantReason
   'contributor-champion-credits': 'contributor_champion',
 };
 
-/** The welcome grants, including the validation grants they replaced. */
-const WELCOME_CREDIT_CATEGORIES: Readonly<Record<string, true>> = {
-  'automatic-welcome-credits': true,
-  welcome20: true,
-  welcome15: true,
-  'stytch-validation': true,
-  'card-validation-no-stytch': true,
-  'card-validation-upgrade': true,
-};
-
 /**
  * Classifies the category of a positive free credit row for display.
  *
@@ -360,7 +386,7 @@ export async function creditGrantReasonOf(
   if (creditCategory === 'referral' || creditCategory?.startsWith('referral-')) {
     return 'referral';
   }
-  if (creditCategory != null && Object.hasOwn(WELCOME_CREDIT_CATEGORIES, creditCategory)) {
+  if (isWelcomeDisplayCreditCategory(creditCategory)) {
     return 'welcome';
   }
   if (creditCategory === 'kilo-pass-bonus') {

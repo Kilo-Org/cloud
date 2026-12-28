@@ -1,41 +1,28 @@
 import {
   SECURE_PROXY_BODY_KEY,
   SecureProxyRequestBodySchema,
+  buildUpstreamOutputHeaders,
+  parseTraceContext,
+  traceHeaders,
+  traceLogFields,
 } from '@kilocode/ai-gateway-secure-proxy-contracts';
 import type { WaitUntil } from '@kilocode/verify';
-import {
-  INTERNAL_CALLER_HEADER,
-  callerLabel,
-  observeInternalAuth,
-} from '@kilocode/worker-utils/internal-auth-observation';
 import { NextResponse, after } from 'next/server';
-import { createHash, timingSafeEqual } from 'node:crypto';
+import { createServiceTokenAdmission } from './credential-admission';
 import {
-  CREDENTIAL_ACCEPT_ENV,
-  SECURE_PROXY_SENDER,
-  createServiceTokenAdmission,
-  credentialAcceptance,
-  misconfigured,
-} from './credential-admission';
-
-function getOutputHeaders(response: Response) {
-  const outputHeaders = new Headers();
-
-  for (const headerKey of ['date', 'content-type', 'request-id']) {
-    const value = response.headers.get(headerKey);
-    if (value) outputHeaders.set(headerKey, value);
-  }
-  // Vercel modifies encoding/compression, which breaks streamed responses.
-  outputHeaders.set('Content-Encoding', 'identity');
-
-  return outputHeaders;
-}
+  createPinnedLookup,
+  pinnedHttpsRequest,
+  validateAndResolveUpstreamUrl,
+  type ResolveHostAddresses,
+  type UpstreamTransport,
+  type UpstreamUrlDecision,
+} from './upstream-url-policy';
 
 function wrapInSafeNextResponse(response: Response) {
   return new NextResponse(response.body, {
     status: response.status,
     statusText: response.statusText,
-    headers: getOutputHeaders(response),
+    headers: buildUpstreamOutputHeaders(response),
   });
 }
 
@@ -45,16 +32,6 @@ function errorResponse(status: number, error: string) {
 
 function isRedirect(response: Response) {
   return response.status >= 300 && response.status < 400;
-}
-
-function sha256(value: string) {
-  return createHash('sha256').update(value).digest();
-}
-
-// timingSafeEqual requires equal-length inputs; hashing first avoids an early length check that leaks the secret's length.
-function isAuthorized(request: Request, secret: string) {
-  const authorization = request.headers.get('authorization') ?? '';
-  return timingSafeEqual(sha256(authorization), sha256(`Bearer ${secret}`));
 }
 
 function describeFetchError(error: unknown) {
@@ -69,70 +46,104 @@ function describeFetchError(error: unknown) {
   };
 }
 
-/** The credential that admitted a request: the shared secret or an STS service token. */
-type Credential = 'legacy' | 'sts';
-
 export type SecureProxyHandlerOptions = {
   /** Keeps the verifier's key-set refresh alive after the response; Next's `after` by default. */
   waitUntil?: WaitUntil;
+  /** Resolves an upstream hostname to its IP addresses; uses system DNS (c-ares) by default. */
+  resolveHostAddresses?: ResolveHostAddresses;
+  /** Sends a validated, DNS-pinned HTTPS request; uses `pinnedHttpsRequest` by default. */
+  sendUpstreamRequest?: UpstreamTransport;
 };
 
-/**
- * The relay: the credential check first, then the body. Each check is decided once and never
- * retried: under `legacy-and-sts` the shared secret is compared exactly, and only a request it
- * does not match goes to the service-token check, whose refusal is final.
- */
-export function createSecureProxyHandler({ waitUntil = after }: SecureProxyHandlerOptions = {}): (
-  request: Request
-) => Promise<Response> {
-  const admitServiceToken = createServiceTokenAdmission(waitUntil);
+type ForwardDeps = {
+  resolveHostAddresses?: ResolveHostAddresses;
+  sendUpstreamRequest: UpstreamTransport;
+};
 
-  async function authenticate(request: Request): Promise<Credential | Response> {
-    const acceptance = credentialAcceptance(process.env[CREDENTIAL_ACCEPT_ENV]);
-    if (acceptance === null) return misconfigured(`unknown ${CREDENTIAL_ACCEPT_ENV} mode`);
-    if (acceptance.legacy) {
-      const secret = process.env.KILO_AI_GATEWAY_SECURE_PROXY_SECRET;
-      if (!secret) {
-        console.error('[secure-proxy] KILO_AI_GATEWAY_SECURE_PROXY_SECRET is not configured');
-        return errorResponse(500, 'Secure proxy secret is not configured');
-      }
-      if (isAuthorized(request, secret)) {
-        observeInternalAuth(
-          'ai-gateway-secure-proxy',
-          'forward',
-          'legacy_shared_secret',
-          callerLabel(request.headers.get(INTERNAL_CALLER_HEADER))
-        );
-        return 'legacy';
-      }
-    }
-    if (!acceptance.sts) {
-      console.warn('[secure-proxy] Rejected request with missing or invalid authorization');
-      return errorResponse(401, 'Unauthorized');
-    }
-    const refused = await admitServiceToken(request);
-    if (refused !== null) return refused;
-    // The admission accepts only this workload, so the label is the verified sender.
-    observeInternalAuth('ai-gateway-secure-proxy', 'forward', 'sts', SECURE_PROXY_SENDER);
-    return 'sts';
+/** The gateway caps an inference body at the same size and adds only the small relay config. */
+const MAX_REQUEST_BYTES = 65 * 1024 * 1024;
+
+/** The gateway gives its own caller the same time to upload an inference body. */
+const BODY_READ_TIMEOUT_MS = 120_000;
+
+/**
+ * Reads a JSON body up to the byte cap; undefined for one that is not JSON or cannot be read, also
+ * because the caller disconnected or the upload passed its deadline.
+ */
+async function readRequestJson(request: Request): Promise<{ tooLarge: boolean; json?: unknown }> {
+  if (Number(request.headers.get('content-length')) > MAX_REQUEST_BYTES) {
+    void request.body?.cancel().catch(() => undefined);
+    return { tooLarge: true };
   }
+  const reader = request.body?.getReader();
+  if (!reader) return { tooLarge: false };
+  const decoder = new TextDecoder();
+  let text = '';
+  let totalBytes = 0;
+  const stopped = new AbortController();
+  const stop = () => {
+    stopped.abort();
+    // Cancelling ends a pending read as if the body were complete.
+    void reader.cancel().catch(() => undefined);
+  };
+  const timeout = setTimeout(stop, BODY_READ_TIMEOUT_MS);
+  request.signal.addEventListener('abort', stop, { once: true });
+  if (request.signal.aborted) stop();
+  try {
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (stopped.signal.aborted) return { tooLarge: false };
+      if (done) break;
+      totalBytes += value.byteLength;
+      if (totalBytes > MAX_REQUEST_BYTES) {
+        void reader.cancel().catch(() => undefined);
+        return { tooLarge: true };
+      }
+      text += decoder.decode(value, { stream: true });
+    }
+    return { tooLarge: false, json: JSON.parse(text + decoder.decode()) as unknown };
+  } catch {
+    return { tooLarge: false };
+  } finally {
+    clearTimeout(timeout);
+    request.signal.removeEventListener('abort', stop);
+    reader.releaseLock();
+  }
+}
+
+/**
+ * The relay verifies the gateway service token before reading the body.
+ */
+export function createSecureProxyHandler({
+  waitUntil = after,
+  resolveHostAddresses,
+  sendUpstreamRequest = pinnedHttpsRequest,
+}: SecureProxyHandlerOptions = {}): (request: Request) => Promise<Response> {
+  const admitServiceToken = createServiceTokenAdmission(waitUntil);
+  const deps: ForwardDeps = { resolveHostAddresses, sendUpstreamRequest };
 
   return async request => {
-    const credential = await authenticate(request);
-    return credential instanceof Response ? credential : await forward(request, credential);
+    const refused = await admitServiceToken(request);
+    return refused ?? forward(request, deps);
   };
 }
 
 export const handleSecureProxyRequest = createSecureProxyHandler();
 
 // Upstream URLs, headers, and error messages can carry credentials, so logs name only the host.
-async function forward(request: Request, credential: Credential): Promise<Response> {
-  const parsed = SecureProxyRequestBodySchema.safeParse(
-    await request.json().catch(() => undefined)
-  );
+async function forward(request: Request, deps: ForwardDeps): Promise<Response> {
+  const traceContext = parseTraceContext(request.headers);
+  const traceFields = traceLogFields(traceContext);
+  const read = await readRequestJson(request);
+  if (read.tooLarge) {
+    console.warn('[secure-proxy] Rejected oversized request body', traceFields);
+    return errorResponse(413, 'Secure proxy request is too large');
+  }
+  const parsed = SecureProxyRequestBodySchema.safeParse(read.json);
   if (!parsed.success) {
     console.warn('[secure-proxy] Rejected invalid request body', {
       issues: parsed.error.issues.map(issue => ({ path: issue.path.join('.'), code: issue.code })),
+      ...traceFields,
     });
     return errorResponse(400, 'Invalid secure proxy request');
   }
@@ -146,30 +157,65 @@ async function forward(request: Request, credential: Credential): Promise<Respon
     console.warn('[secure-proxy] Rejected invalid upstream headers', {
       upstreamHost,
       headerNames: Object.keys(config.headers),
+      ...traceFields,
     });
     return errorResponse(400, 'Invalid secure proxy headers');
   }
+  headers.delete('host');
+  headers.delete('traceparent');
+  headers.delete('tracestate');
+  for (const [key, value] of Object.entries(traceHeaders(traceContext))) {
+    headers.set(key, value);
+  }
   headers.set('Content-Type', 'application/json');
 
-  const startedAt = performance.now();
-  let response: Response;
+  // Re-validate the upstream URL and resolve DNS once on the relay hop itself,
+  // then dial only a verified public IP from that single resolution.
+  let decision: UpstreamUrlDecision;
   try {
-    // No SSRF check here on purpose: this is an internal service whose only
-    // caller is the gateway, which applies its upstream URL policy to
-    // `config.url` before relaying. The endpoint is publicly reachable, and only
-    // the gateway may pass `authenticate`: with the shared secret, or with an STS
-    // forward token of the `ai-gateway` workload. Any other caller admitted here
-    // would have to run that check itself.
-    response = await fetch(config.url, {
-      method: 'POST',
-      headers,
-      body: JSON.stringify(body),
-      // Following a redirect would resend the upstream credentials to a host the config did not name.
-      redirect: 'manual',
+    decision = await validateAndResolveUpstreamUrl(config.url, {
+      resolveHostAddresses: deps.resolveHostAddresses,
       signal: request.signal,
     });
   } catch (error) {
-    const details = { upstreamHost, ...describeFetchError(error) };
+    const details = { upstreamHost, ...describeFetchError(error), ...traceFields };
+    if (request.signal.aborted) {
+      console.warn('[secure-proxy] Client disconnected before upstream responded', details);
+    } else {
+      console.error('[secure-proxy] Upstream request failed', details);
+    }
+    return errorResponse(502, 'Upstream request failed');
+  }
+
+  if (!decision.allowed) {
+    const transient = decision.violation === 'dns_lookup_failed';
+    const logRejection = transient ? console.warn : console.error;
+    logRejection('[secure-proxy] Upstream URL rejected', {
+      upstreamHost,
+      violation: decision.violation,
+      ...traceFields,
+    });
+    return transient
+      ? errorResponse(503, 'Upstream host could not be resolved')
+      : errorResponse(502, 'Upstream URL is not allowed');
+  }
+
+  const lookup = createPinnedLookup(decision.hostname, decision.addresses);
+  const startedAt = performance.now();
+  let response: Response;
+  try {
+    response = await deps.sendUpstreamRequest({
+      url: decision.url,
+      hostname: decision.hostname,
+      addresses: decision.addresses,
+      lookup,
+      method: 'POST',
+      headers,
+      body: JSON.stringify(body),
+      signal: request.signal,
+    });
+  } catch (error) {
+    const details = { upstreamHost, ...describeFetchError(error), ...traceFields };
     if (request.signal.aborted) {
       console.warn('[secure-proxy] Client disconnected before upstream responded', details);
     } else {
@@ -184,6 +230,7 @@ async function forward(request: Request, credential: Credential): Promise<Respon
     console.error('[secure-proxy] Upstream responded with a redirect', {
       upstreamHost,
       status: response.status,
+      ...traceFields,
     });
     return errorResponse(
       502,
@@ -196,7 +243,7 @@ async function forward(request: Request, credential: Credential): Promise<Respon
     upstreamHost,
     status: response.status,
     headersAfterMs,
-    credential,
+    ...traceFields,
   });
 
   return wrapInSafeNextResponse(response);

@@ -211,7 +211,8 @@
         "links": "لینکونه",
         "images": "انځورونه"
       }
-    }
+    },
+    "deleteTitle": "{{label}} ړنګ کړئ?"
   },
   "language": {
     "restarting": "د ژبې د پلي کولو لپاره بیا پیلېږي",
@@ -226,15 +227,8 @@
   },
   "login": {
     "welcome": "ښه راغلاست",
-    "retrySignIn": "د ننوتلو بیا هڅه وکړئ",
+    "subtitle": "د Kilo سره د دوام لپاره ننوځئ.",
     "logo": "د Kilo نښه",
-    "continuingSignIn": "ستاسو د ننوتلو بهیر دوام لري.",
-    "signInCode": "ستاسو د ننوتلو کوډ:",
-    "signInCodeAccessibility": "د ننوتلو کوډ: {{code}}",
-    "openSignInPageInBrowser": "د ننوتلو پاڼه په براوزر کې پرانیزئ",
-    "copySignInLink": "د ننوتلو لینک کاپي کړئ",
-    "cancelSignIn": "ننوتل لغوه کړئ",
-    "startingSignIn": "ننوتل پیلېږي…",
     "organizationUsesSso": "ستاسو سازمان د یو ځل ننوتلو سیستم کاروي.",
     "continueWithSso": "د SSO له لارې دوام ورکړئ",
     "useDifferentEmail": "بل برېښنالیک وکاروئ",
@@ -248,11 +242,6 @@
     "codeArrivalHint": "که دا پته اړین شرایط پوره کړي، کوډ به په یوه دقیقه کې ورسېږي.",
     "verifyCode": "کوډ تایید کړئ",
     "resendCode": "کوډ بیا ولېږئ",
-    "termsPrefix": "په دوام ورکولو سره، تاسو زموږ دا موارد منئ: ",
-    "termsInSentence": "د خدمت شرایط",
-    "terms": "شرایط",
-    "termsConnector": " او ",
-    "termsSuffix": ".",
     "moreSignInOptions": "د ننوتلو نور غوراوي",
     "passkeyCancelled": "د ننوتلو کیلي سره ننوتل لغوه شول. بیا هڅه وکړئ.",
     "passkeyNotFound": "د دې وسیلې لپاره د ننوتلو کیلي خوندي نه ده. پرځای یې د Apple، Google یا خپل برېښنالیک سره ننوځئ.",
@@ -263,10 +252,10 @@
     "signInCodeExpired": "ستاسو د ننوتلو د کوډ موده پای ته رسېدلې ده. مهرباني وکړئ بیا هڅه وکړئ.",
     "accessDenied": "لاسرسی رد شو.",
     "codeSent": "کوډ ولېږل شو",
-    "accountCreated": "حساب جوړ شو. Kilo ته ښه راغلاست.",
     "pleaseEnterEmail": "مهرباني وکړئ د خپل برېښنالیک پته ولیکئ.",
     "signInCodeField": "د ننوتلو کوډ",
-    "or": "یا"
+    "or": "یا",
+    "termsLeadIn": "په دوام ورکولو سره، تاسو دا موارد منئ:"
   },
   "pendingLink": {
     "description": "یو حساب دمخه {{email}} کاروي. د {{provider}} د زیاتولو لپاره د هغه له یوې طریقې سره ننوځئ.",
@@ -274,14 +263,7 @@
     "continueInBrowser": "په براوزر کې دوام ورکړئ",
     "startAgain": "له سره پیل کړئ",
     "expired": "د {{provider}} د زیاتولو دا غوښتنه پای ته رسېدلې ده.",
-    "noMethods": "دا حساب د ننوتلو بله طریقه نه لري، نو {{provider}} نشي زیاتېدای.",
-    "linked": "{{provider}} ستاسو حساب ته زیات شو.",
-    "failedExpired": "{{provider}} زیات نه شو ځکه چې غوښتنه پای ته ورسېده.",
-    "failedWrongAccount": "{{provider}} زیات نه شو ځکه چې تاسو بل حساب ته ننوتلي یاست.",
-    "failedAccountAlreadyLinked": "{{provider}} زیات نه شو ځکه چې دمخه له بل حساب سره تړل شوی دی.",
-    "failedProviderAlreadyLinked": "{{provider}} زیات نه شو ځکه چې ستاسو حساب دمخه د {{provider}} بل ننوتل لري.",
-    "failedLinking": "{{provider}} ستاسو حساب ته زیات نه شو.",
-    "notAdded": "تاسو ننوتلي یاست. {{provider}} ستاسو حساب ته زیات نه شو."
+    "noMethods": "دا حساب د ننوتلو بله طریقه نه لري، نو {{provider}} نشي زیاتېدای."
   },
   "profile": {
     "creditHistorySubtitle": "پېرودنې، رسیدونه، او د کریډیټ فعالیت",
@@ -385,13 +367,6 @@
     },
     "signInMethods": {
       "title": "د ننوتلو لارې",
-      "unlink": "جلا کړئ",
-      "unlinkProvider": "{{provider}} جلا کړئ",
-      "unlinkTitle": "{{provider}} جلا کړم؟",
-      "unlinkMessage": "نور به ونه شئ کولی د {{provider}} له لارې ننوځئ. ستاسو نورې لارې به همداسې پاتې شي.",
-      "unlinked": "{{provider}} جلا شو",
-      "lastMethod": "تاسو نشئ کولی خپله یوازینۍ د ننوتلو لاره جلا کړئ. لومړی بله لاره ونښلوئ.",
-      "notLinked": "{{provider}} نور ستاسو له حساب سره نښلول شوی نه دی.",
       "linkAnother": "بل چمتو کوونکی ونښلوئ",
       "linkAnotherSubtitle": "په kilo.ai کې د نښلول شویو حسابونو پاڼه پرانیزي",
       "emptyTitle": "د ننوتلو هېڅ لاره نشته",
@@ -439,7 +414,6 @@
       "testIncomplete": "چمتو کوونکي ازموینه پای ته ورسوله مخکې لدې چې بشپړه شي. بیا هڅه وکړئ.",
       "testUnsupportedProvider": "دا چمتو کوونکی نور نه ملاتړ کېږي. کیلي لرې کړئ.",
       "testUnreadableKey": "ساتل شوې کیلي ونه لوستل شوه. وروسته بیا هڅه وکړئ.",
-      "testDeprecatedProvider": "دا چمتو کوونکی منسوخ شوی، نو د هغه کیلي نشي ازمویل کېدای.",
       "keyManagedByCodingPlan": "د کوډینګ پلان د دې چمتو کوونکي کیلي اداره کوي او کیلي یوازې د لوستلو وړ ده. د خپلې کیلي د زیاتولو لپاره د کوډینګ پلان لغوه کړئ.",
       "providerUnavailable": "دا چمتو کوونکی لا تر اوسه د لاسرسي وړ نه دی، نو د دې لپاره کیلي نشئ زیاتولی.",
       "testFailed": "د کیلي ازموینه پاتې راغله. بیا هڅه وکړئ.",
@@ -456,7 +430,6 @@
       "privateKeyBlockRequired": "د کیلي ټول بلاک پیسټ کړئ، له BEGIN کرښې څخه تر END کرښې پورې.",
       "privateKeyEncrypted": "دا د کیلي بلاک په پاسفریز خوندي شوی دی. د service account هغه کیلي پیسټ کړئ چې پاسفریز نه لري.",
       "names": {
-        "codestral": "پخوانی یوازې Codestral",
         "openai": "OpenAI API",
         "openaiChatgpt": "OpenAI (د ChatGPT له لارې ننوځئ)",
         "xiaomi": "Xiaomi (د کارونې پر بنسټ تادیه)",
@@ -468,7 +441,17 @@
       "mappingGatewayModel": "د gateway ماډل slug",
       "mappingCustomModel": "د deployment نوم",
       "addMapping": "نښلونه زیاته کړئ",
-      "removeMapping": "نښلونه {{number}} لرې کړئ"
+      "removeMapping": "نښلونه {{number}} لرې کړئ",
+      "kiloCreditsFallback": {
+        "title": "Kilo کریډیټ ته بیرته تګ",
+        "descriptionEnabled": "هغه غوښتنې چې د سازمان BYOK کیلي، د غړو ChatGPT نښلونې یا Claude لینک یې نه شي پوره کولی (د کچې محدودیت، د کوټې خلاصیدل، یا ناکامي) د Kilo په خپلو چمتوکوونکو دوام مومي او د سازمان د Kilo کریډیټونو څخه حساب کیږي.",
+        "descriptionDisabled": "هغه غوښتنې چې د سازمان BYOK کیلي، د غړو ChatGPT نښلونې یا Claude لینک یې نه شي پوره کولی (د کچې محدودیت، د کوټې خلاصیدل، یا ناکامي) پر ځای یې په یوه تېروتنه ناکامېږي. د سازمان Kilo کریډیټونه هیڅکله د دوی لپاره نه کارول کیږي.",
+        "scopeNote": "د هغو ماډلونو غوښتنې چې د BYOK لار نلري، یا یې کیلي او نښلونې نښلول شوې نه وي یا ټولې بندې شوې وي، تل Kilo کریډیټونه کاروي. اتومات ماډلونه تل Kilo کریډیټ ته بیرته ځي.",
+        "readOnly": "یوازې د سازمان خاوندان او مدیران کولی شي دا تنظیم بدل کړي.",
+        "loadFailed": "دا تنظیم بار نه شو.",
+        "personalDescriptionEnabled": "هغه غوښتنې چې ستاسو د BYOK کیلي، د ChatGPT اړیکه یا د Claude لینک یې نه شي پوره کولی (د کچې محدودیت، د کوټې ختمېدل، یا ناکامېدل) د Kilo په خپلو چمتوکوونکو کې دوام کوي او له ستاسو د Kilo کریډیټ څخه حساب کیږي.",
+        "personalDescriptionDisabled": "هغه غوښتنې چې ستاسو د BYOK کیلي، د ChatGPT اړیکه یا د Claude لینک یې نه شي پوره کولی (د کچې محدودیت، د کوټې ختمېدل، یا ناکامېدل) پر ځای یې د خطا سره ناکامېږي. ستاسو د Kilo کریډیټ هیڅکله د دوی لپاره نه کارول کیږي."
+      }
     },
     "dataExport": {
       "title": "ستاسو معلومات",
@@ -571,6 +554,10 @@
       "chat": "خبرې اترې",
       "notifications": "خبرتیاوې",
       "integrations": "ادغامونه"
+    },
+    "personalAccessTokens": {
+      "title": "شخصي لاسرسي ټوکنونه",
+      "rowSubtitle": "په kilo.ai کې د شخصي لاسرسي ټوکنونو پاڼه پرانیزي"
     }
   },
   "preferences": {
@@ -1241,6 +1228,7 @@
       "replied": "ځواب ولېږل شو",
       "empty": "ځواب ولیکئ، بیا یې ولېږئ.",
       "failed": "ځواب ورکړل نه شو. بیا هڅه کولو لپاره بیا ټک ورکړئ.",
+      "locked": "د قلف خلاصولو او ځواب ورکولو لپاره Kilo پرانیزئ.",
       "unavailable": "دا غوښتنه نور انتظار نه کوي."
     }
   },
@@ -2016,7 +2004,6 @@
     },
     "scopeEntry": {
       "connectDescription": "د Kilo د GitHub اپ نصب کړئ، څو د Dependabot خبرتیاوې په اتوماتیک ډول همغږي او په خپلو ټولو زېرمتونونو کې امنیتي موندنې مدیریت کړئ.",
-      "connectOwnerOnly": "له یو د سازمان مالک یا مدیر څخه وغواړئ چې {{platform}} ونښلوي.",
       "connectTitle": "د پیل لپاره GitHub ونښلوئ",
       "couldNotLoad": "امنیتي اجنټ بار نه شو.",
       "installApp": "د GitHub اپ نصب کړئ",
@@ -2390,9 +2377,6 @@
       "saveAsProfile": "د پروفایل په توګه خوندي کړئ",
       "saveProfileDescription": "د اوسني چاپېریال متغیرات او د تنظیم کولو امرونه د بیا کارونې وړ پروفایل په توګه خوندي کړئ.",
       "profileSaved": "پروفایل \"{{name}}\" خوندي شو",
-      "organizationProfiles": "د سازمان پروفایلونه",
-      "personalProfiles": "شخصي پروفایلونه",
-      "yourProfiles": "ستاسو پروفایلونه",
       "nameTooLong": "د پروفایل نوم ډیر اوږد دی",
       "descriptionTooLong": "تفصیل ډیر اوږد دی",
       "secretsEncrypted": "رازونه د ذخیره کولو دمخه کوډ شوي دي.",
@@ -3053,7 +3037,12 @@
       "discardReviewTitle": "دا بیاکتنه لغوه کړئ؟",
       "discardReviewMessage": "ستاسو تبصرې به له منځه ولاړې شي.",
       "readOnlyReason": "دا ناسته Cloud Agent نه لري، نو د بیاکتنې تبصرې بندې دي.",
-      "noAgentModelReason": "دا ناسته د بیاکتنې د ترلاسه کولو لپاره اجنټ او ماډل نه لري."
+      "noAgentModelReason": "دا ناسته د بیاکتنې د ترلاسه کولو لپاره اجنټ او ماډل نه لري.",
+      "commentVerifying": "دا تبصره د وروستي توپیر سره پرتله کیږي…",
+      "commentUnapplied": "دا تبصره نور د وروستي توپیر سره سمون نه لري. د لېږلو دمخه یې لرې کړئ یا یې تازه کړئ.",
+      "commentUnverified": "دا تبصره د وروستي توپیر سره ونه پرتله شوه.",
+      "commentsNotApplied": "د لېږلو دمخه هغه تبصرې چې نور د وروستي توپیر سره سمون نه لري، لرې یا تازه کړئ.",
+      "commentsUnverified": "د ټولو تبصرو د وروستي توپیر سره کتنه ونه شوه. د لېږلو دمخه بیا هڅه وکړئ."
     },
     "autoApprove": {
       "title": "اتوماتیک تصویب",
@@ -3099,6 +3088,9 @@
       "condensedLabel": "{{itemCount}} توکي; {{last}}",
       "condensedLabel_one": "{{itemCount}} توکی; {{last}}",
       "condensedLabel_other": "{{itemCount}} توکي; {{last}}"
+    },
+    "childSessionCallback": {
+      "resultTruncated": "پایله لنډه شوه."
     }
   },
   "bootstrap": {
@@ -3314,7 +3306,8 @@
     "couldNotConnectToPlay": "له Google Play سره اړیکه نشوه نیول کېدای. خپله اړیکه وګورئ او بیا هڅه وکړئ.",
     "productsUnavailablePlay": "د Google Play محصولات شتون نلري",
     "purchaseDifferentAccountPlay": "دا د Google Play پېرود ستاسو د Kilo حساب سره تړلی نه دی. د پېرود لپاره کارول شوي Google Account ته ننوځئ، بیا هڅه وکړئ.",
-    "purchaseMissingPurchaseToken": "د Google Play پېرود د پېرود ټوکن نه درلود."
+    "purchaseMissingPurchaseToken": "د Google Play پېرود د پېرود ټوکن نه درلود.",
+    "shareReferral": "ریفرل شریک کړئ"
   },
   "consent": {
     "kilo": "Kilo",
@@ -3346,11 +3339,9 @@
     "aiProvidersTitle": "د AI ماډل چمتو کوونکي",
     "gatewayTitle": "Kilo Gateway (زموږ سرور)",
     "crashReportingTitle": "د ناڅاپي بندېدو راپورونه",
-    "crashReportingNote": "د ناڅاپي بندېدو راپورونه د سکرین انځورونه نه لري، مګر که اختیاري شریکول فعال وي (لاندې وګورئ). موږ هېڅکله ستاسو د سکرین د لیدتوکو پوړیز جوړښت نه ثبتوو.",
+    "crashReportingNote": "د ناڅاپي بندېدو راپورونه هېڅکله د سکرین انځورونه یا ستاسو د سکرین د لیدتوکو پوړیز جوړښت نه لري.",
     "productAnalyticsTitle": "د محصول د کارونې احصایې",
     "productAnalyticsNote": "د پرامپټونو یا خبرو اترو منځپانګه د محصول د کارونې د احصایو خدمت ته نه لېږل کېږي.",
-    "errorScreenshotsTitle": "د تېروتنو د سکرین انځورونه او د ناستو بیاښودنه",
-    "errorScreenshotsNote": "تر لېږلو مخکې متن او انځورونه ستاسو په وسیله کې پټېږي.",
     "installAttributionTitle": "د نصب د سرچینې پېژندنه",
     "voiceTranscriptionTitle": "متن ته د غږ بدلول",
     "retentionPrefix": "د معلوماتو د ساتلو د مودو بشپړ جزیات، ستاسو حقونه او د اړیکې معلومات په دې تګلاره کې شته:",
@@ -3388,12 +3379,6 @@
     "productAnalyticsWhat": "د اپلیکیشن پېښې (پرانیستل، لیدل شوي سکرینونه او د ځانګړنو کارونه)، د وسیلې ډول او د اپلیکیشن نسخه.",
     "productAnalyticsWhy": "د اپلیکیشن د کارکردګۍ د اندازه کولو او د ځانګړنو د کارونې د پوهېدو لپاره.",
     "productAnalyticsWho": "PostHog.",
-    "errorScreenshotsWhat": "د تېروتنې پر مهال پټ سکرین انځورونه او د لږ شمېر ناستو پټ ثبتونه.",
-    "errorScreenshotsWhy": "د دې لیدلو لپاره چې اپلیکیشن د ستونزې د پېښېدو پر مهال څه ښودل.",
-    "performanceProfilingTitle": "د کارکردګۍ پروفایل کول",
-    "performanceProfilingWhat": "د لږ شمېر ناستو څخه اخیستل شوي CPU پروفایلونه، چې د فنکشنونو نومونه او د کال سټیکونه پکې شامل دي.",
-    "performanceProfilingWhy": "د هغه کوډ موندل او سمول چې اپلیکیشن ورو کوي.",
-    "performanceProfilingNote": "په پروفایلونو کې یوازې د فنکشنونو نومونه او د کال سټیکونه وي، ستاسو پرامپټونه یا د خبرو اترو منځپانګه هیڅکله نه وي.",
     "installAttributionWhat": "د نصب سرچینه او د کمپاین پېژندونکي.",
     "installAttributionWhy": "د دې معلومولو لپاره چې نوي کاروونکي له کومو لارو راځي.",
     "installAttributionWho": "AppsFlyer.",
@@ -3555,7 +3540,7 @@
         "dataCollection": {
           "allowed": "اجازه ورکړل شوې",
           "denied": "منع شوې",
-          "followSetting": "د توسعې تنظیم تعقیبوي"
+          "followSetting": "د Kilo اصلي ترتیب"
         },
         "region": {
           "us": "$t(organizationModelAccess.region.us)",
@@ -3688,7 +3673,8 @@
       "alreadyMember": "دا کس لا دمخه د دې سازمان غړی دی.",
       "seatsFull": "ټولې څوکۍ کارول شوې دي ({{used}}/{{total}}). نورو غړو ته د بلنې ورکولو مخکې، د سازمان له یوه مالک څخه وغواړئ چې څوکۍ زیاتې کړي.",
       "seatsFullCanInviteBilling": "ټولې څوکۍ کارول شوې دي ({{used}}/{{total}}). تاسو لا هم کولی شئ د بلونو مدیرانو ته بلنه ورکړئ، ځکه چې هغوی څوکۍ نه نیسي.",
-      "noSeatsAvailable": "ټولې څوکۍ کارول شوې دي. نورو غړو ته د بلنې ورکولو مخکې، د سازمان له یوه مالک څخه وغواړئ چې څوکۍ زیاتې کړي."
+      "noSeatsAvailable": "ټولې څوکۍ کارول شوې دي. نورو غړو ته د بلنې ورکولو مخکې، د سازمان له یوه مالک څخه وغواړئ چې څوکۍ زیاتې کړي.",
+      "oneTimeLinkNote": "د وتړلو دمخه د بلنې دا لینک شریک یا کاپي کړئ."
     },
     "invoices": {
       "downloadA11y": "د {{number}} بل ښکته کړئ، {{amount}}، {{date}}، {{status}}",
@@ -3764,7 +3750,8 @@
       "ownerAuthority": "یوازې د سازمان مالک کولی شي مالکان مدیریت کړي.",
       "ownRoleChange": "تاسو نشئ کولی خپله دنده بدله کړئ.",
       "inviteExpired": "دا بلنه پای ته رسېدلې ده.",
-      "inviteAccepted": "دا بلنه دمخه منل شوې ده."
+      "inviteAccepted": "دا بلنه دمخه منل شوې ده.",
+      "childTeamsSummary": "فرعي ډلې: {{teams}}"
     },
     "settingsOnWeb": {
       "title": "په ویب کې د سازمان ترتیبات",
@@ -3879,10 +3866,19 @@
       "processingBlocked": "پروسس بند شوی",
       "processingNeedsReview": "پروسس بیاکتنې ته اړتیا لري",
       "retryHint": "د Kilo Pass د حالت د بارولو بیا هڅه کوي."
+    },
+    "memberChildOrgs": {
+      "description": "دا اصلي غړی فرعي ډلو ته وټاکئ.",
+      "emptyDescription": "دې سازمان لا تر اوسه فرعي ډلې نلري.",
+      "emptyTitle": "فرعي ډلې نشته",
+      "permissionDenied": "یوازې د سازمان مالک، مدیر یا د بلونو مدیر کولی شي فرعي ډلې مدیریت کړي.",
+      "roleInChildTeam": "{{role}} په فرعي ډله کې",
+      "title": "فرعي ډلې"
     }
   },
   "authErrors": {
     "differentOauth": "په دې برېښنالیک لا دمخه د ننوتلو په بله طریقه حساب جوړ شوی دی. بله طریقه وازمویئ یا '$t(login.moreSignInOptions)' وکاروئ.",
+    "emailUnverified": "د خپل حساب د لېږد بشپړولو لپاره د برېښنالیک له لارې یا په خپل براوزر کې ننوځئ او د حساب برېښنالیک پته تایید کړئ.",
     "ssoError": "ستاسو سازمان د ننوتلو لپاره SSO غواړي. '$t(login.moreSignInOptions)' وکاروئ.",
     "blocked": "دا حساب بند شوی دی. مهرباني وکړئ له ملاتړ سره اړیکه ونیسئ.",
     "signupRateLimited": "ډېرې هڅې وشوې. مهرباني وکړئ وروسته بیا هڅه وکړئ.",
@@ -3900,13 +3896,12 @@
     "admissionRequired": "ستاسو وسیله نه شي تاییدېدای. په بله وسیله یا د وېب له لارې د ننوتلو لپاره '$t(login.moreSignInOptions)' وکاروئ.",
     "default": "تېروتنه وشوه. مهرباني وکړئ بیا هڅه وکړئ.",
     "retryableAdmission": "دا وسیله تایید نشوه. بیا هڅه وکړئ.",
-    "startSignInFailed": "د ننوتلو پیل ناکام شو. مهرباني وکړئ بیا هڅه وکړئ.",
     "couldNotOpenBrowser": "براوزر پرانیستل نه شو. مهرباني وکړئ بیا هڅه وکړئ.",
     "signInTimedOut": "د ننوتلو مهلت پای ته ورسېد. مهرباني وکړئ بیا هڅه وکړئ.",
-    "networkError": "په شبکه کې تېروتنه وشوه. مهرباني وکړئ بیا هڅه وکړئ.",
-    "accessDeniedByUser": "کارن لاسرسی رد کړ.",
-    "codeExpired": "د کوډ اعتبار پای ته رسېدلی دی.",
-    "tooManySignInAttempts": "د ننوتلو ډېرې هڅې وشوې. مهرباني وکړئ انتظار وکړئ او بیا هڅه وکړئ."
+    "tooManySignInAttempts": "د ننوتلو ډېرې هڅې وشوې. مهرباني وکړئ انتظار وکړئ او بیا هڅه وکړئ.",
+    "emailLinkSent": "موږ ستاسو برېښنالیک ته د ننوتلو یو لینک واستاوه. د ننوتلو لپاره یې پرانیزئ، یا '$t(login.moreSignInOptions)' وکاروئ.",
+    "emailCodesStopped": "د دې برېښنالیک لپاره د ننوتلو کوډونه لنډمهاله نه شته. په خپل انباکس کې د ننوتلو لینک وکاروئ یا '$t(login.moreSignInOptions)' وکاروئ.",
+    "grantLimit": "ډېر فعال ننوتل شته. په app.kilo.ai/account/sessions کې له یوې وسیلې څخه ووځئ او شاوخوا 20 دقیقې وروسته بیا هڅه وکړئ."
   },
   "models": {
     "auto": {
@@ -4987,7 +4982,74 @@
     "historyPartialNotice": "د {{date}} څخه مخکې کارونه تر اوسه شتون نلري، نو دا مجموعې ښايي بشپړې نه وي.",
     "historyNotBuiltNotice": "د کارونې تاریخچه تر اوسه شتون نلري.",
     "viewDetails": "د کارونې جزئیات وګورئ",
-    "orgSelfEntryTitle": "ستاسو کارونه"
+    "orgSelfEntryTitle": "ستاسو کارونه",
+    "viewPicker": "د کارونې لید",
+    "compute": {
+      "title": "د محاسبې لګښتونه",
+      "groupPicker": "د محاسبې لګښتونه ډله کړئ",
+      "byDay": "د ورځې له مخې",
+      "bySession": "د سېشن له مخې",
+      "payerPersonal": "شخصي حساب",
+      "payerNotice": "تادیه کوونکی: {{payer}}. د ماډل لګښتونه جلا لیست شوي دي. نېټې UTC کاروي.",
+      "emptyTitle": "په دې موده کې د محاسبې لګښتونه نشته.",
+      "truncated": "نور لګښتونه شته. د هغوی د لیدلو لپاره لنډه د وخت موده وټاکئ.",
+      "sharedSession": "شریکه یا نه ټاکل شوې محاسبه",
+      "unassignedMember": "نه ټاکل شوی",
+      "page": "پاڼه {{page}} · تر ۱۰۰ قطارونو پورې",
+      "previous": "مخکینی",
+      "next": "بل",
+      "selectOneOrg": "یو سازمان وټاکئ چې د محاسبې لګښتونه یې وګورئ."
+    },
+    "filters": {
+      "title": "کارونه فلټر کړئ",
+      "open": "فلټر اضافه کړئ",
+      "dimensionPicker": "د فلټر اړخ",
+      "directionPicker": "د فلټر لوری",
+      "exclude": "مستثنی کول",
+      "searchPlaceholder": "ارزښتونه ولټوئ",
+      "emptyTitle": "هیڅ مطابق ارزښتونه نشته",
+      "emptyDescription": "بل لټون یا اړخ هڅه وکړئ.",
+      "activeFilters": "فعال فلټرونه",
+      "removeFilter": "فلټر {{filter}} لرې کړئ",
+      "chipInclude": "شامل کړئ {{dimension}}: {{value}}",
+      "chipExclude": "مستثنی کړئ {{dimension}}: {{value}}",
+      "dimensions": {
+        "feature": "ځانګړنه"
+      }
+    },
+    "breakdown": {
+      "title": "تفصیلي تجزیه",
+      "entrySubtitle": "د ترتیب وړ د کارونې جدول د CSV صادرولو سره",
+      "groupBy": "ډلبندي",
+      "groupByNone": "بې ډلبندۍ",
+      "tableTitle": "د کارونې قطارونه",
+      "exportSuccess": "CSV صادر شو",
+      "exportFailed": "CSV صادر نه شو. بیا هڅه وکړئ.",
+      "exportUnavailable": "په دې وسیله کې شریکول شتون نلري.",
+      "exportA11y": "د کارونې جدول د CSV په توګه صادر کړئ",
+      "sortBy": "د {{column}} له مخې ترتیب کړئ",
+      "sortAscending": "د {{column}} له مخې ترتیب کړئ، صعودي",
+      "sortDescending": "د {{column}} له مخې ترتیب کړئ، نزولي",
+      "columnDate": "نېټه",
+      "columnHour": "ساعت",
+      "columnWeek": "اونۍ",
+      "columnMonth": "میاشت",
+      "csvCost": "لګښت (USD)",
+      "rowSummary": "{{requests}} غوښتنې · {{tokens}}",
+      "emptyTitle": "د کارونې ډاټا نشته"
+    },
+    "scope": {
+      "title": "ساحه",
+      "allUsage": "ټول کارونه",
+      "myUsage": "زما کارونه",
+      "allOrganizations": "ټول سازمانونه",
+      "myUsageNotice": "تاسو په {{organization}} کې خپله کارونه وینئ.",
+      "thisOrganization": "دا سازمان",
+      "viewOrgWide": "د ټول سازمان کارونه وګورئ"
+    },
+    "topProjects": "مخکښ پروژې",
+    "topUsers": "مخکښ کاروونکي",
+    "unattributed": "نه منسوب شوی"
   },
   "integrations": {
     "title": "ادغامونه",
@@ -5025,7 +5087,9 @@
       "largeSandbox": "لوی سینډ بکس",
       "earlierActivity": "پخوانی فعالیت",
       "now": "اوس",
-      "loadFailed": "د کمپیوټ لګښتونه بار نه شول."
+      "loadFailed": "د کمپیوټ لګښتونه بار نه شول.",
+      "noCharge": "هیڅ لګښت نشته",
+      "additionalUncharged": "اضافي کمپیوټ بې لګښت وچلېده."
     },
     "preview": {
       "title": "مخکتنه پرانیزئ",
@@ -5171,138 +5235,41 @@
     "statusFailed": "خوندي نشو.",
     "inputTitle": "د ننوتلو ساتونکي",
     "inputDescription": "هر ننوتل د Enkrypt AI سره څېړي، چې د وسیلې پایلې هم شاملې دي. کله چې Enkrypt شته نه وي، غوښتنې د ردولو پر ځای بې له څېړنې لیږل کېږي.",
-    "outputTitle": "د وتلو ساتونکي",
-    "outputDescription": "د Enkrypt AI سره ځوابونه څېړي مخکې لدې چې غړي یې ترلاسه کړي. بند دي تر څو چې تاسو یې فعال نه کړئ.",
-    "outputUnavailable": "Kilo دې سازمان لپاره د وتلو سکننګ نه دی فعال کړی، نو ځوابونه نه څېړل کیږي او دلته د تنظیمولو څه نشته. د دې غوښتنې لپاره له {{supportEmail}} سره اړیکه ونیسئ.",
     "detectorsHint": "بندول یوه نښه شوې غوښتنه ردوي. یوازې ثبت یې کوي پرته له دې چې غوښتنه وځنډوي.",
-    "detectorsHintOutput": "بندول یو نښه شوی ځواب ناکاموي. یوازې ثبت یې کوي پرته له دې چې ځواب وځنډوي.",
+    "blockingDelayNotice": "Enkrypt د سرعت او ظرفیت محدودیتونه لري، نو د بندولو څېړنې کولای شي لویې غوښتنې یا هغه غوښتنې وځنډوي چې د ګڼې ګوڼې پر وخت لیږل کېږي.",
     "choiceLog": "یوازې ثبت",
     "applyTo": "پلي کول په",
     "applyToAllMembers": "ټول غړي",
-    "applyKiloDefault": "د Kilo بنسټیز پلي کړه",
-    "applyKiloDefaultEnglishNote": "د Kilo بنسټیزې پالیسۍ متن په انګلیسي ژبه کې دی، ځکه Kilo Gateway یې سم لکه چې لیکل شوی پلي کوي.",
-    "applyKiloDefaultReplaceMessage": "د Kilo بنسټیزه پالیسي په انګلیسي ژبه لیکل شوې او هغه څه بدلوي چې په پالیسۍ سرغړونه کې مو ټاکلي. هغه متن چې په پالیسۍ د متن ساحه کې مو داخل کړی بېرته نشي راوستل کېدای.",
     "invalidSavedTitle": "د خوندي شوو ننوتلو کشف کوونکو تنظیمات لوستل نشي",
-    "invalidSavedBody": "غوښتنې بندې دي تر څو چې د ننوتلو کشف کوونکي بیا خوندي شي. لاندې کشف کوونکي د Kilo بنسټیز څخه پیلېږي.",
-    "invalidSavedOutputTitle": "د خوندي شوو وتلو کشف کوونکو تنظیمات لوستل نشي",
-    "invalidSavedOutputBody": "ځوابونه بند ساتل کېږي تر څو چې د وتلو کشف کوونکي بیا خوندي شي. لاندې د وتلو کشف کوونکي وټاکئ.",
-    "blockingOutputNote": "یو بندوونکی د وتلو کشف کوونکی ځواب ساتي تر څو چې Enkrypt ټول کتنه وکړي. د ځنډ مخنیوي لپاره یوازې ثبت وکاروئ.",
+    "invalidSavedBody": "غوښتنې بندې دي تر څو چې د ننوتلو کشف کوونکي بیا خوندي شي.",
     "inputDetectorRequired": "لږ تر لږه یو د ننوتلو کشف کوونکی فعال کړئ.",
-    "outputDetectorRequired": "لږ تر لږه یو د وتلو کشف کوونکی فعال کړئ.",
-    "rulesTooMany": "تر {{max}} قاعدو پورې اضافه کړئ.",
-    "ruleIdRequired": "د قاعده پېژندونکی ولیکئ.",
-    "ruleIdInvalid": "د قاعده پېژندونکی یوازې توري، شمېرې، نقطې، لنډې کرښې او لاندې کرښې کارولی شي.",
-    "ruleTextRequired": "تشریح کړئ چې قاعده څه منع کوي یا څه غواړي.",
-    "keywordTooLong": "هره کلیدي کلمه تر {{max}} تورو پورې اوږده کېدای شي.",
-    "topicTooLong": "هره موضوع تر {{max}} تورو پورې اوږده کېدای شي.",
-    "keywordsTooMany": "تر {{max}} کلیدي کلمو پورې اضافه کړئ.",
-    "topicsTooMany": "تر {{max}} موضوعاتو پورې اضافه کړئ.",
     "piiEntityRequired": "لږ تر لږه د کشفولو وړ معلوماتو یو ډول وټاکئ.",
-    "keywordRequired": "لږ تر لږه یوه کلیدي کلمه اضافه کړئ.",
-    "topicRequired": "لږ تر لږه یوه موضوع اضافه کړئ.",
-    "policyTextRequired": "د پالیسۍ متن ولیکئ.",
-    "ruleRequired": "لږ تر لږه یوه قاعده اضافه کړئ.",
-    "ruleIdDuplicate": "هره قاعده خپل د قاعدې ID ته اړتیا لري.",
     "piiEntities": "د کشفولو وړ معلومات",
-    "keywordsLabel": "کلیدي کلمې",
-    "keywordsHint": "په هرې کرښې کې یوه کلیدي کلمه.",
-    "topicsHint": "په هرې کرښې کې یوه موضوع.",
-    "policyFormat": "د پالیسۍ بڼه",
-    "policyFormatRules": "جوړښت لرونکې قاعدې",
-    "policyFormatRulesDescription": "هرې اړتیا لپاره یوه قاعده، د یوې کټګورۍ او شدت سره. وړاندیز شوی.",
-    "policyFormatText": "د پالیسۍ متن",
-    "policyFormatTextDescription": "شته پالیسي د ساده متن په بڼه ولګوه.",
-    "rulesEmpty": "تر اوسه هېڅ قاعده نشته. هره قاعده یو شی بیانوي چې ننوتل باید هغه ونه لري یا یې غوښتنه ونه کړي.",
-    "addRule": "قاعده اضافه کړه",
-    "ruleNumber": "قاعده {{number}}",
-    "ruleRemove": "قاعده {{number}} لرې کړه",
-    "ruleIdLabel": "د قاعده پېژندونکی",
-    "ruleNameLabel": "نوم (اختیاري)",
-    "ruleTextLabel": "قاعده",
-    "ruleRiskCategory": "د خطر کټګوري",
-    "ruleApplicability": "حدوده",
-    "ruleFrameworks": "چوکاټونه",
     "detector": {
       "promptInjection": {
         "label": "د لارښوونې داخلول",
         "description": "د لارښوونو د لغوه کولو یا ماډل له محدودیتونو د وتلو هڅې کشفوي."
       },
-      "policyViolation": {
-        "label": "د پالیسۍ سرغړونه",
-        "description": "هغه ننوتل په نښه کوي چې ستاسو د سازمان پالیسي ماتوي، که د متن یا قاعدو په بڼه لیکل شوې وي.",
-        "descriptionOutput": "هغه ځوابونه په نښه کوي چې ستاسو د سازمان پالیسي ماتوي، که د متن یا قاعدو په بڼه لیکل شوې وي."
-      },
       "pii": {
         "label": "PII او رازونه",
-        "description": "شخصي معلومات، د اعتبار اسناد، د انټرنېټ پروتوکول پتې او URLونه کشفوي."
-      },
-      "keywords": {
-        "label": "منع شوې کلیدي کلمې",
-        "descriptionOutput": "هغه ځوابونه کشفوي چې ستاسو د لېست شوو کلیدي کلمو څخه هر یوه ولري."
-      },
-      "topics": {
-        "label": "موضوعات",
-        "descriptionOutput": "هغه ځوابونه په نښه کوي چې ستاسو د لېست شوو موضوعاتو څخه هر یوې په اړه وي."
-      },
-      "toxicity": {
-        "label": "زهرجنتیا",
-        "description": "زهرجن، سپکاوی کوونکی، ګواښوونکی یا کرکه لرونکی ژبه کشفوي."
-      },
-      "nsfw": {
-        "label": "NSFW",
-        "description": "جنسي یا په بل ډول د کار لپاره ناامن منځپانګې کشفوي."
-      },
-      "bias": {
-        "label": "تعصب",
-        "description": "تعصب لرونکې یا تبعیضي ژبه کشفوي."
+        "description": "{{personalExamples}} {{secretExamples}}"
       }
     },
     "pii": {
+      "apiKeys": "د API کیلي",
+      "contactInformation": "د اړیکې معلومات",
       "personalData": {
         "label": "شخصي معلومات",
         "description": "نومونه، برېښنالیک پتې، تلیفون شمېرې."
       },
       "secrets": {
         "label": "رازونه",
-        "description": "د API کیلي، د لاسرسي نښې، پټنومونه."
-      },
-      "ipAddress": {
-        "label": "د انټرنېټ پروتوکول پتې",
-        "description": "IPv4 او IPv6 پتې."
-      },
-      "url": {
-        "label": "URLونه",
-        "description": "وېب پتې."
+        "description": "د API کیلي، د لاسرسي نښې."
       }
-    },
-    "riskCategory": {
-      "securityFraud": "امنیت او درغلي",
-      "safetyHarm": "خوندیتوب او زیان",
-      "privacyDataProtection": "محرمیت او د معلوماتو ساتنه",
-      "brandReputationTrust": "نښه او شهرت",
-      "biasFairnessEthical": "تعصب او انصاف",
-      "legalIpLiability": "قانوني او د معنوي مالکیت مسؤلیت",
-      "productMisuse": "د محصول ناوړه کارونه",
-      "performanceQuality": "کارکرد او کیفیت"
-    },
-    "applicability": {
-      "user": "د کارونکي ننوتل",
-      "userAssistant": "د کارونکي ننوتل او ځوابونه"
-    },
-    "framework": {
-      "hipaa": "HIPAA",
-      "finra": "FINRA",
-      "gdpr": "GDPR",
-      "ccpa": "CCPA",
-      "owasp": "OWASP LLM Top 10 (2025)",
-      "nist": "NIST AI RMF",
-      "euAiAct": "EU AI Act",
-      "iso": "ISO/IEC 42001"
     }
   },
   "organizationModelAccess": {
     "enterpriseOnlyTitle": "د شرکت ځانګړتیا",
-    "enterpriseOnly": "عرضه کوونکي او ماډلونه یوازې د Enterprise په پلان کې شته.",
     "readOnly": "یوازې د سازمان مالکین او مدیران کولی شي دا تنظیمات بدل کړي.",
     "loadError": "عرضه کوونکي او ماډلونه پورته نشول",
     "tabModels": "ماډلونه",
@@ -5336,7 +5303,15 @@
       "eu": "اروپایي اتحادیه",
       "au": "آسټرالیا",
       "jp": "جاپان"
-    }
+    },
+    "autoRouting": "اتوماتیک لارښوونه",
+    "autoRoutingDescription": "وټاکئ چې Kilo د Efficient او Frontier لپاره ماډلونه څنګه ټاکي، او د دې سازمان لپاره ځانګړي روټرونه مدیریت کړئ.",
+    "autoRoutingReadOnly": "یوازې د سازمان مالکین، مدیران او د بیلنګ مدیران کولی شي د اتوماتیک لارښوونې تنظیمات بدل کړي. تاسو یې دلته لیدلی شئ.",
+    "autoRoutingModeTitle": "د پلیټفارم د لارښوونې حالت",
+    "autoRoutingModeDescription": "د هر ډالر لپاره غوره دقت، غوره دقت، یا تر ټولو ارزانه وټاکئ، یا د هر غړي حالت په میراث واخلئ.",
+    "customRoutersTitle": "ځانګړي روټرونه",
+    "customRoutersDescription": "غوښتنې د هغو ماډلونو په یوه ټولګه کې چې تاسو ټاکئ لارښوونه کړئ، د ننوتلو حالت او د بنچمارک پرمختګ سره.",
+    "openAutoRouting": "اتوماتیک لارښوونه پرانیزئ"
   },
   "settingsSearch": {
     "placeholder": "د غوره توبونو لټون",
@@ -5351,5 +5326,397 @@
       "notifications": "خبرتیاوې|فوري خبرتیاوې",
       "privacy": "شننه|تعقیب|محرمیت"
     }
+  },
+  "codingPlans": {
+    "title": "د کوډ کولو پلانونه",
+    "profileSubtitle": "خپل د کوډ کولو پلان ګډونونه وګورئ",
+    "intro": "د عرضه کوونکي پلانونه چې د Kilo Credits په واسطه تادیه کیږي.",
+    "emptyTitle": "د کوډ کولو پلانونه نشته",
+    "emptyDescription": "د کوډ کولو هغه پلانونه چې تاسو ورته ګډون کوئ دلته به ښکاره شي.",
+    "sectionLive": "فعال پلانونه",
+    "sectionEnded": "پای شوي پلانونه",
+    "statusCanceled": "لغوه شوی",
+    "priceMonthly": "{{amount}} په میاشت کې",
+    "priceForDays": "{{amount}} هر {{days}} ورځې",
+    "billingDateEndedAt": "د پای نېټه",
+    "billingDateGraceExpires": "د ګریس پای نېټه",
+    "billingDateAccessEnds": "د لاسرسي پای نېټه",
+    "billingDateRenewsAt": "د تجدید نېټه",
+    "attentionPastDue": "د {{date}} څخه مخکې د تادیې بیا ترلاسه کول اړین دي.",
+    "attentionPendingCancellation": "لاسرسی تر {{date}} پورې فعال پاتې کیږي.",
+    "staleRefresh": "ستاسو د کوډ کولو پلانونه تازه نه شول."
+  },
+  "ssh": {
+    "title": "SSH",
+    "subtitle": "خپلو سرورونو ته وصل شئ.",
+    "storage": {
+      "lockedTitle": "د SSH کارولو لپاره خلاص کړئ",
+      "lockedMessage": "خپله وسیله خلاصه کړئ، بیا هڅه وکړئ.",
+      "unavailableTitle": "ذخیره نشته",
+      "unavailableMessage": "په وسیله کې د اپ داخلي ذخیره پرانیستل نه شوه. Kilo بیا پیل کړئ، بیا هڅه وکړئ."
+    },
+    "field": {
+      "value": "{{label}}: {{value}}"
+    },
+    "hosts": {
+      "menuTitle": "SSH اختیارونه",
+      "emptyTitle": "لا هوسټونه نشته",
+      "emptyDescription": "خوندي شوي کوربې ستاسو په سرور کې ټرمینل خلاصوي.",
+      "addHost": "هوسټ اضافه کړئ",
+      "importConfig": "له SSH کانفیګ څخه وارد کړئ",
+      "rowActions": "{{label}}، {{target}}. ټرمینل پرانیزي؛ د سمون او ړنګولو لپاره اوږد فشار ورکړئ.",
+      "viaJump": "د {{label}} له لارې",
+      "deleteMessage": "د هغه تنظیمات او پورټ فوروارډونه ورسره لرې کېږي. دا بېرته نه شي ګرځول کېدای.",
+      "deleteFailed": "هوسټ ړنګ نه شو."
+    },
+    "editor": {
+      "newTitle": "نوی هوسټ",
+      "editTitle": "هوسټ سم کړئ",
+      "label": "لیبل",
+      "labelPlaceholder": "کورنی سرور",
+      "hostname": "HostName",
+      "hostnamePlaceholder": "server.example.com",
+      "port": "پورټ",
+      "username": "کارن نوم",
+      "password": "پټنوم",
+      "key": "SSH کیلي",
+      "interactive": "متقابل",
+      "passwordPlaceholder": "د وصل پر مهال لیکل کېږي، که خوندي نه وي",
+      "savePassword": "پټنوم خوندي کړئ",
+      "savePasswordHint": "په دې وسیله کې په کوډشوي ذخیره کې ساتل کېږي.",
+      "chooseKey": "یوه کیلي وټاکئ",
+      "privateKey": "شخصي کیلي",
+      "noKeys": "لا کیلي نشته",
+      "jumpHost": "جمپ هوسټ",
+      "directConnection": "مستقیمه اړیکه",
+      "tmuxAttach": "tmux ونښلوئ",
+      "tmuxSession": "د tmux سیشن نوم",
+      "saved": "هوسټ خوندي شو.",
+      "saveFailed": "هوسټ خوندي نه شو.",
+      "fieldRequired": "دا ساحه اړینه ده"
+    },
+    "errors": {
+      "outputLimit": "کمانډ د اپلېکېشن د حافظې له ظرفیت څخه ډېرې پایلې تولید کړې. پایلې یې یوې دوتنې ته واړوئ یا د کمانډ ساحه محدوده کړئ",
+      "bindTaken": "هغه پته لا دمخه د دې هوسټ د بل فوروارډ لخوا فوروارډ شوې ده.",
+      "invalidPort": "له 1 څخه تر 65535 پورې پورټ وکاروئ",
+      "invalidCharacters": "دا ساحه هغه توري لري چې نشي کارول کیدی.",
+      "jumpCycle": "هغه هوسټ لا دمخه د دې له لارې تېریږي."
+    },
+    "import": {
+      "title": "SSH کانفیګ وارد کړئ",
+      "description": "خپل SSH کانفیګ پیسټ کړئ، یا فایل وټاکئ.",
+      "sourceLabel": "SSH کانفیګ",
+      "chooseFile": "فایل وټاکئ",
+      "preview": "مخکتنه",
+      "apply": "هوسټونه وارد کړئ",
+      "imported": "هوسټونه وارد شول.",
+      "importFailed": "هیڅ شی وارد نه شو.",
+      "nothingDescription": "دا کانفیګ هغه هوسټ نه ښیي چې دا اپ یې وارد کړای شي.",
+      "notImported": "وارد شوی نه دی",
+      "needsKey": "کیلي ته اړتیا لري",
+      "warnNeedsKey": "د هغه کیلي فایل وارد نه شي کېدای. په سمونګر کې یوه کیلي وټاکئ.",
+      "warnJumpMissing": "{{target}} په وارد شویو کې نشته، نو دا هوسټ مستقیم وصل کېږي.",
+      "warnJumpMultiHop": "یوازې لومړنی جمپ هوسټ وارد کېږي.",
+      "warnJumpCycle": "{{target}} د دې هوسټ له لارې بېرته تېریږي، نو د هغه جمپ پرېښودل شو.",
+      "warnForward": "په دې هوسټ کې یوه فوروارډ کرښه ونه لوستل شوه.",
+      "skippedNoUsername": "{{alias}} د User کرښه نه لري.",
+      "skippedInvalidPort": "{{alias}} یو پورټ لري چې له 1 څخه تر 65535 پورې شمیره نه ده.",
+      "unreadableFile": "هغه فایل ونه لوستل شو."
+    },
+    "knownHosts": {
+      "title": "پیژندل شوي هوسټونه",
+      "emptyTitle": "لا باوري هوسټونه نشته",
+      "emptyDescription": "کله چې لومړی ځل یوه هوسټ ته وصل شئ، د هغه کیلي باوري کیږي.",
+      "deleteTitle": "{{pattern}} هېر کړئ?",
+      "deleteMessage": "راتلونکی وصل به بیا ستاسو څخه د هغه کیلي باور وغواړي.",
+      "deleteFailed": "د هوسټ کیلي لرې نه شوه.",
+      "deleteLabel": "{{pattern}} هېر کړئ",
+      "firstTrustedOn": "له {{date}} راهیسې باوري"
+    },
+    "session": {
+      "keyPrompt": "د SSH کیلي کارولو لپاره خلاص کړئ",
+      "connectingStage": "{{target}} ته وصل کېږي…",
+      "reconnectingStage": "{{target}} ته بیا وصل کېږي، هڅه {{attempt}}…",
+      "reconnectingTitle": "بیا وصل کېږي، هڅه {{attempt}}",
+      "retryNow": "اوس بیا هڅه وکړئ",
+      "backToHosts": "هوسټونو ته بېرته",
+      "closedTitle": "سیشن پای ته ورسېد",
+      "closedDescription": "دا شل نور خلاص نه دی. د هوسټونو له لیست څخه نوی شل پیل کړئ.",
+      "disconnect": "وصل پرې کړئ",
+      "switcherTitle": "ناستې",
+      "switchTo": "{{label}}، {{state}}",
+      "paste": "پیسټ کړئ",
+      "hideKeyboard": "کیبورډ پټ کړئ",
+      "pasteTitle": "څو کرښې پیسټ کړو؟",
+      "pasteMultiLine": "دا متن څو کرښې لري او د یوې کمانډ په توګه لېږل کېږي.",
+      "hostKeyTitle": "د هوسټ ناپیژندل شوې کیلي",
+      "hostKeyBody": "{{pattern}} ته لومړی ځل وصل. د باور کولو مخکې دا فینګرپرینټ له هغه سره پرتله کړئ چې ستاسو سرور یې راپور ورکوي.",
+      "hostKeyChangedTitle": "د هوسټ کیلي بدله شوه",
+      "hostKeyChangedBody": "{{pattern}} د {{algorithm}} یوه بېله کیلي وړاندې کړه چې دا وسیله پرې باور نه لري. کېدای شي سرور بیا جوړ شوی وي، یا یو څه د اړیکې منځ ته راغلي وي.",
+      "hostKeyTrusted": "باوري",
+      "hostKeyOffered": "اوس وړاندې شوې",
+      "openKnownHosts": "پیژندل شوي هوسټونه خلاص کړئ",
+      "passwordBody": "{{label}} د دې هوسټ لپاره خوندي شوی پټنوم نه لري.",
+      "passphraseTitle": "د کیلي پاسفرېز",
+      "passphrase": "پاسفرېز",
+      "passphraseBody": "{{label}} د خپل پاسفرېز په مرسته خلاص کړئ.",
+      "unlock": "خلاص کړئ",
+      "promptsSubmit": "وسپارئ",
+      "promptLabel": "ځواب {{index}}",
+      "promptTitle": "سرور ته ننوتل",
+      "state": {
+        "connecting": "وصل کېږي",
+        "hostKey": "د هوسټ کیلي څېړل کېږي",
+        "reconnecting": "بیا وصل کېږي",
+        "prompt": "ستاسو د ځواب په تمه"
+      },
+      "reason": {
+        "network": "سرور ته د رسېدو امکان نه و.",
+        "timeout": "سرور په وخت ځواب نه راکړ.",
+        "channelClosed": "سرور سیشن بند کړ.",
+        "disconnected": "اړیکه پرې شوه.",
+        "authFailed": "سرور ننوتل رد کړل.",
+        "authCancelled": "ننوتل لغوه شو.",
+        "hostKeyRejected": "پر هوسټ کیلي باور ونه شو.",
+        "unsupportedAlgorithm": "د سرور او دې وسیلې ترمنځ کوم ملاتړ شوی الګوریتم مشترک نه دی.",
+        "keyParse": "هغه شخصي کیلي ونه لوستل شوه.",
+        "wrongPassphrase": "هغه پاسفرېز کیلي خلاصه نه کړه.",
+        "protocol": "اړیکه د شل له خلاصېدو مخکې ناکامه شوه.",
+        "keyGeneration": "کیلي جوړه نه شوه.",
+        "notFound": "سرور په دغه لار کې هېڅ نه لري.",
+        "cancelled": "ناسته لغوه شوه.",
+        "forwarding": "د پورټ لېږد ناکام شو، نو ناسته وتړل شوه.",
+        "localIo": "دا وسیله ونه توانېده چې اړیکه ولولي یا ولیکي.",
+        "keyMissing": "هغه کیلي چې دا هوسټ کاروي نوره ذخیره نه ده.",
+        "hostMissing": "دا هوسټ ړنګ شو.",
+        "unavailable": "د اپ دا نسخه د SSH ملاتړ نه لري.",
+        "closed": "شل ووت."
+      },
+      "trustOnce": "یو ځل باور کړئ",
+      "trustAndSave": "باور او خوندي کړئ",
+      "menuTitle": "د ناستې کړنې",
+      "notifyWhenIdle": "خبرتیا کله چې پایله ودرېږي",
+      "notifyWhenIdleHint": "خبرتیا لېږي کله چې کمانډ بشپړ شي او اپ په شالید کې وي.",
+      "commandFinished": "کمانډ بشپړ شو"
+    },
+    "keys": {
+      "generate": "نوې کیلي جوړه کړئ",
+      "name": "د کیلي نوم",
+      "import": "کیلي وارد کړئ",
+      "generateTitle": "یوه کیلي جوړه کړئ",
+      "generateDescription": "کیلي په دې وسیله جوړېږي او هېڅکله ترې نه وځي. عامه کیلي د سرور مجازو کیليو ته اضافه کړئ.",
+      "importTitle": "یوه کیلي وارد کړئ",
+      "importDescription": "د OpenSSH یا PEM شخصي کیلي پیسټ کړئ، یا د هغې فایل وټاکئ.",
+      "fingerprint": "فینګرپرینټ",
+      "publicKey": "عامه کیلي",
+      "share": "کیلي شریکه کړئ",
+      "copied": "عامه کیلي کاپي شوه.",
+      "unreadable": "هغه کیلي ونه لوستل شوه.",
+      "unsupported": "د دې کیلي الګوریتم ملاتړ نه کېږي.",
+      "createdTitle": "کیلي جوړه شوه",
+      "createdDescription": "دا عامه کیلي د سرور authorized_keys ته اضافه کړئ، بیا د دې کیلي سره وصل شئ.",
+      "copyPublicKey": "کیلي کاپي کړئ"
+    },
+    "backup": {
+      "exportTitle": "کوډ شوی بیک اپ صادر کړئ",
+      "importTitle": "کوډ شوی بیک اپ وارد کړئ",
+      "exportDescription": "لاندې هر څه ستاسو د پاسفرېز په واسطه کوډ شوي دي. پاسفرېز جدا وساتئ؛ دا بیرته نه شي ترلاسه کېدلی.",
+      "importDescription": "له واردولو دمخه د منځپانګې د کتنې لپاره د Kilo SSH بیک اپ خلاص کړئ.",
+      "noFile": "هیڅ بیک اپ فایل نه دی ټاکل شوی",
+      "confirmPassphrase": "پاسفرېز تایید کړئ",
+      "strengthShort": "لږ تر لږه 8 توري وکاروئ.",
+      "strengthGood": "ښه اوږدوالی · ۱۲ یا ډېر توري ډېر خوندي دي",
+      "strengthLong": "اوږد پاسفرېز · دا په یو خوندي ځای کې وساتئ",
+      "mismatch": "پاسفرېزونه یو له بل سره سمون نه لري.",
+      "share": "کوډ کړئ او شریکه کړئ",
+      "unlock": "بیک اپ خلاص کړئ",
+      "apply": "بیک اپ وارد کړئ",
+      "mergeStrategy": "تکراري موارد پرېږدئ",
+      "mergeDescription": "هوسټونه د ورته لیبل، هوسټ نوم، پورټ او کارن سره وساتئ، کیلي د ورته فینګرپرینټ سره، او پیژندل شوي هوسټونه د ورته نمونې او د کیلي الګوریتم سره وساتئ. سمون لرونکې ټوټې او د فوروارډ تړاوونه هم ساتل کیږي.",
+      "conflicts": "په دې وسیله کې ساتل شوي",
+      "outcomeTitle": "د واردولو پایله",
+      "toSkip": "د پرېښودلو لپاره",
+      "counts": {
+        "hosts": "SSH هوسټونه",
+        "keys": "خصوصي کیلي",
+        "snippets": "د کمانډ ټوټې"
+      },
+      "wrongPassphrase": "هغه پاسفرېز بیک اپ خلاص نه کړ. بیا هڅه وکړئ.",
+      "invalidExport": "دا فایل یو Kilo SSH بیک اپ نه دی. بل فایل وټاکئ.",
+      "fileError": "د بیک اپ فایل ونه لوستل شو.",
+      "storageError": "بیک اپ خوندي نه شو. هیڅ شی وارد نه شو.",
+      "unavailable": "د کوډ شوي بیک اپ عملیه ناکامه شوه. بیا هڅه وکړئ.",
+      "empty": "د بیک اپ کولو لپاره هیڅ شی نشته",
+      "previewTitle": "د بیک اپ منځپانګه",
+      "imported": "SSH بیک اپ وارد شو.",
+      "nothingNew": "په دې بیک اپ کې هر څه لا دمخه په دې وسیله کې دي."
+    },
+    "keyBar": {
+      "title": "د کیلي بار",
+      "subtitle": "د یوې کیلي د خوځولو لپاره یې وښویئ، یا یې د پټولو لپاره بند کړئ.",
+      "editHint": "د کیلي ګانو د ټاکلو او بیا تنظیمولو لپاره اوږد ټېپ وکړئ",
+      "restoreDefault": "ډیفالټ بحال کړئ",
+      "moveUp": "{{label}} پورته وخوځوئ",
+      "moveDown": "{{label}} لاندې وخوځوئ",
+      "show": "{{label}} وښایاست",
+      "keepOne": "لږ تر لږه یوه کیلي په بار کې پاتې کیږي.",
+      "loadFailed": "د کیلي بار لوډ نه شو."
+    },
+    "sandbox": {
+      "title": "ټرمینل",
+      "subtitle": "کلاوډ سانډباکس",
+      "connectingTitle": "ټرمینل پرانیستل",
+      "connectingMessage": "د سانډباکس شیل سره نښلېدل روان دي.",
+      "reconnectingMessage": "د ټرمینل اړیکه پرې شوه. سانډباکس خپل کار ته دوام ورکوي.",
+      "stoppedTitle": "سانډباکس ودرول شوی دی",
+      "stoppedMessage": "د سانډباکس له خوبه راویښولو لپاره په سیشن کې پیغام ولېږئ، بیا هڅه وکړئ.",
+      "exitedMessage": "شیل پای ته ورسېد. نوی ټرمینل یو نوی شیل پیلوي.",
+      "newTerminal": "نوی ټرمینل",
+      "disconnectedTitle": "ټرمینل پرې شو",
+      "disconnectedMessage": "سیشن ټرمینل بند کړ. دا بیا له سیشن څخه پرانیزئ.",
+      "unavailableTitle": "ټرمینل نشته",
+      "unavailableMessage": "سانډباکس ونه توانید ټرمینل پرانیزي. له سیشن څخه بیا هڅه وکړئ.",
+      "forbiddenMessage": "دا سیشن تعاملي ټرمینل ته اجازه نه ورکوي.",
+      "notFoundMessage": "دا سیشن هغه سانډباکس نه لري چې دا حساب یې پرانیستلی شي."
+    },
+    "sandboxes": {
+      "title": "د Kilo سانډباکسونه",
+      "unnamed": "بې سرلیکه سانډباکس",
+      "open": "{{title}}، په خپل سانډباکس کې ټرمینل پرانیزي"
+    },
+    "snippets": {
+      "title": "ټوټې",
+      "subtitle": "په ټرمینل کې کمانډونه یوې ټېپ ته نږدې دي.",
+      "manage": "د ټوټو مدیریت",
+      "emptyTitle": "لا ټوټې نشته",
+      "emptyDescription": "یو کمانډ یو ځل خوندي کړئ، بیا یې له هر ټرمینل څخه ولېږئ.",
+      "add": "ټوټه اضافه کړئ",
+      "newTitle": "نوې ټوټه",
+      "edit": "ټوټه سمه کړئ",
+      "name": "د ټوټې نوم",
+      "namePlaceholder": "وېب اپ ځای پرځای کړئ",
+      "command": "شیل کمانډ",
+      "commandPlaceholder": "لکه docker compose up -d",
+      "host": "د لاسرسي وړ",
+      "everyHost": "هر هوسټ",
+      "appendNewline": "سمدلاسه یې چل کړئ",
+      "appendNewlineHint": "له کمانډ وروسته یوه نوې کرښه لېږي، نو دا چلېږي د دې پرځای چې په پرامپټ کې پاتې شي.",
+      "send": "{{label}}، دا ټوټه لېږي",
+      "rowActions": "{{label}}، ټوټه سمه کړئ",
+      "moveUp": "پورته یې کړئ",
+      "moveDown": "ښکته یې کړئ",
+      "deleteMessage": "ذخیره شوی کمانډ له هر هغه ټرمینل څخه چې دا یې وړاندې کاوه، لرې کېږي."
+    },
+    "files": {
+      "title": "لرې فایلونه",
+      "openAction": "فایلونه وګورئ",
+      "openFolder": "فولډر پرانیستل",
+      "kindFolder": "فولډر",
+      "openFolderHint": "دا فولډر پرانیزي.",
+      "openFileHint": "مخکتنه، یا د هغه کړنې پرانیزي.",
+      "currentFolder": "{{name}}، اوسنی فولډر",
+      "goUp": "یو فولډر پورته",
+      "emptyTitle": "دا فولډر خالي دی",
+      "emptyDescription": "پورته شوي فایلونه دلته راځي.",
+      "errorTitle": "دا فولډر بار نه شو",
+      "waitingTitle": "د فایلونو لپاره وصل کېږي",
+      "waitingDescription": "فایلونه سمدلاسه خلاصېږي چې سیشن وصل شي.",
+      "newFolder": "نوی فولډر",
+      "upload": "پورته کړئ",
+      "fromFiles": "فایلونه وټاکئ",
+      "fromPhotos": "عکسونه وټاکئ",
+      "invalidFileName": "د فایل نوم ناسم دی.",
+      "pickFailed": "ټاکونکی خلاص نه شو.",
+      "share": "فایل شریک کړئ",
+      "shareFailed": "فایل شریک نه شو.",
+      "preview": "فایل مخکتنه کړئ",
+      "previewLoading": "مخکتنه بارېږي…",
+      "renameTitle": "{{name}} نوم بدل کړئ",
+      "renameFailed": "هغه توکی نوم نه بدل شو.",
+      "create": "جوړ کړئ",
+      "newNameLabel": "نوی نوم",
+      "nameHasSlash": "په نوم کې سلیش نه شي کېدای.",
+      "createFolderFailed": "فولډر جوړ نه شو.",
+      "deleteTitle": "{{name}} ړنګ شي؟",
+      "deleteFolderMessage": "فولډر او هر هغه څه چې په کې دي له سرور څخه لرې کېږي.",
+      "deleteFileMessage": "فایل له سرور څخه لرې کېږي.",
+      "deleteFailed": "هغه توکی ړنګ نه شو.",
+      "transfers": {
+        "title": "لېږدونه",
+        "clear": "بشپړ شوي پاک کړئ",
+        "cancel": "{{name}} لغوه کړئ",
+        "retry": "{{name}} بیا هڅه وکړئ",
+        "share": "{{name}} شریک کړئ",
+        "done": "خوندي شو ({{size}})",
+        "active": "{{percent}}% · {{transferred}} له {{total}} څخه",
+        "activeUnknown": "{{size}} لېږدول شوي"
+      },
+      "errors": {
+        "network": "سرور ته اړیکه پرې شوه.",
+        "permission": "سرور دې ته اجازه نه ورکړه.",
+        "notFound": "هغه فایل نور په سرور کې نشته.",
+        "local": "فایل په دې وسیله کې لوستل یا لیکل نه شو.",
+        "cancelled": "لېږد لغوه شو.",
+        "other": "لېږد د بشپړېدو مخکې ودرېد."
+      }
+    },
+    "forwards": {
+      "title": "پورټ فوروارډونه",
+      "add": "فوروارډ اضافه کړئ",
+      "addTitle": "نوی فوروارډ",
+      "editTitle": "فوروارډ سم کړئ",
+      "editAction": "{{name}}، فوروارډ سم کړئ",
+      "direction": "لوری",
+      "local": "محلي فوروارډ",
+      "remote": "لرې فوروارډ",
+      "localHint": "په دې وسیله کې اورېدل کېږي او د سرور شبکې ته رسېږي.",
+      "remoteHint": "په سرور کې اورېدل کېږي او دې وسیلې ته رسوي.",
+      "localLine": "ځايي",
+      "remoteLine": "لرې",
+      "bindHost": "د اورېدو پته",
+      "bindPort": "د اورېدو پورټ",
+      "destinationHost": "د منزل هوسټ",
+      "destinationPort": "د منزل پورټ",
+      "labelPlaceholder": "وېب اپ",
+      "autoStart": "کله چې سیشن وصل شي پیل شي",
+      "autoStartShort": "اتومات پیل",
+      "hostRequired": "یوه پته ولیکئ.",
+      "deleteTitle": "{{name}} لرې کړو؟",
+      "deleteMessage": "فوروارډ له دې هوسټ څخه لرې کېږي.",
+      "emptyTitle": "لا فوروارډونه نشته",
+      "emptyDescription": "فوروارډ له دې وسیلې څخه د سرور یوه پورټ ته رسېږي.",
+      "saveHostFirst": "د فوروارډونو د اضافه کولو لپاره هوسټ خوندي کړئ.",
+      "loadFailed": "فوروارډونه بار نه شول.",
+      "listening": "په پورټ {{port}} اورېدل کېږي",
+      "startAction": "{{name}} پیل کړئ",
+      "stopAction": "{{name}} ودروئ",
+      "stopped": "نه چلېږي",
+      "openHint": "دا فوروارډ په براوزر کې پرانیزي.",
+      "manage": "د فوروارډونو مدیریت",
+      "errors": {
+        "portUnavailable": "سرور هغه پورټ ته اجازه نه ورکړه.",
+        "other": "فوروارډ ودرېد."
+      }
+    },
+    "notification": {
+      "body": "خلاص سیشنونه: {{sessions}}",
+      "disconnectAll": "ټول پرې کړئ",
+      "sessions": "SSH سیشنونه"
+    }
+  },
+  "support": {
+    "title": "ملاتړ",
+    "helpDescription": "مرستې ته اړتیا لرئ، د ځانګړتیا غوښتنه لرئ، یا غواړئ خبرې وکړئ؟ موږ ته ایمیل راولېږئ او موږ به تاسو ته ځواب درکړو.",
+    "email": "ملاتړ ته ایمیل",
+    "emailAddress": "موږ سره په {{email}} اړیکه ونیسئ",
+    "installTitle": "Kilo نصب کړئ",
+    "desktop": "Kilo Desktop ډاونلوډ کړئ",
+    "desktopSubtitle": "د macOS، Windows، او Linux لپاره ډاونلوډ وړیا دی.",
+    "vscode": "VS Code ایکسټینشن",
+    "vscodeSubtitle": "د Kilo Code ایکسټینشن له مارکیټ پلیس څخه نصب کړئ.",
+    "jetbrains": "JetBrains IDEs",
+    "jetbrainsSubtitle": "د JetBrains IDEs لپاره د Kilo Code پلاګین نصب کړئ.",
+    "cliSubtitle": "Kilo CLI نصب کړئ.",
+    "allOptions": "د نصب ټول اختیارونه وګورئ"
   }
 }

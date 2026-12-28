@@ -1,3 +1,4 @@
+/* eslint-disable max-lines -- Keeps optimistic-write timestamp coverage alongside the generation-guard suite. */
 /* eslint-disable require-await, @typescript-eslint/require-await -- the second mutationFn resolves immediately without awaiting */
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
@@ -22,6 +23,7 @@ type MutationOptions = {
 const capturedMutations: (MutationOptions | null)[] = [];
 const invalidateQueriesMock = vi.fn();
 const getQueryDataMock = vi.fn();
+const getQueryStateMock = vi.fn();
 const setQueryDataMock = vi.fn();
 const cancelQueriesMock = vi.fn();
 const toastErrorMock = vi.fn();
@@ -34,6 +36,7 @@ const queryClientMock = {
     invalidateQueriesMock(...args);
   },
   getQueryData: (...args: unknown[]) => getQueryDataMock(...args),
+  getQueryState: (...args: unknown[]) => getQueryStateMock(...args),
   setQueryData: (...args: unknown[]) => setQueryDataMock(...args),
   cancelQueries: (...args: unknown[]) => cancelQueriesMock(...args),
 };
@@ -115,6 +118,7 @@ describe('useOrganizationMutations (generation guard + scope)', () => {
     capturedMutations.length = 0;
     invalidateQueriesMock.mockReset();
     getQueryDataMock.mockReset();
+    getQueryStateMock.mockReset();
     setQueryDataMock.mockReset();
     cancelQueriesMock.mockReset();
     toastErrorMock.mockReset();
@@ -173,6 +177,53 @@ describe('useOrganizationMutations (generation guard + scope)', () => {
     // A rejection the app has no explanation for shows the localized generic
     // line, never the server's own sentence.
     expect(toastErrorMock).toHaveBeenCalledWith(i18n.t('common.somethingWentWrong'));
+  });
+
+  it('keeps the prior dataUpdatedAt on optimistic writes and rollbacks', async () => {
+    const membersBefore = { members: [] };
+    getQueryDataMock.mockReturnValue(membersBefore);
+    getQueryStateMock.mockReturnValue({ dataUpdatedAt: 2_000 });
+    useOrganizationMutations(ORG_ID);
+    const withMembersKey = ['organizations', 'withMembers', { organizationId: ORG_ID }];
+    const updateMember = capturedMutations[2];
+    const context = await updateMember?.onMutate?.({ memberId: 'm1', role: 'admin' });
+
+    expect(setQueryDataMock).toHaveBeenCalledWith(withMembersKey, expect.any(Function), {
+      updatedAt: 2_000,
+    });
+
+    setQueryDataMock.mockClear();
+    updateMember?.onError?.(new Error('boom'), { memberId: 'm1', role: 'admin' }, context);
+    expect(setQueryDataMock).toHaveBeenCalledWith(withMembersKey, expect.any(Function), {
+      updatedAt: 2_000,
+    });
+    const rollback = setQueryDataMock.mock.calls[0]?.[1] as
+      | ((old: typeof membersBefore | undefined) => unknown)
+      | undefined;
+    expect(rollback?.(undefined)).toBe(membersBefore);
+  });
+
+  it('rename keeps the prior dataUpdatedAt on both caches', async () => {
+    getQueryDataMock.mockReturnValue({ name: 'Old', members: [] });
+    getQueryStateMock
+      .mockReturnValueOnce({ dataUpdatedAt: 1_500 })
+      .mockReturnValueOnce({ dataUpdatedAt: 1_200 });
+    useOrganizationMutations(ORG_ID);
+    const rename = capturedMutations[0];
+    await rename?.onMutate?.({ name: 'New' });
+
+    expect(setQueryDataMock).toHaveBeenNthCalledWith(
+      1,
+      ['organizations', 'withMembers', { organizationId: ORG_ID }],
+      expect.any(Function),
+      { updatedAt: 1_500 }
+    );
+    expect(setQueryDataMock).toHaveBeenNthCalledWith(
+      2,
+      ['organizations', 'list'],
+      expect.any(Function),
+      { updatedAt: 1_200 }
+    );
   });
 
   it('updateMember stays inline (no toast) when silenceMemberToast is set', async () => {

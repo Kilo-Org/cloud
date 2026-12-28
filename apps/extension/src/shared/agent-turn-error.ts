@@ -1,5 +1,5 @@
 import { z } from 'zod';
-import { getKiloApiBaseUrl } from './auth';
+import { getKiloApiBaseUrl } from './kilo-api-url';
 import { createConversationErrorEvent } from './agent-conversation';
 import type { ConversationErrorEvent, ErrorRetryKind } from './agent-conversation';
 import {

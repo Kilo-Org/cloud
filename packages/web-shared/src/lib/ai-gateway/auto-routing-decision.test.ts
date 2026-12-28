@@ -11,14 +11,17 @@ jest.mock('@kilocode/web-shared/lib/utils.server', () => ({
 }));
 
 import {
-  EFFICIENT_DECISION_TIMEOUT_MS,
+  fetchAutoRoutingPreview,
   fetchCustomRouterDecision,
   fetchEfficientAutoDecision,
 } from './auto-routing-decision';
 import type { EfficientDecisionParams } from './auto-routing-decision';
+import { installAutoRoutingSender, type AutoRoutingSender } from './auto-routing-sender';
 import {
   detectRequiredInputModalities,
   estimateRoutingTokens,
+  normalizeClassifierInput,
+  type ClassifierPolicy,
   type CustomRouterDefinition,
 } from '@kilocode/auto-routing-contracts';
 
@@ -46,13 +49,20 @@ function makeParams(): EfficientDecisionParams {
     clientRequestId: 'req-1',
     mode: 'code',
     userAgent: 'Kilo-Code/1.2.3',
+    feature: null,
+    parentSessionId: null,
   };
 }
 
 const options = {
   workerUrl: 'https://auto-routing.example.com',
-  authToken: 'classifier-token',
 };
+
+/** The decide routes admit only an STS token, so a test installs this sender when it needs one. */
+const stsSender: AutoRoutingSender = async () => ({
+  kind: 'sts',
+  authorization: 'Bearer decide-test-sts',
+});
 
 const validDecision = {
   model: 'anthropic/claude-haiku-4',
@@ -68,6 +78,111 @@ const validResponse = {
   decision: validDecision,
   classifierResult: null,
 };
+
+describe('fetchAutoRoutingPreview', () => {
+  const originalSender = globalThis.__kilocodeAutoRoutingSender;
+  const sender = jest.fn<AutoRoutingSender>();
+
+  beforeEach(() => {
+    jest.clearAllMocks();
+    globalThis.fetch = mockedFetch;
+    sender.mockResolvedValue({ kind: 'sts', authorization: 'Bearer preview-test-sts' });
+    installAutoRoutingSender(sender);
+  });
+
+  afterEach(() => {
+    globalThis.fetch = originalFetch;
+    globalThis.__kilocodeAutoRoutingSender = originalSender;
+  });
+
+  const draft = () => {
+    const input = normalizeClassifierInput('chat_completions', makeParams().body);
+    if (!input) throw new Error('Expected normalized draft fixture');
+    return { input, userId: 'user-1', organizationId: null, router: 'efficient' as const };
+  };
+
+  it('never calls the live decide route when the worker is too old to preview', async () => {
+    mockedFetch.mockResolvedValueOnce(new Response(null, { status: 404 }));
+
+    const warnSpy = jest.spyOn(console, 'warn').mockImplementation(() => {});
+    try {
+      await expect(fetchAutoRoutingPreview(draft(), options)).resolves.toBeNull();
+      expect(warnSpy).toHaveBeenCalledWith('Auto routing preview worker unavailable', {
+        status: 404,
+      });
+    } finally {
+      warnSpy.mockRestore();
+    }
+    expect(mockedFetch).toHaveBeenCalledTimes(1);
+    expect(mockedFetch).toHaveBeenCalledWith(
+      new URL('https://auto-routing.example.com/preview'),
+      expect.objectContaining({
+        headers: expect.objectContaining({ authorization: 'Bearer preview-test-sts' }),
+        redirect: 'error',
+      })
+    );
+    expect(sender).toHaveBeenCalledWith(
+      'decide',
+      expect.objectContaining({ url: new URL(options.workerUrl) })
+    );
+  });
+
+  it('tells a classifier refusal from an unavailable worker', async () => {
+    mockedFetch.mockResolvedValueOnce(
+      Response.json({ error: 'classifier_not_allowed' }, { status: 403 })
+    );
+    await expect(fetchAutoRoutingPreview(draft(), options)).resolves.toBe('classifier_not_allowed');
+  });
+
+  it('logs cfRay and contentType when preview returns a non-OK response', async () => {
+    const warnSpy = jest.spyOn(console, 'warn').mockImplementation(() => {});
+    mockedFetch.mockResolvedValueOnce(
+      new Response('<html>Blocked</html>', {
+        status: 403,
+        headers: {
+          'content-type': 'text/html; charset=UTF-8',
+          'cf-ray': 'a6df405acafe3267-BEG',
+        },
+      })
+    );
+
+    try {
+      await expect(fetchAutoRoutingPreview(draft(), options)).resolves.toBeNull();
+      expect(warnSpy).toHaveBeenCalledWith('Auto routing preview worker unavailable', {
+        status: 403,
+        cfRay: 'a6df405acafe3267-BEG',
+        contentType: 'text/html',
+      });
+    } finally {
+      warnSpy.mockRestore();
+    }
+  });
+
+  it('leaves the worker uncalled when the sender has no credential', async () => {
+    sender.mockResolvedValueOnce({ kind: 'unavailable', reason: 'misconfigured' });
+    await expect(fetchAutoRoutingPreview(draft(), options)).resolves.toBeNull();
+    expect(mockedFetch).not.toHaveBeenCalled();
+  });
+
+  it('keeps a prediction when the worker response omits comparison metadata', async () => {
+    const prediction = {
+      model: validDecision.model,
+      predictedVariant: null,
+      taskType: validDecision.taskType,
+      subtaskType: validDecision.subtaskType,
+      classifierAttributes: {
+        contextComplexity: 'medium',
+        reasoningComplexity: 'high',
+        riskLevel: 'low',
+        executionMode: 'code_change',
+        requiresTools: true,
+      },
+    };
+    mockedFetch.mockResolvedValueOnce(Response.json(prediction));
+
+    await expect(fetchAutoRoutingPreview(draft(), options)).resolves.toEqual(prediction);
+  });
+});
 
 const poolDefinition: CustomRouterDefinition = {
   id: '00000000-0000-4000-8000-000000000001',
@@ -95,10 +210,12 @@ describe('fetchEfficientAutoDecision', () => {
   beforeEach(() => {
     jest.clearAllMocks();
     globalThis.fetch = mockedFetch;
+    installAutoRoutingSender(stsSender);
   });
 
   afterEach(() => {
     globalThis.fetch = originalFetch;
+    globalThis.__kilocodeAutoRoutingSender = undefined;
   });
 
   it('returns the decision on a 200 response with valid body', async () => {
@@ -111,9 +228,9 @@ describe('fetchEfficientAutoDecision', () => {
     expect(url).toBe('https://auto-routing.example.com/decide');
     expect(init).toMatchObject({ method: 'POST' });
     const headers = init?.headers as Headers;
-    expect(headers.get('authorization')).toBe('Bearer classifier-token');
+    expect(headers.get('authorization')).toBe('Bearer decide-test-sts');
     expect(headers.get('content-type')).toBe('application/json');
-    expect(result).toEqual({ decision: validDecision, costUsd: 0.001 });
+    expect(result).toMatchObject({ decision: validDecision, costUsd: 0.001 });
   });
 
   describe('routing record compatibility', () => {
@@ -140,6 +257,54 @@ describe('fetchEfficientAutoDecision', () => {
       mockedFetch.mockResolvedValueOnce(
         new Response(JSON.stringify({ ...validResponse, decision }), { status: 200 })
       );
+
+    describe.each(['efficient', 'frontier'] as const)('%s switch reasons', router => {
+      it.each([
+        ['threshold', 'threshold', 1],
+        ['cost', 'cost', 2],
+        ['capability', 'capability', 3],
+        ['future_reason', null, null],
+      ])(
+        'reads %s as %s and keeps the rest of the decision',
+        async (switchReason, expected, code) => {
+          const requestedModel = `kilo-auto/${router}`;
+          const decision = {
+            ...validDecision,
+            variant: 'high',
+            switchReason,
+            routing: { labelSource: 'fresh', switched: true, ...ranking },
+          };
+          respond(decision);
+
+          const result = await fetchEfficientAutoDecision(
+            { ...makeParams(), router, requestedModel },
+            options
+          );
+
+          expect(result).toMatchObject({
+            decision: { ...decision, switchReason: expected },
+            costUsd: validResponse.cost,
+            routingUsage: {
+              picked_model: decision.model,
+              picked_variant: decision.variant,
+              model_switched: true,
+              switch_reason: code,
+            },
+          });
+        }
+      );
+    });
+
+    it('still rejects a future reason paired with conflicting serving variants', async () => {
+      respond({
+        ...validDecision,
+        switchReason: 'future_reason',
+        variant: 'high',
+        reasoningEffort: 'low',
+      });
+
+      expect(await fetchEfficientAutoDecision(makeParams(), options)).toBeNull();
+    });
 
     const classifierResult = {
       classification: {
@@ -180,13 +345,13 @@ describe('fetchEfficientAutoDecision', () => {
         })
       );
       const fetched = await fetchEfficientAutoDecision({ ...makeParams(), router }, options);
-      expect(fetched).toEqual({ decision, costUsd: 0 });
+      expect(fetched).toMatchObject({ decision, costUsd: 0 });
     });
 
     it('accepts a decision from a worker that predates the record', async () => {
       respond(validDecision);
       const result = await fetchEfficientAutoDecision(makeParams(), options);
-      expect(result).toEqual({ decision: validDecision, costUsd: 0.001 });
+      expect(result).toMatchObject({ decision: validDecision, costUsd: 0.001 });
       expect(result?.decision).not.toHaveProperty('routing');
     });
 
@@ -263,9 +428,175 @@ describe('fetchEfficientAutoDecision', () => {
     ])('keeps the decision when the record is %s', async (_, value) => {
       respond({ ...validDecision, routing: value });
       const result = await fetchEfficientAutoDecision(makeParams(), options);
-      expect(result).toEqual({ decision: validDecision, costUsd: 0.001 });
+      expect(result).toMatchObject({ decision: validDecision, costUsd: 0.001 });
       expect(result?.decision?.routing).toBeUndefined();
     });
+
+    it.each([
+      ['efficient', 'fresh', classifierResult, 1],
+      ['efficient', 'cached', classifierResult, 2],
+      ['frontier', 'fresh', classifierResult, 1],
+      ['frontier', 'cached', classifierResult, 2],
+    ] as const)(
+      'maps a %s %s pick with its classifier attributes before the result is dropped',
+      async (router, labelSource, result, source) => {
+        const decision = {
+          ...validDecision,
+          variant: 'high',
+          switchReason: 'cost',
+          routing: { labelSource, switched: true },
+        };
+        mockedFetch.mockResolvedValueOnce(
+          new Response(JSON.stringify({ cost: 0, decision, classifierResult: result }), {
+            status: 200,
+          })
+        );
+
+        const fetched = await fetchEfficientAutoDecision({ ...makeParams(), router }, options);
+
+        expect(fetched?.routingUsage).toMatchObject({
+          task_type: 1,
+          subtask_type: 1,
+          context_complexity: 2,
+          reasoning_complexity: 3,
+          risk_level: 1,
+          execution_mode: 2,
+          requires_tools: true,
+          classification_source: source,
+          model_switched: true,
+          switch_reason: 2,
+          picked_model: validDecision.model,
+          picked_variant: 'high',
+          routing_table_version: 'v1',
+        });
+        expect(fetched?.routingUsage).not.toHaveProperty('routing_outcome');
+        expect(fetched?.routingUsage).not.toHaveProperty('parent_session_id');
+        // Reporting fields only: neither the prompt nor the normalized input is carried.
+        const serialized = JSON.stringify(fetched?.routingUsage);
+        expect(serialized).not.toContain('Fix the parser bug.');
+        expect(serialized).not.toContain('You are Kilo Code.');
+      }
+    );
+
+    it('leaves the classifier attributes unknown on a sticky pick', async () => {
+      const decision = { ...validDecision, routing: { labelSource: 'sticky', switched: false } };
+      mockedFetch.mockResolvedValueOnce(
+        new Response(JSON.stringify({ cost: 0, decision, classifierResult: null }), {
+          status: 200,
+        })
+      );
+
+      const fetched = await fetchEfficientAutoDecision(makeParams(), options);
+
+      expect(fetched?.routingUsage).toMatchObject({
+        task_type: 1,
+        subtask_type: 1,
+        context_complexity: null,
+        reasoning_complexity: null,
+        risk_level: null,
+        execution_mode: null,
+        requires_tools: null,
+        classification_source: 3,
+        model_switched: false,
+        switch_reason: null,
+        picked_model: validDecision.model,
+      });
+    });
+
+    it('maps a response from a worker that predates the record with an unknown source', async () => {
+      respond(validDecision);
+
+      const fetched = await fetchEfficientAutoDecision(makeParams(), options);
+
+      expect(fetched?.routingUsage).toMatchObject({
+        task_type: 1,
+        classification_source: null,
+        model_switched: null,
+        picked_model: validDecision.model,
+        routing_table_version: 'v1',
+      });
+    });
+
+    it('maps a null decision to unknown routing fields', async () => {
+      mockedFetch.mockResolvedValueOnce(
+        new Response(JSON.stringify({ cost: 0, decision: null, classifierResult: null }), {
+          status: 200,
+        })
+      );
+
+      const fetched = await fetchEfficientAutoDecision(makeParams(), options);
+
+      expect(fetched?.decision).toBeNull();
+      expect(Object.values(fetched?.routingUsage ?? { missing: true }).every(v => v === null)).toBe(
+        true
+      );
+    });
+  });
+
+  it('sends the product feature and parent session for classifier usage', async () => {
+    mockedFetch.mockResolvedValueOnce(new Response(JSON.stringify(validResponse), { status: 200 }));
+
+    await fetchEfficientAutoDecision(
+      { ...makeParams(), feature: 'cli', parentSessionId: 'ses_parent' },
+      options
+    );
+
+    const [, init] = mockedFetch.mock.calls[0];
+    expect(JSON.parse(init?.body as string)).toMatchObject({
+      feature: 'cli',
+      parentSessionId: 'ses_parent',
+    });
+  });
+
+  it('omits an absent feature and parent session from the worker payload', async () => {
+    mockedFetch.mockResolvedValueOnce(new Response(JSON.stringify(validResponse), { status: 200 }));
+
+    await fetchEfficientAutoDecision(makeParams(), options);
+
+    const [, init] = mockedFetch.mock.calls[0];
+    const body: unknown = JSON.parse(init?.body as string);
+    expect(body).not.toHaveProperty('feature');
+    expect(body).not.toHaveProperty('parentSessionId');
+  });
+
+  it.each([
+    [{ classifierProvider: { data_collection: 'deny', zdr: true } } as const],
+    [
+      {
+        allowedClassifiers: {
+          'fixture/classifier': { model: 'fixture/classifier', only: ['fixture-host'] },
+        },
+      },
+    ],
+    [{ allowedClassifiers: {} }],
+    [
+      {
+        allowedClassifiers: {},
+        regionalClassifiers: {
+          region: 'eu' as const,
+          models: { 'fixture/classifier': { model: 'fixture/classifier', only: ['fixture-host'] } },
+        },
+      },
+    ],
+    [{ classifierProvider: {} }, {}],
+  ])('sends the classifier policy %j', async (policy: ClassifierPolicy, expected = policy) => {
+    mockedFetch.mockImplementation(async () => Response.json(validResponse));
+    const params = { ...makeParams(), ...policy };
+
+    await fetchEfficientAutoDecision(params, options);
+    await fetchCustomRouterDecision(
+      { ...params, customRouter: { scope: 'user', slug: 'mine' } },
+      options
+    );
+
+    const sent = mockedFetch.mock.calls.map(([, init]) => JSON.parse(init?.body as string));
+    expect(
+      sent.map(({ classifierProvider, allowedClassifiers, regionalClassifiers }) => ({
+        classifierProvider,
+        allowedClassifiers,
+        regionalClassifiers,
+      }))
+    ).toEqual([expected, expected]);
   });
 
   it('keeps the omitted router on the efficient default payload', async () => {
@@ -326,7 +657,7 @@ describe('fetchEfficientAutoDecision', () => {
         { ...makeParams(), router: 'frontier', requestedModel: 'kilo-auto/frontier' },
         options
       )
-    ).toEqual({ decision: null, costUsd: 0 });
+    ).toMatchObject({ decision: null, costUsd: 0 });
   });
 
   it('preserves zero classifier cost for worker-owned billing', async () => {
@@ -339,14 +670,10 @@ describe('fetchEfficientAutoDecision', () => {
         { status: 200 }
       )
     );
-    expect(await fetchEfficientAutoDecision(makeParams(), options)).toEqual({
+    expect(await fetchEfficientAutoDecision(makeParams(), options)).toMatchObject({
       decision: validDecision,
       costUsd: 0,
     });
-  });
-
-  it('allows the current worker miss path five seconds to complete', () => {
-    expect(EFFICIENT_DECISION_TIMEOUT_MS).toBe(5_000);
   });
 
   it('includes denied model ids in the worker payload', async () => {
@@ -375,16 +702,71 @@ describe('fetchEfficientAutoDecision', () => {
     });
   });
 
-  it('returns null and calls onError on a non-OK response', async () => {
+  it('returns null and logs status, cfRay, and normalized contentType on a non-OK response', async () => {
     const onError = jest.fn();
-    mockedFetch.mockResolvedValueOnce(new Response('Internal Server Error', { status: 500 }));
+    const logSpy = jest.spyOn(console, 'log').mockImplementation(() => {});
+    mockedFetch.mockResolvedValueOnce(
+      new Response('<html>Blocked</html>', {
+        status: 403,
+        headers: {
+          'content-type': 'text/html; charset=UTF-8',
+          'cf-ray': 'a6df405acafe3267-BEG',
+        },
+      })
+    );
 
-    const result = await fetchEfficientAutoDecision(makeParams(), { ...options, onError });
+    try {
+      const result = await fetchEfficientAutoDecision(makeParams(), { ...options, onError });
 
-    expect(result).toBeNull();
-    expect(onError).toHaveBeenCalledWith('Efficient auto decision request failed', {
-      error: 'status 500',
-    });
+      expect(result).toBeNull();
+      expect(onError).toHaveBeenCalledWith('Efficient auto decision request failed', {
+        error: 'status 403',
+        cfRay: 'a6df405acafe3267-BEG',
+        contentType: 'text/html',
+      });
+      const eventLine = logSpy.mock.calls
+        .map(args => String(args[0]))
+        .find(line => line.includes('"auto_routing_decide_client"'));
+      expect(eventLine).toBeDefined();
+      expect(JSON.parse(eventLine!)).toMatchObject({
+        event: 'auto_routing_decide_client',
+        outcome: 'http_error',
+        status: 403,
+        cfRay: 'a6df405acafe3267-BEG',
+        contentType: 'text/html',
+      });
+    } finally {
+      logSpy.mockRestore();
+    }
+  });
+
+  it('omits cfRay and contentType when absent on a non-OK response', async () => {
+    const onError = jest.fn();
+    const logSpy = jest.spyOn(console, 'log').mockImplementation(() => {});
+    mockedFetch.mockResolvedValueOnce(new Response(null, { status: 500 }));
+
+    try {
+      const result = await fetchEfficientAutoDecision(makeParams(), { ...options, onError });
+
+      expect(result).toBeNull();
+      expect(onError).toHaveBeenCalledWith('Efficient auto decision request failed', {
+        error: 'status 500',
+      });
+      const eventLine = logSpy.mock.calls
+        .map(args => String(args[0]))
+        .find(line => line.includes('"auto_routing_decide_client"'));
+      expect(eventLine).toBeDefined();
+      const parsed = JSON.parse(eventLine!);
+      expect(parsed).toMatchObject({
+        event: 'auto_routing_decide_client',
+        outcome: 'http_error',
+        status: 500,
+      });
+      expect(parsed).not.toHaveProperty('cfRay');
+      expect(parsed).not.toHaveProperty('contentType');
+    } finally {
+      logSpy.mockRestore();
+    }
   });
 
   it('returns null and calls onError when fetch rejects (timeout/abort)', async () => {
@@ -456,11 +838,9 @@ describe('fetchEfficientAutoDecision', () => {
     expect(url).toBe('http://127.0.0.1:8799/decide');
   });
 
-  it('returns null when authToken is not configured', async () => {
-    const result = await fetchEfficientAutoDecision(makeParams(), {
-      ...options,
-      authToken: '',
-    });
+  it('returns null without calling the worker when the sender has no credential', async () => {
+    installAutoRoutingSender(async () => ({ kind: 'unavailable', reason: 'misconfigured' }));
+    const result = await fetchEfficientAutoDecision(makeParams(), options);
 
     expect(mockedFetch).not.toHaveBeenCalled();
     expect(result).toBeNull();
@@ -475,7 +855,7 @@ describe('fetchEfficientAutoDecision', () => {
 
     const result = await fetchEfficientAutoDecision(makeParams(), options);
 
-    expect(result).toEqual({ decision: null, costUsd: 0.001 });
+    expect(result).toMatchObject({ decision: null, costUsd: 0.001 });
   });
 
   it('forwards requiredInputModalities=["image"] into constraints for an image-bearing body', async () => {
@@ -568,16 +948,16 @@ describe('fetchCustomRouterDecision', () => {
   beforeEach(() => {
     jest.clearAllMocks();
     globalThis.fetch = mockedFetch;
+    installAutoRoutingSender(stsSender);
   });
 
   afterEach(() => {
     globalThis.fetch = originalFetch;
+    globalThis.__kilocodeAutoRoutingSender = undefined;
   });
 
   function errorResponse(code: string, status: number) {
-    return new Response(JSON.stringify({ error: { code, message: `${code} message` } }), {
-      status,
-    });
+    return Response.json({ error: { code, message: `${code} message` } }, { status });
   }
 
   it('sends the router reference without client entries and returns the decision', async () => {
@@ -675,6 +1055,7 @@ describe('fetchCustomRouterDecision', () => {
       });
       expect(onError).toHaveBeenCalledWith('Efficient auto decision request failed', {
         error: `status ${status}`,
+        contentType: 'application/json',
       });
     }
   );

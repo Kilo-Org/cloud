@@ -13,13 +13,13 @@ import { IMAGE_PICKER_OPTIONS, launchImagePicker } from '@/lib/agent-attachments
 import {
   type AttachmentSurface,
   clearPickerRestoreRecord,
-  writePickerLaunchContext,
-  writePickerRestoreRecord,
+  writePickerLaunchRecords,
 } from '@/lib/agent-attachments/picker-launch-context';
 import { type AgentAttachmentCandidate } from '@/lib/agent-attachments/use-agent-attachment-upload';
 import { waitForActionSheetDismissal } from '@/lib/action-sheet-dismissal';
 import { type ThemedActionSheetOptions } from '@/lib/hooks/use-themed-action-sheet';
-import { registerTempFile } from '@/lib/temp-file-registry';
+import { registerTempFiles } from '@/lib/temp-file-registry';
+import { addTelemetryBreadcrumb } from '@/lib/telemetry/error-sink';
 
 function showPermissionSettingsAlert({ message, title }: { message: string; title: string }) {
   Alert.alert(
@@ -106,9 +106,7 @@ async function pickAgentCameraImage(): Promise<AgentAttachmentCandidate[]> {
   }
   const assets = await launchImagePicker(ImagePicker.launchCameraAsync(IMAGE_PICKER_OPTIONS));
   const candidates = assets.map(asset => normalizeImageAsset(asset));
-  for (const candidate of candidates) {
-    registerTempFile(candidate.uri);
-  }
+  registerTempFiles(candidates.map(candidate => candidate.uri));
   return candidates;
 }
 
@@ -122,10 +120,19 @@ async function pickAgentLibraryImages(
     })
   );
   const candidates = assets.map(asset => normalizeImageAsset(asset));
-  for (const candidate of candidates) {
-    registerTempFile(candidate.uri);
-  }
+  registerTempFiles(candidates.map(candidate => candidate.uri));
   return candidates;
+}
+
+/** True when Android could not read the selected external URI. */
+function isUnreadableDocumentUriError(error: unknown, depth = 0): boolean {
+  if (!(error instanceof Error) || depth >= 4) {
+    return false;
+  }
+  return (
+    error.message.includes('Failed to read document details for URI') ||
+    isUnreadableDocumentUriError(error.cause, depth + 1)
+  );
 }
 
 /**
@@ -142,12 +149,23 @@ async function launchDocumentPicker(): Promise<DocumentPicker.DocumentPickerResu
       type: '*/*',
     });
   } catch (error) {
-    Sentry.captureException(error, {
-      tags: {
-        'error.subsystem': 'agent-attachments',
-        'error.operation': 'pick-agent-documents',
-      },
-    });
+    if (isUnreadableDocumentUriError(error)) {
+      addTelemetryBreadcrumb({
+        category: 'agent-attachments',
+        level: 'warning',
+        message: 'document picker could not read selected URI',
+        data: { operation: 'pick-agent-documents' },
+      });
+    } else {
+      Sentry.captureException(error, {
+        level: 'warning',
+        fingerprint: ['agent-attachments', 'pick-agent-documents'],
+        tags: {
+          'error.subsystem': 'agent-attachments',
+          'error.operation': 'pick-agent-documents',
+        },
+      });
+    }
     announcingToast.error(i18n.t('agentChat.attachmentPreview.openFailedRetry'));
     return null;
   }
@@ -159,9 +177,7 @@ async function pickAgentDocuments(): Promise<AgentAttachmentCandidate[]> {
     return [];
   }
   const candidates = result.assets.map(normalizeDocumentAsset);
-  for (const candidate of candidates) {
-    registerTempFile(candidate.uri);
-  }
+  registerTempFiles(candidates.map(candidate => candidate.uri));
   return candidates;
 }
 
@@ -200,9 +216,10 @@ type AttachmentPickerContext = {
   surface: AttachmentSurface;
   sessionId: string | null;
   /**
-   * The organization the launching composer belongs to. Only the new-session
-   * composer passes one, so a launch it loses to an Activity recreation can be
-   * reopened in the same organization scope.
+   * The organization the launching composer belongs to. The new-session,
+   * session/Quick Chat, and Home picture picker entry points pass one, so a
+   * launch they lose to an Activity recreation can be reopened in the same
+   * organization scope.
    */
   organizationId?: string | null;
 };
@@ -247,17 +264,19 @@ function showAttachmentSourceSheet(
       // the launch when a real user id is present; an empty id would store a
       // context the recovery hook can never match.
       const launchUserId = source === 'camera' || source === 'library' ? context.userId : undefined;
-      if (launchUserId !== undefined) {
-        const launchContext = {
-          userId: launchUserId,
-          surface: context.surface,
-          sessionId: context.sessionId,
-          organizationId: context.organizationId ?? null,
-          launchedAt: Date.now(),
-        };
+      const launchContext =
+        launchUserId === undefined
+          ? undefined
+          : {
+              userId: launchUserId,
+              surface: context.surface,
+              sessionId: context.sessionId,
+              organizationId: context.organizationId ?? null,
+              launchedAt: Date.now(),
+            };
+      if (launchContext !== undefined) {
         try {
-          await writePickerLaunchContext(launchContext);
-          await writePickerRestoreRecord(launchContext);
+          await writePickerLaunchRecords(launchContext);
         } catch (error) {
           // A store write failure must not block the picker launch; the
           // recovery hook simply finds no context and nothing is attached.
@@ -288,11 +307,11 @@ function showAttachmentSourceSheet(
         });
         settle([]);
       } finally {
-        if (launchUserId !== undefined) {
+        if (launchContext !== undefined) {
           // The picker came back to this composer, so no start needs to
           // reopen it. A clear that fails leaves a record the TTL retires.
           try {
-            await clearPickerRestoreRecord();
+            await clearPickerRestoreRecord(launchContext);
           } catch {
             // Best effort: the record only reopens a composer at a start.
           }

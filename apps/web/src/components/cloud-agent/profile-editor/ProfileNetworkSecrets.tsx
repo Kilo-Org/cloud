@@ -10,7 +10,6 @@ import {
   emptyNetworkSecretForm,
   hasPendingNetworkSecret,
   networkSecretSaveFailureMessage,
-  saveNetworkSecretChanges,
   type NetworkSecretDraft,
 } from '@/components/cloud-agent-next/network-secrets-form';
 import type {
@@ -23,9 +22,7 @@ type ProfileMutations =
   | ReturnType<typeof useProfileMutations>
   | ReturnType<typeof useCombinedProfileMutations>;
 
-type NetworkSecretMutations = {
-  [Key in 'deleteVar' | 'setVar']: Pick<ProfileMutations[Key], 'mutateAsync'>;
-};
+type NetworkSecretMutations = Pick<ProfileMutations, 'saveNetworkSecrets'>;
 
 export function ProfileNetworkSecrets({
   profileId,
@@ -53,18 +50,11 @@ export function ProfileNetworkSecrets({
   const save = async () => {
     setSaving(true);
     try {
-      const failures = await saveNetworkSecretChanges(changes, change =>
-        'delete' in change
-          ? mutations.deleteVar.mutateAsync({ profileId, organizationId, key: change.key })
-          : mutations.setVar.mutateAsync({
-              profileId,
-              organizationId,
-              key: change.key,
-              value: change.value,
-              isSecret: true,
-              networkSecret: { allowedHosts: change.allowedHosts, locations: change.locations },
-            })
-      );
+      const { failures } = await mutations.saveNetworkSecrets.mutateAsync({
+        profileId,
+        organizationId,
+        changes,
+      });
       if (failures.length === 0) {
         setDraft(null);
         toast.success('Network secrets saved');
@@ -84,6 +74,12 @@ export function ProfileNetworkSecrets({
         );
         toast.error(networkSecretSaveFailureMessage(failures, changes.length));
       }
+    } catch (error) {
+      toast.error(
+        error instanceof Error && error.message
+          ? error.message
+          : 'Failed to save network secrets. Your changes were not applied.'
+      );
     } finally {
       setSaving(false);
     }

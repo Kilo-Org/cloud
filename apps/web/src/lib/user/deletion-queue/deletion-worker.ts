@@ -11,10 +11,7 @@ import {
   persistHandlerOutcome,
   persistRejectedPreflight,
 } from '@/lib/user/deletion-queue/deletion-outcomes';
-import {
-  advanceDeletionGates,
-  sweepUnclaimableDeletionGates,
-} from '@/lib/user/deletion-queue/deletion-completion';
+import { sweepUnclaimableDeletionGates } from '@/lib/user/deletion-queue/deletion-completion';
 import { runDeletionPreflight } from '@/lib/user/deletion-queue/deletion-preflight';
 import { selectEligibleDeletionRequest } from '@/lib/user/deletion-queue/deletion-request-selector';
 import { runClaimedDeletionTask } from '@/lib/user/deletion-queue/deletion-task-runner';
@@ -53,10 +50,6 @@ export async function runUserDeletionWorker(params?: {
       }
       if (waveFailed) {
         return { outcome: 'failure', processed };
-      }
-      const requestIds = [...new Set(wave.map(item => item.requestId))];
-      for (const requestId of requestIds) {
-        await advanceDeletionGates(requestId);
       }
     }
     await sweepUnclaimableDeletionGates(handlerDeadlineAt);

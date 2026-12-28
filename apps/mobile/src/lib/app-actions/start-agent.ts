@@ -22,13 +22,18 @@ import {
   type PrepareAgentSessionInput,
   type PrepareAgentSessionOutcome,
 } from '@/lib/app-actions/prepare-agent-session';
+import { currentAuthEpoch, isCurrentAuthEpoch } from '@/lib/auth/auth-epoch';
+import { isSignOutActive } from '@/lib/auth/sign-out-state';
 import {
   noRepositoryFailure,
   preflightStartAgent,
   unsupportedRepositoryFailure,
 } from '@/lib/app-actions/start-agent-preflight';
 import { type StartAgentRuntime } from '@/lib/app-actions/start-agent-runtime';
-import { parseStoredModelPreference } from '@/lib/hooks/agent-model-preference';
+import {
+  type ModelPreferenceEntry,
+  reconcileModelPreference,
+} from '@/lib/hooks/agent-model-preference';
 import { pickAutoSelectedModel } from '@/lib/hooks/auto-select-model';
 
 /** The mode the new-session form starts on when nothing else is stored. */
@@ -86,7 +91,12 @@ export async function resolveStartAgentRepository(
  */
 export async function startAgent(input: StartAgentInput): Promise<AppActionResult> {
   const failedToCreate = i18n.t('agentChat.newSession.failedToCreate');
+  const authEpoch = currentAuthEpoch();
+  const isStale = (): boolean => !isCurrentAuthEpoch(authEpoch) || isSignOutActive();
   try {
+    if (isStale()) {
+      return startCancelledResult();
+    }
     const preflight = preflightStartAgent(input);
     if (!preflight.ok) {
       return preflight.result;
@@ -95,16 +105,44 @@ export async function startAgent(input: StartAgentInput): Promise<AppActionResul
     // Lazy: the in-app creators import this module, so the native half of the
     // action path must never enter their graph.
     const runtime = await import('@/lib/app-actions/start-agent-runtime');
+    if (isStale()) {
+      return startCancelledResult();
+    }
     const repository: ActionRepositoryResolution = input.resolvedRepository
       ? { ok: true, repository: input.resolvedRepository }
       : await resolveActionRepository(preflight.named, runtime);
+    if (isStale()) {
+      return startCancelledResult();
+    }
     if (!repository.ok) {
       return repository.result;
     }
-    const selection = input.model
-      ? { model: input.model, variant: input.variant ?? '' }
-      : await resolveAutoModel(runtime);
-    if (selection === null) {
+    // Model selection and user identity have no dependency on each other, so
+    // resolve them together instead of waiting for the catalogue before asking
+    // who is signed in.
+    const [selectionResult, userIdResult] = await Promise.allSettled([
+      input.model
+        ? Promise.resolve({
+            selection: { model: input.model, variant: input.variant ?? '' },
+            mirror: null,
+          })
+        : resolveAutoModel(runtime),
+      runtime.currentUserId(),
+    ]);
+    if (isStale()) {
+      return startCancelledResult();
+    }
+    if (selectionResult.status === 'rejected') {
+      throw selectionResult.reason;
+    }
+    const selection = selectionResult.value;
+    // Apply the server preference mirror only after the stale check above: a
+    // sign-out or account switch while the reads were in flight must not write
+    // the leaving account's model into the shared cache.
+    if (selection.mirror !== null) {
+      runtime.mirrorModelPreference(selection.mirror);
+    }
+    if (selection.selection === null) {
       // No usable model: nothing about this intent can succeed on a retry.
       return {
         ok: false,
@@ -114,25 +152,39 @@ export async function startAgent(input: StartAgentInput): Promise<AppActionResul
         message: failedToCreate,
       };
     }
-    const userId = await runtime.currentUserId();
+    if (userIdResult.status === 'rejected') {
+      throw userIdResult.reason;
+    }
+    const userId = userIdResult.value;
     if (userId === null) {
       return retryableStartFailure();
     }
     const outcome = await prepareAgentSession(
-      sessionIntent(input, sessionId, { repository: repository.repository, ...selection }),
+      sessionIntent(input, sessionId, {
+        repository: repository.repository,
+        model: selection.selection.model,
+        variant: selection.selection.variant,
+      }),
       {
         getKey: (fingerprint: string) => runtime.getKey(fingerprint),
         rotateKey: () => {
           runtime.rotateKey();
         },
+        authEpoch,
         ...(input.canManageBilling === undefined
           ? {}
           : { canManageBilling: input.canManageBilling }),
         ...runtime.createOutbox(userId),
       }
     );
+    if (isStale()) {
+      return startCancelledResult();
+    }
     if (outcome.ok) {
       return successResult(outcome);
+    }
+    if (outcome.reason === 'aborted') {
+      return startCancelledResult();
     }
     if (outcome.reason === 'outbox-unreadable') {
       return retryableStartFailure();
@@ -150,10 +202,15 @@ export async function startAgent(input: StartAgentInput): Promise<AppActionResul
       action: 'StartAgent',
       code: 'start-failed',
       retryable: false,
-      message: outcome.reason === 'prepare-failed' ? outcome.message : failedToCreate,
+      message: outcome.message,
       ...(outcome.trialRefusal ? { trialRefusal: true } : {}),
     };
   } catch {
+    // A failure after the account changed belongs to the prior account: report
+    // the same non-retryable cancellation as any other stale step.
+    if (isStale()) {
+      return startCancelledResult();
+    }
     // Any resolution failure (transport, storage, an unexpected throw) is a
     // start failure the user can retry.
     return retryableStartFailure();
@@ -214,6 +271,17 @@ function successResult(
   };
 }
 
+/** A cancelled start reports no error and invites no retry. */
+function startCancelledResult(): AppActionResult {
+  return {
+    ok: false,
+    action: 'StartAgent',
+    retryable: false,
+    code: 'start-cancelled',
+    message: i18n.t('common.cancelled'),
+  };
+}
+
 /** A `start-failed` result the user can retry. */
 function retryableStartFailure(): AppActionResult {
   return {
@@ -253,30 +321,38 @@ async function resolveActionRepository(
 }
 
 /**
- * The model/variant the in-app form would preselect: the persisted preference
- * against the personal catalogue. Null when the catalogue is unusable, which
- * no retry can fix.
+ * The model/variant the in-app form would preselect, plus the server mirror the
+ * caller applies once it has confirmed the account is still current. A null
+ * selection means the catalogue is unusable, which no retry can fix.
  */
-async function resolveAutoModel(
-  runtime: StartAgentRuntime
-): Promise<{ model: string; variant: string } | null> {
-  const [stored, models] = await Promise.all([
-    runtime.storedModelPreferenceRaw(),
+async function resolveAutoModel(runtime: StartAgentRuntime): Promise<{
+  selection: { model: string; variant: string } | null;
+  mirror: ModelPreferenceEntry | null;
+}> {
+  const [stored, models, server] = await Promise.all([
+    runtime.storedModelPreference(),
     runtime.modelCatalog(),
+    runtime.serverModelPreference(),
   ]);
   if (models === null) {
-    return null;
+    return { selection: null, mirror: null };
   }
-  return pickAutoSelectedModel({
-    models,
-    // The action path runs without the server preference query; the persisted
-    // local preference is the same choice the picker restores first.
-    lastSelected: null,
-    stored: parseStoredModelPreference(stored),
+  const preference = reconcileModelPreference({
+    lastSelected: server.ok ? server.lastSelected : null,
+    serverAvailable: server.ok,
+    stored,
     organizationId: undefined,
-    orgDefaultModel: undefined,
-    isDev: __DEV__,
+    options: models,
   });
+  return {
+    selection: pickAutoSelectedModel({
+      models,
+      preference,
+      orgDefaultModel: undefined,
+      isDev: __DEV__,
+    }),
+    mirror: preference.mirror,
+  };
 }
 
 /** A non-blank string, trimmed, or null. */

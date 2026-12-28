@@ -1,8 +1,10 @@
+import { createHmac } from 'node:crypto';
 import { runInDurableObject } from 'cloudflare:test';
 import {
   SignerKeysReadSchema,
   UTS_SIGNER_COUNT,
   UtsJwksSchema,
+  withRpcResult,
   type SignerKeysAnswer,
   type SignerKeysBinding,
   type SignerKeysRead,
@@ -11,11 +13,43 @@ import {
 } from '@kilocode/uts-contracts';
 import type { RevocationFeedSource } from '@kilocode/verify';
 import { calculateJwkThumbprint, exportJWK, generateKeyPair } from 'jose';
+import {
+  feedRpcIdentity,
+  keySetRpcIdentity,
+  managerAuthRpcIdentity,
+  signerRpcIdentity,
+  UTS_FEED_DO_CLASS,
+  UTS_KEY_SET_DO_CLASS,
+  UTS_MANAGER_AUTH_DO_CLASS,
+  UTS_SIGNER_DO_CLASS,
+} from '../../src/dos/rpc-auth';
 import { getKeySetShardStub, getSignerStub, KEY_SET_SHARD_COUNT } from '../../src/dos/stubs';
 import { signFeedHead } from '../../src/feed/head';
 import type { SignableClaims } from '../../src/keys/claims';
 import { type FeedEntry, serializeList } from '../../src/revocation/entries';
 import { config, env } from './test-env';
+
+export const DO_RPC_FIXTURE_KEY = 'do-rpc-hmac-primary-fixture-key-0001';
+
+export function fixtureRpcAuth(
+  kind: 'signer' | 'feed' | 'keyset' | 'manager',
+  method: string,
+  index = 0
+): string {
+  const [className, object] =
+    kind === 'signer'
+      ? [UTS_SIGNER_DO_CLASS, signerRpcIdentity(config, index)]
+      : kind === 'feed'
+        ? [UTS_FEED_DO_CLASS, feedRpcIdentity(config, index)]
+        : kind === 'keyset'
+          ? [UTS_KEY_SET_DO_CLASS, keySetRpcIdentity(config, index)]
+          : [UTS_MANAGER_AUTH_DO_CLASS, managerAuthRpcIdentity(config)];
+  const bucket = Math.floor(Date.now() / 30_000);
+  const tag = createHmac('sha384', DO_RPC_FIXTURE_KEY)
+    .update(`v2\n${className}\n${method}\n${object}\n${bucket}`)
+    .digest('base64url');
+  return `v2.${tag}`;
+}
 
 /**
  * The UTS revocation feed as a verifier reads it: heads signed now under a feed key the test
@@ -35,15 +69,27 @@ export async function utsFeed() {
         if (!feed.reachable) throw new Error('feed unreachable');
         const list = serializeList(feed.entries);
         lists.set(list.hash, new Uint8Array(new TextEncoder().encode(list.text)));
-        return await signFeedHead(privateKey, kid, {
-          iat: Math.floor(Date.now() / 1000),
-          list_hash: list.hash,
-        });
+        return await signFeedHead(
+          privateKey,
+          kid,
+          {
+            iat: Math.floor(Date.now() / 1000),
+            list_hash: list.hash,
+          },
+          'EdDSA'
+        );
       },
       async list(hash) {
         const bytes = lists.get(hash);
         if (bytes === undefined) throw new Error('unknown list hash');
         return bytes;
+      },
+      async lists(hashes) {
+        return hashes.map(hash => {
+          const bytes = lists.get(hash);
+          if (bytes === undefined) throw new Error('unknown list hash');
+          return bytes;
+        });
       },
     } satisfies RevocationFeedSource,
   };
@@ -62,7 +108,7 @@ export function claims(overrides: Partial<SignableClaims> = {}): SignableClaims 
     iat: now,
     jti: crypto.randomUUID(),
     scope: 'gateway:models.read',
-    sid: 'grant-test',
+    sid: '60223b50-29a9-491c-aa4e-22e9921874bf',
     env: 'development',
     ...overrides,
   };
@@ -103,15 +149,9 @@ export async function resetKeySetShards(): Promise<void> {
 /** One `signerKeys()` call through `binding`, validated and then disposed as the feed Worker does. */
 export async function readSignerKeys(
   binding: SignerKeysBinding = env.FEED_MINT,
-  request: SignerKeysRequest = { feeds: true }
+  request: SignerKeysRequest = { feeds: true, oidcAlgs: true }
 ): Promise<SignerKeysRead> {
-  const result = await binding.signerKeys(request);
-  const read = SignerKeysReadSchema.parse(result);
-  if (typeof result === 'object' && result !== null && Symbol.dispose in result) {
-    const dispose = result[Symbol.dispose];
-    if (typeof dispose === 'function') dispose.call(result);
-  }
-  return read;
+  return withRpcResult(await binding.signerKeys(request), raw => SignerKeysReadSchema.parse(raw));
 }
 
 /** The answer the feed caller gets; any refusal fails the test. */

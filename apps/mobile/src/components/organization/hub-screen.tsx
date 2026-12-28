@@ -1,5 +1,8 @@
 /* eslint-disable max-lines -- The hub composes every organization row (money, members, Kilo Pass, rename) on one screen. */
-import { ORGANIZATION_NAME_MAX_LENGTH } from '@kilocode/app-shared/organizations';
+import {
+  isKiloEncryptEnabled,
+  ORGANIZATION_NAME_MAX_LENGTH,
+} from '@kilocode/app-shared/organizations';
 import { hasVisibleText } from '@kilocode/app-shared/text';
 import { fromMicrodollars } from '@kilocode/app-shared/utils';
 import * as Haptics from 'expo-haptics';
@@ -279,7 +282,10 @@ export function OrganizationHubScreen({ organizationIdOverride }: OrganizationHu
     {
       role,
       plan: org.plan,
-      guardrailsEnabled: orgWithMembers.data?.settings.kilo_encrypt,
+      guardrailsEnabled:
+        orgWithMembers.data == null
+          ? undefined
+          : isKiloEncryptEnabled(orgWithMembers.data.settings),
     },
     organizationId
   );

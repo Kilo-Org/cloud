@@ -71,6 +71,28 @@ describe('custom LLM catalog', () => {
     }
   });
 
+  test('does not let an in-flight read from before a reset populate the cache', async () => {
+    const rows = await readDb.select().from(custom_llm2);
+    let resolveSelect!: (value: typeof rows) => void;
+    const pending = new Promise<typeof rows>(resolve => {
+      resolveSelect = resolve;
+    });
+    const select = jest
+      .spyOn(readDb, 'select')
+      .mockImplementationOnce(
+        () => ({ from: () => pending }) as unknown as ReturnType<typeof readDb.select>
+      );
+
+    const staleRead = getCustomLlmsById();
+    expect(select).toHaveBeenCalledTimes(1);
+    resetCustomLlmCacheForTest();
+    resolveSelect(rows);
+    await expect(staleRead).resolves.toBeInstanceOf(Map);
+
+    await expect(isCustomLlm('acme/public-model')).resolves.toBe(true);
+    expect(select).toHaveBeenCalledTimes(2);
+  });
+
   test('waits before retrying after a failed read', async () => {
     jest.spyOn(console, 'error').mockImplementation(() => {});
     const now = Date.now();
@@ -159,10 +181,11 @@ describe('custom LLM catalog', () => {
     try {
       await expect(findCustomLlm('acme/disabled-model')).resolves.toBeNull();
       await expect(findPartnerCustomLlm('acme/disabled-partner')).resolves.toBeNull();
-      const fetched = await fetchCustomLlmsFromDatabase();
-      expect(fetched.map(customLlm => customLlm.public_id)).toEqual(
-        expect.not.arrayContaining(['acme/disabled-model'])
+      const fetchedIds = (await fetchCustomLlmsFromDatabase()).map(
+        customLlm => customLlm.public_id
       );
+      expect(fetchedIds).not.toContain('acme/disabled-model');
+      expect(fetchedIds).not.toContain('acme/disabled-partner');
       await expect(isCustomLlm('acme/private-model')).resolves.toBe(true);
     } finally {
       await deleteCustomLlmForTest('acme/disabled-model');
@@ -195,7 +218,7 @@ describe('custom LLM catalog', () => {
       await expect(getPublicCustomLlmInferenceProviders('acme/partner-model')).resolves.toBeNull();
     });
 
-    test('keeps partners out of the parsed rows and the database fetch', async () => {
+    test('keeps partners out of the parsed rows but includes them in the database fetch', async () => {
       const rows = await readDb.select().from(custom_llm2);
       expect(rows.map(row => row.public_id)).toContain('Acme/Partner-Model');
 
@@ -207,7 +230,7 @@ describe('custom LLM catalog', () => {
       );
       const fetched = await fetchCustomLlmsFromDatabase();
       expect(fetched.map(customLlm => customLlm.public_id)).toEqual(
-        expect.not.arrayContaining(['Acme/Partner-Model'])
+        expect.arrayContaining(['Acme/Partner-Model', 'Acme/Public-Model'])
       );
     });
 

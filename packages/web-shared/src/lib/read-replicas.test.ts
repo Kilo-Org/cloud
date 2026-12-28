@@ -1,4 +1,7 @@
 import {
+  databaseLabelFromRef,
+  KNOWN_DATABASE_TARGETS,
+  PRIMARY_SUPABASE_REF,
   readReplicaInventory,
   readReplicaInventoryFromSecrets,
   readReplicaSlots,
@@ -63,13 +66,44 @@ describe('readReplicaSlots', () => {
       'POSTGRES_REPLICA_US_URL',
       'POSTGRES_REPLICA_EU_URL',
     ]);
+    expect(slots.enabled).toEqual([
+      { name: 'us-west', side: 'us', urlVariable: 'POSTGRES_REPLICA_US_URL' },
+      { name: 'eu-central-1', side: 'eu', urlVariable: 'POSTGRES_REPLICA_EU_URL' },
+    ]);
     expect(slots.disabled).toEqual(['eu-central-2']);
+  });
+});
+
+describe('KNOWN_DATABASE_TARGETS', () => {
+  it('lists the primary and every known replica with canonical labels', () => {
+    expect(KNOWN_DATABASE_TARGETS).toEqual([
+      { database: 'primary', ref: PRIMARY_SUPABASE_REF },
+      { database: 'us-west', ref: 'nfgbhsncmleckmvzblyn-rr-us-west-1-drobh' },
+      { database: 'eu-central-1', ref: 'nfgbhsncmleckmvzblyn-rr-eu-central-1-cdhuu' },
+      { database: 'eu-central-2', ref: 'nfgbhsncmleckmvzblyn-rr-eu-central-1-zoxpu' },
+    ]);
+  });
+});
+
+describe('databaseLabelFromRef', () => {
+  it('maps the primary and known replicas to canonical labels', () => {
+    expect(databaseLabelFromRef(PRIMARY_SUPABASE_REF)).toBe('primary');
+    for (const target of KNOWN_DATABASE_TARGETS) {
+      expect(databaseLabelFromRef(target.ref)).toBe(target.database);
+    }
+  });
+
+  it('falls back for unknown replica and primary-looking refs', () => {
+    expect(databaseLabelFromRef('unknown-rr-eu-central-9-abcde')).toBe(
+      'replica-eu-central-9-abcde'
+    );
+    expect(databaseLabelFromRef('some-other-primary-ref')).toBe('primary');
   });
 });
 
 describe('readReplicaInventoryFromSecrets', () => {
   const originalDisabled = process.env.POSTGRES_REPLICAS_DISABLED;
-  const originalSource = process.env.SECRETS_SOURCE;
+  const originalVercel = process.env.VERCEL;
   const originalRead = globalThis.__kilocodeServerSecretRead;
 
   afterEach(() => {
@@ -79,10 +113,10 @@ describe('readReplicaInventoryFromSecrets', () => {
     } else {
       process.env.POSTGRES_REPLICAS_DISABLED = originalDisabled;
     }
-    if (originalSource === undefined) {
-      delete process.env.SECRETS_SOURCE;
+    if (originalVercel === undefined) {
+      delete process.env.VERCEL;
     } else {
-      process.env.SECRETS_SOURCE = originalSource;
+      process.env.VERCEL = originalVercel;
     }
     globalThis.__kilocodeServerSecretRead = originalRead;
   });
@@ -90,7 +124,7 @@ describe('readReplicaInventoryFromSecrets', () => {
   it('reads enrolled replicas without touching env and omits an unset unenrolled replica', async () => {
     jest.replaceProperty(process, 'env', {
       ...process.env,
-      SECRETS_SOURCE: 'sts',
+      VERCEL: '1',
       POSTGRES_REPLICAS_DISABLED: '',
       get POSTGRES_REPLICA_US_URL(): never {
         throw new Error('legacy US replica credential was read');
@@ -145,9 +179,9 @@ describe('readReplicaInventoryFromSecrets', () => {
     await expect(readReplicaInventoryFromSecrets()).rejects.toBe(failure);
   });
 
-  it('fails closed when STS is selected but no secret read is installed', async () => {
+  it('fails closed when a deployed runtime has no secret read installed', async () => {
     delete process.env.POSTGRES_REPLICAS_DISABLED;
-    process.env.SECRETS_SOURCE = 'sts';
+    process.env.VERCEL = '1';
     globalThis.__kilocodeServerSecretRead = undefined;
 
     await expect(readReplicaInventoryFromSecrets()).rejects.toThrow(

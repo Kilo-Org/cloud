@@ -1,9 +1,18 @@
 import { randomBytes, randomUUID } from 'node:crypto';
 import { type AuditEvent, OCSF_API_ACTIVITY, OCSF_CLASS } from '@kilocode/sts-contracts';
+import type { UtsEnvironment } from '@kilocode/uts-contracts';
 import pg from 'pg';
-import { inject } from 'vitest';
-import { identityStoreTypes } from '../../src/db/client';
-import { type LoginRole, databaseUrl, withAdmin } from './connection';
+import { expect, inject, vi } from 'vitest';
+import { IdentityStore, identityStoreTypes } from '../../src/db/client';
+import type { DpopProof } from '../../src/oauth/dpop';
+import { renewReadiness } from '../../src/subjects/readiness-store';
+import {
+  type LoginRole,
+  databaseUrl,
+  dropDatabase,
+  waitForNoBackends,
+  withAdmin,
+} from './connection';
 
 /**
  * Test databases on the local identity-store Postgres. The global setup migrates one template
@@ -60,58 +69,45 @@ export class TestDatabase {
   async drop(): Promise<void> {
     await this.endConnections();
     await waitForNoBackends(this.name);
-    await withAdmin(undefined, client =>
-      client.query(`DROP DATABASE IF EXISTS ${this.name} WITH (FORCE)`)
-    );
+    await dropDatabase(this.name);
   }
 }
 
-/** How long a drop waits for backends whose sockets have closed to leave the server. */
-const BACKEND_EXIT_TIMEOUT_MS = 5_000;
-const BACKEND_EXIT_POLL_MS = 10;
-
-type DatabaseBackend = { pid: number; usename: string | null; state: string | null };
-
-function describeBackends(backends: readonly DatabaseBackend[]): string {
-  return backends
-    .map(
-      backend =>
-        `pid=${backend.pid} role=${backend.usename ?? 'unknown'} state=${backend.state ?? 'unknown'}`
-    )
-    .join(', ');
-}
-
-/**
- * Waits, within a bound, until the server has retired every backend of `database`. A
- * `pg.Client.end()` resolves when the socket closes, which can precede the server backend's exit;
- * `DROP DATABASE ... WITH (FORCE)` in that window fails with SQLSTATE 42501 because the test admin
- * role cannot terminate another login's backend. `pg_stat_activity` names every session's role and
- * database to any user, so the wait sees the same backends that the drop would try to terminate.
- */
-async function waitForNoBackends(database: string): Promise<void> {
-  const deadline = Date.now() + BACKEND_EXIT_TIMEOUT_MS;
-  await withAdmin(undefined, async client => {
-    for (;;) {
-      const result = await client.query<DatabaseBackend>(
-        `SELECT pid, usename, state FROM pg_stat_activity WHERE datname = $1`,
-        [database]
-      );
-      if (result.rows.length === 0) return;
-      if (Date.now() >= deadline) {
-        throw new Error(
-          `database ${database} still has backends after ${BACKEND_EXIT_TIMEOUT_MS} ms: ${describeBackends(result.rows)}`
-        );
-      }
-      const { promise, resolve } = Promise.withResolvers<void>();
-      setTimeout(resolve, BACKEND_EXIT_POLL_MS);
-      await promise;
-    }
+export async function waitForLockWaiters(observer: pg.Client, blockerPid: number, count: number) {
+  await vi.waitFor(async () => {
+    const { rows } = await observer.query<{ count: number }>(
+      `WITH RECURSIVE waiters(pid) AS (
+         SELECT $1::int
+         UNION
+         SELECT backend.pid FROM pg_stat_activity AS backend JOIN waiters
+           ON waiters.pid = ANY(pg_blocking_pids(backend.pid))
+         WHERE backend.datname = current_database() AND backend.wait_event_type = 'Lock'
+       ) SELECT (count(*) - 1)::int AS count FROM waiters`,
+      [blockerPid]
+    );
+    expect(rows[0].count).toBe(count);
   });
 }
 
 /** This run's password of every UTS login (see `global-setup.ts`). */
 export function loginPassword(): string {
   return inject('loginPassword');
+}
+
+export async function renewWebReadiness(client: pg.Client, environment: string): Promise<void> {
+  const { rows } = await client.query<{ accept_by: string; generation: string }>(
+    `SELECT floor(extract(epoch FROM clock_timestamp()) * 1000)::bigint + 12000 AS accept_by,
+            txid_current()::text AS generation`
+  );
+  const acceptBy = Number(rows[0]?.accept_by);
+  const generation = Number(rows[0]?.generation);
+  if (
+    !(await renewReadiness(new IdentityStore(client), environment as UtsEnvironment, {
+      accept_by: acceptBy,
+      generation,
+    }))
+  )
+    throw new Error('The fixture could not renew Web authority readiness');
 }
 
 /**
@@ -168,6 +164,10 @@ export async function insertAudit(client: pg.Client, event: AuditEvent = auditEv
   return result.rows[0];
 }
 
+export function proofOf(jkt: Uint8Array, jti: string = randomUUID()): DpopProof {
+  return { jkt, jti, iat: Math.floor(Date.now() / 1000) };
+}
+
 export async function insertAccount(client: pg.Client): Promise<string> {
   const id = `oauth/test-${randomUUID()}`;
   await client.query('INSERT INTO uts.accounts (id, primary_email) VALUES ($1, $2)', [
@@ -179,8 +179,9 @@ export async function insertAccount(client: pg.Client): Promise<string> {
 
 export async function insertBrowserSession(client: pg.Client, accountId: string): Promise<string> {
   const result = await client.query<{ id: string }>(
-    `INSERT INTO uts.browser_sessions (account_id, token_hash, auth_time, amr, idle_expires_at, expires_at)
-     VALUES ($1, $2, now(), '{oauth}', now() + interval '14 days', now() + interval '30 days')
+    `INSERT INTO uts.browser_sessions (account_id, token_hash, auth_time, amr, idle_expires_at,
+       expires_at, proven_auth_time)
+     VALUES ($1, $2, now(), '{oauth}', now() + interval '14 days', now() + interval '30 days', now())
      RETURNING id`,
     [accountId, randomHash()]
   );
@@ -193,8 +194,9 @@ export async function insertDeviceSession(
   clientClass: 'desktop' | 'mobile' = 'desktop'
 ): Promise<string> {
   const result = await client.query<{ id: string }>(
-    `INSERT INTO uts.device_sessions (account_id, client_class, device_label, platform, auth_time, amr)
-     VALUES ($1, $2, 'test device', 'linux', now(), '{passkey}')
+    `INSERT INTO uts.device_sessions
+       (account_id, client_class, device_label, platform, auth_time, amr, proven_auth_time)
+     VALUES ($1, $2, 'test device', 'linux', now(), '{passkey}', now())
      RETURNING id`,
     [accountId, clientClass]
   );
@@ -218,6 +220,7 @@ export async function insertGatePass(
     | 'device_approve'
     | 'third_party_approve'
     | 'ci_policy_create'
+    | 'oidc_policy_create'
     | 'passkey_add'
     | 'method_add',
   sessionId?: string
@@ -237,6 +240,22 @@ export async function insertGatePass(
     ]
   );
   return result.rows[0].id;
+}
+
+export async function insertBotKey(client: pg.Client, accountId: string, sessionId?: string) {
+  const { rows } = await client.query<{ id: string }>(
+    `INSERT INTO uts.org_bot_keys (org_id, created_by, name, token_hash, last_four, audience,
+       scope, gate_pass_id, expires_at)
+     VALUES ($1, $2, 'bot', $3, 'wxyz', 'uts', 'uts:probe.read', $4, now() + interval '30 days')
+     RETURNING id`,
+    [
+      randomUUID(),
+      accountId,
+      randomHash(),
+      await insertGatePass(client, accountId, 'bot_key_create', sessionId),
+    ]
+  );
+  return rows[0].id;
 }
 
 declare module 'vitest' {

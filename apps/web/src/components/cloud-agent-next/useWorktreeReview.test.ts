@@ -14,6 +14,7 @@ const mockSave = jest.fn();
 const mockClear = jest.fn();
 const mockPersistence = { load: mockLoad, save: mockSave, clear: mockClear };
 
+const mockParsePatchFiles = jest.fn<() => unknown[]>(() => []);
 jest.mock('./worktree-review-persistence', () => ({
   createWorktreeReviewPersistence: () => mockPersistence,
 }));
@@ -21,7 +22,7 @@ jest.mock(
   '@pierre/diffs',
   () => ({
     SPLIT_WITH_NEWLINES: /(\r\n|\n|\r)/,
-    parsePatchFiles: () => [],
+    parsePatchFiles: () => mockParsePatchFiles(),
     hydratePartialDiff: () => ({}),
   }),
   { virtual: true }
@@ -73,7 +74,34 @@ const targetSession = {
   parent_session_id: null,
 };
 let mockSessionRows = [targetSession];
-let mockFetchQuery: () => Promise<unknown> = async () => ({ status: 'not_captured' });
+let mockSnapshot: typeof snapshot = snapshot;
+let mockFetchQuery: (input?: unknown) => Promise<unknown> = async () => ({
+  status: 'not_captured',
+});
+type MockSavedQuery = { queryKey?: unknown; enabled?: boolean };
+let mockSavedDataUpdatedAt = Date.now();
+const mockSavedRefetch = jest.fn(async () => ({
+  data: { snapshot: mockSnapshot },
+  isSuccess: true,
+}));
+const mockUseQueries = jest.fn(({ queries }: { queries: MockSavedQuery[] }) =>
+  queries.map(() => ({
+    data: { snapshot: mockSnapshot },
+    isSuccess: true,
+    dataUpdatedAt: mockSavedDataUpdatedAt,
+    refetch: mockSavedRefetch,
+  }))
+);
+const mockRawTrpcClient = {
+  cloudAgentNext: {
+    getWorktreeChanges: { query: jest.fn(async () => ({ snapshot: mockSnapshot })) },
+  },
+  organizations: {
+    cloudAgentNext: {
+      getWorktreeChanges: { query: jest.fn(async () => ({ snapshot: mockSnapshot })) },
+    },
+  },
+};
 const mockTrpc = {
   cliSessionsV2: {
     list: {
@@ -82,7 +110,7 @@ const mockTrpc = {
   },
   cloudAgentNext: {
     getWorktreeChanges: {
-      queryOptions: jest.fn(() => ({ queryFn: async () => ({ snapshot }) })),
+      queryOptions: jest.fn(() => ({ queryFn: async () => ({ snapshot: mockSnapshot }) })),
     },
     getWorktreeFile: {
       queryOptions: jest.fn<(input: unknown) => { queryKey: string[] }>(() => ({
@@ -93,7 +121,7 @@ const mockTrpc = {
   organizations: {
     cloudAgentNext: {
       getWorktreeChanges: {
-        queryOptions: jest.fn(() => ({ queryFn: async () => ({ snapshot }) })),
+        queryOptions: jest.fn(() => ({ queryFn: async () => ({ snapshot: mockSnapshot }) })),
       },
       getWorktreeFile: {
         queryOptions: jest.fn<(input: unknown) => { queryKey: string[] }>(() => ({
@@ -104,23 +132,26 @@ const mockTrpc = {
   },
 };
 
-jest.mock('@/lib/trpc/utils', () => ({ useTRPC: () => mockTrpc }));
+const mockSessionsRefetch = jest.fn(async () => ({
+  data: { cliSessions: mockSessionRows },
+  isSuccess: true,
+}));
+const mockUseQuery = jest.fn((_options?: unknown) => ({
+  data: { cliSessions: mockSessionRows },
+  isError: false,
+  refetch: mockSessionsRefetch,
+}));
+jest.mock('@/lib/trpc/utils', () => ({
+  useTRPC: () => mockTrpc,
+  useRawTRPCClient: () => mockRawTrpcClient,
+}));
 jest.mock('@tanstack/react-query', () => ({
   skipToken: Symbol('skipToken'),
   useQueryClient: () => ({
-    query: () => mockFetchQuery(),
+    query: (options: unknown) => mockFetchQuery(options),
   }),
-  useQuery: () => ({
-    data: { cliSessions: mockSessionRows },
-    isError: false,
-    refetch: async () => ({ data: { cliSessions: mockSessionRows }, isSuccess: true }),
-  }),
-  useQueries: ({ queries }: { queries: unknown[] }) =>
-    queries.map(() => ({
-      data: { snapshot },
-      isSuccess: true,
-      refetch: async () => ({ data: { snapshot }, isSuccess: true }),
-    })),
+  useQuery: (options: unknown) => mockUseQuery(options),
+  useQueries: (input: { queries: MockSavedQuery[] }) => mockUseQueries(input),
 }));
 
 type LinkedomModule = {
@@ -184,6 +215,11 @@ async function flushAsyncWork() {
 
 let useWorktreeReview!: typeof UseWorktreeReview;
 let latest: ReturnType<typeof useWorktreeReview> | undefined;
+
+function lastSavedQueries(): MockSavedQuery[] {
+  const call = mockUseQueries.mock.calls[mockUseQueries.mock.calls.length - 1];
+  return call?.[0]?.queries ?? [];
+}
 
 function Probe({ props }: { props: Parameters<typeof useWorktreeReview>[0] }) {
   latest = useWorktreeReview(props);
@@ -259,7 +295,15 @@ describe('useWorktreeReview hydration', () => {
     mockLoad.mockReset();
     mockSave.mockReset();
     mockClear.mockReset();
+    mockParsePatchFiles.mockReset();
+    mockParsePatchFiles.mockReturnValue([]);
+    mockUseQueries.mockClear();
+    mockUseQuery.mockClear();
+    mockSessionsRefetch.mockClear();
+    mockSavedRefetch.mockClear();
+    mockSavedDataUpdatedAt = Date.now();
     mockSessionRows = [targetSession];
+    mockSnapshot = snapshot;
     mockFetchQuery = async () => ({ status: 'not_captured' });
     latest = undefined;
   });
@@ -269,6 +313,76 @@ describe('useWorktreeReview hydration', () => {
     root = undefined;
     cleanup?.();
     cleanup = undefined;
+  });
+
+  it('mounts no saved-change observers when the draft has no sources', async () => {
+    mockLoad.mockResolvedValue(null);
+    const mounted = mount();
+    ({ cleanup } = mounted.dom);
+    root = mounted.root;
+    await flushAsyncWork();
+
+    expect(lastSavedQueries()).toHaveLength(0);
+  });
+
+  it.each([
+    ['legacy agent session id', 'agent_12345678-1234-4234-9234-123456789abc'],
+    ['inaccessible workspace session id', 'workspace_inaccessible'],
+  ])('does not query worktree changes for an inaccessible source (%s)', async (_label, source) => {
+    const inaccessibleAnchor = {
+      ...anchor,
+      capture: { ...anchor.capture, sourceCloudAgentSessionId: source },
+    };
+    mockLoad.mockResolvedValue({
+      version: 1,
+      comments: [{ id: 'saved', anchor: inaccessibleAnchor, text: 'Saved feedback' }],
+      editor: null,
+      overall: '',
+      destinationKiloSessionId: targetSession.session_id,
+      allowOlderCapture: false,
+    });
+    const mounted = mount();
+    ({ cleanup } = mounted.dom);
+    root = mounted.root;
+    await flushAsyncWork();
+
+    expect(lastSavedQueries()).toHaveLength(0);
+  });
+
+  it('deduplicates accessible sibling sources onto one canonical worktree query', async () => {
+    mockSessionRows = [targetSession, otherSession];
+    const otherAnchor = {
+      ...anchor,
+      capture: {
+        ...anchor.capture,
+        sourceCloudAgentSessionId: otherSession.cloud_agent_session_id,
+      },
+    };
+    mockLoad.mockResolvedValue({
+      version: 1,
+      comments: [
+        { id: 'saved', anchor, text: 'Saved feedback' },
+        { id: 'sibling', anchor: otherAnchor, text: 'Sibling feedback' },
+      ],
+      editor: null,
+      overall: '',
+      destinationKiloSessionId: targetSession.session_id,
+      allowOlderCapture: false,
+    });
+    const mounted = mount({ worktreeChats: [...chats, otherChat] });
+    ({ cleanup } = mounted.dom);
+    root = mounted.root;
+    await flushAsyncWork();
+
+    const queries = lastSavedQueries();
+    expect(queries).toHaveLength(1);
+    expect(queries[0]?.queryKey).toEqual([
+      'worktree-changes',
+      scope.userId,
+      null,
+      ['worktree', worktreeId],
+    ]);
+    expect(queries[0]?.enabled).toBe(true);
   });
 
   it('starts hydration for an eligible scope before Review is opened', async () => {
@@ -400,6 +514,10 @@ describe('useWorktreeReview hydration', () => {
     expect(latest?.destinations.map(destination => destination.sessionId)).toEqual([
       targetSession.session_id,
       otherSession.session_id,
+    ]);
+    expect(latest?.destinations.map(destination => destination.cloudAgentSessionId)).toEqual([
+      targetSession.cloud_agent_session_id,
+      otherSession.cloud_agent_session_id,
     ]);
     act(() => latest?.setOpen(true));
     await flushAsyncWork();
@@ -675,6 +793,217 @@ describe('useWorktreeReview hydration', () => {
     }
   });
 
+  it('batches stale verification for comments on the same source and file while review is open', async () => {
+    const sameFileComments = ['one', 'two'].map(id => ({
+      id,
+      anchor: {
+        ...anchor,
+        capture: { ...anchor.capture, revision: 3 },
+      },
+      text: `Feedback ${id}`,
+    }));
+    mockLoad.mockResolvedValue({
+      version: 1,
+      comments: sameFileComments,
+      editor: null,
+      overall: '',
+      destinationKiloSessionId: targetSession.session_id,
+      allowOlderCapture: false,
+    });
+    let fetches = 0;
+    mockFetchQuery = async () => {
+      fetches += 1;
+      return { status: 'not_captured' };
+    };
+    const originalRevision = snapshot.revision;
+    const originalFiles = snapshot.files;
+    snapshot.revision = 99;
+    snapshot.files = [{ path: 'src/example.ts', revision: 99 }];
+    jest.useFakeTimers();
+    try {
+      const mounted = mount();
+      ({ cleanup } = mounted.dom);
+      root = mounted.root;
+      await flushAsyncWork();
+      act(() => latest?.setOpen(true));
+      await flushAsyncWork();
+
+      expect(fetches).toBe(1);
+      expect(latest?.draft?.comments).toHaveLength(2);
+
+      await act(async () => {
+        await jest.advanceTimersByTimeAsync(1_000);
+      });
+      expect(fetches).toBe(2);
+
+      await act(async () => {
+        await jest.advanceTimersByTimeAsync(3_000);
+      });
+      expect(fetches).toBe(3);
+      expect(latest?.unappliedCommentIds.size).toBe(0);
+    } finally {
+      snapshot.revision = originalRevision;
+      snapshot.files = originalFiles;
+      jest.useRealTimers();
+    }
+  });
+
+  it('bounds concurrent stale file verification fetches across files while review is open', async () => {
+    const comments = Array.from({ length: 9 }, (_, index) => {
+      const path = `src/p${index}.ts`;
+      return {
+        id: `c${index}`,
+        anchor: {
+          ...anchor,
+          path,
+        },
+        text: `Feedback ${index}`,
+      };
+    });
+    const originalFiles = snapshot.files;
+    const originalRevision = snapshot.revision;
+    snapshot.revision = 99;
+    snapshot.files = comments.map((_comment, index) => ({
+      path: `src/p${index}.ts`,
+      revision: 99,
+    }));
+    mockLoad.mockResolvedValue({
+      version: 1,
+      comments,
+      editor: null,
+      overall: '',
+      destinationKiloSessionId: targetSession.session_id,
+      allowOlderCapture: false,
+    });
+    const deferreds: Array<ReturnType<typeof deferred<unknown>>> = [];
+    let activeFetches = 0;
+    let maxActiveFetches = 0;
+    mockFetchQuery = () => {
+      activeFetches += 1;
+      maxActiveFetches = Math.max(maxActiveFetches, activeFetches);
+      const pending = deferred<unknown>();
+      deferreds.push(pending);
+      return pending.promise.finally(() => {
+        activeFetches -= 1;
+      });
+    };
+    jest.useFakeTimers();
+    try {
+      mockTrpc.cloudAgentNext.getWorktreeFile.queryOptions.mockClear();
+      const mounted = mount();
+      ({ cleanup } = mounted.dom);
+      root = mounted.root;
+      await flushAsyncWork();
+      act(() => latest?.setOpen(true));
+      await flushAsyncWork();
+
+      expect(mockTrpc.cloudAgentNext.getWorktreeFile.queryOptions).toHaveBeenCalledTimes(6);
+      expect(deferreds).toHaveLength(6);
+      expect(activeFetches).toBe(6);
+
+      for (let round = 0; round < 2 && deferreds.length > 0; round += 1) {
+        const batch = deferreds.splice(0);
+        for (const pending of batch) pending.resolve({ status: 'not_captured' });
+        await flushAsyncWork();
+        await flushAsyncWork();
+      }
+
+      expect(mockTrpc.cloudAgentNext.getWorktreeFile.queryOptions).toHaveBeenCalledTimes(9);
+      expect(maxActiveFetches).toBe(6);
+    } finally {
+      snapshot.revision = originalRevision;
+      snapshot.files = originalFiles;
+      jest.useRealTimers();
+    }
+  });
+
+  it('cancels queued verifications on cleanup and shares the fetch limit across review reopen', async () => {
+    const comments = Array.from({ length: 9 }, (_, index) => {
+      const path = `src/q${index}.ts`;
+      return {
+        id: `q${index}`,
+        anchor: {
+          ...anchor,
+          path,
+        },
+        text: `Feedback ${index}`,
+      };
+    });
+    const originalFiles = snapshot.files;
+    const originalRevision = snapshot.revision;
+    snapshot.revision = 99;
+    snapshot.files = comments.map((_comment, index) => ({
+      path: `src/q${index}.ts`,
+      revision: 99,
+    }));
+    mockLoad.mockResolvedValue({
+      version: 1,
+      comments,
+      editor: null,
+      overall: '',
+      destinationKiloSessionId: targetSession.session_id,
+      allowOlderCapture: false,
+    });
+    const deferreds: Array<ReturnType<typeof deferred<unknown>>> = [];
+    let activeFetches = 0;
+    let maxActiveFetches = 0;
+    mockFetchQuery = () => {
+      activeFetches += 1;
+      maxActiveFetches = Math.max(maxActiveFetches, activeFetches);
+      const pending = deferred<unknown>();
+      deferreds.push(pending);
+      return pending.promise.finally(() => {
+        activeFetches -= 1;
+      });
+    };
+    jest.useFakeTimers();
+    try {
+      mockTrpc.cloudAgentNext.getWorktreeFile.queryOptions.mockClear();
+      const mounted = mount();
+      ({ cleanup } = mounted.dom);
+      root = mounted.root;
+      await flushAsyncWork();
+      act(() => latest?.setOpen(true));
+      await flushAsyncWork();
+
+      expect(mockTrpc.cloudAgentNext.getWorktreeFile.queryOptions).toHaveBeenCalledTimes(6);
+      expect(deferreds).toHaveLength(6);
+
+      act(() => latest?.setOpen(false));
+      await flushAsyncWork();
+      act(() => latest?.setOpen(true));
+      await flushAsyncWork();
+
+      expect(mockTrpc.cloudAgentNext.getWorktreeFile.queryOptions).toHaveBeenCalledTimes(6);
+      expect(deferreds).toHaveLength(6);
+
+      const initialBatch = deferreds.splice(0);
+      for (const pending of initialBatch) pending.resolve({ status: 'not_captured' });
+      await flushAsyncWork();
+      await flushAsyncWork();
+
+      expect(mockTrpc.cloudAgentNext.getWorktreeFile.queryOptions).toHaveBeenCalledTimes(12);
+      expect(deferreds).toHaveLength(6);
+
+      const secondBatch = deferreds.splice(0);
+      for (const pending of secondBatch) pending.resolve({ status: 'not_captured' });
+      await flushAsyncWork();
+      await flushAsyncWork();
+
+      expect(mockTrpc.cloudAgentNext.getWorktreeFile.queryOptions).toHaveBeenCalledTimes(15);
+      const finalBatch = deferreds.splice(0);
+      for (const pending of finalBatch) pending.resolve({ status: 'not_captured' });
+      await flushAsyncWork();
+      await flushAsyncWork();
+
+      expect(maxActiveFetches).toBe(6);
+    } finally {
+      snapshot.revision = originalRevision;
+      snapshot.files = originalFiles;
+      jest.useRealTimers();
+    }
+  });
+
   it('retries an unverified stale comment without refetching on an unrelated render', async () => {
     mockLoad.mockResolvedValue({
       version: 1,
@@ -782,6 +1111,106 @@ describe('useWorktreeReview hydration', () => {
     }
   });
 
+  it('clears a stale unapplied indicator while re-verification is pending after snapshot revalidation', async () => {
+    mockLoad.mockResolvedValue({
+      version: 1,
+      comments: [{ id: 'saved', anchor, text: 'Saved feedback' }],
+      editor: null,
+      overall: '',
+      destinationKiloSessionId: targetSession.session_id,
+      allowOlderCapture: false,
+    });
+    const patch =
+      [
+        'diff --git a/src/example.ts b/src/example.ts',
+        'new file mode 100644',
+        'index 0000000..1111111',
+        '--- /dev/null',
+        '+++ b/src/example.ts',
+        '@@ -0,0 +1,1 @@',
+        '+const value = 1;',
+      ].join('\n') + '\n';
+    mockParsePatchFiles.mockReturnValue([
+      {
+        patchMetadata: undefined,
+        files: [
+          {
+            type: 'new',
+            name: 'src/example.ts',
+            prevName: undefined,
+            hunks: [
+              {
+                additionStart: 1,
+                additionCount: 1,
+                additionLineIndex: 0,
+                deletionStart: 0,
+                deletionCount: 0,
+                deletionLineIndex: 0,
+                unifiedLineCount: 1,
+                hunkContent: [{ type: 'addition' }],
+                noEOFCRAdditions: false,
+                noEOFCRDeletions: false,
+              },
+            ],
+            additionLines: ['const value = 1;'],
+            deletionLines: [],
+          },
+        ],
+      },
+    ]);
+    const fileResult = (revision: number) => ({
+      status: 'available',
+      file: {
+        schemaVersion: 1,
+        revision,
+        path: 'src/example.ts',
+        diff: { status: 'available', patch },
+        content: { status: 'available', source: 'current', text: 'const value = 1;\n' },
+      },
+    });
+    const originalRevision = snapshot.revision;
+    const originalFiles = snapshot.files;
+    const staleRevision = 99;
+    snapshot.revision = staleRevision;
+    snapshot.files = [{ path: 'src/example.ts', revision: staleRevision }];
+    mockFetchQuery = async () => fileResult(staleRevision);
+    try {
+      const mounted = mount();
+      ({ cleanup } = mounted.dom);
+      root = mounted.root;
+      await flushAsyncWork();
+      act(() => latest?.setOpen(true));
+      await flushAsyncWork();
+      await flushAsyncWork();
+      expect(latest?.unappliedCommentIds).toEqual(new Set(['saved']));
+
+      const pending = deferred<unknown>();
+      mockFetchQuery = () => pending.promise;
+      snapshot.revision = staleRevision + 1;
+      snapshot.files = [{ path: 'src/example.ts', revision: staleRevision + 1 }];
+      act(() => mounted.root.render(createElement(Probe, { props: mounted.props })));
+      await flushAsyncWork();
+      expect(latest?.unappliedCommentIds.size).toBe(0);
+
+      snapshot.revision = staleRevision;
+      snapshot.files = [{ path: 'src/example.ts', revision: staleRevision }];
+      act(() => mounted.root.render(createElement(Probe, { props: mounted.props })));
+      await flushAsyncWork();
+      expect(latest?.unappliedCommentIds.size).toBe(0);
+
+      await act(async () => {
+        pending.resolve(fileResult(staleRevision));
+        await pending.promise;
+      });
+      await flushAsyncWork();
+      await flushAsyncWork();
+      expect(latest?.unappliedCommentIds).toEqual(new Set(['saved']));
+    } finally {
+      snapshot.revision = originalRevision;
+      snapshot.files = originalFiles;
+    }
+  });
+
   it('retries a failed capture after Review is reopened and not while it is closed', async () => {
     mockLoad.mockResolvedValue({
       version: 1,
@@ -822,6 +1251,321 @@ describe('useWorktreeReview hydration', () => {
     } finally {
       snapshot.revision = originalRevision;
       snapshot.files = originalFiles;
+      jest.useRealTimers();
+    }
+  });
+
+  it('deduplicates stale file fetches, bounds concurrency, and does not send a partial review', async () => {
+    const fileComment = (id: string, path: string, scope?: WorktreeFileQuery['scope']) => ({
+      id,
+      anchor: {
+        ...anchor,
+        path,
+        capture: {
+          ...anchor.capture,
+          revision: 3,
+          ...(scope === undefined ? {} : { scope }),
+        },
+      },
+      text: `Feedback ${id}`,
+    });
+    const comments = [
+      fileComment('c1', 'src/p1.ts'),
+      fileComment('c2', 'src/p1.ts'),
+      fileComment('c3', 'src/p1.ts', 'uncommitted'),
+      ...Array.from({ length: 7 }, (_, index) =>
+        fileComment(`c${index + 4}`, `src/p${index + 2}.ts`)
+      ),
+    ];
+    const originalFiles = snapshot.files;
+    const originalRevision = snapshot.revision;
+    snapshot.revision = 99;
+    snapshot.files = [
+      { path: 'src/p1.ts', revision: 99 },
+      { path: 'src/p1.ts', revision: 99, scope: 'uncommitted' },
+      ...Array.from({ length: 7 }, (_, index) => ({
+        path: `src/p${index + 2}.ts`,
+        revision: 99,
+      })),
+    ];
+    mockLoad.mockResolvedValue({
+      version: 1,
+      comments,
+      editor: null,
+      overall: '',
+      destinationKiloSessionId: targetSession.session_id,
+      allowOlderCapture: false,
+    });
+    const prepareReviewSubmission = jest.fn(async () => {
+      throw new Error('must not prepare a partial review');
+    });
+    const deferreds: Array<ReturnType<typeof deferred<unknown>>> = [];
+    let activeFetches = 0;
+    let maxActiveFetches = 0;
+    mockFetchQuery = () => {
+      activeFetches += 1;
+      maxActiveFetches = Math.max(maxActiveFetches, activeFetches);
+      const pending = deferred<unknown>();
+      deferreds.push(pending);
+      return pending.promise.finally(() => {
+        activeFetches -= 1;
+      });
+    };
+    mockTrpc.cloudAgentNext.getWorktreeFile.queryOptions.mockClear();
+    const mounted = mount({
+      api: {
+        prepareReviewSubmission,
+        submitReview: async () => ({ status: 'rejected', error: 'must not submit' }),
+      },
+    });
+    ({ cleanup } = mounted.dom);
+    root = mounted.root;
+    try {
+      await flushAsyncWork();
+      let sendPromise: Promise<void> | undefined;
+      act(() => {
+        sendPromise = latest?.send();
+      });
+      await flushAsyncWork();
+      await flushAsyncWork();
+
+      expect(mockTrpc.cloudAgentNext.getWorktreeFile.queryOptions).toHaveBeenCalledTimes(6);
+      expect(deferreds).toHaveLength(6);
+      expect(activeFetches).toBe(6);
+
+      for (let round = 0; round < 3 && deferreds.length > 0; round += 1) {
+        const batch = deferreds.splice(0);
+        for (const pending of batch) pending.resolve({ status: 'not_captured' });
+        await flushAsyncWork();
+      }
+      await act(async () => {
+        await sendPromise;
+      });
+
+      expect(mockTrpc.cloudAgentNext.getWorktreeFile.queryOptions).toHaveBeenCalledTimes(9);
+      expect(maxActiveFetches).toBe(6);
+      expect(prepareReviewSubmission).not.toHaveBeenCalled();
+      expect(latest?.draft?.delivery.phase).toBe('idle');
+      expect(latest?.draft?.error).toMatch(/could not be applied to the current saved capture/);
+    } finally {
+      snapshot.revision = originalRevision;
+      snapshot.files = originalFiles;
+    }
+  });
+
+  it('indexes snapshot files once per snapshot change and reacts to snapshot fields', async () => {
+    let fileReads = 0;
+    const countingFile = (path: string, revision: number) => {
+      const entry: { path: string; revision: number; scope?: WorktreeFileQuery['scope'] } = {
+        path,
+        revision,
+      };
+      Object.defineProperties(entry, {
+        path: {
+          enumerable: true,
+          get() {
+            fileReads += 1;
+            return path;
+          },
+        },
+        revision: {
+          enumerable: true,
+          get() {
+            fileReads += 1;
+            return revision;
+          },
+        },
+      });
+      return entry;
+    };
+    const countingSnapshot = {
+      ...snapshot,
+      files: [
+        countingFile('src/example.ts', 3),
+        ...Array.from({ length: 20 }, (_, index) => countingFile(`src/other-${index}.ts`, 3)),
+      ],
+    };
+    const countingAnchor = {
+      ...anchor,
+      capture: {
+        ...anchor.capture,
+        comparison: countingSnapshot.comparison,
+        capturedAt: countingSnapshot.capturedAt,
+        revision: countingSnapshot.revision,
+      },
+    };
+    mockSnapshot = countingSnapshot;
+    mockLoad.mockResolvedValue({
+      version: 1,
+      comments: [
+        { id: 'one', anchor: countingAnchor, text: 'First feedback' },
+        { id: 'two', anchor: countingAnchor, text: 'Second feedback' },
+      ],
+      editor: null,
+      overall: '',
+      destinationKiloSessionId: targetSession.session_id,
+      allowOlderCapture: false,
+    });
+    const mounted = mount();
+    ({ cleanup } = mounted.dom);
+    root = mounted.root;
+    await flushAsyncWork();
+
+    const readsAfterMount = fileReads;
+    expect(readsAfterMount).toBeGreaterThan(0);
+
+    act(() => {
+      mounted.root.render(
+        createElement(Probe, {
+          props: { ...mounted.props, worktreeChats: [...chats] },
+        })
+      );
+    });
+    await flushAsyncWork();
+    expect(fileReads).toBe(readsAfterMount);
+
+    countingSnapshot.files = [...countingSnapshot.files, countingFile('src/added.ts', 3)];
+    act(() => {
+      mounted.root.render(
+        createElement(Probe, {
+          props: { ...mounted.props, worktreeChats: [...chats] },
+        })
+      );
+    });
+    await flushAsyncWork();
+    expect(fileReads).toBeGreaterThan(readsAfterMount);
+  });
+
+  it('bounds session-list freshness and refreshes stale captures at open time and on send', async () => {
+    mockLoad.mockResolvedValue({
+      version: 1,
+      comments: [{ id: 'saved', anchor, text: 'Saved feedback' }],
+      editor: null,
+      overall: '',
+      destinationKiloSessionId: targetSession.session_id,
+      allowOlderCapture: false,
+    });
+    const prepareReviewSubmission = jest.fn<WorktreeReviewSendApi['prepareReviewSubmission']>(
+      async input => ({
+        destinationKiloSessionId:
+          targetSession.session_id as WorktreeReviewSubmission['destinationKiloSessionId'],
+        destinationCloudAgentSessionId:
+          targetSession.cloud_agent_session_id as WorktreeReviewSubmission['destinationCloudAgentSessionId'],
+        expectedWorktreeId: worktreeId,
+        messageId: 'message-review',
+        payload: { type: 'prompt', prompt: input.prompt, mode: 'code', model: 'model-a' },
+      })
+    );
+    const submitReview = jest.fn<WorktreeReviewSendApi['submitReview']>(async () => ({
+      status: 'accepted',
+      delivery: 'sent',
+    }));
+    const mounted = mount({ api: { prepareReviewSubmission, submitReview } });
+    ({ cleanup } = mounted.dom);
+    root = mounted.root;
+    await flushAsyncWork();
+
+    const options = mockUseQuery.mock.calls[mockUseQuery.mock.calls.length - 1]?.[0] as
+      | { staleTime?: number; refetchOnWindowFocus?: boolean; refetchOnReconnect?: boolean }
+      | undefined;
+    expect(options?.staleTime).toBe(30_000);
+    expect(options?.refetchOnWindowFocus).toBe(false);
+    expect(options?.refetchOnReconnect).toBe(false);
+
+    const savedQuery = lastSavedQueries()[0] as
+      | {
+          staleTime?: number;
+          refetchOnMount?: unknown;
+          refetchOnWindowFocus?: unknown;
+          refetchOnReconnect?: unknown;
+        }
+      | undefined;
+    expect(savedQuery?.staleTime).toBe(5_000);
+    expect(savedQuery?.refetchOnMount).toBe(true);
+    expect(savedQuery?.refetchOnWindowFocus).toBe(false);
+    expect(savedQuery?.refetchOnReconnect).toBe(false);
+
+    mockSessionsRefetch.mockClear();
+    mockSavedRefetch.mockClear();
+    act(() => latest?.setOpen(true));
+    expect(mockSessionsRefetch).toHaveBeenCalledTimes(1);
+    expect(mockSavedRefetch).not.toHaveBeenCalled();
+
+    const openSavedQuery = lastSavedQueries()[0] as
+      | { refetchOnWindowFocus?: unknown; refetchOnReconnect?: unknown }
+      | undefined;
+    expect(openSavedQuery?.refetchOnWindowFocus).toBe(true);
+    expect(openSavedQuery?.refetchOnReconnect).toBe(true);
+
+    act(() => latest?.setOpen(false));
+    mockSessionsRefetch.mockClear();
+    mockSavedRefetch.mockClear();
+    const nowSpy = jest.spyOn(Date, 'now').mockReturnValue(mockSavedDataUpdatedAt + 5_000);
+    try {
+      act(() => latest?.setOpen(true));
+    } finally {
+      nowSpy.mockRestore();
+    }
+    expect(mockSessionsRefetch).toHaveBeenCalledTimes(1);
+    expect(mockSavedRefetch).toHaveBeenCalledTimes(1);
+
+    mockSessionsRefetch.mockClear();
+    mockSavedRefetch.mockClear();
+    await act(async () => {
+      await latest?.send();
+    });
+    expect(mockSessionsRefetch).toHaveBeenCalledTimes(1);
+    expect(mockSavedRefetch).toHaveBeenCalledTimes(1);
+    expect(prepareReviewSubmission).toHaveBeenCalledTimes(1);
+  });
+
+  it('flushes pending debounced review persistence on visibilitychange, pagehide, and unmount', async () => {
+    jest.useFakeTimers();
+    try {
+      mockLoad.mockResolvedValue(null);
+      const mounted = mount();
+      ({ cleanup } = mounted.dom);
+      root = mounted.root;
+      await flushAsyncWork();
+      mockSave.mockClear();
+
+      act(() => {
+        latest?.setOverall('visibility flush');
+      });
+      expect(mockSave).not.toHaveBeenCalled();
+      act(() => {
+        Object.defineProperty(globalThis.document, 'visibilityState', {
+          configurable: true,
+          value: 'hidden',
+        });
+        globalThis.document.dispatchEvent(new globalThis.Event('visibilitychange'));
+      });
+      expect(mockSave).toHaveBeenCalledTimes(1);
+      expect(mockSave.mock.calls[0]?.[1]).toMatchObject({ overall: 'visibility flush' });
+
+      act(() => {
+        latest?.setOverall('pagehide flush');
+      });
+      expect(mockSave).toHaveBeenCalledTimes(1);
+      act(() => {
+        globalThis.window.dispatchEvent(new globalThis.Event('pagehide'));
+      });
+      expect(mockSave).toHaveBeenCalledTimes(2);
+      expect(mockSave.mock.calls[1]?.[1]).toMatchObject({ overall: 'pagehide flush' });
+
+      act(() => {
+        latest?.setEditor({ anchor, text: 'unmount flush' });
+      });
+      expect(mockSave).toHaveBeenCalledTimes(2);
+      act(() => {
+        root?.unmount();
+        root = undefined;
+      });
+      expect(mockSave).toHaveBeenCalledTimes(3);
+      expect(mockSave.mock.calls[2]?.[1]).toMatchObject({
+        editor: { anchor, text: 'unmount flush' },
+      });
+    } finally {
       jest.useRealTimers();
     }
   });

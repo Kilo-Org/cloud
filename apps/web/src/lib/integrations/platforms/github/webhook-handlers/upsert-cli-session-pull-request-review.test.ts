@@ -1,10 +1,18 @@
 import { db } from '@kilocode/web-shared/lib/drizzle';
-import { cli_sessions_v2, github_branch_pull_requests } from '@kilocode/db/schema';
+import {
+  cli_sessions_v2,
+  cloud_agent_worktrees,
+  github_branch_pull_requests,
+} from '@kilocode/db/schema';
 import { and, eq, inArray } from 'drizzle-orm';
 import { insertTestUser } from '@kilocode/web-shared/tests/helpers/user.helper';
 import type { PullRequestReviewPayload } from '@/lib/integrations/platforms/github/webhook-schemas';
 import { upsertCliSessionPullRequestReviewFromWebhook } from './upsert-cli-session-pull-request-review';
-import type { WebhookInstallationOwner } from './upsert-cli-session-pull-requests';
+import {
+  isPullRequestEligibleForCache,
+  resolveSameRepoPullRequest,
+} from './upsert-cli-session-pull-requests';
+import type { WebhookInstallationOwner } from './tenant-predicates';
 
 const REPO = 'acme/pr-review-test';
 const NORMALIZED_GIT_URL = `https://github.com/${REPO}`;
@@ -59,6 +67,7 @@ describe('upsertCliSessionPullRequestReviewFromWebhook', () => {
   let testOwner: WebhookInstallationOwner;
   const userIdsToCleanup: string[] = [];
   const sessionIdsToCleanup: string[] = [];
+  const worktreeIdsToCleanup: string[] = [];
   let sessionCounter = 0;
 
   async function seedSession(
@@ -131,6 +140,46 @@ describe('upsertCliSessionPullRequestReviewFromWebhook', () => {
         .delete(github_branch_pull_requests)
         .where(inArray(github_branch_pull_requests.owned_by_user_id, userIdsToCleanup));
     }
+    if (worktreeIdsToCleanup.length > 0) {
+      await db
+        .delete(cloud_agent_worktrees)
+        .where(inArray(cloud_agent_worktrees.worktree_id, worktreeIdsToCleanup));
+    }
+  });
+
+  it('resolves same-repo references case-insensitively and rejects forks or missing refs', () => {
+    expect(
+      resolveSameRepoPullRequest('Acme/Widgets', 'https://github.com/acme/widgets.git')
+    ).toEqual({ gitUrl: 'https://github.com/acme/widgets' });
+    expect(resolveSameRepoPullRequest('acme/widgets', null)).toBeNull();
+    expect(
+      resolveSameRepoPullRequest('acme/widgets', 'https://github.com/fork/widgets.git')
+    ).toBeNull();
+  });
+
+  it('requires a verifying session or live workspace on the branch', async () => {
+    const branch = 'feature/shared-eligibility';
+    const evidence = {
+      gitUrl: NORMALIZED_GIT_URL,
+      prNumber: 99,
+      headRef: branch,
+      headSha: null,
+    };
+
+    expect(await isPullRequestEligibleForCache(evidence, testOwner)).toBe(false);
+
+    const worktreeId = `worktree_${crypto.randomUUID()}`;
+    await db.insert(cloud_agent_worktrees).values({
+      worktree_id: worktreeId,
+      kilo_user_id: testUserId,
+      organization_id: null,
+      git_url: NORMALIZED_GIT_URL,
+      git_branch: branch,
+      deletion_started_at: null,
+    });
+    worktreeIdsToCleanup.push(worktreeId);
+
+    expect(await isPullRequestEligibleForCache(evidence, testOwner)).toBe(true);
   });
 
   it('returns 0 when no matching session exists', async () => {
@@ -202,8 +251,11 @@ describe('upsertCliSessionPullRequestReviewFromWebhook', () => {
     userIdsToCleanup.push(otherUser.id);
     const branch = 'feature/wrong-tenant-review';
 
-    // Session belongs to otherUser, but webhook owner is testOwner
+    // Session belongs to otherUser, but webhook owner is testOwner.
     await seedSession(branch, { prNumber: 14, userId: otherUser.id });
+    // Decoy row owned by the webhook owner: a missing tenant predicate would
+    // match the session and flip this row's pending flag.
+    await seedPrCacheRow(branch, testUserId, 14);
 
     const result = await upsertCliSessionPullRequestReviewFromWebhook(
       makeReviewPayload({ prNumber: 14, branch }),
@@ -211,6 +263,7 @@ describe('upsertCliSessionPullRequestReviewFromWebhook', () => {
     );
 
     expect(result).toBe(0);
+    expect((await readRow(14, testUserId))[0].review_decision_pending).toBe(false);
   });
 
   it('does not match a session on the same branch that links a different PR', async () => {
@@ -231,6 +284,9 @@ describe('upsertCliSessionPullRequestReviewFromWebhook', () => {
   it('does not match a session on the same branch in another repository', async () => {
     const branch = 'feature/other-repo-review';
     await seedSession(branch, { prNumber: 17, gitUrl: 'https://github.com/other/repo' });
+    // Decoy cache row in the webhook repository: dropping repository isolation
+    // would match the session and flip this row's pending flag.
+    await seedPrCacheRow(branch, testUserId, 17);
 
     const result = await upsertCliSessionPullRequestReviewFromWebhook(
       makeReviewPayload({ prNumber: 17, branch }),
@@ -238,6 +294,7 @@ describe('upsertCliSessionPullRequestReviewFromWebhook', () => {
     );
 
     expect(result).toBe(0);
+    expect((await readRow(17, testUserId))[0].review_decision_pending).toBe(false);
   });
 
   it('does not match a fork PR whose head repo differs from the base repo', async () => {

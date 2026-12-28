@@ -1,13 +1,27 @@
 import { TRPCError } from '@trpc/server';
 import type { PlatformIntegration } from '@kilocode/db/schema';
+import { logExceptInTest } from '@kilocode/web-shared/lib/utils.server';
+import {
+  GitLabRepositoriesFetchError,
+  isRetryableGitLabRepositoriesFailure,
+  sanitizeGitLabErrorName,
+  type GitLabRepositoriesFailure,
+} from '@/lib/cloud-agent/gitlab-repositories-failure';
 import {
   getIntegrationForOrganization,
   getIntegrationForOwner,
   updateRepositoriesForIntegration,
 } from '@/lib/integrations/db/platform-integrations';
 import { getGitLabIntegration, getValidGitLabToken } from '@/lib/integrations/gitlab-service';
-import { fetchGitLabProjects } from '@/lib/integrations/platforms/gitlab/adapter';
+import {
+  GitLabListingTimeoutError,
+  GitLabProjectsFetchError,
+  GitLabProjectsResponseError,
+  fetchGitLabProjects,
+} from '@/lib/integrations/platforms/gitlab/adapter';
 import type { GitLabCredentialActor } from '@/lib/integrations/platforms/gitlab/credential-broker-client';
+import { GitLabCredentialResolutionError } from '@/lib/integrations/platforms/gitlab/credential-errors';
+import { GitLabInstanceUrlError } from '@/lib/integrations/platforms/gitlab/instance-url';
 import { PLATFORM } from '@/lib/integrations/core/constants';
 import {
   isPlatformIntegrationHealthy,
@@ -21,12 +35,12 @@ import {
 
 const DEFAULT_GITLAB_URL = 'https://gitlab.com';
 
-const gitLabInstanceUrlFromIntegration = (integration: { metadata: unknown }): string => {
+export const gitLabInstanceUrlFromIntegration = (integration: { metadata: unknown }): string => {
   const metadata = integration.metadata as GitLabMetadata | null;
   return metadata?.gitlab_instance_url || DEFAULT_GITLAB_URL;
 };
 
-async function resolveGitLabToken(
+export async function resolveGitLabToken(
   integration: Pick<PlatformIntegration, 'id' | 'metadata'>,
   actor: GitLabCredentialActor
 ): Promise<string> {
@@ -100,6 +114,42 @@ type GitLabMetadata = {
   client_secret?: string;
 };
 
+async function fetchGitLabRepositoriesForIntegration(
+  integration: PlatformIntegration,
+  actor: GitLabCredentialActor,
+  forceRefresh: boolean
+): Promise<GitLabRepositoriesResult> {
+  const instanceUrl = gitLabInstanceUrlFromIntegration(integration);
+  const cachedRepositories = requireNumericPlatformRepositories(integration.repositories);
+  // Answer from the cached snapshot unless the caller forces a sync or the
+  // integration has never synced: a synced empty snapshot is the
+  // connected-empty state, not a reason to re-query GitLab on every read.
+  if (
+    shouldSyncProviderRepositories({
+      forceRefresh,
+      cachedRepositories,
+      repositoriesSyncedAt: integration.repositories_synced_at,
+    })
+  ) {
+    const accessToken = await getValidGitLabToken(integration, actor);
+    const repositories = await fetchGitLabProjects(accessToken, instanceUrl);
+    await updateRepositoriesForIntegration(integration.id, repositories);
+    return {
+      integrationInstalled: true,
+      repositories: mapRepositories(repositories),
+      syncedAt: new Date().toISOString(),
+      instanceUrl,
+    };
+  }
+
+  return {
+    integrationInstalled: true,
+    repositories: mapRepositories(cachedRepositories ?? []),
+    syncedAt: integration.repositories_synced_at,
+    instanceUrl,
+  };
+}
+
 /**
  * Get GitLab OAuth token for an organization
  * Automatically refreshes the token if expired
@@ -134,6 +184,50 @@ export async function getGitLabTokenForUser(userId: string): Promise<string | un
   return resolveGitLabToken(integration, { userId });
 }
 
+const classifyGitLabRepositoriesFailure = (error: unknown): GitLabRepositoriesFailure => {
+  if (error instanceof GitLabProjectsFetchError) {
+    return { kind: 'gitlab_status', gitlabStatus: error.status };
+  }
+  if (error instanceof GitLabCredentialResolutionError) {
+    return { kind: 'credential_broker', brokerStatus: error.brokerStatus };
+  }
+  if (error instanceof GitLabProjectsResponseError) {
+    return { kind: 'other', errorName: sanitizeGitLabErrorName(error), reason: 'invalid_response' };
+  }
+  if (error instanceof GitLabInstanceUrlError) {
+    return {
+      kind: 'other',
+      errorName: sanitizeGitLabErrorName(error),
+      reason: error.transient ? 'transient_network' : 'invalid_instance_url',
+    };
+  }
+  if (error instanceof GitLabListingTimeoutError) {
+    return { kind: 'other', errorName: sanitizeGitLabErrorName(error), reason: 'timeout' };
+  }
+  const errorName = sanitizeGitLabErrorName(error);
+  if (errorName === 'TimeoutError') {
+    return { kind: 'other', errorName, reason: 'timeout' };
+  }
+  return { kind: 'other', errorName };
+};
+
+/**
+ * Emits the one line that makes a failed organization repository read
+ * attributable, then answers the classified error. One failure writes one line:
+ * the caller rethrows this error unchanged, so no outer layer logs it again.
+ */
+const reportGitLabRepositoriesFailure = (error: unknown): GitLabRepositoriesFetchError => {
+  const failure = classifyGitLabRepositoriesFailure(error);
+  logExceptInTest(
+    JSON.stringify({
+      event: 'gitlab.repositories_fetch_failed',
+      ...failure,
+      retryable: isRetryableGitLabRepositoriesFailure(failure),
+    })
+  );
+  return new GitLabRepositoriesFetchError(failure);
+};
+
 /**
  * Fetch GitLab repositories for an organization
  * Returns cached repositories by default, fetches fresh from GitLab when forceRefresh is true.
@@ -145,56 +239,24 @@ export async function fetchGitLabRepositoriesForOrganization(
   actorUserId: string,
   forceRefresh: boolean = false
 ): Promise<GitLabRepositoriesResult> {
-  const integration = await getIntegrationForOrganization(organizationId, PLATFORM.GITLAB);
-
-  if (!integration) {
-    return missingIntegrationResponse('No GitLab integration found for this organization');
-  }
-
-  if (!isPlatformIntegrationHealthy(integration)) {
-    return missingIntegrationResponse(unavailableMessageForIntegration(integration));
-  }
-
-  const metadata = integration.metadata as GitLabMetadata | null;
-  const instanceUrl = metadata?.gitlab_instance_url || DEFAULT_GITLAB_URL;
-
   try {
-    const cachedRepositories = requireNumericPlatformRepositories(integration.repositories);
-    // Answer from the cached snapshot unless the caller forces a sync or the
-    // integration has never synced: a synced empty snapshot is the
-    // connected-empty state, not a reason to re-query GitLab on every read.
-    if (
-      shouldSyncProviderRepositories({
-        forceRefresh,
-        cachedRepositories,
-        repositoriesSyncedAt: integration.repositories_synced_at,
-      })
-    ) {
-      const accessToken = await getValidGitLabToken(integration, {
-        userId: actorUserId,
-        organizationId,
-      });
-      const repositories = await fetchGitLabProjects(accessToken, instanceUrl);
-      await updateRepositoriesForIntegration(integration.id, repositories);
-      return {
-        integrationInstalled: true,
-        repositories: mapRepositories(repositories),
-        syncedAt: new Date().toISOString(),
-        instanceUrl,
-      };
+    const integration = await getIntegrationForOrganization(organizationId, PLATFORM.GITLAB);
+
+    if (!integration) {
+      return missingIntegrationResponse('No GitLab integration found for this organization');
     }
 
-    return {
-      integrationInstalled: true,
-      repositories: mapRepositories(cachedRepositories ?? []),
-      syncedAt: integration.repositories_synced_at,
-      instanceUrl,
-    };
-  } catch (_error) {
-    throw new TRPCError({
-      code: 'INTERNAL_SERVER_ERROR',
-      message: 'Failed to fetch GitLab repositories',
-    });
+    if (!isPlatformIntegrationHealthy(integration)) {
+      return missingIntegrationResponse(unavailableMessageForIntegration(integration));
+    }
+
+    return await fetchGitLabRepositoriesForIntegration(
+      integration,
+      { userId: actorUserId, organizationId },
+      forceRefresh
+    );
+  } catch (error) {
+    throw reportGitLabRepositoriesFailure(error);
   }
 }
 
@@ -218,43 +280,37 @@ export async function fetchGitLabRepositoriesForUser(
     return missingIntegrationResponse(unavailableMessageForIntegration(integration));
   }
 
-  const metadata = integration.metadata as GitLabMetadata | null;
-  const instanceUrl = metadata?.gitlab_instance_url || DEFAULT_GITLAB_URL;
-
   try {
-    const cachedRepositories = requireNumericPlatformRepositories(integration.repositories);
-    // Answer from the cached snapshot unless the caller forces a sync or the
-    // integration has never synced: a synced empty snapshot is the
-    // connected-empty state, not a reason to re-query GitLab on every read.
-    if (
-      shouldSyncProviderRepositories({
-        forceRefresh,
-        cachedRepositories,
-        repositoriesSyncedAt: integration.repositories_synced_at,
-      })
-    ) {
-      const accessToken = await getValidGitLabToken(integration, { userId });
-      const repositories = await fetchGitLabProjects(accessToken, instanceUrl);
-      await updateRepositoriesForIntegration(integration.id, repositories);
-      return {
-        integrationInstalled: true,
-        repositories: mapRepositories(repositories),
-        syncedAt: new Date().toISOString(),
-        instanceUrl,
-      };
-    }
-
-    return {
-      integrationInstalled: true,
-      repositories: mapRepositories(cachedRepositories ?? []),
-      syncedAt: integration.repositories_synced_at,
-      instanceUrl,
-    };
+    return await fetchGitLabRepositoriesForIntegration(integration, { userId }, forceRefresh);
   } catch (_error) {
     throw new TRPCError({
       code: 'INTERNAL_SERVER_ERROR',
       message: 'Failed to fetch GitLab repositories',
     });
+  }
+}
+
+export async function validateGitLabRepoAccessForIntegration(
+  integration: PlatformIntegration,
+  actor: GitLabCredentialActor,
+  projectPath: string
+): Promise<boolean> {
+  if (!isPlatformIntegrationHealthy(integration)) {
+    return false;
+  }
+
+  try {
+    const result = await fetchGitLabRepositoriesForIntegration(integration, actor, false);
+
+    if (!result.integrationInstalled || !result.repositories.length) {
+      return false;
+    }
+
+    return result.repositories.some(
+      repo => repo.fullName.toLowerCase() === projectPath.toLowerCase()
+    );
+  } catch (error) {
+    throw reportGitLabRepositoriesFailure(error);
   }
 }
 
@@ -268,16 +324,16 @@ export async function validateGitLabRepoAccessForUser(
   projectPath: string
 ): Promise<boolean> {
   try {
-    const result = await fetchGitLabRepositoriesForUser(userId, false);
+    const integration = await getIntegrationForOwner({ type: 'user', id: userId }, PLATFORM.GITLAB);
 
-    if (!result.integrationInstalled || !result.repositories.length) {
+    if (!integration) {
       return false;
     }
 
-    return result.repositories.some(
-      repo => repo.fullName.toLowerCase() === projectPath.toLowerCase()
-    );
+    return await validateGitLabRepoAccessForIntegration(integration, { userId }, projectPath);
   } catch (_error) {
+    // The integration validator reports a fetch failure once; this wrapper
+    // only collapses it to the generic user-facing answer.
     throw new TRPCError({
       code: 'INTERNAL_SERVER_ERROR',
       message: 'Failed to validate GitLab repository access',
@@ -296,20 +352,22 @@ export async function validateGitLabRepoAccessForOrganization(
   projectPath: string
 ): Promise<boolean> {
   try {
-    const result = await fetchGitLabRepositoriesForOrganization(organizationId, actorUserId, false);
+    const integration = await getIntegrationForOrganization(organizationId, PLATFORM.GITLAB);
 
-    if (!result.integrationInstalled || !result.repositories.length) {
+    if (!integration) {
       return false;
     }
 
-    return result.repositories.some(
-      repo => repo.fullName.toLowerCase() === projectPath.toLowerCase()
+    return await validateGitLabRepoAccessForIntegration(
+      integration,
+      { userId: actorUserId, organizationId },
+      projectPath
     );
-  } catch (_error) {
-    throw new TRPCError({
-      code: 'INTERNAL_SERVER_ERROR',
-      message: 'Failed to validate GitLab repository access',
-    });
+  } catch (error) {
+    if (error instanceof GitLabRepositoriesFetchError) {
+      throw error;
+    }
+    throw reportGitLabRepositoriesFailure(error);
   }
 }
 

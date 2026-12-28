@@ -28,26 +28,15 @@ export function normalizeRepositoryReviewInstructions(
   };
 }
 
+// eslint-disable-next-line no-control-regex -- strip C0 controls except tab/LF/CR, plus DEL
+const UNSAFE_CONTROL_CHARACTERS = /[\u0000-\u0008\u000B\u000C\u000E-\u001F\u007F]/g;
+
 export function cleanReviewInstructions(rawContent: string): string {
   return rawContent
     .replace(/\r\n/g, '\n')
     .replace(/\r/g, '\n')
-    .split('')
-    .filter(character => !isUnsafeControlCharacter(character))
-    .join('')
+    .replace(UNSAFE_CONTROL_CHARACTERS, '')
     .trim();
-}
-
-function isUnsafeControlCharacter(character: string): boolean {
-  const codePoint = character.codePointAt(0);
-  if (codePoint === undefined) return false;
-  return (
-    (codePoint >= 0 && codePoint <= 8) ||
-    codePoint === 11 ||
-    codePoint === 12 ||
-    (codePoint >= 14 && codePoint <= 31) ||
-    codePoint === 127
-  );
 }
 
 export function formatRepositoryReviewInstructions(content: string): string {

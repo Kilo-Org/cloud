@@ -1,4 +1,5 @@
 import {
+  type AnalysisMode,
   getSettingsDirtyState,
   isPersonalSecurityScope,
 } from '@kilocode/app-shared/security-agent';
@@ -7,6 +8,7 @@ import { useEffect, useState } from 'react';
 import { View } from 'react-native';
 import { useTranslation } from 'react-i18next';
 
+import { ANALYSIS_MODE_OPTIONS } from '@/components/security-agent/analysis-mode-keys';
 import { SettingsRecoveryStatus } from '@/components/security-agent/settings-recovery-status';
 import { SettingsSaveButton } from '@/components/security-agent/settings-save-button';
 import { useSettingsSaveFeedback } from '@/components/security-agent/settings-save-feedback';
@@ -43,16 +45,8 @@ import {
   useSecurityAgentCapability,
   useSecurityAgentConfig,
 } from '@/lib/hooks/use-security-agent';
-import { type FlattenedSecurityAgentConfig, type SecurityAgentConfig } from '@/lib/security-agent';
+import { type FlattenedSecurityAgentConfig } from '@/lib/security-agent';
 import { cn } from '@/lib/utils';
-
-type AnalysisMode = SecurityAgentConfig['analysisMode'];
-
-const ANALYSIS_MODES = [
-  { value: 'auto', labelKey: 'securityAgent.analysisMode.auto' },
-  { value: 'shallow', labelKey: 'securityAgent.analysisMode.shallow' },
-  { value: 'deep', labelKey: 'securityAgent.analysisMode.deep' },
-] as const satisfies readonly { value: AnalysisMode; labelKey: string }[];
 
 /**
  * The loaded screen's frames, so the placeholder reserves the same shape the
@@ -283,9 +277,9 @@ export function AnalysisSettingsScreen({ scope }: Readonly<{ scope: string }>) {
         <Section label={t('securityAgent.analysisSettings.depth')}>
           <SegmentedControl
             accessibilityLabel={t('securityAgent.analysisSettings.depth')}
-            options={ANALYSIS_MODES.map(option => ({
-              value: option.value,
-              label: t(option.labelKey),
+            options={ANALYSIS_MODE_OPTIONS.map(({ value, labelKey }) => ({
+              value,
+              label: t(labelKey),
             }))}
             value={analysisMode}
             disabled={readOnly}

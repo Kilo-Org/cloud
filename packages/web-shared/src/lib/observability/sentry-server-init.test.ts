@@ -1,7 +1,12 @@
 import { beforeAll, describe, expect, test } from '@jest/globals';
-import type { ErrorEvent, EventHint } from '@sentry/nextjs';
+import type { Breadcrumb, ErrorEvent, EventHint, NodeOptions } from '@sentry/nextjs';
 import { captureMessage, init } from '@sentry/nextjs';
 import { initServerSentry } from '@kilocode/web-shared/lib/observability/sentry-server';
+import { ANSWER_BUDGET_ERROR_NAME } from '@kilocode/web-shared/lib/observability/answer-budget-error';
+import { ServiceSenderCredentialError } from '@kilocode/web-shared/lib/service-sender-auth';
+import { ControlPlaneReadBudgetExceededError } from '@kilocode/web-shared/lib/trpc/control-plane-budget';
+import { SessionIngestCredentialUnavailableError } from '@kilocode/web-shared/lib/trpc/session-ingest-credential-unavailable';
+import { SessionReadUnavailableError } from '@kilocode/web-shared/lib/trpc/session-read-unavailable';
 import { sentryLogger } from '@kilocode/web-shared/lib/utils.server';
 import {
   expectScrubbedServerEvent,
@@ -17,18 +22,53 @@ jest.mock('@sentry/nextjs', () => ({
 const FAKE_JWT = 'eyJhbGciOiJub25lIn0.eyJzdWIiOiJmYWtlIn0.ZmFrZS1zaWduYXR1cmU';
 
 type BeforeSend = (event: ErrorEvent, hint: EventHint) => ErrorEvent | null;
+type BeforeBreadcrumb = (breadcrumb: Breadcrumb) => Breadcrumb | null;
+type ServerOptions = {
+  beforeSend?: BeforeSend;
+  beforeBreadcrumb?: BeforeBreadcrumb;
+  tracesSampleRate: number;
+  tracesSampler: (context: { name: string }) => number | undefined;
+  ignoreSpans: RegExp[];
+  debug: boolean;
+  normalizeDepth: number;
+  attachStacktrace: boolean;
+  dataCollection?: NodeOptions['dataCollection'];
+};
 
 let beforeSend: BeforeSend;
+let serverOptions: ServerOptions;
 
 beforeAll(() => {
   initServerSentry();
-  const options = jest.mocked(init).mock.calls[0]?.[0] as {
-    beforeSend?: BeforeSend;
-  };
+  const options = jest.mocked(init).mock.calls[0]?.[0] as Partial<ServerOptions>;
   if (!options.beforeSend) {
     throw new Error('initServerSentry did not register beforeSend');
   }
   beforeSend = options.beforeSend;
+  serverOptions = options as ServerOptions;
+});
+
+describe('server Sentry base policy', () => {
+  test('disables tracing and shares the data-collection and breadcrumb policy', () => {
+    expect(serverOptions.tracesSampleRate).toBe(0);
+    expect(serverOptions.tracesSampler({ name: 'GET /api/models' })).toBe(0);
+    expect(serverOptions.ignoreSpans.some(pattern => pattern.test('GET /api/models'))).toBe(true);
+    expect(serverOptions.debug).toBe(false);
+    expect(serverOptions.normalizeDepth).toBe(5);
+    expect(serverOptions.attachStacktrace).toBe(false);
+    expect(serverOptions.dataCollection?.userInfo).toBe(false);
+    expect(serverOptions.dataCollection?.cookies).toBe(false);
+    expect(serverOptions.beforeBreadcrumb?.({ category: 'console', message: 'x' })).toBeNull();
+    expect(
+      serverOptions.beforeBreadcrumb?.({
+        category: 'fetch',
+        data: { url: '/api/models', authorization: 'fake' },
+      })
+    ).toEqual({
+      category: 'fetch',
+      data: { url: '/api/models', authorization: '[Filtered]' },
+    });
+  });
 });
 
 function errorEvent(event: Omit<ErrorEvent, 'type'>): ErrorEvent {
@@ -173,6 +213,160 @@ describe('server Sentry beforeSend', () => {
     const error = Object.assign(new Error('not allowed'), { code: 'UNAUTHORIZED' });
 
     expect(beforeSend(leakyServerEvent(), { originalException: error })).toBeNull();
+  });
+
+  test('drops a retryable answer-budget expiry and keeps other service errors', () => {
+    const budget = new Error('live cloud-agent candidates exceeded the active-sessions budget');
+    budget.name = ANSWER_BUDGET_ERROR_NAME;
+    const expired = Object.assign(new Error('Active sessions took too long to resolve'), {
+      code: 'SERVICE_UNAVAILABLE',
+      cause: budget,
+    });
+
+    expect(beforeSend(leakyServerEvent(), { originalException: expired })).toBeNull();
+
+    // Same code, no answer-budget cause: this is an outage the caller cannot
+    // fix by retrying, so it must stay visible.
+    const outage = Object.assign(new Error('Session ingest is unavailable'), {
+      code: 'SERVICE_UNAVAILABLE',
+    });
+
+    expect(beforeSend(leakyServerEvent(), { originalException: outage })).not.toBeNull();
+  });
+
+  test.each([
+    'cloudAgentNext.sendMessage',
+    'organizations.cloudAgentNext.sendMessage',
+    'cloudAgentNext.prepareSession',
+    'organizations.cloudAgentNext.prepareSession',
+    'cloudAgentNext.initiateFromPreparedSession',
+    'organizations.cloudAgentNext.initiateFromPreparedSession',
+  ])('drops a retryable credential failure on %s and keeps every other report', procedure => {
+    const credential = new ServiceSenderCredentialError({
+      kind: 'unavailable',
+      reason: 'unavailable',
+    });
+    const wrapped = new Error('Service credential unavailable: unavailable', {
+      cause: new Error('tRPC client error', { cause: credential }),
+    });
+
+    expect(
+      beforeSend(errorEvent({ contexts: { trpc: { procedure_path: procedure } } }), {
+        originalException: wrapped,
+      })
+    ).toBeNull();
+
+    // A procedure outside the dispatch paths wraps the same failure in a
+    // different flow's report and stays visible.
+    expect(
+      beforeSend(
+        errorEvent({ contexts: { trpc: { procedure_path: 'cloudAgentNext.cleanupSession' } } }),
+        {
+          originalException: wrapped,
+        }
+      )
+    ).not.toBeNull();
+
+    // A refused sender configuration cannot be fixed by a retry, so it stays
+    // a defect even on a dispatch path.
+    const refused = new ServiceSenderCredentialError({ kind: 'refused', reason: 'invalid_auth' });
+    expect(
+      beforeSend(errorEvent({ contexts: { trpc: { procedure_path: procedure } } }), {
+        originalException: new Error('Service credential refused: invalid_auth', {
+          cause: refused,
+        }),
+      })
+    ).not.toBeNull();
+  });
+
+  test('drops only the typed read-budget expiry and keeps every other 5xx', () => {
+    const expiry = new ControlPlaneReadBudgetExceededError(
+      'Session details took too long to load. Try again.'
+    );
+
+    expect(beforeSend(leakyServerEvent(), { originalException: expiry })).toBeNull();
+
+    const otherServiceUnavailable = Object.assign(new Error('upstream unavailable'), {
+      code: 'SERVICE_UNAVAILABLE',
+    });
+    expect(
+      beforeSend(leakyServerEvent(), { originalException: otherServiceUnavailable })
+    ).not.toBeNull();
+
+    // The same retryable copy behind another error type is a defect, not the
+    // budget expiry, so the filter must not match on the message.
+    const sameMessage = Object.assign(
+      new Error('Session details took too long to load. Try again.'),
+      { code: 'SERVICE_UNAVAILABLE' }
+    );
+    expect(beforeSend(leakyServerEvent(), { originalException: sameMessage })).not.toBeNull();
+  });
+
+  test('drops only the confirmed rate-limited credential and keeps ambiguous answers', () => {
+    const rateLimited = new SessionIngestCredentialUnavailableError('mint', 'rate_limited', 34);
+
+    expect(beforeSend(leakyServerEvent(), { originalException: rateLimited })).toBeNull();
+
+    // The issuer answers 503 both for an outage and for a deployment whose `kilo-web`
+    // client is missing or invalid. The client cannot tell them apart, so this answer
+    // keeps its retry hint but must report.
+    const issuerUnavailable = new SessionIngestCredentialUnavailableError(
+      'mint',
+      'unavailable',
+      60
+    );
+    expect(beforeSend(leakyServerEvent(), { originalException: issuerUnavailable })).not.toBeNull();
+
+    // A misconfiguration, an unexpected issuer answer or a rejected assertion carries
+    // the same code and copy, but the plain error still reports.
+    const misconfigured = Object.assign(new Error('Session Ingest authorization is unavailable'), {
+      code: 'SERVICE_UNAVAILABLE',
+    });
+    expect(beforeSend(leakyServerEvent(), { originalException: misconfigured })).not.toBeNull();
+  });
+
+  test('drops only the typed retryable session read and keeps the same procedures reporting', () => {
+    const event = errorEvent({
+      contexts: {
+        trpc: { procedure_path: 'cloudAgentNext.getSession', procedure_type: 'query' },
+      },
+    });
+
+    const retryable = new SessionReadUnavailableError(
+      'Session state is temporarily unavailable. Try again.',
+      new Error('The operation was aborted due to timeout')
+    );
+    expect(beforeSend(event, { originalException: retryable })).toBeNull();
+
+    // The same code and copy behind another error type is a defect, not the
+    // retryable read answer, so the filter must not match on either.
+    const sameCopy = Object.assign(
+      new Error('Session state is temporarily unavailable. Try again.'),
+      { code: 'SERVICE_UNAVAILABLE' }
+    );
+    expect(beforeSend(event, { originalException: sameCopy })).not.toBeNull();
+
+    // A genuinely unexpected failure on the same procedure still reports.
+    const unexpected = Object.assign(new Error('session state is corrupt'), {
+      code: 'INTERNAL_SERVER_ERROR',
+    });
+    expect(beforeSend(event, { originalException: unexpected })).not.toBeNull();
+
+    // A permanent transport failure answers the same copy as a plain TRPCError,
+    // so it keeps its report.
+    const permanentTransport = Object.assign(
+      new Error('Session state is temporarily unavailable. Try again.'),
+      { name: 'TRPCError', code: 'SERVICE_UNAVAILABLE' }
+    );
+    expect(beforeSend(event, { originalException: permanentTransport })).not.toBeNull();
+
+    // Matching is by class name, so a typed read from another server bundle is
+    // still dropped.
+    const otherBundle = Object.assign(
+      new Error('Session messages are temporarily unavailable. Try again.'),
+      { name: 'SessionReadUnavailableError', code: 'SERVICE_UNAVAILABLE' }
+    );
+    expect(beforeSend(event, { originalException: otherBundle })).toBeNull();
   });
 
   test('still rewrites Drizzle query errors and keeps only the parameterized query', () => {

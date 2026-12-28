@@ -7,6 +7,7 @@ import { sanitizeSentryRequestData } from '@kilocode/web-shared/lib/observabilit
 import {
   FILTERED_VALUE,
   isSensitiveEntry,
+  isSensitiveParameter,
   redactSecretValues,
   scrubSecretRecord,
   scrubSecrets,
@@ -57,6 +58,32 @@ export function dropTraceTransactionName(dsc: { transaction?: string }): void {
   delete dsc.transaction;
 }
 
+type SentryRequest = NonNullable<Event['request']>;
+type SentryQueryString = NonNullable<SentryRequest['query_string']>;
+
+function scrubStructuredQueryEntry(key: string, value: string): [string, string] {
+  const scrubbedKey = redactSecretValues(key);
+  const filtered = isSensitiveEntry(key, value) || isSensitiveParameter(key, value);
+  return [scrubbedKey, filtered ? FILTERED_VALUE : redactSecretValues(value)];
+}
+
+function scrubQueryString(queryString: SentryQueryString): SentryQueryString {
+  if (typeof queryString === 'string') {
+    return redactSecretValues(queryString);
+  }
+  if (Array.isArray(queryString)) {
+    return queryString.map(([key, value]): [string, string] =>
+      scrubStructuredQueryEntry(key, value)
+    );
+  }
+  const scrubbed: Record<string, string> = {};
+  for (const [key, value] of Object.entries(queryString)) {
+    const [scrubbedKey, scrubbedValue] = scrubStructuredQueryEntry(key, value);
+    scrubbed[scrubbedKey] = scrubbedValue;
+  }
+  return scrubbed;
+}
+
 // The request policy keeps the URL path and the allowed header values. A path
 // can hold a capability token and a kept query value can hold a credential, so
 // those values get the free-text scrub too. The referer keeps its origin and
@@ -64,6 +91,9 @@ export function dropTraceTransactionName(dsc: { transaction?: string }): void {
 function scrubRequest(request: NonNullable<Event['request']>): void {
   if (typeof request.url === 'string') {
     request.url = redactSecretValues(request.url);
+  }
+  if (request.query_string !== undefined) {
+    request.query_string = scrubQueryString(request.query_string);
   }
   const headers = request.headers;
   if (!headers) {

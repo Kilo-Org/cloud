@@ -1,4 +1,5 @@
 import { createCallerFactory } from '@kilocode/web-shared/lib/trpc/init';
+import type { RequestSessionMintSession } from '@kilocode/web-shared/lib/uts-bff/browser-session-config';
 import { findUserById } from '@kilocode/web-shared/lib/user/find-user-by-id';
 import { rootRouter } from '@/routers/root-router';
 import { generateApiToken, TOKEN_EXPIRY } from '@/lib/auth/kilo-token-signing';
@@ -12,13 +13,14 @@ export async function createCallerForUser(
     deviceSessionId?: string;
     controlPlaneStartedAt?: number;
     headers?: Record<string, string>;
+    signal?: AbortSignal;
   }
 ) {
   const user = await findUserById(userId);
   if (!user) {
     throw new Error(`Test user not found: ${userId}`);
   }
-  return createCaller({
+  const context = {
     user,
     deviceSessionId: opts?.deviceSessionId,
     // Presence of this clock is what marks a caller as mobile in production;
@@ -28,7 +30,10 @@ export async function createCallerForUser(
       ...opts?.headers,
       Authorization: `Bearer ${await generateApiToken(user, undefined, { expiresIn: TOKEN_EXPIRY.thirtyDays })}`,
     }),
-  });
+  };
+  return opts?.signal === undefined
+    ? createCaller(context)
+    : createCaller(context, { signal: opts.signal });
 }
 
 /** Test-only caller that represents a browser session, not a bearer token. */
@@ -39,6 +44,7 @@ export async function createSessionCallerForUser(
     webSessionPepper?: string | null;
     browserSessionFamily?: 'uts';
     interactiveUtsBrowser?: true;
+    utsBrowserSession?: RequestSessionMintSession;
     headers?: Record<string, string>;
   }
 ) {
@@ -48,7 +54,8 @@ export async function createSessionCallerForUser(
   }
   return createCaller({
     user,
-    credential: 'session',
+    // A UTS browser session authenticates as `uts_session`, not `session`.
+    credential: opts?.browserSessionFamily === 'uts' ? 'uts_session' : 'session',
     authViaToken: false,
     webSessionId: opts?.webSessionId ?? 'test-web-session',
     webSessionPepper: opts?.webSessionPepper ?? user.web_session_pepper,
@@ -56,8 +63,51 @@ export async function createSessionCallerForUser(
       browserSessionFamily: 'uts' as const,
       scopedUtsBrowserSession: true as const,
     }),
+    ...(opts?.utsBrowserSession !== undefined && { utsBrowserSession: opts.utsBrowserSession }),
     ...(opts?.interactiveUtsBrowser === true && { interactiveUtsBrowser: true as const }),
     headersList: new Headers(opts?.headers),
+  });
+}
+
+/** Test-only caller for the mobile app's UTS access-token bearer. */
+export async function createUtsBearerCallerForUser(
+  userId: string,
+  opts?: {
+    headers?: Record<string, string>;
+    userBearerClientId?: string;
+    utsInteractiveSso?: { amr: readonly string[] | undefined; ssoOrganizationId?: string };
+    signedOrganizationId?: string;
+    utsSignedOrganizationId?: string;
+    utsPersonalScopeOnly?: true;
+  }
+) {
+  const user = await findUserById(userId);
+  if (!user) {
+    throw new Error(`Test user not found: ${userId}`);
+  }
+  return createCaller({
+    user,
+    credential: 'human_bearer',
+    authViaToken: true,
+    userBearerFamily: 'uts' as const,
+    ...(opts?.userBearerClientId !== undefined && {
+      userBearerClientId: opts.userBearerClientId,
+    }),
+    ...(opts?.utsInteractiveSso !== undefined && { utsInteractiveSso: opts.utsInteractiveSso }),
+    ...(opts?.signedOrganizationId !== undefined && {
+      signedOrganizationId: opts.signedOrganizationId,
+    }),
+    ...(opts?.utsSignedOrganizationId !== undefined && {
+      utsSignedOrganizationId: opts.utsSignedOrganizationId,
+    }),
+    ...(opts?.utsPersonalScopeOnly !== undefined && {
+      utsPersonalScopeOnly: opts.utsPersonalScopeOnly,
+    }),
+    headersList: new Headers(
+      opts?.headers ?? {
+        Authorization: `Bearer ${await generateApiToken(user, undefined, { expiresIn: TOKEN_EXPIRY.thirtyDays })}`,
+      }
+    ),
   });
 }
 

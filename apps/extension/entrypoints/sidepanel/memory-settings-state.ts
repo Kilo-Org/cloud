@@ -1,5 +1,10 @@
 import type { AgentMemory } from '@/src/shared/agent-memories';
-import { memoryMatchesSearchTokens, parseMemorySearchTokens } from '@/src/shared/agent-memories';
+import {
+  extractMemorySearchTokens,
+  memoryTokensMatchSearchTokens,
+  parseMemorySearchTokens,
+  sanitizeMemoryPageTitle,
+} from '@/src/shared/agent-memories';
 import { formatLocalListDate } from './format-local-date';
 import { buildMemoryPreviewLabel } from './pending-memory-save-card-state';
 
@@ -12,6 +17,7 @@ export type MemoriesSettingsView =
 
 export interface MemorySettingsListItem {
   id: string;
+  pageTitle: string;
   preview: string;
   domain: string | undefined;
   dateLabel: string;
@@ -47,7 +53,60 @@ export const toMemorySettingsListItem = (memory: AgentMemory): MemorySettingsLis
     deleteAriaLabel: `Delete memory "${preview}"`,
     domain: formatMemorySourceDomain(memory.pageUrl),
     id: memory.id,
+    pageTitle: sanitizeMemoryPageTitle(memory.pageTitle),
     preview,
+  };
+};
+
+export interface PreparedMemorySettingsEntry {
+  item: MemorySettingsListItem;
+  searchTokens: readonly string[];
+}
+
+export const prepareMemorySettingsEntries = (
+  memories: readonly AgentMemory[]
+): readonly PreparedMemorySettingsEntry[] =>
+  sortByCreatedAtDesc(memories).map(memory => ({
+    item: toMemorySettingsListItem(memory),
+    searchTokens: extractMemorySearchTokens(memory),
+  }));
+
+export const deriveMemoriesSettingsViewFromPrepared = ({
+  isLoaded,
+  loadError,
+  entries,
+  query,
+}: {
+  isLoaded: boolean;
+  loadError: boolean;
+  entries: readonly PreparedMemorySettingsEntry[];
+  query: string;
+}): MemoriesSettingsView => {
+  if (!isLoaded) {
+    return { kind: 'loading' };
+  }
+
+  if (loadError) {
+    return { kind: 'loadError' };
+  }
+
+  if (entries.length === 0) {
+    return { kind: 'empty' };
+  }
+
+  const tokens = parseMemorySearchTokens(query);
+  const matches =
+    tokens.length === 0
+      ? entries
+      : entries.filter(entry => memoryTokensMatchSearchTokens(tokens, entry.searchTokens));
+
+  if (matches.length === 0) {
+    return { kind: 'noMatches' };
+  }
+
+  return {
+    items: matches.map(entry => entry.item),
+    kind: 'list',
   };
 };
 
@@ -61,31 +120,10 @@ export const deriveMemoriesSettingsView = ({
   loadError: boolean;
   memories: readonly AgentMemory[];
   query: string;
-}): MemoriesSettingsView => {
-  if (!isLoaded) {
-    return { kind: 'loading' };
-  }
-
-  if (loadError) {
-    return { kind: 'loadError' };
-  }
-
-  if (memories.length === 0) {
-    return { kind: 'empty' };
-  }
-
-  const tokens = parseMemorySearchTokens(query);
-  const matches =
-    tokens.length === 0
-      ? memories
-      : memories.filter(memory => memoryMatchesSearchTokens(tokens, memory));
-
-  if (matches.length === 0) {
-    return { kind: 'noMatches' };
-  }
-
-  return {
-    items: sortByCreatedAtDesc(matches).map(entry => toMemorySettingsListItem(entry)),
-    kind: 'list',
-  };
-};
+}): MemoriesSettingsView =>
+  deriveMemoriesSettingsViewFromPrepared({
+    entries: prepareMemorySettingsEntries(memories),
+    isLoaded,
+    loadError,
+    query,
+  });

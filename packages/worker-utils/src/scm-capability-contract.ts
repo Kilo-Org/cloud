@@ -8,6 +8,8 @@ export const CURRENT_CAPABILITY_PREFIX = {
 
 /** Issued only when the caller supplies a GitHub task policy. */
 export const GITHUB_TASK_CAPABILITY_PREFIX = 'kgh3.';
+export const MAX_GITHUB_TASK_JSON_BYTES = 256 * 1024;
+export const MAX_GITHUB_LEGACY_GRAPHQL_BYTES = 6 * 1024 * 1024;
 
 export const LEGACY_CAPABILITY_PREFIX = {
   github: 'kgh1.',
@@ -17,7 +19,11 @@ export const LEGACY_CAPABILITY_PREFIX = {
 } as const;
 
 export const ACCEPTED_CAPABILITY_PREFIXES = {
-  github: [LEGACY_CAPABILITY_PREFIX.github, CURRENT_CAPABILITY_PREFIX.github],
+  github: [
+    LEGACY_CAPABILITY_PREFIX.github,
+    CURRENT_CAPABILITY_PREFIX.github,
+    GITHUB_TASK_CAPABILITY_PREFIX,
+  ],
   gitlab: [LEGACY_CAPABILITY_PREFIX.gitlab, CURRENT_CAPABILITY_PREFIX.gitlab],
   bitbucket: [CURRENT_CAPABILITY_PREFIX.bitbucket],
 } as const satisfies Record<CapabilityPurpose, readonly string[]>;
@@ -38,3 +44,13 @@ export const GITHUB_CAPABILITY_HOSTS = [
 
 export const BITBUCKET_GIT_ORIGIN = 'https://bitbucket.org';
 export const BITBUCKET_API_ORIGIN = 'https://api.bitbucket.org';
+
+/** Standard hosted SCM destinations recognized by the managed egress broker. */
+export const STANDARD_SCM_HOSTS: readonly string[] = Object.freeze(
+  [
+    ...GITHUB_CAPABILITY_HOSTS,
+    'gitlab.com',
+    new URL(BITBUCKET_GIT_ORIGIN).hostname,
+    new URL(BITBUCKET_API_ORIGIN).hostname,
+  ].sort()
+);

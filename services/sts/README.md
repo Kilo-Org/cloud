@@ -1,10 +1,13 @@
 # STS — the secrets broker and service-token service
 
 STS serves each workload one bundle of runtime secrets read from Infisical Cloud EU, it mints
-short-lived service tokens (Ed25519 JWTs, one audience and one scope each) for the audiences a
-workload's policy grants, it brokers database leases from Infisical's dynamic PostgreSQL engine
-for the lease grants a policy lists, and it mints Cloudflare deploy tokens of up to 1 hour for the GitHub
-deploy jobs a policy names. It records every delivery, mint, lease, deploy token and key change in
+short-lived service tokens (ML-DSA-87 JWTs, with legacy Ed25519 keys still supported, one audience
+and one scope each) for the audiences a
+workload's policy grants, it mints Cloudflare deploy tokens of up to 1 hour for the GitHub
+deploy jobs a policy names, it mints GitHub App installation tokens (GitHub's own one-hour
+life) for the repositories and permissions a policy grants, signing the App JWT itself so the App
+private key never reaches a job, and it brokers short-lived database logins for CI migration jobs
+whose policy holds a migration-lease grant. It records every delivery, mint and key change in
 audit logs that a queue relays to the audit pipeline. The audit queue consumer is not part of this
 Worker.
 
@@ -12,18 +15,25 @@ Worker.
 
 - A Worker in the account binds `SecretsBroker`
   (`services: [{ binding, service: "sts", entrypoint: "SecretsBroker", props: { caller: "<own worker name>" } }]`)
-  and STS authorizes on `props.caller` against `policy/*.yaml`. This is deploy-level trust: only a
-  deploy right in this Cloudflare account can set `props`. The Durable Object classes
-  (`BundleDO`, `RefresherDO`, `SignerDO`, `DenialDO`, `TokenSignerDO`) are internal: no other
-  Worker may bind them, and the repo check in `test/repo/` fails a config that does.
+  and STS verifies its caller proof before authorizing `props.caller` against `policy/*.yaml`.
+  The Durable Object classes
+  (`BundleDO`, `RefresherDO`, `SignerDO`, `DenialDO`, `TokenSignerDO`, `TokenKeySetDO`,
+  `DeployTokenDO`, `GithubAppTokenDO`, `DbMigrationLeaseDO`, `SecretCrudDO`) are internal: no
+  other Worker may bind them, and the repo check in `test/repo/` fails a config that does.
 - A caller outside the account posts a provider OIDC token to `POST /v1/bundle`. STS verifies the
   token against the provider's published keys, maps the claims to the one policy that declares them,
-  and answers with the bundle. A provider lookup classified as unavailable, or a failed bundle object
+  and answers with the bundle. Before any provider fetch, a token whose header is not RS256, whose
+  `typ` is present and not `JWT` (case-insensitive; e.g. `at+jwt`), or that carries `crit` is
+  refused `identity_rejected`. A provider lookup classified as unavailable, or a failed bundle object
   call, returns `503` with `Retry-After: 30` (`unavailable`, reason `internal`). Fly and GitHub keep
   their discovery and JWKS requests, with a 5 s fetch timeout per request and no retry. A body-stream
   `TypeError` after a 200 response still rejects verification. Vercel fetches its fixed JWKS endpoint
   directly (see [Vercel callers](#vercel-callers)). Each isolate caches completed key sets and, for
   Fly and GitHub, discovery results. Concurrent cold requests never share a pending provider fetch.
+  A failed bundle object call logs its workload, channel (`http` or `worker_rpc`), elapsed
+  milliseconds and one bounded error line. Every OIDC route (the deploy-token, GitHub App token and
+  DB migration lease routes) logs a refusal with no bearer token, and a provider lookup it cannot
+  complete, with stage, outcome and issuer, so a 401 or 503 there always leaves a trace.
 - STS waits at most 20 seconds for the bundle object (a fill attempt takes at most 16), then answers
   `unavailable` with `Retry-After: 30`: a caller cannot cancel an RPC, and a Durable Object waiting
   on one stays in memory until it completes. A fill still running at the deadline finishes inside
@@ -34,15 +44,20 @@ Worker.
   audience and lifetime verified) goes after the response to one `DenialDO` per environment, the
   `sts:<environment>:denials` stream. Identical denials (same channel, reason, actor and stable
   claims such as `repository_id`, `environment`, `ref`, `event_name`, or `org_id`, `app_id`) merge
-  per minute into one `ai.kilo.sts.bundle.denied` event with a `count`; at most 100 distinct
-  denials are kept per minute, the rest are counted in one overflow event per reason. Each Worker
+  per minute into one `ai.kilo.sts.bundle.denied` event with a `count`; at most 20 distinct named
+  denials are kept per actor per channel per minute and 100 distinct named denials per minute in
+  total, while the rest (and the high-cardinality reasons whose keys carry caller-chosen ids) count
+  as overflow. Overflow buckets are keyed per channel, kind, operation and reason: each holds
+  per-actor rows for up to 20 actors per minute, and additional actors fold into one actor-less
+  collapsed overflow row for the bucket. Each Worker
   isolate merges first: it sends the first occurrence of a denial in a minute and only counts the
   repeats, which ride on its next hop, so a replayed token costs no extra hop. The token
   itself is never recorded. A token that did not verify gets one structured log line and no audit
   row, since nothing in it can be trusted.
 - One Durable Object per environment and workload holds that workload's bundle, sealed with an
   AES-GCM key generated inside the object. A read whose ETag still matches returns `304` (with
-  `X-STS-Stale` and `X-STS-Fetched-At`) and writes no audit row, only a per-minute counter; every
+  `X-STS-Stale` and `X-STS-Fetched-At`) and writes no per-minute counter, only a 24h-throttled
+  `bundle.delivered` revalidation audit row; every
   other delivery appends one `ai.kilo.sts.bundle.delivered` row in the same call, and a failed
   append refuses the read. An event too large to travel in a queue message on its own is refused at
   append time, so the read fails closed and the relay never has to skip a row.
@@ -59,11 +74,16 @@ Worker.
   Infisical request has an 8-second timeout, so a fill fits the secrets client's 25-second
   first-load window.
 
-Routes: `POST /v1/bundle`, `POST /v1/token` (service tokens), `POST /v1/lease` and
-`POST /v1/lease/revoke` (database leases), `GET /.well-known/jwks.json` (the service-token key
-set), `GET /manager-auth/.well-known/jwks.json` (the manager login key set), `POST /manager-webhook`
-(Infisical `secrets.modified`). Production is `https://sts.kiloapps.io`, staging is
-`https://sts-staging.kiloapps.io`.
+Routes: `POST /v1/bundle`, `POST /v1/token` (batch service tokens), `POST /oauth/token` (RFC 8693
+token-exchange facade), `POST /v1/ci/cloudflare-deploy-token` and its `/revoke` (Cloudflare deploy
+tokens), `POST /v1/ci/github-app-token` (GitHub App installation tokens),
+`POST /v1/ci/db-migration-lease` and its `/revoke` (CI database migration leases),
+`GET /.well-known/jwks.json` (the service-token key set), `GET /.well-known/jwks-snapshot` (the
+signed key-set snapshot), `GET /.well-known/oauth-authorization-server` (RFC 8414 metadata),
+`GET /.well-known/oauth-protected-resource` (RFC 9728 metadata),
+`GET /manager-auth/.well-known/jwks.json` (the manager login key set), `POST /manager-webhook`
+(Infisical `secrets.modified`). Production is `https://sts.kilo-sts.dev`; a local run is
+`http://localhost:8825`.
 
 ## Service tokens
 
@@ -81,9 +101,11 @@ The body is read only after the token verified, through a 4 KB budget like `/v1/
 - **Availability.** An unavailable provider key lookup returns 503 with `Retry-After: 30`, before
   reading the mint body or calling the signer. The signer keeps its independent 5 s deadline and
   10 s retry hint. Provider lookup failures log only the stage (`discovery` or `jwks`), outcome,
-  elapsed milliseconds and retry hint. Failed or incomplete signer calls log the same fields with
-  stage `signer`, plus the workload whose policy allowed the mint. Neither log includes a token
-  or raw error.
+  elapsed milliseconds and retry hint. A failed signer call logs the same fields with stage
+  `signer`, the workload whose policy allowed the mint, and the shard addressed, under the event
+  `sts.token_signer.call_failed`; an incomplete answer keeps `outcome: incomplete`. A call that
+  takes at least 1 s logs `sts.token_signer.call_slow` with the workload, shard, elapsed
+  milliseconds and outcome. No log includes a token, a claim or a raw error.
 - **Per-token decision**, in this order: no policy for the caller in this environment
   (`unknown_workload`), a scope `STS_SCOPE_REGISTRY` does not list (`unknown_scope`), an audience
   the policy does not list (`audience_not_allowed`), a scope the policy does not list
@@ -97,7 +119,8 @@ The body is read only after the token verified, through a 4 KB budget like `/v1/
 - **Claims** (design 5.3, profile `ServiceTokenClaimsSchema`): `iss` = `STS_ISSUER`, `sub` =
   `service:<workload>`, `client_id` = `req` = the workload, `env`, one `aud`, one `scope`, a random
   `jti`, `iat`, and `exp = min(iat + 300, attestation exp)`. A Worker binding has no attestation,
-  so its tokens live 300 s. Header: `alg: EdDSA`, `typ: at+jwt`, `kid`.
+  so its tokens live 300 s. Header: `alg` is the signing key's algorithm (`ML-DSA-87` for
+  ML-DSA-87 keys or `EdDSA` for legacy Ed25519 keys), `typ: at+jwt`, `kid`.
 - **One signer hop.** A whole call makes at most one `TokenSignerDO` call, only when at least one
   token passed the policy. The signer signs every allowed token and appends one
   `ai.kilo.sts.token.issued` row listing each `jti`, audience and scope (parallel lists) in the same
@@ -135,17 +158,17 @@ defined once in `@kilocode/sts-contracts`: `isStsDeniedProbe(attributes)` for co
 answers 400 for a field it has never seen; on 2026-11-26 neither audit dataset had
 `data.attributes.scope`); `tostring` keeps a whole-call refusal, which names no scope.
 
-No monitor reads `token.denied` rows today. Create this one per environment (Axiom, threshold
+No monitor reads `token.denied` rows today. Create this one in production (Axiom, threshold
 monitor):
 
-| Setting | Production | Staging |
-|---|---|---|
-| Name | `sts: token denied` | `sts-staging: token denied` |
-| Dataset | `kilo-audit` | `kilo-audit-staging` |
-| Query | the query below | the query below, dataset `kilo-audit-staging` |
-| Condition | `denials` above 0 | `denials` above 0 |
-| Frequency and range | every 5 minutes, over the last 15 minutes | same |
-| Notifier | Slack `notify-kilo-alerts` (no paging) | same |
+| Setting | Production |
+|---|---|
+| Name | `sts: token denied` |
+| Dataset | `kilo-audit` |
+| Query | the query below |
+| Condition | `denials` above 0 |
+| Frequency and range | every 5 minutes, over the last 15 minutes |
+| Notifier | Slack `notify-kilo-alerts` (no paging) |
 
 ```kusto
 ['kilo-audit']
@@ -164,16 +187,19 @@ datasets today (0 rows).
 
 ### Token-signing keys and rotation
 
-Four `TokenSignerDO` shards per environment (`eu` jurisdiction in production and staging) each hold
+Four `TokenSignerDO` shards per environment (`eu` jurisdiction in production) each hold
 a key ring and the `sts:<environment>:tokens:<shard>` audit stream. STS picks a shard at random for
 each mint call, so any shard signs for any workload and one workload's calls spread over all four.
 One object has a soft limit of 1,000 requests a second; at 200,000 caller instances plus about
 2,200 Vercel instances, each minting once per 4 minutes, STS makes about 843 mint calls a second.
 The largest single workload may be the whole fleet: because the shard is chosen per call, not per
 workload, each shard still gets about 211 calls a second, about a fifth of the limit. The key set
-lists the keys of all four. Keys are Ed25519, generated inside the
-object with WebCrypto; the PKCS#8 bytes stay in its KV storage (`token-key-ring`) and signing uses a
-non-extractable import. The `kid` is the RFC 7638 thumbprint of the public key. The ring follows
+lists the keys of all four. New keys are generated as ML-DSA-87 (`AKP`, RFC 9964) inside the object
+with WebCrypto; their `pub`/`priv` JWK fields stay in its KV storage (`token-key-ring`) and signing
+uses a non-extractable import. Existing Ed25519 keys continue signing and remain published until
+the next scheduled rotation promotes a pre-published ML-DSA-87 `next` key and the retired key
+drains; legacy Ed25519 private keys stay in the same storage as PKCS#8 bytes. The `kid` is the
+RFC 7638 thumbprint of the public key. The ring follows
 design 5.7, driven by the object's alarm (no cron), with the same changes applied at the start of a
 call should the alarm be late:
 
@@ -187,16 +213,19 @@ call should the alarm be late:
 
 Each change appends one `ai.kilo.sts.token_key.rotated` event (`change`: `created`, `published`,
 `activated`, `removed`). `GET /.well-known/jwks.json` serves the next, current and retired keys
-with `Cache-Control: no-store`: removing a kid from this set is the only recall of an STS token
+of both key types (`OKP` Ed25519 and `AKP` ML-DSA-87) with `Cache-Control: no-store`: removing a
+kid from this set is the only recall of an STS token
 (design 6.1), so no HTTP cache may hold it or serve it stale while STS answers 503; a verifier
 keeps its own copy for 5 minutes and never serves it longer.
 
 The set is one document per `TOKEN_SIGNING_KIDS_REVOKED` list, held by the environment's
-`TokenKeySetDO` (`eu` jurisdiction in production and staging), so a cold isolate reads it with one
+`TokenKeySetDO` (`eu` jurisdiction in production), so a cold isolate reads it with one
 object call instead of one per shard. The object builds a document by reading the four shards in
-parallel (each bounded at 5 s and retried like the manager key set; each shard first applies its
-due ring changes), copies only the six public JWK fields of each key, stores it under a key derived
-from its list (`token-key-set:<SHA-256 of the list>`), and answers from it while all of these hold:
+parallel (each bounded at 5 s; the runtime retries a call that never reached the object, and only
+the manager key set's `SignerDO.getJwks` is marked `retryable()`, so no shard read is run twice;
+each shard first applies its due ring changes), copies only the six public JWK fields of each key,
+stores it under a key derived from its list (`token-key-set:<SHA-256 of the list>`), and answers
+from it while all of these hold:
 
 - it was built under the list the reading isolate passes; the documents of the two most recently
   stored lists are kept (older ones are deleted), so the first read under a new list builds its
@@ -295,7 +324,7 @@ key out of service:
    the kid, its state, the cause (`listed`, or `same_ring` for the next key dropped with its
    current key) and the replacement kid.
 4. Remove the policy grant too if the workload itself is the problem (design 6.1).
-5. Verify: `curl -s https://sts.kiloapps.io/.well-known/jwks.json` no longer lists the kid or its
+5. Verify: `curl -s https://sts.kilo-sts.dev/.well-known/jwks.json` no longer lists the kid or its
    shard's old next kid, and a new token's header names another kid.
 
 Worst case for the removed key: a verifier keeps a removed kid until its own key-set copy expires
@@ -321,9 +350,10 @@ An unchanged folder still uses the current refresh's `/shared` copy to resolve i
 rotating the canonical row changes the dependent bundles without editing the reference rows.
 
 - **Resolution.** A workload's policy names secrets. Each name resolves from the workload's own
-  folder first, then `/shared`; secrets in deeper folders are never served. The own folder is
-  `/workloads/<workload>`, or `/ci/<workload>` for a GitHub policy. A name found in neither is listed
-  in the bundle's `missing`.
+  folder first, then the policy's declared shared group folder, then `/shared`; secrets in
+  deeper folders are never served. The own folder is `/workloads/<workload>`, or
+  `/ci/<workload>` for a GitHub policy. A name found in none of the eligible tiers is listed in
+  the bundle's `missing`.
 - **`/ci`.** The refresher reads `/ci` as a third folder, in the same read and with the same rules,
   only in an environment where at least one GitHub policy applies; elsewhere it makes no `/ci` call.
   A `/ci` read that fails holds back nothing else: `/workloads` and `/shared` are stored and every
@@ -368,23 +398,24 @@ rotating the canonical row changes the dependent bundles without editing the ref
   copies, marked stale, and an empty object is filled stale from the refresher's last copy.
 - **Token.** The Infisical access token is cached until 60 seconds before it expires; concurrent
   logins merge into one.
-- **Starting the loop.** A cron trigger (`*/5 * * * *` in production and staging, none locally)
+- **Starting the loop.** A cron trigger (`*/5 * * * *` in production, none locally)
   calls the refresher's `ensureStarted`, so the first refresh and the deploy's policy-change event
-  happen within 5 minutes of a deploy, before any read. Each bundle object also asks the refresher,
-  in the background and at most once a minute, to confirm its alarm; the read never waits on it.
+  happen within 5 minutes of a deploy, before any read. Each bundle object also asks the refresher
+  in the background to confirm its alarm when no push or touch has arrived within one refresh
+  interval plus a minute (5 minutes); the read never waits on it.
 
 ### Bundle and refresher audit events
 
 | Event | Attributes |
 |---|---|
-| `ai.kilo.sts.bundle.delivered` | `secrets` stays `NAME:version`; the new `sources` array uses the same order (`own`, `shared`, `ref:/shared/<NAME>`, or `unknown` for a previously sealed bundle without provenance). A reference reports the target's version. |
+| `ai.kilo.sts.bundle.delivered` | `secrets` stays `NAME:version`; the new `sources` array uses the same order (`own`, `group`, `shared`, `ref:/shared/<NAME>`, or `unknown` for a previously sealed bundle without provenance). A reference reports the target's version. A `group` source names the declared shared group folder delivery; like `shared`, it is not evidence that the workload read its own folder's copy. |
 | `ai.kilo.sts.manager.reference_refused` | `environment`, `path`, `secret`, manager row `version`, and `keptLastGood`. Does not record the refused value. |
 | `ai.kilo.sts.manager.duplicate_values` | `environment`, group `count`, `duplicateGroups` (`group-number:/path/NAME` per member), `resolvedReferences` (`/path/NAME -> /shared/TARGET` per reference), and `duplicateGroupsTruncated`/`resolvedReferencesTruncated` for the audit attribute limits. No values, hashes, or value lengths. |
-| `ai.kilo.sts.policy.changed` | `addedAliases` and `removedAliases` list approved names as `environment:workload:LOCAL->SHARED` (Vercel staging includes the deployment target before `LOCAL`). A retarget appears in both lists. `aliasesTruncated` flags audit size limits. If the old approvals are unavailable, `aliasBaselineUnknown` is true and the event lists the current approvals as additions without inferring removals. |
+| `ai.kilo.sts.policy.changed` | `addedAliases` and `removedAliases` list approved names as `environment:workload:LOCAL->SHARED`. A retarget appears in both lists. `aliasesTruncated` flags audit size limits. If the old approvals are unavailable, `aliasBaselineUnknown` is true and the event lists the current approvals as additions without inferring removals. |
 
 `addedAudiences` and `addedScopes` compare stored policy snapshots, not the policies that can mint
 in the deployment's environment. A production-only workload's top-level grants can appear in a
-staging event even though staging still refuses that workload. Verify environment admission
+development event even though development still refuses that workload. Verify environment admission
 separately before treating an audit addition as usable access.
 
 Existing callers see the same secret data until a reference is written, except that literal `${`
@@ -402,16 +433,198 @@ Before downgrading to an STS version without reference support:
 
 ### Internal Durable Objects
 
-`BundleDO`, `RefresherDO`, `SignerDO`, `DenialDO`, `TokenSignerDO`, `TokenKeySetDO`, `LeaseDO` and
-`DeployTokenDO` are internal. Their methods skip the policy check and the audit row that `SecretsBroker` performs
-(the token signer signs what STS's policy check allowed, the lease and deploy-token objects lease
-and mint what it allowed), so no other Worker may reach them: a
+`BundleDO`, `RefresherDO`, `SignerDO`, `DenialDO`, `TokenSignerDO`, `TokenKeySetDO`,
+`DeployTokenDO`, `GithubAppTokenDO`, `DbMigrationLeaseDO` and `SecretCrudDO` are internal. Their
+methods skip the policy check and the audit row that `SecretsBroker` performs (the token signer
+signs what STS's policy check allowed, the deploy-token, installation-token, migration-lease and
+secret-CRUD objects mint and write what it allowed), so no other Worker may reach them: a
 `durable_objects.bindings[].script_name`, workflow `script_name`, migration `from_script` or export
-`transfer_from` naming `sts`, `sts-staging` or `sts-local`, an `unsafe` binding, or an STS service
+`transfer_from` naming `sts` or `sts-local`, an `unsafe` binding, or an STS service
 binding at any entrypoint other than `SecretsBroker` fails `test/repo/worker-configs.test.ts`. A
-config outside `services/sts/` that binds a class named `BundleDO`, `RefresherDO`, `DenialDO`,
-`TokenSignerDO`, `TokenKeySetDO`, `LeaseDO` or `DeployTokenDO` fails too (`SignerDO` is also the
-audit relay's own class name).
+config outside `services/sts/` that binds one of those class names fails too (`SignerDO` is also
+the audit relay's own class name).
+
+The binding ban is a repository check, so it cannot stop a compromised same-account Worker that
+binds these objects directly at deploy time. Every public Durable Object RPC method therefore
+verifies a capability token (`src/dos/capability-auth.ts`): a `v2.`-prefixed base64url HMAC-SHA-384, keyed by this
+Worker's own `STS_DO_CAPABILITY_KEY` secret, over the object class, the method, the object name
+and a 30-second bucket. STS's own call sites mint one token per call. The key is a plain Worker
+secret, never an Infisical bundle value, so no workload can read it. Configure it before serving
+traffic in a new deployment. With a key configured, absent and invalid tokens are refused before
+any state mutation, fetch or signing. A malformed key refuses every call. Missing keys also refuse
+every call except on the local development and test issuers.
+
+A secret write is not atomic across isolates. Each write ships a new Worker version, and for
+several minutes callers and Durable Object instances can run different versions. A caller can then
+present a token (or no token) that an object on the other version refuses. Every key change
+therefore follows the steps below. Each "wait" means: wait until `cloudflare-logpush` shows only
+the new `ScriptVersion.ID` for `ScriptName == 'sts'` and no `sts.do_rpc.capability_refused`.
+
+- Rotate: set `STS_DO_CAPABILITY_KEY_PREVIOUS` to the new key (objects verify it, callers still
+  mint under the old key), wait, swap the two values (new key current, old key previous) in one
+  `wrangler secret bulk` write, wait, then remove the previous key. Two separate writes for the
+  swap ship a version that holds only one of the keys, and that version refuses tokens from the
+  other side.
+
+Any tool that writes the secret (an Infisical Secret Sync, the dashboard) makes a key change.
+Worker secrets cannot be read back, so if such a tool writes a value it generated, follow the rotate
+steps. Do the swap only with a tool that writes both secrets in one version.
+
+### Broker caller proofs
+
+STS unconditionally requires a per-workload caller proof for every `SecretsBroker`
+RPC (`getBundle`, `mintTokens`, `secretCrudChallenge`). The trailing RPC argument carries a
+base64url HMAC-SHA256 over the method, STS environment, caller name and a 30-second bucket.
+Cloudflare Workers Secret Syncs (`cloudflare-workers`) sync both Worker secrets from Infisical
+`/sts-broker-callers`: `STS_BROKER_CALLER_HMAC_KEY` for each caller and
+`STS_BROKER_CALLER_HMAC_KEYS` for STS. The STS secret is a JSON map
+`{"<workload>": "<key>" | ["<current>", "<previous>"]}`. STS never delivers these keys in a bundle
+or logs them or the proofs. `sts.broker.caller_verified` carries the event, caller, method,
+environment and `keySlot` (`current` or `previous`); `sts.broker.caller_refused` adds only a fixed
+`reason` (`caller_unconfigured`, `missing_proof` or `invalid_proof`); `sts.broker.caller_key_invalid`
+carries the event and, for a malformed workload, caller, method and environment.
+
+STS refuses a missing or invalid proof, a caller without a usable key, or a missing or malformed
+key map before any bundle, signer or ledger hop. A malformed map refuses all callers; a malformed
+key entry refuses only that workload. Every environment, local development and tests included,
+requires the key map and a valid proof. The local development stack generates a synthetic key per
+local caller and writes both secrets for `sts-local` and each local Worker.
+
+`sts.broker.caller_refused` has three causes by design: a caller whose key is not in the map
+(`reason: caller_unconfigured`), a missing proof (`reason: missing_proof`), and a present proof
+that does not match a configured key (`reason: invalid_proof`). None is ever suppressed or
+accepted during a key mismatch.
+
+**Checking a key change.** A secret write ships one new Worker version, but running STS and
+caller isolates, including Durable Object instances, can keep serving older versions for minutes.
+A mixed-version pair can refuse live calls:
+
+- an old STS version whose map entry does not hold the caller's new key refuses the new-key proof
+  (`reason: invalid_proof`);
+- a new STS map entry that does not hold a key a live caller presents, or a one-sided caller key
+  write the map does not carry, refuses that proof (`reason: invalid_proof`);
+- removing a workload's map entry refuses its calls (`reason: caller_unconfigured`); a missing
+  caller key or proof refuses with `reason: missing_proof`; a proof the map cannot verify refuses
+  with `reason: invalid_proof`.
+
+Separate the unbounded failure check from the bounded phase drain checks:
+
+- **Rollout failure check**: over the whole rollout window, from the first write of the change
+  to now, require `refused == 0` and `key_invalid == 0`. Expected old-key
+  (`previous_get_bundle`) rows while old versions drain do not belong in this check's pass
+  condition, but they must not hide a refusal or malformed configuration. A refusal or malformed
+  configuration anywhere in this window fails the change.
+- **Bounded phase drain window**: after each specific write, wait for the old versions to drain,
+  then evaluate a bounded recent window ending now (at least 10 minutes, starting no earlier than
+  that write, and not longer than 30 minutes; extend the wait rather than the window if traffic
+  is quiet). Within this window require only the script version created by that write (no older
+  STS or caller `ScriptVersion.ID`), the key-slot values expected for that phase below, and
+  `refused == 0`, `key_invalid == 0`. If the window has no real traffic or the caller emits no
+  logpush rows, the drain gate does not pass and you must keep both keys in the map.
+
+Run the count query with API time bounds for the window being checked: rollout window for the
+failure check, bounded phase window for the drain gate. It counts `getBundle` traffic
+specifically: a mint does not prove secret reads survive. Top-level configuration failure logs
+`sts.broker.caller_key_invalid` without a caller field, so count it independently of the
+workload filter:
+
+```apl
+['cloudflare-logpush']
+| where ScriptName == 'sts' and EventType == 'worker_rpc'
+| mv-expand Logs
+| extend r = parse_json(tostring(Logs.Message[1]))
+| where tostring(r.event) startswith 'sts.broker.'
+| summarize
+    verified_get_bundle=countif(tostring(r.caller) == '<workload>' and tostring(r.method) == 'getBundle' and tostring(r.event) == 'sts.broker.caller_verified'),
+    current_get_bundle=countif(tostring(r.caller) == '<workload>' and tostring(r.method) == 'getBundle' and tostring(r.event) == 'sts.broker.caller_verified' and tostring(r.keySlot) == 'current'),
+    previous_get_bundle=countif(tostring(r.caller) == '<workload>' and tostring(r.method) == 'getBundle' and tostring(r.event) == 'sts.broker.caller_verified' and tostring(r.keySlot) == 'previous'),
+    refused=countif(tostring(r.caller) == '<workload>' and tostring(r.event) == 'sts.broker.caller_refused'),
+    key_invalid=countif(tostring(r.event) == 'sts.broker.caller_key_invalid')
+```
+
+Confirm the STS and caller script versions in the same bounded phase window:
+
+```apl
+['cloudflare-logpush']
+| where ScriptName == 'sts' or ScriptName == '<workload>'
+| summarize rows=count(), last=max(_time) by ScriptName, version=tostring(['ScriptVersion.ID'])
+```
+
+An older STS or caller version still receiving traffic in that window means the phase has not
+drained; wait and repeat. A `getBundle` on a representative existing session/Durable Object
+(resume or act on a session that existed before the change, not only a fresh canary) must verify
+with the expected slot before dropping the previous key.
+
+**Changing or rotating an existing key.** A bulk map rewrite that puts entries on keys callers do
+not present, or a caller-side write the map does not carry yet, makes those old- or new-key
+proofs invalid at once and refuses live calls. Never write a map that drops entries still in use;
+stage both keys and wait for each phase:
+
+1. Set the workload's `STS_BROKER_CALLER_HMAC_KEYS` entry to `["<new>", "<old>"]` in one write
+   (current first, previous second). Never replace an existing single-key entry with a single new
+   key, and never write a per-workload key map that drops entries still in use. Start the rollout
+   failure check at this write.
+   Before switching the caller key, wait for the STS phase to drain: the bounded phase window
+   after this write must show only the STS `ScriptVersion.ID` created by it, zero `refused`,
+   zero `key_invalid`, and old-key callers verifying in the `previous` slot
+   (`previous_get_bundle > 0`, `current_get_bundle == 0` during the drain window).
+   An old STS version still serving holds only the old key and refuses the new-key proof.
+2. Only after that STS phase drain passes, replace the same workload's
+   `STS_BROKER_CALLER_HMAC_KEY` with `<new>`. Tools that write only one side of this pair create
+   the mismatch themselves; no write may happen without the other.
+   Then run the caller phase drain window after this write: only the STS version from step 1 and
+   the caller `ScriptVersion.ID` created by this write, `current_get_bundle > 0`,
+   `previous_get_bundle == 0`, `refused == 0`, `key_invalid == 0`, and a current-key `getBundle`
+   through representative existing sessions. Only then drop `<old>`.
+3. Drop `<old>` from the map entry (`[<new>]`). Keep the rollout failure check `refused == 0`,
+   `key_invalid == 0`. Run the post-drop phase drain window after this write: only the STS
+   version created by the drop, only the caller version from step 2, `current_get_bundle > 0`,
+   `previous_get_bundle == 0`, `refused == 0`, `key_invalid == 0`. If any refusal or malformed
+   configuration appears, roll back with both keys accepted as below rather than reverting the
+   caller against a map that lacks its live key.
+
+**First-time provisioning.** STS requires a proof in every environment, and a new workload has no
+previous key or existing-session traffic, so the rotation phase checks above do not apply
+(`previous_get_bundle` and existing-session `getBundle` checks cannot pass). Use this gate:
+
+1. Sync the STS map entry `["<new>"]` (keeping other workload entries) and the caller's
+   `STS_BROKER_CALLER_HMAC_KEY = <new>`.
+2. Wait until the STS `ScriptVersion.ID` created by the map write and the caller
+   `ScriptVersion.ID` created by the caller write are the only versions serving for their
+   Workers.
+3. Send controlled `getBundle` calls (a canary or test session of that workload, with no live
+   user traffic): require `sts.broker.caller_verified` with `keySlot: current`, `refused == 0`,
+   `key_invalid == 0`, and the same call returning `status: ok` with every required secret of
+   that workload present (including `NEXTAUTH_SECRET` for cloud-agent-next). Record only the
+   outcome (status and which required names were present), never secret values. Only then
+   enable live traffic, and keep the rollout failure check (`refused == 0`, `key_invalid == 0`)
+   for a bounded window after enabling live traffic.
+
+A `denied` or `unavailable` bundle, a missing required secret, or a refused or one-sided sync
+(`caller_unconfigured` when the map lacks the caller's entry, `missing_proof` when the caller
+has no key yet, `invalid_proof` when its proof does not match the map) keeps live traffic
+disabled; finish the missing side and repeat the gate, or apply the rollback rules below.
+
+**Rollback when refusals or malformed configuration appear.** Recovery is judged only in a
+bounded window after the target STS version is the only version serving; the map must accept
+every key a live caller version can present. Recover in this order:
+
+1. Make the map accept every key a live caller version can present and well-formed: rotation uses
+   `["<new>", "<old>"]`; repair a malformed map preserving the other workload entries (a
+   first-time provisioning entry uses `["<new>"]`).
+2. The target STS version is the `ScriptVersion.ID` created by the last write in step 1. If no
+   write was needed, it is the STS `ScriptVersion.ID` that serves the valid map now. Wait until it
+   is the only STS version serving.
+3. Refusals before that point stay visible as incident evidence and do not fail the rollback.
+   Recovery passes on a bounded window (10-30 minutes) that starts after the target version is the
+   only STS version serving: `refused == 0`, `key_invalid == 0`, and getBundle traffic present.
+4. Only then revert the caller if needed: a rotation sets `STS_BROKER_CALLER_HMAC_KEY` back to
+   `<old>` while the map still holds both keys. Remove a key from the map only after callers that
+   present it drained.
+
+A malformed top-level map refuses every broker call (`sts.broker.caller_key_invalid`);
+one workload's malformed entry refuses only that workload, so a typo on a canary cannot knock out
+unrelated workloads.
 
 ## Configuration
 
@@ -420,35 +633,45 @@ at the start of each entry.
 
 | Var | Meaning |
 |---|---|
-| `STS_ENVIRONMENT` | `staging` or `production`. Also the Durable Object name prefix. |
-| `STS_ISSUER` | Public base URL, `https://sts.kiloapps.io` in production. |
+| `STS_ENVIRONMENT` | `production`, or `development` in the local block. Also the Durable Object name prefix. |
+| `STS_ISSUER` | Public base URL, `https://sts.kilo-sts.dev` in production. |
 | `MANAGER_BASE_URL` | Infisical Cloud base URL, `https://eu.infisical.com`. |
 | `MANAGER_PROJECT_ID` | The Infisical project `kilo`. |
-| `MANAGER_PROJECT_SLUG` | The same project's slug, which the lease API takes instead of its id. Empty: this environment has no lease, and every lease request answers `unavailable` ([Database leases](#database-leases)). |
-| `MANAGER_ENVIRONMENT_SLUG` | `staging` or `production`. |
+| `MANAGER_ENVIRONMENT_SLUG` | `production` (`local` in the local block). |
 | `MANAGER_IDENTITY_ID` | The Infisical machine identity STS logs in as, one per environment. |
-| `DO_JURISDICTION` | `eu` in production and staging, `none` locally. |
+| `MINTING_MANAGER_IDENTITY_ID` | The Infisical machine identity the deploy-token and GitHub App token objects read `/ci/minting` as (`sts-minting-production`) ([Cloudflare deploy tokens](#cloudflare-deploy-tokens)). |
+| `CRUD_MANAGER_IDENTITY_ID` | The Infisical machine identity self-serve secret CRUD logs in as. Empty: every secret-crud route answers `503 not_configured`. Its role must deny `/ci/minting`. |
+| `DEV_CRUD_MANAGER_IDENTITY_ID` | Dedicated `dev`-only Infisical machine identity for `/admin/secrets` DEV routes (`sts-dev-crud-production`, subject `sts:<environment>:dev-crud`). Empty: every `dev` secret-crud route answers `503 not_configured` while production routes stay live. Its role grants `environment == "dev"` only and denies `/ci/minting`. |
+| `SECRET_CRUD_SUPER_ADMINS` | Comma list of UTS subjects that may approve a production secret change. Empty: nobody can approve (fail closed). |
+| `SECRET_CRUD_STAFF` | Comma list of UTS subjects that may use production secret CRUD or mutate `dev` secrets, in addition to the super admins. Dev reads (`dev_read`, served exclusively by the `dev`-only identity) admit any BFF-minted `sts:secret-crud` session (restricted to Kilo admins by the web BFF). Empty (with the super admins empty): nobody may mutate or read production metadata. |
+| `AXIOM_QUERY_TOKEN` | Axiom query token for the secret-delete gate's 30-day zero-read proof. Empty fails deletes closed. |
+| `AXIOM_EDGE_URL` | Axiom regional edge query endpoint, `https://us-east-1.aws.edge.axiom.co/v1/query/_apl`. |
+| `AXIOM_AUDIT_DATASET` | Explicit delete-gate Axiom dataset override. Empty derives it from the deployment, so a local run never queries the hosted dataset. |
+| `AXIOM_RELAY_SCRIPT` | Explicit delete-gate audit-relay script override, derived as above when empty. |
+| `DO_JURISDICTION` | `eu` in production, `none` locally. |
 | `TOKEN_SIGNING_KIDS_REVOKED` | Comma list of service-token signing kids taken out of service; empty by default (runbook above). |
-| `MIGRATION_PROXY_AUDIENCE` | The audience a GitHub job's token for the migration proxy carries, `https://migration-proxy.kiloapps.io` (staging `https://migration-proxy-staging.kiloapps.io`); only `attestGithubRun` verifies with it ([Migration run attestation](#migration-run-attestation)). Empty: this environment attests no run. Must differ from `STS_ISSUER`. |
-| `LEASE_REPLICA_SWEEP_BINDINGS` | Comma list of the Hyperdrive bindings (`LEASE_SWEEP_<NAME>`) of the read replicas the lease object sweeps once a minute ([Replica sessions](#database-leases)); empty sweeps none. Each name must be a `hyperdrive` binding of the same block (repo check); the binding holds the sweeper login, at Cloudflare, not here. |
 | `CF_DEPLOY_ACCOUNT_ID` | The Cloudflare account STS mints CI deploy tokens in (32 hexadecimal characters). Empty: this environment mints none, and every deploy-token request answers `unavailable` ([Cloudflare deploy tokens](#cloudflare-deploy-tokens)). Not a credential. |
+| `DB_MIGRATION_LEASE_TARGETS` | JSON map of the migration-lease targets this environment may issue for (`app`, `uts`, `app-readonly`, `app-dml`), each `hyperdrive` (binding, client host, port, database) or `direct` (host, port, user, password secret), and an SSL mode. Empty: no target is enabled ([Database migration leases](#database-migration-leases)). |
+| `GITHUB_APP_RELAY_URL` | Base URL of `services/github-app-relay` for Kilo Maintainer GitHub App calls, `https://github-app-relay.kiloapps.io/sts-github-app` in production ([GitHub App installation tokens](#github-app-installation-tokens)). Empty in local dev and tests (`https://api.github.com` directly). |
+| `JWKS_SNAPSHOT_KEY_VERSION` | The `kid` that signs `/.well-known/jwks-snapshot`. Empty or absent: this environment serves no signed snapshot. |
+| `JWKS_SNAPSHOT_PUBLIC_KEY` | The pinned Ed25519 public key the key-set object checks its bootstrap private key against. A fresh or rebuilt object cannot sign without it, so set it beside `JWKS_SNAPSHOT_KEY_VERSION`. |
 
 Wrangler inherits no vars into an env block, so every block sets each var, and
 `test/repo/worker-configs.test.ts` checks that each STS block passes the same schema `readConfig`
 uses and that its `STS_ISSUER` equals `STS_ISSUERS` in `@kilocode/sts-contracts`.
 
-Bindings: `AUDIT_QUEUE` (queue producer), the Hyperdrive bindings `LEASE_REPLICA_SWEEP_BINDINGS` names, `STS_BUNDLE_DO`, `STS_REFRESHER_DO`, `STS_SIGNER_DO`,
-`STS_DENIAL_DO`, `STS_TOKEN_SIGNER_DO` (migration `v3`), `STS_LEASE_DO` (migration `v4`),
-`STS_DEPLOY_TOKEN_DO` (migration `v5`), `STS_TOKEN_KEY_SET_DO` (migration `v6`). Trigger: cron
-`*/5 * * * *` in production and staging, `[]` in the local block.
+Bindings: `AUDIT_QUEUE` (queue producer), the Hyperdrive bindings `DB_MIGRATION_LEASE_TARGETS`
+names, `STS_BUNDLE_DO`, `STS_REFRESHER_DO`, `STS_SIGNER_DO`, `STS_DENIAL_DO`,
+`STS_TOKEN_SIGNER_DO` (migration `v3`), `STS_DEPLOY_TOKEN_DO` (migration `v5`),
+`STS_TOKEN_KEY_SET_DO` (migration `v6`), `STS_GITHUB_APP_TOKEN_DO` (migration `v7`),
+`STS_DB_MIGRATION_LEASE_DO` (migration `v8`) and `STS_SECRET_CRUD_DO` (migration `v10`).
+Trigger: cron `*/5 * * * *` in production, `[]` in the local block.
 
 **Rolling back the key-set object.** Once migration `v6` has run, a plain revert of the change
 that added `TokenKeySetDO` fails to deploy: the class is gone but its migration is applied. Roll
-back by keeping the class exported (and bound) but unused, which is preferred: it needs no
-migration and the change can be re-applied without one. If the class must go, add a `v7`
-migration with `deleted_classes: ["TokenKeySetDO"]`, which deletes only the stored public key-set
-documents, and remove the `STS_TOKEN_KEY_SET_DO` binding from all three environment blocks of
-`wrangler.jsonc` (top level, `staging`, `local`) in the same change.
+back by keeping the class exported and bound. If the object has imported the snapshot signer,
+do not delete or reset its storage unless recovery of the matching pinned private key is
+verified: deleting the object removes the signing key as well as the public key-set documents.
 
 A shard's change note to the key-set object runs under `ctx.waitUntil`, which does not keep a
 Durable Object alive: a note lost to an eviction leaves the documents to expire on their own, so
@@ -467,11 +690,11 @@ Example:
 
 ```yaml
 workload: o11y
-environments: [staging, production]
+environments: [production]
 identity:
   kind: worker-binding
 secrets:
-  - O11Y_CF_AE_API_TOKEN
+  - O11Y_SLACK_WEBHOOK_PAGE
 ```
 
 Identity kinds:
@@ -481,63 +704,56 @@ Identity kinds:
   as the names, so a recreated app with the same name is refused
   (https://fly.io/docs/security/openid-connect/).
 - `github-oidc`: `repository`, `repositoryId`, `repositoryOwnerId`, `environment`, `refs`,
-  `jobWorkflowRefs`, `events`, optional `jobWorkflowEvents`. Several policies may share a
-  repository. See [GitHub Actions callers](#github-actions-callers).
+  `jobWorkflowRefs`, `events`, optional `jobWorkflowEvents` and optional `callerWorkflowRefs`
+  (the top-level workflows whose runs may call a listed reusable workflow). Several policies may
+  share a repository. See [GitHub Actions callers](#github-actions-callers).
 
 - `vercel-oidc`: `teamSlug`, `teamId`, `projectId`, `projectName`, and `environments`
-  (`production`, `preview`, or `{ customEnvironmentId: env_... }`). See
-  [Vercel callers](#vercel-callers).
+  (exactly `[production]`). See [Vercel callers](#vercel-callers).
+- `gcp-oidc`: `serviceAccountEmail` and `subject`, the quoted decimal IAM `uniqueId`. The Google
+  service-account token's verified email must match the lowercase email pin, and both `sub` and
+  `azp` must match the subject pin. The token must name this STS issuer as its sole audience.
 
-Token grants: `audiences` lists the services a workload may mint for and `scopes` the scopes it may
-hold; both default to empty, so a policy without them mints nothing. Every scope must be in
+Token grants: `scopes` lists the scopes a workload may hold; each scope's prefix is the audience
+it may mint for, so a policy without `scopes` mints nothing. Every scope must be in
 `STS_SCOPE_REGISTRY` (`@kilocode/sts-contracts`: the canary scopes `web:sts.canary` and
 `usage-ingest:sts.canary`, the reserved `canary:denied-probe`, `uts-feed:revocation.read`,
 under `uts` the scopes `uts:subjects.revoke`, `uts:browser-sessions.end`,
-`uts:api-credentials.revoke`, `uts:token-exchange`, `uts:bot-token.mint`, `uts:accounts.import`
-and `uts:accounts.read`, under `bouncer` the scopes `bouncer:decide`,
-`bouncer:usage.write`, `bouncer:signup.decide` and `bouncer:signup.history`, the phase 4
+`uts:api-credentials.revoke`, `uts:token-exchange`, `uts:bot-token.mint`, `uts:accounts.import`,
+`uts:accounts.read`, `uts:sandbox-grant.issue` and `uts:sandbox-token.mint`, under `bouncer` the
+scopes `bouncer:decide`,
+`bouncer:usage.write` and `bouncer:signup.decide`, the phase 4
 service scopes, and the phase 2 C1 scopes listed in the grant table below, under `web`,
 `webhook-agent-ingest`, `security-auto-analysis`, `code-review`, `session-ingest`,
 `model-eval-ingest`, `session-sync`, `notifications`, `auto-routing` and
-`auto-routing-benchmark`) and belong
-to a listed audience, every audience needs at least one scope, and no audience may be the workload
+`auto-routing-benchmark`) under its own audience, and no audience may be the workload
 itself. A reserved scope
 (`STS_RESERVED_SCOPES`, today `canary:denied-probe`) and its audience fail the load whatever the
 registry says: no policy may grant them (see [Alerts on token denials](#alerts-on-token-denials)).
-`dynamic` lists the database lease grants the workload may request
-([Database leases](#database-leases)) and its Cloudflare deploy-token grant
-([Cloudflare deploy tokens](#cloudflare-deploy-tokens)); it defaults to empty, so a policy without
-it leases and mints nothing. No policy may name a minting credential (`CLOUDFLARE_MINTING_TOKEN`)
-in `secrets`, whatever its identity.
+`dynamic` lists the CI database migration lease grants the workload may request
+([Database migration leases](#database-migration-leases)), its Cloudflare deploy-token grant
+([Cloudflare deploy tokens](#cloudflare-deploy-tokens)) and its GitHub App installation-token
+grant ([GitHub App installation tokens](#github-app-installation-tokens)); it defaults to empty,
+so a policy without it requests nothing. No policy may name a minting credential
+(`CLOUDFLARE_MINTING_TOKEN`, `KILOCODE_MAINTAINER_APP_PRIVATE_KEY`,
+`KWF_READONLY_APP_PRIVATE_KEY`, `KWF_PUBLISHER_APP_PRIVATE_KEY`,
+`KILOCODE_RELEASE_COMMITTER_APP_PRIVATE_KEY`, `KILO_ENV_SYNC_APP_PRIVATE_KEY`,
+`KILO_KWF_GH_RUNNER_APP_PRIVATE_KEY`, `KILO_INFRA_GITHUB_APP_PRIVATE_KEY`) in `secrets`,
+whatever its identity.
 
 ```yaml
-audiences: [web]
 scopes: ['web:sts.canary']
 ```
 
-`environmentGrants` lists `audiences`, `scopes` and `secrets` for one environment only. For
-Worker, Fly and GitHub identities, `staging` and `production` add to the top-level lists, and
-each key must be in the policy's `environments`. For a Vercel identity, the top-level lists and
-`environmentGrants.production` apply to production. On staging STS, each Vercel target gets
-only its own entry: `preview` or `custom:<customEnvironmentId>`. The target must be listed in
-`identity.environments`. Each entry must grant something and passes the same rules as the
-top-level lists. The staging refresher loads the union of the secret names for each workload;
-each response contains only the verified target's secrets.
-
-```yaml
-environmentGrants:
-  custom:env_ExampleStaging:
-    audiences: [uts-feed]
-    scopes: ['uts-feed:revocation.read']
-    secrets: [UTS_KILO_WEB_CLIENT_KEY]
-```
+`environmentGrants` lists `scopes`, `secrets` and `dynamic` for one environment only. The one key
+is `production`; it adds to the top-level lists and must be in the policy's `environments`. For a
+Vercel identity, the top-level lists and `environmentGrants.production` apply to production. Each
+entry must grant something and passes the same rules as the top-level lists.
 
 Approve a shared reference with `aliases` inside the environment's grant. The key is the local
 secret name and must already be in that environment's effective `secrets` list. The value is the
 different name of the plain root `/shared` row; it need not be granted as a separate secret. Each
-local name has at most one target. Aliases are not accepted at the top level. Vercel staging uses
-the verified target's approvals only; two targets cannot approve different destinations for one
-local row in their shared manager environment.
+local name has at most one target. Aliases are not accepted at the top level.
 
 ```yaml
 secrets: [APPLICATION_KEY]
@@ -548,64 +764,60 @@ environmentGrants:
 ```
 
 An alias is a grant of the shared value and must be reviewed before any matching reference is
-written. Removing approval blocks delivery immediately, including from older bundles and retained
-manager copies.
+written. An aliased name resolves only from its own folder: a plain own row is accepted unless the
+name is also local-only, a reference must name the approved target, and a same-name `/shared` row
+never serves it. Removing approval blocks delivery immediately, including from older bundles and
+retained manager copies.
+
+Opt into the shared group folder with one top-level field, `sharedFolder: /workloads/kwf`. The
+value is a literal: no other path is accepted. Only a `kwf-*` workload may declare it, a
+`github-oidc` policy never may, and no policy may be named `kwf` (that name owns the folder in
+every other rule, so it is reserved). A declared name with no eligible own row resolves from an
+exact row in `/workloads/kwf` before `/shared`; a refused own row still blocks both fallbacks, a
+local-only or aliased name uses neither, and a group row that is a reference, refused, or absent
+leaves `/shared` eligible. The group folder rides the recursive `/workloads` read, so the
+refresher makes no extra Infisical request for it. The opt-in moves both policy hashes without
+changing the persisted policy snapshot, so an older worker still parses stored snapshots. Deploy
+STS fully before putting values under `/workloads/kwf`: a bundle containing a group value carries
+a `group:`-tagged policy hash that an older bundle object refuses before decrypting and refills
+instead, and removing the opt-in likewise forces a refill rather than a stale group delivery.
+Automated secret-CRUD refuses every mutation on `/workloads/kwf`, delete included, even when no
+active policy declares the folder.
 
 The `ai.kilo.sts.policy.changed` event records additions and removals of alias approvals alongside
 the existing workload, secret, token and dynamic changes. The last audited alias approvals are
 stored separately so an older worker can still read the policy snapshot after a downgrade.
 
-Adding a file also means adding it to `src/policy/registry.ts`; the typed import map in
-`src/policy/index.ts` makes the two disagree at typecheck, and `test/repo/policy-files.test.ts`
-checks the directory itself.
-
-A registration file reserves a workload name before its policy exists. It holds exactly three
-fields, and the strict schema refuses any other field, any secret, and `registered` other than
-`true`:
-
-```yaml
-workload: kilo-mcp
-registered: true
-secrets: []
-```
-
-A file that sets `registered` is always read as a registration. Its name must be `<workload>.yaml`
-and no policy may declare the same workload. The loader keeps registrations out of every read STS
-makes: `all`, `has`, `get`, `forEnvironment`, `snapshot`, `hash` and `workloadHash` answer as if the
-file did not exist. A registered name therefore matches no token, gets no bundle, refresher push or
-grant, is refused as `unknown_workload`, and changes no `policy.changed` event, stored snapshot or
-hash. `registered()` lists the names for the repository checks only. The workload's own change turns
-its file into a policy, and then every policy and Worker binding check applies, as for a new file;
-a config here that binds STS under a registered name still fails, because that name has no
-`worker-binding` policy.
+Adding a file also means running `pnpm --filter cloudflare-sts compile:policies` to update
+`src/policy/compiled.generated.json`; `test/repo/policy-files.test.ts` checks the directory
+against that compiled output.
 
 Token and secret grants (secrets of the Worker-binding workloads are in their files):
 
 | Workload | Audience: scopes | Secrets | STS environments |
 |---|---|---|---|
-| `usage-ingest` | `web`: `web:sts.canary`, `web:usage.record` | none | staging, production |
-| `web` | `usage-ingest`: `usage-ingest:sts.canary`, `usage-ingest:usage.publish` | none | custom staging, production |
-| `web` | `o11y`: `o11y:api-metrics.write`, `o11y:alerting.read`, `o11y:alerting.write` | none | custom staging, production |
-| `web` | `uts-feed`: `uts-feed:revocation.read` | | custom staging, production |
-| `web` | | `UTS_BROWSER_COHORT_KEY`, `UTS_KILO_WEB_CLIENT_KEY` | custom staging and production only |
-| `web` | | `INTERNAL_API_SECRET` | custom staging and production only |
-| `web` | | `POSTGRES_URL`, `POSTGRES_REPLICA_US_URL`, `POSTGRES_REPLICA_EU_URL`, `POSTGRES_REPLICA_EU_URL_2` | custom staging and production only |
-| `web` | `bouncer`: `bouncer:decide`, `bouncer:usage.write`, `bouncer:signup.decide` | | production only (`environmentGrants`) |
-| `web` | `code-review`: `code-review:review.dispatch`, `code-review:review.status-read`, `code-review:review.cancel`, `code-review:review.retry-fresh`; `session-ingest`: `session-ingest:session-access.invalidate` | | production only (`environmentGrants`) |
-| `web` | `security-sync`: `security-sync:manual-sync.enqueue`, `security-sync:dismiss-finding.enqueue`; `security-auto-analysis`: `security-auto-analysis:internal.call`; `model-eval-ingest`: `model-eval-ingest:internal.call`; `webhook-agent-ingest`: `webhook-agent-ingest:internal.call`; `session-sync`: `session-sync:internal.call`; `notifications`: `notifications:internal.call` | | production only (`environmentGrants`) |
-| `web` | `auto-routing`: `auto-routing:admin.read`, `auto-routing:admin.write`; `auto-routing-benchmark`: `auto-routing-benchmark:admin.read`, `auto-routing-benchmark:admin.write`, `auto-routing-benchmark:routing-tables.read` | | production only (`environmentGrants`) |
-| `web` | `kilo-chat`: `kilo-chat:messages.post-as-user` | | production only (`environmentGrants`) |
-| `web` | `cloud-agent-next`: `cloud-agent-next:session.prepare`, `cloud-agent-next:session.cleanup`, `cloud-agent-next:balance.bypass`, `cloud-agent-next:code-review-billing.read`, `cloud-agent-next:container-billing.read`, `cloud-agent-next:byoc-enrollment.read`, `cloud-agent-next:byoc-runtime-identity.read`, `cloud-agent-next:byoc-snapshot-build.start`, `cloud-agent-next:byoc-snapshot-build.cleanup`, `cloud-agent-next:streams.close`, `cloud-agent-next:widget-approval-key.read` | | production only (`environmentGrants`) |
-| `web` | `uts`: `uts:accounts.import`, `uts:accounts.read` (D151) | | production only (`environmentGrants`) |
-| `kilo-mcp` | `uts`: `uts:token-exchange` (registered, reserved) | none | only those its own policy lists, once its Worker config binds STS (below); until then STS refuses it |
-| `ai-gateway` | `usage-ingest`: `usage-ingest:usage.publish`; `o11y`: `o11y:api-metrics.write`; `ai-gateway-secure-proxy`: `ai-gateway-secure-proxy:request.forward` | none | custom staging, production |
-| `ai-gateway` | | `INTERNAL_API_SECRET` | custom staging and production only |
-| `ai-gateway` | | `POSTGRES_URL`, `POSTGRES_REPLICA_US_URL`, `POSTGRES_REPLICA_EU_URL`, `POSTGRES_REPLICA_EU_URL_2` | custom staging and production only |
+| `usage-ingest` | `web`: `web:sts.canary`, `web:usage.record` | none | production |
+| `web` | `usage-ingest`: `usage-ingest:sts.canary`, `usage-ingest:usage.publish` | none | production |
+| `web` | `o11y`: `o11y:api-metrics.write`, `o11y:alerting.read`, `o11y:alerting.write` | none | production |
+| `web` | `uts-feed`: `uts-feed:revocation.read` |  | production only (`environmentGrants`) |
+| `web` |  | `UTS_BROWSER_COHORT_KEY`, `UTS_KILO_WEB_CLIENT_KEY` | production only |
+| `web` |  | `INTERNAL_API_SECRET` | production only |
+| `web` |  | `POSTGRES_URL`, `POSTGRES_REPLICA_US_URL`, `POSTGRES_REPLICA_EU_URL`, `POSTGRES_REPLICA_EU_URL_2` | production only |
+| `web` | `bouncer`: `bouncer:decide`, `bouncer:usage.write`, `bouncer:signup.decide` |  | production only (`environmentGrants`) |
+| `web` | `code-review`: `code-review:review.dispatch`, `code-review:review.status-read`, `code-review:review.cancel`, `code-review:review.retry-fresh`; `session-ingest`: `session-ingest:session-access.invalidate` |  | production only (`environmentGrants`) |
+| `web` | `security-sync`: `security-sync:manual-sync.enqueue`, `security-sync:dismiss-finding.enqueue`; `security-auto-analysis`: `security-auto-analysis:internal.call`; `model-eval-ingest`: `model-eval-ingest:internal.call`; `webhook-agent-ingest`: `webhook-agent-ingest:internal.call`; `session-sync`: `session-sync:internal.call`, `session-sync:summaries.read`; `notifications`: `notifications:internal.call` |  | production only (`environmentGrants`) |
+| `web` | `auto-routing`: `auto-routing:admin.read`, `auto-routing:admin.write`; `auto-routing-benchmark`: `auto-routing-benchmark:admin.read`, `auto-routing-benchmark:admin.write`, `auto-routing-benchmark:routing-tables.read` |  | production only (`environmentGrants`) |
+| `web` | `kilo-chat`: `kilo-chat:messages.post-as-user` |  | production only (`environmentGrants`) |
+| `web` | `cloud-agent-next`: `cloud-agent-next:session.prepare`, `cloud-agent-next:session.cleanup`, `cloud-agent-next:balance.bypass`, `cloud-agent-next:code-review-billing.read`, `cloud-agent-next:container-billing.read`, `cloud-agent-next:byoc-enrollment.read`, `cloud-agent-next:byoc-runtime-identity.read`, `cloud-agent-next:byoc-snapshot-build.start`, `cloud-agent-next:byoc-snapshot-build.cleanup`, `cloud-agent-next:byoc.aws-setup`, `cloud-agent-next:streams.close`, `cloud-agent-next:widget-approval-key.read`, `cloud-agent-next:org-pending-interactions.forward` |  | production only (`environmentGrants`) |
+| `web` | `uts`: `uts:accounts.import`, `uts:accounts.read` (D151), the bot work-grant pair `uts:token-exchange` and `uts:work-grant.revoke`, `uts:grants.live.read`, `uts:selected-organization-grants.current`, `uts:workflow-token.mint` |  | production only (`environmentGrants`) |
+| `kilo-mcp` | `uts`: `uts:token-exchange` | none | production |
+| `ai-gateway` | `usage-ingest`: `usage-ingest:usage.publish`; `o11y`: `o11y:api-metrics.write`; `ai-gateway-secure-proxy`: `ai-gateway-secure-proxy:request.forward` | none | production |
+| `ai-gateway` |  | `POSTGRES_URL`, `POSTGRES_REPLICA_US_URL`, `POSTGRES_REPLICA_EU_URL`, `POSTGRES_REPLICA_EU_URL_2` | production only |
 | `ai-gateway` | `bouncer`: `bouncer:decide`, `bouncer:usage.write` | none | production only (`environmentGrants`) |
-| `ai-gateway` | `web`: `web:usage.region-handoff.record`, `web:claude-billing.payer-state.read` | none | custom staging and production only |
-| `ai-gateway` | `auto-routing`: `auto-routing:decide`; `auto-routing-benchmark`: `auto-routing-benchmark:routing-tables.read`, `auto-routing-benchmark:case-inference` | none | production only (`environmentGrants`) |
+| `ai-gateway` | `web`: `web:usage.region-handoff.record`, `web:bot-link.validate` | none | production only (`environmentGrants`) |
+| `ai-gateway` | `auto-routing`: `auto-routing:decide`, `auto-routing:classify`; `auto-routing-benchmark`: `auto-routing-benchmark:routing-tables.read`, `auto-routing-benchmark:case-inference` | none | production only (`environmentGrants`) |
 | `ai-gateway` | `notifications`: `notifications:low-balance.dispatch` | none | production only (`environmentGrants`) |
-| `notifications` | `web`: `web:glanceable-snapshot.read` | in its file | production |
+| `notifications` | `web`: `web:glanceable-snapshot.read`; `uts`: `uts:grants.live.read` | in its file | production |
 | `container-usage-meter` | `web`: `web:compute-balance-alert.send` | in its file | production |
 | `cloudflare-scim-sync` | `web`: `web:scim.sync` | in its file | production |
 | `user-data-export` | `web`: `web:user-data-exports.ready` | in its file | production |
@@ -613,22 +825,27 @@ Token and secret grants (secrets of the Worker-binding workloads are in their fi
 | `cloudflare-security-sync` | `web`: `web:security-notifications.dispatch` | in its file | production |
 | `auto-routing-benchmark` | `web`: `web:auto-routing.pool-pins.write`, `web:usage.receipts.read`, `web:auto-routing.production-profile.read`, `web:usage.benchmark-grader.record` | in its file | production |
 | `auto-routing` | `web`: `web:usage.classifier.record`; `auto-routing-benchmark`: `auto-routing-benchmark:routing-tables.read` | in its file | production |
-| `cloud-agent-next` | `web`: `web:byoc-credentials.read`, `web:byoc-credentials.write`, `web:hosted-workspace-pull-requests.refresh`, `web:bot-session.callback`, `web:security-analysis.callback`, `web:code-review.agent-callback`; `webhook-agent-ingest`: `webhook-agent-ingest:execution.callback`; `security-auto-analysis`: `security-auto-analysis:analysis.callback`, `security-auto-analysis:remediation.callback` | in its file | production |
+| `cloud-agent-next` | `web`: `web:byoc-credentials.read`, `web:byoc-credentials.write`, `web:hosted-workspace-pull-requests.refresh`, `web:bot-session.callback`, `web:security-analysis.callback`, `web:code-review.agent-callback`; `webhook-agent-ingest`: `webhook-agent-ingest:execution.callback`; `session-sync`: `session-sync:hosted-lifecycle.write`, `session-sync:summaries.read` | in its file | production |
 | `kilo-code-review-worker` | `web`: `web:code-review.status-callback`; `cloud-agent-next`: `cloud-agent-next:session.prepare`, `cloud-agent-next:session.update`, `cloud-agent-next:balance.bypass` | in its file | production |
 
-For the Web proof, staging grants `web` only the UTS feed read scope and the current client key.
-Production grants `web` the `uts` audience's two D151 account scopes (`uts:accounts.import` and
-`uts:accounts.read`), not the feed. The `bouncer` grants are production only because Bouncer
-(`Kilo-Org/bouncer`) runs in production only and accepts only production STS tokens.
-`bouncer:signup.history` is registered for the signup-history import job,
-and no policy grants it yet. The phase 2 C1 grants are production only except the two AI gateway
-scopes for the web app, which run in staging too. Each scope's docblock in
-`packages/sts-contracts/src/scopes.ts` names its senders, and the policy tests pin them.
+Production grants `web` the `uts` audience's D151 account scopes (`uts:accounts.import` and
+`uts:accounts.read`), its listed lifecycle and mint scopes, and the bot work-grant pair
+(`uts:token-exchange` to exchange a user's installation-bound grant at UTS, `uts:work-grant.revoke`
+to revoke it when the user unlinks the bot), and the feed read. UTS admits the `web` exchange actor for
+the Slack, GitHub and Discord installation rules alone. The `bouncer` grants are production only
+because Bouncer (`Kilo-Org/bouncer`) runs in production only and accepts only production STS tokens.
+The phase 2 C1 grants are production only. Each scope's docblock in
+`packages/sts-contracts/src/scopes.ts` names
+its senders, and the policy tests pin them.
 Web and Code Review share the Cloud Agent Next session-prepare and balance-bypass scopes;
 only Code Review holds the session-update scope. Web, AI Gateway, and Auto Routing share the
 read-only Benchmark routing-table scope. The token's subject names the caller. The two region
 scopes go to `ai-gateway` alone: only the gateway runs in the US region (the web app runs in
 Frankfurt only), and STS refuses the `web` workload its own audience.
+The `web` workload alone can mint `session-ingest:device-sessions.close` and
+`event-service:device-sessions.close` for production and local development. Each scope
+admits the matching internal close route only. Neither route accepts a shared secret.
+
 `session-ingest:session-access.invalidate` is an STS scope; UTS's user scopes under the same
 audience are a separate registry.
 
@@ -649,38 +866,44 @@ service bindings to its `KiloChatService` entrypoint instead, outside STS and wi
 Webhook Agent Ingest posts the same way (`postMessageAsUser`), and KiloClaw calls
 `destroySandboxData` through its `KILO_CHAT` binding (`services/kiloclaw/wrangler.jsonc:118`).
 
-The `kilo-mcp` grant
-is reserved: its registration file becomes its policy (`worker-binding`, `props.caller`
-`kilo-mcp`, staging first) once `services/kilo-mcp/wrangler.jsonc` binds STS, because the
-config check below refuses a `worker-binding` policy that no config here binds. Its local block
-must bind `sts-local`, the staging STS: its `dev` block may only bind `sts-dev`, which STS does
-not deploy, so the binding goes in an `env.local` block named `kilo-mcp-local`, with
-`observability.traces.enabled: false` in every block.
+The `kilo-mcp` policy is live: `services/kilo-mcp/wrangler.jsonc` binds `STS` as caller `kilo-mcp`
+in production only, for the RFC 8693 broker exchange at UTS, and it reads no secret over the
+binding. `KILO_MCP_AUTHORIZATION_SERVER=uts` selects the exchange, and the `dev` block binds no
+STS.
 
-The dual-accept grants each serve one receiver that already accepts the scope from exactly these
-workloads, behind its own switch: `web:usage.record` from `usage-ingest` (the web app's
-`USAGE_RECORD_AUTH`), `usage-ingest:usage.publish` from `ai-gateway` on `/usage` and
-`/enkrypt-usage` and from `web` on `/exa-usage` (usage-ingest's `USAGE_INGEST_PUBLISH_AUTH`),
+These grants each serve one receiver that accepts the scope from exactly these workloads:
+`web:usage.record` from `usage-ingest` (the web app's usage record routes),
+`usage-ingest:usage.publish` from `ai-gateway` on `/usage` and
+`/enkrypt-usage` and from `web` on `/exa-usage` (production Usage Ingest requires STS),
 `o11y:api-metrics.write` from `ai-gateway` and `web` and both alerting scopes from `web` (o11y's
-`ADMIN_CREDENTIAL_ACCEPT`), and `ai-gateway-secure-proxy:request.forward` from `ai-gateway` (the
-Secure Proxy's `KILO_AI_GATEWAY_SECURE_PROXY_CREDENTIAL_ACCEPT`). Each receiver repeats the
+STS service-token receiver), and `ai-gateway-secure-proxy:request.forward` from `ai-gateway` (the
+Secure Proxy accepts only STS). Each receiver repeats the
 workload check, so a grant alone opens no route to another caller.
 
 `ai-gateway` (Vercel project `kilocode-ai-gateway`, see [Vercel callers](#vercel-callers)) has grants
-for production and its custom staging target. Only production holds `uts-feed:revocation.read`,
-`bouncer:decide` and `bouncer:usage.write`. The gateway sends no signup call.
+for production only, including `uts-feed:revocation.read`, `bouncer:decide` and
+`bouncer:usage.write`. The gateway sends no signup call.
 
-`web` and `ai-gateway` read `INTERNAL_API_SECRET` from their bundle only when the deployment's
-`SECRETS_SOURCE` is `sts` (`packages/web-shared/src/lib/sts-secret-reader.ts`), from
-`/workloads/web` or `/workloads/ai-gateway` if the name is there, else from `/shared`. The grant
-applies to each project's production and custom staging targets.
+`web` reads `INTERNAL_API_SECRET` from its bundle
+(`packages/web-shared/src/lib/sts-secret-reader.ts`), from `/workloads/web` if the name is there,
+else from `/shared`. The runtime reader enrolls it on the project's exact production target only.
+`ai-gateway` reads bundle names only in a confirmed Vercel production deployment.
 
-`web` and `ai-gateway` also hold the four database URLs (decision D67): `POSTGRES_URL`, the
-primary (`packages/db/src/database-url.ts`), and `POSTGRES_REPLICA_US_URL`,
-`POSTGRES_REPLICA_EU_URL` and `POSTGRES_REPLICA_EU_URL_2`, the read replicas of
-`packages/web-shared/src/lib/read-replicas.ts` that `packages/web-shared/src/lib/drizzle.ts`
-connects with. Production and each project's custom staging target grant them for reads under
-`SECRETS_SOURCE=sts`. A granted name that comes back `missing` is a configuration error for the
+`web` does not read `BOT_TOKEN_MINT_SECRET` from its bundle: a Vercel production deployment
+answers `410 use_uts_bot_token` on `POST /api/internal/bot-token` before it reads a credential,
+so the legacy mint's shared secret serves previews and local development from their
+environment values alone. A rollback to the shared-secret mint must first restore and deploy this
+grant, then restore the Web route and re-enroll `BOT_TOKEN_MINT_SECRET` in
+`apps/web/src/production-secret-names.ts` (otherwise `sts-secret-reader.ts` reads the environment
+value instead of the STS bundle).
+
+`web` holds the four database URLs in production, and so does `ai-gateway`
+(decision D67): `POSTGRES_URL`, the primary (`packages/db/src/database-url.ts`), and
+`POSTGRES_REPLICA_US_URL`, `POSTGRES_REPLICA_EU_URL` and `POSTGRES_REPLICA_EU_URL_2`, the read
+replicas of `packages/web-shared/src/lib/read-replicas.ts` that
+`packages/web-shared/src/lib/drizzle.ts` connects with. Only the exact production target reads
+them from the bundle. A
+granted name that comes back `missing` is a configuration error for the
 reader to report: a missing EU replica never routes EU reads to the primary. No other workload
 holds them: Workers reach the database through their Hyperdrive bindings.
 
@@ -688,33 +911,33 @@ Workloads with a policy, all over `worker-binding`:
 
 | Workload | Environments | Worker config |
 |---|---|---|
-| `o11y` | staging, production | `services/o11y/wrangler.jsonc` |
-| `audit-relay` | staging, production | `services/audit-relay/wrangler.jsonc` |
-| `usage-ingest` | staging, production | `services/usage-ingest/wrangler.jsonc` |
-| `bouncer-watch` | production | `watch/wrangler.jsonc` in `Kilo-Org/bouncer`; its STS binding arrives with bouncer's step 2 |
-| `notifications` | production | `services/notifications/wrangler.jsonc`; reads stay on the Secrets Store until `SECRETS_SOURCE` is `sts` |
-| `uts` | staging, production | `services/uts/wrangler.jsonc`; reads stay on the Worker secrets until `SECRETS_SOURCE` is `sts`; the `uts-local` config binds no STS |
-| `kilo-ai-attribution` | production | `services/ai-attribution/wrangler.jsonc`; reads stay on the Secrets Store until `SECRETS_SOURCE` is `sts` |
-| `auto-routing` | production | `services/auto-routing/wrangler.jsonc`; reads stay on the Secrets Store until `SECRETS_SOURCE` is `sts` |
-| `auto-routing-benchmark` | production | `services/auto-routing-benchmark/wrangler.jsonc`; reads stay on the Secrets Store until `SECRETS_SOURCE` is `sts` |
-| `cloudflare-scim-sync` | production | `services/scim-sync/wrangler.jsonc`; reads stay on the Secrets Store until `SECRETS_SOURCE` is `sts` |
-| `kiloclaw-billing` | production | `services/kiloclaw-billing/wrangler.jsonc`; reads stay on the legacy Worker secrets until `SECRETS_SOURCE` is `sts` |
-| `kiloclaw` | production | `services/kiloclaw/wrangler.jsonc`; provider configuration stays on legacy Worker secrets until `PROVIDER_SECRETS_SOURCE` is `sts` |
-| `cloudflare-gmail-push` | production | `services/gmail-push/wrangler.jsonc`; reads stay on the Secrets Store until `SECRETS_SOURCE` is `sts` |
-| `kiloclaw-inbound-email` | production | `services/kiloclaw-inbound-email/wrangler.jsonc`; reads stay on the Secrets Store until `SECRETS_SOURCE` is `sts` |
-| `event-service` | production | `services/event-service/wrangler.jsonc`; reads stay on the Secrets Store until `SECRETS_SOURCE` is `sts` |
-| `model-eval-ingest` | production | `services/model-eval-ingest/wrangler.jsonc`; reads stay on the Secrets Store until `SECRETS_SOURCE` is `sts` |
-| `container-usage-meter` | production | `services/container-usage-meter/wrangler.jsonc`; reads stay on the Secrets Store until `SECRETS_SOURCE` is `sts` |
-| `cloudflare-webhook-agent-ingest` | production | `services/webhook-agent-ingest/wrangler.jsonc`; reads stay on the Secrets Store until `SECRETS_SOURCE` is `sts` |
+| `o11y` | production | `services/o11y/wrangler.jsonc`; reads the STS bundle only |
+| `audit-relay` | production | `services/audit-relay/wrangler.jsonc`; reads the STS bundle only |
+| `usage-ingest` | production | `services/usage-ingest/wrangler.jsonc` |
+| `bouncer-watch` | production | `watch/wrangler.jsonc` in `Kilo-Org/bouncer`; reads its bundle over the STS binding (`SECRETS_SOURCE: sts`) |
+| `notifications` | production | `services/notifications/wrangler.jsonc`; production reads the STS bundle only; local development reads the Secrets Store bindings |
+| `uts` | production | `services/uts/wrangler.jsonc`; reads the STS bundle only; the `uts-local` config binds no STS |
+| `kilo-ai-attribution` | production | `services/ai-attribution/wrangler.jsonc`; production reads the STS bundle only; the `dev` block reads its `_DEV` store names |
+| `latency-ingest` | production | `services/latency-ingest/wrangler.jsonc`; production reads the STS bundle only; the `local` profile binds no STS and reads `.dev.vars` |
+| `auto-routing` | production | `services/auto-routing/wrangler.jsonc`; production reads the STS bundle only; the retained Secrets Store bindings are rollback copies |
+| `auto-routing-benchmark` | production | `services/auto-routing-benchmark/wrangler.jsonc`; production reads the STS bundle only; the retained `INTERNAL_API_SECRET_PROD` and `BOT_TOKEN_MINT_SECRET` bindings are rollback copies and serve no read. The non-production legacy gateway arm reads `INTERNAL_API_SECRET` and the non-production legacy Web mint reads `BOT_TOKEN_MINT_SECRET` from their local STS bundle, and a shared-key rollback must restore and deploy the grants first |
+| `cloudflare-scim-sync` | production | `services/scim-sync/wrangler.jsonc`; production reads the STS bundle only |
+| `kiloclaw-billing` | production | `services/kiloclaw-billing/wrangler.jsonc`; reads the STS bundle only |
+| `kiloclaw` | production | `services/kiloclaw/wrangler.jsonc`; binds STS `SecretsBroker` (`services/sts/policy/kiloclaw.yaml`, `secrets: []`) only to mint its web internal scopes; provider credentials still come from its own deployed Worker secrets |
+| `cloudflare-gmail-push` | production | `services/gmail-push/wrangler.jsonc`; production reads the STS bundle only; local development reads the Secrets Store binding |
+| `kiloclaw-inbound-email` | production | `services/kiloclaw-inbound-email/wrangler.jsonc`; production reads the STS bundle only; local development reads the Secrets Store binding |
+| `event-service` | production | `services/event-service/wrangler.jsonc`; production reads the STS bundle only; local development reads the Secrets Store binding |
+| `container-usage-meter` | production | `services/container-usage-meter/wrangler.jsonc`; production sends the `web:compute-balance-alert.send` STS token and reads no secret; local development reads the Secrets Store binding |
+| `cloudflare-webhook-agent-ingest` | production | `services/webhook-agent-ingest/wrangler.jsonc`; production reads the STS bundle only; local development reads its own bindings |
 | `security-auto-analysis` | production | `services/security-auto-analysis/wrangler.jsonc`; production reads the STS bundle only; the `_PROD` Secrets Store bindings stay retained |
-| `session-ingest` | production | `services/session-ingest/wrangler.jsonc`; reads stay on the Secrets Store until `SECRETS_SOURCE` is `sts` |
-| `kilo-chat` | production | `services/kilo-chat/wrangler.jsonc`; reads stay on the Secrets Store until `SECRETS_SOURCE` is `sts` |
-| `git-token-service` | production | `services/git-token-service/wrangler.jsonc`; reads stay on the Secrets Store and legacy Worker secrets until `SECRETS_SOURCE` is `sts` |
-| `kilo-code-review-worker` | production | `services/code-review-infra/wrangler.jsonc`; reads stay on the legacy Worker secrets until `SECRETS_SOURCE` is `sts` |
-| `session-sync` | production | `services/session-sync/wrangler.jsonc`; reads stay on the Secrets Store until `SECRETS_SOURCE` is `sts` |
-| `user-data-export` | production | `services/user-data-export/wrangler.jsonc`; reads stay on the legacy Worker secrets until `SECRETS_SOURCE` is `sts` |
-| `kilo-ops` | production | `services/kilo-ops/wrangler.jsonc`; reads stay on the Secrets Store until `SECRETS_SOURCE` is `sts` |
-| `cloud-agent-next` | production | `services/cloud-agent-next/wrangler.jsonc`; reads stay on the Worker secret and Secrets Store bindings until `SECRETS_SOURCE` is `sts` |
+| `session-ingest` | production | `services/session-ingest/wrangler.jsonc`; reads the STS bundle only |
+| `kilo-chat` | production | `services/kilo-chat/wrangler.jsonc`; production reads the STS bundle only; the raw local profile reads its own bindings |
+| `git-token-service` | production | `services/git-token-service/wrangler.jsonc`; production reads the STS bundle only; local development reads its own bindings |
+| `kilo-code-review-worker` | production | `services/code-review-infra/wrangler.jsonc`; production reads the STS bundle only; outside production `SECRETS_SOURCE` selects the source |
+| `session-sync` | production | `services/session-sync/wrangler.jsonc`; production reads the STS bundle only; raw local development keeps its bindings |
+| `user-data-export` | production | `services/user-data-export/wrangler.jsonc`; production reads the STS bundle only |
+| `cloud-agent-next` | production | `services/cloud-agent-next/wrangler.jsonc`; production reads the STS bundle only; the Worker's plain secret and `_PROD` Secrets Store binding stay retained for the non-production arms |
+| `pages-dev` | production | `services/pages/wrangler.jsonc`; reads its three secrets from the bundle only, over the `STS` binding |
 
 A Worker's workload is its top-level config `name`, because STS authorizes on `props.caller` and the
 config check requires that to be the top-level name; its own secrets live in `/workloads/<name>`.
@@ -722,45 +945,67 @@ config check requires that to be the top-level name; its own secrets live in `/w
 GitHub Actions workloads of `Kilo-Org/kilocode` (`github-oidc`, production only,
 `refs/heads/main`, each workflow file pinned to `@refs/heads/main`, except `ci-kilocode-app-key-v2`
 on `refs/heads/v2`; see [GitHub Actions callers](#github-actions-callers)). All are in
-`Kilo-Org/kilocode` (repository id `946087422`, owner id `201822503`) and grant no token, lease or
-deploy token; their bundles are `/ci/<workload>`:
+`Kilo-Org/kilocode` (repository id `946087422`, owner id `201822503`) and grant no lease or deploy
+token (several mint scoped GitHub App installation tokens as listed in their policy files); their
+bundles are `/ci/<workload>`:
 
 | Workload | GitHub environment | Workflow files | Events |
 |---|---|---|---|
 | `ci-kilocode-release` | `release-keys` | `publish.yml` | `workflow_dispatch` |
+| `ci-kilocode-release-push` | `release-commit-push` | `publish.yml` | `workflow_dispatch` |
+| `ci-kilocode-release-macos` | `release-macos` | `publish.yml` | `workflow_dispatch` |
 | `ci-kilocode-release-jetbrains` | `release-jetbrains` | `publish-jetbrains.yml`, `publish-jetbrains-bundled.yml` | `workflow_dispatch` |
+| `ci-kilocode-publish-version` | `release-draft` | `publish.yml` | `workflow_dispatch` |
 | `ci-kilocode-app-key` | `automation` | `nix-hashes.yml`, `prepare-jetbrains-release.yml` | `push`, `workflow_dispatch` |
-| `ci-kilocode-app-key` | `automation` | `docs-sync.yml` (its `publish` job) | `schedule`, `workflow_dispatch` |
 | `ci-kilocode-app-key-v2` | `automation` | `kilo-v2.yml` at `refs/heads/v2` (its `progress-commit` job) | `push` |
+| `ci-kilocode-v2-port-tracker` | `agent` | `v2-port-tracker.yml` | `push`, `workflow_dispatch` |
 | `ci-kilocode-scan-notify` | `automation` | `security-findings-notify.yml` | `schedule`, `workflow_dispatch` |
 | `ci-kilocode-community` | `automation` | `community-sweep.yml` | `schedule`, `workflow_dispatch` |
-| `ci-kilocode-notify` | `automation` | `outdated-kilo-deps.yml`, `stale-alerts-report.yml`, `stale-bot-pr-notify.yml`, `v2-upstream-release-notify.yml` | `schedule`, `workflow_dispatch` |
+| `ci-kilocode-notify` | `automation` | `outdated-kilo-deps.yml`, `publish.yml`, `stale-alerts-report.yml`, `stale-bot-pr-notify.yml`, `v2-upstream-release-notify.yml` | `schedule`, `workflow_dispatch` |
 
-`Kilo-Org/kilocode` predates GitHub's immutable subjects and cannot opt in yet, so its seven
+`Kilo-Org/kilocode` predates GitHub's immutable subjects and cannot opt in yet, so its eleven
 policies set `legacySubject: true` (see "Legacy subject" below). Only `ci-kilocode-app-key-v2`
 admits the `v2` branch (manager ruling M76): it accepts `refs/heads/v2` alone, with
-`kilo-v2.yml@refs/heads/v2` as its one workflow file and `push` as its one event, and grants only
-`KILOCODE_MAINTAINER_APP_KEY`. The loader refuses a production policy off `main` unless it equals a
-`GITHUB_PRODUCTION_REF_EXCEPTIONS` entry in every field (`src/policy/schema.ts`). No policy admits
-`release-v2`.
+`kilo-v2.yml@refs/heads/v2` as its one workflow file and `push` as its one event, and grants only a
+`github-app-token` for `kilo-maintainer` on `Kilo-Org/kilocode` with `contents`, `pull_requests` and
+`workflows` write. It delivers no secret: the job mints the token itself. The loader refuses a
+production policy off `main` unless it equals a `GITHUB_PRODUCTION_REF_EXCEPTIONS` entry in every
+field (`src/policy/schema.ts`). No policy admits `release-v2`.
 
 These kilocode-side rules hold these policies to what they name:
 
 - None of these workflow files may gain an `on: workflow_call` trigger. A called workflow's jobs
   carry its own `job_workflow_ref` with the caller's `ref` and `event_name`, so any workflow on
   `main` that called it with a listed event would get the bundle.
-- The GitHub environments `automation`, `release-keys` and `release-jetbrains` admit deployments
+- The GitHub environments `automation`, `release-keys`, `release-commit-push`, `release-macos` and `release-jetbrains` admit deployments
   from `main` only, except `automation`, which admits `main` and `v2` (a deployment branch policy;
   `automation` read back on 2026-11-27). STS trusts the `environment` claim; the branch rule is
   what makes it mean those branches, and the policy's ref and workflow pins hold each policy to its
   own branch.
-- `publish.yml`'s `release-push`, `package-managers` and `jetbrains-pin` jobs are the only jobs
-  that may declare `environment: release-keys`, and they may run only SHA-pinned GitHub-org actions,
-  repository code and runtimes pinned by version and digest: STS cannot tell the jobs of one
-  workflow file apart, so another job of `publish.yml` declaring the environment receives the
-  bundle too.
-- In `docs-sync.yml`, only `publish` may use `automation` with `id-token: write`. The agent job
-  uses `agent`, and the pull request self-test gets no OIDC permission.
+- `publish.yml`'s `release-push` job is the only job that may declare `environment: release-commit-push`,
+  and `package-managers` and `jetbrains-pin` are the only jobs that may declare `environment: release-keys`.
+  `release-commit-push` is the single mandatory two-person environment approval gate (`cloud-codeowners`,
+  `prevent_self_review: true`) for `publish.yml`: every publishing job in `release` (`publish`) and
+  `release-keys` (`package-managers`, `jetbrains-pin`) transitively requires `needs: release-push` in
+  the same `workflow_dispatch` run on `main` (only the read-only `oidc-check` diagnostic job declares
+  `release` without depending on `release-push`). Each job in `release-commit-push` or `release-keys`
+  may run only SHA-pinned GitHub-org actions, repository code and runtimes pinned by version and digest:
+  STS cannot tell the jobs of one workflow file apart, so another job of `publish.yml` declaring either
+  environment receives its grant too.
+- `publish.yml`'s `notify-approval` job is the only job of `publish.yml` that may declare
+  `environment: automation` (reading the Slack alert webhook from `ci-kilocode-notify` to ping
+  `#team-core-agents` when `release-push` enters approval; it installs no packages).
+- `publish.yml`'s `sign-cli-macos` job is the only job that may declare `environment: release-macos`,
+  and it reads `OSX_BUILD_CERTIFICATE_BASE64` and `OSX_P12_PASSWORD` from `/shared` in file-only
+  mode without installing dependencies or executing the CLI.
+- `publish-jetbrains.yml` and `publish-jetbrains-bundled.yml` enforce two-person control in
+  `script/jetbrains-release-validate.ts` before reading signing or Marketplace secrets: each run mints
+  a read-only `members: read` token from `ci-kilocode-release-jetbrains` and verifies that every PR
+  commit is cryptographically verified (`verification.verified === true`) with attributed non-`web-flow`
+  authors (bots restricted to `kilo-maintainer[bot]`), `JetBrains-Commit` equals the first PR commit's
+  parent, the release version is not superseded by a newer tag, and the merged `jetbrains-release` PR
+  carries an `APPROVED` review on its final head commit from an active `cloud-codeowners` member
+  distinct from the PR author, commit authors, and (on bot-opened PRs) the merger.
 
 GitHub Actions secret bundles of `Kilo-Org/cloud` (repository id `1145038391`, owner id
 `201822503`, immutable subjects, `refs/heads/main` only, one workflow file per policy). They grant
@@ -769,52 +1014,48 @@ no token, lease or deploy token; their bundles are `/ci/<workload>`, read with
 
 | Workload | STS environment | GitHub environment | Workflow file | Events | Secrets |
 |---|---|---|---|---|---|
-| `ci-vercel-stage-production-app` | production | `production-vercel-app` | `stage-vercel-deployment.yml` | `workflow_run`, `schedule`, `workflow_dispatch` | `VERCEL_TOKEN_APP` |
-| `ci-vercel-stage-production-ai-gateway` | production | `production-vercel-ai-gateway` | `stage-vercel-deployment.yml` | `workflow_run`, `schedule`, `workflow_dispatch` | `VERCEL_TOKEN_AI_GATEWAY` |
-| `ci-vercel-stage-production-ai-gateway-secure-proxy` | production | `production-vercel-ai-gateway-secure-proxy` | `stage-vercel-deployment.yml` | `workflow_run`, `schedule`, `workflow_dispatch` | `VERCEL_TOKEN_AI_GATEWAY_SECURE_PROXY` |
-| `ci-vercel-stage-staging-app` | production | `staging-vercel-app` | `stage-vercel-deployment.yml` | `workflow_run`, `schedule`, `workflow_dispatch` | `VERCEL_TOKEN_APP` |
-| `ci-vercel-stage-staging-ai-gateway` | production | `staging-vercel-ai-gateway` | `stage-vercel-deployment.yml` | `workflow_run`, `schedule`, `workflow_dispatch` | `VERCEL_TOKEN_AI_GATEWAY` |
-| `ci-vercel-promote` | production | `production` | `promote-vercel-deployment.yml` | `workflow_run`, `schedule`, `workflow_dispatch` | `VERCEL_TOKEN`, `AXIOM_ANNOTATION_TOKEN` |
-| `ci-vercel-decision` | production | `production-vercel-decision` | `decide-vercel-apps.yml` | `workflow_run`, `schedule`, `workflow_dispatch` | `VERCEL_TOKEN_APP`, `VERCEL_TOKEN_AI_GATEWAY` |
-| `ci-cloud-agent-sentry` | production | `production` | `cloud-agent-sentry-sourcemaps.yml` | `workflow_run`, `schedule`, `workflow_dispatch` | `SENTRY_AUTH_TOKEN` |
-| `ci-cloud-agent-sentry-staging` | production | `staging` | `cloud-agent-sentry-sourcemaps.yml` | `workflow_run`, `schedule`, `workflow_dispatch` | `SENTRY_AUTH_TOKEN` |
-| `ci-kilo-app-release` | production | `release` | `kilo-app-release.yml` | `push`, `schedule`, `workflow_dispatch` | `EXPO_TOKEN`, `KILOCODE_MAINTAINER_APP_KEY` |
-| `ci-kilo-app-release-preflight` | production | `release-expo-preflight` | `kilo-app-release.yml` | `push`, `schedule`, `workflow_dispatch` | `EXPO_TOKEN` |
-| `ci-kilo-mcp-release` | production | `release-kilo-mcp` | `kilo-mcp-release.yml` | `workflow_run`, `schedule`, `workflow_dispatch` | `KILOCODE_MAINTAINER_APP_KEY` |
-| `ci-auto-docs` | production | `production` | `auto-docs.yml` | `push`, `workflow_dispatch` | `DOC_WEBHOOK_URL`, `DOC_WEBHOOK_SECRET` |
+| `ci-vercel-promote` | production | `production` | `promote-vercel-deployment.yml` | `workflow_run`, `schedule`, `workflow_dispatch` | `AXIOM_ANNOTATION_TOKEN` |
+| `ci-cloud-agent-sentry` | production | `production` | `cloud-agent-sentry-sourcemaps.yml` | `schedule`, `workflow_dispatch` | `SENTRY_AUTH_TOKEN` |
+| `ci-kilo-app-release` | production | `release` | `kilo-app-release.yml` | `schedule`, `workflow_dispatch` | `EXPO_TOKEN`, `AXIOM_ANNOTATION_TOKEN` |
+| `ci-cloud-extension-release` | production | `release` | `extension-store-release.yml` | `workflow_dispatch` | `AXIOM_ANNOTATION_TOKEN` (plus a `github-app-token` grant) |
+| `ci-kilo-app-release-preflight` | production | `release-expo-preflight` | `kilo-app-release.yml` | `schedule`, `workflow_dispatch` | `EXPO_TOKEN` |
+| `ci-kilo-mcp-release` | production | `release-kilo-mcp` | `kilo-mcp-release.yml` | `workflow_run`, `schedule`, `workflow_dispatch` | none (`github-app-token` grant only) |
+| `ci-meta-janitor-approve` | production | `meta-janitor-approve` | `meta-janitor-approve.yml` | `issue_comment` | none (`github-app-token` grant only) |
+| `ci-kilo-app-changelog-pr` | production | `kilo-app-changelog-pr` | `kilo-app-changelog-history.yml` | `workflow_dispatch` | none (`github-app-token` grant only) |
+| `ci-uts-migrate` | production | `uts-production-migrations` | `uts-production-migrations.yml` | `push`, `workflow_dispatch` | none (lease only) |
+| `ci-env-sync-github` | production | `production-env-sync` | `reconcile-env-vars.yml` (called by `sync-env-vars.yml`) | `push`, `schedule`, `workflow_dispatch` | none (`kilo-env-sync` `actions_variables: write` grant only) |
+| `ci-bouncer-env-sync-github` | production | `production-env-sync` (`Kilo-Org/bouncer`) | `Kilo-Org/cloud`'s `reconcile-env-vars.yml` (called by `Kilo-Org/bouncer`'s `sync-env-vars.yml`) | `push`, `schedule`, `workflow_dispatch` | none (`kilo-env-sync` `actions_variables: write` grant on `Kilo-Org/bouncer` only) |
+| `ci-eas-env-sync` | production | `production-eas-env-sync` | `reconcile-env-vars.yml` (called by `sync-env-vars.yml`) | `push`, `schedule`, `workflow_dispatch` | `EXPO_TOKEN`, `SENTRY_AUTH_TOKEN` (exported only in apply mode) |
 
-The stage job runs in one GitHub environment per Vercel environment and project, and each of those
-environments has its own policy holding that project's token alone: every caller of the file
-presents the same `job_workflow_ref`, so the `environment` claim is what keeps one project's stage
-job from opening another project's token. The promote policy holds the one team token
-(`VERCEL_TOKEN`), which a project token cannot replace: promotion with the project tokens failed
-and was reverted (#5513). The Vercel project tokens can deploy production, so the staging stage
-policies read them from the production manager too. The first nine are reusable workflows: a
-deploy workflow's own file belongs to its trigger-only policy (see "Trigger-only policies" below),
-so the reader jobs live in files of their own, and `scripts/deployment-workflows.test.mjs` pins
-every caller of `decide-vercel-apps.yml` and the OIDC scope its jobs request. Their callers run on
-`workflow_run`, `schedule` and `workflow_dispatch`, which those policies accept under the D53/M112
-carve-out (manager ruling M112, extending D53):
+Infrastructure plan and daily drift jobs (STS environment `production` only, on `refs/heads/main`):
+
+| Workload | Repository | Workflow file | GitHub environment | Events | Cloudflare token | Secrets |
+|---|---|---|---|---|---|---|
+| `ci-infra-cloud-apply` | `Kilo-Org/cloud` | `infra-apply.yml` | `production` | `schedule`, `workflow_dispatch` | read-only | none |
+| `ci-infra-bouncer-apply` | `Kilo-Org/bouncer` | `infra-apply.yml` | `production-infra-apply` | `workflow_dispatch` | read-only | `BOUNCER_INFRA_AXIOM_TOKEN`, `BOUNCER_INFRA_INFISICAL_TOKEN`, `BOUNCER_INFRA_STRIPE_KEY`, `BOUNCER_INFRA_SUPABASE_TOKEN` (own `/ci` folder only) |
+| `ci-infra-byok-apply` | `Kilo-Org/byok_lambda` | `infra-apply.yml` | `production` | `schedule` | none | `KWF_SLACK_ALERT_WEBHOOK_URL` |
+| `ci-infra-bouncer-drift` | `Kilo-Org/bouncer` | `infra-drift.yml` | `infra-drift` | `schedule` | read-only | `KWF_SLACK_ALERT_WEBHOOK_URL`; `BOUNCER_INFRA_AXIOM_TOKEN`, `BOUNCER_INFRA_INFISICAL_TOKEN`, `BOUNCER_INFRA_STRIPE_KEY`, `BOUNCER_INFRA_SUPABASE_TOKEN` (own `/ci` folder only) |
+| `ci-kwf-infra-drift` | `Kilo-Org/kilo-workflow` | `infra-drift.yml` | `production` | `schedule`, `workflow_dispatch` | none | `KWF_SLACK_ALERT_WEBHOOK_URL` |
+
+Only the two bouncer infra jobs can request `kilo-infra-github` installation tokens for
+`cloud`, `bouncer`, `byok_lambda` and `kilo-workflow`. The grant allows repository Administration
+and Actions read and organization Members read. Actions read also grants access to the workflow
+logs and artifacts of all four repositories.
+
+The Vercel stage and decision jobs read no STS bundle: they exchange their GitHub OIDC token for a
+short-lived Vercel token through `.github/actions/vercel-oidc-token`, with one Vercel OIDC policy
+per GitHub environment. The promote policy keeps one bundle read, `AXIOM_ANNOTATION_TOKEN`, for
+deployment annotations; its Vercel token also comes from the OIDC exchange. The promote job is a
+reusable workflow: the reader job lives in a file of its own, and
+`scripts/deployment-workflows.test.mjs` pins its callers and the OIDC policy each run selects. Its
+callers run on `workflow_run`, `schedule` and `workflow_dispatch`, which the policy accepts under
+the D53/M112 carve-out (manager ruling M112, extending D53):
 `D53_M112_CI_BUNDLE_CARVE_OUT` in `src/policy/schema.ts` lists exactly
-`stage-vercel-deployment.yml`, `promote-vercel-deployment.yml` and
-`cloud-agent-sentry-sourcemaps.yml`, and admits a policy only when it is a `Kilo-Org/cloud` policy
-on `refs/heads/main`, binds a GitHub environment, names exactly one of those files, accepts no
-event beyond those three, holds at least one secret, and grants no token, dynamic grant or
-environment grant. These jobs already received the same values as GitHub secrets on the same
-triggers; the environments `production`, `staging` and `release` admit deployments from `main`
-only (read back 2026-11-27), and the six `*-vercel-*` environments must be created with the same
-`main`-only branch policy before the first run.
-
-`ci-vercel-decision` is the M64 exception (Igor, 2026-11-28), separate from D53/M112 so that other
-policies over `decide-vercel-apps.yml` inherit nothing: the Vercel decision job reads both projects'
-tokens to compare each serving deployment against the candidate, and it is reusable, so its token
-names its own `job_workflow_ref` whatever caller invoked it. `CI_VERCEL_DECISION_BUNDLE_EXCEPTION`
-in `src/policy/schema.ts` pins the workload, the environment `production-vercel-decision` (with a
-`main`-only branch policy), `refs/heads/main`, the one workflow file, the three events, the
-manager environment and exactly `VERCEL_TOKEN_APP` and `VERCEL_TOKEN_AI_GATEWAY` from the
-production `/shared` folder (D115: no duplicate local copy), with no token, dynamic or environment
-grant. The trusted read runs before any candidate checkout or package install; the job that runs
-candidate code has no `id-token`.
+`promote-vercel-deployment.yml`, and admits a policy only when it is a `Kilo-Org/cloud` policy on
+`refs/heads/main`, binds a GitHub environment, names that file, accepts no event beyond those
+three, holds at least one secret, and grants no token, dynamic grant or environment grant. These
+jobs already received the same values as GitHub secrets on the same triggers; the environments
+`production` and `release` admit deployments from `main` only (read back 2026-11-27).
 
 Out-of-band alerting stays outside STS, like its bootstrap credentials:
 
@@ -825,12 +1066,15 @@ Out-of-band alerting stays outside STS, like its bootstrap credentials:
 | `notify-main-failure.yml`, `notify-production-deploy-failure.yml` | `DEPLOY_NOTIFY_SLACK_WEBHOOK_CI_URL` | Workflow and deployment failures must reach Slack even if STS is unavailable. |
 
 A Worker whose config lives in another repository is listed in `EXTERNAL_WORKLOADS` in
-`test/repo/worker-configs.ts`. The config check below cannot read that config, so that repository's
-review covers its STS binding; this repository refuses any config that deploys under the name.
+`test/repo/worker-configs.ts` while a `worker-binding` policy here still backs it, and in
+`EXTERNAL_DEPLOYMENT_NAMES` when only its deployment name stays reserved. The config check below
+cannot read that config, so that repository's review covers its STS binding; this repository
+refuses any config that deploys under either name.
 
 `test/repo/worker-configs.test.ts` reads every `wrangler*.json`, `wrangler*.jsonc` and
 `wrangler*.toml` the checkout tracks, or holds untracked and not ignored, test fixtures included
-(`cloud-agent-e2e.yml` deploys `services/cloud-agent-next/test/e2e/wrangler.fake-llm.jsonc`).
+(`test/e2e/deploy/deploy-e2e-worker.sh` deploys
+`services/cloud-agent-next/test/e2e/wrangler.fake-llm.jsonc`).
 Ignored configs stay out: `wrangler.runtime-generated.json` and
 `.wrangler/wrangler.e2e-test.jsonc` are rendered at deploy time from a tracked `wrangler.jsonc` this
 check already reads. Each file is parsed with Wrangler's own parser, every env block and every
@@ -856,24 +1100,25 @@ gains a key nobody classified. The check fails when:
   URL is a secret) and Durable Object SQL bindings (STS writes its webhook secret through one);
 - a non-production block (any env block or `previews`) of a config that binds STS reads a secret
   from the production Secrets Store `342a86d9e3a94da698e82d0c6e2a36f0` whose name lacks a `_DEV`,
-  `_DEVELOPMENT`, `_LOCAL`, `_STAGING` or `_TEST` suffix;
+  `_DEVELOPMENT`, `_LOCAL` or `_TEST` suffix;
 - the top level of a config that binds STS has crons and an env block inherits them (leaves
-  `triggers` out) or, outside `staging`, sets any cron: an accidental `wrangler deploy --env local`
+  `triggers` out) or sets any cron: an accidental `wrangler deploy --env local`
   must not run production schedules;
-- anything but the STS deployment of that environment (`sts` → `kilo-audit`, `sts-staging` →
-  `kilo-audit-staging`, `sts-local` and the test config `sts-test` → `kilo-audit-local`) produces to
+- anything but the STS deployment of that environment (`sts` → `kilo-audit`, `sts-local` and the
+  test config `sts-test` → `kilo-audit-local`) produces to
   a `kilo-audit*` queue, or anything but the matching `audit-relay*` deployment consumes one or
   dead-letters into one;
 - anything but the matching relay deployment binds a `kilo-audit-archive*` bucket (`audit-relay` →
-  `kilo-audit-archive`, `audit-relay-staging` → `kilo-audit-archive-staging`, `audit-relay-local` →
+  `kilo-audit-archive`, `audit-relay-local` →
   `kilo-audit-archive-local`, the test config `audit-relay-test` → `kilo-audit-archive-test`), as
-  `bucket_name` or `preview_bucket_name`, or the production or staging binding lacks
+  `bucket_name` or `preview_bucket_name`, or the production binding lacks
   `"jurisdiction": "eu"`;
 - a route outside the STS or relay config covers one of their hostnames;
 - a config other than the STS, STS test, relay or relay test config deploys under one of their
   names;
-- a config deploys under the name of a workload in `EXTERNAL_WORKLOADS`: it would replace that
-  Worker and, through `props.caller`, read its bundle;
+- a config deploys under the name of a workload in `EXTERNAL_WORKLOADS` or
+  `EXTERNAL_DEPLOYMENT_NAMES`: it would replace that Worker, and for a policy-backed name read its
+  bundle through `props.caller`;
 - a `worker-binding` policy names a workload that no config here binds STS as and
   `EXTERNAL_WORKLOADS` does not list, or the list names a workload without such a policy.
 
@@ -889,8 +1134,7 @@ Secret values never appear in an audit event, a log line or a Durable Object res
 A Vercel function's own OIDC token (header `x-vercel-oidc-token`) carries the team-wide audience
 `https://vercel.com/<team slug>`, which every project and every preview deployment of the team
 shares; STS refuses it. The caller first exchanges it for a token whose only audience is the STS
-issuer of the environment it calls (`https://sts.kiloapps.io`, staging
-`https://sts-staging.kiloapps.io`). The exchange (`POST https://oidc.vercel.com/~token` with
+issuer (`https://sts.kilo-sts.dev`). The exchange (`POST https://oidc.vercel.com/~token` with
 `{ token, aud }`, what `getVercelOidcToken({ audience })` in `@vercel/oidc` 3.8 or later calls)
 keeps the base token's `exp`, sets `aud`, adds `act` `{ iat, aud: "https://vercel.com/<team slug>" }`,
 and issues from the team slug issuer (https://vercel.com/docs/oidc/reference,
@@ -920,7 +1164,7 @@ share it. It refuses to exchange an exchanged token (401, proof runs 2 and 3). A
 client therefore never exchanges once per instance: it shares the exchanged token through the
 Vercel Runtime Cache (decision D10, design 4.4 and Q49), with the algorithm in
 `packages/service-token-client/src/vercel/shared-token.ts` (`vercelIdentity` in the client's
-`/vercel` subpath; the proof harness re-exports it): key SHA-256 of the base token's `owner_id`,
+`/vercel` subpath): key SHA-256 of the base token's `owner_id`,
 `project_id`, `environment`, `custom_environment_id` and `deployment_id` and the audience (Vercel
 renews the base token during a deployment's life, even mid-wave, so the token itself is not in the
 key); memory, then the cache, a cached token used until its own `exp` minus 60 seconds whatever
@@ -959,34 +1203,23 @@ serves deployments, not people. The refusal is audited with the `user_id`. For t
 policy cannot list the Vercel `development` environment.
 
 Authorization keys on the stable ids only: `owner_id` must be `teamId`, `project_id` must be
-`projectId`, and `environment` must be listed, or, for a custom environment, `custom_environment_id`
-must equal a listed `customEnvironmentId` (a custom environment's slug never matches). The names
+`projectId`, and `environment` must be `production`. A custom environment's token (one carrying
+`custom_environment_id`) never matches. The names
 (`owner`, `project`) only have to agree with `sub`
 (`owner:<team slug>:project:<project name>:environment:<environment>`) and `owner` with `teamSlug`;
 `projectName` is never compared. One project id maps to one workload.
 
-Environment mapping (design 6.2), checked when the policy loads and again on every token:
-
-| Verified Vercel target | STS instance | Grants |
-|---|---|---|
-| `production` | `production` | Top-level lists and `environmentGrants.production` |
-| `preview` | `staging` | `environmentGrants.preview`, if declared |
-| Custom environment, by id | `staging` | `environmentGrants` key `custom:<customEnvironmentId>` |
-
-Vercel's [OIDC claim reference](https://vercel.com/docs/oidc/reference#additional-claims) defines
-`environment` for standard targets and `custom_environment_id` as the stable ID of a custom target.
-The Web custom `staging` target (`--target=staging`) uses the grant keyed by its
-`customEnvironmentId`. A listed target without a grant is not admitted on staging STS.
-Use staging values only in the custom staging target.
+Environment mapping (design 6.2), checked when the policy loads and again on every token: a
+Vercel policy lists `environments: [production]` and `identity.environments: [production]`
+exactly. The verified `production` target gets the top-level lists and
+`environmentGrants.production`. A `preview`, custom or `development` token is refused.
 
 The AI gateway (`apps/ai-gateway`, workload `ai-gateway`) is the project `kilocode-ai-gateway`
-(`prj_cFtsRYRBCm4qa8D35LC2j183FohC`). Production and its custom `staging` target have separate
-grants, as for Web. Both projects share the team issuer `https://oidc.vercel.com/kilocode`;
-their project ids distinguish them.
+(`prj_cFtsRYRBCm4qa8D35LC2j183FohC`). Both projects share the team issuer
+`https://oidc.vercel.com/kilocode`; their project ids distinguish them.
 
-A policy fails to load when a listed Vercel environment can read none of the policy's STS
-environments, or when one of its STS environments has no listed Vercel environment that may read it.
-A token from a listed Vercel environment that this STS deployment may not serve is refused with
+A token from a listed Vercel environment that this STS deployment may not serve (a local run) is
+refused with
 `environment_mismatch`. A refusal of a verified Vercel token is audited with `owner_id`,
 `project_id`, `environment`, `custom_environment_id` and `user_id` only (actor
 `vercel:<owner_id>/<project_id>` or the policy's workload), never a name or the token. The verified
@@ -995,16 +1228,17 @@ outcome carries the token's `exp` and `iat` (`attestationExp`, `attestationIat`,
 token `attestationIat` is the exchange time, not the base token's issue time, so it says nothing
 about how old the deployment's token is.
 
-Person tokens: proof runs 2 and 3 pulled `preview`, `production` and `staging` tokens with
+Person tokens: proof runs 2 and 3 pulled `preview`, `production` and custom-environment tokens with
 `vercel env pull`; each claimed `environment: development` and carried `user_id`, and proof run 3
 showed `user_id` survives the exchange, so STS refuses them before and after it. Build tokens:
 `scope` equals `sub` (`owner:kilocode:project:<name>:environment:<env>`) for function,
 custom-environment and person tokens alike (proof run 3), so STS cannot tell a Vercel build token
 from a function token of the same environment: build code is trusted like the deployment's own
-code (design 6.2). A staging custom-environment function token carries `environment: staging` and
-`custom_environment_id`, so a policy pinned to `production` refuses it on the claim alone.
+code (design 6.2). A custom-environment function token carries its slug as `environment` and
+`custom_environment_id`, so the `production` pin refuses it on the claims alone.
 
-**Merge gate: passed.** Proof run 3 (2026-11-25, `proof/vercel-exchange/README.md`) passed every
+**Merge gate: passed.** Proof run 3 (2026-11-25; the harness `proof/vercel-exchange/` was removed
+after the gate passed, see git history) passed every
 check of the gate run: a 2,500-invocation cold wave on 498 cold instances in `iad1` got every token
 with 2 exchanges, 0 × 429, time to token p99 1,954 ms and max 2,623 ms. For every environment pulled
 from the throwaway proof project, both the pulled and the exchanged token carry `user_id` (gate:
@@ -1013,7 +1247,7 @@ holds). A Vercel workload may now move to STS.
 Cost, with about 2,200 Vercel instance starts per release and 43 releases a day, for R function
 regions (the web app's project setting) and one audience (STS):
 
-| | Exchanges per release | Exchanges per day | Bundle calls per day |
+|  | Exchanges per release | Exchanges per day | Bundle calls per day |
 |---|---|---|---|
 | One exchange per instance (no shared cache) | 2,200, above the limit of about 100 | 94,600 | 94,600 |
 | D10 shared cache | about R (a handful of the shared budget; overlapping releases add theirs) | about 43 R, plus about 12 R if Vercel renews the base token every 2 hours | 94,600 |
@@ -1033,9 +1267,8 @@ healthy load, or at most two GETs within the same 4 s budget if the first fails 
 
 A CI job proves itself with its GitHub Actions OIDC token
 (https://docs.github.com/en/actions/reference/security/oidc), requested with the STS issuer of the
-environment it calls as the audience (`https://sts.kiloapps.io`, staging
-`https://sts-staging.kiloapps.io`):
-`curl -H "Authorization: Bearer $ACTIONS_ID_TOKEN_REQUEST_TOKEN" "$ACTIONS_ID_TOKEN_REQUEST_URL&audience=https://sts.kiloapps.io"`.
+environment it calls as the audience (`https://sts.kilo-sts.dev`):
+`curl -H "Authorization: Bearer $ACTIONS_ID_TOKEN_REQUEST_TOKEN" "$ACTIONS_ID_TOKEN_REQUEST_URL&audience=https://sts.kilo-sts.dev"`.
 The job needs `permissions: id-token: write`. It sends that token as the bearer of
 `POST /v1/bundle` and gets its policy's bundle. Any other audience, including the GitHub default,
 is refused.
@@ -1053,7 +1286,7 @@ identity:
   jobWorkflowRefs:
     - Kilo-Org/kilocode/.github/workflows/publish.yml@refs/heads/main
   events: [workflow_dispatch]
-secrets: [KILOCODE_AUR_KEY, KILOCODE_MAINTAINER_APP_KEY]
+secrets: [KILOCODE_AUR_KEY]
 ```
 
 How a token finds its policy, in this order:
@@ -1069,7 +1302,12 @@ How a token finds its policy, in this order:
    `repo:<owner>@<owner id>/<repo>@<repository id>:environment:<environment>` (a policy without an
    `environment`: `repo:...:ref:<ref>`), `ref` must be in `refs`, the matched `jobWorkflowRefs`
    entry must be pinned to that same `ref`, and `event_name` must be in its allowlist (the policy's
-   `events`, unless `jobWorkflowEvents` replaces it for that exact entry). A failure is refused
+   `events`, unless `jobWorkflowEvents` replaces it for that exact entry). A policy with
+   `requireRefProtected: true` also requires `ref_protected` to be the string `"true"` (the ref has
+   branch protection or a ruleset); every production policy on `Kilo-Org/cloud`,
+   `Kilo-Org/kilocode`, and `Kilo-Org/kilocode-landing` sets it. The flag is not part of the policy
+   identity digest, so enabling it does not revoke
+   tokens already minted. A failure is refused
    `identity_rejected` and audited under the policy's workload. A `legacySubject` policy
    also accepts GitHub's default subject `repo:<owner>/<repo>:environment:<environment>` (or
    `:ref:<ref>`); the id claims and every other binding still apply.
@@ -1087,18 +1325,29 @@ Rules the loader enforces:
   calling run, so a run on one listed ref that calls a workflow pinned to another listed ref is
   refused. Desktop's `repoContextRef.callerWorkflowRef` pins the top-level caller at the same
   single ref; it is available only for Desktop's exact repository name and ids, with an
-  environment and without `legacySubject`. Other policies do not check `workflow_ref`: any
-  caller on a listed ref that calls a listed reusable workflow there, with a listed event and in
-  the policy's environment, gets the bundle. Neither format compares `workflow_sha` or
-  `job_workflow_sha`.
-- `events` is an allowlist of `push`, `schedule`, `workflow_dispatch` and `workflow_run`. No event
-  that a fork author can start (`pull_request`, `pull_request_target`, `issues`, `issue_comment`,
-  `pull_request_review`, `discussion`, `merge_group` and the rest) can be listed. A policy that
-  lists `workflow_run` lists no other event, binds an `environment`, and does not grant
+  environment and without `legacySubject`. Any other policy may pin the top-level caller with
+  `callerWorkflowRefs`, a list of `<owner>/<repo>/.github/workflows/<file>@<ref>` entries in the
+  policy's own repository and refs (no wildcard): the token's `workflow_ref` must equal one, and a
+  missing or other caller is refused `identity_rejected` with `caller_workflow` `missing` or
+  `mismatch` in its denial claims. It cannot be combined with `repoContextRef` or
+  `directWorkflow`. The Kilo-Org/cloud deploy policies set it: `ci-deploy-cloud`
+  (deploy-production.yml, worker-version-deploy.yml, a manual deploy-workers.yml) and
+  `ci-vercel-promote` (deploy-production.yml, redeploy-web.yml, the secure-proxy deploy). A policy
+  without it accepts any caller on a listed ref that calls a listed reusable workflow there, with a
+  listed event and in the policy's environment. Neither format compares `workflow_sha` or `job_workflow_sha`.
+- `events` is an allowlist of `push`, `schedule`, `workflow_dispatch`, `workflow_run` and
+  `issue_comment`. `issue_comment` is admitted for exactly one policy,
+  `ci-meta-janitor-approve`, and only when the whole policy equals
+  `CI_META_JANITOR_BUNDLE_EXCEPTION` in `src/policy/schema.ts` (one workload, repository and ids,
+  the `meta-janitor-approve` environment, `refs/heads/main`, one workflow file, one event, one
+  pinned `github-app-token` grant, no bundle secret); every other policy that lists it fails to
+  load, because anyone can comment on a public pull request. No other event a fork author can start
+  `issues`, `pull_request_review`, `discussion`, `merge_group` and the rest) can be listed. A policy
+  that lists `workflow_run` lists no other event, binds an `environment`, and does not grant
   `production`: GitHub gives a `workflow_run` job the default branch as its `ref` even when a fork's
-  pull request started the upstream run, and STS cannot see that run. Three carve-outs: trigger-only
-  policies (Q71, below), the deploy-only policies of `Q71_CLOUDFLARE_DEPLOY_CARVE_OUT` (Q71b,
-  below), and the secret bundles of `D53_M112_CI_BUNDLE_CARVE_OUT` (above).
+  pull request started the upstream run, and STS cannot see that run. Two carve-outs: the
+  deploy-only policies of `Q71_CLOUDFLARE_DEPLOY_CARVE_OUT` (Q71b, below), and the secret bundles
+  of `D53_M112_CI_BUNDLE_CARVE_OUT` (above).
 - `jobWorkflowEvents`, when present, maps one or more exact entries in `jobWorkflowRefs` to
   nonempty event lists that replace `events` for those entries only. It does not change how the
   token selects a policy. It cannot be used with `workflow_run` in either list or to amend a
@@ -1107,9 +1356,10 @@ Rules the loader enforces:
   unless it equals an entry of `GITHUB_PRODUCTION_REF_EXCEPTIONS` in every field (today only
   `ci-kilocode-app-key-v2`); a policy with token grants binds an `environment`.
 - The workload is named `ci-<job>`, and its secrets live in `/ci/<workload>` (then `/shared`,
-  except for local-only names). A local-only name with an approved alias requires its exact local
-  reference. No other kind of policy may use a `ci-` name, so a workload's name alone fixes its
-  folder and a stored bundle never moves between `/workloads` and `/ci`.
+  except for local-only and aliased names). A local-only name with an approved alias requires its
+  exact local reference; any aliased name never falls back to a same-name `/shared` row. No other
+  kind of policy may use a `ci-` name, so a workload's name alone fixes its folder and a stored
+  bundle never moves between `/workloads` and `/ci`.
 
 Preconditions on the GitHub side, which STS cannot check:
 
@@ -1136,7 +1386,7 @@ Preconditions on the GitHub side, which STS cannot check:
   has no required reviewers, so the branch rulesets carry the review: `v2` requires an approved
   pull request with no bypass actor, the same bar as `main`. `ci-kilocode-app-key-v2` pins the
   whole `kilo-v2.yml` file, so a job added to that file later with `environment: automation`
-  would also receive the key; such a change needs an approved pull request on `v2`.
+  would also receive the installation token; such a change needs an approved pull request on `v2`.
 - **Environment names** use only letters, digits, `.`, `_` and `-`, and the workflow spells them
   exactly as the policy does.
 - **Desktop rollout.** The STS identity belongs to the workflow file, not to a job name or matrix
@@ -1169,529 +1419,579 @@ has a GitHub policy (360 a day per environment; a 304 when nothing changed), and
 push per GitHub policy per refresh: with the 8 kilocode policies, 8 `BundleDO` calls every 4
 minutes, or 2,880 a day in production.
 
-## Migration run attestation
+## GitHub App installation tokens
 
-The migration proxy (`services/migration-proxy`, design Q64a) applies production database
-migrations for the deploy workflows' `db-gate` job, which no longer holds a database credential.
-The job sends its GitHub OIDC token, requested with the proxy's own audience
-(`MIGRATION_PROXY_AUDIENCE`: `https://migration-proxy.kiloapps.io`, staging
-`https://migration-proxy-staging.kiloapps.io`), to the proxy; the proxy passes the raw token to
-`SecretsBroker.attestGithubRun({ token })` over its STS binding, and STS answers
-`GithubRunAttestationResultSchema` (`@kilocode/sts-contracts`):
+`POST /v1/ci/github-app-token`: a GitHub Actions job posts its GitHub OIDC token (audience: this
+STS) and gets a GitHub App installation token for the repositories and permissions its policy
+grants. A Vercel production deployment presents its exchanged Vercel identity instead and receives
+the same kind of token under a read-only grant. STS reads the App private key from
+`/ci/minting/KILOCODE_MAINTAINER_APP_PRIVATE_KEY` as the `minting` identity (the read-only KWF
+App's from `/ci/minting/KWF_READONLY_APP_PRIVATE_KEY`, the KWF publisher App's from
+`/ci/minting/KWF_PUBLISHER_APP_PRIVATE_KEY`, the kilocode release-committer App's from
+`/ci/minting/KILOCODE_RELEASE_COMMITTER_APP_PRIVATE_KEY`, the `kilo-env-sync` App's from
+`/ci/minting/KILO_ENV_SYNC_APP_PRIVATE_KEY`, the `kilo-kwf-gh-runner` App's from
+`/ci/minting/KILO_KWF_GH_RUNNER_APP_PRIVATE_KEY`, and the inventory App's from
+`/ci/minting/KILO_INFRA_GITHUB_APP_PRIVATE_KEY`, each key signing only its own App's JWT), signs the RS256 App
+JWT itself (GitHub allows at most 10 minutes), resolves the App's installation id from a cache in
+the object's DO KV storage (kept up to 24h under `(owner, slug, clientId, keyThumbprint)`), and
+calls `POST /app/installations/<id>/access_tokens` with the grant's exact
+`repositories` and `permissions`. The key stays in STS; the App JWT and the token are never logged
+or stored. GitHub caps the token at one hour, so the grant has no lifetime field.
 
-- `ok`: `workload`, `github` (`repositoryId`, `repositoryOwnerId`, `environment`, `ref`, `sha`,
-  `eventName`, `jobWorkflowRef`, `runId`, `runAttempt`, all from the verified token) and
-  `expiresAt` (the token's own expiry). The proxy re-checks every value against its own config.
-- `denied`: `caller_not_allowed` (any props caller but `migration-proxy`), `identity_rejected`
-  (a token that does not verify with the proxy audience: the STS-issuer audience, another ref or
-  workflow file, an expired token, a missing `sha` or run claim, or an empty
-  `MIGRATION_PROXY_AUDIENCE`), `unknown_workload`, `environment_mismatch`, and
-  `grant_not_allowed` (a policy without `migration-run`).
-- `unavailable` with `retryAfterSeconds`: GitHub's discovery or key set could not be fetched.
-
-STS verifies the token as for `/v1/bundle` (issuer, exact subject, ref, workflow file, event
-allowlist, environment), but only with `MIGRATION_PROXY_AUDIENCE`, and then requires the matched
-policy's `migration-run` grant. The audiences never swap: every other route verifies with
-`STS_ISSUER`, so a proxy token reads no bundle, mints no token and gets no deploy token, and a
-token for STS starts no run. A policy holding `migration-run` is left out of every other route's
-verifier, so its job's token opens nothing there even with the STS audience.
-
-**Trigger-only policies.** `ci-db-migrate` (production, `deploy-production.yml`) and
-`ci-db-migrate-staging` (staging, `deploy-staging.yml`) hold the dynamic grant
-`{ grant: migration-run }` and nothing else. The loader requires: a `github-oidc` identity with an
-`environment` (production also only `refs/heads/main`); no secret, audience, scope, other dynamic
-grant or environment grant; and no other policy, in any environment, naming one of its workflow
-files (on top of the rule that two policies may not share a repository, environment and workflow
-file). Q71 carve-out (Igor, 2026-11-27): such a policy may list `workflow_run` together with
-`schedule` and `workflow_dispatch` and grant production, as may the deploy-only policies of
-`Q71_CLOUDFLARE_DEPLOY_CARVE_OUT` (Q71b) and the D53/M112 secret bundles above; the workflow's
-`workflow_run` trigger stays limited to `branches: [main]`. The name
-`migration-proxy` is registered for the proxy's own
-Worker: the change that adds the Worker turns it into its `worker-binding` policy (staging and
-production, `MIGRATION_PROXY_DB_PASSWORD` and `MIGRATION_PROXY_GITHUB_APP_KEY` in
-`/workloads/migration-proxy`), since the repository check refuses a worker-binding policy no
-Worker here binds STS as.
-
-**Audit.** An attestation STS gives writes no row (the proxy writes `run_started`). A refusal of an
-identified caller (a props caller, or a token whose signature verified) becomes
-`ai.kilo.sts.migration_attest.denied` through the denial object, channel `migration-attest`,
-merged per minute like every denial. The proxy's own events (`ai.kilo.migration_proxy.*`,
-`MIGRATION_PROXY_AUDIT_TYPES`) travel on its own queues, which audit-relay admits only for
-`migration-proxy:<environment>:` streams with source `kilo:migration-proxy:<environment>`.
-
-**Cost.** One RPC per proxy POST or poll: one JWKS-cached verify in the Worker, no Durable Object
-hop, and a denial hop only for a refusal. The attestation verifier is its own per-isolate instance
-(`src/migration/attest.ts`), apart from the routes' verifier, because it verifies with another
-audience and over every policy. So an isolate that serves both may fetch GitHub's discovery
-document and key set once more (two small fetches, then cached like the routes' copy), and keeps
-one more cached key set in memory, a few kilobytes.
-
-## Database leases
-
-STS brokers one PostgreSQL role per request from Infisical's dynamic PostgreSQL engine (design 4.5,
-6.1 job 3). The role exists only for its lease: Infisical creates it with a random password and a
-`VALID UNTIL` expiry, and runs the revocation statement (end the role's sessions, drop it) when the
-caller revokes it or the lease expires. STS never stores the username or the password; they pass
-through the lease object to the caller once.
-
-| Grant | Who may hold it | Infisical dynamic secret | Ceiling | The role | Target STS returns |
-|---|---|---|---|---|---|
-| `replica-read` | A `worker-binding` policy (bouncer-watch) | `replica-read` in `/dynamic/replica-read` | 8 hours, 4 active | Member of `kilo_lease_replica_read`: explicit `SELECT` grants on approved `public` relations, plus any effective access from role membership or `PUBLIC` (see Risks) | None: the consumer keeps its own replica host |
-
-Each dynamic secret sits alone in its folder because an Infisical `dynamic-secrets` permission is
-scoped by environment and folder and cannot name a secret.
-
-**Policy.** `dynamic` lists one entry per grant:
+On a cache miss the relay checks GitHub's `GET /orgs/Kilo-Org/installation` reply against
+the pinned App ID, installation ID, slug and owner. A missing or mismatched `app_id` blocks
+fresh lookups for that App. STS returns a retryable `503`; cached installation IDs can still
+serve mints until expiry. Restore the verified pin and redeploy the relay to recover.
 
 ```yaml
-workload: bouncer-watch
-environments: [staging, production]
-identity:
-  kind: worker-binding
-secrets: [BOUNCER_WATCH_AXIOM_QUERY_TOKEN]
 dynamic:
-  - grant: replica-read
-    maxTtlSeconds: 9000 # the daily run's 150 minutes
-    defaultTtlSeconds: 3600 # the hourly run's 60 minutes
-    maxActive: 2 # the hourly and daily runs overlap
+  - grant: github-app-token
+    installation: kilo-maintainer
+    repositories: [Kilo-Org/kilocode]
+    permissions:
+      contents: write
+      pull_requests: write
+    maxPerHour: 4
+    maxPerRun: 8
 ```
 
-The loader refuses an unknown grant or field (`ci-migration` included: it was removed with the
-migration proxy, design Q64a), a grant listed twice, a `maxTtlSeconds` above the grant's ceiling
-(8 hours), a `defaultTtlSeconds` above `maxTtlSeconds` or below 5 minutes, a `maxActive` above the
-grant's ceiling (4), and `replica-read` on any identity but `worker-binding`. A policy without
-`dynamic` leases nothing. No lease is served over HTTP: `/v1/lease` and `/v1/lease/revoke` are
-gone, since no identity but a Worker binding can hold a grant.
+Rules the loader enforces:
 
-**Calling it.** A Worker calls its binding; the answer is `LeaseResultSchema` in
-`@kilocode/sts-contracts`:
+- Only a `github-oidc` policy bound to a GitHub environment, accepting `refs/heads/main` alone, in
+  every STS environment. `workflow_run` is refused except for the pinned `ci-kilo-mcp-release`
+  exception (which also pins `callerWorkflowRefs` to `deploy-production.yml@refs/heads/main`), and
+  `issue_comment` is refused except for the pinned `ci-meta-janitor-approve` exception. A policy
+  may list up to 4 `github-app-token` entries with disjoint repositories; each request matches at
+  most one entry and never unions repositories or permissions across entries.
+- A `vercel-oidc` policy holds the grant in `environmentGrants.production` alone, with every
+  permission at `read`: any pull request builds a preview deployment, so no preview
+  target may hold an installation token, and its caller names no run (`maxPerRun` is refused and
+  every mint counts against `maxPerHour`). The web policy grants it for the admin PR counts and
+  contributor champions sync (`apps/web/src/lib/github/sts-admin-stats-token.ts`).
+- `repositories` and `permissions` are explicit lists; no wildcard is expressible. Permission
+  names are GitHub's own (`GITHUB_APP_PERMISSION_NAMES` in `@kilocode/sts-contracts`), each `read`
+  or `write`; `metadata` is read-only. `write` on `secrets`, `dependabot_secrets`,
+  `organization_secrets`, `administration`, `environments`, `members`, `organization_administration`,
+  `organization_custom_org_roles`, `organization_custom_roles`, `organization_self_hosted_runners`,
+  `organization_user_blocking`, `keys` or `gpg_keys` fails the load: it can mint or grant a
+  credential that outlives the token (with the sole pinned exception of `kwf-webhook` on
+  `kilo-kwf-gh-runner`, restricted to `Kilo-Org/cloud` with `actions` and
+  `organization_self_hosted_runners` only and zero repo `administration: write`).
+- `maxPerHour` is at most 12 for a GitHub job, 60 for a read-only Vercel or GCP grant, 120 for the
+  pinned production `kwf-webhook` GCP workload on `kilo-kwf-gh-runner`, and 240
+  for the pinned production `gcp-oidc` KWF workloads (`kwf-fixer` and `kwf-fixer-launcher` on
+  `kwf-readonly`, and `kwf-publisher` on `kwf-publisher`, each enforced by both loader and Durable
+  Object on its exact service account and subject); `maxPerRun` is at most 64. Without `maxPerRun`, the workload's mints in the last hour count. Under `maxPerRun`, each other run attempt counts once against `maxPerHour`
+  and the caller's own run attempt may make `maxPerRun` mints (`run_limit` beyond), as for
+  Cloudflare deploy tokens.
 
-```ts
-const lease = await env.STS.lease({ grant: 'replica-read', ttlSeconds: 3600 });
-if (lease.status !== 'ok') throw new Error(`no lease: ${lease.status}`);
-try {
-  // lease.username, lease.password, lease.expiresAt; keep them in memory only
-} finally {
-  await env.STS.revokeLease(lease.leaseId);
-}
+Request and answer:
+
+- The body `{}` takes the whole grant. `{repositories, permissions}` takes a subset: every name
+  must be in the grant and a `write` grant may be narrowed to `read`; anything else answers
+  `denied` `request_exceeds_grant` (403) and is audited, before any GitHub call.
+- `ok` answers `{ token, expiresAt }` with GitHub's own expiry. `denied` carries
+  `grant_not_allowed`, `request_exceeds_grant`, `not_configured` or an identity reason; `limited`
+  `rate_limited` or `run_limit` with `Retry-After`; `invalid_request` (400) and `unavailable`
+  (503, `Retry-After`) as on the other mint routes. Every answer is `no-store`.
+- GitHub's answer is validated: `expires_at` within one hour, and for repository-scoped tokens
+  `repository_selection` must be `selected`, `repositories` must match the effective list, and
+  every permission must match what was asked plus GitHub's implicit `metadata: read`. For
+  organization-only permissions (such as `members: read`, where GitHub omits `repositories` and
+  grants no repository permissions), an omitted/empty `repositories` list is accepted only when
+  zero repository permissions (including `metadata: read`) are present on the returned token. A
+  token that fails a check is revoked (`DELETE /installation/token`) and never returned;
+  `github_app_token.mint_failed` records the problem without the token.
+- GitHub 401, 404, or non-rate-limit 403 (`ip_allow_list`, `installation_suspended`, `forbidden`)
+  answers `not_configured` (403) and audits `github_app_token.mint_failed` with status and cause;
+  422 (the installation does not cover a repository or permission) answers `grant_not_allowed` and
+  audits `mint_failed`; 429, rate-limit 403 (`rate_limit`, `secondary_rate_limit`), relay refusals
+  (`relay_refused`), 5xx, and transport failures log status and cause with `console.error` (no
+  secrets) and answer `unavailable` (503, `Retry-After`). A token is returned only with its
+  `github_app_token.minted` row committed; a failed append revokes it and answers `unavailable`.
+- **Egress via `services/github-app-relay`:** Cloudflare Workers egress IPs are not on the `Kilo-Org`
+  enterprise GitHub IP allow list. When `GITHUB_APP_RELAY_URL` is set (production:
+  `https://github-app-relay.kiloapps.io/sts-github-app`; local/tests: empty),
+  `GithubAppTokenDO` routes `GET /orgs/Kilo-Org/installation`,
+  `POST /app/installations/109297838/access_tokens`, and `DELETE /installation/token` through
+  `services/github-app-relay`, authenticating with a short-lived production STS service token signed by
+  `TokenSignerDO` (`workload: sts`, `audience: github-app-relay`,
+  `scope: github-app-relay:sts.github-app-mint`) in `Kilo-Relay-Authorization`. The relay pins
+  `/sts-github-app/*` to the production STS verifier alone and stamps every GitHub-forwarded
+  response with `x-kilo-relay-upstream: github`. Any relayed response carrying `x-kilo-relay-error`
+  or lacking `x-kilo-relay-upstream: github` (including an older relay build's 403 `not_allowed`)
+  fails closed to retryable HTTP 503 (`relay_refused`, logged without `mint_failed`/`denied`
+  audit rows); a relay 401 also evicts the cached relay token.
+- `GithubAppTokenDO`, one per environment, holds the hour's mint rows and the
+  `sts:<environment>:github-app-tokens` stream; denials are `github_app_token.denied` rows.
+
+Setup and deploy order (automated in `.github/workflows/deploy-production.yml`):
+
+1. Store the Kilo Maintainer App's PEM private key at
+   `/ci/minting/KILOCODE_MAINTAINER_APP_PRIVATE_KEY`, readable by the `minting` identity. It is
+   the same value as `/shared/KILOCODE_MAINTAINER_APP_KEY`, which stays until step 6. Likewise
+   store the read-only KWF App's PEM key at `/ci/minting/KWF_READONLY_APP_PRIVATE_KEY`, the
+   KWF publisher App's PEM key at `/ci/minting/KWF_PUBLISHER_APP_PRIVATE_KEY`, the kilocode
+   release-committer App's PEM key at `/ci/minting/KILOCODE_RELEASE_COMMITTER_APP_PRIVATE_KEY`,
+   the dedicated `kilo-env-sync` App's PEM key at `/ci/minting/KILO_ENV_SYNC_APP_PRIVATE_KEY`, and
+   the dedicated `kilo-kwf-gh-runner` App's PEM key at
+   `/ci/minting/KILO_KWF_GH_RUNNER_APP_PRIVATE_KEY` and the `kilo-infra-github` App's PEM key
+   at `/ci/minting/KILO_INFRA_GITHUB_APP_PRIVATE_KEY`,
+   readable by the
+   `minting` identity alone; rotating any App key is replacing its `/ci/minting` value, and no
+   policy may name any of them as a bundle secret.
+2. On merge to `main`, `deploy-production.yml` runs `deploy-github-app-relay` strictly before
+   `deploy-workers` (which deploys `services/sts`), verifying `/healthz` and an unlisted `403`
+   refusal over HTTPS (`https://github-app-relay.kiloapps.io`) before STS rolls out. During any
+   gap or rollback, STS fails closed to retryable HTTP 503 (`relay_refused`).
+3. Confirm `services/sts` deployed on `main` with production
+   `GITHUB_APP_RELAY_URL=https://github-app-relay.kiloapps.io/sts-github-app`.
+4. Probe end-to-end: once the `Kilo-Org/kilocode` caller switch returns, run
+   `gh workflow run nix-hashes.yml -R Kilo-Org/kilocode --ref main -f sts_check=true` (or trigger a
+   `Kilo-Org/cloud` workflow on `main` holding a `github-app-token` grant). Verify HTTP 200,
+   `github-app-relay` journald logs (`caller: "sts"`, `environment: "production"`, no tokens), and
+   `ai.kilo.sts.github_app_token.minted` in `kilo-audit`.
+5. Migrate remaining callers to `POST /v1/ci/github-app-token`.
+6. Once every caller holds an installation token (the remaining callers are on `main`), remove
+   `KILOCODE_MAINTAINER_APP_KEY` from the remaining policy and delete the `/shared` secret.
+
+
+## Database migration leases
+
+`POST /v1/ci/db-migration-lease` and `POST /v1/ci/db-migration-lease/revoke`: a GitHub Actions
+migration job proves itself with its GitHub OIDC token (audience: this STS) and receives a
+short-lived, migration-only Postgres login (`kilo_mig_<runid>_<rand>`) valid for 15 minutes
+(configurable up to 30 minutes), with `CONNECTION LIMIT 2`, `NOINHERIT`, and `NOCREATEROLE`,
+instead of holding a long-lived database credential such as `POSTGRES_URL`.
+
+### Workers -> Supabase Postgres transport decision
+
+Other Workers in this repository reach Supabase Postgres in two ways:
+
+- **Hyperdrive (`pg.Client` with `env.<BINDING>.connectionString`, caching disabled):** used by
+  `services/uts`, `services/auto-routing`, `services/ai-attribution`, and STS's migration-lease
+  issuer when its target is configured with a Hyperdrive binding.
+- **Direct TCP via `cloudflare:sockets` (`pg.Client` under `nodejs_compat`):** used by
+  `services/uts/src/rotation/postgres.ts`. As documented in `services/uts/README.md` ("Login
+  rotation", precondition 1), workerd's `cloudflare:sockets` verifies TLS only against Cloudflare's
+  platform public root store and cannot pin the Supabase Root 2021 CA. Supabase's direct hosts
+  (`db.<ref>.supabase.co:5432`, IPv6-only on newer projects such as UTS) and session poolers
+  (`aws-0-*.pooler.supabase.com:5432`) present certificates signed by the Supabase Root 2021 CA,
+  and setting `rejectUnauthorized: false` is forbidden.
+
+`DbMigrationLeaseDO` therefore supports two configured target transport modes in
+`DB_MIGRATION_LEASE_TARGETS` (JSON var in `wrangler.jsonc`):
+
+1. **`hyperdrive` (chosen path for Supabase production):** STS connects as
+   `kilo_lease_issuer` through a dedicated, caching-disabled Hyperdrive binding
+   (`DB_MIGRATION_LEASE_APP` / `DB_MIGRATION_LEASE_UTS`). Hyperdrive handles Supabase TLS and
+   IPv4/IPv6 origin reachability, and STS builds the client-facing `postgresql://` URL returned to
+   GitHub Actions from `clientHost`, `clientPort`, `clientDatabase`, and `sslMode: "verify-full"`.
+   The `kilo_lease_issuer` password is also archived in Infisical `/ci/minting`
+   (`DB_MIGRATION_ISSUER_APP_PASSWORD` / `DB_MIGRATION_ISSUER_UTS_PASSWORD`) as the rotation source
+   of truth.
+   - **Do not route leased `kilo_mig_*` logins through a pooler that maintains pooled server
+     backends (such as Supabase's Supavisor session pooler `*.pooler.supabase.com`).** When STS
+     revokes a lease (`ALTER ROLE ... NOLOGIN` + `pg_terminate_backend` + `DROP ROLE`), Supavisor
+     detects the terminated idle backend and reconnects to Postgres using the revoked `kilo_mig_*`
+     credentials, logging repeated `28P01` auth failures that trigger Supabase's fail2ban ban
+     against Supavisor's IP (causing subsequent pooled connections to fail with `SQLSTATE 08006`).
+     `EnvVarsSchema` rejects `poolerProjectRef` and `*.pooler.supabase.*` hosts; point `clientHost`
+     directly at the database host (`db.<project-ref>.supabase.co:5432`) using Supabase's dedicated
+     IPv4 add-on where IPv4 runners connect.
+2. **`direct` (public-CA Postgres endpoints and local/CI container tests):** STS connects directly
+   over `cloudflare:sockets` with `pg.Client`, reading the issuer password from Infisical
+   `/ci/minting` as the `minting` identity. Non-loopback hosts require `rejectUnauthorized: true`
+   and SCRAM-SHA-256 authentication (refusing cleartext or MD5).
+
+In both modes, STS computes an RFC 5802/7677 SCRAM-SHA-256 verifier in the Worker and passes only
+the verifier to `kilo_mig_lease.create_lease($1, $2, $3::timestamptz)` — the plaintext lease
+password never crosses the wire to Postgres and never appears in DDL statements or server logs.
+
+### Grant schema and policy rules
+
+```yaml
+dynamic:
+  - grant: db-migration-lease
+    target: app # 'app' | 'uts' for migrations; 'app-readonly' | 'app-dml' for operator scripts
+    ttlSeconds: 900 # 300..1800, default 900 (15 min)
+    maxPerRun: 2 # 1..4, default 2
+    maxPerHour: 60 # 1..120, default 60
+    # Operator targets only (5000..1800000 ms; default 120000, maximum 1800000):
+    defaultStatementTimeoutMs: 120000
+    maxStatementTimeoutMs: 1800000
 ```
 
-| Answer | Meaning |
-|---|---|
-| `ok` | `leaseId`, `grant`, `username`, `password`, `expiresAt`, `ttlSeconds`, `clamped` (the request asked for more than the policy maximum) |
-| `denied` | `identity_rejected` (the binding carries no valid props), `unknown_workload`, `environment_mismatch`, `grant_not_allowed` |
-| `limited` | `too_many_active` (the policy's `maxActive` of this grant, a creation in progress included) or `rate_limited` (4 creations by this workload in the last minute, whatever their outcome), with `retryAfterSeconds` |
-| `invalid_request` | Not `LeaseRequestSchema`: an unknown grant, a lifetime under 5 minutes or above a day |
-| `unavailable` | Infisical refused or failed, the lease object failed or did not answer in 25 seconds, or the environment has no `MANAGER_PROJECT_SLUG` |
+Rules the loader enforces (`src/policy/schema.ts`):
 
-Revoke answers `revoked` for the caller's own lease once STS has revoked it (no Infisical call
-then), `unavailable` without an Infisical call once STS stopped its revocation as `unconfirmed`,
-and `not_found` for any lease id STS did not hand to this workload, another workload's included.
-An expired lease still goes to Infisical, which answers 404 once its own expiry revocation
-succeeded: expiry stops new logins, not open sessions.
+- Only a `github-oidc` policy bound to a protected `identity.environment`, accepting
+  `refs/heads/main` alone, in every STS environment.
+- At most one `db-migration-lease` grant per policy (`maxPerRun <= maxPerHour`).
+- `workflow_run` is refused except for the pinned `Q71_DB_MIGRATION_LEASE_CARVE_OUT` workflows:
+  `Kilo-Org/cloud/.github/workflows/deploy-production.yml@refs/heads/main` (environment
+  `production`, target `app`), each holding only the `db-migration-lease` grant.
+- Shipped policies:
+  - `ci-db-migrate-app` (production STS -> `deploy-production.yml`, env `production`, target `app`)
+  - `ci-uts-migrate` (production STS -> `uts-production-migrations.yml`, env
+    `uts-production-migrations`, events `[push, workflow_dispatch]`, target `uts`; reads no
+    secret)
+  - `ci-prod-operator-read` (production STS -> `prod-operator-script.yml`, env
+    `production-operator-scripts-read`, events `[workflow_dispatch]`, target `app-readonly`,
+    `ttlSeconds: 1800`, `defaultStatementTimeoutMs: 120000`, `maxStatementTimeoutMs: 1800000`;
+    reads no secret)
+  - `ci-prod-operator-write` (production STS -> `prod-operator-script.yml`, env
+    `production-operator-scripts-write`, events `[workflow_dispatch]`, target `app-dml`,
+    `ttlSeconds: 1800`, `defaultStatementTimeoutMs: 120000`, `maxStatementTimeoutMs: 1800000`;
+    reads no secret)
+- An operator target (`app-readonly` / `app-dml`) accepts only `workflow_dispatch`, refuses
+  `jobWorkflowEvents`, and is the only target that may set `defaultStatementTimeoutMs` /
+  `maxStatementTimeoutMs`. The request may lower the timeout; STS clamps it to the policy maximum
+  exactly as it clamps `ttlSeconds`. A migration target (`app` / `uts`) refuses
+  `statementTimeoutMs` with `invalid_request`.
 
-**How a lease is made.** The Worker checks the caller (its binding's props) and the policy grant,
-takes the request's lifetime or the policy default, and shortens it to the
-policy maximum. Then one call to `LeaseDO`, one object per environment, bounded at 25 seconds and
-never retried (a creation changes the database). The call carries the time STS made it, and the
-object's 20-second budget runs from then, so a slow start of the object counts. The object:
+### Database roles and UTS `CREATE ROLE` coverage
 
-1. Refuses a request that reached it after its budget, with no Infisical call. Refuses the
-   request at the workload's limits. A creation in progress holds its slot as a `pending` row, so
-   concurrent requests cannot pass the limit together.
-2. Logs in to Infisical (the 10-minute access token is kept in the object) and calls
-   `POST /api/v1/dynamic-secrets/leases` with `dynamicSecretName`, `projectSlug`,
-   `environmentSlug`, `path` and `ttl` (https://infisical.com/docs/api-reference/endpoints/dynamic-secrets/create-lease).
-   The answer is checked with zod; the SQL provider returns `DB_USERNAME` and `DB_PASSWORD`.
-3. Revokes the lease at once and answers `unavailable` when it cannot hand it over: the budget ran
-   out before or right after the `lease.created` row was written (`late`), Infisical's expiry is
-   more than 2 minutes off the lifetime asked for (`expiry_mismatch`), or the `lease.created` row
-   could not be written (`audit_failed`). The password never leaves the object.
-4. Otherwise writes `lease.created` and marks the row active in the same output gate, and returns.
+- **Issuer login (`kilo_lease_issuer`):** `LOGIN NOINHERIT NOCREATEDB CONNECTION LIMIT 6` (above
+  Hyperdrive's `origin_connection_limit: 5`), with server-side log redaction settings
+  (`log_statement = 'none'`, `log_min_duration_statement = -1`,
+  `log_min_error_statement = 'panic'`, `pgaudit.log = 'none'`).
+  - On **`app`** (`sql/setup-lease-issuer-app.sql`, PG 15.14 in production, also PG 17 safe):
+    `kilo_lease_issuer` has **`NOCREATEROLE`** and **zero membership** in the migration role, so it
+    can neither `SELECT`/`WRITE` app tables nor `SET ROLE` into the app owner at rest or
+    in-session. `provision_lease_role` (`SECURITY DEFINER`, owned by `postgres`) creates the
+    ephemeral role as `NOLOGIN` with **no** `migration_role` membership (`finalized = false`) and
+    grants only that empty role to `kilo_lease_issuer`. `create_lease` (`SECURITY INVOKER`) runs
+    `SET LOCAL ROLE`, `ALTER ROLE <login> SET role = '<migration_role>'` (validated by PostgreSQL
+    under `PGC_S_TEST` before membership exists) and `SET search_path = public`, then `RESET ROLE`.
+    `finalize_lease_role` (`SECURITY DEFINER`, guarded by `NOT finalized` and `rolvaliduntil >
+    now()`) revokes the ephemeral role from `kilo_lease_issuer` **first**, then grants
+    `migration_role` to the lease role, then enables `LOGIN`. On PG 15, `postgres`'s `CREATEROLE`
+    permits granting `kilocode_app` even when `postgres` has `admin_option = false` (requiring
+    `USAGE` for `REASSIGN OWNED`); on PG 16+, setup fails closed unless `postgres` holds `ADMIN` on
+    `migration_role`.
+  - On **`uts`** (`sql/setup-lease-issuer-uts.sql`, PG 17): `kilo_lease_issuer` has
+    `NOCREATEROLE`, no `uts_owner` membership, and no `TEMP` privilege. A postgres-owned
+    `SECURITY DEFINER` function creates and tracks each lease, granting the lease login `SET`
+    on `uts_owner` and direct ledger access. UTS migrations explicitly run
+    `SET LOCAL ROLE uts_owner`.
+- **`app` target (`sql/setup-lease-issuer-app.sql -v migration_role=kilocode_app`):** uses the
+  existing `NOLOGIN` owner role (`kilocode_app` in production) without changing the
+  ownership or privileges of any existing app object. Setup fails closed unless `migration_role`
+  exists, is `NOLOGIN`, `NOSUPERUSER`, `NOBYPASSRLS`, `NOREPLICATION`, `NOCREATEROLE`,
+  `NOCREATEDB`, and owns `drizzle.__drizzle_migrations`. It also sets database-wide
+  `ALTER DEFAULT PRIVILEGES FOR ROLE <migration_role> REVOKE EXECUTE ON FUNCTIONS FROM PUBLIC`
+  (affecting only newly created functions, touching nothing existing). Each ephemeral lease login
+  is created `NOINHERIT`, granted `<migration_role>` (`WITH SET TRUE, INHERIT FALSE` on PG 16+),
+  and configured with `ALTER ROLE <login> SET role = '<migration_role>'` and `SET search_path =
+  public` — matching `kilocode_migrator` so Drizzle migrations and the `kilocode_web`/
+  `kilocode_worker` runtime share the same owner role (`kilocode_app`).
+- **Operator targets (`app-readonly`, `app-dml`):** there is no shared operator role.
+  `sql/setup-lease-issuer-app.sql` grants the ephemeral `kilo_ro_*` / `kilo_op_*` login its own
+  `USAGE` on schema `public`, `SELECT` on ordinary and partitioned base tables in `public` minus
+  `web_browser_authorities` / `web_browser_continuations` / `web_session_revoked_sessions` /
+  `web_session_signout_attempts` / `play_integrity_decode_budget` /
+  `uts_guided_subject_reservations` (`SELECT, INSERT, UPDATE, DELETE` for `kilo_op_*`), and for
+  `kilo_op_*` `USAGE, SELECT` on `public` sequences. `create_operator_lease` takes one snapshot
+  of the `public` base tables for both validation and grants: it refuses to issue a lease when a
+  `web_browser_*`, `web_session_*`, or `play_integrity_*` table is not classified in its exclusion
+  list, and grants only the relations from that same snapshot, so a table created concurrently
+  after it is neither rejected by this lease nor granted by it. Each snapshotted relation is
+  locked under `ACCESS SHARE` and re-validated by its current name before granting, so a
+  concurrent rename into a protected prefix cannot receive grants. Every operator login is
+  `NOLOGIN NOINHERIT NOCREATEDB NOCREATEROLE CONNECTION LIMIT 4` with **zero role memberships**,
+  so `CURRENT_USER` is the login itself and its own direct grants are the whole of its access.
+  Setup fails closed unless `PUBLIC` holds no privilege on any
+  `public` table, partitioned table, view, matview, sequence, or column, no `CREATE` on `public`,
+  no `USAGE`/`CREATE` on `drizzle` or `kilo_mig_lease`, no `EXECUTE` on a `SECURITY DEFINER`
+  function in `public`, and every other connectable database grants no `CONNECT` to `PUBLIC`.
+  `create_operator_lease` is one atomic `SECURITY DEFINER` call (owned by `postgres`) that creates
+  the login, sets `search_path`, `statement_timeout`, and for `readonly`
+  `default_transaction_read_only = on`, records it as finalized, grants its own privileges, and
+  only then enables `LOGIN`; a failure rolls the whole statement back and the login is never
+  granted to `kilo_lease_issuer`. On PG 16+ it temporarily grants `postgres` `INHERIT` on the owner
+  role while it grants, then restores the membership option; `drop_lease` does the same around
+  `DROP OWNED BY`, because the login's ACL entries name the owner as grantor. `drop_lease` runs
+  `DROP OWNED BY <login>` directly for an operator lease (no `REASSIGN OWNED`), which removes its
+  direct grants and destroys its temporary objects and large objects; only a migration lease
+  reassigns objects to the configured owner. On PG 16+ a migration `REASSIGN OWNED` temporarily
+  grants `postgres` `SET` on the owner role when it lacks it.
+- **Platform boundary:** production has only `postgres` plus the two templates. `template0` and
+  `template1` belong to `supabase_admin`, so non-superuser `postgres` cannot alter their ACLs or
+  `pg_hba.conf`, and `template1` accepts logins. `block_lease` therefore sets `NOLOGIN VALID UNTIL
+  '-infinity'` and `end_sessions` terminates the login's backends in every database through
+  cluster-wide `pg_stat_activity`. An object a hostile script created in `template1` (or any other
+  database) survives this database's `DROP OWNED BY`, so `drop_lease` returns `kept` instead of
+  `dropped`; STS records the lease `unconfirmed` rather than claiming a cleanup that did not
+  happen. Setup fails closed the moment any other database grants `CONNECT` to `PUBLIC`.
+- **`uts` target (`sql/setup-lease-issuer-uts.sql`):** grants `uts_owner WITH SET TRUE, INHERIT
+  FALSE` (matching PG 17's prohibition on `GRANT postgres`), plus direct `USAGE` on schema
+  `uts_migrations` and `SELECT, INSERT` on `uts_migrations.applied` so `services/uts/scripts/migrator.ts`
+  can read and append the ledger after `RESET ROLE`. `migrator.ts` skips `CREATE SCHEMA/TABLE IF
+  NOT EXISTS` when `uts_migrations.applied` already exists, so leased logins need no database-wide
+  `CREATE` privilege.
+- **UTS `CREATE ROLE` / `ALTER ROLE` migrations (`services/uts/drizzle/0032_web_account_mirror.sql`):**
+  ephemeral `kilo_mig_*` logins are intentionally `NOCREATEROLE` so a compromised CI run cannot
+  create a persistent backdoor login that outlives the 15-minute lease. Routine UTS schema
+  migrations execute under `SET LOCAL ROLE uts_owner` and succeed with the leased login. Rare
+  migrations that introduce or alter Postgres roles (e.g. `RESET ROLE; CREATE ROLE ...; ALTER ROLE
+  ...`) are refused under the leased login and run instead through the break-glass operator
+  launcher (`services/uts/scripts/migrate.sh` as `postgres`) before or during that migration's
+  rollout.
 
-Infisical confirms a revocation only with a 200 whose lease row carries no `status`, or with its
-404 for a lease it does not have (`Dynamic secret lease with ID '…' not found`). A 200 whose row
-says `Failed to delete` (the revocation statement failed at the database; Infisical keeps the
-lease and retries it itself every few hours), any other 404 (a missing folder or project), a
-malformed answer, a 5xx, a timeout or another refusal leaves the revocation owed on the lease row;
-no answer body is logged or kept. The first failure writes `lease.revoked` with result
-`revoke_failed` (if that append fails, the next failure writes it), and the object's alarm retries
-until Infisical confirms it (a second `lease.revoked` row), also after the lease expired, since
-`VALID UNTIL` refuses new logins but ends no open session. A failure after the expiry logs an
-error that says the sessions may still be open. A day after the expiry the object stops: it writes
-`lease.revoked` with result `unconfirmed`, logs an error naming the lease id, for a person to end
-the role's sessions by hand (Risks below), and ends a delivered lease's row in state `unconfirmed`,
-so a later revoke does not make it owed again; if that row cannot be written, it tries again 30
-seconds later. A 404 after a recorded `revoke_failed` is `gone`: trial check 3 showed (staging,
-2026-11-26) that Infisical keeps a lease whose revocation failed, answering every later revoke with
-200 and the kept row, until a revocation succeeds, and that the 200 of that success still carries
-the stale `Failed to delete` status; the 404 that follows is the confirmation. Its row carries
-`detail: gone_after_failure` and the object logs a warning (not an error, so it pages no one),
-because a forced delete at Infisical answers the same 404 (Risks). Only a 404 whose message names
-exactly the lease id asked for counts; one naming another id keeps the revocation owed. The alarm
-takes at most 5 leases, least recently tried first, so leases that keep failing cannot hold back a
-newer one; it retries a lease no sooner than
-30 seconds after its last attempt, the caller's included, or after Infisical's `Retry-After` on a
-429 when that is longer. A caller's revoke then answers `unavailable`, and the caller may retry
-too. A creation that times out may still have made a role at the database. Its password reached no
-one, and Infisical drops it at expiry. Rows are deleted a day after their lease ended; a row whose
-revocation is still owed stays until the object stops it.
+### Runtime DDL de-privileging (`sql/harden-runtime-db-roles.sql`)
 
-**Audit.** On the `sts:<environment>:leases` stream: `ai.kilo.sts.lease.created` (workload,
-identity, channel, grant, lease id, `ttlSeconds`, `requestedTtlSeconds` when given, `clamped`,
-`expiresAt`) and
-`ai.kilo.sts.lease.revoked` (`cause`: `caller`, `late`, `expiry_mismatch` or `audit_failed`;
-`result`: `revoked`, `gone` when Infisical no longer had it (with `detail: gone_after_failure`
-when an earlier attempt had failed), `revoke_failed` when Infisical did not confirm it, or
-`unconfirmed` when the object stopped a day after the expiry; the last two with
-outcome `failure`). Refusals of an identified caller become
-`ai.kilo.sts.lease.denied` through the denial object, merged per minute: the answer's reason, or
-for a revoke the caller heard as `not_found`, `not_owner` (another workload's lease) or
-`unknown_lease`. `ai.kilo.sts.lease.replica_swept` records one sweep
-of one replica that changed something (Replica sessions below): `replica` (the Hyperdrive binding
-name) and `result` `ended` with `sessions` and `afterFailures` (a sweep that ended sessions, or the
-first to succeed after failures), or `failed` with `consecutiveFailures` and `detail` (the error's
-name and code) and outcome `failure` (the first failure of a streak, and the 15th). No row carries
-a username, a password or a host. Infisical's own audit log records each lease and revocation, the
-expiry revocation included.
+- `kilocode_web` and `kilocode_worker` are `LOGIN` roles that are members of the `NOLOGIN` owner
+  `kilocode_app` and carry `SET role = 'kilocode_app'`, so every runtime connection is the owner of
+  every app object. `sql/harden-runtime-db-roles.sql` removes that path in two stages while leaving
+  `kilocode_app` — and therefore Drizzle migrations — untouched.
+- **Stage 1** (no flags) creates `kilocode_bouncer_readonly` when it is absent and verifies it on
+  every rerun: `LOGIN NOINHERIT`, no role membership, no owned object, no `CREATE`, no write grant,
+  `default_transaction_read_only = on`, 30 s `statement_timeout`, and column-level `SELECT` on
+  exactly the columns `bouncer/watch/container/accounts.mjs` reads (13 relations, 55 columns) —
+  never on a whole table and never on `public` as a whole. The credential and personal columns
+  (`api_token_pepper`, `web_session_pepper`, `email`, …), `web_browser_authorities`,
+  `web_browser_continuations`, `uts_guided_subject_reservations` and both usage views stay
+  unreadable. It then verifies the role's whole effective ACL — table-level privileges, every
+  column's SELECT, sequence privileges, USAGE on every non-system schema other than `public`
+  (which catches `net`/`pg_net` and the lease schemas), EXECUTE on every non-system
+  `SECURITY DEFINER` routine (PUBLIC's default EXECUTE on extension functions fails it), database
+  CREATE and default ACLs — including anything inherited from PUBLIC, and fails closed on a missing
+  or excess grant. A grant held directly by the login reports its own `REVOKE`; one inherited from
+  PUBLIC (a platform or managed extension such as `pg_net`, whose grants Supabase owns) reports the
+  ACL source and escalates to the platform owner instead of a global `REVOKE ... FROM PUBLIC` (a
+  PUBLIC grant applies to every role, so a dedicated role cannot avoid it).
+  Existing roles are
+  never altered on `SUPERUSER`/`CREATEDB`/`CREATEROLE`/`REPLICATION`/`BYPASSRLS` (PG 15 needs a
+  superuser for those options even when false); the script verifies them and prints the corrective
+  superuser `ALTER` (e.g. `ALTER ROLE x NOSUPERUSER NOINHERIT`) when they are wrong. This login
+  replaces bouncer-watch's `POSTGRES_REPLICA_EU_URL` alias, which handed the external watcher the
+  Web runtime credential. The policy approves no alias: the watcher reads `BOUNCER_WATCH_REPLICA_URL`
+  from its own `/workloads/bouncer-watch` folder. Stage 1 changes no runtime privilege.
+- **Stage 2** (`-v apply_runtime_strip=true -v runtime_ddl_relocated=true`) grants each runtime
+  login direct DML, sequence and function privileges in `public`, `web_uts_import`,
+  `web_uts_authority` and `web_desktop_auth`, plus `SELECT` on the owner-owned
+  `public.microdollar_usage_view` the admin heuristic-analysis routes read, `RESET role`, revokes
+  its `kilocode_app` membership, and removes any `CREATE` on schema `public` and the database.
+  Every rerun performs the resets and every assertion again, so a partially stripped role cannot
+  hide. It fails closed when a login can still reach the owner, still holds `CREATE`, lost DML or
+  sequence access in any of the four schemas, lost `EXECUTE` on a public function, lost the usage
+  view, or when a table is owned by another role (the postgres-owned
+  `microdollar_usage_with_metadata` is never in the grant loop).
+- **Stage 2 is blocked until every ownership-dependent job leaves `apps/web`.** Partition
+  maintenance issues `CREATE TABLE … PARTITION OF`, `CREATE INDEX`, `DETACH PARTITION` and
+  `DROP TABLE` as the runtime login from `app/api/cron/usage-partition-maintenance`,
+  `app/api/cron/cleanup-webhook-events`, and `withWebhookEventPartitions` on the webhook write path.
+  `app/api/cron/analyze-partitioned-tables` filters on `pg_has_role(c.relowner, 'USAGE')`, so after
+  the strip it silently skips every parent; PG 15 has no `MAINTAIN`, so it needs owner credentials
+  or a migration-time `ANALYZE`. Those paths must move first; until they do, the script refuses
+  Stage 2 and prints the list. `packages/db/src/migrations/**` stays on `kilocode_app` throughout.
+- **Pooled sessions** are drained after the strip commits: `-v terminate_runtime_sessions=true`
+  captures the runtime PIDs only after the commit (so a session that connected during the commit is
+  included), terminates them with the bounded `pg_terminate_backend(pid, 5000)` in a second
+  transaction, and verifies in a third — after `pg_stat_clear_snapshot()` — that zero captured
+  backends remain (a `REVOKE` does not change `current_user` of an open connection). This is a
+  **bounded best-effort** drain: a backend publishes its startup data only after
+  `process_settings` -> `pgstat_bestart`, so a login still in that window at the scan is invisible
+  and survives it (the same window the revocation bullet above describes). Complete elimination
+  requires recycling the connection pools (Supavisor, Vercel, or a Worker restart) or a brief
+  login-quiesce cutover with a follow-up check after startup sessions settle. The flag is refused on
+  a Stage 1-only run. Prove a fresh connection's role with `select current_user`.
+- **Guards and rollback.** The script refuses role-name collisions among `owner_role`, `web_role`,
+  `worker_role`, `readonly_role` and the reserved `postgres`/`supabase_admin`. `-v rollback=true`
+  restores `GRANT kilocode_app` and `SET role`/`search_path` in one transaction.
+  `-v drop_readonly_role=true` requires the rollback, runs in a **separate** transaction, refuses to
+  drop a login that owns any object recorded in `pg_shdepend` (`deptype = 'o'`, which includes large
+  objects), revokes only its column and table grants, and never runs `DROP OWNED BY`. The PG 16+
+  grantor preflight runs only for a certified Stage 2 and tells the operator to re-run the whole
+  script as the granting role or a superuser, so the DML grants and the membership revocation stay
+  in one transaction.
+- Proven against PostgreSQL 16: Stage 1 twice with the watcher denied every non-allowlisted column,
+  the sensitive trio and both usage views; Stage 2 refused without certification, then run twice;
+  runtime DML kept in all four schemas plus the usage view; `kilocode_app` still running DDL and
+  `ANALYZE`; a foreign-owned table and a dirty reporting role failing closed; the post-commit drain;
+  and the rollback plus separate drop.
 
-**Replica sessions (design decision Q63).** Infisical creates and drops the role on the primary,
-through its direct endpoint; no dynamic engine can write to a standby. The role reaches the replica
-through replication, so a consumer that logs in right after the lease is created may have to retry
-for the replication delay. The same login also works on the primary: Supabase gives no per-role
-host rule (no `pg_hba.conf` access), so nothing stops a `replica-read` holder from connecting to
-the primary instead. On the primary, the revocation (and the expiry revocation) ends the role's
-sessions, and every later revocation of the same template also ends the sessions of lease roles
-whose `VALID UNTIL` has passed. Neither reaches a replica: a session open there stays connected
-after its role is dropped (its next statement fails with `invalid role OID`, an idle one lingers),
-and the role settings `statement_timeout` (60 s), `idle_in_transaction_session_timeout` (60 s) and
-`idle_session_timeout` (15 min) protect an honest consumer only: a session can change any of them
-with `SET`.
+### Lifecycle, revocation, and audit
 
-The lease object's sweep ends them. Once a minute its alarm connects to each replica that
-`LEASE_REPLICA_SWEEP_BINDINGS` names, through that replica's Hyperdrive binding, as
-`kilo_lease_sweeper`, and runs `SELECT kilo_lease.sweep_sessions()` (`setup-replica-sweeper.sql`).
-That `SECURITY DEFINER` function ends, on the node it runs on, the sessions of every lease role
-`kilo_lease.lease_role` recorded, of either template, that no longer exists, has no login (a
-revocation blocked it) or is past `VALID UNTIL` (an expiry whose revocation did not run or failed).
-It ends nothing else: not a live lease, `postgres`, a superuser, an admin login or an application
-role, and not a dropped role that was never a lease; a role that still exists counts only while it
-is a member of its row's template. It takes no role name, so it also covers Infisical's own
-expiry, which never calls STS (and STS never stores a lease username). The row of a dropped lease
-role stays 7 days after the role went (`setup.sql`'s `end_sessions` forgot it at the next
-revocation, possibly before the replica's next sweep), so a sweep that could not reach a replica
-for less than 7 days still finds its sessions.
+- `DbMigrationLeaseDO` (one SQLite Durable Object per environment in EU jurisdiction) enforces
+  `maxPerRun`, `maxPerHour`, active lease limits, and separate failed-attempt caps (at most 5 failed
+  attempts per run attempt and 30 per workload per hour, refused with `429 failure_limit`) before
+  recording a pending row or calling Infisical or Postgres. Failed issue attempts do not count
+  toward `maxPerRun` or `maxPerHour` — only issued leases (and unexpired in-flight creations) count.
+  A Postgres call that fails on a transient connection error (`SQLSTATE 08006`) retries twice in the
+  object, 100 ms and then 250 ms later, before the request answers `503` or the drop is scheduled.
+  It never stores passwords, SCRAM verifiers, or connection URLs.
+- On `POST /v1/ci/db-migration-lease/revoke` (same workload and same GitHub `run_id` required;
+  other callers receive `404 not_found` + audited denial) or when the Durable Object alarm fires
+  at `expiresAt`:
+  1. Transaction 1 commits `kilo_mig_lease.block_lease(<role>)`: `ALTER ROLE ... NOLOGIN VALID
+     UNTIL '-infinity'` and `kilo_mig_lease.end_sessions(<role>)` (`pg_terminate_backend` only on
+     tracked `kilo_mig_lease.lease_role` OIDs).
+  2. Transaction 2 runs `kilo_mig_lease.drop_lease(<role>)`: verifies `NOLOGIN`, ends any race
+     sessions, and then branches by target. A migration lease runs `REASSIGN OWNED BY <role> TO
+     <migration_role>` so migrated objects are never dropped, then `DROP OWNED BY <role>` to revoke
+     direct grants. An operator lease skips `REASSIGN OWNED` and runs `DROP OWNED BY <role>` alone,
+     which removes every direct table/sequence/schema grant and destroys the login's temporary
+     objects and large objects. Both end sessions again and run `DROP ROLE <role>`; a role that
+     still owns an object (for example in `template1`) leaves the lease `kept`.
+- Failed drops retry with exponential backoff (30 s up to 1 h) for 24 hours past expiry before
+  marking the lease `unconfirmed` and logging an error.
+- Audit stream `sts:<environment>:db-migration-leases` records `ai.kilo.sts.db_migration_lease.issued`,
+  `ai.kilo.sts.db_migration_lease.issue_failed` (emitting only allowlisted `errorClass`, `sqlState`,
+  `errno`, cause class/SQLSTATE/errno, and fixed safe diagnostic phrases — never raw error messages
+  or credentials), and `ai.kilo.sts.db_migration_lease.dropped`; denials are recorded in `DenialDO`
+  as `ai.kilo.sts.db_migration_lease.denied`.
 
-- **Bound.** Each alarm starts the sweep before any other work (the audit relay, owed revocations
-  and pruning run beside it, and a throw in them can skip neither the sweep nor the next alarm),
-  and a replica's next sweep is due 60 seconds after the alarm that swept it fired. So a replica
-  session of a revoked, blocked or expired lease ends at most 60 seconds plus the sweep's own time
-  (at most 10 seconds: 5 to connect, 5 for the statement, and the sweeper login's
-  `statement_timeout` of 5 seconds) after the role change reaches the replica, plus however late
-  the platform runs the alarm, while the replica answers. `replica-sweep-check.ts` measured 55 and
-  60 seconds through STS (Tests).
-- **Failures.** Each replica gets one attempt per minute and no retry inside the minute; a failure
-  is a warning, the 15th in a row (15 minutes) is logged as an error once per streak, and the next
-  sweep retries. A listed name without a Hyperdrive binding counts as a failing sweep.
-- **Start.** The cron (every 5 minutes) calls `LeaseDO.ensureSweeping` while replicas are
-  configured, so the loop runs with no lease call and comes back if the object lost its alarm.
-- **Audit.** `ai.kilo.sts.lease.replica_swept` above. A sweep that ended nothing writes no row (it
-  would be 1,440 rows a day per replica that change nothing); its failures are audited. A replica
-  that flaps (fails, answers, fails) writes two rows per flap, a `failed` row and the `ended` row of
-  the recovery: at most one row per replica per minute, 1,440 a day, in the worst case.
-- **Why this mechanism.** A call per revocation would miss Infisical's own expiry; pg_cron runs no
-  job while a server is in hot standby (https://github.com/citusdata/pg_cron, Setting up
-  pg_cron); the lease object already has the alarm, the audit stream and the environment's
-  config. Hyperdrive, not a direct socket: a Worker's TLS socket accepts only publicly trusted
-  certificates, and Supabase's database certificates chain to Supabase's own CA (the dashboard's
-  SSL certificate; a Worker build of a Postgres driver fails the handshake against it,
-  https://github.com/porsager/postgres/issues/1213), so a Worker cannot verify a direct
-  connection. Hyperdrive verifies it (`--sslmode verify-full` with the uploaded Supabase CA,
-  https://developers.cloudflare.com/hyperdrive/configuration/tls-ssl-certificates-for-hyperdrive/)
-  and holds the sweeper password itself, so no STS code or storage sees it.
+### Operator runbook: provisioning and cutover
 
-While a block's `LEASE_REPLICA_SWEEP_BINDINGS` is empty nothing ends a replica session: what bounds
-it is the consumer's own run deadline (bouncer-watch: 55 and 130 minutes, under the 60 and
-150-minute leases); `VALID UNTIL` and the dropped role refuse a new login on both nodes. So no
-policy grants `replica-read` in an environment before its block names every replica (design
-decision Q63). `check.sh` shows on a streaming replica that the revocation leaves the replica
-session open and that the sweep ends it, after a revocation, a half-done revocation and an expiry,
-and never ends the others.
+Verify end-to-end in production after each step. Never print or pass passwords
+on argv.
 
-**Risks.**
+1. **Create `kilo_lease_issuer` on each target database (as `postgres` on the primary, with a
+   mode `0600` `PGPASSFILE` and `PG*` env vars — never put a password URL on argv).**
+   Note: `services/uts/scripts/ca-bundle.pem` arrives with the sibling `migration-proxy` deletion
+   PR, which merges before this cutover.
+   - Main app DB (production — first read the existing owner of
+     `drizzle.__drizzle_migrations` with a read-only query, which is `kilocode_app` on prod):
+     ```sh
+     pgpass=$(mktemp); chmod 0600 "$pgpass"
+     trap 'rm -f "$pgpass"' EXIT
+     printf '%s:5432:postgres:postgres:%s\n' "$APP_DB_HOST" "$APP_POSTGRES_PASSWORD" >"$pgpass"
 
-- Never force-delete an STS lease or its dynamic secret at Infisical (the lease's or the dynamic
-  secret's "force delete" in the dashboard or API). Infisical then drops the lease without running
-  the revocation statement, so the role, its login and its sessions stay at the database, and STS
-  hears the same 404 as for a confirmed revocation (`gone`, with `detail: gone_after_failure` when
-  an earlier attempt failed). To end a lease whose revocation keeps failing, fix the cause (the
-  failure's `statusDetails` in the Infisical dashboard) and let STS's retry or a normal revoke run;
-  to remove a dynamic secret, first revoke every lease it holds. If a forced delete happened, end
-  the role's sessions and drop it by hand as its admin login (`revoke.sql` with the role's name).
-- `postgres` administers every role it created, through the ADMIN grant PostgreSQL gives the
-  creator, and only a superuser can remove that grant. A role in between does not help: ADMIN
-  follows memberships (`check.sh` shows it). So `postgres`, and any session acting as it, can
-  reset the password of `kilo_lease_replica_admin`; whoever holds `postgres` already holds every
-  right a `replica-read` lease has. The login lives only in its dynamic secret's configuration; the
-  break-glass owner enters it once, and Terraform ignores the field (design 4.2).
-- The admin login cannot end another role's session: it holds no `pg_signal_backend`. The
-  revocation calls `kilo_lease.end_sessions`, a `SECURITY DEFINER` function with a fixed
-  `search_path`, owned by `postgres` (which Supabase makes a member of `pg_signal_backend`). It
-  ends only the sessions of the lease roles, as `kilo_lease.lease_role` records them by
-  OID at creation: the one being revoked, blocked or expired ones, and dropped ones. A session of a
-  dropped role that was never a lease is left alone (PostgreSQL keeps an ordinary role's sessions
-  open when the role is dropped). A leaked login can still create roles and use up connections:
-  each lease role has a connection limit of 4 (at most 16 at the policy's `maxActive`), but the
-  login sets the limit itself when it creates a role, so only `max_connections` caps a leaked
-  login. The login's own `CONNECTION LIMIT 4` caps its sessions, not the roles it makes.
-- The sweeper login `kilo_lease_sweeper` holds `USAGE` on `kilo_lease`, `EXECUTE` on
-  `kilo_lease.sweep_sessions` and what PUBLIC holds (the reach `report.sql` lists for a lease,
-  without its `SELECT` on `public`). Its sweep ends only sessions of leases that already ended; it
-  cannot end a live lease's session or any other one, directly or through another `kilo_lease`
-  function (`check.sh`). It logs in on both nodes (no per-role host rule), with `CONNECTION LIMIT
-  5`: Hyperdrive may keep up to 5 sweeper connections open and idle on each replica, and they
-  count against that replica's `max_connections`. Its password sits in each replica's Hyperdrive
-  configuration and in Infisical `/admin`; `postgres` created it and can reset it.
-- What the sweep does not bound: a session of an ended lease lives until the next sweep that
-  reaches its replica (at most 70 seconds after the role change reaches the replica, plus however
-  late the platform runs the alarm). While a replica stays
-  unreachable or its replication lags, longer: the error after 15 failed sweeps is the signal, and
-  a person ends the sessions by hand (`SELECT kilo_lease.sweep_sessions()` as the sweeper, or
-  `pg_terminate_backend` as `postgres`). A replica that `LEASE_REPLICA_SWEEP_BINDINGS` does not name
-  is not swept. The row of a role gone over 7 days is forgotten, so a replica the sweep could not
-  reach for that long keeps that role's sessions until someone ends them.
-- A `replica-read` role is read-only by grant only. The role setting
-  `default_transaction_read_only` stops accidental writes; a session can turn it off. Beyond its
-  `SELECT` grants, a role holds what PostgreSQL and the installed extensions grant to PUBLIC.
-  `setup.sql` removes PUBLIC's `EXECUTE` on the `SECURITY DEFINER` functions that `postgres` owns
-  in `public`, and changes the default for functions `postgres` creates later. That default is
-  database-wide: it applies in every schema, so a function a later migration adds that PUBLIC
-  (or Supabase's Auth hooks) must run needs its own `GRANT`. Invoker functions keep PUBLIC's
-  `EXECUTE`: they run with the lease's own rights. It cannot remove what other roles own or
-  granted. `report.sql` lists the rest (it counts a volatile function only when it is not SQL or
-  PL/pgSQL, such as an extension's C function); on Supabase it is (Supabase knowledge base,
-  "Custom role inherits privileges that were not explicitly granted"):
-  - `CONNECT` and `TEMPORARY` on the `postgres` database, and `CONNECT` on `template1`: Supabase's
-    services need both, so they stay. A lease can make temporary tables, which end with the
-    session.
-  - The large-object functions: a lease on the primary can create large objects. The revocation
-    drops the ones in the `postgres` database. One in `template1` stops the drop: the role then
-    stays without login, `report.sql` lists it, and someone drops it by hand, as its admin login
-    (`GRANT "<role>" TO <admin> WITH INHERIT TRUE, SET FALSE; DROP OWNED BY "<role>"` in that
-    database, then `revoke.sql` again).
-  - Advisory locks: a lease on the primary can take the application's advisory lock keys, and
-    with an open transaction it can hold a table lock that makes a migration wait. The revocation
-    and the expiry end its sessions there.
-  - `pg_net`, when enabled: `USAGE` on schema `net`, every right on its request queue (which holds
-    the request headers, API keys included) and `EXECUTE` on `net.http_*`, which sends HTTP
-    requests. Supabase owns these grants, so they cannot be removed: before the first lease,
-    confirm that `pg_net` is off, or accept this.
-  - No `USAGE` on `auth`, `storage`, `extensions`, `vault` or `cron`.
-- A login checks the committed catalog, so a `NOLOGIN` in the transaction that also drops the role
-  would leave a gap: a login landing between the last session scan and the commit would keep a
-  session. So `revoke.sql` is two transactions in Infisical's one call
-  (it runs the parts split on `;` on one connection, between its own `BEGIN` and `COMMIT`): the
-  first commits `NOLOGIN` and `VALID UNTIL -infinity` and ends the sessions; the second refuses a
-  role that still has its login, waits one second for a login that passed its checks before that
-  commit to show in `pg_stat_activity`, ends the sessions, drops what the role owns, ends them
-  again and drops the role. `check.sh` runs a reconnect loop through a revocation (3
-  `replica-read` rounds) and finds no session left, of the role or of a
-  dropped one, and shows that a one-transaction revocation statement is refused. What remains: a
-  login stalled for over a second between its role check and its `pg_stat_activity` entry, which a
-  later revocation of the template ends.
-- The admin logins hold no lease role's rights. `kilo_lease.revoke_lease` grants the lease role to
-  its admin, for `DROP OWNED`, only inside the revocation transaction that drops it (undone if the
-  drop fails).
-- Infisical puts the generated password into the creation statement as a literal: its PostgreSQL
-  engine has no bind parameters. The statement it sends is `SELECT kilo_lease.create_lease(...)`,
-  and each admin login carries role settings that keep its statements out of the server log
-  whatever the server-wide settings: `log_statement = 'none'`, `log_min_duration_statement = -1`,
-  `log_min_error_statement = 'panic'`, and `pgaudit.log = 'none'` and
-  `auto_explain.log_min_duration = -1` when those modules are loaded at setup. Supabase lets
-  `postgres` set them per role (supautils); the login cannot change them. A failed `CREATE ROLE`
-  is raised again without its text, so the error and its context carry no password, and a failed
-  creation rolls back, so a password in any error belongs to a role that never existed.
-  `check.sh` shows that with the server at `log_statement = 'all'` and
-  `log_min_duration_statement = 0`, and with a failed creation. While the call runs,
-  `pg_stat_activity` shows the statement to roles that read other sessions' queries
-  (`pg_read_all_stats`, which `postgres` holds through `pg_monitor`). After `setup.sql` alone, they
-  are `postgres` and the superusers, who can already create such a role. A pgaudit object audit
-  (`pgaudit.role`) that covers the `kilo_lease` functions, or
-  a module enabled after setup, still could log it; the trial checks for both before the first
-  lease.
-- The setup files never put an admin login's password into a top-level DDL statement either:
-  `setup.sql` and `setup-replica-sweeper.sql` pass it in a transaction-local setting
-  (`SELECT set_config(...)`) to a `DO` block that runs the `CREATE ROLE` through `EXECUTE` and
-  clears the setting, so `log_statement = 'ddl'` logs neither admin password (`check.sh` runs both
-  files with the server at `ddl` and greps the log). The same settings as for a lease password
-  still log it, and an admin password lives until someone rotates it, so the trial checks them
-  before setup runs.
+     # Read-only check: confirm the existing NOLOGIN owner role (expected: kilocode_app).
+     PGHOST="$APP_DB_HOST" PGPORT=5432 PGDATABASE=postgres PGUSER=postgres \
+       PGSSLMODE=verify-full PGSSLROOTCERT=services/uts/scripts/ca-bundle.pem \
+       PGPASSFILE="$pgpass" \
+       psql -v ON_ERROR_STOP=1 -c "
+         SELECT n.nspname, c.relname, c.relowner::regrole AS owner
+         FROM pg_catalog.pg_class c
+         JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
+         WHERE n.nspname = 'drizzle' AND c.relname = '__drizzle_migrations';
+       "
 
-**Database setup, per environment (staging first).** On the primary's direct endpoint
-(`db.<project ref>.supabase.co:5432`, not Supavisor), PostgreSQL 16 or later, as `postgres`:
+     export KILO_LEASE_ISSUER_PASSWORD="$(openssl rand -base64 36 | tr '+/' '-_' | tr -d '=')"
+     PGHOST="$APP_DB_HOST" PGPORT=5432 PGDATABASE=postgres PGUSER=postgres \
+       PGSSLMODE=verify-full PGSSLROOTCERT=services/uts/scripts/ca-bundle.pem \
+       PGPASSFILE="$pgpass" \
+       psql -v ON_ERROR_STOP=1 -v migration_role=kilocode_app \
+         -f services/sts/sql/setup-lease-issuer-app.sql
+     ```
+   - UTS DB (production `ngggrkxdmuyzmfcuopql`, PG 17):
+     Before upgrading the invoker-rights issuer, pause new UTS leases and let STS drop the
+     outstanding leases. The new issuer has `NOCREATEROLE` and no `uts_owner` membership.
+     Only the postgres-owned helpers can create, block, or drop tracked migration leases.
+     Review existing cluster roles and owner grants for any roles outside the STS lease registry.
+     ```sh
+     pgpass=$(mktemp); chmod 0600 "$pgpass"
+     trap 'rm -f "$pgpass"' EXIT
+     printf '%s:5432:postgres:postgres:%s\n' \
+       "db.ngggrkxdmuyzmfcuopql.supabase.co" "$UTS_POSTGRES_PASSWORD" >"$pgpass"
 
-```sh
-psql "<primary direct URL>" -v ON_ERROR_STOP=1 \
-  -v replica_admin_password="$(openssl rand -base64 36)" \
-  -f services/sts/sql/leases/setup.sql
-```
+     export KILO_LEASE_ISSUER_PASSWORD="$(openssl rand -base64 36 | tr '+/' '-_' | tr -d '=')"
+     PGHOST=db.ngggrkxdmuyzmfcuopql.supabase.co PGPORT=5432 PGDATABASE=postgres \
+       PGUSER=postgres \
+       PGSSLMODE=verify-full PGSSLROOTCERT=services/uts/scripts/ca-bundle.pem \
+       PGPASSFILE="$pgpass" \
+       psql -X -v ON_ERROR_STOP=1 -f services/sts/sql/setup-lease-issuer-uts.sql
+     ```
+     The Hyperdrive config needs that run's `KILO_LEASE_ISSUER_PASSWORD`, and Cloudflare
+     validates the Hyperdrive origin credentials when the config is
+     created.
+2. **Store the issuer passwords in Infisical `/ci/minting` (readable only by `sts-minting-<env>`):**
+   - Production Infisical `/ci/minting`: `DB_MIGRATION_ISSUER_APP_PASSWORD`,
+     `DB_MIGRATION_ISSUER_UTS_PASSWORD`
+   - Never place either secret in `/shared` or `/workloads/*` (enforced by `MINTING_SECRET_NAMES`).
+3. **Ensure the Supabase Root 2021 CA is uploaded in Cloudflare, create caching-disabled
+   Hyperdrive configs via stdin (no passwords on argv), and bind them in `services/sts/wrangler.jsonc`:**
+   - Verify or upload the Supabase CA once per Cloudflare account and capture its certificate ID
+     (`SUPABASE_CA_ID`):
+     ```sh
+     npx wrangler cert list
+     # If `supabase-ca` is not yet uploaded:
+     npx wrangler cert upload certificate-authority \
+       --ca-cert services/uts/scripts/ca-bundle.pem \
+       --name supabase-ca
+     ```
+   - Create each Hyperdrive config via the Cloudflare API (`POST /hyperdrive/configs`) with the
+     JSON payload piped on stdin from `jq` (reading `env.KILO_LEASE_ISSUER_PASSWORD`) and the
+     Cloudflare API token passed via `curl --config` (never on argv). Set
+     `caching.disabled: true`, `origin_connection_limit: 5` (within `kilo_lease_issuer`'s
+     `CONNECTION LIMIT 6`), and `mtls: { ca_certificate_id, sslmode: "verify-full" }`:
+     ```sh
+     create_hyperdrive() {
+       local name=$1 host=$2 user=$3
+       jq -n \
+         --arg name "$name" \
+         --arg host "$host" \
+         --arg user "$user" \
+         --arg ca_id "$SUPABASE_CA_ID" \
+         '{
+           name: $name,
+           origin: {
+             scheme: "postgres",
+             host: $host,
+             port: 5432,
+             database: "postgres",
+             user: $user,
+             password: env.KILO_LEASE_ISSUER_PASSWORD
+           },
+           caching: { disabled: true },
+           origin_connection_limit: 5,
+           mtls: { ca_certificate_id: $ca_id, sslmode: "verify-full" }
+         }' | curl -fsS \
+         --config <(printf 'header = "Authorization: Bearer %s"\n' "$CLOUDFLARE_API_TOKEN") \
+         -H 'Content-Type: application/json' \
+         -X POST --data-binary @- \
+         "https://api.cloudflare.com/client/v4/accounts/${CLOUDFLARE_ACCOUNT_ID}/hyperdrive/configs" \
+         | jq -r '.result | {id, name, caching, origin_connection_limit, mtls}'
+     }
 
-Then, as `postgres` too, right after it, the replica sweep's
-part (Replica sessions above; the password goes into Infisical `/admin` as
-`LEASE_REPLICA_SWEEPER_PASSWORD` and into each replica's Hyperdrive configuration, below):
-
-```sh
-psql "<primary direct URL>" -v ON_ERROR_STOP=1 \
-  -v sweeper_password="$(openssl rand -hex 32)" \
-  -f services/sts/sql/leases/setup-replica-sweeper.sql
-```
-
-Generate the password into the break-glass owner's session only (or into a variable) and enter it
-into the dynamic secret below. `setup.sql` ends with `report.sql`, one row per finding and a
-`summary` row. Every count in the summary must be 0 (Risks lists the rows that remain by design).
-The report also lists the `public` relations the lease role can read. A zero summary does not prove
-the browser-table denials in step 6. Run the report again after a migration adds a function or an
-extension.
-
-What the setup guarantees. `postgres` owns the `kilo_lease` schema, its table and its functions
-and administers the replica login, so whoever holds `postgres` could change them; no lease acts as
-`postgres`, and `postgres` already holds every right a `replica-read` lease has.
-`setup-replica-sweeper.sql` adds the `gone_since` column (the 7-day row retention), replaces
-`kilo_lease.end_sessions` with the version that keeps those rows, and creates
-`kilo_lease.sweep_sessions` and the sweeper login.
-
-**Removing the ci-migration trial.** The `ci-migration` grant is gone (design Q64a), but an
-environment where the trial's `setup-ci-migration.sql` ran still holds its roles, and
-`report.sql` lists each as a `leftover` (`role of the removed ci-migration trial`) until they are
-dropped. `sql/leases/remove-ci-migration-trial.sql` does it, in this order (`check.sh` runs it):
-
-1. Read-only listing of `kilo_lease_migration_admin`, `kilo_lease_migration`, the `lease_cm_*`
-   roles and `kilo_lease_owner`:
-   `psql "<primary direct URL>" -v ON_ERROR_STOP=1 -v list_only=1 -f services/sts/sql/leases/remove-ci-migration-trial.sql`.
-   Nothing listed: stop here.
-2. Run it again without `list_only`, as a superuser while `kilo_lease_owner` exists (else as
-   `postgres`), in one transaction: `REASSIGN OWNED BY kilo_lease_owner TO postgres`; then for each
-   `lease_cm_*` role, `kilo_lease_migration_admin`, `kilo_lease_migration` and last
-   `kilo_lease_owner`: `DROP OWNED BY` and `DROP ROLE`.
-3. Before it commits, it checks that `postgres` owns the `kilo_lease` schema, its table and every
-   function again, and rolls back otherwise; then it runs `report.sql`, whose summary must show
-   `leftover=0`.
-
-Then remove the Infisical side: the `ci-migration` dynamic secret and `/dynamic/ci-migration`, and
-the STS role's `lease` rule for that folder.
-
-**Infisical setup, per environment (staging first).**
-
-1. Folder `/dynamic/replica-read` in the environment.
-2. Dynamic secret `replica-read` in `/dynamic/replica-read`: service PostgreSQL; host, port 5432
-   and database `postgres` of the primary's direct endpoint; user `kilo_lease_replica_admin` with
-   its password; the Supabase CA, SSL reject unauthorized on; default TTL `1h`; max TTL `8h`;
-   username template `lease_rr_{{lowercase (random 20)}}`, so every name is `lease_rr_` and 20 of
-   `[a-z0-9]` (`kilo_lease.check_username` refuses any other name before the creation statement
-   quotes it); creation statement `sql/leases/replica-read.create.sql`, revocation statement
-   `sql/leases/revoke.sql`, renew statement `sql/leases/renew.sql`, pasted as they are. Infisical
-   splits each on `;` and runs the parts in one transaction, so the creation and renew statements
-   hold no other semicolon, and the revocation statement's `COMMIT;BEGIN;` commits its first part
-   (the login block) before the second (Risks).
-3. The STS identity's project role in that environment gains `dynamic-secrets` action `lease` with
-   the conditions `environment` equal to the environment and `secretPath` equal to
-   `/dynamic/replica-read`; nothing else on
-   `dynamic-secrets`, so STS cannot read or change the root credential. `lease` covers create,
-   renew and revoke.
-4. Network: if the Supabase project restricts addresses, allow Infisical Cloud EU's egress
-   addresses (https://infisical.com/docs/documentation/setup/networking).
-5. A lease from the Infisical dashboard (trial check 3): create, log in through the replica,
-   renew, then let one expire with a session open on the primary and see it ended and the role
-   dropped. Revoke one from the dashboard with a session open and see in the Postgres log that the
-   two parts ran as two transactions (the role has no login after the first commit). Check that
-   neither admin login's statements reach the Postgres log (`select rolname, rolconfig from
-   pg_roles where rolname like 'kilo_lease_%admin'` shows the settings) and that no pgaudit
-   object audit covers schema `kilo_lease`. Force a revocation failure (for example, revoke
-   `EXECUTE` on `kilo_lease.revoke_lease` from the admin login for the test) and check that every
-   later revoke answers 200 with the kept row (`status` `Failed to delete`) and never a 404 until a
-   revocation succeeds (confirmed on staging on 2026-11-26: the successful revoke's 200 still
-   carried `Failed to delete`, and the next revoke got the 404; STS reads that 404 as `gone`).
-6. STS: set `MANAGER_PROJECT_SLUG` (Infisical → project settings) in that environment's block of
-   `wrangler.jsonc` and deploy. Do not add a `replica-read` policy grant until the replica sweep
-   runs and the database owner records the access readback for that environment.
-
-   Both `public.web_browser_authorities` and `public.web_browser_continuations` must exist. For
-   each table, check `has_table_privilege` and `has_any_column_privilege` for
-   `kilo_lease_replica_read` with `SELECT`. Both results must be false. These checks include
-   inherited grants and grants to `PUBLIC`. A missing table or missing result blocks enablement.
-
-   If setup, bootstrap, or restore reapplies a broad lease grant, keep `replica-read` disabled.
-   Require approval to restore the two-table denial, then repeat the access readback before
-   enablement.
-
-   When a new table needs approved lease access, put the explicit, reviewed `SELECT` grant in the
-   versioned migration that creates the table. Guard the grant on `kilo_lease_replica_read`
-   existing. First-time setup handles eligible relations that already exist. Do not replay setup
-   or add a default grant to give the lease role access to a new table.
-
-**Replica sweep setup, per environment (staging first).** After `setup-replica-sweeper.sql`:
-
-1. Infisical `/admin` (human-only, no STS role reads it): `LEASE_REPLICA_SWEEPER_PASSWORD`, the
-   password the setup used, so a secret admin can rebuild a Hyperdrive configuration.
-2. Cloudflare, once per account: upload Supabase's CA (dashboard → Database settings → SSL
-   configuration) with `npx wrangler cert upload certificate-authority --ca-cert
-   supabase-ca.crt --name supabase-ca`.
-3. One Hyperdrive configuration per read replica of the project, with the replica's direct
-   connection string (dashboard → Connect, source: the replica) and the sweeper login:
-   `npx wrangler hyperdrive create sts-<environment>-lease-sweep-<replica> --connection-string
-   "postgres://kilo_lease_sweeper:<password>@<replica host>:5432/postgres" --ca-certificate-id
-   <id> --sslmode verify-full --caching-disabled --origin-connection-limit 5`. `--caching-disabled`
-   is load-bearing: the sweep's statement is a `SELECT`, and a cached answer would come back
-   without running it, so no session would end.
-4. Check each configuration: `npx wrangler hyperdrive get <config id>` shows caching disabled and
-   `sslmode` `verify-full` with the uploaded CA.
-5. In that environment's block of `wrangler.jsonc`, a `hyperdrive` binding per replica
-   (`{ "binding": "LEASE_SWEEP_<REPLICA>", "id": "<config id>" }`) and their names in
-   `LEASE_REPLICA_SWEEP_BINDINGS`; deploy. The repo check refuses a listed name without its binding.
-6. Trial: with a lease from the Infisical dashboard, open a session on the replica, revoke the
-   lease, and see the session end within 70 seconds and an
-   `ai.kilo.sts.lease.replica_swept` row with `sessions` 1 in Axiom. Repeat at once with a second
-   lease, so that two sweeps in a row each end a session (a cached sweep would end only the first);
-   no `failed` row in the next 15 minutes. Then add `replica-read` grants.
-
-**Cost.** One lease is one `LeaseDO` call and one Infisical create, plus a login and one `SignerDO`
-call when the object's 10-minute token has lapsed (leases are sparse, so assume it has), and one
-`lease.created` row; one revocation is the same with a delete and one `lease.revoked` row. A
-revocation Infisical does not confirm adds one `lease.revoked` row and, until Infisical confirms
-it or a day after the lease's expiry, at most one Infisical delete per 30 seconds per lease: the
-alarm skips a lease whose last attempt (a caller's included) is under 30 seconds old, and waits
-out a longer `Retry-After`. A caller retrying faster than 30 seconds adds its own deletes. A lease
-still unconfirmed a day after its expiry adds one `unconfirmed` row. Worst case, the alarm makes 10
-deletes a minute (5 per alarm) whatever the number of owed leases, plus each caller's retries
-and, when every call gets 401/403, one login per delete. A refusal costs no
-Infisical call; a limit refusal also costs its `LeaseDO` call. At the database, a lease is one
-`SELECT kilo_lease.create_lease` (one `CREATE ROLE`, its role settings and one row in
-`kilo_lease.lease_role`), a revocation two transactions with three `pg_stat_activity` scans, a
-one-second wait, one `DROP OWNED` and one `DROP ROLE`, all on the primary; a revocation holds an
-admin connection for about a second. bouncer-watch runs 24 hourly and 1 daily run a day;
-sized at twice that for retried runs, 48 and 2 leases, each revoked at the end of its run, it
-makes 100 `LeaseDO` calls, at most 200 Infisical requests (against 600 a minute), 100 `SignerDO`
-calls and 100 audit rows a day. CI: 2 `LeaseDO` calls, at most 4 Infisical requests, 2 `SignerDO`
-calls and 2 audit rows per migration job.
-
-The replica sweep costs about 1,440 `LeaseDO` alarm runs a day per environment while a replica is
-configured (one a minute, whatever the replica and lease counts), and per replica one Hyperdrive
-connection and one `SELECT kilo_lease.sweep_sessions()` a minute; Hyperdrive may keep up to 5 idle
-sweeper connections open on each replica, which count against its `max_connections`. The
-statement scans `pg_stat_activity` (one row per connection) joined with `kilo_lease.lease_role`,
-which holds the live leases plus the leases that ended in the last 7 days: up to about 7 times the
-daily lease count (bouncer-watch at its sized 50 leases a day: about 350 rows). It writes an audit
-row only when it ended sessions or failed, and the cron adds one `LeaseDO` call every 5 minutes
-while a replica is configured.
-
-Only a workload whose policy lists a `dynamic` grant makes leases; no client or Vercel request
-path does. So lease volume is the same at 10,000, 50,000 or 200,000 clients, at any number of
-Vercel instances and releases. Denials: each isolate sends at most one denial-object hop per
-distinct denial per minute (reason, grant or lease id, and the caller's claims), and counts the
-rest. A workload at its limits on its one grant has two distinct refusals (`too_many_active`,
-`rate_limited`), so at most 2 hops per isolate per minute. The worst case is a caller that revokes
-many unknown lease ids: one hop per distinct id, until 100 distinct denials in the minute, after
-which the isolate counts the rest as one overflow row per reason.
+    # Run once per target with that target's KILO_LEASE_ISSUER_PASSWORD in env (use the direct DB
+    # host for the Hyperdrive origin when reachable, and ALWAYS use the direct DB host for
+    # clientHost below — never route ephemeral kilo_mig_* leases through Supavisor session mode):
+    create_hyperdrive sts-db-mig-lease-app-prod    "db.<prod-ref>.supabase.co"    "kilo_lease_issuer"
+    create_hyperdrive sts-db-mig-lease-uts-prod    "db.<uts-ref>.supabase.co"     "kilo_lease_issuer"
+    ```
+  - Verify each config with `npx wrangler hyperdrive get <config-id>` (confirm caching disabled,
+    `origin_connection_limit: 5`, and `sslmode: verify-full` with `SUPABASE_CA_ID`).
+  - Bind `DB_MIGRATION_LEASE_APP` and `DB_MIGRATION_LEASE_UTS` (production) in
+    `services/sts/wrangler.jsonc` and populate `DB_MIGRATION_LEASE_TARGETS` (off-loopback targets
+    require `sslMode: "verify-full"`; omit `poolerProjectRef` and point `clientHost` directly at
+    the database host, never a Supavisor pooler that keeps pooled backends):
+    ```json
+    {
+      "app": {
+        "mode": "hyperdrive",
+        "binding": "DB_MIGRATION_LEASE_APP",
+        "clientHost": "db.<app-ref>.supabase.co",
+        "clientPort": 5432,
+        "clientDatabase": "postgres",
+        "sslMode": "verify-full"
+      },
+      "uts": {
+        "mode": "hyperdrive",
+        "binding": "DB_MIGRATION_LEASE_UTS",
+        "clientHost": "db.<uts-ref>.supabase.co",
+        "clientPort": 5432,
+        "clientDatabase": "postgres",
+        "sslMode": "verify-full"
+      }
+    }
+    ```
+4. **Deploy STS** (`sts` via the normal merge/deploy pipeline). The deploy
+   workflows and the `uts-production-migrations.yml` run read only the lease, so they need no
+   variable.
+5. **Production proof:** dispatch `uts-production-migrations.yml` on
+   `main` with `mode=status` first -> confirm a green ledger read, revoke and audit events; then
+   dispatch `deploy-production.yml` on `main` -> confirm `db-gate` passes and revokes cleanly.
+6. **Post-cutover secret removal:** the workflows read only the lease, so nothing reads
+   `POSTGRES_URL`, a UTS database password or `DB_MIGRATION_CREDENTIAL_SOURCE` any more:
+   - Delete `POSTGRES_URL` from the GitHub `production` environment.
+   - Delete the `/ci/ci-uts-migrate` secret in production Infisical.
+   - Delete the `DB_MIGRATION_CREDENTIAL_SOURCE` variables on the `production` and
+     `uts-production-migrations` environments.
+   - Rollback is a revert of each lease-only workflow change, which restores the legacy arms and
+     needs those secrets again.
 
 ## Cloudflare deploy tokens
 
@@ -1700,29 +2000,18 @@ deploy job proves itself with its GitHub OIDC token; STS creates the token with 
 credential that only STS reads, for the permission set the job's policy names, for at most 1 hour.
 Cloudflare does not federate GitHub OIDC, so this replaces a stored long-lived deploy token.
 
-**What the token can do, and what it cannot be limited to.** STS cannot limit a minted token to
-named Workers. Cloudflare has documented tokens scoped to "Specified Workers" (the `Individual
-Workers Admin` and `Editor` groups, account-owned tokens) since 2026-09-15
-(https://developers.cloudflare.com/changelog/post/2026-09-15-granular-worker-permissions/), but
-creating one fails with `"com.cloudflare.edge.worker.script" is not a supported resource type`,
-in the dashboard as through the API (reports from 2026-09-28 to 2026-10-15, for example
-https://community.cloudflare.com/t/cannot-create-api-token-scoped-to-one-worker/963400), the
-create-token docs still name only the User, Account and Zone resource types
-(https://developers.cloudflare.com/fundamentals/api/how-to/create-via-api/), and no script
-resource key is published. Custom Domains have no per-Worker roles, and creating a new Worker
-needs product-level Admin (https://developers.cloudflare.com/workers/authorization/workers/).
-Setup check 6 tries such a token; until it works, a token with `Workers Scripts Write` can change
-every Worker in the account for its hour, and a token with zone `Workers Routes Write` every route
-of its zones. This is the fallback that the bouncer integration design accepts (section 4): an
-account-wide deploy right, only for a job of one repository's protected GitHub environment on
-`main`, for 1 hour. While staging and production share one
-account (below), the loader holds every `cloudflare-deploy` grant, in every environment, to
-`refs/heads/main` alone (`CLOUDFLARE_ACCOUNT_SHARED_ACROSS_ENVIRONMENTS` in `src/constants.ts`), so
-the gate is `main` whichever environment's policy minted the token. `main` is not the whole gate:
-while the account is shared, a staging job on `main` gets production-Worker rights without the
-production GitHub environment's protection rules, so the staging deploy environment must carry
-the same rules (setup step 6 checks it). A policy's `intendedScripts` lists the Workers the job
-deploys, for review and audit only; STS does not and cannot enforce it.
+**What the token can do.** A tagged grant limits Worker edits to the script tags it selects.
+It does not authenticate the caller props of an STS binding on those Workers.
+An account-wide exception with `Workers Scripts Write` can change any Worker in the account.
+`Workers Routes Write` can change any route in each granted zone; `intendedRoutes` lists the zone
+patterns for review and audit, not for individual route authorization.
+
+Every environment's deploy tokens act in the one Cloudflare account that production uses (below).
+The loader holds every `cloudflare-deploy` grant to `refs/heads/main`. To keep CI jobs from gaining
+write access under weaker protection, a GitHub environment that can deploy needs the same
+protection rules as production (setup step 6).
+STS verifies the GitHub environment claim, not its protection settings.
+
 An account-wide deploy right also lets its holder deploy a Worker that binds STS with any
 `props.caller` and so read that workload's bundle (design 6.4, deploy-level trust): for its hour,
 a minted token is as strong as the stored deploy token it replaces (design decision Q65). That
@@ -1731,19 +2020,14 @@ Worker, and the replacement keeps STS's bindings (its signer and Durable Objects
 `/ci/minting` and mints with the minting token directly, past the pinned groups, the hour and the
 audit. With the minting token it can create account tokens that outlive any hour. The stored
 deploy token reaches STS the same way today. Moving STS into its own Cloudflare account, where no
-deploy token reaches it, closes this; that is an open owner decision with the staging account
-(design Q65).
+deploy token reaches it, closes this; that is an open owner decision (design Q65).
 
 The hour bounds the token, not what it leaves behind. A misused token can deploy or replace a
 Worker, and that Worker keeps running after the token expired: one that binds STS with any
-`props.caller` keeps reading that workload's bundle until someone finds and removes it. Staging
-and production share one Cloudflare account (the single `account_id` in `wrangler.jsonc`), so a
-token minted by staging STS for a staging deploy job can also overwrite production Workers for its
-hour; the `sts-<environment>-` name prefix separates only STS's own bookkeeping (the sweep), not
-what a token can reach. That is the same reach as the stored deploy token it replaces. A separate
-Cloudflare account for staging would close it, and would let the `main`-only rule above relax for
-staging; that is an open owner decision (design Q65). The detective control is the window check
-below: about 2 minutes after each token's hour ends, STS lists the account's Worker scripts and
+`props.caller` keeps reading that workload's bundle until someone finds and removes it.
+The `sts-<environment>-` name prefix separates bookkeeping, not permissions. A separate
+Cloudflare account for STS would isolate it from deploy tokens (design Q65). About 2 minutes after each
+token's hour ends, the window check lists the account's Worker scripts and
 its zones' Workers routes, and writes `deploy_token.unexpected_script` or
 `deploy_token.unexpected_route` for a change that no token live at the time intended. It cannot
 see a Worker created and deleted inside the window. Nor can it see a change to the STS Worker of
@@ -1751,9 +2035,9 @@ its own environment: a token that replaced STS also replaced the code that runs 
 monitor outside STS covers that (setup step 7).
 
 **Residual risk, accepted.** A create-tokens credential in STS can mint any permission and roll
-all account tokens; accepted by Igor 2026-11-26. Staging check 6 showed it: the account-owned
+all account tokens; accepted by Igor 2026-11-26. Check 6 of the setup showed it: the account-owned
 minting token's own policy is no ceiling, and it reads, rolls and deletes every account token. So
-whoever reads `/ci/minting`, or replaces the STS Worker (which any minted deploy token can, above),
+whoever reads `/ci/minting`, or replaces the STS Worker (which an account-wide deploy token can),
 controls every account token, not only one hour of deploy rights. Igor declined the alternatives
 (STS in its own Cloudflare account; a dedicated member with a restricted role) on 2026-11-26
 (design Q65). The detective controls are the window check's `unexpected_script` and
@@ -1774,34 +2058,79 @@ identity:
   repositoryId: '<repository id>'
   repositoryOwnerId: '<owner id>'
   environment: production
+  refs: [refs/heads/main]
   jobWorkflowRefs: [Kilo-Org/bouncer/.github/workflows/deploy.yml@refs/heads/main]
-  events: [push]
-secrets: []
+  requireRefProtected: true
+  directWorkflow: true
+  events: [push, schedule]
+secrets: [KWF_SLACK_ALERT_WEBHOOK_URL]
+localOnlySecrets: [BOUNCER_DEPLOY_AXIOM_QUERY_TOKEN]
 dynamic:
   - grant: cloudflare-deploy
     permissionSet: bouncer-deploy
     permissionGroups: # ids from GET /accounts/<account>/tokens/permission_groups (setup step 3)
-      - { id: 'e086da7e2179491d91ee5f35b3ca210a', name: Workers Scripts Write, scope: account }
       - { id: 'bdbcd690c763475a985e8641dddc09f7', name: Workers Containers Write, scope: account }
       - { id: '28f4b596e7d643029c524985477ae49a', name: Workers Routes Write, scope: zone }
     zones: ['9f7103cbcadbe93a052c120f231e8507'] # kiloapps.io
     intendedScripts: [bouncer, bouncer-watch]
+    scriptTags:
+      bouncer: '<32-hex script tag from GET /accounts/<account>/workers/scripts>'
+      bouncer-watch: '<32-hex script tag>'
+    allowAllScripts: true # one request without a script mints for both Workers
     intendedRoutes: [] # zone route patterns the job may add or change; bouncer uses a Custom Domain
     ttlSeconds: 900 # 300 to 3600; the default is 3600
-    maxActive: 2 # unexpired tokens at once
-    maxPerHour: 12 # mint requests per hour, whatever their outcome; at most 12
+    maxActive: 2 # run attempts holding unexpired tokens
+    maxPerHour: 12 # run attempts per hour
+    maxPerRun: 4 # creations per run attempt in a rolling hour, including creation retries
 ```
 
-STS sends only the ids: the `account` groups apply to the account in `CF_DEPLOY_ACCOUNT_ID`, the
-`zone` groups to each listed zone. A name never authorizes and is never sent. It is Cloudflare's
+Bouncer's `deploy.yml` can run on push while the scheduled controller rolls out. Both events
+require the same direct workflow on protected `main` in `production`. The health check reads
+`BOUNCER_DEPLOY_AXIOM_QUERY_TOKEN` only from `/ci/ci-deploy-bouncer`; alerts use
+`KWF_SLACK_ALERT_WEBHOOK_URL` from `/shared`. The scheduled `bouncer-alarm` job uses
+`ci-bouncer-alarm` to read only that webhook, without a deploy grant or service-token scope.
+
+**Bouncer rollout gate.** Changing `events` changes the identity digest. The new STS version
+withdraws live tokens with the old digest on its next alarm (at most a minute apart while
+active). A deployment interrupted between Workers can leave different releases live. Use this
+gate when adding `schedule`, removing `push` or rolling STS back across either change:
+
+- [ ] Before merging or rolling back, hold `production` approvals in Bouncer Actions → `deploy.yml`. Let
+  approved jobs finish. In Cloudflare → Account API Tokens, confirm no unexpired, active
+  `sts-production-ci-deploy-bouncer-<runId>-<slot>` token remains. If unsure, stop.
+- [ ] Keep approvals on hold through rollout or rollback. In Cloud Actions, verify
+  `Deploy services/sts` succeeded for the target revision. When removing `push`, cancel
+  pending push runs instead of approving them: they can no longer get a token.
+- [ ] In Cloudflare → Workers → `sts` → Deployments, match the version to the deploy job and
+  verify it serves all traffic. Only then resume Bouncer approvals.
+
+**Bouncer look-only job.** Create the GitHub environment `bouncer-plan` on `Kilo-Org/bouncer`
+for `main` only, without required reviewers. Only a scheduled, direct `deploy.yml` job on
+protected `main` in that environment matches `ci-deploy-bouncer-plan`. Its only secret is
+`BOUNCER_DEPLOY_AXIOM_QUERY_TOKEN`, a query-only token in `/ci/ci-deploy-bouncer-plan` with
+no shared fallback. The plan accepts only `{}` and grants no alert webhook, account-wide
+permission or zone permission.
+
+The plan gets `Individual Workers Content Read-Only` on exactly the two script tags held by
+`ci-deploy-bouncer`. The [deployment list](https://developers.cloudflare.com/api/workers/deployments/methods/list/)
+accepts metadata access, but [version details](https://developers.cloudflare.com/api/workers/legacy/scripts/versions/methods/get/)
+do not. The role also allows reading those Workers' source and plain-text and JSON variable
+values. Before enabling the schedule, confirm the role ID and scope in the account permission
+groups (setup step 3).
+On the first run, verify deployment lists and version tags for **both** Workers, the health
+query and revocation. Treat any failed check as a failed rollout, not an idle decision.
+
+STS sends only the ids: `account` groups apply to the account in `CF_DEPLOY_ACCOUNT_ID`,
+`zone` groups to each listed zone and `worker` to the plan's two tags. A name never authorizes
+and is never sent. It is Cloudflare's
 name for that id, copied in setup step 3: the minted token must come back with exactly that name
 for each id (see "How a token is made"), so a mislabelled id is caught at the first mint. The
 loader refuses the grant on any identity but a `github-oidc` one with an `environment`, one that
 accepts a ref other than `refs/heads/main` (in every environment while the account is shared; a
 production policy also accepts only `refs/heads/main`, as every GitHub policy does), a second
 `cloudflare-deploy` entry, a `ttlSeconds` above 3600 or below 300, a `maxActive` above 3, a
-`maxPerHour` above 12 or below `maxActive`, a `maxPerRun` above 64, a `maxActive` times
-`maxPerRun` above 100 (the environment's token share), more than 64 `intendedScripts`, a group
+`maxPerHour` above 30 or below `maxActive`, a `maxPerRun` above 64, a `maxActive` times
+`maxPerRun` above 110 (the environment's token share), more than 64 `intendedScripts`, a group
 listed twice, a `zone` group without zones or
 zones without a `zone` group, a group whose name matches `API Token` or `member`, and any group or
 zone outside the pins in `CLOUDFLARE_DEPLOY_PINS` (`src/constants.ts`). Those pins hold three
@@ -1809,7 +2138,7 @@ lists: `allowedGroups` contains the groups a grant may list, each with its scope
 limits the zones a grant may list per environment; and `forbiddenGroupIds` covers token, member,
 role and account-settings groups that could create a credential outliving the deploy token.
 The Cloud production Worker grant covers only zones used in committed Wrangler routes and
-custom domains. Staging and Bouncer do not inherit the expanded production zone list.
+custom domains. Bouncer does not inherit the expanded production zone list.
 `DeployTokenDO` checks the same pins again before it calls Cloudflare. While `allowedGroups` or
 `forbiddenGroupIds` is empty and `CF_DEPLOY_ACCOUNT_ID` is set, it refuses every mint with
 `denied` `not_configured` (403, not retryable) and calls nothing, so setup step 5 cannot take
@@ -1821,10 +2150,53 @@ for members). So the pins and the runtime check of the returned token are what k
 provisioning, and any group beyond the deploy groups, out of a minted token; setup check 6
 confirms the minting token's fixed policy bounds it too.
 
+**Worker scope (`scriptTags`).** Map every `intendedScripts` Worker to its immutable `tag` from
+`GET /accounts/<account>/workers/scripts`. Those tags are resource IDs, not user-defined labels.
+To keep a policy inactive while its Workers are being bootstrapped, omit the `cloudflare-deploy`
+grant entirely; an empty or incomplete `scriptTags` map fails validation.
+By default a mint must name a Worker (`{"script":"<worker>"}`). A grant for two or more Workers
+can set `allowAllScripts: true` to mint for every mapped Worker from an empty request. A named
+request still selects just one for a writable grant. Bouncer opts in because its deploy job
+updates both Workers with one token. The read-only plan accepts only the empty request and
+lists no `intendedScripts`, so its token cannot mask an unexpected script change.
+
+A writable tagged token carries `Individual Workers Editor` only on the selected nested resources,
+`{"com.cloudflare.api.account.<account>": {"com.cloudflare.edge.worker.script.<tag>": "*"}}`.
+It does not carry account-wide `Workers Scripts Write`; it keeps every other declared group.
+Cloudflare must return exactly the selected resources and permission groups, or STS deletes the
+token (`grant_mismatch`). A missing required script name or an unmapped name returns
+`script_not_allowed` (403, not retryable) without calling Cloudflare. The deploy-token object uses
+its own policy bundle rather than any grant on the request. If Cloudflare refuses a scoped create
+with 403, STS answers `unavailable`; check that the minting credential covers the Worker scopes.
+
+**Account-wide exceptions.** STS refuses `Workers Scripts Write` without `scriptTags` except for
+the pinned production identities and Worker lists of o11y and kilo-bench.
+
+`o11y`'s version upload carries two Basin Pipelines bindings
+(`services/o11y/wrangler.jsonc`), and Cloudflare refuses that upload under `Individual Workers
+Editor` with `You do not have permission to perform this Pipelines operation. [code: 10164]`
+(production runs `48223046301` and `48227509027`, the second already holding `Pipelines Write`,
+which did not help). It therefore deploys from its own workflow, `deploy-o11y.yml`, under its own
+policy, `ci-deploy-o11y.yaml`: that policy maps no `scriptTags`, so its token keeps the account-wide
+`Workers Scripts Write` group, and no other Worker's deploy job shares its GitHub OIDC identity
+(`job_workflow_ref` is `deploy-o11y.yml` alone). `deploy-workers.yml` keeps `services/o11y` out of
+the parallel matrix and its manual path, calls `deploy-o11y.yml` after STS, and
+`worker-version-deploy.yml` sends an `o11y` pin there instead of `deploy-workers.yml`. Return o11y
+to `ci-deploy-cloud.yaml` and delete this policy once Cloudflare scopes a Pipelines binding to a
+per-Worker role.
+
+`kilo-bench`'s `deploy-prod.yml` uses one token for D1 migrations and both Worker deploys.
+Cloudflare has `kilo-bench-dashboard` (`f29106504f8a4673860a1ea6483e33b6`) but returns `10007`
+for `kilo-bench-ingest`. Once the first ingest deploy creates its tag, remove the exception,
+drop `Workers Scripts Write`, and scope the empty request to both tags with `allowAllScripts`.
+
 **Per-run limits (`maxPerRun`).** A grant that sets `maxPerRun` counts `maxActive` and
 `maxPerHour` in GitHub run attempts (run id and attempt) instead of tokens, and allows each run
-attempt `maxPerRun` mint requests per hour, whatever their outcome (`run_limit` beyond). It is for
-a workflow whose parallel jobs each deploy with their own token: Kilo-Org/cloud's
+attempt `maxPerRun` recorded creations per rolling hour (`run_limit` beyond). Failed creations
+count unless STS releases the slot before contacting Cloudflare. A rerun is a new attempt.
+The hourly check admits a new attempt only if fewer than `maxPerHour` other attempts recorded
+a creation in the last hour. Each attempt leaves the window one hour after its last creation.
+This also supports parallel jobs that each deploy with their own token: Kilo-Org/cloud's
 `deploy-workers.yml` ran 449 Worker deploy jobs in 39 runs on 2026-11-26, up to 31 at once in one
 run and about 5 runs in its busiest hour, which a per-token `maxActive` of 3 and `maxPerHour` of
 12 cannot carry, and GitHub drops a job output that holds a masked value, so jobs cannot share one
@@ -1833,28 +2205,40 @@ window-checked. The caller's own run attempt never counts against `maxActive` or
 Decided by Igor 2026-11-27 (W5): this reads the design's §3 limits per run for these policies.
 
 **Kilo-Org/cloud's own deploys** (repository id `1145038391`, owner id `201822503`, each workflow
-pinned to `@refs/heads/main`; the repository variable `DEPLOY_TOKEN_SOURCE_STAGING` decides the
-`deploy-workers.yml` jobs whose target environment is `staging`, and
-`DEPLOY_TOKEN_SOURCE_PRODUCTION` the production ones. Each falls back to the repo-wide
-`DEPLOY_TOKEN_SOURCE` while unset. The Cloud Agent runtime publisher and the catalog index select
-independently through `DEPLOY_TOKEN_SOURCE_RUNTIME` and `DEPLOY_TOKEN_SOURCE_CATALOG`, with no
-repo-wide fallback.
-`sts` runs each deploy job's `-sts` twin, which reads no stored Cloudflare or R2 secret; unset or
-`secret` keeps the stored-secret jobs as the rollback.
+pinned to `@refs/heads/main`). For manual and matrix Worker deploys,
+`DEPLOY_TOKEN_SOURCE_PRODUCTION` selects the credential for
+production, falling back to `DEPLOY_TOKEN_SOURCE` if unset. `sts` selects
+the STS job; unset or `secret` selects the stored-secret job. The Cloud Agent runtime publisher
+and the catalog index always mint through STS: their stored-secret jobs and the
+`DEPLOY_TOKEN_SOURCE_RUNTIME` / `DEPLOY_TOKEN_SOURCE_CATALOG` switches are retired.
+
+The ordered Session Ingest → Cloud Agent and UTS → UTS Feed jobs always use STS. They fail
+closed if STS cannot supply a deploy token. Rolling back those jobs requires reverting the
+workflow; changing a credential selector does not affect them.
 
 | Workload | STS environment | GitHub environment | Workflow file | Events | Permission groups | Limits |
 |---|---|---|---|---|---|---|
-| `ci-deploy-cloud` | production | `production` | `deploy-workers.yml` | `workflow_run`, `schedule`, `workflow_dispatch` | Workers Scripts, Containers, Queues, D1, R2 Storage Write; Workers Routes Write and Zone Read on `kiloapps.io`, `kiloapps.ai`, `kilosessions.ai`, `kilousercontent.com` | 1 h, 2 runs, 12 runs/h, 40 per run |
-| `ci-deploy-cloud-staging` | staging | `staging` | `deploy-workers.yml` | same | Workers Scripts and Queues Write; Workers Routes Read and Zone Read on `kiloapps.io` | 1 h, 2 runs, 12 runs/h, 16 per run |
-| `ci-deploy-cloud-runtime` | production | `cloud-agent-runtime-publication` | `cloud-agent-runtime-publish.yml` | `workflow_run`, `workflow_dispatch` | Containers, R2 Storage Write | 1 h, 1 active, 12/h |
+| `ci-deploy-cloud` | production | `production` | `deploy-workers.yml` | `workflow_run`, `schedule`, `workflow_dispatch` | Individual Workers Editor; per-script narrowed subset of Containers, Queues, D1, R2 Storage Write, Workers Routes Write, and Zone Read on that script's zones | 1 h, 2 runs, 12 runs/h, 36 per run |
+| `ci-deploy-o11y` | production | `production` | `deploy-o11y.yml` | `workflow_run`, `schedule`, `workflow_dispatch` | Workers Scripts Write; Workers Routes Write and Zone Read on `kiloapps.io` | 1 h, 1 active, 6/h, 2 per run |
+| `ci-deploy-sts` | production | `production` | `deploy-sts.yml` | `workflow_run`, `schedule`, `workflow_dispatch` | Individual Workers Editor on `sts`; Queues Write; Workers Routes Write and Zone Read on `kilo-sts.dev` | 30 min, 2 active, 12/h, 2 per run |
+| `ci-deploy-uts` | production | `production` | `deploy-uts.yml` | `workflow_run`, `schedule`, `workflow_dispatch` | Individual Workers Editor on `uts`; Queues Write; Workers Routes Write and Zone Read on `kiloapps.io` | 15 min, 1 active, 12/h, 2 per run |
+| `ci-deploy-uts-feed` | production | `production` | `deploy-uts-feed.yml` | `workflow_run`, `schedule`, `workflow_dispatch` | Individual Workers Editor on `uts-feed`; Workers Routes Write and Zone Read on `kiloapps.io` | 25 min, 1 active, 12/h, 2 per run |
+| `ci-deploy-audit-relay` | production | `production` | `deploy-audit-relay.yml` | `schedule`, `workflow_dispatch` | Individual Workers Editor on `audit-relay`; Queues, R2 Storage Write; Workers Routes Write and Zone Read on `kiloapps.io` | 1 h, 1 active, 12/h, 2 per run |
+| `ci-deploy-internal-read-proxy` | production | `production` | `deploy-internal-read-proxy.yml` | `workflow_run`, `schedule`, `workflow_dispatch` | Individual Workers Editor on `internal-read-proxy`; Queues Write; Workers Routes Write and Zone Read on `kiloapps.io` | 1 h, 1 active, 12/h, 2 per run |
+| `ci-deploy-cloud-agent-next` | production | `production` | `deploy-cloud-agent-next.yml` | `workflow_run`, `schedule`, `workflow_dispatch` | Individual Workers Editor on `cloud-agent-next`; Containers, Queues, R2 Storage Write; Workers Routes Write and Zone Read on `kiloapps.ai` and `kilosessions.ai` | 1 h, 1 active, 12/h, 4 per run |
+| `ci-deploy-cloud-runtime` | production | `cloud-agent-runtime-publication` | `cloud-agent-runtime-publish.yml` | `workflow_run`, `workflow_dispatch` | Containers, R2 Storage Write | 1 h, 1 active, 30/h |
 | `ci-deploy-cloud-mcp-catalog` | production | `production` | `kilo-mcp-catalog.yml` | `push` | Vectorize Read and Write, Workers AI Read and Write | 15 min, 1 active, 12/h |
+| `ci-cloud-self-serve-create` | production | `production-infra-apply` | `infra-self-serve-apply.yml` | `workflow_dispatch` | D1, Queues, Workers KV Storage and Workers R2 Storage Write | 15 min, 1 active, 6/h |
 
 - **`workflow_run` (Q71 carve-out, Q71b, decided by Igor 2026-11-27).** Q71 keeps `workflow_run`
   out of production and alone in its list, because STS cannot see the upstream run.
   `Q71_CLOUDFLARE_DEPLOY_CARVE_OUT`
-  (`src/policy/schema.ts`) lets the deploy-only policies of `deploy-workers.yml` and
-  `cloud-agent-runtime-publish.yml` list it with `schedule` and `workflow_dispatch` and grant
-  production: their jobs receive the stored `CLOUDFLARE_API_TOKEN` on the same trigger today, run
+  (`src/policy/schema.ts`) lets the deploy-only policies of `deploy-workers.yml`,
+  `deploy-o11y.yml`, `deploy-sts.yml`, `deploy-uts.yml`, `deploy-uts-feed.yml`,
+  `deploy-audit-relay.yml`, `deploy-internal-read-proxy.yml`, `deploy-cloud-agent-next.yml` and
+  `cloud-agent-runtime-publish.yml` list it with `schedule` and
+  `workflow_dispatch` and grant production: their jobs receive the stored `CLOUDFLARE_API_TOKEN`
+  on the same trigger today, run
   main's workflow code, and deploy a commit that `check-deployment-changes.yml` (or the publisher's
   admission) picked from main, so a 1-hour token is no stronger than the stored token (Q65). It
   holds only for a Kilo-Org/cloud policy, by ids, bound to a GitHub environment, naming only those
@@ -1876,31 +2260,35 @@ repo-wide fallback.
   `CLOUD_AGENT_RUNTIME_R2_PARENT_ACCESS_KEY_ID` is set, and the `cloud-agent-runtime-publication`
   GitHub environment admits `main` only. Done 2026-11-27: the five new group ids match Cloudflare's
   list; the `kiloapps.ai` zone, `1417bcc629d528e478b1da6615ea3799`, is pinned for production and in
-  `ci-deploy-cloud`; and a Super Administrator added Queues Write to `sts-minting-staging` and the
-  new groups and the zone to `sts-minting-production` (17:40-17:42Z). Setup step 2 lists only the
-  bouncer groups, so a recreated minting token needs these again. A STS deploy rides the sts path
+  `ci-deploy-cloud`; and a Super Administrator added the
+  new groups and the zone to `sts-minting-production` (17:40-17:42Z). The bootstrap
+  groups in setup step 2 do not include these additional grants. A STS deploy rides the sts path
   too: if a broken STS cannot mint, set the variable to `secret`.
-- **Production Worker routes and domains.** Wrangler uses Zone Read to resolve the committed
-  zone names and Workers Routes Write to publish route and custom-domain changes. A first
-  production rollout must exercise an ordinary deploy of the configured routes and domains,
-  including `kilosessions.ai` and `kilousercontent.com`. A direct dispatch of `deploy-workers.yml`
-  off `main`, or a redeploy of a commit without `scripts/ci/`, needs the legacy `secret` source.
+- **Production Worker routes and domains.** Cloudflare [requires Workers Routes Write on each
+  affected zone](https://developers.cloudflare.com/workers/authorization/#use-granular-permissions-with-wrangler)
+  for `wrangler deploy` to change Routes or Custom Domains. Wrangler uses a separate API for
+  Custom Domains, but that does not remove its zone permission requirement. Bouncer, o11y, STS,
+  UTS, UTS Feed, Audit Relay, and Internal Read Proxy keep the grant on `kiloapps.io` alone until domain reconciliation runs
+  separately from code deploys. Cloud Agent Next keeps it on `kiloapps.ai` and `kilosessions.ai`, the zones of its
+  custom domains and its one zone route. Other grants with Workers Routes Write must list zone patterns in
+  `intendedRoutes`. A direct dispatch of `deploy-workers.yml` off `main`, or a redeploy of a commit
+  without `scripts/ci/`, needs the legacy `secret` source.
 - **cloud-agent-next's two tokens.** Its runtime preparation can wait up to 45 minutes for the
   runtime handoff, so it gets a token of its own (revoked right after it) and read-only R2
-  credentials, and the job mints its deploy token after the wait. Only the runtime publisher's
-  credentials can write.
+  credentials, and the job mints its deploy token after the wait. Both mints run under
+  `ci-deploy-cloud-agent-next` in sequence, so that policy holds one active token at a time.
+  Only the runtime publisher's credentials can write.
 - **The catalog index, for Igor.** The Vectorize upsert moved out of `catalog-merge` into
-  `catalog-index` (or `catalog-index-sts`), which runs after `catalog-merge` passed, so a failed
-  upsert fails `catalog-index`, not the required `catalog-merge` check. `catalog-index-sts` binds
+  `catalog-index-sts`, which runs after `catalog-merge` passed, so a failed upsert fails
+  `catalog-index-sts`, not the required `catalog-merge` check. `catalog-index-sts` binds
   the GitHub environment `production`, so each main push that changes the catalog records a
   deployment there.
   The [Workers AI REST setup guide](https://developers.cloudflare.com/workers-ai/get-started/rest-api/#1-get-api-token-and-account-id)
   calls for Workers AI Read and Edit for the embedding requests. Vectorize Write covers upsert
   and pruning. The catalog grant matches the dedicated legacy catalog policy, including Vectorize
   Read. The general Worker deploy token has none of these permissions.
-- **Recorded for Igor, not taken:** separate grants for the Workers that need R2 Storage or D1
-  Write. The matrix deploys every Worker under one workload, so `ci-deploy-cloud` holds both for
-  every job.
+- Each Worker in `ci-deploy-cloud` narrows its token through `permissionGroupsByScript` and
+  `zonesByScript` to the exact permission groups and zones its production `wrangler.jsonc` uses.
 
 **Deploy an existing production Worker version.** Use **Deploy a pinned Cloudflare Worker
 version** in GitHub Actions to roll back or roll forward to a version already uploaded to
@@ -1909,27 +2297,30 @@ full version UUID and an incident or change reason (not a secret). Only `iscekic
 `intentionally-left-nil`, and `chrarnoldus` may start or rerun it. The `production` environment
 restricts deployments to `main`; there is no reviewer step. The job uses the normal Worker deploy
 policy, records the reason and Actions run URL in Cloudflare, and verifies the specified version
-is serving 100% of traffic. It does not build or upload a new version.
+is serving 100% of traffic. An `o11y` pin runs in `deploy-o11y.yml` under its account-wide policy
+instead. It does not build or upload a new version.
 
 A later normal deploy of that Worker redeploys the code and configuration from `main` and can
 replace the pin. For a lasting rollback, also revert the responsible code or configuration on
 `main`. This workflow does not roll back external state such as database or Durable Object
 migrations.
 
-**Calling it.** Cloud CI uses `scripts/ci/sts-deploy-token.sh mint` to wait up to 30 seconds for
+**Calling it.** Cloud CI uses `scripts/ci/sts-deploy-token.sh mint` to wait up to 90 seconds for
 Cloudflare to verify the new account token as active before exposing it to deploy steps.
 Verification never retries minting. If it times out, the token ID remains available to the revoke
-step. The job asks with no body and revokes in an `always()` step:
+step. The job sends `{"script":"<worker>"}` with the Worker its `wrangler.jsonc` names (mapped
+grants require it), and revokes in an `always()` step:
 
 ```sh
 oidc() { curl -sS -H "Authorization: Bearer $ACTIONS_ID_TOKEN_REQUEST_TOKEN" \
-  "$ACTIONS_ID_TOKEN_REQUEST_URL&audience=https://sts.kiloapps.io" | jq -r .value; }
-answer=$(curl -sS --fail-with-body -X POST https://sts.kiloapps.io/v1/ci/cloudflare-deploy-token \
-  -H "Authorization: Bearer $(oidc)")
+  "$ACTIONS_ID_TOKEN_REQUEST_URL&audience=https://sts.kilo-sts.dev" | jq -r .value; }
+answer=$(curl -sS --fail-with-body -X POST https://sts.kilo-sts.dev/v1/ci/cloudflare-deploy-token \
+  -H "Authorization: Bearer $(oidc)" -H 'content-type: application/json' \
+  -d '{"script":"<worker>"}')
 echo "::add-mask::$(jq -r .token <<<"$answer")"
 # CLOUDFLARE_API_TOKEN=<.token> pnpm run deploy && pnpm run watch:deploy
 # then, in an always() step, with a fresh OIDC token:
-curl -sS -X POST https://sts.kiloapps.io/v1/ci/cloudflare-deploy-token/revoke \
+curl -sS -X POST https://sts.kilo-sts.dev/v1/ci/cloudflare-deploy-token/revoke \
   -H "Authorization: Bearer $(oidc)" -H 'content-type: application/json' \
   -d "{\"tokenId\":\"$(jq -r .tokenId <<<"$answer")\"}"
 ```
@@ -1937,9 +2328,9 @@ curl -sS -X POST https://sts.kiloapps.io/v1/ci/cloudflare-deploy-token/revoke \
 | Answer | HTTP | Meaning |
 |---|---|---|
 | `ok` | 200 | `token` (`cfat_...`), `tokenId`, `expiresAt`, `ttlSeconds`, `permissionSet` |
-| `denied` | 401 or 403 | `identity_rejected` (401: another workflow, event, ref or GitHub environment, a fork's event, or a token without a run id), `unknown_workload`, `environment_mismatch`, `grant_not_allowed`, `not_configured` (STS's setup step 3 has not pinned the forbidden and allowed groups; no retry helps) |
-| `limited` | 429, `Retry-After` | `too_many_active` (the policy's `maxActive` unexpired tokens, one being made or one whose deletion failed included; run attempts holding one under `maxPerRun`), `rate_limited` (`maxPerHour` mint requests in the last hour; run attempts under `maxPerRun`), `run_limit` (this run attempt made `maxPerRun` mint requests in the last hour) or `account_limit` (this environment holds 100 tokens that may exist at Cloudflare: being made, unexpired, owed a deletion, possibly left by a creation whose outcome is unknown (not one Cloudflare refused or that was never sent), or found by the sweep and not yet deleted; two environments then hold at most 200 of the account's 500, 5 minutes) |
-| `invalid_request` | 400 (413 above 1 KB) | A body other than empty or `{}` |
+| `denied` | 401 or 403 | `identity_rejected` (401: another workflow, event, ref or GitHub environment, a fork's event, or a token without a run id), `unknown_workload`, `environment_mismatch`, `grant_not_allowed`, `not_configured` (STS's setup step 3 has not pinned the forbidden and allowed groups; no retry helps), `script_not_allowed` (the request omits a required Worker name or names a Worker the grant does not map) |
+| `limited` | 429, `Retry-After` | `too_many_active` (the policy's `maxActive` unexpired tokens, one being made or one whose deletion failed included; run attempts holding one under `maxPerRun`), `rate_limited` (`maxPerHour` mint requests in the last hour; run attempts under `maxPerRun`), `run_limit` (this run attempt made `maxPerRun` mint requests in the last hour) or `account_limit` (this environment holds 110 tokens that may exist at Cloudflare: being made, unexpired, owed a deletion, possibly left by a creation whose outcome is unknown (not one Cloudflare refused or that was never sent), or found by the sweep and not yet deleted; two environments then hold at most 220 of the account's 500, 5 minutes) |
+| `invalid_request` | 400 (413 above 1 KB) | A body other than empty, `{}`, or `{"script":"<worker>"}` |
 | `unavailable` | 503, `Retry-After` | No minting credential, Cloudflare refused or failed (a 429's `Retry-After` is passed on), the object did not answer in 35 seconds, or the environment has no `CF_DEPLOY_ACCOUNT_ID` |
 
 Revoke answers `revoked` (200) for the caller's own token, also when it is already deleted (no
@@ -1961,9 +2352,10 @@ object:
    its slot as a `pending` row, and the object sets its alarm to the row's budget end: if the
    object stops during the creation, the alarm ends the row as an `unknown` outcome (step 5).
 2. Reads the minting credential: `CLOUDFLARE_MINTING_TOKEN` in `/ci/minting` of its own
-   environment, with `GET /api/v4/secrets` for that folder alone (`recursive=false`), as the STS
-   identity. It keeps the value in memory only, for 4 minutes (a rotation reaches it within 4
-   minutes) or until Cloudflare answers 401 or 403 to it.
+   environment, with `GET /api/v4/secrets` for that folder alone (`recursive=false`), as its own
+   `minting` identity (`MINTING_MANAGER_IDENTITY_ID`), not the refresher. It keeps the value in
+   memory only, for 4 minutes (a rotation reaches it within 4 minutes) or until Cloudflare answers
+   401 or 403 to it.
 3. Calls `POST /accounts/<CF_DEPLOY_ACCOUNT_ID>/tokens` with `name`
    `sts-<environment>-<workload>-<run id>-<row>`, the policies above, `not_before` now and
    `expires_on` now plus `ttlSeconds`, whole seconds
@@ -2014,7 +2406,7 @@ again by id, 30 seconds after the failure, doubling per failure up to a day. Its
 row is written once, and its `deleted` (or `gone`) row once Cloudflare takes it. A 401 or a 429
 on a sweep delete stops the sweep as on any call (the hold or Cloudflare's wait below, then the
 same page again) and adds no wait of the token's own. A 429 without a readable `Retry-After`
-waits 1 minute. Until it is deleted, such a token counts against the environment's 100-token
+waits 1 minute. Until it is deleted, such a token counts against the environment's 110-token
 share (`account_limit`), as it does against the account's cap. When Cloudflare answers 401 or 403
 to the minting credential on a list, or 401 on a delete or a token creation (a 403 there can refuse
 just that request: a group outside the minting token's own policy, or a token an earlier minting
@@ -2026,7 +2418,8 @@ for still reads the credential again, so a replaced minting token works at once.
 a day after their token was deleted, and a handed-over token's row only once its window check
 ended.
 
-**Window check (detective control).** About 2 minutes after a handed-over token's live window
+**Window check (detective control).** Pinned read-only plans open no window and never count
+as possible writers during a deployment. About 2 minutes after a writable token's live window
 closes (its deletion or expiry, plus the 2-minute clock tolerance), the alarm lists the account's
 Worker scripts (`GET /accounts/<account>/workers/scripts`, one call: the list has no pages,
 https://developers.cloudflare.com/api/resources/workers/subresources/scripts/methods/list/) and,
@@ -2038,9 +2431,11 @@ from the token's creation to its deletion or expiry, widened by 2 minutes on eac
 
 - **Scripts.** Every script whose `modified_on` falls inside a closed window, and not inside a
   window checked before (that check already compared it), is compared with the `intendedScripts`
-  of every token live at that moment. A script none of them names gets one
-  `deploy_token.unexpected_script` row.
-- **Routes.** A route list carries no modification time, so STS keeps each zone's list from its
+  of every writable token live at that moment. A script none of them names gets one
+  `deploy_token.unexpected_script` row. Keep every row unless an authorized deploy explains it.
+- **Routes.** STS compares a zone's routes only after a writable token naming that zone
+  closes its window. Read-only plans never trigger a comparison. A route list carries no
+  modification time, so STS keeps each zone's list from its
   previous check and compares: a route added or changed since then (its pattern or its Worker)
   gets one `deploy_token.unexpected_route` row (with the previous Worker) unless a token with that
   zone live since the previous list intends both its Worker (`intendedScripts`) and its pattern
@@ -2077,47 +2472,50 @@ from the token's creation to its deletion or expiry, widened by 2 minutes on eac
   documents only exclusion filters for the token id; the docs cover "about 95 % of
   products" without naming the Workers endpoints, state no ingestion delay and no per-plan
   availability; and without one real entry for a `wrangler deploy`, a check cannot tell a
-  script upload from other actions. It is recorded as the stronger option in design Q65, with the
-  staging check that would settle it.
+  script upload from other actions. It is recorded as the stronger option in design Q65.
 
-The minting token's `Workers Scripts Write` covers the script list and its zone `Workers Routes
-Write` the route list.
+The minting token's `Workers Scripts Write` covers the script list. Its `Workers Routes` Edit
+on the deploy zones covers `GET /zones/{zone_id}/workers/routes`. The route audit does not
+query zones named only by read-only plans.
 
-**Minting credential.** Only `DeployTokenDO` reads `/ci/minting`. The refresher drops every entry
-in `/ci/minting` and below from its `/ci` read before it stores or resolves anything, a bundle
-resolves only `/ci/<workload>` (a GitHub workload is named `ci-<job>`, so never `minting`) and
-`/shared`, and the loader refuses `CLOUDFLARE_MINTING_TOKEN` in any policy's `secrets`. The value
-is never written to storage, a log or an audit row: it lives in the object's memory and in the
-`Authorization` header of its Cloudflare calls. Error details carry status codes only, never a
-response body. Accepted: the refresher's recursive `/ci` read still receives the `/ci/minting`
-values over the wire (TLS to Infisical) and drops them in memory. An Infisical permission that
-keeps `/ci/minting` out of that read cannot coexist with the one STS identity that must also read
-`/ci/minting`, and a second identity only for the minting read would add a credential for no
-gain: both reads run in the same Worker.
+**Minting credential.** Only `DeployTokenDO` reads `/ci/minting`, and that read logs in as its own
+`minting` identity (`MINTING_MANAGER_IDENTITY_ID`; subject `sts:<environment>:minting`, audience
+`<MANAGER_BASE_URL>/identities/<that identity's id>`), never the refresher identity. The
+refresher's role carries a deny on `/ci/minting/**`, so its recursive `/ci` read no longer
+receives those values; it also drops every entry in `/ci/minting` and below from that read before
+it stores or resolves anything, a bundle resolves only `/ci/<workload>` (a GitHub workload is named
+`ci-<job>`, so never `minting`) and `/shared`, and the loader refuses `CLOUDFLARE_MINTING_TOKEN` in
+any policy's `secrets`. The value is never written to storage, a log or an audit row: it lives in
+the object's memory and in the `Authorization` header of its Cloudflare calls. Error details carry
+status codes only, never a response body. Both identities are served by the same `SignerDO` key
+set, and the minting identity's access token is cached in the deploy-token object alone. The read
+logs in as `MINTING_MANAGER_IDENTITY_ID` alone: `SignerDO` signs for that identity, and no
+deploy-token login uses the refresher subject.
 
 **Audit.** On the `sts:<environment>:deploy-tokens` stream, with flat attributes and never a
 token value or the minting credential: `ai.kilo.sts.deploy_token.minted` (workload, identity,
 channel, `provider: cloudflare`, `permissionSet`, `tokenId`, `tokenName`, `ttlSeconds`,
-`expiresAt`, `permissionGroups` (ids), `zones`, `intendedScripts`, and the job's `jobWorkflowRef`,
+`expiresAt`, `permissionGroups` (ids the token carries), `zones`, `intendedScripts`, `script` when
+the mint pinned one Worker, and the job's `jobWorkflowRef`,
 `runId`, `runAttempt`); `ai.kilo.sts.deploy_token.mint_failed` (outcome `unknown` or `refused`,
 `slot`, `tokenName`, `httpStatus` for a refusal, the workload, permission set and run);
 `ai.kilo.sts.deploy_token.revoked` (`cause`: `caller`, `late`, `expiry_mismatch`,
 `grant_mismatch` or `audit_failed`; `result`: `deleted`, `gone` or `delete_failed`, with outcome
 `failure`); `ai.kilo.sts.deploy_token.reaped` (`source: ledger` with the workload and run, or
 `source: sweep` with the token's name; `result` as above); and
-`ai.kilo.sts.deploy_token.unexpected_script` (`script`, `modifiedAt`, and the `tokenIds`,
-`workloads`, `runIds` and `intendedScripts` of the tokens live then, `unexpectedInCheck`; outcome
-`failure`); `ai.kilo.sts.deploy_token.unexpected_route` (`zone`, `routeId`, `pattern`, `script`,
-`previousScript`, `firstListOfZone`, and the tokens as above); and
+`ai.kilo.sts.deploy_token.unexpected_script` (`script`, `modifiedAt`, and the
+`tokenIds`, `workloads`, `runIds` and `intendedScripts` of the tokens live then,
+`unexpectedInCheck`; outcome `failure`); `ai.kilo.sts.deploy_token.unexpected_route` (`zone`,
+`routeId`, `pattern`, `script`, `previousScript`, `firstListOfZone`, and the tokens as above); and
 `ai.kilo.sts.deploy_token.script_check_failed` (the token, its workload and run, `attempts`, the
 last `reason`). Refusals go through the denial object as `ai.kilo.sts.deploy_token.denied` with
 their reason, the token id for a revoke, and the caller's stable claims.
 
-**Setup, per environment (staging first). Igor approved it on 2026-11-26.** Steps 3 and 7 are in
+**Setup (production). Igor approved it on 2026-11-26.** Steps 3 and 7 are in
 the repository: `CLOUDFLARE_DEPLOY_PINS` holds the ids below, `CF_DEPLOY_ACCOUNT_ID` is set in the
-staging and production blocks of `wrangler.jsonc` (and in the local block), and the monitor of
-step 7 runs as two scheduled workflows. Steps 2 and 4 follow the deploy of that change, staging
-first; the production deploy policy (step 5) follows the staging proof.
+production block of `wrangler.jsonc` (and in the local block), and the monitor of
+step 7 runs as two scheduled workflows. Steps 2 and 4 follow the deploy of that change; the
+production deploy policy (step 5) follows the proof.
 
 1. **Creator.** The minting credential is an account-owned API token, not a person or a dedicated
    member: account tokens "act as service principals with their own specific set of permissions"
@@ -2128,14 +2526,20 @@ first; the production deploy policy (step 5) follows the staging proof.
    every account token, so each of them can delete or roll the minting token
    (`PUT /accounts/<account>/tokens/<id>/value`,
    https://developers.cloudflare.com/api/resources/accounts/subresources/tokens/subresources/value/methods/update/)
-   and so obtain a working value; the value itself is shown once, at creation. Both environments'
-   tokens act in the one account staging and production share.
+   and so obtain a working value; the value itself is shown once, at creation. The tokens act in
+   the one account production uses.
 2. **Minting token.** In **Manage account > Account API tokens > Create Token**, create
-   `sts-minting-<env>` (`sts-minting-staging`, `sts-minting-production`) with exactly these
+   `sts-minting-<env>` (`sts-minting-production`) with these first
    permissions: on the account (`Kilo Code`, `e115e769bcdd4c3d66af59d3332cb394`) `Account API
-   Tokens` Edit, `Workers Scripts` Edit and `Containers` Edit; on the zone `kiloapps.io` `Workers
-   Routes` Edit. No other permission, zone or account; no IP filter (Workers have no fixed egress
-   address); expiry 90 days from creation. The dashboard's Edit is the API's Write. This fixed
+   Tokens` Edit, `Workers Scripts` Edit and `Containers` Edit; for production, `Workers Routes`
+   Edit on `kiloapps.io`, `kiloapps.ai`, `kiloclaw.ai`, `kilosessions.ai`, `kilousercontent.com`
+   and `kilo-sts.dev` (reserved for `ci-deploy-sts` and pinned `ci-infra-*` read plans), and
+   `Workers Routes` Read (not Edit) on `pinchbench.com`. The live production token also holds the
+   groups that were added for later deploy policies. If a token already exists, add only what is
+   missing and keep the rest; never rebuild it from this list. Do not add the read groups that
+   `ci-infra-*` policies grant: Cloudflare creates such tokens without them (setup check 6). No other
+   permission, zone or account; no IP filter (Workers have no fixed egress address); expiry 90 days
+   from creation. The dashboard's Edit is the API's Write. This fixed
    policy replaces the member role: it is what the deploy rights of every minted token are
    expected to stay within, and setup check 6 confirms Cloudflare enforces it.
 3. **Permission-group ids.** In the same dashboard session (Super Administrator), read `GET
@@ -2144,23 +2548,32 @@ first; the production deploy policy (step 5) follows the staging proof.
    copy the ids and Cloudflare's exact names of the deploy groups of step 2 (`Workers Scripts
    Write`, `Workers Containers Write` (the dashboard's "Containers"), `Workers Routes Write`) into
    the policy. Fill `CLOUDFLARE_DEPLOY_PINS` (`src/constants.ts`): `allowedGroups` with those three
-   ids and their scopes (account, account, zone); `allowedZones` with the `kiloapps.io` zone id for
-   staging and production; and `forbiddenGroupIds` with the ids of every group that reads or writes
-   API tokens, members, roles or account settings (`Account API Tokens Read` and `Write`, `Account
-   Settings Read` and `Write`, and from `GET /user/tokens/permission_groups` the user-level `API
-   Tokens Read` and `Write` and `Memberships Read` and `Write`). Then deploy. Ids are resolved here,
-   once, never by name at runtime. While `CF_DEPLOY_ACCOUNT_ID` is set and the pins are empty, STS
-   refuses every mint (`not_configured`); here both land in one change.
+   ids and their scopes (account, account, zone); `allowedZones` with
+   the seven production zone ids (`kiloapps.io`, `kiloapps.ai`, `kiloclaw.ai`,
+   `kilosessions.ai`, `kilousercontent.com`, `kilo-sts.dev` — reserved for `ci-deploy-sts` and
+   pinned `ci-infra-*` read plans — and `pinchbench.com`); and `forbiddenGroupIds` with the ids of every group
+   that reads or writes API tokens, members, roles or account settings (`Account API Tokens Read`
+   and `Write`, `Account Settings Read` and `Write`, and from `GET /user/tokens/permission_groups`
+   the user-level `API Tokens Read` and `Write` and `Memberships Read` and `Write`). For the
+   bouncer look-only job, also compare `Individual Workers Content Read-Only` with
+   `src/policy/cloudflare-catalog.json`: same id, exactly this name, scope `worker`. A wrong id or
+   name makes STS delete the minted token and refuse the mint. Then deploy.
+   Ids are resolved here, once, never by name at runtime. While `CF_DEPLOY_ACCOUNT_ID` is set and
+   the pins are empty, STS refuses every mint (`not_configured`); here both land in one change.
 4. **Infisical.** Store the minting token as `CLOUDFLARE_MINTING_TOKEN` in `/ci/minting` of the
-   environment. The STS identity's `readValue` on `/ci/**` (the grant every GitHub policy needs,
-   [Infisical setup](#infisical-setup-per-environment)) covers it. No other identity, role or
-   person except the break-glass owner may read `/ci/minting`; the STS deploy job's identity reads
-   `/sts-deploy` only.
+   environment. The `minting` identity's `readValue` on `/ci/minting` covers it
+   ([Infisical setup](#infisical-setup-per-environment)); the refresher identity keeps the `/ci/**`
+   grant every GitHub policy needs with a deny on `/ci/minting/**`, so its recursive `/ci` read
+   never carries the value. No other identity, role or person except the break-glass owner may
+   read `/ci/minting`; the STS deploy job's identity reads `/sts-deploy` only. Apply the deny only
+   with the deploy that reads `/ci/minting` as `MINTING_MANAGER_IDENTITY_ID`; a rollback restores
+   the grant before it deploys the older Worker, so no Worker version logs in with a subject its
+   Infisical identity does not serve.
 5. **STS.** `CF_DEPLOY_ACCOUNT_ID` and the pins went in with step 3, in one change with two
-   throwaway proof policies. After the staging proof passed, the production deploy policy
+   throwaway proof policies. After the proof passed, the production deploy policy
    (`ci-deploy-bouncer`) lands in its own change and deploys. The proof policies were removed
    after the production proof (2026-11-27), and the proof repository is archived.
-6. **Checks in staging.** A staging deploy job gets a token and deploys with it. Try to create a
+6. **Checks.** A proof deploy job gets a token and deploys with it. Try to create a
    token scoped to one Worker ("Specified Workers", `Individual Workers Editor`), once in the
    dashboard and once through `POST /accounts/<account>/tokens` with the minting token; record
    both answers in Q65 before setup goes on. If either works, a follow-up switches minting to
@@ -2182,11 +2595,11 @@ first; the production deploy policy (step 5) follows the staging proof.
    from: read the `Ratelimit` header (remaining quota) of a call made with the minting token, run a
    deploy with a minted token, then read it again; if the deploy's calls lowered it, the minting
    token and its minted tokens share one budget, if not, each token has its own. Record the answers
-   in the cost paragraph below and Q65. Finally, while the account is shared, confirm in each
-   deploying repository's settings that the GitHub environment a staging `cloudflare-deploy` policy
-   binds carries the same protection rules as production's (required reviewers, deployment branch
-   `main`, no self-review): a staging token reaches production Workers.
-   **Answers, 2026-11-26 (staging minting token `sts-minting-staging`, by API at 23:07Z, since
+   in the cost paragraph below and Q65. Finally, confirm in each
+   deploying repository's settings that the GitHub environment a writable `cloudflare-deploy`
+   policy binds carries production's protection rules (required reviewers, deployment branch
+   `main`, no self-review): a deploy token reaches production Workers.
+   **Answers, 2026-11-26 (proof minting token, by API at 23:07Z, since
    deleted): Q65 was reopened, and Igor accepted the residual risk the same day (above).** A token
    with `DNS Read` on `kiloapps.io`, a group outside the minting token's policy, was created (200):
    its policy is not a ceiling. A Super Administrator's canary token was read, rolled (a new value
@@ -2195,24 +2608,26 @@ first; the production deploy policy (step 5) follows the staging proof.
    minted deploy token can, see above), controls every account token, not one hour of deploy
    rights. A token scoped to one Worker (`Individual Workers Editor`, resource
    `com.cloudflare.edge.worker.script.<account>.<script>`) was refused (400, code 1001) through the
-   API; the dashboard attempt is pending the staging proof. The minting token lists the tokens it
+   API; the dashboard attempt is pending a proof run. The minting token lists the tokens it
    did not create too (all 24 account tokens), and created, listed and deleted its own child (200
    each). The script list (200) and the zone's route list (200) work. Its calls carry `Ratelimit:
    "default";r=1199;t=1` and `Ratelimit-Policy: "default";q=1200;w=300`; whether a deploy's calls
-   lower it is pending the staging proof. Also pending the staging proof: a minted token's own
+   lower it is pending a proof run. Also pending: a minted token's own
    token creation answering 403, an unrevoked minted token gone about an hour later, the sweep's
    `include_expired=true` list, and the monitor live test (step 7: the first scheduled watch run
-   reports no unexpected deployment; a deployment of `sts-staging` made with a minted staging token
+   reports no unexpected deployment; a deployment of a watched Worker made with a minted token
    outside any deploy job is posted; the health workflow's first run is green). GitHub
-   environments: no staging `cloudflare-deploy` policy remains (the throwaway proof policies are
+   environments: no proof `cloudflare-deploy` policy remains (the throwaway proof policies are
    removed); `ci-deploy-bouncer` binds production only.
 7. **Monitor of the STS Worker, outside STS.** The window check runs inside STS, so it cannot
    report a change to the STS Worker of its own environment.
    `.github/workflows/sts-deployment-watch.yml` runs every 15 minutes on `main`
    (`scripts/sts-deployment-watch.mjs watch`): it lists the Cloudflare deployments of `sts` and
-   `sts-staging` (`GET /accounts/<account>/workers/scripts/<script>/deployments`) and the jobs named
-   `Deploy services/sts` of `deploy-production.yml` (production), `deploy-staging.yml` (staging) and
-   `deploy-workers.yml` (either), and posts to Slack (`DEPLOY_NOTIFY_SLACK_WEBHOOK_URL`) each
+   `sts-staging` (`GET /accounts/<account>/workers/scripts/<script>/deployments`). `sts-staging` is
+   retired, so a 404 response counts as zero deployments, while any deployment of a recreated
+   `sts-staging` Worker is still reported. It reads the jobs named
+   `Deploy services/sts` of `deploy-production.yml` (production) and
+   `deploy-workers.yml` (production), and posts to Slack (`DEPLOY_NOTIFY_SLACK_WEBHOOK_URL`) each
    deployment in the window (below) that is not a `wrangler deploy` (source
    `wrangler`, `workers/triggered_by` `deployment`) inside a span of a deploy job run on `main` of
    this repository, for its environment (from 1 minute before the job started to 2 minutes after it
@@ -2289,16 +2704,20 @@ first; the production deploy policy (step 5) follows the staging proof.
    script can write its outputs pages from a static message and reads no API history.
 
 **Rotation (every 90 days, or at once on a leak).** A Super Administrator creates the new minting
-token as in step 2, puts it into `/ci/minting`, and waits 5 minutes (STS reads it within 4). Then
+token with the same permissions and zones as the current live token, not from the list in step 2,
+which is shorter. They put it into `/ci/minting`, and wait 5 minutes (STS reads it within 4). Then
 they wait 1 hour and 5 minutes more, so every token the old credential minted has expired and its
 deletion or sweep has run, and look in **Account API tokens** (a Super Administrator sees every
-account token) for any `sts-<env>-` token still there. The staging check found that a minting
+account token) for any `sts-<env>-` token still there. Setup check 6 found that a minting
 token lists every account token, not only those it created, so its successor very likely deletes
 its predecessor's tokens; if a delete is refused anyway (a 403 fails that deletion alone, which STS
 retries up to hourly), delete each by hand (STS's next retry then finds it gone), then delete the
-old minting token. On a leak of the minting token, delete it at once instead and clear its
-`sts-<env>-` children by hand the same way; on a leak of a minted token, delete it in the
-dashboard; it expires within the hour anyway.
+old minting token. On a leak of the minting token, note the names of its permission groups and
+zones, then delete it at once instead and clear its `sts-<env>-` children by hand the same way. If it is
+already gone, start from the list in step 2 and add the write groups that the `ci-deploy-*` policies
+grant (names and ids: `src/policy/cloudflare-catalog.json`), without the read groups of the
+`ci-infra-*` policies. On a leak of a minted token, delete it in the dashboard; it expires within the
+hour anyway.
 
 **Cost.** Per deploy (one token for both of bouncer's deploy steps, revoked by the job): 2 STS
 requests, 2 `DeployTokenDO` calls, 2 Cloudflare API calls (create and delete; a token the job does
@@ -2319,7 +2738,7 @@ most 10 at the 500-token cap). A token the sweep can never delete (a 403 that ne
 as a predecessor's token after a rotation, or a lasting 5xx) costs, until someone deletes it by
 hand: 1 `delete_failed` row in all, 1 stored row, 1 delete call 30 seconds after the failure and
 then at doubling waits (12 calls in its first 34 hours), then 1 a day, sharing the alarm's 5
-deletes per 30 seconds; it holds one of the environment's 100 places and one of the account's
+deletes per 30 seconds; it holds one of the environment's 110 places and one of the account's
 500 for as long, and the sweep goes on past it. A failed creation adds 1
 `deploy_token.mint_failed` row; a failed window check repeats its list calls on each retry, at most
 3 times per window, and then writes 1 `deploy_token.script_check_failed` row. Cloudflare's
@@ -2328,7 +2747,7 @@ API keys and API tokens; its table lists
 the same 1,200 per 5 minutes for "Client API per user/account token"
 (https://developers.cloudflare.com/fundamentals/api/reference/limits/). The page does not say
 which budget an account-owned token's calls count against (the token's own, or the creator's);
-until staging check 6 answers it, assume the worst case: STS's minting calls and every minted
+until a proof run answers it, assume the worst case: STS's minting calls and every minted
 token's own `wrangler deploy` calls draw from one budget (no person uses these tokens, so no
 dashboard traffic shares it). STS's own share: 43 deploys inside one 5-minute window make 172
 calls (14 %; the window checks come 2 minutes after each revoke, so they may fall into the next
@@ -2356,7 +2775,7 @@ the Cloudflare minting token, so treat this page as a possible leak.
    ID in the `Record STS deployment` step of the Actions attempt linked in Cloudflare. If they do
    not match, contact the STS incident owner immediately; this page is not authority for containment.
 2. **Confirm it was unexpected.** STS deploys through `deploy-production.yml`,
-   `deploy-staging.yml`, a `deploy-workers.yml` dispatch, or `worker-version-deploy.yml` for a
+   a `deploy-workers.yml` dispatch, or `worker-version-deploy.yml` for a
    production pin. A dashboard edit, a rollback outside the pinned workflow, and a secret change
    are not CI deployments. A later successful deploy does not prove the earlier deployment was
    harmless: a replaced Worker can read bundles before it is replaced.
@@ -2393,6 +2812,139 @@ unchecked.
    read that run's `Notify Slack` step and log first. Fix the webhook or the receipt chain only
    when they show no delivery.
 
+### Dedicated STS zone cutover (runbook)
+
+STS serves from `sts.kilo-sts.dev` on the single-purpose `kilo-sts.dev` Cloudflare zone, so no
+other tenant of a shared zone can route, resolve or firewall-exempt traffic for the STS hostname.
+Production `STS_ISSUER` names that origin on STS and every receiver accepts that one issuer alone
+(`test/repo/issuer-defaults.test.ts` pins those manifests). The deployment watch monitors the
+dedicated zone: it refuses an intercepting route, a stray DNS record or an unproxied
+`A`/`AAAA`/`CNAME` record there (the apex `NS`/`SOA` records and the allowlisted apex `CAA`
+records `0 issue "letsencrypt.org"` and `0 issue "pki.goog"`, which can never be proxied, are the
+only exceptions), and a WAF `skip`/`allow` rule there.
+
+Changing `STS_ISSUER` also changes the manager login issuer (`STS_ISSUER` + `/manager-auth`), so
+update the Issuer on every Infisical JWT Auth identity (refresher, minting, crud, dev-crud) right
+after the STS deploy. Until then Infisical refuses manager logins with 403, so manager reads fail,
+and the STS deploy-token and GitHub App token endpoints answer retryable 503 (`unavailable`).
+Before removing an old Custom Domain, confirm every identity's JWKS URL and the Infisical webhook
+point at the new origin (`https://sts.kilo-sts.dev`).
+
+## Self-serve secret CRUD (Step 14)
+
+The web app's `/admin/secrets` page is a thin BFF over STS's internal secret-CRUD routes
+(`POST /v1/internal/secret-crud/*`, contracts in `@kilocode/sts-contracts` `secret-crud.ts`).
+STS is the only side that talks to Infisical EU and the only side that decides identity:
+
+- Every route requires two credentials: the scoped `web` STS service token (audience `sts`,
+  scope `sts:secret-crud`, granted only to production `web` in `policy/web.yaml`) and the staff
+  member's own UTS access token in `X-Uts-Staff-Authorization` (same audience/scope, minted by
+  the BFF from the live staff browser session, five minutes, session-bound), verified here
+  against the UTS key set (`src/secret-crud/staff-token.ts`). A compromised web app therefore
+  cannot forge a staff identity or an approval.
+- The production approval ledger lives in `SecretCrudDO` (one EU object per environment), not
+  in App Postgres, where the web app holds full DML. A request moves
+  `pending_approvals` → `approved_awaiting_write` → `executed` (or `expired`/`rejected`/
+  `failed`). Every production Create/Update/Delete needs one super-admin approval from
+  someone other than the requester: the approver's UTS subject must sit on
+  `SECRET_CRUD_SUPER_ADMINS`. Issuing an approval challenge checks only that allowlist, so
+  a super-admin whose base-scope token is stale can still reach the UTS confirmation page;
+  approve and reject then enforce the fresh passkey step-up (`auth_time` at most 10
+  minutes old, passkey `amr`) on the approve-scope token minted after the UTS passkey
+  ceremony.
+- Each approval decision also consumes a single-use challenge nonce this object issues for
+  that exact (request, approver) pair and the staff token's `jti`, so an approval cannot be
+  replayed onto another request. The decision token itself carries a UTS-signed
+  `decision_binding` claim (`{action, request_id, nonce}`) under the step-up-gated
+  `sts:secret-crud.approve` scope, which STS checks against that same challenge. The
+  binding is established on the UTS origin, outside the web app entirely: the approver
+  follows the challenge link (request id + nonce only) to UTS's own confirmation page,
+  which reads the canonical decision, operation, environment, folder and key back from
+  this ledger over the `SecretsBroker.secretCrudChallenge` RPC (caller `uts` only),
+  displays exactly that, and runs a fresh WebAuthn passkey ceremony against a
+  stored single-use confirmation record (`uts.secret_crud_confirmations`, bound to those
+  same canonical fields), then returns
+  a one-time confirmation code in the redirect URL's fragment, which no server or log
+  ever receives. Only redeeming that code at the browser-session mint
+  produces the approve-scope token, and its binding is copied from the consumed record —
+  a caller-supplied binding at the mint is refused outright. A compromised BFF therefore
+  cannot choose or alter the decision an approver confirms. That one approval opens a single-use blind-write slot of
+  8 hours, bound to the requester; only the slot token's SHA-256 is stored, and claiming
+  the slot (or a delete) moves the row to `executing` before any Infisical call; an
+  execution still `executing` 15 minutes after its claim fails as `execution_interrupted`.
+  Until the write is claimed, any super-admin other than the requester can reject an
+  approved request through the same challenge and UTS passkey confirmation: that revokes the
+  approval, cancels the 8-hour slot and releases the per-key lock at once. The
+  requester pastes the value once in the admin page; it transits the BFF in memory, is
+  written to Infisical here, and only the new Infisical version is kept — no hash of the
+  value is stored or returned. There is no production
+  value-read route anywhere. A delete executes only after re-verifying zero references in the
+  live compiled production policies; a streamed scan of every Infisical environment in
+  the project (env-qualified and same-environment `${...}` value references plus folder
+  imports of the target, plaintext held for at most one folder batch at a time); a
+  server-side Axiom
+  query proving zero deliveries of the key in 720 h (`AXIOM_QUERY_TOKEN`, which must read
+  both `kilo-audit` and `cloudflare-logpush`; absent or unreachable
+  fails deletes closed); zero audit-relay R2-only fallback signals for this deployment's
+  bundle streams in the same window (`audit_relay.dead_letter_axiom_owed`,
+  `audit_relay.sequence_hole`, `audit_relay.hole_check_failed`,
+  `audit_relay.batch_delivery_lost`, `audit_relay.dead_letter_archived`,
+  `audit_relay.dead_letter_backup_held` — any one means part of
+  the history may exist only in the R2 archive, so the delete fails closed until an
+  operator verifies the archive); a fresh (≤2 h) `audit_relay.hole_sweep` whose registry
+  custody counts for `sts:<env>:bundle:*` streams are all zero (parked manual-resend
+  records including legacy `hot_copy_parked` rows, Axiom-owed custody rows, direct
+  batches whose contiguous Axiom-ack watermark trails the archived head, incomplete
+  archive scans, unresolved sequence holes — no fresh clean sweep, no delete); and each reader workload's local BundleDO delivery tail — every
+  unrelayed row plus the last 24 h of relayed rows, never skipped on Axiom's aggregate
+  watermark — with the canonical folder owner always included and, for `/shared`, every
+  historically filled workload included (the refresher's workload index must first have
+  covered a full 24 h window: `historical_index_warming_up` until then). The whole gate
+  — scan, Axiom, tails (bounded-parallel) and the DELETE itself — runs under one shared
+  28 s deadline. No write/delete fencing is needed: CRUD writes are literals only
+  (`${` is refused in both blind and dev writes), so no concurrent write can ever
+  create a cross-key reference behind a delete scan — and the ledger serializes
+  requests per (folder, key), persisting `executing` before any Infisical call.
+  Pre-existing direct-era streams carry a one-time rollout baseline in the relay
+  registry: their custody counts stay pending for 720 h after first sighting, then
+  self-heal once every in-window batch carries a contiguous Axiom ack. Each BundleDO
+  likewise stamps `producer_last_event_at` on every delivery (never pruned with its
+  audit rows): a workload idle past 720 h with nothing unrelayed proves its own
+  silence to the delete gate. A workload retired before that stamp existed backfills
+  it from its newest retained audit row on first tail read; with every row already
+  pruned, the gate instead trusts the one shared deploy-time silence clock — the
+  refresher's workload-index floor (`indexedSinceMs`, stamped once at deploy in
+  this same Worker, so it starts for every legacy producer at once and overlaps
+  the registry's 720 h baseline) — once 721 h (the 720 h window plus a 1 h
+  isolate-drain margin) have elapsed since that stamp, failing closed until then.
+  Create/Update re-checks that the key is declared in the effective
+  production policy of the folder's canonical owner (`/workloads/<w>`, `/shared`, `/ci/<w>`)
+  and compares the candidate's blind hash against `/shared` in memory
+  (`duplicate_of_shared` unless acknowledged). `/ci/minting` is hard-blocked in code on every
+  route, on top of the Infisical role's own deny. The reserved shared group folder
+  `/workloads/kwf` is refused the same way on every automated route, delete included, because it
+  has no owning workload to scope a delete gate to.
+- The isolated `dev` Infisical environment (slug `dev`, no link to `production`) lets any Kilo
+  admin (enforced at the web BFF `adminProcedure`; STS admits any BFF-minted `sts:secret-crud`
+  session on `dev_read` through the `dev`-only Infisical identity) list, reveal, and export
+  `.env.local` keys with no approval step; creating, updating, or deleting `dev` secrets remains on
+  `SECRET_CRUD_STAFF` (and `SECRET_CRUD_SUPER_ADMINS`) in STS, and every `dev` create/update
+  requires the same `(folder, key)` to exist in `production` first (checked metadata-only; missing
+  `dev` folders are created lazily on `create`).
+- Infisical work uses two separate CRUD machine identities: `CRUD_MANAGER_IDENTITY_ID` (login
+  subject `sts:<environment>:crud`) for production CUD and the metadata-only production existence
+  check on `devWrite`, and `DEV_CRUD_MANAGER_IDENTITY_ID` (login subject
+  `sts:<environment>:dev-crud`) strictly for `dev` environment reads, writes, deletes, and folder
+  creation (zero `production` permissions in Infisical). While `CRUD_MANAGER_IDENTITY_ID` is empty
+  every route answers `503 not_configured`; while `DEV_CRUD_MANAGER_IDENTITY_ID` is empty every
+  `dev` route answers `503 not_configured`. Provisioning checklist: create both Infisical machine
+  identities with JWT Auth against the manager key set, scope `sts-dev-crud-production` strictly to
+  `environment == "dev"` (secrets CRUD + `secret-folders` read/create) and both roles with explicit
+  inverted denies on `/ci/minting` and everything below it, set `CRUD_MANAGER_IDENTITY_ID`,
+  `DEV_CRUD_MANAGER_IDENTITY_ID`, `SECRET_CRUD_SUPER_ADMINS` and `SECRET_CRUD_STAFF` and the
+  `AXIOM_QUERY_TOKEN` secret in `wrangler.jsonc`, deploy, then verify a dev write and a rejected
+  `/ci/minting` request.
+
 ## Infisical setup, per environment
 
 **Machine identity with JWT Auth** (https://infisical.com/docs/documentation/platform/identities/jwt-auth;
@@ -2402,11 +2954,29 @@ https://infisical.com/docs/api-reference/endpoints/jwt-auth/login):
 | Field | Value |
 |---|---|
 | Configuration | JWKS |
-| JWKS URL | `https://sts.kiloapps.io/manager-auth/.well-known/jwks.json` (staging: `https://sts-staging.kiloapps.io/...`) |
-| Issuer | `https://sts.kiloapps.io/manager-auth` (staging: `https://sts-staging.kiloapps.io/manager-auth`) |
+| JWKS URL | `https://sts.kilo-sts.dev/manager-auth/.well-known/jwks.json` |
+| Issuer | `https://sts.kilo-sts.dev/manager-auth` |
 | Audience | `https://eu.infisical.com/identities/<that identity's id>` |
-| Subject | `sts:production:refresher` (staging: `sts:staging:refresher`) |
+| Subject | `sts:production:refresher` |
 | Access token TTL and max TTL | 600 seconds |
+
+The issuer must equal `STS_ISSUER` + `/manager-auth` (`src/env.ts` builds the login JWT issuer
+from `STS_ISSUER` and `MANAGER_AUTH_PATH`). An `STS_ISSUER` change therefore changes the manager
+login issuer, and every Infisical JWT Auth identity must have its Issuer updated right after
+the STS deploy (see "Dedicated STS zone cutover").
+
+The deploy-token object logs in as a second identity, `sts-minting-production`, and only for the
+`/ci/minting` read. It carries the same JWKS URL, issuer
+and token lifetimes; only its audience and subject differ:
+
+| Field | Value |
+|---|---|
+| Audience | `https://eu.infisical.com/identities/<the minting identity's id>` |
+| Subject | `sts:production:minting` |
+
+Its project role grants `describeSecret` and `readValue` on `/ci/minting` of its own environment,
+and nothing else. The refresher's `/ci/minting` deny lands with the deploy that reads
+`/ci/minting` as this identity ([deploy tokens](#cloudflare-deploy-tokens)).
 
 Every value is exact, with no `*`. STS signs the login JWT (2-minute lifetime, a fresh `jti`) with an
 ECDSA P-256 (`ES256`) key generated inside `SignerDO`; the private half never leaves that object.
@@ -2424,16 +2994,15 @@ The identity's project role grants `describeSecret` and `readValue` on `/workloa
 `/shared/**` of its own environment in the `kilo` project, and no write. Infisical reads a value
 only with both: `readValue` requires `describeSecret` as well
 (https://infisical.com/docs/internals/permissions/project-permissions). Before the first GitHub
-policy reaches an environment, the role also grants both on `/ci/**` there. Without that grant the
+policy reaches an environment, the role also grants both on `/ci/**` there, and carries a deny on
+`/ci/minting/**` that keeps the minting credential out of its read. Without the `/ci/**` grant the
 `/ci` read fails: CI bundles in that environment stay empty or go stale, and every other bundle
-refreshes as usual. `/ci` holds only folders STS may read: the CI bundles (`/ci/ci-<job>`) and
-`/ci/minting`. The STS deploy job's own token lives outside it, under `/sts-deploy` (design 4.2).
-Before the first lease in an environment, the role also grants `dynamic-secrets` `lease` on
-`/dynamic/replica-read` there ([Database leases](#database-leases));
-the lease object uses the same identity and login subject as the refresher.
+refreshes as usual. `/ci` holds the CI bundles (`/ci/ci-<job>`); `/ci/minting` belongs to the
+`sts-minting-<environment>` identity alone. The STS deploy job's own token lives outside it, under
+`/sts-deploy` (design 4.2).
 
 **Webhook.** One `secrets.modified` webhook per environment, scoped to that environment, of type
-General, to `https://sts.kiloapps.io/manager-webhook` (staging: `https://sts-staging.kiloapps.io/manager-webhook`),
+General, to `https://sts.kilo-sts.dev/manager-webhook`,
 with a secret key (https://infisical.com/docs/documentation/platform/webhooks). The STS Worker
 checks `x-infisical-signature` (`t=<ms>;<hex HMAC-SHA256 of the body>`) itself, refuses a timestamp
 more than 5 minutes from now, and acts only on its own project and environment; only a verified
@@ -2448,8 +3017,8 @@ Content-Length.
 
 The webhook secret is generated by STS, not stored anywhere else and not bound from the Secrets
 Store. The refresher object creates it on its first request. The break-glass owner copies it once:
-Cloudflare dashboard → Workers & Pages → `sts` (or `sts-staging`) → Durable Objects →
-`RefresherDO` → Data Studio → the object named `production` (or `staging`) → table `webhook_key` →
+Cloudflare dashboard → Workers & Pages → `sts` → Durable Objects →
+`RefresherDO` → Data Studio → the object named `production` → table `webhook_key` →
 column `key`, and pastes it into the Infisical webhook's secret key field; Terraform then ignores
 that field (design 4.2). Data Studio is available to account members who can already read every
 Durable Object's storage, so this adds no reader (https://developers.cloudflare.com/durable-objects/observability/data-studio).
@@ -2468,8 +3037,8 @@ values, while a storage get or put records only the key name
 the manager login key (`SignerDO`, `manager-signing-key`), each bundle object's seal and ETag keys
 (`bundle-keys`), the refresher's folder seal key (`refresher-seal-key`) and the service-token key
 ring (`TokenSignerDO`, `token-key-ring`). The SQL tables an
-earlier revision used for them are dropped by the `0001` migrations; the one staging object that
-had a key row (`SignerDO`) had already moved it to KV storage. The webhook secret is the one value
+earlier revision used for them are dropped by the `0001` migrations; the one non-production object
+that had a key row (`SignerDO`) had already moved it to KV storage. The webhook secret is the one value
 kept in SQL, for the Data Studio copy described above. Traces are off in
 `wrangler.jsonc` (`observability.traces.enabled: false`, inherited by every environment), so a
 dashboard toggle or a changed platform default cannot start recording statements.
@@ -2481,23 +3050,30 @@ pnpm --filter cloudflare-sts dev     # wrangler dev --env local
 ```
 
 The local block serves `http://localhost:8825` with `DO_JURISDICTION=none` (workerd enforces no data
-residency) and the local queue `kilo-audit-local`. It runs the staging environment: `STS_ENVIRONMENT`
-and `MANAGER_ENVIRONMENT_SLUG` are `staging`, and it logs in as the `sts-staging` identity. Its
+residency) and the local queue `kilo-audit-local`. It runs the development environment:
+`STS_ENVIRONMENT` is `development`, and it logs in to the local manager as `sts-local`. Its
 `STS_ISSUER` is its own loopback address, `http://localhost:8825`: the tokens it mints carry that
 issuer and its own key set, served at `http://localhost:8825/.well-known/jwks.json`, so a local
 receiver loads the keys it actually signed with.
 
-A local manager (Infisical) login has one real limitation. The `sts-staging` identity's JWT Auth
-trusts only the hosted staging key set
-(`https://sts-staging.kiloapps.io/manager-auth/.well-known/jwks.json`), while the local `SignerDO`
+Local policies are not checked in. `src/local.ts` derives every Worker workload's grants from
+`policy/<workload>.yaml` (the union of its environment grants, under the `worker-binding` identity
+and `development` environment the local block serves) and overlays `dev/local/auth/workloads.json` for
+the local-only drivers (`dev-stack`, `git-token-service-dev`, `kilo-chat-local`) and the extra
+scopes and secrets a local Worker reads beside its bundle. A GitHub policy is skipped: it serves a
+CI job's `/ci/<workload>` bundle, which no local Worker can assume. The local manager serves
+fixtures for the same derived set, so a policy change reaches local development without a copy to
+update.
+
+A hosted manager (Infisical) login has one real limitation locally. A hosted identity's JWT Auth
+trusts only the hosted key set
+(`https://sts.kilo-sts.dev/manager-auth/.well-known/jwks.json`), while the local `SignerDO`
 generates a different key and serves it at
 `http://localhost:8825/manager-auth/.well-known/jwks.json`. Infisical Cloud cannot fetch a key set
-from `localhost`, and pointing the shared staging identity at a tunnel would change hosted staging
-for every deployment that uses it. A local cold bundle read therefore needs a developer-scoped
+from `localhost`. A local cold bundle read against Infisical therefore needs a developer-scoped
 identity whose JWT Auth names a route that developer serves from their own machine (for example a
 local tunnel to this Worker's login key set); without one, it reports
-`manager_unreachable_no_copy`. This is a documented limit, not a regression: the former development
-identity had no auth method at all.
+`manager_unreachable_no_copy`.
 
 Local Durable Object state from a revision before the KV key storage cannot move its keys (the
 `0001` migrations drop the old key tables), so wipe it once: `rm -rf services/sts/.wrangler/state`.
@@ -2507,9 +3083,9 @@ Local Durable Object state from a revision before the KV key storage cannot move
 The deploy workflow discovers `services/sts` on its own, so merging this Worker deploys `sts` to
 production. Complete and verify every item below before merging.
 
-1. **Zone and route.** The `kiloapps.io` zone is in account `e115e769bcdd4c3d66af59d3332cb394`,
-   and no DNS record named `sts.kiloapps.io` exists (the deploy creates the custom domain and fails
-   on a conflicting record). Verify: Cloudflare dashboard → `kiloapps.io` → DNS shows no
+1. **Zone and route.** The `kilo-sts.dev` zone is in account `e115e769bcdd4c3d66af59d3332cb394`,
+   and no DNS record named `sts.kilo-sts.dev` exists (the deploy creates the custom domain and fails
+   on a conflicting record). Verify: Cloudflare dashboard → `kilo-sts.dev` → DNS shows no
    `sts` record.
 2. **Audit queue.** `kilo-audit` exists (a producer binding to a missing queue fails the deploy),
    with a message retention of 14 days. The `*/5` cron starts the refresher within 5 minutes of
@@ -2529,7 +3105,7 @@ production. Complete and verify every item below before merging.
 
 After the merge, in this order:
 
-1. **Key set.** `curl -sf https://sts.kiloapps.io/manager-auth/.well-known/jwks.json` answers 200
+1. **Key set.** `curl -sf https://sts.kilo-sts.dev/manager-auth/.well-known/jwks.json` answers 200
    with one `ES256` key.
 2. **JWT Auth.** Add JWT Auth to the production identity with the values in "Infisical setup".
    Infisical refuses to create JWT Auth until its JWKS URL resolves, which is why this step comes
@@ -2541,9 +3117,6 @@ After the merge, in this order:
    logs stop showing `sts: manager read failed`.
 4. **Webhook.** Copy the webhook secret from Data Studio and create the production webhook as
    described in "Infisical setup".
-
-Staging (`sts-staging`, `sts-staging.kiloapps.io`, queue `kilo-audit-staging`, identity
-`5bb6ddef-1c61-4bb2-ba3f-8af511fed4f4`) follows the same list for its own environment.
 
 **Before an environment's first GitHub policy deploys** (a `policy/ci-*.yaml` naming that
 environment), in this order:
@@ -2569,14 +3142,8 @@ acceptance and outages per provider against locally generated key sets, policy s
 grants, bundle delivery, ETags, policy narrowing, fills, relay and pruning, the refresher against a
 mocked Infisical: login, folder reads, resolution, references, backoff, webhooks; the key-ring
 timeline with an injected clock, the token signer, mint over both entry points and token denials;
-leases over both entry points against a mocked Infisical lease API: lifetimes, clamping, the
-active and per-minute limits, owner-only revocation, undelivered leases, pruning, lease denials;
-the replica sweep with a fake sweep function: one attempt per replica per minute through its own
-binding, the audit rows (ended sessions, the first and 15th failure, the recovery), warnings until
-the one error, a listed name without a binding, no sweep and no alarm without replicas, and the
-cron's `ensureSweeping` call only while replicas are configured, and the sweep running first, due
-one interval after the alarm fired, while an owed revocation hangs and then throws, with the next
-alarm still scheduled;
+DB migration lease issuance and revocation against a mocked Postgres target; the minting identity's
+separate login;
 Cloudflare deploy tokens over HTTP against a fake Cloudflare API and a fake `/ci/minting`: the
 request Cloudflare gets, the limits, owner- and run-bound revocation, failed and retried
 deletions, the reaper and the sweep, the window check of scripts and routes with its timing,
@@ -2644,30 +3211,11 @@ that no audit row carries a value. It needs empty local state: a bundle kept fro
 skips the refresher read, so run `rm -rf test/fixtures/e2e/.wrangler/state` before
 `wrangler dev`.
 
-**Local end-to-end check of database leases.** The probe policy also holds `replica-read`
-(maximum 9000 seconds, 2 active). `lease-check.ts` serves
-a fake Infisical lease API on port 8830, so it and `ci-bundle-check.ts`
-run one at a time:
-
-```sh
-cd services/sts
-../../node_modules/.bin/tsx test/fixtures/e2e/lease-check.ts
-# in another shell
-npx wrangler dev -c test/fixtures/e2e/wrangler.probe.jsonc -c test/fixtures/e2e/wrangler.sts.jsonc
-```
-
-It checks that the probe gets a 60-minute `replica-read` lease over its binding (and the request
-Infisical received), that an 8-hour request is clamped to 9000 seconds, that a third concurrent
-lease is refused `too_many_active` with no Infisical call, that `POST /v1/lease` and
-`/v1/lease/revoke` answer 404, that a lease id STS never issued cannot be revoked while the probe
-revokes its own, and that the `lease.created`, `lease.revoked` and `lease.denied` rows reach the
-queue with no username or password.
-
 **Local end-to-end check of Cloudflare deploy tokens.** The test build also carries two deploy
 policies, `ci-e2e-deploy` (1-hour tokens, account and zone groups) and `ci-e2e-deploy-short`
 (5-minute tokens, another repository). `deploy-token-check.ts` serves the fake GitHub issuer, a
 fake Infisical with a synthetic `/ci/minting` credential and a fake Cloudflare account token API
-that records every request, on port 8830, so it runs alone like the other two:
+that records every request, on port 8830, so it runs alone like the bundle check:
 
 ```sh
 cd services/sts
@@ -2710,55 +3258,23 @@ doubling, a 403 that fails one request alone), and the
 identity denial row. The mutation script that removes each rule in turn and runs its test is kept
 with the PR's proof, not in the repository.
 
-**Local check of the lease SQL.** `sql/leases/check.sh` starts a throwaway PostgreSQL in Docker
-(`PG_IMAGE`, default `postgres:16`; `PG_PORT`, default 55432) shaped like Supabase (`postgres` a
-non-superuser owner of the database and `public`, member of `pg_signal_backend`; a stand-in for
-`pg_net`'s PUBLIC grants; `dblink` in `extensions`), and a second container that is a streaming
-hot standby of it (`PG_REPLICA_PORT`, default `PG_PORT` + 1). It runs `setup.sql` and
-`setup-replica-sweeper.sql` as `postgres`, and each
-statement file the way Infisical does. It
-proves that the setup report lists what PUBLIC reaches and that `setup.sql` removed PUBLIC's
-`EXECUTE` on definer functions in `public`; that under `log_statement = 'ddl'` neither admin
-password (both setup files) reaches the server log; that with the server at `log_statement =
-'all'` and `log_min_duration_statement = 0` no lease password does, nor that of a failed creation,
-whose error carries none; that `postgres` can reset the replica admin's password; that a malformed
-username is refused; that a `replica-read` role reads and cannot write, create or run a definer
-function even with read-only mode turned off; that the admin login cannot end an application
-session; that renewal moves `VALID UNTIL`; that an expired role
-cannot log in while its open session lives on until a revocation of any lease ends it; that
-revocation ends open sessions, drops what the role owned (a large object, a temporary table) and
-the role, and is idempotent; that a client reconnecting through a revocation keeps no session and
-leaves none of a dropped role, and that a one-transaction
-revocation statement is refused; that a role revocation cannot drop (an object in `template1`, a
-right `postgres` granted) stays without login and is listed; that `DROP ROLE` alone
-would leave a session open and unnamed, which the next revocation ends for a lease role; and that
-no revocation ends the session of a dropped role that was never a lease. On the replica it proves
-that the revocation on the primary leaves the lease's idle replica session open (Q63), and that
-`kilo_lease.sweep_sessions()` as `kilo_lease_sweeper` ends it, and the replica sessions of an
-expired lease whose revocation did not run, of a lease blocked by a half-done revocation, and of a
-lease dropped before a later revocation of its template
-(whose row now stays 7 days, then goes); that no sweep ends the replica sessions of `app_pool`,
-`postgres`, the superuser, a live lease, the sweeper or a dropped role that was
-never a lease; and that the sweeper login cannot end a session directly, call `end_sessions` or
-read a table, and its sweep on the primary ends nothing live.
+### Signed JWKS snapshot
 
-**Local end-to-end check of the replica sweep.** `test/fixtures/e2e/replica-sweep-check.ts` runs
-on its own (Docker, psql, and ports 8827 and 8830 free; `PG_IMAGE`, default `postgres:16`):
+`/.well-known/jwks-snapshot` is signed by the key-set object alone: the HTTP
+Worker has no signing path and no fallback. `TokenKeySetDO` keeps the key in its
+own storage under `snapshot-signing-key:<version>` and never generates one,
+because the snapshot verifier pins `JWKS_SNAPSHOT_PUBLIC_KEY`, the same key this
+object checks a bootstrap against. The `JWKS_SNAPSHOT_SIGNING_KEY_PKCS8` secret
+stays as the bootstrap seed: a fresh or rebuilt object imports it once, verifies
+its signature against the public pin, and stores it. Without the secret a fresh
+object cannot sign, and a generated replacement would sign snapshots no verifier
+accepts.
 
-```sh
-cd services/sts
-PG_IMAGE=postgres:17 ../../node_modules/.bin/tsx test/fixtures/e2e/replica-sweep-check.ts
-```
+The route answers 404 when `JWKS_SNAPSHOT_KEY_VERSION` is empty or unset and 503
+when the key-set object cannot sign; it never serves a partial or unsigned body.
+It does not fall back to signing in the HTTP Worker.
 
-It starts a primary and a streaming replica in Docker shaped like Supabase, runs the three setup
-files, serves a fake Infisical whose lease API runs the real statement files on the primary as the
-replica admin and runs its own expiry revocation without STS, and starts the test build of STS and
-the probe sweeping the replica through the `LEASE_SWEEP_REPLICA_E2E` Hyperdrive binding (a
-temporary copy of `wrangler.sts.jsonc` names it and the sweeper's local connection string). It
-checks that a replica session of a lease revoked through STS stays open right after the
-revocation and ends within 80 seconds; that the replica sessions of a lease Infisical revoked at
-its expiry and of one whose expiry revocation failed end within 80 seconds of the expiry, with no
-STS revoke; that live leases keep their sessions through several sweeps; that the sessions of
-`app_pool`, `postgres` and a dropped role that was never a lease survive every sweep; that a
-paused replica gives a `failed` row and its return an `ended` row with `afterFailures`; and that
-no sweep row or log line carries a lease username, a password or a host.
+If the object refuses the bootstrap, it stores nothing: compare the configured
+public key against the verifier's existing pin and restore the matching private
+key using the approved secret workflow. Do not change the verifier pin to match
+an accidental replacement. Correcting the binding is then sufficient.

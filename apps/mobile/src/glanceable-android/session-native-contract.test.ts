@@ -185,6 +185,26 @@ describe('SessionNotifications', () => {
     expect(retirement).toBeLessThan(build);
   });
 
+  it('retires the earlier build once per followed session and clears the marker on cancel', () => {
+    // Routine updates have nothing left to retire after the first pass, so the
+    // cleanup is skipped by a per-session marker; cancelling still cleans up
+    // unconditionally and drops the marker so a re-followed session retires it.
+    const prefix = /private const val LEGACY_RETIRED_PREFIX = "([^"]+)"/.exec(NOTIFICATIONS)?.[1];
+    expect(prefix).toBeDefined();
+    expect(prefix?.startsWith('session:')).toBe(false);
+    const post = body(NOTIFICATIONS, 'fun post(');
+    const guard = post.indexOf(`getBoolean(LEGACY_RETIRED_PREFIX + card.sessionId, false)`);
+    const retirement = post.indexOf('cancelLegacy(context, card.sessionId, card)');
+    const marker = post.indexOf('putBoolean(LEGACY_RETIRED_PREFIX + card.sessionId, true)');
+    expect(guard).toBeGreaterThan(-1);
+    expect(retirement).toBeGreaterThan(guard);
+    expect(marker).toBeGreaterThan(retirement);
+    const cancel = body(NOTIFICATIONS, 'fun cancel(');
+    expect(cancel).toContain('.remove(LEGACY_RETIRED_PREFIX + sessionId)');
+    expect(cancel).toContain('cancelLegacy(context, sessionId, card)');
+    expect(cancel).not.toContain('getBoolean(LEGACY_RETIRED_PREFIX');
+  });
+
   it('retires a card under both Approve identities a build could have posted it', () => {
     // A card posted before the Approve record carried its ask keeps that record
     // under the session alone, so a teardown that cancelled only the ask-keyed
@@ -275,6 +295,11 @@ describe('a post that does not land leaves the card answering the request it sho
     expect(restoreStored).toContain('editor.putString(KEY_PREFIX + sessionId, previousJson)');
     expect(restoreStored, 'no predecessor leaves nothing stored').toContain(
       'editor.remove(KEY_PREFIX + sessionId)'
+    );
+    // A failed first post creates no card, so its retirement marker must not
+    // outlive it; nothing scans markers without a stored card to find them.
+    expect(restoreStored, 'no predecessor leaves no retirement marker').toContain(
+      'editor.remove(LEGACY_RETIRED_PREFIX + sessionId)'
     );
   });
 
@@ -525,7 +550,7 @@ describe('the Approve presence gate', () => {
   it('sends every Approve action through the gate activity', () => {
     expect(MODULE).not.toContain('PendingIntent.getBroadcast');
     expect(MODULE).toContain(
-      'ApprovalGate.pendingIntent(context, APPROVE_REQUEST_CODE, sessionId, approvalKey)'
+      'ApprovalGate.pendingIntent(context, APPROVE_REQUEST_CODE, sessionId, null, permissionId)'
     );
     expect(NOTIFICATIONS).toContain('ApprovalGate.pendingIntent(');
     expect(GATE).toContain('PendingIntent.getActivity(');
@@ -540,9 +565,42 @@ describe('the Approve presence gate', () => {
     expect(BUILDERS).toMatch(
       /if \(authenticationRequired && Build\.VERSION\.SDK_INT >= 31\) \{\s+setAuthenticationRequired\(true\)/
     );
-    expect(MODULE).toContain('ApprovalGate.action(context, icon, it, approvePendingIntent())');
+    expect(MODULE).toContain('approvePendingIntent(approveSessionId, approvePermissionId)');
     expect(NOTIFICATIONS).toContain(
       'ApprovalGate.action(context, icon, label, approveIntent(context, card))'
+    );
+  });
+
+  it('binds the aggregate Approve action to the session and permission it shows', () => {
+    const post = body(MODULE, 'private fun post(');
+    const label = post.indexOf('card.approveLabel');
+    const session = post.indexOf('card.approveSessionId');
+    const permission = post.indexOf('card.approvePermissionId');
+    expect(label, 'the card reads its Approve label').toBeGreaterThan(-1);
+    expect(session, 'the card reads the bound session id').toBeGreaterThan(-1);
+    expect(permission, 'the card reads the bound permission id').toBeGreaterThan(-1);
+    // Approve is offered only when all three binding fields are present, and
+    // the pending intent names both identifiers instead of an unbound tap.
+    expect(post).toContain(
+      'approveLabel != null && approveSessionId != null && approvePermissionId != null'
+    );
+    expect(post).toContain('approvePendingIntent(approveSessionId, approvePermissionId)');
+    // A failed post drops only the newly created record, while a superseded
+    // record is retired after notify lands.
+    const notify = post.indexOf('notificationManager.notify(');
+    const catchGuard = post.indexOf('if (offersApprove &&');
+    const cancelNew = post.indexOf('ApprovalGate.cancel(', catchGuard);
+    expect(catchGuard).toBeGreaterThan(-1);
+    expect(cancelNew).toBeGreaterThan(catchGuard);
+    const cancelPrevious = post.indexOf('previousApproveSessionId', post.indexOf('commitOpenUrl('));
+    expect(notify).toBeGreaterThan(-1);
+    expect(cancelPrevious).toBeGreaterThan(notify);
+    // Dismiss retires both the stored binding and the legacy unbound record.
+    const dismiss = body(MODULE, 'private fun dismiss(');
+    expect(dismiss).toContain('APPROVE_SESSION_ID');
+    expect(dismiss).toContain('APPROVE_PERMISSION_ID');
+    expect(dismiss).toContain(
+      'ApprovalGate.cancel(context, APPROVE_REQUEST_CODE, null, null, null)'
     );
   });
 
@@ -566,17 +624,37 @@ describe('the Approve presence gate', () => {
 
   it('names each ask its own work, so a different approval is not dropped', () => {
     const enqueue = body(GATE, 'fun enqueue(');
-    expect(enqueue).toContain('workName(sessionId, approvalKey)');
+    expect(enqueue).toContain('workName(sessionId, approvalKey, permissionId)');
+    expect(enqueue).toContain(
+      '.putString(ActiveAgentsApproveWorker.KEY_PERMISSION_ID, permissionId)'
+    );
     expect(enqueue).not.toContain('ActiveAgentsApproveWorker.UNIQUE_WORK_NAME');
 
     const name = body(GATE, 'private fun workName(');
-    // A session card names the ask it answers; the aggregate card, which passes
-    // neither extra, keeps the one name its recorded ask already scopes.
+    // A session card names the ask it answers; the aggregate card names the
+    // session and permission pair, with its own prefix so the two never collide.
+    expect(name).toContain('if (sessionId != null && permissionId != null) {');
+    expect(name).toContain('AGGREGATE_APPROVE_WORK_PREFIX');
+    expect(name).toMatch(/\$\{sessionId\.length\}:\$sessionId\$permissionId/);
     expect(name).toContain('if (sessionId == null || approvalKey == null) {');
     expect(name).toContain('return ActiveAgentsApproveWorker.UNIQUE_WORK_NAME');
     expect(name).toContain('APPROVE_WORK_PREFIX');
     expect(name).toMatch(/\$\{sessionId\.length\}:\$sessionId\$approvalKey/);
     expect(GATE).toContain('private const val APPROVE_WORK_PREFIX = "active-agents-approve:"');
+    expect(GATE).toContain(
+      'private const val AGGREGATE_APPROVE_WORK_PREFIX = "active-agents-approve-permission:"'
+    );
+  });
+
+  it('routes the aggregate intent through the session and permission extras', () => {
+    const intent = body(GATE, 'fun intent(');
+    expect(intent).toContain(
+      'SessionNotificationIdentity.aggregateAskData(sessionId, permissionId)'
+    );
+    expect(intent).toContain(
+      'intent.putExtra(ActiveAgentsApproveWorker.KEY_PERMISSION_ID, permissionId)'
+    );
+    expect(intent).toContain('ActiveAgentsApproveWorker.KEY_APPROVAL_KEY, approvalKey');
   });
 });
 

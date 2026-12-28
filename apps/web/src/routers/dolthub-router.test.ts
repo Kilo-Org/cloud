@@ -33,6 +33,8 @@ import {
 } from '@kilocode/db/schema';
 import { eq, and } from 'drizzle-orm';
 import { createCallerForUser } from '@/routers/test-utils';
+import { createCallerFactory } from '@kilocode/web-shared/lib/trpc/init';
+import { rootRouter } from '@/routers/root-router';
 import { insertTestUser } from '@kilocode/web-shared/tests/helpers/user.helper';
 import { createTestOrganization } from '@kilocode/web-shared/tests/helpers/organization.helper';
 import { PLATFORM, INTEGRATION_STATUS } from '@/lib/integrations/core/constants';
@@ -186,70 +188,66 @@ describe('dolthubRouter', () => {
 
   // An organization DoltHub token is a credential: only a real billing
   // membership reads it. A platform admin without one gets the ordinary
-  // non-member refusal whatever the support switch says.
-  describe.each(['false', 'true'])(
-    'getInstallationCredentials for an organization (support access %s)',
-    support => {
-      const previousSupport = process.env.SUPPORT_ACCESS_ENABLED;
-      let owner: User;
-      let member: User;
-      let staff: User;
-      let organization: Organization;
+  // non-member refusal.
 
-      beforeAll(async () => {
-        process.env.SUPPORT_ACCESS_ENABLED = support;
-        owner = await insertTestUser();
-        member = await insertTestUser();
-        staff = await insertTestUser({ is_admin: true });
-        organization = await createTestOrganization(`DoltHub ${crypto.randomUUID()}`, owner.id, 0);
-        await db
-          .insert(organization_memberships)
-          .values({ organization_id: organization.id, kilo_user_id: member.id, role: 'member' });
-        await db.insert(platform_integrations).values({
-          owned_by_organization_id: organization.id,
-          platform: PLATFORM.DOLTHUB,
-          integration_type: 'oauth',
-          integration_status: INTEGRATION_STATUS.ACTIVE,
-          scopes: ['api_read_write'],
-          metadata: { access_token: 'org-fixture-token' },
-          installed_at: new Date().toISOString(),
-        });
-      });
+  describe('getInstallationCredentials for an organization', () => {
+    let owner: User;
+    let member: User;
+    let staff: User;
+    let organization: Organization;
 
-      afterAll(async () => {
-        process.env.SUPPORT_ACCESS_ENABLED = previousSupport;
-        await db
-          .delete(platform_integrations)
-          .where(eq(platform_integrations.owned_by_organization_id, organization.id));
-        await db.delete(organizations).where(eq(organizations.id, organization.id));
-      });
+    beforeAll(async () => {
+      owner = await insertTestUser();
 
-      test('refuses a platform admin without a membership', async () => {
-        const caller = await createCallerForUser(staff.id);
-        await expect(
-          caller.dolthub.getInstallationCredentials({ organizationId: organization.id })
-        ).rejects.toMatchObject({
-          code: 'UNAUTHORIZED',
-          message: 'You do not have access to this organization',
-        });
+      member = await insertTestUser();
+      staff = await insertTestUser({ is_admin: true });
+      organization = await createTestOrganization(`DoltHub ${crypto.randomUUID()}`, owner.id, 0);
+      await db
+        .insert(organization_memberships)
+        .values({ organization_id: organization.id, kilo_user_id: member.id, role: 'member' });
+      await db.insert(platform_integrations).values({
+        owned_by_organization_id: organization.id,
+        platform: PLATFORM.DOLTHUB,
+        integration_type: 'oauth',
+        integration_status: INTEGRATION_STATUS.ACTIVE,
+        scopes: ['api_read_write'],
+        metadata: { access_token: 'org-fixture-token' },
+        installed_at: new Date().toISOString(),
       });
+    });
 
-      test('refuses an ordinary member', async () => {
-        const caller = await createCallerForUser(member.id);
-        await expect(
-          caller.dolthub.getInstallationCredentials({ organizationId: organization.id })
-        ).rejects.toMatchObject({ code: 'UNAUTHORIZED' });
-      });
+    afterAll(async () => {
+      await db
+        .delete(platform_integrations)
+        .where(eq(platform_integrations.owned_by_organization_id, organization.id));
+      await db.delete(organizations).where(eq(organizations.id, organization.id));
+    });
 
-      test('returns the token to the owner', async () => {
-        const caller = await createCallerForUser(owner.id);
-        const result = await caller.dolthub.getInstallationCredentials({
-          organizationId: organization.id,
-        });
-        expect(result).toEqual({ token: 'org-fixture-token', dolthubUsername: null });
+    test('refuses a platform admin without a membership', async () => {
+      const caller = await createCallerForUser(staff.id);
+      await expect(
+        caller.dolthub.getInstallationCredentials({ organizationId: organization.id })
+      ).rejects.toMatchObject({
+        code: 'UNAUTHORIZED',
+        message: 'You do not have access to this organization',
       });
-    }
-  );
+    });
+
+    test('refuses an ordinary member', async () => {
+      const caller = await createCallerForUser(member.id);
+      await expect(
+        caller.dolthub.getInstallationCredentials({ organizationId: organization.id })
+      ).rejects.toMatchObject({ code: 'UNAUTHORIZED' });
+    });
+
+    test('returns the token to the owner', async () => {
+      const caller = await createCallerForUser(owner.id);
+      const result = await caller.dolthub.getInstallationCredentials({
+        organizationId: organization.id,
+      });
+      expect(result).toEqual({ token: 'org-fixture-token', dolthubUsername: null });
+    });
+  });
 
   describe('rememberUsername', () => {
     test('errors with PRECONDITION_FAILED when no integration exists', async () => {
@@ -458,6 +456,415 @@ describe('dolthubRouter', () => {
       await expect(caller.dolthub.verifyUpstream({ upstream: 'no-slash' })).rejects.toThrow(
         /Must be in the format owner\/repo/
       );
+    });
+  });
+
+  // A legacy API token or UTS bearer signs the organization it may read. A subject
+  // who is a billing member of two organizations must not read the other one's
+  // DoltHub token.
+  describe('getInstallationCredentials credential-organization binding', () => {
+    let organizationA: Organization;
+    let organizationB: Organization;
+    let orgAdmin: User;
+
+    beforeAll(async () => {
+      const owner = await insertTestUser();
+      orgAdmin = await insertTestUser();
+      organizationA = await createTestOrganization(
+        `DoltHub bound A ${crypto.randomUUID()}`,
+        owner.id,
+        0
+      );
+      organizationB = await createTestOrganization(
+        `DoltHub bound B ${crypto.randomUUID()}`,
+        owner.id,
+        0
+      );
+      // Admin membership of both organizations: the membership check alone admits either.
+      await db.insert(organization_memberships).values([
+        {
+          organization_id: organizationA.id,
+          kilo_user_id: orgAdmin.id,
+          role: 'admin',
+        },
+        {
+          organization_id: organizationB.id,
+          kilo_user_id: orgAdmin.id,
+          role: 'admin',
+        },
+      ]);
+      await db.insert(platform_integrations).values([
+        {
+          owned_by_organization_id: organizationA.id,
+          platform: PLATFORM.DOLTHUB,
+          integration_type: 'oauth',
+          integration_status: INTEGRATION_STATUS.ACTIVE,
+          scopes: ['api_read_write'],
+          metadata: { access_token: 'org-a-token' },
+          installed_at: new Date().toISOString(),
+        },
+        {
+          // The expired token makes the credential service refresh over the network
+          // when it runs, so a request that reaches it cannot stay silent.
+          owned_by_organization_id: organizationB.id,
+          platform: PLATFORM.DOLTHUB,
+          integration_type: 'oauth',
+          integration_status: INTEGRATION_STATUS.ACTIVE,
+          scopes: ['api_read_write'],
+          metadata: {
+            access_token: 'org-b-token',
+            refresh_token: 'org-b-refresh',
+            expires_at: Date.now() - 60_000,
+          },
+          installed_at: new Date().toISOString(),
+        },
+      ]);
+    });
+
+    afterAll(async () => {
+      await db
+        .delete(platform_integrations)
+        .where(eq(platform_integrations.owned_by_organization_id, organizationA.id));
+      await db
+        .delete(platform_integrations)
+        .where(eq(platform_integrations.owned_by_organization_id, organizationB.id));
+      await db
+        .delete(organization_memberships)
+        .where(eq(organization_memberships.organization_id, organizationA.id));
+      await db
+        .delete(organization_memberships)
+        .where(eq(organization_memberships.organization_id, organizationB.id));
+      await db.delete(organizations).where(eq(organizations.id, organizationA.id));
+      await db.delete(organizations).where(eq(organizations.id, organizationB.id));
+      await db
+        .delete(platform_integrations)
+        .where(eq(platform_integrations.owned_by_user_id, orgAdmin.id));
+    });
+
+    /** A bearer whose own credential signs `signedOrganizationId`. */
+    function signedCaller(user: User, signedOrganizationId: string) {
+      return createCallerFactory(rootRouter)({
+        user,
+        authViaToken: true,
+        credential: 'human_bearer',
+        signedOrganizationId,
+      });
+    }
+
+    test('refuses the other organization before the token is read', async () => {
+      const fetchSpy = jest.fn(async () => {
+        throw new Error('the credential service must not run');
+      });
+      globalThis.fetch = fetchSpy as unknown as typeof fetch;
+
+      await expect(
+        signedCaller(orgAdmin, organizationA.id).dolthub.getInstallationCredentials({
+          organizationId: organizationB.id,
+        })
+      ).rejects.toMatchObject({
+        code: 'FORBIDDEN',
+        message: 'Organization does not match the credential',
+      });
+
+      expect(fetchSpy).not.toHaveBeenCalled();
+      const [stored] = await db
+        .select()
+        .from(platform_integrations)
+        .where(eq(platform_integrations.owned_by_organization_id, organizationB.id));
+      expect(stored?.metadata).toMatchObject({ access_token: 'org-b-token' });
+    });
+
+    test('decides the credential binding before the membership read', async () => {
+      // A subject with no membership at all still fails on the credential binding, so
+      // the guard cannot be an after-the-fact check on a membership that admitted it.
+      const outsider = await insertTestUser();
+      await expect(
+        signedCaller(outsider, organizationA.id).dolthub.getInstallationCredentials({
+          organizationId: organizationB.id,
+        })
+      ).rejects.toThrow('Organization does not match the credential');
+    });
+
+    test('reads the token of the organization the credential signs', async () => {
+      const caller = signedCaller(orgAdmin, organizationA.id);
+      const result = await caller.dolthub.getInstallationCredentials({
+        organizationId: organizationA.id,
+      });
+
+      expect(result).toEqual({ token: 'org-a-token', dolthubUsername: null });
+    });
+
+    test('leaves a personal read unchanged', async () => {
+      await db.insert(platform_integrations).values({
+        owned_by_user_id: orgAdmin.id,
+        owned_by_organization_id: null,
+        platform: PLATFORM.DOLTHUB,
+        integration_type: 'oauth',
+        integration_status: INTEGRATION_STATUS.ACTIVE,
+        scopes: ['api_read_write'],
+        metadata: { access_token: 'personal-token' },
+        installed_at: new Date().toISOString(),
+      });
+
+      const caller = await createCallerForUser(orgAdmin.id);
+      await expect(caller.dolthub.getInstallationCredentials()).resolves.toEqual({
+        token: 'personal-token',
+        dolthubUsername: null,
+      });
+    });
+
+    test('refuses a personal read when the signed credential omits its organization', async () => {
+      await db.insert(platform_integrations).values({
+        owned_by_user_id: orgAdmin.id,
+        owned_by_organization_id: null,
+        platform: PLATFORM.DOLTHUB,
+        integration_type: 'oauth',
+        integration_status: INTEGRATION_STATUS.ACTIVE,
+        scopes: ['api_read_write'],
+        metadata: { access_token: 'personal-token' },
+        installed_at: new Date().toISOString(),
+      });
+
+      const fetchSpy = jest.fn(async () => {
+        throw new Error('the credential service must not run');
+      });
+      globalThis.fetch = fetchSpy as unknown as typeof fetch;
+
+      // The omitted target is the personal namespace, which the signed credential never covers.
+      await expect(
+        signedCaller(orgAdmin, organizationA.id).dolthub.getInstallationCredentials()
+      ).rejects.toMatchObject({
+        code: 'FORBIDDEN',
+        message: 'Organization does not match the credential',
+      });
+      expect(fetchSpy).not.toHaveBeenCalled();
+    });
+  });
+
+  // disconnect resolves the caller's own owner when organizationId is omitted. A credential
+  // signed for an organization must not reach that personal owner, with a personal integration
+  // and an organization integration both present to tell the two apart.
+  describe('disconnect credential-organization binding', () => {
+    let organizationA: Organization;
+    let signedUser: User;
+
+    beforeAll(async () => {
+      const owner = await insertTestUser();
+      signedUser = await insertTestUser();
+      organizationA = await createTestOrganization(
+        `DoltHub disconnect ${crypto.randomUUID()}`,
+        owner.id,
+        0
+      );
+      await db.insert(organization_memberships).values({
+        organization_id: organizationA.id,
+        kilo_user_id: signedUser.id,
+        role: 'billing_manager',
+      });
+      await db.insert(platform_integrations).values([
+        {
+          owned_by_user_id: signedUser.id,
+          owned_by_organization_id: null,
+          platform: PLATFORM.DOLTHUB,
+          integration_type: 'oauth',
+          integration_status: INTEGRATION_STATUS.ACTIVE,
+          metadata: { access_token: 'personal-token' },
+          installed_at: new Date().toISOString(),
+        },
+        {
+          owned_by_user_id: null,
+          owned_by_organization_id: organizationA.id,
+          platform: PLATFORM.DOLTHUB,
+          integration_type: 'oauth',
+          integration_status: INTEGRATION_STATUS.ACTIVE,
+          metadata: { access_token: 'organization-token' },
+          installed_at: new Date().toISOString(),
+        },
+      ]);
+    });
+
+    afterAll(async () => {
+      await db
+        .delete(platform_integrations)
+        .where(
+          and(
+            eq(platform_integrations.platform, PLATFORM.DOLTHUB),
+            eq(platform_integrations.owned_by_user_id, signedUser.id)
+          )
+        );
+      await db
+        .delete(platform_integrations)
+        .where(
+          and(
+            eq(platform_integrations.platform, PLATFORM.DOLTHUB),
+            eq(platform_integrations.owned_by_organization_id, organizationA.id)
+          )
+        );
+      await db
+        .delete(organization_memberships)
+        .where(eq(organization_memberships.organization_id, organizationA.id));
+      await db.delete(organizations).where(eq(organizations.id, organizationA.id));
+    });
+
+    test('refuses an omitted organization for a signed credential and deletes neither row', async () => {
+      const caller = createCallerFactory(rootRouter)({
+        user: signedUser,
+        authViaToken: true,
+        credential: 'human_bearer',
+        signedOrganizationId: organizationA.id,
+      });
+
+      await expect(caller.dolthub.disconnect()).rejects.toMatchObject({
+        code: 'FORBIDDEN',
+        message: 'Organization does not match the credential',
+      });
+
+      const [personal] = await db
+        .select()
+        .from(platform_integrations)
+        .where(
+          and(
+            eq(platform_integrations.platform, PLATFORM.DOLTHUB),
+            eq(platform_integrations.owned_by_user_id, signedUser.id)
+          )
+        );
+      expect(personal).toBeDefined();
+      const [organization] = await db
+        .select()
+        .from(platform_integrations)
+        .where(
+          and(
+            eq(platform_integrations.platform, PLATFORM.DOLTHUB),
+            eq(platform_integrations.owned_by_organization_id, organizationA.id)
+          )
+        );
+      expect(organization).toBeDefined();
+    });
+
+    test('disconnects the personal integration for an unbound credential', async () => {
+      const caller = await createCallerForUser(signedUser.id);
+
+      await expect(caller.dolthub.disconnect()).resolves.toEqual({ success: true });
+
+      const personalRows = await db
+        .select()
+        .from(platform_integrations)
+        .where(
+          and(
+            eq(platform_integrations.platform, PLATFORM.DOLTHUB),
+            eq(platform_integrations.owned_by_user_id, signedUser.id)
+          )
+        );
+      expect(personalRows).toHaveLength(0);
+      // The organization's integration is untouched by the personal disconnect.
+      const [organization] = await db
+        .select()
+        .from(platform_integrations)
+        .where(
+          and(
+            eq(platform_integrations.platform, PLATFORM.DOLTHUB),
+            eq(platform_integrations.owned_by_organization_id, organizationA.id)
+          )
+        );
+      expect(organization).toBeDefined();
+    });
+  });
+
+  describe('organization management roles', () => {
+    let owner: User;
+    let orgAdmin: User;
+    let billingManager: User;
+    let organization: Organization;
+
+    beforeAll(async () => {
+      owner = await insertTestUser();
+      orgAdmin = await insertTestUser();
+      billingManager = await insertTestUser();
+      organization = await createTestOrganization(
+        `DoltHub roles ${crypto.randomUUID()}`,
+        owner.id,
+        0
+      );
+      await db.insert(organization_memberships).values([
+        {
+          organization_id: organization.id,
+          kilo_user_id: orgAdmin.id,
+          role: 'admin',
+        },
+        {
+          organization_id: organization.id,
+          kilo_user_id: billingManager.id,
+          role: 'billing_manager',
+        },
+      ]);
+      await db.insert(platform_integrations).values({
+        owned_by_organization_id: organization.id,
+        platform: PLATFORM.DOLTHUB,
+        integration_type: 'oauth',
+        integration_status: INTEGRATION_STATUS.ACTIVE,
+        scopes: ['api_read_write'],
+        metadata: { access_token: 'org-role-token', dolthub_username: 'org-user' },
+        installed_at: new Date().toISOString(),
+      });
+    });
+
+    afterAll(async () => {
+      await db
+        .delete(platform_integrations)
+        .where(eq(platform_integrations.owned_by_organization_id, organization.id));
+      await db
+        .delete(organization_memberships)
+        .where(eq(organization_memberships.organization_id, organization.id));
+      await db.delete(organizations).where(eq(organizations.id, organization.id));
+    });
+
+    test('refuses billing managers on organization DoltHub procedures', async () => {
+      const caller = await createCallerForUser(billingManager.id);
+      const organizationId = organization.id;
+
+      await expect(
+        caller.dolthub.getInstallationCredentials({ organizationId })
+      ).rejects.toMatchObject({ code: 'UNAUTHORIZED' });
+      await expect(
+        caller.dolthub.rememberUsername({ organizationId, username: 'billing-user' })
+      ).rejects.toMatchObject({ code: 'UNAUTHORIZED' });
+      await expect(caller.dolthub.resolveUsername({ organizationId })).rejects.toMatchObject({
+        code: 'UNAUTHORIZED',
+      });
+      await expect(
+        caller.dolthub.verifyUpstream({ organizationId, upstream: 'foo/bar' })
+      ).rejects.toMatchObject({ code: 'UNAUTHORIZED' });
+      await expect(caller.dolthub.disconnect({ organizationId })).rejects.toMatchObject({
+        code: 'UNAUTHORIZED',
+      });
+    });
+
+    test('admits admins on organization DoltHub procedures', async () => {
+      const caller = await createCallerForUser(orgAdmin.id);
+      const organizationId = organization.id;
+      globalThis.fetch = jest.fn(
+        async () =>
+          new Response(JSON.stringify({ query_execution_status: 'Success', commit_ref: 'main' }), {
+            status: 200,
+          })
+      ) as unknown as typeof fetch;
+
+      await expect(caller.dolthub.getInstallationCredentials({ organizationId })).resolves.toEqual({
+        token: 'org-role-token',
+        dolthubUsername: 'org-user',
+      });
+      await expect(caller.dolthub.resolveUsername({ organizationId })).resolves.toEqual({
+        username: 'org-user',
+      });
+      await expect(
+        caller.dolthub.rememberUsername({ organizationId, username: 'admin-user' })
+      ).resolves.toEqual({ success: true });
+      await expect(
+        caller.dolthub.verifyUpstream({ organizationId, upstream: 'foo/bar' })
+      ).resolves.toEqual({ exists: true, defaultBranch: 'main' });
+      await expect(caller.dolthub.disconnect({ organizationId })).resolves.toEqual({
+        success: true,
+      });
     });
   });
 });

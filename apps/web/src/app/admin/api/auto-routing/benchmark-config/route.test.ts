@@ -101,6 +101,26 @@ describe('PUT /admin/api/auto-routing/benchmark-config', () => {
     expect(mockGetBenchmarkConfig).not.toHaveBeenCalled();
   });
 
+  it('forwards an overload Retry-After from the worker reply', async () => {
+    mockGetBenchmarkConfig.mockResolvedValue({
+      status: 503,
+      body: {
+        error: 'Service temporarily overloaded',
+        message: 'Benchmark database is temporarily overloaded; retry shortly.',
+      },
+      retryAfterSeconds: 5,
+    });
+
+    const response = await GET();
+
+    expect(response.status).toBe(503);
+    expect(response.headers.get('retry-after')).toBe('5');
+    await expect(response.json()).resolves.toEqual({
+      error: 'Service temporarily overloaded',
+      message: 'Benchmark database is temporarily overloaded; retry shortly.',
+    });
+  });
+
   it('forwards frontier config updates and accuracy settings', async () => {
     await PUT(
       putRequest({

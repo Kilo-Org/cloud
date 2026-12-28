@@ -1,10 +1,11 @@
-import { ByokPrivateModelIdSchema } from '@kilocode/db/schema-types';
+import {
+  BYOK_PRIVATE_MODEL_INTERNAL_ID_MAX_LENGTH,
+  BYOK_PRIVATE_MODEL_NAME_MAX_LENGTH,
+} from '@kilocode/db/schema-types';
 import type { ImportedByokPrivateModel, ImportedModelGuess } from '@/lib/byok/types';
 import { normalizeRawModel, type RawModel } from '@/lib/providers/direct-byok/models-dev';
+import { toByokPrivateModelId, uniqueModelId } from '@/lib/byok/private-provider-model-id';
 
-const MAX_MODEL_ID_LENGTH = 200;
-const MAX_INTERNAL_ID_LENGTH = 500;
-const MAX_NAME_LENGTH = 200;
 /** Bounds the import list; a private provider itself keeps at most `BYOK_PRIVATE_PROVIDER_MAX_MODELS`. */
 export const MAX_LISTED_MODELS = 5_000;
 
@@ -39,11 +40,11 @@ const NON_CHAT_MODEL_ID_PATTERNS = [
 
 type JsonObject = Record<string, unknown>;
 
-function isJsonObject(value: unknown): value is JsonObject {
+export function isJsonObject(value: unknown): value is JsonObject {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
 }
 
-function field(value: unknown, ...path: string[]): unknown {
+export function field(value: unknown, ...path: string[]): unknown {
   let current = value;
   for (const key of path) {
     if (!isJsonObject(current)) return undefined;
@@ -94,39 +95,25 @@ function imageInputStated(entry: JsonObject): boolean | undefined {
   return stated ? false : undefined;
 }
 
+/** Whether the entry says the model reasons, as Mistral's `capabilities.reasoning` does. */
+function reasoningStated(entry: JsonObject): boolean | undefined {
+  const reasoning = field(entry, 'capabilities', 'reasoning');
+  return typeof reasoning === 'boolean' ? reasoning : undefined;
+}
+
 function isChatModel(entry: JsonObject, id: string): boolean {
   const types = [entry.type, entry.model_type].flatMap(type =>
     typeof type === 'string' ? [type.toLowerCase()] : []
   );
   if (types.some(type => NON_CHAT_MODEL_TYPES.has(type))) return false;
-  const chatCapability = field(entry, 'capabilities', 'completion_chat');
+  // Mistral's and Azure's names for it.
+  const chatCapability =
+    field(entry, 'capabilities', 'completion_chat') ??
+    field(entry, 'capabilities', 'chat_completion');
   if (typeof chatCapability === 'boolean') return chatCapability;
   if (types.some(type => CHAT_MODEL_TYPES.has(type))) return true;
   const lowerId = id.toLowerCase();
   return !NON_CHAT_MODEL_ID_PATTERNS.some(pattern => pattern.test(lowerId));
-}
-
-/**
- * A public model id for an upstream id: lowercase, with every character the gateway does not
- * allow in model ids replaced by `-`. Returns null when nothing usable is left.
- */
-export function toByokPrivateModelId(internalId: string): string | null {
-  const id = internalId
-    .trim()
-    .toLowerCase()
-    .replace(/[^a-z0-9._/-]+/g, '-')
-    .replace(/-{2,}/g, '-')
-    .slice(0, MAX_MODEL_ID_LENGTH)
-    .replace(/^[-/]+|[-/]+$/g, '');
-  return ByokPrivateModelIdSchema.safeParse(id).success ? id : null;
-}
-
-export function uniqueModelId(id: string, taken: ReadonlySet<string>): string {
-  if (!taken.has(id)) return id;
-  for (let suffix = 2; ; suffix++) {
-    const candidate = `${id.slice(0, MAX_MODEL_ID_LENGTH - String(suffix).length - 1)}-${suffix}`;
-    if (!taken.has(candidate)) return candidate;
-  }
 }
 
 /** The entries of one page of a `GET /models` response. */
@@ -163,9 +150,9 @@ function toRawModel(entry: JsonObject, internalId: string): RawModel {
       ['output_token_limit'],
     ]),
     input_modalities: imageInputStated(entry) === true ? ['text', 'image'] : ['text'],
-    // As for OpenAI-compatible direct BYOK providers: `/models` rarely says, and the flag only
-    // offers reasoning efforts that the model's family supports.
-    flags: ['reasoning'],
+    // As for OpenAI-compatible direct BYOK providers: `/models` rarely says, and the flag alone
+    // offers no reasoning efforts.
+    flags: reasoningStated(entry) === false ? [] : ['reasoning'],
   };
 }
 
@@ -173,8 +160,8 @@ function toRawModel(entry: JsonObject, internalId: string): RawModel {
  * Reads the models of an OpenAI-compatible `GET /models` response (`{ data: [...] }` or a bare
  * array) into private provider models. Entries without an id and models that cannot chat are skipped;
  * missing names and limits get the direct BYOK defaults, which the user can correct before saving.
- * `guessed` names the values the entry did not state: the reasoning flag always, the vision flag
- * when the entry says nothing about image input, and a missing name or limit.
+ * `guessed` names the values the entry did not state: the reasoning and vision flags when the
+ * entry says nothing about them, and a missing name or limit.
  */
 export function parseByokPrivateProviderModelsResponse(
   response: unknown
@@ -189,7 +176,7 @@ export function parseByokPrivateProviderModelsResponse(
     if (
       !internalId ||
       !isChatModel(entry, internalId) ||
-      internalId.length > MAX_INTERNAL_ID_LENGTH ||
+      internalId.length > BYOK_PRIVATE_MODEL_INTERNAL_ID_MAX_LENGTH ||
       internalIds.has(internalId)
     ) {
       continue;
@@ -204,9 +191,9 @@ export function parseByokPrivateProviderModelsResponse(
       ...(raw.context_length === undefined ? (['context_length'] as const) : []),
       ...(raw.max_completion_tokens === undefined ? (['max_completion_tokens'] as const) : []),
       ...(imageInputStated(entry) === undefined ? (['vision'] as const) : []),
-      'reasoning',
+      ...(reasoningStated(entry) === undefined ? (['reasoning'] as const) : []),
     ];
-    const name = model.name.trim().slice(0, MAX_NAME_LENGTH);
+    const name = model.name.trim().slice(0, BYOK_PRIVATE_MODEL_NAME_MAX_LENGTH);
 
     ids.add(id);
     internalIds.add(internalId);

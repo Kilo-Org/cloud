@@ -1,4 +1,12 @@
 import { z } from 'zod';
+import {
+  CI_CALLER_DENIED_REASONS,
+  InvalidRequestSchema,
+  RetryAfterSchema,
+  UnavailableSchema,
+  ciIssueResultHttpStatus,
+  ciRevokeResultHttpStatus,
+} from './ci-route';
 
 /**
  * CI deploy-token contracts (design 4.4, 4.5, 6.1 job 3): a GitHub Actions job posts to
@@ -19,36 +27,37 @@ export const CLOUDFLARE_DEPLOY_MIN_TTL_SECONDS = 5 * 60;
 /** Cloudflare's token id: 32 lowercase hexadecimal characters. */
 export const CloudflareTokenIdSchema = z.string().regex(/^[0-9a-f]{32}$/);
 
-/** The mint body carries nothing: the policy decides the permission set and the lifetime. */
-export const CloudflareDeployTokenRequestSchema = z.strictObject({});
-export type CloudflareDeployTokenRequest = z.infer<typeof CloudflareDeployTokenRequestSchema>;
+/** A Worker script as the deploy policies name it (`intendedScripts`). */
+export const CloudflareDeployScriptSchema = z.string().regex(/^[a-z0-9][a-z0-9_-]{0,62}$/);
+
+/**
+ * The mint body names at most the one Worker this job deploys, so STS can mint the token for that
+ * Worker's own script (`Individual Workers Editor` on its script tag) instead of the account-wide
+ * `Workers Scripts Write`. A policy that maps `scriptTags` requires it: the mint is refused
+ * (`script_not_allowed`) without it. Omitted with a policy that maps no tags: the declared
+ * account-wide permission set. The policy decides the permission set and the lifetime.
+ */
+export const CloudflareDeployTokenRequestSchema = z.strictObject({
+  script: CloudflareDeployScriptSchema.optional(),
+});
 
 export const CloudflareDeployTokenRevokeRequestSchema = z.strictObject({
   tokenId: CloudflareTokenIdSchema,
 });
-export type CloudflareDeployTokenRevokeRequest = z.infer<
-  typeof CloudflareDeployTokenRevokeRequestSchema
->;
-
-/** Non-retryable refusals of the caller itself, on both routes. */
-export const DEPLOY_TOKEN_CALLER_DENIED_REASONS = [
-  'identity_rejected',
-  'unknown_workload',
-  'environment_mismatch',
-] as const;
-export type DeployTokenCallerDeniedReason = (typeof DEPLOY_TOKEN_CALLER_DENIED_REASONS)[number];
 
 /**
  * Non-retryable: the caller gets no deploy token until its identity or policy changes, or, for
  * `not_configured`, until STS's own deploy-token setup is complete (the forbidden and allowed
- * permission groups are pinned).
+ * permission groups are pinned). `script_not_allowed` answers a request that names a Worker its
+ * policy does not map to a script tag, or that names none though the policy maps scripts, so no
+ * token is scoped to it.
  */
 export const DEPLOY_TOKEN_DENIED_REASONS = [
-  ...DEPLOY_TOKEN_CALLER_DENIED_REASONS,
+  ...CI_CALLER_DENIED_REASONS,
   'grant_not_allowed',
   'not_configured',
+  'script_not_allowed',
 ] as const;
-export type DeployTokenDeniedReason = (typeof DEPLOY_TOKEN_DENIED_REASONS)[number];
 
 /**
  * Retryable after `retryAfterSeconds`: the workload holds its policy's number of unexpired deploy
@@ -66,15 +75,6 @@ export const DEPLOY_TOKEN_LIMITED_REASONS = [
 ] as const;
 export type DeployTokenLimitedReason = (typeof DEPLOY_TOKEN_LIMITED_REASONS)[number];
 
-const RetryAfterSchema = z.number().int().positive().max(3600);
-
-const InvalidRequestSchema = z.strictObject({ status: z.literal('invalid_request') });
-
-const UnavailableSchema = z.strictObject({
-  status: z.literal('unavailable'),
-  retryAfterSeconds: RetryAfterSchema,
-});
-
 const IssuedDeployTokenSchema = z.strictObject({
   status: z.literal('ok'),
   /** The Cloudflare API token, for `CLOUDFLARE_API_TOKEN`; mask it in the job log. */
@@ -85,7 +85,6 @@ const IssuedDeployTokenSchema = z.strictObject({
   /** The policy's name for the permission set the token carries. */
   permissionSet: z.string().min(1).max(63),
 });
-export type IssuedCloudflareDeployToken = z.infer<typeof IssuedDeployTokenSchema>;
 
 export const CloudflareDeployTokenResultSchema = z.discriminatedUnion('status', [
   IssuedDeployTokenSchema,
@@ -110,7 +109,7 @@ export const CloudflareDeployTokenRevokeResultSchema = z.discriminatedUnion('sta
   z.strictObject({ status: z.literal('not_found') }),
   z.strictObject({
     status: z.literal('denied'),
-    reason: z.enum(DEPLOY_TOKEN_CALLER_DENIED_REASONS),
+    reason: z.enum(CI_CALLER_DENIED_REASONS),
   }),
   InvalidRequestSchema,
   UnavailableSchema,
@@ -126,34 +125,12 @@ export type CloudflareDeployTokenRevokeResult = z.infer<
 export function cloudflareDeployTokenResultHttpStatus(
   result: CloudflareDeployTokenResult
 ): 200 | 400 | 401 | 403 | 429 | 503 {
-  switch (result.status) {
-    case 'ok':
-      return 200;
-    case 'invalid_request':
-      return 400;
-    case 'denied':
-      return result.reason === 'identity_rejected' ? 401 : 403;
-    case 'limited':
-      return 429;
-    case 'unavailable':
-      return 503;
-  }
+  return ciIssueResultHttpStatus(result);
 }
 
 /** HTTP status of a revoke answer: revoked 200, not_found 404, the rest as for a mint. */
 export function cloudflareDeployTokenRevokeResultHttpStatus(
   result: CloudflareDeployTokenRevokeResult
 ): 200 | 400 | 401 | 403 | 404 | 503 {
-  switch (result.status) {
-    case 'revoked':
-      return 200;
-    case 'not_found':
-      return 404;
-    case 'invalid_request':
-      return 400;
-    case 'denied':
-      return result.reason === 'identity_rejected' ? 401 : 403;
-    case 'unavailable':
-      return 503;
-  }
+  return ciRevokeResultHttpStatus(result);
 }

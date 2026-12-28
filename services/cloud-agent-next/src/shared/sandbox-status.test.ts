@@ -1,11 +1,18 @@
 import { describe, expect, it } from 'vitest';
 import {
+  cloudAgentSessionIdSchema,
+  workspaceAnchorSessionIdSchema,
+} from '@kilocode/session-ingest-contracts';
+import { AWS_EC2_INSTANCE_TYPES } from '@kilocode/worker-utils/aws-ec2';
+import {
   getSandboxProviderLabel,
   safeSandboxRuntimeVersion,
   SandboxRuntimeMetadataSchema,
+  SANDBOX_RUNTIME_AWS_INSTANCE_TYPES,
   SANDBOX_STATUS_DETAIL_MESSAGES,
   SandboxStatusSnapshotSchema,
   SandboxStatusSessionIdSchema,
+  sandboxStatusHasAllocation,
   type SandboxStatusSnapshot,
 } from './sandbox-status.js';
 
@@ -49,6 +56,10 @@ const privateFields = {
 };
 
 describe('SandboxStatusSessionIdSchema', () => {
+  it('shares the canonical workspace session ID schema', () => {
+    expect(cloudAgentSessionIdSchema).toBe(workspaceAnchorSessionIdSchema);
+  });
+
   it.each([
     'workspace_12345678-1234-4234-9234-123456789abc',
     'workspace_ABCDEF01-2345-6789-ABCD-EF0123456789',
@@ -260,6 +271,24 @@ describe('optional sandbox runtime metadata', () => {
     expect(SandboxStatusSnapshotSchema.parse({ ...snapshot, runtime }).runtime).toEqual(runtime);
   });
 
+  it('keeps the local AWS instance type list equal to worker-utils', () => {
+    expect([...SANDBOX_RUNTIME_AWS_INSTANCE_TYPES]).toEqual([...AWS_EC2_INSTANCE_TYPES]);
+  });
+
+  it('accepts an approved AWS instance type and rejects any other', () => {
+    expect(
+      SandboxRuntimeMetadataSchema.safeParse({ ...runtime, instanceType: 'c7i.large' }).success
+    ).toBe(true);
+    expect(
+      SandboxRuntimeMetadataSchema.safeParse({ ...runtime, instanceType: 'x1e.32xlarge' }).success
+    ).toBe(false);
+  });
+
+  it('stays readable by a reader built before the AWS instance type', () => {
+    const previous = SandboxRuntimeMetadataSchema.omit({ instanceType: true });
+    expect(previous.parse({ ...runtime, instanceType: 'c7i.large' })).toEqual(runtime);
+  });
+
   it.each(Object.keys(runtime))(
     'requires nullable runtime field %s when runtime is present',
     field => {
@@ -373,5 +402,17 @@ describe('getSandboxProviderLabel', () => {
     1,
   ])('does not reflect unknown provider data', provider => {
     expect(getSandboxProviderLabel(provider)).toBe('Unknown');
+  });
+});
+
+describe('sandboxStatusHasAllocation', () => {
+  it('reports the allocated provider labels as an allocation', () => {
+    for (const provider of ['Cloudflare', 'Cloudflare Containers', 'Vercel', 'AWS'] as const) {
+      expect(sandboxStatusHasAllocation({ provider })).toBe(true);
+    }
+  });
+
+  it('reports the unallocated projection as none', () => {
+    expect(sandboxStatusHasAllocation({ provider: 'Unknown' })).toBe(false);
   });
 });

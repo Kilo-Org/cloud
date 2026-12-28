@@ -1,16 +1,16 @@
 {
   "nativeRemote": {
-    "title": "Demo rheoli o bell CLI v2",
-    "sessionsEmpty": "Dim sesiynau CLI v2 eto",
+    "title": "Demo rheoli o bell brodorol",
+    "sessionsEmpty": "Dim sesiynau brodorol eto",
     "hosts": "Gwesteiwyr ar-lein",
     "hostsEmpty": "Dim gwesteiwyr ar-lein",
-    "directory": "Cyfeiriadur gweithio",
-    "createSession": "Creu sesiwn CLI v2",
+    "directory": "Cyfeiriadur lansio",
+    "createSession": "Creu sesiwn frodorol",
     "queueIfOffline": "Rhoi'r anogiad mewn ciw os yw'r gwesteiwr all-lein",
     "prompt": "Anogiad neu /command",
     "localClear": "Clirio'r wedd leol",
     "abort": "Atal y tro",
-    "failed": "Methodd gweithred rheoli o bell CLI v2",
+    "failed": "Methodd gweithred rheoli o bell brodorol",
     "creationUnknown": "Nid yw canlyniad y creu yn hysbys. Adnewyddwch y sesiynau cyn ceisio eto.",
     "commandFailed": "Methodd gorchymyn y rhedydd",
     "invalidReply": "Ymateb annilys gan y rhedydd",
@@ -215,7 +215,8 @@
         "links": "Dolenni",
         "images": "Delweddau"
       }
-    }
+    },
+    "deleteTitle": "Dileu {{label}}?"
   },
   "language": {
     "restarting": "Yn ailgychwyn i newid yr iaith",
@@ -230,15 +231,8 @@
   },
   "login": {
     "welcome": "Croeso",
-    "retrySignIn": "Rhoi cynnig eto ar fewngofnodi",
+    "subtitle": "Mewngofnodwch i barhau i Kilo.",
     "logo": "Logo Kilo",
-    "continuingSignIn": "Mae'r broses mewngofnodi'n parhau.",
-    "signInCode": "Eich cod mewngofnodi:",
-    "signInCodeAccessibility": "Cod mewngofnodi: {{code}}",
-    "openSignInPageInBrowser": "Agor tudalen mewngofnodi yn y porwr",
-    "copySignInLink": "Copïo dolen mewngofnodi",
-    "cancelSignIn": "Canslo mewngofnodi",
-    "startingSignIn": "Yn dechrau mewngofnodi…",
     "organizationUsesSso": "Mae eich sefydliad yn defnyddio mewngofnodi sengl.",
     "continueWithSso": "Parhau gyda SSO",
     "useDifferentEmail": "Defnyddio cyfeiriad e-bost gwahanol",
@@ -252,25 +246,20 @@
     "codeArrivalHint": "Os yw'r cyfeiriad hwn yn gymwys, bydd y cod yn cyrraedd o fewn munud.",
     "verifyCode": "Gwirio cod",
     "resendCode": "Anfon y cod eto",
-    "termsPrefix": "Drwy barhau, rydych yn cytuno i'n ",
-    "termsInSentence": "Telerau gwasanaeth",
-    "terms": "Telerau",
-    "termsConnector": " a ",
-    "termsSuffix": ".",
     "moreSignInOptions": "Mwy o opsiynau mewngofnodi",
     "passkeyCancelled": "Cafodd mewngofnodi ag allwedd mynediad ei ganslo. Rhowch gynnig arall arni.",
     "passkeyNotFound": "Nid oes allwedd mynediad wedi'i chadw ar gyfer y ddyfais hon. Mewngofnodwch gydag Apple, Google neu eich e-bost yn lle hynny.",
     "passkeyUnsupported": "Nid yw allweddi mynediad ar gael ar y ddyfais hon. Mewngofnodwch gydag Apple, Google neu eich e-bost yn lle hynny.",
-    "passkeyFailed": "Methwyd mewngofnodi ag allwedd mynediad. Rhowch gynnig arall arni.",
+    "passkeyFailed": "Ni allai'r allwedd mynediad honno eich mewngofnodi. Mewngofnodwch gydag Apple, Google neu eich e-bost yn lle hynny.",
     "couldNotCompleteSignIn": "Ni ellid cwblhau'r broses mewngofnodi. Ceisiwch eto.",
     "sessionEnded": "Daeth eich sesiwn i ben. Mewngofnodwch eto.",
     "signInCodeExpired": "Mae eich cod mewngofnodi wedi dod i ben. Ceisiwch eto.",
     "accessDenied": "Gwrthodwyd mynediad.",
     "codeSent": "Cod wedi'i anfon",
-    "accountCreated": "Cyfrif wedi'i greu. Croeso i Kilo.",
     "pleaseEnterEmail": "Nodwch eich cyfeiriad e-bost.",
     "signInCodeField": "Cod mewngofnodi",
-    "or": "neu"
+    "or": "neu",
+    "termsLeadIn": "Drwy barhau, rydych yn cytuno i:"
   },
   "pendingLink": {
     "description": "Mae cyfrif eisoes yn defnyddio {{email}}. Mewngofnodwch gydag un o'i ddulliau i ychwanegu {{provider}}.",
@@ -278,14 +267,7 @@
     "continueInBrowser": "Parhau yn y porwr",
     "startAgain": "Dechrau eto",
     "expired": "Mae'r cais hwn i ychwanegu {{provider}} wedi dod i ben.",
-    "noMethods": "Does gan y cyfrif hwn ddim dull mewngofnodi arall, felly does dim modd ychwanegu {{provider}}.",
-    "linked": "Cafodd {{provider}} ei ychwanegu at eich cyfrif.",
-    "failedExpired": "Chafodd {{provider}} mo'i ychwanegu oherwydd bod y cais wedi dod i ben.",
-    "failedWrongAccount": "Chafodd {{provider}} mo'i ychwanegu oherwydd i chi fewngofnodi i gyfrif gwahanol.",
-    "failedAccountAlreadyLinked": "Chafodd {{provider}} mo'i ychwanegu oherwydd ei fod eisoes wedi'i gysylltu â chyfrif arall.",
-    "failedProviderAlreadyLinked": "Chafodd {{provider}} mo'i ychwanegu oherwydd bod gan eich cyfrif ddull mewngofnodi {{provider}} gwahanol yn barod.",
-    "failedLinking": "Doedd dim modd ychwanegu {{provider}} at eich cyfrif.",
-    "notAdded": "Rydych chi wedi mewngofnodi. Chafodd {{provider}} mo'i ychwanegu at eich cyfrif."
+    "noMethods": "Does gan y cyfrif hwn ddim dull mewngofnodi arall, felly does dim modd ychwanegu {{provider}}."
   },
   "profile": {
     "creditHistorySubtitle": "Pryniannau, derbynebau a gweithgarwch credydau",
@@ -389,13 +371,6 @@
     },
     "signInMethods": {
       "title": "Dulliau mewngofnodi",
-      "unlink": "Datgysylltu",
-      "unlinkProvider": "Datgysylltu {{provider}}",
-      "unlinkTitle": "Datgysylltu {{provider}}?",
-      "unlinkMessage": "Ni fyddwch yn gallu mewngofnodi gyda {{provider}} mwyach. Bydd eich dulliau eraill yn aros fel y maen nhw.",
-      "unlinked": "{{provider}} wedi'i ddatgysylltu",
-      "lastMethod": "Ni allwch ddatgysylltu eich unig ddull mewngofnodi. Cysylltwch ddull arall yn gyntaf.",
-      "notLinked": "Nid yw {{provider}} yn gysylltiedig â'ch cyfrif mwyach.",
       "linkAnother": "Cysylltu darparwr arall",
       "linkAnotherSubtitle": "Yn agor y dudalen cyfrifon cysylltiedig ar kilo.ai",
       "emptyTitle": "Dim dulliau mewngofnodi",
@@ -443,7 +418,6 @@
       "testIncomplete": "Daeth y darparwr â'r prawf i ben cyn iddo orffen. Ceisiwch eto.",
       "testUnsupportedProvider": "Nid yw'r darparwr hwn yn cael ei gefnogi mwyach. Tynnwch yr allwedd.",
       "testUnreadableKey": "Ni ellid darllen yr allwedd a storiwyd. Ceisiwch eto yn nes ymlaen.",
-      "testDeprecatedProvider": "Mae'r darparwr hwn wedi darfod amdano, felly ni ellir profi ei allwedd.",
       "keyManagedByCodingPlan": "Mae cynllun codio yn rheoli allwedd y darparwr hwn, ac mae'r allwedd yn ddarllen yn unig. Canslwch y cynllun codio i ychwanegu eich allwedd eich hun.",
       "providerUnavailable": "Nid yw'r darparwr hwn ar gael eto, felly ni allwch ychwanegu allwedd ar ei gyfer.",
       "testFailed": "Methodd prawf yr allwedd. Ceisiwch eto.",
@@ -460,7 +434,6 @@
       "privateKeyBlockRequired": "Gludwch y bloc allwedd cyfan, o'r llinell BEGIN i'r llinell END.",
       "privateKeyEncrypted": "Mae'r bloc allwedd hwn wedi'i ddiogelu â chyfrinymadrodd. Gludwch allwedd cyfrif gwasanaeth heb gyfrinymadrodd.",
       "names": {
-        "codestral": "Hen Codestral yn unig",
         "openai": "OpenAI API",
         "openaiChatgpt": "OpenAI (Mewngofnodi gyda ChatGPT)",
         "xiaomi": "Xiaomi (talu wrth fynd)",
@@ -472,7 +445,17 @@
       "mappingGatewayModel": "Slug model porth",
       "mappingCustomModel": "Enw gosodiad",
       "addMapping": "Ychwanegu mapiad",
-      "removeMapping": "Tynnu mapiad {{number}}"
+      "removeMapping": "Tynnu mapiad {{number}}",
+      "kiloCreditsFallback": {
+        "title": "Defnyddio credydau Kilo fel wrth gefn",
+        "descriptionEnabled": "Bydd ceisiadau na all allweddi BYOK y sefydliad, cysylltiadau ChatGPT aelodau neu ddolen Claude eu gwasanaethu (wedi'u cyfyngu ar gyfradd, allan o gwota, neu'n methu) yn parhau ar ddarparwyr Kilo ei hun ac yn cael eu codi ar gredydau Kilo'r sefydliad.",
+        "descriptionDisabled": "Bydd ceisiadau na all allweddi BYOK y sefydliad, cysylltiadau ChatGPT aelodau neu ddolen Claude eu gwasanaethu (wedi'u cyfyngu ar gyfradd, allan o gwota, neu'n methu) yn methu â gwall yn lle hynny. Ni fydd credydau Kilo'r sefydliad byth yn cael eu defnyddio ar eu cyfer.",
+        "scopeNote": "Bydd ceisiadau ar gyfer modelau heb lwybr BYOK, neu y mae eu hallweddi a'u cysylltiadau wedi'u datgysylltu neu wedi'u diffodd i gyd, bob amser yn defnyddio credydau Kilo. Bydd modelau Auto bob amser yn cwympo'n ôl i gredydau Kilo.",
+        "readOnly": "Dim ond perchnogion a gweinyddwyr y sefydliad all newid y gosodiad hwn.",
+        "loadFailed": "Methu llwytho'r gosodiad hwn.",
+        "personalDescriptionEnabled": "Mae ceisiadau na all eich allweddau BYOK, eich cysylltiad ChatGPT neu eich dolen Claude eu gwasanaethu (wedi cyfyngu ar gyfradd, allan o gwota, neu'n methu) yn parhau ar ddarparwyr Kilo ei hun ac yn cael eu codi ar eich credydau Kilo.",
+        "personalDescriptionDisabled": "Mae ceisiadau na all eich allweddau BYOK, eich cysylltiad ChatGPT neu eich dolen Claude eu gwasanaethu (wedi cyfyngu ar gyfradd, allan o gwota, neu'n methu) yn methu gyda gwall yn lle hynny. Ni ddefnyddir eich credydau Kilo ar eu cyfer byth."
+      }
     },
     "dataExport": {
       "title": "Eich data",
@@ -575,6 +558,10 @@
       "chat": "sgwrs",
       "notifications": "hysbysiadau",
       "integrations": "integreiddiadau"
+    },
+    "personalAccessTokens": {
+      "title": "Tocynnau mynediad personol",
+      "rowSubtitle": "Yn agor y dudalen tocynnau mynediad personol ar kilo.ai"
     }
   },
   "preferences": {
@@ -1117,14 +1104,14 @@
       "submitReview": "Cyflwyno adolygiad",
       "partialPostedFresh": "Postiwyd {{displayFreshCount}} o sylwadau. ",
       "partialPostedFresh_zero": "Postiwyd {{displayFreshCount}} o sylwadau. ",
-      "partialPostedFresh_one": "Postiwyd {{displayFreshCount}} o sylwadau. ",
+      "partialPostedFresh_one": "Postiwyd {{displayFreshCount}} sylw. ",
       "partialPostedFresh_two": "Postiwyd {{displayFreshCount}} o sylwadau. ",
       "partialPostedFresh_few": "Postiwyd {{displayFreshCount}} o sylwadau. ",
       "partialPostedFresh_many": "Postiwyd {{displayFreshCount}} o sylwadau. ",
       "partialPostedFresh_other": "Postiwyd {{displayFreshCount}} o sylwadau. ",
       "partialPostedStale": "Mae {{displayStaleCount}} o sylwadau'n cyfeirio at ymrwymiad hŷn ac yn dal yn eich ciw.",
       "partialPostedStale_zero": "Mae {{displayStaleCount}} o sylwadau'n cyfeirio at ymrwymiad hŷn ac yn dal yn eich ciw.",
-      "partialPostedStale_one": "Mae {{displayStaleCount}} o sylwadau'n cyfeirio at ymrwymiad hŷn ac yn dal yn eich ciw.",
+      "partialPostedStale_one": "Mae {{displayStaleCount}} sylw'n cyfeirio at ymrwymiad hŷn ac yn dal yn eich ciw.",
       "partialPostedStale_two": "Mae {{displayStaleCount}} o sylwadau'n cyfeirio at ymrwymiad hŷn ac yn dal yn eich ciw.",
       "partialPostedStale_few": "Mae {{displayStaleCount}} o sylwadau'n cyfeirio at ymrwymiad hŷn ac yn dal yn eich ciw.",
       "partialPostedStale_many": "Mae {{displayStaleCount}} o sylwadau'n cyfeirio at ymrwymiad hŷn ac yn dal yn eich ciw.",
@@ -1160,10 +1147,10 @@
       "file_one": "ffeil",
       "file": "ffeiliau",
       "file_other": "ffeiliau",
-      "commit_zero": "cyflwyniad",
-      "commit_two": "gyflwyniad",
-      "commit_few": "chyflwyniad",
-      "commit_many": "chyflwyniad",
+      "commit_zero": "cofnod newid",
+      "commit_two": "gofnod newid",
+      "commit_few": "chofnod newid",
+      "commit_many": "chofnod newid",
       "file_zero": "ffeil",
       "file_two": "ffeil",
       "file_few": "ffeil",
@@ -1353,6 +1340,7 @@
       "replied": "Anfonwyd yr ymateb",
       "empty": "Ysgrifennwch ateb ac yna ei anfon.",
       "failed": "Methwyd ag ateb. Tapwch eto i roi cynnig arall.",
+      "locked": "Agorwch Kilo i ddatgloi ac ateb.",
       "unavailable": "Nid yw’r cais hwn yn aros mwyach."
     }
   },
@@ -1518,7 +1506,7 @@
       "status": {
         "open": "Ar agor",
         "edited": "Wedi'i olygu",
-        "opening_change_request": "Agor PR",
+        "opening_change_request": "Yn agor PR",
         "change_request_failed": "PR wedi methu",
         "superseded": "Eisoes yn bodoli"
       },
@@ -1781,7 +1769,7 @@
       "sortSeverityAsc": "Difrifoldeb: isel i uchel",
       "sortSlaDue": "Dyddiad terfyn SLA",
       "overdueOnly": "Hwyr yn unig",
-      "noRepositories": "Nid oes unrhyw ystorfeydd wedi'u cydsynio na'u dewis eto. Dewiswch nhw yng ngosodiadau'r Asiant diogelwch."
+      "noRepositories": "Nid oes unrhyw ystorfeydd wedi'u cysoni na'u dewis eto. Dewiswch nhw yng ngosodiadau'r Asiant diogelwch."
     },
     "automation": {
       "title": "Awtomeiddio",
@@ -2192,7 +2180,6 @@
     },
     "scopeEntry": {
       "connectDescription": "Gosodwch ap GitHub Kilo i gysoni rhybuddion Dependabot yn awtomatig a rheoli canfyddiadau diogelwch yn eich ystorfeydd.",
-      "connectOwnerOnly": "Gofynnwch i berchennog neu weinyddwr y sefydliad gysylltu {{platform}}.",
       "connectTitle": "Cysylltu GitHub i ddechrau",
       "couldNotLoad": "Ni ellid llwytho'r Asiant diogelwch.",
       "installApp": "Gosod ap GitHub",
@@ -2224,10 +2211,10 @@
       "replayFailed": "Ni chwblhawyd y weithred hon. Ceisiwch eto.",
       "actionFailed": "Ni chafodd y weithred hon ei chwblhau. Ceisiwch eto.",
       "actionBlocked": "Ni chafodd y weithred hon ei chwblhau. Rhaid trwsio'r broblem yn gyntaf.",
-      "syncNoRepositories": "Nid oes unrhyw ystorfeydd yng nghwmpas cydsynio. Dewiswch yr ystorfeydd y mae'r Asiant diogelwch yn eu monitro, yna cydsyniwch eto.",
-      "syncNoRepositoriesNoManage": "Nid oes unrhyw ystorfeydd yng nghwmpas cydsynio. Rhaid i berchennog, gweinyddwr neu reolwr bilio'r sefydliad gysylltu ystorfeydd cyn y gellir cydsynio.",
-      "syncIntegrationInactive": "Nid yw'r cysylltiad GitHub ar gyfer yr Asiant diogelwch yn weithredol. Ailgysylltwch ap GitHub Kilo, yna cydsyniwch eto.",
-      "syncMissingPermission": "Nid yw ap GitHub Kilo yn gallu darllen hysbysiadau bregusrwydd. Rhowch y caniatâd hwnnw yn GitHub, yna cydsyniwch eto.",
+      "syncNoRepositories": "Nid oes unrhyw ystorfeydd yng nghwmpas cysoni. Dewiswch yr ystorfeydd y mae'r Asiant diogelwch yn eu monitro, yna cysonwch eto.",
+      "syncNoRepositoriesNoManage": "Nid oes unrhyw ystorfeydd yng nghwmpas cysoni. Rhaid i berchennog, gweinyddwr neu reolwr bilio'r sefydliad gysylltu ystorfeydd cyn y gellir cysoni.",
+      "syncIntegrationInactive": "Nid yw'r cysylltiad GitHub ar gyfer yr Asiant diogelwch yn weithredol. Ailgysylltwch ap GitHub Kilo, yna cysonwch eto.",
+      "syncMissingPermission": "Nid yw ap GitHub Kilo yn gallu darllen hysbysiadau bregusrwydd. Rhowch y caniatâd hwnnw yn GitHub, yna cysonwch eto.",
       "configConflict": "Mae gosodiadau'r Asiant diogelwch wedi newid yn rhywle arall. Adolygwch y gosodiadau diweddaraf a chadw eto."
     },
     "analysisState": {
@@ -2487,7 +2474,7 @@
     "goal": {
       "title": "Nod",
       "statusActive": "Nod gweithredol",
-      "statusPaused": "Nod wedi'i phasio",
+      "statusPaused": "Nod wedi'i oedi",
       "statusComplete": "Nod wedi'i chwblhau",
       "statusBlocked": "Nod wedi'i blocio",
       "edit": "Golygu'r nod",
@@ -2504,8 +2491,8 @@
     },
     "tasks": {
       "progress": "{{completed}}/{{total}}",
-      "progressAccessibility": "Nodau, {{completed}} o {{total}} wedi'u cwblhau",
-      "rowAccessibility": "Nodau, {{completed}} o {{total}} wedi'u cwblhau. Y nod cyfredol: {{task}}"
+      "progressAccessibility": "Tasgau, {{completed}} o {{total}} wedi'u cwblhau",
+      "rowAccessibility": "Tasgau, {{completed}} o {{total}} wedi'u cwblhau. Y dasg gyfredol: {{task}}"
     },
     "newSession": {
       "recentlyUsed": "Defnyddiwyd yn ddiweddar",
@@ -2586,16 +2573,13 @@
       "saveAsProfile": "Cadw fel proffil",
       "saveProfileDescription": "Arbedwch y newidynnau amgylchedd cyfredol a'r gorchmynion gosod fel proffil y gellir ei ailddefnyddio.",
       "profileSaved": "Proffil \"{{name}}\" wedi'i gadw",
-      "organizationProfiles": "Proffiliau Sefydliad",
-      "personalProfiles": "Proffiliau Personol",
-      "yourProfiles": "Eich Proffiliau",
       "nameTooLong": "Mae enw'r proffil yn rhy hir",
       "descriptionTooLong": "Mae'r disgrifiad yn rhy hir",
       "secretsEncrypted": "Mae cyfrinachau'n cael eu hamgryptio cyn eu storio.",
       "profileActive": "Proffil yn weithredol",
       "profilesActive": "Proffiliau yn weithredol",
       "customConfigActive": "Ffurfweddiad personol yn weithredol",
-      "configNeedsAttention": "Config angen sylw",
+      "configNeedsAttention": "Mae angen sylw ar y ffurfweddiad",
       "repoProfile": "Proffil repo",
       "selectedProfile": "Proffil dethol",
       "manualOverrides": "Diystyru â llaw",
@@ -3205,7 +3189,7 @@
       "exitSession": "Gadael y sesiwn",
       "clearSession": "Gorffen y sesiwn hon a dechrau un newydd",
       "compactDescription": "cywasga cyd-destun y sesiwn gyfredol",
-      "goalDescription": "Parha i weithio tuag at nod sesiwn. /goal <objective> neu pause, resume, clear",
+      "goalDescription": "Parhewch i weithio tuag at nod sesiwn. /goal <objective> neu pause, resume, clear. Gall nod aros am ddeffroad wedi'i drefnu, tasg cron, neu broses gefndir: mae'r aros yn atal y nod dros dro nes iddo sbarduno ac mae'r nod yn ailddechrau ei hun; mae /goal pause a /goal clear yn canslo ei amseryddion gweithredol. Os mai'r amcan yw aros am osodiad, gwaith adeiladu, neu dasg CI, trefnwch yr aros hwnnw ar unwaith; peidiwch ag archwilio'r ystorfa yn gyntaf.",
       "initDescription": "gosodiad AGENTS.md dan arweiniad",
       "resumeClaudeDescription": "mewnforio trawsgrifiad sesiwn Claude Code",
       "resumeCodexDescription": "mewnforio trawsgrifiad sesiwn OpenAI Codex",
@@ -3293,7 +3277,12 @@
       "discardReviewTitle": "Taflu'r adolygiad hwn?",
       "discardReviewMessage": "Bydd eich sylwadau'n cael eu colli.",
       "readOnlyReason": "Does gan y sesiwn hon ddim Cloud Agent, felly mae sylwadau adolygu wedi'u diffodd.",
-      "noAgentModelReason": "Does gan y sesiwn hon ddim asiant a model i dderbyn adolygiad."
+      "noAgentModelReason": "Does gan y sesiwn hon ddim asiant a model i dderbyn adolygiad.",
+      "commentVerifying": "Yn gwirio'r sylw hwn yn erbyn y diff diweddaraf…",
+      "commentUnapplied": "Nid yw'r sylw hwn yn cyfateb i'r diff diweddaraf mwyach. Tynnwch ef neu diweddarwch ef cyn anfon.",
+      "commentUnverified": "Methu gwirio'r sylw hwn yn erbyn y diff diweddaraf.",
+      "commentsNotApplied": "Tynnwch neu ddiweddarwch sylwadau nad ydynt yn cyfateb i'r diff diweddaraf mwyach cyn anfon.",
+      "commentsUnverified": "Methu gwirio'r holl sylwadau yn erbyn y diff diweddaraf. Ceisiwch eto cyn anfon."
     },
     "autoApprove": {
       "title": "Cymeradwyo'n awtomatig",
@@ -3301,7 +3290,7 @@
       "unavailable": "Ni all y sesiwn hon dderbyn ceisiadau caniatâd."
     },
     "prBadge": {
-      "open": "agor cais tynnu",
+      "open": "cais tynnu ar agor",
       "closed": "cais tynnu wedi'i gau",
       "merged": "cais tynnu wedi'i uno",
       "draft": "cais tynnu drafft",
@@ -3343,6 +3332,9 @@
       "condensedLabel_two": "{{itemCount}} eitem; {{last}}",
       "condensedLabel_few": "{{itemCount}} eitem; {{last}}",
       "condensedLabel_many": "{{itemCount}} eitem; {{last}}"
+    },
+    "childSessionCallback": {
+      "resultTruncated": "Canlyniad wedi'i dorri."
     }
   },
   "bootstrap": {
@@ -3453,7 +3445,7 @@
     "busy": "Mae mewnbwn llais yn brysur. Ceisiwch eto.",
     "stopped": "Daeth y mewnbwn llais i ben. Tapiwch y meicroffon i geisio eto.",
     "unavailableDevice": "Nid yw mewnbwn llais ar gael ar y ddyfais hon.",
-    "unavailableLanguage": "Nid yw mewnbwn llais ar gael ar gyfer iaith y ddyfais hon.",
+    "unavailableLanguage": "Nid yw mewnbwn llais ar gael ar gyfer iaith y ddyfais hon. Gosodwch ei ffeiliau lleferydd all-lein neu defnyddiwch iaith arall yn yr ap.",
     "languageNotInstalledTitle": "Nid yw mewnbwn llais ar gyfer {{language}} yn barod eto",
     "languageNotInstalledMessage": "Nid yw ffeiliau lleferydd all-lein {{language}} wedi'u gosod, a mae trawsgrifio ar-lein wedi'i ddiffodd. Llwythwch y ffeiliau i lawr neu trowch trawsgrifio ar-lein ymlaen eto er mwyn defnyddio mewnbwn llais.",
     "downloadOfflineModel": "Llwytho i lawr",
@@ -3529,7 +3521,7 @@
       "scheduledChangeSummary": "{{plan}} ar {{date}}"
     },
     "title": "Kilo Pass",
-    "unavailable": "Nid yw Kilo Pass ar gael.",
+    "unavailable": "Ni ellid llwytho Kilo Pass.",
     "couldNotLoad": "Ni ellid llwytho Kilo Pass. Ceisiwch eto.",
     "retryLoading": "Ceisio llwytho Kilo Pass eto",
     "productsUnavailable": "Nid yw cynhyrchion yr App Store ar gael.",
@@ -3564,9 +3556,10 @@
     "couldNotConnectToAppStore": "Ni ellid cysylltu â'r App Store. Gwiriwch eich cysylltiad a cheisiwch eto.",
     "purchaseMissingSignedTransaction": "Nid oedd pryniant yr App Store yn cynnwys JWS wedi'i lofnodi ar gyfer y trafodiad.",
     "couldNotConnectToPlay": "Ni ellid cysylltu â Google Play. Gwiriwch eich cysylltiad a cheisiwch eto.",
-    "productsUnavailablePlay": "Cynhyrchion Google Play ar gael",
+    "productsUnavailablePlay": "Nid yw cynhyrchion Google Play ar gael.",
     "purchaseDifferentAccountPlay": "Nid yw'r pryniant Google Play hwn wedi'i gysylltu â'ch cyfrif Kilo. Mewngofnodwch i'r Google Account a ddefnyddiwyd ar gyfer y pryniant, yna rhowch gynnig arall arni.",
-    "purchaseMissingPurchaseToken": "Ni chynhwysodd y pryniant Google Play token pryniant."
+    "purchaseMissingPurchaseToken": "Ni chynhwysodd y pryniant Google Play token pryniant.",
+    "shareReferral": "Rhannu atgyfeiriad"
   },
   "consent": {
     "kilo": "Kilo",
@@ -3598,11 +3591,9 @@
     "aiProvidersTitle": "Darparwyr modelau AI",
     "gatewayTitle": "Kilo Gateway (ein system gefndirol)",
     "crashReportingTitle": "Adrodd am chwalfa",
-    "crashReportingNote": "Nid yw adroddiadau am chwalfa yn cynnwys sgrinluniau oni bai bod rhannu dewisol ymlaen (gweler isod). Nid ydym byth yn cofnodi hierarchaeth y golygon ar eich sgrin.",
+    "crashReportingNote": "Nid yw adroddiadau am chwalfa byth yn cynnwys sgrinluniau na hierarchaeth y golygon ar eich sgrin.",
     "productAnalyticsTitle": "Dadansoddeg cynnyrch",
     "productAnalyticsNote": "Ni anfonir cynnwys anogiadau na sgyrsiau at y gwasanaeth dadansoddeg cynnyrch.",
-    "errorScreenshotsTitle": "Sgrinluniau gwall ac ailchwarae sesiwn",
-    "errorScreenshotsNote": "Caiff testun a delweddau eu cuddio ar eich dyfais cyn anfon unrhyw beth.",
     "installAttributionTitle": "Priodoli'r gosodiad",
     "voiceTranscriptionTitle": "Trawsgrifio llais",
     "retentionPrefix": "Mae'r cyfnodau cadw llawn, eich hawliau a'r manylion cyswllt i'w gweld yn",
@@ -3640,12 +3631,6 @@
     "productAnalyticsWhat": "Digwyddiadau'r ap (ei agor, sgriniau a welwyd, defnyddio nodweddion), math y ddyfais a fersiwn yr ap.",
     "productAnalyticsWhy": "Mesur perfformiad yr ap a deall sut mae'r nodweddion yn cael eu defnyddio.",
     "productAnalyticsWho": "PostHog.",
-    "errorScreenshotsWhat": "Sgrinluniau pan fydd gwall yn digwydd a recordiadau o sampl fach o sesiynau, gyda'r cynnwys wedi'i guddio.",
-    "errorScreenshotsWhy": "Gweld beth roedd yr ap yn ei ddangos pan aeth rhywbeth o'i le.",
-    "performanceProfilingTitle": "Proffilio perfformiad",
-    "performanceProfilingWhat": "Proffiliau CPU o sampl bach o sesiynau, gan gynnwys enwau swyddogaethau a staciau galw.",
-    "performanceProfilingWhy": "Darganfod a thrwsio'r cod sy'n arafu'r ap.",
-    "performanceProfilingNote": "Mae'r proffiliau'n cofnodi enwau swyddogaethau a staciau galw, ac nid eich anogiadau na chynnwys eich sgyrsiau byth.",
     "installAttributionWhat": "Ffynhonnell y gosodiad a dynodwyr yr ymgyrch.",
     "installAttributionWhy": "Deall pa sianeli sy'n dod â defnyddwyr newydd.",
     "installAttributionWho": "AppsFlyer.",
@@ -3827,7 +3812,7 @@
         "dataCollection": {
           "allowed": "Caniatëedig",
           "denied": "Gwaharddedig",
-          "followSetting": "Dilyn gosodiad yr estyniad"
+          "followSetting": "Rhagosodiad Kilo"
         },
         "region": {
           "us": "$t(organizationModelAccess.region.us)",
@@ -3915,7 +3900,7 @@
       "organizationUnavailable": "Nid yw'r sefydliad ar gael.",
       "selectDescriptionWithOrganizations": "Rydych chi'n perthyn i un neu fwy o sefydliadau. Dewiswch y cyfrif y dylai'r sgrin hon ei ddefnyddio.",
       "selectOrganization": "Dewis sefydliad",
-      "unavailableDescription": "Nid yw'r sefydliad hwn ar gael mwyach. Dewiswch un o'ch proffil i barhau.",
+      "unavailableDescription": "Nid yw'r sefydliad hwn ar gael mwyach. Dewiswch gyfrif arall o'r dewisydd cyfrifon i barhau.",
       "unavailableSessionsDescription": "Nid yw'r sefydliad hwn ar gael mwyach. Ni ellir llwytho ei sesiynau.",
       "accessDeniedDescription": "Gofynnwch i berchennog neu weinyddwr sefydliad roi mynediad i chi."
     },
@@ -3924,7 +3909,7 @@
       "description": "Mae sefydliad yn rhannu credydau, asiantau a gosodiadau gyda'ch tîm.",
       "nameLabel": "Enw'r sefydliad",
       "nameRequired": "Rhowch enw ar gyfer y sefydliad.",
-      "createdNotListed": "Crëwyd y sefydliad. Bydd yn ymddangos yn y codwr cyn bo hir.",
+      "createdNotListed": "Crëwyd y sefydliad. Bydd yn ymddangos yn y dewisydd cyn bo hir.",
       "trialNote": "Mae eich treial Enterprise 14 diwrnod yn dechrau pan fyddwch yn ei greu. Caiff cynlluniau eu prynu ar y we."
     },
     "creditActivity": {
@@ -3960,7 +3945,8 @@
       "alreadyMember": "Mae'r person hwn eisoes yn aelod o'r sefydliad hwn.",
       "seatsFull": "Mae'r holl seddi'n cael eu defnyddio ({{used}}/{{total}}). Gofynnwch i berchennog sefydliad ychwanegu seddi cyn gwahodd rhagor o aelodau.",
       "seatsFullCanInviteBilling": "Mae'r holl seddi'n cael eu defnyddio ({{used}}/{{total}}). Gallwch barhau i wahodd rheolwyr bilio, nad ydynt yn defnyddio sedd.",
-      "noSeatsAvailable": "Mae'r holl seddi'n cael eu defnyddio. Gofynnwch i berchennog sefydliad ychwanegu seddi cyn gwahodd rhagor o aelodau."
+      "noSeatsAvailable": "Mae'r holl seddi'n cael eu defnyddio. Gofynnwch i berchennog sefydliad ychwanegu seddi cyn gwahodd rhagor o aelodau.",
+      "oneTimeLinkNote": "Rhannwch neu copïwch y ddolen wahoddiad hon cyn cau."
     },
     "invoices": {
       "downloadA11y": "Lawrlwytho anfoneb {{number}}, {{amount}}, {{date}}, {{status}}",
@@ -4036,7 +4022,8 @@
       "ownerAuthority": "Dim ond perchennog sefydliad sy'n gallu rheoli perchnogion.",
       "ownRoleChange": "Ni allwch newid eich rôl eich hun.",
       "inviteExpired": "Mae'r gwahoddiad hwn wedi dod i ben.",
-      "inviteAccepted": "Mae'r gwahoddiad hwn eisoes wedi'i dderbyn."
+      "inviteAccepted": "Mae'r gwahoddiad hwn eisoes wedi'i dderbyn.",
+      "childTeamsSummary": "Timau plant: {{teams}}"
     },
     "settingsOnWeb": {
       "title": "Gosodiadau'r sefydliad ar y we",
@@ -4159,10 +4146,19 @@
       "paidSeat_two": "{{displayCount}} sedd daledig",
       "paidSeat_few": "{{displayCount}} sedd daledig",
       "paidSeat_many": "{{displayCount}} sedd daledig"
+    },
+    "memberChildOrgs": {
+      "description": "Neilltuo'r aelod rhiant hwn i dimau plant.",
+      "emptyDescription": "Nid oes gan y sefydliad hwn unrhyw dimau plant eto.",
+      "emptyTitle": "Dim timau plant",
+      "permissionDenied": "Dim ond perchennog, gweinyddwr neu reolwr bilio sefydliad all reoli timau plant.",
+      "roleInChildTeam": "{{role}} mewn tîm plant",
+      "title": "Timau plant"
     }
   },
   "authErrors": {
     "differentOauth": "Mae cyfrif eisoes yn defnyddio'r cyfeiriad e-bost hwn gyda dull mewngofnodi gwahanol. Rhowch gynnig ar ddull arall neu dewiswch '$t(login.moreSignInOptions)'.",
+    "emailUnverified": "I orffen trosglwyddo eich cyfrif, mewngofnodwch drwy e-bost neu yn eich porwr i gadarnhau cyfeiriad e-bost eich cyfrif.",
     "ssoError": "Mae'ch sefydliad yn mynnu SSO. Defnyddiwch '$t(login.moreSignInOptions)'.",
     "blocked": "Mae'r cyfrif hwn wedi'i flocio. Cysylltwch â'r tîm cymorth.",
     "signupRateLimited": "Rydych wedi rhoi cynnig gormod o weithiau. Rhowch gynnig eto yn nes ymlaen.",
@@ -4180,13 +4176,12 @@
     "admissionRequired": "Ni ellir gwirio'ch dyfais. Defnyddiwch '$t(login.moreSignInOptions)' i fewngofnodi ar ddyfais arall neu drwy'r we.",
     "default": "Aeth rhywbeth o'i le. Rho gynnig arall arni.",
     "retryableAdmission": "Methwyd gwirio'r ddyfais hon. Rhowch gynnig arall arni.",
-    "startSignInFailed": "Ni lwyddwyd i ddechrau mewngofnodi. Rhowch gynnig eto.",
     "couldNotOpenBrowser": "Ni lwyddwyd i agor y porwr. Rhowch gynnig eto.",
     "signInTimedOut": "Daeth yr amser ar gyfer mewngofnodi i ben. Rhowch gynnig eto.",
-    "networkError": "Gwall rhwydwaith. Rhowch gynnig eto.",
-    "accessDeniedByUser": "Gwrthododd y defnyddiwr fynediad.",
-    "codeExpired": "Mae'r cod wedi dod i ben.",
-    "tooManySignInAttempts": "Rydych wedi ceisio mewngofnodi gormod o weithiau. Arhoswch a rhowch gynnig eto."
+    "tooManySignInAttempts": "Rydych wedi ceisio mewngofnodi gormod o weithiau. Arhoswch a rhowch gynnig eto.",
+    "emailLinkSent": "Rydym wedi anfon dolen fewngofnodi i'ch e-bost. Agorwch hi i fewngofnodi, neu defnyddiwch '$t(login.moreSignInOptions)'.",
+    "emailCodesStopped": "Nid yw codau mewngofnodi ar gael dros dro ar gyfer yr e-bost hwn. Defnyddiwch y ddolen fewngofnodi yn eich mewnflwch neu '$t(login.moreSignInOptions)'.",
+    "grantLimit": "Gormod o fewngofnodiadau gweithredol. Allgofnodwch o ddyfais yn app.kilo.ai/account/sessions a rhowch gynnig eto mewn tua 20 munud."
   },
   "models": {
     "auto": {
@@ -4320,7 +4315,7 @@
     },
     "planProgress": "{{done}} o {{total}}",
     "filesChanged": "ffeiliau wedi newid",
-    "finishedIn": "Gorffen mewn {{duration}}",
+    "finishedIn": "Wedi gorffen mewn {{duration}}",
     "noActivityFor": "Dim gweithgaredd am",
     "prOpened": "Cais tynnu wedi agor",
     "permissionWants": "Eisiau rhedeg",
@@ -4558,7 +4553,7 @@
       "urlHelp": "Gludwch ddolen HTTPS i ffeil .gguf, fel dolen resolve Hugging Face. Dim ond o ffynonellau rydych yn ymddiried ynddynt y dylech lawrlwytho modelau.",
       "downloadUrl": "Lawrlwytho o ddolen",
       "advanced": "Uwch",
-      "localPurpose": "Yn rhedeg ar y ddyfais hon gyda llama.cpp. Mae anogau ac atebion yn aros ar y ddyfais.",
+      "localPurpose": "Yn rhedeg ar y ddyfais hon gyda llama.cpp. Mae anogiadau ac atebion yn aros ar y ddyfais.",
       "deleteTitle": "Dileu'r model hwn?",
       "deleteMessage": "Dileu {{name}} o'r ddyfais hon? Mae sgyrsiau sy'n ei ddefnyddio angen model arall cyn y gallant barhau.",
       "errors": {
@@ -4596,9 +4591,9 @@
       "recommendationsHelp": "Rhestr fer y mae'r ap hwn yn ei phinio: un ffeil fesul model, gan gyhoeddwr sy'n nodi trwydded. Nid oes dim arall yn cael ei raddio.",
       "compatibilityHelp": "Mae addasrwydd yn cymharu ffeil y model â chof y ddyfais hon a'r storfa rydd. Amcangyfrif yw'r ffigur cof, nid mesuriad.",
       "text": "Testun",
-      "listTextPurpose": "Anogau testun yn unig.",
+      "listTextPurpose": "Anogiadau testun yn unig.",
       "listImagePurpose": "Yn darllen delweddau yn ogystal â thestun.",
-      "smallestDownload": "Llwythiad lleiaf: {{size}} · tua {{memory}} o gof",
+      "smallestDownload": "Lawrlwythiad lleiaf: {{size}} · tua {{memory}} o gof",
       "fullFileName": "Ffeil: {{name}}",
       "memoryEstimateNote": "Amcangyfrifon yw ffigurau cof, nid mesuriadau.",
       "parameters": "Paramedrau: {{value}}",
@@ -4618,7 +4613,7 @@
       "loadingModel": "Wrthi'n llwytho manylion y model",
       "couldNotLoadModel": "Methu llwytho'r model hwn",
       "noFiles": "Dim ffeiliau y gall yr ap hwn eu rhedeg",
-      "noFilesDescription": "Mae'r ap hwn yn rhedeg modelau sy'n un ffeil GGUF.",
+      "noFilesDescription": "Mae'r ap hwn yn rhedeg modelau sy'n un ffeil GGUF gyflawn, ac nid oes yr un yn yr ystorfa hon.",
       "tooLargeTitle": "Efallai na fydd y model hwn yn rhedeg",
       "tooLargeMessage": "Mae'n debyg bod angen mwy o gof ar {{name}} nag sydd gan y ddyfais hon. Gall yr ap gau tra bo'r model yn ateb. Lawrlwytho beth bynnag?",
       "downloadAnyway": "Lawrlwytho beth bynnag"
@@ -4764,7 +4759,7 @@
       "agents_other": "{{count}} asiantau"
     },
     "nameLabel": "Enw proffil",
-    "namePlaceholder": "e.e. Difa chwilod cefn",
+    "namePlaceholder": "e.e. Dadfygio ôl-ben",
     "descriptionLabel": "Disgrifiad proffil",
     "descriptionPlaceholder": "Disgrifiad dewisol",
     "ownerLabel": "Perchennog proffil",
@@ -4850,8 +4845,8 @@
     "instructionsEmptyDescriptionReadOnly": "Mae ffeiliau rheolau a ychwanegir yma yn cael eu cymhwyso i bob sesiwn sy'n defnyddio'r proffil hwn.",
     "instructionNameRequired": "Rhowch enw ffeil",
     "instructionNameTooLong": "Rhaid i enw'r ffeil fod yn {{max}} nod neu lai",
-    "instructionNameInvalid": "Dechreuwch gyda llythyren neu rif a defnyddiwch lythrennau bach, rhifau a llinellau tosturiol yn unig",
-    "instructionNameReserved": "Mae'r enw ffeil hwnnw wedi'i gadw. Dewiswch un arall.",
+    "instructionNameInvalid": "Dechreuwch gyda llythyren neu rif a defnyddiwch lythrennau bach, rhifau a llinellau toriad yn unig",
+    "instructionNameReserved": "Mae'r enw ffeil hwnnw wedi'i neilltuo. Dewiswch un arall.",
     "instructionContentRequired": "Rhowch y rheolau markdown",
     "instructionNamePreview": "Yn cael ei gadw fel {{name}}",
     "instructionEditTitle": "Golygu cyfarwyddyd",
@@ -4919,7 +4914,7 @@
       "description": "Disgrifiad asiant",
       "model": "Diystyru'r model",
       "modelPlaceholder": "Defnyddio rhagosodiad sesiwn",
-      "prompt": "System brydlon",
+      "prompt": "Anogiad system",
       "steps": "Camau uchaf",
       "stepsPlaceholder": "e.e. 50",
       "temperature": "Tymheredd",
@@ -4933,7 +4928,7 @@
       "wholeToolRule": "Mae'r asiant hwn yn cymhwyso un rheol i bob offeryn ar unwaith: {{rule}}. Mae'r switshis hyn yn ddarllen yn unig.",
       "toolRule": "Rheol wedi'i storio: {{rule}}",
       "visibility": "Gwelededd",
-      "visibilityPrimary": "Cynradd — a ddangosir yn y codwr",
+      "visibilityPrimary": "Cynradd — a ddangosir yn y dewisydd",
       "visibilitySubagent": "Subagent — dim ond ei alw gan eraill",
       "visibilityAll": "Pawb — y ddau",
       "modePrimary": "Cynradd yn unig",
@@ -4976,7 +4971,7 @@
       "nameRequired": "Rhowch enw gorchymyn",
       "nameInvalid": "Rhaid i'r enw ddechrau gyda llythyren fach a defnyddio llythrennau bach, digidau a llinellau llinellau yn unig",
       "templateRequired": "Rhowch dempled gorchymyn",
-      "nameConflict": "Mae'r enw hwnnw wedi'i gadw gan orchymyn adeiledig",
+      "nameConflict": "Mae'r enw hwnnw wedi'i neilltuo gan orchymyn adeiledig",
       "duplicateName": "Mae gorchymyn gyda'r enw hwn eisoes yn bodoli yn y proffil hwn"
     },
     "repoBindings": {
@@ -5363,7 +5358,74 @@
     "historyPartialNotice": "Dydy'r defnydd cyn {{date}} ddim ar gael eto, felly gall y cyfansymiau hyn fod yn anghyflawn.",
     "historyNotBuiltNotice": "Dydy hanes defnydd ddim ar gael eto.",
     "viewDetails": "Gweld manylion defnydd",
-    "orgSelfEntryTitle": "Eich defnydd"
+    "orgSelfEntryTitle": "Eich defnydd",
+    "viewPicker": "Golwg ar y defnydd",
+    "compute": {
+      "title": "Costau cyfrifo",
+      "groupPicker": "Grwpio costau cyfrifo",
+      "byDay": "Yn ôl diwrnod",
+      "bySession": "Yn ôl sesiwn",
+      "payerPersonal": "Cyfrif personol",
+      "payerNotice": "Talwyd gan: {{payer}}. Rhestrir costau modelau ar wahân. Mae dyddiadau'n defnyddio UTC.",
+      "emptyTitle": "Dim costau cyfrifo yn y cyfnod hwn.",
+      "truncated": "Mae rhagor o gostau ar gael. Dewiswch ystod dyddiadau byrrach i'w gweld.",
+      "sharedSession": "Cyfrifo a rennir neu heb ei neilltuo",
+      "unassignedMember": "Heb ei neilltuo",
+      "page": "Tudalen {{page}} · Hyd at 100 o resi",
+      "previous": "Blaenorol",
+      "next": "Nesaf",
+      "selectOneOrg": "Dewiswch un sefydliad i archwilio ei gostau cyfrifo."
+    },
+    "filters": {
+      "title": "Hidlo defnydd",
+      "open": "Ychwanegu hidlydd",
+      "dimensionPicker": "Dimensiwn hidlo",
+      "directionPicker": "Cyfeiriad hidlo",
+      "exclude": "Eithrio",
+      "searchPlaceholder": "Chwilio gwerthoedd",
+      "emptyTitle": "Dim gwerthoedd sy'n cyd-fynd",
+      "emptyDescription": "Rhowch gynnig ar chwiliad neu ddimensiwn gwahanol.",
+      "activeFilters": "Hidlau gweithredol",
+      "removeFilter": "Tynnu hidlydd {{filter}}",
+      "chipInclude": "Cynnwys {{dimension}}: {{value}}",
+      "chipExclude": "Eithrio {{dimension}}: {{value}}",
+      "dimensions": {
+        "feature": "Nodwedd"
+      }
+    },
+    "breakdown": {
+      "title": "Dadansoddiad manwl",
+      "entrySubtitle": "Tabl defnydd y gellir ei ddidoli gydag allforio CSV",
+      "groupBy": "Grwpio yn ôl",
+      "groupByNone": "Dim grwpio",
+      "tableTitle": "Rhesi defnydd",
+      "exportSuccess": "Allforiwyd CSV",
+      "exportFailed": "Methu allforio CSV. Rhowch gynnig arall arni.",
+      "exportUnavailable": "Nid yw rhannu ar gael ar y ddyfais hon.",
+      "exportA11y": "Allforio tabl defnydd fel CSV",
+      "sortBy": "Trefnu yn ôl {{column}}",
+      "sortAscending": "Trefnu yn ôl {{column}}, yn esgyn",
+      "sortDescending": "Trefnu yn ôl {{column}}, yn disgyn",
+      "columnDate": "Dyddiad",
+      "columnHour": "Awr",
+      "columnWeek": "Wythnos",
+      "columnMonth": "Mis",
+      "csvCost": "Cost (USD)",
+      "rowSummary": "{{requests}} o geisiadau · {{tokens}}",
+      "emptyTitle": "Dim data defnydd"
+    },
+    "scope": {
+      "title": "Cwmpas",
+      "allUsage": "Yr holl ddefnydd",
+      "myUsage": "Fy nefnydd",
+      "allOrganizations": "Yr holl sefydliadau",
+      "myUsageNotice": "Rydych chi'n gweld Fy nefnydd yn {{organization}}.",
+      "thisOrganization": "y sefydliad hwn",
+      "viewOrgWide": "Gweld defnydd ar draws y sefydliad"
+    },
+    "topProjects": "Prif brosiectau",
+    "topUsers": "Prif ddefnyddwyr",
+    "unattributed": "Heb ei briodoli"
   },
   "integrations": {
     "title": "Integreiddiadau",
@@ -5401,7 +5463,9 @@
       "largeSandbox": "Blwch tywod mawr",
       "earlierActivity": "Gweithgarwch cynharach",
       "now": "nawr",
-      "loadFailed": "Nid oedd modd llwytho'r taliadau cyfrifiadura."
+      "loadFailed": "Nid oedd modd llwytho'r taliadau cyfrifiadura.",
+      "noCharge": "Dim tâl",
+      "additionalUncharged": "Rhedodd cyfrifiadura ychwanegol heb dâl."
     },
     "preview": {
       "title": "Agor rhagolwg",
@@ -5547,138 +5611,41 @@
     "statusFailed": "Methu cadw.",
     "inputTitle": "Mesurau diogelu mewnbwn",
     "inputDescription": "Mae'n sganio pob mewnbwn gydag Enkrypt AI, gan gynnwys canlyniadau offer. Pan nad yw Enkrypt ar gael, anfonir ceisiadau heb eu sganio yn hytrach na'u gwrthod.",
-    "outputTitle": "Mesurau diogelu allbwn",
-    "outputDescription": "Mae'n sganio ymatebion gydag Enkrypt AI cyn i aelodau eu derbyn. Wedi diffodd oni bai eich bod yn ei droi ymlaen.",
-    "outputUnavailable": "Nid yw Kilo wedi galluogi sganio allbwn ar gyfer y sefydliad hwn, felly nid yw ymatebion yn cael eu gwirio ac nid oes dim i'w osod yma. Cysylltwch â {{supportEmail}} i ofyn am hyn.",
     "detectorsHint": "Mae Blocio yn gwrthod cais sydd wedi'i nodi. Mae Cofnodi yn unig yn ei gofnodi heb oedi'r cais.",
-    "detectorsHintOutput": "Mae Blocio yn gwneud i ymateb sydd wedi'i nodi fethu. Mae Cofnodi yn unig yn ei gofnodi heb oedi'r ymateb.",
+    "blockingDelayNotice": "Mae gan Enkrypt derfynau cyflymder a chapasiti, felly gall sganiau sy'n blocio oedi ceisiadau mawr neu geisiadau a anfonir ar adegau prysur.",
     "choiceLog": "Cofnodi yn unig",
     "applyTo": "Cymhwyso i",
     "applyToAllMembers": "Pob aelod",
-    "applyKiloDefault": "Cymhwyso Rhagosodiad Kilo",
-    "applyKiloDefaultEnglishNote": "Mae testun polisi rhagosodedig Kilo yn Saesneg, oherwydd bod Kilo Gateway yn ei gymhwyso'n union fel y'i hysgrifennwyd.",
-    "applyKiloDefaultReplaceMessage": "Mae polisi rhagosodedig Kilo wedi'i ysgrifennu yn Saesneg ac yn disodli'r hyn a osodwyd gennych yn Torri polisi. Ni ellir adfer y testun a gofnodwyd gennych yn y maes testun polisi.",
     "invalidSavedTitle": "Methu darllen y gosodiadau synwyryddion mewnbwn sydd wedi'u cadw",
-    "invalidSavedBody": "Mae ceisiadau'n cael eu blocio nes bod y synwyryddion mewnbwn yn cael eu cadw eto. Mae'r synwyryddion isod yn dechrau o Ragosodiad Kilo.",
-    "invalidSavedOutputTitle": "Methu darllen y gosodiadau synwyryddion allbwn sydd wedi'u cadw",
-    "invalidSavedOutputBody": "Mae ymatebion yn cael eu dal yn ôl nes bod y synwyryddion allbwn yn cael eu cadw eto. Dewiswch synwyryddion allbwn isod.",
-    "blockingOutputNote": "Mae synhwyrydd allbwn sy'n blocio yn dal ymateb nes bod Enkrypt wedi gwirio'r cyfan. Defnyddiwch Cofnodi yn unig i osgoi'r oedi.",
+    "invalidSavedBody": "Mae ceisiadau'n cael eu blocio nes bod y synwyryddion mewnbwn yn cael eu cadw eto.",
     "inputDetectorRequired": "Trowch o leiaf un synhwyrydd mewnbwn ymlaen.",
-    "outputDetectorRequired": "Trowch o leiaf un synhwyrydd allbwn ymlaen.",
-    "rulesTooMany": "Ychwanegwch hyd at {{max}} o reolau.",
-    "ruleIdRequired": "Rhowch ID rheol.",
-    "ruleIdInvalid": "Dim ond llythrennau, rhifau, dotiau, cysylltnodau a thanlinellau y gall ID rheol eu cynnwys.",
-    "ruleTextRequired": "Disgrifiwch beth mae'r rheol yn ei wahardd neu'n ei fynnu.",
-    "keywordTooLong": "Gall pob allweddair fod hyd at {{max}} nod.",
-    "topicTooLong": "Gall pob pwnc fod hyd at {{max}} nod.",
-    "keywordsTooMany": "Ychwanegwch hyd at {{max}} o allweddeiriau.",
-    "topicsTooMany": "Ychwanegwch hyd at {{max}} o bynciau.",
     "piiEntityRequired": "Dewiswch o leiaf un math o ddata i'w ganfod.",
-    "keywordRequired": "Ychwanegwch o leiaf un allweddair.",
-    "topicRequired": "Ychwanegwch o leiaf un pwnc.",
-    "policyTextRequired": "Nodwch y testun polisi.",
-    "ruleRequired": "Ychwanegwch o leiaf un rheol.",
-    "ruleIdDuplicate": "Rhaid i bob rheol gael ei ID rheol ei hun.",
     "piiEntities": "Data i'w ganfod",
-    "keywordsLabel": "Allweddeiriau",
-    "keywordsHint": "Un allweddair i bob llinell.",
-    "topicsHint": "Un pwnc i bob llinell.",
-    "policyFormat": "Fformat y polisi",
-    "policyFormatRules": "Rheolau strwythuredig",
-    "policyFormatRulesDescription": "Un rheol i bob gofyniad, gyda chategori a difrifoldeb. Argymhellir.",
-    "policyFormatText": "Testun polisi",
-    "policyFormatTextDescription": "Gludwch bolisi sy'n bodoli eisoes fel testun plaen.",
-    "rulesEmpty": "Dim rheolau eto. Mae pob rheol yn disgrifio un peth na ddylai mewnbynnau ei gynnwys na gofyn amdano.",
-    "addRule": "Ychwanegu rheol",
-    "ruleNumber": "Rheol {{number}}",
-    "ruleRemove": "Tynnu rheol {{number}}",
-    "ruleIdLabel": "ID y rheol",
-    "ruleNameLabel": "Enw (dewisol)",
-    "ruleTextLabel": "Rheol",
-    "ruleRiskCategory": "Categori risg",
-    "ruleApplicability": "Cwmpas",
-    "ruleFrameworks": "Fframweithiau",
     "detector": {
       "promptInjection": {
-        "label": "Chwistrellu anogwyr",
+        "label": "Chwistrellu anogiadau",
         "description": "Mae'n canfod ymdrechion i ddiystyru cyfarwyddiadau neu i jailbreakio'r model."
-      },
-      "policyViolation": {
-        "label": "Torri polisi",
-        "description": "Mae'n nodi mewnbynnau sy'n torri polisi eich sefydliad, wedi'i ysgrifennu fel testun neu reolau.",
-        "descriptionOutput": "Mae'n nodi ymatebion sy'n torri polisi eich sefydliad, wedi'i ysgrifennu fel testun neu reolau."
       },
       "pii": {
         "label": "PII a chyfrinachau",
-        "description": "Mae'n canfod data personol, manylion mewngofnodi, cyfeiriadau IP ac URLau."
-      },
-      "keywords": {
-        "label": "Allweddeiriau gwaharddedig",
-        "descriptionOutput": "Mae'n canfod ymatebion sy'n cynnwys unrhyw allweddair rydych chi'n ei restru."
-      },
-      "topics": {
-        "label": "Pynciau",
-        "descriptionOutput": "Mae'n nodi ymatebion am unrhyw bwnc rydych chi'n ei restru."
-      },
-      "toxicity": {
-        "label": "Gwenwyndra",
-        "description": "Mae'n canfod iaith wenwynig, sarhaus, fygythiol neu atgas."
-      },
-      "nsfw": {
-        "label": "NSFW",
-        "description": "Mae'n canfod cynnwys rhywiol neu gynnwys arall sy'n anaddas i'r gweithle."
-      },
-      "bias": {
-        "label": "Rhagfarn",
-        "description": "Mae'n canfod iaith ragfarnllyd neu wahaniaethol."
+        "description": "{{personalExamples}} {{secretExamples}}"
       }
     },
     "pii": {
+      "apiKeys": "Allweddi API",
+      "contactInformation": "Manylion cyswllt",
       "personalData": {
         "label": "Data personol",
         "description": "Enwau, cyfeiriadau e-bost, rhifau ffôn."
       },
       "secrets": {
         "label": "Cyfrinachau",
-        "description": "Allweddi API, tocynnau, cyfrineiriau."
-      },
-      "ipAddress": {
-        "label": "Cyfeiriadau IP",
-        "description": "Cyfeiriadau IPv4 ac IPv6."
-      },
-      "url": {
-        "label": "URLau",
-        "description": "Cyfeiriadau gwe."
+        "description": "Allweddi API, tocynnau."
       }
-    },
-    "riskCategory": {
-      "securityFraud": "Diogeledd a thwyll",
-      "safetyHarm": "Diogelwch a niwed",
-      "privacyDataProtection": "Preifatrwydd a diogelu data",
-      "brandReputationTrust": "Brand ac enw da",
-      "biasFairnessEthical": "Rhagfarn a thegwch",
-      "legalIpLiability": "Atebolrwydd cyfreithiol ac eiddo deallusol",
-      "productMisuse": "Camddefnyddio cynnyrch",
-      "performanceQuality": "Perfformiad ac ansawdd"
-    },
-    "applicability": {
-      "user": "Mewnbwn defnyddiwr",
-      "userAssistant": "Mewnbwn defnyddiwr ac ymatebion"
-    },
-    "framework": {
-      "hipaa": "HIPAA",
-      "finra": "FINRA",
-      "gdpr": "GDPR",
-      "ccpa": "CCPA",
-      "owasp": "OWASP LLM Top 10 (2025)",
-      "nist": "NIST AI RMF",
-      "euAiAct": "Deddf AI yr UE",
-      "iso": "ISO/IEC 42001"
     }
   },
   "organizationModelAccess": {
     "enterpriseOnlyTitle": "Nodwedd menter",
-    "enterpriseOnly": "Mae darparwyr a modelau ar gael ar y cynllun Enterprise.",
     "readOnly": "Dim ond perchnogion a gweinyddwyr y sefydliad sy'n gallu newid y gosodiadau hyn.",
     "loadError": "Methu llwytho darparwyr a modelau",
     "tabModels": "Modelau",
@@ -5701,7 +5668,7 @@
     "gatewaysUnavailable": "Nid yw gosodiadau pyrth ar gael ar gyfer y sefydliad hwn.",
     "openrouter": "OpenRouter",
     "openrouterNote": "Nid yw ceisiadau OpenRouter wedi'u pinio i ranbarth.",
-    "inferenceRegion": "Rhanbarth casgliadu",
+    "inferenceRegion": "Rhanbarth casgliad",
     "inferenceRegionDescription": "Mae'n pinio ceisiadau Vercel AI Gateway i'r rhanbarth hwn. Bydd model nad yw ar gael yno yn methu.",
     "disableOpenrouterNote": "Mae analluogi OpenRouter hefyd yn blocio allweddi BYOK sy'n anfon ceisiadau drwyddo.",
     "emptyModelList": "Gadewch o leiaf un model ymlaen. Os gwrthodwch bob model, ni fydd gan aelodau ddim i'w ddefnyddio.",
@@ -5712,7 +5679,15 @@
       "eu": "Undeb Ewropeaidd",
       "au": "Awstralia",
       "jp": "Japan"
-    }
+    },
+    "autoRouting": "Llwybro awtomatig",
+    "autoRoutingDescription": "Dewiswch sut mae Kilo yn dewis modelau ar gyfer Efficient a Frontier, a rheoli llwywyr personol ar gyfer y sefydliad hwn.",
+    "autoRoutingReadOnly": "Dim ond perchnogion, gweinyddwyr, a rheolwyr bilio'r sefydliad sy'n gallu newid gosodiadau llwybro awtomatig. Gallwch eu gweld yma.",
+    "autoRoutingModeTitle": "Modd llwybro'r platfform",
+    "autoRoutingModeDescription": "Dewiswch Y cywirdeb gorau fesul doler, Y cywirdeb gorau, neu Y rhataf, neu etifeddwch fodd pob aelod.",
+    "customRoutersTitle": "Llwywyr personol",
+    "customRoutersDescription": "Llwybrwch geisiadau ar draws cronfa o fodelau rydych yn eu dewis, gyda statws y cofnod a chynnydd meincnod.",
+    "openAutoRouting": "Agor Llwybro awtomatig"
   },
   "settingsSearch": {
     "placeholder": "Chwilio am ddewisiadau",
@@ -5727,5 +5702,397 @@
       "notifications": "rhybuddion|hysbysiadau gwthio",
       "privacy": "dadansoddeg|olrhain"
     }
+  },
+  "codingPlans": {
+    "title": "Cynlluniau Codio",
+    "profileSubtitle": "Gweld eich tanysgrifiadau i Gynlluniau Codio",
+    "intro": "Cynlluniau darparwyr a delir â Chredydau Kilo.",
+    "emptyTitle": "Dim Cynlluniau Codio",
+    "emptyDescription": "Bydd Cynlluniau Codio rydych yn tanysgrifio iddynt yn ymddangos yma.",
+    "sectionLive": "Cynlluniau gweithredol",
+    "sectionEnded": "Cynlluniau sydd wedi dod i ben",
+    "statusCanceled": "Wedi'i ganslo",
+    "priceMonthly": "{{amount}} y mis",
+    "priceForDays": "{{amount}} bob {{days}} diwrnod",
+    "billingDateEndedAt": "Daeth i ben ar",
+    "billingDateGraceExpires": "Daw'r cyfnod gras i ben",
+    "billingDateAccessEnds": "Daw mynediad i ben",
+    "billingDateRenewsAt": "Adnewyddir ar",
+    "attentionPastDue": "Mae angen adfer y taliad cyn {{date}}.",
+    "attentionPendingCancellation": "Bydd mynediad yn parhau'n weithredol hyd at {{date}}.",
+    "staleRefresh": "Ni ellid adnewyddu eich Cynlluniau Codio."
+  },
+  "ssh": {
+    "title": "SSH",
+    "subtitle": "Cysylltwch â'ch gweinyddion eich hun.",
+    "storage": {
+      "lockedTitle": "Datgloi i ddefnyddio SSH",
+      "lockedMessage": "Datgloiwch eich dyfais, yna ceisiwch eto.",
+      "unavailableTitle": "Storfa ddim ar gael",
+      "unavailableMessage": "Nid oedd modd agor storfa'r ap ar y ddyfais. Ailgychwynnwch Kilo, yna ceisiwch eto."
+    },
+    "field": {
+      "value": "{{label}}: {{value}}"
+    },
+    "hosts": {
+      "menuTitle": "Opsiynau SSH",
+      "emptyTitle": "Dim gwesteiwyr eto",
+      "emptyDescription": "Mae gwesteiwyr a gadwyd yn agor terfynell ar eich gweinydd.",
+      "addHost": "Ychwanegu gwesteiwr",
+      "importConfig": "Mewnforio o gyfluniad SSH",
+      "rowActions": "{{label}}, {{target}}. Yn agor terfynell; pwyswch a dal i olygu a dileu.",
+      "viaJump": "drwy {{label}}",
+      "deleteMessage": "Mae ei osodiad a'r porthladdoedd a anfonir ymlaen yn cael eu tynnu gyda hi. Ni ellir dadwneud hyn.",
+      "deleteFailed": "Nid oedd modd dileu'r gwesteiwr."
+    },
+    "editor": {
+      "newTitle": "Gwesteiwr newydd",
+      "editTitle": "Golygu gwesteiwr",
+      "label": "Enw",
+      "labelPlaceholder": "Gweinydd cartref",
+      "hostname": "Enw gwesteiwr",
+      "hostnamePlaceholder": "server.example.com",
+      "port": "Porth",
+      "username": "Enw defnyddiwr",
+      "password": "Cyfrinair",
+      "key": "Allwedd SSH",
+      "interactive": "Rhyngweithiol",
+      "passwordPlaceholder": "Teipir wrth gysylltu, oni bai ei fod wedi'i gadw",
+      "savePassword": "Cadw cyfrinair",
+      "savePasswordHint": "Cedwir yn y storfa wedi'i hamgryptio ar y ddyfais hon.",
+      "chooseKey": "Dewis allwedd",
+      "privateKey": "Allwedd breifat",
+      "noKeys": "Dim allweddi eto",
+      "jumpHost": "Gwesteiwr naid",
+      "directConnection": "Cysylltiad uniongyrchol",
+      "tmuxAttach": "Atodi tmux",
+      "tmuxSession": "Enw sesiwn tmux",
+      "saved": "Gwesteiwr wedi'i gadw.",
+      "saveFailed": "Nid oedd modd cadw'r gwesteiwr.",
+      "fieldRequired": "Mae'r maes hwn yn ofynnol"
+    },
+    "errors": {
+      "outputLimit": "Cynhyrchodd y gorchymyn fwy o allbwn nag y gall yr ap ei ddal. Ailgyfeiriwch yr allbwn i ffeil neu gyfyngwch ar y gorchymyn",
+      "bindTaken": "Mae'r cyfeiriad hwnnw eisoes yn cael ei anfon ymlaen gan anfoniad arall ar y gwesteiwr hwn.",
+      "invalidPort": "Defnyddiwch borth rhwng 1 a 65535",
+      "invalidCharacters": "Mae'r maes hwn yn cynnwys nodau na ellir eu defnyddio.",
+      "jumpCycle": "Mae'r gwesteiwr hwnnw eisoes yn neidio drwy'r un hwn."
+    },
+    "import": {
+      "title": "Mewnforio cyfluniad SSH",
+      "description": "Gludwch eich cyfluniad SSH, neu dewiswch y ffeil.",
+      "sourceLabel": "Cyfluniad SSH",
+      "chooseFile": "Dewis ffeil",
+      "preview": "Rhagolwg",
+      "apply": "Mewnforio gwesteiwyr",
+      "imported": "Gwesteiwyr wedi'u mewnforio.",
+      "importFailed": "Ni fewnforiwyd dim.",
+      "nothingDescription": "Nid yw'r cyfluniad hwn yn disgrifio unrhyw westeiwr y gall yr ap hwn ei fewnforio.",
+      "notImported": "Heb ei fewnforio",
+      "needsKey": "Angen allwedd",
+      "warnNeedsKey": "Ni ellir mewnforio ei ffeil allwedd. Dewiswch allwedd yn y golygydd.",
+      "warnJumpMissing": "Nid yw {{target}} yn y mewnforiad, felly mae'r gwesteiwr hwn yn cysylltu'n uniongyrchol.",
+      "warnJumpMultiHop": "Dim ond y gwesteiwr naid cyntaf sy'n cael ei fewnforio.",
+      "warnJumpCycle": "Mae {{target}} yn neidio'n ôl drwy'r gwesteiwr hwn, felly gollyngwyd ei naid.",
+      "warnForward": "Nid oedd modd darllen llinell anfon ymlaen yn y gwesteiwr hwn.",
+      "skippedNoUsername": "Nid oes gan {{alias}} linell User.",
+      "skippedInvalidPort": "Mae gan {{alias}} borth nad yw'n rhif rhwng 1 a 65535.",
+      "unreadableFile": "Nid oedd modd darllen y ffeil honno."
+    },
+    "knownHosts": {
+      "title": "Gwesteiwyr hysbys",
+      "emptyTitle": "Dim gwesteiwyr dibynadwy eto",
+      "emptyDescription": "Ymddiriedir yn allwedd gwesteiwr y tro cyntaf y byddwch yn cysylltu â hi.",
+      "deleteTitle": "Anghofio {{pattern}}?",
+      "deleteMessage": "Bydd y cysylltiad nesaf yn gofyn i chi ymddiried yn ei hallwedd eto.",
+      "deleteFailed": "Nid oedd modd tynnu allwedd y gwesteiwr.",
+      "deleteLabel": "Anghofio {{pattern}}",
+      "firstTrustedOn": "Ymddiriedir ynddi ers {{date}}"
+    },
+    "session": {
+      "keyPrompt": "Datglowch i ddefnyddio'ch allwedd SSH",
+      "connectingStage": "Yn cysylltu â {{target}}…",
+      "reconnectingStage": "Yn ailgysylltu â {{target}}, ymgais {{attempt}}…",
+      "reconnectingTitle": "Yn ailgysylltu, ymgais {{attempt}}",
+      "retryNow": "Ailgeisio nawr",
+      "backToHosts": "Yn ôl i'r gwesteiwyr",
+      "closedTitle": "Sesiwn wedi dod i ben",
+      "closedDescription": "Nid yw'r plisgyn hwn ar agor mwyach. Dechreuwch un newydd o restr y gwesteiwyr.",
+      "disconnect": "Datgysylltu",
+      "switcherTitle": "Sesiynau",
+      "switchTo": "{{label}}, {{state}}",
+      "paste": "Gludo",
+      "hideKeyboard": "Cuddio'r bysellfwrdd",
+      "pasteTitle": "Gludo sawl llinell?",
+      "pasteMultiLine": "Mae'r testun hwn yn rhychwantu sawl llinell ac yn cael ei anfon fel un gorchymyn.",
+      "hostKeyTitle": "Allwedd gwesteiwr anhysbys",
+      "hostKeyBody": "Cysylltiad cyntaf â {{pattern}}. Cymharwch yr ôl bys hwn â'r un y mae eich gweinydd yn ei adrodd cyn ymddiried ynddo.",
+      "hostKeyChangedTitle": "Allwedd gwesteiwr wedi newid",
+      "hostKeyChangedBody": "Mae {{pattern}} wedi cynnig allwedd {{algorithm}} wahanol i'r un y mae'r ddyfais hon yn ymddiried ynddi. Efallai bod y gweinydd wedi cael ei ailadeiladu, neu fod rhywbeth yn rhyng-gipio'r cysylltiad.",
+      "hostKeyTrusted": "Ymddiriedir ynddi",
+      "hostKeyOffered": "Cynigir nawr",
+      "openKnownHosts": "Agor gwesteiwyr hysbys",
+      "passwordBody": "Nid oes gan {{label}} gyfrinair wedi'i gadw ar gyfer y gwesteiwr hwn.",
+      "passphraseTitle": "Cyfrinymadrodd yr allwedd",
+      "passphrase": "Cyfrinymadrodd",
+      "passphraseBody": "Datglowch {{label}} gyda'i gyfrinymadrodd.",
+      "unlock": "Datgloi",
+      "promptsSubmit": "Cyflwyno",
+      "promptLabel": "Ateb {{index}}",
+      "promptTitle": "Mewngofnodi i'r gweinydd",
+      "state": {
+        "connecting": "Yn cysylltu",
+        "hostKey": "Yn gwirio allwedd y gwesteiwr",
+        "reconnecting": "Yn ailgysylltu",
+        "prompt": "Yn aros am eich ateb"
+      },
+      "reason": {
+        "network": "Nid oedd modd cyrraedd y gweinydd.",
+        "timeout": "Ni atebodd y gweinydd mewn pryd.",
+        "channelClosed": "Caeodd y gweinydd y sesiwn.",
+        "disconnected": "Torrodd y cysylltiad.",
+        "authFailed": "Gwrthododd y gweinydd y mewngofnodi.",
+        "authCancelled": "Canslwyd y mewngofnodi.",
+        "hostKeyRejected": "Ni ymddiriedwyd yn allwedd y gwesteiwr.",
+        "unsupportedAlgorithm": "Nid yw'r gweinydd a'r ddyfais hon yn rhannu unrhyw algorithm a gefnogir.",
+        "keyParse": "Nid oedd modd darllen yr allwedd breifat honno.",
+        "wrongPassphrase": "Ni agorodd y cyfrinymadrodd hwnnw'r allwedd.",
+        "protocol": "Methodd y cysylltiad cyn i'r plisgyn agor.",
+        "keyGeneration": "Nid oedd modd cynhyrchu'r allwedd.",
+        "notFound": "Nid oes gan y gweinydd ddim ar y llwybr hwnnw.",
+        "cancelled": "Cafodd y sesiwn ei chanslo.",
+        "forwarding": "Methodd cyfeirio porthladd, felly caewyd y sesiwn.",
+        "localIo": "Nid oedd modd i'r ddyfais hon ddarllen na ysgrifennu'r cysylltiad.",
+        "keyMissing": "Nid yw'r allwedd a ddefnyddir gan y gwesteiwr hwn yn cael ei chadw mwyach.",
+        "hostMissing": "Dilëwyd y gwesteiwr hwn.",
+        "unavailable": "Nid oes gan y fersiwn hon o'r ap unrhyw gefnogaeth SSH.",
+        "closed": "Daeth y plisgyn i ben."
+      },
+      "trustOnce": "Ymddiried unwaith",
+      "trustAndSave": "Ymddiried a chadw",
+      "menuTitle": "Gweithredoedd sesiwn",
+      "notifyWhenIdle": "Hysbysu pan fydd allbwn yn stopio",
+      "notifyWhenIdleHint": "Yn anfon hysbysiad pan fydd y gorchymyn yn gorffen tra bo'r ap yn y cefndir.",
+      "commandFinished": "Gorchymyn wedi gorffen"
+    },
+    "keys": {
+      "generate": "Cynhyrchu allwedd newydd",
+      "name": "Enw allwedd",
+      "import": "Mewnforio allwedd",
+      "generateTitle": "Cynhyrchu allwedd",
+      "generateDescription": "Caiff yr allwedd ei chreu ar y ddyfais hon ac nid yw byth yn ei gadael. Ychwanegwch yr allwedd gyhoeddus at allweddi awdurdodedig y gweinydd.",
+      "importTitle": "Mewnforio allwedd",
+      "importDescription": "Gludwch allwedd breifat OpenSSH neu PEM, neu dewiswch ei ffeil.",
+      "fingerprint": "Ôl bys",
+      "publicKey": "Allwedd gyhoeddus",
+      "share": "Rhannu allwedd",
+      "copied": "Copïwyd yr allwedd gyhoeddus.",
+      "unreadable": "Nid oedd modd darllen yr allwedd honno.",
+      "unsupported": "Nid yw algorithm yr allwedd hon yn cael ei gefnogi.",
+      "createdTitle": "Allwedd wedi'i chreu",
+      "createdDescription": "Ychwanegwch yr allwedd gyhoeddus hon at authorized_keys y gweinydd, yna cysylltwch â'r allwedd hon.",
+      "copyPublicKey": "Copïo allwedd"
+    },
+    "backup": {
+      "exportTitle": "Allforio copi wrth gefn wedi'i amgryptio",
+      "importTitle": "Mewnforio copi wrth gefn wedi'i amgryptio",
+      "exportDescription": "Mae popeth isod yn cael ei amgryptio gyda'ch cyfrinymadrodd. Cadwch ef ar wahân; ni ellir ei adfer.",
+      "importDescription": "Agorwch gopi wrth gefn Kilo SSH i adolygu ei gynnwys cyn mewnforio.",
+      "noFile": "Dim ffeil copi wrth gefn wedi'i dewis",
+      "confirmPassphrase": "Cadarnhau cyfrinymadrodd",
+      "strengthShort": "Defnyddiwch o leiaf 8 nod",
+      "strengthGood": "Hyd da · mae 12 nod neu fwy yn fwy diogel",
+      "strengthLong": "Cyfrinymadrodd hir · cadwch ef yn rhywle diogel",
+      "mismatch": "Nid yw'r cyfrinymadroddion yn cyfateb.",
+      "share": "Amgryptio a rhannu",
+      "unlock": "Datgloi copi wrth gefn",
+      "apply": "Mewnforio copi wrth gefn",
+      "mergeStrategy": "Hepgor dyblygiadau",
+      "mergeDescription": "Cadwch westeiwyr gyda'r un label, enw gwesteiwr, porth a defnyddiwr, allweddi gyda'r un ôl bys, a gwesteiwyr hysbys gyda'r un patrwm ac algorithm allwedd. Mae tameidiau a rhwymiadau anfoniadau cyfatebol yn cael eu cadw hefyd.",
+      "conflicts": "Wedi'u cadw ar y ddyfais hon",
+      "outcomeTitle": "Canlyniad mewnforio",
+      "toSkip": "I'w hepgor",
+      "counts": {
+        "hosts": "Gwesteiwyr SSH",
+        "keys": "Allweddi preifat",
+        "snippets": "Tameidiau gorchmynion"
+      },
+      "wrongPassphrase": "Ni ddatglôdd y gyfrinymadrodd honno'r copi wrth gefn. Ceisiwch eto.",
+      "invalidExport": "Nid yw'r ffeil hon yn copi wrth gefn Kilo SSH. Dewiswch ffeil arall.",
+      "fileError": "Nid oedd modd darllen y ffeil copi wrth gefn.",
+      "storageError": "Nid oedd modd cadw'r copi wrth gefn. Ni fewnforiwyd dim.",
+      "unavailable": "Methodd y gweithrediad copi wrth gefn wedi'i amgryptio. Ceisiwch eto.",
+      "empty": "Dim byd i'w gopïo wrth gefn",
+      "previewTitle": "Cynnwys y copi wrth gefn",
+      "imported": "Copi wrth gefn SSH wedi'i fewnforio.",
+      "nothingNew": "Mae popeth yn y copi wrth gefn hwn eisoes ar y ddyfais hon."
+    },
+    "keyBar": {
+      "title": "Bar allweddi",
+      "subtitle": "Llusgwch allwedd i'w symud, neu ei throi i ffwrdd i'w chuddio.",
+      "editHint": "Pwyswch yn hir i ddewis ac aildrefnu allweddi",
+      "restoreDefault": "Adfer y rhagosodiad",
+      "moveUp": "Symud {{label}} i fyny",
+      "moveDown": "Symud {{label}} i lawr",
+      "show": "Dangos {{label}}",
+      "keepOne": "Mae o leiaf un allwedd yn aros ar y bar.",
+      "loadFailed": "Nid oedd modd llwytho'r bar allweddi."
+    },
+    "sandbox": {
+      "title": "Terfynell",
+      "subtitle": "Sandbox cwmwl",
+      "connectingTitle": "Wrthi'n agor terfynell",
+      "connectingMessage": "Wrthi'n cysylltu â chragen y sandbox.",
+      "reconnectingMessage": "Mae cysylltiad y derfynell wedi torri. Mae'r sandbox yn dal i redeg.",
+      "stoppedTitle": "Mae'r sandbox wedi stopio",
+      "stoppedMessage": "Anfonwch neges yn y sesiwn i'w ddeffro, yna rhowch gynnig eto.",
+      "exitedMessage": "Mae'r gragen wedi dod i ben. Mae terfynell newydd yn cychwyn cragen newydd.",
+      "newTerminal": "Terfynell newydd",
+      "disconnectedTitle": "Mae'r derfynell wedi datgysylltu",
+      "disconnectedMessage": "Mae'r sesiwn wedi cau'r derfynell. Agorwch hi eto o'r sesiwn.",
+      "unavailableTitle": "Terfynell ddim ar gael",
+      "unavailableMessage": "Nid oedd modd i'r sandbox agor terfynell. Ceisiwch eto o'r sesiwn.",
+      "forbiddenMessage": "Nid yw'r sesiwn hon yn caniatáu terfynell ryngweithiol.",
+      "notFoundMessage": "Nid oes gan y sesiwn hon sandbox y gall y cyfrif hwn ei agor."
+    },
+    "sandboxes": {
+      "title": "Sandboxau Kilo",
+      "unnamed": "Sandbox di-deitl",
+      "open": "{{title}}, yn agor terfynell yn ei sandbox"
+    },
+    "snippets": {
+      "title": "Tameidiau",
+      "subtitle": "Gorchmynion un tap i ffwrdd mewn terfynell.",
+      "manage": "Rheoli tameidiau",
+      "emptyTitle": "Dim tameidiau eto",
+      "emptyDescription": "Cadwch orchymyn unwaith, yna ei anfon o unrhyw derfynell.",
+      "add": "Ychwanegu tamaid",
+      "newTitle": "Tamaid newydd",
+      "edit": "Golygu tamaid",
+      "name": "Enw'r tamaid",
+      "namePlaceholder": "Gosod yr ap gwe",
+      "command": "Gorchymyn cragen",
+      "commandPlaceholder": "e.e. docker compose up -d",
+      "host": "Ar gael ar",
+      "everyHost": "Pob gwesteiwr",
+      "appendNewline": "Ei redeg ar unwaith",
+      "appendNewlineHint": "Yn anfon llinell newydd ar ôl y gorchymyn, fel ei fod yn rhedeg yn hytrach nag aros wrth y promt.",
+      "send": "{{label}}, yn anfon y tamaid hwn",
+      "rowActions": "{{label}}, golygu'r tamaid",
+      "moveUp": "Symud i fyny",
+      "moveDown": "Symud i lawr",
+      "deleteMessage": "Mae'r gorchymyn a storiwyd yn cael ei dynnu o bob terfynell a'i gynigiodd."
+    },
+    "files": {
+      "title": "Ffeiliau o bell",
+      "openAction": "Pori ffeiliau",
+      "openFolder": "Agor ffolder",
+      "kindFolder": "Cyfeiriadur",
+      "openFolderHint": "Yn agor y ffolder hon.",
+      "openFileHint": "Yn agor rhagolwg, neu ei weithredoedd.",
+      "currentFolder": "{{name}}, y ffolder gyfredol",
+      "goUp": "Mynd i fyny un ffolder",
+      "emptyTitle": "Mae'r ffolder hon yn wag",
+      "emptyDescription": "Mae ffeiliau a uwchlwythwyd yn cael eu storio yma.",
+      "errorTitle": "Ni lwythodd y ffolder hon",
+      "waitingTitle": "Yn cysylltu i gael ffeiliau",
+      "waitingDescription": "Mae'r ffeiliau'n agor cyn gynted ag y bydd y sesiwn yn cysylltu.",
+      "newFolder": "Ffolder newydd",
+      "upload": "Uwchlwytho",
+      "fromFiles": "Dewis ffeiliau",
+      "fromPhotos": "Dewis lluniau",
+      "invalidFileName": "Enw ffeil annilys.",
+      "pickFailed": "Nid oedd modd agor y dewisydd.",
+      "share": "Rhannu ffeil",
+      "shareFailed": "Nid oedd modd rhannu'r ffeil.",
+      "preview": "Rhagolwg ffeil",
+      "previewLoading": "Yn llwytho rhagolwg…",
+      "renameTitle": "Ailenwi {{name}}",
+      "renameFailed": "Nid oedd modd ailenwi'r cofnod hwnnw.",
+      "create": "Creu",
+      "newNameLabel": "Enw newydd",
+      "nameHasSlash": "Ni all enw gynnwys slaes.",
+      "createFolderFailed": "Nid oedd modd creu'r ffolder.",
+      "deleteTitle": "Dileu {{name}}?",
+      "deleteFolderMessage": "Mae'r ffolder a phopeth sydd ynddi yn cael eu dileu o'r gweinydd.",
+      "deleteFileMessage": "Mae'r ffeil yn cael ei dileu o'r gweinydd.",
+      "deleteFailed": "Nid oedd modd dileu'r cofnod hwnnw.",
+      "transfers": {
+        "title": "Trosglwyddiadau",
+        "clear": "Clirio'r rhai gorffenedig",
+        "cancel": "Canslo {{name}}",
+        "retry": "Ailgeisio {{name}}",
+        "share": "Rhannu {{name}}",
+        "done": "Wedi'i gadw ({{size}})",
+        "active": "{{percent}}% · {{transferred}} o {{total}}",
+        "activeUnknown": "{{size}} wedi'i drosglwyddo"
+      },
+      "errors": {
+        "network": "Torrodd y cysylltiad â'r gweinydd.",
+        "permission": "Ni chaniataodd y gweinydd hyn.",
+        "notFound": "Nid yw'r ffeil honno ar y gweinydd mwyach.",
+        "local": "Nid oedd modd darllen na ysgrifennu'r ffeil ar y ddyfais hon.",
+        "cancelled": "Cafodd y trosglwyddiad ei ganslo.",
+        "other": "Stopiodd y trosglwyddiad cyn iddo orffen."
+      }
+    },
+    "forwards": {
+      "title": "Anfoniadau porth",
+      "add": "Ychwanegu anfoniad",
+      "addTitle": "Anfoniad newydd",
+      "editTitle": "Golygu anfoniad",
+      "editAction": "{{name}}, golygu anfoniad",
+      "direction": "Cyfeiriad",
+      "local": "Anfoniad lleol",
+      "remote": "Anfoniad o bell",
+      "localHint": "Yn gwrando ar y ddyfais hon ac yn cyrraedd rhwydwaith y gweinydd.",
+      "remoteHint": "Yn gwrando ar y gweinydd ac yn cyflwyno i'r ddyfais hon.",
+      "localLine": "Lleol",
+      "remoteLine": "Anghysbell",
+      "bindHost": "Cyfeiriad gwrando",
+      "bindPort": "Porth gwrando",
+      "destinationHost": "Gwesteiwr cyrchfan",
+      "destinationPort": "Porth cyrchfan",
+      "labelPlaceholder": "Ap gwe",
+      "autoStart": "Dechrau pan fydd y sesiwn yn cysylltu",
+      "autoStartShort": "Awtogychwyn",
+      "hostRequired": "Nodwch gyfeiriad.",
+      "deleteTitle": "Tynnu {{name}}?",
+      "deleteMessage": "Mae'r anfoniad yn cael ei dynnu o'r gwesteiwr hwn.",
+      "emptyTitle": "Dim anfoniadau eto",
+      "emptyDescription": "Mae anfoniad yn cyrraedd porth ar y gweinydd o'r ddyfais hon.",
+      "saveHostFirst": "Cadwch y gwesteiwr i ychwanegu anfoniadau.",
+      "loadFailed": "Nid oedd modd llwytho'r anfoniadau.",
+      "listening": "Yn gwrando ar borth {{port}}",
+      "startAction": "Dechrau {{name}}",
+      "stopAction": "Stopio {{name}}",
+      "stopped": "Ddim yn rhedeg",
+      "openHint": "Yn agor yr anfoniad hwn yn y porwr.",
+      "manage": "Rheoli anfoniadau",
+      "errors": {
+        "portUnavailable": "Ni chaniataodd y gweinydd y porth hwnnw.",
+        "other": "Stopiodd yr anfoniad."
+      }
+    },
+    "notification": {
+      "body": "Sesiynau ar agor: {{sessions}}",
+      "disconnectAll": "Datgysylltu'r cyfan",
+      "sessions": "Sesiynau SSH"
+    }
+  },
+  "support": {
+    "title": "Cymorth",
+    "helpDescription": "Angen cymorth, oes gennych gais am nodwedd, neu eisiau sgwrsio? Anfonwch e-bost atom a byddwn yn cysylltu â chi.",
+    "email": "E-bostio cymorth",
+    "emailAddress": "Cysylltwch â ni yn {{email}}",
+    "installTitle": "Gosod Kilo",
+    "desktop": "Lawrlwytho Kilo Desktop",
+    "desktopSubtitle": "Am ddim i'w lawrlwytho ar gyfer macOS, Windows a Linux.",
+    "vscode": "Estyniad VS Code",
+    "vscodeSubtitle": "Gosodwch estyniad Kilo Code o'r farchnad.",
+    "jetbrains": "IDEs JetBrains",
+    "jetbrainsSubtitle": "Gosodwch ategyn Kilo Code ar gyfer IDEs JetBrains.",
+    "cliSubtitle": "Gosodwch y CLI Kilo.",
+    "allOptions": "Gweld yr holl opsiynau gosod"
   }
 }

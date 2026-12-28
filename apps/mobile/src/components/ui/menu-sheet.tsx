@@ -63,23 +63,6 @@ export function MenuSheet({
 }: MenuSheetProps) {
   // The sheet stays mounted through its dismiss animation, so it keeps
   // rendering after `visible` turns false and a caller can act on `onDismiss`.
-  return (
-    <MenuSheetBody
-      {...{ visible, title, options, cancelLabel, onSelect, onClose, onDismiss, onRequestDismiss }}
-    />
-  );
-}
-
-function MenuSheetBody({
-  visible,
-  title,
-  options,
-  cancelLabel,
-  onSelect,
-  onClose,
-  onDismiss,
-  onRequestDismiss,
-}: MenuSheetProps) {
   const { bottom } = useSafeAreaInsets();
   const colors = useThemeColors();
   // A menu whose options name a current choice is a radio group, so a screen
@@ -88,7 +71,10 @@ function MenuSheetBody({
 
   const rows = options.map((option, index) => (
     <Pressable
-      key={option.label}
+      // Two rows can carry the same label (two saved SSH hosts both called
+      // "bastion"), and `onSelect` addresses the list by index, so the index is
+      // the only key that stays unique within a menu.
+      key={index}
       {...(isSingleSelect
         ? radioItemA11y({ label: option.label, checked: option.selected === true })
         : { accessibilityRole: 'button' as const, accessibilityLabel: option.label })}

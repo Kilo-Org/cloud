@@ -5,7 +5,7 @@ import {
   favoriteKeysForOption,
   favoriteToggleAction,
   isFavoriteOption,
-} from './model-favorites';
+} from '@kilocode/app-shared/model-variants';
 
 const gatewayClaude: ModelOption = {
   id: 'anthropic/claude-sonnet-4',

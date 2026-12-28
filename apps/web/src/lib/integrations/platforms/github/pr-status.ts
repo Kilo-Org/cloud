@@ -1,7 +1,13 @@
 import 'server-only';
 
-import { Octokit } from '@octokit/rest';
+import type { Octokit } from '@octokit/rest';
 import { z } from 'zod';
+import {
+  normalizeGitHubReviewDecision,
+  type ReviewDecision as SharedReviewDecision,
+} from '@kilocode/app-shared/cloud-agent';
+import { gitHubEgressFetchForInstallation } from './egress';
+import { createGitHubOctokit } from './octokit';
 import {
   generateGitHubInstallationToken,
   graphQlEnvelopeSchema,
@@ -17,10 +23,13 @@ import {
   normalizePrObservationEvent,
   PR_OBSERVATION_LIMIT,
   prMergeabilitySchema,
+  prObservationIdSchema,
   prObservationsSchema,
-  reducePrObservation,
+  reducePrObservations,
+  withPrObservationSummary,
   type PrObservationEvent,
   type PrObservations,
+  type PrUnavailableReason,
 } from './pr-observations';
 
 const REQUEST_TIMEOUT_MS = 10_000;
@@ -49,7 +58,7 @@ export type FetchPullRequestObservationsInput = {
   signal?: AbortSignal;
 };
 
-export type ReviewDecision = 'approved' | 'changes_requested' | 'review_required' | null;
+export type ReviewDecision = SharedReviewDecision | null;
 
 export type FetchPullRequestObservationsResult = {
   observations: PrObservations;
@@ -102,9 +111,6 @@ type ReviewThreadPage = {
   };
 };
 
-const id = z
-  .union([z.string().max(20).regex(/^\d+$/), z.number().int().nonnegative()])
-  .transform(String);
 const reviewThreadPageSchema: z.ZodType<ReviewThreadPage> = z.object({
   reviewDecision: z.string().nullable(),
   reviewThreads: z.object({
@@ -113,7 +119,7 @@ const reviewThreadPageSchema: z.ZodType<ReviewThreadPage> = z.object({
         id: z.string().min(1).max(512),
         isResolved: z.boolean(),
         comments: z.object({
-          nodes: z.array(z.object({ fullDatabaseId: id.nullable() })),
+          nodes: z.array(z.object({ fullDatabaseId: prObservationIdSchema.nullable() })),
         }),
       })
     ),
@@ -207,13 +213,6 @@ async function collectRestPages<T>(
   return { items, truncated: true };
 }
 
-function normalizeReviewDecision(value: string | null): ReviewDecision {
-  if (value === 'APPROVED') return 'approved';
-  if (value === 'CHANGES_REQUESTED') return 'changes_requested';
-  if (value === 'REVIEW_REQUIRED') return 'review_required';
-  return null;
-}
-
 async function fetchReviewPage(
   octokit: Octokit,
   params: { owner: string; repo: string; number: number },
@@ -272,7 +271,7 @@ async function readReviews(
 
   for (let pageIndex = 1; pageIndex <= MAX_PAGES; pageIndex += 1) {
     const page = await fetchReviewPage(octokit, params, after, state);
-    if (pageIndex === 1) reviewDecision = normalizeReviewDecision(page.reviewDecision);
+    if (pageIndex === 1) reviewDecision = normalizeGitHubReviewDecision(page.reviewDecision);
     for (const node of page.reviewThreads.nodes) {
       if (threads.length >= PR_OBSERVATION_LIMIT) {
         return { reviewDecision, threads, truncated: true };
@@ -391,9 +390,10 @@ export async function fetchPullRequestObservations(
     throw rateError ?? error;
   }
 
-  const octokit = new Octokit({
+  const octokit = createGitHubOctokit({
     auth: token.token,
-    request: { signal },
+    signal,
+    egress: await gitHubEgressFetchForInstallation(input.installationId),
   });
 
   const { owner, repo, number } = input;
@@ -455,7 +455,7 @@ export async function fetchPullRequestObservations(
   const statusesPage = statusesResult.status === 'fulfilled' ? statusesResult.value : null;
   const reviews = reviewsResult.status === 'fulfilled' ? reviewsResult.value : null;
 
-  const unavailable: Array<'checks' | 'statuses' | 'reviews'> = [];
+  const unavailable: Array<PrUnavailableReason> = [];
   if (!checkRunsPage) unavailable.push('checks');
   if (!statusesPage) unavailable.push('statuses');
   if (!reviews) unavailable.push('reviews');
@@ -477,6 +477,7 @@ export async function fetchPullRequestObservations(
   };
 
   let invalidSourceItems = false;
+  const checkEvents: PrObservationEvent[] = [];
   if (checkRunsPage) {
     for (const run of checkRunsPage.items) {
       const event = checkRunEvent(input, run);
@@ -484,7 +485,7 @@ export async function fetchPullRequestObservations(
         invalidSourceItems = true;
         continue;
       }
-      working = reducePrObservation(working, headSha, event) ?? working;
+      checkEvents.push(event);
     }
   }
   if (statusesPage) {
@@ -494,8 +495,11 @@ export async function fetchPullRequestObservations(
         invalidSourceItems = true;
         continue;
       }
-      working = reducePrObservation(working, headSha, event) ?? working;
+      checkEvents.push(event);
     }
+  }
+  if (checkEvents.length > 0) {
+    working = reducePrObservations(working, headSha, checkEvents) ?? working;
   }
   working.checksTruncated ||= invalidSourceItems;
   working.checksObserved = Boolean(checkRunsPage && statusesPage);
@@ -507,9 +511,8 @@ export async function fetchPullRequestObservations(
     working.threadsUnknown = false;
     working.threadsTruncated = reviews.truncated;
     working.threadsComplete = false;
-    for (const thread of reviews.threads) {
-      working = reducePrObservation(working, headSha, threadEvent(input, thread)) ?? working;
-    }
+    const threadEvents = reviews.threads.map(thread => threadEvent(input, thread));
+    working = reducePrObservations(working, headSha, threadEvents) ?? working;
     working.threadsComplete = !working.threadsUnknown && !working.threadsTruncated;
   }
 
@@ -517,7 +520,7 @@ export async function fetchPullRequestObservations(
   if (mergeability) working.mergeability = mergeability;
 
   return {
-    observations: prObservationsSchema.parse(working),
+    observations: prObservationsSchema.parse(withPrObservationSummary(working)),
     reviewDecision: reviews?.reviewDecision ?? null,
     reviewDecisionFetched: reviewsResult.status === 'fulfilled',
   };

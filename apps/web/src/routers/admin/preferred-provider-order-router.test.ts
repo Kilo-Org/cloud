@@ -12,7 +12,11 @@ const config: PreferredProviderOrderConfig = {
   rules: [
     { includes: ['openai', 'gpt'], excludes: ['gpt-oss'], providers: ['openai'] },
     { includes: ['claude'], providers: ['amazon-bedrock', 'google-vertex'] },
-    { includes: ['minimax'], providers: ['minimax/fp8'] },
+    {
+      includes: ['minimax'],
+      providers: ['minimax/fp8'],
+      note: 'Prefer this endpoint for tool calls.',
+    },
   ],
 };
 
@@ -90,6 +94,7 @@ describe('adminPreferredProviderOrderRouter', () => {
         vercel_model_id_overrides: null,
         latest_alias_targets: null,
         preferred_provider_order: config,
+        byok_only_providers: null,
         custom_pricing: null,
       },
     ]);

@@ -8,7 +8,6 @@ import { type SessionListClearAction } from '@/components/agents/session-list-bo
 import { SessionListTouchGate } from '@/components/session-list-touch-gate';
 import { AgentSessionListContent } from '@/components/agents/session-list-content';
 import { SessionListHeader } from '@/components/agents/session-list-header';
-import { selectSessionListIsLoading } from '@/components/agents/session-list-loading';
 import { selectShowSearchBusy } from '@/components/agents/session-list-search-busy';
 import { SessionListSearchHeader } from '@/components/agents/session-list-search-header';
 import { useAgentSessionListData } from '@/components/agents/use-agent-session-list-data';
@@ -17,6 +16,7 @@ import { useNewSessionNavigator } from '@/components/agents/use-new-session-navi
 import { useSessionSearchInput } from '@/components/agents/use-session-search-input';
 import { useOwnedKeyboard } from '@/components/agents/use-owned-keyboard';
 import { OwnedKeyboardLift, useKeyboardLiftPad } from '@/components/agents/owned-keyboard-lift';
+import { AGENTS_SESSIONS_HREF } from '@/lib/agents-sessions-route';
 import { shouldLoadMoreSessions } from '@/lib/agent-session-pages';
 import { usePersistedAgentSessionFilters } from '@/lib/hooks/use-persisted-agent-session-filters';
 import { SESSION_FILTERS_KEY } from '@/lib/storage-keys';
@@ -81,8 +81,6 @@ export function SessionHistoryScreen() {
   const {
     storedSessions,
     activeSessionIds,
-    storedIsPending,
-    storedIsPaused,
     storedFetchedSinceMount,
     paging,
     isRetentionLimited,
@@ -93,6 +91,7 @@ export function SessionHistoryScreen() {
     search,
     projectOptions,
     contentIsError,
+    contentIsLoading,
     contentIsPaused,
     sections,
   } = useAgentSessionListData({
@@ -213,16 +212,7 @@ export function SessionHistoryScreen() {
   // hook has applied it, the body cannot know whether a search applies, so it
   // shows the loading body: painting the unfiltered list or "No past sessions"
   // first claims a result the saved search is about to replace.
-  const isLoading =
-    restorePending ||
-    selectSessionListIsLoading({
-      ready,
-      isSearching,
-      searchIsPending: search.isPending,
-      searchIsPaused: search.isPaused,
-      storedIsPending,
-      storedIsPaused,
-    });
+  const isLoading = restorePending || contentIsLoading;
 
   // One permanently mounted body inside one keyboard container: the empty-state
   // subtitle, the rows, the skeletons and the reserved refresh band all lift
@@ -265,7 +255,7 @@ export function SessionHistoryScreen() {
       <SessionListHeader
         title={t('agents.sessionList.pastSessions')}
         showBackButton
-        backFallback="/(app)/(tabs)/(2_agents)"
+        backFallback={AGENTS_SESSIONS_HREF}
         searchOpen
         activeFilterCount={activeFilterCount}
         onOpenFilters={() => {

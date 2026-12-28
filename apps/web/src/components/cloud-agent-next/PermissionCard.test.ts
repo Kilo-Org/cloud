@@ -3,7 +3,7 @@ import { createRequire } from 'node:module';
 import React, { act, createElement } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 
-import type { PermissionCard as PermissionCardComponent } from './PermissionCard';
+import type * as PermissionCardModule from './PermissionCard';
 
 jest.mock('@/lib/trpc/utils', () => ({
   useRawTRPCClient: () => ({}),
@@ -64,10 +64,11 @@ function installLinkedomDom(): {
 // The card is loaded after the mock registration above: under @swc/jest a
 // jest.mock call is not hoisted above the imports, so a static import of the
 // card would bind the real tRPC context hook.
-let PermissionCard: typeof PermissionCardComponent;
+let PermissionCard: typeof PermissionCardModule.PermissionCard;
+let PermissionContextProvider: typeof PermissionCardModule.PermissionContextProvider;
 
 beforeAll(async () => {
-  ({ PermissionCard } = await import('./PermissionCard'));
+  ({ PermissionCard, PermissionContextProvider } = await import('./PermissionCard'));
 });
 
 describe('PermissionCard display text', () => {
@@ -83,7 +84,11 @@ describe('PermissionCard display text', () => {
     domCleanup = undefined;
   });
 
-  function renderCard(metadata: Record<string, unknown>, patterns: string[]): HTMLElement {
+  function renderCard(
+    metadata: Record<string, unknown>,
+    patterns: string[],
+    always: string[] = []
+  ): HTMLElement {
     const dom = installLinkedomDom();
     domCleanup = dom.cleanup;
     root = createRoot(dom.container);
@@ -94,7 +99,7 @@ describe('PermissionCard display text', () => {
           permission: 'bash',
           patterns,
           metadata,
-          always: [],
+          always,
         })
       );
     });
@@ -119,5 +124,71 @@ describe('PermissionCard display text', () => {
     expect(text).toContain('git status');
     expect(text).not.toContain('\\u');
     expect(text).not.toContain('\\x');
+  });
+
+  it('renders the sanitized always-allow scope without claiming the permission is already allowed', () => {
+    const container = renderCard({}, [], ['bash', 'git *\u202e', '/tmp/\u0000/**']);
+    const text = container.textContent ?? '';
+
+    expect(text).toContain('Always Allow scope');
+    expect(text).toContain('bash');
+    expect(text).toContain('git *\\u202e');
+    expect(text).toContain('/tmp/\\x00/**');
+    expect(text).not.toContain('already in the always-allow list');
+    expect(text).not.toContain('\u202e');
+    expect(text).not.toContain('\u0000');
+    expect(
+      [...container.querySelectorAll('button')].some(b => b.textContent === 'Always Allow')
+    ).toBe(true);
+  });
+
+  it.each([
+    ['skillShell', { skillShell: true }],
+    ['sandboxEscalation', { sandboxEscalation: true }],
+  ])('hides Always Allow and its scope for %s requests', (_name, metadata) => {
+    const container = renderCard(metadata, [], ['bash *']);
+    const text = container.textContent ?? '';
+    const buttons = [...container.querySelectorAll('button')].map(b => b.textContent);
+
+    expect(buttons).toContain('Allow Once');
+    expect(buttons).toContain('Deny');
+    expect(buttons).not.toContain('Always Allow');
+    expect(text).not.toContain('Always Allow scope');
+    expect(text).not.toContain('bash *');
+  });
+
+  it('keeps the permission request answerable when runtime access has expired', async () => {
+    const message = 'Runtime access expired. Your reply was not sent.';
+    const respondToPermission = jest
+      .fn<(requestId: string, response: 'once' | 'always' | 'reject') => Promise<void>>()
+      .mockRejectedValue(new Error(message));
+    const dom = installLinkedomDom();
+    domCleanup = dom.cleanup;
+    root = createRoot(dom.container);
+    act(() => {
+      root?.render(
+        createElement(PermissionContextProvider, {
+          cloudAgentSessionId: 'workspace_11111111-1111-4111-8111-111111111111',
+          organizationId: null,
+          respondToPermission,
+          children: createElement(PermissionCard, {
+            requestId: 'perm_1',
+            permission: 'bash',
+            patterns: [],
+            metadata: { command: 'git status' },
+            always: [],
+          }),
+        })
+      );
+    });
+    const button = [...dom.container.querySelectorAll('button')].find(
+      button => button.textContent === 'Allow Once'
+    );
+    if (!button) throw new Error('Allow Once button missing');
+    await act(async () => button.click());
+    expect(respondToPermission).toHaveBeenCalledWith('perm_1', 'once');
+    expect(dom.container.textContent).toContain(message);
+    expect(dom.container.textContent).toContain('git status');
+    expect(button.disabled).toBe(false);
   });
 });

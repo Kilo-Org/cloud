@@ -10,9 +10,11 @@ import { ClaudeLogo } from '@/components/auth/ClaudeLogo';
 import { KeyRound, Mail, SquareUserRound } from 'lucide-react';
 import React, { type JSX } from 'react';
 import * as z from 'zod';
+import { AUTH_PROVIDER_DISPLAY_NAMES } from '@kilocode/web-shared/lib/auth/constants';
+import { AUTH_PROVIDER_IDS, type AuthProviderId } from '@kilocode/app-shared/auth';
 
 type ProviderMetadata = Readonly<{
-  id: string;
+  id: AuthProviderId;
   name: string;
   icon: JSX.Element;
   signInLabel?: string;
@@ -24,40 +26,44 @@ const fakeLoginIcon = (
   </span>
 );
 
-// Single source of truth: array of all authentication providers with full metadata.
-const AllAuthProviders = [
-  { id: 'anaconda', name: 'Anaconda', icon: <AnacondaLogo /> },
-  { id: 'email', name: 'Email', icon: <Mail /> },
-  { id: 'apple', name: 'Apple', icon: <AppleLogo /> },
-  { id: 'google', name: 'Google', icon: <GoogleLogo /> },
-  { id: 'github', name: 'GitHub', icon: <GitHubLogo /> },
-  { id: 'gitlab', name: 'GitLab', icon: <GitLabLogo className="size-5" /> },
-  { id: 'linkedin', name: 'LinkedIn', icon: <LinkedInLogo /> },
-  { id: 'discord', name: 'Discord', icon: <DiscordLogo /> },
-  {
-    id: 'openai',
-    name: 'ChatGPT',
-    signInLabel: 'Continue with ChatGPT',
+// Exhaustive over the shared provider-id contract: a provider id cannot exist
+// without icon metadata, and metadata cannot name an id the server does not
+// accept. Display names come only from AUTH_PROVIDER_DISPLAY_NAMES.
+const AuthProviderMetadata = {
+  anaconda: { icon: <AnacondaLogo /> },
+  email: { icon: <Mail /> },
+  apple: { icon: <AppleLogo /> },
+  openai: {
+    signInLabel: `Continue with ${AUTH_PROVIDER_DISPLAY_NAMES.openai}`,
     icon: <OpenAILogo />,
   },
-  {
-    id: 'claude',
-    name: 'Claude',
-    signInLabel: 'Continue with Claude',
+  google: { icon: <GoogleLogo /> },
+  github: { icon: <GitHubLogo /> },
+  gitlab: {
+    icon: <GitLabLogo className="size-5" />,
+  },
+  linkedin: { icon: <LinkedInLogo /> },
+  discord: { icon: <DiscordLogo /> },
+  claude: {
+    signInLabel: `Continue with ${AUTH_PROVIDER_DISPLAY_NAMES.claude}`,
     icon: <ClaudeLogo />,
   },
-  { id: 'fake-login', name: 'Test Account', icon: fakeLoginIcon },
-  { id: 'workos', name: 'Enterprise SSO', icon: <SquareUserRound /> },
+  'fake-login': { icon: fakeLoginIcon },
+  workos: { icon: <SquareUserRound /> },
   // Passkeys are not an OAuth account to link or unlink: they are listed and
   // managed by the passkey settings UI, so `isLinkableAuthProvider` excludes
   // this id. The metadata entry is what lets the shared provider-id union
   // (`AuthProviderId`) resolve a passkey name and icon.
-  { id: 'passkey', name: 'Passkey', icon: <KeyRound /> },
-] as const satisfies readonly ProviderMetadata[];
+  passkey: { icon: <KeyRound /> },
+} as const satisfies Record<AuthProviderId, Omit<ProviderMetadata, 'id' | 'name'>>;
 
-const AuthProviderIds = AllAuthProviders.map(p => p.id);
-export const AuthProviderIdSchema = z.enum(AuthProviderIds);
-import type { AuthProviderId } from '@kilocode/db/schema-types';
+const AllAuthProviders: readonly ProviderMetadata[] = AUTH_PROVIDER_IDS.map(id => ({
+  id,
+  name: AUTH_PROVIDER_DISPLAY_NAMES[id],
+  ...AuthProviderMetadata[id],
+}));
+
+export const AuthProviderIdSchema = z.enum(AUTH_PROVIDER_IDS);
 
 // Subset offered for OAuth sign-in: every provider except SSO, email, passkeys
 // and the dev-only one.
@@ -92,7 +98,7 @@ export const isAccountLinkingProvider = (provider: AuthProviderId): boolean =>
 // This is the same as all providers except fake-login
 const isAuthMethod = (p: ProviderMetadata) => p.id !== 'fake-login';
 export const AllAuthMethodIds = [...AllAuthProviders.filter(isAuthMethod).map(p => p.id)] as const;
-export type AuthMethod = (typeof AllAuthMethodIds)[number];
+export type AuthMethod = Exclude<AuthProviderId, 'fake-login'>;
 
 const byId = Object.fromEntries(AllAuthProviders.map(p => [p.id, p]));
 export const getProviderById = (provider: AuthProviderId): ProviderMetadata => byId[provider];

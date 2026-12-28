@@ -2,9 +2,8 @@
  * Classifies the user agent recorded on a `device_sessions` row so the client
  * can label a session without parsing the raw header itself.
  *
- * The `device_auth_request_id` column is NOT a CLI marker: the mobile app's own
- * browser sign-in sets it (see `lib/device-auth/device-auth.ts`), so the client
- * kind comes from the recorded user agent instead.
+ * Legacy mobile browser sign-in also set `device_auth_request_id`, so the
+ * client kind comes from the recorded user agent instead.
  */
 
 export type DeviceSessionKind = 'app' | 'cli' | 'browser' | 'other';

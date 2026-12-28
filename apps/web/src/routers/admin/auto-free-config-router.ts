@@ -31,7 +31,7 @@ export const adminAutoFreeConfigRouter = createTRPCRouter({
     .mutation(async ({ input }) => {
       // Read the primary, not the cached catalog, so a custom LLM saved moments ago counts.
       const ineligibleModelIds = input.config
-        ? getIneligibleAutoFreeModelIds(
+        ? await getIneligibleAutoFreeModelIds(
             input.config,
             parseCustomLlmRows(await db.select().from(custom_llm2))
           )
@@ -39,7 +39,7 @@ export const adminAutoFreeConfigRouter = createTRPCRouter({
       if (ineligibleModelIds.length > 0) {
         throw new TRPCError({
           code: 'BAD_REQUEST',
-          message: `Not eligible for kilo-auto/free (must be a free model that uses the default AI SDK provider, or a public custom LLM that serves Chat Completions): ${ineligibleModelIds.join(', ')}`,
+          message: `Not eligible for kilo-auto/free (must be a free model, or a public custom LLM that serves Chat Completions): ${ineligibleModelIds.join(', ')}`,
         });
       }
 

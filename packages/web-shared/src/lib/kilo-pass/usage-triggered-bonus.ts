@@ -5,18 +5,18 @@ import {
   kilo_pass_issuance_items,
   kilo_pass_issuances,
   kilocode_users,
+  stripe_dispute_cases,
 } from '@kilocode/db/schema';
-import { db as defaultDb } from '@kilocode/web-shared/lib/drizzle';
+import { db as defaultDb, type DrizzleConnection } from '@kilocode/web-shared/lib/drizzle';
 import {
   KiloPassCadence,
   KiloPassIssuanceItemKind,
-  KiloPassIssuanceSource,
   KiloPassPaymentProvider,
   type KiloPassWelcomePromoEligibilityReason,
 } from '@kilocode/web-shared/lib/kilo-pass/enums';
 import {
   KILO_PASS_BONUS_LIKE_ITEM_KINDS,
-  createOrGetIssuanceHeader,
+  getBaseUpgradeTopUpCentsForIssuance,
   issueBonusCreditsForIssuance,
 } from '@kilocode/web-shared/lib/kilo-pass/issuance';
 import { computeIssueMonth } from '@kilocode/web-shared/lib/kilo-pass/issue-month';
@@ -27,6 +27,10 @@ import {
 import { computeMonthlyKiloPassBonusDecision } from '@kilocode/web-shared/lib/kilo-pass/bonus-decision';
 import { dayjs } from '@kilocode/web-shared/lib/kilo-pass/dayjs';
 import {
+  getFundingStripeInvoiceIdForIssuance,
+  hasStripeAdversePaymentEventForInvoice,
+} from '@kilocode/web-shared/lib/kilo-pass/adverse-payment';
+import {
   getKiloPassStateForUser,
   type KiloPassSubscriptionState,
 } from '@kilocode/web-shared/lib/kilo-pass/state';
@@ -34,8 +38,9 @@ import { getEffectiveKiloPassThreshold } from '@kilocode/web-shared/lib/kilo-pas
 import {
   getMonthlyWelcomePromoAccountContext,
   type KiloPassWelcomePromoPolicy,
+  type MonthlyWelcomePromoAccountContext,
 } from '@kilocode/web-shared/lib/kilo-pass/welcome-promo-context';
-import { and, desc, eq, inArray, like } from 'drizzle-orm';
+import { and, desc, eq, inArray, isNull, like, not, or } from 'drizzle-orm';
 
 type Db = typeof defaultDb;
 type Tx = Parameters<Db['transaction']>[0] extends (tx: infer T) => unknown ? T : never;
@@ -123,14 +128,14 @@ type UsageTriggeredBonusDecision = {
 };
 
 async function getLatestIssuanceForMonthlyCadence(
-  tx: Tx,
+  db: DrizzleConnection,
   params: { subscriptionId: string }
 ): Promise<{
   issuanceId: string;
   issueMonth: string;
   stripeInvoiceId: string | null;
 } | null> {
-  const issuanceRows = await tx
+  const issuanceRows = await db
     .select({
       issuanceId: kilo_pass_issuances.id,
       issueMonth: kilo_pass_issuances.issue_month,
@@ -151,8 +156,8 @@ async function getLatestIssuanceForMonthlyCadence(
   };
 }
 
-async function getOrCreateIssuanceForYearlyCadence(
-  tx: Tx,
+async function getIssuanceForYearlyCadence(
+  db: DrizzleConnection,
   params: {
     subscriptionId: string;
     nextYearlyIssueAtIso: string | null;
@@ -170,125 +175,315 @@ async function getOrCreateIssuanceForYearlyCadence(
 
   if (issueMonth == null) return null;
 
-  const issuanceHeader = await createOrGetIssuanceHeader(tx, {
-    subscriptionId: params.subscriptionId,
-    issueMonth,
-    source: KiloPassIssuanceSource.Cron,
-    stripeInvoiceId: null,
-  });
+  const issuanceRows = await db
+    .select({
+      issuanceId: kilo_pass_issuances.id,
+      issueMonth: kilo_pass_issuances.issue_month,
+      stripeInvoiceId: kilo_pass_issuances.stripe_invoice_id,
+    })
+    .from(kilo_pass_issuances)
+    .where(
+      and(
+        eq(kilo_pass_issuances.kilo_pass_subscription_id, params.subscriptionId),
+        eq(kilo_pass_issuances.issue_month, issueMonth)
+      )
+    )
+    .limit(1);
 
-  const issuanceRow = await tx.query.kilo_pass_issuances.findFirst({
-    columns: { stripe_invoice_id: true },
-    where: eq(kilo_pass_issuances.id, issuanceHeader.issuanceId),
-  });
+  const issuance = issuanceRows[0];
+  if (!issuance) return null;
 
   return {
-    issuanceId: issuanceHeader.issuanceId,
-    issueMonth,
-    stripeInvoiceId: issuanceRow?.stripe_invoice_id ?? null,
+    issuanceId: issuance.issuanceId,
+    issueMonth: issuance.issueMonth,
+    stripeInvoiceId: issuance.stripeInvoiceId,
   };
 }
 
-async function maybeIssueBonusFromUsageThreshold(
-  tx: Tx,
+type UsageTriggeredBonusIssuance = {
+  issuanceId: string;
+  issueMonth: string;
+  stripeInvoiceId: string | null;
+};
+
+type UsageTriggeredBonusBaseItem = {
+  id: string;
+  creditTransactionId: string;
+  amountUsd: number;
+};
+
+type UsageTriggeredBonusExecutionPlan =
+  | {
+      canIssue: false;
+    }
+  | {
+      canIssue: true;
+      subscription: KiloPassSubscriptionState;
+      issuance: UsageTriggeredBonusIssuance;
+      baseItem: UsageTriggeredBonusBaseItem;
+      bonus:
+        | {
+            cadence: KiloPassCadence.Monthly;
+            welcomePromoAccountContext: MonthlyWelcomePromoAccountContext;
+          }
+        | {
+            cadence: KiloPassCadence.Yearly;
+          };
+    };
+
+async function loadIssuanceItemsForBonus(
+  db: DrizzleConnection,
+  params: { subscriptionId: string; issuanceId: string }
+): Promise<{
+  baseItem: UsageTriggeredBonusBaseItem | null;
+  alreadyIssuedItem: boolean;
+}> {
+  // Base and bonus-like issuance items are checked in one read.
+  const [issuanceItems, topUpCents] = await Promise.all([
+    db
+      .select({
+        id: kilo_pass_issuance_items.id,
+        kind: kilo_pass_issuance_items.kind,
+        creditTransactionId: kilo_pass_issuance_items.credit_transaction_id,
+        amountUsd: kilo_pass_issuance_items.amount_usd,
+      })
+      .from(kilo_pass_issuance_items)
+      .where(
+        and(
+          eq(kilo_pass_issuance_items.kilo_pass_issuance_id, params.issuanceId),
+          inArray(kilo_pass_issuance_items.kind, [
+            KiloPassIssuanceItemKind.Base,
+            ...KILO_PASS_BONUS_LIKE_ITEM_KINDS,
+          ])
+        )
+      ),
+    getBaseUpgradeTopUpCentsForIssuance(db, {
+      subscriptionId: params.subscriptionId,
+      issuanceId: params.issuanceId,
+    }),
+  ]);
+
+  const baseItemRow = issuanceItems.find(row => row.kind === KiloPassIssuanceItemKind.Base);
+  const baseItem = baseItemRow
+    ? {
+        id: baseItemRow.id,
+        creditTransactionId: baseItemRow.creditTransactionId,
+        amountUsd: (Math.round(baseItemRow.amountUsd * 100) + topUpCents) / 100,
+      }
+    : null;
+  const alreadyIssuedItem = issuanceItems.some(row => row.kind !== KiloPassIssuanceItemKind.Base);
+
+  return { baseItem, alreadyIssuedItem };
+}
+
+async function hasGooglePlayBaseRefund(
+  db: DrizzleConnection,
+  params: { kiloUserId: string; baseCreditTransactionId: string }
+): Promise<boolean> {
+  const refundRows = await db
+    .select({ id: credit_transactions.id })
+    .from(credit_transactions)
+    .where(
+      and(
+        eq(credit_transactions.kilo_user_id, params.kiloUserId),
+        like(
+          credit_transactions.credit_category,
+          `kilo-pass-store-refund:google_play:%:base:${params.baseCreditTransactionId}`
+        )
+      )
+    )
+    .limit(1);
+  return refundRows.length > 0;
+}
+
+type UserThresholdSnapshot = {
+  microdollarsUsed: number;
+  kiloPassThreshold: number | null;
+};
+
+function isThresholdMet(user: UserThresholdSnapshot): boolean {
+  const effectiveThreshold = getEffectiveKiloPassThreshold(user.kiloPassThreshold);
+  return effectiveThreshold !== null && user.microdollarsUsed >= effectiveThreshold;
+}
+
+async function hasBlockingStripeDispute(
+  db: DrizzleConnection,
+  params: { kiloUserId: string }
+): Promise<boolean> {
+  const rows = await db
+    .select({ id: stripe_dispute_cases.id })
+    .from(stripe_dispute_cases)
+    .where(
+      and(
+        eq(stripe_dispute_cases.kilo_user_id, params.kiloUserId),
+        or(
+          isNull(stripe_dispute_cases.stripe_status),
+          not(inArray(stripe_dispute_cases.stripe_status, ['won', 'warning_closed']))
+        )
+      )
+    )
+    .limit(1);
+  return rows.length > 0;
+}
+
+async function hasStripeAdversePaymentOrDispute(
+  db: DrizzleConnection,
   params: {
-    subscription: KiloPassSubscriptionState;
     kiloUserId: string;
+    subscription: KiloPassSubscriptionState;
+    issuance: { issueMonth: string; stripeInvoiceId: string | null };
   }
-): Promise<void> {
-  const { subscription, kiloUserId } = params;
+): Promise<boolean> {
+  if (await hasBlockingStripeDispute(db, { kiloUserId: params.kiloUserId })) return true;
+
+  const fundingInvoiceId = await getFundingStripeInvoiceIdForIssuance(db, {
+    subscriptionId: params.subscription.subscriptionId,
+    cadence: params.subscription.cadence,
+    issueMonth: params.issuance.issueMonth,
+    stripeInvoiceId: params.issuance.stripeInvoiceId,
+  });
+  if (!fundingInvoiceId) return false;
+
+  return hasStripeAdversePaymentEventForInvoice(db, { invoiceId: fundingInvoiceId });
+}
+
+async function loadUserThresholdSnapshot(
+  db: DrizzleConnection,
+  params: { kiloUserId: string }
+): Promise<UserThresholdSnapshot | null> {
+  const userRows = await db
+    .select({
+      microdollarsUsed: kilocode_users.microdollars_used,
+      kiloPassThreshold: kilocode_users.kilo_pass_threshold,
+    })
+    .from(kilocode_users)
+    .where(eq(kilocode_users.id, params.kiloUserId))
+    .limit(1);
+
+  return userRows[0] ?? null;
+}
+
+async function loadUsageTriggeredBonusExecutionPlan(
+  db: DrizzleConnection,
+  params: { kiloUserId: string }
+): Promise<UsageTriggeredBonusExecutionPlan> {
+  const subscription = await getKiloPassStateForUser(db, params.kiloUserId);
+  if (!subscription || subscription.status !== 'active') {
+    return { canIssue: false };
+  }
 
   const issuance =
     subscription.cadence === KiloPassCadence.Monthly
-      ? await getLatestIssuanceForMonthlyCadence(tx, {
+      ? await getLatestIssuanceForMonthlyCadence(db, {
           subscriptionId: subscription.subscriptionId,
         })
-      : await getOrCreateIssuanceForYearlyCadence(tx, {
+      : await getIssuanceForYearlyCadence(db, {
           subscriptionId: subscription.subscriptionId,
           nextYearlyIssueAtIso: subscription.nextYearlyIssueAt,
           startedAtIso: subscription.startedAt,
         });
 
   if (!issuance) {
+    return { canIssue: false };
+  }
+
+  const { baseItem, alreadyIssuedItem } = await loadIssuanceItemsForBonus(db, {
+    subscriptionId: subscription.subscriptionId,
+    issuanceId: issuance.issuanceId,
+  });
+
+  let hasGooglePlayRefund = false;
+  if (subscription.paymentProvider === KiloPassPaymentProvider.GooglePlay && baseItem != null) {
+    hasGooglePlayRefund = await hasGooglePlayBaseRefund(db, {
+      kiloUserId: params.kiloUserId,
+      baseCreditTransactionId: baseItem.creditTransactionId,
+    });
+  }
+
+  let hasStripeAdversePayment = false;
+  if (subscription.paymentProvider === KiloPassPaymentProvider.Stripe) {
+    hasStripeAdversePayment = await hasStripeAdversePaymentOrDispute(db, {
+      kiloUserId: params.kiloUserId,
+      subscription,
+      issuance,
+    });
+  }
+
+  if (!baseItem || hasGooglePlayRefund || hasStripeAdversePayment || alreadyIssuedItem) {
+    return { canIssue: false };
+  }
+
+  if (subscription.cadence === KiloPassCadence.Monthly) {
+    const welcomePromoAccountContext = await getMonthlyWelcomePromoAccountContext(db, {
+      kiloUserId: params.kiloUserId,
+      subscriptionId: subscription.subscriptionId,
+      paymentProvider: subscription.paymentProvider,
+    });
+
+    return {
+      canIssue: true,
+      subscription,
+      issuance,
+      baseItem,
+      bonus: {
+        cadence: KiloPassCadence.Monthly,
+        welcomePromoAccountContext,
+      },
+    };
+  }
+
+  return {
+    canIssue: true,
+    subscription,
+    issuance,
+    baseItem,
+    bonus: { cadence: KiloPassCadence.Yearly },
+  };
+}
+
+async function maybeIssueBonusFromUsageThreshold(
+  tx: Tx,
+  params: {
+    plan: UsageTriggeredBonusExecutionPlan;
+    kiloUserId: string;
+  }
+): Promise<void> {
+  const { plan, kiloUserId } = params;
+  if (!plan.canIssue) {
     await clearKiloPassThreshold(tx, { kiloUserId });
     return;
   }
 
-  const baseItem = await tx.query.kilo_pass_issuance_items.findFirst({
-    columns: { id: true, credit_transaction_id: true, amount_usd: true },
-    where: and(
-      eq(kilo_pass_issuance_items.kilo_pass_issuance_id, issuance.issuanceId),
-      eq(kilo_pass_issuance_items.kind, KiloPassIssuanceItemKind.Base)
-    ),
-  });
-  if (!baseItem) {
-    await clearKiloPassThreshold(tx, { kiloUserId });
-    return;
-  }
+  const { subscription, issuance, baseItem, bonus } = plan;
 
   // The bonus follows the base this issuance credited. A store plan switch can move the
   // subscription tier above it before the new price is paid.
   const baseAmountUsd = Math.min(
     KILO_PASS_TIER_CONFIG[subscription.tier].monthlyPriceUsd,
-    baseItem.amount_usd
+    baseItem.amountUsd
   );
 
-  if (subscription.paymentProvider === KiloPassPaymentProvider.GooglePlay) {
-    const refund = await tx.query.credit_transactions.findFirst({
-      columns: { id: true },
-      where: and(
-        eq(credit_transactions.kilo_user_id, kiloUserId),
-        like(
-          credit_transactions.credit_category,
-          `kilo-pass-store-refund:google_play:%:base:${baseItem.credit_transaction_id}`
-        )
-      ),
-    });
-    if (refund) {
-      await clearKiloPassThreshold(tx, { kiloUserId });
-      return;
-    }
-  }
-
-  const alreadyIssuedItem = await tx.query.kilo_pass_issuance_items.findFirst({
-    columns: { id: true },
-    where: and(
-      eq(kilo_pass_issuance_items.kilo_pass_issuance_id, issuance.issuanceId),
-      inArray(kilo_pass_issuance_items.kind, KILO_PASS_BONUS_LIKE_ITEM_KINDS)
-    ),
-  });
-  if (alreadyIssuedItem) {
-    await clearKiloPassThreshold(tx, { kiloUserId });
-    return;
-  }
-
-  const decision: UsageTriggeredBonusDecision = await (async () => {
-    if (subscription.cadence !== KiloPassCadence.Monthly) {
-      return {
-        bonusPercentApplied: KILO_PASS_YEARLY_MONTHLY_BONUS_PERCENT,
-        description: `Kilo Pass yearly monthly bonus (${subscription.tier}, ${issuance.issueMonth})`,
-      };
-    }
-
-    const welcomePromoAccountContext = await getMonthlyWelcomePromoAccountContext(tx, {
-      kiloUserId,
-      subscriptionId: subscription.subscriptionId,
-      paymentProvider: subscription.paymentProvider,
-    });
+  let decision: UsageTriggeredBonusDecision;
+  if (bonus.cadence === KiloPassCadence.Monthly) {
     const monthlyDecision = computeUsageTriggeredMonthlyBonusDecision({
       tier: subscription.tier,
       startedAtIso: subscription.startedAt,
       currentStreakMonths: subscription.currentStreakMonths,
-      ...welcomePromoAccountContext,
+      ...bonus.welcomePromoAccountContext,
       issueMonth: issuance.issueMonth,
     });
 
-    return {
+    decision = {
       bonusPercentApplied: monthlyDecision.bonusPercentApplied,
       description: monthlyDecision.description,
       auditPayload: monthlyDecision.auditPayload,
     };
-  })();
+  } else {
+    decision = {
+      bonusPercentApplied: KILO_PASS_YEARLY_MONTHLY_BONUS_PERCENT,
+      description: `Kilo Pass yearly monthly bonus (${subscription.tier}, ${issuance.issueMonth})`,
+    };
+  }
 
   await issueBonusCredits({
     tx,
@@ -313,6 +508,9 @@ export async function maybeIssueKiloPassBonusFromUsageThreshold(params: {
   const { kiloUserId } = params;
   const db = params.db ?? defaultDb;
 
+  const thresholdSnapshot = await loadUserThresholdSnapshot(db, { kiloUserId });
+  if (!thresholdSnapshot || !isThresholdMet(thresholdSnapshot)) return;
+
   await db.transaction(async tx => {
     const userRows = await tx
       .select({
@@ -324,21 +522,13 @@ export async function maybeIssueKiloPassBonusFromUsageThreshold(params: {
       .for('update')
       .limit(1);
 
-    const user = userRows[0];
-    if (!user) return;
+    const lockedUser = userRows[0];
+    if (!lockedUser || !isThresholdMet(lockedUser)) return;
 
-    const kiloPassThreshold = user.kiloPassThreshold;
-    const effectiveThreshold = getEffectiveKiloPassThreshold(kiloPassThreshold);
-    if (effectiveThreshold === null || user.microdollarsUsed < effectiveThreshold) return;
-
-    const subscriptionState = await getKiloPassStateForUser(tx, kiloUserId);
-    if (!subscriptionState || subscriptionState.status !== 'active') {
-      await clearKiloPassThreshold(tx, { kiloUserId });
-      return;
-    }
+    const plan = await loadUsageTriggeredBonusExecutionPlan(tx, { kiloUserId });
 
     await maybeIssueBonusFromUsageThreshold(tx, {
-      subscription: subscriptionState,
+      plan,
       kiloUserId,
     });
   });

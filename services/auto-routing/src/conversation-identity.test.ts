@@ -47,6 +47,52 @@ describe('computeContentHashes', () => {
     expect(shallow.loose).toBe(deep.loose);
     expect(shallow.exact).not.toBe(deep.exact);
   });
+
+  it('keeps the loose hash stable across latest-turn prompt changes', async () => {
+    const firstTurn = await computeContentHashes({
+      ...baseInput,
+      latestUserPromptPrefix: 'First follow-up turn.',
+      messageCount: 2,
+    });
+    const secondTurn = await computeContentHashes({
+      ...baseInput,
+      latestUserPromptPrefix: 'Second follow-up turn.',
+      messageCount: 4,
+    });
+
+    expect(firstTurn.loose).toBe(secondTurn.loose);
+    expect(firstTurn.exact).not.toBe(secondTurn.exact);
+  });
+
+  it('distinguishes different latest-turn prompts in the exact hash', async () => {
+    const left = await computeContentHashes({
+      ...baseInput,
+      latestUserPromptPrefix: 'Explain the migration.',
+    });
+    const right = await computeContentHashes({
+      ...baseInput,
+      latestUserPromptPrefix: 'Roll back the migration.',
+    });
+
+    expect(left.loose).toBe(right.loose);
+    expect(left.exact).not.toBe(right.exact);
+  });
+
+  it('hashes the same surrogate-safe prompt prefixes as classifier state', async () => {
+    const boundaryInput = {
+      ...baseInput,
+      systemPromptPrefix: `${'s'.repeat(199)}😀suffix`,
+      userPromptPrefix: `${'u'.repeat(799)}😀suffix`,
+      latestUserPromptPrefix: `${'l'.repeat(799)}😀suffix`,
+    };
+    const classifierVisible = await computeContentHashes({
+      ...baseInput,
+      systemPromptPrefix: 's'.repeat(199),
+      userPromptPrefix: 'u'.repeat(799),
+      latestUserPromptPrefix: 'l'.repeat(799),
+    });
+    await expect(computeContentHashes(boundaryInput)).resolves.toEqual(classifierVisible);
+  });
 });
 
 describe('deriveConversationKey', () => {

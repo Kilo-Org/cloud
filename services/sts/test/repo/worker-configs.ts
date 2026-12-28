@@ -1,10 +1,28 @@
 import { execFileSync } from 'node:child_process';
 import { existsSync, lstatSync, readdirSync } from 'node:fs';
 import { join } from 'node:path';
-import { LOCAL_STS_ISSUER, STS_ISSUERS, type StsEnvironment } from '@kilocode/sts-contracts';
+import {
+  AUDIT_QUEUES,
+  CREDENTIAL_ISSUANCE_QUEUE_PREFIX,
+  CREDENTIAL_ISSUANCE_QUEUES,
+  LOCAL_STS_ISSUER,
+  STS_ISSUERS,
+  STS_SCOPE_WORKLOADS,
+  STS_WEBHOOK_AGENT_INGEST_RUNTIME_ADMISSION,
+  auditDeadLetterQueue,
+  isAuditDeadLetterQueue,
+  isAuditQueueName,
+  isInternalReadProxyAuditQueueName,
+  managerLoginAudience,
+  normalizeManagerBaseUrl,
+  normalizeManagerIdentityId,
+  type StsEnvironment,
+} from '@kilocode/sts-contracts';
 import { z } from 'zod';
 import { EnvVarsSchema } from '../../src/env';
 import type { Policy } from '../../src/policy/schema';
+import externalWorkloads from './external-workloads.json';
+import { localWorkloads } from '../../../../dev/local/auth/local-workloads';
 
 /**
  * Every deployed name of the STS Worker and the STS environment it serves. A consumer's top-level
@@ -13,95 +31,79 @@ import type { Policy } from '../../src/policy/schema';
 export const STS_DEPLOYMENTS: ReadonlyMap<string, StsEnvironment> = new Map<string, StsEnvironment>(
   [
     ['sts', 'production'],
-    ['sts-staging', 'staging'],
-    ['sts-local', 'staging'],
+    ['sts-local', 'development'],
   ]
 );
 
 /** Every deployed name of the audit relay. No other Worker binds it. */
-export const AUDIT_RELAY_DEPLOYMENTS: readonly string[] = [
-  'audit-relay',
-  'audit-relay-staging',
-  'audit-relay-local',
-];
+export const AUDIT_RELAY_DEPLOYMENTS: readonly string[] = ['audit-relay', 'audit-relay-local'];
 
 /** [deployed Worker name, resource]: one right on an audit queue or archive bucket. */
 type Grant = readonly [worker: string, resource: string];
 
 /**
- * Each STS deployment produces only to its own environment's STS audit queue, each UTS mint
- * deployment (its audit outbox relay) only to its environment's UTS audit queue, and each migration
- * proxy deployment only to its environment's migration proxy audit queue. The relay trusts the
- * queue a batch arrives on to name its producer, so no producer shares a queue with another.
+ * Each STS deployment produces only to its own environment's STS audit queue, and each UTS mint
+ * deployment (its audit outbox relay) only to its environment's UTS audit queue. The relay trusts
+ * the queue a batch arrives on to name its producer, so no producer shares a queue with another.
  */
 export const AUDIT_QUEUE_PRODUCERS: readonly Grant[] = [
-  ['sts', 'kilo-audit'],
-  ['sts-staging', 'kilo-audit-staging'],
-  ['sts-local', 'kilo-audit-local'],
+  ['sts', AUDIT_QUEUES.sts.production],
+  ['sts-local', AUDIT_QUEUES.sts.development],
   // services/sts/wrangler.test.jsonc, which only the Workers test pool runs.
-  ['sts-test', 'kilo-audit-local'],
-  ['uts', 'kilo-audit-uts'],
-  ['uts-staging', 'kilo-audit-uts-staging'],
-  ['uts-local', 'kilo-audit-uts-local'],
+  ['sts-test', AUDIT_QUEUES.sts.development],
+  ['uts', AUDIT_QUEUES.uts.production],
+  ['uts-local', AUDIT_QUEUES.uts.development],
   // services/uts/wrangler.test.jsonc, which only the Workers test pool runs.
-  ['uts-test', 'kilo-audit-uts-local'],
-  // The migration proxy (services/migration-proxy, design Q64a): its own queue per environment.
-  ['migration-proxy', 'kilo-audit-migration-proxy'],
-  ['migration-proxy-staging', 'kilo-audit-migration-proxy-staging'],
-  ['migration-proxy-local', 'kilo-audit-migration-proxy-local'],
+  ['uts-test', AUDIT_QUEUES.uts.development],
+  ['internal-read-proxy', AUDIT_QUEUES['internal-read-proxy'].production],
+  ['internal-read-proxy-local', AUDIT_QUEUES['internal-read-proxy'].development],
+  ['internal-read-proxy-test', AUDIT_QUEUES['internal-read-proxy'].development],
+];
+
+const relayEnvironment = (worker: string): 'production' | 'development' =>
+  worker.endsWith('-local') ? 'development' : 'production';
+
+const relayQueueEnvironments = [
+  AUDIT_QUEUES.sts,
+  AUDIT_QUEUES.uts,
+  AUDIT_QUEUES['internal-read-proxy'],
 ];
 
 /**
  * Each relay deployment consumes its own environment's audit queues and dead-letter queues. Nothing
  * produces to a dead-letter queue: only the relay's own consumer moves messages there.
  */
-export const AUDIT_QUEUE_CONSUMERS: readonly Grant[] = [
-  ['audit-relay', 'kilo-audit'],
-  ['audit-relay', 'kilo-audit-dlq'],
-  ['audit-relay', 'kilo-audit-uts'],
-  ['audit-relay', 'kilo-audit-uts-dlq'],
-  ['audit-relay-staging', 'kilo-audit-staging'],
-  ['audit-relay-staging', 'kilo-audit-staging-dlq'],
-  ['audit-relay-staging', 'kilo-audit-uts-staging'],
-  ['audit-relay-staging', 'kilo-audit-uts-staging-dlq'],
-  ['audit-relay-local', 'kilo-audit-local'],
-  ['audit-relay-local', 'kilo-audit-local-dlq'],
-  ['audit-relay-local', 'kilo-audit-uts-local'],
-  ['audit-relay-local', 'kilo-audit-uts-local-dlq'],
-  ['audit-relay', 'kilo-audit-migration-proxy'],
-  ['audit-relay', 'kilo-audit-migration-proxy-dlq'],
-  ['audit-relay-staging', 'kilo-audit-migration-proxy-staging'],
-  ['audit-relay-staging', 'kilo-audit-migration-proxy-staging-dlq'],
-  ['audit-relay-local', 'kilo-audit-migration-proxy-local'],
-  ['audit-relay-local', 'kilo-audit-migration-proxy-local-dlq'],
-];
+export const AUDIT_QUEUE_CONSUMERS: readonly Grant[] = AUDIT_RELAY_DEPLOYMENTS.flatMap(worker => {
+  const environment = relayEnvironment(worker);
+  return relayQueueEnvironments.flatMap(queues => [
+    [worker, queues[environment]] as const,
+    [worker, auditDeadLetterQueue(queues[environment])] as const,
+  ]);
+});
 
-export const AUDIT_QUEUE_DEAD_LETTERS: readonly Grant[] = [
-  ['audit-relay', 'kilo-audit-dlq'],
-  ['audit-relay', 'kilo-audit-uts-dlq'],
-  ['audit-relay-staging', 'kilo-audit-staging-dlq'],
-  ['audit-relay-staging', 'kilo-audit-uts-staging-dlq'],
-  ['audit-relay-local', 'kilo-audit-local-dlq'],
-  ['audit-relay-local', 'kilo-audit-uts-local-dlq'],
-  ['audit-relay', 'kilo-audit-migration-proxy-dlq'],
-  ['audit-relay-staging', 'kilo-audit-migration-proxy-staging-dlq'],
-  ['audit-relay-local', 'kilo-audit-migration-proxy-local-dlq'],
-];
+export const AUDIT_QUEUE_DEAD_LETTERS: readonly Grant[] = AUDIT_RELAY_DEPLOYMENTS.flatMap(
+  worker => {
+    const environment = relayEnvironment(worker);
+    return relayQueueEnvironments.map(
+      queues => [worker, auditDeadLetterQueue(queues[environment])] as const
+    );
+  }
+);
 
 // No UTS sender is enrolled yet. The only producer binding is the authenticated relay's Web ingress.
-const C4_PREFIX = 'kilo-audit-credential-issuance-';
+const C4_PREFIX = CREDENTIAL_ISSUANCE_QUEUE_PREFIX;
 const C4_WEB_BINDING = 'CREDENTIAL_ISSUANCE_WEB_QUEUE';
 const C4_WEB_PRODUCERS: readonly Grant[] = AUDIT_RELAY_DEPLOYMENTS.map(worker => [
   worker,
-  `${C4_PREFIX}web${worker.slice('audit-relay'.length)}`,
+  CREDENTIAL_ISSUANCE_QUEUES[relayEnvironment(worker)].web,
 ]);
-const C4_PRIMARY_CONSUMERS: readonly Grant[] = C4_WEB_PRODUCERS.flatMap(([worker, web]) => [
-  [worker, web],
-  [worker, `${C4_PREFIX}uts${worker.slice('audit-relay'.length)}`],
-]);
+const C4_PRIMARY_CONSUMERS: readonly Grant[] = AUDIT_RELAY_DEPLOYMENTS.flatMap(worker => {
+  const queues = CREDENTIAL_ISSUANCE_QUEUES[relayEnvironment(worker)];
+  return [[worker, queues.web] as const, [worker, queues.uts] as const];
+});
 const C4_DEAD_LETTERS: readonly Grant[] = C4_PRIMARY_CONSUMERS.map(([worker, queue]) => [
   worker,
-  `${queue}-dlq`,
+  auditDeadLetterQueue(queue),
 ]);
 const C4_CONSUMERS = [...C4_PRIMARY_CONSUMERS, ...C4_DEAD_LETTERS];
 
@@ -112,7 +114,6 @@ const C4_CONSUMERS = [...C4_PRIMARY_CONSUMERS, ...C4_DEAD_LETTERS];
  */
 export const AUDIT_ARCHIVE_BUCKETS: readonly Grant[] = [
   ['audit-relay', 'kilo-audit-archive'],
-  ['audit-relay-staging', 'kilo-audit-archive-staging'],
   ['audit-relay-local', 'kilo-audit-archive-local'],
   // services/audit-relay/wrangler.test.jsonc, which only the Workers test pool runs.
   ['audit-relay-test', 'kilo-audit-archive-test'],
@@ -123,17 +124,12 @@ export const AUDIT_ARCHIVE_BUCKETS: readonly Grant[] = [
  * different, default-jurisdiction bucket that has none of the lock rules. The local and test
  * buckets are simulated and have no jurisdiction.
  */
-export const EU_ARCHIVE_BUCKETS: readonly string[] = [
-  'kilo-audit-archive',
-  'kilo-audit-archive-staging',
-];
+export const EU_ARCHIVE_BUCKETS: readonly string[] = ['kilo-audit-archive'];
 
 /** Hostnames the STS and relay configs serve, with the config (by top-level name) that owns each. */
 const INTERNAL_HOSTS: ReadonlyMap<string, string> = new Map([
-  ['sts.kiloapps.io', 'sts'],
-  ['sts-staging.kiloapps.io', 'sts'],
+  ['sts.kilo-sts.dev', 'sts'],
   ['audit-relay.kiloapps.io', 'audit-relay'],
-  ['audit-relay-staging.kiloapps.io', 'audit-relay'],
 ]);
 
 /**
@@ -149,30 +145,34 @@ const DEPLOYMENT_OWNERS: ReadonlyMap<string, string> = new Map<string, string>([
   // configs may deploy as them (services/uts/test/repo pins the rest of the UTS names):
   // services/uts/wrangler.dev.jsonc is the `uts-local` config.
   ['uts', 'uts'],
-  ['uts-staging', 'uts'],
-  ['uts-login-rotation', 'uts'],
   ['uts-local', 'uts-local'],
   ['uts-test', 'uts-test'],
-  // The migration proxy holds an audit queue producer grant under these names, so only its own
-  // configs may deploy as them: services/migration-proxy/test/fixtures/e2e/wrangler.jsonc is the
-  // `migration-proxy-local` config.
-  ['migration-proxy', 'migration-proxy'],
-  ['migration-proxy-staging', 'migration-proxy'],
-  ['migration-proxy-local', 'migration-proxy-local'],
+  ['internal-read-proxy', 'internal-read-proxy'],
+  ['internal-read-proxy-local', 'internal-read-proxy'],
+  ['internal-read-proxy-test', 'internal-read-proxy-test'],
 ]);
 
 /**
  * Workloads with a worker-binding policy whose Worker config lives in another repository, which
  * this check cannot read; that repository's review covers the config's STS binding. No config here
  * may deploy under one of these names: it would replace that Worker and, with `props.caller` set to
- * its own top-level name, read that workload's bundle.
+ * its own top-level name, read that workload's bundle. `bouncer-watch` is Kilo-Org/bouncer's watch
+ * Worker, which binds `sts` from its top-level (production) block once bouncer's step 2 lands.
+ * The list lives in external-workloads.json so the deployment-wiring suite reads the same data.
  */
-export const EXTERNAL_WORKLOADS: ReadonlyMap<string, string> = new Map([
-  ['bouncer', 'Kilo-Org/bouncer'],
-  // watch/wrangler.jsonc there is to bind `sts` from its top-level (production) block once
-  // bouncer's step 2 lands.
-  ['bouncer-watch', 'Kilo-Org/bouncer'],
-]);
+export const EXTERNAL_WORKLOADS: ReadonlyMap<string, string> = new Map(
+  Object.entries(externalWorkloads.workloads)
+);
+
+/**
+ * Deployment names reserved for Workers whose config lives in another repository even though this
+ * repository holds no `worker-binding` policy for them. `EXTERNAL_WORKLOADS` covers the names a
+ * policy still backs; a name moves here when its policy is retired, so an in-repo config still
+ * cannot deploy over that Worker.
+ */
+const EXTERNAL_DEPLOYMENT_NAMES: ReadonlyMap<string, string> = new Map(
+  Object.entries(externalWorkloads.deploymentNames)
+);
 
 const STS_ENTRYPOINT = 'SecretsBroker';
 
@@ -187,17 +187,24 @@ export const STS_CLASS_NAMES: readonly string[] = [
   'DenialDO',
   'TokenSignerDO',
   'TokenKeySetDO',
-  'LeaseDO',
   'DeployTokenDO',
+  'GithubAppTokenDO',
+  'DbMigrationLeaseDO',
 ];
 
 // Prefix matches, wider than the deployment lists on purpose: a binding to a name that only looks
 // like STS or the relay fails here instead of slipping past an exact-name list.
 const isStsName = (name: string) => name === 'sts' || name.startsWith('sts-');
+const isUtsName = (name: string) => name === 'uts' || name.startsWith('uts-');
+const isInternalReadProxyName = (name: string) =>
+  name === 'internal-read-proxy' || name.startsWith('internal-read-proxy-');
 const isAuditRelayName = (name: string) =>
   name === 'audit-relay' || name.startsWith('audit-relay-');
-const isInternalName = (name: string) => isStsName(name) || isAuditRelayName(name);
-const isAuditQueue = (queue: string) => queue === 'kilo-audit' || queue.startsWith('kilo-audit-');
+const isInternalName = (name: string) =>
+  isStsName(name) || isAuditRelayName(name) || isInternalReadProxyName(name);
+const RESERVED_HYPERDRIVE_IDS: Readonly<Record<string, string>> = {
+  '001d353b5f8241fa888b66056e674db1': 'internal-read-proxy',
+};
 const isArchiveBucket = (bucket: string) =>
   bucket === 'kilo-audit-archive' || bucket.startsWith('kilo-audit-archive-');
 
@@ -214,6 +221,7 @@ export const INERT_ENVIRONMENT_KEYS: readonly string[] = [
   'ai',
   'ai_search',
   'ai_search_namespaces',
+  'analytics',
   'analytics_engine_datasets',
   'artifacts',
   'assets',
@@ -235,6 +243,7 @@ export const INERT_ENVIRONMENT_KEYS: readonly string[] = [
   'images',
   'jsx_factory',
   'jsx_fragment',
+  'k2',
   'keep_names',
   'kv_namespaces',
   'limits',
@@ -245,12 +254,14 @@ export const INERT_ENVIRONMENT_KEYS: readonly string[] = [
   'minify',
   'mtls_certificates',
   'no_bundle',
+  'otlp',
   'pipelines',
   'placement',
   'preserve_file_names',
   'preview_urls',
   'python_modules',
   'ratelimits',
+  'realtimekit',
   'rules',
   'secrets',
   'send_email',
@@ -349,6 +360,7 @@ const WorkflowSchema = z.strictObject({
   class_name: z.string(),
   script_name: z.string().optional(),
   concurrency: z.unknown().optional(),
+  jurisdiction: z.string().optional(),
   default_retention: z.unknown().optional(),
   limits: z.unknown().optional(),
   schedules: z.unknown().optional(),
@@ -375,6 +387,12 @@ const DispatchNamespaceSchema = z.strictObject({
 });
 
 const ObservabilitySchema = z.looseObject({
+  logs: z
+    .looseObject({
+      enabled: z.boolean().optional(),
+      invocation_logs: z.boolean().optional(),
+    })
+    .optional(),
   traces: z.looseObject({ enabled: z.boolean().optional() }).optional(),
 });
 
@@ -386,11 +404,56 @@ const SecretsStoreSecretSchema = z.strictObject({
   secret_name: z.string(),
 });
 
-/** A Hyperdrive binding: STS sweeps replicas through the ones `LEASE_REPLICA_SWEEP_BINDINGS` names. */
+/** A Hyperdrive binding: the DB migration lease objects connect through the named ones. */
 const HyperdriveBindingSchema = z.strictObject({
   binding: z.string(),
   id: z.string(),
   localConnectionString: z.string().optional(),
+  remote: z.boolean().optional(),
+});
+
+/** A federated credential: the Worker's own Cloudflare identity exchanged for a provider role. */
+const FederatedCredentialSchema = z.discriminatedUnion('provider', [
+  z.strictObject({
+    binding: z.string(),
+    provider: z.literal('aws'),
+    role_arn: z.string(),
+    region: z.string(),
+    audience: z.string().optional(),
+  }),
+  z.strictObject({
+    binding: z.string(),
+    provider: z.literal('gcp'),
+    workload_identity_provider: z.string(),
+    service_account: z.string().optional(),
+    scopes: z.array(z.string()).optional(),
+    subject: z.string().optional(),
+    target_url: z.string().optional(),
+    audience: z.string().optional(),
+  }),
+  z.strictObject({
+    binding: z.string(),
+    provider: z.literal('anthropic'),
+    federation_rule_id: z.string(),
+    organization_id: z.string(),
+    service_account_id: z.string().optional(),
+    workspace_id: z.string().optional(),
+    audience: z.string().optional(),
+  }),
+  z.strictObject({
+    binding: z.string(),
+    provider: z.literal('openai'),
+    identity_provider_id: z.string(),
+    service_account_id: z.string(),
+    audience: z.string().optional(),
+  }),
+]);
+
+/** An OIDC token binding: the Worker mints ID tokens for its own identity. */
+const OidcTokenSchema = z.strictObject({
+  binding: z.string(),
+  audience: z.string(),
+  alg: z.string().optional(),
 });
 
 const RouteObjectSchema = z.strictObject({
@@ -436,6 +499,8 @@ const BINDING_SHAPE = {
   observability: ObservabilitySchema.optional(),
   secrets_store_secrets: z.array(SecretsStoreSecretSchema).optional(),
   hyperdrive: z.array(HyperdriveBindingSchema).optional(),
+  federated_credentials: z.array(FederatedCredentialSchema).optional(),
+  oidc_tokens: z.array(OidcTokenSchema).optional(),
 };
 
 const ENVIRONMENT_SHAPE = {
@@ -487,6 +552,10 @@ export const CLASSIFIED_KEYS: Readonly<Record<string, readonly string[]>> = {
   'exports.*': EXPORT_KEYS,
   'secrets_store_secrets[]': Object.keys(SecretsStoreSecretSchema.shape),
   'hyperdrive[]': Object.keys(HyperdriveBindingSchema.shape),
+  'federated_credentials[]': [
+    ...new Set(FederatedCredentialSchema.options.flatMap(option => Object.keys(option.shape))),
+  ],
+  'oidc_tokens[]': Object.keys(OidcTokenSchema.shape),
 };
 
 export type WorkerConfig = { path: string; config: z.infer<typeof WorkerConfigSchema> };
@@ -527,7 +596,8 @@ export function parseWorkerConfig(path: string, raw: unknown): WorkerConfig {
 
 /**
  * Every Wrangler config in the checkout that a deploy can read, tracked or untracked, test
- * fixtures included (`cloud-agent-e2e.yml` deploys `test/e2e/wrangler.fake-llm.jsonc`).
+ * fixtures included (`test/e2e/deploy/deploy-e2e-worker.sh` deploys
+ * `test/e2e/wrangler.fake-llm.jsonc`).
  * Ignored files stay out: they are configs a script renders at deploy time from a tracked config
  * this scan already reads (`wrangler.runtime-generated.json`, `.wrangler/wrangler.e2e-test.jsonc`).
  */
@@ -594,8 +664,8 @@ export function deployedWorkerConfigPaths(root: string): string[] {
 /** Deploy configs whose top level may leave Logpush off, by exact path, with date and item. */
 export const LOGPUSH_EXCEPTIONS: ReadonlyMap<string, string> = new Map([
   [
-    'services/pages/wrangler.jsonc',
-    '2026-11-28, M309: Pages Kilo handoff code/state POST-body hold',
+    'services/uts/wrangler.jsonc',
+    '2026-12-11, B4-43: Workers Trace Events Logpush ignores redact_query_string and exports raw OAuth callback codes',
   ],
 ]);
 
@@ -695,15 +765,20 @@ function blocksOf({ path, config }: WorkerConfig): Block[] {
   ];
 }
 
-const BINDING_PROP_RECEIVERS: Readonly<Record<string, readonly string[]>> = {
-  'cloudflare-webhook-agent-ingest': ['cloud-agent-next'],
-  'security-auto-analysis': ['cloud-agent-next'],
-  'session-ingest': ['cloud-agent-next'],
-  'cloud-agent-next': [
-    'kilo-code-review-worker',
-    'cloudflare-webhook-agent-ingest',
-    'security-auto-analysis',
-  ],
+type BindingCallersByEntrypoint = Readonly<Record<string, readonly string[]>>;
+
+const WEBHOOK_RUNTIME_ADMISSION_WORKLOADS =
+  STS_SCOPE_WORKLOADS[STS_WEBHOOK_AGENT_INGEST_RUNTIME_ADMISSION.scope];
+
+const BINDING_PROP_RECEIVERS: Readonly<Record<string, BindingCallersByEntrypoint>> = {
+  'cloudflare-webhook-agent-ingest': {
+    WebhookRuntimeAdmission: WEBHOOK_RUNTIME_ADMISSION_WORKLOADS,
+  },
+  'security-auto-analysis': { '': ['cloud-agent-next'] },
+  'session-ingest': { SessionIngestRPC: ['cloud-agent-next'] },
+  'cloud-agent-next': {
+    '': ['cloudflare-webhook-agent-ingest', 'security-auto-analysis'],
+  },
 };
 
 type BindingEdge = {
@@ -715,12 +790,13 @@ type BindingEdge = {
 };
 
 const BINDING_EDGES: readonly BindingEdge[] = [
-  {
-    caller: 'cloud-agent-next',
-    binding: 'WEBHOOK_AGENT_INGEST',
+  ...WEBHOOK_RUNTIME_ADMISSION_WORKLOADS.map((caller): BindingEdge => ({
+    caller,
+    binding: 'WEBHOOK_RUNTIME_ADMISSION',
     service: 'cloudflare-webhook-agent-ingest',
+    entrypoint: 'WebhookRuntimeAdmission',
     envs: [null],
-  },
+  })),
   {
     caller: 'cloud-agent-next',
     binding: 'SECURITY_AUTO_ANALYSIS',
@@ -733,12 +809,6 @@ const BINDING_EDGES: readonly BindingEdge[] = [
     service: 'session-ingest',
     entrypoint: 'SessionIngestRPC',
     envs: [null, 'dev'],
-  },
-  {
-    caller: 'kilo-code-review-worker',
-    binding: 'CLOUD_AGENT_NEXT',
-    service: 'cloud-agent-next',
-    envs: [null],
   },
 ];
 
@@ -772,7 +842,10 @@ function serviceBindingCallerProblems(
     for (const binding of block.bindings.services ?? []) {
       const receiver = receivers.get(binding.service);
       if (receiver === undefined || binding.props === undefined) continue;
-      const allowed = BINDING_PROP_RECEIVERS[receiver];
+      const entrypoints = BINDING_PROP_RECEIVERS[receiver];
+      const entrypoint = binding.entrypoint ?? '';
+      const allowed =
+        entrypoints && Object.hasOwn(entrypoints, entrypoint) ? entrypoints[entrypoint] : undefined;
       const where = `${block.where}: ${binding.binding}`;
       const props = BindingPropsSchema.safeParse(binding.props);
       if (block.preview) {
@@ -783,7 +856,7 @@ function serviceBindingCallerProblems(
         problems.push(`${where}: caller props may bind only ${receiver}, not ${binding.service}`);
       } else if (props.data.caller !== caller) {
         problems.push(`${where}: props.caller must match its top-level name ${caller}`);
-      } else if (!allowed.includes(props.data.caller)) {
+      } else if (!allowed?.includes(props.data.caller)) {
         problems.push(`${where}: caller ${props.data.caller} is not allowed by ${binding.service}`);
       }
     }
@@ -791,12 +864,17 @@ function serviceBindingCallerProblems(
 
   for (const edge of BINDING_EDGES) {
     if (edge.caller !== caller) continue;
+    const matchesEdge = (binding: ServiceBinding) =>
+      binding.binding === edge.binding ||
+      (receivers.get(binding.service) === edge.service &&
+        (binding.entrypoint === edge.entrypoint ||
+          !BINDING_EDGES.some(
+            candidate =>
+              candidate.service === edge.service && candidate.entrypoint === binding.entrypoint
+          )));
     for (const env of edge.envs) {
       const block = blocks.find(candidate => !candidate.preview && candidate.env === env);
-      const matching = block?.bindings.services?.filter(
-        binding =>
-          receivers.get(binding.service) === edge.service || binding.binding === edge.binding
-      );
+      const matching = block?.bindings.services?.filter(matchesEdge);
       const binding = matching?.[0];
       if (
         matching?.length !== 1 ||
@@ -812,19 +890,12 @@ function serviceBindingCallerProblems(
     }
     for (const block of blocks) {
       if (!block.preview && edge.envs.includes(block.env)) continue;
-      if (
-        block.bindings.services?.some(binding => receivers.get(binding.service) === edge.service)
-      ) {
+      if (block.bindings.services?.some(matchesEdge)) {
         problems.push(`${block.where}: ${edge.binding} is not required or permitted in this block`);
       }
     }
   }
   return problems;
-}
-
-function stsCallerFor(owner: string | undefined, bindingName: string): string | undefined {
-  if (owner === 'uts' && bindingName === 'STS_ROTATION') return 'uts-login-rotation';
-  return owner === 'uts-login-rotation' ? undefined : owner;
 }
 
 function stsBindingProblems(
@@ -838,7 +909,12 @@ function stsBindingProblems(
     return [`${where} binds ${binding.service}; a preview runs unreviewed code and binds no STS`];
   }
   const problems: string[] = [];
-  const expected = block.env === null ? 'sts' : `sts-${block.env}`;
+  // Cloud Agent's dev block runs against the local issuer and its separate policy.
+  const localCloudAgent =
+    caller === 'cloud-agent-next' &&
+    block.env === 'dev' &&
+    block.bindings.vars?.STS_ISSUER === LOCAL_STS_ISSUER;
+  const expected = localCloudAgent ? 'sts-local' : block.env === null ? 'sts' : `sts-${block.env}`;
   if (binding.entrypoint !== STS_ENTRYPOINT) {
     problems.push(
       `${where} binds ${binding.service} at entrypoint ${binding.entrypoint ?? '(default)'}; only ${STS_ENTRYPOINT} is public`
@@ -861,23 +937,26 @@ function stsBindingProblems(
     problems.push(`${block.where}: a config with no top-level name binds STS`);
     return problems;
   }
-  const expectedCaller = stsCallerFor(caller, binding.binding);
-  if (expectedCaller === undefined) {
-    problems.push(`${where}: ${caller} is a reserved STS caller, not a Worker name`);
-    return problems;
-  }
-  if (binding.props?.caller !== expectedCaller) {
+  if (binding.props?.caller !== caller) {
     problems.push(
-      `${where} sets props.caller ${JSON.stringify(binding.props?.caller)}; expected the ${expectedCaller === caller ? 'top-level name ' : 'dedicated caller '}${expectedCaller}`
+      `${where} sets props.caller ${JSON.stringify(binding.props?.caller)}; expected the top-level name ${caller}`
     );
   }
-  const policy = workerBindingPolicies.get(expectedCaller);
+  const policy = workerBindingPolicies.get(caller);
   const served = STS_DEPLOYMENTS.get(binding.service);
-  if (policy === undefined) {
-    problems.push(`${block.where}: caller ${expectedCaller} has no worker-binding policy`);
-  } else if (served !== undefined && !policy.environments.includes(served)) {
+  if (localCloudAgent) {
+    if (!localWorkloads['cloud-agent-next']?.scopes.includes('uts:pats.lookup')) {
+      problems.push(`${where}: the local policy must allow unified PAT lookup`);
+    }
+  } else if (policy === undefined) {
+    problems.push(`${block.where}: caller ${caller} has no worker-binding policy`);
+  } else if (
+    served !== undefined &&
+    served !== 'development' &&
+    !policy.environments.includes(served)
+  ) {
     problems.push(
-      `${block.where}: policy ${expectedCaller} does not list ${served}, which ${binding.service} serves`
+      `${block.where}: policy ${caller} does not list ${served}, which ${binding.service} serves`
     );
   }
   return problems;
@@ -885,7 +964,7 @@ function stsBindingProblems(
 
 /** The account's one Secrets Store; production and non-production secrets share it by suffix. */
 const PRODUCTION_SECRETS_STORE = '342a86d9e3a94da698e82d0c6e2a36f0';
-const NON_PRODUCTION_SECRET = /_(DEV|DEVELOPMENT|LOCAL|STAGING|TEST)$/;
+const NON_PRODUCTION_SECRET = /_(DEV|DEVELOPMENT|LOCAL|TEST)$/;
 
 /**
  * Settings that keep a secret-holding Worker's material out of places STS does not control: the
@@ -915,7 +994,7 @@ function secretHolderProblems(
         !NON_PRODUCTION_SECRET.test(secret.secret_name)
       ) {
         problems.push(
-          `${block.where}: ${secret.binding} reads ${secret.secret_name} from the production Secrets Store; a non-production block reads only a _DEV, _DEVELOPMENT, _LOCAL, _STAGING or _TEST secret there`
+          `${block.where}: ${secret.binding} reads ${secret.secret_name} from the production Secrets Store; a non-production block reads only a _DEV, _DEVELOPMENT, _LOCAL or _TEST secret there`
         );
       }
     }
@@ -925,9 +1004,9 @@ function secretHolderProblems(
       problems.push(
         `${block.where} inherits the production crons ${JSON.stringify(productionCrons)}; set triggers.crons to []`
       );
-    } else if (block.env !== 'staging' && crons.length > 0) {
+    } else if (crons.length > 0) {
       problems.push(
-        `${block.where} sets triggers.crons ${JSON.stringify(crons)}; only staging may run schedules outside production, so set []`
+        `${block.where} sets triggers.crons ${JSON.stringify(crons)}; only production may run schedules, so set []`
       );
     }
   }
@@ -951,9 +1030,8 @@ function grantProblem(
 
 /**
  * A queue message carries no producer identity, so the audit relay takes the producer from the
- * queue a batch arrives on: an STS queue may carry only `sts:<env>:` streams with STS sources, a
- * UTS queue only the 8 `uts:<env>:` shard streams with UTS sources, and a migration proxy queue only
- * `migration-proxy:<env>:` streams with migration proxy sources. That holds only while each
+ * queue a batch arrives on: an STS queue may carry only `sts:<env>:` streams with STS sources, and
+ * a UTS queue only the 8 `uts:<env>:` shard streams with UTS sources. That holds only while each
  * audit queue has exactly one producer per environment, which these grants enforce. A foreign
  * consumer (or dead-letter target) would take batches from the relay.
  */
@@ -968,7 +1046,7 @@ function auditQueueProblems(block: Block): string[] {
       problems.push(...grantProblem(C4_WEB_PRODUCERS, worker, queue, what));
       continue;
     }
-    if (!isAuditQueue(queue)) continue;
+    if (!isAuditQueueName(queue)) continue;
     problems.push(
       ...grantProblem(
         AUDIT_QUEUE_PRODUCERS,
@@ -983,18 +1061,18 @@ function auditQueueProblems(block: Block): string[] {
       problems.push(
         ...grantProblem(C4_CONSUMERS, worker, queue, `${block.where} consumes ${queue}`)
       );
-      const expected = queue.endsWith('-dlq') ? undefined : `${queue}-dlq`;
+      const expected = isAuditDeadLetterQueue(queue) ? undefined : auditDeadLetterQueue(queue);
       if (deadLetter !== expected || !queue.startsWith(C4_PREFIX)) {
         problems.push(`${block.where}: ${queue} must use only its own C4 dead-letter queue`);
       }
       continue;
     }
-    if (isAuditQueue(queue)) {
+    if (isAuditQueueName(queue)) {
       problems.push(
         ...grantProblem(AUDIT_QUEUE_CONSUMERS, worker, queue, `${block.where} consumes ${queue}`)
       );
     }
-    if (deadLetter !== undefined && isAuditQueue(deadLetter)) {
+    if (deadLetter !== undefined && isAuditQueueName(deadLetter)) {
       problems.push(
         ...grantProblem(
           AUDIT_QUEUE_DEAD_LETTERS,
@@ -1003,6 +1081,17 @@ function auditQueueProblems(block: Block): string[] {
           `${block.where} dead-letters ${queue} into ${deadLetter}`
         )
       );
+    }
+    if (
+      isInternalReadProxyAuditQueueName(queue) ||
+      (deadLetter !== undefined && isInternalReadProxyAuditQueueName(deadLetter))
+    ) {
+      const expectedDlq = isAuditDeadLetterQueue(queue) ? undefined : auditDeadLetterQueue(queue);
+      if (!isInternalReadProxyAuditQueueName(queue) || deadLetter !== expectedDlq) {
+        problems.push(
+          `${block.where}: ${queue} must use only its own internal-read-proxy dead-letter queue`
+        );
+      }
     }
   }
   return problems;
@@ -1066,9 +1155,28 @@ function internalReferenceProblems(block: Block): string[] {
     );
   for (const object of bindings.durable_objects?.bindings ?? []) {
     const script = object.script_name;
-    if (script !== undefined && isInternalName(script)) {
+    // A cross-script Durable Object binding into sts or uts (any deployment of either) calls
+    // that Worker's exported objects directly, past every HTTP/OIDC/policy check: no other
+    // Worker's config may hold one. A self-reference names this block's own deployment.
+    if (
+      script !== undefined &&
+      script !== block.deployedName &&
+      (isInternalName(script) || isUtsName(script))
+    ) {
       problems.push(
         `${block.where}: ${object.name} binds Durable Object class ${object.class_name} of ${script}; its Durable Objects are internal`
+      );
+    }
+  }
+  for (const hd of bindings.hyperdrive ?? []) {
+    const normalizedId = hd.id.toLowerCase();
+    if (
+      Object.hasOwn(RESERVED_HYPERDRIVE_IDS, normalizedId) &&
+      (block.deployedName === undefined ||
+        DEPLOYMENT_OWNERS.get(block.deployedName) !== RESERVED_HYPERDRIVE_IDS[normalizedId])
+    ) {
+      problems.push(
+        `${block.where}: hyperdrive ${hd.binding} binds reserved id ${hd.id}, which only ${RESERVED_HYPERDRIVE_IDS[normalizedId]} may use`
       );
     }
   }
@@ -1101,6 +1209,30 @@ function routeProblems(block: Block, owner: string | undefined): string[] {
     }
   }
   return problems;
+}
+
+/**
+ * Federated credentials and OIDC tokens carry the Worker's production identity, and Wrangler
+ * inherits neither into a named environment. Only the top level of a deployed config may bind them:
+ * a preview runs unreviewed code, and a named env, dev, test or fixture config is not production.
+ */
+function identityBindingProblems(path: string, block: Block): string[] {
+  const production =
+    !block.preview &&
+    block.env === null &&
+    isDeployedWorkerConfig({ path, directory: false }) &&
+    !/(^|\/)test\//.test(path);
+  if (production) return [];
+  return [
+    ...(block.bindings.federated_credentials ?? []).map(
+      credential =>
+        `${block.where}: federated credential ${credential.binding} binds a Worker identity outside the top level of a deployed wrangler.jsonc`
+    ),
+    ...(block.bindings.oidc_tokens ?? []).map(
+      token =>
+        `${block.where}: OIDC token ${token.binding} binds a Worker identity outside the top level of a deployed wrangler.jsonc`
+    ),
+  ];
 }
 
 /** A preview binds no STS, so only the deployed blocks count. */
@@ -1159,7 +1291,9 @@ export function workerConfigProblems(
           `${block.where} deploys as ${block.deployedName}, which only the ${owner} config deploys`
         );
       }
-      const external = EXTERNAL_WORKLOADS.get(block.deployedName ?? '');
+      const deployedName = block.deployedName ?? '';
+      const external =
+        EXTERNAL_WORKLOADS.get(deployedName) ?? EXTERNAL_DEPLOYMENT_NAMES.get(deployedName);
       if (external !== undefined) {
         problems.push(
           `${block.where} deploys as ${block.deployedName}, whose config lives in ${external}`
@@ -1169,6 +1303,7 @@ export function workerConfigProblems(
       problems.push(...internalReferenceProblems(block));
       problems.push(...auditQueueProblems(block));
       problems.push(...archiveBucketProblems(block));
+      problems.push(...identityBindingProblems(worker.path, block));
       if (!worker.path.startsWith('services/sts/')) {
         for (const object of block.bindings.durable_objects?.bindings ?? []) {
           if (STS_CLASS_NAMES.includes(object.class_name)) {
@@ -1252,8 +1387,8 @@ export function internalWorkerProblems(configs: readonly WorkerConfig[]): string
  * block, and `readConfig` refuses every request when one is missing or malformed (a bad kid in
  * `TOKEN_SIGNING_KIDS_REVOKED`, say), so each block must pass `EnvVarsSchema` on its own, and its
  * `STS_ISSUER` must be the issuer verifiers expect for its environment (`STS_ISSUERS`), or the
- * local block's own loopback issuer, which only a local run serves. Each replica
- * `LEASE_REPLICA_SWEEP_BINDINGS` names must be a Hyperdrive binding of the same block.
+ * local block's own loopback issuer, which only a local run serves. Each
+ * `DB_MIGRATION_LEASE_TARGETS` Hyperdrive binding must exist in the same block.
  */
 export function stsVarProblems(configs: readonly WorkerConfig[]): string[] {
   const problems: string[] = [];
@@ -1272,12 +1407,61 @@ export function stsVarProblems(configs: readonly WorkerConfig[]): string[] {
         );
       }
       const hyperdrive = new Set((block.bindings.hyperdrive ?? []).map(entry => entry.binding));
-      for (const replica of vars.data.LEASE_REPLICA_SWEEP_BINDINGS) {
-        if (!hyperdrive.has(replica)) {
+      for (const [targetName, targetConfig] of Object.entries(
+        vars.data.DB_MIGRATION_LEASE_TARGETS
+      )) {
+        if (targetConfig?.mode === 'hyperdrive' && !hyperdrive.has(targetConfig.binding)) {
           problems.push(
-            `${block.where}: LEASE_REPLICA_SWEEP_BINDINGS names ${replica}, which is no Hyperdrive binding of this block`
+            `${block.where}: DB_MIGRATION_LEASE_TARGETS.${targetName} names ${targetConfig.binding}, which is no Hyperdrive binding of this block`
           );
         }
+      }
+    }
+  }
+  return problems;
+}
+
+/**
+ * Problems with the audit relay's production OIDC token audience: Wrangler requires `audience` to
+ * be a literal, so it repeats `INFISICAL_AUDIT_URL` and `INFISICAL_AUDIT_IDENTITY_ID` instead of
+ * deriving them at deploy time. They must stay equal to the audience the runtime exchanges the
+ * token for, normalized the same way the runtime reads them.
+ */
+export function auditRelayOidcProblems(configs: readonly WorkerConfig[]): string[] {
+  const problems: string[] = [];
+  for (const worker of configs.filter(({ config }) => config.name === 'audit-relay')) {
+    for (const block of blocksOf(worker).filter(
+      candidate => !candidate.preview && candidate.env === null
+    )) {
+      const rawUrl = block.bindings.vars?.INFISICAL_AUDIT_URL;
+      const rawIdentity = block.bindings.vars?.INFISICAL_AUDIT_IDENTITY_ID;
+      let normalizedUrl: string | null = null;
+      let normalizedIdentity: string | null = null;
+      if (typeof rawUrl === 'string' && rawUrl.trim() !== '') {
+        normalizedUrl = normalizeManagerBaseUrl(rawUrl);
+      } else {
+        problems.push(`${block.where}: INFISICAL_AUDIT_URL must be a non-empty string`);
+      }
+      if (typeof rawIdentity === 'string' && rawIdentity.trim() !== '') {
+        normalizedIdentity = normalizeManagerIdentityId(rawIdentity);
+      } else {
+        problems.push(`${block.where}: INFISICAL_AUDIT_IDENTITY_ID must be a non-empty string`);
+      }
+      const tokens = (block.bindings.oidc_tokens ?? []).filter(
+        token => token.binding === 'INFISICAL_AUDIT_OIDC'
+      );
+      if (tokens.length !== 1) {
+        problems.push(
+          `${block.where}: expected exactly one oidc_tokens entry with binding INFISICAL_AUDIT_OIDC, found ${tokens.length}`
+        );
+        continue;
+      }
+      if (normalizedUrl === null || normalizedIdentity === null) continue;
+      const expected = managerLoginAudience(normalizedUrl, normalizedIdentity);
+      if (tokens[0].audience !== expected) {
+        problems.push(
+          `${block.where}: INFISICAL_AUDIT_OIDC audience is ${tokens[0].audience}, expected ${expected}`
+        );
       }
     }
   }
@@ -1300,6 +1484,8 @@ export function workerBindingPolicyProblems(
     .map(policy => policy.workload);
   for (const workload of workloads) {
     if (EXTERNAL_WORKLOADS.has(workload)) continue;
+    // STS mints its own service tokens in-process without a service binding to itself.
+    if (workload === 'sts' && configs.some(worker => worker.config.name === 'sts')) continue;
     const bindsHere = configs.some(worker =>
       blocksOf(worker).some(
         block =>
@@ -1307,7 +1493,7 @@ export function workerBindingPolicyProblems(
           (block.bindings.services ?? []).some(
             binding =>
               isStsName(binding.service) &&
-              stsCallerFor(worker.config.name, binding.binding) === workload &&
+              worker.config.name === workload &&
               binding.props?.caller === workload
           )
       )

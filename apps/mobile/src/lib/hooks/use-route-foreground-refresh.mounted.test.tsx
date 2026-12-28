@@ -77,9 +77,20 @@ const KEYS: readonly (readonly unknown[])[] = [['securityAgent'], ['organization
 
 const renderCount = { value: 0 };
 
-function Probe({ queryKeys }: { queryKeys: readonly (readonly unknown[])[] }) {
+function Probe({
+  queryKeys,
+  onRefresh,
+  excludeQueryKeys,
+}: {
+  queryKeys: readonly (readonly unknown[])[];
+  onRefresh?: () => void | Promise<void>;
+  excludeQueryKeys?: readonly (readonly unknown[])[];
+}) {
   renderCount.value += 1;
-  useRouteForegroundRefresh(queryKeys);
+  useRouteForegroundRefresh(queryKeys, {
+    ...(onRefresh === undefined ? {} : { onRefresh }),
+    ...(excludeQueryKeys === undefined ? {} : { excludeQueryKeys }),
+  });
   return createElement('ProbeText', null, 'probe');
 }
 
@@ -92,14 +103,15 @@ function AppWideProbe({ queryKeys }: { queryKeys: readonly (readonly unknown[])[
 const mountedRenderers: TestRenderer.ReactTestRenderer[] = [];
 
 async function renderProbe(
-  queryKeys: readonly (readonly unknown[])[]
+  queryKeys: readonly (readonly unknown[])[],
+  onRefresh?: () => void | Promise<void>
 ): Promise<TestRenderer.ReactTestRenderer> {
   const rendererRef: { current: TestRenderer.ReactTestRenderer | undefined } = {
     current: undefined,
   };
   await act(async () => {
     await Promise.resolve();
-    rendererRef.current = TestRenderer.create(createElement(Probe, { queryKeys }));
+    rendererRef.current = TestRenderer.create(createElement(Probe, { queryKeys, onRefresh }));
   });
   const renderer = rendererRef.current;
   if (!renderer) {
@@ -111,7 +123,8 @@ async function renderProbe(
 
 async function renderProbeWithProvider(
   queryClient: QueryClient,
-  queryKeys: readonly (readonly unknown[])[]
+  queryKeys: readonly (readonly unknown[])[],
+  excludeQueryKeys?: readonly (readonly unknown[])[]
 ): Promise<TestRenderer.ReactTestRenderer> {
   const rendererRef: { current: TestRenderer.ReactTestRenderer | undefined } = {
     current: undefined,
@@ -122,7 +135,7 @@ async function renderProbeWithProvider(
       createElement(
         QueryClientProvider,
         { client: queryClient },
-        createElement(Probe, { queryKeys })
+        createElement(Probe, { queryKeys, excludeQueryKeys })
       )
     );
   });
@@ -259,6 +272,45 @@ describe('useRouteForegroundRefresh mounted', () => {
     expect(invalidateQueries).toHaveBeenNthCalledWith(1, { queryKey: ['securityAgent'] });
     expect(invalidateQueries).toHaveBeenNthCalledWith(2, { queryKey: ['organizations'] });
   });
+
+  it('runs onRefresh instead of invalidating the keys on foreground and focus regain', async () => {
+    const onRefresh = vi.fn();
+    await renderProbe(KEYS, onRefresh);
+
+    act(() => {
+      focusEffect.effect?.();
+    });
+    expect(onRefresh).not.toHaveBeenCalled();
+
+    backgroundThenActive();
+    expect(onRefresh).toHaveBeenCalledTimes(1);
+    expect(invalidateQueries).not.toHaveBeenCalled();
+
+    act(() => {
+      focusEffect.effect?.();
+    });
+    expect(onRefresh).toHaveBeenCalledTimes(2);
+    expect(invalidateQueries).not.toHaveBeenCalled();
+  });
+
+  it('still records the recovery scope when onRefresh is provided', async () => {
+    await renderProbe(KEYS, vi.fn());
+
+    expect(getRouteRecoveryScope(navigation.current)).toEqual(KEYS);
+  });
+
+  it('handles a rejected onRefresh without an unhandled rejection', async () => {
+    const onRefresh = vi.fn().mockRejectedValue(new Error('network down'));
+    await renderProbe(KEYS, onRefresh);
+
+    backgroundThenActive();
+    await act(async () => {
+      await Promise.resolve();
+    });
+
+    expect(onRefresh).toHaveBeenCalledTimes(1);
+    expect(invalidateQueries).not.toHaveBeenCalled();
+  });
 });
 
 describe('useRouteForegroundRefresh key matching with a real QueryClient', () => {
@@ -303,5 +355,29 @@ describe('useRouteForegroundRefresh key matching with a real QueryClient', () =>
     backgroundThenActive();
 
     expect(queryClient.getQueryState([['user', 'getMe']])?.isInvalidated).toBe(false);
+  });
+
+  it('skips excluded prefixes while invalidating the rest of a matching prefix', async () => {
+    const queryClient = new QueryClient();
+    const queryFn = vi.fn().mockResolvedValue('sentinel');
+    const creditKey = [
+      ['organizations', 'creditTransactionsPage'],
+      { input: { organizationId: 'org-1' }, type: 'query' },
+    ] as const;
+    const listKey = [['organizations', 'list'], { input: {}, type: 'query' }] as const;
+    await queryClient.query({ queryKey: creditKey, queryFn });
+    await queryClient.query({ queryKey: listKey, queryFn });
+
+    await renderProbeWithProvider(
+      queryClient,
+      [[['organizations']]],
+      [[['organizations', 'creditTransactionsPage']]]
+    );
+
+    backgroundThenActive();
+
+    expect(queryClient.getQueryState(creditKey)?.isInvalidated).not.toBe(true);
+    expect(queryClient.getQueryState(listKey)?.isInvalidated).toBe(true);
+    expect(getRouteRecoveryScope(navigation.current)).toEqual([[['organizations']]]);
   });
 });

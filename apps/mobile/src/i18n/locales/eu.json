@@ -211,7 +211,8 @@
         "links": "Estekak",
         "images": "Irudiak"
       }
-    }
+    },
+    "deleteTitle": "Ezabatu {{label}}?"
   },
   "language": {
     "restarting": "Hizkuntza aplikatzeko berrabiarazten",
@@ -226,15 +227,8 @@
   },
   "login": {
     "welcome": "Ongi etorri",
-    "retrySignIn": "Saiatu berriro saioa hasten",
+    "subtitle": "Hasi saioa Kilon jarraitzeko.",
     "logo": "Kiloren logoa",
-    "continuingSignIn": "Saioa hasteko prozesuak aurrera jarraitzen du.",
-    "signInCode": "Saioa hasteko zure kodea:",
-    "signInCodeAccessibility": "Saioa hasteko kodea: {{code}}",
-    "openSignInPageInBrowser": "Ireki saioa hasteko orria nabigatzailean",
-    "copySignInLink": "Kopiatu saioa hasteko esteka",
-    "cancelSignIn": "Utzi saio-hasiera bertan behera",
-    "startingSignIn": "Saioa hasten…",
     "organizationUsesSso": "Zure erakundeak saio-hasiera bakarra erabiltzen du.",
     "continueWithSso": "Jarraitu SSOrekin",
     "useDifferentEmail": "Erabili beste helbide elektroniko bat",
@@ -248,25 +242,20 @@
     "codeArrivalHint": "Helbide honek baldintzak betetzen baditu, kodea minutu baten barruan iritsiko da.",
     "verifyCode": "Egiaztatu kodea",
     "resendCode": "Bidali kodea berriro",
-    "termsPrefix": "Jarraitzean, onartzen dituzu gure ",
-    "termsInSentence": "Zerbitzu-baldintzak",
-    "terms": "Baldintzak",
-    "termsConnector": " eta ",
-    "termsSuffix": ".",
     "moreSignInOptions": "Saioa hasteko aukera gehiago",
     "passkeyCancelled": "Sarbide-gakoarekin saioa hasteari utzi zaio. Saiatu berriro.",
     "passkeyNotFound": "Ez dago sarbide-gakorik gordeta gailu honetarako. Hasi saioa Apple, Google edo zure posta elektronikoarekin.",
     "passkeyUnsupported": "Sarbide-gakoak ez daude erabilgarri gailu honetan. Hasi saioa Apple, Google edo zure posta elektronikoarekin.",
-    "passkeyFailed": "Ezin izan da sarbide-gako batekin saioa hasi. Saiatu berriro.",
+    "passkeyFailed": "Sarbide-gako horrekin ezin izan da saioa hasi. Hasi saioa Apple, Google edo zure posta elektronikoarekin.",
     "couldNotCompleteSignIn": "Ezin izan da saioa hasteko prozesua amaitu. Saiatu berriro.",
     "sessionEnded": "Zure saioa amaitu da. Hasi saioa berriro.",
     "signInCodeExpired": "Saioa hasteko zure kodea iraungi da. Saiatu berriro.",
     "accessDenied": "Sarbidea ukatu da.",
     "codeSent": "Kodea bidalita",
-    "accountCreated": "Kontua sortu da. Ongi etorri Kilora.",
     "pleaseEnterEmail": "Sartu zure helbide elektronikoa.",
     "signInCodeField": "Saioa hasteko kodea",
-    "or": "edo"
+    "or": "edo",
+    "termsLeadIn": "Jarraitzean, honako hauek onartzen dituzu:"
   },
   "pendingLink": {
     "description": "Kontu batek {{email}} erabiltzen du dagoeneko. {{provider}} gehitzeko, hasi saioa kontu horren metodoetako batekin.",
@@ -274,14 +263,7 @@
     "continueInBrowser": "Jarraitu nabigatzailean",
     "startAgain": "Hasi berriro",
     "expired": "{{provider}} gehitzeko eskaera hau iraungi egin da.",
-    "noMethods": "Kontu honek ez du saioa hasteko beste metodorik; beraz, ezin da {{provider}} gehitu.",
-    "linked": "{{provider}} zure kontuan gehitu da.",
-    "failedExpired": "Ez da {{provider}} gehitu, eskaera iraungi delako.",
-    "failedWrongAccount": "Ez da {{provider}} gehitu, beste kontu batean hasi duzulako saioa.",
-    "failedAccountAlreadyLinked": "Ez da {{provider}} gehitu, dagoeneko beste kontu bati lotuta dagoelako.",
-    "failedProviderAlreadyLinked": "Ez da {{provider}} gehitu, zure kontuak dagoeneko beste {{provider}} saio-hasiera bat duelako.",
-    "failedLinking": "Ezin izan da {{provider}} zure kontuan gehitu.",
-    "notAdded": "Saioa hasi duzu. Ez da {{provider}} zure kontuan gehitu."
+    "noMethods": "Kontu honek ez du saioa hasteko beste metodorik; beraz, ezin da {{provider}} gehitu."
   },
   "profile": {
     "creditHistorySubtitle": "Erosketak, ordainagiriak eta kredituen jarduera",
@@ -385,13 +367,6 @@
     },
     "signInMethods": {
       "title": "Saioa hasteko metodoak",
-      "unlink": "Desestekatu",
-      "unlinkProvider": "Desestekatu {{provider}}",
-      "unlinkTitle": "Desestekatu {{provider}}?",
-      "unlinkMessage": "Aurrerantzean ezingo duzu saioa hasi {{provider}} bidez. Beste metodoak bere horretan geratuko dira.",
-      "unlinked": "{{provider}} desestekatu da",
-      "lastMethod": "Ezingo duzu zure saioa hasteko metodo bakarra desestekatu. Estekatu beste metodo bat lehenengo.",
-      "notLinked": "{{provider}} jada ez dago zure kontuarekin estekatuta.",
       "linkAnother": "Estekatu beste hornitzaile bat",
       "linkAnotherSubtitle": "kilo.ai-ko konektatutako kontuen orria irekitzen du",
       "emptyTitle": "Ez dago saioa hasteko metodorik",
@@ -439,7 +414,6 @@
       "testIncomplete": "Hornitzaileak proba amaitu aurretik eten zuen. Saiatu berriro.",
       "testUnsupportedProvider": "Hornitzaile hau jada ez da onartzen. Kendu gakoa.",
       "testUnreadableKey": "Ezin izan da gordetako gakoa irakurri. Saiatu geroago.",
-      "testDeprecatedProvider": "Hornitzaile hau zaharkituta dago, beraz ezin da haren gakoa probatu.",
       "keyManagedByCodingPlan": "Kodetze-plan batek hornitzaile honen gakoa kudeatzen du, eta gakoa irakurtzeko soilik da. Zure gakoa gehitzeko, kodetze-plana bertan behera utzi behar duzu.",
       "providerUnavailable": "Hornitzaile hau oraindik ez dago erabilgarri, beraz, ezin duzu gako bat gehitu.",
       "testFailed": "Gakoaren proba huts egin du. Saiatu berriro.",
@@ -456,7 +430,6 @@
       "privateKeyBlockRequired": "Itsatsi gako-bloke osoa, BEGIN lerrotik END lerroa arte.",
       "privateKeyEncrypted": "Gako-bloke hau pasahitz batekin babestuta dago. Itsatsi pasahitzik ez duen zerbitzu-kontuaren gako bat.",
       "names": {
-        "codestral": "Codestral zaharra soilik",
         "openai": "OpenAI API",
         "openaiChatgpt": "OpenAI (Hasi saioa ChatGPT-rekin)",
         "xiaomi": "Xiaomi (erabileraren araberako fakturazioa)",
@@ -468,7 +441,17 @@
       "mappingGatewayModel": "Atebideko ereduaren slug-a",
       "mappingCustomModel": "Inplementazio-izena",
       "addMapping": "Gehitu esleipena",
-      "removeMapping": "Kendu {{number}}. esleipena"
+      "removeMapping": "Kendu {{number}}. esleipena",
+      "kiloCreditsFallback": {
+        "title": "Erabili Kilo kredituak ordezko gisa",
+        "descriptionEnabled": "Erakundearen BYOK gakoek, kideen ChatGPT konexioek edo Claude estekak zerbitzatu ezin dituzten eskaerak Kiloren hornitzaile propioetan jarraituko dute eta erakundearen Kilo kredituei kargatuko zaizkie.",
+        "descriptionDisabled": "Erakundearen BYOK gakoek, kideen ChatGPT konexioek edo Claude estekak zerbitzatu ezin dituzten eskaerek, horren ordez, errore batekin huts egiten dute. Erakundearen Kilo kredituak ez dira inoiz haientzat erabiltzen.",
+        "scopeNote": "BYOK biderik ez duten modeloen eskaerek, edo gakoak eta konexioak deskonektatuta edo guztiak desaktibatuta dituzten modeloen eskaerek, beti Kilo kredituak erabiltzen dituzte. Auto modeloek beti Kilo kredituak erabiltzen dituzte ordezko gisa.",
+        "readOnly": "Erakundearen jabeek eta administratzaileek soilik alda dezakete ezarpen hau.",
+        "loadFailed": "Ezin izan da ezarpen hau kargatu.",
+        "personalDescriptionEnabled": "Zure BYOK gakoek, ChatGPT konexioak edo Claude estekek zerbitzatu ezin dituzten eskaerak (muga gaindituta, kuota agortuta edo hutsegitea) Kiloren hornitzaile propioekin jarraitzen dute eta zure Kilo kredituei kargatzen zaizkie.",
+        "personalDescriptionDisabled": "Zure BYOK gakoek, ChatGPT konexioak edo Claude estekek zerbitzatu ezin dituzten eskaerek (muga gaindituta, kuota agortuta edo hutsegitea) errore batekin huts egiten dute horren ordez. Zure Kilo kredituak ez dira inoiz horietarako erabiltzen."
+      }
     },
     "dataExport": {
       "title": "Zure datuak",
@@ -497,7 +480,7 @@
     "blockedPeople": {
       "title": "Blokeatutako eta isilarazitako pertsonak",
       "rowSubtitle": "Pull request eztabaidetatik ezkutatutako pertsonak",
-      "description": "Pull request baten iruzkin batetik ere blokeatu edo isilarazi dezakezu norbait.",
+      "description": "Bateratze-eskaera baten iruzkin batetik ere blokeatu edo isilarazi dezakezu norbait.",
       "blockedSection": "Blokeatutako pertsonak",
       "mutedSection": "Isilarazitako pertsonak",
       "unblock": "Desblokeatu",
@@ -507,7 +490,7 @@
       "unblocked": "{{login}} desblokeatu da",
       "unmuted": "{{login}} jada ez dago isilarazita",
       "emptyTitle": "Ez dago inor ezkutatuta",
-      "emptyDescription": "Pull request eztabaida batetik blokeatzen edo isilarazten dituzun pertsonak hemen agertzen dira."
+      "emptyDescription": "Bateratze-eskaera baten eztabaidatik blokeatzen edo isilarazten dituzun pertsonak hemen agertzen dira."
     },
     "signOutWeb": {
       "title": "Itxi web-saio guztiak",
@@ -571,6 +554,10 @@
       "chat": "txata",
       "notifications": "jakinarazpenak",
       "integrations": "integrazioak"
+    },
+    "personalAccessTokens": {
+      "title": "Sarbide-token pertsonalak",
+      "rowSubtitle": "kilo.ai-ko sarbide-token pertsonalen orria irekitzen du"
     }
   },
   "preferences": {
@@ -597,7 +584,7 @@
     "biometricUnlock": "Desblokeatu biometriarekin",
     "biometricUnlockSubtitle": "Desblokeatu aplikazioa abiaraztean eta atzeko planoan bost minutu igaro ondoren.",
     "gatewayTranscription": "Kilo Gateway bidezko transkripzioa",
-    "gatewayTranscriptionSubtitle": "Transkribatu ahots-sarrera gailuaren hitz-sorgailuaren ordez Kilo Gateway eredu batekin. Zure grabaketa Kilo Gatewayra bidaltzen da.",
+    "gatewayTranscriptionSubtitle": "Transkribatu ahots-sarrera gailuaren ahots-ezagutzaren ordez Kilo Gateway eredu batekin. Zure grabaketa Kilo Gatewayra bidaltzen da.",
     "transcriptionModel": "$t(transcriptionModel.title)",
     "condenseToolCalls": "Tresna-deiak txikitu",
     "condenseToolCallsSubtitle": "Elkartu jarraian dauden tresna-deiak ireki dezakezun errenkada batean.",
@@ -626,7 +613,7 @@
     "fileNavigator": {
       "couldNotLoadFiles": "Ezin izan dira fitxategiak kargatu.",
       "retryLoadingFiles": "Saiatu fitxategiak berriro kargatzen",
-      "filterPlaceholder": "Fitxategiaren bidea",
+      "filterPlaceholder": "Iragazi fitxategiak bidearen arabera",
       "viewedCount": "{{viewed}} / {{total}} ikusita",
       "viewedCount_one": "{{viewed}} / {{total}} ikusita",
       "viewedCount_other": "{{viewed}} / {{total}} ikusita",
@@ -1060,7 +1047,7 @@
       "stateOpenApproved": "Irekita · Onartuta",
       "stateOpenChangesRequested": "Irekita · Aldaketak eskatuta",
       "stateOpenReviewRequired": "Irekita · Berrikuspena behar da",
-      "stateOpen": "Ireki",
+      "stateOpen": "Irekita",
       "unknownAuthor": "Egile ezezaguna",
       "commit_one": "egikaritze",
       "commit": "egikaritze",
@@ -1158,7 +1145,7 @@
       "mergeRequest": "Merge-eskaera",
       "mergeRequestNumber": "Merge-eskaera !{{number}}",
       "shareMergeRequest": "Partekatu merge-eskaera",
-      "viewOnProvider": "Ikusi {{provider}}(e)n",
+      "viewOnProvider": "Ikusi {{provider}}-en",
       "mergeRequestUnavailable": "Merge-eskaera ez dago eskuragarri",
       "unavailableDescription": "Baliteke konexioak huts egin izana, edo agian elementua ezabatuta egotea edo eskuraezina izatea.",
       "accessDeniedMergeRequest": "Ez duzu baimenik merge-eskaera hau ikusteko.",
@@ -1241,6 +1228,7 @@
       "replied": "Erantzuna bidali da",
       "empty": "Idatzi erantzun bat eta gero bidali.",
       "failed": "Ezin izan da erantzun. Ukitu berriro saiatzeko.",
+      "locked": "Ireki Kilo desblokeatzeko eta erantzuteko.",
       "unavailable": "Eskaera honek jada ez du itxaroten."
     }
   },
@@ -1376,8 +1364,8 @@
       "toolNameError": "{{name}} tresnak errore bat izan du.",
       "cancelReasonSuperseded": "Commit berri bat push egin da, beraz berrikuspen hau ordeztu da.",
       "cancelReasonIntegrationDisconnected": "{{platform}} deskonektatuta dago, beraz berrikuspen hau bertan behera utzi da. Konektatu berriro, eta exekutatu berrikuspena berriro.",
-      "cancelReasonBitbucketReviewerDisabled": "Code Reviewer itzali egin da Bitbucket-erako, beraz berrikuspen hau bertan behera utzi da. Gaitu berriro, eta exekutatu berrikuspena berriro.",
-      "cancelReasonBitbucketPullRequestChanged": "Bitbucket-eko pull requesta aldatu da, beraz berrikuspen hau ordeztu da.",
+      "cancelReasonBitbucketReviewerDisabled": "Kode-berrikuslea desgaitu da Bitbucket-erako, beraz berrikuspen hau bertan behera utzi da. Gaitu berriro, eta exekutatu berrikuspena berriro.",
+      "cancelReasonBitbucketPullRequestChanged": "Bitbucket-eko bateratze-eskaera aldatu da, beraz berrikuspen hau ordeztu da.",
       "cancelReasonCancelled": "Berrikuspen hau bertan behera utzi da.",
       "cancelReasonInterrupted": "Berrikuspen hau eten da."
     },
@@ -1396,12 +1384,12 @@
       "proposalDetails": "Proposamenaren xehetasunak",
       "proposalTitle": "Proposamenaren izenburua",
       "rationale": "Justifikazioa",
-      "saveFirst": "Gorde aldaketak pull request bat ireki aurretik.",
+      "saveFirst": "Gorde aldaketak bateratze-eskaera bat ireki aurretik.",
       "proposalSaved": "Proposamena gordeta",
       "proposalDismissed": "Proposamena baztertuta",
       "dismissProposalTitle": "Proposamena baztertu?",
       "dismissProposalMessage": "Proposamen hau zerrenda aktibotik kenduko da, eta ezin izango da berrezarri.",
-      "prOpened": "REVIEW.md fitxategirako pull requesta irekita",
+      "prOpened": "REVIEW.md fitxategirako bateratze-eskaera irekita",
       "alreadyPresent": "Jarraibideak dagoeneko REVIEW.md fitxategian daude",
       "status": {
         "open": "Irekita",
@@ -1411,11 +1399,11 @@
         "superseded": "Dagoeneko badago"
       },
       "noProposalsDescription": "Berrikuspen-memoriaren proposamenak hemen agertuko dira Kilok mantentzaileen erantzunak aztertu ondoren.",
-      "changeRequestInProgress": "Kilo dagoeneko pull request bat irekitzen ari da proposamen honetarako. Saiatu berriro une bat barru.",
+      "changeRequestInProgress": "Kilo dagoeneko bateratze-eskaera bat irekitzen ari da proposamen honetarako. Saiatu berriro une bat barru.",
       "changeRequestNotActionable": "Proposamen hau ezin da jada onartu. Itxi eta freskatu zerrenda.",
       "changeRequestNoGitHubAccess": "GitHub konexio batek ere ez du biltegi honetarako sarbiderik. Berraskonektatu GitHub biltegi honetarako sarbidearekin eta saiatu berriro.",
-      "changeRequestMissingPermissions": "Kiloren GitHub App-ak ezin ditu pull requestak ireki biltegi honetan. Biltegiko jabe batek eduki eta pull requestetarako idazteko baimena eman behar dio aplikazioari eta saiatu berriro.",
-      "changeRequestFailed": "Kilok ezin izan du pull requesta ireki. Saiatu berriro une bat barru.",
+      "changeRequestMissingPermissions": "Kiloren GitHub aplikazioak ezin ditu bateratze-eskaerak ireki biltegi honetan. Biltegiko jabe batek eduki eta bateratze-eskaeretarako idazteko baimena eman behar dio aplikazioari, eta saiatu berriro.",
+      "changeRequestFailed": "Kilok ezin izan du bateratze-eskaera ireki. Saiatu berriro une bat barru.",
       "proposalConflict": "Beste berrikuspen-memoria proposamen bat oraindik aktibo dago biltegi honetarako.",
       "offAction": "Berrikuspen-memoria desgaituta dago. Gaitu, eta saiatu berriro.",
       "analyze": {
@@ -1830,7 +1818,7 @@
       "supersededOn": "Ordezkatuta geratu zen data",
       "severityLabel": "Larritasuna: {{severity}}",
       "package": "Paketea",
-      "vulnerableVersions": "Bertsio ahulak",
+      "vulnerableVersions": "Bertsio zaurgarriak",
       "patchedVersion": "Adabakia duen bertsioa",
       "noPatchAvailable": "Ez dago adabakirik",
       "cve": "CVE",
@@ -2016,7 +2004,6 @@
     },
     "scopeEntry": {
       "connectDescription": "Instalatu Kiloren GitHub aplikazioa Dependabot-en abisuak automatikoki sinkronizatzeko eta zure biltegietako segurtasun-aurkikuntzak kudeatzeko.",
-      "connectOwnerOnly": "Eskatu erakundeko jabe bati edo administratzaile bati {{platform}} konekta dezan.",
       "connectTitle": "Konektatu GitHub hasteko",
       "couldNotLoad": "Ezin izan da segurtasun-agentea kargatu.",
       "installApp": "Instalatu GitHub aplikazioa",
@@ -2340,7 +2327,7 @@
       "branchEmpty": "Ez dago adarrik eskuragarri",
       "branchListIncomplete": "Adar batzuk baino ez dira erakusten. Biltegi honek zerrenda honek sar ditzakeena baino adar gehiago ditu.",
       "branchPlaceholder": "Hautatu adar bat",
-      "runOnWithTarget": "Exekutatu honetan: {{target}}",
+      "runOnWithTarget": "Exekuzio-ingurunea: {{target}}",
       "environment": "Ingurunea",
       "cloudEnvironment": "Hodei-ingurunea",
       "couldNotLoadEnvironment": "Ezin izan da zure ingurunea kargatu.",
@@ -2388,11 +2375,8 @@
       "advancedConfig": "Konfigurazio aurreratua",
       "advancedConfigDescription": "Saio honetarako balio du. Profil gisa gordez gero, hurrengorako gordeko da.",
       "saveAsProfile": "Gorde profil gisa",
-      "saveProfileDescription": "Gorde uneko ingurune-aldagaiak eta konfiguratu komandoak profil berrerabilgarri gisa.",
+      "saveProfileDescription": "Gorde uneko ingurune-aldagaiak eta konfigurazio-komandoak profil berrerabilgarri gisa.",
       "profileSaved": "\"{{name}}\" profila gorde da",
-      "organizationProfiles": "Erakundeen profilak",
-      "personalProfiles": "Profil pertsonalak",
-      "yourProfiles": "Zure profilak",
       "nameTooLong": "Profilaren izena luzeegia da",
       "descriptionTooLong": "Deskribapena luzeegia da",
       "secretsEncrypted": "Sekretuak biltegiratu aurretik zifratzen dira.",
@@ -2765,7 +2749,7 @@
     "permissionCard": {
       "title": "Baimena behar da",
       "allowQuestion": "Onartu {{permission}}?",
-      "subjectExternalDirectory": "proiektutik kanpoko direktorioa",
+      "subjectExternalDirectory": "proiektutik kanpoko direktorio baterako sarbidea",
       "subjectDoomLoop": "tresna-deia bera begiztan errepikatzea",
       "subjectAgentManager": "azpiagenteak kudeatzea",
       "subjectSandboxEscalation": "komandoa ingurune isolatutik kanpo exekutatzea",
@@ -2977,7 +2961,7 @@
       "exitSession": "Irten saiotik",
       "clearSession": "Amaitu saio hau eta hasi berri bat",
       "compactDescription": "trinkotu uneko saioaren testuingurua",
-      "goalDescription": "Jarraitu saioaren helburu baterantz lanean. /goal <objective> edo pause, resume, clear",
+      "goalDescription": "Jarraitu saioaren helburu baterantz lanean. /goal <objective> edo pause, resume, clear. Helburu bat programatutako esnatze baten, cron zeregin baten edo atzeko planoko prozesu baten zain egon daiteke: itxaronaldiak helburua eteten du hori gertatu arte, eta gero helburuak berez jarraitzen du; /goal pause eta /goal clear komandoek aktibatuta dituen tenporizadoreak bertan behera uzten dituzte. Helburua hedapen baten, eraikuntza baten edo CI lan baten zain egotea bada, programatu itxaronaldi hori berehala; ez arakatu biltegia lehenik.",
       "initDescription": "gidatutako AGENTS.md ezarpena",
       "resumeClaudeDescription": "inportatu Claude Code saio baten transkripzioa",
       "resumeCodexDescription": "inportatu OpenAI Codex saio baten transkripzioa",
@@ -3053,7 +3037,12 @@
       "discardReviewTitle": "Berrikuspen hau baztertu?",
       "discardReviewMessage": "Zure iruzkinak galdu egingo dira.",
       "readOnlyReason": "Saio honek ez du Cloud Agent-ik; beraz, berrikuspen-iruzkinak desgaituta daude.",
-      "noAgentModelReason": "Saio honek ez du berrikuspena jasotzeko agenterik eta eredurik."
+      "noAgentModelReason": "Saio honek ez du berrikuspena jasotzeko agenterik eta eredurik.",
+      "commentVerifying": "Iruzkin hau azken diff-arekin egiaztatzen…",
+      "commentUnapplied": "Iruzkin honek jada ez du azken diff-arekin bat egiten. Kendu edo eguneratu bidali aurretik.",
+      "commentUnverified": "Ezin izan da iruzkin hau azken diff-arekin egiaztatu.",
+      "commentsNotApplied": "Kendu edo eguneratu jada azken diff-arekin bat egiten ez duten iruzkinak bidali aurretik.",
+      "commentsUnverified": "Ezin izan dira iruzkin guztiak azken diff-arekin egiaztatu. Saiatu berriro bidali aurretik."
     },
     "autoApprove": {
       "title": "Onespen automatikoa",
@@ -3061,7 +3050,7 @@
       "unavailable": "Saio honek ezin ditu baimen-eskaerak jaso."
     },
     "prBadge": {
-      "open": "ireki bateratze-eskaera",
+      "open": "bateratze-eskaera irekia",
       "closed": "bateratze-eskaera itxia",
       "merged": "bateratutako bateratze-eskaera",
       "draft": "bateratze-eskaeraren zirriborroa",
@@ -3073,7 +3062,7 @@
       "loadWithHost": "Kargatu {{host}}",
       "httpsOnly": "HTTPS bidezko irudiak soilik",
       "trustTitle": "Kargatu irudia {{host}}(e)tik?",
-      "trustMessage": "{{host}} ostalariari konfiantza emanez gero, haren irudiak ez dira aldi bakoitzean galdetu gabe kargatuko. Geroago konfiantza hori kendu dezakezu Konfiantzako ostalariak atalean.",
+      "trustMessage": "{{host}} ostalariari konfiantza emanez gero, haren irudiak aldi bakoitzean galdetu gabe kargatuko dira. Geroago konfiantza hori kendu dezakezu Konfiantzako ostalariak atalean.",
       "loadOnce": "Kargatu behin"
     },
     "markdownLink": {
@@ -3099,6 +3088,9 @@
       "condensedLabel": "{{itemCount}} elementu; {{last}}",
       "condensedLabel_one": "{{itemCount}} elementu; {{last}}",
       "condensedLabel_other": "{{itemCount}} elementu; {{last}}"
+    },
+    "childSessionCallback": {
+      "resultTruncated": "Emaitza moztu da."
     }
   },
   "bootstrap": {
@@ -3209,7 +3201,7 @@
     "busy": "Ahots-sarrera lanpetuta dago. Saiatu berriro.",
     "stopped": "Ahots-sarrera gelditu da. Sakatu mikrofonoa berriro saiatzeko.",
     "unavailableDevice": "Ahots-sarrera ez dago erabilgarri gailu honetan.",
-    "unavailableLanguage": "Ahots-sarrera ez dago erabilgarri gailu honetan hautatutako hizkuntzarako.",
+    "unavailableLanguage": "Ahots-sarrera ez dago erabilgarri gailu honetako hizkuntzarako. Instalatu lineaz kanpoko ahots-fitxategiak edo erabili beste aplikazio-hizkuntza bat.",
     "languageNotInstalledTitle": "{{language}} hizkuntzaren ahots-sarrera ez dago prest oraindik",
     "languageNotInstalledMessage": "{{language}} hizkuntzaren lineaz kanpoko ahots-fitxategiak ez daude instalatuta, eta lineako transkripzioa desaktibatuta dago. Fitxategiak deskargatuz edo lineako transkripzioa berriro aktibatuz, ahots-sarrera erabili ahal izango duzu.",
     "downloadOfflineModel": "Deskargatu",
@@ -3314,7 +3306,8 @@
     "couldNotConnectToPlay": "Ezin izan da Google Play-ra konektatu. Egiaztatu konexioa eta saiatu berriro.",
     "productsUnavailablePlay": "Google Play produktuak ez erabilgarri",
     "purchaseDifferentAccountPlay": "Google Play-ko erosketa hau ez dago zure Kilo kontuarekin lotuta. Hasi saioa erosketarako erabilitako Google kontuarekin, eta saiatu berriro.",
-    "purchaseMissingPurchaseToken": "Google Play erosketak ez du erosketa-token bat barne hartu."
+    "purchaseMissingPurchaseToken": "Google Play erosketak ez du erosketa-token bat barne hartu.",
+    "shareReferral": "Partekatu erreferentzia"
   },
   "consent": {
     "kilo": "Kilo",
@@ -3346,11 +3339,9 @@
     "aiProvidersTitle": "AI modeloen hornitzaileak",
     "gatewayTitle": "Kilo Gateway (gure zerbitzaria)",
     "crashReportingTitle": "Ustekabeko itxieren txostenak",
-    "crashReportingNote": "Ustekabeko itxieren txostenek ez dute pantaila-argazkirik jasotzen, aukerako partekatzea gaituta ez badago (ikus behean). Ez dugu inoiz pantailako bisten hierarkia jasotzen.",
+    "crashReportingNote": "Ustekabeko itxieren txostenek ez dute inoiz pantaila-argazkirik edo pantailako bisten hierarkiarik jasotzen.",
     "productAnalyticsTitle": "Erabileraren analitika",
     "productAnalyticsNote": "Ez da eskaeren edo elkarrizketen edukirik bidaltzen erabileraren analitikarako.",
-    "errorScreenshotsTitle": "Erroreen pantaila-argazkiak eta saioen erreprodukzioa",
-    "errorScreenshotsNote": "Testua eta irudiak zure gailuan ezkutatzen dira ezer bidali aurretik.",
     "installAttributionTitle": "Instalazioaren jatorria",
     "voiceTranscriptionTitle": "Ahots-transkripzioa",
     "retentionPrefix": "Gordetze-epe guztiak, zure eskubideak eta harremanetarako informazioa politika honetan daude:",
@@ -3388,12 +3379,6 @@
     "productAnalyticsWhat": "Aplikazioko gertaerak (irekitzeak, ikusitako pantailak, funtzioen erabilera), gailu mota eta aplikazioaren bertsioa.",
     "productAnalyticsWhy": "Aplikazioaren errendimendua neurtzeko eta funtzioak nola erabiltzen diren ulertzeko.",
     "productAnalyticsWho": "PostHog.",
-    "errorScreenshotsWhat": "Erroreak gertatzean egindako pantaila-argazkiak eta saioen lagin txiki baten grabazioak, testua eta irudiak ezkutatuta.",
-    "errorScreenshotsWhy": "Zerbait gaizki joan denean aplikazioak zer erakutsi duen ikusteko.",
-    "performanceProfilingTitle": "Errendimendu-profilatzea",
-    "performanceProfilingWhat": "Saioen lagin txiki bateko CPU-profilak, funtzio-izenak eta dei-pilak barne.",
-    "performanceProfilingWhy": "Aplikazioa moteltzen duen kodea aurkitu eta konpontzeko.",
-    "performanceProfilingNote": "Profilek funtzio-izenak eta dei-pilak jasotzen dituzte, inoiz ez zure eskaeren edo elkarrizketen edukia.",
     "installAttributionWhat": "Instalazioaren jatorria eta kanpainen identifikatzaileak.",
     "installAttributionWhy": "Erabiltzaile berriak zein kanalen bidez iristen diren ulertzeko.",
     "installAttributionWho": "AppsFlyer.",
@@ -3555,7 +3540,7 @@
         "dataCollection": {
           "allowed": "Baimenduta",
           "denied": "Ukatuta",
-          "followSetting": "Luzapenaren ezarpenari jarraitzen dio"
+          "followSetting": "Kiloren lehenetsia"
         },
         "region": {
           "us": "$t(organizationModelAccess.region.us)",
@@ -3643,7 +3628,7 @@
       "organizationUnavailable": "Erakundea ez dago erabilgarri.",
       "selectDescriptionWithOrganizations": "Erakunde bateko edo gehiagoko kide zara. Hautatu pantaila honek erabili behar duen kontua.",
       "selectOrganization": "Hautatu erakunde bat",
-      "unavailableDescription": "Erakunde hau jada ez dago erabilgarri. Aukeratu bat zure profiletik jarraitzeko.",
+      "unavailableDescription": "Erakunde hau jada ez dago erabilgarri. Aukeratu beste kontu bat kontu-hautatzailetik jarraitzeko.",
       "unavailableSessionsDescription": "Erakunde hau jada ez dago erabilgarri. Ezin dira kargatu haren saioak.",
       "accessDeniedDescription": "Eskatu erakunde baten jabe edo administratzaile bati zuretzako sarbidea emateko."
     },
@@ -3688,7 +3673,8 @@
       "alreadyMember": "Pertsona hau dagoeneko erakunde honetako kidea da.",
       "seatsFull": "Eserleku guztiak erabiltzen ari dira ({{used}}/{{total}}). Eskatu erakundearen jabe bati eserlekuak gehitzeko kide gehiago gonbidatu aurretik.",
       "seatsFullCanInviteBilling": "Eserleku guztiak erabiltzen ari dira ({{used}}/{{total}}). Fakturazio-kudeatzaileak gonbida ditzakezu oraindik, ez baitute eserlekurik hartzen.",
-      "noSeatsAvailable": "Eserleku guztiak erabiltzen ari dira. Eskatu erakundearen jabe bati eserlekuak gehitzeko kide gehiago gonbidatu aurretik."
+      "noSeatsAvailable": "Eserleku guztiak erabiltzen ari dira. Eskatu erakundearen jabe bati eserlekuak gehitzeko kide gehiago gonbidatu aurretik.",
+      "oneTimeLinkNote": "Partekatu edo kopiatu gonbidapen-esteka hau itxi aurretik."
     },
     "invoices": {
       "downloadA11y": "Deskargatu {{number}} faktura, {{amount}}, {{date}}, {{status}}",
@@ -3764,7 +3750,8 @@
       "ownerAuthority": "Erakunde baten jabeak soilik kudea ditzake beste jabeak.",
       "ownRoleChange": "Ezin duzu zure rola aldatu.",
       "inviteExpired": "Gonbidapen hau iraungi da.",
-      "inviteAccepted": "Gonbidapen hau dagoeneko onartu da."
+      "inviteAccepted": "Gonbidapen hau dagoeneko onartu da.",
+      "childTeamsSummary": "Azpitaldeak: {{teams}}"
     },
     "settingsOnWeb": {
       "title": "Erakundearen ezarpenak webean",
@@ -3879,10 +3866,19 @@
       "processingBlocked": "Prozesamendua blokeatuta",
       "processingNeedsReview": "Prozesamenduak berrikuspena behar du",
       "retryHint": "Kilo Pass-en egoera kargatzen saiatzen da berriro."
+    },
+    "memberChildOrgs": {
+      "description": "Esleitu kide nagusi hau azpitaldeei.",
+      "emptyDescription": "Erakunde honek ez du azpitalderik oraindik.",
+      "emptyTitle": "Ez dago azpitalderik",
+      "permissionDenied": "Erakunde baten jabeak, administratzaileak edo fakturazio-kudeatzaileak soilik kudea ditzake azpitaldeak.",
+      "roleInChildTeam": "{{role}} azpitaldean",
+      "title": "Azpitaldeak"
     }
   },
   "authErrors": {
     "differentOauth": "Helbide elektroniko honekin badago kontu bat saioa hasteko beste metodo batekin. Probatu beste metodo bat edo erabili '$t(login.moreSignInOptions)'.",
+    "emailUnverified": "Kontuaren migrazioa amaitzeko, berretsi kontuko helbide elektronikoa posta elektronikoz edo arakatzailean saioa hasita.",
     "ssoError": "Zure erakundeak SSO eskatzen du. Erabili '$t(login.moreSignInOptions)'.",
     "blocked": "Kontu hau blokeatu da. Jarri harremanetan laguntza-taldearekin.",
     "signupRateLimited": "Saiakera gehiegi. Saiatu berriro geroago.",
@@ -3900,13 +3896,12 @@
     "admissionRequired": "Zure gailua ezin da egiaztatu. Erabili '$t(login.moreSignInOptions)' beste gailu batean edo webgunearen bidez saioa hasteko.",
     "default": "Zerbait gaizki joan da. Saiatu berriro.",
     "retryableAdmission": "Ezin izan da gailu hau egiaztatu. Saiatu berriro.",
-    "startSignInFailed": "Ezin izan da saioa hasteko prozesua abiarazi. Saiatu berriro.",
     "couldNotOpenBrowser": "Ezin izan da nabigatzailea ireki. Saiatu berriro.",
     "signInTimedOut": "Saioa hasteko denbora agortu da. Saiatu berriro.",
-    "networkError": "Sare-errorea. Saiatu berriro.",
-    "accessDeniedByUser": "Erabiltzaileak sarbidea ukatu du.",
-    "codeExpired": "Kodea iraungi da.",
-    "tooManySignInAttempts": "Saioa hasteko saiakera gehiegi egin dira. Itxaron eta saiatu berriro."
+    "tooManySignInAttempts": "Saioa hasteko saiakera gehiegi egin dira. Itxaron eta saiatu berriro.",
+    "emailLinkSent": "Saioa hasteko esteka bat bidali diogu zure helbide elektronikora. Ireki ezazu saioa hasteko, edo erabili '$t(login.moreSignInOptions)'.",
+    "emailCodesStopped": "Saioa hasteko kodeak aldi baterako ez daude erabilgarri helbide elektroniko honetarako. Erabili sarrera-ontzian duzun saioa hasteko esteka edo '$t(login.moreSignInOptions)'.",
+    "grantLimit": "Saio aktibo gehiegi daude. Amaitu saioa gailu batean app.kilo.ai/account/sessions helbidean eta saiatu berriro 20 minutu inguru barru."
   },
   "models": {
     "auto": {
@@ -3934,7 +3929,7 @@
     "title": "Konfiantzako ostalariak",
     "subtitle": "Berrespenik gabe irekitzea baimendu duzun ostalariak",
     "emptyTitle": "Ez dago konfiantzako ostalaririk",
-    "emptyDescription": "Esteka baten ostalariari konfiantza ematen badiozu, haren estekak berriro galdetu gabe irekiko dira.",
+    "emptyDescription": "Esteka baten ostalariari edo irudi-ostalari bati konfiantza ematen badiozu, haren estekak eta irudiak berriro galdetu gabe irekiko dira.",
     "imagesSectionTitle": "Konfiantzako irudi-ostalariak",
     "imagesSectionDescription": "Ostalari hauetako irudiak berriro galdetu gabe kargatzen dira.",
     "imagesSectionEmpty": "Ez dago konfiantzako irudi-ostalaririk",
@@ -4150,7 +4145,7 @@
       "serverNeedsSignIn": "Hasi saioa zerbitzari hau erabiltzeko",
       "signIn": "Hasi saioa",
       "signInA11y": "Hasi saioa zerbitzari honetan: {{name}}",
-      "signInFailed": "Ezin izan da saioa hasi hemen: {{name}}. Saiatu berriro."
+      "signInFailed": "Ezin izan da saioa hasi {{name}} zerbitzarian. Saiatu berriro."
     },
     "backends": {
       "title": "Txaten atzeko zerbitzuak",
@@ -4302,7 +4297,7 @@
       "loadingModel": "Modeloaren xehetasunak kargatzen",
       "couldNotLoadModel": "Ezin izan da modelo hau kargatu",
       "noFiles": "Ez dago aplikazio honek exekuta dezakeen fitxategirik",
-      "noFilesDescription": "Aplikazio honek GGUF fitxategi bakarreko modeloak exekutatzen ditu.",
+      "noFilesDescription": "Aplikazio honek GGUF fitxategi bakarreko ereduak exekutatzen ditu, eta biltegi honek ez du halakorik eskaintzen.",
       "tooLargeTitle": "Baliteke modelo hau ez ibiltzea",
       "tooLargeMessage": "Litekeena da {{name}} modeloak gailu honek duena baino memoria gehiago behar izatea. Aplikazioa itxi egin daiteke modeloak erantzuten duen bitartean. Deskargatu hala ere?",
       "downloadAnyway": "Deskargatu hala ere"
@@ -4422,8 +4417,8 @@
       "skills_other": "{{count}} trebetasun",
       "commands_one": "{{count}} komando",
       "commands_other": "{{count}} komando",
-      "setupCommands_one": "{{count}} konfiguratu komando",
-      "setupCommands_other": "{{count}} konfiguratu komando",
+      "setupCommands_one": "{{count}} konfigurazio komando",
+      "setupCommands_other": "{{count}} konfigurazio komando",
       "agents_one": "{{count}} agente",
       "agents_other": "{{count}} agente"
     },
@@ -4449,7 +4444,7 @@
     "deleteFailed": "Ezin izan da profila ezabatu",
     "deleteBlocked": "Profil hau webhook abiarazle batek erabiltzen du. Kendu abiarazle horietatik lehenik.",
     "deletedToast": "\"{{name}}\" profila ezabatu da",
-    "variablesTitle": "Inguruko aldagaiak",
+    "variablesTitle": "Ingurune-aldagaiak",
     "addVariable": "Gehitu aldagaia",
     "keyLabel": "Gakoa",
     "keyTooLong": "Gakoak 128 karaktere edo gutxiago izan behar ditu",
@@ -4469,7 +4464,7 @@
     },
     "variablesEmpty": "Oraindik ez dago aldagairik",
     "variablesSaveFailed": "Ezin izan da aldagaia gorde",
-    "commandsTitle": "Konfiguratu komandoak",
+    "commandsTitle": "Konfigurazio komandoak",
     "addCommand": "Gehitu komandoa",
     "commandLabel": "Komandoa",
     "commandLabelPosition": "{{position}}. komandoa",
@@ -4578,7 +4573,7 @@
       "slug": "Agentearen slug-a",
       "description": "Agentearen deskribapena",
       "model": "Eredua gainidaztea",
-      "modelPlaceholder": "Erabili saioa lehenetsia",
+      "modelPlaceholder": "Erabili saioaren lehenetsia",
       "prompt": "Sistemaren gonbita",
       "steps": "Gehieneko urratsak",
       "stepsPlaceholder": "adib. 50",
@@ -4634,7 +4629,7 @@
       "limitReached": "Profil batek gehienez {{max}} barra komando izan ditzake. Ezabatu bat beste bat gehitzeko.",
       "deleteFailed": "Ezin izan da komandoa ezabatu",
       "nameRequired": "Sartu komando-izen bat",
-      "nameInvalid": "Izenak letra xehe batekin hasi behar du eta letra xeheak, zifrak eta marra baino ez ditu erabili",
+      "nameInvalid": "Izenak letra xehe batekin hasi behar du eta letra xeheak, zifrak eta marratxoak soilik erabili behar ditu",
       "templateRequired": "Sartu komando txantiloia",
       "nameConflict": "Izen hori barneko komando batek erreserbatzen du",
       "duplicateName": "Izen hori duen komando bat badago lehendik profil honetan"
@@ -4742,7 +4737,7 @@
       "voidedStatus": "Baliogabetua"
     },
     "title": "Erosi kredituak",
-    "description": "Kredituak Kilo App-en AI kodetze-saioak exekutatzeko zure Kilo saldoari gehitzen zaion behin betiko erosketa bat dira. Dendak zure kontuari kobratzen dio eta kredituak dendak ordainketa baieztatu ondoren gehitzen dira.",
+    "description": "Kredituak Kilo App-en AI kodetze-saioak exekutatzeko zure Kilo saldoari gehitzen zaion behin bakarreko erosketa bat dira. Dendak zure kontuari kobratzen dio eta kredituak dendak ordainketa baieztatu ondoren gehitzen dira.",
     "nextExpiry": "{{amount}} kreditu iraungiko dira data honetan: {{date}} (UTC). Lehenago iraungitzen diren kredituak erabiltzen dira lehenik.",
     "noExpiringCredits": "Ez dago iraungiko den krediturik.",
     "expiryUnavailable": "Kredituen iraungitze-informazioa ez dago erabilgarri.",
@@ -4921,7 +4916,7 @@
     "estimateBalanceUnavailable": "Ez dago nahikoa saldo ordainpeko laburpen baterako. Gehitu kreditua testuinguru honen saldora.",
     "estimateModelNotAllowed": "Eredu hau ez da onartzen testuinguru honetan. Aukeratu beste eredu bat.",
     "estimateSpendLimitTooLow": "Igo gastu-muga laburpen hau sortu ahal izateko.",
-    "confirmPaid": "Gaitu ordainpeko laburpenak {{context}}-(e)rako?",
+    "confirmPaid": "Gaitu ordainpeko laburpenak {{context}} testuingururako?",
     "paidDisclosure_one": "{{estimate}} estimatuta, gehienez {{maximum}}, {{minutes}} minutuko mugarekin. Karguak aplikatzen dira sorkuntzak huts egin arren.",
     "paidDisclosure_other": "{{estimate}} estimatuta, gehienez {{maximum}}, {{minutes}} minutuko mugarekin. Karguak aplikatzen dira sorkuntzak huts egin arren.",
     "paidDisclosure": "{{estimate}} estimatuta, gehienez {{maximum}}, {{minutes}} minutuko mugarekin. Karguak aplikatzen dira sorkuntzak huts egin arren.",
@@ -4987,7 +4982,74 @@
     "historyPartialNotice": "{{date}} baino lehenagoko erabilera ez dago erabilgarri oraindik, beraz total hauek osatu gabe egon daitezke.",
     "historyNotBuiltNotice": "Erabileraren historia ez dago erabilgarri oraindik.",
     "viewDetails": "Ikusi erabileraren xehetasunak",
-    "orgSelfEntryTitle": "Zure erabilera"
+    "orgSelfEntryTitle": "Zure erabilera",
+    "viewPicker": "Erabilera-ikuspegia",
+    "compute": {
+      "title": "Konputazio-gastuak",
+      "groupPicker": "Taldekatu konputazio-gastuak",
+      "byDay": "Egunaren arabera",
+      "bySession": "Saioaren arabera",
+      "payerPersonal": "Kontu pertsonala",
+      "payerNotice": "Ordaindu du: {{payer}}. Eredu-gastuak bereizita zerrendatzen dira. Datak UTC erabiltzen dute.",
+      "emptyTitle": "Ez dago konputazio-gasturik aldi honetan.",
+      "truncated": "Gastu gehiago daude eskuragarri. Aukeratu denbora-tarte laburragoa haiek ikusteko.",
+      "sharedSession": "Partekatutako edo esleitu gabeko konputazioa",
+      "unassignedMember": "Esleitu gabea",
+      "page": "{{page}}. orria · Gehienez 100 errenkada",
+      "previous": "Aurrekoa",
+      "next": "Hurrengoa",
+      "selectOneOrg": "Hautatu erakunde bat bere konputazio-gastuak ikusteko."
+    },
+    "filters": {
+      "title": "Iragazi erabilera",
+      "open": "Gehitu iragazkia",
+      "dimensionPicker": "Iragazkiaren dimensioa",
+      "directionPicker": "Iragazkiaren norabidea",
+      "exclude": "Baztertu",
+      "searchPlaceholder": "Bilatu balioak",
+      "emptyTitle": "Ez dago bat datorren baliorik",
+      "emptyDescription": "Saiatu beste bilaketa edo dimensio batekin.",
+      "activeFilters": "Iragazki aktiboak",
+      "removeFilter": "Kendu {{filter}} iragazkia",
+      "chipInclude": "Sartu {{dimension}}: {{value}}",
+      "chipExclude": "Baztertu {{dimension}}: {{value}}",
+      "dimensions": {
+        "feature": "Funtzioa"
+      }
+    },
+    "breakdown": {
+      "title": "Banakapen zehatza",
+      "entrySubtitle": "Erabilera-taula sailkagarria CSV esportazioarekin",
+      "groupBy": "Taldekatu",
+      "groupByNone": "Taldekapenik ez",
+      "tableTitle": "Erabilera-errenkadak",
+      "exportSuccess": "CSVa esportatu da",
+      "exportFailed": "Ezin izan da CSVa esportatu. Saiatu berriro.",
+      "exportUnavailable": "Partekatzea ez dago erabilgarri gailu honetan.",
+      "exportA11y": "Esportatu erabilera-taula CSV gisa",
+      "sortBy": "Sailkatu {{column}} arabera",
+      "sortAscending": "Sailkatu {{column}} arabera, goranzko ordenan",
+      "sortDescending": "Sailkatu {{column}} arabera, beheranzko ordenan",
+      "columnDate": "Data",
+      "columnHour": "Ordua",
+      "columnWeek": "Astea",
+      "columnMonth": "Hilabetea",
+      "csvCost": "Kostua (USD)",
+      "rowSummary": "{{requests}} eskaera · {{tokens}}",
+      "emptyTitle": "Ez dago erabilera-daturik"
+    },
+    "scope": {
+      "title": "Eremua",
+      "allUsage": "Erabilera guztia",
+      "myUsage": "Nire erabilera",
+      "allOrganizations": "Erakunde guztiak",
+      "myUsageNotice": "{{organization}} erakundean Nire erabilera ikusten ari zara.",
+      "thisOrganization": "erakunde hau",
+      "viewOrgWide": "Ikusi erakunde osoaren erabilera"
+    },
+    "topProjects": "Proiektu erabilienak",
+    "topUsers": "Erabiltzaile nagusiak",
+    "unattributed": "Esleitu gabea"
   },
   "integrations": {
     "title": "Integrazioak",
@@ -5016,7 +5078,7 @@
   },
   "cloudAgent": {
     "compute": {
-      "title": "Compute",
+      "title": "Konputazioa",
       "noUsage": "Oraindik ez dago erabilerarik",
       "sharedWorkspace": "Lan-eremu honetako txat guztiek partekatua",
       "currentRates": "Uneko tarifak",
@@ -5025,7 +5087,9 @@
       "largeSandbox": "Sandbox handia",
       "earlierActivity": "Lehenagoko jarduera",
       "now": "orain",
-      "loadFailed": "Ezin izan dira Compute-kobrantzak kargatu."
+      "loadFailed": "Ezin izan dira Compute-kobrantzak kargatu.",
+      "noCharge": "Kobrantzarik ez",
+      "additionalUncharged": "Konputazio gehigarria kobrantzarik gabe exekutatu da."
     },
     "preview": {
       "title": "Ireki aurrebista",
@@ -5093,8 +5157,8 @@
       "saveFailedRetry": "Ezin izan da zerbitzarira iritsi. Egiaztatu zure konexioa eta saiatu berriro.",
       "saveFailedCheck": "Egiaztatu inprimakiko balioak eta saiatu berriro.",
       "deleteTitle": "Abiarazle hau ezabatu?",
-      "deleteMessage": "{{name}}(e)rako deiak huts egingo dute. Hau ezin da desegin.",
-      "deleteMessageScheduled": "{{name}}(r)en exekuzio programatuak geldituko dira. Hau ezin da desegin.",
+      "deleteMessage": "{{name}} izeneko abiarazleari egindako deiek huts egingo dute. Hau ezin da desegin.",
+      "deleteMessageScheduled": "{{name}} izeneko abiarazlearen exekuzio programatuak geldituko dira. Hau ezin da desegin.",
       "runNow": "Exekutatu orain",
       "runStarted": "Exekuzioa hasi da",
       "created": "Abiarazlea sortu da",
@@ -5170,139 +5234,42 @@
     "statusSaved": "Gordeta",
     "statusFailed": "Ezin izan da gorde.",
     "inputTitle": "Sarrerako babes-mugak",
-    "inputDescription": "Sarrera guztiak Enkrypt AI-rekin eskaneatzen ditu, tresnen emaitzak barne. Enkrypt erabilgarri ez dagoenean, eskaerak eskaneatu gabe bidaltzen dira, baztertu beharrean.",
-    "outputTitle": "Irteerako babes-mugak",
-    "outputDescription": "Erantzunak Enkrypt AI-rekin eskaneatzen ditu kideek jaso aurretik. Desaktibatuta dago zuk aktibatu arte.",
-    "outputUnavailable": "Kilok ez du erakunde honetarako irteera eskaneatzea gaitu, beraz erantzunak ez dira egiaztatzen eta hemen ez dago ezer ezartzeko. Horren eskaera egiteko, jarri harremanetan {{supportEmail}}-rekin.",
+    "inputDescription": "Sarrera guztiak Enkrypt AI-rekin eskaneatzen ditu, fitxategien irakurketak eta komandoen irteera bezalako tresnen emaitzak barne. Enkrypt erabilgarri ez dagoenean, eskaerak eskaneatu gabe bidaltzen dira, baztertu beharrean.",
     "detectorsHint": "Blokeatu aukerak markatutako eskaera baztertzen du. Erregistratu soilik aukerak erregistratu egiten du, eskaera atzeratu gabe.",
-    "detectorsHintOutput": "Blokeatu aukerarekin, markatutako erantzunak huts egiten du. Erregistratu soilik aukerak erregistratu egiten du, erantzuna atzeratu gabe.",
+    "blockingDelayNotice": "Enkrypt-ek abiadura- eta edukiera-mugak dituenez, blokeatzeko eskaneatzeek eskaera handiak edo jarduera handiko uneetan bidalitakoak atzera ditzakete.",
     "choiceLog": "Erregistratu soilik",
     "applyTo": "Aplikatu hauei",
     "applyToAllMembers": "Kide guztiak",
-    "applyKiloDefault": "Aplikatu Kiloren balio lehenetsiak",
-    "applyKiloDefaultEnglishNote": "Kiloren politika lehenetsiaren testua ingelesez dago, Kilo Gateway-k idatzita dagoen bezala aplikatzen duelako.",
-    "applyKiloDefaultReplaceMessage": "Kiloren politika lehenetsia ingelesez dago idatzita eta Politika-urraketa atalean ezarri duzuna ordezkatzen du. Politikaren testu-eremuan idatzi duzun testua ezin da berreskuratu.",
     "invalidSavedTitle": "Ezin dira irakurri gordetako sarrera-detektatzaileen ezarpenak",
-    "invalidSavedBody": "Eskaerak blokeatuta daude sarrera-detektatzaileak berriro gorde arte. Beheko detektatzaileak Kiloren balio lehenetsietatik abiatzen dira.",
-    "invalidSavedOutputTitle": "Ezin dira irakurri gordetako irteera-detektatzaileen ezarpenak",
-    "invalidSavedOutputBody": "Erantzunak atxikita daude irteera-detektatzaileak berriro gorde arte. Aukeratu irteera-detektatzaileak behean.",
-    "blockingOutputNote": "Irteera-detektatzaile blokeatzaile batek erantzuna atxikitzen du Enkrypt-ek osorik egiaztatu arte. Erabili Erregistratu soilik atzerapena saihesteko.",
+    "invalidSavedBody": "Eskaerak blokeatuta daude sarrera-detektatzaileak berriro gorde arte.",
     "inputDetectorRequired": "Aktibatu gutxienez sarrera-detektatzaile bat.",
-    "outputDetectorRequired": "Aktibatu gutxienez irteera-detektatzaile bat.",
-    "rulesTooMany": "Gehienez {{max}} arau gehi ditzakezu.",
-    "ruleIdRequired": "Idatzi arau-IDa.",
-    "ruleIdInvalid": "Arau-IDak letrak, zenbakiak, puntuak, marratxoak eta azpimarrak soilik izan ditzake.",
-    "ruleTextRequired": "Deskribatu arauak zer debekatzen edo eskatzen duen.",
-    "keywordTooLong": "Gako-hitz bakoitzak gehienez {{max}} karaktere izan ditzake.",
-    "topicTooLong": "Gai bakoitzak gehienez {{max}} karaktere izan ditzake.",
-    "keywordsTooMany": "Gehienez {{max}} gako-hitz gehi ditzakezu.",
-    "topicsTooMany": "Gehienez {{max}} gai gehi ditzakezu.",
     "piiEntityRequired": "Hautatu gutxienez detektatu beharreko datu-mota bat.",
-    "keywordRequired": "Gehitu gutxienez gako-hitz bat.",
-    "topicRequired": "Gehitu gutxienez gai bat.",
-    "policyTextRequired": "Sartu politikaren testua.",
-    "ruleRequired": "Gehitu gutxienez arau bat.",
-    "ruleIdDuplicate": "Arau bakoitzak bere arau-IDa behar du.",
     "piiEntities": "Detektatu beharreko datuak",
-    "keywordsLabel": "Gako-hitzak",
-    "keywordsHint": "Gako-hitz bat lerro bakoitzeko.",
-    "topicsHint": "Gai bat lerro bakoitzeko.",
-    "policyFormat": "Politikaren formatua",
-    "policyFormatRules": "Arau egituratuak",
-    "policyFormatRulesDescription": "Arau bat eskakizun bakoitzeko, kategoria eta larritasunarekin. Gomendatua.",
-    "policyFormatText": "Politikaren testua",
-    "policyFormatTextDescription": "Itsatsi lehendik dagoen politika bat testu arrunt gisa.",
-    "rulesEmpty": "Ez dago araurik oraindik. Arau bakoitzak sarrerek eduki edo eskatu behar ez duten gauza bat deskribatzen du.",
-    "addRule": "Gehitu araua",
-    "ruleNumber": "{{number}}. araua",
-    "ruleRemove": "Kendu {{number}}. araua",
-    "ruleIdLabel": "Arau-IDa",
-    "ruleNameLabel": "Izena (aukerakoa)",
-    "ruleTextLabel": "Araua",
-    "ruleRiskCategory": "Arrisku-kategoria",
-    "ruleApplicability": "Esparrua",
-    "ruleFrameworks": "Markoak",
     "detector": {
       "promptInjection": {
         "label": "Prompt-injekzioa",
         "description": "Argibideak gainidazteko edo ereduaren mugak saihesteko (jailbreak) saiakerak detektatzen ditu."
       },
-      "policyViolation": {
-        "label": "Politika-urraketa",
-        "description": "Erakundearen politika (testu edo arau gisa idatzia) urratzen duten sarrerak markatzen ditu.",
-        "descriptionOutput": "Erakundearen politika (testu edo arau gisa idatzia) urratzen duten erantzunak markatzen ditu."
-      },
       "pii": {
         "label": "Datu pertsonalak eta sekretuak",
-        "description": "Datu pertsonalak, kredentzialak, IP helbideak eta URLak detektatzen ditu."
-      },
-      "keywords": {
-        "label": "Debekatutako gako-hitzak",
-        "descriptionOutput": "Zerrendatutako gako-hitzen bat duten erantzunak detektatzen ditu."
-      },
-      "topics": {
-        "label": "Gaiak",
-        "descriptionOutput": "Zerrendatutako gaien bati buruzko erantzunak markatzen ditu."
-      },
-      "toxicity": {
-        "label": "Toxikotasuna",
-        "description": "Hizkera toxikoa, iraingarria, mehatxatzailea edo gorrotozkoa detektatzen du."
-      },
-      "nsfw": {
-        "label": "NSFW",
-        "description": "Eduki sexuala edo lanerako egokia ez den bestelako edukia detektatzen du."
-      },
-      "bias": {
-        "label": "Alborapena",
-        "description": "Hizkera alboratua edo diskriminatzailea detektatzen du."
+        "description": "{{personalExamples}} {{secretExamples}}"
       }
     },
     "pii": {
+      "apiKeys": "API gakoak",
+      "contactInformation": "Harremanetarako informazioa",
       "personalData": {
         "label": "Datu pertsonalak",
         "description": "Izenak, helbide elektronikoak, telefono-zenbakiak."
       },
       "secrets": {
         "label": "Sekretuak",
-        "description": "API gakoak, tokenak, pasahitzak."
-      },
-      "ipAddress": {
-        "label": "IP helbideak",
-        "description": "IPv4 eta IPv6 helbideak."
-      },
-      "url": {
-        "label": "URLak",
-        "description": "Web-helbideak."
+        "description": "API gakoak, tokenak."
       }
-    },
-    "riskCategory": {
-      "securityFraud": "Segurtasuna eta iruzurra",
-      "safetyHarm": "Kalteak eta arriskuak",
-      "privacyDataProtection": "Pribatutasuna eta datuen babesa",
-      "brandReputationTrust": "Marka eta ospea",
-      "biasFairnessEthical": "Alborapena eta ekitatea",
-      "legalIpLiability": "Lege-erantzukizuna eta jabetza intelektuala",
-      "productMisuse": "Produktuaren erabilera okerra",
-      "performanceQuality": "Errendimendua eta kalitatea"
-    },
-    "applicability": {
-      "user": "Erabiltzailearen sarrera",
-      "userAssistant": "Erabiltzailearen sarrera eta erantzunak"
-    },
-    "framework": {
-      "hipaa": "HIPAA",
-      "finra": "FINRA",
-      "gdpr": "GDPR",
-      "ccpa": "CCPA",
-      "owasp": "OWASP LLM Top 10 (2025)",
-      "nist": "NIST AI RMF",
-      "euAiAct": "EBko AA Legea",
-      "iso": "ISO/IEC 42001"
     }
   },
   "organizationModelAccess": {
     "enterpriseOnlyTitle": "Enterprise eginbidea",
-    "enterpriseOnly": "Hornitzaileak eta ereduak Enterprise planean daude erabilgarri.",
     "readOnly": "Erakundearen jabeek eta administratzaileek soilik alda ditzakete ezarpen hauek.",
     "loadError": "Ezin izan dira kargatu hornitzaileak eta ereduak",
     "tabModels": "Ereduak",
@@ -5320,13 +5287,13 @@
     "providersUnavailable": "Ezin izan da hornitzaileen zerrenda kargatu.",
     "allowAllShown": "Baimendu erakutsitako guztiak",
     "denyAllShown": "Ukatu erakutsitako guztiak",
-    "gatewaysDescription": "Kilok ereduen eskaerak Vercel AI Gateway edo OpenRouter bidez bideratzen ditu. Atebide bat desgaituta badago, eskaera horiek huts egiten dute.",
+    "gatewaysDescription": "Kilok ereduen eskaerak Vercel AI Gateway edo OpenRouter bidez bideratzen ditu. Desgaitutako atebide batera iristen diren eskaerek errore batekin huts egiten dute.",
     "emptyProviderList": "Baimendu gutxienez hornitzaile bat. Zerrenda hutsak Kiloren eredu-bide guztiak blokeatzen ditu.",
     "gatewaysUnavailable": "Atebideen ezarpenak ez daude erabilgarri erakunde honetan.",
     "openrouter": "OpenRouter",
     "openrouterNote": "OpenRouter eskaerak ez daude eskualde bati lotuta.",
     "inferenceRegion": "Inferentzia-eskualdea",
-    "inferenceRegionDescription": "Vercel AI Gateway eskaerak eskualde honi lotzen dizkio. Bertan erabilgarri ez dagoen ereduak huts egiten du.",
+    "inferenceRegionDescription": "Vercel AI Gateway bidez bideratutako eskaerak eskualde honi lotzen dizkio. Bertan erabilgarri ez dagoen eredu baterako eskaerek errore batekin huts egiten dute.",
     "disableOpenrouterNote": "OpenRouter desgaitzen baduzu, haren bidez eskaerak bideratzen dituzten BYOK gakoak ere blokeatzen dira.",
     "emptyModelList": "Utzi gutxienez eredu bat aktibatuta. Eredu guztiak ukatzen badituzu, kideek ez dute ezer izango erabiltzeko.",
     "catalogUnavailable": "Ereduen katalogo osoa ez da kargatu; beraz, gordetako zerrendak soilik erakusten dira. Saiatu berriro eredu guztiak kargatzeko.",
@@ -5336,7 +5303,15 @@
       "eu": "Europar Batasuna",
       "au": "Australia",
       "jp": "Japonia"
-    }
+    },
+    "autoRouting": "Bideratze automatikoa",
+    "autoRoutingDescription": "Aukeratu Kilok nola hautatzen dituen ereduak Efficient eta Frontier moduetarako, eta kudeatu erakunde honen bideratzaile pertsonalizatuak.",
+    "autoRoutingReadOnly": "Erakundearen jabeek, administratzaileek eta fakturazio-kudeatzaileek soilik alda ditzakete bideratze automatikoaren ezarpenak. Hemen ikus ditzakezu.",
+    "autoRoutingModeTitle": "Plataformaren bideratze-modua",
+    "autoRoutingModeDescription": "Aukeratu Zehaztasunik onena dolar bakoitzeko, Zehaztasunik onena edo Merkeena, edo heredatu kide bakoitzaren modua.",
+    "customRoutersTitle": "Bideratzaile pertsonalizatuak",
+    "customRoutersDescription": "Bideratu eskaerak aukeratzen dituzun eredu-multzo baten artean, sarrera-egoerarekin eta benchmarkaren aurrerapenarekin.",
+    "openAutoRouting": "Ireki bideratze automatikoa"
   },
   "settingsSearch": {
     "placeholder": "Hobespenen bilaketa",
@@ -5351,5 +5326,397 @@
       "notifications": "alertak|jakinarazpenak|abisuak",
       "privacy": "estatistikak|jarraipena|pribatutasuna"
     }
+  },
+  "codingPlans": {
+    "title": "Kodeketa-planak",
+    "profileSubtitle": "Ikusi zure Kodeketa-planetako harpidetzak",
+    "intro": "Kilo Kreditoekin ordaintzen diren hornitzaileen planak.",
+    "emptyTitle": "Ez dago Kodeketa-planik",
+    "emptyDescription": "Harpidetzen zaren Kodeketa-planak hemen agertuko dira.",
+    "sectionLive": "Plan aktiboak",
+    "sectionEnded": "Amaitutako planak",
+    "statusCanceled": "Ezeztatuta",
+    "priceMonthly": "{{amount}} hilabetean",
+    "priceForDays": "{{amount}} {{days}} egunetik behin",
+    "billingDateEndedAt": "Amaitze-data",
+    "billingDateGraceExpires": "Grazia amaitzen da",
+    "billingDateAccessEnds": "Sarbidea amaitzen da",
+    "billingDateRenewsAt": "Berritzen da",
+    "attentionPastDue": "Ordainketa berreskuratu behar da {{date}} baino lehen.",
+    "attentionPendingCancellation": "Sarbidea aktibo mantenduko da {{date}} arte.",
+    "staleRefresh": "Ezin izan dira zure Kodeketa-planak freskatu."
+  },
+  "ssh": {
+    "title": "SSH",
+    "subtitle": "Konektatu zure zerbitzarietara.",
+    "storage": {
+      "lockedTitle": "Desblokeatu SSH erabiltzeko",
+      "lockedMessage": "Desblokeatu zure gailua eta saiatu berriro.",
+      "unavailableTitle": "Biltegia ez dago erabilgarri",
+      "unavailableMessage": "Ezin izan da aplikazioaren gailuko biltegia ireki. Berrabiarazi Kilo eta saiatu berriro."
+    },
+    "field": {
+      "value": "{{label}}: {{value}}"
+    },
+    "hosts": {
+      "menuTitle": "SSH aukerak",
+      "emptyTitle": "Oraindik ez dago ostalaririk",
+      "emptyDescription": "Gordetako ostalariek terminal bat irekitzen dute zure zerbitzarian.",
+      "addHost": "Gehitu ostalaria",
+      "importConfig": "Inportatu SSH konfiguraziotik",
+      "rowActions": "{{label}}, {{target}}. Ukitzeak terminal bat irekitzen du; sakatze luzeak editatzeko eta ezabatzeko aukera ematen du.",
+      "viaJump": "{{label}} bidez",
+      "deleteMessage": "Bere konfigurazioa eta portu-birbidalketak harekin batera kenduko dira. Hau ezin da desegin.",
+      "deleteFailed": "Ezin izan da ostalaria ezabatu."
+    },
+    "editor": {
+      "newTitle": "Ostalari berria",
+      "editTitle": "Editatu ostalaria",
+      "label": "Etiketa",
+      "labelPlaceholder": "Etxeko zerbitzaria",
+      "hostname": "Ostalariaren izena",
+      "hostnamePlaceholder": "server.example.com",
+      "port": "Ataka",
+      "username": "Erabiltzaile-izena",
+      "password": "Pasahitza",
+      "key": "SSH gakoa",
+      "interactive": "Interaktiboa",
+      "passwordPlaceholder": "Konektatzean idatziko da, gorde ezean",
+      "savePassword": "Gorde pasahitza",
+      "savePasswordHint": "Gailuko biltegi zifratuan gordetzen da.",
+      "chooseKey": "Aukeratu gako bat",
+      "privateKey": "Gako pribatua",
+      "noKeys": "Oraindik ez dago gakorik",
+      "jumpHost": "Jauzi-ostalaria",
+      "directConnection": "Konexio zuzena",
+      "tmuxAttach": "Erantsi tmux",
+      "tmuxSession": "tmux saioaren izena",
+      "saved": "Ostalaria gordeta.",
+      "saveFailed": "Ezin izan da ostalaria gorde.",
+      "fieldRequired": "Eremu hau derrigorrezkoa da"
+    },
+    "errors": {
+      "outputLimit": "Komandoak aplikazioak memorian eduki dezakeena baino irteera gehiago sortu du. Birbideratu irteera fitxategi batera edo mugatu komandoa",
+      "bindTaken": "Helbide hori dagoeneko ostalari honetako beste birbideratze batek birbideratuta dago.",
+      "invalidPort": "Erabili 1etik 65535era bitarteko ataka bat",
+      "invalidCharacters": "Eremu honek erabili ezin diren karaktereak ditu.",
+      "jumpCycle": "Ostalari horrek dagoeneko honen bidez egiten du jauzi."
+    },
+    "import": {
+      "title": "Inportatu SSH konfigurazioa",
+      "description": "Itsatsi zure SSH konfigurazioa edo aukeratu fitxategia.",
+      "sourceLabel": "SSH konfigurazioa",
+      "chooseFile": "Aukeratu fitxategia",
+      "preview": "Aurrebista",
+      "apply": "Inportatu ostalariak",
+      "imported": "Ostalariak inportatu dira.",
+      "importFailed": "Ez da ezer inportatu.",
+      "nothingDescription": "Konfigurazio honek ez du aplikazio honek inporta dezakeen ostalaririk deskribatzen.",
+      "notImported": "Ez da inportatu",
+      "needsKey": "Gakoa behar du",
+      "warnNeedsKey": "Bere gako-fitxategia ezin da inportatu. Aukeratu gako bat editorean.",
+      "warnJumpMissing": "{{target}} ez dago inportazioan, beraz ostalari hau zuzenean konektatzen da.",
+      "warnJumpMultiHop": "Lehen jauzi-ostalaria soilik inportatzen da.",
+      "warnJumpCycle": "{{target}} ostalari honen bidez atzera egiten du jauzi, beraz haren jauzia baztertu da.",
+      "warnForward": "Ostalari honetako birbidalketa-lerro bat ezin izan da irakurri.",
+      "skippedNoUsername": "{{alias}} sarrerak ez du User lerroarik.",
+      "skippedInvalidPort": "{{alias}} sarrerako ataka ez da 1etik 65535era bitarteko zenbaki bat.",
+      "unreadableFile": "Ezin izan da fitxategi hori irakurri."
+    },
+    "knownHosts": {
+      "title": "Ostalari ezagunak",
+      "emptyTitle": "Oraindik ez dago ostalari fidagarririk",
+      "emptyDescription": "Ostalari baten gakoa fidagarritzat hartzen da harekin lehen aldiz konektatzean.",
+      "deleteTitle": "Ahaztu {{pattern}}?",
+      "deleteMessage": "Hurrengo konexioan berriro eskatuko zaizu gakoa fidagarritzat jotzeko.",
+      "deleteFailed": "Ezin izan da ostalariaren gakoa kendu.",
+      "deleteLabel": "Ahaztu {{pattern}}",
+      "firstTrustedOn": "Fidagarria {{date}}tik aurrera"
+    },
+    "session": {
+      "keyPrompt": "Desblokeatu zure SSH gakoa erabiltzeko",
+      "connectingStage": "{{target}} helbidera konektatzen…",
+      "reconnectingStage": "{{target}} helbidera berriz konektatzen, {{attempt}}. saiakera…",
+      "reconnectingTitle": "Berriz konektatzen, {{attempt}}. saiakera",
+      "retryNow": "Saiatu orain",
+      "backToHosts": "Itzuli ostalarietara",
+      "closedTitle": "Saioa amaitu da",
+      "closedDescription": "Terminal hau itxita dago jada. Ireki saio berri bat ostalarien zerrendatik.",
+      "disconnect": "Deskonektatu",
+      "switcherTitle": "Saioak",
+      "switchTo": "{{label}}, {{state}}",
+      "paste": "Itsatsi",
+      "hideKeyboard": "Ezkutatu teklatua",
+      "pasteTitle": "Hainbat lerro itsatsi?",
+      "pasteMultiLine": "Testu honek hainbat lerro ditu eta komando bakar gisa bidaliko da.",
+      "hostKeyTitle": "Ostalariaren gako ezezaguna",
+      "hostKeyBody": "{{pattern}} helbiderako lehen konexioa. Alderatu hatz-marka hau zure zerbitzariak jakinarazitakoarekin fidagarritzat hartu aurretik.",
+      "hostKeyChangedTitle": "Ostalariaren gakoa aldatu da",
+      "hostKeyChangedBody": "{{pattern}} helbideak gailu honek fidagarritzat jotzen duen {{algorithm}} gako ezberdin bat eskaini du. Baliteke zerbitzaria berreraiki izana edo zerbait konexioa tartekatzen ari izana.",
+      "hostKeyTrusted": "Fidagarria",
+      "hostKeyOffered": "Orain eskainia",
+      "openKnownHosts": "Ireki ostalari ezagunak",
+      "passwordBody": "{{label}} erabiltzaileak ez du pasahitzik gordeta ostalari honetarako.",
+      "passphraseTitle": "Gakoaren pasaesaldia",
+      "passphrase": "Pasaesaldia",
+      "passphraseBody": "Desblokeatu {{label}} bere pasaesaldiarekin.",
+      "unlock": "Desblokeatu",
+      "promptsSubmit": "Bidali",
+      "promptLabel": "{{index}}. erantzuna",
+      "promptTitle": "Hasi saioa zerbitzarian",
+      "state": {
+        "connecting": "Konektatzen",
+        "hostKey": "Ostalariaren gakoa egiaztatzen",
+        "reconnecting": "Berriz konektatzen",
+        "prompt": "Zure erantzunaren zain"
+      },
+      "reason": {
+        "network": "Ezin izan da zerbitzarira iritsi.",
+        "timeout": "Zerbitzariak ez du garaiz erantzun.",
+        "channelClosed": "Zerbitzariak saioa itxi du.",
+        "disconnected": "Konexioa eten da.",
+        "authFailed": "Zerbitzariak autentifikazioa baztertu du.",
+        "authCancelled": "Autentifikazioa bertan behera utzi da.",
+        "hostKeyRejected": "Ostalariaren gakoa ez da fidagarritzat hartu.",
+        "unsupportedAlgorithm": "Zerbitzariak eta gailu honek ez dute onartutako algoritmo komunik.",
+        "keyParse": "Ezin izan da gako pribatu hori irakurri.",
+        "wrongPassphrase": "Pasaesaldi horrek ez du gakoa desblokeatu.",
+        "protocol": "Konexioak huts egin du terminala ireki aurretik.",
+        "keyGeneration": "Ezin izan da gakoa sortu.",
+        "notFound": "Zerbitzariak ez du ezer bide horretan.",
+        "cancelled": "Saioa bertan behera utzi da.",
+        "forwarding": "Portu-birbidalketa batek huts egin du, beraz saioa itxi da.",
+        "localIo": "Gailu honek ezin izan du konexioa irakurri edo idatzi.",
+        "keyMissing": "Ostalari honek erabiltzen duen gakoa ez dago gordeta jada.",
+        "hostMissing": "Ostalari hau ezabatu da.",
+        "unavailable": "Aplikazioaren bertsio honek ez du SSH euskarririk.",
+        "closed": "Terminala itxi da."
+      },
+      "trustOnce": "Fidatu behin",
+      "trustAndSave": "Fidatu eta gorde",
+      "menuTitle": "Saioaren ekintzak",
+      "notifyWhenIdle": "Jakinarazi irteera gelditzen denean",
+      "notifyWhenIdleHint": "Jakinarazpen bat bidaltzen du komandoa amaitzen denean, aplikazioa atzeko planoan badago.",
+      "commandFinished": "Komandoa amaitu da"
+    },
+    "keys": {
+      "generate": "Sortu gako berria",
+      "name": "Gakoaren izena",
+      "import": "Inportatu gakoa",
+      "generateTitle": "Sortu gako bat",
+      "generateDescription": "Gakoa gailu honetan sortzen da eta ez da inoiz hemendik ateratzen. Gehitu gako publikoa zerbitzariaren baimendutako gakoen zerrendara.",
+      "importTitle": "Inportatu gako bat",
+      "importDescription": "Itsatsi OpenSSH edo PEM gako pribatu bat, edo aukeratu bere fitxategia.",
+      "fingerprint": "Hatz-marka",
+      "publicKey": "Gako publikoa",
+      "share": "Partekatu gakoa",
+      "copied": "Gako publikoa kopiatu da.",
+      "unreadable": "Ezin izan da gako hori irakurri.",
+      "unsupported": "Gako honen algoritmoa ez da onartzen.",
+      "createdTitle": "Gakoa sortu da",
+      "createdDescription": "Gehitu gako publiko hau zerbitzariaren authorized_keys fitxategian, eta, ondoren, konektatu gako honekin.",
+      "copyPublicKey": "Kopiatu gakoa"
+    },
+    "backup": {
+      "exportTitle": "Esportatu babeskopia enkriptatua",
+      "importTitle": "Inportatu babeskopia enkriptatua",
+      "exportDescription": "Beheko guztia zure pasaesaldiarekin enkriptatzen da. Gorde pasaesaldia bereizita; ezin da berreskuratu.",
+      "importDescription": "Ireki Kilo SSH babeskopia bat haren edukia berrikusteko inportatu aurretik.",
+      "noFile": "Ez da babeskopia fitxategirik hautatu",
+      "confirmPassphrase": "Berretsi pasaesaldia",
+      "strengthShort": "Erabili gutxienez 8 karaktere",
+      "strengthGood": "Luzera ona · 12 karaktere edo gehiago seguruagoa da",
+      "strengthLong": "Pasaesaldi luzea · gorde leku seguru batean",
+      "mismatch": "Pasaesaldiak ez datoz bat.",
+      "share": "Enkriptatu eta partekatu",
+      "unlock": "Desblokeatu babeskopia",
+      "apply": "Inportatu babeskopia",
+      "mergeStrategy": "Saltatu bikoiztuak",
+      "mergeDescription": "Mantendu ostalariak etiketak, ostalari-izenak, atakak eta erabiltzaileak bat datozenean, gakoak hatz-marka bat datorrenean eta ostalari ezagunak eredua eta gako-algoritmoa bat datozenean. Bat datozen zatiak eta birbideratze-loturak ere mantentzen dira.",
+      "conflicts": "Gailu honetan mantenduak",
+      "outcomeTitle": "Inportazioaren emaitza",
+      "toSkip": "Saltzeko",
+      "counts": {
+        "hosts": "SSH ostalariak",
+        "keys": "Gako pribatuak",
+        "snippets": "Komando-zatiak"
+      },
+      "wrongPassphrase": "Pasaesaldi horrek ez zuen babeskopia desblokeatu. Saiatu berriro.",
+      "invalidExport": "Fitxategi hau ez da Kilo SSH babeskopia bat. Aukeratu beste fitxategi bat.",
+      "fileError": "Ezin izan da babeskopia fitxategia irakurri.",
+      "storageError": "Ezin izan da babeskopia gorde. Ez da ezer inportatu.",
+      "unavailable": "Babeskopia enkriptatuaren eragiketa huts egin du. Saiatu berriro.",
+      "empty": "Ez dago babeskopiarik egiteko",
+      "previewTitle": "Babeskopiaren edukia",
+      "imported": "SSH babeskopia inportatu da.",
+      "nothingNew": "Babeskopia honetako guztia jada gailu honetan dago."
+    },
+    "keyBar": {
+      "title": "Gako-barra",
+      "subtitle": "Arrastatu gako bat mugitzeko, edo desaktibatu ezkutatzeko.",
+      "editHint": "Eduki sakatuta gakoak aukeratzeko eta berrantolatzeko",
+      "restoreDefault": "Berrezarri lehenetsia",
+      "moveUp": "Mugitu {{label}} gora",
+      "moveDown": "Mugitu {{label}} behera",
+      "show": "Erakutsi {{label}}",
+      "keepOne": "Gutxienez gako bat barran geratzen da.",
+      "loadFailed": "Ezin izan da gako-barra kargatu."
+    },
+    "sandbox": {
+      "title": "Terminala",
+      "subtitle": "Hodeiko ingurune isolatua",
+      "connectingTitle": "Terminal bat irekitzen",
+      "connectingMessage": "Ingurune isolatuaren shellera konektatzen ari da.",
+      "reconnectingMessage": "Terminalaren konexioa eten da. Ingurune isolatuak martxan jarraitzen du.",
+      "stoppedTitle": "Ingurune isolatua geldituta dago",
+      "stoppedMessage": "Bidali mezu bat saioan hura esnatzeko, eta gero saiatu berriro.",
+      "exitedMessage": "Shell-a amaitu da. Terminal berri batek shell berri bat abiarazten du.",
+      "newTerminal": "Terminal berria",
+      "disconnectedTitle": "Terminala deskonektatu da",
+      "disconnectedMessage": "Saioak terminala itxi du. Ireki berriro saiotik.",
+      "unavailableTitle": "Terminala ez dago erabilgarri",
+      "unavailableMessage": "Ingurune isolatuak ezin izan du terminal bat ireki. Saiatu berriro saiotik.",
+      "forbiddenMessage": "Saio honek ez du terminal interaktiborik onartzen.",
+      "notFoundMessage": "Saio honek ez du kontu honek ireki dezakeen ingurune isolaturik."
+    },
+    "sandboxes": {
+      "title": "Kilo ingurune isolatuak",
+      "unnamed": "Izenik gabeko ingurune isolatua",
+      "open": "{{title}}, terminal bat irekitzen du bere ingurune isolatuan"
+    },
+    "snippets": {
+      "title": "Zatiak",
+      "subtitle": "Komandoak terminalean ukitu bakarrera.",
+      "manage": "Kudeatu zatiak",
+      "emptyTitle": "Oraindik ez dago zatirik",
+      "emptyDescription": "Gorde komando bat behin, eta gero bidali edozein terminaletik.",
+      "add": "Gehitu zatia",
+      "newTitle": "Zati berria",
+      "edit": "Editatu zatia",
+      "name": "Zatiaren izena",
+      "namePlaceholder": "Web aplikazioa inplementatu",
+      "command": "Shell komandoa",
+      "commandPlaceholder": "adib. docker compose up -d",
+      "host": "Erabilgarri",
+      "everyHost": "Ostalari guztiak",
+      "appendNewline": "Exekutatu berehala",
+      "appendNewlineHint": "Komandoaren ondoren lerro-jauzi bat bidaltzen du, beraz, exekutatu egiten da prompt-ean gelditu beharrean.",
+      "send": "{{label}}, zati hau bidaltzen du",
+      "rowActions": "{{label}}, editatu zatia",
+      "moveUp": "Mugitu gora",
+      "moveDown": "Mugitu behera",
+      "deleteMessage": "Gordetako komandoa eskaini zuten terminal guztietatik kentzen da."
+    },
+    "files": {
+      "title": "Urruneko fitxategiak",
+      "openAction": "Arakatu fitxategiak",
+      "openFolder": "Ireki karpeta",
+      "kindFolder": "Direktorioa",
+      "openFolderHint": "Karpeta hau irekitzen du.",
+      "openFileHint": "Aurrebista bat edo bere ekintzak irekitzen ditu.",
+      "currentFolder": "{{name}}, uneko karpeta",
+      "goUp": "Igo karpeta bat",
+      "emptyTitle": "Karpeta hau hutsik dago",
+      "emptyDescription": "Kargatutako fitxategiak hemen gordetzen dira.",
+      "errorTitle": "Karpeta hau ez da kargatu",
+      "waitingTitle": "Fitxategietara konektatzen",
+      "waitingDescription": "Fitxategiak saioa konektatzen den bezain laster irekitzen dira.",
+      "newFolder": "Karpeta berria",
+      "upload": "Kargatu",
+      "fromFiles": "Aukeratu fitxategiak",
+      "fromPhotos": "Aukeratu argazkiak",
+      "invalidFileName": "Fitxategi-izen baliogabea.",
+      "pickFailed": "Ezin izan da hautatzailea ireki.",
+      "share": "Partekatu fitxategia",
+      "shareFailed": "Ezin izan da fitxategia partekatu.",
+      "preview": "Fitxategiaren aurrebista",
+      "previewLoading": "Aurrebista kargatzen…",
+      "renameTitle": "Aldatu {{name}}(r)en izena",
+      "renameFailed": "Ezin izan da sarrera horren izena aldatu.",
+      "create": "Sortu",
+      "newNameLabel": "Izen berria",
+      "nameHasSlash": "Izen batek ezin du barra bat eduki.",
+      "createFolderFailed": "Ezin izan da karpeta sortu.",
+      "deleteTitle": "Ezabatu {{name}}?",
+      "deleteFolderMessage": "Karpeta eta bertako guztia zerbitzaritik kentzen dira.",
+      "deleteFileMessage": "Fitxategia zerbitzaritik kentzen da.",
+      "deleteFailed": "Ezin izan da sarrera hori ezabatu.",
+      "transfers": {
+        "title": "Transferentziak",
+        "clear": "Garbitu amaitutakoak",
+        "cancel": "Bertan behera utzi {{name}}",
+        "retry": "Saiatu {{name}} berriro",
+        "share": "Partekatu {{name}}",
+        "done": "Gordeta ({{size}})",
+        "active": "{{percent}}% · {{total}}(e)tik {{transferred}}",
+        "activeUnknown": "{{size}} transferituta"
+      },
+      "errors": {
+        "network": "Zerbitzariarekiko konexioa eten da.",
+        "permission": "Zerbitzariak ez du hau baimendu.",
+        "notFound": "Fitxategi hori jada ez dago zerbitzarian.",
+        "local": "Ezin izan da fitxategia gailu honetan irakurri edo idatzi.",
+        "cancelled": "Transferentzia bertan behera utzi da.",
+        "other": "Transferentzia amaitu aurretik gelditu da."
+      }
+    },
+    "forwards": {
+      "title": "Ataka-birbideratzeak",
+      "add": "Gehitu birbideratzea",
+      "addTitle": "Birbideratze berria",
+      "editTitle": "Editatu birbideratzea",
+      "editAction": "{{name}}, editatu birbideratzea",
+      "direction": "Norabidea",
+      "local": "Birbideratze lokala",
+      "remote": "Birbideratze urruna",
+      "localHint": "Gailu honetan entzuten du eta zerbitzariaren sarera iristen da.",
+      "remoteHint": "Zerbitzarian entzuten du eta gailu honetara bidaltzen du.",
+      "localLine": "Tokikoa",
+      "remoteLine": "Urrunekoa",
+      "bindHost": "Entzuteko helbidea",
+      "bindPort": "Entzuteko ataka",
+      "destinationHost": "Helmugako ostalaria",
+      "destinationPort": "Helmugako ataka",
+      "labelPlaceholder": "Web aplikazioa",
+      "autoStart": "Hasi saioa konektatzen denean",
+      "autoStartShort": "Auto-hasiera",
+      "hostRequired": "Idatzi helbide bat.",
+      "deleteTitle": "Kendu {{name}}?",
+      "deleteMessage": "Birbideratzea ostalari honetatik kentzen da.",
+      "emptyTitle": "Oraindik ez dago birbideratzerik",
+      "emptyDescription": "Birbideratze batek zerbitzariko ataka bat lortzen du gailu honetatik.",
+      "saveHostFirst": "Gorde ostalaria birbideratzeak gehitzeko.",
+      "loadFailed": "Ezin izan dira birbideratzeak kargatu.",
+      "listening": "{{port}} atakan entzuten",
+      "startAction": "Hasi {{name}}",
+      "stopAction": "Gelditu {{name}}",
+      "stopped": "Ez dago martxan",
+      "openHint": "Birbideratze hau nabigatzailean irekitzen du.",
+      "manage": "Kudeatu birbideratzeak",
+      "errors": {
+        "portUnavailable": "Zerbitzariak ez du ataka hori baimendu.",
+        "other": "Birbideratzea gelditu da."
+      }
+    },
+    "notification": {
+      "body": "Irekitako saioak: {{sessions}}",
+      "disconnectAll": "Deskonektatu guztiak",
+      "sessions": "SSH saioak"
+    }
+  },
+  "support": {
+    "title": "Laguntza",
+    "helpDescription": "Laguntza behar duzu, funtzio-eskaeraren bat egin nahi duzu edo hitz egin nahi duzu? Idatzi guri mezu elektronikoa eta erantzungo dizugu.",
+    "email": "Laguntza posta elektronikoz",
+    "emailAddress": "Jarri gurekin harremanetan {{email}} helbidean",
+    "installTitle": "Instalatu Kilo",
+    "desktop": "Deskargatu Kilo Desktop",
+    "desktopSubtitle": "Doako deskarga macOS, Windows eta Linux sistemetarako.",
+    "vscode": "VS Code luzapena",
+    "vscodeSubtitle": "Instalatu Kilo Code luzapena merkatu-lekutik.",
+    "jetbrains": "JetBrains IDEak",
+    "jetbrainsSubtitle": "Instalatu Kilo Code plugina JetBrains IDEetarako.",
+    "cliSubtitle": "Instalatu Kilo CLI.",
+    "allOptions": "Ikusi instalatzeko aukera guztiak"
   }
 }

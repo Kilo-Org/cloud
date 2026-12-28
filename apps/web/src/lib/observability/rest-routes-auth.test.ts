@@ -15,9 +15,6 @@ jest.mock('@/lib/auth/native-admission', () => ({
   ...jest.requireActual('@/lib/auth/native-admission'),
   issueAdmissionChallenge: jest.fn(),
 }));
-jest.mock('@kilocode/web-shared/lib/user/server', () => ({
-  getUserFromSessionForCredentialIssuance: jest.fn(),
-}));
 jest.mock('@kilocode/web-shared/lib/auth/magic-link-tokens', () => ({
   createSignInCode: jest.fn(),
   deleteSignInCode: jest.fn(),
@@ -30,12 +27,7 @@ jest.mock('@kilocode/web-shared/lib/email', () => ({ sendSignInCodeEmail: jest.f
 jest.mock('@/lib/auth/email-signin-eligibility', () => ({
   checkEmailSignInEligibility: jest.fn(),
   checkDomainSignInEligibility: jest.fn(),
-}));
-jest.mock('@/lib/auth/device-sessions', () => ({
-  createDeviceSession: jest.fn(),
-  issueSessionCredentials: jest.fn(),
-  createDeviceSessionWithAttestedKey: jest.fn(),
-  createDeviceSessionWithCredentials: jest.fn(),
+  isSendBudgetRefused: jest.fn(),
 }));
 jest.mock('@/lib/user', () => ({
   createOrUpdateUser: jest.fn(),
@@ -44,16 +36,6 @@ jest.mock('@/lib/user', () => ({
 }));
 jest.mock('@kilocode/web-shared/lib/user/find-user-by-id', () => ({
   findUserById: jest.fn(),
-}));
-jest.mock('@/lib/auth/kilo-token-signing', () => ({
-  generateApiToken: jest.fn(),
-  TOKEN_EXPIRY: { oneHour: 3600 },
-}));
-jest.mock('@/lib/auth/native-id-tokens', () => ({
-  ...jest.requireActual('@/lib/auth/native-id-tokens'),
-  verifyNativeAppleIdToken: jest.fn(),
-  verifyNativeGoogleIdToken: jest.fn(),
-  exchangeNativeGoogleAuthCode: jest.fn(),
 }));
 jest.mock('@kilocode/web-shared/lib/config.server', () => ({ GOOGLE_CLIENT_ID: 'web-client-id' }));
 jest.mock('@sentry/nextjs', () => ({
@@ -227,6 +209,6 @@ describe('REST timing on the native auth and min-version routes', () => {
     });
 
     expect(rejected).toBe(false);
-    expect(response?.status).toBe(400);
+    expect(response?.status).toBe(410);
   });
 });

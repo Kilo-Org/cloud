@@ -5,6 +5,7 @@ import { act, TestRenderer } from '@/test/renderer';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { type AgentMode } from '@/components/agents/mode-selector';
+import { createFakeHookDispatcher } from '@/test/fake-hook-dispatcher';
 import {
   type NewSessionRepository,
   resetSelectedBranchOverrides,
@@ -13,6 +14,8 @@ import {
 import { useNewSessionCreator } from './use-new-session-creator';
 import { clearDraft, flushDraft, loadDraft } from '@/lib/persist/drafts';
 import { useFencedDraftLoad, useRemoteSpawnDraftCleanup } from '@/lib/persist/use-draft-load';
+import { bumpAuthEpoch } from '@/lib/auth/auth-epoch';
+import { setSignOutActive } from '@/lib/auth/sign-out-state';
 
 const prepareSessionMutate = vi.hoisted(() => vi.fn());
 const routerReplace = vi.hoisted(() => vi.fn());
@@ -131,7 +134,7 @@ vi.mock('expo-crypto', () => {
 const outboxMock = vi.hoisted(() => ({
   getStoredOperationKey: vi.fn((_fingerprint: string): string | null => null),
   writeSafeRetry: vi.fn(
-    async (_row: { operationKey: string; fingerprint: string }): Promise<void> => undefined
+    async (row: { operationKey: string; fingerprint: string }): Promise<string> => row.operationKey
   ),
   remove: vi.fn(async (_fingerprint: string): Promise<void> => undefined),
   whenLoaded: vi.fn(async (): Promise<boolean> => true),
@@ -286,6 +289,7 @@ async function flushMicrotasks(): Promise<void> {
 
 beforeEach(() => {
   vi.clearAllMocks();
+  setSignOutActive(false);
   prepareSessionMutate.mockResolvedValue({ kiloSessionId: 'sess-1' });
   invalidateAgentSessionQueries.mockResolvedValue(undefined);
   hapticsMock.calls = 0;
@@ -293,7 +297,7 @@ beforeEach(() => {
   attachmentsWire = null;
   scheduledFrames.count = 0;
   outboxMock.getStoredOperationKey.mockReturnValue(null);
-  outboxMock.writeSafeRetry.mockResolvedValue(undefined);
+  outboxMock.writeSafeRetry.mockImplementation(async row => row.operationKey);
   outboxMock.remove.mockResolvedValue(undefined);
   outboxMock.whenLoaded.mockResolvedValue(true);
   vi.stubGlobal('requestAnimationFrame', requestAnimationFrameStub);
@@ -317,17 +321,6 @@ function badRequestError(): Error {
   return Object.assign(new Error('session_creation_failed'), { data: { code: 'BAD_REQUEST' } });
 }
 
-type ReactInternals = {
-  __CLIENT_INTERNALS_DO_NOT_USE_OR_WARN_USERS_THEY_CANNOT_UPGRADE: {
-    H: unknown;
-  };
-};
-
-type HookDispatcher = {
-  useCallback: <T>(callback: T, _deps?: unknown) => T;
-  useRef: <T>(initial: T) => { current: T };
-};
-
 function runCreator(args: {
   mode?: string;
   model?: string;
@@ -339,30 +332,10 @@ function runCreator(args: {
   manualEnvVars?: Record<string, string>;
   setupCommands?: string[];
 }): CreatorResult {
-  const reactInternals = React as typeof React & ReactInternals;
-  const refs: { current: unknown }[] = [];
-  let hookIndex = 0;
-  let refIndex = 0;
-
-  const dispatcher: HookDispatcher = {
-    useCallback: hookCallback => {
-      hookIndex += 1;
-      return hookCallback;
-    },
-    useRef: initial => {
-      const index = refIndex;
-      refIndex += 1;
-      refs[index] ??= { current: initial };
-      return refs[index] as { current: typeof initial };
-    },
-  };
-
-  const previousDispatcher =
-    reactInternals.__CLIENT_INTERNALS_DO_NOT_USE_OR_WARN_USERS_THEY_CANNOT_UPGRADE.H;
-  reactInternals.__CLIENT_INTERNALS_DO_NOT_USE_OR_WARN_USERS_THEY_CANNOT_UPGRADE.H = dispatcher;
-  try {
+  const runWithFakeHooks = createFakeHookDispatcher();
+  return runWithFakeHooks(() =>
     // eslint-disable-next-line react-hooks/rules-of-hooks -- fake dispatcher drives the hook in a plain vitest run
-    return useNewSessionCreator({
+    useNewSessionCreator({
       // eslint-disable-next-line @typescript-eslint/consistent-type-assertions -- attachment fake shape; only `attachments`, `uploadPending`, and `reset` are read by the create path
       attachments: {
         attachments: [],
@@ -388,11 +361,8 @@ function runCreator(args: {
       profileId: args.profileId,
       manualEnvVars: args.manualEnvVars,
       setupCommands: args.setupCommands,
-    });
-  } finally {
-    reactInternals.__CLIENT_INTERNALS_DO_NOT_USE_OR_WARN_USERS_THEY_CANNOT_UPGRADE.H =
-      previousDispatcher;
-  }
+    })
+  );
 }
 
 function usedOperationKeys(): (string | undefined)[] {
@@ -1061,6 +1031,94 @@ describe('useNewSessionCreator in-flight draft edit', () => {
   });
 });
 
+describe('useNewSessionCreator auth fencing', () => {
+  it('abandons the create when the auth epoch changes during the attachment upload', async () => {
+    const setIsCreating = vi.fn(() => undefined);
+    const gatedAttachments: CreatorInput['attachments'] = {
+      ...FAKE_ATTACHMENTS,
+      uploadPending: vi.fn(async () => {
+        bumpAuthEpoch();
+        return { ok: true as const, wire: undefined, submission: undefined };
+      }),
+    };
+    const resultRef = mountCreator(
+      createInput({ organizationId: 'org-1', setIsCreating, attachments: gatedAttachments })
+    );
+    const { createSessionFromDraft, promptRef } = requireResult(resultRef);
+    promptRef.current = 'Hello agent';
+
+    await act(async () => {
+      await createSessionFromDraft();
+    });
+
+    expect(prepareSessionMutate).not.toHaveBeenCalled();
+    expect(routerReplace).not.toHaveBeenCalled();
+    expect(setIsCreating).toHaveBeenCalledWith(false);
+  });
+
+  it('stays silent and resets creating when sign-out starts and the upload rejects', async () => {
+    const setIsCreating = vi.fn(() => undefined);
+    const gatedAttachments: CreatorInput['attachments'] = {
+      ...FAKE_ATTACHMENTS,
+      uploadPending: vi.fn(async () => {
+        setSignOutActive(true);
+        throw new Error('upload_failed');
+      }),
+    };
+    const resultRef = mountCreator(
+      createInput({ organizationId: 'org-1', setIsCreating, attachments: gatedAttachments })
+    );
+    const { createSessionFromDraft, promptRef } = requireResult(resultRef);
+    promptRef.current = 'Hello agent';
+
+    await act(async () => {
+      await expect(createSessionFromDraft()).resolves.toBeUndefined();
+    });
+
+    expect(prepareSessionMutate).not.toHaveBeenCalled();
+    expect(routerReplace).not.toHaveBeenCalled();
+    expect(setIsCreating).toHaveBeenCalledWith(false);
+  });
+
+  it('abandons the unsent create when the auth epoch changes during the outbox load', async () => {
+    outboxMock.whenLoaded.mockImplementationOnce(async () => {
+      bumpAuthEpoch();
+      return true;
+    });
+    const setIsCreating = vi.fn(() => undefined);
+    const resultRef = mountCreator(createInput({ organizationId: 'org-1', setIsCreating }));
+    const { createSessionFromDraft, promptRef } = requireResult(resultRef);
+    promptRef.current = 'Hello agent';
+
+    await act(async () => {
+      await createSessionFromDraft();
+    });
+
+    expect(prepareSessionMutate).not.toHaveBeenCalled();
+    expect(routerReplace).not.toHaveBeenCalled();
+    expect(setIsCreating).toHaveBeenCalledWith(false);
+  });
+
+  it('stays silent when sign-out starts as the create settles, never navigating or clearing the draft', async () => {
+    prepareSessionMutate.mockImplementationOnce(async () => {
+      setSignOutActive(true);
+      return sessionResult();
+    });
+    const onCreated = vi.fn(() => undefined);
+    const resultRef = mountCreator(createInput({ organizationId: 'org-1', onCreated }));
+    const { createSessionFromDraft, promptRef } = requireResult(resultRef);
+    promptRef.current = 'Hello agent';
+
+    await act(async () => {
+      await createSessionFromDraft();
+    });
+
+    expect(onCreated).not.toHaveBeenCalled();
+    expect(routerReplace).not.toHaveBeenCalled();
+    expect(toastError).not.toHaveBeenCalled();
+  });
+});
+
 describe('useNewSessionCreator profileId', () => {
   it('passes profileId into prepareSession when an effective id exists', async () => {
     prepareSessionMutate.mockResolvedValue(sessionResult());
@@ -1317,7 +1375,7 @@ describe('useNewSessionCreator mutation outbox (P1-E-40c)', () => {
     prepareSessionMutate.mockResolvedValue(sessionResult());
     outboxMock.getStoredOperationKey.mockReturnValue(null);
     outboxMock.writeSafeRetry.mockReset();
-    outboxMock.writeSafeRetry.mockResolvedValue(undefined);
+    outboxMock.writeSafeRetry.mockImplementation(async row => row.operationKey);
     outboxMock.remove.mockReset();
     outboxMock.remove.mockResolvedValue(undefined);
   });

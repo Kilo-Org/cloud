@@ -1,8 +1,21 @@
+import { realpathSync } from 'node:fs';
+import { createRequire } from 'node:module';
+import { dirname, join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { isDeepStrictEqual } from 'node:util';
 import { experimental_readRawConfig } from 'wrangler';
 
-export const supportedEnvironments = ['staging', 'production'];
+// Load the canonical topology from the package entrypoint resolved through node_modules, even
+// when this script runs from a standalone temporary directory. The canonical module is pure
+// erasable TypeScript so plain Node 24 can require it directly. Keep this module's import graph
+// free of top-level await: the deployment workflow synchronously require()s it to check support.
+const require = createRequire(import.meta.url);
+const workerUtilsEntry = realpathSync(require.resolve('@kilocode/worker-utils'));
+const { USAGE_INGEST_PRODUCER_BINDINGS, USAGE_INGEST_QUEUES, USAGE_INGEST_WORKER_NAME } = require(
+  join(dirname(workerUtilsEntry), 'usage-ingest-queues.ts')
+);
+
+export const supportedEnvironments = ['production'];
 
 // Cloudflare's maximum queue message retention (14 days):
 // https://developers.cloudflare.com/queues/configuration/configure-queues/#queue-configuration
@@ -13,23 +26,24 @@ export const SOURCE_MESSAGE_RETENTION_SECONDS = 345_600;
 
 export async function prepareQueues(
   environment,
-  { token = process.env.CLOUDFLARE_API_TOKEN, request = fetch } = {}
+  {
+    token = process.env.CLOUDFLARE_API_TOKEN,
+    request = fetch,
+    configPath = new URL('../wrangler.jsonc', import.meta.url).pathname,
+  } = {}
 ) {
   if (!supportedEnvironments.includes(environment))
-    throw new Error('Queue preparation requires staging or production.');
+    throw new Error('Queue preparation requires production.');
   const { rawConfig: config } = experimental_readRawConfig({
-    config: new URL('../wrangler.jsonc', import.meta.url).pathname,
+    config: configPath,
   });
-  const selected = environment === 'production' ? config : config.env?.staging;
-  const suffix = environment === 'staging' ? '-staging' : '';
-  const globalSource = `usage-ingest-processing${suffix}`;
-  const globalDlq = `usage-ingest-processing-dlq${suffix}`;
-  const euSource = `${globalSource}-eu`;
-  const euDlq = `${globalDlq}-eu`;
+  const selected = config;
+  const { source: globalSource, dlq: globalDlq } = USAGE_INGEST_QUEUES.global;
+  const { source: euSource, dlq: euDlq } = USAGE_INGEST_QUEUES.eu;
   // The dedicated tagged pair carries Enkrypt usage and Exa fallback usage; its names and
   // bindings predate Exa joining it.
-  const enkryptSource = `usage-ingest-enkrypt${suffix}-eu`;
-  const enkryptDlq = `usage-ingest-enkrypt-dlq${suffix}-eu`;
+  const { source: enkryptSource, dlq: enkryptDlq } = USAGE_INGEST_QUEUES.enkrypt;
+  const bindings = USAGE_INGEST_PRODUCER_BINDINGS;
   const worker = selected?.name;
   const producers = selected?.queues?.producers;
   const consumers = selected?.queues?.consumers;
@@ -38,28 +52,68 @@ export async function prepareQueues(
   if (!Array.isArray(producers) || !Array.isArray(consumers)) throw configError();
 
   // The declared topology selects which pairs are expected; exact membership then rejects
-  // missing, extra, duplicate, malformed or mismatched entries in either list.
-  const source = producers.find(p => p?.binding === 'USAGE_INGEST_QUEUE')?.queue;
+  // missing, extra, duplicate, malformed or mismatched entries in either list. Compare against
+  // the distinct canonical pair identities so a global rollback config is not treated as EU.
+  const source = producers.find(p => p?.binding === bindings.main)?.queue;
   const eu = source === euSource;
+  const shared = eu ? { source: euSource, dlq: euDlq } : { source: globalSource, dlq: globalDlq };
   const hedged =
-    producers.some(p => p?.binding === 'USAGE_INGEST_HEDGE_QUEUE') ||
+    producers.some(p => p?.binding === bindings.hedge) ||
     (eu && consumers.some(c => c?.queue === globalSource));
-  const dlq = eu ? euDlq : globalDlq;
-  const expectedProducers = [
-    { binding: 'USAGE_INGEST_QUEUE', queue: eu ? euSource : globalSource },
-    { binding: 'USAGE_INGEST_DLQ', queue: dlq },
-    ...(hedged ? [{ binding: 'USAGE_INGEST_HEDGE_QUEUE', queue: globalSource }] : []),
-    { binding: 'USAGE_INGEST_ENKRYPT_QUEUE', queue: enkryptSource },
-    { binding: 'USAGE_INGEST_ENKRYPT_DLQ', queue: enkryptDlq },
+  // One fixed order drives config validation, inspection, consumer validation, and provisioning:
+  // each DLQ comes before its source, and the shared pair precedes the hedge and Enkrypt pairs.
+  const queueGroups = [
+    {
+      source: shared.source,
+      dlq: shared.dlq,
+      producerBindings: [bindings.main, bindings.mainDlq],
+      createBody: name => createBody(name, shared.dlq, eu ? 'eu' : undefined),
+      verifyExisting(queue, name) {
+        if (queue && eu) verify(queue, name);
+        if (!queue && !eu)
+          throw new Error(`Rollback queue ${name} is missing; preserve resources.`);
+      },
+      verifyCreated: (queue, name) => (eu ? verify : verifyHedge)(queue, name),
+    },
+    ...(hedged
+      ? [
+          {
+            source: globalSource,
+            dlq: globalDlq,
+            producerBindings: [bindings.hedge],
+            createBody: name => createBody(name, globalDlq),
+            verifyExisting(queue, name) {
+              if (queue) verifyHedge(queue, name);
+            },
+            verifyCreated(queue, name) {
+              if (!queue)
+                throw new Error(`Created queue ${name} was not read back; stop deployment.`);
+              verifyHedge(queue, name);
+            },
+          },
+        ]
+      : []),
+    {
+      source: enkryptSource,
+      dlq: enkryptDlq,
+      producerBindings: [bindings.enkrypt, bindings.enkryptDlq],
+      createBody: name => createBody(name, enkryptDlq, 'eu'),
+      verifyExisting(queue, name) {
+        if (queue) verifyEnkrypt(queue, name);
+      },
+      verifyCreated: (queue, name) => verifyEnkrypt(queue, name),
+    },
   ];
+  const expectedProducers = queueGroups.flatMap(({ source, dlq, producerBindings }) =>
+    producerBindings.map((binding, index) => ({ binding, queue: index ? dlq : source }))
+  );
   // This revision's tagged ingress publishes to the dedicated EU pair only, and the pair's
   // consumer must keep draining, so every supported topology, including a global routing
   // rollback, keeps it. Earlier revisions deploy with their own copy of this helper.
-  const expectedConsumers = [
-    { queue: eu ? euSource : globalSource, dead_letter_queue: dlq },
-    ...(hedged ? [{ queue: globalSource, dead_letter_queue: globalDlq }] : []),
-    { queue: enkryptSource, dead_letter_queue: enkryptDlq },
-  ];
+  const expectedConsumers = queueGroups.map(({ source, dlq }) => ({
+    queue: source,
+    dead_letter_queue: dlq,
+  }));
   const sameMembers = (actual, expected, key) => {
     const keys = actual.map(key);
     return (
@@ -75,7 +129,7 @@ export async function prepareQueues(
     !sameMembers(consumers, expectedConsumers, c =>
       JSON.stringify([c?.queue, c?.dead_letter_queue])
     ) ||
-    worker !== `usage-ingest${suffix}` ||
+    worker !== USAGE_INGEST_WORKER_NAME ||
     !/^[a-f0-9]{32}$/.test(config.account_id)
   )
     throw configError();
@@ -136,27 +190,18 @@ export async function prepareQueues(
       throw new Error(`Queue identity mismatch: ${name}.`);
     return result;
   };
-  const names = [dlq, source];
-  const existing = [];
   const verify = (queue, name) => {
     if (queue?.jurisdiction !== 'eu')
       throw new Error(`Queue ${name} is not verified EU; preserve it.`);
   };
   // The stall hedge keeps the global pair attached as a second source with its own DLQ.
-  const hedgeNames = hedged ? [globalDlq, globalSource] : [];
-  const hedgeExisting = [];
-  // Inspect every queue before creating any; then create/read back each DLQ first.
-  for (const name of names) {
-    const queue = await find(name);
-    if (queue && eu) verify(queue, name);
-    if (!queue && !eu) throw new Error(`Rollback queue ${name} is missing; preserve resources.`);
-    existing.push(queue);
-  }
-  for (const name of hedgeNames) hedgeExisting.push(await find(name));
+  const verifyHedge = (queue, name) => {
+    if (queue.jurisdiction === 'eu')
+      throw new Error(`Global hedge queue ${name} is EU-bound; preserve it, stop deployment.`);
+  };
   // The dedicated Enkrypt pair is only ever created or retained, never detached. Its DLQ must
   // stay unconsumed so failed records remain visible, and its source must keep at least the
   // default retention so records outlive the retry budget.
-  const enkryptNames = [enkryptDlq, enkryptSource];
   const verifyEnkrypt = (queue, name) => {
     verify(queue, name);
     if (name === enkryptDlq && (!Array.isArray(queue.consumers) || queue.consumers.length))
@@ -177,11 +222,21 @@ export async function prepareQueues(
     )
       throw new Error(`Cannot confirm ${name} delivery is unpaused; stop deployment.`);
   };
-  const enkryptExisting = [];
-  for (const name of enkryptNames) {
-    const queue = await find(name);
-    if (queue) verifyEnkrypt(queue, name);
-    enkryptExisting.push(queue);
+  const createBody = (name, groupDlq, jurisdiction) => ({
+    queue_name: name,
+    ...(jurisdiction ? { jurisdiction } : {}),
+    ...(name === groupDlq
+      ? { settings: { message_retention_period: DLQ_MESSAGE_RETENTION_SECONDS } }
+      : {}),
+  });
+  // Inspect every queue in every group before creating or updating any.
+  for (const group of queueGroups) {
+    group.existing = [];
+    for (const name of [group.dlq, group.source]) {
+      const queue = await find(name);
+      group.verifyExisting(queue, name);
+      group.existing.push(queue);
+    }
   }
   const verifyConsumer = async queue => {
     if (!queue) return;
@@ -211,11 +266,9 @@ export async function prepareQueues(
     }
     return consumer;
   };
-  // Validate the selected slot before changing the old attachment.
-  await verifyConsumer(existing[1]);
-  if (hedged) await verifyConsumer(hedgeExisting[1]);
-  await verifyConsumer(enkryptExisting[1]);
-  const obsolete = hedged ? undefined : await find(eu ? globalSource : `${globalSource}-eu`);
+  // Validate each selected slot before changing the old attachment.
+  for (const group of queueGroups) await verifyConsumer(group.existing[1]);
+  const obsolete = hedged ? undefined : await find(eu ? globalSource : euSource);
   const consumer = await verifyConsumer(obsolete);
   // The API does not document whether PATCH keeps omitted settings, so resend them all.
   const retainDlqMessages = async (queue, name) => {
@@ -235,52 +288,17 @@ export async function prepareQueues(
     )
       throw new Error(`${name} retention update was not confirmed; stop deployment.`);
   };
-  for (const [index, name] of names.entries()) {
-    let queue = existing[index];
-    if (!queue) {
-      await api('/queues', {
-        queue_name: name,
-        jurisdiction: 'eu',
-        ...(name === dlq
-          ? { settings: { message_retention_period: DLQ_MESSAGE_RETENTION_SECONDS } }
-          : {}),
-      });
-      queue = await find(name);
-      verify(queue, name);
-      if (name === source) await verifyConsumer(queue);
+  for (const group of queueGroups) {
+    for (const [index, name] of [group.dlq, group.source].entries()) {
+      let queue = group.existing[index];
+      if (!queue) {
+        await api('/queues', group.createBody(name));
+        queue = await find(name);
+        group.verifyCreated(queue, name);
+        if (name === group.source) await verifyConsumer(queue);
+      }
+      if (name === group.dlq) await retainDlqMessages(queue, name);
     }
-    if (name === dlq) await retainDlqMessages(queue, name);
-  }
-  for (const [index, name] of hedgeNames.entries()) {
-    let queue = hedgeExisting[index];
-    if (!queue) {
-      await api('/queues', {
-        queue_name: name,
-        ...(name === globalDlq
-          ? { settings: { message_retention_period: DLQ_MESSAGE_RETENTION_SECONDS } }
-          : {}),
-      });
-      queue = await find(name);
-      if (!queue) throw new Error(`Created queue ${name} was not read back; stop deployment.`);
-      if (name === globalSource) await verifyConsumer(queue);
-    }
-    if (name === globalDlq) await retainDlqMessages(queue, name);
-  }
-  for (const [index, name] of enkryptNames.entries()) {
-    let queue = enkryptExisting[index];
-    if (!queue) {
-      await api('/queues', {
-        queue_name: name,
-        jurisdiction: 'eu',
-        ...(name === enkryptDlq
-          ? { settings: { message_retention_period: DLQ_MESSAGE_RETENTION_SECONDS } }
-          : {}),
-      });
-      queue = await find(name);
-      verifyEnkrypt(queue, name);
-      if (name === enkryptSource) await verifyConsumer(queue);
-    }
-    if (name === enkryptDlq) await retainDlqMessages(queue, name);
   }
   // Traffic must already be paused/drained. This detaches, never deletes a queue.
   if (consumer) {

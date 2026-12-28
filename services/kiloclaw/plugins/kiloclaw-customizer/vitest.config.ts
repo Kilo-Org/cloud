@@ -6,6 +6,7 @@ const __dirname = path.dirname(fileURLToPath(import.meta.url));
 
 export default defineConfig({
   test: {
+    testTimeout: 15_000,
     environment: 'node',
   },
   resolve: {

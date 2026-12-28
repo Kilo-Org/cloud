@@ -1,5 +1,6 @@
 import { spawn } from 'node:child_process';
 import { readFile, writeFile } from 'node:fs/promises';
+import { fileURLToPath } from 'node:url';
 import { parseArgs } from 'node:util';
 import { z } from 'zod';
 import { parse as parseJsonc, type ParseError } from 'jsonc-parser';
@@ -8,14 +9,19 @@ import {
   DEFAULT_DECISION_LOG_SAMPLE_RATE,
 } from '../../auto-routing/src/classifier-config';
 import {
+  DistSchema,
   ProdMetricsSchema,
   ShadowOutcomesSchema,
   type Dist,
   type ProdMetrics,
 } from '../src/scoreboard/schema';
+import { DECISION_TIMING_PHASES } from '@kilocode/auto-routing-contracts';
 import {
   estimateClassifiedMetrics,
   estimateShadowMetrics,
+  PRODUCTION_AGGREGATE_COLUMNS,
+  productionAggregateQuery,
+  type ProductionAggregateColumn,
   ShadowDecisionGroupSchema,
   shadowOutcomesQuery,
 } from '../src/scoreboard/production';
@@ -24,23 +30,10 @@ const requestPrefix =
   "['cloudflare-logpush'] | where ScriptName == 'auto-routing' and ['Event.Request.URL'] endswith '/decide'";
 const decisionPrefix = `${requestPrefix} | mv-expand Logs | extend m=tostring(Logs.Message[0]) | where m startswith '{"event":"auto_routing_decision"' | extend j=parse_json(m)`;
 const sampledPrefix = `${decisionPrefix} | where j.sampled == true and j.status == 'classified'`;
-const phases = [
-  'capabilitiesMs',
-  'tableMs',
-  'prepMs',
-  'cacheReadMs',
-  'classifierMs',
-  'totalMs',
-] as const;
+const phases = DECISION_TIMING_PHASES;
 const percentiles =
   '| summarize n=count(), p50=percentile(value, 50), p90=percentile(value, 90), p99=percentile(value, 99)';
 const nullableNumber = z.number().finite().nullable();
-const distributionSchema = z.object({
-  n: z.number().int().nonnegative(),
-  p50: nullableNumber,
-  p90: nullableNumber,
-  p99: nullableNumber,
-});
 const tabularSchema = z.object({
   status: z.object({ isPartial: z.boolean() }),
   tables: z.array(
@@ -72,7 +65,7 @@ function warn(source: string, error: unknown): void {
 function distribution(rows: Record<string, unknown>[]): Dist | null {
   if (rows.length === 0) return null;
   if (rows.length !== 1) throw new CollectionError('unexpected aggregate row count');
-  const result = distributionSchema.parse(rows[0]);
+  const result = DistSchema.parse(rows[0]);
   return result.n === 0 ? null : result;
 }
 
@@ -86,9 +79,13 @@ async function decisionLogSampleRate(): Promise<number> {
   try {
     const configUrl = new URL('../../auto-routing/wrangler.jsonc', import.meta.url);
     const errors: ParseError[] = [];
-    const parsed: unknown = parseJsonc(await readFile(configUrl, 'utf8'), errors, {
-      allowTrailingComma: true,
-    });
+    const parsed: unknown = parseJsonc(
+      await readFile(fileURLToPath(configUrl.href), 'utf8'),
+      errors,
+      {
+        allowTrailingComma: true,
+      }
+    );
     if (errors.length > 0) throw new CollectionError('invalid auto-routing Wrangler config');
     const config = z
       .object({
@@ -216,7 +213,7 @@ async function gatewayMetrics(query: AxiomQuery): Promise<Partial<ProdMetrics>> 
   return { gatewayDecideMs: distribution(rows) };
 }
 
-function postgresEnv(): NodeJS.ProcessEnv {
+function postgresEnv(): Record<string, string | undefined> {
   const connection = process.env.READ_REPLICA_URL;
   if (!connection) throw new CollectionError('missing READ_REPLICA_URL');
   let url: URL;
@@ -233,7 +230,7 @@ function postgresEnv(): NodeJS.ProcessEnv {
     throw new CollectionError('invalid READ_REPLICA_URL');
   }
   try {
-    const env: NodeJS.ProcessEnv = {
+    const env: Record<string, string | undefined> = {
       PATH: process.env.PATH,
       PGHOST: url.hostname.replace(/^\[|\]$/g, ''),
       PGPORT: url.port || '5432',
@@ -258,7 +255,7 @@ async function queryPostgres(sql: string, format: 'csv' | 'json'): Promise<strin
   const outputArgs = format === 'csv' ? ['--csv'] : ['-t', '-A'];
   return new Promise<string>((resolve, reject) => {
     const child = spawn('psql', ['-X', '-v', 'ON_ERROR_STOP=1', ...outputArgs, '-q', '-w'], {
-      env,
+      env: env as NodeJS.ProcessEnv,
       stdio: ['pipe', 'pipe', 'pipe'],
       timeout: 65_000,
     });
@@ -304,40 +301,23 @@ async function shadowMetrics(
 }
 
 async function postgresMetrics(window: Window): Promise<Partial<ProdMetrics>> {
-  const sql = `BEGIN READ ONLY;
-SET LOCAL statement_timeout='55s';
-SELECT
-  count(meta.latency) AS n,
-  percentile_cont(0.5) WITHIN GROUP (ORDER BY meta.latency) AS p50,
-  percentile_cont(0.9) WITHIN GROUP (ORDER BY meta.latency) AS p90,
-  percentile_cont(0.99) WITHIN GROUP (ORDER BY meta.latency) AS p99,
-  avg(usage.cost)::double precision / 1000000 AS mean_usd,
-  percentile_cont(0.5) WITHIN GROUP (ORDER BY usage.cost) / 1000000 AS p50_usd,
-  sum(usage.cache_hit_tokens)::double precision / nullif(sum(usage.input_tokens), 0) AS cache_share
-FROM microdollar_usage_metadata meta
-JOIN auto_model am ON am.auto_model_id = meta.auto_model_id
-JOIN microdollar_usage usage ON usage.id = meta.id
-WHERE am.auto_model IN ('kilo-auto/efficient', 'kilo-auto/balanced')
-  AND meta.created_at >= '${window.start}'::timestamptz
-  AND meta.created_at < '${window.end}'::timestamptz
-  AND usage.created_at >= '${window.start}'::timestamptz
-  AND usage.created_at < '${window.end}'::timestamptz;
-ROLLBACK;`;
-  const csv = await queryPostgres(sql, 'csv');
+  const csv = await queryPostgres(productionAggregateQuery(window), 'csv');
   const lines = csv.trim().split(/\r?\n/);
-  if (lines.length !== 2 || lines[0] !== 'n,p50,p90,p99,mean_usd,p50_usd,cache_share') {
+  if (lines.length !== 2 || lines[0] !== PRODUCTION_AGGREGATE_COLUMNS.join(',')) {
     throw new CollectionError('invalid psql aggregate output');
   }
-  const values = lines[1].split(',').map(value => (value === '' ? null : Number(value)));
-  const [n, p50, p90, p99, mean, median, cacheShare] = z
+  const parsed = z
     .array(nullableNumber)
-    .length(7)
-    .parse(values);
-  const latency = distributionSchema.parse({ n, p50, p90, p99 });
+    .length(PRODUCTION_AGGREGATE_COLUMNS.length)
+    .parse(lines[1].split(',').map(value => (value === '' ? null : Number(value))));
+  const row = Object.fromEntries(
+    PRODUCTION_AGGREGATE_COLUMNS.map((column, index) => [column, parsed[index]])
+  ) as Record<ProductionAggregateColumn, number | null>;
+  const latency = DistSchema.parse({ n: row.n, p50: row.p50, p90: row.p90, p99: row.p99 });
   return {
     modelTtftMs: latency.n ? latency : null,
-    prodPerRequestUsd: { mean, p50: median },
-    prodCacheReadShare: cacheShare,
+    prodPerRequestUsd: { mean: row.mean_usd, p50: row.p50_usd },
+    prodCacheReadShare: row.cache_share,
   };
 }
 

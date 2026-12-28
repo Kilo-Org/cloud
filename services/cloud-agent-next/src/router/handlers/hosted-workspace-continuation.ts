@@ -24,6 +24,7 @@
  * and the recorded mode-fallback results, without reading destination metadata.
  */
 import { TRPCError } from '@trpc/server';
+import * as conflicts from '../../session/session-conflict.js';
 import { and, eq, inArray } from 'drizzle-orm';
 import { z } from 'zod';
 
@@ -37,6 +38,7 @@ import {
 } from '@kilocode/db/operation-ledger';
 import { cli_sessions_v2, type OperationLedgerRow } from '@kilocode/db/schema';
 import {
+  WORKSPACE_SESSION_ID_PREFIX,
   cloudAgentWorktreeIdSchema,
   sessionIdSchema as kiloSessionIdSchema,
   type CloudAgentWorktreeId,
@@ -44,6 +46,7 @@ import {
 import { sha256Hex, normalizeGitUrl } from '@kilocode/worker-utils';
 
 import { getPgDb } from '../../db/pg.js';
+import { assertHostedTenant, effectiveHostedTenant } from '../../hosted-tenant.js';
 import { logger } from '../../logger.js';
 import type { SessionCreateRequest } from '../../session/session-requests.js';
 import { createSessionWithLedger } from '../../session/session-registration.js';
@@ -54,8 +57,10 @@ import { protectedProcedure } from '../auth.js';
 import { Limits, modelIdSchema, RepositoryInputSchema, type RepositoryInput } from '../schemas.js';
 import { verifyWorkspaceIdentity, workspaceIdForSession } from './hosted-workspace-mutations.js';
 import { assertOrganizationMembership } from './organization-membership.js';
+import { formatDefaultSessionTitle } from '../../shared/default-session-title.js';
+import { sameOrganizationId } from '../../shared/organization-id.js';
 import { preflightSessionCreation, resolveContinuationMode } from './session-creation-preflight.js';
-import { createContinuedWorkspaceSibling } from './session-worktree.js';
+import { createContinuedWorkspaceSibling, loadWorkspaceSource } from './session-worktree.js';
 import { repositoryInputToSessionRepository } from './session-start.js';
 
 /** Parent ledger identity. */
@@ -137,7 +142,7 @@ const ContinuationSourceOutput = z
   .object({
     sourceKiloSessionId: z.string(),
     kiloSessionId: z.string(),
-    cloudAgentSessionId: z.string().startsWith('workspace_'),
+    cloudAgentSessionId: z.string().startsWith(WORKSPACE_SESSION_ID_PREFIX),
     agent: ContinuationAgentOutput,
     modeFallback: z.boolean(),
   })
@@ -182,17 +187,18 @@ const completedResultSchema = z
   })
   .strict();
 
+const CONTINUATION_HTTP_CODES: Record<string, TRPCError['code']> = Object.assign(
+  Object.create(null) as Record<string, TRPCError['code']>,
+  {
+    insufficient_balance: 'PAYMENT_REQUIRED',
+    organization_mismatch: 'FORBIDDEN',
+    continuation_incomplete: 'CONFLICT',
+    [conflicts.OPERATION_KEY_REUSE_MISMATCH_MESSAGE]: 'CONFLICT',
+    [conflicts.CREATION_IN_PROGRESS_MESSAGE]: 'CONFLICT',
+  }
+);
 export function continuationError(code: string, retryable: boolean): TRPCError {
-  const httpCode =
-    code === 'insufficient_balance'
-      ? 'PAYMENT_REQUIRED'
-      : code === 'organization_mismatch'
-        ? 'FORBIDDEN'
-        : code === 'operation_key_reuse_mismatch' ||
-            code === 'continuation_incomplete' ||
-            code === 'creation_in_progress'
-          ? 'CONFLICT'
-          : 'BAD_REQUEST';
+  const httpCode = CONTINUATION_HTTP_CODES[code] ?? 'BAD_REQUEST';
   return new TRPCError({ code: httpCode, message: code, cause: { code, retryable } });
 }
 
@@ -285,12 +291,12 @@ async function loadContinuationSources(
     }
     if (organizationId === undefined) {
       organizationId = row.organizationId;
-    } else if (organizationId !== row.organizationId) {
+    } else if (!sameOrganizationId(organizationId, row.organizationId)) {
       throw continuationError('organization_mismatch', false);
     }
     sources.push({
       sourceKiloSessionId: session.sourceKiloSessionId,
-      title: row.title ?? `New session - ${new Date().toISOString()}`,
+      title: row.title ?? formatDefaultSessionTitle(),
     });
   }
   return { organizationId: organizationId ?? null, sources };
@@ -321,7 +327,7 @@ function assertParentIdentity(row: OperationLedgerRow, userId: string): void {
     row.domain !== CONTINUATION_DOMAIN ||
     row.intent !== CONTINUATION_INTENT
   ) {
-    throw continuationError('operation_key_reuse_mismatch', false);
+    throw continuationError(conflicts.OPERATION_KEY_REUSE_MISMATCH_MESSAGE, false);
   }
 }
 
@@ -329,7 +335,7 @@ function assertParentIdentity(row: OperationLedgerRow, userId: string): void {
 function assertDigestMatches(row: OperationLedgerRow, digest: string): void {
   const stored = row.canonical_result?.[continuationDigestKey];
   if (typeof stored !== 'string' || stored !== digest) {
-    throw continuationError('operation_key_reuse_mismatch', false);
+    throw continuationError(conflicts.OPERATION_KEY_REUSE_MISMATCH_MESSAGE, false);
   }
 }
 
@@ -388,7 +394,7 @@ async function resolveContinuationPlan(args: {
     const mode = resolveContinuationMode(session.agent.mode, resolvedProfile);
     return {
       sourceKiloSessionId: session.sourceKiloSessionId,
-      title: args.sources[index]?.title ?? `New session - ${new Date().toISOString()}`,
+      title: args.sources[index]?.title ?? formatDefaultSessionTitle(),
       agent: {
         mode: mode.mode,
         model: session.agent.model,
@@ -526,9 +532,12 @@ async function classifyChildFailure(args: {
 }): Promise<TRPCError> {
   const { db, userId, parentRowId, childKey, error } = args;
   const message = error instanceof TRPCError ? error.message : undefined;
-  if (message === 'operation_key_reuse_mismatch' || message === 'session_create_intent_conflict') {
+  if (
+    message === conflicts.OPERATION_KEY_REUSE_MISMATCH_MESSAGE ||
+    message === conflicts.SESSION_CREATE_INTENT_CONFLICT_MESSAGE
+  ) {
     await releaseParentForRetry(db, parentRowId);
-    return continuationError('operation_key_reuse_mismatch', false);
+    return continuationError(conflicts.OPERATION_KEY_REUSE_MISMATCH_MESSAGE, false);
   }
 
   let childStatus: string | undefined;
@@ -604,6 +613,9 @@ async function runContinuationEffects(args: {
         userId: ctx.userId,
         authToken: ctx.authToken,
         botId: ctx.botId,
+        hostedTenant: ctx.hostedTenant,
+        legacyTokenOrganizationId: ctx.legacyTokenOrganizationId,
+        utsSessionReaderOrganizationId: ctx.utsSessionReaderOrganizationId,
       },
       {
         billingOrigin: 'agent-manager',
@@ -632,52 +644,106 @@ async function runContinuationEffects(args: {
     status: 'registered',
     modeFallback: firstSource.modeFallback,
   });
-  await recordOperationProgress(db, rowId, {
-    [continuationWorkspaceIdKey]: workspaceId,
-    [continuationDestinationsKey]: destinations,
-  });
-
   // Steps 1..n: clone-only siblings. Each owns its own ledger row and replays it.
-  for (let index = 1; index < plan.sources.length; index += 1) {
-    const source = plan.sources[index];
-    if (!source) continue;
-    const key = await deriveContinuationKey(input.operationKey, index, source.sourceKiloSessionId);
-    let sibling: { cloudAgentSessionId: string; kiloSessionId: string };
+  // Resolve the immutable workspace source once and create every sibling
+  // concurrently, preserving caller order in the recorded destinations.
+  const siblingSources = plan.sources.slice(1);
+  if (siblingSources.length > 0) {
+    // Persist step-0 progress before creating siblings so a partial failure
+    // still records the already-created root. On the single-source path the
+    // terminal settlement below updates the same row atomically instead.
+    await recordOperationProgress(db, rowId, {
+      [continuationWorkspaceIdKey]: workspaceId,
+      [continuationDestinationsKey]: destinations,
+    });
+    const organizationId = args.organizationId ?? undefined;
+    const siblingSteps = await Promise.all(
+      siblingSources.map(async (source, offset) => ({
+        source,
+        key: await deriveContinuationKey(
+          input.operationKey,
+          offset + 1,
+          source.sourceKiloSessionId
+        ),
+      }))
+    );
+    const firstStep = siblingSteps[0];
+    if (!firstStep) throw continuationError('continuation_incomplete', true);
+    let workspaceSource: Awaited<ReturnType<typeof loadWorkspaceSource>>;
     try {
-      sibling = await createContinuedWorkspaceSibling({
-        db,
-        ctx,
-        workspaceId,
-        organizationId: args.organizationId ?? undefined,
-        operationKey: key,
-        sourceKiloSessionId: source.sourceKiloSessionId,
-        title: source.title,
-        agent: source.agent,
-      });
+      workspaceSource = await loadWorkspaceSource(db, ctx, workspaceId, organizationId);
     } catch (error) {
       throw await classifyChildFailure({
         db,
         userId: ctx.userId,
         parentRowId: rowId,
-        childKey: key,
+        childKey: firstStep.key,
         error,
       });
     }
-    destinations.push({
-      sourceKiloSessionId: source.sourceKiloSessionId,
-      kiloSessionId: sibling.kiloSessionId,
-      cloudAgentSessionId: sibling.cloudAgentSessionId,
-      status: 'registered',
-      modeFallback: source.modeFallback,
-    });
-    await recordOperationProgress(db, rowId, { [continuationDestinationsKey]: destinations });
+    const results = await Promise.allSettled(
+      siblingSteps.map(step =>
+        createContinuedWorkspaceSibling({
+          db,
+          ctx,
+          workspaceId,
+          organizationId,
+          source: workspaceSource,
+          operationKey: step.key,
+          sourceKiloSessionId: step.source.sourceKiloSessionId,
+          title: step.source.title,
+          agent: step.source.agent,
+        })
+      )
+    );
+    const created: ContinuationDestination[] = [];
+    let firstFailure: { key: string; error: unknown } | undefined;
+    for (let offset = 0; offset < results.length; offset += 1) {
+      const result = results[offset];
+      const step = siblingSteps[offset];
+      if (!result || !step) continue;
+      if (result.status === 'fulfilled') {
+        created.push({
+          sourceKiloSessionId: step.source.sourceKiloSessionId,
+          kiloSessionId: result.value.kiloSessionId,
+          cloudAgentSessionId: result.value.cloudAgentSessionId,
+          status: 'registered',
+          modeFallback: step.source.modeFallback,
+        });
+      } else if (!firstFailure) {
+        firstFailure = { key: step.key, error: result.reason };
+      }
+    }
+    if (firstFailure) {
+      if (created.length > 0) {
+        destinations.push(...created);
+        try {
+          await recordOperationProgress(db, rowId, {
+            [continuationDestinationsKey]: destinations,
+          });
+        } catch {
+          // Best-effort partial progress; the child ledgers still own idempotency.
+        }
+      }
+      throw await classifyChildFailure({
+        db,
+        userId: ctx.userId,
+        parentRowId: rowId,
+        childKey: firstFailure.key,
+        error: firstFailure.error,
+      });
+    }
+    destinations.push(...created);
   }
 
   const settled = await settleOperation(db, {
     rowId,
     status: 'completed',
     outcomeCode: 'ok',
-    canonicalResult: { [continuationDestinationsKey]: destinations },
+    canonicalResult: {
+      [continuationWorkspaceIdKey]: workspaceId,
+      [continuationDestinationsKey]: destinations,
+    },
   });
   if (!settled.settled && settled.row?.status !== 'completed') {
     throw continuationError('session_creation_failed', false);
@@ -702,6 +768,7 @@ async function replayCompletedParent(args: {
   row: OperationLedgerRow;
 }): Promise<ContinuationOutput> {
   const { db, ctx, input, row } = args;
+  assertHostedTenant(effectiveHostedTenant(ctx), row.organization_id);
   if (row.organization_id) {
     await assertOrganizationMembership(db, ctx.userId, row.organization_id);
   }
@@ -751,6 +818,7 @@ const continueHostedWorkspaceHandler = protectedProcedure
     }
 
     const { organizationId, sources } = await loadContinuationSources(db, ctx.userId, input);
+    assertHostedTenant(effectiveHostedTenant(ctx), organizationId);
     if (organizationId) await assertOrganizationMembership(db, ctx.userId, organizationId);
     const digest = await continuationRequestDigest(input, organizationId);
 
@@ -760,21 +828,22 @@ const continueHostedWorkspaceHandler = protectedProcedure
       if (existing.status !== 'admitted' && existing.status !== 'reconcile_pending') {
         throw continuationError('session_creation_failed', false);
       }
-    } else {
-      // Balance is deferred from the middleware to here, after source
-      // authorization. The payer is the single derived organization, or the
-      // personal balance when every source is personal.
-      const balance = await validateBalanceOnly(
-        ctx.authToken,
-        organizationId ?? undefined,
-        ctx.env,
-        ctx.executionCtx
-      );
-      if (!balance.success) {
-        throw balance.status === 402
-          ? continuationError('insufficient_balance', false)
-          : continuationError('balance_unavailable', true);
-      }
+    }
+
+    // Balance is deferred from the middleware to here, after source
+    // authorization. The payer is the single derived organization, or the
+    // personal balance when every source is personal. A retry of an unfinished
+    // operation still creates sessions, so it needs a balance too.
+    const balance = await validateBalanceOnly(
+      ctx.authToken,
+      organizationId ?? undefined,
+      ctx.env,
+      ctx.executionCtx
+    );
+    if (!balance.success) {
+      throw balance.status === 402
+        ? continuationError('insufficient_balance', false)
+        : continuationError('balance_unavailable', true);
     }
 
     const plan = await resolveContinuationPlan({ ctx, input, organizationId, sources });
@@ -790,7 +859,7 @@ const continueHostedWorkspaceHandler = protectedProcedure
     });
 
     if (admission.admission === 'organization_mismatch') {
-      throw continuationError('operation_key_reuse_mismatch', false);
+      throw continuationError(conflicts.OPERATION_KEY_REUSE_MISMATCH_MESSAGE, false);
     }
     if (admission.admission === 'duplicate_settled') {
       return replayCompletedParent({ db, ctx, input, row: admission.row });
@@ -803,7 +872,7 @@ const continueHostedWorkspaceHandler = protectedProcedure
       // so the client retries and reuses the same key; a loser with a different
       // request B fails immediately instead.
       assertDigestMatches(admission.row, digest);
-      throw continuationError('creation_in_progress', true);
+      throw continuationError(conflicts.CREATION_IN_PROGRESS_MESSAGE, true);
     }
     if (
       admission.admission === 'takeover' ||

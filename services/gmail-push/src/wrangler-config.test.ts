@@ -37,14 +37,7 @@ describe('gmail-push wrangler.jsonc', () => {
         props: { caller: 'cloudflare-gmail-push' },
       },
     ]);
-    // Bound for local development, which reads it; production never does.
-    expect(production.secrets_store_secrets).toEqual([
-      {
-        binding: 'INTERNAL_API_SECRET',
-        store_id: '342a86d9e3a94da698e82d0c6e2a36f0',
-        secret_name: 'INTERNAL_API_SECRET_PROD',
-      },
-    ]);
+    expect(production.secrets_store_secrets).toEqual([]);
     expect(production.queues).toEqual({
       producers: [{ binding: 'GMAIL_PUSH_QUEUE', queue: 'gmail-push-notifications' }],
       consumers: [{ queue: 'gmail-push-notifications', max_retries: 0 }],
@@ -85,6 +78,7 @@ describe('gmail-push wrangler.jsonc', () => {
     }));
     const legacyGet = vi.fn(() => Promise.resolve('legacy-internal-secret'));
     const env = {
+      STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
       WORKER_ENV: productionVar('WORKER_ENV'),
       STS: { getBundle },
       INTERNAL_API_SECRET: { get: legacyGet },
@@ -98,7 +92,7 @@ describe('gmail-push wrangler.jsonc', () => {
     expect(getBundle).toHaveBeenCalledOnce();
   });
 
-  it('keeps local development on the Secrets Store binding', async () => {
+  it('keeps local development configured for STS broker caller proofs', async () => {
     const example = readFileSync(
       fileURLToPath(new URL('../.dev.vars.example', import.meta.url).href),
       'utf8'
@@ -111,6 +105,7 @@ describe('gmail-push wrangler.jsonc', () => {
     const getBundle = vi.fn();
     const legacyGet = vi.fn(() => Promise.resolve('legacy-internal-secret'));
     const env = {
+      STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
       WORKER_ENV: assignments[0].slice('WORKER_ENV='.length),
       STS: { getBundle },
       INTERNAL_API_SECRET: { get: legacyGet },

@@ -55,25 +55,20 @@ function requiredByCombinator(keyword: Combinator, branches: unknown[]): string[
   return first.filter(name => requiredByOtherBranches.every(branchNames => branchNames.has(name)));
 }
 
-type CombinatorRemoval = { constraints: string | undefined; combinators: Combinator[] };
+type CombinatorRemoval = { constraints: string | undefined; removedCount: number };
 
 function removeCombinators(schema: unknown): CombinatorRemoval {
   if (!isRecord(schema)) {
-    return { constraints: undefined, combinators: [] };
+    return { constraints: undefined, removedCount: 0 };
   }
   const present = COMBINATORS.filter(([keyword]) => schema[keyword] !== undefined);
-  if (present.length === 0) {
-    return { constraints: undefined, combinators: [] };
-  }
-  if (!withinSchemaBudget(schema)) {
-    return { constraints: undefined, combinators: [] };
+  if (present.length === 0 || !withinSchemaBudget(schema)) {
+    return { constraints: undefined, removedCount: 0 };
   }
   const constraints: string[] = [];
-  const combinators: Combinator[] = [];
   for (const [keyword, description] of present) {
     const branches = schema[keyword];
     delete schema[keyword];
-    combinators.push(keyword);
     if (!Array.isArray(branches)) {
       continue;
     }
@@ -90,7 +85,10 @@ function removeCombinators(schema: unknown): CombinatorRemoval {
   if (schema.type === undefined) {
     schema.type = 'object';
   }
-  return { constraints: constraints.length > 0 ? constraints.join('\n') : undefined, combinators };
+  return {
+    constraints: constraints.length > 0 ? constraints.join('\n') : undefined,
+    removedCount: present.length,
+  };
 }
 
 /**
@@ -112,24 +110,20 @@ export function removeTopLevelSchemaCombinators(schema: unknown): string | undef
  * the removed constraints move to the tool description.
  */
 export function removeTopLevelToolSchemaCombinators(request: GatewayRequest): void {
-  const changedTools: { name: string; combinators: Combinator[]; strict: boolean }[] = [];
-  const rewrite = (name: string, schema: unknown, strict: boolean | null | undefined) => {
+  let removedCombinators = 0;
+  appendToolSchemaConstraints(request, (_name, schema) => {
     const removal = removeCombinators(schema);
-    if (removal.combinators.length > 0) {
-      changedTools.push({ name, combinators: removal.combinators, strict: strict === true });
-    }
+    removedCombinators += removal.removedCount;
     return removal.constraints;
-  };
+  });
 
-  appendToolSchemaConstraints(request, rewrite);
-
-  if (changedTools.length > 0) {
+  if (removedCombinators > 0) {
     warnExceptInTest(
       '[removeTopLevelToolSchemaCombinators] removed top-level tool schema combinators',
       {
         model: request.body.model,
         requestKind: request.kind,
-        tools: changedTools,
+        removedCombinators,
       }
     );
   }

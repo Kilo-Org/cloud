@@ -43,7 +43,7 @@ const ROUTER_ID = '6f1c2f3a-1111-4a2b-8c3d-4e5f60718293';
 const PROJECT = benchmarkProjectId({ scope: 'user', slug: 'paid-pool', routerId: ROUTER_ID });
 
 let benchmarkTerminalNoChargeStatus: typeof ProxyModule.benchmarkTerminalNoChargeStatus;
-/** The handler as the web route serves it under its legacy credential. */
+/** The handler as the route serves it, with the route's STS authorization replaced by a stub. */
 let handleBenchmarkUsageReceipts: (request: Request) => Promise<Response>;
 let recordTerminalNoChargeReceipt: typeof TerminalReceipt.recordTerminalNoChargeReceipt;
 let insertUsageRecord: typeof ProcessUsage.insertUsageRecord;
@@ -54,7 +54,7 @@ beforeAll(async () => {
   ({ benchmarkTerminalNoChargeStatus } = await import('./llm-proxy'));
   const receipts = await import('./benchmark-usage-receipts');
   handleBenchmarkUsageReceipts = request =>
-    receipts.handleBenchmarkUsageReceipts(request, receipts.authorizeBenchmarkUsageReceiptsLegacy);
+    receipts.handleBenchmarkUsageReceipts(request, async () => null);
   ({ recordTerminalNoChargeReceipt } =
     await import('@kilocode/web-shared/lib/ai-gateway/terminal-no-charge-receipt'));
   ({ insertUsageRecord } = await import('@kilocode/web-shared/lib/ai-gateway/processUsage'));
@@ -246,9 +246,8 @@ function benchmarkContext(userId: string, usageId: string): MicrodollarUsageCont
     provider: 'openrouter',
     requested_model: 'openai/gpt-4o',
     is_free: false,
-    custom_llm_pricing: null,
-    promptInfo: { system_prompt_length: 0, system_prompt_kind: null },
-    max_tokens: 5,
+    pricing: null,
+    promptInfo: { system_prompt_kind: null },
     isStreaming: false,
     prior_microdollar_usage: 0,
     project_id: PROJECT,

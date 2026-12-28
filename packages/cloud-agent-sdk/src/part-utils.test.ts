@@ -7,12 +7,15 @@ import type {
   TextPart,
   ToolPart,
 } from './types';
+import { cloudMessagePartSchema } from './cloud-conversation-schemas';
 import {
   getStepFinishRoutedModel,
+  isSnapshotProgressPart,
   normalizeMissingPartText,
   normalizeMissingPatchFiles,
   normalizeToolPartState,
   partSettledAt,
+  shouldEmitToolAttachment,
   stripPartContentIfFile,
 } from './part-utils';
 
@@ -174,6 +177,30 @@ describe('normalizeMissingPartText', () => {
 
     expect((normalizeMissingPartText(textPart) satisfies Part as TextPart).text).toBe('');
     expect((normalizeMissingPartText(reasoningPart) satisfies Part as ReasoningPart).text).toBe('');
+  });
+
+  it('fills an empty string for a part carrying non-string text', () => {
+    const textPart = {
+      id: 'p-text',
+      sessionID: 'ses-1',
+      messageID: 'msg-1',
+      type: 'text',
+      text: 42,
+    } as unknown as TextPart;
+
+    expect((normalizeMissingPartText(textPart) satisfies Part as TextPart).text).toBe('');
+  });
+
+  it('leaves whitespace-only text untouched', () => {
+    const part: TextPart = {
+      id: 'p-text',
+      sessionID: 'ses-1',
+      messageID: 'msg-1',
+      type: 'text',
+      text: '   ',
+    };
+
+    expect(normalizeMissingPartText(part)).toBe(part);
   });
 
   it('passes non-text parts through unchanged', () => {
@@ -409,8 +436,55 @@ describe('normalizeToolPartState', () => {
       type: 'tool',
       callID: 'call-1',
       tool: 'bash',
-      state: { status: 'completed', attachments: [] },
+      state: { status: 'completed', metadata: {}, attachments: [] },
     });
+  });
+
+  it('repairs absent, null, or non-object metadata on a completed state', () => {
+    for (const metadata of [undefined, null, 'nope', []]) {
+      const state =
+        metadata === undefined
+          ? {
+              status: 'completed',
+              input: {},
+              output: 'ok',
+              title: 'bash',
+              time: { start: 1, end: 2 },
+            }
+          : {
+              status: 'completed',
+              input: {},
+              output: 'ok',
+              title: 'bash',
+              metadata,
+              time: { start: 1, end: 2 },
+            };
+      const normalized = normalizeToolPartState(toolPart(state));
+      const normalizedState = (normalized as ToolPart).state;
+      if (normalizedState.status !== 'completed') {
+        throw new Error('expected a completed state');
+      }
+      expect(normalizedState.metadata).toEqual({});
+    }
+  });
+
+  it('preserves identity when completed metadata is already an object', () => {
+    const part = toolPart({
+      status: 'completed',
+      input: {},
+      output: 'ok',
+      title: 'bash',
+      metadata: { exitCode: 0 },
+      time: { start: 1, end: 2 },
+    });
+
+    expect(normalizeToolPartState(part)).toBe(part);
+  });
+
+  it('does not add metadata to a non-completed state', () => {
+    const part = toolPart({ status: 'running', input: {}, time: { start: 1 } });
+
+    expect(normalizeToolPartState(part)).toBe(part);
   });
 
   it('keeps only the attachments a consumer can read', () => {
@@ -442,10 +516,60 @@ describe('normalizeToolPartState', () => {
   it('returns the identical object when every attachment is conforming', () => {
     const part = toolPart({
       status: 'completed',
+      metadata: {},
       attachments: [{ mime: 'image/png', url: 'data:image/png;base64,AAA' }],
     });
 
     expect(normalizeToolPartState(part)).toBe(part);
+  });
+
+  it('repairs the same malformed shapes as schema preprocessing', () => {
+    const liveNormalize = (part: unknown): Part => {
+      const normalized = normalizeToolPartState(
+        normalizeMissingPatchFiles(normalizeMissingPartText(part as Part))
+      );
+      if (normalized === null) throw new Error('unexpected dropped part');
+      return normalized;
+    };
+    const malformed: unknown[] = [
+      { id: 'prt_1', sessionID: 'ses_1', messageID: 'msg_1', type: 'text', text: null },
+      {
+        id: 'prt_2',
+        sessionID: 'ses_1',
+        messageID: 'msg_1',
+        type: 'reasoning',
+        text: 42,
+        time: { start: 1, end: 2 },
+      },
+      {
+        id: 'prt_3',
+        sessionID: 'ses_1',
+        messageID: 'msg_1',
+        type: 'patch',
+        hash: 'abc',
+        files: null,
+      },
+      {
+        id: 'prt_4',
+        sessionID: 'ses_1',
+        messageID: 'msg_1',
+        type: 'tool',
+        callID: 'call_1',
+        tool: 'bash',
+        state: {
+          status: 'completed',
+          input: {},
+          output: 'ok',
+          title: 'bash',
+          metadata: null,
+          time: { start: 1, end: 2 },
+        },
+      },
+    ];
+
+    for (const part of malformed) {
+      expect(liveNormalize(part)).toEqual(cloudMessagePartSchema.parse(part));
+    }
   });
 });
 
@@ -598,5 +722,68 @@ describe('stripPartContentIfFile', () => {
       state: { status: 'running', input: {}, time: { start: 1 } },
     };
     expect(stripPartContentIfFile(running)).toBe(running);
+  });
+});
+
+describe('shouldEmitToolAttachment', () => {
+  it('retains images from any tool', () => {
+    expect(shouldEmitToolAttachment('read', 'image/png')).toBe(true);
+    expect(shouldEmitToolAttachment('bash', 'image/jpeg')).toBe(true);
+  });
+
+  it('retains non-image attachments only from send_file', () => {
+    expect(shouldEmitToolAttachment('send_file', 'application/pdf')).toBe(true);
+    expect(shouldEmitToolAttachment('read', 'application/pdf')).toBe(false);
+    expect(shouldEmitToolAttachment('bash', 'text/csv')).toBe(false);
+  });
+});
+
+describe('isSnapshotProgressPart', () => {
+  const textPart = (text: string, synthetic?: boolean): TextPart => ({
+    id: 'p-text',
+    sessionID: 'ses-1',
+    messageID: 'msg-1',
+    type: 'text',
+    text,
+    ...(synthetic === undefined ? {} : { synthetic }),
+  });
+
+  it('is true for a synthetic text part whose text includes Initializing snapshot', () => {
+    expect(isSnapshotProgressPart(textPart('⠋ Initializing snapshot…', true))).toBe(true);
+  });
+
+  it('is false for non-synthetic text that mentions Initializing snapshot', () => {
+    expect(isSnapshotProgressPart(textPart('Note: Initializing snapshot can take a while'))).toBe(
+      false
+    );
+  });
+
+  it('is false for a synthetic text part with other content', () => {
+    expect(isSnapshotProgressPart(textPart('Hello from the agent', true))).toBe(false);
+  });
+
+  it('is false for non-text parts', () => {
+    const part: ReasoningPart = {
+      id: 'p-reasoning',
+      sessionID: 'ses-1',
+      messageID: 'msg-1',
+      type: 'reasoning',
+      text: 'Initializing snapshot',
+      time: { start: 1, end: 2 },
+    };
+    expect(isSnapshotProgressPart(part)).toBe(false);
+  });
+
+  it('is false for synthetic non-text parts', () => {
+    const part = {
+      id: 'p-reasoning',
+      sessionID: 'ses-1',
+      messageID: 'msg-1',
+      type: 'reasoning',
+      text: 'Initializing snapshot',
+      time: { start: 1, end: 2 },
+      synthetic: true,
+    } as ReasoningPart;
+    expect(isSnapshotProgressPart(part)).toBe(false);
   });
 });

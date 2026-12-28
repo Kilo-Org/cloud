@@ -7,134 +7,15 @@
 // view down: which copy each refusal gets, that the rows read under it are gone,
 // that no provider-recovery chrome claims the surface, and that the action
 // switches the account context to personal.
-import { createElement } from 'react';
-import { act, TestRenderer } from '@/test/renderer';
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { act, type TestRenderer } from '@/test/renderer';
+import { beforeEach, describe, expect, it } from 'vitest';
 
-import { PrReviewInboxList } from './pr-review-inbox-list';
-
-const inboxState = vi.hoisted(() => ({
-  organizationScopeAccess: 'granted' as 'granted' | 'denied' | 'not-found',
-  firstPageErrorState: null as { kind: string } | null,
-  githubNeedsReconnect: false,
-  setOrganizationId: vi.fn(),
-}));
-
-vi.mock('react-native', () => ({ Pressable: 'Pressable', View: 'View' }));
-vi.mock('react-native-safe-area-context', () => ({
-  useSafeAreaInsets: () => ({ top: 0, bottom: 0, left: 0, right: 0 }),
-}));
-vi.mock('expo-router', () => ({ useRouter: () => ({ push: vi.fn() }) }));
-vi.mock('react-i18next', () => ({
-  useTranslation: () => ({ t: (key: string) => key }),
-}));
-vi.mock('@shopify/flash-list', async () => {
-  // A `vi.mock` factory is hoisted above the module imports, so React can only
-  // be reached here through a dynamic import.
-  const react = await import('react');
-  return {
-    FlashList: (props: {
-      data?: unknown[];
-      renderItem?: (args: { item: unknown }) => React.ReactElement | null;
-      ListEmptyComponent?: React.ReactElement;
-      ListFooterComponent?: React.ReactElement;
-    }) => {
-      const rows = props.data ?? [];
-      return react.createElement(
-        'FlashList',
-        null,
-        ...rows.map(item => props.renderItem?.({ item }) ?? null),
-        rows.length === 0 ? (props.ListEmptyComponent ?? null) : null,
-        props.ListFooterComponent ?? null
-      );
-    },
-  };
-});
-vi.mock('@/components/empty-state', () => ({
-  EmptyState: 'EmptyState',
-  StateAction: 'StateAction',
-}));
-vi.mock('@/components/query-error', () => ({ QueryError: 'QueryError' }));
-vi.mock('@/components/pr-review/pr-review-reconnect-notice', () => ({
-  PrReviewReconnectNotice: 'PrReviewReconnectNotice',
-}));
-vi.mock('@/components/ui/button', () => ({ Button: 'Button' }));
-vi.mock('@/components/ui/icons', () => ({
-  Clock: 'Clock',
-  GitPullRequest: 'GitPullRequest',
-  Inbox: 'Inbox',
-  ArrowRight: 'ArrowRight',
-}));
-vi.mock('@/components/ui/directional-icons', () => ({
-  DirectionalArrowRight: 'DirectionalArrowRight',
-  DirectionalChevronRight: 'DirectionalChevronRight',
-}));
-vi.mock('@/components/ui/skeleton', () => ({ Skeleton: 'Skeleton' }));
-vi.mock('@/components/ui/text', () => ({ Text: 'Text' }));
-vi.mock('@/lib/hooks/use-theme-colors', () => ({
-  useThemeColors: () => ({ mutedForeground: '#6F6A61' }),
-}));
-vi.mock('@/lib/organization-context', () => ({
-  useOrganization: () => ({
-    organizationId: 'org-1',
-    setOrganizationId: inboxState.setOrganizationId,
-  }),
-}));
-vi.mock('@/lib/pr-review/use-provider-inbox', () => ({
-  useProviderInbox: () => ({
-    query: {
-      isPending: false,
-      isFetching: false,
-      hasNextPage: false,
-      isFetchingNextPage: false,
-      refetch: vi.fn(),
-      fetchNextPage: vi.fn(),
-    },
-    githubNeedsReconnect: inboxState.githubNeedsReconnect,
-    isPending: false,
-    isFetching: false,
-    retryFailedPages: vi.fn(),
-    items: [
-      {
-        ref: {
-          platform: 'github' as const,
-          owner: 'octocat',
-          repo: 'hello-world',
-          number: 7,
-        },
-        key: 'octocat/hello-world#7',
-        title: 'Fix the thing',
-        isDraft: false,
-        updatedAt: '2026-09-01T12:00:00Z',
-      },
-    ],
-    firstPageErrorState: inboxState.firstPageErrorState,
-    firstPageErrorPlatform: null,
-    laterPageError: false,
-    organizationScopeAccess: inboxState.organizationScopeAccess,
-  }),
-}));
-vi.mock('@/lib/utils', () => ({
-  cn: (...classes: unknown[]) => classes.flat().filter(Boolean).join(' '),
-  parseTimestamp: (value: string) => new Date(value),
-  timeAgo: () => 'just now',
-}));
-
-function mountInboxList(): TestRenderer.ReactTestRenderer {
-  const ref: { current: TestRenderer.ReactTestRenderer | undefined } = {
-    current: undefined,
-  };
-  act(() => {
-    ref.current = TestRenderer.create(
-      createElement(PrReviewInboxList, { header: null, recents: null })
-    );
-  });
-  const renderer = ref.current;
-  if (!renderer) {
-    throw new Error('renderer was not created');
-  }
-  return renderer;
-}
+import {
+  inboxState,
+  insetsState,
+  makeItem,
+  mountInboxList,
+} from './pr-review-inbox-list.test-helpers';
 
 function accessError(renderer: TestRenderer.ReactTestRenderer) {
   const errors = renderer.root.findAll(node => String(node.type) === 'QueryError');
@@ -186,8 +67,20 @@ function inboxRows(renderer: TestRenderer.ReactTestRenderer) {
 
 describe('PrReviewInboxList organization access state', () => {
   beforeEach(() => {
-    inboxState.organizationScopeAccess = 'granted';
+    insetsState.top = 0;
+    insetsState.bottom = 0;
+    insetsState.left = 0;
+    insetsState.right = 0;
+    inboxState.query.isPending = false;
+    inboxState.query.isFetching = false;
+    inboxState.query.hasNextPage = false;
+    inboxState.query.isFetchingNextPage = false;
+    inboxState.items = [makeItem()];
     inboxState.firstPageErrorState = null;
+    inboxState.firstPageErrorPlatform = null;
+    inboxState.organizationId = 'org-1';
+    inboxState.laterPageError = false;
+    inboxState.organizationScopeAccess = 'granted';
     inboxState.githubNeedsReconnect = false;
     inboxState.setOrganizationId.mockClear();
   });

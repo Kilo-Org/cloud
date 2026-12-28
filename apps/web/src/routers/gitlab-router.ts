@@ -1,11 +1,14 @@
 import 'server-only';
+import { KILO_API_UTS_SCOPES } from '@kilocode/uts-contracts';
 import { baseProcedure, createTRPCRouter } from '@kilocode/web-shared/lib/trpc/init';
 import { TRPCError } from '@trpc/server';
 import * as z from 'zod';
+import { DEFAULT_GITLAB_INSTANCE_URL } from '@kilocode/worker-utils/gitlab-url';
 import * as gitlabService from '@/lib/integrations/gitlab-service';
-import { getValidGitLabToken } from '@/lib/integrations/gitlab-service';
 import { ORGANIZATION_BILLING_ROLES } from '@kilocode/app-shared/organizations';
 import {
+  assertOrganizationSso,
+  assertSignedOrganizationScope,
   ensureMemberOrganizationAccess,
   ensureOrganizationAccess,
 } from '@kilocode/web-shared/routers/organizations/utils';
@@ -18,16 +21,15 @@ import { validateGitLabInstance } from '@/lib/integrations/platforms/gitlab/adap
 import { validatePersonalAccessToken } from '@/lib/integrations/platforms/gitlab/adapter';
 import { isPlatformIntegrationHealthy } from '@/lib/integrations/core/health';
 import { requireNumericPlatformRepositories } from '@/lib/integrations/core/types';
-import {
-  getIntegrationForOwner,
-  updateIntegrationMetadataForOwner,
-} from '@/lib/integrations/db/platform-integrations';
-import {
-  syncWebhooksForRepositories,
-  type ConfiguredWebhook,
-} from '@/lib/integrations/platforms/gitlab/webhook-sync';
-import { logExceptInTest } from '@kilocode/web-shared/lib/utils.server';
-import { randomBytes } from 'node:crypto';
+import { getIntegrationForOwner } from '@/lib/integrations/db/platform-integrations';
+import { rotateGitLabWebhookSecretAndReconcile } from '@/lib/integrations/platforms/gitlab/reconcile-stored-webhooks';
+
+const getInstallationInput = z
+  .object({
+    organizationId: z.string().uuid().optional(),
+    includeRepositoriesPreview: z.boolean().optional(),
+  })
+  .optional();
 
 export const gitlabRouter = createTRPCRouter({
   /**
@@ -52,7 +54,7 @@ export const gitlabRouter = createTRPCRouter({
     .input(
       z.object({
         token: z.string().min(1, 'Token is required'),
-        instanceUrl: z.string().url().optional().default('https://gitlab.com'),
+        instanceUrl: z.string().url().optional().default(DEFAULT_GITLAB_INSTANCE_URL),
       })
     )
     .mutation(async ({ input }) => {
@@ -67,10 +69,20 @@ export const gitlabRouter = createTRPCRouter({
     .input(
       z.object({
         token: z.string().min(1, 'Token is required'),
-        instanceUrl: z.string().url().optional().default('https://gitlab.com'),
+        instanceUrl: z.string().url().optional().default(DEFAULT_GITLAB_INSTANCE_URL),
         organizationId: z.string().uuid().optional(),
       })
     )
+    .use(async ({ ctx, input, next }) => {
+      // The credential's signed organization decides the target before the resolver stores the
+      // token: a tenant-bound credential may not fall through to the personal namespace. Its live
+      // SSO policy then decides the named organization.
+      assertSignedOrganizationScope(ctx, input.organizationId);
+      if (input.organizationId !== undefined) {
+        await assertOrganizationSso(ctx, input.organizationId);
+      }
+      return next();
+    })
     .mutation(async ({ ctx, input }) => {
       // Storing an organization credential is membership-only: a staff or
       // support grant never stands in (SUPPORT_NEVER_KEYS).
@@ -89,40 +101,42 @@ export const gitlabRouter = createTRPCRouter({
    * Gets GitLab installation status.
    * Works for both user and org contexts via optional organizationId.
    */
-  getInstallation: baseProcedure.input(optionalOrgInput).query(async ({ ctx, input }) => {
+  getInstallation: baseProcedure.input(getInstallationInput).query(async ({ ctx, input }) => {
     if (input?.organizationId) {
       await ensureOrganizationAccess(ctx, input.organizationId);
     }
     const owner = resolveOwner(ctx, input?.organizationId);
-    const integration = await gitlabService.getGitLabIntegration(owner);
+    const status = await gitlabService.getGitLabInstallationStatus(owner, {
+      includeRepositoriesPreview: input?.includeRepositoriesPreview ?? true,
+    });
 
-    if (!integration) {
+    if (!status) {
       return {
         installed: false,
         installation: null,
       };
     }
 
-    const metadata = integration.metadata as {
-      gitlab_instance_url?: string;
-      token_expires_at?: string;
-      auth_type?: 'oauth' | 'pat';
-    } | null;
-
-    const isInstalled = isPlatformIntegrationHealthy(integration);
+    const isInstalled = isPlatformIntegrationHealthy({
+      integration_status: status.integrationStatus,
+      suspended_at: status.suspendedAt,
+      auth_invalid_at: status.authInvalidAt,
+      github_disconnected_at: status.githubDisconnectedAt,
+    });
 
     return {
       installed: isInstalled,
       installation: {
-        id: integration.id,
-        accountId: integration.platform_account_id,
-        accountLogin: integration.platform_account_login,
-        instanceUrl: metadata?.gitlab_instance_url || 'https://gitlab.com',
-        repositories: requireNumericPlatformRepositories(integration.repositories),
-        repositoriesSyncedAt: integration.repositories_synced_at,
-        installedAt: integration.installed_at,
-        tokenExpiresAt: metadata?.token_expires_at ?? null,
-        authType: metadata?.auth_type ?? 'oauth',
+        id: status.id,
+        accountId: status.accountId,
+        accountLogin: status.accountLogin,
+        instanceUrl: status.instanceUrl,
+        repositories: requireNumericPlatformRepositories(status.repositories),
+        repositoryCount: status.repositoryCount,
+        repositoriesSyncedAt: status.repositoriesSyncedAt,
+        installedAt: status.installedAt,
+        tokenExpiresAt: status.tokenExpiresAt,
+        authType: status.authType,
       },
     };
   }),
@@ -131,16 +145,23 @@ export const gitlabRouter = createTRPCRouter({
    * Disconnects GitLab integration.
    * Works for both user and org contexts via optional organizationId.
    */
-  disconnect: baseProcedure.input(optionalOrgInput).mutation(async ({ ctx, input }) => {
-    const owner = await resolveAuthorizedOwner(ctx, input?.organizationId);
-    const integration = await gitlabService.getGitLabIntegration(owner);
+  disconnect: baseProcedure
+    .meta({ uts: KILO_API_UTS_SCOPES.organizationsIntegrationsWrite })
+    .input(optionalOrgInput)
+    .mutation(async ({ ctx, input }) => {
+      const owner = await resolveAuthorizedOwner(
+        ctx,
+        input?.organizationId,
+        ORGANIZATION_BILLING_ROLES
+      );
+      const integration = await gitlabService.getGitLabIntegration(owner);
 
-    if (!integration) {
-      return { success: false, message: 'Integration not found' };
-    }
+      if (!integration) {
+        return { success: false, message: 'Integration not found' };
+      }
 
-    return gitlabService.disconnectGitLabIntegration(owner, ctx.user.id);
-  }),
+      return gitlabService.disconnectGitLabIntegration(owner, ctx.user.id);
+    }),
 
   refreshRepositories: baseProcedure
     .input(
@@ -237,14 +258,10 @@ export const gitlabRouter = createTRPCRouter({
   regenerateWebhookSecret: baseProcedure.mutation(async ({ ctx }) => {
     // Self-only: resolve the caller's own owner directly. The org
     // surface uses `organizations.reviewAgent.rotateGitLabWebhookSecret`
-    // with `organizationBillingMutationProcedure` gating.
+    // with `organizationBillingMutationProcedure` gating. A credential
+    // bound to an organization never covers that personal owner.
+    assertSignedOrganizationScope(ctx, undefined);
     const owner = { type: 'user' as const, id: ctx.user.id };
-
-    // Generate the new secret here so we can re-sync the Kilo-managed
-    // webhooks against the SAME secret in a single operation. The
-    // underlying service-level regen would leave the live webhooks
-    // carrying the old secret, breaking the integration.
-    const newSecret = randomBytes(32).toString('hex');
 
     const integration = await getIntegrationForOwner(owner, 'gitlab');
     if (!integration) {
@@ -254,107 +271,9 @@ export const gitlabRouter = createTRPCRouter({
       });
     }
 
-    const existingMetadata = (integration.metadata || {}) as Record<string, unknown>;
-    const configuredWebhooks =
-      (existingMetadata.configured_webhooks as Record<string, ConfiguredWebhook> | undefined) ?? {};
-    const instanceUrl =
-      (existingMetadata.gitlab_instance_url as string | undefined) || 'https://gitlab.com';
-
-    // No Kilo-managed webhooks → skip the network round-trip and just
-    // persist + return the new secret for manual reconfiguration.
-    if (Object.keys(configuredWebhooks).length === 0) {
-      await updateIntegrationMetadataForOwner(
-        owner,
-        'gitlab',
-        {
-          webhook_secret: newSecret,
-        },
-        integration.id
-      );
-      return {
-        webhookSecret: newSecret,
-        webhookSync: {
-          created: 0,
-          updated: 0,
-          deleted: 0,
-          errors: [] as Array<{ projectId: number; error: string; operation: string }>,
-        },
-        configuredWebhookCount: 0,
-      };
-    }
-
-    let webhookSyncResult: {
-      created: number;
-      updated: number;
-      deleted: number;
-      errors: Array<{ projectId: number; error: string; operation: string }>;
-    } = { created: 0, updated: 0, deleted: 0, errors: [] };
-    let updatedWebhooks: Record<string, ConfiguredWebhook> = configuredWebhooks;
-
-    try {
-      const accessToken = await getValidGitLabToken(integration, { userId: ctx.user.id });
-      const configuredRepoIds = Object.keys(configuredWebhooks)
-        .map(id => Number.parseInt(id, 10))
-        .filter(id => Number.isFinite(id));
-
-      // previous=[] → every currently-configured repo is treated as
-      // "added" by the sync helper, so the existing Kilo webhook is
-      // UPDATED in place with the new secret (nothing is deleted).
-      const syncOutcome = await syncWebhooksForRepositories(
-        accessToken,
-        newSecret,
-        configuredRepoIds,
-        [],
-        configuredWebhooks,
-        instanceUrl
-      );
-      updatedWebhooks = syncOutcome.updatedWebhooks;
-      webhookSyncResult = {
-        created: syncOutcome.result.created.length,
-        updated: syncOutcome.result.updated.length,
-        deleted: syncOutcome.result.deleted.length,
-        errors: syncOutcome.result.errors,
-      };
-      logExceptInTest('[gitlab.regenerateWebhookSecret] Webhook re-sync completed', {
-        created: webhookSyncResult.created,
-        updated: webhookSyncResult.updated,
-        deleted: webhookSyncResult.deleted,
-        errorCount: webhookSyncResult.errors.length,
-      });
-    } catch (webhookError) {
-      // Re-sync failure MUST NOT lose the new secret: persist it
-      // anyway so the operator can recover via manual reconfiguration.
-      logExceptInTest('[gitlab.regenerateWebhookSecret] Webhook re-sync failed', {
-        error: webhookError instanceof Error ? webhookError.message : String(webhookError),
-      });
-      webhookSyncResult = {
-        created: 0,
-        updated: 0,
-        deleted: 0,
-        errors: [
-          {
-            projectId: 0,
-            error: webhookError instanceof Error ? webhookError.message : 'Unknown error',
-            operation: 'create',
-          },
-        ],
-      };
-    }
-
-    await updateIntegrationMetadataForOwner(
-      owner,
-      'gitlab',
-      {
-        webhook_secret: newSecret,
-        configured_webhooks: updatedWebhooks,
-      },
-      integration.id
-    );
-
-    return {
-      webhookSecret: newSecret,
-      webhookSync: webhookSyncResult,
-      configuredWebhookCount: Object.keys(updatedWebhooks).length,
-    };
+    return rotateGitLabWebhookSecretAndReconcile({
+      integration,
+      userId: ctx.user.id,
+    });
   }),
 });

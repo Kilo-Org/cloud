@@ -1,4 +1,4 @@
-import { and, asc, eq, gte, isNotNull, isNull, lte, sql } from 'drizzle-orm';
+import { sql } from 'drizzle-orm';
 import { z } from 'zod';
 import { db } from '@kilocode/web-shared/lib/drizzle';
 import { cli_sessions_v2 } from '@kilocode/db/schema';
@@ -159,41 +159,155 @@ export function buildBriefingSnapshot(rows: SnapshotSession[]) {
   return briefingFactsSchema.parse(facts);
 }
 
+export type BriefingSnapshotRequest = {
+  userId: string;
+  organizationId: string | null;
+  nightStartAt: string;
+  cutoffAt: string;
+};
+
+export function briefingSnapshotKey(userId: string, organizationId: string | null): string {
+  return `${userId}\0${organizationId ?? ''}`;
+}
+
+type SnapshotExecutor = Pick<typeof db, 'execute'>;
+
+/**
+ * Collects evidence for many (user, context) windows in one query with per-window ordering and limits.
+ * Personal and organization requests are unnested into separate branches so each branch only runs
+ * its own scope and has an equality predicate on `organization_id` that PostgreSQL can use as a
+ * composite index key.
+ */
+export async function collectBriefingSnapshots(
+  requests: readonly BriefingSnapshotRequest[],
+  executor: SnapshotExecutor = db
+): Promise<Map<string, BriefingFacts>> {
+  const snapshots = new Map<string, BriefingFacts>();
+  if (!requests.length) return snapshots;
+  const organizationRequests: Array<{ request: BriefingSnapshotRequest; requestIndex: number }> =
+    [];
+  const personalRequests: Array<{ request: BriefingSnapshotRequest; requestIndex: number }> = [];
+  for (const [requestIndex, request] of requests.entries()) {
+    if (request.organizationId === null) personalRequests.push({ request, requestIndex });
+    else organizationRequests.push({ request, requestIndex });
+  }
+  const result = await executor.execute<
+    SnapshotSession & {
+      request_index: number;
+      organization_id: string | null;
+    }
+  >(sql`
+    SELECT
+      req.request_index,
+      session.session_id,
+      session.title,
+      session.status,
+      session.last_activity_at,
+      session.briefing_excerpt,
+      session.live_summary,
+      session.pr_url,
+      session.pr_link_verified_at,
+      session.organization_id
+    FROM unnest(
+      ${sql.param(organizationRequests.map(({ request }) => request.userId))}::text[],
+      ${sql.param(organizationRequests.map(({ request }) => request.organizationId))}::uuid[],
+      ${sql.param(organizationRequests.map(({ request }) => request.nightStartAt))}::timestamptz[],
+      ${sql.param(organizationRequests.map(({ request }) => request.cutoffAt))}::timestamptz[],
+      ${sql.param(organizationRequests.map(({ requestIndex }) => requestIndex))}::int[]
+    ) AS req(user_id, organization_id, night_start_at, cutoff_at, request_index)
+    CROSS JOIN LATERAL (
+      SELECT
+        sessions.session_id,
+        sessions.title,
+        sessions.status,
+        sessions.last_activity_at,
+        sessions.briefing_excerpt,
+        sessions.live_summary,
+        sessions.pr_url,
+        sessions.pr_link_verified_at,
+        sessions.organization_id
+      FROM ${cli_sessions_v2} AS sessions
+      WHERE sessions.kilo_user_id = req.user_id
+        AND sessions.organization_id = req.organization_id
+        AND sessions.last_activity_at IS NOT NULL
+        AND sessions.last_activity_at >= req.night_start_at
+        AND sessions.last_activity_at <= req.cutoff_at
+      ORDER BY
+        sessions.organization_id ASC,
+        sessions.last_activity_at DESC NULLS LAST,
+        sessions.session_id ASC
+      LIMIT ${BRIEFING_MAX_SESSIONS + 1}
+    ) AS session
+    UNION ALL
+    SELECT
+      req.request_index,
+      session.session_id,
+      session.title,
+      session.status,
+      session.last_activity_at,
+      session.briefing_excerpt,
+      session.live_summary,
+      session.pr_url,
+      session.pr_link_verified_at,
+      session.organization_id
+    FROM unnest(
+      ${sql.param(personalRequests.map(({ request }) => request.userId))}::text[],
+      ${sql.param(personalRequests.map(({ request }) => request.nightStartAt))}::timestamptz[],
+      ${sql.param(personalRequests.map(({ request }) => request.cutoffAt))}::timestamptz[],
+      ${sql.param(personalRequests.map(({ requestIndex }) => requestIndex))}::int[]
+    ) AS req(user_id, night_start_at, cutoff_at, request_index)
+    CROSS JOIN LATERAL (
+      SELECT
+        sessions.session_id,
+        sessions.title,
+        sessions.status,
+        sessions.last_activity_at,
+        sessions.briefing_excerpt,
+        sessions.live_summary,
+        sessions.pr_url,
+        sessions.pr_link_verified_at,
+        sessions.organization_id
+      FROM ${cli_sessions_v2} AS sessions
+      WHERE sessions.kilo_user_id = req.user_id
+        AND sessions.organization_id IS NULL
+        AND sessions.last_activity_at IS NOT NULL
+        AND sessions.last_activity_at >= req.night_start_at
+        AND sessions.last_activity_at <= req.cutoff_at
+      ORDER BY
+        sessions.organization_id ASC,
+        sessions.last_activity_at DESC NULLS LAST,
+        sessions.session_id ASC
+      LIMIT ${BRIEFING_MAX_SESSIONS + 1}
+    ) AS session
+    ORDER BY
+      request_index ASC,
+      organization_id ASC,
+      last_activity_at DESC NULLS LAST,
+      session_id ASC
+  `);
+  const rowsByRequest = new Map<number, SnapshotSession[]>();
+  for (const row of result.rows) {
+    const rows = rowsByRequest.get(row.request_index) ?? [];
+    rows.push(row as unknown as SnapshotSession);
+    rowsByRequest.set(row.request_index, rows);
+  }
+  for (const [index, request] of requests.entries()) {
+    snapshots.set(
+      briefingSnapshotKey(request.userId, request.organizationId),
+      buildBriefingSnapshot(rowsByRequest.get(index) ?? [])
+    );
+  }
+  return snapshots;
+}
+
 export async function collectBriefingSnapshot(
   userId: string,
   organizationId: string | null,
   nightStartAt: string,
   cutoffAt: string
 ) {
-  const rows = await db
-    .select({
-      session_id: cli_sessions_v2.session_id,
-      title: cli_sessions_v2.title,
-      status: cli_sessions_v2.status,
-      last_activity_at: cli_sessions_v2.last_activity_at,
-      briefing_excerpt: cli_sessions_v2.briefing_excerpt,
-      live_summary: cli_sessions_v2.live_summary,
-      pr_url: cli_sessions_v2.pr_url,
-      pr_link_verified_at: cli_sessions_v2.pr_link_verified_at,
-    })
-    .from(cli_sessions_v2)
-    .where(
-      and(
-        eq(cli_sessions_v2.kilo_user_id, userId),
-        organizationId
-          ? eq(cli_sessions_v2.organization_id, organizationId)
-          : isNull(cli_sessions_v2.organization_id),
-        isNotNull(cli_sessions_v2.last_activity_at),
-        gte(cli_sessions_v2.last_activity_at, nightStartAt),
-        lte(cli_sessions_v2.last_activity_at, cutoffAt)
-      )
-    )
-    // Include the nullable scope key to preserve index ordering for personal snapshots.
-    .orderBy(
-      asc(cli_sessions_v2.organization_id),
-      sql`${cli_sessions_v2.last_activity_at} DESC NULLS LAST`,
-      asc(cli_sessions_v2.session_id)
-    )
-    .limit(BRIEFING_MAX_SESSIONS + 1);
-  return buildBriefingSnapshot(rows);
+  const snapshots = await collectBriefingSnapshots([
+    { userId, organizationId, nightStartAt, cutoffAt },
+  ]);
+  return snapshots.get(briefingSnapshotKey(userId, organizationId)) ?? buildBriefingSnapshot([]);
 }

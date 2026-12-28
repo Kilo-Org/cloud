@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { SecretUnavailableError, type BundleBinding } from '@kilocode/secrets-client';
 import {
+  gmailPushBrokerProof,
   readGmailPushSecret,
   resetStsReadMarkerForTest,
   secretsSource,
@@ -51,13 +52,39 @@ describe('secretsSource', () => {
   );
 });
 
+describe('gmailPushBrokerProof', () => {
+  const key = 'synthetic-sts-worker-test-broker-key';
+
+  it('selects the broker environment from WORKER_ENV', () => {
+    expect(
+      gmailPushBrokerProof({ STS_BROKER_CALLER_HMAC_KEY: key, WORKER_ENV: 'production' })
+    ).toEqual({ key, caller: 'cloudflare-gmail-push', environment: 'production' });
+    expect(
+      gmailPushBrokerProof({ STS_BROKER_CALLER_HMAC_KEY: key, WORKER_ENV: 'development' })
+    ).toEqual({ key, caller: 'cloudflare-gmail-push', environment: 'development' });
+  });
+
+  it.each([undefined, '', 'staging', 'sts', 'dev', 'Production'])(
+    'refuses WORKER_ENV %j without building a proof',
+    environment => {
+      expect(() =>
+        gmailPushBrokerProof({ STS_BROKER_CALLER_HMAC_KEY: key, WORKER_ENV: environment })
+      ).toThrow('WORKER_ENV must be either "production" or "development"');
+    }
+  );
+});
+
 describe('readGmailPushSecret', () => {
   it.each(NAMES)(
     'reads %s from the bundle in production and from its binding in development',
     async name => {
       const store = storeSecret('legacy-value');
       const sts = stsBinding(okBundle({ [name]: 'bundle-value' }));
-      const env = { INTERNAL_API_SECRET: store.secret, STS: sts.binding };
+      const env = {
+        STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
+        INTERNAL_API_SECRET: store.secret,
+        STS: sts.binding,
+      };
 
       expect(await readGmailPushSecret({ ...env, WORKER_ENV: 'production' }, name)).toBe(
         'bundle-value'
@@ -76,6 +103,7 @@ describe('readGmailPushSecret', () => {
     const store = storeSecret('legacy-value');
     const sts = stsBinding();
     const env = {
+      STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
       INTERNAL_API_SECRET: store.secret,
       STS: sts.binding,
       WORKER_ENV: 'production',
@@ -98,7 +126,12 @@ describe('readGmailPushSecret', () => {
   it('refuses a name the bundle does not serve without reading the legacy binding', async () => {
     const store = storeSecret('legacy-value');
     const sts = stsBinding(okBundle({}, ['INTERNAL_API_SECRET']));
-    const env = { INTERNAL_API_SECRET: store.secret, STS: sts.binding, WORKER_ENV: 'production' };
+    const env = {
+      STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
+      INTERNAL_API_SECRET: store.secret,
+      STS: sts.binding,
+      WORKER_ENV: 'production',
+    };
 
     await expect(readGmailPushSecret(env, 'INTERNAL_API_SECRET')).rejects.toBeInstanceOf(
       SecretUnavailableError
@@ -108,7 +141,11 @@ describe('readGmailPushSecret', () => {
 
   it('refuses production without the STS binding, and reads no legacy binding', async () => {
     const store = storeSecret('legacy-value');
-    const env = { INTERNAL_API_SECRET: store.secret, WORKER_ENV: 'production' };
+    const env = {
+      STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
+      INTERNAL_API_SECRET: store.secret,
+      WORKER_ENV: 'production',
+    };
 
     await expect(readGmailPushSecret(env, 'INTERNAL_API_SECRET')).rejects.toThrow(
       /STS service binding is missing/
@@ -121,7 +158,12 @@ describe('readGmailPushSecret', () => {
     async environment => {
       const store = storeSecret('legacy-value');
       const sts = stsBinding();
-      const env = { INTERNAL_API_SECRET: store.secret, STS: sts.binding, WORKER_ENV: environment };
+      const env = {
+        STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
+        INTERNAL_API_SECRET: store.secret,
+        STS: sts.binding,
+        WORKER_ENV: environment,
+      };
 
       await expect(readGmailPushSecret(env, 'INTERNAL_API_SECRET')).rejects.toThrow(
         'WORKER_ENV must be either "production" or "development"'
@@ -139,7 +181,11 @@ describe('readGmailPushSecret', () => {
 
   it('serves every production read in an isolate from one bundle call', async () => {
     const sts = stsBinding(okBundle({ INTERNAL_API_SECRET: 'bundle-internal' }));
-    const env = { STS: sts.binding, WORKER_ENV: 'production' };
+    const env = {
+      STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
+      STS: sts.binding,
+      WORKER_ENV: 'production',
+    };
 
     expect(await readGmailPushSecret(env, 'INTERNAL_API_SECRET')).toBe('bundle-internal');
     expect(await readGmailPushSecret(env, 'INTERNAL_API_SECRET')).toBe('bundle-internal');
@@ -165,11 +211,19 @@ describe('the production STS read marker', () => {
     const empty = stsBinding(okBundle({ INTERNAL_API_SECRET: '' }));
     const served = stsBinding(okBundle({ INTERNAL_API_SECRET: 'bundle-internal' }));
 
-    const emptyEnv = { STS: empty.binding, WORKER_ENV: 'production' };
+    const emptyEnv = {
+      STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
+      STS: empty.binding,
+      WORKER_ENV: 'production',
+    };
     expect(await readGmailPushSecret(emptyEnv, 'INTERNAL_API_SECRET')).toBe('');
     expect(markerLines(log)).toEqual([]);
 
-    const env = { STS: served.binding, WORKER_ENV: 'production' };
+    const env = {
+      STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
+      STS: served.binding,
+      WORKER_ENV: 'production',
+    };
     await readGmailPushSecret(env, 'INTERNAL_API_SECRET');
     await readGmailPushSecret(env, 'INTERNAL_API_SECRET');
 
@@ -181,7 +235,12 @@ describe('the production STS read marker', () => {
     const log = vi.spyOn(console, 'log').mockImplementation(() => undefined);
     const store = storeSecret('legacy-value');
     const sts = stsBinding(okBundle({}, ['INTERNAL_API_SECRET']));
-    const env = { INTERNAL_API_SECRET: store.secret, STS: sts.binding, WORKER_ENV: 'production' };
+    const env = {
+      STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
+      INTERNAL_API_SECRET: store.secret,
+      STS: sts.binding,
+      WORKER_ENV: 'production',
+    };
 
     await expect(readGmailPushSecret(env, 'INTERNAL_API_SECRET')).rejects.toBeInstanceOf(
       SecretUnavailableError
@@ -197,7 +256,12 @@ describe('the production STS read marker', () => {
 
     expect(
       await readGmailPushSecret(
-        { INTERNAL_API_SECRET: 'legacy-value', STS: sts.binding, WORKER_ENV: 'development' },
+        {
+          STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
+          INTERNAL_API_SECRET: 'legacy-value',
+          STS: sts.binding,
+          WORKER_ENV: 'development',
+        },
         'INTERNAL_API_SECRET'
       )
     ).toBe('legacy-value');

@@ -1,8 +1,9 @@
 import { AUDIT_BATCH_MAX_EVENTS } from '@kilocode/sts-contracts';
 import type pg from 'pg';
+import { IdentityStore } from '../../src/db/client';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { z } from 'zod';
-import { UNRELAYED_AGE } from '../../src/audit/outbox';
+import { UNRELAYED_AGE, maintainRows } from '../../src/audit/outbox';
 import { RELAY_READ, TestDatabase, auditEvent, insertAudit, sqlStateOf } from './harness';
 
 /**
@@ -16,7 +17,20 @@ import { RELAY_READ, TestDatabase, auditEvent, insertAudit, sqlStateOf } from '.
 const DAY_MS = 86_400_000;
 const OLD_ROWS = 100_000;
 const NEW_ROWS = 20_000;
+const SEED_BATCH_ROWS = 2_000;
 const LOCK_TIMEOUT_MS = 200;
+
+/**
+ * Runs `insert` over `total` generated rows in bounded statements. A single bulk statement holds
+ * its transaction id in the cluster-wide visibility horizon until it commits, stalling other test
+ * files' relay reads, so each batch commits on its own.
+ */
+async function inBatches(total: number, insert: (from: number, to: number) => Promise<unknown>) {
+  for (let from = 1; from <= total; from += SEED_BATCH_ROWS) {
+    await insert(from, Math.min(total, from + SEED_BATCH_ROWS - 1));
+  }
+}
+
 /**
  * Slack on the wall-clock bounds of the insert waits. The test measures client round trips, and a
  * busy shared CI runner delays them by tens of milliseconds while the database waits no longer.
@@ -38,7 +52,7 @@ const TODAY_PARTITION = partitionFor(0);
 
 /** `(txid, id) > (last_txid, last_id)`, as EXPLAIN prints it inside an index condition. */
 const ROW_COMPARISON =
-  /ROW\((\w+\.)?txid, (\w+\.)?id\) > ROW\(watermark\.last_txid, watermark\.last_id\)/;
+  /ROW\((\w+\.)?txid, (\w+\.)?id\) > ROW\(watermark(?:_\d+)?\.last_txid, watermark(?:_\d+)?\.last_id\)/;
 
 const PlanNodeSchema: z.ZodType<PlanNode> = z.lazy(() =>
   z.looseObject({
@@ -106,11 +120,14 @@ beforeAll(async () => {
     created = step.rowCount === 1;
   }
   const event = auditEvent();
-  await owner.query(
-    `INSERT INTO uts.audit_events (created_at, event_id, event_type, event)
-     SELECT now() - interval '9 days', ids.id, $1, jsonb_set($2::jsonb, '{id}', to_jsonb(ids.id::text))
-     FROM (SELECT gen_random_uuid() AS id FROM generate_series(1, $3)) AS ids`,
-    [event.type, event, OLD_ROWS]
+  const oldCreatedAt = new Date(now.getTime() - 9 * DAY_MS).toISOString();
+  await inBatches(OLD_ROWS, (from, to) =>
+    owner.query(
+      `INSERT INTO uts.audit_events (created_at, event_id, event_type, event)
+       SELECT $5::timestamptz, ids.id, $1, jsonb_set($2::jsonb, '{id}', to_jsonb(ids.id::text))
+       FROM (SELECT gen_random_uuid() AS id FROM generate_series($3::int, $4::int)) AS ids`,
+      [event.type, event, from, to, oldCreatedAt]
+    )
   );
   // Every shard has relayed every row so far.
   await owner.query(
@@ -122,11 +139,13 @@ beforeAll(async () => {
   );
   await owner.query(`VACUUM (ANALYZE) uts.${OLD_PARTITION}`);
   const app = await db.connect('uts_app_a');
-  await app.query(
-    `INSERT INTO uts.audit_events (event_id, event_type, event)
-     SELECT ids.id, $1, jsonb_set($2::jsonb, '{id}', to_jsonb(ids.id::text))
-     FROM (SELECT gen_random_uuid() AS id FROM generate_series(1, $3)) AS ids`,
-    [event.type, event, NEW_ROWS]
+  await inBatches(NEW_ROWS, (from, to) =>
+    app.query(
+      `INSERT INTO uts.audit_events (event_id, event_type, event)
+       SELECT ids.id, $1, jsonb_set($2::jsonb, '{id}', to_jsonb(ids.id::text))
+       FROM (SELECT gen_random_uuid() AS id FROM generate_series($3::int, $4::int)) AS ids`,
+      [event.type, event, from, to]
+    )
   );
   await owner.query(`ANALYZE uts.${TODAY_PARTITION}`);
 }, 180_000);
@@ -142,14 +161,27 @@ describe('audit reads at volume', () => {
         `EXECUTE relay_read(3, ${AUDIT_BATCH_MAX_EVENTS})`
       );
       const scans = nodes.filter(node => node['Relation Name']?.startsWith('audit_events_'));
-      expect(scans.map(scan => scan['Relation Name']).sort()).toEqual(await partitions());
+      // RELAY_READ is the production combined statement: each partition is probed exactly twice —
+      // once by the eligible lateral read (`Index Scan`) and once by the waiting scalar probe
+      // (`Index Only Scan`), both on the composite shard index with the row comparison.
+      const expectedPartitions = await partitions();
+      const byPartition = new Map<string, PlanNode[]>();
       for (const scan of scans) {
-        expect(scan['Node Type']).toBe('Index Scan');
-        expect(scan['Index Name']).toBe(`${scan['Relation Name']}_shard_txid_id_idx`);
+        const rel = scan['Relation Name'] ?? '';
+        const list = byPartition.get(rel) ?? [];
+        list.push(scan);
+        byPartition.set(rel, list);
+        expect(scan['Index Name']).toBe(`${rel}_shard_txid_id_idx`);
         expect(scan['Index Cond']).toMatch(ROW_COMPARISON);
       }
-      const relayed = scans.find(scan => scan['Relation Name'] === OLD_PARTITION);
-      expect(relayed?.['Actual Rows']).toBe(0);
+      expect([...byPartition.keys()].sort()).toEqual(expectedPartitions);
+      for (const partition of expectedPartitions) {
+        const types = (byPartition.get(partition) ?? []).map(scan => scan['Node Type']).sort();
+        expect(types).toEqual(['Index Only Scan', 'Index Scan']);
+      }
+      const relayed = scans.filter(scan => scan['Relation Name'] === OLD_PARTITION);
+      expect(relayed.length).toBeGreaterThan(0);
+      for (const scan of relayed) expect(scan['Actual Rows']).toBe(0);
       console.info(
         `relay read (generic plan) over ${OLD_ROWS} relayed and ${NEW_ROWS} new rows: ${executionMs} ms`
       );
@@ -162,15 +194,23 @@ describe('audit reads at volume', () => {
     // the read may wait up to 30 seconds.
     await vi.waitFor(
       async () => {
-        const read = await owner.query<{ shard: number; created_at: Date }>(RELAY_READ, [
+        const read = await owner.query<{ id: string; txid: string; event: unknown }>(RELAY_READ, [
           3,
           AUDIT_BATCH_MAX_EVENTS,
         ]);
         expect(read.rows).toHaveLength(AUDIT_BATCH_MAX_EVENTS);
-        for (const row of read.rows) {
-          expect(row.shard).toBe(3);
-          expect(row.created_at.getTime()).toBeGreaterThan(now.getTime() - DAY_MS);
-        }
+        // Exactly the shard's first unrelayed rows in (txid, id) order, read independently.
+        const expected = await owner.query<{ id_text: string }>(
+          `SELECT id::text AS id_text FROM uts.audit_events
+           WHERE shard = $1
+             AND (txid, id) > (SELECT last_txid, last_id FROM uts.audit_relay_watermarks
+                               WHERE shard = $1)
+           ORDER BY txid, id
+           LIMIT $2`,
+          [3, AUDIT_BATCH_MAX_EVENTS]
+        );
+        expect(read.rows.map(row => String(row.id))).toEqual(expected.rows.map(row => row.id_text));
+        for (const row of read.rows) expect(row.event).toBeTypeOf('string');
       },
       { timeout: 30_000, interval: 100 }
     );
@@ -229,16 +269,23 @@ describe('expired DPoP proofs at volume', () => {
   it('delete only the expired range through the expires_at index', async () => {
     const live = 75_000;
     const expired = 5_000;
-    await owner.query(
-      `INSERT INTO uts.dpop_proofs (jkt, jti, expires_at)
-       SELECT sha256(gen_random_uuid()::text::bytea), md5(n::text),
-         now() + (60 + n % 60) * interval '1 second'
-       FROM generate_series(1, $1) AS n
-       UNION ALL
-       SELECT sha256(gen_random_uuid()::text::bytea), md5(('x' || n)::text),
-         now() - (1 + n % 60) * interval '1 second'
-       FROM generate_series(1, $2) AS n`,
-      [live, expired]
+    await inBatches(live, (from, to) =>
+      owner.query(
+        `INSERT INTO uts.dpop_proofs (jkt, jti, expires_at)
+         SELECT sha256(gen_random_uuid()::text::bytea), md5(n::text),
+           now() + (60 + n % 60) * interval '1 second'
+         FROM generate_series($1::int, $2::int) AS n`,
+        [from, to]
+      )
+    );
+    await inBatches(expired, (from, to) =>
+      owner.query(
+        `INSERT INTO uts.dpop_proofs (jkt, jti, expires_at)
+         SELECT sha256(gen_random_uuid()::text::bytea), md5(('x' || n)::text),
+           now() - (1 + n % 60) * interval '1 second'
+         FROM generate_series($1::int, $2::int) AS n`,
+        [from, to]
+      )
     );
     await owner.query('ANALYZE uts.dpop_proofs');
     const { nodes, executionMs } = await explain(
@@ -250,12 +297,12 @@ describe('expired DPoP proofs at volume', () => {
     expect(indexScans).toHaveLength(1);
     expect(indexScans[0]['Actual Rows']).toBe(expired);
     expect(nodes.filter(node => node['Node Type'] === 'Seq Scan')).toEqual([]);
+    const app = await db.connect('uts_app_a');
+    const store = new IdentityStore(app);
     const started = performance.now();
-    const deleted = await owner.query<{ kind: string; deleted: number }>(
-      'SELECT kind, deleted FROM uts.maintain_oauth_rows()'
-    );
+    const deleted = await maintainRows(store, 'oauth_rows');
     const callMs = performance.now() - started;
-    expect(deleted.rows.find(row => row.kind === 'dpop_proofs')?.deleted).toBe(expired);
+    expect(deleted.find(row => row.kind === 'dpop_proofs')?.deleted).toBe(expired);
     console.info(
       `expired-proof read over ${live} live and ${expired} expired proofs: ${executionMs} ms; maintenance call ${callMs.toFixed(1)} ms`
     );
@@ -264,34 +311,13 @@ describe('expired DPoP proofs at volume', () => {
 
 describe('watermark guard at volume', () => {
   /**
-   * The row count `uts.advance_audit_watermark` checks (0002_audit_outbox.sql), with the
-   * function's variables as parameters: `$1` the shard, `$2`/`$3` the old position, `$4`/`$5` the
-   * new one. PL/pgSQL plans it once per session and may keep a generic plan, so the generic plan
-   * is the one that must stay on the index.
+   * The count query is read from the retained guard itself, so this test measures the deployed
+   * `ORDER BY` and `LIMIT`. The trigger's variables become parameters: `$1` the shard,
+   * `$2`/`$3` the old position, `$4`/`$5` the new one. PL/pgSQL plans it once per session and
+   * may keep a generic plan, so the generic plan is the one that must stay on the index.
    */
-  const WATERMARK_COUNT = `SELECT count(*) FROM (
-      SELECT 1
-      FROM uts.audit_events AS passed
-      WHERE passed.shard = $1
-        AND (passed.txid, passed.id) > ($2, $3)
-        AND (passed.txid, passed.id) <= ($4, $5)
-      ORDER BY passed.txid, passed.id
-      LIMIT 501
-    ) AS window_rows`;
   const LOWER_BOUND = /ROW\((\w+\.)?txid, (\w+\.)?id\) > ROW\(\$2, \$3\)/;
   const UPPER_BOUND = /ROW\((\w+\.)?txid, (\w+\.)?id\) <= ROW\(\$4, \$5\)/;
-
-  it('pin the count query to the function body', async () => {
-    const body = await owner.query<{ prosrc: string }>(
-      `SELECT prosrc FROM pg_proc
-       WHERE oid = 'uts.advance_audit_watermark(smallint, bigint, xid8, bigint, bigint)'::regprocedure`
-    );
-    const squash = (text: string) => text.replaceAll(/\s+/g, ' ');
-    expect(squash(body.rows[0].prosrc)).toContain(
-      squash(`ORDER BY passed.txid, passed.id
-    LIMIT 501`)
-    );
-  });
 
   it('count a 500-row move with both row comparisons as the index condition of every partition', async () => {
     const watermark = await owner.query<{ last_txid: string; last_id: string }>(
@@ -307,10 +333,24 @@ describe('watermark guard at volume', () => {
     );
     const [from] = watermark.rows;
     const [to] = target.rows;
-    await owner.query('SET plan_cache_mode = force_generic_plan');
-    await owner.query(
-      `PREPARE watermark_count(smallint, xid8, bigint, xid8, bigint) AS ${WATERMARK_COUNT}`
+    const guard = await owner.query<{ source: string }>(
+      `SELECT prosrc AS source FROM pg_proc
+       WHERE oid = 'uts.guard_audit_watermark()'::regprocedure`
     );
+    const source = guard.rows[0].source;
+    const measured = /SELECT count\(\*\), bool_or[\s\S]*?\) AS passed/.exec(source)?.[0];
+    if (measured === undefined) throw new Error('guard_audit_watermark has no count query');
+    const query = measured
+      .replace(/\s+INTO covered, has_target/, '')
+      .replaceAll('OLD.shard', '$1')
+      .replaceAll('OLD.last_txid', '$2')
+      .replaceAll('OLD.last_id', '$3')
+      .replaceAll('NEW.last_txid', '$4')
+      .replaceAll('NEW.last_id', '$5');
+    expect(query).toContain('ORDER BY event.txid, event.id');
+    expect(query).toContain(`LIMIT ${AUDIT_BATCH_MAX_EVENTS + 1}`);
+    await owner.query('SET plan_cache_mode = force_generic_plan');
+    await owner.query(`PREPARE watermark_count(smallint, xid8, bigint, xid8, bigint) AS ${query}`);
     try {
       const { nodes, executionMs } = await explain(
         owner,

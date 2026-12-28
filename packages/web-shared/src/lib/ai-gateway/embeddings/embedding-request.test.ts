@@ -1,5 +1,29 @@
 import { describe, it, expect } from '@jest/globals';
-import { buildUpstreamBody, validateEmbeddingDimensions } from './embedding-request';
+import {
+  buildUpstreamBody,
+  validateEmbeddingDimensions,
+  validateEmbeddingInput,
+} from './embedding-request';
+
+describe('validateEmbeddingInput', () => {
+  it.each([
+    ['text', 'hello'],
+    ['one long token array', Array.from({ length: 8000 }, () => 1)],
+    ['the most items one request can have', Array.from({ length: 2048 }, () => 'a')],
+    ['content objects', [{ content: [{ type: 'text', text: 'a' }] }]],
+  ])('accepts %s', (_name, input) => {
+    expect(validateEmbeddingInput(input)).toBeUndefined();
+  });
+
+  it.each([
+    ['too many texts', Array.from({ length: 2049 }, () => 'a')],
+    ['too many token arrays', Array.from({ length: 2049 }, () => [1])],
+    ['an object', { text: 'a' }],
+    ['a number', 1],
+  ])('refuses %s', (_name, input) => {
+    expect(validateEmbeddingInput(input)).toContain('`input`');
+  });
+});
 
 describe('buildUpstreamBody', () => {
   it('should forward supported fields and strip native Mistral fields', () => {
@@ -30,8 +54,8 @@ describe('buildUpstreamBody', () => {
 
   it.each([
     ['amazon/titan-embed-text-v1', 1536],
-    ['nvidia/nemotron-3-embed-1b:free', 2048],
-    ['liquid/lfm-2.5-embedding-350m:free', 1024],
+    ['cohere/embed-english-v3.0', 1024],
+    ['cohere/embed-multilingual-v3.0', 1024],
     ['mistralai/codestral-embed-2505', 1536],
     ['mistralai/mistral-embed-2312', 1024],
     ['openai/text-embedding-ada-002', 1536],
@@ -48,6 +72,53 @@ describe('buildUpstreamBody', () => {
       model,
       input: ['function add(a, b) { return a + b; }'],
     });
+  });
+
+  it.each([
+    ['models', ['openai/text-embedding-3-small']],
+    ['fallbacks', ['openai/text-embedding-3-small']],
+    ['models', 'openai/text-embedding-3-small'],
+    ['fallbacks', 'openai/text-embedding-3-small'],
+    ['models', null],
+    ['fallbacks', null],
+    ['models', []],
+    ['fallbacks', []],
+  ])('should strip caller %s field %j', (field, value) => {
+    const result = buildUpstreamBody({
+      model: 'openai/text-embedding-3-small',
+      input: 'hello',
+      [field]: value,
+    });
+
+    expect(result).toEqual({ model: 'openai/text-embedding-3-small', input: 'hello' });
+    expect(result).not.toHaveProperty(field);
+  });
+
+  it.each(['openai/text-embedding-3-small', 'mistralai/mistral-embed-2312'])(
+    'should strip caller models and fallbacks for %s',
+    model => {
+      const result = buildUpstreamBody({
+        model,
+        input: 'hello',
+        models: ['other/model'],
+        fallbacks: ['other/model'],
+      });
+
+      expect(result).toEqual({ model, input: 'hello' });
+      expect(result).not.toHaveProperty('models');
+      expect(result).not.toHaveProperty('fallbacks');
+    }
+  );
+
+  it('preserves new provider fields when removing fixed dimensions', () => {
+    const request = {
+      model: 'mistralai/mistral-embed-2312',
+      input: 'hello',
+      provider: { order: ['Mistral'], future_option: { enabled: false } },
+      future_field: [{ value: 0 }],
+    };
+
+    expect(buildUpstreamBody({ ...request, dimensions: 1024 })).toEqual(request);
   });
 
   it('should strip client providerOptions', () => {
@@ -98,6 +169,18 @@ describe('buildUpstreamBody', () => {
 
     expect(result).toEqual({ model: 'openai/text-embedding-3-small', input: 'hello' });
     expect(result).not.toHaveProperty('user');
+  });
+
+  it('should strip caller usage options', () => {
+    const request = {
+      model: 'openai/text-embedding-3-small',
+      input: 'hello',
+      usage: { include: false },
+    };
+    const result = buildUpstreamBody(request);
+
+    expect(result).toEqual({ model: 'openai/text-embedding-3-small', input: 'hello' });
+    expect(result).not.toHaveProperty('usage');
   });
 
   it('should pass through minimal body unchanged', () => {

@@ -2,6 +2,7 @@ import * as z from 'zod';
 
 import { adminProcedure, createTRPCRouter } from '@kilocode/web-shared/lib/trpc/init';
 import { db } from '@kilocode/web-shared/lib/drizzle';
+import { SERVICE_FEE_ROLLBACK_MAX_BATCH_SIZE } from '@kilocode/web-shared/lib/service-fees/constants';
 import { getStripeClient } from '@kilocode/web-shared/lib/stripe-client';
 
 import {
@@ -11,7 +12,6 @@ import {
   userActionTarget,
 } from '@kilocode/web-shared/lib/admin/admin-action-audit';
 import {
-  SERVICE_FEE_ROLLBACK_MAX_BATCH_SIZE,
   executeServiceFeeRollbackBatch,
   getServiceFeeRollbackOverview,
   reconcileStaleServiceFeeRollbackClaims,

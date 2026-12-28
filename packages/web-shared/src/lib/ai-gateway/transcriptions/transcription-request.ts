@@ -1,5 +1,4 @@
 import { z } from 'zod';
-import type { PromptInfo } from '@kilocode/web-shared/lib/ai-gateway/processUsage.types';
 
 export const TranscriptionInputAudioSchema = z.object({
   data: z.string().min(1),
@@ -21,9 +20,12 @@ export const TranscriptionRequestSchema = z
 export type TranscriptionRequest = z.infer<typeof TranscriptionRequestSchema>;
 
 export function buildUpstreamBody(body: TranscriptionRequest): Record<string, unknown> {
-  return body;
-}
-
-export function extractTranscriptionPromptInfo(): PromptInfo {
-  return { system_prompt_length: 0, system_prompt_kind: null };
+  const upstreamBody: Record<string, unknown> = { ...body };
+  delete upstreamBody.models;
+  delete upstreamBody.fallbacks;
+  delete upstreamBody.plugins;
+  delete upstreamBody.tools;
+  delete upstreamBody.tool_choice;
+  delete upstreamBody.web_search_options;
+  return upstreamBody;
 }

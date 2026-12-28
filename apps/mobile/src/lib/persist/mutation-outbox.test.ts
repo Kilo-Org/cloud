@@ -8,10 +8,10 @@ const kvStore = new Map<string, { scope: string; k: string; v: string; updatedAt
 let nextUpdatedAt = 1;
 
 const kvMock = vi.hoisted(() => ({
-  getItem: vi.fn(async (_scope: string, _k: string): Promise<string | null> => null),
   setItem: vi.fn(async (_scope: string, _k: string, _v: string): Promise<void> => undefined),
   removeItem: vi.fn(async (_scope: string, _k: string): Promise<void> => undefined),
   listEntries: vi.fn(async (_scope: string): Promise<{ k: string; updatedAt: number }[]> => []),
+  listValues: vi.fn(async (_scope: string): Promise<string[]> => []),
 }));
 
 vi.mock('@/lib/persist/encrypted-kv', () => kvMock);
@@ -24,7 +24,6 @@ vi.mock('@sentry/react-native', () => ({
 import {
   isOutboxRow,
   listOutboxRows,
-  loadOutboxRow,
   outboxScope,
   removeOutboxRow,
   writeOutboxRow,
@@ -57,9 +56,6 @@ beforeEach(() => {
   vi.clearAllMocks();
   kvStore.clear();
   nextUpdatedAt = 1;
-  kvMock.getItem.mockImplementation(
-    async (scope, k) => kvStore.get(storageKey(scope, k))?.v ?? null
-  );
   kvMock.setItem.mockImplementation(async (scope, k, v) => {
     kvStore.set(storageKey(scope, k), { scope, k, v, updatedAt: nextUpdatedAt });
     nextUpdatedAt += 1;
@@ -72,6 +68,12 @@ beforeEach(() => {
       .filter(entry => entry.scope === scope)
       .toSorted((a, b) => a.updatedAt - b.updatedAt)
       .map(entry => ({ k: entry.k, updatedAt: entry.updatedAt }))
+  );
+  kvMock.listValues.mockImplementation(async scope =>
+    [...kvStore.values()]
+      .filter(entry => entry.scope === scope)
+      .toSorted((a, b) => a.updatedAt - b.updatedAt)
+      .map(entry => entry.v)
   );
 });
 
@@ -110,40 +112,40 @@ describe('round trip and absent load', () => {
   it('round-trips a safe-retry row through the encrypted kv', async () => {
     const row = safeRetryRow();
     await writeOutboxRow('u1', row);
-    await expect(loadOutboxRow('u1', row.fingerprint)).resolves.toEqual(row);
+    await expect(listOutboxRows('u1')).resolves.toEqual([row]);
   });
 
   it('round-trips a reconcile-first row', async () => {
     const row = safeRetryRow({ taxonomy: 'reconcile-first' });
     await writeOutboxRow('u1', row);
-    await expect(loadOutboxRow('u1', row.fingerprint)).resolves.toEqual(row);
+    await expect(listOutboxRows('u1')).resolves.toEqual([row]);
   });
 
   it('round-trips a reconcile-first row with its scope', async () => {
     const row = safeRetryRow({ taxonomy: 'reconcile-first', scope: 'personal' });
     await writeOutboxRow('u1', row);
-    await expect(loadOutboxRow('u1', row.fingerprint)).resolves.toEqual(row);
+    await expect(listOutboxRows('u1')).resolves.toEqual([row]);
   });
 
-  it('loads null for an absent fingerprint without reporting Sentry', async () => {
-    await expect(loadOutboxRow('u1', 'missing')).resolves.toBeNull();
+  it('lists an empty array for a user with no rows without reporting Sentry', async () => {
+    await expect(listOutboxRows('u1')).resolves.toEqual([]);
     expect(Sentry.captureException).not.toHaveBeenCalled();
   });
 
   it('keeps scopes separate per user', async () => {
     await writeOutboxRow('u1', safeRetryRow({ fingerprint: 'fp' }));
     await writeOutboxRow('u2', safeRetryRow({ fingerprint: 'fp', operationKey: 'op-key-2' }));
-    await expect(loadOutboxRow('u1', 'fp')).resolves.toMatchObject({ operationKey: 'op-key-1' });
-    await expect(loadOutboxRow('u2', 'fp')).resolves.toMatchObject({ operationKey: 'op-key-2' });
+    await expect(listOutboxRows('u1')).resolves.toMatchObject([{ operationKey: 'op-key-1' }]);
+    await expect(listOutboxRows('u2')).resolves.toMatchObject([{ operationKey: 'op-key-2' }]);
   });
 
   it('no-ops every API when the userId is unknown', async () => {
     await writeOutboxRow('', safeRetryRow());
     await expect(removeOutboxRow('', 'fp')).resolves.toBe(true);
-    await expect(loadOutboxRow('', 'fp')).resolves.toBeNull();
     await expect(listOutboxRows('')).resolves.toEqual([]);
     expect(kvMock.setItem).not.toHaveBeenCalled();
     expect(kvMock.removeItem).not.toHaveBeenCalled();
+    expect(kvMock.listValues).not.toHaveBeenCalled();
   });
 });
 
@@ -168,13 +170,13 @@ describe('remove and list', () => {
   it('removes a stored row', async () => {
     await writeOutboxRow('u1', safeRetryRow({ fingerprint: 'fp' }));
     await removeOutboxRow('u1', 'fp');
-    await expect(loadOutboxRow('u1', 'fp')).resolves.toBeNull();
+    await expect(listOutboxRows('u1')).resolves.toEqual([]);
   });
 
   it('resolves true for a committed remove', async () => {
     await writeOutboxRow('u1', safeRetryRow({ fingerprint: 'fp' }));
     await expect(removeOutboxRow('u1', 'fp')).resolves.toBe(true);
-    await expect(loadOutboxRow('u1', 'fp')).resolves.toBeNull();
+    await expect(listOutboxRows('u1')).resolves.toEqual([]);
   });
 
   it('lists every row for one user', async () => {
@@ -191,15 +193,32 @@ describe('remove and list', () => {
     expect(rows?.map(r => r.fingerprint)).toEqual(['fp-2']);
   });
 
+  it('loads all rows with one listValues query instead of per-row reads', async () => {
+    seedStoredValue('outbox:u1', 'fp-1', JSON.stringify(safeRetryRow({ fingerprint: 'fp-1' })));
+    seedStoredValue(
+      'outbox:u1',
+      'fp-2',
+      JSON.stringify(safeRetryRow({ fingerprint: 'fp-2', taxonomy: 'reconcile-first' }))
+    );
+    seedStoredValue('outbox:u1', 'fp-corrupt', 'not-json{{{');
+
+    const rows = await listOutboxRows('u1');
+
+    expect(rows?.map(r => r.fingerprint)).toEqual(['fp-1', 'fp-2']);
+    expect(kvMock.listValues).toHaveBeenCalledTimes(1);
+    expect(kvMock.listValues).toHaveBeenCalledWith('outbox:u1');
+    expect(kvMock.listEntries).not.toHaveBeenCalled();
+  });
+
   it('returns null when the store read fails, never an empty list', async () => {
     // A failed read must not read as "no stored rows": a caller that trusts an
     // empty list mints a fresh operation key and can duplicate the mutation.
-    kvMock.listEntries.mockRejectedValueOnce(new Error('kv down'));
+    kvMock.listValues.mockRejectedValueOnce(new Error('kv down'));
     await expect(listOutboxRows('u1')).resolves.toBeNull();
-
-    await writeOutboxRow('u1', safeRetryRow({ fingerprint: 'fp-1' }));
-    kvMock.getItem.mockRejectedValueOnce(new Error('kv down'));
-    await expect(listOutboxRows('u1')).resolves.toBeNull();
+    expect(Sentry.captureException).toHaveBeenCalledWith(expect.any(Error), {
+      level: 'warning',
+      tags: { 'error.subsystem': 'mutation-outbox', 'error.operation': 'list' },
+    });
   });
 });
 
@@ -233,25 +252,6 @@ describe('epoch fence', () => {
   });
 });
 
-describe('corrupt read', () => {
-  it('loads null and reports Sentry for a value that is not valid JSON', async () => {
-    seedStoredValue('outbox:u1', 'fp', 'not-json{{{');
-    await expect(loadOutboxRow('u1', 'fp')).resolves.toBeNull();
-    expect(Sentry.captureException).toHaveBeenCalledTimes(1);
-  });
-
-  it('loads null and reports Sentry for a shape mismatch', async () => {
-    seedStoredValue('outbox:u1', 'fp', '{"taxonomy":"safe-retry","operationKey":"k"}');
-    await expect(loadOutboxRow('u1', 'fp')).resolves.toBeNull();
-    expect(Sentry.captureException).toHaveBeenCalledTimes(1);
-    expect(Sentry.captureException).toHaveBeenCalledWith(expect.any(Error), {
-      level: 'warning',
-      tags: { 'error.subsystem': 'mutation-outbox', 'error.operation': 'read' },
-      fingerprint: ['outbox-read-shape-mismatch'],
-    });
-  });
-});
-
 describe('write rejection boundary', () => {
   it('reports and swallows a failed write so the mutation is never blocked', async () => {
     kvMock.setItem.mockRejectedValueOnce(new Error('kv down'));
@@ -261,6 +261,16 @@ describe('write rejection boundary', () => {
       level: 'warning',
       tags: { 'error.subsystem': 'mutation-outbox', 'error.operation': 'write' },
     });
+  });
+
+  it('keeps the queued mutation a storage error quotes out of the report', async () => {
+    kvMock.setItem.mockRejectedValueOnce(
+      new Error('Failed query: insert into kv\nparams: outbox:u1,fp,"private words"')
+    );
+    await writeOutboxRow('u1', safeRetryRow());
+
+    const reported = vi.mocked(Sentry.captureException).mock.calls[0]?.[0] as Error;
+    expect(`${reported.message}\n${reported.stack ?? ''}`).not.toContain('private words');
   });
 
   it('reports and swallows a failed remove', async () => {

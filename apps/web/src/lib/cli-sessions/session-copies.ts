@@ -1,6 +1,6 @@
 import 'server-only';
 
-import { and, count, eq, isNotNull, sql } from 'drizzle-orm';
+import { and, count, eq, isNotNull, isNull, sql } from 'drizzle-orm';
 import { TRPCError } from '@trpc/server';
 import { cliSessions, sharedCliSessions } from '@kilocode/db/schema';
 import { db, type DrizzleTransaction } from '@kilocode/web-shared/lib/drizzle';
@@ -13,12 +13,69 @@ import {
   type FolderName,
 } from '@/lib/r2/cli-sessions';
 
-export const BLOB_TYPES = [
-  'api_conversation_history',
-  'task_metadata',
-  'ui_messages',
-  'git_state',
-] as const satisfies readonly FileName[];
+type BlobFilenameForColumn = {
+  [Column in BlobUrlKeys]: Column extends `${infer Filename}_blob_url` ? Filename : never;
+};
+
+/**
+ * Canonical mapping from each CLI session blob URL column to its blob filename.
+ * Exhaustively constrained against the schema-derived BlobUrlKeys/FileName
+ * types, so adding or renaming a schema blob column fails typechecking until it
+ * is mapped here.
+ */
+export const CLI_SESSION_BLOB_COLUMNS = {
+  api_conversation_history_blob_url: 'api_conversation_history',
+  task_metadata_blob_url: 'task_metadata',
+  ui_messages_blob_url: 'ui_messages',
+  git_state_blob_url: 'git_state',
+} as const satisfies BlobFilenameForColumn;
+
+export type CliSessionBlobColumn = keyof typeof CLI_SESSION_BLOB_COLUMNS;
+export type CliSessionBlobFilename = (typeof CLI_SESSION_BLOB_COLUMNS)[CliSessionBlobColumn];
+
+export const CLI_SESSION_BLOB_COLUMN_NAMES = Object.keys(
+  CLI_SESSION_BLOB_COLUMNS
+) as CliSessionBlobColumn[];
+
+// The table is exhaustive and non-empty by construction, so its values form a non-empty tuple.
+export const BLOB_TYPES = Object.values(CLI_SESSION_BLOB_COLUMNS) as unknown as readonly [
+  CliSessionBlobFilename,
+  ...CliSessionBlobFilename[],
+];
+
+export type SessionBlobColumns = { [Column in CliSessionBlobColumn]: string | null };
+
+function buildBlobColumnSelect<T extends Record<CliSessionBlobColumn, unknown>>(table: T) {
+  const columns = {} as { [Column in CliSessionBlobColumn]: T[Column] };
+  for (const column of CLI_SESSION_BLOB_COLUMN_NAMES) {
+    columns[column] = table[column];
+  }
+  return columns;
+}
+
+/** Schema select fields for the canonical CLI session blob URL columns. */
+export const cliSessionBlobSelect = buildBlobColumnSelect(cliSessions);
+export const sharedCliSessionBlobSelect = buildBlobColumnSelect(sharedCliSessions);
+
+/** Pick only the canonical blob URL columns from a row. */
+export function pickSessionBlobColumns(row: SessionBlobColumns): SessionBlobColumns {
+  const columns = {} as SessionBlobColumns;
+  for (const column of CLI_SESSION_BLOB_COLUMN_NAMES) {
+    columns[column] = row[column];
+  }
+  return columns;
+}
+
+/** Blob types whose schema column holds a value on the given row. */
+export function presentSessionBlobTypes(row: SessionBlobColumns): FileName[] {
+  const blobTypes: FileName[] = [];
+  for (const column of CLI_SESSION_BLOB_COLUMN_NAMES) {
+    if (row[column]) {
+      blobTypes.push(CLI_SESSION_BLOB_COLUMNS[column]);
+    }
+  }
+  return blobTypes;
+}
 
 /** Largest blob the CLI session upload route accepts, per blob type. */
 export const CLI_SESSION_BLOB_MAX_BYTES = 5 * 1024 * 1024;
@@ -95,6 +152,7 @@ export type PublishSharedSessionCopyParams = {
   kiloUserId: string;
   sessionId: string;
   sharedState: string;
+  expectedOrganizationId?: string | null;
 };
 
 /** Blob urls one copy wrote, one entry per blob type the source had. */
@@ -102,33 +160,33 @@ export type CopiedSessionBlobUrls = Partial<Record<BlobUrlKeys, string>>;
 
 /** One row per blob type; a missing copy is stored as NULL rather than left out. */
 export function blobUrlColumns(copiedBlobs: CopiedSessionBlobUrls) {
-  return {
-    api_conversation_history_blob_url: copiedBlobs.api_conversation_history_blob_url ?? null,
-    task_metadata_blob_url: copiedBlobs.task_metadata_blob_url ?? null,
-    ui_messages_blob_url: copiedBlobs.ui_messages_blob_url ?? null,
-    git_state_blob_url: copiedBlobs.git_state_blob_url ?? null,
-  };
+  const columns = {} as Record<CliSessionBlobColumn, string | null>;
+  for (const column of CLI_SESSION_BLOB_COLUMN_NAMES) {
+    columns[column] = copiedBlobs[column] ?? null;
+  }
+  return columns;
 }
 
 type SharedSessionCopyRow = Pick<
   typeof sharedCliSessions.$inferSelect,
-  | 'share_id'
-  | 'api_conversation_history_blob_url'
-  | 'task_metadata_blob_url'
-  | 'ui_messages_blob_url'
-  | 'git_state_blob_url'
-  | 'pending_copy_ids'
+  'share_id' | CliSessionBlobColumn | 'pending_copy_ids'
 >;
 
 /** Columns a copy decision reads; shared by the publish and fork paths. */
 export const sharedSessionCopyColumns = {
   share_id: sharedCliSessions.share_id,
-  api_conversation_history_blob_url: sharedCliSessions.api_conversation_history_blob_url,
-  task_metadata_blob_url: sharedCliSessions.task_metadata_blob_url,
-  ui_messages_blob_url: sharedCliSessions.ui_messages_blob_url,
-  git_state_blob_url: sharedCliSessions.git_state_blob_url,
+  ...sharedCliSessionBlobSelect,
   pending_copy_ids: sharedCliSessions.pending_copy_ids,
 } as const;
+
+/** Project a shared-session row's canonical blob columns into the copy-id reader shape. */
+export function sharedSessionCopyRow(
+  shareId: string,
+  row: SessionBlobColumns,
+  pendingCopyIds: string[]
+): SharedSessionCopyRow {
+  return { share_id: shareId, ...pickSessionBlobColumns(row), pending_copy_ids: pendingCopyIds };
+}
 
 /**
  * Copy folders the published blob urls point at. A row whose urls are not
@@ -138,13 +196,8 @@ export const sharedSessionCopyColumns = {
 export function publishedShareCopyIds(share: SharedSessionCopyRow): string[] {
   const copyIds = new Set<string>();
 
-  for (const blobUrl of [
-    share.api_conversation_history_blob_url,
-    share.task_metadata_blob_url,
-    share.ui_messages_blob_url,
-    share.git_state_blob_url,
-  ]) {
-    const [folderName, copyId] = blobUrl?.split('/') ?? [];
+  for (const column of CLI_SESSION_BLOB_COLUMN_NAMES) {
+    const [folderName, copyId] = share[column]?.split('/') ?? [];
     if (folderName === 'shared-sessions' && copyId) {
       copyIds.add(copyId);
     }
@@ -274,6 +327,7 @@ export async function publishSharedSessionCopy({
   kiloUserId,
   sessionId,
   sharedState,
+  expectedOrganizationId,
 }: PublishSharedSessionCopyParams): Promise<{ share_id: string; session_id: string }> {
   const [admitted] = await db
     .select(sharedSessionCopyColumns)
@@ -299,7 +353,25 @@ export async function publishSharedSessionCopy({
 
       published = await db.transaction(async tx => {
         await lockOwnerCopies(tx, kiloUserId);
-
+        if (expectedOrganizationId !== undefined) {
+          const [session] = await tx
+            .select({ organizationId: cliSessions.organization_id })
+            .from(cliSessions)
+            .where(
+              and(
+                eq(cliSessions.session_id, sessionId),
+                eq(cliSessions.kilo_user_id, kiloUserId),
+                expectedOrganizationId === null
+                  ? isNull(cliSessions.organization_id)
+                  : eq(cliSessions.organization_id, expectedOrganizationId)
+              )
+            )
+            .limit(1)
+            .for('update');
+          if (!session) {
+            throw new TRPCError({ code: 'NOT_FOUND', message: 'Session not found' });
+          }
+        }
         const [stored] = await tx
           .select(sharedSessionCopyColumns)
           .from(sharedCliSessions)
@@ -400,7 +472,7 @@ export async function deleteSharedSessionCopies(copyIds: string[]): Promise<void
 /** Attempts at deleting a link's objects before the deletion reports failure. */
 const SHARE_BLOB_DELETE_ATTEMPTS = 3;
 
-async function deleteShareBlobsWithRetry(copyIds: string[]): Promise<void> {
+export async function deleteShareBlobsWithRetry(copyIds: string[]): Promise<void> {
   let lastError: unknown;
 
   for (let attempt = 0; attempt < SHARE_BLOB_DELETE_ATTEMPTS; attempt += 1) {

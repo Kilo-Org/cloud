@@ -3,7 +3,7 @@ import { drizzle } from 'drizzle-orm/durable-sqlite';
 import { afterEach, expect, it, vi } from 'vitest';
 
 import { diagnostic, phase, syncPhase } from './metrics';
-import { failureCause, rpcError, ServiceOverloaded } from './overload';
+import { failureCause } from './overload';
 import { app } from './app';
 import type { Env } from './env';
 import { batch, client, grant, newSessionID, personal, testEnv } from '../test/helpers';
@@ -45,6 +45,24 @@ it('classifies flags and unknown errors without retaining error text', () => {
       )
     )
   ).toBe('account_rate');
+});
+
+it('keeps documented overload causes when the error also carries a deadline name', () => {
+  for (const [message, cause] of [
+    ['Durable Object is overloaded. Too many requests queued.', 'queued_requests'],
+    ['Durable Object is overloaded. Too much data queued.', 'queued_bytes'],
+    ['Durable Object is overloaded. Requests queued for too long.', 'queue_timeout'],
+    [
+      'Durable Object is overloaded. Too many requests for the same object within a 10 second window.',
+      'object_rate',
+    ],
+    [
+      'Your account is generating too much load on Durable Objects. Please back off and try again later.',
+      'account_rate',
+    ],
+  ] as const) {
+    expect(failureCause(Object.assign(new Error(message), { name: 'TimeoutError' }))).toBe(cause);
+  }
 });
 
 it('aggregates failures by bounded labels and preserves observed platform flag counts', () => {
@@ -133,7 +151,6 @@ it('records raw RPC overload provenance before conversion and retains generic cl
         point.blobs[4] === 'queued_bytes' && point.doubles[4] === 1 && point.doubles[5] === 1
     )
   ).toBe(true);
-  expect(rpcError(error)).toBeInstanceOf(ServiceOverloaded);
 });
 
 it('emits a newly observed cause after the bounded failure map fills', () => {

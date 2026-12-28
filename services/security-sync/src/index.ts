@@ -1,16 +1,10 @@
-import { timingSafeEqual } from '@kilocode/encryption';
-import {
-  INTERNAL_CALLER_HEADER,
-  callerLabel,
-  observeInternalAuth,
-} from '@kilocode/worker-utils/internal-auth-observation';
+import { type Env } from './secrets';
 import {
   STS_SECURITY_SYNC_DISMISS_FINDING,
   STS_SECURITY_SYNC_MANUAL_SYNC,
 } from '@kilocode/sts-contracts';
 import {
   createInternalServiceReceiver,
-  type InternalReceiverEnv,
   type InternalRouteContract,
 } from '@kilocode/worker-utils/internal-service-receiver';
 import { z } from 'zod';
@@ -24,43 +18,46 @@ import {
   transitionSecurityAgentCommandWithCurrentState,
   type CreateSecurityAgentCommandInput,
   type SecurityAgentCommand,
-  type SecurityAgentCommandOwner,
   type SecurityAgentCommandTransitionOutcome,
 } from '@kilocode/db';
 import { getWorkerDb, type WorkerDb } from '@kilocode/db/client';
 import { agent_configs, operation_ledgers } from '@kilocode/db/schema';
-import { settleOperation } from '@kilocode/db/operation-ledger';
+import { settleOperation, type SecurityLedgerIntent } from '@kilocode/db/operation-ledger';
 import {
   buildScheduledJobFailureEvent,
   buildScheduledJobSuccessEvent,
   createScheduledJobRun,
   emitScheduledJobEvent,
 } from '@kilocode/worker-utils/scheduled-job-observability';
+import {
+  MANUAL_DISMISS_FINDING_ROUTE_PATH,
+  MANUAL_SYNC_ROUTE_PATH,
+  ManualFindingDismissalCommandSchema,
+  ManualSecuritySyncCommandSchema,
+  SecurityAgentConfigSchema,
+  SecurityReviewOwnerSchema,
+  SecuritySyncActorSchema,
+  isOrgSecurityOwner,
+  isUserSecurityOwner,
+  toSecurityAgentCommandOwner,
+  type ManualFindingDismissalCommand,
+  type ManualSecuritySyncCommand,
+  type SecuritySyncCommandAcceptedResponse,
+} from '@kilocode/worker-utils/security-auto-analysis-policy';
 import { eq, and, isNotNull, or } from 'drizzle-orm';
 import { SECURITY_SYNC_OWNER_BUDGET_MS, releaseOwnerSyncLease, syncOwner } from './sync';
 import { processSecurityFindingDismissal } from './dismiss';
+import { gitHubEgressFetchForOrganization } from './github-egress';
+import { gitTokenServiceWithAuth } from './git-token-rpc-auth';
 import { runSecurityNotificationSweep } from './notifications/sweep';
 import {
-  readStsInternalApiSecret,
-  secretsSource,
-  type StsReadFailure,
-  type StsReadResult,
-} from './secrets';
+  organizationNotificationOwnerKey,
+  userNotificationOwnerKey,
+  type SecurityNotificationOwnerKey,
+} from './notifications/recipients';
+import { redactedRepoRef } from './log-redaction.js';
 
-const SecuritySyncOwnerSchema = z
-  .object({
-    organizationId: z.string().uuid().optional(),
-    userId: z.string().min(1).optional(),
-  })
-  .refine(value => Boolean(value.organizationId) !== Boolean(value.userId), {
-    message: 'exactly one of owner.organizationId or owner.userId is required',
-  });
-
-const SecuritySyncActorSchema = z.object({
-  id: z.string().min(1),
-  email: z.string().email().nullable().optional(),
-  name: z.string().min(1).nullable().optional(),
-});
+type SecurityCommandLedgerIntent = Extract<SecurityLedgerIntent, 'manual_sync' | 'dismiss_finding'>;
 
 const SecuritySyncMessageSchema = z
   .object({
@@ -69,7 +66,7 @@ const SecuritySyncMessageSchema = z
     runId: z.string().uuid(),
     messageId: z.string().min(1),
     trigger: z.enum(['scheduled', 'manual']),
-    owner: SecuritySyncOwnerSchema,
+    owner: SecurityReviewOwnerSchema,
     ownerKey: z.string().min(1),
     chunkIndex: z.number().int().nonnegative(),
     chunkCount: z.number().int().positive(),
@@ -81,36 +78,6 @@ const SecuritySyncMessageSchema = z
     message: 'commandId is required for manual sync commands',
     path: ['commandId'],
   });
-
-const ManualSecuritySyncCommandSchema = z.object({
-  schemaVersion: z.literal(1),
-  owner: SecuritySyncOwnerSchema,
-  actor: SecuritySyncActorSchema,
-  origin: z.enum(['manual', 'dashboard_refresh', 'enable_initial_sync']).default('manual'),
-  repoFullName: z.string().min(1).optional(),
-  /** Stable web operation key (P1-A-08e); same-key retries reuse the original command. */
-  operationKey: z.string().min(1).max(128).optional(),
-});
-
-const DependabotDismissReasonSchema = z.enum([
-  'fix_started',
-  'no_bandwidth',
-  'tolerable_risk',
-  'inaccurate',
-  'not_used',
-]);
-
-const ManualFindingDismissalCommandSchema = z.object({
-  schemaVersion: z.literal(1),
-  owner: SecuritySyncOwnerSchema,
-  actor: SecuritySyncActorSchema,
-  findingId: z.string().uuid(),
-  installationId: z.string().min(1),
-  reason: DependabotDismissReasonSchema,
-  comment: z.string().optional(),
-  /** Stable web operation key (P1-A-08e); same-key retries reuse the original command. */
-  operationKey: z.string().min(1).max(128).optional(),
-});
 
 const SecurityDismissMessageSchema = ManualFindingDismissalCommandSchema.extend({
   kind: z.literal('dismiss'),
@@ -135,14 +102,8 @@ type ScheduledSyncOwnerRow = {
   config: unknown;
 };
 
-const ScheduledSecurityAgentConfigSchema = z
-  .object({
-    auto_sync_enabled: z.boolean().default(true),
-  })
-  .passthrough();
-
 function isScheduledSyncEnabled(config: unknown): boolean {
-  const parsed = ScheduledSecurityAgentConfigSchema.safeParse(config ?? {});
+  const parsed = SecurityAgentConfigSchema.safeParse(config ?? {});
   if (!parsed.success) {
     console.warn('Invalid scheduled security agent config, skipping owner', {
       error: parsed.error.message,
@@ -160,7 +121,7 @@ export function collectScheduledSyncOwners(rows: ScheduledSyncOwnerRow[]): Owner
     if (!isScheduledSyncEnabled(row.config)) continue;
 
     if (row.owned_by_organization_id) {
-      const key = `org:${row.owned_by_organization_id}`;
+      const key = organizationNotificationOwnerKey(row.owned_by_organization_id);
       if (!deduplicated.has(key)) {
         deduplicated.set(key, {
           owner: { organizationId: row.owned_by_organization_id },
@@ -168,7 +129,7 @@ export function collectScheduledSyncOwners(rows: ScheduledSyncOwnerRow[]): Owner
         });
       }
     } else if (row.owned_by_user_id) {
-      const key = `user:${row.owned_by_user_id}`;
+      const key = userNotificationOwnerKey(row.owned_by_user_id);
       if (!deduplicated.has(key)) {
         deduplicated.set(key, {
           owner: { userId: row.owned_by_user_id },
@@ -188,96 +149,11 @@ function jsonResponse(body: unknown, status = 200): Response {
   });
 }
 
-function isStrictTrueRolloutFlag(value: string | undefined, name: string): boolean {
-  if (value === 'true') return true;
-  if (value === 'false' || value === undefined) return false;
-  console.warn('Malformed Security Sync rollout flag; treating as disabled', { name });
-  return false;
-}
-
-function getEnvironment(env: CloudflareEnv): string | undefined {
+function getEnvironment(env: Env): string | undefined {
   if ('ENVIRONMENT' in env && typeof env.ENVIRONMENT === 'string') {
     return env.ENVIRONMENT;
   }
   return undefined;
-}
-
-/** Why a route could not get the expected key from a non-legacy source; fixed values only. */
-type InternalKeyRefusal = StsReadFailure | 'invalid_source';
-
-type ExpectedInternalApiKey = { key: string | undefined } | { refused: InternalKeyRefusal };
-
-/** The two routes that take the `x-internal-api-key` shared secret. */
-type InternalKeyPath = '/internal/manual-sync' | '/internal/dismiss-finding';
-
-/**
- * How long an ingress request may wait for its STS bundle. The web caller bounds the whole call at
- * 8 s (`CONTROL_PLANE_UPSTREAM_BUDGET_MS` in apps/web/src/lib/bounded-service-fetch.ts), while a
- * cold first load can keep a reader for up to 25 s (`FIRST_LOAD_DEADLINE_MS` in
- * packages/secrets-client). Refusing at 5 s leaves that caller about 3 s for the request, body and
- * response instead of spending its budget on a read that cannot answer in time.
- */
-const STS_INGRESS_KEY_BUDGET_MS = 5_000;
-
-/**
- * The ingress read of the STS bundle, bounded by `STS_INGRESS_KEY_BUDGET_MS`. A read that outlives
- * the bound is handed to `ctx.waitUntil`, so an answer that arrives late still fills the shared
- * cache for later requests. This request never sees that answer: it cannot admit the request whose
- * read it missed.
- */
-async function readIngressStsInternalApiSecret(
-  env: CloudflareEnv,
-  ctx: ExecutionContext | undefined
-): Promise<StsReadResult> {
-  const read = readStsInternalApiSecret(env);
-  const expired = Promise.withResolvers<StsReadResult>();
-  let timedOut = false;
-  const timer = setTimeout(() => {
-    timedOut = true;
-    expired.resolve({ ok: false, reason: 'unavailable' });
-  }, STS_INGRESS_KEY_BUDGET_MS);
-  try {
-    return await Promise.race([read, expired.promise]);
-  } finally {
-    clearTimeout(timer);
-    // The response never waits for the late answer; only the shared cache does.
-    if (timedOut) ctx?.waitUntil(read.then(() => undefined));
-  }
-}
-
-/**
- * The value an inbound `x-internal-api-key` must equal. The `secrets-store` source reads the
- * binding for every request, as before, and returns or throws exactly what `get()` does. The `sts`
- * source reads the bundle only for a request that presents a key, so a keyless request costs no
- * bundle load, and it never falls back. That ingress read is bounded by
- * `STS_INGRESS_KEY_BUDGET_MS`, so a load that cannot answer inside the caller's budget refuses
- * here instead of holding the route open. A failed or expired bundle read, and an unrecognised
- * `SECRETS_SOURCE`, return a fixed refusal instead of throwing.
- */
-async function expectedInternalApiKey(
-  env: CloudflareEnv,
-  presented: string | null,
-  ctx: ExecutionContext | undefined
-): Promise<ExpectedInternalApiKey> {
-  const source = secretsSource(env);
-  if (source === 'secrets-store') return { key: await env.INTERNAL_API_SECRET.get() };
-  if (source === undefined) return { refused: 'invalid_source' };
-  if (!presented) return { key: undefined };
-  const read = await readIngressStsInternalApiSecret(env, ctx);
-  return read.ok ? { key: read.value } : { refused: read.reason };
-}
-
-/**
- * A generic, retryable refusal returned before any body, database or queue read. The log line
- * carries only fixed fields. The web client treats this 503 as ambiguous transport and retries,
- * as it does a failed request today; the body matches no disabled-routing error.
- */
-function internalKeyUnavailable(route: InternalKeyPath, reason: InternalKeyRefusal): Response {
-  console.error('Security Sync internal key unavailable', { route, reason });
-  return new Response(JSON.stringify({ success: false, error: 'Internal key unavailable' }), {
-    status: 503,
-    headers: { 'Content-Type': 'application/json', 'Retry-After': '30' },
-  });
 }
 
 const QUEUE_SEND_BATCH_LIMIT = 100;
@@ -291,15 +167,9 @@ const SECURITY_SYNC_RESULT_MESSAGES: Record<string, string> = {
   SYNC_NO_PROGRESS: 'Sync stopped because two consecutive passes made no progress. Retry.',
 };
 
-function createOwnerKey(owner: SecuritySyncMessage['owner']): string {
-  if (owner.organizationId) return `org:${owner.organizationId}`;
-  if (owner.userId) return `user:${owner.userId}`;
-  throw new Error('owner.organizationId or owner.userId is required');
-}
-
-function toCommandOwner(owner: SecuritySyncMessage['owner']): SecurityAgentCommandOwner {
-  if (owner.organizationId) return { type: 'org', id: owner.organizationId };
-  if (owner.userId) return { type: 'user', id: owner.userId };
+function createOwnerKey(owner: SecuritySyncMessage['owner']): SecurityNotificationOwnerKey {
+  if (isOrgSecurityOwner(owner)) return organizationNotificationOwnerKey(owner.organizationId);
+  if (isUserSecurityOwner(owner)) return userNotificationOwnerKey(owner.userId);
   throw new Error('owner.organizationId or owner.userId is required');
 }
 
@@ -314,7 +184,7 @@ function toCommandOwner(owner: SecuritySyncMessage['owner']): SecurityAgentComma
 type KeyedEnqueueIds = { commandId: string; runId: string; messageId: string };
 
 function buildManualSyncQueueMessage(
-  command: z.infer<typeof ManualSecuritySyncCommandSchema>,
+  command: ManualSecuritySyncCommand,
   ids: KeyedEnqueueIds,
   ownerKey: string
 ): MessageSendRequest<SecuritySyncQueueMessage> {
@@ -338,7 +208,7 @@ function buildManualSyncQueueMessage(
 }
 
 function buildDismissQueueMessage(
-  command: z.infer<typeof ManualFindingDismissalCommandSchema>,
+  command: ManualFindingDismissalCommand,
   ids: KeyedEnqueueIds
 ): MessageSendRequest<SecurityDismissMessage> {
   return {
@@ -417,7 +287,7 @@ async function enqueueSecurityCommand<T>(
 async function enqueueManualSyncCommand(
   db: WorkerDb,
   queue: Queue<SecuritySyncQueueMessage>,
-  command: z.infer<typeof ManualSecuritySyncCommandSchema>
+  command: ManualSecuritySyncCommand
 ): Promise<KeyedEnqueueIds> {
   const runId = crypto.randomUUID();
   const ownerKey = createOwnerKey(command.owner);
@@ -427,7 +297,7 @@ async function enqueueManualSyncCommand(
     create: {
       commandType: 'sync',
       origin: command.origin,
-      owner: toCommandOwner(command.owner),
+      owner: toSecurityAgentCommandOwner(command.owner),
       repoFullName: command.repoFullName,
     },
     runId,
@@ -439,7 +309,7 @@ async function enqueueManualSyncCommand(
 async function enqueueDismissFindingCommand(
   db: WorkerDb,
   queue: Queue<SecurityDismissMessage>,
-  command: z.infer<typeof ManualFindingDismissalCommandSchema>
+  command: ManualFindingDismissalCommand
 ): Promise<KeyedEnqueueIds> {
   const runId = crypto.randomUUID();
 
@@ -448,7 +318,7 @@ async function enqueueDismissFindingCommand(
     create: {
       commandType: 'dismiss_finding',
       origin: 'manual',
-      owner: toCommandOwner(command.owner),
+      owner: toSecurityAgentCommandOwner(command.owner),
       findingId: command.findingId,
     },
     runId,
@@ -503,7 +373,7 @@ type CommandCorrelation = {
   ownerType?: 'org' | 'user';
   ledger?: {
     actor: { id: string; email?: string | null };
-    intent: 'manual_sync' | 'dismiss_finding';
+    intent: SecurityCommandLedgerIntent;
     dispatchedAt: string;
   };
 };
@@ -549,6 +419,11 @@ function syncCommandTerminalState(result: Awaited<ReturnType<typeof syncOwner>>)
   if (result.commandResultCode === 'GITHUB_TOKEN_UNAVAILABLE') {
     return { status: 'failed', resultCode: 'GITHUB_TOKEN_UNAVAILABLE' };
   }
+  // The token service denied the association without saying why; do not send the owner to a
+  // reauthorization flow that may not help. The web falls back to neutral failure copy.
+  if (result.commandResultCode === 'GITHUB_TOKEN_DENIED') {
+    return { status: 'failed', resultCode: 'GITHUB_TOKEN_DENIED' };
+  }
   if (result.commandResultCode === 'REPOSITORY_UNAVAILABLE' || result.staleRepos.length > 0) {
     return { status: 'failed', resultCode: 'REPOSITORY_UNAVAILABLE' };
   }
@@ -579,7 +454,7 @@ async function settleSecurityLedgerForTerminalCommand(
   command: SecurityAgentCommand | null,
   params: {
     actor: { id: string; email?: string | null };
-    intent: 'manual_sync' | 'dismiss_finding';
+    intent: SecurityCommandLedgerIntent;
     dispatchedAt: string;
     counts?: { repo_count: number; error_count: number };
   }
@@ -632,7 +507,8 @@ async function settleSecurityLedgerForTerminalCommand(
 
 async function processSecurityDismissMessage(
   message: Message<SecuritySyncQueueMessage>,
-  env: CloudflareEnv
+  env: Env,
+  ctx: ExecutionContext | undefined
 ): Promise<boolean> {
   const parsed = SecurityDismissMessageSchema.safeParse(message.body);
   if (!parsed.success) return false;
@@ -661,8 +537,10 @@ async function processSecurityDismissMessage(
   }
   const result = await processSecurityFindingDismissal({
     db,
-    gitTokenService: env.GIT_TOKEN_SERVICE,
+    gitTokenService: gitTokenServiceWithAuth(env, ctx),
     message: parsed.data,
+    githubEgress: () =>
+      gitHubEgressFetchForOrganization(env, db, parsed.data.owner.organizationId ?? null),
   });
   const terminal = await transitionSecurityAgentCommandWithCurrentState(db, {
     commandId: parsed.data.commandId,
@@ -690,7 +568,8 @@ async function processSecurityDismissMessage(
 
 async function processSecuritySyncMessage(
   message: Message<SecuritySyncQueueMessage>,
-  env: CloudflareEnv
+  env: Env,
+  ctx: ExecutionContext | undefined
 ): Promise<void> {
   const parsed = SecuritySyncMessageSchema.safeParse(message.body);
   if (!parsed.success) {
@@ -713,7 +592,6 @@ async function processSecuritySyncMessage(
     message.ack();
     return;
   }
-
   const db = getWorkerDb(env.HYPERDRIVE.connectionString, { statement_timeout: 30_000 });
   const startTime = Date.now();
   if (body.commandId) {
@@ -757,18 +635,20 @@ async function processSecuritySyncMessage(
 
   const result = await syncOwner({
     db,
-    gitTokenService: env.GIT_TOKEN_SERVICE,
+    gitTokenService: gitTokenServiceWithAuth(env, ctx),
     owner,
     runId: body.runId,
     trigger: body.trigger,
     actor: body.actor,
     repoFullName: body.repoFullName,
     chunkIndex: body.chunkIndex,
-    notificationMaterializationEnabled: isStrictTrueRolloutFlag(
-      env.SECURITY_NOTIFICATION_MATERIALIZATION_ENABLED,
-      'SECURITY_NOTIFICATION_MATERIALIZATION_ENABLED'
-    ),
     budgetMs: body.repoFullName ? undefined : SECURITY_SYNC_OWNER_BUDGET_MS,
+    githubEgress: () =>
+      gitHubEgressFetchForOrganization(
+        env,
+        db,
+        'organizationId' in owner ? owner.organizationId : null
+      ),
   });
 
   if (result.staleChunk) {
@@ -882,7 +762,7 @@ async function processSecuritySyncMessage(
     ownerKey: body.ownerKey,
     synced: result.synced,
     errors: result.errors,
-    staleRepos: result.staleRepos,
+    staleRepos: result.staleRepos.map(redactedRepoRef),
     durationMs: Date.now() - startTime,
   });
 
@@ -892,20 +772,18 @@ async function processSecuritySyncMessage(
 /** The web app's two routes here, each with its registered scope, sent only by `web`. */
 const WEB_ROUTES = {
   manualSync: {
-    path: '/internal/manual-sync',
     label: 'manual_sync',
     scope: STS_SECURITY_SYNC_MANUAL_SYNC.scope,
     workloads: ['web'],
     legacyHeader: 'x-internal-api-key',
   },
   dismissFinding: {
-    path: '/internal/dismiss-finding',
     label: 'dismiss_finding',
     scope: STS_SECURITY_SYNC_DISMISS_FINDING.scope,
     workloads: ['web'],
     legacyHeader: 'x-internal-api-key',
   },
-} as const satisfies Record<string, InternalRouteContract & { path: InternalKeyPath }>;
+} as const satisfies Record<string, InternalRouteContract>;
 
 type WebRoute = (typeof WEB_ROUTES)[keyof typeof WEB_ROUTES];
 
@@ -915,53 +793,19 @@ const receiver = createInternalServiceReceiver({
   routes: Object.values(WEB_ROUTES),
 });
 
-/** The legacy check of both routes: the shared secret in `x-internal-api-key`, read per
- * `SECRETS_SOURCE` (src/secrets.ts), exactly as main's routes read it. */
-async function legacyRefusal(
-  request: Request,
-  env: CloudflareEnv,
-  route: WebRoute,
-  ctx: ExecutionContext | undefined
-): Promise<Response | null> {
-  const authHeader = request.headers.get('x-internal-api-key');
-  const expected = await expectedInternalApiKey(env, authHeader, ctx);
-  if ('refused' in expected) {
-    return internalKeyUnavailable(route.path, expected.refused);
-  }
-  const internalSecret = expected.key;
-  if (!authHeader || !internalSecret || !timingSafeEqual(authHeader, internalSecret)) {
-    return jsonResponse({ success: false, error: 'Unauthorized' }, 401);
-  }
-  observeInternalAuth(
-    'security-sync',
-    route.label,
-    'legacy_shared_secret',
-    callerLabel(request.headers.get(INTERNAL_CALLER_HEADER))
-  );
-  return null;
-}
-
-/** `INTERNAL_CREDENTIAL_ACCEPT` selects the shared secret, an STS token or either. */
 function webInternalRefusal(
   request: Request,
-  env: CloudflareEnv,
+  env: Env,
   ctx: ExecutionContext | undefined,
   route: WebRoute
 ): Promise<Response | null> {
-  const receiverEnv: CloudflareEnv & InternalReceiverEnv = env;
-  return receiver.admit(
-    request,
-    receiverEnv,
-    route,
-    () => legacyRefusal(request, env, route, ctx),
-    {
-      waitUntil: promise => ctx?.waitUntil(promise),
-    }
-  );
+  return receiver.admitSts(request, env, route, {
+    waitUntil: promise => ctx?.waitUntil(promise),
+  });
 }
 
 export default {
-  async fetch(request: Request, env: CloudflareEnv, ctx?: ExecutionContext): Promise<Response> {
+  async fetch(request: Request, env: Env, ctx?: ExecutionContext): Promise<Response> {
     const url = new URL(request.url);
 
     if (request.method === 'GET' && url.pathname === '/health') {
@@ -973,18 +817,11 @@ export default {
     }
 
     if (request.method === 'GET' && url.pathname === '/.well-known/oauth-protected-resource') {
-      const receiverEnv: CloudflareEnv & InternalReceiverEnv = env;
-      const metadata = receiver.protectedResourceMetadata(receiverEnv);
+      const metadata = receiver.stsProtectedResourceMetadata(env);
       if (metadata !== null) return metadata;
     }
 
-    if (request.method === 'POST' && url.pathname === '/internal/manual-sync') {
-      if (env.MANUAL_SYNC_COMMAND_ROUTING_ENABLED === 'false') {
-        return jsonResponse(
-          { success: false, error: 'Manual sync Worker routing is disabled' },
-          503
-        );
-      }
+    if (request.method === 'POST' && url.pathname === MANUAL_SYNC_ROUTE_PATH) {
       const refusal = await webInternalRefusal(request, env, ctx, WEB_ROUTES.manualSync);
       if (refusal !== null) return refusal;
 
@@ -1005,16 +842,15 @@ export default {
 
       const db = getWorkerDb(env.HYPERDRIVE.connectionString, { statement_timeout: 30_000 });
       const accepted = await enqueueManualSyncCommand(db, env.SYNC_QUEUE, parsed.data);
-      return jsonResponse({ success: true, accepted: true, ...accepted }, 202);
+      const response: SecuritySyncCommandAcceptedResponse = {
+        success: true,
+        accepted: true,
+        ...accepted,
+      };
+      return jsonResponse(response, 202);
     }
 
-    if (request.method === 'POST' && url.pathname === '/internal/dismiss-finding') {
-      if (env.DISMISS_FINDING_COMMAND_ROUTING_ENABLED === 'false') {
-        return jsonResponse(
-          { success: false, error: 'Finding dismissal Worker routing is disabled' },
-          503
-        );
-      }
+    if (request.method === 'POST' && url.pathname === MANUAL_DISMISS_FINDING_ROUTE_PATH) {
       const refusal = await webInternalRefusal(request, env, ctx, WEB_ROUTES.dismissFinding);
       if (refusal !== null) return refusal;
 
@@ -1039,13 +875,18 @@ export default {
 
       const db = getWorkerDb(env.HYPERDRIVE.connectionString, { statement_timeout: 30_000 });
       const accepted = await enqueueDismissFindingCommand(db, env.DISMISS_QUEUE, parsed.data);
-      return jsonResponse({ success: true, accepted: true, ...accepted }, 202);
+      const response: SecuritySyncCommandAcceptedResponse = {
+        success: true,
+        accepted: true,
+        ...accepted,
+      };
+      return jsonResponse(response, 202);
     }
 
     return jsonResponse({ success: false, error: 'Not found' }, 404);
   },
 
-  async scheduled(controller: ScheduledController, env: CloudflareEnv) {
+  async scheduled(controller: ScheduledController, env: Env) {
     const environment = getEnvironment(env);
     if (controller.cron === '15 * * * *') {
       const run = createScheduledJobRun({
@@ -1150,11 +991,15 @@ export default {
     }
   },
 
-  async queue(batch: MessageBatch<SecuritySyncQueueMessage>, env: CloudflareEnv): Promise<void> {
+  async queue(
+    batch: MessageBatch<SecuritySyncQueueMessage>,
+    env: Env,
+    ctx?: ExecutionContext
+  ): Promise<void> {
     const dismissOnly = (batch.queue ?? '').startsWith('security-dismiss-jobs');
     for (const message of batch.messages) {
       try {
-        if (await processSecurityDismissMessage(message, env)) {
+        if (await processSecurityDismissMessage(message, env, ctx)) {
           continue;
         }
         if (dismissOnly) {
@@ -1162,7 +1007,7 @@ export default {
           message.ack();
           continue;
         }
-        await processSecuritySyncMessage(message, env);
+        await processSecuritySyncMessage(message, env, ctx);
       } catch (error) {
         const correlation = commandCorrelation(message.body);
         const syncBody = SecuritySyncMessageSchema.safeParse(message.body);

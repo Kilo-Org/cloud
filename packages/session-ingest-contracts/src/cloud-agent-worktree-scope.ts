@@ -1,9 +1,10 @@
 import { z } from 'zod';
 
+import { cloudAgentWorktreeIdSchema, type CloudAgentWorktreeId } from './cloud-agent-ids';
 import { containedKiloSessionIdSchema } from './cloud-agent-session-scope';
 
-export const cloudAgentWorktreeIdSchema = z.templateLiteral(['worktree_', z.uuid()]);
-export type CloudAgentWorktreeId = z.infer<typeof cloudAgentWorktreeIdSchema>;
+export { cloudAgentWorktreeIdSchema };
+export type { CloudAgentWorktreeId };
 
 export const cloudAgentSessionScopeProtocolVersionV2 = '2' as const;
 

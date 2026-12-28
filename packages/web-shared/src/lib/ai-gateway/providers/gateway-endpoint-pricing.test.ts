@@ -278,40 +278,46 @@ describe('getVercelModelForPricing', () => {
     overrides,
   });
 
-  it('maps the OpenRouter model prefix to the Vercel one', () => {
-    expect(getVercelModelForPricing(vercel({ 'zai/glm-5': model }), 'z-ai/glm-5')).toBe(model);
+  it('maps the OpenRouter model prefix to the Vercel one', async () => {
+    await expect(
+      getVercelModelForPricing(vercel({ 'zai/glm-5': model }), 'z-ai/glm-5')
+    ).resolves.toBe(model);
   });
 
-  it('keeps ids that need no mapping', () => {
-    expect(getVercelModelForPricing(vercel({ 'vendor/model': model }), 'vendor/model')).toBe(model);
+  it('keeps ids that need no mapping', async () => {
+    await expect(
+      getVercelModelForPricing(vercel({ 'vendor/model': model }), 'vendor/model')
+    ).resolves.toBe(model);
   });
 
-  it('uses a model id override', () => {
-    expect(
+  it('uses a model id override', async () => {
+    await expect(
       getVercelModelForPricing(
         vercel({ 'vendor/other-name': model }, new Map([['vendor/model', 'vendor/other-name']])),
         'vendor/model'
       )
-    ).toBe(model);
+    ).resolves.toBe(model);
   });
 
-  it('returns undefined for a model Vercel does not list', () => {
-    expect(getVercelModelForPricing(vercel({ 'vendor/model': model }), 'vendor/unknown')).toBe(
-      undefined
-    );
-    expect(getVercelModelForPricing(EMPTY_VERCEL_PRICING_METADATA, 'vendor/model')).toBe(undefined);
+  it('returns undefined for a model Vercel does not list', async () => {
+    await expect(
+      getVercelModelForPricing(vercel({ 'vendor/model': model }), 'vendor/unknown')
+    ).resolves.toBe(undefined);
+    await expect(
+      getVercelModelForPricing(EMPTY_VERCEL_PRICING_METADATA, 'vendor/model')
+    ).resolves.toBe(undefined);
   });
 
-  it('does not read inherited object properties', () => {
-    expect(getVercelModelForPricing(vercel({}), 'constructor')).toBe(undefined);
+  it('does not read inherited object properties', async () => {
+    await expect(getVercelModelForPricing(vercel({}), 'constructor')).resolves.toBe(undefined);
   });
 
-  it('returns undefined for a free model, whatever Vercel charges for its paid sibling', () => {
-    expect(
+  it('returns undefined for a free model, whatever Vercel charges for its paid sibling', async () => {
+    await expect(
       getVercelModelForPricing(
         vercel({ 'zai/glm-5': model, 'zai/glm-5:free': model }),
         'z-ai/glm-5:free'
       )
-    ).toBe(undefined);
+    ).resolves.toBe(undefined);
   });
 });

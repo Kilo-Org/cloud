@@ -1,19 +1,17 @@
 import {
-  BYOK_PRIVATE_PROVIDER_EXTRA_HEADER_NAMES,
+  isAllowedByokPrivateProviderHeaderName,
   BYOK_PRIVATE_PROVIDER_MAX_MODELS,
-  BYOK_PRIVATE_PROVIDER_REQUEST_FORMAT_API_KINDS,
-  CustomLlmApiKindSchema,
-  getCustomLlmClientApiKind,
+  ByokPrivateProviderConnectionSchema,
   ByokPrivateProviderCredentialsSchema,
   ByokPrivateProviderDefinitionSchema,
   ReasoningEffortSchema,
-  type ByokPrivateProviderCredentials,
-  type ByokPrivateProviderDefinition,
   type ByokPrivateModel,
+  type ByokPrivateProviderConnection,
+  type ByokPrivateProviderCredentials,
+  type ByokPrivateProviderCredentialsType,
+  type ByokPrivateProviderDefinition,
   type ByokPrivateProviderReasoningFormat,
-  type ByokPrivateProviderRequestFormat,
-  type CustomLlmApiKind,
-  type CustomLlmProvider,
+  type ByokPrivateStandardModel,
   type DirectByokModelFlag,
   type ReasoningEffort,
   type ReasoningEffortMap,
@@ -21,26 +19,26 @@ import {
 } from '@kilocode/db/schema-types';
 import type * as z from 'zod';
 import { formatZodIssues } from '@/lib/zod/format-zod-error';
-import { API_KIND_LABELS } from '@/lib/api-kind-labels';
-import type { ImportedByokPrivateModel } from '@/lib/byok/types';
+import type {
+  ImportedByokPrivateModel,
+  ProposedByokPrivateProviderDefinition,
+} from '@/lib/byok/types';
+import { uniqueModelId } from '@/lib/byok/private-provider-model-id';
+import type {
+  EffortMapRow,
+  HeaderRow,
+  PrivateModelRow,
+  PrivateProviderForm,
+} from '@/lib/byok/private-provider-form-types';
+import {
+  DEFAULT_PRIVATE_PROVIDER_REASONING_FORMAT,
+  countModelOverrides,
+  getModelEndpoint,
+  sendsPromptCacheKeyOver,
+  standardModelOverrides,
+} from '@/lib/byok/private-provider-kind';
 
-export type ByokPrivateProviderCredentialsType = ByokPrivateProviderCredentials['type'];
-
-export const PRIVATE_PROVIDER_API_KINDS = CustomLlmApiKindSchema.options;
-
-/** The AI SDK providers clients may use, in the order of the APIs they call. */
-export const PRIVATE_PROVIDER_CLIENT_PROVIDERS = [
-  'openrouter',
-  'anthropic',
-  'openai',
-] as const satisfies readonly CustomLlmProvider[];
-
-/** A client provider is named after the API it calls. */
-export function privateProviderClientProviderLabel(provider: CustomLlmProvider): string {
-  return API_KIND_LABELS[getCustomLlmClientApiKind(provider)];
-}
-
-export const PRIVATE_PROVIDER_EXTRA_HEADER_NAMES = BYOK_PRIVATE_PROVIDER_EXTRA_HEADER_NAMES;
+export type { ByokPrivateProviderCredentialsType };
 
 export const PRIVATE_PROVIDER_REASONING_EFFORTS = ReasoningEffortSchema.options;
 
@@ -49,36 +47,8 @@ export const PRIVATE_PROVIDER_REASONING_FORMAT_LABELS = {
   'reasoning-content': 'reasoning_content',
   reasoning: 'reasoning',
   'gemini-thought': 'Gemini thought signatures',
+  'mistral-thinking': 'Mistral thinking chunks',
 } as const satisfies Record<ByokPrivateProviderReasoningFormat, string>;
-
-export const PRIVATE_PROVIDER_REQUEST_FORMAT_LABELS = {
-  standard: 'Standard (base URL + API path)',
-  'vertex-anthropic': 'Vertex AI Claude (rawPredict)',
-  'vertex-mistral': 'Vertex AI Mistral (rawPredict)',
-} as const satisfies Record<ByokPrivateProviderRequestFormat, string>;
-
-/**
- * The supported APIs and preferred client API a request format decides. `standard` leaves them to
- * the user.
- */
-export function settingsForRequestFormat(
-  format: ByokPrivateProviderRequestFormat
-): { api_kinds: CustomLlmApiKind[]; client_provider: CustomLlmProvider } | null {
-  switch (format) {
-    case 'standard':
-      return null;
-    case 'vertex-anthropic':
-      return {
-        api_kinds: [BYOK_PRIVATE_PROVIDER_REQUEST_FORMAT_API_KINDS[format]],
-        client_provider: 'anthropic',
-      };
-    case 'vertex-mistral':
-      return {
-        api_kinds: [BYOK_PRIVATE_PROVIDER_REQUEST_FORMAT_API_KINDS[format]],
-        client_provider: 'openrouter',
-      };
-  }
-}
 
 export const PRIVATE_PROVIDER_CREDENTIALS_TYPE_LABELS = {
   api_key: 'API key (Bearer)',
@@ -87,70 +57,16 @@ export const PRIVATE_PROVIDER_CREDENTIALS_TYPE_LABELS = {
   service_account: 'Google service account JSON',
 } as const satisfies Record<ByokPrivateProviderCredentialsType, string>;
 
-export type HeaderRow = { name: string; value: string };
-
-/** An effort the upstream rejects and the effort sent instead; empty until chosen. */
-export type EffortMapRow = { from: ReasoningEffort | ''; to: ReasoningEffort | '' };
-
-export type PrivateModelRow = {
-  /** A stable React key; not saved. */
-  rowKey: string;
-  id: string;
-  internal_id: string;
-  name: string;
-  context_length: string;
-  max_completion_tokens: string;
-  /** Kept as stored, so flags the form does not edit, such as `recommended`, survive. */
-  flags: DirectByokModelFlag[];
-  /** Empty uses the private provider base URL. */
-  base_url: string;
-  /** Null uses the private provider setting. */
-  request_format: ByokPrivateProviderRequestFormat | null;
-  api_kinds: CustomLlmApiKind[] | null;
-  client_provider: CustomLlmProvider | null;
-  reasoning_format: ByokPrivateProviderReasoningFormat | null;
-  send_prompt_cache_key: boolean | null;
-  /** Null follows the key's catalog mode. */
-  serve_catalog_models: boolean | null;
-  /** The request option overrides below replace the private provider's entirely; null follows it. */
-  disable_url_suffix: boolean | null;
-  extra_headers: HeaderRow[] | null;
-  /** JSON text; an empty override sends no extra body fields. */
-  extra_body: string | null;
-  /** One path per line. */
-  remove_from_body: string | null;
-  reasoning_effort_map: EffortMapRow[] | null;
-  /** Null guesses the options from the model ID. */
-  reasoning_options: ReasoningOption[] | null;
-};
-
-export type PrivateProviderForm = {
-  name: string;
-  base_url: string;
-  request_format: ByokPrivateProviderRequestFormat;
-  api_kinds: CustomLlmApiKind[];
-  client_provider: CustomLlmProvider;
-  reasoning_format: ByokPrivateProviderReasoningFormat;
-  send_prompt_cache_key: boolean;
-  disable_url_suffix: boolean;
-  extra_headers: HeaderRow[];
-  /** JSON text; empty sets none. */
-  extra_body: string;
-  /** One path per line. */
-  remove_from_body: string;
-  reasoning_effort_map: EffortMapRow[];
-  models: PrivateModelRow[];
-};
-
-/** Only Chat Completions and Responses requests carry a `prompt_cache_key`. */
-export function sendsPromptCacheKeyOver(apiKinds: readonly CustomLlmApiKind[]): boolean {
-  return apiKinds.some(apiKind => apiKind === 'chat_completions' || apiKind === 'responses');
-}
+export type {
+  EffortMapRow,
+  HeaderRow,
+  PrivateModelRow,
+  PrivateProviderForm,
+} from '@/lib/byok/private-provider-form-types';
 
 export type PrivateProviderCredentialsForm = {
   type: ByokPrivateProviderCredentialsType;
   api_key: string;
-  region: string;
   access_key_id: string;
   secret_access_key: string;
   service_account_json: string;
@@ -159,13 +75,36 @@ export type PrivateProviderCredentialsForm = {
 export const EMPTY_PRIVATE_PROVIDER_CREDENTIALS_FORM: PrivateProviderCredentialsForm = {
   type: 'api_key',
   api_key: '',
-  region: '',
   access_key_id: '',
   secret_access_key: '',
   service_account_json: '',
 };
 
-const MAX_MODEL_ID_LENGTH = 200;
+/** Empty credentials of the type a saved definition stores, so replacing them starts with it. */
+export function toPrivateProviderCredentialsForm(
+  definition: Pick<ByokPrivateProviderDefinition, 'credentials_type'> | null
+): PrivateProviderCredentialsForm {
+  return {
+    ...EMPTY_PRIVATE_PROVIDER_CREDENTIALS_FORM,
+    type: definition?.credentials_type ?? EMPTY_PRIVATE_PROVIDER_CREDENTIALS_FORM.type,
+  };
+}
+
+/**
+ * The credentials type a definition is saved with: the type of the entered credentials, or, when
+ * the saved credentials are kept, the type the saved definition stores.
+ */
+export function getPrivateProviderCredentialsType({
+  credentials,
+  keepSaved,
+  stored,
+}: {
+  credentials: Pick<PrivateProviderCredentialsForm, 'type'>;
+  keepSaved: boolean;
+  stored: Pick<ByokPrivateProviderDefinition, 'credentials_type'> | null;
+}): ByokPrivateProviderCredentialsType {
+  return keepSaved && stored ? stored.credentials_type : credentials.type;
+}
 
 let nextRowKey = 0;
 
@@ -196,24 +135,32 @@ function optional<T, U>(value: T | undefined, convert: (value: T) => U): U | nul
   return value === undefined ? null : convert(value);
 }
 
-export function toPrivateModelRow(model?: ByokPrivateModel): PrivateModelRow {
+function modelPricing(
+  model?: ByokPrivateModel | ImportedByokPrivateModel
+): PrivateModelRow['pricing'] {
+  return model?.pricing ? { internalId: model.internal_id.trim(), tiers: model.pricing } : null;
+}
+
+export function toPrivateModelRow(
+  model?: ByokPrivateModel | ImportedByokPrivateModel
+): PrivateModelRow {
   nextRowKey += 1;
+  const standard: ByokPrivateStandardModel | undefined = model;
   return {
     rowKey: `model-${nextRowKey}`,
     id: model?.id ?? '',
     internal_id: model?.internal_id ?? '',
+    pricing: modelPricing(model),
     name: model?.name ?? '',
     context_length: model ? String(model.context_length) : '',
     max_completion_tokens: model ? String(model.max_completion_tokens) : '',
     flags: [...(model?.flags ?? [])],
-    base_url: model?.base_url ?? '',
-    request_format: model?.request_format ?? null,
-    api_kinds: model?.api_kinds ?? null,
-    client_provider: model?.client_provider ?? null,
-    reasoning_format: model?.reasoning_format ?? null,
-    send_prompt_cache_key: model?.send_prompt_cache_key ?? null,
+    endpoint: (model && 'endpoint' in model && model.endpoint) || null,
     serve_catalog_models: model?.serve_catalog_models ?? null,
-    disable_url_suffix: model?.disable_url_suffix ?? null,
+    api_kinds: standard?.api_kinds ?? null,
+    reasoning_format: standard?.reasoning_format ?? null,
+    send_prompt_cache_key: standard?.send_prompt_cache_key ?? null,
+    send_max_completion_tokens: standard?.send_max_completion_tokens ?? null,
     extra_headers: optional(model?.extra_headers, toHeaderRows),
     extra_body: optional(model?.extra_body, toExtraBodyText),
     remove_from_body: optional(model?.remove_from_body, paths => paths.join('\n')),
@@ -225,37 +172,49 @@ export function toPrivateModelRow(model?: ByokPrivateModel): PrivateModelRow {
 export function toPrivateProviderForm(
   definition: ByokPrivateProviderDefinition | null
 ): PrivateProviderForm {
-  if (!definition) {
-    return {
-      name: '',
-      base_url: '',
-      request_format: 'standard',
-      api_kinds: ['chat_completions'],
-      client_provider: 'openrouter',
-      reasoning_format: 'reasoning-details',
-      send_prompt_cache_key: false,
-      disable_url_suffix: false,
-      extra_headers: [],
-      extra_body: '',
-      remove_from_body: '',
-      reasoning_effort_map: [],
-      models: [toPrivateModelRow()],
-    };
-  }
+  const empty: PrivateProviderForm = {
+    type: 'standard',
+    name: '',
+    base_url: '',
+    region: '',
+    project: '',
+    location: 'global',
+    api_kinds: ['chat_completions'],
+    // Most upstreams speak `reasoning_content` and reject OpenRouter's `reasoning` object, which
+    // `reasoning-details` sends as is.
+    reasoning_format: DEFAULT_PRIVATE_PROVIDER_REASONING_FORMAT,
+    send_prompt_cache_key: false,
+    send_max_completion_tokens: false,
+    disable_url_suffix: false,
+    extra_headers: [],
+    extra_body: '',
+    remove_from_body: '',
+    reasoning_effort_map: [],
+    models: [toPrivateModelRow()],
+  };
+  if (!definition) return empty;
   return {
+    ...empty,
+    type: definition.type,
+    ...(definition.type === 'standard' && {
+      base_url: definition.base_url,
+      api_kinds: [...definition.api_kinds],
+      reasoning_format: definition.reasoning_format,
+      send_prompt_cache_key: definition.send_prompt_cache_key,
+      send_max_completion_tokens: definition.send_max_completion_tokens,
+      disable_url_suffix: definition.disable_url_suffix,
+    }),
+    ...(definition.type === 'bedrock' && { region: definition.region }),
+    ...(definition.type === 'vertex' && {
+      project: definition.project,
+      location: definition.location,
+    }),
     name: definition.name,
-    base_url: definition.base_url,
-    request_format: definition.request_format ?? 'standard',
-    api_kinds: definition.api_kinds,
-    client_provider: definition.client_provider,
-    reasoning_format: definition.reasoning_format,
-    send_prompt_cache_key: definition.send_prompt_cache_key ?? false,
-    disable_url_suffix: definition.disable_url_suffix ?? false,
     extra_headers: toHeaderRows(definition.extra_headers ?? {}),
     extra_body: definition.extra_body ? toExtraBodyText(definition.extra_body) : '',
     remove_from_body: (definition.remove_from_body ?? []).join('\n'),
     reasoning_effort_map: toEffortMapRows(definition.reasoning_effort_map ?? {}),
-    models: definition.models.map(toPrivateModelRow),
+    models: definition.models.map(model => toPrivateModelRow(model)),
   };
 }
 
@@ -332,11 +291,6 @@ function toNumber(value: string): number {
   return value.trim() === '' ? Number.NaN : Number(value);
 }
 
-type ProviderSettings = Pick<
-  PrivateProviderForm,
-  'request_format' | 'api_kinds' | 'client_provider'
->;
-
 type Fail = (field: string, message: string) => void;
 
 function buildHeaders(rows: readonly HeaderRow[], fail: Fail): Record<string, string> | undefined {
@@ -349,12 +303,14 @@ function buildHeaders(rows: readonly HeaderRow[], fail: Fail): Record<string, st
     if (name === '' && value === '') continue;
     const problem =
       name === ''
-        ? 'choose a header name for each value'
-        : value === ''
-          ? `enter a value for ${name}`
-          : seen.has(name.toLowerCase())
-            ? `${name} is set more than once`
-            : null;
+        ? 'enter a header name for each value'
+        : !isAllowedByokPrivateProviderHeaderName(name)
+          ? `Header ${name} is not allowed. Use a non-secret metadata header.`
+          : value === ''
+            ? `enter a value for ${name}`
+            : seen.has(name.toLowerCase())
+              ? `${name} is set more than once`
+              : null;
     if (problem) {
       fail('extra_headers', problem);
       valid = false;
@@ -406,16 +362,15 @@ function buildEffortMap(rows: readonly EffortMapRow[], fail: Fail): ReasoningEff
   return valid ? map : undefined;
 }
 
-/**
- * A model as saved. A model on a Vertex AI request format saves only the API settings that differ
- * from what it inherits, and none of the settings the format does not use.
- */
+/** A model as saved; only Amazon Bedrock and Google Vertex AI models have an endpoint. */
 function toPrivateModel(
   row: PrivateModelRow,
-  provider: ProviderSettings,
+  form: PrivateProviderForm,
   fail: Fail
 ): Record<string, unknown> {
+  const internalId = row.internal_id.trim();
   const extraHeaders = row.extra_headers && buildHeaders(row.extra_headers, fail);
+  const endpoint = getModelEndpoint(row, form.type);
   const extraBody = row.extra_body === null ? undefined : buildExtraBody(row.extra_body, fail);
   const effortMap = row.reasoning_effort_map && buildEffortMap(row.reasoning_effort_map, fail);
   let reasoningOptions: ReasoningOption[] | undefined;
@@ -424,40 +379,21 @@ function toPrivateModel(
     else {
       fail(
         'reasoning_options',
-        'select an effort or the on/off option, or follow the guess from the model ID'
+        'select an effort or the on/off option, or clear "Set reasoning effort levels"'
       );
     }
   }
-  const decided = settingsForRequestFormat(row.request_format ?? provider.request_format);
-  const apiSettings = decided
-    ? {
-        ...(!sameApiKinds(decided.api_kinds, provider.api_kinds) && {
-          api_kinds: decided.api_kinds,
-        }),
-        ...(decided.client_provider !== provider.client_provider && {
-          client_provider: decided.client_provider,
-        }),
-      }
-    : {
-        ...(row.api_kinds && { api_kinds: row.api_kinds }),
-        ...(row.client_provider && { client_provider: row.client_provider }),
-        ...(row.reasoning_format && { reasoning_format: row.reasoning_format }),
-        ...(row.send_prompt_cache_key !== null && {
-          send_prompt_cache_key: row.send_prompt_cache_key,
-        }),
-        ...(row.disable_url_suffix !== null && { disable_url_suffix: row.disable_url_suffix }),
-      };
   return {
     id: row.id.trim(),
-    internal_id: row.internal_id.trim(),
+    internal_id: internalId,
+    ...(row.pricing?.internalId === internalId && { pricing: row.pricing.tiers }),
     ...(row.name.trim() && { name: row.name.trim() }),
     context_length: toNumber(row.context_length),
     max_completion_tokens: toNumber(row.max_completion_tokens),
     ...(row.flags.length > 0 && { flags: row.flags }),
+    ...(endpoint && { endpoint }),
+    ...standardModelOverrides(row, form),
     ...(row.serve_catalog_models !== null && { serve_catalog_models: row.serve_catalog_models }),
-    ...(row.base_url.trim() && { base_url: row.base_url.trim() }),
-    ...(row.request_format && { request_format: row.request_format }),
-    ...apiSettings,
     ...(extraHeaders && { extra_headers: extraHeaders }),
     ...(extraBody && { extra_body: extraBody }),
     ...(row.remove_from_body !== null && {
@@ -469,13 +405,17 @@ function toPrivateModel(
 }
 
 const FIELD_LABELS: Record<string, string> = {
+  type: 'Provider type',
+  credentials_type: 'Credentials type',
   name: 'Name',
   base_url: 'Base URL',
-  request_format: 'Request format',
+  region: 'AWS region',
+  project: 'Google Cloud project',
+  location: 'Vertex AI location',
   api_kinds: 'Supported APIs',
-  client_provider: 'Preferred client API',
   reasoning_format: 'Reasoning format',
   send_prompt_cache_key: 'Send prompt cache key',
+  send_max_completion_tokens: 'Send max_completion_tokens instead of max_tokens',
   disable_url_suffix: 'Use the base URL as the full request URL',
   extra_headers: 'Extra headers',
   extra_body: 'Extra body fields',
@@ -488,6 +428,7 @@ const FIELD_LABELS: Record<string, string> = {
   context_length: 'Context window',
   max_completion_tokens: 'Max output tokens',
   serve_catalog_models: 'Kilo catalog model ID',
+  endpoint: 'Endpoint',
 };
 
 function describeModel(form: PrivateProviderForm, index: number): string {
@@ -522,6 +463,9 @@ function describeIssue(issue: z.core.$ZodIssue, form: PrivateProviderForm): stri
   const [first, index, field, ...rest] = issue.path;
   if (first === 'models' && typeof index === 'number') {
     const model = describeModel(form, index);
+    if (field === 'api_kinds' && issue.code === 'too_small') {
+      return `${model}: select at least one supported API or use the provider defaults`;
+    }
     if (typeof field !== 'string') return `${model}: ${issue.message}`;
     const removeFromBody = form.models[index]?.remove_from_body ?? '';
     return `${model}, ${describeField(field, rest, issue.message, removeFromBody)}: ${issue.message}`;
@@ -536,17 +480,63 @@ function describeIssue(issue: z.core.$ZodIssue, form: PrivateProviderForm): stri
 
 export type BuildResult<T> = { success: true; data: T } | { success: false; errors: string[] };
 
+/**
+ * The connection settings of the form's type, and none of the others. Settings that do not apply
+ * to the chosen APIs are hidden and saved as their defaults, so nothing hidden changes requests.
+ */
+function toConnection(
+  form: PrivateProviderForm,
+  credentialsType: ByokPrivateProviderCredentialsType
+): Record<string, unknown> {
+  const common = { type: form.type, credentials_type: credentialsType };
+  switch (form.type) {
+    case 'standard': {
+      const apiKinds = form.api_kinds;
+      const chatCompletions = apiKinds.includes('chat_completions');
+      return {
+        ...common,
+        base_url: form.base_url.trim(),
+        api_kinds: apiKinds,
+        disable_url_suffix: form.disable_url_suffix,
+        reasoning_format: chatCompletions
+          ? form.reasoning_format
+          : DEFAULT_PRIVATE_PROVIDER_REASONING_FORMAT,
+        send_prompt_cache_key: sendsPromptCacheKeyOver(apiKinds) && form.send_prompt_cache_key,
+        send_max_completion_tokens: chatCompletions && form.send_max_completion_tokens,
+      };
+    }
+    case 'bedrock':
+      return { ...common, region: form.region.trim() };
+    case 'vertex':
+      return { ...common, project: form.project.trim(), location: form.location.trim() };
+  }
+}
+
+function describeIssues(issues: readonly z.core.$ZodIssue[], form: PrivateProviderForm): string[] {
+  return issues.map(issue => describeIssue(issue, form));
+}
+
+/**
+ * The connection the form describes, for listing the upstream's models before the definition is
+ * complete.
+ */
+export function buildPrivateProviderConnection(
+  form: PrivateProviderForm,
+  credentialsType: ByokPrivateProviderCredentialsType
+): BuildResult<ByokPrivateProviderConnection> {
+  const result = ByokPrivateProviderConnectionSchema.safeParse(toConnection(form, credentialsType));
+  if (result.success) return result;
+  return { success: false, errors: [...new Set(describeIssues(result.error.issues, form))] };
+}
+
+/**
+ * The definition the form describes, saved with `credentialsType`; see
+ * `getPrivateProviderCredentialsType`.
+ */
 export function buildPrivateProviderDefinition(
-  form: PrivateProviderForm
+  form: PrivateProviderForm,
+  credentialsType: ByokPrivateProviderCredentialsType
 ): BuildResult<ByokPrivateProviderDefinition> {
-  // A Vertex AI request format decides the APIs and does not use the reasoning format, prompt
-  // cache key or full request URL, which the form hides for it.
-  const decided = settingsForRequestFormat(form.request_format);
-  const provider: ProviderSettings = {
-    request_format: form.request_format,
-    api_kinds: decided?.api_kinds ?? form.api_kinds,
-    client_provider: decided?.client_provider ?? form.client_provider,
-  };
   const localErrors: string[] = [];
   const failProvider: Fail = (field, message) =>
     localErrors.push(`${FIELD_LABELS[field]}: ${message}`);
@@ -555,19 +545,13 @@ export function buildPrivateProviderDefinition(
   const effortMap = buildEffortMap(form.reasoning_effort_map, failProvider);
   const removeFromBody = parseRemoveFromBody(form.remove_from_body);
   const models = form.models.map((row, index) =>
-    toPrivateModel(row, provider, (field, message) =>
+    toPrivateModel(row, form, (field, message) =>
       localErrors.push(`${describeModel(form, index)}, ${FIELD_LABELS[field]}: ${message}`)
     )
   );
   const result = ByokPrivateProviderDefinitionSchema.safeParse({
+    ...toConnection(form, credentialsType),
     name: form.name,
-    base_url: form.base_url.trim(),
-    ...(form.request_format !== 'standard' && { request_format: form.request_format }),
-    api_kinds: provider.api_kinds,
-    client_provider: provider.client_provider,
-    reasoning_format: decided ? 'reasoning-details' : form.reasoning_format,
-    ...(!decided && form.send_prompt_cache_key && { send_prompt_cache_key: true }),
-    ...(!decided && form.disable_url_suffix && { disable_url_suffix: true }),
     ...(extraHeaders && Object.keys(extraHeaders).length > 0 && { extra_headers: extraHeaders }),
     ...(extraBody && Object.keys(extraBody).length > 0 && { extra_body: extraBody }),
     ...(removeFromBody.length > 0 && { remove_from_body: removeFromBody }),
@@ -575,9 +559,7 @@ export function buildPrivateProviderDefinition(
     models,
   });
   if (result.success && localErrors.length === 0) return result;
-  const schemaErrors = result.success
-    ? []
-    : result.error.issues.map(issue => describeIssue(issue, form));
+  const schemaErrors = result.success ? [] : describeIssues(result.error.issues, form);
   return { success: false, errors: [...new Set([...localErrors, ...schemaErrors])] };
 }
 
@@ -587,7 +569,7 @@ function hasCredentialsInput(form: PrivateProviderCredentialsForm): boolean {
     case 'x-api-key':
       return form.api_key.trim() !== '';
     case 'aws_bedrock':
-      return [form.region, form.access_key_id, form.secret_access_key].some(v => v.trim() !== '');
+      return [form.access_key_id, form.secret_access_key].some(v => v.trim() !== '');
     case 'service_account':
       return form.service_account_json.trim() !== '';
   }
@@ -614,7 +596,6 @@ export function buildPrivateProviderCredentials(
     case 'aws_bedrock':
       input = {
         type: form.type,
-        region: form.region.trim(),
         access_key_id: form.access_key_id.trim(),
         secret_access_key: form.secret_access_key.trim(),
       };
@@ -642,18 +623,8 @@ function isUntouchedRow(row: PrivateModelRow): boolean {
       value => value.trim() === ''
     ) &&
     row.flags.length === 0 &&
-    row.request_format === null &&
-    row.api_kinds === null &&
-    row.client_provider === null &&
-    row.base_url.trim() === '' &&
-    row.reasoning_format === null &&
-    row.send_prompt_cache_key === null &&
-    row.serve_catalog_models === null &&
-    row.disable_url_suffix === null &&
-    row.extra_headers === null &&
-    row.extra_body === null &&
-    row.remove_from_body === null &&
-    row.reasoning_effort_map === null &&
+    row.endpoint === null &&
+    countModelOverrides(row) === 0 &&
     row.reasoning_options === null
   );
 }
@@ -750,14 +721,14 @@ export type ImportMergeOptions = {
    */
   removeUnlistedFrom?: ReadonlySet<string>;
   /**
-   * Selected existing rows also take the import's per-model route settings, as models.dev proposes
-   * them. Otherwise their own stay.
+   * Selected existing rows also take the import's Bedrock or Vertex AI endpoint, as
+   * models.dev proposes them. Otherwise their own stay.
    */
   updateRouteSettings?: boolean;
 };
 
 /**
- * The import's values for an existing row; the id, catalog mode and prompt cache key stay, and so
+ * The import's values for an existing row; the id, catalog mode and request options stay, and so
  * does every value the import guessed rather than read from its source.
  */
 function updateImportedRow(
@@ -774,6 +745,7 @@ function updateImportedRow(
   }
   return {
     ...row,
+    pricing: modelPricing(model) ?? row.pricing,
     name: guessed.has('name') ? row.name : (model.name ?? row.name),
     context_length: guessed.has('context_length')
       ? row.context_length
@@ -785,12 +757,7 @@ function updateImportedRow(
     // Reasoning options are only imported where the source states them.
     ...(model.reasoning_options && { reasoning_options: model.reasoning_options }),
     ...(updateRouteSettings && {
-      base_url: model.base_url ?? '',
-      request_format: model.request_format ?? null,
-      api_kinds: model.api_kinds ?? null,
-      client_provider: model.client_provider ?? null,
-      reasoning_format: model.reasoning_format ?? null,
-      disable_url_suffix: null,
+      endpoint: model.endpoint ?? row.endpoint,
     }),
   };
 }
@@ -822,10 +789,7 @@ export function mergeImportedModels(
   const added: PrivateModelRow[] = [];
   for (const model of imported) {
     if (internalIds.has(model.internal_id)) continue;
-    let id = model.id;
-    for (let suffix = 2; ids.has(id); suffix++) {
-      id = `${model.id.slice(0, MAX_MODEL_ID_LENGTH - String(suffix).length - 1)}-${suffix}`;
-    }
+    const id = uniqueModelId(model.id, ids);
     ids.add(id);
     internalIds.add(model.internal_id);
     added.push(toPrivateModelRow({ ...model, id }));
@@ -857,76 +821,17 @@ export function getCatalogModeModelIds(
     .map(model => model.id);
 }
 
+type DistributiveOmit<T, K extends PropertyKey> = T extends unknown ? Omit<T, K> : never;
+
 /** The private provider settings a models.dev proposal sets, once its placeholders are filled in. */
-type ModelsDevProposalSettings = {
-  name: string;
-  base_url: string;
-  /** Absent is `standard`. */
-  request_format?: ByokPrivateProviderRequestFormat;
-  api_kinds: CustomLlmApiKind[];
-  client_provider: CustomLlmProvider;
-  reasoning_format: ByokPrivateProviderReasoningFormat;
-};
-
-function sameApiKinds(a: readonly CustomLlmApiKind[], b: readonly CustomLlmApiKind[]): boolean {
-  return a.length === b.length && a.every(kind => b.includes(kind));
-}
+type ModelsDevProposalSettings = DistributiveOmit<ProposedByokPrivateProviderDefinition, 'models'>;
 
 /**
- * Keeps the provider-level settings a row follows in place when the provider's settings change,
- * by setting them on the row as overrides. Rows that override a setting keep their own.
- */
-function pinProviderSettings(
-  row: PrivateModelRow,
-  from: PrivateProviderForm,
-  to: Pick<
-    PrivateProviderForm,
-    | 'base_url'
-    | 'request_format'
-    | 'api_kinds'
-    | 'client_provider'
-    | 'reasoning_format'
-    | 'disable_url_suffix'
-  >
-): PrivateModelRow {
-  if (isUntouchedRow(row)) return row;
-  const oldBaseUrl = from.base_url.trim();
-  return {
-    ...row,
-    base_url:
-      row.base_url.trim() === '' && oldBaseUrl !== '' && oldBaseUrl !== to.base_url.trim()
-        ? oldBaseUrl
-        : row.base_url,
-    request_format:
-      row.request_format === null && from.request_format !== to.request_format
-        ? from.request_format
-        : row.request_format,
-    api_kinds:
-      row.api_kinds === null && !sameApiKinds(from.api_kinds, to.api_kinds)
-        ? from.api_kinds
-        : row.api_kinds,
-    client_provider:
-      row.client_provider === null && from.client_provider !== to.client_provider
-        ? from.client_provider
-        : row.client_provider,
-    reasoning_format:
-      row.reasoning_format === null && from.reasoning_format !== to.reasoning_format
-        ? from.reasoning_format
-        : row.reasoning_format,
-    disable_url_suffix:
-      row.disable_url_suffix === null && from.disable_url_suffix && !to.disable_url_suffix
-        ? true
-        : row.disable_url_suffix,
-  };
-}
-
-/**
- * Fills the form from a models.dev proposal once. Keeps a name the user entered and a base URL when
- * the proposal has none; the proposed models are added like imported ones. A selected model the
- * form already has takes the proposal's values and route settings, relative to the new provider
- * settings. The other models already in the form keep the settings they had, as overrides where
- * the provider's settings change. A proposal sets no request options, so the extra headers, body
- * fields, and effort map stay.
+ * Fills the form from a models.dev proposal once: its type and the connection settings it states.
+ * A name the user entered stays, and so does a location value the proposal leaves empty, such as
+ * the Bedrock region. The proposed models are added like imported ones; a selected model the form
+ * already has takes the proposal's values, including its endpoint. A proposal sets no
+ * request options, so the extra headers, body fields, and effort map stay.
  */
 export function applyModelsDevProposal(
   form: PrivateProviderForm,
@@ -934,30 +839,34 @@ export function applyModelsDevProposal(
   selectedModels: ImportedByokPrivateModel[],
   options: Pick<ImportMergeOptions, 'removeUnlistedFrom'> = {}
 ): PrivateProviderForm {
-  const baseUrl = definition.base_url.trim();
-  const settings = {
-    base_url: baseUrl === '' ? form.base_url : baseUrl,
-    request_format: definition.request_format ?? 'standard',
-    api_kinds: definition.api_kinds,
-    client_provider: definition.client_provider,
-    reasoning_format: definition.reasoning_format,
-    disable_url_suffix: false,
-  };
-  const updatedInternalIds = new Set(selectedModels.map(model => model.internal_id));
-  return {
+  const filled = (value: string, current: string) => (value.trim() === '' ? current : value.trim());
+  const next: PrivateProviderForm = {
     ...form,
-    ...settings,
+    type: definition.type,
     name: form.name.trim() === '' ? definition.name : form.name,
-    models: mergeImportedModels(
-      form.models.map(row =>
-        updatedInternalIds.has(row.internal_id.trim())
-          ? row
-          : pinProviderSettings(row, form, settings)
-      ),
-      selectedModels,
-      { ...options, updateRouteSettings: true }
-    ),
+    models: mergeImportedModels(form.models, selectedModels, {
+      ...options,
+      updateRouteSettings: true,
+    }),
   };
+  switch (definition.type) {
+    case 'standard':
+      next.base_url = filled(definition.base_url, form.base_url);
+      next.api_kinds = [...definition.api_kinds];
+      next.reasoning_format = definition.reasoning_format;
+      next.send_max_completion_tokens = definition.send_max_completion_tokens;
+      // A proposed base URL is an API root; a kept URL keeps its mode.
+      if (definition.base_url.trim() !== '') next.disable_url_suffix = false;
+      break;
+    case 'bedrock':
+      next.region = filled(definition.region, form.region);
+      break;
+    case 'vertex':
+      next.project = filled(definition.project, form.project);
+      next.location = filled(definition.location, form.location);
+      break;
+  }
+  return next;
 }
 
 /** Switches untouched credentials to the suggested type; credentials the user typed stay as they are. */

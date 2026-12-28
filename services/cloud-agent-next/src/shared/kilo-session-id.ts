@@ -9,6 +9,10 @@ export const KILO_SESSION_ID_RANDOM_LENGTH = 14;
 
 export const KILO_SESSION_ID_LENGTH =
   KILO_SESSION_ID_PREFIX.length + KILO_SESSION_ID_TIME_LENGTH + KILO_SESSION_ID_RANDOM_LENGTH;
+export const sessionIdSchema = z
+  .string()
+  .startsWith(KILO_SESSION_ID_PREFIX)
+  .length(KILO_SESSION_ID_LENGTH);
 
 function escapeRegExp(value: string): string {
   return value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
@@ -59,4 +63,33 @@ export function generateKiloSessionId(): string {
   const bytes = new Uint8Array(KILO_SESSION_ID_RANDOM_LENGTH);
   crypto.getRandomValues(bytes);
   return `${KILO_SESSION_ID_PREFIX}${descendingTimestampHex()}${encodeBase62(bytes)}`;
+}
+
+export const WORKTREE_ID_PREFIX = 'worktree_';
+export const WORKSPACE_SESSION_ID_PREFIX = 'workspace_';
+
+export const workspaceAnchorSessionIdSchema = z.templateLiteral([
+  WORKSPACE_SESSION_ID_PREFIX,
+  z.uuid(),
+]);
+
+export const cloudAgentWorktreeIdSchema = z.templateLiteral([WORKTREE_ID_PREFIX, z.uuid()]);
+
+/**
+ * The canonical ID of the first chat attached to a workspace. A worktree is
+ * named after the UUID of the chat that created it, so `worktree_<uuid>` and
+ * `workspace_<uuid>` name one workspace for its whole life, including before
+ * any chat exists. The first chat of a zero-chat workspace must use this ID so
+ * `isWorkspaceAnchorMetadata` holds.
+ */
+export function workspaceAnchorSessionId(worktreeId: string): string | undefined {
+  if (!worktreeId.startsWith(WORKTREE_ID_PREFIX)) return undefined;
+  const parsed = workspaceAnchorSessionIdSchema.safeParse(
+    `${WORKSPACE_SESSION_ID_PREFIX}${worktreeId.slice(WORKTREE_ID_PREFIX.length)}`
+  );
+  return parsed.success ? parsed.data : undefined;
+}
+
+export function isWorkspaceAnchorSessionId(worktreeId: string, sessionId: string): boolean {
+  return workspaceAnchorSessionId(worktreeId) === sessionId;
 }

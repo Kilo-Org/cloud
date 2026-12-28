@@ -1,22 +1,29 @@
-import { describe, expect, it } from 'bun:test';
-import type {
-  ControlPlanePromptPayload,
-  ControlPlaneRouteSpec,
-  ControlPlaneWrapperFrame,
+import { describe, expect, it, mock } from 'bun:test';
+import {
+  CONTROL_PLANE_REVIEW_PUBLICATION_RESULT_EVENT,
+  type ControlPlanePromptPayload,
+  type ControlPlaneRouteSpec,
+  type ControlPlaneWrapperFrame,
 } from '../../../src/shared/control-plane-protocol.js';
 import { CONTROL_PLANE_TIMERS } from '../../../src/shared/control-plane-timers.js';
 import { DrainSessionError, type WrapperKiloClient } from '../kilo-api.js';
 import { DEFAULT_CONDENSE_TIMEOUT_MS } from '../condense-on-complete.js';
-import type { Harness } from './harness.js';
+import type { Harness, ModelCatalogCheck } from './harness.js';
 import { createKiloHarness } from './kilo-harness.js';
+import { createKilo2Harness } from './kilo2-harness.js';
+import { createKilo2Lifecycle } from './kilo2-lifecycle.js';
 import { kilo2MessageSchema } from './kilo2-api.js';
 import { kilo2MessageActivity } from './kilo2-message-activity.js';
+import { nativeTurnError } from './kilo2-native-error.js';
+import { createKilo2EventFeed } from './kilo2-event-feed.js';
 import type { ControlDiagnosticFields } from '../../../src/shared/control-diagnostics.js';
 import type { KiloFeedEvent } from './kilo-event-feed.js';
 import { runtimeKey } from './prepare.js';
 import { runDirectoryRewrite } from '../control/worktree-operations.js';
 import {
   createTurnManager,
+  MAX_TURN_ATTACHMENTS,
+  MAX_TURN_PROMPTS,
   MEMORY_HOLD_WARNING,
   type TurnKiloRuntime,
   type TurnManagerDeps,
@@ -94,7 +101,8 @@ type FakeClient = ReturnType<typeof createFakeClient>;
 function createFakeClient(
   onDispatch: (id: string) => void = () => undefined,
   onDrain: (opts: DrainCall) => void = () => undefined,
-  nativeDrain = true
+  nativeDrain = true,
+  catalogCheck?: Harness['checkModelCatalog']
 ) {
   const prompts: PromptCall[] = [];
   const summaries: SummaryCall[] = [];
@@ -180,6 +188,7 @@ function createFakeClient(
       }),
       // The native v2 capability is explicit; the real v1 adapter never exposes it.
       ...(nativeDrain ? { drainSession: client.drainSession } : {}),
+      ...(catalogCheck === undefined ? {} : { checkModelCatalog: catalogCheck }),
     },
     prompts,
     summaries,
@@ -284,11 +293,23 @@ function createHarness(
     clientThrowsWhileRestarting?: boolean;
     runCondense?: TurnManagerDeps['runCondense'];
     runAutoCommit?: TurnManagerDeps['runAutoCommit'];
+    readCurrentBranch?: (directory: string) => Promise<string>;
     flushArtifacts?: () => void;
     materializeAttachments?: (
       message: { prompt?: string; parts?: unknown[] },
       deps?: { signal?: AbortSignal }
     ) => Promise<{ prompt?: string; parts?: unknown[] }>;
+    catalogCheck?: (
+      input: { sessionId: string; directory: string; model: string; signal?: AbortSignal },
+      context: { key: string; call: number }
+    ) => Promise<ModelCatalogCheck>;
+    catalogRestart?: (input: {
+      key: string;
+      directory: string;
+      canRestart: () => boolean;
+      signal?: AbortSignal;
+      replaceClient: () => void;
+    }) => Promise<boolean>;
   } = {}
 ) {
   const frames: ControlPlaneWrapperFrame[] = [];
@@ -300,6 +321,8 @@ function createHarness(
   const runtimes = new Map<string, TurnKiloRuntime>();
   const envs = new Map<string, Record<string, string>>();
   const retiredClients = new WeakSet<Harness>();
+  const catalogChecks: Array<{ key: string; sessionId: string; model: string }> = [];
+  const catalogRestarts: Array<{ key: string }> = [];
   const timeouts: Array<{ handler: () => void; ms: number; cancelled: boolean }> = [];
   const executionTrees = new Map<string, number[]>();
   const states = new Map<string, ReturnType<TurnKiloRuntime['sessionState']>>();
@@ -343,6 +366,9 @@ function createHarness(
     runCondense:
       options.runCondense ?? (async () => ({ wasAborted: false, success: true }) as never),
     runAutoCommit: options.runAutoCommit ?? ((async () => ({ success: true })) as never),
+    ...(options.readCurrentBranch === undefined
+      ? {}
+      : { readCurrentBranch: options.readCurrentBranch }),
   });
 
   function observeDispatch(id: string, key?: string): void {
@@ -351,10 +377,18 @@ function createHarness(
     }
   }
 
-  function ensureRuntime(spec: ControlPlaneRouteSpec): void {
-    const key = runtimeKey(spec);
-    if (clients.has(key)) return;
-    const fake = createFakeClient(
+  function buildFakeClient(key: string): FakeClient {
+    const check: Harness['checkModelCatalog'] | undefined =
+      options.catalogCheck === undefined
+        ? undefined
+        : async input => {
+            catalogChecks.push({ key, sessionId: input.sessionId, model: input.model });
+            return options.catalogCheck!(input, {
+              key,
+              call: catalogChecks.filter(entry => entry.key === key).length,
+            });
+          };
+    return createFakeClient(
       id => observeDispatch(id, key),
       opts =>
         manager.observeKiloEvent(
@@ -367,9 +401,21 @@ function createHarness(
             key
           )
         ),
-      options.nativeDrain
+      options.nativeDrain,
+      check
     );
-    clients.set(key, fake);
+  }
+
+  function replaceClient(key: string): void {
+    const previous = clients.get(key);
+    if (previous) retiredClients.add(previous.client);
+    clients.set(key, buildFakeClient(key));
+  }
+
+  function ensureRuntime(spec: ControlPlaneRouteSpec): void {
+    const key = runtimeKey(spec);
+    if (clients.has(key)) return;
+    clients.set(key, buildFakeClient(key));
     flags.set(key, {});
     envs.set(key, {});
     runtimes.set(key, {
@@ -396,6 +442,23 @@ function createHarness(
       isSuspected: () => flags.get(key)?.suspected ?? false,
       isRestarting: () => flags.get(key)?.restarting ?? false,
       isUnavailable: () => flags.get(key)?.unavailable ?? false,
+      restartIdleCatalog: async (canRestart, signal) => {
+        catalogRestarts.push({ key });
+        if (signal?.aborted) return false;
+        if (!canRestart()) return false;
+        if (options.catalogRestart) {
+          return options.catalogRestart({
+            key,
+            directory: spec.directory,
+            canRestart,
+            ...(signal === undefined ? {} : { signal }),
+            replaceClient: () => replaceClient(key),
+          });
+        }
+        replaceClient(key);
+        manager.onRuntimeRestart({ directory: spec.directory, reason: 'catalog', key });
+        return true;
+      },
     });
   }
 
@@ -414,6 +477,11 @@ function createHarness(
     nativeDiagnostics,
     scheduler,
     timeouts,
+    catalogChecks,
+    catalogRestarts,
+    replaceClient(spec: ControlPlaneRouteSpec): void {
+      replaceClient(runtimeKey(spec));
+    },
     fireTimeout(ms: number) {
       const timeout = timeouts.find(timer => timer.ms === ms && !timer.cancelled);
       if (!timeout) throw new Error(`No pending ${ms}ms timeout`);
@@ -444,26 +512,7 @@ function createHarness(
       flags.set(runtimeKey(spec), { ...flags.get(runtimeKey(spec)), ...next });
     },
     retireClient(spec: ControlPlaneRouteSpec): void {
-      const key = runtimeKey(spec);
-      retiredClients.add(clients.get(key)!.client);
-      clients.set(
-        key,
-        createFakeClient(
-          id => observeDispatch(id, key),
-          opts =>
-            manager.observeKiloEvent(
-              kiloEvent(
-                'session.drained',
-                {
-                  sessionID: opts.sessionId,
-                  token: opts.token,
-                },
-                key
-              )
-            ),
-          options.nativeDrain
-        )
-      );
+      replaceClient(runtimeKey(spec));
     },
     setDispatchObservation(enabled: boolean): void {
       observeDispatches = enabled;
@@ -534,6 +583,38 @@ describe('turn manager submission', () => {
     expect(h.manager.hasPendingWork()).toBe(false);
     expect(h.manager.activeTurnCount()).toBe(0);
     expect(h.client(spec).prompts).toHaveLength(1);
+  });
+
+  it('fails a turn as a user configuration error when the v2 execution reports a missing agent', async () => {
+    const h = createHarness();
+    const spec = routeSpec({ createdOnPlatform: 'scheduled' });
+    h.registerRoute(spec);
+    h.manager.submit(SESSION_ID, {
+      ...promptPayload('m1'),
+      agent: { mode: 'foreman', model: 'test/model' },
+    });
+    await settle();
+    // Kilo v2 admits the selection, starts the execution, then reports the
+    // refusal on the turn-close event without the v1 trailing period.
+    h.manager.observeKiloEvent(
+      kiloEvent('session.turn.close', {
+        sessionID: KILO_SESSION,
+        reason: 'error',
+        error: {
+          name: 'UnknownError',
+          data: { message: 'Agent not found: "foreman"' },
+        },
+      })
+    );
+    expect(outcomeFrames(h.frames)).toMatchObject([
+      {
+        status: 'failed',
+        reason: 'Agent "foreman" was not found in the repository or profile',
+        assistantReason: 'invalid_request',
+        lastMessageId: 'm1',
+      },
+    ]);
+    expect(h.manager.hasPendingWork()).toBe(false);
   });
 
   it('does not fail an unobserved prompt for an unrelated missing-agent event', async () => {
@@ -988,6 +1069,124 @@ describe('turn manager submission', () => {
     catalog.resolve({ commands: [{ name: 'latest', hints: [] }], dropped: 0, overLimit: false });
     await published;
     expect(eventFrames(h.frames)).toEqual([]);
+  });
+});
+
+describe('turn abandonment without a native drain', () => {
+  it.each(['release', 'shutdown'] as const)('aborts an in-flight prompt on %s', async action => {
+    const h = createHarness({ nativeDrain: false });
+    h.registerRoute(routeSpec());
+    h.client(routeSpec()).setPromptImpl(() => new Promise(() => undefined));
+    h.manager.submit(SESSION_ID, promptPayload('m1'));
+    await settle();
+    const [prompt] = h.client(routeSpec()).prompts;
+    expect(prompt?.signal?.aborted).toBe(false);
+
+    if (action === 'release') h.manager.release(SESSION_ID);
+    else h.manager.shutdown();
+    await settle();
+    expect(prompt?.signal?.aborted).toBe(true);
+    expect(h.manager.hasPendingWork()).toBe(false);
+    expect(outcomeFrames(h.frames)).toEqual([]);
+  });
+
+  it.each(['release', 'shutdown'] as const)('aborts a running finalization on %s', async action => {
+    let signal: AbortSignal | undefined;
+    const h = createHarness({
+      nativeDrain: false,
+      runAutoCommit: input => {
+        signal = input.signal;
+        return new Promise(() => undefined);
+      },
+    });
+    h.registerRoute(routeSpec());
+    h.manager.submit(SESSION_ID, promptPayload('m1', { finalization: { autoCommit: true } }));
+    await settle();
+    h.manager.observeKiloEvent(completedKiloTurn());
+    await settle();
+    expect(signal?.aborted).toBe(false);
+
+    if (action === 'release') h.manager.release(SESSION_ID);
+    else h.manager.shutdown();
+    expect(signal?.aborted).toBe(true);
+    expect(outcomeFrames(h.frames)).toEqual([]);
+  });
+});
+
+describe('turn queue limits', () => {
+  const attachment = {
+    filename: 'a.png',
+    mime: 'image/png',
+    signedUrl: 'https://r2.test/a.png',
+    localPath: '/tmp/attachments/a.png',
+  };
+
+  it('fails the batch once it holds too many prompts', async () => {
+    const h = createHarness();
+    h.registerRoute(routeSpec());
+    h.setFlags(routeSpec(), { suspected: true });
+    for (let index = 1; index <= MAX_TURN_PROMPTS; index += 1)
+      h.manager.submit(SESSION_ID, promptPayload(`m${index}`));
+    expect(outcomeFrames(h.frames)).toEqual([]);
+
+    h.manager.submit(SESSION_ID, promptPayload('over'));
+    await settle();
+    expect(outcomeFrames(h.frames)).toMatchObject([
+      { status: 'failed', reason: 'prompt_failed', lastMessageId: 'over' },
+    ]);
+    expect(h.client(routeSpec()).aborts).toEqual([KILO_SESSION]);
+    expect(h.manager.hasPendingWork()).toBe(false);
+  });
+
+  it('interrupts the runtime of the live turn after its route moves to another runtime', async () => {
+    const h = createHarness();
+    const moved = routeSpec({ runtimeIsolation: 'per-session' });
+    h.registerRoute(routeSpec());
+    h.setFlags(routeSpec(), { suspected: true });
+    for (let index = 1; index <= MAX_TURN_PROMPTS; index += 1)
+      h.manager.submit(SESSION_ID, promptPayload(`m${index}`));
+    h.registerRoute(moved);
+
+    h.manager.submit(SESSION_ID, promptPayload('over'));
+    await settle();
+    expect(h.client(routeSpec()).aborts).toEqual([KILO_SESSION]);
+    expect(h.client(moved).aborts).toEqual([]);
+  });
+
+  it('fails the batch once it holds too many attachments, before a download', async () => {
+    const h = createHarness();
+    h.registerRoute(routeSpec());
+    h.manager.submit(SESSION_ID, {
+      ...promptPayload('m1'),
+      attachments: Array.from({ length: MAX_TURN_ATTACHMENTS + 1 }, () => attachment),
+    });
+    await settle();
+    expect(h.materializeCalls()).toBe(0);
+    expect(outcomeFrames(h.frames)).toMatchObject([
+      { status: 'failed', reason: 'prompt_failed', lastMessageId: 'm1' },
+    ]);
+  });
+
+  it('downloads attachments only when Kilo can take the prompt', async () => {
+    const first = Promise.withResolvers<void>();
+    const h = createHarness();
+    h.registerRoute(routeSpec());
+    h.client(routeSpec()).setPromptImpl(opts =>
+      opts.messageId === 'm1' ? first.promise : Promise.resolve()
+    );
+    h.manager.submit(SESSION_ID, promptPayload('m1'));
+    await settle();
+    h.manager.submit(SESSION_ID, { ...promptPayload('m2'), attachments: [attachment] });
+    h.setFlags(routeSpec(), { suspected: true });
+    first.resolve();
+    await settle();
+    expect(h.materializeCalls()).toBe(1);
+
+    h.setFlags(routeSpec(), { suspected: false });
+    h.manager.tick();
+    await settle();
+    expect(h.materializeCalls()).toBe(2);
+    expect(h.client(routeSpec()).prompts.map(call => call.messageId)).toEqual(['m1', 'm2']);
   });
 });
 
@@ -1954,6 +2153,86 @@ describe('turn resubmission', () => {
     const frames = h.frames.filter(frame => frame.type === 'session.events');
     expect(frames).toHaveLength(1);
     expect(frames[0]).toMatchObject({ sessionId: SESSION_ID });
+  });
+
+  it('keeps the first owner of a child that a sibling route announces again', async () => {
+    const childId = 'ses_bbbbbbbbbbbbbbbbbbbbbbbbbb';
+    const routeB = routeSpec({
+      sessionId: 'workspace_b',
+      kiloSessionId: 'ses_cccccccccccccccccccccccccc',
+    });
+    const h = createHarness();
+    h.registerRoute(routeSpec());
+    h.registerRoute(routeB);
+    for (const parentID of [KILO_SESSION, routeB.kiloSessionId])
+      h.manager.observeKiloEvent(
+        kiloEvent('session.created', { info: { id: childId, parentID } }, DIRECTORY)
+      );
+    h.frames.length = 0;
+    h.manager.observeKiloEvent(
+      kiloEvent(
+        'message.updated',
+        { info: { id: 'child-message', sessionID: childId, role: 'assistant' } },
+        DIRECTORY
+      )
+    );
+    expect(h.frames).toMatchObject([{ type: 'session.events', sessionId: SESSION_ID }]);
+  });
+
+  it('keeps a child with its parent when the parent moves to another runtime key mid-turn', async () => {
+    const childId = 'ses_bbbbbbbbbbbbbbbbbbbbbbbbbb';
+    const routeB = routeSpec({
+      sessionId: 'workspace_b',
+      kiloSessionId: 'ses_cccccccccccccccccccccccccc',
+    });
+    const h = createHarness();
+    h.registerRoute(routeSpec());
+    h.registerRoute(routeB);
+    h.manager.submit(SESSION_ID, promptPayload('m1'));
+    h.manager.submit(routeB.sessionId, promptPayload('m2'));
+    await settle();
+    // The live turn stays on the shared runtime; only the sibling's route still names it.
+    h.registerRoute(routeSpec({ runtimeIsolation: 'per-session' }));
+    h.manager.observeKiloEvent(
+      kiloEvent('session.created', { info: { id: childId, parentID: KILO_SESSION } }, DIRECTORY)
+    );
+    h.frames.length = 0;
+    h.manager.observeKiloEvent(
+      kiloEvent(
+        'message.updated',
+        { info: { id: 'child-message', sessionID: childId, role: 'assistant' } },
+        DIRECTORY
+      )
+    );
+    expect(h.frames).toMatchObject([{ type: 'session.events', sessionId: SESSION_ID }]);
+  });
+
+  it('does not adopt a child that the runtime of another route announces', async () => {
+    const childId = 'ses_bbbbbbbbbbbbbbbbbbbbbbbbbb';
+    const routeB = routeSpec({
+      sessionId: 'workspace_b',
+      kiloSessionId: 'ses_cccccccccccccccccccccccccc',
+      directory: '/workspace/dir-b',
+    });
+    const h = createHarness();
+    h.registerRoute(routeSpec());
+    h.registerRoute(routeB);
+    h.manager.observeKiloEvent(
+      kiloEvent(
+        'session.created',
+        { info: { id: childId, parentID: KILO_SESSION } },
+        runtimeKey(routeB)
+      )
+    );
+    h.frames.length = 0;
+    h.manager.observeKiloEvent(
+      kiloEvent(
+        'message.updated',
+        { info: { id: 'child-message', sessionID: childId, role: 'assistant' } },
+        runtimeKey(routeB)
+      )
+    );
+    expect(h.frames).toEqual([]);
   });
 
   it('drops a descendant whose parent no route knows', async () => {
@@ -3121,6 +3400,552 @@ describe('turn finalization', () => {
   });
 });
 
+describe('branch observation', () => {
+  it('reports the current branch on a completed turn even when auto-commit is off', async () => {
+    const directories: string[] = [];
+    const h = createHarness({
+      readCurrentBranch: async directory => {
+        directories.push(directory);
+        return 'feature/switched';
+      },
+    });
+    const spec = routeSpec();
+    h.registerRoute(spec);
+    h.manager.submit(SESSION_ID, promptPayload('m1', { finalization: { autoCommit: false } }));
+    await settle();
+    h.manager.observeKiloEvent(completedKiloTurn());
+    await settle();
+
+    expect(directories).toEqual([spec.directory]);
+    expect(h.frames.find(frame => frame.type === 'session.outcome')).toMatchObject({
+      type: 'session.outcome',
+      status: 'completed',
+      branch: 'feature/switched',
+    });
+  });
+
+  it('observes the launch repository when an environment lists it second', async () => {
+    const directories: string[] = [];
+    const h = createHarness({
+      readCurrentBranch: async directory => {
+        directories.push(directory);
+        return 'feature/launch';
+      },
+    });
+    const spec = routeSpec({
+      directory: '/workspace',
+      git: { url: 'https://github.com/acme/launch.git', platform: 'github' },
+      roots: [
+        {
+          directory: '/workspace/other',
+          repoFullName: 'acme/other',
+          git: { url: 'https://github.com/acme/other.git', platform: 'github' },
+          branch: 'feature/other',
+        },
+        {
+          directory: '/workspace/launch',
+          repoFullName: 'acme/launch',
+          git: { url: 'https://github.com/acme/launch.git', platform: 'github' },
+          branchMode: 'working',
+        },
+      ],
+    });
+    h.registerRoute(spec);
+    h.manager.submit(SESSION_ID, promptPayload('m1'));
+    await settle();
+    h.manager.observeKiloEvent(completedKiloTurn());
+    await settle();
+
+    expect(directories).toEqual(['/workspace/launch']);
+    expect(h.frames.find(frame => frame.type === 'session.outcome')).toMatchObject({
+      branch: 'feature/launch',
+      branchRepoFullName: 'acme/launch',
+    });
+  });
+
+  it('does not settle the turn when a follow-up arrives during the branch read', async () => {
+    const read = Promise.withResolvers<string>();
+    const calls: string[] = [];
+    const h = createHarness({
+      nativeDrain: false,
+      readCurrentBranch: async directory => {
+        calls.push(directory);
+        return read.promise;
+      },
+    });
+    const spec = routeSpec();
+    h.registerRoute(spec);
+    h.manager.submit(SESSION_ID, promptPayload('m1'));
+    await settle();
+    h.manager.observeKiloEvent(completedKiloTurn());
+    await settle();
+    expect(calls).toEqual([DIRECTORY]);
+
+    h.manager.submit(SESSION_ID, promptPayload('m2'));
+    await settle();
+    read.resolve('feature/switched');
+    await settle();
+
+    h.manager.observeKiloEvent(completedKiloTurn());
+    await settle();
+
+    const outcomes = h.frames.filter(frame => frame.type === 'session.outcome');
+    expect(outcomes).toHaveLength(1);
+    expect(outcomes[0]).toMatchObject({ lastMessageId: 'm2', status: 'completed' });
+  });
+
+  it('does not auto-commit from a native branch read invalidated by a follow-up', async () => {
+    const firstRead = Promise.withResolvers<string>();
+    let reads = 0;
+    const commits: string[] = [];
+    const h = createHarness({
+      readCurrentBranch: async () => {
+        reads += 1;
+        return reads === 1 ? firstRead.promise : 'feature/follow-up';
+      },
+      runAutoCommit: (async (
+        options: Parameters<NonNullable<TurnManagerDeps['runAutoCommit']>>[0]
+      ) => {
+        if (options.beforeCommit !== undefined && !(await options.beforeCommit(options.signal)))
+          return { success: true, skipped: true };
+        commits.push('commit');
+        return { success: true };
+      }) as never,
+    });
+    h.registerRoute(routeSpec());
+    h.manager.submit(SESSION_ID, promptPayload('m1', { finalization: { autoCommit: true } }));
+    await settle();
+    h.manager.observeKiloEvent(completedKiloTurn());
+    await settle();
+    expect(reads).toBe(1);
+
+    h.manager.submit(SESSION_ID, promptPayload('m2', { finalization: { autoCommit: true } }));
+    await settle();
+    firstRead.resolve('feature/stale');
+    await settle();
+
+    expect(commits).toEqual([]);
+    expect(outcomeFrames(h.frames)).toHaveLength(0);
+
+    h.manager.observeKiloEvent(completedKiloTurn());
+    await settle();
+    expect(commits).toHaveLength(1);
+    const outcomes = outcomeFrames(h.frames);
+    expect(outcomes).toHaveLength(1);
+    expect(outcomes[0]).toMatchObject({ lastMessageId: 'm2', status: 'completed' });
+  });
+
+  it('buffers auto-commit preparation events and warnings until the branch gate proceeds', async () => {
+    const read = Promise.withResolvers<string>();
+    const h = createHarness({
+      readCurrentBranch: async () => read.promise,
+      runAutoCommit: async options => {
+        options.onEvent({
+          streamEventType: 'autocommit_started',
+          timestamp: '2026-09-30T09:00:00.000Z',
+          data: { messageId: options.messageId, message: 'Generating commit message...' },
+        });
+        throw new Error('preparation failed');
+      },
+    });
+    h.registerRoute(routeSpec());
+    h.manager.submit(SESSION_ID, promptPayload('m1', { finalization: { autoCommit: true } }));
+    await settle();
+    h.manager.observeKiloEvent(completedKiloTurn());
+    await settle();
+    expect(
+      eventFrames(h.frames).filter(
+        event =>
+          event.type === 'error' ||
+          event.type === 'autocommit_started' ||
+          event.type === 'autocommit_completed'
+      )
+    ).toEqual([]);
+    expect(outcomeFrames(h.frames)).toEqual([]);
+
+    read.resolve('feature/ready');
+    await settle();
+    const events = eventFrames(h.frames);
+    expect(events.some(event => event.type === 'autocommit_started')).toBe(true);
+    expect(events).toContainEqual({
+      type: 'error',
+      properties: { error: 'Auto-commit failed: preparation failed', fatal: false },
+    });
+    expect(events.filter(event => event.type === 'autocommit_completed')).toMatchObject([
+      {
+        type: 'autocommit_completed',
+        properties: {
+          messageId: 'm1',
+          success: false,
+          message: 'Auto-commit failed: preparation failed',
+        },
+      },
+    ]);
+    expect(
+      events.some(
+        event => event.type === 'autocommit_completed' && event.properties?.skipped === true
+      )
+    ).toBe(false);
+    expect(outcomeFrames(h.frames)).toMatchObject([{ status: 'completed', lastMessageId: 'm1' }]);
+  });
+
+  it('releases buffered auto-commit progress when the branch is accepted during preparation', async () => {
+    const read = Promise.withResolvers<string>();
+    const preparation = Promise.withResolvers<{ success: boolean }>();
+    const h = createHarness({
+      readCurrentBranch: async () => read.promise,
+      runAutoCommit: async options => {
+        options.onEvent({
+          streamEventType: 'autocommit_started',
+          timestamp: '2026-09-30T09:00:00.000Z',
+          data: { messageId: options.messageId, message: 'Generating commit message...' },
+        });
+        return preparation.promise;
+      },
+    });
+    h.registerRoute(routeSpec());
+    h.manager.submit(SESSION_ID, promptPayload('m1', { finalization: { autoCommit: true } }));
+    await settle();
+    h.manager.observeKiloEvent(completedKiloTurn());
+    await settle();
+    expect(eventFrames(h.frames).filter(event => event.type === 'autocommit_started')).toEqual([]);
+
+    read.resolve('feature/ready');
+    await settle();
+    expect(eventFrames(h.frames).filter(event => event.type === 'autocommit_started')).toHaveLength(
+      1
+    );
+    expect(outcomeFrames(h.frames)).toEqual([]);
+
+    preparation.resolve({ success: true });
+    await settle();
+    expect(outcomeFrames(h.frames)).toMatchObject([{ status: 'completed', lastMessageId: 'm1' }]);
+  });
+
+  it('closes published auto-commit progress when a follow-up withdraws commit authorization after branch acceptance', async () => {
+    const read = Promise.withResolvers<string>();
+    const preparation = Promise.withResolvers<void>();
+    const h = createHarness({
+      readCurrentBranch: async () => read.promise,
+      runAutoCommit: async options => {
+        options.onEvent({
+          streamEventType: 'autocommit_started',
+          timestamp: '2026-09-30T09:00:00.000Z',
+          data: { messageId: options.messageId, message: 'Generating commit message...' },
+        });
+        await preparation.promise;
+        if (options.beforeCommit !== undefined && !(await options.beforeCommit(options.signal))) {
+          return { success: true, skipped: true };
+        }
+        return { success: true };
+      },
+    });
+    h.registerRoute(routeSpec());
+    h.manager.submit(SESSION_ID, promptPayload('m1', { finalization: { autoCommit: true } }));
+    await settle();
+    h.manager.observeKiloEvent(completedKiloTurn());
+    await settle();
+    expect(eventFrames(h.frames).filter(event => event.type === 'autocommit_started')).toEqual([]);
+
+    read.resolve('feature/ready');
+    await settle();
+    expect(eventFrames(h.frames).filter(event => event.type === 'autocommit_started')).toHaveLength(
+      1
+    );
+
+    h.manager.submit(SESSION_ID, promptPayload('m2'));
+    await settle();
+    preparation.resolve();
+    await settle();
+    const events = eventFrames(h.frames);
+    expect(events.filter(event => event.type === 'autocommit_started')).toHaveLength(1);
+    expect(events.filter(event => event.type === 'autocommit_completed')).toMatchObject([
+      {
+        type: 'autocommit_completed',
+        properties: {
+          messageId: 'm1',
+          success: true,
+          skipped: true,
+          message: 'Auto-commit skipped',
+        },
+      },
+    ]);
+    expect(outcomeFrames(h.frames)).toEqual([]);
+  });
+
+  it('does not release buffered auto-commit events when timeout expires before branch observation settles', async () => {
+    const read = Promise.withResolvers<string>();
+    const preparation = Promise.withResolvers<void>();
+    const h = createHarness({
+      readCurrentBranch: async () => read.promise,
+      runAutoCommit: async options => {
+        options.onEvent({
+          streamEventType: 'autocommit_started',
+          timestamp: '2026-09-30T09:00:00.000Z',
+          data: { messageId: options.messageId, message: 'Generating commit message...' },
+        });
+        await preparation.promise;
+        return { success: false, error: 'finalization timed out' };
+      },
+    });
+    h.registerRoute(routeSpec());
+    h.manager.submit(SESSION_ID, promptPayload('m1', { finalization: { autoCommit: true } }));
+    await settle();
+    h.manager.observeKiloEvent(completedKiloTurn());
+    await settle();
+
+    h.fireTimeout(DEFAULT_CONDENSE_TIMEOUT_MS);
+    await settle();
+    read.resolve('feature/late');
+    await settle();
+    preparation.resolve();
+    await settle();
+
+    const events = eventFrames(h.frames);
+    expect(events.filter(event => event.type === 'autocommit_started')).toEqual([]);
+    expect(events.filter(event => event.type === 'autocommit_completed')).toEqual([]);
+    expect(events).toContainEqual({
+      type: 'error',
+      properties: { error: 'finalization timed out', fatal: false },
+    });
+    expect(outcomeFrames(h.frames)).toMatchObject([
+      { status: 'completed', lastMessageId: 'm1', branch: 'feature/late' },
+    ]);
+  });
+
+  it('closes published auto-commit progress when timeout aborts preparation without a follow-up', async () => {
+    const read = Promise.withResolvers<string>();
+    const late = Promise.withResolvers<{ success: boolean; skipped: boolean }>();
+    const h = createHarness({
+      readCurrentBranch: async () => read.promise,
+      runAutoCommit: async options => {
+        options.onEvent({
+          streamEventType: 'autocommit_started',
+          timestamp: '2026-09-30T09:00:00.000Z',
+          data: { messageId: options.messageId, message: 'Generating commit message...' },
+        });
+        await new Promise<void>(resolve => {
+          if (options.signal?.aborted) {
+            resolve();
+            return;
+          }
+          options.signal?.addEventListener('abort', () => resolve(), { once: true });
+        });
+        // A git child abort resolves after the turn has already settled.
+        return late.promise;
+      },
+    });
+    h.registerRoute(routeSpec());
+    h.manager.submit(SESSION_ID, promptPayload('m1', { finalization: { autoCommit: true } }));
+    await settle();
+    h.manager.observeKiloEvent(completedKiloTurn());
+    await settle();
+
+    read.resolve('feature/ready');
+    await settle();
+    expect(eventFrames(h.frames).filter(event => event.type === 'autocommit_started')).toHaveLength(
+      1
+    );
+
+    h.fireTimeout(DEFAULT_CONDENSE_TIMEOUT_MS);
+    await settle();
+
+    const completedIndex = h.frames.findIndex(
+      frame =>
+        frame.type === 'session.events' &&
+        frame.events.some(event => event.type === 'autocommit_completed')
+    );
+    const outcomeIndex = h.frames.findIndex(frame => frame.type === 'session.outcome');
+    expect(completedIndex).toBeGreaterThanOrEqual(0);
+    expect(outcomeIndex).toBeGreaterThan(completedIndex);
+    const completed = eventFrames(h.frames).filter(event => event.type === 'autocommit_completed');
+    expect(completed).toMatchObject([
+      {
+        type: 'autocommit_completed',
+        properties: {
+          messageId: 'm1',
+          success: false,
+          message: 'Auto-commit failed: finalization timed out',
+        },
+      },
+    ]);
+    expect(completed.some(event => event.properties?.skipped === true)).toBe(false);
+    expect(outcomeFrames(h.frames)).toMatchObject([{ status: 'completed', lastMessageId: 'm1' }]);
+
+    late.resolve({ success: true, skipped: true });
+    await settle();
+    expect(
+      eventFrames(h.frames).filter(event => event.type === 'autocommit_completed')
+    ).toHaveLength(1);
+  });
+
+  it('does not abort an already-authorized root or condense when a follow-up arrives before a sibling root authorizes', async () => {
+    const read = Promise.withResolvers<string>();
+    const webAuthorized = Promise.withResolvers<void>();
+    const webCommit = Promise.withResolvers<void>();
+    const apiPrepare = Promise.withResolvers<void>();
+    const condenseGate = Promise.withResolvers<void>();
+    let webSignal: AbortSignal | undefined;
+    let condenseSignal: AbortSignal | undefined;
+    const h = createHarness({
+      readCurrentBranch: async () => read.promise,
+      runAutoCommit: async options => {
+        options.onEvent({
+          streamEventType: 'autocommit_started',
+          timestamp: '2026-09-30T09:00:00.000Z',
+          data: { messageId: options.messageId, message: 'Generating commit message...' },
+        });
+        if (options.workspacePath === '/workspace/web') {
+          webSignal = options.signal;
+          const proceed = await options.beforeCommit!(options.signal);
+          expect(proceed).toBe(true);
+          webAuthorized.resolve();
+          await webCommit.promise;
+          options.onEvent({
+            streamEventType: 'autocommit_completed',
+            timestamp: '2026-09-30T09:00:01.000Z',
+            data: {
+              messageId: options.messageId,
+              success: true,
+              message: 'Changes committed; push command completed',
+            },
+          });
+          return { success: true };
+        }
+        await apiPrepare.promise;
+        if (!(await options.beforeCommit!(options.signal))) {
+          return { success: true, skipped: true };
+        }
+        return { success: true };
+      },
+      runCondense: async options => {
+        condenseSignal = options.signal;
+        await condenseGate.promise;
+        return { success: true, wasAborted: false };
+      },
+    });
+    h.registerRoute(
+      routeSpec({
+        directory: '/workspace',
+        roots: [
+          {
+            directory: '/workspace/web',
+            repoFullName: 'acme/web',
+            git: { url: 'https://github.com/acme/web.git', platform: 'github' },
+            branch: 'kilo/work',
+            branchMode: 'working',
+          },
+          {
+            directory: '/workspace/api',
+            repoFullName: 'acme/api',
+            git: { url: 'https://github.com/acme/api.git', platform: 'github' },
+            branch: 'kilo/work',
+            branchMode: 'working',
+          },
+        ],
+      })
+    );
+    h.manager.submit(
+      SESSION_ID,
+      promptPayload('m1', { finalization: { autoCommit: true, condenseOnComplete: true } })
+    );
+    await settle();
+    h.manager.observeKiloEvent(completedKiloTurn());
+    await settle();
+
+    read.resolve('kilo/work');
+    await webAuthorized.promise;
+    await settle();
+
+    h.manager.submit(SESSION_ID, promptPayload('m2'));
+    await settle();
+    apiPrepare.resolve();
+    await settle();
+
+    expect(webSignal?.aborted).toBe(false);
+    expect(condenseSignal?.aborted).toBe(false);
+
+    webCommit.resolve();
+    condenseGate.resolve();
+    await settle();
+
+    const events = eventFrames(h.frames);
+    expect(events.filter(event => event.type === 'error')).toEqual([]);
+    const completed = events.filter(event => event.type === 'autocommit_completed');
+    expect(completed).toContainEqual(
+      expect.objectContaining({
+        type: 'autocommit_completed',
+        properties: expect.objectContaining({
+          repository: 'acme/web',
+          success: true,
+          message: 'acme/web: Changes committed; push command completed',
+        }),
+      })
+    );
+    expect(completed).toContainEqual(
+      expect.objectContaining({
+        type: 'autocommit_completed',
+        properties: expect.objectContaining({
+          repository: 'acme/api',
+          success: true,
+          skipped: true,
+          message: 'acme/api: Auto-commit skipped',
+        }),
+      })
+    );
+    expect(outcomeFrames(h.frames)).toEqual([]);
+  });
+
+  it('drops buffered preparation events and warnings when a follow-up invalidates the branch read', async () => {
+    const read = Promise.withResolvers<string>();
+    let reads = 0;
+    let commits = 0;
+    const h = createHarness({
+      readCurrentBranch: async () => {
+        reads += 1;
+        return reads === 1 ? read.promise : 'feature/follow-up';
+      },
+      runAutoCommit: async options => {
+        commits += 1;
+        options.onEvent({
+          streamEventType: 'autocommit_started',
+          timestamp: '2026-09-30T09:00:00.000Z',
+          data: { messageId: options.messageId, message: 'Generating commit message...' },
+        });
+        if (commits === 1) throw new Error('stale preparation failed');
+        return { success: true };
+      },
+    });
+    h.registerRoute(routeSpec());
+    h.manager.submit(SESSION_ID, promptPayload('m1', { finalization: { autoCommit: true } }));
+    await settle();
+    h.manager.observeKiloEvent(completedKiloTurn());
+    await settle();
+    expect(reads).toBe(1);
+
+    h.manager.submit(SESSION_ID, promptPayload('m2', { finalization: { autoCommit: true } }));
+    await settle();
+    read.resolve('feature/stale');
+    await settle();
+    expect(
+      eventFrames(h.frames).filter(
+        event =>
+          event.type === 'error' ||
+          event.type === 'autocommit_started' ||
+          event.type === 'autocommit_completed'
+      )
+    ).toEqual([]);
+    expect(outcomeFrames(h.frames)).toEqual([]);
+
+    h.manager.observeKiloEvent(completedKiloTurn());
+    await settle();
+    const events = eventFrames(h.frames);
+    expect(events.filter(event => event.type === 'autocommit_started')).toHaveLength(1);
+    expect(JSON.stringify(events)).not.toContain('stale preparation failed');
+    expect(outcomeFrames(h.frames)).toMatchObject([{ status: 'completed', lastMessageId: 'm2' }]);
+  });
+});
+
 describe('turn drain completion', () => {
   it('captures child and resumed-parent edits only after paired native completion', async () => {
     const drained = Promise.withResolvers<boolean>();
@@ -3835,6 +4660,10 @@ describe('GitHub review publication recovery', () => {
     manager.observeKiloEvent(assistantMessage(sessionID));
     manager.observeKiloEvent(publicationPart({ status: 'completed', output }, sessionID));
   };
+  const publicationResults = (frames: ControlPlaneWrapperFrame[]) =>
+    eventFrames(frames)
+      .filter(event => event.type === CONTROL_PLANE_REVIEW_PUBLICATION_RESULT_EVENT)
+      .map(event => event.properties);
 
   it.each(['success', 'reject', 'timeout'] as const)(
     'keeps the recovery HTTP boundary through its native close: %s',
@@ -4033,14 +4862,240 @@ describe('GitHub review publication recovery', () => {
     expect(outcomeFrames(h.frames)).toMatchObject([{ status: 'completed' }]);
   });
 
+  it('reports a verified publication once without its comment id', async () => {
+    const h = createHarness();
+    const spec = reviewSpec();
+    h.registerRoute(spec);
+    h.manager.submit(SESSION_ID, promptPayload('m1'));
+    await settle();
+    publish(h.manager, '{"verified":true,"commentId":99}');
+    h.manager.observeKiloEvent(completedKiloTurn());
+    await settle();
+    expect(publicationResults(h.frames)).toEqual([{ signal: 'verified', recovery: 'sealed' }]);
+    expect(JSON.stringify(publicationResults(h.frames))).not.toContain('99');
+  });
+
+  it('reports prompted then sealed when the publish tool was never called', async () => {
+    const h = createHarness();
+    const spec = reviewSpec();
+    h.registerRoute(spec);
+    h.manager.submit(SESSION_ID, promptPayload('m1'));
+    await settle();
+    h.manager.observeKiloEvent(completedKiloTurn());
+    await settle();
+    h.manager.observeKiloEvent(completedKiloTurn());
+    await settle();
+    expect(h.client(spec).prompts).toHaveLength(2);
+    expect(publicationResults(h.frames)).toEqual([
+      { signal: 'absent', recovery: 'prompted' },
+      { signal: 'absent', recovery: 'sealed' },
+    ]);
+  });
+
+  it('reports a terminal publish tool error by its code only', async () => {
+    const h = createHarness();
+    const spec = reviewSpec();
+    h.registerRoute(spec);
+    h.manager.submit(SESSION_ID, promptPayload('m1'));
+    await settle();
+    h.manager.observeKiloEvent(assistantMessage());
+    h.manager.observeKiloEvent(
+      publicationPart({ status: 'error', error: 'rate_limited: provider detail' })
+    );
+    h.manager.observeKiloEvent(completedKiloTurn());
+    await settle();
+    expect(publicationResults(h.frames)).toEqual([
+      { signal: 'error', errorCode: 'rate_limited', recovery: 'sealed' },
+    ]);
+    expect(JSON.stringify(publicationResults(h.frames))).not.toContain('provider detail');
+  });
+
+  it('reports an unknown tool error as unverified and prompts once', async () => {
+    const h = createHarness();
+    const spec = reviewSpec();
+    h.registerRoute(spec);
+    h.manager.submit(SESSION_ID, promptPayload('m1'));
+    await settle();
+    h.manager.observeKiloEvent(assistantMessage());
+    h.manager.observeKiloEvent(
+      publicationPart({ status: 'error', error: 'transport closed unexpectedly' })
+    );
+    h.manager.observeKiloEvent(completedKiloTurn());
+    await settle();
+    expect(publicationResults(h.frames)).toEqual([
+      { signal: 'error', errorCode: 'unverified', recovery: 'prompted' },
+    ]);
+    expect(JSON.stringify(publicationResults(h.frames))).not.toContain(
+      'transport closed unexpectedly'
+    );
+  });
+
+  it('reports a completed call without a usable result as unverified, not absent', async () => {
+    const h = createHarness();
+    const spec = reviewSpec();
+    h.registerRoute(spec);
+    h.manager.submit(SESSION_ID, promptPayload('m1'));
+    await settle();
+    h.manager.observeKiloEvent(assistantMessage());
+    h.manager.observeKiloEvent(
+      publicationPart({ status: 'completed', output: '{"verified":false}' })
+    );
+    h.manager.observeKiloEvent(completedKiloTurn());
+    await settle();
+    expect(publicationResults(h.frames)).toEqual([
+      { signal: 'error', errorCode: 'unverified', recovery: 'prompted' },
+    ]);
+  });
+
+  it('reports an observed call without a terminal result as unverified, not absent', async () => {
+    const h = createHarness();
+    const spec = reviewSpec();
+    h.registerRoute(spec);
+    h.manager.submit(SESSION_ID, promptPayload('m1'));
+    await settle();
+    h.manager.observeKiloEvent(assistantMessage());
+    h.manager.observeKiloEvent(publicationPart({ status: 'running' }));
+    h.manager.observeKiloEvent(completedKiloTurn());
+    await settle();
+    expect(publicationResults(h.frames)).toEqual([
+      { signal: 'error', errorCode: 'unverified', recovery: 'prompted' },
+    ]);
+  });
+
+  it('reports an interrupted observation as unverified when no result is known', async () => {
+    const h = createHarness({ nativeDrain: false });
+    const spec = reviewSpec();
+    h.registerRoute(spec);
+    h.manager.submit(SESSION_ID, promptPayload('m1'));
+    await settle();
+    h.manager.onFeedInterrupted('rt', runtimeKey(spec));
+    h.manager.observeKiloEvent(completedKiloTurn());
+    await settle();
+    expect(publicationResults(h.frames)).toEqual([
+      { signal: 'error', errorCode: 'unverified', recovery: 'prompted' },
+    ]);
+    h.manager.observeKiloEvent(completedKiloTurn());
+    await settle();
+    expect(publicationResults(h.frames)).toEqual([
+      { signal: 'error', errorCode: 'unverified', recovery: 'prompted' },
+      { signal: 'error', errorCode: 'unverified', recovery: 'sealed' },
+    ]);
+  });
+
+  it('reports a final sealed result when the recovery turn fails', async () => {
+    const h = createHarness();
+    const spec = reviewSpec();
+    h.registerRoute(spec);
+    h.manager.submit(SESSION_ID, promptPayload('m1'));
+    await settle();
+    h.manager.observeKiloEvent(completedKiloTurn());
+    await settle();
+    expect(publicationResults(h.frames)).toEqual([{ signal: 'absent', recovery: 'prompted' }]);
+
+    const errored = kilo2MessageActivity(
+      KILO_SESSION,
+      kilo2MessageSchema.parse({
+        id: 'msg_failed',
+        type: 'assistant',
+        time: { created: 1, completed: 2 },
+        error: { type: 'provider.unknown', message: 'Request failed' },
+      })
+    );
+    if (!errored) throw new Error('Expected assistant activity');
+    h.manager.observeActivity({
+      activity: { type: 'message', message: errored },
+      nativeRuntimeId: 'rt',
+      runtimeKey: runtimeKey(spec),
+    });
+    h.manager.observeKiloEvent(completedKiloTurn());
+    await settle();
+    expect(outcomeFrames(h.frames)).toMatchObject([{ status: 'failed' }]);
+    expect(publicationResults(h.frames)).toEqual([
+      { signal: 'absent', recovery: 'prompted' },
+      { signal: 'absent', recovery: 'sealed' },
+    ]);
+  });
+
+  it('reports a final sealed result when a v1 recovery turn fails', async () => {
+    const h = createHarness({ nativeDrain: false });
+    const spec = reviewSpec();
+    h.registerRoute(spec);
+    h.manager.submit(SESSION_ID, promptPayload('m1'));
+    await settle();
+    h.manager.observeKiloEvent(completedKiloTurn());
+    await settle();
+    expect(publicationResults(h.frames)).toEqual([{ signal: 'absent', recovery: 'prompted' }]);
+
+    h.manager.observeKiloEvent(
+      kiloEvent('message.updated', {
+        info: {
+          sessionID: KILO_SESSION,
+          id: 'msg_failed',
+          role: 'assistant',
+          error: {
+            name: 'APIError',
+            data: { statusCode: 503, message: 'Assistant service is unavailable' },
+          },
+        },
+      })
+    );
+    h.manager.observeKiloEvent(completedKiloTurn());
+    await settle();
+    expect(outcomeFrames(h.frames)).toMatchObject([{ status: 'failed' }]);
+    expect(publicationResults(h.frames)).toEqual([
+      { signal: 'absent', recovery: 'prompted' },
+      { signal: 'absent', recovery: 'sealed' },
+    ]);
+  });
+
+  it('keeps a verified signal when the turn settles as failed before recovery', async () => {
+    const h = createHarness();
+    const spec = reviewSpec();
+    h.registerRoute(spec);
+    h.manager.submit(SESSION_ID, promptPayload('m1'));
+    await settle();
+    publish(h.manager, '{"verified":true,"commentId":99}');
+    const errored = kilo2MessageActivity(
+      KILO_SESSION,
+      kilo2MessageSchema.parse({
+        id: 'msg_failed',
+        type: 'assistant',
+        time: { created: 3, completed: 4 },
+        error: { type: 'provider.unknown', message: 'Request failed' },
+      })
+    );
+    if (!errored) throw new Error('Expected assistant activity');
+    h.manager.observeActivity({
+      activity: { type: 'message', message: errored },
+      nativeRuntimeId: 'rt',
+      runtimeKey: runtimeKey(spec),
+    });
+    h.manager.observeKiloEvent(completedKiloTurn());
+    await settle();
+    expect(outcomeFrames(h.frames)).toMatchObject([{ status: 'failed' }]);
+    expect(publicationResults(h.frames)).toEqual([{ signal: 'verified', recovery: 'sealed' }]);
+  });
+
   it.each([
-    [{ type: 'provider.quota', message: 'Request failed', status: 402 }, 'insufficient_credits'],
-    [{ type: 'provider.quota', message: 'Request failed', status: 402.5 }, 'insufficient_credits'],
-    [{ type: 'provider.rate-limit', message: 'Request failed' }, 'rate_limited'],
-    [{ type: 'provider.future-error', message: 'Request failed' }, 'unknown'],
+    [
+      { type: 'provider.quota', message: 'Request failed', status: 402 },
+      'insufficient_credits',
+      undefined,
+    ],
+    [
+      { type: 'provider.quota', message: 'Request failed', status: 402.5 },
+      'insufficient_credits',
+      undefined,
+    ],
+    [{ type: 'provider.rate-limit', message: 'Request failed' }, 'rate_limited', undefined],
+    [
+      { type: 'provider.future-error', message: 'Request failed' },
+      'unknown',
+      'provider.future-error',
+    ],
   ] as const)(
     'reports Kilo v2 assistant error %j as %s when the root closes completed',
-    async (error, assistantReason) => {
+    async (error, assistantReason, assistantUnknownSubtype) => {
       const h = createHarness();
       const spec = reviewSpec();
       h.registerRoute(spec);
@@ -4065,12 +5120,43 @@ describe('GitHub review publication recovery', () => {
       h.manager.observeKiloEvent(completedKiloTurn());
       await settle();
 
-      expect(outcomeFrames(h.frames)).toMatchObject([
-        { status: 'failed', assistantReason, lastMessageId: 'm1' },
+      const frames = outcomeFrames(h.frames);
+      expect(frames).toMatchObject([
+        {
+          status: 'failed',
+          assistantReason,
+          lastMessageId: 'm1',
+          ...(assistantUnknownSubtype === undefined ? {} : { assistantUnknownSubtype }),
+        },
       ]);
+      if (assistantUnknownSubtype === undefined)
+        expect(frames[0]).not.toHaveProperty('assistantUnknownSubtype');
       expect(h.client(spec).prompts).toHaveLength(1);
     }
   );
+
+  it('reports the native subtype when a turn closes with an unclassified Kilo error', async () => {
+    const h = createHarness();
+    h.registerRoute(routeSpec());
+    h.manager.submit(SESSION_ID, promptPayload('m1'));
+    await settle();
+    h.manager.observeKiloEvent(
+      kiloEvent('session.turn.close', {
+        sessionID: KILO_SESSION,
+        reason: 'error',
+        error: nativeTurnError({ type: 'tool.input-incomplete', message: 'Request failed' }),
+      })
+    );
+    await settle();
+    expect(outcomeFrames(h.frames)).toMatchObject([
+      {
+        status: 'failed',
+        assistantReason: 'unknown',
+        assistantUnknownSubtype: 'tool.input-incomplete',
+        lastMessageId: 'm1',
+      },
+    ]);
+  });
 
   it.each(['none', 'older message update', 'older text delta'] as const)(
     'completes after assistant recovery with late activity: %s',
@@ -4505,6 +5591,740 @@ describe('GitHub review publication recovery', () => {
   });
 });
 
+describe('GitLab review publication recovery', () => {
+  function recoveryWarnings(frames: ControlPlaneWrapperFrame[]) {
+    return eventFrames(frames).filter(
+      event => event.properties.gitLabReviewRecoveryWarning !== undefined
+    );
+  }
+  const gitlabReviewSpec = () =>
+    routeSpec({
+      createdOnPlatform: 'code-review',
+      runtimeIsolation: 'per-session',
+      reviewPublicationTarget: {
+        platform: 'gitlab',
+        projectPath: 'acme/widgets',
+        mergeRequestIid: 7,
+      },
+    });
+  const glabPost = (command: string, exit: number, key: string) => ({
+    activity: {
+      type: 'part' as const,
+      part: {
+        sessionId: KILO_SESSION,
+        messageId: 'msg_assistant',
+        id: 'prt_glab',
+        kind: 'tool' as const,
+        tool: {
+          callId: 'call_glab',
+          name: 'bash',
+          status: 'completed' as const,
+          interactive: false,
+          command,
+          exit,
+        },
+      },
+    },
+    nativeRuntimeId: 'rt',
+    runtimeKey: key,
+  });
+  const assistantActivity = (key: string) => ({
+    activity: {
+      type: 'message' as const,
+      message: { sessionId: KILO_SESSION, id: 'msg_assistant', role: 'assistant' as const },
+    },
+    nativeRuntimeId: 'rt',
+    runtimeKey: key,
+  });
+  /** A true assistant turn: the message, then the text parts the harness streams. */
+  const replayAssistantText = (key: string, texts: string[]) => [
+    assistantActivity(key),
+    ...texts.map((text, index) => ({
+      activity: {
+        type: 'part' as const,
+        part: {
+          sessionId: KILO_SESSION,
+          messageId: 'msg_assistant',
+          id: `prt_text_${index}`,
+          kind: 'text' as const,
+          text,
+        },
+      },
+      nativeRuntimeId: 'rt',
+      runtimeKey: key,
+    })),
+  ];
+
+  it('sends one GitLab nudge with no GitHub wording, then seals on the next close', async () => {
+    const h = createHarness();
+    const spec = gitlabReviewSpec();
+    h.registerRoute(spec);
+    h.manager.submit(SESSION_ID, promptPayload('m1'));
+    await settle();
+    h.manager.observeKiloEvent(completedKiloTurn());
+    await settle();
+    expect(outcomeFrames(h.frames)).toEqual([]);
+    expect(h.client(spec).prompts).toHaveLength(2);
+    const nudge = h.client(spec).prompts[1];
+    expect(nudge.prompt).toContain('The turn ended before the review finished');
+    expect(nudge.prompt).not.toContain('code_review_publish_review_summary');
+    expect(nudge.messageId).toMatch(/^msg_/);
+    h.manager.observeKiloEvent(completedKiloTurn());
+    await settle();
+    expect(outcomeFrames(h.frames)).toMatchObject([{ status: 'completed', lastMessageId: 'm1' }]);
+    expect(h.client(spec).prompts).toHaveLength(2);
+    expect(recoveryWarnings(h.frames)).toEqual([
+      {
+        type: 'error',
+        properties: {
+          error: 'Review summary was not verified as published',
+          fatal: false,
+          gitLabReviewRecoveryWarning: 'unverified',
+          reviewPublicationRecoveryProvider: 'gitlab',
+        },
+      },
+    ]);
+    expect(
+      eventFrames(h.frames).filter(
+        event => event.type === CONTROL_PLANE_REVIEW_PUBLICATION_RESULT_EVENT
+      )
+    ).toEqual([]);
+  });
+
+  it('suppresses the nudge on the canonical prompt here-doc post after a text-only turn', async () => {
+    const h = createHarness();
+    const spec = gitlabReviewSpec();
+    h.registerRoute(spec);
+    h.manager.submit(SESSION_ID, promptPayload('m1'));
+    await settle();
+    for (const activity of replayAssistantText(runtimeKey(spec), [
+      'Publishing the review summary.',
+    ]))
+      h.manager.observeActivity(activity);
+    const post = [
+      'glab api --method POST "projects/acme%2Fwidgets/merge_requests/7/notes" \\',
+      '  -H "Content-Type: application/json" --input - << \'EOF\'',
+      '{"body":"<!-- kilo-review -->\\n## Code Review Summary"}',
+      'EOF',
+    ].join('\n');
+    h.manager.observeActivity(glabPost(post, 0, runtimeKey(spec)));
+    h.manager.observeKiloEvent(completedKiloTurn());
+    await settle();
+    expect(h.client(spec).prompts).toHaveLength(1);
+    expect(outcomeFrames(h.frames)).toMatchObject([{ status: 'completed' }]);
+  });
+
+  it('does not nudge a failed GitLab turn whose text-only output reports no actionable output', async () => {
+    const h = createHarness();
+    const spec = gitlabReviewSpec();
+    h.registerRoute(spec);
+    h.manager.submit(SESSION_ID, promptPayload('m1'));
+    await settle();
+    for (const activity of replayAssistantText(runtimeKey(spec), [
+      'The model reached its output limit. No actionable output was produced.',
+    ]))
+      h.manager.observeActivity(activity);
+    h.manager.observeKiloEvent(completedKiloTurn());
+    await settle();
+    expect(h.client(spec).prompts).toHaveLength(1);
+    expect(outcomeFrames(h.frames)).toMatchObject([{ status: 'failed', lastMessageId: 'm1' }]);
+  });
+
+  it('keeps the nudge when the glab post targets another merge request', async () => {
+    const h = createHarness();
+    const spec = gitlabReviewSpec();
+    h.registerRoute(spec);
+    h.manager.submit(SESSION_ID, promptPayload('m1'));
+    await settle();
+    h.manager.observeActivity(assistantActivity(runtimeKey(spec)));
+    h.manager.observeActivity(
+      glabPost(
+        'glab api --method POST projects/acme/widgets/merge_requests/8/notes --input /tmp/n.json',
+        0,
+        runtimeKey(spec)
+      )
+    );
+    h.manager.observeKiloEvent(completedKiloTurn());
+    await settle();
+    expect(h.client(spec).prompts).toHaveLength(2);
+  });
+
+  it.each(['reject', 'timeout'] as const)(
+    'does not retry a failed GitLab recovery: %s',
+    async result => {
+      const h = createHarness();
+      const spec = gitlabReviewSpec();
+      h.registerRoute(spec);
+      h.manager.submit(SESSION_ID, promptPayload('m1'));
+      await settle();
+      const submission = Promise.withResolvers<void>();
+      h.client(spec).setPromptImpl(opts =>
+        opts.messageId === 'm1' ? Promise.resolve() : submission.promise
+      );
+      h.manager.observeKiloEvent(completedKiloTurn());
+      await settle();
+      expect(h.client(spec).prompts).toHaveLength(2);
+      if (result === 'reject') submission.reject(new Error('provider response fixture'));
+      else h.fireTimeout(15_000);
+      await settle();
+      expect(outcomeFrames(h.frames)).toMatchObject([{ status: 'completed', lastMessageId: 'm1' }]);
+      expect(h.client(spec).prompts).toHaveLength(2);
+      expect(recoveryWarnings(h.frames)).toEqual([
+        {
+          type: 'error',
+          properties: {
+            error:
+              result === 'reject'
+                ? 'Review publication recovery submission failed'
+                : 'Review publication recovery submission timed out',
+            fatal: false,
+            gitLabReviewRecoveryWarning:
+              result === 'reject' ? 'submission_rejected' : 'submission_timeout',
+            reviewPublicationRecoveryProvider: 'gitlab',
+          },
+        },
+      ]);
+    }
+  );
+});
+
+describe('Bitbucket review publication recovery', () => {
+  const SCRATCH = '/tmp/bb-00000000-0000-4000-8000-000000000001/input.json';
+  const bitbucketReviewSpec = () =>
+    routeSpec({
+      createdOnPlatform: 'code-review',
+      runtimeIsolation: 'per-session',
+      env: {
+        KILO_BITBUCKET_REVIEW_TARGET: JSON.stringify({
+          pullRequestId: 42,
+          expectedHeadSha: 'a'.repeat(40),
+        }),
+      },
+    });
+  const SUMMARY_RESPONSE = JSON.stringify({
+    id: 501,
+    content: { raw: '## Code Review Summary\n\n**Status:** No Issues Found' },
+    user: { kind: 'workspace_access_token' },
+  });
+  const INLINE_RESPONSE = JSON.stringify({
+    id: 502,
+    content: { raw: '**WARNING:** Changed line' },
+    inline: { path: 'src/widget.ts', to: 42 },
+    user: { kind: 'workspace_access_token' },
+  });
+  const bitbucketPost = (command: string, exit: number, key: string, output?: string) => ({
+    activity: {
+      type: 'part' as const,
+      part: {
+        sessionId: KILO_SESSION,
+        messageId: 'msg_assistant',
+        id: 'prt_bb',
+        kind: 'tool' as const,
+        tool: {
+          callId: 'call_bb',
+          name: 'bash',
+          status: 'completed' as const,
+          interactive: false,
+          command,
+          exit,
+          ...(output === undefined ? {} : { output }),
+        },
+      },
+    },
+    nativeRuntimeId: 'rt',
+    runtimeKey: key,
+  });
+
+  const bitbucketWarnings = (frames: ControlPlaneWrapperFrame[]) =>
+    eventFrames(frames).filter(
+      event => event.properties.reviewPublicationRecoveryProvider === 'bitbucket'
+    );
+  const recoveryFailedWarning = {
+    type: 'error',
+    properties: {
+      error: 'Review publication recovery failed',
+      fatal: false,
+      gitLabReviewRecoveryWarning: 'recovery_failed',
+      reviewPublicationRecoveryProvider: 'bitbucket',
+      reviewPublicationSummaryWrite: 'not_attempted',
+    },
+  };
+
+  it('sends one Bitbucket summary nudge, then seals on the next close', async () => {
+    const h = createHarness();
+    const spec = bitbucketReviewSpec();
+    h.registerRoute(spec);
+    h.manager.submit(SESSION_ID, promptPayload('m1'));
+    await settle();
+    h.manager.observeKiloEvent(completedKiloTurn());
+    await settle();
+    expect(outcomeFrames(h.frames)).toEqual([]);
+    expect(h.client(spec).prompts).toHaveLength(2);
+    const nudge = h.client(spec).prompts[1];
+    expect(nudge.prompt).toContain('The turn ended before the review summary was published');
+    expect(nudge.prompt).toContain('run the instructed summary command exactly once');
+    expect(nudge.prompt).not.toContain('code_review_publish_review_summary');
+    h.manager.observeKiloEvent(completedKiloTurn());
+    await settle();
+    expect(outcomeFrames(h.frames)).toMatchObject([{ status: 'completed', lastMessageId: 'm1' }]);
+    expect(h.client(spec).prompts).toHaveLength(2);
+    expect(
+      eventFrames(h.frames).filter(
+        event =>
+          event.properties.gitLabReviewRecoveryWarning !== undefined &&
+          event.properties.reviewPublicationRecoveryProvider === 'bitbucket'
+      )
+    ).toEqual([
+      {
+        type: 'error',
+        properties: {
+          error: 'Review summary was not verified as published',
+          fatal: false,
+          gitLabReviewRecoveryWarning: 'unverified',
+          reviewPublicationRecoveryProvider: 'bitbucket',
+          reviewPublicationSummaryWrite: 'not_attempted',
+        },
+      },
+    ]);
+  });
+
+  it('records a summary write that exited non-zero in the seal warning', async () => {
+    const h = createHarness();
+    const spec = bitbucketReviewSpec();
+    h.registerRoute(spec);
+    h.manager.submit(SESSION_ID, promptPayload('m1'));
+    await settle();
+    h.manager.observeActivity({
+      activity: {
+        type: 'message',
+        message: { sessionId: KILO_SESSION, id: 'msg_assistant', role: 'assistant' },
+      },
+      nativeRuntimeId: 'rt',
+      runtimeKey: runtimeKey(spec),
+    });
+    h.manager.observeActivity(
+      bitbucketPost(
+        `bb comments create 42 --input - < ${SCRATCH}`,
+        1,
+        runtimeKey(spec),
+        `provider-body-secret\nbb: diffstat_file_limit_exceeded\n`
+      )
+    );
+    h.manager.observeKiloEvent(completedKiloTurn());
+    await settle();
+    h.manager.observeKiloEvent(completedKiloTurn());
+    await settle();
+    expect(h.client(spec).prompts).toHaveLength(2);
+    expect(
+      eventFrames(h.frames).filter(
+        event =>
+          event.properties.gitLabReviewRecoveryWarning !== undefined &&
+          event.properties.reviewPublicationRecoveryProvider === 'bitbucket'
+      )
+    ).toEqual([
+      {
+        type: 'error',
+        properties: {
+          error: 'Review summary was not verified as published',
+          fatal: false,
+          gitLabReviewRecoveryWarning: 'unverified',
+          reviewPublicationRecoveryProvider: 'bitbucket',
+          reviewPublicationSummaryWrite: 'attempted_exit_nonzero',
+          reviewPublicationSummaryWriteErrorClass: 'diffstat_limit',
+        },
+      },
+    ]);
+    expect(JSON.stringify(h.frames)).not.toContain('provider-body-secret');
+    expect(JSON.stringify(h.frames)).not.toContain('bb:');
+  });
+
+  it('records a zero-exit write the classifier did not credit', async () => {
+    const h = createHarness();
+    const spec = bitbucketReviewSpec();
+    h.registerRoute(spec);
+    h.manager.submit(SESSION_ID, promptPayload('m1'));
+    await settle();
+    h.manager.observeActivity({
+      activity: {
+        type: 'message',
+        message: { sessionId: KILO_SESSION, id: 'msg_assistant', role: 'assistant' },
+      },
+      nativeRuntimeId: 'rt',
+      runtimeKey: runtimeKey(spec),
+    });
+    h.manager.observeActivity(
+      bitbucketPost(
+        `bb comments create 42 --input - < ${SCRATCH}`,
+        0,
+        runtimeKey(spec),
+        INLINE_RESPONSE
+      )
+    );
+    h.manager.observeKiloEvent(completedKiloTurn());
+    await settle();
+    h.manager.observeKiloEvent(completedKiloTurn());
+    await settle();
+    expect(h.client(spec).prompts).toHaveLength(2);
+    expect(
+      eventFrames(h.frames).filter(
+        event =>
+          event.properties.gitLabReviewRecoveryWarning !== undefined &&
+          event.properties.reviewPublicationRecoveryProvider === 'bitbucket'
+      )
+    ).toEqual([
+      {
+        type: 'error',
+        properties: {
+          error: 'Review summary was not verified as published',
+          fatal: false,
+          gitLabReviewRecoveryWarning: 'unverified',
+          reviewPublicationRecoveryProvider: 'bitbucket',
+          reviewPublicationSummaryWrite: 'attempted_exit_zero',
+        },
+      },
+    ]);
+  });
+
+  it('records the stop signal when the recovery turn fails after a non-zero write', async () => {
+    const h = createHarness();
+    const spec = bitbucketReviewSpec();
+    h.registerRoute(spec);
+    h.manager.submit(SESSION_ID, promptPayload('m1'));
+    await settle();
+    h.manager.observeKiloEvent(completedKiloTurn());
+    await settle();
+    expect(h.client(spec).prompts).toHaveLength(2);
+    h.manager.observeActivity({
+      activity: {
+        type: 'message',
+        message: { sessionId: KILO_SESSION, id: 'msg_assistant', role: 'assistant' },
+      },
+      nativeRuntimeId: 'rt',
+      runtimeKey: runtimeKey(spec),
+    });
+    h.manager.observeActivity(
+      bitbucketPost(
+        `bb comments create 42 --input - < ${SCRATCH}`,
+        1,
+        runtimeKey(spec),
+        SUMMARY_RESPONSE
+      )
+    );
+    // The recovery turn fails after the failed write, so the review stays completed.
+    h.manager.observeKiloEvent(
+      kiloEvent('session.turn.close', {
+        sessionID: KILO_SESSION,
+        reason: 'error',
+        error: {
+          name: 'APIError',
+          data: { statusCode: 503, message: 'Assistant service is unavailable' },
+        },
+      })
+    );
+    await settle();
+    expect(outcomeFrames(h.frames)).toMatchObject([{ status: 'completed' }]);
+    expect(bitbucketWarnings(h.frames)).toEqual([
+      {
+        type: 'error',
+        properties: {
+          error: 'Review publication recovery failed',
+          fatal: false,
+          gitLabReviewRecoveryWarning: 'recovery_failed',
+          reviewPublicationRecoveryProvider: 'bitbucket',
+          reviewPublicationSummaryWrite: 'attempted_exit_nonzero',
+          reviewPublicationSummaryWriteErrorClass: 'unknown',
+        },
+      },
+    ]);
+  });
+
+  it('suppresses the nudge on a completed summary create and update', async () => {
+    for (const command of [
+      `bb comments create 42 --input - < ${SCRATCH}`,
+      `bb comments update 42 99 --input - < ${SCRATCH}`,
+    ]) {
+      const h = createHarness();
+      const spec = bitbucketReviewSpec();
+      h.registerRoute(spec);
+      h.manager.submit(SESSION_ID, promptPayload('m1'));
+      await settle();
+      h.manager.observeActivity({
+        activity: {
+          type: 'message',
+          message: { sessionId: KILO_SESSION, id: 'msg_assistant', role: 'assistant' },
+        },
+        nativeRuntimeId: 'rt',
+        runtimeKey: runtimeKey(spec),
+      });
+      h.manager.observeActivity(bitbucketPost(command, 0, runtimeKey(spec), SUMMARY_RESPONSE));
+      h.manager.observeKiloEvent(completedKiloTurn());
+      await settle();
+      expect(h.client(spec).prompts).toHaveLength(1);
+      expect(outcomeFrames(h.frames)).toMatchObject([{ status: 'completed' }]);
+    }
+  });
+
+  it('keeps the nudge when the create response is an inline finding', async () => {
+    const h = createHarness();
+    const spec = bitbucketReviewSpec();
+    h.registerRoute(spec);
+    h.manager.submit(SESSION_ID, promptPayload('m1'));
+    await settle();
+    h.manager.observeActivity({
+      activity: {
+        type: 'message',
+        message: { sessionId: KILO_SESSION, id: 'msg_assistant', role: 'assistant' },
+      },
+      nativeRuntimeId: 'rt',
+      runtimeKey: runtimeKey(spec),
+    });
+    h.manager.observeActivity(
+      bitbucketPost(
+        `bb comments create 42 --input - < ${SCRATCH}`,
+        0,
+        runtimeKey(spec),
+        INLINE_RESPONSE
+      )
+    );
+    h.manager.observeKiloEvent(completedKiloTurn());
+    await settle();
+    expect(h.client(spec).prompts).toHaveLength(2);
+  });
+
+  it('fails the review when its own turn reports an assistant error', async () => {
+    for (const nativeDrain of [true, false]) {
+      const h = createHarness({ nativeDrain });
+      const spec = bitbucketReviewSpec();
+      h.registerRoute(spec);
+      h.manager.submit(SESSION_ID, promptPayload('m1'));
+      await settle();
+      h.manager.observeKiloEvent(
+        kiloEvent('message.updated', {
+          info: {
+            sessionID: KILO_SESSION,
+            id: 'msg_failed',
+            role: 'assistant',
+            error: {
+              name: 'APIError',
+              data: { statusCode: 503, message: 'Assistant service is unavailable' },
+            },
+          },
+        })
+      );
+      h.manager.observeKiloEvent(completedKiloTurn());
+      await settle();
+      expect(h.client(spec).prompts).toHaveLength(1);
+      expect(outcomeFrames(h.frames)).toMatchObject([{ status: 'failed' }]);
+    }
+  });
+
+  it.each([true, false])(
+    'keeps the completed review when the recovery turn reports an assistant error (nativeDrain=%s)',
+    async nativeDrain => {
+      const h = createHarness({ nativeDrain });
+      const spec = bitbucketReviewSpec();
+      h.registerRoute(spec);
+      h.manager.submit(SESSION_ID, promptPayload('m1'));
+      await settle();
+      h.manager.observeKiloEvent(completedKiloTurn());
+      await settle();
+      expect(h.client(spec).prompts).toHaveLength(2);
+      h.manager.observeKiloEvent(
+        kiloEvent('message.updated', {
+          info: {
+            sessionID: KILO_SESSION,
+            id: 'msg_recovery',
+            role: 'assistant',
+            error: {
+              name: 'APIError',
+              data: { statusCode: 503, message: 'Assistant service is unavailable' },
+            },
+          },
+        })
+      );
+      h.manager.observeKiloEvent(completedKiloTurn());
+      await settle();
+      expect(outcomeFrames(h.frames)).toMatchObject([{ status: 'completed' }]);
+      expect(bitbucketWarnings(h.frames)).toEqual([recoveryFailedWarning]);
+    }
+  );
+
+  it.each([true, false])(
+    'keeps the completed review when the recovery turn reports a native error (nativeDrain=%s)',
+    async nativeDrain => {
+      const h = createHarness({ nativeDrain });
+      const spec = bitbucketReviewSpec();
+      h.registerRoute(spec);
+      h.manager.submit(SESSION_ID, promptPayload('m1'));
+      await settle();
+      h.manager.observeKiloEvent(completedKiloTurn());
+      await settle();
+      expect(h.client(spec).prompts).toHaveLength(2);
+      const error = {
+        name: 'APIError',
+        data: { statusCode: 503, message: 'Assistant service is unavailable' },
+      };
+      // Kilo v2 settles a native failure on the turn close; v1 emits a session error.
+      h.manager.observeKiloEvent(
+        nativeDrain
+          ? kiloEvent('session.turn.close', {
+              sessionID: KILO_SESSION,
+              reason: 'error',
+              error,
+            })
+          : kiloEvent('session.error', { sessionID: KILO_SESSION, error })
+      );
+      await settle();
+      expect(outcomeFrames(h.frames)).toMatchObject([{ status: 'completed' }]);
+      expect(bitbucketWarnings(h.frames)).toEqual([recoveryFailedWarning]);
+    }
+  );
+
+  it('keeps the completed review when the recovery prompt hits a native deadline', async () => {
+    const h = createHarness();
+    const spec = bitbucketReviewSpec();
+    h.registerRoute(spec);
+    h.manager.submit(SESSION_ID, promptPayload('m1'));
+    await settle();
+    h.manager.observeKiloEvent(completedKiloTurn());
+    await settle();
+    expect(h.client(spec).prompts).toHaveLength(2);
+    h.manager.onNativeDeadline(
+      runningState,
+      'no_progress',
+      undefined,
+      runtimeKey(spec),
+      Promise.resolve(true)
+    );
+    await settle();
+    expect(outcomeFrames(h.frames)).toMatchObject([{ status: 'completed' }]);
+    expect(bitbucketWarnings(h.frames)).toEqual([recoveryFailedWarning]);
+  });
+
+  it('fails the review when its own turn hits a native deadline before recovery', async () => {
+    const h = createHarness();
+    const spec = bitbucketReviewSpec();
+    h.registerRoute(spec);
+    h.manager.submit(SESSION_ID, promptPayload('m1'));
+    await settle();
+    h.manager.onNativeDeadline(
+      runningState,
+      'no_progress',
+      undefined,
+      runtimeKey(spec),
+      Promise.resolve(true)
+    );
+    await settle();
+    expect(outcomeFrames(h.frames)).toMatchObject([{ status: 'failed', reason: 'no_progress' }]);
+    expect(bitbucketWarnings(h.frames)).toEqual([]);
+  });
+
+  it('keeps the completed review when the recovery completion drain fails', async () => {
+    const h = createHarness();
+    const spec = bitbucketReviewSpec();
+    h.registerRoute(spec);
+    const client = h.client(spec);
+    h.manager.submit(SESSION_ID, promptPayload('m1'));
+    await settle();
+    h.manager.observeKiloEvent(completedKiloTurn());
+    await settle();
+    expect(client.prompts).toHaveLength(2);
+    client.setAutomaticDrainMarker(false);
+    client.setDrainImpl(() => new Promise(() => undefined));
+    h.setExecutionTree(KILO_SESSION, []);
+    h.manager.observeKiloEvent(completedKiloTurn());
+    await settle();
+    h.fireTimeout(SESSION_TIMERS.noProgressMs);
+    await settle();
+    expect(outcomeFrames(h.frames)).toMatchObject([{ status: 'completed' }]);
+    expect(client.aborts).toContain(KILO_SESSION);
+    expect(bitbucketWarnings(h.frames)).toEqual([recoveryFailedWarning]);
+  });
+
+  it('fails the review when its own completion drain fails before recovery', async () => {
+    const h = createHarness();
+    const spec = bitbucketReviewSpec();
+    h.registerRoute(spec);
+    const client = h.client(spec);
+    client.setAutomaticDrainMarker(false);
+    client.setDrainImpl(() => new Promise(() => undefined));
+    h.setExecutionTree(KILO_SESSION, []);
+    h.manager.submit(SESSION_ID, promptPayload('m1'));
+    await settle();
+    h.manager.observeKiloEvent(completedKiloTurn());
+    await settle();
+    h.fireTimeout(SESSION_TIMERS.noProgressMs);
+    await settle();
+    expect(outcomeFrames(h.frames)).toMatchObject([
+      { status: 'failed', reason: 'completion_quiet_drain' },
+    ]);
+    expect(client.prompts).toHaveLength(1);
+    expect(bitbucketWarnings(h.frames)).toEqual([]);
+  });
+
+  it('fails a follow-up prompt accepted after the recovery prompt', async () => {
+    const h = createHarness();
+    const spec = bitbucketReviewSpec();
+    h.registerRoute(spec);
+    const client = h.client(spec);
+    h.manager.submit(SESSION_ID, promptPayload('m1'));
+    await settle();
+    h.manager.observeKiloEvent(completedKiloTurn());
+    await settle();
+    expect(client.prompts).toHaveLength(2);
+    // The recovery turn closes but its completion drain never confirms, so the
+    // live turn is spent while a later prompt is accepted.
+    client.setAutomaticDrainMarker(false);
+    client.setDrainImpl(() => new Promise(() => undefined));
+    h.setExecutionTree(KILO_SESSION, []);
+    h.manager.observeKiloEvent(completedKiloTurn());
+    await settle();
+    h.manager.submit(SESSION_ID, promptPayload('m2'));
+    await settle();
+    // Kilo v2 settles a native failure on the turn close.
+    h.manager.observeKiloEvent(
+      kiloEvent('session.turn.close', {
+        sessionID: KILO_SESSION,
+        reason: 'error',
+        error: {
+          name: 'APIError',
+          data: { statusCode: 503, message: 'Assistant service is unavailable' },
+        },
+      })
+    );
+    await settle();
+    expect(outcomeFrames(h.frames)).toMatchObject([{ status: 'failed', lastMessageId: 'm2' }]);
+    expect(bitbucketWarnings(h.frames)).toEqual([]);
+  });
+
+  it('keeps the nudge when the summary write targets another pull request', async () => {
+    const h = createHarness();
+    const spec = bitbucketReviewSpec();
+    h.registerRoute(spec);
+    h.manager.submit(SESSION_ID, promptPayload('m1'));
+    await settle();
+    h.manager.observeActivity({
+      activity: {
+        type: 'message',
+        message: { sessionId: KILO_SESSION, id: 'msg_assistant', role: 'assistant' },
+      },
+      nativeRuntimeId: 'rt',
+      runtimeKey: runtimeKey(spec),
+    });
+    h.manager.observeActivity(
+      bitbucketPost(
+        `bb comments create 43 --input - < ${SCRATCH}`,
+        0,
+        runtimeKey(spec),
+        SUMMARY_RESPONSE
+      )
+    );
+    h.manager.observeKiloEvent(completedKiloTurn());
+    await settle();
+    expect(h.client(spec).prompts).toHaveLength(2);
+  });
+});
+
 describe('non-interactive review questions', () => {
   it('ignores cancellation aftershocks before a newer review has native execution evidence', async () => {
     const h = createHarness();
@@ -4614,6 +6434,32 @@ describe('non-interactive review questions', () => {
 });
 
 describe('turn answers', () => {
+  it('accepts only an owned native question for Factory and suppresses concurrent duplicate delivery', async () => {
+    const h = createHarness();
+    const spec = routeSpec();
+    h.registerRoute(spec);
+    const client = h.client(spec);
+    const pending = Promise.withResolvers<Awaited<ReturnType<WrapperKiloClient['getQuestions']>>>();
+    const getQuestions = mock(() => pending.promise);
+    client.client.reads.getQuestions = getQuestions;
+    await h.manager.answer(
+      SESSION_ID,
+      { action: 'permission', permissionId: 'q1', response: 'once' },
+      true
+    );
+    const first = h.manager.answer(SESSION_ID, { action: 'reject', questionId: 'q1' }, true);
+    await h.manager.answer(SESSION_ID, { action: 'reject', questionId: 'q1' }, true);
+    pending.resolve([
+      { id: 'q1', sessionID: KILO_SESSION, questions: [] },
+      { id: 'q_other', sessionID: 'another-kilo-session', questions: [] },
+    ]);
+    await first;
+    expect(getQuestions).toHaveBeenCalledTimes(1);
+    await h.manager.answer(SESSION_ID, { action: 'reject', questionId: 'q_other' }, true);
+    expect(client.questionRejections).toEqual([{ questionId: 'q1', directory: DIRECTORY }]);
+    expect(client.permissionAnswers).toEqual([]);
+  });
+
   it('delivers a question answer to the Kilo client for the route directory', async () => {
     const h = createHarness();
     h.registerRoute(routeSpec());
@@ -4848,6 +6694,43 @@ describe('turn route identity', () => {
     // reaches the person.
     expect(h.client(first).questionRejections).toHaveLength(0);
     expect(eventFrames(h.frames).filter(event => event.type === 'question.asked')).toHaveLength(1);
+  });
+
+  it('aborts auto-commit preparation without starting condense when the client retires during branch observation', async () => {
+    const read = Promise.withResolvers<string>();
+    let commits = 0;
+    let condenseSignal: AbortSignal | undefined;
+    const h = createHarness({
+      readCurrentBranch: async () => read.promise,
+      runAutoCommit: async options => {
+        if (options.beforeCommit !== undefined && !(await options.beforeCommit(options.signal)))
+          return { success: true, skipped: true };
+        commits++;
+        return { success: true };
+      },
+      runCondense: async options => {
+        condenseSignal = options.signal;
+        return { success: true, wasAborted: false };
+      },
+    });
+    const spec = routeSpec();
+    h.registerRoute(spec);
+    h.manager.submit(
+      SESSION_ID,
+      promptPayload('m1', { finalization: { autoCommit: true, condenseOnComplete: true } })
+    );
+    await settle();
+    h.manager.observeKiloEvent(completedKiloTurn());
+    await settle();
+    expect(condenseSignal).toBeUndefined();
+    h.retireClient(spec);
+    read.resolve('feature/retired');
+    await settle();
+    expect(commits).toBe(0);
+    expect(condenseSignal).toBeUndefined();
+    expect(outcomeFrames(h.frames)).toMatchObject([
+      { status: 'completed', lastMessageId: 'm1', branch: 'feature/retired' },
+    ]);
   });
 
   it('stops a running finalization step when the binding moves', async () => {
@@ -5782,7 +7665,51 @@ describe('completion ownership and transport bounds', () => {
     }
   );
 
-  it('does not start stale condense when a follow-up completes during old auto-commit', async () => {
+  it('does not start condense before branch acceptance and suppresses its aborted warning', async () => {
+    const read = Promise.withResolvers<string>();
+    let condenseSignal: AbortSignal | undefined;
+    const h = createHarness({
+      readCurrentBranch: async () => read.promise,
+      runCondense: async options => {
+        condenseSignal = options.signal;
+        await new Promise<void>(resolve => {
+          if (options.signal?.aborted) {
+            resolve();
+            return;
+          }
+          options.signal?.addEventListener('abort', () => resolve(), { once: true });
+        });
+        return { success: false, wasAborted: false, error: 'Condense aborted' };
+      },
+    });
+    h.registerRoute(routeSpec());
+    h.manager.submit(
+      SESSION_ID,
+      promptPayload('m1', { finalization: { condenseOnComplete: true } })
+    );
+    await settle();
+    h.manager.observeKiloEvent(completedKiloTurn());
+    await settle();
+    expect(condenseSignal).toBeUndefined();
+
+    read.resolve('feature/ready');
+    await settle();
+    expect(condenseSignal).toBeDefined();
+    expect(condenseSignal?.aborted).toBe(false);
+
+    h.fireTimeout(DEFAULT_CONDENSE_TIMEOUT_MS);
+    await settle();
+
+    const errors = eventFrames(h.frames)
+      .filter(event => event.type === 'error')
+      .map(event => event.properties?.error);
+    expect(errors).toEqual(['finalization timed out']);
+    expect(outcomeFrames(h.frames)).toMatchObject([
+      { status: 'completed', lastMessageId: 'm1', branch: 'feature/ready' },
+    ]);
+  });
+
+  it('runs optional steps together and finalizes a follow-up after old auto-commit settles', async () => {
     const commit = Promise.withResolvers<{ success: boolean }>();
     const order: string[] = [];
     const h = createHarness({
@@ -5807,10 +7734,10 @@ describe('completion ownership and transport bounds', () => {
     await settle();
     h.manager.observeKiloEvent(completedKiloTurn());
     await settle();
-    expect(order).toEqual(['commit']);
+    expect(order).toEqual(['commit', 'condense']);
     commit.resolve({ success: true });
     await settle();
-    expect(order).toEqual(['commit', 'commit', 'condense']);
+    expect(order).toEqual(['commit', 'condense', 'commit', 'condense']);
     expect(outcomeFrames(h.frames)).toMatchObject([{ status: 'completed', lastMessageId: 'm2' }]);
   });
 
@@ -6001,5 +7928,546 @@ describe('native feed gaps', () => {
     h.setState(KILO_SESSION, executionState(1));
     h.manager.refreshActivity(DIRECTORY);
     expect(outcomeFrames(h.frames)).toMatchObject([{ status: 'failed', reason: 'no_outcome' }]);
+  });
+});
+
+describe('native failure frames through the event feed', () => {
+  const ACCOUNT_QUOTA_MESSAGE = 'The usage limit for this account is reached. Try again later';
+  const GATEWAY_REFUSAL_BODY = JSON.stringify({
+    error: 'Rate limit exceeded',
+    error_type: 'rate_limit_exceeded',
+    account_quota: true,
+  });
+  const SHARED_PROVIDER_QUOTA_BODY = JSON.stringify({
+    error: { type: 'insufficient_quota', code: 'insufficient_quota' },
+  });
+
+  /**
+   * Drives one `session.execution.failed` frame through the real event feed and
+   * the turn manager. The native error is the only input: nothing here names the
+   * expected outcome reason.
+   */
+  async function outcomeForNativeFailure(error: Record<string, unknown>) {
+    const h = createHarness();
+    const received = Promise.withResolvers<void>();
+    const native = Bun.serve({
+      port: 0,
+      fetch(request) {
+        const path = new URL(request.url).pathname;
+        if (path === '/api/event')
+          return new Response(
+            new ReadableStream({
+              start(controller) {
+                controller.enqueue(
+                  new TextEncoder().encode(
+                    `data: ${JSON.stringify({
+                      id: 'evt_failed',
+                      type: 'session.execution.failed',
+                      created: 3,
+                      data: { sessionID: KILO_SESSION, error },
+                      location: { directory: DIRECTORY },
+                    })}\n\n`
+                  )
+                );
+                controller.close();
+              },
+            }),
+            { headers: { 'content-type': 'text/event-stream' } }
+          );
+        if (path.endsWith('/message')) return Response.json({ data: [], cursor: { next: null } });
+        return Response.json({
+          data: {
+            id: KILO_SESSION,
+            location: { directory: DIRECTORY },
+            time: { created: 1, updated: 3 },
+          },
+        });
+      },
+    });
+    const feed = createKilo2EventFeed({
+      source: {
+        server: { url: native.url.origin },
+        directory: DIRECTORY,
+        nativeRuntimeId: 'rt',
+      },
+      signal: AbortSignal.timeout(5000),
+      onEvent(event) {
+        h.manager.observeKiloEvent(event);
+        if (event.type === 'session.turn.close') received.resolve();
+      },
+      onFailure() {},
+    });
+    try {
+      h.registerRoute(routeSpec());
+      h.manager.submit(SESSION_ID, promptPayload('m1'));
+      await settle();
+      await feed.open();
+      await Promise.race([
+        received.promise,
+        Bun.sleep(2000).then(() => {
+          throw new Error('native close event was not emitted');
+        }),
+      ]);
+      return outcomeFrames(h.frames);
+    } finally {
+      feed.close();
+      await native.stop(true);
+    }
+  }
+
+  it.each([
+    [
+      'the gateway account allowance body',
+      GATEWAY_REFUSAL_BODY,
+      'account_quota_exceeded',
+      ACCOUNT_QUOTA_MESSAGE,
+    ],
+    [
+      'the shared-provider quota body',
+      SHARED_PROVIDER_QUOTA_BODY,
+      'account_quota_exceeded',
+      ACCOUNT_QUOTA_MESSAGE,
+    ],
+    ['no quota evidence', undefined, 'rate_limited', 'Assistant request was rate limited'],
+  ] as const)(
+    'settles a native rate-limit failure with %s',
+    async (_label, body, assistantReason, reason) => {
+      const outcomes = await outcomeForNativeFailure({
+        type: 'provider.rate-limit',
+        message: 'Rate limited',
+        status: 429,
+        ...(body === undefined ? {} : { response: { body } }),
+      });
+
+      expect(outcomes).toMatchObject([
+        { status: 'failed', assistantReason, reason, lastMessageId: 'm1' },
+      ]);
+    }
+  );
+});
+
+describe('Code Review startup catalog recovery', () => {
+  const reviewSpec = () =>
+    routeSpec({
+      createdOnPlatform: 'code-review',
+      githubReviewTarget: {
+        repo: 'acme/widgets',
+        pullRequestNumber: 42,
+        appType: 'standard',
+        botUserId: '123',
+      },
+    });
+
+  it.each([
+    {
+      placement: 'directory-keyed explicit allocation',
+      extra: {},
+    },
+    {
+      placement: 'per-session dedicated placement',
+      extra: { runtimeIsolation: 'per-session' as const },
+    },
+  ])(
+    'restarts once, rechecks the catalog and submits the same prompt once: $placement',
+    async ({ extra }) => {
+      const h = createHarness({
+        catalogCheck: async (_input, { call }) =>
+          call === 1
+            ? { state: 'transient_failure', kind: 'http', status: 500 }
+            : { state: 'ready' },
+      });
+      h.setExecutionTree(KILO_SESSION, []);
+      const spec = routeSpec({
+        createdOnPlatform: 'code-review',
+        githubReviewTarget: {
+          repo: 'acme/widgets',
+          pullRequestNumber: 42,
+          appType: 'standard',
+          botUserId: '123',
+        },
+        ...extra,
+      });
+      h.registerRoute(spec);
+      const previous = h.client(spec);
+      h.manager.submit(SESSION_ID, promptPayload('m1'));
+      await settle();
+
+      expect(h.catalogRestarts).toEqual([{ key: runtimeKey(spec) }]);
+      expect(h.catalogChecks).toHaveLength(2);
+      const current = h.client(spec);
+      expect(current).not.toBe(previous);
+      expect(previous.prompts).toHaveLength(0);
+      expect(current.prompts).toHaveLength(1);
+      expect(current.prompts[0]).toMatchObject({ sessionId: KILO_SESSION, messageId: 'm1' });
+      expect(h.logs).toContainEqual(expect.stringContaining('catalog recovery recovered'));
+      expect(h.diagnostics).toContainEqual({
+        event: 'wrapper.lifecycle',
+        fields: {
+          phase: 'catalog_recovery',
+          catalogFailureKind: 'http',
+          catalogFailureStatus: 500,
+          catalogRecoveryOutcome: 'recovered',
+          sessionId: SESSION_ID,
+          kiloSessionId: KILO_SESSION,
+        },
+      });
+    }
+  );
+
+  it('keeps one restart and one dispatch for a persistent transient failure', async () => {
+    const h = createHarness({
+      catalogCheck: async () => ({ state: 'transient_failure', kind: 'network' }),
+    });
+    h.setExecutionTree(KILO_SESSION, []);
+    const spec = reviewSpec();
+    h.registerRoute(spec);
+    const previous = h.client(spec);
+    h.manager.submit(SESSION_ID, promptPayload('m1'));
+    await settle();
+
+    expect(h.catalogRestarts).toHaveLength(1);
+    expect(h.catalogChecks).toHaveLength(2);
+    expect(previous.prompts).toHaveLength(0);
+    expect(h.client(spec).prompts).toHaveLength(1);
+    expect(h.logs).toContainEqual(expect.stringContaining('catalog recovery unresolved'));
+    expect(h.diagnostics).toContainEqual({
+      event: 'wrapper.lifecycle',
+      fields: {
+        phase: 'catalog_recovery',
+        catalogFailureKind: 'network',
+        catalogRecoveryOutcome: 'unresolved',
+        sessionId: SESSION_ID,
+        kiloSessionId: KILO_SESSION,
+      },
+    });
+  });
+
+  it('retains the old path for a non-transient catalog result', async () => {
+    const h = createHarness({
+      catalogCheck: async () => ({ state: 'unavailable' }),
+    });
+    h.setExecutionTree(KILO_SESSION, []);
+    const spec = reviewSpec();
+    h.registerRoute(spec);
+    const previous = h.client(spec);
+    h.manager.submit(SESSION_ID, promptPayload('m1'));
+    await settle();
+
+    expect(h.catalogRestarts).toEqual([]);
+    expect(h.catalogChecks).toHaveLength(1);
+    expect(h.client(spec)).toBe(previous);
+    expect(previous.prompts).toHaveLength(1);
+  });
+
+  it('does not probe or restart a review runtime shared with another route', async () => {
+    const h = createHarness({
+      catalogCheck: async () => ({ state: 'transient_failure', kind: 'http', status: 500 }),
+    });
+    h.setExecutionTree(KILO_SESSION, []);
+    const spec = reviewSpec();
+    h.registerRoute(spec);
+    h.registerRoute(
+      routeSpec({
+        sessionId: 'workspace_sibling',
+        kiloSessionId: 'ses_sibling',
+      })
+    );
+    const previous = h.client(spec);
+    h.manager.submit(SESSION_ID, promptPayload('m1'));
+    await settle();
+
+    expect(h.catalogChecks).toEqual([]);
+    expect(h.catalogRestarts).toEqual([]);
+    expect(h.client(spec)).toBe(previous);
+    expect(previous.prompts).toHaveLength(1);
+  });
+
+  it('does not probe or restart while a native execution is live', async () => {
+    const h = createHarness({
+      catalogCheck: async () => ({ state: 'transient_failure', kind: 'network' }),
+    });
+    h.setState(KILO_SESSION, runningState);
+    h.setExecutionTree(KILO_SESSION, [1]);
+    const spec = reviewSpec();
+    h.registerRoute(spec);
+    const previous = h.client(spec);
+    h.manager.submit(SESSION_ID, promptPayload('m1'));
+    await settle();
+
+    expect(h.catalogChecks).toEqual([]);
+    expect(h.catalogRestarts).toEqual([]);
+    expect(previous.prompts).toHaveLength(1);
+  });
+
+  it('does not restart for a later prompt after the review prompt was dispatched', async () => {
+    const h = createHarness({ catalogCheck: async () => ({ state: 'ready' }) });
+    h.setExecutionTree(KILO_SESSION, []);
+    const spec = reviewSpec();
+    h.registerRoute(spec);
+    h.manager.submit(SESSION_ID, promptPayload('m1'));
+    await settle();
+    h.manager.submit(SESSION_ID, promptPayload('m2'));
+    await settle();
+
+    expect(h.catalogChecks).toHaveLength(1);
+    expect(h.catalogRestarts).toEqual([]);
+    expect(h.client(spec).prompts.map(prompt => prompt.messageId)).toEqual(['m1', 'm2']);
+  });
+
+  it('keeps the existing path when the runtime refuses the idle restart', async () => {
+    const h = createHarness({
+      catalogCheck: async () => ({ state: 'transient_failure', kind: 'http', status: 500 }),
+      catalogRestart: async () => false,
+    });
+    h.setExecutionTree(KILO_SESSION, []);
+    const spec = reviewSpec();
+    h.registerRoute(spec);
+    const previous = h.client(spec);
+    h.manager.submit(SESSION_ID, promptPayload('m1'));
+    await settle();
+
+    expect(h.catalogRestarts).toHaveLength(1);
+    expect(h.client(spec)).toBe(previous);
+    expect(previous.prompts).toHaveLength(1);
+    expect(h.logs).toContainEqual(expect.stringContaining('catalog recovery not restarted'));
+    expect(h.diagnostics).toContainEqual({
+      event: 'wrapper.lifecycle',
+      fields: {
+        phase: 'catalog_recovery',
+        catalogFailureKind: 'http',
+        catalogFailureStatus: 500,
+        catalogRecoveryOutcome: 'restart_failed',
+        sessionId: SESSION_ID,
+        kiloSessionId: KILO_SESSION,
+      },
+    });
+  });
+
+  it('preserves cancellation during the restart without dispatching a prompt', async () => {
+    const restart = Promise.withResolvers<boolean>();
+    const h = createHarness({
+      catalogCheck: async () => ({ state: 'transient_failure', kind: 'network' }),
+      catalogRestart: async () => restart.promise,
+    });
+    h.setExecutionTree(KILO_SESSION, []);
+    const spec = reviewSpec();
+    h.registerRoute(spec);
+    const previous = h.client(spec);
+    h.manager.submit(SESSION_ID, promptPayload('m1'));
+    await settle();
+    expect(h.catalogRestarts).toHaveLength(1);
+    expect(previous.prompts).toHaveLength(0);
+
+    h.manager.abort(SESSION_ID);
+    await settle();
+    expect(outcomeFrames(h.frames)).toMatchObject([{ status: 'cancelled' }]);
+    expect(h.diagnostics).toContainEqual({
+      event: 'wrapper.lifecycle',
+      fields: {
+        phase: 'catalog_recovery',
+        catalogFailureKind: 'network',
+        catalogRecoveryOutcome: 'cancelled',
+        sessionId: SESSION_ID,
+        kiloSessionId: KILO_SESSION,
+      },
+    });
+    restart.resolve(true);
+    await settle();
+    expect(previous.prompts).toHaveLength(0);
+    expect(h.client(spec).prompts).toHaveLength(0);
+  });
+
+  it('preserves cancellation during the post-restart catalog recheck', async () => {
+    const verify = Promise.withResolvers<ModelCatalogCheck>();
+    const h = createHarness({
+      catalogCheck: async (_input, { call }) =>
+        call === 1 ? { state: 'transient_failure', kind: 'http', status: 500 } : verify.promise,
+    });
+    h.setExecutionTree(KILO_SESSION, []);
+    const spec = reviewSpec();
+    h.registerRoute(spec);
+    const previous = h.client(spec);
+    h.manager.submit(SESSION_ID, promptPayload('m1'));
+    await settle();
+    expect(h.catalogChecks).toHaveLength(2);
+
+    h.manager.abort(SESSION_ID);
+    await settle();
+    expect(outcomeFrames(h.frames)).toMatchObject([{ status: 'cancelled' }]);
+    verify.resolve({ state: 'ready' });
+    await settle();
+    expect(h.diagnostics).toContainEqual({
+      event: 'wrapper.lifecycle',
+      fields: {
+        phase: 'catalog_recovery',
+        catalogFailureKind: 'http',
+        catalogFailureStatus: 500,
+        catalogRecoveryOutcome: 'cancelled',
+        sessionId: SESSION_ID,
+        kiloSessionId: KILO_SESSION,
+      },
+    });
+    expect(previous.prompts).toHaveLength(0);
+    expect(h.client(spec).prompts).toHaveLength(0);
+  });
+
+  it('records a delivery timeout during restart separately from cancellation', async () => {
+    const restart = Promise.withResolvers<boolean>();
+    const h = createHarness({
+      catalogCheck: async () => ({ state: 'transient_failure', kind: 'network' }),
+      catalogRestart: async () => restart.promise,
+    });
+    h.setExecutionTree(KILO_SESSION, []);
+    const spec = reviewSpec();
+    h.registerRoute(spec);
+    const previous = h.client(spec);
+    h.manager.submit(SESSION_ID, promptPayload('m1'));
+    await settle();
+    expect(h.catalogRestarts).toHaveLength(1);
+
+    h.advance(120_000);
+    h.manager.tick();
+    await settle();
+    expect(outcomeFrames(h.frames)).toMatchObject([{ status: 'failed', reason: 'prompt_failed' }]);
+    expect(h.diagnostics).toContainEqual({
+      event: 'wrapper.lifecycle',
+      fields: {
+        phase: 'catalog_recovery',
+        catalogFailureKind: 'network',
+        catalogRecoveryOutcome: 'delivery_failed',
+        sessionId: SESSION_ID,
+        kiloSessionId: KILO_SESSION,
+      },
+    });
+    restart.resolve(true);
+    await settle();
+    expect(previous.prompts).toHaveLength(0);
+    expect(h.client(spec).prompts).toHaveLength(0);
+  });
+
+  it('preserves the initial-turn fence across a same-binding re-registration', async () => {
+    const h = createHarness({ catalogCheck: async () => ({ state: 'ready' }) });
+    h.setExecutionTree(KILO_SESSION, []);
+    const spec = reviewSpec();
+    h.registerRoute(spec);
+    h.manager.submit(SESSION_ID, promptPayload('m1'));
+    await settle();
+    h.registerRoute({ ...spec, attemptId: 'attempt-2' });
+    h.manager.submit(SESSION_ID, promptPayload('m2'));
+    await settle();
+
+    expect(h.catalogChecks).toHaveLength(1);
+    expect(h.catalogRestarts).toEqual([]);
+    expect(h.client(spec).prompts.map(prompt => prompt.messageId)).toEqual(['m1', 'm2']);
+  });
+
+  it('keeps recovery eligibility through a same-binding re-registration during the probe', async () => {
+    const probe = Promise.withResolvers<ModelCatalogCheck>();
+    const h = createHarness({
+      catalogCheck: async (_input, { call }) => (call === 1 ? probe.promise : { state: 'ready' }),
+    });
+    h.setExecutionTree(KILO_SESSION, []);
+    const spec = reviewSpec();
+    h.registerRoute(spec);
+    const previous = h.client(spec);
+    h.manager.submit(SESSION_ID, promptPayload('m1'));
+    await settle();
+    expect(h.catalogChecks).toHaveLength(1);
+
+    h.registerRoute({ ...spec, attemptId: 'attempt-2' });
+    probe.resolve({ state: 'transient_failure', kind: 'network' });
+    await settle();
+
+    expect(h.catalogRestarts).toHaveLength(1);
+    expect(h.catalogChecks).toHaveLength(2);
+    expect(previous.prompts).toHaveLength(0);
+    expect(h.client(spec).prompts).toHaveLength(1);
+  });
+
+  it('recovers after a delayed catalog status transition and submits once', async () => {
+    let modelReads = 0;
+    let statusReads = 0;
+    let promptPosts = 0;
+    let useReadyCatalog = false;
+    const stub = Bun.serve({
+      hostname: '127.0.0.1',
+      port: 0,
+      fetch(request) {
+        const url = new URL(request.url);
+        if (url.pathname === '/api/model') {
+          modelReads += 1;
+          return Response.json({
+            data: useReadyCatalog ? [{ providerID: 'kilo', id: 'test/model' }] : [],
+          });
+        }
+        if (url.pathname === '/api/rpc/kilocode.gateway/catalog.status') {
+          statusReads += 1;
+          if (!useReadyCatalog && statusReads === 1)
+            return Response.json({ type: 'rpc.unavailable' }, { status: 400 });
+          return Response.json({
+            output: { failure: useReadyCatalog ? null : { kind: 'http', status: 500 } },
+          });
+        }
+        if (url.pathname.endsWith('/prompt')) promptPosts += 1;
+        return new Response(null, { status: 204 });
+      },
+    });
+    const makeHarness = () =>
+      createKilo2Harness({
+        server: { url: stub.url.toString(), authorization: 'Basic test' },
+        directory: DIRECTORY,
+        lifecycle: createKilo2Lifecycle(),
+        wait: async () => {},
+      });
+    let harness = makeHarness();
+    let restarts = 0;
+    const spec = routeSpec({ createdOnPlatform: 'code-review' });
+    const runtime: TurnKiloRuntime = {
+      nativeRuntimeId: 'rt',
+      directory: DIRECTORY,
+      env: {},
+      get client() {
+        return harness;
+      },
+      ensure: async () => harness,
+      isSuspected: () => false,
+      isRestarting: () => false,
+      isUnavailable: () => false,
+      isRetiredClient: () => false,
+      sessionState: () => undefined,
+      liveTreeExecutions: () => [],
+      refreshActivity: async () => undefined,
+      restartIdleCatalog: async canRestart => {
+        if (!canRestart()) return false;
+        restarts += 1;
+        useReadyCatalog = true;
+        harness = makeHarness();
+        return true;
+      },
+    };
+    const frames: ControlPlaneWrapperFrame[] = [];
+    const manager = createTurnManager({
+      timers: { wrapper: SESSION_TIMERS } as never,
+      emit: frame => frames.push(frame),
+      runtimes: { get: key => (key === runtimeKey(spec) ? runtime : undefined) },
+      materializeAttachments: (async (input: { prompt?: string; parts?: unknown[] }) =>
+        input) as never,
+      runCondense: async () => ({ success: true, wasAborted: false }) as never,
+      runAutoCommit: async () => ({ success: true }) as never,
+    });
+    try {
+      manager.registerRoute(spec);
+      manager.submit(SESSION_ID, promptPayload('m1'));
+      const deadline = Date.now() + 5_000;
+      while ((restarts === 0 || promptPosts === 0) && Date.now() < deadline) await Bun.sleep(10);
+      await settle();
+
+      expect(restarts).toBe(1);
+      expect(statusReads).toBe(2);
+      expect(modelReads).toBe(3);
+      expect(promptPosts).toBe(1);
+    } finally {
+      await stub.stop(true);
+    }
   });
 });

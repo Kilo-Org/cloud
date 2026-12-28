@@ -2,6 +2,7 @@ import { execFileSync } from 'node:child_process';
 import * as fs from 'node:fs';
 import * as net from 'node:net';
 import * as path from 'node:path';
+import { parseEnvValue, quoteEnvValue } from '../../packages/env-config/src/index';
 import { getService, getInfraProfile, getAllInfraProfiles, serviceCommand } from './services';
 import { shellQuote } from './shell';
 import {
@@ -166,6 +167,7 @@ const CLOUD_AGENT_PUBLIC_TUNNEL_KEYS = [
   'WORKER_URL',
   'KILOCODE_BACKEND_BASE_URL',
   'KILO_SESSION_INGEST_URL',
+  'CLOUD_AGENT_MCP_URL_OVERRIDE',
 ] as const;
 
 export function cloudAgentDevVarsPath(repoRoot: string): string {
@@ -186,6 +188,7 @@ export function snapshotCloudAgentPublicTunnelEnv(
       WORKER_URL: readEnvValue(envPath, 'WORKER_URL'),
       KILOCODE_BACKEND_BASE_URL: readEnvValue(envPath, 'KILOCODE_BACKEND_BASE_URL'),
       KILO_SESSION_INGEST_URL: readEnvValue(envPath, 'KILO_SESSION_INGEST_URL'),
+      CLOUD_AGENT_MCP_URL_OVERRIDE: readEnvValue(envPath, 'CLOUD_AGENT_MCP_URL_OVERRIDE'),
     },
     mtime: readEnvMtime(envPath),
   };
@@ -207,18 +210,21 @@ export async function waitForCloudAgentPublicTunnelCapture(
 
 export function buildLogPipeCommand(logPath: string): string {
   const repoRoot = findRepoRoot();
-  const filterPath = path.join(repoRoot, 'dev', 'local', 'log-filter.ts');
-  // Absolute tsx path and an explicit cd: tmux pipe-pane commands inherit the
-  // tmux *server's* PATH and cwd. A server started outside direnv has no
-  // node_modules/.bin, and a server whose start directory was deleted makes
-  // `tsx` die on `uv_cwd` before it can read the filter.
-  const tsxPath = path.join(repoRoot, 'node_modules', '.bin', 'tsx');
-  return `cd ${shellQuote(repoRoot)} && ${shellQuote(tsxPath)} ${shellQuote(filterPath)} >> ${shellQuote(logPath)}`;
+  const filterPath = path.join(repoRoot, 'dev', 'local', 'log-filter.awk');
+  // The filter script path is absolute and the command changes directory
+  // explicitly: tmux pipe-pane commands inherit the tmux *server's* cwd, and a
+  // server whose start directory was deleted makes relative paths fail. `awk`
+  // itself is a POSIX base utility in /usr/bin and resolves through the
+  // server's PATH; the old absolute-path guard covered node_modules/.bin.
+  // One awk process replaces the tsx CLI and its Node child per pane; LC_ALL=C
+  // makes awk treat input as bytes so UTF-8 log text passes through (macOS awk
+  // aborts on non-ASCII input in a UTF-8 locale).
+  return `cd ${shellQuote(repoRoot)} && LC_ALL=C awk -f ${shellQuote(filterPath)} >> ${shellQuote(logPath)}`;
 }
 
 export function buildFollowLogPipeCommand(logPath: string, followPath: string): string {
-  // Group the cd+tsx command: `|` binds tighter than `&&`, so an ungrouped
-  // `tee | cd && tsx` would run tsx with no pane stdin.
+  // Group the cd+filter command: `|` binds tighter than `&&`, so an ungrouped
+  // `tee | cd && awk` would run awk with no pane stdin.
   return `tee -a ${shellQuote(followPath)} | ( ${buildLogPipeCommand(logPath)} )`;
 }
 
@@ -512,7 +518,7 @@ export function composeInterpolatedKeys(composeFilePath: string): string[] {
 /** Compose-safe assignment: quote and escape only when the value needs it. */
 export function formatComposeEnvAssignment(key: string, value: string): string {
   if (/^[A-Za-z0-9_./:@%+=,-]*$/.test(value)) return `${key}=${value}`;
-  return `${key}="${value.replace(/\\/g, '\\\\').replace(/"/g, '\\"').replace(/\n/g, '\\n')}"`;
+  return `${key}=${quoteEnvValue(value)}`;
 }
 
 /**
@@ -612,11 +618,9 @@ export function readEnvValue(filePath: string, key: string): string | undefined 
   const escapedKey = key.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
   const match = new RegExp(`^${escapedKey}=(.*)$`, 'm').exec(content);
   if (!match) return undefined;
-  // Strip matching surrounding quotes so KEY="" and KEY='' read as empty
-  // strings rather than two-character strings containing the quotes.
   // Returns "" (not undefined) for explicitly-empty values so callers can
   // distinguish "key absent from file" from "key present but empty".
-  return match[1].replace(/^"(.*)"$/, '$1').replace(/^'(.*)'$/, '$1');
+  return parseEnvValue(match[1]);
 }
 
 export function readEnvMtime(filePath: string): number | undefined {

@@ -12,10 +12,14 @@ import {
   kilo_pass_org_supplements,
   kilo_pass_org_term_versions,
   organization_memberships,
-  organization_seats_purchases,
   organizations,
 } from '@kilocode/db/schema';
 import { ORGANIZATION_BILLING_ROLES } from '@kilocode/app-shared/organizations';
+import {
+  KiloPassOrgBonusState,
+  type KiloPassOrgSummaryState,
+  getKiloPassTierDisplayName,
+} from '@kilocode/app-shared/commerce';
 import {
   KiloPassOrgAgreementState,
   KiloPassOrgBonusMode,
@@ -26,7 +30,8 @@ import {
   KiloPassCadence,
   KiloPassTier,
 } from '@kilocode/db/schema-types';
-import { and, asc, desc, eq, inArray, isNull, lte, ne, sql } from 'drizzle-orm';
+import { TRPCError } from '@trpc/server';
+import { and, asc, desc, eq, inArray, isNull, lte, ne, or, sql } from 'drizzle-orm';
 import { db, type DrizzleTransaction } from '@kilocode/web-shared/lib/drizzle';
 import { reconcileCreditExpirationsInTransaction } from '@kilocode/db/credit-expiration';
 import { recordRefundDebtRepayment } from '@kilocode/db/credit-refund-repayments';
@@ -45,29 +50,17 @@ import {
   type IssuanceWindow,
   validateAllocation,
 } from './calculations';
+import { getActiveKiloPassSeatSubscription } from './seat-subscription';
+import type {
+  KiloPassCadenceValue,
+  KiloPassTierValue,
+} from '@kilocode/web-shared/lib/kilo-pass/enums';
 
-export type OrganizationKiloPassState =
-  | 'unavailable'
-  | 'pending_payment'
-  | 'active'
-  | 'cancel_at_period_end'
-  | 'ended'
-  | 'blocked'
-  | 'failed';
-export type OrganizationKiloPassCommercialState =
-  | 'pending_payment'
-  | 'active'
-  | 'cancel_at_period_end'
-  | 'ended';
-export type OrganizationKiloPassProcessingCondition =
-  | 'ready'
-  | 'manual'
-  | 'blocked'
-  | 'overallocated'
-  | 'failed'
-  | 'suspended_for_review';
-type Tier = 'tier_19' | 'tier_49' | 'tier_199';
-type Cadence = 'monthly' | 'yearly';
+export type OrganizationKiloPassState = KiloPassOrgSummaryState;
+export type OrganizationKiloPassCommercialState = KiloPassOrgAgreementState;
+export type OrganizationKiloPassProcessingCondition = KiloPassOrgProcessingCondition;
+type Tier = KiloPassTierValue;
+type Cadence = KiloPassCadenceValue;
 type Allocation = { organizationId: string; passCapacity: number };
 type DisplayTerms = {
   tier: Tier;
@@ -95,7 +88,7 @@ export type OrganizationKiloPassService = {
   }>;
   getSetup(input: { organizationId: string }): Promise<{
     paidSeatCount: number;
-    cadence: 'monthly' | 'yearly';
+    cadence: Cadence;
     renewalAt: string;
     planVersion: number;
     children: { id: string; name: string }[];
@@ -131,7 +124,7 @@ export type OrganizationKiloPassService = {
       qualifyingSpendMicrodollars: number;
       unlockTargetMicrodollars: number;
       bonusCreditsMicrodollars: number;
-      bonusState: 'locked' | 'unlocked' | 'upfront_granted' | 'expired' | 'missed';
+      bonusState: KiloPassOrgBonusState;
     }[];
     nextAllocations: {
       organizationId: string;
@@ -213,24 +206,19 @@ const iso = (value: string | Date | null) =>
 const requiredIso = (value: string | Date) => new Date(value).toISOString();
 const asDate = (value: string | Date) => new Date(value);
 const termPrice: Record<Tier, number> = {
-  tier_19: 19_000_000,
-  tier_49: 49_000_000,
-  tier_199: 199_000_000,
+  [KiloPassTier.Tier19]: 19_000_000,
+  [KiloPassTier.Tier49]: 49_000_000,
+  [KiloPassTier.Tier199]: 199_000_000,
 };
 const termBonus: Record<Tier, number> = {
-  tier_19: 4_000_000,
-  tier_49: 12_000_000,
-  tier_199: 50_000_000,
-};
-const tierName: Record<Tier, string> = {
-  tier_19: 'Starter',
-  tier_49: 'Pro',
-  tier_199: 'Expert',
+  [KiloPassTier.Tier19]: 4_000_000,
+  [KiloPassTier.Tier49]: 12_000_000,
+  [KiloPassTier.Tier199]: 50_000_000,
 };
 const dbTier: Record<Tier, KiloPassTier> = {
-  tier_19: KiloPassTier.Tier19,
-  tier_49: KiloPassTier.Tier49,
-  tier_199: KiloPassTier.Tier199,
+  [KiloPassTier.Tier19]: KiloPassTier.Tier19,
+  [KiloPassTier.Tier49]: KiloPassTier.Tier49,
+  [KiloPassTier.Tier199]: KiloPassTier.Tier199,
 };
 const dbCadence: Record<Cadence, KiloPassCadence> = {
   monthly: KiloPassCadence.Monthly,
@@ -262,7 +250,7 @@ function displayTerms(term: {
   const tier = term.tier as Tier;
   return {
     tier,
-    tierName: tierName[tier],
+    tierName: getKiloPassTierDisplayName(tier as KiloPassTier),
     pricePerPassUsd: term.billing_price_microdollars_per_pass / 1_000_000,
     baseCreditsPerPassUsd: term.base_credit_microdollars_per_pass / 1_000_000,
     bonusCreditsPerPassUsd: term.bonus_credit_microdollars_per_pass / 1_000_000,
@@ -276,7 +264,7 @@ function standardDisplayTerms(cadence: Cadence): DisplayTerms[] {
     .filter(term => term.cadence === cadence)
     .map(term => ({
       tier: term.tier,
-      tierName: tierName[term.tier],
+      tierName: getKiloPassTierDisplayName(term.tier as KiloPassTier),
       pricePerPassUsd: term.billingPriceMicrodollarsPerPass / 1_000_000,
       baseCreditsPerPassUsd: term.baseCreditMicrodollarsPerPass / 1_000_000,
       bonusCreditsPerPassUsd: term.bonusCreditMicrodollarsPerPass / 1_000_000,
@@ -882,6 +870,13 @@ export async function activatePaidAgreement(input: {
         idempotency_key: `paid-credit-terms:${existing.id}:${input.paidFrom.toISOString()}`,
       })
       .onConflictDoNothing();
+    // An older invoice that arrives late can end before the stored term starts.
+    // Moving paid_from back would span the unpaid gap, and the cron issues every
+    // month of the span, so the late invoice only issues its own first window.
+    const paidFrom =
+      existing.paid_from && input.paidUntil < asDate(existing.paid_from)
+        ? asDate(existing.paid_from)
+        : input.paidFrom;
     const pendingCapacityEffectiveAt = existing.next_capacity_effective_at
       ? asDate(existing.next_capacity_effective_at)
       : null;
@@ -908,7 +903,7 @@ export async function activatePaidAgreement(input: {
           appliesPendingCapacity || replacesPendingCapacity
             ? null
             : existing.next_capacity_effective_at,
-        paid_from: input.paidFrom.toISOString(),
+        paid_from: paidFrom.toISOString(),
         paid_until: paidUntil.toISOString(),
         activation_provider_event_id:
           existing.activation_provider_event_id ?? input.providerEventId,
@@ -1008,8 +1003,16 @@ export async function retryOrganizationPassRun(input: { agreementId: string; run
       .for('update');
     if (!run) throw new Error('processing run not found');
     if (
+      run.state !== KiloPassOrgProcessingRunState.Pending &&
       run.state !== KiloPassOrgProcessingRunState.Blocked &&
       run.state !== KiloPassOrgProcessingRunState.Failed
+    ) {
+      throw new Error('processing run is not recoverable');
+    }
+    if (
+      run.state === KiloPassOrgProcessingRunState.Pending &&
+      run.lease_expires_at &&
+      asDate(run.lease_expires_at) > new Date()
     ) {
       throw new Error('processing run is not recoverable');
     }
@@ -1045,7 +1048,16 @@ export async function retryOrganizationPassRun(input: { agreementId: string; run
         failure_code: null,
         lease_expires_at: null,
       })
-      .where(eq(kilo_pass_org_processing_runs.id, run.id));
+      .where(
+        and(
+          eq(kilo_pass_org_processing_runs.id, run.id),
+          inArray(kilo_pass_org_processing_runs.state, [
+            KiloPassOrgProcessingRunState.Pending,
+            KiloPassOrgProcessingRunState.Blocked,
+            KiloPassOrgProcessingRunState.Failed,
+          ])
+        )
+      );
     await tx
       .update(kilo_pass_org_agreements)
       .set({
@@ -1067,14 +1079,21 @@ export async function retryOrganizationPassRun(input: { agreementId: string; run
     );
   } catch (error) {
     await db.transaction(async tx => {
-      await tx
+      const failedRun = await tx
         .update(kilo_pass_org_processing_runs)
         .set({
           state: KiloPassOrgProcessingRunState.Failed,
           lease_expires_at: null,
           failure_code: 'retry_failed',
         })
-        .where(eq(kilo_pass_org_processing_runs.id, input.runId));
+        .where(
+          and(
+            eq(kilo_pass_org_processing_runs.id, input.runId),
+            ne(kilo_pass_org_processing_runs.state, KiloPassOrgProcessingRunState.Succeeded)
+          )
+        )
+        .returning({ id: kilo_pass_org_processing_runs.id });
+      if (!failedRun.length) return;
       await tx
         .update(kilo_pass_org_agreements)
         .set({ processing_condition: KiloPassOrgProcessingCondition.Failed })
@@ -1506,6 +1525,102 @@ async function latestIssuedCapacity(agreementId: string) {
   return snapshots.reduce((total, snapshot) => total + snapshot.capacity, 0);
 }
 
+type CurrentAllocationSnapshot = Pick<
+  typeof kilo_pass_org_issuance_snapshots.$inferSelect,
+  | 'allocation_container_organization_id'
+  | 'allocated_pass_capacity'
+  | 'base_credit_microdollars'
+  | 'qualifying_spend_microdollars'
+  | 'unlock_spend_microdollars'
+  | 'bonus_credit_microdollars'
+  | 'bonus_mode'
+  | 'bonus_unlocked_at'
+  | 'kind'
+>;
+
+function buildCurrentAllocations(input: {
+  organizationId: string;
+  snapshots: readonly CurrentAllocationSnapshot[];
+  directChildren: readonly { id: string; name: string }[];
+  names: ReadonlyMap<string, string>;
+  currentWindowEnded: boolean;
+}): Awaited<ReturnType<OrganizationKiloPassService['getDetail']>>['currentAllocations'] {
+  const { organizationId, snapshots, directChildren, names, currentWindowEnded } = input;
+  const currentAllocations = new Map<
+    string,
+    {
+      organizationId: string;
+      passCount: number;
+      baseCreditsMicrodollars: number;
+      qualifyingSpendMicrodollars: number;
+      unlockTargetMicrodollars: number;
+      bonusCreditsMicrodollars: number;
+      bonusMode: KiloPassOrgBonusMode;
+      allBonusUnlocked: boolean;
+      hasProratedCredits: boolean;
+    }
+  >();
+  for (const snapshot of snapshots) {
+    const current = currentAllocations.get(snapshot.allocation_container_organization_id);
+    currentAllocations.set(snapshot.allocation_container_organization_id, {
+      organizationId: snapshot.allocation_container_organization_id,
+      passCount: (current?.passCount ?? 0) + snapshot.allocated_pass_capacity,
+      baseCreditsMicrodollars:
+        (current?.baseCreditsMicrodollars ?? 0) + snapshot.base_credit_microdollars,
+      qualifyingSpendMicrodollars:
+        (current?.qualifyingSpendMicrodollars ?? 0) + snapshot.qualifying_spend_microdollars,
+      unlockTargetMicrodollars:
+        (current?.unlockTargetMicrodollars ?? 0) + snapshot.unlock_spend_microdollars,
+      bonusCreditsMicrodollars:
+        (current?.bonusCreditsMicrodollars ?? 0) + snapshot.bonus_credit_microdollars,
+      bonusMode: snapshot.bonus_mode,
+      allBonusUnlocked: (current?.allBonusUnlocked ?? true) && snapshot.bonus_unlocked_at !== null,
+      hasProratedCredits:
+        (current?.hasProratedCredits ?? false) ||
+        snapshot.kind === KiloPassOrgIssuanceKind.Bridge ||
+        snapshot.kind === KiloPassOrgIssuanceKind.Supplement,
+    });
+  }
+  for (const child of directChildren) {
+    if (currentAllocations.has(child.id)) continue;
+    currentAllocations.set(child.id, {
+      organizationId: child.id,
+      passCount: 0,
+      baseCreditsMicrodollars: 0,
+      qualifyingSpendMicrodollars: 0,
+      unlockTargetMicrodollars: 0,
+      bonusCreditsMicrodollars: 0,
+      bonusMode: KiloPassOrgBonusMode.AfterBase,
+      allBonusUnlocked: false,
+      hasProratedCredits: false,
+    });
+  }
+  return [...currentAllocations.values()].map(allocation => ({
+    organizationId: allocation.organizationId,
+    organizationName: names.get(allocation.organizationId) ?? 'Unknown organization',
+    passCount: allocation.passCount,
+    kind: allocation.organizationId === organizationId ? ('parent' as const) : ('child' as const),
+    hasProratedCredits: allocation.hasProratedCredits,
+    baseCreditsMicrodollars: allocation.baseCreditsMicrodollars,
+    qualifyingSpendMicrodollars: allocation.qualifyingSpendMicrodollars,
+    unlockTargetMicrodollars: allocation.unlockTargetMicrodollars,
+    bonusCreditsMicrodollars: allocation.bonusCreditsMicrodollars,
+    bonusState:
+      allocation.passCount === 0
+        ? KiloPassOrgBonusState.Locked
+        : allocation.bonusMode === KiloPassOrgBonusMode.Upfront
+          ? KiloPassOrgBonusState.UpfrontGranted
+          : allocation.allBonusUnlocked
+            ? KiloPassOrgBonusState.Unlocked
+            : currentWindowEnded &&
+                allocation.qualifyingSpendMicrodollars >= allocation.unlockTargetMicrodollars
+              ? KiloPassOrgBonusState.Missed
+              : currentWindowEnded
+                ? KiloPassOrgBonusState.Expired
+                : KiloPassOrgBonusState.Locked,
+  }));
+}
+
 export const organizationKiloPassService: OrganizationKiloPassService = {
   async getSummary({ organizationId }) {
     const row = await visibleAgreement(organizationId);
@@ -1535,33 +1650,21 @@ export const organizationKiloPassService: OrganizationKiloPassService = {
         };
   },
   async getSetup({ organizationId }) {
-    const [org] = await db
-      .select({ seats: organizations.seat_count })
-      .from(organizations)
-      .where(eq(organizations.id, organizationId));
-    if (!org) throw new Error('organization not found');
     const row = await nonEndedAgreement(organizationId);
-    const [seatPurchase] = row
-      ? []
-      : await db
-          .select({
-            billingCycle: organization_seats_purchases.billing_cycle,
-            expiresAt: organization_seats_purchases.expires_at,
-            seatCount: organization_seats_purchases.seat_count,
-          })
-          .from(organization_seats_purchases)
-          .where(
-            and(
-              eq(organization_seats_purchases.organization_id, organizationId),
-              eq(organization_seats_purchases.subscription_status, 'active')
-            )
-          )
-          .orderBy(desc(organization_seats_purchases.created_at))
-          .limit(1);
-    if (!row && !seatPurchase) throw new Error('active organization seat subscription required');
-    const renewalAt = row
-      ? (row.agreement.paid_until ?? row.agreement.issuance_anchor_at)
-      : seatPurchase.expiresAt;
+    const billing = row
+      ? {
+          cadence: row.agreement.cadence,
+          renewalAt: row.agreement.paid_until ?? row.agreement.issuance_anchor_at,
+          paidSeatCount: row.agreement.purchased_pass_capacity,
+        }
+      : (await getActiveKiloPassSeatSubscription(organizationId))?.purchase;
+    if (!billing) {
+      throw new TRPCError({
+        code: 'PRECONDITION_FAILED',
+        message:
+          'Kilo Pass for Organizations is added to a paid seat subscription. Subscribe to seats first, then add Kilo Pass.',
+      });
+    }
     const children = await db
       .select({ id: organizations.id, name: organizations.name })
       .from(organizations)
@@ -1571,12 +1674,11 @@ export const organizationKiloPassService: OrganizationKiloPassService = {
           isNull(organizations.deleted_at)
         )
       );
-    const cadence =
-      (row?.agreement.cadence ?? seatPurchase?.billingCycle) === 'yearly' ? 'yearly' : 'monthly';
+    const cadence = billing.cadence === 'yearly' ? 'yearly' : 'monthly';
     return {
-      paidSeatCount: row?.agreement.purchased_pass_capacity ?? seatPurchase?.seatCount ?? org.seats,
+      paidSeatCount: billing.paidSeatCount,
       cadence,
-      renewalAt: requiredIso(renewalAt),
+      renewalAt: requiredIso(billing.renewalAt),
       planVersion: row ? await planVersion(row.agreement.id) : 0,
       children,
       terms: standardDisplayTerms(cadence),
@@ -1653,57 +1755,14 @@ export const organizationKiloPassService: OrganizationKiloPassService = {
     const names = new Map(
       allocationOrganizations.map(organization => [organization.id, organization.name])
     );
-    const currentAllocations = new Map<
-      string,
-      {
-        organizationId: string;
-        passCount: number;
-        baseCreditsMicrodollars: number;
-        qualifyingSpendMicrodollars: number;
-        unlockTargetMicrodollars: number;
-        bonusCreditsMicrodollars: number;
-        bonusMode: KiloPassOrgBonusMode;
-        allBonusUnlocked: boolean;
-        hasProratedCredits: boolean;
-      }
-    >();
-    for (const snapshot of snapshots) {
-      const current = currentAllocations.get(snapshot.allocation_container_organization_id);
-      currentAllocations.set(snapshot.allocation_container_organization_id, {
-        organizationId: snapshot.allocation_container_organization_id,
-        passCount: (current?.passCount ?? 0) + snapshot.allocated_pass_capacity,
-        baseCreditsMicrodollars:
-          (current?.baseCreditsMicrodollars ?? 0) + snapshot.base_credit_microdollars,
-        qualifyingSpendMicrodollars:
-          (current?.qualifyingSpendMicrodollars ?? 0) + snapshot.qualifying_spend_microdollars,
-        unlockTargetMicrodollars:
-          (current?.unlockTargetMicrodollars ?? 0) + snapshot.unlock_spend_microdollars,
-        bonusCreditsMicrodollars:
-          (current?.bonusCreditsMicrodollars ?? 0) + snapshot.bonus_credit_microdollars,
-        bonusMode: snapshot.bonus_mode,
-        allBonusUnlocked:
-          (current?.allBonusUnlocked ?? true) && snapshot.bonus_unlocked_at !== null,
-        hasProratedCredits:
-          (current?.hasProratedCredits ?? false) ||
-          snapshot.kind === KiloPassOrgIssuanceKind.Bridge ||
-          snapshot.kind === KiloPassOrgIssuanceKind.Supplement,
-      });
-    }
-    for (const child of directChildren) {
-      if (currentAllocations.has(child.id)) continue;
-      currentAllocations.set(child.id, {
-        organizationId: child.id,
-        passCount: 0,
-        baseCreditsMicrodollars: 0,
-        qualifyingSpendMicrodollars: 0,
-        unlockTargetMicrodollars: 0,
-        bonusCreditsMicrodollars: 0,
-        bonusMode: KiloPassOrgBonusMode.AfterBase,
-        allBonusUnlocked: false,
-        hasProratedCredits: false,
-      });
-    }
     const currentWindowEnded = latestSnapshot ? asDate(latestSnapshot.end) <= now : false;
+    const currentAllocations = buildCurrentAllocations({
+      organizationId,
+      snapshots,
+      directChildren,
+      names,
+      currentWindowEnded,
+    });
     const latestRun = await latestRunForAgreement(row.agreement.id);
     return {
       state: commercialState(row.agreement),
@@ -1732,31 +1791,7 @@ export const organizationKiloPassService: OrganizationKiloPassService = {
             attemptCount: latestRun.attempt_count,
           }
         : null,
-      currentAllocations: [...currentAllocations.values()].map(allocation => ({
-        organizationId: allocation.organizationId,
-        organizationName: names.get(allocation.organizationId) ?? 'Unknown organization',
-        passCount: allocation.passCount,
-        kind:
-          allocation.organizationId === organizationId ? ('parent' as const) : ('child' as const),
-        hasProratedCredits: allocation.hasProratedCredits,
-        baseCreditsMicrodollars: allocation.baseCreditsMicrodollars,
-        qualifyingSpendMicrodollars: allocation.qualifyingSpendMicrodollars,
-        unlockTargetMicrodollars: allocation.unlockTargetMicrodollars,
-        bonusCreditsMicrodollars: allocation.bonusCreditsMicrodollars,
-        bonusState:
-          allocation.passCount === 0
-            ? 'locked'
-            : allocation.bonusMode === KiloPassOrgBonusMode.Upfront
-              ? 'upfront_granted'
-              : allocation.allBonusUnlocked
-                ? 'unlocked'
-                : currentWindowEnded &&
-                    allocation.qualifyingSpendMicrodollars >= allocation.unlockTargetMicrodollars
-                  ? 'missed'
-                  : currentWindowEnded
-                    ? 'expired'
-                    : 'locked',
-      })),
+      currentAllocations,
       nextAllocations: [
         ...directChildren.map(child => ({
           organizationId: child.id,
@@ -1786,15 +1821,86 @@ export const organizationKiloPassService: OrganizationKiloPassService = {
     };
   },
   async getUsage({ organizationId }) {
-    const summary = await this.getSummary({ organizationId });
-    if (!summary.agreement || summary.commercialState === 'ended') return null;
-    const detail = await this.getDetail({ organizationId });
-    if (!detail.currentWindow) return null;
+    const row = await nonEndedAgreement(organizationId);
+    if (!row) return null;
+    const [organizationRows, [latestSnapshot]] = await Promise.all([
+      db
+        .select({ id: organizations.id, name: organizations.name })
+        .from(organizations)
+        .where(
+          or(
+            eq(organizations.id, organizationId),
+            and(
+              eq(organizations.parent_organization_id, organizationId),
+              isNull(organizations.deleted_at)
+            )
+          )
+        ),
+      db
+        .select({
+          start: kilo_pass_org_issuance_snapshots.window_start,
+          end: kilo_pass_org_issuance_snapshots.window_end,
+        })
+        .from(kilo_pass_org_issuance_snapshots)
+        .where(eq(kilo_pass_org_issuance_snapshots.agreement_id, row.agreement.id))
+        .orderBy(desc(kilo_pass_org_issuance_snapshots.window_start))
+        .limit(1),
+    ]);
+    if (!latestSnapshot) return null;
+    const directChildren = organizationRows.filter(
+      organization => organization.id !== organizationId
+    );
+    const names = new Map(
+      organizationRows.map(organization => [organization.id, organization.name])
+    );
+    const snapshots = await db
+      .select({
+        allocation_container_organization_id:
+          kilo_pass_org_issuance_snapshots.allocation_container_organization_id,
+        allocated_pass_capacity: kilo_pass_org_issuance_snapshots.allocated_pass_capacity,
+        base_credit_microdollars: kilo_pass_org_issuance_snapshots.base_credit_microdollars,
+        qualifying_spend_microdollars:
+          kilo_pass_org_issuance_snapshots.qualifying_spend_microdollars,
+        unlock_spend_microdollars: kilo_pass_org_issuance_snapshots.unlock_spend_microdollars,
+        bonus_credit_microdollars: kilo_pass_org_issuance_snapshots.bonus_credit_microdollars,
+        bonus_mode: kilo_pass_org_issuance_snapshots.bonus_mode,
+        bonus_unlocked_at: kilo_pass_org_issuance_snapshots.bonus_unlocked_at,
+        kind: kilo_pass_org_issuance_snapshots.kind,
+      })
+      .from(kilo_pass_org_issuance_snapshots)
+      .where(
+        and(
+          eq(kilo_pass_org_issuance_snapshots.agreement_id, row.agreement.id),
+          eq(kilo_pass_org_issuance_snapshots.window_start, latestSnapshot.start)
+        )
+      );
+    const missingOrganizationIds = [
+      ...new Set(snapshots.map(snapshot => snapshot.allocation_container_organization_id)),
+    ].filter(id => !names.has(id));
+    if (missingOrganizationIds.length) {
+      const fallbackOrganizations = await db
+        .select({ id: organizations.id, name: organizations.name })
+        .from(organizations)
+        .where(inArray(organizations.id, missingOrganizationIds));
+      for (const organization of fallbackOrganizations) {
+        names.set(organization.id, organization.name);
+      }
+    }
+    const currentWindowEnded = asDate(latestSnapshot.end) <= new Date();
     return {
-      tier: detail.tier,
-      terms: detail.terms,
-      currentWindow: detail.currentWindow,
-      currentAllocations: detail.currentAllocations,
+      tier: row.term.tier as Tier,
+      terms: displayTerms(row.term),
+      currentWindow: {
+        startsAt: requiredIso(latestSnapshot.start),
+        endsAt: requiredIso(latestSnapshot.end),
+      },
+      currentAllocations: buildCurrentAllocations({
+        organizationId,
+        snapshots,
+        directChildren,
+        names,
+        currentWindowEnded,
+      }),
     };
   },
   async createCheckout(input, createProviderCheckout) {

@@ -34,11 +34,16 @@ import {
 } from '@kilocode/web-shared/lib/ai-gateway/auto-model';
 import {
   hasActiveOrganizationModelPolicy,
-  isOrganizationAutoTargetModel,
-  isOrganizationCustomRouterTarget,
+  isOrganizationAutoRouteEligible,
 } from '@kilocode/web-shared/lib/organizations/organization-auto-model-shared';
 import { ORGANIZATION_AUTO_MODEL_FLAG } from '@kilocode/app-shared/feature-flags';
+import { CLOUD_AGENT_METADATA_STALE_TIME } from '@/lib/cloud-agent/constants';
 import { cn } from '@/lib/utils';
+
+const MODEL_CATALOG_CACHE_OPTIONS = {
+  staleTime: CLOUD_AGENT_METADATA_STALE_TIME,
+  gcTime: CLOUD_AGENT_METADATA_STALE_TIME,
+};
 
 type DefaultModelDialogProps = {
   open: boolean;
@@ -161,7 +166,12 @@ export function DefaultModelDialog({
   currentDefaultModel,
   organizationPlan,
 }: DefaultModelDialogProps) {
-  const { data: openRouterModels, isLoading: modelsLoading } = useModelSelectorList(organizationId);
+  const { data: openRouterModels, isLoading: modelsLoading } = useModelSelectorList(
+    organizationId,
+    open,
+    'member',
+    MODEL_CATALOG_CACHE_OPTIONS
+  );
   const configureMutation = useConfigureOrganizationDefaultBehavior();
   const organizationAutoFeatureEnabled = useFeatureFlagEnabled(ORGANIZATION_AUTO_MODEL_FLAG);
   const isDevelopment = process.env.NODE_ENV === 'development';
@@ -179,19 +189,13 @@ export function DefaultModelDialog({
   const [selectedFallbackModel, setSelectedFallbackModel] = useState('');
 
   const availableModels = useMemo(
-    () => (openRouterModels?.data ?? []).filter(model => model.id !== ORG_AUTO_MODEL.id),
-    [openRouterModels?.data]
+    () =>
+      open ? (openRouterModels?.data ?? []).filter(model => model.id !== ORG_AUTO_MODEL.id) : [],
+    [open, openRouterModels?.data]
   );
   const autoTargetModels = useMemo(
     () =>
-      availableModels.filter(model => {
-        if (model.isCustomLlm) return false;
-        if (isOrganizationCustomRouterTarget(model.id)) return true;
-        if (model.id.startsWith('kilo-auto/')) {
-          return !hasActiveModelPolicy && isOrganizationAutoTargetModel(model.id);
-        }
-        return true;
-      }),
+      availableModels.filter(model => isOrganizationAutoRouteEligible(model, hasActiveModelPolicy)),
     [availableModels, hasActiveModelPolicy]
   );
   const defaultAutoFallback = hasActiveModelPolicy ? '' : KILO_AUTO_BALANCED_MODEL.id;

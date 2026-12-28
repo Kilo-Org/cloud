@@ -13,6 +13,12 @@ on:
         value: ${{ jobs.check.outputs.target_sha }}
       should_deploy:
         value: ${{ jobs.check.outputs.should_deploy }}
+      github_app_relay_changed:
+        value: ${{ jobs.check.outputs.github_app_relay_changed }}
+      has_env_manifest:
+        value: ${{ jobs.check.outputs.has_env_manifest }}
+      github_egress_changed:
+        value: ${{ jobs.check.outputs.github_egress_changed }}
 
 permissions:
   contents: read
@@ -21,7 +27,7 @@ permissions:
 
 jobs:
   check:
-    runs-on: ${{ vars.RUNNER_DEFAULT_LABEL || 'blacksmith-2vcpu-ubuntu-2404' }}
+    runs-on: ${{ vars.RUNNER_MEDIUM_LABEL || 'blacksmith-4vcpu-ubuntu-2404' }}
     # Every deployment waits on this job. Allow for a cold partial clone of
     # main and GitHub API paging below.
     timeout-minutes: 10
@@ -29,6 +35,9 @@ jobs:
       base_sha: ${{ steps.changes.outputs.base_sha }}
       target_sha: ${{ steps.changes.outputs.target_sha }}
       should_deploy: ${{ steps.changes.outputs.should_deploy }}
+      github_app_relay_changed: ${{ steps.changes.outputs.github_app_relay_changed }}
+      has_env_manifest: ${{ steps.changes.outputs.has_env_manifest }}
+      github_egress_changed: ${{ steps.changes.outputs.github_egress_changed }}
     steps:
       # The caller admits the trigger. The `github` context belongs to the
       # caller workflow, so the trigger is available here for the run summary.
@@ -43,6 +52,18 @@ jobs:
 
       - name: Verify main branch
         run: test "$GITHUB_REF" = refs/heads/main
+
+      - name: Classify deploy gate mode
+        id: deploy_gate_mode
+        shell: bash
+        env:
+          CI_DEPLOY_GATE: ${{ vars.CI_DEPLOY_GATE }}
+        run: |
+          case "$CI_DEPLOY_GATE" in
+            ''|off|shadow) echo 'gate=legacy' >> "$GITHUB_OUTPUT" ;;
+            enforce|hold) echo 'gate=on' >> "$GITHUB_OUTPUT" ;;
+            *) echo '::error::Invalid CI_DEPLOY_GATE' >&2; exit 1 ;;
+          esac
 
       # Full history so the merge-base and the deploy-input diff below resolve
       # the last deployed sha against the CI-green candidate, and no blobs up
@@ -65,6 +86,8 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           WORKFLOW_FILE: ${{ inputs.workflow_file }}
+          DEPLOY_GATE_PATH: ${{ steps.deploy_gate_mode.outputs.gate }}
+          CI_DEPLOY_GATE: ${{ vars.CI_DEPLOY_GATE }}
         run: |
           set -euo pipefail
           find_latest_successful_main_push() {
@@ -99,14 +122,44 @@ jobs:
             done
           }
 
-          if ! target_sha=$(find_latest_successful_main_push ci.yml HEAD); then
-            exit 1
+          # Node itself can exit 1 before the reader starts. Only an explicit
+          # reader hold skips this deployment cycle.
+          run_deploy_gate() {
+            local out status diagnostic
+            out=$(mktemp) || return 2
+            diagnostic=$(node scripts/ci/deploy-candidate.mjs "$@" 2>&1 > "$out") && status=0 || status=$?
+            if [ "$status" -eq 0 ]; then
+              cat "$out" || status=2
+            elif [ "$status" -ne 1 ] || [[ ! "$diagnostic" =~ ^held:\ [a-z-]+$ ]]; then
+              printf '%s\n' "$diagnostic" >&2
+              status=2
+            fi
+            rm -f "$out" || return 2
+            return "$status"
+          }
+
+          if [ "$DEPLOY_GATE_PATH" = legacy ]; then
+            if ! target_sha=$(find_latest_successful_main_push ci.yml HEAD); then
+              exit 1
+            fi
+          elif target_sha=$(run_deploy_gate latest); then
+            :
+          else
+            gate_status=$?
+            if [ "$gate_status" -ne 1 ]; then
+              echo "::error::Deploy gate reader failed with status $gate_status" >&2
+              exit 1
+            fi
+            target_sha=""
           fi
 
           if [ -z "$target_sha" ]; then
             echo "::notice::No successful main CI candidate is available"
             echo "No successful main CI candidate is available for this run." >> "$GITHUB_STEP_SUMMARY"
             echo "should_deploy=false" >> "$GITHUB_OUTPUT"
+            echo "github_app_relay_changed=false" >> "$GITHUB_OUTPUT"
+            echo "has_env_manifest=false" >> "$GITHUB_OUTPUT"
+            echo "github_egress_changed=false" >> "$GITHUB_OUTPUT"
             exit 0
           fi
 
@@ -140,10 +193,34 @@ jobs:
               echo "::notice::The most recent successful CI candidate is already deployed"
               echo "CI-green candidate \`$target_sha\` is already included in last completed release \`$base_sha\`." >> "$GITHUB_STEP_SUMMARY"
               echo "should_deploy=false" >> "$GITHUB_OUTPUT"
+              echo "github_app_relay_changed=false" >> "$GITHUB_OUTPUT"
+              echo "has_env_manifest=false" >> "$GITHUB_OUTPUT"
+              echo "github_egress_changed=false" >> "$GITHUB_OUTPUT"
               exit 0
             fi
             echo "::error::Last deployed SHA and tested candidate have diverged"
             exit 1
+          fi
+
+          if [ "$DEPLOY_GATE_PATH" = on ] && [ "$base_sha" != "$(git hash-object -t tree /dev/null)" ]; then
+            if run_deploy_gate require --sha "$target_sha" --baseline "$base_sha" > /dev/null; then
+              :
+            else
+              gate_status=$?
+              if [ "$gate_status" -ne 1 ]; then
+                echo "::error::Deploy gate reader failed with status $gate_status" >&2
+                exit 1
+              fi
+              echo "::notice::Deploy gate holds candidate $target_sha against the deployed baseline"
+              echo "Deploy gate holds candidate \`$target_sha\`." >> "$GITHUB_STEP_SUMMARY"
+              {
+                echo "should_deploy=false"
+                echo "github_app_relay_changed=false"
+                echo "has_env_manifest=false"
+                echo "github_egress_changed=false"
+              } >> "$GITHUB_OUTPUT"
+              exit 0
+            fi
           fi
 
           echo "base_sha=$base_sha" >> "$GITHUB_OUTPUT"
@@ -201,13 +278,74 @@ jobs:
             .github/workflows/stage-vercel-deployment.yml \
             .github/workflows/install-vercel-cli.yml \
             .github/workflows/decide-vercel-apps.yml \
+            .github/workflows/deploy-github-egress.yml \
             scripts/vercel-live-commit.mjs \
             scripts/vercel-app-decision.mjs \
             scripts/affected-workspaces.mjs; then
             echo "No deployment needed: only files outside the deploy inputs changed." >> "$GITHUB_STEP_SUMMARY"
             echo "should_deploy=false" >> "$GITHUB_OUTPUT"
+            echo "github_app_relay_changed=false" >> "$GITHUB_OUTPUT"
+            echo "has_env_manifest=false" >> "$GITHUB_OUTPUT"
+            echo "github_egress_changed=false" >> "$GITHUB_OUTPUT"
             exit 0
           fi
 
           echo "Deploying candidate \`$target_sha\`." >> "$GITHUB_STEP_SUMMARY"
           echo "should_deploy=true" >> "$GITHUB_OUTPUT"
+          if git diff --no-renames --quiet "$base_sha" "$target_sha" -- \
+            services/github-app-relay \
+            packages/sts-contracts \
+            packages/verify \
+            pnpm-workspace.yaml \
+            pnpm-lock.yaml \
+            patches \
+            ':(exclude,glob)**/*.md' \
+            ':(exclude)services/github-app-relay/test' \
+            ':(exclude)packages/verify/test' \
+            ':(exclude,glob)packages/sts-contracts/**/*.test.ts' \
+            ':(exclude,glob)packages/verify/**/*.test.ts'; then
+            echo "github_app_relay_changed=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "github_app_relay_changed=true" >> "$GITHUB_OUTPUT"
+          fi
+          has_env_manifest=$(node -e '
+            const { execFileSync } = require("node:child_process");
+            const raw = execFileSync("git", ["ls-tree", "-r", "-z", process.argv[1], "--", "config/env"], {
+              encoding: "utf8",
+              maxBuffer: 16 * 1024 * 1024,
+            });
+            const found = raw.split("\0").filter(Boolean).some(entry => {
+              const tab = entry.indexOf("\t");
+              if (tab === -1) return false;
+              const mode = entry.slice(0, entry.indexOf(" "));
+              const rel = entry.slice(tab + 1);
+              if (mode !== "100644" && mode !== "100755") return false;
+              const segs = rel.split("/");
+              if (segs.some(s => s.startsWith("."))) return false;
+              return rel.endsWith(".yaml") || rel.endsWith(".yml");
+            });
+            process.stdout.write(found ? "true" : "false");
+          ' "$target_sha")
+          echo "has_env_manifest=$has_env_manifest" >> "$GITHUB_OUTPUT"
+          if git diff --no-renames --quiet "$base_sha" "$target_sha" -- \
+            services/github-egress \
+            packages/github-egress-client \
+            packages/sts-contracts \
+            packages/verify \
+            .github/workflows/deploy-github-egress.yml \
+            pnpm-workspace.yaml \
+            pnpm-lock.yaml \
+            patches \
+            ':(exclude,glob)**/*.md' \
+            ':(exclude)services/github-egress/test' \
+            ':(exclude)packages/github-egress-client/test' \
+            ':(exclude)packages/verify/test' \
+            ':(exclude,glob)services/github-egress/deploy/aws/*.test.mjs' \
+            ':(exclude,glob)services/github-egress/deploy/aws/*.fixture.json' \
+            ':(exclude,glob)packages/github-egress-client/**/*.test.ts' \
+            ':(exclude,glob)packages/sts-contracts/**/*.test.ts' \
+            ':(exclude,glob)packages/verify/**/*.test.ts'; then
+            echo "github_egress_changed=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "github_egress_changed=true" >> "$GITHUB_OUTPUT"
+          fi

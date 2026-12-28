@@ -1,0 +1,834 @@
+import { afterEach, describe, expect, it, jest } from '@jest/globals';
+import { randomUUID } from 'node:crypto';
+import { readFileSync } from 'node:fs';
+import { resolve } from 'node:path';
+import { setTimeout as sleep } from 'node:timers/promises';
+import { eq, sql } from 'drizzle-orm';
+import {
+  kilocode_users,
+  uts_web_authority_intents,
+  uts_web_authority_outbox,
+  uts_web_authority_versions,
+} from '@kilocode/db/schema';
+import { db, pool, type DrizzleTransaction } from '@kilocode/web-shared/lib/drizzle';
+import { insertTestUser } from '@kilocode/web-shared/tests/helpers/user.helper';
+import {
+  createWebAuthorityHoldTransport,
+  drainWebAuthorityHold,
+  runHeldWebAuthorityMutation,
+  type WebAuthorityHoldTransport,
+} from '@kilocode/web-shared/lib/uts-bff/web-authority-hold';
+import { withWebAuthorityWriter } from '@kilocode/web-shared/lib/uts-bff/web-authority-outbox';
+import {
+  renewWebAuthorityReadiness,
+  withWebAuthorityReadiness,
+} from '@kilocode/web-shared/lib/uts-bff/web-authority-readiness';
+import { blockUser } from './block';
+
+const browserEnv = {
+  VERCEL: process.env.VERCEL,
+  VERCEL_ENV: process.env.VERCEL_ENV,
+  VERCEL_TARGET_ENV: process.env.VERCEL_TARGET_ENV,
+};
+const hold = process.env.UTS_WEB_AUTHORITY_HOLD;
+const digest = 'b'.repeat(64);
+const actor = 'system:fixture';
+const effects = [
+  { kind: 'revoke', body: { actor, reason: 'account_reset' } },
+  { kind: 'end-browser-sessions', body: { actor, reason: 'staff_signout' } },
+] as const;
+let fixture: string | undefined;
+
+async function setup() {
+  process.env.UTS_WEB_AUTHORITY_HOLD = 'on';
+  const user = await insertTestUser();
+  fixture = user.id;
+  await db
+    .insert(uts_web_authority_versions)
+    .values({ stream: 'user', subject: user.id, source_version: 40, hold_required: true });
+  return user.id;
+}
+
+async function mutationState(subject: string) {
+  const [row] = await db
+    .select({ reason: kilocode_users.blocked_reason })
+    .from(kilocode_users)
+    .where(eq(kilocode_users.id, subject));
+  return row?.reason;
+}
+
+async function expireLease(subject: string) {
+  await db
+    .update(uts_web_authority_intents)
+    .set({ due_at: sql`clock_timestamp()` })
+    .where(eq(uts_web_authority_intents.subject, subject));
+}
+
+function mutationFor(subject: string) {
+  return {
+    subject,
+    async plan() {
+      return { mutation: ['synthetic-reset', subject], effects };
+    },
+    async apply(tx: DrizzleTransaction) {
+      await tx
+        .update(kilocode_users)
+        .set({ blocked_reason: 'synthetic-recovery' })
+        .where(eq(kilocode_users.id, subject));
+      return { value: 'done', effects };
+    },
+  };
+}
+
+afterEach(async () => {
+  if (browserEnv.VERCEL === undefined) delete process.env.VERCEL;
+  else process.env.VERCEL = browserEnv.VERCEL;
+  if (browserEnv.VERCEL_ENV === undefined) delete process.env.VERCEL_ENV;
+  else process.env.VERCEL_ENV = browserEnv.VERCEL_ENV;
+  if (browserEnv.VERCEL_TARGET_ENV === undefined) delete process.env.VERCEL_TARGET_ENV;
+  else process.env.VERCEL_TARGET_ENV = browserEnv.VERCEL_TARGET_ENV;
+  if (hold === undefined) delete process.env.UTS_WEB_AUTHORITY_HOLD;
+  else process.env.UTS_WEB_AUTHORITY_HOLD = hold;
+  if (fixture) {
+    await db.delete(uts_web_authority_outbox).where(eq(uts_web_authority_outbox.subject, fixture));
+    await db
+      .delete(uts_web_authority_intents)
+      .where(eq(uts_web_authority_intents.subject, fixture));
+    await db
+      .delete(uts_web_authority_versions)
+      .where(eq(uts_web_authority_versions.subject, fixture));
+    fixture = undefined;
+  }
+});
+
+const noRecoveryTransport = {
+  async cancel() {
+    throw new Error('Unexpected cancellation request');
+  },
+} satisfies Pick<WebAuthorityHoldTransport, 'cancel'>;
+
+it('commits the unconfirmed-mailbox marker with the held primary address move', async () => {
+  const subject = await setup();
+  const address = `${randomUUID()}@example.test`;
+  const effects = [
+    { kind: 'email', body: { actor, primary_email: address, move: { kind: 'unconfirmed' } } },
+  ] as const;
+  await expect(
+    runHeldWebAuthorityMutation(
+      {
+        subject,
+        async plan() {
+          return { mutation: ['synthetic-mailbox-move', subject], effects };
+        },
+        async apply(tx) {
+          await tx
+            .update(kilocode_users)
+            .set({ google_user_email: address })
+            .where(eq(kilocode_users.id, subject));
+          return { value: 'changed', effects };
+        },
+      },
+      {
+        ...noRecoveryTransport,
+        ready: async () => true,
+        command: async (action, request) => ({
+          outcome: action === 'prepare' ? 'prepared' : 'committed',
+          intent_id: request.intent_id,
+          batch_digest: digest,
+          applied_count: 0,
+        }),
+        effect: async () => true,
+      }
+    )
+  ).resolves.toBe('changed');
+  const state = () =>
+    db
+      .select({
+        email: kilocode_users.google_user_email,
+        pending: uts_web_authority_versions.mailbox_unconfirmed,
+        version: uts_web_authority_versions.source_version,
+      })
+      .from(kilocode_users)
+      .innerJoin(
+        uts_web_authority_versions,
+        eq(kilocode_users.id, uts_web_authority_versions.subject)
+      )
+      .where(eq(kilocode_users.id, subject));
+  const unsettled = [{ email: address, pending: true, version: 41 }];
+  await expect(state()).resolves.toEqual(unsettled);
+  await db
+    .update(uts_web_authority_versions)
+    .set({ mailbox_unconfirmed: false })
+    .where(eq(uts_web_authority_versions.subject, subject));
+  const backfill = readFileSync(
+    resolve('../../packages/db/src/migrations/0431_uts_web_account_copy.sql'),
+    'utf8'
+  )
+    .split('--> statement-breakpoint')
+    .at(-1);
+  if (backfill === undefined) throw new Error('Pending mailbox backfill is missing');
+  await db.execute(sql.raw(backfill));
+  await expect(state()).resolves.toEqual(unsettled);
+});
+
+describe('durable Web authority hold', () => {
+  it('does not run while account copy is off', async () => {
+    process.env.VERCEL = '1';
+    process.env.VERCEL_ENV = 'preview';
+    process.env.VERCEL_TARGET_ENV = 'preview';
+    await expect(drainWebAuthorityHold()).resolves.toBe('disabled');
+  });
+
+  it('refuses a stale heartbeat before reserving or touching the account', async () => {
+    const subject = await setup();
+    const transport: WebAuthorityHoldTransport = {
+      ...noRecoveryTransport,
+      ready: async () => false,
+      command: async () => {
+        throw new Error('stale heartbeat must not prepare');
+      },
+      effect: async () => {
+        throw new Error('stale heartbeat must not send effects');
+      },
+    };
+    await expect(runHeldWebAuthorityMutation(mutationFor(subject), transport)).rejects.toThrow(
+      'Try again shortly'
+    );
+    expect(await mutationState(subject)).toBeNull();
+    expect(
+      await db
+        .select()
+        .from(uts_web_authority_intents)
+        .where(eq(uts_web_authority_intents.subject, subject))
+    ).toEqual([]);
+  });
+
+  it('resumes only the remaining exact effects and verifies the final matching receipt', async () => {
+    const subject = await setup();
+    let applied = 0;
+    let mayFinish = false;
+    let finalReceiptMatches = false;
+    let prepared:
+      | { effects: readonly { body: { source_version: number; operation_id: string } }[] }
+      | undefined;
+    const attempts: string[] = [];
+    const transport: WebAuthorityHoldTransport = {
+      ...noRecoveryTransport,
+      ready: async () => true,
+      async command(action, request) {
+        if (action === 'prepare' && 'effects' in request) {
+          expect(await mutationState(subject)).toBeNull();
+          prepared = request;
+        }
+        if (action === 'commit') expect(applied).toBe(2);
+        return {
+          outcome: action === 'commit' ? 'committed' : 'prepared',
+          intent_id: request.intent_id,
+          batch_digest: action === 'commit' && !finalReceiptMatches ? 'a'.repeat(64) : digest,
+          applied_count: applied,
+        };
+      },
+      async effect(effect) {
+        expect(await mutationState(subject)).toBe('synthetic-recovery');
+        attempts.push(effect.body.operation_id);
+        if (applied === 1 && !mayFinish) return false;
+        applied++;
+        return true;
+      },
+    };
+    await expect(runHeldWebAuthorityMutation(mutationFor(subject), transport)).resolves.toBe(
+      'done'
+    );
+    expect(prepared?.effects.map(effect => effect.body.source_version)).toEqual([41, 42]);
+    await expect(drainWebAuthorityHold(transport)).resolves.toBe('failed');
+    await expireLease(subject);
+    mayFinish = true;
+    await expect(drainWebAuthorityHold(transport)).resolves.toBe('failed');
+    await expect(
+      db
+        .select()
+        .from(uts_web_authority_intents)
+        .where(eq(uts_web_authority_intents.subject, subject))
+    ).resolves.toMatchObject([{ phase: 'committed' }]);
+    await expireLease(subject);
+    finalReceiptMatches = true;
+    await expect(drainWebAuthorityHold(transport)).resolves.toBe('committed');
+    expect(attempts).toEqual([
+      prepared?.effects[0]?.body.operation_id,
+      prepared?.effects[1]?.body.operation_id,
+      prepared?.effects[1]?.body.operation_id,
+    ]);
+  });
+
+  it('aborts a possibly prepared intent only after revoking the foreground lease', async () => {
+    const subject = await setup();
+    const transport: WebAuthorityHoldTransport = {
+      ...noRecoveryTransport,
+      ready: async () => true,
+      async command(action) {
+        expect(action).toBe('prepare');
+        return null;
+      },
+      async cancel(request) {
+        const [intent] = await db
+          .select()
+          .from(uts_web_authority_intents)
+          .where(eq(uts_web_authority_intents.subject, subject));
+        expect(intent?.phase).toBe('aborted');
+        expect(await mutationState(subject)).toBeNull();
+        return {
+          outcome: 'aborted',
+          ...request,
+          batch_digest: digest,
+          applied_count: 0,
+        };
+      },
+      async effect() {
+        throw new Error('aborted source mutation must never send an effect');
+      },
+    };
+    await expect(runHeldWebAuthorityMutation(mutationFor(subject), transport)).rejects.toThrow(
+      'Try again shortly'
+    );
+    await expect(drainWebAuthorityHold(transport)).resolves.toBe('idle');
+    await expireLease(subject);
+    await expect(drainWebAuthorityHold(transport)).resolves.toBe('aborted');
+  });
+
+  it('rolls back the source change if the actual effect list differs', async () => {
+    const subject = await setup();
+    const expected = mutationFor(subject);
+    const transport: WebAuthorityHoldTransport = {
+      ...noRecoveryTransport,
+      ready: async () => true,
+      async command(_, request) {
+        return {
+          outcome: 'prepared',
+          intent_id: request.intent_id,
+          batch_digest: digest,
+          applied_count: 0,
+        };
+      },
+      async effect() {
+        throw new Error('Uncommitted source mutation must never send an effect');
+      },
+    };
+    await expect(
+      runHeldWebAuthorityMutation(
+        {
+          ...expected,
+          async apply(tx) {
+            const { value } = await expected.apply(tx);
+            return { value, effects: [] };
+          },
+        },
+        transport
+      )
+    ).rejects.toThrow('effects do not match');
+    expect(await mutationState(subject)).toBeNull();
+    await expect(
+      db
+        .select()
+        .from(uts_web_authority_intents)
+        .where(eq(uts_web_authority_intents.subject, subject))
+    ).resolves.toMatchObject([{ phase: 'prepared' }]);
+  });
+
+  it('rolls back unprepared nested legacy mutations for an enrolled subject', async () => {
+    const subject = await setup();
+    await expect(
+      withWebAuthorityWriter(tx =>
+        blockUser({ kiloUserId: subject, reason: 'synthetic-block', dbOrTx: tx })
+      )
+    ).rejects.toThrow('no prepared hold');
+    expect(await mutationState(subject)).toBeNull();
+  });
+
+  it('replays an effect the receiver applied but never acknowledged after a feed failure', async () => {
+    const subject = await setup();
+    let receiverApplied = 0;
+    const attempts: string[] = [];
+    let prepared:
+      | { effects: readonly { body: { operation_id: string; source_version: number } }[] }
+      | undefined;
+    const transport: WebAuthorityHoldTransport = {
+      ...noRecoveryTransport,
+      ready: async () => true,
+      async command(action, request) {
+        if (action === 'prepare' && 'effects' in request) {
+          prepared = request;
+          return {
+            outcome: 'prepared',
+            intent_id: request.intent_id,
+            batch_digest: digest,
+            applied_count: 0,
+          };
+        }
+        return {
+          outcome: action === 'commit' ? 'committed' : 'prepared',
+          intent_id: request.intent_id,
+          batch_digest: digest,
+          applied_count: receiverApplied,
+        } as const;
+      },
+      async effect(effect) {
+        attempts.push(effect.body.operation_id);
+        const position = effect.body.source_version - 40;
+        if (position <= receiverApplied) return true;
+        if (position === receiverApplied + 1) {
+          // The receiver commits the effect, then fails to publish its feed.
+          receiverApplied = position;
+          return position !== 2;
+        }
+        throw new Error('effects are replayed in order');
+      },
+    };
+    await expect(runHeldWebAuthorityMutation(mutationFor(subject), transport)).resolves.toBe(
+      'done'
+    );
+    await expect(drainWebAuthorityHold(transport)).resolves.toBe('failed');
+    expect(receiverApplied).toBe(2);
+    await expireLease(subject);
+    await expect(drainWebAuthorityHold(transport)).resolves.toBe('committed');
+    // Skip the acknowledged prefix but retry the exact second operation, even
+    // though the receiver already reported it applied.
+    expect(attempts).toEqual([
+      prepared?.effects[0]?.body.operation_id,
+      prepared?.effects[1]?.body.operation_id,
+      prepared?.effects[1]?.body.operation_id,
+    ]);
+  });
+
+  it('keeps recovery custody when a committed hold replays its recovery refusal', async () => {
+    const subject = await setup();
+    let applied = 0;
+    let recoveryRefused = false;
+    const transport: WebAuthorityHoldTransport = {
+      ...noRecoveryTransport,
+      ready: async () => true,
+      async command(action, request) {
+        if (action === 'prepare') {
+          return {
+            outcome: 'prepared',
+            intent_id: request.intent_id,
+            batch_digest: digest,
+            applied_count: 0,
+          };
+        }
+        if (action === 'status') {
+          if (recoveryRefused) return { outcome: 'refused', error: 'credential_recovery_required' };
+          return {
+            outcome: 'prepared',
+            intent_id: request.intent_id,
+            batch_digest: digest,
+            applied_count: applied,
+          };
+        }
+        // The commit resolved, but its response never reached Web.
+        return null;
+      },
+      async effect() {
+        applied++;
+        return true;
+      },
+    };
+    await expect(runHeldWebAuthorityMutation(mutationFor(subject), transport)).resolves.toBe(
+      'done'
+    );
+    await expect(drainWebAuthorityHold(transport)).resolves.toBe('failed');
+    await expireLease(subject);
+    recoveryRefused = true;
+    await expect(drainWebAuthorityHold(transport)).resolves.toBe('recovery_required');
+    await expect(
+      db
+        .select({
+          phase: uts_web_authority_intents.phase,
+          recovery_required: uts_web_authority_intents.recovery_required,
+        })
+        .from(uts_web_authority_intents)
+        .where(eq(uts_web_authority_intents.subject, subject))
+    ).resolves.toEqual([{ phase: 'committed', recovery_required: true }]);
+  });
+
+  it('keeps custody of an ambiguous provider write instead of aborting it', async () => {
+    const subject = await setup();
+    let sawCustody = false;
+    const transport: WebAuthorityHoldTransport = {
+      ...noRecoveryTransport,
+      ready: async () => true,
+      async command(action, request) {
+        if (action === 'prepare' || action === 'status') {
+          return {
+            outcome: 'prepared',
+            intent_id: request.intent_id,
+            batch_digest: digest,
+            applied_count: 0,
+          };
+        }
+        throw new Error('an ambiguous provider write must never be aborted');
+      },
+      async effect() {
+        throw new Error('no effect may be sent before the source commit');
+      },
+    };
+    const mutation = mutationFor(subject);
+    await expect(
+      runHeldWebAuthorityMutation(
+        {
+          ...mutation,
+          async beforeApply() {
+            const [intent] = await db
+              .select()
+              .from(uts_web_authority_intents)
+              .where(eq(uts_web_authority_intents.subject, subject));
+            sawCustody = intent?.recovery_required === true;
+            throw new Error('synthetic lost provider response');
+          },
+        },
+        transport
+      )
+    ).rejects.toThrow('Try again shortly');
+    // Custody was recorded before the irreversible provider call.
+    expect(sawCustody).toBe(true);
+    await expireLease(subject);
+    await expect(drainWebAuthorityHold(transport)).resolves.toBe(
+      'external_reconciliation_required'
+    );
+    await expect(
+      db
+        .select()
+        .from(uts_web_authority_intents)
+        .where(eq(uts_web_authority_intents.subject, subject))
+    ).resolves.toMatchObject([{ phase: 'prepared', recovery_required: true }]);
+    expect(await mutationState(subject)).toBeNull();
+    const [original] = await db
+      .select()
+      .from(uts_web_authority_intents)
+      .where(eq(uts_web_authority_intents.subject, subject));
+    const retry = jest.fn(async () => undefined);
+    // The custody drain above deferred the row (+30s); make it due again so
+    // the reconciliation pass below is the one that claims it.
+    await expireLease(subject);
+    await expect(
+      drainWebAuthorityHold(transport, async id => {
+        await runHeldWebAuthorityMutation({ ...mutationFor(id), beforeApply: retry }, transport);
+      })
+    ).resolves.toBe('pending');
+    expect(retry).toHaveBeenCalledTimes(1);
+    await expect(
+      db
+        .select()
+        .from(uts_web_authority_intents)
+        .where(eq(uts_web_authority_intents.subject, subject))
+    ).resolves.toMatchObject([
+      { intent_id: original.intent_id, phase: 'committed', recovery_required: false },
+    ]);
+  });
+
+  it('keeps ambiguous reservations until the receiver fences the exact delayed prepare', async () => {
+    const subject = await setup();
+    let attempts = 0;
+    const transport: WebAuthorityHoldTransport = {
+      ...noRecoveryTransport,
+      ready: async () => true,
+      async command(action) {
+        expect(action).toBe('prepare');
+        return null;
+      },
+      async cancel(request) {
+        attempts++;
+        if (attempts === 1) return null;
+        if (attempts === 2) return { ...request, outcome: 'canceled', subject: 'wrong-subject' };
+        return { ...request, outcome: 'canceled' };
+      },
+      async effect() {
+        throw new Error('an unprepared intent has no effects');
+      },
+    };
+    await expect(runHeldWebAuthorityMutation(mutationFor(subject), transport)).rejects.toThrow(
+      'Try again shortly'
+    );
+    await expect(
+      db
+        .select()
+        .from(uts_web_authority_intents)
+        .where(eq(uts_web_authority_intents.subject, subject))
+    ).resolves.toMatchObject([{ phase: 'reserved' }]);
+    await expireLease(subject);
+    await expect(drainWebAuthorityHold(transport)).resolves.toBe('failed');
+    expect(
+      await db
+        .select()
+        .from(uts_web_authority_intents)
+        .where(eq(uts_web_authority_intents.subject, subject))
+    ).toMatchObject([{ phase: 'aborted' }]);
+    await expireLease(subject);
+    await expect(drainWebAuthorityHold(transport)).resolves.toBe('failed');
+    await expireLease(subject);
+    await expect(drainWebAuthorityHold(transport)).resolves.toBe('aborted');
+    expect(await mutationState(subject)).toBeNull();
+    await expect(
+      db
+        .select()
+        .from(uts_web_authority_intents)
+        .where(eq(uts_web_authority_intents.subject, subject))
+    ).resolves.toEqual([]);
+  });
+
+  it('allows concurrent writers to commit immediately during and after readiness renewal', async () => {
+    const subject = await setup();
+    let writerDuringHeartbeatMs: number | undefined;
+    const renewal = await renewWebAuthorityReadiness(
+      AbortSignal.timeout(5000),
+      async () => undefined,
+      async () => {
+        const started = Date.now();
+        await withWebAuthorityWriter(async tx => {
+          await tx
+            .update(kilocode_users)
+            .set({ blocked_reason: 'during-heartbeat' })
+            .where(eq(kilocode_users.id, subject));
+        });
+        writerDuringHeartbeatMs = Date.now() - started;
+        return 'accepted';
+      }
+    );
+    expect(renewal).toBe(true);
+    expect(writerDuringHeartbeatMs).toBeLessThan(1_000);
+    expect(await mutationState(subject)).toBe('during-heartbeat');
+
+    const startedAfter = Date.now();
+    await withWebAuthorityWriter(async tx => {
+      await tx
+        .update(kilocode_users)
+        .set({ blocked_reason: 'after-heartbeat' })
+        .where(eq(kilocode_users.id, subject));
+    });
+    expect(Date.now() - startedAfter).toBeLessThan(1_000);
+    expect(await mutationState(subject)).toBe('after-heartbeat');
+  });
+
+  it('records and applies a prepared hold while concurrent writers commit without blocking', async () => {
+    const subject = await setup();
+    const max = pool.options.max;
+    if (max === undefined || max < 2) throw new Error('Expected a bounded writer pool');
+    const writerWork = jest.fn(async () => undefined);
+    const hold = runHeldWebAuthorityMutation(mutationFor(subject), {
+      ...noRecoveryTransport,
+      ready: async () => true,
+      effect: async () => true,
+      async command(action, request) {
+        expect(action).toBe('prepare');
+        return (
+          (await withWebAuthorityReadiness(
+            AbortSignal.timeout(5000),
+            async () => ({
+              outcome: 'prepared' as const,
+              intent_id: request.intent_id,
+              batch_digest: digest,
+              applied_count: 0,
+            }),
+            { intentId: request.intent_id, subject: request.subject },
+            async () => undefined,
+            async () => {
+              await Promise.all(
+                Array.from({ length: max }, () => withWebAuthorityWriter(writerWork))
+              );
+              return 'accepted';
+            }
+          )) ?? null
+        );
+      },
+    });
+    await expect(Promise.race([hold, sleep(3000, 'pool blocked')])).resolves.toBe('done');
+    expect(writerWork).toHaveBeenCalledTimes(max);
+    expect(await mutationState(subject)).toBe('synthetic-recovery');
+    const intents = await db
+      .select()
+      .from(uts_web_authority_intents)
+      .where(eq(uts_web_authority_intents.subject, subject));
+    expect(intents).toMatchObject([{ phase: 'committed', batch_digest: digest }]);
+  });
+
+  it('gives an unguarded hold status fetch its own budget after minting', async () => {
+    const mintBudget = new AbortController();
+    const fetchBudget = new AbortController();
+    const timeout = jest
+      .spyOn(AbortSignal, 'timeout')
+      .mockImplementation(() =>
+        mintBudget.signal.aborted ? fetchBudget.signal : mintBudget.signal
+      );
+    const reference = { subject: 'fixture', intent_id: randomUUID(), batch_digest: digest };
+    const receipt = {
+      outcome: 'prepared',
+      intent_id: reference.intent_id,
+      batch_digest: digest,
+      applied_count: 0,
+    };
+    const fetch = jest.spyOn(globalThis, 'fetch').mockImplementation(async (_resource, init) => {
+      init?.signal?.throwIfAborted();
+      return Response.json(receipt);
+    });
+    try {
+      const transport = createWebAuthorityHoldTransport({
+        issuer: 'https://uts.fixture.invalid',
+        async mint() {
+          mintBudget.abort();
+          return 'synthetic';
+        },
+      });
+      await expect(transport.command('status', reference)).resolves.toEqual(receipt);
+    } finally {
+      timeout.mockRestore();
+      fetch.mockRestore();
+    }
+  });
+
+  it.each(['refused', undefined] as const)(
+    'does not run guarded work when heartbeat returns %s',
+    async result => {
+      const guarded = jest.fn(async () => 'ran');
+      const heartbeat = jest.fn(async () => result);
+      await expect(
+        withWebAuthorityReadiness(
+          AbortSignal.timeout(5000),
+          guarded,
+          undefined,
+          async () => undefined,
+          heartbeat
+        )
+      ).resolves.toBeUndefined();
+      expect(heartbeat).toHaveBeenCalledTimes(1);
+      expect(guarded).not.toHaveBeenCalled();
+    }
+  );
+
+  it('does not let a retired straggler hold a foreground hold back', async () => {
+    const subject = await setup();
+    await db.insert(uts_web_authority_outbox).values({
+      operation_id: randomUUID(),
+      stream: 'user',
+      subject,
+      source_version: 1,
+      kind: 'membership',
+      body: { actor, app_organization_id: randomUUID(), role: null },
+    });
+    const transport: WebAuthorityHoldTransport = {
+      ...noRecoveryTransport,
+      ready: async () => true,
+      async command(action, request) {
+        return {
+          outcome: action === 'commit' ? 'committed' : 'prepared',
+          intent_id: request.intent_id,
+          batch_digest: digest,
+          applied_count: action === 'commit' ? 2 : 0,
+        };
+      },
+      async effect() {
+        return true;
+      },
+    };
+    await expect(runHeldWebAuthorityMutation(mutationFor(subject), transport)).resolves.toBe(
+      'done'
+    );
+  });
+
+  it('discards an expired reservation the previous release staged for memberships only', async () => {
+    const subject = await setup();
+    const stranded = randomUUID();
+    const plan = (intentId: string, effects: object[]) => ({
+      prepare: {
+        intent_id: intentId,
+        subject,
+        predecessor_version: 40,
+        mutation_digest: digest,
+        effects,
+      },
+      acknowledged: 0,
+      multipart: { parts: ['[]', '[]'], nextOffset: 0 },
+    });
+    const other = await insertTestUser();
+    const live = randomUUID();
+    try {
+      await db.insert(uts_web_authority_intents).values([
+        {
+          subject,
+          intent_id: stranded,
+          phase: 'reserved',
+          lease_id: randomUUID(),
+          due_at: sql`clock_timestamp()`,
+          request: plan(stranded, [
+            {
+              kind: 'membership',
+              body: {
+                actor,
+                operation_id: randomUUID(),
+                subject,
+                source_version: 41,
+                app_organization_id: randomUUID(),
+                role: null,
+              },
+            },
+          ]),
+        },
+        {
+          subject: other.id,
+          intent_id: live,
+          phase: 'reserved',
+          lease_id: randomUUID(),
+          due_at: sql`clock_timestamp()`,
+          request: {
+            prepare: {
+              intent_id: live,
+              subject: other.id,
+              predecessor_version: 40,
+              mutation_digest: digest,
+              effects: [
+                {
+                  kind: 'email',
+                  body: {
+                    actor,
+                    operation_id: randomUUID(),
+                    subject: other.id,
+                    source_version: 41,
+                    primary_email: 'staged@example.test',
+                  },
+                },
+              ],
+            },
+            acknowledged: 0,
+            multipart: { parts: ['[]', '[]'], nextOffset: 0 },
+          },
+        },
+      ]);
+      const transport: WebAuthorityHoldTransport = {
+        ...noRecoveryTransport,
+        ready: async () => true,
+        async command() {
+          throw new Error('a retired reservation must never reach the receiver');
+        },
+        async effect() {
+          throw new Error('a retired reservation must never reach the receiver');
+        },
+      };
+      await expect(drainWebAuthorityHold(transport)).resolves.toBe('idle');
+      await expect(
+        db
+          .select({ intentId: uts_web_authority_intents.intent_id })
+          .from(uts_web_authority_intents)
+          .where(eq(uts_web_authority_intents.subject, subject))
+      ).resolves.toEqual([]);
+      await expect(
+        db
+          .select({ intentId: uts_web_authority_intents.intent_id })
+          .from(uts_web_authority_intents)
+          .where(eq(uts_web_authority_intents.subject, other.id))
+      ).resolves.toEqual([{ intentId: live }]);
+    } finally {
+      await db
+        .delete(uts_web_authority_intents)
+        .where(eq(uts_web_authority_intents.subject, other.id));
+      await db.delete(kilocode_users).where(eq(kilocode_users.id, other.id));
+    }
+  });
+});

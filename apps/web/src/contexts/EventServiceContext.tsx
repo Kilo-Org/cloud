@@ -6,11 +6,14 @@ import { KiloChatClient } from '@kilocode/kilo-chat';
 import { KiloChatHooksProvider } from '@kilocode/kilo-chat-hooks';
 import { EVENT_SERVICE_URL, KILO_CHAT_URL } from '@/lib/service-urls';
 import {
+  clearKiloChatToken,
   getKiloChatEventServiceToken,
   getKiloChatToken,
   invalidateKiloChatEventServiceToken,
   invalidateKiloChatToken,
 } from '@/app/(app)/claw/kilo-chat/token';
+import { useBrowserViewer, useUtsBrowserStatus } from '@/components/auth/UtsSessionProvider';
+import { isPeerSignOutNotice } from '@/lib/auth/browser-sign-out';
 
 export type EventServiceContextValue = {
   eventService: EventServiceClient;
@@ -21,8 +24,6 @@ const EventServiceContext = createContext<EventServiceContextValue | null>(null)
 
 type EventServiceProviderProps = {
   children: ReactNode;
-  /** Server hint for a cold start; token trust still comes only from the mint's issuer fields. */
-  chatIssuer?: 'legacy' | 'uts';
 };
 
 /**
@@ -31,21 +32,29 @@ type EventServiceProviderProps = {
  * so platform-, instance-, and conversation-level presence subscriptions
  * (and the kilo-chat UI) all share one WebSocket.
  */
-export function EventServiceProvider({ children, chatIssuer }: EventServiceProviderProps) {
+export function EventServiceProvider({ children }: EventServiceProviderProps) {
+  const viewer = useBrowserViewer();
+  const utsStatus = useUtsBrowserStatus();
+  const viewerId = viewer.kiloUserId ?? viewer.id;
+  const viewerKey = viewer.status === 'authenticated' && viewerId ? viewerId : null;
+  const viewerSession = utsStatus?.viewerSession ?? null;
+  const identityReset = utsStatus?.identityReset ?? 0;
+
   const eventService = useMemo(
     () =>
       new EventServiceClient({
         url: EVENT_SERVICE_URL,
-        getToken: () => getKiloChatEventServiceToken(chatIssuer ?? null),
-        // Event Service rejected our token as 401/403. Drop only the Event
-        // credential so the bounded reconnect path refetches a fresh one and
-        // the Chat client keeps its own token.
+        getToken: getKiloChatEventServiceToken,
+        // Event Service rejected our token, or the mint refused us, as 401/403.
+        // Drop only the Event credential so the single bounded recovery
+        // refetches a fresh one and the Chat client keeps its own token; a
+        // second refusal stops the client instead of reconnecting forever.
         onUnauthorized: () => {
           invalidateKiloChatEventServiceToken();
           return 'retry';
         },
       }),
-    [chatIssuer]
+    []
   );
 
   const kiloChatClient = useMemo(
@@ -53,21 +62,44 @@ export function EventServiceProvider({ children, chatIssuer }: EventServiceProvi
       new KiloChatClient({
         eventService,
         baseUrl: KILO_CHAT_URL,
-        getToken: () => getKiloChatToken(chatIssuer ?? null),
+        getToken: getKiloChatToken,
         // The Chat service rejected its token: drop only the Chat credential, so
-        // the Event client keeps its legacy token.
+        // the Event client keeps its own token.
         onUnauthorized: () => {
           invalidateKiloChatToken();
           return 'retry';
         },
       }),
-    [eventService, chatIssuer]
+    [eventService]
   );
 
-  // Connect on mount, disconnect on unmount.
+  // Tie the connection and cached kilo-chat tokens to the authenticated viewer
+  // session: sign-out, account switches, and unmount must not leave the previous
+  // viewer's WebSocket or bearer tokens alive.
   useEffect(() => {
+    if (viewerKey === null) {
+      eventService.disconnect();
+      clearKiloChatToken();
+      return;
+    }
     void eventService.connect();
-    return () => eventService.disconnect();
+    return () => {
+      eventService.disconnect();
+      clearKiloChatToken();
+    };
+  }, [eventService, viewerKey, viewerSession, identityReset]);
+
+  // A peer tab's sign-out arrives before this tab's session refetch settles, so
+  // drop the connection and tokens immediately instead of waiting for it.
+  useEffect(() => {
+    const onStorage = (event: StorageEvent) => {
+      if (event.storageArea && event.storageArea !== window.localStorage) return;
+      if (!isPeerSignOutNotice(event.key, event.newValue)) return;
+      eventService.disconnect();
+      clearKiloChatToken();
+    };
+    window.addEventListener('storage', onStorage);
+    return () => window.removeEventListener('storage', onStorage);
   }, [eventService]);
 
   const value = useMemo<EventServiceContextValue>(

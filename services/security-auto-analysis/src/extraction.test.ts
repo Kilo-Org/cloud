@@ -60,6 +60,10 @@ describe('extractSandboxAnalysis', () => {
     const requestBody = JSON.parse(String(fetchSpy.mock.calls[0]?.[1]?.body));
     expect(requestBody.tool_choice).toBe('auto');
     expect(requestBody.tools[0].function.name).toBe('submit_analysis_extraction');
+    expect(requestBody.messages[0].content).toContain('<untrusted_vulnerability_metadata>');
+    expect(requestBody.messages[0].content).toContain('<untrusted_analysis_report>');
+    expect(requestBody.messages[1].content).toContain('<untrusted_vulnerability_metadata>');
+    expect(requestBody.messages[1].content).toContain('<untrusted_analysis_report>');
     expect(result).toMatchObject({
       isExploitable: true,
       extractionStatus: 'succeeded',
@@ -100,7 +104,7 @@ describe('extractSandboxAnalysis', () => {
     );
 
     const result = await extractSandboxAnalysis({
-      finding,
+      finding: { ...finding, severity: 'low' },
       rawMarkdown: '# Analysis',
       authToken: 'test-token',
       model: 'kilo-auto/balanced',
@@ -111,6 +115,52 @@ describe('extractSandboxAnalysis', () => {
       isExploitable: false,
       extractionStatus: 'succeeded',
       suggestedAction: 'dismiss',
+    });
+  });
+
+  it('escalates dismiss output for high severity runtime findings', async () => {
+    vi.stubGlobal(
+      'fetch',
+      vi.fn().mockResolvedValue(
+        Response.json({
+          choices: [
+            {
+              message: {
+                tool_calls: [
+                  {
+                    type: 'function',
+                    function: {
+                      name: 'submit_analysis_extraction',
+                      arguments: JSON.stringify({
+                        isExploitable: false,
+                        exploitabilityReasoning: 'Package is not used.',
+                        usageLocations: [],
+                        suggestedFix: 'Remove the package.',
+                        suggestedAction: 'dismiss',
+                        summary: 'Unused package is not exploitable.',
+                      }),
+                    },
+                  },
+                ],
+              },
+            },
+          ],
+        })
+      )
+    );
+
+    const result = await extractSandboxAnalysis({
+      finding,
+      rawMarkdown: '# Analysis',
+      authToken: 'test-token',
+      model: 'kilo-auto/balanced',
+      backendBaseUrl: 'https://example.test',
+    });
+
+    expect(result).toMatchObject({
+      isExploitable: false,
+      extractionStatus: 'succeeded',
+      suggestedAction: 'manual_review',
     });
   });
 
@@ -133,7 +183,7 @@ describe('extractSandboxAnalysis', () => {
     );
 
     const result = await extractSandboxAnalysis({
-      finding,
+      finding: { ...finding, severity: 'low' },
       rawMarkdown: '# Analysis',
       authToken: 'test-token',
       model: 'kilo-auto/balanced',

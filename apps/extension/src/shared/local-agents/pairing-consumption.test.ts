@@ -29,6 +29,17 @@ describe('pairing consumption', () => {
     expect(consumption.has('c')).toBe(true);
   });
 
+  it('deletes an entry on request', () => {
+    const current = 0;
+    const consumption = createPairingConsumption({ now: () => current });
+
+    consumption.add('a');
+    expect(consumption.has('a')).toBe(true);
+
+    consumption.delete('a');
+    expect(consumption.has('a')).toBe(false);
+  });
+
   it('re-adding a fragment refreshes its recency', () => {
     const current = 0;
     const consumption = createPairingConsumption({ maxEntries: 2, now: () => current });

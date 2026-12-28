@@ -1,17 +1,24 @@
 import jwt from 'jsonwebtoken';
+import { fetchWithTimeout, readBoundedBody, redactErrorForLog } from '@kilocode/worker-utils';
 import { CLOUD_AGENT_NEXT_AUDIENCE } from '@kilocode/worker-utils/internal-service-token-audiences';
-import { DEFAULT_BACKEND_URL } from './constants.js';
+import { DEFAULT_BACKEND_URL, TRPC_MAX_BODY_BYTES } from './constants.js';
+import { readBoundedRequestBodyBytes } from './bounded-request-body.js';
 import { logger } from './logger.js';
 import type { Env } from './types.js';
-import { verifyKiloTokenForPolicy } from '@kilocode/worker-utils/kilo-token-policy';
+import {
+  isKiloResourceAudienceAllowed,
+  verifyKiloTokenForPolicy,
+} from '@kilocode/worker-utils/kilo-token-policy';
 import {
   issueRuntimeProxyAttestation,
   RUNTIME_PROXY_ATTESTATION_HEADER,
 } from '@kilocode/worker-utils/runtime-proxy-attestation';
-import { readCloudAgentNextSecret } from './secrets.js';
+import { readCloudAgentNextSecret, secretReadFailure } from './secrets.js';
 import type { SecretsExecutionContext } from '@kilocode/secrets-client';
-
-const MIN_BALANCE_DOLLARS = 1;
+import {
+  CLOUD_AGENT_INSUFFICIENT_CREDITS_MESSAGE,
+  meetsCloudAgentMinimumBalance,
+} from '@kilocode/app-shared/cloud-agent';
 
 /**
  * Result of balance validation - either success or failure with HTTP status.
@@ -27,6 +34,33 @@ export type BalanceOnlyResult =
   | { success: true }
   | { success: false; status: 402 | 404 | 500 | 503; message: string };
 
+export const BALANCE_VALIDATION_TIMEOUT_MS = 5_000;
+const BALANCE_RESPONSE_MAX_BYTES = 64 * 1024;
+
+const RUNTIME_BALANCE_AUTHORIZATION_LOG_TAG = 'runtime_balance_authorization_failed';
+
+function scrubCredentialValues(text: string, credentials: readonly (string | undefined)[]): string {
+  let scrubbed = text;
+  for (const credential of credentials) {
+    if (credential) scrubbed = scrubbed.split(credential).join('[redacted]');
+  }
+  return scrubbed;
+}
+
+function errorClass(error: unknown): string {
+  return error instanceof Error ? error.name : typeof error;
+}
+
+function cancelUnreadResponseBody(response: Response): void {
+  try {
+    // Best-effort teardown that must not change the balance result or outlive the
+    // bounded call: start the cancel but never await a source whose cancel() never settles.
+    void response.body?.cancel().catch(() => undefined);
+  } catch {
+    // Body cancellation is best-effort teardown and must not change the balance result.
+  }
+}
+
 /**
  * Validates balance only, skipping JWT validation.
  * Use this when auth has already been validated by middleware.
@@ -38,12 +72,14 @@ export type BalanceOnlyResult =
  * @param orgId - Optional organization ID for org-specific balance check
  * @param env - Worker environment with secrets and bindings
  * @param ctx - The invocation's context, for a secret read's bundle revalidation
+ * @param timeoutMs - Maximum duration of the outbound balance request and body read
  */
 export async function validateBalanceOnly(
   token: string,
   orgId: string | undefined,
   env: Env,
-  ctx?: SecretsExecutionContext
+  ctx?: SecretsExecutionContext,
+  timeoutMs: number = BALANCE_VALIDATION_TIMEOUT_MS
 ): Promise<BalanceOnlyResult> {
   const backendUrl = env.KILOCODE_BACKEND_BASE_URL || DEFAULT_BACKEND_URL;
 
@@ -63,23 +99,91 @@ export async function validateBalanceOnly(
     return { success: false, status: 500, message: 'Failed to verify balance' };
   }
   const isControlToken =
-    claims !== null && typeof claims === 'object' && claims.aud === CLOUD_AGENT_NEXT_AUDIENCE;
+    claims !== null &&
+    typeof claims === 'object' &&
+    isKiloResourceAudienceAllowed(claims.aud, {
+      audience: CLOUD_AGENT_NEXT_AUDIENCE,
+      mode: 'required',
+    });
   const balancePath = isControlToken ? '/api/cloud-agent-next/balance' : '/api/profile/balance';
   if (claims !== null && typeof claims === 'object' && claims.runtimeAuthorization !== undefined) {
+    const runtimeBalanceFailure = {
+      success: false,
+      status: 500,
+      message: 'Failed to verify runtime balance authorization',
+    } as const;
+
+    let secret: string;
     try {
-      const secret = await readCloudAgentNextSecret(env, 'NEXTAUTH_SECRET', ctx).catch(() => null);
-      if (!secret) throw new Error();
-      const verified = await verifyKiloTokenForPolicy(token, secret, {
+      secret = await readCloudAgentNextSecret(env, 'NEXTAUTH_SECRET', ctx);
+    } catch (error) {
+      const failure = secretReadFailure(error);
+      logger
+        .withFields({
+          logTag: RUNTIME_BALANCE_AUTHORIZATION_LOG_TAG,
+          stage: 'secret_read',
+          secretReason: failure?.reason ?? 'unclassified',
+          retryable: failure?.retryable ?? false,
+          errorClass: errorClass(error),
+          error: scrubCredentialValues(redactErrorForLog(error).error, [token]),
+        })
+        .error('Runtime balance authorization failed');
+      return runtimeBalanceFailure;
+    }
+    if (!secret) {
+      logger
+        .withFields({
+          logTag: RUNTIME_BALANCE_AUTHORIZATION_LOG_TAG,
+          stage: 'secret_read',
+          secretReason: 'empty',
+          retryable: false,
+          errorClass: 'EmptySecret',
+          error: 'NEXTAUTH_SECRET is empty',
+        })
+        .error('Runtime balance authorization failed');
+      return runtimeBalanceFailure;
+    }
+
+    let verified: Awaited<ReturnType<typeof verifyKiloTokenForPolicy>>;
+    try {
+      verified = await verifyKiloTokenForPolicy(token, secret, {
         audience: 'kilo-api',
         mode: 'required',
       });
-      const authorization = verified.claims.runtimeAuthorization;
-      if (
-        !authorization ||
-        authorization.resourceKind !== 'cloud-agent-next' ||
-        verified.claims.organizationId !== orgId
-      )
-        throw new Error();
+    } catch (error) {
+      logger
+        .withFields({
+          logTag: RUNTIME_BALANCE_AUTHORIZATION_LOG_TAG,
+          stage: 'token_verification',
+          errorClass: errorClass(error),
+          error: scrubCredentialValues(redactErrorForLog(error).error, [token, secret]),
+        })
+        .error('Runtime balance authorization failed');
+      return runtimeBalanceFailure;
+    }
+
+    const authorization = verified.claims.runtimeAuthorization;
+    if (
+      !authorization ||
+      authorization.resourceKind !== 'cloud-agent-next' ||
+      verified.claims.organizationId !== orgId
+    ) {
+      const reason = !authorization
+        ? 'missing_runtime_authorization'
+        : authorization.resourceKind !== 'cloud-agent-next'
+          ? 'invalid_resource_kind'
+          : 'organization_mismatch';
+      logger
+        .withFields({
+          logTag: RUNTIME_BALANCE_AUTHORIZATION_LOG_TAG,
+          stage: 'authorization_scope',
+          reason,
+        })
+        .error('Runtime balance authorization failed');
+      return runtimeBalanceFailure;
+    }
+
+    try {
       headers.set(
         RUNTIME_PROXY_ATTESTATION_HEADER,
         await issueRuntimeProxyAttestation({
@@ -91,21 +195,33 @@ export async function validateBalanceOnly(
           bearer: token,
         })
       );
-    } catch {
-      return {
-        success: false,
-        status: 500,
-        message: 'Failed to verify runtime balance authorization',
-      };
+    } catch (error) {
+      logger
+        .withFields({
+          logTag: RUNTIME_BALANCE_AUTHORIZATION_LOG_TAG,
+          stage: 'attestation_issuance',
+          errorClass: errorClass(error),
+          error: scrubCredentialValues(redactErrorForLog(error).error, [token, secret]),
+        })
+        .error('Runtime balance authorization failed');
+      return runtimeBalanceFailure;
     }
   }
 
   let response: Response;
   try {
-    response = await fetch(`${backendUrl}${balancePath}`, {
-      method: 'GET',
-      headers,
-    });
+    response = await fetchWithTimeout(
+      fetch,
+      `${backendUrl}${balancePath}`,
+      {
+        method: 'GET',
+        // Workerd rejects `redirect: 'error'`, so request manual handling and fail
+        // closed below instead of following redirects with billable credentials.
+        redirect: 'manual',
+        headers,
+      },
+      timeoutMs
+    );
   } catch (error) {
     logger
       .withFields({ error: error instanceof Error ? error.message : String(error) })
@@ -113,25 +229,53 @@ export async function validateBalanceOnly(
     return { success: false, status: 500, message: 'Failed to verify balance' };
   }
 
-  if (!response.ok) {
-    logger
-      .withFields({ status: response.status, statusText: response.statusText })
-      .error('Balance API returned error');
-    return { success: false, status: 500, message: 'Failed to verify balance' };
-  }
-
-  let data: { balance: number; isDepleted: boolean };
   try {
-    data = await response.json();
-  } catch {
-    return { success: false, status: 500, message: 'Invalid balance response' };
-  }
+    if (response.status >= 300 && response.status < 400) {
+      logger
+        .withFields({ status: response.status, statusText: response.statusText })
+        .error('Balance API returned a redirect');
+      return { success: false, status: 500, message: 'Failed to verify balance' };
+    }
 
-  if (data.isDepleted || typeof data.balance !== 'number' || data.balance < MIN_BALANCE_DOLLARS) {
-    return { success: false, status: 402, message: 'Insufficient credits: $1 minimum required' };
-  }
+    if (!response.ok) {
+      logger
+        .withFields({ status: response.status, statusText: response.statusText })
+        .error('Balance API returned error');
+      return { success: false, status: 500, message: 'Failed to verify balance' };
+    }
 
-  return { success: true };
+    let data: unknown;
+    try {
+      const read = response.body
+        ? await readBoundedBody(response.body, BALANCE_RESPONSE_MAX_BYTES, {
+            deadlineMs: timeoutMs,
+          })
+        : null;
+      if (read === null || !read.ok) {
+        return { success: false, status: 500, message: 'Invalid balance response' };
+      }
+      data = JSON.parse(
+        new TextDecoder('utf-8', { fatal: true, ignoreBOM: false }).decode(read.bytes)
+      );
+    } catch {
+      return { success: false, status: 500, message: 'Invalid balance response' };
+    }
+    if (!isRecord(data)) {
+      return { success: false, status: 500, message: 'Invalid balance response' };
+    }
+
+    if (
+      data.isDepleted ||
+      typeof data.balance !== 'number' ||
+      !meetsCloudAgentMinimumBalance(data.balance)
+    ) {
+      return { success: false, status: 402, message: CLOUD_AGENT_INSUFFICIENT_CREDITS_MESSAGE };
+    }
+
+    return { success: true };
+  } finally {
+    cancelUnreadResponseBody(response);
+  }
 }
 
 /**
@@ -157,8 +301,9 @@ function trimSlashes(path: string): string {
  * splits it on commas. Empty segments stay in place because tRPC pairs each
  * segment with the input at the same index.
  *
- * Returns `null` when the path cannot be decoded, matching the request tRPC
- * itself would reject rather than silently treating it as unbillable.
+ * Returns `null` when the path cannot be decoded, or decodes to something no
+ * procedure name contains (`/`, or a second layer of `%` encoding), so an
+ * ambiguous path is rejected rather than silently treated as unbillable.
  */
 export function extractProcedureNames(pathname: string, isBatch: boolean): string[] | null {
   const trimmed = trimSlashes(pathname);
@@ -174,6 +319,7 @@ export function extractProcedureNames(pathname: string, isBatch: boolean): strin
   } catch {
     return null;
   }
+  if (/[/%]/.test(path)) return null;
 
   return isBatch ? path.split(',') : [path];
 }
@@ -205,9 +351,12 @@ async function readRawInputs(
     }
   }
 
+  if (request.body === null) return { success: true, value: undefined };
   try {
-    const text = await request.clone().text();
-    if (text.length === 0) return { success: true, value: undefined };
+    const bytes = await readBoundedRequestBodyBytes(request, TRPC_MAX_BODY_BYTES);
+    if (bytes === undefined) return { success: false };
+    if (bytes.byteLength === 0) return { success: true, value: undefined };
+    const text = new TextDecoder('utf-8', { fatal: true, ignoreBOM: false }).decode(bytes);
     return { success: true, value: JSON.parse(text) };
   } catch {
     return { success: false };

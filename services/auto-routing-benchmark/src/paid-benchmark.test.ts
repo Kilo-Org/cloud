@@ -1,5 +1,7 @@
+import { LOCAL_STS_ISSUER } from '@kilocode/sts-contracts';
 import { Hono } from 'hono';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { stsBinding } from './test-support/sts-bundle';
 import {
   BENCHMARK_PLATFORM_PROJECT_ID,
   CustomRouterPoolPinsRequestSchema,
@@ -16,12 +18,15 @@ import {
 } from '@kilocode/auto-routing-contracts';
 import type * as z from 'zod';
 import { openPaidDatabase, seedBenchmarkConfig } from '../test/paid-benchmark-d1';
+import { sqliteD1 } from '../test/sqlite-d1';
 import type { HonoEnv } from './hono-env';
 import { ACTIVE_MEASUREMENT_REVISION, deciderCasesForRouter } from './measurement-revision';
 import {
+  PAID_RUN_TERMINAL_INCOMPLETE_REASON,
   pauseUnfundedPaidRequests,
   planReadChunks,
   stagePaidBenchmarkRequest,
+  finishPaidBenchmarkRequest,
   reconcilePaidBenchmarkRequests,
   reconcilePaidUsageReceipts,
   registerPaidBenchmarkRoutes,
@@ -29,9 +34,16 @@ import {
 import {
   enqueuePaidCaseBatchStatements,
   selectPaidModelRequestPayerStatements,
+  type PaidBenchmarkRequestRow,
 } from './paid-case-store';
-import { SERVING_EVIDENCE_GONE_REASON, type PaidBenchmarkPlan } from './paid-benchmark-plan';
-import { computeEngineIdentity } from './run';
+import { completePaidCaseStatements, failPaidCasesForUnavailablePairStatements } from './db';
+import {
+  SERVING_EVIDENCE_GONE_REASON,
+  planSlotAt,
+  planSlotCount,
+  type PaidBenchmarkPlan,
+} from './paid-benchmark-plan';
+import { computeEngineIdentity, paidRunIdForRequest } from './run';
 
 const CATALOG = {
   data: [
@@ -130,9 +142,11 @@ function installFetch(): void {
 /** The bindings the paid worker reads; a test needs no other Env field. */
 const paidBindings = (database: D1Database = db) =>
   ({
+    STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
     BENCH_DB: database,
-    KILO_WEB_API_BASE_URL: 'https://web.test',
+    KILO_WEB_API_BASE_URL: 'https://app.kilo.ai',
     INTERNAL_API_SECRET_PROD: { get: async () => 'secret' },
+    STS: stsBinding({ INTERNAL_API_SECRET: 'secret' }),
   }) as unknown as Env;
 
 function env(): Env {
@@ -218,6 +232,14 @@ function requestRow(): { status: string; maximum_microdollars: number } | null {
   return row ?? null;
 }
 
+function paidRequestRow(requestId: string): PaidBenchmarkRequestRow {
+  const row = sqlite
+    .prepare('SELECT * FROM paid_benchmark_requests WHERE id = ?')
+    .get(requestId) as PaidBenchmarkRequestRow | undefined;
+  if (!row) throw new Error('request row missing');
+  return row;
+}
+
 beforeEach(() => {
   const opened = openPaidDatabase();
   db = opened.db;
@@ -262,6 +284,77 @@ describe('paid benchmark endpoint', () => {
     expect(progress.counts.queued).toBe(SLOTS);
     expect(requestRow()?.status).toBe('active');
     expect(billing).toHaveLength(0);
+  });
+
+  it('active progress polls and cron ticks skip reading quote plan JSON', async () => {
+    const quoted = await quote();
+    if (quoted.status !== 'ready') throw new Error('quote not ready');
+    const started = await startResult(await post(startRequest(quoted.id)));
+    if (started.status !== 'started') throw new Error('start refused');
+    let progress = started.request;
+    for (let attempt = 0; attempt < 20 && progress.status === 'preparing'; attempt += 1)
+      progress = await progressBody(await post(progressRequest()));
+    if (progress.status !== 'active') throw new Error(`expected active, got ${progress.status}`);
+
+    const captured: string[] = [];
+    const base = db;
+    db = new Proxy(base, {
+      get(target, property) {
+        if (property === 'prepare')
+          return (sql: string) => {
+            captured.push(sql);
+            return target.prepare(sql);
+          };
+        const value = Reflect.get(target, property);
+        return typeof value === 'function' ? value.bind(target) : value;
+      },
+    }) as D1Database;
+
+    const readsQuotePlan = (sql: string) =>
+      !/^\s*DELETE\b/i.test(sql) && /\bFROM\s+paid_benchmark_quotes\b/i.test(sql);
+
+    const polled = await progressBody(await post(progressRequest()));
+    expect(polled.status).toBe('active');
+    expect(captured.some(readsQuotePlan)).toBe(false);
+
+    captured.length = 0;
+    await reconcilePaidBenchmarkRequests(paidBindings(db));
+    expect(captured.some(readsQuotePlan)).toBe(false);
+  });
+
+  it('reaps expired unstarted quotes on scheduled reconciliation', async () => {
+    const expired = new Date(Date.now() - 60_000).toISOString();
+    const live = new Date(Date.now() + 600_000).toISOString();
+    const insert = sqlite.prepare(
+      `INSERT INTO paid_benchmark_quotes (
+        id, owner_type, owner_id, organization_id, router, router_id, pool_version,
+        engine_identity, context, plan, estimate_microdollars, maximum_microdollars,
+        plan_cases, expires_at, started_request_id, created_at, updated_at
+      ) VALUES (?, 'user', ?, NULL, 'efficient', ?, 'v1', ?, '{}', '{}', 100, 100, 0, ?, ?, ?, ?)`
+    );
+    insert.run('quote-expired-one', 'user-1', 'router-1', ENGINE, expired, null, expired, expired);
+    insert.run('quote-expired-two', 'user-2', 'router-2', ENGINE, expired, null, expired, expired);
+    insert.run(
+      'quote-started',
+      'user-1',
+      'router-3',
+      ENGINE,
+      expired,
+      'request-1',
+      expired,
+      expired
+    );
+    insert.run('quote-live', 'user-1', 'router-4', ENGINE, live, null, live, live);
+
+    await reconcilePaidBenchmarkRequests(paidBindings(db));
+
+    expect(
+      (
+        sqlite.prepare('SELECT id FROM paid_benchmark_quotes ORDER BY id').all() as {
+          id: string;
+        }[]
+      ).map(row => row.id)
+    ).toEqual(['quote-live', 'quote-started']);
   });
 
   it('is idempotent when the same click is retried', async () => {
@@ -997,8 +1090,23 @@ describe('pause durability', () => {
     const started = await startResult(await post(startRequest(quoted.id)));
     if (started.status !== 'started') throw new Error('start refused');
 
-    // The narrow cancellation delivery throws: the pause must still be committed and
-    // reported, and no run may be launched by the failure path.
+    // The narrow cancellation delivery throws after the pause batch commits: the pause must
+    // still be committed and reported, and no run may be launched by the failure path.
+    let cancellationListings = 0;
+    const failingDb = new Proxy(db, {
+      get(target, property) {
+        if (property === 'prepare')
+          return (sql: string) => {
+            if (sql.includes('FROM paid_benchmark_cancellations AS cancellation')) {
+              cancellationListings += 1;
+              throw new Error('cancellation listing failed');
+            }
+            return target.prepare(sql);
+          };
+        const value = Reflect.get(target, property);
+        return typeof value === 'function' ? value.bind(target) : value;
+      },
+    }) as D1Database;
     const failingApp = new Hono<HonoEnv>();
     registerPaidBenchmarkRoutes(failingApp);
     const response = await failingApp.request(
@@ -1008,11 +1116,12 @@ describe('pause durability', () => {
         headers: { 'content-type': 'application/json' },
         body: JSON.stringify(pauseRequest(startedRequestId(started.request))),
       },
-      env(),
+      paidBindings(failingDb),
       { waitUntil: () => {}, passThroughOnException: () => {} } as unknown as ExecutionContext
     );
     const raw = (await response.clone().json()) as { status?: string };
     expect(raw.status).toBe('paused');
+    expect(cancellationListings).toBeGreaterThan(0);
     expect(requestRow()?.status).toBe('paused');
     // This request paused before any case run was claimed, so there is no running generation
     // to cancel: the delivery attempt fails for its own reason and the committed pause stands
@@ -1147,6 +1256,52 @@ describe('receipt reconciliation', () => {
     expect(usage.model).toBe('Vendor/AlphaTurbo');
     // No provider or other upstream was contacted.
     expect(seen).toHaveLength(0);
+  });
+
+  it('flushes validated receipt writes in one bounded D1 batch instead of one per row', async () => {
+    const projectId = benchmarkProjectId({ scope: 'user', slug: 'pool-one', routerId: ROUTER_ID });
+    const rows = [
+      ['batch-r1', 'a1111111-1111-4111-8111-111111111111', 'b1111111-1111-4111-8111-111111111111'],
+      ['batch-r2', 'a2222222-2222-4222-8222-222222222222', 'b2222222-2222-4222-8222-222222222222'],
+      ['batch-r3', 'a3333333-3333-4333-8333-333333333333', 'b3333333-3333-4333-8333-333333333333'],
+    ] as const;
+    for (const [index, [id, usageId, assignmentId]] of rows.entries())
+      seedAdmitted({
+        id,
+        usageId,
+        assignmentId,
+        model: 'vendor/alpha',
+        projectId,
+        updatedAt: `2026-01-01T00:00:0${index}.000Z`,
+      });
+    const fetchImpl: typeof fetch = async (input, init) => {
+      const request = new Request(input, init);
+      if (request.url.includes(RECEIPT_PATH)) {
+        const body = BenchmarkUsageReceiptRequestSchema.parse(await request.json());
+        return new Response(
+          JSON.stringify({ receipts: body.usageIds.map(id => receipt(id, 'vendor/alpha')) }),
+          { status: 200, headers: { 'content-type': 'application/json' } }
+        );
+      }
+      return new Response('{}', { status: 200 });
+    };
+    let batches = 0;
+    const counting = new Proxy(db, {
+      get(target, property) {
+        if (property === 'batch')
+          return async (statements: D1PreparedStatement[]) => {
+            batches += 1;
+            return target.batch(statements);
+          };
+        const value = Reflect.get(target, property);
+        return typeof value === 'function' ? value.bind(target) : value;
+      },
+    }) as D1Database;
+
+    const summary = await reconcilePaidUsageReceipts(paidBindings(counting), { fetchImpl });
+    expect(summary).toEqual({ recorded: 3, pending: 0, mismatched: 0 });
+    // All three independent receipt statement groups are flushed in a single D1 batch.
+    expect(batches).toBe(1);
   });
 
   it('books a platform-covered receipt through the reconciler and credits no owner', async () => {
@@ -1348,6 +1503,53 @@ describe('receipt reconciliation', () => {
     );
   });
 
+  it('keeps 1+3 polling for direct reads but reads once per background tick', async () => {
+    const usageId = 'aaaa1111-1111-4111-8111-111111111111';
+    seedAdmitted({
+      id: 'pending-1',
+      usageId,
+      assignmentId: 'bbbb2222-2222-4222-8222-222222222222',
+      model: 'vendor/alpha',
+      projectId: benchmarkProjectId({ scope: 'user', slug: 'pool-one', routerId: ROUTER_ID }),
+      updatedAt: '2026-01-01T00:00:00.000Z',
+    });
+    let receiptPosts = 0;
+    const fetchImpl: typeof fetch = async (input, init) => {
+      const url = input instanceof Request ? input.url : String(input);
+      if (!url.includes(RECEIPT_PATH)) return fetch(input, init);
+      receiptPosts += 1;
+      const body = BenchmarkUsageReceiptRequestSchema.parse(await new Request(input, init).json());
+      return new Response(
+        JSON.stringify({
+          receipts: body.usageIds.map(id => ({
+            ...receipt(id, 'vendor/alpha'),
+            status: 'pending',
+            microdollars: null,
+            payerType: null,
+            payerId: null,
+            projectId: null,
+            requestedModel: null,
+            model: null,
+            createdAt: null,
+          })),
+        }),
+        { status: 200, headers: { 'content-type': 'application/json' } }
+      );
+    };
+
+    const direct = await reconcilePaidUsageReceipts(paidBindings(db), { fetchImpl });
+    expect(direct).toEqual({ recorded: 0, pending: 1, mismatched: 0 });
+    expect(receiptPosts).toBe(4);
+
+    receiptPosts = 0;
+    const tick = await reconcilePaidBenchmarkRequests(paidBindings(db), { fetchImpl });
+    expect(tick.receipts).toEqual({ recorded: 0, pending: 1, mismatched: 0 });
+    expect(receiptPosts).toBe(1);
+    expect(
+      sqlite.prepare('SELECT state FROM paid_model_requests WHERE id = ?').get('pending-1')
+    ).toEqual({ state: 'admitted' });
+  }, 30_000);
+
   describe('receipts credential', () => {
     function seedOne(): void {
       seedAdmitted({
@@ -1372,7 +1574,7 @@ describe('receipt reconciliation', () => {
       };
     }
 
-    it('sends the internal secret while WEB_INTERNAL_AUTH is unset', async () => {
+    it('sends the internal secret outside production and the local stack', async () => {
       seedOne();
       const seen: Headers[] = [];
       const summary = await reconcilePaidUsageReceipts(paidBindings(db), {
@@ -1384,17 +1586,19 @@ describe('receipt reconciliation', () => {
       expect(seen[0]?.has('authorization')).toBe(false);
     });
 
-    it('sends a web:usage.receipts.read STS token under sts, never the secret', async () => {
+    it('sends a web:usage.receipts.read STS token on the local stack, never the secret', async () => {
       seedOne();
       const seen: Headers[] = [];
-      const secret = vi.fn(async () => 'secret');
+      const readBundle = vi.fn();
       const minted: unknown[] = [];
       const summary = await reconcilePaidUsageReceipts(
         {
+          STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
           ...paidBindings(db),
-          INTERNAL_API_SECRET_PROD: { get: secret } as unknown as SecretsStoreSecret,
-          WEB_INTERNAL_AUTH: 'sts',
+          STS_ISSUER: LOCAL_STS_ISSUER,
           STS: {
+            ...stsBinding({ INTERNAL_API_SECRET: 'secret' }),
+            getBundle: readBundle,
             async mintTokens(request) {
               minted.push(request);
               return {
@@ -1417,16 +1621,55 @@ describe('receipt reconciliation', () => {
       expect(seen).toHaveLength(1);
       expect(seen[0]?.get('authorization')).toBe('Bearer sts-receipts-token');
       expect(seen[0]?.has('x-internal-api-key')).toBe(false);
-      expect(secret).not.toHaveBeenCalled();
+      expect(readBundle).not.toHaveBeenCalled();
       expect(minted).toEqual([{ tokens: [{ audience: 'web', scope: 'web:usage.receipts.read' }] }]);
     });
 
-    it('books nothing and sends nothing when sts has no STS binding', async () => {
+    it('mints the receipts token in production', async () => {
+      seedOne();
+      const seen: Headers[] = [];
+      const readBundle = vi.fn();
+      const minted: unknown[] = [];
+      const summary = await reconcilePaidUsageReceipts(
+        {
+          STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
+          ...paidBindings(db),
+          STS_ENVIRONMENT: 'production',
+          STS: {
+            ...stsBinding({ INTERNAL_API_SECRET: 'secret' }),
+            getBundle: readBundle,
+            async mintTokens(request) {
+              minted.push(request);
+              return {
+                status: 'ok',
+                tokens: request.tokens.map(({ audience, scope }) => ({
+                  status: 'issued',
+                  audience,
+                  scope,
+                  token: 'sts-receipts-token',
+                  jti: 'jti-receipts',
+                  expiresAt: Math.floor(Date.now() / 1000) + 300,
+                })),
+              };
+            },
+          },
+        },
+        { fetchImpl: receiptsFetch(seen) }
+      );
+      expect(summary.recorded).toBe(1);
+      expect(seen).toHaveLength(1);
+      expect(seen[0]?.get('authorization')).toBe('Bearer sts-receipts-token');
+      expect(seen[0]?.has('x-internal-api-key')).toBe(false);
+      expect(readBundle).not.toHaveBeenCalled();
+      expect(minted).toEqual([{ tokens: [{ audience: 'web', scope: 'web:usage.receipts.read' }] }]);
+    });
+
+    it('books nothing and sends nothing when production has no STS binding', async () => {
       vi.spyOn(console, 'warn').mockImplementation(() => {});
       seedOne();
       const seen: Headers[] = [];
       const summary = await reconcilePaidUsageReceipts(
-        { ...paidBindings(db), WEB_INTERNAL_AUTH: 'sts' },
+        { ...paidBindings(db), STS_ENVIRONMENT: 'production', STS: undefined },
         { fetchImpl: receiptsFetch(seen) }
       );
       expect(summary.recorded).toBe(0);
@@ -1545,6 +1788,734 @@ describe('permanent launch refusal', () => {
     expect(
       sqlite.prepare('SELECT status FROM paid_benchmark_requests WHERE id = ?').get(requestId)
     ).toEqual({ status: 'active' });
+  });
+});
+
+describe('terminal paid run', () => {
+  const SIBLING_ROUTER = '33333333-3333-4333-8333-333333333333';
+  const SIBLING_REQUEST = 'sibling-request';
+
+  /**
+   * A started request whose own deterministic run exists and whose every planned slot is
+   * staged. The shared fixture seeds a non-bot executor override; a real deployment runs an
+   * internal bot user, so install one to reach the launch branch under test.
+   */
+  async function startStagedRequest(): Promise<{ requestId: string; runId: string }> {
+    sqlite.prepare(`UPDATE benchmark_config SET benchmark_user_id = 'bot-internal-1'`).run();
+    const quoted = await quote();
+    if (quoted.status !== 'ready') throw new Error('quote not ready');
+    const started = await startResult(await post(startRequest(quoted.id)));
+    if (started.status !== 'started') throw new Error('start refused');
+    let progress = started.request;
+    for (let attempt = 0; attempt < 20 && progress.status === 'preparing'; attempt += 1)
+      progress = await progressBody(await post(progressRequest()));
+    if (progress.status !== 'active')
+      throw new Error(`expected an active request, got ${progress.status}`);
+    const requestId = startedRequestId(progress);
+    const runId = paidRunIdForRequest('efficient', requestId);
+    expect(countRows('SELECT COUNT(*) AS count FROM benchmark_runs WHERE id = ?', runId)).toBe(1);
+    return { requestId, runId };
+  }
+
+  it('fails a request whose own run failed with cases still queued', async () => {
+    const { requestId, runId } = await startStagedRequest();
+    // Terminal display states already reached by measured work must survive the close.
+    const terminal = sqlite.prepare(
+      `UPDATE paid_benchmark_request_cases SET status = ?, reason = NULL
+      WHERE request_id = ?
+        AND case_id = (SELECT MIN(case_id) FROM paid_benchmark_request_cases WHERE request_id = ?)
+        AND rep = ?`
+    );
+    terminal.run('done', requestId, requestId, 0);
+    terminal.run('reused', requestId, requestId, 1);
+    terminal.run('paused', requestId, requestId, 2);
+    // Another funded request still owns one of the same canonical slots.
+    const shared = sqlite
+      .prepare(
+        `SELECT model, variant, rep, case_id FROM paid_benchmark_request_cases
+        WHERE request_id = ? AND status = 'queued' ORDER BY case_id, rep LIMIT 1`
+      )
+      .get(requestId) as { model: string; variant: string; rep: number; case_id: string };
+    const quoteRow = sqlite
+      .prepare('SELECT plan FROM paid_benchmark_quotes WHERE started_request_id = ?')
+      .get(requestId) as { plan: string };
+    const planJson = quoteRow.plan;
+    sqlite
+      .prepare(
+        `INSERT INTO paid_benchmark_quotes
+          (id, owner_type, owner_id, organization_id, router, router_id, pool_version,
+            engine_identity, context, plan, estimate_microdollars, maximum_microdollars,
+            plan_cases, expires_at, started_request_id, created_at, updated_at)
+        VALUES ('sibling-quote', 'user', 'user-2', NULL, 'efficient', ?, 'pool-v1', ?, '{}', ?,
+          100, 100, 0, '2027-01-01T00:00:00.000Z', ?, ?, ?)`
+      )
+      .run(
+        SIBLING_ROUTER,
+        ENGINE,
+        planJson,
+        SIBLING_REQUEST,
+        '2026-01-01T00:00:00.000Z',
+        '2026-01-01T00:00:00.000Z'
+      );
+    sqlite
+      .prepare(
+        `INSERT INTO paid_benchmark_requests
+          (id, owner_type, owner_id, organization_id, router, router_id, pool_version,
+            engine_identity, status, quote_id, estimate_microdollars, maximum_microdollars,
+            charged_microdollars, plan_cases, staged_cases, pause_reason, actor_user_id,
+            context, created_at, updated_at, activated_at)
+        VALUES (?, 'user', 'user-2', NULL, 'efficient', ?, 'pool-v1', ?, 'active',
+          'sibling-quote', 100, 100, 0, 0, 0, NULL, 'user-2', '{}', ?, ?, ?)`
+      )
+      .run(
+        SIBLING_REQUEST,
+        SIBLING_ROUTER,
+        ENGINE,
+        '2026-01-01T00:00:00.000Z',
+        '2026-01-01T00:00:00.000Z',
+        '2026-01-01T00:00:00.000Z'
+      );
+    sqlite
+      .prepare(
+        `INSERT INTO paid_benchmark_request_cases
+          (request_id, engine_identity, model, variant, rep, case_id, status,
+            covered_by_kilo, charged_microdollars, reason, updated_at)
+        VALUES (?, ?, ?, ?, ?, ?, 'queued', 0, 0, NULL, ?)`
+      )
+      .run(
+        SIBLING_REQUEST,
+        ENGINE,
+        shared.model,
+        shared.variant,
+        shared.rep,
+        shared.case_id,
+        '2026-01-01T00:00:00.000Z'
+      );
+    // The run died at initialization, leaving its case slots queued forever.
+    sqlite
+      .prepare(
+        `UPDATE benchmark_runs SET status = 'failed', error = ?, completed_at = ? WHERE id = ?`
+      )
+      .run('run initialization failed', '2026-01-01T01:00:00.000Z', runId);
+
+    const summary = await reconcilePaidBenchmarkRequests(paidBindings(db));
+
+    // The request is retryable-failed with the safe reason, never left `active` on dead work.
+    expect(summary.failed).toEqual([requestId]);
+    const failed = sqlite
+      .prepare(
+        `SELECT status, failure_reason, failure_retryable, charged_microdollars
+        FROM paid_benchmark_requests WHERE id = ?`
+      )
+      .get(requestId);
+    expect(failed).toEqual({
+      status: 'failed',
+      failure_reason: PAID_RUN_TERMINAL_INCOMPLETE_REASON,
+      failure_retryable: 1,
+      charged_microdollars: 0,
+    });
+    // Every unmeasured display slot is closed, and the terminal ones are untouched.
+    expect(
+      countRows(
+        `SELECT COUNT(*) AS count FROM paid_benchmark_request_cases
+        WHERE request_id = ? AND status IN ('queued', 'running')`,
+        requestId
+      )
+    ).toBe(0);
+    for (const status of ['done', 'reused', 'paused'])
+      expect(
+        countRows(
+          'SELECT COUNT(*) AS count FROM paid_benchmark_request_cases WHERE status = ?',
+          status
+        )
+      ).toBe(1);
+    // The sibling's canonical slot is still live: the close only cancels what this request
+    // alone paid for.
+    expect(
+      countRows(
+        `SELECT COUNT(*) AS count FROM benchmark_case_runs
+        WHERE status = 'queued' AND case_id = ? AND rep = ?`,
+        shared.case_id,
+        shared.rep
+      )
+    ).toBe(1);
+    // An incomplete run pins nothing, and no close intent is a pin.
+    expect(countRows('SELECT COUNT(*) AS count FROM paid_benchmark_billing_outbox')).toBe(0);
+    expect(pins).toHaveLength(0);
+  });
+
+  it('fails a request whose own run completed with cases still unmeasured', async () => {
+    // Dead lanes can complete a run without settling every case: the run is terminal, so the
+    // remaining `queued` display rows can never be measured by this request again.
+    const { requestId, runId } = await startStagedRequest();
+    sqlite
+      .prepare(`UPDATE benchmark_runs SET status = 'completed', completed_at = ? WHERE id = ?`)
+      .run('2026-01-01T01:00:00.000Z', runId);
+
+    const summary = await reconcilePaidBenchmarkRequests(paidBindings(db));
+
+    expect(summary.failed).toEqual([requestId]);
+    expect(
+      sqlite
+        .prepare('SELECT status, failure_reason, failure_retryable FROM paid_benchmark_requests')
+        .get()
+    ).toEqual({
+      status: 'failed',
+      failure_reason: PAID_RUN_TERMINAL_INCOMPLETE_REASON,
+      failure_retryable: 1,
+    });
+    expect(
+      countRows(
+        `SELECT COUNT(*) AS count FROM paid_benchmark_request_cases
+        WHERE status IN ('queued', 'running')`
+      )
+    ).toBe(0);
+    expect(countRows('SELECT COUNT(*) AS count FROM paid_benchmark_billing_outbox')).toBe(0);
+    expect(pins).toHaveLength(0);
+  });
+
+  it('keeps reconciling when the display backfill drain cannot read its queue', async () => {
+    const { requestId } = await startStagedRequest();
+    const baseDb = paidBindings(db).BENCH_DB;
+    let failedDrain = false;
+    const flakyDb = {
+      prepare(sqlText: string) {
+        if (!failedDrain && sqlText.includes('FROM paid_benchmark_display_backfill AS backfill')) {
+          failedDrain = true;
+          throw new Error('display backfill read failed');
+        }
+        return baseDb.prepare(sqlText);
+      },
+      batch(statements: D1PreparedStatement[]) {
+        return baseDb.batch(statements);
+      },
+      exec(sqlText: string) {
+        return baseDb.exec(sqlText);
+      },
+    } as unknown as D1Database;
+    const logged: string[] = [];
+    const spy = vi.spyOn(console, 'error').mockImplementation((line: unknown) => {
+      logged.push(String(line));
+    });
+    try {
+      const summary = await reconcilePaidBenchmarkRequests(paidBindings(flakyDb));
+      expect(failedDrain).toBe(true);
+      expect(summary.failed).toEqual([]);
+      expect(
+        logged.some(line => line.includes('benchmark_paid_display_backfill_drain_failed'))
+      ).toBe(true);
+      expect(
+        sqlite.prepare('SELECT status FROM paid_benchmark_requests WHERE id = ?').get(requestId)
+      ).toEqual({ status: 'active' });
+      expect(
+        countRows(
+          `SELECT COUNT(*) AS count FROM paid_benchmark_request_cases
+          WHERE request_id = ? AND status = 'queued'`,
+          requestId
+        )
+      ).toBe(SLOTS);
+    } finally {
+      spy.mockRestore();
+    }
+  });
+
+  it('keeps the request active while its own run is still running', async () => {
+    const { requestId } = await startStagedRequest();
+
+    const summary = await reconcilePaidBenchmarkRequests(paidBindings(db));
+
+    expect(summary.failed).toEqual([]);
+    expect(
+      sqlite.prepare('SELECT status FROM paid_benchmark_requests WHERE id = ?').get(requestId)
+    ).toEqual({ status: 'active' });
+    expect(
+      countRows(
+        `SELECT COUNT(*) AS count FROM paid_benchmark_request_cases
+        WHERE request_id = ? AND status = 'queued'`,
+        requestId
+      )
+    ).toBe(SLOTS);
+  });
+
+  it('completes a request whose final case settles while its run completes', async () => {
+    // The count that gates the close observes live rows; the settle and the run completion
+    // commit after that count and before the guarded close executes. The close's in-batch sync
+    // then promotes every row to `done`, so the request completes with its pins instead of
+    // failing on the stale count.
+    const { requestId, runId } = await startStagedRequest();
+    const baseDb = sqliteD1(sqlite);
+    let raced = false;
+    const racedDb = {
+      prepare(sqlText: string) {
+        if (!raced && sqlText.includes('SELECT status FROM benchmark_runs WHERE id = ?')) {
+          raced = true;
+          sqlite
+            .prepare(
+              `UPDATE benchmark_case_runs
+              SET status = 'settled', result_usable = 1, settled_at = ?,
+                settlement_id = 'settle-race'
+              WHERE status IN ('queued', 'running')`
+            )
+            .run('2026-01-01T01:00:00.000Z');
+          sqlite
+            .prepare(
+              `UPDATE benchmark_runs SET status = 'completed', completed_at = ? WHERE id = ?`
+            )
+            .run('2026-01-01T01:00:00.000Z', runId);
+        }
+        return baseDb.prepare(sqlText);
+      },
+      batch(statements: D1PreparedStatement[]) {
+        return baseDb.batch(statements);
+      },
+      exec(sqlText: string) {
+        return baseDb.exec(sqlText);
+      },
+    } as unknown as D1Database;
+
+    const summary = await reconcilePaidBenchmarkRequests(paidBindings(racedDb));
+
+    expect(raced).toBe(true);
+    expect(summary.failed).toEqual([]);
+    expect(summary.completed).toEqual([requestId]);
+    expect(
+      sqlite
+        .prepare('SELECT status, failure_reason FROM paid_benchmark_requests WHERE id = ?')
+        .get(requestId)
+    ).toEqual({ status: 'completed', failure_reason: null });
+    expect(
+      countRows(
+        `SELECT COUNT(*) AS count FROM paid_benchmark_request_cases
+        WHERE request_id = ? AND status = 'done'`,
+        requestId
+      )
+    ).toBe(SLOTS);
+    // Completion queued the pin intent, even for a plan that moves no alias.
+    expect(
+      countRows(
+        'SELECT COUNT(*) AS count FROM paid_benchmark_billing_outbox WHERE id = ?',
+        `pins:${requestId}`
+      )
+    ).toBe(1);
+  });
+
+  it('keeps a request active while a live successor run owns its remaining slots', async () => {
+    // Paid finalization releases incomplete profiles before marking its run completed, so a
+    // successor can claim them and execute the shared canonical slots. Cancelling those while
+    // it runs would strip work that can still make the slot usable.
+    const { requestId, runId } = await startStagedRequest();
+    sqlite
+      .prepare(`UPDATE benchmark_runs SET status = 'completed', completed_at = ? WHERE id = ?`)
+      .run('2026-01-01T01:00:00.000Z', runId);
+    sqlite
+      .prepare(
+        `INSERT INTO benchmark_runs
+          (id, router, kind, purpose, status, started_at, min_accuracy, switch_cost_factor,
+            max_concurrency, repetitions, engine_identity, benchmark_user_id, benchmark_org_id,
+            measurement_revision, admission_marker)
+        VALUES ('successor-run', 'efficient', 'decider', 'platform', 'running',
+          '2026-01-01T01:00:00.000Z', 0.7, 3, 0, 3, ?, 'bot-internal-1', 'bench-org', 3,
+          'admitted:test')`
+      )
+      .run(ENGINE);
+    sqlite
+      .prepare(
+        `UPDATE benchmark_profiles SET status = 'running', run_id = 'successor-run'
+        WHERE router = 'efficient' AND engine_identity = ? AND repetitions = 3`
+      )
+      .run(ENGINE);
+
+    const summary = await reconcilePaidBenchmarkRequests(paidBindings(db));
+
+    expect(summary.failed).toEqual([]);
+    expect(summary.completed).toEqual([]);
+    expect(
+      sqlite.prepare('SELECT status FROM paid_benchmark_requests WHERE id = ?').get(requestId)
+    ).toEqual({ status: 'active' });
+    expect(
+      countRows(
+        `SELECT COUNT(*) AS count FROM paid_benchmark_request_cases
+        WHERE request_id = ? AND status IN ('queued', 'running')`,
+        requestId
+      )
+    ).toBe(SLOTS);
+    expect(
+      countRows(`SELECT COUNT(*) AS count FROM benchmark_case_runs WHERE status = 'queued'`)
+    ).toBe(SLOTS);
+  });
+
+  it('defers the close while a terminal run still has a recoverable pending output', async () => {
+    // The recovery dispatcher can still grade this output; cancelling its canonical `running`
+    // row would block the owned-generation settlement and lose a paid result.
+    const { requestId, runId } = await startStagedRequest();
+    const slot = sqlite
+      .prepare(
+        `SELECT model, variant, rep, case_id FROM paid_benchmark_request_cases
+        WHERE request_id = ? AND status = 'queued' ORDER BY case_id LIMIT 1`
+      )
+      .get(requestId) as { model: string; variant: string; rep: number; case_id: string };
+    sqlite
+      .prepare(
+        `UPDATE benchmark_runs SET status = 'failed', error = ?, completed_at = ? WHERE id = ?`
+      )
+      .run('run initialization failed', '2026-01-01T01:00:00.000Z', runId);
+    sqlite
+      .prepare(
+        `INSERT INTO pending_decider_outputs
+          (run_id, model, variant, case_id, rep, payload, prompt_revision, grading_lease_until)
+        VALUES (?, ?, ?, ?, ?, '{}', 3, 0)`
+      )
+      .run(runId, slot.model, slot.variant, slot.case_id, slot.rep);
+
+    const summary = await reconcilePaidBenchmarkRequests(paidBindings(db));
+
+    expect(summary.failed).toEqual([]);
+    expect(
+      sqlite.prepare('SELECT status FROM paid_benchmark_requests WHERE id = ?').get(requestId)
+    ).toEqual({ status: 'active' });
+    expect(
+      countRows(
+        `SELECT COUNT(*) AS count FROM paid_benchmark_request_cases
+        WHERE request_id = ? AND status IN ('queued', 'running')`,
+        requestId
+      )
+    ).toBe(SLOTS);
+    expect(
+      countRows(
+        `SELECT COUNT(*) AS count FROM benchmark_case_runs
+        WHERE case_id = ? AND rep = ? AND status IN ('queued', 'running')`,
+        slot.case_id,
+        slot.rep
+      )
+    ).toBe(1);
+  });
+
+  it('closes a terminal request whose pending output can never be graded', async () => {
+    // Recovery skips an exact unavailable-model result without deleting it. Counting it as
+    // live work would defer the close forever, so it must not block (or leak past) the close.
+    const { requestId, runId } = await startStagedRequest();
+    const slot = sqlite
+      .prepare(
+        `SELECT model, variant, rep, case_id FROM paid_benchmark_request_cases
+        WHERE request_id = ? AND status = 'queued' ORDER BY case_id LIMIT 1`
+      )
+      .get(requestId) as { model: string; variant: string; rep: number; case_id: string };
+    sqlite
+      .prepare(
+        `UPDATE benchmark_runs SET status = 'failed', error = ?, completed_at = ? WHERE id = ?`
+      )
+      .run('run initialization failed', '2026-01-01T01:00:00.000Z', runId);
+    sqlite
+      .prepare(
+        `INSERT INTO pending_decider_outputs
+          (run_id, model, variant, case_id, rep, payload, prompt_revision, grading_lease_until)
+        VALUES (?, ?, ?, ?, ?, ?, 3, 0)`
+      )
+      .run(
+        runId,
+        slot.model,
+        slot.variant,
+        slot.case_id,
+        slot.rep,
+        JSON.stringify({ result: { unavailableModelId: slot.model } })
+      );
+
+    const summary = await reconcilePaidBenchmarkRequests(paidBindings(db));
+
+    expect(summary.failed).toEqual([requestId]);
+    expect(
+      sqlite.prepare('SELECT status FROM paid_benchmark_requests WHERE id = ?').get(requestId)
+    ).toEqual({ status: 'failed' });
+    expect(
+      countRows(
+        `SELECT COUNT(*) AS count FROM paid_benchmark_request_cases
+        WHERE request_id = ? AND status IN ('queued', 'running')`,
+        requestId
+      )
+    ).toBe(0);
+  });
+
+  it('closes a terminal request whose unavailable-model output only has wrapped provider text', async () => {
+    // The legacy fallback only matches CLI catalog diagnostics anchored to a line start.
+    // Wrapped provider text naming an exact unavailable model must not hold the close open.
+    const { requestId, runId } = await startStagedRequest();
+    const slot = sqlite
+      .prepare(
+        `SELECT model, variant, rep, case_id FROM paid_benchmark_request_cases
+          WHERE request_id = ? AND status = 'queued' ORDER BY case_id LIMIT 1`
+      )
+      .get(requestId) as { model: string; variant: string; rep: number; case_id: string };
+    sqlite
+      .prepare(
+        `UPDATE benchmark_runs SET status = 'failed', error = ?, completed_at = ? WHERE id = ?`
+      )
+      .run('run initialization failed', '2026-01-01T01:00:00.000Z', runId);
+    sqlite
+      .prepare(
+        `INSERT INTO pending_decider_outputs
+            (run_id, model, variant, case_id, rep, payload, prompt_revision, grading_lease_until)
+          VALUES (?, ?, ?, ?, ?, ?, 3, 0)`
+      )
+      .run(
+        runId,
+        slot.model,
+        slot.variant,
+        slot.case_id,
+        slot.rep,
+        JSON.stringify({
+          result: {
+            text: '',
+            costUsd: 0,
+            timedOut: false,
+            unavailableModelId: slot.model,
+            stderrTail: 'Provider error: Failed to load the Kilo model catalog (network).',
+          },
+          retried: false,
+        })
+      );
+
+    const summary = await reconcilePaidBenchmarkRequests(paidBindings(db));
+
+    expect(summary.failed).toEqual([requestId]);
+    expect(
+      sqlite.prepare('SELECT status FROM paid_benchmark_requests WHERE id = ?').get(requestId)
+    ).toEqual({ status: 'failed' });
+    expect(
+      countRows(
+        `SELECT COUNT(*) AS count FROM paid_benchmark_request_cases
+          WHERE request_id = ? AND status IN ('queued', 'running')`,
+        requestId
+      )
+    ).toBe(0);
+  });
+
+  it('defers the close while a successor run retries initialization with a failed profile', async () => {
+    // A case-reuse read fault leaves the successor run `running` while its profile row is
+    // `failed` for the retry. That is still live ownership of the shared slot.
+    const { requestId, runId } = await startStagedRequest();
+    sqlite
+      .prepare(`UPDATE benchmark_runs SET status = 'completed', completed_at = ? WHERE id = ?`)
+      .run('2026-01-01T01:00:00.000Z', runId);
+    sqlite
+      .prepare(
+        `INSERT INTO benchmark_runs
+          (id, router, kind, purpose, status, started_at, min_accuracy, switch_cost_factor,
+            max_concurrency, repetitions, engine_identity, benchmark_user_id, benchmark_org_id,
+            measurement_revision, admission_marker)
+        VALUES ('retry-successor', 'efficient', 'decider', 'platform', 'running',
+          '2026-01-01T01:00:00.000Z', 0.7, 3, 0, 3, ?, 'bot-internal-1', 'bench-org', 3,
+          'admitted:test')`
+      )
+      .run(ENGINE);
+    sqlite
+      .prepare(
+        `UPDATE benchmark_profiles SET status = 'failed', run_id = 'retry-successor'
+        WHERE router = 'efficient' AND engine_identity = ? AND repetitions = 3`
+      )
+      .run(ENGINE);
+
+    const summary = await reconcilePaidBenchmarkRequests(paidBindings(db));
+
+    expect(summary.failed).toEqual([]);
+    expect(
+      sqlite.prepare('SELECT status FROM paid_benchmark_requests WHERE id = ?').get(requestId)
+    ).toEqual({ status: 'active' });
+    expect(
+      countRows(
+        `SELECT COUNT(*) AS count FROM paid_benchmark_request_cases
+        WHERE request_id = ? AND status IN ('queued', 'running')`,
+        requestId
+      )
+    ).toBe(SLOTS);
+    expect(
+      countRows(`SELECT COUNT(*) AS count FROM benchmark_case_runs WHERE status = 'queued'`)
+    ).toBe(SLOTS);
+  });
+
+  it('completes a request whose slots were satisfied by results copied into its run', async () => {
+    // Initialization may copy a historical result into the paid run after staging and before
+    // chunks execute, so the canonical case run legitimately stays queued while the row is
+    // done work. The close must promote it and complete the request, not fail it.
+    const { requestId, runId } = await startStagedRequest();
+    sqlite
+      .prepare(
+        `INSERT INTO case_results
+          (run_id, model, variant, case_id, score, latency_ms, cost_usd, rep, timed_out,
+            exit_code, prompt_revision)
+        SELECT ?, model, variant, case_id, 1, 10, 0, rep, 0, 0, 3
+        FROM paid_benchmark_request_cases WHERE request_id = ?`
+      )
+      .run(runId, requestId);
+    sqlite
+      .prepare(`UPDATE benchmark_runs SET status = 'completed', completed_at = ? WHERE id = ?`)
+      .run('2026-01-01T01:00:00.000Z', runId);
+
+    const summary = await reconcilePaidBenchmarkRequests(paidBindings(db));
+
+    expect(summary.failed).toEqual([]);
+    expect(summary.completed).toEqual([requestId]);
+    expect(
+      sqlite
+        .prepare('SELECT status, failure_reason FROM paid_benchmark_requests WHERE id = ?')
+        .get(requestId)
+    ).toEqual({ status: 'completed', failure_reason: null });
+    expect(
+      countRows(
+        `SELECT COUNT(*) AS count FROM paid_benchmark_request_cases
+        WHERE request_id = ? AND status = 'done'`,
+        requestId
+      )
+    ).toBe(SLOTS);
+    // The queued canonical slots are closed cleanly by the completion, never left live.
+    expect(
+      countRows(
+        `SELECT COUNT(*) AS count FROM benchmark_case_runs
+        WHERE status IN ('queued', 'running')`
+      )
+    ).toBe(0);
+    expect(
+      countRows(
+        'SELECT COUNT(*) AS count FROM paid_benchmark_billing_outbox WHERE id = ?',
+        `pins:${requestId}`
+      )
+    ).toBe(1);
+  });
+
+  it('closes a terminal request whose pending output belongs to a retired engine', async () => {
+    // Recovery only scans the deployed engine, so a retired engine's output is never graded
+    // and must not defer the close forever. The request and its run carry the retired
+    // identity, as a confirmation made before an engine rollover does.
+    const { requestId, runId } = await startStagedRequest();
+    const slot = sqlite
+      .prepare(
+        `SELECT model, variant, rep, case_id FROM paid_benchmark_request_cases
+        WHERE request_id = ? AND status = 'queued' ORDER BY case_id LIMIT 1`
+      )
+      .get(requestId) as { model: string; variant: string; rep: number; case_id: string };
+    sqlite
+      .prepare(
+        `UPDATE benchmark_runs SET status = 'failed', error = ?, completed_at = ?,
+          engine_identity = 'retired-engine' WHERE id = ?`
+      )
+      .run('run initialization failed', '2026-01-01T01:00:00.000Z', runId);
+    sqlite
+      .prepare(
+        `UPDATE paid_benchmark_request_cases SET engine_identity = 'retired-engine'
+        WHERE request_id = ?`
+      )
+      .run(requestId);
+    // A confirmation made before an engine rollover keeps one identity across its display
+    // rows and its canonical case runs.
+    sqlite
+      .prepare(
+        `UPDATE benchmark_case_runs SET engine_identity = 'retired-engine'
+        WHERE engine_identity = ?`
+      )
+      .run(ENGINE);
+    sqlite
+      .prepare(
+        `INSERT INTO pending_decider_outputs
+          (run_id, model, variant, case_id, rep, payload, prompt_revision, grading_lease_until)
+        VALUES (?, ?, ?, ?, ?, '{}', 3, 0)`
+      )
+      .run(runId, slot.model, slot.variant, slot.case_id, slot.rep);
+
+    const summary = await reconcilePaidBenchmarkRequests(paidBindings(db));
+
+    expect(summary.failed).toEqual([requestId]);
+    expect(
+      sqlite
+        .prepare('SELECT status, failure_retryable FROM paid_benchmark_requests WHERE id = ?')
+        .get(requestId)
+    ).toEqual({ status: 'failed', failure_retryable: 1 });
+    expect(
+      countRows(
+        `SELECT COUNT(*) AS count FROM paid_benchmark_request_cases
+        WHERE request_id = ? AND status IN ('queued', 'running')`,
+        requestId
+      )
+    ).toBe(0);
+  });
+
+  it('keeps a preparing sibling request’s canonical slot queued when a terminal request closes', async () => {
+    // A sibling already staged this canonical slot and counts it in `staged_cases`; closing
+    // the terminal request must not cancel work the sibling is about to activate.
+    const { requestId, runId } = await startStagedRequest();
+    const shared = sqlite
+      .prepare(
+        `SELECT model, variant, rep, case_id FROM paid_benchmark_request_cases
+        WHERE request_id = ? AND status = 'queued' ORDER BY case_id LIMIT 1`
+      )
+      .get(requestId) as { model: string; variant: string; rep: number; case_id: string };
+    const quoteRow = sqlite
+      .prepare('SELECT plan FROM paid_benchmark_quotes WHERE started_request_id = ?')
+      .get(requestId) as { plan: string };
+    sqlite
+      .prepare(
+        `INSERT INTO paid_benchmark_quotes
+          (id, owner_type, owner_id, organization_id, router, router_id, pool_version,
+            engine_identity, context, plan, estimate_microdollars, maximum_microdollars,
+            plan_cases, expires_at, started_request_id, created_at, updated_at)
+        VALUES ('preparing-quote', 'user', 'user-2', NULL, 'efficient', ?, 'pool-v1', ?, '{}', ?,
+          100, 100, ?, '2027-01-01T00:00:00.000Z', 'preparing-sibling', ?, ?)`
+      )
+      .run(
+        SIBLING_ROUTER,
+        ENGINE,
+        quoteRow.plan,
+        SLOTS,
+        '2026-01-01T00:00:00.000Z',
+        '2026-01-01T00:00:00.000Z'
+      );
+    sqlite
+      .prepare(
+        `INSERT INTO paid_benchmark_requests
+          (id, owner_type, owner_id, organization_id, router, router_id, pool_version,
+            engine_identity, status, quote_id, estimate_microdollars, maximum_microdollars,
+            charged_microdollars, plan_cases, staged_cases, pause_reason, actor_user_id,
+            context, created_at, updated_at, activated_at)
+        VALUES ('preparing-sibling', 'user', 'user-2', NULL, 'efficient', ?, 'pool-v1', ?,
+          'preparing', 'preparing-quote', 100, 100, 0, ?, 1, NULL, 'user-2', '{}', ?, ?, NULL)`
+      )
+      .run(SIBLING_ROUTER, ENGINE, SLOTS, '2026-01-01T00:00:00.000Z', '2026-01-01T00:00:00.000Z');
+    sqlite
+      .prepare(
+        `INSERT INTO paid_benchmark_request_cases
+          (request_id, engine_identity, model, variant, rep, case_id, status,
+            covered_by_kilo, charged_microdollars, reason, updated_at)
+        VALUES ('preparing-sibling', ?, ?, ?, ?, ?, 'queued', 0, 0, NULL, ?)`
+      )
+      .run(
+        ENGINE,
+        shared.model,
+        shared.variant,
+        shared.rep,
+        shared.case_id,
+        '2026-01-01T00:00:00.000Z'
+      );
+    // The terminal request's own run dies with its cases still queued.
+    sqlite
+      .prepare(
+        `UPDATE benchmark_runs SET status = 'failed', error = ?, completed_at = ? WHERE id = ?`
+      )
+      .run('run initialization failed', '2026-01-01T01:00:00.000Z', runId);
+
+    const progress = await progressBody(await post(progressRequest()));
+
+    expect(progress.status).toBe('failed');
+    expect(
+      countRows(
+        `SELECT COUNT(*) AS count FROM benchmark_case_runs
+        WHERE case_id = ? AND rep = ? AND status = 'queued'`,
+        shared.case_id,
+        shared.rep
+      )
+    ).toBe(1);
+    expect(
+      sqlite
+        .prepare('SELECT status FROM paid_benchmark_requests WHERE id = ?')
+        .get('preparing-sibling')
+    ).toEqual({ status: 'preparing' });
   });
 });
 
@@ -1744,6 +2715,59 @@ describe('alias movement between quote and confirm', () => {
   });
 });
 
+describe('quote expiry at consumption', () => {
+  it('refuses a quote that expires while the catalog confirms its aliases', async () => {
+    catalog = {
+      data: [
+        ...CATALOG.data,
+        {
+          id: '~vendor/latest',
+          alias_target: 'vendor/alpha',
+          pricing: { prompt: 1e-6, completion: 2e-6 },
+          opencode: { variants: { high: { reasoning: { effort: 'high' } } } },
+        },
+      ],
+    };
+    const context = {
+      ...CONTEXT,
+      entries: [{ kind: 'gateway' as const, model: '~vendor/latest' }],
+    };
+    const quoted = await parseBody(
+      await post({
+        action: 'quote',
+        ownerType: 'user',
+        ownerId: 'user-1',
+        routerId: ROUTER_ID,
+        poolVersion: 'pool-v1',
+        poolSlug: 'pool-one',
+        context,
+      }),
+      PaidBenchmarkQuoteSchema
+    );
+    if (quoted.status !== 'ready') throw new Error('quote not ready');
+
+    const later = Date.now() + 365 * 24 * 60 * 60 * 1000;
+    const clock = vi.spyOn(Date, 'now');
+    vi.stubGlobal('fetch', async () => {
+      // The catalog answers only after the quote's lifetime.
+      clock.mockReturnValue(later);
+      return json(catalog);
+    });
+    try {
+      const result = await startResult(await post(startRequest(quoted.id, { context })));
+      expect(result.status).toBe('quote_expired');
+    } finally {
+      clock.mockRestore();
+    }
+    expect(countRows('SELECT COUNT(*) AS count FROM paid_benchmark_requests')).toBe(0);
+    expect(
+      countRows(
+        'SELECT COUNT(*) AS count FROM paid_benchmark_quotes WHERE started_request_id IS NOT NULL'
+      )
+    ).toBe(0);
+  });
+});
+
 describe('stage reuse eligibility', () => {
   it('does not treat a pre-invalidation or below-minimum draw as reusable at stage time', async () => {
     // A stored draw for this case exists but was taken before the pair was invalidated at
@@ -1862,15 +2886,14 @@ describe('terminal unusable measurement', () => {
   }
 
   /**
-   * Settle every canonical case run of the request the way the measured path does for a
-   * scored, unusable result: terminal `settled` with `result_usable = 0` and the scored
-   * error of that exact execution. The display rows are deliberately left untouched, which
-   * is the state that stranded the request.
+   * Settle canonical case runs the way the measured path does for a scored, unusable
+   * result: the canonical `settled` transition with `result_usable = 0` propagates the
+   * failed display state in the same application-layer transition batch.
    */
-  function settleUnusable(
+  async function settleUnusable(
     error: string,
     only?: ReadonlyArray<{ model: string; variant: string; rep: number; case_id: string }>
-  ): void {
+  ): Promise<void> {
     sqlite
       .prepare(
         `INSERT INTO case_results (
@@ -1893,12 +2916,25 @@ describe('terminal unusable measurement', () => {
       sqlite
         .prepare(
           `UPDATE benchmark_case_runs
-          SET status = 'settled', result_usable = 0, settled_at = '2026-01-02T00:00:00.000Z',
-            settlement_id = 'settle-unusable', executor_run_id = 'exec-1',
-            executor_token = 'token-1'
+          SET status = 'running', executor_run_id = 'exec-1', executor_token = 'token-1'
           WHERE model = ? AND variant = ? AND rep = ? AND case_id = ?`
         )
         .run(row.model, row.variant, row.rep, row.case_id);
+      await db.batch(
+        completePaidCaseStatements(db, {
+          key: {
+            engineIdentity: ENGINE,
+            model: row.model,
+            variant: row.variant,
+            rep: row.rep,
+            caseId: row.case_id,
+          },
+          generation: { runId: 'exec-1', token: 'token-1', generation: 1 },
+          resultUsable: false,
+          settlementId: 'settle-unusable',
+          now: Date.parse('2026-01-02T00:00:00.000Z'),
+        })
+      );
     }
   }
 
@@ -1936,7 +2972,7 @@ describe('terminal unusable measurement', () => {
     // `admission_unavailable` and `result_usable = 0`, its display row still `queued`.
     const { requestId } = await activeRequest();
     insertPriorCharge(requestId, 250);
-    settleUnusable('admission_unavailable: The gateway could not confirm admission; retry.');
+    await settleUnusable('admission_unavailable: The gateway could not confirm admission; retry.');
     expect(requestRow()?.status).toBe('active');
 
     const summary = await reconcilePaidBenchmarkRequests(paidBindings(db));
@@ -2027,7 +3063,7 @@ describe('terminal unusable measurement', () => {
       'HTTP 502 from upstream: org=acme key=sk-live-abc customer=someone@example.com',
       'admission_unavailable: The gateway could not confirm admission; retry.',
     ];
-    rows.forEach((row, index) => {
+    for (const [index, row] of rows.entries()) {
       sqlite
         .prepare(
           `INSERT INTO case_results (
@@ -2039,13 +3075,26 @@ describe('terminal unusable measurement', () => {
       sqlite
         .prepare(
           `UPDATE benchmark_case_runs
-          SET status = 'settled', result_usable = 0, failure_reason = NULL,
-            settled_at = '2026-01-02T00:00:00.000Z', settlement_id = 'settle-unusable',
-            executor_run_id = 'exec-1', executor_token = 'token-1'
+          SET status = 'running', executor_run_id = 'exec-1', executor_token = 'token-1'
           WHERE model = ? AND variant = ? AND rep = ? AND case_id = ?`
         )
         .run(row.model, row.variant, row.rep, row.case_id);
-    });
+      await db.batch(
+        completePaidCaseStatements(db, {
+          key: {
+            engineIdentity: ENGINE,
+            model: row.model,
+            variant: row.variant,
+            rep: row.rep,
+            caseId: row.case_id,
+          },
+          generation: { runId: 'exec-1', token: 'token-1', generation: 1 },
+          resultUsable: false,
+          settlementId: 'settle-unusable',
+          now: Date.parse('2026-01-02T00:00:00.000Z'),
+        })
+      );
+    }
 
     await progressBody(await post(progressRequest()));
     const shown = sqlite
@@ -2072,22 +3121,24 @@ describe('terminal unusable measurement', () => {
   });
 
   it('reports a controlled canonical reason when the run recorded one', async () => {
-    // A permanently unavailable pair writes its own reason on the canonical run; that
-    // worker-authored copy is the one an owner may see.
+    // A permanently unavailable pair writes its own reason on the canonical run and
+    // propagates it to the display rows in the same production transition batch.
     const { requestId } = await activeRequest();
     const row = sqlite
       .prepare(
         'SELECT model, variant, rep, case_id FROM benchmark_case_runs ORDER BY case_id LIMIT 1'
       )
       .get() as { model: string; variant: string; rep: number; case_id: string };
-    sqlite
-      .prepare(
-        `UPDATE benchmark_case_runs
-        SET status = 'failed', result_usable = 0, failure_reason = 'This model pair is no longer available.',
-          settled_at = '2026-01-02T00:00:00.000Z', settlement_id = 'settle-unavailable'
-        WHERE model = ? AND variant = ? AND rep = ? AND case_id = ?`
-      )
-      .run(row.model, row.variant, row.rep, row.case_id);
+    await db.batch(
+      failPaidCasesForUnavailablePairStatements(db, {
+        engineIdentity: ENGINE,
+        model: row.model,
+        variant: row.variant,
+        reason: 'This model pair is no longer available.',
+        transitionId: 'settle-unavailable',
+        now: Date.parse('2026-01-02T00:00:00.000Z'),
+      })
+    );
 
     await progressBody(await post(progressRequest()));
     expect(
@@ -2097,6 +3148,74 @@ describe('terminal unusable measurement', () => {
         )
         .get(requestId, row.case_id)
     ).toEqual({ status: 'failed', reason: 'This model pair is no longer available.' });
+  });
+
+  it('does not fail an active request whose staging has not reached plan_cases', async () => {
+    // A partial staging snapshot is not a terminal outcome: the missing slots still owe
+    // display rows, so the active settle must leave the request for the next tick.
+    const { requestId } = await activeRequest();
+    await settleUnusable('admission_unavailable: retry.');
+    sqlite
+      .prepare('UPDATE paid_benchmark_requests SET staged_cases = plan_cases - 1 WHERE id = ?')
+      .run(requestId);
+    const request = paidRequestRow(requestId);
+    const settled = await finishPaidBenchmarkRequest(paidBindings(db), request, null, {
+      now: Date.parse('2026-01-02T00:00:00.000Z'),
+    });
+    expect(settled?.status).toBe('active');
+    expect(requestRow()?.status).toBe('active');
+  });
+
+  it('does not fail an active progress poll whose staging has not reached plan_cases', async () => {
+    const { requestId } = await activeRequest();
+    await settleUnusable('admission_unavailable: retry.');
+    sqlite
+      .prepare('UPDATE paid_benchmark_requests SET staged_cases = plan_cases - 1 WHERE id = ?')
+      .run(requestId);
+    const polled = await progressBody(await post(progressRequest()));
+    expect(polled.status).toBe('active');
+    expect(requestRow()?.status).toBe('active');
+  });
+
+  it('repairs a queued display backfill before a progress poll settles', async () => {
+    const { requestId } = await activeRequest();
+    await settleUnusable('admission_unavailable: retry.');
+    // Simulate migration-era stale rows: one canonical run already has a usable result while
+    // its display row is still failed and the request is queued for backfill.
+    sqlite
+      .prepare(
+        `UPDATE benchmark_case_runs SET result_usable = 1
+        WHERE rowid = (SELECT MIN(rowid) FROM benchmark_case_runs)`
+      )
+      .run();
+    sqlite
+      .prepare('INSERT INTO paid_benchmark_display_backfill (request_id) VALUES (?)')
+      .run(requestId);
+    const polled = await progressBody(await post(progressRequest()));
+    expect(polled.status).toBe('completed');
+    expect(requestRow()?.status).toBe('completed');
+    expect(countRows('SELECT COUNT(*) AS count FROM paid_benchmark_display_backfill')).toBe(0);
+  });
+
+  it('repairs a queued display backfill before finish fails an active request', async () => {
+    const { requestId } = await activeRequest();
+    await settleUnusable('admission_unavailable: retry.');
+    sqlite
+      .prepare(
+        `UPDATE benchmark_case_runs SET result_usable = 1
+        WHERE rowid = (SELECT MIN(rowid) FROM benchmark_case_runs)`
+      )
+      .run();
+    sqlite
+      .prepare('INSERT INTO paid_benchmark_display_backfill (request_id) VALUES (?)')
+      .run(requestId);
+    const request = paidRequestRow(requestId);
+    const settled = await finishPaidBenchmarkRequest(paidBindings(db), request, null, {
+      now: Date.parse('2026-01-02T00:00:00.000Z'),
+    });
+    expect(settled?.status).toBe('completed');
+    expect(requestRow()?.status).toBe('completed');
+    expect(countRows('SELECT COUNT(*) AS count FROM paid_benchmark_display_backfill')).toBe(0);
   });
 
   it('keeps a live slot live, completes on a usable slot and promotes a late usable result', async () => {
@@ -2110,7 +3229,7 @@ describe('terminal unusable measurement', () => {
         'SELECT model, variant, rep, case_id FROM benchmark_case_runs ORDER BY case_id LIMIT 1'
       )
       .all() as Array<{ model: string; variant: string; rep: number; case_id: string }>;
-    settleUnusable('admission_unavailable: retry.', [first]);
+    await settleUnusable('admission_unavailable: retry.', [first]);
 
     const firstPass = await progressBody(await post(progressRequest()));
     if (firstPass.status !== 'active') throw new Error(`expected active, got ${firstPass.status}`);
@@ -2122,12 +3241,21 @@ describe('terminal unusable measurement', () => {
     // A late usable result for that same execution arrives (the run's own late-result path
     // raises `result_usable` on the terminal row). The next read promotes it, never counts
     // it as a failure.
-    sqlite
-      .prepare(
-        `UPDATE benchmark_case_runs SET result_usable = 1
-        WHERE model = ? AND variant = ? AND rep = ? AND case_id = ?`
-      )
-      .run(first.model, first.variant, first.rep, first.case_id);
+    await db.batch(
+      completePaidCaseStatements(db, {
+        key: {
+          engineIdentity: ENGINE,
+          model: first.model,
+          variant: first.variant,
+          rep: first.rep,
+          caseId: first.case_id,
+        },
+        generation: { runId: 'exec-1', token: 'token-1', generation: 1 },
+        resultUsable: true,
+        settlementId: 'settle-unusable',
+        now: Date.parse('2026-01-03T00:00:00.000Z'),
+      })
+    );
     const promoted = await progressBody(await post(progressRequest()));
     if (promoted.status !== 'active') throw new Error(`expected active, got ${promoted.status}`);
     expect(promoted.counts.done).toBe(1);
@@ -2141,14 +3269,36 @@ describe('terminal unusable measurement', () => {
     ).toEqual({ status: 'done', reason: null });
 
     // Every remaining slot finishes usable too: the request completes with its pins intent.
-    sqlite
+    const remaining = sqlite
       .prepare(
-        `UPDATE benchmark_case_runs
-        SET status = 'settled', result_usable = 1, settled_at = '2026-01-02T00:00:00.000Z',
-          settlement_id = 'settle-usable', executor_run_id = 'exec-2', executor_token = 'token-2'
-        WHERE status = 'queued'`
+        `SELECT model, variant, rep, case_id FROM benchmark_case_runs
+        WHERE status IN ('queued', 'running')`
       )
-      .run();
+      .all() as Array<{ model: string; variant: string; rep: number; case_id: string }>;
+    for (const row of remaining) {
+      sqlite
+        .prepare(
+          `UPDATE benchmark_case_runs
+          SET status = 'running', executor_run_id = 'exec-2', executor_token = 'token-2'
+          WHERE model = ? AND variant = ? AND rep = ? AND case_id = ?`
+        )
+        .run(row.model, row.variant, row.rep, row.case_id);
+      await db.batch(
+        completePaidCaseStatements(db, {
+          key: {
+            engineIdentity: ENGINE,
+            model: row.model,
+            variant: row.variant,
+            rep: row.rep,
+            caseId: row.case_id,
+          },
+          generation: { runId: 'exec-2', token: 'token-2', generation: 1 },
+          resultUsable: true,
+          settlementId: 'settle-usable',
+          now: Date.parse('2026-01-02T00:00:00.000Z'),
+        })
+      );
+    }
     const completed = await progressBody(await post(progressRequest()));
     expect(completed.status).toBe('completed');
     if (completed.status !== 'completed') return;
@@ -2253,7 +3403,7 @@ describe('paid request staging liveness', () => {
       )
       .get(requestId);
     if (!row) throw new Error('request row missing');
-    return row as never;
+    return row as PaidBenchmarkRequestRow;
   }
 
   function liveRequestCount(): number {
@@ -2416,6 +3566,42 @@ describe('paid request staging liveness', () => {
     expect(requestState(requestId)).toMatchObject({ status: 'active', staged_cases: planCases });
   });
 
+  it('stages a fresh start only once before a later poll continues the plan', async () => {
+    // Seven pairs exceed one start pass's 400-slot budget, so a single staging pass must
+    // leave the request preparing at 400 and let the next poll stage only one more pass.
+    catalog = {
+      data: [
+        ...WIDE_CATALOG.data,
+        { id: 'vendor/fifth', pricing: { prompt: 1e-6, completion: 2e-6 } },
+        { id: 'vendor/sixth', pricing: { prompt: 1e-6, completion: 2e-6 } },
+        { id: 'vendor/seventh', pricing: { prompt: 1e-6, completion: 2e-6 } },
+      ],
+    };
+    const context = poolContext([
+      'vendor/alpha',
+      'vendor/cheap',
+      'vendor/third',
+      'vendor/fourth',
+      'vendor/fifth',
+      'vendor/sixth',
+      'vendor/seventh',
+    ]);
+    const quoted = await quoteFor(context);
+    if (quoted.status !== 'ready') throw new Error(`quote not ready: ${quoted.status}`);
+    expect(quoted.cases.exclusive).toBeGreaterThan(400);
+    const started = await startResult(await post(startRequest(quoted.id, { context })));
+    if (started.status !== 'started' || started.request.status === 'empty')
+      throw new Error(`start refused: ${started.status}`);
+    const requestId = startedRequestId(started.request);
+    expect(requestState(requestId)).toMatchObject({ status: 'preparing', staged_cases: 400 });
+    const progress = started.request;
+    expect(progress.status).toBe('preparing');
+
+    const continued = await progressBody(await post(progressRequest()));
+    expect(continued.status).toBe('preparing');
+    expect(requestState(requestId)).toMatchObject({ status: 'preparing', staged_cases: 800 });
+  });
+
   it('lets the same owner and router start again after an abandon, and the retry activates', async () => {
     const { requestId } = await startFor([
       'vendor/alpha',
@@ -2534,6 +3720,142 @@ describe('paid request staging liveness', () => {
     expect(passes).toBeGreaterThan(20);
   }, 120_000);
 
+  it('decodes each plan pair bitset at most once per staging pass', async () => {
+    const [requestId] = seedPreparingRequests(1);
+    const request = paidRequestRow(requestId);
+    const originalAtob = globalThis.atob;
+    const atobSpy = vi.fn((text: string) => originalAtob(text));
+    vi.stubGlobal('atob', atobSpy);
+    try {
+      const staged = await stagePaidBenchmarkRequest(paidBindings(db), request, singlePairPlan(), {
+        budgetSlots: Number.MAX_SAFE_INTEGER,
+      });
+      expect(staged.status).toBe('staged');
+      // One pair has two bitsets (`missing`, `covered`); base staging re-decoded them on every
+      // slot classification, so this is bounded by pair count rather than slot count.
+      expect(atobSpy.mock.calls.length).toBe(2);
+    } finally {
+      vi.stubGlobal('atob', originalAtob);
+    }
+  });
+
+  it('batches active liveness/run-status reads and reconciles active requests concurrently', async () => {
+    const at = new Date().toISOString();
+    for (let index = 0; index < 3; index += 1) {
+      const requestId = crypto.randomUUID();
+      const runId = paidRunIdForRequest('efficient', requestId);
+      sqlite
+        .prepare(
+          `INSERT INTO paid_benchmark_requests
+            (id, owner_type, owner_id, organization_id, router, router_id, pool_version,
+              engine_identity, status, quote_id, estimate_microdollars, maximum_microdollars,
+              charged_microdollars, plan_cases, staged_cases, pause_reason, actor_user_id,
+              context, created_at, updated_at, activated_at)
+          VALUES (?, 'user', ?, NULL, 'efficient', ?, 'pool-v1', ?, 'active', ?, 0, 0, 0,
+            1, 1, NULL, ?, '{}', ?, ?, ?)`
+        )
+        .run(
+          requestId,
+          `user-${index}`,
+          crypto.randomUUID(),
+          ENGINE,
+          `quote-${index}`,
+          `user-${index}`,
+          at,
+          at,
+          at
+        );
+      sqlite
+        .prepare(
+          `INSERT INTO paid_benchmark_request_cases
+            (request_id, engine_identity, model, variant, rep, case_id, status,
+              covered_by_kilo, charged_microdollars, reason, updated_at)
+          VALUES (?, ?, 'vendor/alpha', 'high', 0, 'case-a', 'running', 0, 0, NULL, ?)`
+        )
+        .run(requestId, ENGINE, at);
+      sqlite
+        .prepare(
+          `INSERT INTO benchmark_runs
+            (id, router, kind, purpose, status, started_at, min_accuracy, switch_cost_factor,
+              max_concurrency, repetitions, engine_identity, benchmark_user_id,
+              benchmark_org_id, admission_marker)
+          VALUES (?, 'efficient', 'decider', 'platform', 'running', ?, 0.7, 1, 0, 3, ?,
+            'bot-internal-1', 'bench-org', ?)`
+        )
+        .run(runId, at, ENGINE, crypto.randomUUID());
+    }
+
+    const captured: string[] = [];
+    let inFlight = 0;
+    let maxInFlight = 0;
+    let release: (() => void) | null = null;
+    const twoInFlight = new Promise<void>(resolve => {
+      release = resolve;
+    });
+    const instrumented = new Proxy(db, {
+      get(target, property) {
+        if (property === 'prepare')
+          return (sqlText: string) => {
+            captured.push(sqlText);
+            const statement = target.prepare(sqlText);
+            if (!sqlText.includes('SELECT * FROM paid_benchmark_requests WHERE id = ?'))
+              return statement;
+            return {
+              bind: (...values: never[]) => {
+                const bound = statement.bind(...values);
+                return {
+                  run: () => bound.run(),
+                  all: () => bound.all(),
+                  raw: (options?: never) => bound.raw(options),
+                  first: async (column?: string) => {
+                    inFlight += 1;
+                    maxInFlight = Math.max(maxInFlight, inFlight);
+                    if (inFlight >= 2) release?.();
+                    else {
+                      const fallback = setTimeout(() => release?.(), 0);
+                      await twoInFlight;
+                      clearTimeout(fallback);
+                    }
+                    try {
+                      return await (column === undefined ? bound.first() : bound.first(column));
+                    } finally {
+                      inFlight -= 1;
+                    }
+                  },
+                } as unknown as D1PreparedStatement;
+              },
+            } as unknown as D1PreparedStatement;
+          };
+        const value = Reflect.get(target, property);
+        return typeof value === 'function' ? value.bind(target) : value;
+      },
+    }) as D1Database;
+
+    const summary = await reconcilePaidBenchmarkRequests(paidBindings(instrumented));
+    expect(summary.failed).toEqual([]);
+    expect(summary.closed).toEqual([]);
+    // One bounded liveness query for every active request, not one per request.
+    expect(captured.filter(sql => sql.includes('FROM json_each(?) AS ids'))).toHaveLength(1);
+    // One run-status query for the batch, and no per-request status/liveness query.
+    expect(
+      captured.filter(
+        sql => sql.includes('SELECT id, status FROM benchmark_runs') && sql.includes('json_each')
+      )
+    ).toHaveLength(1);
+    const perRequestRunStatus = captured.filter(sql =>
+      sql.includes('SELECT status FROM benchmark_runs WHERE id = ?')
+    );
+    expect(perRequestRunStatus).toEqual([]);
+    expect(
+      captured.some(
+        sql => sql.includes('AS backfill_queued') && !sql.includes('FROM json_each(?) AS ids')
+      )
+    ).toBe(false);
+    // Active requests were reconciled concurrently, bounded by the reconcile concurrency cap.
+    expect(maxInFlight).toBeGreaterThan(1);
+    expect(maxInFlight).toBeLessThanOrEqual(4);
+  });
+
   /** One single-pair efficient plan (the widest shape a pool can hold for one pair). */
   function singlePairPlan(): PaidBenchmarkPlan {
     return {
@@ -2624,6 +3946,125 @@ describe('paid request staging liveness', () => {
     }
     return ids;
   }
+
+  /** A tiny two-pair plan (two cases, one repetition) to observe multi-pair batching. */
+  function twoPairPlan(covered: boolean): PaidBenchmarkPlan {
+    const slots = 4;
+    const filled = btoa(String.fromCharCode(0xff));
+    const empty = btoa(String.fromCharCode(0));
+    return {
+      version: 1,
+      router: 'efficient',
+      engineIdentity: ENGINE,
+      revision: ACTIVE_MEASUREMENT_REVISION,
+      repetitions: 1,
+      caseIds: ['case-a', 'case-b'],
+      pairs: ['vendor/one', 'vendor/two'].map(model => ({
+        model,
+        variant: '',
+        serving: false,
+        missing: filled,
+        covered: covered ? filled : empty,
+        cost: [1, 1],
+      })),
+      counts: covered
+        ? { reused: 0, covered: slots, shared: 0, exclusive: 0 }
+        : { reused: 0, covered: 0, shared: 0, exclusive: slots },
+      estimateMicrodollars: slots,
+      maximumMicrodollars: slots,
+      aliases: [],
+      projectId: 'bench-pool-project',
+    };
+  }
+
+  function recordingDb(captured: string[]): D1Database {
+    return new Proxy(db, {
+      get(target, property) {
+        if (property === 'prepare')
+          return (sql: string) => {
+            captured.push(sql);
+            return target.prepare(sql);
+          };
+        const value = Reflect.get(target, property);
+        return typeof value === 'function' ? value.bind(target) : value;
+      },
+    }) as D1Database;
+  }
+
+  function replaceSeededPlan(requestId: string, plan: PaidBenchmarkPlan): void {
+    const quoteId = paidRequestRow(requestId).quote_id;
+    sqlite
+      .prepare('UPDATE paid_benchmark_quotes SET plan = ? WHERE id = ?')
+      .run(JSON.stringify(plan), quoteId);
+    sqlite
+      .prepare('UPDATE paid_benchmark_requests SET plan_cases = ? WHERE id = ?')
+      .run(planSlotCount(plan), requestId);
+  }
+
+  it('reconciles preparing plans without a length(plan) pre-read', async () => {
+    const [requestId] = seedPreparingRequests(1);
+    const captured: string[] = [];
+    const summary = await reconcilePaidBenchmarkRequests(paidBindings(recordingDb(captured)));
+    expect(summary.closed).toEqual([]);
+    expect(
+      captured.some(sql => sql.includes('length(plan)') && sql.includes('paid_benchmark_quotes'))
+    ).toBe(false);
+    expect(
+      captured.filter(sql => sql.includes('SELECT id, plan FROM paid_benchmark_quotes'))
+    ).toHaveLength(1);
+    expect(requestState(requestId!).staged_cases).toBeGreaterThan(0);
+  }, 120_000);
+
+  it('batches stored-draw and pending-output reads across pairs in one staging pass', async () => {
+    const [requestId] = seedPreparingRequests(1);
+    const plan = twoPairPlan(false);
+    replaceSeededPlan(requestId!, plan);
+    const captured: string[] = [];
+    const staged = await stagePaidBenchmarkRequest(
+      paidBindings(recordingDb(captured)),
+      paidRequestRow(requestId!),
+      plan,
+      { budgetSlots: 4 }
+    );
+    expect(staged).toEqual({ status: 'staged', staged: 4, total: 4, complete: true });
+    expect(captured.filter(sql => sql.includes('case_results AS source'))).toHaveLength(1);
+    expect(captured.filter(sql => sql.includes('pending_decider_outputs AS source'))).toHaveLength(
+      1
+    );
+  });
+
+  it('batches covered-pair run and platform-ownership reads across pairs', async () => {
+    const [requestId] = seedPreparingRequests(1);
+    const plan = twoPairPlan(true);
+    replaceSeededPlan(requestId!, plan);
+    const insertProfile = sqlite.prepare(
+      `INSERT INTO benchmark_profiles
+        (router, model, variant, engine_identity, repetitions, status, requested_at, updated_at,
+          platform_requested, user_requested)
+      VALUES ('efficient', ?, '', ?, 1, 'pending', '2026-01-01T00:00:00.000Z',
+        '2026-01-01T00:00:00.000Z', 1, 0)`
+    );
+    for (const model of ['vendor/one', 'vendor/two']) insertProfile.run(model, ENGINE);
+    const captured: string[] = [];
+    const staged = await stagePaidBenchmarkRequest(
+      paidBindings(recordingDb(captured)),
+      paidRequestRow(requestId!),
+      plan,
+      { budgetSlots: 4 }
+    );
+    expect(staged).toEqual({ status: 'staged', staged: 4, total: 4, complete: true });
+    expect(captured.filter(sql => sql.includes('case_results AS source'))).toHaveLength(1);
+    expect(captured.filter(sql => sql.includes('pending_decider_outputs AS source'))).toHaveLength(
+      1
+    );
+    expect(
+      captured.filter(
+        sql =>
+          sql.includes('FROM json_each(?) AS wanted') && sql.includes('benchmark_case_runs AS run')
+      )
+    ).toHaveLength(1);
+    expect(captured.filter(sql => /platform_requested = 1/i.test(sql))).toHaveLength(1);
+  });
 
   it.each([1, 25, 100])(
     'keeps the tick under budget and every waiting request alive with %i preparing requests',
@@ -2757,15 +4198,10 @@ describe('paid request staging liveness', () => {
    * failed activation write leaves behind (rows written, activation not committed).
    */
   async function fullyStagedButUnactivated(requestId: string): Promise<void> {
-    const request = sqlite
-      .prepare('SELECT * FROM paid_benchmark_requests WHERE id = ?')
-      .get(requestId) as never;
-    const staged = await stagePaidBenchmarkRequest(
-      paidBindings(db) as never,
-      request,
-      singlePairPlan(),
-      { budgetSlots: Number.MAX_SAFE_INTEGER }
-    );
+    const request = paidRequestRow(requestId);
+    const staged = await stagePaidBenchmarkRequest(paidBindings(db), request, singlePairPlan(), {
+      budgetSlots: Number.MAX_SAFE_INTEGER,
+    });
     expect(staged.status).toBe('staged');
     expect(requestState(requestId)).toMatchObject({ status: 'preparing' });
     expect(requestState(requestId).staged_cases).toBe(requestState(requestId).plan_cases);
@@ -2874,15 +4310,10 @@ describe('paid request staging liveness', () => {
     // One wide plan that needs slots, plus nine fully staged requests waiting to activate.
     const ids = seedPreparingRequests(9);
     for (const id of ids) {
-      const request = sqlite
-        .prepare('SELECT * FROM paid_benchmark_requests WHERE id = ?')
-        .get(id) as never;
-      const staged = await stagePaidBenchmarkRequest(
-        paidBindings(db) as never,
-        request,
-        singlePairPlan(),
-        { budgetSlots: Number.MAX_SAFE_INTEGER }
-      );
+      const request = paidRequestRow(id);
+      const staged = await stagePaidBenchmarkRequest(paidBindings(db), request, singlePairPlan(), {
+        budgetSlots: Number.MAX_SAFE_INTEGER,
+      });
       expect(staged.status).toBe('staged');
     }
     const [wide] = seedPreparingRequests(1);
@@ -2935,11 +4366,7 @@ describe('paid request staging liveness', () => {
         new Date().toISOString()
       );
 
-    const summary = await reconcilePaidBenchmarkRequests({
-      BENCH_DB: faulty,
-      KILO_WEB_API_BASE_URL: 'https://web.test',
-      INTERNAL_API_SECRET_PROD: { get: async () => 'secret' },
-    } as never);
+    const summary = await reconcilePaidBenchmarkRequests(paidBindings(faulty));
     // The fault is infrastructure: neither request is closed, failed or charged…
     expect(faults.planRead).toBeGreaterThan(0);
     expect(summary.closed).toEqual([]);
@@ -2962,6 +4389,233 @@ describe('paid request staging liveness', () => {
     await reconcilePaidBenchmarkRequests(paidBindings(db));
     for (const id of ids) expect(requestState(id).staged_cases).toBeGreaterThan(0);
   }, 120_000);
+
+  it('fails an active request whose frozen plan JSON is malformed', async () => {
+    // Active rows are reconciled without reading the quote plan; the launcher must still
+    // classify malformed JSON as a permanent refusal instead of retrying it forever.
+    sqlite.prepare(`UPDATE benchmark_config SET benchmark_user_id = 'bot-internal-1'`).run();
+    const [requestId] = seedPreparingRequests(1);
+    sqlite
+      .prepare(`UPDATE paid_benchmark_requests SET status = 'active' WHERE id = ?`)
+      .run(requestId!);
+    const quoteId = (
+      sqlite
+        .prepare('SELECT quote_id FROM paid_benchmark_requests WHERE id = ?')
+        .get(requestId!) as { quote_id: string }
+    ).quote_id;
+    sqlite
+      .prepare('UPDATE paid_benchmark_quotes SET plan = ? WHERE id = ?')
+      .run('{not json', quoteId);
+    const summary = await reconcilePaidBenchmarkRequests(paidBindings(db));
+    expect(summary.failed).toEqual([requestId]);
+    expect(requestState(requestId!)).toMatchObject({
+      status: 'failed',
+      failure_reason: 'Paid benchmark request has no readable frozen plan.',
+      failure_retryable: 0,
+    });
+  });
+
+  it('stops a staging pass when the advance statement returns no row', async () => {
+    const [requestId] = seedPreparingRequests(1);
+    const request = paidRequestRow(requestId);
+    let batches = 0;
+    const racing = new Proxy(db, {
+      get(target, property) {
+        if (property === 'batch')
+          return async (statements: D1PreparedStatement[]) => {
+            batches += 1;
+            sqlite
+              .prepare(`UPDATE paid_benchmark_requests SET status = 'paused' WHERE id = ?`)
+              .run(requestId!);
+            return target.batch(statements);
+          };
+        const value = Reflect.get(target, property);
+        return typeof value === 'function' ? value.bind(target) : value;
+      },
+    }) as D1Database;
+    const staged = await stagePaidBenchmarkRequest(
+      paidBindings(racing),
+      request,
+      singlePairPlan(),
+      { budgetSlots: SLOTS }
+    );
+    expect(staged).toMatchObject({ status: 'staged', staged: 0 });
+    expect(batches).toBe(1);
+  });
+
+  it('stops a staging pass when a slice does not advance the cursor', async () => {
+    const [requestId] = seedPreparingRequests(1);
+    const request = paidRequestRow(requestId);
+    let batches = 0;
+    const stalled = new Proxy(db, {
+      get(target, property) {
+        if (property === 'batch')
+          return async (statements: D1PreparedStatement[]) => {
+            batches += 1;
+            const results = await target.batch(statements);
+            const last = results[results.length - 1];
+            return batches === 1 && last
+              ? [...results.slice(0, -1), { ...last, results: [{ staged_cases: 0 }] }]
+              : results;
+          };
+        const value = Reflect.get(target, property);
+        return typeof value === 'function' ? value.bind(target) : value;
+      },
+    }) as D1Database;
+    const staged = await stagePaidBenchmarkRequest(
+      paidBindings(stalled),
+      request,
+      singlePairPlan(),
+      { budgetSlots: SLOTS }
+    );
+    expect(staged).toMatchObject({ status: 'staged', staged: 0 });
+    expect(batches).toBe(1);
+  });
+
+  it('aborts quoted reuse when its evidence is invalidated between staging slices', async () => {
+    // Slot 88 is the first slot of the second 88-slot slice. Its quote bit says reuse and a
+    // stored draw backs it at the pass read; an invalidation commits between slices, so the
+    // guarded reuse INSERT suppresses the row and the fresh-evidence recheck must abort.
+    const plan = singlePairPlan();
+    const slot = planSlotAt(plan, 88)!;
+    const caseId = plan.caseIds[slot.caseIndex]!;
+    const bytes = Uint8Array.from(atob(plan.pairs[0]!.missing), char => char.charCodeAt(0));
+    const bit = slot.caseIndex * plan.repetitions + slot.rep;
+    bytes[bit >> 3] = (bytes[bit >> 3] ?? 0) & ~(1 << (bit & 7));
+    const quotedPlan: PaidBenchmarkPlan = {
+      ...plan,
+      pairs: [{ ...plan.pairs[0]!, missing: btoa(String.fromCharCode(...bytes)) }],
+    };
+    sqlite
+      .prepare(
+        `INSERT INTO benchmark_runs
+          (id, router, kind, status, started_at, engine_identity, repetitions,
+            measurement_revision, min_accuracy, switch_cost_factor, max_concurrency)
+        VALUES ('prior-run', 'efficient', 'decider', 'completed',
+          '2026-01-01T00:00:00.000Z', ?, 3, 3, 0.7, 1, 80)`
+      )
+      .run(ENGINE);
+    sqlite
+      .prepare(
+        `INSERT INTO case_results
+          (run_id, model, variant, case_id, score, latency_ms, cost_usd, rep, timed_out,
+            exit_code, prompt_revision)
+        VALUES ('prior-run', 'vendor/shared', '', ?, 1, 10, 0.01, ?, 0, 0, 3)`
+      )
+      .run(caseId, slot.rep);
+    const [requestId] = seedPreparingRequests(1);
+    const request = paidRequestRow(requestId);
+    let batches = 0;
+    const invalidating = new Proxy(db, {
+      get(target, property) {
+        if (property === 'batch')
+          return async (statements: D1PreparedStatement[]) => {
+            const results = await target.batch(statements);
+            batches += 1;
+            if (batches === 1)
+              sqlite
+                .prepare(
+                  `INSERT INTO benchmark_profiles
+                    (router, model, variant, engine_identity, repetitions, status,
+                      invalidated_at, requested_at, updated_at)
+                  VALUES ('efficient', 'vendor/shared', '', ?, 3, 'failed',
+                    '2026-01-02T00:00:00.000Z', '2026-01-01T00:00:00.000Z',
+                    '2026-01-01T00:00:00.000Z')`
+                )
+                .run(ENGINE);
+            return results;
+          };
+        const value = Reflect.get(target, property);
+        return typeof value === 'function' ? value.bind(target) : value;
+      },
+    }) as D1Database;
+    const staged = await stagePaidBenchmarkRequest(
+      paidBindings(invalidating),
+      request,
+      quotedPlan,
+      { budgetSlots: SLOTS }
+    );
+    expect(staged).toEqual({
+      status: 'aborted',
+      reason: 'A reused result for vendor/shared is no longer available; request a new estimate.',
+    });
+    expect(batches).toBe(2);
+  });
+
+  it('re-evaluates a missing slot invalidated between slices as a measurement', async () => {
+    // Slot 88 is missing in the quote but reusable from a cached pass read. When that draw is
+    // invalidated before slice 2 writes, the suppressed reuse must become a queued measurement
+    // and the slice must still advance instead of leaving a hole below plan_cases.
+    const plan = singlePairPlan();
+    const slot = planSlotAt(plan, 88)!;
+    const caseId = plan.caseIds[slot.caseIndex]!;
+    sqlite
+      .prepare(
+        `INSERT INTO benchmark_runs
+          (id, router, kind, status, started_at, engine_identity, repetitions,
+            measurement_revision, min_accuracy, switch_cost_factor, max_concurrency)
+        VALUES ('prior-run', 'efficient', 'decider', 'completed',
+          '2026-01-01T00:00:00.000Z', ?, 3, 3, 0.7, 1, 80)`
+      )
+      .run(ENGINE);
+    sqlite
+      .prepare(
+        `INSERT INTO case_results
+          (run_id, model, variant, case_id, score, latency_ms, cost_usd, rep, timed_out,
+            exit_code, prompt_revision)
+        VALUES ('prior-run', 'vendor/shared', '', ?, 1, 10, 0.01, ?, 0, 0, 3)`
+      )
+      .run(caseId, slot.rep);
+    const [requestId] = seedPreparingRequests(1);
+    const request = paidRequestRow(requestId);
+    let batches = 0;
+    const evidenceReads: string[] = [];
+    const invalidating = new Proxy(db, {
+      get(target, property) {
+        if (property === 'prepare')
+          return (sql: string) => {
+            if (sql.includes('WITH ranked AS')) evidenceReads.push(sql);
+            return target.prepare(sql);
+          };
+        if (property === 'batch')
+          return async (statements: D1PreparedStatement[]) => {
+            const results = await target.batch(statements);
+            batches += 1;
+            if (batches === 1)
+              sqlite
+                .prepare(
+                  `INSERT INTO benchmark_profiles
+                    (router, model, variant, engine_identity, repetitions, status,
+                      invalidated_at, requested_at, updated_at)
+                  VALUES ('efficient', 'vendor/shared', '', ?, 3, 'failed',
+                    '2026-01-02T00:00:00.000Z', '2026-01-01T00:00:00.000Z',
+                    '2026-01-01T00:00:00.000Z')`
+                )
+                .run(ENGINE);
+            return results;
+          };
+        const value = Reflect.get(target, property);
+        return typeof value === 'function' ? value.bind(target) : value;
+      },
+    }) as D1Database;
+    const staged = await stagePaidBenchmarkRequest(paidBindings(invalidating), request, plan, {
+      budgetSlots: 264,
+    });
+    expect(staged).toMatchObject({ status: 'staged', staged: 264 });
+    expect(batches).toBe(4);
+    // One evidence read before the first slice and one fresh read after the suppressed slice;
+    // the widened recheck window keeps the remaining slice from refreshing it again.
+    expect(evidenceReads).toHaveLength(2);
+    expect(
+      sqlite
+        .prepare(
+          `SELECT status FROM paid_benchmark_request_cases
+          WHERE request_id = ? AND model = 'vendor/shared' AND variant = ''
+            AND rep = ? AND case_id = ?`
+        )
+        .get(requestId!, slot.rep, caseId)
+    ).toEqual({ status: 'queued' });
+  });
 
   it('closes one unreadable plan, frees its live slot and still drains the outbox', async () => {
     // Two staging requests on different pools; the second's stored plan is not valid JSON.

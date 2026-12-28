@@ -25,6 +25,7 @@ describe('getCreditTransactionsForOrganizationPage', () => {
       is_free: false,
       amount_microdollars: 1_000_000,
       description: 'purchase',
+      expiry_date: '2026-11-01 12:34:56.789+00',
     }));
     await db.insert(credit_transactions).values(purchases);
 
@@ -52,7 +53,20 @@ describe('getCreditTransactionsForOrganizationPage', () => {
 
     expect(page.entries).toHaveLength(25);
     expect(page.hasMore).toBe(true);
-    expect(page.nextCursor).toBe(`${page.entries[24]!.created_at}|${page.entries[24]!.id}`);
+    const lastEntry = page.entries[24]!;
+    const [cursorCreatedAt, cursorId] = page.nextCursor!.split('|');
+    expect(cursorId).toBe(lastEntry.id);
+    expect(cursorCreatedAt).toMatch(
+      /^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}(\.\d+)?[+-]\d{2}(:\d{2})?$/
+    );
+    expect(lastEntry.created_at).toMatch(/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/);
+    expect(new Date(cursorCreatedAt!).toISOString()).toBe(
+      new Date(lastEntry.created_at).toISOString()
+    );
+    for (const entry of page.entries) {
+      expect(entry.created_at).toMatch(/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/);
+      expect(entry.expiry_date).toBe('2026-11-01T12:34:56.789Z');
+    }
     expect(page.entries.every(entry => !entry.credit_category?.startsWith('kpo:consumption'))).toBe(
       true
     );

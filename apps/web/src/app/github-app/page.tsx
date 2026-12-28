@@ -3,6 +3,10 @@ import type { Metadata } from 'next';
 import Link from 'next/link';
 
 import { GitHubIntegrationDetails } from '@/components/integrations/GitHubIntegrationDetails';
+import {
+  buildInstallStateBlockedHref,
+  parseGitHubAppReturnOutcome,
+} from '@/components/integrations/github-app-outcome';
 import { Button } from '@/components/ui/button';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
 import { checkInstallState } from '@/lib/integrations/github/install-state';
@@ -60,9 +64,7 @@ export default async function GitHubAppPage({
   const blocked = preflight && preflight.status !== 'valid';
   const mismatch = preflight?.status === 'user_mismatch';
   const recoveryError = mismatch ? 'install_state_user_mismatch' : 'install_state_unusable';
-  const recoveryOrgParam = search.organizationId
-    ? `&organizationId=${encodeURIComponent(search.organizationId)}`
-    : '';
+  const outcome = parseGitHubAppReturnOutcome(search);
 
   return (
     <main className="min-h-screen bg-background px-4 py-5 sm:px-6">
@@ -90,9 +92,11 @@ export default async function GitHubAppPage({
               </p>
               <Button asChild variant="outline">
                 <Link
-                  href={
-                    isFromApp ? `/cloud/sessions?error=${recoveryError}${recoveryOrgParam}` : '/'
-                  }
+                  href={buildInstallStateBlockedHref({
+                    fromApp: isFromApp,
+                    error: recoveryError,
+                    organizationId: search.organizationId,
+                  })}
                 >
                   {isFromApp ? 'Return to Kilo App' : 'Go to dashboard'}
                 </Link>
@@ -104,11 +108,9 @@ export default async function GitHubAppPage({
             organizationId={search.organizationId}
             installState={installState}
             fromApp={isFromApp}
-            success={search.github_install === 'success' || search.success === 'installed'}
-            error={search.error}
-            pendingApproval={
-              search.github_pending_approval === 'true' || search.pending_approval === 'true'
-            }
+            success={outcome.success}
+            error={outcome.error}
+            pendingApproval={outcome.pendingApproval}
             existingPendingOrg={search.org}
             appReturnPath={isFromApp ? returnPath : undefined}
           />

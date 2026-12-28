@@ -34,6 +34,7 @@ import { load } from 'js-yaml';
 import { sha256File, toCycloneDxComponents } from './mobile-sbom-cyclonedx.mjs';
 import { compareComponents, integrityHashes, toPurl } from './mobile-sbom-pnpm.mjs';
 import { packageRootOf } from './kilo-mcp-sbom.mjs';
+import { decodeModuleRecord } from '../apps/extension/scripts/sbom-module-record.mjs';
 
 const SPEC_VERSION = '1.6';
 const APP_NAME = 'kilo-extension';
@@ -45,27 +46,6 @@ const MODULE_SOURCE =
   'Rolldown module graph of the WXT build: packages with rendered bytes in an output chunk or emitted as an asset';
 
 const isRecord = value => typeof value === 'object' && value !== null && !Array.isArray(value);
-const isByteCount = value => Number.isInteger(value) && value >= 0;
-
-/** One decoded record file: module ids with their rendered bytes, assets with their bytes. */
-function decodeRecord(file, parsed) {
-  if (!isRecord(parsed) || !Array.isArray(parsed.modules) || !Array.isArray(parsed.assets)) {
-    throw new Error(`${file}: not a module record with a modules and an assets array`);
-  }
-  const modules = parsed.modules.map(entry => {
-    if (!isRecord(entry) || typeof entry.id !== 'string' || !isByteCount(entry.bytes)) {
-      throw new Error(`${file}: a module entry must be { id: string, bytes: integer }`);
-    }
-    return { id: entry.id, bytes: entry.bytes };
-  });
-  const assets = parsed.assets.map(entry => {
-    if (!isRecord(entry) || typeof entry.file !== 'string' || !isByteCount(entry.bytes)) {
-      throw new Error(`${file}: an asset entry must be { file: string, bytes: integer }`);
-    }
-    return { file: entry.file, bytes: entry.bytes };
-  });
-  return { modules, assets };
-}
 
 /** Every `*.json` record in `dir`, decoded. */
 export function readModuleRecords(dir) {
@@ -82,7 +62,7 @@ export function readModuleRecords(dir) {
   return files.map(name => {
     const path = join(dir, name);
     try {
-      return decodeRecord(path, JSON.parse(readFileSync(path, 'utf8')));
+      return decodeModuleRecord(path, JSON.parse(readFileSync(path, 'utf8')));
     } catch (error) {
       throw new Error(`cannot read module record ${path}: ${error.message}`);
     }

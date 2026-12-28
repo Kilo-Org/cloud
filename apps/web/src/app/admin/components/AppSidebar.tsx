@@ -3,14 +3,12 @@
 import type React from 'react';
 import { useQuery } from '@tanstack/react-query';
 import {
-  Activity,
   Users,
   DollarSign,
   Building2,
   Clock,
   Shield,
   ShieldCheck,
-  Ban,
   DatabaseBackup,
   BarChart,
   Bot,
@@ -73,6 +71,11 @@ const userManagementItems: MenuItem[] = [
     icon: () => <Users />,
   },
   {
+    title: () => 'Abuse Prevention',
+    url: '/admin/abuse',
+    icon: () => <Shield />,
+  },
+  {
     title: () => 'Deletion queue',
     url: '/admin/deletion-queue',
     icon: () => <Trash2 />,
@@ -103,19 +106,14 @@ const userManagementItems: MenuItem[] = [
     icon: () => <Clock />,
   },
   {
-    title: () => 'Internal Bot Users',
-    url: '/admin/internal-bot-users',
+    title: () => 'Bot Users',
+    url: '/admin/bot-users',
     icon: () => <Bot />,
   },
   {
-    title: () => 'Bulk Block',
-    url: '/admin/bulk-block',
-    icon: () => <Ban />,
-  },
-  {
-    title: () => 'Blacklisted Domains',
-    url: '/admin/blacklisted-domains',
-    icon: () => <Shield />,
+    title: () => 'Maintenance',
+    url: '/admin/maintenance',
+    icon: () => <Bell />,
   },
   {
     title: () => 'Backfills',
@@ -228,6 +226,21 @@ const productEngineeringItems: MenuItem[] = [
     url: '/admin/coding-plans',
     icon: () => <KeyRound />,
   },
+  {
+    title: () => 'Secrets',
+    url: '/admin/secrets',
+    icon: () => <KeyRound />,
+  },
+  {
+    title: () => 'Read Proxy',
+    url: '/admin/read-proxy',
+    icon: () => <KeyRound />,
+  },
+  {
+    title: () => 'Signing Keys',
+    url: '/admin/signing-keys',
+    icon: () => <KeyRound />,
+  },
 ];
 
 const analyticsObservabilityItems: MenuItem[] = [
@@ -235,11 +248,6 @@ const analyticsObservabilityItems: MenuItem[] = [
     title: () => 'Model Stats',
     url: '/admin/model-stats',
     icon: () => <BarChart />,
-  },
-  {
-    title: () => 'Model Traffic',
-    url: '/admin/model-traffic',
-    icon: () => <Activity />,
   },
   {
     title: () => 'Model Benchmarks',
@@ -311,8 +319,8 @@ type AppSidebarViewProps = {
   pathname: string;
   pendingDisputesCount?: number;
   canViewSessions?: boolean;
+  canUseInternalReadProxy?: boolean;
   isSuperadmin?: boolean;
-  supportAccessEnabled?: boolean;
 } & React.ComponentProps<typeof Sidebar>;
 
 export function AppSidebarView({
@@ -320,8 +328,8 @@ export function AppSidebarView({
   pathname,
   pendingDisputesCount = 0,
   canViewSessions = false,
+  canUseInternalReadProxy = false,
   isSuperadmin = false,
-  supportAccessEnabled = false,
   ...props
 }: AppSidebarViewProps) {
   return (
@@ -356,8 +364,9 @@ export function AppSidebarView({
               <SidebarMenu>
                 {section.items
                   .filter(item => item.url !== '/admin/session-traces' || canViewSessions)
+                  .filter(item => item.url !== '/admin/read-proxy' || canUseInternalReadProxy)
                   .filter(item => item.url !== '/admin/action-audit-log' || isSuperadmin)
-                  .filter(item => item.url !== '/admin/support-access' || supportAccessEnabled)
+                  .filter(item => item.url !== '/admin/signing-keys' || isSuperadmin)
                   .map(item => {
                     const isActive = isAdminMenuItemActive(pathname, item.url);
 
@@ -402,14 +411,11 @@ export function AppSidebarView({
 
 export function AppSidebar({
   children,
-  supportAccessEnabled,
   ...props
-}: { children: React.ReactNode; supportAccessEnabled: boolean } & React.ComponentProps<
-  typeof Sidebar
->) {
+}: { children: React.ReactNode } & React.ComponentProps<typeof Sidebar>) {
   const pathname = usePathname();
   const trpc = useTRPC();
-  const { canViewSessions, isSuperadmin } = useAdminPermissions();
+  const { canViewSessions, canUseInternalReadProxy, isSuperadmin } = useAdminPermissions();
   const disputesSummaryQuery = useQuery({
     ...trpc.admin.disputes.summary.queryOptions(),
     staleTime: DISPUTES_SUMMARY_STALE_TIME_MS,
@@ -422,8 +428,8 @@ export function AppSidebar({
       pathname={pathname}
       pendingDisputesCount={pendingDisputesCount}
       canViewSessions={canViewSessions}
+      canUseInternalReadProxy={canUseInternalReadProxy}
       isSuperadmin={isSuperadmin}
-      supportAccessEnabled={supportAccessEnabled}
     >
       {children}
     </AppSidebarView>

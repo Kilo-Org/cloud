@@ -8,6 +8,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { WIDGET_STORE_CLASS_MARKER } from '@/lib/auth/secure-store-gated';
 import { ACTIVE_USER_ID_KEY } from '@/lib/storage-keys';
 
+import type * as WidgetPropsModule from './widget-props';
 import {
   collectControls,
   collectText,
@@ -22,26 +23,37 @@ vi.mock('expo-localization', () => ({
   getLocales: () => [{ languageTag: 'en-US' }],
   getCalendars: () => [{ uses24hourClock: false }],
 }));
+// The Android sink's side-effect import installs token delivery from the
+// expo-widgets native graph; this widget-task suite replaces it.
+vi.mock('@/lib/glanceable/delivery-registration', () => ({}));
 
 const mocks = vi.hoisted(() => {
   let snapshot: string | null = null;
   let deadline = 0;
+  const counters = { snapshotReads: 0, buildProps: 0 };
   return {
+    counters,
     native: {
       setWidgetSnapshot: (next: string, expiresAt: number) => {
         snapshot = next;
         deadline = expiresAt;
       },
-      getWidgetSnapshot: () => snapshot,
+      getWidgetSnapshot: () => {
+        counters.snapshotReads += 1;
+        return snapshot;
+      },
       getPostedChannel: () => null,
       end: vi.fn(),
       startOrUpdate: vi.fn(),
       update: vi.fn(),
+      isDeviceLocked: vi.fn(),
     },
     getDeadline: () => deadline,
     resetNativeState: () => {
       snapshot = null;
       deadline = 0;
+      counters.snapshotReads = 0;
+      counters.buildProps = 0;
     },
     language: { value: 'en' },
     runWidgetApprove: vi.fn(),
@@ -57,6 +69,8 @@ const mocks = vi.hoisted(() => {
 vi.mock('@/lib/glanceable/widget-actions', () => ({ runWidgetApprove: mocks.runWidgetApprove }));
 vi.mock('@/lib/glanceable/home-widget-refresh', () => ({
   HomeWidgetRefresh: mocks.refresh,
+}));
+vi.mock('@/lib/glanceable/home-widget-native-response', () => ({
   applyHomeWidgetResponse: mocks.applyResponse,
   restoreNativeHomeWidgetData: vi.fn().mockResolvedValue(undefined),
 }));
@@ -80,6 +94,16 @@ vi.mock('react-native-android-widget', () => ({
   OverlapWidget: () => null,
   TextWidget: () => null,
 }));
+vi.mock('./widget-props', async importOriginal => {
+  const actual = await importOriginal<typeof WidgetPropsModule>();
+  return {
+    ...actual,
+    buildCurrentWidgetProps: (...args: Parameters<typeof actual.buildCurrentWidgetProps>) => {
+      mocks.counters.buildProps += 1;
+      return actual.buildCurrentWidgetProps(...args);
+    },
+  };
+});
 
 async function registerAfterRestart(snapshot: GlanceableAgentsSnapshot | null) {
   const persist = await import('@/lib/glanceable/persist');
@@ -119,6 +143,7 @@ beforeEach(() => {
   mocks.getWidgetInfo.mockReset().mockResolvedValue([]);
   mocks.requestById.mockReset().mockResolvedValue(undefined);
   mocks.runWidgetApprove.mockReset();
+  mocks.native.isDeviceLocked.mockReset().mockReturnValue(false);
   // eslint-disable-next-line require-await -- mock returning a resolved promise
   secureStore.getItemAsync.mockReset().mockImplementation(async key => store.get(key) ?? null);
   // The class upgrade has run: an absent record is absent, not unreadable.
@@ -135,7 +160,7 @@ describe.each([172, 360])('headless Home widget at %d dp', width => {
     const rendered = await runWidgetTask(handleWidgetTask, width);
     const text = collectText(rendered.light);
     expect(text).toEqual(expect.arrayContaining(['2', 'Needs input']));
-    expect(collectControls(rendered.light)).toEqual(['Approve', 'New agent']);
+    expect(collectControls(rendered.light)).toEqual(['New agent']);
     expect(text).not.toContain('0');
     expect(text.some(line => line.startsWith('Checked'))).toBe(true);
     expect(rendered.light.props).toMatchObject({
@@ -195,38 +220,40 @@ describe.each([172, 360])('headless Home widget at %d dp', width => {
     expect(collectText(rendered.light)).not.toContain('Needs input');
   });
 
-  it('draws progress before approving and settles without opening an Activity', async () => {
-    mocks.runWidgetApprove.mockResolvedValue({ kind: 'approved' });
-    const { handleWidgetTask } = await registerAfterRestart(snapshotFor());
-    const renders = await runWidgetClickTask(handleWidgetTask, width, 'approve');
-    expect(mocks.runWidgetApprove).toHaveBeenCalledTimes(1);
-    expect(renders).toHaveLength(2);
-    // Small shows the in-flight dots in the Approve slot; Medium's pill reads "Approving…".
-    if (width >= 266) {
-      expect(collectText(renders[0]?.light)).toContain('Approving…');
-    }
-    expect(collectControls(renders[0]?.light)).not.toContain('Approve');
-    expect(collectControls(renders[1]?.light)).toContain('Approve');
-    expect(mocks.linking.openURL).not.toHaveBeenCalled();
+  it('reuses the resolved snapshot props for the task draw', async () => {
+    const { handleWidgetTask } = await registerAfterRestart(null);
+    const stored = snapshotFor();
+    mocks.native.setWidgetSnapshot(JSON.stringify(stored), Date.parse(stored.expiresAt));
+    mocks.counters.snapshotReads = 0;
+    mocks.counters.buildProps = 0;
+    const rendered = await runWidgetTask(handleWidgetTask, width);
+    expect(collectText(rendered.light)).toEqual(expect.arrayContaining(['2', 'Needs input']));
+    // One read before the restore and one authoritative read after it; one props
+    // build for the draw, not a second read/build immediately before render.
+    expect(mocks.counters.snapshotReads).toBe(2);
+    expect(mocks.counters.buildProps).toBe(1);
   });
 
-  it('keeps a retry control and failure copy when approval fails', async () => {
-    mocks.runWidgetApprove.mockResolvedValue({ kind: 'failed' });
+  it('redraws without an approve control and opens the app for a cached click', async () => {
     const { handleWidgetTask } = await registerAfterRestart(snapshotFor());
     const renders = await runWidgetClickTask(handleWidgetTask, width, 'approve');
-    const last = renders.at(-1)?.light;
-    expect(collectText(last)).toContain(
-      width >= 266 ? "Couldn't approve. Tap Approve to try again." : 'Could not approve'
-    );
-    expect(collectControls(last)).toEqual(['Approve', 'New agent']);
-    expect(mocks.linking.openURL).not.toHaveBeenCalled();
-  });
-
-  it.each(['none', 'no-permission'])('opens agents when approval cannot answer %s', async kind => {
-    mocks.runWidgetApprove.mockResolvedValue({ kind });
-    const { handleWidgetTask } = await registerAfterRestart(snapshotFor());
-    await runWidgetClickTask(handleWidgetTask, width, 'approve');
+    expect(mocks.runWidgetApprove).not.toHaveBeenCalled();
+    expect(renders).toHaveLength(1);
+    const rendered = renders[0]?.light;
+    expect(collectControls(rendered)).toEqual(['New agent']);
+    expect(collectText(rendered)).toEqual(expect.arrayContaining(['2', 'Needs input']));
+    expect(rendered?.props).toMatchObject({
+      clickActionData: { uri: 'kiloapp:///cloud/sessions' },
+    });
     expect(mocks.linking.openURL).toHaveBeenCalledWith('kiloapp:///cloud/sessions');
+  });
+
+  it('stays settled when a cached approve click cannot open an Activity', async () => {
+    mocks.linking.openURL.mockRejectedValueOnce(new Error('no activity'));
+    const { handleWidgetTask } = await registerAfterRestart(snapshotFor());
+    const renders = await runWidgetClickTask(handleWidgetTask, width, 'approve');
+    expect(renders).toHaveLength(1);
+    expect(mocks.runWidgetApprove).not.toHaveBeenCalled();
   });
 });
 
@@ -366,19 +393,70 @@ it('updates native widget membership without trying to draw a deleted widget', a
   expect(renderWidget).not.toHaveBeenCalled();
 });
 
-it('rereads the newly published tray after approval instead of reusing the tapped snapshot', async () => {
+it('keeps a cached approve click on the redraw path with only the New agent control', async () => {
   const { handleWidgetTask } = await registerAfterRestart(snapshotFor());
-  const home = await import('@/lib/glanceable/home-widget-data');
-  const { androidSink } = await import('./android-sink');
-  const approved = { ...snapshotFor([{ status: 'busy' }]), revision: 2 };
-  // eslint-disable-next-line require-await -- mock returning a resolved promise
-  mocks.runWidgetApprove.mockImplementation(async () => {
-    home.rememberHomeWidgetSnapshot(approved);
-    androidSink.publish(approved);
-    return { kind: 'approved' };
-  });
   const renders = await runWidgetClickTask(handleWidgetTask, 172, 'approve');
-  expect(collectText(renders.at(-1)?.light)).toEqual(expect.arrayContaining(['1', 'Working']));
-  expect(collectText(renders.at(-1)?.light)).not.toContain('Needs input');
-  expect(collectControls(renders.at(-1)?.light)).not.toContain('Approve');
+  const last = renders.at(-1)?.light;
+  expect(collectControls(last)).toEqual(['New agent']);
+  expect(collectText(last)).not.toContain('Approving…');
+  expect(mocks.runWidgetApprove).not.toHaveBeenCalled();
+  expect(mocks.linking.openURL).toHaveBeenCalledWith('kiloapp:///cloud/sessions');
+});
+
+it('prefers a native snapshot published while the persisted mirror is restoring', async () => {
+  const { handleWidgetTask } = await registerAfterRestart(snapshotFor());
+  const live = {
+    ...snapshotFor([{ status: 'busy' }]),
+    updatedAt: new Date(NOW + 60_000).toISOString(),
+    revision: snapshotFor().revision + 1,
+  };
+  let releaseRestore = (): void => {
+    // Replaced by the restore gate executor before it is awaited.
+  };
+  let markRestoreStarted = (): void => {
+    // Replaced by the started promise executor before it is awaited.
+  };
+  const restoreStarted = new Promise<void>(resolve => {
+    markRestoreStarted = () => {
+      resolve();
+    };
+  });
+  const restoreGate = new Promise<void>(resolve => {
+    releaseRestore = () => {
+      resolve();
+    };
+  });
+  let gated = false;
+  secureStore.getItemAsync.mockImplementation(async key => {
+    if (!gated) {
+      gated = true;
+      markRestoreStarted();
+      await restoreGate;
+    }
+    return store.get(key) ?? null;
+  });
+  const task = handleWidgetTask({
+    widgetAction: 'WIDGET_UPDATE',
+    widgetInfo: {
+      widgetName: 'ActiveAgentsWidget',
+      widgetId: 1,
+      width: 172,
+      height: 224,
+      screenInfo: {
+        screenWidthDp: 400,
+        screenHeightDp: 800,
+        density: 2,
+        densityDpi: 320,
+        fontScale: 1,
+      },
+    },
+    renderWidget: () => undefined,
+  });
+  await restoreStarted;
+  mocks.native.setWidgetSnapshot(JSON.stringify(live), Date.parse(live.expiresAt));
+  releaseRestore();
+  await task;
+  const finalRaw = mocks.native.getWidgetSnapshot();
+  expect(finalRaw).not.toBeNull();
+  expect(JSON.parse(finalRaw ?? '{}')).toMatchObject({ revision: live.revision });
 });

@@ -15,6 +15,29 @@ async function readCallbackTokenSecret(): Promise<string> {
 
 export const BOT_CALLBACK_TOKEN_SCOPE = 'bot-session-callback';
 
+const BOT_CALLBACK_PROOF_SCOPE = 'bot-session-callback-proof';
+
+export async function deriveBotCallbackProof(botRequestId: string, callbackStep: number) {
+  return deriveCallbackToken({
+    secret: await readCallbackTokenSecret(),
+    scope: BOT_CALLBACK_PROOF_SCOPE,
+    resourceParts: [botRequestId, String(callbackStep)],
+  });
+}
+
+export async function verifyBotCallbackProof(
+  token: string,
+  botRequestId: string,
+  callbackStep: number
+) {
+  return verifyCallbackToken({
+    token,
+    secret: await readCallbackTokenSecret(),
+    scope: BOT_CALLBACK_PROOF_SCOPE,
+    resourceParts: [botRequestId, String(callbackStep)],
+  });
+}
+
 /**
  * Compatibility derivation kept for bot sessions that were spawned before the
  * scoped token rolled out: their stored callback target already carries the

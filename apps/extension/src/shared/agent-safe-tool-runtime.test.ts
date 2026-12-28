@@ -1,10 +1,10 @@
 import { describe, expect, it, vi } from 'vitest';
-import { BROWSER_TOOL_MESSAGE } from './tab-debugger';
-import { createSafeToolCall, createToolCall } from './agent-conversation';
+import { createSafeToolCall } from './agent-conversation';
 import type { AgentMemory } from './agent-memories';
 
 const mocks = vi.hoisted(() => ({
   loadAgentMemories: vi.fn(),
+  loadAgentMemoryById: vi.fn(),
   sendMessage: vi.fn(),
 }));
 
@@ -24,19 +24,11 @@ vi.mock('#imports', () => ({
 // eslint-disable-next-line vitest/prefer-import-in-mock, jest/no-untyped-mock-factory
 vi.mock('@/src/shared/agent-memories-storage', () => ({
   loadAgentMemories: mocks.loadAgentMemories,
+  loadAgentMemoryById: mocks.loadAgentMemoryById,
 }));
 
 // eslint-disable-next-line import/first
-import { createSafeToolExecutor } from '../../entrypoints/sidepanel/agent-safe-tool-runtime';
-// eslint-disable-next-line import/first
-import type { BrowserCaller } from './browser-caller';
-
-const browserCaller: BrowserCaller = {
-  conversationId: 'conversation-1',
-  kind: 'panel',
-  panelId: 'panel-1',
-};
-const executeSafeToolCall = createSafeToolExecutor(browserCaller);
+import { executeSafeToolCall } from '../../entrypoints/sidepanel/agent-safe-tool-runtime';
 
 const sampleMemory = (overrides: Partial<AgentMemory> = {}): AgentMemory => ({
   createdAt: 1_700_000_000_000,
@@ -138,8 +130,9 @@ describe('safe tool runtime memory tools', () => {
   it('returns the full memory for get_memory', async () => {
     mocks.sendMessage.mockReset();
     mocks.loadAgentMemories.mockReset();
+    mocks.loadAgentMemoryById.mockReset();
     const memory = sampleMemory({ note: 'keep', truncated: true });
-    mocks.loadAgentMemories.mockResolvedValueOnce([memory]);
+    mocks.loadAgentMemoryById.mockResolvedValueOnce(memory);
 
     await expect(
       executeSafeToolCall(
@@ -153,13 +146,58 @@ describe('safe tool runtime memory tools', () => {
       ok: true,
       value: memory,
     });
+    expect(mocks.loadAgentMemoryById).toHaveBeenCalledWith(expect.anything(), 'memory-1');
+    expect(mocks.loadAgentMemories).not.toHaveBeenCalled();
+    expect(mocks.sendMessage).not.toHaveBeenCalled();
+  });
+
+  it('sanitizes pageTitle without escaping markup in search_memories and get_memory results', async () => {
+    mocks.sendMessage.mockReset();
+    mocks.loadAgentMemories.mockReset();
+    mocks.loadAgentMemoryById.mockReset();
+    const memory = sampleMemory({
+      pageTitle: '  Evil\u202E\u0007 <script> & "stuff"  ',
+      text: 'Memory text with lookup token.',
+    });
+    mocks.loadAgentMemories.mockResolvedValue([memory]);
+    mocks.loadAgentMemoryById.mockResolvedValue(memory);
+
+    await expect(
+      executeSafeToolCall(
+        createSafeToolCall({
+          name: 'search_memories',
+          query: 'lookup',
+          tabId: 7,
+        })
+      )
+    ).resolves.toMatchObject({
+      ok: true,
+      value: {
+        results: [{ pageTitle: 'Evil <script> & "stuff"' }],
+      },
+    });
+
+    await expect(
+      executeSafeToolCall(
+        createSafeToolCall({
+          memoryId: 'memory-1',
+          name: 'get_memory',
+          tabId: 7,
+        })
+      )
+    ).resolves.toMatchObject({
+      ok: true,
+      value: { pageTitle: 'Evil <script> & "stuff"' },
+    });
     expect(mocks.sendMessage).not.toHaveBeenCalled();
   });
 
   it('returns a tool error for an unknown get_memory id', async () => {
     mocks.sendMessage.mockReset();
     mocks.loadAgentMemories.mockReset();
-    mocks.loadAgentMemories.mockResolvedValueOnce([sampleMemory()]);
+    mocks.loadAgentMemoryById.mockReset();
+    // eslint-disable-next-line unicorn/no-useless-undefined -- mockResolvedValueOnce requires an explicit value.
+    mocks.loadAgentMemoryById.mockResolvedValueOnce(undefined);
 
     await expect(
       executeSafeToolCall(
@@ -179,6 +217,7 @@ describe('safe tool runtime memory tools', () => {
   it('requires a memory id for get_memory', async () => {
     mocks.sendMessage.mockReset();
     mocks.loadAgentMemories.mockReset();
+    mocks.loadAgentMemoryById.mockReset();
 
     await expect(
       executeSafeToolCall(
@@ -192,61 +231,7 @@ describe('safe tool runtime memory tools', () => {
       ok: false,
     });
     expect(mocks.loadAgentMemories).not.toHaveBeenCalled();
+    expect(mocks.loadAgentMemoryById).not.toHaveBeenCalled();
     expect(mocks.sendMessage).not.toHaveBeenCalled();
-  });
-});
-
-describe('safe tool runtime browser dispatch', () => {
-  it('forwards a kilo_browser_ call to the background with its arguments verbatim', async () => {
-    mocks.sendMessage.mockReset();
-    mocks.loadAgentMemories.mockReset();
-    mocks.sendMessage.mockResolvedValueOnce({
-      ok: true,
-      result: { ok: true, value: { snapshot: 'page' } },
-      type: BROWSER_TOOL_MESSAGE,
-    });
-
-    const toolCall = createToolCall({
-      arguments: { target: 'e5' },
-      name: 'kilo_browser_click',
-      tabId: 7,
-    });
-
-    await expect(executeSafeToolCall(toolCall)).resolves.toStrictEqual({
-      ok: true,
-      value: { snapshot: 'page' },
-    });
-    expect(mocks.sendMessage).toHaveBeenCalledWith({
-      arguments: { target: 'e5' },
-      caller: browserCaller,
-      // Safe mode's read-only set cannot answer a dialog, so the message says so.
-      safeMode: true,
-      tabId: 7,
-      takeOver: false,
-      tool: 'kilo_browser_click',
-      type: BROWSER_TOOL_MESSAGE,
-    });
-    expect(mocks.loadAgentMemories).not.toHaveBeenCalled();
-  });
-
-  it('reports a background refusal as a tool error', async () => {
-    mocks.sendMessage.mockReset();
-    mocks.sendMessage.mockResolvedValueOnce({
-      error: 'The selected tab is not inspectable.',
-      ok: false,
-    });
-
-    await expect(
-      executeSafeToolCall(
-        createToolCall({
-          arguments: {},
-          name: 'kilo_browser_snapshot',
-          tabId: 7,
-        })
-      )
-    ).resolves.toStrictEqual({
-      error: 'The selected tab is not inspectable.',
-      ok: false,
-    });
   });
 });

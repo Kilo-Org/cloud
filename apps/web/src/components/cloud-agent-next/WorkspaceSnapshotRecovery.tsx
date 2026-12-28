@@ -17,9 +17,9 @@ import {
 
 /**
  * The recovery action for a workspace snapshot whose start failed permanently.
- * It appears only when the workspace still has a snapshot to discard, and it
- * names the capture time so the user can see which changes starting fresh
- * would lose.
+ * It appears only when the workspace still has a snapshot or a retained disk to
+ * discard, and it names the capture time when one is known, so the user can see
+ * which changes starting fresh would lose.
  */
 export function WorkspaceSnapshotRecovery({
   capturedAt,
@@ -68,8 +68,8 @@ export function WorkspaceSnapshotRecovery({
           <AlertDialogDescription className="break-words">
             {capturedLabel === null ? (
               <>
-                The saved workspace snapshot is unreadable and cannot start this session. Starting
-                fresh discards it and every workspace change it holds;
+                The saved workspace cannot start this session. Starting fresh discards it and every
+                workspace change it holds;
               </>
             ) : (
               <>

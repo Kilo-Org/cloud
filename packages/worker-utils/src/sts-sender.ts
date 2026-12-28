@@ -1,12 +1,49 @@
 import {
-  createWorkerServiceTokens,
   ServiceTokenError,
+  workerServiceTokensFor,
   type MintBinding,
+  type ServiceTokenReadOptions,
   type ServiceTokenRequest,
-  type ServiceTokens,
   type ServiceTokensExecutionContext,
+  type WorkerServiceTokensOptions,
 } from '@kilocode/service-token-client';
+import type { BundleRequest, BundleResult } from '@kilocode/sts-contracts';
 import { z } from 'zod';
+
+export { WORKER_ATTEMPT_TIMEOUT_MS } from '@kilocode/service-token-client';
+
+/**
+ * The one `STS` service binding a Worker holds, typed with both of its RPC surfaces: the bundle
+ * reader of `@kilocode/secrets-client`'s `BundleBinding` and the token minter of `MintBinding`.
+ * They name the same `SecretsBroker` entrypoint, so a Worker declares the binding once instead of
+ * casting between the two shapes.
+ */
+export type StsBinding = MintBinding & {
+  getBundle(request: BundleRequest, proof: string): Promise<BundleResult>;
+};
+
+/** The `waitUntil` surface every Hono request's `executionCtx` exposes. */
+export type HonoExecutionContext = {
+  waitUntil(promise: Promise<unknown>): void;
+};
+
+/**
+ * Hono's `executionCtx` getter throws outside a request context, which is how unit tests call a
+ * route. A missing context only costs the `waitUntil` keep-alive a renewal or revalidation would
+ * have; it never changes which credential a read returns.
+ */
+export function honoExecutionCtx<T extends HonoExecutionContext>(c: {
+  executionCtx: T;
+}): T | undefined {
+  try {
+    const ctx = c.executionCtx;
+    // A test harness may pass an empty object as the third `fetch` argument; only a context that
+    // can keep work alive is usable, and a missing keep-alive never changes a credential read.
+    return typeof ctx?.waitUntil === 'function' ? ctx : undefined;
+  } catch {
+    return undefined;
+  }
+}
 
 /**
  * The credential switch of a Worker's outbound edge that moves from a shared secret to an STS
@@ -42,15 +79,11 @@ export type StsTokenRead =
       kind: 'unavailable';
       reason: StsTokenUnavailableReason;
       deniedReason?: ServiceTokenError['deniedReason'];
+      /** STS's hint for a retryable `token_unavailable`. */
+      retryAfterSeconds?: number;
+      /** The error's name for a failure STS did not classify; never its message. */
+      errorName?: string;
     };
-
-/** One token client per binding, so every sender of the isolate shares its held tokens. */
-let tokens: { binding: MintBinding; client: ServiceTokens } | null = null;
-
-function tokensFor(binding: MintBinding): ServiceTokens {
-  if (tokens?.binding !== binding) tokens = { binding, client: createWorkerServiceTokens(binding) };
-  return tokens.client;
-}
 
 /**
  * The token for `request`: held, or one mint over the binding within the client's attempt timeout
@@ -60,15 +93,36 @@ function tokensFor(binding: MintBinding): ServiceTokens {
 export async function readStsToken(
   binding: MintBinding | undefined,
   request: ServiceTokenRequest,
-  ctx?: ServiceTokensExecutionContext
+  ctx: ServiceTokensExecutionContext | undefined,
+  options: ServiceTokenReadOptions & WorkerServiceTokensOptions
 ): Promise<StsTokenRead> {
   if (binding === undefined) return { kind: 'unavailable', reason: 'sts_binding_missing' };
   try {
-    return { kind: 'token', token: await tokensFor(binding).get(request, ctx) };
+    return {
+      kind: 'token',
+      token: await workerServiceTokensFor(binding, { brokerProof: options.brokerProof }).get(
+        request,
+        ctx,
+        options
+      ),
+    };
   } catch (error) {
     if (error instanceof ServiceTokenError && error.reason === 'denied') {
       return { kind: 'unavailable', reason: 'token_denied', deniedReason: error.deniedReason };
     }
-    return { kind: 'unavailable', reason: 'token_unavailable' };
+    if (error instanceof ServiceTokenError) {
+      return {
+        kind: 'unavailable',
+        reason: 'token_unavailable',
+        ...(error.retryAfterSeconds === undefined
+          ? {}
+          : { retryAfterSeconds: error.retryAfterSeconds }),
+      };
+    }
+    return {
+      kind: 'unavailable',
+      reason: 'token_unavailable',
+      errorName: error instanceof Error ? error.name : typeof error,
+    };
   }
 }

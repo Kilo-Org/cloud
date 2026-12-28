@@ -12,6 +12,7 @@ const queueResult: SendResult = {
 function setup() {
   const send = vi.fn<Env['USAGE_INGEST_QUEUE']['send']>().mockResolvedValue(queueResult);
   const env: Env = {
+    STS_ENVIRONMENT: 'development',
     USAGE_INGEST_PUBLISH_SECRET: 'synthetic-local-secret',
     USAGE_INGEST_QUEUE: { send, sendBatch: vi.fn(), metrics: vi.fn() },
     USAGE_INGEST_DLQ: { send: vi.fn(), sendBatch: vi.fn(), metrics: vi.fn() },
@@ -135,6 +136,26 @@ describe('authenticated rejection diagnostics at the handler boundary', () => {
     logs.assertPrivate();
   });
 
+  it('names schema-owned metadata paths instead of redacting them', async () => {
+    const logs = capture();
+    const { env, send } = setup();
+    const response = await worker.fetch(
+      request(
+        JSON.stringify({ ...usage, metadata: { ...usage.metadata, client_request_id: 123 } })
+      ),
+      env
+    );
+    expect(response.status).toBe(400);
+    expect(send).not.toHaveBeenCalled();
+    expect(logs.events()[0].issues).toContainEqual({
+      code: 'invalid_type',
+      path: ['metadata', 'client_request_id'],
+      expected_type: 'string',
+      received_type: 'number',
+    });
+    logs.assertPrivate();
+  });
+
   it('sanitizes future validator paths, text, expected types and key lists at the handler boundary', async () => {
     const logs = capture();
     const { env, send } = setup();
@@ -155,7 +176,7 @@ describe('authenticated rejection diagnostics at the handler boundary', () => {
       { code: 'invalid_type', path: ['core', marker], expected: 'string', message: marker },
       {
         code: 'invalid_type',
-        path: ['metadata', 'max_tokens'],
+        path: ['metadata', 'status_code'],
         expected: 'number',
         message: marker,
       }
@@ -165,7 +186,7 @@ describe('authenticated rejection diagnostics at the handler boundary', () => {
       request(
         JSON.stringify({
           ...usage,
-          metadata: { ...usage.metadata, max_tokens: null },
+          metadata: { ...usage.metadata, status_code: null },
           bouncer_usage_event: { request_id: marker, payload: { [marker]: marker } },
         })
       ),
@@ -195,7 +216,7 @@ describe('authenticated rejection diagnostics at the handler boundary', () => {
       },
       {
         code: 'invalid_type',
-        path: ['metadata', 'max_tokens'],
+        path: ['metadata', 'status_code'],
         expected_type: 'number',
         received_type: 'null',
       },

@@ -1,3 +1,4 @@
+import { stsBinding } from '../test-support/sts';
 import { env } from 'cloudflare:test';
 import { describe, it, expect, vi } from 'vitest';
 import { Hono } from 'hono';
@@ -38,8 +39,9 @@ const SECRET = 'test-gateway-secret';
 /** Build an env that has all DO bindings from the test harness plus the secret. */
 function makeEnv(overrides: Partial<Env> = {}): Env {
   return {
+    STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
     ...env,
-    GATEWAY_TOKEN_SECRET: { get: () => Promise.resolve(SECRET) },
+    STS: stsBinding({ GATEWAY_TOKEN_SECRET: SECRET }),
     ...overrides,
   } as unknown as Env;
 }
@@ -87,7 +89,11 @@ async function setupConversation(suffix: string) {
   expect(convRes.status).toBe(201);
   const { conversationId } = await convRes.json<{ conversationId: string }>();
 
-  return { userId, sandboxId, conversationId };
+  return {
+    userId,
+    sandboxId,
+    conversationId,
+  };
 }
 
 const VALID_BODY = {

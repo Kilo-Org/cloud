@@ -192,4 +192,20 @@ describe('terminal refusal classes and epoch scope', () => {
 
     expect(events).toHaveLength(0);
   });
+
+  it('keeps filing a 403 error event when the refusal rides in answer.body', () => {
+    const events: TelemetryEvent[] = [];
+    setTelemetrySink(event => {
+      events.push(event);
+    });
+    resetAuthTerminalReports();
+
+    reportAuthTerminalFailure(refreshRoute, 403, { body: { error: 'SESSION_REVOKED' } });
+
+    expect(events).toHaveLength(1);
+    expect(events[0]).toMatchObject({
+      level: 'error',
+      fingerprint: ['auth-terminal', refreshRoute, '403'],
+    });
+  });
 });

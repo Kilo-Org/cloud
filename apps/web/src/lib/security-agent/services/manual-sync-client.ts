@@ -1,6 +1,12 @@
 import 'server-only';
 import { STS_SECURITY_SYNC_MANUAL_SYNC } from '@kilocode/sts-contracts';
 import {
+  MANUAL_SYNC_ROUTING_DISABLED_ERROR,
+  MANUAL_SYNC_ROUTE_PATH,
+  MANUAL_SYNC_SCHEMA_VERSION,
+  type ManualSecuritySyncCommandInput,
+} from '@kilocode/worker-utils/security-auto-analysis-policy';
+import {
   postSecurityWorkerCommand,
   type AcceptedSecurityWorkerCommand,
 } from './security-sync-worker-client';
@@ -24,18 +30,19 @@ type SubmitManualSecuritySyncParams = {
 export async function submitManualSecuritySync(
   params: SubmitManualSecuritySyncParams
 ): Promise<AcceptedSecurityWorkerCommand> {
+  const body: ManualSecuritySyncCommandInput = {
+    schemaVersion: MANUAL_SYNC_SCHEMA_VERSION,
+    owner: params.owner,
+    actor: params.actor,
+    origin: params.origin,
+    repoFullName: params.repoFullName,
+    ...(params.operationKey !== undefined ? { operationKey: params.operationKey } : {}),
+  };
   return postSecurityWorkerCommand({
-    path: '/internal/manual-sync',
+    path: MANUAL_SYNC_ROUTE_PATH,
     scope: STS_SECURITY_SYNC_MANUAL_SYNC,
     service: 'sync',
-    disabledRoutingError: 'Manual sync Worker routing is disabled',
-    body: {
-      schemaVersion: 1,
-      owner: params.owner,
-      actor: params.actor,
-      origin: params.origin,
-      repoFullName: params.repoFullName,
-      ...(params.operationKey !== undefined ? { operationKey: params.operationKey } : {}),
-    },
+    disabledRoutingError: MANUAL_SYNC_ROUTING_DISABLED_ERROR,
+    body,
   });
 }

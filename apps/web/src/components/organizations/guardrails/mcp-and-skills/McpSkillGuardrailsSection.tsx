@@ -1,39 +1,36 @@
 'use client';
 
-import { useId, useMemo, useState } from 'react';
-import { useQuery } from '@tanstack/react-query';
+import { useEffect, useId, useMemo, useState } from 'react';
+import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { AlertCircle, Plus, Search } from 'lucide-react';
-import type {
-  OrganizationGuardrailEnforcement,
-  OrganizationGuardrailType,
-} from '@kilocode/db/schema-types';
+import type { OrganizationGuardrailEnforcement } from '@kilocode/db/schema-types';
 import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
-import {
-  Select,
-  SelectContent,
-  SelectItem,
-  SelectTrigger,
-  SelectValue,
-} from '@/components/ui/select';
 import { Skeleton } from '@/components/ui/skeleton';
 import { useTRPC } from '@/lib/trpc/utils';
-import { GUARDRAIL_TYPE_OPTIONS, configIdentity } from './guardrail-display';
+import { configIdentity } from './guardrail-display';
 import type { OrganizationGuardrailRow } from './guardrail-types';
 import { AddMcpGuardrailDialog } from './AddMcpGuardrailDialog';
 import { McpGuardrailsCard, SkillGuardrailsCard } from './McpSkillGuardrailsCards';
 import { McpGuardrailsTable } from './McpGuardrailsTable';
 import { EditMcpGuardrailDialog } from './EditMcpGuardrailDialog';
-import { McpAuditLog } from './McpAuditLog';
-
-const ALL_TYPES = 'all';
+import { McpAuditLog, mcpConnectionsInfiniteQueryOptions } from './McpAuditLog';
 
 export function McpSkillGuardrailsSection({ organizationId }: { organizationId: string }) {
   const trpc = useTRPC();
+  const queryClient = useQueryClient();
   const listQuery = useQuery(
     trpc.organizations.mcpGuardrails.list.queryOptions({ organizationId })
   );
+  const enforcementMcp = listQuery.data?.enforcement.mcp;
+
+  useEffect(() => {
+    if (enforcementMcp === 'off') return;
+    void queryClient.prefetchInfiniteQuery(
+      mcpConnectionsInfiniteQueryOptions(trpc, organizationId)
+    );
+  }, [queryClient, trpc, organizationId, enforcementMcp]);
 
   if (listQuery.isPending) {
     return (
@@ -123,25 +120,16 @@ function AllowedMcpServers({
 }) {
   const titleId = useId();
   const [search, setSearch] = useState('');
-  const [typeFilter, setTypeFilter] = useState<OrganizationGuardrailType | typeof ALL_TYPES>(
-    ALL_TYPES
-  );
   const [adding, setAdding] = useState(false);
   const [editingId, setEditingId] = useState<string | null>(null);
 
   const visibleGuardrails = useMemo(
-    () =>
-      guardrails.filter(
-        guardrail =>
-          (typeFilter === ALL_TYPES || guardrail.type === typeFilter) &&
-          matchesSearch(guardrail, search)
-      ),
-    [guardrails, search, typeFilter]
+    () => guardrails.filter(guardrail => matchesSearch(guardrail, search)),
+    [guardrails, search]
   );
 
   const editing = guardrails.find(guardrail => guardrail.id === editingId) ?? null;
   const showToolbar = guardrails.length > 0;
-  const showTypeFilter = GUARDRAIL_TYPE_OPTIONS.length > 1;
 
   return (
     <section aria-labelledby={titleId} className="grid gap-4">
@@ -179,24 +167,6 @@ function AllowedMcpServers({
               onChange={event => setSearch(event.target.value)}
             />
           </div>
-          {showTypeFilter && (
-            <Select
-              value={typeFilter}
-              onValueChange={value => setTypeFilter(value as OrganizationGuardrailType | 'all')}
-            >
-              <SelectTrigger className="w-full sm:w-44" aria-label="Filter by type">
-                <SelectValue />
-              </SelectTrigger>
-              <SelectContent>
-                <SelectItem value={ALL_TYPES}>All types</SelectItem>
-                {GUARDRAIL_TYPE_OPTIONS.map(option => (
-                  <SelectItem key={option.value} value={option.value}>
-                    {option.label}s
-                  </SelectItem>
-                ))}
-              </SelectContent>
-            </Select>
-          )}
         </div>
       )}
 

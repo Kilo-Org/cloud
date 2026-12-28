@@ -1,13 +1,24 @@
 import type {
+  HeldServiceToken,
+  ServiceTokensExecutionContext,
+} from '@kilocode/service-token-client';
+import type {
   STS_BOUNCER_DECIDE,
   STS_BOUNCER_SIGNUP_DECIDE,
   STS_BOUNCER_USAGE_WRITE,
 } from '@kilocode/sts-contracts';
 
 /**
+ * The production Bouncer origin: the default `BOUNCER_URL` and the only origin the STS token
+ * guard sends a bearer token to. Keeping it here, in the leaf contract module, lets both
+ * `config.server.ts` and `sts-auth.ts` derive from one constant without a cycle.
+ */
+export const BOUNCER_STS_ORIGIN = 'https://bouncer.kiloapps.io';
+
+/**
  * The types, the error and the per-app scope table shared by the Bouncer STS auth (`sts-auth.ts`)
- * and its lazily loaded transport (`sts-token-transport.ts`). A leaf: its one import is type-only,
- * so neither module imports the other statically and the import graph has no cycle.
+ * and its lazily loaded transport (`sts-token-transport.ts`). A leaf: its imports are type-only, so
+ * neither module imports the other statically and the import graph has no cycle.
  */
 
 /**
@@ -55,11 +66,15 @@ export type BouncerTokenRead = (
  * now takes one STS call and no Vercel exchange (readiness never exchanges or writes anything), and
  * `skipJitter`, a one-shot request that the next first-mint jitter decision consumes (it skips that
  * jitter, or ends one already running), however long the exchange before it takes: a call that
- * waits for its token in `sts` has no legacy fallback, so its mint must not sit out a 0 to 2 s
- * jitter. The request also clears when that mint settles.
+ * waits for its token has no fallback (a call without it is refused), so its mint must not sit
+ * out a 0 to 2 s jitter. The request also clears when that mint settles.
  */
 export type BouncerTransport = {
   read: BouncerTokenRead;
+  getHeld(
+    target: { audience: 'bouncer'; scope: BouncerScope },
+    ctx?: ServiceTokensExecutionContext
+  ): HeldServiceToken;
   exchangeReady(): Promise<boolean>;
   skipJitter(): void;
 };

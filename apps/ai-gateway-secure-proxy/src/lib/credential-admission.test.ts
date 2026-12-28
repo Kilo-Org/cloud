@@ -2,19 +2,25 @@ import { LOCAL_STS_ISSUER, STS_ISSUERS, STS_SECURE_PROXY_FORWARD } from '@kiloco
 import { generateKeyPairSync, sign, type KeyObject } from 'node:crypto';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
-  CREDENTIAL_ACCEPT_ENV,
   LOCAL_STS_FIXTURE_ENV,
   ORIGIN_ENV,
   PROTECTED_RESOURCE_PATH,
   protectedResourceMetadata,
+  stsDeployment,
 } from './credential-admission';
 import { createSecureProxyHandler } from './secure-proxy';
+import type {
+  PinnedUpstreamRequest,
+  ResolveHostAddresses,
+  UpstreamTransport,
+} from './upstream-url-policy';
 
 const originalFetch = global.fetch;
 const SHARED_SECRET = 'proxy-secret';
 const KID = 'sts-test-1';
 const JWKS_PATH = '/.well-known/jwks.json';
 const UPSTREAM_URL = 'https://llm.example.com/v1/chat/completions';
+const PUBLIC_IP = '104.18.2.115';
 const UPSTREAM_BODY = {
   model: 'upstream-model',
   kilo_secure_proxy: { url: UPSTREAM_URL, headers: { authorization: 'Bearer upstream-key' } },
@@ -22,7 +28,7 @@ const UPSTREAM_BODY = {
 const FORWARDED = {
   url: UPSTREAM_URL,
   method: 'POST',
-  redirect: 'manual',
+  addresses: [PUBLIC_IP],
   body: JSON.stringify({ model: 'upstream-model' }),
   headers: { authorization: 'Bearer upstream-key', 'content-type': 'application/json' },
 };
@@ -94,6 +100,9 @@ function urlOf(input: RequestInfo | URL): string {
   return input instanceof Request ? input.url : input.toString();
 }
 
+let activeResolve: ResolveHostAddresses | undefined;
+let activeSendUpstream: UpstreamTransport | undefined;
+
 /** Every issuer's key set at its canonical URL; any other URL is the upstream. */
 function mockNetwork(options: { keySetStatus?: number; upstream?: () => Response } = {}) {
   const isKeySet = (input: RequestInfo | URL) => urlOf(input).endsWith(JWKS_PATH);
@@ -101,23 +110,28 @@ function mockNetwork(options: { keySetStatus?: number; upstream?: () => Response
     if (isKeySet(input)) {
       return Response.json({ keys: [trusted.jwk] }, { status: options.keySetStatus ?? 200 });
     }
-    return options.upstream?.() ?? new Response('{"ok":true}', { status: 200 });
+    throw new Error(`Unexpected fetch to non-JWKS URL: ${urlOf(input)}`);
   });
   global.fetch = fetchMock;
+  const resolveHostAddresses = vi.fn<ResolveHostAddresses>(async () => [PUBLIC_IP]);
+  const sendUpstreamRequest = vi.fn<UpstreamTransport>(
+    async (_request: PinnedUpstreamRequest) =>
+      options.upstream?.() ?? new Response('{"ok":true}', { status: 200 })
+  );
+  activeResolve = resolveHostAddresses;
+  activeSendUpstream = sendUpstreamRequest;
   return {
-    count: () => fetchMock.mock.calls.length,
+    count: () => fetchMock.mock.calls.length + sendUpstreamRequest.mock.calls.length,
     keySetUrls: () =>
       fetchMock.mock.calls.filter(([input]) => isKeySet(input)).map(([input]) => urlOf(input)),
     forwarded: () =>
-      fetchMock.mock.calls
-        .filter(([input]) => !isKeySet(input))
-        .map(([input, init]) => ({
-          url: urlOf(input),
-          method: init?.method,
-          redirect: init?.redirect,
-          body: init?.body,
-          headers: Object.fromEntries(new Headers(init?.headers)),
-        })),
+      sendUpstreamRequest.mock.calls.map(([request]) => ({
+        url: request.url.toString(),
+        method: request.method,
+        addresses: [...request.addresses],
+        body: request.body,
+        headers: Object.fromEntries(request.headers),
+      })),
   };
 }
 
@@ -126,15 +140,15 @@ function stubEnv(values: Record<string, string | undefined>) {
 }
 
 function newHandler() {
-  return createSecureProxyHandler({ waitUntil: () => {} });
+  return createSecureProxyHandler({
+    waitUntil: () => {},
+    resolveHostAddresses: activeResolve,
+    sendUpstreamRequest: activeSendUpstream,
+  });
 }
 
 beforeEach(() => {
-  stubEnv({
-    ...PRODUCTION_DEPLOYMENT,
-    KILO_AI_GATEWAY_SECURE_PROXY_SECRET: SHARED_SECRET,
-    [CREDENTIAL_ACCEPT_ENV]: undefined,
-  });
+  stubEnv(PRODUCTION_DEPLOYMENT);
   vi.spyOn(console, 'log').mockImplementation(() => {});
   vi.spyOn(console, 'warn').mockImplementation(() => {});
   vi.spyOn(console, 'error').mockImplementation(() => {});
@@ -142,178 +156,44 @@ beforeEach(() => {
 
 afterEach(() => {
   global.fetch = originalFetch;
+  activeResolve = undefined;
+  activeSendUpstream = undefined;
   vi.unstubAllEnvs();
   vi.restoreAllMocks();
 });
 
-describe('credential accept mode', () => {
-  it.each(['dual', 'LEGACY-ONLY', ' legacy-only', 'toString', '__proto__'])(
-    'refuses every request under the unknown mode %j with 500, before any fetch or body read',
-    async mode => {
-      stubEnv({ [CREDENTIAL_ACCEPT_ENV]: mode });
-      const network = mockNetwork();
-      const request = proxyRequest(`Bearer ${SHARED_SECRET}`);
+it('refuses a token naming a foreign issuer', async () => {
+  const network = mockNetwork();
 
-      const response = await newHandler()(request);
-
-      expect(response.status).toBe(500);
-      expect(response.headers.get('cache-control')).toBe('no-store');
-      await expect(response.json()).resolves.toEqual({ error: 'server_misconfigured' });
-      expect(network.count()).toBe(0);
-      expect(request.bodyUsed).toBe(false);
-    }
+  const response = await newHandler()(
+    proxyRequest(`Bearer ${serviceToken({ iss: 'https://sts.example.test' })}`)
   );
+
+  expect(response.status).toBe(401);
+  expect(network.forwarded()).toEqual([]);
 });
 
-describe.each([undefined, '', 'legacy-only'])('mode %j (legacy-only)', mode => {
-  beforeEach(() => stubEnv({ [CREDENTIAL_ACCEPT_ENV]: mode }));
+it('forwards a valid ai-gateway token using the production key set', async () => {
+  const network = mockNetwork();
 
-  it('answers a valid service token with the legacy 401 and fetches no key set', async () => {
-    const network = mockNetwork();
+  const response = await newHandler()(proxyRequest(`Bearer ${serviceToken()}`));
 
-    const response = await newHandler()(proxyRequest(`Bearer ${serviceToken()}`));
-
-    expect(response.status).toBe(401);
-    await expect(response.json()).resolves.toEqual({ error: 'Unauthorized' });
-    expect(network.count()).toBe(0);
-  });
-
-  it('answers the legacy 500 without the secret, also to a valid service token', async () => {
-    stubEnv({ KILO_AI_GATEWAY_SECURE_PROXY_SECRET: undefined });
-    const network = mockNetwork();
-
-    const response = await newHandler()(proxyRequest(`Bearer ${serviceToken()}`));
-
-    expect(response.status).toBe(500);
-    await expect(response.json()).resolves.toEqual({
-      error: 'Secure proxy secret is not configured',
-    });
-    expect(network.count()).toBe(0);
-  });
+  expect(response.status).toBe(200);
+  expect(network.forwarded()).toEqual([FORWARDED]);
+  expect(network.keySetUrls()).toEqual([`${STS_ISSUERS.production}${JWKS_PATH}`]);
 });
 
-describe('legacy-and-sts', () => {
-  beforeEach(() => stubEnv({ [CREDENTIAL_ACCEPT_ENV]: 'legacy-and-sts' }));
+it('refuses the former shared credential without reading the body or forwarding', async () => {
+  stubEnv({ KILO_AI_GATEWAY_SECURE_PROXY_SECRET: SHARED_SECRET });
+  const network = mockNetwork();
+  const request = proxyRequest(`Bearer ${SHARED_SECRET}`);
 
-  it('forwards the shared secret exactly as legacy-only does, without the key set', async () => {
-    const network = mockNetwork();
+  const response = await newHandler()(request);
 
-    const dual = await newHandler()(proxyRequest(`Bearer ${SHARED_SECRET}`));
-    stubEnv({ [CREDENTIAL_ACCEPT_ENV]: 'legacy-only' });
-    const legacy = await newHandler()(proxyRequest(`Bearer ${SHARED_SECRET}`));
-
-    expect([dual.status, legacy.status]).toEqual([200, 200]);
-    expect(network.forwarded()).toEqual([FORWARDED, FORWARDED]);
-    expect(network.keySetUrls()).toEqual([]);
-    expect(console.log).toHaveBeenCalledWith('[secure-proxy] Upstream responded', {
-      upstreamHost: 'llm.example.com',
-      status: 200,
-      headersAfterMs: expect.any(Number),
-      credential: 'legacy',
-    });
-  });
-
-  it('forwards a valid ai-gateway token the same way, from the production key set', async () => {
-    const network = mockNetwork();
-
-    const response = await newHandler()(proxyRequest(`Bearer ${serviceToken()}`));
-
-    expect(response.status).toBe(200);
-    expect(network.forwarded()).toEqual([FORWARDED]);
-    expect(network.keySetUrls()).toEqual([`${STS_ISSUERS.production}${JWKS_PATH}`]);
-    expect(console.log).toHaveBeenCalledWith('[secure-proxy] Upstream responded', {
-      upstreamHost: 'llm.example.com',
-      status: 200,
-      headersAfterMs: expect.any(Number),
-      credential: 'sts',
-    });
-  });
-
-  it('answers the legacy 500 without the secret, also to a valid service token', async () => {
-    stubEnv({ KILO_AI_GATEWAY_SECURE_PROXY_SECRET: undefined });
-    const network = mockNetwork();
-
-    const response = await newHandler()(proxyRequest(`Bearer ${serviceToken()}`));
-
-    expect(response.status).toBe(500);
-    expect(network.count()).toBe(0);
-  });
-
-  it('gives a bearer that is not the secret only the service-token answer', async () => {
-    const network = mockNetwork();
-
-    const wrong = await newHandler()(proxyRequest(`Bearer ${SHARED_SECRET}-other`));
-    const missing = await newHandler()(proxyRequest(null));
-
-    expect(wrong.status).toBe(401);
-    await expect(wrong.json()).resolves.toEqual({ error: 'invalid_token' });
-    expect(missing.status).toBe(401);
-    expect(missing.headers.get('www-authenticate')).toBe(
-      `Bearer resource_metadata="${METADATA_URL}"`
-    );
-    expect(network.forwarded()).toEqual([]);
-  });
-
-  it('without an STS origin, forwards the secret and answers 500 to the rest', async () => {
-    stubEnv({ [ORIGIN_ENV]: undefined });
-    const network = mockNetwork();
-    const handler = newHandler();
-
-    const secret = await handler(proxyRequest(`Bearer ${SHARED_SECRET}`));
-    const missing = await handler(proxyRequest(null));
-    const service = await handler(proxyRequest(`Bearer ${serviceToken()}`));
-
-    expect([secret.status, missing.status, service.status]).toEqual([200, 500, 500]);
-    await expect(missing.json()).resolves.toEqual({ error: 'server_misconfigured' });
-    expect(network.forwarded()).toEqual([FORWARDED]);
-    expect(network.keySetUrls()).toEqual([]);
-  });
-});
-
-describe('disabled', () => {
-  beforeEach(() => stubEnv({ [CREDENTIAL_ACCEPT_ENV]: 'disabled' }));
-
-  it.each([
-    ['the shared secret', `Bearer ${SHARED_SECRET}`],
-    ['a valid service token', `Bearer ${serviceToken()}`],
-    ['no credential', null],
-  ])('refuses %s with the legacy 401, before the body or any fetch', async (_name, auth) => {
-    const network = mockNetwork();
-    const request = proxyRequest(auth);
-
-    const response = await newHandler()(request);
-
-    expect(response.status).toBe(401);
-    await expect(response.json()).resolves.toEqual({ error: 'Unauthorized' });
-    expect(network.count()).toBe(0);
-    expect(request.bodyUsed).toBe(false);
-  });
-});
-
-describe('sts-only', () => {
-  beforeEach(() => stubEnv({ [CREDENTIAL_ACCEPT_ENV]: 'sts-only' }));
-
-  it('forwards a valid ai-gateway service token with no shared secret configured', async () => {
-    stubEnv({ KILO_AI_GATEWAY_SECURE_PROXY_SECRET: undefined });
-    const network = mockNetwork();
-
-    const response = await newHandler()(proxyRequest(`Bearer ${serviceToken()}`));
-
-    expect(response.status).toBe(200);
-    expect(network.forwarded()).toEqual([FORWARDED]);
-  });
-
-  it('refuses the shared secret while it is still configured', async () => {
-    const network = mockNetwork();
-    const request = proxyRequest(`Bearer ${SHARED_SECRET}`);
-
-    const response = await newHandler()(request);
-
-    expect(response.status).toBe(401);
-    await expect(response.json()).resolves.toEqual({ error: 'invalid_token' });
-    expect(network.forwarded()).toEqual([]);
-    expect(request.bodyUsed).toBe(false);
-  });
+  expect(response.status).toBe(401);
+  await expect(response.json()).resolves.toEqual({ error: 'invalid_token' });
+  expect(network.forwarded()).toEqual([]);
+  expect(request.bodyUsed).toBe(false);
 });
 
 const REFUSALS: [string, () => string, number, string][] = [
@@ -331,13 +211,8 @@ const REFUSALS: [string, () => string, number, string][] = [
     'workload',
   ],
   ['a user subject', () => serviceToken({ sub: 'user:1' }), 401, 'identity'],
-  ['the staging env claim', () => serviceToken({ env: 'staging' }), 401, 'environment'],
-  [
-    'the staging issuer',
-    () => serviceToken({ iss: STS_ISSUERS.staging, env: 'staging' }),
-    401,
-    'issuer',
-  ],
+  ['the development env claim', () => serviceToken({ env: 'development' }), 401, 'environment'],
+  ['a foreign issuer', () => serviceToken({ iss: 'https://sts.example.test' }), 401, 'issuer'],
   [
     'an expired token',
     () => {
@@ -351,9 +226,8 @@ const REFUSALS: [string, () => string, number, string][] = [
   ['a foreign signature', () => serviceToken({}, foreign.privateKey), 401, 'signature'],
 ];
 
-describe.each(['legacy-and-sts', 'sts-only'])('%s refuses before body and upstream', mode => {
+describe('STS refuses invalid tokens before body and upstream', () => {
   it.each(REFUSALS)('%s', async (_name, token, status, reason) => {
-    stubEnv({ [CREDENTIAL_ACCEPT_ENV]: mode });
     const network = mockNetwork();
     const credential = token();
     const request = proxyRequest(`Bearer ${credential}`);
@@ -394,7 +268,7 @@ const INVALID_ORIGINS = [
 const NO_DEPLOYMENT: [string, Record<string, string | undefined>][] = [
   ['a preview', { VERCEL_ENV: 'preview', VERCEL_TARGET_ENV: 'preview' }],
   ['a production target outside production', { VERCEL_ENV: 'preview' }],
-  ['a staging target in production', { VERCEL_TARGET_ENV: 'staging' }],
+  ['a retired staging target with production labels', { VERCEL_TARGET_ENV: 'staging' }],
   ['a deployment without the configured origin', { [ORIGIN_ENV]: undefined }],
   ...INVALID_ORIGINS.map((value): [string, Record<string, string>] => [
     `the origin ${JSON.stringify(value)}`,
@@ -409,38 +283,38 @@ const NO_DEPLOYMENT: [string, Record<string, string | undefined>][] = [
 ];
 
 describe('the STS environment comes from the deployment labels', () => {
-  beforeEach(() => stubEnv({ [CREDENTIAL_ACCEPT_ENV]: 'sts-only' }));
-
-  it('a staging deployment accepts only staging tokens, from the staging key set', async () => {
+  it('a retired staging target refuses even a local STS token', async () => {
     stubEnv({ VERCEL_ENV: 'preview', VERCEL_TARGET_ENV: 'staging' });
     const network = mockNetwork();
-    const handler = newHandler();
-
-    const staging = await handler(
-      proxyRequest(`Bearer ${serviceToken({ iss: STS_ISSUERS.staging, env: 'staging' })}`)
+    const request = proxyRequest(
+      `Bearer ${serviceToken({ iss: LOCAL_STS_ISSUER, env: 'development' })}`
     );
-    const production = await handler(proxyRequest(`Bearer ${serviceToken()}`));
 
-    expect([staging.status, production.status]).toEqual([200, 401]);
-    expect(network.keySetUrls()).toEqual([`${STS_ISSUERS.staging}${JWKS_PATH}`]);
-    expect(network.forwarded()).toEqual([FORWARDED]);
+    expect(stsDeployment()).toBeNull();
+    const response = await newHandler()(request);
+    expect(response.status).toBe(500);
+    await expect(response.json()).resolves.toEqual({ error: 'server_misconfigured' });
+    expect(network.count()).toBe(0);
+    expect(request.bodyUsed).toBe(false);
   });
 
-  it('the local fixture switch off Vercel accepts staging tokens signed by the local STS', async () => {
+  it('the local fixture off Vercel accepts development tokens signed by local STS', async () => {
     stubEnv({ ...OFF_VERCEL, [LOCAL_STS_FIXTURE_ENV]: '1' });
     const network = mockNetwork();
     const handler = newHandler();
 
     const local = await handler(
-      proxyRequest(`Bearer ${serviceToken({ iss: LOCAL_STS_ISSUER, env: 'staging' })}`)
+      proxyRequest(`Bearer ${serviceToken({ iss: LOCAL_STS_ISSUER, env: 'development' })}`)
     );
-    const hosted = await handler(
-      proxyRequest(`Bearer ${serviceToken({ iss: STS_ISSUERS.staging, env: 'staging' })}`)
+    const foreign = await handler(
+      proxyRequest(
+        `Bearer ${serviceToken({ iss: 'https://sts.example.test', env: 'development' })}`
+      )
     );
     const production = await handler(proxyRequest(`Bearer ${serviceToken()}`));
     const missing = await handler(proxyRequest(null));
 
-    expect([local.status, hosted.status, production.status]).toEqual([200, 401, 401]);
+    expect([local.status, foreign.status, production.status]).toEqual([200, 401, 401]);
     expect(network.keySetUrls()).toEqual([`${LOCAL_STS_ISSUER}${JWKS_PATH}`]);
     expect(missing.headers.get('www-authenticate')).toBe(
       `Bearer resource_metadata="http://localhost:3020${PROTECTED_RESOURCE_PATH}"`
@@ -463,7 +337,6 @@ describe('the STS environment comes from the deployment labels', () => {
 
 describe('protected-resource metadata', () => {
   it('names the configured origin, this environment issuer and the forward scope', async () => {
-    stubEnv({ [CREDENTIAL_ACCEPT_ENV]: 'sts-only' });
     const network = mockNetwork();
 
     const challenge = await newHandler()(proxyRequest(null));
@@ -483,22 +356,8 @@ describe('protected-resource metadata', () => {
     expect(network.count()).toBe(0);
   });
 
-  it('names the staging issuer on a staging deployment', async () => {
-    stubEnv({
-      [CREDENTIAL_ACCEPT_ENV]: 'legacy-and-sts',
-      VERCEL_ENV: 'preview',
-      VERCEL_TARGET_ENV: 'staging',
-    });
-
-    await expect(protectedResourceMetadata().json()).resolves.toMatchObject({
-      resource: ORIGIN,
-      authorization_servers: [STS_ISSUERS.staging],
-    });
-  });
-
   it('names the local issuer on the local fixture', async () => {
     stubEnv({
-      [CREDENTIAL_ACCEPT_ENV]: 'legacy-and-sts',
       ...OFF_VERCEL,
       [LOCAL_STS_FIXTURE_ENV]: '1',
     });
@@ -510,13 +369,10 @@ describe('protected-resource metadata', () => {
   });
 
   it.each([
-    ['mode unset', { [CREDENTIAL_ACCEPT_ENV]: undefined }],
-    ['legacy-only', { [CREDENTIAL_ACCEPT_ENV]: 'legacy-only' }],
-    ['disabled', { [CREDENTIAL_ACCEPT_ENV]: 'disabled' }],
-    ['an unknown mode', { [CREDENTIAL_ACCEPT_ENV]: 'dual' }],
-    ['a preview', { [CREDENTIAL_ACCEPT_ENV]: 'sts-only', VERCEL_TARGET_ENV: 'preview' }],
-    ['no origin', { [CREDENTIAL_ACCEPT_ENV]: 'sts-only', [ORIGIN_ENV]: undefined }],
-    ['an origin with a path', { [CREDENTIAL_ACCEPT_ENV]: 'sts-only', [ORIGIN_ENV]: METADATA_URL }],
+    ['a preview', { VERCEL_TARGET_ENV: 'preview' }],
+    ['a retired staging target', { VERCEL_ENV: 'preview', VERCEL_TARGET_ENV: 'staging' }],
+    ['no origin', { [ORIGIN_ENV]: undefined }],
+    ['an origin with a path', { [ORIGIN_ENV]: METADATA_URL }],
   ])('is a plain 404 under %s', async (_name, values) => {
     stubEnv(values);
 
@@ -528,8 +384,6 @@ describe('protected-resource metadata', () => {
 });
 
 describe('an admitted service token', () => {
-  beforeEach(() => stubEnv({ [CREDENTIAL_ACCEPT_ENV]: 'sts-only' }));
-
   it('answers 503 with Retry-After while the key set is down, one fetch only', async () => {
     const network = mockNetwork({ keySetStatus: 500 });
 

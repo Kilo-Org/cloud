@@ -8,11 +8,19 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
-import { afterAll, beforeAll, beforeEach, expect, it } from 'vitest';
+import { afterAll, beforeAll, beforeEach, expect, it, vi } from 'vitest';
 import { createControlPlaneCredential } from '../../src/sandbox-control/managed-credential.js';
 import { CONTROL_PLANE_TIMERS } from '../../src/shared/control-plane-timers.js';
 import { createPreparationManager } from '../../wrapper/src/control-plane/prepare.js';
 import { git } from '../../wrapper/src/utils.js';
+
+// This Node test exercises Git authentication. Bun tests cover directory pinning.
+vi.mock('../../wrapper/src/control-plane/sandbox-files.js', () => ({
+  pinWorkspaceDirectory: (root: string, directory?: string) => ({
+    cwd: path.resolve(root, directory ?? '.'),
+    close: () => undefined,
+  }),
+}));
 
 const exec = promisify(execFile);
 const alias = createControlPlaneCredential('synthetic-sandbox', 'github');

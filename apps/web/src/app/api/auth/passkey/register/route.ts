@@ -1,7 +1,9 @@
 import type { NextRequest } from 'next/server';
 import { NextResponse } from 'next/server';
 import * as z from 'zod';
-import type { User } from '@kilocode/db/schema';
+import { db } from '@kilocode/web-shared/lib/drizzle';
+import { findUserById } from '@kilocode/web-shared/lib/user/find-user-by-id';
+import { isSameOriginSubmission } from '@/lib/auth/same-origin';
 
 import {
   createRegistrationOptions,
@@ -12,6 +14,7 @@ import {
 import {
   bindPasskeyManagementChallenge,
   consumePasskeyManagementAuthorization,
+  passkeyManagementBindingOf,
   validatePasskeyManagementAuthorization,
 } from '@/lib/auth/passkey-management';
 import { checkFirewallRateLimit, firewallRateLimitRefusal } from '@/lib/auth/firewall-rate-limit';
@@ -32,6 +35,7 @@ import {
   getUserFromAuth,
   getUserFromSessionForCredentialIssuance,
 } from '@kilocode/web-shared/lib/user/server';
+import { KILO_API_UTS_SCOPES } from '@kilocode/web-shared/lib/user/kilo-api-bearer';
 import { evaluateStepUp } from '@kilocode/web-shared/lib/admin/step-up-store';
 import { STEP_UP_ENROLLMENT_FRESH_SIGNIN_MS } from '@kilocode/web-shared/lib/admin/step-up-policy';
 import { reportStepUpFailure } from '@kilocode/web-shared/lib/admin/step-up-observation';
@@ -42,7 +46,12 @@ import {
   authAuditRequestFromHeaders,
   type AuthAuditAttempt,
 } from '@/lib/auth/auth-audit';
+import { BoundedJsonTooLargeError, readBoundedJson } from '@/lib/auth/bounded-json';
 import { scheduleSecurityNotice, securityNoticeRequestFromHeaders } from '@/lib/security-notices';
+import { PASSKEY_MANAGEMENT_ERROR_CODES } from '@kilocode/app-shared/auth';
+import { PASSKEY_STEP_UP_ERROR_CODES } from '@kilocode/web-shared/lib/auth/passkey-step-up-error-codes';
+
+const MAX_REGISTER_BODY_BYTES = 64 * 1024;
 
 /**
  * Vercel Firewall rate-limit rule applied to `{ action: 'send_code' }` and
@@ -78,7 +87,6 @@ function registrationRateLimitKey(userId: string): string {
  *   the client sends a new code.
  * - 401 `{ error }` with a stable `PasskeyVerificationError` code when the
  *   ceremony is refused.
- * - 422 `EMAIL_UNDELIVERABLE` when the account's address refuses email.
  * - 429 `EMAIL_CODE_COOLDOWN` (resend too soon), `EMAIL_CODE_HOURLY_LIMIT`
  *   (the account has been sent the hourly limit of codes) or
  *   `EMAIL_CODE_LOCKED`, each with `retryAfterSeconds` and `Retry-After`, or
@@ -146,8 +154,13 @@ async function refuseStaleEnrollment(params: {
   userId: string;
   webSessionId?: string;
   authenticatedAt?: number;
+  authTimeFromStepUp?: boolean;
 }): Promise<NextResponse | null> {
+  // A stepped-up `auth_time` is not a primary sign-in: only a fresh primary
+  // sign-in satisfies enrollment on its own, so a step-up falls through to
+  // the live step-up proof below (or `REAUTH_REQUIRED` without one).
   if (
+    params.authTimeFromStepUp !== true &&
     typeof params.authenticatedAt === 'number' &&
     Date.now() - params.authenticatedAt * 1000 <= STEP_UP_ENROLLMENT_FRESH_SIGNIN_MS
   ) {
@@ -181,20 +194,21 @@ async function refuseStaleEnrollment(params: {
  * challenge.
  */
 async function recordAdminPasskeyEnrollment(params: {
-  user: User;
+  userId: string;
   credential: 'session' | 'human_bearer';
   authViaToken: boolean;
   headersList: Headers;
 }): Promise<void> {
-  if (!params.user.is_admin) return;
   try {
+    const user = await findUserById(params.userId, db);
+    if (!user?.is_admin) return;
     await recordAdminAction(
       {
         user: {
-          id: params.user.id,
-          google_user_email: params.user.google_user_email,
-          google_user_name: params.user.google_user_name,
-          is_super_admin: params.user.is_super_admin,
+          id: user.id,
+          google_user_email: user.google_user_email,
+          google_user_name: user.google_user_name,
+          is_super_admin: user.is_super_admin,
         },
         authViaToken: params.authViaToken,
         credential: params.credential,
@@ -203,17 +217,33 @@ async function recordAdminPasskeyEnrollment(params: {
       },
       {
         action: 'admin.passkey.enrolled',
-        target: { type: 'user', id: params.user.id },
+        target: { type: 'user', id: user.id },
         message: 'Enrolled a passkey for a platform admin',
       }
     );
   } catch (error) {
-    captureException(error, { tags: { source: 'admin_passkey_enrollment_audit' } });
+    captureException(new Error('Admin passkey enrollment audit failed'), {
+      tags: { source: 'admin_passkey_enrollment_audit' },
+      extra: safeFailureMetadata(error),
+    });
   }
 }
 
 function managementAuthorizationInvalid(): NextResponse {
-  return NextResponse.json({ error: 'PASSKEY_MANAGEMENT_AUTHORIZATION_INVALID' }, { status: 401 });
+  return NextResponse.json(
+    { error: PASSKEY_STEP_UP_ERROR_CODES.passkeyManagementAuthorizationInvalid },
+    { status: 401 }
+  );
+}
+
+/** Names the known account an authorization refusal is about on its audit row. */
+function recordRefusedAccount(
+  attempt: AuthAuditAttempt,
+  account: { id: string; email: string | null } | undefined
+): void {
+  if (account === undefined) return;
+  attempt.userId = account.id;
+  attempt.email = account.email;
 }
 
 /**
@@ -231,21 +261,34 @@ async function handleNativeRegistration(
     adminOnly: false,
     requestHeaders: request.headers,
     requestPathname: '/api/auth/passkey/register',
+    uts: { scope: KILO_API_UTS_SCOPES.accountSecurityWrite, requiresSession: true },
   });
   if (auth.authFailedResponse) {
+    recordRefusedAccount(attempt, auth.refusedAccount);
     return auth.authFailedResponse;
   }
   attempt.userId = auth.user?.id ?? null;
   if (!auth.user) {
     return NextResponse.json({ error: 'UNAUTHORIZED' }, { status: 401 });
   }
-  if (auth.credential !== 'human_bearer' || !auth.deviceSessionId) {
-    return NextResponse.json({ error: 'PASSKEY_MANAGEMENT_DEVICE_UNSUPPORTED' }, { status: 403 });
+  const binding = passkeyManagementBindingOf(auth);
+  if (binding === null) {
+    return NextResponse.json(
+      { error: PASSKEY_MANAGEMENT_ERROR_CODES.deviceUnsupported },
+      { status: 403 }
+    );
   }
   const { user } = auth;
-  const deviceSessionId = auth.deviceSessionId;
 
-  const body = await request.json().catch(() => undefined);
+  let body: unknown;
+  try {
+    body = await readBoundedJson(request, MAX_REGISTER_BODY_BYTES);
+  } catch (error) {
+    if (error instanceof BoundedJsonTooLargeError) {
+      return NextResponse.json({ error: 'PAYLOAD_TOO_LARGE' }, { status: 413 });
+    }
+    throw error;
+  }
   const parsed = nativeRequestSchema.safeParse(body);
   if (!parsed.success) {
     return NextResponse.json({ error: 'INVALID_REQUEST' }, { status: 400 });
@@ -254,12 +297,12 @@ async function handleNativeRegistration(
   attempt.metadata = { step: input.action };
   const authorization = input.managementAuthorization?.trim();
   if (!authorization) {
-    return NextResponse.json({ error: 'PASSKEY_MANAGEMENT_REQUIRED' }, { status: 403 });
+    return NextResponse.json({ error: PASSKEY_MANAGEMENT_ERROR_CODES.required }, { status: 403 });
   }
   const grant = {
     token: authorization,
     userId: user.id,
-    deviceSessionId,
+    binding,
     operation: 'enroll' as const,
   };
 
@@ -311,7 +354,7 @@ async function handleNativeRegistration(
     );
 
     await recordAdminPasskeyEnrollment({
-      user,
+      userId: user.id,
       credential: 'human_bearer',
       authViaToken: true,
       headersList: request.headers,
@@ -362,14 +405,34 @@ async function registerPasskey(request: NextRequest, attempt: AuthAuditAttempt):
   // fresh, the person must prove control of the account's mailbox, and a
   // bearer token never takes this path: see the native handler.
   attempt.method = 'session';
-  const { user, authFailedResponse, webSessionId, webSessionPepper, authenticatedAt } =
-    await getUserFromSessionForCredentialIssuance();
+  if (!isSameOriginSubmission(request)) {
+    return NextResponse.json({ error: 'INVALID_ORIGIN' }, { status: 403 });
+  }
+
+  const {
+    user,
+    authFailedResponse,
+    refusedAccount,
+    webSessionId,
+    webSessionPepper,
+    authenticatedAt,
+    authTimeFromStepUp,
+  } = await getUserFromSessionForCredentialIssuance();
   if (authFailedResponse) {
+    recordRefusedAccount(attempt, refusedAccount);
     return authFailedResponse;
   }
   attempt.userId = user.id;
 
-  const body = await request.json().catch(() => undefined);
+  let body: unknown;
+  try {
+    body = await readBoundedJson(request, MAX_REGISTER_BODY_BYTES);
+  } catch (error) {
+    if (error instanceof BoundedJsonTooLargeError) {
+      return NextResponse.json({ error: 'PAYLOAD_TOO_LARGE' }, { status: 413 });
+    }
+    throw error;
+  }
   const parsed = requestSchema.safeParse(body);
   if (!parsed.success) {
     return NextResponse.json({ error: 'INVALID_REQUEST' }, { status: 400 });
@@ -393,7 +456,12 @@ async function registerPasskey(request: NextRequest, attempt: AuthAuditAttempt):
     if (refusal) return refusal;
   }
 
-  const reauth = await refuseStaleEnrollment({ userId: user.id, webSessionId, authenticatedAt });
+  const reauth = await refuseStaleEnrollment({
+    userId: user.id,
+    webSessionId,
+    authenticatedAt,
+    authTimeFromStepUp,
+  });
   if (reauth) return reauth;
 
   // A session that signed in before browser sessions had ids can not bind a
@@ -435,7 +503,7 @@ async function registerPasskey(request: NextRequest, attempt: AuthAuditAttempt):
     );
 
     await recordAdminPasskeyEnrollment({
-      user,
+      userId: user.id,
       credential: 'session',
       authViaToken: false,
       headersList: request.headers,
@@ -480,6 +548,33 @@ function emailCodeRefused(refusal: PasskeyEnrollmentCodeRefusal): NextResponse {
   }
 }
 
+const safeErrorIdentifierSchema = z.string().regex(/^[A-Za-z0-9_.-]{1,64}$/);
+const safeHttpStatusSchema = z.number().int().min(100).max(599);
+
+function safeFailureMetadata(error: unknown): {
+  errorName: string;
+  errorCode?: string;
+  statusCode?: number;
+} {
+  const errorName =
+    error instanceof Error && safeErrorIdentifierSchema.safeParse(error.name).success
+      ? error.name
+      : 'Error';
+  if (typeof error !== 'object' || error === null) {
+    return { errorName };
+  }
+  const rawCode = 'code' in error ? error.code : undefined;
+  const rawStatus =
+    'statusCode' in error ? error.statusCode : 'status' in error ? error.status : undefined;
+  const parsedCode = safeErrorIdentifierSchema.safeParse(rawCode);
+  const parsedStatus = safeHttpStatusSchema.safeParse(rawStatus);
+  return {
+    errorName,
+    ...(parsedCode.success ? { errorCode: parsedCode.data } : {}),
+    ...(parsedStatus.success ? { statusCode: parsedStatus.data } : {}),
+  };
+}
+
 /**
  * Emails a new code to the account's address. A code whose email was
  * definitely not sent is deleted. A code whose send threw is expired but kept,
@@ -503,7 +598,10 @@ async function sendEnrollmentCode(
     code: created.code,
     expiresInMinutes: PASSKEY_ENROLLMENT_CODE_EXPIRY_MINUTES,
   }).catch((error: unknown) => {
-    captureException(error, { tags: { source: 'passkey_enrollment_code_email' } });
+    captureException(new Error('Passkey enrollment code email delivery failed'), {
+      tags: { source: 'passkey_enrollment_code_email', phase: 'send' },
+      extra: safeFailureMetadata(error),
+    });
     return { sent: false, reason: 'send_threw' } as const;
   });
 
@@ -515,11 +613,12 @@ async function sendEnrollmentCode(
         await deletePasskeyEnrollmentCode(created.emailCodeId);
       }
     } catch (error) {
-      captureException(error, { tags: { source: 'passkey_enrollment_code_email' } });
+      captureException(new Error('Passkey enrollment code cleanup failed'), {
+        tags: { source: 'passkey_enrollment_code_email', phase: 'cleanup' },
+        extra: safeFailureMetadata(error),
+      });
     }
-    return delivery.reason === 'neverbounce_rejected'
-      ? NextResponse.json({ error: 'EMAIL_UNDELIVERABLE' }, { status: 422 })
-      : NextResponse.json({ error: 'EMAIL_DELIVERY_FAILED' }, { status: 502 });
+    return NextResponse.json({ error: 'EMAIL_DELIVERY_FAILED' }, { status: 502 });
   }
 
   return NextResponse.json({

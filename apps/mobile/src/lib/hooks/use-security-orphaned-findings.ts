@@ -34,6 +34,11 @@ export function useOrphanedRepositories(scope: string) {
   return isPersonalSecurityScope(scope) ? personal : organization;
 }
 
+/** One orphaned repository row, derived from the orphaned-repositories query. */
+export type OrphanedRepository = NonNullable<
+  ReturnType<typeof useOrphanedRepositories>['data']
+>[number];
+
 /**
  * Destructive and rare: deletes every recorded finding for one repository that
  * left the integration. The caller confirms with the count first, and the

@@ -23,36 +23,64 @@ import {
   isDeletionInProgressBlockedReason,
   isGoneOrDeletingBlockedReason,
 } from '@kilocode/db/user-soft-delete-reasons';
+import { UserDeletionRequestStatus, type UserDeletionStepStatus } from '@kilocode/db/schema-types';
+import {
+  isAttentionTaskStatus,
+  isTerminalRequestStatus,
+  isUserDeletionRequestStatus,
+  isUserDeletionStepStatus,
+} from '@/lib/user/deletion-queue/deletion-types';
 import type { UserDetailProps } from '@/types/admin';
-
-type DeletionRequestStatus = 'pending' | 'in_progress' | 'finalizing' | 'completed' | 'cancelled';
-
-type DeletionStepStatus =
-  | 'pending'
-  | 'running'
-  | 'retry_wait'
-  | 'needs_attention'
-  | 'manual_action_required'
-  | 'succeeded'
-  | 'not_applicable'
-  | 'manually_verified';
 
 type DeletionRequest = {
   id: string;
-  status: DeletionRequestStatus;
+  status: UserDeletionRequestStatus;
   target_email: string | null;
 };
 
 type DeletionStep = {
   id: string;
   step_key: string;
-  status: DeletionStepStatus;
+  status: UserDeletionStepStatus;
   last_error_code: string | null;
 };
 
 type Busy = { kind: 'load' } | { kind: 'start' } | { kind: 'refresh' };
 
-const TERMINAL_STATUSES: ReadonlySet<DeletionRequestStatus> = new Set(['completed', 'cancelled']);
+export const GDPR_POLL_INITIAL_DELAY_MS = 5_000;
+export const GDPR_POLL_MAX_DELAY_MS = 60_000;
+const GDPR_POLL_BACKOFF_MAX_EXPONENT = 4;
+
+export function isHidden(): boolean {
+  if (typeof document === 'undefined') {
+    return false;
+  }
+  return document.visibilityState === 'hidden' || document.hidden === true;
+}
+
+export function getNextGdprPollDelayMs(consecutiveUnchangedPolls: number): number {
+  const exponent = Math.max(0, Math.min(consecutiveUnchangedPolls, GDPR_POLL_BACKOFF_MAX_EXPONENT));
+  return Math.min(GDPR_POLL_INITIAL_DELAY_MS * 2 ** exponent, GDPR_POLL_MAX_DELAY_MS);
+}
+
+function getGdprPollSignature(
+  request: DeletionRequest | null,
+  steps: DeletionStep[]
+): string | null {
+  if (!request) {
+    return null;
+  }
+  return JSON.stringify({
+    requestId: request.id,
+    requestStatus: request.status,
+    steps: steps.map(step => ({
+      id: step.id,
+      stepKey: step.step_key,
+      status: step.status,
+      error: step.last_error_code,
+    })),
+  });
+}
 
 export function UserAdminGdprRemoval(user: UserDetailProps) {
   const router = useRouter();
@@ -129,17 +157,114 @@ export function UserAdminGdprRemoval(user: UserDetailProps) {
     };
   }, [applyGetResult, fetchStatus]);
 
+  const pollRequestId = request && !isTerminalRequestStatus(request.status) ? request.id : null;
+  const pollSignature = getGdprPollSignature(request, steps);
+
   useEffect(() => {
-    if (!request || TERMINAL_STATUSES.has(request.status)) {
+    if (!pollRequestId || !pollSignature) {
       return;
     }
-    const timer = window.setInterval(() => {
-      void fetchStatus()
-        .then(applyGetResult)
-        .catch(() => undefined);
-    }, 5_000);
-    return () => window.clearInterval(timer);
-  }, [applyGetResult, fetchStatus, request]);
+
+    let cancelled = false;
+    let timer: number | null = null;
+    let inFlight = false;
+    let unchangedCount = 0;
+    let pendingVisibleRefresh = false;
+
+    const clearTimer = () => {
+      if (timer !== null) {
+        window.clearTimeout(timer);
+        timer = null;
+      }
+    };
+
+    const scheduleNext = () => {
+      clearTimer();
+      if (cancelled || isHidden()) {
+        return;
+      }
+      timer = window.setTimeout(() => {
+        timer = null;
+        void poll(false);
+      }, getNextGdprPollDelayMs(unchangedCount));
+    };
+
+    const poll = async (isVisibilityRefresh: boolean) => {
+      if (cancelled || inFlight || isHidden()) {
+        return;
+      }
+      inFlight = true;
+      clearTimer();
+      let shouldSchedule = true;
+      try {
+        const result = await fetchStatus(pollRequestId);
+        if (cancelled) {
+          return;
+        }
+        const nextSignature = getGdprPollSignature(result.request, result.steps);
+        applyGetResult(result);
+        if (!result.request || isTerminalRequestStatus(result.request.status)) {
+          shouldSchedule = false;
+          pendingVisibleRefresh = false;
+          return;
+        }
+        if (isVisibilityRefresh || nextSignature !== pollSignature) {
+          unchangedCount = 0;
+        } else {
+          unchangedCount += 1;
+        }
+      } catch {
+        if (cancelled) {
+          return;
+        }
+        if (isVisibilityRefresh) {
+          unchangedCount = 0;
+        } else {
+          unchangedCount += 1;
+        }
+      } finally {
+        inFlight = false;
+        if (!cancelled) {
+          if (pendingVisibleRefresh && !isHidden()) {
+            pendingVisibleRefresh = false;
+            clearTimer();
+            void poll(true);
+          } else if (shouldSchedule) {
+            scheduleNext();
+          }
+        }
+      }
+    };
+
+    const handleVisibilityChange = () => {
+      if (cancelled) {
+        return;
+      }
+      if (isHidden()) {
+        pendingVisibleRefresh = false;
+        clearTimer();
+        return;
+      }
+      unchangedCount = 0;
+      if (inFlight) {
+        pendingVisibleRefresh = true;
+        clearTimer();
+        return;
+      }
+      pendingVisibleRefresh = false;
+      clearTimer();
+      void poll(true);
+    };
+
+    scheduleNext();
+    document.addEventListener('visibilitychange', handleVisibilityChange);
+    return () => {
+      cancelled = true;
+      pendingVisibleRefresh = false;
+      clearTimer();
+      document.removeEventListener('visibilitychange', handleVisibilityChange);
+    };
+  }, [applyGetResult, fetchStatus, pollRequestId, pollSignature]);
 
   const handleRefreshStatus = async () => {
     setBusy({ kind: 'refresh' });
@@ -387,10 +512,8 @@ function QueuedDeletionStatus({
   request: DeletionRequest;
   steps: DeletionStep[];
 }) {
-  const completed = request.status === 'completed';
-  const attentionCount = steps.filter(
-    step => step.status === 'needs_attention' || step.status === 'manual_action_required'
-  ).length;
+  const completed = request.status === UserDeletionRequestStatus.Completed;
+  const attentionCount = steps.filter(step => isAttentionTaskStatus(step.status)).length;
 
   return (
     <div className="space-y-4">
@@ -458,18 +581,21 @@ function ChecklistActions({
   );
 }
 
-function RequestStatusBadge({ status }: { status: DeletionRequestStatus }) {
-  if (status === 'completed') {
+function RequestStatusBadge({ status }: { status: UserDeletionRequestStatus }) {
+  if (status === UserDeletionRequestStatus.Completed) {
     return <Badge variant="new">{status}</Badge>;
   }
-  if (status === 'in_progress' || status === 'finalizing') {
+  if (
+    status === UserDeletionRequestStatus.InProgress ||
+    status === UserDeletionRequestStatus.Finalizing
+  ) {
     return (
       <Badge variant="outline" className="border-yellow-500/20 bg-yellow-500/10 text-yellow-400">
         {status}
       </Badge>
     );
   }
-  if (status === 'cancelled') {
+  if (status === UserDeletionRequestStatus.Cancelled) {
     return <Badge variant="destructive">{status}</Badge>;
   }
   return <Badge variant="outline">{status}</Badge>;
@@ -479,7 +605,7 @@ function cardDescription(request: DeletionRequest | null, busy: Busy | null): st
   if (busy?.kind === 'load' && request === null) {
     return 'Checking whether a deletion request already exists.';
   }
-  if (request?.status === 'completed') {
+  if (request?.status === UserDeletionRequestStatus.Completed) {
     return 'Deletion finished for the Cloud account, PostHog, Substack, and Pylon.';
   }
   if (request) {
@@ -505,34 +631,11 @@ function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
 }
 
-function isDeletionRequestStatus(value: unknown): value is DeletionRequestStatus {
-  return (
-    value === 'pending' ||
-    value === 'in_progress' ||
-    value === 'finalizing' ||
-    value === 'completed' ||
-    value === 'cancelled'
-  );
-}
-
-function isDeletionStepStatus(value: unknown): value is DeletionStepStatus {
-  return (
-    value === 'pending' ||
-    value === 'running' ||
-    value === 'retry_wait' ||
-    value === 'needs_attention' ||
-    value === 'manual_action_required' ||
-    value === 'succeeded' ||
-    value === 'not_applicable' ||
-    value === 'manually_verified'
-  );
-}
-
 function parseDeletionRequest(value: unknown): DeletionRequest | null {
   if (!isRecord(value)) {
     return null;
   }
-  if (typeof value.id !== 'string' || !isDeletionRequestStatus(value.status)) {
+  if (typeof value.id !== 'string' || !isUserDeletionRequestStatus(value.status)) {
     return null;
   }
   return {
@@ -549,7 +652,7 @@ function parseDeletionStep(value: unknown): DeletionStep | null {
   if (typeof value.id !== 'string' || typeof value.step_key !== 'string') {
     return null;
   }
-  if (!isDeletionStepStatus(value.status)) {
+  if (!isUserDeletionStepStatus(value.status)) {
     return null;
   }
   return {

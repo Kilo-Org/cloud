@@ -2,8 +2,9 @@ import { type Href, useLocalSearchParams } from 'expo-router';
 
 import { ReviewDetailScreen } from '@/components/code-reviewer/review-detail-screen';
 import { InvalidRouteState } from '@/components/invalid-route-state';
+import { parseReviewerScope } from '@/lib/code-reviewer-config';
 import { useRetireCoveredSource } from '@/lib/navigation/retire-covered-source';
-import { parseParam } from '@/lib/route-params';
+import { encodeRouteSegment, parseParam } from '@/lib/route-params';
 
 // The manual-review form and the two screens it is opened above. No directory
 // between this leaf and `(app)/_layout.tsx` is a layout, so Expo Router names
@@ -24,12 +25,12 @@ export default function CodeReviewerReviewDetailRoute() {
   useRetireCoveredSource(MANUAL_REVIEW_ROUTE_NAME, REVIEW_LIST_ROUTE_NAME);
   useRetireCoveredSource(MANUAL_REVIEW_ROUTE_NAME, SCOPE_OVERVIEW_ROUTE_NAME);
   const { scope: rawScope, id: rawId } = useLocalSearchParams<{ scope: string; id: string }>();
-  const scope = parseParam(rawScope);
+  const scope = parseReviewerScope(rawScope);
   const reviewId = parseParam(rawId);
 
   if (!scope || !reviewId) {
     const backTo = (
-      scope ? `/(app)/code-reviewer/${scope}/reviews` : '/(app)/code-reviewer'
+      scope ? `/(app)/code-reviewer/${encodeRouteSegment(scope)}/reviews` : '/(app)/code-reviewer'
     ) as Href;
     return <InvalidRouteState backTo={backTo} />;
   }

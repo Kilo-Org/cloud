@@ -42,6 +42,15 @@ function minimaxFeatures(tokenCopy: string, agentCopy: string): readonly string[
   return [setup, tokenCopy, ...remaining.slice(0, 3), agentCopy, ...remaining.slice(3)];
 }
 
+// Required by 1.9 of .specs/coding-plans.md. Checked 2026-12-23:
+// - Retention: "user requests and model response data are not recorded"
+//   https://ai.byteplus.com/ark/region:ap-southeast-1/docs/coding-plan-enterprise-plan-overview.md
+// - Training: Customer Data is not used for model training "without the customer's prior authorization"
+//   https://ai.byteplus.com/ark/region:ap-southeast-1/docs/BytePlus_ModelArk_Data_Processing.md
+// The second page also says content that triggers the safety filter is kept for 180 days. BytePlus does
+// not document whether that applies to this plan.
+const BYTEPLUS_DATA_POLICY = 'Zero Data Retention: does not retain prompts or train on your data';
+
 export const CODING_PLAN_CATALOG = {
   'minimax-token-plan-plus': {
     planId: 'minimax-token-plan-plus',
@@ -83,7 +92,7 @@ export const CODING_PLAN_CATALOG = {
     billingPeriodDays: 30,
     features: [
       'Kilo automatically configures BytePlus in your BYOK settings.',
-      'Zero Data Retention: does not retain prompts or train on your data',
+      BYTEPLUS_DATA_POLICY,
       'For moderate-intensity development use.',
       'Approximately 1,900 requests every 5 hours, 12,000 requests per week, and 24,000 requests per 30-day subscription period.',
       'Access to the approved BytePlus coding model set.',
@@ -100,7 +109,7 @@ export const CODING_PLAN_CATALOG = {
     billingPeriodDays: 30,
     features: [
       'Kilo automatically configures BytePlus in your BYOK settings.',
-      'Zero Data Retention: does not retain prompts or train on your data',
+      BYTEPLUS_DATA_POLICY,
       'For complex, high-intensity development use.',
       'Approximately 9,500 requests every 5 hours, 60,000 requests per week, and 120,000 requests per 30-day subscription period.',
       'Access to the approved BytePlus coding model set.',

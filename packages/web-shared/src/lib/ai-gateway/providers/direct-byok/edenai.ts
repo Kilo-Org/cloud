@@ -24,8 +24,13 @@ export default {
   models: cachedDirectByokModelList(id),
   provider_listing: providerListing({
     siteUrl: 'https://www.edenai.co/',
-    training: true,
-    retainsPrompts: true,
+    headquarters: 'FR',
+    iconTreatment: 'mono',
+    // Checked 2026-12-23: Eden AI itself does not train or store by default, but some upstreams
+    // may, so neither is guaranteed:
+    // https://www.edenai.co/docs/v3/data-governance/provider-data-policies
+    noTraining: false,
+    zdr: false,
     termsOfServiceURL: 'https://www.edenai.co/terms',
     privacyPolicyURL: 'https://www.edenai.co/privacy',
   }),

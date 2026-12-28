@@ -1,7 +1,38 @@
-import { GIT_CREDENTIAL_HELPER } from './runtime-distribution';
+import { GIT_CREDENTIAL_HELPER, GIT_SIGNING_HELPER } from './runtime-distribution';
+import { BITBUCKET_REVIEW_TARGET_ENV } from './bitbucket-review-target';
 
 export const PNPM_STORE_DIR = '/var/cache/kilo/pnpm-store';
 export const PNPM_STORE_ENV_VAR = 'pnpm_config_store_dir';
+
+/**
+ * Launch-env gate that makes a session's HEAD-read timeout report the specific
+ * `commit_read_timeout` subtype on both wire sources. Absent or not exactly `1`
+ * keeps the legacy `workspace_setup_unknown` value, so a fleet that has not yet
+ * deployed the compatible readers never sees the new value. This is the one
+ * in-service owner of the name and the predicate, shared by the Worker launch
+ * env and the wrapper.
+ */
+export const CONTROL_PLANE_COMMIT_READ_TIMEOUT_SUBTYPE_ENV =
+  'CONTROL_PLANE_COMMIT_READ_TIMEOUT_SUBTYPE';
+
+/** The one commit-read gate read, shared by the launch env and the wrapper. */
+export function commitReadTimeoutSubtypeEnabled(env: Record<string, string | undefined>): boolean {
+  return env[CONTROL_PLANE_COMMIT_READ_TIMEOUT_SUBTYPE_ENV] === '1';
+}
+
+/**
+ * Workload cgroup environment the launch and wrapper share: the cgroup path
+ * gate, the memory limit override, and the memory reserve override. This is
+ * the one owner of the names and of the runtime-bootstrap inherited allowlist.
+ */
+export const CONTROL_WORKLOAD_CGROUP_ENV = 'CONTROL_WORKLOAD_CGROUP';
+export const CONTROL_WORKLOAD_LIMIT_MB_ENV = 'CONTROL_WORKLOAD_LIMIT_MB';
+export const CONTROL_WORKLOAD_RESERVE_MB_ENV = 'CONTROL_WORKLOAD_RESERVE_MB';
+export const CONTROL_WORKLOAD_ENV_VARS = [
+  CONTROL_WORKLOAD_CGROUP_ENV,
+  CONTROL_WORKLOAD_LIMIT_MB_ENV,
+  CONTROL_WORKLOAD_RESERVE_MB_ENV,
+] as const;
 
 /**
  * Git configuration the platform pins for every sandbox: a read-only credential
@@ -23,13 +54,60 @@ export const SYSTEM_GIT_CONFIG_ENV = {
 } as const;
 
 /**
+ * Personal commit signing as the wrapper receives it: the verified public key of
+ * the signing identity, the noreply committer address GitHub verifies, and the
+ * facade endpoint the shim calls. All three are non-secret.
+ */
+export type GitSigningEnvironment = {
+  publicKey: string;
+  email: string;
+  signUrl: string;
+};
+
+export const GIT_COMMITTER_EMAIL_ENV = 'GIT_COMMITTER_EMAIL';
+export const KILO_GIT_SIGN_URL_ENV = 'KILO_GIT_SIGN_URL';
+
+/**
+ * The pinned Git configuration of one runtime. Without personal signing it is
+ * the platform credential helper alone. With it, Git signs every commit through
+ * `GIT_SIGNING_HELPER`, using the identity the Worker authorized for this
+ * workspace. Spread last so caller-supplied values cannot displace it.
+ */
+export function buildSystemGitConfigEnv(
+  signing: GitSigningEnvironment | undefined
+): Record<string, string> {
+  if (signing === undefined) return { ...SYSTEM_GIT_CONFIG_ENV };
+  return {
+    ...SYSTEM_GIT_CONFIG_ENV,
+    GIT_CONFIG_COUNT: '6',
+    GIT_CONFIG_KEY_2: 'gpg.format',
+    GIT_CONFIG_VALUE_2: 'ssh',
+    GIT_CONFIG_KEY_3: 'user.signingkey',
+    GIT_CONFIG_VALUE_3: `key::${signing.publicKey}`,
+    GIT_CONFIG_KEY_4: 'commit.gpgsign',
+    GIT_CONFIG_VALUE_4: 'true',
+    GIT_CONFIG_KEY_5: 'gpg.ssh.program',
+    GIT_CONFIG_VALUE_5: GIT_SIGNING_HELPER.realPath,
+    [GIT_COMMITTER_EMAIL_ENV]: signing.email,
+    [KILO_GIT_SIGN_URL_ENV]: signing.signUrl,
+  };
+}
+
+/** True when the runtime environment names a personal signing endpoint. */
+export function gitSigningEnvironmentActive(env: Record<string, string | undefined>): boolean {
+  const url = env[KILO_GIT_SIGN_URL_ENV];
+  return typeof url === 'string' && url.length > 0;
+}
+
+/**
  * The override of the pinned Git configuration above for the environment
  * builder's processes. A session answers every repository of a host with one
- * alias, so `credential.useHttpPath` stays `false`. The builder holds a real
- * token for each repository and writes one path-qualified record for each, so its
- * multi-repository build asks Git for the request path. Spread this after
- * `SYSTEM_GIT_CONFIG_ENV`, and only for that process, so the pinned value still
- * wins everywhere else.
+ * alias, so `credential.useHttpPath` stays `false`. The environment builder
+ * and a multi-root reconciliation hold a real token for each repository and
+ * write one path-qualified record for each in a private home, so their
+ * multi-repository processes ask Git for the request path. Spread this after
+ * `SYSTEM_GIT_CONFIG_ENV`, and only for those processes, so the pinned value
+ * still wins everywhere else.
  */
 export const MULTI_MEMBER_GIT_CREDENTIAL_ENV = {
   GIT_CONFIG_VALUE_1: 'true',
@@ -54,6 +132,36 @@ export function isStrippedGitConfigEnvVar(key: string): boolean {
   return key.startsWith('GIT_CONFIG_') && !SYSTEM_GIT_CONFIG_KEYS.has(key);
 }
 
+/**
+ * Git repository-selection and object-store overrides. A caller-supplied value
+ * redirects Git commands away from the prepared worktree, so the runtime and
+ * every hardened Git executor drop them.
+ */
+export const REPOSITORY_SELECTION_GIT_ENV_VARS = [
+  'GIT_DIR',
+  'GIT_WORK_TREE',
+  'GIT_INDEX_FILE',
+  'GIT_COMMON_DIR',
+  'GIT_OBJECT_DIRECTORY',
+  'GIT_ALTERNATE_OBJECT_DIRECTORIES',
+  'GIT_EXEC_PATH',
+  'GIT_PREFIX',
+  'GIT_NAMESPACE',
+  'GIT_TEMPLATE_DIR',
+  'GIT_CEILING_DIRECTORIES',
+  'GIT_DISCOVERY_ACROSS_FILESYSTEM',
+  'GIT_SHALLOW_FILE',
+] as const;
+
+const REPOSITORY_SELECTION_GIT_ENV_VAR_SET: ReadonlySet<string> = new Set(
+  REPOSITORY_SELECTION_GIT_ENV_VARS
+);
+
+/** True for a Git variable that redirects repository selection away from the worktree. */
+export function isStrippedRepositorySelectionGitEnvVar(name: string): boolean {
+  return REPOSITORY_SELECTION_GIT_ENV_VAR_SET.has(name);
+}
+
 export const CONTROL_RUNTIME_RESERVED_ENV_VARS = [
   'KILO_RUNTIME_CLI_PATH',
   'KILO_RUNTIME_HARNESS',
@@ -67,6 +175,8 @@ export const CONTROL_RUNTIME_RESERVED_ENV_VARS = [
   'CONTROL_WRAPPER_INSTANCE_ID',
   'SANDBOX_TRANSFER_URL',
   'SANDBOX_TRANSFER_GRANT',
+  // Launch-owned reader gate; the platform sets it, never a profile.
+  CONTROL_PLANE_COMMIT_READ_TIMEOUT_SUBTYPE_ENV,
 ] as const;
 
 /**
@@ -77,23 +187,75 @@ export const SESSION_RESERVED_ENV_VARS = [
   'SESSION_ID',
   'SESSION_HOME',
   PNPM_STORE_ENV_VAR,
+  BITBUCKET_REVIEW_TARGET_ENV,
 ] as const;
 
 /**
- * Every name the platform sets: the session-identity names above and the
- * control-runtime names.
+ * Runtime-loader, interpreter-startup, and shell-hook variables that can inject
+ * code or hijack command resolution inside privileged wrapper children (such as
+ * `kilo serve`, the pre-placement cgroup gate, and setup runners).
+ */
+export const EXECUTION_RESERVED_ENV_VARS = [
+  'BUN_OPTIONS',
+  'NODE_OPTIONS',
+  'NODE_EXTRA_CA_CERTS',
+  'LD_PRELOAD',
+  'LD_LIBRARY_PATH',
+  'LD_AUDIT',
+  'LD_DEBUG',
+  'LD_DYNAMIC_WEAK',
+  'LD_ORIGIN_PATH',
+  'LD_PROFILE',
+  'ENV',
+  'BASH_ENV',
+  'PROMPT_COMMAND',
+  'IFS',
+  'CDPATH',
+  'SHELLOPTS',
+  'BASHOPTS',
+  'ZDOTDIR',
+  'PYTHONSTARTUP',
+  'PERL5OPT',
+  'RUBYOPT',
+  'GCONV_PATH',
+  'SHINIT',
+  'PS4',
+  'FPATH',
+  'GLOBIGNORE',
+  'PATH',
+] as const;
+
+/** Prefixes for dynamic-linker and exported-function injection variables. */
+export const EXECUTION_RESERVED_ENV_VAR_PREFIXES = ['LD_', 'DYLD_', 'BASH_FUNC_'] as const;
+
+/**
+ * Every name the platform owns or refuses from user profiles: session-identity
+ * names, control-runtime names, and execution-hijacking loader/shell names.
  */
 export const RESERVED_ENV_VARS = [
   ...SESSION_RESERVED_ENV_VARS,
   ...CONTROL_RUNTIME_RESERVED_ENV_VARS,
+  ...EXECUTION_RESERVED_ENV_VARS,
 ] as const;
 
 export const RESERVED_ENV_VARS_MESSAGE = `Cannot set reserved environment variables: ${RESERVED_ENV_VARS.join(', ')}. These are managed by the system.`;
 
+const RESERVED_ENV_VAR_SET: ReadonlySet<string> = new Set(RESERVED_ENV_VARS);
+const PLATFORM_INHERITED_ENV_VARS: Readonly<Record<string, true>> = {
+  PATH: true,
+  NODE_EXTRA_CA_CERTS: true,
+};
+
 /** The first reserved name among `names`, or `undefined` when none is reserved. */
 export function findReservedEnvVarName(names: Iterable<string>): string | undefined {
-  const reserved = new Set<string>(RESERVED_ENV_VARS);
-  for (const name of names) if (reserved.has(name)) return name;
+  for (const name of names) {
+    if (
+      RESERVED_ENV_VAR_SET.has(name) ||
+      EXECUTION_RESERVED_ENV_VAR_PREFIXES.some(prefix => name.startsWith(prefix))
+    ) {
+      return name;
+    }
+  }
   return undefined;
 }
 
@@ -112,7 +274,7 @@ export const MAX_PROFILE_ENV_VARS = 50;
  * the same reason as `MAX_PROFILE_ENV_VARS`; `src/reserved-env-vars.test.ts`
  * holds this count equal to that list.
  */
-const PLATFORM_ATTACH_ENV_KEY_COUNT = 13;
+const PLATFORM_ATTACH_ENV_KEY_COUNT = 14;
 
 /**
  * Cap on an attach env once the credential preparation has added its keys. The
@@ -126,7 +288,31 @@ export const MAX_ATTACH_ENV_KEYS = MAX_PROFILE_ENV_VARS + PLATFORM_ATTACH_ENV_KE
  * from what reaches the Kilo process, and the profile package mirrors them for
  * write-time rejection because it cannot import from this service.
  */
-export const RESERVED_ENV_VAR_PREFIXES = ['XDG_', 'KILO', 'OPENCODE'] as const;
+export const RESERVED_ENV_VAR_PREFIXES = [
+  'XDG_',
+  'KILO',
+  'OPENCODE',
+  ...EXECUTION_RESERVED_ENV_VAR_PREFIXES,
+] as const;
+
+/** True when a user-supplied environment variable name is reserved by the platform. */
+export function isReservedProfileEnvVar(name: string): boolean {
+  return (
+    RESERVED_ENV_VAR_SET.has(name) ||
+    RESERVED_ENV_VAR_PREFIXES.some(prefix => name.startsWith(prefix))
+  );
+}
+
+/**
+ * True when an inherited wrapper process environment variable must not be
+ * forwarded into child runtimes. Container-owned `PATH` and
+ * `NODE_EXTRA_CA_CERTS` stay available from the inherited environment while
+ * remaining blocked from user profiles.
+ */
+export function isStrippedInheritedEnvVar(name: string): boolean {
+  if (Object.hasOwn(PLATFORM_INHERITED_ENV_VARS, name)) return false;
+  return isReservedProfileEnvVar(name);
+}
 export const CLOUD_WEB_SEARCH_DISABLED_ENV = 'KILO_CLOUD_WEB_SEARCH_DISABLED';
 export const CLOUD_WEB_SEARCH_PROVIDER_ENV = 'KILO_CLOUD_WEB_SEARCH_PROVIDER';
 
@@ -145,3 +331,7 @@ export const CONTROL_HOME_ROOT = '/home';
  * their lifetime; the log uploader reads both roots while they exist.
  */
 export const LEGACY_CONTROL_HOME_DIR_NAME = 'kilo-worktrees';
+
+/** Runtime-owned Git credentials never belong in prepared environment archives. */
+export const CONTROL_GIT_CREDENTIAL_RECORD_PATH = '.local/share/kilo/cloud-agent/git-credentials';
+export const HOME_CREDENTIAL_FILES = ['.git-credentials', '.config/git/credentials'] as const;

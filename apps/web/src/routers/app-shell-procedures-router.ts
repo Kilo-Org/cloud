@@ -6,7 +6,10 @@ import { githubAppsRouter } from '@/routers/github-apps-router';
 import { gitlabRouter } from '@/routers/gitlab-router';
 import { linearRouter } from '@/routers/linear-router';
 import { modelsRouter } from '@/routers/models-router';
-import { organizationsRouter } from '@/routers/organizations/organization-router';
+import {
+  appShellOrganizationTrialStatus,
+  organizationsRouter,
+} from '@/routers/organizations/organization-router';
 import { slackRouter } from '@/routers/slack-router';
 import { userRouter } from '@/routers/user-router';
 
@@ -28,16 +31,17 @@ import { userRouter } from '@/routers/user-router';
  *   credential (they need the account's browser session and an emailed code),
  *   so the shell page shows the list without those actions; they stay mounted
  *   because the shared cards name them.
- * - `organizations.withMembers`, `seats`,
- *   `subscription.getLatestSeatPurchaseStatus`: the SSO and data-collection
- *   cards, which load the organization row and its trial/read-only status.
- * - `organizations.sso.*` and `organizations.settings.updateDataCollection`:
- *   the SSO and data-collection cards' own reads and writes.
+ * - `organizations.withMembers`, `seats`, and `trialStatus`: the SSO and
+ *   data-collection cards, which load the organization row and its read-only status.
+ * - `organizations.sso.getConfig` and
+ *   `organizations.settings.updateDataCollection`: the SSO and
+ *   data-collection cards' own read and write. The card's
+ *   `generateAdminPortalLink` action is a web-only admin procedure and is not
+ *   mounted: the shell credential must not carry an admin action.
  * - `githubApps.*`, `gitlab.*`, `slack.*`, `linear.*`, `discord.*`: the
  *   provider detail pages' installation reads and connection actions. The
  *   organization-only GitHub procedures are absent because the shell suppresses
  *   the components that call them.
- * - `appShell.mintHandoff`: the bridge the app uses to open a shell page.
  *
  * Adding a procedure here widens that credential, so a page that needs a new
  * one must add it deliberately, with the same auth middleware it already uses.
@@ -60,12 +64,9 @@ export const appShellProceduresRouter = createTRPCRouter({
   organizations: {
     withMembers: organizationsRouter.withMembers,
     seats: organizationsRouter.seats,
-    subscription: {
-      getLatestSeatPurchaseStatus: organizationsRouter.subscription.getLatestSeatPurchaseStatus,
-    },
+    trialStatus: appShellOrganizationTrialStatus,
     sso: {
       getConfig: organizationsRouter.sso.getConfig,
-      generateAdminPortalLink: organizationsRouter.sso.generateAdminPortalLink,
     },
     settings: {
       updateDataCollection: organizationsRouter.settings.updateDataCollection,

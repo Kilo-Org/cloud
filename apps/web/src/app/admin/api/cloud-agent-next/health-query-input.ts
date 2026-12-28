@@ -1,7 +1,88 @@
-import type {
-  CloudAgentFailureReason,
-  CloudAgentFailureResponsibility,
+import * as z from 'zod';
+import {
+  CLOUD_AGENT_FAILURE_RESPONSIBILITIES,
+  CloudAgentFailureReasonSchema,
+  CloudAgentFailureResponsibilitySchema,
+  type CloudAgentFailureReason,
+  type CloudAgentFailureResponsibility,
 } from '@kilocode/worker-utils/cloud-agent-failure';
+
+export const MAX_HEALTH_INTERVAL_MS = 90 * 24 * 60 * 60 * 1000;
+
+export const HEALTH_ERROR_NULL_DEFAULTS = {
+  setup: {
+    stage: 'unclassified',
+    code: 'unclassified',
+    responsibility: 'unknown',
+    reason: 'unclassified',
+  },
+  run: {
+    stage: 'unknown',
+    code: 'unclassified',
+    responsibility: 'unknown',
+    reason: 'unclassified',
+  },
+} as const satisfies Record<
+  'setup' | 'run',
+  {
+    stage: string;
+    code: string;
+    responsibility: CloudAgentFailureResponsibility;
+    reason: CloudAgentFailureReason;
+  }
+>;
+
+const intervalShape = { startDate: z.string().datetime(), endDate: z.string().datetime() };
+
+function hasAscendingInterval(input: { startDate: string; endDate: string }) {
+  return new Date(input.startDate).getTime() < new Date(input.endDate).getTime();
+}
+
+function hasBoundedInterval(input: { startDate: string; endDate: string }) {
+  const durationMs = new Date(input.endDate).getTime() - new Date(input.startDate).getTime();
+  return durationMs <= MAX_HEALTH_INTERVAL_MS;
+}
+
+export const HealthErrorSourceSchema = z.enum(['setup', 'run']);
+export const HealthResponsibilityFilterSchema = z.enum([
+  'all',
+  ...CLOUD_AGENT_FAILURE_RESPONSIBILITIES,
+]);
+export type CloudAgentFailureResponsibilityFilter = z.infer<
+  typeof HealthResponsibilityFilterSchema
+>;
+
+export const HealthOverviewFilterSchema = z
+  .object({
+    ...intervalShape,
+    responsibility: HealthResponsibilityFilterSchema.default('all'),
+  })
+  .refine(input => hasAscendingInterval(input), {
+    message: 'Start date must be before end date',
+    path: ['endDate'],
+  })
+  .refine(input => hasBoundedInterval(input), {
+    message: 'Date interval cannot exceed 90 days',
+    path: ['endDate'],
+  });
+
+export const HealthErrorSessionsFilterSchema = z
+  .object({
+    ...intervalShape,
+    source: HealthErrorSourceSchema,
+    stage: z.string().trim().min(1).max(100),
+    code: z.string().trim().min(1).max(100),
+    responsibility: CloudAgentFailureResponsibilitySchema,
+    reason: CloudAgentFailureReasonSchema,
+  })
+  .refine(input => hasAscendingInterval(input), {
+    message: 'Start date must be before end date',
+    path: ['endDate'],
+  })
+  .refine(input => hasBoundedInterval(input), {
+    message: 'Date interval cannot exceed 90 days',
+    path: ['endDate'],
+  });
 
 export type CloudAgentHealthInterval = {
   /** Inclusive ISO datetime lower bound for observed-outcome reporting. */
@@ -11,7 +92,7 @@ export type CloudAgentHealthInterval = {
 };
 
 export type CloudAgentHealthError = {
-  source: 'setup' | 'run';
+  source: z.infer<typeof HealthErrorSourceSchema>;
   stage: string;
   code: string;
   responsibility: CloudAgentFailureResponsibility;
@@ -22,13 +103,15 @@ export function healthErrorSessionsInput(
   interval: CloudAgentHealthInterval,
   error: CloudAgentHealthError | null
 ) {
+  const source = error?.source ?? 'run';
+  const defaults = HEALTH_ERROR_NULL_DEFAULTS[source];
   return {
     startDate: interval.startDate,
     endDate: interval.endDate,
-    source: error?.source ?? ('run' as const),
-    stage: error?.stage ?? 'not-selected',
-    code: error?.code ?? 'not-selected',
-    responsibility: error?.responsibility ?? ('unknown' as const),
-    reason: error?.reason ?? ('unclassified' as const),
+    source,
+    stage: error?.stage ?? defaults.stage,
+    code: error?.code ?? defaults.code,
+    responsibility: error?.responsibility ?? defaults.responsibility,
+    reason: error?.reason ?? defaults.reason,
   };
 }

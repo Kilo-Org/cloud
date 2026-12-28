@@ -12,18 +12,24 @@ import {
   claudeBillingOwnerKey,
   describeClaudeBillingSharing,
   getGrantedClaudeBillingConnection,
+  loadClaudeBillingSharingScopes,
   shareClaudeBillingConnection,
   type ClaudeBillingOwner,
   type ClaudeBillingScopeSharing,
+  type ClaudeBillingSharingScopes,
 } from '@kilocode/web-shared/lib/ai-gateway/claude-billing/store';
 import {
   baseProcedure,
   createTRPCRouter,
   type TRPCContext,
 } from '@kilocode/web-shared/lib/trpc/init';
+import { isBrowserSessionCredential } from '@kilocode/web-shared/lib/admin/privileged-access';
 import { isClaudeBillingLinkingConfigured } from '@kilocode/web-shared/lib/auth/claude/config';
 import { isClaudeOperatorConfigured } from '@kilocode/web-shared/lib/ai-gateway/claude-billing/operator';
-import { ensureOrganizationAccess } from '@kilocode/web-shared/routers/organizations/utils';
+import {
+  assertSignedOrganizationScope,
+  ensureOrganizationAccess,
+} from '@kilocode/web-shared/routers/organizations/utils';
 import { canManageOrganization } from '@kilocode/app-shared/organizations';
 import {
   claudeBillingConnectionState,
@@ -82,36 +88,62 @@ export const ClaudeBillingStatusSchema = z.object({
 });
 
 export type ClaudeBillingStatus = z.infer<typeof ClaudeBillingStatusSchema>;
+function authenticateOwner(
+  ctx: TRPCContext,
+  organizationId: string | undefined
+): {
+  userId: string;
+  owner: ClaudeBillingOwner;
+} {
+  if (!ctx.user) throw new TRPCError({ code: 'UNAUTHORIZED', message: 'User not authenticated' });
+  assertSignedOrganizationScope(ctx, organizationId);
+  const userId = ctx.user.id;
+  return {
+    userId,
+    owner: organizationId
+      ? { kind: 'organization', organizationId }
+      : { kind: 'personal', kiloUserId: userId },
+  };
+}
+
+async function resolveOwnerAccess(
+  ctx: TRPCContext,
+  organizationId: string | undefined
+): Promise<boolean> {
+  if (!organizationId) return true;
+  const role = await ensureOrganizationAccess(ctx, organizationId);
+  return canManageOrganization(role);
+}
+
 async function resolveOwner(
   ctx: TRPCContext,
   organizationId: string | undefined
 ): Promise<{
   userId: string;
-  userEmail: string | null;
   owner: ClaudeBillingOwner;
   canManage: boolean;
 }> {
-  if (!ctx.user) throw new TRPCError({ code: 'UNAUTHORIZED', message: 'User not authenticated' });
-  const userId = ctx.user.id;
-  const userEmail = ctx.user.google_user_email;
-  if (!organizationId) {
-    return { userId, userEmail, owner: { kind: 'personal', kiloUserId: userId }, canManage: true };
-  }
-  const role = await ensureOrganizationAccess(ctx, organizationId);
-  return {
-    userId,
-    userEmail,
-    owner: { kind: 'organization', organizationId },
-    canManage: canManageOrganization(role),
-  };
+  const identity = authenticateOwner(ctx, organizationId);
+  return { ...identity, canManage: await resolveOwnerAccess(ctx, organizationId) };
 }
 
-async function statusOf(
+function startClaudeBillingLinkingCheck(): Promise<boolean> {
+  const linkingAvailable = isClaudeOperatorConfigured()
+    ? isClaudeBillingLinkingConfigured()
+    : Promise.resolve(false);
+  // The check runs beside reads that may fail first; keep a later rejection from
+  // becoming unhandled while still surfacing it when the status is assembled.
+  void linkingAvailable.catch(() => undefined);
+  return linkingAvailable;
+}
+
+function statusOf(
   row: ClaudeBillingConnectionRow | null,
   canManage: boolean,
   state: ClaudeBillingConnectionState,
-  sharing: ClaudeBillingScopeSharing = { shareableLinks: [], sharedWith: [] }
-): Promise<ClaudeBillingStatus> {
+  sharing: ClaudeBillingScopeSharing,
+  linkingAvailable: boolean
+): ClaudeBillingStatus {
   const canSharePersonal = sharing.shareableLinks.some(
     link => link.source.organizationId === undefined
   );
@@ -119,7 +151,7 @@ async function statusOf(
     providerId: CLAUDE_BILLING_PROVIDER_ID,
     providerName: CLAUDE_BILLING_PROVIDER_NAME,
     canManage,
-    linkingAvailable: isClaudeOperatorConfigured() && (await isClaudeBillingLinkingConfigured()),
+    linkingAvailable,
     canSharePersonal,
     shareableLinks: sharing.shareableLinks,
     sharedWith: sharing.sharedWith,
@@ -129,18 +161,58 @@ async function statusOf(
   };
 }
 
-async function buildScopeStatus(
+function isTenantScopedCredential(ctx: TRPCContext): boolean {
+  return (
+    ctx.signedOrganizationId !== undefined ||
+    ctx.utsSignedOrganizationId !== undefined ||
+    ctx.utsPersonalScopeOnly === true
+  );
+}
+
+const EMPTY_SHARING: ClaudeBillingScopeSharing = { shareableLinks: [], sharedWith: [] };
+
+async function readScopeStatus(
+  ctx: TRPCContext,
   userId: string,
   owner: ClaudeBillingOwner,
-  canManage: boolean
+  canManage: boolean,
+  granted: Awaited<ReturnType<typeof getGrantedClaudeBillingConnection>>,
+  scopes: ClaudeBillingSharingScopes | null,
+  linkingAvailable: Promise<boolean>
 ): Promise<ClaudeBillingStatus> {
-  const granted = await getGrantedClaudeBillingConnection(owner);
   const current = granted ? claudeBillingEffectiveConnection(granted) : null;
   const [sharing, state] = await Promise.all([
-    describeClaudeBillingSharing(userId, owner, canManage, current),
-    claudeBillingConnectionState(owner, current),
+    isTenantScopedCredential(ctx) || !scopes
+      ? Promise.resolve(EMPTY_SHARING)
+      : describeClaudeBillingSharing(userId, owner, canManage, current, undefined, scopes),
+    claudeBillingConnectionState(owner, granted?.connection ?? null, granted?.connector),
   ]);
-  return statusOf(current, canManage, state, sharing);
+  return statusOf(current, canManage, state, sharing, await linkingAvailable);
+}
+
+async function buildScopeStatus(
+  ctx: TRPCContext,
+  userId: string,
+  owner: ClaudeBillingOwner,
+  canManage: boolean,
+  linkingAvailable: Promise<boolean> = startClaudeBillingLinkingCheck()
+): Promise<ClaudeBillingStatus> {
+  const tenantScoped = isTenantScopedCredential(ctx);
+  const [grantedResult, scopesResult] = await Promise.allSettled([
+    getGrantedClaudeBillingConnection(owner),
+    tenantScoped ? Promise.resolve(null) : loadClaudeBillingSharingScopes(userId),
+  ]);
+  if (grantedResult.status === 'rejected') throw grantedResult.reason;
+  if (scopesResult.status === 'rejected') throw scopesResult.reason;
+  return readScopeStatus(
+    ctx,
+    userId,
+    owner,
+    canManage,
+    grantedResult.value,
+    scopesResult.value,
+    linkingAvailable
+  );
 }
 
 function forbiddenManageMessage(owner: ClaudeBillingOwner): string {
@@ -154,14 +226,24 @@ async function executeShare(
   sourceInput: z.infer<typeof ClaudeBillingOwnerInputSchema>,
   targetInput: z.infer<typeof ClaudeBillingOwnerInputSchema>
 ): Promise<ClaudeBillingStatus> {
-  const targetResolved = await resolveOwner(ctx, targetInput.organizationId);
-  if (ctx.authViaToken || ctx.credential !== 'session') {
+  assertSignedOrganizationScope(ctx, sourceInput.organizationId);
+  assertSignedOrganizationScope(ctx, targetInput.organizationId);
+  const browserSession = !ctx.authViaToken && isBrowserSessionCredential(ctx.credential);
+  if (!browserSession) {
+    await resolveOwner(ctx, targetInput.organizationId);
     throw new TRPCError({
       code: 'FORBIDDEN',
       message: 'Share a Claude link from the Kilo web app.',
     });
   }
-  const sourceResolved = await resolveOwner(ctx, sourceInput.organizationId);
+  const [targetResult, sourceResult] = await Promise.allSettled([
+    resolveOwner(ctx, targetInput.organizationId),
+    resolveOwner(ctx, sourceInput.organizationId),
+  ]);
+  if (targetResult.status === 'rejected') throw targetResult.reason;
+  if (sourceResult.status === 'rejected') throw sourceResult.reason;
+  const targetResolved = targetResult.value;
+  const sourceResolved = sourceResult.value;
   if (claudeBillingOwnerKey(sourceResolved.owner) === claudeBillingOwnerKey(targetResolved.owner)) {
     throw new TRPCError({
       code: 'BAD_REQUEST',
@@ -183,6 +265,7 @@ async function executeShare(
       targetResolved.userId
     );
     return await buildScopeStatus(
+      ctx,
       targetResolved.userId,
       targetResolved.owner,
       targetResolved.canManage
@@ -212,8 +295,26 @@ export const claudeBillingRouter = createTRPCRouter({
     .input(ClaudeBillingOwnerInputSchema)
     .output(ClaudeBillingStatusSchema)
     .query(async ({ ctx, input }): Promise<ClaudeBillingStatus> => {
-      const { userId, owner, canManage } = await resolveOwner(ctx, input.organizationId);
-      return await buildScopeStatus(userId, owner, canManage);
+      const { userId, owner } = authenticateOwner(ctx, input.organizationId);
+      const linkingAvailable = startClaudeBillingLinkingCheck();
+      const tenantScoped = isTenantScopedCredential(ctx);
+      const [accessResult, grantedResult, scopesResult] = await Promise.allSettled([
+        resolveOwnerAccess(ctx, input.organizationId),
+        getGrantedClaudeBillingConnection(owner),
+        tenantScoped ? Promise.resolve(null) : loadClaudeBillingSharingScopes(userId),
+      ]);
+      if (accessResult.status === 'rejected') throw accessResult.reason;
+      if (grantedResult.status === 'rejected') throw grantedResult.reason;
+      if (scopesResult.status === 'rejected') throw scopesResult.reason;
+      return await readScopeStatus(
+        ctx,
+        userId,
+        owner,
+        accessResult.value,
+        grantedResult.value,
+        scopesResult.value,
+        linkingAvailable
+      );
     }),
 
   share: baseProcedure
@@ -227,6 +328,7 @@ export const claudeBillingRouter = createTRPCRouter({
     .input(ClaudeBillingOwnerInputSchema)
     .output(ClaudeBillingStatusSchema)
     .mutation(async ({ ctx, input }): Promise<ClaudeBillingStatus> => {
+      assertSignedOrganizationScope(ctx, undefined);
       if (!input.organizationId) {
         throw new TRPCError({
           code: 'BAD_REQUEST',
@@ -272,6 +374,6 @@ export const claudeBillingRouter = createTRPCRouter({
           }
         );
       }
-      return await buildScopeStatus(userId, owner, canManage);
+      return await buildScopeStatus(ctx, userId, owner, canManage);
     }),
 });

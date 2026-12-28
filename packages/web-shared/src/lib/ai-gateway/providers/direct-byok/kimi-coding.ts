@@ -4,7 +4,11 @@ import {
   COMPATIBLE_USER_AGENT,
   type DirectByokProvider,
 } from '@kilocode/web-shared/lib/ai-gateway/providers/direct-byok/types';
-import { applyThinkingToggleAndReasoningEffort } from '@kilocode/web-shared/lib/ai-gateway/providers/request-helpers';
+import {
+  applyThinkingToggleAndReasoningEffort,
+  removeUnsupportedFields,
+} from '@kilocode/web-shared/lib/ai-gateway/providers/request-helpers';
+import { effortOptions } from '@kilocode/web-shared/lib/ai-gateway/providers/reasoning-options';
 
 export default {
   id: 'kimi-coding',
@@ -20,7 +24,7 @@ export default {
       context.request.kind === 'chat_completions' &&
       context.request.body.reasoning_effort === 'none'
     ) {
-      delete context.request.body.reasoning_effort;
+      removeUnsupportedFields(context.request.body, ['reasoning_effort'], 'kimi-coding');
     }
     context.extraHeaders['user-agent'] = COMPATIBLE_USER_AGENT;
   },
@@ -30,10 +34,11 @@ export default {
         id: 'kimi-for-coding',
         name: 'Kimi for Coding',
         flags: ['vision', 'reasoning'],
-        context_length: 262144,
+        context_length: 1048576,
         max_completion_tokens: 32768,
+        reasoning_options: effortOptions('none', 'low', 'high', 'max'),
         description:
-          'Kimi Code is a premium subscription tier within the Kimi ecosystem, specifically engineered to empower developers with advanced AI capabilities for coding.',
+          'The Kimi Code subscription’s everyday coding model, currently Kimi K2.8 Preview.',
       },
     ]),
 } satisfies DirectByokProvider;

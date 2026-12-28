@@ -1,7 +1,7 @@
 'use client';
 
-import { useState, type ReactNode } from 'react';
-import { GitBranch, Plus, X } from 'lucide-react';
+import { useMemo, useState, type ReactNode } from 'react';
+import { GitBranch, Loader2, Plus, X } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { Label } from '@/components/ui/label';
 import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover';
@@ -13,7 +13,7 @@ import {
   CommandList,
 } from '@/components/ui/command';
 import type { EnvironmentRepository } from '@/hooks/useCloudAgentEnvironments';
-import { useEnvironmentRepositoryChoices } from '@/hooks/useEnvironmentRepositoryChoices';
+import { useEnvironmentRepositoryChoicesState } from '@/hooks/useEnvironmentRepositoryChoices';
 import {
   addRepository,
   removeRepository,
@@ -136,37 +136,71 @@ function AddRepositoryPicker({
   children,
 }: RepositoriesProps & { children: ReactNode }) {
   const [open, setOpen] = useState(false);
-  const choices = useEnvironmentRepositoryChoices(organizationId);
-  const selected = new Set(repositories.map(repositoryKey));
 
   return (
     <Popover open={open} onOpenChange={setOpen}>
       <PopoverTrigger asChild>{children}</PopoverTrigger>
       <PopoverContent className="w-[320px] max-w-[calc(100vw-2rem)] p-0" align="end">
-        <Command>
-          <CommandInput placeholder="Search repositories..." />
-          <CommandEmpty>No repositories match your search</CommandEmpty>
-          <CommandList className="max-h-64 overflow-auto">
-            {choices
-              .filter(choice => !selected.has(repositoryKey(choice.repository)))
-              .map(choice => (
-                <CommandItem
-                  key={`${choice.platform}:${choice.label}`}
-                  value={`${choice.platform}:${choice.label}`}
-                  onSelect={() => {
-                    onChange(addRepository(repositories, choice.repository));
-                    setOpen(false);
-                  }}
-                >
-                  <GitBranch className="text-muted-foreground size-3.5 shrink-0" />
-                  <span className="flex-1 truncate" title={choice.label}>
-                    {choice.label}
-                  </span>
-                </CommandItem>
-              ))}
-          </CommandList>
-        </Command>
+        <AddRepositoryPickerContent
+          organizationId={organizationId}
+          repositories={repositories}
+          onChange={onChange}
+          onClose={() => setOpen(false)}
+        />
       </PopoverContent>
     </Popover>
+  );
+}
+
+function AddRepositoryPickerContent({
+  organizationId,
+  repositories,
+  onChange,
+  onClose,
+}: RepositoriesProps & { onClose: () => void }) {
+  const { choices, isLoading, isError } = useEnvironmentRepositoryChoicesState(organizationId);
+  const selected = useMemo(() => new Set(repositories.map(repositoryKey)), [repositories]);
+  const availableChoices = useMemo(
+    () => choices.filter(choice => !selected.has(repositoryKey(choice.repository))),
+    [choices, selected]
+  );
+  const showError = isError && availableChoices.length === 0;
+
+  return (
+    <Command>
+      <CommandInput placeholder="Search repositories..." />
+      {!isLoading && !showError && <CommandEmpty>No repositories match your search</CommandEmpty>}
+      <CommandList className="max-h-64 overflow-auto">
+        {isLoading ? (
+          <div
+            role="status"
+            className="text-muted-foreground flex items-center justify-center gap-2 py-6 text-sm"
+          >
+            <Loader2 className="size-4 animate-spin" aria-hidden />
+            Loading repositories...
+          </div>
+        ) : showError ? (
+          <div role="alert" className="text-destructive px-3 py-6 text-center text-sm">
+            Failed to load repositories
+          </div>
+        ) : (
+          availableChoices.map(choice => (
+            <CommandItem
+              key={`${choice.platform}:${choice.label}`}
+              value={`${choice.platform}:${choice.label}`}
+              onSelect={() => {
+                onChange(addRepository(repositories, choice.repository));
+                onClose();
+              }}
+            >
+              <GitBranch className="text-muted-foreground size-3.5 shrink-0" />
+              <span className="flex-1 truncate" title={choice.label}>
+                {choice.label}
+              </span>
+            </CommandItem>
+          ))
+        )}
+      </CommandList>
+    </Command>
   );
 }

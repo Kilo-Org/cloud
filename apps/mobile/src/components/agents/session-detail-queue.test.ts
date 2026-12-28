@@ -16,6 +16,7 @@ import type * as ReactI18next from 'react-i18next';
 
 import { type SessionTranscriptItem } from '@/components/agents/session-transcript';
 import type * as SessionListHelpers from '@/components/agents/session-list-helpers';
+import type * as SessionListOpenSettle from '@/components/agents/use-session-list-open-settle';
 import type * as SessionDetailContentHelpers from './session-detail-content-helpers';
 import { SessionMessageList } from '@/components/agents/session-message-list';
 import { MessageDetailsSheet } from '@/components/agents/message-details-sheet';
@@ -79,23 +80,16 @@ vi.mock('sonner-native', () => ({
 vi.mock('expo-clipboard', () => ({ setStringAsync: vi.fn() }));
 vi.mock('@/lib/external-link', () => ({ openExternalUrl: vi.fn() }));
 vi.mock('@/lib/session-handoff', () => ({ SessionHandoffAdvertiser: () => null }));
-vi.mock('@kilocode/cloud-agent-sdk', () => ({
+vi.mock('@kilocode/cloud-agent-sdk', async importOriginal => ({
+  ...(await importOriginal<Record<string, unknown>>()),
   createSessionManager: vi.fn(),
+  normalizeCloudAgentPayload: vi.fn((x: unknown) => x),
   // The header normalizes the auto-title placeholder through this contract;
   // this suite's fixture titles are all real, so nothing is a placeholder.
   isDefaultSessionTitle: () => false,
 }));
 vi.mock('@kilocode/cloud-agent-sdk/preparation-attempts', () => ({
   isNoOpCompletedPreparationAttempt: () => false,
-}));
-vi.mock('@/lib/auth/token-owner', () => ({
-  getAuthTokenForRequest: vi.fn(() => 'test-token'),
-}));
-vi.mock('@/components/agents/mobile-session-transport-payload', () => ({
-  normalizeTransportPayload: vi.fn((x: unknown) => x),
-}));
-vi.mock('@/components/agents/mobile-session-diagnostics', () => ({
-  withCloudAgentDiagnostics: vi.fn((_op: string, _org: unknown, fn: () => unknown) => fn()),
 }));
 vi.mock('@/components/agents/mobile-session-page-adapter', () => ({
   fetchMobileSessionSnapshotPage: vi.fn(),
@@ -123,7 +117,6 @@ vi.mock('@/lib/user-web-connection-lifecycle', () => ({
 }));
 vi.mock('@/components/agents/tool-card-image-cache', () => ({
   cacheToolAttachment: vi.fn(),
-  cacheToolCardImage: vi.fn(),
 }));
 vi.mock('@/components/agents/file-part-cache', () => ({
   cacheFilePart: vi.fn(),
@@ -323,10 +316,16 @@ vi.mock('@/lib/hooks/use-available-models', () => ({
   useAvailableModels: () => ({ isLoading: false, models: [] }),
 }));
 vi.mock('@/lib/hooks/use-model-preferences', () => ({
-  useModelPreferences: () => ({ setLastSelected: vi.fn() }),
+  useModelPreferences: () => ({
+    lastSelected: null,
+    isLoading: false,
+    isSuccess: true,
+    setLastSelected: vi.fn(),
+  }),
 }));
 vi.mock('@/lib/hooks/use-persisted-agent-model', () => ({
-  usePersistedAgentModel: () => ({ saveModel: vi.fn() }),
+  getStoredModelPreference: () => undefined,
+  usePersistedAgentModel: () => ({ stored: {}, hasLoaded: true, saveModel: vi.fn() }),
 }));
 vi.mock('@/lib/hooks/use-keep-screen-on-preference', () => ({
   useKeepScreenOnPreference: () => ({ hasLoaded: true, keepScreenOn: false }),
@@ -347,9 +346,11 @@ vi.mock('@/lib/hooks/use-hide-thinking-preference', () => ({
 vi.mock('@/lib/hooks/use-reasoning-preference', () => ({
   useReasoningPreference: () => ({ defaultExpanded: false }),
 }));
-vi.mock('@/lib/hooks/use-session-model-options', () => ({
+vi.mock('@kilocode/cloud-agent-sdk/session-model-options', () => ({
   createRemoteModelOverride: vi.fn(),
   revalidateLegacyGatewayOverride: vi.fn(),
+}));
+vi.mock('@/lib/hooks/use-session-model-options', () => ({
   useSessionModelOptions: () => ({ options: [], selectedValue: null, selectedVariant: null }),
 }));
 vi.mock('@/lib/hooks/use-remote-model-catalog-retry', () => ({
@@ -405,8 +406,6 @@ vi.mock('@/components/agents/use-session-config-sync', () => ({
     currentModel: undefined,
     currentVariant: '',
     setCurrentMode: vi.fn(),
-    setCurrentModel: vi.fn(),
-    setCurrentVariant: vi.fn(),
   }),
 }));
 vi.mock('@/components/agents/use-session-detail-rename', () => ({
@@ -532,6 +531,19 @@ vi.mock('@/components/agents/message-bubble', () => ({
 vi.mock('@/components/agents/session-message-list', () => ({
   SessionMessageList: 'SessionMessageList',
 }));
+// The mocked list never reports measurements, so the host-owned open-settle
+// state stays in its initial settled shape for these queue assertions.
+vi.mock('@/components/agents/use-session-list-open-settle', async importOriginal => {
+  const actual = await importOriginal<typeof SessionListOpenSettle>();
+  return {
+    ...actual,
+    useSessionListOpenSettleState: () => ({
+      openSettled: true,
+      reportContentSizeChange: () => undefined,
+      reportListLayout: () => undefined,
+    }),
+  };
+});
 vi.mock('@/components/agents/model-selector', () => ({
   ModelPickerSelectionScopeProvider: 'ModelPickerSelectionScopeProvider',
 }));

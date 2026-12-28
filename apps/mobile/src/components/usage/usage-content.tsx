@@ -1,14 +1,17 @@
-import { useState } from 'react';
+/* eslint-disable max-lines -- the usage dashboard owns its totals, chart, breakdown and dimension filters */
+import { useMemo, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { View } from 'react-native';
 
-import { EmptyState } from '@/components/empty-state';
+import { EmptyState, StateAction } from '@/components/empty-state';
 import { QueryError } from '@/components/query-error';
 import { Card } from '@/components/ui/card';
+import { ConfigureRow } from '@/components/ui/configure-row';
 import { SegmentedControl } from '@/components/ui/segmented-control';
 import { Skeleton } from '@/components/ui/skeleton';
 import { Text } from '@/components/ui/text';
-import { LineChart } from '@/components/ui/icons';
+import { LineChart, Rows3, X } from '@/components/ui/icons';
+import { RowGroup } from '@/components/ui/row-group';
 import { joinAccessibleName } from '@/lib/a11y/accessible-name';
 import { HIDDEN_LABEL_PROPS } from '@/lib/a11y/hidden-label';
 import { formatCalendarDate, formatNumber } from '@/lib/format';
@@ -17,19 +20,43 @@ import {
   type UsageScope,
   useUsageAnalytics,
 } from '@/lib/hooks/use-usage-analytics';
-import { type UsageRange } from '@/lib/hooks/usage-window';
+import {
+  DEFAULT_USAGE_RANGE,
+  USAGE_RANGE_OPTIONS,
+  type UsageRange,
+} from '@/lib/hooks/usage-window';
 import { isolateLtrBidiText } from '@/lib/bidi';
 
+import { ComputeChargesSection } from './compute-charges-section';
 import { UsageBarChart } from './usage-bar-chart';
 import { UsageBreakdownList } from './usage-breakdown-list';
 import { selectUsageErrorView } from './usage-error-view';
+import { UsageFilterSheet } from './usage-filter-sheet';
+import {
+  type ActiveUsageFilter,
+  addUsageFilter,
+  clearUsageFilters,
+  clearUsageUserFilters,
+  dimensionsForScope,
+  EMPTY_USAGE_FILTERS,
+  hasActiveUsageFilters,
+  removeUsageFilter,
+  type UsageDimension,
+  type UsageFilterDirection,
+  type UsageFilters,
+  usageScopeKey,
+} from './usage-filters';
+import { UsageFiltersBar } from './usage-filters-bar';
 import { formatUsageCost, formatUsageCostPrecise } from './usage-format';
+import { projectDisplayLabel, projectDisplayLabels } from './usage-project-labels';
+import { scopeIncludesUserDimension } from './usage-scope';
 
-const RANGE_OPTIONS = [
-  { value: '7d', labelKey: 'spendAlerts.window7d' },
-  { value: '30d', labelKey: 'spendAlerts.window30d' },
-  { value: '90d', labelKey: 'usage.range90d' },
+const VIEW_OPTIONS = [
+  { value: 'usage', labelKey: 'usage.title' },
+  { value: 'compute', labelKey: 'usage.compute.title' },
 ] as const;
+
+type UsageView = (typeof VIEW_OPTIONS)[number]['value'];
 
 /**
  * The metric options reuse the labels the rest of the app already gives these
@@ -103,16 +130,55 @@ function StatTile({
 
 /**
  * The usage screen's body for one scope. Totals, a daily chart and the cost
- * leaders per model and per feature — the three questions web's usage page
- * answers, without its tables, filters or CSV export.
+ * leaders per model, feature and project — plus per user for an org-wide
+ * organization scope — so every breakdown web's usage page shows is reachable
+ * without its tables or CSV export.
  */
-export function UsageContent({ scope }: Readonly<{ scope: UsageScope }>) {
+export function UsageContent({
+  scope,
+  onOpenBreakdown,
+}: Readonly<{
+  scope: UsageScope;
+  onOpenBreakdown?: (selection: { range: UsageRange; filters: UsageFilters }) => void;
+}>) {
   const { t, i18n } = useTranslation();
-  const [range, setRange] = useState<UsageRange>('30d');
+  const [range, setRange] = useState<UsageRange>(DEFAULT_USAGE_RANGE);
   const [metric, setMetric] = useState<UsageMetric>('cost');
-  const usage = useUsageAnalytics(scope, range, metric);
+  const [view, setView] = useState<UsageView>('usage');
+  const [filters, setFilters] = useState<UsageFilters>(EMPTY_USAGE_FILTERS);
+  const [filtersScopeKey, setFiltersScopeKey] = useState(() => usageScopeKey(scope));
+  const [filterSheetOpen, setFilterSheetOpen] = useState(false);
+  // A user filter belongs to the org-wide scope that picked it: another org,
+  // an org-self view or a personal scope would send server-rejected ids (or
+  // the previous org's users), so drop them synchronously on the scope change.
+  const scopeKey = usageScopeKey(scope);
+  const scopeChanged = filtersScopeKey !== scopeKey;
+  if (scopeChanged) {
+    setFiltersScopeKey(scopeKey);
+    setFilters(current => clearUsageUserFilters(current));
+  }
+  const allowsUserFilters = dimensionsForScope(scope).includes('user');
+  const activeFilters =
+    scopeChanged || !allowsUserFilters ? clearUsageUserFilters(filters) : filters;
+  const usage = useUsageAnalytics(scope, range, metric, activeFilters, view === 'usage');
+  const hasFilters = hasActiveUsageFilters(activeFilters);
+  const clearAllFilters = () => {
+    setFilters(clearUsageFilters());
+  };
+  const removeFilter = (filter: ActiveUsageFilter) => {
+    setFilters(current =>
+      removeUsageFilter(current, filter.dimension, filter.direction, filter.value)
+    );
+  };
+  const addFilter = (dimension: UsageDimension, direction: UsageFilterDirection, value: string) => {
+    setFilters(current => addUsageFilter(current, dimension, direction, value));
+  };
 
-  const rangeOptions = RANGE_OPTIONS.map(option => ({
+  const viewOptions = VIEW_OPTIONS.map(option => ({
+    value: option.value,
+    label: t(option.labelKey),
+  }));
+  const rangeOptions = USAGE_RANGE_OPTIONS.map(option => ({
     value: option.value,
     label: t(option.labelKey),
   }));
@@ -133,26 +199,45 @@ export function UsageContent({ scope }: Readonly<{ scope: UsageScope }>) {
   const summaryErrorView = failed || staleTotals ? selectUsageErrorView(usage.summaryError) : null;
   const seriesErrorView =
     usage.seriesError === null ? null : selectUsageErrorView(usage.seriesError);
-  const breakdownErrorView =
-    usage.breakdownError === null ? null : selectUsageErrorView(usage.breakdownError);
+  const showsUsers = scopeIncludesUserDimension(scope);
+  const projectLabels = useMemo(
+    () =>
+      projectDisplayLabels(
+        (usage.projects ?? []).map(entry => entry.key),
+        t('usage.unattributed')
+      ),
+    [usage.projects, t]
+  );
   const showHistoryNotice = usage.historyPartial && !loading && !failed;
   const retryAll = () => {
     usage.refetch();
   };
+  const computeContent =
+    scope.kind === 'all-organizations' ? (
+      <Card>
+        <Text variant="muted">{t('usage.compute.selectOneOrg')}</Text>
+      </Card>
+    ) : (
+      <ComputeChargesSection scope={scope} range={range} />
+    );
 
   return (
     <View className="gap-6">
       <View className="gap-2">
+        <SegmentedControl
+          options={viewOptions}
+          value={view}
+          onChange={setView}
+          accessibilityLabel={t('usage.viewPicker')}
+          semantics="tabs"
+        />
         <SegmentedControl
           options={rangeOptions}
           value={range}
           onChange={setRange}
           accessibilityLabel={t('usage.rangePicker')}
         />
-        {scope.kind === 'organization' && !scope.orgWide && (
-          <Text variant="caption">{t('usage.orgSelfNotice')}</Text>
-        )}
-        {showHistoryNotice && (
+        {view === 'usage' && showHistoryNotice && (
           <Text variant="caption">
             {usage.coverageStart === null
               ? t('usage.historyNotBuiltNotice')
@@ -163,134 +248,221 @@ export function UsageContent({ scope }: Readonly<{ scope: UsageScope }>) {
         )}
       </View>
 
-      {summaryErrorView !== null && (
-        <QueryError
-          variant={summaryErrorView.variant}
-          onRetry={summaryErrorView.showRetry ? retryAll : undefined}
-          isRetrying={usage.isFetching}
-          placement="top"
-        />
-      )}
-
-      {loading && (
-        // The four tiles and the chart at their loaded size: a tile is a
-        // `Card` stack of a figure line, the tokens tile's caption and the
-        // label line, so the skeleton prints the same bars in the same order.
-        <View className="gap-6">
-          <View className="gap-3">
-            <View className="flex-row gap-3">
-              <Card className="flex-1">
-                <Skeleton className="h-6 w-16" />
-                <Skeleton className="h-3 w-20" />
-              </Card>
-              <Card className="flex-1">
-                <Skeleton className="h-6 w-16" />
-                <Skeleton className="h-3 w-20" />
-              </Card>
-            </View>
-            <View className="flex-row gap-3">
-              <Card className="flex-1">
-                <Skeleton className="h-6 w-16" />
-                <Skeleton className="h-3 w-20" />
-                <View className="min-h-8">
-                  <Skeleton className="h-3 w-20" />
-                </View>
-              </Card>
-              <Card className="flex-1">
-                <Skeleton className="h-6 w-16" />
-                <Skeleton className="h-3 w-20" />
-              </Card>
-            </View>
-          </View>
-          <Card>
-            <Skeleton className="h-32 w-full rounded-lg" />
-          </Card>
-        </View>
-      )}
-
-      {!loading && !failed && empty && (
-        <EmptyState icon={LineChart} title={t('usage.emptyTitle')} placement="top" />
-      )}
-
-      {!loading && !failed && summary !== undefined && !empty && (
+      {view === 'compute' ? (
+        computeContent
+      ) : (
         <>
-          <View className="gap-3">
-            <View className="flex-row gap-3">
-              <StatTile
-                label={t('common.cost')}
-                value={isolateLtrBidiText(formatUsageCost(summary.costMicrodollars, i18n.language))}
-              />
-              <StatTile
-                label={t('organization.usageStats.requests')}
-                value={formatNumber(summary.requestCount, i18n.language)}
-              />
-            </View>
-            <View className="flex-row gap-3">
-              <StatTile
-                label={t('codeReviewer.reviewDetail.tokens')}
-                value={formatNumber(summary.totalTokens, i18n.language, {
-                  notation: 'compact',
-                  maximumFractionDigits: 1,
-                })}
-                subtext={t('codeReviewer.reviewDetail.tokensInOut', {
-                  input: formatNumber(summary.inputTokens, i18n.language, {
-                    notation: 'compact',
-                    maximumFractionDigits: 1,
-                  }),
-                  output: formatNumber(summary.outputTokens, i18n.language, {
-                    notation: 'compact',
-                    maximumFractionDigits: 1,
-                  }),
-                })}
-              />
-              <StatTile
-                label={t('usage.avgCostPerRequest')}
-                value={isolateLtrBidiText(
-                  formatUsageCostPrecise(summary.costPerRequest, i18n.language)
-                )}
-              />
-            </View>
-          </View>
+          <UsageFiltersBar
+            scope={scope}
+            filters={activeFilters}
+            onOpenSheet={() => {
+              setFilterSheetOpen(true);
+            }}
+            onRemoveFilter={removeFilter}
+            onClearAll={clearAllFilters}
+          />
 
-          <View className="gap-3">
-            <SegmentedControl
-              options={metricOptions}
-              value={metric}
-              onChange={setMetric}
-              accessibilityLabel={t('usage.metricPicker')}
+          {onOpenBreakdown !== undefined && (
+            <RowGroup leadingTile>
+              <ConfigureRow
+                icon={Rows3}
+                title={t('usage.breakdown.title')}
+                subtitle={t('usage.breakdown.entrySubtitle')}
+                hue="sage"
+                testID="usage-open-breakdown"
+                onPress={() => {
+                  onOpenBreakdown({ range, filters: activeFilters });
+                }}
+              />
+            </RowGroup>
+          )}
+
+          {summaryErrorView !== null && (
+            <QueryError
+              variant={summaryErrorView.variant}
+              onRetry={summaryErrorView.showRetry ? retryAll : undefined}
+              isRetrying={usage.isFetching}
+              placement="top"
             />
-            {seriesErrorView !== null ? (
-              <QueryError
-                variant={seriesErrorView.variant}
-                onRetry={seriesErrorView.showRetry ? retryAll : undefined}
+          )}
+
+          {loading && (
+            // The four tiles and the chart at their loaded size: a tile is a
+            // `Card` stack of a figure line, the tokens tile's caption and the
+            // label line, so the skeleton prints the same bars in the same order.
+            <View className="gap-6">
+              <View className="gap-3">
+                <View className="flex-row gap-3">
+                  <Card className="flex-1">
+                    <Skeleton className="h-6 w-16" />
+                    <Skeleton className="h-3 w-20" />
+                  </Card>
+                  <Card className="flex-1">
+                    <Skeleton className="h-6 w-16" />
+                    <Skeleton className="h-3 w-20" />
+                  </Card>
+                </View>
+                <View className="flex-row gap-3">
+                  <Card className="flex-1">
+                    <Skeleton className="h-6 w-16" />
+                    <Skeleton className="h-3 w-20" />
+                    <View className="min-h-8">
+                      <Skeleton className="h-3 w-20" />
+                    </View>
+                  </Card>
+                  <Card className="flex-1">
+                    <Skeleton className="h-6 w-16" />
+                    <Skeleton className="h-3 w-20" />
+                  </Card>
+                </View>
+              </View>
+              <Card>
+                <Skeleton className="h-32 w-full rounded-lg" />
+              </Card>
+            </View>
+          )}
+
+          {!loading && !failed && empty && (
+            <EmptyState
+              icon={LineChart}
+              title={t('usage.emptyTitle')}
+              placement="top"
+              action={
+                hasFilters ? (
+                  <StateAction
+                    label={t('common.clearFilters')}
+                    icon={X}
+                    onPress={clearAllFilters}
+                  />
+                ) : undefined
+              }
+            />
+          )}
+
+          {!loading && !failed && summary !== undefined && !empty && (
+            <>
+              <View className="gap-3">
+                <View className="flex-row gap-3">
+                  <StatTile
+                    label={t('common.cost')}
+                    value={isolateLtrBidiText(
+                      formatUsageCost(summary.costMicrodollars, i18n.language)
+                    )}
+                  />
+                  <StatTile
+                    label={t('organization.usageStats.requests')}
+                    value={formatNumber(summary.requestCount, i18n.language)}
+                  />
+                </View>
+                <View className="flex-row gap-3">
+                  <StatTile
+                    label={t('codeReviewer.reviewDetail.tokens')}
+                    value={formatNumber(summary.totalTokens, i18n.language, {
+                      notation: 'compact',
+                      maximumFractionDigits: 1,
+                    })}
+                    subtext={t('codeReviewer.reviewDetail.tokensInOut', {
+                      input: formatNumber(summary.inputTokens, i18n.language, {
+                        notation: 'compact',
+                        maximumFractionDigits: 1,
+                      }),
+                      output: formatNumber(summary.outputTokens, i18n.language, {
+                        notation: 'compact',
+                        maximumFractionDigits: 1,
+                      }),
+                    })}
+                  />
+                  <StatTile
+                    label={t('usage.avgCostPerRequest')}
+                    value={isolateLtrBidiText(
+                      formatUsageCostPrecise(summary.costPerRequest, i18n.language)
+                    )}
+                  />
+                </View>
+              </View>
+
+              <View className="gap-3">
+                <SegmentedControl
+                  options={metricOptions}
+                  value={metric}
+                  onChange={setMetric}
+                  accessibilityLabel={t('usage.metricPicker')}
+                />
+                {seriesErrorView !== null ? (
+                  <QueryError
+                    variant={seriesErrorView.variant}
+                    onRetry={seriesErrorView.showRetry ? retryAll : undefined}
+                    isRetrying={usage.isFetching}
+                  />
+                ) : (
+                  <UsageBarChart
+                    points={usage.points ?? []}
+                    accessibilityLabel={t('usage.chartA11y', { metric: metricLabel })}
+                  />
+                )}
+              </View>
+            </>
+          )}
+
+          {!empty && (
+            <>
+              <UsageBreakdownList
+                title={t('usage.topModels')}
+                entries={usage.models ?? []}
+                loading={usage.isLoading}
+                error={usage.modelsError}
+                emptyTitle={t('usage.emptyTitle')}
+                onRetry={retryAll}
                 isRetrying={usage.isFetching}
               />
-            ) : (
-              <UsageBarChart
-                points={usage.points ?? []}
-                accessibilityLabel={t('usage.chartA11y', { metric: metricLabel })}
-              />
-            )}
-          </View>
-
-          {breakdownErrorView !== null ? (
-            <QueryError
-              variant={breakdownErrorView.variant}
-              onRetry={breakdownErrorView.showRetry ? retryAll : undefined}
-              isRetrying={usage.isFetching}
-            />
-          ) : (
-            <>
-              <UsageBreakdownList title={t('usage.topModels')} entries={usage.models ?? []} />
               <UsageBreakdownList
                 title={t('usage.topFeatures')}
                 entries={usage.features ?? []}
                 humanize
+                loading={usage.isLoading}
+                error={usage.featuresError}
+                emptyTitle={t('usage.emptyTitle')}
+                onRetry={retryAll}
+                isRetrying={usage.isFetching}
               />
+              <UsageBreakdownList
+                title={t('usage.topProjects')}
+                entries={usage.projects ?? []}
+                labelFor={entry =>
+                  projectLabels.get(entry.key) ??
+                  projectDisplayLabel(entry.key, t('usage.unattributed'))
+                }
+                loading={usage.isLoading}
+                error={usage.projectsError}
+                emptyTitle={t('usage.emptyTitle')}
+                onRetry={retryAll}
+                isRetrying={usage.isFetching}
+              />
+              {showsUsers && (
+                <UsageBreakdownList
+                  title={t('usage.topUsers')}
+                  entries={usage.users ?? []}
+                  loading={usage.isLoading}
+                  error={usage.usersError}
+                  emptyTitle={t('usage.emptyTitle')}
+                  onRetry={retryAll}
+                  isRetrying={usage.isFetching}
+                />
+              )}
             </>
           )}
         </>
       )}
+      <UsageFilterSheet
+        visible={filterSheetOpen}
+        scope={scope}
+        range={range}
+        filters={activeFilters}
+        onClose={() => {
+          setFilterSheetOpen(false);
+        }}
+        onAddFilter={addFilter}
+      />
     </View>
   );
 }

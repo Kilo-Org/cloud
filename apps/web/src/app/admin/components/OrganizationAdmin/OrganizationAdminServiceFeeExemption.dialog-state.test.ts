@@ -1,5 +1,9 @@
 import { describe, expect, it } from '@jest/globals';
 import {
+  ORGANIZATION_SERVICE_FEE_EXEMPTION_REASON_MAX_LENGTH,
+  ORGANIZATION_SERVICE_FEE_EXEMPTION_REASON_MIN_LENGTH,
+} from '@kilocode/web-shared/lib/service-fees/constants';
+import {
   canSubmitServiceFeeExemption,
   resolveServiceFeeExemptionDialogOpenChange,
   SERVICE_FEE_EXEMPTION_REASON_MAX_LENGTH,
@@ -44,6 +48,17 @@ describe('shouldBlockServiceFeeExemptionDialogDismiss', () => {
 });
 
 describe('canSubmitServiceFeeExemption', () => {
+  it('exposes the canonical reason length bounds to client components', () => {
+    expect(ORGANIZATION_SERVICE_FEE_EXEMPTION_REASON_MIN_LENGTH).toBe(3);
+    expect(ORGANIZATION_SERVICE_FEE_EXEMPTION_REASON_MAX_LENGTH).toBe(500);
+    expect(SERVICE_FEE_EXEMPTION_REASON_MIN_LENGTH).toBe(
+      ORGANIZATION_SERVICE_FEE_EXEMPTION_REASON_MIN_LENGTH
+    );
+    expect(SERVICE_FEE_EXEMPTION_REASON_MAX_LENGTH).toBe(
+      ORGANIZATION_SERVICE_FEE_EXEMPTION_REASON_MAX_LENGTH
+    );
+  });
+
   it('rejects a pending mutation even with a valid reason to prevent duplicates', () => {
     expect(
       canSubmitServiceFeeExemption({
@@ -57,25 +72,25 @@ describe('canSubmitServiceFeeExemption', () => {
     const idle = { isMutationPending: false };
     expect(
       canSubmitServiceFeeExemption({
-        trimmedReasonLength: SERVICE_FEE_EXEMPTION_REASON_MIN_LENGTH - 1,
+        trimmedReasonLength: 2,
         ...idle,
       })
     ).toBe(false);
     expect(
       canSubmitServiceFeeExemption({
-        trimmedReasonLength: SERVICE_FEE_EXEMPTION_REASON_MIN_LENGTH,
+        trimmedReasonLength: 3,
         ...idle,
       })
     ).toBe(true);
     expect(
       canSubmitServiceFeeExemption({
-        trimmedReasonLength: SERVICE_FEE_EXEMPTION_REASON_MAX_LENGTH,
+        trimmedReasonLength: 500,
         ...idle,
       })
     ).toBe(true);
     expect(
       canSubmitServiceFeeExemption({
-        trimmedReasonLength: SERVICE_FEE_EXEMPTION_REASON_MAX_LENGTH + 1,
+        trimmedReasonLength: 501,
         ...idle,
       })
     ).toBe(false);

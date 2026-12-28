@@ -2,21 +2,13 @@ import { useMemo } from 'react';
 import { View } from 'react-native';
 import { Pencil } from '@/components/ui/icons';
 import { type ToolPart } from '@kilocode/cloud-agent-sdk';
-import { useTranslation } from 'react-i18next';
-import { z } from 'zod';
 
-import { SelectableText } from '@/components/ui/selectable-text';
-
-import { FixedPartRow } from '../fixed-part-row';
 import { MonoScrollBlock } from '../mono-scroll-block';
-import { useOpenPartDetail } from '../open-part-detail-context';
-import { toolPartHasDetails } from '../tool-card-display';
-import { toolStatusLabel } from '../tool-status-label';
 import { buildToolDiffModel } from '../tool-diff-model';
 import { ToolDiffPreview } from '../tool-diff-preview';
-import { useToolDisplay } from '../use-tool-display';
-
-const optionalStringSchema = z.string().optional();
+import { toolInputFields } from '../tool-input-fields';
+import { ToolCardRow } from './tool-card-row';
+import { ToolErrorText } from './tool-error-text';
 
 function EditFallbackBody({
   oldString,
@@ -49,9 +41,9 @@ function EditFallbackBody({
  * pending/running status line live in `ToolPartDetailBody`.
  */
 export function EditToolCardBody({ part }: Readonly<{ part: ToolPart }>) {
-  const input = part.state.input;
-  const oldString = optionalStringSchema.safeParse(input.oldString).data ?? '';
-  const newString = optionalStringSchema.safeParse(input.newString).data ?? '';
+  const fields = toolInputFields(part);
+  const oldString = fields.oldString ?? '';
+  const newString = fields.newString ?? '';
 
   const error = part.state.status === 'error' ? part.state.error : undefined;
 
@@ -67,34 +59,11 @@ export function EditToolCardBody({ part }: Readonly<{ part: ToolPart }>) {
   return (
     <View className="gap-2">
       {body}
-      {error ? <SelectableText className="text-xs text-destructive">{error}</SelectableText> : null}
+      <ToolErrorText error={error} />
     </View>
   );
 }
 
 export function EditToolCard({ part }: Readonly<{ part: ToolPart }>) {
-  const openPartDetail = useOpenPartDetail();
-  const { t } = useTranslation();
-  const display = useToolDisplay(part);
-  const hasDetails = toolPartHasDetails(part);
-
-  return (
-    <FixedPartRow
-      icon={Pencil}
-      label={display.subtitle ?? display.title}
-      translatable={display.translatable}
-      status={part.state.status}
-      accessibilityLabel={t('agentChat.toolCard.accessibilityLabel', {
-        name: display.subtitle ?? display.title,
-        status: toolStatusLabel(t, part.state.status),
-      })}
-      onPress={
-        hasDetails && openPartDetail
-          ? () => {
-              openPartDetail(part.id);
-            }
-          : undefined
-      }
-    />
-  );
+  return <ToolCardRow part={part} icon={Pencil} />;
 }

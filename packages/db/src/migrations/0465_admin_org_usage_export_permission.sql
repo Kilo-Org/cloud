@@ -1,0 +1,1 @@
+ALTER TABLE "kilocode_users" ADD COLUMN "can_export_org_usage" boolean DEFAULT false NOT NULL;

@@ -1,10 +1,15 @@
+/* eslint-disable max-lines -- start, retry, and cancel hooks share the trial-role and refusal-toast harness. */
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import type * as OrganizationsModule from '@kilocode/app-shared/organizations';
 import type * as ReactI18nextModule from 'react-i18next';
 import type * as SecurityAgentModule from '@kilocode/app-shared/security-agent';
 
-import { useCancelSecurityRemediation } from './use-security-remediation';
+import {
+  useCancelSecurityRemediation,
+  useRetrySecurityRemediation,
+  useStartSecurityRemediation,
+} from './use-security-remediation';
 import { REMEDIATION_UNAVAILABLE_COPY } from '@kilocode/app-shared/security-agent';
 import { i18n } from '@/i18n';
 import { getRemediationUnavailableKey } from '@/lib/security-agent-copy';
@@ -14,7 +19,7 @@ type MutationOptions = {
   mutationFn?: (vars: unknown) => Promise<unknown>;
   onMutate?: (vars: unknown) => Promise<unknown> | unknown;
   onError?: (error: unknown, vars: unknown, context: unknown) => void;
-  onSuccess?: (result: unknown, vars: unknown) => void;
+  onSuccess?: (result: unknown, vars: unknown) => Promise<void> | void;
   onSettled?: (data?: unknown, error?: unknown, vars?: unknown) => Promise<void> | void;
   scope?: { id: string };
 };
@@ -28,6 +33,8 @@ const setQueryDataMock = vi.fn();
 const cancelQueriesMock = vi.fn();
 const toastErrorMock = vi.fn();
 const toastSuccessMock = vi.fn();
+const rawToastErrorMock = vi.fn();
+const rawToastSuccessMock = vi.fn();
 
 vi.mock('@tanstack/react-query', () => ({
   useMutation: (opts: MutationOptions) => {
@@ -71,8 +78,9 @@ vi.mock('react-i18next', async importOriginal => ({
 
 vi.mock('sonner-native', () => ({
   toast: {
-    error: (msg: string) => toastErrorMock(msg),
-    success: (msg: string) => toastSuccessMock(msg),
+    error: (msg: string, options?: unknown) =>
+      options === undefined ? rawToastErrorMock(msg) : rawToastErrorMock(msg, options),
+    success: (msg: string) => rawToastSuccessMock(msg),
   },
 }));
 
@@ -104,7 +112,12 @@ vi.mock('@/lib/trpc', () => ({
           { findingId },
         ],
       },
-      getFinding: { queryKey: () => ['securityAgent', 'getFinding'] },
+      getFinding: {
+        queryKey: (input?: { id: string }) =>
+          input
+            ? ['securityAgent', 'getFinding', { id: input.id }]
+            : ['securityAgent', 'getFinding'],
+      },
       getDashboardStats: { queryKey: () => ['securityAgent', 'getDashboardStats'] },
       listFindings: { queryKey: () => ['securityAgent', 'listFindings'] },
     },
@@ -119,7 +132,12 @@ vi.mock('@/lib/trpc', () => ({
             findingId: string;
           }) => ['organizations', 'securityAgent', 'getAnalysis', { organizationId, findingId }],
         },
-        getFinding: { queryKey: () => ['organizations', 'securityAgent', 'getFinding'] },
+        getFinding: {
+          queryKey: (input?: { organizationId: string; id?: string }) =>
+            input
+              ? ['organizations', 'securityAgent', 'getFinding', input]
+              : ['organizations', 'securityAgent', 'getFinding'],
+        },
         getDashboardStats: {
           queryKey: () => ['organizations', 'securityAgent', 'getDashboardStats'],
         },
@@ -286,6 +304,135 @@ describe('useCancelSecurityRemediation (refusal copy follows the reader)', () =>
 
     expect(toastErrorMock).toHaveBeenCalledWith('Cancel failed');
   });
+});
+
+describe('remediation invalidation targets only the mutated finding', () => {
+  beforeEach(() => {
+    lastCapturedOptions = null;
+    trialRole.role = undefined;
+    invalidateQueriesMock.mockReset();
+    toastErrorMock.mockReset();
+    toastSuccessMock.mockReset();
+    rawToastErrorMock.mockReset();
+    rawToastSuccessMock.mockReset();
+  });
+
+  it('start invalidates only the mutated personal finding detail', async () => {
+    useStartSecurityRemediation('personal');
+
+    await lastCapturedOptions?.onSuccess?.({ queued: true }, { findingId: 'finding-a' });
+
+    expect(invalidateQueriesMock).toHaveBeenCalledWith({
+      queryKey: ['securityAgent', 'getFinding', { id: 'finding-a' }],
+    });
+    expect(invalidateQueriesMock).not.toHaveBeenCalledWith({
+      queryKey: ['securityAgent', 'getFinding'],
+    });
+  });
+
+  it('retry invalidates only the mutated organization finding detail', async () => {
+    useRetrySecurityRemediation(ORG_ID);
+
+    await lastCapturedOptions?.onSuccess?.({ queued: true }, { findingId: 'finding-b' });
+
+    expect(invalidateQueriesMock).toHaveBeenCalledWith({
+      queryKey: [
+        'organizations',
+        'securityAgent',
+        'getFinding',
+        { organizationId: ORG_ID, id: 'finding-b' },
+      ],
+    });
+    expect(invalidateQueriesMock).not.toHaveBeenCalledWith({
+      queryKey: ['organizations', 'securityAgent', 'getFinding', { organizationId: ORG_ID }],
+    });
+  });
+
+  it('cancel invalidates only the mutated finding detail', async () => {
+    useCancelSecurityRemediation('personal');
+
+    await lastCapturedOptions?.onSettled?.(undefined, undefined, {
+      attemptId: 'attempt-a',
+      findingId: 'finding-c',
+    });
+
+    expect(invalidateQueriesMock).toHaveBeenCalledWith({
+      queryKey: ['securityAgent', 'getFinding', { id: 'finding-c' }],
+    });
+    expect(invalidateQueriesMock).not.toHaveBeenCalledWith({
+      queryKey: ['securityAgent', 'getFinding'],
+    });
+  });
+});
+
+describe('remediation outcomes announce through announcingToast', () => {
+  beforeEach(() => {
+    lastCapturedOptions = null;
+    trialRole.role = undefined;
+    toastErrorMock.mockReset();
+    toastSuccessMock.mockReset();
+    rawToastErrorMock.mockReset();
+    rawToastSuccessMock.mockReset();
+  });
+
+  it.each([
+    {
+      name: 'start queued',
+      useHook: useStartSecurityRemediation,
+      result: { queued: true },
+      key: 'securityAgent.remediation.queued',
+    },
+    {
+      name: 'start unavailable',
+      useHook: useStartSecurityRemediation,
+      result: { queued: false, reason: null },
+      key: 'securityAgent.remediation.unavailable',
+    },
+    {
+      name: 'retry queued',
+      useHook: useRetrySecurityRemediation,
+      result: { queued: true },
+      key: 'securityAgent.remediation.retryQueued',
+    },
+    {
+      name: 'retry unavailable',
+      useHook: useRetrySecurityRemediation,
+      result: { queued: false, reason: null },
+      key: 'securityAgent.remediation.unavailable',
+    },
+  ])(
+    '$name announces via announcingToast and never raw toast',
+    async ({ useHook, result, key }) => {
+      useHook('personal');
+
+      await lastCapturedOptions?.onSuccess?.(result, { findingId: 'finding-a' });
+
+      const expected = i18n.t(key);
+      const announced = result.queued ? toastSuccessMock : toastErrorMock;
+      expect(announced).toHaveBeenCalledWith(expected);
+      expect(rawToastErrorMock).not.toHaveBeenCalled();
+      expect(rawToastSuccessMock).not.toHaveBeenCalled();
+    }
+  );
+
+  it.each([
+    ['cancellation_requested', 'securityAgent.remediation.cancellationRequested'],
+    ['cancelled', 'securityAgent.remediation.cancelled'],
+  ] as const)(
+    'cancel %s announces %s via announcingToast and never raw toast',
+    async (status, key) => {
+      useCancelSecurityRemediation('personal');
+
+      await lastCapturedOptions?.onSuccess?.(
+        { status },
+        { attemptId: 'a1', findingId: 'finding-a' }
+      );
+
+      expect(toastSuccessMock).toHaveBeenCalledWith(i18n.t(key));
+      expect(rawToastErrorMock).not.toHaveBeenCalled();
+      expect(rawToastSuccessMock).not.toHaveBeenCalled();
+    }
+  );
 });
 
 const REMEDIATION_FALLBACK_KEY = 'securityAgent.remediation.unavailable';

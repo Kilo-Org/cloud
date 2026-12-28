@@ -31,7 +31,7 @@ function envWithDOError(error: Error, writeDataPoint = vi.fn()) {
         new Proxy(
           {},
           {
-            get: () => () => Promise.reject(error),
+            get: (_target, prop) => (prop === 'then' ? undefined : () => Promise.reject(error)),
           }
         ),
     },
@@ -142,6 +142,46 @@ describe('sanitizeError: Instance-not-* status correction', () => {
     expect(resp.status).toBe(409);
     const body = await jsonBody(resp);
     expect(body.error).toBe('Instance not provisioned');
+  });
+
+  it('returns 404 for "Instance is not provisioned" on gmail-notifications with no .status', async () => {
+    const err = new Error('Instance is not provisioned');
+    const env = envWithDOError(err);
+
+    const resp = await platform.request(
+      '/gmail-notifications',
+      {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ userId: 'user-1' }),
+      },
+      env
+    );
+
+    expect(resp.status).toBe(404);
+    const body = await jsonBody(resp);
+    expect(body.error).toBe('Instance is not provisioned');
+  });
+
+  it('preserves 409 for "Instance is not provisioned" when .status is present', async () => {
+    const err = Object.assign(new Error('Instance is not provisioned'), {
+      status: 409,
+    });
+    const env = envWithDOError(err);
+
+    const resp = await platform.request(
+      '/gmail-notifications',
+      {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ userId: 'user-1' }),
+      },
+      env
+    );
+
+    expect(resp.status).toBe(409);
+    const body = await jsonBody(resp);
+    expect(body.error).toBe('Instance is not provisioned');
   });
 
   it('does not override status for non-"Instance not" safe errors', async () => {

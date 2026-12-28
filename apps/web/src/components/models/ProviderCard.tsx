@@ -10,6 +10,7 @@ import { motion, AnimatePresence } from 'motion/react';
 import type { OpenRouterProvider } from './util';
 import { Checkbox } from '@/components/ui/checkbox';
 import { normalizeProviderIconUrl } from '@/components/organizations/providers-and-models/providerIconUrl';
+import { RETAINS_PROMPTS_DESCRIPTION } from '@/components/organizations/providers-and-models/PolicyPills';
 
 interface ProviderCardProps {
   provider: OpenRouterProvider;
@@ -59,6 +60,7 @@ export function ProviderCard({
           <div className="flex items-center gap-3">
             <div data-provider-checkbox className="leading-0" onClick={e => e.stopPropagation()}>
               <Checkbox
+                aria-label={`Select provider ${provider.displayName}`}
                 checked={isFullySelected}
                 ref={el => {
                   if (el && isPartiallySelected && !isFullySelected) {
@@ -83,7 +85,7 @@ export function ProviderCard({
                   <h3 className="font-semibold">{provider.displayName}</h3>
                   {/* Data Policy Badges */}
                   <div className="flex gap-1">
-                    {provider.dataPolicy.training && (
+                    {!provider.dataPolicy.noTraining && (
                       <Tooltip>
                         <TooltipTrigger asChild>
                           <Badge
@@ -98,7 +100,7 @@ export function ProviderCard({
                         </TooltipContent>
                       </Tooltip>
                     )}
-                    {provider.dataPolicy.retainsPrompts && (
+                    {!provider.dataPolicy.zdr && (
                       <Tooltip>
                         <TooltipTrigger asChild>
                           <Badge
@@ -109,7 +111,7 @@ export function ProviderCard({
                           </Badge>
                         </TooltipTrigger>
                         <TooltipContent>
-                          <p>Retains user prompts</p>
+                          <p>{RETAINS_PROMPTS_DESCRIPTION}</p>
                         </TooltipContent>
                       </Tooltip>
                     )}

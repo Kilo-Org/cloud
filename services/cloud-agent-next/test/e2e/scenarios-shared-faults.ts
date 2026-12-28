@@ -240,6 +240,56 @@ async function waitForDistinctAllocation(
 }
 
 /**
+ * Send the post-fault recovery turn, correlate its echo child text, record the
+ * stream and events, and wait for a replacement allocation distinct from
+ * `previous`.
+ */
+async function sendRecoveryTurn(input: {
+  deadline: ScenarioDeadline;
+  config: DriverConfig;
+  sandbox: SessionSandboxObservation;
+  session: WorktreeSessionResult;
+  streams: StreamConnection[];
+  events: StreamEvent[];
+  directive: string;
+  label: string;
+  expectedPayload: string;
+  previous: string;
+}): Promise<{ messageId: string; replacement: string }> {
+  const { deadline, config, sandbox, session, streams, events, directive, label, expectedPayload } =
+    input;
+  const recovery = await sendTurn(
+    deadline,
+    config,
+    session.cloudAgentSessionId,
+    directive,
+    label,
+    RECOVERY_BUDGET_MS
+  );
+  streams.push(recovery.stream);
+  events.push(...recovery.stream.events);
+  await awaitCorrelatedChildText({
+    stream: recovery.stream,
+    parentMessageId: recovery.messageId,
+    timeoutMs: Math.max(
+      1,
+      Math.min(CONTENT_CORRELATION_BUDGET_MS, deadline.remaining(`${label} content`))
+    ),
+    label,
+    ready: text => echoPayloadMatches(text, expectedPayload),
+  });
+  const replacement = await waitForDistinctAllocation(
+    deadline,
+    sandbox,
+    session,
+    input.previous,
+    'replacement',
+    RECOVERY_BUDGET_MS
+  );
+  return { messageId: recovery.messageId, replacement };
+}
+
+/**
  * `external-kill`: after a completed turn, kill the identity-matched owned
  * container. The same `workspace_*` session must complete a follow-up on a
  * distinct allocation reference.
@@ -297,34 +347,18 @@ async function runExternalKill(
     const killed = await faults.killOwnedContainer(target);
     if (!killed.killed) throw new Error(`killOwnedContainer reported no kill: ${killed.detail}`);
 
-    const recovery = await sendTurn(
+    const { messageId: recoveryMessageId, replacement } = await sendRecoveryTurn({
       deadline,
-      scenarioConfig,
-      session.cloudAgentSessionId,
-      fakeDirective(`echo:after-kill-${runId}`),
-      'recovery turn',
-      RECOVERY_BUDGET_MS
-    );
-    streams.push(recovery.stream);
-    events.push(...recovery.stream.events);
-    await awaitCorrelatedChildText({
-      stream: recovery.stream,
-      parentMessageId: recovery.messageId,
-      timeoutMs: Math.max(
-        1,
-        Math.min(CONTENT_CORRELATION_BUDGET_MS, deadline.remaining('recovery turn content'))
-      ),
-      label: 'recovery turn',
-      ready: text => echoPayloadMatches(text, `after-kill-${runId}`),
-    });
-    const replacement = await waitForDistinctAllocation(
-      deadline,
+      config: scenarioConfig,
       sandbox,
       session,
-      allocation,
-      'replacement',
-      RECOVERY_BUDGET_MS
-    );
+      streams,
+      events,
+      directive: fakeDirective(`echo:after-kill-${runId}`),
+      label: 'recovery turn',
+      expectedPayload: `after-kill-${runId}`,
+      previous: allocation,
+    });
 
     result = {
       name: scenarioName,
@@ -332,7 +366,7 @@ async function runExternalKill(
       ok: true,
       message:
         `session=${session.cloudAgentSessionId}; killed=${killed.observedRef}; ` +
-        `recovery=${recovery.messageId}/completed; oldRef=${allocation}!=newRef=${replacement}`,
+        `recovery=${recoveryMessageId}/completed; oldRef=${allocation}!=newRef=${replacement}`,
       events,
       durationMs: Date.now() - startedAt,
     };
@@ -452,34 +486,18 @@ async function runKillMidFlight(
       );
     }
 
-    const recovery = await sendTurn(
+    const { messageId: recoveryMessageId, replacement } = await sendRecoveryTurn({
       deadline,
-      scenarioConfig,
-      session.cloudAgentSessionId,
-      fakeDirective(`echo:after-kill-${runId}`),
-      'recovery turn',
-      RECOVERY_BUDGET_MS
-    );
-    streams.push(recovery.stream);
-    events.push(...recovery.stream.events);
-    await awaitCorrelatedChildText({
-      stream: recovery.stream,
-      parentMessageId: recovery.messageId,
-      timeoutMs: Math.max(
-        1,
-        Math.min(CONTENT_CORRELATION_BUDGET_MS, deadline.remaining('recovery turn content'))
-      ),
-      label: 'recovery turn',
-      ready: text => echoPayloadMatches(text, `after-kill-${runId}`),
-    });
-    const replacement = await waitForDistinctAllocation(
-      deadline,
+      config: scenarioConfig,
       sandbox,
       session,
-      allocation,
-      'replacement',
-      RECOVERY_BUDGET_MS
-    );
+      streams,
+      events,
+      directive: fakeDirective(`echo:after-kill-${runId}`),
+      label: 'recovery turn',
+      expectedPayload: `after-kill-${runId}`,
+      previous: allocation,
+    });
 
     result = {
       name: scenarioName,
@@ -487,7 +505,7 @@ async function runKillMidFlight(
       ok: true,
       message:
         `session=${session.cloudAgentSessionId}; killed=${killed.observedRef}; ` +
-        `affected=${messageId}/${affected.status}; recovery=${recovery.messageId}/completed; ` +
+        `affected=${messageId}/${affected.status}; recovery=${recoveryMessageId}/completed; ` +
         `oldRef=${allocation}!=newRef=${replacement}`,
       events,
       durationMs: Date.now() - startedAt,
@@ -587,34 +605,18 @@ async function runWrapperFreezeSettledReap(
 
     await waitForAllocationAbsent(deadline, sandbox, session, 'settled reap', RECOVERY_BUDGET_MS);
 
-    const recovery = await sendTurn(
+    const { messageId: recoveryMessageId, replacement } = await sendRecoveryTurn({
       deadline,
-      scenarioConfig,
-      session.cloudAgentSessionId,
-      fakeDirective(`echo:after-freeze-${runId}`),
-      'replacement turn',
-      RECOVERY_BUDGET_MS
-    );
-    streams.push(recovery.stream);
-    events.push(...recovery.stream.events);
-    await awaitCorrelatedChildText({
-      stream: recovery.stream,
-      parentMessageId: recovery.messageId,
-      timeoutMs: Math.max(
-        1,
-        Math.min(CONTENT_CORRELATION_BUDGET_MS, deadline.remaining('replacement turn content'))
-      ),
-      label: 'replacement turn',
-      ready: text => echoPayloadMatches(text, `after-freeze-${runId}`),
-    });
-    const replacement = await waitForDistinctAllocation(
-      deadline,
+      config: scenarioConfig,
       sandbox,
       session,
-      allocation,
-      'replacement',
-      RECOVERY_BUDGET_MS
-    );
+      streams,
+      events,
+      directive: fakeDirective(`echo:after-freeze-${runId}`),
+      label: 'replacement turn',
+      expectedPayload: `after-freeze-${runId}`,
+      previous: allocation,
+    });
     const reapEvidence = await deadline.within('settled reap evidence', signal =>
       faults.observeReapEvidence({
         reapedAllocationRef: allocation,
@@ -646,7 +648,7 @@ async function runWrapperFreezeSettledReap(
         `session=${session.cloudAgentSessionId}; frozenPid=${frozen.pid}; settledReap=true; ` +
         `cause=${reapEvidence.physicalStopCause ?? 'none'}; providerStop=${reapEvidence.providerStopObserved}; ` +
         `heartbeatExpiry=${reapEvidence.heartbeatExpiryDeadline}; ` +
-        `reapedRefAbsent=true; replacement=${recovery.messageId}/completed; ` +
+        `reapedRefAbsent=true; replacement=${recoveryMessageId}/completed; ` +
         `oldRef=${allocation}!=newRef=${replacement}`,
       events,
       durationMs: Date.now() - startedAt,
@@ -786,34 +788,18 @@ async function runWrapperFreezeInflightReap(
 
     await waitForAllocationAbsent(deadline, sandbox, session, 'inflight reap', RECOVERY_BUDGET_MS);
 
-    const recovery = await sendTurn(
+    const { messageId: recoveryMessageId, replacement } = await sendRecoveryTurn({
       deadline,
-      scenarioConfig,
-      session.cloudAgentSessionId,
-      fakeDirective(`echo:after-freeze-${runId}`),
-      'replacement turn',
-      RECOVERY_BUDGET_MS
-    );
-    streams.push(recovery.stream);
-    events.push(...recovery.stream.events);
-    await awaitCorrelatedChildText({
-      stream: recovery.stream,
-      parentMessageId: recovery.messageId,
-      timeoutMs: Math.max(
-        1,
-        Math.min(CONTENT_CORRELATION_BUDGET_MS, deadline.remaining('replacement turn content'))
-      ),
-      label: 'replacement turn',
-      ready: text => echoPayloadMatches(text, `after-freeze-${runId}`),
-    });
-    const replacement = await waitForDistinctAllocation(
-      deadline,
+      config: scenarioConfig,
       sandbox,
       session,
-      allocation,
-      'replacement',
-      RECOVERY_BUDGET_MS
-    );
+      streams,
+      events,
+      directive: fakeDirective(`echo:after-freeze-${runId}`),
+      label: 'replacement turn',
+      expectedPayload: `after-freeze-${runId}`,
+      previous: allocation,
+    });
     const reapEvidence = await deadline.within('inflight reap evidence', signal =>
       faults.observeReapEvidence({
         reapedAllocationRef: allocation,
@@ -847,7 +833,7 @@ async function runWrapperFreezeInflightReap(
         `held=${held.messageId}; reason=connection_lost; settledReap=true; ` +
         `cause=${reapEvidence.physicalStopCause ?? 'none'}; providerStop=${reapEvidence.providerStopObserved}; ` +
         `routeStaleActive=${reapEvidence.routeStaleActive}; reapedRefAbsent=true; ` +
-        `replacement=${recovery.messageId}/completed; oldRef=${allocation}!=newRef=${replacement}`,
+        `replacement=${recoveryMessageId}/completed; oldRef=${allocation}!=newRef=${replacement}`,
       events,
       durationMs: Date.now() - startedAt,
     };

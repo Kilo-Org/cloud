@@ -12,7 +12,6 @@ import {
   TableHeader,
   TableRow,
 } from '@/components/ui/table';
-import { apiKindLabel } from '@/lib/api-kind-labels';
 import { useTRPC } from '@/lib/trpc/utils';
 import { ABSENT_CELL, DetailGrid, DetailSection, LabelHint, ToneBadge } from './detail-primitives';
 import {
@@ -27,9 +26,10 @@ import { ABSENT, formatDurationMs, formatMicrodollarsAsUsd, formatRequestTime } 
 import { RoutingSections, copyableItem, userLabel } from './RequestLogDetailsSheet';
 import { RequestSheetFrame } from './RequestSheetFrame';
 
-function requestedModel(details: EnkryptRequestDetails | undefined) {
+function requestedModel(call: EnkryptUsageRow, details: EnkryptRequestDetails | undefined) {
   const routing = details?.metadata.status === 'available' ? details.metadata.routing : null;
   return (
+    call.requested_model ??
     details?.inference?.requested_model ??
     details?.inference?.model ??
     routing?.requested_model ??
@@ -56,14 +56,13 @@ function RequestSection({
     >
       <DetailGrid
         items={[
-          copyableItem('Requested model', requestedModel(details)),
+          copyableItem('Requested model', requestedModel(call, details)),
           copyableItem('Served model', inference?.model),
           { label: 'Provider', value: inference?.provider ?? ABSENT },
           {
             label: 'Inference cost',
             value: inference ? formatMicrodollarsAsUsd(inference.cost_microdollars) : ABSENT,
           },
-          { label: 'API', value: apiKindLabel(call.api_kind) },
           copyableItem('Session', call.session_id),
           copyableItem('Request ID', call.request_id),
         ]}
@@ -131,7 +130,7 @@ function CallsSection({ calls, selectedId }: { calls: EnkryptUsageRow[]; selecte
                     {formatMicrodollarsAsUsd(call.charged_microdollars)}
                   </TableCell>
                   <TableCell className="text-right whitespace-nowrap tabular-nums">
-                    {formatDurationMs(call.added_latency_ms)}
+                    {formatDurationMs(call.latency_ms)}
                   </TableCell>
                 </TableRow>
               );
@@ -178,7 +177,7 @@ export function EnkryptRequestSheet({
       onOpenChange={onOpenChange}
       content={
         call && {
-          title: requestedModel(details) ?? 'Request',
+          title: requestedModel(call, details) ?? 'Request',
           description: (
             <>
               {formatRequestTime(call.created_at)} · {userLabel(call.user)}

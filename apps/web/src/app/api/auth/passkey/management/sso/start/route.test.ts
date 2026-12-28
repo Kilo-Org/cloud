@@ -1,10 +1,18 @@
 import { NextRequest } from 'next/server';
 import { eq } from 'drizzle-orm';
+import { randomBytes } from 'crypto';
 
+jest.mock('@kilocode/web-shared/lib/redis', () => ({
+  getRedisClient: () =>
+    jest
+      .requireActual<typeof CounterRedisModule>('@/tests/helpers/counter-redis.helper')
+      .counterRedis.getClient(),
+}));
 jest.mock('@kilocode/web-shared/lib/user/server');
 jest.mock('@/lib/auth/native-admission', () => ({
   ...(jest.requireActual('@/lib/auth/native-admission') as object),
   verifyAdmissionAsync: jest.fn(),
+  persistAttestedKey: jest.fn(),
 }));
 jest.mock('@kilocode/web-shared/lib/organizations/organization-sso-policy', () => ({
   ...(jest.requireActual(
@@ -17,23 +25,47 @@ jest.mock('@sentry/nextjs', () => ({
 }));
 
 import { getUserFromAuth } from '@kilocode/web-shared/lib/user/server';
-import { verifyAdmissionAsync } from '@/lib/auth/native-admission';
+import {
+  KeyCollisionError,
+  persistAttestedKey,
+  verifyAdmissionAsync,
+} from '@/lib/auth/native-admission';
+import type * as NativeAdmissionModule from '@/lib/auth/native-admission';
 import { resolveSsoAuthorityForDomain } from '@kilocode/web-shared/lib/organizations/organization-sso-policy';
 import { db } from '@kilocode/web-shared/lib/drizzle';
-import { device_sessions, passkey_management_authorizations, type User } from '@kilocode/db/schema';
+import {
+  device_sessions,
+  native_attested_keys,
+  passkey_management_authorizations,
+  type User,
+} from '@kilocode/db/schema';
 import { insertTestUser } from '@kilocode/web-shared/tests/helpers/user.helper';
+import type * as CounterRedisModule from '@/tests/helpers/counter-redis.helper';
+import { counterRedis } from '@/tests/helpers/counter-redis.helper';
 import { POST } from './route';
 
 const mockGetUserFromAuth = jest.mocked(getUserFromAuth);
 const mockVerifyAdmissionAsync = jest.mocked(verifyAdmissionAsync);
+const mockPersistAttestedKey = jest.mocked(persistAttestedKey);
 const mockResolveAuthority = jest.mocked(resolveSsoAuthorityForDomain);
+const realNativeAdmissionModule = jest.requireActual<typeof NativeAdmissionModule>(
+  '@/lib/auth/native-admission'
+);
+
+function iosKeyId(): string {
+  return randomBytes(32).toString('base64url');
+}
 
 const ORGANIZATION_ID = 'org_sso_required';
+// A five-segment base64url JWE spelling at least 100 chars long: the shape
+// `classifyAdmissionPayload` requires before the mocked verifier runs.
+const androidPlayIntegrityPayload = `${'a'.repeat(30)}.${'b'.repeat(30)}.${'c'.repeat(30)}.${'d'.repeat(30)}.${'e'.repeat(30)}`;
+
 const admission = {
   platform: 'android',
   kind: 'assertion',
   challenge: 'challenge',
-  payload: 'integrity-token',
+  payload: androidPlayIntegrityPayload,
 };
 
 function createRequest(body: unknown): NextRequest {
@@ -79,11 +111,14 @@ async function requestCount(kiloUserId: string): Promise<number> {
 describe('POST /api/auth/passkey/management/sso/start', () => {
   beforeEach(() => {
     jest.clearAllMocks();
+    counterRedis.reset();
     mockVerifyAdmissionAsync.mockResolvedValue({ ok: true } as never);
+    mockPersistAttestedKey.mockImplementation(realNativeAdmissionModule.persistAttestedKey);
     mockResolveAuthority.mockResolvedValue({
       status: 'required',
       domain: 'example.com',
       sourceOrganizationId: ORGANIZATION_ID,
+      workosOrganizationId: null,
     });
   });
 
@@ -122,6 +157,147 @@ describe('POST /api/auth/passkey/management/sso/start', () => {
       ssoOrganizationId: ORGANIZATION_ID,
       deviceSessionId,
     });
+  });
+
+  it('limits starts per account before verifying another device proof', async () => {
+    const user = await insertTestUser();
+    authenticate(user, await insertNativeSession(user.id));
+    mockVerifyAdmissionAsync.mockResolvedValue({
+      ok: false,
+      errorCode: 'ADMISSION_REQUIRED',
+    } as never);
+
+    for (let index = 0; index < 20; index++) {
+      expect((await POST(createRequest({ operation: 'enroll', admission }))).status).toBe(403);
+    }
+
+    expect((await POST(createRequest({ operation: 'enroll', admission }))).status).toBe(429);
+    expect(mockVerifyAdmissionAsync).toHaveBeenCalledTimes(20);
+  });
+
+  it('refuses a device key bound to a different account before starting SSO', async () => {
+    const user = await insertTestUser();
+    authenticate(user, await insertNativeSession(user.id));
+    mockVerifyAdmissionAsync.mockResolvedValueOnce({
+      ok: true,
+      platform: 'ios',
+      keyId: 'existing-key',
+      existingKeyUserId: 'another-user',
+    });
+
+    const response = await POST(createRequest({ operation: 'enroll', admission }));
+
+    expect(response.status).toBe(403);
+    await expect(response.json()).resolves.toEqual({ error: 'ADMISSION_REQUIRED' });
+    await expect(requestCount(user.id)).resolves.toBe(0);
+  });
+
+  it('passes the unknown-key recovery hint on a refused iOS assertion', async () => {
+    const user = await insertTestUser();
+    const deviceSessionId = await insertNativeSession(user.id);
+    authenticate(user, deviceSessionId);
+    mockVerifyAdmissionAsync.mockResolvedValueOnce({
+      ok: false,
+      errorCode: 'ADMISSION_REQUIRED',
+      recovery: 'IOS_ASSERTION_UNKNOWN_KEY',
+    } as never);
+
+    const response = await POST(createRequest({ operation: 'enroll', admission }));
+
+    expect(response.status).toBe(403);
+    await expect(response.json()).resolves.toEqual({
+      error: 'ADMISSION_REQUIRED',
+      recovery: 'IOS_ASSERTION_UNKNOWN_KEY',
+    });
+    expect(mockPersistAttestedKey).not.toHaveBeenCalled();
+    await expect(requestCount(user.id)).resolves.toBe(0);
+  });
+
+  it('persists a verified iOS attestation before starting SSO', async () => {
+    const user = await insertTestUser();
+    const deviceSessionId = await insertNativeSession(user.id);
+    authenticate(user, deviceSessionId);
+    const keyId = iosKeyId();
+    mockVerifyAdmissionAsync.mockResolvedValueOnce({
+      ok: true,
+      platform: 'ios',
+      keyId,
+      publicKey: 'cHVibGljLWtleQ==',
+    });
+
+    const response = await POST(createRequest({ operation: 'enroll', admission }));
+
+    expect(response.status).toBe(200);
+    const rows = await db
+      .select({ kiloUserId: native_attested_keys.kilo_user_id })
+      .from(native_attested_keys)
+      .where(eq(native_attested_keys.key_id, keyId));
+    expect(rows).toEqual([{ kiloUserId: user.id }]);
+  });
+
+  it('refuses an attested key collision before writing an SSO request', async () => {
+    const user = await insertTestUser();
+    const deviceSessionId = await insertNativeSession(user.id);
+    authenticate(user, deviceSessionId);
+    const keyId = iosKeyId();
+    const other = await insertTestUser();
+    await db.insert(native_attested_keys).values({
+      key_id: keyId,
+      kilo_user_id: other.id,
+      platform: 'ios',
+      public_key: 'existing-key',
+      attested_at: new Date().toISOString(),
+    });
+    mockVerifyAdmissionAsync.mockResolvedValueOnce({
+      ok: true,
+      platform: 'ios',
+      keyId,
+      publicKey: 'cHVibGljLWtleQ==',
+    });
+
+    const response = await POST(createRequest({ operation: 'enroll', admission }));
+
+    expect(response.status).toBe(403);
+    await expect(response.json()).resolves.toEqual({ error: 'ADMISSION_REQUIRED' });
+    await expect(requestCount(user.id)).resolves.toBe(0);
+  });
+
+  it('returns INTERNAL_ERROR when key persistence fails without writing an SSO request', async () => {
+    const user = await insertTestUser();
+    const deviceSessionId = await insertNativeSession(user.id);
+    authenticate(user, deviceSessionId);
+    mockVerifyAdmissionAsync.mockResolvedValueOnce({
+      ok: true,
+      platform: 'ios',
+      keyId: iosKeyId(),
+      publicKey: 'cHVibGljLWtleQ==',
+    });
+    mockPersistAttestedKey.mockRejectedValueOnce(new Error('key store down'));
+
+    const response = await POST(createRequest({ operation: 'enroll', admission }));
+
+    expect(response.status).toBe(500);
+    await expect(response.json()).resolves.toEqual({ error: 'INTERNAL_ERROR' });
+    await expect(requestCount(user.id)).resolves.toBe(0);
+  });
+
+  it('refuses a persistence collision before writing an SSO request', async () => {
+    const user = await insertTestUser();
+    const deviceSessionId = await insertNativeSession(user.id);
+    authenticate(user, deviceSessionId);
+    mockVerifyAdmissionAsync.mockResolvedValueOnce({
+      ok: true,
+      platform: 'ios',
+      keyId: iosKeyId(),
+      publicKey: 'cHVibGljLWtleQ==',
+    });
+    mockPersistAttestedKey.mockRejectedValueOnce(new KeyCollisionError());
+
+    const response = await POST(createRequest({ operation: 'enroll', admission }));
+
+    expect(response.status).toBe(403);
+    await expect(response.json()).resolves.toEqual({ error: 'ADMISSION_REQUIRED' });
+    await expect(requestCount(user.id)).resolves.toBe(0);
   });
 
   it('refuses SSO when the domain does not require it', async () => {

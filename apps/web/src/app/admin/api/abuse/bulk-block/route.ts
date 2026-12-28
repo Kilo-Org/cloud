@@ -13,8 +13,17 @@ import {
   setAdminAuditOutcome,
   userActionTarget,
 } from '@kilocode/web-shared/lib/admin/admin-action-audit';
-import { bulkBlockUsers, type BulkBlockResponse } from '@/lib/abuse/bulkBlock';
+import {
+  bulkBlockRecipientSetDigest,
+  bulkBlockUsers,
+  type BulkBlockResponse,
+} from '@/lib/abuse/bulkBlock';
+import { BoundedJsonTooLargeError, readBoundedJson } from '@/lib/auth/bounded-json';
 import { BULK_BLOCK_MAX_IDENTIFIERS } from '@/lib/abuse/bulk-block-limit';
+
+export const maxDuration = 120;
+
+const MAX_BULK_BLOCK_BODY_BYTES = 1024 * 1024;
 
 const schema = z.object({
   kilo_user_emails_or_ids: z
@@ -24,15 +33,48 @@ const schema = z.object({
   block_reason: z.string().trim().min(1),
 });
 
+type BulkBlockBody = z.infer<typeof schema>;
+type BulkBlockBodyRead = z.ZodSafeParseResult<BulkBlockBody> | 'too_large';
+
+async function readBulkBlockBody(request: NextRequest): Promise<BulkBlockBodyRead> {
+  try {
+    return schema.safeParse(await readBoundedJson(request, MAX_BULK_BLOCK_BODY_BYTES));
+  } catch (error) {
+    if (!(error instanceof BoundedJsonTooLargeError)) throw error;
+    return 'too_large';
+  }
+}
+
 export const POST = auditedAdminRoute(
   { kind: 'handler', actions: ['user.bulk_block'] },
   async (request: NextRequest): Promise<NextResponse<BulkBlockResponse | { error: string }>> => {
-    const { user, authFailedResponse } = await getUserFromAuth({ adminOnly: true });
+    // One body read per request, shared by the proof binding and the handler,
+    // so the operation proof names the exact sorted recipient set this request blocks.
+    let bodyRead: Promise<BulkBlockBodyRead> | null = null;
+    const readBody = () => (bodyRead ??= readBulkBlockBody(request));
+    const { user, authFailedResponse } = await getUserFromAuth({
+      adminOnly: true,
+      requestTarget: async () => {
+        const body = await readBody();
+        return {
+          kind: 'user',
+          id:
+            body !== 'too_large' && body.success
+              ? bulkBlockRecipientSetDigest(body.data.kilo_user_emails_or_ids)
+              : null,
+        };
+      },
+    });
     if (authFailedResponse) return authFailedResponse;
     setAdminAuditActor(user);
 
-    const body: unknown = await request.json().catch(() => undefined);
-    const parsed = schema.safeParse(body);
+    const parsed = await readBody();
+    if (parsed === 'too_large') {
+      return NextResponse.json(
+        { success: false, error: 'Request body too large', foundIds: [] },
+        { status: 413 }
+      );
+    }
     if (!parsed.success)
       return NextResponse.json(
         {
@@ -46,16 +88,21 @@ export const POST = auditedAdminRoute(
     const blockReason = redactEmailAddressesInAuditText(block_reason);
     const audit = adminActionContextFromHeaders(user, request.headers);
     // One row per user the update actually blocked.
-    const result = await bulkBlockUsers(kilo_user_emails_or_ids, block_reason, user.id, userIds =>
-      recordAdminActions(
-        audit,
-        userIds.map(userId => ({
-          action: 'user.bulk_block',
-          target: userActionTarget(userId),
-          message: 'Blocked in a bulk block',
-          metadata: { blockReason, batchSize: userIds.length },
-        }))
-      )
+    const result = await bulkBlockUsers(
+      kilo_user_emails_or_ids,
+      block_reason,
+      user.id,
+      async userIds => {
+        await recordAdminActions(
+          audit,
+          userIds.map(userId => ({
+            action: 'user.bulk_block',
+            target: userActionTarget(userId),
+            message: 'Blocked in a bulk block',
+            metadata: { blockReason, batchSize: userIds.length },
+          }))
+        );
+      }
     );
     if (result.success && result.updatedCount === 0) {
       await recordAdminAction(audit, {
@@ -75,8 +122,20 @@ export const POST = auditedAdminRoute(
         errorCode: result.batchFailure.code,
         inputRejected: false,
       });
+    } else if (!result.success && result.forbiddenSuperadmin) {
+      setAdminAuditOutcome({
+        outcome: 'failure',
+        errorCode: '403',
+        inputRejected: false,
+      });
     }
-    const status = result.success ? 200 : result.batchFailure ? 500 : 400;
+    const status = result.success
+      ? 200
+      : result.batchFailure
+        ? 500
+        : result.forbiddenSuperadmin
+          ? 403
+          : 400;
     return NextResponse.json(result, { status });
   }
 );

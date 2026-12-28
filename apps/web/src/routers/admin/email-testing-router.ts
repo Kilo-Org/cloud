@@ -2,11 +2,7 @@ import { TRPCError } from '@trpc/server';
 import { SUPPORT_EMAIL } from '@kilocode/app-shared/support';
 import { adminProcedure, createTRPCRouter } from '@kilocode/web-shared/lib/trpc/init';
 import { NEXTAUTH_URL } from '@kilocode/web-shared/lib/config.server';
-import {
-  getEmailVerificationRecipient,
-  sendViaMailgun,
-} from '@kilocode/web-shared/lib/email-mailgun';
-import { verifyEmail } from '@kilocode/web-shared/lib/email-neverbounce';
+import { sendViaMailgun } from '@kilocode/web-shared/lib/email-mailgun';
 import {
   subjects,
   creditsVars,
@@ -14,6 +10,8 @@ import {
   buildCreditsTopUpExpirySection,
   buildCreditsTopUpReceiptSection,
   buildCreditsTopUpServiceFeeSection,
+  buildMaintenanceAffectedServicesSection,
+  buildMaintenanceAdminMessageSection,
   RawHtml,
   renderNonAutolinkedText,
   renderTemplate,
@@ -22,11 +20,13 @@ import {
 import { securityFindingTemplateVars } from '@/lib/security-notification-email-vars';
 import { USER_DELETION_COMPLETION_HTML } from '@kilocode/web-shared/lib/user/deletion-queue/deletion-constants';
 import * as z from 'zod';
-import { getLowerDomainFromEmail } from '@kilocode/web-shared/lib/email-address';
+import { getLowerDomainFromEmail, normalizeEmail } from '@kilocode/web-shared/lib/email-address';
 import { recordAdminAction } from '@kilocode/web-shared/lib/admin/admin-action-audit';
 import { format } from 'date-fns';
+import { MAGIC_LINK_EXPIRY_MINUTES } from '@kilocode/web-shared/lib/auth/email-code-policy';
 import { getPaidCreditTerms } from '@kilocode/web-shared/lib/paidCreditPolicy.server';
 import { addCalendarYearUtc } from '@kilocode/web-shared/lib/paidCreditPolicy';
+import { enforceProcedureRateLimit } from '../procedure-rate-limit';
 
 const templateNames = Object.keys(subjects) as [TemplateName, ...TemplateName[]];
 
@@ -89,8 +89,8 @@ export function fixtureTemplateVars(template: TemplateName): Record<string, stri
         // fixture URL — non-functional by design (no real token in DB)
         magic_link_url: `${NEXTAUTH_URL}/auth/magic?token=fixture-token`,
         email: 'user@example.com',
-        expires_in: '24 hours',
-        expires_at: new Date(Date.now() + 24 * 60 * 60 * 1000).toISOString(),
+        expires_in: `${MAGIC_LINK_EXPIRY_MINUTES} minutes`,
+        expires_at: new Date(Date.now() + MAGIC_LINK_EXPIRY_MINUTES * 60 * 1000).toISOString(),
         app_url: NEXTAUTH_URL,
       };
     case 'signInCode':
@@ -239,6 +239,27 @@ export function fixtureTemplateVars(template: TemplateName): Record<string, stri
         ),
         version_change_section:
           'Upgrading from v1.2.3 (OpenClaw 0.9.0) to v1.2.4 (OpenClaw 0.9.1).',
+      };
+    case 'maintenanceNotice':
+      return {
+        user_first_name: 'Alice',
+        maintenance_title: 'Database upgrade',
+        window_starts_at_display: 'Dec 2, 2026, 4:30 PM UTC',
+        window_ends_at_display: 'Dec 2, 2026, 6:30 PM UTC',
+        affected_services_section: buildMaintenanceAffectedServicesSection([
+          'Web app',
+          'Cloud Agents',
+        ]),
+        admin_message_section: buildMaintenanceAdminMessageSection(
+          'Expect brief interruptions while we upgrade the database.\nThanks for your patience.'
+        ),
+      };
+    case 'maintenanceCancelled':
+      return {
+        user_first_name: 'Alice',
+        maintenance_title: 'Database upgrade',
+        window_starts_at_display: 'Dec 2, 2026, 4:30 PM UTC',
+        window_ends_at_display: 'Dec 2, 2026, 6:30 PM UTC',
       };
     case 'clawSuspendedTrial':
     case 'clawSuspendedSubscription':
@@ -440,22 +461,22 @@ export const emailTestingRouter = createTRPCRouter({
     .input(
       z.object({
         template: TemplateNameSchema,
-        recipient: z.string().email(),
+        recipient: z.string().max(254).email(),
       })
     )
     .mutation(async ({ input, ctx }) => {
-      const verificationRecipient = getEmailVerificationRecipient(input.recipient);
-      if (verificationRecipient) {
-        const isSafeToSend = await verifyEmail(verificationRecipient);
-        if (!isSafeToSend) {
-          throw new TRPCError({
-            code: 'BAD_REQUEST',
-            message:
-              'Email blocked by NeverBounce verification. This address is invalid or disposable.',
-          });
-        }
-      }
-
+      await enforceProcedureRateLimit({
+        operation: 'email-test-actor',
+        subject: ctx.user.id,
+        limit: 20,
+        windowSeconds: 3600,
+      });
+      await enforceProcedureRateLimit({
+        operation: 'email-test-recipient',
+        subject: normalizeEmail(input.recipient),
+        limit: 5,
+        windowSeconds: 3600,
+      });
       const vars = fixtureTemplateVars(input.template);
       const subject = subjects[input.template];
       const html = renderTemplate(input.template, {

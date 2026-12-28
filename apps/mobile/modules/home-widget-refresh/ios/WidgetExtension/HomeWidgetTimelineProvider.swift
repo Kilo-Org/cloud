@@ -27,20 +27,14 @@ struct HomeWidgetTimelineProvider: TimelineProvider {
     Task {
       await HomeWidgetRefreshStore.refresh()
       base.getTimeline(in: context) { timeline in
-        let next = HomeWidgetRefreshStore.locked { defaults -> Double? in
-          guard !defaults.bool(forKey: "homeWidgetFixture"),
-                HomeWidgetRefreshStore.context() != nil else { return nil }
-          return defaults.double(forKey: "homeWidgetRefreshAt")
-        } ?? nil
-        guard let next else {
+        // One locked snapshot decides whether to wake and when; WidgetKit budgets
+        // requests, so the requested wake is not an exact alarm.
+        switch HomeWidgetRefreshStore.timelinePolicy(now: Date()) {
+        case .never:
           completion(Timeline(entries: timeline.entries, policy: .never))
-          return
+        case .after(let wake):
+          completion(Timeline(entries: timeline.entries, policy: .after(wake)))
         }
-        // WidgetKit budgets requests; the requested wake is not an exact alarm.
-        let now = Date().timeIntervalSince1970
-        let retryDelay = HomeWidgetRefreshStore.locked { $0.double(forKey: "homeWidgetRefreshDelay") } ?? 0
-        let wake = Date(timeIntervalSince1970: next / 1000 > now ? max(now + 900, next / 1000) : now + max(900, retryDelay))
-        completion(Timeline(entries: timeline.entries, policy: .after(wake)))
       }
     }
   }

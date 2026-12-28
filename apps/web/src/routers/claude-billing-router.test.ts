@@ -1,16 +1,59 @@
+import type * as claudeBillingStoreModule from '@kilocode/web-shared/lib/ai-gateway/claude-billing/store';
+import type * as organizationsUtilsModule from '@kilocode/web-shared/routers/organizations/utils';
+
 jest.mock('@kilocode/web-shared/lib/ai-gateway/claude-billing/operator', () => ({
   getClaudeOperatorToken: jest.fn(async () => 'router-operator-token'),
   isClaudeOperatorConfigured: jest.fn(() => false),
   unlinkClaudeUserProfile: jest.fn(async () => ({ kind: 'unlinked', revokedConnectionIds: [] })),
 }));
 
+const mockGetGrantedClaudeBillingConnection = jest.fn<
+  ReturnType<typeof claudeBillingStoreModule.getGrantedClaudeBillingConnection>,
+  Parameters<typeof claudeBillingStoreModule.getGrantedClaudeBillingConnection>
+>();
+const mockLoadClaudeBillingSharingScopes = jest.fn<
+  ReturnType<typeof claudeBillingStoreModule.loadClaudeBillingSharingScopes>,
+  Parameters<typeof claudeBillingStoreModule.loadClaudeBillingSharingScopes>
+>();
+const mockEnsureOrganizationAccess = jest.fn<
+  ReturnType<typeof organizationsUtilsModule.ensureOrganizationAccess>,
+  Parameters<typeof organizationsUtilsModule.ensureOrganizationAccess>
+>();
+
 jest.mock('@kilocode/web-shared/lib/auth/claude/config', () => ({
   ...jest.requireActual<typeof claudeConfigModule>('@kilocode/web-shared/lib/auth/claude/config'),
   isClaudeBillingLinkingConfigured: jest.fn(async () => true),
 }));
 
+jest.mock('@kilocode/web-shared/lib/ai-gateway/claude-billing/store', () => {
+  const actual = jest.requireActual<typeof claudeBillingStoreModule>(
+    '@kilocode/web-shared/lib/ai-gateway/claude-billing/store'
+  );
+  return {
+    ...actual,
+    getGrantedClaudeBillingConnection: (
+      ...args: Parameters<typeof actual.getGrantedClaudeBillingConnection>
+    ) => mockGetGrantedClaudeBillingConnection(...args),
+    loadClaudeBillingSharingScopes: (
+      ...args: Parameters<typeof actual.loadClaudeBillingSharingScopes>
+    ) => mockLoadClaudeBillingSharingScopes(...args),
+  };
+});
+
+jest.mock('@kilocode/web-shared/routers/organizations/utils', () => {
+  const actual = jest.requireActual<typeof organizationsUtilsModule>(
+    '@kilocode/web-shared/routers/organizations/utils'
+  );
+  return {
+    ...actual,
+    ensureOrganizationAccess: (...args: Parameters<typeof actual.ensureOrganizationAccess>) =>
+      mockEnsureOrganizationAccess(...args),
+  };
+});
+
 import type * as claudeConfigModule from '@kilocode/web-shared/lib/auth/claude/config';
 import { afterEach, beforeEach, describe, expect, it } from '@jest/globals';
+import { TRPCError } from '@trpc/server';
 import { eq } from 'drizzle-orm';
 import {
   claude_billing_connection_grants,
@@ -32,6 +75,14 @@ import { insertTestUser } from '@kilocode/web-shared/tests/helpers/user.helper';
 import { claudeBillingRouter } from './claude-billing-router';
 
 const createCaller = createCallerFactory(claudeBillingRouter);
+
+async function waitForMockCalls(predicate: () => boolean): Promise<void> {
+  for (let attempt = 0; attempt < 200; attempt += 1) {
+    if (predicate()) return;
+    await new Promise<void>(resolve => setImmediate(resolve));
+  }
+  throw new Error('Timed out waiting for mocked calls');
+}
 
 async function callerFor(userId: string) {
   const user = await findUserById(userId);
@@ -86,6 +137,19 @@ beforeEach(() => {
     .mocked(unlinkClaudeUserProfile)
     .mockReset()
     .mockResolvedValue({ kind: 'unlinked', revokedConnectionIds: [] });
+  const actualStore = jest.requireActual<typeof claudeBillingStoreModule>(
+    '@kilocode/web-shared/lib/ai-gateway/claude-billing/store'
+  );
+  mockGetGrantedClaudeBillingConnection
+    .mockReset()
+    .mockImplementation(actualStore.getGrantedClaudeBillingConnection);
+  mockLoadClaudeBillingSharingScopes
+    .mockReset()
+    .mockImplementation(actualStore.loadClaudeBillingSharingScopes);
+  const actualUtils = jest.requireActual<typeof organizationsUtilsModule>(
+    '@kilocode/web-shared/routers/organizations/utils'
+  );
+  mockEnsureOrganizationAccess.mockReset().mockImplementation(actualUtils.ensureOrganizationAccess);
 });
 
 afterEach(() => {
@@ -135,6 +199,26 @@ describe('claudeBillingRouter.sharePersonal', () => {
 
     await expect(caller.sharePersonal({ organizationId: org.id })).rejects.toMatchObject({
       code: 'CONFLICT',
+    });
+  });
+
+  it('shares from a UTS browser session', async () => {
+    const user = await insertTestUser();
+    const org = await createTestOrganization('Claude router uts', user.id, 0);
+    await seedConnectedPersonal(user.id);
+    const utsCaller = createCaller({
+      user,
+      credential: 'uts_session',
+      authViaToken: false,
+      webSessionId: 'router-test-uts-session',
+      webSessionPepper: user.web_session_pepper,
+      browserSessionFamily: 'uts',
+      headersList: new Headers(),
+    });
+
+    await expect(utsCaller.sharePersonal({ organizationId: org.id })).resolves.toMatchObject({
+      state: 'connected',
+      canSharePersonal: false,
     });
   });
 
@@ -236,6 +320,75 @@ describe('claudeBillingRouter.share and multi-account flows', () => {
     ]);
     expect(fetchMock).toHaveBeenCalledTimes(2);
     expect(String(fetchMock.mock.calls[1]?.[0])).toContain(organizationPayer.user_profile_id);
+  });
+
+  it('forbids a former connector with a personal grant from sharing a payer reconnected by another admin', async () => {
+    const alice = await insertTestUser();
+    const bob = await insertTestUser();
+    const org = await createTestOrganization('Reconnected Guard Org', alice.id, 0);
+    const targetOne = await createTestOrganization('Reconnected Target One', alice.id, 0);
+    const targetTwo = await createTestOrganization('Reconnected Target Two', alice.id, 0);
+    await db.insert(organization_memberships).values({
+      organization_id: org.id,
+      kilo_user_id: bob.id,
+      role: 'admin',
+    });
+    const payer = await seedConnectedOrganization(org.id, alice.id);
+    await db.insert(claude_billing_connection_grants).values([
+      {
+        payer_connection_id: payer.id,
+        kilo_user_id: null,
+        organization_id: org.id,
+        created_by: alice.id,
+      },
+      {
+        payer_connection_id: payer.id,
+        kilo_user_id: alice.id,
+        organization_id: null,
+        created_by: alice.id,
+      },
+    ]);
+    // Another organization admin reconnects the shared payer; Alice keeps her
+    // personal grant but is no longer the connector.
+    await db
+      .update(claude_billing_connections)
+      .set({ created_by: bob.id })
+      .where(eq(claude_billing_connections.id, payer.id));
+
+    const aliceCaller = await callerFor(alice.id);
+    const aliceStatus = await aliceCaller.status({});
+    expect(aliceStatus).toMatchObject({ canSharePersonal: false, shareableLinks: [] });
+    const aliceOrganizationStatus = await aliceCaller.status({ organizationId: org.id });
+    expect(aliceOrganizationStatus.shareableLinks).toEqual([]);
+
+    await expect(aliceCaller.sharePersonal({ organizationId: targetOne.id })).rejects.toMatchObject(
+      { code: 'FORBIDDEN' }
+    );
+    await expect(
+      aliceCaller.share({
+        source: { organizationId: org.id },
+        target: { organizationId: targetTwo.id },
+      })
+    ).rejects.toMatchObject({ code: 'FORBIDDEN' });
+    expect((await aliceCaller.status({ organizationId: targetOne.id })).state).toBe(
+      'not_connected'
+    );
+    expect((await aliceCaller.status({ organizationId: targetTwo.id })).state).toBe(
+      'not_connected'
+    );
+    const targetGrants = await db
+      .select()
+      .from(claude_billing_connection_grants)
+      .where(eq(claude_billing_connection_grants.payer_connection_id, payer.id));
+    expect(targetGrants.map(grant => grant.organization_id)).not.toContain(targetOne.id);
+    expect(targetGrants.map(grant => grant.organization_id)).not.toContain(targetTwo.id);
+
+    const bobCaller = await callerFor(bob.id);
+    const bobAfterShare = await bobCaller.share({
+      source: { organizationId: org.id },
+      target: {},
+    });
+    expect(bobAfterShare).toMatchObject({ state: 'connected' });
   });
 
   it('forbids another admin from sharing an organization payer they did not connect', async () => {
@@ -379,6 +532,44 @@ describe('claudeBillingRouter organization connector state', () => {
     expect(status.connectedAt).not.toBeNull();
   });
 
+  it('reports reconnect_required for an organization row whose payer connector is gone while the grant writer is live', async () => {
+    const payerConnector = await insertTestUser();
+    const grantWriter = await insertTestUser();
+    const organization = await createTestOrganization('Diverged Connector Org', grantWriter.id, 0);
+    const row = await seedConnectedOrganization(organization.id, payerConnector.id);
+    await db.insert(claude_billing_connection_grants).values({
+      payer_connection_id: row.id,
+      kilo_user_id: null,
+      organization_id: organization.id,
+      created_by: grantWriter.id,
+    });
+    const manager = await addManager(organization.id);
+    await eraseAccount(payerConnector.id);
+
+    const status = await (await callerFor(manager.id)).status({ organizationId: organization.id });
+
+    expect(status).toMatchObject({ state: 'reconnect_required', canManage: true });
+  });
+
+  it('keeps connected when an organization row grant writer is erased but the payer connector is live', async () => {
+    const payerConnector = await insertTestUser();
+    const grantWriter = await insertTestUser();
+    const organization = await createTestOrganization('Live Connector Org', grantWriter.id, 0);
+    const row = await seedConnectedOrganization(organization.id, payerConnector.id);
+    await db.insert(claude_billing_connection_grants).values({
+      payer_connection_id: row.id,
+      kilo_user_id: null,
+      organization_id: organization.id,
+      created_by: grantWriter.id,
+    });
+    const manager = await addManager(organization.id);
+    await eraseAccount(grantWriter.id);
+
+    const status = await (await callerFor(manager.id)).status({ organizationId: organization.id });
+
+    expect(status).toMatchObject({ state: 'connected', canManage: true });
+  });
+
   it('keeps connected for a live connector and for a personal row', async () => {
     const connector = await insertTestUser();
     const { org } = await seedOrganizationConnection(connector.id);
@@ -438,6 +629,43 @@ describe('claudeBillingRouter.status linking availability', () => {
     expect(status).toMatchObject({ state: 'not_connected', linkingAvailable: true });
   });
 
+  it('starts the linking configuration check before connection and sharing reads finish', async () => {
+    jest.mocked(isClaudeOperatorConfigured).mockReturnValue(true);
+    const granted = Promise.withResolvers<unknown>();
+    const scopes = Promise.withResolvers<unknown>();
+    mockGetGrantedClaudeBillingConnection.mockImplementation(
+      () => granted.promise as ReturnType<typeof mockGetGrantedClaudeBillingConnection>
+    );
+    mockLoadClaudeBillingSharingScopes.mockImplementation(
+      () => scopes.promise as ReturnType<typeof mockLoadClaudeBillingSharingScopes>
+    );
+    let configStarted = false;
+    jest.mocked(isClaudeBillingLinkingConfigured).mockImplementation(async () => {
+      configStarted = true;
+      return true;
+    });
+    const user = await insertTestUser();
+    const caller = await callerFor(user.id);
+
+    const pending = caller.status({});
+    try {
+      await waitForMockCalls(
+        () =>
+          configStarted &&
+          mockGetGrantedClaudeBillingConnection.mock.calls.length > 0 &&
+          mockLoadClaudeBillingSharingScopes.mock.calls.length > 0
+      );
+      expect(configStarted).toBe(true);
+      expect(mockGetGrantedClaudeBillingConnection).toHaveBeenCalledTimes(1);
+      expect(mockLoadClaudeBillingSharingScopes).toHaveBeenCalledTimes(1);
+    } finally {
+      granted.resolve(null);
+      scopes.resolve({ visibleOrgIds: [], managedOrgIds: [], orgNames: new Map() });
+    }
+
+    await expect(pending).resolves.toMatchObject({ linkingAvailable: true });
+  });
+
   it.each<[string, boolean, boolean]>([
     ['the billing OAuth app', false, true],
     ['the operator credentials', true, false],
@@ -449,5 +677,179 @@ describe('claudeBillingRouter.status linking availability', () => {
     const status = await (await callerFor(user.id)).status({});
 
     expect(status.linkingAvailable).toBe(false);
+  });
+});
+
+describe('claudeBillingRouter organization status reads', () => {
+  it('overlaps organization access with connection and sharing reads and keeps access errors first', async () => {
+    const access = Promise.withResolvers<unknown>();
+    const granted = Promise.withResolvers<unknown>();
+    const scopes = Promise.withResolvers<unknown>();
+    mockEnsureOrganizationAccess.mockImplementation(
+      () => access.promise as ReturnType<typeof mockEnsureOrganizationAccess>
+    );
+    mockGetGrantedClaudeBillingConnection.mockImplementation(
+      () => granted.promise as ReturnType<typeof mockGetGrantedClaudeBillingConnection>
+    );
+    mockLoadClaudeBillingSharingScopes.mockImplementation(
+      () => scopes.promise as ReturnType<typeof mockLoadClaudeBillingSharingScopes>
+    );
+    const user = await insertTestUser();
+    const org = await createTestOrganization('Concurrent Claude checks Org', user.id, 0);
+    const caller = await callerFor(user.id);
+
+    const pending = caller.status({ organizationId: org.id });
+    await waitForMockCalls(
+      () =>
+        mockEnsureOrganizationAccess.mock.calls.length > 0 &&
+        mockGetGrantedClaudeBillingConnection.mock.calls.length > 0 &&
+        mockLoadClaudeBillingSharingScopes.mock.calls.length > 0
+    );
+
+    expect(mockEnsureOrganizationAccess).toHaveBeenCalledTimes(1);
+    expect(mockGetGrantedClaudeBillingConnection).toHaveBeenCalledTimes(1);
+    expect(mockLoadClaudeBillingSharingScopes).toHaveBeenCalledTimes(1);
+
+    const accessError = new TRPCError({
+      code: 'UNAUTHORIZED',
+      message: 'No organization access',
+    });
+    access.reject(accessError);
+    granted.reject(new Error('connection read failed'));
+    scopes.reject(new Error('sharing read failed'));
+
+    await expect(pending).rejects.toBe(accessError);
+  });
+
+  it('skips sharing scope reads for tenant-scoped credentials', async () => {
+    const user = await findUserById((await insertTestUser()).id);
+    if (!user) throw new Error('Missing user fixture');
+    const caller = createCaller({
+      user,
+      credential: 'human_bearer',
+      authViaToken: true,
+      headersList: new Headers(),
+      utsPersonalScopeOnly: true,
+    });
+    const scopesBefore = mockLoadClaudeBillingSharingScopes.mock.calls.length;
+
+    await caller.status({});
+
+    expect(mockLoadClaudeBillingSharingScopes).toHaveBeenCalledTimes(scopesBefore);
+  });
+});
+
+describe('claudeBillingRouter organization scope enforcement', () => {
+  async function scopedCallerFor(
+    userId: string,
+    scope:
+      | { signedOrganizationId: string }
+      | { utsSignedOrganizationId: string }
+      | { utsPersonalScopeOnly: true }
+  ) {
+    const user = await findUserById(userId);
+    if (!user) throw new Error('Missing user fixture');
+    return createCaller({
+      user,
+      credential: 'human_bearer',
+      authViaToken: true,
+      headersList: new Headers(),
+      ...scope,
+    });
+  }
+
+  it.each(['signedOrganizationId', 'utsSignedOrganizationId'] as const)(
+    'rejects personal status, sharePersonal, and remove for an organization-bound credential (%s)',
+    async scopeField => {
+      const user = await insertTestUser();
+      const org = await createTestOrganization('Claude scope org', user.id, 0);
+      await seedConnectedPersonal(user.id);
+      await seedConnectedOrganization(org.id, user.id);
+
+      const orgCaller = await scopedCallerFor(
+        user.id,
+        scopeField === 'signedOrganizationId'
+          ? { signedOrganizationId: org.id }
+          : { utsSignedOrganizationId: org.id }
+      );
+
+      await expect(orgCaller.status({})).rejects.toMatchObject({
+        code: 'FORBIDDEN',
+        message: 'Organization does not match the credential',
+      });
+      await expect(orgCaller.remove({})).rejects.toMatchObject({
+        code: 'FORBIDDEN',
+        message: 'Organization does not match the credential',
+      });
+      await expect(orgCaller.sharePersonal({ organizationId: org.id })).rejects.toMatchObject({
+        code: 'FORBIDDEN',
+        message: 'Organization does not match the credential',
+      });
+      expect(unlinkClaudeUserProfile).not.toHaveBeenCalled();
+
+      const personalRow = await getClaudeBillingConnection({
+        kind: 'personal',
+        kiloUserId: user.id,
+      });
+      expect(personalRow?.status).toBe('connected');
+
+      await expect(orgCaller.status({ organizationId: org.id })).resolves.toMatchObject({
+        state: 'connected',
+        canSharePersonal: false,
+        shareableLinks: [],
+        sharedWith: [],
+      });
+      await expect(
+        orgCaller.share({ source: {}, target: { organizationId: org.id } })
+      ).rejects.toMatchObject({
+        code: 'FORBIDDEN',
+        message: 'Organization does not match the credential',
+      });
+    }
+  );
+
+  it('rejects status and remove targeting a different organization than the signed scope', async () => {
+    const user = await insertTestUser();
+    const signedOrg = await createTestOrganization('Claude signed org', user.id, 0);
+    const otherOrg = await createTestOrganization('Claude other org', user.id, 0);
+    await seedConnectedOrganization(otherOrg.id, user.id);
+
+    const orgCaller = await scopedCallerFor(user.id, { signedOrganizationId: signedOrg.id });
+
+    await expect(orgCaller.status({ organizationId: otherOrg.id })).rejects.toMatchObject({
+      code: 'FORBIDDEN',
+      message: 'Organization does not match the credential',
+    });
+    await expect(orgCaller.remove({ organizationId: otherOrg.id })).rejects.toMatchObject({
+      code: 'FORBIDDEN',
+      message: 'Organization does not match the credential',
+    });
+    expect(unlinkClaudeUserProfile).not.toHaveBeenCalled();
+  });
+
+  it('rejects organization scope for a personal-only credential while keeping personal access', async () => {
+    const user = await insertTestUser();
+    const org = await createTestOrganization('Claude personal-only org', user.id, 0);
+    await seedConnectedPersonal(user.id);
+    await seedConnectedOrganization(org.id, user.id);
+
+    const personalOnlyCaller = await scopedCallerFor(user.id, { utsPersonalScopeOnly: true });
+
+    await expect(personalOnlyCaller.status({ organizationId: org.id })).rejects.toMatchObject({
+      code: 'FORBIDDEN',
+      message: 'Organization does not match the credential',
+    });
+    await expect(personalOnlyCaller.status({})).resolves.toMatchObject({
+      state: 'connected',
+      canSharePersonal: false,
+      shareableLinks: [],
+      sharedWith: [],
+    });
+    await expect(
+      personalOnlyCaller.share({ source: { organizationId: org.id }, target: {} })
+    ).rejects.toMatchObject({
+      code: 'FORBIDDEN',
+      message: 'Organization does not match the credential',
+    });
   });
 });

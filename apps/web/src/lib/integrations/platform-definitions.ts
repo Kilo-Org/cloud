@@ -104,6 +104,15 @@ export function getPlatformDefinitionCountForOwner(organizationId?: string): num
   return getPlatformDefinitionsForOwner(organizationId).length;
 }
 
+export function getPlatformRoute(platformId: PlatformType, organizationId?: string): string {
+  const definition = PLATFORM_DEFINITIONS.find(def => def.id === platformId);
+  const route = organizationId ? definition?.orgRoute?.(organizationId) : definition?.personalRoute;
+  if (!route) {
+    throw new Error(`No route defined for platform "${platformId}"`);
+  }
+  return route;
+}
+
 type InstallationStatus = Partial<Record<PlatformType, { installed: boolean }>>;
 
 function buildInstallationStatusMap(
@@ -139,6 +148,6 @@ export function buildPlatforms(
       description: def.description,
       status: getStatus(def.id, installations),
       enabled: def.enabled,
-      route: organizationId ? def.orgRoute?.(organizationId) : def.personalRoute,
+      route: organizationId ? getPlatformRoute(def.id, organizationId) : def.personalRoute,
     }));
 }

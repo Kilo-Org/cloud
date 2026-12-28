@@ -1,10 +1,25 @@
 import { describe, test, expect, afterEach } from '@jest/globals';
 import { GET, OPTIONS } from './route';
-import { db } from '@kilocode/web-shared/lib/drizzle';
+import { db, readDb } from '@kilocode/web-shared/lib/drizzle';
 import { organizations, organization_memberships, kilocode_users } from '@kilocode/db/schema';
 import { insertTestUser } from '@kilocode/web-shared/tests/helpers/user.helper';
 import { createTestOrganization } from '@kilocode/web-shared/tests/helpers/organization.helper';
 import type { OrganizationSettings } from '@kilocode/web-shared/lib/organizations/organization-base-types';
+
+jest.mock('@sentry/nextjs', () => ({ captureException: jest.fn() }));
+
+// Without the in-process cache, every GET reads the rows the test inserted.
+jest.mock('@kilocode/web-shared/lib/cached-fetch', () => ({
+  createCachedFetch:
+    <T>(fetcher: () => Promise<T>, _ttlMs: number, fallback: T) =>
+    async () => {
+      try {
+        return await fetcher();
+      } catch {
+        return fallback;
+      }
+    },
+}));
 
 describe('GET /api/public/oss-sponsors', () => {
   afterEach(async () => {
@@ -47,6 +62,39 @@ describe('GET /api/public/oss-sponsors', () => {
     expect(body).toEqual([
       { githubUrl: 'https://github.com/test-org/repo-a', tier: 1 },
     ]);
+  });
+
+  test('projects only OSS sponsor fields and excludes explicit JSON null URLs', async () => {
+    const user = await insertTestUser();
+
+    await createTestOrganization('null-url-repo', user.id, 0, {
+      oss_sponsorship_tier: 1,
+      oss_github_url: null,
+      oss_monthly_credit_amount_microdollars: 10_000_000,
+      default_model: 'synthetic/unrelated-model',
+    } satisfies OrganizationSettings);
+
+    await createTestOrganization('projected-repo', user.id, 0, {
+      oss_sponsorship_tier: 2,
+      oss_github_url: 'https://github.com/projection-org/projected-repo',
+      oss_monthly_credit_amount_microdollars: 10_000_000,
+    } satisfies OrganizationSettings);
+
+    const selectSpy = jest.spyOn(readDb, 'select');
+    try {
+      const response = await GET();
+      const body = await response.json();
+
+      expect(body).toEqual([
+        { githubUrl: 'https://github.com/projection-org/projected-repo', tier: 2 },
+      ]);
+      expect(selectSpy).toHaveBeenCalledTimes(1);
+      const projection = selectSpy.mock.calls[0]?.[0] as Record<string, unknown> | undefined;
+      expect(Object.keys(projection ?? {})).toEqual(['githubUrl', 'tier']);
+      expect(Object.keys(projection ?? {})).not.toContain('settings');
+    } finally {
+      selectSpy.mockRestore();
+    }
   });
 
   test('returns multiple sponsors sorted by database order', async () => {
@@ -95,7 +143,9 @@ describe('GET /api/public/oss-sponsors', () => {
   test('sets Cache-Control and CORS headers', async () => {
     const response = await GET();
 
-    expect(response.headers.get('Cache-Control')).toBe('public, max-age=300');
+    expect(response.headers.get('Cache-Control')).toBe(
+      'public, s-maxage=300, stale-while-revalidate=300'
+    );
     expect(response.headers.get('Access-Control-Allow-Origin')).toBe('*');
     expect(response.headers.get('Access-Control-Allow-Methods')).toBe('GET');
   });
@@ -118,6 +168,32 @@ describe('GET /api/public/oss-sponsors', () => {
     const response = await GET();
     const body = await response.json();
     expect(body).toEqual([]);
+  });
+
+  test('excludes organizations with non-HTTPS or non-GitHub oss_github_url values', async () => {
+    const user = await insertTestUser();
+
+    await createTestOrganization('valid-repo', user.id, 0, {
+      oss_sponsorship_tier: 2,
+      oss_github_url: 'https://github.com/valid-org/valid-repo',
+    } satisfies OrganizationSettings);
+
+    for (const [name, unsafeUrl] of [
+      ['js-repo', 'javascript:alert(1)'],
+      ['ftp-repo', 'ftp://github.com/org/ftp-repo'],
+      ['http-repo', 'http://github.com/org/http-repo'],
+      ['other-host', 'https://evil.example/org/repo'],
+    ] as const) {
+      await createTestOrganization(name, user.id, 0, {
+        oss_sponsorship_tier: 1,
+        oss_github_url: unsafeUrl,
+      } satisfies OrganizationSettings);
+    }
+
+    const response = await GET();
+    const body = await response.json();
+
+    expect(body).toEqual([{ githubUrl: 'https://github.com/valid-org/valid-repo', tier: 2 }]);
   });
 });
 

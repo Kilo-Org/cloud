@@ -1,12 +1,17 @@
 import { TRPCError } from '@trpc/server';
 import { cli_sessions_v2, cloud_agent_worktrees } from '@kilocode/db/schema';
-import { cloudAgentWorktreeIdSchema } from '@kilocode/session-ingest-contracts';
+import {
+  hostedWorkspacePullRequestRefreshFailureCauseSchema,
+  hostedWorkspacePullRequestRefreshFailureStatusByReason,
+  hostedWorkspacePullRequestRefreshRequestSchema,
+} from '@kilocode/session-ingest-contracts';
+import type { hostedWorkspacePullRequestRefreshResultSchema } from '@kilocode/session-ingest-contracts';
 import { db } from '@kilocode/web-shared/lib/drizzle';
 import { createCallerFactory } from '@kilocode/web-shared/lib/trpc/init';
 import { findUserById } from '@kilocode/web-shared/lib/user/find-user-by-id';
 import { and, desc, eq, isNull, sql } from 'drizzle-orm';
 import { NextResponse } from 'next/server';
-import { z } from 'zod';
+import type { z } from 'zod';
 import { authorizeInternalRouteRequest } from '@/lib/internal-api-auth';
 import { rootRouter } from '@/routers/root-router';
 
@@ -14,27 +19,9 @@ export const maxDuration = 120;
 
 const CANDIDATE_SESSIONS = 1;
 
-const requestSchema = z
-  .object({
-    workspaceId: cloudAgentWorktreeIdSchema,
-    userId: z.string().min(1),
-    organizationId: z.uuid().nullable(),
-  })
-  .strict();
+const requestSchema = hostedWorkspacePullRequestRefreshRequestSchema;
 
-// Mirrors the hosted workspace refresh status contract in cloud-agent-next.
-const refreshStatusSchema = z.enum([
-  'refreshed',
-  'no_pr',
-  'no_integration',
-  'rate_limited',
-  'throttled',
-  'unavailable',
-  'failed',
-]);
-
-type RefreshStatus = z.infer<typeof refreshStatusSchema>;
-type RefreshResult = { status: RefreshStatus; retryAt: string | null };
+type RefreshResult = z.infer<typeof hostedWorkspacePullRequestRefreshResultSchema>;
 
 const createCaller = createCallerFactory(rootRouter);
 
@@ -114,28 +101,14 @@ export async function POST(request: Request) {
 
 function mapRefreshFailure(error: unknown): RefreshResult | null {
   if (!(error instanceof TRPCError)) return null;
-  const cause = error.cause as { reason?: string; retryAt?: string } | undefined;
-
-  switch (error.code) {
-    case 'NOT_FOUND':
-      return { status: 'failed', retryAt: null };
-    case 'BAD_REQUEST':
-      return cause?.reason === 'no_integration'
-        ? { status: 'no_integration', retryAt: null }
-        : { status: 'failed', retryAt: null };
-    case 'TOO_MANY_REQUESTS':
-      return {
-        status: cause?.reason === 'throttled' ? 'throttled' : 'rate_limited',
-        retryAt: cause?.retryAt ?? null,
-      };
-    case 'SERVICE_UNAVAILABLE':
-      return { status: 'unavailable', retryAt: cause?.retryAt ?? null };
-    case 'UNAUTHORIZED':
-    case 'FORBIDDEN':
-      return { status: 'failed', retryAt: null };
-    case 'INTERNAL_SERVER_ERROR':
-      return { status: 'failed', retryAt: null };
-    default:
-      return { status: 'failed', retryAt: null };
-  }
+  const cause = hostedWorkspacePullRequestRefreshFailureCauseSchema.safeParse(error.cause).data;
+  const status = cause
+    ? hostedWorkspacePullRequestRefreshFailureStatusByReason[cause.reason]
+    : error.code === 'TOO_MANY_REQUESTS'
+      ? 'rate_limited'
+      : error.code === 'SERVICE_UNAVAILABLE'
+        ? 'unavailable'
+        : 'failed';
+  const retryable = status === 'rate_limited' || status === 'throttled' || status === 'unavailable';
+  return { status, retryAt: retryable ? (cause?.retryAt ?? null) : null };
 }

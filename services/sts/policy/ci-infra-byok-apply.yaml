@@ -1,0 +1,16 @@
+# Kilo-Org/byok_lambda's daily OpenTofu drift alert (infra-apply.yml on main). Schedule only: a
+# manual run reads no secret. Its plan signs in to AWS and Google Cloud, so it needs no Cloudflare token.
+workload: ci-infra-byok-apply
+environments: [production]
+identity:
+  kind: github-oidc
+  repository: Kilo-Org/byok_lambda
+  repositoryId: '1437566158'
+  repositoryOwnerId: '201822503'
+  environment: production
+  refs: [refs/heads/main]
+  jobWorkflowRefs: [Kilo-Org/byok_lambda/.github/workflows/infra-apply.yml@refs/heads/main]
+  requireRefProtected: true
+  directWorkflow: true
+  events: [schedule]
+secrets: [KWF_SLACK_ALERT_WEBHOOK_URL]

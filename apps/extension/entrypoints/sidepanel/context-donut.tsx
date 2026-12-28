@@ -2,13 +2,12 @@ import { useCallback, useRef, useState } from 'react';
 import type { JSX } from 'react';
 import { formatContextSummary, getContextRatio, getContextTone } from '@/src/shared/context-usage';
 import { formatSessionCost } from '@/src/shared/session-cost';
-import { DESIGN_TOKENS } from './design-tokens';
 import { dismissLayer, useDismissOnOutsideClick, useEscapeKey } from './use-dismiss';
 
 const toneStroke = {
-  danger: DESIGN_TOKENS.statusRed500,
-  safe: DESIGN_TOKENS.statusGreen500,
-  warn: DESIGN_TOKENS.statusYellow500,
+  danger: 'stroke-status-red-500',
+  safe: 'stroke-status-green-500',
+  warn: 'stroke-status-yellow-500',
 } satisfies Record<'danger' | 'safe' | 'warn', string>;
 
 const RADIUS = 6;
@@ -39,8 +38,7 @@ export const ContextDonut = ({
     setIsOpen(false);
   }, []);
   const ratio = getContextRatio(promptTokens, contextLength);
-  const stroke =
-    ratio === undefined ? DESIGN_TOKENS.statusGray500 : toneStroke[getContextTone(ratio)];
+  const stroke = ratio === undefined ? 'stroke-status-gray-500' : toneStroke[getContextTone(ratio)];
   const dash = ratio === undefined ? 0 : ratio * CIRCUMFERENCE;
   const summary = formatContextSummary(promptTokens, contextLength);
   const label = `Context usage: ${summary}`;
@@ -69,19 +67,19 @@ export const ContextDonut = ({
       >
         <svg aria-hidden="true" height="16" viewBox="0 0 16 16" width="16">
           <circle
+            className="stroke-surface-background"
             cx="8"
             cy="8"
             fill="none"
             r={RADIUS}
-            stroke={DESIGN_TOKENS.surfaceBackground}
             strokeWidth="3"
           />
           <circle
+            className={stroke}
             cx="8"
             cy="8"
             fill="none"
             r={RADIUS}
-            stroke={stroke}
             strokeDasharray={`${dash} ${CIRCUMFERENCE}`}
             strokeLinecap="round"
             strokeWidth="3"

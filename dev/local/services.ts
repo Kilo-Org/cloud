@@ -2,12 +2,11 @@ import { execSync } from 'node:child_process';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 
-import { resolveFakeAdminToken } from '../../services/cloud-agent-next/test/e2e/fake-llm-admin';
-import { resolveE2eInternalSecret } from '../../services/cloud-agent-next/test/e2e/e2e-internal-secret';
-import { readEnvFile } from './env-sync/parse';
+import { LOCAL_AI_GATEWAY_BASE_PORT } from '../../apps/web/ai-gateway-rewrites.mjs';
+import { authDir, feedOrigin, managerOrigin, stsOrigin, utsOrigin } from './auth/paths';
+import { localBrokerCallerKey, localDirectBrokerCallers } from './auth/broker-keys';
 
 const REPO_ROOT = path.resolve(import.meta.dirname, '../..');
-const CLOUD_AGENT_DEV_VARS_PATH = path.join(REPO_ROOT, 'services/cloud-agent-next/.dev.vars');
 
 type ServiceType = 'infra' | 'nextjs' | 'worker' | 'process';
 
@@ -22,6 +21,7 @@ type ServiceGroup = {
 
 const groups: ServiceGroup[] = [
   { id: 'core', label: 'Core', alwaysOn: true },
+  { id: 'local-auth', label: 'Local Identity', alwaysOn: false },
   {
     id: 'git-token-service',
     label: 'Git Tokens',
@@ -36,8 +36,15 @@ const groups: ServiceGroup[] = [
     id: 'cloud-agent',
     label: 'Cloud Agent',
     alwaysOn: false,
+    // notifications stays: session-ingest and cloud-agent-next both bind it,
+    // and a missing binding logs a non-fatal failure on every session-ready.
     groupDependsOn: ['git-token-service', 'notifications'],
   },
+  // Companions a Cloud Agent turn does not call: SCIM directory sync and GitHub
+  // webhook agents. Keeping them out of the default stack removes two Workers
+  // from every local session; start them by name or with
+  // `dev:start cloud-agent-extras`.
+  { id: 'cloud-agent-extras', label: 'Cloud Agent Extras', alwaysOn: false },
   {
     id: 'cloud-agent-next-http',
     label: 'Cloud Agent (HTTP e2e)',
@@ -83,6 +90,10 @@ type ServiceMeta = {
 };
 
 const serviceMeta: Record<string, ServiceMeta> = {
+  'local-secret-manager': { group: 'local-auth', dependsOn: [] },
+  sts: { group: 'local-auth', dependsOn: ['local-secret-manager'], dir: 'services/sts' },
+  uts: { group: 'local-auth', dependsOn: ['sts'], dir: 'services/uts' },
+  'uts-feed': { group: 'local-auth', dependsOn: ['uts'], dir: 'services/uts-feed' },
   // The web app mints web tickets from Session Ingest
   // (`activeSessions.createWebTicket` / `getToken` in
   // apps/web/src/routers/active-sessions-router.ts), so starting the web app
@@ -108,6 +119,7 @@ const serviceMeta: Record<string, ServiceMeta> = {
       'ai-gateway',
       'cloudflare-git-token-service',
       'byok-kms',
+      'uts-feed',
     ],
   },
   postgres: { group: 'core', dependsOn: [] },
@@ -118,7 +130,7 @@ const serviceMeta: Record<string, ServiceMeta> = {
   stripe: { group: 'core', dependsOn: [] },
   'ai-gateway': {
     group: 'core',
-    dependsOn: ['postgres', 'redis', 'redis-http'],
+    dependsOn: ['postgres', 'redis', 'redis-http', 'uts-feed'],
     dir: 'apps/ai-gateway',
   },
   // Applies WorkOS directory events by calling the app's internal SCIM
@@ -126,9 +138,9 @@ const serviceMeta: Record<string, ServiceMeta> = {
   // dependencies `user-data-export` declares for the same reason. Without a
   // `WORKOS_API_KEY` in `services/scim-sync/.dev.vars` the poll fails and
   // reports the failure, which is harmless: the alarm retries and nothing is
-  // applied.
+  // applied. Opt-in: no Cloud Agent turn reads SCIM state.
   'cloudflare-scim-sync': {
-    group: 'core',
+    group: 'cloud-agent-extras',
     dependsOn: ['postgres', 'nextjs'],
     dir: 'services/scim-sync',
   },
@@ -139,12 +151,12 @@ const serviceMeta: Record<string, ServiceMeta> = {
   },
   'auto-routing': {
     group: 'auto-routing',
-    dependsOn: [],
+    dependsOn: ['uts-feed', 'auto-routing-benchmark'],
     dir: 'services/auto-routing',
   },
   'auto-routing-benchmark': {
     group: 'auto-routing',
-    dependsOn: [],
+    dependsOn: ['sts'],
     dir: 'services/auto-routing-benchmark',
   },
   'cloud-agent-next': {
@@ -155,6 +167,8 @@ const serviceMeta: Record<string, ServiceMeta> = {
       'cloudflare-session-ingest',
       'cloudflare-git-token-service',
       'cloudflare-session-sync',
+      'sts',
+      'uts-feed',
       'container-usage-meter',
       'notifications',
     ],
@@ -163,27 +177,27 @@ const serviceMeta: Record<string, ServiceMeta> = {
   },
   'container-usage-meter': {
     group: 'cloud-agent',
-    dependsOn: ['postgres'],
+    dependsOn: ['postgres', 'sts'],
     dir: 'services/container-usage-meter',
   },
   'cloudflare-webhook-agent-ingest': {
-    group: 'cloud-agent',
-    dependsOn: ['cloud-agent-next', 'nextjs', 'postgres'],
+    group: 'cloud-agent-extras',
+    dependsOn: ['cloud-agent-next', 'nextjs', 'postgres', 'sts'],
     dir: 'services/webhook-agent-ingest',
   },
   'cloudflare-session-ingest': {
     group: 'cloud-agent',
-    dependsOn: ['postgres'],
+    dependsOn: ['postgres', 'uts-feed'],
     dir: 'services/session-ingest',
   },
   'cloudflare-session-sync': {
     group: 'session-sync',
-    dependsOn: ['postgres'],
+    dependsOn: ['postgres', 'uts-feed'],
     dir: 'services/session-sync',
   },
   'fake-llm': {
     group: 'cloud-agent',
-    dependsOn: [],
+    dependsOn: ['sts'],
     dir: 'services/cloud-agent-next/test/e2e',
   },
   // HTTP e2e profile: the Worker runs the rendered e2e config and the fake LLM
@@ -198,20 +212,19 @@ const serviceMeta: Record<string, ServiceMeta> = {
       'container-usage-meter',
       'notifications',
       'fake-llm-worker',
-      'cloud-agent-public-tunnels',
     ],
     dir: 'services/cloud-agent-next',
     useLanIp: true,
   },
   'fake-llm-worker': {
     group: 'cloud-agent-next-http',
-    dependsOn: [],
+    dependsOn: ['uts-feed'],
     dir: 'services/cloud-agent-next',
   },
   'cloud-agent-public-tunnels': { group: 'cloud-agent-public-tunnels', dependsOn: [] },
   'cloudflare-git-token-service': {
     group: 'git-token-service',
-    dependsOn: ['postgres'],
+    dependsOn: ['postgres', 'sts'],
     dir: 'services/git-token-service',
   },
   'bitbucket-webhook-tunnel': {
@@ -225,7 +238,7 @@ const serviceMeta: Record<string, ServiceMeta> = {
   },
   'cloudflare-security-sync': {
     group: 'security-agent',
-    dependsOn: ['postgres', 'cloudflare-git-token-service'],
+    dependsOn: ['postgres', 'cloudflare-git-token-service', 'sts'],
     dir: 'services/security-sync',
   },
   'cloudflare-security-auto-analysis': {
@@ -236,6 +249,7 @@ const serviceMeta: Record<string, ServiceMeta> = {
       'cloud-agent-next',
       'cloudflare-git-token-service',
       'cloudflare-session-ingest',
+      'sts',
     ],
     dir: 'services/security-auto-analysis',
   },
@@ -243,7 +257,7 @@ const serviceMeta: Record<string, ServiceMeta> = {
   'kiloclaw-docker-tcp': { group: 'kiloclaw', dependsOn: [] },
   notifications: {
     group: 'notifications',
-    dependsOn: ['postgres'],
+    dependsOn: ['postgres', 'sts', 'uts-feed'],
     dir: 'services/notifications',
   },
   kiloclaw: {
@@ -258,17 +272,22 @@ const serviceMeta: Record<string, ServiceMeta> = {
   },
   'kiloclaw-billing': {
     group: 'kiloclaw',
-    dependsOn: ['postgres', 'nextjs', 'kiloclaw'],
+    dependsOn: ['postgres', 'nextjs', 'kiloclaw', 'sts'],
     dir: 'services/kiloclaw-billing',
   },
   'event-service': {
+    // The app layout connects to Event Service on mount for presence
+    // subscriptions, and notifications asks it to suppress pushes while the
+    // user views a session.
     group: 'cloud-agent',
-    dependsOn: [],
+    dependsOn: ['uts-feed'],
     dir: 'services/event-service',
   },
   'kilo-mcp': {
+    // Subagent-enabled sessions call this through CLOUD_AGENT_MCP_URL_OVERRIDE,
+    // which the dev-vars example and the public-tunnels profile point here.
     group: 'cloud-agent',
-    dependsOn: [],
+    dependsOn: ['uts-feed'],
     dir: 'services/kilo-mcp',
   },
   'kilo-chat': {
@@ -283,12 +302,12 @@ const serviceMeta: Record<string, ServiceMeta> = {
   },
   'cloudflare-model-eval-ingest': {
     group: 'observability',
-    dependsOn: ['postgres'],
+    dependsOn: ['postgres', 'sts'],
     dir: 'services/model-eval-ingest',
   },
   'latency-ingest': {
     group: 'observability',
-    dependsOn: [],
+    dependsOn: ['uts-feed'],
     dir: 'services/latency-ingest',
   },
   'cloudflare-ai-attribution': {
@@ -468,58 +487,6 @@ export function resolveDeletionMockSessionEnv(args: {
   return sessionEnv;
 }
 
-// The E2E driver resolves `FAKE_LLM_ADMIN_TOKEN` from its own process
-// environment and the spawned fake server must agree, but a tmux pane only
-// receives the curated session environment. Publish the token here rather than
-// in the service command string, which tmux mirrors into `dev/logs/*`. The HTTP
-// e2e profile's fake *Worker* also needs `NEXTAUTH_SECRET` for the same reason;
-// it is delivered the same way so neither secret is written to a log.
-export function resolveFakeLlmSessionEnv(args: {
-  serviceNames: string[];
-  env?: NodeJS.ProcessEnv;
-  devVars?: Map<string, string>;
-}): Record<string, string> | undefined {
-  const env = args.env ?? process.env;
-  const wantsNodeFake = args.serviceNames.includes('fake-llm');
-  const wantsWorkerFake = args.serviceNames.includes('fake-llm-worker');
-  if (!wantsNodeFake && !wantsWorkerFake) return undefined;
-
-  const sessionEnv: Record<string, string> = {
-    FAKE_LLM_ADMIN_TOKEN: resolveFakeAdminToken(env),
-  };
-  if (wantsWorkerFake) {
-    // The fake Worker verifies the same Kilo JWTs as the main Worker, so it
-    // needs the identical NEXTAUTH_SECRET. It is not in the dev shell's
-    // process env; read the package `.dev.vars` the main Worker also loads.
-    const devVars = args.devVars ?? readEnvFile(CLOUD_AGENT_DEV_VARS_PATH);
-    const secret = env.NEXTAUTH_SECRET?.trim() || devVars.get('NEXTAUTH_SECRET')?.trim();
-    if (secret) sessionEnv.NEXTAUTH_SECRET = secret;
-  }
-  return sessionEnv;
-}
-
-/**
- * The HTTP e2e Worker reads its `INTERNAL_API_SECRET` binding from the generated
- * `.wrangler/.dev.vars`, which the render command writes from this variable.
- * Publish the resolved value into the tmux session environment so the render can
- * see it; the renderer rejects the development default, so an unexported value
- * fails the group start loudly instead of publishing a known secret.
- *
- * Provisioning is active, not inert: once the value reaches the Worker its
- * holder can call internal tRPC procedures and `/internal/*` directly, so it must
- * be e2e-scoped and must never be production's value. It is published through
- * the session environment, never through the service command string, which tmux
- * mirrors into `dev/logs/*`.
- */
-export function resolveE2eInternalSecretSessionEnv(args: {
-  serviceNames: string[];
-  env?: NodeJS.ProcessEnv;
-}): Record<string, string> | undefined {
-  const env = args.env ?? process.env;
-  if (!args.serviceNames.includes('cloud-agent-next-http')) return undefined;
-  return { E2E_INTERNAL_API_SECRET: resolveE2eInternalSecret(env) };
-}
-
 function stripJsonComments(text: string): string {
   let result = '';
   let i = 0;
@@ -651,18 +618,63 @@ function workerEnvPrefix(): string[] {
 }
 
 // Clear of the 3000-3009 range the web app's dev script probes.
-const AI_GATEWAY_BASE_PORT = 3010;
-
 function aiGatewayPort(): number {
-  return AI_GATEWAY_BASE_PORT + portOffset;
+  return LOCAL_AI_GATEWAY_BASE_PORT + portOffset;
 }
 
 function buildServiceDefs(): ServiceDef[] {
   const repoRoot = REPO_ROOT;
+  const o11yPort = readWranglerPort(path.join(repoRoot, 'services/o11y')) + portOffset;
+  const o11yOrigin = `http://localhost:${o11yPort}`;
   const defs: ServiceDef[] = [];
 
   for (const [name, meta] of Object.entries(serviceMeta)) {
+    if (name === 'local-secret-manager') {
+      defs.push({
+        name,
+        type: 'process',
+        dir: '.',
+        port: Number(new URL(managerOrigin).port),
+        dependsOn: meta.dependsOn,
+        group: meta.group,
+        command: ['node', '--import', 'tsx', 'dev/local/auth/manager.ts'],
+      });
+      continue;
+    }
+    const issuer =
+      name === 'sts'
+        ? stsOrigin
+        : name === 'uts'
+          ? utsOrigin
+          : name === 'uts-feed'
+            ? feedOrigin
+            : undefined;
+    if (issuer !== undefined) {
+      const port = Number(new URL(issuer).port);
+      defs.push({
+        name,
+        type: 'worker',
+        dir: meta.dir ?? name,
+        port,
+        dependsOn: meta.dependsOn,
+        group: meta.group,
+        command: [
+          ...(name === 'uts' ? ['bash', '../../dev/local/auth/identity-db.sh', '&&'] : []),
+          'pnpm',
+          'run',
+          'dev',
+          '--inspector-port',
+          String(port + 10000),
+        ],
+      });
+      continue;
+    }
     const dir = meta.dir ?? name;
+    const brokerCaller = localDirectBrokerCallers[name];
+    const brokerProofArgs =
+      brokerCaller === undefined
+        ? []
+        : ['--var', `STS_BROKER_CALLER_HMAC_KEY:${localBrokerCallerKey(brokerCaller)}`];
 
     if (name === 'nextjs') {
       defs.push({
@@ -674,6 +686,10 @@ function buildServiceDefs(): ServiceDef[] {
         command: [
           'env',
           `AI_GATEWAY_URL=http://localhost:${aiGatewayPort()}`,
+          `STS_URL=${stsOrigin}`,
+          `STS_LOCAL_IDENTITY_FILE=${path.join(authDir, 'web.identity')}`,
+          `O11Y_SERVICE_URL=${o11yOrigin}`,
+          'STS_LOCAL_WORKLOAD=web',
           'pnpm',
           'run',
           'dev',
@@ -699,6 +715,10 @@ function buildServiceDefs(): ServiceDef[] {
           'env',
           `AI_GATEWAY_PORT=${port}`,
           `AI_GATEWAY_WEB_PORT=${nextjsTargetPort}`,
+          `STS_URL=${stsOrigin}`,
+          `STS_LOCAL_IDENTITY_FILE=${path.join(authDir, 'ai-gateway.identity')}`,
+          `O11Y_SERVICE_URL=${o11yOrigin}`,
+          'STS_LOCAL_WORKLOAD=ai-gateway',
           'pnpm',
           'run',
           'dev',
@@ -743,7 +763,15 @@ function buildServiceDefs(): ServiceDef[] {
         dir: meta.dir ?? name,
         port: fakeLlmPort,
         dependsOn: meta.dependsOn,
-        command: ['env', `PORT=${fakeLlmPort}`, 'pnpm', 'exec', 'tsx', 'fake-llm-server.ts'],
+        command: [
+          'env',
+          'LOCAL_DEV_STS=true',
+          `PORT=${fakeLlmPort}`,
+          'node',
+          '--import',
+          'tsx',
+          'fake-llm-server.ts',
+        ],
         group: meta.group,
       });
       continue;
@@ -751,9 +779,6 @@ function buildServiceDefs(): ServiceDef[] {
 
     if (name === 'fake-llm-worker') {
       const fakeLlmWorkerPort = resolveFakeLlmWorkerPort();
-      // The secrets are referenced through shell variables, never inlined, so
-      // the command string does not carry them into `dev/logs/*`. The session
-      // environment (see `resolveFakeLlmSessionEnv`) supplies the values.
       defs.push({
         name,
         type: 'worker',
@@ -761,22 +786,15 @@ function buildServiceDefs(): ServiceDef[] {
         port: fakeLlmWorkerPort,
         dependsOn: meta.dependsOn,
         command: [
-          'pnpm',
-          'exec',
-          'wrangler',
-          'dev',
-          '--config',
-          'test/e2e/wrangler.fake-llm.jsonc',
-          '--var',
-          'NEXTAUTH_SECRET:$NEXTAUTH_SECRET',
-          '--var',
-          'FAKE_LLM_ADMIN_TOKEN:$FAKE_LLM_ADMIN_TOKEN',
+          'node',
+          '--import',
+          'tsx',
+          '../../dev/local/auth/worker.ts',
+          '--fake-llm',
           '--port',
           String(fakeLlmWorkerPort),
           '--inspector-port',
           String(fakeLlmWorkerPort + 10000),
-          '--ip',
-          '0.0.0.0',
         ],
         group: meta.group,
       });
@@ -803,6 +821,10 @@ function buildServiceDefs(): ServiceDef[] {
           'dev',
           '--config',
           '.wrangler/wrangler.e2e-local.jsonc',
+          '--local',
+          '--env-file',
+          '.wrangler/.dev.vars.e2e-local',
+          ...brokerProofArgs,
           // `--env dev` is supplied by the package `dev` script
           // (`.wrangler/wrangler.e2e-local.jsonc` keeps `env.dev`), so it must
           // not be repeated here.
@@ -830,8 +852,8 @@ function buildServiceDefs(): ServiceDef[] {
         command: [
           'env',
           `PORT=${deletionMockPort}`,
-          'pnpm',
-          'exec',
+          'node',
+          '--import',
           'tsx',
           'deletion-provider-mock.ts',
         ],
@@ -865,8 +887,8 @@ function buildServiceDefs(): ServiceDef[] {
           'env',
           `BYOK_KMS_SERVICE_PORT=${byokKmsPort}`,
           `BYOK_KMS_ENDPOINT=http://127.0.0.1:${INFRA_PORTS['local-kms'] + portOffset}`,
-          'pnpm',
-          'exec',
+          'node',
+          '--import',
           'tsx',
           'dev/byok-kms/server.ts',
         ],
@@ -885,6 +907,8 @@ function buildServiceDefs(): ServiceDef[] {
         port: 0,
         dependsOn: meta.dependsOn,
         command: [
+          'node',
+          '--import',
           'tsx',
           'dev/local/scripts/start-tunnel.ts',
           String(nextjsTargetPort),
@@ -904,6 +928,8 @@ function buildServiceDefs(): ServiceDef[] {
         port: 0,
         dependsOn: meta.dependsOn,
         command: [
+          'node',
+          '--import',
           'tsx',
           'dev/local/scripts/start-bitbucket-webhook-tunnel.ts',
           String(nextjsTargetPort),
@@ -920,7 +946,13 @@ function buildServiceDefs(): ServiceDef[] {
         dir: '.',
         port: 0,
         dependsOn: meta.dependsOn,
-        command: ['tsx', 'dev/local/scripts/start-stripe.ts', String(nextjsTargetPort)],
+        command: [
+          'node',
+          '--import',
+          'tsx',
+          'dev/local/scripts/start-stripe.ts',
+          String(nextjsTargetPort),
+        ],
         group: meta.group,
       });
       continue;
@@ -948,6 +980,7 @@ function buildServiceDefs(): ServiceDef[] {
         readWranglerPort(path.join(repoRoot, 'services/cloud-agent-next')) + portOffset;
       const sessionIngestPort =
         readWranglerPort(path.join(repoRoot, 'services/session-ingest')) + portOffset;
+      const kiloMcpPort = readWranglerPort(path.join(repoRoot, 'services/kilo-mcp')) + portOffset;
       // The optional fake-LLM port is omitted here and added by
       // `serviceCommand` only when the fake Worker is part of the same
       // selection, so a standalone tunnels start never requires it.
@@ -958,11 +991,14 @@ function buildServiceDefs(): ServiceDef[] {
         port: 0,
         dependsOn: meta.dependsOn,
         command: [
+          'node',
+          '--import',
           'tsx',
           'dev/local/scripts/start-public-tunnels.ts',
           String(workerPort),
           String(nextjsTargetPort),
           String(sessionIngestPort),
+          String(kiloMcpPort),
         ],
         group: meta.group,
       });
@@ -970,8 +1006,10 @@ function buildServiceDefs(): ServiceDef[] {
     }
 
     // Worker — read port from wrangler.jsonc
-    const basePort = readWranglerPort(path.join(repoRoot, dir));
-    const port = basePort + portOffset;
+    const port =
+      name === 'cloudflare-o11y'
+        ? o11yPort
+        : readWranglerPort(path.join(repoRoot, dir)) + portOffset;
     const inspectorPort = port + 10000;
 
     const command = [
@@ -985,6 +1023,8 @@ function buildServiceDefs(): ServiceDef[] {
       String(inspectorPort),
       '--ip',
       '0.0.0.0',
+      ...(name === 'cloudflare-o11y' ? ['--var', `STS_RESOURCE_ORIGIN:${o11yOrigin}`] : []),
+      ...brokerProofArgs,
     ];
 
     defs.push({
@@ -1210,7 +1250,7 @@ export function serviceCommand(serviceName: string, serviceNames: readonly strin
  *
  * - `selection` is forwarded to `restartServiceInTmux` so a relaunch or a
  *   recreate keeps the fake-LLM Worker port (`serviceCommand` appends the
- *   fourth tunnel port only when the fake Worker is selected);
+ *   fifth tunnel port only when the fake Worker is selected);
  * - `reloadTarget` is the cloud-agent Worker whose renderer bakes the captured
  *   tunnel URLs into its own config. The HTTP e2e profile also refreshes its
  *   `.wrangler/.dev.vars` copy, so the reload must follow the running variant.

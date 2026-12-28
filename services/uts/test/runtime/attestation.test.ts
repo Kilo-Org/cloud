@@ -1,7 +1,11 @@
 import { Buffer } from 'node:buffer';
 import { describe, expect, it } from 'vitest';
 import type { AttestationSettings } from '../../src/attest/config';
-import type { AttestationGateDeps, AttestationService } from '../../src/attest/gate';
+import {
+  type AttestationGateDeps,
+  type AttestationService,
+  secondsUntilPacificMidnight,
+} from '../../src/attest/gate';
 import type { PlayDecode } from '../../src/attest/play-integrity';
 import type {
   AttestationAccess,
@@ -11,6 +15,7 @@ import type {
   SettleInput,
   SettleOutcome,
 } from '../../src/attest/store';
+import { IdentityStoreError } from '../../src/db/client';
 import { type OAuthDeps, handleOAuthRequest } from '../../src/oauth/routes';
 import { randomCredential, sha256 } from '../../src/token/credentials';
 import {
@@ -43,6 +48,12 @@ const PACKAGE = 'com.example.kilo';
 const APP_ID = 'ABCDE12345.com.example.kilo';
 const DIGEST = new Uint8Array(32).fill(0x5a);
 const MOBILE_SCOPE = 'notifications:badges.read';
+/** The account a claimed code's own row names. */
+const ACCOUNT_ID = 'account-of-the-code';
+
+function claimed(): ClaimResult {
+  return { outcome: 'claimed', accountId: ACCOUNT_ID, storedKey: null };
+}
 
 async function call(request: Request, deps: OAuthDeps) {
   const response = await handleOAuthRequest(request, new URL(request.url).pathname, deps);
@@ -50,17 +61,29 @@ async function call(request: Request, deps: OAuthDeps) {
   return response;
 }
 
-/** A store that answers claims with `claim` and records every statement. */
+/**
+ * A store that answers claims with `claim`, Play decode reservations with `reserve`, and records
+ * every statement.
+ */
 function recordingStore(
   claim: (input: ClaimInput) => ClaimResult,
-  settle: SettleOutcome = 'attested'
+  settle: SettleOutcome = 'attested',
+  reserve: (clientIp?: string | null) => Promise<boolean> = async () => true
 ) {
   const claims: ClaimInput[] = [];
   const settles: SettleInput[] = [];
+  const reservations: string[] = [];
   const store: AttestationStore = {
     async claim(input) {
       claims.push(input);
       return claim(input);
+    },
+    async claimPlayAttestation(input, clientIp) {
+      claims.push(input);
+      const result = claim(input);
+      if (result.outcome !== 'claimed') return result;
+      reservations.push(result.accountId);
+      return (await reserve(clientIp)) ? result : { outcome: 'budget_exhausted' };
     },
     async settle(input) {
       settles.push(input);
@@ -69,25 +92,42 @@ function recordingStore(
     async exempt() {
       throw new Error('unexpected exempt');
     },
+    async appAttestKey() {
+      throw new Error('unexpected appAttestKey');
+    },
+    async registerAppAttestKey() {
+      throw new Error('unexpected registerAppAttestKey');
+    },
+    async advanceAppAttestKey() {
+      throw new Error('unexpected advanceAppAttestKey');
+    },
+    async countEmailStartPlayDecode() {
+      throw new Error('unexpected countEmailStartPlayDecode');
+    },
   };
   const access: AttestationAccess = work => work(store);
-  return { access, claims, settles };
+  return { access, claims, settles, reservations };
 }
 
 async function service(
   store: AttestationAccess,
   decode: PlayDecode = async () => {
     throw new Error('unexpected decode');
-  }
+  },
+  e2e: AttestationSettings['e2e'] = null
 ) {
   const ca = await standInAppAttestCa();
   const settings: AttestationSettings = {
     appAttest: { appId: APP_ID, rootCertificate: ca.root, environments: ['production'] },
     play: {
-      key: { clientEmail: 'sa@example.com', privateKeyId: 'c'.repeat(40), privateKeyPem: '' },
+      auth: {
+        kind: 'service_account_key',
+        key: { clientEmail: 'sa@example.com', privateKeyId: 'c'.repeat(40), privateKeyPem: '' },
+      },
       endpoints: { tokenUri: 'http://127.0.0.1:9/token', apiBase: 'http://127.0.0.1:9/v1' },
       expectation: { packageName: PACKAGE, certificateDigests: [DIGEST] },
     },
+    e2e,
   };
   const gate: AttestationGateDeps = {
     environment: config.environment,
@@ -144,19 +184,23 @@ describe('authorization endpoint', () => {
       authorize,
       oauthDeps(fakeGrants().access, { attestation: { kind: 'refused', problems: [] } })
     );
-    expect(response.status).toBe(400);
-    expect(await errorOf(response)).toBe('unauthorized_client');
+    expect(response.status).toBe(302);
+    const location = new URL(response.headers.get('Location') ?? '');
+    expect(location.searchParams.get('error')).toBe('unauthorized_client');
+    expect(location.searchParams.get('iss')).toBeTruthy();
   });
 
   it('refuses kilo-mobile where the config is incomplete, naming no value', async () => {
     const response = await call(
       authorize,
       oauthDeps(fakeGrants().access, {
-        attestation: { kind: 'refused', problems: ['ATTEST_PLAY_INTEGRITY_SERVICE_ACCOUNT_KEY'] },
+        attestation: { kind: 'refused', problems: ['PLAY_INTEGRITY_GCP'] },
       })
     );
-    expect(response.status).toBe(400);
-    expect(await errorOf(response)).toBe('unauthorized_client');
+    expect(response.status).toBe(302);
+    const location = new URL(response.headers.get('Location') ?? '');
+    expect(location.searchParams.get('error')).toBe('unauthorized_client');
+    expect(location.searchParams.get('error_description')).not.toContain('PLAY_INTEGRITY');
   });
 
   it('hands kilo-mobile to the sign-in where attestation is verified', async () => {
@@ -216,7 +260,7 @@ describe('token endpoint: kilo-mobile code exchange', () => {
   });
 
   it('attests a new App Attest key, stores it, then exchanges the code', async () => {
-    const store = recordingStore(() => ({ outcome: 'claimed', storedKey: null }));
+    const store = recordingStore(claimed);
     const { ca, attestation } = await service(store.access);
     const device = await standInAppAttestDevice(ca, APP_ID);
     const code = randomCredential();
@@ -243,7 +287,7 @@ describe('token endpoint: kilo-mobile code exchange', () => {
     const device = await standInAppAttestDevice(ca, APP_ID);
     const attestCode = randomCredential();
     // Register the key through a first exchange to learn its point.
-    const first = recordingStore(() => ({ outcome: 'claimed', storedKey: null }));
+    const first = recordingStore(claimed);
     const firstService = await service(first.access);
     firstService.gate.settings.appAttest.rootCertificate = ca.root;
     await call(
@@ -262,6 +306,7 @@ describe('token endpoint: kilo-mobile code exchange', () => {
 
     const store = recordingStore(() => ({
       outcome: 'claimed',
+      accountId: ACCOUNT_ID,
       storedKey: { publicKey, signCount: 0 },
     }));
     const { attestation, gate } = await service(store.access);
@@ -280,7 +325,11 @@ describe('token endpoint: kilo-mobile code exchange', () => {
 
     // The same assertion for another code signs other client data: refused, code dead.
     const replay = recordingStore(
-      () => ({ outcome: 'claimed', storedKey: { publicKey, signCount: 1 } }),
+      () => ({
+        outcome: 'claimed',
+        accountId: ACCOUNT_ID,
+        storedKey: { publicKey, signCount: 1 },
+      }),
       'refused'
     );
     const replayService = await service(replay.access);
@@ -320,7 +369,7 @@ describe('token endpoint: kilo-mobile code exchange', () => {
     const code = randomCredential();
     const requestHash = await playRequestHashOf(code);
     const decoded: string[] = [];
-    const store = recordingStore(() => ({ outcome: 'claimed', storedKey: null }));
+    const store = recordingStore(claimed);
     const { attestation } = await service(store.access, async token => {
       decoded.push(token);
       return {
@@ -350,7 +399,7 @@ describe('token endpoint: kilo-mobile code exchange', () => {
   it('refuses a Play Integrity verdict for another package and never exchanges', async () => {
     const code = randomCredential();
     const requestHash = await playRequestHashOf(code);
-    const store = recordingStore(() => ({ outcome: 'claimed', storedKey: null }), 'refused');
+    const store = recordingStore(claimed, 'refused');
     const { attestation } = await service(store.access, async () => ({
       status: 'decoded',
       verdict: {
@@ -380,7 +429,7 @@ describe('token endpoint: kilo-mobile code exchange', () => {
   });
 
   it('releases the claim when Google is unavailable, so a retry can verify again', async () => {
-    const store = recordingStore(() => ({ outcome: 'claimed', storedKey: null }));
+    const store = recordingStore(claimed);
     const { attestation } = await service(store.access, async () => ({
       status: 'unavailable',
       reason: 'quota',
@@ -415,7 +464,122 @@ describe('token endpoint: kilo-mobile code exchange', () => {
     expect(response.status).toBe(200);
     expect(decodes).toEqual([]);
     expect(store.settles).toEqual([]);
+    expect(store.reservations).toEqual([]);
   });
+
+  it('B3-29: reserves the claimed code account Play decode before Google is asked', async () => {
+    const code = randomCredential();
+    const requestHash = await playRequestHashOf(code);
+    const reservedAtDecode: string[][] = [];
+    const store = recordingStore(claimed);
+    const { attestation } = await service(store.access, async () => {
+      reservedAtDecode.push([...store.reservations]);
+      return {
+        status: 'decoded',
+        verdict: {
+          ...playVerdict({
+            requestHash,
+            packageName: PACKAGE,
+            certificateDigest: Buffer.from(DIGEST).toString('base64url'),
+          }),
+          requestDetails: { requestPackageName: PACKAGE, requestHash, timestampMillis: Date.now() },
+        },
+      };
+    });
+    const response = await call(
+      await exchangeRequest(code, {
+        attestation_type: 'play_integrity',
+        attestation: playIntegrityToken(),
+      }),
+      oauthDeps(issuingGrants().access, { attestation })
+    );
+    expect(response.status).toBe(200);
+    // The account comes from the claimed code row; the request names none.
+    expect(reservedAtDecode).toEqual([[ACCOUNT_ID]]);
+  });
+
+  it('B3-29: answers slow_down until Pacific midnight on a spent budget without releasing the claim', async () => {
+    let decodes = 0;
+    const store = recordingStore(claimed, 'attested', async () => false);
+    const { attestation, gate } = await service(store.access, async () => {
+      decodes += 1;
+      return { status: 'invalid_token' };
+    });
+    // 2026-03-08 06:30 UTC is 22:30 PST on March 7; the next Pacific midnight is 08:00 UTC
+    // on March 8, before the 2 a.m. change to daylight time.
+    gate.now = () => Date.UTC(2026, 2, 8, 6, 30);
+    const grants = fakeGrants();
+    const response = await call(
+      await exchangeRequest(randomCredential(), {
+        attestation_type: 'play_integrity',
+        attestation: playIntegrityToken(),
+      }),
+      oauthDeps(grants.access, { attestation })
+    );
+    expect(response.status).toBe(429);
+    expect(await errorOf(response)).toBe('slow_down');
+    expect(response.headers.get('Retry-After')).toBe(String(90 * 60));
+    expect(store.reservations).toEqual([ACCOUNT_ID]);
+    expect(store.settles).toEqual([]);
+    expect(decodes).toBe(0);
+    expect(grants.calls).toEqual([]);
+  });
+
+  it('B3-29: never decodes or releases the claim when the reservation fails', async () => {
+    let decodes = 0;
+    const store = recordingStore(claimed, 'attested', async () => {
+      throw new IdentityStoreError('retryable', {
+        sqlState: '40001',
+        constraint: undefined,
+        table: undefined,
+        systemCode: undefined,
+      });
+    });
+    const { attestation } = await service(store.access, async () => {
+      decodes += 1;
+      return { status: 'invalid_token' };
+    });
+    const response = await call(
+      await exchangeRequest(randomCredential(), {
+        attestation_type: 'play_integrity',
+        attestation: playIntegrityToken(),
+      }),
+      oauthDeps(fakeGrants().access, { attestation })
+    );
+    expect(response.status).toBe(503);
+    expect(await errorOf(response)).toBe('temporarily_unavailable');
+    expect(store.settles).toEqual([]);
+    expect(decodes).toBe(0);
+  });
+
+  it('B3-29: spends no Play decode budget on an App Attest exchange', async () => {
+    const store = recordingStore(claimed);
+    const { ca, attestation } = await service(store.access);
+    const device = await standInAppAttestDevice(ca, APP_ID);
+    const code = randomCredential();
+    const response = await call(
+      await exchangeRequest(code, {
+        attestation_type: 'app_attest_key',
+        attestation_key_id: device.keyId,
+        attestation: await device.attest(await clientDataHashOf(code)),
+      }),
+      oauthDeps(issuingGrants().access, { attestation })
+    );
+    expect(response.status).toBe(200);
+    expect(store.reservations).toEqual([]);
+  });
+
+  it.each([
+    ['2026-07-01 12:00 PDT', Date.UTC(2026, 6, 1, 19), 12 * 3600],
+    ['2026-01-15 23:59:59.5 PST', Date.UTC(2026, 0, 16, 7, 59, 59, 500), 1],
+    ['2026-03-08 01:00 PST, the spring change', Date.UTC(2026, 2, 8, 9), 22 * 3600],
+    ['2026-11-01 01:00 PDT, the fall change', Date.UTC(2026, 10, 1, 8), 24 * 3600],
+  ] as const)(
+    'B3-29: counts the seconds to the next Pacific midnight at %s',
+    (_name, now, seconds) => {
+      expect(secondsUntilPacificMidnight(now)).toBe(seconds);
+    }
+  );
 
   it('leaves a reused code to the exchange statement, which revokes its grant', async () => {
     const store = recordingStore(() => ({ outcome: 'reused' }));
@@ -448,6 +612,7 @@ describe('token endpoint: kilo-mobile code exchange', () => {
     );
     expect(response.status).toBe(status);
     expect(store.settles).toEqual([]);
+    expect(store.reservations).toEqual([]);
     expect(grants.calls).toEqual([]);
   });
 
@@ -497,7 +662,7 @@ describe('token endpoint: kilo-mobile code exchange', () => {
   });
 
   it('asks for a new key when the attested key is stored already, and keeps the code', async () => {
-    const store = recordingStore(() => ({ outcome: 'claimed', storedKey: null }), 'key_known');
+    const store = recordingStore(claimed, 'key_known');
     const { ca, attestation, gate } = await service(store.access);
     gate.settings.appAttest.rootCertificate = ca.root;
     const device = await standInAppAttestDevice(ca, APP_ID);
@@ -516,11 +681,31 @@ describe('token endpoint: kilo-mobile code exchange', () => {
     expect(grants.calls).toEqual([]);
   });
 
-  it('hands any printable base64url-and-dots token to Google, which decides', async () => {
+  it('hands a well-shaped compact JWE to Google, which decides', async () => {
     const decoded: string[] = [];
-    const store = recordingStore(() => ({ outcome: 'claimed', storedKey: null }), 'refused');
+    const store = recordingStore(claimed, 'refused');
     const { attestation } = await service(store.access, async token => {
       decoded.push(token);
+      return { status: 'invalid_token' };
+    });
+    const token = playIntegrityToken();
+    const response = await call(
+      await exchangeRequest(randomCredential(), {
+        attestation_type: 'play_integrity',
+        attestation: token,
+      }),
+      oauthDeps(fakeGrants().access, { attestation })
+    );
+    expect(await errorOf(response)).toBe('invalid_grant');
+    expect(decoded).toEqual([token]);
+    expect(store.settles[0].result).toEqual({ kind: 'refused', reason: 'token_invalid' });
+  });
+
+  it('refuses a Play token that is not a compact JWE before any Google call', async () => {
+    const store = recordingStore(claimed);
+    let decodes = 0;
+    const { attestation } = await service(store.access, async () => {
+      decodes += 1;
       return { status: 'invalid_token' };
     });
     const response = await call(
@@ -530,9 +715,9 @@ describe('token endpoint: kilo-mobile code exchange', () => {
       }),
       oauthDeps(fakeGrants().access, { attestation })
     );
-    expect(await errorOf(response)).toBe('invalid_grant');
-    expect(decoded).toEqual(['abc.def']);
-    expect(store.settles[0].result).toEqual({ kind: 'refused', reason: 'token_invalid' });
+    expect(await errorOf(response)).toBe('invalid_request');
+    expect(decodes).toBe(0);
+    expect(store.claims).toEqual([]);
   });
 
   it('answers the original error when verification throws, also when the release fails', async () => {
@@ -541,13 +726,29 @@ describe('token endpoint: kilo-mobile code exchange', () => {
       work({
         async claim(input) {
           claims.push(input);
-          return { outcome: 'claimed', storedKey: null };
+          return { outcome: 'claimed', accountId: ACCOUNT_ID, storedKey: null };
+        },
+        async claimPlayAttestation(input) {
+          claims.push(input);
+          return { outcome: 'claimed', accountId: ACCOUNT_ID, storedKey: null };
         },
         async settle() {
           throw new Error('the store is down');
         },
         async exempt() {
           throw new Error('unexpected exempt');
+        },
+        async appAttestKey() {
+          throw new Error('unexpected appAttestKey');
+        },
+        async registerAppAttestKey() {
+          throw new Error('unexpected registerAppAttestKey');
+        },
+        async advanceAppAttestKey() {
+          throw new Error('unexpected advanceAppAttestKey');
+        },
+        async countEmailStartPlayDecode() {
+          throw new Error('unexpected countEmailStartPlayDecode');
         },
       });
     const { attestation } = await service(failing, async () => {
@@ -580,11 +781,26 @@ describe('token endpoint: kilo-mobile code exchange', () => {
         claim: async () => {
           throw new Error('unexpected claim');
         },
+        claimPlayAttestation: async () => {
+          throw new Error('unexpected claimPlayAttestation');
+        },
         settle: async () => {
           throw new Error('unexpected settle');
         },
         exempt: async input => {
           exempted.push(input.codeHash);
+        },
+        async appAttestKey() {
+          throw new Error('unexpected appAttestKey');
+        },
+        async registerAppAttestKey() {
+          throw new Error('unexpected registerAppAttestKey');
+        },
+        async advanceAppAttestKey() {
+          throw new Error('unexpected advanceAppAttestKey');
+        },
+        async countEmailStartPlayDecode() {
+          throw new Error('unexpected countEmailStartPlayDecode');
         },
       });
     const code = randomCredential();
@@ -600,7 +816,7 @@ describe('token endpoint: kilo-mobile code exchange', () => {
   it('refuses a second request for a code this isolate verifies now', async () => {
     const held = Promise.withResolvers<void>();
     const decoding = Promise.withResolvers<void>();
-    const store = recordingStore(() => ({ outcome: 'claimed', storedKey: null }), 'refused');
+    const store = recordingStore(claimed, 'refused');
     const { attestation } = await service(store.access, async () => {
       decoding.resolve();
       await held.promise;
@@ -621,5 +837,109 @@ describe('token endpoint: kilo-mobile code exchange', () => {
     held.resolve();
     expect((await first).status).toBe(400);
     expect(store.claims).toHaveLength(1);
+  });
+
+  it('accepts e2e_ed25519 for allowlisted kilo-mobile account without spending Play Integrity budget', async () => {
+    const allowedAccount = '11111111-2222-4333-8444-555555555555';
+    const keyPair = await crypto.subtle.generateKey({ name: 'Ed25519' }, true, ['sign', 'verify']);
+    if (!('publicKey' in keyPair)) throw new Error('expected CryptoKeyPair');
+    const spkiBuf = await crypto.subtle.exportKey('spki', keyPair.publicKey);
+    if (!(spkiBuf instanceof ArrayBuffer)) throw new Error('expected ArrayBuffer');
+    const publicKeySpki = new Uint8Array(spkiBuf);
+    const store = recordingStore(() => ({
+      outcome: 'claimed',
+      accountId: allowedAccount,
+      storedKey: null,
+    }));
+    const { attestation } = await service(
+      store.access,
+      async () => {
+        throw new Error('Play Integrity decode must not run for e2e_ed25519');
+      },
+      { publicKeySpki, allowedAccountIds: new Set([allowedAccount]) }
+    );
+    const code = randomCredential();
+    const challenge = await playRequestHashOf(code);
+    const signature = Buffer.from(
+      await crypto.subtle.sign('Ed25519', keyPair.privateKey, new TextEncoder().encode(challenge))
+    ).toString('base64url');
+    const response = await call(
+      await exchangeRequest(code, { attestation_type: 'e2e_ed25519', attestation: signature }),
+      oauthDeps(issuingGrants().access, { attestation })
+    );
+    expect(response.status).toBe(200);
+    expect(store.reservations).toHaveLength(0);
+    expect(store.settles).toHaveLength(1);
+    expect(store.settles[0].result).toEqual({ kind: 'attested', publicKey: null, signCount: null });
+  });
+
+  it('refuses e2e_ed25519 for non-allowlisted accounts, bad signatures, or disabled config', async () => {
+    const allowedAccount = '11111111-2222-4333-8444-555555555555';
+    const otherAccount = 'aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee';
+    const keyPair = await crypto.subtle.generateKey({ name: 'Ed25519' }, true, ['sign', 'verify']);
+    if (!('publicKey' in keyPair)) throw new Error('expected CryptoKeyPair');
+    const spkiBuf = await crypto.subtle.exportKey('spki', keyPair.publicKey);
+    if (!(spkiBuf instanceof ArrayBuffer)) throw new Error('expected ArrayBuffer');
+    const publicKeySpki = new Uint8Array(spkiBuf);
+    const code = randomCredential();
+    const challenge = await playRequestHashOf(code);
+    const signature = Buffer.from(
+      await crypto.subtle.sign('Ed25519', keyPair.privateKey, new TextEncoder().encode(challenge))
+    ).toString('base64url');
+
+    // Non-allowlisted account refused
+    const wrongAccountStore = recordingStore(
+      () => ({ outcome: 'claimed', accountId: otherAccount, storedKey: null }),
+      'refused'
+    );
+    const svc1 = await service(wrongAccountStore.access, undefined, {
+      publicKeySpki,
+      allowedAccountIds: new Set([allowedAccount]),
+    });
+    const r1 = await call(
+      await exchangeRequest(code, { attestation_type: 'e2e_ed25519', attestation: signature }),
+      oauthDeps(issuingGrants().access, { attestation: svc1.attestation })
+    );
+    expect(r1.status).toBe(400);
+    expect(wrongAccountStore.settles[0].result).toEqual({
+      kind: 'refused',
+      reason: 'synthetic_account_not_allowed',
+    });
+
+    // Disabled config refused
+    const disabledStore = recordingStore(
+      () => ({ outcome: 'claimed', accountId: allowedAccount, storedKey: null }),
+      'refused'
+    );
+    const svc2 = await service(disabledStore.access, undefined, null);
+    const r2 = await call(
+      await exchangeRequest(code, { attestation_type: 'e2e_ed25519', attestation: signature }),
+      oauthDeps(issuingGrants().access, { attestation: svc2.attestation })
+    );
+    expect(r2.status).toBe(400);
+    expect(disabledStore.settles[0].result).toEqual({
+      kind: 'refused',
+      reason: 'synthetic_disabled',
+    });
+
+    // Invalid signature refused
+    const badSig = Buffer.alloc(64, 0x42).toString('base64url');
+    const badSigStore = recordingStore(
+      () => ({ outcome: 'claimed', accountId: allowedAccount, storedKey: null }),
+      'refused'
+    );
+    const svc3 = await service(badSigStore.access, undefined, {
+      publicKeySpki,
+      allowedAccountIds: new Set([allowedAccount]),
+    });
+    const r3 = await call(
+      await exchangeRequest(code, { attestation_type: 'e2e_ed25519', attestation: badSig }),
+      oauthDeps(issuingGrants().access, { attestation: svc3.attestation })
+    );
+    expect(r3.status).toBe(400);
+    expect(badSigStore.settles[0].result).toEqual({
+      kind: 'refused',
+      reason: 'synthetic_signature_invalid',
+    });
   });
 });

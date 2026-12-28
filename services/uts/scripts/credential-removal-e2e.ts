@@ -10,10 +10,14 @@ import {
   UTS_AUTHORITY_SCOPE,
 } from '@kilocode/uts-contracts';
 import pg from 'pg';
+import { DEV_AUTHORITY_FIXTURE_PATH, DEV_FEED_STOP_PATH } from '../src/dev-paths';
 import { isLoopbackHost } from './connection';
 import { localDatabaseUrl } from './e2e-store';
 
-// Run one local mint Worker with credential removal and SSO policy checks enabled, and one with only authority sync.
+// Run two local mint Workers at UTS_E2E_BASE_URL and UTS_E2E_DISABLED_BASE_URL; UTS_E2E_ADMIN_URL
+// is the admin Postgres connection. The expected 503 Retry-After: 60 response on the first check is
+// the unbound IDENTITY_STORE route guard; snapshot imports unconditionally enforce required-SSO
+// domain policy.
 function base(name: string) {
   const url = new URL(process.env[name] ?? '');
   assert(
@@ -37,7 +41,15 @@ const path = `${UTS_AUTHORITY_PATH_PREFIX}credential-removal`;
 async function post(
   route: string,
   body: unknown,
-  { scope = UTS_AUTHORITY_SCOPE, workload = 'web', url = enabled } = {}
+  {
+    scope = UTS_AUTHORITY_SCOPE,
+    workload = 'web',
+    url = enabled,
+  }: {
+    scope?: string;
+    workload?: string;
+    url?: URL;
+  } = {}
 ) {
   const result = await fetch(new URL(route, url), {
     method: 'POST',
@@ -59,7 +71,7 @@ async function post(
 async function postRevocation(
   route: string,
   body: unknown,
-  scope = UTS_AUTHORITY_SCOPE,
+  scope: string = UTS_AUTHORITY_SCOPE,
   url = enabled
 ) {
   let answer = await post(route, body, { scope, url });
@@ -243,13 +255,16 @@ try {
     source_version: 8,
     credential: { kind: 'passkey', credential_id: randomBytes(32).toString('base64url') },
   };
-  const lateAnswer = await postRevocation(path, lateRemoval);
-  assert.equal(lateAnswer.status, 409);
-  assert.deepEqual(lateAnswer.body, {
-    outcome: 'refused',
-    error: 'credential_recovery_required',
-    operation_id: lateRemoval.operation_id,
+  // Google still signs the account in, so a passkey removal it never held changes nothing.
+  assert.deepEqual(await postRevocation(path, lateRemoval), {
+    status: 200,
+    retry: null,
+    body: { outcome: 'already_applied', operation_id: lateRemoval.operation_id },
   });
+  assert.deepEqual(
+    (await admin.query('SELECT status::text FROM uts.accounts WHERE id = $1', [lateSubject])).rows,
+    [{ status: 'active' }]
+  );
 
   const mailboxSubject = `mailbox-move-e2e:${randomUUID()}`;
   const oldEmail = `${randomUUID()}@example.test`;
@@ -284,7 +299,7 @@ try {
     [mailboxSubject, randomBytes(32), randomBytes(32)]
   );
   for (const feed of [0, 1]) {
-    const paused = await fetch(new URL('/__dev/feed/stop', enabled), {
+    const paused = await fetch(new URL(DEV_FEED_STOP_PATH, enabled), {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ feed, seconds: 30 }),
@@ -388,16 +403,20 @@ try {
   const domain = `company-${randomUUID()}.example.test`;
   assert.equal(
     (
-      await post(`${UTS_AUTHORITY_PATH_PREFIX}sso-organization`, {
-        operation_id: randomUUID(),
-        actor: 'system:e2e',
-        source_version: 1,
-        app_organization_id: randomUUID(),
-        workos_organization_id: `org_${randomUUID()}`,
-        workos_connection_ids: [`conn_${randomUUID()}`],
-        verified_domains: [domain],
-        enforcement: 'required',
-      })
+      await post(
+        DEV_AUTHORITY_FIXTURE_PATH,
+        [
+          {
+            id: randomUUID(),
+            enforcement: 'required',
+            workosOrganizationId: `org_${randomUUID()}`,
+            workosConnectionIds: [`conn_${randomUUID()}`],
+            verifiedDomains: [domain],
+            members: [],
+          },
+        ],
+        { url: enabled }
+      )
     ).status,
     200
   );
@@ -416,15 +435,6 @@ try {
     ],
   } satisfies AccountImportRequest;
   await expectImport(ssoSnapshot, { outcome: 'refused', error: 'sso_authority_mismatch' }, 409);
-  assert.equal(
-    (
-      await post(UTS_ACCOUNT_IMPORT_PATH, ssoSnapshot, {
-        scope: UTS_ACCOUNT_IMPORT_SCOPE,
-        url: disabled,
-      })
-    ).status,
-    200
-  );
 
   console.log(
     'PASS credential removal HTTP admission, import fencing, reordering, recovery containment and deletion'

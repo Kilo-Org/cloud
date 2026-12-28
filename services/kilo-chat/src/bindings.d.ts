@@ -1,10 +1,11 @@
-import type { z } from 'zod';
 import type { chatWebhookRpcSchema, KiloChatEventName, KiloChatEventOf } from '@kilocode/kilo-chat';
 import type {
   ClearBadgeBucketForUserInput,
   ClearBadgeBucketForUserOutput,
 } from '@kilocode/notifications';
+import type { BrokerProofEnv, BundleBinding } from '@kilocode/secrets-client';
 import type { UtsFeedBinding } from '@kilocode/worker-uts-auth';
+import type { z } from 'zod';
 
 // Augment the wrangler-generated Env with RPC method signatures for service
 // bindings. `worker-configuration.d.ts` types these as plain Fetcher; this
@@ -16,7 +17,10 @@ import type { UtsFeedBinding } from '@kilocode/worker-uts-auth';
 // (`<Name extends string>`) so other domains can reuse it with their own
 // event-name unions.
 declare global {
-  interface Env {
+  interface Env extends BrokerProofEnv {
+    STS?: BundleBinding;
+    STS_ISSUER?: string;
+    KILO_CHAT_LOCAL_SECRET_BINDINGS?: string;
     KILOCLAW: Fetcher & {
       deliverChatWebhook(payload: z.infer<typeof chatWebhookRpcSchema>): Promise<void>;
     };
@@ -33,10 +37,7 @@ declare global {
         input: ClearBadgeBucketForUserInput
       ): Promise<ClearBadgeBucketForUserOutput>;
     };
-    // Which user bearer families `/v1/*` accepts (`@kilocode/worker-uts-auth`); unset is
-    // `legacy-only`. The feed binding (entrypoint `FeedReader`, `props.caller` "kilo-chat") joins
-    // wrangler.jsonc with the activation change, once the UTS feed Worker is deployed.
-    USER_BEARER_ACCEPT?: string;
+    // The UTS feed binding (entrypoint `FeedReader`, `props.caller` "kilo-chat").
     UTS_FEED?: UtsFeedBinding;
   }
 }

@@ -3,20 +3,42 @@
 import { Loader2, CheckCircle2, XCircle } from 'lucide-react';
 import ReactMarkdown from 'react-markdown';
 import { cn } from '@/lib/utils';
+import { toSafeHttpUrl } from '@/lib/safe-http-url';
 import { ToolExecutionCard } from './ToolExecutionCard';
+import { isToolAskSubtype } from '@/lib/cloud-agent/message-utils';
 import type { ToolExecution } from './types';
 import remarkGfm from 'remark-gfm';
-import type { ReactNode } from 'react';
+import { createContext, useContext } from 'react';
+import type { ComponentProps, ReactNode } from 'react';
+
+/** True inside a markdown link, so a nested image stays plain text. */
+const InsideLinkContext = createContext(false);
 
 function LinkRenderer({ href, children }: { href?: string; children?: ReactNode }) {
+  const safeHref = toSafeHttpUrl(href);
+  if (!safeHref) {
+    return <>{children}</>;
+  }
   return (
-    <a href={href} target="_blank" rel="noopener noreferrer">
-      {children}
-    </a>
+    <InsideLinkContext value={true}>
+      <a href={safeHref} target="_blank" rel="noopener noreferrer">
+        {children}
+      </a>
+    </InsideLinkContext>
   );
 }
 
-const markdownComponents = { a: LinkRenderer };
+/** An image source renders as a link, or as its label when a surrounding link already wraps it. */
+function MarkdownImageRenderer({ src, alt }: ComponentProps<'img'>) {
+  const insideLink = useContext(InsideLinkContext);
+  const label = alt || 'Image';
+  if (insideLink) {
+    return <>{label}</>;
+  }
+  return <LinkRenderer href={typeof src === 'string' ? src : undefined}>{label}</LinkRenderer>;
+}
+
+const markdownComponents = { a: LinkRenderer, img: MarkdownImageRenderer };
 
 export interface MessageContentProps {
   content: string;
@@ -35,7 +57,7 @@ export function MessageContent({
   partial,
   isStreaming,
 }: MessageContentProps) {
-  if (ask === 'tool' || ask === 'use_mcp_tool' || ask === 'command') {
+  if (isToolAskSubtype(ask)) {
     return <ToolMessage metadata={metadata} partial={partial} ask={ask} content={content} />;
   }
 
@@ -138,7 +160,11 @@ function CompletionResultMessage({
       )}
     >
       {content ? (
-        <ReactMarkdown remarkPlugins={[remarkGfm]} components={markdownComponents}>
+        <ReactMarkdown
+          remarkPlugins={[remarkGfm]}
+          components={markdownComponents}
+          urlTransform={toSafeHttpUrl}
+        >
           {content}
         </ReactMarkdown>
       ) : isStreaming ? (
@@ -157,7 +183,11 @@ function TextMessage({ content, isStreaming }: { content: string; isStreaming?: 
       )}
     >
       {content ? (
-        <ReactMarkdown remarkPlugins={[remarkGfm]} components={markdownComponents}>
+        <ReactMarkdown
+          remarkPlugins={[remarkGfm]}
+          components={markdownComponents}
+          urlTransform={toSafeHttpUrl}
+        >
           {content}
         </ReactMarkdown>
       ) : isStreaming ? (

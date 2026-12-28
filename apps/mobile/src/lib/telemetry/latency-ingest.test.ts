@@ -11,11 +11,17 @@ const config = vi.hoisted(() => ({
 const fetchMock = vi.hoisted(() => vi.fn());
 
 vi.mock('@/lib/config', () => ({
+  WEB_BASE_URL: 'https://api.example.com',
   get LATENCY_INGEST_URL() {
     return config.latencyIngestUrl;
   },
 }));
 
+// The Worker verifies the telemetry scope; the suite supplies the grant's token and asserts the
+// header, so a batch without one is the signed-out case.
+vi.mock('@/lib/auth/uts-api', () => ({
+  latencyIngestAccessToken: () => Promise.resolve('session-token'),
+}));
 vi.mock('@/lib/auth/auth-header', () => ({
   buildAuthHeaders: (token: string | null) =>
     token === null ? {} : { Authorization: `Bearer ${token}` },
@@ -27,10 +33,6 @@ vi.mock('@/lib/client-metadata', () => ({
     'x-kilo-app-platform': 'ios',
     'x-kilo-app-version': '1.2.3',
   }),
-}));
-
-vi.mock('@/lib/auth/token-owner', () => ({
-  getAuthTokenForRequest: vi.fn().mockResolvedValue('session-token'),
 }));
 
 const SAMPLES: LatencySample[] = [

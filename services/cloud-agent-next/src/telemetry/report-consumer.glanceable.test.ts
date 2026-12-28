@@ -2,11 +2,13 @@ import { DatabaseSync } from 'node:sqlite';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { and, eq, getTableColumns, getTableName, inArray } from 'drizzle-orm';
 import { drizzle } from 'drizzle-orm/pg-proxy';
+import type * as DbModule from '@kilocode/db';
 import type { WorkerDb } from '@kilocode/db/client';
 import {
   cli_sessions_v2,
   cloud_agent_session_runs,
   cloud_agent_sessions,
+  cloud_agent_worktrees,
   github_branch_pull_requests,
 } from '@kilocode/db/schema';
 import type { RefreshGlanceableSessionsParams } from '@kilocode/notifications/schemas';
@@ -20,13 +22,17 @@ import type { ExpoPushMessage } from '../../../notifications/src/lib/expo-push';
 
 const database = vi.hoisted(() => ({ current: undefined as WorkerDb | undefined }));
 vi.mock('../db/pg.js', () => ({ getPgDb: () => database.current }));
-vi.mock('../../../../apps/web/node_modules/server-only/index.js', () => ({}));
+vi.mock('server-only', () => ({}));
 vi.mock('@kilocode/web-shared/lib/config.server', () => ({
   SESSION_INGEST_WORKER_URL: undefined,
-  SESSION_INGEST_WEB_ROUTES_SENDER_AUTH: undefined,
 }));
 
 vi.mock('@/lib/bounded-service-fetch', () => ({ fetchWithinBudget: vi.fn() }));
+vi.mock('@kilocode/web-shared/lib/worker-connect-retry', () => ({
+  createWorkerConnectRetryCall: vi.fn(),
+  logWorkerConnectProcedure: vi.fn(),
+  statusClassOf: vi.fn(),
+}));
 vi.mock('@/lib/auth/kilo-token-signing', () => ({ generateInternalServiceToken: vi.fn() }));
 vi.mock('@kilocode/web-shared/lib/drizzle', () => ({
   get db() {
@@ -57,6 +63,32 @@ vi.mock('@/lib/session-associated-pr', async () => {
       .as('session_pr'),
     associatedPrSchema: z.unknown(),
     formatAssociatedPr: () => null,
+  };
+});
+vi.mock('@kilocode/db', async importOriginal => {
+  const actual = await importOriginal<typeof DbModule>();
+  const { sql } = await import('drizzle-orm');
+  const { QueryBuilder } = await import('drizzle-orm/pg-core');
+  const { github_branch_pull_requests: pr } = await import('@kilocode/db/schema');
+  return {
+    ...actual,
+    createSessionAssociatedPr: () =>
+      new QueryBuilder()
+        .select({
+          pr_url: pr.pr_url,
+          pr_number: pr.pr_number,
+          pr_state: pr.pr_state,
+          pr_title: pr.pr_title,
+          pr_head_sha: pr.pr_head_sha,
+          pr_observations: pr.pr_observations,
+          pr_last_synced_at: pr.pr_last_synced_at,
+          pr_review_decision: pr.pr_review_decision,
+          review_decision_pending: pr.review_decision_pending,
+          pr_from_workspace: sql<boolean>`false`.as('pr_from_workspace'),
+        })
+        .from(pr)
+        .where(sql`false`)
+        .as('session_pr'),
   };
 });
 
@@ -98,10 +130,18 @@ function messageFor(body: unknown) {
 
 function setup(options: { beforeCommit?: () => Promise<void>; refreshError?: Error } = {}) {
   const sqlite = new DatabaseSync(':memory:');
+  sqlite.function('greatest', { varargs: true }, (...values: unknown[]) => {
+    const defined = values.filter(
+      (value): value is string | number => typeof value === 'string' || typeof value === 'number'
+    );
+    if (defined.length === 0) return null;
+    return defined.reduce((best, value) => (String(value) > String(best) ? value : best));
+  });
   for (const table of [
     cli_sessions_v2,
     cloud_agent_sessions,
     cloud_agent_session_runs,
+    cloud_agent_worktrees,
     github_branch_pull_requests,
   ]) {
     const columns = Object.values(getTableColumns(table)).map(column => `"${column.name}"`);
@@ -125,7 +165,14 @@ function setup(options: { beforeCommit?: () => Promise<void>; refreshError?: Err
     statement.setReturnArrays(true);
     return { rows: statement.all(...params) };
   });
+  // The batch consumer runs distinct-session workers concurrently; a single SQLite
+  // connection can only hold one transaction at a time, so serialize them like a pool.
+  let transactionTail = Promise.resolve();
   db.transaction = async operation => {
+    const previous = transactionTail;
+    const gate = Promise.withResolvers<void>();
+    transactionTail = gate.promise;
+    await previous;
     sqlite.exec('BEGIN');
     try {
       const result = await operation(db as never);
@@ -135,6 +182,8 @@ function setup(options: { beforeCommit?: () => Promise<void>; refreshError?: Err
     } catch (error) {
       sqlite.exec('ROLLBACK');
       throw error;
+    } finally {
+      gate.resolve();
     }
   };
   database.current = db as unknown as WorkerDb;
@@ -357,7 +406,10 @@ describe('committed cloud eligibility refresh', () => {
     expect(await activeIds()).toEqual([cliSessionId]);
     expect(fixture.messages).toEqual([]);
     expect(vi.mocked(console.warn).mock.calls).toEqual([
-      ['Cloud Agent glanceable refresh failed', { cloudAgentSessionId }],
+      [
+        'Cloud Agent glanceable refresh failed',
+        { stage: 'notification_refresh', cloudAgentSessionId, errorName: 'Error' },
+      ],
     ]);
     expect(vi.mocked(console.error).mock.calls).toEqual([]);
   });
@@ -444,6 +496,51 @@ describe('committed cloud eligibility refresh', () => {
         .from(cloud_agent_session_runs)
     ).toEqual([{ status: 'accepted' }]);
     expect(fixture.messages).toEqual([]);
+  });
+
+  it('groups multiple applied sessions for one user into a single glanceable refresh', async () => {
+    fixture = setup();
+    await fixture.seed();
+    const secondCloudAgentSessionId = 'workspace_12345678-1234-4234-8234-123456789ddd';
+    const secondCliSessionId = 'ses_22222222222222222222222222';
+    await fixture.db.insert(cloud_agent_sessions).values({
+      cloud_agent_session_id: secondCloudAgentSessionId,
+      kilo_session_id: secondCliSessionId,
+      initial_message_id: 'msg_2',
+      created_at: occurredAt,
+    });
+    await fixture.db.insert(cli_sessions_v2).values({
+      session_id: secondCliSessionId,
+      kilo_user_id: userId,
+      cloud_agent_session_id: secondCloudAgentSessionId,
+      status: 'busy',
+      organization_id: null,
+      created_at: occurredAt,
+      updated_at: occurredAt,
+      status_updated_at: occurredAt,
+    });
+    const refresh = vi.spyOn(fixture.env.NOTIFICATIONS, 'refreshGlanceableSessions');
+    const first = messageFor(report);
+    const second = messageFor({
+      ...report,
+      session: { cloudAgentSessionId: secondCloudAgentSessionId },
+      run: { ...report.run, messageId: 'msg_2' },
+    });
+
+    await consumeCloudAgentReportBatch(
+      { messages: [first, second] } as never,
+      fixture.env as never
+    );
+
+    expect([first.outcome, second.outcome]).toEqual(['ack', 'ack']);
+    expect(refresh).toHaveBeenCalledTimes(1);
+    expect(refresh).toHaveBeenCalledWith({
+      userId,
+      cliSessionIds: expect.arrayContaining([cliSessionId, secondCliSessionId]),
+    });
+    const refreshed = refresh.mock.calls[0]?.[0];
+    expect(refreshed?.cliSessionIds).toHaveLength(2);
+    expect(fixture.messages.map(message => message.data)).toMatchObject([{ running: 2 }]);
   });
 
   it('uses the real cloud predicate for roots, run liveness, warm idle, and scope', async () => {

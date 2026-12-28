@@ -88,6 +88,46 @@ describe('history requests', async () => {
     requests.disconnected();
   });
 
+  it('releases pending capacity when a request settles', async () => {
+    const { sent, requests, requestId } = setup();
+    for (let index = 0; index < 16; index += 1) void requests.readPage(request).catch(() => {});
+    expect(await rejection(requests.readPage(request))).toContain(
+      'Too many history reads are waiting'
+    );
+    const firstFrame = sent[0];
+    if (firstFrame?.type !== 'history.page') throw new Error('expected history.page');
+    requests.handle({
+      type: 'history.result',
+      requestId: firstFrame.requestId,
+      ok: true,
+      page: {},
+    });
+    const accepted = requests.readPage(request);
+    expect(sent.at(-1)).toMatchObject({ type: 'history.page', requestId: requestId() });
+    requests.handle({ type: 'history.result', requestId: requestId(), ok: true, page: {} });
+    await accepted;
+    requests.disconnected();
+  });
+
+  it('releases pending capacity when sending a request throws', async () => {
+    let sent = 0;
+    const requests = createHistoryRequests({
+      send() {
+        sent += 1;
+        if (sent === 1) throw new Error('send failed');
+      },
+    });
+    expect(await rejection(requests.readPage(request))).toContain('send failed');
+    for (let index = 0; index < 15; index += 1)
+      void requests.readPage(request).catch(() => undefined);
+    void requests.readPage(request).catch(() => undefined);
+    expect(sent).toBe(17);
+    expect(await rejection(requests.readPage(request))).toContain(
+      'Too many history reads are waiting'
+    );
+    requests.disconnected();
+  });
+
   it('stops waiting when the caller aborts', async () => {
     const { requests } = setup();
     const abort = new AbortController();

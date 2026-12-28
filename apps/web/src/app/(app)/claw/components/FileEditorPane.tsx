@@ -21,9 +21,11 @@ import type {
   OpenclawFileWriteValidation,
 } from '@/lib/kiloclaw/kiloclaw-internal-client';
 
-const Editor = lazy<React.ComponentType<EditorProps>>(() => import('@monaco-editor/react'));
+const Editor = lazy<React.ComponentType<EditorProps>>(() =>
+  import('@/components/monaco/monaco-react').then(mod => ({ default: mod.Editor }))
+);
 const DiffEditor = lazy<React.ComponentType<DiffEditorProps>>(() =>
-  import('@monaco-editor/react').then(mod => ({ default: mod.DiffEditor }))
+  import('@/components/monaco/monaco-react').then(mod => ({ default: mod.DiffEditor }))
 );
 
 export const EDITOR_OPTIONS = {

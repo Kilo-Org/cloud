@@ -1,0 +1,42 @@
+# Kilo-Org/kilo-bench's production deploy job (deploy-prod.yml on main, GitHub environment
+# production): one Cloudflare deploy token per run (README "Cloudflare deploy tokens"). After the
+# job's tests it applies the dashboard D1 migrations and deploys both Workers, then revokes the
+# token in an `always()` step.
+workload: ci-deploy-kilo-bench
+environments: [production]
+identity:
+  kind: github-oidc
+  repository: Kilo-Org/kilo-bench
+  repositoryId: '1160413907'
+  repositoryOwnerId: '201822503'
+  environment: production
+  refs: [refs/heads/main]
+  jobWorkflowRefs: [Kilo-Org/kilo-bench/.github/workflows/deploy-prod.yml@refs/heads/main]
+  events: [push, workflow_dispatch]
+  directWorkflow: true
+  requireRefProtected: true
+secrets: []
+dynamic:
+  - grant: cloudflare-deploy
+    permissionSet: kilo-bench-deploy
+    permissionGroups: # keys from services/sts/src/policy/cloudflare-catalog.json
+      # `pnpm exec wrangler d1 migrations apply kilo-bench-prod --remote` (dashboard/package.json).
+      - d1Write
+      # `r2_buckets` binding (`kilo-bench-prod`) in ingest/wrangler.jsonc.
+      - workersR2StorageWrite
+      # routes[].zone_name in both wrangler.jsonc files; Zone Read resolves the name to a zone id.
+      - workersRoutesWrite
+      - zoneRead
+    zones: [kiloapps.io]
+    intendedScripts: [kilo-bench-dashboard, kilo-bench-ingest]
+    scriptTags:
+      kilo-bench-dashboard: 'f29106504f8a4673860a1ea6483e33b6'
+      kilo-bench-ingest: '750de67b848c4fcb955d8a0f876d9ad8'
+    allowAllScripts: true
+    intendedRoutes: ['bench.kiloapps.io/*', 'bench-ingest.kiloapps.io/*']
+    intendedRoutesByScript:
+      kilo-bench-dashboard: ['bench.kiloapps.io/*']
+      kilo-bench-ingest: ['bench-ingest.kiloapps.io/*']
+    ttlSeconds: 900
+    maxActive: 2
+    maxPerHour: 12

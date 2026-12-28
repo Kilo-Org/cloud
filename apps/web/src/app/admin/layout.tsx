@@ -1,20 +1,22 @@
 import React from 'react';
-import { getUserFromAuth } from '@kilocode/web-shared/lib/user/server';
+import { cookies } from 'next/headers';
+import { getAdminServerComponentAuth } from '@/lib/admin/require-admin-page';
 import UnauthorizedPage from './unauthorized/page';
 import { SidebarInset, SidebarProvider } from '@/components/ui/sidebar';
 import { AppSidebar } from './components/AppSidebar';
 import { Toaster } from '@/components/ui/sonner';
 import { BuildInfo } from '@/app/admin/components/BuildInfo';
 import { AppShellSkipLink } from '@/components/AppShellSkipLink';
-import { isSupportAccessEnabled } from '@kilocode/web-shared/lib/admin/support-access';
+
 import { AdminStepUpInterstitial } from '@/components/admin/step-up/AdminStepUpInterstitial';
 import { AdminAccessDenied } from '@/app/admin/components/AdminAccessDenied';
 import { adminNetworkRefusalFor } from '@kilocode/web-shared/lib/admin/admin-network';
+import { parseSidebarStateCookie, SIDEBAR_COOKIE_NAME } from '@/components/ui/sidebar-cookie';
 
 export default async function AdminLayout({ children }: { children: React.ReactNode }) {
   // The same staff admission as every admin request: current role, network,
   // browser session and a live session proof when step-up is on.
-  const auth = await getUserFromAuth({ adminOnly: true, stepUpSurface: 'server-component' });
+  const auth = await getAdminServerComponentAuth();
 
   if (!auth.user) {
     if (auth.adminNetworkDenial) {
@@ -27,18 +29,24 @@ export default async function AdminLayout({ children }: { children: React.ReactN
     if (auth.stepUp) {
       return (
         <main id="main-content" tabIndex={-1}>
-          <AdminStepUpInterstitial requirement={{ code: auth.stepUp.code }} variant="page" />
+          <AdminStepUpInterstitial
+            requirement={{ code: auth.stepUp.code }}
+            variant="page"
+            expectedUserId={auth.stepUpUserId}
+          />
         </main>
       );
     }
     return <UnauthorizedPage />;
   }
 
+  const defaultOpen = parseSidebarStateCookie((await cookies()).get(SIDEBAR_COOKIE_NAME)?.value);
+
   return (
     <div className="flex min-h-screen">
-      <SidebarProvider>
+      <SidebarProvider defaultOpen={defaultOpen}>
         <AppShellSkipLink />
-        <AppSidebar variant="inset" supportAccessEnabled={isSupportAccessEnabled()}>
+        <AppSidebar variant="inset">
           {/* Need to pass BuildInfo as children from a server component to make it have access to the right variables */}
           <BuildInfo />
         </AppSidebar>

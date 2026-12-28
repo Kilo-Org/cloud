@@ -2,7 +2,7 @@ import { afterEach, describe, expect, it } from 'bun:test';
 import { chmod, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { readKiloCliVersion } from './runtime-versions.js';
+import { RUNTIME_VERSION_TIMEOUT_MS, readKiloCliVersion } from './runtime-versions.js';
 
 const directories: string[] = [];
 
@@ -37,8 +37,22 @@ describe('runtime version probe', () => {
     const cli = join(directory, 'kilo');
     await writeFile(cli, '#!/bin/sh\nwhile :; do :; done\n');
     await chmod(cli, 0o755);
-    expect(await readKiloCliVersion(cli)).toBeNull();
+    expect(await readKiloCliVersion(cli, { timeoutMs: 50 })).toBeNull();
   }, 10_000);
+
+  it('passes the production timeout when no timeout override is given', async () => {
+    expect(RUNTIME_VERSION_TIMEOUT_MS).toBe(5_000);
+    const timeouts: number[] = [];
+    const result = await readKiloCliVersion('/hung/kilo', {
+      exec: async (_cli, args, options) => {
+        expect(args).toEqual(['--version']);
+        timeouts.push(options.timeout);
+        throw new Error('synthetic timeout');
+      },
+    });
+    expect(result).toBeNull();
+    expect(timeouts).toEqual([RUNTIME_VERSION_TIMEOUT_MS]);
+  });
 
   it.each([
     'not-a-version',

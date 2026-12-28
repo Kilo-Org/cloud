@@ -1,4 +1,6 @@
 import type { ExpoConfig } from 'expo/config';
+import { ANDROID_PACKAGE_NAME } from './src/lib/android-app-identity';
+import { ANDROID_DEFAULT_NOTIFICATION_CHANNEL } from './src/lib/android-notification-channels';
 import { ENV_KEYS, OPTIONAL_ENV_KEYS } from './src/lib/env-keys';
 import { DEV_CLIENT_PLUGIN_OPTIONS } from './src/lib/dev-client-plugin';
 import { SUPPORTED_LANGUAGES } from './src/i18n/languages.ts';
@@ -15,6 +17,15 @@ import WIDGET_GALLERY_COPY from './plugins/widget-gallery-copy.json';
 // The App Intents' own copy, the twin of the widget gallery's. Native bundle
 // metadata, not app copy — see plugins/withAppIntentLocalizations.js.
 import APP_INTENT_COPY from './plugins/app-intent-copy.json';
+// The iOS app group and File Provider testing-mode contract shared by the app
+// config, prebuild plugins, JS mirror paths and build assertions.
+import IOS_APP_CONTRACT from './plugins/ios-app-contract.json';
+// The Home widget name and press-marker contract shared by the iOS and Android
+// widget targets, the prebuild plugins, and runtime press handling.
+import HOME_WIDGET_CONTRACT from './plugins/home-widget-contract.json';
+// The Android widget name and derived resource naming contract shared by the
+// expo config, prebuild plugins, and runtime widget code.
+import { ANDROID_WIDGET_NAME } from './plugins/android-widget-contract.js';
 import { SENTRY_NATIVE_OPTIONS } from './src/lib/sentry-dsn';
 import {
   SPLASH_BACKGROUND_COLOR,
@@ -23,6 +34,7 @@ import {
 } from './src/lib/splash-branding';
 import { UNIVERSAL_LINK_PATH_PATTERNS } from './src/lib/universal-link-paths';
 import {
+  APP_HOST,
   assertProductionHost,
   assertUrlScheme,
   PRODUCTION_HOSTS,
@@ -45,7 +57,6 @@ const isProductionBuild = process.env.EAS_BUILD_PROFILE === 'production';
 // `runBackgroundNotificationTask`) because a headless start never evaluates the
 // root layout. Naming it in the manifest as Firebase's default silences
 // "Missing Default Notification Channel metadata".
-const ANDROID_DEFAULT_NOTIFICATION_CHANNEL = 'needs-input';
 
 // expo-task-manager resolves its headless app loader by name from
 // AndroidManifest metadata (`org.unimodules.core.AppLoader#react-native-headless`
@@ -148,7 +159,7 @@ const config: ExpoConfig = {
   // This version must stay at or above AGENT_CHANNEL_SPLIT_APP_VERSION in
   // @kilocode/notifications: that is the first build that creates the split
   // agent channels, so older tokens stay on the legacy `agent` channel.
-  version: '1.0.17',
+  version: '1.0.18',
   // Rotation is supported on iOS and Android: `default` resolves to portrait +
   // both landscapes in UISupportedInterfaceOrientations on iOS and all
   // orientations in the Android manifest, satisfying WCAG 1.3.4 (Orientation)
@@ -157,10 +168,10 @@ const config: ExpoConfig = {
   // `ios.requireFullScreen` below is a resizing preference, not a scope.
   orientation: 'default',
   icon: './assets/images/logo.png',
-  scheme:
-    process.env.EXPO_PUBLIC_MOBILE_TOKEN_ISSUER === 'uts'
-      ? ['kiloapp', 'com.kilocode.kiloapp']
-      : 'kiloapp',
+  // Both schemes are always registered: `kiloapp` carries the app links, and
+  // `com.kilocode.kiloapp` is the UTS OAuth callback the sign-in flow returns
+  // to. Kilo links stay first so a bare `kiloapp:` link keeps resolving.
+  scheme: ['kiloapp', 'com.kilocode.kiloapp'],
   userInterfaceStyle: 'automatic',
   // iOS and Android only (apps/mobile/AGENTS.md): there is no web target, and
   // the dev server's web page is not a product surface. Left undeclared, Expo
@@ -218,7 +229,7 @@ const config: ExpoConfig = {
     // share the one relying-party id, the one hosted association, and the one
     // credential set; only the declaration's location differs. `applinks` keeps
     // universal links.
-    associatedDomains: ['applinks:app.kilo.ai', 'webcredentials:app.kilo.ai'],
+    associatedDomains: [`applinks:${APP_HOST}`, `webcredentials:${APP_HOST}`],
     entitlements: {
       // App Attest, used by @expo/app-integrity for native admission. `production`
       // is required for App Store builds; a development build against the
@@ -244,10 +255,12 @@ const config: ExpoConfig = {
       // this capability on distribution profiles, so production builds must
       // not carry it (with the paired extension entitlement in
       // plugins/withArtifactFileProvider.js).
-      ...(isProductionBuild ? {} : { 'com.apple.developer.fileprovider.testing-mode': true }),
+      ...(isProductionBuild ? {} : { [IOS_APP_CONTRACT.fileProviderTestingModeEntitlement]: true }),
     },
     infoPlist: {
-      ITSAppUsesNonExemptEncryption: false,
+      // The bundled SSH client (modules/kilo-ssh) ships its own encryption:
+      // the SSH transport ciphers and the age export format.
+      ITSAppUsesNonExemptEncryption: true,
       // Custom LAN backends require an app-level approval before each endpoint
       // can use HTTP. ATS stays enabled for public HTTPS endpoints.
       NSAppTransportSecurity: { NSAllowsLocalNetworking: true },
@@ -263,23 +276,21 @@ const config: ExpoConfig = {
       // Postback Copy URL"). A nested AdAttributionKit dictionary is silently
       // ignored by iOS, so copies never reached AppsFlyer.
       AttributionCopyEndpoint: 'https://appsflyer-skadnetwork.com/',
-      // Make the app's Documents directory user-visible in the iOS Files
-      // app so downloaded any-file attachments (uploaded via the cloud-agent
-      // composer) can be opened in place.
-      UIFileSharingEnabled: true,
-      LSSupportsOpeningDocumentsInPlace: true,
+      // Shared with the native iOS readers so the app group comes from one
+      // build-time contract rather than a duplicated Swift string literal.
+      KiloAppGroupIdentifier: IOS_APP_CONTRACT.appGroupIdentifier,
       // Dev-only signal paired with the testing-mode entitlement above: the
       // artifacts provider module reads it from the app bundle's Info.plist
       // to decide whether to register the domain with the automatically-
       // enabled testing mode. `#if DEBUG` is the wrong gate — EAS builds
       // non-production profiles with the Release configuration — so the
       // profile is the signal on both sides.
-      ...(isProductionBuild ? {} : { KiloArtifactsFileProviderTesting: true }),
+      ...(isProductionBuild ? {} : { [IOS_APP_CONTRACT.fileProviderTestingInfoPlistKey]: true }),
     },
   },
   android: {
     googleServicesFile: './google-services.json',
-    package: 'com.kilocode.kiloapp',
+    package: ANDROID_PACKAGE_NAME,
     adaptiveIcon: {
       backgroundColor: '#FFDD00',
       foregroundImage: './assets/images/android-icon-foreground.png',
@@ -317,7 +328,7 @@ const config: ExpoConfig = {
         autoVerify: true,
         data: UNIVERSAL_LINK_PATH_PATTERNS.map(pathPattern => ({
           scheme: 'https',
-          host: 'app.kilo.ai',
+          host: APP_HOST,
           pathPattern,
         })),
         category: ['BROWSABLE', 'DEFAULT'],
@@ -377,9 +388,8 @@ const config: ExpoConfig = {
     [
       'expo-speech-recognition',
       {
-        microphonePermission: 'Allow Kilo to use your microphone to turn speech into text.',
-        speechRecognitionPermission:
-          'Allow Kilo to use speech recognition to turn your voice into text.',
+        microphonePermission: PERMISSION_PROMPT_COPY.en.NSMicrophoneUsageDescription,
+        speechRecognitionPermission: PERMISSION_PROMPT_COPY.en.NSSpeechRecognitionUsageDescription,
       },
     ],
     'expo-router',
@@ -401,7 +411,7 @@ const config: ExpoConfig = {
     ['expo-secure-store', { configureAndroidBackup: false }],
     [
       'expo-local-authentication',
-      { faceIDPermission: 'Allow Kilo to use Face ID to unlock the app.' },
+      { faceIDPermission: PERMISSION_PROMPT_COPY.en.NSFaceIDUsageDescription },
     ],
     'expo-sharing',
     // Encrypts the local persistence database (kilo-persist.db) with SQLCipher.
@@ -468,8 +478,7 @@ const config: ExpoConfig = {
     [
       'expo-tracking-transparency',
       {
-        userTrackingPermission:
-          'This identifier is used to measure the effectiveness of advertising campaigns.',
+        userTrackingPermission: PERMISSION_PROMPT_COPY.en.NSUserTrackingUsageDescription,
       },
     ],
     ['react-native-appsflyer', { shouldUsePurchaseConnector: true }],
@@ -486,7 +495,7 @@ const config: ExpoConfig = {
         },
         androidIntentFilters: ['text/*', '*/*'],
         androidMultiIntentFilters: ['*/*'],
-        iosAppGroupIdentifier: 'group.com.kilocode.kiloapp',
+        iosAppGroupIdentifier: IOS_APP_CONTRACT.appGroupIdentifier,
         // Display name "Kilo" is applied by the wrapper; target is ShareExtension
         // because iosShareExtensionName "Kilo" collides with the main app target.
         iosShareExtensionName: 'Kilo',
@@ -556,12 +565,12 @@ const config: ExpoConfig = {
     [
       'expo-widgets',
       {
-        groupIdentifier: 'group.com.kilocode.kiloapp',
+        groupIdentifier: IOS_APP_CONTRACT.appGroupIdentifier,
         bundleIdentifier: 'com.kilocode.kiloapp.ExpoWidgetsTarget',
         enablePushNotifications: true,
         widgets: [
           {
-            name: 'ActiveAgentsWidget',
+            name: HOME_WIDGET_CONTRACT.widgetName,
             displayName: WIDGET_GALLERY_COPY.en.displayName,
             description: WIDGET_GALLERY_COPY.en.description,
             contentMarginsDisabled: false,
@@ -591,7 +600,10 @@ const config: ExpoConfig = {
     // marks exactly the pushes it may drop with `mutable-content`
     // (iosMutableContentForPushData in @kilocode/notifications). Appears in
     // PlugIns as Kilo's extension, and reads the same app group as the widget.
-    ['./plugins/withNotificationFocusFilter', { appGroupIdentifier: 'group.com.kilocode.kiloapp' }],
+    [
+      './plugins/withNotificationFocusFilter',
+      { appGroupIdentifier: IOS_APP_CONTRACT.appGroupIdentifier },
+    ],
     // Local Expo module for Android Live Updates (no-op until slice `and`).
     './plugins/withActiveAgentsLiveUpdate',
     // Translates the Android widget-picker entry, which the widget library
@@ -600,7 +612,7 @@ const config: ExpoConfig = {
     [
       './plugins/withAndroidWidgetLocalizations',
       {
-        widgetName: 'ActiveAgentsWidget',
+        widgetName: ANDROID_WIDGET_NAME,
         languages: [...SUPPORTED_LANGUAGES],
         copy: WIDGET_GALLERY_COPY,
       },
@@ -629,7 +641,7 @@ const config: ExpoConfig = {
     // domain in `ios.associatedDomains`, asserted in
     // scripts/assert-expo-config.mjs so the requirement is checked rather than
     // remembered.
-    router: { headOrigin: 'https://app.kilo.ai' },
+    router: { headOrigin: `https://${APP_HOST}` },
     isProductionBuild,
     eas: {
       projectId: '2cf05e39-90b5-48a5-a8a5-e0b3423cf3f4',

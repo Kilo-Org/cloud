@@ -16,6 +16,10 @@ import { View } from 'react-native';
 
 import { PrReviewOverview } from '@/components/pr-review/pr-review-overview';
 import {
+  fixtureErrorResponse,
+  fixtureResponse,
+} from '@/components/pr-review/pr-review-fixture-http';
+import {
   type ProviderPrScope,
   ProviderPrScopeProvider,
   providerPrWebUrl,
@@ -249,26 +253,12 @@ const CHECKS_BY_SHAPE = {
   'multi-group': reviewChecksMultiGroupFixture,
 } satisfies Record<(typeof SURFACE_READS)[PrReviewOverviewFixtureSurface]['checks'], unknown>;
 
-function fixtureResponse(data: unknown): Response {
-  // eslint-disable-next-line unicorn/prefer-response-static-json -- React Native's fetch polyfill has no static Response.json.
-  return new Response(JSON.stringify({ result: { data } }), {
-    status: 200,
-    headers: { 'content-type': 'application/json' },
-  });
-}
-
-/** A provider read failure in the shape the tRPC http link raises as its error. */
 function providerErrorResponse(code: string, httpStatus: number): Response {
-  const body = JSON.stringify({
-    error: {
-      message: code,
-      code: -32603,
-      data: { code, httpStatus, path: 'providerReview.getPullRequest', stack: '' },
-    },
-  });
-  return new Response(body, {
-    status: httpStatus,
-    headers: { 'content-type': 'application/json' },
+  return fixtureErrorResponse({
+    path: 'providerReview.getPullRequest',
+    message: code,
+    code,
+    httpStatus,
   });
 }
 

@@ -1,0 +1,150 @@
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import {
+  UTS_SSO_DOMAINS_PATH,
+  UTS_SSO_RESOLVE_PATH,
+  type UtsSsoResolveResponse,
+} from '@kilocode/uts-contracts';
+import type { Env, UtsConfig } from '../../src/env';
+import * as webInternal from '../../src/web-internal';
+import {
+  SSO_DOMAIN_SET_FRESH_MS,
+  SSO_DOMAIN_SET_STALE_MS,
+  resetSsoDomainSetCache,
+  stsSsoAuthority,
+} from '../../src/sso-authority/sts';
+
+const config = {
+  environment: 'development',
+  webOrigin: 'https://web.example.test',
+  stsIssuer: 'https://sts.example.test',
+} as unknown as UtsConfig;
+
+const brokerProof = { caller: 'uts', environment: 'development', key: 'test-key' } as const;
+const binding = {} as unknown as Env['STS'];
+
+function okResolve(domain: string): UtsSsoResolveResponse {
+  return {
+    outcome: 'ok',
+    appOrganizationId: '9d278969-5453-4ae3-a51f-a8d2274a7b56',
+    orgName: 'Example Corp',
+    workosOrganizationId: 'org_01TEST',
+    workosConnectionIds: ['conn_01TEST'],
+    workosConnectionId: 'conn_01TEST',
+    verifiedDomains: [domain],
+    enforcement: 'required',
+    organization_authority_version: 1,
+  };
+}
+
+describe('stsSsoAuthority domain-set cache', () => {
+  const waitUntilPromises: Promise<unknown>[] = [];
+  const context = {
+    waitUntil(promise: Promise<unknown>) {
+      waitUntilPromises.push(promise);
+    },
+  };
+
+  beforeEach(() => {
+    resetSsoDomainSetCache();
+    waitUntilPromises.length = 0;
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date('2026-12-28T12:00:00Z'));
+  });
+
+  afterEach(() => {
+    vi.useRealTimers();
+    vi.restoreAllMocks();
+  });
+
+  it('skips /sso/resolve for non-SSO domains once the domain set is cached, and resolves SSO domains live', async () => {
+    const postSpy = vi
+      .spyOn(webInternal, 'postWeb')
+      .mockImplementation(async (_b, _c, _ctx, call) => {
+        if (call.path === UTS_SSO_DOMAINS_PATH) {
+          return {
+            status: 'sent',
+            response: Response.json({ outcome: 'ok', domains: ['corp.example'] }),
+          };
+        }
+        if (call.path === UTS_SSO_RESOLVE_PATH) {
+          return {
+            status: 'sent',
+            response: Response.json(okResolve('corp.example')),
+          };
+        }
+        throw new Error(`unexpected path: ${call.path}`);
+      });
+
+    const sso = stsSsoAuthority(binding, config, context, brokerProof);
+
+    // Cold call for gmail.com with allowCachedDomainMiss: fetches /sso/domains once, skips /sso/resolve.
+    expect(
+      await sso({ kind: 'domain', domain: 'gmail.com' }, { allowCachedDomainMiss: true })
+    ).toEqual({ outcome: 'not_found' });
+    expect(postSpy).toHaveBeenCalledTimes(1);
+
+    // Warm call for another non-SSO domain: 0 network calls.
+    expect(
+      await sso({ kind: 'domain', domain: 'outlook.com' }, { allowCachedDomainMiss: true })
+    ).toEqual({ outcome: 'not_found' });
+    expect(postSpy).toHaveBeenCalledTimes(1);
+
+    // Interactive sign-in (without allowCachedDomainMiss) bypasses the negative cache and calls live /sso/resolve.
+    expect(await sso({ kind: 'domain', domain: 'gmail.com' })).toMatchObject({ outcome: 'ok' });
+    expect(postSpy).toHaveBeenCalledTimes(2);
+
+    // Matching SSO domain with allowCachedDomainMiss: calls live /sso/resolve.
+    const corp = await sso(
+      { kind: 'domain', domain: 'corp.example' },
+      { allowCachedDomainMiss: true }
+    );
+    expect(corp.outcome).toBe('ok');
+    expect(postSpy).toHaveBeenCalledTimes(3);
+  });
+
+  it('serves stale-while-revalidate for non-SSO domains during a brief Web outage, and fails closed past stale window', async () => {
+    let domainsStatus = 200;
+    const postSpy = vi
+      .spyOn(webInternal, 'postWeb')
+      .mockImplementation(async (_b, _c, _ctx, call) => {
+        if (call.path === UTS_SSO_DOMAINS_PATH) {
+          if (domainsStatus !== 200) {
+            return { status: 'sent', response: new Response('down', { status: domainsStatus }) };
+          }
+          return {
+            status: 'sent',
+            response: Response.json({ outcome: 'ok', domains: ['corp.example'] }),
+          };
+        }
+        if (call.path === UTS_SSO_RESOLVE_PATH) {
+          return { status: 'sent', response: new Response('down', { status: 503 }) };
+        }
+        throw new Error(`unexpected path: ${call.path}`);
+      });
+
+    const sso = stsSsoAuthority(binding, config, context, brokerProof);
+    expect(
+      await sso({ kind: 'domain', domain: 'gmail.com' }, { allowCachedDomainMiss: true })
+    ).toEqual({ outcome: 'not_found' });
+
+    // Web goes down; advance past fresh TTL (60s) but inside stale window (5m).
+    // Multiple concurrent/burst stale lookups trigger only one background refresh within the backoff window.
+    domainsStatus = 503;
+    vi.advanceTimersByTime(SSO_DOMAIN_SET_FRESH_MS + 1_000);
+    expect(
+      await sso({ kind: 'domain', domain: 'gmail.com' }, { allowCachedDomainMiss: true })
+    ).toEqual({ outcome: 'not_found' });
+    expect(
+      await sso({ kind: 'domain', domain: 'outlook.com' }, { allowCachedDomainMiss: true })
+    ).toEqual({ outcome: 'not_found' });
+    await Promise.allSettled(waitUntilPromises);
+    expect(postSpy.mock.calls.filter(c => c[3].path === UTS_SSO_DOMAINS_PATH)).toHaveLength(2);
+
+    // Advance past stale window (5m): cold fetch fails -> falls through to /sso/resolve -> retry (fail closed).
+    vi.advanceTimersByTime(SSO_DOMAIN_SET_STALE_MS + 1_000);
+    expect(
+      await sso({ kind: 'domain', domain: 'gmail.com' }, { allowCachedDomainMiss: true })
+    ).toEqual({ outcome: 'retry' });
+    expect(postSpy.mock.calls.some(c => c[3].path === UTS_SSO_RESOLVE_PATH)).toBe(true);
+  });
+});

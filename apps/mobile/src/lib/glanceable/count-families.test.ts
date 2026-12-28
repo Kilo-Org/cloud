@@ -1,13 +1,11 @@
 import { describe, expect, it } from 'vitest';
 
+import { GLANCEABLE_STATUS_KIND_RANK } from '@kilocode/app-shared/glanceable-agents-snapshot';
+
 import { i18n } from '@/i18n';
 import { prewarmIntl } from '@/lib/intl-cache';
 
-import {
-  type GlanceableCountKind,
-  glanceableCountMessage,
-  glanceableCountNoun,
-} from './presentation';
+import { glanceableCountMessage, glanceableCountNoun } from './presentation';
 import { glanceableTranslate } from './translate';
 
 /**
@@ -18,7 +16,7 @@ import { glanceableTranslate } from './translate';
  * clock reaches the message. English is bundled into the instance, so the
  * English cases need no locale data.
  */
-const KINDS: GlanceableCountKind[] = ['needsInput', 'running', 'scheduled', 'idle'];
+const KINDS = GLANCEABLE_STATUS_KIND_RANK;
 
 describe('glanceable count families', () => {
   it('selects the singular form for one and the plural form otherwise', () => {

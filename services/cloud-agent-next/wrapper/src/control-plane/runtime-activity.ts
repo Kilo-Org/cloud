@@ -31,6 +31,7 @@ export type RuntimeActivityOptions = {
   onFault(reason: ActivityFault): boolean;
   onChange(): void;
   readSnapshot?: Harness['observe'];
+  controlRequestTimeoutMs?: number;
 };
 
 /** Process-scoped I/O and observation recovery. The runtime owns process restart. */
@@ -56,7 +57,7 @@ export function createRuntimeActivity(options: RuntimeActivityOptions) {
     try {
       return await withTimeoutAndAbort(work(combined), {
         signal: combined,
-        timeoutMs: SESSION_CONTROL_REQUEST_MS,
+        timeoutMs: options.controlRequestTimeoutMs ?? SESSION_CONTROL_REQUEST_MS,
         timeoutMessage: 'Kilo activity request timed out',
         abortMessage: 'Kilo activity request cancelled',
       });

@@ -36,12 +36,8 @@ import {
   COMPACT_CONTROL_HIT_SLOP_DP,
   ROW_TARGET_CLASS,
 } from '@/lib/a11y/tap-target';
+import { hasUsableMessage } from '@/lib/usable-error-message';
 import { cn } from '@/lib/utils';
-
-/** The mutation hook toasts `error.message`; the section supplies a fallback otherwise. */
-function hasUsableMessage(error: unknown): boolean {
-  return error instanceof Error && error.message.trim().length > 0;
-}
 
 /** The section's label, description and first row while the bindings load. */
 function RepoPinsSkeleton() {
@@ -72,7 +68,7 @@ export function ProfileRepoPinsSection({
 }: Readonly<{ profileId: string; organizationId?: string; canManage: boolean }>) {
   const { t } = useTranslation();
   const colors = useThemeColors();
-  const bindingsQuery = useRepoBindings(organizationId);
+  const bindingsQuery = useRepoBindings(organizationId, profileId);
   const committedConnectivity = useCommittedConnectivityStatus();
   const readError = selectProfileReadErrorView({
     error: bindingsQuery.error,

@@ -29,8 +29,12 @@ describe('buildAuthorizedGitLabIntegrationQuery', () => {
     const query = buildAuthorizedGitLabIntegrationQuery(db, params).toSQL();
 
     expect(query.sql).toMatch(/"platform_integrations"."owned_by_user_id" = \$\d+/);
+    expect(query.sql).toContain('"platform_integrations"."owned_by_organization_id" is null');
+    expect(query.sql).toContain('"platform_integrations"."suspended_at" is null');
+    expect(query.sql).toContain('"platform_integrations"."auth_invalid_at" is null');
     expect(query.sql).toContain('"kilocode_users"."blocked_at" is null');
     expect(query.sql).toContain('"kilocode_users"."blocked_reason" is null');
+    expect(query.sql).not.toContain('"organizations"."id" is not null');
     expect(query.sql).not.toMatch(/"platform_integrations"."id" = \$\d+/);
     expect(query.sql.toLowerCase()).not.toContain('limit');
     expect(query.params).toContain(params.userId);
@@ -52,9 +56,28 @@ describe('buildAuthorizedGitLabIntegrationQuery', () => {
     const query = buildAuthorizedGitLabIntegrationQuery(db, { ...params, orgId }).toSQL();
 
     expect(query.sql).toMatch(/"platform_integrations"\."owned_by_organization_id" = \$\d+::uuid/);
+    expect(query.sql).toContain('"platform_integrations"."owned_by_user_id" is null');
+    expect(query.sql).toContain('left join "organizations"');
+    expect(query.sql).toContain('"organizations"."id" is not null');
+    expect(query.sql).toContain('"organizations"."deleted_at" is null');
+    expect(query.sql).toContain('"platform_integrations"."suspended_at" is null');
+    expect(query.sql).toContain('"platform_integrations"."auth_invalid_at" is null');
     expect(query.sql).toMatch(/"organization_memberships"\."id" is not null/);
     expect(query.params).toContain(orgId);
     expect(query.params).toContain(params.userId);
+  });
+
+  it('rejects soft-deleted organizations, suspended integrations, and auth-invalid integrations', () => {
+    const orgId = '123e4567-e89b-12d3-a456-426614174022';
+    const orgQuery = buildAuthorizedGitLabIntegrationQuery(db, { ...params, orgId }).toSQL();
+    const personalQuery = buildAuthorizedGitLabIntegrationQuery(db, params).toSQL();
+
+    expect(orgQuery.sql).toContain('"organizations"."id" is not null');
+    expect(orgQuery.sql).toContain('"organizations"."deleted_at" is null');
+    for (const query of [orgQuery, personalQuery]) {
+      expect(query.sql).toContain('"platform_integrations"."suspended_at" is null');
+      expect(query.sql).toContain('"platform_integrations"."auth_invalid_at" is null');
+    }
   });
 
   it('filters a pinned integration while retaining requester ownership', () => {

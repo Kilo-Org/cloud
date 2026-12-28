@@ -1,7 +1,6 @@
 import { adminProcedure, createTRPCRouter } from '@kilocode/web-shared/lib/trpc/init';
 import { db } from '@kilocode/web-shared/lib/drizzle';
-import { organizations } from '@kilocode/db/schema';
-import { eq } from 'drizzle-orm';
+import { withWebAuthorityWriter } from '@kilocode/web-shared/lib/uts-bff/web-authority-outbox';
 import * as z from 'zod';
 import { TRPCError } from '@trpc/server';
 import { findUserByNormalizedEmail } from '@/lib/user';
@@ -12,6 +11,7 @@ import {
   restoreSalesDemoOrganization,
 } from '@/lib/organizations/sales-demo';
 import { isAllowedSalesDemoEmail } from '@/lib/organizations/sales-demo-email';
+import { invalidateOrganizationEntitlementCache } from '@kilocode/web-shared/lib/organizations/organization-entitlement-cache';
 import {
   organizationActionTarget,
   recordAdminAction,
@@ -40,13 +40,14 @@ export const salesDemoRouter = createTRPCRouter({
       }
 
       try {
-        const organization = await db.transaction(async tx =>
+        const organization = await withWebAuthorityWriter(async tx =>
           createSalesDemoOrganization({
             targetUser,
             adminUser: ctx.user,
             txn: tx,
           })
         );
+        invalidateOrganizationEntitlementCache(organization.id);
 
         await recordAdminAction(ctx, {
           action: 'sales_demo.create',
@@ -62,6 +63,8 @@ export const salesDemoRouter = createTRPCRouter({
       } catch (error) {
         if (error instanceof Error && error.message === ALREADY_OWNS_DEMO) {
           const cause = error.cause as { organizationId: string; organizationName: string };
+          // Keep this colon-delimited format in sync with CreateDemoOrganizationDialog.tsx,
+          // which splits on the first colon after the prefix to recover both fields.
           throw new TRPCError({
             code: 'CONFLICT',
             message: `${ALREADY_OWNS_DEMO}:${cause.organizationId}:${cause.organizationName}`,
@@ -77,25 +80,15 @@ export const salesDemoRouter = createTRPCRouter({
     .mutation(async ({ input, ctx }) => {
       setAdminAuditTarget(organizationActionTarget(input.organizationId));
       try {
-        const result = await db.transaction(async tx => {
-          const organizationId = await restoreSalesDemoOrganization({
+        const result = await db.transaction(async tx =>
+          restoreSalesDemoOrganization({
             organizationId: input.organizationId,
             actorUser: ctx.user,
             txn: tx,
-          });
+          })
+        );
 
-          const [org] = await tx
-            .select({ name: organizations.name })
-            .from(organizations)
-            .where(eq(organizations.id, organizationId))
-            .limit(1);
-
-          return {
-            organizationId,
-            organizationName: org?.name ?? '',
-          };
-        });
-
+        invalidateOrganizationEntitlementCache(result.organizationId);
         await recordAdminAction(ctx, {
           action: 'sales_demo.reset',
           target: organizationActionTarget(result.organizationId),

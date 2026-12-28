@@ -2,8 +2,8 @@ import type { FeatureValue } from '@kilocode/web-shared/lib/feature-detection';
 import type { ProviderType } from '@kilocode/web-shared/lib/ai-gateway/providers/types';
 import type { FraudDetectionHeaders } from '@kilocode/web-shared/lib/fraud-detection-headers';
 import type { MicrodollarUsage, Organization } from '@kilocode/db';
-import type { CustomPricingTiers } from '@kilocode/db/schema-types';
-import type { RoutingUsageMetadata } from '@kilocode/usage-contracts';
+import type { ModelPricing } from '@kilocode/db/schema-types';
+import type { AnswerRoutingUsage, RoutingUsageMetadata } from '@kilocode/usage-contracts';
 import type { GatewayApiKind } from '@kilocode/usage-contracts';
 import type { SystemPromptKind } from '@kilocode/web-shared/lib/ai-gateway/system-prompt-kind';
 import type { OpenAI } from 'openai';
@@ -85,16 +85,21 @@ export type NotYetCostedUsageStats = {
   generation_time: number | null;
   streamed: boolean | null;
   cancelled: boolean | null;
+  /** Streamed parses only: the stream read failed or the client went away before EOF
+   *  (`drainSseStream` observed an abort). Absent on non-streamed parses. `cancelled`
+   *  stays the persisted-record field and is not set from this signal. */
+  wasAborted?: boolean;
   /** Effective HTTP status code for this usage record. Starts from the upstream
    *  response status and is overwritten by a numeric `error.code` encountered
-   *  in-stream (e.g. a 200 response that ends up carrying a 502 error event). */
+   *  in-stream (e.g. a 200 response that ends up carrying a 502 error event),
+   *  unless the code does not fit the smallint column. */
   status_code: number;
 };
 
 export type JustTheCostsUsageStats = {
   cost_mUsd: number;
   /**
-   * The real cost before any free/BYOK/promo zeroing. Set by processTokenData.
+   * The upstream cost before any free/BYOK/promo zeroing, estimated for direct keys without a reported cost.
    * In microdollars, the same unit as `cost_mUsd`; the row stores it in `market_cost`.
    */
   market_cost?: number;
@@ -106,6 +111,8 @@ export type JustTheCostsUsageStats = {
   nonInferenceCost_mUsd?: number;
   inputTokens: number;
   outputTokens: number;
+  /** Subset of outputTokens used for pricing only. */
+  reasoningTokens?: number;
   cacheWriteTokens: number;
   cacheHitTokens: number;
   is_byok: boolean | null;
@@ -113,8 +120,29 @@ export type JustTheCostsUsageStats = {
 
 export type MicrodollarUsageStats = NotYetCostedUsageStats & JustTheCostsUsageStats;
 
+/**
+ * Receives the response body parsed by the response rewriter so chat completions
+ * usage is read from the same decoded, parsed events that are sent to the client.
+ */
+export type ChatCompletionsUsageTap = {
+  /** Processes a parsed chat completion SSE event before the rewriter mutates it. */
+  onStreamEvent(rawJson: unknown): void;
+  /** Processes a `[DONE]` SSE event. */
+  onStreamDone(): void;
+  /** Records an SSE event that could not be parsed. */
+  onMalformedStreamEvent(error: unknown): void;
+  /** Resolves stream accounting once the upstream stream is fully consumed. */
+  finishStream(wasAborted: boolean, error?: unknown): void;
+  /** Processes the parsed JSON body of a non-streamed response. */
+  onJsonResponse(
+    parsed: { value: unknown } | { error: unknown },
+    timing: { latency: number | null; generation_time: number | null }
+  ): void;
+  /** Ends accounting with an error when the response body was not consumed. */
+  fail(error: unknown): void;
+};
+
 export type PromptInfo = {
-  system_prompt_length: number;
   /** The client guessed from the full system prompt; null when unsure. */
   system_prompt_kind: SystemPromptKind | null;
 };
@@ -125,7 +153,6 @@ export type PromptInfo = {
  * cannot land in one shape only.
  */
 export type SharedUsageRecordFields = {
-  max_tokens: number | null;
   status_code: number | null;
   editor_name: string | null;
   machine_id: string | null;
@@ -151,17 +178,16 @@ export type MicrodollarUsageContext = SharedUsageRecordFields & {
   requested_model: string;
   /** Context is immutable and always known; the row column is nullable. */
   readonly is_free: boolean;
-  /** The requested custom LLM's pricing, which takes precedence over custom pricing. */
-  custom_llm_pricing: CustomPricingTiers | null;
+  /** The serving route's rates at request start, after applying any UTC schedule. */
+  pricing: ModelPricing | null;
   promptInfo: PromptInfo;
-  /** The row stores the same fact as `streamed`. */
+  /** Requested streaming mode; the upstream may answer in a different format. */
   isStreaming: boolean;
   prior_microdollar_usage: number;
   /** User email for authenticated users - used as PostHog distinctId. Undefined for anonymous users. */
   posthog_distinct_id?: string;
   project_id: string | null;
-  // The row stores the same fact as `is_user_byok`.
-  /** True if user/org is using their own API key - cost should be zeroed out */
+  /** The user or organization supplies its own key. Delegated billing is tracked by provider. */
   user_byok: boolean;
   /** Context always decides this; the row column is nullable for older senders. */
   has_tools: boolean;
@@ -197,7 +223,17 @@ export type MicrodollarUsageContext = SharedUsageRecordFields & {
    */
   usageId?: string;
   providerMetadataCapture?: AiProviderMetadataCapture;
+  /** Client parent session id from `X-KiloCode-Parent-TaskId`; null for root sessions. */
+  parent_session_id?: string | null;
+  /**
+   * The Auto Efficient or Frontier decision behind this answer and the route that served it. Set
+   * only on the answer's usage, never on classifier rows; each field is validated on its own.
+   */
+  routing_usage?: AnswerRoutingUsage | null;
 };
+
+/** Routing usage fields for one answer: every routing field except the client parent session. */
+export type { AnswerRoutingUsage } from '@kilocode/usage-contracts';
 
 /**
  * Bouncer telemetry for the usage event. The decide verdict can reject a request before upstream;
@@ -233,8 +269,8 @@ export type BouncerUsageContext = {
   spendWatch?: boolean;
 };
 
-/** A `microdollar_usage` row as usage accounting records it, without the retired columns. */
-export type CoreUsage = Omit<MicrodollarUsage, 'cache_discount' | 'abuse_classification'>;
+/** A `microdollar_usage` row as usage accounting records it, without the obsolete `cache_discount`. */
+export type CoreUsage = Omit<MicrodollarUsage, 'cache_discount'>;
 
 export type CoreUsageWithMetaData = {
   core: CoreUsage;
@@ -265,7 +301,11 @@ export type UsageRecordInsertResult = {
  * side: the wire contract intentionally does not carry it, because every side
  * effect is decided where the write runs.
  */
-export type UsageRecordWriteOutcome = UsageRecordInsertResult & { wasRedelivery: boolean };
+export type UsageRecordWriteOutcome = UsageRecordInsertResult & {
+  wasRedelivery: boolean;
+  /** This write found no earlier usage for the user; always false for a redelivery. */
+  isFirstUsage: boolean;
+};
 
 /** Queued identity is generated by the gateway; it does not promise a committed row. */
 export type UsageAccountingResult = {
@@ -277,21 +317,19 @@ export type UsageAccountingResult = {
 export type UsageMetaData = SharedUsageRecordFields &
   RoutingUsageMetadata & {
     id: string;
-    message_id: string;
     created_at: string;
     http_x_forwarded_for: string | null;
     http_x_vercel_ip_city: string | null;
     http_x_vercel_ip_country: string | null;
     http_x_vercel_ja4_digest: string | null;
-    system_prompt_length: number | null;
     http_user_agent: string | null;
     finish_reason: string | null;
     latency: number | null;
     generation_time: number | null;
     is_byok: boolean | null;
-    /** Carries the context's `user_byok`. */
+    /** Includes both user-supplied keys and delegated billing. */
     is_user_byok: boolean;
-    /** Carries the context's `isStreaming`. */
+    /** Response streaming mode as reported by usage accounting. */
     streamed: boolean | null;
     cancelled: boolean | null;
     /** Widened row column: the context always knows the value, the column is nullable. */
@@ -308,4 +346,6 @@ export type UsageMetaData = SharedUsageRecordFields &
     is_free: boolean | null;
     /** Widened row column: the context carries a known kind, the column is plain text. */
     system_prompt_kind: string | null;
+    /** Carries the context's optional `clientRequestId`; null when the client sent no `x-kilo-request`. */
+    client_request_id: string | null;
   };

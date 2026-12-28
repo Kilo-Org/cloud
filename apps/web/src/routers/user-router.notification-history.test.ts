@@ -3,7 +3,9 @@ import { db } from '@kilocode/web-shared/lib/drizzle';
 import { insertTestUser } from '@kilocode/web-shared/tests/helpers/user.helper';
 import { user_notification_history } from '@kilocode/db/schema';
 import { NOTIFICATION_HISTORY_RETENTION_MS } from '@kilocode/notifications/schemas';
-import { eq } from 'drizzle-orm';
+import { eq, type SQL } from 'drizzle-orm';
+import { PgDialect } from 'drizzle-orm/pg-core';
+import { listNotificationHistory } from '@/lib/notification-history';
 
 const DAY_MS = 24 * 60 * 60 * 1000;
 
@@ -33,6 +35,42 @@ async function insertHistory(
 const iso = (offsetMs: number) => new Date(Date.now() - offsetMs).toISOString();
 
 describe('user.getNotificationHistory', () => {
+  it('uses a row-value cursor comparison for the keyset predicate', async () => {
+    let capturedWhere: SQL | undefined;
+    const selectSpy = jest.spyOn(db, 'select').mockImplementationOnce((() => {
+      const query: Record<string, unknown> = {};
+      query.from = () => query;
+      query.where = (condition: SQL) => {
+        capturedWhere = condition;
+        return query;
+      };
+      query.orderBy = () => query;
+      query.limit = () => Promise.resolve([]);
+      return query;
+    }) as unknown as typeof db.select);
+    try {
+      await listNotificationHistory({
+        userId: 'user-1',
+        cursor: '2026-08-01T12:00:00.123456Z|00000000-0000-4000-8000-000000000001',
+      });
+    } finally {
+      selectSpy.mockRestore();
+    }
+
+    expect(capturedWhere).toBeDefined();
+    const dialect = new PgDialect();
+    const query = dialect.sqlToQuery(capturedWhere as SQL);
+    expect(query.sql).toContain(
+      '("user_notification_history"."created_at", "user_notification_history"."id") < ($3::timestamptz, $4::uuid)'
+    );
+    expect(query.params).toEqual([
+      'user-1',
+      expect.any(String),
+      '2026-08-01T12:00:00.123456Z',
+      '00000000-0000-4000-8000-000000000001',
+    ]);
+  });
+
   it('returns the newest rows first, in pages with a working cursor', async () => {
     const user = await insertTestUser();
     const newest = await insertHistory(user.id, {
@@ -153,6 +191,66 @@ describe('user.getNotificationHistory', () => {
 
     const empty = await caller.user.getNotificationHistory({ category: 'securityFindings' });
     expect(empty).toEqual({ items: [], nextCursor: null });
+  });
+
+  it('excludes requested push types before pagination', async () => {
+    const user = await insertTestUser();
+    await insertHistory(user.id, {
+      push_type: 'chat.message',
+      created_at: iso(1 * 60 * 1000),
+      idempotency_key: 'exclude-retired-newest',
+    });
+    const keptNewest = await insertHistory(user.id, {
+      push_type: 'low_balance',
+      category: 'balanceAlerts',
+      created_at: iso(2 * 60 * 1000),
+      idempotency_key: 'exclude-kept-newest',
+    });
+    await insertHistory(user.id, {
+      push_type: 'instance-lifecycle',
+      created_at: iso(3 * 60 * 1000),
+      idempotency_key: 'exclude-retired-middle',
+    });
+    const keptOldest = await insertHistory(user.id, {
+      push_type: 'low_balance',
+      category: 'balanceAlerts',
+      created_at: iso(4 * 60 * 1000),
+      idempotency_key: 'exclude-kept-oldest',
+    });
+
+    const caller = await createCallerForUser(user.id);
+    const first = await caller.user.getNotificationHistory({
+      limit: 1,
+      excludePushTypes: ['chat.message', 'instance-lifecycle', 'scheduled-action'],
+    });
+    expect(first.items.map(item => item.id)).toEqual([keptNewest.id]);
+    expect(first.nextCursor).not.toBeNull();
+
+    const second = await caller.user.getNotificationHistory({
+      limit: 1,
+      excludePushTypes: ['chat.message', 'instance-lifecycle', 'scheduled-action'],
+      cursor: first.nextCursor ?? undefined,
+    });
+    expect(second.items.map(item => item.id)).toEqual([keptOldest.id]);
+    expect(second.nextCursor).toBeNull();
+  });
+
+  it('returns an empty page when every row has an excluded push type', async () => {
+    const user = await insertTestUser();
+    await insertHistory(user.id, {
+      push_type: 'chat.message',
+      created_at: iso(60 * 1000),
+      idempotency_key: 'only-retired',
+    });
+
+    const caller = await createCallerForUser(user.id);
+    expect(
+      await caller.user.getNotificationHistory({
+        excludePushTypes: ['chat.message'],
+      })
+    ).toEqual({ items: [], nextCursor: null });
+    const unfiltered = await caller.user.getNotificationHistory({});
+    expect(unfiltered.items).toHaveLength(1);
   });
 
   it('keeps briefings in the unfiltered list under no category', async () => {

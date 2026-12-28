@@ -84,7 +84,10 @@ module.exports = {
         "That's problematic as the package either (1) won't be available on live (2 - worse) will be " +
         'available on live with an non-guaranteed version. Fix it by adding the package to the dependencies ' +
         'in your package.json.',
-      from: {},
+      from: {
+        // Test suites may import dev-only tools that are not runtime dependencies.
+        pathNot: ['[.](?:spec|test)[.](?:js|mjs|cjs|jsx|ts|mts|cts|tsx)$'],
+      },
       to: {
         dependencyTypes: ['npm-no-pkg', 'npm-unknown'],
       },
@@ -98,6 +101,8 @@ module.exports = {
       from: {},
       to: {
         couldNotResolve: true,
+        // acorn-loose emits this placeholder when it cannot transpile TypeScript.
+        pathNot: ['^✖$'],
       },
     },
     {
@@ -142,7 +147,13 @@ module.exports = {
         'from.pathNot re of the not-to-dev-dep rule in the dependency-cruiser configuration',
       from: {
         path: '^(src)',
-        pathNot: '[.](?:spec|test)[.](?:js|mjs|cjs|jsx|ts|mts|cts|tsx)$',
+        pathNot: [
+          '[.](?:spec|test)[.](?:js|mjs|cjs|jsx|ts|mts|cts|tsx)$',
+          '[.]d[.]ts$', // TypeScript declaration files
+          '^src/(?:tests|scripts)/', // test setup and development scripts
+          '(?:^|/)[^/]*test-harness[.](?:ts|tsx)$', // test harnesses
+          '^src/lib/load-env[.]ts$', // local script environment loader
+        ],
       },
       to: {
         dependencyTypes: ['npm-dev'],

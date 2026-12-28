@@ -1,10 +1,9 @@
 import 'server-only';
 
 import type { GoogleServiceAccountSigningKey } from '@kilocode/db/schema-types';
+import { GCP_CLOUD_PLATFORM_SCOPE } from '@kilocode/encryption';
 import { createHash } from 'node:crypto';
 import { GoogleAuth } from 'google-auth-library';
-
-const GOOGLE_CLOUD_PLATFORM_SCOPE = 'https://www.googleapis.com/auth/cloud-platform';
 
 /** Upper bound on cached auth clients per instance. */
 export const MAX_CACHED_AUTH_CLIENTS = 64;
@@ -30,8 +29,11 @@ function getAuthClient(serviceAccount: GoogleServiceAccountSigningKey): GoogleAu
   }
 
   const auth = new GoogleAuth({
-    credentials: serviceAccount,
-    scopes: [GOOGLE_CLOUD_PLATFORM_SCOPE],
+    credentials: {
+      client_email: serviceAccount.client_email,
+      private_key: serviceAccount.private_key,
+    },
+    scopes: [GCP_CLOUD_PLATFORM_SCOPE],
   });
   authClients.set(cacheKey, auth);
   return auth;

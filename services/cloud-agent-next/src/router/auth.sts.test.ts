@@ -1,5 +1,6 @@
 import { fetchRequestHandler } from '@trpc/server/adapters/fetch';
 import {
+  BALANCE_BYPASS_AUTHORIZATION_HEADER,
   INTERNAL_AUTH_OBSERVATION_EVENT,
   INTERNAL_SERVICE_AUTHORIZATION_HEADER,
   resetInternalAuthObservation,
@@ -7,7 +8,11 @@ import {
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { z } from 'zod';
 import { internalApiProtectedProcedure, t } from './auth.js';
-import { INTERNAL_PROCEDURES } from '../internal-service-auth.js';
+import {
+  BALANCE_BYPASS,
+  INTERNAL_PROCEDURES,
+  decideBalanceBypass,
+} from '../internal-service-auth.js';
 import {
   serviceToken,
   stubKeySet,
@@ -63,7 +68,7 @@ function context(
   return {
     env: {
       INTERNAL_API_SECRET: SECRET,
-      INTERNAL_CREDENTIAL_ACCEPT: mode,
+      ENVIRONMENT: mode,
       STS_ENVIRONMENT: 'production',
     } as TRPCContext['env'],
     request: new Request('https://cloud-agent-next.test/trpc/prepareSession', { headers }),
@@ -80,21 +85,10 @@ const caller = (
 ) => router.createCaller(context(headers, mode, overrides));
 
 describe('internalApiProtectedProcedure with STS', () => {
-  it('reads no service header when unset', async () => {
-    const service = { [INTERNAL_SERVICE_AUTHORIZATION_HEADER]: await token({ scope: prepare }) };
-    await expect(caller(service, undefined).prepareSession({})).rejects.toMatchObject({
-      code: 'UNAUTHORIZED',
-      message: 'Invalid or missing internal API key',
-    });
-    await expect(
-      caller({ 'x-internal-api-key': SECRET }, undefined).prepareSession({})
-    ).resolves.toEqual({ userId: 'usr_1', workload: null });
-  });
-
   it('admits each procedure with its own scope and keeps the user from the user token', async () => {
     vi.spyOn(console, 'log');
     const web = { [INTERNAL_SERVICE_AUTHORIZATION_HEADER]: await token({ scope: prepare }) };
-    await expect(caller(web, 'legacy-and-sts').prepareSession({})).resolves.toEqual({
+    await expect(caller(web, 'development').prepareSession({})).resolves.toEqual({
       userId: 'usr_1',
       workload: 'web',
     });
@@ -104,7 +98,7 @@ describe('internalApiProtectedProcedure with STS', () => {
         workload: 'kilo-code-review-worker',
       }),
     };
-    await expect(caller(codeReview, 'sts-only').updateSession({})).resolves.toEqual({
+    await expect(caller(codeReview, 'production').updateSession({})).resolves.toEqual({
       userId: 'usr_1',
       workload: 'kilo-code-review-worker',
     });
@@ -119,22 +113,114 @@ describe('internalApiProtectedProcedure with STS', () => {
     ]);
   });
 
+  it('admits an sts webhook prepare beside a work grant', async () => {
+    const workload = 'cloudflare-webhook-agent-ingest';
+    const headers = {
+      [INTERNAL_SERVICE_AUTHORIZATION_HEADER]: await token({ scope: prepare, workload }),
+    };
+    await expect(caller(headers, 'development').prepareSession({})).resolves.toEqual({
+      userId: 'usr_1',
+      workload,
+    });
+    await expect(caller(headers, 'development').updateSession({})).rejects.toMatchObject({
+      code: 'FORBIDDEN',
+    });
+    const bypass = {
+      [INTERNAL_SERVICE_AUTHORIZATION_HEADER]: await token({
+        scope: 'cloud-agent-next:balance.bypass',
+        workload,
+      }),
+    };
+    await expect(caller(bypass, 'development').prepareSession({})).rejects.toMatchObject({
+      code: 'FORBIDDEN',
+    });
+  });
+
   it('still requires the user token', async () => {
     const web = { [INTERNAL_SERVICE_AUTHORIZATION_HEADER]: await token({ scope: prepare }) };
     await expect(
-      caller(web, 'sts-only', { userId: '', authToken: '' }).prepareSession({})
+      caller(web, 'production', { userId: '', authToken: '' }).prepareSession({})
     ).rejects.toMatchObject({ code: 'UNAUTHORIZED', message: 'Invalid customer token' });
+  });
+
+  it('admits Security Auto Analysis beside a work grant', async () => {
+    const service = {
+      [INTERNAL_SERVICE_AUTHORIZATION_HEADER]: await token({
+        scope: prepare,
+        workload: 'security-auto-analysis',
+      }),
+    };
+    await expect(caller(service, 'development').prepareSession({})).resolves.toEqual({
+      userId: 'usr_1',
+      workload: 'security-auto-analysis',
+    });
+    await expect(
+      caller({ ...service, 'x-internal-api-key': SECRET }, 'development').prepareSession({})
+    ).rejects.toMatchObject({ code: 'BAD_REQUEST' });
+  });
+
+  it.each(['cloudflare-webhook-agent-ingest', 'security-auto-analysis'])(
+    'admits the legacy control bearer for %s',
+    async workload => {
+      const ctx = context(
+        { [INTERNAL_SERVICE_AUTHORIZATION_HEADER]: await token({ scope: prepare, workload }) },
+        'development'
+      );
+      await expect(router.createCaller(ctx).prepareSession({})).resolves.toEqual({
+        userId: 'usr_1',
+        workload,
+      });
+    }
+  );
+
+  it.each([
+    ['updateSession', update],
+    ['cleanupSession', cleanup],
+  ] as const)('does not let Security Auto Analysis call %s', async (path, scope) => {
+    const service = {
+      [INTERNAL_SERVICE_AUTHORIZATION_HEADER]: await token({
+        scope,
+        workload: 'security-auto-analysis',
+      }),
+    };
+    await expect(caller(service, 'development')[path]({})).rejects.toMatchObject({
+      code: 'FORBIDDEN',
+    });
+  });
+
+  it('does not let Security Auto Analysis bypass the preparation balance check', async () => {
+    const ctx = context(
+      {
+        [BALANCE_BYPASS_AUTHORIZATION_HEADER]: await token({
+          scope: BALANCE_BYPASS.scope,
+          workload: 'security-auto-analysis',
+        }),
+      },
+      'development'
+    );
+    await expect(
+      decideBalanceBypass({
+        site: 'authority_preflight',
+        request: ctx.request,
+        env: ctx.env,
+        executionCtx: ctx.executionCtx,
+        userId: ctx.userId,
+        authToken: ctx.authToken,
+        delegatedAuthority: true,
+        actionWorkload: 'security-auto-analysis',
+      })
+    ).resolves.toEqual({ kind: 'refused', reason: 'workload_not_allowed' });
   });
 
   it('refuses another action scope and a workload the procedure does not admit', async () => {
     const cleanupToken = {
       [INTERNAL_SERVICE_AUTHORIZATION_HEADER]: await token({ scope: cleanup }),
     };
-    await expect(caller(cleanupToken, 'sts-only').prepareSession({})).rejects.toMatchObject({
+    await expect(caller(cleanupToken, 'production').prepareSession({})).rejects.toMatchObject({
       code: 'FORBIDDEN',
     });
     const webUpdate = { [INTERNAL_SERVICE_AUTHORIZATION_HEADER]: await token({ scope: update }) };
-    await expect(caller(webUpdate, 'sts-only').updateSession({})).rejects.toMatchObject({
+    await expect(caller(webUpdate, 'production').updateSession({})).rejects.toMatchObject({
       code: 'FORBIDDEN',
     });
     const codeReviewCleanup = {
@@ -143,7 +229,7 @@ describe('internalApiProtectedProcedure with STS', () => {
         workload: 'kilo-code-review-worker',
       }),
     };
-    await expect(caller(codeReviewCleanup, 'sts-only').cleanupSession({})).rejects.toMatchObject({
+    await expect(caller(codeReviewCleanup, 'production').cleanupSession({})).rejects.toMatchObject({
       code: 'FORBIDDEN',
     });
   });
@@ -152,20 +238,42 @@ describe('internalApiProtectedProcedure with STS', () => {
     const forged = {
       [INTERNAL_SERVICE_AUTHORIZATION_HEADER]: await token({ scope: prepare }, otherSigner),
     };
-    await expect(caller(forged, 'legacy-and-sts').prepareSession({})).rejects.toMatchObject({
+    await expect(caller(forged, 'development').prepareSession({})).rejects.toMatchObject({
       code: 'UNAUTHORIZED',
       message: 'Service token refused',
     });
     await expect(
-      caller({ ...forged, 'x-internal-api-key': SECRET }, 'legacy-and-sts').prepareSession({})
+      caller({ ...forged, 'x-internal-api-key': SECRET }, 'development').prepareSession({})
     ).rejects.toMatchObject({ code: 'BAD_REQUEST' });
+  });
+
+  it('challenges prepareSession without a service bearer on the local broker profile', async () => {
+    await expect(
+      caller({ 'x-internal-api-key': SECRET }, 'development', {
+        env: {
+          ENVIRONMENT: 'development',
+          SECRETS_SOURCE: 'sts',
+          STS_ENVIRONMENT: 'development',
+          STS_ISSUER: 'http://localhost:8825',
+        } as TRPCContext['env'],
+      }).prepareSession({})
+    ).rejects.toMatchObject({
+      code: 'UNAUTHORIZED',
+      cause: {
+        headers: {
+          'www-authenticate': expect.stringContaining(
+            'resource_metadata="http://localhost:8794/.well-known/oauth-protected-resource/internal"'
+          ),
+        },
+      },
+    });
   });
 
   it('never reads the secret in sts-only', async () => {
     await expect(
-      caller({ 'x-internal-api-key': SECRET }, 'sts-only', {
+      caller({ 'x-internal-api-key': SECRET }, 'production', {
         env: {
-          INTERNAL_CREDENTIAL_ACCEPT: 'sts-only',
+          ENVIRONMENT: 'production',
           STS_ENVIRONMENT: 'production',
         } as TRPCContext['env'],
       }).prepareSession({})
@@ -183,7 +291,7 @@ describe('internalApiProtectedProcedure with STS', () => {
     };
     const web = { [INTERNAL_SERVICE_AUTHORIZATION_HEADER]: await token({ scope: prepare }) };
     await expect(
-      caller(web, 'sts-only', { cloudAgentAuthority: authority }).prepareSession({})
+      caller(web, 'production', { cloudAgentAuthority: authority }).prepareSession({})
     ).rejects.toMatchObject({ code: 'FORBIDDEN' });
   });
 
@@ -200,7 +308,7 @@ describe('internalApiProtectedProcedure with STS', () => {
       }),
       router,
       createContext: ({ req }) => ({
-        ...context({}, 'sts-only'),
+        ...context({}, 'production'),
         request: req,
       }),
     });

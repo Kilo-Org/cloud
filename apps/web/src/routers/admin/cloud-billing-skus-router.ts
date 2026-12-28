@@ -2,10 +2,14 @@ import { adminProcedure, createTRPCRouter } from '@kilocode/web-shared/lib/trpc/
 import { db } from '@kilocode/web-shared/lib/drizzle';
 import { isUniqueViolation } from '@/lib/db-errors';
 import {
+  BILLING_HEALTH_WINDOW_MS,
   cloudBillingSkuIdSchema,
   cloudBillingAmountMicrodollars,
   createCloudBillingSkuInputSchema,
   normalizeCloudBillingSkuRate,
+  STALE_OPEN_INTERVAL_MS,
+  validateChargeFilterExclusivity,
+  validateUsageWindowBounds,
 } from '@/lib/cloud-billing-sku';
 import {
   ContainerUsageAnalyticsError,
@@ -13,6 +17,7 @@ import {
   type ContainerUsageAnalyticsResult,
 } from '@/lib/cloudflare/container-usage-analytics';
 import { sharedContainerCapacity } from '@/lib/cloudflare/container-capacity';
+import { isCloudAgentService } from '@kilocode/worker-utils/cloud-agent-compute';
 import {
   cloud_billing_sku,
   compute_usage_charge,
@@ -22,6 +27,11 @@ import {
   type ContainerUsageInterval,
   type ContainerUsageSegment,
 } from '@kilocode/db/schema';
+import {
+  CONTAINER_USAGE_CLOSE_REASONS,
+  CONTAINER_USAGE_INTERVAL_STATUSES,
+  CONTAINER_USAGE_SUBJECT_TYPES,
+} from '@kilocode/db/schema-types';
 import { TRPCError } from '@trpc/server';
 import { inputFieldTarget } from '@kilocode/web-shared/lib/admin/admin-action-audit';
 import { and, asc, desc, eq, gt, gte, inArray, lt, or, sql, type SQL } from 'drizzle-orm';
@@ -52,23 +62,14 @@ const usageSearchSchema = z
       }),
       z.object({
         kind: z.literal('subject'),
-        subjectType: z.enum(['user', 'org']),
+        subjectType: z.enum(CONTAINER_USAGE_SUBJECT_TYPES),
         subjectId: z.string().trim().min(1).max(256),
         start: z.iso.datetime(),
         end: z.iso.datetime(),
       }),
     ]),
-    status: z.enum(['open', 'closed']).optional(),
-    closeReason: z
-      .enum([
-        'exit',
-        'runtime_signal',
-        'activity_expired',
-        'reconciled',
-        'unconfirmed',
-        'superseded',
-      ])
-      .optional(),
+    status: z.enum(CONTAINER_USAGE_INTERVAL_STATUSES).optional(),
+    closeReason: z.enum(CONTAINER_USAGE_CLOSE_REASONS).optional(),
     skuId: cloudBillingSkuIdSchema.optional(),
     cursor: z
       .object({ startedAt: z.iso.datetime(), id: z.string().min(1).max(512) })
@@ -101,11 +102,15 @@ const chargeSearchSchema = z
   .strict()
   .superRefine((input, context) => {
     validateUsageWindow(input.start, input.end, context);
-    if (input.userId && input.organizationId) {
+    const exclusivityError = validateChargeFilterExclusivity(
+      input.userId ?? '',
+      input.organizationId ?? ''
+    );
+    if (exclusivityError) {
       context.addIssue({
         code: 'custom',
         path: ['organizationId'],
-        message: 'Filter by either a user or an organization, not both',
+        message: exclusivityError,
       });
     }
   });
@@ -122,7 +127,7 @@ const MAX_RECONCILIATION_RUNS = 15;
 
 const usageSummarySchema = z
   .object({
-    subjectType: z.enum(['user', 'org']),
+    subjectType: z.enum(CONTAINER_USAGE_SUBJECT_TYPES),
     subjectId: z.string().trim().min(1).max(256),
     start: z.iso.datetime(),
     end: z.iso.datetime(),
@@ -134,7 +139,7 @@ const usageSummarySchema = z
 
 const usageReconciliationSchema = z
   .object({
-    subjectType: z.enum(['user', 'org']),
+    subjectType: z.enum(CONTAINER_USAGE_SUBJECT_TYPES),
     subjectId: z.string().trim().min(1).max(256),
     start: z.iso.datetime(),
     end: z.iso.datetime(),
@@ -145,8 +150,6 @@ const usageReconciliationSchema = z
     validateUsageWindow(input.start, input.end, context);
   });
 
-const BILLING_HEALTH_WINDOW_MS = 24 * 60 * 60 * 1_000;
-const STALE_OPEN_INTERVAL_MS = 15 * 60 * 1_000;
 const PROVIDER_BOUNDARY_PADDING_MS = 5_000;
 const CAPACITY_CROSS_CHECK_RELATIVE_TOLERANCE = 1e-6;
 const COMPARISON_METHOD =
@@ -159,18 +162,12 @@ const usageMetadataSchema = z
   );
 
 function validateUsageWindow(startValue: string, endValue: string, context: z.RefinementCtx): void {
-  const start = new Date(startValue).getTime();
-  const end = new Date(endValue).getTime();
-  if (end <= start) {
-    context.addIssue({ code: 'custom', path: ['end'], message: 'End must be after start' });
-    return;
-  }
-  if (end - start > 31 * 24 * 60 * 60 * 1_000) {
-    context.addIssue({
-      code: 'custom',
-      path: ['end'],
-      message: 'Usage windows may not exceed 31 days',
-    });
+  const error = validateUsageWindowBounds(
+    new Date(startValue).getTime(),
+    new Date(endValue).getTime()
+  );
+  if (error) {
+    context.addIssue({ code: 'custom', path: ['end'], message: error });
   }
 }
 
@@ -345,7 +342,7 @@ function providerIdentityForMeterRow(row: {
   if (row.service === 'gastown') {
     return { instanceId: row.instanceId, issue: null };
   }
-  if (row.service === 'cloud-agent-next' || row.service.startsWith('cloud-agent-next-')) {
+  if (isCloudAgentService(row.service)) {
     const metadata = cloudAgentProviderIdentitySchema.safeParse(row.metadata);
     if (!metadata.success) {
       return {
@@ -684,31 +681,18 @@ export const cloudBillingSkusRouter = createTRPCRouter({
       if (input.skuId) {
         sharedPredicates.push(eq(container_usage_interval.cloud_billing_sku_id, input.skuId));
       }
-      const statuses = input.status
-        ? [input.status]
+      const statusPredicate = input.status
+        ? eq(container_usage_interval.status, input.status)
         : input.closeReason
-          ? ['closed' as const]
-          : (['open', 'closed'] as const);
-      const pages = await Promise.all(
-        statuses.map(status =>
-          db
-            .select()
-            .from(container_usage_interval)
-            .where(and(eq(container_usage_interval.status, status), ...sharedPredicates))
-            .orderBy(desc(container_usage_interval.last_seen_at), desc(container_usage_interval.id))
-            .limit(input.limit)
-        )
-      );
-      const items = pages
-        .flat()
-        .sort((left, right) => {
-          const byLastSeen =
-            new Date(right.last_seen_at).getTime() - new Date(left.last_seen_at).getTime();
-          return byLastSeen || right.id.localeCompare(left.id);
-        })
-        .slice(0, input.limit)
-        .map(serializeUsageInterval);
-      return { items, nextCursor: null };
+          ? eq(container_usage_interval.status, 'closed')
+          : inArray(container_usage_interval.status, ['open', 'closed']);
+      const rows = await db
+        .select()
+        .from(container_usage_interval)
+        .where(and(statusPredicate, ...sharedPredicates))
+        .orderBy(desc(container_usage_interval.last_seen_at), desc(container_usage_interval.id))
+        .limit(input.limit);
+      return { items: rows.map(serializeUsageInterval), nextCursor: null };
     }
     if (input.search.kind === 'interval') {
       predicates.push(eq(container_usage_interval.id, input.search.id));
@@ -725,6 +709,7 @@ export const cloudBillingSkusRouter = createTRPCRouter({
       predicates.push(
         eq(container_usage_interval.subject_type, input.search.subjectType),
         eq(container_usage_interval.subject_id, input.search.subjectId),
+        lt(container_usage_interval.started_at, input.search.end),
         sql`exists (
           select 1 from ${container_usage_segment}
           where ${container_usage_segment.interval_id} = ${container_usage_interval.id}

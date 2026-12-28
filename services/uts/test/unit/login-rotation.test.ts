@@ -1,18 +1,22 @@
+import { createServer, type Server } from 'node:http';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import type { SecretDescription, SecretWrite } from '../../src/manager/client';
+import { ManagerClient, type SecretDescription, type SecretWrite } from '../../src/manager/client';
+import type { ManagerConfig } from '../../src/manager/config';
 import {
   DEPLOYED_TIMING,
   developmentTiming,
+  isLoopbackHost,
   type LoginName,
   type OriginPin,
   originMatches,
   type RotationPool,
   type RotationTiming,
 } from '../../src/rotation/config';
-import type {
-  HyperdriveOrigin,
-  HyperdriveRead,
-  HyperdriveSwitch,
+import {
+  HyperdriveClient,
+  type HyperdriveOrigin,
+  type HyperdriveRead,
+  type HyperdriveSwitch,
 } from '../../src/rotation/hyperdrive';
 import {
   advance,
@@ -22,7 +26,7 @@ import {
   type RotationStore,
   runRotation,
 } from '../../src/rotation/job';
-import type { AlterResult } from '../../src/rotation/postgres';
+import { type AlterResult, directClientConfig } from '../../src/rotation/postgres';
 import type { SeedRead } from '../../src/rotation/secrets';
 import {
   INITIAL_ROTATION,
@@ -80,6 +84,16 @@ class World {
   switchOverride: HyperdriveSwitch | null = null;
   describeOverride: SecretDescription | null = null;
   createOverride: SecretWrite | null = null;
+  /** Replaces the stand-in manager port with a real client wired to a faulting stub. */
+  managerOverride: RotationPorts['manager'] | null = null;
+  /** Approval requests opened by create calls under the change policy (including duplicates). */
+  approvalRequests: string[] = [];
+  /** A faulting create under the approval policy: opens the request, then loses its answer once. */
+  lostCreateResponse: SecretWrite | null = null;
+  /** Refuse a second create for a name already pending, as Infisical does under a change policy. */
+  rejectDuplicateApproval = false;
+  /** Runs while describe is in flight, e.g. a concurrent writer committing a newer revision. */
+  describeHook: (() => void) | null = null;
   calls: string[] = [];
   counter = 0;
 
@@ -115,12 +129,21 @@ class World {
         this.passwords.set(login, pending);
         return { status: 'altered' };
       },
-      manager: {
+      manager: this.managerOverride ?? {
         createIdentityStoreSecret: async (name, value) => {
           this.calls.push(`create:${name}`);
           if (this.createOverride !== null) return this.createOverride;
           if (this.approvalPolicy) {
+            this.approvalRequests.push(name);
+            if (this.rejectDuplicateApproval && this.pendingApprovals.has(name)) {
+              return { status: 'refused', detail: 'manager create failed with status 400' };
+            }
             this.pendingApprovals.set(name, value);
+            if (this.lostCreateResponse !== null) {
+              const lost = this.lostCreateResponse;
+              this.lostCreateResponse = null;
+              return lost;
+            }
             return { status: 'approval_pending' };
           }
           this.secrets.set(name, value);
@@ -128,6 +151,7 @@ class World {
         },
         describeIdentityStoreSecret: async name => {
           this.calls.push(`describe:${name}`);
+          this.describeHook?.();
           if (this.describeOverride !== null) return this.describeOverride;
           return this.secrets.has(name) ? { status: 'present' } : { status: 'missing' };
         },
@@ -142,6 +166,107 @@ class World {
       open: (login, sealed) => this.vault.open(login, sealed),
     };
   }
+}
+
+type StubFault = 'truncated' | 'timeout' | 'reset' | '502' | '429';
+
+type HyperdriveStub = {
+  requests: string[];
+  readonly patchCount: number;
+  ports(world: World): RotationPorts;
+};
+
+const stubServers: Server[] = [];
+
+/** A deterministic local Cloudflare Hyperdrive stand-in that injects a response fault on a GET. */
+async function startHyperdriveStub(options: {
+  initialUser: string;
+  getFault?: (call: number) => StubFault | undefined;
+}): Promise<HyperdriveStub> {
+  const configId = 'config-1';
+  let user = options.initialUser;
+  let gets = 0;
+  let patchCount = 0;
+  const requests: string[] = [];
+  const server = createServer((request, response) => {
+    const method = request.method ?? 'GET';
+    requests.push(method);
+    const chunks: Buffer[] = [];
+    request.on('data', (chunk: Buffer) => chunks.push(chunk));
+    request.on('end', () => {
+      const fault = method === 'GET' ? options.getFault?.((gets += 1)) : undefined;
+      if (method === 'PATCH') {
+        patchCount += 1;
+        const body = JSON.parse(Buffer.concat(chunks).toString('utf8')) as {
+          origin: { user: string };
+        };
+        user = body.origin.user;
+      }
+      switch (fault) {
+        case '429':
+        case '502':
+          response.writeHead(fault === '429' ? 429 : 502);
+          response.end();
+          return;
+        case 'truncated':
+          response.writeHead(200, { 'content-type': 'application/json' });
+          response.end('{"success":true,"result":');
+          return;
+        case 'timeout':
+          response.writeHead(200, { 'content-type': 'application/json' });
+          response.write('{"success":true,');
+          return;
+        case 'reset':
+          response.writeHead(200, { 'content-type': 'application/json' });
+          response.write('{"success":true,', () => response.destroy());
+          return;
+        default:
+          break;
+      }
+      response.writeHead(200, { 'content-type': 'application/json' });
+      response.end(
+        JSON.stringify({
+          success: true,
+          result: {
+            id: configId,
+            origin: {
+              scheme: 'postgres',
+              host: 'db.example.test',
+              port: 5432,
+              database: 'postgres',
+              user,
+            },
+          },
+        })
+      );
+    });
+  });
+  stubServers.push(server);
+  await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve));
+  const address = server.address();
+  if (address === null || typeof address === 'string') throw new Error('stub has no port');
+  const client = new HyperdriveClient({
+    baseUrl: `http://127.0.0.1:${address.port}`,
+    accountId: 'account-1',
+    token: async () => 'token-1',
+    // Generous enough that a cold local fetch under CI load still answers before the bound;
+    // the timeout fault holds the response open long enough to hit it.
+    timeoutMs: 1_000,
+  });
+  return {
+    requests,
+    get patchCount() {
+      return patchCount;
+    },
+    ports(world: World): RotationPorts {
+      return {
+        ...world.ports(),
+        readConfig: () => client.read(configId),
+        switchLogin: (_pool, current, login, password) =>
+          client.switchLogin(configId, current, login, password),
+      };
+    },
+  };
 }
 
 function origin(user: string): HyperdriveOrigin {
@@ -165,10 +290,12 @@ const PINNED: OriginPin = {
 class MemoryStore implements RotationStore {
   stored: StoredRotation = INITIAL_ROTATION;
   commits = 0;
+  loads = 0;
   /** Runs before a commit compares revisions: a concurrent writer or a crash. */
   beforeCommit: (() => void) | null = null;
 
   async load(): Promise<StoredRotation> {
+    this.loads += 1;
     return this.stored;
   }
 
@@ -202,8 +329,12 @@ beforeEach(async () => {
   }
 });
 
-afterEach(() => {
+afterEach(async () => {
   vi.restoreAllMocks();
+  for (const server of stubServers.splice(0)) {
+    server.closeAllConnections();
+    await new Promise<void>(resolve => server.close(() => resolve()));
+  }
 });
 
 const run = () => runRotation(store, world.ports(), TIMING);
@@ -392,10 +523,15 @@ describe('approval pending', () => {
 });
 
 describe('describe missing', () => {
-  it('creates the secret when describe finds none, and does not create it twice after a lost answer', async () => {
-    world.createOverride = { status: 'unreachable', detail: 'timeout', retryAfterMs: null };
+  it('keeps awaiting approval after a lost create answer and does not create it twice', async () => {
+    world.createOverride = {
+      status: 'unreachable',
+      detail: 'timeout',
+      retryAfterMs: null,
+      mayHaveMutated: true,
+    };
     await run();
-    expect(job()).toMatchObject({ phase: 'storing', nextAttemptAt: START + MINUTE });
+    expect(job()).toMatchObject({ phase: 'awaiting_approval', nextCheckAt: START + MINUTE });
     // The create landed, but its answer was lost.
     world.secrets.set('uts_app_b_20261127_030000', 'new-password-1');
     world.createOverride = null;
@@ -411,6 +547,375 @@ describe('describe missing', () => {
     await run();
     expect(job()).toMatchObject({ phase: 'storing', nextAttemptAt: START + HOUR });
     expect(logged('error', 'refused')).toBe(true);
+  });
+});
+
+describe('approval policy fault injection', () => {
+  const creates = () => world.calls.filter(call => call.startsWith('create:'));
+  const lostResponses: ReadonlyArray<{
+    label: string;
+    response: Extract<SecretWrite, { status: 'unreachable' }>;
+  }> = [
+    {
+      label: '502',
+      response: {
+        status: 'unreachable',
+        detail: 'manager create failed with status 502',
+        retryAfterMs: null,
+        mayHaveMutated: true,
+      },
+    },
+    {
+      label: 'timeout',
+      response: {
+        status: 'unreachable',
+        detail: 'manager request timed out',
+        retryAfterMs: null,
+        mayHaveMutated: true,
+      },
+    },
+  ];
+  const duplicateModes = [
+    { label: 'duplicate-allowing', rejectDuplicate: false },
+    { label: '400-on-duplicate', rejectDuplicate: true },
+  ] as const;
+
+  for (const lost of lostResponses) {
+    for (const duplicate of duplicateModes) {
+      it(`completes after a lost ${lost.label} create answer with a ${duplicate.label} approval stub`, async () => {
+        world.approvalPolicy = true;
+        world.rejectDuplicateApproval = duplicate.rejectDuplicate;
+        world.lostCreateResponse = lost.response;
+
+        expect(await run()).toEqual({ status: 'ran', phase: 'awaiting_approval', steps: 3 });
+        expect(job()).toMatchObject({
+          phase: 'awaiting_approval',
+          secretName: 'uts_app_b_20261127_030000',
+          requestedAt: START,
+          nextCheckAt: START + MINUTE,
+        });
+        expect(creates()).toEqual(['create:uts_app_b_20261127_030000']);
+        expect(world.approvalRequests).toEqual(['uts_app_b_20261127_030000']);
+        expect(world.pendingApprovals.size).toBe(1);
+        expect(logged('error', 'refused')).toBe(false);
+
+        // The next run polls describe instead of creating the same name again.
+        world.now += MINUTE;
+        await run();
+        expect(creates()).toHaveLength(1);
+        expect(world.approvalRequests).toHaveLength(1);
+        expect(world.pendingApprovals.size).toBe(1);
+        expect(job()).toMatchObject({
+          phase: 'awaiting_approval',
+          nextCheckAt: START + MINUTE + HOUR,
+        });
+        expect(logged('error', 'refused')).toBe(false);
+
+        world.approve();
+        world.now = START + MINUTE + HOUR;
+        await run();
+        expect(job().phase).toBe('idle');
+        expect(world.configs.app.user).toBe('uts_app_b');
+        expect(world.secrets.get('uts_app_b_20261127_030000')).toBe('new-password-1');
+        expect(creates()).toHaveLength(1);
+      });
+    }
+  }
+
+  it('recovers on expiry under a 400-on-duplicate stub without deadlocking, then completes', async () => {
+    world.approvalPolicy = true;
+    world.rejectDuplicateApproval = true;
+    world.lostCreateResponse = {
+      status: 'unreachable',
+      detail: 'manager request timed out',
+      retryAfterMs: null,
+      mayHaveMutated: true,
+    };
+    await run();
+    const first = 'uts_app_b_20261127_030000';
+    expect(creates()).toEqual([`create:${first}`]);
+    expect(world.pendingApprovals.has(first)).toBe(true);
+
+    world.now = START + 3 * DAY;
+    await run();
+    const second = 'uts_app_b_20261130_030000';
+    expect(logged('error', 'approval_expired')).toBe(true);
+    expect(creates()).toEqual([`create:${first}`, `create:${second}`]);
+    expect(job()).toMatchObject({
+      phase: 'awaiting_approval',
+      secretName: second,
+      requestedAt: START + 3 * DAY,
+      nextCheckAt: START + 3 * DAY + HOUR,
+    });
+    expect(world.pendingApprovals.get(second)).toBe('new-password-1');
+    expect(logged('error', 'refused')).toBe(false);
+
+    world.approve();
+    world.now = START + 3 * DAY + HOUR;
+    await run();
+    expect(job().phase).toBe('idle');
+    expect(world.configs.app.user).toBe('uts_app_b');
+  });
+
+  it('recovers after a crash following create without issuing a duplicate create', async () => {
+    world.approvalPolicy = true;
+    world.rejectDuplicateApproval = true;
+    let commits = 0;
+    store.beforeCommit = () => {
+      commits += 1;
+      // The post-create commit never lands: the object crashes after the approval request opens.
+      if (commits === 4) throw new Error('object reset');
+    };
+    await expect(run()).rejects.toThrow('object reset');
+    expect(store.stored.revision).toBe(3);
+    expect(job()).toMatchObject({
+      phase: 'awaiting_approval',
+      secretName: 'uts_app_b_20261127_030000',
+      requestedAt: START,
+      nextCheckAt: START + MINUTE,
+    });
+    expect(creates()).toHaveLength(1);
+    expect(world.pendingApprovals.size).toBe(1);
+
+    store.beforeCommit = null;
+    world.now += MINUTE;
+    await run();
+    expect(creates()).toHaveLength(1);
+    expect(job()).toMatchObject({
+      phase: 'awaiting_approval',
+      nextCheckAt: START + MINUTE + HOUR,
+    });
+    expect(logged('error', 'refused')).toBe(false);
+
+    world.approve();
+    world.now = START + MINUTE + HOUR;
+    await run();
+    expect(job().phase).toBe('idle');
+    expect(world.configs.app.user).toBe('uts_app_b');
+  });
+
+  it('rolls back to storing on a pre-mutation 429 and retries the same name after Retry-After', async () => {
+    world.createOverride = {
+      status: 'unreachable',
+      detail: 'manager create failed with status 429',
+      retryAfterMs: 2 * MINUTE,
+    };
+    await run();
+    expect(job()).toMatchObject({
+      phase: 'storing',
+      secretName: 'uts_app_b_20261127_030000',
+      nextAttemptAt: START + 2 * MINUTE,
+    });
+    expect(world.secrets.size).toBe(0);
+    expect(world.pendingApprovals.size).toBe(0);
+    expect(logged('warn', 'retry')).toBe(true);
+
+    world.createOverride = null;
+    world.now = START + 2 * MINUTE;
+    await run();
+    expect(creates()).toEqual([
+      'create:uts_app_b_20261127_030000',
+      'create:uts_app_b_20261127_030000',
+    ]);
+    expect(world.secrets.get('uts_app_b_20261127_030000')).toBe('new-password-1');
+    expect(world.configs.app.user).toBe('uts_app_b');
+  });
+
+  it('keeps a minimum retry backoff when a 429 carries no usable Retry-After', async () => {
+    world.createOverride = {
+      status: 'unreachable',
+      detail: 'manager create failed with status 429',
+      retryAfterMs: 0,
+    };
+    await run();
+    expect(job()).toMatchObject({
+      phase: 'storing',
+      secretName: 'uts_app_b_20261127_030000',
+      nextAttemptAt: START + TIMING.retryMs,
+    });
+  });
+
+  it('stays awaiting approval when a 503 carries a Retry-After header', async () => {
+    world.approvalPolicy = true;
+    world.lostCreateResponse = {
+      status: 'unreachable',
+      detail: 'manager create failed with status 503',
+      retryAfterMs: 10 * MINUTE,
+      mayHaveMutated: true,
+    };
+    await run();
+    expect(job()).toMatchObject({
+      phase: 'awaiting_approval',
+      secretName: 'uts_app_b_20261127_030000',
+      nextCheckAt: START + TIMING.retryMs,
+    });
+    expect(creates()).toEqual(['create:uts_app_b_20261127_030000']);
+    expect(world.pendingApprovals.size).toBe(1);
+    expect(logged('error', 'refused')).toBe(false);
+  });
+
+  it('caps a long 429 Retry-After at refusedRetryMs', async () => {
+    world.createOverride = {
+      status: 'unreachable',
+      detail: 'manager create failed with status 429',
+      retryAfterMs: 2 * HOUR,
+    };
+    await run();
+    expect(job()).toMatchObject({
+      phase: 'storing',
+      nextAttemptAt: START + TIMING.refusedRetryMs,
+    });
+  });
+
+  it('rolls back to storing when login fails before the create POST', async () => {
+    world.createOverride = {
+      status: 'unreachable',
+      detail: 'manager login failed with status 502',
+      retryAfterMs: null,
+    };
+    await run();
+    expect(job()).toMatchObject({ phase: 'storing', nextAttemptAt: START + MINUTE });
+    expect(world.pendingApprovals.size).toBe(0);
+  });
+
+  const managerConfig: ManagerConfig = {
+    baseUrl: 'https://manager.test',
+    projectId: 'project-1',
+    environmentSlug: 'production',
+    identityId: '00000000-0000-0000-0000-000000000000',
+    login: {
+      issuer: 'https://uts.test/manager-auth',
+      subject: 'uts:production:rotation',
+      audience: 'https://eu.infisical.com/identities/00000000-0000-0000-0000-000000000000',
+    },
+  };
+  const signed = async () => ({ status: 'signed' as const, jwt: 'login-jwt' });
+  const first = 'uts_app_b_20261127_030000';
+  const bodyFaults: Array<{
+    label: string;
+    response: () => Response;
+    event: [level: string, event: string];
+    other: [level: string, event: string];
+  }> = [
+    {
+      label: 'truncated 200 body',
+      response: () => new Response('{"approval":{"id":"approval-1"', { status: 200 }),
+      event: ['warn', 'retry'],
+      other: ['error', 'refused'],
+    },
+    {
+      label: 'errored 200 body',
+      response: () => {
+        const error = new Error('stream reset');
+        return new Response(
+          new ReadableStream<Uint8Array>({
+            pull(controller) {
+              controller.error(error);
+            },
+          }),
+          { status: 200 }
+        );
+      },
+      event: ['warn', 'retry'],
+      other: ['error', 'refused'],
+    },
+    {
+      label: 'timed-out 200 body',
+      response: () => {
+        const error = new Error('body timeout');
+        error.name = 'TimeoutError';
+        return new Response(
+          new ReadableStream<Uint8Array>({
+            pull(controller) {
+              controller.error(error);
+            },
+          }),
+          { status: 200 }
+        );
+      },
+      event: ['warn', 'retry'],
+      other: ['error', 'refused'],
+    },
+    {
+      label: 'schema mismatch on 200',
+      response: () => Response.json({ unexpected: true }),
+      event: ['error', 'refused'],
+      other: ['warn', 'retry'],
+    },
+  ];
+
+  for (const fault of bodyFaults) {
+    it(`keeps write-ahead state and never duplicates POSTs on a ${fault.label}`, async () => {
+      const requests: string[] = [];
+      let approved = false;
+      const fetcher: typeof fetch = async (input, init) => {
+        const url = new URL(input instanceof Request ? input.url : String(input));
+        const method = init?.method ?? 'GET';
+        requests.push(`${method}:${url.pathname}`);
+        if (url.pathname === '/api/v1/auth/jwt-auth/login') {
+          return Response.json({ accessToken: 'access-1', expiresIn: 600, tokenType: 'Bearer' });
+        }
+        if (method === 'GET') {
+          return approved
+            ? Response.json({ secret: { id: 'secret-1' } })
+            : Response.json({ message: 'Secret not found' }, { status: 404 });
+        }
+        // The create mutated manager state (opened an approval request) before the answer fault.
+        return fault.response();
+      };
+      const client = new ManagerClient(managerConfig, signed, fetcher);
+      world.managerOverride = {
+        createIdentityStoreSecret: (name, value) => client.createIdentityStoreSecret(name, value),
+        describeIdentityStoreSecret: name => client.describeIdentityStoreSecret(name),
+      };
+      const creates = () => requests.filter(request => request.startsWith('POST:/api/v4/secrets/'));
+
+      expect(await run()).toEqual({
+        status: 'ran',
+        phase: 'awaiting_approval',
+        steps: 3,
+      });
+      expect(job()).toMatchObject({
+        phase: 'awaiting_approval',
+        secretName: first,
+        requestedAt: START,
+        nextCheckAt: START + MINUTE,
+      });
+      expect(creates()).toEqual([`POST:/api/v4/secrets/${first}`]);
+      expect(logged(fault.event[0], fault.event[1])).toBe(true);
+      expect(logged(fault.other[0], fault.other[1])).toBe(false);
+
+      // No approval yet: the next run polls describe and never issues a duplicate create POST.
+      world.now += MINUTE;
+      await run();
+      expect(creates()).toHaveLength(1);
+      expect(job().phase).toBe('awaiting_approval');
+
+      // Approval lands: the same write-ahead poll completes the cycle without a second POST.
+      approved = true;
+      world.now += HOUR;
+      await run();
+      expect(job().phase).toBe('idle');
+      expect(world.configs.app.user).toBe('uts_app_b');
+      expect(creates()).toHaveLength(1);
+    });
+  }
+
+  it('drops the run without creating when another writer commits during describe', async () => {
+    world.describeHook = () => {
+      world.describeHook = null;
+      store.stored = {
+        revision: store.stored.revision + 1,
+        state: { ...store.stored.state, job: { phase: 'idle', nextAttemptAt: START + DAY } },
+      };
+    };
+    expect(await run()).toEqual({ status: 'stale', phase: 'awaiting_approval' });
+    expect(creates()).toEqual([]);
+    expect(world.secrets.size).toBe(0);
+    expect(world.pendingApprovals.size).toBe(0);
+    expect(store.stored.revision).toBe(3);
+    expect(job()).toEqual({ phase: 'idle', nextAttemptAt: START + DAY });
+    expect(logged('warn', 'stale_result')).toBe(true);
   });
 });
 
@@ -495,6 +1000,74 @@ describe('Hyperdrive switch failed', () => {
     expect(job()).toEqual({ phase: 'idle', nextAttemptAt: START + HOUR });
     expect(world.calls).toEqual(['read:app']);
   });
+});
+
+describe('Hyperdrive response fault injection', () => {
+  const faults: ReadonlyArray<{ label: string; fault: StubFault; detail: string }> = [
+    { label: 'truncated JSON', fault: 'truncated', detail: 'config response truncated' },
+    { label: 'mid-body timeout', fault: 'timeout', detail: 'cloudflare request timed out' },
+    { label: 'stream reset', fault: 'reset', detail: 'cloudflare request failed' },
+  ];
+
+  for (const { label, fault, detail } of faults) {
+    it(`retries a ${label} on the config read a minute later and recovers`, async () => {
+      const stub = await startHyperdriveStub({
+        initialUser: 'uts_app_a',
+        getFault: call => (call === 1 ? fault : undefined),
+      });
+      expect(await runRotation(store, stub.ports(world), TIMING)).toEqual({
+        status: 'ran',
+        phase: 'idle',
+        steps: 1,
+      });
+      expect(job()).toEqual({ phase: 'idle', nextAttemptAt: START + MINUTE });
+      expect(stub.requests).toEqual(['GET']);
+      expect(logged('warn', 'retry')).toBe(true);
+      expect(logged('error', 'refused')).toBe(false);
+      expect(logs.some(line => line.includes(detail))).toBe(true);
+
+      world.now += MINUTE;
+      expect(await runRotation(store, stub.ports(world), TIMING)).toEqual({
+        status: 'ran',
+        phase: 'idle',
+        steps: 4,
+      });
+      expect(stub.patchCount).toBe(1);
+      expect(store.stored.state.switchedAt).toEqual({ app: START + MINUTE });
+      expect(logged('error', 'refused')).toBe(false);
+    });
+
+    it(`retries a ${label} on the post-PATCH read without a duplicate PATCH and recovers`, async () => {
+      const stub = await startHyperdriveStub({
+        initialUser: 'uts_app_a',
+        getFault: call => (call === 4 ? fault : undefined),
+      });
+      expect(await runRotation(store, stub.ports(world), TIMING)).toEqual({
+        status: 'ran',
+        phase: 'switching',
+        steps: 4,
+      });
+      expect(job()).toMatchObject({
+        phase: 'switching',
+        pool: 'app',
+        login: 'uts_app_b',
+        nextAttemptAt: START + MINUTE,
+      });
+      expect(stub.patchCount).toBe(1);
+      expect(logged('warn', 'retry')).toBe(true);
+      expect(logged('error', 'refused')).toBe(false);
+      expect(logs.some(line => line.includes(detail))).toBe(true);
+
+      world.now += MINUTE;
+      expect(await runRotation(store, stub.ports(world), TIMING)).toEqual({
+        status: 'ran',
+        phase: 'idle',
+        steps: 1,
+      });
+      expect(stub.patchCount).toBe(1);
+      expect(store.stored.state.switchedAt).toEqual({ app: START + MINUTE });
+    });
+  }
 });
 
 describe('partial progress', () => {
@@ -588,8 +1161,18 @@ describe('the pinned origins', () => {
     const target = { host: 'db.example.test', port: 5432, database: 'postgres' };
     expect(originMatches(PINNED, target)).toBe(true);
     expect(originMatches(PINNED, { ...target, port: 6543 })).toBe(false);
-    expect(originMatches({ kind: 'loopback' }, { ...target, host: '127.0.0.1' })).toBe(true);
-    expect(originMatches({ kind: 'loopback' }, target)).toBe(false);
+    for (const host of ['127.0.0.1', 'localhost']) {
+      expect(isLoopbackHost(host)).toBe(true);
+      expect(originMatches({ kind: 'loopback' }, { ...target, host })).toBe(true);
+      expect(directClientConfig({ ...target, host }, 'login').ssl).toBe(false);
+    }
+    for (const host of ['db.example.test', 'localhost.example.test', '192.0.2.1', '::1', '']) {
+      expect(isLoopbackHost(host)).toBe(false);
+      expect(originMatches({ kind: 'loopback' }, { ...target, host })).toBe(false);
+      expect(directClientConfig({ ...target, host }, 'login').ssl).toEqual({
+        rejectUnauthorized: true,
+      });
+    }
   });
 });
 
@@ -607,6 +1190,14 @@ describe('a run with nothing due', () => {
     };
     expect(isDue(allSwitched, TIMING, START + DAY)).toBe(false);
     expect(isDue(allSwitched, TIMING, START + 30 * DAY)).toBe(true);
+  });
+
+  it('uses the stored state loaded for the due check without reading it again', async () => {
+    const loaded = await store.load();
+    store.loads = 0;
+    const result = await runRotation(store, world.ports(), TIMING, loaded);
+    expect(result).toEqual({ status: 'ran', phase: 'idle', steps: 4 });
+    expect(store.loads).toBe(0);
   });
 });
 

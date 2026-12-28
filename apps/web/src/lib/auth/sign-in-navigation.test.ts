@@ -1,8 +1,42 @@
+import { PRESERVED_SIGN_IN_QUERY_PARAMS as CANONICAL_PRESERVED_SIGN_IN_QUERY_PARAMS } from '@/lib/getSignInCallbackUrl';
 import {
   buildEnterpriseSsoHref,
   buildNormalSignInHref,
   buildSsoAccountSwitchHref,
+  PRESERVED_SIGN_IN_QUERY_PARAMS,
 } from './sign-in-navigation';
+
+describe('PRESERVED_SIGN_IN_QUERY_PARAMS', () => {
+  it('re-exports the canonical allowlist from getSignInCallbackUrl', () => {
+    expect(PRESERVED_SIGN_IN_QUERY_PARAMS).toBe(CANONICAL_PRESERVED_SIGN_IN_QUERY_PARAMS);
+  });
+
+  it('preserves every allowlisted attribution parameter in canonical order', () => {
+    const allParams = {
+      source: 'extension',
+      im_ref: 'impact-click',
+      _saasquatch: 'referral-cookie',
+      rsCode: 'ref-code',
+      rsShareMedium: 'email',
+      rsEngagementMedium: 'link',
+      utm_source: 'newsletter',
+      utm_medium: 'email',
+      utm_campaign: 'launch',
+      utm_term: 'auth',
+      utm_content: 'cta',
+    };
+
+    expect(PRESERVED_SIGN_IN_QUERY_PARAMS).toEqual(Object.keys(allParams));
+    const expectedQuery = PRESERVED_SIGN_IN_QUERY_PARAMS.map(
+      key => `${key}=${allParams[key]}`
+    ).join('&');
+    expect(buildNormalSignInHref(allParams)).toBe(`/users/sign_in?${expectedQuery}`);
+    expect(buildEnterpriseSsoHref(allParams)).toBe(`/users/sign_in?${expectedQuery}&sso=true`);
+    expect(buildSsoAccountSwitchHref(allParams, 'a@example.com')).toBe(
+      `/users/sign_in?sso=true&email=a%40example.com&${expectedQuery}`
+    );
+  });
+});
 
 describe('buildEnterpriseSsoHref', () => {
   it('preserves callback and approved attribution context', () => {

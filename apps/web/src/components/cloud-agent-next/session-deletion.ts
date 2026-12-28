@@ -1,4 +1,4 @@
-import type { QueryClient } from '@tanstack/react-query';
+import type { InfiniteData, QueryClient } from '@tanstack/react-query';
 import type { inferRouterOutputs } from '@trpc/server';
 import type { TRPCOptionsProxy } from '@trpc/tanstack-react-query';
 import {
@@ -8,17 +8,24 @@ import {
   type CloudAgentWorktreeId,
 } from '@kilocode/session-ingest-contracts';
 import type { RootRouter } from '@/routers/root-router';
-import type { DbSession, DbSessionV2 } from './store/db-session-atoms';
+import type { MarkdownParseCache } from './markdown-parse-cache';
+import {
+  removeTranscriptSessionQueries,
+  transcriptSessionQueryFilter,
+} from './session-transcript-cache';
+import {
+  removeToolDetailSessionQueries,
+  toolDetailSessionQueryFilter,
+} from './tool-part-detail-state';
 
 type SessionQueryContext = {
   queryClient: QueryClient;
   trpc: Pick<TRPCOptionsProxy<RootRouter>, 'cliSessionsV2' | 'activeSessions' | 'workspaceFolders'>;
+  markdownParseCache?: MarkdownParseCache | null;
 };
 type SessionOutputs = inferRouterOutputs<RootRouter>['cliSessionsV2'];
-type DbSessions = (DbSession | DbSessionV2)[];
 type RemoveDeletedSessionInput = SessionQueryContext & {
   sessionId: string;
-  setDbSessions: (update: (sessions: DbSessions) => DbSessions) => void;
 };
 type RemoveDeletedSessionsInput = Omit<RemoveDeletedSessionInput, 'sessionId'> & {
   sessionIds: readonly string[];
@@ -60,6 +67,8 @@ export function invalidateSessionQueries({ queryClient, trpc }: SessionQueryCont
     queryClient.invalidateQueries(trpc.cliSessionsV2.listWorkspaces.pathFilter()),
     queryClient.invalidateQueries(trpc.cliSessionsV2.recentRepositories.pathFilter()),
     queryClient.invalidateQueries(trpc.cliSessionsV2.worktreeDetails.pathFilter()),
+    queryClient.invalidateQueries(trpc.cliSessionsV2.workspaceSummaries.pathFilter()),
+    queryClient.invalidateQueries(trpc.cliSessionsV2.workspaceChats.pathFilter()),
     queryClient.invalidateQueries(trpc.cliSessionsV2.worktreeParent.pathFilter()),
     queryClient.invalidateQueries(trpc.activeSessions.list.pathFilter()),
     queryClient.invalidateQueries(trpc.workspaceFolders.list.pathFilter()),
@@ -77,15 +86,23 @@ export async function removeDeletedSession({
   sessionId,
   queryClient,
   trpc,
-  setDbSessions,
+  markdownParseCache,
 }: RemoveDeletedSessionInput): Promise<void> {
+  const transcriptFilter = transcriptSessionQueryFilter(sessionId);
+  const toolDetailFilter = toolDetailSessionQueryFilter(sessionId);
   await Promise.all([
     queryClient.cancelQueries(trpc.cliSessionsV2.list.pathFilter()),
     queryClient.cancelQueries(trpc.cliSessionsV2.search.pathFilter()),
+    queryClient.cancelQueries(trpc.cliSessionsV2.workspaceChats.pathFilter()),
     queryClient.cancelQueries(trpc.activeSessions.list.pathFilter()),
+    queryClient.cancelQueries(transcriptFilter),
+    queryClient.cancelQueries(toolDetailFilter),
   ]);
 
-  setDbSessions(sessions => sessions.filter(session => session.session_id !== sessionId));
+  removeTranscriptSessionQueries(queryClient, sessionId);
+  removeToolDetailSessionQueries(queryClient, sessionId);
+  markdownParseCache?.clear();
+
   queryClient.setQueriesData<SessionOutputs['list']>(
     trpc.cliSessionsV2.list.pathFilter(),
     current =>
@@ -101,6 +118,19 @@ export async function removeDeletedSession({
         ...current,
         results: current.results.filter(session => session.session_id !== sessionId),
       }
+  );
+  queryClient.setQueriesData<InfiniteData<SessionOutputs['workspaceChats']>>(
+    trpc.cliSessionsV2.workspaceChats.pathFilter(),
+    current =>
+      current
+        ? {
+            ...current,
+            pages: current.pages.map(page => ({
+              ...page,
+              chats: page.chats.filter(chat => chat.sessionId !== sessionId),
+            })),
+          }
+        : current
   );
   queryClient.setQueryData(
     trpc.activeSessions.list.queryKey(),
@@ -134,6 +164,7 @@ export function isSettledDeletionFailure(error: unknown): boolean {
   const code = getTrpcErrorCode(error);
   return (
     code === 'UNAUTHORIZED' ||
+    code === 'NOT_FOUND' ||
     code === 'FORBIDDEN' ||
     code === 'CONFLICT' ||
     code === 'PRECONDITION_FAILED' ||
@@ -360,15 +391,6 @@ async function performSessionDeletion(
     });
   } catch (error) {
     dependencies.setSessionPending(target.sessionId, false);
-    if (isDeletionNotFoundError(error)) {
-      await finishDeletion(dependencies, {
-        scope: 'session',
-        deletedSessionIds: [target.sessionId],
-        worktreeId: target.worktreeId,
-        cleanup: 'pending',
-      });
-      return true;
-    }
     if (isWorkspaceRequiresRootSessionError(error) && target.worktreeId) {
       dependencies.dropOperationKey(target.sessionId);
       return deleteWorkspace(target, dependencies);

@@ -62,7 +62,7 @@ describe('reportAuthBranch', () => {
       category: 'auth',
       message: 'auth branch',
       level: 'warning',
-      data: { 'auth.cause': 'session_ended', 'auth.branch': 'refresh_401' },
+      data: { 'auth.cause': 'session_ended', 'auth.branch': 'uts_grant_refused' },
     });
   });
 
@@ -75,9 +75,9 @@ describe('reportAuthBranch', () => {
     expect(events).toHaveBeenCalledTimes(1);
     expect(events).toHaveBeenCalledWith({
       level: 'warning',
-      error: new Error('Auth branch: session_ended (refresh_401)'),
-      tags: { 'auth.cause': 'session_ended', 'auth.branch': 'refresh_401' },
-      fingerprint: ['auth-branch', 'session_ended', 'refresh_401'],
+      error: new Error('Auth branch: session_ended (uts_grant_refused)'),
+      tags: { 'auth.cause': 'session_ended', 'auth.branch': 'uts_grant_refused' },
+      fingerprint: ['auth-branch', 'session_ended', 'uts_grant_refused'],
     });
   });
 
@@ -117,7 +117,7 @@ describe('reportAuthBranch', () => {
     expect(hasCurrentEpochRefreshTerminalReport()).toBe(false);
     expect(events.mock.calls.map(([event]) => event.fingerprint)).toEqual([
       ['auth-terminal', REFRESH, '401'],
-      ['auth-branch', 'session_ended', 'refresh_401'],
+      ['auth-branch', 'session_ended', 'uts_grant_refused'],
     ]);
   });
 

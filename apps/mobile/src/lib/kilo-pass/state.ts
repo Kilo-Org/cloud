@@ -1,4 +1,9 @@
-import { KILO_PASS_TITLE } from '@kilocode/app-shared/commerce';
+import {
+  isKiloPassSubscriptionEndedStatus,
+  KILO_PASS_TITLE,
+  KiloPassTier,
+  type KiloPassTierValue,
+} from '@kilocode/app-shared/commerce';
 
 import { i18n } from '@/i18n';
 import { formatDate, formatPrefixedMoney } from '@/lib/format';
@@ -11,7 +16,7 @@ import { parseTimestamp } from '@/lib/utils';
  * while the mapper stays a pure function a node test can call.
  */
 export type KiloPassSubscription = {
-  tier: 'tier_19' | 'tier_49' | 'tier_199';
+  tier: KiloPassTierValue;
   cadence: 'monthly' | 'yearly';
   /** The provider reports statuses as an open set. */
   status: string;
@@ -31,19 +36,12 @@ export type KiloPassSubscription = {
   } | null;
 };
 
-/**
- * Provider statuses a pass can no longer bill from. The server reports the
- * provider's value unchanged, so the set is written here instead of trusting
- * a fixed count.
- */
-export const ENDED_STATUSES = new Set(['canceled', 'incomplete_expired', 'unpaid']);
-
 /** The plan's tier name, keyed by the tier the server stores. */
 const TIER_LABEL_KEYS = {
-  tier_19: 'kiloPass.tierStarter',
-  tier_49: 'kiloPass.tierPro',
-  tier_199: 'kiloPass.tierExpert',
-} as const satisfies Record<KiloPassSubscription['tier'], string>;
+  [KiloPassTier.Tier19]: 'kiloPass.tierStarter',
+  [KiloPassTier.Tier49]: 'kiloPass.tierPro',
+  [KiloPassTier.Tier199]: 'kiloPass.tierExpert',
+} as const satisfies Record<KiloPassTierValue, string>;
 
 /** The tier's own name, for a row that names the plan without its cadence. */
 export function kiloPassTierLabel(tier: KiloPassSubscription['tier']): string {
@@ -240,7 +238,7 @@ export function getKiloPassDetailState(params: KiloPassQueryFields): KiloPassDet
   // Cached data beats a background refetch failure: a pass already on screen
   // must not turn into an error row every time a foreground refetch fails.
   if (subscription) {
-    if (ENDED_STATUSES.has(subscription.status)) {
+    if (isKiloPassSubscriptionEndedStatus(subscription.status)) {
       // A lapsed pass still names the plan it was and the day it stopped: the
       // reader is looking for where their pass stands, not a bare "ended".
       const endedAt = formatIsoDate(subscription.endedAt);

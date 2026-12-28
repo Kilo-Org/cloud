@@ -25,9 +25,9 @@ function runTiming(
     path?: string;
     type?: TimingOpts['type'];
     ctx?: unknown;
-    next?: () => Promise<{ ok: boolean }>;
+    next?: () => Promise<{ ok: boolean; error?: unknown }>;
   } = {}
-): Promise<{ ok: boolean }> {
+): Promise<{ ok: boolean; error?: unknown }> {
   return timingMiddleware({
     path: overrides.path ?? 'user.getMe',
     type: overrides.type ?? 'query',
@@ -38,13 +38,19 @@ function runTiming(
 
 let savedLogging: string | undefined;
 let savedSampleRate: string | undefined;
+let savedFailureSampleRate: string | undefined;
+let savedDeploymentId: string | undefined;
 let logSpy: jest.SpiedFunction<typeof console.log>;
 
 beforeEach(() => {
   savedLogging = process.env.TRPC_TIMING_LOGGING;
   savedSampleRate = process.env.TRPC_TIMING_SAMPLE_RATE;
+  savedFailureSampleRate = process.env.TRPC_TIMING_FAILURE_SAMPLE_RATE;
+  savedDeploymentId = process.env.VERCEL_DEPLOYMENT_ID;
   process.env.TRPC_TIMING_LOGGING = '1';
   delete process.env.TRPC_TIMING_SAMPLE_RATE;
+  delete process.env.TRPC_TIMING_FAILURE_SAMPLE_RATE;
+  delete process.env.VERCEL_DEPLOYMENT_ID;
   logSpy = jest.spyOn(console, 'log').mockImplementation(() => {});
 });
 
@@ -53,6 +59,10 @@ afterEach(() => {
   else process.env.TRPC_TIMING_LOGGING = savedLogging;
   if (savedSampleRate === undefined) delete process.env.TRPC_TIMING_SAMPLE_RATE;
   else process.env.TRPC_TIMING_SAMPLE_RATE = savedSampleRate;
+  if (savedFailureSampleRate === undefined) delete process.env.TRPC_TIMING_FAILURE_SAMPLE_RATE;
+  else process.env.TRPC_TIMING_FAILURE_SAMPLE_RATE = savedFailureSampleRate;
+  if (savedDeploymentId === undefined) delete process.env.VERCEL_DEPLOYMENT_ID;
+  else process.env.VERCEL_DEPLOYMENT_ID = savedDeploymentId;
   jest.restoreAllMocks();
 });
 
@@ -131,6 +141,93 @@ describe('timingMiddleware', () => {
     });
 
     expect(logSpy).not.toHaveBeenCalled();
+  });
+
+  test('at rate 0, a FORBIDDEN failure still logs structured fields while a success logs nothing', async () => {
+    process.env.TRPC_TIMING_SAMPLE_RATE = '0';
+    process.env.VERCEL_DEPLOYMENT_ID = 'dpl_abc123';
+
+    await runTiming({
+      path: 'kiloPass.getState',
+      ctx: extensionCtx(),
+      next: async () => ({
+        ok: false,
+        error: {
+          code: 'FORBIDDEN',
+          message: 'denied for alice@example.com',
+          data: { reason: 'org_membership_required' },
+        },
+      }),
+    });
+
+    expect(logSpy).toHaveBeenCalledTimes(1);
+    expect(lines()[0]).toMatchObject({
+      ok: false,
+      code: 'FORBIDDEN',
+      status: 403,
+      reason: 'org_membership_required',
+      sampleRate: 1,
+      deploymentId: 'dpl_abc123',
+    });
+    expect(JSON.stringify(lines()[0])).not.toContain('alice@example.com');
+
+    logSpy.mockClear();
+    await runTiming({ path: 'kiloPass.getState', ctx: extensionCtx() });
+    expect(logSpy).not.toHaveBeenCalled();
+  });
+
+  test('does not put a raw error message into reason', async () => {
+    process.env.TRPC_TIMING_SAMPLE_RATE = '0';
+
+    await runTiming({
+      path: 'kiloPass.getState',
+      ctx: extensionCtx(),
+      next: async () => ({
+        ok: false,
+        error: {
+          code: 'INTERNAL_SERVER_ERROR',
+          message: 'Database failed for alice@example.com',
+          data: { reason: 'Database failed for alice@example.com' },
+        },
+      }),
+    });
+
+    expect(logSpy).toHaveBeenCalledTimes(1);
+    expect(lines()[0]).toMatchObject({
+      ok: false,
+      code: 'INTERNAL_SERVER_ERROR',
+      status: 500,
+      sampleRate: 1,
+    });
+    expect(lines()[0]).not.toHaveProperty('reason');
+    expect(JSON.stringify(lines()[0])).not.toContain('alice@example.com');
+  });
+
+  test('preserves a bounded reason from a server TRPCError cause', async () => {
+    process.env.TRPC_TIMING_SAMPLE_RATE = '0';
+
+    await runTiming({
+      path: 'kiloPass.getState',
+      ctx: extensionCtx(),
+      next: async () => ({
+        ok: false,
+        error: {
+          code: 'TOO_MANY_REQUESTS',
+          message: 'quota exceeded for alice@example.com',
+          cause: { reason: 'quota_exceeded' },
+        },
+      }),
+    });
+
+    expect(logSpy).toHaveBeenCalledTimes(1);
+    expect(lines()[0]).toMatchObject({
+      ok: false,
+      code: 'TOO_MANY_REQUESTS',
+      status: 429,
+      reason: 'quota_exceeded',
+      sampleRate: 1,
+    });
+    expect(JSON.stringify(lines()[0])).not.toContain('alice@example.com');
   });
 
   test('emits nothing when TRPC_TIMING_LOGGING is unset', async () => {

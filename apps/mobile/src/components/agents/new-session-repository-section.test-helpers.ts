@@ -65,6 +65,7 @@ export function branchSelectorProps(renderer: TestRenderer.ReactTestRenderer) {
         repository: NewSessionRepository | null;
         organizationId: string | undefined;
         disabled: boolean;
+        visible: boolean;
       }
     | undefined;
 }

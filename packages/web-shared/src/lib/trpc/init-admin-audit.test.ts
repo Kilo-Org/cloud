@@ -11,6 +11,8 @@ import { hashWebSessionId } from '@kilocode/web-shared/lib/admin/step-up-store';
 import { cleanupDbForTest, db } from '@kilocode/web-shared/lib/drizzle';
 import { defineTestUser, insertTestUser } from '@kilocode/web-shared/tests/helpers/user.helper';
 import { resetAdminNetworkConfigForTest } from '@kilocode/web-shared/lib/admin/admin-network';
+import { setAdminStepUpEnabledForTest } from '@kilocode/web-shared/lib/config.server';
+
 import {
   adminMutationsMissingAuditSpec,
   inputFieldTarget,
@@ -130,14 +132,18 @@ const createCaller = createCallerFactory(testRouter);
 
 let admin: User;
 
-// The admission re-reads the primary row and requires a browser session, so
-// the admin exists in the database and the context names a session credential.
+// The admission re-reads the primary row and requires a browser session bound to its own
+// web-session id (an unbound one is refused `SESSION_UNBOUND` before any proof, whatever the
+// step-up switch says), so the admin exists in the database and the context names a session
+// credential, its session id, and the pepper that row currently holds.
 function adminCaller(overrides: Partial<TRPCContext> = {}) {
   const ctx: TRPCContext = {
     user: admin,
     authViaToken: false,
     tokenSource: null,
     credential: 'session',
+    webSessionId: 'test-web-session',
+    webSessionPepper: admin.web_session_pepper,
     ip: '192.0.2.9',
     ...overrides,
   };
@@ -169,6 +175,15 @@ describe('admin audit middleware', () => {
         message: 'block',
       }),
     ]);
+  });
+
+  test('refuses a browser session with no web-session id as SESSION_UNBOUND', async () => {
+    await expect(
+      adminCaller({ webSessionId: undefined }).block({ userId: 'user-1' })
+    ).rejects.toMatchObject({
+      code: 'FORBIDDEN',
+      cause: expect.objectContaining({ code: 'SESSION_UNBOUND' }),
+    });
   });
 
   test('prefers the target the handler set over the spec target', async () => {
@@ -357,12 +372,11 @@ describe('admin audit middleware', () => {
   });
 
   describe('with step-up enforced', () => {
-    const originalSwitch = process.env.ADMIN_STEP_UP_ENABLED;
     beforeEach(() => {
-      process.env.ADMIN_STEP_UP_ENABLED = 'true';
+      setAdminStepUpEnabledForTest(true);
     });
     afterEach(() => {
-      process.env.ADMIN_STEP_UP_ENABLED = originalSwitch;
+      setAdminStepUpEnabledForTest(undefined);
     });
 
     const webSessionId = 'admin-audit-session';

@@ -1,18 +1,19 @@
 import * as z from 'zod';
 import {
-  CustomRoutingTableSchema,
+  ConsumerCustomRoutingTableSchema,
+  ConsumerRoutingTableSchema,
   EfficientModelPoolSchema,
   BenchmarkPairSchema,
   PoolEntrySchema,
   poolEntryKey,
   benchmarkPairKey,
-  RoutingTableSchema,
 } from './routing-table';
 import { ReasoningEffortSchema, refineVariantExclusivity, VariantSchema } from './reasoning';
 import { addDuplicateKeyIssues } from './duplicate-keys';
 import { TaxonomyRouteKeySchema } from './taxonomy';
 import { AutoRouterSchema, DEFAULT_AUTO_ROUTER, type AutoRouter } from './router';
 import { OwnerIdentityShape } from './owner';
+import { BENCHMARK_CONTAINER_BUDGET } from './benchmark-budget.mjs';
 import {
   POLICY_SETTING_VALUE_DEFAULTS,
   POLICY_SETTING_VALUE_SCHEMAS,
@@ -20,6 +21,13 @@ import {
   PolicySettingOverridesSchema,
   PolicySettingsStateSchema,
 } from './policy-settings';
+import { isConcreteModelId } from './virtual-auto-model';
+import {
+  DEFAULT_BENCHMARK_ORG_ID,
+  DEFAULT_BENCHMARK_USER_ID,
+  INTERNAL_BOT_USER_ID_PATTERN,
+  INTERNAL_BOT_USER_ID_PREFIX,
+} from '../../uts-contracts/src/bot-identities';
 
 export const BenchmarkKindSchema = z.enum(['classifier', 'decider']);
 export type BenchmarkKind = z.infer<typeof BenchmarkKindSchema>;
@@ -41,14 +49,7 @@ export const BENCHMARK_QUEUE_SELECTORS = [...BENCHMARK_RUN_PURPOSES, 'both'] as 
 export const BenchmarkQueueSelectorSchema = z.enum(BENCHMARK_QUEUE_SELECTORS);
 export type BenchmarkQueueSelector = (typeof BENCHMARK_QUEUE_SELECTORS)[number];
 
-/**
- * Total live decider containers the benchmark runner may hold, shared by every
- * router and queue. Each queue job holds one container for its consumer
- * invocation, so this equals Cloudflare's limit of 250 concurrent push-consumer
- * invocations. Raising it needs a Cloudflare limit increase plus matching
- * container `max_instances` and jobs consumer `max_concurrency` in wrangler.jsonc.
- */
-export const BENCHMARK_CONTAINER_BUDGET = 250;
+export { BENCHMARK_CONTAINER_BUDGET };
 
 /** Scheduler limits an admin can override at runtime, without a deploy. */
 export const BENCHMARK_SCHEDULER_SETTING_KEYS = ['slots', 'modelConcurrency'] as const;
@@ -128,11 +129,9 @@ export const DEFAULT_BENCHMARK_DECIDER_MODEL_IDS: Record<AutoRouter, string> = {
   frontier: '~openai/gpt-sol-latest',
 };
 
-// Decider runs mint their CLI token from apps/web's internal bot-token
-// endpoint, which only issues for `bot-internal-*` bot users in an org.
-export const INTERNAL_BOT_USER_ID_PREFIX = 'bot-internal-';
-export const DEFAULT_BENCHMARK_USER_ID = 'bot-internal-benchmark';
-export const DEFAULT_BENCHMARK_ORG_ID = '9d278969-5453-4ae3-a51f-a8d2274a7b56';
+// Decider runs mint short-lived CLI tokens directly at UTS over the Worker's
+// `uts:bot-token.mint` STS token, bound to the default benchmark identity.
+export { DEFAULT_BENCHMARK_ORG_ID, DEFAULT_BENCHMARK_USER_ID, INTERNAL_BOT_USER_ID_PREFIX };
 
 // Retired per-config concurrency knobs (maxConcurrency, userMaxConcurrency) are
 // gone from the contract: container lanes come from the shared budget in
@@ -153,13 +152,12 @@ export const BenchmarkConfigSchema = z
     // Accuracy threshold for "gets the job done" (per taxonomy route).
     minAccuracy,
     accuracyNoiseBand: accuracyNoiseBand.default(POLICY_SETTING_VALUE_DEFAULTS.accuracyNoiseBand),
-    // Optional override for the Kilo user whose identity/billing the decider
-    // CLI runs execute under. Absent or null means the worker uses
-    // DEFAULT_BENCHMARK_USER_ID. The effective user must be an internal bot
-    // (`bot-internal-*`).
+    // Saved identity override field. Absent or null means the worker uses
+    // DEFAULT_BENCHMARK_USER_ID. The token mint refuses any identity other
+    // than the fixed default pair, so non-default overrides are rejected.
     benchmarkUserId: z.string().trim().min(1).nullable().default(null),
-    // Optional override for the organization context. Null means the worker
-    // uses DEFAULT_BENCHMARK_ORG_ID.
+    // Saved organization override field. Null means the worker uses
+    // DEFAULT_BENCHMARK_ORG_ID; minting accepts only that default org.
     benchmarkOrgId: z.string().trim().min(1).nullable().default(null),
     productionTokenProfile: productionTokenProfile
       .nullable()
@@ -236,7 +234,7 @@ export class BenchmarkIdentityError extends Error {
 
 export function resolveBenchmarkIdentity(config: BenchmarkIdentityOverrides): BenchmarkIdentity {
   const benchmarkUserId = config.benchmarkUserId ?? DEFAULT_BENCHMARK_USER_ID;
-  if (!benchmarkUserId.startsWith(INTERNAL_BOT_USER_ID_PREFIX)) {
+  if (!INTERNAL_BOT_USER_ID_PATTERN.test(benchmarkUserId)) {
     throw new BenchmarkIdentityError(
       `benchmarkUserId override "${benchmarkUserId}" is not an internal bot user; ` +
         `use a ${INTERNAL_BOT_USER_ID_PREFIX}* user or clear the override`
@@ -276,8 +274,9 @@ export const BenchmarkModelSummarySchema = z.object({
   // equals the golden route key, the only axes the decision engine reads.
   // Null for decider runs and for classifier runs recorded before it existed.
   routeAccuracy: z.number().min(0).max(1).nullable().default(null),
-  // Mean tokens per graded case, as the CLI reports them on `step_finish`: input excludes cache
-  // reads, output excludes reasoning. Null for summaries recorded before token capture.
+  // Mean tokens per graded case with disjoint input counts: avgInputTokens excludes cache reads
+  // (and includes cache writes), avgCachedInputTokens is the cached-read subset, and output
+  // excludes reasoning. Null for summaries recorded before token capture.
   avgInputTokens: z.number().nonnegative().nullable().default(null),
   avgCachedInputTokens: z.number().nonnegative().nullable().default(null),
   avgOutputTokens: z.number().nonnegative().nullable().default(null),
@@ -373,6 +372,124 @@ export const BenchmarkModelTotalsSchema = z.object({
   timeouts: z.number().int().nonnegative(),
 });
 export type BenchmarkModelTotals = z.infer<typeof BenchmarkModelTotalsSchema>;
+
+/** Input tallies for one (model, variant) pair, before rounding and cost null rules. */
+export type BenchmarkModelTotalsInput = {
+  model: string;
+  variant?: string | null | undefined;
+  scoreSum: number;
+  cases: number;
+  routeHits?: number | null;
+  routeGraded?: number | null;
+  costSum: number | null;
+  costedCases: number;
+  errors: number;
+  timeouts: number;
+};
+
+/** Most accurate first, then cheaper per case (unknown cost last), then pair name. */
+export function compareBenchmarkModelTotals(
+  a: BenchmarkModelTotals,
+  b: BenchmarkModelTotals
+): number {
+  if (b.accuracy !== a.accuracy) return b.accuracy - a.accuracy;
+  const costA = a.costPerCaseUsd ?? Number.POSITIVE_INFINITY;
+  const costB = b.costPerCaseUsd ?? Number.POSITIVE_INFINITY;
+  if (costA !== costB) return costA - costB;
+  return `${a.model} ${a.variant ?? ''}`.localeCompare(`${b.model} ${b.variant ?? ''}`);
+}
+
+/** Build one pair's rounded totals, keeping an unknown cost null rather than zero. */
+export function buildBenchmarkModelTotals(input: BenchmarkModelTotalsInput): BenchmarkModelTotals {
+  const costTotal = input.costSum !== null && input.costedCases > 0 ? input.costSum : null;
+  return {
+    model: input.model,
+    variant: input.variant,
+    accuracy: input.cases > 0 ? Number((input.scoreSum / input.cases).toFixed(4)) : 0,
+    routeAccuracy:
+      input.routeGraded != null && input.routeGraded > 0
+        ? Number(((input.routeHits ?? 0) / input.routeGraded).toFixed(4))
+        : null,
+    costPerCaseUsd: costTotal !== null ? Number((costTotal / input.costedCases).toFixed(8)) : null,
+    totalCostUsd: costTotal !== null ? Number(costTotal.toFixed(8)) : null,
+    cases: input.cases,
+    uncostedCases: input.costSum === null ? input.cases : input.cases - input.costedCases,
+    errors: input.errors,
+    timeouts: input.timeouts,
+  };
+}
+
+/** Fold route summaries into one rounded total per measured (model, variant) pair. */
+export function modelTotalsFromSummaries(
+  summaries: readonly BenchmarkModelSummary[]
+): BenchmarkModelTotals[] {
+  const groups = new Map<
+    string,
+    {
+      model: string;
+      variant: BenchmarkModelSummary['variant'];
+      scoreSum: number;
+      costSum: number;
+      costedCases: number;
+      costedKnown: boolean;
+      cases: number;
+      errors: number;
+      timeouts: number;
+    }
+  >();
+  for (const summary of summaries) {
+    const key = JSON.stringify([summary.model, summary.variant ?? null]);
+    const group = groups.get(key);
+    // `avgCostUsd` is the route's mean over the cases that reported a cost, so
+    // the route's total is that mean times its costed count — never times
+    // `cases`, which also counts the errored and timed-out rows it left out.
+    // A route whose own count is unknown (a row written before the count was
+    // captured) has no denominator, so the pair's cost stays unknown rather
+    // than being charged at the route's mean. A route that reported no cost at
+    // all has a known count of zero: it contributes nothing and its cases are
+    // counted as uncosted.
+    const routeCosted = summary.costedCases ?? null;
+    // A count of zero is known (nothing was priced); a positive count needs the
+    // mean it belongs to. Anything else is a row older than the count.
+    const costKnown = routeCosted === 0 || (routeCosted !== null && summary.avgCostUsd !== null);
+    const costed = costKnown ? (summary.avgCostUsd ?? 0) * (routeCosted ?? 0) : 0;
+    if (group) {
+      group.scoreSum += summary.accuracy * summary.cases;
+      group.costSum += costed;
+      group.costedCases += costKnown ? (routeCosted ?? 0) : 0;
+      group.costedKnown = group.costedKnown && costKnown;
+      group.cases += summary.cases;
+      group.errors += summary.errors;
+      group.timeouts += summary.timeouts;
+    } else {
+      groups.set(key, {
+        model: summary.model,
+        variant: summary.variant,
+        scoreSum: summary.accuracy * summary.cases,
+        costSum: costed,
+        costedCases: costKnown ? (routeCosted ?? 0) : 0,
+        costedKnown: costKnown,
+        cases: summary.cases,
+        errors: summary.errors,
+        timeouts: summary.timeouts,
+      });
+    }
+  }
+  return [...groups.values()]
+    .map(group =>
+      buildBenchmarkModelTotals({
+        model: group.model,
+        variant: group.variant,
+        scoreSum: group.scoreSum,
+        cases: group.cases,
+        costSum: group.costedKnown ? group.costSum : null,
+        costedCases: group.costedCases,
+        errors: group.errors,
+        timeouts: group.timeouts,
+      })
+    )
+    .toSorted(compareBenchmarkModelTotals);
+}
 
 export const BenchmarkRunSummariesResponseSchema = z.object({
   summaries: z.array(BenchmarkModelSummarySchema),
@@ -553,12 +670,22 @@ export const BenchmarkRegistryResponseSchema = z.object({
     .optional(),
   /** Failed rows of the live identity that a queue still wants, retryable and permanent. */
   failedEntries: z.array(BenchmarkRegistryFailedEntrySchema).optional(),
+  /**
+   * Retryable failed platform pairs a bulk requeue can move now, with no live chunk.
+   * Optional so a response from a worker that predates it still parses.
+   */
+  requeueablePlatformFailed: z.number().int().min(0).optional(),
 });
 export type BenchmarkRegistryResponse = z.infer<typeof BenchmarkRegistryResponseSchema>;
 
 export const RequeueBenchmarkRegistryRequestSchema = z.object({
   router: AutoRouterSchema.default(DEFAULT_AUTO_ROUTER),
   scope: BenchmarkQueueSelectorSchema,
+  /**
+   * Requeue every retryable failed row now, including one still inside its
+   * `2^(attempts-1)` hour retry window. Permanent failures stay excluded.
+   */
+  ignoreBackoff: z.boolean().default(false),
 });
 export const RequeueBenchmarkRegistryResponseSchema = z.object({
   requeued: z.number().int(),
@@ -572,10 +699,16 @@ export const ReadmitBenchmarkProfileRequestSchema = z.object({
 
 export const RefreshBenchmarkProfilesRequestSchema = z.object({
   router: AutoRouterSchema.default(DEFAULT_AUTO_ROUTER),
-  mode: z.enum(['refresh', 'repair_unavailable']),
+  mode: z.enum(['refresh', 'repair_unavailable', 'readmit']),
+  /**
+   * Set by the console's readmit fallback: a generic refresh must run the
+   * failed/unavailable-only transition, so a fallback that straddles a deploy
+   * boundary and lands on a newer Worker never refreshes a live row.
+   */
+  failedOnly: z.boolean().optional(),
   entries: z
     .array(
-      BenchmarkPairSchema.refine(entry => !entry.model.startsWith('~'), {
+      BenchmarkPairSchema.refine(entry => isConcreteModelId(entry.model), {
         message: 'Refresh requires concrete model IDs.',
       })
     )
@@ -611,8 +744,43 @@ export type RefreshBenchmarkProfilesResponse = z.infer<
   typeof RefreshBenchmarkProfilesResponseSchema
 >;
 
+/** Worker admin paths governed by the routing-tables STS read family. */
+export const BENCHMARK_ROUTING_TABLE_PATH = '/admin/routing-table';
+export const BENCHMARK_CLASSIFIER_WINNER_PATH = '/admin/classifier-winner';
+
+/** Benchmark admin paths shared by the web client, the worker manifest, and route registration. */
+export const BENCHMARK_ADMIN_CONFIG_PATH = '/admin/config';
+export const BENCHMARK_ADMIN_SCHEDULER_CONFIG_PATH = '/admin/scheduler-config';
+export const BENCHMARK_ADMIN_RUNS_PATH = '/admin/runs';
+export const BENCHMARK_ADMIN_REGISTRY_PATH = '/admin/registry';
+export const BENCHMARK_ADMIN_REGISTRY_REQUEUE_PATH = '/admin/registry/requeue';
+export const BENCHMARK_ADMIN_REGISTRY_REQUEUE_IMMEDIATE_PATH = '/admin/registry/requeue-immediate';
+export const BENCHMARK_ADMIN_REGISTRY_REFRESH_PATH = '/admin/registry/refresh';
+export const BENCHMARK_ADMIN_REGISTRY_READMIT_PATH = '/admin/registry/readmit';
+export const BENCHMARK_ADMIN_REGISTRY_REMEASURE_PROMPT_TRANSPORT_PATH =
+  '/admin/registry/remeasure-prompt-transport';
+export const BENCHMARK_ADMIN_PROFILES_REGISTER_PATH = '/admin/profiles/register';
+export const BENCHMARK_ADMIN_PROFILES_SUBSCRIPTIONS_PATH = '/admin/profiles/subscriptions';
+export const BENCHMARK_ADMIN_DEBUG_CLI_PATH = '/admin/debug-cli';
+
+/** Parameterized run paths; Hono registers the pattern, the client expands it. */
+export const BENCHMARK_ADMIN_RUN_SUMMARIES_PATH_PATTERN = '/admin/runs/:runId/summaries';
+export const BENCHMARK_ADMIN_RUN_CANCEL_PATH_PATTERN = '/admin/runs/:runId/cancel';
+
+function expandBenchmarkRunPath(pattern: string, runId: string): string {
+  return pattern.replace(':runId', encodeURIComponent(runId));
+}
+
+export function benchmarkAdminRunSummariesPath(runId: string): string {
+  return expandBenchmarkRunPath(BENCHMARK_ADMIN_RUN_SUMMARIES_PATH_PATTERN, runId);
+}
+
+export function benchmarkAdminRunCancelPath(runId: string): string {
+  return expandBenchmarkRunPath(BENCHMARK_ADMIN_RUN_CANCEL_PATH_PATTERN, runId);
+}
+
 export const BenchmarkRoutingTableResponseSchema = z.object({
-  table: RoutingTableSchema.nullable(),
+  table: ConsumerRoutingTableSchema.nullable(),
   publishedAt: z.string().nullable(),
 });
 export type BenchmarkRoutingTableResponse = z.infer<typeof BenchmarkRoutingTableResponseSchema>;
@@ -697,30 +865,6 @@ export type SyncBenchmarkSubscriptionsRequest = z.infer<
   typeof SyncBenchmarkSubscriptionsRequestSchema
 >;
 
-/**
- * Owner-scoped Efficient model pool request. Two endpoints take exactly this
- * body — benchmark profile status and the custom routing table — and both names
- * below stay exported so each call site keeps its own contract name.
- */
-const OwnerScopedPoolRequestSchema = z
-  .object({
-    router: AutoRouterSchema.default(DEFAULT_AUTO_ROUTER),
-    ...z.object(OwnerIdentityShape).partial().shape,
-    entries: EfficientModelPoolSchema,
-  })
-  .superRefine((request, ctx) => {
-    if ((request.ownerType === undefined) !== (request.ownerId === undefined)) {
-      ctx.addIssue({
-        code: 'custom',
-        path: [request.ownerType === undefined ? 'ownerType' : 'ownerId'],
-        message: 'ownerType and ownerId must be provided together',
-      });
-    }
-  });
-
-export const BenchmarkProfileStatusesRequestSchema = OwnerScopedPoolRequestSchema;
-export type BenchmarkProfileStatusesRequest = z.input<typeof BenchmarkProfileStatusesRequestSchema>;
-
 export const BenchmarkProfileStatusesResponseSchema = z.object({
   statuses: z.array(BenchmarkProfileEntryStatusSchema),
 });
@@ -736,14 +880,11 @@ export const BenchmarkProfileQuotaErrorSchema = z.object({
 });
 export type BenchmarkProfileQuotaError = z.infer<typeof BenchmarkProfileQuotaErrorSchema>;
 
-export const CustomRoutingTableRequestSchema = OwnerScopedPoolRequestSchema;
-export type CustomRoutingTableRequest = z.input<typeof CustomRoutingTableRequestSchema>;
-
 export const CustomRoutingTableResponseSchema = z.object({
-  table: CustomRoutingTableSchema.nullable(),
-  // Entry key -> concrete gateway target this pool entry dispatches because its serving pin still
-  // has a usable measurement. A pinned entry whose target is gone is absent: its live alias target
-  // serves instead. Optional so a not-yet-redeployed worker still parses.
+  table: ConsumerCustomRoutingTableSchema.nullable(),
+  // Entry key -> concrete gateway target this pool entry dispatches because its saved pin names a
+  // catalog-present target, even before a measurement exists. A pinned entry whose target is gone is
+  // absent: its live alias target serves instead. Optional so a not-yet-redeployed worker still parses.
   servingPins: z.record(z.string(), z.string()).optional(),
   // Entry keys whose saved pin names a concrete target the worker's catalog no longer has, so the
   // pool serves the live alias target with a warning. Never set for a retired target the saved pin

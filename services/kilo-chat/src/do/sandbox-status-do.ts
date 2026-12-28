@@ -1,4 +1,5 @@
 import { DurableObject } from 'cloudflare:workers';
+import { retryable } from 'cloudflare:durable-objects';
 import { drizzle } from 'drizzle-orm/durable-sqlite';
 import { migrate } from 'drizzle-orm/durable-sqlite/migrator';
 import { eq, sql } from 'drizzle-orm';
@@ -42,6 +43,17 @@ export type PutConversationStatusInput = ConversationStatusRequest & { conversat
 
 export class SandboxStatusDO extends DurableObject<Env> {
   private db;
+
+  // The two getters only read. `putBotStatus` / `putConversationStatus` stay
+  // unmarked even though their monotonic `setWhere ... at < excluded.at`
+  // guard makes a plain replay harmless: a replay after an interleaved
+  // `destroy()` would re-insert a row the destroy had wiped. `destroy`
+  // deletes rows.
+  static {
+    /* oxlint-disable typescript/unbound-method -- Cloudflare needs the original prototype functions; a bound copy loses the mark. */
+    retryable(this.prototype.getBotStatus, this.prototype.getConversationStatus);
+    /* oxlint-enable typescript/unbound-method */
+  }
 
   constructor(ctx: DurableObjectState, env: Env) {
     super(ctx, env);

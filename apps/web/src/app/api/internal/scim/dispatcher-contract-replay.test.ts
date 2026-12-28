@@ -4,6 +4,7 @@ import {
   organization_audit_logs,
   organization_membership_removals,
   organization_memberships,
+  organization_sso_domains,
   organizations,
 } from '@kilocode/db/schema';
 import {
@@ -24,6 +25,7 @@ import { NextRequest, type NextResponse } from 'next/server';
 // `jest.mock('@/lib/scim/directory-sync')` here, unlike `scim-routes.test.ts`.
 jest.mock('@/lib/organizations/organization-billing', () => ({
   getOrCreateStripeCustomerIdForOrganization: jest.fn().mockResolvedValue('cus_test_scim_replay'),
+  syncOrganizationStripeRootMetadata: jest.fn().mockResolvedValue(undefined),
 }));
 
 jest.mock('@kilocode/web-shared/lib/stripe-client', () => ({
@@ -31,21 +33,43 @@ jest.mock('@kilocode/web-shared/lib/stripe-client', () => ({
   deleteStripeCustomer: jest.fn().mockResolvedValue(undefined),
 }));
 
+jest.mock('@/lib/workos', () => ({
+  getWorkOsClient: jest.fn(async () => ({
+    organizations: {
+      getOrganization: jest.fn(async () => ({
+        id: 'org_01M6HCGCHX1X3JZYXAPYG2TKXJ',
+        externalId: null,
+        domains: [
+          {
+            object: 'organization_domain',
+            id: 'org_domain_01M6HCGCK2C1YTV6RBBJE3TPJR',
+            domain: 'integrator-6483000.okta.com',
+            state: 'verified',
+            verificationStrategy: 'dns',
+          },
+        ],
+      })),
+    },
+  })),
+}));
+
 // WorkOS is unreachable in tests, and the domain gate asks it which domains
-// the organization verified through DNS. The recorded directory verified none
-// — its only domain is the Okta tenant hostname, verified by hand — so an
-// empty set is what the real run saw, and the user binds are refused for the
-// same reason there.
+// the organization verified. The recorded directory has one: the Okta tenant
+// hostname, which the app captured as the organization's SSO domain. It does
+// not cover the addresses the directory provisions — `gmail.com` and
+// `anaconda.com` — so the user binds are still refused, matching the recorded
+// run.
 jest.mock('@/lib/scim/directory-verified-domains', () => {
-  // Both classes: `directory-sync` branches on
-  // `instanceof VerifiedDomainOwnerMissingError`, and an omitted export is
-  // `undefined` there, which throws a TypeError for every rejected lookup.
-  class VerifiedDomainLookupError extends Error {}
-  class VerifiedDomainOwnerMissingError extends Error {}
+  // The recorded WorkOS organization shares no DNS-verified domain with an
+  // existing root, so adoption's pure filter would find none. That filter stays
+  // real because directory adoption uses it on the organization it already
+  // fetched; the account-bind lookup returns the captured tenant hostname.
+  const actual = jest.requireActual<Record<string, unknown>>(
+    '@/lib/scim/directory-verified-domains'
+  );
   return {
-    VerifiedDomainLookupError,
-    VerifiedDomainOwnerMissingError,
-    listDnsVerifiedDomains: jest.fn().mockResolvedValue([]),
+    ...actual,
+    listVerifiedDomains: jest.fn().mockResolvedValue(['integrator-6483000.okta.com']),
   };
 });
 
@@ -313,7 +337,6 @@ describe('dispatcher contract replay', () => {
         parent: organizations.parent_organization_id,
         externalOrgId: organizations.external_org_id,
         directoryGroupId: organizations.directory_group_id,
-        ssoDomain: organizations.sso_domain,
       })
       .from(organizations)
       .where(and(eq(organizations.directory_id, DIRECTORY_ID), isNull(organizations.deleted_at)));
@@ -326,7 +349,11 @@ describe('dispatcher contract replay', () => {
     expect(parent.externalOrgId).toBe(WORKOS_ORGANIZATION_ID);
     // The Okta *tenant hostname*, which is what the directory captured — not an
     // email domain, which is why every user bind below is refused.
-    expect(parent.ssoDomain).toBe(CAPTURED_DOMAIN);
+    const parentDomains = await db
+      .select({ domain: organization_sso_domains.domain })
+      .from(organization_sso_domains)
+      .where(eq(organization_sso_domains.organization_id, parent.id));
+    expect(parentDomains.map(row => row.domain)).toEqual([CAPTURED_DOMAIN]);
 
     const children = rows
       .filter(row => row.parent !== null)

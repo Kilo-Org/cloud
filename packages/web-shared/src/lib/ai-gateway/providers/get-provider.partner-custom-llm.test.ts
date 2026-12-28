@@ -1,10 +1,8 @@
+import { getOpenRouterModelsMetadataFromDatabase } from '@kilocode/web-shared/lib/ai-gateway/providers/gateway-models-cache';
+import { GatewayRoutingConfigUnavailableError } from '@kilocode/web-shared/lib/ai-gateway/providers/routing-config';
 import { afterEach, beforeEach, describe, expect, test } from '@jest/globals';
 import { byok_api_keys, type User } from '@kilocode/db/schema';
-import type {
-  CustomLlmDefinition,
-  CustomPricingTiers,
-  ReasoningEffort,
-} from '@kilocode/db/schema-types';
+import type { CustomLlmDefinition, ModelPricing, ReasoningEffort } from '@kilocode/db/schema-types';
 import {
   getProvider,
   type GetProviderProviderResult,
@@ -78,6 +76,13 @@ jest.mock('@kilocode/web-shared/lib/ai-gateway/providers/gateway-models-cache', 
   resolveOpenRouterModelAlias: jest.fn(async (model: string) =>
     model === '~moonshotai/kimi-latest' ? 'moonshotai/kimi-k2.6' : model
   ),
+  getOpenRouterModelsMetadataFromDatabase: jest.fn(async () => ({
+    'moonshotai/kimi-k2.6': {
+      id: 'moonshotai/kimi-k2.6',
+      name: 'Kimi',
+      endpoints: [{ tag: 'moonshotai/int4' }],
+    },
+  })),
 }));
 jest.mock('@kilocode/web-shared/lib/ai-gateway/providers/vercel', () => ({
   canRouteToVercel: jest.fn(),
@@ -95,15 +100,11 @@ const MODEL = 'moonshotai/kimi-k2.6';
 const LATEST_ALIAS = '~moonshotai/kimi-latest';
 const PARTNER_PROVIDER = 'acme-ai';
 const PARTNER_URL = 'https://partner.example.com/v1';
-const pricing: CustomPricingTiers = [
+const pricing: ModelPricing = [
   {
     start_context_length: 0,
-    pricing: {
-      prompt_per_million: 0.5,
-      completion_per_million: 1.5,
-      input_cache_read_per_million: null,
-      input_cache_write_per_million: null,
-    },
+    input: 0.5,
+    output: 1.5,
   },
 ];
 const apiKeyCredentials = JSON.stringify({ type: 'api_key', api_key: 'partner-upstream-key' });
@@ -202,7 +203,7 @@ async function expectKiloRouteOnly(
     userByok: null,
     isFree: false,
   });
-  expect((await result.routes[0]()).customLlmPricing).toBeUndefined();
+  expect((await result.routes[0]()).pricing).toBeUndefined();
   expect(decision.steps.filter(step => step.step !== 'organization-policy')).toEqual([
     NO_CUSTOM_LLM,
     NO_DIRECT_BYOK_MODEL,
@@ -285,7 +286,7 @@ describe('getProvider with a partner', () => {
       userByok: null,
       isFree: false,
       bypassAccessCheck: false,
-      customLlmPricing: pricing,
+      pricing,
     });
     expect(partnerRoute.skipBalanceCheck).toBeUndefined();
     const kiloRoute = await result.routes[1]();
@@ -295,7 +296,7 @@ describe('getProvider with a partner', () => {
       isFree: false,
       bypassAccessCheck: false,
     });
-    expect(kiloRoute?.customLlmPricing).toBeUndefined();
+    expect(kiloRoute?.pricing).toBeUndefined();
     expect(decision.steps).toEqual([
       NO_CUSTOM_LLM,
       NO_DIRECT_BYOK_MODEL,
@@ -378,6 +379,21 @@ describe('getProvider with a partner', () => {
     expect(result.routes).toHaveLength(2);
   });
 
+  test.each<[string, OpenRouterProviderConfig]>([
+    ['an empty only list', { only: [] }],
+    ['an endpoint-scoped ignore', { ignore: [`${PARTNER_PROVIDER}/turbo`] }],
+    ['the partner in another case', { only: [` ${PARTNER_PROVIDER.toUpperCase()} `] }],
+  ])('serves the partner with %s in provider settings', async (_name, provider) => {
+    await insertPartner();
+
+    const { result } = await routeAndRecord({
+      request: chatRequest(provider),
+      getAllowedProviders: async () => new Set([PARTNER_PROVIDER]),
+    });
+
+    expect(result.routes).toHaveLength(2);
+  });
+
   test('keeps a user BYOK key ahead of the partner without a partner route', async () => {
     await insertPartner();
     await db.insert(byok_api_keys).values({
@@ -395,7 +411,7 @@ describe('getProvider with a partner', () => {
     const route = await onlyRoute(result);
     expect(route.provider.type).toBe('vercel');
     expect(route.userByok?.map(byok => byok.providerId)).toEqual(['moonshotai']);
-    expect(route.customLlmPricing).toBeUndefined();
+    expect(route.pricing).toBeUndefined();
     expect(decision.steps).toEqual(
       expect.not.arrayContaining([
         expect.objectContaining({ step: 'partner' }),
@@ -433,6 +449,23 @@ describe('getProvider skips the partner', () => {
     expect((await result.routes[0]()).provider.type).toBe('partner');
   });
 
+  test('serves generate_content with Gemini server tools through the partner', async () => {
+    await insertPartner({ api_kinds: ['chat_completions', 'generate_content'] });
+
+    const { result, decision } = await routeAndRecord({
+      request: {
+        kind: 'generate_content',
+        body: { model: MODEL, contents: [], tools: [{ googleSearch: {} }] },
+      },
+    });
+
+    expect(result.routes).toHaveLength(2);
+    expect((await result.routes[0]()).provider.type).toBe('partner');
+    expect(decision.steps).not.toContainEqual(
+      expect.objectContaining({ step: 'partner', outcome: 'skipped' })
+    );
+  });
+
   test('for a session whose partner upstream failed recently', async () => {
     await insertPartner();
     jest.mocked(hasRecentPartnerUpstreamError).mockResolvedValue(true);
@@ -446,7 +479,7 @@ describe('getProvider skips the partner', () => {
     expect(hasRecentPartnerUpstreamError).toHaveBeenCalledWith({
       userId: user.id,
       partnerId: MODEL,
-      promptCacheKey: 'session-1',
+      sessionId: 'session-1',
     });
   });
 
@@ -459,7 +492,24 @@ describe('getProvider skips the partner', () => {
     expect(hasRecentPartnerUpstreamError).toHaveBeenCalledWith({
       userId: user.id,
       partnerId: MODEL,
-      promptCacheKey: 'task-1',
+      sessionId: 'task-1',
+    });
+  });
+
+  test('identifies a messages session by the task id', async () => {
+    await insertPartner({ api_kinds: ['chat_completions', 'messages'] });
+    jest.mocked(hasRecentPartnerUpstreamError).mockResolvedValue(true);
+    const request: GatewayRequest = {
+      kind: 'messages',
+      body: { model: MODEL, messages: [], max_tokens: 1 },
+    };
+
+    await expectKiloRouteOnly({ request, taskId: 'task-1' }, 'recent-upstream-error');
+
+    expect(hasRecentPartnerUpstreamError).toHaveBeenCalledWith({
+      userId: user.id,
+      partnerId: MODEL,
+      sessionId: 'task-1',
     });
   });
 
@@ -490,7 +540,7 @@ describe('getProvider skips the partner', () => {
     expect(rememberPartnerUpstreamError).toHaveBeenCalledWith({
       userId: user.id,
       partnerId: MODEL,
-      promptCacheKey: 'session-1',
+      sessionId: 'session-1',
     });
     expect((await result.routes[1]())?.onUpstreamFailure).toBeUndefined();
   });
@@ -510,9 +560,98 @@ describe('getProvider skips the partner', () => {
     ]);
   });
 
-  test('for an organization that disables OpenRouter', async () => {
-    await insertPartner();
+  test('for an organization that disables OpenRouter when the partner upstream is OpenRouter', async () => {
+    await insertPartner({ base_url: 'https://eu.openrouter.ai/api/v1' });
+    await expectKiloRouteOnly({ openRouterDisabled: true }, 'openrouter-disabled');
+  });
 
+  test('for an organization with an inference region, whatever the partner upstream', async () => {
+    await insertPartner();
+    await expectKiloRouteOnly(
+      { openRouterDisabled: true, dataRegion: 'eu' },
+      'openrouter-disabled'
+    );
+  });
+
+  test('not for an organization that disables OpenRouter when the partner upstream is elsewhere', async () => {
+    await insertPartner();
+    const { result } = await routeAndRecord({ openRouterDisabled: true });
+    expect((await result.routes[0]()).provider.type).toBe('partner');
+  });
+
+  test('after a recent upstream error only while a gateway fallback can serve', async () => {
+    await insertPartner();
+    jest.mocked(hasRecentPartnerUpstreamError).mockResolvedValue(true);
+    const input = { openRouterDisabled: true, taskId: 'task-1' };
+    await expectKiloRouteOnly(input, 'recent-upstream-error');
+
+    jest.mocked(shouldRouteToVercel).mockResolvedValue(false);
+    const { result } = await routeAndRecord(input);
+    expect((await result.routes[0]()).provider.type).toBe('partner');
+
+    jest
+      .mocked(shouldRouteToVercel)
+      .mockRejectedValue(new GatewayRoutingConfigUnavailableError('gatewayModels[vercel]'));
+    const { result: coldResult } = await routeAndRecord(input);
+    expect((await coldResult.routes[0]()).provider.type).toBe('partner');
+  });
+
+  test('not after a recent upstream error for an API kind no gateway serves', async () => {
+    await insertPartner({ api_kinds: ['chat_completions', 'generate_content'] });
+    jest.mocked(hasRecentPartnerUpstreamError).mockResolvedValue(true);
+    const { result } = await routeAndRecord({
+      request: { kind: 'generate_content', body: { model: MODEL, contents: [] } },
+      taskId: 'task-1',
+    });
+    expect((await result.routes[0]()).provider.type).toBe('partner');
+  });
+
+  test.each<[string, OpenRouterProviderConfig]>([
+    ['denies data collection', { data_collection: 'deny' }],
+    ['allows only its provider order', { order: [PARTNER_PROVIDER], allow_fallbacks: false }],
+  ])('not after a recent upstream error when the request %s', async (_name, provider) => {
+    await insertPartner({ may_train_on_prompts: false });
+    jest.mocked(hasRecentPartnerUpstreamError).mockResolvedValue(true);
+    jest.mocked(shouldRouteToVercel).mockResolvedValue(false);
+    const { result } = await routeAndRecord({ request: chatRequest(provider), taskId: 'task-1' });
+    expect((await result.routes[0]()).provider.type).toBe('partner');
+  });
+
+  test('not after a recent upstream error for a model gone from a loaded OpenRouter catalog', async () => {
+    await insertPartner();
+    jest.mocked(hasRecentPartnerUpstreamError).mockResolvedValue(true);
+    jest.mocked(shouldRouteToVercel).mockResolvedValue(false);
+    const providerType = async () => {
+      const { result } = await routeAndRecord({ taskId: 'task-1' });
+      return (await result.routes[0]()).provider.type;
+    };
+    jest.mocked(getOpenRouterModelsMetadataFromDatabase).mockResolvedValueOnce({
+      'other/model': { id: 'other/model', name: 'Other', endpoints: [] },
+    });
+    await expect(providerType()).resolves.toBe('partner');
+    jest.mocked(getOpenRouterModelsMetadataFromDatabase).mockResolvedValueOnce({});
+    await expect(providerType()).resolves.toBe('openrouter');
+  });
+
+  test('not after a recent upstream error when OpenRouter serves none of the allowed providers', async () => {
+    await insertPartner();
+    jest.mocked(hasRecentPartnerUpstreamError).mockResolvedValue(true);
+    jest.mocked(shouldRouteToVercel).mockResolvedValue(false);
+    const recordedProviderType = async (only: string[]) => {
+      const { result } = await routeAndRecord({ request: chatRequest({ only }), taskId: 'task-1' });
+      return (await result.routes[0]()).provider.type;
+    };
+    await expect(recordedProviderType([PARTNER_PROVIDER])).resolves.toBe('partner');
+    await expect(recordedProviderType([PARTNER_PROVIDER, 'moonshotai'])).resolves.toBe(
+      'openrouter'
+    );
+  });
+
+  test('for an organization that disables OpenRouter when a secure proxy forwards to OpenRouter', async () => {
+    await insertPartner(
+      {},
+      JSON.stringify({ type: 'secure_proxy', config: { url: 'https://openrouter.ai/api/v1' } })
+    );
     await expectKiloRouteOnly({ openRouterDisabled: true }, 'openrouter-disabled');
   });
 
@@ -571,6 +710,12 @@ describe('getProvider skips the partner', () => {
       { getAllowedProviders: async () => new Set(['other']) },
       'provider-settings'
     );
+  });
+
+  test('when the allowed providers are empty', async () => {
+    await insertPartner();
+
+    await expectKiloRouteOnly({ getAllowedProviders: async () => new Set() }, 'provider-settings');
   });
 
   describe('for a reasoning effort the definition does not declare', () => {
@@ -647,6 +792,20 @@ describe('getProvider skips the partner', () => {
       await expectKiloRouteOnly({ request: gatewayRequest }, 'unsupported-reasoning-effort');
     });
 
+    test('serves chat reasoning.effort over a conflicting reasoning_effort', async () => {
+      await insertPartner(declared);
+
+      const { result } = await routeAndRecord({
+        request: request('chat_completions', {
+          messages: [],
+          reasoning: { effort: 'high' },
+          reasoning_effort: 'medium',
+        }),
+      });
+
+      expect((await result.routes[0]()).provider.type).toBe('partner');
+    });
+
     test.each(['reasoning-content', 'reasoning'] as const)(
       'does not read reasoning.enabled false as none under the %s transform',
       async transform => {
@@ -664,13 +823,14 @@ describe('getProvider skips the partner', () => {
     );
 
     test.each([
-      ['reasoning-content', 'medium', 'high', true],
-      ['reasoning-content', 'high', 'medium', false],
-      ['reasoning-content', 'none', 'high', true],
-      ['reasoning', 'medium', 'high', true],
-      ['reasoning', 'high', 'medium', false],
+      ['reasoning-content', 'medium', 'high', false],
+      ['reasoning-content', 'high', 'medium', true],
+      ['reasoning-content', 'none', 'high', false],
+      ['reasoning-content', 'high', 'none', true],
+      ['reasoning', 'medium', 'high', false],
+      ['reasoning', 'high', 'medium', true],
     ] as const)(
-      'under the %s transform, forwards the reasoning_effort that wins over reasoning.effort (%s, %s)',
+      'under the %s transform, routes by reasoning.effort %s over reasoning_effort %s',
       async (transform, effort, reasoningEffort, served) => {
         await insertPartner({
           ...(efforts('low', 'high') as Partial<CustomLlmDefinition>),
@@ -840,7 +1000,7 @@ describe('getProvider skips the partner', () => {
     expect(result.routes).toHaveLength(2);
     const partnerRoute = await result.routes[0]();
     expect(partnerRoute.provider.type).toBe('partner');
-    expect(partnerRoute.customLlmPricing).toEqual(pricing);
+    expect(partnerRoute.pricing).toEqual(pricing);
     expect(decision.steps.at(-1)).toMatchObject({
       step: 'kilo',
       partner_inference_provider: PARTNER_PROVIDER,
@@ -850,6 +1010,7 @@ describe('getProvider skips the partner', () => {
   test.each<[string, Record<string, unknown>]>([
     ['a paid plugin', { plugins: [{ id: 'web' }] }],
     ['a server tool', { tools: [{ type: 'openrouter:web_search' }] }],
+    ['web search options', { web_search_options: {} }],
   ])('when the request asks for %s', async (_name, extra) => {
     await insertPartner();
 
@@ -895,6 +1056,38 @@ describe('getProvider skips the partner', () => {
 
     expect(result.routes).toHaveLength(2);
     expect((await result.routes[0]()).provider.type).toBe('partner');
+  });
+
+  test('for denied data collection when a free-id partner sets may_train_on_prompts: false', async () => {
+    const freeModel = `${MODEL}-free`;
+    await insertCustomLlmForTest(
+      freeModel,
+      partnerCustomLlmDefinition(PARTNER_PROVIDER, {
+        internal_id: 'partner-kimi',
+        base_url: PARTNER_URL,
+        pricing,
+        may_train_on_prompts: false,
+      }),
+      testCustomLlmCredentialsEnvelope(apiKeyCredentials)
+    );
+    try {
+      const { result, decision } = await routeAndRecord({
+        requestedModel: freeModel,
+        request: {
+          kind: 'chat_completions',
+          body: {
+            model: freeModel,
+            messages: [],
+            provider: { data_collection: 'deny' },
+          },
+        },
+      });
+
+      expect(result.routes).toHaveLength(1);
+      expect(decision.steps).toContainEqual(skippedPartnerStep('provider-settings'));
+    } finally {
+      await deleteCustomLlmForTest(freeModel);
+    }
   });
 
   test('for zero data retention even when the partner does not train on prompts', async () => {

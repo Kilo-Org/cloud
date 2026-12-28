@@ -7,7 +7,8 @@ import { useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Alert, TextInput, View } from 'react-native';
 
-import { UGC_AGE_POSTURE } from '@kilocode/app-shared/moderation';
+import { CURRENT_UGC_TERMS_VERSION, UGC_AGE_POSTURE } from '@kilocode/app-shared/moderation';
+import { providerPrScopedKey } from '@kilocode/app-shared/provider-review';
 
 import { ComposerInlineError } from '@/components/pr-review/composer-inline-error';
 import { Button } from '@/components/ui/button';
@@ -21,9 +22,15 @@ import { clearDraft, clearDraftIfStill, prReplyDraftKey, saveDraft } from '@/lib
 import { useDraftFlushOnBackground } from '@/lib/persist/use-draft-flush';
 import { useFencedDraftLoad } from '@/lib/persist/use-draft-load';
 import { classifyPrReviewMutationError } from '@/lib/pr-review/classify-pr-review-query-state';
-import { type useReplyToCommentMutation } from '@/lib/pr-review/discussion/use-review-discussion-mutations';
+import { type ReplyMutation } from '@/lib/pr-review/discussion/use-review-discussion-mutations';
 import { classifyPrInlineFailure, type PrInlineFailure } from '@/lib/pr-review/inline-failure';
-import { type ProviderPrRef, providerPrRefKey } from '@/lib/pr-review/provider-pr-ref';
+import { type ProviderPrRef } from '@/lib/pr-review/provider-pr-ref';
+import {
+  captureUgcTermsAcceptanceFence,
+  hasAcceptedUgcTermsCached,
+  invalidateUgcTermsAcceptanceCacheForUser,
+  markUgcTermsAcceptanceCached,
+} from '@/lib/pr-review/ugc-terms-cache';
 import { trpcClient } from '@/lib/trpc';
 
 /**
@@ -48,19 +55,48 @@ export type TermsGateOutcome =
  * be attempted (the server enforces Terms), but a pending Terms error must stay
  * visible instead of being cleared as if acceptance was confirmed.
  */
-export async function ensureTermsAcceptedOutcome(): Promise<TermsGateOutcome> {
+export type EnsureTermsAcceptedOptions = {
+  /** Known account id. Absent or empty disables cache reads and writes. */
+  readonly userId?: string;
+  /** Terms version to key the cache by. Defaults to the current app version. */
+  readonly termsVersion?: string;
+  /** Drops cached entries before querying, for server-rejected writes. */
+  readonly forceRefresh?: boolean;
+};
+
+export async function ensureTermsAcceptedOutcome(
+  options: EnsureTermsAcceptedOptions = {}
+): Promise<TermsGateOutcome> {
+  const termsVersion = options.termsVersion ?? CURRENT_UGC_TERMS_VERSION;
+  const { userId } = options;
+  if (options.forceRefresh) {
+    invalidateUgcTermsAcceptanceCacheForUser(userId);
+  }
+  if (hasAcceptedUgcTermsCached(userId, termsVersion)) {
+    return { kind: 'accepted' };
+  }
+  const fence = captureUgcTermsAcceptanceFence();
   try {
     const status = await trpcClient.moderation.getTermsStatus.query();
     if (status.accepted) {
+      markUgcTermsAcceptanceCached({ userId, termsVersion, fence });
       return { kind: 'accepted' };
     }
-    return await promptTermsAcceptance(status.currentVersion);
+    return await promptTermsAcceptance(status.currentVersion, { userId, termsVersion, fence });
   } catch {
     return { kind: 'unknown' };
   }
 }
 
-async function promptTermsAcceptance(version: string): Promise<TermsGateOutcome> {
+async function promptTermsAcceptance(
+  version: string,
+  context: {
+    readonly userId: string | undefined;
+    readonly termsVersion: string;
+    readonly fence: ReturnType<typeof captureUgcTermsAcceptanceFence>;
+  }
+): Promise<TermsGateOutcome> {
+  const { userId, termsVersion, fence } = context;
   const outcome = await new Promise<TermsGateOutcome>(resolve => {
     async function accept() {
       try {
@@ -68,6 +104,7 @@ async function promptTermsAcceptance(version: string): Promise<TermsGateOutcome>
           version,
           agePosture: UGC_AGE_POSTURE,
         });
+        markUgcTermsAcceptanceCached({ userId, termsVersion, fence });
         resolve({ kind: 'accepted' });
       } catch (error) {
         // A BAD_REQUEST reject is the server's stale-version marker: terminal.
@@ -145,7 +182,7 @@ type ReplyInputProps = {
   readonly repo: string;
   readonly number: number;
   readonly commentId: number;
-  readonly reply: ReturnType<typeof useReplyToCommentMutation>;
+  readonly reply: ReplyMutation;
   /**
    * The provider arm (s6). Present on a GitLab MR / Bitbucket PR thread:
    * the reply posts `{ threadId, commentNodeId, body }` through the
@@ -199,9 +236,7 @@ export function ReplyInput({
   const positionReplyDraftKey = prReplyDraftKey(owner, repo, number, commentId);
   // Provider arms fold the collision-free ref identity into the key (identity
   // rule 17); the GitHub bytes stay exactly as stored before this slice.
-  const replyDraftKey = provider
-    ? `${positionReplyDraftKey}@${providerPrRefKey(provider.ref)}`
-    : positionReplyDraftKey;
+  const replyDraftKey = providerPrScopedKey(provider?.ref, positionReplyDraftKey);
   const draft = useFencedDraftLoad({ userId, isIdentityLoading, entityKey: replyDraftKey });
   useDraftFlushOnBackground(userId, replyDraftKey, true);
 
@@ -248,7 +283,7 @@ export function ReplyInput({
       });
       return;
     }
-    const outcome = await ensureTermsAcceptedOutcome();
+    const outcome = await ensureTermsAcceptedOutcome({ userId });
     if (!attempt.owns()) {
       // The thread unmounted while the gate ran: this token no longer owns the
       // phase, so nothing may be posted.
@@ -295,6 +330,7 @@ export function ReplyInput({
       const classified = await classifyPrInlineFailure(error, {
         surface: 'reply',
         ...(provider ? { platform: provider.ref.platform } : {}),
+        userId,
         announce: 'toast',
       });
       if (classified.kind === 'failure') {
@@ -338,9 +374,7 @@ export function ReplyInput({
           variant="outline"
           loading={feedback.status === 'pending'}
           disabled={!draft.settled || (failure !== null && REPLY_BLOCKING.has(failure.kind))}
-          onPress={() => {
-            void submit();
-          }}
+          onPress={() => void submit()}
           accessibilityLabel={t('prReview.discussion.submitReply')}
         >
           <Text>{t('common.reply')}</Text>

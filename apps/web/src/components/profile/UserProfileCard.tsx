@@ -12,6 +12,7 @@ type UserProfileCardProps = {
   name: string;
   email: string;
   imageUrl: string | null;
+  hasCustomAvatar?: boolean;
   linkedinUrl: string | null;
   githubUrl: string | null;
   githubOAuthDisplayName: string | null;
@@ -28,6 +29,7 @@ export function UserProfileCard({
   name,
   email,
   imageUrl,
+  hasCustomAvatar = false,
   linkedinUrl,
   githubUrl,
   githubOAuthDisplayName,
@@ -80,6 +82,7 @@ export function UserProfileCard({
           onClick={() => setEditDialogOpen(true)}
           className="hover:bg-muted inline-flex shrink-0 cursor-pointer items-center gap-1 rounded p-1 transition-all duration-200 focus:outline-none"
           title="Edit profile"
+          aria-label="Edit profile"
         >
           <Edit className="text-muted-foreground hover:text-foreground h-4 w-4" />
         </button>
@@ -88,9 +91,13 @@ export function UserProfileCard({
       <EditProfileDialog
         open={editDialogOpen}
         onOpenChange={setEditDialogOpen}
+        displayName={name}
+        email={email}
+        imageUrl={imageUrl}
+        hasCustomAvatar={hasCustomAvatar}
         linkedinUrl={linkedinUrl}
         githubUrl={githubUrl}
-        githubLinkedViaOAuth={!!githubOAuthDisplayName}
+        githubLinkedViaOAuth={Boolean(githubOAuthDisplayName)}
       />
     </>
   );

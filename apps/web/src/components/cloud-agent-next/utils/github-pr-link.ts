@@ -1,11 +1,17 @@
 import type { PrObservationSummary } from '@/lib/integrations/platforms/github/pr-observations';
+import {
+  normalizePullRequestState,
+  type PullRequestState,
+  type PullRequestSummaryState,
+  type ReviewDecision,
+} from '@kilocode/app-shared/cloud-agent';
 
-export type ReviewDecision = 'approved' | 'changes_requested' | 'review_required';
+export type { ReviewDecision };
 
 export type AssociatedPr = {
   url: string;
   number: number;
-  state: string;
+  state: PullRequestSummaryState;
   title: string | null;
   headSha: string | null;
   observations: PrObservationSummary | null;
@@ -26,7 +32,7 @@ export type AssociatedPr = {
   stackSize?: number | null;
 };
 
-export type PrBadgeState = 'open' | 'closed' | 'merged' | 'draft';
+export type PrBadgeState = PullRequestState;
 
 /**
  * Interpret the raw PR state string (as GitHub returns it + our "merged" /
@@ -36,14 +42,12 @@ export type PrBadgeState = 'open' | 'closed' | 'merged' | 'draft';
  * 'merged' and open-but-draft PRs as 'draft' by the backend refresh endpoint.
  */
 export function normalizePrBadgeState(state: string): PrBadgeState {
-  if (state === 'merged') return 'merged';
-  if (state === 'draft') return 'draft';
-  if (state === 'open') return 'open';
   // A stored-link partial reports state 'unknown' until the cache syncs. An
   // unresolved/live link must keep the open (git-pull-request) treatment, never
   // the closed/destructive badge.
   if (state === 'unknown') return 'open';
-  return 'closed';
+  const normalized = normalizePullRequestState(state);
+  return normalized === 'unknown' ? 'closed' : normalized;
 }
 
 /**

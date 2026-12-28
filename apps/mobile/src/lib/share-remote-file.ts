@@ -1,13 +1,24 @@
+/* eslint-disable max-lines -- one cohesive transfer module: redirect resolution, the byte cap, deadlines, and safe cache naming share the same failure contract */
 import { withDeadline } from '@kilocode/event-service';
 import { Directory, File, Paths } from 'expo-file-system';
 import { fetch } from 'expo/fetch';
 import * as Sharing from 'expo-sharing';
 
-import { registerTempFile } from './temp-file-registry';
+import { currentAuthEpoch, isCurrentAuthEpoch } from '@/lib/auth/auth-epoch';
+import { isSignOutActive } from '@/lib/auth/sign-out-state';
+
+import { registerTempFile, replaceTempFile } from './temp-file-registry';
 import { isAbortError, isRequestDeadlineError } from './telemetry/abort-classification';
-import { truncateUtf8, utf8ByteLength } from './utf8-utils';
+import { isPublicHttpsUrl, resolveAllowedRedirectTarget } from './url-authority';
+import { truncateFilenameUtf8, truncateUtf8, utf8ByteLength } from './utf8-utils';
 
 const MAX_CACHE_FILENAME_BYTES = 255;
+
+/** Default cap for one materialized remote file: 25 MiB. */
+export const SHARE_DOWNLOAD_MAX_BYTES = 25 * 1024 * 1024;
+
+/** Redirect hops a download follows before it is blocked. */
+const SHARE_MAX_REDIRECTS = 5;
 
 /**
  * How long a share's transfer may take. A phone on a bad connection still
@@ -21,7 +32,9 @@ export type ShareRemoteFileReason =
   | 'download-timeout'
   | 'download-network'
   | 'download-http-status'
-  | 'download-failed';
+  | 'download-failed'
+  | 'download-too-large'
+  | 'download-url-blocked';
 
 export class ShareRemoteFileError extends Error {
   readonly reason: ShareRemoteFileReason;
@@ -60,6 +73,9 @@ export function getShareFailureKind(error: unknown): ShareFailureKind {
   if (error.reason === 'sharing-unavailable') {
     return 'sharing-unavailable';
   }
+  if (error.reason === 'download-too-large' || error.reason === 'download-url-blocked') {
+    return 'file-unavailable';
+  }
   if (error.reason === 'download-http-status') {
     return error.httpStatus !== undefined && isTerminalStatus(error.httpStatus)
       ? 'file-unavailable'
@@ -72,6 +88,13 @@ export type MaterializedRemoteFile = {
   uri: string;
   delete: () => void;
 };
+
+/** `'cancelled'` when an account transition stopped the share; otherwise undefined. */
+export type ShareCancelled = 'cancelled';
+
+function isShareFenceCurrent(epoch: number): boolean {
+  return isCurrentAuthEpoch(epoch) && !isSignOutActive();
+}
 
 /**
  * A copy of `sink` that reports a rejected write as `download-failed`. `pipeTo`
@@ -94,22 +117,137 @@ function markLocalWrites(sink: WritableStream<Uint8Array>): WritableStream<Uint8
   });
 }
 
+/** Read one response header, tolerating minimal test doubles without `headers`. */
+function responseHeader(response: Response, name: string): string | null {
+  const headers = (response as { headers?: { get?: (name: string) => string | null } }).headers;
+  return headers?.get?.(name) ?? null;
+}
+
+/** Parse a non-negative integer Content-Length, or null when absent/malformed. */
+function declaredContentLength(response: Response): number | null {
+  const header = responseHeader(response, 'content-length');
+  if (header === null || !/^\d+$/.test(header.trim())) {
+    return null;
+  }
+  const declared = Number(header);
+  return Number.isSafeInteger(declared) ? declared : null;
+}
+
+/**
+ * Wrap `sink` so cumulative streamed bytes above `maxBytes` reject before the
+ * offending chunk is written to disk.
+ */
+function capWrites(sink: WritableStream<Uint8Array>, maxBytes: number): WritableStream<Uint8Array> {
+  const writer = sink.getWriter();
+  let total = 0;
+  return new WritableStream<Uint8Array>({
+    async write(chunk) {
+      total += chunk.byteLength;
+      if (total > maxBytes) {
+        const error = new ShareRemoteFileError('download-too-large');
+        // A write rejection errors this stream without calling its abort
+        // callback, leaving the inner writer (and the native file handle)
+        // locked. Release it explicitly before refusing the transfer.
+        try {
+          await writer.abort(error);
+        } catch {
+          // The transfer already failed; the cap verdict still stands.
+        }
+        throw error;
+      }
+      await writer.write(chunk);
+    },
+    close: () => writer.close(),
+    abort: reason => writer.abort(reason),
+  });
+}
+
+/**
+ * Fetch `url`, following a redirect only while each hop stays allowed. A disallowed target or excessive redirect chain cancels
+ * the response body and rejects as `download-url-blocked`.
+ */
+async function fetchAllowedResponse({
+  url,
+  init,
+  isAllowedUrl,
+  hop = 0,
+}: {
+  url: string;
+  init: RequestInit;
+  isAllowedUrl: (url: string) => boolean;
+  hop?: number;
+}): Promise<Response> {
+  const response = await fetch(url, { ...init, redirect: 'manual' });
+  const isRedirect =
+    response.status === 301 ||
+    response.status === 302 ||
+    response.status === 303 ||
+    response.status === 307 ||
+    response.status === 308;
+  if (!isRedirect) {
+    return response;
+  }
+  const next =
+    hop < SHARE_MAX_REDIRECTS
+      ? resolveAllowedRedirectTarget(url, responseHeader(response, 'location'), isAllowedUrl)
+      : null;
+  if (next === null || !isAllowedUrl(next)) {
+    try {
+      await response.body?.cancel();
+    } catch {
+      // The redirect carries no bytes worth keeping; the block is the verdict.
+    }
+    throw new ShareRemoteFileError('download-url-blocked');
+  }
+  try {
+    await response.body?.cancel();
+  } catch {
+    // The body is released only for cleanup; following the allowed hop still wins.
+  }
+  return fetchAllowedResponse({ url: next, init, isAllowedUrl, hop: hop + 1 });
+}
+
 /**
  * Fetch `url` into `target`, streaming the body into the file instead of
  * buffering it. A non-2xx response writes nothing and releases the body.
  */
-async function fetchIntoFile(url: string, target: File, signal: AbortSignal): Promise<void> {
-  const response = await fetch(url, { signal });
+async function fetchIntoFile({
+  url,
+  target,
+  signal,
+  maxBytes,
+  isAllowedUrl,
+}: {
+  url: string;
+  target: File;
+  signal: AbortSignal;
+  maxBytes: number | null;
+  isAllowedUrl: (url: string) => boolean;
+}): Promise<void> {
+  const response = await fetchAllowedResponse({ url, init: { signal }, isAllowedUrl });
   if (!response.ok) {
     // The caller keeps no bytes from a failed status, so release the body
     // rather than leaving the connection's stream unread.
     await response.body?.cancel();
     throw new ShareRemoteFileError('download-http-status', { httpStatus: response.status });
   }
+  if (maxBytes !== null) {
+    const declared = declaredContentLength(response);
+    if (declared !== null && declared > maxBytes) {
+      try {
+        await response.body?.cancel();
+      } catch {
+        // The failed response carries no bytes worth keeping.
+      }
+      throw new ShareRemoteFileError('download-too-large');
+    }
+  }
   try {
+    const localWrites = markLocalWrites(target.writableStream());
+    const writes = maxBytes === null ? localWrites : capWrites(localWrites, maxBytes);
     // A null body is an empty file, not an empty buffer: written empty matches
     // what the response actually carried.
-    await (response.body ?? new Blob([]).stream()).pipeTo(markLocalWrites(target.writableStream()));
+    await (response.body ?? new Blob([]).stream()).pipeTo(writes);
   } catch (error) {
     try {
       await response.body?.cancel();
@@ -138,19 +276,31 @@ function classifyDownloadError(error: unknown): ShareRemoteFileError {
   return new ShareRemoteFileError('download-network', { cause: error });
 }
 
+/**
+ * Download `url` into the cache. A caller that knows its origin passes
+ * `isAllowedUrl`; every other download is held to public HTTPS hosts. The
+ * check covers the first URL and every redirect hop.
+ */
 export async function downloadRemoteFile({
   url,
   cacheDirectoryName,
   cacheFilename,
   deadlineMs = SHARE_DOWNLOAD_DEADLINE_MS,
+  maxBytes = SHARE_DOWNLOAD_MAX_BYTES,
+  isAllowedUrl = isPublicHttpsUrl,
   signal,
 }: {
   url: string;
   cacheDirectoryName: string;
   cacheFilename: string;
   deadlineMs?: number;
+  maxBytes?: number | null;
+  isAllowedUrl?: (url: string) => boolean;
   signal?: AbortSignal;
 }): Promise<MaterializedRemoteFile> {
+  if (!isAllowedUrl(url)) {
+    throw new ShareRemoteFileError('download-url-blocked');
+  }
   const directory = new Directory(Paths.cache, cacheDirectoryName);
   const destination = new File(directory, cacheFilename);
   // The transfer writes its own file and only a completed one is moved onto the
@@ -180,7 +330,13 @@ export async function downloadRemoteFile({
     await withDeadline(
       deadlineMs,
       async deadlineSignal => {
-        await fetchIntoFile(url, attempt, deadlineSignal);
+        await fetchIntoFile({
+          url,
+          target: attempt,
+          signal: deadlineSignal,
+          maxBytes,
+          isAllowedUrl,
+        });
       },
       signal
     );
@@ -196,6 +352,10 @@ export async function downloadRemoteFile({
 
   try {
     await attempt.move(destination, { overwrite: true });
+    // Re-key the attempt's entry: it names a file that no longer exists, and
+    // the copy a caller previews without sharing needs one of its own to be
+    // reaped without leaving a dead `.part-` entry behind.
+    replaceTempFile(attempt.uri, destination.uri);
   } catch (error) {
     // Local work, not the transport: the fetched bytes are useless if they
     // cannot be placed, and the destination keeps whatever it held.
@@ -214,8 +374,18 @@ export async function downloadRemoteFile({
 export async function shareLocalFile(
   localUri: string,
   options?: { mimeType?: string }
-): Promise<void> {
+): Promise<ShareCancelled | undefined> {
+  const epoch = currentAuthEpoch();
+  if (!isShareFenceCurrent(epoch)) {
+    // The caller owns the file: a borrowed attachment must survive the
+    // account change, and an owned copy is cleaned up by the code that
+    // materialized it.
+    return 'cancelled';
+  }
   const available = await Sharing.isAvailableAsync();
+  if (!isShareFenceCurrent(epoch)) {
+    return 'cancelled';
+  }
   if (!available) {
     throw new ShareRemoteFileError('sharing-unavailable');
   }
@@ -224,24 +394,37 @@ export async function shareLocalFile(
     localUri,
     options?.mimeType ? { mimeType: options.mimeType } : undefined
   );
+  return undefined;
 }
 
 export async function shareMaterializedRemoteFile(
   file: MaterializedRemoteFile,
-  shareFile: (uri: string) => Promise<void> = shareLocalFile
-): Promise<void> {
+  shareFile:
+    | ((uri: string) => Promise<ShareCancelled | undefined>)
+    | ((uri: string) => Promise<void>) = shareLocalFile
+): Promise<ShareCancelled | undefined> {
+  if (!isShareFenceCurrent(currentAuthEpoch())) {
+    deleteMaterializedQuietly(file);
+    return 'cancelled';
+  }
   try {
-    await shareFile(file.uri);
-    // `shareAsync` resolves when the share sheet closes, not when the
-    // receiving app finished reading the uri (Android hands the target a
-    // lazily-read content:// uri). Deleting here truncates that read, so the
-    // copy goes to the TTL reap instead.
-    registerTempFile(file.uri);
+    const outcome = await shareFile(file.uri);
+    if (outcome === 'cancelled') {
+      deleteMaterializedQuietly(file);
+      return 'cancelled';
+    }
   } catch (error) {
-    // Nothing consumed the copy on the failure path, so drop it now.
-    file.delete();
+    // Nothing consumed the copy on the failure path, so drop it now, but never
+    // let a cleanup failure replace the original share error.
+    deleteMaterializedQuietly(file);
     throw error;
   }
+  // `shareAsync` resolves when the share sheet closes, not when the
+  // receiving app finished reading the uri (Android hands the target a
+  // lazily-read content:// uri). Deleting here truncates that read, so the
+  // copy goes to the TTL reap instead.
+  registerTempFile(file.uri);
+  return undefined;
 }
 
 export async function shareRemoteFile({
@@ -250,6 +433,8 @@ export async function shareRemoteFile({
   cacheKey,
   filename,
   deadlineMs,
+  maxBytes,
+  isAllowedUrl,
   signal,
 }: {
   url: string;
@@ -257,8 +442,14 @@ export async function shareRemoteFile({
   cacheKey: string;
   filename: string;
   deadlineMs?: number;
+  maxBytes?: number | null;
+  isAllowedUrl?: (url: string) => boolean;
   signal?: AbortSignal;
-}): Promise<void> {
+}): Promise<ShareCancelled | undefined> {
+  const epoch = currentAuthEpoch();
+  if (!isShareFenceCurrent(epoch)) {
+    return 'cancelled';
+  }
   // Every attempt keeps its own name: a second share of the same key must not
   // rewrite the file whose uri the first one already handed to a receiving app.
   const cacheFilename = tokenizedFilename(
@@ -271,9 +462,15 @@ export async function shareRemoteFile({
     cacheDirectoryName,
     cacheFilename,
     deadlineMs,
+    maxBytes,
+    isAllowedUrl,
     signal,
   });
-  await shareMaterializedRemoteFile(materialized);
+  if (!isShareFenceCurrent(epoch)) {
+    deleteMaterializedQuietly(materialized);
+    return 'cancelled';
+  }
+  return shareMaterializedRemoteFile(materialized);
 }
 
 export function getSafeCacheFilename({ id, filename }: { id: string; filename: string }): string {
@@ -284,7 +481,7 @@ export function getSafeCacheFilename({ id, filename }: { id: string; filename: s
     return truncateUtf8(prefix, MAX_CACHE_FILENAME_BYTES);
   }
 
-  return `${prefix}${boundFilenameSegment(safePathSegment(filename), filenameBudget)}`;
+  return `${prefix}${truncateFilenameUtf8(safePathSegment(filename), filenameBudget)}`;
 }
 
 /** One process-wide counter, so two attempts in the same millisecond differ. */
@@ -311,6 +508,15 @@ function tokenizedFilename(filename: string, token: string, infix: string): stri
   return `${truncateUtf8(stem, Math.max(stemBudget, 0))}${suffix}`;
 }
 
+/** Best-effort delete of a materialized share copy; cleanup never masks the outcome. */
+function deleteMaterializedQuietly(file: MaterializedRemoteFile): void {
+  try {
+    file.delete();
+  } catch {
+    // Best-effort: a cleanup failure must not mask the share outcome.
+  }
+}
+
 function deleteQuietly(file: File): void {
   try {
     if (file.exists) {
@@ -325,24 +531,6 @@ function deleteQuietly(file: File): void {
 function safePathSegment(value: string): string {
   const sanitized = value.trim().replaceAll(/[^a-zA-Z0-9._-]/g, '_');
   return sanitized.length > 0 ? sanitized : 'attachment';
-}
-
-function boundFilenameSegment(filename: string, maxBytes: number): string {
-  if (utf8ByteLength(filename) <= maxBytes) {
-    return filename;
-  }
-
-  const extension = getExtension(filename);
-  const extensionBytes = utf8ByteLength(extension);
-  if (extension.length > 0 && extensionBytes < maxBytes) {
-    const stem = filename.slice(0, -extension.length);
-    const truncatedStem = truncateUtf8(stem, maxBytes - extensionBytes);
-    if (truncatedStem.length > 0) {
-      return `${truncatedStem}${extension}`;
-    }
-  }
-
-  return truncateUtf8(filename, maxBytes);
 }
 
 function getExtension(filename: string): string {

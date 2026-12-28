@@ -2,29 +2,24 @@ import app, {
   AutoRoutingDecisionCacheDO as RealDecisionCacheDO,
   AutoRoutingModeConfigDO as RealModeConfigDO,
 } from '../../auto-routing/src/index';
-
-const ISOLATION_VIOLATION_HEADER = 'x-benchmark-isolation-violations';
+import { WORKER_SECRET_CONTRACTS } from '@kilocode/sts-contracts';
+import { ISOLATION_VIOLATION_HEADER } from './router-isolation';
 
 type RouterEnv = Env;
 type LocalRouterEnv = RouterEnv & { BENCHMARK_INTERNAL_TOKEN: string };
 
-const syntheticSecretNames: Record<string, true> = {
-  OPENROUTER_API_KEY: true,
-  O11Y_CF_AE_API_TOKEN: true,
-  NEXTAUTH_SECRET: true,
-  AUTO_ROUTING_DECISION_SECRET: true,
-  UPSTASH_REDIS_REST_URL: true,
-  UPSTASH_REDIS_REST_TOKEN: true,
-};
+const syntheticSecretNames: ReadonlySet<string> = new Set([
+  ...WORKER_SECRET_CONTRACTS['auto-routing'].baseSecrets,
+  ...WORKER_SECRET_CONTRACTS['auto-routing'].productionSecrets,
+]);
 
 function violation(violations: string[], binding: string): Error {
   violations.push(binding);
   return new Error(`Benchmark isolation forbids ${binding}`);
 }
 
-// The real code reads secrets only through SecretsStore getters; return synthetic values so no
-// credential exists inside the Worker. Bindings that reach the database or the benchmark origin
-// are traps: a decision that touches them is reported, never silently degraded.
+// Both historical and current bundles get only synthetic values. Bindings that reach the
+// database or the benchmark origin are traps, so unsafe decisions fail the replay.
 function isolatedEnv(env: LocalRouterEnv, violations: string[]): RouterEnv {
   return new Proxy(env, {
     get(target, property) {
@@ -36,10 +31,34 @@ function isolatedEnv(env: LocalRouterEnv, violations: string[]): RouterEnv {
           },
         };
       }
+      if (property === 'STS') {
+        return {
+          async getBundle() {
+            return {
+              status: 'ok',
+              workload: 'auto-routing',
+              environment: 'production',
+              etag: '"benchmark-isolation"',
+              stale: false,
+              fetchedAt: new Date().toISOString(),
+              secrets: {
+                INTERNAL_API_SECRET: { value: target.BENCHMARK_INTERNAL_TOKEN, version: 1 },
+                ...Object.fromEntries(
+                  [...syntheticSecretNames].map(name => [
+                    name,
+                    { value: `benchmark-synthetic-${name}`, version: 1 },
+                  ])
+                ),
+              },
+              missing: [],
+            };
+          },
+        };
+      }
       if (property === 'INTERNAL_API_SECRET_PROD') {
         return { get: async () => target.BENCHMARK_INTERNAL_TOKEN };
       }
-      if (typeof property === 'string' && Object.hasOwn(syntheticSecretNames, property)) {
+      if (typeof property === 'string' && syntheticSecretNames.has(property)) {
         return { get: async () => `benchmark-synthetic-${property}` };
       }
       const value: unknown = Reflect.get(target, property);
@@ -66,7 +85,9 @@ export default {
     const allowed =
       url.search === '' &&
       ((request.method === 'POST' && url.pathname === '/decide') ||
-        (request.method === 'GET' && url.pathname === '/health'));
+        (request.method === 'GET' &&
+          (url.pathname === '/health' ||
+            url.pathname === '/.well-known/oauth-protected-resource')));
     if (!allowed) return new Response('Not found', { status: 404 });
 
     const violations: string[] = [];

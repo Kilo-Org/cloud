@@ -14,10 +14,10 @@ export function InferenceRegionFlags({
   regions: ReadonlyArray<OrganizationDataRegion>;
 }) {
   if (regions.length === 0) {
-    return <span className="text-muted-foreground text-xs">—</span>;
+    return <span className="text-muted-foreground">—</span>;
   }
   return (
-    <ul className="flex items-center gap-1.5" aria-label="Inference regions">
+    <ul className="flex items-center justify-center gap-1.5" aria-label="Inference regions">
       {regions.map(region => (
         <li key={region} title={ORGANIZATION_DATA_REGION_NAMES[region]} className="text-base">
           <span aria-hidden="true">{REGION_FLAGS[region]}</span>

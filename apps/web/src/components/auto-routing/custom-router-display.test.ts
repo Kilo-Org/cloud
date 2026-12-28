@@ -1,13 +1,6 @@
 import { describe, expect, it } from '@jest/globals';
-import type {
-  CustomRouterListEntry,
-  PaidBenchmarkProgress,
-} from '@kilocode/auto-routing-contracts';
-import {
-  entryRoutingStatus,
-  hasUnsettledEntries,
-  pausedRequestInfo,
-} from './custom-router-display';
+import type { CustomRouterListEntry } from '@kilocode/auto-routing-contracts';
+import { entryRoutingStatus, hasUnsettledEntries } from './custom-router-display';
 
 function entry(overrides: Partial<CustomRouterListEntry> = {}): CustomRouterListEntry {
   return {
@@ -29,33 +22,10 @@ function aliasEntry(overrides: Partial<CustomRouterListEntry> = {}): CustomRoute
 
 const paused = { reason: 'No payer could be charged.', models: ['vendor/a'] };
 
-function pausedProgress(
-  models: string[] | undefined,
-  nextCursor: string | null = null
-): PaidBenchmarkProgress {
-  return {
-    status: 'paused',
-    id: '00000000-0000-4000-8000-000000000004',
-    estimateMicrodollars: 0,
-    maximumMicrodollars: 0,
-    chargedMicrodollars: 0,
-    billedModelRequests: 0,
-    kiloCoveredModelRequests: 0,
-    kiloCoveredMicrodollars: 0,
-    counts: { queued: 0, running: 0, reused: 0, done: 0, failed: 0, paused: models?.length ?? 1 },
-    cases: [],
-    nextCursor,
-    reason: 'No current payer could be charged.',
-    ...(models === undefined ? {} : { pausedModels: models }),
-  };
-}
-
 describe('entryRoutingStatus', () => {
   it('shows a measured model as active in routing', () => {
     const status = entryRoutingStatus(entry());
     expect(status.kind).toBe('active');
-    expect(status.active).toBe(true);
-    expect(status.rebenchmarkNeeded).toBe(false);
   });
 
   it('shows a never-requested model as honestly inactive, not benchmarking', () => {
@@ -66,7 +36,6 @@ describe('entryRoutingStatus', () => {
     );
     expect(status.kind).toBe('not-benchmarked');
     expect(status.label).toBe('Not benchmarked yet');
-    expect(status.active).toBe(false);
     expect(status.label).not.toContain('Benchmarking');
     expect(status.label).not.toContain('Paused');
   });
@@ -90,7 +59,6 @@ describe('entryRoutingStatus', () => {
       })
     );
     expect(status.kind).toBe('benchmarking');
-    expect(status.active).toBe(false);
     expect(status.detail).toContain('cannot serve a route until this finishes');
   });
 
@@ -104,7 +72,6 @@ describe('entryRoutingStatus', () => {
       })
     );
     expect(status.kind).toBe('benchmarking');
-    expect(status.active).toBe(true);
     expect(status.detail).toContain('keeps using its current measurement');
   });
 
@@ -118,7 +85,6 @@ describe('entryRoutingStatus', () => {
       })
     );
     expect(status.kind).toBe('benchmarking');
-    expect(status.active).toBe(true);
   });
 
   it('shows a queued model that cannot serve yet as benchmarking but inactive', () => {
@@ -128,7 +94,6 @@ describe('entryRoutingStatus', () => {
       })
     );
     expect(status.kind).toBe('benchmarking');
-    expect(status.active).toBe(false);
   });
 
   it('shows the paused state and its reason for a model the paused request covers', () => {
@@ -140,8 +105,6 @@ describe('entryRoutingStatus', () => {
     );
     expect(status.kind).toBe('paused');
     expect(status.detail).toBe('No payer could be charged.');
-    expect(status.active).toBe(false);
-    expect(status.rebenchmarkNeeded).toBe(true);
   });
 
   it('shows a permanent failure from a real status row and keeps last measurement serving', () => {
@@ -171,7 +134,6 @@ describe('entryRoutingStatus', () => {
     expect(status.label).toBe('Permanently failed');
     expect(status.detail).toContain('the provider removed this model');
     expect(status.detail).toContain('last usable measurement');
-    expect(status.active).toBe(true);
   });
 
   it('shows a permanent failure on a row with no measurement as unable to serve', () => {
@@ -191,7 +153,6 @@ describe('entryRoutingStatus', () => {
     expect(status.kind).toBe('permanently-failed');
     expect(status.detail).toContain('not in the catalog');
     expect(status.detail).toContain('replace it or choose another model');
-    expect(status.active).toBe(false);
   });
 
   it('separates serving on an old pinned alias from being unavailable', () => {
@@ -211,8 +172,6 @@ describe('entryRoutingStatus', () => {
       { aliasTargets: new Map([['~vendor/model-latest', 'vendor/model-3']]) }
     );
     expect(pinned.kind).toBe('active-old-target');
-    expect(pinned.active).toBe(true);
-    expect(pinned.rebenchmarkNeeded).toBe(true);
     expect(pinned.detail).toContain('vendor/model-2');
     expect(pinned.detail).toContain('vendor/model-3');
   });
@@ -236,8 +195,6 @@ describe('entryRoutingStatus', () => {
     );
     expect(status.kind).toBe('unavailable');
     expect(status.label).toBe('Benchmarked target no longer served');
-    expect(status.active).toBe(false);
-    expect(status.rebenchmarkNeeded).toBe(true);
     expect(status.detail).toContain('vendor/model-2 is no longer served');
     expect(status.detail).toContain(
       'Requests go to vendor/model-3, which has no measurement in this pool.'
@@ -263,8 +220,6 @@ describe('entryRoutingStatus', () => {
     );
     expect(status.kind).toBe('unavailable');
     expect(status.label).toBe('Serving new alias target');
-    expect(status.active).toBe(true);
-    expect(status.rebenchmarkNeeded).toBe(true);
     expect(status.detail).toContain('which is measured in this pool');
   });
 
@@ -275,33 +230,11 @@ describe('entryRoutingStatus', () => {
       })
     );
     expect(status.kind).toBe('active-older-benchmark');
-    expect(status.active).toBe(true);
-    expect(status.rebenchmarkNeeded).toBe(true);
   });
 
   it('treats no status rows as unknown rather than ready', () => {
     const status = entryRoutingStatus(entry({ variants: [] }));
     expect(status.kind).toBe('unknown');
-    expect(status.active).toBe(false);
-  });
-});
-
-describe('pausedRequestInfo', () => {
-  it('takes every affected model from the summary, not from loaded case pages', () => {
-    const models = Array.from({ length: 40 }, (_unused, index) => `vendor/model-${index}`);
-    const info = pausedRequestInfo(pausedProgress(models));
-    expect(info?.models).toEqual(models);
-    expect(info?.reason).toBe('No current payer could be charged.');
-  });
-
-  it('stays neutral when an older Worker omits the summary', () => {
-    const info = pausedRequestInfo(pausedProgress(undefined));
-    expect(info).not.toBeNull();
-    expect(info?.models).toBeUndefined();
-  });
-
-  it('reports nothing for a request that is not paused', () => {
-    expect(pausedRequestInfo({ status: 'empty' })).toBeNull();
   });
 });
 
@@ -336,7 +269,6 @@ describe('entryRoutingStatus paused scope', () => {
       paused: { reason: 'No payer.', models: ['vendor/a'] },
     });
     expect(status.kind).toBe('paused');
-    expect(status.active).toBe(false);
   });
 
   it('keeps an unnamed model with no status rows unknown', () => {
@@ -357,9 +289,9 @@ describe('entryRoutingStatus paused scope', () => {
     expect(status.label).not.toContain('Paused');
   });
 
-  it('covers a large paused pool without loading its case pages', () => {
+  it('covers a large paused pool from the summary alone', () => {
     const models = Array.from({ length: 40 }, (_unused, index) => `vendor/model-${index}`);
-    const info = pausedRequestInfo(pausedProgress(models, 'more-cases'));
+    const info = { reason: 'No current payer could be charged.', models };
     const rows = models.map(model =>
       entry({
         key: `gateway:${model}`,

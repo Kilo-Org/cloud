@@ -8,34 +8,21 @@ import {
   reportStsSecretReadFailure,
   stsSecretReadFailureReason,
 } from '@kilocode/web-shared/lib/sts-secret-read-failure';
-import type { StsSecretReader } from '@kilocode/web-shared/lib/sts-secret-transport';
+import type {
+  StsSecretReader,
+  StsSecretSnapshot,
+} from '@kilocode/web-shared/lib/sts-secret-transport';
+import { isConfirmedVercelProduction } from '@kilocode/web-shared/lib/sts-deployment';
+
+const EMPTY_NAMES: ReadonlySet<string> = new Set();
 
 /**
- * `SECRETS_SOURCE` selects the source of the app's enrolled Vercel runtime secrets:
- * `env` (the default) keeps the environment value; `sts` reads the workload bundle
- * and never falls back on a bundle error. Other credentials are not enrolled.
+ * The app's enrolled Vercel runtime secrets are read from the workload bundle on every read and
+ * never fall back to the environment on a bundle error. Other credentials are not enrolled.
  *
  * This module stays light: it imports no STS, OIDC or Runtime Cache code. The transport
- * (`sts-secret-transport.ts`) is loaded on the first read under `sts` only.
+ * (`sts-secret-transport.ts`) is loaded on the first read.
  */
-export type InternalApiSecretSource = 'env' | 'sts';
-
-export function internalApiSecretSource(value: string | undefined): InternalApiSecretSource {
-  const source = value ?? 'env';
-  if (source === 'env' || source === 'sts') return source;
-  throw new Error('SECRETS_SOURCE must be either "env" or "sts"');
-}
-
-/**
- * Whether this process reads the internal API secret from STS: only an app process whose read
- * `instrumentation.ts` installed. A script or test that installed nothing keeps its environment.
- */
-export function internalApiSecretFromSts(): boolean {
-  return (
-    globalThis.__kilocodeServerSecretRead !== undefined &&
-    internalApiSecretSource(process.env.SECRETS_SOURCE) === 'sts'
-  );
-}
 
 /**
  * Longest wait for the transport module to load on the first STS read. This guards the module
@@ -53,15 +40,17 @@ export function lazyStsSecretReader(
   timeoutMs: number
 ): StsSecretReader {
   let loading: Promise<StsSecretReader> | null = null;
-  return async name => {
+  const reader = async (): Promise<StsSecretReader> => {
     loading ??= withinTimeout(load(), timeoutMs).catch((error: unknown) => {
       loading = null;
       markStsTransportLoadFailure(error);
       throw error;
     });
-    const read = await loading;
-    return read(name);
+    return await loading;
   };
+  return Object.assign(async (name: string) => await (await reader())(name), {
+    readMany: async (names: readonly string[]) => await (await reader()).readMany(names),
+  });
 }
 
 async function withinTimeout<T>(promise: Promise<T>, timeoutMs: number): Promise<T> {
@@ -78,67 +67,116 @@ async function withinTimeout<T>(promise: Promise<T>, timeoutMs: number): Promise
 }
 
 /**
- * The complete read: the selected source on every call, failures included. Only a read that is
- * not on `env` can report: a failed selector or STS read emits the bounded failure signal
- * (`sts-secret-read-failure.ts`) and rethrows the same error, so each caller keeps its answer.
+ * The complete read for this deployment's enrolled names: every read of an enrolled name comes
+ * from the STS bundle, failures included, and emits the bounded failure signal
+ * (`sts-secret-read-failure.ts`) before rethrowing the same error, so each caller keeps its
+ * answer. A name the deployment does not enroll keeps its environment value.
+ *
+ * An optional name is enrolled and read like the others, but a bundle that reports it `missing`
+ * answers with the caller's environment value instead of failing: a policy grants such a name
+ * before the manager publishes it, and the caller switches to the STS value on the first bundle
+ * that holds it. Every other failure of an optional read stays fatal.
  */
-export function createSelectedSecretRead(options: {
-  source: () => string | undefined;
+export function createStsSecretRead(options: {
   names: ReadonlySet<string>;
+  optionalNames?: ReadonlySet<string>;
   readSts: StsSecretReader;
 }): ServerSecretRead {
+  const optional = options.optionalNames ?? EMPTY_NAMES;
   const read: ServerSecretRead = async (name, envValue) => {
     if (!options.names.has(name)) return envValue;
-    let source: InternalApiSecretSource;
-    try {
-      source = internalApiSecretSource(options.source());
-    } catch (error) {
-      reportStsSecretReadFailure('config');
-      throw error;
-    }
-    if (source === 'env') return envValue;
     try {
       return await options.readSts(name);
+    } catch (error) {
+      const reason = stsSecretReadFailureReason(error);
+      if (optional.has(name) && reason === 'missing') return envValue;
+      reportStsSecretReadFailure(reason);
+      throw error;
+    }
+  };
+  read.fromSts = name => options.names.has(name);
+  read.optional = name => optional.has(name);
+  read.many = async (names, envValues) => {
+    const selected = names.filter(name => options.names.has(name));
+    if (selected.length === 0) return [...envValues];
+    let snapshot: StsSecretSnapshot;
+    try {
+      snapshot = await options.readSts.readMany(selected);
     } catch (error) {
       reportStsSecretReadFailure(stsSecretReadFailureReason(error));
       throw error;
     }
+    const values: string[] = [];
+    for (const [index, name] of names.entries()) {
+      if (!options.names.has(name)) {
+        values.push(envValues[index]);
+        continue;
+      }
+      const value = snapshot.values[name];
+      if (value !== undefined) {
+        values.push(value);
+        continue;
+      }
+      // Absent from this snapshot. Only a name the bundle marks `missing` may keep the caller's
+      // environment value, and only when it is optional: a name STS did not grant is a
+      // configuration failure, never a fallback.
+      if (snapshot.missing.has(name)) {
+        values.push(optional.has(name) ? envValues[index] : '');
+        continue;
+      }
+      reportStsSecretReadFailure('not_granted');
+      // Static import cannot work here: the light reader must not load the STS client into the
+      // instrumentation graph, so the error class loads only on this failure.
+      const { SecretUnavailableError } = await import('@kilocode/secrets-client');
+      throw new SecretUnavailableError('not_granted', { secretName: name });
+    }
+    return values;
   };
-  read.fromSts = name => options.names.has(name) && options.source() === 'sts';
   return read;
 }
 
 /**
  * Installs the read for the app's runtime names; called once from the Node instrumentation,
- * which Next.js awaits before route handlers. Installing loads nothing; production names are
- * enrolled on the exact production target only, and custom-staging names on the staging custom
- * environment (`VERCEL_ENV=preview`, `VERCEL_TARGET_ENV=staging`) only.
+ * which Next.js awaits before route handlers. Installing loads nothing. Only the exact production
+ * target enrolls names, and only the names the app passes: each app lists every secret it reads
+ * from its bundle, so an app that does not list `INTERNAL_API_SECRET` keeps its environment
+ * value. All other targets keep their environment values.
+ *
+ * `optionalNames` are enrolled too, but never required for the complete-bundle check: the manager
+ * publishes them after their policy grant, and until then each read answers the environment value.
  */
-export function installSelectedSecretRead(
+export function installStsSecretRead(
   productionNames: readonly string[] = [],
   {
     requireCompleteBundle = false,
-    customStagingNames = [],
-  }: { requireCompleteBundle?: boolean; customStagingNames?: readonly string[] } = {}
+    optionalNames = [],
+  }: { requireCompleteBundle?: boolean; optionalNames?: readonly string[] } = {}
 ): void {
   // The build can collect route modules, but it has no function request identity.
   if (process.env.NEXT_PHASE === 'phase-production-build') return;
-  const names = new Set(['INTERNAL_API_SECRET']);
-  if (process.env.VERCEL_ENV === 'production' && process.env.VERCEL_TARGET_ENV === 'production') {
+  const names = new Set<string>();
+  const optional = new Set<string>();
+  if (isConfirmedVercelProduction(process.env)) {
     for (const name of productionNames) names.add(name);
-  } else if (process.env.VERCEL_ENV === 'preview' && process.env.VERCEL_TARGET_ENV === 'staging') {
-    // The staging custom environment reads staging STS; no other preview or development target does.
-    for (const name of customStagingNames) names.add(name);
+    for (const name of optionalNames) {
+      names.add(name);
+      optional.add(name);
+    }
   }
   installServerSecretRead(
-    createSelectedSecretRead({
-      source: () => process.env.SECRETS_SOURCE,
+    createStsSecretRead({
       names,
+      optionalNames: optional,
       readSts: lazyStsSecretReader(async () => {
-        // Loaded on the first STS read only, so a deployment on `env` never loads the transport.
+        // Loaded on the first STS read only: a deployment that enrolls no name in this server
+        // never loads the transport.
         const { createVercelStsSecretReader } =
           await import('@kilocode/web-shared/lib/sts-secret-transport');
-        return createVercelStsSecretReader(requireCompleteBundle ? names : undefined);
+        return createVercelStsSecretReader(
+          requireCompleteBundle
+            ? new Set(productionNames.filter(name => !optional.has(name)))
+            : undefined
+        );
       }, STS_TRANSPORT_LOAD_TIMEOUT_MS),
     })
   );

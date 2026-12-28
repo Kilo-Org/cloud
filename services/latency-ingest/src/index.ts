@@ -1,12 +1,24 @@
+import {
+  LATENCY_INGEST_SERVICE_NAME,
+  stsFeedAuthFromEnv,
+  type UtsFeedBinding,
+} from '@kilocode/worker-uts-auth';
 import { handleLatencyIngest } from './ingest.js';
+import { readLatencyIngestSecret, type LatencyIngestSecretsEnv } from './secrets.js';
+
+export type LatencyIngestEnv = {
+  LATENCY_RATE_LIMITER: RateLimit;
+  MIN_APP_VERSION: string;
+  UTS_FEED?: UtsFeedBinding;
+} & LatencyIngestSecretsEnv;
 
 export default {
-  async fetch(request: Request, env: CloudflareEnv): Promise<Response> {
+  async fetch(request: Request, env: LatencyIngestEnv, ctx: ExecutionContext): Promise<Response> {
     const url = new URL(request.url);
     if (request.method === 'GET' && url.pathname === '/health') {
       return Response.json({
         status: 'ok',
-        service: 'latency-ingest',
+        service: LATENCY_INGEST_SERVICE_NAME,
         timestamp: new Date().toISOString(),
       });
     }
@@ -15,6 +27,11 @@ export default {
       rateLimiter: env.LATENCY_RATE_LIMITER,
       minAppVersion: env.MIN_APP_VERSION,
       log: line => console.log(JSON.stringify(line)),
+      environment: env.WORKER_ENV,
+      feed: env.UTS_FEED,
+      feedAuth: stsFeedAuthFromEnv(env, env.WORKER_ENV, LATENCY_INGEST_SERVICE_NAME),
+      readNextAuthSecret: () => readLatencyIngestSecret(env, 'NEXTAUTH_SECRET', ctx),
+      waitUntil: promise => ctx.waitUntil(promise),
     });
   },
 };

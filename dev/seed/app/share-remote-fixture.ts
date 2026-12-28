@@ -1,7 +1,6 @@
 import { execFileSync } from 'node:child_process';
 
 import { cli_sessions_v2, kilocode_users } from '@kilocode/db/schema';
-import { signKiloToken } from '@kilocode/worker-utils';
 import { and, eq, or } from 'drizzle-orm';
 
 import type { SeedResult } from '../index';
@@ -15,7 +14,7 @@ import {
   parseSessionIngestServiceStatus,
   type SessionIngestItem,
 } from '../lib/mobile-sheet-fixtures';
-import { seedTokenSigningParams } from '../lib/token-signing';
+import { localUtsAccessToken } from '../lib/local-user-token';
 import { isValidEmail } from '../lib/users';
 
 export const usage = '<email> [--port <n>]';
@@ -25,10 +24,12 @@ export const usage = '<email> [--port <n>]';
  *
  * The app materializes a file part by fetching its URL: a `data:` payload is
  * written to the cache, a `file://` attachment is presigned, and an `http(s)`
- * URL takes the `shareRemoteFile` transfer path. Every part here therefore
- * carries a plain `http://localhost:<port>` URL served by a local fixture, so a
- * tap on the attachment in the app runs the real download and the real error
- * classification instead of skipping straight to a cached file:
+ * URL takes the `shareRemoteFile` transfer path. A development build accepts
+ * the seeded origin only when `EXPO_PUBLIC_ARTIFACT_DEV_ORIGIN` names it;
+ * release builds ignore that variable. Every part here therefore carries a
+ * plain local HTTP URL served by a local fixture, so a tap on the attachment in
+ * the app runs the real download and the real error classification instead of
+ * skipping straight to a cached file:
  *
  * - `OK_PATH` answers 200 with a small text body, the success case;
  * - `MISSING_PATH` answers 404, a definitive refusal the user is asked to stop
@@ -123,6 +124,8 @@ function printUsage(): void {
   console.log('address: one answers 200, one answers 404, and one never answers.');
   console.log('Serve those paths on the VM and map the port onto the device first:');
   console.log(`  adb reverse tcp:${DEFAULT_FIXTURE_PORT} tcp:${DEFAULT_FIXTURE_PORT}`);
+  console.log('Set the seeded origin before starting a dev build:');
+  console.log(`  EXPO_PUBLIC_ARTIFACT_DEV_ORIGIN=${fixtureUrl(DEFAULT_FIXTURE_PORT, '')}`);
   console.log('');
   console.log('Needs the local stack: cloudflare-session-ingest must be up.');
 }
@@ -307,11 +310,6 @@ export async function run(...args: string[]): Promise<SeedResult | void> {
   }
   const { email, port } = parseArgs(args);
 
-  const secret = process.env.NEXTAUTH_SECRET;
-  if (!secret) {
-    throw new Error('NEXTAUTH_SECRET is not set for this worktree.');
-  }
-
   const normalizedEmail = normalizeSeedEmail(email);
   assertLocalSeedDatabase('app:share-remote-fixture');
   const db = getSeedDb();
@@ -319,8 +317,6 @@ export async function run(...args: string[]): Promise<SeedResult | void> {
     .select({
       userId: kilocode_users.id,
       email: kilocode_users.google_user_email,
-      apiTokenPepper: kilocode_users.api_token_pepper,
-      isAdmin: kilocode_users.is_admin,
     })
     .from(kilocode_users)
     .where(
@@ -344,12 +340,13 @@ export async function run(...args: string[]): Promise<SeedResult | void> {
     throw new Error(`No user found for email ${email}.`);
   }
 
-  const { token } = await signKiloToken({
-    userId: user.userId,
-    pepper: user.apiTokenPepper,
-    secret,
-    ...seedTokenSigningParams(TOKEN_EXPIRES_SECONDS),
-    ...(user.isAdmin ? { extra: { isAdmin: true } } : {}),
+  const { token } = await localUtsAccessToken({
+    account: { userId: user.userId, email: user.email },
+    scope: 'session-ingest:sessions.write',
+  });
+  const { token: readToken } = await localUtsAccessToken({
+    account: { userId: user.userId, email: user.email },
+    scope: 'session-ingest:sessions.read',
   });
 
   const serviceStatus = parseSessionIngestServiceStatus(readSessionIngestStatusJson());
@@ -388,7 +385,7 @@ export async function run(...args: string[]): Promise<SeedResult | void> {
 
   const counts = new Map<string, number>();
   for (const sessionId of sessionIds) {
-    counts.set(sessionId, await pollForHistory(sessionIngestUrl, sessionId, token));
+    counts.set(sessionId, await pollForHistory(sessionIngestUrl, sessionId, readToken));
   }
 
   let messageCount = 0;
@@ -401,6 +398,7 @@ export async function run(...args: string[]): Promise<SeedResult | void> {
   console.log(`attachment URL a http://localhost:${port} address on this VM.`);
   console.log('One answers 200, one answers 404, and one never answers, so the app');
   console.log('runs the share download success path and both of its failure paths.');
+  console.log(`Set EXPO_PUBLIC_ARTIFACT_DEV_ORIGIN=${fixtureUrl(port, '')} for the dev build.`);
   console.log('');
   console.log(`Note: the device only reaches this host through adb reverse tcp:${port}.`);
   console.log('Suggested next step: foreground the app, open the session for the case');

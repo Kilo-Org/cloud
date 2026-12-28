@@ -11,7 +11,14 @@ import { type StoredRemoteMcpServer } from './remote-mcp-store';
  * without the device stores.
  */
 
-const world = vi.hoisted(() => ({ servers: [] as StoredRemoteMcpServer[] }));
+const world = vi.hoisted(() => ({
+  servers: [] as StoredRemoteMcpServer[],
+  epoch: 0,
+  signOutActive: false,
+}));
+
+vi.mock('@/lib/auth/auth-epoch', () => ({ currentAuthEpoch: () => world.epoch }));
+vi.mock('@/lib/auth/sign-out-state', () => ({ isSignOutActive: () => world.signOutActive }));
 
 vi.mock('./remote-mcp-store', () => ({ listRemoteMcpServers: () => world.servers }));
 
@@ -35,13 +42,15 @@ function readToken(
 ): Effect.Effect<string, RemoteMcpError> {
   const { token } = credentialDeps(server(fields));
   if (token === undefined) {
-    throw new Error('the bearer server handed over no token accessor');
+    throw new Error('the server handed over no accessor');
   }
   return token();
 }
 
 beforeEach(() => {
   world.servers = [];
+  world.epoch = 0;
+  world.signOutActive = false;
 });
 
 describe('the credential one discovery carries', () => {
@@ -59,6 +68,40 @@ describe('the credential one discovery carries', () => {
     const error = await Effect.runPromise(Effect.flip(readToken()));
 
     expect(error).toBeInstanceOf(RemoteMcpError);
+    expect(error.kind).toBe('unauthorized');
+  });
+
+  it('refuses the value once the stored entry is disabled', async () => {
+    world.servers = [server({ enabled: false })];
+
+    const error = await Effect.runPromise(Effect.flip(readToken()));
+
+    expect(error.kind).toBe('unauthorized');
+  });
+
+  it('refuses the value after the auth epoch changes', async () => {
+    world.servers = [server()];
+    const { token } = credentialDeps(server());
+    if (token === undefined) {
+      throw new Error('the server handed over no accessor');
+    }
+
+    world.epoch += 1;
+    const error = await Effect.runPromise(Effect.flip(token()));
+
+    expect(error.kind).toBe('unauthorized');
+  });
+
+  it('refuses the value once sign-out starts before the auth epoch changes', async () => {
+    world.servers = [server()];
+    const { token } = credentialDeps(server());
+    if (token === undefined) {
+      throw new Error('the server handed over no accessor');
+    }
+
+    world.signOutActive = true;
+    const error = await Effect.runPromise(Effect.flip(token()));
+
     expect(error.kind).toBe('unauthorized');
   });
 

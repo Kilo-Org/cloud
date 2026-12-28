@@ -3,7 +3,7 @@
   "private": true,
   "type": "module",
   "scripts": {
-    "dev": "wrangler dev",
+    "dev": "node --import tsx ../../dev/local/auth/worker.ts",
     "deploy": "wrangler deploy",
     "test": "vitest run",
     "typecheck": "tsgo --noEmit",
@@ -19,6 +19,8 @@
   "dependencies": {
     "@kilocode/db": "workspace:*",
     "@kilocode/secrets-client": "workspace:*",
+    "@kilocode/sts-contracts": "workspace:*",
+    "@kilocode/worker-utils": "workspace:*",
     "drizzle-orm": "catalog:",
     "node-html-markdown": "2.0.0",
     "postal-mime": "2.7.4"

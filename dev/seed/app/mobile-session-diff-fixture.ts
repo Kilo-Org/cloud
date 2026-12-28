@@ -1,7 +1,6 @@
 import { execFileSync } from 'node:child_process';
 
 import { cli_sessions_v2, kilocode_users } from '@kilocode/db/schema';
-import { signKiloToken } from '@kilocode/worker-utils';
 import { and, eq } from 'drizzle-orm';
 
 import type { SeedResult } from '../index';
@@ -13,7 +12,7 @@ import {
   parseSessionIngestServiceStatus,
   type SessionIngestItem,
 } from '../lib/mobile-sheet-fixtures';
-import { seedTokenSigningParams } from '../lib/token-signing';
+import { localUtsAccessToken } from '../lib/local-user-token';
 
 export const usage = '<email>';
 
@@ -122,18 +121,13 @@ export async function run(...args: string[]): Promise<SeedResult | void> {
     printUsage();
     throw new Error('email is required');
   }
-  const secret = process.env.NEXTAUTH_SECRET;
-  if (!secret) {
-    throw new Error('NEXTAUTH_SECRET is not set for this worktree.');
-  }
 
   assertLocalSeedDatabase('app:mobile-session-diff-fixture');
   const db = getSeedDb();
   const [user] = await db
     .select({
       id: kilocode_users.id,
-      apiTokenPepper: kilocode_users.api_token_pepper,
-      isAdmin: kilocode_users.is_admin,
+      email: kilocode_users.google_user_email,
     })
     .from(kilocode_users)
     .where(eq(kilocode_users.google_user_email, email))
@@ -162,12 +156,9 @@ export async function run(...args: string[]): Promise<SeedResult | void> {
     created_on_platform: 'cli',
   });
 
-  const { token } = await signKiloToken({
-    userId: user.id,
-    pepper: user.apiTokenPepper,
-    secret,
-    ...seedTokenSigningParams(3600),
-    extra: user.isAdmin ? { isAdmin: true } : undefined,
+  const { token } = await localUtsAccessToken({
+    account: { userId: user.id, email: user.email },
+    scope: 'session-ingest:sessions.write',
   });
 
   const items: SessionIngestItem[] = [

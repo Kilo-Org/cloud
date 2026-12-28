@@ -1,4 +1,6 @@
-import { isRandomCredential } from '../token/credentials';
+import { UTS_BROWSER_SESSION_ABSOLUTE_SECONDS } from '@kilocode/uts-contracts';
+import { isRandomCredential, sha256 } from '../token/credentials';
+import { uniqueCookie } from './cookies';
 
 /**
  * The browser session of the sign-in pages (design 5.3): an opaque cookie on the issuer origin,
@@ -9,22 +11,21 @@ import { isRandomCredential } from '../token/credentials';
  */
 export const SESSION_COOKIE = '__Host-uts_session';
 
-/** Design 5.3: a browser session lasts 30 days at most. */
-const SESSION_MAX_AGE_SECONDS = 30 * 24 * 60 * 60;
-
 /** The session value the request's `Cookie` header carries, or null. */
 export function sessionCookieValue(request: Request): string | null {
-  const header = request.headers.get('Cookie');
-  if (header === null) return null;
-  const values = header
-    .split(';')
-    .map(part => part.trim())
-    .filter(part => part.startsWith(`${SESSION_COOKIE}=`))
-    .map(part => part.slice(SESSION_COOKIE.length + 1));
-  // A second cookie of the same name is refused rather than guessed between.
-  if (values.length !== 1) return null;
-  const [value] = values;
-  return isRandomCredential(value) ? value : null;
+  const value = uniqueCookie(request.headers.get('Cookie'), SESSION_COOKIE);
+  return value !== null && isRandomCredential(value) ? value : null;
+}
+
+/** The issuer session a sign-in replaces in the browser that finishes it. */
+export type ReplacedSession = {
+  /** The hash of the session cookie the request carried, which the new cookie overwrites. */
+  replacedSessionTokenHash?: Uint8Array;
+};
+
+export async function replacedSession(request: Request): Promise<ReplacedSession> {
+  const value = sessionCookieValue(request);
+  return value === null ? {} : { replacedSessionTokenHash: await sha256(value) };
 }
 
 function sessionSetCookie(value: string, maxAge: number): string {
@@ -33,7 +34,7 @@ function sessionSetCookie(value: string, maxAge: number): string {
 
 /** The `Set-Cookie` value that starts a session. */
 export function sessionCookie(value: string): string {
-  return sessionSetCookie(value, SESSION_MAX_AGE_SECONDS);
+  return sessionSetCookie(value, UTS_BROWSER_SESSION_ABSOLUTE_SECONDS);
 }
 
 /** The `Set-Cookie` value that clears the issuer session. */

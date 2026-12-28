@@ -4,6 +4,7 @@ import { useState, type ReactNode } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { toast } from 'sonner';
 import { useTRPC } from '@/lib/trpc/utils';
+import { showErrorToast } from '@/lib/observability/error-toast';
 import { Button } from '@/components/ui/button';
 import KiloCrabIcon from '@/components/KiloCrabIcon';
 import { KiloClawSignupUnavailable } from '@/components/subscriptions/kiloclaw/KiloClawSignupUnavailable';
@@ -164,7 +165,8 @@ export function BillingWrapper({ children, hideBanners }: BillingWrapperProps) {
             toast.error(result.message ?? 'KiloClaw was reprovisioned but activation needs retry.');
           }
         },
-        onError: err => toast.error(err.message),
+        onError: err =>
+          showErrorToast('save_failed', err.message, { flow: 'billing', step: 'reprovision' }),
       }
     );
   }
@@ -198,7 +200,8 @@ export function BillingWrapper({ children, hideBanners }: BillingWrapperProps) {
         onDestroyClick={() =>
           destroy.mutate(undefined, {
             onSuccess: () => toast.success('Instance destroyed'),
-            onError: err => toast.error(err.message),
+            onError: err =>
+              showErrorToast('delete_failed', err.message, { flow: 'billing', step: 'destroy' }),
           })
         }
         isDestroying={destroy.isPending}

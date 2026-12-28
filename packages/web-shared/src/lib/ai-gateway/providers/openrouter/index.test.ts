@@ -48,23 +48,30 @@ import {
   getVercelModelsMetadataFromDatabase,
 } from '@kilocode/web-shared/lib/ai-gateway/providers/gateway-models-cache';
 import type * as MapModelIdToVercelModule from '@kilocode/web-shared/lib/ai-gateway/providers/vercel/mapModelIdToVercel';
+import { getVercelModelIdOverrides } from '@kilocode/web-shared/lib/ai-gateway/providers/vercel/mapModelIdToVercel';
 import { resolveCatalogVariant } from '@kilocode/web-shared/lib/ai-gateway/auto-model/resolution';
 import { OpenRouterModelsResponseSchema } from '@kilocode/web-shared/lib/ai-gateway/providers/openrouter/catalog-schemas';
 import type * as UnavailableModelsModule from '@kilocode/web-shared/lib/ai-gateway/unavailable-models';
 import { getUnavailableModelIds } from '@kilocode/web-shared/lib/ai-gateway/unavailable-models';
 import { getVercelOnlyCatalogModels } from '@kilocode/web-shared/lib/ai-gateway/providers/vercel/vercel-only-models';
 import type * as CustomPricingConfigModule from '@kilocode/web-shared/lib/ai-gateway/custom-pricing-config';
-import {
-  getCustomPricingConfig,
-  resolveCustomPricingAliases,
-} from '@kilocode/web-shared/lib/ai-gateway/custom-pricing-config';
+import { getCustomPricingConfig } from '@kilocode/web-shared/lib/ai-gateway/custom-pricing-config';
+import { EMPTY_CUSTOM_PRICING_CONFIG } from '@kilocode/web-shared/lib/ai-gateway/custom-pricing.constants';
 import type * as PreferredProviderOrderConfigModule from '@kilocode/web-shared/lib/ai-gateway/providers/preferred-provider-order-config';
 import { getPreferredProviderOrderConfig } from '@kilocode/web-shared/lib/ai-gateway/providers/preferred-provider-order-config';
-import { EMPTY_CUSTOM_PRICING_CONFIG } from '@kilocode/web-shared/lib/ai-gateway/custom-pricing.constants';
 import { EMPTY_PREFERRED_PROVIDER_ORDER_CONFIG } from '@kilocode/web-shared/lib/ai-gateway/providers/preferred-provider-order';
-import type { CustomPricing } from '@kilocode/db/schema-types';
 import type * as LatestAliasTargetsModule from '@kilocode/web-shared/lib/ai-gateway/providers/latest-alias-targets';
 import { getLatestAliasTargets } from '@kilocode/web-shared/lib/ai-gateway/providers/latest-alias-targets';
+import { getRuntimeGatewayRoutingConfig } from '@kilocode/web-shared/lib/ai-gateway/providers/routing-config';
+import { getByokOnlyProviders } from '@kilocode/web-shared/lib/ai-gateway/providers/byok-only-providers-config';
+
+jest.mock('@kilocode/web-shared/lib/ai-gateway/providers/byok-only-providers-config', () => ({
+  getByokOnlyProviders: jest.fn(async () => []),
+}));
+
+jest.mock('@kilocode/web-shared/lib/ai-gateway/providers/routing-config', () => ({
+  getRuntimeGatewayRoutingConfig: jest.fn(async () => ({ vercelOptOutModels: new Set() })),
+}));
 
 jest.mock('@sentry/nextjs', () => ({
   ...jest.requireActual<typeof Sentry>('@sentry/nextjs'),
@@ -82,7 +89,9 @@ jest.mock('@kilocode/web-shared/lib/ai-gateway/custom-pricing-config', () => ({
   ...jest.requireActual<typeof CustomPricingConfigModule>(
     '@kilocode/web-shared/lib/ai-gateway/custom-pricing-config'
   ),
-  getCustomPricingConfig: jest.fn(() => Promise.resolve({ models: [] })),
+  getCustomPricingConfig: jest.fn(() =>
+    Promise.resolve({ free_models: [] as string[], expensive_models: [] as string[] })
+  ),
 }));
 
 jest.mock('@kilocode/web-shared/lib/ai-gateway/providers/preferred-provider-order-config', () => ({
@@ -162,8 +171,6 @@ function buildModel(overrides: Partial<OpenRouterCatalogModel> = {}): OpenRouter
 }
 
 describe('formatName', () => {
-  const NOT_PREFERRED = -1;
-
   beforeEach(() => {
     jest.useFakeTimers().setSystemTime(new Date('2026-06-17T00:00:00Z'));
   });
@@ -172,9 +179,26 @@ describe('formatName', () => {
     jest.useRealTimers();
   });
 
-  it('does not add a price marker to expensive models', () => {
-    const model = buildModel({ pricing: { prompt: '0.00001', completion: '0' } });
-    expect(formatName(model, NOT_PREFERRED)).toBe('Test Model');
+  it('does not derive a price marker from the catalog price', () => {
+    const model = buildModel({ pricing: { prompt: '0.00003', completion: '0' } });
+    expect(formatName(model, false)).toBe('Test Model');
+  });
+
+  it('appends ($$$$) to configured expensive models', () => {
+    expect(formatName(buildModel(), true)).toBe('Test Model ($$$$)');
+  });
+
+  it('prefers the ($$$$) marker over (new) and parenthesized names', () => {
+    const recentlyCreated = Math.floor(Date.now() / 1000) - 24 * 3600;
+    expect(formatName(buildModel({ created: recentlyCreated }), true)).toBe('Test Model ($$$$)');
+    expect(formatName(buildModel({ name: 'Test Model (preview)' }), true)).toBe(
+      'Test Model (preview) ($$$$)'
+    );
+  });
+
+  it('prefixes the name before appending the ($$$$) marker', () => {
+    const model = buildModel({ id: 'openrouter/auto' });
+    expect(formatName(model, true)).toBe('OpenRouter Test Model ($$$$)');
   });
 
   it('gives names that already end with a parenthesis no retirement date', () => {
@@ -182,77 +206,82 @@ describe('formatName', () => {
       name: 'Test Model (free)',
       expiration_date: '2099-01-15',
     });
-    expect(formatName(model, NOT_PREFERRED)).toBe('Test Model (free)');
-    expect(retirementDate(model, NOT_PREFERRED)).toBeUndefined();
+    expect(formatName(model, false)).toBe('Test Model (free)');
+    expect(retirementDate(model)).toBeUndefined();
   });
 
-  it('appends (new) for recently created preferred models', () => {
+  it('appends (new) for recently created models', () => {
     const recentlyCreated = Math.floor(Date.now() / 1000) - 24 * 3600;
     const model = buildModel({ created: recentlyCreated });
-    expect(formatName(model, 0)).toBe('Test Model (new)');
+    expect(formatName(model, false)).toBe('Test Model (new)');
   });
 
-  it('does not mark recent models as new when they are not preferred', () => {
-    const recentlyCreated = Math.floor(Date.now() / 1000) - 24 * 3600;
-    const model = buildModel({ created: recentlyCreated });
-    expect(formatName(model, NOT_PREFERRED)).toBe('Test Model');
-  });
-
-  it('does not mark older preferred models as new', () => {
+  it('does not mark older models as new', () => {
     const createdLongAgo = Math.floor(Date.now() / 1000) - 30 * 24 * 3600;
     const model = buildModel({ created: createdLongAgo });
-    expect(formatName(model, 0)).toBe('Test Model');
+    expect(formatName(model, false)).toBe('Test Model');
+  });
+
+  it('does not mark recent latest aliases as new', () => {
+    const recentlyCreated = Math.floor(Date.now() / 1000) - 24 * 3600;
+    const model = buildModel({ id: '~vendor/model-latest', created: recentlyCreated });
+    expect(formatName(model, false)).toBe('Test Model');
   });
 
   it('reports the retirement date when it is within one month', () => {
     const model = buildModel({ expiration_date: '2026-07-01' });
-    expect(retirementDate(model, NOT_PREFERRED)).toBe('2026-07-01');
-    expect(formatName(model, NOT_PREFERRED)).toBe('Test Model');
+    expect(retirementDate(model)).toBe('2026-07-01');
+    expect(formatName(model, false)).toBe('Test Model');
   });
 
   it('reports no retirement date when it is more than one month away', () => {
     const model = buildModel({ expiration_date: '2026-07-18' });
-    expect(retirementDate(model, NOT_PREFERRED)).toBeUndefined();
-    expect(formatName(model, NOT_PREFERRED)).toBe('Test Model');
+    expect(retirementDate(model)).toBeUndefined();
+    expect(formatName(model, false)).toBe('Test Model');
   });
 
-  it('prefers the (new) marker over the retirement date', () => {
+  it('prefers the retirement date over the (new) marker', () => {
     const recentlyCreated = Math.floor(Date.now() / 1000) - 24 * 3600;
     const model = buildModel({ created: recentlyCreated, expiration_date: '2026-07-01' });
-    expect(formatName(model, 0)).toBe('Test Model (new)');
-    expect(retirementDate(model, 0)).toBeUndefined();
+    expect(formatName(model, false)).toBe('Test Model');
+    expect(retirementDate(model)).toBe('2026-07-01');
+  });
+
+  it('keeps (new) when the retirement is more than one month away', () => {
+    const recentlyCreated = Math.floor(Date.now() / 1000) - 24 * 3600;
+    const model = buildModel({ created: recentlyCreated, expiration_date: '2026-07-18' });
+    expect(formatName(model, false)).toBe('Test Model (new)');
+    expect(retirementDate(model)).toBeUndefined();
   });
 
   it('returns the name unchanged when no markers apply', () => {
     const model = buildModel({ created: 0 });
-    expect(formatName(model, NOT_PREFERRED)).toBe('Test Model');
+    expect(formatName(model, false)).toBe('Test Model');
   });
 
   it('prefixes the name with OpenRouter for openrouter/ models without it', () => {
     const model = buildModel({ id: 'openrouter/auto', created: 0 });
-    expect(formatName(model, NOT_PREFERRED)).toBe('OpenRouter Test Model');
+    expect(formatName(model, false)).toBe('OpenRouter Test Model');
   });
 
   it('does not prefix the name when it already contains OpenRouter', () => {
     const model = buildModel({ id: 'openrouter/auto', name: 'OpenRouter Test Model', created: 0 });
-    expect(formatName(model, NOT_PREFERRED)).toBe('OpenRouter Test Model');
+    expect(formatName(model, false)).toBe('OpenRouter Test Model');
   });
 
   it('does not prefix the name for non-openrouter/ models', () => {
     const model = buildModel({ id: 'vendor/model', created: 0 });
-    expect(formatName(model, NOT_PREFERRED)).toBe('Test Model');
+    expect(formatName(model, false)).toBe('Test Model');
   });
 
   it('prefixes the name before appending markers', () => {
     const recentlyCreated = Math.floor(Date.now() / 1000) - 24 * 3600;
     const model = buildModel({ id: 'openrouter/auto', created: recentlyCreated });
-    expect(formatName(model, 0)).toBe('OpenRouter Test Model (new)');
+    expect(formatName(model, false)).toBe('OpenRouter Test Model (new)');
   });
 });
 
 describe('retirement note', () => {
-  const NOT_PREFERRED = -1;
-
   beforeEach(() => {
     jest.useFakeTimers().setSystemTime(new Date('2026-06-17T00:00:00Z'));
   });
@@ -281,9 +310,9 @@ describe('retirement note', () => {
   });
 
   it('normalizes a timestamp-shaped expiration date to its UTC day', () => {
-    expect(
-      retirementDate(buildModel({ expiration_date: '2026-07-01T12:00:00Z' }), NOT_PREFERRED)
-    ).toBe('2026-07-01');
+    expect(retirementDate(buildModel({ expiration_date: '2026-07-01T12:00:00Z' }))).toBe(
+      '2026-07-01'
+    );
   });
 });
 
@@ -303,6 +332,7 @@ describe('auto models', () => {
 
   afterEach(() => {
     jest.mocked(getOpenRouterModelsMetadataFromDatabase).mockResolvedValue({});
+    jest.mocked(getByokOnlyProviders).mockResolvedValue([]);
     global.fetch = originalFetch;
   });
 
@@ -330,6 +360,27 @@ describe('auto models', () => {
       ],
     ]);
     expect(catalogCalls[0]?.[1]).not.toHaveProperty('next');
+  });
+
+  it('starts loading model-list inputs while the raw catalog fetch is still pending', async () => {
+    const response = Promise.withResolvers<Response>();
+    global.fetch = jest.fn(() => response.promise) as unknown as typeof fetch;
+    jest.mocked(getOpenRouterModelsMetadataFromDatabase).mockClear();
+    jest.mocked(getOpenRouterModelsMetadataFromDatabase).mockResolvedValueOnce({});
+
+    const pending = getEnhancedOpenRouterModels({ countryCode: null });
+
+    for (
+      let i = 0;
+      i < 20 && jest.mocked(getOpenRouterModelsMetadataFromDatabase).mock.calls.length === 0;
+      i++
+    ) {
+      await Promise.resolve();
+    }
+    expect(getOpenRouterModelsMetadataFromDatabase).toHaveBeenCalledTimes(1);
+
+    response.resolve(createMockResponse({ jsonData: cataloguePayload([buildModel()]) }));
+    await expect(pending).resolves.toMatchObject({ data: expect.any(Array) });
   });
 
   it.each([undefined, { name: 'Current model', slug: 'vendor/current' }])(
@@ -432,6 +483,293 @@ describe('auto models', () => {
       'google-ai-studio',
     ]);
   });
+
+  it('takes the smaller eligible gateway maximum per limit for a mapped model and its alias', async () => {
+    const target = buildModel({
+      id: 'qwen/current',
+      top_provider: { is_moderated: true, context_length: 32000, max_completion_tokens: 4096 },
+    });
+    const alias = buildModel({ id: '~qwen/latest' });
+    global.fetch = jest.fn(async () =>
+      createMockResponse({ jsonData: cataloguePayload([alias, target]) })
+    ) as typeof fetch;
+    jest.mocked(getOpenRouterModelsMetadataFromDatabase).mockResolvedValueOnce({
+      [alias.id]: {
+        id: alias.id,
+        name: alias.name,
+        endpoints: [],
+        alias_target: { slug: target.id },
+      },
+      [target.id]: {
+        id: target.id,
+        name: target.name,
+        endpoints: [
+          { tag: 'first', context_length: 32_000, max_completion_tokens: 4096 },
+          { tag: 'second', status: 0, context_length: 1_048_576, max_completion_tokens: 943_718 },
+          { tag: 'together/fp8', max_completion_tokens: 1_048_576 },
+          { tag: 'offline', status: -1, max_completion_tokens: 1_048_576 },
+        ],
+      },
+    });
+    jest.mocked(getByokOnlyProviders).mockResolvedValue(['together']);
+    jest.mocked(getVercelModelsMetadataFromDatabase).mockResolvedValueOnce({
+      'alibaba/current': {
+        id: 'alibaba/current',
+        name: target.name,
+        type: 'language',
+        endpoints: [
+          { provider_name: 'first', context_length: 64_000, max_completion_tokens: 8192 },
+          { provider_name: 'second', context_length: 1_000_000, max_completion_tokens: 1_000_000 },
+          { provider_name: 'togetherai', context_length: 1_048_576 },
+          { provider_name: 'offline', status: -2, context_length: 1_048_576 },
+        ],
+        context_window: 1_048_576,
+        max_tokens: 262144,
+      },
+    });
+
+    const { data } = await getEnhancedOpenRouterModels({ countryCode: null });
+    for (const model of [target, alias]) {
+      expect(data.find(entry => entry.id === model.id)).toMatchObject({
+        context_length: 1_000_000,
+        top_provider: {
+          is_moderated: model.top_provider.is_moderated,
+          context_length: 1_000_000,
+          max_completion_tokens: 943_718,
+        },
+      });
+    }
+    expect(
+      (await getRawOpenRouterModels()).data.find(entry => entry.id === target.id)
+    ).toMatchObject(target);
+  });
+
+  it('uses the mapped Vercel limits for a free ID without advertising paid rates', async () => {
+    const model = buildModel({
+      id: 'vendor/model:free',
+      pricing: { prompt: '0', completion: '0' },
+    });
+    global.fetch = jest.fn(async () =>
+      createMockResponse({ jsonData: cataloguePayload([model]) })
+    ) as typeof fetch;
+    jest
+      .mocked(getVercelModelIdOverrides)
+      .mockResolvedValueOnce(new Map([[model.id, 'vendor/paid']]));
+    jest.mocked(getOpenRouterModelsMetadataFromDatabase).mockResolvedValueOnce({
+      [model.id]: {
+        id: model.id,
+        name: model.name,
+        endpoints: [{ context_length: 128_000, max_completion_tokens: 32_000 }],
+      },
+    });
+    jest.mocked(getVercelModelsMetadataFromDatabase).mockResolvedValueOnce({
+      'vendor/paid': {
+        id: 'vendor/paid',
+        name: model.name,
+        type: 'language',
+        pricing: { input: '1', output: '2' },
+        endpoints: [{ context_length: 64_000, max_completion_tokens: 8192 }],
+      },
+    });
+    const { data } = await getEnhancedOpenRouterModels({ countryCode: null });
+    expect(data.find(entry => entry.id === model.id)).toMatchObject({
+      pricing: model.pricing,
+      context_length: 64_000,
+      top_provider: { context_length: 64_000, max_completion_tokens: 8192 },
+    });
+  });
+
+  it.each([
+    { openRouterContext: 128_000, context: 32_000, output: 16_000 },
+    { openRouterContext: 8192, context: 8192, output: 8192 },
+  ])(
+    'bounds output by the smaller of the Vercel model window and $openRouterContext OpenRouter context',
+    async ({ openRouterContext, context, output }) => {
+      const model = buildModel();
+      global.fetch = jest.fn(async () =>
+        createMockResponse({ jsonData: cataloguePayload([model]) })
+      ) as typeof fetch;
+      const stored = { id: model.id, name: model.name };
+      jest.mocked(getOpenRouterModelsMetadataFromDatabase).mockResolvedValueOnce({
+        [model.id]: { ...stored, endpoints: [{ tag: 'one', context_length: openRouterContext }] },
+      });
+      jest.mocked(getVercelModelsMetadataFromDatabase).mockResolvedValueOnce({
+        [model.id]: {
+          ...stored,
+          type: 'language',
+          context_window: 32_000,
+          max_tokens: 4096,
+          endpoints: [{ provider_name: 'two', max_completion_tokens: 16_000 }],
+        },
+      });
+      const { data } = await getEnhancedOpenRouterModels({ countryCode: null });
+      expect(data.find(entry => entry.id === model.id)).toMatchObject({
+        context_length: context,
+        top_provider: { context_length: context, max_completion_tokens: output },
+      });
+    }
+  );
+
+  it('counts a serving Vercel endpoint with scheduled deprecation', async () => {
+    const model = buildModel();
+    global.fetch = jest.fn(async () =>
+      createMockResponse({ jsonData: cataloguePayload([model]) })
+    ) as typeof fetch;
+    const stored = { id: model.id, name: model.name };
+    jest.mocked(getOpenRouterModelsMetadataFromDatabase).mockResolvedValueOnce({
+      [model.id]: {
+        ...stored,
+        endpoints: [{ context_length: 1_048_576, max_completion_tokens: 65_536 }],
+      },
+    });
+    jest.mocked(getVercelModelsMetadataFromDatabase).mockResolvedValueOnce({
+      [model.id]: {
+        ...stored,
+        type: 'language',
+        endpoints: [
+          {
+            provider_name: 'vertex',
+            status: 1,
+            context_length: 1_000_000,
+            max_completion_tokens: 65_535,
+          },
+        ],
+      },
+    });
+    const { data } = await getEnhancedOpenRouterModels({ countryCode: null });
+    expect(data.find(entry => entry.id === model.id)).toMatchObject({
+      context_length: 1_000_000,
+      top_provider: { max_completion_tokens: 65_535 },
+    });
+  });
+
+  it.each([
+    { parameters: ['tools'], expected: 16_384 },
+    { parameters: ['temperature'], expected: 24_576 },
+  ])(
+    'excludes opt-in tiers and honors model capabilities: $parameters',
+    async ({ parameters, expected }) => {
+      const model = buildModel({ supported_parameters: parameters, context_length: 40_960 });
+      global.fetch = jest.fn(async () =>
+        createMockResponse({ jsonData: cataloguePayload([model]) })
+      ) as typeof fetch;
+      jest.mocked(getOpenRouterModelsMetadataFromDatabase).mockResolvedValueOnce({
+        [model.id]: {
+          id: model.id,
+          name: model.name,
+          endpoints: [
+            { tag: 'one/fp8/flex', supports_tools: true, max_completion_tokens: 36_864 },
+            { tag: 'one/fp8/priority', supports_tools: true, max_completion_tokens: 36_864 },
+            { tag: 'one/fp8', supports_tools: true, max_completion_tokens: 16_384 },
+            { tag: 'two/int4', supports_tools: false, max_completion_tokens: 24_576 },
+          ],
+        },
+      });
+      const { data } = await getEnhancedOpenRouterModels({ countryCode: null });
+      expect(data.find(entry => entry.id === model.id)?.top_provider.max_completion_tokens).toBe(
+        expected
+      );
+    }
+  );
+
+  it.each([
+    { context_window: 16000, max_tokens: undefined, optOut: false, context: 16000, output: 4096 },
+    { context_window: undefined, max_tokens: 8192, optOut: false, context: 32000, output: 8192 },
+    { context_window: 16000, max_tokens: 8192, optOut: true, context: 32000, output: 4096 },
+  ])(
+    'uses independent limits from the default gateway: %j',
+    async ({ context_window, max_tokens, optOut, context, output }) => {
+      const model = buildModel({
+        top_provider: { is_moderated: false, context_length: 32000, max_completion_tokens: 4096 },
+      });
+      global.fetch = jest.fn(async () =>
+        createMockResponse({ jsonData: cataloguePayload([model]) })
+      ) as typeof fetch;
+      const stored = { id: model.id, name: model.name, endpoints: [] };
+      jest
+        .mocked(getOpenRouterModelsMetadataFromDatabase)
+        .mockResolvedValueOnce({ [model.id]: stored });
+      jest.mocked(getVercelModelsMetadataFromDatabase).mockResolvedValueOnce({
+        [model.id]: { ...stored, type: 'language', context_window, max_tokens },
+      });
+      if (optOut) {
+        jest
+          .mocked(getRuntimeGatewayRoutingConfig)
+          .mockResolvedValueOnce({ vercelOptOutModels: new Set([model.id]) });
+      }
+      const { data } = await getEnhancedOpenRouterModels({ countryCode: null });
+      expect(data.find(entry => entry.id === model.id)).toMatchObject({
+        context_length: context,
+        top_provider: { context_length: context, max_completion_tokens: output },
+      });
+    }
+  );
+
+  it.each([
+    { source: 'model', provider: 'missing', prompt: '0.000002', completion: '0.000008' },
+    {
+      source: 'preferred endpoint',
+      provider: 'novita',
+      prompt: '0.000003',
+      completion: '0.000009',
+    },
+  ])(
+    'keeps auxiliary rates when using Vercel $source pricing',
+    async ({ provider, prompt, completion }) => {
+      const auxiliary = {
+        image: '0.000004',
+        request: '0.001',
+        web_search: '0.014',
+        internal_reasoning: '0.000006',
+        input_cache_write: '0.0000005',
+      };
+      const model = buildModel({
+        pricing: {
+          ...auxiliary,
+          prompt: '0.000001',
+          completion: '0.000005',
+          input_cache_read: '0.0000001',
+        },
+      });
+      global.fetch = jest.fn(async () =>
+        createMockResponse({ jsonData: cataloguePayload([model]) })
+      ) as typeof fetch;
+      jest.mocked(getPreferredProviderOrderConfig).mockResolvedValueOnce({
+        rules: [{ includes: [model.id], providers: [provider] }],
+      });
+      jest.mocked(getOpenRouterModelsMetadataFromDatabase).mockResolvedValueOnce({
+        [model.id]: {
+          id: model.id,
+          name: model.name,
+          endpoints: [{ tag: 'other', pricing: model.pricing }],
+        },
+      });
+      jest.mocked(getVercelModelsMetadataFromDatabase).mockResolvedValueOnce({
+        [model.id]: {
+          id: model.id,
+          name: model.name,
+          type: 'language',
+          pricing: { input: '0.000002', output: '0.000008', input_cache_read: '0' },
+          endpoints: [
+            {
+              provider_name: 'novita',
+              pricing: { prompt: '0.000003', completion: '0.000009', input_cache_read: '0' },
+            },
+          ],
+        },
+      });
+
+      const response = OpenRouterModelsResponseSchema.parse(
+        await getEnhancedOpenRouterModels({ countryCode: null })
+      );
+      expect(response.data.find(entry => entry.id === model.id)?.pricing).toEqual({
+        ...auxiliary,
+        prompt,
+        completion,
+        input_cache_read: '0',
+      });
+    }
+  );
 
   it('publishes normalized endpoint identities and preserves the public schema field', async () => {
     jest.mocked(getProviderSlugsForModels).mockClear();
@@ -573,6 +911,19 @@ describe('Vercel-only models', () => {
     });
   });
 
+  it('marks a recently released Vercel-only model as new', async () => {
+    const now = jest.spyOn(Date, 'now').mockReturnValue((vercelOnlyModel.created + 3600) * 1000);
+    try {
+      const models = await getEnhancedOpenRouterModels({ countryCode: null });
+
+      expect(models.data.find(model => model.id === vercelOnlyModel.id)?.name).toBe(
+        'Vendor: Vercel Only (new)'
+      );
+    } finally {
+      now.mockRestore();
+    }
+  });
+
   it('only compares Vercel-only names against the OpenRouter models the catalog lists', async () => {
     global.fetch = jest.fn(() =>
       Promise.resolve(
@@ -635,6 +986,7 @@ describe('Vercel-only models', () => {
       [vercelOnlyModel.id]: {
         id: vercelOnlyModel.id,
         name: 'Vercel Only',
+        type: 'language',
         endpoints: [
           { provider_name: 'deepinfra', pricing: { prompt: '0.000009', completion: '0.000009' } },
           {
@@ -682,28 +1034,6 @@ describe('alias pricing', () => {
   const firstRoutePricing = { prompt: '0.000002', completion: '0.000004' };
   const preferredRoutePricing = { prompt: '0.0000005', completion: '0.0000015' };
 
-  function customPricing(
-    model: string,
-    prompt_per_million: number,
-    overrides: Partial<CustomPricing> = {}
-  ): CustomPricing {
-    return {
-      model,
-      pricing: [
-        {
-          start_context_length: 0,
-          pricing: {
-            prompt_per_million,
-            completion_per_million: prompt_per_million * 2,
-            input_cache_read_per_million: null,
-            input_cache_write_per_million: null,
-          },
-        },
-      ],
-      ...overrides,
-    };
-  }
-
   async function getCatalog(catalog: OpenRouterCatalogModel[] = [alias, target]) {
     global.fetch = jest.fn(() =>
       Promise.resolve(createMockResponse({ jsonData: cataloguePayload(catalog) }))
@@ -729,13 +1059,6 @@ describe('alias pricing', () => {
     },
   };
 
-  /** Serves the stored entries as getCustomPricingConfig does, with aliases resolved. */
-  function mockStoredCustomPricing(...models: CustomPricing[]) {
-    jest
-      .mocked(getCustomPricingConfig)
-      .mockResolvedValue(resolveCustomPricingAliases({ models }, aliasMetadata));
-  }
-
   beforeEach(() => {
     jest.mocked(getOpenRouterModelsMetadataFromDatabase).mockResolvedValue(aliasMetadata);
     // The rule matches the target id but not the alias id.
@@ -750,7 +1073,6 @@ describe('alias pricing', () => {
     jest
       .mocked(getPreferredProviderOrderConfig)
       .mockResolvedValue(EMPTY_PREFERRED_PROVIDER_ORDER_CONFIG);
-    jest.mocked(getCustomPricingConfig).mockResolvedValue(EMPTY_CUSTOM_PRICING_CONFIG);
   });
 
   it("shows the target's preferred route price on the alias and keeps the alias identity", async () => {
@@ -791,47 +1113,13 @@ describe('alias pricing', () => {
     );
   });
 
-  it("shows the target's custom price on the alias without the target's discount label", async () => {
-    mockStoredCustomPricing(customPricing(target.id, 0.25, { discountPercentage: 50 }));
-
-    const model = await getCatalog();
-
-    expect(model(target.id)?.name).toBe(`${target.name} (50% off)`);
-    expect(model(alias.id)?.name).toBe(alias.name);
-    expect(model(alias.id)?.pricing).toEqual(model(target.id)?.pricing);
-    expect(model(alias.id)?.pricing).toMatchObject({
-      prompt: '0.000000250000',
-      completion: '0.000000500000',
-    });
-  });
-
-  it("applies the target's custom price to an alias whose target is not listed", async () => {
-    mockStoredCustomPricing(customPricing(target.id, 0.25, { discountPercentage: 50 }));
-
-    const model = await getCatalog([alias]);
-
-    expect(model(alias.id)?.name).toBe(alias.name);
-    expect(model(alias.id)?.pricing).toMatchObject({
-      prompt: '0.000000250000',
-      completion: '0.000000500000',
-    });
-  });
-
-  it("shows the target's route price when the target's custom price is fallback-only", async () => {
-    mockStoredCustomPricing(customPricing(target.id, 0.75, { fallbackOnly: true }));
-
-    const model = await getCatalog();
-
-    expect(model(alias.id)?.pricing).toEqual(preferredRoutePricing);
-  });
-
   it('keeps the alias price when the target is not in the upstream catalog', async () => {
     const model = await getCatalog([alias]);
 
     expect(model(target.id)).toBeUndefined();
     expect(model(alias.id)).toMatchObject({
       alias_target: target.id,
-      pricing: firstRoutePricing,
+      pricing: alias.pricing,
     });
   });
 
@@ -841,34 +1129,34 @@ describe('alias pricing', () => {
     const model = await getCatalog();
 
     expect(model(target.id)).toBeUndefined();
-    expect(model(alias.id)?.pricing).toEqual(firstRoutePricing);
+    expect(model(alias.id)?.pricing).toEqual(alias.pricing);
   });
 });
 
-describe('alias free class', () => {
+describe('alias catalog flags', () => {
   const freeTarget = buildModel({
     id: 'vendor/model:free',
     pricing: { prompt: '0', completion: '0' },
   });
   const paidTarget = buildModel({ id: 'vendor/paid-model' });
-  const freeAlias = buildModel({
+  const freeTargetAlias = buildModel({
     id: '~vendor/free-latest',
     pricing: { prompt: '0', completion: '0' },
   });
-  const paidAlias = buildModel({ id: '~vendor/paid-latest' });
+  const paidTargetAlias = buildModel({ id: '~vendor/paid-latest' });
 
   beforeEach(() => {
     jest.mocked(getOpenRouterModelsMetadataFromDatabase).mockResolvedValue({
-      [freeAlias.id]: {
-        id: freeAlias.id,
-        name: freeAlias.name,
+      [freeTargetAlias.id]: {
+        id: freeTargetAlias.id,
+        name: freeTargetAlias.name,
         endpoints: [],
         alias_target: { slug: freeTarget.id },
       },
       [freeTarget.id]: { id: freeTarget.id, name: freeTarget.name, endpoints: [] },
-      [paidAlias.id]: {
-        id: paidAlias.id,
-        name: paidAlias.name,
+      [paidTargetAlias.id]: {
+        id: paidTargetAlias.id,
+        name: paidTargetAlias.name,
         endpoints: [],
         alias_target: { slug: paidTarget.id },
       },
@@ -881,25 +1169,50 @@ describe('alias free class', () => {
     jest.mocked(getOpenRouterModelsMetadataFromDatabase).mockResolvedValue({});
   });
 
-  it('classifies an alias row by the model it serves', async () => {
+  it('keeps an ordinary alias to a free model out of the free class', async () => {
     global.fetch = jest.fn(() =>
       Promise.resolve(
         createMockResponse({
-          jsonData: cataloguePayload([freeAlias, freeTarget, paidAlias, paidTarget]),
+          jsonData: cataloguePayload([freeTargetAlias, freeTarget, paidTargetAlias, paidTarget]),
         })
       )
     ) as unknown as typeof fetch;
 
     const models = await getEnhancedOpenRouterModels({ countryCode: null });
 
-    expect(models.data.find(model => model.id === freeAlias.id)).toMatchObject({
+    expect(models.data.find(model => model.id === freeTargetAlias.id)).toMatchObject({
+      isFree: false,
+      mayTrainOnYourPrompts: true,
+    });
+    expect(models.data.find(model => model.id === freeTarget.id)).toMatchObject({
       isFree: true,
       mayTrainOnYourPrompts: true,
     });
-    expect(models.data.find(model => model.id === paidAlias.id)).toMatchObject({
+    expect(models.data.find(model => model.id === paidTargetAlias.id)).toMatchObject({
       isFree: false,
       mayTrainOnYourPrompts: false,
     });
+  });
+
+  it('does not advertise free access when a free alias has a known paid target', async () => {
+    const alias = buildModel({ id: '~vendor/latest-free' });
+    jest.mocked(getOpenRouterModelsMetadataFromDatabase).mockResolvedValue({
+      [alias.id]: {
+        id: alias.id,
+        name: alias.name,
+        endpoints: [],
+        alias_target: { slug: paidTarget.id },
+      },
+      [paidTarget.id]: { id: paidTarget.id, name: paidTarget.name, endpoints: [] },
+    });
+    global.fetch = jest.fn(async () =>
+      createMockResponse({
+        jsonData: cataloguePayload([alias, paidTarget]),
+      })
+    ) as unknown as typeof fetch;
+
+    const models = await getEnhancedOpenRouterModels({ countryCode: null });
+    expect(models.data.find(model => model.id === alias.id)?.isFree).toBe(false);
   });
 
   it('reports the training flag of the model an alias serves', async () => {
@@ -907,7 +1220,7 @@ describe('alias free class', () => {
     global.fetch = jest.fn(() =>
       Promise.resolve(
         createMockResponse({
-          jsonData: cataloguePayload([freeAlias, freeTarget, paidAlias, paidTarget]),
+          jsonData: cataloguePayload([freeTargetAlias, freeTarget, paidTargetAlias, paidTarget]),
         })
       )
     ) as unknown as typeof fetch;
@@ -915,7 +1228,7 @@ describe('alias free class', () => {
     const models = await getEnhancedOpenRouterModels({ countryCode: null });
 
     // The listing reports one training flag per served model, whatever id the row carries.
-    expect(models.data.find(model => model.id === paidAlias.id)).toMatchObject({
+    expect(models.data.find(model => model.id === paidTargetAlias.id)).toMatchObject({
       isFree: false,
       mayTrainOnYourPrompts: true,
     });
@@ -923,6 +1236,30 @@ describe('alias free class', () => {
       isFree: false,
       mayTrainOnYourPrompts: true,
     });
+  });
+
+  it('marks configured expensive targets and their aliases only when the target is paid', async () => {
+    jest.mocked(getCustomPricingConfig).mockResolvedValue({
+      free_models: [],
+      expensive_models: [paidTarget.id, freeTarget.id],
+    });
+    global.fetch = jest.fn(() =>
+      Promise.resolve(
+        createMockResponse({
+          jsonData: cataloguePayload([freeTargetAlias, freeTarget, paidTargetAlias, paidTarget]),
+        })
+      )
+    ) as unknown as typeof fetch;
+
+    const models = await getEnhancedOpenRouterModels({ countryCode: null }).finally(() =>
+      jest.mocked(getCustomPricingConfig).mockResolvedValue(EMPTY_CUSTOM_PRICING_CONFIG)
+    );
+    const nameOf = (id: string) => models.data.find(model => model.id === id)?.name;
+
+    expect(nameOf(paidTarget.id)).toBe('Test Model ($$$$)');
+    expect(nameOf(paidTargetAlias.id)).toBe('Test Model ($$$$)');
+    expect(nameOf(freeTarget.id)).toBe('Test Model');
+    expect(nameOf(freeTargetAlias.id)).toBe('Test Model');
   });
 });
 
@@ -967,21 +1304,13 @@ describe('reasoning variants', () => {
     global.fetch = originalFetch;
   });
 
-  it('only adds fallback variants when reasoning is supported', async () => {
-    const unsupportedId = 'anthropic/claude-without-reasoning';
-    const supportedId = 'anthropic/claude-with-reasoning';
+  it('adds no variants when a reasoning model has no reasoning metadata', async () => {
+    const id = 'anthropic/claude-with-reasoning';
     global.fetch = jest.fn(() =>
       Promise.resolve(
         createMockResponse({
           jsonData: cataloguePayload([
-            buildModel({
-              id: unsupportedId,
-              supported_parameters: ['max_tokens', 'tools'],
-            }),
-            buildModel({
-              id: supportedId,
-              supported_parameters: ['max_tokens', 'tools', 'reasoning'],
-            }),
+            buildModel({ id, supported_parameters: ['max_tokens', 'tools', 'reasoning'] }),
           ]),
         })
       )
@@ -989,10 +1318,10 @@ describe('reasoning variants', () => {
 
     const models = await getEnhancedOpenRouterModels({ countryCode: null });
 
-    expect(
-      models.data.find(model => model.id === unsupportedId)?.opencode?.variants
-    ).toBeUndefined();
-    expect(models.data.find(model => model.id === supportedId)?.opencode?.variants).toBeDefined();
+    const model = models.data.find(candidate => candidate.id === id);
+    expect(model?.opencode).toMatchObject({ ai_sdk_provider: 'anthropic' });
+    expect(model?.opencode?.variants).toBeUndefined();
+    expect(model?.opencode?.reasoning_options).toBeUndefined();
   });
 });
 
@@ -1156,7 +1485,6 @@ describe('OpenRouter transcription model fetcher', () => {
     global.fetch = jest.fn(() => {
       return Promise.resolve(
         createMockResponse({
-          ok: true,
           status: 200,
           statusText: 'OK',
           jsonData: mockOpenRouterModels,

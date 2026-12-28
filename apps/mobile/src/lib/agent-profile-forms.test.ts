@@ -1,9 +1,21 @@
-/* eslint-disable eslint-plugin-import/no-nodejs-modules, eslint-plugin-unicorn/prefer-module -- this test reads the server cap constants off disk, which is the only place a mobile mirror that drifted from them is observable */
-import { readFileSync } from 'node:fs';
-import { dirname, join } from 'node:path';
-import { fileURLToPath } from 'node:url';
-
 import { describe, expect, it } from 'vitest';
+import {
+  MAX_ENVIRONMENT_KEY_LENGTH as SHARED_MAX_ENVIRONMENT_KEY_LENGTH,
+  MAX_KILO_COMMAND_DESCRIPTION_LENGTH as SHARED_MAX_KILO_COMMAND_DESCRIPTION_LENGTH,
+  MAX_KILO_COMMAND_NAME_LENGTH as SHARED_MAX_KILO_COMMAND_NAME_LENGTH,
+  MAX_KILO_COMMAND_TEMPLATE_LENGTH as SHARED_MAX_KILO_COMMAND_TEMPLATE_LENGTH,
+  MAX_PROFILE_AGENTS as SHARED_MAX_PROFILE_AGENTS,
+  MAX_PROFILE_COMMAND_LENGTH as SHARED_MAX_PROFILE_COMMAND_LENGTH,
+  MAX_PROFILE_COMMANDS as SHARED_MAX_PROFILE_COMMANDS,
+  MAX_PROFILE_DESCRIPTION_LENGTH as SHARED_MAX_PROFILE_DESCRIPTION_LENGTH,
+  MAX_PROFILE_KILO_COMMANDS as SHARED_MAX_PROFILE_KILO_COMMANDS,
+  MAX_PROFILE_MCP_SERVERS as SHARED_MAX_PROFILE_MCP_SERVERS,
+  MAX_PROFILE_NAME_LENGTH as SHARED_MAX_PROFILE_NAME_LENGTH,
+  MAX_PROFILE_SKILLS as SHARED_MAX_PROFILE_SKILLS,
+  MAX_PROFILE_VARS as SHARED_MAX_PROFILE_VARS,
+  MAX_SESSION_ENV_VAR_VALUE_LENGTH as SHARED_MAX_SESSION_ENV_VAR_VALUE_LENGTH,
+  MAX_SKILL_NAME_LENGTH as SHARED_MAX_SKILL_NAME_LENGTH,
+} from '@kilocode/app-shared/agent-profile';
 
 import {
   addCommand,
@@ -12,9 +24,15 @@ import {
   MAX_PROFILE_AGENTS,
   MAX_PROFILE_KILO_COMMANDS,
   MAX_PROFILE_MCP_SERVERS,
+  MAX_PROFILE_SKILLS,
+  MAX_PROFILE_VARS,
+  MAX_SESSION_ENV_VAR_VALUE_LENGTH,
+  MAX_SETUP_COMMAND_LENGTH,
   MAX_SETUP_COMMANDS,
   moveCommand,
   parseSkillFrontmatter,
+  PROFILE_DESCRIPTION_MAX_LENGTH,
+  PROFILE_NAME_MAX_LENGTH,
   removeCommand,
   replaceCommand,
   SKILL_NAME_MAX_LENGTH,
@@ -22,7 +40,13 @@ import {
   validateProfileDescription,
   validateProfileName,
   validateSkillInput,
+  VARIABLE_KEY_MAX_LENGTH,
 } from '@/lib/agent-profile-forms';
+import {
+  MAX_KILO_COMMAND_DESCRIPTION_LENGTH,
+  MAX_KILO_COMMAND_NAME_LENGTH,
+  MAX_KILO_COMMAND_TEMPLATE_LENGTH,
+} from '@/components/profiles/profile-kilo-commands-model';
 
 describe('validateProfileName', () => {
   it('accepts a trimmed name within the 1..100 bound', () => {
@@ -89,6 +113,17 @@ describe('parseSkillFrontmatter', () => {
   it('returns nothing without a leading frontmatter block', () => {
     expect(parseSkillFrontmatter('# Just markdown')).toEqual({});
     expect(parseSkillFrontmatter('')).toEqual({});
+  });
+
+  it('accepts +++ delimiters and a closing delimiter at EOF', () => {
+    expect(parseSkillFrontmatter('+++\nname: plus-skill\ndescription: Plus block\n+++')).toEqual({
+      name: 'plus-skill',
+      description: 'Plus block',
+    });
+    expect(parseSkillFrontmatter('---\nname: eof-skill\n---')).toEqual({
+      name: 'eof-skill',
+      description: undefined,
+    });
   });
 
   it('ignores unrelated frontmatter fields and missing fields', () => {
@@ -261,36 +296,24 @@ describe('setup command list operations', () => {
 });
 
 describe('profile list caps', () => {
-  // The mobile bundle cannot import the server packages, so each cap is a mirror.
-  // These assertions read the server source, so raising a server cap fails here
-  // in the same change instead of leaving a screen that disables the add early.
-  // The path resolves from this test file, so a runner launched from any working
-  // directory reads the same checkout's server packages.
-  const serverCap = (file: string, name: string): number => {
-    const fromHere = join(dirname(fileURLToPath(import.meta.url)), '..', '..', '..', '..', file);
-    const source = readFileSync(fromHere, 'utf8');
-    const match = new RegExp(`export const ${name} = (\\d+);`).exec(source);
-    if (match === null) {
-      throw new Error(`${name} is not declared in ${file}`);
-    }
-    return Number(match[1]);
-  };
+  it('re-exports the shared agent, MCP server, skill, slash command and variable caps unchanged', () => {
+    expect(MAX_PROFILE_AGENTS).toBe(SHARED_MAX_PROFILE_AGENTS);
+    expect(MAX_PROFILE_MCP_SERVERS).toBe(SHARED_MAX_PROFILE_MCP_SERVERS);
+    expect(MAX_PROFILE_SKILLS).toBe(SHARED_MAX_PROFILE_SKILLS);
+    expect(MAX_PROFILE_KILO_COMMANDS).toBe(SHARED_MAX_PROFILE_KILO_COMMANDS);
+    expect(MAX_PROFILE_VARS).toBe(SHARED_MAX_PROFILE_VARS);
+    expect(MAX_SETUP_COMMANDS).toBe(SHARED_MAX_PROFILE_COMMANDS);
+    expect(MAX_SETUP_COMMAND_LENGTH).toBe(SHARED_MAX_PROFILE_COMMAND_LENGTH);
+    expect(SKILL_NAME_MAX_LENGTH).toBe(SHARED_MAX_SKILL_NAME_LENGTH);
+    expect(PROFILE_NAME_MAX_LENGTH).toBe(SHARED_MAX_PROFILE_NAME_LENGTH);
+    expect(PROFILE_DESCRIPTION_MAX_LENGTH).toBe(SHARED_MAX_PROFILE_DESCRIPTION_LENGTH);
+    expect(VARIABLE_KEY_MAX_LENGTH).toBe(SHARED_MAX_ENVIRONMENT_KEY_LENGTH);
+    expect(MAX_SESSION_ENV_VAR_VALUE_LENGTH).toBe(SHARED_MAX_SESSION_ENV_VAR_VALUE_LENGTH);
+  });
 
-  it('mirrors the agent, MCP server and slash command caps', () => {
-    expect(MAX_PROFILE_AGENTS).toBe(
-      serverCap('packages/cloud-agent-profile/src/contracts/agents.ts', 'MAX_PROFILE_AGENTS')
-    );
-    expect(MAX_PROFILE_MCP_SERVERS).toBe(
-      serverCap(
-        'packages/cloud-agent-profile/src/profile-mcp-service.ts',
-        'MAX_PROFILE_MCP_SERVERS'
-      )
-    );
-    expect(MAX_PROFILE_KILO_COMMANDS).toBe(
-      serverCap(
-        'packages/cloud-agent-profile/src/contracts/kilo-commands.ts',
-        'MAX_PROFILE_KILO_COMMANDS'
-      )
-    );
+  it('re-exports the shared slash command field limits unchanged', () => {
+    expect(MAX_KILO_COMMAND_NAME_LENGTH).toBe(SHARED_MAX_KILO_COMMAND_NAME_LENGTH);
+    expect(MAX_KILO_COMMAND_DESCRIPTION_LENGTH).toBe(SHARED_MAX_KILO_COMMAND_DESCRIPTION_LENGTH);
+    expect(MAX_KILO_COMMAND_TEMPLATE_LENGTH).toBe(SHARED_MAX_KILO_COMMAND_TEMPLATE_LENGTH);
   });
 });

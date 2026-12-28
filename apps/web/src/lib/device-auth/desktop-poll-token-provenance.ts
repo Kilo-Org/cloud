@@ -5,14 +5,7 @@ import { sql } from 'drizzle-orm';
 
 const SWEEP_BATCH_SIZE = 1_000;
 
-export function reportDesktopPollProvenanceFailure(operation: 'sweep'): void {
-  console.warn(
-    JSON.stringify({ event: 'desktop_poll_token_provenance_failed', operation, count: 1 })
-  );
-}
-
-/** A record is not needed after the corresponding bearer expires. */
-export async function cleanupExpiredDesktopPollTokenProvenance(): Promise<void> {
+export async function cleanupExpiredDesktopProvenance(): Promise<void> {
   await db.transaction(async tx => {
     await tx.execute(sql`SET LOCAL statement_timeout = '1s'`);
     // Use the bounded keys as an array so the delete can probe the primary key instead of scanning the table.

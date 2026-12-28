@@ -1,4 +1,4 @@
-import { isBlankFiller, isUnpairedSurrogate } from './blank-code-points';
+import { BLANK_FILLER_CODE_POINTS, isBlankFiller, isUnpairedSurrogate } from './blank-code-points';
 
 /**
  * Display text for a value a person approves: a command, a path pattern, or a
@@ -7,9 +7,9 @@ import { isBlankFiller, isUnpairedSurrogate } from './blank-code-points';
  * same do not print the same:
  *
  * - `\n`, `\r` and `\t` for those three, `\xNN` for another control
- *   character, and `\uNNNN` for a line or paragraph separator;
- * - `\uNNNN` for a format character in the Basic Multilingual Plane, and
- *   `\UNNNNNNNN` for one above it;
+ *   character, and `\uNNNN` for a non-ASCII space separator such as U+00A0;
+ * - `\uNNNN` for a format character or default-ignorable code point in the
+ *   Basic Multilingual Plane, and `\UNNNNNNNN` for one above it;
  * - `\uNNNN` for the fillers U+115F, U+1160, U+2800, U+3164 and U+FFA0, which
  *   are letters or symbols by category and still draw a blank;
  * - `\uNNNN` for an unpaired surrogate, which is half a code point and has no
@@ -17,21 +17,33 @@ import { isBlankFiller, isUnpairedSurrogate } from './blank-code-points';
  *
  * A backslash in the value prints as two backslashes, so a printed `\uNNNN`
  * always names the character it spells and never text that happens to spell
- * it. A combining mark and the joiners U+200C and U+200D stay as they are:
- * they draw through the letter they belong to, and spelling them out would
- * change the shape of the joined script.
+ * it. A visible combining mark (one that is not default-ignorable) and the
+ * joiners U+200C and U+200D stay as they are: they draw through the letter
+ * they belong to, and spelling them out would change the shape of the joined
+ * script.
  *
  * Every other code point prints unchanged.
  */
 export function displaySafeText(raw: string): string {
-  let escaped = '';
-  // Iterating code points keeps a surrogate pair whole, so a value with an
-  // astral character never becomes two escapes.
-  for (const char of raw) {
-    escaped += escapeChar(char, char.codePointAt(0) ?? 0);
-  }
-  return escaped;
+  if (!ESCAPABLE.test(raw)) return raw;
+  // Matching only the escapable code points keeps a surrogate pair whole and
+  // skips every ordinary character without touching it.
+  return raw.replace(ESCAPABLE_GLOBAL, char => escapeChar(char, char.codePointAt(0) ?? 0));
 }
+
+const BLANK_FILLER_CLASS = [...BLANK_FILLER_CODE_POINTS]
+  .map(codePoint => `\\u{${codePoint.toString(16)}}`)
+  .join('');
+const ESCAPABLE_SOURCE = `(?:(?! )\\p{Z}|[\\p{Cc}\\p{Cf}\\p{Cs}\\p{Default_Ignorable_Code_Point}\\\\\\u2028\\u2029${BLANK_FILLER_CLASS}])`;
+
+/**
+ * Whether the value contains any code point that {@link escapeChar} changes.
+ * This is a non-global regex so repeated calls do not depend on `lastIndex`.
+ * Joiners U+200C and U+200D are in `\p{Cf}` and take the replacement path, but
+ * {@link escapeChar} leaves them unchanged.
+ */
+const ESCAPABLE = new RegExp(ESCAPABLE_SOURCE, 'u');
+const ESCAPABLE_GLOBAL = new RegExp(ESCAPABLE_SOURCE, 'gu');
 
 /**
  * Whether the code point is a format character. The category is used rather
@@ -107,7 +119,12 @@ function escapeChar(char: string, code: number): string {
     return `\\u${code.toString(16).padStart(4, '0')}`;
   }
   const drawsNothing =
-    isBlankFiller(code) || code === 0x2028 || code === 0x2029 || FORMAT_CHARACTER.test(char);
+    isBlankFiller(code) ||
+    code === 0x2028 ||
+    code === 0x2029 ||
+    NOT_DRAWN.test(char) ||
+    DEFAULT_IGNORABLE.test(char) ||
+    FORMAT_CHARACTER.test(char);
   if (!drawsNothing) return char;
   // The joiners shape the letters around them instead of drawing a glyph, so
   // they stay: spelling them out would misdraw the joined script.

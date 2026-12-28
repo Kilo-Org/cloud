@@ -1,5 +1,5 @@
 import type { AppEnv, InboundEmailQueueMessage } from './types';
-import { readKiloclawInboundEmailSecret } from './secrets';
+import { kiloclawPlatformCredential } from './platform-auth';
 
 const PERMANENT_DELIVERY_STATUSES = new Set([400, 404, 410, 422]);
 
@@ -8,13 +8,13 @@ export async function deliverInboundEmail(
   env: AppEnv,
   ctx?: ExecutionContext
 ): Promise<void> {
-  const internalApiSecret = await readKiloclawInboundEmailSecret(env, 'INTERNAL_API_SECRET', ctx);
+  const credential = await kiloclawPlatformCredential(env, ctx);
   const response = await env.KILOCLAW.fetch(
     new Request('https://kiloclaw/api/platform/inbound-email', {
       method: 'POST',
       headers: {
         'content-type': 'application/json',
-        'x-internal-api-key': internalApiSecret,
+        [credential.header]: credential.value,
       },
       body: JSON.stringify(message),
     })

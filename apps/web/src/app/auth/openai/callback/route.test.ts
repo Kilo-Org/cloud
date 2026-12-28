@@ -1,6 +1,17 @@
 const mockNextAuthHttpHandler = jest.fn<Promise<Response>, [NextRequest, unknown]>();
 const mockGetUserFromSession = jest.fn<Promise<{ id: string } | null>, []>();
-const mockGetAccountLinkingSession = jest.fn<Promise<{ organizationId?: string } | null>, []>();
+const mockPeekAccountLinkingSession = jest.fn<
+  Promise<{
+    session: {
+      organizationId?: string;
+      chatGptScope?: 'shared_services';
+      openAiIntent?: 'connect' | 'link';
+      openAiIntentId?: string;
+    };
+    fingerprint: string;
+  } | null>,
+  []
+>();
 
 jest.mock('@/lib/user/next-auth-options', () => ({
   nextAuthHttpHandler: (...args: [NextRequest, unknown]) => mockNextAuthHttpHandler(...args),
@@ -11,19 +22,73 @@ jest.mock('@kilocode/web-shared/lib/user/server', () => ({
 }));
 
 jest.mock('@/lib/account-linking-session', () => ({
-  getAccountLinkingSession: () => mockGetAccountLinkingSession(),
+  peekAccountLinkingSession: () => mockPeekAccountLinkingSession(),
+}));
+
+jest.mock('@kilocode/web-shared/lib/tokens', () => ({
+  readNextAuthSecret: jest.fn(async () => 'openai-proof-test-secret'),
+}));
+
+const mockWithLegacyBrowserAttempt = jest.fn<
+  Promise<Response>,
+  Parameters<typeof WithLegacyBrowserAttempt>
+>(async (_request, _path, handle) =>
+  handle(
+    {
+      id: '00000000-0000-4000-8000-000000000002',
+      provider: 'openai',
+      returnPath: '/byok',
+      mode: 'link',
+    },
+    true
+  )
+);
+
+jest.mock('@/lib/auth/legacy-browser-attempt', () => ({
+  ...jest.requireActual('@/lib/auth/legacy-browser-attempt'),
+  withLegacyBrowserAttempt: (...args: Parameters<typeof WithLegacyBrowserAttempt>) =>
+    mockWithLegacyBrowserAttempt(...args),
 }));
 
 import { NextRequest } from 'next/server';
+import type { withLegacyBrowserAttempt as WithLegacyBrowserAttempt } from '@/lib/auth/legacy-browser-attempt';
+import {
+  AFTER_SIGN_IN_ATTRIBUTION_PROOF_COOKIE,
+  claimAfterSignInAttributionProofUser,
+  verifyAfterSignInAttributionProof,
+} from '@/lib/auth/after-sign-in-attribution-proof';
 import { GET } from './route';
 
 const CALLBACK_URL = 'https://app.kilo.ai/auth/openai/callback';
 const ORG_ID = '00000000-0000-4000-8000-000000000001';
+const LINK_FINGERPRINT = 'a'.repeat(64);
+const CONNECT_INTENT_ID = '00000000-0000-4000-8000-000000000003';
+
+function intentBoundSession(session: {
+  organizationId?: string;
+  chatGptScope?: 'shared_services';
+}) {
+  return {
+    session: {
+      ...session,
+      openAiIntent: 'connect' as const,
+      openAiIntentId: CONNECT_INTENT_ID,
+    },
+    fingerprint: LINK_FINGERPRINT,
+  };
+}
 
 beforeEach(() => {
   jest.clearAllMocks();
+  // The listed failures cover the legacy NextAuth completion, which a serving deployment replaces
+  // with the scoped ChatGPT browser handoff.
+  jest.replaceProperty(process, 'env', { ...process.env, VERCEL_TARGET_ENV: 'preview' });
   mockNextAuthHttpHandler.mockResolvedValue(new Response(null, { status: 200 }));
-  mockGetAccountLinkingSession.mockResolvedValue(null);
+  mockPeekAccountLinkingSession.mockResolvedValue(null);
+});
+
+afterEach(() => {
+  jest.restoreAllMocks();
 });
 
 function forwardedRequest(): NextRequest | undefined {
@@ -57,6 +122,29 @@ describe('GET /auth/openai/callback', () => {
     await expect(forwardedContext()?.params).resolves.toEqual({ nextauth: ['callback', 'openai'] });
   });
 
+  test('forwards only the shared allowlisted callback parameters', async () => {
+    mockGetUserFromSession.mockResolvedValue(null);
+    delete process.env.VERCEL;
+    delete process.env.VERCEL_ENV;
+    delete process.env.VERCEL_TARGET_ENV;
+    process.env.UTS_BROWSER_SESSIONS = 'on';
+    const request = new NextRequest(
+      `${CALLBACK_URL}?code=the-code&state=the-state&iss=issuer&error=denied&error_description=why&extra=drop-me`
+    );
+
+    await GET(request, {});
+
+    const forwarded = forwardedRequest()?.nextUrl.searchParams;
+    expect([...(forwarded?.keys() ?? [])]).toEqual([
+      'code',
+      'state',
+      'iss',
+      'error',
+      'error_description',
+    ]);
+    expect(forwarded?.get('extra')).toBeNull();
+  });
+
   test('redirects a callback error to BYOK when a session exists', async () => {
     mockGetUserFromSession.mockResolvedValue({ id: 'user-1' });
     const request = new NextRequest(`${CALLBACK_URL}?error=access_denied&state=the-state`);
@@ -71,7 +159,7 @@ describe('GET /auth/openai/callback', () => {
 
   test('redirects a callback error to the organization BYOK page when the linking session carries one', async () => {
     mockGetUserFromSession.mockResolvedValue({ id: 'user-1' });
-    mockGetAccountLinkingSession.mockResolvedValue({ organizationId: ORG_ID });
+    mockPeekAccountLinkingSession.mockResolvedValue(intentBoundSession({ organizationId: ORG_ID }));
     const request = new NextRequest(`${CALLBACK_URL}?error=access_denied&state=the-state`);
 
     const response = await GET(request, {});
@@ -79,6 +167,21 @@ describe('GET /auth/openai/callback', () => {
     const location = new URL(response.headers.get('location') ?? '');
     expect(location.pathname).toBe(`/organizations/${ORG_ID}/byok`);
     expect(location.searchParams.get('openai_error')).toBe('access_denied');
+  });
+
+  test('scopes a shared-services callback error to the shared-services parameter', async () => {
+    mockGetUserFromSession.mockResolvedValue({ id: 'user-1' });
+    mockPeekAccountLinkingSession.mockResolvedValue(
+      intentBoundSession({ organizationId: ORG_ID, chatGptScope: 'shared_services' })
+    );
+    const request = new NextRequest(`${CALLBACK_URL}?error=access_denied&state=the-state`);
+
+    const response = await GET(request, {});
+
+    const location = new URL(response.headers.get('location') ?? '');
+    expect(location.pathname).toBe(`/organizations/${ORG_ID}/byok`);
+    expect(location.searchParams.get('openai_shared_services_error')).toBe('access_denied');
+    expect(location.searchParams.get('openai_error')).toBeNull();
   });
 
   test('falls through to next-auth on a callback error without a session', async () => {
@@ -158,7 +261,7 @@ describe('GET /auth/openai/callback', () => {
 
   test('redirects the app sign-in hop to the organization BYOK page when the linking session carries one', async () => {
     mockGetUserFromSession.mockResolvedValue({ id: 'user-1' });
-    mockGetAccountLinkingSession.mockResolvedValue({ organizationId: ORG_ID });
+    mockPeekAccountLinkingSession.mockResolvedValue(intentBoundSession({ organizationId: ORG_ID }));
     mockNextAuthHttpHandler.mockResolvedValue(
       redirectResponse('https://app.kilo.ai/users/sign_in?error=TURNSTILE_REQUIRED')
     );
@@ -239,6 +342,41 @@ describe('GET /auth/openai/callback', () => {
 
     expect(response).toBe(nextAuthResponse);
     expect(response.headers.get('location')).toBe('http://localhost:3000/api/auth/signin');
+  });
+
+  test('issues a sign-in-bound attribution proof cookie on a completed callback', async () => {
+    mockGetUserFromSession.mockResolvedValue({ id: 'user-1' });
+    mockNextAuthHttpHandler.mockImplementationOnce(async () => {
+      claimAfterSignInAttributionProofUser('proof-user');
+      return new Response(null, {
+        status: 302,
+        headers: {
+          location:
+            'https://app.kilo.ai/users/after-sign-in?im_ref=click-1&callbackPath=%2Fprofile',
+          'set-cookie': 'next-auth.session-token=fixture; Path=/; HttpOnly',
+        },
+      });
+    });
+    const request = new NextRequest(`${CALLBACK_URL}?code=the-code&state=the-state`);
+
+    const response = await GET(request, {});
+
+    const proofCookie = response.headers
+      .getSetCookie()
+      .find(value => value.startsWith(`${AFTER_SIGN_IN_ATTRIBUTION_PROOF_COOKIE}=`));
+    expect(proofCookie).toContain('Path=/');
+    expect(proofCookie).toContain('HttpOnly');
+    expect(proofCookie).toContain('SameSite=Lax');
+    const token = proofCookie?.split(';')[0]?.split('=')[1];
+    expect(
+      verifyAfterSignInAttributionProof({
+        token,
+        userId: 'proof-user',
+        requestUrl:
+          'https://app.kilo.ai/users/after-sign-in?im_ref=click-1&callbackPath=%2Fprofile',
+        secret: 'openai-proof-test-secret',
+      })
+    ).toBe(true);
   });
 
   test('returns a successful callback redirect unchanged', async () => {

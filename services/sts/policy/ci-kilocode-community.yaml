@@ -12,12 +12,20 @@ identity:
   repositoryOwnerId: '201822503'
   legacySubject: true
   environment: automation
+  requireRefProtected: true
   jobWorkflowRefs:
     - Kilo-Org/kilocode/.github/workflows/community-sweep.yml@refs/heads/main
   events:
     - schedule
     - workflow_dispatch
 secrets:
-  - KILOCODE_MAINTAINER_APP_KEY
   - KILOCODE_COMMUNITY_TRIAGE_SLACK_TOKEN
   - KILOCODE_COMMUNITY_TRIAGE_SLACK_WEBHOOK
+dynamic:
+  - grant: github-app-token
+    installation: kilo-maintainer
+    repositories:
+      - Kilo-Org/kilocode
+    permissions:
+      members: read
+    maxPerHour: 4

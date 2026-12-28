@@ -4,8 +4,14 @@ import Stripe from 'stripe';
 import { captureMessage } from '@sentry/nextjs';
 import { readServerSecret } from '@kilocode/web-shared/lib/server-secret';
 
-const skipStripeApi =
-  process.env.NODE_ENV !== 'production' && process.env.SKIP_STRIPE_API === 'true';
+/**
+ * Whether local Stripe API calls should be skipped. Evaluated per call so runtime
+ * toggles of `SKIP_STRIPE_API` take effect, including after module load in tests.
+ * Production never skips Stripe calls.
+ */
+export function isStripeApiSkipped(): boolean {
+  return process.env.NODE_ENV !== 'production' && process.env.SKIP_STRIPE_API === 'true';
+}
 
 // Stripe rejects requests that hit a locked object ("another API request or
 // Stripe process is currently accessing it") and advises retrying; the SDK
@@ -31,7 +37,7 @@ function stripeClientFor(secretKey: string): Stripe {
 /**
  * The Stripe client, with `STRIPE_SECRET_KEY` read for this call. Call it in the request that talks
  * to Stripe, never at module load. An unset key throws here, at first use, rather than when the
- * module loads; under `SECRETS_SOURCE=sts` a failed read rejects.
+ * module loads; a failed read of the enrolled name rejects.
  */
 export async function getStripeClient(): Promise<Stripe> {
   const secretKey = await readServerSecret('STRIPE_SECRET_KEY');
@@ -52,7 +58,7 @@ export async function getStripeClient(): Promise<Stripe> {
  * unchanged.
  */
 const fixtureInvoicesPath =
-  skipStripeApi && process.env.E2E_KILO_PASS_INVOICES_JSON
+  isStripeApiSkipped() && process.env.E2E_KILO_PASS_INVOICES_JSON
     ? process.env.E2E_KILO_PASS_INVOICES_JSON
     : null;
 
@@ -189,6 +195,8 @@ type ConstrainedMetadata = UserConstrainedMetadata | OrganizationConstrainedMetd
 type OrganizationConstrainedMetdata = {
   metadata: {
     organizationId: string;
+    /** The root organization of the family this organization pays through. */
+    rootOrganizationId?: string;
   };
 };
 
@@ -203,7 +211,7 @@ type CreateParams = Omit<Stripe.CustomerCreateParams, 'metadata'> & ConstrainedM
 export async function createStripeCustomer(
   customer: CreateParams
 ): Promise<Pick<Stripe.Customer, 'id'>> {
-  if (skipStripeApi) {
+  if (isStripeApiSkipped()) {
     const metadataId =
       'kiloUserId' in customer.metadata
         ? customer.metadata.kiloUserId
@@ -215,7 +223,7 @@ export async function createStripeCustomer(
 }
 
 export async function deleteStripeCustomer(stripeCustomerId: string) {
-  if (skipStripeApi) return;
+  if (isStripeApiSkipped()) return;
 
   await (await getStripeClient()).customers.del(stripeCustomerId);
 }
@@ -228,8 +236,23 @@ export async function deleteStripeCustomer(stripeCustomerId: string) {
  * rather than a failure: a missing customer owns no payment methods and needs
  * no removal.
  */
-function isMissingStripeCustomerError(error: unknown): boolean {
-  return error instanceof Error && error.message.includes('No such customer');
+export function isMissingStripeCustomerError(error: unknown): boolean {
+  if (!error || typeof error !== 'object') {
+    return false;
+  }
+  const { type, code, message } = error as {
+    type?: unknown;
+    code?: unknown;
+    message?: unknown;
+  };
+  if (code === 'resource_missing') {
+    return true;
+  }
+  return (
+    type === 'StripeInvalidRequestError' &&
+    typeof message === 'string' &&
+    message.toLowerCase().includes('no such customer')
+  );
 }
 
 export async function safeDeleteStripeCustomer(stripeCustomerId: string) {
@@ -254,7 +277,7 @@ export async function hasPaymentMethodInStripe({
 }: {
   stripeCustomerId: string;
 }): Promise<boolean> {
-  if (skipStripeApi) return false;
+  if (isStripeApiSkipped()) return false;
 
   const cached = readCachedPaymentMethodLookup(stripeCustomerId);
   if (cached !== undefined) return cached;

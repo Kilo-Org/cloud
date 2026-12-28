@@ -24,14 +24,19 @@ import { postMessageAsUser } from './kilo-chat-internal-client';
  *   instance yet. Client redirects to `/claw/new` to provision; the install
  *   intent is not persisted across that flow (the user re-installs from the
  *   byte page once set up).
+ * - `{ ok: false, code: 'refused' }` — kilo-chat refused the send and nothing
+ *   was delivered; retrying the same request cannot change that.
+ * - `{ ok: false, code: 'retryable' }` — nothing was sent because no
+ *   credential was available yet; the user can try again.
+ * - `{ ok: false, code: 'unconfirmed' }` — the request may have reached
+ *   kilo-chat; the client must not invite a blind retry.
  *
- * Other failure modes throw a `TRPCError`:
+ * Payload failure modes still throw a `TRPCError`:
  * - `NOT_FOUND` — byte missing upstream, signature failed, slug mismatch,
  *   or verification config broken. Already logged in detail by
  *   `fetchInstallPayload`; the throw is a one-liner for the client.
- * - `INTERNAL_SERVER_ERROR` — kilo-chat returned `forbidden` (internal-auth
- *   misconfigured) or `internal` (network/timeout/unknown). These should
- *   page on-call; client gets a generic error.
+ * - `CONFLICT` — the re-fetched byte no longer matches the reviewed signature.
+ * - `FORBIDDEN` — the resolved instance is not entitled.
  */
 
 export type DispatchInstallFromSourceArgs = {
@@ -53,7 +58,7 @@ export type DispatchInstallFromSourceResult =
       messageId: string;
       conversationCreated: boolean;
     }
-  | { ok: false; code: 'no_instance' };
+  | { ok: false; code: 'no_instance' | 'refused' | 'retryable' | 'unconfirmed' };
 
 // Dependency injection points kept narrow for testing. Real callers always
 // use the production implementations.
@@ -197,9 +202,9 @@ export async function dispatchInstallFromSource(
     };
   }
 
-  // result.ok === false: log loudly and throw. Each code is operationally
-  // distinct (auth bug vs. transient infra) so the log line carries enough
-  // to grep on.
+  // result.ok === false: log only stable classification fields — never the
+  // receiver's response text or an exception message — then carry the
+  // delivery class to the client.
   console.error(
     JSON.stringify({
       event: 'install_dispatch_failed',
@@ -207,8 +212,9 @@ export async function dispatchInstallFromSource(
       source,
       slug,
       signatureKeyId: payload.signatureKeyId,
+      kilochatDelivery: result.delivery,
       kilochatCode: result.code,
-      kilochatError: result.error,
+      kilochatStatus: result.status,
     })
   );
 
@@ -219,8 +225,5 @@ export async function dispatchInstallFromSource(
     return { ok: false, code: 'no_instance' };
   }
 
-  throw new TRPCError({
-    code: 'INTERNAL_SERVER_ERROR',
-    message: 'Could not install this byte. Please try again.',
-  });
+  return { ok: false, code: result.delivery };
 }

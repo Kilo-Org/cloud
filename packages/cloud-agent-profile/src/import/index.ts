@@ -23,6 +23,14 @@ export {
 } from './types';
 
 export {
+  EXCLUDED_ARCHIVE_DIRECTORIES,
+  EXCLUDED_ARCHIVE_METADATA_PATTERNS,
+  EXCLUDED_ARCHIVE_ROOT_FILES,
+  isExcludedArchiveDirectoryName,
+  isExcludedArchiveMetadataName,
+} from './archive-exclusions';
+
+export {
   decodeConfigArchive,
   decodeSkillBundleArchive,
   resolveConfigRoot,
@@ -47,6 +55,8 @@ export {
   MAX_IMPORT_ZIP_BYTES,
 } from './limits';
 
+export { CONFIG_ARCHIVE_FILE_NAME } from '@kilocode/app-shared/agent-profile';
+
 export { parseLocalConfigArchive } from './parse';
 
 export { LIMIT_UNIT, overLimitMessage, overTotalMessage } from '../contracts/limit-copy';
@@ -58,6 +68,23 @@ export {
   type ImportSelection,
   type SelectImportItemsResult,
 } from './selection';
+
+export {
+  MAX_SKILL_MARKDOWN_LENGTH,
+  MAX_SKILL_DESCRIPTION_LENGTH,
+  MAX_SKILL_COMPANION_FILES,
+  MAX_SKILL_COMPANION_FILE_SIZE,
+  MAX_SKILL_COMPANION_FILES_TOTAL,
+  MAX_SKILL_COMPANION_PATH_LENGTH,
+  locateFrontmatterBlock,
+  parseSkillFrontmatter,
+  skillCompanionFileSegments,
+  acceptedSkillCompanionFiles,
+  skillCompanionFileIssues,
+  type FrontmatterDelimiter,
+  type FrontmatterBlock,
+  type SkillCompanionFileSpec,
+} from '@kilocode/app-shared/agent-profile';
 
 export {
   instructionImportSchema,

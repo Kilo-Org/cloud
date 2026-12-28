@@ -1,0 +1,225 @@
+import { describe, expect, it, jest } from '@jest/globals';
+import { createRequire } from 'node:module';
+import React, { act, createElement } from 'react';
+import type { Root } from 'react-dom/client';
+import type { CustomRouterSummary } from '@kilocode/auto-routing-contracts';
+
+const mockModelsFixture = {
+  data: [
+    {
+      id: 'vendor/a',
+      name: 'Model A',
+      isCustomLlm: false,
+      isFree: false,
+      mayTrainOnYourPrompts: false,
+      hasUserByokAvailable: false,
+    },
+    {
+      id: 'vendor/b',
+      name: 'Model B',
+      isCustomLlm: false,
+      isFree: true,
+      mayTrainOnYourPrompts: false,
+      hasUserByokAvailable: false,
+    },
+  ],
+};
+const mockMeasurementsFixture = {
+  baseRouter: 'efficient',
+  models: [{ model: 'vendor/a', variants: [null] }],
+};
+const mockComboboxModels: { add?: unknown[]; measurement?: unknown[] } = {};
+const mockNameInput: { onChange?: (event: { target: { value: string } }) => void } = {};
+
+jest.mock('@tanstack/react-query', () => ({
+  useQuery: () => ({
+    data: mockMeasurementsFixture,
+    isLoading: false,
+    isError: false,
+    refetch: () => undefined,
+  }),
+  useMutation: () => ({ mutate: () => undefined, isPending: false, error: null }),
+  useQueryClient: () => ({ fetchQuery: async () => ({ blocked: [] }) }),
+}));
+
+jest.mock('@/lib/trpc/utils', () => ({
+  useTRPC: () => ({
+    customRouterBenchmarks: { blockedModels: { queryOptions: () => ({}) } },
+  }),
+}));
+
+jest.mock('@/lib/hooks/use-openrouter-models', () => ({
+  useModelSelectorList: () => ({ data: mockModelsFixture, isLoading: false, error: null }),
+}));
+
+jest.mock('@/components/shared/ModelCombobox', () => ({
+  ModelCombobox: (props: { label?: string; models: unknown[] }) => {
+    if (props.label === 'Add model') mockComboboxModels.add = props.models;
+    else if (props.label?.startsWith('Platform measurement for')) {
+      mockComboboxModels.measurement = props.models;
+    }
+    return createElement('div', { 'data-combobox': props.label });
+  },
+}));
+
+jest.mock('@/components/ui/dialog', () => {
+  const container = ({ children }: { children?: React.ReactNode }) =>
+    createElement('div', null, children);
+  return {
+    Dialog: container,
+    DialogContent: container,
+    DialogDescription: container,
+    DialogFooter: container,
+    DialogHeader: container,
+    DialogTitle: container,
+  };
+});
+
+jest.mock('@/components/ui/select', () => {
+  const container = ({ children }: { children?: React.ReactNode }) =>
+    createElement('div', null, children);
+  return {
+    Select: container,
+    SelectTrigger: container,
+    SelectContent: container,
+    SelectItem: container,
+    SelectValue: () => null,
+  };
+});
+
+jest.mock('@/components/ui/label', () => ({
+  Label: ({ children, ...props }: React.ComponentProps<'label'>) =>
+    createElement('label', props, children),
+}));
+
+jest.mock('@/components/ui/input', () => ({
+  Input: (props: {
+    id?: string;
+    value?: string;
+    onChange?: (event: { target: { value: string } }) => void;
+  }) => {
+    if (typeof props.id === 'string' && props.id.endsWith('-name')) {
+      mockNameInput.onChange = props.onChange;
+    }
+    return createElement('input', { id: props.id, value: props.value ?? '', readOnly: true });
+  },
+}));
+
+type LinkedomModule = {
+  parseHTML: (html: string) => { window: typeof globalThis; document: Document };
+};
+
+function installDom() {
+  const requireFromHere = createRequire(__filename);
+  const requireFromNext = createRequire(requireFromHere.resolve('next/package.json'));
+  const { window, document } = (requireFromNext('linkedom') as LinkedomModule).parseHTML(
+    '<html><body><div id="root"></div></body></html>'
+  );
+  const globals = globalThis as unknown as Record<string, unknown>;
+  const previous = new Map<string, unknown>();
+  for (const name of [
+    'window',
+    'document',
+    'HTMLElement',
+    'HTMLInputElement',
+    'Element',
+    'Node',
+    'Event',
+    'ResizeObserver',
+    'IS_REACT_ACT_ENVIRONMENT',
+  ]) {
+    previous.set(name, globals[name]);
+  }
+  class ResizeObserver {
+    observe() {}
+    unobserve() {}
+    disconnect() {}
+  }
+  Object.assign(globals, {
+    window,
+    document,
+    HTMLElement: window.HTMLElement,
+    HTMLInputElement: window.HTMLInputElement,
+    Element: window.Element,
+    Node: window.Node,
+    Event: window.Event,
+    ResizeObserver,
+    IS_REACT_ACT_ENVIRONMENT: true,
+  });
+  const container = document.getElementById('root');
+  if (!container) throw new Error('Missing test root');
+  return {
+    container,
+    cleanup: () => {
+      for (const [name, value] of previous) {
+        if (value === undefined) Reflect.deleteProperty(globals, name);
+        else globals[name] = value;
+      }
+    },
+  };
+}
+
+const router: CustomRouterSummary = {
+  id: 'router-1',
+  scope: 'user',
+  slug: 'my-router',
+  name: 'My Router',
+  modelId: 'kilo-auto/custom/user/my-router',
+  baseRouter: 'efficient',
+  mode: 'cost_per_accuracy',
+  defaultEntryKey: 'gateway:vendor/a',
+  canEdit: true,
+  entries: [
+    {
+      key: 'gateway:vendor/a',
+      entry: { kind: 'gateway', model: 'vendor/a', measuredAs: 'vendor/a' },
+      needsClientEval: false,
+      variants: [],
+    },
+  ],
+};
+
+describe('CustomRouterDialog option memoization', () => {
+  it('keeps model options stable while editing unrelated draft fields', async () => {
+    const dom = installDom();
+    let root: Root | undefined;
+    try {
+      const [{ createRoot }, dialog] = await Promise.all([
+        import('react-dom/client'),
+        import('./CustomRouterDialog'),
+      ]);
+
+      root = createRoot(dom.container);
+      await act(async () => {
+        root?.render(
+          createElement(dialog.CustomRouterDialog, {
+            scope: 'user',
+            organizationId: undefined,
+            router,
+            onClose: () => undefined,
+            onSaved: () => undefined,
+          })
+        );
+        await Promise.resolve();
+      });
+
+      const initialAddModels = mockComboboxModels.add;
+      const initialMeasurementModels = mockComboboxModels.measurement;
+      expect(initialAddModels).toEqual([expect.objectContaining({ id: 'vendor/b' })]);
+      expect(initialMeasurementModels).toEqual([{ id: 'vendor/a', name: 'vendor/a' }]);
+
+      const onChange = mockNameInput.onChange;
+      if (!onChange) throw new Error('name input missing');
+      await act(async () => {
+        onChange({ target: { value: 'Renamed Router' } });
+        await Promise.resolve();
+      });
+
+      expect(mockComboboxModels.add).toBe(initialAddModels);
+      expect(mockComboboxModels.measurement).toBe(initialMeasurementModels);
+    } finally {
+      if (root) act(() => root?.unmount());
+      dom.cleanup();
+    }
+  });
+});

@@ -5,7 +5,7 @@ import {
   runDurableObjectAlarm,
   runInDurableObject,
 } from 'cloudflare:test';
-import type { ErrorEvent } from '@sentry/core';
+import { getAsyncContextStrategy, getMainCarrier, type ErrorEvent } from '@sentry/core';
 import { drizzle } from 'drizzle-orm/durable-sqlite';
 import { setBillingContext } from '@kilocode/container-usage';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -14,11 +14,11 @@ import {
   SandboxControlV2,
   type StoredProviderPin,
 } from '../../src/control-plane/sandbox/sandbox-do.js';
-import { SNAPSHOT_VALIDATOR_REF_KEY } from '../../src/control-plane/sandbox/snapshot-validator.js';
 import { allocation } from '../../src/control-plane/sandbox/sqlite-schema.js';
 import { SandboxSessionV2 } from '../../src/control-plane/session/session-do.js';
 import { SandboxContainers } from '../../src/sandbox-containers/SandboxContainers.js';
 import { instrumentCloudAgentDurableObject } from '../../src/sentry.js';
+import { isRegisteredRetryable } from '../../src/utils/retryable-registry.js';
 import type { Env } from '../../src/types.js';
 import type {
   SentryBillingAdmissionContainer,
@@ -79,6 +79,14 @@ async function captured(count: number): Promise<void> {
   expect(envelopeTypes).toEqual(Array.from({ length: count }, () => 'event'));
 }
 
+/**
+ * The storage the SDK's async context strategy reads scopes from. A cold Durable
+ * Object start that creates another one drops the scopes of every call in flight.
+ */
+function asyncContextStorage(): unknown {
+  return getAsyncContextStrategy(getMainCarrier()).getTracingChannelBinding?.()?.asyncLocalStorage;
+}
+
 const telemetryEnv = {
   ...env,
   CLOUD_AGENT_SENTRY_DSN: 'https://public@o1.ingest.sentry.io/42',
@@ -88,6 +96,15 @@ const sandboxId = `ses-${'a'.repeat(48)}`;
 const sessionId = 'workspace_stored';
 const userId = 'oauth/google:123456';
 const subject = { type: 'org', id: 'org-stored' } as const;
+
+function worktreeDeletion(location: string) {
+  return {
+    worktreeId: 'worktree_11111111-1111-4111-8111-111111111111',
+    kiloUserId: userId,
+    location: { sandboxId: location, provider: 'cloudflare-containers' as const },
+    sessionIds: [],
+  };
+}
 
 /**
  * A re-entering identity reader loops in microtasks and starves timers, so no test timeout can
@@ -204,7 +221,9 @@ describe('Cloud Agent Durable Object real SDK boundaries', () => {
         .set({ provider_pin: JSON.stringify(pin) })
         .run();
       const sandbox = new InstrumentedSandbox(ctx, telemetryEnv);
-      await expect(sandbox.getSnapshotValidatorStatus()).rejects.toThrow('not registered');
+      await expect(
+        sandbox.deleteWorktreeResources(worktreeDeletion(`ses-${'b'.repeat(48)}`))
+      ).rejects.toThrow('does not match this sandbox');
     });
     await captured(1);
     expect(events[0]?.user).toEqual({ id: userId });
@@ -214,7 +233,7 @@ describe('Cloud Agent Durable Object real SDK boundaries', () => {
       sessionId,
       sandboxId,
       errorClass: 'Error',
-      rpcMethod: 'getSnapshotValidatorStatus',
+      rpcMethod: 'deleteWorktreeResources',
     });
     expect(JSON.stringify(events)).not.toContain('private-');
   });
@@ -248,15 +267,16 @@ describe('Cloud Agent Durable Object real SDK boundaries', () => {
         await sandbox.getAllocationState();
         failingReads.fail();
         const rejection = await sandbox
-          .getSnapshotValidatorStatus()
+          .deleteWorktreeResources(worktreeDeletion(sandboxId))
           .catch((error: unknown) => error);
         expect(rejection).toBe(failingReads.failures[0]?.error);
         return failingReads;
       });
       // The transport runs after beforeSend, so the reader's read has finished here.
       await waitFor(() => expect(events.length).toBeGreaterThan(0));
+      // The RPC's owner admission reads the owner first; the reporter reads it again.
       expect(reads.failures.map(failure => failure.key)).toEqual([
-        SNAPSHOT_VALIDATOR_REF_KEY,
+        'control_plane_owner',
         'control_plane_owner',
       ]);
       await captured(1);
@@ -269,7 +289,7 @@ describe('Cloud Agent Durable Object real SDK boundaries', () => {
         sessionId,
         sandboxId,
         errorClass: 'Error',
-        rpcMethod: 'getSnapshotValidatorStatus',
+        rpcMethod: 'deleteWorktreeResources',
       });
       expect(events[0]?.exception?.values?.[0]?.mechanism).toEqual({
         type: 'auto.faas.cloudflare.durable_object',
@@ -358,7 +378,9 @@ describe('Cloud Agent Durable Object real SDK boundaries', () => {
         name,
         constructed: true,
         value: 42,
-        instrumentedContext: true,
+        ctxUnwrapped: true,
+        storageUnwrapped: true,
+        envUnwrapped: true,
         hasSentryClient: true,
       });
       expect(await stub.roundTrip(7)).toBe(7);
@@ -400,6 +422,17 @@ describe('Cloud Agent Durable Object real SDK boundaries', () => {
       errorClass: 'RangeError',
       rpcMethod: 'rpcSyncFailure',
     });
+  });
+
+  it('sends a failure while background work from the same call is still running', async () => {
+    const stub = probes.SENTRY_SESSION_PROBE.getByName('private-owner:workspace_background');
+    await expect(async () => await stub.failWithBackgroundWork()).rejects.toThrow(
+      'private-background-work-failure'
+    );
+    // The error flush runs independently of unrelated waitUntil work.
+    await captured(1);
+    expect(events[0]?.exception?.values?.[0]?.type).toBe('TypeError');
+    await stub.releaseBackgroundWork();
   });
 
   it.each([
@@ -482,13 +515,68 @@ describe('Cloud Agent Durable Object real SDK boundaries', () => {
     socket.close();
   });
 
+  it('does not label a helper failure inside a fetch handler as an RPC failure', async () => {
+    const stub = probes.SENTRY_SESSION_PROBE.getByName('private-owner:workspace_fetch_helper');
+    await expect(async () => await stub.fetch('https://probe.test/helper-failure')).rejects.toThrow(
+      'private-fetch-helper-failure'
+    );
+    await captured(1);
+    expect(events[0]?.contexts?.cloud_agent).toEqual({
+      component: 'session',
+      sessionId: 'workspace_fetch_helper',
+      errorClass: 'Error',
+    });
+    // The base capture of a built-in handler keeps its fingerprint.
+    expect(events[0]?.fingerprint).toEqual(['{{ default }}', 'Error']);
+    expect(events[0]?.tags).not.toHaveProperty('rpcMethod');
+    expect(JSON.stringify(events)).not.toContain('private-');
+  });
+
+  it('does not carry a value-less RPC method into a later built-in handler error', async () => {
+    const stub = probes.SENTRY_SESSION_PROBE.getByName('private-owner:workspace_tag_sequence');
+    await expect(async () => await stub.rpcRejectsUndefined()).rejects.toThrow('undefined');
+    await captured(1);
+    expect(events[0]?.tags?.rpcMethod).toBe('rpcRejectsUndefined');
+
+    // The same instance keeps no method tag after that invocation ends.
+    await expect(async () => await stub.fetch('https://probe.test/helper-failure')).rejects.toThrow(
+      'private-fetch-helper-failure'
+    );
+    await captured(2);
+    expect(events[1]?.contexts?.cloud_agent).toEqual({
+      component: 'session',
+      sessionId: 'workspace_tag_sequence',
+      errorClass: 'Error',
+    });
+    expect(events[1]?.tags).not.toHaveProperty('rpcMethod');
+    expect(events[1]?.fingerprint).toEqual(['{{ default }}', 'Error']);
+  });
+
+  it('reports the first method when two calls await one shared rejection', async () => {
+    const stub = probes.SENTRY_SESSION_PROBE.getByName('private-owner:workspace_shared_rejection');
+    const first = expect(async () => stub.sharedFirst()).rejects.toThrow(
+      'private-shared-rejection'
+    );
+    const second = expect(async () => stub.sharedSecond()).rejects.toThrow(
+      'private-shared-rejection'
+    );
+    await Promise.all([first, second]);
+    // Sentry sends only the first capture of one error object; the later call
+    // must not relabel it.
+    await captured(1);
+    expect(events[0]?.tags?.rpcMethod).toBe('sharedFirst');
+    expect(events[0]?.fingerprint).toEqual(['{{ default }}', 'TypeError', 'rpc:sharedFirst']);
+  });
+
   it('leaves constructors, synchronous returns, errors, and transport untouched without a DSN', async () => {
     const stub = probes.SENTRY_DISABLED_PROBE.getByName('private-owner:workspace_disabled');
     expect(await stub.snapshot()).toMatchObject({
       name: 'private-owner:workspace_disabled',
       constructed: true,
       value: 42,
-      instrumentedContext: false,
+      ctxUnwrapped: true,
+      storageUnwrapped: true,
+      envUnwrapped: true,
       sentryClientUnchanged: true,
     });
     await runInDurableObject(stub, instance => {
@@ -570,4 +658,39 @@ describe('Cloud Agent Durable Object real SDK boundaries', () => {
     },
     10_000
   );
+
+  it('propagates retryable marks through the Sentry proxy', async () => {
+    const probe = probes.SENTRY_SESSION_PROBE.getByName('retryable-probe');
+    await expect(probe.markedRead(7)).resolves.toBe(7);
+
+    const marked = await runInDurableObject(probe, instance =>
+      isRegisteredRetryable(Reflect.get(instance, 'markedRead'))
+    );
+
+    expect(marked).toBe(true);
+  });
+
+  it('keeps the async context storage and the scope of an in-flight call across a cold DO start', async () => {
+    const session = probes.SENTRY_SESSION_PROBE.getByName('private-owner:workspace_cold_start');
+    const failure = expect(async () => await session.heldFailure('type')).rejects.toThrow(
+      'private-concurrent-session-failure'
+    );
+    await waitFor(async () => expect(await session.hasHeldFailure()).toBe(true));
+    const storage = asyncContextStorage();
+    expect(storage).toBeDefined();
+    // A second Durable Object class starts while the first call holds its scope.
+    expect(
+      await probes.SENTRY_SANDBOX_CONTROL_PROBE.getByName('sandbox_cold_start').snapshot()
+    ).toMatchObject({ constructed: true, hasSentryClient: true });
+    expect(asyncContextStorage()).toBe(storage);
+    await session.releaseFailure();
+    await failure;
+    await captured(1);
+    expect(events[0]?.contexts?.cloud_agent).toEqual({
+      component: 'session',
+      sessionId: 'workspace_cold_start',
+      errorClass: 'TypeError',
+      rpcMethod: 'heldFailure',
+    });
+  });
 });

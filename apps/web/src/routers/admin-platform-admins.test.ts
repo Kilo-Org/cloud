@@ -2,6 +2,7 @@ import { describe, test, expect } from '@jest/globals';
 import { eq, and, isNull } from 'drizzle-orm';
 import {
   admin_action_audit_logs,
+  internal_read_proxy_revocations,
   kilocode_users,
   support_access_grants,
   passkey_credentials,
@@ -281,6 +282,8 @@ describe('admin.users.setPlatformAdminAccess — grant', () => {
     expect(updated.can_view_sessions).toBe(false);
     expect(updated.can_manage_credits).toBe(false);
     expect(updated.can_export_api_request_logs).toBe(false);
+    expect(updated.can_use_internal_read_proxy).toBe(false);
+    expect(updated.can_access_factory).toBe(false);
     expect(updated.web_session_pepper).not.toBe('before-grant-pepper');
     // Grant must rotate api_token_pepper so pre-grant bearer tokens can't
     // inherit admin capability.
@@ -413,6 +416,8 @@ describe('admin.users.setPlatformAdminAccess — revoke', () => {
       can_manage_credits: true,
       can_view_sessions: true,
       can_export_api_request_logs: true,
+      can_use_internal_read_proxy: true,
+      can_access_factory: true,
       web_session_pepper: 'before-revoke-pepper',
       api_token_pepper: 'before-revoke-api-pepper',
     });
@@ -431,6 +436,20 @@ describe('admin.users.setPlatformAdminAccess — revoke', () => {
     expect(updated.can_view_sessions).toBe(false);
     expect(updated.can_manage_credits).toBe(false);
     expect(updated.can_export_api_request_logs).toBe(false);
+    expect(updated.can_use_internal_read_proxy).toBe(false);
+    expect(updated.can_access_factory).toBe(true);
+    expect(updated.internal_read_proxy_generation).toBe(2);
+    const revocations = await db
+      .select()
+      .from(internal_read_proxy_revocations)
+      .where(eq(internal_read_proxy_revocations.user_id, target.id));
+    expect(revocations).toEqual([
+      expect.objectContaining({
+        target_generation: 2,
+        reason: 'admin_demoted',
+        delivered_at: null,
+      }),
+    ]);
     expect(updated.web_session_pepper).not.toBe('before-revoke-pepper');
     // Revoke must rotate api_token_pepper so pre-revoke bearer tokens lose
     // their admin capability immediately.
@@ -440,6 +459,12 @@ describe('admin.users.setPlatformAdminAccess — revoke', () => {
     expect(notes).toHaveLength(1);
     expect(notes[0]?.note_content).toBe('Revoked platform admin access.');
     expect(notes[0]?.admin_kilo_user_id).toBe(admin.id);
+
+    const restored = await caller.admin.users.setPlatformAdminAccess({
+      userId: target.id,
+      isAdmin: true,
+    });
+    expect(restored.user.can_access_factory).toBe(true);
   });
 
   test('a grandfathered outside-domain superadmin can revoke another admin', async () => {
@@ -533,17 +558,21 @@ describe('admin.users.setPlatformAdminAccess — revoke', () => {
 });
 
 describe('admin.users.setAdminPermissions', () => {
-  test('ordinary admins cannot manage permissions', async () => {
-    const ordinaryAdmin = await insertQualifyingAdmin({ is_super_admin: false });
+  test('ordinary admins cannot manage permissions even if they have KFactory access', async () => {
+    const ordinaryAdmin = await insertQualifyingAdmin({
+      is_super_admin: false,
+      can_access_factory: true,
+    });
     const target = await insertQualifyingAdmin();
     const caller = await createSessionCallerForUser(ordinaryAdmin.id);
 
     await expect(
       caller.admin.users.setAdminPermissions({
         userId: target.id,
-        permissions: { canViewSessions: true },
+        permissions: { canViewSessions: true, canAccessFactory: true },
       })
     ).rejects.toMatchObject({ code: 'FORBIDDEN' });
+    expect((await getUser(target.id)).can_access_factory).toBe(false);
   });
 
   test('requires at least one permission in the patch', async () => {
@@ -646,6 +675,56 @@ describe('admin.users.setAdminPermissions', () => {
     ]);
   });
 
+  test('grants and revokes internal read proxy access, enqueueing a revocation only on revoke', async () => {
+    const admin = await insertQualifyingAdmin();
+    const target = await insertQualifyingAdmin({ can_export_api_request_logs: true });
+    const caller = await createSessionCallerForUser(admin.id);
+
+    const granted = await caller.admin.users.setAdminPermissions({
+      userId: target.id,
+      permissions: { canUseInternalReadProxy: true },
+    });
+
+    expect(granted).toMatchObject({
+      changed: true,
+      user: { can_use_internal_read_proxy: true, can_export_api_request_logs: true },
+    });
+    expect((await getUser(target.id)).internal_read_proxy_generation).toBe(1);
+    expect(
+      await db
+        .select()
+        .from(internal_read_proxy_revocations)
+        .where(eq(internal_read_proxy_revocations.user_id, target.id))
+    ).toEqual([]);
+
+    await caller.admin.users.setAdminPermissions({
+      userId: target.id,
+      permissions: { canUseInternalReadProxy: false },
+    });
+
+    const updated = await getUser(target.id);
+    expect(updated.can_use_internal_read_proxy).toBe(false);
+    expect(updated.can_export_api_request_logs).toBe(true);
+    expect(updated.internal_read_proxy_generation).toBe(2);
+    expect(
+      await db
+        .select()
+        .from(internal_read_proxy_revocations)
+        .where(eq(internal_read_proxy_revocations.user_id, target.id))
+    ).toEqual([
+      expect.objectContaining({
+        target_generation: 2,
+        reason: 'permission_revoked',
+        delivered_at: null,
+      }),
+    ]);
+    const notes = await getUserAdminNotes(target.id);
+    expect(notes.map(note => note.note_content).sort()).toEqual([
+      'Granted internal read proxy access.',
+      'Revoked internal read proxy access.',
+    ]);
+  });
+
   test('revoking platform admin access revokes open support grants', async () => {
     const superadmin = await insertQualifyingAdmin();
     const target = await insertQualifyingAdmin({ is_super_admin: false });
@@ -681,6 +760,61 @@ describe('admin.users.setAdminPermissions', () => {
     expect(revoked?.status).toBe('revoked');
   });
 
+  test('revoking superadmin access revokes its emergency grants and keeps standard ones', async () => {
+    const superadmin = await insertQualifyingAdmin();
+    const target = await insertQualifyingAdmin();
+    const owner = await insertTestUser({ is_admin: false });
+    const organization = await createTestOrganization(
+      `support-superadmin-demotion-${crypto.randomUUID()}`,
+      owner.id,
+      0
+    );
+    const now = new Date();
+    const live = {
+      requested_duration_seconds: 600,
+      status: 'active' as const,
+      issued_at: now.toISOString(),
+      expires_at: new Date(now.getTime() + 10 * 60 * 1000).toISOString(),
+    };
+    const [emergency] = await db
+      .insert(support_access_grants)
+      .values({
+        ...live,
+        actor_kilo_user_id: target.id,
+        organization_id: organization.id,
+        action_class: 'support_write',
+        grant_kind: 'emergency',
+        review_required: true,
+        reason: 'production incident mitigation',
+      })
+      .returning();
+    const [standard] = await db
+      .insert(support_access_grants)
+      .values({
+        ...live,
+        actor_kilo_user_id: target.id,
+        organization_id: organization.id,
+        action_class: 'support_read',
+        reason: 'investigating a customer report',
+      })
+      .returning();
+
+    const caller = await createSessionCallerForUser(superadmin.id);
+    await caller.admin.users.setAdminPermissions({
+      userId: target.id,
+      permissions: { isSuperadmin: false },
+    });
+
+    const statusOf = async (id: string) =>
+      (
+        await db.query.support_access_grants.findFirst({
+          where: eq(support_access_grants.id, id),
+        })
+      )?.status;
+    expect(await statusOf(emergency!.id)).toBe('revoked');
+    expect(await statusOf(standard!.id)).toBe('active');
+  });
+
   test('rejects targets that are not platform admins', async () => {
     const admin = await insertQualifyingAdmin();
     const target = await insertEligibleCandidate();
@@ -689,7 +823,7 @@ describe('admin.users.setAdminPermissions', () => {
     await expect(
       caller.admin.users.setAdminPermissions({
         userId: target.id,
-        permissions: { canViewSessions: true },
+        permissions: { canAccessFactory: true },
       })
     ).rejects.toMatchObject({ code: 'BAD_REQUEST' });
   });
@@ -900,6 +1034,56 @@ describe('admin role change audit logging', () => {
       );
   }
 
+  test('grants and revokes KFactory independently with actor, target and previous state', async () => {
+    const operator = await insertQualifyingAdmin();
+    const target = await insertQualifyingAdmin({ is_super_admin: false, can_view_sessions: true });
+    const caller = await createSessionCallerForUser(operator.id);
+    expect((await caller.admin.getPermissions()).canAccessFactory).toBe(false);
+    expect(target.can_access_factory).toBe(false);
+
+    for (const canAccessFactory of [true, false]) {
+      const patch = { userId: target.id, permissions: { canAccessFactory } };
+      const before = await getUser(target.id);
+      const result = await caller.admin.users.setAdminPermissions(patch);
+      expect(result.changed).toBe(true);
+      expect(result.user).toMatchObject({
+        can_access_factory: canAccessFactory,
+        can_view_sessions: true,
+        is_super_admin: false,
+      });
+      const roster = await caller.admin.users.listPlatformAdmins();
+      expect(roster.admins.find(user => user.id === target.id)).toMatchObject(result.user);
+      const updated = await getUser(target.id);
+      expect(updated.web_session_pepper).not.toBe(before.web_session_pepper);
+      expect(updated.api_token_pepper).not.toBe(before.api_token_pepper);
+      const targetCaller = await createSessionCallerForUser(target.id);
+      expect((await targetCaller.admin.getPermissions()).canAccessFactory).toBe(canAccessFactory);
+
+      expect((await caller.admin.users.setAdminPermissions(patch)).changed).toBe(false);
+      expect((await getUser(target.id)).web_session_pepper).toBe(updated.web_session_pepper);
+    }
+
+    const notes = await getUserAdminNotes(target.id);
+    expect(notes.map(note => note.note_content).sort()).toEqual([
+      'Granted KFactory access.',
+      'Revoked KFactory access.',
+    ]);
+    expect(notes.every(note => note.admin_kilo_user_id === operator.id)).toBe(true);
+    const audits = await getRoleAudits(target.id);
+    for (const canAccessFactory of [true, false]) {
+      const message = canAccessFactory ? 'Granted KFactory access.' : 'Revoked KFactory access.';
+      expect(audits.find(audit => audit.message === message)).toMatchObject({
+        action: 'admin.permissions.set',
+        actor_id: operator.id,
+        target_id: target.id,
+        metadata: {
+          changes: { can_access_factory: canAccessFactory },
+          previous: { canAccessFactory: !canAccessFactory, canViewSessions: true },
+        },
+      });
+    }
+  });
+
   test('granting and revoking platform admin access records the previous roles', async () => {
     const superadmin = await insertQualifyingAdmin();
     const candidate = await insertEligibleCandidate();
@@ -976,5 +1160,158 @@ describe('admin role change audit logging', () => {
     expect((await proofRevocation(candidate.id, permissionProof.id))?.revoked_reason).toBe(
       'permission_change'
     );
+  });
+});
+
+describe('admin.users.searchKFactoryCandidates', () => {
+  test('non-superadmin callers cannot search users for KFactory access', async () => {
+    const ordinaryAdmin = await insertQualifyingAdmin({ is_super_admin: false });
+    const caller = await createSessionCallerForUser(ordinaryAdmin.id);
+    await expect(
+      caller.admin.users.searchKFactoryCandidates({ query: 'candidate' })
+    ).rejects.toMatchObject({ code: 'FORBIDDEN' });
+  });
+
+  test('finds non-admin users by email, name, or id and includes their KFactory state', async () => {
+    const operator = await insertQualifyingAdmin();
+    const unique = crypto.randomUUID();
+    const target = await insertEligibleCandidate({
+      google_user_email: `kfactory-${unique}@example.com`,
+      google_user_name: `KFactory Person ${unique}`,
+      can_access_factory: true,
+    });
+    const caller = await createSessionCallerForUser(operator.id);
+
+    for (const query of [target.google_user_email, `Person ${unique}`, target.id]) {
+      const results = await caller.admin.users.searchKFactoryCandidates({ query });
+      expect(results).toEqual(
+        expect.arrayContaining([
+          expect.objectContaining({
+            id: target.id,
+            can_access_factory: true,
+            is_admin: false,
+          }),
+        ])
+      );
+    }
+  });
+});
+
+describe('admin.users.setKFactoryAccess', () => {
+  test('requires superadmin and leaves the target unchanged for ordinary admins', async () => {
+    const ordinaryAdmin = await insertQualifyingAdmin({ is_super_admin: false });
+    const target = await insertEligibleCandidate({ can_access_factory: false });
+    const caller = await createSessionCallerForUser(ordinaryAdmin.id);
+
+    await expect(
+      caller.admin.users.setKFactoryAccess({ userId: target.id, canAccessFactory: true })
+    ).rejects.toMatchObject({ code: 'FORBIDDEN' });
+    expect((await getUser(target.id)).can_access_factory).toBe(false);
+  });
+
+  test('rejects an unknown target', async () => {
+    const operator = await insertQualifyingAdmin();
+    const caller = await createSessionCallerForUser(operator.id);
+    await expect(
+      caller.admin.users.setKFactoryAccess({
+        userId: 'missing-kfactory-target',
+        canAccessFactory: true,
+      })
+    ).rejects.toMatchObject({ code: 'NOT_FOUND' });
+  });
+
+  test('grants and revokes a non-admin without promoting them, rotating credentials and recording notes and audit', async () => {
+    const operator = await insertQualifyingAdmin();
+    const target = await insertEligibleCandidate({
+      is_admin: false,
+      can_access_factory: false,
+      web_session_pepper: 'before-kfactory-web',
+      api_token_pepper: 'before-kfactory-api',
+    });
+    const caller = await createSessionCallerForUser(operator.id);
+
+    const granted = await caller.admin.users.setKFactoryAccess({
+      userId: target.id,
+      canAccessFactory: true,
+    });
+    expect(granted).toMatchObject({
+      changed: true,
+      user: { id: target.id, is_admin: false, can_access_factory: true },
+    });
+
+    const afterGrant = await getUser(target.id);
+    expect(afterGrant.is_admin).toBe(false);
+    expect(afterGrant.is_super_admin).toBe(false);
+    expect(afterGrant.can_access_factory).toBe(true);
+    expect(afterGrant.web_session_pepper).not.toBe('before-kfactory-web');
+    expect(afterGrant.api_token_pepper).not.toBe('before-kfactory-api');
+
+    const noop = await caller.admin.users.setKFactoryAccess({
+      userId: target.id,
+      canAccessFactory: true,
+    });
+    expect(noop.changed).toBe(false);
+    expect((await getUser(target.id)).web_session_pepper).toBe(afterGrant.web_session_pepper);
+
+    const revoked = await caller.admin.users.setKFactoryAccess({
+      userId: target.id,
+      canAccessFactory: false,
+    });
+    expect(revoked).toMatchObject({
+      changed: true,
+      user: { id: target.id, is_admin: false, can_access_factory: false },
+    });
+    const afterRevoke = await getUser(target.id);
+    expect(afterRevoke.is_admin).toBe(false);
+    expect(afterRevoke.web_session_pepper).not.toBe(afterGrant.web_session_pepper);
+
+    const notes = await getUserAdminNotes(target.id);
+    expect(notes.map(note => note.note_content).sort()).toEqual([
+      'Granted KFactory access.',
+      'Revoked KFactory access.',
+    ]);
+    expect(notes.every(note => note.admin_kilo_user_id === operator.id)).toBe(true);
+
+    const audits = await db
+      .select()
+      .from(admin_action_audit_logs)
+      .where(
+        and(
+          eq(admin_action_audit_logs.target_type, 'user'),
+          eq(admin_action_audit_logs.target_id, target.id),
+          eq(admin_action_audit_logs.action, 'admin.kfactory_access.set')
+        )
+      );
+    expect(audits.find(audit => audit.message === 'Granted KFactory access')).toMatchObject({
+      actor_id: operator.id,
+      target_id: target.id,
+      metadata: {
+        canAccessFactory: true,
+        previous: { canAccessFactory: false },
+      },
+    });
+    expect(audits.find(audit => audit.message === 'Revoked KFactory access')).toMatchObject({
+      actor_id: operator.id,
+      metadata: {
+        canAccessFactory: false,
+        previous: { canAccessFactory: true },
+      },
+    });
+    expect(
+      audits.find(audit => audit.message === 'KFactory access already as requested')
+    ).toMatchObject({
+      metadata: { canAccessFactory: true, changed: false },
+    });
+  });
+
+  test('revokes step-up proofs when KFactory access changes', async () => {
+    const operator = await insertQualifyingAdmin();
+    const target = await insertEligibleCandidate();
+    const caller = await createSessionCallerForUser(operator.id);
+    const proof = await insertStepUpProof(target.id, 'kfactory-change-session');
+
+    await caller.admin.users.setKFactoryAccess({ userId: target.id, canAccessFactory: true });
+
+    expect((await proofRevocation(target.id, proof.id))?.revoked_reason).toBe('permission_change');
   });
 });

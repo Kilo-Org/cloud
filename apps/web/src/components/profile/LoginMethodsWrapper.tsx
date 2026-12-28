@@ -16,6 +16,7 @@ import { AuthProviderIdSchema, getProviderById } from '@/lib/auth/provider-metad
 import { CardLoadFailure } from '@/components/CardLoadFailure';
 import { DiscordGuildStatus } from './DiscordGuildStatus';
 import type { SignInMethodChallenge } from './SignInMethodCodeDialog';
+import { accountQueryRetryDelay, retryTransientAccountQuery } from './account-query-retry';
 
 type LoginMethodsWrapperProps = {
   primaryEmail: string;
@@ -25,12 +26,17 @@ type LoginMethodsWrapperProps = {
    */
   callbackPath?: string;
   shell?: boolean;
+  /** The UTS browser session reference for passkey enrollment re-authentication. */
+  sessionRef?: string | null;
+  claudeSignInConfigured?: boolean;
 };
 
 export function LoginMethodsWrapper({
   primaryEmail,
   callbackPath,
   shell = false,
+  sessionRef = null,
+  claudeSignInConfigured = false,
 }: LoginMethodsWrapperProps) {
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
   const [successMessage, setSuccessMessage] = useState<string | null>(null);
@@ -43,10 +49,17 @@ export function LoginMethodsWrapper({
 
   const {
     data: providersData,
-    isLoading: loading,
+    isPending,
+    isFetching,
     error: providersError,
     refetch: refetchProviders,
-  } = useQuery(trpc.user.getAuthProviders.queryOptions());
+  } = useQuery(
+    trpc.user.getAuthProviders.queryOptions(undefined, {
+      trpc: { context: { skipBatch: true } },
+      retry: retryTransientAccountQuery,
+      retryDelay: accountQueryRetryDelay,
+    })
+  );
 
   useEffect(() => {
     const error = searchParams.get('error');
@@ -69,10 +82,14 @@ export function LoginMethodsWrapper({
 
   const providers = providersData?.providers || [];
   const hasDiscordLinked = providers.some(p => p.provider === 'discord');
+  // During SSR and the first client render an unhydrated query is pending but
+  // not fetching, so `isLoading` would emit empty cards and then swap to the
+  // skeleton on hydration. `isPending` keeps both renders on the skeleton.
+  const loading = isPending || (isFetching && !providersData);
 
   // A failed read must not render as an account with no sign-in methods: that
   // is a different answer, and on a shell page it is the only thing on screen.
-  if (providersError && !providersData) {
+  if (providersError && !providersData && !loading) {
     return (
       <CardLoadFailure
         title="Could not load your sign-in methods"
@@ -88,9 +105,14 @@ export function LoginMethodsWrapper({
 
   if (loading) {
     return (
-      <div className="grid items-stretch gap-6 lg:grid-cols-2">
+      <div
+        className="grid items-start gap-6 lg:grid-cols-2"
+        role="status"
+        aria-busy="true"
+        aria-label="Loading your sign-in methods"
+      >
         {/* Left Card Skeleton */}
-        <Card className="h-full w-full rounded-xl shadow-sm">
+        <Card className="w-full rounded-xl shadow-sm">
           <CardContent className="space-y-6 pt-6">
             <div className="space-y-3">
               <div className="flex items-center gap-2">
@@ -115,57 +137,61 @@ export function LoginMethodsWrapper({
           </CardContent>
         </Card>
 
-        {/* Right Card Skeleton */}
-        <Card className="h-full w-full rounded-xl shadow-sm">
-          <CardContent className="space-y-6 pt-6">
-            <div className="space-y-3">
-              <div className="flex items-center gap-2">
-                <Skeleton className="h-4 w-4" />
-                <Skeleton className="h-4 w-32" />
-              </div>
-              <div className="space-y-2">
-                <div className="flex items-center justify-between rounded-lg border p-3">
-                  <div className="flex items-center gap-3">
-                    <Skeleton className="h-6 w-6" />
-                    <Skeleton className="h-6 w-6 rounded-full" />
-                    <div>
-                      <Skeleton className="mb-1 h-4 w-16" />
-                      <Skeleton className="h-3 w-32" />
-                    </div>
-                  </div>
-                  <Skeleton className="h-8 w-16" />
+        {/* Right Column Skeleton */}
+        <div className="space-y-6">
+          <Card className="w-full rounded-xl shadow-sm">
+            <CardContent className="space-y-6 pt-6">
+              <div className="space-y-3">
+                <div className="flex items-center gap-2">
+                  <Skeleton className="h-4 w-4" />
+                  <Skeleton className="h-4 w-32" />
                 </div>
-                <div className="flex items-center justify-between rounded-lg border p-3">
-                  <div className="flex items-center gap-3">
-                    <Skeleton className="h-6 w-6" />
-                    <Skeleton className="h-6 w-6 rounded-full" />
-                    <div>
-                      <Skeleton className="mb-1 h-4 w-16" />
-                      <Skeleton className="h-3 w-28" />
+                <div className="space-y-2">
+                  <div className="flex items-center justify-between rounded-lg border p-3">
+                    <div className="flex items-center gap-3">
+                      <Skeleton className="h-6 w-6" />
+                      <Skeleton className="h-6 w-6 rounded-full" />
+                      <div>
+                        <Skeleton className="mb-1 h-4 w-16" />
+                        <Skeleton className="h-3 w-32" />
+                      </div>
                     </div>
+                    <Skeleton className="h-8 w-16" />
                   </div>
-                  <Skeleton className="h-8 w-16" />
+                  <div className="flex items-center justify-between rounded-lg border p-3">
+                    <div className="flex items-center gap-3">
+                      <Skeleton className="h-6 w-6" />
+                      <Skeleton className="h-6 w-6 rounded-full" />
+                      <div>
+                        <Skeleton className="mb-1 h-4 w-16" />
+                        <Skeleton className="h-3 w-28" />
+                      </div>
+                    </div>
+                    <Skeleton className="h-8 w-16" />
+                  </div>
                 </div>
               </div>
-            </div>
-          </CardContent>
-        </Card>
+            </CardContent>
+          </Card>
 
-        {/* Passkeys Card Skeleton */}
-        <Card className="h-full w-full rounded-xl shadow-sm">
-          <CardContent className="space-y-6 pt-6">
-            <div className="space-y-3">
-              <div className="flex items-center gap-2">
-                <Skeleton className="h-4 w-4" />
-                <Skeleton className="h-4 w-20" />
-              </div>
-              <div className="space-y-2">
-                <Skeleton className="h-[62px] w-full rounded-lg" />
-                <Skeleton className="h-10 w-full" />
-              </div>
-            </div>
-          </CardContent>
-        </Card>
+          {/* Passkeys Card Skeleton is omitted in the app shell, matching the loaded view. */}
+          {shell ? null : (
+            <Card className="w-full rounded-xl shadow-sm">
+              <CardContent className="space-y-6 pt-6">
+                <div className="space-y-3">
+                  <div className="flex items-center gap-2">
+                    <Skeleton className="h-4 w-4" />
+                    <Skeleton className="h-4 w-20" />
+                  </div>
+                  <div className="space-y-2">
+                    <Skeleton className="h-[62px] w-full rounded-lg" />
+                    <Skeleton className="h-10 w-full" />
+                  </div>
+                </div>
+              </CardContent>
+            </Card>
+          )}
+        </div>
       </div>
     );
   }
@@ -195,7 +221,7 @@ export function LoginMethodsWrapper({
         />
       )}
 
-      <div className="grid items-stretch gap-6 lg:grid-cols-2">
+      <div className="grid items-start gap-6 lg:grid-cols-2">
         <LoginMethodsCard
           primaryEmail={primaryEmail}
           providers={providers}
@@ -204,19 +230,22 @@ export function LoginMethodsWrapper({
           readOnly={shell}
           codeChallenge={codeChallenge}
           onCodeChallengeChange={setCodeChallenge}
+          claudeSignInConfigured={claudeSignInConfigured}
         />
-        <ConnectedAccountsCard
-          providers={providers}
-          onRefetch={refetchProviders}
-          onError={setErrorMessage}
-          readOnly={shell}
-          codeChallenge={codeChallenge}
-          onCodeChallengeChange={setCodeChallenge}
-        />
-        {/* Passkeys are managed by the app's own Passkeys screen. Enrolling one
-            needs the web session's step-up route, which the shell cookie cannot
-            present, and the app already lists, adds, renames and deletes them. */}
-        {shell ? null : <PasskeysCard />}
+        <div className="space-y-6">
+          <ConnectedAccountsCard
+            providers={providers}
+            onRefetch={refetchProviders}
+            onError={setErrorMessage}
+            readOnly={shell}
+            codeChallenge={codeChallenge}
+            onCodeChallengeChange={setCodeChallenge}
+          />
+          {/* Passkeys are managed by the app's own Passkeys screen. Enrolling one
+              needs the web session's step-up route, which the shell cookie cannot
+              present, and the app already lists, adds, renames and deletes them. */}
+          {shell ? null : <PasskeysCard sessionRef={sessionRef} pathname={callbackPath} />}
+        </div>
       </div>
 
       <DiscordGuildStatus hasDiscordLinked={hasDiscordLinked} shell={shell} />

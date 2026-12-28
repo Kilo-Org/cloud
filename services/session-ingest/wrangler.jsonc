@@ -3,13 +3,15 @@
   "name": "session-ingest",
   "account_id": "e115e769bcdd4c3d66af59d3332cb394",
   "main": "src/index.ts",
-  "compatibility_date": "2026-01-27",
-  // The invalidation route verifies STS tokens with jose (@kilocode/verify); before 2026-03-03 this
-  // flag keeps a caught verification failure from surfacing as an unhandled rejection
-  // (panva/jose#892). The staging block inherits it.
-  "compatibility_flags": ["nodejs_compat", "unhandled_rejection_after_microtask_checkpoint"],
+  "compatibility_date": "2026-06-03",
+  // The invalidation route verifies STS tokens with jose (@kilocode/verify). From 2026-03-03 on,
+  // workerd no longer reports a caught verification failure as an unhandled rejection and refuses
+  // `unhandled_rejection_after_microtask_checkpoint` (panva/jose#892), so this date carries the fix
+  // without the flag.
+  "compatibility_flags": ["nodejs_compat", "webcrypto_modern_algorithms"],
+  "triggers": { "crons": ["* * * * *"] },
   "dev": {
-    "port": 8800,
+    "port": 8821,
     "local_protocol": "http",
     "ip": "0.0.0.0",
   },
@@ -24,28 +26,22 @@
     "mode": "smart",
   },
   "vars": {
-    "DIRECT_INGEST_PERCENT": "100",
     "DIRECT_INGEST_MAX_BYTES": "4194304",
     "SESSION_SHARE_TOKEN_MIN_IAT": "0",
-    // Where every runtime secret read goes: `secrets-store` (the Secrets Store binding below) or
-    // `sts` (the bundle over the `STS` binding). An absent value means `secrets-store`; any other
-    // value refuses every read. The `sts` source never falls back to the Secrets Store.
-    "SECRETS_SOURCE": "sts",
-    // The completed cutover no longer compares the retained Store value on share-token use.
-    "SECRETS_COMPARE_ENABLED": "false",
-    "KILO_TOKEN_ADMISSION_OBSERVATION_ENABLED": "true",
     "WORKER_ENV": "production",
-    "USER_BEARER_ACCEPT": "legacy-and-uts",
-    "SESSION_ACCESS_INVALIDATE_CREDENTIAL_ACCEPT": "legacy-and-sts",
     "STS_ENVIRONMENT": "production",
   },
   "observability": {
     "enabled": true,
+    "logs": { "enabled": true, "invocation_logs": false },
     // Traces stay off: a trace records outbound URLs, and a Worker that binds STS records none
     // (services/sts/test/repo/worker-configs.ts).
     "traces": { "enabled": false },
   },
   "logpush": true,
+  // Preview URLs would expose live and older versions bound to production resources
+  // outside the ingest.kilosessions.ai custom domain's WAF and Access controls.
+  "preview_urls": false,
   "routes": [
     {
       "pattern": "ingest.kilosessions.ai",
@@ -84,6 +80,10 @@
         "name": "CONNECTION_TICKET_DO",
         "class_name": "ConnectionTicketDO",
       },
+      {
+        "name": "TENANT_CONNECTION_DO",
+        "class_name": "TenantConnectionDO",
+      },
     ],
   },
   "migrations": [
@@ -98,6 +98,10 @@
     {
       "tag": "v3",
       "new_sqlite_classes": ["ConnectionTicketDO"],
+    },
+    {
+      "tag": "v4",
+      "new_sqlite_classes": ["TenantConnectionDO"],
     },
   ],
   "r2_buckets": [
@@ -116,7 +120,7 @@
     "consumers": [
       {
         "queue": "session-ingest-processing",
-        "max_retries": 3,
+        "max_retries": 10,
         "dead_letter_queue": "session-ingest-dlq",
       },
     ],
@@ -125,6 +129,7 @@
     {
       "binding": "O11Y",
       "service": "o11y",
+      "props": { "caller": "session-ingest" },
     },
     {
       "binding": "NOTIFICATIONS",
@@ -133,7 +138,8 @@
     },
     // STS serves the runtime secret bundle over the account-internal binding. `props.caller` is
     // what STS authorizes on and must equal this Worker's top-level name; services/sts/policy/
-    // session-ingest.yaml grants NEXTAUTH_SECRET, INTERNAL_API_SECRET and SESSION_SHARE_JWT_SECRET.
+    // session-ingest.yaml grants NEXTAUTH_SECRET and SESSION_SHARE_JWT_SECRET. INTERNAL_API_SECRET
+    // has no production read: a shared-key rollback must restore the grant first.
     {
       "binding": "STS",
       "service": "sts",
@@ -146,95 +152,14 @@
       "entrypoint": "FeedReader",
       "props": { "caller": "session-ingest" },
     },
-  ],
-  "secrets_store_secrets": [
+    // The durable worktree-deletion journal tombstones its sessions in Session Sync and carries a
+    // user rename into the hosted summary. services/sts/policy/session-ingest.yaml grants the
+    // `session-sync:hosted-lifecycle.write` scope over STS; the binding alone carries no authority.
     {
-      "binding": "NEXTAUTH_SECRET_PROD",
-      "store_id": "342a86d9e3a94da698e82d0c6e2a36f0",
-      "secret_name": "NEXTAUTH_SECRET_PROD",
-      // To set: wrangler secrets-store secret create 342a86d9e3a94da698e82d0c6e2a36f0 --name NEXTAUTH_SECRET_PROD --scopes workers
-      // docs https://developers.cloudflare.com/workers/wrangler/commands/#secrets-store-secret
-    },
-    {
-      "binding": "INTERNAL_API_SECRET_PROD",
-      "store_id": "342a86d9e3a94da698e82d0c6e2a36f0",
-      "secret_name": "INTERNAL_API_SECRET_PROD",
-    },
-    {
-      "binding": "SESSION_SHARE_JWT_SECRET_PROD",
-      "store_id": "342a86d9e3a94da698e82d0c6e2a36f0",
-      // This Worker both signs and verifies share tokens, so `pnpm dev:env`
-      // generates a random local value; no other service reads it.
-      // @dev-generate base64 32
-      "secret_name": "SESSION_SHARE_JWT_SECRET_PROD",
+      "binding": "SESSION_SYNC",
+      "service": "session-sync",
     },
   ],
-
-  // The one named environment. Wrangler refuses any other `--env` instead of
-  // resolving it to this production config and its bindings.
-  //
-  // `staging` is closed until its own database, bucket, queue, signer and
-  // internal secret exist. It binds only the three Durable Object classes the
-  // live staging script already has: no Hyperdrive, KV, R2, queue producer or
-  // consumer, service, O11Y sink or Secrets Store entry. Bindings are not
-  // inherited, so only the ones listed here exist; the empty lists record that
-  // on purpose. Those Durable Objects and their alarms can still run against
-  // their own storage, but no request, RPC or alarm can reach a database,
-  // bucket, queue, service or secret: there is no binding for one.
-  // It has no route, no workers.dev or preview URL, no schedule and no Workers
-  // Logs. Logpush is on, as in every block (services/sts/test/repo/worker-configs.test.ts),
-  // so alarms that still run in former staging objects reach Axiom while it is
-  // closed; their exported diagnostic fields are redacted, not old user or session IDs.
-  // The migrations are the live staging lineage, v1-v2, so a deploy applies no
-  // Durable Object class change. `ConnectionTicketDO` (v3) is left out: its
-  // class is exported but has no namespace or binding here, and the ticket
-  // routes refuse without it. src/wrangler-config.test.ts asserts both blocks.
-  "env": {
-    "staging": {
-      "name": "session-ingest-staging",
-      "workers_dev": false,
-      "preview_urls": false,
-      "routes": [],
-      "triggers": { "crons": [] },
-      "logpush": true,
-      "observability": { "enabled": false, "traces": { "enabled": false } },
-      "vars": {
-        "DIRECT_INGEST_PERCENT": "100",
-        "DIRECT_INGEST_MAX_BYTES": "4194304",
-        "SESSION_SHARE_TOKEN_MIN_IAT": "0",
-      },
-      "durable_objects": {
-        "bindings": [
-          {
-            "name": "SESSION_INGEST_DO",
-            "class_name": "SessionIngestDO",
-          },
-          {
-            "name": "SESSION_ACCESS_CACHE_DO",
-            "class_name": "SessionAccessCacheDO",
-          },
-          {
-            "name": "USER_CONNECTION_DO",
-            "class_name": "UserConnectionDO",
-          },
-        ],
-      },
-      "migrations": [
-        {
-          "tag": "v1",
-          "new_sqlite_classes": ["SessionIngestDO", "SessionAccessCacheDO"],
-        },
-        {
-          "tag": "v2",
-          "new_sqlite_classes": ["UserConnectionDO"],
-        },
-      ],
-      "kv_namespaces": [],
-      "hyperdrive": [],
-      "r2_buckets": [],
-      "queues": { "producers": [], "consumers": [] },
-      "services": [],
-      "secrets_store_secrets": [],
-    },
-  },
+  // Production only. Declared empty so Wrangler refuses any `--env` (staging, preview).
+  "env": {},
 }

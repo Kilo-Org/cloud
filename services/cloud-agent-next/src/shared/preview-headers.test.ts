@@ -152,6 +152,22 @@ describe('sanitizePreviewResponseHeaders', () => {
     );
     expect(sanitized).toEqual([{ name: 'Set-Cookie', value: 'a=1; Secure; Path=/' }]);
   });
+
+  it('drops upstream CORS response headers', () => {
+    const sanitized = sanitizePreviewResponseHeaders(
+      [
+        { name: 'Access-Control-Allow-Origin', value: 'https://evil.test' },
+        { name: 'access-control-allow-credentials', value: 'true' },
+        { name: 'Access-Control-Allow-Headers', value: 'x-secret' },
+        { name: 'Access-Control-Allow-Methods', value: 'GET' },
+        { name: 'Access-Control-Expose-Headers', value: 'x-secret' },
+        { name: 'Access-Control-Max-Age', value: '600' },
+        { name: 'Content-Type', value: 'text/html' },
+      ],
+      { secure: true }
+    );
+    expect(sanitized).toEqual([{ name: 'Content-Type', value: 'text/html' }]);
+  });
 });
 
 describe('rewritePreviewLocation', () => {

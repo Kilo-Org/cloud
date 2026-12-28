@@ -7,28 +7,28 @@ import {
   CUSTOM_ROUTER_EVAL_PLAN_PATH,
   CUSTOM_ROUTER_EVAL_RESULT_PATH,
   CustomRouterDecideRequestSchema,
+  customRouterBenchmarkContext,
   customRouterEntryKey,
   InternalClientEvalCaseRequestSchema,
   InternalClientEvalPlanRequestSchema,
   InternalClientEvalResultRequestSchema,
-  detectRequiredInputModalities,
-  estimateRoutingTokens,
   isVirtualAutoModelId,
-  normalizeClassifierInput,
+  normalizeRoutingRequest,
   parseCustomRouterModelId,
   poolAliasTargets,
   signAutoDecision,
+  type ClassifierPolicy,
   type CustomRouterDecideResponse,
   type CustomRouterDefinition,
   type MirrorPayload,
 } from '@kilocode/auto-routing-contracts';
 import type { OrganizationRole } from '@kilocode/db';
-import { formatError, getCachedSecret } from '@kilocode/worker-utils';
+import { formatError } from '@kilocode/worker-utils';
 import { canSpendPaidUsage } from '@kilocode/worker-utils/account-access';
 import { readBoundedStream } from '@kilocode/worker-utils/bounded-stream-reader';
 import type { Context, Handler } from 'hono';
 import type * as z from 'zod';
-import { customRouterBenchmarkContext, forwardClientEval } from './benchmark-origin';
+import { forwardClientEval } from './benchmark-origin';
 import { readAutoRoutingSecret, requestContext } from './secrets';
 import {
   authenticateCaller,
@@ -36,7 +36,6 @@ import {
   customRouterErrorResponse,
   DEPENDENCY_RETRY_AFTER_SECONDS,
   loadPayerBalanceUsd,
-  loadOrganizationBalanceUsd,
   type Caller,
 } from './caller-auth';
 import {
@@ -47,6 +46,7 @@ import {
   publicCustomRouterDecision,
 } from './custom-router-decision';
 import {
+  findConfiguredUnavailableModelIds,
   findServingCustomRouter,
   findCustomRouterById,
   type CustomRouterOwner,
@@ -54,7 +54,7 @@ import {
 } from './custom-router-store';
 import { runDecision } from './decide';
 import type { HonoEnv } from './hono-env';
-import { deniedOrganizationModelIds } from './organization-policy';
+import { organizationRoutingPolicy } from './organization-policy';
 
 function publicHandler(handle: (c: Context<HonoEnv>) => Promise<Response>): Handler<HonoEnv> {
   return async c => {
@@ -132,7 +132,8 @@ async function requireEvalPayerPaidUsageBalance(caller: Caller): Promise<void> {
   if (canSpendPaidUsage(caller.userBalanceMicrodollars / 1_000_000)) return;
   if (
     caller.organizationId !== null &&
-    canSpendPaidUsage(await loadOrganizationBalanceUsd(caller.db, caller.organizationId))
+    caller.organizationBalanceMicrodollars !== null &&
+    canSpendPaidUsage(caller.organizationBalanceMicrodollars / 1_000_000)
   ) {
     return;
   }
@@ -203,18 +204,38 @@ export const publicDecideHandler = publicHandler(async c => {
       })
     ),
   ];
-  const policyDeniedModelIds =
-    caller.organizationId === null
-      ? []
-      : await deniedOrganizationModelIds(
-          c.env,
-          {
-            userId: caller.userId,
-            organizationId: caller.organizationId,
-            modelIds: gatewayModelIds,
-          },
-          requestContext(c)
-        );
+  let policyDeniedModelIds: string[] | null;
+  let classifierPolicy: ClassifierPolicy = {};
+  if (caller.organizationId === null) {
+    if (gatewayModelIds.length === 0) {
+      policyDeniedModelIds = [];
+    } else {
+      // Personal CLI decisions do not call the gateway (no org policy and no worker-side
+      // catalog-mode provider catalog); gateway redemption still resolves catalog-mode bespoke
+      // entries and blocks unavailable targets before inference.
+      const unavailable = new Set(await findConfiguredUnavailableModelIds(c.env));
+      policyDeniedModelIds = gatewayModelIds.filter(id => unavailable.has(id));
+    }
+  } else {
+    const policy = await organizationRoutingPolicy(
+      c.env,
+      {
+        userId: caller.userId,
+        organizationId: caller.organizationId,
+        modelIds: gatewayModelIds,
+      },
+      requestContext(c)
+    );
+    policyDeniedModelIds = gatewayModelIds.length === 0 ? [] : (policy?.deniedModelIds ?? null);
+    // An unknown policy permits no classifier; null is the gateway's answer for an unrestricted one.
+    const allowedClassifiers =
+      policy?.allowedClassifiers === undefined ? {} : policy.allowedClassifiers;
+    classifierPolicy = {
+      ...(policy?.classifierProvider && { classifierProvider: policy.classifierProvider }),
+      ...(allowedClassifiers && { allowedClassifiers }),
+      ...(policy?.regionalClassifiers && { regionalClassifiers: policy.regionalClassifiers }),
+    };
+  }
   // An unreadable policy admits no gateway entry. The listed client entries can still serve;
   // without one the request is retryable, not a permanently unavailable router.
   if (
@@ -236,14 +257,16 @@ export const publicDecideHandler = publicHandler(async c => {
   const deniedModelIds = policyDeniedModelIds ?? gatewayModelIds;
 
   const body = { model: request.model, messages: request.messages, tools: request.tools };
-  const input = normalizeClassifierInput('chat_completions', body);
-  if (!input) throw new CustomRouterError('invalid_request', 'Messages cannot be classified');
-  const requiredInputModalities = detectRequiredInputModalities(body);
-  const promptTokensEstimate = estimateRoutingTokens(body);
+  const normalized = normalizeRoutingRequest('chat_completions', body);
+  if (!normalized) {
+    throw new CustomRouterError('invalid_request', 'Messages cannot be classified');
+  }
+  const { input, requiredInputModalities, promptTokensEstimate } = normalized;
   const payload: MirrorPayload = {
     input,
     router: router.baseRouter,
     ...(deniedModelIds.length > 0 ? { routingPolicy: { deniedModelIds } } : {}),
+    ...classifierPolicy,
     ...(requiredInputModalities.length > 0 || promptTokensEstimate > 0
       ? {
           constraints: {
@@ -341,14 +364,7 @@ export const publicDecideHandler = publicHandler(async c => {
           }
         : {}),
     },
-    // A lazy binding, not an eager read: `getCachedSecret` keeps the resolved value for the
-    // isolate, so one read serves every later request whichever source `SECRETS_SOURCE` selects.
-    await getCachedSecret(
-      {
-        get: () => readAutoRoutingSecret(c.env, 'AUTO_ROUTING_DECISION_SECRET', requestContext(c)),
-      },
-      'AUTO_ROUTING_DECISION_SECRET'
-    )
+    await readAutoRoutingSecret(c.env, 'AUTO_ROUTING_DECISION_SECRET', requestContext(c))
   );
   return c.json({ decision, decisionId } satisfies CustomRouterDecideResponse);
 });
@@ -380,7 +396,7 @@ async function loadEditableRouter(
   }
   requirePaidUsageBalance(
     router.ownerType === 'org'
-      ? await loadOrganizationBalanceUsd(caller.db, router.ownerId)
+      ? (caller.organizationBalanceMicrodollars ?? 0) / 1_000_000
       : caller.userBalanceMicrodollars / 1_000_000
   );
   return router;

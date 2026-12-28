@@ -1,12 +1,26 @@
 const mockGetBlobContent = jest.fn();
 const mockFetchSessionSnapshot = jest.fn();
+const mockFetchSessionMessagesPage = jest.fn();
+const mockFetchCloudAgentSessionHistory = jest.fn();
+const mockRedisGet = jest.fn();
+const mockRedisSet = jest.fn();
 
 jest.mock('@/lib/r2/cli-sessions', () => ({
   getBlobContent: (...args: unknown[]) => mockGetBlobContent(...args),
 }));
 
+jest.mock('@kilocode/web-shared/lib/redis', () => ({
+  getRedisClient: async () => ({ get: mockRedisGet, set: mockRedisSet }),
+  getDeferredRedisClient: async () => ({ get: mockRedisGet, set: mockRedisSet }),
+}));
+
 jest.mock('@/lib/session-ingest-client', () => ({
   fetchSessionSnapshot: (...args: unknown[]) => mockFetchSessionSnapshot(...args),
+  fetchSessionMessagesPage: (...args: unknown[]) => mockFetchSessionMessagesPage(...args),
+}));
+
+jest.mock('@/lib/cloud-agent-session-history', () => ({
+  fetchCloudAgentSessionHistory: (...args: unknown[]) => mockFetchCloudAgentSessionHistory(...args),
 }));
 
 import { db } from '@kilocode/web-shared/lib/drizzle';
@@ -22,6 +36,7 @@ import {
   cliSessions,
   cli_sessions_v2,
   cloud_agent_sessions,
+  cloud_agent_worktrees,
   cloud_billing_sku,
   container_usage_interval,
 } from '@kilocode/db/schema';
@@ -31,9 +46,22 @@ async function insertAdmin(overrides: Parameters<typeof insertTestUser>[0] = {})
 }
 
 describe('admin.sessionTraces authorization', () => {
+  // The window is a plain get/set pair on a key; this store reproduces it.
+  let windows: Map<string, string>;
+
   beforeEach(() => {
     mockGetBlobContent.mockReset();
     mockFetchSessionSnapshot.mockReset();
+    mockFetchSessionMessagesPage.mockReset();
+    mockFetchCloudAgentSessionHistory.mockReset();
+    mockRedisGet.mockReset();
+    mockRedisSet.mockReset();
+    windows = new Map();
+    mockRedisGet.mockImplementation(async (key: string) => windows.get(key) ?? null);
+    mockRedisSet.mockImplementation(async (key: string, value: string) => {
+      windows.set(key, value);
+      return 'OK';
+    });
   });
 
   test.each([
@@ -119,6 +147,62 @@ describe('admin.sessionTraces authorization', () => {
     expect(mockFetchSessionSnapshot).not.toHaveBeenCalled();
   });
 
+  test('prefers the workspace manifest over a divergent legacy row', async () => {
+    const manifestOwner = await insertTestUser();
+    const legacyOwner = await insertTestUser();
+    const viewer = await insertAdmin({ can_view_sessions: true });
+    const sessionId = `ses_${crypto.randomUUID().replaceAll('-', '').slice(0, 26)}`;
+    await db.insert(cloud_agent_worktrees).values({
+      worktree_id: `worktree_${crypto.randomUUID()}`,
+      kilo_user_id: manifestOwner.id,
+      session_manifest: [
+        {
+          sessionId,
+          cloudAgentSessionId: `workspace_${crypto.randomUUID()}`,
+          createdAt: new Date().toISOString(),
+        },
+      ],
+    });
+    await db
+      .insert(cli_sessions_v2)
+      .values({ session_id: sessionId, kilo_user_id: legacyOwner.id });
+    mockFetchSessionSnapshot.mockResolvedValue({
+      messages: [{ info: { id: 'msg_manifest' }, parts: [] }],
+    });
+
+    const caller = await createSessionCallerForUser(viewer.id);
+    await expect(
+      caller.admin.sessionTraces.getMessages({ session_id: sessionId })
+    ).resolves.toMatchObject({ format: 'v2' });
+    expect(mockFetchSessionSnapshot).toHaveBeenCalledWith(sessionId, manifestOwner.id);
+  });
+
+  test('a session viewer reads a hosted session that exists only in the workspace manifest', async () => {
+    const owner = await insertTestUser();
+    const viewer = await insertAdmin({ can_view_sessions: true });
+    const sessionId = `ses_${crypto.randomUUID().replaceAll('-', '').slice(0, 26)}`;
+    await db.insert(cloud_agent_worktrees).values({
+      worktree_id: `worktree_${crypto.randomUUID()}`,
+      kilo_user_id: owner.id,
+      session_manifest: [
+        {
+          sessionId,
+          cloudAgentSessionId: `workspace_${crypto.randomUUID()}`,
+          createdAt: new Date().toISOString(),
+        },
+      ],
+    });
+    mockFetchSessionSnapshot.mockResolvedValue({
+      messages: [{ info: { id: 'msg_manifest' }, parts: [] }],
+    });
+
+    const caller = await createSessionCallerForUser(viewer.id);
+    await expect(
+      caller.admin.sessionTraces.getMessages({ session_id: sessionId })
+    ).resolves.toMatchObject({ format: 'v2' });
+    expect(mockFetchSessionSnapshot).toHaveBeenCalledWith(sessionId, owner.id);
+  });
+
   test('a session viewer can resolve and read v1 metadata and blob-backed content', async () => {
     const owner = await insertTestUser();
     const viewer = await insertAdmin({ can_view_sessions: true });
@@ -173,6 +257,243 @@ describe('admin.sessionTraces authorization', () => {
     }
   });
 
+  async function insertV1Session(ownerId: string, title: string) {
+    const [session] = await db
+      .insert(cliSessions)
+      .values({
+        kilo_user_id: ownerId,
+        title,
+        ui_messages_blob_url: `sessions/${crypto.randomUUID()}.json`,
+      })
+      .returning();
+    if (!session) throw new Error('Failed to create v1 session');
+    return session;
+  }
+
+  async function auditsFor(viewerId: string) {
+    return db
+      .select()
+      .from(admin_action_audit_logs)
+      .where(eq(admin_action_audit_logs.actor_id, viewerId));
+  }
+
+  test('a repeated view of one session by one admin inside the window is one audit row', async () => {
+    const owner = await insertTestUser();
+    const viewer = await insertAdmin({ can_view_sessions: true });
+    const session = await insertV1Session(owner.id, 'Refetched support trace');
+    mockGetBlobContent.mockResolvedValue([{ type: 'user', text: 'hello' }]);
+
+    const caller = await createSessionCallerForUser(viewer.id);
+    await caller.admin.sessionTraces.getMessages({ session_id: session.session_id });
+    await caller.admin.sessionTraces.getMessages({ session_id: session.session_id });
+
+    expect(await auditsFor(viewer.id)).toHaveLength(1);
+    expect(mockRedisGet).toHaveBeenCalledTimes(2);
+    expect(mockRedisSet).toHaveBeenCalledTimes(1);
+    expect(mockRedisGet).toHaveBeenCalledWith(
+      `admin:session-view-audit:v1:${viewer.id}:cloud_agent_session.messages.view:${session.session_id}`
+    );
+    expect(mockRedisSet).toHaveBeenCalledWith(
+      `admin:session-view-audit:v1:${viewer.id}:cloud_agent_session.messages.view:${session.session_id}`,
+      '1',
+      { px: 60_000 }
+    );
+  });
+
+  test('two different sessions of one owner inside the window are both audited', async () => {
+    const owner = await insertTestUser();
+    const viewer = await insertAdmin({ can_view_sessions: true });
+    const first = await insertV1Session(owner.id, 'First support trace');
+    const second = await insertV1Session(owner.id, 'Second support trace');
+    mockGetBlobContent.mockResolvedValue([]);
+
+    const caller = await createSessionCallerForUser(viewer.id);
+    await caller.admin.sessionTraces.getMessages({ session_id: first.session_id });
+    await caller.admin.sessionTraces.getMessages({ session_id: second.session_id });
+
+    const audits = await auditsFor(viewer.id);
+    expect(audits).toHaveLength(2);
+    expect(audits.map(audit => audit.metadata)).toEqual([
+      { sessionId: first.session_id },
+      { sessionId: second.session_id },
+    ]);
+  });
+
+  test('a justified view is never coalesced by a reasonless one inside the window', async () => {
+    const owner = await insertTestUser();
+    const viewer = await insertAdmin({ can_view_sessions: true });
+    const session = await insertV1Session(owner.id, 'Justified support trace');
+    mockGetBlobContent.mockResolvedValue([]);
+
+    const caller = await createSessionCallerForUser(viewer.id);
+    await caller.admin.sessionTraces.getMessages({ session_id: session.session_id });
+    await caller.admin.sessionTraces.getMessages({
+      session_id: session.session_id,
+      reason: 'support ticket #4242',
+    });
+
+    const audits = await auditsFor(viewer.id);
+    expect(audits).toHaveLength(2);
+    // A justified access consults no window, so only the reasonless view opened one.
+    expect(mockRedisGet).toHaveBeenCalledTimes(1);
+    expect(mockRedisSet).toHaveBeenCalledTimes(1);
+    expect(audits[1]?.metadata).toEqual({
+      sessionId: session.session_id,
+      reason: 'support ticket #4242',
+    });
+  });
+
+  test('a reason with an email address is stored redacted', async () => {
+    const owner = await insertTestUser();
+    const viewer = await insertAdmin({ can_view_sessions: true });
+    const session = await insertV1Session(owner.id, 'Redacted support trace');
+    mockGetBlobContent.mockResolvedValue([]);
+
+    const caller = await createSessionCallerForUser(viewer.id);
+    await caller.admin.sessionTraces.getMessages({
+      session_id: session.session_id,
+      reason: 'asked by customer@example.com',
+    });
+
+    const [audit] = await auditsFor(viewer.id);
+    expect(audit?.metadata).toEqual({
+      sessionId: session.session_id,
+      reason: 'asked by [redacted-email]',
+    });
+  });
+
+  test.each([
+    ['nul', 'bad\u0000reason'],
+    ['control', 'bad\u0007reason'],
+  ])('a reason with a %s character is rejected at the input boundary', async (_label, reason) => {
+    const owner = await insertTestUser();
+    const viewer = await insertAdmin({ can_view_sessions: true });
+    const session = await insertV1Session(owner.id, 'Rejected support trace');
+
+    const caller = await createSessionCallerForUser(viewer.id);
+    await expect(
+      caller.admin.sessionTraces.getMessages({ session_id: session.session_id, reason })
+    ).rejects.toMatchObject({ code: 'BAD_REQUEST' });
+    expect(await auditsFor(viewer.id)).toEqual([]);
+  });
+
+  test('a failed insert opens no window, so the refetch is audited', async () => {
+    const owner = await insertTestUser();
+    const viewer = await insertAdmin({ can_view_sessions: true });
+    const session = await insertV1Session(owner.id, 'Retried support trace');
+    mockGetBlobContent.mockResolvedValue([]);
+    const insert = jest.spyOn(db, 'insert').mockImplementationOnce((() => {
+      throw new Error('audit table unavailable');
+    }) as never);
+
+    try {
+      const caller = await createSessionCallerForUser(viewer.id);
+      await caller.admin.sessionTraces.getMessages({ session_id: session.session_id });
+      expect(await auditsFor(viewer.id)).toEqual([]);
+      expect(mockRedisSet).not.toHaveBeenCalled();
+
+      await caller.admin.sessionTraces.getMessages({ session_id: session.session_id });
+      expect(await auditsFor(viewer.id)).toHaveLength(1);
+      expect(mockRedisSet).toHaveBeenCalledTimes(1);
+    } finally {
+      insert.mockRestore();
+    }
+  });
+
+  test('an overlapping request audits while the first insert is still in flight', async () => {
+    const owner = await insertTestUser();
+    const viewer = await insertAdmin({ can_view_sessions: true });
+    const session = await insertV1Session(owner.id, 'Overlapping support trace');
+    mockGetBlobContent.mockResolvedValue([]);
+    const released = Promise.withResolvers<void>();
+    const started = Promise.withResolvers<void>();
+    const insert = jest.spyOn(db, 'insert').mockImplementationOnce((() => ({
+      values: () => ({
+        returning: async () => {
+          started.resolve();
+          await released.promise;
+          throw new Error('audit table unavailable');
+        },
+      }),
+    })) as never);
+
+    try {
+      const caller = await createSessionCallerForUser(viewer.id);
+      const held = caller.admin.sessionTraces.getMessages({ session_id: session.session_id });
+      await started.promise;
+
+      // The first request has not opened a window yet, so the second records.
+      await caller.admin.sessionTraces.getMessages({ session_id: session.session_id });
+      expect(await auditsFor(viewer.id)).toHaveLength(1);
+
+      released.resolve();
+      await held;
+      // The failed first request wrote no second row and opened the window only
+      // on success, so the single durable row stands.
+      expect(await auditsFor(viewer.id)).toHaveLength(1);
+      expect(mockRedisSet).toHaveBeenCalledTimes(1);
+    } finally {
+      insert.mockRestore();
+    }
+  });
+
+  test('a Redis outage still returns the transcript and writes the audit row', async () => {
+    const owner = await insertTestUser();
+    const viewer = await insertAdmin({ can_view_sessions: true });
+    const session = await insertV1Session(owner.id, 'Outage support trace');
+    mockGetBlobContent.mockResolvedValue([{ type: 'user', text: 'hello' }]);
+    mockRedisGet.mockRejectedValueOnce(new Error('redis unavailable'));
+    mockRedisSet.mockRejectedValueOnce(new Error('redis unavailable'));
+
+    const caller = await createSessionCallerForUser(viewer.id);
+    await expect(
+      caller.admin.sessionTraces.getMessages({ session_id: session.session_id })
+    ).resolves.toEqual({ messages: [{ type: 'user', text: 'hello' }], format: 'v1' });
+    expect(await auditsFor(viewer.id)).toHaveLength(1);
+  });
+
+  test('an uppercase session id addresses the canonical stored session', async () => {
+    const owner = await insertTestUser();
+    const viewer = await insertAdmin({ can_view_sessions: true });
+    const session = await insertV1Session(owner.id, 'Canonical support trace');
+    mockGetBlobContent.mockResolvedValue([]);
+
+    const caller = await createSessionCallerForUser(viewer.id);
+    await caller.admin.sessionTraces.getMessages({
+      session_id: session.session_id.toUpperCase(),
+    });
+
+    expect(mockRedisGet).toHaveBeenCalledWith(
+      `admin:session-view-audit:v1:${viewer.id}:cloud_agent_session.messages.view:${session.session_id}`
+    );
+    const [audit] = await auditsFor(viewer.id);
+    expect(audit?.metadata).toEqual({ sessionId: session.session_id });
+  });
+
+  test('resolveCloudAgentSession prefers a v2 session over a legacy v1 row with the same id', async () => {
+    const owner = await insertTestUser();
+    const viewer = await insertAdmin({ can_view_sessions: true });
+    const cloudAgentSessionId = `agent_${crypto.randomUUID()}`;
+    const v2SessionId = `ses_${crypto.randomUUID()}`;
+    await db.insert(cli_sessions_v2).values({
+      session_id: v2SessionId,
+      kilo_user_id: owner.id,
+      cloud_agent_session_id: cloudAgentSessionId,
+    });
+    await db.insert(cliSessions).values({
+      kilo_user_id: owner.id,
+      title: 'Shadowing v1 session',
+      cloud_agent_session_id: cloudAgentSessionId,
+    });
+
+    const caller = await createSessionCallerForUser(viewer.id);
+    await expect(
+      caller.admin.sessionTraces.resolveCloudAgentSession({
+        cloud_agent_session_id: cloudAgentSessionId,
+      })
+    ).resolves.toEqual({ session_id: v2SessionId });
+  });
+
   test('a session viewer can resolve and read v2 metadata and messages', async () => {
     const owner = await insertTestUser();
     const viewer = await insertAdmin({ can_view_sessions: true });
@@ -182,6 +503,11 @@ describe('admin.sessionTraces authorization', () => {
       session_id: sessionId,
       kilo_user_id: owner.id,
       cloud_agent_session_id: cloudAgentSessionId,
+      briefing_excerpt: {
+        messageId: 'message-1',
+        completedAt: '2026-01-01T00:00:00.000Z',
+        text: 'briefing quotes the conversation',
+      },
     });
 
     const caller = await createSessionCallerForUser(viewer.id);
@@ -194,10 +520,10 @@ describe('admin.sessionTraces authorization', () => {
         cloud_agent_session_id: cloudAgentSessionId,
       })
     ).resolves.toEqual({ session_id: sessionId });
-    await expect(caller.admin.sessionTraces.get({ session_id: sessionId })).resolves.toMatchObject({
-      session_id: sessionId,
-      user: { id: owner.id },
-    });
+    const metadata = await caller.admin.sessionTraces.get({ session_id: sessionId });
+    expect(metadata).toMatchObject({ session_id: sessionId, user: { id: owner.id } });
+    expect(metadata).not.toHaveProperty('briefing_excerpt');
+    expect(metadata).not.toHaveProperty('live_summary');
     await expect(
       caller.admin.sessionTraces.getApiConversationHistory({ session_id: sessionId })
     ).resolves.toEqual({ history: null });
@@ -243,6 +569,30 @@ describe('admin.sessionTraces authorization', () => {
     ).resolves.toEqual({ session_id: sessionId });
   });
 
+  test('resolveCloudAgentSession accepts retired cloud agent session prefixes and rejects others', async () => {
+    const owner = await insertTestUser();
+    const viewer = await insertAdmin({ can_view_sessions: true });
+    const sessionId = `ses_${crypto.randomUUID()}`;
+    const cloudAgentSessionId = `sess_${crypto.randomUUID()}`;
+    await db.insert(cli_sessions_v2).values({
+      session_id: sessionId,
+      kilo_user_id: owner.id,
+      cloud_agent_session_id: cloudAgentSessionId,
+    });
+
+    const caller = await createSessionCallerForUser(viewer.id);
+    await expect(
+      caller.admin.sessionTraces.resolveCloudAgentSession({
+        cloud_agent_session_id: cloudAgentSessionId,
+      })
+    ).resolves.toEqual({ session_id: sessionId });
+    await expect(
+      caller.admin.sessionTraces.resolveCloudAgentSession({
+        cloud_agent_session_id: 'unrecognized_session',
+      })
+    ).rejects.toMatchObject({ code: 'BAD_REQUEST' });
+  });
+
   test('getMessages sorts v2 messages and parts by time-ordered ID like the cloud-agent-next UI', async () => {
     const owner = await insertTestUser();
     const viewer = await insertAdmin({ can_view_sessions: true });
@@ -278,6 +628,296 @@ describe('admin.sessionTraces authorization', () => {
       ],
       format: 'v2',
     });
+  });
+
+  test('getMessages falls back to Cloud Agent history when the v2 mirrors have no messages', async () => {
+    const owner = await insertTestUser();
+    const viewer = await insertAdmin({ can_view_sessions: true });
+    const sessionId = `ses_${crypto.randomUUID()}`;
+    const cloudAgentSessionId = `workspace_${crypto.randomUUID()}`;
+    await db.insert(cli_sessions_v2).values({
+      session_id: sessionId,
+      kilo_user_id: owner.id,
+      cloud_agent_session_id: cloudAgentSessionId,
+    });
+
+    const caller = await createSessionCallerForUser(viewer.id);
+    mockFetchSessionSnapshot.mockResolvedValue({ info: {}, messages: [] });
+    const message = {
+      info: { id: 'message-1', sessionID: sessionId, role: 'user' },
+      parts: [],
+    };
+    mockFetchCloudAgentSessionHistory.mockResolvedValue({
+      messages: [message],
+      omittedItemCount: 2,
+    });
+
+    await expect(
+      caller.admin.sessionTraces.getMessages({ session_id: sessionId })
+    ).resolves.toEqual({
+      messages: [message],
+      incompleteMessageCount: 2,
+      format: 'v2',
+    });
+    expect(mockFetchCloudAgentSessionHistory).toHaveBeenCalledWith({
+      ownerUserId: owner.id,
+      organizationId: null,
+      cloudAgentSessionId,
+      kiloSessionId: sessionId,
+    });
+  });
+
+  test('getMessages reads the paged ingest history for a CLI session with an empty export', async () => {
+    const owner = await insertTestUser();
+    const viewer = await insertAdmin({ can_view_sessions: true });
+    const sessionId = `ses_${crypto.randomUUID()}`;
+    await db.insert(cli_sessions_v2).values({
+      session_id: sessionId,
+      kilo_user_id: owner.id,
+    });
+
+    const caller = await createSessionCallerForUser(viewer.id);
+    mockFetchSessionSnapshot.mockResolvedValue({ info: {}, messages: [] });
+    const message = {
+      info: { id: `msg_${'a'.repeat(26)}`, sessionID: sessionId, role: 'user' },
+      parts: [],
+    };
+    mockFetchSessionMessagesPage.mockResolvedValue({
+      kiloSessionId: sessionId,
+      history: { messages: [message], nextCursor: null, omittedItemCount: 1 },
+    });
+
+    await expect(
+      caller.admin.sessionTraces.getMessages({ session_id: sessionId })
+    ).resolves.toEqual({
+      messages: [message],
+      incompleteMessageCount: 1,
+      format: 'v2',
+    });
+    expect(mockFetchSessionMessagesPage).toHaveBeenCalledWith(
+      sessionId,
+      owner.id,
+      expect.objectContaining({ limit: 100, budgetMs: expect.any(Number) })
+    );
+    expect(mockFetchCloudAgentSessionHistory).not.toHaveBeenCalled();
+  });
+
+  test('getMessages falls back to Cloud Agent history when the mirror has no record', async () => {
+    const owner = await insertTestUser();
+    const viewer = await insertAdmin({ can_view_sessions: true });
+    const sessionId = `ses_${crypto.randomUUID()}`;
+    const cloudAgentSessionId = `workspace_${crypto.randomUUID()}`;
+    await db.insert(cli_sessions_v2).values({
+      session_id: sessionId,
+      kilo_user_id: owner.id,
+      cloud_agent_session_id: cloudAgentSessionId,
+    });
+
+    const caller = await createSessionCallerForUser(viewer.id);
+    mockFetchSessionSnapshot.mockResolvedValue(null);
+    const message = {
+      info: { id: 'message-1', sessionID: sessionId, role: 'user' },
+      parts: [],
+    };
+    mockFetchCloudAgentSessionHistory.mockResolvedValue({
+      messages: [message],
+      omittedItemCount: 0,
+    });
+
+    await expect(
+      caller.admin.sessionTraces.getMessages({ session_id: sessionId })
+    ).resolves.toEqual({ messages: [message], format: 'v2' });
+    expect(mockFetchCloudAgentSessionHistory).toHaveBeenCalledWith({
+      ownerUserId: owner.id,
+      organizationId: null,
+      cloudAgentSessionId,
+      kiloSessionId: sessionId,
+    });
+  });
+
+  test('getMessages returns the fallback omission count when it filters every message', async () => {
+    const owner = await insertTestUser();
+    const viewer = await insertAdmin({ can_view_sessions: true });
+    const sessionId = `ses_${crypto.randomUUID()}`;
+    await db.insert(cli_sessions_v2).values({
+      session_id: sessionId,
+      kilo_user_id: owner.id,
+    });
+
+    const caller = await createSessionCallerForUser(viewer.id);
+    mockFetchSessionSnapshot.mockResolvedValue({ info: {}, messages: [] });
+    mockFetchSessionMessagesPage.mockResolvedValue({
+      kiloSessionId: sessionId,
+      history: { messages: [], nextCursor: null, omittedItemCount: 3 },
+    });
+
+    await expect(
+      caller.admin.sessionTraces.getMessages({ session_id: sessionId })
+    ).resolves.toEqual({ messages: [], incompleteMessageCount: 3, format: 'v2' });
+  });
+
+  test('getMessages keeps the fallback omission count when an earlier mirror failed', async () => {
+    const owner = await insertTestUser();
+    const viewer = await insertAdmin({ can_view_sessions: true });
+    const sessionId = `ses_${crypto.randomUUID()}`;
+    await db.insert(cli_sessions_v2).values({
+      session_id: sessionId,
+      kilo_user_id: owner.id,
+    });
+
+    const caller = await createSessionCallerForUser(viewer.id);
+    mockFetchSessionSnapshot.mockRejectedValue(new Error('Session Ingest is unavailable'));
+    mockFetchSessionMessagesPage.mockResolvedValue({
+      kiloSessionId: sessionId,
+      history: { messages: [], nextCursor: null, omittedItemCount: 2 },
+    });
+
+    await expect(
+      caller.admin.sessionTraces.getMessages({ session_id: sessionId })
+    ).resolves.toEqual({ messages: [], incompleteMessageCount: 2, format: 'v2' });
+  });
+
+  test('getMessages returns fallback messages when the mirror read fails', async () => {
+    const owner = await insertTestUser();
+    const viewer = await insertAdmin({ can_view_sessions: true });
+    const sessionId = `ses_${crypto.randomUUID()}`;
+    await db.insert(cli_sessions_v2).values({
+      session_id: sessionId,
+      kilo_user_id: owner.id,
+    });
+
+    const caller = await createSessionCallerForUser(viewer.id);
+    mockFetchSessionSnapshot.mockRejectedValue(new Error('Session Ingest is unavailable'));
+    const message = {
+      info: { id: `msg_${'a'.repeat(26)}`, sessionID: sessionId, role: 'user' },
+      parts: [],
+    };
+    mockFetchSessionMessagesPage.mockResolvedValue({
+      kiloSessionId: sessionId,
+      history: { messages: [message], nextCursor: null, omittedItemCount: 0 },
+    });
+
+    await expect(
+      caller.admin.sessionTraces.getMessages({ session_id: sessionId })
+    ).resolves.toEqual({ messages: [message], format: 'v2' });
+  });
+
+  test('getMessages surfaces a fallback read that exceeds the page cap', async () => {
+    const owner = await insertTestUser();
+    const viewer = await insertAdmin({ can_view_sessions: true });
+    const sessionId = `ses_${crypto.randomUUID()}`;
+    await db.insert(cli_sessions_v2).values({
+      session_id: sessionId,
+      kilo_user_id: owner.id,
+    });
+
+    const caller = await createSessionCallerForUser(viewer.id);
+    mockFetchSessionSnapshot.mockResolvedValue({ info: {}, messages: [] });
+    mockFetchSessionMessagesPage.mockResolvedValue({
+      kiloSessionId: sessionId,
+      history: { messages: [], nextCursor: 'more', omittedItemCount: 0 },
+    });
+
+    await expect(
+      caller.admin.sessionTraces.getMessages({ session_id: sessionId })
+    ).rejects.toMatchObject({
+      code: 'BAD_GATEWAY',
+      message: expect.stringContaining('exceeds the admin read cap'),
+    });
+  });
+
+  test('getMessages surfaces an unreadable transcript instead of an empty session', async () => {
+    const owner = await insertTestUser();
+    const viewer = await insertAdmin({ can_view_sessions: true });
+    const sessionId = `ses_${crypto.randomUUID()}`;
+    await db.insert(cli_sessions_v2).values({
+      session_id: sessionId,
+      kilo_user_id: owner.id,
+      cloud_agent_session_id: `workspace_${crypto.randomUUID()}`,
+    });
+
+    const caller = await createSessionCallerForUser(viewer.id);
+    // The shape session-ingest-client builds on its legacy arm, which is the one
+    // `fetchSessionTranscript` reaches with a plain user ID. The typed
+    // SessionIngestUnavailableError needs an object credential, so it is not
+    // reachable from this caller.
+    mockFetchSessionSnapshot.mockRejectedValue(
+      new Error('Session ingest export failed: 503 Service Unavailable')
+    );
+    mockFetchCloudAgentSessionHistory.mockResolvedValue(null);
+    mockFetchSessionMessagesPage.mockResolvedValue({ kiloSessionId: sessionId, history: null });
+
+    await expect(
+      caller.admin.sessionTraces.getMessages({ session_id: sessionId })
+    ).rejects.toMatchObject({
+      code: 'BAD_GATEWAY',
+      message: 'Failed to load the session transcript: Session Ingest export failed: 503',
+    });
+  });
+
+  test('getMessages never echoes an upstream response body', async () => {
+    const owner = await insertTestUser();
+    const viewer = await insertAdmin({ can_view_sessions: true });
+    const sessionId = `ses_${crypto.randomUUID()}`;
+    await db.insert(cli_sessions_v2).values({
+      session_id: sessionId,
+      kilo_user_id: owner.id,
+    });
+
+    const caller = await createSessionCallerForUser(viewer.id);
+    const sentinel = 'SENTINEL_UPSTREAM_BODY_7be1';
+    mockFetchSessionSnapshot.mockRejectedValue(
+      new Error(`Session ingest export failed: 500 Internal Server Error - ${sentinel}`)
+    );
+    mockFetchSessionMessagesPage.mockResolvedValue({ kiloSessionId: sessionId, history: null });
+
+    let message = '';
+    try {
+      await caller.admin.sessionTraces.getMessages({ session_id: sessionId });
+    } catch (error) {
+      if (error instanceof Error) message = error.message;
+    }
+
+    expect(message).toContain('Session Ingest export failed: 500');
+    expect(message).not.toContain(sentinel);
+  });
+
+  test('getMessages reads ingest history when the Cloud Agent session read fails', async () => {
+    const owner = await insertTestUser();
+    const viewer = await insertAdmin({ can_view_sessions: true });
+    const sessionId = `ses_${crypto.randomUUID()}`;
+    const cloudAgentSessionId = `workspace_${crypto.randomUUID()}`;
+    await db.insert(cli_sessions_v2).values({
+      session_id: sessionId,
+      kilo_user_id: owner.id,
+      cloud_agent_session_id: cloudAgentSessionId,
+    });
+
+    const caller = await createSessionCallerForUser(viewer.id);
+    mockFetchSessionSnapshot.mockResolvedValue({ info: {}, messages: [] });
+    mockFetchCloudAgentSessionHistory.mockRejectedValue(
+      new Error('Session history is temporarily unavailable')
+    );
+    const message = {
+      info: { id: `msg_${'a'.repeat(26)}`, sessionID: sessionId, role: 'user' },
+      parts: [],
+    };
+    mockFetchSessionMessagesPage.mockResolvedValue({
+      kiloSessionId: sessionId,
+      history: { messages: [message], nextCursor: null, omittedItemCount: 0 },
+    });
+
+    await expect(
+      caller.admin.sessionTraces.getMessages({ session_id: sessionId })
+    ).resolves.toEqual({ messages: [message], format: 'v2' });
+    expect(mockFetchCloudAgentSessionHistory).toHaveBeenCalledWith(
+      expect.objectContaining({ cloudAgentSessionId })
+    );
+    expect(mockFetchSessionMessagesPage).toHaveBeenCalledWith(
+      sessionId,
+      owner.id,
+      expect.objectContaining({ limit: 100 })
+    );
   });
 
   test('a session viewer can read Cloud Agent container identity, SKU, and recorded capacity', async () => {

@@ -21,11 +21,11 @@ export const needsCredentials = (server: RemoteMcpServer): boolean =>
   server.status === 'needs_auth' && server.auth.type !== 'oauth';
 
 /*
- * OAuth tokens and the client registration belong to the origin that issued
- * them, so a server whose URL was re-pointed has to sign in again. A URL that
- * does not normalize fails the save anyway, so it compares as changed.
+ * Saved credentials belong to the server they were entered for, so a server
+ * whose URL was re-pointed has to drop them. A URL that does not normalize
+ * fails the save anyway, so it compares as changed.
  */
-const isSameRemoteMcpUrl = (left: string, right: string): boolean => {
+export const isSameRemoteMcpUrl = (left: string, right: string): boolean => {
   try {
     return normalizeRemoteMcpUrl(left) === normalizeRemoteMcpUrl(right);
   } catch {
@@ -41,14 +41,18 @@ const buildAuth = (
     headerValue: string;
   },
   existingAuth?: RemoteMcpAuth,
-  keepOAuthState = false
+  preserveSavedCredentials = false
 ): RemoteMcpAuth => {
   switch (fields.authType) {
     case 'bearer': {
       if (fields.bearerToken.length > 0) {
         return { token: fields.bearerToken, type: 'bearer' };
       }
-      if (existingAuth?.type === 'bearer' && existingAuth.token !== undefined) {
+      if (
+        preserveSavedCredentials &&
+        existingAuth?.type === 'bearer' &&
+        existingAuth.token !== undefined
+      ) {
         return { token: existingAuth.token, type: 'bearer' };
       }
       return { type: 'bearer' };
@@ -57,7 +61,11 @@ const buildAuth = (
       if (fields.headerValue.length > 0) {
         return { headerName: fields.headerName, headerValue: fields.headerValue, type: 'header' };
       }
-      if (existingAuth?.type === 'header' && existingAuth.headerValue !== undefined) {
+      if (
+        preserveSavedCredentials &&
+        existingAuth?.type === 'header' &&
+        existingAuth.headerValue !== undefined
+      ) {
         return {
           headerName: fields.headerName,
           headerValue: existingAuth.headerValue,
@@ -67,7 +75,11 @@ const buildAuth = (
       return { headerName: fields.headerName, type: 'header' };
     }
     case 'oauth': {
-      if (keepOAuthState && existingAuth?.type === 'oauth' && existingAuth.oauth !== undefined) {
+      if (
+        preserveSavedCredentials &&
+        existingAuth?.type === 'oauth' &&
+        existingAuth.oauth !== undefined
+      ) {
         return { oauth: existingAuth.oauth, type: 'oauth' };
       }
       return { type: 'oauth' };

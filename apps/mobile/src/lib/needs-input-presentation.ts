@@ -57,6 +57,12 @@ export function clearPostedNeedsInputNotification(kiloSessionId: string): void {
 // posted marker: a fresh process has none to retire.
 const replyResults = new Map<string, string>();
 
+/** Drop the in-memory presentation markers at an account boundary. */
+export function clearNeedsInputPresentationState(): void {
+  postedSessions.clear();
+  replyResults.clear();
+}
+
 /** Record that a reply's result is on screen under an identifier the session does not own. */
 export function markNeedsInputReplyResult(kiloSessionId: string, identifier: string): void {
   replyResults.set(kiloSessionId, identifier);

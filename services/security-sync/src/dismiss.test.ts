@@ -5,6 +5,7 @@ import { URL } from 'node:url';
 import { parse as parseJsonc, type ParseError } from 'jsonc-parser';
 import { z } from 'zod';
 import { processSecurityFindingDismissal } from './dismiss.js';
+import { gitHubEgressFetchForOrganization } from './github-egress.js';
 import type { SecurityDismissMessage } from './index.js';
 
 const finding = {
@@ -36,6 +37,7 @@ const finding = {
 function createDb(
   selectedFinding: Omit<typeof finding, 'platform_integration_id'> & {
     platform_integration_id: string | null;
+    provider_repository_id?: string | null;
   } = finding,
   options: {
     failAuditInsert?: boolean;
@@ -51,6 +53,7 @@ function createDb(
 ) {
   const updates: unknown[] = [];
   const auditRows: unknown[] = [];
+  const selectProjections: string[] = [];
   let selectCount = 0;
   const actor = options.actor ?? {
     id: 'user-123',
@@ -83,34 +86,37 @@ function createDb(
     };
   }
   const db = {
-    select: () => ({
-      from: () => ({
-        leftJoin: () => ({
+    select: (selection: Record<string, unknown>) => {
+      selectProjections.push(sqlToText(selection.hasWritePermission));
+      return {
+        from: () => ({
+          leftJoin: () => ({
+            where: () => ({
+              orderBy: async () => {
+                selectCount++;
+                return (
+                  options.integrations ?? [
+                    {
+                      id: finding.platform_integration_id,
+                      installationId: 'installation-123',
+                      githubAppType: 'standard',
+                      hasRepositoryAccess: true,
+                      hasWritePermission: true,
+                    },
+                  ]
+                );
+              },
+            }),
+          }),
           where: () => ({
-            orderBy: async () => {
-              selectCount++;
-              return (
-                options.integrations ?? [
-                  {
-                    id: finding.platform_integration_id,
-                    installationId: 'installation-123',
-                    githubAppType: 'standard',
-                    hasRepositoryAccess: true,
-                    hasWritePermission: true,
-                  },
-                ]
-              );
+            limit: async () => {
+              const currentSelect = selectCount++;
+              return [currentSelect === 0 ? selectedFinding : actor];
             },
           }),
         }),
-        where: () => ({
-          limit: async () => {
-            const currentSelect = selectCount++;
-            return [currentSelect === 0 ? selectedFinding : actor];
-          },
-        }),
-      }),
-    }),
+      };
+    },
     ...createOperations(updates, auditRows),
     transaction: async <T>(callback: (tx: unknown) => Promise<T>) => {
       const stagedUpdates: unknown[] = [];
@@ -122,7 +128,44 @@ function createDb(
     },
   };
 
-  return { db: db as never, updates, auditRows };
+  return { db: db as never, updates, auditRows, selectProjections };
+}
+
+/** Flattens a Drizzle SQL object into text, including bound parameter values. */
+function sqlToText(node: unknown): string {
+  const parts: string[] = [];
+  collectSqlParts(node, parts);
+  return parts.join('');
+}
+
+function collectSqlParts(node: unknown, parts: string[]): void {
+  if (node == null) return;
+  if (typeof node === 'string' || typeof node === 'number' || typeof node === 'boolean') {
+    parts.push(String(node));
+    return;
+  }
+  if (Array.isArray(node)) {
+    for (const item of node) collectSqlParts(item, parts);
+    return;
+  }
+  if (typeof node === 'object') {
+    const record = node as { queryChunks?: unknown; value?: unknown; name?: unknown };
+    if (Array.isArray(record.queryChunks)) {
+      collectSqlParts(record.queryChunks, parts);
+      return;
+    }
+    if (Array.isArray(record.value)) {
+      collectSqlParts(record.value, parts);
+      return;
+    }
+    if ('value' in record && (record.value == null || typeof record.value !== 'object')) {
+      parts.push(String(record.value));
+      return;
+    }
+    if (typeof record.name === 'string') {
+      parts.push(record.name);
+    }
+  }
 }
 
 function createMessage(): SecurityDismissMessage {
@@ -174,13 +217,13 @@ describe('processSecurityFindingDismissal', () => {
   });
 
   it('updates local finding state and audit only after upstream Dependabot dismissal succeeds', async () => {
-    const { db, updates, auditRows } = createDb();
+    const { db, updates, auditRows, selectProjections } = createDb();
     vi.stubGlobal('fetch', vi.fn().mockResolvedValue(githubResponse(200)));
 
     await expect(
       processSecurityFindingDismissal({
         db,
-        gitTokenService: { getToken: async () => 'github-token' } as GitTokenService,
+        gitTokenService: { getToken: async () => 'github-token' } as unknown as DismissTokenService,
         message: createMessage(),
       })
     ).resolves.toEqual({
@@ -190,6 +233,9 @@ describe('processSecurityFindingDismissal', () => {
       resultCode: 'FINDING_DISMISSED',
     });
 
+    expect(
+      selectProjections.some(text => text.includes("->>'vulnerability_alerts' = 'write'"))
+    ).toBe(true);
     expect(updates[0]).toMatchObject({
       status: 'ignored',
       ignored_reason: 'not_used',
@@ -218,6 +264,41 @@ describe('processSecurityFindingDismissal', () => {
     });
   });
 
+  it('dismisses a finding with a repository ID by that ID with a token restricted to it', async () => {
+    const { db } = createDb({
+      ...finding,
+      repo_full_name: 'kilo/old-name',
+      provider_repository_id: '4242',
+    });
+    const fetchSpy = vi.fn().mockResolvedValue(githubResponse(200));
+    vi.stubGlobal('fetch', fetchSpy);
+    const getToken = vi.fn().mockResolvedValue('installation-token');
+    const getRepositoryToken = vi.fn().mockResolvedValue('repository-token');
+
+    await expect(
+      processSecurityFindingDismissal({
+        db,
+        gitTokenService: { getToken, getRepositoryToken } as unknown as DismissTokenService,
+        message: createMessage(),
+      })
+    ).resolves.toMatchObject({ dismissed: true, commandStatus: 'succeeded' });
+
+    expect(getRepositoryToken).toHaveBeenCalledWith(
+      'installation-123',
+      'standard',
+      finding.platform_integration_id,
+      4242
+    );
+    expect(getToken).not.toHaveBeenCalled();
+    expect(fetchSpy).toHaveBeenCalledWith(
+      'https://api.github.com/repositories/4242/dependabot/alerts/42',
+      expect.objectContaining({
+        method: 'PATCH',
+        headers: expect.objectContaining({ Authorization: 'Bearer repository-token' }),
+      })
+    );
+  });
+
   it('classifies the actor from authoritative user state at event-write time', async () => {
     const { db, auditRows } = createDb(finding, {
       actor: {
@@ -231,7 +312,7 @@ describe('processSecurityFindingDismissal', () => {
 
     await processSecurityFindingDismissal({
       db,
-      gitTokenService: { getToken: async () => 'github-token' } as GitTokenService,
+      gitTokenService: { getToken: async () => 'github-token' } as unknown as DismissTokenService,
       message: createMessage(),
     });
 
@@ -262,7 +343,7 @@ describe('processSecurityFindingDismissal', () => {
       await expect(
         processSecurityFindingDismissal({
           db,
-          gitTokenService: { getToken } as unknown as GitTokenService,
+          gitTokenService: { getToken } as unknown as DismissTokenService,
           message: createMessage(),
         })
       ).resolves.toMatchObject({ commandStatus: 'succeeded' });
@@ -284,7 +365,7 @@ describe('processSecurityFindingDismissal', () => {
     await expect(
       processSecurityFindingDismissal({
         db,
-        gitTokenService: { getToken } as unknown as GitTokenService,
+        gitTokenService: { getToken } as unknown as DismissTokenService,
         message: createMessage(),
       })
     ).resolves.toMatchObject({ commandStatus: 'failed', resultCode: 'GITHUB_TOKEN_UNAVAILABLE' });
@@ -306,7 +387,7 @@ describe('processSecurityFindingDismissal', () => {
     await expect(
       processSecurityFindingDismissal({
         db,
-        gitTokenService: { getToken } as unknown as GitTokenService,
+        gitTokenService: { getToken } as unknown as DismissTokenService,
         message: createMessage(),
       })
     ).resolves.toMatchObject({ commandStatus: 'failed', resultCode: 'GITHUB_TOKEN_UNAVAILABLE' });
@@ -325,7 +406,7 @@ describe('processSecurityFindingDismissal', () => {
     await expect(
       processSecurityFindingDismissal({
         db,
-        gitTokenService: { getToken } as unknown as GitTokenService,
+        gitTokenService: { getToken } as unknown as DismissTokenService,
         message: createMessage(),
       })
     ).rejects.toThrow('token service unavailable');
@@ -342,7 +423,7 @@ describe('processSecurityFindingDismissal', () => {
     await expect(
       processSecurityFindingDismissal({
         db,
-        gitTokenService: { getToken: async () => 'github-token' } as GitTokenService,
+        gitTokenService: { getToken: async () => 'github-token' } as unknown as DismissTokenService,
         message: createMessage(),
       })
     ).rejects.toThrow('GitHub Dependabot dismissal failed with 503');
@@ -351,10 +432,50 @@ describe('processSecurityFindingDismissal', () => {
     expect(auditRows).toHaveLength(0);
   });
 
+  it('dismisses locally and records alert_withdrawn when GitHub returns 410 Gone', async () => {
+    const { db, updates, auditRows } = createDb();
+    vi.stubGlobal(
+      'fetch',
+      vi.fn().mockResolvedValue(
+        githubResponse(410, {
+          body: JSON.stringify({ message: 'Alert number 42 has been withdrawn' }),
+        })
+      )
+    );
+
+    await expect(
+      processSecurityFindingDismissal({
+        db,
+        gitTokenService: { getToken: async () => 'github-token' } as unknown as DismissTokenService,
+        message: createMessage(),
+      })
+    ).resolves.toEqual({
+      dismissed: true,
+      findingSource: 'dependabot',
+      commandStatus: 'succeeded',
+      resultCode: 'FINDING_DISMISSED',
+    });
+
+    expect(updates[0]).toMatchObject({
+      status: 'ignored',
+      ignored_reason: 'not_used',
+      ignored_by: 'owner@example.com',
+      platform_integration_id: finding.platform_integration_id,
+    });
+    expect(auditRows[0]).toMatchObject({
+      action: 'security.finding.dismissed',
+      after_state: { status: 'ignored', reason_code: 'not_used' },
+      metadata: {
+        source: 'dependabot',
+        reason_code: 'not_used',
+        source_writeback_outcome: 'alert_withdrawn',
+      },
+    });
+  });
+
   it.each([
     ['401', 401, 'GITHUB_AUTH_INVALID'],
     ['404', 404, 'GITHUB_ALERT_UNAVAILABLE'],
-    ['410', 410, 'GITHUB_ALERT_UNAVAILABLE'],
     ['non-rate-limit 403', 403, 'GITHUB_DISMISSAL_PERMISSION_DENIED'],
     ['400', 400, 'GITHUB_DISMISSAL_REQUEST_REJECTED'],
   ] as const)(
@@ -366,7 +487,9 @@ describe('processSecurityFindingDismissal', () => {
       await expect(
         processSecurityFindingDismissal({
           db,
-          gitTokenService: { getToken: async () => 'github-token' } as GitTokenService,
+          gitTokenService: {
+            getToken: async () => 'github-token',
+          } as unknown as DismissTokenService,
           message: createMessage(),
         })
       ).resolves.toMatchObject({
@@ -388,7 +511,7 @@ describe('processSecurityFindingDismissal', () => {
 
     const result = await processSecurityFindingDismissal({
       db,
-      gitTokenService: { getToken: async () => 'github-token' } as GitTokenService,
+      gitTokenService: { getToken: async () => 'github-token' } as unknown as DismissTokenService,
       message: createMessage(),
     });
 
@@ -409,7 +532,7 @@ describe('processSecurityFindingDismissal', () => {
 
     const result = await processSecurityFindingDismissal({
       db,
-      gitTokenService: { getToken: async () => 'github-token' } as GitTokenService,
+      gitTokenService: { getToken: async () => 'github-token' } as unknown as DismissTokenService,
       message: createMessage(),
     });
 
@@ -455,7 +578,7 @@ describe('processSecurityFindingDismissal', () => {
     await expect(
       processSecurityFindingDismissal({
         db,
-        gitTokenService: { getToken: async () => 'github-token' } as GitTokenService,
+        gitTokenService: { getToken: async () => 'github-token' } as unknown as DismissTokenService,
         message: createMessage(),
       })
     ).rejects.toThrow(`GitHub Dependabot dismissal failed with ${status}`);
@@ -471,7 +594,7 @@ describe('processSecurityFindingDismissal', () => {
     await expect(
       processSecurityFindingDismissal({
         db,
-        gitTokenService: { getToken: async () => 'github-token' } as GitTokenService,
+        gitTokenService: { getToken: async () => 'github-token' } as unknown as DismissTokenService,
         message: createMessage(),
       })
     ).rejects.toThrow('fetch failed');
@@ -505,7 +628,9 @@ describe('processSecurityFindingDismissal', () => {
     await expect(
       processSecurityFindingDismissal({
         db,
-        gitTokenService: { getToken: async () => 'github-token-secret' } as GitTokenService,
+        gitTokenService: {
+          getToken: async () => 'github-token-secret',
+        } as unknown as DismissTokenService,
         message,
       })
     ).rejects.toThrow('GitHub Dependabot dismissal failed with 403');
@@ -530,7 +655,7 @@ describe('processSecurityFindingDismissal', () => {
     await expect(
       processSecurityFindingDismissal({
         db,
-        gitTokenService: { getToken: async () => 'github-token' } as GitTokenService,
+        gitTokenService: { getToken: async () => 'github-token' } as unknown as DismissTokenService,
         message: createMessage(),
       })
     ).rejects.toThrow('audit insert failed');
@@ -548,7 +673,7 @@ describe('processSecurityFindingDismissal', () => {
     await expect(
       processSecurityFindingDismissal({
         db,
-        gitTokenService: { getToken } as unknown as GitTokenService,
+        gitTokenService: { getToken } as unknown as DismissTokenService,
         message: createMessage(),
       })
     ).resolves.toEqual({
@@ -564,17 +689,21 @@ describe('processSecurityFindingDismissal', () => {
     expect(auditRows).toHaveLength(0);
   });
 
-  it('dismisses non-Dependabot findings locally without upstream writeback', async () => {
+  it('dismisses non-Dependabot findings locally without upstream writeback or egress resolution', async () => {
     const { db, updates, auditRows } = createDb({ ...finding, source: 'pnpm_audit' });
     const getToken = vi.fn().mockResolvedValue('github-token');
     const fetchSpy = vi.fn();
+    const githubEgress = vi.fn(() => {
+      throw new Error('egress must not resolve for a local-only dismissal');
+    });
     vi.stubGlobal('fetch', fetchSpy);
 
     await expect(
       processSecurityFindingDismissal({
         db,
-        gitTokenService: { getToken } as unknown as GitTokenService,
+        gitTokenService: { getToken } as unknown as DismissTokenService,
         message: createMessage(),
+        githubEgress,
       })
     ).resolves.toEqual({
       dismissed: true,
@@ -584,6 +713,7 @@ describe('processSecurityFindingDismissal', () => {
     });
 
     expect(getToken).not.toHaveBeenCalled();
+    expect(githubEgress).not.toHaveBeenCalled();
     expect(fetchSpy).not.toHaveBeenCalled();
     expect(updates[0]).toMatchObject({
       status: 'ignored',
@@ -596,17 +726,21 @@ describe('processSecurityFindingDismissal', () => {
     });
   });
 
-  it('leaves already ignored findings untouched', async () => {
+  it('leaves already ignored findings untouched without resolving the egress', async () => {
     const { db, updates, auditRows } = createDb({ ...finding, status: 'ignored' });
     const getToken = vi.fn().mockResolvedValue('github-token');
     const fetchSpy = vi.fn();
+    const githubEgress = vi.fn(() => {
+      throw new Error('egress must not resolve for an already-dismissed finding');
+    });
     vi.stubGlobal('fetch', fetchSpy);
 
     await expect(
       processSecurityFindingDismissal({
         db,
-        gitTokenService: { getToken } as unknown as GitTokenService,
+        gitTokenService: { getToken } as unknown as DismissTokenService,
         message: createMessage(),
+        githubEgress,
       })
     ).resolves.toEqual({
       dismissed: false,
@@ -616,6 +750,40 @@ describe('processSecurityFindingDismissal', () => {
     });
 
     expect(getToken).not.toHaveBeenCalled();
+    expect(githubEgress).not.toHaveBeenCalled();
+    expect(fetchSpy).not.toHaveBeenCalled();
+    expect(updates).toHaveLength(0);
+    expect(auditRows).toHaveLength(0);
+  });
+
+  it('fails closed at the GitHub writeback when an enrolled organization has no egress configuration', async () => {
+    const { db, updates, auditRows } = createDb(finding);
+    const getToken = vi.fn().mockResolvedValue('github-token');
+    const fetchSpy = vi.fn();
+    const organizationId = finding.owned_by_organization_id;
+    vi.stubGlobal('fetch', fetchSpy);
+
+    await expect(
+      processSecurityFindingDismissal({
+        db,
+        gitTokenService: { getToken } as unknown as DismissTokenService,
+        message: createMessage(),
+        githubEgress: () =>
+          gitHubEgressFetchForOrganization(
+            {},
+            {
+              select: () => ({
+                from: () => ({
+                  where: () => ({ limit: async () => [{ enabled: true }] }),
+                }),
+              }),
+            } as unknown as Parameters<typeof gitHubEgressFetchForOrganization>[1],
+            organizationId
+          ),
+      })
+    ).rejects.toThrow('STS');
+
+    expect(getToken).toHaveBeenCalledOnce();
     expect(fetchSpy).not.toHaveBeenCalled();
     expect(updates).toHaveLength(0);
     expect(auditRows).toHaveLength(0);
@@ -633,7 +801,7 @@ describe('processSecurityFindingDismissal', () => {
     await expect(
       processSecurityFindingDismissal({
         db,
-        gitTokenService: { getToken } as unknown as GitTokenService,
+        gitTokenService: { getToken } as unknown as DismissTokenService,
         message: createMessage(),
       })
     ).resolves.toEqual({

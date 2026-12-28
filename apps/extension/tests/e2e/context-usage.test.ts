@@ -22,7 +22,7 @@ const readStoredConversationsJson = (page: Page): Promise<string> =>
       globalThis as typeof globalThis & {
         chrome?: {
           storage?: {
-            local?: { get: (keys: string[]) => Promise<Record<string, unknown>> };
+            local?: { get: (keys: string[] | null) => Promise<Record<string, unknown>> };
           };
         };
       }
@@ -32,9 +32,13 @@ const readStoredConversationsJson = (page: Page): Promise<string> =>
       throw new Error('Extension runtime storage is unavailable.');
     }
 
-    const items = await storage.get(['kiloAgentConversations']);
+    const items = await storage.get(null);
 
-    return JSON.stringify(items['kiloAgentConversations'] ?? null);
+    return JSON.stringify(
+      Object.fromEntries(
+        Object.entries(items).filter(([key]) => key.startsWith('kiloAgentConversation'))
+      )
+    );
   });
 
 const modelWithContextLength = [

@@ -2,7 +2,9 @@ import { describe, test, expect } from '@jest/globals';
 import jwt from 'jsonwebtoken';
 import { KILO_TOKEN_VERSION } from '@kilocode/worker-utils/kilo-token';
 import {
+  readDedicatedOrNextAuthSecret,
   readKiloBearerSecret,
+  readNextAuthSecret,
   validateAuthorizationHeader,
   isRejectedCredentialReason,
 } from './tokens';
@@ -76,6 +78,112 @@ test.each(['blank', 'denied'])(
     }
   }
 );
+
+test('the replacement read error keeps the STS failure code and drops its cause', async () => {
+  const { SecretUnavailableError } = await import('@kilocode/secrets-client');
+  const previousRead = globalThis.__kilocodeServerSecretRead;
+  const read = jest.fn<Promise<string>, [string, string]>().mockRejectedValue(
+    new SecretUnavailableError('unavailable', {
+      cause: new SyntaxError('fixture diagnostics'),
+      code: 'timeout',
+      retryAfterSeconds: 30,
+    })
+  );
+  installServerSecretRead(
+    Object.assign(read, { fromSts: (name: string) => name === 'NEXTAUTH_SECRET' })
+  );
+  try {
+    const failure = readNextAuthSecret();
+    await expect(failure).rejects.toMatchObject({
+      reason: 'unavailable',
+      code: 'timeout',
+      retryAfterSeconds: 30,
+    });
+    await expect(failure).rejects.not.toHaveProperty('cause');
+  } finally {
+    globalThis.__kilocodeServerSecretRead = previousRead;
+  }
+});
+
+describe('readDedicatedOrNextAuthSecret', () => {
+  const nextAuth = 'fixture-nextauth-secret';
+  const dedicatedName = 'FIXTURE_DEDICATED_SECRET';
+
+  async function withRead(
+    dedicated: () => Promise<string>,
+    run: (read: jest.Mock<Promise<string>, [string, string]>) => Promise<void>
+  ): Promise<void> {
+    const previousRead = globalThis.__kilocodeServerSecretRead;
+    const read = jest
+      .fn<Promise<string>, [string, string]>()
+      .mockImplementation((name: string) =>
+        name === dedicatedName ? dedicated() : Promise.resolve(nextAuth)
+      );
+    installServerSecretRead(
+      Object.assign(read, { fromSts: (name: string) => name === 'NEXTAUTH_SECRET' })
+    );
+    try {
+      await run(read);
+    } finally {
+      globalThis.__kilocodeServerSecretRead = previousRead;
+    }
+  }
+
+  test('uses the dedicated secret when one is provisioned', async () => {
+    await withRead(
+      () => Promise.resolve('fixture-dedicated-secret'),
+      async () => {
+        await expect(readDedicatedOrNextAuthSecret(dedicatedName)).resolves.toBe(
+          'fixture-dedicated-secret'
+        );
+      }
+    );
+  });
+
+  test.each(['missing', 'blank'] as const)(
+    'falls back to NEXTAUTH_SECRET when the dedicated secret is %s',
+    async failure => {
+      const { SecretUnavailableError } = await import('@kilocode/secrets-client');
+      await withRead(
+        () =>
+          failure === 'missing'
+            ? Promise.reject(new SecretUnavailableError('missing', { secretName: dedicatedName }))
+            : Promise.resolve(' \t '),
+        async read => {
+          await expect(readDedicatedOrNextAuthSecret(dedicatedName)).resolves.toBe(nextAuth);
+          expect(read).toHaveBeenCalledWith('NEXTAUTH_SECRET', '');
+        }
+      );
+    }
+  );
+
+  test.each(['denied', 'not_granted', 'unavailable'] as const)(
+    'rethrows a %s dedicated read failure instead of falling back',
+    async reason => {
+      const { SecretUnavailableError } = await import('@kilocode/secrets-client');
+      await withRead(
+        () => Promise.reject(new SecretUnavailableError(reason, { secretName: dedicatedName })),
+        async read => {
+          await expect(readDedicatedOrNextAuthSecret(dedicatedName)).rejects.toMatchObject({
+            reason,
+          });
+          expect(read).not.toHaveBeenCalledWith('NEXTAUTH_SECRET', expect.anything());
+        }
+      );
+    }
+  );
+
+  test('rethrows an unclassified dedicated read failure instead of falling back', async () => {
+    const failure = new Error('fixture transport failure');
+    await withRead(
+      () => Promise.reject(failure),
+      async read => {
+        await expect(readDedicatedOrNextAuthSecret(dedicatedName)).rejects.toBe(failure);
+        expect(read).not.toHaveBeenCalledWith('NEXTAUTH_SECRET', expect.anything());
+      }
+    );
+  });
+});
 
 describe('validateAuthorizationHeader (C15 device-session compatibility)', () => {
   test('accepts a signed Bearer JWT carrying deviceSessionId', async () => {
@@ -245,79 +353,5 @@ describe('the verified payload schema', () => {
     // The audience policy refuses a null audience on its own; the schema only
     // has to let the claim through so that check stays reachable.
     expect((await validate({ ...validClaims, aud: null })).reason).toBe('audience_not_allowed');
-  });
-});
-
-describe('the single-audience rule of a dual-mode opted-in route', () => {
-  const claims = {
-    env: process.env.NODE_ENV,
-    kiloUserId: 'test-user-audience',
-    apiTokenPepper: 'test-pepper',
-    version: KILO_TOKEN_VERSION,
-  };
-
-  const validate = (aud: unknown, singleLegacyAudience?: boolean) => {
-    const token = jwt.sign(
-      aud === undefined ? claims : { ...claims, aud },
-      getEnvVariable('NEXTAUTH_SECRET'),
-      { algorithm: 'HS256', expiresIn: '1h' }
-    );
-    return validateAuthorizationHeader(new Headers({ authorization: `Bearer ${token}` }), {
-      singleLegacyAudience,
-    });
-  };
-
-  test.each([
-    ['no audience', undefined],
-    ['the expected audience', 'kilo-api'],
-    ['a one-element array of it', ['kilo-api']],
-  ])('admits %s', async (_label, aud) => {
-    const result = await validate(aud, true);
-
-    expect(result.error).toBeUndefined();
-    expect(result.kiloUserId).toBe('test-user-audience');
-  });
-
-  test('refuses a token the audience policy admitted that names more than one audience', async () => {
-    const result = await validate(['kilo-api', 'kilo-gateway'], true);
-
-    expect(result.reason).toBe('audience_not_allowed');
-    expect(result.multipleAudiencesRefused).toBe(true);
-    expect(result.kiloUserId).toBeUndefined();
-  });
-
-  test.each([
-    ['the expected audience repeated', ['kilo-api', 'kilo-api']],
-    ['another audience', 'kilo-gateway'],
-    ['an array without the expected audience', ['kilo-gateway']],
-  ])(
-    'keeps the existing audience refusal for %s, with or without the option',
-    async (_label, aud) => {
-      for (const singleLegacyAudience of [true, undefined]) {
-        const result = await validate(aud, singleLegacyAudience);
-
-        expect(result.reason).toBe('audience_not_allowed');
-        expect(result.multipleAudiencesRefused).toBeUndefined();
-        expect(result.kiloUserId).toBeUndefined();
-      }
-    }
-  );
-
-  test('leaves a multi-audience token to the existing rule when the option is unset', async () => {
-    expect((await validate(['kilo-api', 'kilo-gateway'])).error).toBeUndefined();
-    expect((await validate(['kilo-api', 'kilo-gateway'], false)).error).toBeUndefined();
-  });
-
-  test('still checks the signature first', async () => {
-    const forged = jwt.sign({ ...claims, aud: ['kilo-api', 'kilo-gateway'] }, 'another-secret', {
-      algorithm: 'HS256',
-    });
-
-    const result = await validateAuthorizationHeader(
-      new Headers({ authorization: `Bearer ${forged}` }),
-      { singleLegacyAudience: true }
-    );
-
-    expect(result.reason).toBe('invalid_token');
   });
 });

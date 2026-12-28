@@ -2,6 +2,8 @@ import { describe, expect, it } from 'vitest';
 import { CONTROL_PLANE_TIMERS } from '../../shared/control-plane-timers.js';
 import {
   CREATE_ATTEMPT_LIMIT,
+  STARTUP_FAILURE_ATTEMPT_LIMIT,
+  UNCONFIRMED_STOP_RETRY_ATTEMPTS,
   initialAllocationState,
   nextAllocationAlarmAt,
   reduceAllocation,
@@ -92,6 +94,236 @@ describe('allocation stop-ladder exhaustion', () => {
     const { state: next } = reduceAllocation(stopped, { type: 'provider-gone', at: 0 }, TIMERS);
     expect(next.kind).toBe('stopped');
     expect(next.unconfirmedProviderRef).toBeNull();
+  });
+
+  it('schedules a slow retry instead of dropping the alarm after the stop ladder is exhausted', () => {
+    const exhaustedAt = 1_000;
+    const stopped = reduceAllocation(
+      stoppingState(),
+      {
+        type: 'stop-result',
+        at: exhaustedAt,
+        allocationId: 'alloc-1',
+        stopAttempt: MAX_ATTEMPTS,
+        confirmed: false,
+      },
+      TIMERS
+    ).state;
+    expect(stopped.kind).toBe('stopped');
+    expect(stopped.unconfirmedProviderRef).toBe('ref-1');
+    const retryAt = exhaustedAt + TIMERS.providerStopRetryMs;
+    expect(stopped.stopAt).toBe(retryAt);
+    expect(nextAllocationAlarmAt(stopped, TIMERS)).toBe(retryAt);
+
+    const early = reduceAllocation(
+      stopped,
+      { type: 'tick', at: retryAt - 1, nextAllocationId: 'alloc-2', retryAllowed: false },
+      TIMERS
+    );
+    expect(early.state).toBe(stopped);
+    expect(early.effects).toEqual([]);
+
+    const due = reduceAllocation(
+      stopped,
+      { type: 'tick', at: retryAt, nextAllocationId: 'alloc-2', retryAllowed: false },
+      TIMERS
+    );
+    expect(due.state.kind).toBe('stopping');
+    expect(due.state.providerRef).toBe('ref-1');
+    expect(due.state.unconfirmedProviderRef).toBeNull();
+    expect(due.state.stopAttempt).toBe(MAX_ATTEMPTS + 1);
+    expect(due.effects).toEqual([{ type: 'stop', stopAttempt: MAX_ATTEMPTS + 1 }]);
+  });
+
+  it('bounds the slow retries and keeps the unconfirmed ref after the budget is spent', () => {
+    const exhaustedAt = 1_000;
+    let state = reduceAllocation(
+      stoppingState(),
+      {
+        type: 'stop-result',
+        at: exhaustedAt,
+        allocationId: 'alloc-1',
+        stopAttempt: MAX_ATTEMPTS,
+        confirmed: false,
+      },
+      TIMERS
+    ).state;
+    let retryAt = exhaustedAt + TIMERS.providerStopRetryMs;
+    for (let retry = 1; retry <= UNCONFIRMED_STOP_RETRY_ATTEMPTS; retry += 1) {
+      expect(nextAllocationAlarmAt(state, TIMERS)).toBe(retryAt);
+      const started = reduceAllocation(
+        state,
+        { type: 'tick', at: retryAt, nextAllocationId: 'alloc-2', retryAllowed: false },
+        TIMERS
+      );
+      const attempt = MAX_ATTEMPTS + retry;
+      expect(started.effects).toEqual([{ type: 'stop', stopAttempt: attempt }]);
+      const failedAt = retryAt + TIMERS.providerStopAttemptMs;
+      state = reduceAllocation(
+        started.state,
+        {
+          type: 'stop-result',
+          at: failedAt,
+          allocationId: null,
+          stopAttempt: attempt,
+          confirmed: false,
+        },
+        TIMERS
+      ).state;
+      expect(state.kind).toBe('stopped');
+      expect(state.unconfirmedProviderRef).toBe('ref-1');
+      retryAt = failedAt + TIMERS.providerStopRetryMs;
+      if (retry < UNCONFIRMED_STOP_RETRY_ATTEMPTS) {
+        expect(state.stopAt).toBe(retryAt);
+        expect(nextAllocationAlarmAt(state, TIMERS)).toBe(retryAt);
+      } else {
+        expect(state.stopAt).toBeNull();
+        expect(nextAllocationAlarmAt(state, TIMERS)).toBeNull();
+      }
+    }
+  });
+
+  it('resumes the slow retry loop for a persisted unconfirmed stop with no deadline', () => {
+    const stopped: AllocationState = {
+      ...initialAllocationState(),
+      unconfirmedProviderRef: 'ref-1',
+      stopAt: null,
+    };
+    expect(nextAllocationAlarmAt(stopped, TIMERS, 1_000)).toBe(1_000 + TIMERS.providerStopRetryMs);
+    const due = reduceAllocation(
+      stopped,
+      { type: 'tick', at: 1_000, nextAllocationId: 'alloc-2', retryAllowed: false },
+      TIMERS
+    );
+    expect(due.state.kind).toBe('stopping');
+    expect(due.state.providerRef).toBe('ref-1');
+    expect(due.state.unconfirmedProviderRef).toBeNull();
+    expect(due.state.stopAttempt).toBe(MAX_ATTEMPTS + 1);
+    expect(due.effects).toEqual([{ type: 'stop', stopAttempt: MAX_ATTEMPTS + 1 }]);
+  });
+
+  it('clears the preserved ref when a slow retry confirms the stop', () => {
+    const exhaustedAt = 1_000;
+    const stopped = reduceAllocation(
+      stoppingState(),
+      {
+        type: 'stop-result',
+        at: exhaustedAt,
+        allocationId: 'alloc-1',
+        stopAttempt: MAX_ATTEMPTS,
+        confirmed: false,
+      },
+      TIMERS
+    ).state;
+    const retryAt = exhaustedAt + TIMERS.providerStopRetryMs;
+    const started = reduceAllocation(
+      stopped,
+      { type: 'tick', at: retryAt, nextAllocationId: 'alloc-2', retryAllowed: false },
+      TIMERS
+    ).state;
+    const confirmed = reduceAllocation(
+      started,
+      {
+        type: 'stop-result',
+        at: retryAt + TIMERS.providerStopAttemptMs,
+        allocationId: null,
+        stopAttempt: started.stopAttempt,
+        confirmed: true,
+      },
+      TIMERS
+    );
+    expect(confirmed.state).toEqual(initialAllocationState());
+    expect(nextAllocationAlarmAt(confirmed.state, TIMERS)).toBeNull();
+  });
+});
+
+describe('allocation startup-failure retry budget', () => {
+  /** Drive the loop a failing start produces: ensure, fail, confirmed stop, ensure. */
+  function allocationsUntilFailure() {
+    let state: AllocationState = initialAllocationState();
+    let at = 1_000;
+    // The loop may launch only as many allocations as the budget allows; a
+    // regression that keeps retrying fails here instead of looping forever.
+    for (let launched = 1; launched <= STARTUP_FAILURE_ATTEMPT_LIMIT; launched += 1) {
+      const allocationId = `alloc-${launched}`;
+      const ensured = reduceAllocation(state, { type: 'ensure', at, allocationId }, TIMERS);
+      expect(ensured.state.kind).toBe('creating');
+      const failed = reduceAllocation(
+        ensured.state,
+        { type: 'startup-failed', at: at + 4_000, allocationId, code: 'install_interrupted' },
+        TIMERS
+      );
+      expect(failed.state.kind).toBe('stopping');
+      if (failed.routeFailure !== undefined) {
+        expect(launched).toBe(STARTUP_FAILURE_ATTEMPT_LIMIT);
+        return { launched, routeFailure: failed.routeFailure, state: failed.state };
+      }
+      expect(failed.routeFailure).toBeUndefined();
+      expect(launched).toBeLessThan(STARTUP_FAILURE_ATTEMPT_LIMIT);
+      const stopped = reduceAllocation(
+        failed.state,
+        { type: 'stop-result', at: at + 5_000, allocationId, stopAttempt: 1, confirmed: true },
+        TIMERS
+      );
+      expect(stopped.state.kind).toBe('stopped');
+      state = stopped.state;
+      at += 10_000;
+    }
+    throw new Error('the startup-failure budget did not stop the allocation loop');
+  }
+
+  it('stops allocating after the bound and fails the routes with a typed reason', () => {
+    const { launched, routeFailure, state } = allocationsUntilFailure();
+    expect(launched).toBe(STARTUP_FAILURE_ATTEMPT_LIMIT);
+    expect(routeFailure).toBe('runtime_startup_failed');
+    // The spent window survives the stop, so a retry inside it fails at once.
+    expect(state.startupFailureRetry?.attempts).toBe(STARTUP_FAILURE_ATTEMPT_LIMIT);
+  });
+
+  it('starts a fresh budget once the window closed', () => {
+    expect(allocationsUntilFailure().launched).toBeGreaterThan(1);
+    // A failure after the window closed is a new episode, not another retry.
+    const isolated = reduceAllocation(
+      {
+        ...initialAllocationState(),
+        kind: 'creating',
+        allocationId: 'alloc-isolated',
+        startupFailureRetry: { until: 1_000, attempts: STARTUP_FAILURE_ATTEMPT_LIMIT - 1 },
+      },
+      {
+        type: 'startup-failed',
+        at: 2_000,
+        allocationId: 'alloc-isolated',
+        code: 'install_interrupted',
+      },
+      TIMERS
+    );
+    expect(isolated.routeFailure).toBeUndefined();
+    expect(isolated.state.startupFailureRetry).toEqual({
+      attempts: 1,
+      until: 2_000 + TIMERS.startupFailureRetryWindowMs,
+    });
+  });
+
+  it('clears the window once the wrapper connects', () => {
+    const creating: AllocationState = {
+      ...initialAllocationState(),
+      kind: 'starting',
+      allocationId: 'alloc-1',
+      startupFailureRetry: { until: 100_000, attempts: 2 },
+    };
+    const { state } = reduceAllocation(
+      creating,
+      {
+        type: 'hello-accepted',
+        at: 2_000,
+        allocationId: 'alloc-1',
+        connectionId: 'conn',
+        wrapperId: 'w',
+      },
+      TIMERS
+    );
+    expect(state.startupFailureRetry).toBeNull();
   });
 });
 
@@ -476,6 +708,246 @@ describe('allocation create retry', () => {
     expect(due.effects).toEqual([]);
     expect(due.state.kind).toBe('stopped');
     expect(due.routeFailure).toBe('sandbox_create_failed');
+  });
+});
+
+describe('allocation storage-preflight create retry window', () => {
+  const FIRST_FAILURE_AT = 1_000_000;
+
+  function creatingState(overrides: Partial<AllocationState> = {}): AllocationState {
+    return {
+      ...initialAllocationState(),
+      kind: 'creating',
+      allocationId: 'alloc-1',
+      createDeadlineAt: FIRST_FAILURE_AT,
+      createAttempt: 1,
+      ...overrides,
+    };
+  }
+
+  function failStorage(state: AllocationState, at: number, retryAllowed = true) {
+    return reduceAllocation(
+      state,
+      {
+        type: 'create-failed',
+        at,
+        allocationId: state.allocationId ?? 'alloc-1',
+        nextAllocationId: crypto.randomUUID(),
+        retryAllowed,
+        transientStorage: true,
+      },
+      TIMERS
+    );
+  }
+
+  function retry(state: AllocationState, at: number, retryAllowed = true) {
+    return reduceAllocation(
+      state,
+      { type: 'tick', at, nextAllocationId: crypto.randomUUID(), retryAllowed },
+      TIMERS
+    );
+  }
+
+  it('retries a fast storage failure at 10, 30, 90 and 210 s after the first one', () => {
+    const offsets: number[] = [];
+    let total = 0;
+    for (const pause of TIMERS.createStorageRetryPausesMs) {
+      total += pause;
+      offsets.push(total);
+    }
+    expect(offsets).toEqual([10_000, 30_000, 90_000, 210_000]);
+    expect(offsets.at(-1)).toBeLessThan(TIMERS.createStorageRetryWindowMs);
+
+    let state = creatingState();
+    let at = FIRST_FAILURE_AT;
+    for (const [index, offset] of offsets.entries()) {
+      const paused = failStorage(state, at);
+      expect(paused.routeFailure).toBeUndefined();
+      expect(paused.state.createStorageRetry).toEqual({
+        until: FIRST_FAILURE_AT + TIMERS.createStorageRetryWindowMs,
+        retries: index + 1,
+        paused: true,
+      });
+      expect(nextAllocationAlarmAt(paused.state, TIMERS)).toBe(FIRST_FAILURE_AT + offset);
+
+      const started = retry(paused.state, FIRST_FAILURE_AT + offset);
+      expect(started.effects).toHaveLength(1);
+      // A storage retry is not an ordinary create attempt.
+      expect(started.state.createAttempt).toBe(1);
+      expect(started.state.createStorageRetry).toMatchObject({ retries: index + 1, paused: false });
+      // A started retry keeps a full create bound of its own.
+      expect(started.state.createDeadlineAt).toBe(
+        FIRST_FAILURE_AT + offset + TIMERS.providerCreateMs
+      );
+      state = started.state;
+      at = FIRST_FAILURE_AT + offset;
+    }
+
+    // The fifth attempt fails: the ladder is spent, so the routes learn now.
+    const exhausted = failStorage(state, at);
+    expect(exhausted.state).toEqual(initialAllocationState());
+    expect(exhausted.routeFailure).toBe('sandbox_create_failed');
+  });
+
+  it('fails at the window boundary instead of pausing past it', () => {
+    const paused = failStorage(creatingState(), FIRST_FAILURE_AT);
+    const started = retry(paused.state, FIRST_FAILURE_AT + 10_000).state;
+    // The next 20 s pause would end after the window closes, so it is not made.
+    const late = FIRST_FAILURE_AT + TIMERS.createStorageRetryWindowMs - 10_000;
+    const stopped = failStorage(started, late);
+    expect(stopped.state).toEqual(initialAllocationState());
+    expect(stopped.routeFailure).toBe('sandbox_create_failed');
+  });
+
+  it('never starts a retry after the route attempt deadline', () => {
+    const noRouteTime = failStorage(creatingState(), FIRST_FAILURE_AT, false);
+    expect(noRouteTime.state).toEqual(initialAllocationState());
+    // The routes' own deadline owns a failure with no attempt time left.
+    expect(noRouteTime.routeFailure).toBeUndefined();
+
+    const paused = failStorage(creatingState(), FIRST_FAILURE_AT);
+    const deadlinePassed = retry(paused.state, nextAllocationAlarmAt(paused.state, TIMERS)!, false);
+    expect(deadlinePassed.effects).toEqual([]);
+    expect(deadlinePassed.state).toEqual(initialAllocationState());
+    expect(deadlinePassed.routeFailure).toBeUndefined();
+  });
+
+  it('stops instead of retrying when the user stops during the pause', () => {
+    const paused = failStorage(creatingState(), FIRST_FAILURE_AT);
+    const stopped = reduceAllocation(
+      paused.state,
+      { type: 'stop-requested', at: FIRST_FAILURE_AT + 1_000, reason: 'preparation_cancelled' },
+      TIMERS
+    );
+    expect(stopped.state.kind).toBe('stopping');
+    // The instant that would have started the retry only serves the stop ladder.
+    const tick = reduceAllocation(
+      stopped.state,
+      {
+        type: 'tick',
+        at: nextAllocationAlarmAt(paused.state, TIMERS)!,
+        nextAllocationId: 'alloc-x',
+        retryAllowed: true,
+      },
+      TIMERS
+    );
+    expect(tick.effects).toEqual([]);
+    expect(tick.state.kind).toBe('stopping');
+  });
+
+  it('caps the pause at the route attempt deadline', () => {
+    const retryDeadlineAt = FIRST_FAILURE_AT + 4_000;
+    const { state } = reduceAllocation(
+      creatingState(),
+      {
+        type: 'create-failed',
+        at: FIRST_FAILURE_AT,
+        allocationId: 'alloc-1',
+        nextAllocationId: 'alloc-2',
+        retryAllowed: true,
+        retryDeadlineAt,
+        transientStorage: true,
+      },
+      TIMERS
+    );
+    expect(nextAllocationAlarmAt(state, TIMERS)).toBe(retryDeadlineAt);
+  });
+
+  it('keeps the one-retry budget for every other create failure', () => {
+    const first = reduceAllocation(
+      creatingState(),
+      {
+        type: 'create-failed',
+        at: FIRST_FAILURE_AT,
+        allocationId: 'alloc-1',
+        nextAllocationId: 'alloc-2',
+        retryAllowed: true,
+      },
+      TIMERS
+    );
+    expect(first.state.createStorageRetry).toBeNull();
+    expect(nextAllocationAlarmAt(first.state, TIMERS)).toBe(
+      FIRST_FAILURE_AT + TIMERS.providerCreateRetryMs
+    );
+
+    // A provider failure after a storage retry still gets its one budget retry,
+    // because the storage retries did not spend it.
+    const afterStorage = retry(
+      failStorage(creatingState(), FIRST_FAILURE_AT).state,
+      FIRST_FAILURE_AT + 10_000
+    ).state;
+    const retried = reduceAllocation(
+      afterStorage,
+      {
+        type: 'create-failed',
+        at: FIRST_FAILURE_AT + 20_000,
+        allocationId: afterStorage.allocationId ?? 'alloc-1',
+        nextAllocationId: 'alloc-budget',
+        retryAllowed: true,
+      },
+      TIMERS
+    );
+    expect(retried.state.createAttempt).toBe(1);
+    expect(nextAllocationAlarmAt(retried.state, TIMERS)).toBe(
+      FIRST_FAILURE_AT + 20_000 + TIMERS.providerCreateRetryMs
+    );
+    // The budget retry keeps the open window, so a later storage failure in the
+    // same episode cannot start a second one.
+    expect(retried.state.createStorageRetry).toMatchObject({ retries: 1 });
+
+    const spent = retry(
+      retried.state,
+      FIRST_FAILURE_AT + 20_000 + TIMERS.providerCreateRetryMs
+    ).state;
+    expect(spent.createAttempt).toBe(2);
+    const exhausted = reduceAllocation(
+      spent,
+      {
+        type: 'create-failed',
+        at: FIRST_FAILURE_AT + 30_000,
+        allocationId: spent.allocationId ?? 'alloc-budget',
+        nextAllocationId: 'alloc-3',
+        retryAllowed: true,
+      },
+      TIMERS
+    );
+    expect(exhausted.state).toEqual(initialAllocationState());
+    expect(exhausted.routeFailure).toBe('sandbox_create_failed');
+  });
+
+  it('keeps the timeout recovery and billing budget after storage retries', () => {
+    // A create deadline reached without a failure keeps the one ordinary retry.
+    const lostAfterStorage = retry(
+      failStorage(creatingState(), FIRST_FAILURE_AT).state,
+      FIRST_FAILURE_AT + 10_000
+    ).state;
+    // The billing exhaustion check reads the same counter, so a meter failure
+    // after a storage retry still gets the base budget.
+    expect(lostAfterStorage.createAttempt).toBe(1);
+    const recovered = retry(lostAfterStorage, FIRST_FAILURE_AT + 10_000 + TIMERS.providerCreateMs);
+    expect(recovered.effects).toHaveLength(1);
+    expect(recovered.state.createAttempt).toBe(2);
+  });
+
+  it('does not start a create from an alarm that wakes after the window closed', () => {
+    // A restored pause whose window has closed must fail instead of creating.
+    const restored: AllocationState = {
+      ...creatingState(),
+      createDeadlineAt: FIRST_FAILURE_AT + 10_000,
+      createStorageRetry: {
+        until: FIRST_FAILURE_AT + TIMERS.createStorageRetryWindowMs,
+        retries: 1,
+        paused: true,
+      },
+    };
+    const overdue = retry(restored, FIRST_FAILURE_AT + TIMERS.createStorageRetryWindowMs);
+    expect(overdue.effects).toEqual([]);
+    expect(overdue.state).toEqual(initialAllocationState());
+    expect(overdue.routeFailure).toBe('sandbox_create_failed');
+
+    // The same restored pause inside the window still starts its retry.
+    const onTime = retry(restored, FIRST_FAILURE_AT + 10_000);
+    expect(onTime.effects).toHaveLength(1);
   });
 });
 

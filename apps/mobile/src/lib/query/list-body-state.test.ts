@@ -1,5 +1,6 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 
+import { classifyConfigBody } from '@/lib/code-reviewer-status';
 import { classifyListBody } from '@/lib/query/list-body-state';
 
 const base = {
@@ -79,5 +80,110 @@ describe('classifyListBody', () => {
       cause: 'failed',
       isRetrying: false,
     });
+  });
+});
+
+function normalizeListBody(
+  state: ReturnType<typeof classifyListBody>,
+  fetchStatus: 'fetching' | 'paused' | 'idle'
+) {
+  if (state.status === 'rows') {
+    return { status: 'content' as const };
+  }
+  if (state.status === 'empty') {
+    return { status: 'empty' as const };
+  }
+  if (state.status === 'error') {
+    const variant = state.cause === 'offline' ? ('offline' as const) : ('server' as const);
+    return { status: 'error' as const, variant, isRetrying: state.isRetrying };
+  }
+  return { status: 'loading' as const, idle: fetchStatus === 'idle' };
+}
+
+function normalizeConfigBody(state: ReturnType<typeof classifyConfigBody>) {
+  if (state.status === 'ready') {
+    return { status: 'content' as const };
+  }
+  if (state.status === 'error') {
+    return {
+      status: 'error' as const,
+      variant: state.variant,
+      isRetrying: state.isRetrying,
+    };
+  }
+  return { status: 'loading' as const, idle: state.idle };
+}
+
+const sharedCases = [
+  {
+    name: 'content',
+    hasContent: true,
+    isError: false,
+    isFetching: false,
+    fetchStatus: 'idle' as const,
+    connectivityKnown: true,
+  },
+  {
+    name: 'background failure over content',
+    hasContent: true,
+    isError: true,
+    isFetching: true,
+    fetchStatus: 'fetching' as const,
+    connectivityKnown: true,
+  },
+  {
+    name: 'failed first read',
+    hasContent: false,
+    isError: true,
+    isFetching: true,
+    fetchStatus: 'fetching' as const,
+    connectivityKnown: true,
+  },
+  {
+    name: 'confirmed offline pause',
+    hasContent: false,
+    isError: false,
+    isFetching: false,
+    fetchStatus: 'paused' as const,
+    connectivityKnown: true,
+  },
+  {
+    name: 'unsettled offline pause',
+    hasContent: false,
+    isError: false,
+    isFetching: false,
+    fetchStatus: 'paused' as const,
+    connectivityKnown: false,
+  },
+  {
+    name: 'idle first read',
+    hasContent: false,
+    isError: false,
+    isFetching: false,
+    fetchStatus: 'idle' as const,
+    connectivityKnown: true,
+  },
+];
+
+describe('shared query body precedence', () => {
+  it.each(sharedCases)('keeps list and config bodies in sync for $name', input => {
+    const refetch = vi.fn<() => void>();
+    const list = classifyListBody({
+      rowCount: input.hasContent ? 1 : 0,
+      hasDeliveredData: input.hasContent,
+      isError: input.isError,
+      isFetching: input.isFetching,
+      fetchStatus: input.fetchStatus,
+      connectivityKnown: input.connectivityKnown,
+    });
+    const config = classifyConfigBody({
+      hasData: input.hasContent,
+      isError: input.isError,
+      isFetching: input.isFetching,
+      fetchStatus: input.fetchStatus,
+      connectivityKnown: input.connectivityKnown,
+      refetch,
+    });
+    expect(normalizeListBody(list, input.fetchStatus)).toEqual(normalizeConfigBody(config));
   });
 });

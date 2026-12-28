@@ -1,9 +1,13 @@
 import type { ActiveSession } from '@/lib/active-sessions-list';
+import { normalizePullRequestState } from '@kilocode/app-shared/cloud-agent';
 import { listActiveSessions } from '@/lib/active-sessions-list';
-import { readCloudAgentWidgetApprovalKey } from '@/lib/cloud-agent-next/cloud-agent-internal-api';
+import {
+  readCloudAgentWidgetApprovalKey,
+  readCloudAgentWidgetApprovalKeys,
+} from '@/lib/cloud-agent-next/cloud-agent-internal-api';
 import { db } from '@kilocode/web-shared/lib/drizzle';
 import { SESSION_LIVE_ACTIVITY_MAX_AGE_MS } from '@kilocode/notifications/schemas';
-import type { SQL } from 'drizzle-orm';
+import { sql, type SQL } from 'drizzle-orm';
 import { PgDialect } from 'drizzle-orm/pg-core';
 
 jest.mock('@/lib/active-sessions-list', () => ({
@@ -11,8 +15,11 @@ jest.mock('@/lib/active-sessions-list', () => ({
 }));
 jest.mock('@/lib/cloud-agent-next/cloud-agent-internal-api', () => ({
   readCloudAgentWidgetApprovalKey: jest.fn(),
+  readCloudAgentWidgetApprovalKeys: jest.fn(),
 }));
-jest.mock('@kilocode/web-shared/lib/drizzle', () => ({ db: { select: jest.fn() } }));
+jest.mock('@kilocode/web-shared/lib/drizzle', () => ({
+  db: { select: jest.fn(), selectDistinct: jest.fn() },
+}));
 
 import {
   buildGlanceableDeliveryForUser,
@@ -24,6 +31,7 @@ const mockedListActiveSessions = listActiveSessions as jest.MockedFunction<
   typeof listActiveSessions
 >;
 const mockedReadApprovalKey = jest.mocked(readCloudAgentWidgetApprovalKey);
+const mockedReadApprovalKeys = jest.mocked(readCloudAgentWidgetApprovalKeys);
 const limit = jest.fn(
   async (_count: number): Promise<{ cloudAgentSessionId: string | null }[]> => []
 );
@@ -36,9 +44,11 @@ describe('buildHomeWidgetResponseForUser', () => {
   beforeEach(() => {
     mockedListActiveSessions.mockReset();
     mockedReadApprovalKey.mockReset();
+    mockedReadApprovalKeys.mockReset();
     limit.mockReset();
     limit.mockResolvedValue([]);
     jest.mocked(db.select).mockReset();
+    jest.mocked(db.selectDistinct).mockReset();
     jest.mocked(db.select).mockReturnValue({ from: () => ({ where }) } as never);
   });
 
@@ -220,6 +230,31 @@ describe('buildHomeWidgetResponseForUser', () => {
       warn.mockRestore();
     });
 
+    it('reuses the listed runtime id without querying cli_sessions_v2 for the front approval', async () => {
+      const front = { ...permissionRows[2]!, cloudAgentSessionId: CLOUD_SESSION };
+      mockedListActiveSessions.mockResolvedValue({
+        sessions: [permissionRows[0]!, permissionRows[1]!, front],
+      });
+      mockedReadApprovalKey.mockResolvedValue({ approvalKey: KEY, command: 'npm test' });
+
+      const response = await buildHomeWidgetResponseForUser({
+        userId: 'oauth/user-1',
+        organizationId: 'org-9',
+      });
+
+      expect(db.select).not.toHaveBeenCalled();
+      expect(mockedReadApprovalKey).toHaveBeenCalledWith(
+        {
+          userId: 'oauth/user-1',
+          organizationId: 'org-9',
+          kiloSessionId: 'ses_oldest_permission',
+          cloudAgentSessionId: CLOUD_SESSION,
+        },
+        undefined
+      );
+      expect(response.details.approvalKey).toBe(KEY);
+    });
+
     it('asks for no identity when the approvable row is a remote CLI session', async () => {
       mockedListActiveSessions.mockResolvedValue({ sessions: permissionRows });
       limit.mockResolvedValue([{ cloudAgentSessionId: null }]);
@@ -249,6 +284,88 @@ describe('buildHomeWidgetResponseForUser', () => {
       expect(mockedReadApprovalKey).not.toHaveBeenCalled();
       expect(response.home.canApprove).toBe(false);
     });
+
+    it('binds the cloud-agent permission over an older non-cloud permission', async () => {
+      mockedListActiveSessions.mockResolvedValue({
+        sessions: [
+          {
+            id: 'ses_old_cli',
+            status: 'permission',
+            title: 'Old CLI approval',
+            connectionId: 'cli-1',
+            statusUpdatedAt: '2026-10-09T07:00:00.000Z',
+          },
+          {
+            id: 'ses_new_cloud',
+            status: 'permission',
+            title: 'New cloud approval',
+            connectionId: 'cloud-agent',
+            statusUpdatedAt: '2026-10-09 08:00:00+00',
+          },
+        ],
+      });
+      limit.mockResolvedValue([{ cloudAgentSessionId: CLOUD_SESSION }]);
+      mockedReadApprovalKey.mockResolvedValue({ approvalKey: KEY, command: 'npm test' });
+
+      const response = await buildHomeWidgetResponseForUser({
+        userId: 'oauth/user-1',
+        organizationId: 'org-9',
+      });
+
+      expect(mockedReadApprovalKey).toHaveBeenCalledWith(
+        {
+          userId: 'oauth/user-1',
+          organizationId: 'org-9',
+          kiloSessionId: 'ses_new_cloud',
+          cloudAgentSessionId: CLOUD_SESSION,
+        },
+        undefined
+      );
+      expect(response.home).toMatchObject({
+        approvalKey: KEY,
+        canApprove: true,
+        primaryTitle: 'New cloud approval',
+      });
+    });
+
+    it('ranks a non-existent calendar date last', async () => {
+      mockedListActiveSessions.mockResolvedValue({
+        sessions: [
+          {
+            id: 'ses_rollover',
+            status: 'permission',
+            title: 'Invalid date',
+            connectionId: 'cloud-agent',
+            statusUpdatedAt: '2026-02-30',
+          },
+          {
+            id: 'ses_dated',
+            status: 'permission',
+            title: 'Dated',
+            connectionId: 'cloud-agent',
+            statusUpdatedAt: '2026-03-05T00:00:00.000Z',
+          },
+        ],
+      });
+      limit.mockResolvedValue([{ cloudAgentSessionId: CLOUD_SESSION }]);
+      mockedReadApprovalKey.mockResolvedValue({ approvalKey: KEY, command: 'npm test' });
+
+      const response = await buildHomeWidgetResponseForUser({
+        userId: 'oauth/user-1',
+        organizationId: 'org-9',
+      });
+
+      expect(mockedReadApprovalKey).toHaveBeenCalledWith(
+        {
+          userId: 'oauth/user-1',
+          organizationId: 'org-9',
+          kiloSessionId: 'ses_dated',
+          cloudAgentSessionId: CLOUD_SESSION,
+        },
+        undefined
+      );
+      expect(response.home).toMatchObject({ primaryTitle: 'Dated' });
+    });
   });
 });
 
@@ -258,44 +375,97 @@ describe('buildGlanceableDeliveryForUser', () => {
   let storedRows: Fields[];
   let cloudRows: { cloudAgentSessionId: string | null }[];
   let followedWhere: SQL | undefined;
-  let storedWhere: SQL | undefined;
   let storedFields: Fields | undefined;
+  let joinPredicates: SQL[];
+  let tokenSelectCalls: number;
+  let identitySelectCalls: number;
+  let storedSelectCalls: number;
+  let followedGate: Promise<void> | undefined;
+  let onStoredResolved: (() => void) | undefined;
 
-  const storedById = (predicate: SQL): Fields[] => {
-    storedWhere = predicate;
-    const query = new PgDialect().sqlToQuery(predicate);
-    const wanted = new Set(
-      (query.params as unknown[]).filter((value): value is string => typeof value === 'string')
-    );
-    return storedRows.filter(row => wanted.has(row.sessionId as string));
+  const joinedFollowedRows = (): Fields[] => {
+    const joined: Fields[] = [];
+    for (const token of followedRows) {
+      if (token.sessionId === null) continue;
+      const stored = storedRows.find(row => row.sessionId === token.sessionId);
+      joined.push({
+        followedSessionId: token.sessionId,
+        sessionId: stored?.sessionId ?? null,
+        title: stored?.title ?? null,
+        statusUpdatedAt: stored?.statusUpdatedAt ?? null,
+        // A joined cli_sessions_v2 row always carries these non-null timestamps.
+        updatedAt: stored?.updatedAt ?? '2026-10-12 09:00:00+00',
+        summary: stored?.summary ?? null,
+        lastActivityAt: stored?.lastActivityAt ?? null,
+        costMicrodollars: stored?.costMicrodollars ?? null,
+        createdAt: stored?.createdAt ?? '2026-10-12 08:00:00+00',
+        prVerifiedAt: stored?.prVerifiedAt ?? null,
+        prState: stored?.prState ?? null,
+        prFromWorkspace: stored?.prFromWorkspace ?? null,
+        cloudAgentSessionId: stored?.cloudAgentSessionId ?? null,
+      });
+    }
+    return joined;
   };
 
   beforeEach(() => {
     mockedListActiveSessions.mockReset();
     mockedReadApprovalKey.mockReset();
+    mockedReadApprovalKeys.mockReset();
     followedRows = [];
     storedRows = [];
     cloudRows = [];
     followedWhere = undefined;
-    // Route each query by its selected fields: the followed token read, the
-    // approval identity read, and the read of followed sessions off the list.
-    // The awaited form and the `.limit()` form both work, because the parent
-    // token read awaits the predicate and the follow gate chains `.limit(1)`.
+    storedFields = undefined;
+    joinPredicates = [];
+    tokenSelectCalls = 0;
+    identitySelectCalls = 0;
+    storedSelectCalls = 0;
+    followedGate = undefined;
+    onStoredResolved = undefined;
+    // Route each query by its selected fields: the approval identity read and
+    // the single followed-sessions read (a distinct token subquery left joined
+    // to the scoped session, worktree and pull request rows).
     jest.mocked(db.select).mockReset();
     jest.mocked(db.select).mockImplementation(((fields: Fields) => {
-      const where = (predicate: SQL) => {
-        if ('cloudAgentSessionId' in fields) return { limit: async () => cloudRows };
-        if ('prState' in fields) {
-          storedFields = fields;
-          return Promise.resolve(storedById(predicate));
-        }
-        followedWhere = predicate;
-        const rows = [...followedRows];
-        return Object.assign(rows, { limit: async (_count: number) => rows });
-      };
-      // The followed session read joins the pull request cache.
+      if ('prState' in fields) {
+        storedSelectCalls += 1;
+        storedFields = fields;
+        const rows = joinedFollowedRows();
+        return {
+          from: () => ({
+            leftJoin: (_target: unknown, predicate: SQL) => {
+              joinPredicates.push(predicate);
+              return {
+                leftJoin: (_next: unknown, nextPredicate: SQL) => {
+                  joinPredicates.push(nextPredicate);
+                  return {
+                    leftJoinLateral: async () => {
+                      if (followedGate !== undefined) await followedGate;
+                      onStoredResolved?.();
+                      return rows;
+                    },
+                  };
+                },
+              };
+            },
+          }),
+        };
+      }
+      identitySelectCalls += 1;
+      return { from: () => ({ where: () => ({ limit: async () => cloudRows }) }) };
+    }) as never);
+    jest.mocked(db.selectDistinct).mockReset();
+    jest.mocked(db.selectDistinct).mockImplementation((() => {
+      const sessionId = sql`followed_sessions.session_id`;
       return {
-        from: () => ({ where, leftJoin: () => ({ where }), leftJoinLateral: () => ({ where }) }),
+        from: () => ({
+          where: (predicate: SQL) => {
+            tokenSelectCalls += 1;
+            followedWhere = predicate;
+            return { sessionId, as: () => ({ sessionId }) };
+          },
+        }),
       };
     }) as never);
   });
@@ -434,6 +604,10 @@ describe('buildGlanceableDeliveryForUser', () => {
     // A merged or closed pull request is not news on the card.
     expect(isSessionCardPrOpened({ verified: true, state: 'merged' })).toBe(false);
     expect(isSessionCardPrOpened({ verified: true, state: 'closed' })).toBe(false);
+    // A legacy unrecognized state normalized on the wire is closed, not pending.
+    expect(
+      isSessionCardPrOpened({ verified: true, state: normalizePullRequestState('reopened') })
+    ).toBe(false);
     // A stored link GitHub never verified is no evidence.
     expect(isSessionCardPrOpened({ verified: false, state: 'open' })).toBe(false);
   });
@@ -502,16 +676,43 @@ describe('buildGlanceableDeliveryForUser', () => {
     expect(delivery.sessionCards[0]?.row?.prOpened).toBe(false);
   });
 
-  it('reads a followed session row in one scope-filtered query', async () => {
+  it('reads followed tokens and stored rows in one scope-filtered query', async () => {
     mockedListActiveSessions.mockResolvedValue({ sessions: [running] });
-    followedRows = [{ sessionId: 'ses_running' }];
+    followedRows = [
+      { sessionId: 'ses_running' },
+      // The same session followed on another device must not duplicate rows.
+      { sessionId: 'ses_running' },
+      { sessionId: 'ses_missing' },
+    ];
+    storedRows = [
+      {
+        sessionId: 'ses_running',
+        title: 'Running work',
+        statusUpdatedAt: '2026-10-12 09:00:00+00',
+        updatedAt: '2026-10-12 09:00:00+00',
+        summary: null,
+        lastActivityAt: null,
+        costMicrodollars: null,
+        createdAt: '2026-10-12 08:00:00+00',
+        prVerifiedAt: null,
+        prState: null,
+        prFromWorkspace: null,
+      },
+    ];
 
-    await buildGlanceableDeliveryForUser({ userId: 'oauth/user-1', organizationId: null });
+    const delivery = await buildGlanceableDeliveryForUser({
+      userId: 'oauth/user-1',
+      organizationId: null,
+    });
 
-    if (storedWhere === undefined) throw new Error('expected the followed session read');
-    const query = new PgDialect().sqlToQuery(storedWhere);
+    expect(tokenSelectCalls).toBe(1);
+    expect(storedSelectCalls).toBe(1);
+    expect(identitySelectCalls).toBe(0);
+    expect(db.select).toHaveBeenCalledTimes(1);
+    expect(db.selectDistinct).toHaveBeenCalledTimes(1);
     expect(Object.keys(storedFields ?? {})).toEqual(
       expect.arrayContaining([
+        'followedSessionId',
         'sessionId',
         'title',
         'statusUpdatedAt',
@@ -522,10 +723,21 @@ describe('buildGlanceableDeliveryForUser', () => {
         'createdAt',
         'prVerifiedAt',
         'prState',
+        'cloudAgentSessionId',
       ])
     );
-    expect(query.params).toContain('ses_running');
-    expect(query.params).toContain('oauth/user-1');
+    const joinedPredicates = joinPredicates.map(predicate => new PgDialect().sqlToQuery(predicate));
+    expect(joinedPredicates.some(predicate => predicate.params.includes('oauth/user-1'))).toBe(
+      true
+    );
+    expect(
+      joinedPredicates.some(predicate => predicate.sql.includes('"cli_sessions_v2"."kilo_user_id"'))
+    ).toBe(true);
+    expect(delivery.sessionCards.map(card => card.sessionId)).toEqual([
+      'ses_running',
+      'ses_missing',
+    ]);
+    expect(delivery.sessionCards[1]).toEqual({ sessionId: 'ses_missing', row: null });
   });
 
   it('ignores session card tokens older than the ActivityKit lifetime', async () => {
@@ -551,5 +763,365 @@ describe('buildGlanceableDeliveryForUser', () => {
 
     expect(delivery.liveActivitySnapshot).toBe(delivery.response.snapshot);
     expect(delivery.sessionCards).toEqual([]);
+  });
+
+  it('uses one scoped batch for multiple followed permission identities', async () => {
+    const otherKiloSession = 'ses_00000000000000000000000002';
+    const thirdKiloSession = 'ses_00000000000000000000000003';
+    const other: ActiveSession = {
+      id: otherKiloSession,
+      status: 'permission',
+      title: 'Second followed approval',
+      connectionId: 'cloud-agent',
+      statusUpdatedAt: '2026-10-12T09:40:00.000Z',
+    };
+    const SECOND_CLOUD_SESSION = 'workspace_00000000-0000-4000-8000-000000000002';
+    const third: ActiveSession = {
+      id: thirdKiloSession,
+      status: 'permission',
+      title: 'Third followed approval',
+      connectionId: 'cloud-agent',
+      statusUpdatedAt: '2026-10-12T09:50:00.000Z',
+    };
+    const THIRD_CLOUD_SESSION = 'workspace_00000000-0000-4000-8000-000000000003';
+    const SECOND_KEY = 'b'.repeat(64);
+    const THIRD_KEY = 'c'.repeat(64);
+    mockedListActiveSessions.mockResolvedValue({ sessions: [waiting, other, third] });
+    followedRows = [
+      { sessionId: 'ses_waiting' },
+      { sessionId: otherKiloSession },
+      { sessionId: thirdKiloSession },
+    ];
+    storedRows = [
+      { sessionId: 'ses_waiting', cloudAgentSessionId: CLOUD_SESSION },
+      { sessionId: otherKiloSession, cloudAgentSessionId: SECOND_CLOUD_SESSION },
+      { sessionId: thirdKiloSession, cloudAgentSessionId: THIRD_CLOUD_SESSION },
+    ];
+    cloudRows = [{ cloudAgentSessionId: CLOUD_SESSION }];
+    mockedReadApprovalKey.mockResolvedValue({ approvalKey: KEY, command: 'front command' });
+    mockedReadApprovalKeys.mockResolvedValue([
+      { approvalKey: SECOND_KEY, command: 'second command' },
+      { approvalKey: THIRD_KEY, command: 'third command' },
+    ]);
+
+    const delivery = await buildGlanceableDeliveryForUser({
+      userId: 'oauth/user-1',
+      organizationId: null,
+    });
+
+    expect(tokenSelectCalls).toBe(1);
+    // The front card resolves its cloud session id through the scoped lookup.
+    expect(identitySelectCalls).toBe(1);
+    expect(storedSelectCalls).toBe(1);
+    expect(mockedReadApprovalKey).toHaveBeenCalledTimes(1);
+    expect(mockedReadApprovalKey).toHaveBeenCalledWith(
+      {
+        userId: 'oauth/user-1',
+        organizationId: null,
+        kiloSessionId: 'ses_waiting',
+        cloudAgentSessionId: CLOUD_SESSION,
+      },
+      undefined
+    );
+    expect(mockedReadApprovalKeys).toHaveBeenCalledTimes(1);
+    expect(mockedReadApprovalKeys).toHaveBeenCalledWith(
+      {
+        userId: 'oauth/user-1',
+        organizationId: null,
+        sessions: [
+          { kiloSessionId: otherKiloSession, cloudAgentSessionId: SECOND_CLOUD_SESSION },
+          { kiloSessionId: thirdKiloSession, cloudAgentSessionId: THIRD_CLOUD_SESSION },
+        ],
+      },
+      undefined
+    );
+    expect(
+      delivery.sessionCards.map(card => [card.row?.approvalKey, card.row?.permissionCommand])
+    ).toEqual([
+      [KEY, 'front command'],
+      [SECOND_KEY, 'second command'],
+      [THIRD_KEY, 'third command'],
+    ]);
+  });
+
+  it('keeps card rows and counts when the followed approval batch fails', async () => {
+    const warn = jest.spyOn(console, 'warn').mockImplementation(() => undefined);
+    const otherKiloSession = 'ses_00000000000000000000000002';
+    const other: ActiveSession = {
+      id: otherKiloSession,
+      status: 'permission',
+      title: 'Second followed approval',
+      connectionId: 'cloud-agent',
+      statusUpdatedAt: '2026-10-12T09:40:00.000Z',
+    };
+    const SECOND_CLOUD_SESSION = 'workspace_00000000-0000-4000-8000-000000000002';
+    mockedListActiveSessions.mockResolvedValue({ sessions: [waiting, other] });
+    followedRows = [{ sessionId: 'ses_waiting' }, { sessionId: otherKiloSession }];
+    storedRows = [
+      { sessionId: 'ses_waiting', cloudAgentSessionId: CLOUD_SESSION },
+      { sessionId: otherKiloSession, cloudAgentSessionId: SECOND_CLOUD_SESSION },
+    ];
+    cloudRows = [{ cloudAgentSessionId: CLOUD_SESSION }];
+    mockedReadApprovalKey.mockResolvedValue({ approvalKey: KEY, command: 'front command' });
+    mockedReadApprovalKeys.mockRejectedValue(
+      new Error(`batch failed ${SECOND_CLOUD_SESSION} per_widget_secret`)
+    );
+
+    try {
+      const delivery = await buildGlanceableDeliveryForUser({
+        userId: 'oauth/user-1',
+        organizationId: null,
+      });
+
+      expect(delivery.response.snapshot).toMatchObject({ needsInput: 2 });
+      expect(delivery.liveActivitySnapshot).toMatchObject({ status: 'empty' });
+      expect(delivery.sessionCards).toMatchObject([
+        {
+          sessionId: 'ses_waiting',
+          row: { title: 'Followed approval', approvalKey: KEY, permissionCommand: 'front command' },
+        },
+        {
+          sessionId: otherKiloSession,
+          row: { title: 'Second followed approval', approvalKey: null, permissionCommand: null },
+        },
+      ]);
+      const logged = JSON.stringify(warn.mock.calls);
+      expect(logged).not.toContain(SECOND_CLOUD_SESSION);
+      expect(logged).not.toContain('per_widget_secret');
+      expect(logged).not.toContain(otherKiloSession);
+    } finally {
+      warn.mockRestore();
+    }
+  });
+
+  it('excludes non-control and malformed targets from the shared batch', async () => {
+    const validKiloSession = 'ses_00000000000000000000000004';
+    const retiredKiloSession = 'ses_00000000000000000000000005';
+    const malformedKiloSession = 'legacy_session';
+    const validCloudSession = 'workspace_00000000-0000-4000-8000-000000000004';
+    const RETIRED_CLOUD_SESSION = 'agent_00000000-0000-4000-8000-000000000005';
+    const MALFORMED_CLOUD_SESSION = 'not-a-workspace-session';
+    const VALID_KEY = 'd'.repeat(64);
+    const valid: ActiveSession = {
+      id: validKiloSession,
+      status: 'permission',
+      title: 'Valid followed approval',
+      connectionId: 'cloud-agent',
+      statusUpdatedAt: '2026-10-12T09:40:00.000Z',
+    };
+    const retired: ActiveSession = {
+      id: retiredKiloSession,
+      status: 'permission',
+      title: 'Retired followed approval',
+      connectionId: 'cloud-agent',
+      statusUpdatedAt: '2026-10-12T09:45:00.000Z',
+    };
+    const malformedCloud: ActiveSession = {
+      id: 'ses_00000000000000000000000006',
+      status: 'permission',
+      title: 'Malformed cloud approval',
+      connectionId: 'cloud-agent',
+      statusUpdatedAt: '2026-10-12T09:46:00.000Z',
+    };
+    const malformedKilo: ActiveSession = {
+      id: malformedKiloSession,
+      status: 'permission',
+      title: 'Malformed Kilo approval',
+      connectionId: 'cloud-agent',
+      statusUpdatedAt: '2026-10-12T09:47:00.000Z',
+    };
+    mockedListActiveSessions.mockResolvedValue({
+      sessions: [waiting, valid, retired, malformedCloud, malformedKilo],
+    });
+    followedRows = [
+      { sessionId: 'ses_waiting' },
+      { sessionId: validKiloSession },
+      { sessionId: retiredKiloSession },
+      { sessionId: malformedCloud.id },
+      { sessionId: malformedKiloSession },
+    ];
+    storedRows = [
+      { sessionId: 'ses_waiting', cloudAgentSessionId: CLOUD_SESSION },
+      { sessionId: validKiloSession, cloudAgentSessionId: validCloudSession },
+      { sessionId: retiredKiloSession, cloudAgentSessionId: RETIRED_CLOUD_SESSION },
+      { sessionId: malformedCloud.id, cloudAgentSessionId: MALFORMED_CLOUD_SESSION },
+      { sessionId: malformedKiloSession, cloudAgentSessionId: validCloudSession },
+    ];
+    cloudRows = [{ cloudAgentSessionId: CLOUD_SESSION }];
+    mockedReadApprovalKey.mockResolvedValue({ approvalKey: KEY, command: 'front command' });
+    mockedReadApprovalKeys.mockResolvedValue([
+      { approvalKey: VALID_KEY, command: 'valid command' },
+    ]);
+
+    const delivery = await buildGlanceableDeliveryForUser({
+      userId: 'oauth/user-1',
+      organizationId: null,
+    });
+
+    expect(mockedReadApprovalKeys).toHaveBeenCalledTimes(1);
+    expect(mockedReadApprovalKeys).toHaveBeenCalledWith(
+      {
+        userId: 'oauth/user-1',
+        organizationId: null,
+        sessions: [{ kiloSessionId: validKiloSession, cloudAgentSessionId: validCloudSession }],
+      },
+      undefined
+    );
+    expect(delivery.sessionCards.map(card => [card.sessionId, card.row?.approvalKey])).toEqual([
+      ['ses_waiting', KEY],
+      [validKiloSession, VALID_KEY],
+      [retiredKiloSession, null],
+      [malformedCloud.id, null],
+      [malformedKiloSession, null],
+    ]);
+  });
+
+  it('starts the front approval and the followed approval batch in one wave', async () => {
+    const secondCloudSession = 'workspace_00000000-0000-4000-8000-000000000002';
+    const secondKey = 'b'.repeat(64);
+    const front: ActiveSession = {
+      id: 'ses_front',
+      status: 'permission',
+      title: 'Front approval',
+      connectionId: 'cloud-agent',
+      statusUpdatedAt: '2026-10-12T09:00:00.000Z',
+      cloudAgentSessionId: CLOUD_SESSION,
+    };
+    const followedApproval: ActiveSession = {
+      id: 'ses_00000000000000000000000002',
+      status: 'permission',
+      title: 'Followed approval',
+      connectionId: 'cloud-agent',
+      statusUpdatedAt: '2026-10-12T09:30:00.000Z',
+    };
+    const frontReply = Promise.withResolvers<{
+      approvalKey: string | null;
+      command: string | null;
+    }>();
+    const batchReply =
+      Promise.withResolvers<{ approvalKey: string | null; command: string | null }[]>();
+    let frontStarted = false;
+    let batchStarted = false;
+    mockedReadApprovalKey.mockImplementation(() => {
+      frontStarted = true;
+      return frontReply.promise;
+    });
+    mockedReadApprovalKeys.mockImplementation(() => {
+      batchStarted = true;
+      return batchReply.promise;
+    });
+    mockedListActiveSessions.mockResolvedValue({ sessions: [front, followedApproval] });
+    followedRows = [{ sessionId: front.id }, { sessionId: followedApproval.id }];
+    storedRows = [
+      { sessionId: front.id, cloudAgentSessionId: CLOUD_SESSION },
+      { sessionId: followedApproval.id, cloudAgentSessionId: secondCloudSession },
+    ];
+
+    const deliveryPromise = buildGlanceableDeliveryForUser({
+      userId: 'oauth/user-1',
+      organizationId: null,
+    });
+    try {
+      for (let i = 0; i < 50 && !(frontStarted && batchStarted); i += 1) {
+        await Promise.resolve();
+      }
+      // Neither approval read resolves until both have started.
+      expect(frontStarted).toBe(true);
+      expect(batchStarted).toBe(true);
+    } finally {
+      frontReply.resolve({ approvalKey: KEY, command: 'front command' });
+      batchReply.resolve([{ approvalKey: secondKey, command: 'followed command' }]);
+    }
+
+    const delivery = await deliveryPromise;
+    expect(
+      delivery.sessionCards.map(card => [card.row?.approvalKey, card.row?.permissionCommand])
+    ).toEqual([
+      [KEY, 'front command'],
+      [secondKey, 'followed command'],
+    ]);
+  });
+
+  it('starts the front approval while the followed-session query is pending', async () => {
+    const gate = Promise.withResolvers<void>();
+    followedGate = gate.promise;
+    const front: ActiveSession = {
+      id: 'ses_front',
+      status: 'permission',
+      title: 'Front approval',
+      connectionId: 'cloud-agent',
+      statusUpdatedAt: '2026-10-12T09:00:00.000Z',
+      cloudAgentSessionId: CLOUD_SESSION,
+    };
+    const frontReply = Promise.withResolvers<{
+      approvalKey: string | null;
+      command: string | null;
+    }>();
+    let frontStarted = false;
+    mockedReadApprovalKey.mockImplementation(() => {
+      frontStarted = true;
+      return frontReply.promise;
+    });
+    mockedListActiveSessions.mockResolvedValue({ sessions: [front] });
+    followedRows = [{ sessionId: front.id }];
+    storedRows = [{ sessionId: front.id, cloudAgentSessionId: CLOUD_SESSION }];
+
+    const deliveryPromise = buildGlanceableDeliveryForUser({
+      userId: 'oauth/user-1',
+      organizationId: null,
+    });
+    try {
+      for (let i = 0; i < 50 && !frontStarted; i += 1) {
+        await Promise.resolve();
+      }
+      // The front approval starts even though the followed query has not settled.
+      expect(frontStarted).toBe(true);
+    } finally {
+      gate.resolve();
+      frontReply.resolve({ approvalKey: KEY, command: 'front command' });
+    }
+
+    const delivery = await deliveryPromise;
+    expect(delivery.sessionCards[0]?.row).toMatchObject({
+      approvalKey: KEY,
+      permissionCommand: 'front command',
+    });
+  });
+
+  it('loads followed facts while the front approval is pending', async () => {
+    const workerReply = Promise.withResolvers<{
+      approvalKey: string | null;
+      command: string | null;
+    }>();
+    const workerStarted = Promise.withResolvers<void>();
+    mockedReadApprovalKey.mockImplementationOnce(async () => {
+      workerStarted.resolve();
+      return await workerReply.promise;
+    });
+    mockedListActiveSessions.mockResolvedValue({ sessions: [waiting] });
+    followedRows = [{ sessionId: 'ses_waiting' }];
+    storedRows = [{ sessionId: 'ses_waiting', cloudAgentSessionId: CLOUD_SESSION }];
+    cloudRows = [{ cloudAgentSessionId: CLOUD_SESSION }];
+    let storedCompleted = false;
+    onStoredResolved = () => {
+      storedCompleted = true;
+    };
+
+    const deliveryPromise = buildGlanceableDeliveryForUser({
+      userId: 'oauth/user-1',
+      organizationId: null,
+    });
+    try {
+      await workerStarted.promise;
+      for (let i = 0; i < 50 && !storedCompleted; i += 1) await Promise.resolve();
+      expect(storedCompleted).toBe(true);
+    } finally {
+      workerReply.resolve({ approvalKey: KEY, command: 'npm test' });
+    }
+    const delivery = await deliveryPromise;
+    expect(delivery.sessionCards[0]?.row).toMatchObject({
+      approvalKey: KEY,
+      permissionCommand: 'npm test',
+    });
   });
 });

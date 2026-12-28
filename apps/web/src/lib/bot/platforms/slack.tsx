@@ -14,9 +14,10 @@ import type { BotPlatform, RequesterInfo } from '@/lib/bot/platforms/types';
 import { BOT_CONTEXT_MESSAGE_LIMIT } from '@/lib/bot/constants';
 import { createSlackAttachmentUrlFetcher } from '@/lib/bot/platforms/slack-attachment-fetcher';
 import { APP_URL } from '@kilocode/web-shared/lib/constants';
-import { getSlackBotToken } from '@/lib/integrations/slack-service';
 import { PLATFORM } from '@/lib/integrations/core/constants';
+import { createSlackApiLogger } from '@/lib/integrations/platforms/slack/api-logger';
 import { getSlackMessagePermalink } from '@/lib/slack-bot/slack-utils';
+import { getSlackBotToken } from '@/lib/integrations/slack-service';
 import { captureException } from '@sentry/nextjs';
 import { SlackAdapter, type SlackEvent } from '@chat-adapter/slack';
 import type { PlatformIntegration } from '@kilocode/db';
@@ -220,11 +221,6 @@ async function getSlackRequesterInfo(
   platformIntegration: PlatformIntegration,
   displayName: string
 ): Promise<RequesterInfo> {
-  const accessToken = await getSlackBotToken(platformIntegration);
-  if (!accessToken) {
-    return { displayName, platform: PLATFORM.SLACK };
-  }
-
   const { channel: channelId } = (message as Message<SlackEvent>).raw;
   const messageTs = message.id;
 
@@ -232,7 +228,17 @@ async function getSlackRequesterInfo(
     return { displayName, platform: PLATFORM.SLACK };
   }
 
-  const slackClient = new WebClient(accessToken);
+  const platformAccountId = platformIntegration.platform_account_id;
+  if (!platformAccountId) {
+    return { displayName, platform: PLATFORM.SLACK };
+  }
+
+  const botToken = await getSlackBotToken(platformIntegration);
+  if (!botToken) {
+    return { displayName, platform: PLATFORM.SLACK };
+  }
+
+  const slackClient = new WebClient(botToken, { logger: createSlackApiLogger() });
   const permalink = await getSlackMessagePermalink(slackClient, channelId, messageTs);
 
   return { displayName, messageLink: permalink, platform: PLATFORM.SLACK };
@@ -243,6 +249,7 @@ export function createSlackBotPlatform(slackAdapter: SlackAdapter): BotPlatform 
     platform: PLATFORM.SLACK,
     documentationUrl: 'https://kilo.ai/docs/code-with-ai/platforms/slack',
     usesGenericLinkAccountRoute: true,
+    postsLinkPromptToThread: false,
     async getIdentity({ message }) {
       const { team_id, team } = (message as Message<SlackEvent>).raw;
       const teamId = team_id ?? team;
@@ -257,7 +264,7 @@ export function createSlackBotPlatform(slackAdapter: SlackAdapter): BotPlatform 
     },
     isEnabledForBot: () => true,
     canHandleMessage: () => true,
-    async promptLinkAccount({ thread, message, identity, state }) {
+    async promptLinkAccount({ thread, message, identity, state, platformIntegration }) {
       const { thread_ts, ts } = (message as Message<SlackEvent>).raw;
       const isChannelLevel = !thread_ts || thread_ts === ts;
       const target = isChannelLevel ? thread.channel : thread;
@@ -266,6 +273,10 @@ export function createSlackBotPlatform(slackAdapter: SlackAdapter): BotPlatform 
         'token',
         await createLinkAccountToken({
           identity,
+          installation: {
+            id: platformIntegration.id,
+            organizationId: platformIntegration.owned_by_organization_id,
+          },
           thread: thread.toJSON(),
           message: message.toJSON(),
           state,
@@ -281,8 +292,8 @@ export function createSlackBotPlatform(slackAdapter: SlackAdapter): BotPlatform 
         throw new Error(`No Slack account id for platform integration ${platformIntegration.id}`);
       }
 
-      const installation = await slackAdapter.getInstallation(platformAccountId);
-      if (!installation) {
+      const botToken = await getSlackBotToken(platformIntegration);
+      if (!botToken) {
         throw new Error(`No Slack installation for platform integration ${platformIntegration.id}`);
       }
 
@@ -292,7 +303,7 @@ export function createSlackBotPlatform(slackAdapter: SlackAdapter): BotPlatform 
       // the user-profile cache and display-name mention index fall back to a
       // global key and can leak one workspace's cached profiles and mention
       // resolution into another — we post for many workspaces from one process.
-      return await slackAdapter.withBotToken(installation.botToken, fn, {
+      return await slackAdapter.withBotToken(botToken, fn, {
         installationId: platformAccountId,
       });
     },
@@ -300,10 +311,10 @@ export function createSlackBotPlatform(slackAdapter: SlackAdapter): BotPlatform 
       const platformAccountId = platformIntegration.platform_account_id;
       if (!platformAccountId) return undefined;
 
-      const installation = await slackAdapter.getInstallation(platformAccountId);
-      if (!installation) return undefined;
+      const botToken = await getSlackBotToken(platformIntegration);
+      if (!botToken) return undefined;
 
-      return createSlackAttachmentUrlFetcher(installation.botToken);
+      return createSlackAttachmentUrlFetcher(botToken);
     },
     async getConversationContext({ thread, triggerMessage }) {
       return await getSlackConversationContext(thread, triggerMessage);

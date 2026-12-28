@@ -1,11 +1,24 @@
 import type { UtsAttestationType, UtsEnvironment } from '@kilocode/uts-contracts';
 import { z } from 'zod';
-import { type IdentityStore, type WaitUntil, withIdentityStore } from '../db/client';
+import {
+  type IdentityStore,
+  type IdentityStoreRun,
+  type IdentityStoreSession,
+  type WaitUntil,
+  withIdentityStore,
+} from '../db/client';
+import { bytes } from '../signin/identity-settlement';
+import { countEmailStartPlayDecode } from '../signin/rate-store';
 
-/**
- * The attestation statements (migration `0017_mobile_attestation.sql`), one SQL statement each:
- * claim a code's attestation before verifying it, and settle the claim with the result.
- */
+import {
+  PlayDecodeBudgetExhausted,
+  advanceAppAttestKey,
+  claimCodeAttestation,
+  claimPlayCodeAttestation,
+  readAppAttestKey,
+  registerAppAttestKey,
+  settleCodeAttestation,
+} from './statements';
 
 export type ClaimInput = {
   codeHash: Uint8Array;
@@ -19,7 +32,12 @@ export type ClaimInput = {
 };
 
 export type ClaimResult =
-  | { outcome: 'claimed'; storedKey: { publicKey: Uint8Array; signCount: number } | null }
+  | {
+      outcome: 'claimed';
+      /** The account of the claimed code's own row; it keys the account's Play decode budget. */
+      accountId: string;
+      storedKey: { publicKey: Uint8Array; signCount: number } | null;
+    }
   | {
       outcome:
         | 'attested'
@@ -30,6 +48,8 @@ export type ClaimResult =
         | 'reused'
         | 'invalid_grant';
     };
+
+export type ClaimPlayResult = ClaimResult | { outcome: 'budget_exhausted' };
 
 export type SettleInput = {
   environment: UtsEnvironment;
@@ -43,102 +63,75 @@ export type SettleInput = {
 
 export type SettleOutcome = 'attested' | 'refused' | 'key_known' | 'released' | 'stale';
 
+/** An App Attest key UTS holds: its uncompressed public key and the highest sign counter seen. */
+export type AppAttestKey = { publicKey: Uint8Array; signCount: number };
+
 export type AttestationStore = {
   claim(input: ClaimInput): Promise<ClaimResult>;
+  /**
+   * Claims one Play Integrity code exchange and reserves its decode against the account's, its
+   * client network's and the whole exchange's daily budgets in one bounded transaction. The
+   * claim and reservation commit together; a spent budget rolls the claim back and answers
+   * `budget_exhausted`.
+   */
+  claimPlayAttestation(input: ClaimInput, clientIp?: string | null): Promise<ClaimPlayResult>;
   settle(input: SettleInput): Promise<SettleOutcome>;
   /**
    * Development without attestation config only: marks the code exempt, so the exchange
    * statement's backstop lets it through. The statement refuses every other environment.
    */
   exempt(input: { environment: UtsEnvironment; codeHash: Uint8Array }): Promise<void>;
+  /** The App Attest key an assertion names, or null when UTS holds none. */
+  appAttestKey(keyId: Uint8Array): Promise<AppAttestKey | null>;
+  /** Stores a verified App Attest key; `key_known` when UTS holds that key id already. */
+  registerAppAttestKey(input: {
+    keyId: Uint8Array;
+    publicKey: Uint8Array;
+  }): Promise<'registered' | 'key_known'>;
+  /** Advances a registered key's sign counter; false when it did not increase. */
+  advanceAppAttestKey(input: { keyId: Uint8Array; signCount: number }): Promise<boolean>;
+  /**
+   * Counts one Play Integrity decode of the unauthenticated email start against the project-wide
+   * daily budget; false once the day's decodes are spent (migration
+   * `email_start_play_decode_budget`).
+   */
+  countEmailStartPlayDecode(): Promise<boolean>;
 };
 
 /** Runs `work` with the attestation store of one identity-store connection. */
-export type AttestationAccess = <Result>(
-  work: (store: AttestationStore) => Promise<Result>
-) => Promise<Result>;
-
-const ClaimRowSchema = z.discriminatedUnion('outcome', [
-  z.object({
-    outcome: z.literal('claimed'),
-    public_key: z.instanceof(Uint8Array).nullable(),
-    sign_count: z.bigint().nullable(),
-  }),
-  z.object({
-    outcome: z.enum([
-      'attested',
-      'proof_required',
-      'unknown_key',
-      'busy',
-      'refused',
-      'reused',
-      'invalid_grant',
-    ]),
-  }),
-]);
-
-const SettleRowSchema = z.object({
-  outcome: z.enum(['attested', 'refused', 'key_known', 'released', 'stale']),
-});
+export type AttestationAccess = {
+  <Result>(work: (store: AttestationStore) => Promise<Result>): Promise<Result>;
+  /** Ends a request session's held connection before an external Play Integrity HTTP call. */
+  release?: () => void;
+};
 
 const ExemptRowSchema = z.object({ outcome: z.literal('exempt') });
 
 export function identityStoreAttestations(store: IdentityStore): AttestationStore {
   return {
-    async claim(input) {
-      const row = await store.maybeOne(
-        {
-          text: 'SELECT * FROM uts.claim_code_attestation($1, $2, $3, $4, $5, $6, $7, $8)',
-          values: [
-            input.codeHash,
-            input.clientId,
-            input.redirectUri,
-            input.codeChallenge,
-            input.dpopJkt,
-            input.claimId,
-            input.proof?.type ?? null,
-            input.proof?.keyId ?? null,
-          ],
-        },
-        ClaimRowSchema
-      );
-      if (row === null) throw new Error('uts.claim_code_attestation returned no row');
-      if (row.outcome !== 'claimed') return { outcome: row.outcome };
-      return {
-        outcome: 'claimed',
-        storedKey:
-          row.public_key === null || row.sign_count === null
-            ? null
-            : { publicKey: row.public_key, signCount: Number(row.sign_count) },
-      };
+    claim: input => store.transaction(tx => claimCodeAttestation(tx, input)),
+    claimPlayAttestation: async (input, clientIp) => {
+      try {
+        return await store.transaction(tx => claimPlayCodeAttestation(tx, input, clientIp));
+      } catch (error) {
+        if (error instanceof PlayDecodeBudgetExhausted) return { outcome: 'budget_exhausted' };
+        throw error;
+      }
     },
-
-    async settle(input) {
-      const { result } = input;
-      const row = await store.maybeOne(
-        {
-          text: 'SELECT * FROM uts.settle_code_attestation($1, $2, $3, $4, $5, $6, $7)',
-          values: [
-            input.environment,
-            input.codeHash,
-            input.claimId,
-            result.kind,
-            result.kind === 'attested' ? result.publicKey : null,
-            result.kind === 'attested' ? result.signCount : null,
-            result.kind === 'refused' ? result.reason : null,
-          ],
-        },
-        SettleRowSchema
-      );
-      if (row === null) throw new Error('uts.settle_code_attestation returned no row');
-      return row.outcome;
-    },
+    settle: input =>
+      input.result.kind === 'released'
+        ? store.drizzle(db => settleCodeAttestation(db, input))
+        : store.transaction(tx => settleCodeAttestation(tx, input)),
+    appAttestKey: keyId => store.drizzle(db => readAppAttestKey(db, keyId)),
+    registerAppAttestKey: input => store.drizzle(db => registerAppAttestKey(db, input)),
+    advanceAppAttestKey: input => store.drizzle(db => advanceAppAttestKey(db, input)),
+    countEmailStartPlayDecode: () => store.drizzle(db => countEmailStartPlayDecode(db)),
 
     async exempt(input) {
       const row = await store.maybeOne(
         {
           text: 'SELECT * FROM uts.exempt_code_attestation($1, $2)',
-          values: [input.environment, input.codeHash],
+          values: [input.environment, bytes(input.codeHash)],
         },
         ExemptRowSchema
       );
@@ -147,8 +140,20 @@ export function identityStoreAttestations(store: IdentityStore): AttestationStor
   };
 }
 
-/** Each call opens one identity-store connection for its work and closes it in the background. */
-export function attestationAccess(connectionString: string, context: WaitUntil): AttestationAccess {
-  return work =>
-    withIdentityStore(connectionString, context, store => work(identityStoreAttestations(store)));
+/**
+ * Each call opens one identity-store connection for its work and closes it in the background,
+ * unless the request session is in a reuse scope, where sequential operations share its client.
+ */
+export function attestationAccess(
+  connectionString: string,
+  context: WaitUntil,
+  session?: IdentityStoreSession
+): AttestationAccess {
+  const run: IdentityStoreRun =
+    session === undefined
+      ? work => withIdentityStore(connectionString, context, work)
+      : session.access;
+  const access: AttestationAccess = work => run(store => work(identityStoreAttestations(store)));
+  if (session !== undefined) access.release = () => session.release();
+  return access;
 }

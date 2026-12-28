@@ -1,6 +1,6 @@
 'use client';
 
-import { useId } from 'react';
+import { useId, type ReactNode } from 'react';
 import { useMutation, useQueryClient } from '@tanstack/react-query';
 import { toast } from 'sonner';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
@@ -15,7 +15,12 @@ import {
 } from '@/components/ui/select';
 import type { inferRouterOutputs } from '@trpc/server';
 import { useTRPC } from '@/lib/trpc/utils';
+import { useOrganizationReadOnly } from '@/lib/organizations/use-organization-read-only';
 import type { RootRouter } from '@/routers/root-router';
+import {
+  DataCollectionSelect,
+  type DataCollection,
+} from '@/components/organizations/OrganizationDataCollectionCard';
 import {
   OrganizationDataRegionSchema,
   type OrganizationDataRegion,
@@ -29,20 +34,31 @@ type Props = {
   organizationId: string;
   canEdit: boolean;
   settings: GatewaySettings;
+  dataCollection: DataCollection;
 };
 
 const GLOBAL_REGION = 'global';
 
-export function AdvancedPoliciesTab({ organizationId, canEdit, settings }: Props) {
+export function AdvancedPoliciesTab({ organizationId, canEdit, settings, dataCollection }: Props) {
   const id = useId();
   const trpc = useTRPC();
   const queryClient = useQueryClient();
+  const isReadOnly = useOrganizationReadOnly(organizationId);
 
   const mutationCallbacks = {
     onSuccess: async () => {
-      await queryClient.invalidateQueries({
-        queryKey: trpc.organizations.settings.getGatewaySettings.queryKey({ organizationId }),
-      });
+      await Promise.all([
+        queryClient.invalidateQueries({
+          queryKey: trpc.organizations.settings.getGatewaySettings.queryKey({ organizationId }),
+        }),
+        queryClient.invalidateQueries({
+          queryKey: trpc.organizations.settings.listAvailableModels.pathKey(),
+        }),
+        queryClient.invalidateQueries({
+          queryKey: trpc.organizations.settings.getProvidersAndModelsSummary.pathKey(),
+        }),
+        queryClient.invalidateQueries({ queryKey: trpc.models.selectorList.pathKey() }),
+      ]);
       toast.success('Advanced policies saved');
     },
     onError: (error: { message: string }) => {
@@ -53,56 +69,104 @@ export function AdvancedPoliciesTab({ organizationId, canEdit, settings }: Props
     trpc.organizations.settings.updateGatewaySettings.mutationOptions(mutationCallbacks)
   );
   const newModelsMutation = useMutation(
-    trpc.organizations.settings.updateNewModelsPolicy.mutationOptions(mutationCallbacks)
+    trpc.organizations.settings.updateNewModelsPolicy.mutationOptions({
+      ...mutationCallbacks,
+      onSuccess: async () => {
+        // The Models tab reads the rewritten lists from the organization, not gateway settings.
+        await Promise.all([
+          queryClient.invalidateQueries({
+            queryKey: trpc.organizations.withMembers.queryKey({ organizationId }),
+          }),
+          queryClient.invalidateQueries({ queryKey: ['organization-defaults', organizationId] }),
+        ]);
+        await mutationCallbacks.onSuccess();
+      },
+    })
   );
+  const newModelsEnabled = !settings.disable_new_models;
 
   return (
-    <div className="space-y-6">
+    <div className="space-y-4">
       <Card>
-        <CardHeader>
-          <CardTitle>New models</CardTitle>
-          <CardDescription>
-            Control whether models that become available to your organization can be used right
-            away.
-          </CardDescription>
-        </CardHeader>
-        <CardContent>
-          <div className="space-y-2">
-            <div className="flex min-h-11 items-center gap-3">
-              <Switch
-                id={`${id}-new-models`}
-                checked={settings.disable_new_models}
-                disabled={!canEdit || newModelsMutation.isPending}
-                aria-describedby={`${id}-new-models-help`}
-                onCheckedChange={checked =>
-                  newModelsMutation.mutate({ organizationId, disable_new_models: checked })
-                }
-              />
-              <Label htmlFor={`${id}-new-models`}>Disable new models by default</Label>
-            </div>
-            <p id={`${id}-new-models-help`} className="text-muted-foreground ml-12 text-sm">
-              {settings.disable_new_models
-                ? 'Models that become available, such as newly released models or models an enabled provider starts serving, are added to the disabled models on the Models tab and recorded in the audit log. Enable them on the Models tab.'
-                : 'Models that become available from enabled providers can be used right away. Turn this on to disable them until an admin enables them on the Models tab.'}
-            </p>
-          </div>
+        <CardContent className="space-y-6 pt-6">
+          <PolicyRow
+            id={`${id}-new-models`}
+            disabled={!canEdit || newModelsMutation.isPending}
+            label="Enable new models by default"
+            help={
+              newModelsEnabled
+                ? 'Members can use new models as soon as an enabled provider offers them.'
+                : 'New models stay disabled until an admin enables them on the Models tab. Each new model is listed in the audit log.'
+            }
+          >
+            <Switch
+              id={`${id}-new-models`}
+              checked={newModelsEnabled}
+              disabled={!canEdit || newModelsMutation.isPending}
+              aria-describedby={`${id}-new-models-help`}
+              onCheckedChange={checked =>
+                newModelsMutation.mutate({ organizationId, disable_new_models: !checked })
+              }
+            />
+          </PolicyRow>
+          <PolicyRow
+            id={`${id}-data-collection`}
+            disabled={!canEdit || isReadOnly}
+            label="Data collection"
+            help="Controls whether requests can use providers that may train on your data. We recommend Kilo default. For more control, choose specific models and providers instead."
+          >
+            <DataCollectionSelect
+              id={`${id}-data-collection`}
+              describedBy={`${id}-data-collection-help`}
+              organizationId={organizationId}
+              value={dataCollection}
+              disabled={!canEdit || isReadOnly}
+            />
+          </PolicyRow>
         </CardContent>
       </Card>
 
-      {settings.available && (
-        <GatewayPoliciesCard
-          id={id}
-          settings={settings}
-          disabled={!canEdit || mutation.isPending}
-          onChange={input => mutation.mutate({ organizationId, ...input })}
-        />
-      )}
+      <GatewayPoliciesCard
+        id={id}
+        settings={settings}
+        disabled={!canEdit || mutation.isPending}
+        onChange={input => mutation.mutate({ organizationId, ...input })}
+      />
 
       {!canEdit && (
         <p className="text-muted-foreground text-sm">
           Only organization owners and admins can change advanced policies.
         </p>
       )}
+    </div>
+  );
+}
+
+function PolicyRow({
+  id,
+  label,
+  help,
+  disabled,
+  children,
+}: {
+  id: string;
+  label: ReactNode;
+  help: string;
+  disabled: boolean;
+  children: ReactNode;
+}) {
+  return (
+    <div
+      data-disabled={disabled}
+      className="group flex flex-col gap-2 md:flex-row md:items-center md:justify-between md:gap-8"
+    >
+      <div className="max-w-2xl space-y-1">
+        <Label htmlFor={id}>{label}</Label>
+        <p id={`${id}-help`} className="text-muted-foreground text-sm">
+          {help}
+        </p>
+      </div>
+      <div className="flex shrink-0 md:w-64 md:justify-end">{children}</div>
     </div>
   );
 }
@@ -131,13 +195,18 @@ function GatewayPoliciesCard({
       <CardHeader>
         <CardTitle>Request routing</CardTitle>
         <CardDescription>
-          Control where requests paid with Kilo credits are processed. Kilo sends these requests
-          through the Vercel AI Gateway or OpenRouter.
+          Choose where requests paid with Kilo credits are processed. Kilo sends them through the
+          Vercel AI Gateway or OpenRouter. Selecting a region or turning off OpenRouter can reduce
+          the models available.
         </CardDescription>
       </CardHeader>
-      <CardContent className="space-y-8">
-        <div className="max-w-md space-y-2">
-          <Label htmlFor={`${id}-region`}>Inference region</Label>
+      <CardContent className="space-y-6 pt-2">
+        <PolicyRow
+          id={`${id}-region`}
+          disabled={disabled}
+          label="Inference region"
+          help="Models run only in the selected region, through the Vercel AI Gateway. Models not available there return an error."
+        >
           <Select
             value={settings.data_region ?? GLOBAL_REGION}
             disabled={disabled}
@@ -166,53 +235,62 @@ function GatewayPoliciesCard({
               ))}
             </SelectContent>
           </Select>
-          <p id={`${id}-region-help`} className="text-muted-foreground text-sm">
-            Keeps model inference in the selected region. Requests run only through the Vercel AI
-            Gateway, in that region. A model that is not available there returns an error instead of
-            running elsewhere.
-          </p>
-        </div>
+        </PolicyRow>
 
-        <div className="space-y-2">
-          <div className="flex min-h-11 items-center gap-3">
-            <Switch
-              id={`${id}-openrouter`}
-              checked={openRouterOn}
-              disabled={disabled || !!regionName}
-              aria-describedby={`${id}-openrouter-help`}
-              onCheckedChange={checked => onChange({ disable_openrouter: !checked })}
-            />
-            <Label htmlFor={`${id}-openrouter`}>Allow OpenRouter</Label>
+        <PolicyRow
+          id={`${id}-openrouter`}
+          disabled={disabled || !!regionName}
+          label={
+            <>
+              Allow OpenRouter
+              <img src="/logos/openrouter.svg" alt="" width={18} height={13} />
+            </>
+          }
+          help={
+            regionName
+              ? 'Off because OpenRouter cannot keep requests in the selected region.'
+              : 'When off, models that require OpenRouter return an error.'
+          }
+        >
+          <Switch
+            id={`${id}-openrouter`}
+            checked={openRouterOn}
+            disabled={disabled || !!regionName}
+            aria-describedby={`${id}-openrouter-help`}
+            onCheckedChange={checked => onChange({ disable_openrouter: !checked })}
+          />
+        </PolicyRow>
+
+        <div className="space-y-4">
+          <div className="space-y-1">
+            <h3 className="text-sm font-medium">Kilo Auto and custom routers</h3>
+            <p className="text-muted-foreground text-sm">
+              To choose a model, these send the start of each prompt to a classifier through
+              OpenRouter, or through the Vercel AI Gateway if you select a region. If your policies
+              block the classifier, they may use a fallback model.
+            </p>
           </div>
-          <p id={`${id}-openrouter-help`} className="text-muted-foreground ml-12 text-sm">
-            {regionName
-              ? 'OpenRouter is off while an inference region is selected, because it cannot keep requests in a region.'
-              : 'When off, requests with Kilo credits do not go through OpenRouter. Models that require OpenRouter will return an error.'}
-          </p>
-        </div>
 
-        <div className="space-y-2">
-          <h3 className="text-sm font-medium">What these policies do not cover</h3>
-          <ul className="text-muted-foreground list-disc space-y-1 pl-5 text-sm">
-            <li>
-              Requests that use your organization&apos;s own API keys (BYOK), including OpenRouter
-              and Vercel AI Gateway keys. Your provider contract applies to those.
-            </li>
-            <li>Autocomplete requests go directly to their model providers.</li>
-            <li>
-              Which models members see. Model lists stay the same, so a model may appear in the list
-              and still return an error under these policies.
-            </li>
-          </ul>
-        </div>
+          <div className="space-y-1">
+            <h3 className="text-sm font-medium">Your own API keys (BYOK)</h3>
+            <p className="text-muted-foreground text-sm">
+              These settings don&apos;t apply to requests with your organization&apos;s own API
+              keys, including OpenRouter and Vercel AI Gateway keys. Your agreement with the
+              provider applies instead.
+            </p>
+          </div>
 
-        <div className="space-y-2">
-          <h3 className="text-sm font-medium">Requests that need OpenRouter</h3>
-          <p className="text-muted-foreground text-sm">
-            Voice transcription and requests with a per-request spending limit run only through
-            OpenRouter. While OpenRouter is off or an inference region is selected, they return an
-            error unless they use your organization&apos;s own OpenRouter key.
-          </p>
+          <div className="space-y-1">
+            <h3 className="text-sm font-medium">Features that require OpenRouter</h3>
+            <p className="text-muted-foreground text-sm">
+              Voice transcription, per-request spending limits, audio input (Chat Completions and
+              Responses APIs) and video input (Chat Completions API).
+            </p>
+            <p className="text-muted-foreground text-sm">
+              To use them with Kilo credits, select Global and allow OpenRouter. Or use your
+              organization&apos;s own OpenRouter key.
+            </p>
+          </div>
         </div>
       </CardContent>
     </Card>

@@ -1,4 +1,4 @@
-import { type StoredMessage } from '@kilocode/cloud-agent-sdk';
+import { type OlderMessagesError, type StoredMessage } from '@kilocode/cloud-agent-sdk';
 import { type ListRenderItem } from '@shopify/flash-list';
 import { useTranslation } from 'react-i18next';
 
@@ -11,14 +11,15 @@ import { MessageBubble } from './message-bubble';
 import { PartDetailSheetHost } from './part-detail-sheet-host';
 import { SessionMessageList } from './session-message-list';
 import { SessionSkeletonMessages } from './session-detail-skeleton';
+import { UntrustedTranscriptContext } from './untrusted-transcript-context';
 
 // Message rows carry no preview state, so the renderer lives at module scope
 // and is never recreated per render — the same contract as `quick-chat-screen`.
 const renderItem: ListRenderItem<StoredMessage> = ({ item }) => <MessageBubble message={item} />;
 
-/** The preview is read-only: it never pages older history. */
+/** Default loader for callers whose preview never pages older history. */
 function noopLoadOlderMessages(): void {
-  // Intentionally empty — `hasOlderMessages` is false, so the list never calls it.
+  // Intentionally empty — `hasOlderMessages` defaults to false.
 }
 
 export type SessionPreviewTranscriptState = {
@@ -30,12 +31,28 @@ export type SessionPreviewTranscriptState = {
   error: unknown;
   onRetry: () => void;
   /**
+   * True when the transcript comes from a public share link. Authenticated
+   * lookups (attachment presigning, tool-summary translation, and viewer-owned
+   * attachment caches) stay off inside the subtree.
+   */
+  untrusted?: boolean;
+  /**
    * Where an empty transcript sits. The default `'static'` keeps the card's
    * reserved layout, so the state cannot move the card it renders in; `'center'`
    * is for a caller whose transcript is the whole surface below a screen header,
    * and lets the state centre itself in the free space below that header.
    */
   emptyPlacement?: 'center' | 'static';
+  /** True when an older transcript page can be requested. */
+  hasOlderMessages?: boolean;
+  /** True while an older transcript page is in flight. */
+  isLoadingOlderMessages?: boolean;
+  /** Failure from the last older-page read, if any. */
+  olderMessagesError?: OlderMessagesError | null;
+  /** Older messages known to be omitted by the caller's retention bound. */
+  olderMessagesOmittedItemCount?: number;
+  /** Request the next older transcript page. */
+  onLoadOlderMessages?: () => void;
 };
 
 /**
@@ -56,6 +73,12 @@ export function SessionPreviewTranscript({
   error,
   onRetry,
   emptyPlacement = 'static',
+  untrusted = false,
+  hasOlderMessages = false,
+  isLoadingOlderMessages = false,
+  olderMessagesError = null,
+  olderMessagesOmittedItemCount = 0,
+  onLoadOlderMessages = noopLoadOlderMessages,
 }: Readonly<SessionPreviewTranscriptState>) {
   const { t } = useTranslation();
   const empty = messages.length === 0;
@@ -93,18 +116,20 @@ export function SessionPreviewTranscript({
     );
   }
   return (
-    <PartDetailSheetHost messages={messages}>
-      <SessionMessageList<StoredMessage>
-        sessionId={sessionId}
-        items={messages}
-        keyExtractor={message => message.info.id}
-        hasOlderMessages={false}
-        isLoadingOlderMessages={false}
-        olderMessagesError={null}
-        olderMessagesOmittedItemCount={0}
-        onLoadOlderMessages={noopLoadOlderMessages}
-        renderItem={renderItem}
-      />
-    </PartDetailSheetHost>
+    <UntrustedTranscriptContext.Provider value={untrusted}>
+      <PartDetailSheetHost messages={messages}>
+        <SessionMessageList<StoredMessage>
+          sessionId={sessionId}
+          items={messages}
+          keyExtractor={message => message.info.id}
+          hasOlderMessages={hasOlderMessages}
+          isLoadingOlderMessages={isLoadingOlderMessages}
+          olderMessagesError={olderMessagesError}
+          olderMessagesOmittedItemCount={olderMessagesOmittedItemCount}
+          onLoadOlderMessages={onLoadOlderMessages}
+          renderItem={renderItem}
+        />
+      </PartDetailSheetHost>
+    </UntrustedTranscriptContext.Provider>
   );
 }

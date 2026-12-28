@@ -22,7 +22,11 @@ export async function GET(
     organizationId,
     '/api/organizations/[id]/browser-policy',
     undefined,
-    { requestMethod: request.method, uts: KILO_API_UTS_SCOPES.organizationsRead }
+    {
+      requestMethod: request.method,
+      uts: KILO_API_UTS_SCOPES.organizationsRead,
+      utsAlternate: KILO_API_UTS_SCOPES.permissionPolicyRead,
+    }
   );
   if (!success) {
     return nextResponse;

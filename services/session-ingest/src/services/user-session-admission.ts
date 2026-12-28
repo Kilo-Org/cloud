@@ -1,13 +1,11 @@
 import type { WorkerDb } from '@kilocode/db/client';
 import { kilocode_users } from '@kilocode/db/schema';
+import { isBlockedAccount } from '@kilocode/worker-utils/account-access';
 import { eq } from 'drizzle-orm';
 
 type UserSessionAdmissionDb = Pick<WorkerDb, 'select'>;
 
-/**
- * Check the user row under the caller's transaction lock immediately before
- * creating a cli_sessions_v2 row.
- */
+// Coordinate session mutations with account-erasure access disabling via a shared row lock.
 export async function canCreateCliSessionForUser(
   db: UserSessionAdmissionDb,
   kiloUserId: string
@@ -20,9 +18,9 @@ export async function canCreateCliSessionForUser(
     .from(kilocode_users)
     .where(eq(kilocode_users.id, kiloUserId))
     .limit(1)
-    .for('update');
+    .for('share');
 
-  return user !== undefined && user.blocked_at === null && user.blocked_reason === null;
+  return user !== undefined && !isBlockedAccount(user);
 }
 
 export const USER_SESSION_ADMISSION_ERROR = 'User session creation is not allowed';

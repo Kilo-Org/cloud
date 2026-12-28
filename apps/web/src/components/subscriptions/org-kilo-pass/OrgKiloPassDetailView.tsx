@@ -213,7 +213,7 @@ export function OrgKiloPassDetailView({
           <SummaryValue label="Paid seats covered" value={String(totalPasses)} icon={<Users />} />
           <SummaryValue
             label="Billing schedule"
-            value={cadence === 'annual' ? 'Annual' : 'Monthly'}
+            value={cadence === 'yearly' ? 'Annual' : 'Monthly'}
             detail="Billed with seats"
             icon={<CalendarDays />}
           />

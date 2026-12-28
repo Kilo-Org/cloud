@@ -1,3 +1,7 @@
+import { MAX_IMPORT_ENCODED_LENGTH } from '@kilocode/app-shared/agent-profile';
+
+export { MAX_IMPORT_ENCODED_LENGTH };
+
 /**
  * One transport budget for the import request. The client sends the ZIP
  * base64-encoded inside the tRPC body, so the encoded body is the outer bound:
@@ -5,10 +9,7 @@
  * The server enforces the encoded-length limit before decoding (chunk 3); this
  * module derives the compressed-archive cap the decoder itself enforces.
  */
-export const MAX_IMPORT_REQUEST_BODY_BYTES = 8 * 1024 * 1024;
-
-/** Maximum base64 string length accepted before decoding. */
-export const MAX_IMPORT_ENCODED_LENGTH = MAX_IMPORT_REQUEST_BODY_BYTES;
+export const MAX_IMPORT_REQUEST_BODY_BYTES = MAX_IMPORT_ENCODED_LENGTH;
 
 const IMPORT_REQUEST_ENVELOPE_HEADROOM_BYTES = 256 * 1024;
 
@@ -38,6 +39,37 @@ export const MAX_IMPORT_ARCHIVE_EXPANDED_BYTES = 32 * 1024 * 1024;
  * client-JSON walks in `@kilocode/auto-routing-contracts`.
  */
 export const MAX_IMPORT_CONFIG_NESTING_DEPTH = 64;
+
+/**
+ * Nesting allowed in markdown frontmatter maps. The YAML-subset parser
+ * recurses once per nested map, so this bound turns an over-nested document
+ * into a structured parse error instead of a stack overflow.
+ */
+export const MAX_IMPORT_FRONTMATTER_NESTING_DEPTH = 16;
+
+/**
+ * Bounds for the advisory import preview diff: recursion depth, total field
+ * changes emitted per item, and the maximum length of one dotted field path.
+ * Keeps heavily nested or wide imported definitions from amplifying into huge
+ * responses or expensive equality walks.
+ */
+export const MAX_IMPORT_DIFF_DEPTH = 32;
+export const MAX_IMPORT_DIFF_CHANGES = 200;
+export const MAX_IMPORT_DIFF_PATH_LENGTH = 256;
+
+/**
+ * Individual duplicate-property issues reported for one imported config.
+ * Beyond this cap the remaining duplicates are summarized in one issue, so a
+ * bounded config cannot amplify into tens of thousands of issues.
+ */
+export const MAX_IMPORT_CONFIG_DUPLICATE_ISSUES = 200;
+
+/**
+ * Maximum agent or command entries read from one imported config, per
+ * definition family (`agent` + `agents`, `command` + `commands`). Entries over
+ * the cap are not validated, and one issue summarizes how many were omitted.
+ */
+export const MAX_IMPORT_CONFIG_SECTION_ENTRIES = 200;
 
 /**
  * Per-glob bounds for `kilo.json` instruction globs. A glob over either bound

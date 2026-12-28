@@ -3,6 +3,12 @@ import { CryptoDigestAlgorithm, CryptoEncoding, digestStringAsync } from 'expo-c
 import * as SecureStore from '@/lib/auth/secure-store';
 import { Platform } from 'react-native';
 import * as z from 'zod';
+import {
+  ADMISSION_REQUIRED,
+  AdmissionChallengeResponseSchema,
+  type AdmissionPayload,
+  DEV_SENTINEL_PAYLOAD,
+} from '@kilocode/app-shared/auth';
 
 import { buildClientMetadataHeaders } from '@/lib/client-metadata';
 import {
@@ -11,23 +17,19 @@ import {
   PLAY_INTEGRITY_PROJECT_NUMBER,
 } from '@/lib/config';
 import { ATTEST_KEY_ID_KEY } from '@/lib/storage-keys';
-import { reportAppAttestFailure } from '@/lib/telemetry/app-attest-events';
+import {
+  recordAppAttestRecoveryBreadcrumb,
+  reportAppAttestFailure,
+} from '@/lib/telemetry/app-attest-events';
 
-/** Must match `DEV_SENTINEL_PAYLOAD` in the web admission module. */
-export const DEV_SENTINEL_PAYLOAD = 'native-admission-dev-sentinel';
-
-export type AdmissionPayload = {
-  platform: 'ios' | 'android';
-  kind: 'attestation' | 'assertion';
-  challenge: string;
-  payload: string;
-  keyId?: string;
-};
+export { AdmissionChallengeResponseSchema, DEV_SENTINEL_PAYLOAD };
+export type { AdmissionPayload };
 
 /**
  * Error thrown when the admission challenge could not be obtained: the
- * endpoint answers a non-ok response, or the request or its body is aborted at
- * the `ADMISSION_CHALLENGE_TIMEOUT_MS` deadline. Any other failure of the
+ * endpoint answers a non-ok response, its body does not match the challenge
+ * schema, or the request or its body is aborted at the
+ * `ADMISSION_CHALLENGE_TIMEOUT_MS` deadline. Any other failure of the
  * challenge request keeps its own error, and `getAdmission` rethrows a provider
  * failure rather than converting it; `resolveAdmission` in
  * `resolve-admission.ts` normalizes those errors into this sentinel. Callers
@@ -82,18 +84,20 @@ async function requestChallenge(): Promise<{ challenge: string }> {
 
     // The body read is inside this try so an abort that lands after the
     // headers arrived still reads as the retryable sentinel below.
-    return AdmissionChallengeResponseSchema.parse(await response.json());
+    const parsed = AdmissionChallengeResponseSchema.safeParse(await response.json());
+    if (!parsed.success) {
+      throw new Error(ADMISSION_CHALLENGE_FAILED);
+    }
+    return parsed.data;
   } catch (error) {
-    // Any transport failure, including the deadline above, is retryable: the
-    // caller must offer another attempt rather than submit a proof-less token
-    // request. A schema rejection keeps its own error; the caller normalizes it.
+    // Any transport failure, including the deadline above, and a malformed
+    // challenge body are retryable: the caller must offer another attempt
+    // rather than submit a proof-less token request.
     throw controller.signal.aborted ? new Error(ADMISSION_CHALLENGE_FAILED) : error;
   } finally {
     clearTimeout(deadline);
   }
 }
-
-export const AdmissionChallengeResponseSchema = z.object({ challenge: z.string().min(1) });
 
 const invalidKeyErrorSchema = z.object({ code: z.literal('ERR_APP_INTEGRITY_INVALID_KEY') });
 
@@ -102,6 +106,10 @@ function isInvalidKeyError(error: unknown): boolean {
 }
 
 const invalidInputErrorSchema = z.object({ code: z.literal('ERR_APP_INTEGRITY_INVALID_INPUT') });
+
+function isInvalidInputError(error: unknown): boolean {
+  return invalidInputErrorSchema.safeParse(error).success;
+}
 
 /**
  * Run one native App Attest call, reporting a genuine rejection before it
@@ -132,8 +140,11 @@ async function callNativeStep<T>(
  * once, so the device is not stuck asserting against a key that is gone.
  *
  * Treat `invalidInput` on a stored-key assertion the same way: the bridge
- * hashes every challenge to 32 bytes, so retry with a fresh key once. Keep
- * reporting `invalidInput` to distinguish it from expected `invalidKey`.
+ * hashes every challenge to 32 bytes, so retry with a fresh key once. Both
+ * recoverable codes leave a breadcrumb naming the native code, so a recovered
+ * key rotation is visible on the next event's trail without opening an
+ * `App Attest failure` issue the fresh-key retry already repaired. When the
+ * fresh-key retry itself fails, its own step files the event.
  */
 async function getAppleAdmission(challenge: string): Promise<AdmissionPayload> {
   const storedKeyId = await SecureStore.getItemAsync(ATTEST_KEY_ID_KEY);
@@ -148,12 +159,11 @@ async function getAppleAdmission(challenge: string): Promise<AdmissionPayload> {
         keyId: storedKeyId,
       };
     } catch (error) {
-      if (!isInvalidKeyError(error)) {
+      if (!isInvalidKeyError(error) && !isInvalidInputError(error)) {
         reportAppAttestFailure('generateAssertion', error);
-        if (!invalidInputErrorSchema.safeParse(error).success) {
-          throw error;
-        }
+        throw error;
       }
+      recordAppAttestRecoveryBreadcrumb('generateAssertion', error);
       await SecureStore.deleteItemAsync(ATTEST_KEY_ID_KEY);
     }
   }
@@ -168,11 +178,17 @@ async function attestFreshAppleKey(challenge: string): Promise<AdmissionPayload>
     AppIntegrity.attestKeyAsync(keyId, challenge)
   );
 
-  // Store only after a successful attestation. A stored id whose attestation
-  // never reached the server would assert against a key the server does not know.
-  await SecureStore.setItemAsync(ATTEST_KEY_ID_KEY, keyId);
-
+  // The key id is persisted only once an endpoint has stored the key
+  // server-side. Storing it here would make the next request assert against a
+  // key the server has never seen and be refused with ADMISSION_REQUIRED.
   return { platform: 'ios', kind: 'attestation', challenge, payload, keyId };
+}
+
+/** Persist a fresh iOS App Attest key id once a server endpoint has stored it. */
+export async function persistAttestKey(keyId: string): Promise<void> {
+  if (Platform.OS === 'ios') {
+    await SecureStore.setItemAsync(ATTEST_KEY_ID_KEY, keyId);
+  }
 }
 
 // The Play Integrity token provider is prepared once per app launch. Hold the
@@ -273,14 +289,14 @@ async function getAndroidAdmission(challenge: string): Promise<AdmissionPayload>
 /**
  * Drop the stored key id when the server refuses admission.
  *
- * The client stores the key id as soon as `attestKeyAsync` resolves, which says
- * nothing about whether the server accepted and persisted the key. When it did
- * not, every later sign-in asserts against a key the server has never seen and
- * is refused forever. Clearing the id makes the next attempt re-attest, which
- * Apple still has to sign, so this weakens nothing.
+ * The client stores the key id after a token request the server accepted. When
+ * the server still refuses an assertion, every later sign-in would otherwise
+ * assert against the refused key and be refused forever. Clearing the id makes
+ * the next attempt re-attest, which Apple still has to sign, so this weakens
+ * nothing.
  */
 export async function clearAttestKeyOnRefusal(errorCode: string | undefined): Promise<void> {
-  if (errorCode === 'ADMISSION_REQUIRED' && Platform.OS === 'ios') {
+  if (errorCode === ADMISSION_REQUIRED && Platform.OS === 'ios') {
     await SecureStore.deleteItemAsync(ATTEST_KEY_ID_KEY);
   }
 }

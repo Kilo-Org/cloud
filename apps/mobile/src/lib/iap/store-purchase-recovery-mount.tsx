@@ -59,8 +59,8 @@ async function connectStore(): Promise<void> {
 export function StorePurchaseRecoveryMount(): null {
   const trpc = useTRPC();
   const queryClient = useQueryClient();
-  const { token, isLoading, isSigningOut } = useAuth();
-  const signedIn = Boolean(token) && !isLoading && !isSigningOut;
+  const { hasSession, isLoading, isSigningOut } = useAuth();
+  const signedIn = hasSession && !isLoading && !isSigningOut;
   // The store this device has. Read from the one helper that owns that fork, so
   // this pass completes against the same store the purchase screens sell from.
   const storefront = getCreditStorefront();
@@ -70,7 +70,7 @@ export function StorePurchaseRecoveryMount(): null {
   const authEpochRef = useRef(currentAuthEpoch());
 
   const creditsCatalog = useQuery({
-    ...trpc.credits.getMobileStoreProducts.queryOptions(),
+    ...trpc.credits.getMobileStoreProducts.queryOptions({ supportsCreditExpiry: true }),
     enabled: signedIn,
   });
 
@@ -84,7 +84,10 @@ export function StorePurchaseRecoveryMount(): null {
     [creditsCatalog.data]
   );
   const creditPackGoogleProductIds = useMemo(
-    () => creditsCatalog.data?.products.map(product => product.googleProductId) ?? [],
+    () =>
+      creditsCatalog.data?.recoveryGoogleProductIds ??
+      creditsCatalog.data?.products.map(product => product.googleProductId) ??
+      [],
     [creditsCatalog.data]
   );
 

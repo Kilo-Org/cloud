@@ -1,0 +1,1 @@
+ALTER TABLE "organization_named_policies" ADD COLUMN "restrict_to_organization" boolean DEFAULT false NOT NULL;

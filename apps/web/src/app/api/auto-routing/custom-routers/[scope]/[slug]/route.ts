@@ -10,15 +10,19 @@ type RouteContext = { params: Promise<{ scope: string; slug: string }> };
 
 export async function GET(request: NextRequest, { params }: RouteContext): Promise<NextResponse> {
   const routerParams = await params;
-  return handleCustomRouterRequest(request, context =>
-    getCustomRouterResponse(context, routerParams)
+  return handleCustomRouterRequest(
+    request,
+    context => getCustomRouterResponse(context, routerParams),
+    'read'
   );
 }
 
 export async function PATCH(request: NextRequest, { params }: RouteContext): Promise<NextResponse> {
   const routerParams = await params;
-  return handleCustomRouterRequest(request, context =>
-    updateCustomRouterResponse(context, routerParams, request)
+  return handleCustomRouterRequest(
+    request,
+    context => updateCustomRouterResponse(context, routerParams, request),
+    'write'
   );
 }
 
@@ -27,7 +31,9 @@ export async function DELETE(
   { params }: RouteContext
 ): Promise<NextResponse> {
   const routerParams = await params;
-  return handleCustomRouterRequest(request, context =>
-    deleteCustomRouterResponse(context, routerParams)
+  return handleCustomRouterRequest(
+    request,
+    context => deleteCustomRouterResponse(context, routerParams),
+    'write'
   );
 }

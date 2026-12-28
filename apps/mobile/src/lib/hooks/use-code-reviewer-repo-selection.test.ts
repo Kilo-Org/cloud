@@ -94,11 +94,17 @@ vi.mock('@/lib/query/infinite-retention', async importOriginal => {
 vi.mock('@/lib/trpc', () => ({
   useTRPC: () => ({
     personalReviewAgent: {
-      getReviewConfig: { queryKey: () => ['personalReviewAgent', 'getReviewConfig'] },
+      getReviewConfig: {
+        queryKey: () => ['personalReviewAgent', 'getReviewConfig'],
+        queryOptions: () => ({ queryKey: ['personalReviewAgent', 'getReviewConfig'] }),
+      },
     },
     organizations: {
       reviewAgent: {
-        getReviewConfig: { queryKey: () => ['organizations', 'reviewAgent', 'getReviewConfig'] },
+        getReviewConfig: {
+          queryKey: () => ['organizations', 'reviewAgent', 'getReviewConfig'],
+          queryOptions: () => ({ queryKey: ['organizations', 'reviewAgent', 'getReviewConfig'] }),
+        },
       },
     },
   }),
@@ -144,7 +150,9 @@ vi.mock('@/lib/trial-refusal', () => ({
 // The reviewer permission hook now observes the shared memberships read, whose
 // owner gates it on the auth token; this suite exercises repo selection, not
 // the role read.
-vi.mock('@/lib/auth/auth-context', () => ({ useAuth: () => ({ token: 'token' }) }));
+vi.mock('@/lib/auth/auth-context', () => ({
+  useAuth: () => ({ hasSession: true, token: 'token' }),
+}));
 vi.mock('expo-router', () => ({
   useRouter: () => ({ push: vi.fn(), replace: vi.fn(), back: vi.fn() }),
 }));
@@ -165,6 +173,29 @@ function getToggleRepo(
 
 function seedReviewConfigCache(ids: (number | string)[]) {
   reviewConfigCache = { selectedRepositoryIds: ids };
+}
+
+function countArrayIncludes(run: () => void): number {
+  const nativeIncludes = Array.prototype.includes;
+  let calls = 0;
+  const includesSpy = vi.spyOn(Array.prototype, 'includes');
+  includesSpy.mockImplementation(function countIncludes(
+    this: readonly unknown[],
+    searchElement: unknown,
+    fromIndex?: number
+  ): boolean {
+    // Only the large selection arrays: a per-element scan shows up here.
+    if (this.length >= 100) {
+      calls += 1;
+    }
+    return nativeIncludes.call(this, searchElement, fromIndex);
+  } as never);
+  try {
+    run();
+  } finally {
+    includesSpy.mockRestore();
+  }
+  return calls;
 }
 
 // Simulates a refetch response landing: the response first overwrites the
@@ -411,6 +442,68 @@ describe('useRepoSelectionToggle debounced delta sender', () => {
     });
   });
 
+  it('diffs a large selection without per-element includes scans and keeps delta order', () => {
+    vi.useFakeTimers();
+    const server = Array.from({ length: 300 }, (_, index) => index + 1);
+    seedReviewConfigCache(server);
+    const { toggleRepo, deltaOptions } = getToggleRepo(PERSONAL_SCOPE, 'github');
+
+    toggleRepo(2);
+    toggleRepo(6);
+    toggleRepo(4);
+    toggleRepo(301);
+    toggleRepo(303);
+    toggleRepo(302);
+
+    const fireIncludes = countArrayIncludes(() => {
+      vi.advanceTimersByTime(REPO_SELECTION_DEBOUNCE_MS);
+    });
+
+    expect(fireIncludes).toBe(0);
+    expect(mutateMock).toHaveBeenCalledTimes(1);
+    const payload = mutateMock.mock.calls[0]?.[0] as {
+      add: (number | string)[];
+      remove: (number | string)[];
+      optimisticSelection: (number | string)[];
+    };
+    expect(payload.add).toEqual([301, 303, 302]);
+    expect(payload.remove).toEqual([2, 4, 6]);
+
+    const successIncludes = countArrayIncludes(() => {
+      deltaOptions.onSuccess?.({ success: true, webhookSync: null }, payload);
+    });
+    expect(successIncludes).toBe(0);
+  });
+
+  it('keeps the fetched selection and schedules nothing when a refetch reorders the pending selection', () => {
+    vi.useFakeTimers();
+    const server = Array.from({ length: 300 }, (_, index) => index + 1);
+    seedReviewConfigCache(server);
+    const { toggleRepo } = getToggleRepo(PERSONAL_SCOPE, 'github');
+
+    toggleRepo(301);
+    setQueryDataMock.mockClear();
+
+    const reordered = [301, ...server.toReversed()];
+    const setTimeoutSpy = vi.spyOn(globalThis, 'setTimeout');
+    try {
+      const resyncIncludes = countArrayIncludes(() => {
+        fireRefetch(PERSONAL_SCOPE, reordered);
+      });
+      expect(resyncIncludes).toBe(0);
+      // Rescheduling the debounced send would call setTimeout here.
+      expect(setTimeoutSpy).not.toHaveBeenCalled();
+    } finally {
+      setTimeoutSpy.mockRestore();
+    }
+
+    expect(setQueryDataMock).not.toHaveBeenCalled();
+    expect(reviewConfigCache?.selectedRepositoryIds).toEqual(reordered);
+
+    vi.advanceTimersByTime(REPO_SELECTION_DEBOUNCE_MS);
+    expect(mutateMock).not.toHaveBeenCalled();
+  });
+
   it('resyncs the baseline with a refetched server selection so an external edit toggles correctly', () => {
     vi.useFakeTimers();
     seedReviewConfigCache([1]);
@@ -542,6 +635,61 @@ describe('account boundary', () => {
 
     expect(reviewConfigCache?.selectedRepositoryIds).toEqual([9, 10]);
     expect(toastErrorMock).not.toHaveBeenCalled();
+  });
+
+  it('does not send a queued delta save after the auth epoch advances', async () => {
+    const { deltaOptions } = getToggleRepo(PERSONAL_SCOPE, 'github');
+    const staleEpoch = currentAuthEpoch();
+    bumpAuthEpoch();
+
+    await expect(
+      deltaOptions.mutationFn?.({
+        add: [3],
+        remove: [],
+        optimisticSelection: [1, 2, 3],
+        authEpoch: staleEpoch,
+      })
+    ).rejects.toThrow();
+    expect(personalPatchMutateMock).not.toHaveBeenCalled();
+  });
+
+  it('does not send a queued delta save while sign-out is active', async () => {
+    const { deltaOptions } = getToggleRepo(PERSONAL_SCOPE, 'github');
+    setSignOutActive(true);
+
+    await expect(
+      deltaOptions.mutationFn?.({
+        add: [3],
+        remove: [],
+        optimisticSelection: [1, 2, 3],
+        authEpoch: currentAuthEpoch(),
+      })
+    ).rejects.toThrow();
+    expect(personalPatchMutateMock).not.toHaveBeenCalled();
+  });
+
+  it('does not write the GitLab warning when the epoch advances during the delta save', async () => {
+    const gate = Promise.withResolvers<unknown>();
+    orgPatchMutateMock.mockReturnValueOnce(gate.promise);
+    const { deltaOptions } = getToggleRepo('org_42', 'gitlab');
+    const epoch = currentAuthEpoch();
+
+    const pending = deltaOptions.mutationFn?.({
+      add: [3],
+      remove: [],
+      optimisticSelection: [3],
+      authEpoch: epoch,
+    });
+    expect(orgPatchMutateMock).toHaveBeenCalledTimes(1);
+
+    bumpAuthEpoch();
+    gate.resolve({ success: true, webhookSync: { errors: ['repo 3 webhook sync failed'] } });
+
+    await expect(pending).rejects.toThrow();
+    expect(setQueryDataMock).not.toHaveBeenCalledWith(
+      ['codeReviewerGitLabWebhookWarning', 'org_42', 'gitlab'],
+      true
+    );
   });
 });
 

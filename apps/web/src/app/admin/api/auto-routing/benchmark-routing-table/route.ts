@@ -2,6 +2,7 @@ import { AutoRouterSchema, DEFAULT_AUTO_ROUTER } from '@kilocode/auto-routing-co
 import type { NextRequest } from 'next/server';
 import { NextResponse } from 'next/server';
 import { getBenchmarkRoutingTable } from '@kilocode/web-shared/lib/ai-gateway/auto-routing-benchmark-admin-client';
+import { workerAdminResponseInit } from '@kilocode/web-shared/lib/ai-gateway/worker-admin-fetch';
 import { getUserFromAuth } from '@kilocode/web-shared/lib/user/server';
 
 export async function GET(request?: NextRequest) {
@@ -13,5 +14,5 @@ export async function GET(request?: NextRequest) {
   );
   if (!router.success) return NextResponse.json({ error: 'Invalid router' }, { status: 400 });
   const result = await getBenchmarkRoutingTable(router.data);
-  return NextResponse.json(result.body, { status: result.status });
+  return NextResponse.json(result.body, workerAdminResponseInit(result));
 }

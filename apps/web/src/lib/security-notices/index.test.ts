@@ -428,7 +428,7 @@ describe('scheduleSecurityNotice', () => {
   });
 
   it('keeps the claim when the email will not send on a retry either', async () => {
-    mockSendApiKeyReset.mockResolvedValueOnce({ sent: false, reason: 'neverbounce_rejected' });
+    mockSendApiKeyReset.mockResolvedValueOnce({ sent: false, reason: 'provider_not_configured' });
 
     await scheduleSecurityNotice(
       user,
@@ -438,7 +438,7 @@ describe('scheduleSecurityNotice', () => {
 
     expect(mockCaptureException).toHaveBeenCalledWith(new Error('security_notice_email_not_sent'), {
       tags: { security_notice: 'api_key_reset' },
-      extra: { reason: 'neverbounce_rejected' },
+      extra: { reason: 'provider_not_configured' },
     });
     expect(await noticeRows(user.id)).toHaveLength(1);
   });
@@ -479,7 +479,7 @@ describe('securityNoticeRequestFromHeaders', () => {
   it('reads the address, approximate location and browser from the request', () => {
     const occurredAt = new Date('2026-01-01T00:00:00.000Z');
     const headers = new Headers({
-      'x-vercel-forwarded-for': '203.0.113.7',
+      'x-forwarded-for': '203.0.113.7',
       'x-vercel-ip-city': 'San%20Francisco',
       'x-vercel-ip-country': 'US',
       'user-agent':

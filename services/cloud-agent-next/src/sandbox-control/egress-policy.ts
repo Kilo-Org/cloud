@@ -4,26 +4,31 @@ import { ProviderCreationError } from './provider.js';
 import { runtimeCredentialProxyFacadeBaseUrl } from '../runtime-credential-proxy.js';
 import { CLOUD_AGENT_SESSION_SYNC_ORIGIN } from '@kilocode/worker-utils/cloud-agent-session-sync';
 import { egressDomainSchema, type EgressMode } from '@kilocode/worker-utils/egress-allowlist';
-import { resolveCloudAgentMcpUrl } from '../cloud-agent-authority.js';
+import {
+  CLOUD_AGENT_MCP_URL_OVERRIDE_KEY,
+  INVALID_CLOUD_AGENT_MCP_URL_OVERRIDE,
+  resolveCloudAgentMcpUrl,
+} from '../cloud-agent-authority.js';
+import { logger } from '../logger.js';
 
 /** The canonical effective allowlist of a sandbox, for every provider. */
 export const nativeEgressAllowlistSchema = z
   .array(egressDomainSchema)
   .transform(domains => [...new Set(domains)].sort());
 
-/** The shared egress check: http or https, the default port, no userinfo, an exact listed host. */
-export function isAllowedEgressUrl(url: URL, allowlist: readonly string[]): boolean {
-  if (
-    (url.protocol !== 'http:' && url.protocol !== 'https:') ||
-    url.port !== '' ||
-    url.username !== '' ||
-    url.password !== ''
-  ) {
-    return false;
-  }
-  const hostname = egressDomainSchema.safeParse(url.hostname);
-  return hostname.success && allowlist.includes(hostname.data);
+export function isolatedRepositoryWorkerOrigin(workerUrl?: string): string | null {
+  const url = workerUrl && URL.parse(workerUrl);
+  return url &&
+    url.protocol === 'https:' &&
+    url.pathname === '/' &&
+    url.href === `${url.origin}/` &&
+    egressDomainSchema.safeParse(url.hostname).data === url.hostname &&
+    !url.port
+    ? url.origin
+    : null;
 }
+
+export { isAllowedEgressUrl } from '@kilocode/worker-utils/egress-allowlist';
 
 const GIT_DOMAINS = [
   'github.com',
@@ -45,19 +50,33 @@ type AllowlistContext = {
     R2_ENDPOINT?: string;
   };
   repositoryUrl?: string;
+  repositoryUrls?: readonly string[];
   networkSecretHosts?: readonly string[];
   cloudAgentMcp?: boolean;
 };
+
+function repositoryTargets(input: AllowlistContext): string[] {
+  return [
+    ...(input.repositoryUrl === undefined ? [] : [input.repositoryUrl]),
+    ...(input.repositoryUrls ?? []),
+  ];
+}
+
+function cloudAgentMcpUrl(env: AllowlistContext['env']): string {
+  const url = resolveCloudAgentMcpUrl(env.CLOUD_AGENT_MCP_URL_OVERRIDE);
+  if (url !== null) return url;
+  logger
+    .withFields({ envKey: CLOUD_AGENT_MCP_URL_OVERRIDE_KEY })
+    .error(INVALID_CLOUD_AGENT_MCP_URL_OVERRIDE);
+  throw new ProviderCreationError('invalid_configuration');
+}
 
 /** Hosts the runtime adds for its own sources: network secrets, and the MCP and R2 endpoints when delegation is on. */
 function contextHosts(input: AllowlistContext): string[] {
   return [
     ...(input.networkSecretHosts ?? []),
     ...(input.cloudAgentMcp
-      ? [
-          resolveCloudAgentMcpUrl(input.env.CLOUD_AGENT_MCP_URL_OVERRIDE),
-          input.env.R2_ENDPOINT,
-        ].flatMap(value => {
+      ? [cloudAgentMcpUrl(input.env), input.env.R2_ENDPOINT].flatMap(value => {
           if (!value) return [];
           const url = URL.parse(value);
           if (!url) throw new ProviderCreationError('invalid_configuration');
@@ -86,7 +105,10 @@ function compileAllowlist(allowlist: readonly string[], targets: string[]): stri
 
 /** The runtime uses only the facade. Upstream model and ingest requests run inside the Worker. */
 export function buildNativeEgressAllowlist(
-  input: AllowlistContext & { allowlist: string[]; kiloToken?: string }
+  input: AllowlistContext & {
+    allowlist: readonly string[];
+    providerRoutingTargets?: readonly string[];
+  }
 ): string[] {
   const facade = input.env.WORKER_URL && runtimeCredentialProxyFacadeBaseUrl(input.env.WORKER_URL);
   if (!facade) throw new ProviderCreationError('invalid_configuration');
@@ -95,12 +117,17 @@ export function buildNativeEgressAllowlist(
     [
       facade,
       CLOUD_AGENT_SESSION_SYNC_ORIGIN,
-      ...(input.repositoryUrl === undefined ? [] : [input.repositoryUrl]),
+      ...(input.providerRoutingTargets ?? []),
+      ...repositoryTargets(input),
     ]
   );
 }
 
-type EgressPin = { egressAllowlist?: readonly string[]; egressAudit?: boolean };
+type EgressPin = {
+  egressAllowlist?: readonly string[];
+  egressAudit?: boolean;
+  isolatedReadOnlyRepository?: string;
+};
 type EgressRequest = { egressMode?: EgressMode; egressAllowlist?: string[]; egressAudit?: boolean };
 
 /**
@@ -117,6 +144,8 @@ export function matchesActiveEgressPolicy(
     kiloToken?: string;
   }
 ): boolean {
+  if (input.stored?.isolatedReadOnlyRepository !== input.selected?.isolatedReadOnlyRepository)
+    return false;
   if ((input.stored?.egressAudit === true) !== (input.selected?.egressAudit === true)) return false;
   const stored = input.stored?.egressAllowlist;
   if (JSON.stringify(stored) === JSON.stringify(input.selected?.egressAllowlist)) return true;
@@ -134,7 +163,7 @@ export function matchesActiveEgressPolicy(
         input.env.WORKER_URL,
         CLOUD_AGENT_SESSION_SYNC_ORIGIN,
         ...Object.values(targets.targets),
-        ...(input.repositoryUrl === undefined ? [] : [input.repositoryUrl]),
+        ...repositoryTargets(input),
       ]
     );
     return JSON.stringify(previous) === JSON.stringify(stored);

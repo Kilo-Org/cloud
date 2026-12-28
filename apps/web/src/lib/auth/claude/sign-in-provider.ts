@@ -4,6 +4,7 @@ import type { Profile } from 'next-auth';
 import { createRemoteJWKSet, jwtVerify, type JWTVerifyGetKey } from 'jose';
 import { z } from 'zod';
 import {
+  CLAUDE_AUTH_BASE_URL,
   CLAUDE_CLIENT_ASSERTION_TYPE,
   CLAUDE_DISCOVERY_URL,
   CLAUDE_OIDC_ISSUER,
@@ -48,7 +49,56 @@ const tokenResponseSchema = z.object({
   id_token: z.string().min(1),
 });
 
-const oauthErrorSchema = z.object({ error: z.string().min(1) });
+const oauthErrorSchema = z.object({ error: z.string().regex(/^[a-z][a-z0-9_]{0,63}$/) });
+
+/** Provider token responses are small JSON documents; anything larger is refused unread. */
+const MAX_TOKEN_RESPONSE_BYTES = 64 * 1024;
+
+/**
+ * Reads a provider response body under a byte cap, cancelling on overflow, so
+ * a faulty or hostile provider cannot force unbounded buffering before the
+ * schema gets to judge it. A response without a readable stream (test
+ * doubles) falls back to its `json()` read.
+ */
+async function readBoundedJson(response: Response): Promise<unknown> {
+  const reader = response.body?.getReader();
+  if (!reader) return response.json().catch(() => null);
+  const chunks: Uint8Array[] = [];
+  let total = 0;
+  for (;;) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    total += value.length;
+    if (total > MAX_TOKEN_RESPONSE_BYTES) {
+      await reader.cancel().catch(() => undefined);
+      return null;
+    }
+    chunks.push(value);
+  }
+  const text = Buffer.concat(chunks).toString('utf8');
+  try {
+    return JSON.parse(text) as unknown;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * The JWKS destination is pinned to the configured Claude origins: the
+ * discovery document can name a JWKS URL, but key retrieval never leaves the
+ * issuer or auth origin the deployment already trusts, over HTTPS (or the
+ * configured stub origin).
+ */
+function assertPinnedJwksUri(jwksUri: string): URL {
+  const url = new URL(jwksUri);
+  const allowedOrigins = new Set(
+    [CLAUDE_OIDC_ISSUER, CLAUDE_AUTH_BASE_URL].map(value => new URL(value).origin)
+  );
+  if (!allowedOrigins.has(url.origin) || !url.pathname.toLowerCase().includes('jwks')) {
+    throw new ClaudeSignInError('Claude JWKS URI is outside the pinned origin');
+  }
+  return url;
+}
 
 export class ClaudeSignInError extends Error {
   override readonly name = 'ClaudeSignInError';
@@ -89,9 +139,11 @@ export async function exchangeClaudeSignInCode({
     signal: AbortSignal.timeout(15_000),
   });
 
-  const body: unknown = await response.json().catch(() => null);
+  const body: unknown = await readBoundedJson(response);
   if (!response.ok) {
-    // Only the OAuth error code is surfaced: the body can echo request values.
+    // Only a fixed-shape OAuth error code is surfaced: unrestricted provider
+    // error text can echo request values into auth diagnostics, so anything
+    // that is not a plain snake_case code is dropped entirely.
     const oauthError = oauthErrorSchema.safeParse(body);
     throw new ClaudeSignInError(
       `Claude token exchange failed with HTTP ${response.status}${oauthError.success ? ` (${oauthError.data.error})` : ''}`
@@ -109,7 +161,7 @@ const remoteKeySets = new Map<string, JWTVerifyGetKey>();
 function remoteKeySet(jwksUri: string): JWTVerifyGetKey {
   let keySet = remoteKeySets.get(jwksUri);
   if (!keySet) {
-    keySet = createRemoteJWKSet(new URL(jwksUri));
+    keySet = createRemoteJWKSet(assertPinnedJwksUri(jwksUri));
     remoteKeySets.set(jwksUri, keySet);
   }
   return keySet;
@@ -127,6 +179,7 @@ type VerifyIdTokenInput = {
  * nonce the authorization request sent.
  */
 export async function verifyClaudeIdToken({ idToken, jwksUri, nonce }: VerifyIdTokenInput) {
+  assertPinnedJwksUri(jwksUri);
   const { payload } = await jwtVerify(idToken, remoteKeySet(jwksUri), {
     issuer: CLAUDE_OIDC_ISSUER,
     audience: CLAUDE_SIGN_IN_CLIENT_ID,

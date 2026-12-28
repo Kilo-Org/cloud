@@ -3,11 +3,24 @@ import { NextResponse } from 'next/server';
 import * as z from 'zod';
 import { getUserFromAuth } from '@kilocode/web-shared/lib/user/server';
 import { KILO_API_UTS_SCOPES } from '@kilocode/web-shared/lib/user/kilo-api-bearer';
+import { personalUtsBearerSsoContext } from '@kilocode/web-shared/lib/organizations/organization-sso-policy';
 import { db } from '@kilocode/web-shared/lib/drizzle';
-import { eq, and } from 'drizzle-orm';
+import { activeOrganizationAccessSql } from '@kilocode/worker-utils/organization-membership';
+import { eq, and, isNull } from 'drizzle-orm';
 import { cliSessions } from '@kilocode/db/schema';
-import { generateSignedUploadUrl } from '@/lib/r2/cli-sessions';
+import {
+  assertSignedOrganizationScope,
+  ensureOrganizationAccess,
+  organizationRestAccessContext,
+} from '@kilocode/web-shared/routers/organizations/utils';
+import { BoundedJsonTooLargeError, readBoundedJson } from '@/lib/auth/bounded-json';
+import { isForgeableCookieSubmission } from '@/lib/auth/same-origin';
+import { generateSignedUploadUrl, getBlobKey } from '@/lib/r2/cli-sessions';
 import { BLOB_TYPES, CLI_SESSION_BLOB_MAX_BYTES } from '@/lib/cli-sessions/session-copies';
+import { utsSignedOrganizationId } from '@/lib/trpc/uts-signed-organization';
+import { trpcErrorResponse } from '@/lib/trpc/error-response';
+
+const MAX_UPLOAD_REQUEST_BODY_BYTES = 16 * 1024;
 
 const BodySchema = z.object({
   session_id: z.uuid(),
@@ -22,17 +35,68 @@ const BodySchema = z.object({
     ),
 });
 
+type AuthenticatedRequest = Extract<
+  Awaited<ReturnType<typeof getUserFromAuth>>,
+  { authFailedResponse: null }
+>;
+
+function isNonInteractiveCredential(authenticated: AuthenticatedRequest): boolean {
+  return (
+    authenticated.user.is_bot ||
+    authenticated.botId !== undefined ||
+    authenticated.cloudAgentAuthority !== undefined ||
+    authenticated.internalApiUse === true ||
+    authenticated.credential === 'delegated_workload' ||
+    authenticated.credential === 'service_assertion'
+  );
+}
+
+function organizationUploadAccessContext(
+  authenticated: AuthenticatedRequest,
+  request: NextRequest
+) {
+  const context = personalUtsBearerSsoContext(
+    organizationRestAccessContext(authenticated, {
+      headers: request.headers,
+      method: request.method,
+    })
+  );
+  if (
+    context.userBearerFamily === 'uts' ||
+    context.browserSso !== undefined ||
+    isNonInteractiveCredential(authenticated)
+  ) {
+    return context;
+  }
+  return { ...context, browserSso: {} };
+}
+
 export async function POST(request: NextRequest) {
-  const { user, authFailedResponse } = await getUserFromAuth({
+  if (isForgeableCookieSubmission(request)) {
+    return NextResponse.json({ error: 'Cross-origin request refused' }, { status: 403 });
+  }
+
+  const signedOrganizationId = await utsSignedOrganizationId(request.headers.get('authorization'));
+  const auth = await getUserFromAuth({
     adminOnly: false,
-    uts: { scope: KILO_API_UTS_SCOPES.sessionsWrite },
+    requestPathname: '/api/upload-cli-session-blob-v2',
+    uts: {
+      scope: KILO_API_UTS_SCOPES.sessionsWrite,
+      ...(signedOrganizationId !== undefined && { organizationId: signedOrganizationId }),
+    },
   });
-  if (authFailedResponse) return authFailedResponse;
+  if (auth.authFailedResponse) return auth.authFailedResponse;
+  const authenticated = auth as Extract<typeof auth, { authFailedResponse: null }>;
+  const { user } = authenticated;
 
   let body: unknown;
   try {
-    body = await request.json();
-  } catch {
+    body = await readBoundedJson(request, MAX_UPLOAD_REQUEST_BODY_BYTES);
+  } catch (error) {
+    if (!(error instanceof BoundedJsonTooLargeError)) throw error;
+    return NextResponse.json({ error: 'Request body too large' }, { status: 413 });
+  }
+  if (body === undefined) {
     return NextResponse.json({ error: 'Invalid JSON body' }, { status: 400 });
   }
 
@@ -50,17 +114,35 @@ export async function POST(request: NextRequest) {
 
   const { session_id, blob_type, content_length } = bodyResult.data;
 
-  const [existingSession] = await db
-    .select()
+  const [session] = await db
+    .select({ organization_id: cliSessions.organization_id })
     .from(cliSessions)
     .where(and(eq(cliSessions.session_id, session_id), eq(cliSessions.kilo_user_id, user.id)))
     .limit(1);
 
-  if (!existingSession) {
+  if (!session) {
     return NextResponse.json({ error: 'Session not found' }, { status: 404 });
   }
 
-  const { signedUrl, key: blobKey } = await generateSignedUploadUrl(
+  const organizationId = session.organization_id;
+
+  try {
+    assertSignedOrganizationScope(authenticated, organizationId ?? undefined);
+    if (organizationId !== null) {
+      await ensureOrganizationAccess(
+        organizationUploadAccessContext(authenticated, request),
+        organizationId
+      );
+    }
+  } catch (error) {
+    const response = trpcErrorResponse(error);
+    if (response) return response;
+    throw error;
+  }
+
+  const blobKey = getBlobKey(session_id, 'sessions', blob_type);
+
+  const { signedUrl } = await generateSignedUploadUrl(
     session_id,
     user.id,
     'sessions',
@@ -71,14 +153,25 @@ export async function POST(request: NextRequest) {
   const [updatedSession] = await db
     .update(cliSessions)
     .set({ [`${blob_type}_blob_url`]: blobKey })
-    .where(and(eq(cliSessions.session_id, session_id), eq(cliSessions.kilo_user_id, user.id)))
+    .where(
+      and(
+        eq(cliSessions.session_id, session_id),
+        eq(cliSessions.kilo_user_id, user.id),
+        organizationId === null
+          ? isNull(cliSessions.organization_id)
+          : and(
+              eq(cliSessions.organization_id, organizationId),
+              activeOrganizationAccessSql(cliSessions.organization_id, user.id)
+            )
+      )
+    )
     .returning({
       session_id: cliSessions.session_id,
       updated_at: cliSessions.updated_at,
     });
 
   if (!updatedSession) {
-    return NextResponse.json({ error: 'Failed to update session' }, { status: 500 });
+    return NextResponse.json({ error: 'Session not found' }, { status: 404 });
   }
 
   return NextResponse.json({

@@ -1,6 +1,6 @@
-jest.mock('@kilocode/web-shared/lib/admin/step-up-store', () => {
-  const actual = jest.requireActual('@kilocode/web-shared/lib/admin/step-up-store');
-  return { ...actual, revokeStepUpProofs: jest.fn(actual.revokeStepUpProofs) };
+jest.mock('@/lib/user/session-revocation', () => {
+  const actual = jest.requireActual('@/lib/user/session-revocation');
+  return { ...actual, revokeUserSessions: jest.fn(actual.revokeUserSessions) };
 });
 jest.mock('@kilocode/web-shared/lib/notifications-worker-client', () => ({
   ...jest.requireActual('@kilocode/web-shared/lib/notifications-worker-client'),
@@ -20,7 +20,7 @@ import { createHash } from 'node:crypto';
 import { eq, sql } from 'drizzle-orm';
 import { dispatchAccountSecurityPush } from '@kilocode/web-shared/lib/notifications-worker-client';
 import { sendSignInResetBySupportEmail } from '@kilocode/web-shared/lib/email';
-import { revokeStepUpProofs } from '@kilocode/web-shared/lib/admin/step-up-store';
+import { revokeUserSessions } from '@/lib/user/session-revocation';
 import { TRPCError } from '@trpc/server';
 import { isoBase64URL } from '@simplewebauthn/server/helpers';
 import {
@@ -169,7 +169,10 @@ async function insertPasskey(userId: string, authenticator: TestAuthenticator) {
 async function accountState(userId: string) {
   const [user] = await db.select().from(kilocode_users).where(eq(kilocode_users.id, userId));
   const providers = await db
-    .select({ provider: user_auth_provider.provider })
+    .select({
+      provider: user_auth_provider.provider,
+      provider_account_id: user_auth_provider.provider_account_id,
+    })
     .from(user_auth_provider)
     .where(eq(user_auth_provider.kilo_user_id, userId));
   const sessions = await db
@@ -394,7 +397,7 @@ async function holdInserts(
 }
 
 describe('admin.users.resetToMagicLinkLogin', () => {
-  test('removes providers and passkeys and evicts every live credential of the prior holder', async () => {
+  test('leaves only the mailbox email method and evicts every live credential of the prior holder', async () => {
     const admin = await insertTestUser({ is_admin: true });
     const { user } = await insertHeldAccount();
 
@@ -404,7 +407,9 @@ describe('admin.users.resetToMagicLinkLogin', () => {
     });
 
     const after = await accountState(user.id);
-    expect(after.providers).toEqual([]);
+    expect(after.providers).toEqual([
+      { provider: 'email', provider_account_id: user.google_user_email },
+    ]);
     expect(after.user.api_token_pepper).not.toBe('prior-holder-api-pepper');
     expect(after.user.api_token_pepper).toEqual(expect.any(String));
     expect(isWebSessionCurrent('prior-holder-web-pepper', after.user)).toBe(false);
@@ -414,13 +419,11 @@ describe('admin.users.resetToMagicLinkLogin', () => {
     expect(after.refreshTokens).toEqual([]);
     expect(after.authRequests).toEqual([{ status: 'denied' }]);
     expect(after.attestedKeys).toEqual([]);
-    // A proof is bound to a passkey and cascades away with it, so the row
-    // alone cannot show the revocation; the spy does.
     expect(after.stepUpProofs).toEqual([]);
-    expect(jest.mocked(revokeStepUpProofs)).toHaveBeenCalledWith(
+    expect(jest.mocked(revokeUserSessions)).toHaveBeenCalledWith(
+      expect.anything(),
       user.id,
-      'account_recovery',
-      expect.anything()
+      expect.objectContaining({ stepUp: 'account_recovery' })
     );
     expect(after.passkeys).toEqual([]);
     expect(after.challenges).toEqual([]);
@@ -680,6 +683,36 @@ describe('admin.users.resetToMagicLinkLogin', () => {
       expect(mockSendResetEmail).not.toHaveBeenCalled();
     }
   );
+
+  test("refuses a reset whose mailbox is another account's email method as a conflict", async () => {
+    const admin = await insertTestUser({ is_admin: true });
+    const { user } = await insertHeldAccount();
+    const other = await insertTestUser();
+    const mailbox = user.google_user_email.toLowerCase();
+    await db.insert(user_auth_provider).values({
+      kilo_user_id: other.id,
+      provider: 'email',
+      provider_account_id: mailbox,
+      email: mailbox,
+      avatar_url: '',
+    });
+    const caller = await createSessionCallerForUser(admin.id);
+
+    await expect(
+      caller.admin.users.resetToMagicLinkLogin({ userId: user.id })
+    ).rejects.toMatchObject({
+      code: 'CONFLICT',
+      message:
+        "Account recovery did not run: another account already signs in with this user's email address. Resolve the duplicate before resetting.",
+    });
+    const after = await accountState(user.id);
+    expect(after.providers).toEqual([
+      { provider: 'github', provider_account_id: `github-${user.id}` },
+    ]);
+    expect(after.user.api_token_pepper).toBe('prior-holder-api-pepper');
+    expect(mockDispatchPush).not.toHaveBeenCalled();
+    expect(mockSendResetEmail).not.toHaveBeenCalled();
+  });
 
   test('reports a missing user as not found', async () => {
     const admin = await insertTestUser({ is_admin: true });

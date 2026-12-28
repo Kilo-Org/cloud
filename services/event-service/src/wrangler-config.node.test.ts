@@ -1,3 +1,4 @@
+import { EVENT_SERVICE_PRODUCTION_ORIGIN } from '@kilocode/sts-contracts';
 import { fileURLToPath } from 'node:url';
 import { describe, expect, it } from 'vitest';
 import { unstable_readConfig } from 'wrangler';
@@ -14,8 +15,16 @@ describe('event-service wrangler.jsonc', () => {
     expect(production.definedEnvironments).toEqual([]);
     expect(production.vars).toEqual({
       WORKER_ENV: 'production',
-      USER_BEARER_ACCEPT: 'legacy-and-uts',
+      STS_ENVIRONMENT: 'production',
+      STS_RESOURCE_ORIGIN: EVENT_SERVICE_PRODUCTION_ORIGIN,
     });
+    expect(production.routes).toEqual([
+      {
+        pattern: new URL(EVENT_SERVICE_PRODUCTION_ORIGIN).hostname,
+        zone_name: 'kiloapps.io',
+        custom_domain: true,
+      },
+    ]);
     expect(production.services).toEqual([
       {
         binding: 'STS',
@@ -30,12 +39,17 @@ describe('event-service wrangler.jsonc', () => {
         props: { caller: 'event-service' },
       },
     ]);
-    expect(production.secrets_store_secrets).toEqual([
-      {
-        binding: 'NEXTAUTH_SECRET',
-        store_id: '342a86d9e3a94da698e82d0c6e2a36f0',
-        secret_name: 'NEXTAUTH_SECRET_PROD',
-      },
-    ]);
+    expect(production.secrets_store_secrets).toEqual([]);
+  });
+
+  it('persists console logs and ships full telemetry via Logpush without duplicate invocation logs', () => {
+    const production = unstable_readConfig({ config });
+
+    expect(production.logpush).toBe(true);
+    expect(production.observability).toEqual({
+      enabled: true,
+      logs: { enabled: true, invocation_logs: false },
+      traces: { enabled: false },
+    });
   });
 });

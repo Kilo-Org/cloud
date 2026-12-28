@@ -1,7 +1,13 @@
-import { z } from 'zod';
+import { StsEnvironmentSchema, type StsEnvironment } from '@kilocode/sts-contracts';
 
-export const UtsEnvironmentSchema = z.enum(['production', 'staging', 'development']);
-export type UtsEnvironment = z.infer<typeof UtsEnvironmentSchema>;
+export {
+  UTS_JWKS_INCOMPLETE_SIGNERS_HEADER,
+  UTS_JWKS_OLDEST_AGE_HEADER,
+  UTS_JWKS_OLDEST_READ_AT_HEADER,
+} from '@kilocode/sts-contracts/service-names';
+
+export const UtsEnvironmentSchema = StsEnvironmentSchema;
+export type UtsEnvironment = StsEnvironment;
 
 /**
  * The mint Worker's deployed name in each environment: the `props.caller` its service bindings
@@ -10,15 +16,26 @@ export type UtsEnvironment = z.infer<typeof UtsEnvironmentSchema>;
  */
 export const UTS_MINT_DEPLOYMENTS: Readonly<Record<UtsEnvironment, string>> = {
   production: 'uts',
-  staging: 'uts-staging',
   development: 'uts-local',
 };
+
+/** The feed Worker's deployed name and its `props.caller` on bindings to the mint Worker. */
+export const FEED_DEPLOYMENTS: Readonly<Record<UtsEnvironment, string>> = {
+  production: 'uts-feed',
+  development: 'uts-feed-local',
+};
+
+/** The synthetic account the development hand-off signs in. */
+export const DEV_ACCOUNT_ID = `dev:${UTS_MINT_DEPLOYMENTS.development}`;
 
 /** Path of the UTS key set on the feed Worker's origin. */
 export const UTS_JWKS_PATH = '/.well-known/jwks.json';
 
 /** RFC 8414 section 3: the metadata of an issuer without a path component. */
 export const UTS_AUTHORIZATION_SERVER_METADATA_PATH = '/.well-known/oauth-authorization-server';
+
+/** OIDC Discovery 1.0 section 4: the OpenID Provider metadata of the issuer. */
+export const UTS_OPENID_CONFIGURATION_PATH = '/.well-known/openid-configuration';
 
 /**
  * Design 5.7: a verifier keeps the key set 5 minutes and may serve it up to a day on error. The
@@ -27,15 +44,6 @@ export const UTS_AUTHORIZATION_SERVER_METADATA_PATH = '/.well-known/oauth-author
  */
 export const UTS_JWKS_MAX_AGE_SECONDS = 300;
 export const UTS_JWKS_STALE_IF_ERROR_SECONDS = 24 * 60 * 60;
-
-/**
- * Response header with the seconds since the oldest keys in the key set were read from their
- * signer object. `Age` counts from the newest read, which says when the set last got fresh keys,
- * and drives the 5-minute lifetime; this header drives only the verifier's 24-hour last-good limit,
- * so one failing signer neither expires every response nor keeps any key past 24 hours after its
- * last good read (design 5.7, 7, decision Q55).
- */
-export const UTS_JWKS_OLDEST_AGE_HEADER = 'Kilo-Key-Set-Oldest-Age';
 
 export type UtsEndpoints = {
   /** The exact `iss` of every token this environment's UTS signs (design 7). */
@@ -56,6 +64,5 @@ function endpoints(issuer: string, feedOrigin: string): UtsEndpoints {
  */
 export const UTS_ENDPOINTS: Readonly<Record<UtsEnvironment, UtsEndpoints>> = {
   production: endpoints('https://uts.kiloapps.io', 'https://uts-feed.kiloapps.io'),
-  staging: endpoints('https://uts-staging.kiloapps.io', 'https://uts-feed-staging.kiloapps.io'),
   development: endpoints('http://localhost:8800', 'http://localhost:8801'),
 };

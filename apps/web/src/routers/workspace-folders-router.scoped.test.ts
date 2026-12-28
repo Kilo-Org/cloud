@@ -20,11 +20,15 @@ import {
 } from '@kilocode/web-shared/lib/trpc/init';
 import { insertTestUser } from '@kilocode/web-shared/tests/helpers/user.helper';
 
-const mockGetSession = jest.fn<(sessionId: string, organizationId?: string) => Promise<unknown>>();
-const mockListChildSessions = jest.fn<(input: unknown) => Promise<unknown>>();
+jest.mock('@/lib/cloud-agent/session-events', () => ({ queueWorkspaceUpdates: jest.fn() }));
+
+const mockAuthorizeWorkspaceSidebar =
+  jest.fn<(input: unknown, options?: { signal?: AbortSignal }) => Promise<unknown>>();
+const mockWorkspaceSidebarStatus =
+  jest.fn<(options?: { signal?: AbortSignal }) => Promise<unknown>>();
 const mockClient = {
-  getSession: mockGetSession,
-  listChildSessions: mockListChildSessions,
+  authorizeWorkspaceSidebar: mockAuthorizeWorkspaceSidebar,
+  workspaceSidebarStatus: mockWorkspaceSidebarStatus,
 };
 const mockCreateCloudAgentNextClient = jest.fn<() => typeof mockClient>(() => mockClient);
 const mockCreateControlTokenForRequest = jest.fn<
@@ -79,6 +83,18 @@ function callerFor(cloudAgentAuthority?: CloudAgentAuthority, account = user) {
   } as TRPCContext);
 }
 
+function signalCallerFor(
+  signal: AbortSignal,
+  cloudAgentAuthority?: CloudAgentAuthority,
+  account = user
+) {
+  return createCaller({ user: account, cloudAgentAuthority } as TRPCContext, { signal });
+}
+
+async function flushTicks(count = 12) {
+  for (let index = 0; index < count; index += 1) await Promise.resolve();
+}
+
 function newWorktreeId(): `worktree_${string}` {
   return `worktree_${crypto.randomUUID()}`;
 }
@@ -105,19 +121,6 @@ async function insertWorkspaceSession(
     updated_at: INITIAL_TIME,
   });
   return { cloudAgentSessionId, worktreeId };
-}
-
-function liveChild(
-  child: { cloudAgentSessionId: string; worktreeId: string },
-  orgId?: string,
-  userId = USER_ID
-) {
-  mockGetSession.mockResolvedValue({
-    sessionId: child.cloudAgentSessionId,
-    userId,
-    ...(orgId === undefined ? {} : { orgId }),
-    worktreeId: child.worktreeId,
-  });
 }
 
 async function createFolder(organizationId: string | null = null, name = 'Folder') {
@@ -157,8 +160,13 @@ beforeEach(async () => {
   jest.clearAllMocks();
   mockCreateCloudAgentNextClient.mockReturnValue(mockClient);
   mockCreateControlTokenForRequest.mockResolvedValue({ token: 'scoped-worker-token' });
-  mockListChildSessions.mockResolvedValue({ sessions: [] });
-  mockGetSession.mockReset();
+  mockAuthorizeWorkspaceSidebar.mockReset();
+  mockWorkspaceSidebarStatus.mockReset();
+  // The scope middleware revalidates each delegated request with one RPC that returns the proof.
+  // Tests that care about a refusal queue their own once-values over this.
+  mockAuthorizeWorkspaceSidebar.mockImplementation(async () => ({
+    proof: 'fixture-sidebar-proof',
+  }));
 
   const userIds = [USER_ID, OTHER_USER_ID];
   await db.delete(cli_sessions_v2).where(inArray(cli_sessions_v2.kilo_user_id, userIds));
@@ -186,13 +194,152 @@ beforeEach(async () => {
   ]);
 });
 
+describe('scoped workspace folder grant status', () => {
+  it('reports the live grant status read through the worker', async () => {
+    mockWorkspaceSidebarStatus.mockResolvedValueOnce({ allowed: true });
+    await expect(
+      callerFor(authorityFor(null)).workspaceFolders.grantStatus({ organizationId: null })
+    ).resolves.toEqual({ allowed: true });
+    expect(mockCreateControlTokenForRequest).toHaveBeenCalledWith(
+      user,
+      'cloud-agent-next',
+      expect.objectContaining({ tokenSource: 'cloud-agent' })
+    );
+    expect(mockWorkspaceSidebarStatus).toHaveBeenCalledTimes(1);
+    const [statusOptions] = mockWorkspaceSidebarStatus.mock.calls[0]!;
+    expect(statusOptions?.signal).toBeInstanceOf(AbortSignal);
+
+    mockWorkspaceSidebarStatus.mockResolvedValueOnce({ allowed: false });
+    await expect(
+      callerFor(authorityFor(null)).workspaceFolders.grantStatus({ organizationId: null })
+    ).resolves.toEqual({ allowed: false });
+  });
+
+  it('allows a connection without a Cloud Agent authority and refuses another organization', async () => {
+    await expect(
+      callerFor().workspaceFolders.grantStatus({ organizationId: null })
+    ).resolves.toEqual({ allowed: true });
+    expect(mockWorkspaceSidebarStatus).not.toHaveBeenCalled();
+
+    await expect(
+      callerFor(authorityFor(ORGANIZATION_ID)).workspaceFolders.grantStatus({
+        organizationId: null,
+      })
+    ).rejects.toMatchObject({ code: 'FORBIDDEN' });
+  });
+
+  function grantStatusForAuthority() {
+    return callerFor(authorityFor(null)).workspaceFolders.grantStatus({ organizationId: null });
+  }
+
+  function workerError(message: string, code: string, httpStatus: number) {
+    return new TRPCClientError(message, {
+      result: { error: { code: -32603, message, data: { code, httpStatus } } },
+    });
+  }
+
+  it.each([
+    [
+      'a TimeoutError',
+      () =>
+        TRPCClientError.from(
+          new DOMException('The operation was aborted due to timeout', 'TimeoutError')
+        ),
+    ],
+    [
+      'an AbortError',
+      () => TRPCClientError.from(new DOMException('The operation was aborted', 'AbortError')),
+    ],
+    [
+      'a nested timeout',
+      () =>
+        TRPCClientError.from(
+          new Error('The operation was aborted', {
+            cause: new DOMException('The operation timed out', 'TimeoutError'),
+          })
+        ),
+    ],
+    [
+      'a fetch network failure',
+      () =>
+        TRPCClientError.from(
+          new TypeError('fetch failed', {
+            cause: Object.assign(new Error('read ECONNRESET'), { code: 'ECONNRESET' }),
+          })
+        ),
+    ],
+    ['a raw transport timeout', () => new DOMException('Timed out', 'TimeoutError')],
+    [
+      'a Worker SERVICE_UNAVAILABLE',
+      () =>
+        workerError('Workspace authority is temporarily unavailable', 'SERVICE_UNAVAILABLE', 503),
+    ],
+    ['a Worker TIMEOUT', () => workerError('Worker timed out', 'TIMEOUT', 408)],
+  ])('answers %s with a retryable SERVICE_UNAVAILABLE', async (_label, createError) => {
+    mockWorkspaceSidebarStatus.mockRejectedValueOnce(createError());
+    await expect(grantStatusForAuthority()).rejects.toMatchObject({
+      code: 'SERVICE_UNAVAILABLE',
+      message: 'Workspace authority is temporarily unavailable',
+    });
+  });
+
+  it.each([
+    ['UNAUTHORIZED', 401, 'Parent authority is missing'],
+    ['FORBIDDEN', 403, 'Parent authority was revoked'],
+  ] as const)('preserves a Worker %s refusal', async (code, httpStatus, message) => {
+    mockWorkspaceSidebarStatus.mockRejectedValueOnce(workerError(message, code, httpStatus));
+    await expect(grantStatusForAuthority()).rejects.toMatchObject({ code, message });
+  });
+
+  it('fails closed when the Worker answer is not a boolean grant status', async () => {
+    mockWorkspaceSidebarStatus.mockResolvedValueOnce({ allowed: 'yes' });
+    await expect(grantStatusForAuthority()).rejects.toBeInstanceOf(Error);
+  });
+});
+
 describe('scoped workspace folder moves', () => {
+  it('revalidates the live parent for its exact child and worktree with one RPC', async () => {
+    const folder = await createFolder();
+    const child = await insertWorkspaceSession();
+    const target = {
+      type: 'move',
+      childSessionId: child.cloudAgentSessionId,
+      worktreeId: child.worktreeId,
+    };
+    const input = {
+      organizationId: null,
+      cloudAgentSessionId: child.cloudAgentSessionId,
+      worktreeId: child.worktreeId,
+      folderId: folder.id,
+    };
+    const caller = callerFor(authorityFor(null));
+    mockAuthorizeWorkspaceSidebar.mockRejectedValueOnce(
+      new TRPCClientError('Parent grant ended', {
+        result: {
+          error: { code: -32003, message: 'Parent grant ended', data: { code: 'FORBIDDEN' } },
+        },
+      })
+    );
+    await expect(caller.workspaceFolders.moveWorktree(input)).rejects.toMatchObject({
+      code: 'FORBIDDEN',
+    });
+    expect(mockAuthorizeWorkspaceSidebar).toHaveBeenCalledTimes(1);
+    expect(mockAuthorizeWorkspaceSidebar).toHaveBeenCalledWith({ operation: target });
+    expect(await readWorktree(child.worktreeId)).toBeUndefined();
+
+    mockAuthorizeWorkspaceSidebar.mockReset();
+    mockAuthorizeWorkspaceSidebar.mockResolvedValueOnce({ proof: 'fixture-exact-sidebar-proof' });
+    await caller.workspaceFolders.moveWorktree(input);
+    expect(await readWorktree(child.worktreeId)).toMatchObject({ folder_id: folder.id });
+    expect(mockAuthorizeWorkspaceSidebar).toHaveBeenCalledTimes(1);
+    expect(mockAuthorizeWorkspaceSidebar).toHaveBeenCalledWith({ operation: target });
+  });
+
   it.each([null, ORGANIZATION_ID] as const)(
     'moves a direct child workspace into a folder in scope %p',
     async organizationId => {
       const folder = await createFolder(organizationId);
       const child = await insertWorkspaceSession({ organizationId });
-      liveChild(child, organizationId ?? undefined);
 
       await expect(
         callerFor(authorityFor(organizationId)).workspaceFolders.moveWorktree({
@@ -213,43 +360,20 @@ describe('scoped workspace folder moves', () => {
         'cloud-agent-next',
         expect.objectContaining({ tokenSource: 'cloud-agent', headers: expect.any(Headers) })
       );
-      expect(mockGetSession).toHaveBeenCalledWith(
-        child.cloudAgentSessionId,
-        organizationId ?? undefined
-      );
+      expect(mockAuthorizeWorkspaceSidebar).toHaveBeenCalledWith({
+        operation: {
+          type: 'move',
+          childSessionId: child.cloudAgentSessionId,
+          worktreeId: child.worktreeId,
+        },
+      });
     }
   );
-
-  it('rejects the parent session even when the remote response is forged to match', async () => {
-    const folder = await createFolder();
-    const { worktreeId } = await insertWorkspaceSession({ cloudAgentSessionId: PARENT_SESSION_ID });
-    await db
-      .insert(cloud_agent_worktrees)
-      .values({ worktree_id: worktreeId, kilo_user_id: USER_ID });
-    const original = await readWorktree(worktreeId);
-    mockGetSession.mockResolvedValue({
-      sessionId: PARENT_SESSION_ID,
-      userId: USER_ID,
-      worktreeId,
-    });
-
-    await expect(
-      callerFor(authorityFor(null)).workspaceFolders.moveWorktree({
-        organizationId: null,
-        cloudAgentSessionId: PARENT_SESSION_ID,
-        worktreeId,
-        folderId: folder.id,
-      })
-    ).rejects.toMatchObject({ code: 'NOT_FOUND' });
-    expect(mockGetSession).not.toHaveBeenCalled();
-    expect(await readWorktree(worktreeId)).toEqual(original);
-  });
 
   it('rejects an unrelated owned worktree when the child worktree differs', async () => {
     const folder = await createFolder();
     const child = await insertWorkspaceSession();
     const unrelated = await insertWorkspaceSession();
-    liveChild(child);
 
     await expect(
       callerFor(authorityFor(null)).workspaceFolders.moveWorktree({
@@ -262,60 +386,9 @@ describe('scoped workspace folder moves', () => {
     expect(await readWorktree(unrelated.worktreeId)).toBeUndefined();
   });
 
-  it.each([
-    ['missing', undefined],
-    ['null', null],
-    ['mismatched', 'other'],
-  ] as const)('rejects a remote %s worktree before writing', async (_name, worktree) => {
-    const folder = await createFolder();
-    const child = await insertWorkspaceSession();
-    mockGetSession.mockResolvedValue({
-      sessionId: child.cloudAgentSessionId,
-      userId: USER_ID,
-      worktreeId: worktree === 'other' ? newWorktreeId() : worktree,
-    });
-
-    await expect(
-      callerFor(authorityFor(null)).workspaceFolders.moveWorktree({
-        organizationId: null,
-        cloudAgentSessionId: child.cloudAgentSessionId,
-        worktreeId: child.worktreeId,
-        folderId: folder.id,
-      })
-    ).rejects.toMatchObject({ code: 'NOT_FOUND' });
-    expect(await readWorktree(child.worktreeId)).toBeUndefined();
-    expect(await readFolders()).toHaveLength(1);
-  });
-
-  it('rejects a remote session bound to another user or organization', async () => {
-    const folder = await createFolder();
-    const child = await insertWorkspaceSession();
-    for (const session of [
-      { sessionId: child.cloudAgentSessionId, userId: OTHER_USER_ID, worktreeId: child.worktreeId },
-      {
-        sessionId: child.cloudAgentSessionId,
-        userId: USER_ID,
-        orgId: ORGANIZATION_ID,
-        worktreeId: child.worktreeId,
-      },
-    ]) {
-      mockGetSession.mockResolvedValue(session);
-      await expect(
-        callerFor(authorityFor(null)).workspaceFolders.moveWorktree({
-          organizationId: null,
-          cloudAgentSessionId: child.cloudAgentSessionId,
-          worktreeId: child.worktreeId,
-          folderId: folder.id,
-        })
-      ).rejects.toMatchObject({ code: 'NOT_FOUND' });
-    }
-    expect(await readWorktree(child.worktreeId)).toBeUndefined();
-  });
-
   it('rejects a local child row owned by another user', async () => {
     const folder = await createFolder();
     const child = await insertWorkspaceSession({ kiloUserId: OTHER_USER_ID });
-    liveChild(child);
 
     await expect(
       callerFor(authorityFor(null)).workspaceFolders.moveWorktree({
@@ -331,7 +404,6 @@ describe('scoped workspace folder moves', () => {
   it('rejects a local child row from another organization', async () => {
     const folder = await createFolder();
     const child = await insertWorkspaceSession({ organizationId: ORGANIZATION_ID });
-    liveChild(child);
 
     await expect(
       callerFor(authorityFor(null)).workspaceFolders.moveWorktree({
@@ -348,11 +420,6 @@ describe('scoped workspace folder moves', () => {
     const folder = await createFolder();
     const child = await insertWorkspaceSession();
     const requestedWorktreeId = newWorktreeId();
-    mockGetSession.mockResolvedValue({
-      sessionId: child.cloudAgentSessionId,
-      userId: USER_ID,
-      worktreeId: requestedWorktreeId,
-    });
 
     await expect(
       callerFor(authorityFor(null)).workspaceFolders.moveWorktree({
@@ -381,7 +448,7 @@ describe('scoped workspace folder moves', () => {
     ).rejects.toThrow('authority revoked');
     expect(await readWorktree(child.worktreeId)).toBeUndefined();
 
-    mockGetSession.mockRejectedValueOnce(new Error('Worker unavailable'));
+    mockAuthorizeWorkspaceSidebar.mockRejectedValueOnce(new Error('Worker unavailable'));
     await expect(
       callerFor(authorityFor(null)).workspaceFolders.moveWorktree({
         organizationId: null,
@@ -407,14 +474,13 @@ describe('scoped workspace folder moves', () => {
         },
       });
       const caller = callerFor(authorityFor(null));
+      mockAuthorizeWorkspaceSidebar.mockRejectedValueOnce(refusal);
       if (action === 'list') {
-        mockListChildSessions.mockRejectedValueOnce(refusal);
         await expect(caller.workspaceFolders.list({ organizationId: null })).rejects.toMatchObject({
           code: 'FORBIDDEN',
           message: 'Parent authority was revoked',
         });
       } else {
-        mockGetSession.mockRejectedValueOnce(refusal);
         await expect(
           caller.workspaceFolders.moveWorktree({
             organizationId: null,
@@ -428,10 +494,24 @@ describe('scoped workspace folder moves', () => {
     }
   );
 
+  it('rejects bulk worktree position updates for scoped authorities', async () => {
+    const folder = await createFolder();
+    const child = await insertWorkspaceSession();
+
+    await expect(
+      callerFor(authorityFor(null)).workspaceFolders.setWorktreePositions({
+        organizationId: null,
+        folderId: folder.id,
+        positions: [{ worktreeId: child.worktreeId, position: 'a1' }],
+      })
+    ).rejects.toMatchObject({ code: 'FORBIDDEN' });
+    expect(await readWorktree(child.worktreeId)).toBeUndefined();
+    expect(mockAuthorizeWorkspaceSidebar).not.toHaveBeenCalled();
+  });
+
   it('rejects a missing child workspace before the transaction', async () => {
     const folder = await createFolder();
     const child = await insertWorkspaceSession();
-    liveChild(child);
 
     await expect(
       callerFor(authorityFor(null)).workspaceFolders.moveWorktree({
@@ -440,7 +520,6 @@ describe('scoped workspace folder moves', () => {
         folderId: folder.id,
       })
     ).rejects.toMatchObject({ code: 'FORBIDDEN' });
-    expect(mockGetSession).not.toHaveBeenCalled();
     expect(await readWorktree(child.worktreeId)).toBeUndefined();
   });
 
@@ -451,7 +530,6 @@ describe('scoped workspace folder moves', () => {
       color: 'default',
     });
     const child = await insertWorkspaceSession();
-    liveChild(child);
 
     await expect(
       callerFor(authorityFor(null)).workspaceFolders.moveWorktree({
@@ -467,7 +545,6 @@ describe('scoped workspace folder moves', () => {
   it('rejects a folder from another scope', async () => {
     const folder = await createFolder(ORGANIZATION_ID);
     const child = await insertWorkspaceSession();
-    liveChild(child);
 
     await expect(
       callerFor(authorityFor(null)).workspaceFolders.moveWorktree({
@@ -484,7 +561,6 @@ describe('scoped workspace folder moves', () => {
     const folder = await createFolder();
     await callerFor().workspaceFolders.delete({ organizationId: null, folderId: folder.id });
     const child = await insertWorkspaceSession();
-    liveChild(child);
 
     await expect(
       callerFor(authorityFor(null)).workspaceFolders.moveWorktree({
@@ -500,7 +576,6 @@ describe('scoped workspace folder moves', () => {
   it('rejects moves into a deleted organization without writing', async () => {
     const folder = await createFolder(ORGANIZATION_ID);
     const child = await insertWorkspaceSession({ organizationId: ORGANIZATION_ID });
-    liveChild(child, ORGANIZATION_ID);
     await db
       .update(organizations)
       .set({ deleted_at: LATER_TIME })
@@ -547,36 +622,31 @@ describe('scoped workspace folder listing', () => {
   it('withholds worktree IDs from a scoped list and keeps them for ordinary callers', async () => {
     const folder = await createFolder();
     const child = await insertWorkspaceSession();
-    liveChild(child);
     await callerFor(authorityFor(null)).workspaceFolders.moveWorktree({
       organizationId: null,
       cloudAgentSessionId: child.cloudAgentSessionId,
       worktreeId: child.worktreeId,
       folderId: folder.id,
     });
-    mockListChildSessions.mockResolvedValue({ sessions: [] });
 
     await expect(
       callerFor(authorityFor(null)).workspaceFolders.list({ organizationId: null })
     ).resolves.toEqual({ folders: [{ ...folder, worktreeIds: [] }] });
-    expect(mockListChildSessions).toHaveBeenCalledWith({ limit: 1 });
 
     await expect(callerFor().workspaceFolders.list({ organizationId: null })).resolves.toEqual({
       folders: [{ ...folder, worktreeIds: [child.worktreeId] }],
     });
   });
 
-  it('passes the signed organization when revalidating an organization scope', async () => {
+  it('passes the signed organization when revalidating an organization scope with one RPC', async () => {
     const folder = await createFolder(ORGANIZATION_ID);
     await expect(
       callerFor(authorityFor(ORGANIZATION_ID)).workspaceFolders.list({
         organizationId: ORGANIZATION_ID,
       })
     ).resolves.toEqual({ folders: [{ ...folder, worktreeIds: [] }] });
-    expect(mockListChildSessions).toHaveBeenCalledWith({
-      limit: 1,
-      organizationId: ORGANIZATION_ID,
-    });
+    expect(mockAuthorizeWorkspaceSidebar).toHaveBeenCalledTimes(1);
+    expect(mockAuthorizeWorkspaceSidebar).toHaveBeenCalledWith({ operation: { type: 'list' } });
     expect(mockCreateControlTokenForRequest).toHaveBeenCalledWith(
       user,
       'cloud-agent-next',
@@ -584,12 +654,71 @@ describe('scoped workspace folder listing', () => {
     );
   });
 
+  it.each([{ response: { proof: '' } }, { response: { verified: true } }, { response: null }])(
+    'fails closed on a malformed sidebar proof response: %p',
+    async ({ response }) => {
+      await createFolder();
+      mockAuthorizeWorkspaceSidebar.mockResolvedValueOnce(response);
+      await expect(
+        callerFor(authorityFor(null)).workspaceFolders.list({ organizationId: null })
+      ).rejects.toMatchObject({ code: 'SERVICE_UNAVAILABLE' });
+      expect(mockAuthorizeWorkspaceSidebar).toHaveBeenCalledTimes(1);
+    }
+  );
+
   it('fails closed when the live parent cannot be revalidated', async () => {
     await createFolder();
-    mockListChildSessions.mockRejectedValueOnce(new Error('parent revoked'));
+    mockAuthorizeWorkspaceSidebar.mockRejectedValueOnce(new Error('parent revoked'));
     await expect(
       callerFor(authorityFor(null)).workspaceFolders.list({ organizationId: null })
     ).rejects.toThrow('parent revoked');
+    expect(mockAuthorizeWorkspaceSidebar).toHaveBeenCalledTimes(1);
+  });
+
+  it('answers an aborted list before minting a token or revalidating on the worker', async () => {
+    await createFolder();
+    const controller = new AbortController();
+    const abort = Object.assign(new Error('The operation was aborted'), { name: 'AbortError' });
+    controller.abort(abort);
+    const rejection = await signalCallerFor(controller.signal, authorityFor(null))
+      .workspaceFolders.list({ organizationId: null })
+      .catch(error => error);
+    expect(rejection).toMatchObject({ code: 'CLIENT_CLOSED_REQUEST' });
+    expect((rejection as { cause?: unknown }).cause).toBe(abort);
+    expect(mockCreateControlTokenForRequest).not.toHaveBeenCalled();
+    expect(mockAuthorizeWorkspaceSidebar).not.toHaveBeenCalled();
+  });
+
+  it('forwards the caller signal to worker revalidation and stops before reading', async () => {
+    await createFolder();
+    const controller = new AbortController();
+    const abort = Object.assign(new Error('The operation was aborted'), { name: 'AbortError' });
+    const pending = Promise.withResolvers<unknown>();
+    let receivedSignal: AbortSignal | undefined;
+    mockAuthorizeWorkspaceSidebar.mockImplementationOnce((_input, options) => {
+      receivedSignal = options?.signal;
+      return pending.promise;
+    });
+    const selectSpy = jest.spyOn(db, 'select');
+    try {
+      const promise = signalCallerFor(controller.signal, authorityFor(null))
+        .workspaceFolders.list({ organizationId: null })
+        .catch(error => error);
+      await flushTicks();
+      expect(receivedSignal).toBe(controller.signal);
+      controller.abort(abort);
+      pending.resolve({ proof: 'fixture-sidebar-proof' });
+      const rejection = await promise;
+      expect(rejection).toMatchObject({ code: 'CLIENT_CLOSED_REQUEST' });
+      expect((rejection as { cause?: unknown }).cause).toBe(abort);
+      expect(selectSpy).not.toHaveBeenCalled();
+      expect(mockAuthorizeWorkspaceSidebar).toHaveBeenCalledWith(
+        { operation: { type: 'list' } },
+        { signal: controller.signal }
+      );
+    } finally {
+      selectSpy.mockRestore();
+    }
   });
 });
 
@@ -631,7 +760,6 @@ describe('ordinary workspace folder moves', () => {
 
     expect(await readWorktree(child.worktreeId)).toMatchObject({ folder_id: folder.id });
     expect(mockCreateControlTokenForRequest).not.toHaveBeenCalled();
-    expect(mockGetSession).not.toHaveBeenCalled();
   });
 
   it('keeps rejecting a move without a surviving owned root', async () => {

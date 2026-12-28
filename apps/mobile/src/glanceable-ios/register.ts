@@ -13,7 +13,10 @@ import {
   guardSink,
   registerGlanceableSink,
 } from '@/lib/glanceable/sink-registry';
-import { replayGlanceableLiveActivity } from '@/lib/glanceable/activity-kit-prompt';
+import {
+  recoverGlanceableActivityKit,
+  replayGlanceableLiveActivity,
+} from '@/lib/glanceable/activity-kit-prompt';
 import {
   getLiveActivityEnabled,
   getNotificationPermissionGranted,
@@ -71,7 +74,7 @@ if (Platform.OS === 'ios') {
   refreshSessionLiveActivityCopy();
 
   // Registers the iOS Live Activity and widget sink at import time. The root
-  // layout imports this file on both platforms; Android owns
+  // layout mounts this file after module evaluation on iOS; Android owns
   // glanceable-android/register. Never create a React dependency here: the
   // publisher is plain state, and widgets get translated copy through the sink,
   // not through a mounted component tree.
@@ -106,7 +109,14 @@ if (Platform.OS === 'ios') {
   // sink's own foreground hook retries its surface.
   AppState.addEventListener('change', state => {
     if (state === 'active') {
-      sweepStrayActivities();
+      // Clear a latch recorded while the system Live Activities switch was off
+      // before the sweep reads it: the user can return from Settings on any
+      // route, not only the Agents tab, and a latched sink would deny every
+      // start and sweep until that tab is focused again.
+      void (async () => {
+        await recoverGlanceableActivityKit();
+        sweepStrayActivities();
+      })();
       // Followed cards can end or change by push while the app is away, and a
       // token registration that failed retries here.
       void restoreStoredSessionCards();

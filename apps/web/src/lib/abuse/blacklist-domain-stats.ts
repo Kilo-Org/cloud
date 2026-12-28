@@ -1,9 +1,10 @@
 import type { DrizzleClient } from '@kilocode/db/client';
 import { kilocode_users } from '@kilocode/db/schema';
+import { emailDomainSuffixes } from '@kilocode/worker-utils/account-access';
 import { count, sql } from 'drizzle-orm';
 
-// Reports return only the domains with matching users, ordered by count, so the
-// payload stays small for a large configured list.
+// Reports emit one row for every configured domain, including entries with zero
+// blocked users, sorted by count and then capped to this many rows.
 export const BLACKLIST_STATS_ROW_LIMIT = 200;
 
 export type EmailHostCount = {
@@ -21,14 +22,14 @@ export type BlacklistStats = {
 };
 
 const atSignCountSql = sql`length(${kilocode_users.google_user_email}) - length(replace(${kilocode_users.google_user_email}, '@', ''))`;
-const hasLocalPartSql = sql<boolean>`${atSignCountSql} > 0`;
+export const hasLocalPartSql = sql<boolean>`${atSignCountSql} > 0`;
 
 // The host part of the account email, lowercased. This is the text after the
 // last '@', and the whole address when it holds none, because that is the host
 // emailDomainSuffixes reads from a sign-in email. Blacklist entries
 // match this host on label boundaries, so an entry below the registrable domain
 // still reports the accounts it stops.
-const emailHostSql = sql<string>`lower(split_part(${kilocode_users.google_user_email}, '@', ${atSignCountSql} + 1))`;
+export const emailHostSql = sql<string>`lower(split_part(${kilocode_users.google_user_email}, '@', ${atSignCountSql} + 1))`;
 
 /**
  * Reads one grouped count of users per email host. A report builds its
@@ -73,12 +74,12 @@ export function computeBlacklistStats(
   for (const row of emailHostCounts) {
     if (row.email_host === null) continue;
 
-    const labels = row.email_host.toLowerCase().split('.');
     // An address without '@' reads as its own host and matches only through a
-    // dotted suffix, so its whole text is never an exact entry.
-    const firstLabel = row.has_local_part ? 0 : 1;
-    for (let i = firstLabel; i < labels.length; i++) {
-      const candidate = labels.slice(i).join('.');
+    // dotted suffix, so its whole text is never an exact entry. The synthetic
+    // '@' keeps that distinction while reusing the canonical suffix rules,
+    // including the maximum domain length cutoff.
+    const address = row.has_local_part ? `@${row.email_host}` : row.email_host;
+    for (const candidate of emailDomainSuffixes(address)) {
       if (!lookup.has(candidate)) continue;
 
       counts.set(candidate, (counts.get(candidate) ?? 0) + row.count);

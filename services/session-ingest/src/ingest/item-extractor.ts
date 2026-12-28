@@ -2,10 +2,13 @@ import { Tokenizer, TokenParser, TokenType } from '@streamparser/json';
 
 import { MAX_SINGLE_ITEM_BYTES } from '../util/ingest-limits';
 
+export const MAX_JSON_NESTING_DEPTH = 64;
+
 type ItemExtractorOptions = {
   logErrors?: boolean;
   logOversizedItems?: boolean;
   validateStructure?: boolean;
+  observeStructure?: boolean;
 };
 
 type ContainerState =
@@ -18,6 +21,7 @@ export function createItemExtractor(r2Key: string, options: ItemExtractorOptions
   let skippedItemCount = 0;
   let oversizedItemCount = 0;
   let rootState: 'value' | 'complete' = 'value';
+  let structureInvalid = false;
   const containers: ContainerState[] = [];
 
   // Depth: 0=before root, 1=root object, 2=$.data array, 3+=inside an item
@@ -25,6 +29,7 @@ export function createItemExtractor(r2Key: string, options: ItemExtractorOptions
   let pendingKey: string | undefined;
   let foundDataArray = false;
   let dataArray: 'present' | 'missing' | 'wrong_type' = 'missing';
+  let rootDataMembers = 0;
   let itemStartOffset = 0;
   let skippingItem = false;
   let itemParser: TokenParser | null = null;
@@ -68,7 +73,7 @@ export function createItemExtractor(r2Key: string, options: ItemExtractorOptions
     return true;
   }
 
-  function validateToken(token: TokenType): boolean {
+  function validateToken(token: TokenType, value: unknown): boolean {
     const current = containers.at(-1);
 
     if (current?.type === 'object') {
@@ -76,6 +81,7 @@ export function createItemExtractor(r2Key: string, options: ItemExtractorOptions
         (current.state === 'key_or_end' || current.state === 'key') &&
         token === TokenType.STRING
       ) {
+        if (containers.length === 1 && value === 'data') rootDataMembers++;
         current.state = 'colon';
         return true;
       }
@@ -129,15 +135,39 @@ export function createItemExtractor(r2Key: string, options: ItemExtractorOptions
     return false;
   }
 
-  const tokenizer = new Tokenizer();
+  const tokenizer = new Tokenizer({ stringBufferSize: 64 * 1024 });
   tokenizer.onToken = ({ token, value, offset }) => {
-    if (options.validateStructure && !validateToken(token)) {
-      setParseError(`Unexpected JSON token ${TokenType[token]}`);
-      return;
-    }
+    if (parseError) return;
+    if (structureInvalid && options.validateStructure) return;
 
     const isOpen = token === TokenType.LEFT_BRACE || token === TokenType.LEFT_BRACKET;
     const isClose = token === TokenType.RIGHT_BRACE || token === TokenType.RIGHT_BRACKET;
+
+    if (isOpen && depth >= MAX_JSON_NESTING_DEPTH) {
+      structureInvalid = true;
+      itemParser = null;
+      setParseError(`JSON nesting depth exceeds maximum of ${MAX_JSON_NESTING_DEPTH}`);
+      return;
+    }
+
+    if (isClose && depth <= 0) {
+      structureInvalid = true;
+      itemParser = null;
+      setParseError(`Unexpected JSON closing token ${TokenType[token]}`);
+      return;
+    }
+
+    if (
+      !structureInvalid &&
+      (options.validateStructure || options.observeStructure) &&
+      !validateToken(token, value)
+    ) {
+      structureInvalid = true;
+      if (options.validateStructure) {
+        setParseError(`Unexpected JSON token ${TokenType[token]}`);
+        return;
+      }
+    }
 
     if (skippingItem) {
       if (isOpen) depth++;
@@ -230,6 +260,7 @@ export function createItemExtractor(r2Key: string, options: ItemExtractorOptions
   };
 
   tokenizer.onError = (err: Error) => {
+    if (parseError) return;
     if (options.logErrors !== false) {
       console.error('Tokenizer error in queue consumer', { r2Key, error: err.message });
     }
@@ -241,10 +272,14 @@ export function createItemExtractor(r2Key: string, options: ItemExtractorOptions
     pending,
     getParseError: () => parseError,
     getDataArray: () => dataArray,
+    hasUniqueDataArray: () => rootDataMembers === 1 && dataArray === 'present',
     getSkippedItemCount: () => skippedItemCount,
     getOversizedItemCount: () => oversizedItemCount,
     isComplete: () =>
-      (!options.validateStructure || (rootState === 'complete' && containers.length === 0)) &&
+      parseError === null &&
+      (options.validateStructure || options.observeStructure
+        ? !structureInvalid && rootState === 'complete' && containers.length === 0
+        : true) &&
       depth === 0 &&
       itemParser === null &&
       !skippingItem,

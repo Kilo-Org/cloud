@@ -1,9 +1,11 @@
 import jwt from 'jsonwebtoken';
 import { createPublicKey } from 'node:crypto';
 import { captureException } from '@sentry/nextjs';
+import { UTS_APPLE_ISSUER } from '@kilocode/uts-contracts';
+import { readBoundedBody } from '@kilocode/worker-utils/bounded-stream-reader';
 import * as z from 'zod';
 
-const APPLE_JWKS_URL = 'https://appleid.apple.com/auth/keys';
+const APPLE_JWKS_URL = `${UTS_APPLE_ISSUER}/auth/keys`;
 // Local verification runs can serve a fixture key set through this override.
 // The override applies only outside production deployments.
 function appleJwksUrl(): string {
@@ -57,6 +59,8 @@ const CACHE_TTL_MS = 60 * 60 * 1000; // 1 hour
 export const STALE_CACHE_MAX_AGE_MS = 24 * 60 * 60 * 1000; // 24 hours
 const REFRESH_COOLDOWN_MS = 30 * 1000;
 const JWKS_FETCH_TIMEOUT_MS = 10_000;
+const MAX_JWKS_RESPONSE_BYTES = 64 * 1024;
+const MAX_JWKS_KEYS = 64;
 
 /**
  * Throws the recorded refresh failure after marking the outage reported.
@@ -103,17 +107,82 @@ function jwkEntryToPem(jwk: AppleJwkEntry): string | null {
  * leaves no usable entry, is a refresh failure. Error messages describe the
  * shape problem only and never include key material.
  */
-async function fetchApplePublicKeys(): Promise<ApplePublicKey[]> {
-  const response = await fetch(appleJwksUrl(), {
+const MAX_ORIGIN_DATE_FUTURE_SKEW_MS = 60_000;
+
+async function fetchApplePublicKeys(initial: boolean) {
+  const url = appleJwksUrl();
+  let response = await fetch(url, {
     signal: AbortSignal.timeout(JWKS_FETCH_TIMEOUT_MS),
+    ...(initial ? { next: { revalidate: CACHE_TTL_MS / 1000 } } : { cache: 'no-store' }),
   });
+  let fetchedAt = Date.now();
+  if (initial && response.ok) {
+    // Next can serve a stale response while revalidating. Carry the origin
+    // date into the isolate's stale bound, or ask Apple directly (with its
+    // own timeout budget) if the date is missing, outside the allowed age,
+    // or implausibly far in the future.
+    const originAt = Date.parse(response.headers.get('date') ?? '');
+    if (
+      !Number.isFinite(originAt) ||
+      fetchedAt - originAt >= CACHE_TTL_MS ||
+      originAt - fetchedAt > MAX_ORIGIN_DATE_FUTURE_SKEW_MS
+    ) {
+      void response.body?.cancel().catch(() => undefined);
+      response = await fetch(url, {
+        signal: AbortSignal.timeout(JWKS_FETCH_TIMEOUT_MS),
+        cache: 'no-store',
+      });
+      fetchedAt = Date.now();
+      if (response.ok) {
+        const directOriginAt = Date.parse(response.headers.get('date') ?? '');
+        if (Number.isFinite(directOriginAt)) {
+          fetchedAt = Math.min(fetchedAt, directOriginAt);
+        }
+      }
+    } else {
+      fetchedAt = Math.min(fetchedAt, originAt);
+    }
+  }
   if (!response.ok) {
+    void response.body?.cancel().catch(() => undefined);
     throw new Error(`Failed to fetch Apple JWKS: ${response.status}`);
   }
 
-  const parsed = appleJwksResponseSchema.safeParse(await response.json());
+  const contentLength = response.headers.get('content-length');
+  if (
+    contentLength !== null &&
+    /^\d+$/.test(contentLength) &&
+    Number(contentLength) > MAX_JWKS_RESPONSE_BYTES
+  ) {
+    void response.body?.cancel().catch(() => undefined);
+    throw new Error('Malformed Apple JWKS response: response too large');
+  }
+  if (!response.body) {
+    throw new Error('Malformed Apple JWKS response: empty body');
+  }
+  const read = await readBoundedBody(response.body, MAX_JWKS_RESPONSE_BYTES, {
+    deadlineMs: JWKS_FETCH_TIMEOUT_MS,
+  });
+  if (!read.ok) {
+    throw new Error(
+      read.reason === 'too_large'
+        ? 'Malformed Apple JWKS response: response too large'
+        : `Failed to read Apple JWKS response: ${read.reason}`
+    );
+  }
+  let raw: unknown;
+  try {
+    raw = JSON.parse(new TextDecoder().decode(read.bytes)) as unknown;
+  } catch {
+    throw new Error('Malformed Apple JWKS response: invalid JSON');
+  }
+
+  const parsed = appleJwksResponseSchema.safeParse(raw);
   if (!parsed.success) {
     throw new Error('Malformed Apple JWKS response: expected an object with a keys array');
+  }
+  if (parsed.data.keys.length > MAX_JWKS_KEYS) {
+    throw new Error('Malformed Apple JWKS response: too many keys');
   }
 
   const keys: ApplePublicKey[] = [];
@@ -128,10 +197,10 @@ async function fetchApplePublicKeys(): Promise<ApplePublicKey[]> {
   if (keys.length === 0) {
     throw new Error('Malformed Apple JWKS response: no usable RSA key');
   }
-  return keys;
+  return { keys, fetchedAt };
 }
 
-async function refreshAppleKeys(): Promise<ApplePublicKey[]> {
+async function refreshAppleKeys(initial: boolean): Promise<ApplePublicKey[]> {
   if (refreshInFlight) {
     return refreshInFlight;
   }
@@ -147,11 +216,14 @@ async function refreshAppleKeys(): Promise<ApplePublicKey[]> {
   lastRefreshStartedAt = now;
   const inFlight = (async () => {
     try {
-      const keys = await fetchApplePublicKeys();
-      cachedKeys = { keys, fetchedAt: Date.now() };
+      const keySet = await fetchApplePublicKeys(initial);
+      cachedKeys = keySet;
+      // A shared cache hit does not spend the rotation refresh cooldown again.
+      // An unknown kid can immediately force a direct read when the key set is older.
+      if (initial) lastRefreshStartedAt = Math.min(lastRefreshStartedAt, keySet.fetchedAt);
       lastRefreshError = null;
       refreshOutageReported = false;
-      return keys;
+      return keySet.keys;
     } catch (error) {
       lastRefreshError = error;
       if (cachedKeys && Date.now() - cachedKeys.fetchedAt <= STALE_CACHE_MAX_AGE_MS) {
@@ -175,7 +247,9 @@ async function getApplePublicKeys(): Promise<ApplePublicKey[]> {
   if (cachedKeys && Date.now() - cachedKeys.fetchedAt < CACHE_TTL_MS) {
     return cachedKeys.keys;
   }
-  return refreshAppleKeys();
+  // Once this isolate has a key set, a refresh must measure Apple's freshness,
+  // not restart the local stale-key clock from a framework-cached response.
+  return refreshAppleKeys(cachedKeys === null);
 }
 
 /**
@@ -206,6 +280,14 @@ export async function verifyAppleJwtWithJwks(
   token: string,
   audience: string | string[]
 ): Promise<jwt.JwtPayload> {
+  if (
+    !audience ||
+    (Array.isArray(audience)
+      ? audience.length === 0 || audience.some(value => !value?.trim())
+      : !audience.trim())
+  ) {
+    throw new Error('Apple JWT verification requires an audience');
+  }
   const decoded = jwt.decode(token, { complete: true });
   if (!decoded || typeof decoded === 'string') {
     throw new AppleJwtClientError('Invalid JWT');
@@ -219,7 +301,7 @@ export async function verifyAppleJwtWithJwks(
   const keys = await getApplePublicKeys();
   let matchingKey = keys.find(k => k.kid === kid);
   if (!matchingKey) {
-    const refreshedKeys = await refreshAppleKeys();
+    const refreshedKeys = await refreshAppleKeys(false);
     matchingKey = refreshedKeys.find(k => k.kid === kid);
     if (!matchingKey) {
       // The most recent refresh attempt failed, so the key set just served is
@@ -243,7 +325,7 @@ export async function verifyAppleJwtWithJwks(
   try {
     payload = jwt.verify(token, matchingKey.pem, {
       algorithms: ['RS256'],
-      issuer: 'https://appleid.apple.com',
+      issuer: UTS_APPLE_ISSUER,
       audience: audience as jwt.VerifyOptions['audience'],
     });
   } catch (error) {

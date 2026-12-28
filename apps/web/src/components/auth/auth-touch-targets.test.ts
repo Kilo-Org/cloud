@@ -16,6 +16,7 @@ import { resolve } from 'node:path';
 import { createElement } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import type { AuthProviderId } from '@kilocode/db/schema-types';
+import { MAGIC_LINK_EMAIL_ERRORS } from '@/lib/schemas/email';
 import type { ProdNonSSOAuthProviders as ProdNonSSOAuthProvidersType } from '@/lib/auth/provider-metadata';
 import type { AuthErrorNotification as AuthErrorNotificationType } from './AuthErrorNotification';
 import type { MagicLinkSentConfirmation as MagicLinkSentConfirmationType } from './MagicLinkSentConfirmation';
@@ -55,9 +56,6 @@ const mockPasskey = {
 };
 
 jest.mock('@/components/AnimatedLogoMark', () => ({ AnimatedLogoMark: () => null }));
-jest.mock('@/lib/auth/claude/use-claude-sign-in-configured', () => ({
-  useClaudeSignInConfigured: () => true,
-}));
 
 // A CSS module is not loadable in the jest node environment; the provider
 // buttons are real, only their stylesheet name is stubbed.
@@ -320,9 +318,7 @@ describe('sign-in touch targets', () => {
       'SIGNUP-RATE-LIMITED',
       'SIGNUP-STEP-UP',
       'EMAIL-ALREADY-USED',
-      'EMAIL-INVALID-FORMAT',
-      'EMAIL-MUST-BE-LOWERCASE',
-      'EMAIL-CANNOT-CONTAIN-PLUS',
+      ...Object.values(MAGIC_LINK_EMAIL_ERRORS),
       'EMAIL-REQUIRED',
       'untrusted-query-error',
     ];
@@ -356,6 +352,8 @@ describe('sign-in touch targets', () => {
     );
 
     expect(html).toContain('← Back to sign in');
+    expect(html).toContain('The link will expire in 30 minutes.');
+    expect(html).not.toContain('24 hours');
     expect(controlsWithoutTouchTarget(html)).toHaveLength(0);
   });
 

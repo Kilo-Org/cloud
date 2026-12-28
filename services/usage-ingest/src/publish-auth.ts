@@ -1,6 +1,11 @@
 import { timingSafeEqual } from '@kilocode/encryption';
 import { STS_USAGE_PUBLISH } from '@kilocode/sts-contracts';
-import { failureResponse } from '@kilocode/verify';
+import {
+  USAGE_INGEST_ENKRYPT_USAGE_PATH,
+  USAGE_INGEST_EXA_USAGE_PATH,
+  USAGE_INGEST_USAGE_PATH,
+  type UsageIngestPublishPath,
+} from '@kilocode/usage-contracts';
 import {
   INTERNAL_CALLER_HEADER,
   callerLabel,
@@ -8,22 +13,19 @@ import {
   observeInternalAuth,
   type InternalAuthAnalyticsBinding,
 } from '@kilocode/worker-utils/internal-auth-observation';
-import { logSafely } from './diagnostics';
 import {
-  publishVerifierFor,
-  publishVerifyConfig,
-  USAGE_INGEST_RESOURCE_ORIGINS,
-  type StsEnv,
-} from './sts';
+  createInternalServiceReceiver,
+  type InternalReceiverEnv,
+  type InternalRouteContract,
+} from '@kilocode/worker-utils/internal-service-receiver';
+import { logSafely } from './diagnostics';
+import { stsVerifyConfig, USAGE_INGEST_RESOURCE_ORIGINS, type StsEnv } from './sts';
 
 /**
- * `USAGE_INGEST_PUBLISH_AUTH`, the per-receiver switch and its rollback:
- * - absent or `legacy`: only the publish secret, exactly as before this switch existed;
- * - `dual`: the publish secret, or an STS token of `STS_USAGE_PUBLISH` (all three publish paths);
- * - `sts`: only an STS token.
- * Any other value refuses every publish with 503.
+ * Production requires STS without a selector. The development publish switch preserves
+ * the shared-secret default and can admit STS after its senders are configured.
  */
-export type PublishAuthMode = 'legacy' | 'dual' | 'sts';
+type PublishAuthMode = 'legacy' | 'dual' | 'sts';
 
 export type PublishAuthEnv = StsEnv & {
   USAGE_INGEST_PUBLISH_SECRET?: string;
@@ -39,12 +41,14 @@ export type PublishAuthEnv = StsEnv & {
  */
 export type PublishAuthFields = { auth?: 'legacy' | 'sts'; auth_caller?: string };
 
-export function publishAuthMode(value: string | undefined): PublishAuthMode | null {
+function publishAuthMode(env: PublishAuthEnv): PublishAuthMode | null {
+  if (env.STS_ENVIRONMENT !== 'development') return 'sts';
+  const value = env.USAGE_INGEST_PUBLISH_AUTH;
   if (value === undefined || value === 'legacy') return 'legacy';
   return value === 'dual' || value === 'sts' ? value : null;
 }
 
-export type PublishPath = '/usage' | '/enkrypt-usage' | '/exa-usage';
+export type PublishPath = UsageIngestPublishPath;
 
 /**
  * The one STS workload each publish path accepts, from the publishers in this repository: the AI
@@ -52,17 +56,56 @@ export type PublishPath = '/usage' | '/enkrypt-usage' | '/exa-usage';
  * publishes Exa usage. A valid token of any other workload is refused before the body is read.
  */
 export const PUBLISH_WORKLOADS: Readonly<Record<PublishPath, string>> = {
-  '/usage': 'ai-gateway',
-  '/enkrypt-usage': 'ai-gateway',
-  '/exa-usage': 'web',
+  [USAGE_INGEST_USAGE_PATH]: 'ai-gateway',
+  [USAGE_INGEST_ENKRYPT_USAGE_PATH]: 'ai-gateway',
+  [USAGE_INGEST_EXA_USAGE_PATH]: 'web',
 };
 
 /** The observation label of each publish path (design section 9.4, item 9). */
 const PUBLISH_ROUTE_LABELS: Readonly<Record<PublishPath, string>> = {
-  '/usage': 'usage_publish',
-  '/enkrypt-usage': 'enkrypt_usage_publish',
-  '/exa-usage': 'exa_usage_publish',
+  [USAGE_INGEST_USAGE_PATH]: 'usage_publish',
+  [USAGE_INGEST_ENKRYPT_USAGE_PATH]: 'enkrypt_usage_publish',
+  [USAGE_INGEST_EXA_USAGE_PATH]: 'exa_usage_publish',
 };
+
+function publishRoute(path: PublishPath): InternalRouteContract {
+  return {
+    label: PUBLISH_ROUTE_LABELS[path],
+    scope: STS_USAGE_PUBLISH.scope,
+    workloads: [PUBLISH_WORKLOADS[path]],
+  };
+}
+
+const RECEIVER_ROUTES: Readonly<Record<PublishPath, InternalRouteContract>> = {
+  [USAGE_INGEST_USAGE_PATH]: publishRoute(USAGE_INGEST_USAGE_PATH),
+  [USAGE_INGEST_ENKRYPT_USAGE_PATH]: publishRoute(USAGE_INGEST_ENKRYPT_USAGE_PATH),
+  [USAGE_INGEST_EXA_USAGE_PATH]: publishRoute(USAGE_INGEST_EXA_USAGE_PATH),
+};
+
+/** The local run's own origin, named by the receiver for the loopback issuer. */
+const PUBLISH_LOCAL_ORIGIN = USAGE_INGEST_RESOURCE_ORIGINS.development;
+
+/**
+ * The one strict STS receiver of the publish routes: its verifier cache, workload check and RFC
+ * 9728 challenge are shared with every other Worker. The local run's own origin is fixed too; no
+ * deployed block names a loopback issuer.
+ */
+const publishReceiver = createInternalServiceReceiver({
+  receiver: 'usage-ingest',
+  audience: STS_USAGE_PUBLISH.audience,
+  routes: Object.values(RECEIVER_ROUTES),
+  resourceOrigins: USAGE_INGEST_RESOURCE_ORIGINS,
+  localOrigin: PUBLISH_LOCAL_ORIGIN,
+  resourceName: 'Kilo usage ingest',
+});
+
+/** The receiver reads the loopback issuer under `STS_ISSUER`; this Worker's var is `STS_URL`. */
+function receiverEnv(env: PublishAuthEnv): InternalReceiverEnv {
+  return {
+    STS_ENVIRONMENT: env.STS_ENVIRONMENT,
+    STS_ISSUER: env.STS_URL,
+  };
+}
 
 /**
  * A compact JWS bearer, the only form an STS token takes; under `dual` only such a bearer reaches
@@ -75,23 +118,17 @@ function errorResponse(error: string, status: number): Response {
 }
 
 /**
- * The RFC 9728 metadata the publish routes' challenges point at, served at
- * `RESOURCE_METADATA_PATH` only while `USAGE_INGEST_PUBLISH_AUTH` is `dual` or `sts` and the STS
- * issuer and environment are valid. Built from the same fixed origin, issuer and single publish
- * scope as the verifier, never from the request. `null`: the path stays an ordinary 404.
+ * The RFC 9728 metadata named by the publish routes' challenges, served whenever
+ * STS admission is enabled and its issuer and environment are valid. The receiver that answers
+ * those challenges also owns the resource origin and issuer: the local issuer names the loopback
+ * origin, every deployed issuer its environment's fixed origin, so discovery can never advertise
+ * a different resource than the challenge it answers.
  */
 export function publishResourceMetadata(env: PublishAuthEnv): Response | null {
-  const mode = publishAuthMode(env.USAGE_INGEST_PUBLISH_AUTH);
+  const mode = publishAuthMode(env);
   if (mode !== 'dual' && mode !== 'sts') return null;
-  const configured = publishVerifyConfig(env);
-  if (configured === null) return null;
-  return Response.json({
-    resource: USAGE_INGEST_RESOURCE_ORIGINS[configured.environment],
-    authorization_servers: [configured.stsUrl],
-    scopes_supported: [STS_USAGE_PUBLISH.scope],
-    bearer_methods_supported: ['header'],
-    resource_name: 'Kilo usage ingest',
-  });
+  if (stsVerifyConfig(env) === null) return null;
+  return publishReceiver.stsProtectedResourceMetadata(receiverEnv(env));
 }
 
 /**
@@ -106,18 +143,18 @@ export async function authorizePublish(
   path: PublishPath,
   ctx: ExecutionContext | undefined
 ): Promise<PublishAuthFields | Response> {
-  const mode = publishAuthMode(env.USAGE_INGEST_PUBLISH_AUTH);
+  const mode = publishAuthMode(env);
   if (mode === null) {
     logSafely('warn', () => ({ event: 'usage_ingest_publish_auth_misconfigured', path }));
     return errorResponse('Service unavailable', 503);
   }
-  const secret = env.USAGE_INGEST_PUBLISH_SECRET;
-  const authorization = request.headers.get('Authorization');
   // Each counter line also becomes one Analytics Engine data point that o11y relays into Axiom.
   // This receiver's totals use only the relay lines, not this Worker's own Logpush copies
   // (services/o11y/src/internal-auth-counter.ts).
   const counterSink = internalAuthAnalyticsSink(env.INTERNAL_AUTH_COUNTER);
   if (mode !== 'sts') {
+    const secret = env.USAGE_INGEST_PUBLISH_SECRET;
+    const authorization = request.headers.get('Authorization');
     const legacy = Boolean(
       secret && authorization && timingSafeEqual(authorization, `Bearer ${secret}`)
     );
@@ -138,51 +175,46 @@ export async function authorizePublish(
     }
   }
 
-  const configured = publishVerifyConfig(env);
-  if (configured === null) {
+  // Discovery refuses to name an issuer without `STS_URL`; admission must refuse the same
+  // configuration rather than fall back to the environment's canonical issuer.
+  if (env.STS_URL === undefined || env.STS_URL === '') {
     logSafely('warn', () => ({ event: 'usage_ingest_publish_auth_sts_unconfigured', path }));
     return errorResponse('Service unavailable', 503);
   }
+
   const waitUntil = (promise: Promise<unknown>) => {
     if (ctx === undefined) void promise;
     else ctx.waitUntil(promise);
   };
-  const result = await publishVerifierFor(configured).verify(
-    request,
-    { issuer: 'sts', scope: STS_USAGE_PUBLISH.scope },
-    { waitUntil }
-  );
-  if (!result.ok) {
-    logSafely('warn', () => ({
-      event: 'usage_ingest_publish_auth_refused',
-      path,
-      status: result.status,
-      error: result.error,
-      reason: result.reason,
-    }));
-    return failureResponse(result);
+  let workload: string | undefined;
+  const refusal = await publishReceiver.admitSts(request, receiverEnv(env), RECEIVER_ROUTES[path], {
+    waitUntil,
+    sink: counterSink,
+    onStsVerified: verified => {
+      workload = verified;
+      observeInternalAuth(
+        'usage-ingest',
+        PUBLISH_ROUTE_LABELS[path],
+        'sts',
+        callerLabel(verified),
+        counterSink
+      );
+    },
+    onRefusal: (response, reason) => {
+      logSafely('warn', () => ({
+        event: 'usage_ingest_publish_auth_refused',
+        path,
+        status: response.status,
+        reason: reason === 'workload_not_allowed' ? 'workload' : reason,
+      }));
+      return response;
+    },
+  });
+  if (refusal !== null) return refusal;
+  // `admitSts` reports its admission only through `onStsVerified`, which ran above.
+  if (workload === undefined) {
+    logSafely('warn', () => ({ event: 'usage_ingest_publish_auth_sts_unconfigured', path }));
+    return errorResponse('Service unavailable', 503);
   }
-  const workload = result.caller.kind === 'service' ? result.caller.workload : null;
-  if (workload !== PUBLISH_WORKLOADS[path]) {
-    logSafely('warn', () => ({
-      event: 'usage_ingest_publish_auth_refused',
-      path,
-      status: 403,
-      error: 'insufficient_scope',
-      reason: 'workload',
-      auth_caller: workload ?? result.caller.kind,
-    }));
-    return Response.json(
-      { error: 'insufficient_scope' },
-      { status: 403, headers: { 'cache-control': 'no-store' } }
-    );
-  }
-  observeInternalAuth(
-    'usage-ingest',
-    PUBLISH_ROUTE_LABELS[path],
-    'sts',
-    callerLabel(workload),
-    counterSink
-  );
   return { auth: 'sts', auth_caller: workload };
 }

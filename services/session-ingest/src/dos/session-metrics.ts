@@ -1,4 +1,18 @@
-import { z } from 'zod';
+import type { SessionDataItem } from '../types/session-sync';
+import {
+  UNKNOWN_SESSION_PLATFORM,
+  normalizeSessionMetricsPlatform,
+  type SessionMetricsParams,
+  type TerminationReasons,
+} from '@kilocode/worker-utils';
+import {
+  storedAssistantMessageSchema,
+  storedCompactionPartSchema,
+  storedKiloMetaSchema,
+  storedSessionSchema,
+  storedToolPartSchema,
+  storedUserMessageSchema,
+} from './stored-session-items';
 
 const INACTIVITY_TIMEOUT_MS = 5 * 60 * 1000;
 // Short delay after session_close to let late-arriving data drain before emitting metrics.
@@ -6,101 +20,28 @@ const POST_CLOSE_DRAIN_MS = 5 * 1000;
 
 export { INACTIVITY_TIMEOUT_MS, POST_CLOSE_DRAIN_MS };
 
-export type TerminationReason = 'completed' | 'error' | 'interrupted' | 'abandoned' | 'unknown';
+export type TerminationReason = (typeof TerminationReasons)[number];
 
-export type SessionMetrics = {
-  sessionDurationMs: number;
-  timeToFirstResponseMs: number | undefined;
-  totalTurns: number;
-  totalSteps: number;
-  toolCallsByType: Record<string, number>;
-  toolErrorsByType: Record<string, number>;
-  totalErrors: number;
-  errorsByType: Record<string, number>;
-  stuckToolCallCount: number;
-  totalTokens: {
-    input: number;
-    output: number;
-    reasoning: number;
-    cacheRead: number;
-    cacheWrite: number;
-  };
-  totalCost: number;
-  compactionCount: number;
-  autoCompactionCount: number;
-  terminationReason: TerminationReason;
-  platform: string;
-  organizationId: string | undefined;
-  /**
-   * True when the counted figures cover only the newest part of the session: the scan that
-   * produced them stopped at its read ceiling.
-   */
-  metricsBounded: boolean;
-};
+export type SessionCloseReason = Extract<
+  SessionDataItem,
+  { type: 'session_close' }
+>['data']['reason'];
 
-// -- Zod schemas for the subset of CLI types we need for metrics --
+/**
+ * The termination reason one close reports to session metrics. A turn that
+ * handed off to a queued follow-up finished its own work, so the metrics count
+ * it as completed; `superseded` stays a distinct wire reason for clients that
+ * must not show a stop warning. The live summary keeps the raw reason and
+ * shows no failure for either `completed` or `superseded`.
+ */
+export function terminationReasonForClose(reason: SessionCloseReason): TerminationReason {
+  return reason === 'superseded' ? 'completed' : reason;
+}
 
-const KiloMetaSchema = z.object({
-  platform: z.string(),
-  orgId: z.string().optional(),
-});
-
-const SessionSchema = z.object({
-  time: z.object({
-    created: z.number(),
-    updated: z.number(),
-  }),
-});
-
-const UserMessageSchema = z.object({
-  role: z.literal('user'),
-  time: z.object({
-    created: z.number(),
-  }),
-});
-
-const AssistantErrorSchema = z.object({
-  name: z.string().min(1),
-});
-
-const AssistantMessageSchema = z.object({
-  role: z.literal('assistant'),
-  time: z.object({
-    created: z.number(),
-    completed: z.number().optional(),
-  }),
-  tokens: z.object({
-    input: z.number(),
-    output: z.number(),
-    reasoning: z.number(),
-    cache: z.object({
-      read: z.number(),
-      write: z.number(),
-    }),
-  }),
-  cost: z.number(),
-  error: AssistantErrorSchema.optional(),
-});
-
-const ToolStateWithStatusSchema = z.object({
-  status: z.enum(['pending', 'running', 'completed', 'error']),
-  input: z.record(z.string(), z.unknown()),
-});
-
-const ToolPartSchema = z.object({
-  type: z.literal('tool'),
-  tool: z.string(),
-  state: ToolStateWithStatusSchema,
-});
-
-const CompactionPartSchema = z.object({
-  type: z.literal('compaction'),
-  auto: z.boolean(),
-});
-
-const PartTypeSchema = z.object({
-  type: z.string(),
-});
+export type SessionMetrics = Omit<
+  SessionMetricsParams,
+  'kiloUserId' | 'sessionId' | 'organizationId' | 'model' | 'ingestVersion'
+>;
 
 // -- Core aggregation --
 
@@ -127,7 +68,6 @@ type Accumulator = {
   compactionCount: number;
   autoCompactionCount: number;
   platform: string;
-  organizationId: string | undefined;
 };
 
 function freshAccumulator(): Accumulator {
@@ -147,8 +87,7 @@ function freshAccumulator(): Accumulator {
     totalCost: 0,
     compactionCount: 0,
     autoCompactionCount: 0,
-    platform: 'unknown',
-    organizationId: undefined,
+    platform: UNKNOWN_SESSION_PLATFORM,
   };
 }
 
@@ -170,72 +109,98 @@ export function clampAssistantCostUsd(cost: number): number {
   return Math.min(cost, MAX_ASSISTANT_COST_USD);
 }
 
-function processKiloMeta(acc: Accumulator, raw: unknown) {
-  const parsed = KiloMetaSchema.safeParse(raw);
-  if (!parsed.success) return;
-  if (parsed.data.platform) acc.platform = parsed.data.platform;
-  if (parsed.data.orgId) acc.organizationId = parsed.data.orgId;
+type MetricsSkipCategory =
+  | 'malformed_json'
+  | 'invalid_kilo_meta'
+  | 'invalid_session'
+  | 'invalid_user_message'
+  | 'invalid_assistant_message'
+  | 'invalid_message'
+  | 'invalid_tool_part'
+  | 'invalid_compaction_part'
+  | 'invalid_part';
+
+type MetricsSkipCounts = Partial<Record<MetricsSkipCategory, number>>;
+
+function recordSkip(counts: MetricsSkipCounts, category: MetricsSkipCategory): void {
+  counts[category] = (counts[category] ?? 0) + 1;
 }
 
-function processSession(acc: Accumulator, raw: unknown) {
-  const parsed = SessionSchema.safeParse(raw);
-  if (!parsed.success) return;
+function processKiloMeta(acc: Accumulator, raw: unknown): MetricsSkipCategory | null {
+  const parsed = storedKiloMetaSchema.safeParse(raw);
+  if (!parsed.success) return 'invalid_kilo_meta';
+  if (parsed.data.platform) acc.platform = normalizeSessionMetricsPlatform(parsed.data.platform);
+  return null;
+}
+
+function processSession(acc: Accumulator, raw: unknown): MetricsSkipCategory | null {
+  const parsed = storedSessionSchema.safeParse(raw);
+  if (!parsed.success) return 'invalid_session';
   acc.sessionCreatedAt = parsed.data.time.created;
   acc.sessionUpdatedAt = parsed.data.time.updated;
+  return null;
 }
 
-function processMessage(acc: Accumulator, raw: unknown) {
-  {
-    const parsed = UserMessageSchema.safeParse(raw);
-    if (parsed.success) {
-      acc.totalTurns++;
-      const t = parsed.data.time.created;
-      if (acc.firstUserMessageCreatedAt === undefined || t < acc.firstUserMessageCreatedAt) {
-        acc.firstUserMessageCreatedAt = t;
-      }
-      return;
-    }
-  }
-  {
-    const parsed = AssistantMessageSchema.safeParse(raw);
-    if (parsed.success) {
-      const msg = parsed.data;
-      const t = msg.time.created;
-      if (
-        acc.firstAssistantMessageCreatedAt === undefined ||
-        t < acc.firstAssistantMessageCreatedAt
-      ) {
-        acc.firstAssistantMessageCreatedAt = t;
-      }
-
-      acc.totalTokens.input += nonNegative(msg.tokens.input);
-      acc.totalTokens.output += nonNegative(msg.tokens.output);
-      acc.totalTokens.reasoning += nonNegative(msg.tokens.reasoning);
-      acc.totalTokens.cacheRead += nonNegative(msg.tokens.cache.read);
-      acc.totalTokens.cacheWrite += nonNegative(msg.tokens.cache.write);
-      acc.totalCost += clampAssistantCostUsd(msg.cost);
-
-      if (msg.error) {
-        acc.totalErrors++;
-        acc.errorsByType[msg.error.name] = (acc.errorsByType[msg.error.name] ?? 0) + 1;
-      }
-    }
-  }
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value);
 }
 
-function processPart(acc: Accumulator, raw: unknown) {
-  // Determine part type first
-  const typeResult = PartTypeSchema.safeParse(raw);
-  if (!typeResult.success) return;
+function processMessage(acc: Accumulator, raw: unknown): MetricsSkipCategory | null {
+  if (!isRecord(raw)) return 'invalid_message';
 
-  switch (typeResult.data.type) {
+  if (raw.role === 'user') {
+    const parsed = storedUserMessageSchema.safeParse(raw);
+    if (!parsed.success) return 'invalid_user_message';
+    acc.totalTurns++;
+    const t = parsed.data.time.created;
+    if (acc.firstUserMessageCreatedAt === undefined || t < acc.firstUserMessageCreatedAt) {
+      acc.firstUserMessageCreatedAt = t;
+    }
+    return null;
+  }
+
+  if (raw.role === 'assistant') {
+    const parsed = storedAssistantMessageSchema.safeParse(raw);
+    if (!parsed.success) return 'invalid_assistant_message';
+    const msg = parsed.data;
+    const t = msg.time?.created;
+    if (
+      t !== undefined &&
+      (acc.firstAssistantMessageCreatedAt === undefined || t < acc.firstAssistantMessageCreatedAt)
+    ) {
+      acc.firstAssistantMessageCreatedAt = t;
+    }
+
+    if (msg.tokens) {
+      acc.totalTokens.input += nonNegative(msg.tokens.input ?? 0);
+      acc.totalTokens.output += nonNegative(msg.tokens.output ?? 0);
+      acc.totalTokens.reasoning += nonNegative(msg.tokens.reasoning ?? 0);
+      acc.totalTokens.cacheRead += nonNegative(msg.tokens.cache?.read ?? 0);
+      acc.totalTokens.cacheWrite += nonNegative(msg.tokens.cache?.write ?? 0);
+    }
+    if (msg.cost !== undefined) acc.totalCost += clampAssistantCostUsd(msg.cost);
+
+    if (msg.error) {
+      acc.totalErrors++;
+      acc.errorsByType[msg.error.name] = (acc.errorsByType[msg.error.name] ?? 0) + 1;
+    }
+    return null;
+  }
+
+  return null;
+}
+
+function processPart(acc: Accumulator, raw: unknown): MetricsSkipCategory | null {
+  if (!isRecord(raw)) return 'invalid_part';
+
+  switch (raw.type) {
     case 'step-finish': {
       acc.totalSteps++;
       break;
     }
     case 'tool': {
-      const parsed = ToolPartSchema.safeParse(raw);
-      if (!parsed.success) break;
+      const parsed = storedToolPartSchema.safeParse(raw);
+      if (!parsed.success) return 'invalid_tool_part';
       const { tool, state } = parsed.data;
 
       acc.toolCallsByType[tool] = (acc.toolCallsByType[tool] ?? 0) + 1;
@@ -246,24 +211,26 @@ function processPart(acc: Accumulator, raw: unknown) {
       }
 
       if (state.status === 'completed' || state.status === 'error') {
-        const sig = `${tool}:${JSON.stringify(state.input)}`;
+        const sig = `${tool}:${JSON.stringify(state.input ?? {})}`;
         acc.toolCallSignatures.set(sig, (acc.toolCallSignatures.get(sig) ?? 0) + 1);
       }
       break;
     }
     case 'compaction': {
-      const parsed = CompactionPartSchema.safeParse(raw);
-      if (!parsed.success) break;
+      const parsed = storedCompactionPartSchema.safeParse(raw);
+      if (!parsed.success) return 'invalid_compaction_part';
       acc.compactionCount++;
       if (parsed.data.auto) acc.autoCompactionCount++;
       break;
     }
   }
+  return null;
 }
 
 /**
  * Compute aggregate session metrics from ingested items.
- * Each row's item_data is parsed with Zod — malformed rows are silently skipped.
+ * Each row's item_data is parsed with Zod — malformed and schema-invalid rows are skipped and
+ * reported once per aggregation through a bounded structured warning.
  *
  * `bounded` marks a partial item set: the caller read only the newest part of the session, so
  * every count covers that part and the time to first response cannot be computed at all.
@@ -275,29 +242,45 @@ export function computeSessionMetrics(
 ): SessionMetrics {
   const bounded = options.bounded === true;
   const acc = freshAccumulator();
+  const skipCounts: MetricsSkipCounts = {};
+  let skippedTotal = 0;
+
+  const recordCategory = (category: MetricsSkipCategory | null) => {
+    if (!category) return;
+    recordSkip(skipCounts, category);
+    skippedTotal++;
+  };
 
   for (const row of items) {
     let raw: unknown;
     try {
       raw = JSON.parse(row.item_data);
     } catch {
+      recordCategory('malformed_json');
       continue;
     }
 
     switch (row.item_type) {
       case 'kilo_meta':
-        processKiloMeta(acc, raw);
+        recordCategory(processKiloMeta(acc, raw));
         break;
       case 'session':
-        processSession(acc, raw);
+        recordCategory(processSession(acc, raw));
         break;
       case 'message':
-        processMessage(acc, raw);
+        recordCategory(processMessage(acc, raw));
         break;
       case 'part':
-        processPart(acc, raw);
+        recordCategory(processPart(acc, raw));
         break;
     }
+  }
+
+  if (skippedTotal > 0) {
+    console.warn('computeSessionMetrics skipped invalid session metric rows', {
+      skippedRows: skippedTotal,
+      skippedByCategory: skipCounts,
+    });
   }
 
   let stuckToolCallCount = 0;
@@ -344,7 +327,6 @@ export function computeSessionMetrics(
     autoCompactionCount: acc.autoCompactionCount,
     terminationReason: closeReason,
     platform: acc.platform,
-    organizationId: acc.organizationId,
     metricsBounded: bounded,
   };
 }
@@ -355,8 +337,11 @@ export function computeSessionMetrics(
  * everywhere the session cost is summed.
  */
 export function assistantMessageCostUsd(data: unknown): number {
-  const parsed = AssistantMessageSchema.safeParse(data);
-  return parsed.success ? clampAssistantCostUsd(parsed.data.cost) : 0;
+  if (!isRecord(data) || data.role !== 'assistant') return 0;
+  const parsed = storedAssistantMessageSchema.safeParse(data);
+  return parsed.success && parsed.data.cost !== undefined
+    ? clampAssistantCostUsd(parsed.data.cost)
+    : 0;
 }
 
 /**
@@ -481,4 +466,47 @@ export function decideLivePersist(args: DecideLivePersistArgs): {
   }
 
   return { persistActivity, persistCost };
+}
+
+/**
+ * Why a session that demonstrably did work still has no persisted activity
+ * time, or null when nothing is wrong. Work is a cost persist (the session
+ * recorded paid messages) or a completed turn with stored message/part items.
+ * Activity counts as written when this batch writes it, an earlier batch's
+ * write is in flight, or an earlier one already landed. Cloned sessions
+ * inherit copied items without local activity metadata and stay silent.
+ */
+export function missingActivityReason(args: {
+  decision: { persistActivity: boolean; persistCost: boolean };
+  /** The cost this batch persists, when the cost window computed one. */
+  currentCostMicrodollars: number | null;
+  lastActivityPersistedValueMs: number | null;
+  /** True while an earlier batch's activity persist is still in flight to Postgres. */
+  activityPersistInFlight: boolean;
+  /** True for sessions seeded via clone without local activity tracking. */
+  isClonedSession: boolean;
+  /** True when at least one message or part item has been stored for this session. */
+  hasStoredActivityItem: boolean;
+  idleTransition: boolean;
+  hadPriorStatus: boolean;
+}): 'cost_without_activity' | 'turn_without_activity' | null {
+  if (
+    args.decision.persistActivity ||
+    args.lastActivityPersistedValueMs !== null ||
+    args.activityPersistInFlight ||
+    args.isClonedSession
+  ) {
+    return null;
+  }
+  if (
+    args.decision.persistCost &&
+    args.currentCostMicrodollars !== null &&
+    args.currentCostMicrodollars > 0
+  ) {
+    return 'cost_without_activity';
+  }
+  if (args.idleTransition && args.hadPriorStatus && args.hasStoredActivityItem) {
+    return 'turn_without_activity';
+  }
+  return null;
 }

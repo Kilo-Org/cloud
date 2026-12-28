@@ -367,7 +367,7 @@ test('an expired inert legacy bootstrap is replaced without waiting for cleanup'
     if (replacement.kind !== 'initial') throw new Error('Expected a replacement initial authority');
     expect(replacement.authority.generation).not.toBe(old.authority.generation);
     expect(replacement.authority.binding_hash).not.toBe(old.authority.binding_hash);
-    expect(await readBrowserAuthority(oldCookie, true)).toEqual({ kind: 'unavailable' });
+    expect(await readBrowserAuthority(oldCookie, true)).toEqual({ kind: 'stale' });
     expect(await readOpenAiConnectIntent(oldIntentId)).toBeUndefined();
     expect((await createLegacyBrowserBinding(true, legacySession)) === replacementCookie).toBe(
       true

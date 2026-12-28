@@ -1,3 +1,4 @@
+import { checkAwsResponse, readAwsResponseBytes } from './aws-client';
 import { describe, expect, it } from 'vitest';
 import { assumeAwsRole, createAwsClient, readAwsResponse } from './aws-client';
 
@@ -12,16 +13,16 @@ describe('AWS signed transport', () => {
     const client = createAwsClient({
       credentials,
       region: 'us-east-1',
-      service: 'lambda',
+      service: 'ecs',
       fetch: async request => {
-        expect(request.headers.get('authorization')).toContain('/us-east-1/lambda/aws4_request');
+        expect(request.headers.get('authorization')).toContain('/us-east-1/ecs/aws4_request');
         expect(request.headers.get('x-amz-security-token')).toBe('test-token');
         expect(await request.text()).toBe('{"clientToken":"intent-1"}');
         expect(request.redirect).toBe('manual');
         return new Response('{}');
       },
     });
-    await client.request('https://lambda.us-east-1.amazonaws.com/2025-09-09/microvms', {
+    await client.request('https://ecs.us-east-1.amazonaws.com/', {
       method: 'POST',
       body: '{"clientToken":"intent-1"}',
     });
@@ -52,6 +53,22 @@ describe('AWS signed transport', () => {
         expect(String(error)).not.toContain('private-value');
       }
     }
+  });
+
+  it('preserves the AWS error when cancelling an error response body rejects', async () => {
+    const response = new Response(
+      new ReadableStream({
+        cancel: async () => {
+          throw new Error('cancel failed');
+        },
+      }),
+      { status: 403, headers: { 'x-amzn-errortype': 'AccessDeniedException' } }
+    );
+    await expect(checkAwsResponse(response)).rejects.toMatchObject({
+      name: 'AwsRequestError',
+      status: 403,
+      code: 'AccessDeniedException',
+    });
   });
 
   it('rejects an oversized streamed AWS response and cancels its source', async () => {
@@ -94,6 +111,57 @@ describe('AWS signed transport', () => {
     });
   });
 
+  it('accepts path-qualified roles and rejects non-role ARNs before STS', async () => {
+    let requestedRoleArn: string | null = null;
+    const fetcher = async (request: Request) => {
+      requestedRoleArn = new URLSearchParams(await request.text()).get('RoleArn');
+      return new Response('');
+    };
+    await expect(
+      assumeAwsRole({
+        credentials,
+        region: 'us-east-1',
+        roleArn: 'arn:aws:iam::123456789012:role/team/customer',
+        fetch: fetcher,
+      })
+    ).rejects.toThrow('InvalidCredentialsResponse');
+    expect(requestedRoleArn).toBe('arn:aws:iam::123456789012:role/team/customer');
+    let rejectedFetchCalls = 0;
+    const rejectedFetch = async () => {
+      rejectedFetchCalls += 1;
+      return new Response('');
+    };
+    for (const roleArn of [
+      'arn:aws:iam::123456789012:user/customer',
+      'arn:aws:iam::12345:role/customer',
+      'arn:aws:iam::123456789012:role/',
+    ]) {
+      await expect(
+        assumeAwsRole({ credentials, region: 'us-east-1', roleArn, fetch: rejectedFetch })
+      ).rejects.toThrow();
+    }
+    expect(rejectedFetchCalls).toBe(0);
+  });
+
+  it('shares one role ARN contract across BYOC and AWS client entrypoints', async () => {
+    const [canonical, byoc, client] = await Promise.all([
+      import('./aws-role-arn'),
+      import('./aws-byoc'),
+      import('./aws-client'),
+    ]);
+    expect(client.awsRoleArnSchema).toBe(canonical.awsRoleArnSchema);
+    expect(client.awsRoleArnAccountId).toBe(canonical.awsRoleArnAccountId);
+    expect(byoc.awsRoleArnSchema).toBe(canonical.awsRoleArnSchema);
+    expect(byoc.awsRoleArnAccountId).toBe(canonical.awsRoleArnAccountId);
+    expect(
+      canonical.awsRoleArnSchema.safeParse('arn:aws:iam::123456789012:user/customer').success
+    ).toBe(false);
+    expect(
+      canonical.awsRoleArnSchema.safeParse('arn:aws:iam::123456789012:role/team/customer').success
+    ).toBe(true);
+    expect(canonical.awsRoleArnAccountId('arn:aws:iam::123456789012:user/customer')).toBeNull();
+  });
+
   it('rejects malformed role credentials without returning partial authority', async () => {
     await expect(
       assumeAwsRole({
@@ -133,5 +201,15 @@ describe('AWS signed transport', () => {
     await expect(
       client.signedUrl(new URL('https://bucket.s3.us-east-1.amazonaws.com/key'), 'GET', 60)
     ).rejects.toThrow('AWS credentials expire before the signed URL');
+  });
+});
+
+describe('bounded AWS binary responses', () => {
+  it('preserves exact bytes for immutable artifact checksums', async () => {
+    const bytes = Uint8Array.from([0xef, 0xbb, 0xbf, 0x7b, 0x7d]);
+    expect(await readAwsResponseBytes(new Response(bytes))).toEqual(bytes);
+    await expect(readAwsResponseBytes(new Response(bytes), 4)).rejects.toMatchObject({
+      code: 'ResponseTooLarge',
+    });
   });
 });

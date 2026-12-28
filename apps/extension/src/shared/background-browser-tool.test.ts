@@ -4,9 +4,12 @@ import { z } from 'zod';
 import {
   BROWSER_TOOL_MESSAGE,
   DISPOSE_BROWSER_CALLER_MESSAGE,
+  EVAL_TAB_MESSAGE,
   TAB_NOT_INSPECTABLE_ERROR,
+  WEB_MCP_DISCOVER_MESSAGE,
 } from '@/src/shared/tab-debugger';
 import type {
+  BrowserScriptingApi,
   BrowserTabInfo,
   BrowserTabsApi,
   ChromeDebuggerApi,
@@ -14,7 +17,12 @@ import type {
   ChromeDebuggerEventListener,
   TabDebuggerRequest,
 } from '@/src/shared/tab-debugger';
+import type { BrowserDownloadsApi } from '@/src/shared/browser-runtime';
+import type { BrowserTabGroupsApi } from '@/src/shared/browser-tab-groups';
 import { startDownloadHold } from '@/src/shared/browser-download-hold-host';
+import { storage } from '#imports';
+import { ACCOUNT_OWNER_KEY, ACCOUNT_STORES_LOCK } from '@/src/shared/account-lifecycle';
+import { ADD_TO_MEMORY_MENU_ID } from '@/src/shared/side-panel';
 
 /*
  * The WXT `defineBackground` global only exists inside the bundler. Stubbing
@@ -27,13 +35,40 @@ const harness = vi.hoisted(() => {
     sender: unknown,
     sendResponse: (response: unknown) => void
   ) => boolean | void;
+  type MenuClickListener = (
+    info: { menuItemId: string | number; selectionText?: string; pageUrl?: string },
+    tab?: { windowId?: number }
+  ) => void;
 
   const onMessageListeners: OnMessageListener[] = [];
+  const chromeOnMessageListeners: OnMessageListener[] = [];
+  const sidePanelBehaviorTargets: string[] = [];
+  const sidePanelOpens: { target: string; windowId: number }[] = [];
+  const menuClickListeners: MenuClickListener[] = [];
+
+  const createContextMenusApi = () => ({
+    create: (): void => undefined,
+    onClicked: {
+      addListener: (listener: MenuClickListener): void => {
+        menuClickListeners.push(listener);
+      },
+    },
+  });
+  const createSidePanelApi = (target: string) => ({
+    open: (options: { windowId: number }): void => {
+      sidePanelOpens.push({ target, windowId: options.windowId });
+    },
+    setPanelBehavior: (): void => {
+      sidePanelBehaviorTargets.push(target);
+    },
+  });
 
   (globalThis as Record<string, unknown>)['defineBackground'] = (factory: () => void): void => {
     factory();
   };
-  (globalThis as Record<string, unknown>)['chrome'] = {
+  // Both globals are present, as in Firefox: the background must prefer `browser` for every namespace.
+  (globalThis as Record<string, unknown>)['browser'] = {
+    contextMenus: createContextMenusApi(),
     runtime: {
       id: 'kilo-test-extension-id',
       onMessage: {
@@ -42,13 +77,38 @@ const harness = vi.hoisted(() => {
         },
       },
     },
+    sidePanel: createSidePanelApi('browser'),
+  };
+  (globalThis as Record<string, unknown>)['chrome'] = {
+    contextMenus: createContextMenusApi(),
+    runtime: {
+      id: 'kilo-test-extension-id',
+      onMessage: {
+        addListener: (listener: OnMessageListener): void => {
+          chromeOnMessageListeners.push(listener);
+        },
+      },
+    },
+    sidePanel: createSidePanelApi('chrome'),
   };
 
-  return { onMessageListeners };
+  return {
+    chromeOnMessageListeners,
+    menuClickListeners,
+    onMessageListeners,
+    sidePanelBehaviorTargets,
+    sidePanelOpens,
+  };
 });
 
 // eslint-disable-next-line import/first
-import { handleTabDebuggerRequest } from '../../entrypoints/background';
+import {
+  getBrowserRuntime,
+  handleTabDebuggerRequest,
+  resolveBackgroundBrowserRuntimeDependencies,
+} from '../../entrypoints/background';
+// eslint-disable-next-line import/first
+import type { BackgroundExtensionApis } from '../../entrypoints/background';
 
 interface FakeDebuggerState {
   attachCalls: number;
@@ -121,6 +181,15 @@ const createFakeDebuggerApi = (
         return typeof expression === 'string' && expression.includes('readyState')
           ? { result: { value: 'complete' } }
           : { result: { value: { title: 'Example', url: 'https://example.com/' } } };
+      }
+
+      if (method === 'Page.navigate') {
+        // A loaderId-less navigate response is a same-document navigation; the browser emits this event.
+        for (const listener of eventListeners) {
+          listener({}, 'Page.navigatedWithinDocument', { frameId: 'main' });
+        }
+
+        return { frameId: 'main' };
       }
 
       return {};
@@ -196,6 +265,32 @@ const modalTextOf = (response: unknown): string => {
 };
 
 describe('background browser tool branch', () => {
+  it('forwards the tab origin when handling WebMCP discovery', async () => {
+    const tabs = new Map([[41, { id: 41, title: 'Example', url: 'https://example.com/page' }]]);
+    const { api: tabsApi } = createFakeTabsApi(tabs);
+    const scriptingApi: BrowserScriptingApi = {
+      executeScript: async () => [
+        { documentId: 'doc-1', result: { origin: 'https://example.com', tools: [] } },
+      ],
+    };
+
+    const response = await handleTabDebuggerRequest({
+      debuggerApi: undefined,
+      request: { tabId: 41, type: WEB_MCP_DISCOVER_MESSAGE },
+      scriptingApi,
+      tabsApi,
+    });
+
+    expect(response).toMatchObject({
+      ok: true,
+      result: {
+        ok: true,
+        value: { documentId: 'doc-1', tabOrigin: 'https://example.com', tools: [] },
+      },
+      type: WEB_MCP_DISCOVER_MESSAGE,
+    });
+  });
+
   it('tells a safe-mode message the dialog is the user’s to answer, naming no tool it cannot call', async () => {
     // The page opens a dialog while the tool runs; its frame carries the origin the answer is judged by.
     const { api: debuggerApi } = createFakeDebuggerApi({ opensDialogOn: 'Runtime.evaluate' });
@@ -402,7 +497,128 @@ describe('background browser tool branch', () => {
   });
 });
 
+describe('canonical background browser runtime dependencies', () => {
+  it('resolves every namespace browser-first with lazy downloads and conditional hold', () => {
+    const browserDebugger = createFakeDebuggerApi().api;
+    const chromeDebugger = createFakeDebuggerApi().api;
+    const browserScripting: BrowserScriptingApi = { executeScript: async () => [] };
+    const chromeScripting: BrowserScriptingApi = { executeScript: async () => [] };
+    const browserTabs = createFakeTabsApi(new Map()).api;
+    const chromeTabs = createFakeTabsApi(new Map()).api;
+    const browserTabGroups: BrowserTabGroupsApi = { update: async () => undefined };
+    const chromeTabGroups: BrowserTabGroupsApi = { update: async () => undefined };
+    const firstDownloads: BrowserDownloadsApi = {
+      cancel: async () => undefined,
+      onCreated: { addListener: () => undefined, removeListener: () => undefined },
+    };
+    const secondDownloads: BrowserDownloadsApi = {
+      cancel: async () => undefined,
+      onCreated: { addListener: () => undefined, removeListener: () => undefined },
+    };
+    const chromeScope: BackgroundExtensionApis = {
+      debugger: chromeDebugger,
+      downloads: firstDownloads,
+      scripting: chromeScripting,
+      tabGroups: chromeTabGroups,
+      tabs: chromeTabs,
+    };
+    const scope: { browser?: BackgroundExtensionApis; chrome?: BackgroundExtensionApis } = {
+      browser: {
+        debugger: browserDebugger,
+        scripting: browserScripting,
+        tabGroups: browserTabGroups,
+        tabs: browserTabs,
+      },
+      chrome: chromeScope,
+    };
+
+    const withoutHold = resolveBackgroundBrowserRuntimeDependencies(scope, undefined);
+
+    expect(withoutHold).toMatchObject({
+      debuggerApi: browserDebugger,
+      scriptingApi: browserScripting,
+      tabGroupsApi: browserTabGroups,
+      tabsApi: browserTabs,
+    });
+    expect('downloadHold' in withoutHold).toBe(false);
+    expect(withoutHold.downloadsApi?.()).toBe(firstDownloads);
+
+    // The optional downloads permission can change while the worker lives: the resolver reads it per call.
+    chromeScope.downloads = secondDownloads;
+    expect(withoutHold.downloadsApi?.()).toBe(secondDownloads);
+
+    const hold = {
+      announce: () => undefined,
+      arm: () => undefined,
+      closeSession: () => undefined,
+      drain: () => [],
+      handle: () => false,
+      navigate: () => undefined,
+      needOf: () => undefined,
+      settle: async () => 'no_sign' as const,
+      tab: () => undefined,
+      tracked: () => undefined,
+    };
+    const withHold = resolveBackgroundBrowserRuntimeDependencies(scope, hold);
+
+    expect(withHold.downloadHold).toBe(hold);
+  });
+});
+
 describe('the cached browser runtime', () => {
+  it('does not resolve a caller dispose until the hold has flushed', async () => {
+    const { api: debuggerApi } = createFakeDebuggerApi();
+    const tabs = new Map([[60, { id: 60, title: 'Example', url: 'https://example.com/' }]]);
+    const { api: tabsApi } = createFakeTabsApi(tabs);
+    const closed: string[] = [];
+    const flush = Promise.withResolvers<void>();
+    const hold = {
+      announce: () => undefined,
+      arm: () => undefined,
+      closeSession: (session: string) => {
+        closed.push(session);
+      },
+      drain: () => [],
+      flush: () => flush.promise,
+      handle: () => false,
+      navigate: () => undefined,
+      needOf: () => undefined,
+      settle: async () => 'no_sign' as const,
+      tab: () => undefined,
+      tracked: () => undefined,
+    };
+    const agentCaller = {
+      controllerId: 'controller-1',
+      kind: 'agent',
+      sessionHandle: 'session-1',
+    } as const;
+
+    let settled = false;
+    const pending = (async () => {
+      const response = await handleTabDebuggerRequest({
+        debuggerApi,
+        downloadHold: hold,
+        request: { caller: agentCaller, type: DISPOSE_BROWSER_CALLER_MESSAGE },
+        scriptingApi: undefined,
+        tabsApi,
+      });
+
+      settled = true;
+
+      return response;
+    })();
+
+    await Promise.resolve();
+    expect(closed).toStrictEqual(['session-1']);
+    expect(settled).toBe(false);
+
+    flush.resolve();
+    const response = await pending;
+
+    expect(settled).toBe(true);
+    expect(response).toMatchObject({ ok: true, type: DISPOSE_BROWSER_CALLER_MESSAGE });
+  });
+
   /**
    * The defect this covers: the panel path built the runtime without the hold, and the runtime cache is keyed by the
    * tabs API alone. The agent bridge then reused that runtime for the rest of the worker's life, with no hold: every
@@ -460,6 +676,86 @@ describe('the cached browser runtime', () => {
   });
 });
 
+describe('background tab-group event wiring', () => {
+  it('revokes session access when a tab leaves its group or the group is removed', async () => {
+    const { api: debuggerApi } = createFakeDebuggerApi();
+    const tabs = new Map([
+      [60, { groupId: 7, id: 60, title: 'Example', url: 'https://example.com/' }],
+    ]);
+    const { api: baseTabs } = createFakeTabsApi(tabs);
+    type UpdatedListener = Parameters<NonNullable<BrowserTabsApi['onUpdated']>['addListener']>[0];
+    type GroupRemovedListener = Parameters<
+      NonNullable<BrowserTabGroupsApi['onRemoved']>['addListener']
+    >[0];
+    const updatedListeners: UpdatedListener[] = [];
+    const groupRemovedListeners: GroupRemovedListener[] = [];
+    const tabsApi: BrowserTabsApi & { readonly group: () => Promise<number> } = {
+      ...baseTabs,
+      group: async () => 7,
+      onUpdated: {
+        addListener: listener => {
+          updatedListeners.push(listener);
+        },
+        removeListener: () => undefined,
+      },
+    };
+    const tabGroupsApi: BrowserTabGroupsApi = {
+      onRemoved: {
+        addListener: listener => {
+          groupRemovedListeners.push(listener);
+        },
+        removeListener: () => undefined,
+      },
+      update: async () => undefined,
+    };
+    const runtime = getBrowserRuntime({
+      debuggerApi,
+      scriptingApi: undefined,
+      tabGroupsApi,
+      tabsApi,
+    });
+
+    await runtime.openSession({
+      controllerId: 'controller-1',
+      sessionHandle: 'session-1',
+      title: 'Work',
+    });
+    await runtime.shareActiveTab({ sessionHandle: 'session-1', tabId: 60 });
+    expect(runtime.listSessions()).toStrictEqual([
+      { ended: false, groupId: 7, sessionHandle: 'session-1', tabs: [60], title: 'Work' },
+    ]);
+
+    // A groupId equal to the session's own, or an update without one, keeps access.
+    for (const listener of updatedListeners) {
+      listener(60, { groupId: 7 }, { groupId: 7 });
+      listener(60, { status: 'complete' }, {});
+    }
+    await Promise.resolve();
+    expect(runtime.listSessions()[0]?.tabs).toStrictEqual([60]);
+
+    // Ungrouping revokes the tab immediately.
+    for (const listener of updatedListeners) {
+      listener(60, { groupId: -1 }, { groupId: -1 });
+    }
+    await vi.waitFor(() => {
+      expect(runtime.listSessions()[0]?.tabs).toStrictEqual([]);
+    });
+
+    await runtime.shareActiveTab({ sessionHandle: 'session-1', tabId: 60 });
+    expect(runtime.listSessions()[0]?.tabs).toStrictEqual([60]);
+
+    // Dissolving the group clears every tab and the stale group id.
+    for (const listener of groupRemovedListeners) {
+      listener({ id: 7 });
+    }
+    await vi.waitFor(() => {
+      expect(runtime.listSessions()).toStrictEqual([
+        { ended: false, sessionHandle: 'session-1', tabs: [], title: 'Work' },
+      ]);
+    });
+  });
+});
+
 describe('the hold a browser is given', () => {
   /**
    * The defect this covers: the request handler was handed a hold unconditionally, and `downloadTierOf` reads
@@ -494,7 +790,226 @@ describe('the hold a browser is given', () => {
   });
 });
 
+describe('background extension global resolution', () => {
+  it('binds message listeners and the side panel to the browser global before chrome', () => {
+    expect(harness.onMessageListeners.length).toBeGreaterThan(0);
+    expect(harness.chromeOnMessageListeners).toHaveLength(0);
+    expect(harness.sidePanelBehaviorTargets).toStrictEqual(['browser']);
+  });
+
+  const flushEventLoop = async (): Promise<void> => {
+    const { promise, resolve } = Promise.withResolvers<void>();
+    setTimeout(resolve, 0);
+    await promise;
+  };
+
+  it('opens the side panel through the browser global on add-to-memory', () => {
+    const listener = harness.menuClickListeners.at(-1);
+
+    expect(listener).toBeDefined();
+    listener?.(
+      {
+        menuItemId: ADD_TO_MEMORY_MENU_ID,
+        pageUrl: 'https://example.com/',
+        selectionText: 'selected text',
+      },
+      { windowId: 7 }
+    );
+
+    expect(harness.sidePanelOpens).toContainEqual({ target: 'browser', windowId: 7 });
+    expect(harness.sidePanelOpens).not.toContainEqual({ target: 'chrome', windowId: 7 });
+  });
+
+  it('stores an add-to-memory draft under the signed-in account owner', async () => {
+    const values = new Map<string, unknown>([
+      [
+        ACCOUNT_OWNER_KEY,
+        JSON.stringify({
+          grantId: '00000000-0000-4000-8000-000000000001',
+          subject: 'account-1',
+        }),
+      ],
+    ]);
+    const getItemSpy = vi
+      .spyOn(storage, 'getItem')
+      .mockImplementation(async key => values.get(key));
+    const setItemSpy = vi.spyOn(storage, 'setItem').mockImplementation(async (key, value) => {
+      values.set(key, value);
+    });
+
+    try {
+      const listener = harness.menuClickListeners.at(-1);
+      listener?.(
+        {
+          menuItemId: ADD_TO_MEMORY_MENU_ID,
+          pageUrl: 'https://example.com/',
+          selectionText: 'selected text',
+        },
+        { windowId: 7 }
+      );
+
+      await vi.waitUntil(() => values.has('local:kiloPendingAgentMemoryDraft:account-1'));
+      expect(values.has('local:kiloPendingAgentMemoryDraft:account-1')).toBe(true);
+      expect(values.has('local:kiloPendingAgentMemoryDraft')).toBe(false);
+    } finally {
+      getItemSpy.mockRestore();
+      setItemSpy.mockRestore();
+    }
+  });
+
+  it('waits for the account stores lock before reading the owner for a draft', async () => {
+    const values = new Map<string, unknown>([
+      [
+        ACCOUNT_OWNER_KEY,
+        JSON.stringify({
+          grantId: '00000000-0000-4000-8000-000000000001',
+          subject: 'account-1',
+        }),
+      ],
+    ]);
+    const getItemSpy = vi
+      .spyOn(storage, 'getItem')
+      .mockImplementation(async key => values.get(key));
+    const setItemSpy = vi.spyOn(storage, 'setItem').mockImplementation(async (key, value) => {
+      values.set(key, value);
+    });
+    const lockHeld = Promise.withResolvers<void>();
+    const releaseLock = Promise.withResolvers<void>();
+    const lockTask = navigator.locks.request(ACCOUNT_STORES_LOCK, async () => {
+      lockHeld.resolve();
+      await releaseLock.promise;
+    });
+
+    try {
+      await lockHeld.promise;
+      const listener = harness.menuClickListeners.at(-1);
+      listener?.(
+        {
+          menuItemId: ADD_TO_MEMORY_MENU_ID,
+          pageUrl: 'https://example.com/',
+          selectionText: 'selected text',
+        },
+        { windowId: 7 }
+      );
+
+      // Give queued work a turn while the lock is held; the owner read must still wait.
+      await flushEventLoop();
+      expect(getItemSpy).not.toHaveBeenCalled();
+      expect(setItemSpy).not.toHaveBeenCalled();
+
+      // The account cleanup deletes the owner while holding the same lock.
+      values.delete(ACCOUNT_OWNER_KEY);
+      releaseLock.resolve();
+      await lockTask;
+      await navigator.locks.request(ACCOUNT_STORES_LOCK, () => undefined);
+
+      expect(getItemSpy).toHaveBeenCalledWith(ACCOUNT_OWNER_KEY);
+      expect(setItemSpy).not.toHaveBeenCalled();
+      expect(values.has('local:kiloPendingAgentMemoryDraft:account-1')).toBe(false);
+    } finally {
+      releaseLock.resolve();
+      await lockTask;
+      getItemSpy.mockRestore();
+      setItemSpy.mockRestore();
+    }
+  });
+
+  it('waits for the account stores lock and saves the draft inside it', async () => {
+    const values = new Map<string, unknown>([
+      [
+        ACCOUNT_OWNER_KEY,
+        JSON.stringify({
+          grantId: '00000000-0000-4000-8000-000000000001',
+          subject: 'account-1',
+        }),
+      ],
+    ]);
+    const getItemSpy = vi
+      .spyOn(storage, 'getItem')
+      .mockImplementation(async key => values.get(key));
+    const heldLockNamesDuringSave: (string | undefined)[][] = [];
+    const setItemSpy = vi.spyOn(storage, 'setItem').mockImplementation(async (key, value) => {
+      const { held = [] } = await navigator.locks.query();
+      heldLockNamesDuringSave.push(held.map(lock => lock.name));
+      values.set(key, value);
+    });
+    const lockHeld = Promise.withResolvers<void>();
+    const releaseLock = Promise.withResolvers<void>();
+    const lockTask = navigator.locks.request(ACCOUNT_STORES_LOCK, async () => {
+      lockHeld.resolve();
+      await releaseLock.promise;
+    });
+
+    try {
+      await lockHeld.promise;
+      const listener = harness.menuClickListeners.at(-1);
+      listener?.(
+        {
+          menuItemId: ADD_TO_MEMORY_MENU_ID,
+          pageUrl: 'https://example.com/',
+          selectionText: 'selected text',
+        },
+        { windowId: 7 }
+      );
+
+      await flushEventLoop();
+      expect({
+        getItemCalls: getItemSpy.mock.calls,
+        scopedDraftStored: values.has('local:kiloPendingAgentMemoryDraft:account-1'),
+        setItemCalls: setItemSpy.mock.calls,
+      }).toStrictEqual({ getItemCalls: [], scopedDraftStored: false, setItemCalls: [] });
+
+      releaseLock.resolve();
+      await lockTask;
+      await vi.waitUntil(() => values.has('local:kiloPendingAgentMemoryDraft:account-1'));
+      await navigator.locks.request(ACCOUNT_STORES_LOCK, () => undefined);
+
+      expect({
+        defaultDraftStored: values.has('local:kiloPendingAgentMemoryDraft'),
+        heldLockNamesDuringSave,
+        ownerReads: getItemSpy.mock.calls,
+        savedKeys: setItemSpy.mock.calls.map(([key]) => key),
+      }).toStrictEqual({
+        defaultDraftStored: false,
+        heldLockNamesDuringSave: [[ACCOUNT_STORES_LOCK]],
+        ownerReads: [[ACCOUNT_OWNER_KEY]],
+        savedKeys: ['local:kiloPendingAgentMemoryDraft:account-1'],
+      });
+    } finally {
+      releaseLock.resolve();
+      await lockTask;
+      getItemSpy.mockRestore();
+      setItemSpy.mockRestore();
+    }
+  });
+});
+
 describe('background trusted-sender gate over the browser tool message', () => {
+  it('ignores an eval tab message that omits expectedOrigin', () => {
+    const listener = harness.onMessageListeners.at(-1);
+
+    expect(listener).toBeDefined();
+
+    const sendResponse = vi.fn();
+    const result = listener?.(
+      {
+        caller: { kind: 'workflow', runId: 'run-1' },
+        code: 'return 1;',
+        tabId: 7,
+        type: EVAL_TAB_MESSAGE,
+      },
+      {
+        id: 'kilo-test-extension-id',
+        origin: 'chrome-extension://kilo-test-extension-id',
+        url: 'chrome-extension://kilo-test-extension-id/entrypoints/sidepanel.html',
+      },
+      sendResponse
+    );
+
+    expect(result).toBeUndefined();
+    expect(sendResponse).not.toHaveBeenCalled();
+  });
+
   it('ignores the browser tool message from a content-script sender', () => {
     const listener = harness.onMessageListeners.at(-1);
 
@@ -530,7 +1045,8 @@ describe('background trusted-sender gate over the browser tool message', () => {
       }),
       {
         id: 'kilo-test-extension-id',
-        origin: 'chrome-extension://kilo-test-extension-id/entrypoints/sidepanel.html',
+        origin: 'chrome-extension://kilo-test-extension-id',
+        url: 'chrome-extension://kilo-test-extension-id/entrypoints/sidepanel.html',
       },
       sendResponse
     );

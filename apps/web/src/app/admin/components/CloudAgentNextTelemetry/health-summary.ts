@@ -59,6 +59,7 @@ const FAILURE_REASON_LABELS = {
   content_filter: 'Content filter',
   structured_output: 'Invalid structured output',
   source_control_network: 'Source control network',
+  source_control_server_error: 'Source control server error',
   wrapper_disconnected: 'Wrapper disconnected',
   wrapper_startup: 'Wrapper startup failure',
   wrapper_crash: 'Wrapper crash after activity',
@@ -72,6 +73,7 @@ const FAILURE_REASON_LABELS = {
   session_import_failed: 'Session import failed',
   setup_command_timeout: 'Setup command timed out',
   container_limit_reached: 'Container limit reached',
+  compute_account_limit_reached: 'Compute account limit reached',
   account_blocked: 'Account blocked',
   admission_capacity: 'Admission queue full',
   admission_not_found: 'Session not found at admission',
@@ -120,18 +122,5 @@ export function getObservedHealthStats(summary: ObservedHealthSummary) {
       ...outcome,
       sharePercent: observedOutcomes === 0 ? null : (outcome.count / observedOutcomes) * 100,
     })),
-  };
-}
-
-export function getOperationalFailureStats(summary: OperationalHealthSummary) {
-  const runOutcomes = summary.failedRuns + summary.completedRuns;
-  return {
-    runOutcomes,
-    runFailureRatePercent: runOutcomes === 0 ? null : (summary.failedRuns / runOutcomes) * 100,
-    sessionsObserved: summary.sessionsObserved,
-    setupFailureRatePercent:
-      summary.sessionsObserved === 0
-        ? null
-        : (summary.setupFailures / summary.sessionsObserved) * 100,
   };
 }

@@ -32,29 +32,27 @@ function buildRepositoryUrl(
   }
 }
 
-/**
- * Order provider repositories by the caller's Cloud Agent usage history.
- *
- * Used repositories sort by session count descending, latest use descending,
- * then normalized key ascending. Unused repositories keep their original
- * provider order. A rank-read failure returns the original array unchanged;
- * provider fetch errors are never swallowed here.
- */
-export async function orderRepositoriesByUsage<T extends RepositoryWithFullName>(params: {
+// Each HTTP request supplies its own Headers object (see createTRPCContext), so this memo
+// shares one usage aggregation across concurrent members of a tRPC batch and is released
+// with the request.
+const usageByRequest = new WeakMap<
+  Headers,
+  Map<string, Promise<Map<string, UsageRecord> | null>>
+>();
+
+function usageCacheKey(userId: string, organizationId: string | null): string {
+  const scope =
+    organizationId === null
+      ? 'personal'
+      : `org:${organizationId.length}:${organizationId.toLowerCase()}`;
+  return `${userId.length}:${userId}:${scope}`;
+}
+
+async function loadRepositoryUsageByKey(params: {
   userId: string;
   organizationId: string | null;
-  platform: RepositoryPlatform;
-  repositories: T[];
-  gitlabInstanceUrl?: string;
-}): Promise<T[]> {
-  const { userId, organizationId, platform, repositories, gitlabInstanceUrl } = params;
-
-  const keyed = repositories.map(repo => ({
-    repo,
-    key: normalizeGitUrl(buildRepositoryUrl(repo.fullName, platform, gitlabInstanceUrl)),
-  }));
-
-  let usageByKey: Map<string, UsageRecord>;
+}): Promise<Map<string, UsageRecord> | null> {
+  const { userId, organizationId } = params;
   try {
     const rows = await db
       .select({
@@ -76,7 +74,7 @@ export async function orderRepositoriesByUsage<T extends RepositoryWithFullName>
       )
       .groupBy(cli_sessions_v2.git_url);
 
-    usageByKey = new Map();
+    const usageByKey = new Map<string, UsageRecord>();
     for (const row of rows) {
       if (!row.gitUrl) continue;
       const key = normalizeGitUrl(row.gitUrl);
@@ -92,10 +90,73 @@ export async function orderRepositoriesByUsage<T extends RepositoryWithFullName>
         usageByKey.set(key, { count, latestUsedAt });
       }
     }
+    return usageByKey;
   } catch {
     // Rank-read failure only: keep the legacy provider order and fields.
-    return repositories;
+    return null;
   }
+}
+
+/**
+ * Loads the caller's Cloud Agent usage history keyed by normalized repository URL.
+ * Returns null when the rank read fails so callers keep provider order.
+ *
+ * When `headersList` is supplied, the read is shared per request (weakly keyed by
+ * the request Headers) across user and organization scopes. Failed reads are
+ * evicted so a transient database failure is not sticky for the rest of the request.
+ */
+export async function fetchRepositoryUsageByKey(params: {
+  userId: string;
+  organizationId: string | null;
+  headersList?: Headers;
+}): Promise<Map<string, UsageRecord> | null> {
+  const { userId, organizationId, headersList } = params;
+  if (!headersList) return loadRepositoryUsageByKey({ userId, organizationId });
+
+  let entries = usageByRequest.get(headersList);
+  if (!entries) {
+    entries = new Map();
+    usageByRequest.set(headersList, entries);
+  }
+  const key = usageCacheKey(userId, organizationId);
+  const cached = entries.get(key);
+  if (cached) return cached;
+
+  const requestEntries = entries;
+  const pending = loadRepositoryUsageByKey({ userId, organizationId }).then(
+    result => {
+      if (result === null && requestEntries.get(key) === pending) requestEntries.delete(key);
+      return result;
+    },
+    error => {
+      if (requestEntries.get(key) === pending) requestEntries.delete(key);
+      throw error;
+    }
+  );
+  requestEntries.set(key, pending);
+  return pending;
+}
+
+/**
+ * Orders provider repositories by preloaded Cloud Agent usage history.
+ *
+ * Used repositories sort by session count descending, latest use descending,
+ * then normalized key ascending. Unused repositories keep their original
+ * provider order.
+ */
+export function sortRepositoriesByUsage<T extends RepositoryWithFullName>(params: {
+  platform: RepositoryPlatform;
+  repositories: T[];
+  usageByKey: Map<string, UsageRecord> | null | undefined;
+  gitlabInstanceUrl?: string;
+}): T[] {
+  const { platform, repositories, usageByKey, gitlabInstanceUrl } = params;
+  if (repositories.length <= 1 || !usageByKey || usageByKey.size === 0) return repositories;
+
+  const keyed = repositories.map(repo => ({
+    repo,
+    key: normalizeGitUrl(buildRepositoryUrl(repo.fullName, platform, gitlabInstanceUrl)),
+  }));
 
   const used: { repo: T; key: string; count: number; latestUsedAt: string }[] = [];
   const unused: T[] = [];
@@ -120,4 +181,36 @@ export async function orderRepositoriesByUsage<T extends RepositoryWithFullName>
   });
 
   return [...used.map(entry => entry.repo), ...unused];
+}
+
+/**
+ * Order provider repositories by the caller's Cloud Agent usage history.
+ *
+ * Used repositories sort by session count descending, latest use descending,
+ * then normalized key ascending. Unused repositories keep their original
+ * provider order. A rank-read failure returns the original array unchanged;
+ * provider fetch errors are never swallowed here.
+ */
+export async function orderRepositoriesByUsage<T extends RepositoryWithFullName>(params: {
+  userId: string;
+  organizationId: string | null;
+  platform: RepositoryPlatform;
+  repositories: T[];
+  gitlabInstanceUrl?: string;
+  headersList?: Headers;
+}): Promise<T[]> {
+  const { userId, organizationId, platform, repositories, gitlabInstanceUrl, headersList } = params;
+  if (repositories.length <= 1) return repositories;
+
+  const usageByKey = await fetchRepositoryUsageByKey({
+    userId,
+    organizationId,
+    ...(headersList === undefined ? {} : { headersList }),
+  });
+  return sortRepositoriesByUsage({
+    platform,
+    repositories,
+    usageByKey,
+    ...(gitlabInstanceUrl === undefined ? {} : { gitlabInstanceUrl }),
+  });
 }

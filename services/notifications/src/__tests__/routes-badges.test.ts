@@ -12,6 +12,8 @@ import { createUtsFixture } from '@kilocode/worker-uts-auth/testing';
 import type * as do_module from '../dos/NotificationChannelDO';
 import { NotificationsService } from '../index';
 
+// Stage 3a binds `NOTIFICATION_CHANNEL_DO` to `NotificationChannelSqlDO`; the
+// badge helpers these tests drive are part of the base channel contract.
 type DOStub = DurableObjectStub<do_module.NotificationChannelDO>;
 
 const TEST_JWT_SECRET = 'test-secret-that-is-long-enough-for-hs256';
@@ -196,7 +198,6 @@ describe('badge HTTP routes with a UTS caller', () => {
     const ctx = createExecutionContext();
     const service = new NotificationsService(ctx, {
       WORKER_ENV: workerEnv,
-      USER_BEARER_ACCEPT: 'legacy-and-uts',
       UTS_FEED: feed,
       NEXTAUTH_SECRET: env.NEXTAUTH_SECRET,
       HYPERDRIVE: { connectionString: 'postgres://test' },

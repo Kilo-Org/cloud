@@ -1,4 +1,8 @@
 import { decodeJwt } from 'jose';
+import {
+  SESSION_INGEST_AUDIENCE,
+  internalAssertionMaxLifetimeSeconds,
+} from './internal-service-token-audiences';
 import { isKiloResourceAudienceAllowed } from './kilo-token-policy';
 
 /**
@@ -26,7 +30,7 @@ export type KiloInternalAssertionPolicy = {
 };
 
 const SESSION_INGEST_ASSERTION_POLICY: KiloInternalAssertionPolicy = {
-  maxLifetimeSeconds: 60 * 60,
+  maxLifetimeSeconds: internalAssertionMaxLifetimeSeconds(SESSION_INGEST_AUDIENCE),
 };
 const ISSUED_AT_CLOCK_SKEW_SECONDS = 60;
 
@@ -79,9 +83,7 @@ export function signedKiloTokenClaims(verifiedToken: string): KiloClaimlessAsser
 }
 
 /**
- * Temporary. The web mints this legacy shape (no `tokenPurpose`, no pepper, with or without an
- * audience) from `generateBoundedInternalServiceToken` while `BOUNDED_INTERNAL_SERVICE_TOKENS_ENABLED`
- * is not `true`. Remove this branch one hour after the flag is on in production.
+ * Retain compatibility with in-flight legacy assertions that omit purpose and pepper.
  */
 function isLegacyInternalAssertion(claims: KiloClaimlessAssertionClaims): boolean {
   return claims.tokenPurpose === undefined;

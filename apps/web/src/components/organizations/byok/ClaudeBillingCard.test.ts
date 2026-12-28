@@ -3,6 +3,17 @@ jest.mock('next/navigation', () => ({
   useSearchParams: () => new URLSearchParams(),
 }));
 
+// Distinct test values prove the card reads the shared refusal table instead of
+// hardcoding the production codes.
+const TEST_REFUSAL_CODES = {
+  spendingLimit: 'test_spending_limit',
+  billingUnavailable: 'test_billing_unavailable',
+  notBillable: 'test_not_billable',
+  notAuthorized: 'test_not_authorized',
+  forbiddenWithoutCode: 'test_permission_error',
+  paymentRequiredWithoutCode: 'test_billing_error',
+} as const;
+
 import * as React from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { parseHTML } from 'linkedom';
@@ -11,14 +22,18 @@ import {
   CLAUDE_BILLING_PROVIDER_ID,
   CLAUDE_BILLING_PROVIDER_NAME,
 } from '@kilocode/web-shared/lib/ai-gateway/claude-billing/provider-id';
+import { CLAUDE_BILLING_REFUSALS } from '@kilocode/web-shared/lib/ai-gateway/claude-billing/refusal';
 import { ClaudeBillingCardView, type ClaudeBillingCardViewProps } from './ClaudeBillingCard';
 import type { ClaudeBillingStatus } from '@/routers/claude-billing-router';
 
 const originalReact = Object.getOwnPropertyDescriptor(globalThis, 'React');
+const originalRefusalCodes = { ...CLAUDE_BILLING_REFUSALS };
+Object.assign(CLAUDE_BILLING_REFUSALS, TEST_REFUSAL_CODES);
 beforeAll(() => {
   Object.defineProperty(globalThis, 'React', { configurable: true, writable: true, value: React });
 });
 afterAll(() => {
+  Object.assign(CLAUDE_BILLING_REFUSALS, originalRefusalCodes);
   if (originalReact) Object.defineProperty(globalThis, 'React', originalReact);
   else Reflect.deleteProperty(globalThis, 'React');
 });
@@ -40,7 +55,9 @@ function status(state: ClaudeBillingStatus['state']): ClaudeBillingStatus {
 
 function buttons(props: ClaudeBillingCardViewProps): HTMLButtonElement[] {
   const html = renderToStaticMarkup(React.createElement(ClaudeBillingCardView, props));
-  return Array.from(parseHTML(html).document.querySelectorAll('button'));
+  return Array.from(
+    parseHTML(html).document.querySelectorAll('button:not([aria-haspopup="dialog"])')
+  );
 }
 
 describe('ClaudeBillingCardView', () => {
@@ -131,7 +148,9 @@ describe('ClaudeBillingCardView', () => {
   });
 
   it('hides linking and removal controls from read-only members', () => {
-    expect(buttons({ status: { ...status('connected'), canManage: false } })).toHaveLength(0);
+    const props = { status: { ...status('connected'), canManage: false } };
+    expect(buttons(props)).toHaveLength(0);
+    expect(render(props)).toContain('View models');
   });
 
   function render(props: ClaudeBillingCardViewProps): string {
@@ -140,11 +159,11 @@ describe('ClaudeBillingCardView', () => {
 
   it.each([
     ['personal', 'your Claude usage in Kilo'],
-    ['organization', "both members' requests and Kilo services such as code review"],
+    ['organization', 'Claude requests from all members and shared services'],
   ] as const)('says what the %s connection bills', (scope, description) => {
     const text = parseHTML(render({ status: status('not_connected'), scope })).document
       .documentElement.textContent;
-    expect(text).toContain('Claude (linked billing)');
+    expect(text).toContain('Claude linked billing');
     expect(text).toContain(description);
   });
 
@@ -163,10 +182,8 @@ describe('ClaudeBillingCardView', () => {
       const details = document.querySelectorAll('details');
       expect(details).toHaveLength(1);
       expect(details[0].hasAttribute('open')).toBe(false);
-      expect(details[0].querySelector('summary')?.textContent).toBe(
-        'How Linked billing with Claude Platform works'
-      );
-      expect(details[0].textContent).toContain('Kilo does not fall back to Kilo credits.');
+      expect(details[0].querySelector('summary')?.textContent).toBe('How billing works');
+      expect(details[0].textContent).toContain('unless "Fall back to Kilo credits" is turned on.');
       expect(details[0].textContent).toContain('owner, admin, or billing admin');
       expect(details[0].textContent).toContain('Claude API organizations only');
       expect(details[0].textContent).toContain(
@@ -174,14 +191,20 @@ describe('ClaudeBillingCardView', () => {
       );
       expect(details[0].textContent).toContain('credits from Anthropic partner, VC, or startup');
       expect(details[0].textContent).toContain('and billing members when Kilo is linked');
+      expect(details[0].textContent).toContain('HIPAA-covered organizations are not supported');
       expect(details[0].textContent).toContain('data retention settings do not apply');
+      expect(details[0].textContent).toContain('Use a direct Anthropic API key instead');
     }
   );
 
   it.each([
-    ['linked_organization_spend_limit_reached', 'A Claude spend limit was reached'],
-    ['linked_organization_billing_unavailable', 'Anthropic cannot bill your Claude organization'],
-    ['billing_error', 'Anthropic cannot bill your Claude organization'],
+    [CLAUDE_BILLING_REFUSALS.spendingLimit, 'A Claude spend limit was reached'],
+    [CLAUDE_BILLING_REFUSALS.billingUnavailable, 'Anthropic cannot bill your Claude organization'],
+    [
+      CLAUDE_BILLING_REFUSALS.paymentRequiredWithoutCode,
+      'Anthropic cannot bill your Claude organization',
+    ],
+    [CLAUDE_BILLING_REFUSALS.forbiddenWithoutCode, 'Claude refused the request'],
   ] as const)('explains the %s refusal', (code, copy) => {
     expect(render({ status: { ...status('connected'), lastRefusalCode: code } })).toContain(copy);
   });
@@ -217,7 +240,9 @@ describe('ClaudeBillingCardView', () => {
         onConnect: () => undefined,
       }).map(button => button.textContent)
     ).toEqual(['Link Claude billing again', 'Remove from Kilo']);
-    expect(document.querySelectorAll('button')).toHaveLength(2);
+    expect(document.querySelector('button[aria-haspopup="dialog"]')?.textContent).toBe(
+      'View models'
+    );
   });
 
   it('shows the link-again state to a member without the action', () => {
@@ -236,7 +261,7 @@ describe('ClaudeBillingCardView', () => {
       const { document } = parseHTML(render({ status: status(state) }));
       const links = Array.from(document.querySelectorAll('a'));
       expect(links).toHaveLength(1);
-      expect(links[0].textContent).toBe(
+      expect(links[0].getAttribute('aria-label')).toBe(
         'Set a spend limit or unlink under Linked platforms in Claude Console'
       );
       expect(links[0].getAttribute('href')).toBe('https://platform.claude.com/linked-platforms');
@@ -247,6 +272,10 @@ describe('ClaudeBillingCardView', () => {
   it('explains what removing an existing link does', () => {
     const { document } = parseHTML(render({ status: status('connected') }));
     expect(document.querySelector('details')?.textContent).toContain('Removing the link from Kilo');
+  });
+
+  it('shows the link date in the same UTC format on every runtime', () => {
+    expect(render({ status: status('connected') })).toContain('Linked on 9/16/2026.');
   });
 
   it('offers an organization link on an unlinked personal card', () => {

@@ -53,7 +53,7 @@ describe('session tracking identifiers', () => {
     );
   });
 
-  const requests: GatewayRequest[] = [
+  const requests: Exclude<GatewayRequest, { kind: 'generate_content' }>[] = [
     { kind: 'chat_completions', body: { model: 'test-model', messages: [] } },
     { kind: 'messages', body: { model: 'test-model', messages: [], max_tokens: 100 } },
     { kind: 'responses', body: { model: 'test-model', input: 'Hello' } },

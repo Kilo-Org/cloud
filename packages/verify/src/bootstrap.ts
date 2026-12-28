@@ -1,4 +1,5 @@
 import {
+  WaiterGate,
   abandoned,
   liveness,
   retryAfterSeconds,
@@ -8,40 +9,23 @@ import {
   type CallScope,
   type Liveness,
 } from './flight';
+import { JWKS_MAX_STALE_MS, importKeySet, parseKeySetAges, type KeySetCache } from './jwks';
+import { decodeJws } from './jws';
 import {
-  JWKS_MAX_STALE_MS,
-  importKeySet,
-  parseKeySetAges,
-  type KeySetAges,
-  type KeySetCache,
-} from './jwks';
-import { parseRevocationList, verifyFeedHead, type RevocationFeed } from './revocation';
+  FeedHeadPayloadSchema,
+  parseRevocationList,
+  verifyFeedHead,
+  type RevocationFeed,
+} from './revocation';
+import { withTimeoutSignal } from './timeout';
+import type { UtsBootstrapAnswer, UtsBootstrapSource } from '@kilocode/sts-contracts/service-names';
+
+export type { UtsBootstrapAnswer, UtsBootstrapSource };
 
 /** A bootstrap call that has not answered by then counts as a failure. */
 export const BOOTSTRAP_FETCH_TIMEOUT_MS = 5_000;
 /** Default retry wait after a failed bootstrap call; cold requests meanwhile get 503. */
 export const BOOTSTRAP_RETRY_MS = 5_000;
-
-/**
- * One UTS bootstrap answer (design 7, cold start): the UTS key set with its ages, a signed feed
- * head and its list.
- */
-export type UtsBootstrapAnswer = {
-  /** The UTS key-set body, as `JwksSource` returns it. */
-  jwks: unknown;
-  /**
-   * The key set's ages when the feed Worker answered, as `JwksSource` returns them. Required: an
-   * answer without valid ages is a failed call, so a bootstrap never restarts a key's age.
-   */
-  keyAges: KeySetAges;
-  /** The current head: a compact JWS, as `RevocationFeedSource.head` returns it. */
-  head: string;
-  /** The list bytes that head covers, as `RevocationFeedSource.list` returns them. */
-  list: Uint8Array<ArrayBuffer>;
-};
-
-/** The UTS bootstrap endpoint (phase 3 implements the call). Any rejection is a failed call. */
-export type UtsBootstrapSource = (signal: AbortSignal) => Promise<UtsBootstrapAnswer>;
 
 export type BootstrapRead =
   | { status: 'ready' }
@@ -70,6 +54,8 @@ export function createBootstrap(
   keySet: KeySetCache,
   feed: RevocationFeed
 ): Bootstrap {
+  /** Bounds requests polling another request's bootstrap call; excess answers retryable 503. */
+  const waiters = new WaiterGate();
   let attempt: Attempt | null = null;
   let failure: Failure | null = null;
   let nextAttemptId = 1;
@@ -87,12 +73,34 @@ export function createBootstrap(
     attempt = started;
     startOwned(scope, started, BOOTSTRAP_FETCH_TIMEOUT_MS, async answered => {
       try {
-        const answer = await source(AbortSignal.timeout(BOOTSTRAP_FETCH_TIMEOUT_MS));
+        const answer = await withTimeoutSignal(BOOTSTRAP_FETCH_TIMEOUT_MS, signal =>
+          source(signal)
+        );
         const keyAges = parseKeySetAges(answer.keyAges);
         if (keyAges === null) throw new Error('bootstrap answer without valid key ages');
+        // Decode the head once: its unverified payload names the candidate list hash, which lets
+        // the list be hashed and parsed while the key set imports, and the verification below
+        // reuses the same decode. Nothing installs until the head verifies under a feed key of
+        // the imported set and names that same hash.
+        const candidate = decodeJws(answer.head);
+        const candidatePayload =
+          candidate === null ? null : FeedHeadPayloadSchema.safeParse(candidate.payload);
+        const candidateHash =
+          candidatePayload !== null && candidatePayload.success
+            ? candidatePayload.data.list_hash
+            : null;
+        const listPromise =
+          candidateHash === null ? null : parseRevocationList(candidateHash, answer.list);
+        listPromise?.catch(() => undefined);
         const keys = await importKeySet(answer.jwks, 'uts');
-        const head = await verifyFeedHead(answer.head, kid => keys.feedKeys.get(kid) ?? null);
-        const list = await parseRevocationList(head.listHash, answer.list);
+        const head = await verifyFeedHead(
+          candidate ?? answer.head,
+          kid => keys.feedKeys.get(kid) ?? null
+        );
+        const list =
+          listPromise !== null && candidateHash === head.listHash
+            ? await listPromise
+            : await parseRevocationList(head.listHash, answer.list);
         // Applies whole or not at all: a key set already past its 24-hour limit, counted from the
         // call start, would not be held, so nothing of the answer is installed.
         const now = Date.now();
@@ -102,7 +110,7 @@ export function createBootstrap(
         if (!feed.install({ head, list }, now)) {
           throw new Error('bootstrap head does not count');
         }
-        keySet.install(keys, keyAges, started.startedAt, now);
+        keySet.install(keys, keyAges, started.startedAt, now, answer.incompleteSigners);
         if (attempt?.id === started.id) attempt = null;
         // Clears only this attempt's failure or an older one, never a later attempt's.
         if (failure !== null && failure.attemptId <= started.id) failure = null;
@@ -114,32 +122,47 @@ export function createBootstrap(
     return started;
   }
 
-  return {
-    async load(scope) {
-      let awaited: number | null = null;
-      for (;;) {
-        if (!needed()) return { status: 'ready' };
-        const now = Date.now();
-        if (
-          attempt !== null &&
-          (now >= attempt.startedAt + BOOTSTRAP_FETCH_TIMEOUT_MS || abandoned(attempt, scope, now))
-        ) {
-          // Past its timeout, or its request was cancelled: a failed call, with the retry wait.
-          fail(attempt, Math.min(now, attempt.startedAt + BOOTSTRAP_FETCH_TIMEOUT_MS));
-          continue;
-        }
-        if (attempt !== null) {
-          awaited ??= attempt.id;
-          await sleep(scope, attempt.startedAt + BOOTSTRAP_FETCH_TIMEOUT_MS);
-          continue;
-        }
-        if (failure !== null && (failure.attemptId === awaited || now < failure.retryAt)) {
+  async function loadLoop(scope: CallScope): Promise<BootstrapRead> {
+    let awaited: number | null = null;
+    for (;;) {
+      if (!needed()) return { status: 'ready' };
+      const now = Date.now();
+      if (
+        attempt !== null &&
+        (now >= attempt.startedAt + BOOTSTRAP_FETCH_TIMEOUT_MS || abandoned(attempt, scope, now))
+      ) {
+        // Past its timeout, or its request was cancelled: a failed call, with the retry wait.
+        fail(attempt, Math.min(now, attempt.startedAt + BOOTSTRAP_FETCH_TIMEOUT_MS));
+        continue;
+      }
+      if (attempt !== null) {
+        awaited ??= attempt.id;
+        const deadlineAt = attempt.startedAt + BOOTSTRAP_FETCH_TIMEOUT_MS;
+        if (attempt.owner !== scope.id && !waiters.acquire(scope, deadlineAt, now)) {
           return {
             status: 'unavailable',
-            retryAfterSeconds: retryAfterSeconds(failure.retryAt, now),
+            retryAfterSeconds: 1,
           };
         }
-        awaited = start(scope, now).id;
+        await sleep(scope, deadlineAt);
+        continue;
+      }
+      if (failure !== null && (failure.attemptId === awaited || now < failure.retryAt)) {
+        return {
+          status: 'unavailable',
+          retryAfterSeconds: retryAfterSeconds(failure.retryAt, now),
+        };
+      }
+      awaited = start(scope, now).id;
+    }
+  }
+
+  return {
+    async load(scope) {
+      try {
+        return await loadLoop(scope);
+      } finally {
+        waiters.release(scope);
       }
     },
     prefetch(scope) {

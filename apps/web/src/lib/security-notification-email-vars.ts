@@ -1,4 +1,5 @@
-import { RawHtml, escapeHtml } from '@kilocode/web-shared/lib/email';
+import { escapeHtml } from '@kilocode/app-shared/email-theme';
+import { RawHtml } from '@kilocode/web-shared/lib/email';
 
 type SecurityFindingEmailVarsInput = {
   severity: string;

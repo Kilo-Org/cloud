@@ -15,17 +15,3 @@ export function serviceBindingProps(context: { executionCtx?: unknown }): unknow
     return undefined;
   }
 }
-
-export function bindingCallerAcceptance(mode: string | undefined) {
-  switch (mode) {
-    case undefined:
-    case '':
-      return 'legacy-only';
-    case 'legacy-only':
-    case 'legacy-and-binding':
-    case 'binding-only':
-      return mode;
-    default:
-      return null;
-  }
-}

@@ -358,7 +358,9 @@ vi.mock('@/components/ui/text', async importOriginal => {
   const { EYEBROW_LATIN_DISPLAY } = await importOriginal<typeof TextModule>();
   return { EYEBROW_LATIN_DISPLAY, Text: 'Text', TextClassContext: createContext('') };
 });
-vi.mock('@/lib/auth/auth-context', () => ({ useAuth: () => state.auth }));
+vi.mock('@/lib/auth/auth-context', () => ({
+  useAuth: () => ({ ...state.auth, hasSession: state.auth.token != null }),
+}));
 vi.mock('@/lib/organization-context', () => ({
   useOrganization: () => ({
     ...state.organization,
@@ -424,6 +426,10 @@ vi.mock('@/lib/hooks/use-agent-sessions', () => ({
     throw new Error('Live list must not mount stored history');
   },
 }));
+vi.mock('@/lib/hooks/use-session-mutations', () => {
+  const renameSession = vi.fn();
+  return { useSessionMutations: () => ({ renameSession }) };
+});
 const row: ActiveSession = {
   id: 'live-1',
   status: 'running',

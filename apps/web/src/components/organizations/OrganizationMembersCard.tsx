@@ -49,9 +49,10 @@ import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { useTRPC } from '@/lib/trpc/utils';
 import { invitedEmailStatusLabel } from './members/invited-email-status';
 import {
-  canManageOrganization,
-  canManageOrganizationOwners,
+  assignableOrganizationRoles,
+  invitableOrganizationRoles,
 } from '@kilocode/app-shared/organizations';
+import { isSalesDemoOrganizationSettings } from '@/lib/organizations/sales-demo-sort';
 
 const formatDate = (dateString: string) => {
   return new Date(dateString).toLocaleDateString('en-US', {
@@ -87,10 +88,10 @@ function DailyUsageLimitDisplay({ member, isSalesDemo }: DailyUsageLimitDisplayP
 }
 
 const canManageMembers = (role: OrganizationRole, isKiloAdmin: boolean): boolean =>
-  isKiloAdmin || canManageOrganization(role);
+  assignableOrganizationRoles(role, { isKiloAdmin }).length > 0;
 
 const canInviteMembers = (role: OrganizationRole, isKiloAdmin: boolean): boolean =>
-  canManageMembers(role, isKiloAdmin) || role === 'billing_manager';
+  invitableOrganizationRoles(role, { isKiloAdmin }).length > 0;
 
 /**
  * True when the viewer may act on `targetRole`'s membership or invitation.
@@ -101,7 +102,7 @@ const canActOnMemberRole = (
   currentUserRole: OrganizationRole,
   isKiloAdmin: boolean,
   targetRole: OrganizationRole
-): boolean => isKiloAdmin || targetRole !== 'owner' || canManageOrganizationOwners(currentUserRole);
+): boolean => assignableOrganizationRoles(currentUserRole, { isKiloAdmin }).includes(targetRole);
 
 // Business rules for member removal:
 // - Kilo admins can remove anyone
@@ -230,7 +231,10 @@ function InvitedBadge({ member }: InvitedBadgeProps) {
   const isFailed = member.emailStatus === 'failed';
   const variant = isFailed ? 'destructive' : 'secondary';
 
-  const canCopy = canManageMembers(currentUserRole, isKiloAdmin) && 'inviteUrl' in member;
+  const canCopy =
+    canManageMembers(currentUserRole, isKiloAdmin) &&
+    'inviteUrl' in member &&
+    member.inviteUrl !== undefined;
 
   const handleCopy = async (e: React.MouseEvent) => {
     e.preventDefault();
@@ -238,7 +242,7 @@ function InvitedBadge({ member }: InvitedBadgeProps) {
 
     // The member variant strips the invite URL, so the copy action is only
     // available on the admin-and-above variant that still carries it.
-    if (!('inviteUrl' in member)) {
+    if (!('inviteUrl' in member) || member.inviteUrl === undefined) {
       return;
     }
 
@@ -736,7 +740,9 @@ export function OrganizationAdminMembers({
                             </span>
                             <DailyUsageLimitDisplay
                               member={member}
-                              isSalesDemo={organizationData.settings.is_sales_demo === true}
+                              isSalesDemo={isSalesDemoOrganizationSettings(
+                                organizationData.settings
+                              )}
                             />
                           </div>
                           <ChildTeamsControl
@@ -764,6 +770,7 @@ export function OrganizationAdminMembers({
                                 onClick={() => setEditingMemberId(memberId)}
                                 className="h-8 w-8 p-0"
                                 title="Edit member"
+                                aria-label="Edit member"
                               >
                                 <UserPen className="h-4 w-4" />
                               </Button>
@@ -797,6 +804,7 @@ export function OrganizationAdminMembers({
                               onClick={() => setEditingMemberId(null)}
                               className="h-8 w-8 p-0"
                               title="Cancel editing"
+                              aria-label="Cancel editing"
                             >
                               <ChevronRight className="h-4 w-4" />
                             </Button>

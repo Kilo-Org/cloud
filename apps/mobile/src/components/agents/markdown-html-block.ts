@@ -33,6 +33,8 @@ const LINE_START_MARKER =
   /^(?:#{1,6}(?=\s|$)|[-+*](?=\s|$)|>|[=-]+[ \t]*$|`{3,}|~{3,}|(?:[*_][ \t]*){3,}$)/;
 const ORDERED_MARKER = /^(\d{1,9})([.)])(?=\s|$)/;
 const CODE_LANGUAGE = /^language-([\w+#.-]+)$/;
+/** Sparse HTML tables fall back to HTML once padding would exceed this multiple of their cells. */
+const MAX_TABLE_PADDING_RATIO = 4;
 
 /** Text that would start a list, heading, or quote at a line start keeps reading as text. */
 function escapeLineStart(line: string): string {
@@ -159,9 +161,27 @@ function tableRows(context: ConvertContext, table: HtmlElement): TableRow[] | nu
  * escape of its own.
  */
 function escapeCellPipes(content: string): string {
-  return content.replaceAll(/(\\*)\|/g, (run: string, slashes: string) =>
-    slashes.length % 2 === 0 ? `${slashes}\\|` : run
-  );
+  let pipe = content.indexOf('|');
+  if (pipe === -1) {
+    return content;
+  }
+  const parts: string[] = [];
+  let cursor = 0;
+  while (pipe !== -1) {
+    let start = pipe;
+    while (start > cursor && content[start - 1] === '\\') {
+      start -= 1;
+    }
+    if ((pipe - start) % 2 === 0) {
+      parts.push(content.slice(cursor, pipe), String.raw`\|`);
+    } else {
+      parts.push(content.slice(cursor, pipe + 1));
+    }
+    cursor = pipe + 1;
+    pipe = content.indexOf('|', cursor);
+  }
+  parts.push(content.slice(cursor));
+  return parts.join('');
 }
 
 function cellMarkdown(context: ConvertContext, cell: HtmlElement): string | null {
@@ -192,19 +212,25 @@ function tableLines(context: ConvertContext, table: HtmlElement): string[] | nul
   if (!headerValid || !bodyValid || header.cells.length === 0) {
     return null;
   }
+  let actualCells = 0;
+  for (const row of rows) {
+    actualCells += row.cells.length;
+  }
+  const paddedCells = header.cells.length * rows.length - actualCells;
+  if (paddedCells > actualCells * MAX_TABLE_PADDING_RATIO) {
+    return null;
+  }
   const lines: string[] = [];
   for (const row of rows) {
     const cells = row.cells.map(cell => cellMarkdown(context, cell));
     if (cells.includes(null)) {
       return null;
     }
-    const padded = [
-      ...cells,
-      ...Array.from({ length: header.cells.length - cells.length }, () => ''),
-    ];
-    lines.push(`| ${padded.join(' | ')} |`);
+    const padding = header.cells.length - cells.length;
+    const separator = ' | '.repeat(cells.length === 0 ? padding - 1 : padding);
+    lines.push(`| ${cells.join(' | ')}${separator} |`);
     if (row === header) {
-      lines.push(`| ${padded.map(() => '---').join(' | ')} |`);
+      lines.push(`| ${'--- | '.repeat(header.cells.length - 1)}--- |`);
     }
   }
   return lines;

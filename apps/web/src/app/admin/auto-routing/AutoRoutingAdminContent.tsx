@@ -8,6 +8,7 @@ import {
   type AutoRoutingAnalyticsPeriod,
   type AutoRoutingClassifierAnalyticsResponse,
   type AutoRoutingClassifierModelResponse,
+  type UpdateClassifierModelRequest,
 } from '@kilocode/auto-routing-contracts';
 import React, { useEffect, useState, type ReactNode } from 'react';
 import { useMutation, useQuery, useQueryClient, type UseQueryResult } from '@tanstack/react-query';
@@ -31,7 +32,8 @@ import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs';
 import { cn } from '@/lib/utils';
 import { useTRPC } from '@/lib/trpc/utils';
 import { pinnedModelFor, RouterBenchmarksSection } from './BenchmarksSection';
-import { parseAdminResponse } from './admin-fetch';
+import { adminRetryDelay, parseAdminResponse } from './admin-fetch';
+import { RegionalClassifierCard } from './RegionalClassifierCard';
 import { useSystemOneModelOptions } from './system-one-models';
 
 const periods: Array<{ value: AutoRoutingAnalyticsPeriod; label: string }> = [
@@ -49,11 +51,11 @@ async function fetchClassifierModel() {
   );
 }
 
-async function saveClassifierModel(model: string | null) {
+async function saveClassifierModel(update: UpdateClassifierModelRequest) {
   const response = await adminFetch('/admin/api/auto-routing/classifier-model', {
     method: 'PUT',
     headers: { 'content-type': 'application/json' },
-    body: JSON.stringify({ model }),
+    body: JSON.stringify(update),
   });
   return parseAdminResponse<AutoRoutingClassifierModelResponse>(
     response,
@@ -379,9 +381,12 @@ function ClassifierTab({
   }, [classifierModelQuery.data?.override, classifierModelQuery.data?.model]);
 
   const saveMutation = useMutation({
-    mutationFn: saveClassifierModel,
+    mutationFn: (model: string | null) => saveClassifierModel({ model }),
     onSuccess: (data, model) => {
-      queryClient.setQueryData(['auto-routing', 'classifier-model'], data);
+      queryClient.setQueryData<AutoRoutingClassifierModelResponse>(
+        ['auto-routing', 'classifier-model'],
+        previous => ({ ...data, regional: previous?.regional ?? data.regional })
+      );
       setSelectedModel(data.override ?? data.model);
       if (model === null) {
         toast.success(`Override cleared — ${data.model} in effect`);
@@ -491,11 +496,29 @@ function ClassifierTab({
         </CardContent>
       </Card>
 
+      {classifierModelQuery.data?.regional ? (
+        <RegionalClassifierCard
+          regional={classifierModelQuery.data.regional}
+          models={systemOneModelsQuery.data ?? []}
+          isLoading={systemOneModelsQuery.isLoading}
+          error={classifierModelError ?? systemOneModelsError}
+          save={async regionalModel => {
+            const queryKey = ['auto-routing', 'classifier-model'];
+            const data = await saveClassifierModel({ regionalModel });
+            // A read that started before the save would restore the old value.
+            await queryClient.cancelQueries({ queryKey });
+            queryClient.setQueryData<AutoRoutingClassifierModelResponse>(queryKey, previous =>
+              previous ? { ...previous, regional: data.regional } : data
+            );
+          }}
+        />
+      ) : null}
+
       <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
         <div>
           <h2 className="text-lg font-semibold">Classifier Analytics</h2>
           <p className="text-muted-foreground text-sm">
-            OpenRouter credits are reported as credits.
+            Costs are OpenRouter credits, or USD for regional calls on the Vercel AI Gateway.
           </p>
         </div>
         <div
@@ -561,10 +584,10 @@ function ClassifierTab({
             <MetricCard
               title="Classifier Cost"
               value={formatCredits(summary?.totalCostCredits ?? 0)}
-              detail="OpenRouter credits"
+              detail="OpenRouter credits and Vercel USD"
               icon={DollarSign}
               loading={analyticsQuery.isLoading}
-              help="Summed OpenRouter classifier cost in OpenRouter credits, not USD."
+              help="Summed classifier cost: OpenRouter credits, plus the USD list price of regional calls on the Vercel AI Gateway."
             />
             <MetricCard
               title="Classifier Errors"
@@ -594,10 +617,12 @@ export function AutoRoutingAdminContent() {
   const classifierModelQuery = useQuery({
     queryKey: ['auto-routing', 'classifier-model'],
     queryFn: fetchClassifierModel,
+    retryDelay: adminRetryDelay,
   });
   const analyticsQuery = useQuery({
     queryKey: ['auto-routing', 'classifier-analytics', period],
     queryFn: () => fetchClassifierAnalytics(period),
+    retryDelay: adminRetryDelay,
   });
   const systemOneModelsQuery = useSystemOneModelOptions();
 
@@ -624,6 +649,9 @@ export function AutoRoutingAdminContent() {
             // the REST list (query key prefix ['openrouter-models']) and the tRPC
             // model selector list the app shell and the newer pickers use.
             void queryClient.invalidateQueries({ queryKey: ['openrouter-models'] });
+            void queryClient.invalidateQueries({
+              queryKey: ['auto-routing', 'benchmark-registry'],
+            });
             void queryClient.invalidateQueries({
               queryKey: trpc.models.selectorList.queryKey(),
             });

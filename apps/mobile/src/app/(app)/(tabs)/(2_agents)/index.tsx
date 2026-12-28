@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useState } from 'react';
+import { isGitHubAppInstallNonRetryableErrorCode } from '@kilocode/app-shared/integrations-errors';
 import * as WebBrowser from 'expo-web-browser';
 import { useFocusEffect, useLocalSearchParams, useRouter } from 'expo-router';
 import { Alert, AppState, Platform } from 'react-native';
@@ -58,48 +59,73 @@ export function buildGitHubInstallOutcomeAlert(
       };
     }
     case 'error': {
-      if (result.code === 'install_state_user_mismatch') {
+      if (!isGitHubAppInstallNonRetryableErrorCode(result.code)) {
         return {
-          title: i18n.t('agents.githubInstall.accountMismatchTitle'),
-          message: i18n.t('agents.githubInstall.accountMismatchMessage'),
-          buttons: [{ text: i18n.t('common.back') }],
+          title: i18n.t('agents.githubInstall.didNotCompleteTitle'),
+          message: i18n.t('agents.githubInstall.didNotCompleteMessage'),
+          buttons: [{ text: i18n.t('common.tryAgain'), onPress: onRetry }],
         };
       }
-      if (result.code === 'not_installation_admin') {
-        return {
-          title: i18n.t('agents.githubInstall.cannotCompleteTitle'),
-          message: i18n.t('agents.githubInstall.notAdminMessage'),
-          buttons: [{ text: i18n.t('common.back') }],
-        };
+      const back = { text: i18n.t('common.back') };
+      switch (result.code) {
+        case 'install_state_user_mismatch': {
+          return {
+            title: i18n.t('agents.githubInstall.accountMismatchTitle'),
+            message: i18n.t('agents.githubInstall.accountMismatchMessage'),
+            buttons: [back],
+          };
+        }
+        case 'not_installation_admin': {
+          return {
+            title: i18n.t('agents.githubInstall.cannotCompleteTitle'),
+            message: i18n.t('agents.githubInstall.notAdminMessage'),
+            buttons: [back],
+          };
+        }
+        case 'installation_already_claimed': {
+          return {
+            title: i18n.t('agents.githubInstall.cannotCompleteTitle'),
+            message: i18n.t('agents.githubInstall.alreadyClaimedMessage'),
+            buttons: [back],
+          };
+        }
+        case 'installation_unavailable': {
+          return {
+            title: i18n.t('agents.githubInstall.cannotCompleteTitle'),
+            message: i18n.t('agents.githubInstall.installationUnavailableMessage'),
+            buttons: [back],
+          };
+        }
+        case 'multiple_installations_disabled': {
+          // The organization already holds a connection, so reinstalling from
+          // the same entry reaches the same refusal; a retry would only reopen
+          // it.
+          return {
+            title: i18n.t('agents.githubInstall.cannotCompleteTitle'),
+            message: i18n.t('agents.githubInstall.multipleInstallationsMessage'),
+            buttons: [back],
+          };
+        }
+        case 'shared_installation_disabled':
+        case 'incompatible_workflow':
+        case 'installation_start_refused': {
+          // Refusals without dedicated mobile copy get the generic
+          // non-retryable fallback instead of opening a futile retry or
+          // naming the wrong refusal cause.
+          return {
+            title: i18n.t('agents.githubInstall.cannotCompleteTitle'),
+            message: i18n.t('agents.githubInstall.didNotCompleteMessage'),
+            buttons: [back],
+          };
+        }
+        default: {
+          return {
+            title: i18n.t('agents.githubInstall.cannotCompleteTitle'),
+            message: i18n.t('agents.githubInstall.didNotCompleteMessage'),
+            buttons: [back],
+          };
+        }
       }
-      if (result.code === 'installation_already_claimed') {
-        return {
-          title: i18n.t('agents.githubInstall.cannotCompleteTitle'),
-          message: i18n.t('agents.githubInstall.alreadyClaimedMessage'),
-          buttons: [{ text: i18n.t('common.back') }],
-        };
-      }
-      if (result.code === 'installation_unavailable') {
-        return {
-          title: i18n.t('agents.githubInstall.cannotCompleteTitle'),
-          message: i18n.t('agents.githubInstall.installationUnavailableMessage'),
-          buttons: [{ text: i18n.t('common.back') }],
-        };
-      }
-      // The organization already holds a connection, so reinstalling from the
-      // same entry reaches the same refusal; a retry would only reopen it.
-      if (result.code === 'multiple_installations_disabled') {
-        return {
-          title: i18n.t('agents.githubInstall.cannotCompleteTitle'),
-          message: i18n.t('agents.githubInstall.multipleInstallationsMessage'),
-          buttons: [{ text: i18n.t('common.back') }],
-        };
-      }
-      return {
-        title: i18n.t('agents.githubInstall.didNotCompleteTitle'),
-        message: i18n.t('agents.githubInstall.didNotCompleteMessage'),
-        buttons: [{ text: i18n.t('common.tryAgain'), onPress: onRetry }],
-      };
     }
     default: {
       return null;
@@ -181,21 +207,27 @@ export default function AgentSessionList() {
     return subscribeToGitHubInstallReturnOutcome(consumeReturnOutcome);
   }, [consumeReturnOutcome]);
 
-  // Only tab focus can show the one-time alert. Settings can return without
-  // changing route focus, so also retry recovery when the app becomes active.
+  // Run glanceable recovery on tab focus and again when the app becomes active:
+  // Settings can return without changing route focus. On iOS,
+  // recoverGlanceableActivityKit() clears a denied ActivityKit surface and
+  // replays eligible work once the stored identity still owns the snapshot.
   useFocusEffect(
     useCallback(() => {
       void recoverGlanceableActivityKit();
       // A widget press that patched its marker before JS subscribed is picked
       // up here: the intent cannot run this JS itself, so the foreground is
       // the first moment the press can be answered. The marker rides the iOS
-      // widget timeline, so the sweep finds nothing on Android and the same
-      // call runs unchanged on both platforms.
-      void runPendingWidgetActions();
+      // widget timeline, so the sweep is iOS-only; metro.config.js empties the
+      // module on Android.
+      if (Platform.OS === 'ios') {
+        void runPendingWidgetActions();
+      }
       const subscription = AppState.addEventListener('change', state => {
         if (state === 'active') {
           void recoverGlanceableActivityKit();
-          void runPendingWidgetActions();
+          if (Platform.OS === 'ios') {
+            void runPendingWidgetActions();
+          }
         }
       });
       return () => {

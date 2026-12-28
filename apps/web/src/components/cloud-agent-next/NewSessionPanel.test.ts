@@ -2,14 +2,72 @@ import { afterEach, beforeAll, beforeEach, describe, expect, it, jest } from '@j
 import { createRequire } from 'node:module';
 import React, { act, createElement } from 'react';
 import { createRoot } from 'react-dom/client';
+import { QueryClient, QueryClientProvider, type UseQueryOptions } from '@tanstack/react-query';
+import type * as ReactQueryModule from '@tanstack/react-query';
+import { TRPCClientError } from '@trpc/client';
+import { createStore, Provider } from 'jotai';
+import type * as JotaiModule from 'jotai';
 import type { EnvironmentSummary } from '@kilocode/cloud-agent-profile';
-
+import type { StackedWorkspaceSource } from './stacked-workspace-preparation';
+import { stackedWorkspaceTargetAtom } from './store/stacked-workspace-atoms';
+import { repositoryProviderOnboardingActiveAtom } from './store/new-session-availability-atom';
+import type * as RepositoryPartitionsModule from './repository-partitions';
 import type { NewSessionPanel as NewSessionPanelComponent } from './NewSessionPanel';
 
 (globalThis as typeof globalThis & { React: typeof React }).React = React;
 
+// The slash-command popover uses cmdk, which observes its list size and
+// schedules frame callbacks.
+if (typeof globalThis.ResizeObserver === 'undefined') {
+  Object.defineProperty(globalThis, 'ResizeObserver', {
+    configurable: true,
+    value: class {
+      observe() {}
+      unobserve() {}
+      disconnect() {}
+    },
+  });
+}
+if (typeof globalThis.requestAnimationFrame === 'undefined') {
+  Object.defineProperty(globalThis, 'requestAnimationFrame', {
+    configurable: true,
+    value: () => 0,
+  });
+}
+if (typeof globalThis.cancelAnimationFrame === 'undefined') {
+  Object.defineProperty(globalThis, 'cancelAnimationFrame', {
+    configurable: true,
+    value: () => {},
+  });
+}
+
 const mockRouterPush = jest.fn();
 const mockQueryOptions = jest.fn<(options: unknown) => void>();
+const mockPartitionRepositories = jest.fn();
+let mockDefaultCommands: { name: string; description?: string }[] = [];
+
+jest.mock('./repository-partitions', () => {
+  const actual = jest.requireActual<typeof RepositoryPartitionsModule>('./repository-partitions');
+  return {
+    ...actual,
+    partitionRepositories: (...args: Parameters<typeof actual.partitionRepositories>) => {
+      mockPartitionRepositories(...args);
+      return actual.partitionRepositories(...args);
+    },
+  };
+});
+type MockModelPreferences = {
+  lastSelected: { model: string; variant?: string } | null | undefined;
+  isLoading: boolean;
+  setLastSelected: jest.Mock;
+};
+let mockModelPreferences: MockModelPreferences = {
+  lastSelected: null,
+  isLoading: false,
+  setLastSelected: jest.fn(),
+};
+let mockModelComboboxValue: string | undefined;
+const mockStorage = new Map<string, string>();
 const mockQueryClient = {
   setQueryData: jest.fn(),
   invalidateQueries: jest.fn(),
@@ -24,7 +82,11 @@ let mockEligibility: { isEligible: boolean; accessLevel: 'full' | 'limited'; bal
   balance: 0,
 };
 let mockProfile: unknown;
+let mockCombinedProfiles: unknown;
+const mockProfileDetailsById = new Map<string, unknown>();
+let mockRepoBindings: unknown[] = [];
 let mockEnvironmentListFailed = true;
+let mockGetStackedWorkspaceSource: (() => Promise<StackedWorkspaceSource>) | undefined;
 let mockUploadUrlRequest:
   | { messageUuid: string; attachmentId: string; contentLength: number }
   | undefined;
@@ -67,8 +129,11 @@ const mockRepository = {
   platformIntegrationId: 'integration-1',
 };
 let mockRepositories = [mockRepository];
+let mockGithubIntegrationInstalled = true;
+let mockGitlabIntegrationInstalled = true;
 let mockEnvironments: EnvironmentSummary[] = [];
 let mockBillingMode: 'shadow' | 'paid' | undefined;
+const emptyMockRepositories: never[] = [];
 
 function mockQueryResult(options: { __testKind?: string }) {
   const kind = options.__testKind ?? '';
@@ -87,21 +152,33 @@ function mockQueryResult(options: { __testKind?: string }) {
     return { ...base, data: mockEligibility };
   }
   if (kind.endsWith('listGitHubRepositories')) {
-    return { ...base, data: { repositories: mockRepositories, integrationInstalled: true } };
+    return {
+      ...base,
+      data: {
+        repositories: mockRepositories,
+        integrationInstalled: mockGithubIntegrationInstalled,
+      },
+    };
   }
   if (kind.endsWith('listGitLabRepositories')) {
-    return { ...base, data: { repositories: [], integrationInstalled: true } };
+    return {
+      ...base,
+      data: {
+        repositories: emptyMockRepositories,
+        integrationInstalled: mockGitlabIntegrationInstalled,
+      },
+    };
   }
   if (kind.endsWith('listBitbucketRepositories')) {
-    return { ...base, data: { status: 'unavailable', repositories: [] } };
+    return { ...base, data: { status: 'unavailable', repositories: emptyMockRepositories } };
   }
   if (kind.endsWith('bitbucket.getStatus')) {
     return { ...base, data: { status: 'unavailable' } };
   }
   if (kind.endsWith('recentRepositories')) {
-    return { ...base, data: { repositories: [] } };
+    return { ...base, data: { repositories: emptyMockRepositories } };
   }
-  if (kind === 'cloudAgentNext.getSandboxSelectionOptions') {
+  if (kind.endsWith('cloudAgentNext.getSandboxSelectionOptions')) {
     return {
       ...base,
       data: {
@@ -117,7 +194,7 @@ function mockQueryResult(options: { __testKind?: string }) {
   if (kind === 'computeBilling.rates') {
     return { ...base, data: [{ instance: 'standard-3', hourlyUsd: 0.18, available: true }] };
   }
-  if (kind === 'computeBilling.personalBillingMode') {
+  if (kind === 'computeBilling.containerPolicy') {
     return mockBillingMode
       ? { ...base, data: { billingMode: mockBillingMode } }
       : { ...base, isError: true };
@@ -143,15 +220,26 @@ function mockMutationResult(options: { __testKind?: string }) {
   return { mutateAsync: jest.fn(async () => undefined), isPending: false };
 }
 
-jest.mock('@tanstack/react-query', () => ({
-  useQuery: (options: { __testKind?: string }) => mockQueryResult(options),
-  useMutation: (options: { __testKind?: string }) => mockMutationResult(options),
-  useQueryClient: () => mockQueryClient,
-}));
+jest.mock('@tanstack/react-query', () => {
+  const actual = jest.requireActual<typeof ReactQueryModule>('@tanstack/react-query');
+  return {
+    ...actual,
+    useQuery: (options: UseQueryOptions & { __testKind?: string }) =>
+      mockGetStackedWorkspaceSource && options.queryKey[0] === 'stacked-workspace-source'
+        ? actual.useQuery(options)
+        : mockQueryResult(options),
+    useMutation: (options: { __testKind?: string }) => mockMutationResult(options),
+    useQueryClient: () => mockQueryClient,
+  };
+});
 
 jest.mock('@/lib/trpc/utils', () => ({
   useTRPC: () => mockCreateTrpc(),
-  useRawTRPCClient: () => ({}),
+  useRawTRPCClient: () => ({
+    organizations: {
+      cloudAgentNext: { getStackedWorkspaceSource: { query: mockGetStackedWorkspaceSource } },
+    },
+  }),
 }));
 
 jest.mock('next/navigation', () => ({
@@ -160,15 +248,9 @@ jest.mock('next/navigation', () => ({
   useSearchParams: () => new URLSearchParams(),
 }));
 
-jest.mock('jotai', () => ({
-  atom: () => ({}),
-  useAtom: () => [null, jest.fn()],
-  useSetAtom: () => jest.fn(),
-}));
-
 jest.mock('@/components/cloud-agent/store/session-form-atoms', () => ({
-  selectedProfileIdAtom: {},
-  resetSessionFormAtom: {},
+  selectedProfileIdAtom: jest.requireActual<typeof JotaiModule>('jotai').atom(null),
+  resetSessionFormAtom: jest.requireActual<typeof JotaiModule>('jotai').atom(null),
 }));
 
 jest.mock('./local-sessions/LocalSessionsProvider', () => ({
@@ -185,10 +267,24 @@ jest.mock('./local-sessions/LocalSessionsProvider', () => ({
 }));
 
 jest.mock('@/hooks/useCloudAgentProfiles', () => ({
-  useProfiles: () => ({ data: [] }),
-  useCombinedProfiles: () => ({ data: undefined }),
-  useProfile: () => ({ data: mockProfile }),
-  useRepoBindings: () => ({ data: [] }),
+  useProfileMetadata: () => ({ data: [] }),
+  useCombinedProfileMetadata: () => ({ data: undefined }),
+  useProfiles: () => ({
+    data: [],
+    isLoading: false,
+    error: null,
+    refetch: jest.fn(),
+  }),
+  useCombinedProfiles: () => ({
+    data: mockCombinedProfiles,
+    isLoading: false,
+    error: null,
+    refetch: jest.fn(),
+  }),
+  useProfile: (profileId: string) => ({
+    data: mockProfileDetailsById.get(profileId) ?? mockProfile,
+  }),
+  useRepoBindings: () => ({ data: mockRepoBindings }),
 }));
 
 jest.mock('@/hooks/useRefreshRepositories', () => ({
@@ -239,13 +335,25 @@ jest.mock('@/lib/hooks/use-openrouter-models', () => ({
 }));
 
 jest.mock('@/lib/hooks/use-model-preferences', () => ({
-  useModelPreferences: () => ({ lastSelected: undefined, setLastSelected: jest.fn() }),
+  useModelPreferences: () => mockModelPreferences,
+}));
+
+jest.mock('@/lib/localStorage', () => ({
+  safeLocalStorage: {
+    getItem: (key: string) => mockStorage.get(key) ?? null,
+    setItem: (key: string, value: string) => {
+      mockStorage.set(key, value);
+    },
+    removeItem: (key: string) => {
+      mockStorage.delete(key);
+    },
+  },
 }));
 
 jest.mock(
   '@cloud-agent-shared',
   () => ({
-    commandsOrDefault: () => [],
+    commandsOrDefault: () => mockDefaultCommands,
   }),
   { virtual: true }
 );
@@ -275,7 +383,12 @@ jest.mock('./CloudAgentModeCombobox', () => ({
       )
     ),
 }));
-jest.mock('@/components/shared/ModelCombobox', () => ({ ModelCombobox: () => null }));
+jest.mock('@/components/shared/ModelCombobox', () => ({
+  ModelCombobox: ({ value }: { value?: string }) => {
+    mockModelComboboxValue = value;
+    return null;
+  },
+}));
 jest.mock('@/components/shared/VariantCombobox', () => ({ VariantCombobox: () => null }));
 jest.mock('@/components/shared/InsufficientBalanceBanner', () => ({
   InsufficientBalanceBanner: () => null,
@@ -330,6 +443,27 @@ type LinkedomParseHtml = (html: string) => {
   };
 };
 
+function installMockWindowStorage() {
+  const storage = {
+    getItem: (key: string) => mockStorage.get(key) ?? null,
+    setItem: (key: string, value: string) => {
+      mockStorage.set(key, value);
+    },
+    removeItem: (key: string) => {
+      mockStorage.delete(key);
+    },
+    clear: () => mockStorage.clear(),
+    key: (index: number) => Array.from(mockStorage.keys())[index] ?? null,
+    get length() {
+      return mockStorage.size;
+    },
+  };
+  Object.defineProperty(globalThis.window, 'localStorage', {
+    configurable: true,
+    value: storage,
+  });
+}
+
 function installLinkedomDom(): { cleanup: () => void; container: HTMLElement } {
   const requireFromHere = createRequire(__filename);
   const loadLinkedom = (): { parseHTML: LinkedomParseHtml } => {
@@ -366,6 +500,15 @@ function installLinkedomDom(): { cleanup: () => void; container: HTMLElement } {
     Event: window.Event,
     IS_REACT_ACT_ENVIRONMENT: true,
   });
+
+  // Linkedom has no layout, so the slash-command autocomplete's scrollIntoView
+  // call would otherwise throw inside its effect.
+  if (!('scrollIntoView' in window.HTMLElement.prototype)) {
+    Object.defineProperty(window.HTMLElement.prototype, 'scrollIntoView', {
+      configurable: true,
+      value: () => {},
+    });
+  }
 
   const container = document.getElementById('root');
   if (!container) throw new Error('linkedom root missing');
@@ -416,6 +559,29 @@ function changeFileInput(container: HTMLElement, files: File[]) {
   onChange({ target: { files, value: '' } });
 }
 
+function collectRepositoryFullNames(node: unknown, names: string[]) {
+  if (!node || typeof node !== 'object') return;
+  if (Array.isArray(node)) {
+    for (const child of node) collectRepositoryFullNames(child, names);
+    return;
+  }
+  const element = node as { props?: Record<string, unknown> };
+  const repo = element.props?.repo as { fullName?: string } | undefined;
+  if (repo?.fullName) names.push(repo.fullName);
+  collectRepositoryFullNames(element.props?.children, names);
+}
+
+function changeTextareaValue(container: HTMLElement, value: string) {
+  let onChange: ((event: { target: { value: string } }) => void) | undefined;
+  walkFiber(rootFiber(container), fiber => {
+    if (fiber.type === 'textarea' && typeof fiber.memoizedProps?.onChange === 'function') {
+      onChange = fiber.memoizedProps.onChange as typeof onChange;
+    }
+  });
+  if (!onChange) throw new Error('textarea onChange not found on fiber tree');
+  onChange({ target: { value } });
+}
+
 async function waitForStartButton(container: HTMLElement): Promise<HTMLButtonElement> {
   for (let attempt = 0; attempt < 80; attempt += 1) {
     await act(async () => {
@@ -456,6 +622,51 @@ type HandoffDraft = {
 };
 
 let NewSessionPanel: typeof NewSessionPanelComponent;
+
+describe('NewSessionPanel slash-command combobox', () => {
+  it('exposes combobox state and links to the active option', async () => {
+    jest.clearAllMocks();
+    mockRepositories = [mockRepository];
+    mockEnvironments = [];
+    mockEnvironmentListFailed = false;
+    mockDefaultCommands = [{ name: 'help', description: 'Show help' }];
+    const dom = installLinkedomDom();
+    const root = createRoot(dom.container);
+
+    try {
+      act(() => root.render(createElement(NewSessionPanel, {})));
+      await waitForStartButton(dom.container);
+      act(() => changeTextareaValue(dom.container, '/'));
+
+      const textarea = dom.container.querySelector('textarea');
+      if (!textarea) throw new Error('textarea missing');
+      expect(textarea.getAttribute('role')).toBe('combobox');
+      expect(textarea.getAttribute('aria-expanded')).toBe('true');
+      expect(textarea.getAttribute('aria-autocomplete')).toBe('list');
+
+      const listboxId = textarea.getAttribute('aria-controls');
+      expect(listboxId).toBeTruthy();
+      const activeId = textarea.getAttribute('aria-activedescendant');
+      expect(activeId).toBe(`${listboxId}-option-0`);
+
+      const document = dom.container.ownerDocument;
+      const listbox = document.getElementById(listboxId!);
+      expect(listbox?.getAttribute('role')).toBe('listbox');
+      const activeOption = document.getElementById(activeId!);
+      expect(activeOption?.getAttribute('role')).toBe('option');
+      expect(activeOption?.getAttribute('aria-selected')).toBe('true');
+      expect(activeOption?.textContent).toContain('/help');
+
+      act(() => changeTextareaValue(dom.container, ''));
+      expect(textarea.getAttribute('aria-expanded')).toBe('false');
+      expect(textarea.hasAttribute('aria-controls')).toBe(false);
+    } finally {
+      act(() => root.unmount());
+      dom.cleanup();
+      mockDefaultCommands = [];
+    }
+  });
+});
 
 beforeAll(async () => {
   ({ NewSessionPanel } = await import('./NewSessionPanel'));
@@ -614,6 +825,214 @@ describe.each(scenarios)('$label NewSessionPanel context layout', scenario => {
   });
 });
 
+describe('NewSessionPanel stacked workspace preflight', () => {
+  it('blocks button and keyboard submission after a denied refresh and keeps the target removable', async () => {
+    jest.clearAllMocks();
+    mockRepositories = [mockRepository];
+    mockEnvironments = [];
+    mockEnvironmentListFailed = false;
+    const target = {
+      worktreeId: 'worktree_11111111-1111-4111-8111-111111111111',
+      branch: 'feat/parent',
+      repository: mockRepository.fullName,
+      prNumber: null,
+      organizationId: 'org-123',
+    };
+    const source: StackedWorkspaceSource = {
+      worktreeId: target.worktreeId,
+      repository: target.repository,
+      gitUrl: `https://github.com/${target.repository}`,
+      platform: 'github',
+      branch: target.branch,
+      prNumber: target.prNumber,
+      basePushed: true,
+      githubIntegrationId: mockRepository.platformIntegrationId,
+      providerInput: { githubRepo: target.repository },
+    };
+    const message =
+      'The GitHub organization IP allow list blocks Kilo from reading this branch. Ask a GitHub organization administrator to review the allow list.';
+    const denial = TRPCClientError.from({
+      error: {
+        code: -32003,
+        message,
+        data: { code: 'FORBIDDEN', httpStatus: 403, upstreamCode: 'github_ip_allow_list' },
+      },
+    });
+    const lookup = jest.fn<() => Promise<StackedWorkspaceSource>>().mockResolvedValueOnce(source);
+    mockGetStackedWorkspaceSource = lookup;
+
+    const store = createStore();
+    store.set(stackedWorkspaceTargetAtom, target);
+    const queryClient = new QueryClient();
+    const queryKey = ['stacked-workspace-source', target.organizationId, target.worktreeId];
+    const dom = installLinkedomDom();
+    const root = createRoot(dom.container);
+
+    try {
+      act(() => {
+        root.render(
+          createElement(
+            Provider,
+            { store },
+            createElement(
+              QueryClientProvider,
+              { client: queryClient },
+              createElement(NewSessionPanel, { organizationId: target.organizationId })
+            )
+          )
+        );
+      });
+      await waitForStartButton(dom.container);
+      expect(queryClient.getQueryState(queryKey)).toMatchObject({
+        status: 'success',
+        data: source,
+      });
+
+      lookup.mockRejectedValueOnce(denial);
+      await act(async () => {
+        await queryClient.refetchQueries({ queryKey });
+        await new Promise(resolve => setTimeout(resolve, 0));
+      });
+
+      expect(queryClient.getQueryState(queryKey)).toMatchObject({
+        status: 'error',
+        data: source,
+        error: denial,
+      });
+      expect(
+        Array.from(dom.container.querySelectorAll('[role="status"]'), node => node.textContent)
+      ).toContain(message);
+      const startButton = dom.container.querySelector<HTMLButtonElement>(
+        'button[aria-label="Start session"]'
+      );
+      const textarea = dom.container.querySelector('textarea');
+      if (!startButton || !textarea) throw new Error('Session submission controls missing');
+      expect(startButton.hasAttribute('disabled')).toBe(true);
+
+      act(() => startButton.click());
+      expect(mockCreateLocalSession).not.toHaveBeenCalled();
+      expect(store.get(stackedWorkspaceTargetAtom)).toEqual(target);
+
+      const shortcut = Object.assign(new Event('keydown', { bubbles: true, cancelable: true }), {
+        key: 'Enter',
+        ctrlKey: true,
+      });
+      // React uses its legacy input-event path when the test DOM is installed after import.
+      Object.assign(textarea, { attachEvent: jest.fn(), detachEvent: jest.fn() });
+      act(() => {
+        textarea.dispatchEvent(new Event('focusin', { bubbles: true }));
+        try {
+          textarea.dispatchEvent(shortcut);
+        } finally {
+          textarea.dispatchEvent(new Event('focusout', { bubbles: true }));
+        }
+      });
+      expect(shortcut.defaultPrevented).toBe(true);
+      expect(mockCreateLocalSession).not.toHaveBeenCalled();
+      expect(mockRouterPush).not.toHaveBeenCalled();
+      expect(store.get(stackedWorkspaceTargetAtom)).toEqual(target);
+
+      const removeButton = dom.container.querySelector<HTMLButtonElement>(
+        'button[aria-label="Remove stacked workspace"]'
+      );
+      if (!removeButton) throw new Error('Stack target removal control missing');
+      act(() => removeButton.click());
+      expect(store.get(stackedWorkspaceTargetAtom)).toBeNull();
+      expect(dom.container.textContent).not.toContain(message);
+      await waitForStartButton(dom.container);
+    } finally {
+      act(() => root.unmount());
+      queryClient.clear();
+      dom.cleanup();
+      mockGetStackedWorkspaceSource = undefined;
+    }
+  });
+
+  it('keeps the parent repository through submission and after removing the stack', async () => {
+    jest.clearAllMocks();
+    mockStorage.clear();
+    mockRepositories = [mockRepository];
+    mockEnvironments = [];
+    mockEnvironmentListFailed = false;
+    const parentRepository = {
+      fullName: 'parent-owner/parent-repo',
+      integrationId: 'integration-parent',
+    };
+    const target = {
+      worktreeId: 'worktree_11111111-1111-4111-8111-111111111111',
+      branch: 'feat/parent',
+      repository: parentRepository.fullName,
+      prNumber: null,
+      organizationId: 'org-123',
+    };
+    const source: StackedWorkspaceSource = {
+      worktreeId: target.worktreeId,
+      repository: parentRepository.fullName,
+      gitUrl: `https://github.com/${parentRepository.fullName}`,
+      platform: 'github',
+      branch: target.branch,
+      prNumber: target.prNumber,
+      basePushed: true,
+      githubIntegrationId: parentRepository.integrationId,
+      providerInput: { githubRepo: parentRepository.fullName },
+    };
+    mockGetStackedWorkspaceSource = jest
+      .fn<() => Promise<StackedWorkspaceSource>>()
+      .mockResolvedValue(source);
+
+    const store = createStore();
+    store.set(stackedWorkspaceTargetAtom, target);
+    const queryClient = new QueryClient();
+    const queryKey = ['stacked-workspace-source', target.organizationId, target.worktreeId];
+    queryClient.setQueryData(queryKey, source);
+    const dom = installLinkedomDom();
+    const root = createRoot(dom.container);
+
+    try {
+      act(() => {
+        root.render(
+          createElement(
+            Provider,
+            { store },
+            createElement(
+              QueryClientProvider,
+              { client: queryClient },
+              createElement(NewSessionPanel, { organizationId: target.organizationId })
+            )
+          )
+        );
+      });
+      act(() => changeTextareaValue(dom.container, 'Continue the parent work'));
+      const startButton = await waitForStartButton(dom.container);
+      act(() => startButton.click());
+
+      expect(mockCreateLocalSession).toHaveBeenCalledTimes(1);
+      const draft = mockCreateLocalSession.mock.calls[0]?.[0] as {
+        repository: string;
+        request: {
+          input: { githubRepo?: string; githubIntegrationId?: string };
+        };
+      };
+      expect(draft.repository).toBe(parentRepository.fullName);
+      expect(draft.request.input.githubRepo).toBe(parentRepository.fullName);
+      expect(draft.request.input.githubIntegrationId).toBe(parentRepository.integrationId);
+
+      const removeButton = dom.container.querySelector<HTMLButtonElement>(
+        'button[aria-label="Remove stacked workspace"]'
+      );
+      if (!removeButton) throw new Error('Stack target removal control missing');
+      act(() => removeButton.click());
+      expect(store.get(stackedWorkspaceTargetAtom)).toBeNull();
+      expect(dom.container.textContent).toContain(parentRepository.fullName);
+    } finally {
+      act(() => root.unmount());
+      queryClient.clear();
+      dom.cleanup();
+      mockGetStackedWorkspaceSource = undefined;
+    }
+  });
+});
+
 describe('NewSessionPanel compute price', () => {
   async function renderContext(organizationId?: string) {
     jest.clearAllMocks();
@@ -658,16 +1077,14 @@ describe('NewSessionPanel compute price', () => {
     }
   });
 
-  it('shows no price and runs no pricing queries for organizations', async () => {
-    mockBillingMode = 'shadow';
+  it('shows the organization price from organization selection', async () => {
+    mockBillingMode = 'paid';
     const { context, cleanup } = await renderContext('org-123');
     try {
-      expect(context?.textContent).not.toContain('Compute');
-      expect(mockQueryOptions).not.toHaveBeenCalledWith(
+      expect(context?.textContent).toContain('Compute price');
+      expect(mockQueryOptions).toHaveBeenCalledWith(
         expect.objectContaining({
-          __testKind: expect.stringMatching(
-            /getSandboxSelectionOptions$|^computeBilling\.(rates|personalBillingMode)$/
-          ),
+          __testKind: 'organizations.cloudAgentNext.getSandboxSelectionOptions',
         })
       );
     } finally {
@@ -729,9 +1146,13 @@ describe.each([
     expect(mockCreateLocalSession).not.toHaveBeenCalled();
     expect(mockRouterPush).not.toHaveBeenCalled();
 
-    act(() => jest.advanceTimersByTime(4999));
+    act(() => {
+      jest.advanceTimersByTime(4999);
+    });
     expect(dom.container.querySelector('[role="alert"]')).not.toBeNull();
-    act(() => jest.advanceTimersByTime(1));
+    act(() => {
+      jest.advanceTimersByTime(1);
+    });
     expect(dom.container.querySelector('[role="alert"]')).toBeNull();
     expect(startButton.hasAttribute('aria-describedby')).toBe(false);
 
@@ -741,11 +1162,17 @@ describe.each([
 
   it('restarts the dismissal timer on another blocked submission', () => {
     act(() => startButton.click());
-    act(() => jest.advanceTimersByTime(4000));
+    act(() => {
+      jest.advanceTimersByTime(4000);
+    });
     act(() => startButton.click());
-    act(() => jest.advanceTimersByTime(1000));
+    act(() => {
+      jest.advanceTimersByTime(1000);
+    });
     expect(dom.container.querySelector('[role="alert"]')?.textContent).toBe(message);
-    act(() => jest.advanceTimersByTime(4000));
+    act(() => {
+      jest.advanceTimersByTime(4000);
+    });
     expect(dom.container.querySelector('[role="alert"]')).toBeNull();
   });
 
@@ -767,6 +1194,125 @@ describe.each([
       expect(mockRouterPush).toHaveBeenCalledTimes(1);
     });
   }
+});
+
+describe('NewSessionPanel layered profile preview', () => {
+  it('merges the repo-bound base profile with the effective default top layer', async () => {
+    jest.clearAllMocks();
+    mockEligibility = { isEligible: true, accessLevel: 'full', balance: 0 };
+    mockProfile = undefined;
+    mockEnvironmentListFailed = false;
+    mockRepositories = [mockRepository];
+    mockEnvironments = [];
+    mockCombinedProfiles = {
+      effectiveDefaultId: 'default-profile',
+      allProfiles: [
+        { id: 'base-profile', name: 'Base Profile', ownerType: 'organization' },
+        { id: 'default-profile', name: 'Default Profile', ownerType: 'organization' },
+      ],
+    };
+    mockRepoBindings = [
+      { platform: 'github', repoFullName: mockRepository.fullName, profileId: 'base-profile' },
+    ];
+    mockProfileDetailsById.set('base-profile', {
+      agents: [
+        {
+          slug: 'base-only',
+          name: 'Base Only Agent',
+          config: { description: 'base', mode: 'primary' },
+        },
+        {
+          slug: 'shared',
+          name: 'Base Shared Agent',
+          config: { description: 'base', mode: 'primary' },
+        },
+      ],
+      kiloCommands: [{ name: 'base-command', description: 'base', enabled: true }],
+    });
+    mockProfileDetailsById.set('default-profile', {
+      agents: [
+        {
+          slug: 'shared',
+          name: 'Top Shared Agent',
+          config: { description: 'top', mode: 'primary' },
+        },
+      ],
+      kiloCommands: [{ name: 'base-command', description: 'top', enabled: true }],
+    });
+    const dom = installLinkedomDom();
+    const root = createRoot(dom.container);
+
+    try {
+      act(() => {
+        root.render(createElement(NewSessionPanel, { organizationId: 'org-123' }));
+      });
+      await waitForStartButton(dom.container);
+
+      const labels = Array.from(dom.container.querySelectorAll('button'), button =>
+        button.textContent?.trim()
+      );
+      expect(labels).toContain('Base Only Agent');
+      expect(labels).toContain('Top Shared Agent');
+      expect(labels).not.toContain('Base Shared Agent');
+    } finally {
+      act(() => root.unmount());
+      dom.cleanup();
+      mockCombinedProfiles = undefined;
+      mockRepoBindings = [];
+      mockProfileDetailsById.clear();
+    }
+  });
+
+  it('keeps an enabled base command when the top layer disables it', async () => {
+    jest.clearAllMocks();
+    mockEligibility = { isEligible: true, accessLevel: 'full', balance: 0 };
+    mockProfile = undefined;
+    mockEnvironmentListFailed = false;
+    mockRepositories = [mockRepository];
+    mockEnvironments = [];
+    mockCombinedProfiles = {
+      effectiveDefaultId: 'default-profile',
+      allProfiles: [
+        { id: 'base-profile', name: 'Base Profile', ownerType: 'organization' },
+        { id: 'default-profile', name: 'Default Profile', ownerType: 'organization' },
+      ],
+    };
+    mockRepoBindings = [
+      { platform: 'github', repoFullName: mockRepository.fullName, profileId: 'base-profile' },
+    ];
+    mockProfileDetailsById.set('base-profile', {
+      agents: [],
+      kiloCommands: [{ name: 'base-command', description: 'base description', enabled: true }],
+    });
+    mockProfileDetailsById.set('default-profile', {
+      agents: [],
+      kiloCommands: [
+        { name: 'base-command', description: 'top description', enabled: false },
+        { name: 'top-disabled', description: 'disabled top description', enabled: false },
+      ],
+    });
+    const dom = installLinkedomDom();
+    const root = createRoot(dom.container);
+
+    try {
+      act(() => {
+        root.render(createElement(NewSessionPanel, { organizationId: 'org-123' }));
+      });
+      await waitForStartButton(dom.container);
+      act(() => changeTextareaValue(dom.container, '/base'));
+
+      expect(dom.container.textContent).toContain('/base-command');
+      expect(dom.container.textContent).toContain('base description');
+      expect(dom.container.textContent).not.toContain('top description');
+      expect(dom.container.textContent).not.toContain('/top-disabled');
+    } finally {
+      act(() => root.unmount());
+      dom.cleanup();
+      mockCombinedProfiles = undefined;
+      mockRepoBindings = [];
+      mockProfileDetailsById.clear();
+    }
+  });
 });
 
 describe('NewSessionPanel submitted model gating', () => {
@@ -979,6 +1525,246 @@ describe('NewSessionPanel submitted model gating', () => {
       dom.cleanup();
       mockEligibility = { isEligible: true, accessLevel: 'full', balance: 0 };
       mockProfile = undefined;
+    }
+  });
+});
+
+describe('NewSessionPanel model preferences', () => {
+  const staleModelKey = 'cloud-agent:last-used-model:personal';
+  const staleVariantsKey = 'cloud-agent:last-used-variants:personal';
+
+  function reset() {
+    jest.clearAllMocks();
+    mockEligibility = { isEligible: true, accessLevel: 'full', balance: 0 };
+    mockProfile = undefined;
+    mockBillingMode = undefined;
+    mockRepositories = [mockRepository];
+    mockEnvironments = [];
+    mockEnvironmentListFailed = false;
+    mockModelCatalog = mockDefaultModelCatalog;
+    mockModelCatalogError = null;
+    mockModelPreferences = {
+      lastSelected: null,
+      isLoading: false,
+      setLastSelected: jest.fn(),
+    };
+    mockModelComboboxValue = undefined;
+    mockStorage.clear();
+  }
+
+  async function settle() {
+    await act(async () => {
+      await new Promise(resolve => setTimeout(resolve, 0));
+    });
+  }
+
+  afterEach(() => {
+    mockModelCatalog = mockDefaultModelCatalog;
+    mockModelPreferences = {
+      lastSelected: null,
+      isLoading: false,
+      setLastSelected: jest.fn(),
+    };
+    mockStorage.clear();
+  });
+
+  it('ignores stale localStorage model preferences when the server has none', async () => {
+    reset();
+    mockModelCatalog = {
+      data: mockDefaultModelCatalog.data.map(model =>
+        model.id === 'model-1'
+          ? { ...model, opencode: { variants: { medium: {}, high: {} } } }
+          : model
+      ),
+    };
+    mockStorage.set(staleModelKey, 'model-2');
+    mockStorage.set(staleVariantsKey, JSON.stringify({ 'model-1': 'high' }));
+    const dom = installLinkedomDom();
+    installMockWindowStorage();
+    const root = createRoot(dom.container);
+
+    try {
+      act(() => root.render(createElement(NewSessionPanel)));
+      const startButton = await waitForStartButton(dom.container);
+      expect(mockModelComboboxValue).toBe('model-1');
+
+      act(() => startButton.click());
+      const draft = mockCreateLocalSession.mock.calls[0]?.[0] as {
+        request: { input: { model?: string; variant?: string } };
+      };
+      expect(draft.request.input.model).toBe('model-1');
+      expect(draft.request.input.variant).toBe('medium');
+      expect(mockModelPreferences.setLastSelected).toHaveBeenCalledWith({
+        model: 'model-1',
+        variant: 'medium',
+      });
+    } finally {
+      act(() => root.unmount());
+      dom.cleanup();
+    }
+  });
+
+  it('waits for server model preferences before seeding a fallback model', async () => {
+    reset();
+    const setLastSelected = jest.fn();
+    mockModelPreferences = {
+      lastSelected: null,
+      isLoading: true,
+      setLastSelected,
+    };
+    const dom = installLinkedomDom();
+    installMockWindowStorage();
+    const root = createRoot(dom.container);
+
+    try {
+      act(() => root.render(createElement(NewSessionPanel)));
+      await settle();
+      expect(mockModelComboboxValue).toBe('');
+
+      mockModelPreferences = {
+        lastSelected: { model: 'model-3' },
+        isLoading: false,
+        setLastSelected,
+      };
+      act(() => root.render(createElement(NewSessionPanel)));
+      await settle();
+      expect(mockModelComboboxValue).toBe('model-3');
+    } finally {
+      act(() => root.unmount());
+      dom.cleanup();
+    }
+  });
+});
+
+describe.each(scenarios)('$label NewSessionPanel repository work', scenario => {
+  afterEach(() => {
+    jest.restoreAllMocks();
+    mockRepositories = [mockRepository];
+  });
+
+  it('skips repository reads and partitioning on prompt keystrokes but recomputes on data change', async () => {
+    let repositoryReads = 0;
+    const trackedRepository = (id: string, fullName: string, accountLogin?: string) => ({
+      get id() {
+        repositoryReads += 1;
+        return id;
+      },
+      get name() {
+        repositoryReads += 1;
+        return fullName;
+      },
+      get fullName() {
+        repositoryReads += 1;
+        return fullName;
+      },
+      get private() {
+        repositoryReads += 1;
+        return false;
+      },
+      get platformIntegrationId() {
+        repositoryReads += 1;
+        return 'integration-1';
+      },
+      get platformAccountLogin() {
+        repositoryReads += 1;
+        return accountLogin;
+      },
+    });
+
+    mockRepositories = [
+      trackedRepository('repo-1', 'acme/first', 'alice'),
+      trackedRepository('repo-2', 'acme/second', 'bob'),
+    ];
+    mockPartitionRepositories.mockClear();
+    const dom = installLinkedomDom();
+    const root = createRoot(dom.container);
+
+    try {
+      act(() =>
+        root.render(createElement(NewSessionPanel, { organizationId: scenario.organizationId }))
+      );
+      await act(async () => {
+        await new Promise(resolve => setTimeout(resolve, 0));
+      });
+
+      const initialPartitionCalls = mockPartitionRepositories.mock.calls.length;
+      expect(initialPartitionCalls).toBeGreaterThan(0);
+      expect(repositoryReads).toBeGreaterThan(0);
+      repositoryReads = 0;
+
+      for (const prompt of ['H', 'Hi', 'Hi!']) {
+        act(() => changeTextareaValue(dom.container, prompt));
+      }
+
+      expect(repositoryReads).toBe(0);
+      expect(mockPartitionRepositories).toHaveBeenCalledTimes(initialPartitionCalls);
+
+      mockRepositories = [
+        trackedRepository('repo-1', 'acme/first', 'alice'),
+        trackedRepository('repo-3', 'acme/refreshed', 'bob'),
+      ];
+      act(() => changeTextareaValue(dom.container, 'Hi!?'));
+
+      expect(mockPartitionRepositories).toHaveBeenCalledTimes(initialPartitionCalls + 1);
+      expect(repositoryReads).toBeGreaterThan(0);
+
+      const pickerRepoNames: string[] = [];
+      walkFiber(rootFiber(dom.container), fiber => {
+        if (fiber.memoizedProps?.className === 'w-[min(20rem,calc(100vw-2rem))] p-0') {
+          collectRepositoryFullNames(fiber.memoizedProps.children, pickerRepoNames);
+        }
+      });
+      expect(pickerRepoNames).toContain('acme/refreshed');
+      expect(pickerRepoNames).not.toContain('acme/second');
+    } finally {
+      act(() => root.unmount());
+      dom.cleanup();
+    }
+  });
+});
+
+describe('NewSessionPanel repository provider onboarding state', () => {
+  it('publishes onboarding state and clears it when connected or unmounted', () => {
+    jest.clearAllMocks();
+    mockRepositories = [];
+    mockGithubIntegrationInstalled = false;
+    mockGitlabIntegrationInstalled = false;
+    mockEnvironmentListFailed = false;
+    const store = createStore();
+    const dom = installLinkedomDom();
+    const root = createRoot(dom.container);
+    let mounted = true;
+
+    try {
+      const render = () =>
+        root.render(
+          createElement(
+            Provider,
+            { store },
+            createElement(NewSessionPanel, { organizationId: 'org-123' })
+          )
+        );
+
+      act(render);
+      expect(store.get(repositoryProviderOnboardingActiveAtom)).toBe(true);
+
+      mockGithubIntegrationInstalled = true;
+      act(render);
+      expect(store.get(repositoryProviderOnboardingActiveAtom)).toBe(false);
+
+      mockGithubIntegrationInstalled = false;
+      act(render);
+      expect(store.get(repositoryProviderOnboardingActiveAtom)).toBe(true);
+
+      act(() => root.unmount());
+      mounted = false;
+      expect(store.get(repositoryProviderOnboardingActiveAtom)).toBe(false);
+    } finally {
+      if (mounted) act(() => root.unmount());
+      dom.cleanup();
+      mockRepositories = [mockRepository];
+      mockGithubIntegrationInstalled = true;
+      mockGitlabIntegrationInstalled = true;
     }
   });
 });

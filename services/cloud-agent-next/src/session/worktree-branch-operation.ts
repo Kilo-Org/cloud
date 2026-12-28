@@ -1,6 +1,50 @@
+import type { TRPCError } from '@trpc/server';
 import type { SessionMetadata } from '../persistence/session-metadata.js';
 import type { WorktreeBranchOperationResult } from '../shared/worktree-git-operations.js';
 import { withStackedWorkspaceInstruction } from './stacked-workspace-instruction.js';
+
+/** Platform failure codes emitted by the Session DO for Sync/Restack. */
+export type WorktreeBranchOperationErrorCode =
+  | 'not_a_worktree_session'
+  | 'sandbox_not_ready'
+  | 'operation_outcome_unknown'
+  | 'operation_failed'
+  | 'invalid_result';
+
+/** Platform failure codes emitted by the Session DO for base adoption. */
+export type AdoptWorktreeBaseErrorCode = 'worktree_mismatch' | 'invalid_metadata';
+
+export function worktreeBranchOperationTRPCCode(
+  code: WorktreeBranchOperationErrorCode
+): TRPCError['code'] {
+  switch (code) {
+    case 'not_a_worktree_session':
+      return 'BAD_REQUEST';
+    case 'sandbox_not_ready':
+      return 'SERVICE_UNAVAILABLE';
+    case 'operation_outcome_unknown':
+    case 'operation_failed':
+    case 'invalid_result':
+      return 'INTERNAL_SERVER_ERROR';
+    default: {
+      const exhaustive: never = code;
+      throw new Error(`Unexpected worktree branch operation error code: ${String(exhaustive)}`);
+    }
+  }
+}
+
+export function adoptWorktreeBaseTRPCCode(code: AdoptWorktreeBaseErrorCode): TRPCError['code'] {
+  switch (code) {
+    case 'worktree_mismatch':
+      return 'BAD_REQUEST';
+    case 'invalid_metadata':
+      return 'INTERNAL_SERVER_ERROR';
+    default: {
+      const exhaustive: never = code;
+      throw new Error(`Unexpected adopt worktree base error code: ${String(exhaustive)}`);
+    }
+  }
+}
 
 /**
  * Flat, session-addressed input for the Worker Sync/Restack routes. The target
@@ -19,10 +63,10 @@ export type WorktreeBranchOperationInput = {
  * and never retries: a transport failure may mean the operation completed.
  */
 export class WorktreeBranchOperationError extends Error {
-  readonly code: string;
+  readonly code: WorktreeBranchOperationErrorCode;
   readonly retryable: boolean;
 
-  constructor(code: string, message: string, retryable: boolean) {
+  constructor(code: WorktreeBranchOperationErrorCode, message: string, retryable: boolean) {
     super(message);
     this.name = 'WorktreeBranchOperationError';
     this.code = code;
@@ -33,7 +77,12 @@ export class WorktreeBranchOperationError extends Error {
 /** DO-returned union: a wrapper result, or a platform failure the Worker surfaces. */
 export type WorktreeBranchOperationResponse =
   | { ok: true; result: WorktreeBranchOperationResult }
-  | { ok: false; code: string; message: string; retryable: boolean };
+  | {
+      ok: false;
+      code: WorktreeBranchOperationErrorCode;
+      message: string;
+      retryable: boolean;
+    };
 
 export function nextRepositoryBase(input: {
   current: { baseBranch?: string; baseSha?: string };
@@ -55,7 +104,9 @@ export type AdoptWorktreeBaseRequest = {
 };
 
 /** DO-returned union for `adoptWorktreeBase`; adoption is metadata only. */
-export type AdoptWorktreeBaseResponse = { ok: true } | { ok: false; code: string; message: string };
+export type AdoptWorktreeBaseResponse =
+  | { ok: true }
+  | { ok: false; code: AdoptWorktreeBaseErrorCode; message: string };
 
 /** A session may adopt a base only for the worktree it actually belongs to. */
 export function matchesExpectedWorktree(

@@ -18,6 +18,149 @@ export function csvField(value: string): string {
   return field;
 }
 
+export class CsvParseError extends Error {
+  readonly lineNumber: number;
+
+  constructor(message: string, lineNumber: number) {
+    super(message);
+    this.name = 'CsvParseError';
+    this.lineNumber = lineNumber;
+  }
+}
+
+export type CsvRecord = {
+  /** 1-based line number where the record starts. */
+  lineNumber: number;
+  /** The raw record text without its trailing line break. */
+  rawLine: string;
+  /** Unescaped field values in column order. */
+  fields: string[];
+};
+
+/**
+ * Parse RFC 4180 CSV text into records. Quoted fields may contain commas,
+ * escaped quotes ("") and line breaks; malformed quoting throws CsvParseError.
+ * Blank lines are skipped. Optional UTF-8 BOM is stripped.
+ */
+export function parseCsvRecords(text: string): CsvRecord[] {
+  const input = text.startsWith('\uFEFF') ? text.slice(1) : text;
+  const records: CsvRecord[] = [];
+  let i = 0;
+  let lineNumber = 1;
+
+  while (i < input.length) {
+    const recordStartLine = lineNumber;
+    const recordStartIndex = i;
+    const fields: string[] = [];
+    let field = '';
+    let inQuotes = false;
+    let closedQuote = false;
+    let atFieldStart = true;
+    let recordEnded = false;
+
+    while (i < input.length && !recordEnded) {
+      const ch = input[i];
+
+      if (inQuotes) {
+        if (ch === '"') {
+          if (input[i + 1] === '"') {
+            field += '"';
+            i += 2;
+          } else {
+            inQuotes = false;
+            closedQuote = true;
+            i++;
+          }
+        } else if (ch === '\r') {
+          if (input[i + 1] === '\n') {
+            field += '\r\n';
+            i += 2;
+          } else {
+            field += '\r';
+            i++;
+          }
+          lineNumber++;
+        } else if (ch === '\n') {
+          field += '\n';
+          i++;
+          lineNumber++;
+        } else {
+          field += ch;
+          i++;
+        }
+        continue;
+      }
+
+      if (closedQuote) {
+        if (ch === ',') {
+          fields.push(field);
+          field = '';
+          closedQuote = false;
+          atFieldStart = true;
+          i++;
+          continue;
+        }
+        if (ch === '\r' || ch === '\n') {
+          if (ch === '\r' && input[i + 1] === '\n') i += 2;
+          else i++;
+          lineNumber++;
+          fields.push(field);
+          recordEnded = true;
+          continue;
+        }
+        throw new CsvParseError('Unexpected character after closing quote', lineNumber);
+      }
+
+      if (ch === '"') {
+        if (atFieldStart) {
+          inQuotes = true;
+          atFieldStart = false;
+          i++;
+          continue;
+        }
+        throw new CsvParseError('Unexpected quote in unquoted field', lineNumber);
+      }
+
+      if (ch === ',') {
+        fields.push(field);
+        field = '';
+        atFieldStart = true;
+        i++;
+        continue;
+      }
+
+      if (ch === '\r' || ch === '\n') {
+        if (ch === '\r' && input[i + 1] === '\n') i += 2;
+        else i++;
+        lineNumber++;
+        fields.push(field);
+        recordEnded = true;
+        continue;
+      }
+
+      field += ch;
+      atFieldStart = false;
+      i++;
+    }
+
+    if (inQuotes) {
+      throw new CsvParseError('Unclosed quoted field', recordStartLine);
+    }
+
+    if (!recordEnded) {
+      fields.push(field);
+    }
+
+    const rawLine = input.slice(recordStartIndex, i).replace(/(\r\n|\r|\n)$/, '');
+    const isBlank = fields.length === 1 && fields[0].trim() === '' && rawLine.trim() === '';
+    if (!isBlank) {
+      records.push({ lineNumber: recordStartLine, rawLine, fields });
+    }
+  }
+
+  return records;
+}
+
 export type CsvTableData = {
   headers: string[];
   rows: Record<string, string>[];
@@ -25,48 +168,14 @@ export type CsvTableData = {
 
 /** Parse a CSV string into a table structure with headers and rows. */
 export function parseCsvToTable(text: string): CsvTableData {
-  const lines = text.trim().split('\n');
-  if (lines.length === 0) return { headers: [], rows: [] };
+  const records = parseCsvRecords(text);
+  if (records.length === 0) return { headers: [], rows: [] };
 
-  const parseLine = (line: string): string[] => {
-    const parts: string[] = [];
-    let current = '';
-    let inQuotes = false;
-    for (let i = 0; i < line.length; i++) {
-      const ch = line[i];
-      if (inQuotes) {
-        if (ch === '"') {
-          if (line[i + 1] === '"') {
-            current += '"';
-            i++;
-          } else {
-            inQuotes = false;
-          }
-        } else {
-          current += ch;
-        }
-      } else {
-        if (ch === '"') {
-          inQuotes = true;
-        } else if (ch === ',') {
-          parts.push(current.trim());
-          current = '';
-        } else {
-          current += ch;
-        }
-      }
-    }
-    parts.push(current.trim());
-    return parts;
-  };
-
-  const headers = parseLine(lines[0]);
+  const headers = records[0].fields.map(field => field.trim());
   const rows: Record<string, string>[] = [];
 
-  for (let i = 1; i < lines.length; i++) {
-    const line = lines[i].trim();
-    if (!line) continue;
-    const values = parseLine(line);
+  for (const record of records.slice(1)) {
+    const values = record.fields.map(field => field.trim());
     const row: Record<string, string> = {};
     headers.forEach((h, idx) => {
       row[h] = values[idx] ?? '';

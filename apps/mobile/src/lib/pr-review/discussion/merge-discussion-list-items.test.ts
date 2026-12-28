@@ -107,11 +107,15 @@ describe('mergeDiscussionListItemsBySortKey', () => {
     const threads = [
       threadAt('A', at(1)),
       threadAt('B', at(3)),
+      // Ties with B on timestamp; must not trigger extra parses.
+      threadAt('D', at(3)),
       // No comments → no timestamp to parse.
       makeThread({ threadId: 'C', comments: [] }),
     ];
     const conversation: ConversationComment[] = [
       makeConversation({ nodeId: 'IC-d', createdAt: at(2) }),
+      // Ties with the threads at at(3); thread-before-comment tie-break applies.
+      makeConversation({ nodeId: 'IC-tie', createdAt: at(3) }),
       // Empty timestamp → not parsed.
       makeConversation({ nodeId: 'IC-e', createdAt: '' }),
     ];
@@ -122,12 +126,20 @@ describe('mergeDiscussionListItemsBySortKey', () => {
       'thread:A',
       'comment:IC-d',
       'thread:B',
+      'thread:D',
+      'comment:IC-tie',
       'thread:C',
       'comment:IC-e',
     ]);
     // One parse per timestamped item, in decoration (input) order; the
     // timestamp-less items are never parsed.
-    expect(parseTimestampMock.mock.calls.map(([raw]) => raw)).toEqual([at(1), at(3), at(2)]);
-    expect(parseTimestampMock).toHaveBeenCalledTimes(3);
+    expect(parseTimestampMock.mock.calls.map(([raw]) => raw)).toEqual([
+      at(1),
+      at(3),
+      at(3),
+      at(2),
+      at(3),
+    ]);
+    expect(parseTimestampMock).toHaveBeenCalledTimes(5);
   });
 });

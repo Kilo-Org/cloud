@@ -12,7 +12,12 @@ describe('guardrailSettings', () => {
       status: 'ready',
       detectors: {
         injection_attack: { enabled: true, need_explanation: false },
-        pii: { enabled: true, entities: ['pii', 'secrets'] },
+        pii: {
+          enabled: true,
+          entities: [],
+          groups: ['personal_info', 'contact_info', 'api_key', 'credentials'],
+          exclude: ['password'],
+        },
         keyword_detector: { enabled: true, banned_keywords: ['Project Phoenix', 'Hydra'] },
         topic_detector: { enabled: true, topic: ['mergers'] },
         policy_violation: {
@@ -29,7 +34,11 @@ describe('guardrailSettings', () => {
       status: 'ready',
       detectors: [
         { detector: 'injection_attack', action: 'block' },
-        { detector: 'pii', action: 'log', pii_entities: ['pii', 'secrets'] },
+        {
+          detector: 'pii',
+          action: 'log',
+          pii_groups: ['personal_info', 'contact_info', 'api_key', 'credentials'],
+        },
         { detector: 'keyword_detector', action: 'block', banned_keyword_count: 2 },
         { detector: 'topic_detector', action: 'log', topic_count: 1 },
         { detector: 'policy_violation', action: 'block', policy_format: 'text' },

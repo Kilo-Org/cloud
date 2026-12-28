@@ -54,13 +54,10 @@ async function linkAllowedBySsoPolicy(
   return organizationAllowsNonSsoSignInMethods(authority.sourceOrganizationId);
 }
 
-/** The SSO policy check alone, for the link callback that completes a started link. */
-export async function isSignInMethodLinkAllowed(
-  user: Pick<User, 'google_user_email'>,
-  provider: AuthProviderId
-): Promise<boolean> {
-  return linkAllowedBySsoPolicy(await ssoAuthorityForUser(user), provider);
-}
+export type SignInMethodChangeAuthorization = {
+  refusal: SignInMethodChangeRefusal | null;
+  ssoAuthority: SsoDomainAuthority | null;
+};
 
 /**
  * Decides whether the SSO policy allows a sign-in method change. A link for
@@ -68,19 +65,22 @@ export async function isSignInMethodLinkAllowed(
  * methods. A domain whose SSO authority is misconfigured refuses every change.
  * The proof of the person is the emailed code, which the caller checks.
  *
- * Returns the refusal, or null when the change may go ahead.
+ * Returns the refusal (or null when the change may go ahead) together with the
+ * resolved SSO authority, so the audit record can reuse the same snapshot.
  */
 export async function authorizeSignInMethodChange(params: {
   user: Pick<User, 'google_user_email'>;
   change: SignInMethodChange;
   provider: AuthProviderId;
-}): Promise<SignInMethodChangeRefusal | null> {
+}): Promise<SignInMethodChangeAuthorization> {
   const authority = await ssoAuthorityForUser(params.user);
-  if (authority?.status === 'misconfigured') return 'ssoLinkNotAllowed';
-  if (params.change === 'link' && !(await linkAllowedBySsoPolicy(authority, params.provider))) {
-    return 'ssoLinkNotAllowed';
+  if (authority?.status === 'misconfigured') {
+    return { refusal: 'ssoLinkNotAllowed', ssoAuthority: authority };
   }
-  return null;
+  if (params.change === 'link' && !(await linkAllowedBySsoPolicy(authority, params.provider))) {
+    return { refusal: 'ssoLinkNotAllowed', ssoAuthority: authority };
+  }
+  return { refusal: null, ssoAuthority: authority };
 }
 
 /**
@@ -98,6 +98,12 @@ export async function recordSignInMethodChange(params: {
   change: SignInMethodChange;
   provider: AuthProviderId;
   request?: { ip?: string | null; route?: string };
+  /**
+   * The SSO authority resolved while authorizing this change in the same
+   * request. `undefined` falls back to a lookup; `null` means resolved with no
+   * domain authority and must not trigger another lookup.
+   */
+  ssoAuthority?: SsoDomainAuthority | null;
 }): Promise<void> {
   const { user, change, provider } = params;
   const providerName = AUTH_PROVIDER_DISPLAY_NAMES[provider];
@@ -133,7 +139,8 @@ export async function recordSignInMethodChange(params: {
       );
     }
 
-    const authority = await ssoAuthorityForUser(user);
+    const authority =
+      params.ssoAuthority === undefined ? await ssoAuthorityForUser(user) : params.ssoAuthority;
     if (authority?.status === 'required') {
       await createAuditLog({
         action:

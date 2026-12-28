@@ -17,9 +17,9 @@ export const FIXTURE_REVOKED_SUBJECT = 'uts-fixture-revoked-subject';
 /** A subject in `blocked_accounts`. */
 export const FIXTURE_BLOCKED_SUBJECT = 'uts-fixture-blocked-subject';
 /** A session id in `revoked_sids`. */
-export const FIXTURE_REVOKED_SESSION = 'uts-fixture-revoked-session';
+export const FIXTURE_REVOKED_SESSION = '732dd913-4c40-4996-8d1d-0cdeed6a77af';
 /** The session id tokens carry unless a test names another. */
-export const FIXTURE_SESSION = 'uts-fixture-live-session';
+export const FIXTURE_SESSION = 'f15358d0-b1a0-4db6-bbef-4dc7c3acfe91';
 /** The client id tokens carry unless a test names another. */
 export const FIXTURE_CLIENT = 'kilo-cli';
 
@@ -71,12 +71,29 @@ export type FixtureClaims = {
   client_id?: string;
   sid?: string | undefined;
   org?: string | undefined;
-  act?: { sub: string; client_id?: string } | undefined;
+  /** The WorkOS organization an interactive token signed through. */
+  sso_org?: string | undefined;
+  act?: { sub: string; client_id?: string; act?: { sub: string; client_id?: string } } | undefined;
+  amr?: string[];
+  cloud_session?: string;
+  /** A workload request or delegation target; no user route accepts one. */
+  req?: string | undefined;
   iat?: number;
   exp?: number;
   iss?: string;
   /** `true` only on a bot token, which UTS mints without `sid` (`bot-token.ts`). */
   bot_user?: true;
+  sandbox_grant?: true;
+  /** Only on a runtime Session Ingest token. */
+  root_session_id?: string | undefined;
+  workflow_grant?: true;
+  /** The bot launch installation target or its reserved workspace session. */
+  target?: string;
+  /** The durable workflow grant a bot reservation is minted under. */
+  workflow_root?: string;
+  automation_runtime?: true;
+  /** Overrides the generated JWT id; a bot launch derives its session id from it. */
+  jti?: string;
   /** Defaults to the fixture's environment, the one `env` claim its verifier accepts. */
   env?: string | undefined;
 };
@@ -92,6 +109,13 @@ export type UtsFixture = {
   setAvailable(available: boolean): void;
   /** Sets the age of newly signed heads, including the head in the next cold bootstrap. */
   setHeadAgeSeconds(age: number): void;
+  /** Replaces the extra revoked sessions in the next signed feed snapshot. */
+  setRevokedSessions(sids: readonly string[]): Promise<void>;
+  setRevokedKids(kids: readonly string[]): Promise<void>;
+  /** Replaces the revoked PATs in the next signed feed snapshot. */
+  setRevokedPats(patIds: readonly string[]): Promise<void>;
+  /** Replaces the extra revoked_before cutoffs in the next signed feed snapshot. */
+  setRevokedBefore(entries: Readonly<Record<string, number>>): Promise<void>;
   /** A UTS access token signed with the fixture's token key. */
   mint(claims: FixtureClaims): Promise<string>;
   /** The same token, signed with a key the key set does not hold. */
@@ -112,16 +136,24 @@ export async function createUtsFixture(
   const jwks = {
     keys: [tokenKey, feedKey].map(key => key.publicJwk),
   };
-  const list = encoder.encode(
-    JSON.stringify({
-      revoked_before: { [FIXTURE_REVOKED_SUBJECT]: 4_000_000_000 },
-      revoked_sids: [FIXTURE_REVOKED_SESSION],
-      revoked_kids: [],
-      revoked_pat_ids: [],
-      blocked_accounts: [FIXTURE_BLOCKED_SUBJECT],
-    })
-  );
-  const listHash = base64Url(new Uint8Array(await crypto.subtle.digest('SHA-256', list)));
+  let revokedSessions: readonly string[] = [];
+  let revokedKids: readonly string[] = [];
+  let revokedPats: readonly string[] = [];
+  let revokedBefore: Readonly<Record<string, number>> = {};
+  async function encodeList() {
+    const bytes = encoder.encode(
+      JSON.stringify({
+        revoked_before: { [FIXTURE_REVOKED_SUBJECT]: 4_000_000_000, ...revokedBefore },
+        revoked_sids: [FIXTURE_REVOKED_SESSION, ...revokedSessions],
+        revoked_kids: revokedKids,
+        revoked_pat_ids: revokedPats,
+        blocked_accounts: [FIXTURE_BLOCKED_SUBJECT],
+      })
+    );
+    const hash = base64Url(new Uint8Array(await crypto.subtle.digest('SHA-256', bytes)));
+    return { bytes, hash };
+  }
+  let list = await encodeList();
   const keyAges = { newest: 0, oldest: 0 };
   const calls = { head: 0, list: 0, bootstrap: 0, jwks: 0 };
   let available = true;
@@ -132,7 +164,7 @@ export async function createUtsFixture(
     signJws(
       feedKey,
       { alg: 'EdDSA', typ: 'kilo-feed-head+jwt' },
-      { iat: Math.floor(Date.now() / 1000) - headAgeSeconds, list_hash: listHash }
+      { iat: Math.floor(Date.now() / 1000) - headAgeSeconds, list_hash: list.hash }
     );
 
   const feed: UtsFeedBinding = {
@@ -143,12 +175,15 @@ export async function createUtsFixture(
     async list(hash: string) {
       calls.list++;
       if (!available) return unavailable;
-      return hash === listHash ? { status: 'ok', list: list.slice() } : { status: 'not_found' };
+      return hash === list.hash
+        ? { status: 'ok', list: list.bytes.slice() }
+        : { status: 'not_found' };
     },
     async bootstrap() {
       calls.bootstrap++;
       if (!available) return unavailable;
-      return { status: 'ok', jwks, keyAges, head: await head(), list: list.slice() };
+      const { bytes } = list;
+      return { status: 'ok', jwks, keyAges, head: await head(), list: bytes.slice() };
     },
     async jwks() {
       calls.jwks++;
@@ -185,36 +220,68 @@ export async function createUtsFixture(
     setHeadAgeSeconds(age) {
       headAgeSeconds = age;
     },
+    async setRevokedSessions(sids) {
+      revokedSessions = sids;
+      list = await encodeList();
+    },
+    async setRevokedKids(kids) {
+      revokedKids = kids;
+      list = await encodeList();
+    },
+    async setRevokedPats(patIds) {
+      revokedPats = patIds;
+      list = await encodeList();
+    },
+    async setRevokedBefore(entries) {
+      revokedBefore = entries;
+      list = await encodeList();
+    },
     mint: claims => signJws(tokenKey, header, payload(claims)),
     mintWithUnknownKey: claims => signJws(unknownKey, header, payload(claims)),
   };
 }
 
 /**
- * A scope registry holding `scopes`, each a first-party grant scope that is session-bound, not
- * PAT-eligible and not delegable, in the shape of the phase 3 registry entries, so a gate under
- * test controls its allowed clients and organization binding.
+ * A scope registry holding `scopes`, each a first-party grant scope in the shape of the phase 3
+ * registry entries, so a gate under test controls its allowed clients, organization binding,
+ * PAT eligibility (`patEligible`, which defaults `requiresSession` to false unless overridden),
+ * and `runtimeLease` (no client, delegable, 5 minutes).
  */
 export function fixtureScopeRegistry(
-  scopes: Readonly<Record<string, { allowedClients: readonly string[]; orgMember?: boolean }>>
+  scopes: Readonly<
+    Record<
+      string,
+      {
+        allowedClients: readonly string[];
+        thirdPartySafe?: boolean;
+        orgMember?: boolean;
+        delegable?: boolean;
+        runtimeLease?: boolean;
+        patEligible?: boolean;
+        requiresSession?: boolean;
+      }
+    >
+  >
 ): (scope: string) => UtsRegistryEntry | null {
   return scope => {
     const entry = Object.hasOwn(scopes, scope) ? scopes[scope] : undefined;
     if (entry === undefined) return null;
     const orgMember = entry.orgMember === true;
+    const runtimeLease = entry.runtimeLease === true;
+    const patEligible = entry.patEligible === true;
     return {
       audience: scope.slice(0, scope.indexOf(':')),
-      maxLifetimeSeconds: 600,
+      maxLifetimeSeconds: runtimeLease ? 300 : 600,
       allowedClients: entry.allowedClients,
       subjects: orgMember ? { kind: 'org_member', roles: 'any' } : { kind: 'any_user' },
-      thirdPartySafe: false,
+      thirdPartySafe: entry.thirdPartySafe === true,
       stepUp: false,
-      patEligible: false,
+      patEligible,
       privileged: false,
-      requiresSession: true,
+      requiresSession: entry.requiresSession ?? !patEligible,
       requiresOrgClaim: orgMember,
-      delegable: false,
-      issuance: 'grant',
+      delegable: entry.delegable ?? runtimeLease,
+      issuance: runtimeLease ? 'runtime_lease' : 'grant',
       delegatesTo: [],
       consentText: null,
     };

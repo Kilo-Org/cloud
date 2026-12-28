@@ -8,12 +8,23 @@ import {
   type CachedSessionSnapshotPage,
   type CloudAgentSessionId,
   type CloudSessionSnapshotPage,
+  type FetchedSessionData,
   type KiloSessionId,
 } from '@kilocode/cloud-agent-sdk';
 import { cloudSessionMessagesPageSchema } from '@kilocode/cloud-agent-sdk/schemas';
+import { isControlPlaneSessionId } from '@kilocode/session-ingest-contracts';
 import { createTRPCContext } from '@kilocode/web-shared/lib/trpc/init';
-import { rootRouter } from '@/routers/root-router';
-import { toFetchedSessionData } from '../fetched-session-data';
+import { isSessionMessagesPageTimeout } from '@kilocode/web-shared/lib/trpc/session-messages-page-retryable';
+import type { GetAuthResponse } from '@kilocode/web-shared/lib/user/server';
+import {
+  loadAuthorizedCliSession,
+  readCliSessionMessagesPageForSession,
+  readCliSessionRuntimeState,
+  type PrefetchedCliSession,
+} from '@/routers/cli-sessions-v2-router';
+import { readCloudAgentSessionMessagesPageForSession } from '@/routers/cloud-agent-next-router';
+import { readOrganizationCloudAgentSessionMessagesPage } from '@/routers/organizations/organization-cloud-agent-next-router';
+import { normalizeAlias } from '../session-config';
 import {
   fetchWebCloudSessionSnapshotPage,
   fetchWebSessionSnapshotPage,
@@ -23,6 +34,13 @@ import {
   transcriptCacheKey,
   transcriptCacheScope,
 } from '../session-transcript-cache';
+
+type CloudAgentSessionPageInput = Parameters<
+  typeof readCloudAgentSessionMessagesPageForSession
+>[1]['input'];
+type OrgCloudAgentSessionPageInput = Parameters<
+  typeof readOrganizationCloudAgentSessionMessagesPage
+>[1];
 
 /** A slow backend must not hold the page; the client loads what the server did not. */
 const CHAT_PREFETCH_TIMEOUT_MS = 1500;
@@ -34,24 +52,52 @@ const CHAT_PREFETCH_TIMEOUT_MS = 1500;
 export async function PrefetchedCloudChat({
   sessionId,
   organizationId,
+  prefetchedSession,
+  resolvedAuth,
   children,
 }: {
   sessionId: string;
   organizationId: string | null;
-  children: ReactNode;
+  /**
+   * Scope-checked lightweight session row; null when the page knows the
+   * session is missing; undefined when the page did not prefetch it.
+   */
+  prefetchedSession?: PrefetchedCliSession | null;
+  /** Request auth already resolved by the page; ignored when a context requires UTS. */
+  resolvedAuth?: GetAuthResponse;
+  /**
+   * Optional subtree to hydrate. A page can also render this component as a
+   * sibling of the chat shell, where the shared query client receives the
+   * streamed state without remounting the shell.
+   */
+  children?: ReactNode;
 }) {
   const queryClient = new QueryClient();
-  try {
-    await Promise.race([
-      seedCachedTranscript(queryClient, sessionId as KiloSessionId, organizationId),
-      new Promise(resolve => setTimeout(resolve, CHAT_PREFETCH_TIMEOUT_MS)),
-    ]);
-  } catch (error) {
-    // The client opens the chat as usual; a chat the server does not know yet
-    // or refuses is expected, so only unexpected failures go to Sentry.
+  const controller = new AbortController();
+  const seed = seedCachedTranscript(
+    queryClient,
+    sessionId as KiloSessionId,
+    organizationId,
+    controller.signal,
+    prefetchedSession,
+    resolvedAuth
+  ).catch((error: unknown) => {
+    if (controller.signal.aborted || isAbortError(error)) return;
     if (!isExpectedSessionReadError(error)) Sentry.captureException(error);
-  }
+  });
+  const cutoff = Promise.withResolvers<'cutoff'>();
+  const timer = setTimeout(() => {
+    controller.abort();
+    cutoff.resolve('cutoff');
+  }, CHAT_PREFETCH_TIMEOUT_MS);
+  const outcome = await Promise.race([seed, cutoff.promise]);
+  clearTimeout(timer);
+  if (outcome === 'cutoff') controller.abort();
   return <HydrationBoundary state={dehydrate(queryClient)}>{children}</HydrationBoundary>;
+}
+
+function isAbortError(error: unknown): boolean {
+  return error instanceof Error && error.name === 'AbortError';
 }
 
 function isExpectedSessionReadError(error: unknown): boolean {
@@ -61,36 +107,49 @@ function isExpectedSessionReadError(error: unknown): boolean {
   );
 }
 
-type RootCaller = ReturnType<typeof rootRouter.createCaller>;
-
 /**
  * Reads the same first page the browser transport reads, so a Cloud Agent chat
  * is seeded with bounded tool previews rather than complete tool bodies.
  */
 async function readFirstPage(
-  caller: RootCaller,
-  sessionId: KiloSessionId,
-  cloudAgentSessionId: string | null,
-  organizationId: string | null
+  context: Awaited<ReturnType<typeof createTRPCContext>>,
+  session: PrefetchedCliSession,
+  organizationId: string | null,
+  signal: AbortSignal
 ): Promise<CachedSessionSnapshotPage | null> {
-  if (cloudAgentSessionId?.startsWith('workspace_')) {
+  if (signal.aborted) return null;
+  const sessionId = session.session_id as KiloSessionId;
+  const cloudAgentSessionId = session.cloud_agent_session_id;
+  if (cloudAgentSessionId && isControlPlaneSessionId(cloudAgentSessionId)) {
     const wirePage = await fetchWebCloudSessionSnapshotPage(
       {
         cloudAgentNext: {
-          getSessionMessagesPage: { query: caller.cloudAgentNext.getSessionMessagesPage },
+          getSessionMessagesPage: {
+            query: (input, options) =>
+              readCloudAgentSessionMessagesPageForSession(context, {
+                rootKiloSessionId: sessionId,
+                input: input as CloudAgentSessionPageInput,
+                signal: options?.signal ?? signal,
+              }),
+          },
         },
         organizations: {
           cloudAgentNext: {
             getSessionMessagesPage: {
-              query: caller.organizations.cloudAgentNext.getSessionMessagesPage,
+              query: (input, options) =>
+                readOrganizationCloudAgentSessionMessagesPage(
+                  context,
+                  input as OrgCloudAgentSessionPageInput,
+                  options?.signal ?? signal
+                ),
             },
           },
         },
       },
       cloudAgentSessionId as CloudAgentSessionId,
-      organizationId ? { organizationId } : {}
+      organizationId ? { organizationId, signal } : { signal }
     );
-    if (wirePage === null || wirePage.kind !== 'success') return null;
+    if (signal.aborted || wirePage === null || wirePage.kind !== 'success') return null;
     // The adapter validated the wire shape; the transform can still reject a
     // source that belongs to another session. A seed is optional, so both the
     // rejected result and a throwing transform seed nothing.
@@ -112,13 +171,25 @@ async function readFirstPage(
   const outcome = await fetchWebSessionSnapshotPage(
     {
       cliSessionsV2: {
-        getSessionMessagesPage: { query: caller.cliSessionsV2.getSessionMessagesPage },
+        getSessionMessagesPage: {
+          query: (input, options) =>
+            readCliSessionMessagesPageForSession(
+              context,
+              session,
+              input,
+              options?.signal ?? signal
+            ),
+        },
       },
     },
     sessionId,
-    {}
-  );
-  if (outcome.kind !== 'success') return null;
+    { signal }
+  ).catch((error: unknown) => {
+    if (signal.aborted || isAbortError(error)) return null;
+    if (isSessionMessagesPageTimeout(error)) return null;
+    throw error;
+  });
+  if (signal.aborted || outcome?.kind !== 'success') return null;
   const { kind: _kind, ...page } = outcome;
   return page;
 }
@@ -126,23 +197,84 @@ async function readFirstPage(
 async function seedCachedTranscript(
   queryClient: QueryClient,
   sessionId: KiloSessionId,
-  organizationId: string | null
+  organizationId: string | null,
+  signal: AbortSignal,
+  prefetchedSession?: PrefetchedCliSession | null,
+  resolvedAuth?: GetAuthResponse
 ): Promise<void> {
-  const context = await createTRPCContext();
-  const caller = rootRouter.createCaller(context);
-  const session = await caller.cliSessionsV2.getWithRuntimeState({ session_id: sessionId });
-  if (session.organization_id !== organizationId) return;
-  const page = await readFirstPage(
-    caller,
-    sessionId,
-    session.cloud_agent_session_id,
-    organizationId
+  if (signal.aborted || prefetchedSession === null) return;
+  const context = await createTRPCContext(
+    resolvedAuth === undefined ? undefined : { resolvedAuth }
   );
-  if (!page) return;
+  if (signal.aborted) return;
+  const loaded = await loadAuthorizedCliSession(
+    context,
+    sessionId,
+    organizationId,
+    prefetchedSession
+  );
+  if (signal.aborted || !loaded) return;
 
-  const data = toFetchedSessionData(sessionId, session);
+  let runtimeState: Awaited<ReturnType<typeof readCliSessionRuntimeState>> = null;
+  let page: CachedSessionSnapshotPage | null = null;
+  if (loaded.cloud_agent_session_id && isControlPlaneSessionId(loaded.cloud_agent_session_id)) {
+    const runtimeController = new AbortController();
+    const transcriptController = new AbortController();
+    const abortBoth = () => {
+      runtimeController.abort();
+      transcriptController.abort();
+    };
+    if (signal.aborted) abortBoth();
+    else signal.addEventListener('abort', abortBoth, { once: true });
+    const readWithSiblingAbort = <T,>(
+      controller: AbortController,
+      read: (legSignal: AbortSignal) => Promise<T>
+    ) =>
+      read(controller.signal).catch((error: unknown) => {
+        abortBoth();
+        throw error;
+      });
+    try {
+      [runtimeState, page] = await Promise.all([
+        readWithSiblingAbort(runtimeController, legSignal =>
+          readCliSessionRuntimeState(context, loaded, legSignal)
+        ),
+        readWithSiblingAbort(transcriptController, legSignal =>
+          readFirstPage(context, loaded, organizationId, legSignal)
+        ),
+      ]);
+    } finally {
+      signal.removeEventListener('abort', abortBoth);
+    }
+  } else {
+    page = await readFirstPage(context, loaded, organizationId, signal);
+  }
+  if (signal.aborted || !page) return;
+
+  const data: FetchedSessionData = {
+    kiloSessionId: sessionId,
+    cloudAgentSessionId: loaded.cloud_agent_session_id as CloudAgentSessionId | null,
+    title: null,
+    organizationId: loaded.organization_id,
+    gitUrl: null,
+    gitBranch: runtimeState?.branchName ?? null,
+    worktreeId: loaded.cloud_agent_worktree_id ?? null,
+    environmentId: runtimeState?.environmentId ?? null,
+    mode: normalizeAlias(runtimeState?.mode),
+    model: runtimeState?.model ?? null,
+    variant: runtimeState?.variant ?? null,
+    repository: runtimeState?.githubRepo ?? null,
+    isInitiated: Boolean(runtimeState?.initiatedAt),
+    isPreparingAsync: Boolean(runtimeState && !runtimeState.preparedAt),
+    routeReady: runtimeState?.routeReady,
+    prompt: runtimeState?.prompt ?? null,
+    initialMessageId: runtimeState?.initialMessageId ?? null,
+    runtimeAgents: runtimeState?.runtimeAgents,
+    associatedPr: null,
+    totalCostMicrodollars: null,
+  };
   // Settings are cached only for Cloud Agent sessions, as the SDK caches them.
-  const isCloudAgent = data.cloudAgentSessionId !== null && session.runtimeState !== null;
+  const isCloudAgent = data.cloudAgentSessionId !== null && runtimeState !== null;
   queryClient.setQueryData(
     transcriptCacheKey(transcriptCacheScope(context.user.id, organizationId), sessionId),
     toCachedTranscriptPage({

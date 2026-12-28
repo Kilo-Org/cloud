@@ -48,11 +48,15 @@ const ALLOWED: Record<string, string> = {
   // screen owns the swap.
   'src/lib/pr-review/pr-review-copy-fixture-route.ts': 'dev link handled outside a navigator',
   'src/lib/pr-review/pr-review-instance-fixture.ts': 'dev link handled outside a navigator',
+  'src/lib/ssh/fixture.ts': 'dev link handled outside a navigator',
   // A helper, not a screen: every caller passes the stack-safe router in.
   'src/components/agents/session-detail-routes.ts': 'helper; callers pass the stack-safe router',
   // The one deliberate single-commit swap: it dispatches only after the
   // navigator has settled, which is the safe shape for a route-guard bounce.
   'src/lib/navigation/settled-replace.ts': 'the settle-then-swap hook itself',
+  // Native replace on iOS (avoids promoting routes pushed over a modal into
+  // stacked page sheets on regular-width displays); push-then-retire on Android.
+  'src/lib/navigation/stack-safe-replace.ts': 'the stack-safe replace hook itself',
 };
 
 /**

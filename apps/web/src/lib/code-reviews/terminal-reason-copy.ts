@@ -22,6 +22,10 @@
  */
 
 import type { CodeReviewTerminalReason } from '@kilocode/db/schema-types';
+import {
+  REVIEW_SUMMARY_MARKER,
+  REVIEW_SUMMARY_MISSING_MARKER,
+} from '@kilocode/app-shared/code-review';
 
 export type CodeReviewTerminalReasonCopy = {
   /** Replaces the default "Error" label in the app. */
@@ -36,7 +40,7 @@ export type CodeReviewTerminalReasonCopy = {
    * Markdown written into the PR summary comment in place of a review, so the
    * run's outcome is recorded in the thread rather than only in the checks tab.
    *
-   * MUST start with the `<!-- kilo-review -->` marker: that is how the summary
+   * MUST start with the canonical review-summary marker: that is how the summary
    * comment is located for update, and writing a body without it would orphan
    * the existing comment and create a duplicate on the next run.
    *
@@ -47,8 +51,17 @@ export type CodeReviewTerminalReasonCopy = {
   summaryBody: string;
 };
 
-/** Identifies the Kilo summary comment for in-place updates. */
-const KILO_REVIEW_MARKER = '<!-- kilo-review -->';
+/**
+ * Fixed subtype marker carried by the "summary not published" notice.
+ *
+ * The notice keeps the canonical marker so a later run can find and replace it
+ * in place, but this subtype lets the GitLab publication verifier exclude the
+ * notice from the current summary section instead of reading it as a published
+ * summary. It is intentionally a fixed string that cannot prove a later
+ * publication; the verifier checks the current summary section, never the
+ * notice embedded in collapsed prior-summary history.
+ */
+export const REVIEW_SUMMARY_NOT_PUBLISHED_MARKER = REVIEW_SUMMARY_MISSING_MARKER;
 
 /**
  * A Map rather than an object literal. Callers pass the raw `terminal_reason`
@@ -65,7 +78,7 @@ const COPY_BY_TERMINAL_REASON = new Map<CodeReviewTerminalReason, CodeReviewTerm
       message: 'Your provider rejected the request. Check your provider account and settings.',
       checkTitle: 'Kilo Code Review request rejected by your provider',
       checkSummary: 'Your provider rejected the request. Check your provider account and settings.',
-      summaryBody: `${KILO_REVIEW_MARKER}
+      summaryBody: `${REVIEW_SUMMARY_MARKER}
 ## Code Review Summary
 
 **This review did not finish.** Your provider rejected the request. Check your
@@ -81,7 +94,7 @@ automatically. Any inline comments below are from an earlier review.`,
       checkTitle: 'Kilo Code Review hit the output limit',
       checkSummary:
         'The model reached its output limit before finishing the review, so no complete review was produced.',
-      summaryBody: `${KILO_REVIEW_MARKER}
+      summaryBody: `${REVIEW_SUMMARY_MARKER}
 ## Code Review Summary
 
 **This review did not finish.** The model reached its output limit before it
@@ -98,7 +111,7 @@ further. Any inline comments below are from an earlier review.`,
       checkTitle: 'Kilo Code Review exceeded the context window',
       checkSummary:
         "The review needed more context than the model's context window allows, so the model could not finish reading the change.",
-      summaryBody: `${KILO_REVIEW_MARKER}
+      summaryBody: `${REVIEW_SUMMARY_MARKER}
 ## Code Review Summary
 
 **This review did not finish.** The review needed more context than the model's
@@ -115,7 +128,7 @@ requests. Any inline comments below are from an earlier review.`,
       checkTitle: 'Kilo Code Review blocked by content filter',
       checkSummary:
         "The model provider's content filter blocked the review before it could finish.",
-      summaryBody: `${KILO_REVIEW_MARKER}
+      summaryBody: `${REVIEW_SUMMARY_MARKER}
 ## Code Review Summary
 
 **This review did not run.** The model provider's content filter blocked the
@@ -132,7 +145,7 @@ comments below are from an earlier review.`,
       checkTitle: 'Kilo Code Review produced unusable output',
       checkSummary:
         'The model returned output in an unexpected format, so the review did not finish.',
-      summaryBody: `${KILO_REVIEW_MARKER}
+      summaryBody: `${REVIEW_SUMMARY_MARKER}
 ## Code Review Summary
 
 **This review did not finish.** The model returned output in a format the
@@ -147,13 +160,115 @@ should complete. Any inline comments below are from an earlier review.`,
       message: 'Your provider API key hit its rate limit.',
       checkTitle: 'Kilo Code Review rate limited',
       checkSummary: 'Your provider API key hit its rate limit.',
-      summaryBody: `${KILO_REVIEW_MARKER}
+      summaryBody: `${REVIEW_SUMMARY_MARKER}
 ## Code Review Summary
 
 **This review did not run.** Your provider API key hit its rate limit, so the
 request was rejected before the review started. Kilo does not retry
 automatically, because the quota is your provider's; push a new commit once it
 resets. Any inline comments below are from an earlier review.`,
+    },
+  ],
+  [
+    'review_summary_not_published',
+    {
+      label: 'Summary not published',
+      message: 'The review finished, but its summary was not published to the merge request.',
+      checkTitle: 'Kilo Code Review did not publish a summary',
+      checkSummary: 'The review finished, but its summary was not published to the merge request.',
+      summaryBody: `${REVIEW_SUMMARY_MARKER}
+## Code Review Summary
+
+**This review did not publish a summary.** The review finished, but Kilo found no
+summary note from it on this merge request. Re-run the review to publish a
+summary.
+
+${REVIEW_SUMMARY_NOT_PUBLISHED_MARKER}`,
+    },
+  ],
+  [
+    'workspace_setup_failed',
+    {
+      label: 'Workspace setup failed',
+      message:
+        'Kilo could not prepare the workspace for this review. Re-run the review, and contact support if it keeps failing.',
+      checkTitle: 'Kilo Code Review could not set up its workspace',
+      checkSummary:
+        'Kilo could not prepare the workspace for this review. Re-run the review, and contact support if it keeps failing.',
+      summaryBody: `${REVIEW_SUMMARY_MARKER}
+## Code Review Summary
+
+**This review did not run.** Kilo could not prepare the workspace for this
+review. Re-run the review, and contact support if it keeps failing. Any inline
+comments below are from an earlier review.`,
+    },
+  ],
+  [
+    'repository_clone_failed',
+    {
+      label: 'Repository clone failed',
+      message:
+        'Kilo could not clone the repository for this review. Check that the repository is reachable, then re-run the review.',
+      checkTitle: 'Kilo Code Review could not clone the repository',
+      checkSummary:
+        'Kilo could not clone the repository for this review. Check that the repository is reachable, then re-run the review.',
+      summaryBody: `${REVIEW_SUMMARY_MARKER}
+## Code Review Summary
+
+**This review did not run.** Kilo could not clone the repository for this
+review. Check that the repository is reachable, then re-run the review. Any
+inline comments below are from an earlier review.`,
+    },
+  ],
+  [
+    'repository_auth_failed',
+    {
+      label: 'Repository access denied',
+      message:
+        'Kilo could not authenticate to the repository. Reconnect the repository integration or check its access permissions, then re-run the review.',
+      checkTitle: 'Kilo Code Review could not access the repository',
+      checkSummary:
+        'Kilo could not authenticate to the repository. Reconnect the repository integration or check its access permissions, then re-run the review.',
+      summaryBody: `${REVIEW_SUMMARY_MARKER}
+## Code Review Summary
+
+**This review did not run.** Kilo could not authenticate to the repository.
+Reconnect the repository integration or check its access permissions, then
+re-run the review. Any inline comments below are from an earlier review.`,
+    },
+  ],
+  [
+    'repository_checkout_failed',
+    {
+      label: 'Repository checkout failed',
+      message:
+        "Kilo could not check out the review's commit. Check that the branch and commit still exist, then re-run the review.",
+      checkTitle: 'Kilo Code Review could not check out the commit',
+      checkSummary:
+        "Kilo could not check out the review's commit. Check that the branch and commit still exist, then re-run the review.",
+      summaryBody: `${REVIEW_SUMMARY_MARKER}
+## Code Review Summary
+
+**This review did not run.** Kilo could not check out the review's commit.
+Check that the branch and commit still exist, then re-run the review. Any
+inline comments below are from an earlier review.`,
+    },
+  ],
+  [
+    'setup_command_failed',
+    {
+      label: 'Setup command failed',
+      message:
+        'A repository setup command failed before the review could start. Check your setup command, then re-run the review.',
+      checkTitle: 'Kilo Code Review setup command failed',
+      checkSummary:
+        'A repository setup command failed before the review could start. Check your setup command, then re-run the review.',
+      summaryBody: `${REVIEW_SUMMARY_MARKER}
+## Code Review Summary
+
+**This review did not run.** A repository setup command failed before the
+review could start. Check your setup command, then re-run the review. Any
+inline comments below are from an earlier review.`,
     },
   ],
 ]);
@@ -170,4 +285,31 @@ export function getCodeReviewTerminalReasonCopy(
 ): CodeReviewTerminalReasonCopy | null {
   if (!terminalReason) return null;
   return COPY_BY_TERMINAL_REASON.get(terminalReason as CodeReviewTerminalReason) ?? null;
+}
+
+/** Where a customer changes the review model. */
+export const MODEL_NOT_FOUND_SUMMARY_URL = 'https://app.kilo.ai/code-reviews';
+
+/**
+ * The fixed "selected model is no longer available" notice. It is authored copy,
+ * not a review summary, so the GitLab verifier excludes it like the copy-map
+ * bodies. Owned here so the route and the verifier share one string.
+ */
+export const MODEL_NOT_FOUND_SUMMARY_BODY = `${REVIEW_SUMMARY_MARKER}
+## Code Review Summary
+
+The review did not run because the selected model is no longer available.
+
+Choose another model in Kilo Code review settings: ${MODEL_NOT_FOUND_SUMMARY_URL}`;
+
+/**
+ * Every fixed notice Kilo authors into a summary comment. A current section that
+ * equals one of these records an outcome, not a published review, so the GitLab
+ * verifier must not read it as a publication.
+ */
+export function listAuthoredSummaryBodies(): string[] {
+  return [
+    ...Array.from(COPY_BY_TERMINAL_REASON.values(), copy => copy.summaryBody),
+    MODEL_NOT_FOUND_SUMMARY_BODY,
+  ];
 }

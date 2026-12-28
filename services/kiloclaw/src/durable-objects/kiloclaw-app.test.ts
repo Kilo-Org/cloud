@@ -503,6 +503,29 @@ describe('ensureEnvKey', () => {
   });
 });
 
+describe('retryable read methods', () => {
+  it('repeats getEnvKey, getAppName and getDiagnostics without writes', async () => {
+    const { appDO, storage } = createAppDO();
+    await appDO.ensureApp('user-1');
+    vi.clearAllMocks();
+    const putSpy = vi.spyOn(storage, 'put');
+    const setAlarmSpy = vi.spyOn(storage, 'setAlarm');
+
+    const readAll = () =>
+      Promise.all([appDO.getEnvKey('user-1'), appDO.getAppName(), appDO.getDiagnostics()]);
+
+    const first = await readAll();
+    const second = await readAll();
+
+    expect(second).toEqual(first);
+    expect(first[0]).toBeTruthy();
+    expect(putSpy).not.toHaveBeenCalled();
+    expect(setAlarmSpy).not.toHaveBeenCalled();
+    expect(appsClient.getApp).not.toHaveBeenCalled();
+    expect(secretsClient.setAppSecret).not.toHaveBeenCalled();
+  });
+});
+
 describe('getEnvKey', () => {
   it('returns key after ensureApp', async () => {
     const { appDO } = createAppDO();

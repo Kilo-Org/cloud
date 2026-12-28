@@ -9,12 +9,14 @@ import {
   AutoRoutingModeResponseSchema,
   ClassifierSubtaskTypeSchema,
   ClassifierTaskTypeSchema,
+  DECISION_TIMING_PHASES,
   MirrorPayloadSchema,
   RoutingConstraintsSchema,
   UpdateClassifierModelRequestSchema,
   UpdateAutoRoutingModeRequestSchema,
   detectRequiredInputModalities,
   estimateRoutingTokens,
+  resolveVariantIdentity,
 } from './index';
 import type { RoutingConstraints } from './index';
 import {
@@ -27,23 +29,38 @@ import {
   BenchmarkDeciderModelSchema,
   BenchmarkModelSummarySchema,
   BenchmarkModelTotalsSchema,
-  BenchmarkProfileStatusesRequestSchema,
   BenchmarkSchedulerConfigResponseSchema,
   BenchmarkSchedulerOverridesSchema,
-  CustomRoutingTableRequestSchema,
   DEFAULT_BENCHMARK_ORG_ID,
   DEFAULT_BENCHMARK_USER_ID,
   RegisterBenchmarkProfilesRequestSchema,
   RefreshBenchmarkProfilesRequestSchema,
   SyncBenchmarkSubscriptionsRequestSchema,
+  buildBenchmarkModelTotals,
+  compareBenchmarkModelTotals,
   resolveBenchmarkIdentity,
 } from './benchmark';
+import { benchmarkEffortsForVariantKeys, resolveConcreteCatalogModel } from './reasoning-variants';
 import { POLICY_SETTING_VALUE_DEFAULTS } from './policy-settings';
 import {
   CustomRouterAliasTargetsSchema,
   MAX_CUSTOM_ROUTER_ENTRIES,
   poolAliasTargets,
 } from './custom-router';
+
+describe('decision timing phases', () => {
+  it('exposes the canonical ordered phase keys without duplicates', () => {
+    expect(DECISION_TIMING_PHASES).toEqual([
+      'capabilitiesMs',
+      'tableMs',
+      'prepMs',
+      'cacheReadMs',
+      'classifierMs',
+      'totalMs',
+    ]);
+    expect(new Set(DECISION_TIMING_PHASES).size).toBe(DECISION_TIMING_PHASES.length);
+  });
+});
 
 describe('platform routing mode contracts', () => {
   it.each(['user', 'org'] as const)(
@@ -424,12 +441,28 @@ describe('resolveBenchmarkIdentity', () => {
     });
   });
 
-  it.each(['override-user', 'bot-code-review-org-1', 'xbot-internal-x'])(
-    'rejects a %s override instead of falling back to the default user',
+  it.each([
+    'bot-internal-',
+    'bot-internal--bad',
+    'bot-internal-Upper',
+    'bot-internal-a_b',
+    `bot-internal-${'a'.repeat(42)}`,
+    'override-user',
+    'bot-code-review-org-1',
+    'xbot-internal-x',
+  ])('rejects a %s override instead of falling back to the default user', benchmarkUserId => {
+    expect(() => resolveBenchmarkIdentity({ benchmarkUserId, benchmarkOrgId: null })).toThrow(
+      /is not an internal bot user/
+    );
+  });
+
+  it.each(['bot-internal-a', 'bot-internal-a-b-', `bot-internal-${'a'.repeat(41)}`])(
+    'accepts canonical internal bot id %s',
     benchmarkUserId => {
-      expect(() => resolveBenchmarkIdentity({ benchmarkUserId, benchmarkOrgId: null })).toThrow(
-        /is not an internal bot user/
-      );
+      expect(resolveBenchmarkIdentity({ benchmarkUserId, benchmarkOrgId: null })).toEqual({
+        benchmarkUserId,
+        benchmarkOrgId: DEFAULT_BENCHMARK_ORG_ID,
+      });
     }
   );
 });
@@ -971,44 +1004,6 @@ describe('benchmark subscription request contracts', () => {
       }).success
     ).toBe(false);
   });
-
-  describe.each([
-    ['status', BenchmarkProfileStatusesRequestSchema],
-    ['custom table', CustomRoutingTableRequestSchema],
-  ] as const)('%s owner identity', (_name, schema) => {
-    it('accepts requests without owner identity', () => {
-      expect(schema.safeParse({ entries }).success).toBe(true);
-    });
-
-    it.each(['user', 'org'])('preserves paired %s owner identity', ownerType => {
-      expect(schema.parse({ entries, ownerType, ownerId: ' owner-1 ' })).toMatchObject({
-        ownerType,
-        ownerId: 'owner-1',
-      });
-    });
-
-    it.each([
-      [{ ownerType: 'user' }, 'ownerId'],
-      [{ ownerId: 'owner-1' }, 'ownerType'],
-    ])('rejects unpaired identity %j', (owner, missingField) => {
-      const result = schema.safeParse({ entries, ...owner });
-      expect(result.success).toBe(false);
-      if (!result.success) {
-        expect(result.error.issues).toContainEqual(
-          expect.objectContaining({ path: [missingField] })
-        );
-      }
-    });
-
-    it.each([
-      { ownerType: 'team', ownerId: 'owner-1' },
-      { ownerType: 'user', ownerId: '   ' },
-      { ownerType: null, ownerId: 'owner-1' },
-      { ownerType: 'user', ownerId: null },
-    ])('rejects invalid paired identity %j', owner => {
-      expect(schema.safeParse({ entries, ...owner }).success).toBe(false);
-    });
-  });
 });
 
 describe('RefreshBenchmarkProfilesRequestSchema duplicate pairs', () => {
@@ -1042,6 +1037,27 @@ describe('RefreshBenchmarkProfilesRequestSchema duplicate pairs', () => {
         ])
       ).success
     ).toBe(true);
+  });
+
+  it.each([
+    '~openai/latest',
+    'kilo-auto/efficient',
+    'KILO-AUTO/balanced',
+    'kilo-auto/custom/mine',
+    'client:ollama/qwen3:32b',
+  ])('rejects non-concrete model id %s', model => {
+    const result = RefreshBenchmarkProfilesRequestSchema.safeParse(
+      request([{ model, variant: null }])
+    );
+    expect(result.success).toBe(false);
+    if (!result.success) {
+      expect(result.error.issues).toContainEqual(
+        expect.objectContaining({
+          path: ['entries', 0],
+          message: 'Refresh requires concrete model IDs.',
+        })
+      );
+    }
   });
 });
 
@@ -1167,5 +1183,137 @@ describe('AutoRoutingDecisionSchema routing record compatibility', () => {
   it('round trips a record and parses a decision without one', () => {
     expect(AutoRoutingDecisionSchema.parse({ ...decision, routing }).routing).toEqual(routing);
     expect(AutoRoutingDecisionSchema.parse(decision)).not.toHaveProperty('routing');
+  });
+
+  it('allows only current switch reasons in producer responses', () => {
+    const response = { cost: 0, classifierResult: null };
+    expect(
+      AutoRoutingDecisionResponseSchema.safeParse({
+        ...response,
+        decision: { ...decision, routing, switchReason: 'cost' },
+      }).success
+    ).toBe(true);
+    expect(
+      AutoRoutingDecisionResponseSchema.safeParse({
+        ...response,
+        decision: { ...decision, routing, switchReason: 'future_reason' },
+      }).success
+    ).toBe(false);
+  });
+});
+
+describe('resolveVariantIdentity', () => {
+  it('prefers a non-null variant over legacy reasoningEffort', () => {
+    expect(resolveVariantIdentity({ variant: 'xhigh', reasoningEffort: 'high' })).toBe('xhigh');
+  });
+
+  it('falls back to legacy reasoningEffort when variant is nullish', () => {
+    expect(resolveVariantIdentity({ variant: null, reasoningEffort: 'high' })).toBe('high');
+    expect(resolveVariantIdentity({ variant: undefined, reasoningEffort: 'medium' })).toBe(
+      'medium'
+    );
+    expect(resolveVariantIdentity({ reasoningEffort: 'low' })).toBe('low');
+  });
+
+  it('resolves to null when neither identity is set', () => {
+    expect(resolveVariantIdentity({ variant: null })).toBeNull();
+    expect(resolveVariantIdentity({ variant: undefined, reasoningEffort: null })).toBeNull();
+    expect(resolveVariantIdentity({})).toBeNull();
+  });
+});
+
+describe('benchmark consolidation helpers', () => {
+  it('orders by accuracy, then lowest known cost, then pair name', () => {
+    const pairs = [
+      { model: 'b', cost: null, accuracy: 0.9 },
+      { model: 'a', cost: 0.02, accuracy: 0.9 },
+      { model: 'c', cost: 0.01, accuracy: 0.9 },
+      { model: 'd', cost: null, accuracy: 0.95 },
+    ].map(({ model, cost, accuracy }) =>
+      buildBenchmarkModelTotals({
+        model,
+        scoreSum: accuracy,
+        cases: 1,
+        costSum: cost,
+        costedCases: cost === null ? 0 : 1,
+        errors: 0,
+        timeouts: 0,
+      })
+    );
+    expect([...pairs].sort(compareBenchmarkModelTotals).map(pair => pair.model)).toEqual([
+      'd',
+      'c',
+      'a',
+      'b',
+    ]);
+  });
+
+  it('rounds totals and keeps unknown costs null while preserving a known zero', () => {
+    const free = buildBenchmarkModelTotals({
+      model: 'model',
+      scoreSum: 0.123456,
+      cases: 3,
+      routeHits: 2,
+      routeGraded: 3,
+      costSum: 0,
+      costedCases: 2,
+      errors: 0,
+      timeouts: 0,
+    });
+    expect(free).toMatchObject({
+      accuracy: 0.0412,
+      routeAccuracy: 0.6667,
+      costPerCaseUsd: 0,
+      totalCostUsd: 0,
+      uncostedCases: 1,
+    });
+    const unknown = buildBenchmarkModelTotals({
+      model: 'model',
+      scoreSum: 1,
+      cases: 2,
+      costSum: null,
+      costedCases: 1,
+      errors: 0,
+      timeouts: 0,
+    });
+    expect(unknown.costPerCaseUsd).toBeNull();
+    expect(unknown.totalCostUsd).toBeNull();
+    expect(unknown.uncostedCases).toBe(2);
+    const uncosted = buildBenchmarkModelTotals({
+      model: 'model',
+      scoreSum: 1,
+      cases: 2,
+      costSum: 0,
+      costedCases: 0,
+      errors: 0,
+      timeouts: 0,
+    });
+    expect(uncosted.costPerCaseUsd).toBeNull();
+    expect(uncosted.totalCostUsd).toBeNull();
+    expect(uncosted.uncostedCases).toBe(2);
+  });
+
+  it('returns [null] for the default effort and keys for configured efforts', () => {
+    expect(benchmarkEffortsForVariantKeys([])).toEqual([null]);
+    expect(benchmarkEffortsForVariantKeys(['low', 'high'])).toEqual(['low', 'high']);
+  });
+
+  it('rejects malformed, blank, dangling, and alias-to-alias catalog targets', () => {
+    const models = new Map(
+      [
+        { id: '~alias/valid', alias_target: 'vendor/model' },
+        { id: '~alias/blank', alias_target: '   ' },
+        { id: '~alias/object', alias_target: { id: 'vendor/model' } },
+        { id: '~alias/dangling', alias_target: 'vendor/missing' },
+        { id: '~alias/chain', alias_target: '~alias/valid' },
+        { id: 'vendor/model' },
+      ].map(model => [model.id, model] as const)
+    );
+    expect(resolveConcreteCatalogModel('~alias/valid', models)?.id).toBe('vendor/model');
+    expect(resolveConcreteCatalogModel('vendor/model', models)?.id).toBe('vendor/model');
+    expect(resolveConcreteCatalogModel('~alias/blank', models)).toBeUndefined();
+    expect(resolveConcreteCatalogModel('~alias/object', models)).toBeUndefined();
+    expect(resolveConcreteCatalogModel('~alias/dangling', models)).toBeUndefined();
+    expect(resolveConcreteCatalogModel('~alias/chain', models)).toBeUndefined();
   });
 });

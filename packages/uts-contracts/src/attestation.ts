@@ -41,6 +41,18 @@ export function attestationChallengeInput(code: string): string {
   return `${UTS_ATTESTATION_CHALLENGE_LABEL}${code}`;
 }
 
+/**
+ * The label of the native email start's attestation challenge. It is a label of its own, so a
+ * proof for an email start can never be replayed at `POST /token` and a code's proof can never
+ * start an email: the two hashed inputs never coincide.
+ */
+export const UTS_EMAIL_START_ATTESTATION_CHALLENGE_LABEL = 'kilo-uts-email-start-attestation-v1:';
+
+/** The text whose SHA-256, in lowercase hex, is the attestation challenge of an email start. */
+export function emailStartAttestationChallengeInput(challenge: string): string {
+  return `${UTS_EMAIL_START_ATTESTATION_CHALLENGE_LABEL}${challenge}`;
+}
+
 /** The token-request parameters that carry the attestation. */
 export const UTS_ATTESTATION_PARAMS = {
   type: 'attestation_type',
@@ -48,13 +60,53 @@ export const UTS_ATTESTATION_PARAMS = {
   keyId: 'attestation_key_id',
 } as const;
 
-export const UTS_ATTESTATION_TYPES = [
+/**
+ * OAuth 2.0 Attestation-Based Client Authentication (draft-ietf-oauth-attestation-based-client-auth):
+ * the two request headers, their JWT `typ` values, and the token endpoint auth method name.
+ */
+export const UTS_CLIENT_ATTESTATION_HEADERS = {
+  attestation: 'OAuth-Client-Attestation',
+  pop: 'OAuth-Client-Attestation-PoP',
+} as const;
+export const UTS_CLIENT_ATTESTATION_TYP = 'oauth-client-attestation+jwt';
+export const UTS_CLIENT_ATTESTATION_POP_TYP = 'oauth-client-attestation-pop+jwt';
+export const UTS_ATTEST_JWT_CLIENT_AUTH = 'attest_jwt_client_auth';
+export const UTS_CHALLENGE_PATH = '/attestation/challenge';
+export const UTS_CLIENT_ATTESTATION_CHALLENGE_HEADER = 'OAuth-Client-Attestation-Challenge';
+
+export const UTS_EMAIL_START_ATTESTATION_TYPES = [
   'app_attest_key',
   'app_attest_assertion',
   'play_integrity',
 ] as const;
+export const UtsEmailStartAttestationTypeSchema = z.enum(UTS_EMAIL_START_ATTESTATION_TYPES);
+export type UtsEmailStartAttestationType = z.infer<typeof UtsEmailStartAttestationTypeSchema>;
+
+export const UTS_ATTESTATION_TYPES = [...UTS_EMAIL_START_ATTESTATION_TYPES, 'e2e_ed25519'] as const;
 export const UtsAttestationTypeSchema = z.enum(UTS_ATTESTATION_TYPES);
 export type UtsAttestationType = z.infer<typeof UtsAttestationTypeSchema>;
+
+/** Whether an attestation type carries no device key id: Play Integrity and the E2E test type. */
+export const UTS_ATTESTATION_KEYLESS = {
+  app_attest_key: false,
+  app_attest_assertion: false,
+  play_integrity: true,
+  e2e_ed25519: true,
+} as const satisfies Record<UtsAttestationType, boolean>;
+
+export type UtsKeylessAttestationType = {
+  [T in UtsAttestationType]: (typeof UTS_ATTESTATION_KEYLESS)[T] extends true ? T : never;
+}[UtsAttestationType];
+
+export const UTS_KEYLESS_ATTESTATION_TYPES = UTS_ATTESTATION_TYPES.filter(
+  (type): type is UtsKeylessAttestationType => UTS_ATTESTATION_KEYLESS[type]
+);
+
+export function isKeylessAttestationType(
+  type: UtsAttestationType
+): type is UtsKeylessAttestationType {
+  return UTS_ATTESTATION_KEYLESS[type];
+}
 
 /**
  * The longest `attestation` value, in characters: an App Attest attestation object with its

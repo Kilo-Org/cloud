@@ -1,46 +1,25 @@
 import { fileURLToPath } from 'node:url';
 import { describe, expect, it } from 'vitest';
 import { unstable_readConfig, type Unstable_Config as Effective } from 'wrangler';
+import { DURABLE_OBJECT_BINDINGS, DURABLE_OBJECT_MIGRATIONS } from './wrangler-topology';
 
 // Resolves the effective config Wrangler deploys, inheritance applied, rather
 // than the raw file, so a key the environment silently inherits is caught too.
 const config = fileURLToPath(new URL('../wrangler.jsonc', import.meta.url).href);
+const testConfig = fileURLToPath(new URL('../wrangler.test.jsonc', import.meta.url).href);
 
-const PRODUCTION_STORE = '342a86d9e3a94da698e82d0c6e2a36f0';
 const PRODUCTION_HYPERDRIVE = '624ec80650dd414199349f4e217ddb10';
 const PRODUCTION_USER_EXISTS_CACHE = 'ab836697b6034a95beb92aceea474b10';
 
 const VARS = {
-  DIRECT_INGEST_PERCENT: '100',
   DIRECT_INGEST_MAX_BYTES: '4194304',
   SESSION_SHARE_TOKEN_MIN_IAT: '0',
 };
-// The live staging script's lineage: three classes at migration tag v2.
-const STAGING_DURABLE_OBJECTS = {
-  bindings: [
-    { name: 'SESSION_INGEST_DO', class_name: 'SessionIngestDO' },
-    { name: 'SESSION_ACCESS_CACHE_DO', class_name: 'SessionAccessCacheDO' },
-    { name: 'USER_CONNECTION_DO', class_name: 'UserConnectionDO' },
-  ],
-};
-const STAGING_MIGRATIONS = [
-  { tag: 'v1', new_sqlite_classes: ['SessionIngestDO', 'SessionAccessCacheDO'] },
-  { tag: 'v2', new_sqlite_classes: ['UserConnectionDO'] },
-];
-const DURABLE_OBJECTS = {
-  bindings: [
-    ...STAGING_DURABLE_OBJECTS.bindings,
-    { name: 'CONNECTION_TICKET_DO', class_name: 'ConnectionTicketDO' },
-  ],
-};
-const MIGRATIONS = [
-  ...STAGING_MIGRATIONS,
-  { tag: 'v3', new_sqlite_classes: ['ConnectionTicketDO'] },
-];
 
 // Every binding kind Wrangler can attach; a block may hold only the kinds it names.
 const BINDING_KINDS = [
   'ai',
+  'analytics',
   'analytics_engine_datasets',
   'assets',
   'browser',
@@ -48,13 +27,17 @@ const BINDING_KINDS = [
   'd1_databases',
   'dispatch_namespaces',
   'durable_objects',
+  'federated_credentials',
   'hyperdrive',
   'images',
+  'k2',
   'kv_namespaces',
   'mtls_certificates',
+  'oidc_tokens',
   'pipelines',
   'queues',
   'r2_buckets',
+  'realtimekit',
   'secrets_store_secrets',
   'send_email',
   'services',
@@ -70,6 +53,8 @@ function boundKinds(effective: Effective): string[] {
     const value: unknown = effective[kind];
     if (value === undefined || value === null) return false;
     if (Array.isArray(value)) return value.length > 0;
+    if (kind === 'analytics')
+      return effective.analytics !== undefined && effective.analytics.binding.length > 0;
     if (kind === 'durable_objects') return effective.durable_objects.bindings.length > 0;
     if (kind === 'queues') {
       return (
@@ -87,27 +72,22 @@ describe('session-ingest wrangler.jsonc', () => {
 
     expect(production.name).toBe('session-ingest');
     expect(production.targetEnvironment).toBeUndefined();
-    expect(production.definedEnvironments).toEqual(['staging']);
+    expect(production.definedEnvironments).toEqual([]);
     expect(production.routes).toEqual([
       { pattern: 'ingest.kilosessions.ai', zone_name: 'kilosessions.ai', custom_domain: true },
     ]);
     expect(production.workers_dev).toBeUndefined();
-    expect(production.preview_urls).toBeUndefined();
+    expect(production.preview_urls).toBe(false);
     expect(production.logpush).toBe(true);
     expect(production.observability).toEqual({
       enabled: true,
+      logs: { enabled: true, invocation_logs: false },
       traces: { enabled: false },
     });
     expect(production.placement).toEqual({ mode: 'smart' });
-    const { SECRETS_SOURCE, ...vars } = production.vars ?? {};
-    expect(['sts', 'secrets-store']).toContain(SECRETS_SOURCE);
-    expect(vars).toEqual({
+    expect(production.vars).toEqual({
       ...VARS,
-      SECRETS_COMPARE_ENABLED: 'false',
-      KILO_TOKEN_ADMISSION_OBSERVATION_ENABLED: 'true',
       WORKER_ENV: 'production',
-      USER_BEARER_ACCEPT: 'legacy-and-uts',
-      SESSION_ACCESS_INVALIDATE_CREDENTIAL_ACCEPT: 'legacy-and-sts',
       STS_ENVIRONMENT: 'production',
     });
     expect(boundKinds(production)).toEqual([
@@ -116,7 +96,6 @@ describe('session-ingest wrangler.jsonc', () => {
       'kv_namespaces',
       'queues',
       'r2_buckets',
-      'secrets_store_secrets',
       'services',
     ]);
     expect(production.kv_namespaces).toEqual([
@@ -129,8 +108,8 @@ describe('session-ingest wrangler.jsonc', () => {
         localConnectionString: 'postgres://postgres:postgres@localhost:5432/postgres',
       },
     ]);
-    expect(production.durable_objects).toEqual(DURABLE_OBJECTS);
-    expect(production.migrations).toEqual(MIGRATIONS);
+    expect(production.durable_objects).toEqual({ bindings: DURABLE_OBJECT_BINDINGS });
+    expect(production.migrations).toEqual(DURABLE_OBJECT_MIGRATIONS);
     // The production bucket's name is `session-ingest-staging`; it is not a staging resource.
     expect(production.r2_buckets).toEqual([
       { binding: 'SESSION_INGEST_R2', bucket_name: 'session-ingest-staging' },
@@ -140,13 +119,13 @@ describe('session-ingest wrangler.jsonc', () => {
       consumers: [
         {
           queue: 'session-ingest-processing',
-          max_retries: 3,
+          max_retries: 10,
           dead_letter_queue: 'session-ingest-dlq',
         },
       ],
     });
     expect(production.services).toEqual([
-      { binding: 'O11Y', service: 'o11y' },
+      { binding: 'O11Y', service: 'o11y', props: { caller: 'session-ingest' } },
       { binding: 'NOTIFICATIONS', service: 'notifications', entrypoint: 'NotificationsService' },
       {
         binding: 'STS',
@@ -160,59 +139,33 @@ describe('session-ingest wrangler.jsonc', () => {
         entrypoint: 'FeedReader',
         props: { caller: 'session-ingest' },
       },
+      { binding: 'SESSION_SYNC', service: 'session-sync' },
     ]);
-    expect(production.secrets_store_secrets).toEqual([
-      {
-        binding: 'NEXTAUTH_SECRET_PROD',
-        store_id: PRODUCTION_STORE,
-        secret_name: 'NEXTAUTH_SECRET_PROD',
-      },
-      {
-        binding: 'INTERNAL_API_SECRET_PROD',
-        store_id: PRODUCTION_STORE,
-        secret_name: 'INTERNAL_API_SECRET_PROD',
-      },
-      {
-        binding: 'SESSION_SHARE_JWT_SECRET_PROD',
-        store_id: PRODUCTION_STORE,
-        secret_name: 'SESSION_SHARE_JWT_SECRET_PROD',
-      },
-    ]);
+    expect(production.secrets_store_secrets).toEqual([]);
   });
 
-  it('closes staging: its live v2 Durable Objects only, no ingress, schedule or Workers Logs', () => {
-    const staging = unstable_readConfig({ config, env: 'staging' });
+  it('keeps the integration test config aligned with production topology', () => {
+    const production = unstable_readConfig({ config });
+    const test = unstable_readConfig({ config: testConfig });
 
-    expect(staging.name).toBe('session-ingest-staging');
-    expect(staging.targetEnvironment).toBe('staging');
-    expect(staging.workers_dev).toBe(false);
-    expect(staging.preview_urls).toBe(false);
-    expect(staging.routes ?? []).toEqual([]);
-    expect(staging.route).toBeUndefined();
-    expect(staging.triggers).toEqual({ crons: [] });
-    expect(staging.logpush).toBe(true);
-    expect(staging.observability).toEqual({ enabled: false, traces: { enabled: false } });
-    expect(staging.vars).toEqual(VARS);
+    // Test-only identity and resources stay separate from production.
+    expect(test.name).toBe('session-ingest-test');
+    expect(test.main).toBe(fileURLToPath(new URL('../test/test-worker.ts', import.meta.url).href));
+    expect(test.r2_buckets).toEqual([
+      { binding: 'SESSION_INGEST_R2', bucket_name: 'session-ingest-test' },
+    ]);
+    expect(test.queues.producers).toEqual([
+      { binding: 'INGEST_QUEUE', queue: 'session-ingest-processing-test' },
+    ]);
 
-    expect(boundKinds(staging)).toEqual(['durable_objects']);
-    expect(staging.durable_objects).toEqual(STAGING_DURABLE_OBJECTS);
-    expect(staging.migrations).toEqual(STAGING_MIGRATIONS);
-
-    const rendered = JSON.stringify(staging);
-    for (const absentValue of [
-      PRODUCTION_HYPERDRIVE,
-      PRODUCTION_USER_EXISTS_CACHE,
-      PRODUCTION_STORE,
-      'kilosessions.ai',
-      'session-ingest-processing',
-      'session-ingest-dlq',
-      '"o11y"',
-      '"notifications"',
-      // No v3 class change and no ticket namespace until the isolated staging change.
-      'ConnectionTicketDO',
-      '"v3"',
-    ]) {
-      expect(rendered).not.toContain(absentValue);
+    // Production topology must not drift from the integration test config.
+    expect(test.durable_objects).toEqual(production.durable_objects);
+    expect(test.migrations).toEqual(production.migrations);
+    expect(test.rules).toEqual(production.rules);
+    expect(test.hyperdrive).toEqual(production.hyperdrive);
+    expect(test.compatibility_date).toBe(production.compatibility_date);
+    for (const flag of production.compatibility_flags) {
+      expect(test.compatibility_flags).toContain(flag);
     }
   });
 
@@ -220,6 +173,9 @@ describe('session-ingest wrangler.jsonc', () => {
     // Wrangler's own reason when `env` is declared but has no section of that name.
     expect(() => unstable_readConfig({ config, env: 'preview' })).toThrow(
       'No environment found in configuration with name "preview".'
+    );
+    expect(() => unstable_readConfig({ config, env: 'staging' })).toThrow(
+      'No environment found in configuration with name "staging".'
     );
   });
 });

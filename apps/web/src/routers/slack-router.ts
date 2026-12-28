@@ -1,4 +1,5 @@
 import 'server-only';
+import { KILO_API_UTS_SCOPES } from '@kilocode/uts-contracts';
 import { z } from 'zod';
 import { baseProcedure, createTRPCRouter } from '@kilocode/web-shared/lib/trpc/init';
 import * as slackService from '@/lib/integrations/slack-service';
@@ -13,6 +14,7 @@ import { ORGANIZATION_MANAGE_ROLES } from '@kilocode/app-shared/organizations';
 import { requireActiveSubscriptionOrTrial } from '@kilocode/web-shared/lib/organizations/trial-middleware';
 import { createAuditLog } from '@kilocode/web-shared/lib/organizations/organization-audit-logs';
 import { unlinkTeamKiloUsers } from '@/lib/bot-identity';
+import type { SlackCleanupContext } from '@/lib/integrations/slack-service';
 
 async function getInitializedBot() {
   const { getBot } = await import('@/lib/bot');
@@ -21,14 +23,28 @@ async function getInitializedBot() {
   return bot;
 }
 
-async function deleteChatSdkSlackInstallation(teamId: string): Promise<void> {
+async function deleteChatSdkSlackInstallation(
+  teamId: string,
+  context?: SlackCleanupContext
+): Promise<void> {
+  if (context?.signal.aborted) return;
   const bot = await getInitializedBot();
-  await bot.getAdapter('slack').deleteInstallation(teamId);
+  await slackService.deleteSlackAdapterInstallation(teamId, bot.getAdapter('slack'), context);
 }
 
-async function deleteChatSdkSlackIdentityCache(teamId: string): Promise<void> {
+async function deleteChatSdkSlackIdentityCache(
+  teamId: string,
+  context?: SlackCleanupContext
+): Promise<void> {
+  if (context?.signal.aborted) return;
   const bot = await getInitializedBot();
-  await unlinkTeamKiloUsers(bot.getState(), 'slack', teamId);
+  if (context?.signal.aborted) return;
+  await unlinkTeamKiloUsers(
+    bot.getState(),
+    'slack',
+    teamId,
+    context ? { signal: context.signal, deadlineMs: context.deadlineMs } : {}
+  );
 }
 
 export const slackRouter = createTRPCRouter({
@@ -67,35 +83,37 @@ export const slackRouter = createTRPCRouter({
   }),
 
   // Uninstall Slack integration
-  uninstallApp: baseProcedure.input(optionalOrgInput).mutation(async ({ ctx, input }) => {
-    if (input?.organizationId) {
-      await ensureOrganizationAccess(ctx, input.organizationId);
-      await requireActiveSubscriptionOrTrial(input.organizationId);
-    }
-    const owner = await resolveAuthorizedOwner(
-      ctx,
-      input?.organizationId,
-      ORGANIZATION_MANAGE_ROLES
-    );
-    const result = await slackService.uninstallApp(owner, {
-      deleteChatSdkInstallation: deleteChatSdkSlackInstallation,
-      deleteChatSdkIdentityCache: deleteChatSdkSlackIdentityCache,
-    });
-
-    if (input?.organizationId) {
-      await createAuditLog({
-        organization_id: input.organizationId,
-        action: 'organization.settings.change',
-        actor_id: ctx.user.id,
-        actor_email: ctx.user.google_user_email,
-        actor_name: ctx.user.google_user_name,
-        details: { id: 'integration.disconnected', integration: 'slack' },
-        message: 'Disconnected Slack integration',
+  uninstallApp: baseProcedure
+    .meta({ uts: KILO_API_UTS_SCOPES.organizationsIntegrationsWrite })
+    .input(optionalOrgInput)
+    .mutation(async ({ ctx, input }) => {
+      const owner = await resolveAuthorizedOwner(
+        ctx,
+        input?.organizationId,
+        ORGANIZATION_MANAGE_ROLES
+      );
+      if (input?.organizationId) {
+        await requireActiveSubscriptionOrTrial(input.organizationId);
+      }
+      const result = await slackService.uninstallApp(owner, {
+        deleteChatSdkInstallation: deleteChatSdkSlackInstallation,
+        deleteChatSdkIdentityCache: deleteChatSdkSlackIdentityCache,
       });
-    }
 
-    return result;
-  }),
+      if (input?.organizationId) {
+        await createAuditLog({
+          organization_id: input.organizationId,
+          action: 'organization.settings.change',
+          actor_id: ctx.user.id,
+          actor_email: ctx.user.google_user_email,
+          actor_name: ctx.user.google_user_name,
+          details: { id: 'integration.disconnected', integration: 'slack' },
+          message: 'Disconnected Slack integration',
+        });
+      }
+
+      return result;
+    }),
 
   // Test Slack connection
   testConnection: baseProcedure.input(optionalOrgInput).mutation(async ({ ctx, input }) => {
@@ -116,15 +134,14 @@ export const slackRouter = createTRPCRouter({
       })
     )
     .mutation(async ({ ctx, input }) => {
-      if (input.organizationId) {
-        await ensureOrganizationAccess(ctx, input.organizationId);
-        await requireActiveSubscriptionOrTrial(input.organizationId);
-      }
       const owner = await resolveAuthorizedOwner(
         ctx,
         input.organizationId,
         ORGANIZATION_MANAGE_ROLES
       );
+      if (input.organizationId) {
+        await requireActiveSubscriptionOrTrial(input.organizationId);
+      }
       const result = await slackService.updateModel(owner, input.modelSlug);
 
       if (input.organizationId) {
@@ -150,11 +167,12 @@ export const slackRouter = createTRPCRouter({
         message: 'This endpoint is only available in development mode',
       });
     }
+    const owner = await resolveAuthorizedOwner(ctx, input?.organizationId);
     if (input?.organizationId) {
-      await ensureOrganizationAccess(ctx, input.organizationId);
       await requireActiveSubscriptionOrTrial(input.organizationId);
     }
-    const owner = await resolveAuthorizedOwner(ctx, input?.organizationId);
-    return slackService.removeDbRowOnly(owner);
+    return slackService.removeDbRowOnly(owner, {
+      deleteChatSdkInstallation: deleteChatSdkSlackInstallation,
+    });
   }),
 });

@@ -1,8 +1,8 @@
 import { useState } from 'react';
 import { useMutation } from '@tanstack/react-query';
-import { toast } from 'sonner-native';
 
 import { i18n } from '@/i18n';
+import { announcingToast } from '@/lib/a11y/announcing-toast';
 import { useAuth } from '@/lib/auth/auth-context';
 import { useTRPC } from '@/lib/trpc';
 
@@ -76,7 +76,7 @@ export function useDeleteAccount(): DeleteAccountState {
         }
       },
       onError: error => {
-        toast.error(error.message);
+        announcingToast.error(error.message);
       },
     })
   );
@@ -84,11 +84,11 @@ export function useDeleteAccount(): DeleteAccountState {
   const executeDeletion = useMutation(
     trpc.user.requestAccountDeletion.mutationOptions({
       onSuccess: () => {
-        toast.success(i18n.t('profile.accountDeleted'));
+        announcingToast.success(i18n.t('profile.accountDeleted'));
         void signOut();
       },
       onError: error => {
-        toast.error(error.message);
+        announcingToast.error(error.message);
       },
     })
   );

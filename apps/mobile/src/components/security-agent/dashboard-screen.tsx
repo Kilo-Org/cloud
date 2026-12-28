@@ -1,11 +1,11 @@
 /* eslint-disable max-lines -- the dashboard composes the sync controls, dismiss-failure cards, reconcile cards, metrics, and sections; each is a small rendered surface that mirrors the shared retry-card pattern. Splitting would re-encode the same hooks. */
 import {
   buildSecurityDashboardMetrics,
+  buildSecurityDashboardMetricValues,
   type DashboardMetricTone,
   type DashboardStats,
-  getAnalysisIncompleteCount,
   getSecurityRepositoriesInScope,
-  isPersonalSecurityScope,
+  type SecuritySeverityBreakdown,
 } from '@kilocode/app-shared/security-agent';
 import { useActionSheet } from '@expo/react-native-action-sheet';
 import { useFocusEffect } from 'expo-router';
@@ -31,6 +31,7 @@ import {
 } from '@/components/security-agent/dashboard-sections';
 import { SettingsRecoveryStatus } from '@/components/security-agent/settings-recovery-status';
 import { SecurityCommandRetryCard } from '@/components/security-agent/security-command-retry-card';
+import { isDismissDraftRetryable } from '@/components/security-agent/dismiss-finding-failure';
 import { severityCountPhrase } from '@/components/security-agent/severity-count-phrase';
 import { IconButton } from '@/components/ui/icon-button';
 import { Skeleton } from '@/components/ui/skeleton';
@@ -60,6 +61,7 @@ import {
 } from '@/lib/security-agent-ledger';
 import { useSecurityAgentSyncRunning } from '@/lib/hooks/use-security-agent-sync-running';
 import { useSurfaceFeedback } from '@/lib/hooks/use-surface-feedback';
+import { useCurrentUserId } from '@/lib/hooks/use-current-user-id';
 import { useManageRepositoryAccess } from '@/lib/hooks/use-manage-repository-access';
 import { useSecurityScopeTitle } from '@/lib/hooks/use-security-scope-title';
 import {
@@ -74,7 +76,7 @@ import { useThemedActionSheetOptions } from '@/lib/hooks/use-themed-action-sheet
 import { getSecurityAgentPath } from '@/lib/security-agent';
 import { useBillingAction, useCanManageBilling } from '@/lib/trial-refusal';
 import { cn, parseTimestamp, timeAgo } from '@/lib/utils';
-import { useRouteForegroundRefresh } from '@/lib/hooks/use-route-foreground-refresh';
+import { useSecurityRouteForegroundRefresh } from '@/lib/hooks/use-security-route-foreground-refresh';
 
 // The input one sync attempt carries: the repository filter it was started
 // under, and the operation key a reconcile row replays.
@@ -125,21 +127,21 @@ export function buildLocalizedMetrics(
   slaEnabled: boolean,
   nothingRecorded = false
 ) {
-  const metrics = buildSecurityDashboardMetrics(data, slaEnabled);
+  const values = buildSecurityDashboardMetricValues(data, slaEnabled);
+  const metrics = buildSecurityDashboardMetrics(data, slaEnabled, values);
   const number = (value: number) => formatNumber(value, i18n.language);
   // The tile value counts every severity, so the detail line names every
   // severity: medium and low share one bucket, which disappears while empty.
-  // Mirrors severityBreakdownDetail in @kilocode/app-shared. Each bucket is a
-  // counted phrase of its own, because one `count` cannot agree three numbers.
-  const breakdownDetail = (counts: DashboardStats['severity']) => {
-    const critical = severityCountPhrase('breakdownCritical', counts.critical);
-    const high = severityCountPhrase('breakdownHigh', counts.high);
-    const mediumLow = counts.medium + counts.low;
-    return mediumLow > 0
+  // The buckets come from the shared derived values. Each bucket is a counted
+  // phrase of its own, because one `count` cannot agree three numbers.
+  const breakdownDetail = (breakdown: SecuritySeverityBreakdown) => {
+    const critical = severityCountPhrase('breakdownCritical', breakdown.critical);
+    const high = severityCountPhrase('breakdownHigh', breakdown.high);
+    return breakdown.mediumLow > 0
       ? i18n.t('securityAgent.dashboardMetrics.deadlinePassedDetailWithMediumLow', {
           critical,
           high,
-          mediumLow: severityCountPhrase('breakdownMediumLow', mediumLow),
+          mediumLow: severityCountPhrase('breakdownMediumLow', breakdown.mediumLow),
         })
       : i18n.t('securityAgent.dashboardMetrics.deadlinePassedDetail', { critical, high });
   };
@@ -149,82 +151,81 @@ export function buildLocalizedMetrics(
       case 'openFindings': {
         return Object.assign(metric, {
           label: i18n.t('securityAgent.dashboardMetrics.openFindings'),
-          value: number(data.analysis.total),
-          detail: breakdownDetail(data.severity),
+          value: number(values.openFindings.count),
+          detail: breakdownDetail(values.openFindings.severity),
+          tone: values.openFindings.tone,
         });
       }
       case 'exploitable': {
         return Object.assign(metric, {
           label: i18n.t('securityAgent.dashboard.confirmedExploitable'),
-          value: number(data.analysis.exploitable),
+          value: number(values.exploitable.count),
           detail: i18n.t('securityAgent.dashboardMetrics.confirmedExploitableDetail'),
+          tone: values.exploitable.tone,
         });
       }
       case 'needsReview': {
         return Object.assign(metric, {
           label: i18n.t('securityAgent.dashboard.needsYourReview'),
-          value: number(data.analysis.needsReview),
+          value: number(values.needsReview.count),
           detail: i18n.t('securityAgent.dashboardMetrics.needsReviewDetail'),
+          tone: values.needsReview.tone,
         });
       }
       case 'analysisIncomplete': {
         return Object.assign(metric, {
           label: i18n.t('securityAgent.dashboard.analysisNotComplete'),
-          value: number(getAnalysisIncompleteCount(data.analysis)),
+          value: number(values.analysisIncomplete.count),
           detail: i18n.t('securityAgent.dashboardMetrics.analysisIncompleteDetail'),
+          tone: values.analysisIncomplete.tone,
         });
       }
       case 'slaCompliance': {
-        const measured = data.sla.overall.total > 0;
-        const compliance = measured
-          ? Math.round((data.sla.overall.withinSla / data.sla.overall.total) * 100)
-          : null;
+        const { measured, percentage } = values.slaCompliance;
         return Object.assign(metric, {
           label: i18n.t('securityAgent.dashboardMetrics.slaCompliance'),
           // An unmeasured value is a dash in the numeric slot, not a word: the
           // tile's value style is the large mono count, so "Not measured" read
           // as a heavy placeholder that outweighed the real counts beside it,
           // and the detail line below already explains why there is none.
-          value: compliance === null ? UNMEASURED_VALUE : formatPercent(compliance, i18n.language),
+          value: percentage === null ? UNMEASURED_VALUE : formatPercent(percentage, i18n.language),
           detail: measured
             ? i18n.t('securityAgent.dashboardMetrics.withinDeadlineDetail', {
-                within: number(data.sla.overall.withinSla),
-                total: number(data.sla.overall.total),
+                within: number(values.slaCompliance.withinSla),
+                total: number(values.slaCompliance.total),
               })
             : i18n.t('securityAgent.dashboardMetrics.noDeadlineData'),
+          tone: values.slaCompliance.tone,
         });
       }
       case 'deadlinePassed': {
-        const overdue = data.sla.bySeverity;
         return Object.assign(metric, {
           label: i18n.t('securityAgent.dashboardMetrics.deadlinePassed'),
-          value: number(data.sla.overall.overdue),
-          detail: breakdownDetail({
-            critical: overdue.critical.overdue,
-            high: overdue.high.overdue,
-            medium: overdue.medium.overdue,
-            low: overdue.low.overdue,
-          }),
+          value: number(values.deadlinePassed.count),
+          detail: breakdownDetail(values.deadlinePassed.severity),
+          tone: values.deadlinePassed.tone,
         });
       }
       case 'dueSoon': {
         return Object.assign(metric, {
           label: i18n.t('securityAgent.dashboardMetrics.dueThisWeek'),
-          value: number(data.sla.dueSoon.total),
+          value: number(values.dueSoon.count),
           detail: i18n.t('securityAgent.dashboardMetrics.dueThisWeekDetail', {
-            count: data.sla.dueSoon.exploitable,
-            exploitable: number(data.sla.dueSoon.exploitable),
+            count: values.dueSoon.exploitable,
+            exploitable: number(values.dueSoon.exploitable),
           }),
+          tone: values.dueSoon.tone,
         });
       }
       case 'noDeadline': {
         return Object.assign(metric, {
           label: i18n.t('securityAgent.dashboardMetrics.noDeadline'),
-          value: number(data.sla.untrackedCount),
+          value: number(values.noDeadline.count),
           detail:
-            data.sla.untrackedCount > 0
+            values.noDeadline.count > 0
               ? i18n.t('securityAgent.dashboardMetrics.reviewSlaAssignment')
               : i18n.t('securityAgent.dashboardMetrics.allOpenFindingsTracked'),
+          tone: values.noDeadline.tone,
         });
       }
       default: {
@@ -343,6 +344,7 @@ export function DashboardScreen({ scope }: Readonly<{ scope: string }>) {
   const pushOnce = useSinglePushRoute();
   const colors = useThemeColors();
   const { t } = useTranslation();
+  const { userId } = useCurrentUserId();
   const scopeTitle = useSecurityScopeTitle(scope);
   // The step a trial refusal offers, for the reader who can take it. A stored
   // dismissal failure records which refusal it was, not which reader saw it, so
@@ -434,20 +436,58 @@ export function DashboardScreen({ scope }: Readonly<{ scope: string }>) {
   // the failed dismiss drafts on focus: a fresh failure must show a card and
   // an accepted dismissal must drop it. The same focus is the return from the
   // settings screen a precondition copy sends the reader to.
+  //
+  // `useFocusEffect` runs its callback immediately when the screen mounts
+  // focused, where both hooks have already started their own mount loads;
+  // refreshing there would duplicate encrypted storage scans. The mount flag
+  // is recorded in an effect declared after the focus effect, so the focus
+  // call that runs during a focused mount is the only one skipped: a screen
+  // mounted unfocused (deep-linked beneath another route, or an anchor) has
+  // the flag set before its first real focus regain, which still refreshes.
+  // Refs keep the callback identity stable across userId or scope changes
+  // (the hooks reload those themselves) while a later focus regain still
+  // invokes the latest refresh callbacks.
+  const hasMountedRef = useRef(false);
+  const refreshDismissFailuresRef = useRef(refreshDismissFailures);
+  refreshDismissFailuresRef.current = refreshDismissFailures;
+  const refreshOutboxRef = useRef(refreshOutbox);
+  refreshOutboxRef.current = refreshOutbox;
   useFocusEffect(
     useCallback(() => {
-      refreshDismissFailures();
-      refreshOutbox();
+      if (!hasMountedRef.current) {
+        return;
+      }
+      refreshDismissFailuresRef.current();
+      refreshOutboxRef.current();
       clearSyncPreconditionFailure();
-    }, [refreshDismissFailures, refreshOutbox, clearSyncPreconditionFailure])
+    }, [clearSyncPreconditionFailure])
   );
+  useEffect(() => {
+    hasMountedRef.current = true;
+    return () => {
+      hasMountedRef.current = false;
+    };
+  }, []);
+
+  // The focus callback no longer changes identity with the scope or account,
+  // so an in-place switch must clear a precondition rejection from the previous
+  // one explicitly: the sync mutation observer is not keyed by scope and would
+  // otherwise keep the old scope's precondition copy and disabled control. The
+  // first render skips this so an initial read is left untouched.
+  const scopeUserKey = `${scope}\u0000${userId ?? ''}`;
+  const previousScopeUserKeyRef = useRef(scopeUserKey);
+  useEffect(() => {
+    if (previousScopeUserKeyRef.current === scopeUserKey) {
+      return;
+    }
+    previousScopeUserKeyRef.current = scopeUserKey;
+    clearSyncPreconditionFailure();
+  }, [scopeUserKey, clearSyncPreconditionFailure]);
 
   // A failed repositories fetch disables the filter controls until a refetch
   // succeeds; the same focus/foreground invalidation the findings list mounts
   // also retries it here, matching the org/personal key split below.
-  useRouteForegroundRefresh(
-    isPersonalSecurityScope(scope) ? [[['securityAgent']]] : [[['organizations', 'securityAgent']]]
-  );
+  useSecurityRouteForegroundRefresh(scope);
 
   const slaEnabled = config.data?.slaEnabled ?? true;
   const data = dashboardStats.data;
@@ -927,7 +967,7 @@ export function DashboardScreen({ scope }: Readonly<{ scope: string }>) {
           <SecurityCommandRetryCard
             key={failure.findingId}
             lastError={securityDismissFailureCopy(failure, canManageBilling)}
-            retryable={failure.retryable === true}
+            retryable={isDismissDraftRetryable(failure)}
             action={isSecurityTrialRefusalCopyKey(failure.lastErrorKey) ? billingAction : undefined}
             onRetry={() => {
               pushOnce(getSecurityAgentPath(scope, `dismiss/${failure.findingId}`));

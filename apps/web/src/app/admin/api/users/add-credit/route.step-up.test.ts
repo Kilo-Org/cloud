@@ -1,15 +1,8 @@
 const mockHeaders = jest.fn<Promise<Headers>, []>();
-const mockGetServerSession = jest.fn();
 
 jest.mock('next/headers', () => ({
   headers: () => mockHeaders(),
   cookies: jest.fn(),
-}));
-
-jest.mock('next-auth', () => ({
-  __esModule: true,
-  ...jest.requireActual('next-auth'),
-  getServerSession: (...args: unknown[]) => mockGetServerSession(...args),
 }));
 
 import { NextRequest } from 'next/server';
@@ -20,24 +13,29 @@ import {
   session_step_up_proofs,
 } from '@kilocode/db/schema';
 import { db } from '@kilocode/web-shared/lib/drizzle';
+import { APP_URL } from '@kilocode/web-shared/lib/constants';
+import { setAdminStepUpEnabledForTest } from '@kilocode/web-shared/lib/config.server';
+
 import { hashStepUpBinding, hashWebSessionId } from '@kilocode/web-shared/lib/admin/step-up-store';
 import { insertTestUser } from '@kilocode/web-shared/tests/helpers/user.helper';
+import { scopedWebSessionCookie } from '@kilocode/web-shared/tests/helpers/scoped-web-session.helper';
 import { POST } from './route';
 
-// The real admission, proof claim and handler: only the session cookie and the
-// request headers are stand-ins.
+// The request uses an established browser session and a real operation proof.
 const route = '/admin/api/users/add-credit';
-const webSessionId = 'add-credit-web-session';
+const webSessionId = crypto.randomUUID();
 const pepper = 'add-credit-session-pepper';
-const originalSwitch = process.env.ADMIN_STEP_UP_ENABLED;
 
-afterEach(() => {
-  process.env.ADMIN_STEP_UP_ENABLED = originalSwitch;
-  mockHeaders.mockReset();
-  mockGetServerSession.mockReset();
+beforeEach(() => {
+  setAdminStepUpEnabledForTest(true);
 });
 
-async function creditOperator() {
+afterEach(() => {
+  setAdminStepUpEnabledForTest(undefined);
+  mockHeaders.mockReset();
+});
+
+async function creditOperator(origin: string = APP_URL) {
   const operator = await insertTestUser({
     google_user_email: `add-credit-operator-${crypto.randomUUID()}@kilocode.ai`,
     hosted_domain: 'kilocode.ai',
@@ -57,14 +55,10 @@ async function creditOperator() {
     new Headers({
       'x-pathname': route,
       'x-http-method': 'POST',
-      cookie: 'next-auth.session-token=test-session',
+      origin,
+      cookie: await scopedWebSessionCookie(operator, { webSessionId }),
     })
   );
-  mockGetServerSession.mockResolvedValue({
-    kiloUserId: operator.id,
-    webSessionPepper: pepper,
-    webSessionId,
-  });
   return { operator, credentialId: credential!.id };
 }
 
@@ -117,8 +111,8 @@ async function creditRows(userId: string) {
 
 describe('POST /admin/api/users/add-credit operation proof', () => {
   it('refuses a proof minted for another recipient without spending it or writing', async () => {
-    process.env.ADMIN_STEP_UP_ENABLED = 'true';
     const { operator, credentialId } = await creditOperator();
+
     const confirmed = await insertTestUser();
     const other = await insertTestUser();
     const proof = await proofFor(operator.id, credentialId, confirmed.id);
@@ -139,9 +133,22 @@ describe('POST /admin/api/users/add-credit operation proof', () => {
     expect(await creditRows(confirmed.id)).toHaveLength(0);
   });
 
+  it('refuses a mutation from a sibling origin before reading or spending the proof', async () => {
+    const { operator, credentialId } = await creditOperator('https://evil.kilo.test');
+
+    const recipient = await insertTestUser();
+    const proof = await proofFor(operator.id, credentialId, recipient.id);
+
+    const response = await POST(grant(recipient.google_user_email));
+
+    expect(response.status).toBe(403);
+    expect(await consumedAt(proof.id)).toBeNull();
+    expect(await creditRows(recipient.id)).toHaveLength(0);
+  });
+
   it('credits the recipient the proof names and spends it', async () => {
-    process.env.ADMIN_STEP_UP_ENABLED = 'true';
     const { operator, credentialId } = await creditOperator();
+
     const recipient = await insertTestUser();
     const proof = await proofFor(operator.id, credentialId, recipient.id);
 

@@ -1,10 +1,17 @@
 import 'server-only';
 
+import {
+  KILO_API_MCP_CALL_SCOPE,
+  KILO_API_UTS_SCOPES,
+  USER_DATA_EXPORT_ACTIVE_STATUS_SQL,
+  type UserDataExportStatus,
+} from '@kilocode/uts-contracts';
 import { captureException } from '@sentry/nextjs';
+import { waitUntil } from '@vercel/functions';
 import { TRPCError } from '@trpc/server';
 import { sql } from 'drizzle-orm';
 import * as z from 'zod';
-import { DOWNLOAD_CODE_LENGTH } from '@/app/(app)/data-exports/data-export-contract';
+import { DOWNLOAD_CODE_PATTERN } from '@/app/(app)/data-exports/data-export-contract';
 import { isDataExportDownloadCodeRateLimited } from '@/lib/auth/data-export-download-code-rate-limit';
 import {
   consumeDataExportDownloadCode,
@@ -23,55 +30,43 @@ import {
   createTRPCRouter,
   type TRPCContext,
 } from '@kilocode/web-shared/lib/trpc/init';
+import { organizationExportAccess } from '@kilocode/db/organization-export-access';
 import {
-  ORGANIZATION_EXPORT_ROLES,
-  organizationExportAccess,
-} from '@kilocode/db/organization-export-access';
-import { EXPORT_FILE_SCHEMA_VERSION } from '@kilocode/db/user-data-export-file';
+  EXPORT_FILE_SCHEMA_VERSION,
+  EXPORT_MESSAGE_OPERATION,
+} from '@kilocode/db/user-data-export-file';
 import {
   dispatchUserDataExport,
   requestUserDataExportDownload,
 } from '@/lib/user-data-export-worker-client';
+import {
+  assertOrganizationSso,
+  assertSignedOrganizationTarget,
+} from '@kilocode/web-shared/routers/organizations/utils';
+import {
+  filterOrganizationIdsBySso,
+  type OrganizationSsoProofContext,
+} from '@/lib/organizations/organization-sso-admission';
 
 const ExportIdSchema = z.object({ exportId: z.string().uuid() });
 const OrganizationExportSchema = z.object({ organizationId: z.string().uuid() });
 const DownloadInputSchema = z.object({
   exportId: z.string().uuid(),
-  code: z.string().regex(new RegExp(`^\\d{${DOWNLOAD_CODE_LENGTH}}$`)),
+  code: z.string().regex(DOWNLOAD_CODE_PATTERN),
   challengeId: z.string().uuid(),
 });
 const ListInputSchema = z.object({ cursor: z.string().uuid().optional() }).optional();
 const PAGE_SIZE = 20;
 const EXPORT_DATA_CUTOFF = '2026-08-02T08:40:00.000Z';
 
-/**
- * Roles that may request an organization's export. Owners and admins only —
- * `member` and `billing_manager` are deliberately excluded, matching the routing
- * rule settled for the warehouse.
- *
- * The shared constant rather than a local copy, because the export Worker authorises
- * the same request again on its own and the two verdicts have to agree. Export
- * authority is defined as organization-management authority; if it ever needs to
- * diverge, that is a new constant here, not an edit to the shared one.
- */
-const EXPORT_ROLES = ORGANIZATION_EXPORT_ROLES;
-
-/**
- * The same role list for the discovery query below, derived rather than repeated: a
- * hardcoded SQL copy would keep admitting a role that had been removed from the
- * constant, or hide an organization the request path would still accept.
- */
-const EXPORT_ROLES_SQL = sql.join(
-  EXPORT_ROLES.map(role => sql`${role}`),
-  sql`, `
-);
+const activeStatusesSql = sql.raw(USER_DATA_EXPORT_ACTIVE_STATUS_SQL);
 
 type UserExportRow = {
   id: string;
   subject_type: 'user' | 'organization';
   organization_id: string | null;
   organization_name: string | null;
-  status: 'queued' | 'processing' | 'finalizing' | 'ready' | 'failed' | 'expired';
+  status: UserDataExportStatus;
   requested_at: string;
   started_at: string | null;
   completed_at: string | null;
@@ -121,19 +116,32 @@ const EXPORT_COLUMNS = sql`exports.id, exports.subject_type, exports.organizatio
 /**
  * Organizations the caller may export.
  *
- * Membership is not only direct: an owner or admin of a parent organization inherits
- * access to its children. Listing only direct memberships would let someone request a
- * child organization's export successfully and then never see it, because the request
- * succeeded on inherited access that the list did not know about.
- *
- * `billing_manager` inherits access to a child in general but is not an export role, so
- * it is excluded on both branches here, matching the role list passed at the call sites.
+ * Candidate organizations are discovered from the caller's own membership rows — direct
+ * memberships and children of those organizations — but whether the caller may export
+ * each candidate is decided solely by `organizationExportAccess`, the same predicate
+ * used by request, download, and the export Worker. Keeping one authority prevents the
+ * list from offering an organization the request path rejects, or hiding one it admits.
  *
  * Resolved from live membership on every call rather than from anything stored on the
  * export row: a person who has lost the role must stop seeing the organization's
  * exports immediately, including ones they requested themselves while they still held it.
  */
-async function exportableOrganizations(userId: string): Promise<{ id: string; name: string }[]> {
+async function exportableOrganizations(
+  ctx: Pick<
+    TRPCContext,
+    | 'user'
+    | 'signedOrganizationId'
+    | 'utsSignedOrganizationId'
+    | 'utsPersonalScopeOnly'
+    | 'userBearerFamily'
+    | 'utsInteractiveSso'
+    | 'browserSso'
+  >
+): Promise<{ id: string; name: string }[]> {
+  // A personal MCP grant consented to no organization at all, so it has no exportable
+  // organization even if membership rows exist.
+  if (ctx.utsPersonalScopeOnly === true) return [];
+
   // Driven from the caller's own memberships, which are indexed on kilo_user_id, rather
   // than from `organizations` with correlated subqueries per row. This runs on every
   // list() call including each pagination page, so its cost has to scale with how many
@@ -144,27 +152,58 @@ async function exportableOrganizations(userId: string): Promise<{ id: string; na
   // each branch is a plain indexed lookup, and UNION already removes the duplicates a
   // DISTINCT would have had to sort for.
   const { rows } = await db.execute<{ id: string; name: string }>(sql`
-    WITH exportable AS (
-      SELECT orgs.id, orgs.name
+    WITH candidates AS (
+      SELECT memberships.organization_id AS id
       FROM organization_memberships memberships
-      JOIN organizations orgs ON orgs.id = memberships.organization_id
-      WHERE memberships.kilo_user_id = ${userId}
-        AND memberships.role IN (${EXPORT_ROLES_SQL})
-        AND orgs.deleted_at IS NULL
+      WHERE memberships.kilo_user_id = ${ctx.user.id}
       UNION
-      -- The inherited route: a role held in a parent organization reaches its children.
-      SELECT orgs.id, orgs.name
+      -- A role held in a parent organization reaches its children.
+      SELECT children.id AS id
       FROM organization_memberships memberships
-      JOIN organizations orgs ON orgs.parent_organization_id = memberships.organization_id
-      JOIN organizations parent_orgs ON parent_orgs.id = memberships.organization_id
-      WHERE memberships.kilo_user_id = ${userId}
-        AND memberships.role IN (${EXPORT_ROLES_SQL})
-        AND orgs.deleted_at IS NULL
-        AND parent_orgs.deleted_at IS NULL
+      JOIN organizations children ON children.parent_organization_id = memberships.organization_id
+      WHERE memberships.kilo_user_id = ${ctx.user.id}
     )
-    SELECT id, name FROM exportable ORDER BY name, id
+    SELECT orgs.id, orgs.name
+    FROM candidates
+    JOIN organizations orgs ON orgs.id = candidates.id
+    WHERE ${organizationExportAccess({
+      kiloUserId: ctx.user.id,
+      organizationId: sql`orgs.id`,
+    })}
+    ORDER BY orgs.name, orgs.id
   `);
-  return rows;
+
+  // A credential signed for one organization may only see that organization.
+  const signedOrganizationId = ctx.signedOrganizationId ?? ctx.utsSignedOrganizationId;
+  const scopedRows =
+    signedOrganizationId === undefined
+      ? rows
+      : rows.filter(row => row.id.toLowerCase() === signedOrganizationId.toLowerCase());
+
+  return filterOrganizationsBySsoPolicy(ctx, scopedRows);
+}
+
+async function filterOrganizationsBySsoPolicy(
+  ctx: OrganizationSsoProofContext,
+  organizations: { id: string; name: string }[]
+): Promise<{ id: string; name: string }[]> {
+  if (organizations.length === 0) return organizations;
+
+  // Mirrors assertOrganizationSso / assertOrganizationsSso: an interactive UTS bearer
+  // proves SSO through its own provenance; a browser session through its browser
+  // provenance; credentials with neither carry no SSO proof and are not filtered here.
+  const hasSsoProof =
+    (ctx.userBearerFamily === 'uts' && ctx.utsInteractiveSso !== undefined) ||
+    ctx.browserSso !== undefined;
+  if (!hasSsoProof) return organizations;
+
+  const admitted = new Set(
+    await filterOrganizationIdsBySso(
+      ctx,
+      organizations.map(organization => organization.id)
+    )
+  );
+  return organizations.filter(organization => admitted.has(organization.id));
 }
 
 /**
@@ -184,6 +223,7 @@ async function requireExportableOrganization(
   ctx: TRPCContext,
   organizationId: string
 ): Promise<void> {
+  assertSignedOrganizationTarget(ctx, organizationId);
   const { rows } = await db.execute<{ allowed: number }>(sql`
     SELECT 1 AS allowed
     WHERE ${organizationExportAccess({
@@ -197,6 +237,8 @@ async function requireExportableOrganization(
       message: 'You do not have permission to export this organization',
     });
   }
+  // After membership, so an outsider never learns whether the organization enforces SSO.
+  await assertOrganizationSso(ctx, organizationId);
 }
 
 /**
@@ -207,8 +249,25 @@ async function requireExportableOrganization(
  * can enumerate or start an export on someone's behalf. The artifact itself
  * still needs the emailed step-up code, which no session can substitute for.
  */
-function requireSignedInSession(ctx: Pick<TRPCContext, 'authViaToken' | 'deviceSessionId'>): void {
-  if (ctx.authViaToken && !ctx.deviceSessionId) {
+function requireSignedInSession(
+  ctx: Pick<TRPCContext, 'authViaToken' | 'deviceSessionId'> & {
+    userBearerFamily?: 'uts';
+    utsGrant?: { sid: string };
+    utsVerifiedScope?: string;
+    utsPersonalScopeOnly?: true;
+  }
+): void {
+  if (ctx.utsVerifiedScope === KILO_API_MCP_CALL_SCOPE || ctx.utsPersonalScopeOnly === true) {
+    throw new TRPCError({
+      code: 'FORBIDDEN',
+      message: 'A signed-in session is required for data exports',
+    });
+  }
+  if (
+    ctx.authViaToken &&
+    !ctx.deviceSessionId &&
+    (ctx.userBearerFamily !== 'uts' || !ctx.utsGrant)
+  ) {
     throw new TRPCError({
       code: 'FORBIDDEN',
       message: 'A signed-in session is required for data exports',
@@ -227,10 +286,10 @@ function requireSignedInSession(ctx: Pick<TRPCContext, 'authViaToken' | 'deviceS
  * `kilo_user_id` is the requester in both cases. For an organization export it records
  * who asked, not whose data it holds.
  */
-async function createExportRequest(subject: {
-  kiloUserId: string;
-  organizationId: string | null;
-}): Promise<UserExportRow> {
+async function createExportRequest(
+  subject: { kiloUserId: string; organizationId: string | null },
+  browserSession?: TRPCContext
+): Promise<UserExportRow> {
   const isOrg = subject.organizationId !== null;
   // Serialises concurrent requests for the same subject. Keyed on the organization for
   // an org export so two different admins contend on the same lock.
@@ -249,7 +308,7 @@ async function createExportRequest(subject: {
         -- Only short-circuit on an in-progress export (return it instead of starting a
         -- duplicate generation). A completed/ready export must not block requesting a
         -- fresh one; that is governed solely by the re-request throttle below.
-        AND exports.status IN ('queued', 'processing', 'finalizing')
+        AND exports.status IN (${activeStatusesSql})
       ORDER BY exports.created_at DESC, exports.id DESC
       LIMIT 1
     `);
@@ -290,7 +349,7 @@ async function createExportRequest(subject: {
           expires_at, size_bytes, row_count, last_error_redacted AS failure_message, dispatch_generation
       ), outbox AS (
         INSERT INTO user_data_export_outbox (export_id, generation, operation, available_at)
-        SELECT id, dispatch_generation, 'generate', now() FROM created
+        SELECT id, dispatch_generation, ${sql.raw(`'${EXPORT_MESSAGE_OPERATION}'`)}, now() FROM created
         ON CONFLICT (export_id, generation, operation) DO NOTHING
       )
       SELECT created.*, orgs.name AS organization_name
@@ -303,13 +362,21 @@ async function createExportRequest(subject: {
   if (!row)
     throw new TRPCError({ code: 'INTERNAL_SERVER_ERROR', message: 'Export request failed' });
 
-  // The outbox remains authoritative if the Worker is unavailable after commit.
+  // The outbox remains authoritative if the Worker is unavailable after commit. Dispatch is
+  // best-effort: register it with waitUntil so the serverless runtime keeps the request alive
+  // for it without making the mutation wait on worker credentials or network latency.
   if (row.status === 'queued')
-    await dispatchUserDataExport({
-      exportId: row.id,
-      generation: row.dispatch_generation,
-      kiloUserId: subject.kiloUserId,
-    });
+    waitUntil(
+      dispatchUserDataExport({
+        exportId: row.id,
+        generation: row.dispatch_generation,
+        kiloUserId: subject.kiloUserId,
+        // Only a personal export dispatched from a UTS browser session names that session, so
+        // the Worker can authenticate the owner from it. An organization export, and every
+        // other cohort, keeps the service assertion the retry paths use.
+        ...(browserSession?.scopedUtsBrowserSession === true ? { browserSession } : {}),
+      }).catch(() => undefined)
+    );
   return row;
 }
 
@@ -347,18 +414,24 @@ async function requireDownloadableExport(
   if (!record.organization_id) throw notFound;
   // The authorization denial is collapsed to the same NOT_FOUND as a miss, deliberately.
   // `requireExportableOrganization` distinguishes "no such organization" from "you lack
-  // the role", which is right where the caller named the organization themselves. Here
-  // they named an export id, and letting UNAUTHORIZED through would confirm that id
-  // exists. That is the enumeration this function's uniform NOT_FOUND exists to prevent.
+  // the role" and "your sign-in is not admitted here", which is right where the caller
+  // named the organization themselves. Here they named an export id, and letting either
+  // denial through would confirm that id exists. That is the enumeration this function's
+  // uniform NOT_FOUND exists to prevent.
   //
-  // Only that denial collapses. A connection drop or statement timeout inside the check
+  // Only those denials collapse. A connection drop or statement timeout inside the check
   // is not a verdict about this caller, and reporting it as NOT_FOUND would tell someone
   // their export had vanished while the failure never reached Sentry. An outage would
   // read as missing data.
   try {
     await requireExportableOrganization(ctx, record.organization_id);
   } catch (error) {
-    if (error instanceof TRPCError && error.code === 'UNAUTHORIZED') throw notFound;
+    if (
+      error instanceof TRPCError &&
+      (error.code === 'UNAUTHORIZED' || error.code === 'FORBIDDEN')
+    ) {
+      throw notFound;
+    }
     throw error;
   }
   return 'organization';
@@ -437,19 +510,23 @@ function downloadCodeError(result: Exclude<ReserveDownloadCodeResult, 'ok'>): TR
 }
 
 export const userExportsRouter = createTRPCRouter({
-  uiAccess: baseProcedure.query(async ({ ctx }) => {
-    requireSignedInSession(ctx);
-    return {
-      enabled: await isCloudDataExportUIEnabled(ctx.user.google_user_email),
-      email: ctx.user.google_user_email,
-    };
-  }),
+  uiAccess: baseProcedure
+    .meta({ uts: KILO_API_UTS_SCOPES.accountSecurityWrite })
+    .query(async ({ ctx }) => {
+      requireSignedInSession(ctx);
+      return {
+        enabled: await isCloudDataExportUIEnabled(ctx.user.id),
+        email: ctx.user.google_user_email,
+      };
+    }),
 
-  request: baseProcedure.mutation(async ({ ctx }) => {
-    requireSignedInSession(ctx);
-    const row = await createExportRequest({ kiloUserId: ctx.user.id, organizationId: null });
-    return serialize(row);
-  }),
+  request: baseProcedure
+    .meta({ uts: KILO_API_UTS_SCOPES.accountSecurityWrite })
+    .mutation(async ({ ctx }) => {
+      requireSignedInSession(ctx);
+      const row = await createExportRequest({ kiloUserId: ctx.user.id, organizationId: null }, ctx);
+      return serialize(row);
+    }),
 
   requestOrganization: baseProcedure
     .input(OrganizationExportSchema)
@@ -469,49 +546,53 @@ export const userExportsRouter = createTRPCRouter({
   /** Organizations the caller may export, for rendering the organization buttons. */
   exportableOrganizations: baseProcedure.query(async ({ ctx }) => {
     requireSignedInSession(ctx);
-    return { organizations: await exportableOrganizations(ctx.user.id) };
+    return { organizations: await exportableOrganizations(ctx) };
   }),
 
-  list: baseProcedure.input(ListInputSchema).query(async ({ ctx, input }) => {
-    requireSignedInSession(ctx);
-    // Two independent reasons an export is visible.
-    //
-    // Anything the caller requested, whatever its subject. Whoever pressed the button
-    // always sees the result, even if the access that admitted the request is not
-    // access this query can still reproduce — an export role revoked afterwards, say.
-    //
-    // Plus every export belonging to an organization they may export, so a second
-    // admin is not refused by the one-active-export-per-org constraint while being
-    // shown nothing that explains why.
-    const organizationIds = (await exportableOrganizations(ctx.user.id)).map(
-      organization => organization.id
-    );
-    const ownRequests = sql`exports.kilo_user_id = ${ctx.user.id}`;
-    const visibleFilter =
-      organizationIds.length > 0
-        ? sql`(
-            ${ownRequests}
-            OR (exports.subject_type = 'organization' AND exports.organization_id = ANY(${sql`ARRAY[${sql.join(
+  list: baseProcedure
+    .meta({ uts: KILO_API_UTS_SCOPES.accountSecurityWrite })
+    .input(ListInputSchema)
+    .query(async ({ ctx, input }) => {
+      requireSignedInSession(ctx);
+      // Only exports belonging to organizations the caller may currently export are
+      // visible. The caller's own previously requested organization exports are not
+      // automatically visible: if the organization is SSO-enforced, out of the
+      // credential's signed scope, or the role was revoked, its metadata must not be
+      // exposed. Personal exports are visible only to personal (unscoped) credentials.
+      const organizationIds = (await exportableOrganizations(ctx)).map(
+        organization => organization.id
+      );
+      const organizationFilter =
+        organizationIds.length > 0
+          ? sql`(exports.subject_type = 'organization' AND exports.organization_id = ANY(${sql`ARRAY[${sql.join(
               organizationIds.map(id => sql`${id}::uuid`),
               sql`, `
-            )}]`}))
-          )`
-        : sql`(${ownRequests})`;
-    // The cursor is resolved under the same visibility predicate as the page itself.
-    // Without it, any export id in the table resolves to a position, which pages the
-    // caller's own rows relative to a row they cannot see — an ordering and existence
-    // oracle over other people's exports. Unresolvable cursors yield NULL and match
-    // nothing, so an id outside the caller's visibility returns an empty page rather
-    // than the first one. The inner alias shadows the outer query's, so `visibleFilter`
-    // applies to the row being resolved.
-    const cursorFilter = input?.cursor
-      ? sql`AND (exports.created_at, exports.id) < (
+            )}]`}))`
+          : null;
+      const signedOrganizationId = ctx.signedOrganizationId ?? ctx.utsSignedOrganizationId;
+      const personalFilter =
+        signedOrganizationId === undefined
+          ? sql`(exports.subject_type = 'user' AND exports.kilo_user_id = ${ctx.user.id})`
+          : null;
+      const visibleFilter =
+        personalFilter && organizationFilter
+          ? sql`(${personalFilter} OR ${organizationFilter})`
+          : (personalFilter ?? organizationFilter ?? sql`FALSE`);
+      // The cursor is resolved under the same visibility predicate as the page itself.
+      // Without it, any export id in the table resolves to a position, which pages the
+      // caller's own rows relative to a row they cannot see — an ordering and existence
+      // oracle over other people's exports. Unresolvable cursors yield NULL and match
+      // nothing, so an id outside the caller's visibility returns an empty page rather
+      // than the first one. The inner alias shadows the outer query's, so `visibleFilter`
+      // applies to the row being resolved.
+      const cursorFilter = input?.cursor
+        ? sql`AND (exports.created_at, exports.id) < (
           SELECT exports.created_at, exports.id
           FROM user_data_exports exports
           WHERE exports.id = ${input.cursor} AND ${visibleFilter}
         )`
-      : sql``;
-    const { rows } = await db.execute<UserExportRow>(sql`
+        : sql``;
+      const { rows } = await db.execute<UserExportRow>(sql`
       SELECT ${EXPORT_COLUMNS}
       FROM user_data_exports exports
       LEFT JOIN organizations orgs ON orgs.id = exports.organization_id
@@ -520,83 +601,95 @@ export const userExportsRouter = createTRPCRouter({
       ORDER BY exports.created_at DESC, exports.id DESC
       LIMIT ${PAGE_SIZE + 1}
     `);
-    const page = rows.slice(0, PAGE_SIZE);
-    return {
-      exports: page.map(serialize),
-      nextCursor: rows.length > PAGE_SIZE ? (page.at(-1)?.id ?? null) : null,
-    };
-  }),
+      const page = rows.slice(0, PAGE_SIZE);
+      return {
+        exports: page.map(serialize),
+        nextCursor: rows.length > PAGE_SIZE ? (page.at(-1)?.id ?? null) : null,
+      };
+    }),
 
   /**
    * Step 1 of the download: email a single-use code to the account address. A
    * held web session alone cannot reach the artifact without also reaching the
    * inbox.
    */
-  requestDownloadCode: baseProcedure.input(ExportIdSchema).mutation(async ({ ctx, input }) => {
-    requireSignedInSession(ctx);
-    await requireDownloadableExport(ctx, input.exportId);
-    const email = requireDownloadCodeRecipient(ctx.user.google_user_email);
+  requestDownloadCode: baseProcedure
+    .meta({ uts: KILO_API_UTS_SCOPES.accountSecurityWrite })
+    .input(ExportIdSchema)
+    .mutation(async ({ ctx, input }) => {
+      requireSignedInSession(ctx);
+      await requireDownloadableExport(ctx, input.exportId);
+      const email = requireDownloadCodeRecipient(ctx.user.google_user_email);
 
-    // Bounds total issuance for the account: the cooldown below only spaces
-    // consecutive codes, and each new code carries a fresh attempt budget.
-    if (await isDataExportDownloadCodeRateLimited(ctx.user.id)) {
-      throw new TRPCError({
-        code: 'TOO_MANY_REQUESTS',
-        message: 'Too many download codes requested. Try again later.',
-      });
-    }
+      // Bounds total issuance for the account: the cooldown below only spaces
+      // consecutive codes, and each new code carries a fresh attempt budget.
+      if (await isDataExportDownloadCodeRateLimited(ctx.user.id)) {
+        throw new TRPCError({
+          code: 'TOO_MANY_REQUESTS',
+          message: 'Too many download codes requested. Try again later.',
+        });
+      }
 
-    const created = await createDataExportDownloadCode(email, input.exportId);
-    if (created.status === 'cooldown') {
-      throw new TRPCError({
-        code: 'TOO_MANY_REQUESTS',
-        message: 'A code was just sent. Check your email, or wait a minute to request another.',
-      });
-    }
+      const created = await createDataExportDownloadCode(email, input.exportId);
+      if (created.status === 'cooldown') {
+        throw new TRPCError({
+          code: 'TOO_MANY_REQUESTS',
+          message: 'A code was just sent. Check your email, or wait a minute to request another.',
+        });
+      }
 
-    await emailDownloadCodeOrDrop(email, created);
+      await emailDownloadCodeOrDrop(email, created);
 
-    return {
-      challengeId: created.challengeId,
-      expiresInMinutes: DOWNLOAD_CODE_EXPIRY_MINUTES,
-    };
-  }),
+      return {
+        challengeId: created.challengeId,
+        expiresInMinutes: DOWNLOAD_CODE_EXPIRY_MINUTES,
+        expiresAt: created.expiresAt,
+      };
+    }),
 
   /** Step 2 of the download: redeem the emailed code for one signed URL. */
-  createDownload: baseProcedure.input(DownloadInputSchema).mutation(async ({ ctx, input }) => {
-    requireSignedInSession(ctx);
-    const subject = await requireDownloadableExport(ctx, input.exportId);
-    const email = requireDownloadCodeRecipient(ctx.user.google_user_email);
+  createDownload: baseProcedure
+    .meta({ uts: KILO_API_UTS_SCOPES.accountSecurityWrite })
+    .input(DownloadInputSchema)
+    .mutation(async ({ ctx, input }) => {
+      requireSignedInSession(ctx);
+      const subject = await requireDownloadableExport(ctx, input.exportId);
+      const email = requireDownloadCodeRecipient(ctx.user.google_user_email);
 
-    const reservation = await reserveDataExportDownloadCode(
-      email,
-      input.exportId,
-      input.code,
-      input.challengeId
-    );
-    if (reservation !== 'ok') throw downloadCodeError(reservation);
+      const reservation = await reserveDataExportDownloadCode(
+        email,
+        input.exportId,
+        input.code,
+        input.challengeId
+      );
+      if (reservation !== 'ok') throw downloadCodeError(reservation);
 
-    const result = await requestUserDataExportDownload({
-      exportId: input.exportId,
-      kiloUserId: ctx.user.id,
-      ...(subject === 'user' && ctx.scopedUtsBrowserSession === true
-        ? { browserSession: ctx }
-        : {}),
-    });
-    if (result.kind === 'unavailable') {
-      // Signing failed, so no capability was handed out and the code stays usable.
-      await releaseDataExportDownloadCode(input.challengeId);
-      throw new TRPCError({
-        code: 'PRECONDITION_FAILED',
-        message: 'Downloads are not available yet',
+      const result = await requestUserDataExportDownload({
+        exportId: input.exportId,
+        kiloUserId: ctx.user.id,
+        ...(subject === 'user' && ctx.scopedUtsBrowserSession === true
+          ? { browserSession: ctx }
+          : {}),
       });
-    }
+      if (result.kind === 'unavailable') {
+        // Signing failed, so no capability was handed out and the code stays usable.
+        await releaseDataExportDownloadCode(input.challengeId);
+        throw new TRPCError({
+          code: 'PRECONDITION_FAILED',
+          message: 'Downloads are not available yet',
+        });
+      }
 
-    // The signed URL is a bearer capability from here on, so the code must not
-    // survive to mint a second one.
-    await consumeDataExportDownloadCode(input.challengeId);
-    return { downloadUrl: result.downloadUrl, expiresAt: result.expiresAt };
-  }),
+      // The signed URL is a bearer capability from here on, so the code must not
+      // survive to mint a second one.
+      await consumeDataExportDownloadCode(input.challengeId);
+      return { downloadUrl: result.downloadUrl, expiresAt: result.expiresAt };
+    }),
 });
 
-export const __test__ = { requireSignedInSession, serialize, downloadCodeError };
+export const __test__ = {
+  requireSignedInSession,
+  serialize,
+  downloadCodeError,
+  exportableOrganizations,
+};

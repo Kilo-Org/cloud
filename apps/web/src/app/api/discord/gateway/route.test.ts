@@ -1,15 +1,15 @@
 import { EventEmitter } from 'node:events';
 import { setImmediate } from 'node:timers/promises';
-import { NextRequest, type NextResponse } from 'next/server';
-import { Client, Events } from 'discord.js';
+import { NextRequest } from 'next/server';
+import { Client, Events, GatewayIntentBits } from 'discord.js';
+import type * as DiscordJS from 'discord.js';
 import { installServerSecretRead } from '@kilocode/web-shared/lib/server-secret';
 import { GET } from './route';
 
 jest.mock('@kilocode/web-shared/lib/constants', () => ({ APP_URL: 'http://localhost:3000' }));
 jest.mock('discord.js', () => ({
+  ...jest.requireActual<typeof DiscordJS>('discord.js'),
   Client: jest.fn(),
-  Events: { ClientReady: 'ready', Error: 'error' },
-  GatewayIntentBits: {},
 }));
 
 let mockListenerId: string | undefined;
@@ -53,7 +53,7 @@ function packet(id = '555555555555555555') {
 }
 
 async function until(condition: () => boolean) {
-  const deadline = performance.now() + 2_000;
+  const deadline = performance.now() + 5_000;
   while (!condition()) {
     if (performance.now() >= deadline) throw new Error('Fixture condition did not complete');
     await setImmediate();
@@ -61,7 +61,7 @@ async function until(condition: () => boolean) {
 }
 
 const clients: FixtureClient[] = [];
-const requests: Array<Promise<NextResponse>> = [];
+const requests: Array<Promise<Response>> = [];
 const fetchMock = jest.fn<Promise<Response>, Parameters<typeof fetch>>();
 const originalFetch = global.fetch;
 const originalSecretReader = globalThis.__kilocodeServerSecretRead;
@@ -116,7 +116,9 @@ beforeEach(() => {
 afterEach(async () => {
   globalThis.__kilocodeServerSecretRead = originalSecretReader;
   mockListenerId = undefined;
+  mockOwnerRead.mockImplementation(async () => []);
   await jest.advanceTimersByTimeAsync(10_000);
+  await jest.advanceTimersByTimeAsync(770_000);
   await Promise.all(requests);
   jest.useRealTimers();
   global.fetch = originalFetch;
@@ -125,21 +127,39 @@ afterEach(async () => {
 });
 
 describe('Discord gateway cron authorization', () => {
-  it.each([
-    ['fixture-cron', 401, 'Unauthorized'],
-    [undefined, 500, 'CRON_SECRET not configured'],
-  ] as const)('rejects invalid authorization with secret %p', async (secret, status, body) => {
-    if (secret === undefined) delete process.env.CRON_SECRET;
-    else process.env.CRON_SECRET = secret;
+  it.each(['fixture-cron', undefined] as const)(
+    'rejects invalid authorization with secret %p',
+    async secret => {
+      if (secret === undefined) delete process.env.CRON_SECRET;
+      else process.env.CRON_SECRET = secret;
+
+      const response = await GET(
+        new NextRequest('http://localhost:3000/api/discord/gateway', {
+          headers: { authorization: 'Bearer fixture-wrong' },
+        })
+      );
+
+      expect(response.status).toBe(401);
+      expect(await response.json()).toEqual({ error: 'Unauthorized' });
+      expect(response.headers.get('cache-control')).toBe('no-store');
+      expect(Client).not.toHaveBeenCalled();
+      expect(mockClaim).not.toHaveBeenCalled();
+      expect(fetchMock).not.toHaveBeenCalled();
+    }
+  );
+
+  it('returns a retryable 503 when CRON_SECRET cannot be read from STS', async () => {
+    installServerSecretRead(Object.assign(async () => '', { fromSts: () => true }));
 
     const response = await GET(
       new NextRequest('http://localhost:3000/api/discord/gateway', {
-        headers: { authorization: 'Bearer fixture-wrong' },
+        headers: { authorization: 'Bearer fixture-cron' },
       })
     );
 
-    expect(response.status).toBe(status);
-    expect(await response.text()).toBe(body);
+    expect(response.status).toBe(503);
+    expect(response.headers.get('retry-after')).toBe('30');
+    expect(response.headers.get('cache-control')).toBe('no-store');
     expect(Client).not.toHaveBeenCalled();
     expect(mockClaim).not.toHaveBeenCalled();
     expect(fetchMock).not.toHaveBeenCalled();
@@ -147,6 +167,67 @@ describe('Discord gateway cron authorization', () => {
 });
 
 describe('Discord gateway delivery', () => {
+  it('subscribes only to guild messages and disables unused manager caches', async () => {
+    await startListener();
+    const options = jest.mocked(Client).mock.calls[0][0];
+
+    expect(options.intents).toEqual([GatewayIntentBits.GuildMessages]);
+    expect(options.makeCache).toEqual(expect.any(Function));
+
+    const managers = [
+      'ApplicationCommandManager',
+      'ApplicationEmojiManager',
+      'AutoModerationRuleManager',
+      'BaseGuildEmojiManager',
+      'DMMessageManager',
+      'EntitlementManager',
+      'GuildBanManager',
+      'GuildEmojiManager',
+      'GuildForumThreadManager',
+      'GuildInviteManager',
+      'GuildMemberManager',
+      'GuildMessageManager',
+      'GuildScheduledEventManager',
+      'GuildStickerManager',
+      'GuildTextThreadManager',
+      'MessageManager',
+      'PresenceManager',
+      'ReactionManager',
+      'ReactionUserManager',
+      'StageInstanceManager',
+      'ThreadManager',
+      'ThreadMemberManager',
+      'UserManager',
+      'VoiceStateManager',
+    ];
+
+    for (const name of managers) {
+      const Manager = { [name]: class {} }[name]!;
+      const cache = (
+        options.makeCache as unknown as (
+          managerType: unknown,
+          holds: unknown,
+          manager: unknown
+        ) => { maxSize?: number }
+      )(Manager, undefined, Manager);
+      expect({
+        manager: name,
+        maxSize: cache.maxSize,
+      }).toEqual({
+        manager: name,
+        maxSize: 0,
+      });
+    }
+  });
+
+  it('skips the guild readiness wait when the guilds intent is disabled', async () => {
+    await startListener();
+    const options = jest.mocked(Client).mock.calls[0][0];
+
+    expect(options.intents).not.toContain(GatewayIntentBits.Guilds);
+    expect(options.waitGuildTimeout).toBe(0);
+  });
+
   it('uses the same selected credential for login and forwarding', async () => {
     const selectedToken = 'fixture-selected-bot';
     installServerSecretRead(
@@ -206,7 +287,7 @@ describe('Discord gateway delivery', () => {
     for (let i = 0; i < 20; i++)
       client.emit('raw', packet(String(BigInt('555555555555555555') + BigInt(i))));
     await until(() => fetchMock.mock.calls.length === 8);
-    expect(mockOwnerRead).toHaveBeenCalledTimes(8);
+    expect(mockOwnerRead).not.toHaveBeenCalled();
     expect(console.warn).toHaveBeenCalledTimes(1);
     pending[0].resolve(new Response(null));
     await setImmediate();
@@ -217,52 +298,63 @@ describe('Discord gateway delivery', () => {
     expect(fetchMock).toHaveBeenCalledTimes(9);
   });
 
-  it('bounds ownership checks with forwarding capacity', async () => {
+  it('forwards multiple messages without additional ownership reads', async () => {
     const { client } = await startListener();
-    const owner = Promise.withResolvers<Array<{ listener_id: string }>>();
-    mockOwnerRead.mockReturnValue(owner.promise);
-    for (let i = 0; i < 20; i++) client.emit('raw', packet());
-    expect(mockOwnerRead).toHaveBeenCalledTimes(8);
-    expect(fetchMock).not.toHaveBeenCalled();
-    owner.resolve([]);
-    await requests[0];
-    expect(fetchMock).not.toHaveBeenCalled();
-    expect(client.destroy).toHaveBeenCalledTimes(1);
+    for (let i = 0; i < 5; i++)
+      client.emit('raw', packet(String(BigInt('555555555555555555') + BigInt(i))));
+    await until(() => fetchMock.mock.calls.length === 5);
+    expect(mockOwnerRead).not.toHaveBeenCalled();
   });
 
-  it('follows current listener ownership', async () => {
+  it('hands off listener ownership on the next heartbeat', async () => {
     const first = await startListener();
     const second = await startListener();
     first.client.emit('raw', packet());
-    second.client.emit('raw', packet());
-    await first.request;
-    expect(first.client.destroy).toHaveBeenCalledTimes(1);
-    expect(fetchMock).toHaveBeenCalledTimes(1);
-    expect(second.client.destroy).not.toHaveBeenCalled();
-  });
-
-  it('recovers ownership reads', async () => {
-    const { client } = await startListener();
-    mockOwnerRead.mockRejectedValueOnce(new Error('Fixture unavailable'));
-    client.emit('raw', packet());
     await until(() => fetchMock.mock.calls.length === 1);
-    expect(mockOwnerRead).toHaveBeenCalledTimes(2);
-    expect(client.destroy).not.toHaveBeenCalled();
+    expect(first.client.destroy).not.toHaveBeenCalled();
+
+    await jest.advanceTimersByTimeAsync(10_000);
+    await setImmediate();
+    expect(first.client.destroy).toHaveBeenCalledTimes(1);
+    expect(second.client.destroy).not.toHaveBeenCalled();
+
+    first.client.emit('raw', packet('666666666666666666'));
+    await setImmediate();
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    second.client.emit('raw', packet('777777777777777777'));
+    await until(() => fetchMock.mock.calls.length === 2);
   });
 
-  it('preserves listener availability', async () => {
+  it('keeps forwarding during a transient heartbeat read failure and recovers', async () => {
     const { client } = await startListener();
     mockOwnerRead.mockRejectedValue(new Error('Fixture unavailable'));
-    client.emit('raw', packet());
-    await until(() => jest.mocked(console.error).mock.calls.length > 0);
+    await jest.advanceTimersByTimeAsync(10_000);
+    await until(() => mockOwnerRead.mock.calls.length === 3);
+    await setImmediate();
+    expect(console.error).toHaveBeenCalledWith('[DiscordGateway] Heartbeat check failed', {
+      listenerId: expect.any(String),
+      error: {
+        name: 'Error',
+        message: 'Fixture unavailable',
+        stack: expect.any(String),
+      },
+    });
     expect(mockOwnerRead).toHaveBeenCalledTimes(3);
-    expect(fetchMock).not.toHaveBeenCalled();
     expect(client.destroy).not.toHaveBeenCalled();
+
+    client.emit('raw', packet());
+    await until(() => fetchMock.mock.calls.length === 1);
+    expect(mockOwnerRead).toHaveBeenCalledTimes(3);
+
     mockOwnerRead.mockImplementation(async () =>
       mockListenerId ? [{ listener_id: mockListenerId }] : []
     );
+    await jest.advanceTimersByTimeAsync(10_000);
+    await setImmediate();
+    expect(mockOwnerRead).toHaveBeenCalledTimes(4);
+    expect(client.destroy).not.toHaveBeenCalled();
     client.emit('raw', packet('666666666666666666'));
-    await until(() => fetchMock.mock.calls.length === 1);
+    await until(() => fetchMock.mock.calls.length === 2);
   });
 
   it.each([503, 429])('recovers temporary HTTP status %s', async status => {
@@ -270,7 +362,7 @@ describe('Discord gateway delivery', () => {
     fetchMock.mockResolvedValueOnce(new Response(null, { status }));
     client.emit('raw', packet());
     await until(() => fetchMock.mock.calls.length === 2);
-    expect(mockOwnerRead).toHaveBeenCalledTimes(2);
+    expect(mockOwnerRead).not.toHaveBeenCalled();
     expect(fetchMock.mock.calls[0][1]?.body).toBe(fetchMock.mock.calls[1][1]?.body);
     expect(fetchMock.mock.calls[0][1]?.signal).toBe(fetchMock.mock.calls[1][1]?.signal);
   });
@@ -281,19 +373,8 @@ describe('Discord gateway delivery', () => {
     client.emit('raw', packet());
     await until(() => jest.mocked(console.error).mock.calls.length > 0);
     expect(fetchMock).toHaveBeenCalledTimes(3);
+    expect(mockOwnerRead).not.toHaveBeenCalled();
     expect(client.destroy).not.toHaveBeenCalled();
-  });
-
-  it('confirms ownership throughout HTTP recovery', async () => {
-    const { client, request } = await startListener();
-    fetchMock.mockImplementationOnce(async () => {
-      mockListenerId = 'fixture-next-owner';
-      return new Response(null, { status: 503 });
-    });
-    client.emit('raw', packet());
-    await request;
-    expect(fetchMock).toHaveBeenCalledTimes(1);
-    expect(client.destroy).toHaveBeenCalledTimes(1);
   });
 
   it('applies the forwarding deadline', async () => {
@@ -324,7 +405,7 @@ describe('Discord gateway delivery', () => {
     await until(() => fetchMock.mock.calls.length === 2);
   });
 
-  it('cancels requests at listener completion', async () => {
+  it('aborts in-flight forwarding when heartbeat finds ownership expired', async () => {
     const { client, request } = await startListener();
     let signal: AbortSignal | null | undefined;
     fetchMock.mockImplementation((_url, init) => {
@@ -336,10 +417,28 @@ describe('Discord gateway delivery', () => {
     client.emit('raw', packet());
     await until(() => fetchMock.mock.calls.length === 1);
     mockListenerId = undefined;
-    client.emit('raw', packet('666666666666666666'));
-    await request;
+
+    await jest.advanceTimersByTimeAsync(10_000);
+    await setImmediate();
+    expect(client.destroy).toHaveBeenCalledTimes(1);
     expect(signal?.aborted).toBe(true);
+    await request;
     expect(fetchMock).toHaveBeenCalledTimes(1);
+  });
+
+  it('cancels a retry delay when heartbeat finds ownership expired', async () => {
+    const { client, request } = await startListener();
+    fetchMock.mockResolvedValueOnce(new Response(null, { status: 503 }));
+    client.emit('raw', packet());
+    await until(() => fetchMock.mock.calls.length === 1);
+    await setImmediate();
+    mockListenerId = undefined;
+
+    await jest.advanceTimersByTimeAsync(10_000);
+    await setImmediate();
+    expect(client.destroy).toHaveBeenCalledTimes(1);
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    await request;
   });
 
   it('selects processable messages', async () => {
@@ -354,7 +453,94 @@ describe('Discord gateway delivery', () => {
     });
     client.emit('raw', packet());
     await until(() => fetchMock.mock.calls.length === 1);
-    expect(mockOwnerRead).toHaveBeenCalledTimes(1);
+    expect(mockOwnerRead).not.toHaveBeenCalled();
+  });
+
+  it('attributes webhook forwarding failures with event context', async () => {
+    const { client } = await startListener();
+    fetchMock.mockRejectedValueOnce(new Error('Fixture forward failed'));
+    client.emit('raw', packet());
+    await until(() => jest.mocked(console.error).mock.calls.length > 0);
+    expect(console.error).toHaveBeenCalledWith('[DiscordGateway] Error forwarding event', {
+      listenerId: expect.any(String),
+      eventId: '555555555555555555',
+      error: {
+        name: 'Error',
+        message: 'Fixture forward failed',
+        stack: expect.any(String),
+      },
+    });
+    expect(client.destroy).not.toHaveBeenCalled();
+  });
+
+  it('attributes Discord client errors with listener context', async () => {
+    const { client } = await startListener();
+    client.emit(Events.Error, new Error('Fixture client error'));
+    expect(console.error).toHaveBeenCalledWith('[DiscordGateway] Client error', {
+      listenerId: expect.any(String),
+      error: {
+        name: 'Error',
+        message: 'Fixture client error',
+        stack: expect.any(String),
+      },
+    });
+  });
+
+  it('stops serializing cyclic error causes', async () => {
+    const { client } = await startListener();
+    const error = new Error('Fixture cyclic error');
+    error.cause = error;
+    client.emit(Events.Error, error);
+    expect(console.error).toHaveBeenCalledWith('[DiscordGateway] Client error', {
+      listenerId: expect.any(String),
+      error: {
+        name: 'Error',
+        message: 'Fixture cyclic error',
+        stack: expect.any(String),
+      },
+    });
+  });
+
+  it('bounds serialized error cause depth', async () => {
+    const { client } = await startListener();
+    let error: Error = new Error('cause-6');
+    for (let depth = 5; depth >= 0; depth--) {
+      error = new Error(`cause-${depth}`, { cause: error });
+    }
+    client.emit(Events.Error, error);
+    expect(console.error).toHaveBeenCalledWith('[DiscordGateway] Client error', {
+      listenerId: expect.any(String),
+      error: {
+        name: 'Error',
+        message: 'cause-0',
+        stack: expect.any(String),
+        cause: {
+          name: 'Error',
+          message: 'cause-1',
+          stack: expect.any(String),
+          cause: {
+            name: 'Error',
+            message: 'cause-2',
+            stack: expect.any(String),
+            cause: {
+              name: 'Error',
+              message: 'cause-3',
+              stack: expect.any(String),
+              cause: {
+                name: 'Error',
+                message: 'cause-4',
+                stack: expect.any(String),
+                cause: {
+                  name: 'Error',
+                  message: 'cause-5',
+                  stack: expect.any(String),
+                },
+              },
+            },
+          },
+        },
+      },
+    });
   });
 
   it('finishes a failed login', async () => {
@@ -377,6 +563,16 @@ describe('Discord gateway delivery', () => {
     await expect(response.json()).resolves.toEqual({ error: 'Discord Gateway listener failed' });
     expect(console.error).toHaveBeenCalledWith('[DiscordGateway] Gateway listener failed', {
       listenerId: expect.any(String),
+      error: {
+        name: 'Error',
+        message: 'Discord Gateway login failed',
+        stack: expect.any(String),
+        cause: {
+          name: 'Error',
+          message: 'Fixture login failed',
+          stack: expect.any(String),
+        },
+      },
     });
     expect(clients[0].destroy).toHaveBeenCalledTimes(1);
     expect(mockListenerId).toBeUndefined();

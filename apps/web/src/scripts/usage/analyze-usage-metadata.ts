@@ -54,27 +54,12 @@ export async function run() {
   const metadataStats = await db.execute(sql`
     SELECT
       COUNT(*)::float as total_rows,
-      -- String columns
-      AVG(LENGTH(message_id))::float as message_id_avg_len,
-      MIN(LENGTH(message_id))::float as message_id_min_len,
-      MAX(LENGTH(message_id))::float as message_id_max_len,
-      
       -- FK null percentages
       (COUNT(*) FILTER (WHERE http_user_agent_id IS NULL) * 100.0 / COUNT(*))::float as http_user_agent_id_null_pct,
       (COUNT(*) FILTER (WHERE http_ip_id IS NULL) * 100.0 / COUNT(*))::float as http_ip_id_null_pct,
       (COUNT(*) FILTER (WHERE vercel_ip_city_id IS NULL) * 100.0 / COUNT(*))::float as vercel_ip_city_id_null_pct,
       (COUNT(*) FILTER (WHERE vercel_ip_country_id IS NULL) * 100.0 / COUNT(*))::float as vercel_ip_country_id_null_pct,
-      (COUNT(*) FILTER (WHERE ja4_digest_id IS NULL) * 100.0 / COUNT(*))::float as ja4_digest_id_null_pct,
-      
-      -- Other nullable columns
-      (COUNT(*) FILTER (WHERE system_prompt_length IS NULL) * 100.0 / COUNT(*))::float as system_prompt_length_null_pct,
-      (COUNT(*) FILTER (WHERE max_tokens IS NULL) * 100.0 / COUNT(*))::float as max_tokens_null_pct,
-      
-      -- Numeric stats
-      AVG(system_prompt_length)::float as system_prompt_length_avg,
-      MIN(system_prompt_length)::float as system_prompt_length_min,
-      MAX(system_prompt_length)::float as system_prompt_length_max,
-      AVG(max_tokens)::float as max_tokens_avg
+      (COUNT(*) FILTER (WHERE ja4_digest_id IS NULL) * 100.0 / COUNT(*))::float as ja4_digest_id_null_pct
     FROM microdollar_usage_metadata
   `);
 
@@ -117,16 +102,18 @@ export async function run() {
   console.log(JSON.stringify(report, null, 2));
 }
 
-run()
-  .catch(err => {
-    console.error('Fatal error:', err);
-    process.exitCode = 1;
-  })
-  .finally(async () => {
-    try {
-      await closeAllDrizzleConnections();
-      await shutdownPosthog();
-    } catch (err) {
-      console.error('Error during cleanup:', err);
-    }
-  });
+if (require.main === module) {
+  run()
+    .catch(err => {
+      console.error('Fatal error:', err);
+      process.exitCode = 1;
+    })
+    .finally(async () => {
+      try {
+        await closeAllDrizzleConnections();
+        await shutdownPosthog();
+      } catch (err) {
+        console.error('Error during cleanup:', err);
+      }
+    });
+}

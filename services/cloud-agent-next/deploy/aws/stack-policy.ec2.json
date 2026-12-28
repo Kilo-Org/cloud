@@ -1,0 +1,24 @@
+{
+  "Statement": [
+    {
+      "Effect": "Allow",
+      "Principal": "*",
+      "Action": "Update:*",
+      "Resource": "*"
+    },
+    {
+      "Effect": "Deny",
+      "Principal": "*",
+      "Action": ["Update:Replace", "Update:Delete"],
+      "Resource": [
+        "LogicalResourceId/EgressAddress",
+        "LogicalResourceId/Vpc",
+        "LogicalResourceId/PublicSubnet",
+        "LogicalResourceId/PrivateSubnet",
+        "LogicalResourceId/ProxyAddressReservation",
+        "LogicalResourceId/StackKey",
+        "LogicalResourceId/Artifacts"
+      ]
+    }
+  ]
+}

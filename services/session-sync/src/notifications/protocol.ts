@@ -1,6 +1,16 @@
 import { z } from 'zod';
 
-import { positionSchema, sessionIDSchema, sessionStatusSchema, tenantSchema } from '../protocol';
+import { NOTIFICATION_SOCKET_CONTRACT } from '@kilocode/worker-utils/cloud-agent-session-sync';
+
+import {
+  positionSchema,
+  sessionIDSchema,
+  sessionStatusSchema,
+  sessionTitleSchema,
+  tenantSchema,
+} from '../protocol';
+
+export { NOTIFICATION_SOCKET_CONTRACT };
 
 export const sessionNotificationSchema = z.strictObject({
   version: z.literal(1),
@@ -10,7 +20,7 @@ export const sessionNotificationSchema = z.strictObject({
     tenant: tenantSchema,
     revision: positionSchema,
     position: positionSchema,
-    title: z.string().max(1024).nullable().optional(),
+    title: sessionTitleSchema.nullable().optional(),
     status: sessionStatusSchema.nullable(),
     createdAt: z.number().int(),
     updatedAt: z.number().int(),

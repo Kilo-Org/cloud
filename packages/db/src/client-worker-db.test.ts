@@ -126,6 +126,38 @@ describe('getWorkerDb transaction bounds', () => {
   });
 });
 
+describe('getWorkerDb relational queries', () => {
+  it('runs relational queries on the transaction connection', async () => {
+    const db = recordingWorkerDb();
+
+    const rows = await db.transaction(tx => tx.query.credit_transactions.findMany());
+
+    expect(rows).toEqual([]);
+    expect(RecordingClient.created).toHaveLength(1);
+    expect(RecordingClient.created[0]?.queries[0]).toBe(`begin; ${workerTransactionBoundsSql}`);
+    expect(RecordingClient.created[0]?.queries[1]).toContain('from "credit_transactions"');
+    expect(RecordingClient.created[0]?.queries.at(-1)).toBe('commit');
+  });
+
+  it('runs relational queries inside nested transactions', async () => {
+    const db = recordingWorkerDb();
+
+    const rows = await db.transaction(tx =>
+      tx.transaction(nested => nested.query.credit_transactions.findMany())
+    );
+
+    expect(rows).toEqual([]);
+    expect(RecordingClient.created).toHaveLength(1);
+    expect(RecordingClient.created[0]?.queries).toEqual([
+      `begin; ${workerTransactionBoundsSql}`,
+      'savepoint sp1',
+      expect.stringContaining('from "credit_transactions"'),
+      'release savepoint sp1',
+      'commit',
+    ]);
+  });
+});
+
 describe('getWorkerDb connection lifetime', () => {
   it('closes the connection when a query releases it', async () => {
     const db = recordingWorkerDb();
@@ -163,15 +195,47 @@ describe('getWorkerDb connection lifetime', () => {
   it('reports a connection failure inside a transaction instead of throwing it', async () => {
     const warn = jest.spyOn(console, 'warn').mockImplementation(() => undefined);
     const db = recordingWorkerDb();
-    const failure = new Error('terminating connection due to idle-in-transaction timeout');
+    const failure = Object.assign(
+      new Error('terminating connection due to idle-in-transaction timeout secret-detail'),
+      { name: 'error', code: '40001' }
+    );
 
     await db.transaction(async () => {
       expect(() => RecordingClient.created[0]?.emit('error', failure)).not.toThrow();
     });
 
     expect(warn).toHaveBeenCalledWith('Worker database connection failed', {
-      error: failure.message,
+      error_name: 'error',
+      sqlstate: '40001',
     });
+    expect(JSON.stringify(warn.mock.calls)).not.toContain('secret-detail');
+    warn.mockRestore();
+  });
+
+  it('handles an idle pool error without crashing, logs only safe fields, and keeps serving queries', async () => {
+    const warn = jest.spyOn(console, 'warn').mockImplementation(() => undefined);
+    const db = recordingWorkerDb();
+    const fatal = Object.assign(
+      new Error(
+        'terminating connection due to conflict with recovery ' +
+          ['postgres:', '//', 'user', ':', 'secret', '@worker.example/db'].join('')
+      ),
+      { name: 'error', code: '40001' }
+    );
+
+    expect(() => db.$client.emit('error', fatal)).not.toThrow();
+    expect(warn).toHaveBeenCalledWith('Unexpected error on idle database client (worker)', {
+      error_name: 'error',
+      sqlstate: '40001',
+    });
+    expect(JSON.stringify(warn.mock.calls)).not.toContain('secret');
+    expect(JSON.stringify(warn.mock.calls)).not.toContain('terminating connection');
+
+    await db.execute(sql`select 1`);
+    // The pool keeps its listener after emitting: an unhandled 'error' would throw.
+    expect(() => db.$client.emit('error', fatal)).not.toThrow();
+    expect(db.$client.listenerCount('error')).toBeGreaterThan(0);
+    expect(RecordingClient.created.map(client => client.queries)).toEqual([['select 1']]);
     warn.mockRestore();
   });
 

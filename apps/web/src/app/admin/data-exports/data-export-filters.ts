@@ -1,12 +1,18 @@
-export type DataExportHealthFilter = 'needs_attention' | 'active' | 'terminal' | 'all';
-export type DataExportStatusFilter =
-  | 'queued'
-  | 'processing'
-  | 'finalizing'
-  | 'ready'
-  | 'failed'
-  | 'expired';
-export type DataExportEmailStatusFilter = 'pending' | 'sending' | 'sent' | 'failed';
+import {
+  USER_DATA_EXPORT_DEFAULT_HEALTH_FILTER,
+  USER_DATA_EXPORT_EMAIL_STATUSES,
+  USER_DATA_EXPORT_HEALTH_FILTERS,
+  USER_DATA_EXPORT_MAX_PAGE,
+  USER_DATA_EXPORT_MAX_SEARCH_LENGTH,
+  USER_DATA_EXPORT_STATUSES,
+  type UserDataExportEmailStatus,
+  type UserDataExportHealthFilter,
+  type UserDataExportStatus,
+} from '@kilocode/uts-contracts';
+
+export type DataExportHealthFilter = UserDataExportHealthFilter;
+export type DataExportStatusFilter = UserDataExportStatus;
+export type DataExportEmailStatusFilter = UserDataExportEmailStatus;
 
 export type DataExportFilters = {
   health: DataExportHealthFilter;
@@ -16,29 +22,62 @@ export type DataExportFilters = {
   page: number;
 };
 
-export const DEFAULT_HEALTH_FILTER: DataExportHealthFilter = 'needs_attention';
-export const MAX_SEARCH_LENGTH = 320;
-export const MAX_PAGE = 400;
+export const DEFAULT_HEALTH_FILTER: DataExportHealthFilter = USER_DATA_EXPORT_DEFAULT_HEALTH_FILTER;
+export const MAX_SEARCH_LENGTH = USER_DATA_EXPORT_MAX_SEARCH_LENGTH;
+export const MAX_PAGE = USER_DATA_EXPORT_MAX_PAGE;
 
-const HEALTH_FILTERS: readonly DataExportHealthFilter[] = [
-  'needs_attention',
-  'active',
-  'terminal',
-  'all',
+const HEALTH_FILTERS: readonly DataExportHealthFilter[] = USER_DATA_EXPORT_HEALTH_FILTERS;
+const STATUS_FILTERS: readonly DataExportStatusFilter[] = USER_DATA_EXPORT_STATUSES;
+const EMAIL_STATUS_FILTERS: readonly DataExportEmailStatusFilter[] =
+  USER_DATA_EXPORT_EMAIL_STATUSES;
+
+const HEALTH_FILTER_LABELS: Record<DataExportHealthFilter, string> = {
+  needs_attention: 'Needs attention',
+  active: 'Active',
+  terminal: 'Terminal',
+  all: 'All exports',
+};
+
+const EMAIL_STATUS_FILTER_LABELS: Record<DataExportEmailStatusFilter, string> = {
+  pending: 'Pending',
+  sending: 'Sending',
+  sent: 'Sent',
+  failed: 'Failed',
+};
+
+export type DataExportFilterOption<T extends string> = {
+  value: T;
+  label: string;
+};
+
+export type DataExportOptionalFilterOption<T extends string> = {
+  value: T | 'any';
+  label: string;
+};
+
+export type DataExportHealthFilterOption = DataExportFilterOption<DataExportHealthFilter>;
+export type DataExportStatusFilterOption = DataExportOptionalFilterOption<DataExportStatusFilter>;
+export type DataExportEmailStatusFilterOption =
+  DataExportOptionalFilterOption<DataExportEmailStatusFilter>;
+
+export const HEALTH_FILTER_OPTIONS: readonly DataExportHealthFilterOption[] = HEALTH_FILTERS.map(
+  value => ({ value, label: HEALTH_FILTER_LABELS[value] })
+);
+
+export const STATUS_FILTER_OPTIONS: readonly DataExportStatusFilterOption[] = [
+  { value: 'any', label: 'Any status' },
+  ...STATUS_FILTERS.map(value => ({
+    value,
+    label: value.charAt(0).toUpperCase() + value.slice(1),
+  })),
 ];
-const STATUS_FILTERS: readonly DataExportStatusFilter[] = [
-  'queued',
-  'processing',
-  'finalizing',
-  'ready',
-  'failed',
-  'expired',
-];
-const EMAIL_STATUS_FILTERS: readonly DataExportEmailStatusFilter[] = [
-  'pending',
-  'sending',
-  'sent',
-  'failed',
+
+export const EMAIL_STATUS_FILTER_OPTIONS: readonly DataExportEmailStatusFilterOption[] = [
+  { value: 'any', label: 'Any email status' },
+  ...EMAIL_STATUS_FILTERS.map(value => ({
+    value,
+    label: EMAIL_STATUS_FILTER_LABELS[value],
+  })),
 ];
 
 export function parsePage(value: string | null): number {

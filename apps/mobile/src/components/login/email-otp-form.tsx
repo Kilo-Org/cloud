@@ -1,6 +1,10 @@
 import { useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { type TextInput, View } from 'react-native';
+import {
+  EMAIL_VERIFICATION_CODE_LENGTH,
+  EMAIL_VERIFICATION_CODE_PATTERN,
+} from '@kilocode/app-shared/auth';
 
 import { Button } from '@/components/ui/button';
 import { formFieldA11y } from '@/components/ui/form-field-a11y';
@@ -74,7 +78,7 @@ export function EmailOtpForm({
    */
   onResend: () => Promise<boolean>;
   onBack: () => void;
-  /** A refusal no further code can clear: the step offers the other sign-in methods its message names. */
+  /** A refusal whose copy names the other sign-in methods: the step offers that control. */
   recovery?: 'options';
   /** Starts the other sign-in methods. The control renders from `recovery`, so a missing handler only disables its press. */
   onAlternativeSignIn?: () => void;
@@ -132,7 +136,7 @@ export function EmailOtpForm({
         keyboardType="number-pad"
         autoComplete="one-time-code"
         textContentType="oneTimeCode"
-        maxLength={6}
+        maxLength={EMAIL_VERIFICATION_CODE_LENGTH}
         onChangeText={value => {
           // The field keeps what was typed, but validation and the code sent to
           // the server work on ASCII: the sign-in code is issued in ASCII, and a
@@ -142,18 +146,17 @@ export function EmailOtpForm({
           // code that resend's reply did not replace.
           resendAttemptRef.current += 1;
           codeRef.current = digits;
-          setHasCompleteCode(/^\d{6}$/.test(digits));
+          setHasCompleteCode(EMAIL_VERIFICATION_CODE_PATTERN.test(digits));
           onCodeChange?.();
         }}
         accessibilityLabel={formFieldA11y({ label: t('login.signInCodeField'), required: true })}
       />
       {/* Everything the keyboard can cover below the field, as one measured
           block in the order the user reads it: the refusal, the action it
-          belongs to, the resend that replaces the code, and — only while a
-          refusal a code cannot clear stands — the other sign-in methods its
-          copy names. A refusal wraps in some catalogs, so the shell reads this
-          block's measured height instead of assuming the actions sit one row
-          below the field. */}
+          belongs to, the resend that replaces the code, and — while the
+          refusal's copy names them — the other sign-in methods. A refusal
+          wraps in some catalogs, so the shell reads this block's measured
+          height instead of assuming the actions sit one row below the field. */}
       <View
         className="gap-3"
         onLayout={event => {

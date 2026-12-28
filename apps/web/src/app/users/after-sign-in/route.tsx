@@ -1,4 +1,10 @@
 import { getProfileRedirectPath } from '@/lib/user/profile-redirect-path';
+import { PRESERVED_SIGN_IN_QUERY_PARAMS } from '@/lib/auth/sign-in-navigation';
+import {
+  AFTER_SIGN_IN_ATTRIBUTION_PROOF_COOKIE,
+  clearAfterSignInAttributionProofCookie,
+  verifyAfterSignInAttributionProofForRequest,
+} from '@/lib/auth/after-sign-in-attribution-proof';
 import { getUserFromAuth } from '@kilocode/web-shared/lib/user/server';
 import { isBlockedAccount } from '@kilocode/web-shared/lib/user/account-status';
 import { isValidCallbackPath } from '@/lib/getSignInCallbackUrl';
@@ -24,8 +30,7 @@ import {
   parseImpactReferralTouchFromUrl,
   redactLandingPathForLogs,
 } from '@/lib/impact/referral-utils';
-import type { NextRequest } from 'next/server';
-import { NextResponse } from 'next/server';
+import { after, type NextRequest, NextResponse } from 'next/server';
 import { APP_URL } from '@kilocode/web-shared/lib/constants';
 import { browserLandingPath } from '@/lib/app-link-safe-redirect';
 import { isOpenclawAdvisorCallback } from '@/lib/signup-source';
@@ -36,19 +41,7 @@ import { isCreditCampaignCallback, lookupCampaignBySlug } from '@/lib/credit-cam
  * the entry point is generic (e.g. /get-started, /profile) so we leave the
  * property unset rather than guessing.
  */
-const TRACKING_REDIRECT_PARAMS = [
-  'source',
-  'im_ref',
-  '_saasquatch',
-  'rsCode',
-  'rsShareMedium',
-  'rsEngagementMedium',
-  'utm_source',
-  'utm_medium',
-  'utm_campaign',
-  'utm_term',
-  'utm_content',
-] as const;
+const TRACKING_REDIRECT_PARAMS = PRESERVED_SIGN_IN_QUERY_PARAMS;
 
 function signInPathWithPreservedTrackingParams(url: URL): string {
   const params = new URLSearchParams();
@@ -116,32 +109,27 @@ export async function GET(request: NextRequest) {
     responsePath = '/account-blocked';
   } else {
     const callbackPath = url.searchParams.get('callbackPath');
-    if (callbackPath && isValidCallbackPath(callbackPath)) {
-      responsePath = callbackPath;
-    } else if (url.searchParams.get('source')) {
-      // this is passed through by the sign-in page via cookie, too
-      responsePath = '/sign-in-to-editor';
-    } else {
-      responsePath = await getProfileRedirectPath(user);
-    }
+    const validCallbackPath =
+      callbackPath && isValidCallbackPath(callbackPath) ? callbackPath : null;
+    const hasSource = !!url.searchParams.get('source');
 
     if (user.has_validation_stytch === null) {
-      // New user: stamp which product they signed up for. Derived from
-      // responsePath (the already-validated destination) rather than the raw
-      // callbackPath query param, so the value cannot be user-tampered. This
-      // runs exactly once per signup because has_validation_stytch is set
-      // after account verification completes.
-      const product = await resolveSignupProduct(
-        callbackPath && isValidCallbackPath(callbackPath) ? responsePath : null,
-        !!url.searchParams.get('source')
-      );
-      if (product) {
+      // Unverified new user: the destination is always account verification,
+      // so avoid profile/org lookups whose result would be discarded.
+      const signupDestination = validCallbackPath ?? (hasSource ? '/sign-in-to-editor' : null);
+      // New user: stamp which product they signed up for. Derived from the
+      // already-validated destination rather than the raw callbackPath query
+      // param, so the value cannot be user-tampered. This runs exactly once per
+      // signup because has_validation_stytch is set after account verification
+      // completes.
+      const product = await resolveSignupProduct(validCallbackPath, hasSource);
+      if (product && signupDestination) {
         PostHogClient().capture({
           distinctId: user.google_user_email,
           event: 'signup_product_attributed',
           properties: {
             first_product_signup: product,
-            signup_destination: responsePath,
+            signup_destination: signupDestination,
             $set_once: { first_product_signup: product },
           },
         });
@@ -149,14 +137,30 @@ export async function GET(request: NextRequest) {
 
       // For new users needing verification, only pass callbackPath if explicitly provided.
       // Otherwise, account-verification will redirect to /get-started by default.
-      if (callbackPath && isValidCallbackPath(callbackPath)) {
-        responsePath = `/account-verification?callbackPath=${encodeURIComponent(callbackPath)}`;
-      } else {
-        responsePath = '/account-verification';
-      }
+      responsePath = validCallbackPath
+        ? `/account-verification?callbackPath=${encodeURIComponent(validCallbackPath)}`
+        : '/account-verification';
     } else {
+      if (validCallbackPath) {
+        responsePath = validCallbackPath;
+      } else if (hasSource) {
+        // this is passed through by the sign-in page via cookie, too
+        responsePath = '/sign-in-to-editor';
+      } else {
+        responsePath = await getProfileRedirectPath(user);
+      }
       responsePath = maybeInterceptWithSurvey(user, responsePath);
     }
+  }
+
+  const proofCookieValue = request.cookies.get(AFTER_SIGN_IN_ATTRIBUTION_PROOF_COOKIE)?.value;
+  let attributionProofValid = false;
+  if (user && !isBlockedAccount(user)) {
+    attributionProofValid = await verifyAfterSignInAttributionProofForRequest({
+      token: proofCookieValue,
+      userId: user.id,
+      requestUrl: url,
+    });
   }
 
   const referralTouch = parseImpactReferralTouchFromUrl(url);
@@ -192,93 +196,125 @@ export async function GET(request: NextRequest) {
     callbackPath: redactLandingPathForLogs(url.searchParams.get('callbackPath')),
   });
 
-  if (user && affiliateTouch) {
-    try {
-      logImpactReferralDebug('After sign-in recording Impact affiliate touch', {
-        userId: user.id,
-        landingPath: redactLandingPathForLogs(affiliateTouch.landingPath),
-        trackingValueLength: affiliateTouch.trackingValueLength,
-        isTrackingValueAccepted: affiliateTouch.isTrackingValueAccepted,
-      });
-      await recordImpactAffiliateTouch({
-        product: affiliateTouch.product,
-        userId: user.id,
-        touch: affiliateTouch,
-      });
-    } catch (error) {
-      console.error('[after-sign-in] failed to record affiliate touch', {
-        userId: user.id,
-        error: error instanceof Error ? error.message : String(error),
-      });
-    }
+  if (user && attributionProofValid && affiliateTouch) {
+    const userId = user.id;
+    const touch = affiliateTouch;
+    after(async () => {
+      try {
+        logImpactReferralDebug('After sign-in recording Impact affiliate touch', {
+          userId,
+          landingPath: redactLandingPathForLogs(touch.landingPath),
+          trackingValueLength: touch.trackingValueLength,
+          isTrackingValueAccepted: touch.isTrackingValueAccepted,
+        });
+        await recordImpactAffiliateTouch({
+          product: touch.product,
+          userId,
+          touch,
+        });
+      } catch (error) {
+        console.error('[after-sign-in] failed to record affiliate touch', {
+          userId,
+          error: error instanceof Error ? error.message : String(error),
+        });
+      }
+    });
   }
 
-  if (user && referralTouch) {
-    try {
-      logImpactReferralDebug('After sign-in recording Impact Advocate referral touch', {
-        userId: user.id,
-        landingPath: redactLandingPathForLogs(referralTouch.landingPath),
-        rsCodePresent: Boolean(referralTouch.rsCode?.trim()),
-        trackingValueLength: referralTouch.trackingValueLength,
-        isTrackingValueAccepted: referralTouch.isTrackingValueAccepted,
-      });
-      await recordImpactReferralTouch({
-        userId: user.id,
-        touch: referralTouch,
-      });
-    } catch (error) {
-      console.error('[after-sign-in] failed to record referral touch', {
-        userId: user.id,
-        error: error instanceof Error ? error.message : String(error),
-      });
-    }
+  if (user && attributionProofValid && referralTouch) {
+    const userId = user.id;
+    const touch = referralTouch;
+    // Read request headers synchronously; they are not reliably available inside after().
+    const locale = localeFromHeaders(request.headers);
+    const countryCode = countryCodeFromHeaders(request.headers);
+    after(async () => {
+      try {
+        logImpactReferralDebug('After sign-in recording Impact Advocate referral touch', {
+          userId,
+          landingPath: redactLandingPathForLogs(touch.landingPath),
+          rsCodePresent: Boolean(touch.rsCode?.trim()),
+          trackingValueLength: touch.trackingValueLength,
+          isTrackingValueAccepted: touch.isTrackingValueAccepted,
+        });
+        await recordImpactReferralTouch({
+          userId,
+          touch,
+        });
+      } catch (error) {
+        console.error('[after-sign-in] failed to record referral touch', {
+          userId,
+          error: error instanceof Error ? error.message : String(error),
+        });
+      }
 
-    try {
-      logImpactReferralDebug('After sign-in queueing Impact Advocate participant registration', {
-        userId: user.id,
-        landingPath: redactLandingPathForLogs(referralTouch.landingPath),
-        localePresent: Boolean(localeFromHeaders(request.headers)?.trim()),
-        countryCode: countryCodeFromHeaders(request.headers),
-      });
-      await queueImpactAdvocateParticipantRegistration({
-        user,
-        referralTouch,
-        locale: localeFromHeaders(request.headers),
-        countryCode: countryCodeFromHeaders(request.headers),
-      });
-    } catch (error) {
-      console.error('[after-sign-in] failed to enqueue Impact Advocate registration', {
-        userId: user.id,
-        error: error instanceof Error ? error.message : String(error),
-      });
-    }
+      try {
+        logImpactReferralDebug('After sign-in queueing Impact Advocate participant registration', {
+          userId,
+          landingPath: redactLandingPathForLogs(touch.landingPath),
+          localePresent: Boolean(locale?.trim()),
+          countryCode,
+        });
+        await queueImpactAdvocateParticipantRegistration({
+          user,
+          referralTouch: touch,
+          locale,
+          countryCode,
+        });
+      } catch (error) {
+        console.error('[after-sign-in] failed to enqueue Impact Advocate registration', {
+          userId,
+          error: error instanceof Error ? error.message : String(error),
+        });
+      }
+    });
   }
 
   let impactAffiliateAttributionProcessed = false;
-  if (user && affiliateTrackingId) {
-    try {
-      const existingAttribution = await getAffiliateAttribution(user.id, 'impact');
+  if (user && attributionProofValid && affiliateTrackingId) {
+    const userId = user.id;
+    const trackingId = affiliateTrackingId;
+    const customerEmail = user.google_user_email;
+    const persistAffiliateAttribution = async (): Promise<boolean> => {
+      try {
+        const existingAttribution = await getAffiliateAttribution(userId, 'impact');
 
-      logImpactReferralDebug('After sign-in checked Impact affiliate attribution row', {
-        userId: user.id,
-        existingAttributionPresent: Boolean(existingAttribution),
-        trackingIdLength: affiliateTrackingId.length,
-      });
-
-      if (!existingAttribution) {
-        await recordAffiliateAttributionAndQueueParentEvent({
-          userId: user.id,
-          provider: 'impact',
-          trackingId: affiliateTrackingId,
-          customerEmail: user.google_user_email,
-          eventDate: new Date(),
+        logImpactReferralDebug('After sign-in checked Impact affiliate attribution row', {
+          userId,
+          existingAttributionPresent: Boolean(existingAttribution),
+          trackingIdLength: trackingId.length,
         });
+
+        if (!existingAttribution) {
+          await recordAffiliateAttributionAndQueueParentEvent({
+            userId,
+            provider: 'impact',
+            trackingId,
+            customerEmail,
+            eventDate: new Date(),
+          });
+        }
+        return true;
+      } catch (error) {
+        console.error('[after-sign-in] failed to persist affiliate attribution', {
+          userId,
+          error: error instanceof Error ? error.message : String(error),
+        });
+        return false;
       }
-      impactAffiliateAttributionProcessed = true;
-    } catch (error) {
-      console.error('[after-sign-in] failed to persist affiliate attribution', {
-        userId: user.id,
-        error: error instanceof Error ? error.message : String(error),
+    };
+
+    if (impactCookieValue) {
+      // The app-tracked marker cookie can only be written on this redirect
+      // response, so cookie-derived attribution must finish first. Otherwise a
+      // persistence failure would burn the marker and suppress the retry on the
+      // next sign-in.
+      impactAffiliateAttributionProcessed = await persistAffiliateAttribution();
+    } else {
+      // URL-only im_ref attribution has no marker cookie to set; deferring it
+      // keeps failures retryable because the next sign-in still resolves the
+      // same im_ref.
+      after(async () => {
+        await persistAffiliateAttribution();
       });
     }
   }
@@ -287,10 +323,10 @@ export async function GET(request: NextRequest) {
 
   // Only set the marker after we've confirmed a user is present and the
   // cookie-based attribution path has been processed (recorded or skipped
-  // because one already existed). Without this guard, an unauthenticated
-  // hit would burn the marker and suppress the fallback on the next real
-  // sign-in.
-  if (user && impactCookieValue && impactAffiliateAttributionProcessed) {
+  // because one already existed). Without this guard, an unauthenticated hit
+  // or a failed persistence would burn the marker and suppress the fallback on
+  // the next real sign-in.
+  if (user && attributionProofValid && impactCookieValue && impactAffiliateAttributionProcessed) {
     logImpactReferralDebug('After sign-in setting app-tracked Impact click cookie marker', {
       userId: user.id,
       impactCookieValueLength: impactCookieValue.length,
@@ -302,6 +338,15 @@ export async function GET(request: NextRequest) {
       sameSite: 'lax',
       maxAge: 365 * 24 * 60 * 60, // 1 year
     });
+  }
+
+  if (user && proofCookieValue !== undefined) {
+    response.headers.append(
+      'set-cookie',
+      clearAfterSignInAttributionProofCookie(
+        APP_URL.startsWith('https://') || url.protocol === 'https:'
+      )
+    );
   }
 
   return response;

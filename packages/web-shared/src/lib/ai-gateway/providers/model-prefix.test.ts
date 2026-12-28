@@ -2,10 +2,8 @@ import { isClaudeModel } from '@kilocode/web-shared/lib/ai-gateway/providers/ant
 import { isOpenAiModel, isGptOssModel } from './openai';
 import { isKimiModel } from './moonshotai';
 import { isGrokModel } from './xai';
-import { isGlmModel } from './zai';
 import { isMinimaxModel } from './minimax';
-import { isStepModel } from './stepfun';
-import { isCodestralModel, isMistralModel } from './mistral';
+import { isMistralModel } from './mistral';
 
 describe('provider predicates match substrings, regardless of prefix', () => {
   test('isClaudeModel', () => {
@@ -39,25 +37,13 @@ describe('provider predicates match substrings, regardless of prefix', () => {
     expect(isGrokModel('x-ai/grok-code-fast-1')).toBe(true);
   });
 
-  test('isGlmModel', () => {
-    expect(isGlmModel('z-ai/glm-4.7-flash')).toBe(true);
-    expect(isGlmModel('glm-5.1')).toBe(true);
-  });
-
   test('isMinimaxModel', () => {
     expect(isMinimaxModel('minimax/minimax-m2.5')).toBe(true);
     expect(isMinimaxModel('minimax-m2.7')).toBe(true);
   });
 
-  test('isStepModel', () => {
-    expect(isStepModel('stepfun/step-3.5-flash')).toBe(true);
-    expect(isStepModel('step-3.5-flash')).toBe(true);
-  });
-
-  test('isMistralModel / isCodestralModel', () => {
+  test('isMistralModel', () => {
     expect(isMistralModel('mistralai/devstral-2')).toBe(true);
     expect(isMistralModel('mistralai/codestral')).toBe(true);
-    expect(isCodestralModel('mistralai/codestral')).toBe(true);
-    expect(isCodestralModel('mistralai/devstral-2')).toBe(false);
   });
 });

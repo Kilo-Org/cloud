@@ -4,11 +4,14 @@ import { TRPCError } from '@trpc/server';
 import { baseProcedure, createTRPCRouter } from '@kilocode/web-shared/lib/trpc/init';
 import { db } from '@kilocode/web-shared/lib/drizzle';
 import { cloud_agent_feedback } from '@kilocode/db/schema';
-import { ensureOrganizationAccess } from '@kilocode/web-shared/routers/organizations/utils';
+import {
+  assertSignedOrganizationScope,
+  ensureOrganizationAccess,
+} from '@kilocode/web-shared/routers/organizations/utils';
 import { containedKiloSessionIdSchema } from '@kilocode/session-ingest-contracts';
 import { readServerSecret } from '@kilocode/web-shared/lib/server-secret';
 import { waitUntil } from '@vercel/functions';
-import { desc, eq } from 'drizzle-orm';
+import { and, desc, eq, isNull } from 'drizzle-orm';
 import * as z from 'zod';
 import { enforceFeedbackRateLimit, isFeedbackRateLimitError } from '@/lib/feedback/rate-limit';
 import { feedbackPlainTextBlocks } from '@/lib/feedback/slack';
@@ -170,11 +173,19 @@ export const cloudAgentNextFeedbackRouter = createTRPCRouter({
    *
    * Scoped to `kilo_user_id`, so a user can only read back what they submitted.
    * Used by the feedback dialog to show prior submissions and answer "did I
-   * already report this?".
+   * already report this?". A credential bound to one organization, or to the
+   * personal scope, reads only the submissions made there.
    */
   list: baseProcedure
     .input(ListCloudAgentFeedbackInputSchema.optional())
     .query(async ({ ctx, input }) => {
+      const signedOrganizationId = ctx.signedOrganizationId ?? ctx.utsSignedOrganizationId;
+      const tenantCondition =
+        ctx.utsPersonalScopeOnly === true
+          ? isNull(cloud_agent_feedback.organization_id)
+          : signedOrganizationId !== undefined
+            ? eq(cloud_agent_feedback.organization_id, signedOrganizationId)
+            : undefined;
       const rows = await db
         .select({
           id: cloud_agent_feedback.id,
@@ -182,7 +193,7 @@ export const cloudAgentNextFeedbackRouter = createTRPCRouter({
           created_at: cloud_agent_feedback.created_at,
         })
         .from(cloud_agent_feedback)
-        .where(eq(cloud_agent_feedback.kilo_user_id, ctx.user.id))
+        .where(and(eq(cloud_agent_feedback.kilo_user_id, ctx.user.id), tenantCondition))
         .orderBy(desc(cloud_agent_feedback.created_at), desc(cloud_agent_feedback.id))
         .limit(input?.limit ?? DEFAULT_FEEDBACK_HISTORY_LIMIT);
 
@@ -195,6 +206,7 @@ export const cloudAgentNextFeedbackRouter = createTRPCRouter({
   create: baseProcedure
     .input(CreateCloudAgentFeedbackInputSchema)
     .mutation(async ({ ctx, input }) => {
+      assertSignedOrganizationScope(ctx, input.organization_id);
       if (input.organization_id) {
         await ensureOrganizationAccess(ctx, input.organization_id);
       }

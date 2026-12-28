@@ -3,9 +3,10 @@ import { getWorkerDb, type WorkerDb } from '@kilocode/db/client';
 import {
   platform_integrations,
   organization_memberships,
+  organizations,
   kilocode_users,
 } from '@kilocode/db/schema';
-import { eq, and, isNotNull, sql } from 'drizzle-orm';
+import { eq, and, isNotNull, isNull, sql } from 'drizzle-orm';
 import { availableAccountCondition } from './account-availability';
 import {
   DEFAULT_GITLAB_INSTANCE_URL,
@@ -97,6 +98,7 @@ export function buildAuthorizedGitLabIntegrationQuery(
         eq(organization_memberships.kilo_user_id, params.userId)
       )
     )
+    .leftJoin(organizations, eq(platform_integrations.owned_by_organization_id, organizations.id))
     .innerJoin(
       kilocode_users,
       and(eq(kilocode_users.id, params.userId), availableAccountCondition())
@@ -105,14 +107,20 @@ export function buildAuthorizedGitLabIntegrationQuery(
       and(
         eq(platform_integrations.platform, 'gitlab'),
         eq(platform_integrations.integration_status, 'active'),
+        isNull(platform_integrations.suspended_at),
+        isNull(platform_integrations.auth_invalid_at),
         ...(integrationId !== undefined ? [eq(platform_integrations.id, integrationId)] : []),
         params.orgId
           ? and(
               eq(platform_integrations.owned_by_organization_id, sql`${params.orgId}::uuid`),
+              isNull(platform_integrations.owned_by_user_id),
+              isNotNull(organizations.id),
+              isNull(organizations.deleted_at),
               isNotNull(organization_memberships.id)
             )
           : and(
               isNotNull(platform_integrations.owned_by_user_id),
+              isNull(platform_integrations.owned_by_organization_id),
               eq(platform_integrations.owned_by_user_id, params.userId)
             )
       )

@@ -1,8 +1,10 @@
+import { startupFailureReportSchema } from '../sandbox-control/startup-failure.js';
 import type { Context, Hono } from 'hono';
 import { z } from 'zod';
 import { readCloudAgentNextSecret } from '../secrets.js';
 import { requestContext } from '../request-context.js';
 import type { HonoContext } from '../hono-context.js';
+import { declaredLength, readBoundedBytes } from '../sandbox-control/sandbox-transfer-http.js';
 import {
   environmentBuildEventsSchema,
   environmentBuildResultSchema,
@@ -59,9 +61,13 @@ async function authenticate(c: RunnerContext): Promise<RunnerAuth | Response> {
 }
 
 async function readJson(c: RunnerContext): Promise<unknown> {
-  const text = await c.req.text();
-  if (new TextEncoder().encode(text).byteLength > MAX_BODY_BYTES) throw new Error('body too large');
-  return JSON.parse(text) as unknown;
+  const declared = declaredLength(c.req.header('content-length'));
+  if (declared === 'invalid' || (declared !== undefined && declared > MAX_BODY_BYTES)) {
+    throw new Error('body too large');
+  }
+  const bytes = await readBoundedBytes(c.req.raw, MAX_BODY_BYTES);
+  if (bytes === undefined) throw new Error('body too large');
+  return JSON.parse(new TextDecoder().decode(bytes)) as unknown;
 }
 
 function coordinator(c: RunnerContext, environmentId: string) {
@@ -69,6 +75,28 @@ function coordinator(c: RunnerContext, environmentId: string) {
 }
 
 export function registerEnvironmentBuildRoutes(app: Hono<HonoContext>): void {
+  app.post('/environment-build/:environmentId/:buildId/retire-scm', async c => {
+    const auth = await authenticate(c);
+    if (auth instanceof Response) return auth;
+    const reply = await coordinator(c, auth.environmentId).runnerRetireScm(auth);
+    if (reply !== 'ok') return refusalResponse(c, reply);
+    return c.json({ ok: true }, 200, { 'cache-control': 'no-store' });
+  });
+  app.post('/environment-build/:environmentId/:buildId/startup-failure', async c => {
+    const auth = await authenticate(c);
+    if (auth instanceof Response) return auth;
+    let report;
+    try {
+      report = startupFailureReportSchema.parse(await readJson(c));
+    } catch {
+      return c.json({ error: 'invalid startup report' }, 400);
+    }
+    if (report.allocationId !== auth.allocationId) return c.json({ error: 'unauthorized' }, 401);
+    const reply = await coordinator(c, auth.environmentId).runnerStartupFailure(auth, report.code);
+    if (reply !== 'ok') return refusalResponse(c, reply);
+    return c.json({ ok: true });
+  });
+
   app.get('/environment-build/:environmentId/:buildId/input', async c => {
     const auth = await authenticate(c);
     if (auth instanceof Response) return auth;

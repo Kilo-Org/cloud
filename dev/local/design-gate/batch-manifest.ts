@@ -446,6 +446,21 @@ const DEV_ROUTES: readonly (readonly [RegExp, string, 'self'?])[] = [
   [/^dev\/local-failure-copy-fixture\//, '(app)/local-failure-copy-fixture'],
   [/^dev\/gguf-retry-fixture/, '(app)/gguf-retry-fixture'],
   [/^dev\/header-balance-fixture/, '(app)/header-balance-fixture'],
+  [/^dev\/compute-charges-fixture/, '(auth)/compute-charges-fixture'],
+  [/^dev\/coding-plans-fixture/, '(auth)/coding-plans-fixture'],
+  [/^dev\/usage-filters-fixture/, '(auth)/usage-filters-fixture'],
+  [/^dev\/usage-breakdown-fixture/, '(auth)/usage-breakdown-fixture'],
+  [/^dev\/session-changes-review-fixture\//, '(auth)/session-changes-review-fixture'],
+  [/^dev\/kilo-pass-fixture\//, '(auth)/kilo-pass-fixture'],
+  [/^dev\/child-session-callback-fixture\//, '(auth)/child-session-callback-fixture'],
+  [/^dev\/usage-scope-fixture\//, '(auth)/usage-scope-fixture'],
+  [/^dev\/usage-breakdowns-fixture\//, '(auth)/usage-breakdowns-fixture'],
+  [/^dev\/org-auto-routing-fixture\//, '(auth)/org-auto-routing-fixture'],
+  [/^dev\/personal-access-tokens-fixture/, '(auth)/personal-access-tokens-fixture'],
+  [/^dev\/support-fixture/, '(auth)/support-fixture'],
+  [/^dev\/byok-kilo-credits-fallback-fixture\//, '(auth)/byok-kilo-credits-fallback-fixture'],
+  [/^dev\/session-compute-fixture/, '(auth)/session-compute-fixture'],
+  [/^dev\/member-child-orgs-fixture\//, '(auth)/member-child-orgs-fixture'],
 ];
 
 export function linkSegments(link: string): string[] {

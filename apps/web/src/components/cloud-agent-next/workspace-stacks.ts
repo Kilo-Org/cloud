@@ -1,3 +1,8 @@
+import {
+  workspaceStatusKind,
+  workspaceStatusPriority,
+  type WorkspaceStatusKind,
+} from '@/lib/cloud-agent/workspace-activity';
 import { stackedWorkspacePushReason } from './stacked-workspace-preparation';
 
 /** The PR details a stack node needs; mirrors the flat PR cache fields. */
@@ -32,7 +37,7 @@ export type WorkspaceStack = {
   entries: WorkspaceStackEntry[];
 };
 
-export type StackUrgency = 'attention' | 'running' | 'failed' | 'idle';
+export type StackUrgency = WorkspaceStatusKind;
 
 type ParentEdge = { parentId: string; inferred: boolean };
 
@@ -68,9 +73,8 @@ function buildParentEdges(
   nodesById: ReadonlyMap<string, WorkspaceStackNode>
 ): Map<string, ParentEdge> {
   const edges = new Map<string, ParentEdge>();
-  const nodes = [...nodesById.values()];
 
-  for (const node of nodes) {
+  for (const node of nodesById.values()) {
     const parentId = node.parentWorktreeId;
     const parent = parentId ? nodesById.get(parentId) : undefined;
     if (parentId && parentId !== node.worktreeId && parent && sameRepository(node, parent)) {
@@ -79,7 +83,7 @@ function buildParentEdges(
   }
 
   const stackGroups = new Map<string, WorkspaceStackNode[]>();
-  for (const node of nodes) {
+  for (const node of nodesById.values()) {
     if (edges.has(node.worktreeId)) continue;
     const stackNumber = node.pr?.stackNumber;
     if (stackNumber === null || stackNumber === undefined || !node.repositoryKey) continue;
@@ -89,7 +93,7 @@ function buildParentEdges(
     else stackGroups.set(key, [node]);
   }
   for (const group of stackGroups.values()) {
-    const ordered = [...group].sort(compareStackPosition);
+    const ordered = group.length > 1 ? [...group].sort(compareStackPosition) : group;
     for (let index = 1; index < ordered.length; index++) {
       const node = ordered[index];
       const parent = ordered[index - 1];
@@ -99,11 +103,12 @@ function buildParentEdges(
   }
 
   const byBranch = new Map<string, WorkspaceStackNode>();
-  for (const node of nodes) {
-    if (!node.repositoryKey || !node.branch) continue;
-    byBranch.set(`${node.repositoryKey}\0${node.branch}`, node);
+  for (const node of nodesById.values()) {
+    const { repositoryKey, branch } = node;
+    if (!repositoryKey || !branch) continue;
+    byBranch.set(`${repositoryKey}\0${branch}`, node);
   }
-  for (const node of nodes) {
+  for (const node of nodesById.values()) {
     if (edges.has(node.worktreeId)) continue;
     const baseRef = node.pr?.baseRef;
     if (!baseRef || !node.repositoryKey) continue;
@@ -122,21 +127,47 @@ function buildParentEdges(
   return edges;
 }
 
-function resolveRoot(worktreeId: string, edges: ReadonlyMap<string, ParentEdge>): string {
+function resolveRoot(
+  worktreeId: string,
+  edges: ReadonlyMap<string, ParentEdge>,
+  cache?: Map<string, string>
+): string {
+  const cached = cache?.get(worktreeId);
+  if (cached !== undefined) return cached;
+  if (!edges.get(worktreeId)) {
+    cache?.set(worktreeId, worktreeId);
+    return worktreeId;
+  }
+
   const path: string[] = [];
   const seen = new Set<string>();
   let current = worktreeId;
+  let root: string;
   while (true) {
+    const currentCached = cache?.get(current);
+    if (currentCached !== undefined) {
+      root = currentCached;
+      break;
+    }
     const edge = edges.get(current);
-    if (!edge) return current;
+    if (!edge) {
+      root = current;
+      break;
+    }
     if (seen.has(current)) {
       const cycleStart = path.indexOf(current);
-      return [...path.slice(Math.max(cycleStart, 0)), current].sort(compareText)[0] ?? current;
+      root = [...path.slice(Math.max(cycleStart, 0)), current].sort(compareText)[0] ?? current;
+      break;
     }
     seen.add(current);
     path.push(current);
     current = edge.parentId;
   }
+  if (cache) {
+    for (const id of path) cache.set(id, root);
+    cache.set(root, root);
+  }
+  return root;
 }
 
 export function buildWorkspaceStacks(inputNodes: readonly WorkspaceStackNode[]): WorkspaceStack[] {
@@ -148,10 +179,10 @@ export function buildWorkspaceStacks(inputNodes: readonly WorkspaceStackNode[]):
   return buildStacks(nodesById, buildParentEdges(nodesById));
 }
 
-function buildStacks(
+function buildChildren(
   nodesById: ReadonlyMap<string, WorkspaceStackNode>,
   edges: ReadonlyMap<string, ParentEdge>
-): WorkspaceStack[] {
+): Map<string, WorkspaceStackNode[]> {
   const children = new Map<string, WorkspaceStackNode[]>();
   for (const node of nodesById.values()) {
     const edge = edges.get(node.worktreeId);
@@ -160,50 +191,75 @@ function buildStacks(
     if (list) list.push(node);
     else children.set(edge.parentId, [node]);
   }
-  for (const list of children.values()) list.sort(compareStackPosition);
+  return children;
+}
 
-  const rootByNode = new Map<string, string>();
-  const stacksByRoot = new Map<string, WorkspaceStack>();
-  const rootOrder: string[] = [];
-  for (const node of nodesById.values()) {
-    const rootId = resolveRoot(node.worktreeId, edges);
-    rootByNode.set(node.worktreeId, rootId);
-    if (stacksByRoot.has(rootId)) continue;
-    rootOrder.push(rootId);
-    stacksByRoot.set(rootId, {
-      rootWorktreeId: rootId,
-      entries: [],
-    });
-  }
-
+function buildStackForRoot(
+  rootWorktreeId: string,
+  nodesById: ReadonlyMap<string, WorkspaceStackNode>,
+  children: ReadonlyMap<string, WorkspaceStackNode[]>,
+  seedNodes: Iterable<WorkspaceStackNode>,
+  rootByNode?: ReadonlyMap<string, string>
+): WorkspaceStack {
+  const stack: WorkspaceStack = { rootWorktreeId, entries: [] };
+  const visited = new Set<string>();
+  const visit = (worktreeId: string, depth: number) => {
+    if (visited.has(worktreeId)) return;
+    const node = nodesById.get(worktreeId);
+    if (!node) return;
+    visited.add(worktreeId);
+    stack.entries.push({ node, depth });
+    const childList = children.get(worktreeId);
+    if (!childList) return;
+    if (childList.length > 1) childList.sort(compareStackPosition);
+    for (const child of childList) {
+      if (rootByNode && rootByNode.get(child.worktreeId) !== rootWorktreeId) continue;
+      visit(child.worktreeId, depth + 1);
+    }
+  };
+  visit(rootWorktreeId, 0);
   // A root that is itself a child (only possible in a cycle) is still emitted
   // once, with the edge that points back at it treated as a root boundary.
-  for (const rootId of rootOrder) {
-    const stack = stacksByRoot.get(rootId);
-    if (!stack) continue;
-    const visited = new Set<string>();
-    const visit = (worktreeId: string, depth: number) => {
-      if (visited.has(worktreeId)) return;
-      const node = nodesById.get(worktreeId);
-      if (!node) return;
-      visited.add(worktreeId);
-      stack.entries.push({ node, depth });
-      for (const child of children.get(worktreeId) ?? []) {
-        if (rootByNode.get(child.worktreeId) !== rootId) continue;
-        visit(child.worktreeId, depth + 1);
-      }
-    };
-    visit(rootId, 0);
-    for (const node of nodesById.values()) {
-      if (rootByNode.get(node.worktreeId) !== rootId || visited.has(node.worktreeId)) continue;
-      visit(node.worktreeId, 1);
+  for (const node of seedNodes) {
+    if (!visited.has(node.worktreeId)) visit(node.worktreeId, 1);
+  }
+  return stack;
+}
+
+function buildStacks(
+  nodesById: ReadonlyMap<string, WorkspaceStackNode>,
+  edges: ReadonlyMap<string, ParentEdge>
+): WorkspaceStack[] {
+  const children = buildChildren(nodesById, edges);
+  const rootCache = new Map<string, string>();
+  const rootByNode = new Map<string, string>();
+  const nodesByRoot = new Map<string, WorkspaceStackNode[]>();
+  const rootOrder: string[] = [];
+
+  for (const node of nodesById.values()) {
+    const worktreeId = node.worktreeId;
+    const rootId = resolveRoot(worktreeId, edges, rootCache);
+    rootByNode.set(worktreeId, rootId);
+    const bucket = nodesByRoot.get(rootId);
+    if (bucket) bucket.push(node);
+    else {
+      nodesByRoot.set(rootId, [node]);
+      rootOrder.push(rootId);
     }
   }
 
-  return rootOrder.flatMap(rootId => {
-    const stack = stacksByRoot.get(rootId);
-    return stack && stack.entries.length > 0 ? [stack] : [];
-  });
+  const stacks: WorkspaceStack[] = [];
+  for (const rootId of rootOrder) {
+    const stack = buildStackForRoot(
+      rootId,
+      nodesById,
+      children,
+      nodesByRoot.get(rootId) ?? [],
+      rootByNode
+    );
+    if (stack.entries.length > 0) stacks.push(stack);
+  }
+  return stacks;
 }
 
 export type WorkspaceStackSelection = {
@@ -229,19 +285,19 @@ export function selectWorkspaceStack(
   if (!nodesById.has(worktreeId)) return { stack: null, ancestorIds: [] };
 
   const edges = buildParentEdges(nodesById);
-  const stack =
-    buildStacks(nodesById, edges).find(candidate =>
-      candidate.entries.some(entry => entry.node.worktreeId === worktreeId)
-    ) ?? null;
+  const rootId = resolveRoot(worktreeId, edges);
+  const children = buildChildren(nodesById, edges);
+  const stack = buildStackForRoot(rootId, nodesById, children, []);
 
   const ancestorIds: string[] = [];
   const seen = new Set<string>();
   let current: string | undefined = worktreeId;
   while (current && !seen.has(current) && ancestorIds.length < maxAncestry) {
     seen.add(current);
-    ancestorIds.unshift(current);
+    ancestorIds.push(current);
     current = edges.get(current)?.parentId;
   }
+  ancestorIds.reverse();
 
   return { stack, ancestorIds };
 }
@@ -259,15 +315,23 @@ export function resolveStackedWorkspaceAvailability({
   source,
   isPending,
   isError,
+  ipAllowListMessage,
   fallbackCanCreate,
   fallbackDisabledReason,
 }: {
   source: { basePushed: boolean; branch: string } | null | undefined;
   isPending: boolean;
   isError: boolean;
+  ipAllowListMessage?: string | null;
   fallbackCanCreate: boolean | undefined;
   fallbackDisabledReason: string | null | undefined;
 }): StackedWorkspaceAvailability {
+  if (ipAllowListMessage) {
+    return {
+      canCreateStackedWorkspace: false,
+      createStackedWorkspaceDisabledReason: ipAllowListMessage,
+    };
+  }
   if (source) {
     return source.basePushed
       ? { canCreateStackedWorkspace: true, createStackedWorkspaceDisabledReason: null }
@@ -295,36 +359,21 @@ export function resolveStackedWorkspaceAvailability({
   };
 }
 
-const URGENCY_PRIORITY: Record<StackUrgency, number> = {
-  idle: 0,
-  failed: 1,
-  running: 2,
-  attention: 3,
-};
-
 export function getStackUrgency(status: string | null | undefined): StackUrgency {
-  switch (status) {
-    case 'question':
-    case 'permission':
-      return 'attention';
-    case 'busy':
-    case 'retry':
-      return 'running';
-    case 'failed':
-    case 'system_interrupted':
-      return 'failed';
-    default:
-      return 'idle';
-  }
+  return workspaceStatusKind(status);
 }
 
 export function getMostUrgentStackStatus(
   statuses: Iterable<string | null | undefined>
-): StackUrgency {
-  let selected: StackUrgency = 'idle';
+): string | null {
+  let selected: string | null = null;
+  let selectedPriority = 0;
   for (const status of statuses) {
-    const urgency = getStackUrgency(status);
-    if (URGENCY_PRIORITY[urgency] > URGENCY_PRIORITY[selected]) selected = urgency;
+    const priority = workspaceStatusPriority(status ?? null);
+    if (priority > selectedPriority) {
+      selected = status ?? null;
+      selectedPriority = priority;
+    }
   }
   return selected;
 }

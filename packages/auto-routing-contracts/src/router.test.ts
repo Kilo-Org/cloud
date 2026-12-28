@@ -1,5 +1,12 @@
+import { KILO_AUTO_MODEL_TIERS } from '@kilocode/app-shared/organizations/model-access';
 import { describe, expect, it } from 'vitest';
-import { AUTO_ROUTERS, AutoRouterSchema, DEFAULT_AUTO_ROUTER } from './router';
+import {
+  AUTO_ROUTERS,
+  AUTO_ROUTER_MODEL_IDS,
+  AutoRouterModelIdSchema,
+  AutoRouterSchema,
+  DEFAULT_AUTO_ROUTER,
+} from './router';
 import {
   FRONTIER_ROUTING_TABLE_KV_KEY,
   ROUTING_TABLE_KV_KEY,
@@ -22,5 +29,14 @@ describe('auto router identities', () => {
   it('validates supported routers and rejects unknown identities', () => {
     for (const router of AUTO_ROUTERS) expect(AutoRouterSchema.parse(router)).toBe(router);
     expect(AutoRouterSchema.safeParse('unknown').success).toBe(false);
+  });
+
+  it('derives built-in router model ids from the canonical tier table in router order', () => {
+    const expected = AUTO_ROUTERS.map(router => KILO_AUTO_MODEL_TIERS[router].id);
+    expect(expected).toEqual(['kilo-auto/efficient', 'kilo-auto/frontier']);
+    expect(AUTO_ROUTERS.map(router => AUTO_ROUTER_MODEL_IDS[router])).toEqual(expected);
+    for (const id of expected) expect(AutoRouterModelIdSchema.parse(id)).toBe(id);
+    expect(AutoRouterModelIdSchema.options).toEqual(expected);
+    expect(AutoRouterModelIdSchema.safeParse('kilo-auto/balanced').success).toBe(false);
   });
 });

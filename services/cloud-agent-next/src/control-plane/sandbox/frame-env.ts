@@ -1,6 +1,9 @@
-import { RESERVED_ENV_VARS } from '../../shared/runtime-environment.js';
+import {
+  EXECUTION_RESERVED_ENV_VAR_PREFIXES,
+  RESERVED_ENV_VARS,
+} from '../../shared/runtime-environment.js';
 import { ISSUED_CREDENTIAL_ENV_KEYS } from '../../sandbox-control/session-credentials.js';
-import { mergeEnvVarsWithSecrets, type EncryptedSecrets } from '../../utils/encryption.js';
+import { mergeEnvVarsWithStoredSecrets, type EnvelopeKeys } from '../../kms-envelope.js';
 import { parseControlPlaneCredential } from '../../shared/control-plane-credential.js';
 
 /**
@@ -20,7 +23,7 @@ export type FrameEnvInput = {
   specEnv: Record<string, string> | undefined;
   /** The DO-private encrypted-secrets snapshot, opaque to the shared schema. */
   encryptedSecrets: Record<string, unknown> | undefined;
-  privateKey: string | undefined;
+  keys: EnvelopeKeys;
 };
 
 export type FrameEnvResult = {
@@ -32,22 +35,18 @@ export type FrameEnvResult = {
 
 /**
  * Copies `specEnv`, overlays the decrypted profile secrets, then restores the
- * credential keys the grant already projected. Decryption throws when the
- * snapshot is non-empty and no private key is configured. Presence is
+ * credential keys the grant already projected. Decryption throws when a legacy
+ * secret has no private key or a KMS secret cannot be opened. Presence is
  * `Object.hasOwn`, not truthiness, so a key projected with an empty string is
  * still restored. The merged env is returned, never written back to the route.
  */
-export function buildFrameEnv(input: FrameEnvInput): FrameEnvResult {
+export async function buildFrameEnv(input: FrameEnvInput): Promise<FrameEnvResult> {
   const encrypted = input.encryptedSecrets;
   if (encrypted === undefined || Object.keys(encrypted).length === 0) {
     return { env: input.specEnv, secretEnvKeys: [] };
   }
   const preOverlay = input.specEnv ?? {};
-  const merged = mergeEnvVarsWithSecrets(
-    preOverlay,
-    encrypted as EncryptedSecrets,
-    input.privateKey
-  );
+  const merged = await mergeEnvVarsWithStoredSecrets(preOverlay, encrypted, input.keys);
   const restored = new Set<string>();
   const networkKeys = Object.keys(preOverlay).filter(
     key => parseControlPlaneCredential(preOverlay[key])?.purpose === 'secret'
@@ -60,6 +59,14 @@ export function buildFrameEnv(input: FrameEnvInput): FrameEnvResult {
   }
   for (const key of DELETE_WHEN_UNOWNED_ENV_KEYS) {
     if (!Object.hasOwn(preOverlay, key) && Object.hasOwn(encrypted, key)) delete merged[key];
+  }
+  for (const key of Object.keys(encrypted)) {
+    if (
+      !Object.hasOwn(preOverlay, key) &&
+      EXECUTION_RESERVED_ENV_VAR_PREFIXES.some(prefix => key.startsWith(prefix))
+    ) {
+      delete merged[key];
+    }
   }
   const secretEnvKeys = Object.keys(encrypted).filter(
     key => Object.hasOwn(merged, key) && !restored.has(key)

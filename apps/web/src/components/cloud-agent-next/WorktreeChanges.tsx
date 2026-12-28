@@ -1,7 +1,9 @@
 'use client';
 
 import {
+  useCallback,
   useEffect,
+  useMemo,
   useRef,
   useState,
   type CSSProperties,
@@ -46,6 +48,7 @@ import {
   groupWorktreeChangesByRepository,
   preserveNewerWorktreeChanges,
   resolveWorktreeChangesSelection,
+  shouldRefreshWorktreeChangesOnOpen,
   worktreeChangesMessages,
   type WorktreeChangesFile,
   type WorktreeChangesTreeNode,
@@ -105,7 +108,7 @@ export function WorktreeChangesButton({
     cloudAgentSessionId,
     organizationId,
     worktreeId,
-    enabled: true,
+    enabled: false,
   });
   const handledSignal = useRef(refreshSignal);
   const refresher = useRef<ReturnType<typeof createWorktreeChangesRefresher> | null>(null);
@@ -119,23 +122,36 @@ export function WorktreeChangesButton({
   }, [queryClient, queryKey]);
   useEffect(() => {
     const previous = handledSignal.current;
-    if (previous === refreshSignal) return;
-    handledSignal.current = refreshSignal;
+    if (previous !== refreshSignal) {
+      handledSignal.current = refreshSignal;
+      if (refreshSignal?.cloudSessionId !== cloudAgentSessionId) return;
+      const reconnected =
+        previous?.cloudSessionId !== refreshSignal.cloudSessionId ||
+        previous?.connectionVersion !== refreshSignal.connectionVersion;
+      const cached = queryClient.getQueryData<typeof saved.data>(queryKey);
+      if (
+        !reconnected &&
+        refreshSignal.revision !== undefined &&
+        (cached?.snapshot?.revision ?? 0) >= refreshSignal.revision
+      )
+        return;
+      void refresher.current?.request({
+        revision: refreshSignal.revision ?? 0,
+        force: reconnected,
+      });
+      return;
+    }
+    // On mount (or a query key change), invalidate a cached snapshot that a
+    // refresh revision observed before this hook mounted has already superseded.
     if (refreshSignal?.cloudSessionId !== cloudAgentSessionId) return;
-    const reconnected =
-      previous?.cloudSessionId !== refreshSignal.cloudSessionId ||
-      previous?.connectionVersion !== refreshSignal.connectionVersion;
     const cached = queryClient.getQueryData<typeof saved.data>(queryKey);
     if (
-      !reconnected &&
+      cached !== undefined &&
       refreshSignal.revision !== undefined &&
-      (cached?.snapshot?.revision ?? 0) >= refreshSignal.revision
-    )
-      return;
-    void refresher.current?.request({
-      revision: refreshSignal.revision ?? 0,
-      force: reconnected,
-    });
+      (cached.snapshot?.revision ?? 0) < refreshSignal.revision
+    ) {
+      void refresher.current?.request({ revision: refreshSignal.revision, force: false });
+    }
   }, [refreshSignal, cloudAgentSessionId, queryClient, queryKey]);
 
   const totals = getWorktreeChangesTotals(saved.data?.snapshot);
@@ -216,18 +232,34 @@ export function WorktreeChangesView({
   const selected = resolveWorktreeChangesSelection(selectedPath, files);
   const selectedFile = files.find(file => getWorktreeChangesFileKey(file) === selected);
   if (selected !== selectedPath) setSelectedPath(selected);
-  const [mode, setMode] = useState<WorktreeFileViewMode>('diff');
+  const activeFileKey = selectedFile ? getWorktreeChangesFileKey(selectedFile) : null;
+  const [modeState, setModeState] = useState<{
+    fileKey: string | null;
+    mode: WorktreeFileViewMode;
+  }>({ fileKey: null, mode: 'diff' });
+  if (modeState.fileKey !== activeFileKey) {
+    setModeState({ fileKey: activeFileKey, mode: 'diff' });
+  }
+  const mode = modeState.fileKey === activeFileKey ? modeState.mode : 'diff';
+  const handleModeChange = useCallback(
+    (value: WorktreeFileViewMode) => setModeState({ fileKey: activeFileKey, mode: value }),
+    [activeFileKey]
+  );
   const [mobilePane, setMobilePane] = useState<'list' | 'diff'>('list');
+  const handleViewModeChange = useCallback(
+    (value: WorktreeChangesViewMode) => setViewMode(value),
+    [setViewMode]
+  );
+  const handleSelectFile = useCallback((path: string) => {
+    setSelectedPath(path);
+    setMobilePane('diff');
+  }, []);
   const { width: listWidth, startDrag } = useResizableSidebar(
     448,
     200,
     640,
     'cloud-agent:worktree-changes-list-width'
   );
-
-  useEffect(() => {
-    setMode('diff');
-  }, [selected]);
 
   useEffect(() => {
     if (!open) setMobilePane('list');
@@ -257,12 +289,9 @@ export function WorktreeChangesView({
           worktreeId={worktreeId}
           open={open}
           viewMode={viewMode}
-          onViewModeChange={setViewMode}
+          onViewModeChange={handleViewModeChange}
           activePath={selected ?? undefined}
-          onSelectFile={path => {
-            setSelectedPath(path);
-            setMobilePane('diff');
-          }}
+          onSelectFile={handleSelectFile}
           activeTabRef={activeTabRef}
           commentCounts={commentCounts}
         />
@@ -298,7 +327,7 @@ export function WorktreeChangesView({
               path={selectedFile.path}
               scope={selectedFile.scope}
               mode={mode}
-              onModeChange={setMode}
+              onModeChange={handleModeChange}
               review={review}
               reviewScope={reviewScope}
             />
@@ -486,6 +515,8 @@ function WorktreeChanges({
   activeTabRef: RefObject<HTMLButtonElement | null>;
   commentCounts?: ReadonlyMap<string, number>;
 }) {
+  const manager = useManager();
+  const refreshSignal = useAtomValue(manager.atoms.worktreeChangesRefresh);
   const trpcClient = useRawTRPCClient();
   const queryClient = useQueryClient();
   const { saved, queryKey } = useSavedWorktreeChanges({
@@ -519,20 +550,65 @@ function WorktreeChanges({
     }
     if (!saved.isFetchedAfterMount || saved.isFetching || attemptedOpeningRefresh.current) return;
     attemptedOpeningRefresh.current = true;
-    mutate();
-  }, [open, saved.isFetchedAfterMount, saved.isFetching, mutate]);
+    if (
+      shouldRefreshWorktreeChangesOnOpen({
+        snapshot: saved.data?.snapshot,
+        savedReadFailed: saved.isError,
+        refreshSignal,
+        cloudAgentSessionId,
+      })
+    ) {
+      mutate();
+    }
+  }, [
+    open,
+    saved.isFetchedAfterMount,
+    saved.isFetching,
+    saved.data?.snapshot,
+    saved.isError,
+    refreshSignal,
+    cloudAgentSessionId,
+    mutate,
+  ]);
 
   const snapshot = saved.data?.snapshot;
-  const snapshotMeta = readWorktreeSnapshotMeta(snapshot);
-  const sections = groupWorktreeChangesByScope(snapshot?.files ?? []);
-  const messages = worktreeChangesMessages({
-    snapshot,
-    savedReadPending: saved.isPending,
-    savedReadFailed: saved.isError,
-    refreshPending: refresh.isPending,
-    refreshFailed: refresh.isError,
-    refreshStatus: refresh.data?.status,
-  });
+  const snapshotMeta = useMemo(() => readWorktreeSnapshotMeta(snapshot), [snapshot]);
+  const files = useMemo(() => snapshot?.files ?? [], [snapshot]);
+  const sections = useMemo(() => groupWorktreeChangesByScope(files), [files]);
+  const messages = useMemo(
+    () =>
+      worktreeChangesMessages({
+        snapshot,
+        savedReadPending: saved.isPending,
+        savedReadFailed: saved.isError,
+        refreshPending: refresh.isPending,
+        refreshFailed: refresh.isError,
+        refreshStatus: refresh.data?.status,
+      }),
+    [
+      snapshot,
+      saved.isPending,
+      saved.isError,
+      refresh.isPending,
+      refresh.isError,
+      refresh.data?.status,
+    ]
+  );
+  const layouts = useMemo(() => {
+    if (!snapshot) return [];
+    return sections.map(section => ({
+      section,
+      groups: viewMode === 'flat' ? groupWorktreeChangesByDirectory(section.files) : [],
+      tree: viewMode === 'tree' ? buildWorktreeChangesTree(section.files) : [],
+      repositoryGroups:
+        viewMode === 'flat'
+          ? (groupWorktreeChangesByRepository(snapshot, section.files)?.map(group => ({
+              ...group,
+              groups: groupWorktreeChangesByDirectory(group.files),
+            })) ?? null)
+          : null,
+    }));
+  }, [snapshot, sections, viewMode]);
 
   return (
     <Tabs
@@ -584,78 +660,68 @@ function WorktreeChanges({
         )}
         {(['flat', 'tree'] as const).map(layout => (
           <TabsContent key={layout} value={layout} className="m-0">
-            {snapshot &&
-              sections.map(section => {
-                const groups =
-                  layout === 'flat' ? groupWorktreeChangesByDirectory(section.files) : [];
-                const tree = layout === 'tree' ? buildWorktreeChangesTree(section.files) : [];
-                const repositoryGroups =
-                  layout === 'flat'
-                    ? groupWorktreeChangesByRepository(snapshot, section.files)
-                    : null;
-                return (
-                  <section key={section.label} aria-label={section.label} className="mb-3">
-                    <h2 className="flex items-center justify-between gap-2 px-2 py-2 text-xs font-medium">
-                      {section.label}
-                      <span className="text-muted-foreground font-mono tabular-nums">
-                        {section.files.length}
-                      </span>
-                    </h2>
-                    {section.files.length === 0 && snapshot.files.length > 0 && (
-                      <p className="text-muted-foreground px-2 pb-2 text-xs">No changes.</p>
-                    )}
-                    {layout === 'flat' &&
-                      (repositoryGroups ? (
-                        <div className="space-y-3">
-                          {repositoryGroups.map(group => (
-                            <section key={group.repoFullName} aria-label={group.repoFullName}>
-                              <h3
-                                className="flex min-w-0 items-center gap-2 px-2 py-1 text-xs font-medium"
-                                title={`Changes since the merge base with ${group.baseRef}`}
-                              >
-                                <GitBranch aria-hidden="true" className="size-3 shrink-0" />
-                                <span className="min-w-0 flex-1 truncate">
-                                  {group.repoFullName}
-                                </span>
-                                <span className="text-muted-foreground shrink-0 font-mono font-normal tabular-nums">
-                                  {group.files.length}
-                                </span>
-                              </h3>
-                              {group.truncated && (
-                                <p className="text-muted-foreground px-2 text-xs">
-                                  Partial summary · some files omitted.
-                                </p>
-                              )}
-                              <ChangedFileGroups
-                                groups={groupWorktreeChangesByDirectory(group.files)}
-                                onSelectFile={onSelectFile}
-                                activePath={activePath}
-                                commentCounts={commentCounts}
-                              />
-                            </section>
-                          ))}
-                        </div>
-                      ) : (
-                        <ChangedFileGroups
-                          groups={groups}
-                          onSelectFile={onSelectFile}
-                          activePath={activePath}
-                          commentCounts={commentCounts}
-                        />
-                      ))}
-                    {layout === 'tree' && tree.length > 0 && (
-                      <ul aria-label="Changed files">
-                        <ChangedFileTree
-                          nodes={tree}
-                          onSelectFile={onSelectFile}
-                          activePath={activePath}
-                          commentCounts={commentCounts}
-                        />
-                      </ul>
-                    )}
-                  </section>
-                );
-              })}
+            {layout === viewMode &&
+              snapshot &&
+              layouts.map(({ section, groups, tree, repositoryGroups }) => (
+                <section key={section.label} aria-label={section.label} className="mb-3">
+                  <h2 className="flex items-center justify-between gap-2 px-2 py-2 text-xs font-medium">
+                    {section.label}
+                    <span className="text-muted-foreground font-mono tabular-nums">
+                      {section.files.length}
+                    </span>
+                  </h2>
+                  {section.files.length === 0 && snapshot.files.length > 0 && (
+                    <p className="text-muted-foreground px-2 pb-2 text-xs">No changes.</p>
+                  )}
+                  {layout === 'flat' &&
+                    (repositoryGroups ? (
+                      <div className="space-y-3">
+                        {repositoryGroups.map(group => (
+                          <section key={group.repoFullName} aria-label={group.repoFullName}>
+                            <h3
+                              className="flex min-w-0 items-center gap-2 px-2 py-1 text-xs font-medium"
+                              title={`Changes since the merge base with ${group.baseRef}`}
+                            >
+                              <GitBranch aria-hidden="true" className="size-3 shrink-0" />
+                              <span className="min-w-0 flex-1 truncate">{group.repoFullName}</span>
+                              <span className="text-muted-foreground shrink-0 font-mono font-normal tabular-nums">
+                                {group.files.length}
+                              </span>
+                            </h3>
+                            {group.truncated && (
+                              <p className="text-muted-foreground px-2 text-xs">
+                                Partial summary · some files omitted.
+                              </p>
+                            )}
+                            <ChangedFileGroups
+                              groups={group.groups}
+                              onSelectFile={onSelectFile}
+                              activePath={activePath}
+                              commentCounts={commentCounts}
+                            />
+                          </section>
+                        ))}
+                      </div>
+                    ) : (
+                      <ChangedFileGroups
+                        groups={groups}
+                        onSelectFile={onSelectFile}
+                        activePath={activePath}
+                        commentCounts={commentCounts}
+                      />
+                    ))}
+                  {layout === 'tree' && tree.length > 0 && (
+                    <ul aria-label="Changed files">
+                      <ChangedFileTree
+                        nodes={tree}
+                        onSelectFile={onSelectFile}
+                        activePath={activePath}
+                        commentCounts={commentCounts}
+                      />
+                    </ul>
+                  )}
+                </section>
+              ))}
           </TabsContent>
         ))}
       </div>

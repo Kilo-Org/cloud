@@ -22,10 +22,6 @@ import { kiloPassTierLabel } from '@/lib/kilo-pass/state';
 import { isRetryableTrpcError } from '@/lib/trpc-error';
 import { capitalize, firstNonEmpty, parseTimestamp } from '@/lib/utils';
 
-function HistorySection({ title, children }: Readonly<{ title: string; children: ReactNode }>) {
-  return <Section label={title}>{children}</Section>;
-}
-
 function historyDate(value: string): string {
   return formatDate(parseTimestamp(value), i18n.language, {
     year: 'numeric',
@@ -183,14 +179,24 @@ function BillingHistoryLine({ entry }: Readonly<{ entry: KiloPassBillingEntry }>
   return <HistoryLine title={title} date={historyDate(entry.date)} amount={amount} />;
 }
 
-/**
- * The credits each Kilo Pass month has granted, newest first.
- */
-export function KiloPassCreditHistorySection({
-  history,
-}: Readonly<{ history: KiloPassCreditHistory }>) {
+function PagedHistorySection<T extends { readonly id: string }>({
+  query,
+  entries,
+  hasMore,
+  title,
+  emptyMessage,
+  errorMessage,
+  renderEntry,
+}: Readonly<{
+  query: KiloPassCreditHistory['query'];
+  entries: readonly T[];
+  hasMore: boolean;
+  title: string;
+  emptyMessage: string;
+  errorMessage: string;
+  renderEntry: (entry: T) => ReactNode;
+}>) {
   const { t } = useTranslation();
-  const { query, entries, hasMore } = history;
   const firstPageFailed = query.isError && entries.length === 0;
   const retryable = isRetryableTrpcError(query.error);
 
@@ -200,7 +206,7 @@ export function KiloPassCreditHistorySection({
   } else if (firstPageFailed) {
     body = (
       <SectionError
-        message={t('kiloPass.manage.creditHistoryError')}
+        message={errorMessage}
         onRetry={
           retryable
             ? () => {
@@ -211,19 +217,13 @@ export function KiloPassCreditHistorySection({
       />
     );
   } else if (entries.length === 0) {
-    body = <Text variant="muted">{t('kiloPass.manage.creditHistoryEmpty')}</Text>;
+    body = <Text variant="muted">{emptyMessage}</Text>;
   } else {
-    body = (
-      <RowGroup>
-        {entries.map(entry => (
-          <CreditHistoryLine key={entry.id} entry={entry} />
-        ))}
-      </RowGroup>
-    );
+    body = <RowGroup>{entries.map(entry => renderEntry(entry))}</RowGroup>;
   }
 
   return (
-    <HistorySection title={t('common.creditHistory')}>
+    <Section label={title}>
       {body}
       {hasMore && !query.isFetchNextPageError && (
         <Button
@@ -250,7 +250,25 @@ export function KiloPassCreditHistorySection({
           }
         />
       )}
-    </HistorySection>
+    </Section>
+  );
+}
+
+/**
+ * The credits each Kilo Pass month has granted, newest first.
+ */
+export function KiloPassCreditHistorySection({
+  history,
+}: Readonly<{ history: KiloPassCreditHistory }>) {
+  const { t } = useTranslation();
+  return (
+    <PagedHistorySection
+      {...history}
+      title={t('common.creditHistory')}
+      emptyMessage={t('kiloPass.manage.creditHistoryEmpty')}
+      errorMessage={t('kiloPass.manage.creditHistoryError')}
+      renderEntry={entry => <CreditHistoryLine key={entry.id} entry={entry} />}
+    />
   );
 }
 
@@ -259,66 +277,13 @@ export function KiloPassBillingHistorySection({
   history,
 }: Readonly<{ history: KiloPassBillingHistory }>) {
   const { t } = useTranslation();
-  const { query, entries, hasMore } = history;
-  const firstPageFailed = query.isError && entries.length === 0;
-  const retryable = isRetryableTrpcError(query.error);
-
-  let body: ReactNode = null;
-  if (query.isPending) {
-    body = <SectionPending />;
-  } else if (firstPageFailed) {
-    body = (
-      <SectionError
-        message={t('kiloPass.manage.billingHistoryError')}
-        onRetry={
-          retryable
-            ? () => {
-                query.refetch();
-              }
-            : undefined
-        }
-      />
-    );
-  } else if (entries.length === 0) {
-    body = <Text variant="muted">{t('kiloPass.manage.billingHistoryEmpty')}</Text>;
-  } else {
-    body = (
-      <RowGroup>
-        {entries.map(entry => (
-          <BillingHistoryLine key={entry.id} entry={entry} />
-        ))}
-      </RowGroup>
-    );
-  }
-
   return (
-    <HistorySection title={t('kiloPass.manage.billingHistory')}>
-      {body}
-      {hasMore && !query.isFetchNextPageError && (
-        <Button
-          variant="outline"
-          size="sm"
-          loading={query.isFetchingNextPage}
-          onPress={() => {
-            query.fetchNextPage();
-          }}
-          accessibilityLabel={t('common.loadMore')}
-        >
-          <Text>{t('common.loadMore')}</Text>
-        </Button>
-      )}
-      {query.isFetchNextPageError && (
-        <SectionError
-          message={t('common.couldNotLoadMore')}
-          onRetry={
-            retryable
-              ? () => {
-                  query.fetchNextPage();
-                }
-              : undefined
-          }
-        />
-      )}
-    </HistorySection>
+    <PagedHistorySection
+      {...history}
+      title={t('kiloPass.manage.billingHistory')}
+      emptyMessage={t('kiloPass.manage.billingHistoryEmpty')}
+      errorMessage={t('kiloPass.manage.billingHistoryError')}
+      renderEntry={entry => <BillingHistoryLine key={entry.id} entry={entry} />}
+    />
   );
 }

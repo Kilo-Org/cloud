@@ -52,6 +52,9 @@ describe('Profile agent paths', () => {
   it('builds direct Code Reviewer and Security Agent routes for a scope', () => {
     expect(getCodeReviewerProfilePath('personal')).toBe('/(app)/code-reviewer/personal');
     expect(getCodeReviewerProfilePath('org-1')).toBe('/(app)/code-reviewer/org-1');
+    expect(getCodeReviewerProfilePath('../../agent-chat/new?prompt=hi')).toBe(
+      '/(app)/code-reviewer/..%2F..%2Fagent-chat%2Fnew%3Fprompt%3Dhi'
+    );
     expect(getSecurityAgentPath('personal')).toBe('/(app)/security-agent/personal');
     expect(getSecurityAgentPath('org-1')).toBe('/(app)/security-agent/org-1');
   });

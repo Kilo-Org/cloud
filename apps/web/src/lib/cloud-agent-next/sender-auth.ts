@@ -1,15 +1,22 @@
 import 'server-only';
 import { getEnvVariable } from '@kilocode/web-shared/lib/dotenvx';
 import { readInternalApiSecret } from '@kilocode/web-shared/lib/internal-api-secret';
+import { isConfirmedProductionRuntime } from '@kilocode/web-shared/lib/config.server';
 import {
+  ServiceSenderCredentialError,
+  isWebStsWorkload,
   type ServiceSenderAuth,
+  serviceSenderCredentialError,
   serviceSenderHeaders,
 } from '@kilocode/web-shared/lib/service-sender-auth';
+import { isLocalStsIssuer, isOutsideVercel } from '@kilocode/web-shared/lib/sts-deployment';
 import {
+  CLOUD_AGENT_NEXT_PRODUCTION_ORIGIN,
   STS_CLOUD_AGENT_NEXT_BALANCE_BYPASS,
   STS_CLOUD_AGENT_NEXT_SESSION_CLEANUP,
   STS_CLOUD_AGENT_NEXT_SESSION_PREPARE,
 } from '@kilocode/sts-contracts';
+import { resourceOriginOf } from '@kilocode/uts-contracts';
 import {
   BALANCE_BYPASS_AUTHORIZATION_HEADER,
   INTERNAL_SERVICE_AUTHORIZATION_HEADER,
@@ -23,47 +30,112 @@ import {
 } from '@/lib/bounded-service-fetch';
 
 type CloudAgentScope = { audience: 'cloud-agent-next'; scope: `cloud-agent-next:${string}` };
-type SenderSwitch = 'CLOUD_AGENT_NEXT_TRPC_SENDER_AUTH' | 'CLOUD_AGENT_NEXT_INTERNAL_SENDER_AUTH';
+type ResolvedSender = 'legacy' | 'sts' | 'local-sts';
 
-function resolveSender(variable: SenderSwitch, url: string) {
-  const mode = getEnvVariable(variable);
-  if (mode === '' || mode === 'legacy') return 'legacy';
-  if (mode !== 'sts') throw new Error(`${variable} must be legacy or sts`);
+export const CLOUD_AGENT_NEXT_CANONICAL_URL = CLOUD_AGENT_NEXT_PRODUCTION_ORIGIN;
+
+const localWorkerOrigin = resourceOriginOf('development', 'cloud-agent-next');
+const localWorkerPort = localWorkerOrigin === null ? null : Number(new URL(localWorkerOrigin).port);
+
+function resolveSender(url: string, route: 'trpc' | 'internal'): ResolvedSender {
+  const production = isConfirmedProductionRuntime();
+  if (production) {
+    if (!isWebStsWorkload() || url !== CLOUD_AGENT_NEXT_CANONICAL_URL) {
+      throw new Error(
+        'Cloud Agent Next STS requires the production Web workload and canonical URL'
+      );
+    }
+    return 'sts';
+  }
+  // The local profile admits STS on tRPC, but internal HTTP still requires the shared key.
   if (
-    process.env.VERCEL_ENV !== 'production' ||
-    process.env.VERCEL_TARGET_ENV !== 'production' ||
-    (process.env.KILO_STS_WORKLOAD ?? 'web') !== 'web'
+    route === 'trpc' &&
+    isOutsideVercel(process.env) &&
+    // Exactly the receiver's local issuer: the isolated dev-stack STS whose local `web` workload
+    // identity holds the prepare grant. Any other loopback STS URL is a different issuer the
+    // receiver does not recognize.
+    isLocalStsIssuer(getEnvVariable('STS_URL'))
   ) {
-    throw new Error(`${variable}=sts requires the production web workload`);
+    const offset = Number(process.env.KILO_PORT_OFFSET ?? 0);
+    const port = localWorkerPort === null ? 0 : localWorkerPort + offset;
+    if (
+      !isWebStsWorkload() ||
+      !Number.isSafeInteger(offset) ||
+      offset < 0 ||
+      port <= 0 ||
+      port > 65_535 ||
+      (url !== `http://localhost:${port}` && url !== `http://127.0.0.1:${port}`)
+    ) {
+      throw new Error('Cloud Agent Next STS requires the Web workload and canonical local URL');
+    }
+    return 'local-sts';
   }
-  if (url !== 'https://cloud-agent-next.kilosessions.ai') {
-    throw new Error(`${variable}=sts requires the canonical Cloud Agent Next URL`);
-  }
-  return 'sts';
+  return 'legacy';
 }
 
 const productionSender: ServiceSenderAuth = { kind: 'sts', environment: 'production' };
+
+/**
+ * The local mints whose dispatch path classifies a failed read as a retryable credential
+ * failure: the procedures whose sender failure the Cloud Agent client answers as retryable.
+ * Every other caller keeps the scope-specific base error.
+ */
+const CLASSIFIED_LOCAL_MINT_PROCEDURES: ReadonlySet<string> = new Set([
+  'sendMessageV2',
+  'prepareSession',
+  'initiateFromKilocodeSessionV2',
+]);
 
 async function legacyHeaders() {
   return { 'x-internal-api-key': await readInternalApiSecret() };
 }
 
-async function mint(variable: SenderSwitch, request: CloudAgentScope): Promise<string> {
-  const { Authorization } = await withinBudget(
-    serviceSenderHeaders({
-      sender: productionSender,
-      variable,
-      label: 'Cloud Agent Next sender',
-      request,
-      legacyHeaders,
-    }),
-    CONTROL_PLANE_UPSTREAM_BUDGET_MS
-  );
-  return Authorization;
+async function mint(
+  request: CloudAgentScope,
+  resolved: ResolvedSender,
+  procedure?: string
+): Promise<string> {
+  // Unlike a failed read, a budget timeout is classified only on the send path; every other
+  // caller keeps the budget error.
+  const retryableTimeout = procedure === 'sendMessageV2';
+  try {
+    if (resolved === 'local-sts') {
+      // Dynamic on purpose: a legacy deployment never loads the token client. A development read
+      // mints only from the loopback issuer `STS_URL` names, never from production.
+      const { stsCallerToken, stsTokenFailure } =
+        await import('@kilocode/web-shared/lib/sts-service-tokens');
+      const token = await withinBudget(
+        stsCallerToken('development', request).catch((error: unknown) => {
+          // Only a dispatch path maps this as a retryable credential failure; every other
+          // caller keeps the scope-specific base error it had before the switch.
+          if (procedure !== undefined && CLASSIFIED_LOCAL_MINT_PROCEDURES.has(procedure)) {
+            throw serviceSenderCredentialError(stsTokenFailure(error));
+          }
+          throw new Error(`No STS service token for ${request.scope}; try again`);
+        }),
+        CONTROL_PLANE_UPSTREAM_BUDGET_MS
+      );
+      return `Bearer ${token}`;
+    }
+    const { Authorization } = await withinBudget(
+      serviceSenderHeaders({
+        sender: productionSender,
+        variable: 'CLOUD_AGENT_NEXT_API_URL',
+        label: 'Cloud Agent Next sender',
+        request,
+      }),
+      CONTROL_PLANE_UPSTREAM_BUDGET_MS
+    );
+    return Authorization;
+  } catch (error) {
+    // The mint spent the whole control-plane budget, so there is no credential and the request
+    // was never sent. A send can retry it; every other caller keeps the budget error.
+    if (retryableTimeout && error instanceof ServiceFetchTimeoutError) {
+      throw new ServiceSenderCredentialError({ kind: 'unavailable', reason: 'timeout' });
+    }
+    throw error;
+  }
 }
-
-const TRPC_SWITCH = 'CLOUD_AGENT_NEXT_TRPC_SENDER_AUTH';
-const INTERNAL_SWITCH = 'CLOUD_AGENT_NEXT_INTERNAL_SENDER_AUTH';
 
 export async function cloudAgentTrpcHeaders(
   url: string,
@@ -71,7 +143,8 @@ export async function cloudAgentTrpcHeaders(
   skipBalanceCheck: boolean,
   delegatedAuthority: boolean
 ): Promise<Record<string, string>> {
-  if (resolveSender(TRPC_SWITCH, url) === 'legacy') {
+  const resolved = resolveSender(url, 'trpc');
+  if (resolved === 'legacy') {
     return skipBalanceCheck
       ? { 'x-skip-balance-check': 'true', ...(await legacyHeaders()) }
       : legacyHeaders();
@@ -84,12 +157,12 @@ export async function cloudAgentTrpcHeaders(
         : undefined;
   const bypass =
     skipBalanceCheck &&
-    (delegatedAuthority
-      ? procedure === 'prepareSession'
-      : procedure === 'initiateFromKilocodeSessionV2' || procedure === 'sendMessageV2');
+    (procedure === 'prepareSession' ||
+      (!delegatedAuthority &&
+        (procedure === 'initiateFromKilocodeSessionV2' || procedure === 'sendMessageV2')));
   const [actionCredential, bypassCredential] = await Promise.all([
-    action && mint(TRPC_SWITCH, action),
-    bypass ? mint(TRPC_SWITCH, STS_CLOUD_AGENT_NEXT_BALANCE_BYPASS) : undefined,
+    action && mint(action, resolved, procedure),
+    bypass ? mint(STS_CLOUD_AGENT_NEXT_BALANCE_BYPASS, resolved, procedure) : undefined,
   ]);
   return {
     ...(actionCredential && { [INTERNAL_SERVICE_AUTHORIZATION_HEADER]: actionCredential }),
@@ -103,7 +176,7 @@ export async function cloudAgentTrpcHeaders(
 export function cloudAgentTrpcFetch(url: string, input: RequestInfo | URL, init?: RequestInit) {
   return fetch(
     input,
-    resolveSender(TRPC_SWITCH, url) === 'sts' ? { ...init, redirect: 'error' } : init
+    resolveSender(url, 'trpc') !== 'legacy' ? { ...init, redirect: 'error' } : init
   );
 }
 
@@ -113,13 +186,14 @@ export async function cloudAgentInternalAuth(
   json = false
 ): Promise<{ headers: Record<string, string>; redirect?: 'error' }> {
   const contentHeaders: Record<string, string> = json ? { 'content-type': 'application/json' } : {};
-  if (resolveSender(INTERNAL_SWITCH, url) === 'legacy') {
+  const resolved = resolveSender(url, 'internal');
+  if (resolved === 'legacy') {
     return { headers: { ...contentHeaders, ...(await legacyHeaders()) } };
   }
   return {
     headers: {
       ...contentHeaders,
-      [INTERNAL_SERVICE_AUTHORIZATION_HEADER]: await mint(INTERNAL_SWITCH, scope),
+      [INTERNAL_SERVICE_AUTHORIZATION_HEADER]: await mint(scope, resolved),
     },
     redirect: 'error',
   };
@@ -131,11 +205,12 @@ export async function readCloudAgentBillingJson(
   scope: CloudAgentScope
 ): Promise<unknown> {
   const url = `${baseUrl}${path}`;
-  const sts = resolveSender(INTERNAL_SWITCH, baseUrl) === 'sts';
+  const resolved = resolveSender(baseUrl, 'internal');
+  const sts = resolved !== 'legacy';
   const budget = CONTROL_PLANE_UPSTREAM_BUDGET_MS;
   const deadline = sts ? performance.now() + budget : 0;
   const auth = sts
-    ? { [INTERNAL_SERVICE_AUTHORIZATION_HEADER]: await mint(INTERNAL_SWITCH, scope) }
+    ? { [INTERNAL_SERVICE_AUTHORIZATION_HEADER]: await mint(scope, resolved) }
     : await legacyHeaders();
 
   let response: Response;

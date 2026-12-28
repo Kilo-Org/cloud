@@ -1,15 +1,33 @@
-import { mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { randomUUID } from 'node:crypto';
+import { copyFile, mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
-import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import {
+  DRIZZLE_DIR,
+  MIGRATIONS_DIR,
   MigrationStateError,
   type Migration,
   applyMigrations,
   loadMigrations,
 } from '../../scripts/migrator';
-import { IDENTITY_STORE_TABLES } from '../../src/db/rows';
-import { TestDatabase, sqlStateOf } from './harness';
+import { is } from 'drizzle-orm';
+import { PgTable, getTableConfig } from 'drizzle-orm/pg-core';
+import * as schema from '../../src/db/schema';
+import { TestDatabase, insertAccount, sqlStateOf } from './harness';
+
+const factoryBindingCatalog = `SELECT
+  format_type(atttypid, atttypmod) AS type,
+  attnotnull AS required,
+  has_column_privilege(attrelid, attnum, 'SELECT') AS read,
+  has_column_privilege(attrelid, attnum, 'INSERT') AS insert,
+  has_column_privilege(attrelid, attnum, 'UPDATE') AS update
+  FROM pg_attribute
+  WHERE attrelid = 'uts.workflow_grants'::regclass
+    AND attname = 'factory_binding' AND NOT attisdropped`;
+const expectedFactoryBinding = [
+  { type: 'jsonb', required: false, read: true, insert: true, update: false },
+];
 
 describe('identity-store migrations', () => {
   let db: TestDatabase;
@@ -39,7 +57,11 @@ describe('identity-store migrations', () => {
        WHERE relnamespace = 'uts'::regnamespace AND relkind IN ('r', 'p') AND NOT relispartition
        ORDER BY relname`
     );
-    expect(tables.rows.map(row => row.relname)).toEqual(Object.keys(IDENTITY_STORE_TABLES).sort());
+    const expected = Object.values(schema)
+      .filter(table => is(table, PgTable))
+      .map(table => getTableConfig(table).name)
+      .sort();
+    expect(tables.rows.map(row => row.relname)).toEqual(expected);
 
     const owners = await admin.query<{ owner: string; count: number }>(
       `SELECT pg_get_userbyid(relowner) AS owner, count(*)::int AS count FROM pg_class
@@ -47,7 +69,242 @@ describe('identity-store migrations', () => {
        GROUP BY 1`
     );
     expect(owners.rows.map(row => row.owner)).toEqual(['uts_owner']);
-  });
+
+    const app = await db.connect('uts_app_a');
+    expect((await app.query(factoryBindingCatalog)).rows).toEqual(expectedFactoryBinding);
+  }, 60_000);
+
+  it('retries the Factory binding migration without blocking readers, then applies after contention', async () => {
+    const index = migrations.findIndex(migration =>
+      migration.name.endsWith('_factory_workflow_binding.sql')
+    );
+    expect(index).toBeGreaterThan(0);
+    const { name } = migrations[index];
+    const empty = await TestDatabase.create('empty');
+    try {
+      const admin = await empty.connect();
+      await applyMigrations(admin, migrations.slice(0, index));
+      const blocker = await empty.connectAsOwner();
+      const reader = await empty.connect();
+      await reader.query("SET lock_timeout = '250ms'");
+      const {
+        rows: [migrator],
+      } = await admin.query<{ pid: number }>('SELECT pg_backend_pid() AS pid');
+      await blocker.query('BEGIN; LOCK TABLE uts.workflow_grants IN ACCESS SHARE MODE');
+      const pending = migrations.slice(0, index + 1);
+      const blocked = applyMigrations(admin, pending).then(
+        result => ({ result }),
+        error => ({ error })
+      );
+      try {
+        await vi.waitFor(async () => {
+          const { rows } = await reader.query<{ wait_event: string }>(
+            'SELECT wait_event FROM pg_stat_activity WHERE pid = $1',
+            [migrator.pid]
+          );
+          expect(['PgSleep', 'relation']).toContain(rows[0]?.wait_event);
+        });
+        await reader.query('SET ROLE uts_owner');
+        expect((await reader.query('SELECT id FROM uts.workflow_grants')).rows).toEqual([]);
+        expect(await blocked).toMatchObject({ error: { code: '55P03' } });
+        expect(
+          (await admin.query('SELECT name FROM uts_migrations.applied WHERE name = $1', [name]))
+            .rows
+        ).toEqual([]);
+        expect(
+          await sqlStateOf(() => reader.query('SELECT factory_binding FROM uts.workflow_grants'))
+        ).toBe('42703');
+      } finally {
+        await blocker.query('ROLLBACK');
+        await blocked;
+      }
+      expect(await applyMigrations(admin, pending)).toMatchObject({ applied: [name] });
+      const app = await empty.connect('uts_app_a');
+      expect((await app.query(factoryBindingCatalog)).rows).toEqual(expectedFactoryBinding);
+    } finally {
+      await empty.drop();
+    }
+  }, 60_000);
+
+  it('acquires the trigger tables exclusively with NOWAIT before patching account erasure guards', async () => {
+    const index = migrations.findIndex(migration =>
+      migration.name.endsWith('_allow_account_erasure_cascade_deletes.sql')
+    );
+    expect(index).toBeGreaterThan(0);
+    const empty = await TestDatabase.create('empty');
+    try {
+      const admin = await empty.connect();
+      await applyMigrations(admin, migrations.slice(0, index));
+      const blocker = await empty.connectAsOwner();
+      await blocker.query('BEGIN; LOCK TABLE uts.sign_in_flows IN ACCESS SHARE MODE');
+      const pending = migrations.slice(0, index + 1);
+      const blocked = applyMigrations(admin, pending).then(
+        result => ({ result }),
+        error => ({ error })
+      );
+      try {
+        expect(await blocked).toMatchObject({ error: { code: '55P03' } });
+        expect(
+          (
+            await admin.query('SELECT name FROM uts_migrations.applied WHERE name = $1', [
+              migrations[index].name,
+            ])
+          ).rows
+        ).toEqual([]);
+      } finally {
+        await blocker.query('ROLLBACK');
+        await blocked;
+      }
+      expect(await applyMigrations(admin, pending)).toMatchObject({
+        applied: [migrations[index].name],
+      });
+    } finally {
+      await empty.drop();
+    }
+  }, 60_000);
+
+  it('adds the hold recovery flag without blocking live holds and validates its check later', async () => {
+    const addIndex = migrations.findIndex(migration =>
+      migration.name.endsWith('_authority_hold_recovery_required.sql')
+    );
+    const validateIndex = migrations.findIndex(migration =>
+      migration.name.endsWith('_validate_authority_hold_recovery_required.sql')
+    );
+    expect(addIndex).toBeGreaterThan(0);
+    expect(validateIndex).toBe(addIndex + 1);
+    const empty = await TestDatabase.create('empty');
+    try {
+      const admin = await empty.connect();
+      await applyMigrations(admin, migrations.slice(0, addIndex));
+      const blocker = await empty.connectAsOwner();
+      const reader = await empty.connect();
+      await reader.query("SET lock_timeout = '250ms'");
+      const {
+        rows: [migrator],
+      } = await admin.query<{ pid: number }>('SELECT pg_backend_pid() AS pid');
+      await blocker.query('BEGIN; LOCK TABLE uts.authority_holds IN ACCESS SHARE MODE');
+      const pending = migrations.slice(0, addIndex + 1);
+      const blocked = applyMigrations(admin, pending).then(
+        result => ({ result }),
+        error => ({ error })
+      );
+      try {
+        await vi.waitFor(async () => {
+          const { rows } = await reader.query<{ wait_event: string }>(
+            'SELECT wait_event FROM pg_stat_activity WHERE pid = $1',
+            [migrator.pid]
+          );
+          expect(['PgSleep', 'relation']).toContain(rows[0]?.wait_event);
+        });
+        await reader.query('SET ROLE uts_owner');
+        expect((await reader.query('SELECT count(*)::int FROM uts.authority_holds')).rows).toEqual([
+          { count: 0 },
+        ]);
+        expect(await blocked).toMatchObject({ error: { code: '55P03' } });
+        expect(
+          (
+            await admin.query('SELECT name FROM uts_migrations.applied WHERE name = $1', [
+              migrations[addIndex].name,
+            ])
+          ).rows
+        ).toEqual([]);
+        expect(
+          await sqlStateOf(() => reader.query('SELECT recovery_required FROM uts.authority_holds'))
+        ).toBe('42703');
+      } finally {
+        await blocker.query('ROLLBACK');
+        await blocked;
+      }
+      expect(await applyMigrations(admin, pending)).toMatchObject({
+        applied: [migrations[addIndex].name],
+      });
+      const owner = await empty.connectAsOwner();
+      const checkCatalog = `SELECT convalidated FROM pg_constraint
+        WHERE conrelid = 'uts.authority_holds'::regclass
+          AND conname = 'authority_holds_recovery_required_check'`;
+      expect((await owner.query<{ convalidated: boolean }>(checkCatalog)).rows).toEqual([
+        { convalidated: false },
+      ]);
+      await owner.query('BEGIN; SELECT count(*) FROM uts.authority_holds');
+      try {
+        expect(await applyMigrations(admin, migrations.slice(0, validateIndex + 1))).toMatchObject({
+          applied: [migrations[validateIndex].name],
+        });
+      } finally {
+        await owner.query('ROLLBACK');
+      }
+      expect((await owner.query<{ convalidated: boolean }>(checkCatalog)).rows).toEqual([
+        { convalidated: true },
+      ]);
+      const account = await insertAccount(owner);
+      expect(
+        await sqlStateOf(() =>
+          owner.query(
+            `INSERT INTO uts.authority_holds (intent_id, subject, predecessor_version, last_version,
+               batch_digest, state, recovery_required)
+             VALUES ($1, $2, 0, 1, decode(repeat('02', 32), 'hex'), 'prepared', true)`,
+            [randomUUID(), account]
+          )
+        )
+      ).toBe('23514');
+      const holdId = randomUUID();
+      await owner.query(
+        `INSERT INTO uts.authority_holds (intent_id, subject, predecessor_version, last_version,
+           batch_digest, state)
+         VALUES ($1, $2, 0, 1, decode(repeat('02', 32), 'hex'), 'prepared')`,
+        [holdId, account]
+      );
+      expect(
+        (
+          await owner.query(
+            'SELECT recovery_required FROM uts.authority_holds WHERE intent_id = $1',
+            [holdId]
+          )
+        ).rows
+      ).toEqual([{ recovery_required: false }]);
+    } finally {
+      await empty.drop();
+    }
+  }, 60_000);
+
+  it('clamps cache_seconds during the third-party client backfill, even past integer range dates', async () => {
+    const index = migrations.findIndex(migration =>
+      migration.name.endsWith('_third_party_client_cache_seconds.sql')
+    );
+    expect(index).toBeGreaterThan(0);
+    const empty = await TestDatabase.create('empty');
+    try {
+      const admin = await empty.connect();
+      await applyMigrations(admin, migrations.slice(0, index));
+      const owner = await empty.connectAsOwner();
+      await owner.query(
+        `INSERT INTO uts.third_party_clients
+            (client_id, client_name, redirect_uris, document, fetched_at, cache_expires_at)
+           VALUES
+            ('https://client.example.test/long/client.json', 'Long', ARRAY['https://client.example.test/cb'],
+             '{}'::jsonb, '2026-01-01T00:00:00Z', '2026-01-01T00:00:00Z'::timestamptz + interval '100 years'),
+            ('https://client.example.test/short/client.json', 'Short', ARRAY['https://client.example.test/cb'],
+             '{}'::jsonb, '2026-01-01T00:00:00Z', '2026-01-01T00:10:00Z'),
+            ('https://client.example.test/forever/client.json', 'Forever', ARRAY['https://client.example.test/cb'],
+             '{}'::jsonb, '2026-01-01T00:00:00Z', 'infinity'::timestamptz)`
+      );
+      expect(await applyMigrations(admin, migrations.slice(0, index + 1))).toMatchObject({
+        applied: [migrations[index].name],
+      });
+      const rows = await owner.query<{ client_id: string; cache_seconds: number }>(
+        `SELECT client_id, cache_seconds FROM uts.third_party_clients
+         WHERE client_id LIKE 'https://client.example.test/%'
+         ORDER BY client_id`
+      );
+      expect(rows.rows).toEqual([
+        { client_id: 'https://client.example.test/forever/client.json', cache_seconds: 3600 },
+        { client_id: 'https://client.example.test/long/client.json', cache_seconds: 86400 },
+        { client_id: 'https://client.example.test/short/client.json', cache_seconds: 600 },
+      ]);
+    } finally {
+      await empty.drop();
+    }
+  }, 60_000);
 
   it('set the 10-second idle limit for every session and take TEMP from PUBLIC', async () => {
     const admin = await db.connect();
@@ -88,6 +345,55 @@ describe('identity-store migrations', () => {
     await expect(applyMigrations(admin, withInserted)).rejects.toThrow(/sorts before/);
   });
 
+  it('refuses to write once the approved window has ended, before the first migration', async () => {
+    const admin = await db.connect();
+    const pending: Migration = {
+      name: '9999_after_window.sql',
+      sql: 'CREATE TABLE uts_migrations.after_window (id int);',
+      checksum: 'w',
+    };
+    await expect(
+      applyMigrations(admin, [...migrations, pending], () => true, Date.now() - 1_000)
+    ).rejects.toThrow(/window has ended/);
+    const state = await admin.query<{ table: string | null; recorded: boolean }>(
+      `SELECT to_regclass('uts_migrations.after_window')::text AS table,
+              EXISTS (SELECT 1 FROM uts_migrations.applied WHERE name = '9999_after_window.sql') AS recorded`
+    );
+    expect(state.rows[0]).toEqual({ table: null, recorded: false });
+  });
+
+  it('rechecks the approved window between migrations, keeping earlier commits', async () => {
+    const admin = await db.connect();
+    const first: Migration = {
+      name: '9998_first_in_window.sql',
+      // Runs well past the 50 ms window below, so the recheck before the second
+      // migration transaction is what must refuse it.
+      sql: 'SELECT pg_sleep(0.3); CREATE TABLE uts_migrations.first_in_window (id int);',
+      checksum: 'v',
+    };
+    const second: Migration = {
+      name: '9999_second_after_window.sql',
+      sql: 'CREATE TABLE uts_migrations.second_after_window (id int);',
+      checksum: 'u',
+    };
+    try {
+      await expect(
+        applyMigrations(admin, [...migrations, first, second], () => true, Date.now() + 50)
+      ).rejects.toThrow(/window has ended/);
+      const state = await admin.query<{ first: string | null; second: string | null }>(
+        `SELECT to_regclass('uts_migrations.first_in_window')::text AS first,
+                to_regclass('uts_migrations.second_after_window')::text AS second`
+      );
+      // Timing decides whether the first committed; the second never applies past the window.
+      expect(state.rows[0]?.second).toBeNull();
+    } finally {
+      await admin.query('DROP TABLE IF EXISTS uts_migrations.first_in_window');
+      await admin.query(
+        "DELETE FROM uts_migrations.applied WHERE name = '9998_first_in_window.sql'"
+      );
+    }
+  });
+
   it('roll back a failing migration and record nothing', async () => {
     const admin = await db.connect();
     const failing: Migration = {
@@ -122,6 +428,102 @@ describe('identity-store migrations', () => {
       await writeFile(path.join(dir, '0045_second.sql'), 'SELECT 2');
       await expect(loadMigrations(dir)).rejects.toThrow(/More than one migration uses number 0045/);
     } finally {
+      await rm(dir, { recursive: true });
+    }
+  });
+});
+
+describe('one ledger across the Drizzle baseline', () => {
+  it('upgrades populated legacy data, applies a journal entry, and rolls back only the failing file', async () => {
+    const dir = await mkdtemp(path.join(tmpdir(), 'uts-drizzle-rehearsal-'));
+    const db = await TestDatabase.create('empty');
+    try {
+      await mkdir(path.join(dir, 'meta'));
+      for (const file of ['0000_baseline.sql', 'meta/0000_snapshot.json']) {
+        await copyFile(path.join(DRIZZLE_DIR, file), path.join(dir, file));
+      }
+      const entries = ['0000_baseline', '0001_fixture', '0002_failure'].map((tag, idx) => ({
+        tag,
+        idx,
+        when: idx + 1,
+        version: '7',
+        breakpoints: true,
+      }));
+      await writeFile(
+        path.join(dir, 'meta', '_journal.json'),
+        JSON.stringify({
+          version: '7',
+          dialect: 'postgresql',
+          entries,
+        })
+      );
+      await writeFile(
+        path.join(dir, '0001_fixture.sql'),
+        `
+        CREATE TABLE uts.drizzle_rehearsal (id integer PRIMARY KEY);--> statement-breakpoint
+        GRANT SELECT ON uts.drizzle_rehearsal TO uts_app;
+      `
+      );
+      const failing = path.join(dir, '0002_failure.sql');
+      await writeFile(
+        failing,
+        `
+        ALTER TABLE uts.drizzle_rehearsal ADD COLUMN partial integer;
+        --> statement-breakpoint
+        SELECT 1 / 0;
+      `
+      );
+      const manifest = await loadMigrations(MIGRATIONS_DIR, dir);
+      const baseline = manifest.findIndex(({ name }) => name.endsWith('_drizzle_baseline.sql'));
+      expect(baseline).toBeGreaterThan(0);
+      const legacy = manifest.slice(0, baseline);
+      const admin = await db.connect();
+      await applyMigrations(admin, legacy);
+      const owner = await db.connectAsOwner();
+      const account = await insertAccount(owner);
+      await expect(applyMigrations(admin, manifest)).rejects.toThrow('division by zero');
+      const { rows } = await admin.query(`
+        SELECT name FROM uts_migrations.applied WHERE name LIKE 'drizzle/%' ORDER BY name
+      `);
+      expect(rows).toEqual([{ name: 'drizzle/0001_fixture.sql' }]);
+      await expect(applyMigrations(admin, manifest.slice(0, baseline + 1))).rejects.toThrow(
+        'Applied migration drizzle/0001_fixture.sql has no file'
+      );
+      await writeFile(
+        failing,
+        `
+        ALTER TABLE uts.drizzle_rehearsal ADD COLUMN partial integer;
+        --> statement-breakpoint
+        /* outer /* nested */ comment */ ; COMMIT;
+      `
+      );
+      await expect(
+        applyMigrations(admin, await loadMigrations(MIGRATIONS_DIR, dir))
+      ).rejects.toThrow('Drizzle migrations may not control transactions');
+      const app = await db.connect('uts_app_a');
+      expect(
+        (await app.query('SELECT id FROM uts.accounts WHERE id = $1', [account])).rows
+      ).toEqual([{ id: account }]);
+      expect((await app.query('SELECT id FROM uts.drizzle_rehearsal')).rows).toEqual([]);
+      expect(await sqlStateOf(() => app.query('SELECT partial FROM uts.drizzle_rehearsal'))).toBe(
+        '42703'
+      );
+      expect(
+        await sqlStateOf(() => app.query('INSERT INTO uts.drizzle_rehearsal VALUES (1)'))
+      ).toBe('42501');
+      expect(
+        (
+          await owner.query(`
+        SELECT relowner::regrole::text AS owner FROM pg_class WHERE oid = 'uts.drizzle_rehearsal'::regclass
+      `)
+        ).rows
+      ).toEqual([{ owner: 'uts_owner' }]);
+      await writeFile(path.join(dir, '0000_baseline.sql'), 'SELECT 1;');
+      await expect(loadMigrations(MIGRATIONS_DIR, dir)).rejects.toThrow(
+        'The Drizzle baseline artifact does not match its marker'
+      );
+    } finally {
+      await db.drop();
       await rm(dir, { recursive: true });
     }
   });

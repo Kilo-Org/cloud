@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'bun:test';
-import { kiloServerStartupError } from './bootstrap-error';
+import { WRAPPER_BOOTSTRAP_ERROR_CODES } from '../../src/shared/retryable-result-codes';
+import { kiloServerStartupError, workspaceBootstrapError } from './bootstrap-error';
 
 describe('kiloServerStartupError', () => {
   it('classifies startup failures without exposing raw secrets', () => {
@@ -12,5 +13,17 @@ describe('kiloServerStartupError', () => {
     });
     expect(error.detail).toBeUndefined();
     expect(error.message).not.toContain('startup-secret');
+  });
+
+  it('emits only canonical bootstrap error codes', () => {
+    const canonicalCodes = Object.values(WRAPPER_BOOTSTRAP_ERROR_CODES);
+    const errors = [
+      kiloServerStartupError(),
+      workspaceBootstrapError('workspace_setup_unknown', 'setup failed'),
+    ];
+
+    for (const error of errors) {
+      expect(canonicalCodes).toContain(error.code);
+    }
   });
 });

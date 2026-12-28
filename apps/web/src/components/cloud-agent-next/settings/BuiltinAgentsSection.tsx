@@ -1,14 +1,16 @@
 'use client';
 
-import { useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { toast } from 'sonner';
 import { Check, Lock, RotateCcw } from 'lucide-react';
-import { modelNameWithRetirement } from '@kilocode/web-shared/lib/ai-gateway/providers/openrouter/retirement';
+import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip';
 import { ModelCombobox, type ModelOption } from '@/components/shared/ModelCombobox';
+import { catalogModelToOption } from '@/components/shared/model-option';
 import { VariantCombobox } from '@/components/shared/VariantCombobox';
 import { useModelSelectorList } from '@/lib/hooks/use-openrouter-models';
+import { CLOUD_AGENT_METADATA_STALE_TIME } from '@/lib/cloud-agent/constants';
 import { cn } from '@/lib/utils';
 import {
   useSetBuiltinAgentsMutation,
@@ -22,37 +24,109 @@ import {
 } from '@kilocode/cloud-agent-profile';
 import { SettingHint } from './SettingHint';
 
+const MODEL_CATALOG_CACHE_OPTIONS = {
+  staleTime: CLOUD_AGENT_METADATA_STALE_TIME,
+  gcTime: CLOUD_AGENT_METADATA_STALE_TIME,
+};
+
 type BuiltinAgentsSectionProps = {
   organizationId?: string;
   settings: CloudAgentSettingsData;
 };
 
 export function BuiltinAgentsSection({ organizationId, settings }: BuiltinAgentsSectionProps) {
-  const { data: modelsData, isLoading: modelsLoading } = useModelSelectorList(undefined);
   const setBuiltinAgents = useSetBuiltinAgentsMutation(organizationId);
   const [agents, setAgents] = useState<BuiltinAgentSettings>(settings.builtinAgents);
+  const [modelCatalogRequested, setModelCatalogRequested] = useState(false);
+  const cachedCatalogErrorRef = useRef<unknown>(undefined);
+  const hasSavedModelOverride = CLOUD_AGENT_BUILTIN_AGENTS.some(agent => {
+    const override = agents[agent.slug];
+    return override?.model !== undefined || override?.variant !== undefined;
+  });
+  const modelCatalogEnabled = modelCatalogRequested || hasSavedModelOverride;
+  const {
+    data: modelsData,
+    isLoading: modelsLoading,
+    isFetching: modelsFetching,
+    error: modelsError,
+    refetch: refetchModelCatalog,
+  } = useModelSelectorList(undefined, modelCatalogEnabled, 'member', MODEL_CATALOG_CACHE_OPTIONS);
+  const requestModelCatalog = useCallback(() => {
+    // The shared query entry can hold an error from another surface. Only show
+    // an error produced by an attempt made after picker intent.
+    cachedCatalogErrorRef.current = modelsError;
+    if (!modelCatalogRequested) setModelCatalogRequested(true);
+    // If the query was already enabled (saved override) or failed on an earlier
+    // attempt, enabling it again does not start a fetch. Retry on intent so the
+    // error can surface and the user can recover.
+    if (modelCatalogEnabled && modelsError && !modelsFetching) {
+      void refetchModelCatalog();
+    }
+  }, [
+    modelCatalogEnabled,
+    modelCatalogRequested,
+    modelsError,
+    modelsFetching,
+    refetchModelCatalog,
+  ]);
+
+  useEffect(() => {
+    // Once a fetch starts, any previous error is stale. Whatever settles is
+    // produced by the attempt that followed picker intent.
+    if (modelsFetching) cachedCatalogErrorRef.current = undefined;
+  }, [modelsFetching]);
 
   useEffect(() => {
     if (!setBuiltinAgents.isPending) setAgents(settings.builtinAgents);
   }, [settings.builtinAgents, setBuiltinAgents.isPending]);
 
-  const modelOptions = useMemo<ModelOption[]>(
-    () =>
-      (modelsData?.data ?? []).map(model => ({
-        id: model.id,
-        name: modelNameWithRetirement(model),
-        isFree: model.isFree,
-        mayTrainOnYourPrompts: model.mayTrainOnYourPrompts,
-        hasUserByokAvailable: model.hasUserByokAvailable,
-        variants: model.opencode?.variants ? Object.keys(model.opencode.variants) : undefined,
-      })),
-    [modelsData]
-  );
+  const modelOptions = useMemo<ModelOption[]>(() => {
+    if (!modelCatalogEnabled) return [];
+    return (modelsData?.data ?? []).map(catalogModelToOption);
+  }, [modelsData, modelCatalogEnabled]);
+
+  // Only a successful catalog response proves a saved model is gone. While the
+  // list loads, or a refresh fails while React Query keeps the last response,
+  // the saved override may still be usable.
+  const catalogLoaded = modelsData !== undefined && !modelsError;
+  const modelIds = useMemo(() => new Set(modelOptions.map(model => model.id)), [modelOptions]);
+  const intentCatalogError =
+    modelCatalogRequested && modelsError !== cachedCatalogErrorRef.current ? modelsError : null;
+  const catalogError =
+    !modelsFetching && intentCatalogError
+      ? 'Models could not be loaded. Reload the page to try again.'
+      : undefined;
+  // On the commit that flips the query to enabled, React Query has not started
+  // fetching yet, so isLoading still reflects the disabled query. Clear loading
+  // once a fetch settles in an error state.
+  const catalogLoading = modelCatalogRequested
+    ? !catalogError && (!modelsData || modelsFetching)
+    : modelCatalogEnabled
+      ? modelsFetching || (!modelsError && !modelsData)
+      : modelsLoading;
+
+  // A variant saved by the v1 picker must not reach the v2 agent config: keep a key the saved
+  // model still lists, migrate legacy `instant` to `none`, and drop anything else. While the
+  // catalog loads or fails, a saved variant cannot be judged and stays as it is.
+  const variantFor = (override: BuiltinAgentOverride | undefined) => {
+    if (!override || !catalogLoaded || override.variant === undefined) return override;
+    const model = modelOptions.find(option => option.id === override.model);
+    if (!model) return override;
+    const variants = model.variants ?? [];
+    if (variants.includes(override.variant)) return override;
+    const { variant: stale, ...rest } = override;
+    return stale === 'instant' && variants.includes('none') ? { ...rest, variant: 'none' } : rest;
+  };
 
   const save = (next: BuiltinAgentSettings) => {
-    setAgents(next);
+    const normalized: BuiltinAgentSettings = {};
+    for (const agent of CLOUD_AGENT_BUILTIN_AGENTS) {
+      const override = variantFor(next[agent.slug]);
+      if (override !== undefined) normalized[agent.slug] = override;
+    }
+    setAgents(normalized);
     setBuiltinAgents.mutate(
-      { agents: next },
+      { agents: normalized },
       {
         onError: error => {
           setAgents(settings.builtinAgents);
@@ -176,8 +250,23 @@ export function BuiltinAgentsSection({ organizationId, settings }: BuiltinAgents
         <div className="divide-y rounded-lg border">
           {CLOUD_AGENT_BUILTIN_AGENTS.filter(agent => agent.kind === 'subagent').map(agent => {
             const override = agents[agent.slug];
-            const variants = override?.model
-              ? (modelOptions.find(model => model.id === override.model)?.variants ?? [])
+            const savedModel = override?.model ?? undefined;
+            const savedModelInCatalog = savedModel !== undefined && modelIds.has(savedModel);
+            const savedModelUnavailable =
+              savedModel !== undefined && catalogLoaded && !savedModelInCatalog;
+            // Keep the saved model selectable in the list so the trigger names it
+            // instead of showing the "Session model" placeholder, even while the
+            // catalog is deferred, loading, or failed. Once a successful catalog
+            // response omits it, the row marks it unavailable.
+            const rowModelOptions: ModelOption[] =
+              savedModel !== undefined && !savedModelInCatalog
+                ? [
+                    ...modelOptions,
+                    { id: savedModel, name: savedModel, unavailable: savedModelUnavailable },
+                  ]
+                : modelOptions;
+            const variants = savedModel
+              ? (modelOptions.find(model => model.id === savedModel)?.variants ?? [])
               : [];
             return (
               <div
@@ -190,25 +279,32 @@ export function BuiltinAgentsSection({ organizationId, settings }: BuiltinAgents
                 </div>
                 <div className="flex shrink-0 flex-wrap items-center gap-2">
                   <ModelCombobox
-                    models={modelOptions}
-                    value={override?.model ?? undefined}
+                    models={rowModelOptions}
+                    value={savedModel}
                     onValueChange={model =>
                       updateAgent(agent.slug, {
                         model,
                         variant: undefined,
                       })
                     }
-                    isLoading={modelsLoading}
+                    onLoadModels={requestModelCatalog}
+                    isLoading={catalogLoading}
+                    error={catalogError}
                     disabled={setBuiltinAgents.isPending}
                     variant="compact"
                     placeholder="Session model"
                     triggerAriaLabel={`Model for ${agent.name}`}
                     modal
                   />
-                  {override?.model && variants.length > 0 && (
+                  {savedModelUnavailable && (
+                    <Badge variant="outline" className="text-muted-foreground">
+                      Unavailable
+                    </Badge>
+                  )}
+                  {savedModel && variants.length > 0 && (
                     <VariantCombobox
                       variants={variants}
-                      value={override.variant}
+                      value={override?.variant}
                       onValueChange={variant => updateAgent(agent.slug, { variant })}
                       onClear={() => updateAgent(agent.slug, { variant: undefined })}
                       triggerAriaLabel={`Thinking effort for ${agent.name}`}

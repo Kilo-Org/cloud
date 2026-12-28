@@ -56,6 +56,8 @@ function fixture(workerEnv: string, bundle: BundleResult = okBundle(SERVED)) {
   const serviceEnv = {
     ...env,
     WORKER_ENV: workerEnv,
+    STS_ENVIRONMENT: workerEnv === 'production' ? 'production' : 'development',
+    STS_RESOURCE_ORIGIN: 'https://notifications.kiloapps.io',
     STS: sts.binding,
     NEXTAUTH_SECRET: nextAuth.secret,
     INTERNAL_API_SECRET: internal.secret,
@@ -156,7 +158,6 @@ describe('the production read marker', () => {
     const production = fixture('production').serviceEnv;
     const served = await readNotificationsSecret(production, 'NEXTAUTH_SECRET', lifetime());
     expect(served).toBe(NEXTAUTH);
-    await readNotificationsSecret(production, 'INTERNAL_API_SECRET', lifetime());
     expect(logs.lines(EVENT.stsRead)).toEqual([{ source: 'sts' }]);
     for (const value of FIXTURE_VALUES) expect(logs.raw()).not.toContain(value);
   });
@@ -165,13 +166,17 @@ describe('the production read marker', () => {
     const { readNotificationsSecret } = await freshSecrets();
     const { serviceEnv, storeReads } = fixture(
       'production',
-      okBundle({ NEXTAUTH_SECRET: '' }, ['INTERNAL_API_SECRET'])
+      okBundle({ NEXTAUTH_SECRET: '' }, ['NOTIFICATIONS_EXPO_ACCESS_TOKEN'])
     );
     const logs = captureLogs();
 
     const empty = await readNotificationsSecret(serviceEnv, 'NEXTAUTH_SECRET', lifetime());
     expect(empty).toBe('');
-    const failed = readNotificationsSecret(serviceEnv, 'INTERNAL_API_SECRET', lifetime());
+    const failed = readNotificationsSecret(
+      serviceEnv,
+      'NOTIFICATIONS_EXPO_ACCESS_TOKEN',
+      lifetime()
+    );
     await expect(failed).rejects.toThrow();
 
     expect(storeReads()).toBe(0);
@@ -240,68 +245,30 @@ describe('route guard diagnostics', () => {
     expect(logs.lines(EVENT.stsRead)).toEqual([]);
   });
 
-  it('labels production dispatch refusals against the bundle value only', async () => {
+  it('refuses the legacy dispatch secret in production without reading either source', async () => {
     const { Service, dispatchCore } = await freshWorker();
-    dispatchCore.mockResolvedValue(DISPATCH_RESULT);
-    const { serviceEnv, internal } = fixture('production');
+    const { serviceEnv, getBundle, storeReads } = fixture('production');
     const logs = captureLogs();
-    const labels = internalLabels('dispatch', 'sts');
     const dispatch = (options?: InternalRequestOptions) =>
       send(Service, serviceEnv, internalRequest(DISPATCH_PATH, options));
 
-    expect(await dispatch({ secret: null })).toEqual(UNAUTHORIZED);
-    expect(await dispatch({ secret: WRONG_INTERNAL })).toEqual(UNAUTHORIZED);
-    expect(await dispatch({ secret: STORE_INTERNAL })).toEqual(UNAUTHORIZED);
-    expect(logs.lines(EVENT.credentialRefused)).toEqual([
-      { ...labels, reason: 'missing' },
-      { ...labels, reason: 'invalid' },
-      { ...labels, reason: 'invalid' },
-    ]);
-
-    // A failed body check reaches no dispatch work.
-    expect(await dispatch({ rawBody: '{not-valid-json' })).toEqual({
-      status: 400,
-      body: { error: 'Invalid body' },
-    });
-    expect(await dispatch({ body: { kind: 'low_balance' } })).toEqual({
-      status: 400,
-      body: { error: 'Invalid body' },
-    });
-    expect(dispatchCore).not.toHaveBeenCalled();
-
-    expect(await dispatch()).toEqual({ status: 200, body: DISPATCH_RESULT });
-    expect(dispatchCore).toHaveBeenCalledOnce();
-    expect(internal.get).not.toHaveBeenCalled();
+    for (const secret of [null, INTERNAL, WRONG_INTERNAL, STORE_INTERNAL]) {
+      expect(await dispatch({ secret })).toMatchObject({ status: 401 });
+    }
     expect(logs.lines(EVENT.secretUnavailable)).toEqual([]);
-    for (const value of FIXTURE_VALUES) expect(logs.raw()).not.toContain(value);
-  });
-
-  it.each([
-    ['missing', okBundle({ NEXTAUTH_SECRET: NEXTAUTH }, ['INTERNAL_API_SECRET'])],
-    ['not_granted', okBundle({ NEXTAUTH_SECRET: NEXTAUTH })],
-    ['denied', DENIED],
-  ])('fails production dispatch as before with a fixed %s reason', async (reason, bundle) => {
-    const { Service, dispatchCore } = await freshWorker();
-    const { serviceEnv, storeReads } = fixture('production', bundle);
-    const logs = captureLogs();
-
-    const result = await send(Service, serviceEnv, internalRequest(DISPATCH_PATH));
-
-    expect(result.status).toBe(500);
-    expect(logs.lines(EVENT.secretUnavailable)).toEqual([
-      { ...internalLabels('dispatch', 'sts'), reason },
-    ]);
     expect(storeReads()).toBe(0);
+    expect(getBundle).not.toHaveBeenCalled();
     expect(dispatchCore).not.toHaveBeenCalled();
     expect(logs.lines(EVENT.stsRead)).toEqual([]);
     for (const value of FIXTURE_VALUES) expect(logs.raw()).not.toContain(value);
   });
 
-  it('labels the production glanceable refresh guard', async () => {
+  it('refuses the legacy glanceable refresh in production without refreshing', async () => {
     const { Service } = await freshWorker();
     const refreshes: unknown[] = [];
-    const serviceEnv = {
-      ...fixture('production').serviceEnv,
+    const { serviceEnv, getBundle, storeReads } = fixture('production');
+    const guardedEnv = {
+      ...serviceEnv,
       NOTIFICATION_CHANNEL_DO: {
         idFromName: (userId: string) => userId,
         get: () => ({
@@ -312,21 +279,16 @@ describe('route guard diagnostics', () => {
       },
     };
     const logs = captureLogs();
-    const labels = internalLabels('glanceable_refresh', 'sts');
     const body = { userId: 'user-guard-refresh', organizationId: null };
-    const refresh = (secret?: string | null) =>
-      send(Service, serviceEnv, internalRequest(REFRESH_PATH, { secret, body }));
+    const refresh = (secret: string | null) =>
+      send(Service, guardedEnv, internalRequest(REFRESH_PATH, { secret, body }));
 
-    expect(await refresh(null)).toEqual(UNAUTHORIZED);
-    expect(await refresh(STORE_INTERNAL)).toEqual(UNAUTHORIZED);
-    expect(logs.lines(EVENT.credentialRefused)).toEqual([
-      { ...labels, reason: 'missing' },
-      { ...labels, reason: 'invalid' },
-    ]);
+    expect(await refresh(null)).toMatchObject({ status: 401 });
+    expect(await refresh(STORE_INTERNAL)).toMatchObject({ status: 401 });
+    expect(logs.lines(EVENT.secretUnavailable)).toEqual([]);
     expect(refreshes).toEqual([]);
-
-    expect(await refresh()).toEqual({ status: 200, body: { ok: true } });
-    expect(refreshes).toEqual([body]);
+    expect(storeReads()).toBe(0);
+    expect(getBundle).not.toHaveBeenCalled();
     for (const value of FIXTURE_VALUES) expect(logs.raw()).not.toContain(value);
   });
 
@@ -356,22 +318,6 @@ describe('route guard diagnostics', () => {
     ]);
     expect(getBundle).not.toHaveBeenCalled();
     expect(logs.lines(EVENT.stsRead)).toEqual([]);
-  });
-
-  it('labels closed-staging refusals as a missing binding, before any bundle read', async () => {
-    const { Service } = await freshWorker();
-    const { serviceEnv, getBundle } = fixture('staging');
-    const closedEnv = { ...serviceEnv, INTERNAL_API_SECRET: undefined, NEXTAUTH_SECRET: undefined };
-    const logs = captureLogs();
-    const token = await bearer('user-guard-staging', NEXTAUTH, 'staging');
-
-    expect(await send(Service, closedEnv, internalRequest(DISPATCH_PATH))).toEqual(UNAUTHORIZED);
-    expect(await send(Service, closedEnv, badgesRequest(token))).toEqual(UNAUTHORIZED);
-    expect(logs.lines(EVENT.secretUnavailable)).toEqual([
-      { ...internalLabels('dispatch', 'secrets-store'), reason: 'binding_missing' },
-      { ...nextAuthLabels('secrets-store'), reason: 'binding_missing' },
-    ]);
-    expect(getBundle).not.toHaveBeenCalled();
   });
 
   it('refuses an unsupported environment with fixed labels and reads neither source', async () => {

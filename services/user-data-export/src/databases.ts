@@ -1,11 +1,71 @@
 import { databaseTypeParsers, getWorkerDb, pg } from '@kilocode/db/client';
 import { organizationExportAccess } from '@kilocode/db/organization-export-access';
-import { sql } from 'drizzle-orm';
-import { logExportEvent, safeError, setSpanFields, withSpan } from './observability';
+import {
+  EXPORT_MESSAGE_OPERATION,
+  type ExportMessageOperation,
+} from '@kilocode/db/user-data-export-file';
+import {
+  USER_DATA_EXPORT_ACTIVE_STATUS_SQL,
+  USER_DATA_EXPORT_ARCHIVE_FILENAME,
+  USER_DATA_EXPORT_LEASED_STATUS_SQL,
+  USER_DATA_EXPORT_MAX_EMAIL_ATTEMPTS,
+  USER_DATA_EXPORT_MAX_LEASE_ATTEMPTS,
+  USER_DATA_EXPORT_OBJECT_KEY_PREFIX,
+  userDataExportObjectKey,
+  type UserDataExportStatus,
+} from '@kilocode/worker-uts-auth';
+import { sql, type SQL } from 'drizzle-orm';
+import { logExportEvent, safeError } from './logging';
+import { setSpanFields, withSpan } from './observability';
 import type { ReplicaQuery } from './source-adapters';
 
 export type HyperdriveBinding = { connectionString: string };
 export type StateDb = ReturnType<typeof createStateDb>;
+
+export type DispatchCaller =
+  | { kind: 'user'; kiloUserId: string; personalOnly?: true }
+  | { kind: 'service' };
+
+export type OutboxClaim = { id: string; version: string };
+export type PendingOutboxClaim = OutboxClaim & { export_id: string; generation: number };
+
+// available_at is the retry time or the current dispatch lease deadline. Keep updated_at
+// monotonic across every update so its exact PostgreSQL value fences older producers.
+const nextOutboxVersion = sql`GREATEST(clock_timestamp(), outbox.updated_at + interval '1 microsecond')`;
+const nextRetryAt = sql`now() + make_interval(
+  secs => LEAST(3600, 30 * power(2, LEAST(attempt_count, 7)))::integer
+)`;
+const activeStatusesSql = sql.raw(USER_DATA_EXPORT_ACTIVE_STATUS_SQL);
+const leasedStatusesSql = sql.raw(USER_DATA_EXPORT_LEASED_STATUS_SQL);
+
+function liveOutboxClaim(claim: OutboxClaim) {
+  return sql`outbox.id = ${claim.id} AND outbox.updated_at = ${claim.version}
+    AND outbox.sent_at IS NULL AND outbox.available_at > clock_timestamp()`;
+}
+
+const archiveObjectKeyPrefixSql = sql.raw(
+  `'${USER_DATA_EXPORT_OBJECT_KEY_PREFIX.replaceAll("'", "''")}'`
+);
+const archiveFilenameSql = sql.raw(`'${USER_DATA_EXPORT_ARCHIVE_FILENAME.replaceAll("'", "''")}'`);
+
+/**
+ * Fails exports and queues their archive keys for deletion in one statement.
+ *
+ * A worker that dies between completing the R2 upload and recording it leaves an archive that no
+ * row names, so the export that fails must queue the key itself. Failure is terminal: a retry
+ * gets a new row and key. Deleting a key that holds no object is a no-op.
+ */
+function failAndScheduleObjectDeletion(failExports: SQL): SQL {
+  return sql`
+    WITH failed AS (${failExports} RETURNING id)
+    INSERT INTO user_data_export_object_deletions (object_key, available_at)
+    SELECT ${archiveObjectKeyPrefixSql} || failed.id::text || '/' || ${archiveFilenameSql}, now()
+    FROM failed
+    ON CONFLICT (object_key) DO UPDATE
+    SET available_at = LEAST(user_data_export_object_deletions.available_at, now()),
+      updated_at = now()
+  `;
+}
 
 export type ExportJob = {
   id: string;
@@ -14,7 +74,7 @@ export type ExportJob = {
   subject_type: 'user' | 'organization';
   /** Set exactly when subject_type is 'organization'; a CHECK constraint enforces it. */
   organization_id: string | null;
-  status: 'queued' | 'processing' | 'finalizing' | 'ready' | 'failed' | 'expired';
+  status: UserDataExportStatus;
   snapshot_at: string;
   requested_at: string;
   current_source: string | null;
@@ -77,7 +137,7 @@ export function createStateDb(binding: HyperdriveBinding) {
             lease_token = ${leaseToken}, lease_expires_at = now() + interval '16 minutes',
             attempt_count = attempt_count + 1, started_at = COALESCE(started_at, now()), updated_at = now()
         WHERE id = ${exportId} AND dispatch_generation = ${generation}
-          AND status IN ('queued', 'processing', 'finalizing')
+          AND status IN (${activeStatusesSql})
           AND (lease_expires_at IS NULL OR lease_expires_at < now())
         RETURNING id, kilo_user_id, subject_type, organization_id, status, snapshot_at, requested_at,
           current_source, source_cursor, multipart_upload_id,
@@ -102,7 +162,7 @@ export function createStateDb(binding: HyperdriveBinding) {
           SELECT EXISTS (SELECT 1 FROM user_data_exports WHERE id = ${input.exportId}) AS export_exists
         ), cleanup AS (
           INSERT INTO user_data_export_object_deletions (object_key, multipart_upload_id)
-          SELECT ${`exports/${input.exportId}/kilo-data-export.jsonl.gz`}, ${input.multipartUploadId}
+          SELECT ${userDataExportObjectKey(input.exportId)}, ${input.multipartUploadId}
           WHERE NOT EXISTS (SELECT 1 FROM attached)
             AND NOT (SELECT export_exists FROM existing)
           ON CONFLICT (object_key) DO UPDATE
@@ -201,13 +261,15 @@ export function createStateDb(binding: HyperdriveBinding) {
       failureCode = 'queue_delivery_exhausted',
       redactedMessage = 'The export could not be completed after multiple attempts.'
     ): Promise<void> {
-      await db.execute(sql`
-        UPDATE user_data_exports SET status = 'failed', failure_code = ${failureCode},
-          last_error_redacted = ${redactedMessage},
-          lease_token = NULL, lease_expires_at = NULL, updated_at = now()
-        WHERE id = ${exportId} AND dispatch_generation = ${generation}
-          AND status IN ('queued', 'processing', 'finalizing')
-      `);
+      await db.execute(
+        failAndScheduleObjectDeletion(sql`
+          UPDATE user_data_exports SET status = 'failed', failure_code = ${failureCode},
+            last_error_redacted = ${redactedMessage},
+            lease_token = NULL, lease_expires_at = NULL, updated_at = now()
+          WHERE id = ${exportId} AND dispatch_generation = ${generation}
+            AND status IN (${activeStatusesSql})
+        `)
+      );
     },
     async markLeasedExportFailed(input: {
       exportId: string;
@@ -216,13 +278,15 @@ export function createStateDb(binding: HyperdriveBinding) {
       failureCode: string;
       redactedMessage: string;
     }): Promise<void> {
-      await db.execute(sql`
-        UPDATE user_data_exports SET status = 'failed', failure_code = ${input.failureCode},
-          last_error_redacted = ${input.redactedMessage}, lease_token = NULL,
-          lease_expires_at = NULL, updated_at = now()
-        WHERE id = ${input.exportId} AND dispatch_generation = ${input.generation}
-          AND status IN ('processing', 'finalizing') AND lease_token = ${input.leaseToken}
-      `);
+      await db.execute(
+        failAndScheduleObjectDeletion(sql`
+          UPDATE user_data_exports SET status = 'failed', failure_code = ${input.failureCode},
+            last_error_redacted = ${input.redactedMessage}, lease_token = NULL,
+            lease_expires_at = NULL, updated_at = now()
+          WHERE id = ${input.exportId} AND dispatch_generation = ${input.generation}
+            AND status IN (${leasedStatusesSql}) AND lease_token = ${input.leaseToken}
+        `)
+      );
     },
     async pendingOutbox(): Promise<ExportQueueRow[]> {
       const rows = await db.execute<ExportQueueRow>(sql`
@@ -231,49 +295,112 @@ export function createStateDb(binding: HyperdriveBinding) {
         INNER JOIN user_data_exports exports
           ON exports.id = outbox.export_id
           AND exports.dispatch_generation = outbox.generation
-          AND exports.status IN ('queued', 'processing', 'finalizing')
+          AND exports.status IN (${activeStatusesSql})
         WHERE outbox.sent_at IS NULL AND outbox.available_at <= now()
         ORDER BY outbox.created_at, outbox.id
         LIMIT 100
       `);
       return rows.rows;
     },
-    async markOutboxSent(id: string): Promise<void> {
-      await db.execute(
-        sql`UPDATE user_data_export_outbox SET sent_at = now(), updated_at = now() WHERE id = ${id}`
-      );
+    /** Leases all due generations without marking them sent, returning their claim versions. */
+    async claimPendingOutbox(): Promise<PendingOutboxClaim[]> {
+      const rows = await db.execute<PendingOutboxClaim>(sql`
+        WITH due AS (
+          SELECT outbox.id
+          FROM user_data_export_outbox outbox
+          INNER JOIN user_data_exports exports
+            ON exports.id = outbox.export_id
+            AND exports.dispatch_generation = outbox.generation
+            AND exports.status IN (${activeStatusesSql})
+          WHERE outbox.sent_at IS NULL AND outbox.available_at <= now()
+          ORDER BY outbox.created_at, outbox.id
+          LIMIT 100
+          FOR UPDATE OF outbox SKIP LOCKED
+        )
+        UPDATE user_data_export_outbox outbox
+        SET available_at = clock_timestamp() + interval '2 minutes', updated_at = ${nextOutboxVersion}
+        FROM due, user_data_exports
+        WHERE outbox.id = due.id
+          AND user_data_exports.id = outbox.export_id
+          AND user_data_exports.dispatch_generation = outbox.generation
+          AND user_data_exports.status IN (${activeStatusesSql})
+        RETURNING outbox.id, outbox.export_id, outbox.generation, outbox.updated_at::text AS version
+      `);
+      return rows.rows;
     },
-    async recordOutboxFailure(id: string): Promise<void> {
+    /** Leases one eligible generation without marking it sent. An abandoned lease becomes due again. */
+    async claimOutboxGeneration(input: {
+      exportId: string;
+      generation: number;
+      operation: ExportMessageOperation;
+      caller: DispatchCaller;
+    }): Promise<OutboxClaim | null> {
+      const owner =
+        input.caller.kind === 'service'
+          ? sql`TRUE`
+          : input.caller.personalOnly === true
+            ? sql`user_data_exports.subject_type = 'user' AND user_data_exports.kilo_user_id = ${input.caller.kiloUserId}`
+            : callerMayAccess(input.caller.kiloUserId);
+      const rows = await db.execute<OutboxClaim>(sql`
+        UPDATE user_data_export_outbox outbox
+        SET available_at = clock_timestamp() + interval '2 minutes', updated_at = ${nextOutboxVersion}
+        FROM user_data_exports
+        WHERE user_data_exports.id = outbox.export_id
+          AND user_data_exports.dispatch_generation = outbox.generation
+          AND user_data_exports.status IN (${activeStatusesSql})
+          AND outbox.export_id = ${input.exportId}
+          AND outbox.generation = ${input.generation}
+          AND outbox.operation = ${input.operation}
+          AND outbox.sent_at IS NULL
+          AND outbox.available_at <= now()
+          AND ${owner}
+        RETURNING outbox.id, outbox.updated_at::text AS version
+      `);
+      return rows.rows[0] ?? null;
+    },
+    async completeOutboxClaim(claim: OutboxClaim): Promise<void> {
       await db.execute(sql`
-        UPDATE user_data_export_outbox
-        SET attempt_count = attempt_count + 1,
-          available_at = now() + make_interval(
-            secs => LEAST(3600, 30 * power(2, LEAST(attempt_count, 7)))::integer
-          ),
-          updated_at = now()
-        WHERE id = ${id} AND sent_at IS NULL
+        UPDATE user_data_export_outbox outbox
+        SET sent_at = clock_timestamp(), updated_at = ${nextOutboxVersion}
+        WHERE ${liveOutboxClaim(claim)}
       `);
     },
-    async markOutboxGenerationSent(exportId: string, generation: number): Promise<void> {
+    async releaseOutboxClaim(claim: OutboxClaim): Promise<void> {
       await db.execute(sql`
-        UPDATE user_data_export_outbox SET sent_at = now(), updated_at = now()
-        WHERE export_id = ${exportId} AND generation = ${generation} AND operation = 'generate'
+        UPDATE user_data_export_outbox outbox
+        SET
+          attempt_count = attempt_count + 1,
+          available_at = ${nextRetryAt},
+          updated_at = ${nextOutboxVersion}
+        WHERE ${liveOutboxClaim(claim)}
       `);
     },
-    async exportGenerationBelongsToUser(
-      exportId: string,
-      generation: number,
-      kiloUserId: string
-    ): Promise<boolean> {
-      const rows = await db.execute<{ id: string }>(sql`
-        SELECT id FROM user_data_exports
-        WHERE id = ${exportId}
-          AND ${callerMayAccess(kiloUserId)}
-          AND dispatch_generation = ${generation}
-          AND status IN ('queued', 'processing', 'finalizing')
-        LIMIT 1
+    async completeOutboxClaims(claims: OutboxClaim[]): Promise<void> {
+      if (claims.length === 0) return;
+      await db.execute(sql`
+        UPDATE user_data_export_outbox outbox
+        SET sent_at = clock_timestamp(), updated_at = ${nextOutboxVersion}
+        FROM unnest(${sql.param(claims.map(claim => claim.id))}::uuid[], ${sql.param(claims.map(claim => claim.version))}::timestamptz[]) AS claimed(id, version)
+        WHERE outbox.id = claimed.id
+          AND outbox.updated_at = claimed.version
+          AND outbox.sent_at IS NULL
+          AND outbox.available_at > clock_timestamp()
       `);
-      return rows.rows.length > 0;
+    },
+    async releaseOutboxClaims(claims: OutboxClaim[]): Promise<void> {
+      if (claims.length === 0) return;
+      await db.execute(sql`
+        UPDATE user_data_export_outbox outbox
+        SET
+          attempt_count = attempt_count + 1,
+          available_at = ${nextRetryAt},
+          updated_at = ${nextOutboxVersion}
+        FROM unnest(${sql.param(claims.map(claim => claim.id))}::uuid[], ${sql.param(claims.map(claim => claim.version))}::timestamptz[]) AS claimed(id, version)
+        WHERE outbox.id = claimed.id
+          AND outbox.updated_at = claimed.version
+          AND outbox.sent_at IS NULL
+          AND outbox.available_at > clock_timestamp()
+      `);
     },
     async readyObject(exportId: string, kiloUserId: string): Promise<ReadyExportObject | null> {
       const rows = await db.execute<ReadyExportObject>(sql`
@@ -291,32 +418,37 @@ export function createStateDb(binding: HyperdriveBinding) {
         UPDATE user_data_exports
         SET status = 'queued', lease_token = NULL, lease_expires_at = NULL, updated_at = now()
         WHERE id = ${exportId} AND dispatch_generation = ${generation}
-          AND status IN ('processing', 'finalizing') AND lease_token = ${leaseToken}
+          AND status IN (${leasedStatusesSql}) AND lease_token = ${leaseToken}
       `);
     },
     async reconcile(): Promise<void> {
-      await db.execute(sql`
-        UPDATE user_data_exports
-        SET status = 'failed', failure_code = 'processing_attempts_exhausted',
-          last_error_redacted = 'The export could not be completed after multiple attempts.',
-          lease_token = NULL, lease_expires_at = NULL, updated_at = now()
-        WHERE status IN ('processing', 'finalizing') AND attempt_count >= 5
-          AND lease_expires_at < now()
-      `);
+      await db.execute(
+        failAndScheduleObjectDeletion(sql`
+          UPDATE user_data_exports
+          SET status = 'failed', failure_code = 'processing_attempts_exhausted',
+            last_error_redacted = 'The export could not be completed after multiple attempts.',
+            lease_token = NULL, lease_expires_at = NULL, updated_at = now()
+          WHERE status IN (${leasedStatusesSql})
+            AND attempt_count >= ${USER_DATA_EXPORT_MAX_LEASE_ATTEMPTS}
+            AND lease_expires_at < now()
+        `)
+      );
       await db.execute(sql`
         WITH stale AS (
           UPDATE user_data_exports
           SET status = 'queued', lease_token = NULL, lease_expires_at = NULL, updated_at = now()
-          WHERE status IN ('processing', 'finalizing') AND attempt_count < 5
+          WHERE status IN (${leasedStatusesSql})
+            AND attempt_count < ${USER_DATA_EXPORT_MAX_LEASE_ATTEMPTS}
             AND lease_expires_at < now()
           RETURNING id, dispatch_generation
         )
         UPDATE user_data_export_outbox AS outbox
-        SET sent_at = NULL, available_at = now(), updated_at = now()
+        SET sent_at = NULL, available_at = now(), updated_at = ${nextOutboxVersion}
         FROM stale
         WHERE outbox.export_id = stale.id
           AND outbox.generation = stale.dispatch_generation
-          AND outbox.operation = 'generate'
+          AND outbox.operation = ${sql.raw(`'${EXPORT_MESSAGE_OPERATION}'`)}
+          AND outbox.sent_at IS NOT NULL
       `);
     },
     async expiredObjects(): Promise<StoredObject[]> {
@@ -372,21 +504,55 @@ export function createStateDb(binding: HyperdriveBinding) {
       await db.execute(sql`
         UPDATE user_data_export_object_deletions
         SET attempt_count = attempt_count + 1,
-          available_at = now() + make_interval(
-            secs => LEAST(3600, 30 * power(2, LEAST(attempt_count, 7)))::integer
-          ),
+          available_at = ${nextRetryAt},
           updated_at = now()
         WHERE object_key = ${objectKey}
       `);
     },
+    async completeObjectDeletions(objectKeys: string[]): Promise<void> {
+      if (objectKeys.length === 0) return;
+      await db.execute(sql`
+        DELETE FROM user_data_export_object_deletions
+        WHERE object_key = ANY(${sql.param(objectKeys)}::text[])
+      `);
+    },
+    async recordObjectDeletionFailures(objectKeys: string[]): Promise<void> {
+      if (objectKeys.length === 0) return;
+      await db.execute(sql`
+        UPDATE user_data_export_object_deletions
+        SET attempt_count = attempt_count + 1,
+          available_at = ${nextRetryAt},
+          updated_at = now()
+        WHERE object_key = ANY(${sql.param(objectKeys)}::text[])
+      `);
+    },
     async pendingNotifications(): Promise<PendingNotification[]> {
+      // Query each pending-email status as its own literal branch so PostgreSQL can
+      // prove each branch predicate against its single-status partial index without
+      // OR-clause implication, then merge the ordered branches and take the first page.
       const rows = await db.execute<PendingNotification>(sql`
         SELECT id
-        FROM user_data_exports
-        WHERE status = 'ready' AND expires_at > now()
-          AND email_attempt_count < 4
-          AND (email_status = 'pending'
-            OR (email_status = 'sending' AND email_lease_expires_at < now()))
+        FROM (
+          (
+            SELECT id, completed_at
+            FROM user_data_exports
+            WHERE status = 'ready' AND expires_at > now()
+              AND email_attempt_count < ${USER_DATA_EXPORT_MAX_EMAIL_ATTEMPTS}
+              AND email_status = 'pending'
+            ORDER BY completed_at, id
+            LIMIT 100
+          )
+          UNION ALL
+          (
+            SELECT id, completed_at
+            FROM user_data_exports
+            WHERE status = 'ready' AND expires_at > now()
+              AND email_attempt_count < ${USER_DATA_EXPORT_MAX_EMAIL_ATTEMPTS}
+              AND email_status = 'sending' AND email_lease_expires_at < now()
+            ORDER BY completed_at, id
+            LIMIT 100
+          )
+        ) AS pending
         ORDER BY completed_at, id
         LIMIT 100
       `);

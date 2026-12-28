@@ -42,6 +42,7 @@ import { Text } from '@/components/ui/text';
 import { requestA11yFocus } from '@/lib/a11y/announce';
 import { STATE_ACTION_CLASS } from '@/lib/a11y/tap-target';
 import { SESSION_LIST_SORT } from '@/lib/agent-session-sort';
+import { EMPTY_STRING_SET, stabilizeStringSet } from '@/lib/stable-string-set';
 import { useSessionMutations } from '@/lib/hooks/use-session-mutations';
 import { useThemeColors } from '@/lib/hooks/use-theme-colors';
 import { getRevisionSnapshot } from '@/lib/session-attention';
@@ -134,6 +135,16 @@ export function AgentSessionListContent({
   const listRef = useRef<FlashListRef<SessionListRow>>(null);
   useScrollToTop(listRef);
 
+  // Heartbeats can hand the list a fresh Set with identical membership.
+  // Stabilizing before `renderItem` captures the set keeps the callback (and
+  // each FlashList cell renderer) stable while no row's liveness changed.
+  const stableActiveSessionIdsRef = useRef<ReadonlySet<string>>(EMPTY_STRING_SET);
+  const stableActiveSessionIds = stabilizeStringSet(
+    stableActiveSessionIdsRef.current,
+    activeSessionIds
+  );
+  stableActiveSessionIdsRef.current = stableActiveSessionIds;
+
   // Scroll to top on committed-query change only. Skip the initial mount
   // (offset is already 0). Must not fire on focus refetch, attention
   // revision, sort remount, pagination, pull-to-refresh, or section-data
@@ -169,11 +180,6 @@ export function AgentSessionListContent({
   // an empty-history pull must keep its empty state while the refresh is pending.
   const errorPullBusy = pullStartedFromHistoryError.current && pullBusy;
   const errorPullFailed = pullStartedFromHistoryError.current && pull.failed;
-  const handleRefresh = () => {
-    pullStartedFromHistoryError.current =
-      (isError || errorPullFailed) && !hasActiveQuery && !hasFreshHistory;
-    pull.startPull();
-  };
   const handlePullRetry = () => {
     pull.startRetry();
   };
@@ -220,6 +226,13 @@ export function AgentSessionListContent({
     hasActiveQuery,
     hasFreshHistory,
   });
+  // Preserve the surface the pull began on: starting a pull from the
+  // full-screen error must keep that error while the pull is busy and after
+  // it fails, while pulls from any other surface never preserve it.
+  const handleRefresh = () => {
+    pullStartedFromHistoryError.current = surface.kind === 'full-screen-error';
+    pull.startPull();
+  };
 
   // One control per active narrowing input, each naming exactly what it clears.
   // A search and a filter can both hide the session, so the body would otherwise
@@ -420,7 +433,7 @@ export function AgentSessionListContent({
           sortBy={SESSION_LIST_SORT}
           sectionTitle={item.sectionTitle}
           timeZone={item.timeZone}
-          live={activeSessionIds.has(item.session.session_id)}
+          live={stableActiveSessionIds.has(item.session.session_id)}
           metaWhileLive
           onPress={() => {
             onSessionPress(
@@ -440,7 +453,7 @@ export function AgentSessionListContent({
         />
       );
     },
-    [activeSessionIds, onSessionPress, deleteSession, renameSession, searchInputRef]
+    [stableActiveSessionIds, onSessionPress, deleteSession, renameSession, searchInputRef]
   );
 
   const keyExtractor = useCallback((row: SessionListRow) => row.key, []);

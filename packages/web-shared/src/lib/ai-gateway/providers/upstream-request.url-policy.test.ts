@@ -1,6 +1,8 @@
 import type { Dispatcher } from 'undici';
 import { captureException } from '@sentry/nextjs';
 import { buildDirectProvider } from './build-direct-provider';
+import { createUserOpenRouterProvider } from './definitions/openrouter';
+import { createUserVercelAiGatewayProvider } from './definitions/vercel';
 import {
   UpstreamAddressUnverifiedError,
   clearUpstreamConnectionCache,
@@ -34,6 +36,10 @@ jest.mock('next/server', () => ({
   after: jest.fn(),
 }));
 
+jest.mock('./secure-proxy-sender', () => ({
+  secureProxyCredential: async () => ({ kind: 'ready', authorization: 'Bearer test-sts-token' }),
+}));
+
 const originalFetch = global.fetch;
 const originalEnv = {
   NODE_ENV: process.env.NODE_ENV,
@@ -60,7 +66,6 @@ function secureProxyProvider(proxyUrl: string, upstreamUrl: string) {
       type: 'secure_proxy',
       credentials: {
         type: 'secure_proxy',
-        proxy_secret: 'proxy-secret',
         config: { url: upstreamUrl },
       },
     }
@@ -75,10 +80,12 @@ function mockFetch(response: Response = new Response('{}')) {
 
 function send(provider: ReturnType<typeof directProvider>, signal?: AbortSignal) {
   return upstreamRequest({
-    chatApi: 'chat_completions',
     search: '',
     method: 'POST',
-    body: { model: 'upstream-model', messages: [{ role: 'user', content: 'hi' }] },
+    request: {
+      kind: 'chat_completions',
+      body: { model: 'upstream-model', messages: [{ role: 'user', content: 'hi' }] },
+    },
     extraHeaders: {},
     provider,
     signal,
@@ -157,6 +164,51 @@ describe('upstreamRequest upstream URL policy', () => {
       expect(dispatcher).toBe(
         upstreamDispatcherFor('llm.example.com', ['104.18.2.115'], FUTURE_EXPIRY())
       );
+    });
+
+    it('uses partitioned platform pools for OpenRouter/Vercel and keeps BYOK/custom providers on default', async () => {
+      mockResolve4.mockResolvedValue(['104.18.2.115']);
+      const fetchMock = mockFetch();
+
+      await send(createUserOpenRouterProvider('test-key'));
+      await send(createUserVercelAiGatewayProvider('test-key'));
+      await send(directProvider('https://openrouter.ai/api/v1'));
+      await send({ ...directProvider('https://openrouter.ai/api/v1'), type: 'direct-byok' });
+
+      const openRouterDispatcher = (
+        fetchMock.mock.calls[0]?.[1] as (RequestInit & { dispatcher?: Dispatcher }) | undefined
+      )?.dispatcher;
+      const vercelDispatcher = (
+        fetchMock.mock.calls[1]?.[1] as (RequestInit & { dispatcher?: Dispatcher }) | undefined
+      )?.dispatcher;
+      const customDispatcher = (
+        fetchMock.mock.calls[2]?.[1] as (RequestInit & { dispatcher?: Dispatcher }) | undefined
+      )?.dispatcher;
+      const directByokDispatcher = (
+        fetchMock.mock.calls[3]?.[1] as (RequestInit & { dispatcher?: Dispatcher }) | undefined
+      )?.dispatcher;
+
+      expect(openRouterDispatcher).toBe(
+        upstreamDispatcherFor(
+          'openrouter.ai',
+          ['104.18.2.115'],
+          FUTURE_EXPIRY(),
+          'platform-primary'
+        )
+      );
+      expect(vercelDispatcher).toBe(
+        upstreamDispatcherFor(
+          'ai-gateway.vercel.sh',
+          ['104.18.2.115'],
+          FUTURE_EXPIRY(),
+          'platform-secondary'
+        )
+      );
+      expect(customDispatcher).toBe(
+        upstreamDispatcherFor('openrouter.ai', ['104.18.2.115'], FUTURE_EXPIRY(), 'default')
+      );
+      expect(directByokDispatcher).toBe(customDispatcher);
+      expect(openRouterDispatcher).not.toBe(customDispatcher);
     });
 
     it('reports a refused connection apart from an upstream failure', async () => {

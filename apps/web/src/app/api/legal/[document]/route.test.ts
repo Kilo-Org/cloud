@@ -3,6 +3,7 @@ import { afterEach, describe, expect, jest, test } from '@jest/globals';
 jest.mock('@sentry/nextjs', () => ({ captureException: jest.fn() }));
 
 import { stripLeadingDocumentTitle } from '@/app/legal-body';
+import { invalidateLegalMainHtmlCache } from '@/app/legal-page-source';
 
 import { GET } from './route';
 
@@ -10,6 +11,7 @@ const originalFetch = global.fetch;
 
 afterEach(() => {
   global.fetch = originalFetch;
+  invalidateLegalMainHtmlCache();
   jest.restoreAllMocks();
 });
 

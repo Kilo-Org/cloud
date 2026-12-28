@@ -206,6 +206,36 @@ describe('GET /api/code-indexing/enabled', () => {
     );
   });
 
+  test('refuses an omitted organization scope for a legacy organization-scoped credential', async () => {
+    mockedGetUserFromAuth.mockResolvedValue({
+      authFailedResponse: null,
+      user: { id: ALLOWLISTED_USER_ID, is_admin: false },
+      credential: 'human_bearer',
+      signedOrganizationId: 'org-1',
+    } as never);
+
+    await expect(get(PERSONAL_URL)).resolves.toEqual({
+      status: 200,
+      body: { enabled: false },
+    });
+    expect(mockedEnsureOrganizationAccessAndFetchOrg).not.toHaveBeenCalled();
+  });
+
+  test('refuses an empty organization scope for a legacy organization-scoped credential', async () => {
+    mockedGetUserFromAuth.mockResolvedValue({
+      authFailedResponse: null,
+      user: { id: ALLOWLISTED_USER_ID, is_admin: false },
+      credential: 'human_bearer',
+      signedOrganizationId: 'org-1',
+    } as never);
+
+    await expect(get(`${PERSONAL_URL}?organizationId=`)).resolves.toEqual({
+      status: 200,
+      body: { enabled: false },
+    });
+    expect(mockedEnsureOrganizationAccessAndFetchOrg).not.toHaveBeenCalled();
+  });
+
   test('reports the organization setting for a member', async () => {
     signIn({ id: 'user-1', is_admin: false });
     mockedEnsureOrganizationAccessAndFetchOrg.mockResolvedValue({

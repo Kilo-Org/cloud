@@ -63,6 +63,29 @@ export function getUniqueViolationConstraint(error: unknown): string | null {
 }
 
 /**
+ * True when `error` is a unique-constraint violation (SQLSTATE 23505) whose
+ * driver error names `constraint`, either on its `constraint` field or, when
+ * the driver does not expose that field, in its message. The message fallback
+ * still requires the unique-violation SQLSTATE somewhere in the cause chain so
+ * unrelated errors that mention an index name are not matched.
+ */
+export function isUniqueViolationConstraint(error: unknown, constraint: string): boolean {
+  const actual = getUniqueViolationConstraint(error);
+  if (actual !== null) return actual === constraint;
+  if (!isUniqueViolation(error)) return false;
+
+  let current: unknown = error;
+  for (let depth = 0; depth < MAX_CAUSE_DEPTH; depth++) {
+    if (current === null || typeof current !== 'object') return false;
+    if ('message' in current && typeof current.message === 'string') {
+      if (current.message.includes(constraint)) return true;
+    }
+    current = 'cause' in current ? current.cause : null;
+  }
+  return false;
+}
+
+/**
  * Unique indexes a create can hit on `agent_environment_profiles` for one
  * owner's profile name. Any other 23505 on a create is not a name clash.
  */

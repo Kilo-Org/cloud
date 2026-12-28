@@ -3,11 +3,9 @@ import 'server-only';
 import { captureException } from '@sentry/nextjs';
 import { z } from 'zod';
 import { TRPCError } from '@trpc/server';
-import {
-  SESSION_INGEST_SENDER_AUTH,
-  SESSION_INGEST_WORKER_URL,
-} from '@kilocode/web-shared/lib/config.server';
-import { readInternalApiSecret } from '@kilocode/web-shared/lib/internal-api-secret';
+import { SESSION_INGEST_WORKER_URL } from '@kilocode/web-shared/lib/config.server';
+import { SESSION_INGEST_UNAVAILABLE_ERROR_NAME } from '@kilocode/web-shared/lib/trpc/session-messages-page-retryable';
+import { sessionIngestCredentialRetryAfterSeconds } from '@kilocode/web-shared/lib/trpc/session-ingest-credential-unavailable';
 import {
   resolveServiceSenderAuth,
   serviceSenderHeaders,
@@ -17,8 +15,16 @@ import {
   ServiceFetchTimeoutError,
   fetchWithinBudget,
   readJsonWithinBudget,
+  readTextWithinBudget,
   withinBudget,
 } from '@/lib/bounded-service-fetch';
+import {
+  createWorkerConnectRetryCall,
+  isConnectPhaseFailure,
+  logWorkerConnectProcedure,
+  statusClassOf,
+  type WorkerConnectProcedureOutcome,
+} from '@kilocode/web-shared/lib/worker-connect-retry';
 import {
   toSharedTranscriptMessages,
   type SharedTranscriptMessage,
@@ -27,81 +33,52 @@ import { generateBoundedInternalServiceToken } from '@/lib/auth/kilo-token-signi
 import type { SessionIngestUserCredential } from '@/lib/auth/interactive-session-ingest';
 import type { ControlPlaneProgress } from '@kilocode/web-shared/lib/trpc/control-plane-budget';
 import { SESSION_INGEST_AUDIENCE } from '@kilocode/worker-utils/internal-service-token-audiences';
+import {
+  readSessionDeleteAttemptKey,
+  SESSION_DELETE_ATTEMPT_ID_HEADER,
+} from '@kilocode/worker-utils/session-delete-attempt';
 import type { User } from '@kilocode/db/schema';
 import {
+  SESSION_INGEST_PRODUCTION_ORIGIN,
+  STS_SESSION_INGEST_SESSION_ACCESS_INVALIDATE,
+} from '@kilocode/sts-contracts';
+import {
+  createPublicShareTextProjector,
   kiloSdkMessageHistorySchema,
+  projectPublicSharedSnapshot,
   sessionDiffReadSchema,
   sessionShareOptionsSchema,
+  SessionSnapshotSchema,
   WORKSPACE_REQUIRES_ROOT_SESSION,
   WORKSPACE_DELETING,
   WORKSPACE_IDENTITY_CONFLICT,
+  SESSION_DELETE_RETRY,
   type SessionShareOptions,
   type KiloSdkMessageHistory,
   type SessionDiffRead,
+  type SessionSnapshot,
+  type SessionMessage,
 } from '@kilocode/session-ingest-contracts';
 
-// Mirrors SharedSessionSnapshotSchema from cloudflare-session-ingest/src/util/share-output.ts.
-// Kept in sync manually (same pattern as cloud-agent-client.ts).
-const SessionInfoSchema = z.looseObject({
-  id: z.string().optional(),
-  parentID: z.string().optional(),
-  model: z
-    .object({
-      providerID: z.string(),
-      id: z.string(),
-      variant: z.string().optional(),
-    })
-    .optional(),
-});
-
-const SessionSnapshotSchema = z.object({
-  info: SessionInfoSchema,
-  messages: z.array(
-    z.looseObject({
-      info: z.looseObject({
-        id: z.string(),
-      }),
-      parts: z.array(
-        z.looseObject({
-          id: z.string(),
-        })
-      ),
-    })
-  ),
-});
+export type { SessionMessage, SessionSnapshot };
 
 /**
- * Snapshot returned by the session-ingest export endpoint.
- * Contains the final compacted state of all messages — NOT streaming deltas.
- */
-export type SessionSnapshot = z.infer<typeof SessionSnapshotSchema>;
-
-export type SessionMessage = SessionSnapshot['messages'][number];
-
-/**
- * The STS audience and scope of Session Ingest's service-only
- * `POST /internal/session-access/invalidate`, granted to the `web` workload
- * only. It joins `STS_SCOPE_REGISTRY` in `@kilocode/sts-contracts` with the
- * registry-and-grants change; until then STS refuses it as `unknown_scope`.
- * The UTS user scopes under the same audience (`session-ingest:sessions.*`)
- * are a separate registry and never verify on this route.
- */
-export const SESSION_INGEST_INVALIDATE_SCOPE = {
-  audience: 'session-ingest',
-  scope: 'session-ingest:session-access.invalidate',
-} as const;
-
-/**
- * `SESSION_INGEST_SENDER_AUTH` (`service-sender-auth.ts`), the credential of
- * web's service-only calls to Session Ingest: `legacy` sends the internal API
- * secret in `X-Internal-Secret`, as before (also when unset); explicit `sts`
- * sends only a `SESSION_INGEST_INVALIDATE_SCOPE` token.
+ * The credential of web's service-only calls to Session Ingest. The invalidate
+ * route admits only a `STS_SESSION_INGEST_SESSION_ACCESS_INVALIDATE` token in every
+ * environment, so this sender always resolves `sts`: production mints from
+ * production STS for its own origin only, and a local development run from the
+ * loopback STS to the loopback Worker.
  */
 const sessionIngestSender = resolveServiceSenderAuth({
-  auth: SESSION_INGEST_SENDER_AUTH,
+  auth: 'sts',
   url: SESSION_INGEST_WORKER_URL,
+  productionOrigin: SESSION_INGEST_PRODUCTION_ORIGIN,
   runtime: process.env,
 });
+const sessionIngestInvalidateBaseUrl =
+  sessionIngestSender.kind === 'sts' && sessionIngestSender.environment === 'production'
+    ? SESSION_INGEST_PRODUCTION_ORIGIN
+    : SESSION_INGEST_WORKER_URL;
 
 /**
  * Redact a request URL to an allow-listed route label for logging: the
@@ -167,14 +144,17 @@ async function fetchSessionIngest(
     return await fetchWithinBudget(requestUrl, init, budgetMs === undefined ? {} : { budgetMs });
   } catch (error) {
     if (error instanceof ServiceFetchTimeoutError) {
+      const durationMs = Date.now() - startedAt;
+      const deleteAttemptKey = await readSessionDeleteAttemptKey(new Headers(init.headers));
       console.log(
         JSON.stringify({
           type: 'session_ingest_timeout',
           route: redactedRouteForLog(requestUrl),
           stage: error.stage,
           budget: 'control_plane_upstream',
-          durationMs: Date.now() - startedAt,
+          durationMs,
           outcome: 'timeout',
+          ...(deleteAttemptKey === undefined ? {} : { deleteAttemptKey }),
         })
       );
     }
@@ -201,7 +181,7 @@ export class SessionIngestAuthDeniedError extends Error {
 export class SessionIngestUnavailableError extends Error {
   constructor(readonly retryAfterSeconds: number | null) {
     super('Session Ingest is temporarily unavailable');
-    this.name = 'SessionIngestUnavailableError';
+    this.name = SESSION_INGEST_UNAVAILABLE_ERROR_NAME;
   }
 }
 
@@ -213,7 +193,28 @@ function retryAfterSecondsOf(response: Response): number | null {
   return Number.isInteger(seconds) && seconds >= 0 ? seconds : null;
 }
 
-type SessionIngestFailureEndpoint = 'export' | 'messagesPage' | 'share' | 'unshare';
+type SessionIngestFailureEndpoint =
+  | 'export'
+  | 'diff'
+  | 'messagesPage'
+  | 'share'
+  | 'unshare'
+  | 'delete';
+
+/**
+ * The endpoints whose 503 is the worker's documented retryable answer, not
+ * an unexpected one. The transcript page read is the one endpoint a cold UTS
+ * key set refuses this way: the worker names a retry window, the router answers
+ * with it unchanged and counts the occurrence, and the server `beforeSend`
+ * keeps the answer out of the error tracker. Share publication also answers a
+ * fixed 503 when its own database cannot serve the request, and so does share
+ * revocation. Every other endpoint keeps reporting its 503.
+ */
+const SANITIZED_UNAVAILABLE_ENDPOINTS: ReadonlySet<SessionIngestFailureEndpoint> = new Set([
+  'messagesPage',
+  'share',
+  'unshare',
+]);
 
 /**
  * The error one refused Session Ingest answer becomes.
@@ -222,14 +223,22 @@ type SessionIngestFailureEndpoint = 'export' | 'messagesPage' | 'share' | 'unsha
  * and 503 is retryable unavailability with the worker's `Retry-After`. Its body
  * is never read, so no worker text reaches a client, an error message or
  * Sentry. The legacy arm keeps today's error text, which includes the body.
+ * A retryable unavailability on an endpoint that expects it is returned without
+ * a capture here on either arm; the router that owns the procedure records the
+ * occurrence. No session identifier is attached to it.
  */
 async function sessionIngestFailure(
   response: Response,
   endpoint: SessionIngestFailureEndpoint,
   label: string,
   sessionId: string,
-  uts: boolean
+  uts: boolean,
+  readLegacyErrorText = () => response.text()
 ): Promise<Error> {
+  if (response.status === 503 && SANITIZED_UNAVAILABLE_ENDPOINTS.has(endpoint)) {
+    void response.body?.cancel().catch(() => undefined);
+    return new SessionIngestUnavailableError(retryAfterSecondsOf(response));
+  }
   if (uts) {
     void response.body?.cancel().catch(() => undefined);
     const error =
@@ -245,7 +254,10 @@ async function sessionIngestFailure(
     return error;
   }
 
-  const errorText = await response.text().catch(() => '');
+  const errorText = await readLegacyErrorText().catch((error: unknown) => {
+    if (error instanceof ServiceFetchTimeoutError) throw error;
+    return '';
+  });
   const error = new Error(
     `${label} failed: ${response.status} ${response.statusText}${errorText ? ` - ${errorText}` : ''}`
   );
@@ -283,15 +295,17 @@ export function sessionIngestTrpcError(message: string, cause: unknown): TRPCErr
 
 /**
  * The `Retry-After` a session-ingest procedure failure asks for, for the route
- * adapter's `responseMeta`; empty otherwise.
+ * adapter's `responseMeta`; empty otherwise. A worker's own 503 names its retry
+ * window, and so does the typed interactive-credential answer.
  */
 export function sessionIngestResponseHeaders(errors: readonly TRPCError[]): Record<string, string> {
   for (const error of errors) {
-    if (
-      error.cause instanceof SessionIngestUnavailableError &&
-      error.cause.retryAfterSeconds !== null
-    ) {
-      return { 'Retry-After': String(error.cause.retryAfterSeconds) };
+    const retryAfterSeconds =
+      error.cause instanceof SessionIngestUnavailableError
+        ? error.cause.retryAfterSeconds
+        : sessionIngestCredentialRetryAfterSeconds(error);
+    if (retryAfterSeconds !== null) {
+      return { 'Retry-After': String(retryAfterSeconds) };
     }
   }
   return {};
@@ -383,6 +397,11 @@ export type SessionMessagesPageOptions = {
    * own. Omitted means the full {@link CONTROL_PLANE_UPSTREAM_BUDGET_MS}.
    */
   budgetMs?: number;
+  /**
+   * The caller's cancellation signal. It bounds the fetch and the response
+   * body read, so a client that gave up is not kept transferring a transcript.
+   */
+  signal?: AbortSignal;
 };
 
 export type SessionMessagesPageResult = {
@@ -424,59 +443,138 @@ export async function fetchSessionMessagesPage(
     query ? `?${query}` : ''
   }`;
 
-  const { token, ...transport } = await sessionIngestUserBearer(credential);
   const { progress } = options;
-  // The headers and the body share the caller's deadline: the fetch timer
-  // disarms when the headers arrive, so an upstream that stalls the body must
-  // be bounded by what is left of the same budget.
+  const signal = options.signal;
   const budgetMs = options.budgetMs ?? CONTROL_PLANE_UPSTREAM_BUDGET_MS;
   const deadlineAt = Date.now() + budgetMs;
-  if (progress) progress.pendingPhase = 'session_ingest_history_headers';
-  const response = await fetchSessionIngest(
-    url,
-    {
-      headers: { Authorization: `Bearer ${token}` },
-      ...transport,
-    },
-    deadlineAt - Date.now()
+  const { token, ...transport } = await withinBudget(
+    sessionIngestUserBearer(credential),
+    deadlineAt - Date.now(),
+    'credential'
   );
-
-  if (response.status === 404) {
-    return null;
-  }
-
-  if (progress) progress.pendingPhase = 'session_ingest_history_body';
-  if (!response.ok) {
-    throw await sessionIngestFailure(
-      response,
-      'messagesPage',
-      'Session ingest messages page',
-      sessionId,
-      typeof credential !== 'string'
-    );
-  }
-
-  const parsed = SessionMessagesPageResponseSchema.safeParse(
-    await readJsonWithinBudget(response, deadlineAt - Date.now(), budgetMs)
-  );
-  if (!parsed.success) {
-    const error = new Error(
-      `Session ingest messages page returned an unexpected response: ${parsed.error.message}`
-    );
-    captureException(error, {
-      tags: { source: 'session-ingest-client', endpoint: 'messagesPage' },
-      extra: { sessionId, issues: parsed.error.issues },
+  // A transcript page is an idempotent read: one replay after a connect that
+  // delivered nothing recovers a transient stall inside the same
+  // messages-page budget. The handle records whether a replay was dispatched,
+  // so a procedure outcome is logged only for a retried call.
+  const retry = createWorkerConnectRetryCall({
+    destination: 'session-ingest',
+    procedure: 'session_messages_page',
+  });
+  let retryOutcomeLogged = false;
+  const logRetryOutcome = (outcome: WorkerConnectProcedureOutcome): void => {
+    if (retryOutcomeLogged || !retry.dispatched) return;
+    retryOutcomeLogged = true;
+    logWorkerConnectProcedure({
+      destination: retry.destination,
+      procedure: retry.procedure,
+      ...outcome,
     });
+  };
+
+  try {
+    if (progress) progress.pendingPhase = 'session_ingest_history_headers';
+    let response: Response;
+    try {
+      response = await fetchWithinBudget(
+        url,
+        {
+          headers: { Authorization: `Bearer ${token}` },
+          ...transport,
+          signal,
+        },
+        {
+          budgetMs: deadlineAt - Date.now(),
+          connectRetry: retry,
+        }
+      );
+    } catch (error) {
+      // A connection that delivered nothing means the worker was unreachable
+      // for this budget, whether or not a replay fit. Answer it with the typed
+      // fetch timeout the route already maps to the retryable
+      // SERVICE_UNAVAILABLE (503), not a raw transport error it would report as
+      // an internal failure.
+      if (isConnectPhaseFailure(error) && signal?.aborted !== true) {
+        logRetryOutcome({ outcome: 'error', errorKind: 'transport' });
+        throw new ServiceFetchTimeoutError(
+          Math.max(0, deadlineAt - Date.now()),
+          budgetMs,
+          'fetch_headers'
+        );
+      }
+      throw error;
+    }
+
+    if (response.status === 404) {
+      // The resolver turns this null into NOT_FOUND; the read did not complete,
+      // so the replay's terminal outcome is an error, not a completion.
+      logRetryOutcome({
+        outcome: 'error',
+        errorKind: 'transport',
+        statusClass: statusClassOf(response.status),
+      });
+      return null;
+    }
+
+    if (progress) progress.pendingPhase = 'session_ingest_history_body';
+    if (!response.ok) {
+      logRetryOutcome({
+        outcome: 'error',
+        errorKind: 'transport',
+        statusClass: statusClassOf(response.status),
+      });
+      throw await sessionIngestFailure(
+        response,
+        'messagesPage',
+        'Session ingest messages page',
+        sessionId,
+        typeof credential !== 'string',
+        () => readTextWithinBudget(response, deadlineAt - Date.now(), budgetMs, undefined, signal)
+      );
+    }
+
+    const parsed = SessionMessagesPageResponseSchema.safeParse(
+      await readJsonWithinBudget(response, deadlineAt - Date.now(), budgetMs, signal)
+    );
+    if (!parsed.success) {
+      const error = new Error(
+        `Session ingest messages page returned an unexpected response: ${parsed.error.message}`
+      );
+      captureException(error, {
+        tags: { source: 'session-ingest-client', endpoint: 'messagesPage' },
+        extra: { sessionId, issues: parsed.error.issues },
+      });
+      throw error;
+    }
+
+    const history = parsed.data.history;
+    if (history !== null && 'kind' in history) {
+      // The worker answered 200 with a typed history failure; the caller still
+      // receives that outcome verbatim, but the replay did not complete.
+      logRetryOutcome({
+        outcome: 'error',
+        errorKind: 'history',
+        failureKind: history.kind,
+      });
+    } else {
+      logRetryOutcome({ outcome: 'completed' });
+    }
+    return {
+      kiloSessionId: parsed.data.kiloSessionId,
+      history,
+      ...(parsed.data.sessionMetadata === undefined
+        ? {}
+        : { sessionMetadata: parsed.data.sessionMetadata }),
+    };
+  } catch (error) {
+    if (error instanceof ServiceFetchTimeoutError) {
+      logRetryOutcome({ outcome: 'expiry' });
+    } else if (signal?.aborted === true) {
+      logRetryOutcome({ outcome: 'cancellation' });
+    } else {
+      logRetryOutcome({ outcome: 'error', errorKind: 'transport' });
+    }
     throw error;
   }
-
-  return {
-    kiloSessionId: parsed.data.kiloSessionId,
-    history: parsed.data.history,
-    ...(parsed.data.sessionMetadata === undefined
-      ? {}
-      : { sessionMetadata: parsed.data.sessionMetadata }),
-  };
 }
 
 const SessionDiffResponseSchema = z.object({
@@ -484,43 +582,58 @@ const SessionDiffResponseSchema = z.object({
   diff: sessionDiffReadSchema,
 });
 
+const SessionDiffMissingResponseSchema = z.object({
+  success: z.literal(false),
+  error: z.literal('session_diff_missing'),
+});
+
+export type FetchedSessionDiff = SessionDiffRead | { kind: 'missing' };
+
 /**
  * Fetch the stored cumulative diff for a Kilo session the user can read.
- * Returns `null` for sessions the user cannot read.
+ * Returns `null` for sessions the user cannot read and `{ kind: 'missing' }`
+ * when the stored diff object is permanently gone. The credential is the same
+ * as for `fetchSessionSnapshot`.
  */
 export async function fetchSessionDiff(
   sessionId: string,
-  userId: string
-): Promise<SessionDiffRead | null> {
+  credential: SessionIngestUserCredential
+): Promise<FetchedSessionDiff | null> {
   if (!SESSION_INGEST_WORKER_URL) {
     throw new Error('SESSION_INGEST_WORKER_URL is not configured');
   }
 
-  const token = await generateBoundedInternalServiceToken(userId, {
-    audience: SESSION_INGEST_AUDIENCE,
-    expiresIn: 60 * 60,
-  });
+  const { token, ...transport } = await sessionIngestUserBearer(credential);
+  const startedAt = Date.now();
   const url = `${SESSION_INGEST_WORKER_URL}/api/session/${encodeURIComponent(sessionId)}/diff`;
   const response = await fetchSessionIngest(url, {
     headers: { Authorization: `Bearer ${token}` },
+    ...transport,
   });
 
   if (response.status === 404) {
+    const body = await readJsonWithinBudget(
+      response,
+      Math.max(0, CONTROL_PLANE_UPSTREAM_BUDGET_MS - (Date.now() - startedAt)),
+      CONTROL_PLANE_UPSTREAM_BUDGET_MS
+    ).catch((error: unknown) => {
+      if (error instanceof ServiceFetchTimeoutError) throw error;
+      return undefined;
+    });
+    if (SessionDiffMissingResponseSchema.safeParse(body).success) {
+      return { kind: 'missing' };
+    }
     return null;
   }
 
   if (!response.ok) {
-    const errorText = await response.text().catch(() => '');
-    const error = new Error(
-      `Session ingest diff failed: ${response.status} ${response.statusText}${
-        errorText ? ` - ${errorText}` : ''
-      }`
+    throw await sessionIngestFailure(
+      response,
+      'diff',
+      'Session ingest diff',
+      sessionId,
+      typeof credential !== 'string'
     );
-    captureException(error, {
-      tags: { source: 'session-ingest-client', endpoint: 'diff' },
-      extra: { sessionId, status: response.status },
-    });
-    throw error;
   }
 
   const parsed = SessionDiffResponseSchema.safeParse(await response.json());
@@ -558,6 +671,44 @@ const SharedSessionMetadataResponseSchema = z
     created_at: z.string().nullable().optional(),
   })
   .strict();
+
+const SharedSessionWithMetadataResponseSchema = z
+  .object({
+    metadata: SharedSessionMetadataResponseSchema,
+    snapshot: SessionSnapshotSchema,
+  })
+  .strict();
+
+const SharedSessionTranscriptUnavailableResponseSchema = z
+  .object({
+    success: z.literal(false),
+    error: z.literal('transcript_unavailable'),
+    reason: z.string(),
+    metadata: SharedSessionMetadataResponseSchema,
+  })
+  .strict();
+
+const LegacySharedSessionTranscriptUnavailableResponseSchema = z
+  .object({
+    success: z.literal(false),
+    error: z.literal('transcript_unavailable'),
+    reason: z.string(),
+  })
+  .strict();
+
+const projectPublicMetadataText = createPublicShareTextProjector([]);
+
+function toSharedSessionMetadata(
+  metadata: z.infer<typeof SharedSessionMetadataResponseSchema>
+): SharedSessionMetadata {
+  return {
+    title: metadata.title === null ? null : projectPublicMetadataText(metadata.title),
+    ownerName: metadata.owner_name,
+    gitUrl: metadata.git_url ?? null,
+    gitBranch: metadata.git_branch ?? null,
+    createdAt: metadata.created_at ?? null,
+  };
+}
 
 export class SessionShareTooLargeError extends Error {
   constructor() {
@@ -670,17 +821,33 @@ export type SharedSessionMetadata = {
  * or Sentry context.
  */
 export async function fetchSharedSessionMetadata(
-  shareToken: string
+  shareToken: string,
+  budgetMs?: number
 ): Promise<SharedSessionMetadata | null> {
   if (!SESSION_INGEST_WORKER_URL) {
     throw new Error('SESSION_INGEST_WORKER_URL is not configured');
   }
 
+  // One upstream budget covers the headers and the body: a worker that sends
+  // the metadata headers and then stalls the body must not hold a cache-hit
+  // revalidation past the shared control-plane deadline.
+  const startedAt = Date.now();
+  const totalBudgetMs = budgetMs ?? CONTROL_PLANE_UPSTREAM_BUDGET_MS;
+  const remainingBudgetMs = (): number => Math.max(0, totalBudgetMs - (Date.now() - startedAt));
+
   const url = `${SESSION_INGEST_WORKER_URL}/session/${encodeURIComponent(shareToken)}/metadata`;
-  const response = await fetchSessionIngest(url, { cache: 'no-store' });
+  const response = await fetchSessionIngest(url, { cache: 'no-store' }, remainingBudgetMs());
 
   if (response.status === 404) {
     return null;
+  }
+
+  if (response.status === 503) {
+    // The metadata route's lookup unavailability is retryable upstream
+    // unavailability, not a defect here. Never read its body: an idle upstream
+    // could trickle it past the budget.
+    void response.body?.cancel().catch(() => undefined);
+    throw new SessionIngestUnavailableError(retryAfterSecondsOf(response));
   }
 
   if (!response.ok) {
@@ -694,9 +861,16 @@ export async function fetchSharedSessionMetadata(
     throw error;
   }
 
-  const parsed = SharedSessionMetadataResponseSchema.safeParse(
-    await response.json().catch(() => undefined)
-  );
+  let body: unknown;
+  try {
+    body = await readJsonWithinBudget(response, remainingBudgetMs(), totalBudgetMs);
+  } catch (error) {
+    // A stalled body is the same retryable upstream failure as a stalled
+    // header read, not a malformed answer.
+    if (error instanceof ServiceFetchTimeoutError) throw error;
+    body = undefined;
+  }
+  const parsed = SharedSessionMetadataResponseSchema.safeParse(body);
   if (!parsed.success) {
     const error = new Error('Session ingest metadata response was malformed');
     captureException(error, {
@@ -706,13 +880,7 @@ export async function fetchSharedSessionMetadata(
     throw error;
   }
 
-  return {
-    title: parsed.data.title,
-    ownerName: parsed.data.owner_name,
-    gitUrl: parsed.data.git_url ?? null,
-    gitBranch: parsed.data.git_branch ?? null,
-    createdAt: parsed.data.created_at ?? null,
-  };
+  return toSharedSessionMetadata(parsed.data);
 }
 
 /**
@@ -754,8 +922,175 @@ export async function fetchSharedSessionSnapshot(
     throw error;
   }
 
-  return parsed.data;
+  return projectPublicSharedSnapshot(parsed.data);
 }
+
+export type SharedSessionWithMetadata = {
+  metadata: SharedSessionMetadata;
+  snapshot: SessionSnapshot | null;
+  transcriptUnavailable: boolean;
+};
+
+/**
+ * Resolve a share's identity without its transcript when a transcript read
+ * failed, so the viewer still renders the session with the transcript marked
+ * unavailable. `budgetMs` is what is left of the caller's one upstream budget.
+ */
+async function resolveSharedSessionMetadataFallback(
+  shareToken: string,
+  budgetMs: number
+): Promise<SharedSessionWithMetadata | null> {
+  const metadata = await fetchSharedSessionMetadata(shareToken, budgetMs);
+  if (!metadata) return null;
+  return { metadata, snapshot: null, transcriptUnavailable: true };
+}
+
+/**
+ * Read a public share's metadata and snapshot in one worker request.
+ *
+ * Returns null when the token names no live share. A valid share whose
+ * transcript cannot be read still resolves with its metadata and
+ * `transcriptUnavailable: true`. Older workers ignore `include_metadata=1`
+ * and answer with the raw snapshot, so the metadata is then read separately.
+ * The token is intentionally never included in errors or Sentry context.
+ */
+export async function fetchSharedSessionWithMetadata(
+  shareToken: string
+): Promise<SharedSessionWithMetadata | null> {
+  if (!SESSION_INGEST_WORKER_URL) {
+    throw new Error('SESSION_INGEST_WORKER_URL is not configured');
+  }
+
+  // One upstream budget covers the combined read and any fallback /metadata
+  // read it needs, so a rolling-deploy fallback never spends two full budgets
+  // and trips the control-plane procedure deadline.
+  const startedAt = Date.now();
+  const remainingBudgetMs = (): number =>
+    Math.max(0, CONTROL_PLANE_UPSTREAM_BUDGET_MS - (Date.now() - startedAt));
+  const url = `${SESSION_INGEST_WORKER_URL}/session/${encodeURIComponent(shareToken)}?include_metadata=1`;
+  const response = await fetchSessionIngest(url, { cache: 'no-store' }, remainingBudgetMs());
+
+  if (response.status === 404) {
+    return null;
+  }
+
+  if (!response.ok) {
+    if (response.status === 503) {
+      let body: unknown;
+      try {
+        body = await readJsonWithinBudget(
+          response,
+          remainingBudgetMs(),
+          CONTROL_PLANE_UPSTREAM_BUDGET_MS
+        );
+      } catch (error) {
+        if (error instanceof ServiceFetchTimeoutError) throw error;
+        body = undefined;
+      }
+      const unavailable = SharedSessionTranscriptUnavailableResponseSchema.safeParse(body);
+      if (unavailable.success) {
+        return {
+          metadata: toSharedSessionMetadata(unavailable.data.metadata),
+          snapshot: null,
+          transcriptUnavailable: true,
+        };
+      }
+      const legacyUnavailable =
+        LegacySharedSessionTranscriptUnavailableResponseSchema.safeParse(body);
+      if (legacyUnavailable.success) {
+        // An older worker answers 503 for a transcript read failure without
+        // metadata; fall back to resolving the share's identity separately so
+        // the viewer can still render it. Other 503s (such as a failed share
+        // lookup) report without a second request.
+        return await resolveSharedSessionMetadataFallback(shareToken, remainingBudgetMs());
+      }
+    }
+    const error = new Error(
+      `Session ingest shared session failed: ${response.status} ${response.statusText}`
+    );
+    captureException(error, {
+      tags: { source: 'session-ingest-client', endpoint: 'shared-session' },
+      extra: { status: response.status },
+    });
+    throw error;
+  }
+
+  let body: unknown;
+  try {
+    body = await readJsonWithinBudget(
+      response,
+      remainingBudgetMs(),
+      CONTROL_PLANE_UPSTREAM_BUDGET_MS
+    );
+  } catch (error) {
+    // A stalled body must not hold the shared-session read past the one
+    // upstream budget, so the timeout propagates as the retryable upstream
+    // failure instead of falling back to a second request.
+    if (error instanceof ServiceFetchTimeoutError) throw error;
+    // On the pre-cutover DO path the worker sends 200 as soon as the transcript
+    // stream exists, so a mid-stream read failure rejects the body after the
+    // headers. Resolve the share's identity separately so a valid capability
+    // still renders with the transcript marked unavailable.
+    return await resolveSharedSessionMetadataFallback(shareToken, remainingBudgetMs());
+  }
+  if (
+    typeof body === 'object' &&
+    body !== null &&
+    Object.prototype.hasOwnProperty.call(body, 'metadata')
+  ) {
+    const parsed = SharedSessionWithMetadataResponseSchema.safeParse(body);
+    if (!parsed.success) {
+      const error = new Error('Session ingest shared session response was malformed');
+      captureException(error, {
+        tags: { source: 'session-ingest-client', endpoint: 'shared-session' },
+        extra: { status: response.status, issues: parsed.error.issues },
+      });
+      throw error;
+    }
+    return {
+      metadata: toSharedSessionMetadata(parsed.data.metadata),
+      snapshot: projectPublicSharedSnapshot(parsed.data.snapshot),
+      transcriptUnavailable: false,
+    };
+  }
+
+  // Rolling-deploy fallback: an older worker ignored `include_metadata=1` and
+  // returned the raw snapshot.
+  const parsedSnapshot = SessionSnapshotSchema.safeParse(body);
+  if (!parsedSnapshot.success) {
+    const error = new Error('Session ingest snapshot response was malformed');
+    captureException(error, {
+      tags: { source: 'session-ingest-client', endpoint: 'shared-snapshot' },
+      extra: { status: response.status, issues: parsedSnapshot.error.issues },
+    });
+    throw error;
+  }
+  const metadata = await fetchSharedSessionMetadata(shareToken, remainingBudgetMs());
+  if (!metadata) return null;
+  return {
+    metadata,
+    snapshot: projectPublicSharedSnapshot(parsedSnapshot.data),
+    transcriptUnavailable: false,
+  };
+}
+
+/** How many messages a paginated shared-session read returns by default. */
+export const DEFAULT_SHARED_SESSION_PAGE_LIMIT = 50;
+
+/** Upper bound on one shared-session transcript page. */
+export const MAX_SHARED_SESSION_PAGE_LIMIT = 200;
+
+/** Maximum number of cached shared-session transcripts. */
+export const SHARED_SESSION_CACHE_MAX_ENTRIES = 64;
+
+/** Largest single converted transcript retained in the cache, in bytes. */
+export const SHARED_SESSION_CACHE_MAX_ENTRY_BYTES = 8 * 1024 * 1024;
+
+/** Total approximate memory the cached transcripts may retain, in bytes. */
+export const SHARED_SESSION_CACHE_MAX_BYTES = 32 * 1024 * 1024;
+
+/** How long a cached shared-session transcript stays fresh, in milliseconds. */
+export const SHARED_SESSION_CACHE_TTL_MS = 60_000;
 
 /** A public share as the read-only viewer needs it: who shared it, and what it says. */
 export type SharedSessionRead = {
@@ -767,7 +1102,135 @@ export type SharedSessionRead = {
    * exactly like the public web page does.
    */
   transcriptUnavailable: boolean;
+  /**
+   * Id of the oldest message in this page when older messages exist, otherwise
+   * null. Passing it as `options.cursor` reads the next older page. Always null
+   * for a full (unpaginated) transcript.
+   */
+  nextCursor: string | null;
+  /** True when an older page can be requested with `nextCursor`. */
+  hasMore: boolean;
+  /**
+   * How many older messages remain after this page. 0 for a full transcript, an
+   * unavailable transcript, or the oldest page. Lets a bounded pager say how
+   * much history it stopped short of.
+   */
+  olderMessageCount: number;
 };
+
+export type SharedSessionPageOptions = {
+  /** Message id returned as `nextCursor` by the previous older page read. */
+  cursor?: string;
+  /** Page size, clamped to 1..{@link MAX_SHARED_SESSION_PAGE_LIMIT}; default 50. */
+  limit?: number;
+};
+
+type CachedSharedSession = {
+  metadata: SharedSessionMetadata;
+  messages: SharedTranscriptMessage[];
+  transcriptUnavailable: boolean;
+};
+
+type SharedSessionCacheEntry = {
+  value: CachedSharedSession;
+  expiresAt: number;
+  bytes: number;
+};
+
+const sharedSessionCache = new Map<string, SharedSessionCacheEntry>();
+let sharedSessionCacheBytes = 0;
+
+function deleteCachedSharedSession(shareToken: string): void {
+  const entry = sharedSessionCache.get(shareToken);
+  if (!entry) return;
+  sharedSessionCache.delete(shareToken);
+  sharedSessionCacheBytes = Math.max(0, sharedSessionCacheBytes - entry.bytes);
+}
+
+function sweepExpiredSharedSessionCache(now: number): void {
+  for (const [shareToken, entry] of sharedSessionCache) {
+    if (now >= entry.expiresAt) {
+      deleteCachedSharedSession(shareToken);
+    }
+  }
+}
+
+function estimateSharedSessionBytes(value: CachedSharedSession): number {
+  let bytes = 0;
+  const stack: unknown[] = [value.metadata, value.messages];
+  while (stack.length > 0) {
+    const current = stack.pop();
+    if (typeof current === 'string') {
+      bytes += Buffer.byteLength(current, 'utf8');
+    } else if (current === null || current === undefined) {
+      bytes += 4;
+    } else if (typeof current === 'number' || typeof current === 'boolean') {
+      bytes += 8;
+    } else if (Array.isArray(current)) {
+      bytes += 16;
+      for (const item of current) stack.push(item);
+    } else if (typeof current === 'object') {
+      bytes += 32;
+      for (const item of Object.values(current as Record<string, unknown>)) stack.push(item);
+    }
+  }
+  return bytes;
+}
+
+function readCachedSharedSession(shareToken: string): CachedSharedSession | null {
+  const now = Date.now();
+  // Sweep every expired entry, not only the one being looked up, so idle shares
+  // cannot keep occupying the byte budget after their TTL.
+  sweepExpiredSharedSessionCache(now);
+  const entry = sharedSessionCache.get(shareToken);
+  if (!entry) return null;
+  // Refresh recency so the least-recently-used entry is evicted first.
+  sharedSessionCache.delete(shareToken);
+  sharedSessionCache.set(shareToken, entry);
+  return entry.value;
+}
+
+function writeCachedSharedSession(shareToken: string, value: CachedSharedSession): void {
+  deleteCachedSharedSession(shareToken);
+  const bytes = estimateSharedSessionBytes(value);
+  // A single oversized transcript is still served for this request, but never
+  // retained: one huge session must not evict every other warm transcript.
+  if (bytes > SHARED_SESSION_CACHE_MAX_ENTRY_BYTES) return;
+  sharedSessionCache.set(shareToken, {
+    value,
+    expiresAt: Date.now() + SHARED_SESSION_CACHE_TTL_MS,
+    bytes,
+  });
+  sharedSessionCacheBytes += bytes;
+  while (
+    sharedSessionCache.size > SHARED_SESSION_CACHE_MAX_ENTRIES ||
+    sharedSessionCacheBytes > SHARED_SESSION_CACHE_MAX_BYTES
+  ) {
+    const oldestKey = sharedSessionCache.keys().next().value;
+    if (oldestKey === undefined) break;
+    deleteCachedSharedSession(oldestKey);
+  }
+}
+
+/**
+ * Drop cached shared-session transcripts. Omit `shareToken` to clear every
+ * entry; pass one to invalidate just that share.
+ */
+export function invalidateSharedSessionCache(shareToken?: string): void {
+  if (shareToken === undefined) {
+    sharedSessionCache.clear();
+    sharedSessionCacheBytes = 0;
+  } else {
+    deleteCachedSharedSession(shareToken);
+  }
+}
+
+function normalizeSharedSessionLimit(limit: number | undefined): number {
+  if (limit === undefined || !Number.isFinite(limit)) {
+    return DEFAULT_SHARED_SESSION_PAGE_LIMIT;
+  }
+  return Math.min(MAX_SHARED_SESSION_PAGE_LIMIT, Math.max(1, Math.trunc(limit)));
+}
 
 /**
  * Read a publicly shared session by its share token.
@@ -779,41 +1242,117 @@ export type SharedSessionRead = {
  * The snapshot is validated into renderable messages here, so every client of
  * this capability receives the same transcript the public web page shows. The
  * token is intentionally never included in errors or Sentry context.
+ *
+ * Without `options` the full transcript is returned with `nextCursor: null` and
+ * `hasMore: false`. With `limit` (or `cursor`) messages are returned in
+ * chronological order, walking backwards from the newest message or from just
+ * before `cursor`, and `nextCursor` names the oldest message in the page when an
+ * older page remains. Converted transcripts are cached in a byte- and
+ * entry-bounded LRU+TTL map, but every read re-resolves the share capability
+ * with the worker so revocation, rotation, expiry, and blocked accounts take
+ * effect immediately on every instance. An unavailable transcript is never
+ * cached, so Retry re-reads the snapshot.
  */
-export async function fetchSharedSession(shareToken: string): Promise<SharedSessionRead | null> {
-  // Both reads are capped by the same upstream budget, and the control-plane
-  // procedure budget is only slightly larger, so issuing them in sequence can
-  // fail a link that is valid. The public page reads them together too. A
-  // snapshot rejection is folded into a settled result so a dead link still
-  // answers null below rather than surfacing the snapshot's error.
-  const [metadata, snapshotRead] = await Promise.all([
-    fetchSharedSessionMetadata(shareToken),
-    fetchSharedSessionSnapshot(shareToken).then(
-      snapshot => ({ ok: true as const, snapshot }),
-      () => ({ ok: false as const, snapshot: null })
-    ),
-  ]);
-  if (!metadata) {
+export async function fetchSharedSession(
+  shareToken: string,
+  options?: SharedSessionPageOptions
+): Promise<SharedSessionRead | null> {
+  const cached = await resolveSharedSession(shareToken);
+  if (!cached) {
     return null;
   }
 
-  if (!snapshotRead.ok || snapshotRead.snapshot === null) {
-    // A valid capability whose snapshot read failed is not a dead link: the
-    // metadata above resolved, so the viewer keeps the session and reports the
-    // transcript as unavailable rather than claiming the link expired.
-    return { metadata, messages: [], transcriptUnavailable: true };
+  const messages = cached.messages;
+  const paginated =
+    options !== undefined && (options.cursor !== undefined || options.limit !== undefined);
+  if (!paginated) {
+    return {
+      metadata: cached.metadata,
+      messages: messages.slice(),
+      transcriptUnavailable: cached.transcriptUnavailable,
+      nextCursor: null,
+      hasMore: false,
+      olderMessageCount: 0,
+    };
   }
 
+  const limit = normalizeSharedSessionLimit(options.limit);
+  let end = messages.length;
+  if (options.cursor !== undefined) {
+    const cursorIndex = messages.findIndex(message => message.info.id === options.cursor);
+    if (cursorIndex === -1) {
+      return {
+        metadata: cached.metadata,
+        messages: [],
+        transcriptUnavailable: cached.transcriptUnavailable,
+        nextCursor: null,
+        hasMore: false,
+        olderMessageCount: 0,
+      };
+    }
+    end = cursorIndex;
+  }
+
+  const start = Math.max(0, end - limit);
+  const page = messages.slice(start, end);
+  const nextCursor = start > 0 ? (page[0]?.info.id ?? null) : null;
   return {
-    metadata,
-    messages: toSharedTranscriptMessages(snapshotRead.snapshot.messages),
+    metadata: cached.metadata,
+    messages: page,
+    transcriptUnavailable: cached.transcriptUnavailable,
+    nextCursor,
+    hasMore: nextCursor !== null,
+    olderMessageCount: start,
+  };
+}
+
+/**
+ * Resolve the capability on every read. A cached transcript is never a cached
+ * capability: the worker's metadata read enforces `public_id` generation,
+ * revocation, blocked accounts, and JWT expiry, so a revoked link stops
+ * resolving immediately even on a warm instance. A null answer evicts the
+ * cached transcript; other failures propagate without serving stale data.
+ */
+async function resolveSharedSession(shareToken: string): Promise<CachedSharedSession | null> {
+  const cached = readCachedSharedSession(shareToken);
+  if (!cached) {
+    return loadSharedSession(shareToken);
+  }
+  const metadata = await fetchSharedSessionMetadata(shareToken);
+  if (!metadata) {
+    deleteCachedSharedSession(shareToken);
+    return null;
+  }
+  return { ...cached, metadata };
+}
+
+async function loadSharedSession(shareToken: string): Promise<CachedSharedSession | null> {
+  const shared = await fetchSharedSessionWithMetadata(shareToken);
+  if (!shared) {
+    return null;
+  }
+
+  if (shared.transcriptUnavailable || shared.snapshot === null) {
+    // A valid capability whose snapshot read failed is not a dead link: the
+    // metadata above resolved, so the viewer keeps the session and reports the
+    // transcript as unavailable rather than claiming the link expired. Do not
+    // cache the unavailable state: a Retry must re-read the snapshot instead of
+    // replaying the failure for the cache TTL.
+    return { metadata: shared.metadata, messages: [], transcriptUnavailable: true };
+  }
+  const value: CachedSharedSession = {
+    metadata: shared.metadata,
+    messages: toSharedTranscriptMessages(shared.snapshot.messages),
     transcriptUnavailable: false,
   };
+  writeCachedSharedSession(shareToken, value);
+  return value;
 }
 
 export async function invalidateOrganizationSessionAccess(
   kiloUserId: string,
-  organizationId: string
+  organizationId: string,
+  options?: { allSessions?: true }
 ): Promise<void> {
   if (!SESSION_INGEST_WORKER_URL) {
     throw new Error('SESSION_INGEST_WORKER_URL is not configured');
@@ -828,16 +1367,11 @@ export async function invalidateOrganizationSessionAccess(
   const credential = await withinBudget(
     serviceSenderHeaders({
       sender: sessionIngestSender,
-      variable: 'SESSION_INGEST_SENDER_AUTH',
+      variable: 'session ingest invalidate sender',
       label: 'session ingest invalidate',
-      request: SESSION_INGEST_INVALIDATE_SCOPE,
-      legacyHeaders: async () => {
-        const internalApiSecret = await readInternalApiSecret();
-        if (!internalApiSecret) {
-          throw new Error('INTERNAL_API_SECRET is not configured');
-        }
-        return { 'X-Internal-Secret': internalApiSecret };
-      },
+      request: STS_SESSION_INGEST_SESSION_ACCESS_INVALIDATE,
+      // Unreachable: the invalidate route is `admitSts`-only and has no legacy arm.
+      legacyHeaders: async () => ({}),
     }),
     CONTROL_PLANE_UPSTREAM_BUDGET_MS
   );
@@ -848,22 +1382,26 @@ export async function invalidateOrganizationSessionAccess(
       'content-type': 'application/json',
       ...credential,
     },
-    body: JSON.stringify({ kiloUserId, organizationId }),
+    // Older workers ignore allSessions and still invalidate the named organization.
+    body: JSON.stringify({ kiloUserId, organizationId, allSessions: options?.allSessions }),
     signal,
   };
   // An STS token is for this origin only; a redirect never carries it on.
   if (sessionIngestSender.kind === 'sts') init.redirect = 'error';
 
   const response = await fetchSessionIngest(
-    `${SESSION_INGEST_WORKER_URL}/internal/session-access/invalidate`,
+    `${sessionIngestInvalidateBaseUrl}/internal/session-access/invalidate`,
     init,
     Math.max(0, CONTROL_PLANE_UPSTREAM_BUDGET_MS - (Date.now() - startedAt))
   );
 
   if (!response.ok) {
-    const errorText = await response.text().catch(() => '');
+    // The error body is never read: an idle upstream could trickle it past the
+    // budget, and its text is upstream-controlled. Cancel it and name only the
+    // status and the endpoint label.
+    void response.body?.cancel().catch(() => undefined);
     const error = new Error(
-      `Session access invalidation failed: ${response.status} ${response.statusText}${errorText ? ` - ${errorText}` : ''}`
+      `Session access invalidation failed: ${response.status} from invalidate-session-access`
     );
     captureException(error, {
       tags: { source: 'session-ingest-client', endpoint: 'invalidate-session-access' },
@@ -876,28 +1414,37 @@ export async function invalidateOrganizationSessionAccess(
 /**
  * Delete a session via the session-ingest worker.
  *
- * The ingest worker owns all DB deletion (recursive child sessions) and
- * ingest DO / cache cleanup. Returns void on success.
+ * The ingest worker owns the subtree deletion and storage cleanup.
  */
-export async function deleteSession(sessionId: string, userId: string): Promise<void> {
+export async function deleteSession(
+  sessionId: string,
+  credential: SessionIngestUserCredential,
+  options?: { personalCloudSessionId: string }
+): Promise<'complete' | 'pending'> {
   if (!SESSION_INGEST_WORKER_URL) {
     throw new Error('SESSION_INGEST_WORKER_URL is not configured');
   }
 
-  const token = await generateBoundedInternalServiceToken(userId, {
-    audience: SESSION_INGEST_AUDIENCE,
-    expiresIn: 60 * 60,
-  });
-  const url = `${SESSION_INGEST_WORKER_URL}/api/session/${encodeURIComponent(sessionId)}`;
+  const { token, ...transport } = await sessionIngestUserBearer(credential);
+  const sessionUrl = `${SESSION_INGEST_WORKER_URL}/api/session/${encodeURIComponent(sessionId)}`;
+  const url =
+    options === undefined
+      ? sessionUrl
+      : `${sessionUrl}/managed-personal?${new URLSearchParams({ cloudAgentSessionId: options.personalCloudSessionId })}`;
 
   const response = await fetchSessionIngest(url, {
     method: 'DELETE',
-    headers: { Authorization: `Bearer ${token}` },
+    headers: {
+      Authorization: `Bearer ${token}`,
+      [SESSION_DELETE_ATTEMPT_ID_HEADER]: crypto.randomUUID(),
+    },
+    ...transport,
+    ...(options === undefined ? {} : { redirect: 'error' as const }),
   });
 
   if (response.status === 404) {
-    // Session already deleted or was never ingested — treat as success (idempotent delete).
-    return;
+    void response.body?.cancel().catch(() => undefined);
+    throw new TRPCError({ code: 'NOT_FOUND', message: 'Session not found' });
   }
 
   if (response.status === 409) {
@@ -907,6 +1454,7 @@ export async function deleteSession(sessionId: string, userId: string): Promise<
           WORKSPACE_REQUIRES_ROOT_SESSION,
           WORKSPACE_DELETING,
           WORKSPACE_IDENTITY_CONFLICT,
+          SESSION_DELETE_RETRY,
           'worktree_deleting',
         ]),
       })
@@ -917,19 +1465,27 @@ export async function deleteSession(sessionId: string, userId: string): Promise<
           .catch(() => null)
       );
     if (parsed.success) {
+      // A repeated write-write race is an upstream condition, not a workspace
+      // conflict: the caller retries the same delete.
+      if (parsed.data.error === SESSION_DELETE_RETRY) {
+        throw new TRPCError({
+          code: 'SERVICE_UNAVAILABLE',
+          message: 'Session ingest delete was contended',
+        });
+      }
       throw new TRPCError({ code: 'CONFLICT', message: parsed.data.error });
     }
   }
 
   if (!response.ok) {
-    const errorText = await response.text().catch(() => '');
-    const error = new Error(
-      `Session ingest delete failed: ${response.status} ${response.statusText}${errorText ? ` - ${errorText}` : ''}`
+    throw await sessionIngestFailure(
+      response,
+      'delete',
+      'Session ingest delete',
+      sessionId,
+      typeof credential !== 'string'
     );
-    captureException(error, {
-      tags: { source: 'session-ingest-client', endpoint: 'delete' },
-      extra: { sessionId, status: response.status },
-    });
-    throw error;
   }
+  void response.body?.cancel().catch(() => undefined);
+  return response.status === 202 ? 'pending' : 'complete';
 }

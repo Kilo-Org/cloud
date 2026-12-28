@@ -36,12 +36,12 @@ type ProviderDefinition = {
 
 /**
  * Mirrors the server, per action, instead of one role set per provider. The
- * Slack connect, the Slack uninstall and the GitHub uninstall ask for
- * `ORGANIZATION_MANAGE_ROLES`. The Linear, Discord and GitLab connects and the
- * `gitlab`/`discord`/`linear` disconnects ask for `ORGANIZATION_BILLING_ROLES`.
- * Every organization GitLab connect starts at `resolveGitLabOAuthOwner`, which
- * requires `ORGANIZATION_BILLING_ROLES` at the OAuth start and at the callback,
- * for a first connect and for a replacement.
+ * Slack and Linear connects, the Slack and Linear uninstalls and the GitHub
+ * uninstall ask for `ORGANIZATION_MANAGE_ROLES`. The Discord and GitLab
+ * connects and the `gitlab`/`discord` disconnects ask for
+ * `ORGANIZATION_BILLING_ROLES`. Every organization GitLab connect starts at
+ * `resolveGitLabOAuthOwner`, which requires `ORGANIZATION_BILLING_ROLES` at the
+ * OAuth start and at the callback, for a first connect and for a replacement.
  *
  * Bitbucket's row runs the same organization procedures its connect sheet does
  * (`organizations.bitbucket.connect`/`replaceToken`/`refreshRepositories`/
@@ -75,8 +75,8 @@ const PROVIDERS = {
   linear: {
     scope: ['personal', 'organization'],
     hiddenUnlessInstalled: false,
-    connectRoles: ORGANIZATION_BILLING_ROLES,
-    disconnectRoles: ORGANIZATION_BILLING_ROLES,
+    connectRoles: ORGANIZATION_MANAGE_ROLES,
+    disconnectRoles: ORGANIZATION_MANAGE_ROLES,
   },
   // Bitbucket is org-only and connected in the app: the hub's Connect opens the
   // workspace-token sheet and a connected row disconnects natively, so the row
@@ -169,8 +169,8 @@ const NAMED_ROLE_ORDER = [
  * The roles that can change the connections this viewer has no action on. The
  * hub names them once, above the list, instead of under every blocked row, and
  * a role appears only when it can change at least one of those rows: the
- * provider role sets differ, so an admin reaches GitHub and Slack while a
- * billing manager reaches GitLab, Discord, Linear and Bitbucket.
+ * provider role sets differ, so an admin reaches every provider while a
+ * billing manager reaches GitLab, Discord and Bitbucket.
  */
 export function blockedConnectionRoles(input: {
   rows: readonly {

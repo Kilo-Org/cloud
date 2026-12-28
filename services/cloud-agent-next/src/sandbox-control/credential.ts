@@ -1,7 +1,7 @@
 import { timingSafeEqual } from '@kilocode/encryption';
+import { cloudAgentSandboxIdSchema } from '@kilocode/session-ingest-contracts';
 import jwt from 'jsonwebtoken';
 import { z } from 'zod';
-import { SANDBOX_ID_PATTERN } from './stub.js';
 
 const CREDENTIAL_BYTES = 32;
 const PRESENTED_CREDENTIAL_MAX_CHARS = 256;
@@ -12,7 +12,7 @@ const launchCredentialSchema = z
   .object({
     type: z.literal('control_wrapper_launch'),
     aud: z.literal(LAUNCH_AUDIENCE),
-    sandboxId: z.string().regex(SANDBOX_ID_PATTERN),
+    sandboxId: cloudAgentSandboxIdSchema,
     allocationId: z.uuid(),
     credential: z.string().regex(/^[a-f0-9]{64}$/),
   })
@@ -29,7 +29,7 @@ export function mintSandboxLaunchCredential(
       aud: LAUNCH_AUDIENCE,
     }),
     secret,
-    { algorithm: 'HS256', noTimestamp: true }
+    { algorithm: 'HS384', noTimestamp: true }
   );
 }
 
@@ -44,7 +44,7 @@ export function verifySandboxLaunchCredential(token: string, secret: string) {
   try {
     const parsed = launchCredentialSchema.safeParse(
       jwt.verify(token, secret, {
-        algorithms: ['HS256'],
+        algorithms: ['HS384', 'HS256'],
         audience: LAUNCH_AUDIENCE,
       })
     );

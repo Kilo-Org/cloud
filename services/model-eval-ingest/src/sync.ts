@@ -1,5 +1,6 @@
 import type { WorkerDb } from '@kilocode/db/client';
 import { model_eval_ingestions, modelStats } from '@kilocode/db/schema';
+import type { ModelEvalSyncCounts } from '@kilocode/sts-contracts';
 import {
   deriveModelStatsIdentity,
   unprefixKiloGatewayModelId,
@@ -12,7 +13,6 @@ import {
   type ModelStatsTarget,
   type PromotionRecord,
   type PromotionTuple,
-  type SyncResult,
 } from './types.js';
 
 const PROMOTION_PULL_LIMIT = 1000;
@@ -341,7 +341,7 @@ export async function syncPromotionsFromBench(
   benchDashboard: BenchDashboard,
   store: PromotionStore,
   opts: { promotionName?: string } = {}
-): Promise<SyncResult> {
+): Promise<ModelEvalSyncCounts> {
   const rawPromotions = opts.promotionName
     ? await getNamedPromotion(benchDashboard, opts.promotionName)
     : await listNewPromotions(benchDashboard, store);

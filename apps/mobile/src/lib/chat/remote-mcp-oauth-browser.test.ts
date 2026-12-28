@@ -111,3 +111,20 @@ describe('an Android sign-in return', () => {
     expect(takeRemoteMcpRedirect('kiloapp:///something-else?code=ca&state=a')).toBe(false);
   });
 });
+
+describe('matching against a different configured redirect URL', () => {
+  it('accepts the configured scheme and path and rejects the previous ones', async () => {
+    vi.resetModules();
+    vi.doMock('./remote-mcp-oauth-provider', () => ({
+      REMOTE_MCP_REDIRECT_URL: 'otherapp:///oauth/callback',
+    }));
+    try {
+      const { takeRemoteMcpRedirect: takeRedirect } = await import('./remote-mcp-oauth-browser');
+      expect(takeRedirect('otherapp:///oauth/callback?code=ca&state=a')).toBe(true);
+      expect(takeRedirect('kiloapp:///remote-mcp?code=ca&state=a')).toBe(false);
+    } finally {
+      vi.doUnmock('./remote-mcp-oauth-provider');
+      vi.resetModules();
+    }
+  });
+});

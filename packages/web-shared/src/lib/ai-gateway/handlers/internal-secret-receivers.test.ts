@@ -8,8 +8,8 @@ jest.mock('@kilocode/web-shared/lib/ai-gateway/handlers/llm-proxy', () => ({
   handleLlmProxyRequest: jest.fn(async () => new Response('{}', { status: 200 })),
 }));
 
-jest.mock('@kilocode/web-shared/lib/ai-gateway/auto-routing-denied-models', () => ({
-  deniedAutoRoutingModelIdsForMember: jest.fn(),
+jest.mock('@kilocode/web-shared/lib/ai-gateway/auto-routing-classifier-policy', () => ({
+  autoRoutingPolicyForMember: jest.fn(),
 }));
 
 jest.mock('@vercel/functions', () => ({ waitUntil: jest.fn() }));
@@ -24,19 +24,23 @@ import {
 } from '@kilocode/auto-routing-contracts';
 import {
   STS_AI_GATEWAY_AUTO_ROUTING_DENIED_MODELS_READ,
+  STS_AI_GATEWAY_BENCHMARK_CASE_INFERENCE,
   STS_ISSUERS,
 } from '@kilocode/sts-contracts';
 import { deriveCallbackToken } from '@kilocode/worker-utils/callback-token';
 import { exportJWK, generateKeyPair, SignJWT } from 'jose';
 import { NextRequest } from 'next/server';
-import { deniedAutoRoutingModelIdsForMember } from '@kilocode/web-shared/lib/ai-gateway/auto-routing-denied-models';
+import { autoRoutingPolicyForMember } from '@kilocode/web-shared/lib/ai-gateway/auto-routing-classifier-policy';
 import { handleLlmProxyRequest } from '@kilocode/web-shared/lib/ai-gateway/handlers/llm-proxy';
 import { installServerSecretRead } from '@kilocode/web-shared/lib/server-secret';
 import {
   handleAutoRoutingDeniedModelsMetadata,
   handleAutoRoutingDeniedModelsRequest,
 } from './auto-routing-denied-models';
-import { handleBenchmarkCaseInference } from './benchmark-case-inference';
+import {
+  handleBenchmarkCaseInference,
+  handleBenchmarkCaseInferenceMetadata,
+} from './benchmark-case-inference';
 
 // The gateway's internal receivers check the secret the app's installed read selects. Nothing
 // installed keeps the configured value. A failed read is a retryable unavailable answer, not a
@@ -120,8 +124,8 @@ function deniedModels(authorization?: string, body = '{}'): Promise<Response> {
 beforeEach(() => {
   jest.clearAllMocks();
   process.env = { ...originalEnv, INTERNAL_API_SECRET: ENV_SECRET };
-  delete process.env.SECRETS_SOURCE;
-  delete process.env.AUTO_ROUTING_DENIED_MODELS_CREDENTIAL_ACCEPT;
+  delete process.env.VERCEL_ENV;
+  delete process.env.VERCEL_TARGET_ENV;
   installedRead.mockResolvedValue(DELIVERED);
   globalThis.__kilocodeServerSecretRead = undefined;
 });
@@ -132,12 +136,11 @@ afterEach(() => {
 });
 
 describe.each([
-  ['nothing installed and an unrelated SECRETS_SOURCE', false, ENV_SECRET, DELIVERED],
+  ['nothing installed', false, ENV_SECRET, DELIVERED],
   ['the installed read', true, DELIVERED, ENV_SECRET],
 ])('with %s', (_name, installed, accepted, refused) => {
   beforeEach(() => {
     if (installed) installServerSecretRead(installedRead);
-    else process.env.SECRETS_SOURCE = 'sts';
   });
 
   it('denied-models accepts only the selected bearer', async () => {
@@ -193,6 +196,26 @@ describe('when the installed read fails', () => {
   });
 });
 
+it('denied-models refuses an oversized body before parsing it', async () => {
+  const response = await deniedModels(`Bearer ${ENV_SECRET}`, `"${'a'.repeat(2 * 1024 * 1024)}"`);
+  expect(response.status).toBe(413);
+});
+
+it('case inference refuses an oversized body before the proxy', async () => {
+  const { url, method, headers, body } = await caseInferenceRequest(ENV_SECRET);
+  const oversized = new Headers(headers);
+  oversized.set('content-length', String(1024 * 1024 * 1024));
+  const init: RequestInit & { duplex: 'half' } = {
+    method,
+    headers: oversized,
+    body,
+    duplex: 'half',
+  };
+  const response = await handleBenchmarkCaseInference(new Request(url, init));
+  expect(response.status).toBe(413);
+  expect(handleLlmProxyRequest).not.toHaveBeenCalled();
+});
+
 it('denied-models refuses a request without a bearer before reading the secret', async () => {
   installServerSecretRead(installedRead);
   const response = await deniedModels();
@@ -209,6 +232,15 @@ it('denied-models refuses every bearer for an empty delivered secret', async () 
   expect(await response.json()).toEqual({ error: 'Unauthorized' });
 });
 
+it('denied-models sends a comma bearer through the legacy check outside production', async () => {
+  installServerSecretRead(installedRead);
+  installedRead.mockRejectedValue(new Error(READ_ERROR));
+  const response = await deniedModels(`Bearer ${DELIVERED}, Bearer other`);
+  expect(response.status).toBe(503);
+  expect(await response.json()).toEqual({ error: 'Unavailable' });
+  expect(installedRead).toHaveBeenCalledTimes(1);
+});
+
 it('case inference keeps its not-configured answer for an empty delivered secret', async () => {
   installServerSecretRead(installedRead);
   installedRead.mockResolvedValue('');
@@ -216,6 +248,31 @@ it('case inference keeps its not-configured answer for an empty delivered secret
   expect(response.status).toBe(503);
   expect(await response.json()).toEqual({ error: { code: 'not_configured' } });
   expect(handleLlmProxyRequest).not.toHaveBeenCalled();
+});
+
+it('case inference passes the parsed inner request without rebuilding a body stream', async () => {
+  installServerSecretRead(installedRead);
+  const request = await caseInferenceRequest(DELIVERED);
+  const stringify = jest.spyOn(JSON, 'stringify');
+  let response: Response;
+  try {
+    response = await handleBenchmarkCaseInference(request);
+  } finally {
+    stringify.mockRestore();
+  }
+  expect(response.status).toBe(200);
+  expect(
+    stringify.mock.calls.filter(
+      ([value]) => typeof value === 'object' && value !== null && 'messages' in value
+    )
+  ).toEqual([]);
+
+  const [[rebuilt, options]] = jest.mocked(handleLlmProxyRequest).mock.calls;
+  expect(rebuilt.body).toBeNull();
+  expect(options?.parsedBody).toEqual({
+    model: 'openai/gpt-4o',
+    messages: [{ role: 'user', content: 'hi' }],
+  });
 });
 
 describe('denied-models service-token admission', () => {
@@ -242,7 +299,6 @@ describe('denied-models service-token admission', () => {
 
   beforeEach(() => {
     process.env.VERCEL_ENV = 'production';
-    process.env.AUTO_ROUTING_DENIED_MODELS_CREDENTIAL_ACCEPT = 'legacy-and-sts';
     installServerSecretRead(installedRead);
   });
 
@@ -266,33 +322,84 @@ describe('denied-models service-token admission', () => {
     return `Bearer ${signed}`;
   }
 
-  it.each(['legacy-and-sts', 'sts-only'])(
-    'admits the signed workload in %s without reading the legacy secret',
-    async mode => {
-      process.env.AUTO_ROUTING_DENIED_MODELS_CREDENTIAL_ACCEPT = mode;
-      jest.mocked(deniedAutoRoutingModelIdsForMember).mockResolvedValue(['fixture/model']);
-      const response = await deniedModels(await bearer(), JSON.stringify(request));
-      expect(response.status).toBe(200);
-      await expect(response.json()).resolves.toEqual({ deniedModelIds: ['fixture/model'] });
-      expect(deniedAutoRoutingModelIdsForMember).toHaveBeenCalledWith(request);
-      expect(installedRead).not.toHaveBeenCalled();
-    }
-  );
+  it('admits only the scoped workload in production without reading the shared secret', async () => {
+    const policy = { deniedModelIds: ['fixture/model'], allowedClassifiers: null };
+    jest.mocked(autoRoutingPolicyForMember).mockResolvedValue(policy);
+    const body = JSON.stringify(request);
+    expect((await deniedModels(`Bearer ${DELIVERED}`, body)).status).toBe(401);
+    const response = await deniedModels(await bearer(), body);
+    expect(response.status).toBe(200);
+    await expect(response.json()).resolves.toEqual(policy);
+    expect(autoRoutingPolicyForMember).toHaveBeenCalledWith(request);
+    expect(installedRead).not.toHaveBeenCalled();
+  });
 
-  it('retains legacy rollback in dual mode and suppresses it in strict mode', async () => {
+  it('accepts the legacy bearer in preview', async () => {
+    process.env.VERCEL_ENV = 'preview';
     expect((await deniedModels(`Bearer ${DELIVERED}`)).status).toBe(400);
-    expect(installedRead).toHaveBeenCalledTimes(1);
-    process.env.AUTO_ROUTING_DENIED_MODELS_CREDENTIAL_ACCEPT = 'sts-only';
-    expect((await deniedModels(`Bearer ${DELIVERED}`)).status).toBe(401);
-    expect(installedRead).toHaveBeenCalledTimes(1);
+    expect((await deniedModels(await bearer())).status).toBe(401);
   });
 
   it('refuses another workload, scope, or a repeated bearer before checking the shared secret', async () => {
-    expect((await deniedModels(await bearer('web'))).status).toBe(403);
+    const wrongWorkload = await deniedModels(await bearer('web'));
+    expect(wrongWorkload.status).toBe(403);
+    expect(wrongWorkload.headers.get('www-authenticate')).toBe(
+      `Bearer error="insufficient_scope", scope="${scope}", resource_metadata="https://ai-gateway.kilo.ai/.well-known/oauth-protected-resource${AUTO_ROUTING_DENIED_MODELS_PATH}"`
+    );
     expect((await deniedModels(await bearer('auto-routing', 'ai-gateway:other'))).status).toBe(403);
     expect((await deniedModels(`${await bearer()}, Bearer ${DELIVERED}`)).status).toBe(400);
     expect(installedRead).not.toHaveBeenCalled();
-    expect(deniedAutoRoutingModelIdsForMember).not.toHaveBeenCalled();
+    expect(autoRoutingPolicyForMember).not.toHaveBeenCalled();
+  });
+
+  it('authenticates benchmark inference under its own scope and never reads the old secret in strict mode', async () => {
+    const scope = STS_AI_GATEWAY_BENCHMARK_CASE_INFERENCE.scope;
+    for (const [workload, tokenScope, status] of [
+      ['auto-routing', scope, 403],
+      ['auto-routing-benchmark', STS_AI_GATEWAY_AUTO_ROUTING_DENIED_MODELS_READ.scope, 403],
+      ['auto-routing-benchmark', scope, 200],
+    ] as const) {
+      const request = await caseInferenceRequest(DELIVERED);
+      request.headers.set('authorization', await bearer(workload, tokenScope));
+      const response = await handleBenchmarkCaseInference(request);
+      expect(response.status).toBe(status);
+      if (status === 403) {
+        expect(response.headers.get('www-authenticate')).toContain('error="insufficient_scope"');
+        await expect(response.json()).resolves.toMatchObject({
+          error: { code: 'insufficient_scope', reason: 'assignment_invalid', retryable: false },
+        });
+      }
+      expect(request.bodyUsed).toBe(status === 200);
+    }
+    const invalid = await caseInference(DELIVERED);
+    expect(invalid.status).toBe(401);
+    expect(invalid.headers.get('www-authenticate')).toContain('resource_metadata=');
+    expect(handleLlmProxyRequest).toHaveBeenCalledTimes(1);
+    expect(installedRead).not.toHaveBeenCalled();
+  });
+
+  it('refuses mixed benchmark credentials before reading the legacy secret', async () => {
+    const scope = STS_AI_GATEWAY_BENCHMARK_CASE_INFERENCE.scope;
+    const mixed = await caseInferenceRequest(DELIVERED);
+    mixed.headers.set(
+      'authorization',
+      `${await bearer('auto-routing-benchmark', scope)}, Bearer ${DELIVERED}`
+    );
+    const refused = await handleBenchmarkCaseInference(mixed);
+    expect(refused.status).toBe(400);
+    expect(refused.headers.get('www-authenticate')).toContain('error="invalid_request"');
+    expect(installedRead).not.toHaveBeenCalled();
+  });
+
+  it('admits only legacy benchmark credentials in preview', async () => {
+    process.env.VERCEL_ENV = 'preview';
+    expect((await caseInference(DELIVERED)).status).toBe(200);
+    expect(installedRead).toHaveBeenCalledTimes(1);
+
+    const invalid = await caseInference('wrong');
+    expect(invalid.status).toBe(401);
+    expect(invalid.headers.get('www-authenticate')).toBeNull();
+    expect(handleBenchmarkCaseInferenceMetadata().status).toBe(404);
   });
 
   it('publishes the canonical metadata only on the production STS arm', async () => {
@@ -304,7 +411,16 @@ describe('denied-models service-token admission', () => {
     });
     process.env.VERCEL_ENV = 'preview';
     expect(handleAutoRoutingDeniedModelsMetadata().status).toBe(404);
-    expect((await deniedModels(await bearer())).status).toBe(500);
-    expect(installedRead).not.toHaveBeenCalled();
+    expect((await deniedModels(await bearer())).status).toBe(401);
+  });
+
+  it('publishes the benchmark metadata with a public cache lifetime', () => {
+    const metadata = handleBenchmarkCaseInferenceMetadata();
+    expect(metadata.status).toBe(200);
+    expect(metadata.headers.get('cache-control')).toBe('public, max-age=300');
+    process.env.VERCEL_ENV = 'preview';
+    const off = handleBenchmarkCaseInferenceMetadata();
+    expect(off.status).toBe(404);
+    expect(off.headers.get('cache-control')).toBeNull();
   });
 });

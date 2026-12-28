@@ -1,38 +1,22 @@
 'use client';
 
 import { useCallback, useEffect, useLayoutEffect, useRef, type RefObject } from 'react';
-import { type OlderMessagesError } from '@kilocode/cloud-agent-sdk';
+import {
+  selectOlderMessagesHeaderState,
+  shouldAnnounceOlderMessagesArrival,
+  shouldTriggerOlderMessagesLoad,
+  type OlderMessagesError,
+} from '@kilocode/cloud-agent-sdk';
+
+export {
+  selectOlderMessagesHeaderState,
+  shouldAnnounceOlderMessagesArrival,
+  shouldTriggerOlderMessagesLoad,
+};
+export type { OlderMessagesHeaderState } from '@kilocode/cloud-agent-sdk';
 
 export const OLDER_MESSAGES_NEAR_TOP_PX = 80;
 export const OLDER_MESSAGES_NEAR_BOTTOM_PX = 100;
-
-type ShouldTriggerOlderMessagesLoadInputs = {
-  hasOlderMessages: boolean;
-  isLoadingOlderMessages: boolean;
-  isInFlight: boolean;
-  olderMessagesError: OlderMessagesError | null;
-};
-
-export function shouldTriggerOlderMessagesLoad({
-  hasOlderMessages,
-  isLoadingOlderMessages,
-  isInFlight,
-  olderMessagesError,
-}: ShouldTriggerOlderMessagesLoadInputs): boolean {
-  if (!hasOlderMessages) {
-    return false;
-  }
-  if (isLoadingOlderMessages) {
-    return false;
-  }
-  if (isInFlight) {
-    return false;
-  }
-  if (olderMessagesError && olderMessagesError.kind !== 'retryable') {
-    return false;
-  }
-  return true;
-}
 
 type ScrollAnchorKey = 'data-scroll-anchor' | 'data-message-id';
 
@@ -95,70 +79,6 @@ export function canAutoloadOlderMessages(
   el: Pick<HTMLElement, 'hidden' | 'clientHeight'>
 ): boolean {
   return !el.hidden && el.clientHeight > 0;
-}
-
-export type OlderMessagesHeaderState =
-  | { kind: 'hidden' }
-  | { kind: 'retryable' }
-  | { kind: 'invalid_data' }
-  | { kind: 'too_large' }
-  | { kind: 'omitted'; count: number };
-
-export function selectOlderMessagesHeaderState({
-  isLoadingOlderMessages,
-  olderMessagesError,
-  olderMessagesOmittedItemCount,
-}: {
-  isLoadingOlderMessages: boolean;
-  olderMessagesError: OlderMessagesError | null;
-  olderMessagesOmittedItemCount: number;
-}): OlderMessagesHeaderState {
-  if (olderMessagesError) {
-    if (olderMessagesError.kind === 'retryable') {
-      return { kind: 'retryable' };
-    }
-    if (olderMessagesError.kind === 'invalid_data') {
-      return { kind: 'invalid_data' };
-    }
-    return { kind: 'too_large' };
-  }
-  if (isLoadingOlderMessages) {
-    if (olderMessagesOmittedItemCount > 0) {
-      return { kind: 'omitted', count: olderMessagesOmittedItemCount };
-    }
-    return { kind: 'hidden' };
-  }
-  if (olderMessagesOmittedItemCount > 0) {
-    return { kind: 'omitted', count: olderMessagesOmittedItemCount };
-  }
-  return { kind: 'hidden' };
-}
-
-type ShouldAnnounceOlderMessagesArrivalInputs = {
-  wasInitialized: boolean;
-  previousCount: number;
-  nextCount: number;
-  previousNewestKey: string | null;
-  nextNewestKey: string | null;
-};
-
-export function shouldAnnounceOlderMessagesArrival({
-  wasInitialized,
-  previousCount,
-  nextCount,
-  previousNewestKey,
-  nextNewestKey,
-}: ShouldAnnounceOlderMessagesArrivalInputs): boolean {
-  if (!wasInitialized) {
-    return false;
-  }
-  if (nextCount <= previousCount) {
-    return false;
-  }
-  if (previousNewestKey == null || nextNewestKey == null) {
-    return false;
-  }
-  return previousNewestKey === nextNewestKey;
 }
 
 type UseOlderMessagesPaginationInputs = {

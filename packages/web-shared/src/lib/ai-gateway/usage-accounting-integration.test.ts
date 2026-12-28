@@ -1,20 +1,26 @@
 import type * as ServerConfig from '@kilocode/web-shared/lib/config.server';
 import type * as UsagePublisher from './usage-publisher';
+import type * as UsagePublicationOutcome from './usage-publication-outcome';
 import type * as UsageProcessing from './processUsage';
+import type * as UsageRecordClient from './usage-record-client';
 import type * as NextServer from 'next/server';
 import type * as NextUnit from 'next/dist/server/app-render/work-unit-async-storage.external';
 import type * as NextWork from 'next/dist/server/app-render/work-async-storage.external';
 import type * as NextAfter from 'next/dist/server/after/after-context';
 import { beforeEach, afterEach, describe, expect, test } from '@jest/globals';
 import { AsyncLocalStorage } from 'node:async_hooks';
-import { createServer } from 'node:http';
 import { PgDialect } from 'drizzle-orm/pg-core';
 import type { SQL } from 'drizzle-orm';
 import type { MicrodollarUsageContext, MicrodollarUsageStats } from './processUsage.types';
-import { toUsageRecordWireBody, type UsageRecordRequest } from '@kilocode/usage-contracts';
+import {
+  ROUTING_OUTCOME_CODES,
+  RoutingUsageMetadataSchema,
+  toUsageRecordWireBody,
+  UsageRecordRequestSchema,
+  type UsageRecordRequest,
+} from '@kilocode/usage-contracts';
 import type { UserForBalance } from '@kilocode/web-shared/lib/user/balance-types';
 
-const nativeFetch = globalThis.fetch;
 const nativeDateNow = Date.now;
 let publisherReportClockMs = 0;
 
@@ -29,17 +35,23 @@ jest.mock('@kilocode/web-shared/lib/drizzle', () => ({
   isUSRegion: () => process.env.VERCEL_REGION === 'sfo1',
   db: {
     transaction: jest.fn(),
-    select: () => ({ from: () => ({ where: () => ({ limit: async () => [] }) }) }),
+    execute: jest.fn(),
+    select: jest.fn(() => ({ from: () => ({ where: () => ({ limit: async () => [] }) }) })),
     query: { microdollar_usage: { findFirst: jest.fn() } },
   },
 }));
 jest.mock('@kilocode/web-shared/lib/config.server', () => ({
   USAGE_INGEST_URL: 'https://usage.example.test/usage',
+  isConfirmedProductionRuntime: () => false,
 }));
 jest.mock('./usage-publisher', () => {
   const actual = jest.requireActual<typeof UsagePublisher>('./usage-publisher');
   return { ...actual, enqueueUsage: jest.fn(actual.enqueueUsage) };
 });
+// The production publisher is pinned to STS; a held token keeps the real publication local.
+jest.mock('@kilocode/web-shared/lib/ai-gateway/usage-publish-token', () => ({
+  usagePublishToken: async () => ({ kind: 'token', token: 'synthetic-publish-token' }),
+}));
 jest.mock('./usage-record-client', () => ({ recordUsageInPrimaryRegion: jest.fn() }));
 jest.mock('@sentry/nextjs', () => ({
   captureException: jest.fn(),
@@ -59,7 +71,6 @@ jest.mock('@kilocode/web-shared/lib/kilo-pass/threshold', () => ({
   getEffectiveKiloPassThreshold: () => null,
 }));
 jest.mock('@kilocode/web-shared/lib/kilo-pass/issuance', () => ({}));
-jest.mock('./usage-daily-rollup-repairs', () => ({ enqueueDailyUsageRollupRepair: jest.fn() }));
 jest.mock('@kilocode/web-shared/lib/kilo-pass-org/consumption', () => ({}));
 jest.mock('@kilocode/web-shared/lib/utils.server', () => ({
   sentryLogger: () => () => {},
@@ -67,7 +78,6 @@ jest.mock('@kilocode/web-shared/lib/utils.server', () => ({
   warnExceptInTest: () => {},
 }));
 jest.mock('./providers/upstream-request', () => ({ fetchGeneration: jest.fn() }));
-jest.mock('./custom-pricing', () => ({ calculateCustomCost_mUsd: () => undefined }));
 jest.mock('@kilocode/web-shared/lib/bouncer/client', () => ({
   normalizeJa4: () => null,
   usageEventWireBody: jest.fn((event: unknown) => event),
@@ -98,17 +108,26 @@ const { workUnitAsyncStorage } = jest.requireActual<typeof NextUnit>(
 );
 const { after } = jest.requireActual<typeof NextServer>('next/server');
 const {
+  insertUsageRecord,
   logMicrodollarUsage,
   logMicrodollarUsageAndReportToBouncer,
   processTokenData,
   saveUsageRelatedDataLocally,
 } = jest.requireActual<typeof UsageProcessing>('./processUsage');
+const { isNothingSentOutcome } = jest.requireActual<typeof UsagePublicationOutcome>(
+  './usage-publication-outcome'
+);
 const publisher = jest.requireMock<typeof UsagePublisher>('./usage-publisher');
 const config = jest.requireMock<typeof ServerConfig>('@kilocode/web-shared/lib/config.server') as {
   USAGE_INGEST_URL: string;
 };
 const { db } = jest.requireMock<{
-  db: { transaction: jest.Mock; query: { microdollar_usage: { findFirst: jest.Mock } } };
+  db: {
+    transaction: jest.Mock;
+    execute: jest.Mock;
+    select: jest.Mock;
+    query: { microdollar_usage: { findFirst: jest.Mock } };
+  };
 }>('@kilocode/web-shared/lib/drizzle');
 const writer = jest.requireMock<{ recordUsageInPrimaryRegion: jest.Mock }>(
   './usage-record-client'
@@ -162,8 +181,7 @@ const context: MicrodollarUsageContext = {
     http_x_vercel_ja4_digest: null,
     http_user_agent: null,
   },
-  promptInfo: { system_prompt_length: 16, system_prompt_kind: null },
-  max_tokens: null,
+  promptInfo: { system_prompt_kind: null },
   isStreaming: false,
   prior_microdollar_usage: 100,
   posthog_distinct_id: 'synthetic-distinct',
@@ -173,7 +191,7 @@ const context: MicrodollarUsageContext = {
   machine_id: null,
   user_byok: false,
   is_free: false,
-  custom_llm_pricing: null,
+  pricing: null,
   has_tools: false,
   feature: null,
   session_id: null,
@@ -185,11 +203,13 @@ const context: MicrodollarUsageContext = {
 };
 let sent: UsageRecordRequest[];
 let info: jest.MockedFunction<typeof console.info>;
+let debug: jest.MockedFunction<typeof console.debug>;
 let completionLogs: string[];
 let attemptLogs: string[];
 let warn: jest.MockedFunction<typeof console.warn>;
 let error: jest.MockedFunction<typeof console.error>;
 let autoTopUpUser: UserForBalance | null;
+let transactionExecute = jest.fn();
 const enabledAutoTopUpUser: UserForBalance = {
   id: 'oauth/synthetic',
   total_microdollars_acquired: 5_000_000,
@@ -253,6 +273,8 @@ beforeEach(() => {
   sent = [];
   autoTopUpUser = null;
   info = jest.fn();
+  debug = jest.fn();
+  jest.spyOn(console, 'debug').mockImplementation((...args) => debug(...args));
   completionLogs = [];
   attemptLogs = [];
   jest.spyOn(console, 'info').mockImplementation((...args) => {
@@ -277,24 +299,25 @@ beforeEach(() => {
     sent.push(JSON.parse(init?.body as string) as UsageRecordRequest);
     return new Response(null, { status: 202 });
   });
+  const executeUsageStatement = async (query: SQL) => {
+    const compiled = new PgDialect().sqlToQuery(query);
+    return {
+      rows: [
+        {
+          usage_id: compiled.params[0],
+          usage_created_at: '2026-04-29 01:16:12.945+00',
+          new_microdollars_used: 1334,
+          kilo_pass_threshold: null,
+          auto_top_up_user: autoTopUpUser,
+        },
+      ],
+    };
+  };
+  transactionExecute = jest.fn(executeUsageStatement);
+  db.execute.mockImplementation(executeUsageStatement);
   db.transaction.mockImplementation(
     async (work: (tx: { execute: (query: SQL) => Promise<unknown> }) => Promise<unknown>) =>
-      work({
-        execute: async query => {
-          const compiled = new PgDialect().sqlToQuery(query);
-          return {
-            rows: [
-              {
-                usage_id: compiled.params[0],
-                usage_created_at: '2026-04-29 01:16:12.945+00',
-                new_microdollars_used: 1334,
-                kilo_pass_threshold: null,
-                auto_top_up_user: autoTopUpUser,
-              },
-            ],
-          };
-        },
-      })
+      work({ execute: transactionExecute })
   );
   writer.mockImplementation(async (payload: UsageRecordRequest) => ({
     kind: 'ok',
@@ -310,6 +333,9 @@ afterEach(() => {
   delete process.env.VERCEL_REGION;
 });
 
+/** The production Usage Ingest origin/path the pinned STS publisher requires, character for character. */
+const PRODUCTION_USAGE_INGEST_URL = 'https://usage-ingest.engineering-e11.workers.dev/usage';
+
 function configureQueueEnvironment(overrides: Record<string, string | undefined> = {}) {
   for (const [key, value] of Object.entries({
     VERCEL_ENV: 'production',
@@ -321,7 +347,13 @@ function configureQueueEnvironment(overrides: Record<string, string | undefined>
     if (value === undefined) delete process.env[key];
     else process.env[key] = value;
   }
-  config.USAGE_INGEST_URL = 'https://usage.example.test/usage';
+  // Production queues are pinned to STS, whose destination is fixed; other deployments keep
+  // testing the legacy secret against the configured test URL.
+  const production =
+    process.env.VERCEL_ENV === 'production' && process.env.VERCEL_TARGET_ENV === 'production';
+  config.USAGE_INGEST_URL = production
+    ? PRODUCTION_USAGE_INGEST_URL
+    : 'https://usage.example.test/usage';
   process.env.USAGE_INGEST_PUBLISH_SECRET = 'synthetic-local-secret';
 }
 
@@ -339,6 +371,29 @@ const personalContext: MicrodollarUsageContext = {
   ...context,
   bouncer: personalBouncer,
 };
+
+describe('shared nothing-sent publication classification', () => {
+  test('classifies only pre-send outcomes as safe for direct fallback', () => {
+    expect(
+      (
+        [
+          { kind: 'not_sent', reason: 'sts_token_denied' },
+          { kind: 'unavailable', reason: 'publisher_not_configured' },
+          { kind: 'unavailable', reason: 'registration_failed' },
+        ] as const
+      ).map(isNothingSentOutcome)
+    ).toEqual([true, true, true]);
+    expect(
+      (
+        [
+          { kind: 'accepted' },
+          { kind: 'unavailable', reason: 'http_401' },
+          { kind: 'unavailable', reason: 'unexpected_rejection', errorName: 'Error' },
+        ] as const
+      ).map(isNothingSentOutcome)
+    ).toEqual([false, false, false]);
+  });
+});
 
 describe('production queued accounting eligibility', () => {
   test.each([
@@ -376,7 +431,7 @@ describe('production queued accounting eligibility', () => {
     {
       name: 'staging target outside production',
       env: { VERCEL_ENV: 'preview', VERCEL_TARGET_ENV: 'staging' },
-      queued: true,
+      queued: false,
     },
   ])('$name uses exactly one existing accounting path', async ({ env, queued }) => {
     configureQueueEnvironment(env);
@@ -396,10 +451,62 @@ describe('production queued accounting eligibility', () => {
       expect(sent[0].core.id).toBe(record?.usageId);
     }
     expect(writer).toHaveBeenCalledTimes(!queued && process.env.VERCEL_REGION === 'sfo1' ? 1 : 0);
-    expect(db.transaction).toHaveBeenCalledTimes(
+    expect(db.transaction).not.toHaveBeenCalled();
+    expect(db.execute).toHaveBeenCalledTimes(
       !queued && process.env.VERCEL_REGION !== 'sfo1' ? 1 : 0
     );
     expect(lifecycle.errors).toEqual([]);
+  });
+
+  test.each([false, true])('emits routing coverage after persistence (queued=%s)', async queued => {
+    if (queued) configureQueueEnvironment();
+    process.env.USAGE_RECORD_COMPLETION_SAMPLE_RATE = '1';
+    const lifecycle = requestLifetime();
+    const { parent_session_id, ...routing_usage } = RoutingUsageMetadataSchema.parse({
+      routing_outcome: ROUTING_OUTCOME_CODES.fallback,
+    });
+    const result = await lifecycle.run(() =>
+      logMicrodollarUsage(
+        { ...stats },
+        {
+          ...personalContext,
+          auto_model: 'kilo-auto/efficient',
+          routing_usage,
+          parent_session_id,
+        }
+      )
+    );
+    lifecycle.close();
+    await lifecycle.drain();
+
+    if (queued) {
+      expect(result?.status).toBe('queued');
+      expect(completionLogs).toHaveLength(0);
+      const payload = UsageRecordRequestSchema.parse(sent[0]);
+      await saveUsageRelatedDataLocally(
+        payload.core,
+        payload.metadata,
+        payload.prior_microdollar_usage,
+        null,
+        null,
+        {
+          entrypoint: 'writer_endpoint',
+          writer_caller: 'queue',
+        }
+      );
+    } else {
+      expect(result?.status).toBe('recorded');
+    }
+
+    expect(completionLogs).toHaveLength(1);
+    expect(JSON.parse(completionLogs[0])).toMatchObject({
+      usage_id: result?.usageId,
+      outcome: 'recorded',
+      entrypoint: queued ? 'writer_endpoint' : 'gateway',
+      auto_routing_tier: 'efficient',
+      routing_fields_expected: ['routing_outcome'],
+      routing_fields_missing: [],
+    });
   });
 
   test.each([
@@ -422,21 +529,37 @@ describe('production queued accounting eligibility', () => {
     expect(writer).not.toHaveBeenCalled();
   });
 
-  test('publication rejection does not fall back to direct accounting', async () => {
-    configureQueueEnvironment();
-    jest.mocked(fetch).mockResolvedValue(new Response(null, { status: 401 }));
-    const lifecycle = requestLifetime();
-    const result = await lifecycle.run(() =>
-      logMicrodollarUsage({ ...stats }, { ...personalContext })
-    );
-    lifecycle.close();
-    await lifecycle.drain();
-    expect(result).toBeNull();
-    expect(fetch).toHaveBeenCalledTimes(1);
-    expect(publisher.enqueueUsage).toHaveBeenCalledTimes(1);
-    expect(db.transaction).not.toHaveBeenCalled();
-    expect(writer).not.toHaveBeenCalled();
-  });
+  test.each([
+    { status: 401, lostResponse: false },
+    { status: 403, lostResponse: false },
+    { status: 403, lostResponse: true },
+  ])(
+    'HTTP $status does not trigger direct accounting (earlier response lost: $lostResponse)',
+    async ({ status, lostResponse }) => {
+      configureQueueEnvironment();
+      if (lostResponse) {
+        jest.spyOn(Math, 'random').mockReturnValue(0);
+        jest.mocked(fetch).mockRejectedValueOnce(new Error('connection reset'));
+      }
+      jest.mocked(fetch).mockResolvedValue(new Response(null, { status }));
+      const lifecycle = requestLifetime();
+      const result = await lifecycle.run(() =>
+        logMicrodollarUsage({ ...stats }, { ...personalContext })
+      );
+      lifecycle.close();
+      await lifecycle.drain();
+      expect(result).toBeNull();
+      expect(fetch).toHaveBeenCalledTimes(lostResponse ? 2 : 1);
+      expect(publisher.enqueueUsage).toHaveBeenCalledTimes(1);
+      expect(error).toHaveBeenCalledWith(
+        'usage accounting publication failed',
+        expect.objectContaining({ reason: `http_${status}` })
+      );
+      expect(db.transaction).not.toHaveBeenCalled();
+      expect(db.execute).not.toHaveBeenCalled();
+      expect(writer).not.toHaveBeenCalled();
+    }
+  );
 
   test.each(['publisher_not_configured', 'registration_failed'])(
     'retains pre-I/O direct fallback for %s',
@@ -451,7 +574,8 @@ describe('production queued accounting eligibility', () => {
       await lifecycle.drain();
       expect(result?.status).toBe('recorded');
       expect(fetch).not.toHaveBeenCalled();
-      expect(db.transaction).toHaveBeenCalledTimes(1);
+      expect(db.transaction).not.toHaveBeenCalled();
+      expect(db.execute).toHaveBeenCalledTimes(1);
       expect(writer).not.toHaveBeenCalled();
     }
   );
@@ -473,7 +597,8 @@ describe('production queued accounting eligibility', () => {
       expect(result?.status).toBe('recorded');
       expect(fetch).not.toHaveBeenCalled();
       expect(writer).toHaveBeenCalledTimes(region === 'sfo1' ? 1 : 0);
-      expect(db.transaction).toHaveBeenCalledTimes(region === 'sfo1' ? 0 : 1);
+      expect(db.transaction).not.toHaveBeenCalled();
+      expect(db.execute).toHaveBeenCalledTimes(region === 'sfo1' ? 0 : 1);
       expect(lifecycle.errors).toEqual([]);
     }
   );
@@ -522,7 +647,8 @@ describe('production queued accounting eligibility', () => {
     await endpoint.drain();
     expect(publisher.enqueueUsage).not.toHaveBeenCalled();
     expect(fetch).not.toHaveBeenCalled();
-    expect(db.transaction).toHaveBeenCalledTimes(1);
+    expect(db.transaction).not.toHaveBeenCalled();
+    expect(db.execute).toHaveBeenCalledTimes(1);
   });
 });
 
@@ -604,43 +730,6 @@ describe('production queued transport details', () => {
     }
   );
 
-  test('selected production mode retries a real HTTP publication with the same finalized identity', async () => {
-    jest.spyOn(Math, 'random').mockReturnValue(0);
-    configureQueueEnvironment();
-    const bodies: UsageRecordRequest[] = [];
-    const server = createServer(async (request, response) => {
-      const chunks: Buffer[] = [];
-      for await (const chunk of request) chunks.push(Buffer.from(chunk));
-      bodies.push(JSON.parse(Buffer.concat(chunks).toString()) as UsageRecordRequest);
-      response.writeHead(bodies.length === 1 ? 503 : 202).end();
-    });
-    await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve));
-    try {
-      const address = server.address();
-      if (!address || typeof address === 'string') throw new Error('Missing local HTTP address');
-      config.USAGE_INGEST_URL = `http://127.0.0.1:${address.port}/usage`;
-      jest.mocked(fetch).mockImplementation(nativeFetch);
-      const lifetime = requestLifetime();
-      const result = await lifetime.run(() =>
-        logMicrodollarUsage({ ...stats }, { ...personalContext })
-      );
-      lifetime.close();
-      await lifetime.drain();
-      expect(result).toMatchObject({ status: 'queued', usageId: bodies[0].core.id });
-      expect(bodies).toHaveLength(2);
-      expect(bodies[0]).toEqual(bodies[1]);
-      expect(bodies[0].metadata.id).toBe(bodies[0].core.id);
-      expect(publisher.enqueueUsage).toHaveBeenCalledTimes(1);
-      expect(writer).not.toHaveBeenCalled();
-      expect(db.transaction).not.toHaveBeenCalled();
-      expect(lifetime.errors).toEqual([]);
-    } finally {
-      await new Promise<void>((resolve, reject) =>
-        server.close(error => (error ? reject(error) : resolve()))
-      );
-    }
-  });
-
   test('selected missing_config writes the row directly instead of dropping it', async () => {
     configureQueueEnvironment();
     config.USAGE_INGEST_URL = '';
@@ -706,7 +795,7 @@ describe('production queued transport details', () => {
 
   test('writes every unconfigured-publisher row but reports at most once per interval', async () => {
     configureQueueEnvironment();
-    delete process.env.USAGE_INGEST_PUBLISH_SECRET;
+    config.USAGE_INGEST_URL = '';
     const record = async () => {
       const lifetime = requestLifetime();
       const result = await lifetime.run(() =>
@@ -829,12 +918,10 @@ describe('gateway accounting integration', () => {
     ['fra1', 'sfo1'].flatMap(region =>
       [undefined, 'false', 'true'].map(master => ({ region, master }))
     )
-  )('staging $region queues with retired master=$master', async ({ region, master }) => {
+  )('production $region queues with retired master=$master', async ({ region, master }) => {
     configureQueueEnvironment({
       USAGE_QUEUE_ONLY_ENABLED: master,
       VERCEL_REGION: region,
-      VERCEL_ENV: 'preview',
-      VERCEL_TARGET_ENV: 'staging',
     });
     const lifecycle = requestLifetime();
     const record = await lifecycle.run(() => logMicrodollarUsage({ ...stats }, { ...context }));
@@ -907,9 +994,7 @@ describe('gateway accounting integration', () => {
   test.each(['fra1', 'sfo1'])(
     '%s sends the exact finalized event once, with one ID and complete bouncer data',
     async region => {
-      process.env.VERCEL_TARGET_ENV = 'staging';
-      process.env.VERCEL_ENV = 'preview';
-      process.env.VERCEL_REGION = region;
+      configureQueueEnvironment({ VERCEL_REGION: region });
       const lifecycle = requestLifetime();
       const event = { request_id: 'synthetic-request', payload: { cost: 0 } };
       const record = await lifecycle.run(() =>
@@ -948,7 +1033,7 @@ describe('gateway accounting integration', () => {
       expect(writer).not.toHaveBeenCalled();
       expect(db.transaction).not.toHaveBeenCalled();
       expect(outbox.enqueueBouncerUsageEvent).not.toHaveBeenCalled();
-      expect(info).toHaveBeenCalledWith('usage accounting queued', {
+      expect(debug).toHaveBeenCalledWith('usage accounting queued', {
         execution_region: process.env.VERCEL_REGION,
         usageId: record?.usageId,
       });
@@ -967,7 +1052,8 @@ describe('gateway accounting integration', () => {
     lifecycle.close();
     await lifecycle.drain();
     expect(sent).toHaveLength(0);
-    expect(db.transaction).toHaveBeenCalledTimes(1);
+    expect(db.transaction).not.toHaveBeenCalled();
+    expect(db.execute).toHaveBeenCalledTimes(1);
     const payload: UsageRecordRequest = writer.mock.calls[0][0];
     expect(payload.core.id).toBe(record?.usageId);
     const endpoint = requestLifetime();
@@ -1003,12 +1089,46 @@ describe('gateway accounting integration', () => {
     );
   });
 
+  test('SFO reconciles locally under the same id when the handoff acknowledges another record', async () => {
+    process.env.VERCEL_REGION = 'sfo1';
+    process.env.INTERNAL_API_SECRET = 'synthetic-internal-secret';
+    writer.mockImplementation(
+      jest.requireActual<typeof UsageRecordClient>('./usage-record-client')
+        .recordUsageInPrimaryRegion
+    );
+    jest.mocked(fetch).mockImplementation(async (_url, init) => {
+      sent.push(JSON.parse(init?.body as string) as UsageRecordRequest);
+      return Response.json({
+        status: 'recorded',
+        result: {
+          usageId: '0198f0b4-3f2a-7c3d-9e51-2f6b8c1d4a71',
+          createdAt: '2026-04-29T01:16:12.945Z',
+          newMicrodollarsUsed: 1334,
+        },
+      });
+    });
+
+    const record = await logMicrodollarUsage({ ...stats }, { ...context });
+
+    expect(record?.status).toBe('recorded');
+    expect(sent).toHaveLength(1);
+    expect(sent[0].core.id).toBe(record?.usageId);
+    expect(error).toHaveBeenCalledWith(
+      'usage record handoff to primary region failed; falling back to local write',
+      { reason: 'mismatched_usage_id', usageId: record?.usageId }
+    );
+    expect(db.execute).toHaveBeenCalledTimes(1);
+    expect(new PgDialect().sqlToQuery(db.execute.mock.calls[0][0]).params[0]).toBe(record?.usageId);
+    expect(publisher.enqueueUsage).not.toHaveBeenCalled();
+  });
+
   test('Frankfurt direct writes emit the shared completion without publishing', async () => {
     const record = await logMicrodollarUsage({ ...stats }, { ...context });
     expect(record).not.toBeNull();
     expect(writer).not.toHaveBeenCalled();
     expect(publisher.enqueueUsage).not.toHaveBeenCalled();
-    expect(db.transaction).toHaveBeenCalledTimes(1);
+    expect(db.transaction).not.toHaveBeenCalled();
+    expect(db.execute).toHaveBeenCalledTimes(1);
     expect(completionLogs).toHaveLength(1);
     expect(JSON.parse(completionLogs[0])).toEqual({
       level: 'info',
@@ -1024,12 +1144,36 @@ describe('gateway accounting integration', () => {
     });
   });
 
+  test('personal usage writes execute a single direct statement without a transaction', async () => {
+    const record = await logMicrodollarUsage({ ...stats }, { ...personalContext });
+
+    expect(record?.status).toBe('recorded');
+    expect(db.transaction).not.toHaveBeenCalled();
+    expect(db.execute).toHaveBeenCalledTimes(1);
+    const compiled = new PgDialect().sqlToQuery(db.execute.mock.calls[0][0] as SQL);
+    expect(compiled.sql).not.toContain('idle_in_transaction_session_timeout');
+  });
+
+  test('transactional usage writes fold the idle timeout into the CTE without another round trip', async () => {
+    const record = await logMicrodollarUsage(
+      { ...stats },
+      { ...personalContext },
+      { request_id: 'synthetic-transaction', payload: { cost: 1234 } }
+    );
+
+    expect(record?.status).toBe('recorded');
+    expect(db.transaction).toHaveBeenCalledTimes(1);
+    expect(transactionExecute).toHaveBeenCalledTimes(1);
+    expect(db.execute).not.toHaveBeenCalled();
+    const compiled = new PgDialect().sqlToQuery(transactionExecute.mock.calls[0][0] as SQL);
+    expect(compiled.sql).toContain("'idle_in_transaction_session_timeout'");
+    expect(compiled.params).toContain('60000ms');
+  });
+
   test.each([false, true])(
     'processTokenData preserves final free/BYOK costs (BYOK=%s)',
     async byok => {
-      process.env.VERCEL_TARGET_ENV = 'staging';
-      process.env.VERCEL_ENV = 'preview';
-      process.env.VERCEL_REGION = 'sfo1';
+      configureQueueEnvironment({ VERCEL_REGION: 'sfo1' });
       const lifecycle = requestLifetime();
       const ctx = {
         ...context,
@@ -1078,9 +1222,7 @@ describe('gateway accounting integration', () => {
   ])(
     'processTokenData keeps the response finish_reason only when the generation lookup has none ($generationFinishReason)',
     async ({ generationFinishReason, expected }) => {
-      process.env.VERCEL_TARGET_ENV = 'staging';
-      process.env.VERCEL_ENV = 'preview';
-      process.env.VERCEL_REGION = 'sfo1';
+      configureQueueEnvironment({ VERCEL_REGION: 'sfo1' });
       fetchGeneration.mockResolvedValue({
         data: {
           id: 'synthetic-message',
@@ -1117,10 +1259,7 @@ describe('queued usage accounting', () => {
     ['', 'unknown'],
     [undefined, 'unknown'],
   ])('logs %s publication failure in execution region %s', async (region, expectedRegion) => {
-    process.env.VERCEL_TARGET_ENV = 'staging';
-    process.env.VERCEL_ENV = 'preview';
-    if (region === undefined) delete process.env.VERCEL_REGION;
-    else process.env.VERCEL_REGION = region;
+    configureQueueEnvironment({ VERCEL_REGION: region });
     jest
       .mocked(publisher.enqueueUsage)
       .mockResolvedValue({ kind: 'unavailable', reason: 'http_401' });
@@ -1137,22 +1276,24 @@ describe('queued usage accounting', () => {
     expect(publisher.enqueueUsage).toHaveBeenCalledTimes(1);
     expect(writer).not.toHaveBeenCalled();
     expect(db.transaction).not.toHaveBeenCalled();
+    expect(db.execute).not.toHaveBeenCalled();
     expect(info).not.toHaveBeenCalled();
+    expect(sentry.captureMessage).not.toHaveBeenCalled();
   });
 
   test.each([
-    [undefined, 'staging', 'preview', true],
-    ['false', 'staging', 'preview', true],
-    ['TRUE', 'staging', 'preview', true],
-    ['1', 'staging', 'preview', true],
+    [undefined, 'production', 'production', true],
+    ['false', 'production', 'production', true],
+    ['TRUE', 'production', 'production', true],
+    ['1', 'production', 'production', true],
     ['true', undefined, undefined, false],
     ['true', 'preview', 'preview', false],
     ['true', 'production', 'production', true],
     ['true', 'production', undefined, false],
     ['true', 'STAGING', 'preview', false],
     ['true', 'staging', 'production', false],
-    ['true', 'staging', 'preview', true],
-    ['true', 'staging', undefined, true],
+    ['true', 'staging', 'preview', false],
+    ['true', 'staging', undefined, false],
   ])(
     'retired master %s / target %s / Vercel %s selects queue=%s',
     async (flag, target, vercel, enabled) => {
@@ -1168,6 +1309,12 @@ describe('queued usage accounting', () => {
           else process.env[key] = String(value);
         }
         const lifecycle = requestLifetime();
+        // Production queues publish over the pinned STS destination; other selections stay on the
+        // legacy secret path this suite stubs.
+        config.USAGE_INGEST_URL =
+          target === 'production' && vercel === 'production'
+            ? PRODUCTION_USAGE_INGEST_URL
+            : 'https://usage.example.test/usage';
         const result = await lifecycle.run(() => logMicrodollarUsage({ ...stats }, { ...context }));
         lifecycle.close();
         await lifecycle.drain();
@@ -1189,11 +1336,7 @@ describe('queued usage accounting', () => {
   ])(
     '%s confirmed acceptance logs execution region %s and queues once without a direct write',
     async (region, expectedRegion) => {
-      process.env.VERCEL_TARGET_ENV = 'staging';
-      process.env.VERCEL_ENV = 'preview';
-
-      if (region === undefined) delete process.env.VERCEL_REGION;
-      else process.env.VERCEL_REGION = region;
+      configureQueueEnvironment({ VERCEL_REGION: region });
       const lifecycle = requestLifetime();
       const event = { request_id: 'synthetic-request', payload: { cost: 1234 } };
       const record = await lifecycle.run(() =>
@@ -1218,7 +1361,7 @@ describe('queued usage accounting', () => {
       expect(writer).not.toHaveBeenCalled();
       expect(db.transaction).not.toHaveBeenCalled();
       expect(outbox.enqueueBouncerUsageEvent).not.toHaveBeenCalled();
-      expect(info).toHaveBeenCalledWith('usage accounting queued', {
+      expect(debug).toHaveBeenCalledWith('usage accounting queued', {
         execution_region: expectedRegion,
         usageId: record?.usageId,
       });
@@ -1237,9 +1380,7 @@ describe('queued usage accounting', () => {
     'Next accounting lifetime awaits $region HTTP $status from $mode work',
     async ({ region, mode, status }) => {
       if (status === 503) jest.spyOn(Math, 'random').mockReturnValue(0);
-      process.env.VERCEL_TARGET_ENV = 'staging';
-      process.env.VERCEL_ENV = 'preview';
-      process.env.VERCEL_REGION = region;
+      configureQueueEnvironment({ VERCEL_REGION: region });
       const lifecycle = requestLifetime();
       const acceptance = Promise.withResolvers<Response>();
       const generation = Promise.withResolvers<void>();
@@ -1281,6 +1422,7 @@ describe('queued usage accounting', () => {
         });
       }
       expect(db.transaction).not.toHaveBeenCalled();
+      expect(db.execute).not.toHaveBeenCalled();
       expect(writer).not.toHaveBeenCalled();
       expect(lifecycle.errors).toEqual([]);
     }
@@ -1294,9 +1436,7 @@ describe('queued usage accounting', () => {
       let drain: Promise<void> | undefined;
       try {
         jest.spyOn(Math, 'random').mockReturnValue(0.5);
-        process.env.VERCEL_TARGET_ENV = 'staging';
-        process.env.VERCEL_ENV = 'preview';
-        process.env.VERCEL_REGION = region;
+        configureQueueEnvironment({ VERCEL_REGION: region });
         const secondAttempt = Promise.withResolvers<void>();
         jest.mocked(fetch).mockResolvedValueOnce(new Response(null, { status: 503 }));
         jest.mocked(fetch).mockImplementation(() => {
@@ -1363,7 +1503,6 @@ describe('queued usage accounting', () => {
   ];
   const failures = [
     'missing_url',
-    'missing_secret',
     'http_401',
     'http_503',
     'timeout',
@@ -1393,9 +1532,7 @@ describe('queued usage accounting', () => {
       async ({ region, failure }) => {
         if (['http_503', 'timeout', 'transport_failure'].includes(failure))
           jest.spyOn(Math, 'random').mockReturnValue(0);
-        process.env.VERCEL_TARGET_ENV = 'staging';
-        process.env.VERCEL_ENV = 'preview';
-        process.env.VERCEL_REGION = region;
+        configureQueueEnvironment({ VERCEL_REGION: region });
         fetchGeneration.mockResolvedValue(null);
         if (failure === 'timeout') {
           const nativeTimeout = AbortSignal.timeout;
@@ -1480,7 +1617,13 @@ describe('queued usage accounting', () => {
             expect(db.transaction).not.toHaveBeenCalled();
           } else {
             expect(writer).not.toHaveBeenCalled();
-            expect(db.transaction).toHaveBeenCalledTimes(1);
+            if (reportsUsage) {
+              expect(db.transaction).toHaveBeenCalledTimes(1);
+              expect(db.execute).not.toHaveBeenCalled();
+            } else {
+              expect(db.transaction).not.toHaveBeenCalled();
+              expect(db.execute).toHaveBeenCalledTimes(1);
+            }
           }
           expect(error).not.toHaveBeenCalled();
           expect(warn).toHaveBeenCalledWith('usage accounting queue publisher not configured', {
@@ -1503,10 +1646,11 @@ describe('queued usage accounting', () => {
           // The attached event rides the direct write, so the gateway never reports it.
           expect(report).not.toHaveBeenCalled();
         } else {
-          // The queue may hold the event, so no direct write and no second Bouncer report.
+          // The queue may hold the event. Skip the direct write and report to Bouncer separately.
           expect(record).toBeNull();
           expect(writer).not.toHaveBeenCalled();
           expect(db.transaction).not.toHaveBeenCalled();
+          expect(db.execute).not.toHaveBeenCalled();
           expect(error).toHaveBeenCalledTimes(1);
           expect(error).toHaveBeenCalledWith('usage accounting publication failed', {
             execution_region: process.env.VERCEL_REGION,
@@ -1550,9 +1694,7 @@ describe('queued usage accounting', () => {
     )(
       '$region / $missing falls back to direct accounting instead of dropping usage',
       async ({ region, missing }) => {
-        process.env.VERCEL_TARGET_ENV = 'staging';
-        process.env.VERCEL_ENV = 'preview';
-        process.env.VERCEL_REGION = region;
+        configureQueueEnvironment({ VERCEL_REGION: region });
         fetchGeneration.mockResolvedValue(null);
         const lifecycle = requestLifetime(false);
         const work = () => run({ ...stats }, { ...watchedContext });
@@ -1580,9 +1722,16 @@ describe('queued usage accounting', () => {
           expect(bouncer.deliverBouncerUsageEventNow).not.toHaveBeenCalled();
         } else {
           expect(writer).not.toHaveBeenCalled();
-          expect(db.transaction).toHaveBeenCalledTimes(1);
+          if (reportsUsage) {
+            expect(db.transaction).toHaveBeenCalledTimes(1);
+            expect(db.execute).not.toHaveBeenCalled();
+          } else {
+            expect(db.transaction).not.toHaveBeenCalled();
+            expect(db.execute).toHaveBeenCalledTimes(1);
+          }
           expect(outbox.enqueueBouncerUsageEvent).toHaveBeenCalledTimes(reportsUsage ? 1 : 0);
-          expect(bouncer.deliverBouncerUsageEventNow).toHaveBeenCalledTimes(reportsUsage ? 1 : 0);
+          // Without a request lifetime the committed row stays pending for the cron drainer.
+          expect(bouncer.deliverBouncerUsageEventNow).not.toHaveBeenCalled();
         }
         expect(report).not.toHaveBeenCalled();
         expect(sentry.captureMessage).not.toHaveBeenCalled();
@@ -1614,9 +1763,7 @@ describe('queued usage accounting', () => {
     'Bouncer $region HTTP $status spendWatch=$spendWatch avoids gateway outbox delivery',
     async ({ region, spendWatch, status }) => {
       if (status === 503) jest.spyOn(Math, 'random').mockReturnValue(0);
-      process.env.VERCEL_TARGET_ENV = 'staging';
-      process.env.VERCEL_ENV = 'preview';
-      process.env.VERCEL_REGION = region;
+      configureQueueEnvironment({ VERCEL_REGION: region });
       jest.mocked(fetch).mockImplementation(async (_url, init) => {
         sent.push(JSON.parse(init?.body as string) as UsageRecordRequest);
         return new Response(null, { status });
@@ -1662,6 +1809,7 @@ describe('queued usage accounting', () => {
       );
       expect(writer).not.toHaveBeenCalled();
       expect(db.transaction).not.toHaveBeenCalled();
+      expect(db.execute).not.toHaveBeenCalled();
       expect(outbox.enqueueBouncerUsageEvent).not.toHaveBeenCalled();
       expect(lifecycle.errors).toEqual([]);
     }
@@ -1679,7 +1827,8 @@ describe('queued usage accounting', () => {
     expect(record?.status).toBe('recorded');
     expect(publisher.enqueueUsage).not.toHaveBeenCalled();
     expect(writer).toHaveBeenCalledTimes(region === 'sfo1' ? 1 : 0);
-    expect(db.transaction).toHaveBeenCalledTimes(region === 'fra1' ? 1 : 0);
+    expect(db.transaction).not.toHaveBeenCalled();
+    expect(db.execute).toHaveBeenCalledTimes(region === 'fra1' ? 1 : 0);
     expect(error).not.toHaveBeenCalled();
   });
 
@@ -1703,6 +1852,83 @@ describe('queued usage accounting', () => {
     expect(report).toHaveBeenCalledTimes(1);
     expect(lifecycle.errors).toEqual([]);
   });
+});
+
+test('post-commit Bouncer delivery is deferred without blocking the accounting write', async () => {
+  process.env.VERCEL_TARGET_ENV = 'preview';
+  process.env.VERCEL_ENV = 'preview';
+  process.env.VERCEL_REGION = 'fra1';
+  const delivery = Promise.withResolvers<boolean>();
+  bouncer.deliverBouncerUsageEventNow.mockImplementation(() => delivery.promise);
+  const lifecycle = requestLifetime();
+
+  const record = await Promise.race([
+    lifecycle.run(() =>
+      logMicrodollarUsageAndReportToBouncer(
+        { ...stats },
+        {
+          ...context,
+          bouncer: {
+            requestId: 'synthetic-request',
+            occurredAt: new Date(),
+            accountId: 'user:synthetic',
+            spendWatch: true,
+            clientAttributed: false,
+            requestedLogprobs: false,
+            samples: 1,
+            promptSimHash: null,
+          },
+        }
+      )
+    ),
+    new Promise<'blocked'>(resolve => setImmediate(() => resolve('blocked'))),
+  ]);
+
+  expect(record).toMatchObject({ status: 'recorded' });
+  expect(outbox.enqueueBouncerUsageEvent).toHaveBeenCalledTimes(1);
+
+  lifecycle.close();
+  const drain = lifecycle.drain();
+  await new Promise(resolve => setImmediate(resolve));
+  expect(bouncer.deliverBouncerUsageEventNow).toHaveBeenCalledTimes(1);
+  delivery.resolve(true);
+  await drain;
+  expect(lifecycle.errors).toEqual([]);
+});
+
+test('post-commit Bouncer delivery registers from inside a late after() callback', async () => {
+  process.env.VERCEL_TARGET_ENV = 'preview';
+  process.env.VERCEL_ENV = 'preview';
+  process.env.VERCEL_REGION = 'fra1';
+  const lifecycle = requestLifetime();
+  let record: Awaited<ReturnType<typeof logMicrodollarUsageAndReportToBouncer>> = null;
+
+  lifecycle.run(() =>
+    after(async () => {
+      record = await logMicrodollarUsageAndReportToBouncer(
+        { ...stats },
+        {
+          ...context,
+          bouncer: {
+            requestId: 'synthetic-request',
+            occurredAt: new Date(),
+            accountId: 'user:synthetic',
+            spendWatch: true,
+            clientAttributed: false,
+            requestedLogprobs: false,
+            samples: 1,
+            promptSimHash: null,
+          },
+        }
+      );
+    })
+  );
+  lifecycle.close();
+  await lifecycle.drain();
+
+  expect(record).toMatchObject({ status: 'recorded' });
+  expect(bouncer.deliverBouncerUsageEventNow).toHaveBeenCalledTimes(1);
+  expect(lifecycle.errors).toEqual([]);
 });
 
 test('unexpected post-commit Bouncer failure preserves recorded accounting and cron ownership', async () => {
@@ -1743,6 +1969,203 @@ test('unexpected post-commit Bouncer failure preserves recorded accounting and c
   expect(lifecycle.errors).toEqual([]);
 });
 
+describe('usage write commit callback', () => {
+  const bouncerEvent = { request_id: 'synthetic-request', payload: { synthetic: true } };
+
+  function usageFixture() {
+    const id = '00000000-0000-4000-8000-000000000001';
+    const createdAt = '2026-08-05T10:11:12.945Z';
+    return UsageRecordRequestSchema.parse({
+      core: {
+        ...Object.fromEntries(
+          Object.keys(UsageRecordRequestSchema.shape.core.shape).map(key => [key, null])
+        ),
+        id,
+        kilo_user_id: '00000000-0000-4000-8000-000000000002',
+        created_at: createdAt,
+        cost: 100,
+        input_tokens: 10,
+        output_tokens: 20,
+        cache_write_tokens: 0,
+        cache_hit_tokens: 0,
+        has_error: false,
+      },
+      metadata: {
+        ...Object.fromEntries(
+          Object.keys(UsageRecordRequestSchema.shape.metadata.shape).map(key => [key, null])
+        ),
+        id,
+        created_at: createdAt,
+        is_user_byok: false,
+      },
+      prior_microdollar_usage: 0,
+      posthog_distinct_id: null,
+    });
+  }
+
+  test('saveUsageRelatedDataLocally invokes onCommit after commit and before post-commit work', async () => {
+    const { core, metadata } = usageFixture();
+    const events: string[] = [];
+    let pendingDuringCommit = -1;
+    transactionExecute.mockImplementationOnce(async query => {
+      events.push('execute');
+      const compiled = new PgDialect().sqlToQuery(query as SQL);
+      return {
+        rows: [
+          {
+            usage_id: compiled.params[0],
+            usage_created_at: '2026-08-05 10:11:12.945+00',
+            new_microdollars_used: '1334',
+            kilo_pass_threshold: null,
+            auto_top_up_user: null,
+            is_first_usage: false,
+          },
+        ],
+      };
+    });
+    outbox.enqueueBouncerUsageEvent.mockImplementationOnce(async () => {
+      events.push('enqueue');
+    });
+    const lifecycle = requestLifetime();
+    const onCommit = jest.fn(() => {
+      events.push('onCommit');
+      pendingDuringCommit = lifecycle.pending.length;
+    });
+
+    const outcome = await lifecycle.run(() =>
+      saveUsageRelatedDataLocally(
+        core,
+        metadata,
+        0,
+        null,
+        bouncerEvent,
+        { entrypoint: 'writer_endpoint', writer_caller: 'queue' },
+        { onCommit }
+      )
+    );
+
+    expect(outcome).toMatchObject({ usageId: core.id, wasRedelivery: false });
+    expect(events).toEqual(['execute', 'enqueue', 'onCommit']);
+    expect(pendingDuringCommit).toBe(0);
+    expect(lifecycle.pending).toHaveLength(1);
+    expect(onCommit).toHaveBeenCalledTimes(1);
+
+    lifecycle.close();
+    await lifecycle.drain();
+    expect(bouncer.deliverBouncerUsageEventNow).toHaveBeenCalledTimes(1);
+    expect(lifecycle.errors).toEqual([]);
+  });
+
+  test('does not invoke onCommit for a redelivery or a failed write', async () => {
+    const { core, metadata } = usageFixture();
+    const onCommit = jest.fn();
+    const duplicate = Object.assign(new Error('synthetic duplicate'), {
+      code: '23505',
+      table: 'microdollar_usage',
+    });
+    transactionExecute.mockRejectedValue(duplicate);
+    db.select.mockReturnValueOnce({
+      from: () => ({ where: () => ({ limit: async () => [{ id: core.id }] }) }),
+    });
+
+    const redelivered = await insertUsageRecord(core, metadata, bouncerEvent, 0, { onCommit });
+    expect(redelivered).toMatchObject({ usageId: core.id, wasRedelivery: true });
+    expect(onCommit).not.toHaveBeenCalled();
+
+    const unavailable = Object.assign(new Error('synthetic unavailable'), { code: '57P01' });
+    transactionExecute.mockRejectedValue(unavailable);
+    const failed = await insertUsageRecord(core, metadata, bouncerEvent, 0, { onCommit });
+    expect(failed).toBeNull();
+    expect(onCommit).not.toHaveBeenCalled();
+  });
+
+  test('a no-op single-record insert reports a redelivery without onCommit', async () => {
+    const { core, metadata } = usageFixture();
+    const onCommit = jest.fn();
+    transactionExecute.mockResolvedValueOnce({ rows: [] });
+    db.select.mockReturnValueOnce({
+      from: () => ({ where: () => ({ limit: async () => [{ id: core.id }] }) }),
+    });
+
+    const redelivered = await insertUsageRecord(core, metadata, bouncerEvent, 0, { onCommit });
+    expect(redelivered).toEqual({
+      usageId: core.id,
+      createdAt: core.created_at,
+      newMicrodollarsUsed: null,
+      wasRedelivery: true,
+      isFirstUsage: false,
+    });
+    expect(onCommit).not.toHaveBeenCalled();
+    expect(outbox.enqueueBouncerUsageEvent).not.toHaveBeenCalled();
+  });
+
+  test('a no-op single-record insert owned by another user reports and returns null', async () => {
+    const { core, metadata } = usageFixture();
+    const onCommit = jest.fn();
+    transactionExecute.mockResolvedValueOnce({ rows: [] });
+    db.select.mockReturnValueOnce({
+      from: () => ({ where: () => ({ limit: async () => [] }) }),
+    });
+
+    const outcome = await insertUsageRecord(core, metadata, bouncerEvent, 0, { onCommit });
+    expect(outcome).toBeNull();
+    expect(onCommit).not.toHaveBeenCalled();
+    expect(outbox.enqueueBouncerUsageEvent).not.toHaveBeenCalled();
+    expect(error).toHaveBeenCalledWith('insertUsageRecord failed', {
+      usageId: core.id,
+      error: {
+        name: 'Error',
+        code: '23505',
+        constraint: 'PK_a71b90d910e7882358c3defe8e2',
+        table: 'microdollar_usage',
+        routine: null,
+      },
+    });
+    expect(sentry.captureException).toHaveBeenCalledWith(
+      expect.objectContaining({
+        message: 'insertUsageRecord failed (code=23505 constraint=PK_a71b90d910e7882358c3defe8e2)',
+      }),
+      expect.objectContaining({
+        tags: expect.objectContaining({
+          source: 'insertUsageRecord',
+          databaseErrorCode: '23505',
+        }),
+      })
+    );
+  });
+
+  test('isolates a throwing onCommit callback and still runs post-commit work', async () => {
+    const { core, metadata } = usageFixture();
+    const lifecycle = requestLifetime();
+    const onCommit = jest.fn(() => {
+      throw new Error('synthetic onCommit failure');
+    });
+
+    const outcome = await lifecycle.run(() =>
+      insertUsageRecord(core, metadata, bouncerEvent, 0, { onCommit })
+    );
+
+    expect(outcome).toMatchObject({ usageId: core.id, wasRedelivery: false });
+    expect(onCommit).toHaveBeenCalledTimes(1);
+    expect(error).toHaveBeenCalledWith('post-commit onCommit callback failed', {
+      databaseErrorCode: null,
+    });
+    expect(sentry.captureException).toHaveBeenCalledWith(
+      expect.objectContaining({ message: 'post-commit onCommit callback failed' }),
+      expect.objectContaining({
+        tags: { source: 'postCommitOnCommit' },
+        extra: { usageId: core.id, databaseErrorCode: null },
+      })
+    );
+    expect(lifecycle.pending).toHaveLength(1);
+
+    lifecycle.close();
+    await lifecycle.drain();
+    expect(bouncer.deliverBouncerUsageEventNow).toHaveBeenCalledTimes(1);
+    expect(lifecycle.errors).toEqual([]);
+  });
+});
+
 describe('prompt ordinary Bouncer reports for the selected queue transport', () => {
   const client = jest.requireMock<{ reportUsageEvent: jest.Mock; usageEventWireBody: jest.Mock }>(
     '@kilocode/web-shared/lib/bouncer/client'
@@ -1750,14 +2173,6 @@ describe('prompt ordinary Bouncer reports for the selected queue transport', () 
   const selected = [
     { name: 'production SFO', env: {} },
     { name: 'production FRA', env: { VERCEL_REGION: 'fra1' } },
-    {
-      name: 'staging FRA',
-      env: { VERCEL_ENV: 'preview', VERCEL_TARGET_ENV: 'staging', VERCEL_REGION: 'fra1' },
-    },
-    {
-      name: 'staging SFO',
-      env: { VERCEL_ENV: 'preview', VERCEL_TARGET_ENV: 'staging', VERCEL_REGION: 'sfo1' },
-    },
   ];
   beforeEach(() => {
     client.reportUsageEvent.mockResolvedValue(undefined);
@@ -1923,6 +2338,7 @@ describe('prompt ordinary Bouncer reports for the selected queue transport', () 
     const committed = Promise.withResolvers<void>();
     const originalWriter = writer.getMockImplementation();
     const originalTransaction = db.transaction.getMockImplementation();
+    const originalExecute = db.execute.getMockImplementation();
     writer.mockImplementation(async (...args: unknown[]) => {
       started.resolve();
       await committed.promise;
@@ -1932,6 +2348,11 @@ describe('prompt ordinary Bouncer reports for the selected queue transport', () 
       started.resolve();
       await committed.promise;
       return originalTransaction?.(...args);
+    });
+    db.execute.mockImplementation(async (...args: unknown[]) => {
+      started.resolve();
+      await committed.promise;
+      return originalExecute?.(...args);
     });
     const lifecycle = requestLifetime();
     const work = lifecycle.run(() =>
@@ -1949,7 +2370,8 @@ describe('prompt ordinary Bouncer reports for the selected queue transport', () 
     await lifecycle.drain();
     expect(client.reportUsageEvent).toHaveBeenCalledTimes(1);
     expect(writer).toHaveBeenCalledTimes(process.env.VERCEL_REGION === 'sfo1' ? 1 : 0);
-    expect(db.transaction).toHaveBeenCalledTimes(process.env.VERCEL_REGION === 'sfo1' ? 0 : 1);
+    expect(db.transaction).not.toHaveBeenCalled();
+    expect(db.execute).toHaveBeenCalledTimes(process.env.VERCEL_REGION === 'sfo1' ? 0 : 1);
     expect(lifecycle.errors).toEqual([]);
   });
 
@@ -1987,7 +2409,8 @@ describe('prompt ordinary Bouncer reports for the selected queue transport', () 
       expect(writer).toHaveBeenCalledTimes(
         failuresThatFallBack && process.env.VERCEL_REGION === 'sfo1' ? 1 : 0
       );
-      expect(db.transaction).toHaveBeenCalledTimes(
+      expect(db.transaction).not.toHaveBeenCalled();
+      expect(db.execute).toHaveBeenCalledTimes(
         failuresThatFallBack && process.env.VERCEL_REGION === 'fra1' ? 1 : 0
       );
       // An ordinary event carries no durable Bouncer payload, so the direct write enqueues none.

@@ -1,12 +1,10 @@
 import { createHmac } from 'node:crypto';
 import { TRPCError } from '@trpc/server';
-import {
-  PERMISSION_POLICY_MAX_AGE_SECONDS,
-  PermissionPolicyExecutionOsSchema,
-} from '@kilocode/web-shared/lib/organizations/group-policies/permission-policy/permission-policy.schema';
-import { getNamedPolicyMemberSnapshot } from '@kilocode/web-shared/lib/organizations/group-policies/permission-policy/named-policy.server';
+import { PermissionPolicyExecutionOsSchema } from '@kilocode/web-shared/lib/organizations/group-policies/permission-policy/permission-policy.schema';
+import { getNamedPolicyV2MemberSnapshot } from '@kilocode/web-shared/lib/organizations/group-policies/permission-policy/named-policy.server';
 import { readNextAuthSecret } from '@kilocode/web-shared/lib/tokens';
-import { getUserFromAccountBearer, uuidSchema } from '@kilocode/web-shared/lib/user/server';
+import { KILO_API_UTS_SCOPES } from '@kilocode/web-shared/lib/user/kilo-api-bearer';
+import { getUserFromAccountBearerOrUts, uuidSchema } from '@kilocode/web-shared/lib/user/server';
 import { errorExceptInTest } from '@kilocode/web-shared/lib/utils.server';
 
 const cacheControl = 'private, no-store';
@@ -20,15 +18,31 @@ export async function GET(
   { params }: { params: Promise<{ id: string }> }
 ): Promise<Response> {
   try {
-    const auth = await getUserFromAccountBearer(request.headers);
+    const rawId = (await params).id;
+    const id = uuidSchema.safeParse(rawId);
+    const auth = await getUserFromAccountBearerOrUts(
+      request.headers,
+      {
+        scope: KILO_API_UTS_SCOPES.permissionPolicyRead,
+        organizationId: rawId,
+        requiresSession: true,
+        allowedClients: ['kilo-cli'],
+      },
+      'route'
+    );
     if (!auth.user) {
       auth.authFailedResponse.headers.set('Cache-Control', cacheControl);
       return auth.authFailedResponse;
     }
 
-    const id = uuidSchema.safeParse((await params).id);
     if (!id.success) return errorResponse(400, 'Invalid organization ID');
     const organizationId = id.data.toLowerCase();
+    if (auth.organizationId !== undefined && auth.organizationId.toLowerCase() !== organizationId) {
+      return errorResponse(
+        403,
+        'Organization credential does not match the requested organization'
+      );
+    }
 
     const query = new URL(request.url).searchParams;
     const os = PermissionPolicyExecutionOsSchema.optional().safeParse(query.get('os') ?? undefined);
@@ -36,19 +50,11 @@ export async function GET(
       return errorResponse(400, 'Invalid execution OS selector');
     }
 
-    const snapshot = await getNamedPolicyMemberSnapshot({
+    const response = await getNamedPolicyV2MemberSnapshot({
       organizationId,
       kiloUserId: auth.user.id,
-      executionOs: os.data === 'other' ? undefined : os.data,
+      executionOs: os.data,
     });
-    const response = {
-      schema_version: 1 as const,
-      organization_id: organizationId,
-      managed: snapshot.managed,
-      revision: snapshot.policyRevision,
-      max_age_seconds: PERMISSION_POLICY_MAX_AGE_SECONDS,
-      policy: snapshot.policy,
-    };
     const body = JSON.stringify(response);
     const digest = createHmac('sha256', await readNextAuthSecret())
       .update(
@@ -57,12 +63,13 @@ export async function GET(
       .update(body)
       .digest('base64url');
     const etag = `"${digest}"`;
-    const headers = new Headers({ 'Cache-Control': cacheControl, ETag: etag });
+    const headers = new Headers({ 'Cache-Control': `${cacheControl}, no-transform`, ETag: etag });
     if (request.headers.get('If-None-Match') === etag) {
       return new Response(null, { status: 304, headers });
     }
 
-    headers.set('Content-Type', 'application/json');
+    // Vercel's CDN can compress application/json and weaken the ETag even with no-transform.
+    headers.set('Content-Type', 'application/vnd.kilo.permission-policy+json');
     return new Response(body, { headers });
   } catch (error) {
     if (error instanceof TRPCError) {

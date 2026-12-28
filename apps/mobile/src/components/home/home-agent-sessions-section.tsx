@@ -6,26 +6,22 @@ import Animated, { FadeIn, LinearTransition } from 'react-native-reanimated';
 
 import { type GlanceableStatusKind } from '@kilocode/app-shared/glanceable-agents-snapshot';
 
-import { AGENTS_SESSIONS_INDEX_HREF } from '@/lib/agents-sessions-route';
+import { AGENTS_SESSIONS_INDEX_HREF, AGENTS_SESSIONS_PATH } from '@/lib/agents-sessions-route';
 import { useSessionRowPress } from '@/components/agents/use-session-row-press';
 import { AdaptiveHomeCardFrame } from '@/components/home/adaptive-home-card-frame';
 import {
   GlanceableActiveCard,
   GlanceableActiveCardSkeleton,
 } from '@/components/home/glanceable-active-card';
+import { useLiveSessionFeedbackState } from '@/components/home/live-session-feedback-state';
 import {
   LiveSessionHeaderNotice,
   useLiveSessionHeaderNotice,
 } from '@/components/home/live-session-header-notice';
-import {
-  liveSessionContent,
-  type LiveSessionContext,
-  type LiveSessions,
-} from '@/components/home/live-session-state';
+import { type LiveSessionContext, type LiveSessions } from '@/components/home/live-session-state';
 import { LiveSessionFeedback } from '@/components/home/agent-sessions-section';
 import { Section } from '@/components/ui/section';
 import { selectReducedMotionEntrance, useMotionPolicy } from '@/lib/a11y/motion';
-import { useCommittedConnectivityStatus } from '@/lib/hooks/use-offline-banner-state';
 
 /**
  * The briefing that replaces the live card inside the shared adaptive frame.
@@ -43,10 +39,10 @@ export function AgentSessionsSection({
   const { t } = useTranslation();
   const { reducedMotion } = useMotionPolicy();
   const handleRowPress = useSessionRowPress();
-  const connectivity = useCommittedConnectivityStatus();
-  const content = liveSessionContent(context, sessions, connectivity);
+  const state = useLiveSessionFeedbackState(context, sessions);
+  const content = state.content;
   const failureLabel = t('agents.sessionList.couldNotLoadActive');
-  const notice = useLiveSessionHeaderNotice(context, sessions, failureLabel);
+  const notice = useLiveSessionHeaderNotice(state, failureLabel);
   const showBriefing = briefing?.visible === true;
   const briefingCard = briefing?.card ?? null;
   // Open the Agents tab, with the status filter a count row names. Same tab
@@ -58,7 +54,7 @@ export function AgentSessionsSection({
       // An object href replaces the route params. A bare string would keep a
       // status param a previous tap left behind, so See all clears them.
       const href: Href = status
-        ? { pathname: '/(app)/(tabs)/(2_agents)', params: { status } }
+        ? { pathname: AGENTS_SESSIONS_PATH, params: { status } }
         : AGENTS_SESSIONS_INDEX_HREF;
       router.navigate(href);
       router.dismissTo(href);
@@ -89,6 +85,7 @@ export function AgentSessionsSection({
           sessions={sessions}
           failureLabel={failureLabel}
           inlineNotices={false}
+          state={state}
         />
         {/* One card, not a row per session. The skeleton shares the loaded
             card's minimum frame; scaled text can grow the loaded content. */}

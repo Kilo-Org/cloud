@@ -11,11 +11,23 @@ import { trpcClient } from './trpc';
 
 vi.mock('@/lib/config', () => ({
   API_BASE_URL: 'https://api.example.com',
+  WEB_BASE_URL: 'https://api.example.com',
   E2E_LATENCY_MESSAGES_MS: 0,
   E2E_LATENCY_SESSION_MS: 0,
   E2E_SECURE_STORE_FAULT_MS: 0,
   LATENCY_INGEST_URL: undefined,
 }));
+
+vi.mock('@/lib/auth/uts-api', () => ({
+  kiloApiAccessToken: () => Promise.resolve('test-token'),
+  kiloApiOrigin: () => 'https://api.example.com',
+}));
+
+vi.mock('@/lib/auth/uts-session', () => ({
+  mobileAccessToken: () => Promise.resolve('test-token'),
+}));
+
+vi.mock('@/lib/client-metadata', () => ({ buildClientMetadataHeaders: () => ({}) }));
 
 vi.mock('expo-secure-store', () => ({
   getItemAsync: vi.fn(() => Promise.resolve(null)),
@@ -27,6 +39,7 @@ vi.mock('expo-secure-store', () => ({
 vi.mock('@/lib/storage-keys', () => ({
   ACTIVE_USER_ID_KEY: 'active-user-id',
   AUTH_TOKEN_KEY: 'auth-token',
+  LIVE_ACTIVITY_KEY: 'live-activity-enabled',
   ORGANIZATION_STORAGE_KEY: 'organization',
   TOKEN_EXPIRES_AT_KEY: 'token-expires-at',
 }));

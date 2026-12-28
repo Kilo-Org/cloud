@@ -1,5 +1,139 @@
-export type AutoAnalysisMinSeverity = 'critical' | 'high' | 'medium' | 'all';
-export type AutoAnalysisSeverityRank = 0 | 1 | 2 | 3;
+import {
+  LOWEST_SECURITY_SEVERITY_RANK,
+  getSecuritySeverityRank,
+  getSecuritySeverityThresholdRank,
+  type SecuritySeverityRank,
+} from './security-severity';
+import type { AutoAnalysisMinSeverity } from './security-agent-config';
+
+export {
+  ANALYSIS_MODES,
+  AUTO_ANALYSIS_MAX_ATTEMPTS,
+  AUTO_ANALYSIS_OWNER_CAP,
+  AUTO_DISMISS_CONFIDENCE_THRESHOLDS,
+  AnalysisModeSchema,
+  AutoDismissConfidenceThresholdSchema,
+  DEFAULT_SECURITY_AGENT_ANALYSIS_MODEL,
+  DEFAULT_SECURITY_AGENT_CONFIG,
+  DEFAULT_SECURITY_AGENT_REMEDIATION_MODEL,
+  DEFAULT_SECURITY_AGENT_TRIAGE_MODEL,
+  REPOSITORY_SELECTION_MODES,
+  RepositorySelectionModeSchema,
+  SECURITY_ANALYSIS_OWNER_CAP,
+  SecurityAgentConfigSchema,
+  getSlaForSeverity,
+  mergeSecurityAgentConfigPatch,
+  parseSecurityAgentConfig,
+  resolveSecurityAgentModels,
+  safeParseSecurityAgentConfig,
+} from './security-agent-config';
+export type {
+  AnalysisMode,
+  AutoAnalysisMinSeverity,
+  AutoDismissConfidenceThreshold,
+  AutoRemediationMinSeverity,
+  RepositorySelectionMode,
+  SecurityAgentConfig,
+} from './security-agent-config';
+export {
+  APPLY_AUTO_REMEDIATION_ROUTE_PATH,
+  APPLY_AUTO_REMEDIATION_SCHEMA_VERSION,
+  ApplyAutoRemediationCommandSchema,
+  ApplyAutoRemediationSuccessResponseSchema,
+  CancelRemediationRequestSchema,
+  MANUAL_ANALYSIS_ROUTING_DISABLED_ERROR,
+  MANUAL_ANALYSIS_START_ROUTE_PATH,
+  MANUAL_ANALYSIS_START_SCHEMA_VERSION,
+  MANUAL_REMEDIATION_START_ROUTE_PATH,
+  MANUAL_REMEDIATION_START_SCHEMA_VERSION,
+  ManualAnalysisStartCommandSchema,
+  ManualAnalysisStartRequestSchema,
+  ManualAnalysisStartSuccessResponseSchema,
+  ManualRemediationStartRejectedResponseSchema,
+  ManualRemediationStartRequestSchema,
+  ManualRemediationStartResponseSchema,
+  ManualRemediationStartSuccessResponseSchema,
+  REMEDIATION_CANCEL_ROUTE_PATH,
+  REMEDIATION_CANCEL_SCHEMA_VERSION,
+  RemediationCancellationResponseSchema,
+  SECURITY_AGENT_PLATFORM,
+  SecurityReviewOwnerSchema,
+  isOrgSecurityOwner,
+  isUserSecurityOwner,
+  toSecurityAgentCommandOwner,
+} from './security-auto-analysis-contracts';
+export type {
+  ApplyAutoRemediationCommand,
+  ApplyAutoRemediationSuccessResponse,
+  CancelRemediationRequest,
+  ManualAnalysisStartCommand,
+  ManualAnalysisStartRequest,
+  ManualAnalysisStartSuccessResponse,
+  ManualRemediationStartRejectedResponse,
+  ManualRemediationStartRequest,
+  ManualRemediationStartResponse,
+  ManualRemediationStartSuccessResponse,
+  RemediationCancellationResponse,
+  SecurityReviewOwner,
+  SecurityReviewOwnerInput,
+} from './security-auto-analysis-contracts';
+export {
+  MANUAL_DISMISS_FINDING_ROUTE_PATH,
+  MANUAL_DISMISS_FINDING_ROUTING_DISABLED_ERROR,
+  MANUAL_DISMISS_FINDING_SCHEMA_VERSION,
+  MANUAL_SYNC_ROUTE_PATH,
+  MANUAL_SYNC_ROUTING_DISABLED_ERROR,
+  MANUAL_SYNC_SCHEMA_VERSION,
+  ManualFindingDismissalCommandSchema,
+  ManualSecuritySyncCommandSchema,
+  SECURITY_SYNC_OPERATION_KEY_MAX_LENGTH,
+  SecuritySyncActorSchema,
+  SecuritySyncCommandAcceptedResponseSchema,
+} from './security-sync-contracts';
+export type {
+  ManualFindingDismissalCommand,
+  ManualFindingDismissalCommandInput,
+  ManualSecuritySyncCommand,
+  ManualSecuritySyncCommandInput,
+  SecuritySyncActor,
+  SecuritySyncCommandAcceptedResponse,
+} from './security-sync-contracts';
+export {
+  EXTRACTION_SERVICE_USER_AGENT,
+  EXTRACTION_SERVICE_VERSION,
+  EXTRACTION_SYSTEM_PROMPT,
+  EXTRACTION_TOOL_NAME,
+  ExtractionResultSchema,
+  SUBMIT_EXTRACTION_TOOL,
+  buildExtractionPrompt,
+  canAutoDismissExtraction,
+  createFallbackExtraction,
+  enforceExtractionGuardrails,
+  parseExtractionResult,
+} from './security-finding-extraction';
+export type {
+  ExtractionFindingInput,
+  ExtractionGuardrailFinding,
+  ExtractionResult,
+} from './security-finding-extraction';
+export {
+  SUBMIT_TRIAGE_TOOL,
+  TRIAGE_SERVICE_USER_AGENT,
+  TRIAGE_SERVICE_VERSION,
+  TRIAGE_SYSTEM_PROMPT,
+  TRIAGE_TOOL_NAME,
+  TriagedResultSchema,
+  buildTriagePrompt,
+  createFallbackTriage,
+  enforceTriageGuardrails,
+  finalizeTriageResult,
+  isFallbackTriage,
+  parseAndFinalizeTriageResult,
+  parseTriageResult,
+} from './security-finding-triage';
+export type { TriageDecision, TriageFindingInput } from './security-finding-triage';
+
+export type AutoAnalysisSeverityRank = SecuritySeverityRank;
 
 export type AutoAnalysisEligibilityParams = {
   findingCreatedAt: string;
@@ -19,42 +153,15 @@ export type AutoAnalysisEligibilityDecision = {
   boundarySkipped: boolean;
 };
 
-const LOWEST_SEVERITY_RANK = 3;
-const ALL_SEVERITIES_MAX_RANK = LOWEST_SEVERITY_RANK;
-
-const SEVERITY_RANKS = {
-  critical: 0,
-  high: 1,
-  medium: 2,
-  low: LOWEST_SEVERITY_RANK,
-} as const satisfies Record<string, AutoAnalysisSeverityRank>;
-
-type KnownSeverity = keyof typeof SEVERITY_RANKS;
-
-const MIN_SEVERITY_MAX_RANKS = {
-  critical: SEVERITY_RANKS.critical,
-  high: SEVERITY_RANKS.high,
-  medium: SEVERITY_RANKS.medium,
-  all: ALL_SEVERITIES_MAX_RANK,
-} as const satisfies Record<AutoAnalysisMinSeverity, AutoAnalysisSeverityRank>;
-
-function isKnownSeverity(severity: string): severity is KnownSeverity {
-  return severity in SEVERITY_RANKS;
-}
-
-function getSeverityRank(severity: string | null): AutoAnalysisSeverityRank | null {
-  return severity && isKnownSeverity(severity) ? SEVERITY_RANKS[severity] : null;
-}
-
 function getMaxSeverityRank(minSeverity: AutoAnalysisMinSeverity): AutoAnalysisSeverityRank {
-  return MIN_SEVERITY_MAX_RANKS[minSeverity];
+  return getSecuritySeverityThresholdRank(minSeverity);
 }
 
 export function decideAutoAnalysisEligibility(
   params: AutoAnalysisEligibilityParams
 ): AutoAnalysisEligibilityDecision {
-  const normalizedSeverityRank = getSeverityRank(params.findingSeverity);
-  const severityRank = normalizedSeverityRank ?? LOWEST_SEVERITY_RANK;
+  const normalizedSeverityRank = getSecuritySeverityRank(params.findingSeverity);
+  const severityRank = normalizedSeverityRank ?? LOWEST_SECURITY_SEVERITY_RANK;
   const boundarySkipped =
     !params.autoAnalysisIncludeExisting &&
     params.autoAnalysisEnabledAt !== null &&

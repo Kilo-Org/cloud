@@ -2,79 +2,121 @@ import 'server-only';
 
 import {
   SESSION_INGEST_PRODUCTION_ORIGIN,
+  STS_SESSION_INGEST_SESSION_RENAME_NOTIFY,
+  type STS_SESSION_INGEST_WORKSPACE_UPDATES_NOTIFY,
   type STS_SESSION_INGEST_ACTIVE_SESSIONS_READ,
-  type STS_SESSION_INGEST_SESSION_RENAME_NOTIFY,
 } from '@kilocode/sts-contracts';
-import {
-  SESSION_INGEST_WEB_ROUTES_SENDER_AUTH,
-  SESSION_INGEST_WORKER_URL,
-} from '@kilocode/web-shared/lib/config.server';
+import { SESSION_INGEST_WORKER_URL } from '@kilocode/web-shared/lib/config.server';
 import {
   resolveServiceSenderAuth,
   serviceSenderHeaders,
   serviceSenderRefusalMessage,
+  type ServiceSenderAuth,
 } from '@kilocode/web-shared/lib/service-sender-auth';
 import { INTERNAL_SERVICE_AUTHORIZATION_HEADER } from '@kilocode/worker-utils/internal-auth-observation';
 import { SESSION_INGEST_AUDIENCE } from '@kilocode/worker-utils/internal-service-token-audiences';
-import { generateBoundedInternalServiceToken } from '@/lib/auth/kilo-token-signing';
+import {
+  generateBoundedInternalServiceToken,
+  generatePurposeLabelledInternalServiceToken,
+} from '@/lib/auth/kilo-token-signing';
 
 type RouteScope =
   | typeof STS_SESSION_INGEST_ACTIVE_SESSIONS_READ
-  | typeof STS_SESSION_INGEST_SESSION_RENAME_NOTIFY;
+  | typeof STS_SESSION_INGEST_SESSION_RENAME_NOTIFY
+  | typeof STS_SESSION_INGEST_WORKSPACE_UPDATES_NOTIFY;
 
-const SENDER_VARIABLE = 'SESSION_INGEST_WEB_ROUTES_SENDER_AUTH';
-
-const stsOrigin =
-  SESSION_INGEST_WORKER_URL === SESSION_INGEST_PRODUCTION_ORIGIN ||
-  SESSION_INGEST_WORKER_URL === `${SESSION_INGEST_PRODUCTION_ORIGIN}/`
-    ? SESSION_INGEST_PRODUCTION_ORIGIN
-    : '';
 const sender = resolveServiceSenderAuth({
-  auth: SESSION_INGEST_WEB_ROUTES_SENDER_AUTH,
-  url: stsOrigin,
+  auth: 'sts',
+  url: SESSION_INGEST_WORKER_URL,
+  productionOrigin: SESSION_INGEST_PRODUCTION_ORIGIN,
   runtime: process.env,
 });
 
-/**
- * Refuses a deployment that switched the sender away from `legacy` while no
- * receiver URL is configured. Callers answer the legacy "no source" state with
- * an empty read; a switched deployment must report the configuration instead,
- * because its callers expect a service credential and none can be minted.
- */
+/** The origin of one send: the validated production origin, or the configured Worker URL. */
+function sendOrigin(sender: ServiceSenderAuth): string {
+  return sender.kind === 'sts' && sender.environment === 'production'
+    ? SESSION_INGEST_PRODUCTION_ORIGIN
+    : SESSION_INGEST_WORKER_URL.replace(/\/+$/, '');
+}
+
+/** Rejects missing production configuration instead of returning an empty read. */
 export function assertSessionIngestWebDestination(): void {
-  if (sender.kind === 'legacy') return;
+  const production =
+    process.env.VERCEL_ENV === 'production' || process.env.VERCEL_TARGET_ENV === 'production';
+  if (!production && !SESSION_INGEST_WORKER_URL) return;
   throw new Error(
     sender.kind === 'refused'
-      ? serviceSenderRefusalMessage(SENDER_VARIABLE, sender.reason)
-      : `${SENDER_VARIABLE}=${sender.kind} needs a session ingest receiver URL`
+      ? serviceSenderRefusalMessage('SESSION_INGEST_WORKER_URL', sender.reason)
+      : 'Session Ingest STS needs a receiver URL'
   );
+}
+
+async function buildSessionIngestWebRequest(
+  path: `/api/${string}`,
+  userHeaders: () => Promise<Record<string, string>>,
+  request: RouteScope,
+  label: string
+): Promise<{ url: string; init: { headers: Record<string, string>; redirect: 'error' } }> {
+  const serviceHeaders = serviceSenderHeaders({
+    sender,
+    variable: 'SESSION_INGEST_WORKER_URL',
+    label,
+    request,
+    authorizationHeader: INTERNAL_SERVICE_AUTHORIZATION_HEADER,
+  });
+  // A refused sender is known before any credential mint; stop before
+  // preparing the user assertion as well.
+  if (sender.kind === 'refused') await serviceHeaders;
+  // The service credential authenticates Web, not the user who owns the session.
+  // Both credentials are independent, so they are minted concurrently.
+  const [headers, userAuthHeaders] = await Promise.all([serviceHeaders, userHeaders()]);
+  return {
+    url: `${sendOrigin(sender)}${path}`,
+    init: { headers: { ...userAuthHeaders, ...headers }, redirect: 'error' },
+  };
 }
 
 export async function sessionIngestWebRequest(
   path: `/api/${string}`,
   userId: string,
   request: RouteScope
-): Promise<{ url: string; init: { headers: Record<string, string>; redirect?: 'error' } }> {
-  const userHeaders = async () => ({
-    Authorization: `Bearer ${await generateBoundedInternalServiceToken(userId, {
-      audience: SESSION_INGEST_AUDIENCE,
-      expiresIn: 60 * 60,
-    })}`,
-  });
-  const headers = await serviceSenderHeaders({
-    sender,
-    variable: SENDER_VARIABLE,
-    label: 'session ingest web routes',
+): Promise<{ url: string; init: { headers: Record<string, string>; redirect: 'error' } }> {
+  return buildSessionIngestWebRequest(
+    path,
+    async () => ({
+      // The rename relay must name internal-service provenance even while bounded issuance is
+      // off, so a grandfathered personal rename survives the receiver-first step.
+      Authorization: `Bearer ${
+        request.scope === STS_SESSION_INGEST_SESSION_RENAME_NOTIFY.scope
+          ? await generatePurposeLabelledInternalServiceToken(userId, {
+              audience: SESSION_INGEST_AUDIENCE,
+              expiresIn: 60 * 60,
+            })
+          : await generateBoundedInternalServiceToken(userId, {
+              audience: SESSION_INGEST_AUDIENCE,
+              expiresIn: 60 * 60,
+            })
+      }`,
+    }),
     request,
-    authorizationHeader: INTERNAL_SERVICE_AUTHORIZATION_HEADER,
-    legacyHeaders: userHeaders,
-  });
-  if (sender.kind === 'sts') {
-    // The service credential authenticates Web, not the user who owns the session.
-    return {
-      url: `${stsOrigin}${path}`,
-      init: { headers: { ...(await userHeaders()), ...headers }, redirect: 'error' },
-    };
-  }
-  return { url: `${SESSION_INGEST_WORKER_URL}${path}`, init: { headers } };
+    'session ingest web routes'
+  );
+}
+
+/**
+ * A scoped browser bearer in `Authorization` plus the route's required STS service credential.
+ * The two proofs are independent: the UTS token names the user and their browser session, and the
+ * STS token names the Web workload.
+ */
+export async function sessionIngestWebRequestWithUserBearer(
+  path: `/api/${string}`,
+  userBearer: string,
+  request: RouteScope
+): Promise<{ url: string; init: { headers: Record<string, string>; redirect: 'error' } }> {
+  return buildSessionIngestWebRequest(
+    path,
+    async () => ({ Authorization: `Bearer ${userBearer}` }),
+    request,
+    'session ingest rename notify'
+  );
 }

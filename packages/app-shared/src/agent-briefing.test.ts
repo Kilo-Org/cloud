@@ -1,12 +1,21 @@
 import { describe, expect, it } from 'vitest';
 import {
+  BRIEFING_MAX_DURATION_SECONDS,
   BRIEFING_MAX_EXCERPT_BYTES,
   BRIEFING_MAX_TITLE_BYTES,
+  DEFAULT_BRIEFING_MAX_DURATION_SECONDS,
   briefingContextPreferencesSchema,
   briefingEstimateSchema,
+  briefingFactsHaveActivity,
   briefingHasActivity,
+  briefingMaxDurationSecondsSchema,
+  briefingScorecardSchema,
   briefingSourceSchema,
   briefingSummarySchema,
+  briefingTimezoneSchema,
+  briefingTimesRefusal,
+  briefingWallClockSchema,
+  isBriefingTimezoneValid,
   redactBriefingExcerpt,
   redactBriefingExcerptOrDrop,
   redactBriefingTitle,
@@ -215,11 +224,104 @@ describe('scheduled briefing contracts', () => {
       ).toBe(false);
     }
   });
+  it('bounds briefing duration to whole seconds from 1 to 600', () => {
+    expect(BRIEFING_MAX_DURATION_SECONDS).toBe(600);
+    expect(DEFAULT_BRIEFING_MAX_DURATION_SECONDS).toBe(600);
+    expect(briefingMaxDurationSecondsSchema.safeParse(1).success).toBe(true);
+    expect(briefingMaxDurationSecondsSchema.safeParse(600).success).toBe(true);
+    for (const invalid of [0, 601, 1.5, Number.NaN, Number.POSITIVE_INFINITY]) {
+      expect(briefingMaxDurationSecondsSchema.safeParse(invalid).success).toBe(false);
+    }
+    const estimate = {
+      model: 'model-a',
+      estimatedCostMicrodollars: 1000,
+      maximumCostMicrodollars: 2_000_000,
+      maxDurationSeconds: 600,
+      estimateToken: 'token',
+      canGenerate: true,
+      unavailableReason: null,
+    };
+    const preferences = {
+      context: { id: 'personal', organizationId: null, name: 'Personal' },
+      enabled: true,
+      model: 'model-a',
+      maxDurationSeconds: 600,
+      maxSpendMicrodollars: 2_000_000,
+    };
+    for (const outOfRange of [0, 601]) {
+      expect(
+        briefingEstimateSchema.safeParse({ ...estimate, maxDurationSeconds: outOfRange }).success
+      ).toBe(false);
+      expect(
+        briefingContextPreferencesSchema.safeParse({
+          ...preferences,
+          maxDurationSeconds: outOfRange,
+        }).success
+      ).toBe(false);
+    }
+  });
+
+  it('classifies briefing schedule times and validates shared schedule fields', () => {
+    const valid = {
+      nightStart: '23:00',
+      morningStart: '08:00',
+      morningEnd: '12:00',
+    };
+    expect(briefingTimesRefusal(valid)).toBeNull();
+    expect(briefingTimesRefusal({ ...valid, nightStart: '0:00' })).toBe('format');
+    // A malformed wall clock is refused before any empty-window or full-day check.
+    expect(briefingTimesRefusal({ ...valid, nightStart: '7:00', morningStart: '7:00' })).toBe(
+      'format'
+    );
+    expect(briefingTimesRefusal({ ...valid, morningStart: '23:00' })).toBe('emptyNight');
+    expect(briefingTimesRefusal({ ...valid, morningEnd: '08:00' })).toBe('emptyMorning');
+    expect(
+      briefingTimesRefusal({ nightStart: '08:00', morningStart: '06:00', morningEnd: '09:00' })
+    ).toBe('fullDay');
+    expect(
+      briefingTimesRefusal({
+        nightStart: '06:00',
+        morningStart: '06:00',
+        morningEnd: '06:00',
+      })
+    ).toBe('emptyNight');
+    expect(briefingWallClockSchema.safeParse('23:59').success).toBe(true);
+    expect(briefingWallClockSchema.safeParse('24:00').success).toBe(false);
+    expect(briefingWallClockSchema.safeParse('7:00').success).toBe(false);
+    expect(isBriefingTimezoneValid('America/Los_Angeles')).toBe(true);
+    expect(isBriefingTimezoneValid('Mitteleuropa/Berlin')).toBe(false);
+    expect(isBriefingTimezoneValid('')).toBe(false);
+    expect(briefingTimezoneSchema.safeParse('Europe/Berlin').success).toBe(true);
+    expect(briefingTimezoneSchema.safeParse('Mitteleuropa/Berlin').success).toBe(false);
+    expect(briefingTimezoneSchema.safeParse('x'.repeat(101)).success).toBe(false);
+  });
+
   it('budgets a title in UTF-8 bytes by default', () => {
     // Only holds when the default budget is the byte constant, not the character bound.
     const title = redactBriefingTitle('é'.repeat(200));
     expect(title).toBe('é'.repeat(80));
     expect(utf8ByteLength(title ?? '')).toBe(BRIEFING_MAX_TITLE_BYTES);
+  });
+
+  it('derives active briefing facts from the canonical scorecard schema', () => {
+    expect(briefingHasActivity({ sessions: 1, pullRequests: 0, blockers: 0 })).toBe(true);
+    expect(briefingHasActivity({ sessions: 0, pullRequests: 0, blockers: 0 })).toBe(false);
+    expect(
+      briefingScorecardSchema.safeParse({ sessions: 1, pullRequests: 0, blockers: 0 }).success
+    ).toBe(true);
+    expect(briefingFactsHaveActivity({ scorecard: { sessions: 1 } })).toBe(true);
+    for (const facts of [
+      {},
+      { scorecard: {} },
+      { scorecard: { sessions: 0 } },
+      { scorecard: { sessions: -1 } },
+      { scorecard: { sessions: 1.5 } },
+      { scorecard: { sessions: '1' } },
+      { scorecard: null },
+      null,
+    ]) {
+      expect(briefingFactsHaveActivity(facts)).toBe(false);
+    }
   });
 });
 
@@ -383,8 +485,32 @@ describe('briefing evidence screening', () => {
   });
 
   it('keeps ordinary keys that merely begin with a credential word', () => {
-    for (const evidence of ['tokenizer=cl100k_base', 'keywords=[plan, test]', 'keyboard=us']) {
+    for (const evidence of [
+      'tokenizer=cl100k_base',
+      'tokenize=cl100k_base',
+      'tokenized=cl100k_base',
+      'tokenization=cl100k_base',
+      'keywords=[plan, test]',
+      'keyboard=us',
+    ]) {
       expect(redactBriefingExcerpt(evidence)).toBe(evidence);
+    }
+  });
+
+  it('screens prefixed credential key names', () => {
+    for (const key of [
+      'password' + 'hash',
+      'secret' + 'value',
+      'token' + 'value',
+      'cookie' + 'value',
+      'authorization' + 'header',
+      'custom' + 'secret',
+      'user' + 'password',
+      'key' + 'id',
+    ]) {
+      const text = redactBriefingExcerpt(`${key}=${'hunter' + '2'}`);
+      expect(text).not.toContain('hunter' + '2');
+      expect(text).toContain('[redacted credential]');
     }
   });
 
@@ -414,6 +540,52 @@ describe('briefing evidence screening', () => {
     );
     expect(redactBriefingExcerptOrDrop(text)).not.toContain('hunter' + '2');
     expect(redactBriefingTitle(text)).not.toContain('hunter' + '2');
+  });
+
+  it('screens every line of a YAML block value and nothing after it', () => {
+    const text = 'db:\n  password: |-\n    first-line\n\n    second-line\n  host: local';
+    const screened = 'db:\n  [redacted credential]\n  host: local';
+    expect(redactBriefingExcerpt(text)).toBe(screened);
+    expect(redactBriefingExcerptOrDrop(text)).toBe(screened);
+  });
+
+  it('withholds a plain YAML value that continues with an opaque line', () => {
+    const text = 'password: start\n  c2VjcmV0OnZhbHVlOjAxMjM0NTY3ODk=\nhost: local';
+    expect(redactBriefingExcerptOrDrop(text)).toBeUndefined();
+  });
+
+  it('screens PGP and unterminated private key blocks', () => {
+    const dashes = '-'.repeat(5);
+    const label = 'PRIVATE ' + 'KEY';
+    const body = '\nshort-key-line\n';
+    const pgp = `Key: ${dashes}BEGIN PGP ${label} BLOCK${dashes}${body}${dashes}END PGP ${label} BLOCK${dashes} done`;
+    const cut = `Seen ${dashes}BEGIN RSA ${label}${dashes}${body}`;
+    expect(redactBriefingExcerpt(pgp)).not.toContain('short-key-line');
+    expect(redactBriefingExcerpt(pgp)).toContain('done');
+    expect(redactBriefingExcerpt(cut)).toBe('Seen [redacted key]');
+    expect(redactBriefingExcerptOrDrop(`short-key-line\n${dashes}END ${label}${dashes}`)).toBe(
+      undefined
+    );
+  });
+
+  it('screens a credential key of any length', () => {
+    const key = 'password' + '_x'.repeat(200);
+    expect(redactBriefingExcerpt(`${key}=short-value`)).toBe('[redacted credential]');
+    expect(redactBriefingExcerpt('run --password=short-value')).toBe('run --[redacted credential]');
+  });
+
+  it('screens the userinfo of a URI of any scheme and keeps ordinary URLs', () => {
+    const userinfo = ['app', 'hunter,2'].join(':');
+    expect(redactBriefingExcerpt(`Using postgres://${userinfo}@db.test/main`)).toBe(
+      'Using postgres://[redacted]@db.test/main'
+    );
+    const keyed = ['token', 'abc,def'].join(':');
+    expect(redactBriefingExcerpt(`redis://${keyed}@cache.test/0`)).not.toContain('def');
+    const ambiguous = ['app', 'hun/ter'].join(':');
+    expect(redactBriefingExcerptOrDrop(`postgres://${ambiguous}@db.test/main`)).toBeUndefined();
+    for (const url of ['https://unpkg.test/react@18/index.js', 'https://x.test:8080/pkg@1.0']) {
+      expect(redactBriefingExcerptOrDrop(url)).toBe(url);
+    }
   });
 
   it('screens titles with the excerpt rules and withholds one that screening cannot clear', () => {

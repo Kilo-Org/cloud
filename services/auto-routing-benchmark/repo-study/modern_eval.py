@@ -5,11 +5,9 @@ cutover. Only pin verification, the isolated solver environment, outcome
 classification, grading, and the rollout loop remain.
 """
 
-import hashlib
 import json
 from pathlib import Path
 import re
-import sqlite3
 import subprocess
 import time
 from types import SimpleNamespace
@@ -19,7 +17,7 @@ import modern_panel
 import study
 
 HERE = Path(__file__).resolve().parent
-SOURCE_FILES = ("modern_eval.py", "modern_panel.py", "study.py", "analyze.py")
+SOURCE_FILES = study.RUNTIME_MODULES
 UNAVAILABLE_ROUTE = re.compile(r"no allowed providers|no endpoints found", re.IGNORECASE)
 
 
@@ -31,7 +29,7 @@ class RunStopped(RuntimeError):
 
 
 def source_hashes():
-    return {name: hashlib.sha256((HERE / name).read_bytes()).hexdigest() for name in SOURCE_FILES}
+    return study.implementation_hashes()
 
 
 def verify_pins():
@@ -65,7 +63,7 @@ def solver_environment(out, task, cfg, run_dir):
         attrs = container.attrs
         isolation_path = run_dir / "isolation" / "isolation.json"
         isolation = {**study.load(isolation_path), "user": attrs["Config"]["User"], "memory": attrs["HostConfig"]["Memory"], "nano_cpus": attrs["HostConfig"]["NanoCpus"], "pids_limit": attrs["HostConfig"]["PidsLimit"], "snapshot": snapshot}
-        if not modern_panel.isolation_valid(isolation, image.id) or attrs["HostConfig"]["Privileged"] is not False or any(re.search(r"(?:KEY|TOKEN|SECRET|PASSWORD|CREDENTIAL)=.+", value, re.I) for value in attrs["Config"].get("Env", [])):
+        if not modern_panel.isolation_valid(isolation, image.id) or attrs["HostConfig"]["Privileged"] is not False or study.credential_environment_variables(attrs["Config"].get("Env", [])):
             raise RuntimeError("Solver container isolation differs from the proven runtime contract")
         study.save(isolation_path, isolation)
     except BaseException:
@@ -90,34 +88,16 @@ def route_unavailable(receipt):
     return receipt.get("dispatch_entered") is True and receipt.get("http_status") == 404 and isinstance(message, str) and UNAVAILABLE_ROUTE.search(message) is not None
 
 
-def classify(ledger_out, run, result, timed_out):
-    with sqlite3.connect(Path(ledger_out) / "budget.sqlite") as db:
-        rows = study.request_rows(db)
-    blocking = [row for row in rows if row["state"] not in {"settled", "accounted_unknown"}]
-    unknown = [row for row in rows if row["run"] == run and row["state"] == "accounted_unknown"]
-    limited = timed_out or result.get("exit_status") in {"BudgetLimited", "LimitsExceeded", "TimeExceeded"}
-    if blocking:
-        return "transport_unknown"
-    if unknown:
-        return "provider_unavailable" if all(route_unavailable(study.load(row["receipt"])) for row in unknown) else "transport_unknown"
-    if result.get("exit_status") == "ProviderRefused":
-        return "provider_refused"
-    if limited:
-        return "budget_limited"
-    return "completed" if result.get("exit_status") in {"Submitted", "RepeatedFormatError"} else "infra_invalid"
-
-
 def grade(out, task, run, patch):
     try:
         receipt = modern_panel.evaluate(out, task, run, patch)
     except Exception as error:
         return {"grade_valid": False, "reason": "grader_infra_invalid", "error": {"kind": getattr(error, "original_type", type(error).__name__), "message": str(error), "retryable": getattr(error, "retryable", False), "run_id": getattr(error, "run_id", None)}}
-    result = receipt.get("result")
-    case = result[1].get(task["instance_id"], {}) if isinstance(result, list) and len(result) > 1 and isinstance(result[1], dict) else {}
-    return {**receipt, "grade_valid": type(case.get("resolved")) is bool}
+    case = study.evaluation_case(receipt.get("result"), task["instance_id"])
+    return {**receipt, "grade_valid": study.grade_error(case, task) is None}
 
 
-def rollout(out, ledger_out, task, private, candidate, row, approval, cfg, manifest, batch_id, *, model_factory=None, classifier=None):
+def rollout(out, ledger_out, task, private, candidate, row, approval, cfg, manifest, batch_id, *, classifier, model_factory=None):
     from minisweagent.agents.default import DefaultAgent
 
     run = row["run"]
@@ -129,8 +109,8 @@ def rollout(out, ledger_out, task, private, candidate, row, approval, cfg, manif
     try:
         env, container = solver_environment(out, private, cfg, run_dir)
     except Exception as error:
-        study.save(run_dir / "result.json", {**metadata, "elapsed_seconds": time.time() - started, "status": "infra_invalid", "result": {"exit_status": type(error).__name__, "message": str(error)}})
-        study.save(run_dir / "evaluation.json", {"grade_valid": False, "reason": "infra_invalid"})
+        study.save(run_dir / "result.json", {**metadata, "elapsed_seconds": time.time() - started, "status": study.STATUS_INFRA_INVALID, "result": {"exit_status": type(error).__name__, "message": str(error)}})
+        study.save(run_dir / "evaluation.json", {"grade_valid": False, "reason": study.STATUS_INFRA_INVALID})
         raise
     deadline = time.monotonic() + cfg["wall_seconds"]
     original_execute = env.execute
@@ -154,11 +134,11 @@ def rollout(out, ledger_out, task, private, candidate, row, approval, cfg, manif
         except Exception as error:
             result = {"exit_status": type(error).__name__, "message": str(error), "resource_limit": getattr(error, "diagnostics", None)}
         timed_out = result.get("exit_status") == "TimeoutError" or time.monotonic() >= deadline
-        status = (classify if classifier is None else classifier)(ledger_out, run, result, timed_out)
-        if not timed_out and status in {"completed", "budget_limited"}:
+        status = classifier(ledger_out, run, result, timed_out)
+        if not timed_out and study.continues_after_rollout(status):
             captured = original_execute({"command": f"git add -N . && git diff --binary {env.study_base_tree}"})
             if captured["returncode"] != 0:
-                status = "infra_invalid"
+                status = study.STATUS_INFRA_INVALID
                 result = {"exit_status": "PatchCaptureError", "message": captured["exception_info"]}
             else:
                 patch = captured["output"]
@@ -175,6 +155,6 @@ def rollout(out, ledger_out, task, private, candidate, row, approval, cfg, manif
     study.save(run_dir / "evaluation.json", evaluation)
     summary = {"run": run, "status": status, "grade_valid": evaluation["grade_valid"]}
     print(json.dumps(summary))
-    if status not in {"completed", "budget_limited"} or evaluation.get("reason") == "grader_infra_invalid":
+    if not study.continues_after_rollout(status) or evaluation.get("reason") == "grader_infra_invalid":
         raise RunStopped(run, status if evaluation.get("reason") != "grader_infra_invalid" else "grader_infra_invalid")
     return summary

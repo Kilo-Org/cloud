@@ -3,6 +3,9 @@ const mockGetValidGitLabToken = jest.fn();
 const mockIsGitLabCredentialConnected = jest.fn();
 
 jest.mock('@/lib/integrations/platforms/gitlab/webhook-sync', () => ({
+  ...jest.requireActual<Record<string, unknown>>(
+    '@/lib/integrations/platforms/gitlab/webhook-sync'
+  ),
   syncWebhooksForRepositories: (...args: unknown[]) => mockSyncWebhooksForRepositories(...args),
 }));
 
@@ -28,6 +31,7 @@ import {
   organization_memberships,
   organizations,
   platform_integrations,
+  support_access_grants,
 } from '@kilocode/db/schema';
 import { and, eq, inArray } from 'drizzle-orm';
 
@@ -110,6 +114,9 @@ describe('P1-D-32 GitLab webhook secret (rotation + status)', () => {
       await db
         .delete(organization_memberships)
         .where(eq(organization_memberships.organization_id, organizationId));
+      await db
+        .delete(support_access_grants)
+        .where(eq(support_access_grants.organization_id, organizationId));
       await db.delete(organizations).where(eq(organizations.id, organizationId));
     }
     if (SEED_USER_IDS.length > 0) {
@@ -283,6 +290,17 @@ describe('P1-D-32 GitLab webhook secret (rotation + status)', () => {
       const { organization } = await makeOrgAndOwner();
       const admin = await insertTestUser({ is_admin: true });
       SEED_USER_IDS.push(admin.id);
+      const now = new Date();
+      await db.insert(support_access_grants).values({
+        actor_kilo_user_id: admin.id,
+        organization_id: organization.id,
+        action_class: 'support_read',
+        status: 'active',
+        reason: 'investigating a customer report',
+        requested_duration_seconds: 1800,
+        issued_at: now.toISOString(),
+        expires_at: new Date(now.getTime() + 30 * 60 * 1000).toISOString(),
+      });
       await seedGitLabIntegration(organization.id, {
         gitlab_instance_url: 'https://gitlab.example.com',
       });
@@ -362,7 +380,7 @@ describe('P1-D-32 GitLab webhook secret (rotation + status)', () => {
       expect(mockSyncWebhooksForRepositories).toHaveBeenCalledTimes(1);
       expect(mockSyncWebhooksForRepositories).toHaveBeenCalledWith(
         'gitlab-access-token',
-        result.webhookSecret,
+        { secret: result.webhookSecret, integrationId: expect.any(String) },
         [101, 202],
         [],
         configured,
@@ -421,7 +439,7 @@ describe('P1-D-32 GitLab webhook secret (rotation + status)', () => {
       expect(result.webhookSecret).toMatch(/^[0-9a-f]{64}$/);
       expect(mockSyncWebhooksForRepositories).toHaveBeenCalledWith(
         'gitlab-access-token',
-        result.webhookSecret,
+        { secret: result.webhookSecret, integrationId: expect.any(String) },
         [303],
         [],
         configured,
@@ -495,7 +513,7 @@ describe('P1-D-32 GitLab webhook secret (rotation + status)', () => {
       expect(mockSyncWebhooksForRepositories).toHaveBeenCalledTimes(1);
       expect(mockSyncWebhooksForRepositories).toHaveBeenCalledWith(
         'gitlab-access-token',
-        result.webhookSecret,
+        { secret: result.webhookSecret, integrationId: expect.any(String) },
         [1],
         [],
         configuredA,
@@ -546,7 +564,7 @@ describe('P1-D-32 GitLab webhook secret (rotation + status)', () => {
     it('persists the NEW secret even when the access-token lookup throws', async () => {
       const { owner, organization } = await makeOrgAndOwner();
       const configured = {
-        '505': { hook_id: 9050, created_at: '2026-03-02T00:00:00Z' },
+        '505': { hook_id: 9050, created_at: '2026-03-02T00:00:00Z', signing_key_version: 'old' },
       };
       await seedGitLabIntegration(organization.id, {
         gitlab_instance_url: 'https://gitlab.example.com',
@@ -562,10 +580,17 @@ describe('P1-D-32 GitLab webhook secret (rotation + status)', () => {
 
       expect(result.webhookSecret).toMatch(/^[0-9a-f]{64}$/);
       expect(result.webhookSync.errors).toHaveLength(1);
+      expect(result.webhookSync.errors[0]?.operation).toBe('sync');
       // Sync is never reached when the token lookup fails.
       expect(mockSyncWebhooksForRepositories).not.toHaveBeenCalled();
       // Secret still persisted for recovery.
       expect(await readWebhookSecret(organization.id)).toBe(result.webhookSecret);
+      expect(await readMetadata(organization.id)).toMatchObject({
+        configured_webhooks: { '505': { hook_id: 9050 } },
+      });
+      expect(await readMetadata(organization.id)).not.toMatchObject({
+        configured_webhooks: { '505': { signing_key_version: 'old' } },
+      });
     });
   });
 });

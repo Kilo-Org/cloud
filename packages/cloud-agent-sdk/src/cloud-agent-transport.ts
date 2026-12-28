@@ -5,6 +5,7 @@
  * Snapshots seed the transcript; WebSocket replay closes the snapshot gap while
  * service-state notifications are batched until bootstrap completes.
  */
+import { isControlPlaneSessionId } from '@kilocode/session-ingest-contracts';
 import type { ToolDisplayMode } from './tool-detail-marker';
 import { createAgentBoardReader } from './agent-board';
 import { createBackgroundActivityReader } from './background-activity';
@@ -31,7 +32,6 @@ import {
   cloudMessageInfoSchema,
   cloudMessagePartSchema,
   cloudSessionMessagesPageSchema,
-  customerBillingFailureSchema,
 } from './schemas';
 import type {
   CloudAgentSessionId,
@@ -165,7 +165,7 @@ const MAX_SESSION_INFO_VERSIONS = 1024;
 
 function createCloudAgentTransport(config: CloudAgentTransportConfig): TransportFactory {
   const websocketBaseUrl = config.websocketBaseUrl;
-  const workspaceSession = config.sessionId.startsWith('workspace_');
+  const workspaceSession = isControlPlaneSessionId(config.sessionId);
   if (workspaceSession && !config.fetchCloudSnapshotPage) {
     throw new Error('Cloud Agent workspace sessions require fetchCloudSnapshotPage');
   }
@@ -270,22 +270,11 @@ function createCloudAgentTransport(config: CloudAgentTransportConfig): Transport
       raw: CloudAgentEvent,
       event: NormalizedEvent,
       sourceVersion: 'v1' | 'v2'
-    ): void {
-      if (event.type === 'background.invalidated') {
-        background?.invalidate();
-        return;
-      }
+    ): boolean {
       if (event.type === 'agent-board.invalidated') {
         board?.invalidate();
-        return;
+        return false;
       }
-      if (
-        backgroundEnabled &&
-        (event.type.startsWith('question.') ||
-          event.type.startsWith('permission.') ||
-          event.type === 'session.status')
-      )
-        background?.invalidate();
       if (event.type === 'cloud.status' && event.cloudStatus !== null) {
         if (event.cloudStatus.type === 'preparing' || event.cloudStatus.type === 'error') {
           liveReadsShouldRun = false;
@@ -295,15 +284,8 @@ function createCloudAgentTransport(config: CloudAgentTransportConfig): Transport
           applyLiveReadState();
         }
       }
-      if (
-        event.type === 'message.part.updated' &&
-        event.part.type === 'tool' &&
-        event.part.tool.startsWith('background_')
-      )
-        background?.invalidate();
       if (event.type === 'bootstrap.complete') {
-        finishReplay();
-        return;
+        return true;
       }
       if (event.type === 'connected') awaitingConnectedSnapshot = false;
       // Pending interactions are restored separately after connected.
@@ -317,7 +299,7 @@ function createCloudAgentTransport(config: CloudAgentTransportConfig): Transport
           event.type === 'permission.unreadable' ||
           event.type === 'permission.replied')
       ) {
-        return;
+        return false;
       }
 
       // Cloud Agent sessions have no command path for accepting or
@@ -328,7 +310,7 @@ function createCloudAgentTransport(config: CloudAgentTransportConfig): Transport
         event.type === 'suggestion.accepted' ||
         event.type === 'suggestion.dismissed'
       ) {
-        return;
+        return false;
       }
 
       if (event.type === 'stopped') {
@@ -338,9 +320,9 @@ function createCloudAgentTransport(config: CloudAgentTransportConfig): Transport
       if (isChatEvent(event)) {
         if (!workspaceSession) {
           sink.onChatEvent(event);
-          return;
+          return false;
         }
-        if (raw.cursor === undefined) return;
+        if (raw.cursor === undefined) return false;
         const version = {
           sourceId: config.sessionId,
           eventId: raw.eventId,
@@ -356,7 +338,7 @@ function createCloudAgentTransport(config: CloudAgentTransportConfig): Transport
           if (part.success) {
             const textOmitted =
               (event.part.type === 'text' || event.part.type === 'reasoning') &&
-              !('text' in event.part);
+              typeof event.part.text !== 'string';
             sink.onChatEvent({
               ...event,
               part: part.data,
@@ -372,17 +354,15 @@ function createCloudAgentTransport(config: CloudAgentTransportConfig): Transport
           workspaceSession &&
           (event.type === 'session.created' || event.type === 'session.updated')
         ) {
-          if (raw.cursor === undefined) return;
+          if (raw.cursor === undefined) return false;
           const previous = sessionInfoVersions.get(event.info.id);
-          if (previous !== undefined && raw.cursor <= previous) return;
+          if (previous !== undefined && raw.cursor <= previous) return false;
           setBounded(sessionInfoVersions, event.info.id, raw.cursor, MAX_SESSION_INFO_VERSIONS);
         }
         sink.onServiceEvent(event);
       }
 
-      if (event.type === 'connected') {
-        if (!event.bootstrapPending) finishReplay();
-      }
+      return event.type === 'connected' && !event.bootstrapPending;
     }
 
     function startReplay(): void {
@@ -481,10 +461,6 @@ function createCloudAgentTransport(config: CloudAgentTransportConfig): Transport
           content: queued.content,
           createdAt: queued.timestamp,
         });
-        const billingFailure =
-          failure.billingFailure === undefined
-            ? undefined
-            : customerBillingFailureSchema.safeParse(failure.billingFailure);
         sink.onServiceEvent({
           type: 'cloud.message.failed',
           messageId: queued.messageId,
@@ -495,7 +471,9 @@ function createCloudAgentTransport(config: CloudAgentTransportConfig): Transport
             failure.status === 'interrupted' || failure.reason === 'interrupted'
               ? 'interrupted'
               : 'execution',
-          ...(billingFailure?.success === true ? { billingFailure: billingFailure.data } : {}),
+          ...(failure.billingFailure === undefined
+            ? {}
+            : { billingFailure: failure.billingFailure }),
         });
       }
     }
@@ -547,7 +525,10 @@ function createCloudAgentTransport(config: CloudAgentTransportConfig): Transport
           setBounded(sessionInfoVersions, page.info.id, version.cursor, MAX_SESSION_INFO_VERSIONS);
         replaySnapshotPage(sink, page, version);
       } else {
-        replayStoredMessages(page.messages, event => sink.onChatEvent(event), version);
+        const replay = () =>
+          replayStoredMessages(page.messages, event => sink.onChatEvent(event), version);
+        if (sink.batch) sink.batch(replay);
+        else replay();
       }
     }
 
@@ -811,7 +792,15 @@ function createCloudAgentTransport(config: CloudAgentTransportConfig): Transport
           const batch = sources.read(raw);
           if (batch.source.version === 'v2') enableBackgroundActivity();
           liveEventsDelivered = true;
-          for (const event of batch.events) deliverEvent(raw, event, batch.source.version);
+          let finishReplayAfterBatch = false;
+          const deliver = () => {
+            for (const event of batch.events) {
+              if (deliverEvent(raw, event, batch.source.version)) finishReplayAfterBatch = true;
+            }
+          };
+          if (sink.batch) sink.batch(deliver);
+          else deliver();
+          if (finishReplayAfterBatch) finishReplay();
         },
         onConnected: () => {
           if (expectedGeneration !== lifecycleGeneration) return;
@@ -976,9 +965,10 @@ function createCloudAgentTransport(config: CloudAgentTransportConfig): Transport
         ),
       observeProjected: messages => sources.observeProjected(messages),
       retryBackgroundActivity: () => background?.retry(),
+      refreshBackgroundActivity: () => background?.invalidate(),
     };
   };
 }
 
-export { createCloudAgentTransport, readCloudSnapshotPage };
+export { createCloudAgentTransport, normalizeCloudAgentPayload, readCloudSnapshotPage };
 export type { CloudAgentTransportConfig, SnapshotRead };

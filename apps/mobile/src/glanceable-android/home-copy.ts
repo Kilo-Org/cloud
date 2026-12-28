@@ -1,3 +1,4 @@
+import { type GlanceableStatusKind } from '@kilocode/app-shared/glanceable-agents-snapshot';
 import {
   glanceableSessionTitle,
   type HomeWidgetPresentation,
@@ -6,30 +7,29 @@ import { parseTimestamp } from '@kilocode/app-shared/utils';
 
 import { type GlanceableCountFormat } from '@/lib/glanceable/count-format';
 import {
-  type GlanceableCountKind,
+  type GlanceableClockFormat,
   glanceableCountMessage,
   glanceableCountNoun,
+  glanceableFooterLine,
   type GlanceableTranslate,
 } from '@/lib/glanceable/presentation';
 import { type GlanceableActionFeedback } from '@/lib/glanceable/surface-extras';
 
 /** The persisted count props the widget host stores: the numeral and its noun. */
-export type AndroidWidgetCount = { label: string; kind: GlanceableCountKind; count: string };
+export type AndroidWidgetCount = { label: string; kind: GlanceableStatusKind; count: string };
 /**
  * One Home count line. It keeps the persisted fields — the layout still draws
  * the numeral and its noun in separate styled nodes — and adds the whole
  * sentence, which the card draws where one string is enough.
  */
 type AndroidWidgetHomeCount = AndroidWidgetCount & { text: string };
-/** A clock time, with the date added when `at` is not today. */
-export type GlanceableClockFormat = (at: string) => string;
 
 /** Translated Home widget copy; the layout never translates or formats on its own. */
 export type AndroidWidgetHomeCopy = {
   /** The presented state: privacy/signed_out/unavailable centre a locked composition. */
   statusKind: HomeWidgetPresentation['status'];
   /** Picks the status dot colour. */
-  primaryKind: GlanceableCountKind | null;
+  primaryKind: GlanceableStatusKind | null;
   primaryCount: string;
   primaryLabel: string | null;
   /** Locked, empty ("Nothing running right now") and updating copy; null while content shows. */
@@ -115,20 +115,6 @@ function scheduledAgentTime(
     : formatClock(scheduledAt);
 }
 
-function footerLine(
-  home: HomeWidgetPresentation,
-  translate: GlanceableTranslate,
-  formatClock: GlanceableClockFormat
-): string | null {
-  if (home.checkedAt === null) {
-    return null;
-  }
-  const time = formatClock(home.checkedAt);
-  return translate(home.stale ? 'glanceable.footer.lastKnown' : 'glanceable.footer.checked', {
-    time,
-  });
-}
-
 // eslint-disable-next-line max-params -- shared policy, translator and injected number/clock formatters keep native/i18n imports out of this builder
 export function buildAndroidHomeCopy(
   home: HomeWidgetPresentation,
@@ -162,7 +148,7 @@ export function buildAndroidHomeCopy(
   const content = home.status === 'content';
   const footer =
     home.status === 'content' || home.status === 'empty'
-      ? footerLine(home, translate, formatClock)
+      ? glanceableFooterLine(home.checkedAt, home.stale, translate, formatClock)
       : null;
   const wake =
     content && home.primaryKind === 'scheduled' ? wakeLine(home, translate, formatClock) : null;

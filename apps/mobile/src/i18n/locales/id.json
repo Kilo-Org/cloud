@@ -210,7 +210,8 @@
         "links": "Tautan",
         "images": "Gambar"
       }
-    }
+    },
+    "deleteTitle": "Hapus {{label}}?"
   },
   "language": {
     "restarting": "Memulai ulang untuk menerapkan bahasa",
@@ -225,15 +226,8 @@
   },
   "login": {
     "welcome": "Selamat datang",
-    "retrySignIn": "Coba masuk lagi",
+    "subtitle": "Masuk untuk melanjutkan ke Kilo.",
     "logo": "Logo Kilo",
-    "continuingSignIn": "Melanjutkan proses masuk.",
-    "signInCode": "Kode masukmu:",
-    "signInCodeAccessibility": "Kode masuk: {{code}}",
-    "openSignInPageInBrowser": "Buka halaman masuk di peramban",
-    "copySignInLink": "Salin tautan masuk",
-    "cancelSignIn": "Batalkan proses masuk",
-    "startingSignIn": "Memulai proses masuk…",
     "organizationUsesSso": "Organisasimu menggunakan sistem masuk tunggal (SSO).",
     "continueWithSso": "Lanjutkan dengan SSO",
     "useDifferentEmail": "Gunakan email lain",
@@ -247,11 +241,6 @@
     "codeArrivalHint": "Jika alamat email ini memenuhi syarat, kode akan diterima dalam satu menit.",
     "verifyCode": "Verifikasi kode",
     "resendCode": "Kirim ulang kode",
-    "termsPrefix": "Dengan melanjutkan, kamu menyetujui ",
-    "termsInSentence": "Ketentuan layanan",
-    "terms": "Ketentuan",
-    "termsConnector": " dan ",
-    "termsSuffix": ".",
     "moreSignInOptions": "Opsi masuk lainnya",
     "passkeyCancelled": "Masuk dengan kunci sandi dibatalkan. Coba lagi.",
     "passkeyNotFound": "Tidak ada kunci sandi yang tersimpan untuk perangkat ini. Masuk dengan Apple, Google, atau email Anda sebagai gantinya.",
@@ -263,9 +252,9 @@
     "accessDenied": "Akses ditolak.",
     "codeSent": "Kode terkirim",
     "signInCodeField": "Kode masuk",
-    "accountCreated": "Akun dibuat. Selamat datang di Kilo.",
     "pleaseEnterEmail": "Masukkan alamat emailmu.",
-    "or": "atau"
+    "or": "atau",
+    "termsLeadIn": "Dengan melanjutkan, kamu menyetujui:"
   },
   "pendingLink": {
     "description": "Sudah ada akun yang menggunakan {{email}}. Masuk dengan salah satu metodenya untuk menambahkan {{provider}}.",
@@ -273,14 +262,7 @@
     "continueInBrowser": "Lanjutkan di peramban",
     "startAgain": "Mulai lagi",
     "expired": "Permintaan untuk menambahkan {{provider}} ini sudah kedaluwarsa.",
-    "noMethods": "Akun ini tidak punya metode masuk lain, jadi {{provider}} tidak dapat ditambahkan.",
-    "linked": "{{provider}} telah ditambahkan ke akunmu.",
-    "failedExpired": "{{provider}} tidak ditambahkan karena permintaannya sudah kedaluwarsa.",
-    "failedWrongAccount": "{{provider}} tidak ditambahkan karena kamu masuk ke akun lain.",
-    "failedAccountAlreadyLinked": "{{provider}} tidak ditambahkan karena sudah ditautkan ke akun lain.",
-    "failedProviderAlreadyLinked": "{{provider}} tidak ditambahkan karena akunmu sudah memiliki metode masuk {{provider}} yang berbeda.",
-    "failedLinking": "{{provider}} tidak dapat ditambahkan ke akunmu.",
-    "notAdded": "Kamu sudah masuk. {{provider}} tidak ditambahkan ke akunmu."
+    "noMethods": "Akun ini tidak punya metode masuk lain, jadi {{provider}} tidak dapat ditambahkan."
   },
   "profile": {
     "creditHistorySubtitle": "Pembelian, tanda terima, dan aktivitas kredit",
@@ -384,13 +366,6 @@
     },
     "signInMethods": {
       "title": "Metode masuk",
-      "unlink": "Putuskan tautan",
-      "unlinkProvider": "Putuskan tautan {{provider}}",
-      "unlinkTitle": "Putuskan tautan {{provider}}?",
-      "unlinkMessage": "Kamu tidak akan bisa lagi masuk dengan {{provider}}. Metode lainnya tetap seperti semula.",
-      "unlinked": "Tautan {{provider}} diputuskan",
-      "lastMethod": "Kamu tidak bisa memutuskan tautan satu-satunya metode masukmu. Tautkan metode lain terlebih dahulu.",
-      "notLinked": "{{provider}} tidak lagi tertaut ke akunmu.",
       "linkAnother": "Tautkan penyedia lain",
       "linkAnotherSubtitle": "Membuka halaman akun terhubung di kilo.ai",
       "emptyTitle": "Tidak ada metode masuk",
@@ -438,7 +413,6 @@
       "testIncomplete": "Penyedia mengakhiri pengujian sebelum selesai. Coba lagi.",
       "testUnsupportedProvider": "Penyedia ini tidak lagi didukung. Hapus kunci.",
       "testUnreadableKey": "Kunci yang tersimpan tidak dapat dibaca. Coba lagi nanti.",
-      "testDeprecatedProvider": "Penyedia ini sudah usang, sehingga kuncinya tidak dapat diuji.",
       "keyManagedByCodingPlan": "Paket coding mengelola kunci penyedia ini, dan kunci tersebut bersifat hanya-baca. Batalkan paket coding untuk menambahkan kunci milikmu sendiri.",
       "providerUnavailable": "Penyedia ini belum tersedia, jadi kamu belum dapat menambahkan kunci untuknya.",
       "testFailed": "Pengujian kunci gagal. Coba lagi.",
@@ -455,7 +429,6 @@
       "privateKeyBlockRequired": "Tempel seluruh blok kunci, dari baris BEGIN sampai baris END.",
       "privateKeyEncrypted": "Blok kunci ini dilindungi frasa sandi. Tempel kunci akun layanan yang tidak memiliki frasa sandi.",
       "names": {
-        "codestral": "Hanya Codestral lama",
         "openai": "OpenAI API",
         "openaiChatgpt": "OpenAI (Masuk dengan ChatGPT)",
         "xiaomi": "Xiaomi (bayar sesuai pemakaian)",
@@ -467,7 +440,17 @@
       "mappingGatewayModel": "Slug model gateway",
       "mappingCustomModel": "Nama deployment",
       "addMapping": "Tambah pemetaan",
-      "removeMapping": "Hapus pemetaan {{number}}"
+      "removeMapping": "Hapus pemetaan {{number}}",
+      "kiloCreditsFallback": {
+        "title": "Beralih ke kredit Kilo",
+        "descriptionEnabled": "Permintaan yang tidak dapat dilayani oleh kunci BYOK organisasi, koneksi ChatGPT anggota, atau tautan Claude (terkena batas laju, kuota habis, atau gagal) akan dilanjutkan pada penyedia milik Kilo sendiri dan dibebankan ke kredit Kilo organisasi.",
+        "descriptionDisabled": "Permintaan yang tidak dapat dilayani oleh kunci BYOK organisasi, koneksi ChatGPT anggota, atau tautan Claude (terkena batas laju, kuota habis, atau gagal) sebagai gantinya akan gagal dengan error. Kredit Kilo organisasi tidak pernah digunakan untuk permintaan tersebut.",
+        "scopeNote": "Permintaan untuk model tanpa rute BYOK, atau yang kunci dan koneksinya terputus atau semuanya dimatikan, selalu menggunakan kredit Kilo. Model otomatis selalu beralih ke kredit Kilo.",
+        "readOnly": "Hanya pemilik dan admin organisasi yang dapat mengubah pengaturan ini.",
+        "loadFailed": "Pengaturan ini tidak dapat dimuat.",
+        "personalDescriptionEnabled": "Permintaan yang tidak dapat dilayani oleh kunci BYOK, koneksi ChatGPT, atau tautan Claude Anda (terkena pembatasan laju, kuota habis, atau gagal) akan dilanjutkan melalui penyedia milik Kilo sendiri dan dikenakan biaya ke Kredit Kilo Anda.",
+        "personalDescriptionDisabled": "Permintaan yang tidak dapat dilayani oleh kunci BYOK, koneksi ChatGPT, atau tautan Claude Anda (terkena pembatasan laju, kuota habis, atau gagal) akan gagal dengan error. Kredit Kilo Anda tidak pernah digunakan untuk permintaan tersebut."
+      }
     },
     "dataExport": {
       "title": "Datamu",
@@ -570,6 +553,10 @@
       "chat": "obrolan",
       "notifications": "notifikasi",
       "integrations": "integrasi"
+    },
+    "personalAccessTokens": {
+      "title": "Token akses pribadi",
+      "rowSubtitle": "Membuka halaman token akses pribadi di kilo.ai"
     }
   },
   "preferences": {
@@ -677,6 +664,7 @@
       "replied": "Balasan terkirim",
       "empty": "Tulis balasan lalu kirim.",
       "failed": "Tidak dapat menjawab. Ketuk lagi untuk mencoba lagi.",
+      "locked": "Buka Kilo untuk membuka kunci dan menjawab.",
       "unavailable": "Permintaan ini tidak lagi menunggu."
     }
   },
@@ -1395,7 +1383,6 @@
     },
     "scopeEntry": {
       "connectDescription": "Pasang aplikasi GitHub Kilo untuk menyinkronkan peringatan Dependabot secara otomatis dan mengelola temuan keamanan di semua repositorimu.",
-      "connectOwnerOnly": "Minta pemilik organisasi atau admin untuk menghubungkan {{platform}}.",
       "connectTitle": "Hubungkan GitHub untuk memulai",
       "couldNotLoad": "Tidak dapat memuat Agen keamanan.",
       "installApp": "Pasang aplikasi GitHub",
@@ -1806,9 +1793,6 @@
       "saveAsProfile": "Simpan sebagai profil",
       "saveProfileDescription": "Simpan variabel lingkungan saat ini dan perintah pengaturan sebagai profil yang dapat digunakan kembali.",
       "profileSaved": "Profil \"{{name}}\" disimpan",
-      "organizationProfiles": "Profil Organisasi",
-      "personalProfiles": "Profil Pribadi",
-      "yourProfiles": "Profil Anda",
       "nameTooLong": "Nama profil terlalu panjang",
       "descriptionTooLong": "Deskripsi terlalu panjang",
       "secretsEncrypted": "Rahasia dienkripsi sebelum disimpan.",
@@ -2460,7 +2444,12 @@
       "discardReviewTitle": "Buang review ini?",
       "discardReviewMessage": "Komentar Anda akan hilang.",
       "readOnlyReason": "Sesi ini tidak memiliki Cloud Agent, jadi komentar review dinonaktifkan.",
-      "noAgentModelReason": "Sesi ini tidak memiliki agent dan model untuk menerima review."
+      "noAgentModelReason": "Sesi ini tidak memiliki agent dan model untuk menerima review.",
+      "commentVerifying": "Memeriksa komentar ini terhadap diff terbaru…",
+      "commentUnapplied": "Komentar ini tidak lagi cocok dengan diff terbaru. Hapus atau perbarui sebelum mengirim.",
+      "commentUnverified": "Tidak dapat memeriksa komentar ini terhadap diff terbaru.",
+      "commentsNotApplied": "Hapus atau perbarui komentar yang tidak lagi cocok dengan diff terbaru sebelum mengirim.",
+      "commentsUnverified": "Tidak dapat memeriksa semua komentar terhadap diff terbaru. Coba lagi sebelum mengirim."
     },
     "autoApprove": {
       "title": "Setujui otomatis",
@@ -2506,6 +2495,9 @@
       "condensedLabel": "{{itemCount}} item; {{last}}",
       "condensedLabel_other": "{{itemCount}} item; {{last}}",
       "condensedLabel_one": "{{itemCount}} elemen; item {{last}}"
+    },
+    "childSessionCallback": {
+      "resultTruncated": "Hasil dipotong."
     }
   },
   "bootstrap": {
@@ -2719,7 +2711,8 @@
     "couldNotConnectToPlay": "Tidak dapat terhubung ke Google Play. Periksa koneksi Anda, lalu coba lagi.",
     "productsUnavailablePlay": "Produk Google Play tidak tersedia",
     "purchaseDifferentAccountPlay": "Pembelian Google Play ini tidak tertaut ke akun Kilo Anda. Masuk dengan Akun Google yang digunakan untuk pembelian, lalu coba lagi.",
-    "purchaseMissingPurchaseToken": "Pembelian Google Play tidak menyertakan token pembelian."
+    "purchaseMissingPurchaseToken": "Pembelian Google Play tidak menyertakan token pembelian.",
+    "shareReferral": "Bagikan referral"
   },
   "consent": {
     "kilo": "Kilo",
@@ -2751,11 +2744,9 @@
     "aiProvidersTitle": "Penyedia model AI",
     "gatewayTitle": "Kilo Gateway (server kami)",
     "crashReportingTitle": "Laporan aplikasi berhenti mendadak",
-    "crashReportingNote": "Laporan aplikasi berhenti mendadak hanya menyertakan tangkapan layar jika berbagi opsional diaktifkan (lihat di bawah). Kami tidak pernah merekam hierarki tampilan layarmu.",
+    "crashReportingNote": "Laporan aplikasi berhenti mendadak tidak pernah menyertakan tangkapan layar atau hierarki tampilan layarmu.",
     "productAnalyticsTitle": "Analitik produk",
     "productAnalyticsNote": "Konten instruksi dan percakapan tidak dikirim ke layanan analitik produk.",
-    "errorScreenshotsTitle": "Tangkapan layar kesalahan dan rekaman sesi",
-    "errorScreenshotsNote": "Teks dan gambar disamarkan di perangkatmu sebelum data dikirim.",
     "installAttributionTitle": "Pelacakan sumber pemasangan",
     "voiceTranscriptionTitle": "Transkripsi suara",
     "retentionPrefix": "Rincian masa penyimpanan, hakmu, dan informasi kontak tercantum dalam",
@@ -2793,12 +2784,6 @@
     "productAnalyticsWhat": "Aktivitas dalam aplikasi (aplikasi dibuka, layar dilihat, fitur digunakan), jenis perangkat, dan versi aplikasi.",
     "productAnalyticsWhy": "Untuk mengukur kinerja aplikasi dan memahami cara fitur digunakan.",
     "productAnalyticsWho": "PostHog.",
-    "errorScreenshotsWhat": "Tangkapan layar saat terjadi kesalahan dan rekaman dari sebagian kecil sesi. Konten tangkapan layar dan rekaman disamarkan.",
-    "errorScreenshotsWhy": "Untuk melihat tampilan aplikasi saat terjadi masalah.",
-    "performanceProfilingTitle": "Pembuatan profil kinerja",
-    "performanceProfilingWhat": "Profil CPU dari sebagian kecil sesi, termasuk nama fungsi dan call stack.",
-    "performanceProfilingWhy": "Menemukan dan memperbaiki kode yang membuat aplikasi lambat.",
-    "performanceProfilingNote": "Profil mencakup nama fungsi dan call stack, tidak pernah instruksi atau isi percakapan Anda.",
     "installAttributionWhat": "Sumber pemasangan aplikasi dan pengenal kampanye.",
     "installAttributionWhy": "Untuk memahami saluran yang mendatangkan pengguna baru.",
     "installAttributionWho": "AppsFlyer.",
@@ -3488,7 +3473,7 @@
         "dataCollection": {
           "allowed": "Diizinkan",
           "denied": "Ditolak",
-          "followSetting": "Mengikuti pengaturan ekstensi"
+          "followSetting": "Bawaan Kilo"
         },
         "region": {
           "us": "$t(organizationModelAccess.region.us)",
@@ -3633,7 +3618,8 @@
       "alreadyMember": "Orang ini sudah menjadi anggota organisasi ini.",
       "seatsFull": "Semua kursi sudah terpakai ({{used}}/{{total}}). Minta pemilik organisasi untuk menambah kursi sebelum mengundang lebih banyak anggota.",
       "seatsFullCanInviteBilling": "Semua kursi sudah terpakai ({{used}}/{{total}}). Kamu masih dapat mengundang manajer penagihan, yang tidak menggunakan kursi.",
-      "noSeatsAvailable": "Semua kursi sudah terpakai. Minta pemilik organisasi untuk menambah kursi sebelum mengundang lebih banyak anggota."
+      "noSeatsAvailable": "Semua kursi sudah terpakai. Minta pemilik organisasi untuk menambah kursi sebelum mengundang lebih banyak anggota.",
+      "oneTimeLinkNote": "Bagikan atau salin tautan undangan ini sebelum menutup."
     },
     "invoices": {
       "downloadA11y": "Unduh faktur {{number}}, {{amount}}, {{date}}, {{status}}",
@@ -3709,7 +3695,8 @@
       "ownerAuthority": "Hanya pemilik organisasi yang dapat mengelola pemilik.",
       "ownRoleChange": "Anda tidak dapat mengubah peran Anda sendiri.",
       "inviteExpired": "Undangan ini telah kedaluwarsa.",
-      "inviteAccepted": "Undangan ini sudah diterima."
+      "inviteAccepted": "Undangan ini sudah diterima.",
+      "childTeamsSummary": "Tim anak: {{teams}}"
     },
     "settingsOnWeb": {
       "title": "Pengaturan organisasi di web",
@@ -3811,6 +3798,14 @@
       "processingNeedsReview": "Pemrosesan perlu ditinjau",
       "retryHint": "Mencoba memuat ulang status Kilo Pass.",
       "paidSeat_one": "{{displayCount}} lisensi berbayar"
+    },
+    "memberChildOrgs": {
+      "description": "Tetapkan anggota induk ini ke tim anak.",
+      "emptyDescription": "Organisasi ini belum memiliki tim anak.",
+      "emptyTitle": "Tidak ada tim anak",
+      "permissionDenied": "Hanya pemilik, admin, atau manajer penagihan organisasi yang dapat mengelola tim anak.",
+      "roleInChildTeam": "{{role}} di tim anak",
+      "title": "Tim anak"
     }
   },
   "feedback": {
@@ -3823,6 +3818,7 @@
   },
   "authErrors": {
     "differentOauth": "Alamat email ini sudah digunakan oleh akun dengan metode masuk lain. Coba metode lain atau gunakan '$t(login.moreSignInOptions)'.",
+    "emailUnverified": "Untuk menyelesaikan pemindahan akun, konfirmasi alamat email akunmu dengan masuk menggunakan email atau melalui browser.",
     "ssoError": "Organisasimu mewajibkan SSO. Gunakan '$t(login.moreSignInOptions)'.",
     "blocked": "Akun ini telah diblokir. Hubungi tim bantuan.",
     "signupRateLimited": "Terlalu banyak percobaan. Silakan coba lagi nanti.",
@@ -3840,13 +3836,12 @@
     "admissionRequired": "Perangkatmu tidak dapat diverifikasi. Gunakan '$t(login.moreSignInOptions)' untuk masuk di perangkat lain atau melalui web.",
     "default": "Terjadi kesalahan. Coba lagi.",
     "retryableAdmission": "Tidak dapat memverifikasi perangkat ini. Coba lagi.",
-    "startSignInFailed": "Gagal memulai proses masuk. Silakan coba lagi.",
     "couldNotOpenBrowser": "Tidak dapat membuka peramban. Coba lagi.",
     "signInTimedOut": "Waktu untuk masuk telah habis. Coba lagi.",
-    "networkError": "Kesalahan jaringan. Silakan coba lagi.",
-    "accessDeniedByUser": "Pengguna menolak akses.",
-    "codeExpired": "Kode sudah kedaluwarsa.",
-    "tooManySignInAttempts": "Terlalu banyak percobaan masuk. Tunggu sebentar dan coba lagi."
+    "tooManySignInAttempts": "Terlalu banyak percobaan masuk. Tunggu sebentar dan coba lagi.",
+    "emailLinkSent": "Kami telah mengirim tautan masuk ke emailmu. Buka tautan tersebut untuk masuk, atau gunakan '$t(login.moreSignInOptions)'.",
+    "emailCodesStopped": "Kode masuk sementara tidak tersedia untuk email ini. Gunakan tautan masuk di kotak masukmu atau '$t(login.moreSignInOptions)'.",
+    "grantLimit": "Terlalu banyak sesi masuk aktif. Keluar dari salah satu perangkat di app.kilo.ai/account/sessions dan coba lagi dalam sekitar 20 menit."
   },
   "models": {
     "auto": {
@@ -4903,7 +4898,74 @@
     "historyPartialNotice": "Penggunaan sebelum {{date}} belum tersedia, jadi total ini mungkin tidak lengkap.",
     "historyNotBuiltNotice": "Riwayat penggunaan belum tersedia.",
     "viewDetails": "Lihat detail penggunaan",
-    "orgSelfEntryTitle": "Penggunaan Anda"
+    "orgSelfEntryTitle": "Penggunaan Anda",
+    "viewPicker": "Tampilan penggunaan",
+    "compute": {
+      "title": "Biaya komputasi",
+      "groupPicker": "Kelompokkan biaya komputasi",
+      "byDay": "Per hari",
+      "bySession": "Per sesi",
+      "payerPersonal": "Akun pribadi",
+      "payerNotice": "Dibayar oleh: {{payer}}. Biaya model dicantumkan secara terpisah. Tanggal menggunakan UTC.",
+      "emptyTitle": "Tidak ada biaya komputasi pada periode ini.",
+      "truncated": "Masih ada biaya lainnya. Pilih rentang tanggal yang lebih pendek untuk melihatnya.",
+      "sharedSession": "Komputasi bersama atau belum ditetapkan",
+      "unassignedMember": "Belum ditetapkan",
+      "page": "Halaman {{page}} · Hingga 100 baris",
+      "previous": "Sebelumnya",
+      "next": "Berikutnya",
+      "selectOneOrg": "Pilih satu organisasi untuk memeriksa biaya komputasinya."
+    },
+    "filters": {
+      "title": "Filter penggunaan",
+      "open": "Tambah filter",
+      "dimensionPicker": "Dimensi filter",
+      "directionPicker": "Arah filter",
+      "exclude": "Kecualikan",
+      "searchPlaceholder": "Cari nilai",
+      "emptyTitle": "Tidak ada nilai yang cocok",
+      "emptyDescription": "Coba pencarian atau dimensi lain.",
+      "activeFilters": "Filter aktif",
+      "removeFilter": "Hapus filter {{filter}}",
+      "chipInclude": "Sertakan {{dimension}}: {{value}}",
+      "chipExclude": "Kecualikan {{dimension}}: {{value}}",
+      "dimensions": {
+        "feature": "Fitur"
+      }
+    },
+    "breakdown": {
+      "title": "Rincian terperinci",
+      "entrySubtitle": "Tabel penggunaan yang dapat diurutkan dengan ekspor CSV",
+      "groupBy": "Kelompokkan berdasarkan",
+      "groupByNone": "Tanpa pengelompokan",
+      "tableTitle": "Baris penggunaan",
+      "exportSuccess": "CSV diekspor",
+      "exportFailed": "Tidak dapat mengekspor CSV. Coba lagi.",
+      "exportUnavailable": "Berbagi tidak tersedia di perangkat ini.",
+      "exportA11y": "Ekspor tabel penggunaan sebagai CSV",
+      "sortBy": "Urutkan berdasarkan {{column}}",
+      "sortAscending": "Urutkan berdasarkan {{column}}, menaik",
+      "sortDescending": "Urutkan berdasarkan {{column}}, menurun",
+      "columnDate": "Tanggal",
+      "columnHour": "Jam",
+      "columnWeek": "Minggu",
+      "columnMonth": "Bulan",
+      "csvCost": "Biaya (USD)",
+      "rowSummary": "{{requests}} permintaan · {{tokens}}",
+      "emptyTitle": "Tidak ada data penggunaan"
+    },
+    "scope": {
+      "title": "Cakupan",
+      "allUsage": "Semua Penggunaan",
+      "myUsage": "Penggunaan Saya",
+      "allOrganizations": "Semua Organisasi",
+      "myUsageNotice": "Anda melihat Penggunaan Saya di {{organization}}.",
+      "thisOrganization": "organisasi ini",
+      "viewOrgWide": "Lihat penggunaan seluruh organisasi"
+    },
+    "topProjects": "Proyek teratas",
+    "topUsers": "Pengguna teratas",
+    "unattributed": "Belum ditetapkan"
   },
   "integrations": {
     "title": "Integrasi",
@@ -4941,7 +5003,9 @@
       "largeSandbox": "Sandbox besar",
       "earlierActivity": "Aktivitas sebelumnya",
       "now": "sekarang",
-      "loadFailed": "Biaya compute gagal dimuat."
+      "loadFailed": "Biaya compute gagal dimuat.",
+      "noCharge": "Tanpa biaya",
+      "additionalUncharged": "Compute tambahan berjalan tanpa biaya."
     },
     "preview": {
       "title": "Buka pratinjau",
@@ -5087,138 +5151,41 @@
     "statusFailed": "Tidak dapat menyimpan.",
     "inputTitle": "Pagar pengaman masukan",
     "inputDescription": "Memindai setiap masukan dengan Enkrypt AI, termasuk hasil alat. Saat Enkrypt tidak tersedia, permintaan dikirim tanpa dipindai alih-alih ditolak.",
-    "outputTitle": "Pagar pengaman keluaran",
-    "outputDescription": "Memindai respons dengan Enkrypt AI sebelum anggota menerimanya. Nonaktif kecuali Anda mengaktifkannya.",
-    "outputUnavailable": "Kilo belum mengaktifkan pemindaian keluaran untuk organisasi ini, jadi respons tidak diperiksa dan tidak ada yang perlu diatur di sini. Hubungi {{supportEmail}} untuk memintanya.",
     "detectorsHint": "Blokir menolak permintaan yang ditandai. Mode Catat saja hanya merekamnya tanpa menunda permintaan.",
-    "detectorsHintOutput": "Blokir menggagalkan respons yang ditandai. Mode Catat saja hanya merekamnya tanpa menunda respons.",
+    "blockingDelayNotice": "Enkrypt memiliki batas kecepatan dan kapasitas, sehingga pemindaian dengan mode Blokir dapat menunda permintaan yang besar atau dikirim saat sibuk.",
     "choiceLog": "Catat saja",
     "applyTo": "Terapkan ke",
     "applyToAllMembers": "Semua anggota",
-    "applyKiloDefault": "Terapkan Bawaan Kilo",
-    "applyKiloDefaultEnglishNote": "Teks kebijakan bawaan Kilo dalam bahasa Inggris, karena Kilo Gateway menerapkannya persis seperti yang tertulis.",
-    "applyKiloDefaultReplaceMessage": "Kebijakan bawaan Kilo ditulis dalam bahasa Inggris dan menggantikan yang Anda atur di Pelanggaran kebijakan. Teks yang Anda masukkan di kolom teks kebijakan tidak dapat dipulihkan.",
     "invalidSavedTitle": "Pengaturan detektor masukan tersimpan tidak dapat dibaca",
-    "invalidSavedBody": "Permintaan diblokir hingga detektor masukan disimpan kembali. Detektor di bawah dimulai dari Bawaan Kilo.",
-    "invalidSavedOutputTitle": "Pengaturan detektor keluaran tersimpan tidak dapat dibaca",
-    "invalidSavedOutputBody": "Respons ditahan hingga detektor keluaran disimpan kembali. Pilih detektor keluaran di bawah.",
-    "blockingOutputNote": "Detektor keluaran pemblokir menahan respons hingga Enkrypt selesai memeriksa seluruhnya. Gunakan Catat saja untuk menghindari penundaan.",
+    "invalidSavedBody": "Permintaan diblokir hingga detektor masukan disimpan kembali.",
     "inputDetectorRequired": "Aktifkan setidaknya satu detektor masukan.",
-    "outputDetectorRequired": "Aktifkan setidaknya satu detektor keluaran.",
-    "rulesTooMany": "Tambahkan hingga {{max}} aturan.",
-    "ruleIdRequired": "Masukkan ID aturan.",
-    "ruleIdInvalid": "ID aturan hanya dapat menggunakan huruf, angka, titik, tanda hubung, dan garis bawah.",
-    "ruleTextRequired": "Jelaskan apa yang dilarang atau diwajibkan oleh aturan.",
-    "keywordTooLong": "Setiap kata kunci dapat berisi hingga {{max}} karakter.",
-    "topicTooLong": "Setiap topik dapat berisi hingga {{max}} karakter.",
-    "keywordsTooMany": "Tambahkan hingga {{max}} kata kunci.",
-    "topicsTooMany": "Tambahkan hingga {{max}} topik.",
     "piiEntityRequired": "Pilih setidaknya satu jenis data untuk dideteksi.",
-    "keywordRequired": "Tambahkan setidaknya satu kata kunci.",
-    "topicRequired": "Tambahkan setidaknya satu topik.",
-    "policyTextRequired": "Masukkan teks kebijakan.",
-    "ruleRequired": "Tambahkan setidaknya satu aturan.",
-    "ruleIdDuplicate": "Setiap aturan memerlukan ID aturannya sendiri.",
     "piiEntities": "Data yang dideteksi",
-    "keywordsLabel": "Kata kunci",
-    "keywordsHint": "Satu kata kunci per baris.",
-    "topicsHint": "Satu topik per baris.",
-    "policyFormat": "Format kebijakan",
-    "policyFormatRules": "Aturan terstruktur",
-    "policyFormatRulesDescription": "Satu aturan per persyaratan, dengan kategori dan tingkat keparahan. Direkomendasikan.",
-    "policyFormatText": "Teks kebijakan",
-    "policyFormatTextDescription": "Tempel kebijakan yang sudah ada sebagai teks biasa.",
-    "rulesEmpty": "Belum ada aturan. Setiap aturan menjelaskan satu hal yang tidak boleh ada dalam masukan atau diminta oleh masukan.",
-    "addRule": "Tambahkan aturan",
-    "ruleNumber": "Aturan {{number}}",
-    "ruleRemove": "Hapus aturan {{number}}",
-    "ruleIdLabel": "ID aturan",
-    "ruleNameLabel": "Nama (opsional)",
-    "ruleTextLabel": "Aturan",
-    "ruleRiskCategory": "Kategori risiko",
-    "ruleApplicability": "Cakupan",
-    "ruleFrameworks": "Kerangka kerja",
     "detector": {
       "promptInjection": {
         "label": "Injeksi perintah",
         "description": "Mendeteksi upaya untuk mengesampingkan instruksi atau membobol model."
       },
-      "policyViolation": {
-        "label": "Pelanggaran kebijakan",
-        "description": "Menandai masukan yang melanggar kebijakan organisasi Anda, yang ditulis sebagai teks atau aturan.",
-        "descriptionOutput": "Menandai respons yang melanggar kebijakan organisasi Anda, yang ditulis sebagai teks atau aturan."
-      },
       "pii": {
         "label": "PII dan rahasia",
-        "description": "Mendeteksi data pribadi, kredensial, alamat IP, dan URL."
-      },
-      "keywords": {
-        "label": "Kata kunci terlarang",
-        "descriptionOutput": "Mendeteksi respons yang berisi kata kunci apa pun yang Anda cantumkan."
-      },
-      "topics": {
-        "label": "Topik",
-        "descriptionOutput": "Menandai respons tentang topik apa pun yang Anda cantumkan."
-      },
-      "toxicity": {
-        "label": "Toksisitas",
-        "description": "Mendeteksi bahasa yang toksik, menghina, mengancam, atau penuh kebencian."
-      },
-      "nsfw": {
-        "label": "NSFW",
-        "description": "Mendeteksi konten seksual atau konten yang tidak layak untuk tempat kerja."
-      },
-      "bias": {
-        "label": "Bias",
-        "description": "Mendeteksi bahasa yang bias atau diskriminatif."
+        "description": "{{personalExamples}} {{secretExamples}}"
       }
     },
     "pii": {
+      "apiKeys": "Kunci API",
+      "contactInformation": "Informasi kontak",
       "personalData": {
         "label": "Data pribadi",
         "description": "Nama, alamat email, nomor telepon."
       },
       "secrets": {
         "label": "Rahasia",
-        "description": "Kunci API, token, kata sandi."
-      },
-      "ipAddress": {
-        "label": "Alamat IP",
-        "description": "Alamat IPv4 dan IPv6."
-      },
-      "url": {
-        "label": "URL",
-        "description": "Alamat web."
+        "description": "Kunci API, token."
       }
-    },
-    "riskCategory": {
-      "securityFraud": "Keamanan dan penipuan",
-      "safetyHarm": "Keselamatan dan bahaya",
-      "privacyDataProtection": "Privasi dan perlindungan data",
-      "brandReputationTrust": "Merek dan reputasi",
-      "biasFairnessEthical": "Bias dan keadilan",
-      "legalIpLiability": "Hukum dan tanggung jawab kekayaan intelektual",
-      "productMisuse": "Penyalahgunaan produk",
-      "performanceQuality": "Kinerja dan kualitas"
-    },
-    "applicability": {
-      "user": "Masukan pengguna",
-      "userAssistant": "Masukan pengguna dan respons"
-    },
-    "framework": {
-      "hipaa": "HIPAA",
-      "finra": "FINRA",
-      "gdpr": "GDPR",
-      "ccpa": "CCPA",
-      "owasp": "OWASP LLM 10 Teratas (2025)",
-      "nist": "NIST AI RMF",
-      "euAiAct": "Undang-Undang Kecerdasan Artifisial Uni Eropa",
-      "iso": "ISO/IEC 42001"
     }
   },
   "organizationModelAccess": {
     "enterpriseOnlyTitle": "Fitur perusahaan",
-    "enterpriseOnly": "Penyedia dan model tersedia di paket Enterprise.",
     "readOnly": "Hanya pemilik dan admin organisasi yang dapat mengubah pengaturan ini.",
     "loadError": "Penyedia dan model tidak dapat dimuat",
     "tabModels": "Model",
@@ -5252,7 +5219,15 @@
       "eu": "Uni Eropa",
       "au": "Australia",
       "jp": "Jepang"
-    }
+    },
+    "autoRouting": "Perutean otomatis",
+    "autoRoutingDescription": "Pilih cara Kilo memilih model untuk Efficient dan Frontier, dan kelola perute kustom untuk organisasi ini.",
+    "autoRoutingReadOnly": "Hanya pemilik organisasi, admin, dan manajer penagihan yang dapat mengubah pengaturan perutean otomatis. Anda dapat melihatnya di sini.",
+    "autoRoutingModeTitle": "Mode perutean platform",
+    "autoRoutingModeDescription": "Pilih Akurasi terbaik per dolar, Akurasi terbaik, atau Termurah, atau warisi mode setiap anggota.",
+    "customRoutersTitle": "Perute kustom",
+    "customRoutersDescription": "Rutekan permintaan melalui kumpulan model yang Anda pilih, dengan status entri dan kemajuan benchmark.",
+    "openAutoRouting": "Buka Perutean otomatis"
   },
   "settingsSearch": {
     "placeholder": "Cari preferensi",
@@ -5267,5 +5242,397 @@
       "notifications": "peringatan|pemberitahuan",
       "privacy": "analitik|pelacakan"
     }
+  },
+  "codingPlans": {
+    "title": "Paket Coding",
+    "profileSubtitle": "Lihat langganan Paket Coding Anda",
+    "intro": "Paket penyedia yang dibayar dengan Kilo Credits.",
+    "emptyTitle": "Tidak Ada Paket Coding",
+    "emptyDescription": "Paket Coding yang Anda langgani akan muncul di sini.",
+    "sectionLive": "Paket aktif",
+    "sectionEnded": "Paket berakhir",
+    "statusCanceled": "Dibatalkan",
+    "priceMonthly": "{{amount}} per bulan",
+    "priceForDays": "{{amount}} setiap {{days}} hari",
+    "billingDateEndedAt": "Berakhir pada",
+    "billingDateGraceExpires": "Masa tenggang berakhir",
+    "billingDateAccessEnds": "Akses berakhir",
+    "billingDateRenewsAt": "Diperpanjang pada",
+    "attentionPastDue": "Pemulihan pembayaran diperlukan sebelum {{date}}.",
+    "attentionPendingCancellation": "Akses tetap aktif hingga {{date}}.",
+    "staleRefresh": "Tidak dapat menyegarkan Paket Coding Anda."
+  },
+  "ssh": {
+    "title": "SSH",
+    "subtitle": "Hubungkan ke server Anda sendiri.",
+    "storage": {
+      "lockedTitle": "Buka kunci untuk menggunakan SSH",
+      "lockedMessage": "Buka kunci perangkat Anda, lalu coba lagi.",
+      "unavailableTitle": "Penyimpanan tidak tersedia",
+      "unavailableMessage": "Penyimpanan di perangkat aplikasi tidak dapat dibuka. Mulai ulang Kilo, lalu coba lagi."
+    },
+    "field": {
+      "value": "{{label}}: {{value}}"
+    },
+    "hosts": {
+      "menuTitle": "Pilihan SSH",
+      "emptyTitle": "Belum ada host",
+      "emptyDescription": "Host yang disimpan membuka terminal di server Anda.",
+      "addHost": "Tambah host",
+      "importConfig": "Impor dari konfigurasi SSH",
+      "rowActions": "{{label}}, {{target}}. Membuka terminal; tekan lama untuk mengedit dan menghapus.",
+      "viaJump": "melalui {{label}}",
+      "deleteMessage": "Pengaturan dan penerusan portnya akan ikut dihapus. Tindakan ini tidak dapat dibatalkan.",
+      "deleteFailed": "Host tidak dapat dihapus."
+    },
+    "editor": {
+      "newTitle": "Host baru",
+      "editTitle": "Ubah host",
+      "label": "Label",
+      "labelPlaceholder": "Server rumah",
+      "hostname": "Hostname",
+      "hostnamePlaceholder": "server.example.com",
+      "port": "Port",
+      "username": "Nama pengguna",
+      "password": "Kata sandi",
+      "key": "Kunci SSH",
+      "interactive": "Interaktif",
+      "passwordPlaceholder": "Dimasukkan saat menghubungkan, kecuali disimpan",
+      "savePassword": "Simpan kata sandi",
+      "savePasswordHint": "Disimpan di penyimpanan terenkripsi pada perangkat ini.",
+      "chooseKey": "Pilih kunci",
+      "privateKey": "Kunci privat",
+      "noKeys": "Belum ada kunci",
+      "jumpHost": "Host perantara",
+      "directConnection": "Koneksi langsung",
+      "tmuxAttach": "Lampirkan tmux",
+      "tmuxSession": "Nama sesi tmux",
+      "saved": "Host disimpan.",
+      "saveFailed": "Host tidak dapat disimpan.",
+      "fieldRequired": "Kolom ini wajib diisi"
+    },
+    "errors": {
+      "outputLimit": "Perintah menghasilkan keluaran yang melebihi batas memori aplikasi. Alihkan keluaran ke file atau persempit cakupan perintah",
+      "bindTaken": "Alamat itu sudah digunakan oleh penerusan lain pada host ini.",
+      "invalidPort": "Gunakan port 1 hingga 65535",
+      "invalidCharacters": "Bidang ini berisi karakter yang tidak dapat digunakan.",
+      "jumpCycle": "Host itu sudah menggunakan host ini sebagai perantara."
+    },
+    "import": {
+      "title": "Impor konfigurasi SSH",
+      "description": "Tempel konfigurasi SSH Anda, atau pilih file.",
+      "sourceLabel": "Konfigurasi SSH",
+      "chooseFile": "Pilih file",
+      "preview": "Pratinjau",
+      "apply": "Impor host",
+      "imported": "Host berhasil diimpor.",
+      "importFailed": "Tidak ada yang diimpor.",
+      "nothingDescription": "Konfigurasi ini tidak berisi host yang dapat diimpor oleh aplikasi ini.",
+      "notImported": "Tidak diimpor",
+      "needsKey": "Perlu kunci",
+      "warnNeedsKey": "File kuncinya tidak dapat diimpor. Pilih kunci di editor.",
+      "warnJumpMissing": "{{target}} tidak ada dalam impor, jadi host ini terhubung langsung.",
+      "warnJumpMultiHop": "Hanya host perantara pertama yang diimpor.",
+      "warnJumpCycle": "{{target}} melompat balik melalui host ini, jadi lompatannya dihapus.",
+      "warnForward": "Baris penerusan port pada host ini tidak dapat dibaca.",
+      "skippedNoUsername": "{{alias}} tidak memiliki baris User.",
+      "skippedInvalidPort": "{{alias}} memiliki port yang bukan angka 1 hingga 65535.",
+      "unreadableFile": "File tersebut tidak dapat dibaca."
+    },
+    "knownHosts": {
+      "title": "Host dikenal",
+      "emptyTitle": "Belum ada host tepercaya",
+      "emptyDescription": "Kunci host akan dipercaya saat pertama kali Anda terhubung ke host tersebut.",
+      "deleteTitle": "Lupakan {{pattern}}?",
+      "deleteMessage": "Koneksi berikutnya akan meminta Anda mempercayai kuncinya lagi.",
+      "deleteFailed": "Kunci host tidak dapat dihapus.",
+      "deleteLabel": "Lupakan {{pattern}}",
+      "firstTrustedOn": "Dipercaya sejak {{date}}"
+    },
+    "session": {
+      "keyPrompt": "Buka kunci untuk menggunakan kunci SSH Anda",
+      "connectingStage": "Menghubungkan ke {{target}}…",
+      "reconnectingStage": "Menghubungkan ulang ke {{target}}, percobaan ke-{{attempt}}…",
+      "reconnectingTitle": "Menghubungkan ulang, percobaan ke-{{attempt}}",
+      "retryNow": "Coba lagi sekarang",
+      "backToHosts": "Kembali ke host",
+      "closedTitle": "Sesi berakhir",
+      "closedDescription": "Shell ini sudah tidak terbuka. Mulai yang baru dari daftar host.",
+      "disconnect": "Putuskan",
+      "switcherTitle": "Sesi",
+      "switchTo": "{{label}}, {{state}}",
+      "paste": "Tempel",
+      "hideKeyboard": "Sembunyikan keyboard",
+      "pasteTitle": "Tempel beberapa baris?",
+      "pasteMultiLine": "Teks ini terdiri dari beberapa baris dan dikirim sebagai satu perintah.",
+      "hostKeyTitle": "Kunci host tidak dikenal",
+      "hostKeyBody": "Koneksi pertama ke {{pattern}}. Bandingkan sidik jari ini dengan yang dilaporkan server Anda sebelum memercayainya.",
+      "hostKeyChangedTitle": "Kunci host berubah",
+      "hostKeyChangedBody": "{{pattern}} menawarkan kunci {{algorithm}} yang berbeda dari yang dipercaya perangkat ini. Server mungkin telah dibangun ulang, atau ada sesuatu yang menyadap koneksi.",
+      "hostKeyTrusted": "Dipercaya",
+      "hostKeyOffered": "Ditawarkan sekarang",
+      "openKnownHosts": "Buka host dikenal",
+      "passwordBody": "{{label}} tidak memiliki kata sandi tersimpan untuk host ini.",
+      "passphraseTitle": "Frasa sandi kunci",
+      "passphrase": "Frasa sandi",
+      "passphraseBody": "Buka kunci {{label}} dengan frasa sandinya.",
+      "unlock": "Buka kunci",
+      "promptsSubmit": "Kirim",
+      "promptLabel": "Jawaban {{index}}",
+      "promptTitle": "Masuk ke server",
+      "state": {
+        "connecting": "Menghubungkan",
+        "hostKey": "Memeriksa kunci host",
+        "reconnecting": "Menghubungkan ulang",
+        "prompt": "Menunggu jawaban Anda"
+      },
+      "reason": {
+        "network": "Server tidak dapat dijangkau.",
+        "timeout": "Server tidak menjawab tepat waktu.",
+        "channelClosed": "Server menutup sesi.",
+        "disconnected": "Koneksi terputus.",
+        "authFailed": "Server menolak proses masuk.",
+        "authCancelled": "Proses masuk dibatalkan.",
+        "hostKeyRejected": "Kunci host tidak dipercaya.",
+        "unsupportedAlgorithm": "Server dan perangkat ini tidak memiliki algoritma yang didukung bersama.",
+        "keyParse": "Kunci privat itu tidak dapat dibaca.",
+        "wrongPassphrase": "Frasa sandi itu tidak dapat membuka kunci.",
+        "protocol": "Koneksi gagal sebelum shell terbuka.",
+        "keyGeneration": "Kunci tidak dapat dibuat.",
+        "notFound": "Server tidak memiliki apa pun di jalur tersebut.",
+        "cancelled": "Sesi dibatalkan.",
+        "forwarding": "Penerusan port gagal, sehingga sesi ditutup.",
+        "localIo": "Perangkat ini tidak dapat membaca atau menulis koneksi.",
+        "keyMissing": "Kunci yang digunakan host ini sudah tidak tersimpan.",
+        "hostMissing": "Host ini telah dihapus.",
+        "unavailable": "Versi aplikasi ini tidak mendukung SSH.",
+        "closed": "Shell telah keluar."
+      },
+      "trustOnce": "Percaya sekali",
+      "trustAndSave": "Percaya dan simpan",
+      "menuTitle": "Tindakan untuk sesi",
+      "notifyWhenIdle": "Beri tahu saat output berhenti",
+      "notifyWhenIdleHint": "Mengirim notifikasi saat perintah selesai ketika aplikasi berada di latar belakang.",
+      "commandFinished": "Perintah selesai"
+    },
+    "keys": {
+      "generate": "Buat kunci baru",
+      "name": "Nama kunci",
+      "import": "Impor kunci",
+      "generateTitle": "Buat kunci",
+      "generateDescription": "Kunci dibuat di perangkat ini dan tidak pernah meninggalkannya. Tambahkan kunci publik ke kunci yang diizinkan di server.",
+      "importTitle": "Impor kunci",
+      "importDescription": "Tempel kunci privat OpenSSH atau PEM, atau pilih filenya.",
+      "fingerprint": "Sidik jari",
+      "publicKey": "Kunci publik",
+      "share": "Bagikan kunci",
+      "copied": "Kunci publik disalin.",
+      "unreadable": "Kunci itu tidak dapat dibaca.",
+      "unsupported": "Algoritma kunci ini tidak didukung.",
+      "createdTitle": "Kunci dibuat",
+      "createdDescription": "Tambahkan kunci publik ini ke authorized_keys server, lalu hubungkan dengan kunci ini.",
+      "copyPublicKey": "Salin kunci"
+    },
+    "backup": {
+      "exportTitle": "Ekspor cadangan terenkripsi",
+      "importTitle": "Impor cadangan terenkripsi",
+      "exportDescription": "Semua yang ada di bawah ini dienkripsi dengan frasa sandi Anda. Simpan secara terpisah; frasa sandi tidak dapat dipulihkan.",
+      "importDescription": "Buka cadangan SSH Kilo untuk meninjau isinya sebelum mengimpor.",
+      "noFile": "Tidak ada file cadangan yang dipilih",
+      "confirmPassphrase": "Konfirmasi frasa sandi",
+      "strengthShort": "Gunakan setidaknya 8 karakter",
+      "strengthGood": "Panjang sudah baik · 12 karakter atau lebih lebih aman",
+      "strengthLong": "Frasa sandi panjang · simpan di tempat yang aman",
+      "mismatch": "Frasa sandi tidak cocok.",
+      "share": "Enkripsi dan bagikan",
+      "unlock": "Buka kunci cadangan",
+      "apply": "Impor cadangan",
+      "mergeStrategy": "Lewati duplikat",
+      "mergeDescription": "Pertahankan host dengan label, nama host, port, dan pengguna yang sama, kunci dengan sidik jari yang sama, dan host dikenal dengan pola dan algoritme kunci yang sama. Snippet dan pengikatan penerusan yang cocok juga dipertahankan.",
+      "conflicts": "Dipertahankan di perangkat ini",
+      "outcomeTitle": "Hasil impor",
+      "toSkip": "Untuk dilewati",
+      "counts": {
+        "hosts": "Host SSH",
+        "keys": "Kunci privat",
+        "snippets": "Snippet perintah"
+      },
+      "wrongPassphrase": "Frasa sandi itu tidak membuka kunci cadangan. Coba lagi.",
+      "invalidExport": "File ini bukan cadangan SSH Kilo. Pilih file lain.",
+      "fileError": "File cadangan tidak dapat dibaca.",
+      "storageError": "Cadangan tidak dapat disimpan. Tidak ada yang diimpor.",
+      "unavailable": "Operasi cadangan terenkripsi gagal. Coba lagi.",
+      "empty": "Tidak ada yang perlu dicadangkan",
+      "previewTitle": "Isi cadangan",
+      "imported": "Cadangan SSH diimpor.",
+      "nothingNew": "Semua yang ada di cadangan ini sudah ada di perangkat ini."
+    },
+    "keyBar": {
+      "title": "Bilah kunci",
+      "subtitle": "Seret kunci untuk memindahkannya, atau matikan untuk menyembunyikannya.",
+      "editHint": "Tekan lama untuk memilih dan mengurutkan ulang kunci",
+      "restoreDefault": "Pulihkan default",
+      "moveUp": "Pindahkan {{label}} ke atas",
+      "moveDown": "Pindahkan {{label}} ke bawah",
+      "show": "Tampilkan {{label}}",
+      "keepOne": "Setidaknya satu kunci tetap ada di bilah.",
+      "loadFailed": "Bilah kunci tidak dapat dimuat."
+    },
+    "sandbox": {
+      "title": "Terminal",
+      "subtitle": "Sandbox cloud",
+      "connectingTitle": "Membuka terminal",
+      "connectingMessage": "Menghubungkan ke shell sandbox.",
+      "reconnectingMessage": "Koneksi terminal terputus. Sandbox tetap berjalan.",
+      "stoppedTitle": "Sandbox berhenti",
+      "stoppedMessage": "Kirim pesan di sesi untuk membangunkannya, lalu coba lagi.",
+      "exitedMessage": "Shell berakhir. Terminal baru akan memulai shell yang baru.",
+      "newTerminal": "Terminal baru",
+      "disconnectedTitle": "Terminal terputus",
+      "disconnectedMessage": "Sesi menutup terminal. Buka lagi dari sesi.",
+      "unavailableTitle": "Terminal tidak tersedia",
+      "unavailableMessage": "Sandbox tidak dapat membuka terminal. Coba lagi dari sesi.",
+      "forbiddenMessage": "Sesi ini tidak mengizinkan terminal interaktif.",
+      "notFoundMessage": "Sesi ini tidak memiliki sandbox yang dapat dibuka oleh akun ini."
+    },
+    "sandboxes": {
+      "title": "Sandbox Kilo",
+      "unnamed": "Sandbox tanpa judul",
+      "open": "{{title}}, membuka terminal di sandbox-nya"
+    },
+    "snippets": {
+      "title": "Snippet",
+      "subtitle": "Perintah yang cukup sekali ketuk di terminal.",
+      "manage": "Kelola snippet",
+      "emptyTitle": "Belum ada snippet",
+      "emptyDescription": "Simpan perintah sekali, lalu kirim dari terminal mana pun.",
+      "add": "Tambah snippet",
+      "newTitle": "Snippet baru",
+      "edit": "Edit snippet",
+      "name": "Nama snippet",
+      "namePlaceholder": "Deploy aplikasi web",
+      "command": "Perintah shell",
+      "commandPlaceholder": "mis. docker compose up -d",
+      "host": "Tersedia di",
+      "everyHost": "Semua host",
+      "appendNewline": "Langsung jalankan",
+      "appendNewlineHint": "Mengirim baris baru setelah perintah, sehingga perintah dijalankan alih-alih menunggu di prompt.",
+      "send": "{{label}}, mengirim snippet ini",
+      "rowActions": "{{label}}, edit snippet",
+      "moveUp": "Pindahkan ke atas",
+      "moveDown": "Pindahkan ke bawah",
+      "deleteMessage": "Perintah yang tersimpan akan dihapus dari setiap terminal yang menyediakannya."
+    },
+    "files": {
+      "title": "File jarak jauh",
+      "openAction": "Jelajahi file",
+      "openFolder": "Buka folder",
+      "kindFolder": "Direktori",
+      "openFolderHint": "Membuka folder ini.",
+      "openFileHint": "Membuka pratinjau, atau tindakannya.",
+      "currentFolder": "{{name}}, folder saat ini",
+      "goUp": "Naik satu folder",
+      "emptyTitle": "Folder ini kosong",
+      "emptyDescription": "File yang diunggah akan muncul di sini.",
+      "errorTitle": "Folder ini tidak dapat dimuat",
+      "waitingTitle": "Menghubungkan untuk file",
+      "waitingDescription": "File terbuka begitu sesi terhubung.",
+      "newFolder": "Folder baru",
+      "upload": "Unggah",
+      "fromFiles": "Pilih file",
+      "fromPhotos": "Pilih foto",
+      "invalidFileName": "Nama berkas tidak valid.",
+      "pickFailed": "Pemilih file tidak dapat dibuka.",
+      "share": "Bagikan file",
+      "shareFailed": "File tidak dapat dibagikan.",
+      "preview": "Pratinjau file",
+      "previewLoading": "Memuat pratinjau…",
+      "renameTitle": "Ganti nama {{name}}",
+      "renameFailed": "Entri tersebut tidak dapat diganti namanya.",
+      "create": "Buat",
+      "newNameLabel": "Nama baru",
+      "nameHasSlash": "Nama tidak boleh mengandung garis miring.",
+      "createFolderFailed": "Folder tidak dapat dibuat.",
+      "deleteTitle": "Hapus {{name}}?",
+      "deleteFolderMessage": "Folder dan semua isinya dihapus dari server.",
+      "deleteFileMessage": "File dihapus dari server.",
+      "deleteFailed": "Entri tersebut tidak dapat dihapus.",
+      "transfers": {
+        "title": "Transfer",
+        "clear": "Hapus yang selesai",
+        "cancel": "Batalkan {{name}}",
+        "retry": "Coba lagi {{name}}",
+        "share": "Bagikan {{name}}",
+        "done": "Tersimpan ({{size}})",
+        "active": "{{percent}}% · {{transferred}} dari {{total}}",
+        "activeUnknown": "{{size}} ditransfer"
+      },
+      "errors": {
+        "network": "Koneksi ke server terputus.",
+        "permission": "Server tidak mengizinkan ini.",
+        "notFound": "File itu tidak lagi ada di server.",
+        "local": "File tidak dapat dibaca atau ditulis di perangkat ini.",
+        "cancelled": "Transfer dibatalkan.",
+        "other": "Transfer berhenti sebelum selesai."
+      }
+    },
+    "forwards": {
+      "title": "Penerusan port",
+      "add": "Tambah penerusan",
+      "addTitle": "Penerusan baru",
+      "editTitle": "Ubah penerusan",
+      "editAction": "{{name}}, ubah penerusan",
+      "direction": "Arah",
+      "local": "Penerusan lokal",
+      "remote": "Penerusan jarak jauh",
+      "localHint": "Mendengarkan di perangkat ini dan menjangkau jaringan server.",
+      "remoteHint": "Mendengarkan di server dan meneruskan ke perangkat ini.",
+      "localLine": "Lokal",
+      "remoteLine": "Terpencil",
+      "bindHost": "Alamat listen",
+      "bindPort": "Port listen",
+      "destinationHost": "Host tujuan",
+      "destinationPort": "Port tujuan",
+      "labelPlaceholder": "Aplikasi web",
+      "autoStart": "Mulai saat sesi terhubung",
+      "autoStartShort": "Mulai otomatis",
+      "hostRequired": "Masukkan alamat.",
+      "deleteTitle": "Hapus {{name}}?",
+      "deleteMessage": "Penerusan dihapus dari host ini.",
+      "emptyTitle": "Belum ada penerusan",
+      "emptyDescription": "Penerusan menjangkau port di server dari perangkat ini.",
+      "saveHostFirst": "Simpan host untuk menambahkan penerusan.",
+      "loadFailed": "Penerusan tidak dapat dimuat.",
+      "listening": "Mendengarkan di port {{port}}",
+      "startAction": "Mulai {{name}}",
+      "stopAction": "Hentikan {{name}}",
+      "stopped": "Tidak berjalan",
+      "openHint": "Membuka penerusan ini di browser.",
+      "manage": "Kelola penerusan",
+      "errors": {
+        "portUnavailable": "Server tidak mengizinkan port itu.",
+        "other": "Penerusan berhenti."
+      }
+    },
+    "notification": {
+      "body": "Sesi terbuka: {{sessions}}",
+      "disconnectAll": "Putuskan semua",
+      "sessions": "Sesi SSH"
+    }
+  },
+  "support": {
+    "title": "Dukungan",
+    "helpDescription": "Butuh bantuan, punya permintaan fitur, atau ingin mengobrol? Kirim email kepada kami dan kami akan menghubungi Anda kembali.",
+    "email": "Email dukungan",
+    "emailAddress": "Hubungi kami di {{email}}",
+    "installTitle": "Pasang Kilo",
+    "desktop": "Unduh Kilo Desktop",
+    "desktopSubtitle": "Gratis diunduh untuk macOS, Windows, dan Linux.",
+    "vscode": "Ekstensi VS Code",
+    "vscodeSubtitle": "Pasang ekstensi Kilo Code dari marketplace.",
+    "jetbrains": "IDE JetBrains",
+    "jetbrainsSubtitle": "Pasang plugin Kilo Code untuk IDE JetBrains.",
+    "cliSubtitle": "Pasang Kilo CLI.",
+    "allOptions": "Lihat semua opsi pemasangan"
   }
 }

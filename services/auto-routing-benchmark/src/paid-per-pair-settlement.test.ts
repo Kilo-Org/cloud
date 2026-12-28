@@ -274,11 +274,10 @@ describe('paid run per-pair settlement (production migrations)', () => {
     ]);
   });
 
-  it('never turns a container-posted pre-admission stop into gradeable pending output', async () => {
-    // The container callback path is where a stop can still become a measurement: it persists
-    // pending output that the grader later scores. A posted `infra_unavailable` (the gateway
-    // never reached admit) must be rejected before that write, so this test drives the real
-    // `acceptContainerCaseResult` rather than the scheduler, and asserts the pending row.
+  it.each([
+    ['infra_unavailable', 503],
+    ['server_misconfigured', 500],
+  ] as const)('never grades a billed callback carrying %s', async (reason, status) => {
     seedRun();
     const token = 'claim-token-1';
     sqlite
@@ -304,14 +303,66 @@ describe('paid run per-pair settlement (production migrations)', () => {
         response: {
           exitCode: 0,
           durationMs: 12,
-          stdoutLines: ['{"type":"text","text":"should never be graded"}'],
+          stdoutLines: [
+            '{"type":"text","part":{"text":"should never be graded","time":{"end":1}}}',
+            '{"type":"step_finish","part":{"cost":0.03}}',
+          ],
+          stderrTail: '',
+          stop: { reason, status },
+        },
+      },
+    });
+
+    // Accepted (the callback is not retried) but stored as nothing: no output to grade.
+    expect(accepted).toBe(true);
+    expect(
+      sqlite
+        .prepare('SELECT COUNT(*) AS n FROM pending_decider_outputs WHERE run_id = ?')
+        .get(runId)
+    ).toEqual({ n: 0 });
+    expect(
+      sqlite
+        .prepare('SELECT COUNT(*) AS n FROM case_results WHERE run_id = ? AND model = ?')
+        .get(runId, 'vendor/x')
+    ).toEqual({ n: 0 });
+  });
+
+  it('never grades a spawned cancelled callback carrying a trusted stop', async () => {
+    seedRun();
+    const token = 'claim-token-2';
+    sqlite
+      .prepare(
+        `INSERT INTO scheduler_executions
+          (run_id, model, variant, rep, case_id, token, started_at, prompt_revision)
+        VALUES (?, 'vendor/x', '', 0, ?, ?, ?, ?)`
+      )
+      .run(runId, cases[0]!.id, token, 1_700_000_000_000, ACTIVE_MEASUREMENT_REVISION);
+
+    const accepted = await acceptContainerCaseResult(env, {
+      execution: {
+        runId,
+        model: 'vendor/x',
+        variant: '',
+        rep: 0,
+        caseId: cases[0]!.id,
+        token,
+        attemptStartedAt: 1_700_000_000_000,
+      },
+      outcome: {
+        kind: 'cancelled',
+        spawned: true,
+        response: {
+          exitCode: -1,
+          durationMs: 12,
+          stdoutLines: [
+            '{"type":"text","part":{"text":"should never be graded","time":{"end":1}}}',
+          ],
           stderrTail: '',
           stop: { reason: 'infra_unavailable', status: 503 },
         },
       },
     });
 
-    // Accepted (the callback is not retried) but stored as nothing: no output to grade.
     expect(accepted).toBe(true);
     expect(
       sqlite

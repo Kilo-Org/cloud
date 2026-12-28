@@ -28,8 +28,14 @@ import {
   issueCallbackCapability,
 } from '../../src/util/callback-capability';
 import type { WebhookDeliveryMessage } from '../../src/util/queue';
-import { serviceClaims, signToken, testSigner, type TestSigner } from '../unit/sts-token-fixture';
+import {
+  serviceClaims,
+  signToken,
+  testSigner,
+  type TestSigner,
+} from '@kilocode/sts-contracts/testing';
 import { observeCallbackQueue } from '../__tests__/callback-test-worker';
+import { mintFixtureServiceTokens } from '../cloud-agent-sts-fixture';
 
 const ownerId = 'callback-fixture-user';
 const namespace = `user/${ownerId}`;
@@ -37,9 +43,8 @@ const triggerId = 'settlement-fixture';
 const receiverOrigin = 'https://hooks.kilosessions.ai';
 const callbackPath = '/api/callbacks/execution';
 const receiver = `${receiverOrigin}${callbackPath}`;
-const issuer = 'https://sts.kiloapps.io';
+const issuer = 'https://sts.kilo-sts.dev';
 const callbackSecret = crypto.randomUUID();
-const internalSecret = crypto.randomUUID();
 const wire: { headers: Headers; status: number }[] = [];
 let deliveryFault: { requestId: string; beforeReceiver: boolean } | undefined;
 let signer: TestSigner;
@@ -80,7 +85,6 @@ beforeAll(async () => {
   Object.defineProperties(env, {
     ENVIRONMENT: { configurable: true, value: 'development' },
     STS_ENVIRONMENT: { configurable: true, value: 'production' },
-    EXECUTION_CALLBACK_CREDENTIAL_ACCEPT: { configurable: true, value: 'legacy-and-sts' },
     CALLBACK_TOKEN_SECRET: { configurable: true, value: { get: async () => callbackSecret } },
   });
   vi.stubGlobal('fetch', async (input: RequestInfo | URL, init?: RequestInit) => {
@@ -112,12 +116,7 @@ beforeAll(async () => {
 
 afterAll(() => {
   vi.unstubAllGlobals();
-  for (const name of [
-    'ENVIRONMENT',
-    'STS_ENVIRONMENT',
-    'EXECUTION_CALLBACK_CREDENTIAL_ACCEPT',
-    'CALLBACK_TOKEN_SECRET',
-  ]) {
+  for (const name of ['ENVIRONMENT', 'STS_ENVIRONMENT', 'CALLBACK_TOKEN_SECRET']) {
     Reflect.deleteProperty(env, name);
   }
 });
@@ -225,6 +224,7 @@ async function dispatch(
       ],
     } as unknown as MessageBatch<WebhookDeliveryMessage>,
     {
+      STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
       TRIGGER_DO:
         readFailure === undefined
           ? env.TRIGGER_DO
@@ -252,7 +252,7 @@ async function dispatch(
       WEBHOOK_AGENT_URL: receiverOrigin,
       ENVIRONMENT: 'development',
       CALLBACK_TOKEN_SECRET: { get: async () => callbackSecret },
-      INTERNAL_API_SECRET: { get: async () => internalSecret },
+      STS: { mintTokens: mintFixtureServiceTokens },
       WEBHOOK_TOKEN_CACHE: {
         get: async () => FAKE_RUNTIME_AUTHORIZED_KILO_TOKEN,
         put: async () => undefined,
@@ -291,9 +291,11 @@ async function rawRow({ trigger, requestId }: Captured) {
 
 async function countSettlementWrites(trigger: TriggerStub) {
   await runInDurableObject(trigger, (_instance, { storage }) => {
-    storage.sql.exec('CREATE TABLE fixture_settlement_writes (request_id TEXT NOT NULL)');
+    storage.sql.exec(
+      'CREATE TABLE IF NOT EXISTS fixture_settlement_writes (request_id TEXT NOT NULL)'
+    );
     storage.sql
-      .exec(`CREATE TRIGGER fixture_count_settlement AFTER UPDATE OF completed_at ON requests
+      .exec(`CREATE TRIGGER IF NOT EXISTS fixture_count_settlement AFTER UPDATE OF completed_at ON requests
       BEGIN INSERT INTO fixture_settlement_writes VALUES (NEW.id); END`);
   });
 }
@@ -311,7 +313,7 @@ async function writeCount({ trigger, requestId }: Captured) {
   );
 }
 
-async function startMessage(agent: AgentStub) {
+async function startMessage(agent: AgentStub, webhookAuth?: 'sts') {
   const messageId = `fixture-${crypto.randomUUID()}`;
   await runInDurableObject(agent, instance => {
     Object.assign(instance.env, FAKE_DOWNLOADED_RUNTIME_ENV);
@@ -332,6 +334,14 @@ async function startMessage(agent: AgentStub) {
       result: { status: 'running' },
     })
   );
+  if (webhookAuth) {
+    await runInDurableObject(agent, instance => {
+      Object.defineProperty(instance, 'env', {
+        configurable: true,
+        value: { ...instance.env, ENVIRONMENT: 'production' },
+      });
+    });
+  }
   return messageId;
 }
 
@@ -345,14 +355,15 @@ it('redelivers a persisted legacy-compatible target through STS and settles once
   });
   await countSettlementWrites(request.trigger);
   const deliveries = observeCallbackQueue({
+    STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
     STS: sts,
-    CALLBACK_SENDER_AUTH_WEBHOOK_AGENT_INGEST: 'sts',
+    ENVIRONMENT: 'production',
   });
   deliveryFault = { requestId: request.requestId, beforeReceiver: true };
   await abortAllDurableObjects();
   const agent = agentFor(sessionId);
   expect((await agent.getMetadata())?.callback?.target).toEqual(stored);
-  const lastMessageId = await startMessage(agent);
+  const lastMessageId = await startMessage(agent, 'sts');
   await runInDurableObject(agent, async instance => {
     const queue = instance.env.CALLBACK_QUEUE;
     instance.env.CALLBACK_QUEUE = undefined;
@@ -370,6 +381,7 @@ it('redelivers a persisted legacy-compatible target through STS and settles once
     return job;
   });
   expect(pending.job.target).toEqual(stored);
+  expect(pending.job.webhookAuth).toBe('sts');
   expect(deliveries).toHaveLength(0);
   await abortAllDurableObjects();
   expect(await runDurableObjectAlarm(agentFor(sessionId))).toBe(true);
@@ -454,8 +466,8 @@ it.each(['legacy', 'sts'] as const)(
     }
 
     const deliveries = observeCallbackQueue({
+      STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
       STS: sts,
-      CALLBACK_SENDER_AUTH_WEBHOOK_AGENT_INGEST: mode,
     });
     await abortAllDurableObjects();
     const agent = agentFor(prepared.sessionId);
@@ -492,7 +504,6 @@ it('settles once when two authenticated callbacks reach the request concurrently
   }
   const routeEnv = {
     ENVIRONMENT: 'development',
-    EXECUTION_CALLBACK_CREDENTIAL_ACCEPT: 'legacy-and-sts',
     CALLBACK_TOKEN_SECRET: { get: async () => callbackSecret },
     TRIGGER_DO: {
       idFromName: () => trigger.id,
@@ -592,11 +603,12 @@ it('rejects another session without changing either row, then settles the live t
 
 async function completeThroughSts(request: Captured, prepared: Prepared) {
   const deliveries = observeCallbackQueue({
+    STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
     STS: sts,
-    CALLBACK_SENDER_AUTH_WEBHOOK_AGENT_INGEST: 'sts',
+    ENVIRONMENT: 'production',
   });
   const agent = agentFor(prepared.sessionId);
-  const lastMessageId = await startMessage(agent);
+  const lastMessageId = await startMessage(agent, 'sts');
   await agent.onOutcome({ sessionId: prepared.sessionId, status: 'completed', lastMessageId });
   await waitFor(() =>
     expect(deliveries.map(delivery => delivery.disposition)).toEqual([{ type: 'ack' }])

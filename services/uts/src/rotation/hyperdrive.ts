@@ -1,4 +1,6 @@
+import { fetchWithTimeout } from '@kilocode/worker-utils';
 import { z } from 'zod';
+import { readBoundedText } from '../request-body';
 import type { DirectTarget } from './postgres';
 
 const FETCH_TIMEOUT_MS = 10_000;
@@ -48,6 +50,15 @@ export function directTarget(origin: HyperdriveOrigin): DirectTarget {
   return { host: origin.host, port: origin.port, database: origin.database };
 }
 
+/** A timeout or transport failure, preserving whether the request timed out. */
+function transportFailure(error: unknown): HyperdriveFailure {
+  const timedOut = error instanceof Error && error.name === 'TimeoutError';
+  return {
+    status: 'unreachable',
+    detail: timedOut ? 'cloudflare request timed out' : 'cloudflare request failed',
+  };
+}
+
 /**
  * Reads and switches the identity-store Hyperdrive configs through the Cloudflare API, with a
  * token that holds Hyperdrive edit rights only (design 5.2). The token and the password stay in
@@ -55,7 +66,13 @@ export function directTarget(origin: HyperdriveOrigin): DirectTarget {
  */
 export class HyperdriveClient {
   constructor(
-    private readonly options: { baseUrl: string; accountId: string; token: () => Promise<string> },
+    private readonly options: {
+      baseUrl: string;
+      accountId: string;
+      token: () => Promise<string>;
+      /** Override for deterministic tests; production keeps the shared fetch bound. */
+      timeoutMs?: number;
+    },
     // The arrow keeps the global receiver; workerd refuses `fetch` called as a method.
     private readonly fetcher: typeof fetch = (input, init) => fetch(input, init)
   ) {}
@@ -99,7 +116,7 @@ export class HyperdriveClient {
       }),
     });
     if (patched.status !== 'answered') return patched;
-    await patched.response.body?.cancel();
+    await patched.response.body?.cancel().catch(() => undefined);
     const after = await this.read(configId);
     if (after.status !== 'ok') return after;
     if (after.origin.user !== user) {
@@ -109,7 +126,22 @@ export class HyperdriveClient {
   }
 
   async #origin(response: Response): Promise<HyperdriveRead> {
-    const parsed = ConfigResponseSchema.safeParse(await response.json().catch(() => null));
+    let text: string | null;
+    try {
+      text = await readBoundedText(response.body, 64 * 1024);
+    } catch (error) {
+      // A read error after a 2xx means the config answer was lost in transit, not refused:
+      // the next run retries shortly instead of backing off for an hour.
+      return transportFailure(error);
+    }
+    if (text === null) return { status: 'refused', detail: 'config response did not match' };
+    let body: unknown;
+    try {
+      body = JSON.parse(text) as unknown;
+    } catch {
+      return { status: 'unreachable', detail: 'config response truncated' };
+    }
+    const parsed = ConfigResponseSchema.safeParse(body);
     if (!parsed.success) return { status: 'refused', detail: 'config response did not match' };
     return { status: 'ok', origin: parsed.data.result.origin };
   }
@@ -127,16 +159,23 @@ export class HyperdriveClient {
     const url = `${this.options.baseUrl}/client/v4/accounts/${this.options.accountId}/hyperdrive/configs/${encodeURIComponent(configId)}`;
     let response: Response;
     try {
-      response = await this.fetcher(url, {
-        ...init,
-        headers: { authorization: `Bearer ${token}`, 'content-type': 'application/json' },
-        signal: AbortSignal.timeout(FETCH_TIMEOUT_MS),
-      });
-    } catch {
-      return { status: 'unreachable', detail: 'cloudflare request failed' };
+      response = await fetchWithTimeout(
+        this.fetcher,
+        url,
+        {
+          ...init,
+          // Never follow a redirect with the bearer token: a 3xx arrives as an answer and is
+          // refused below, as the manager client already does.
+          redirect: 'manual',
+          headers: { authorization: `Bearer ${token}`, 'content-type': 'application/json' },
+        },
+        this.options.timeoutMs ?? FETCH_TIMEOUT_MS
+      );
+    } catch (error) {
+      return transportFailure(error);
     }
     if (response.ok) return { status: 'answered', response };
-    await response.body?.cancel();
+    await response.body?.cancel().catch(() => undefined);
     const detail = `cloudflare ${init.method} answered ${response.status}`;
     return response.status === 429 || response.status >= 500
       ? { status: 'unreachable', detail }

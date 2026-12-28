@@ -1,5 +1,6 @@
 jest.mock('./served-models', () => ({
   isOpenAiModelServed: jest.fn(async () => true),
+  lookupOpenAiModelSupport: jest.fn(async () => true),
 }));
 // The real walk resolves the stored credential through refresh.ts, which reads
 // the OpenAI client configuration (the client secret per call, from this
@@ -200,6 +201,73 @@ describe('openai-chatgpt owner scope (real database)', () => {
         organizationId: orgA.id,
       })
     ).resolves.toMatchObject({ kind: 'provider' });
+  });
+
+  it('applies the Chat Completions fallback check only to the request owner', async () => {
+    const check = (organizationId: string | undefined, botId?: string) =>
+      checkOpenAiChatGptByok({
+        request: { kind: 'chat_completions', body: { model: REQUESTED_MODEL, messages: [] } },
+        requestedModel: REQUESTED_MODEL,
+        userId: user.id,
+        organizationId,
+        botId,
+      });
+    const mismatch = { kind: 'unservable', reason: 'unsupported-api-kind' };
+    await expect(check(undefined)).resolves.toEqual(mismatch);
+    await expect(check(orgA.id)).resolves.toEqual(mismatch);
+    await expect(check(orgB.id)).resolves.toBeNull();
+
+    await db.insert(openai_chatgpt_connections).values({
+      organization_id: orgB.id,
+      is_shared_services: true,
+      created_by: user.id,
+      kilo_user_id: user.id,
+    });
+    await expect(check(orgB.id)).resolves.toBeNull();
+    await expect(check(orgB.id, 'reviewer')).resolves.toEqual(mismatch);
+  });
+
+  it('checks both shared and member switches for Chat Completions service requests', async () => {
+    const org = await createTestOrganization(`ChatGPT switches ${randomUUID()}`, user.id, 0);
+    const check = (botId?: string) =>
+      checkOpenAiChatGptByok({
+        request: { kind: 'chat_completions', body: { model: REQUESTED_MODEL, messages: [] } },
+        requestedModel: REQUESTED_MODEL,
+        userId: user.id,
+        organizationId: org.id,
+        botId,
+      });
+    const owner = { organization_id: org.id, kilo_user_id: user.id, created_by: user.id };
+    const disabled = { kind: 'unservable', reason: 'disabled' };
+    const mismatch = { kind: 'unservable', reason: 'unsupported-api-kind' };
+    try {
+      await db.insert(openai_chatgpt_connections).values([
+        { ...owner, is_shared_services: true, is_enabled: false },
+        { ...owner, is_shared_services: false, is_enabled: true },
+      ]);
+      await expect(check('reviewer')).resolves.toEqual(mismatch);
+
+      await db
+        .update(openai_chatgpt_connections)
+        .set({ is_enabled: false })
+        .where(eq(openai_chatgpt_connections.organization_id, org.id));
+      await expect(check()).resolves.toEqual(disabled);
+      await expect(check('reviewer')).resolves.toEqual(disabled);
+
+      await db
+        .update(openai_chatgpt_connections)
+        .set({ is_enabled: true })
+        .where(
+          and(
+            eq(openai_chatgpt_connections.organization_id, org.id),
+            eq(openai_chatgpt_connections.is_shared_services, true)
+          )
+        );
+      await expect(check()).resolves.toEqual(disabled);
+      await expect(check('reviewer')).resolves.toEqual(mismatch);
+    } finally {
+      await db.delete(organizations).where(eq(organizations.id, org.id));
+    }
   });
 
   it('keeps two members of the same organization on their own connections', async () => {

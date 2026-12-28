@@ -18,6 +18,7 @@ import { Skeleton } from '@/components/ui/skeleton';
 import { cn } from '@/lib/utils';
 import { useModelSelectorList } from '@/lib/hooks/use-openrouter-models';
 import { useTRPC } from '@/lib/trpc/utils';
+import { showErrorToast } from '@/lib/observability/error-toast';
 import { CustomRouterDialog } from './CustomRouterDialog';
 import { PoolBenchmarkButton } from './PoolBenchmarkButton';
 import { PoolBenchmarkWarnings } from './PoolBenchmarkWarnings';
@@ -31,8 +32,6 @@ import {
   entryRoutingStatus,
   fetchCustomRouters,
   hasUnsettledEntries,
-  pausedRequestInfo,
-  type PausedRequestInfo,
 } from './custom-router-display';
 
 type Props = {
@@ -43,6 +42,7 @@ type Props = {
 type EditorState = { router: CustomRouterSummary | undefined } | null;
 
 export function CustomRoutersCard({ organizationId, readonly = false }: Props) {
+  const trpc = useTRPC();
   const queryClient = useQueryClient();
   const queryKey = customRoutersQueryKey(organizationId);
   const scope: OwnerType = organizationId ? 'org' : 'user';
@@ -65,8 +65,10 @@ export function CustomRoutersCard({ organizationId, readonly = false }: Props) {
         current ? { routers: current.routers.filter(item => item.id !== router.id) } : current
       );
       toast.success(`Deleted ${router.name}`);
+      void queryClient.invalidateQueries({ queryKey: trpc.models.selectorList.pathKey() });
     },
-    onError: error => toast.error(error.message),
+    onError: error =>
+      showErrorToast('delete_failed', error.message, { flow: 'custom_routers', step: 'delete' }),
   });
 
   const routers = (query.data?.routers ?? []).filter(router => router.scope === scope);
@@ -171,6 +173,7 @@ export function CustomRoutersCard({ organizationId, readonly = false }: Props) {
             setEditor(null);
             toast.success(editor.router ? `Saved ${saved.name}` : `Created ${saved.name}`);
             void queryClient.invalidateQueries({ queryKey });
+            void queryClient.invalidateQueries({ queryKey: trpc.models.selectorList.pathKey() });
           }}
         />
       ) : null}
@@ -198,25 +201,11 @@ function CustomRouterItem({
   const defaultEntry = router.entries.find(entry => entry.key === router.defaultEntryKey);
   const needsEval = router.entries.some(entry => entry.needsClientEval);
 
-  // A row that is not serving can be paused by the pool's latest request. This
-  // read-only progress fetch never quotes, starts, or charges anything.
-  const trpc = useTRPC();
-  const needsProgress = router.entries.some(entry => {
-    const kind = entryRoutingStatus(entry).kind;
-    return kind === 'not-benchmarked' || kind === 'benchmarking' || kind === 'unknown';
-  });
-  const progressQuery = useQuery({
-    ...trpc.customRouterBenchmarks.progress.queryOptions({
-      slug: router.slug,
-      organizationId,
-    }),
-    enabled: needsProgress,
-    refetchInterval: needsProgress ? CUSTOM_ROUTERS_POLL_INTERVAL_MS : false,
-  });
-  const pausedRequest = useMemo<PausedRequestInfo | null>(
-    () => (progressQuery.data === undefined ? null : pausedRequestInfo(progressQuery.data)),
-    [progressQuery.data]
-  );
+  // The list response directly carries the latest request's paused summary, so the card
+  // renders paused entries without a per-router progress query or poll timer.
+  const pausedRequest = router.pausedBenchmark
+    ? { reason: router.pausedBenchmark.reason, models: router.pausedBenchmark.pausedModels }
+    : null;
 
   // The catalog's live alias target is what distinguishes "still serving the
   // benchmarked target" from "must re-benchmark"; concrete pools never load it.

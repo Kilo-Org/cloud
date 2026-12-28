@@ -2,7 +2,15 @@ import { afterEach, describe, expect, test } from '@jest/globals';
 import { randomUUID } from 'node:crypto';
 import { eq } from 'drizzle-orm';
 import { NextRequest } from 'next/server';
-import { enkrypt_usage, enkrypt_usage_guardrail, organizations } from '@kilocode/db/schema';
+import {
+  enkrypt_usage_guardrail,
+  enkrypt_usage_v2,
+  kilocode_users,
+  organizations,
+  usage_model,
+  usage_project,
+  usage_session,
+} from '@kilocode/db/schema';
 import { getEnvVariable } from '@kilocode/web-shared/lib/dotenvx';
 import { db, taggedWriterDb } from '@kilocode/web-shared/lib/drizzle';
 import {
@@ -10,7 +18,10 @@ import {
   taggedWriterAdmission,
 } from '@kilocode/web-shared/lib/ai-gateway/usage-writer-admission';
 import { MICRODOLLARS_PER_ENKRYPT_CREDIT } from '@kilocode/web-shared/lib/ai-gateway/enkrypt-guardrail/usage';
-import { recordEnkryptUsageInPrimaryRegion } from '@kilocode/web-shared/lib/ai-gateway/enkrypt-guardrail/usage-primary-region';
+import {
+  recordEnkryptUsageBatchInPrimaryRegion,
+  recordEnkryptUsageInPrimaryRegion,
+} from '@kilocode/web-shared/lib/ai-gateway/enkrypt-guardrail/usage-primary-region';
 import { MAX_ENKRYPT_CREDITS_PER_CALL, type EnkryptUsageWrite } from '@kilocode/usage-contracts';
 import { createTestOrganization } from '@kilocode/web-shared/tests/helpers/organization.helper';
 import { insertTestUser } from '@kilocode/web-shared/tests/helpers/user.helper';
@@ -47,7 +58,8 @@ async function usageWriteForNewOrganization(): Promise<EnkryptUsageWrite> {
     kiloUserId: user.id,
     sessionId: 'ses_guardrail',
     microdollarUsageId: randomUUID(),
-    apiKind: 'messages',
+    requestedModel: 'anthropic/claude-sonnet-4.5',
+    projectId: 'github.com/kilo-org/cloud',
     decision: 'blocked',
     creditsCost: 7,
     addedLatencyMs: 212,
@@ -67,14 +79,32 @@ function post(body: unknown, headers: Record<string, string> = authorized) {
 
 async function ledgerRows(organizationId: string) {
   const rows = await db
-    .select({ row: enkrypt_usage, guardrail: enkrypt_usage_guardrail.guardrail })
-    .from(enkrypt_usage)
+    .select({
+      row: enkrypt_usage_v2,
+      kilo_user_id: kilocode_users.id,
+      session_id: usage_session.session_id,
+      requested_model: usage_model.usage_model,
+      project_id: usage_project.usage_project,
+      guardrail: enkrypt_usage_guardrail.guardrail,
+    })
+    .from(enkrypt_usage_v2)
+    .innerJoin(
+      organizations,
+      eq(organizations.organization_numeric_id, enkrypt_usage_v2.organization_numeric_id)
+    )
+    .innerJoin(kilocode_users, eq(kilocode_users.user_numeric_id, enkrypt_usage_v2.user_numeric_id))
+    .leftJoin(
+      usage_session,
+      eq(usage_session.session_numeric_id, enkrypt_usage_v2.session_numeric_id)
+    )
+    .leftJoin(usage_model, eq(usage_model.usage_model_id, enkrypt_usage_v2.requested_model_id))
+    .leftJoin(usage_project, eq(usage_project.usage_project_id, enkrypt_usage_v2.project_id))
     .leftJoin(
       enkrypt_usage_guardrail,
-      eq(enkrypt_usage_guardrail.guardrail_id, enkrypt_usage.guardrail_id)
+      eq(enkrypt_usage_guardrail.guardrail_id, enkrypt_usage_v2.guardrail_id)
     )
-    .where(eq(enkrypt_usage.organization_id, organizationId));
-  return rows.map(({ row, guardrail }) => ({ ...row, guardrail }));
+    .where(eq(organizations.id, organizationId));
+  return rows.map(({ row, ...joined }) => ({ ...row, ...joined }));
 }
 
 async function microdollarsUsed(organizationId: string) {
@@ -148,6 +178,12 @@ describe('POST /api/internal/enkrypt-usage/record', () => {
       'credits above the per-call maximum',
       (write: EnkryptUsageWrite) => ({ ...write, creditsCost: MAX_ENKRYPT_CREDITS_PER_CALL + 1 }),
     ],
+    [
+      'a missing inference usage id',
+      ({ microdollarUsageId: _microdollarUsageId, ...write }: EnkryptUsageWrite) => write,
+    ],
+    ['an empty requested model', (write: EnkryptUsageWrite) => ({ ...write, requestedModel: '' })],
+    ['an empty project id', (write: EnkryptUsageWrite) => ({ ...write, projectId: '' })],
     ['a missing field', ({ creditsCost: _creditsCost, ...write }: EnkryptUsageWrite) => write],
     ['an unexpected field', (write: EnkryptUsageWrite) => ({ ...write, prompt: 'secret text' })],
   ])('rejects %s without writing', async (_name, makeBody) => {
@@ -212,10 +248,12 @@ describe('POST /api/internal/enkrypt-usage/record', () => {
         id: usageWrite.id,
         kilo_user_id: usageWrite.kiloUserId,
         session_id: 'ses_guardrail',
+        requested_model: 'anthropic/claude-sonnet-4.5',
+        project_id: 'github.com/kilo-org/cloud',
         microdollar_usage_id: usageWrite.microdollarUsageId,
         enkrypt_credits_cost: 7,
         charged_microdollars: 7 * MICRODOLLARS_PER_ENKRYPT_CREDIT,
-        added_latency_ms: 212,
+        latency_ms: 212,
         guardrail: 'output',
       }),
     ]);
@@ -224,12 +262,83 @@ describe('POST /api/internal/enkrypt-usage/record', () => {
     );
   });
 
-  test('records a legacy input call without an inference association', async () => {
+  test('records a batch in one write, aggregates the debit, and reports redeliveries as duplicates', async () => {
+    const first = await usageWriteForNewOrganization();
+    const second = { ...first, id: randomUUID(), microdollarUsageId: randomUUID(), creditsCost: 5 };
+    const batch = { records: [first, second] };
+
+    const response = await post(batch);
+    expect(response.status).toBe(200);
+    expect(await response.json()).toEqual({
+      results: [
+        { status: 'recorded', usageId: first.id },
+        { status: 'recorded', usageId: second.id },
+      ],
+    });
+    expect(await ledgerRows(first.organizationId)).toHaveLength(2);
+    expect(await microdollarsUsed(first.organizationId)).toBe(
+      (7 + 5) * MICRODOLLARS_PER_ENKRYPT_CREDIT
+    );
+
+    const replay = await post(batch);
+    expect(replay.status).toBe(200);
+    expect(await replay.json()).toEqual({
+      results: [
+        { status: 'duplicate', usageId: first.id },
+        { status: 'duplicate', usageId: second.id },
+      ],
+    });
+    expect(await ledgerRows(first.organizationId)).toHaveLength(2);
+    expect(await microdollarsUsed(first.organizationId)).toBe(
+      (7 + 5) * MICRODOLLARS_PER_ENKRYPT_CREDIT
+    );
+  });
+
+  test('accepts a batch handoff from recordEnkryptUsageBatchInPrimaryRegion', async () => {
+    const first = await usageWriteForNewOrganization();
+    const second = { ...first, id: randomUUID(), microdollarUsageId: randomUUID() };
+    globalThis.fetch = async (input, init) => POST(new NextRequest(new Request(input, init)));
+
+    expect(await recordEnkryptUsageBatchInPrimaryRegion([first, second])).toBe('recorded');
+    expect(await ledgerRows(first.organizationId)).toHaveLength(2);
+  });
+
+  test('records a call from a gateway that predates the requested model, project and guardrail', async () => {
     const {
       guardrail: _guardrail,
-      microdollarUsageId: _microdollarUsageId,
-      ...usageWrite
+      requestedModel: _requestedModel,
+      projectId: _projectId,
+      ...current
     } = await usageWriteForNewOrganization();
+    const usageWrite = { ...current, sessionId: null, apiKind: 'messages' as const };
+
+    const response = await post(usageWrite);
+
+    expect(response.status).toBe(200);
+    const rows = await ledgerRows(usageWrite.organizationId);
+    expect(rows).toEqual([
+      expect.objectContaining({
+        id: usageWrite.id,
+        guardrail: 'input',
+        session_id: null,
+        session_numeric_id: null,
+        requested_model: null,
+        requested_model_id: null,
+        project_id: null,
+        microdollar_usage_id: usageWrite.microdollarUsageId,
+      }),
+    ]);
+    expect(rows[0]).not.toHaveProperty('api_kind');
+    expect(rows[0]).not.toHaveProperty('api_kind_id');
+  });
+
+  test('records a call without credits or latency as nulls', async () => {
+    const usageWrite = {
+      ...(await usageWriteForNewOrganization()),
+      decision: 'error' as const,
+      creditsCost: null,
+      addedLatencyMs: null,
+    };
 
     const response = await post(usageWrite);
 
@@ -237,10 +346,26 @@ describe('POST /api/internal/enkrypt-usage/record', () => {
     expect(await ledgerRows(usageWrite.organizationId)).toEqual([
       expect.objectContaining({
         id: usageWrite.id,
-        guardrail: 'input',
-        microdollar_usage_id: null,
+        enkrypt_credits_cost: null,
+        charged_microdollars: 0,
+        latency_ms: null,
       }),
     ]);
+    expect(await microdollarsUsed(usageWrite.organizationId)).toBe(0);
+  });
+
+  test('fails a write of an unknown organization without recording it', async () => {
+    const consoleError = jest.spyOn(console, 'error').mockImplementation(() => {});
+    const usageWrite = {
+      ...(await usageWriteForNewOrganization()),
+      organizationId: randomUUID(),
+    };
+
+    const response = await post(usageWrite);
+
+    expect(response.status).toBe(500);
+    expect(consoleError).toHaveBeenCalled();
+    expect(await ledgerRows(usageWrite.organizationId)).toEqual([]);
   });
 
   test('reports a failed write without logging query parameters', async () => {

@@ -1,4 +1,5 @@
 import { cleanupDbForTest, db } from '@kilocode/web-shared/lib/drizzle';
+import { captureException } from '@sentry/nextjs';
 import {
   github_connection_attempts,
   kilocode_users,
@@ -38,6 +39,7 @@ jest.mock('@/lib/integrations/platforms/github/adapter', () => ({
 
 const mockedFetchInstallation = jest.mocked(fetchGitHubInstallationDetails);
 const mockedFetchRepositories = jest.mocked(fetchGitHubRepositoriesForMaintenance);
+const mockedCaptureException = jest.mocked(captureException);
 
 const userId = 'oauth/github-picker-user';
 const organizationId = '00000000-0000-4000-8000-000000000001';
@@ -225,7 +227,11 @@ describe('GitHub connection attempt persistence', () => {
 
     // The installation exposes all repositories, so the attach must still
     // populate the cache rather than leaving repositories=null.
-    expect(mockedFetchRepositories).toHaveBeenCalledWith(candidate.installationId, 'standard');
+    expect(mockedFetchRepositories).toHaveBeenCalledWith(
+      candidate.installationId,
+      'standard',
+      expect.any(AbortSignal)
+    );
     const [row] = await db
       .select()
       .from(platform_integrations)
@@ -747,6 +753,132 @@ describe('GitHub connection attempt persistence', () => {
     ).resolves.toEqual({ ok: false, reason: 'installation_unavailable' });
     expect(mockedFetchInstallation).not.toHaveBeenCalled();
     expect(mockedFetchRepositories).not.toHaveBeenCalled();
+  });
+
+  test('starts installation details and repository inventory fetches concurrently', async () => {
+    mockedFetchInstallation.mockClear();
+    mockedFetchRepositories.mockClear();
+    const details =
+      Promise.withResolvers<Awaited<ReturnType<typeof fetchGitHubInstallationDetails>>>();
+    const inventory =
+      Promise.withResolvers<Awaited<ReturnType<typeof fetchGitHubRepositoriesForMaintenance>>>();
+    const detailsStarted = Promise.withResolvers<void>();
+    mockedFetchInstallation.mockImplementationOnce(() => {
+      detailsStarted.resolve();
+      return details.promise as never;
+    });
+    mockedFetchRepositories.mockReturnValueOnce(inventory.promise as never);
+    const attemptId = await prepareSelectedAttempt();
+
+    const completion = completeGitHubConnectionAttempt({
+      attemptId,
+      userId,
+      githubUserId: '456',
+      candidate,
+      authorizeOwner: async () => {},
+    });
+    await detailsStarted.promise;
+
+    expect(mockedFetchInstallation).toHaveBeenCalledTimes(1);
+    expect(mockedFetchRepositories).toHaveBeenCalledTimes(1);
+
+    details.resolve({
+      id: 123,
+      account: { id: 456, login: 'acme', type: 'Organization' },
+      permissions: { contents: 'read' },
+      events: ['push'],
+      repository_selection: 'selected',
+      created_at: '2026-09-07T00:00:00.000Z',
+    } as never);
+    inventory.resolve([]);
+    await expect(completion).resolves.toMatchObject({ ok: true });
+  });
+
+  test('keeps a selected-repository inventory failure fatal', async () => {
+    mockedFetchInstallation.mockClear();
+    mockedFetchRepositories.mockClear();
+    mockedCaptureException.mockClear();
+    mockedFetchInstallation.mockResolvedValue({
+      id: 123,
+      account: { id: 456, login: 'acme', type: 'Organization' },
+      permissions: { contents: 'read' },
+      events: ['push'],
+      repository_selection: 'selected',
+      created_at: '2026-09-07T00:00:00.000Z',
+    } as never);
+    mockedFetchRepositories.mockRejectedValueOnce(new Error('listing failed'));
+    const attemptId = await prepareSelectedAttempt();
+
+    await expect(
+      completeGitHubConnectionAttempt({
+        attemptId,
+        userId,
+        githubUserId: '456',
+        candidate,
+        authorizeOwner: async () => {},
+      })
+    ).rejects.toThrow('listing failed');
+    expect(mockedCaptureException).not.toHaveBeenCalled();
+  });
+
+  test('rejects an installation account mismatch after starting the inventory fetch', async () => {
+    mockedFetchInstallation.mockClear();
+    mockedFetchRepositories.mockClear();
+    mockedFetchInstallation.mockResolvedValue({
+      id: 123,
+      account: { id: 789, login: 'acme', type: 'Organization' },
+      permissions: { contents: 'read' },
+      events: ['push'],
+      repository_selection: 'all',
+      created_at: '2026-09-07T00:00:00.000Z',
+    } as never);
+    mockedFetchRepositories.mockResolvedValue([]);
+    const attemptId = await prepareSelectedAttempt();
+
+    await expect(
+      completeGitHubConnectionAttempt({
+        attemptId,
+        userId,
+        githubUserId: '456',
+        candidate,
+        authorizeOwner: async () => {},
+      })
+    ).resolves.toEqual({ ok: false, reason: 'installation_unavailable' });
+    expect(mockedFetchRepositories).toHaveBeenCalledTimes(1);
+    const inventorySignal = mockedFetchRepositories.mock.calls[0]?.[2];
+    expect(inventorySignal?.aborted).toBe(true);
+  });
+
+  test('propagates a details failure without an unhandled inventory rejection', async () => {
+    mockedFetchInstallation.mockClear();
+    mockedFetchRepositories.mockClear();
+    mockedCaptureException.mockClear();
+    mockedFetchInstallation.mockRejectedValueOnce(new Error('details failed'));
+    mockedFetchRepositories.mockRejectedValueOnce(new Error('inventory failed'));
+    const attemptId = await prepareSelectedAttempt();
+    const unhandled: unknown[] = [];
+    const listener = (reason: unknown) => unhandled.push(reason);
+    process.on('unhandledRejection', listener);
+    try {
+      await expect(
+        completeGitHubConnectionAttempt({
+          attemptId,
+          userId,
+          githubUserId: '456',
+          candidate,
+          authorizeOwner: async () => {},
+        })
+      ).rejects.toThrow('details failed');
+      await new Promise(resolve => setTimeout(resolve, 0));
+      expect(unhandled).toEqual([]);
+      expect(mockedFetchRepositories).toHaveBeenCalledTimes(1);
+      const inventorySignal = mockedFetchRepositories.mock.calls[0]?.[2];
+      expect(inventorySignal?.aborted).toBe(true);
+      expect(mockedCaptureException).not.toHaveBeenCalled();
+    } finally {
+      process.off('unhandledRejection', listener);
+      mockedFetchRepositories.mockReset();
+    }
   });
 
   test('returns installation_unavailable when the submitted installation id is not canonical', async () => {

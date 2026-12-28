@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import type * as Config from '@/lib/config';
+import type * as UtsContracts from '@kilocode/uts-contracts';
 
 // config.ts evaluates its values at import: it needs the baked extra, and the
 // URL contract runs over the required keys. The mock reads `state.extra` when
@@ -74,6 +75,22 @@ describe('KILO_MCP_URL', () => {
       kiloMcpUrl: 'http://localhost:8815',
     };
     await expect(mcpUrl()).resolves.toBe('http://localhost:8815');
+  });
+
+  it('derives the production fallback from KILO_MCP_PUBLIC_ORIGIN', async () => {
+    const sentinelOrigin = 'https://sentinel-mcp.example';
+    vi.stubGlobal('__DEV__', true);
+    state.extra = { ...REQUIRED_EXTRA, isProductionBuild: true };
+    vi.doMock('@kilocode/uts-contracts', async importOriginal => ({
+      ...(await importOriginal<typeof UtsContracts>()),
+      KILO_MCP_PUBLIC_ORIGIN: sentinelOrigin,
+    }));
+    try {
+      await expect(mcpUrl()).resolves.toBe(sentinelOrigin);
+    } finally {
+      vi.doUnmock('@kilocode/uts-contracts');
+      vi.resetModules();
+    }
   });
 });
 

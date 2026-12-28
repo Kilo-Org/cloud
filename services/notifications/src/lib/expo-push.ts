@@ -18,6 +18,15 @@ export type ExpoPushMessage = ExpoServerPushMessage & { threadId?: string };
 export type TicketTokenPair = {
   ticketId: string;
   token: string;
+  /** The push-token row the send observed; absent on messages queued before versioning. */
+  registrationId?: string;
+  /** That row's `updated_at` as epoch text, so stale cleanup deletes only this version. */
+  registrationUpdatedAt?: string;
+};
+
+/** Queue envelope for receipt checks; the single source of truth for producer and consumer. */
+export type ReceiptCheckMessage = {
+  ticketTokenPairs: TicketTokenPair[];
 };
 
 export type PushTicketError = {
@@ -40,11 +49,12 @@ export type SendResult = {
 
 export type ReceiptCheckResult = {
   staleTokens: string[];
+  /** The full pairs Expo reported stale, carrying their registration versions. */
+  staleRegistrations: TicketTokenPair[];
   receiptErrors: PushReceiptError[];
 };
 
 type ExpoClient = InstanceType<typeof Expo>;
-type ExpoPushChunk = Parameters<ExpoClient['sendPushNotificationsAsync']>[0];
 type ExpoPushTicket = Awaited<ReturnType<ExpoClient['sendPushNotificationsAsync']>>[number];
 
 const TRANSIENT_SEND_RETRY_DELAYS_MS = [100, 500];
@@ -59,16 +69,31 @@ function sleep(ms: number): Promise<void> {
   return new Promise(resolve => setTimeout(resolve, ms));
 }
 
+/**
+ * Narrows a chunk to the messages that may still be sent, right before every submission: each
+ * chunk's first one and every retry.
+ */
+export type ExpoAdmission = (messages: ExpoPushMessage[]) => Promise<ExpoPushMessage[]>;
+
+/** The tickets of one submission, index-aligned with the exact messages it submitted. */
+type Submission = { tickets: ExpoPushTicket[]; submitted: ExpoPushMessage[] };
+
 async function sendChunkWithTransientRetry(
   expo: ExpoClient,
-  chunk: ExpoPushChunk,
-  isCurrent?: () => Promise<boolean>
-): Promise<ExpoPushTicket[]> {
+  chunk: ExpoPushMessage[],
+  isCurrent: (() => Promise<boolean>) | undefined,
+  admit: ExpoAdmission | undefined
+): Promise<Submission> {
   for (let attempt = 0; ; attempt++) {
     // A newer refresh can supersede this chunk during a retry delay.
-    if (isCurrent && !(await isCurrent())) return [];
+    if (isCurrent && !(await isCurrent())) return { tickets: [], submitted: [] };
+    const submitted = admit === undefined ? chunk : await admit(chunk);
+    if (submitted.length === 0) return { tickets: [], submitted };
     try {
-      return await expo.sendPushNotificationsAsync(chunk);
+      return {
+        tickets: await expo.sendPushNotificationsAsync(submitted),
+        submitted,
+      };
     } catch (err) {
       const delayMs = TRANSIENT_SEND_RETRY_DELAYS_MS[attempt];
       if (delayMs === undefined) throw err;
@@ -87,7 +112,8 @@ function isRetryableTicketError(errorCode: string | undefined): boolean {
 export async function sendPushNotifications(
   messages: ExpoPushMessage[],
   accessToken: string,
-  isCurrent?: () => Promise<boolean>
+  isCurrent?: () => Promise<boolean>,
+  admit?: ExpoAdmission
 ): Promise<SendResult> {
   if (messages.length === 0) return { ticketTokenPairs: [], staleTokens: [], ticketErrors: [] };
 
@@ -99,15 +125,22 @@ export async function sendPushNotifications(
   const ticketErrors: PushTicketError[] = [];
 
   for (const chunk of chunks) {
-    let pendingChunk = chunk;
+    let pendingChunk: ExpoPushMessage[] = chunk;
 
     for (let attempt = 0; ; attempt++) {
-      const tickets = await sendChunkWithTransientRetry(expo, pendingChunk, isCurrent);
+      // Tickets are matched to the messages this submission actually sent, which its admission
+      // may have narrowed.
+      const { tickets, submitted } = await sendChunkWithTransientRetry(
+        expo,
+        pendingChunk,
+        isCurrent,
+        admit
+      );
       const retryChunk: ExpoPushMessage[] = [];
 
       for (let i = 0; i < tickets.length; i++) {
         const ticket = tickets[i];
-        const message = pendingChunk[i];
+        const message = submitted[i];
         const to = message.to;
         const token = typeof to === 'string' ? to : to[0];
         if (ticket.status === 'ok') {
@@ -149,14 +182,16 @@ export async function checkPushReceipts(
   ticketTokenPairs: TicketTokenPair[],
   accessToken: string
 ): Promise<ReceiptCheckResult> {
-  if (ticketTokenPairs.length === 0) return { staleTokens: [], receiptErrors: [] };
+  if (ticketTokenPairs.length === 0)
+    return { staleTokens: [], staleRegistrations: [], receiptErrors: [] };
 
   const expo = new Expo({ accessToken });
   const ticketIds = ticketTokenPairs.map(p => p.ticketId);
   const chunks = expo.chunkPushNotificationReceiptIds(ticketIds);
 
-  const ticketToToken = new Map(ticketTokenPairs.map(p => [p.ticketId, p.token]));
+  const ticketToPair = new Map(ticketTokenPairs.map(p => [p.ticketId, p]));
   const staleTokens: string[] = [];
+  const staleRegistrations: TicketTokenPair[] = [];
   const receiptErrors: PushReceiptError[] = [];
 
   for (const chunk of chunks) {
@@ -165,13 +200,16 @@ export async function checkPushReceipts(
 
     for (const [ticketId, receipt] of Object.entries(receipts)) {
       if (receipt.status === 'error' && receipt.details?.error === 'DeviceNotRegistered') {
-        const token = ticketToToken.get(ticketId);
-        if (token) staleTokens.push(token);
+        const pair = ticketToPair.get(ticketId);
+        if (pair) {
+          staleTokens.push(pair.token);
+          staleRegistrations.push(pair);
+        }
       } else if (receipt.status === 'error') {
         receiptErrors.push({ ticketId, errorCode: receipt.details?.error });
       }
     }
   }
 
-  return { staleTokens, receiptErrors };
+  return { staleTokens, staleRegistrations, receiptErrors };
 }

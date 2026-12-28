@@ -1,8 +1,9 @@
 import type { SecretsExecutionContext } from '@kilocode/secrets-client';
+import { resolveAuditEnvironment } from './env';
 import { errorName } from './relay/error-name';
 import type { SequenceHole } from './relay/holes';
 import { pageSlack } from './relay/slack';
-import { secretsFor, type SecretsEnv } from './secrets';
+import { AUDIT_RELAY_SECRET_NAMES, secretsFor, type SecretsEnv } from './secrets';
 
 export const HOLE_RUNBOOK =
   'https://github.com/Kilo-Org/cloud/blob/main/services/audit-relay/README.md#on-call-runbook-gap';
@@ -30,9 +31,9 @@ export async function pageArchiveHole(
   const send = async () => {
     try {
       const secret =
-        env.AUDIT_ENVIRONMENT === 'production' && env.SECRETS_SOURCE === 'sts'
-          ? 'O11Y_SLACK_WEBHOOK_PAGE'
-          : 'AUDIT_RELAY_SLACK_WEBHOOK_PAGE';
+        resolveAuditEnvironment(env.AUDIT_ENVIRONMENT) === 'production'
+          ? AUDIT_RELAY_SECRET_NAMES.productionSlackWebhookPage
+          : AUDIT_RELAY_SECRET_NAMES.localSlackWebhookPage;
       const webhook = await secretsFor(env).get(secret, ctx);
       if (controller.signal.aborted) return false;
       return await pageSlack(webhook, text, fetch, { signal: controller.signal });

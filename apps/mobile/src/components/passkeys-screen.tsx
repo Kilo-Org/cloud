@@ -85,12 +85,12 @@ export function PasskeysScreen() {
   const { confirm, dialog } = useConfirmDialog();
   const trpc = useTRPC();
   const colors = useThemeColors();
-  const { token } = useAuth();
+  const { hasSession } = useAuth();
   const { userId, email } = useCurrentUserId();
 
   const { data, isPending, isError, isFetching, refetch } = useQuery({
     ...trpc.user.getPasskeys.queryOptions(),
-    enabled: token != null,
+    enabled: hasSession,
   });
   const passkeys = data?.passkeys ?? [];
 

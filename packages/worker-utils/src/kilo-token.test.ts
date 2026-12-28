@@ -9,6 +9,7 @@ import {
   verifyKiloToken,
   type SignKiloTokenExtra,
 } from './kilo-token.js';
+import { RuntimeAdmissionSchema } from './runtime-authorization-contract';
 
 const SECRET = 'test-secret-at-least-32-characters-long';
 
@@ -83,6 +84,64 @@ describe('signKiloToken', () => {
         secret: SECRET,
         expiresInSeconds: 60,
         extra: { cloudAgentAuthority: authority } as unknown as SignKiloTokenExtra,
+      })
+    ).rejects.toThrow();
+  });
+
+  it('refuses relay grant SSO sibling claims through the shared signer', async () => {
+    await expect(
+      signKiloToken({
+        userId: 'user-123',
+        pepper: 'pepper-123',
+        secret: SECRET,
+        expiresInSeconds: 60,
+        extra: { relayGrantSsoAuthenticated: true } as unknown as SignKiloTokenExtra,
+      })
+    ).rejects.toThrow();
+    await expect(
+      signKiloToken({
+        userId: 'user-123',
+        pepper: 'pepper-123',
+        secret: SECRET,
+        expiresInSeconds: 60,
+        extra: { relayGrantSsoOrganizationId: 'org_workos_match' } as unknown as SignKiloTokenExtra,
+      })
+    ).rejects.toThrow();
+  });
+
+  it('round-trips relay grant SSO sibling claims outside the strict relay claim', async () => {
+    const now = Math.floor(Date.now() / 1000);
+    const token = await sign({
+      version: KILO_TOKEN_VERSION,
+      kiloUserId: 'user-123',
+      relayGrant: {
+        sid: '00000000-0000-4000-8000-000000000001',
+        issuedAt: now - 1,
+        expiresAt: now + 60,
+      },
+      relayGrantSsoAuthenticated: true,
+      relayGrantSsoOrganizationId: 'org_workos_match',
+    });
+    const payload = await verifyKiloToken(token, SECRET);
+    expect(payload).toMatchObject({
+      relayGrant: {
+        sid: '00000000-0000-4000-8000-000000000001',
+        issuedAt: now - 1,
+        expiresAt: now + 60,
+      },
+      relayGrantSsoAuthenticated: true,
+      relayGrantSsoOrganizationId: 'org_workos_match',
+    });
+  });
+
+  it('refuses an ssoOrganizationId claim through the shared signer', async () => {
+    await expect(
+      signKiloToken({
+        userId: 'user-123',
+        pepper: 'pepper-123',
+        secret: SECRET,
+        expiresInSeconds: 60,
+        extra: { ssoOrganizationId: 'org_workos_123' } as unknown as SignKiloTokenExtra,
       })
     ).rejects.toThrow();
   });
@@ -208,6 +267,23 @@ describe('signKiloToken', () => {
       organizationRole: 'admin',
       runtimeAdmission: { source: 'user' },
     });
+  });
+
+  it('requires the exact name of the Factory grant binding in a runtime admission', () => {
+    const admission = {
+      source: 'automation',
+      authorizationUserId: 'user-runtime',
+      authorizationPepper: null,
+    };
+    const grantId = '11111111-1111-4111-8111-111111111111';
+
+    expect(RuntimeAdmissionSchema.parse({ ...admission, factoryGrantId: grantId })).toEqual({
+      ...admission,
+      factoryGrantId: grantId,
+    });
+    expect(
+      RuntimeAdmissionSchema.safeParse({ ...admission, factoryGrantID: grantId }).success
+    ).toBe(false);
   });
 
   it('keeps the runtime authorization claim closed on both sides', async () => {

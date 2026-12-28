@@ -60,29 +60,32 @@ quoted when printed, so they cannot write workflow commands into the job log.
 
 ## Environments
 
-| | Dev |
-|---|---|
-| Worker | `pages-dev` |
-| Address | `https://pages-dev.kiloapps.io` |
-| D1, auth and catalog | `pages-dev-auth` |
-| D1, usage | `pages-dev-usage` |
-| R2 | `pages-dev-assets` |
-| Durable Objects | `Page`, `Catalog`, `PageRecords`, `Space` (SQLite classes) |
-| Cron triggers | `5 0 * * *`, `35 * * * *` |
+| | Production | Dev (staging) |
+|---|---|---|
+| Folder | `services/pages-prod` | `services/pages` |
+| Worker | `pages` | `pages-dev` |
+| Address | `https://pages.kiloapps.io` | `https://pages-dev.kiloapps.io` |
+| D1, auth and catalog | `pages-auth-enam` | `pages-dev-auth` |
+| D1, usage | `pages-usage-enam` | `pages-dev-usage` |
+| R2 | `pages-assets` | `pages-dev-assets` |
+| STS policy & folder | `services/sts/policy/pages.yaml` (`/workloads/pages`) | `services/sts/policy/pages-dev.yaml` (`/workloads/pages-dev`) |
+| Durable Objects | `Page`, `Catalog`, `PageRecords`, `Space` (SQLite classes) | `Page`, `Catalog`, `PageRecords`, `Space` (SQLite classes) |
+| Cron triggers | `5 0 * * *`, `35 * * * *` | `5 0 * * *`, `35 * * * *` |
 
-The address is public and anyone with a Kilo account can sign in. People keep
-real work on `pages-dev`. A deploy may change its code, but never reset, delete
-or recreate the Worker, its D1 databases, its R2 bucket or the documents its
-Durable Objects hold.
+Both addresses are public and anyone with a Kilo account can sign in. People
+keep real work on both `pages` and `pages-dev`. A deploy may change code, but
+never reset, delete or recreate either Worker, its D1 databases, its R2 bucket
+or the documents its Durable Objects hold.
 
-`pages-dev.kiloapps.io` is a Workers custom domain on the `kiloapps.io` zone.
-It is the Worker's only address: `workers_dev` is `false`, because
-the Worker checks every request against one origin. The route names its zone:
-without `zone_name` the API can answer "Can't infer zone from route".
+`pages.kiloapps.io` and `pages-dev.kiloapps.io` are Workers custom domains on
+the `kiloapps.io` zone. Each is its Worker's only address: `workers_dev` is
+`false`, because the Worker checks every request against one origin. Each route
+names its zone: without `zone_name` the API can answer "Can't infer zone from
+route".
 
-There is one Worker, so `pages-dev` is the base configuration and
-`deploy-workers.yml` deploys it as its `production` target. There is no
-`env.staging`, so the staging pipeline skips Pages.
+`deploy-workers.yml` deploys `services/pages-prod` (`pages`) and
+`services/pages` (`pages-dev`) independently from their respective `source.json`
+pins. `services/pages-output` follows `services/pages-prod/source.json`.
 
 ## Authentication
 
@@ -126,8 +129,8 @@ public routing: the `global_fetch_strictly_public` compatibility flag and
 `PAGES_OAUTH_METADATA_EGRESS=public-https` are both required, and without the
 variable every new metadata authorization gets a 503. The flag covers every
 `fetch` the Worker makes, including the sign-in exchange with the web app.
-`PAGES_OAUTH_ANY_CLIENT_DOCUMENT` is obsolete and has no effect. Read "Outbound
-requests" in nteract's `apps/pages/DEPLOYMENT.md` for the boundary.
+Read "Outbound requests" in nteract's `apps/pages/DEPLOYMENT.md` for the
+boundary.
 
 `/llms.txt` and `/connect` describe these routes to agents and to people.
 
@@ -203,6 +206,9 @@ repository.
 ### Rollback
 
 ```bash
+# Production:
+pnpm exec wrangler rollback --name pages
+# Dev (staging):
 pnpm exec wrangler rollback --name pages-dev
 ```
 
@@ -236,30 +242,25 @@ No secret is in this repository.
 | Secret | Where it is set | Description |
 |---|---|---|
 | `CLOUDFLARE_API_TOKEN` | Repository secret, read by `deploy-workers.yml` | Publishes the Worker |
-| `NOTEBOOK_CLOUD_APP_SESSION_KEYS` | Worker secret on `pages-dev` | Session keyring |
-| `PAGES_KILO_EXCHANGE_SECRET` | Worker secret on `pages-dev` | Sign-in handoff with the web app |
-| `PAGES_DEV_AUTH_SECRET` | Infisical `/workloads/web` with the `web` STS grant ([guide](../../DEVELOPMENT.md#b-add-or-rotate-a-production-secret)) | The same value as `PAGES_KILO_EXCHANGE_SECRET` |
+| `NOTEBOOK_CLOUD_APP_SESSION_KEYS` | Infisical `/workloads/pages-dev`, read over the Worker's `STS` binding | Session keyring |
+| `PAGES_SLACK_BOT_TOKEN`, `PAGES_SLACK_SIGNING_SECRET` | Staged STS grant: Infisical `/workloads/pages-dev`, read over the same binding once the pin below reads them | Slack app credentials |
 
-`wrangler deploy` keeps the secrets already on the Worker: secrets persist across deployments,
-unlike plain vars. A standalone `sync-pages-secrets` workflow (`workflow_dispatch`, GitHub
-environment `deploy-pages-dev`) reads the four secrets from the `ci-deploy-pages-dev` STS bundle
-and writes them to the existing `pages-dev` Worker in one bulk PATCH (one new version); it
-never uploads code. A successful write activates a new Worker version from the existing script.
-The GitHub repository variable `PAGES_SECRETS_SOURCE` must be exactly `sts` or the dispatch does
-nothing. The protected job uses GitHub OIDC to read its STS bundle, including
-`PAGES_WORKER_SECRET_SYNC_CLOUDFLARE_TOKEN` from the CI-only secret folder. This account-owned
-token grants access to the existing `pages-dev` Worker only and is never written to the Worker.
-The activation policy must mark `PAGES_WORKER_SECRET_SYNC_CLOUDFLARE_TOKEN` in
-`localOnlySecrets` so a same-named `/shared` entry cannot supply the token. Enable the workflow
-only after its policy grant, the four shared Infisical rows and the local token are in place.
+The Worker binds `sts` at `SecretsBroker` with `props.caller` `pages-dev`, and
+`services/sts/policy/pages-dev.yaml` grants it the session keyring and the two Slack keys in
+production, the one environment it deploys. STS reads a name from `/workloads/pages-dev` when it
+is there, else from `/shared`. A new value reaches running isolates within about nine minutes: STS
+refreshes the bundle within four minutes and the Worker caches it for five. Rotation needs no
+deploy.
 
-To rotate the exchange secret, set a new value in both places. Until both
-match, sign-in fails and nothing else changes.
+The Worker's three secrets are read over the `STS` binding; no Worker secret is set. Sign-in
+handoff, the agent-token exchange and organization member search call the web app's pages-auth
+routes with scoped STS tokens (`web:pages-auth.exchange` and
+`web:pages-auth.organization-members.read`), so neither the Worker nor the web app holds a shared
+deployment secret.
 
-Workers secrets are write-only. The only readable copy of the session keyring
-is on the machine that made the first deploy; it belongs in the team secret
-store before anyone else needs to rotate it. Losing it only signs browser
-sessions out: a new keyring can replace it.
+Rotating the session keyring replaces it in `/workloads/pages-dev`. Losing a valid keyring
+signs browser sessions out, and `/health` answers `500 server_misconfigured`
+until a valid keyring returns.
 
 ## Environment Variables
 
@@ -270,6 +271,8 @@ Plain variables, set in `vars` in `wrangler.jsonc`.
 | `NOTEBOOK_CLOUD_PUBLIC_ORIGIN` | The Worker's public origin. Links, the MCP metadata and browser origin checks all use it |
 | `PAGES_KILO_APP_URL` | The Kilo web app that signs people in. Setting it turns on Kilo sign-in and turns API keys off |
 | `PAGES_KILO_AUDIENCE` | The name the web app holds this deployment under. Sign-in fails unless it is an audience in the web app's `pages-auth-clients.ts` |
+| `PAGES_KILO_SCOPED_EXCHANGE` | `true` makes browser sign-in (with browser challenge/verifier) and agent-token exchange (`{ token, audience }`) mint a `web:pages-auth.exchange` token at STS |
+| `PAGES_KILO_SCOPED_DIRECTORY` | `true` makes organization member search and member resolution mint a `web:pages-auth.organization-members.read` token instead of presenting the shared deployment secret |
 | `PAGES_DEFAULT_PAGE_QUOTA` | How many active Pages one account may hold |
 | `PAGES_CATALOG_INDEX` | Epoch label of the D1 catalog index |
 | `PAGES_SOCIAL_CARD` | Key of the link-preview card in the `pages-dev-assets` bucket, `brand/social-card-<12 hex>.png`. Pages serves it at `/social-card.png?v=<12 hex>` in the tags of `/`, `/connect`, every app route and Page links with no published preview. Without it, Pages serves the card in its package |
@@ -277,4 +280,6 @@ Plain variables, set in `vars` in `wrangler.jsonc`.
 | `PAGES_OAUTH_METADATA_EGRESS` | `public-https`. Structural: the package names it, and the build checks it. Tells Pages the Worker fetches client metadata as public Internet traffic, which the `global_fetch_strictly_public` compatibility flag provides. Without it, new metadata authorizations get a 503 |
 | `PAGES_SEARCH_INDEX` | Body-text search epoch label. `false` turns search off. Each account's index lives in its `Catalog` object's SQLite storage. Turning search back on, or deploying again after a rollback, needs a label this deployment has not used, so every index re-checks its Pages |
 | `PAGES_COMMENT_INBOX` | Per-account comment inbox behind `/inbox`. `false` turns it off. Each account's inbox lives in its `Catalog` object's SQLite storage and fills as Page hosts load or their comments change. A Page deleted while it is off still leaves the inboxes it reached |
+| `PAGES_RENDER_LINKS` | `true` enables one-time ten-minute browser render links for agents (`set_view` `preview` URLs and `read_page` `render: "link"`). Each exchange writes a `host/render-link/<jti>` record in the Page host and cleans expired records on write; unsetting it or setting anything else ends active render sessions on their next request |
+| `PAGES_ACCOUNT_LINKS` | Optional JSON array of up to two `{ "label", "href" }` HTTPS links placed at the top of the signed-in account menu (here, Kilo Profile at `https://app.kilo.ai/profile`). Served only on the private browser session response; invalid or duplicate entries are skipped |
 | `NOTEBOOK_CLOUD_ANACONDA_API_KEY_*` | Not read while `PAGES_KILO_APP_URL` is set |

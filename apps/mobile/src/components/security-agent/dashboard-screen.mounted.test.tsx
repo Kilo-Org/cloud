@@ -23,6 +23,7 @@ import { TRIAL_ENDED_BILLING_COPY_KEY, TRIAL_ENDED_COPY_KEY } from '@/lib/trial-
 import {
   mapSecuritySyncOperationError,
   SECURITY_AMBIGUOUS_MESSAGE,
+  SECURITY_LEDGER_PERSISTENCE_FAILED_MESSAGE,
   SECURITY_SERVICE_UNAVAILABLE_MESSAGE,
 } from '@/lib/security-agent-ledger';
 import { buildLocalizedMetrics, DashboardLoadingView, DashboardScreen } from './dashboard-screen';
@@ -149,7 +150,13 @@ const sheet = vi.hoisted(() => ({ show: vi.fn() }));
 // Captures the useFocusEffect callback so a test can simulate a focus event.
 const focusEffect = vi.hoisted(() => ({
   effect: undefined as (() => void) | undefined,
+  mountCalls: 0,
 }));
+// Mirrors expo-router's own useFocusEffect: a focused mount runs the effect
+// during mount, while an unfocused mount waits for a later focus regain.
+const focusLifecycle = vi.hoisted(() => ({ isFocused: true }));
+// The account the dashboard's hooks resolve; a case can switch it in place.
+const currentUser = vi.hoisted(() => ({ userId: 'user-1' as string | undefined }));
 
 // The dashboard navigates to the repository settings from a precondition row.
 const router = vi.hoisted(() => ({ push: vi.fn() }));
@@ -214,11 +221,27 @@ vi.mock('@/components/ui/icons', () => ({
 vi.mock('@/components/ui/directional-icons', () => ({
   DirectionalChevronRight: 'DirectionalChevronRight',
 }));
-vi.mock('expo-router', () => ({
-  useRouter: () => router,
-  useFocusEffect: (effect: () => void) => {
-    focusEffect.effect = effect;
-  },
+vi.mock('expo-router', async () => {
+  const { useEffect } = await import('react');
+  return {
+    useRouter: () => router,
+    useFocusEffect: (effect: () => void) => {
+      focusEffect.effect = effect;
+      useEffect(() => {
+        // The dashboard body calls this hook last; other hooks it uses (the
+        // single-push guard) also read it, so only the captured callback is the
+        // dashboard's mount focus.
+        if (!focusLifecycle.isFocused || effect !== focusEffect.effect) {
+          return;
+        }
+        focusEffect.mountCalls += 1;
+        effect();
+      }, [effect]);
+    },
+  };
+});
+vi.mock('@/lib/hooks/use-current-user-id', () => ({
+  useCurrentUserId: () => ({ userId: currentUser.userId }),
 }));
 // The refusal hooks read the reader's role through the organization query
 // chain; this harness has no organization provider and the chain pulls the Expo
@@ -350,7 +373,9 @@ vi.mock('@/lib/trpc', () => ({
 }));
 // The scope title reads the shared memberships hook, which reads the auth
 // token; mock it so this suite does not load the real auth module.
-vi.mock('@/lib/auth/auth-context', () => ({ useAuth: () => ({ token: 'token' }) }));
+vi.mock('@/lib/auth/auth-context', () => ({
+  useAuth: () => ({ hasSession: true, token: 'token' }),
+}));
 vi.mock('@/components/query-error', () => ({ QueryError: () => null }));
 vi.mock('@/components/security-agent/audit-report-button', () => ({
   AuditReportButton: () => null,
@@ -729,6 +754,9 @@ describe('DashboardScreen sync control terminal states', () => {
     outbox.refresh.mockClear();
     retryCards.cards = [];
     focusEffect.effect = undefined;
+    focusEffect.mountCalls = 0;
+    focusLifecycle.isFocused = true;
+    currentUser.userId = 'user-1';
     sharedMetrics.build.mockReturnValue([]);
   });
 
@@ -1168,6 +1196,28 @@ describe('DashboardScreen sync control terminal states', () => {
     );
   });
 
+  it('names a repository outside the integration and hands the reader to the GitHub App page', () => {
+    triggerSync.isError = true;
+    triggerSync.error = mapSecuritySyncOperationError(
+      Object.assign(new Error('Repository not found in your GitHub integration'), {
+        data: { code: 'FORBIDDEN', upstreamCode: 'security_github_repository_not_found' },
+      })
+    );
+    const root = renderScreen();
+
+    expect(syncDisabledStates(root.root)).toEqual([true]);
+    expect(renderedTexts(root.root)).toContain(
+      i18n.t('securityAgent.commandFailure.repositoryUnavailable')
+    );
+    expect(renderedTexts(root.root)).not.toContain(i18n.t('securityAgent.mutations.actionBlocked'));
+    expect(renderedTexts(root.root)).toContain(i18n.t('securityAgent.repositories.manageAccess'));
+
+    pressSyncRetry(root.root);
+
+    expect(manageAccess.handlePress).toHaveBeenCalledTimes(1);
+    expect(router.push).not.toHaveBeenCalled();
+  });
+
   it('names a broken GitHub connection and hands the reader to the GitHub App page', () => {
     triggerSync.isError = true;
     triggerSync.error = preconditionError('security_sync_missing_permission');
@@ -1256,6 +1306,41 @@ describe('DashboardScreen sync control terminal states', () => {
 
     expect(triggerSync.reset).not.toHaveBeenCalled();
     expect(syncDisabledStates(root.root)).toEqual([true]);
+  });
+
+  it('clears a precondition rejection when the scope changes in place', () => {
+    triggerSync.isError = true;
+    triggerSync.error = preconditionError('security_sync_no_repositories');
+    const root = renderScreen();
+    expect(syncDisabledStates(root.root)).toEqual([true]);
+    expect(triggerSync.reset).not.toHaveBeenCalled();
+
+    act(() => {
+      root.update(dashboardTree('org_123'));
+    });
+    expect(triggerSync.reset).toHaveBeenCalledTimes(1);
+
+    act(() => {
+      triggerSync.isError = false;
+      triggerSync.error = null;
+      root.update(dashboardTree('org_123'));
+    });
+
+    expect(syncDisabledStates(root.root)).toEqual([false]);
+  });
+
+  it('clears a precondition rejection when the account changes in place', () => {
+    triggerSync.isError = true;
+    triggerSync.error = preconditionError('security_sync_no_repositories');
+    const root = renderScreen();
+    expect(syncDisabledStates(root.root)).toEqual([true]);
+    expect(triggerSync.reset).not.toHaveBeenCalled();
+
+    act(() => {
+      currentUser.userId = 'user-2';
+      root.update(dashboardTree('personal'));
+    });
+    expect(triggerSync.reset).toHaveBeenCalledTimes(1);
   });
 
   it('keeps the last risk breakdown on screen while a sync failure is shown', () => {
@@ -1858,6 +1943,8 @@ describe('DashboardScreen dismiss failure card states', () => {
     outbox.refresh.mockClear();
     retryCards.cards = [];
     focusEffect.effect = undefined;
+    focusEffect.mountCalls = 0;
+    focusLifecycle.isFocused = true;
   });
 
   it('renders no retry card when there are no failed dismissals (empty)', () => {
@@ -1894,6 +1981,16 @@ describe('DashboardScreen dismiss failure card states', () => {
     expect(retryCards.cards[0]?.retryable).toBe(false);
   });
 
+  it.each([
+    ['marker with retryable false', SECURITY_LEDGER_PERSISTENCE_FAILED_MESSAGE, false],
+    ['legacy null retryable', 'Network error', null],
+  ] as const)('matches the sheet retry rule for a %s failure', (_label, lastError, retryable) => {
+    dismissFailures.failures = [{ findingId: 'f1', lastError, lastErrorKey: null, retryable }];
+    renderScreen();
+
+    expect(retryCards.cards[0]?.retryable).toBe(true);
+  });
+
   it('drops the card after accept by clearing the failure', () => {
     dismissFailures.failures = [
       { findingId: 'f1', lastError: 'boom', lastErrorKey: null, retryable: true },
@@ -1908,14 +2005,62 @@ describe('DashboardScreen dismiss failure card states', () => {
     expect(dismissFailures.clear).toHaveBeenCalledWith('f1');
   });
 
-  it('re-reads the failed dismissals on focus', () => {
+  it('skips the redundant dismissals and outbox refresh on initial focus', () => {
     renderScreen();
+
+    // The focused mount ran the focus effect; only the mount flag kept it
+    // from duplicating the hooks' own mount reads.
+    expect(focusEffect.mountCalls).toBe(1);
+    expect(dismissFailures.refresh).not.toHaveBeenCalled();
+    expect(outbox.refresh).not.toHaveBeenCalled();
+  });
+
+  it('refreshes on the first focus regain when the dashboard mounted unfocused', () => {
+    focusLifecycle.isFocused = false;
+    renderScreen();
+
+    expect(dismissFailures.refresh).not.toHaveBeenCalled();
+    expect(outbox.refresh).not.toHaveBeenCalled();
+
+    // Deep-linked beneath another route: the screen mounted unfocused, so its
+    // first focus callback is a real regain, not the mount focus.
+    act(() => {
+      focusEffect.effect?.();
+    });
+
+    expect(dismissFailures.refresh).toHaveBeenCalledTimes(1);
+    expect(outbox.refresh).toHaveBeenCalledTimes(1);
+  });
+
+  it('re-reads the failed dismissals on focus regain', () => {
+    renderScreen();
+
+    // Returning from the dismiss sheet or settings.
+    act(() => {
+      focusEffect.effect?.();
+    });
+
+    expect(dismissFailures.refresh).toHaveBeenCalledTimes(1);
+  });
+
+  it('keeps the focus callback stable across scope changes without refreshing', () => {
+    const root = renderScreen();
+    const initialEffect = focusEffect.effect;
+
+    act(() => {
+      root.update(dashboardTree('org_123'));
+    });
+
+    expect(focusEffect.effect).toBe(initialEffect);
+    expect(dismissFailures.refresh).not.toHaveBeenCalled();
+    expect(outbox.refresh).not.toHaveBeenCalled();
 
     act(() => {
       focusEffect.effect?.();
     });
 
     expect(dismissFailures.refresh).toHaveBeenCalledTimes(1);
+    expect(outbox.refresh).toHaveBeenCalledTimes(1);
   });
 });
 
@@ -1929,6 +2074,8 @@ describe('DashboardScreen reconcile card states', () => {
     outbox.refresh.mockClear();
     retryCards.cards = [];
     focusEffect.effect = undefined;
+    focusEffect.mountCalls = 0;
+    focusLifecycle.isFocused = true;
     triggerSync.mutate.mockClear();
   });
 
@@ -2013,9 +2160,10 @@ describe('DashboardScreen reconcile card states', () => {
     expect(outbox.remove).toHaveBeenCalledWith('fp-1');
   });
 
-  it('re-reads the outbox on focus', () => {
+  it('re-reads the outbox on focus regain', () => {
     renderScreen();
 
+    // Returning from the dismiss sheet or settings.
     act(() => {
       focusEffect.effect?.();
     });

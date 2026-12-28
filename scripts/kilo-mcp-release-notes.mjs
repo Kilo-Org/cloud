@@ -43,6 +43,7 @@ import {
 
 export const CHANGELOG = 'services/kilo-mcp/CHANGELOG.md';
 const WORKER_PATH = 'services/kilo-mcp/';
+const SKILL_PATH = '.kilo/skills/kilo-mcp/SKILL.md';
 const CHANGELOG_EXCLUDE = `:(exclude)${CHANGELOG}`;
 const BRANCH_DEFAULT = 'kilo-mcp-changelog';
 const MAX_LAND_ATTEMPTS = 4;
@@ -162,6 +163,7 @@ function runBody(args) {
     `${options.from}..${options.to ?? 'HEAD'}`,
     '--',
     WORKER_PATH,
+    SKILL_PATH,
     CHANGELOG_EXCLUDE,
   ]);
   for (const line of bodyLines(log.split('\n').filter(Boolean))) {

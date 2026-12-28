@@ -16,7 +16,7 @@ import { AUDIT_DETAIL_IDS, type AuditDetail } from '@kilocode/app-shared/organiz
 import { i18n } from '@/i18n';
 import { isolateBidiText, isolateLtrBidiText } from '@/lib/bidi';
 import { formatList, formatNumber, formatPrefixedMoney } from '@/lib/format';
-import { auditEntryDetail } from './audit-log-detail';
+import { AUDIT_TEMPLATES, auditEntryDetail } from './audit-log-detail';
 
 const t = i18n.t.bind(i18n);
 
@@ -141,6 +141,24 @@ describe('auditEntryDetail', () => {
     expect(auditEntryDetail(t, 'en', { id: 'future.event' })).toBeUndefined();
     // A payload with a member's id but a field it does not carry.
     expect(auditEntryDetail(t, 'en', { id: 'member.removed' })).toBeUndefined();
+  });
+
+  it('shares one template table while each call keeps its own formatting language', async () => {
+    const templates = Object.values(AUDIT_TEMPLATES);
+    expect(templates.length).toBeGreaterThan(0);
+    for (const template of templates) {
+      expect(typeof template).toBe('function');
+    }
+
+    const detail: AuditDetail = { id: 'group.memberGroups', count: 1234 };
+    expect(await renderIn('en', detail)).toBe(
+      form('en', 'groupMemberGroups_other', { count: 1234 })
+    );
+    // A later call in another language must format with that call's locale, not
+    // one captured by the first call through the shared template table.
+    expect(await renderIn('de', detail)).toBe(
+      form('de', 'groupMemberGroups_other', { count: 1234 })
+    );
   });
 
   it('states a key toggle only when the key itself was toggled', async () => {
@@ -355,6 +373,7 @@ describe('auditEntryDetail', () => {
       'token.user',
       'token.resource',
       'namedPolicy.linked',
+      'codeIndex.deleteRequested',
     ]);
     const samples = detailSample();
     for (const id of AUDIT_DETAIL_IDS) {
@@ -465,5 +484,6 @@ function detailSample(): Record<string, AuditDetail> {
     'token.user': { id: 'token.user' },
     'token.resource': { id: 'token.resource' },
     'organization.renamed': { id: 'organization.renamed', previous: 'A', next: 'B' },
+    'codeIndex.deleteRequested': { id: 'codeIndex.deleteRequested', projectId: 'p' },
   };
 }

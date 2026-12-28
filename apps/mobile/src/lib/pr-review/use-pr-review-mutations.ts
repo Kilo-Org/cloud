@@ -2,10 +2,14 @@
 // review batch submit, s6: provider-aware through the `providerReview` seam.
 // The pattern mirrors the existing S8 merge mutations:
 //   - `onError` toasts the message
-//   - `onSettled` invalidates the PR review queries that the
-//     mutation could have invalidated (overview `getPullRequest` for
-//     `submitReview` because reviewDecision may flip; the thread list
-//     for both because a new thread lands immediately)
+//   - `onSuccess` refreshes the PR review queries that the
+//     mutation could have changed (overview `getPullRequest` for
+//     `submitReview` because reviewDecision may flip; page one of the
+//     thread list for both because a new thread lands immediately)
+//   - `onError` fire-and-forget reconciles the same queries because a
+//     retryable/ambiguous failure may have committed the write on the
+//     server (the ledger cannot confirm it; the inline error asks the
+//     user to check the PR)
 //   - the sheet / composer ALSO renders inline errors because toasts
 //     paint behind formSheets on iOS
 //
@@ -34,7 +38,7 @@
 import { useMutation, useQueryClient } from '@tanstack/react-query';
 
 import { prIntentFingerprint } from '@kilocode/app-shared/pr-review';
-import { type ProviderPrRef } from '@kilocode/app-shared/provider-review';
+import { type ProviderPrRef, type ProviderReviewEvent } from '@kilocode/app-shared/provider-review';
 import { type inferRouterInputs, type MobileRouter } from '@kilocode/trpc/mobile';
 
 import { i18n } from '@/i18n';
@@ -52,6 +56,12 @@ import {
   providerFingerprintInput,
   providerWriteIdentity,
 } from '@/lib/pr-review/provider-write-identity';
+import { reconcileFirstPage } from '@/lib/query/infinite-retention';
+import {
+  type ProviderCommentAnchor,
+  type ProviderSubmitReviewComment,
+  type SubmitReviewInput,
+} from '@/lib/pr-review/build-submit-review-input';
 import {
   isPrMutationRetryable,
   mapPrOperationError,
@@ -82,12 +92,12 @@ function usePrRefKeys(scope: ProviderPrScope) {
     const triple = providerPrTriple(scope.ref);
     return {
       getPullRequest: trpc.githubPrReview.getPullRequest.queryKey(triple),
-      threadsPath: trpc.githubPrReview.listReviewThreads.pathFilter(),
+      threads: trpc.githubPrReview.listReviewThreads.infiniteQueryKey(triple),
     };
   }
   return {
     getPullRequest: trpc.providerReview.getPullRequest.queryKey(providerWriteIdentity(scope)),
-    threadsPath: trpc.providerReview.listDiscussions.pathFilter(),
+    threads: trpc.providerReview.listDiscussions.infiniteQueryKey(providerWriteIdentity(scope)),
   };
 }
 
@@ -97,91 +107,20 @@ async function invalidateReviewCaches(
 ): Promise<void> {
   await Promise.all([
     queryClient.invalidateQueries({ queryKey: keys.getPullRequest }),
-    queryClient.invalidateQueries(keys.threadsPath),
+    reconcileFirstPage(queryClient, keys.threads),
   ]);
 }
 
 type RouterInputs = inferRouterInputs<MobileRouter>;
 
 type CreateReviewCommentInput = RouterInputs['githubPrReview']['createReviewComment'];
-export type SubmitReviewInput = RouterInputs['githubPrReview']['submitReview'];
-export type SubmitReviewComment = NonNullable<SubmitReviewInput['comments']>[number];
-
-/**
- * The real diff position a provider comment anchors to (c3): the line the
- * user tapped, with `startLine` marking the first line of a multi-line
- * range ending at `line`. Absent, the comment is a top-level note.
- */
-type ProviderCommentAnchor = {
-  path: string;
-  side: 'LEFT' | 'RIGHT';
-  line: number;
-  startLine?: number;
-};
 
 /** The provider arms accept a body plus the optional real diff anchor. */
 type ProviderCommentBody = { body: string; anchor?: ProviderCommentAnchor };
 export type CreateReviewCommentVars = CreateReviewCommentInput | ProviderCommentBody;
 
-/**
- * The no-anchor fallback body: when the composer has no real diff position,
- * the location rides in the text itself, in the same `path:L10–L20` format
- * the pending list shows.
- */
-export function formatPendingCommentBody(item: {
-  path: string;
-  line: number;
-  startLine?: number;
-  body: string;
-}): string {
-  const location =
-    item.startLine !== undefined && item.startLine !== item.line
-      ? `${item.path}:L${item.startLine}–L${item.line}`
-      : `${item.path}:L${item.line}`;
-  return `${location}\n\n${item.body}`;
-}
-
-/** One anchored item in a provider `submitReview` batch (c3). */
-type ProviderSubmitReviewComment = ProviderCommentAnchor & { body: string };
-
-/**
- * The provider `submitReview` intent the submit sheet builds: every pending
- * item with a side rides the real `comments` batch; an item without one
- * keeps the text-anchored body (the no-anchor fallback). Empty body parts
- * are dropped, so an approve with a summary alone posts exactly the summary
- * and an approve with neither posts nothing. Comment items keep the router's
- * field order (path, side, line, startLine, body): the server hashes the
- * parsed batch into the `submit_review` fingerprint, and a key drift rotates
- * the dedupe identity.
- */
-export function buildProviderSubmitInput(
-  summary: string,
-  items: readonly {
-    path: string;
-    side?: 'LEFT' | 'RIGHT';
-    line: number;
-    startLine?: number;
-    body: string;
-  }[]
-) {
-  const comments: ProviderSubmitReviewComment[] = [];
-  const folded: string[] = [];
-  for (const item of items) {
-    if (item.side === undefined) {
-      folded.push(formatPendingCommentBody(item));
-    } else {
-      const { path, side, line, startLine, body } = item;
-      comments.push({ path, side, line, ...(startLine !== undefined ? { startLine } : {}), body });
-    }
-  }
-  const body = [summary.trim(), ...folded].filter(part => part.length > 0).join('\n\n');
-  return { body, comments };
-}
-
-/** The events the `providerReview.submitReview` input accepts. */
-export type ProviderReviewEventOption = 'approve' | 'request_changes' | 'comment';
 type ProviderSubmitReviewVars = {
-  event: ProviderReviewEventOption;
+  event: ProviderReviewEvent;
   body?: string;
   comments?: ProviderSubmitReviewComment[];
 };
@@ -235,17 +174,18 @@ export function useCreateReviewCommentMutation(ref: ReviewWriteRef) {
         throw mapPrOperationError(error, 'create-comment');
       }
     },
-    onSuccess: () => {
+    onSuccess: async () => {
       // Bare success announcement beside the composer's existing success
       // effect (haptic + dismiss). The inline composer error box owns the
       // persistent inline error; the toast owns the failure announcement.
       announceForA11y(i18n.t('prReview.announce.commentPosted'));
+      await invalidateReviewCaches(queryClient, keys);
     },
     onError: (error: { message: string }) => {
       announcingToast.error(prOperationToastMessage(error, 'create-comment'));
-    },
-    onSettled: async () => {
-      await invalidateReviewCaches(queryClient, keys);
+      // Fire-and-forget: a retryable/ambiguous failure can have landed on the
+      // server, and the inline error tells the user to check the PR.
+      void invalidateReviewCaches(queryClient, keys);
     },
   });
 }
@@ -298,16 +238,17 @@ export function useSubmitReviewMutation(ref: ReviewWriteRef) {
         throw mapPrOperationError(error, 'submit-review');
       }
     },
-    onSuccess: () => {
+    onSuccess: async () => {
       // Bare success announcement beside the submit sheet's existing
       // success effect (queue clear + haptic + dismiss).
       announceForA11y(i18n.t('prReview.announce.reviewSubmitted'));
+      await invalidateReviewCaches(queryClient, keys);
     },
     onError: (error: { message: string }) => {
       announcingToast.error(prOperationToastMessage(error, 'submit-review'));
-    },
-    onSettled: async () => {
-      await invalidateReviewCaches(queryClient, keys);
+      // Fire-and-forget: a retryable/ambiguous failure can have submitted the
+      // review, so `reviewDecision` and the thread list must still refresh.
+      void invalidateReviewCaches(queryClient, keys);
     },
   });
 }

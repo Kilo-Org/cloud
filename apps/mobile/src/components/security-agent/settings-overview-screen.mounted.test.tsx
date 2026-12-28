@@ -39,10 +39,17 @@ vi.mock('@/lib/trpc', async () => {
 vi.mock('@/lib/config', () => ({ WEB_BASE_URL: 'https://settings.test' }));
 // The scope title reads the shared memberships hook, which reads the auth
 // token; mock it so this suite does not load the real auth module.
-vi.mock('@/lib/auth/auth-context', () => ({ useAuth: () => ({ token: 'token' }) }));
-// The hand-off helper imports the browser launcher, which reaches a native
-// module this project cannot load; these states never open it.
+vi.mock('@/lib/auth/auth-context', () => ({
+  useAuth: () => ({ hasSession: true, token: 'token' }),
+}));
+// The hand-off helper imports the browser launcher and toast, which reach
+// native modules this project cannot load; these states never open it.
 vi.mock('@/lib/external-link', () => ({ openExternalUrl: vi.fn() }));
+vi.mock('@/lib/pr-review/connect-gate-platform', () => ({
+  openAuthorizationAndWaitForReturn: vi.fn(),
+  reportLateLaunchFailure: vi.fn(),
+}));
+vi.mock('sonner-native', () => ({ toast: { error: vi.fn() } }));
 vi.mock('react-native-reanimated', () => ({
   default: { View: 'Animated.View' },
   FadeIn: { duration: () => ({}) },
@@ -105,6 +112,9 @@ function host(root: ReactTestInstance, type: string) {
 function texts(root: ReactTestInstance) {
   return host(root, 'Text').map(node => node.props.children);
 }
+function procedureFor(input: RequestInfo | URL) {
+  return new URL(input instanceof Request ? input.url : input).pathname.split('.').at(-1) ?? '';
+}
 async function advanceBy(ms = 10) {
   await act(async () => {
     await vi.advanceTimersByTimeAsync(ms);
@@ -127,8 +137,8 @@ const failureCases = [
   ['personal', 'getConfig', 'Could not load Security Agent settings'],
   ['org_123', 'getConfig', 'Could not load Security Agent settings'],
   ['org_123', 'list', 'Could not load permissions'],
-  ['personal', 'getRepositories', 'Could not load repositories'],
-  ['org_123', 'getRepositories', 'Could not load repositories'],
+  ['personal', 'getRepositoryCount', 'Could not load repositories'],
+  ['org_123', 'getRepositoryCount', 'Could not load repositories'],
   ['personal', 'getPermissionStatus', 'Could not load permissions'],
   ['org_123', 'getPermissionStatus', 'Could not load permissions'],
 ] as const;
@@ -147,8 +157,7 @@ beforeEach(() => {
   failures.clear();
   gates.clear();
   transport.mockReset().mockImplementation(async input => {
-    const procedure =
-      new URL(input instanceof Request ? input.url : input).pathname.split('.').at(-1) ?? '';
+    const procedure = procedureFor(input);
     await gates.get(procedure);
     if (failures.has(procedure)) {
       throw new Error('Network request failed');
@@ -157,6 +166,10 @@ beforeEach(() => {
       getPermissionStatus: { hasIntegration: true, hasPermissions: true },
       getConfig: configData,
       getRepositories: repositoriesData,
+      getRepositoryCount: {
+        count: repositoriesData.length,
+        hasRepositories: repositoriesData.length > 0,
+      },
       list: roles,
       mintHandoff: { path: '/app-shell/handoff?token=handoff-token' },
     };
@@ -188,7 +201,7 @@ describe.each([
   }
 
   it.each([
-    ['personal', 'getRepositories', 'Select repositories'],
+    ['personal', 'getRepositoryCount', 'Select repositories'],
     ['org_123', 'list', undefined],
   ] as const)(
     'keeps unresolved %s %s distinct from empty or denied',
@@ -219,7 +232,7 @@ describe.each([
       gates.set(procedure, response.promise);
       const root = await mount(scope);
       await retry(root);
-      if (procedure === 'getRepositories') {
+      if (procedure === 'getRepositoryCount') {
         const progress = presentation === 'inline' ? 'Skeleton' : 'ActivityIndicator';
         expect(host(root, progress).length).toBeGreaterThan(0);
       } else if (presentation === 'inline') {
@@ -238,7 +251,7 @@ describe.each([
       await advanceBy();
       const error = host(root, 'PlatformErrorScreen')[0];
       expect([error?.props.message, error?.props.errorTitle, ...texts(root)]).toContain(
-        presentation === 'inline' && procedure !== 'getRepositories'
+        presentation === 'inline' && procedure !== 'getRepositoryCount'
           ? 'Could not load Security Agent'
           : message
       );
@@ -260,6 +273,16 @@ describe.each([
     }
   );
 
+  it('queries the stored repository count without requesting the repository list', async () => {
+    if (presentation !== 'standalone') {
+      return;
+    }
+    await mount('personal');
+    const procedures = transport.mock.calls.map(call => procedureFor(call[0]));
+    expect(procedures).toContain('getRepositoryCount');
+    expect(procedures).not.toContain('getRepositories');
+  });
+
   const cachedCases = [
     ...cases,
     ['personal', 'all', 'Could not load Security Agent settings'],
@@ -274,7 +297,7 @@ describe.each([
     async ({ scope, procedure, message, connectivity }) => {
       committedConnectivity.status = connectivity;
       const root = await mount(scope);
-      failures.add('getRepositories');
+      failures.add('getRepositoryCount');
       act(() => {
         void queryClient.refetchQueries({ type: 'active' });
       });
@@ -289,7 +312,7 @@ describe.each([
       const response = Promise.withResolvers<undefined>();
       const failedProcedures =
         procedure === 'all'
-          ? ['getConfig', 'getPermissionStatus', 'getRepositories', 'list']
+          ? ['getConfig', 'getPermissionStatus', 'getRepositoryCount', 'list']
           : [procedure];
       for (const failed of failedProcedures) {
         failures.add(failed);
@@ -437,6 +460,31 @@ describe.each([
     expect(row?.props.subtitle).toBe('No repositories');
   });
 
+  // An older build can receive a newer analysis mode than its label table
+  // knows; the row must fall back to the raw server value rather than an
+  // undefined translation key.
+  it('renders an unknown analysis mode verbatim', async () => {
+    if (presentation !== 'standalone') {
+      return;
+    }
+    configData.isEnabled = true;
+    configData.analysisMode = 'future-mode';
+    const root = await mount('personal');
+    const row = host(root, 'ConfigureRow').find(node => node.props.title === 'Models & analysis');
+    expect(row?.props.subtitle).toBe('future-mode analysis');
+  });
+
+  it('localizes a known analysis mode', async () => {
+    if (presentation !== 'standalone') {
+      return;
+    }
+    configData.isEnabled = true;
+    configData.analysisMode = 'deep';
+    const root = await mount('personal');
+    const row = host(root, 'ConfigureRow').find(node => node.props.title === 'Models & analysis');
+    expect(row?.props.subtitle).toBe('Deep analysis');
+  });
+
   it('keeps the all-repositories subtitle for a grant that holds repositories', async () => {
     if (presentation !== 'standalone') {
       return;
@@ -450,26 +498,26 @@ describe.each([
 
   // A read in flight is not a proven empty grant: an empty label there would
   // replace the truthful one on every first paint.
-  it('keeps the all-repositories subtitle while the list is still loading', async () => {
+  it('keeps the all-repositories subtitle while the count is still loading', async () => {
     if (presentation !== 'standalone') {
       return;
     }
     configData.isEnabled = true;
     configData.repositorySelectionMode = 'all';
-    gates.set('getRepositories', Promise.withResolvers<undefined>().promise);
+    gates.set('getRepositoryCount', Promise.withResolvers<undefined>().promise);
     const root = await mount('personal');
     const row = host(root, 'ConfigureRow').find(node => node.props.title === 'Repositories');
     expect(row?.props.subtitle).toBe('All repositories');
   });
 
-  // The same holds for a failed read: a stale or absent list proves nothing.
-  it('keeps the all-repositories subtitle after the list read fails', async () => {
+  // The same holds for a failed read: a stale or absent count proves nothing.
+  it('keeps the all-repositories subtitle after the count read fails', async () => {
     if (presentation !== 'standalone') {
       return;
     }
     configData.isEnabled = true;
     configData.repositorySelectionMode = 'all';
-    failures.add('getRepositories');
+    failures.add('getRepositoryCount');
     const root = await mount('personal');
     await advanceBy(60_000);
     expect(texts(root)).toContain('Could not load repositories');

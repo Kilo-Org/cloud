@@ -7,7 +7,13 @@ import {
   reportAuthTerminalFailure,
   resetAuthTerminalReports,
 } from '@/lib/auth/auth-response-class';
-import { setTelemetrySink, type TelemetryEvent } from '@/lib/telemetry/error-sink';
+import { PASSKEY_ROUTES } from '@/lib/auth/passkey-routes';
+import {
+  setBreadcrumbSink,
+  setTelemetrySink,
+  type TelemetryBreadcrumb,
+  type TelemetryEvent,
+} from '@/lib/telemetry/error-sink';
 
 describe('parseRetryAfterMs', () => {
   afterEach(() => {
@@ -169,6 +175,7 @@ describe('classifyAuthResponse', () => {
 describe('terminal failure reporting', () => {
   afterEach(() => {
     setTelemetrySink(null);
+    setBreadcrumbSink(null);
     resetAuthTerminalReports();
   });
 
@@ -223,7 +230,7 @@ describe('terminal failure reporting', () => {
       events.push(event);
     });
 
-    reportAuthTerminalFailure('/api/auth/passkey/authenticate', 401);
+    reportAuthTerminalFailure(PASSKEY_ROUTES.authenticate, 401);
 
     expect(events.map(event => event.level)).toEqual(['warning']);
     expect(events.map(event => event.fingerprint)).toEqual([
@@ -261,9 +268,90 @@ describe('terminal failure reporting', () => {
     ]);
   });
 
+  it('leaves only a breadcrumb for a 403 with an inspected body and no Kilo code', () => {
+    const events: TelemetryEvent[] = [];
+    const breadcrumbs: TelemetryBreadcrumb[] = [];
+    setTelemetrySink(event => {
+      events.push(event);
+    });
+    setBreadcrumbSink(breadcrumb => {
+      breadcrumbs.push(breadcrumb);
+    });
+
+    reportAuthTerminalFailure('/api/auth/native/token', 403, { code: undefined });
+    reportAuthTerminalFailure('/api/auth/native/token', 403, {});
+    reportAuthTerminalFailure('/api/auth/native/otp', 403, { code: undefined });
+
+    expect(events).toEqual([]);
+    expect(breadcrumbs).toEqual([
+      {
+        category: 'auth',
+        message: 'auth edge refusal',
+        level: 'warning',
+        data: {
+          'auth.route': '/api/auth/native/token',
+          'http.status': 403,
+          'auth.outcome': 'edge_refusal',
+        },
+      },
+      {
+        category: 'auth',
+        message: 'auth edge refusal',
+        level: 'warning',
+        data: {
+          'auth.route': '/api/auth/native/token',
+          'http.status': 403,
+          'auth.outcome': 'edge_refusal',
+        },
+      },
+      {
+        category: 'auth',
+        message: 'auth edge refusal',
+        level: 'warning',
+        data: {
+          'auth.route': '/api/auth/native/otp',
+          'http.status': 403,
+          'auth.outcome': 'edge_refusal',
+        },
+      },
+    ]);
+  });
+
+  it('files every genuine Kilo 403 at error level', () => {
+    const events: TelemetryEvent[] = [];
+    const breadcrumbs: TelemetryBreadcrumb[] = [];
+    setTelemetrySink(event => {
+      events.push(event);
+    });
+    setBreadcrumbSink(breadcrumb => {
+      breadcrumbs.push(breadcrumb);
+    });
+
+    reportAuthTerminalFailure('/api/auth/native/token', 403, { code: 'BLOCKED' });
+    reportAuthTerminalFailure('/api/auth/native/token', 403, { code: 'ADMISSION_REQUIRED' });
+    reportAuthTerminalFailure('/api/auth/native/token', 403, { code: 'SOME_NEW_CODE' });
+    // A caller that omitted the answer never inspected the body, so its 403
+    // is still the server's refusal as far as this process can tell.
+    reportAuthTerminalFailure('/api/auth/native/token', 403);
+
+    expect(breadcrumbs).toEqual([]);
+    expect(events.map(event => event.level)).toEqual(['error', 'error', 'error', 'error']);
+    expect(events.map(event => event.tags?.['auth.refusal'])).toEqual([
+      'attempt_blocked',
+      'admission_required',
+      undefined,
+      undefined,
+    ]);
+    expect(events.map(event => event.fingerprint)).toEqual([
+      ['auth-terminal', '/api/auth/native/token', '403'],
+      ['auth-terminal', '/api/auth/native/token', '403'],
+      ['auth-terminal', '/api/auth/native/token', '403'],
+      ['auth-terminal', '/api/auth/native/token', '403'],
+    ]);
+  });
+
   it('reports nothing when no sink is installed', () => {
-    expect(() => {
-      reportAuthTerminalFailure('/api/auth/native/token', 401);
-    }).not.toThrow();
+    // oxlint-disable-next-line typescript/no-confusing-void-expression -- the arrow only observes that reporting does not throw.
+    expect(() => reportAuthTerminalFailure('/api/auth/native/token', 401)).not.toThrow();
   });
 });

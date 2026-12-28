@@ -2,14 +2,26 @@ import { describe, expect, it } from 'vitest';
 import { SecuritySeverity } from '@kilocode/db/schema-types';
 import {
   DEFAULT_SECURITY_NOTIFICATION_POLICY,
+  SECURITY_NOTIFICATION_DISPATCH_STATUS_BY_OUTCOME,
+  SecurityNotificationDispatchResponseSchema,
   SecurityNotificationPolicySchema,
+  SecurityNotificationWarningDaysSchema,
   classifySlaNotificationKind,
   getEligibleSlaNotificationKind,
+  getSecurityNotificationDispatchStatus,
   isOpenFindingEligibleForNewFindingNotification,
   meetsSecurityNotificationSeverityMinimum,
 } from './security-notification-policy';
 
 describe('security notification policy', () => {
+  it('bounds warning lead time to whole days 1 through 365', () => {
+    expect(SecurityNotificationWarningDaysSchema.safeParse(1).success).toBe(true);
+    expect(SecurityNotificationWarningDaysSchema.safeParse(365).success).toBe(true);
+    expect(SecurityNotificationWarningDaysSchema.safeParse(0).success).toBe(false);
+    expect(SecurityNotificationWarningDaysSchema.safeParse(366).success).toBe(false);
+    expect(SecurityNotificationWarningDaysSchema.safeParse(1.5).success).toBe(false);
+  });
+
   it('defaults notification policy fields when absent', () => {
     expect(SecurityNotificationPolicySchema.parse({})).toEqual(
       DEFAULT_SECURITY_NOTIFICATION_POLICY
@@ -119,6 +131,60 @@ describe('security notification policy', () => {
         now: '2026-06-10T12:00:00.000Z',
       })
     ).toBeNull();
+  });
+
+  it('maps every dispatch outcome to its HTTP status', () => {
+    expect(SECURITY_NOTIFICATION_DISPATCH_STATUS_BY_OUTCOME).toEqual({
+      sent: 200,
+      cancelled: 200,
+      deferred: 200,
+      retryable_failure: 503,
+      permanent_failure: 422,
+    });
+    expect(getSecurityNotificationDispatchStatus('sent')).toBe(200);
+    expect(getSecurityNotificationDispatchStatus('cancelled')).toBe(200);
+    expect(getSecurityNotificationDispatchStatus('deferred')).toBe(200);
+    expect(getSecurityNotificationDispatchStatus('retryable_failure')).toBe(503);
+    expect(getSecurityNotificationDispatchStatus('permanent_failure')).toBe(422);
+  });
+
+  it('parses only the dispatch response shapes emitted by the endpoint', () => {
+    expect(SecurityNotificationDispatchResponseSchema.safeParse({ outcome: 'sent' }).success).toBe(
+      true
+    );
+    expect(
+      SecurityNotificationDispatchResponseSchema.safeParse({
+        outcome: 'cancelled',
+        reason: 'not_sending',
+      }).success
+    ).toBe(true);
+    expect(
+      SecurityNotificationDispatchResponseSchema.safeParse({
+        outcome: 'deferred',
+        reason: 'invalid_notification_config',
+      }).success
+    ).toBe(true);
+    expect(
+      SecurityNotificationDispatchResponseSchema.safeParse({
+        outcome: 'retryable_failure',
+        reason: 'provider_unavailable',
+      }).success
+    ).toBe(true);
+    expect(
+      SecurityNotificationDispatchResponseSchema.safeParse({
+        outcome: 'permanent_failure',
+        reason: 'no_usable_email',
+      }).success
+    ).toBe(true);
+    expect(
+      SecurityNotificationDispatchResponseSchema.safeParse({
+        outcome: 'retryable_failure',
+        reason: 'not_sending',
+      }).success
+    ).toBe(false);
+    expect(
+      SecurityNotificationDispatchResponseSchema.safeParse({ outcome: 'unknown' }).success
+    ).toBe(false);
   });
 
   it('rejects SLA notifications when SLA tracking is disabled', () => {

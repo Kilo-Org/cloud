@@ -16,7 +16,7 @@ The Kilo Community is [on Discord](https://kilo.ai/discord).
 
 ## Prerequisites
 
-- **Node.js 24** (`.nvmrc` pins `24.22.1`) — required for all packages.
+- **Node.js 24** (`.nvmrc` pins `24.24.0`) — required for all packages.
 - **pnpm 11.1.2** — use Corepack so the active version matches `package.json` `packageManager`:
   ```bash
   corepack enable
@@ -35,34 +35,21 @@ pnpm install
 
 ### 2. Set up environment variables
 
-Run the interactive setup CLI to bootstrap `.env.local` from the example:
+Generate a local-only `.env.local` from the example:
 
 ```bash
 pnpm dev:setup-env
 ```
 
-This prompts for the 8 required env vars only, generates secrets automatically where appropriate, then writes `.env.local`. If you already have a `.env.local` (e.g., from Vercel pull or a previous setup), the CLI warns you before overwriting anything.
-
-After it completes, run:
-
-```bash
-pnpm dev:env
-```
+The command needs no Vercel account and leaves an existing file unchanged.
+Add sandbox credentials to `.env.local` only for the integration you are testing.
 
 For the full list of environment variables, see [ENVIRONMENT.md](./ENVIRONMENT.md).
 
-### 3. Start the database
+### 3. Prepare the local database
 
 ```bash
-docker compose -f dev/docker-compose.yml up -d
-```
-
-This starts PostgreSQL on `localhost:5432` with user `postgres` / password `postgres`.
-
-### 4. Run database migrations
-
-```bash
-pnpm drizzle migrate
+pnpm test:db
 ```
 
 Re-run this after pulling new migrations. To fully reset:
@@ -82,7 +69,7 @@ To smoke-test migrations from a fresh database:
 pnpm drizzle:verify-bootstrap
 ```
 
-### 5. Start the development server
+### 4. Start the development server
 
 ```bash
 KILO_PORT_OFFSET=auto pnpm dev:start
@@ -192,7 +179,7 @@ http://localhost:<port>/users/sign_in?fakeUser=<email>@admin.example.com&callbac
 ## Git Workflow
 
 - Direct commits to `main` are blocked. Always work on a feature branch.
-- The pre-push hook runs `pnpm format:check`, `pnpm lint`, and `pnpm typecheck --changes-only`.
+- No Git hook runs formatting, lint, or type checks before a push. Run `pnpm format:check`, `pnpm lint`, and `pnpm typecheck --changes-only` yourself; CI also checks formatting, lint, and types.
 
 ## Pull Requests
 

@@ -1,18 +1,20 @@
 import {
-  agent_configs,
   cloud_agent_webhook_triggers,
   organization_recommendation_dismissals,
   organizations,
-  platform_integrations,
 } from '@kilocode/db/schema';
-import { and, count, eq, inArray, isNull } from 'drizzle-orm';
+import { and, count, eq, isNull } from 'drizzle-orm';
 import { TRPCError } from '@trpc/server';
 import { readDb } from '@kilocode/web-shared/lib/drizzle';
-import { INTEGRATION_STATUS } from '@/lib/integrations/core/constants';
 import {
   FEATURE_ADOPTION_KEYS,
   buildFeatureAdoptionChecks,
-  getFeatureAdoptionState,
+  deriveFeatureAdoptionState,
+  getOrganizationAdoptionSnapshot,
+  isEnabledCodeReviewConfig,
+  isEnabledSecurityConfig,
+  isIntegrationActive,
+  isIntegrationBroken,
 } from '@/lib/organizations/feature-adoption';
 import { getOrganizationSeatUsage } from '@/lib/organizations/organization-seats';
 import { resolveEffectiveOrganizationSsoPolicy } from '@kilocode/web-shared/lib/organizations/organization-sso-policy';
@@ -382,79 +384,42 @@ function readString(config: unknown, key: string): string | undefined {
   return undefined;
 }
 
-async function getRecommendationState(organizationId: string): Promise<RecommendationState> {
-  const [featureAdoption, agentConfigRows, integrationRows, triggerRows, seatUsage, ssoPolicy] =
-    await Promise.all([
-      getFeatureAdoptionState(organizationId),
-      readDb
-        .select({
-          agent_type: agent_configs.agent_type,
-          platform: agent_configs.platform,
-          is_enabled: agent_configs.is_enabled,
-          config: agent_configs.config,
-        })
-        .from(agent_configs)
-        .where(
-          and(
-            eq(agent_configs.owned_by_organization_id, organizationId),
-            inArray(agent_configs.agent_type, ['code_review', 'security_scan'])
-          )
-        ),
-      readDb
-        .select({
-          platform: platform_integrations.platform,
-          integration_status: platform_integrations.integration_status,
-          auth_invalid_at: platform_integrations.auth_invalid_at,
-          suspended_at: platform_integrations.suspended_at,
-          github_app_type: platform_integrations.github_app_type,
-          metadata: platform_integrations.metadata,
-        })
-        .from(platform_integrations)
-        .where(eq(platform_integrations.owned_by_organization_id, organizationId)),
-      readDb
-        .select({ value: count() })
-        .from(cloud_agent_webhook_triggers)
-        .where(
-          and(
-            eq(cloud_agent_webhook_triggers.organization_id, organizationId),
-            eq(cloud_agent_webhook_triggers.target_type, 'cloud_agent'),
-            eq(cloud_agent_webhook_triggers.is_active, true)
-          )
-        ),
-      getOrganizationSeatUsage(organizationId),
-      resolveEffectiveOrganizationSsoPolicy(organizationId),
-    ]);
+export async function getRecommendationState(organizationId: string): Promise<RecommendationState> {
+  const [snapshot, triggerRows, seatUsage, ssoPolicy] = await Promise.all([
+    getOrganizationAdoptionSnapshot(organizationId),
+    readDb
+      .select({ value: count() })
+      .from(cloud_agent_webhook_triggers)
+      .where(
+        and(
+          eq(cloud_agent_webhook_triggers.organization_id, organizationId),
+          eq(cloud_agent_webhook_triggers.target_type, 'cloud_agent'),
+          eq(cloud_agent_webhook_triggers.is_active, true)
+        )
+      ),
+    getOrganizationSeatUsage(organizationId),
+    resolveEffectiveOrganizationSsoPolicy(organizationId),
+  ]);
 
-  const enabledCodeReviewConfigs = agentConfigRows.filter(
-    row =>
-      row.agent_type === 'code_review' &&
-      row.is_enabled &&
-      (row.platform === 'github' || row.platform === 'gitlab')
-  );
-  const enabledSecurityConfigs = agentConfigRows.filter(
-    row => row.agent_type === 'security_scan' && row.is_enabled && row.platform === 'github'
-  );
-
-  const codeReviewerEnabled = enabledCodeReviewConfigs.length > 0;
-  const securityAgentEnabled = enabledSecurityConfigs.length > 0;
-
-  const isBroken = (row: (typeof integrationRows)[number]) =>
-    row.integration_status === INTEGRATION_STATUS.SUSPENDED ||
-    row.auth_invalid_at !== null ||
-    row.suspended_at !== null;
-  const isActive = (row: (typeof integrationRows)[number]) =>
-    row.integration_status === INTEGRATION_STATUS.ACTIVE && !isBroken(row);
+  const featureAdoption = deriveFeatureAdoptionState(snapshot);
+  const { agentConfigs, integrations: integrationRows } = snapshot;
+  const enabledCodeReviewConfigs = agentConfigs.filter(isEnabledCodeReviewConfig);
+  const enabledSecurityConfigs = agentConfigs.filter(isEnabledSecurityConfig);
 
   const brokenIntegrationPlatforms = Array.from(
-    new Set(integrationRows.filter(isBroken).map(row => row.platform))
+    new Set(integrationRows.filter(isIntegrationBroken).map(row => row.platform))
   );
 
-  const activeLinear = integrationRows.filter(row => row.platform === 'linear' && isActive(row));
+  const activeLinear = integrationRows.filter(
+    row => row.platform === 'linear' && isIntegrationActive(row)
+  );
   const linearConnected = activeLinear.length > 0;
   const linearBotEnabled = activeLinear.some(
     row => readBoolean(row.metadata, 'bot_enabled') === true
   );
-  const activeGithub = integrationRows.filter(row => row.platform === 'github' && isActive(row));
+  const activeGithub = integrationRows.filter(
+    row => row.platform === 'github' && isIntegrationActive(row)
+  );
   const githubConnected = activeGithub.length > 0;
   const githubLiteApp =
     githubConnected && activeGithub.every(row => row.github_app_type === 'lite');
@@ -467,7 +432,6 @@ async function getRecommendationState(organizationId: string): Promise<Recommend
 
   return {
     ...featureAdoption,
-    codeReviewerEnabled,
     codeReviewMissingSecurityFocus: enabledCodeReviewConfigs.some(
       row => !readStringArray(row.config, 'focus_areas').includes('security')
     ),
@@ -478,7 +442,6 @@ async function getRecommendationState(organizationId: string): Promise<Recommend
     codeReviewGateOff: gateCapableCodeReviewConfigs.some(
       row => (readString(row.config, 'gate_threshold') ?? 'off') === 'off'
     ),
-    securityAgentEnabled,
     securitySlaDisabled: enabledSecurityConfigs.some(
       row => readBoolean(row.config, 'sla_enabled') === false
     ),

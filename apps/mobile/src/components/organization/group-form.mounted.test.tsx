@@ -3,8 +3,13 @@ import { createElement, useState } from 'react';
 import { beforeEach, describe, expect, it, type Mock, vi } from 'vitest';
 
 import { GroupForm } from '@/components/organization/group-form';
-import { type OrgGroupFormDraft } from '@/components/organization/org-group-form-model';
+import {
+  ORG_GROUP_MEMBER_SEARCH_DEBOUNCE_MS,
+  ORG_GROUP_MEMBER_SEARCH_MAX_LENGTH,
+  type OrgGroupFormDraft,
+} from '@/components/organization/org-group-form-model';
 import { FormField } from '@/components/ui/form-field';
+import { SearchField } from '@/components/ui/search-field';
 import { type OrgGroup } from '@/lib/hooks/use-org-groups-queries';
 import { i18n } from '@/i18n';
 import { act, type ReactTestInstance } from '@/test/renderer';
@@ -17,21 +22,38 @@ const mutations = vi.hoisted(() => ({
   remove: { isPending: false, mutate: vi.fn() },
 }));
 
-type MembersData = { members: { id: string; name: string; email: string; status: string }[] };
+type MemberSearchPage = {
+  members: { id: string; name: string; email: string }[];
+  hasMore: boolean;
+};
+type MemberSearchData = { pages: MemberSearchPage[] };
+type MemberSearchInput = { organizationId: string | null; query: string; enabled: boolean };
 
-const members = vi.hoisted(
+const memberSearch = vi.hoisted(
   (): {
-    data: MembersData | undefined;
+    data: MemberSearchData | undefined;
     isPending: boolean;
     isError: boolean;
     isFetching: boolean;
+    isFetchingNextPage: boolean;
+    isFetchNextPageError: boolean;
+    hasNextPage: boolean;
+    error: unknown;
     refetch: () => void;
+    fetchNextPage: Mock<() => void>;
+    calls: MemberSearchInput[];
   } => ({
     data: undefined,
     isPending: false,
     isError: false,
     isFetching: false,
+    isFetchingNextPage: false,
+    isFetchNextPageError: false,
+    hasNextPage: false,
+    error: undefined,
     refetch: vi.fn<() => void>(),
+    fetchNextPage: vi.fn<() => void>(),
+    calls: [],
   })
 );
 
@@ -82,6 +104,7 @@ const confirmMock = vi.hoisted(() => vi.fn());
 // The picker's toggles, handed to the suite through the double's props.
 const picker = vi.hoisted(() => ({
   onToggleMember: undefined as ((id: string, on: boolean) => void) | undefined,
+  onToggleAll: undefined as ((on: boolean) => void) | undefined,
 }));
 
 vi.mock('expo-router', () => ({
@@ -115,10 +138,10 @@ vi.mock('@/components/profiles/use-metadata-leave-guard', () => ({
 // group only through the props the form hands on.
 vi.mock('@/lib/hooks/use-org-groups-queries', () => ({
   useOrgGroupMutations: () => mutations,
-}));
-vi.mock('@/lib/hooks/use-organization-queries', () => ({
-  useOrgWithMembers: () => members,
-  isActiveOrgMember: (member: { status: string }) => member.status === 'active',
+  useOrgGroupMemberSearch: (input: MemberSearchInput) => {
+    memberSearch.calls.push(input);
+    return memberSearch;
+  },
 }));
 vi.mock('@/lib/hooks/use-form-field-scroll', () => ({
   useFormFieldScroll: () => ({
@@ -132,6 +155,7 @@ vi.mock('@/lib/hooks/use-form-field-scroll', () => ({
 vi.mock('@/components/organization/group-member-picker', () => ({
   GroupMemberPicker: (props: Record<string, unknown>) => {
     picker.onToggleMember = props.onToggleMember as (id: string, on: boolean) => void;
+    picker.onToggleAll = props.onToggleAll as (on: boolean) => void;
     return createElement('GroupMemberPicker', props);
   },
 }));
@@ -154,7 +178,7 @@ vi.mock('@/components/ui/text', async () => {
   const { createContext } = await import('react');
   return { Text: 'Text', TextClassContext: createContext(undefined) };
 });
-vi.mock('@/components/ui/icons', () => ({ Search: 'Search' }));
+vi.mock('@/components/ui/icons', () => ({ Search: 'Search', X: 'X' }));
 vi.mock('@/components/screen-header', () => ({ ScreenHeader: 'ScreenHeader' }));
 // The icon barrels reach `react-native-svg`, whose Flow-derived ESM output the
 // Node transform cannot parse; the suite reads icons through host elements.
@@ -308,6 +332,16 @@ async function pressSave(root: ReactTestInstance): Promise<void> {
   });
 }
 
+function changeMemberSearch(root: ReactTestInstance, value: string): void {
+  const field = root.findAll(node => node.type === SearchField).at(0);
+  if (field === undefined) {
+    throw new Error('the member search field was not rendered');
+  }
+  act(() => {
+    textHandler((field.props as WidgetProps).onChangeText)(value);
+  });
+}
+
 function changeName(root: ReactTestInstance, value: string): void {
   const field = root
     .findAll(node => (node.props as WidgetProps).label === i18n.t('organization.groups.nameLabel'))
@@ -411,9 +445,16 @@ beforeEach(() => {
   draft.clear.mockClear();
   guard.leave = [];
   resetLeaveSettle();
-  members.data = undefined;
-  members.isPending = false;
-  members.isError = false;
+  memberSearch.data = undefined;
+  memberSearch.isPending = false;
+  memberSearch.isError = false;
+  memberSearch.isFetching = false;
+  memberSearch.isFetchingNextPage = false;
+  memberSearch.isFetchNextPageError = false;
+  memberSearch.hasNextPage = false;
+  memberSearch.error = undefined;
+  memberSearch.fetchNextPage.mockReset();
+  memberSearch.calls = [];
   router.canGoBack.mockReturnValue(true);
   nav.isFocused = true;
   listThenForm({ key: 'form-1', name: 'group-form' });
@@ -460,8 +501,13 @@ describe('GroupForm leave after a members save', () => {
     // dropped: the edit form sits above a prefilled New-group form.
     listThenForm({ key: 'form-new', name: 'group-form' }, { key: 'form-edit', name: 'group-form' });
     const { renderer, unmountOnce } = await mountForm(storedGroup());
-    members.data = {
-      members: [{ id: 'user-1', name: 'Amira', email: 'amira@example.com', status: 'active' }],
+    memberSearch.data = {
+      pages: [
+        {
+          members: [{ id: 'user-1', name: 'Amira', email: 'amira@example.com' }],
+          hasMore: false,
+        },
+      ],
     };
     await act(async () => {
       await Promise.resolve();
@@ -503,8 +549,13 @@ describe('GroupForm leave after a members save', () => {
     // reads another tab, so a save that lands then must not dismiss a route
     // that is not the app's focused scene.
     const { renderer, unmountOnce } = await mountForm(storedGroup());
-    members.data = {
-      members: [{ id: 'user-1', name: 'Amira', email: 'amira@example.com', status: 'active' }],
+    memberSearch.data = {
+      pages: [
+        {
+          members: [{ id: 'user-1', name: 'Amira', email: 'amira@example.com' }],
+          hasMore: false,
+        },
+      ],
     };
     await act(async () => {
       await Promise.resolve();
@@ -530,8 +581,13 @@ describe('GroupForm leave after a members save', () => {
 
   it('returns to the Groups list on a clean stack', async () => {
     const { renderer, unmountOnce } = await mountForm(storedGroup());
-    members.data = {
-      members: [{ id: 'user-1', name: 'Amira', email: 'amira@example.com', status: 'active' }],
+    memberSearch.data = {
+      pages: [
+        {
+          members: [{ id: 'user-1', name: 'Amira', email: 'amira@example.com' }],
+          hasMore: false,
+        },
+      ],
     };
     await act(async () => {
       await Promise.resolve();
@@ -556,8 +612,13 @@ describe('GroupForm leave after a members save', () => {
     ];
     nav.index = 2;
     const { renderer, unmountOnce } = await mountForm(storedGroup());
-    members.data = {
-      members: [{ id: 'user-1', name: 'Amira', email: 'amira@example.com', status: 'active' }],
+    memberSearch.data = {
+      pages: [
+        {
+          members: [{ id: 'user-1', name: 'Amira', email: 'amira@example.com' }],
+          hasMore: false,
+        },
+      ],
     };
     await act(async () => {
       await Promise.resolve();
@@ -579,8 +640,13 @@ describe('GroupForm leave after a members save', () => {
     nav.routes = [{ key: 'form-1', name: 'group-form' }];
     nav.index = 0;
     const { renderer, unmountOnce } = await mountForm(storedGroup());
-    members.data = {
-      members: [{ id: 'user-1', name: 'Amira', email: 'amira@example.com', status: 'active' }],
+    memberSearch.data = {
+      pages: [
+        {
+          members: [{ id: 'user-1', name: 'Amira', email: 'amira@example.com' }],
+          hasMore: false,
+        },
+      ],
     };
     await act(async () => {
       await Promise.resolve();
@@ -712,8 +778,13 @@ describe('GroupForm durable draft', () => {
 
   it('clears the stored draft once the members save lands', async () => {
     const { renderer, unmountOnce } = await mountForm(storedGroup());
-    members.data = {
-      members: [{ id: 'user-1', name: 'Amira', email: 'amira@example.com', status: 'active' }],
+    memberSearch.data = {
+      pages: [
+        {
+          members: [{ id: 'user-1', name: 'Amira', email: 'amira@example.com' }],
+          hasMore: false,
+        },
+      ],
     };
     await act(async () => {
       await Promise.resolve();
@@ -743,6 +814,212 @@ describe('GroupForm durable draft', () => {
     const { unmountOnce } = await mountForm(undefined);
 
     expect(guard.props.onDiscard).toBe(draft.clear);
+
+    unmountOnce();
+  });
+});
+
+describe('GroupForm member search', () => {
+  it('keeps the member search query disabled while creating a group', async () => {
+    const { renderer, unmountOnce } = await mountForm(undefined);
+
+    expect(memberSearch.calls.at(-1)).toEqual({
+      organizationId: 'org-1',
+      query: '',
+      enabled: false,
+    });
+    changeName(renderer.root, 'Workshop');
+    expect(memberSearch.calls.filter(call => call.enabled)).toEqual([]);
+
+    unmountOnce();
+  });
+
+  it('debounces and normalizes the member search query before requesting it', async () => {
+    vi.useFakeTimers();
+    try {
+      const { renderer, unmountOnce } = await mountForm(storedGroup());
+      expect(memberSearch.calls.at(-1)).toEqual({
+        organizationId: 'org-1',
+        query: '',
+        enabled: true,
+      });
+
+      changeMemberSearch(renderer.root, '  Amira  ');
+      expect(memberSearch.calls.at(-1)?.query).toBe('');
+
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(ORG_GROUP_MEMBER_SEARCH_DEBOUNCE_MS - 1);
+      });
+      expect(memberSearch.calls.at(-1)?.query).toBe('');
+
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(1);
+      });
+      expect(memberSearch.calls.at(-1)).toEqual({
+        organizationId: 'org-1',
+        query: 'Amira',
+        enabled: true,
+      });
+
+      unmountOnce();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('clamps an overlong member search query before requesting it', async () => {
+    vi.useFakeTimers();
+    try {
+      const { renderer, unmountOnce } = await mountForm(storedGroup());
+      const overlong = `  ${'a'.repeat(ORG_GROUP_MEMBER_SEARCH_MAX_LENGTH + 20)}  `;
+
+      changeMemberSearch(renderer.root, overlong);
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(ORG_GROUP_MEMBER_SEARCH_DEBOUNCE_MS);
+      });
+
+      expect(memberSearch.calls.at(-1)?.query).toBe('a'.repeat(ORG_GROUP_MEMBER_SEARCH_MAX_LENGTH));
+
+      unmountOnce();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('commits a cleared member search immediately', async () => {
+    vi.useFakeTimers();
+    try {
+      draft.state = {
+        kind: 'ready',
+        value: restoredDraft({ memberQuery: 'amira' }),
+        save: draft.save,
+        clear: draft.clear,
+      };
+      const { renderer, unmountOnce } = await mountForm(storedGroup());
+      expect(memberSearch.calls.at(-1)?.query).toBe('amira');
+
+      changeMemberSearch(renderer.root, '   ');
+      expect(memberSearch.calls.at(-1)?.query).toBe('');
+
+      unmountOnce();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('commits a restored draft search immediately when the draft arrives after mount', async () => {
+    vi.useFakeTimers();
+    try {
+      draft.state = { kind: 'loading', save: draft.save, clear: draft.clear };
+      const { box, unmountOnce } = await mountGatedForm(storedGroup());
+      expect(memberSearch.calls.at(-1)?.query).toBe('');
+
+      box.settle(restoredDraft({ memberQuery: '  amira  ' }));
+      expect(memberSearch.calls.at(-1)?.query).toBe('amira');
+
+      unmountOnce();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('keeps hidden selections when selecting every visible search result', async () => {
+    memberSearch.data = {
+      pages: [
+        {
+          members: [
+            { id: 'user-1', name: 'Amira', email: 'amira@example.com' },
+            { id: 'user-2', name: 'Béla', email: 'bela@example.com' },
+          ],
+          hasMore: false,
+        },
+      ],
+    };
+    const { renderer, unmountOnce } = await mountForm(storedGroup({ memberIds: ['hidden-user'] }));
+
+    act(() => {
+      picker.onToggleAll?.(true);
+    });
+    await pressSave(renderer.root);
+
+    expect(mutations.updateDetails.mutate).toHaveBeenCalledWith(
+      {
+        groupId: 'group-1',
+        name: 'Workshop',
+        description: 'The workshop group',
+        userIds: ['hidden-user', 'user-1', 'user-2'],
+      },
+      expect.anything()
+    );
+
+    unmountOnce();
+  });
+
+  it('loads the next member page and surfaces the truncation to the picker', async () => {
+    memberSearch.data = {
+      pages: [
+        {
+          members: [{ id: 'user-1', name: 'Amira', email: 'amira@example.com' }],
+          hasMore: true,
+        },
+      ],
+    };
+    memberSearch.hasNextPage = true;
+    const fetchNextPage = memberSearch.fetchNextPage;
+    const { renderer, unmountOnce } = await mountForm(storedGroup());
+    const pickerNode = renderer.root
+      .findAll(node => String(node.type) === 'GroupMemberPicker')
+      .at(0);
+    if (pickerNode === undefined) {
+      throw new Error('the form did not mount the member picker');
+    }
+
+    expect(pickerNode.props.hasMore).toBe(true);
+    expect(pickerNode.props.loadMoreFailed).toBe(false);
+    const onLoadMore: unknown = pickerNode.props.onLoadMore;
+    if (typeof onLoadMore !== 'function') {
+      throw new TypeError('the picker did not carry a load-more handler');
+    }
+    act(() => {
+      (onLoadMore as () => void)();
+    });
+    expect(fetchNextPage).toHaveBeenCalledOnce();
+
+    unmountOnce();
+  });
+
+  it('de-duplicates members repeated across pages before rendering and selecting', async () => {
+    const amira = { id: 'user-1', name: 'Amira', email: 'amira@example.com' };
+    const béla = { id: 'user-2', name: 'Béla', email: 'bela@example.com' };
+    memberSearch.data = {
+      pages: [
+        { members: [amira], hasMore: true },
+        { members: [amira, béla], hasMore: false },
+      ],
+    };
+    const { renderer, unmountOnce } = await mountForm(storedGroup());
+    const pickerNode = renderer.root
+      .findAll(node => String(node.type) === 'GroupMemberPicker')
+      .at(0);
+    if (pickerNode === undefined) {
+      throw new Error('the form did not mount the member picker');
+    }
+    expect(pickerNode.props.visibleMembers).toEqual([amira, béla]);
+    expect(pickerNode.props.searchQuery).toBe('');
+
+    act(() => {
+      picker.onToggleAll?.(true);
+    });
+    await pressSave(renderer.root);
+    expect(mutations.updateDetails.mutate).toHaveBeenCalledWith(
+      {
+        groupId: 'group-1',
+        name: 'Workshop',
+        description: 'The workshop group',
+        userIds: ['user-1', 'user-2'],
+      },
+      expect.anything()
+    );
 
     unmountOnce();
   });

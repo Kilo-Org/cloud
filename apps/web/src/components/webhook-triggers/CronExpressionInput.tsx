@@ -2,6 +2,12 @@
 
 import { memo, useMemo } from 'react';
 import { Cron } from 'croner';
+import {
+  MIN_CRON_INTERVAL_MS,
+  validateCronExpression,
+  enforcesMinimumInterval,
+  type CronFactory,
+} from '@kilocode/worker-utils/webhook-trigger-target';
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
 import { Button } from '@/components/ui/button';
@@ -23,27 +29,22 @@ const PRESETS = [
   { label: 'Every 10 min', value: '*/10 * * * *' },
 ];
 
+const createCron: CronFactory = (expression, options) => new Cron(expression, options);
+
 /**
  * Validate a cron expression client-side and return a human-friendly error.
- * Mirrors validateCronExpression + enforcesMinimumInterval in src/lib/cron-validation.ts
- * (which is server-only). Keep the two in sync if validation rules change.
+ * Uses the shared cron validation helpers so the client enforces the same
+ * minimum interval as the server.
  */
 function validateCron(expression: string): string | null {
   if (!expression.trim()) return null; // empty is handled by required check
-  try {
-    const job = new Cron(expression);
-    // Check minimum interval (10 minutes)
-    const first = job.nextRun();
-    if (first) {
-      const second = job.nextRun(first);
-      if (second && second.getTime() - first.getTime() < 600_000) {
-        return 'Schedule must run at most once every 10 minutes';
-      }
-    }
-    return null; // valid
-  } catch {
+  if (!validateCronExpression(expression, createCron).valid) {
     return 'This doesn\'t look like a valid schedule. Use 5 space-separated fields: minute hour day month weekday (e.g. "0 9 * * *" for daily at 9 AM)';
   }
+  if (!enforcesMinimumInterval(expression, 'UTC', createCron, MIN_CRON_INTERVAL_MS)) {
+    return 'Schedule must run at most once per minute';
+  }
+  return null;
 }
 
 export const CronExpressionInput = memo(function CronExpressionInput({

@@ -1,4 +1,16 @@
-import { STS_ISSUERS, STS_SCOPE_REGISTRY } from '@kilocode/sts-contracts';
+import {
+  AUTO_ROUTING_ADMIN_CLASSIFIER_MODEL_PATH,
+  AUTO_ROUTING_ADMIN_ROUTING_MODE_PATH,
+  AUTO_ROUTING_CLASSIFY_PATH,
+  AUTO_ROUTING_DECIDE_PATH,
+  AUTO_ROUTING_PREVIEW_PATH,
+  AUTO_ROUTING_PRODUCTION_ORIGIN,
+  CUSTOM_ROUTER_DECIDE_PATH,
+  CUSTOM_ROUTER_EVAL_CASE_PATH,
+  CUSTOM_ROUTER_EVAL_PLAN_PATH,
+  CUSTOM_ROUTER_EVAL_RESULT_PATH,
+} from '@kilocode/auto-routing-contracts';
+import { STS_ISSUERS, STS_SCOPE_REGISTRY, STS_SCOPE_WORKLOADS } from '@kilocode/sts-contracts';
 import { resetInternalAuthObservation } from '@kilocode/worker-utils/internal-auth-observation';
 import { Hono } from 'hono';
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -7,38 +19,49 @@ import {
   GOVERNED_ROUTES,
   ROUTE_CONTRACTS,
   createAuthMiddleware,
-  internalCredentialAcceptance,
   type RouteFamily,
 } from './auth';
 import type { HonoEnv } from './hono-env';
 import { app as workerApp } from './index';
-import { SECRETS_COMPARE_EVENT, secretsComparison } from './secrets-compare';
+import type * as ModelClassifierModule from './model-classifier';
+import { stsBinding } from './test-support/sts-bundle';
 import {
   serviceClaims,
   signToken,
   testSigner,
   type TestSigner,
-} from './test-support/sts-token-fixture';
+} from '@kilocode/sts-contracts/testing';
+
+const classifyNormalizedInput = vi.hoisted(() => vi.fn());
+vi.mock('./model-classifier', async importOriginal => {
+  const actual = await importOriginal<typeof ModelClassifierModule>();
+  classifyNormalizedInput.mockImplementation(actual.classifyNormalizedInput);
+  return { ...actual, classifyNormalizedInput };
+});
 
 const ISSUER = STS_ISSUERS.production;
 const JWKS_URL = `${ISSUER}/.well-known/jwks.json`;
 const LEGACY_SECRET = 'legacy-internal-value';
+const PRODUCTION = { STS_ENVIRONMENT: 'production' };
 
 const FAMILY_ROUTE: Record<RouteFamily, { method: string; path: string }> = {
-  adminRead: { method: 'GET', path: '/admin/classifier-model' },
-  adminWrite: { method: 'PUT', path: '/admin/routing-mode' },
-  decide: { method: 'POST', path: '/decide' },
+  adminRead: { method: 'GET', path: AUTO_ROUTING_ADMIN_CLASSIFIER_MODEL_PATH },
+  adminWrite: { method: 'PUT', path: AUTO_ROUTING_ADMIN_ROUTING_MODE_PATH },
+  decide: { method: 'POST', path: AUTO_ROUTING_DECIDE_PATH },
+  classify: { method: 'POST', path: AUTO_ROUTING_CLASSIFY_PATH },
 };
 const FAMILY_WORKLOAD: Record<RouteFamily, string> = {
   adminRead: 'web',
   adminWrite: 'web',
   decide: 'ai-gateway',
+  classify: 'ai-gateway',
 };
-/** Main's item-9 route labels, unchanged for both credentials. */
+/** Main's item-9 route labels, unchanged, plus the classify family's own label. */
 const FAMILY_COUNTER_ROUTE: Record<RouteFamily, string> = {
   adminRead: 'admin',
   adminWrite: 'admin',
   decide: 'decide',
+  classify: 'classify',
 };
 const FAMILIES = Object.keys(FAMILY_ROUTE) as RouteFamily[];
 
@@ -75,28 +98,16 @@ afterEach(() => {
   vi.restoreAllMocks();
 });
 
-/** An env whose legacy secret read is counted, plus the switch settings under test. */
-function makeEnv(
-  vars: Record<string, string | undefined> = {},
-  secret = LEGACY_SECRET,
-  readFailure?: Error
-) {
-  let secretReads = 0;
+function makeEnv(vars: Record<string, string | undefined> = {}, secret = LEGACY_SECRET) {
+  const STS = stsBinding({ INTERNAL_API_SECRET: secret });
+  const getBundle = vi.spyOn(STS, 'getBundle');
   const env = {
-    INTERNAL_API_SECRET_PROD: {
-      async get() {
-        secretReads += 1;
-        if (readFailure !== undefined) throw readFailure;
-        return secret;
-      },
-    },
+    STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
+    STS,
     ...vars,
   } as unknown as Env;
-  return { env, secretReads: () => secretReads };
+  return { env, secretReads: () => getBundle.mock.calls.length };
 }
-
-const DUAL = { INTERNAL_CREDENTIAL_ACCEPT: 'legacy-and-sts', STS_ENVIRONMENT: 'production' };
-const STS_ONLY = { INTERNAL_CREDENTIAL_ACCEPT: 'sts-only', STS_ENVIRONMENT: 'production' };
 
 /** Every governed route behind a fresh guard, so no key set carries over between tests. */
 function testApp() {
@@ -116,21 +127,16 @@ async function call(
   headers: HeadersInit = {}
 ) {
   const route = typeof family === 'string' ? FAMILY_ROUTE[family] : family;
-  const pending: Promise<unknown>[] = [];
-  const ctx = {
-    waitUntil(promise: Promise<unknown>) {
-      pending.push(promise);
-    },
-    passThroughOnException() {},
-    props: {},
-  };
   const response = await hono.request(
     `https://auto-routing.kiloapps.io${route.path}`,
     { method: route.method, headers },
     env,
-    ctx
+    {
+      waitUntil() {},
+      passThroughOnException() {},
+      props: {},
+    }
   );
-  await Promise.allSettled(pending);
   return response;
 }
 
@@ -160,78 +166,13 @@ function counterLines() {
     .map(line => JSON.parse(line) as Record<string, unknown>);
 }
 
-describe('internalCredentialAcceptance', () => {
-  it('reads unset and empty as legacy-only and refuses a value outside the set', () => {
-    expect(internalCredentialAcceptance(undefined)).toEqual({ legacy: true, sts: false });
-    expect(internalCredentialAcceptance('')).toEqual({ legacy: true, sts: false });
-    expect(internalCredentialAcceptance('legacy-and-sts')).toEqual({ legacy: true, sts: true });
-    expect(internalCredentialAcceptance('sts-only')).toEqual({ legacy: false, sts: true });
-    expect(internalCredentialAcceptance('disabled')).toEqual({ legacy: false, sts: false });
-    expect(internalCredentialAcceptance('dual')).toBeNull();
-  });
-});
-
-describe('legacy-only (the default)', () => {
-  it.each(FAMILIES)('admits the shared secret on %s and counts it per route', async family => {
-    const { env } = makeEnv();
-    const response = await call(testApp(), family, env, bearer(LEGACY_SECRET));
-    expect(response.status).toBe(200);
-    expect(counterLines()).toEqual([
-      expect.objectContaining({
-        receiver: 'auto-routing',
-        route: FAMILY_COUNTER_ROUTE[family],
-        auth: 'legacy_shared_secret',
-      }),
-    ]);
-  });
-
-  it.each(FAMILIES)('refuses a valid STS token on %s without fetching a key set', async family => {
-    const { env } = makeEnv();
-    const response = await call(testApp(), family, env, bearer(await token(family)));
-    expect(response.status).toBe(401);
-    await expect(response.json()).resolves.toEqual({ error: 'Unauthorized' });
-    expect(fetches).toEqual([]);
-  });
-
-  it('keeps the worker answers: wrong and missing secret are 401 on the real app', async () => {
-    const { env } = makeEnv();
-    for (const headers of [{}, bearer('wrong')]) {
-      const response = await workerApp.request(
-        'https://auto-routing.kiloapps.io/admin/classifier-model',
-        { headers },
-        env
-      );
-      expect(response.status).toBe(401);
-      await expect(response.json()).resolves.toEqual({ error: 'Unauthorized' });
-    }
-    expect(fetches).toEqual([]);
-  });
-
-  it('keeps the metadata path behind the guard', async () => {
-    const { env } = makeEnv();
-    const response = await workerApp.request(
-      'https://auto-routing.kiloapps.io/.well-known/oauth-protected-resource',
-      {},
-      env
-    );
-    expect(response.status).toBe(401);
-  });
-});
-
-describe('legacy-and-sts', () => {
-  it.each(FAMILIES)('admits the shared secret alone on %s', async family => {
-    const { env } = makeEnv(DUAL);
-    const response = await call(testApp(), family, env, bearer(LEGACY_SECRET));
-    expect(response.status).toBe(200);
-    expect(fetches).toEqual([]);
-  });
-
-  it.each(FAMILIES)('admits an STS token alone on %s and logs the sts admission', async family => {
-    const { env, secretReads } = makeEnv(DUAL);
+describe('the internal routes', () => {
+  it.each(FAMILIES)('admits an STS token on %s and logs the sts admission', async family => {
+    const { env, secretReads } = makeEnv(PRODUCTION);
     const response = await call(testApp(), family, env, bearer(await token(family)));
     expect(response.status).toBe(200);
-    // The shared secret is compared first; the token never matches it.
-    expect(secretReads()).toBe(1);
+    expect(secretReads()).toBe(0);
+    expect(fetches).toEqual([JWKS_URL]);
     const [line] = counterLines();
     expect(Object.keys(line ?? {}).sort()).toEqual(
       ['auth', 'caller', 'count', 'event', 'minute', 'receiver', 'route', 'v'].sort()
@@ -246,121 +187,17 @@ describe('legacy-and-sts', () => {
     });
   });
 
-  it('refuses both credentials together, in either order', async () => {
-    const { env, secretReads } = makeEnv(DUAL);
-    const sts = await token('decide');
-    for (const pair of [
-      [LEGACY_SECRET, sts],
-      [sts, LEGACY_SECRET],
-    ]) {
-      const headers = new Headers();
-      for (const value of pair) headers.append('authorization', `Bearer ${value}`);
-      const response = await call(testApp(), 'decide', env, headers);
-      expect(response.status).toBe(400);
-      await expect(response.json()).resolves.toEqual({ error: 'invalid_request' });
-    }
-    // One exact secret comparison per request, before the two-credential refusal.
-    expect(secretReads()).toBe(2);
-    expect(fetches).toEqual([]);
-  });
-
-  it('refuses a malformed STS token after the shared-secret comparison', async () => {
-    const { env, secretReads } = makeEnv(DUAL);
-    const response = await call(testApp(), 'decide', env, bearer('aaaa.bbbb.cccc'));
+  it.each(FAMILIES)('refuses the shared secret on %s without reading it', async family => {
+    const { env, secretReads } = makeEnv(PRODUCTION);
+    const response = await call(testApp(), family, env, bearer(LEGACY_SECRET));
     expect(response.status).toBe(401);
     expect(response.headers.get('www-authenticate')).toContain('invalid_token');
-    expect(secretReads()).toBe(1);
-  });
-
-  it.each([
-    ['a comma', 'legacy,internal,value'],
-    ['a compact-JWS shape', 'legacy.internal.value'],
-  ])('admits a configured shared secret containing %s, as before', async (_label, secret) => {
-    const { env } = makeEnv(DUAL, secret);
-    for (const family of FAMILIES) {
-      const response = await call(testApp(), family, env, bearer(secret));
-      expect(response.status).toBe(200);
-      expect(fetches).toEqual([]);
-    }
-  });
-
-  it('verifies a compact STS bearer when the shared-secret read fails', async () => {
-    const { env } = makeEnv(DUAL, LEGACY_SECRET, new Error('synthetic secrets-store outage'));
-    const response = await call(testApp(), 'decide', env, bearer(await token('decide')));
-    expect(response.status).toBe(200);
-    expect(counterLines()).toEqual([expect.objectContaining({ auth: 'sts', route: 'decide' })]);
-  });
-
-  it('keeps the shared-secret read failure for a legacy-shaped bearer', async () => {
-    const { env } = makeEnv(DUAL, LEGACY_SECRET, new Error('synthetic secrets-store outage'));
-    const response = await call(testApp(), 'decide', env, bearer('not-a-jws'));
-    expect(response.status).toBe(500);
+    expect(secretReads()).toBe(0);
     expect(counterLines()).toEqual([]);
   });
 
-  it('refuses a wrong secret that is not a JWS as before', async () => {
-    const { env } = makeEnv(DUAL);
-    const response = await call(testApp(), 'decide', env, bearer('wrong'));
-    expect(response.status).toBe(401);
-    await expect(response.json()).resolves.toEqual({ error: 'Unauthorized' });
-  });
-
-  it('serves the protected-resource metadata on the real app', async () => {
-    const { env } = makeEnv(DUAL);
-    const response = await workerApp.request(
-      'https://auto-routing.kiloapps.io/.well-known/oauth-protected-resource',
-      {},
-      env
-    );
-    expect(response.status).toBe(200);
-    await expect(response.json()).resolves.toEqual({
-      resource: 'https://auto-routing.kiloapps.io',
-      authorization_servers: [ISSUER],
-      bearer_methods_supported: ['header'],
-      scopes_supported: [
-        'auto-routing:admin.read',
-        'auto-routing:admin.write',
-        'auto-routing:decide',
-      ],
-    });
-  });
-
-  it('publishes only static metadata and never the shared secret', async () => {
-    const secret = 'shared-secret-that-must-not-be-published';
-    const { env } = makeEnv(DUAL, secret);
-    const response = await workerApp.request(
-      'https://auto-routing.kiloapps.io/.well-known/oauth-protected-resource',
-      {},
-      env
-    );
-    expect(response.status).toBe(200);
-    const text = await response.text();
-    expect(Object.keys(JSON.parse(text) as Record<string, unknown>).sort()).toEqual([
-      'authorization_servers',
-      'bearer_methods_supported',
-      'resource',
-      'scopes_supported',
-    ]);
-    expect(text).not.toContain(secret);
-  });
-
-  it('answers 500 for an STS token while STS_ENVIRONMENT is unset', async () => {
-    const { env } = makeEnv({ INTERNAL_CREDENTIAL_ACCEPT: 'legacy-and-sts' });
-    const response = await call(testApp(), 'decide', env, bearer(await token('decide')));
-    expect(response.status).toBe(500);
-  });
-});
-
-describe('sts-only', () => {
-  it.each(FAMILIES)('refuses the shared secret on %s without reading it', async family => {
-    const { env, secretReads } = makeEnv(STS_ONLY);
-    const response = await call(testApp(), family, env, bearer(LEGACY_SECRET));
-    expect(response.status).toBe(401);
-    expect(secretReads()).toBe(0);
-  });
-
   it('challenges a request without a credential', async () => {
-    const { env } = makeEnv(STS_ONLY);
+    const { env } = makeEnv(PRODUCTION);
     const response = await call(testApp(), 'decide', env);
     expect(response.status).toBe(401);
     expect(response.headers.get('www-authenticate')).toContain(
@@ -368,47 +205,209 @@ describe('sts-only', () => {
     );
   });
 
-  it('admits an STS token', async () => {
-    const { env } = makeEnv(STS_ONLY);
-    const response = await call(testApp(), 'adminWrite', env, bearer(await token('adminWrite')));
-    expect(response.status).toBe(200);
+  it('refuses a malformed token without reading the secret', async () => {
+    const { env, secretReads } = makeEnv(PRODUCTION);
+    const response = await call(testApp(), 'decide', env, bearer('aaaa.bbbb.cccc'));
+    expect(response.status).toBe(401);
+    expect(response.headers.get('www-authenticate')).toContain('invalid_token');
+    expect(secretReads()).toBe(0);
   });
 
-  it('keeps the shared secret on /health', async () => {
-    const { env } = makeEnv(STS_ONLY);
-    const response = await call(
-      testApp(),
-      { method: 'GET', path: '/health' },
-      env,
-      bearer(LEGACY_SECRET)
+  it('serves the protected-resource metadata on the real app', async () => {
+    const { env } = makeEnv(PRODUCTION);
+    const response = await workerApp.request(
+      'https://auto-routing.kiloapps.io/.well-known/oauth-protected-resource',
+      {},
+      env
     );
     expect(response.status).toBe(200);
+    const text = await response.text();
+    const metadata = JSON.parse(text);
+    expect(metadata).toEqual({
+      resource: 'https://auto-routing.kiloapps.io',
+      authorization_servers: [ISSUER],
+      bearer_methods_supported: ['header'],
+      scopes_supported: [
+        'auto-routing:admin.read',
+        'auto-routing:admin.write',
+        'auto-routing:decide',
+        'auto-routing:classify',
+      ],
+    });
+    expect(metadata.resource).toBe(AUTO_ROUTING_PRODUCTION_ORIGIN);
+    expect(text).not.toContain(LEGACY_SECRET);
+  });
+
+  it('keeps the real classify route disabled after gateway classify admission', async () => {
+    const { env, secretReads } = makeEnv(PRODUCTION);
+    const configGet = vi.fn(async () => '1');
+    const response = await workerApp.request(
+      'https://auto-routing.kiloapps.io/classify',
+      {
+        method: 'POST',
+        headers: { ...bearer(await token('classify')), 'content-type': 'application/json' },
+        body: JSON.stringify({
+          input: {
+            apiKind: 'chat_completions',
+            requestedModel: 'synthetic/manual-model',
+            systemPromptPrefix: null,
+            userPromptPrefix: 'Synthetic request',
+            messageCount: 1,
+            hasTools: false,
+            stream: false,
+            providerHints: { provider: null, providerOptions: null },
+          },
+          userId: 'synthetic-user',
+          sessionId: null,
+          machineId: null,
+          clientRequestId: null,
+          mode: null,
+          userAgent: null,
+          bodyBytes: 0,
+        }),
+      },
+      { ...env, AUTO_ROUTING_CONFIG: { get: configGet } } as unknown as Env
+    );
+    expect(response.status).toBe(200);
+    await expect(response.json()).resolves.toEqual({ sampled: false, classification: null });
+    expect(configGet).not.toHaveBeenCalled();
+    expect(classifyNormalizedInput).not.toHaveBeenCalled();
+    expect(secretReads()).toBe(0);
+    expect(fetches.every(url => url === JWKS_URL)).toBe(true);
+  });
+
+  it('answers 500 for an STS token while STS_ENVIRONMENT is unset', async () => {
+    const { env } = makeEnv();
+    const response = await call(testApp(), 'decide', env, bearer(await token('decide')));
+    expect(response.status).toBe(500);
+  });
+
+  it('serves /health as public static liveness without reading the secret', async () => {
+    const { env, secretReads } = makeEnv(PRODUCTION);
+    const health = { method: 'GET', path: '/health' };
+    expect((await call(testApp(), health, env)).status).toBe(200);
+    expect((await call(testApp(), health, env, bearer(LEGACY_SECRET))).status).toBe(200);
+    expect(secretReads()).toBe(0);
   });
 });
 
+describe('the classify route', () => {
+  it('rejects decide-only access to classify', async () => {
+    const { env, secretReads } = makeEnv(PRODUCTION);
+    const handler = vi.fn(() => new Response(null, { status: 204 }));
+    const hono = new Hono<HonoEnv>();
+    hono.use('*', createAuthMiddleware());
+    hono.post(AUTO_ROUTING_CLASSIFY_PATH, handler);
+    const decideOnly = await signToken(
+      signer,
+      serviceClaims({
+        issuer: ISSUER,
+        workload: 'ai-gateway',
+        audience: AUTO_ROUTING_STS_AUDIENCE,
+        scope: 'auto-routing:decide',
+      })
+    );
+
+    const response = await call(
+      hono,
+      { method: 'POST', path: AUTO_ROUTING_CLASSIFY_PATH },
+      env,
+      bearer(decideOnly)
+    );
+
+    expect(response.status).toBe(403);
+    expect(handler).toHaveBeenCalledTimes(0);
+    expect(secretReads()).toBe(0);
+  });
+
+  it('treats the legacy x-internal-api-key header on classify as no credential', async () => {
+    const { env, secretReads } = makeEnv(PRODUCTION);
+    const handler = vi.fn(() => new Response(null, { status: 204 }));
+    const hono = new Hono<HonoEnv>();
+    hono.use('*', createAuthMiddleware());
+    hono.post(AUTO_ROUTING_CLASSIFY_PATH, handler);
+    const route = { method: 'POST', path: AUTO_ROUTING_CLASSIFY_PATH };
+    const legacy = { 'x-internal-api-key': LEGACY_SECRET };
+
+    const headerOnly = await call(hono, route, env, legacy);
+    expect(headerOnly.status).toBe(401);
+
+    const mixed = await call(hono, route, env, {
+      ...legacy,
+      ...bearer(await token('classify')),
+    });
+    expect(mixed.status).toBe(400);
+    expect(mixed.headers.get('www-authenticate')).toContain('invalid_request');
+
+    expect(handler).toHaveBeenCalledTimes(0);
+    expect(secretReads()).toBe(0);
+  });
+
+  it('admits only the gateway classify credential', async () => {
+    const { env, secretReads } = makeEnv(PRODUCTION);
+    const hono = testApp();
+
+    expect((await call(hono, 'classify', env, bearer(await token('classify')))).status).toBe(200);
+    expect(
+      (await call(hono, 'classify', env, bearer(await token('classify', {}, 'web')))).status
+    ).toBe(403);
+    expect((await call(hono, 'classify', env, bearer(await token('adminWrite')))).status).toBe(403);
+    expect((await call(hono, 'classify', env, bearer(LEGACY_SECRET))).status).toBe(401);
+    expect((await call(hono, 'classify', env)).status).toBe(401);
+    expect(secretReads()).toBe(0);
+  });
+
+  it.each([AUTO_ROUTING_DECIDE_PATH, AUTO_ROUTING_PREVIEW_PATH])(
+    'keeps %s on the decide credential only',
+    async path => {
+      const { env } = makeEnv(PRODUCTION);
+      const hono = testApp();
+      const route = { method: 'POST', path };
+
+      expect((await call(hono, route, env, bearer(await token('decide')))).status).toBe(200);
+      expect((await call(hono, route, env, bearer(await token('classify')))).status).toBe(403);
+    }
+  );
+});
+
 describe('STS token checks', () => {
+  it('limits /preview to the gateway decide credential', async () => {
+    const { env, secretReads } = makeEnv(PRODUCTION);
+    const hono = testApp();
+    const preview = { method: 'POST', path: AUTO_ROUTING_PREVIEW_PATH };
+
+    expect((await call(hono, preview, env, bearer(await token('decide')))).status).toBe(200);
+    expect((await call(hono, preview, env, bearer(await token('adminRead')))).status).toBe(403);
+    expect((await call(hono, preview, env, bearer(await token('classify')))).status).toBe(403);
+    expect((await call(hono, preview, env, bearer(await token('decide', {}, 'web')))).status).toBe(
+      403
+    );
+    expect((await call(hono, preview, env, bearer(LEGACY_SECRET))).status).toBe(401);
+    expect((await call(hono, preview, env)).status).toBe(401);
+    expect(secretReads()).toBe(0);
+  });
+
   const now = Math.floor(Date.now() / 1000);
   const cases: [string, () => Promise<string>, number][] = [
     ['a wrong audience', () => token('decide', { aud: 'o11y' }), 403],
     ['the scope of another route', () => token('adminRead', {}, 'ai-gateway'), 403],
     ['an expired token', () => token('decide', { iat: now - 900, exp: now - 600 }), 401],
-    ['a wrong issuer', () => token('decide', { iss: STS_ISSUERS.staging }), 401],
-    ['another environment', () => token('decide', { env: 'staging' }), 401],
+    ['a wrong issuer', () => token('decide', { iss: 'https://sts.example.test' }), 401],
+    ['another environment', () => token('decide', { env: 'development' }), 401],
     ['a workload outside the route', () => token('decide', {}, 'web'), 403],
   ];
 
   it.each(cases)('refuses %s on decide', async (_name, make, status) => {
-    const { env, secretReads } = makeEnv(DUAL);
+    const { env, secretReads } = makeEnv(PRODUCTION);
     const response = await call(testApp(), 'decide', env, bearer(await make()));
     expect(response.status).toBe(status);
-    // The shared secret is compared first and never matches an STS token.
-    expect(secretReads()).toBe(1);
+    expect(secretReads()).toBe(0);
     expect(counterLines()).toEqual([]);
-    // The refusal line alone names the route family and its scope.
-    const refusal = logs.find(line => line.includes('"auto_routing_sts_refused"'));
+    // The refusal line alone names the route and the rule.
+    const refusal = logs.find(line => line.includes('"internal_receiver_sts_refused"'));
     expect(JSON.parse(refusal ?? '{}')).toMatchObject({
-      family: 'decide',
-      scope: 'auto-routing:decide',
+      receiver: 'auto-routing',
+      route: 'decide',
       status,
     });
   });
@@ -418,113 +417,50 @@ describe('STS token checks', () => {
       Object.values(ROUTE_CONTRACTS).map(contract => contract.scope)
     );
   });
-});
 
-describe('switch values', () => {
-  it('refuses everything under disabled and a value outside the set', async () => {
-    for (const [mode, status] of [
-      ['disabled', 401],
-      ['dual', 500],
-    ] as const) {
-      const { env } = makeEnv({ INTERNAL_CREDENTIAL_ACCEPT: mode });
-      const response = await call(testApp(), 'decide', env, bearer(LEGACY_SECRET));
-      expect(response.status).toBe(status);
+  it('derives every route family workload allowlist from STS_SCOPE_WORKLOADS', () => {
+    for (const family of FAMILIES) {
+      const contract = ROUTE_CONTRACTS[family];
+      expect(contract.workloads).toBe(
+        STS_SCOPE_WORKLOADS[contract.scope as keyof typeof STS_SCOPE_WORKLOADS]
+      );
     }
   });
 });
 
-describe('secrets comparison hook', () => {
-  it('skips refused requests and /health, even with a valid shared secret there', async () => {
-    const admitted = vi.spyOn(secretsComparison, 'admitted').mockImplementation(() => {});
-    const { env } = makeEnv({ SECRETS_COMPARE_ENABLED: 'true' });
+describe('unregistered paths', () => {
+  it('answer 404 without reaching a handler or reading the secret, whatever the credential', async () => {
+    const { env, secretReads } = makeEnv(PRODUCTION);
     const hono = testApp();
-    const health = { method: 'GET', path: '/health' };
-    expect((await call(hono, health, env)).status).toBe(401);
-    expect((await call(hono, health, env, bearer(LEGACY_SECRET))).status).toBe(200);
-    expect((await call(hono, 'decide', env, bearer('wrong'))).status).toBe(401);
-    expect(admitted).not.toHaveBeenCalled();
-  });
-
-  it.each([{}, DUAL])(
-    'keeps admission and the response for unregistered routes without sampling under %o',
-    async vars => {
-      const admitted = vi.spyOn(secretsComparison, 'admitted').mockImplementation(() => {});
-      const { env, secretReads } = makeEnv({ ...vars, SECRETS_COMPARE_ENABLED: 'true' });
-      const hono = testApp();
-      const unregistered = [
-        { method: 'GET', path: '/admin/unregistered' },
-        { method: 'GET', path: '/decide' },
-      ];
-      for (const route of unregistered) {
-        expect((await call(hono, route, env)).status).toBe(401);
-        expect((await call(hono, route, env, bearer(LEGACY_SECRET))).status).toBe(404);
-      }
-      expect(secretReads()).toBe(2 * unregistered.length);
-      expect(admitted).not.toHaveBeenCalled();
-
-      // The same credential on a registered route is sampled.
-      expect((await call(hono, 'decide', env, bearer(LEGACY_SECRET))).status).toBe(200);
-      expect(admitted).toHaveBeenCalledExactlyOnceWith(env, expect.any(Function));
+    for (const route of [
+      { method: 'GET', path: '/admin/unregistered' },
+      { method: 'GET', path: AUTO_ROUTING_DECIDE_PATH },
+    ]) {
+      expect((await call(hono, route, env)).status).toBe(404);
+      expect((await call(hono, route, env, bearer(LEGACY_SECRET))).status).toBe(404);
+      expect((await call(hono, route, env, bearer(await token('decide')))).status).toBe(404);
     }
-  );
-
-  it.each([DUAL, STS_ONLY])('samples only accepted STS tokens under %o', async vars => {
-    const admitted = vi.spyOn(secretsComparison, 'admitted').mockImplementation(() => {});
-    const { env } = makeEnv({ ...vars, SECRETS_COMPARE_ENABLED: 'true' });
-    const hono = testApp();
-    const refused = await call(hono, 'decide', env, bearer(await token('decide', {}, 'web')));
-    expect(refused.status).toBe(403);
-    expect(admitted).not.toHaveBeenCalled();
-
-    const response = await call(hono, 'decide', env, bearer(await token('decide')));
-    expect(response.status).toBe(200);
-    expect(admitted).toHaveBeenCalledExactlyOnceWith(env, expect.any(Function));
-  });
-
-  it('keeps the legacy response independent of a pending comparison', async () => {
-    const held = Promise.withResolvers<string>();
-    const env = {
-      ...makeEnv({ SECRETS_COMPARE_ENABLED: 'true' }).env,
-      OPENROUTER_API_KEY: { get: () => held.promise },
-      STS: {
-        getBundle: async () => ({
-          status: 'ok',
-          workload: 'auto-routing',
-          environment: 'production',
-          etag: '"0123456789abcdef"',
-          stale: false,
-          fetchedAt: '2026-11-28T00:00:00.000Z',
-          secrets: { OPENROUTER_API_KEY: { value: 'fixture-key', version: 1 } },
-          missing: ['O11Y_CF_AE_API_TOKEN', 'AUTO_ROUTING_DECISION_SECRET'],
-        }),
-      },
-    };
-    const waitUntil = vi.fn<(promise: Promise<unknown>) => void>();
-    const response = await testApp().request(
-      'https://auto-routing.kiloapps.io/decide',
-      { method: 'POST', headers: bearer(LEGACY_SECRET) },
-      env,
-      { waitUntil, passThroughOnException() {}, props: {} }
-    );
-    expect(response.status).toBe(200);
-    await expect(response.json()).resolves.toEqual({ ok: true });
-    expect(waitUntil).toHaveBeenCalledOnce();
-    expect(logs.some(line => line.startsWith(SECRETS_COMPARE_EVENT))).toBe(false);
-
-    held.resolve('fixture-key');
-    await Promise.all(waitUntil.mock.calls.map(([work]) => work));
-    expect(logs.filter(line => line.startsWith(SECRETS_COMPARE_EVENT))).toHaveLength(3);
+    expect(secretReads()).toBe(0);
+    expect(fetches).toEqual([]);
   });
 });
 
 describe('route table', () => {
-  it('names every registered /admin and /decide route of the worker, and nothing else', () => {
+  it('names every registered internal route, and nothing else', () => {
+    const publicRoutes = new Set([
+      'GET /health',
+      `POST ${CUSTOM_ROUTER_DECIDE_PATH}`,
+      `POST ${CUSTOM_ROUTER_EVAL_PLAN_PATH}`,
+      `POST ${CUSTOM_ROUTER_EVAL_CASE_PATH}`,
+      `POST ${CUSTOM_ROUTER_EVAL_RESULT_PATH}`,
+    ]);
     // Hono lists one entry per handler, so a route with a validator appears twice.
     const registered = [
       ...new Set(
         workerApp.routes
-          .filter(r => r.method !== 'ALL' && (r.path.startsWith('/admin/') || r.path === '/decide'))
+          .filter(r => r.method !== 'ALL')
           .map(r => `${r.method} ${r.path}`)
+          .filter(route => !publicRoutes.has(route))
       ),
     ].sort();
     expect(GOVERNED_ROUTES.map(r => `${r.method} ${r.path}`).sort()).toEqual(registered);
@@ -534,15 +470,13 @@ describe('route table', () => {
 describe('logs', () => {
   it('never carry a token or the shared secret', async () => {
     const tokens: string[] = [];
-    for (const vars of [{}, DUAL, STS_ONLY]) {
-      const { env } = makeEnv(vars);
-      for (const family of FAMILIES) {
-        const good = await token(family);
-        const bad = await token(family, { aud: 'o11y' });
-        tokens.push(good, bad);
-        for (const value of [LEGACY_SECRET, good, bad, 'wrong']) {
-          await call(testApp(), family, env, bearer(value));
-        }
+    for (const family of FAMILIES) {
+      const { env } = makeEnv(PRODUCTION);
+      const good = await token(family);
+      const bad = await token(family, { aud: 'o11y' });
+      tokens.push(good, bad);
+      for (const value of [LEGACY_SECRET, good, bad, 'wrong']) {
+        await call(testApp(), family, env, bearer(value));
       }
     }
     expect(logs.length).toBeGreaterThan(0);

@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'bun:test';
+import { describe, expect, it, spyOn } from 'bun:test';
 import fsp from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
@@ -24,6 +24,7 @@ function fixture(options: Partial<KiloHarnessOptions> = {}) {
   const stops: string[] = [];
   const ensured: string[] = [];
   const seeded: NodeJS.ProcessEnv[] = [];
+  const seededWorkloads: unknown[] = [];
   const client = {
     server,
     serverUrl: server.url,
@@ -72,17 +73,51 @@ function fixture(options: Partial<KiloHarnessOptions> = {}) {
     server,
     directory,
     client,
-    seedRegistration: async (_id, env) => {
+    seedRegistration: async (_id, env, _signal, options) => {
       seeded.push(env);
+      seededWorkloads.push(options?.workload);
     },
     sessionExists: async () => false,
     restore: async () => ({ ok: false, code: 404, error: 'not found', step: 'download' }),
     ...options,
   });
-  return { harness, client, prompts, commands, summaries, answers, aborts, stops, ensured, seeded };
+  return {
+    harness,
+    client,
+    prompts,
+    commands,
+    summaries,
+    answers,
+    aborts,
+    stops,
+    ensured,
+    seeded,
+    seededWorkloads,
+  };
 }
 
 describe('Kilo harness', () => {
+  it('opens an empty native session without requesting retained history or diffs', async () => {
+    const f = fixture({
+      restore: async () => {
+        throw new Error('unexpected ingest restore');
+      },
+    });
+    expect(
+      await f.harness.open({
+        sessionId,
+        directory,
+        env: {},
+        freshAllocation: true,
+        restoreFiles: false,
+        onRestore: () => {
+          throw new Error('unexpected restore progress');
+        },
+      })
+    ).toBe(true);
+    expect(f.ensured).toEqual([sessionId]);
+  });
+
   it('exposes wrapper operations without native server handles or SDK responses', async () => {
     const f = fixture();
     expect('server' in f.harness).toBe(false);
@@ -296,22 +331,52 @@ describe('Kilo harness', () => {
     expect(f.ensured).toEqual([]);
   });
 
-  it('creates a session only for missing or empty native history', async () => {
-    for (const emptySnapshot of [false, true]) {
-      const f = fixture({
-        restore: async () => ({
-          ok: false,
-          code: emptySnapshot ? 200 : 404,
-          ...(emptySnapshot ? { emptySnapshot: true as const } : {}),
-          error: 'empty',
-          step: 'download',
-        }),
-      });
-      expect(
-        await f.harness.open({ sessionId, directory, env: {}, restoreFiles: true, onRestore() {} })
-      ).toBe(true);
-      expect(f.ensured).toEqual([sessionId]);
-    }
+  it('forwards the configured workload identity to session restore', async () => {
+    const workload = {
+      uid: 10001,
+      gid: 10002,
+      user: 'kilo-workload',
+      home: '/home/kilo-workload',
+    };
+    const seen: unknown[] = [];
+    const f = fixture({
+      workload,
+      restore: async (_id, _dir, _exec, options) => {
+        seen.push(options?.workload);
+        return {
+          ok: true,
+          downloaded: true,
+          imported: true,
+          diffs: { applied: 0, skipped: 0, total: 0 },
+        };
+      },
+    });
+    expect(
+      await f.harness.open({
+        sessionId,
+        directory,
+        env: {},
+        restoreFiles: false,
+        onRestore() {},
+      })
+    ).toBe(true);
+    expect(seen).toEqual([workload]);
+    expect(f.seededWorkloads).toEqual([workload]);
+  });
+
+  it('creates a session only for missing native history', async () => {
+    const f = fixture({
+      restore: async () => ({
+        ok: false,
+        code: 404,
+        error: 'snapshot not found (404)',
+        step: 'download',
+      }),
+    });
+    expect(
+      await f.harness.open({ sessionId, directory, env: {}, restoreFiles: true, onRestore() {} })
+    ).toBe(true);
+    expect(f.ensured).toEqual([sessionId]);
   });
 
   it('fails required history restoration rather than silently starting empty', async () => {
@@ -366,6 +431,52 @@ describe('Kilo harness', () => {
     expect(result).toMatchObject({ ok: true, sessions: 2, failures: 0 });
     expect(f.aborts).toEqual([sessionId, 'child']);
     expect(f.stops).toEqual([sessionId, 'child']);
+  });
+
+  it('releases children stored under the real path of a symlinked route', async () => {
+    const root = await temporaryDirectory();
+    try {
+      const real = path.join(root, 'real');
+      const link = path.join(root, 'link');
+      await fsp.mkdir(real);
+      await fsp.symlink(real, link);
+      const canonical = await fsp.realpath(real);
+      const f = fixture();
+      f.client.children = async ({ sessionId: id }) =>
+        id === sessionId ? [{ id: 'child', directory: canonical }] : [];
+      const result = await f.harness.release({
+        sessionId,
+        directory: link,
+        signal: new AbortController().signal,
+        deadlineMs: 1000,
+      });
+      expect(result).toMatchObject({ ok: true, sessions: 2, failures: 0 });
+      expect(f.aborts).toEqual([sessionId, 'child']);
+      expect(f.stops).toEqual([sessionId, 'child']);
+    } finally {
+      await fsp.rm(root, { recursive: true, force: true });
+    }
+  });
+
+  it('bounds a release whose directory lookup hangs', async () => {
+    const f = fixture();
+    f.client.children = async () => [{ id: 'child', directory: '/stalled' }];
+    const realpath = spyOn(fsp, 'realpath').mockImplementation(
+      () => new Promise<never>(() => undefined)
+    );
+    try {
+      expect(
+        await f.harness.release({
+          sessionId,
+          directory,
+          signal: new AbortController().signal,
+          deadlineMs: 10,
+        })
+      ).toMatchObject({ ok: false, sessions: 1 });
+      expect(f.aborts).toEqual([sessionId]);
+    } finally {
+      realpath.mockRestore();
+    }
   });
 
   it('retries cleanup once and bounds a hung native request', async () => {

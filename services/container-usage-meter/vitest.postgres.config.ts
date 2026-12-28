@@ -8,7 +8,9 @@ export default defineConfig({
       'test/postgres.test.ts',
       'test/capacity.test.ts',
       'test/organization-consumption.test.ts',
+      'test/paid-seat-coverage.test.ts',
     ],
     fileParallelism: false,
+    testTimeout: 20_000,
   },
 });

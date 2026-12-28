@@ -15,9 +15,10 @@ const read = (...segments: string[]) => readFileSync(join(...segments), 'utf8');
  */
 describe('ActiveAgentsWidget families', () => {
   it('declares systemLarge on the ActiveAgentsWidget entry', () => {
-    const entry = /name: 'ActiveAgentsWidget'[\s\S]*?supportedFamilies: \[([\s\S]*?)\]/.exec(
-      read(MOBILE_DIR, 'app.config.ts')
-    );
+    const entry =
+      /name: HOME_WIDGET_CONTRACT\.widgetName[\s\S]*?supportedFamilies: \[([\s\S]*?)\]/.exec(
+        read(MOBILE_DIR, 'app.config.ts')
+      );
 
     expect(entry?.[1]).toContain("'systemLarge'");
   });

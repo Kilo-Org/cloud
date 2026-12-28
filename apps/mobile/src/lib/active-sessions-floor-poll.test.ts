@@ -141,6 +141,11 @@ describe('areActiveSessionsPayloadsEqual', () => {
     ['gitBranch', { gitBranch: 'feat/reconcile' }],
     ['lastActivityAt', { lastActivityAt: '2026-09-22T09:31:00.000Z' }],
     ['totalCostMicrodollars', { totalCostMicrodollars: 4321 }],
+    ['scheduledAt', { scheduledAt: '2026-09-22T10:00:00.000Z' }],
+    ['cloudAgentSessionId', { cloudAgentSessionId: 'cloud-session-1' }],
+    ['worktreeId', { worktreeId: 'worktree-1' }],
+    ['scopedRosterWorktreeId', { scopedRosterWorktreeId: 'worktree-1' }],
+    ['scopedRosterFence', { scopedRosterFence: '00000000-0000-4000-8000-000000000001' }],
   ] as [string, Partial<Session>][])('reports a changed %s as different', (_field, change) => {
     expect(
       areActiveSessionsPayloadsEqual(payload([makeSession()]), payload([makeSession(change)]))
@@ -161,6 +166,86 @@ describe('areActiveSessionsPayloadsEqual', () => {
       areActiveSessionsPayloadsEqual(
         payload([makeSession()]),
         payload([makeSession({ capabilities: { attachments: false } })])
+      )
+    ).toBe(false);
+  });
+
+  const observationSummary: NonNullable<AssociatedPr['observations']> = {
+    checks: { total: 1, failed: 0 },
+    unresolvedThreads: 0,
+    truncated: false,
+  };
+
+  it.each([
+    ['baseRef', { baseRef: 'main' }],
+    ['stackNumber', { stackNumber: 2 }],
+    ['stackPosition', { stackPosition: 1 }],
+    ['stackSize', { stackSize: 3 }],
+    ['observations', { observations: { ...observationSummary, unresolvedThreads: 1 } }],
+  ] as [string, Partial<AssociatedPr>][])(
+    'reports changed associatedPr.%s as different',
+    (_field, change) => {
+      expect(
+        areActiveSessionsPayloadsEqual(
+          payload([makeSession()]),
+          payload([makeSession({ associatedPr: makePr(change) })])
+        )
+      ).toBe(false);
+    }
+  );
+
+  it('treats an absent optional field and an explicit undefined field as equal', () => {
+    const withoutKey: Session = makeSession();
+    const withUndefinedKey: Session = { ...makeSession(), scheduledAt: undefined };
+    expect(areActiveSessionsPayloadsEqual(payload([withoutKey]), payload([withUndefinedKey]))).toBe(
+      true
+    );
+  });
+
+  it('compares reordered nested keys equally but nested array order differently', () => {
+    const current = makeSession({
+      associatedPr: makePr({
+        observations: { ...observationSummary, unavailable: ['checks', 'statuses'] },
+      }),
+    });
+    const reorderedPr = {
+      observations: { unavailable: ['checks', 'statuses'], ...observationSummary },
+      platform: 'github',
+      stackSize: null,
+      stackPosition: null,
+      stackNumber: null,
+      baseRef: null,
+      reviewDecisionPending: false,
+      reviewDecision: null,
+      lastSyncedAt: '2026-09-22T10:00:00.000Z',
+      headSha: 'abc123',
+      title: 'Reconcile the poll',
+      state: 'open',
+      number: 1,
+      url: 'https://github.com/Kilo-Org/cloud/pull/1',
+    } satisfies AssociatedPr;
+    expect(
+      areActiveSessionsPayloadsEqual(
+        payload([current]),
+        payload([makeSession({ associatedPr: reorderedPr })])
+      )
+    ).toBe(true);
+    expect(
+      areActiveSessionsPayloadsEqual(
+        payload([
+          makeSession({
+            associatedPr: makePr({
+              observations: { ...observationSummary, unavailable: ['checks', 'statuses'] },
+            }),
+          }),
+        ]),
+        payload([
+          makeSession({
+            associatedPr: makePr({
+              observations: { ...observationSummary, unavailable: ['statuses', 'checks'] },
+            }),
+          }),
+        ])
       )
     ).toBe(false);
   });
@@ -198,5 +283,15 @@ describe('areActiveSessionsPayloadsEqual', () => {
     expect(areActiveSessionsPayloadsEqual(payload([first, second]), payload([second, first]))).toBe(
       false
     );
+  });
+
+  it('does not mutate either payload', () => {
+    const current = payload([makeSession()]);
+    const next = payload([makeSession({ associatedPr: makePr({ number: 2 }) })]);
+    const currentSnapshot = JSON.stringify(current);
+    const nextSnapshot = JSON.stringify(next);
+    areActiveSessionsPayloadsEqual(current, next);
+    expect(JSON.stringify(current)).toBe(currentSnapshot);
+    expect(JSON.stringify(next)).toBe(nextSnapshot);
   });
 });

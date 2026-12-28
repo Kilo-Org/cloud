@@ -1,27 +1,40 @@
-// admin-router.ts
 import {
   apiRequestLogExporterProcedure,
   sessionViewerProcedure,
   superadminProcedure,
 } from '@/lib/trpc/admin-procedures';
+import { after } from 'next/server';
 import { adminProcedure, createTRPCRouter } from '@kilocode/web-shared/lib/trpc/init';
 import { adminUtsAccountRouter } from './admin/uts-account-router';
+import { adminUtsRecoveryRouter } from './admin/uts-recovery-router';
+import { adminUtsSigningKeysRouter } from './admin/uts-signing-keys-router';
 import {
   enqueueUserAuthority,
   primaryEmailAuthorityEvent,
+  revokeInternalReadProxyForSubjects,
   webAuthorityEnabled,
+  withWebAuthorityWriter,
 } from '@kilocode/web-shared/lib/uts-bff/web-authority-outbox';
 import {
+  userCanAccessKFactory,
   userCanExportApiRequestLogs,
+  userCanUseInternalReadProxy,
   userCanViewSessions,
   userIsSuperadmin,
 } from '@/lib/admin/admin-permissions';
 import { revokeOpenSupportGrants } from '@/lib/admin/support-access-revocation';
 import { userCanManageCredits } from '@/lib/admin/credit-management';
-import { isEligibleForPlatformAdmin, platformAdminDomains } from '@/lib/admin/platform-admin';
+import { isEligibleForPlatformAdmin } from '@/lib/admin/platform-admin';
+import { escapeLikePattern } from '@/lib/sql-like';
+import { CORPORATE_EMAIL_DOMAINS } from '@kilocode/web-shared/lib/auth/constants';
 import { db, type DrizzleTransaction } from '@kilocode/web-shared/lib/drizzle';
+import { adminSessionViewAuditRedisKey } from '@kilocode/web-shared/lib/redis-keys';
 import { isBlockedAccount } from '@kilocode/web-shared/lib/user/account-status';
-import { insertKiloClawSubscriptionChangeLog, type KiloClawSubscription } from '@kilocode/db';
+import {
+  insertKiloClawSubscriptionChangeLog,
+  unblockedAccountSql,
+  type KiloClawSubscription,
+} from '@kilocode/db';
 import {
   user_admin_notes,
   kilocode_users,
@@ -31,6 +44,7 @@ import {
   modelStats,
   cliSessions,
   cli_sessions_v2,
+  cloud_agent_worktrees,
   credit_transactions,
   kiloclaw_subscriptions,
   kiloclaw_subscription_change_log,
@@ -40,16 +54,32 @@ import {
   modelsByProvider,
   ai_gateway_sync_providers_state,
   ai_gateway_metadata_cache,
-  api_request_log_2,
 } from '@kilocode/db/schema';
-import { isGoneOrDeletingBlockedReason } from '@kilocode/db/user-soft-delete';
+import {
+  isGoneOrDeletingBlockedReason,
+  isRetiredInternalBotBlockedReason,
+} from '@kilocode/db/user-soft-delete';
 import { isNewSession } from '@/lib/cloud-agent/session-type';
-import { fetchSessionTranscript } from '@/lib/session-transcript';
-import { sortSessionMessagesForDisplay } from '@/lib/cloud-agent-next/message-ordering';
+import {
+  manifestContainsSessionValue,
+  readWorktreeSessionManifest,
+} from '@/lib/cloud-agent/worktree-session-manifest';
+import {
+  CLI_SESSION_VERSION_BY_RUNTIME_HARNESS,
+  KILO_SESSION_ID_PREFIX,
+  LOWERCASE_UUID_PATTERN,
+  RETIRED_CLOUD_AGENT_SESSION_PREFIXES,
+  WORKSPACE_SESSION_ID_PREFIX,
+} from '@kilocode/session-ingest-contracts';
+import { readSessionTranscriptForDisplay } from '@/lib/session-transcript';
+import { describeTranscriptFailure } from '@/lib/transcript-read-failure';
 import { isSyncStale, parseIsoTimestamp } from '@/lib/providers/sync-state';
 import { syncAndStoreProviders } from '@/lib/providers/openrouter/sync-providers';
 import { syncAndStoreDirectByokProviders } from '@/lib/providers/direct-byok/sync-direct-byok';
-import { refreshMetadataCache } from '@/lib/providers/metadata-cache/refresh-metadata-cache';
+import {
+  findStaleMetadataCacheSources,
+  refreshMetadataCache,
+} from '@/lib/providers/metadata-cache/refresh-metadata-cache';
 import { adminKiloclawInstancesRouter } from '@/routers/admin-kiloclaw-instances-router';
 import { adminKiloclawVersionsRouter } from '@/routers/admin-kiloclaw-versions-router';
 import { adminKiloclawRegionsRouter } from '@/routers/admin-kiloclaw-regions-router';
@@ -72,18 +102,23 @@ import { bulkUserCreditsRouter } from '@/routers/admin/bulk-user-credits-router'
 import { creditCampaignsRouter } from '@/routers/admin/credit-campaigns-router';
 import { pullAnthropicUserProfileStatus } from '@/lib/admin/anthropic-user-profile-status';
 import { adminInternalBotUsersRouter } from '@/routers/admin/internal-bot-users-router';
+import { adminServiceAccountsRouter } from '@/routers/admin/service-accounts-router';
 import { cloudBillingSkusRouter } from '@/routers/admin/cloud-billing-skus-router';
 import { emailTestingRouter } from '@/routers/admin/email-testing-router';
 import { extendClawTrialRouter } from '@/routers/admin/extend-claw-trial-router';
 import { adminCustomLlmRouter } from '@/routers/admin/custom-llm-router';
 import { adminGatewayConfigRouter } from '@/routers/admin/gateway-config-router';
+import { adminUsageBackfillRouter } from '@/routers/admin/usage-backfill-router';
 import { adminEnkryptCallsRouter } from '@/routers/admin/enkrypt-calls-router';
 import { adminAutoFreeConfigRouter } from '@/routers/admin/auto-free-config-router';
 import { adminGatewayModelListsRouter } from '@/routers/admin/gateway-model-lists-router';
 import { adminVercelModelIdOverridesRouter } from '@/routers/admin/vercel-model-id-overrides-router';
 import { adminPreferredProviderOrderRouter } from '@/routers/admin/preferred-provider-order-router';
+import { adminByokOnlyProvidersRouter } from '@/routers/admin/byok-only-providers-router';
 import { adminCustomPricingRouter } from '@/routers/admin/custom-pricing-router';
 import { adminBlacklistDomainsRouter } from '@/routers/admin/blacklist-domains-router';
+import { adminChatGptReservationsRouter } from '@/routers/admin/chatgpt-reservations-router';
+import { adminClaudeBillingRouter } from '@/routers/admin/claude-billing-router';
 import { adminRequestLoggingOptInsRouter } from '@/routers/admin/request-logging-opt-ins-router';
 import { adminBulkBlockRouter } from '@/routers/admin/bulk-block-router';
 import { adminKiloPassRouter } from '@/routers/admin/kilo-pass-router';
@@ -91,16 +126,23 @@ import { adminServiceFeeRollbackRouter } from '@/routers/admin/service-fee-rollb
 import { adminImpactReferralsRouter } from '@/routers/admin/impact-referrals-router';
 import { adminStripeDisputesRouter } from '@/routers/admin/stripe-disputes-router';
 import { adminStripeEarlyFraudWarningsRouter } from '@/routers/admin/stripe-early-fraud-warnings-router';
+import { adminMaintenanceRouter } from '@/routers/admin/maintenance-router';
 import { adminActionAuditLogsRouter } from '@/routers/admin/admin-action-audit-logs-router';
 import { adminShellSecurityContentRouter } from '@/routers/admin/shell-security-content-router';
 import { adminWebhookTriggersRouter } from '@/routers/admin-webhook-triggers-router';
+import { adminSecretsRouter } from '@/routers/admin-secrets-router';
+import { adminReadProxyRouter } from '@/routers/admin-read-proxy-router';
+import {
+  deliverReadProxyRevocationRow,
+  type ReadProxyRevocationRow,
+} from '@/lib/internal-read-proxy/revocation-outbox';
 import { adminAlertingRouter } from '@/routers/admin-alerting-router';
 import { adminBotRequestsRouter } from '@/routers/admin-bot-requests-router';
-import { adminModelTrafficRouter } from '@/routers/admin/model-traffic-router';
 import { adminModelEvalIngestRouter } from '@/routers/admin-model-eval-ingest-router';
 import { adminUserDataExportsRouter } from '@/routers/admin/user-data-exports-router';
 import { adminSupportAccessRouter } from '@/routers/admin/admin-support-access-router';
 import { adminUserDeletionQueueRouter } from '@/routers/admin/user-deletion-queue-router';
+import { STYTCH_FINGERPRINT_TYPES } from '@/types/admin';
 import { workerInstanceId } from '@/lib/kiloclaw/instance-registry';
 import { clearTrialInactivityStopAfterStart } from '@/lib/kiloclaw/instance-lifecycle';
 import * as z from 'zod';
@@ -116,47 +158,66 @@ import {
   sql,
   isNull,
   inArray,
-  count,
   min,
   max,
+  getTableColumns,
 } from 'drizzle-orm';
 import type { InferColumnsDataTypes } from 'drizzle-orm';
+import { alias } from 'drizzle-orm/pg-core';
 import { findUserById } from '@kilocode/web-shared/lib/user/find-user-by-id';
 import {
   findUsersByIds,
   getCrossAccountEmailConflicts,
   inferRowlessAuthProviders,
 } from '@/lib/user';
-import { blockUser } from '@/lib/user/block';
+import { scheduleDeviceSessionRealtimeClose } from '@/lib/auth/device-session-realtime';
+import { invalidateDeviceSession } from '@kilocode/web-shared/lib/auth/device-session-cache';
+import { invalidateOpenAiChatGptConnectorCache } from '@kilocode/web-shared/lib/ai-gateway/openai-chatgpt/connector-cache';
+import { revokeUserSessions } from '@/lib/user/session-revocation';
+import { blockUser, isReservedDeletionBlockReason } from '@/lib/user/block';
 import {
   isRetryableRecoveryError,
+  RecoveryMailboxOwnedElsewhereError,
   resetAccountToMagicLink,
+  SuperadminRecoveryForbiddenError,
   type MagicLinkRecoveryResult,
 } from '@/lib/user/account-recovery';
 import { scheduleSecurityNotice, supportSecurityNoticeRequest } from '@/lib/security-notices';
 import { getBlobContent } from '@/lib/r2/cli-sessions';
 import { getLowerDomainFromEmail, normalizeEmail } from '@kilocode/web-shared/lib/email-address';
+import { lockPrimaryMailbox, primaryMailboxMatch } from '@kilocode/web-shared/lib/mailbox-claim';
 import { fromMicrodollars } from '@kilocode/app-shared/utils';
 import { toNonNullish } from '@/lib/utils';
 import { TRPCError } from '@trpc/server';
 import { assertNoError, successResult } from '@kilocode/web-shared/lib/maybe-result';
 import { maybeIssueKiloPassBonusFromUsageThreshold } from '@kilocode/web-shared/lib/kilo-pass/usage-triggered-bonus';
 import { getKiloPassStateForUser } from '@kilocode/web-shared/lib/kilo-pass/state';
-import { revokeWebSessions } from '@kilocode/web-shared/lib/web-session-revocation';
-import { newPepperRotation } from '@kilocode/web-shared/lib/auth/pepper-rotation';
-import { revokeStepUpProofs } from '@kilocode/web-shared/lib/admin/step-up-store';
 import {
+  hasWebSessionSignOutAttempt,
+  readWebSessionPepper,
+  revokeWebSessions,
+} from '@kilocode/web-shared/lib/web-session-revocation';
+import {
+  endUtsBrowserSessionsOf,
+  requiresUtsSignOutConfirmation,
+} from '@/lib/auth/uts-sign-out-everywhere';
+import { utsBrowserSessionServingEnvironment } from '@kilocode/web-shared/lib/uts-bff/browser-session-config';
+import { newPepperRotation } from '@kilocode/web-shared/lib/auth/pepper-rotation';
+import {
+  kilo_pass_audit_log,
   kilo_pass_issuances,
   kilo_pass_issuance_items,
-  microdollar_usage,
   type User,
 } from '@kilocode/db/schema';
-import { KiloPassIssuanceItemKind } from '@kilocode/web-shared/lib/kilo-pass/enums';
-import { sum } from 'drizzle-orm';
+import {
+  KiloPassAuditLogAction,
+  KiloPassAuditLogResult,
+  KiloPassIssuanceItemKind,
+} from '@kilocode/web-shared/lib/kilo-pass/enums';
+import { readAdminKiloPassUsageMicrodollars } from '@/lib/kilo-pass/admin-period-usage';
 import { readServerSecret } from '@kilocode/web-shared/lib/server-secret';
 import { APP_URL } from '@kilocode/web-shared/lib/constants';
-import { revalidatePath } from 'next/cache';
-import { invalidateModelStatsCache } from '@kilocode/web-shared/lib/model-stats/model-stats-cache';
+import { invalidateAndRevalidateModelStats } from '@/lib/model-stats/invalidate-model-stats';
 import { recomputeUserBalances } from '@/lib/user/recompute-balances';
 import { getStripeInvoices } from '@/lib/stripe';
 import { getStripeClient } from '@kilocode/web-shared/lib/stripe-client';
@@ -175,6 +236,7 @@ import {
   addAdminAuditMetadata,
   inputFieldTarget,
   recordAdminAction,
+  recordCoalescedAdminAction,
   redactEmailAddressesInAuditText,
   setAdminAuditFailureAction,
   setAdminAuditTarget,
@@ -188,8 +250,13 @@ import {
   getKilocodeRepoRecentlyClosedExternalPRs,
   getKilocodeRepoRecentlyMergedExternalPRs,
   ALL_REPO_IDS,
+  type RepoId,
 } from '@/lib/github/open-pull-request-counts';
 import { GitHubOrganizationInstallationLookupInputSchema } from '@/lib/admin/github-installation-lookup-input';
+import { safetyIdentifierInput } from '@/lib/admin/safety-identifier-input';
+import { lookupSafetyIdentifier } from '@/lib/admin/safety-identifier-lookup';
+import { sanitizedExceptionName } from '@kilocode/worker-utils/scheduled-job-observability';
+import { getPostgresErrorCode } from '@/lib/db-errors';
 import { lookupGitHubOrganizationInstallation } from '@/lib/admin/github-installation-lookup';
 import { GitHubInstallationUninstallInputSchema } from '@/lib/admin/github-installation-uninstall-input';
 import { uninstallGitHubOrganizationInstallation } from '@/lib/admin/github-installation-uninstall';
@@ -197,7 +264,15 @@ import { uninstallGitHubOrganizationInstallation } from '@/lib/admin/github-inst
 const SyncResponseSchema = z.object({
   success: z.boolean(),
   message: z.string().optional(),
+  duration: z.string().optional(),
+  newModels: z.number().optional(),
+  updatedModels: z.number().optional(),
+  totalProcessed: z.number().optional(),
+  newModelIds: z.array(z.string()).optional(),
+  timestamp: z.string().optional(),
 });
+
+const AdminGitHubReposSchema = z.array(z.enum(ALL_REPO_IDS as [RepoId, ...RepoId[]]));
 
 type SyncResponse = z.infer<typeof SyncResponseSchema>;
 
@@ -212,6 +287,7 @@ function adminSubscriptionActor(ctxUser: {
   } as const;
 }
 
+const MAX_LISTED_STALE_METADATA_SOURCES = 50;
 const TRANSFERRED_KILOCLAW_SUBSCRIPTION_ERROR =
   'Transferred KiloClaw subscriptions are historical and cannot be modified. Edit the current subscription instead.';
 
@@ -348,16 +424,25 @@ const DeleteNoteSchema = z.object({
   note_id: z.string(),
 });
 
-const UUID_REGEX = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+const UUID_REGEX = new RegExp(`^${LOWERCASE_UUID_PATTERN}$`, 'i');
+const CLOUD_AGENT_SESSION_PREFIXES = [
+  WORKSPACE_SESSION_ID_PREFIX,
+  ...RETIRED_CLOUD_AGENT_SESSION_PREFIXES,
+] as const;
 const sessionIdSchema = z
   .string()
   .min(1)
-  .refine(s => UUID_REGEX.test(s) || s.startsWith('ses_'), {
-    message: 'Must be a UUID or ses_-prefixed session ID',
+  .refine(s => UUID_REGEX.test(s) || s.startsWith(KILO_SESSION_ID_PREFIX), {
+    message: `Must be a UUID or ${KILO_SESSION_ID_PREFIX}-prefixed session ID`,
   });
 
 const ResetAPIKeySchema = z.object({
   userId: z.string(),
+});
+
+const SignOutBrowserSessionsSchema = z.object({
+  userId: z.string(),
+  attemptId: z.uuid().optional(),
 });
 
 const CheckKiloPassSchema = z.object({
@@ -378,6 +463,7 @@ const ReleaseEmailAddressSchema = z.object({
 });
 
 const RELEASED_EMAIL_DOMAIN = 'released.invalid';
+const conflictingUser = alias(kilocode_users, 'conflicting_user');
 
 const UpdateUserBlockStatusSchema = z.object({
   userId: z.string(),
@@ -398,6 +484,15 @@ const SetPlatformAdminAccessSchema = z.object({
   isAdmin: z.boolean(),
 });
 
+const SearchKFactoryCandidatesSchema = z.object({
+  query: z.string().trim().min(1).max(200),
+});
+
+const SetKFactoryAccessSchema = z.object({
+  userId: z.string().min(1),
+  canAccessFactory: z.boolean(),
+});
+
 const SetAdminPermissionsSchema = z.object({
   userId: z.string().min(1),
   permissions: z
@@ -406,6 +501,8 @@ const SetAdminPermissionsSchema = z.object({
       canViewSessions: z.boolean().optional(),
       canManageCredits: z.boolean().optional(),
       canExportApiRequestLogs: z.boolean().optional(),
+      canUseInternalReadProxy: z.boolean().optional(),
+      canAccessFactory: z.boolean().optional(),
     })
     .refine(
       permissions => Object.values(permissions).some(value => value !== undefined),
@@ -429,6 +526,8 @@ const platformAdminUserColumns = {
   can_view_sessions: kilocode_users.can_view_sessions,
   can_manage_credits: kilocode_users.can_manage_credits,
   can_export_api_request_logs: kilocode_users.can_export_api_request_logs,
+  can_use_internal_read_proxy: kilocode_users.can_use_internal_read_proxy,
+  can_access_factory: kilocode_users.can_access_factory,
   is_admin: kilocode_users.is_admin,
 };
 
@@ -448,6 +547,8 @@ function toPlatformAdminUser(user: typeof kilocode_users.$inferSelect): Platform
     can_view_sessions: user.can_view_sessions,
     can_manage_credits: user.can_manage_credits,
     can_export_api_request_logs: user.can_export_api_request_logs,
+    can_use_internal_read_proxy: user.can_use_internal_read_proxy,
+    can_access_factory: user.can_access_factory,
     is_admin: user.is_admin,
   };
 }
@@ -471,8 +572,7 @@ async function assertNotLastUnblockedSuperadmin(
       and(
         eq(kilocode_users.is_admin, true),
         eq(kilocode_users.is_super_admin, true),
-        isNull(kilocode_users.blocked_at),
-        isNull(kilocode_users.blocked_reason)
+        unblockedAccountSql()
       )
     );
 
@@ -486,14 +586,7 @@ async function assertNotLastUnblockedSuperadmin(
 
 const GetStytchFingerprintsSchema = z.object({
   kilo_user_id: z.string(),
-  fingerprint_type: z
-    .enum([
-      'visitor_fingerprint',
-      'browser_fingerprint',
-      'network_fingerprint',
-      'hardware_fingerprint',
-    ])
-    .default('visitor_fingerprint'),
+  fingerprint_type: z.enum(STYTCH_FINGERPRINT_TYPES).default('visitor_fingerprint'),
 });
 
 const UpsertEnrichmentDataSchema = z.object({
@@ -504,8 +597,8 @@ const UpsertEnrichmentDataSchema = z.object({
 });
 
 const ModelStatsListSchema = z.object({
-  page: z.number().min(1).default(1),
-  limit: z.number().min(1).max(100).default(100),
+  page: z.number().int().min(1).default(1),
+  limit: z.number().int().min(1).max(100).default(100),
   sortBy: z.enum(['name', 'openrouterId', 'createdAt', 'isActive']).default('createdAt'),
   sortOrder: z.enum(['asc', 'desc']).default('desc'),
   search: z.string().optional(),
@@ -566,47 +659,113 @@ function adminRoleSnapshot(user: User) {
     canViewSessions: user.can_view_sessions,
     canManageCredits: user.can_manage_credits,
     canExportApiRequestLogs: user.can_export_api_request_logs,
+    canUseInternalReadProxy: user.can_use_internal_read_proxy,
+    canAccessFactory: user.can_access_factory,
   };
 }
 
+// A reason is operator-typed text that every platform admin can read in the
+// audit table. NUL, C0 controls and lone surrogates break a text round trip and
+// have no place in it; an email address is redacted before the value is stored.
+const sessionViewReasonSchema = z
+  .string()
+  .trim()
+  .min(1)
+  .max(500)
+  .refine(
+    value =>
+      value.isWellFormed() &&
+      !Array.from(value).some(character => {
+        const code = character.codePointAt(0) ?? 0;
+        return code < 0x20 || code === 0x7f;
+      }),
+    'A reason must be well-formed text without control characters'
+  )
+  .optional();
+
+// A session page refetches its content, so one admin reading one stored
+// session can otherwise write hundreds of rows a minute. A reasonless view
+// checks a short Redis window; a repeat inside it is the same access event and
+// is not recorded again. The key names the stored session, so opening a second
+// session always records, and a view that carries a `reason` is never
+// coalesced: the admin stated a new justification.
+const SESSION_VIEW_AUDIT_WINDOW_MS = 60_000;
+
 // Viewing a session's conversation exposes customer content, so each content
-// fetch is recorded against the session owner.
+// view is recorded against the session owner. It records before the transcript
+// read on purpose: the attempt is the audited fact, and a failed or slow fetch
+// must not erase it. `reason` is optional because current UI callers send only
+// the session id; a caller that has a justification (a support ticket, say)
+// attaches it here.
 async function recordSessionContentView(
   ctx: AdminActionContext,
   action: 'cloud_agent_session.messages.view' | 'cloud_agent_session.api_history.view',
-  { sessionId, ownerKiloUserId }: { sessionId: string; ownerKiloUserId: string }
+  {
+    sessionId,
+    ownerKiloUserId,
+    reason: rawReason,
+  }: { sessionId: string; ownerKiloUserId: string; reason?: string }
 ) {
-  await recordAdminAction(ctx, {
+  const reason = rawReason === undefined ? undefined : redactEmailAddressesInAuditText(rawReason);
+  const entry = {
     action,
     target: userActionTarget(ownerKiloUserId),
     message:
       action === 'cloud_agent_session.messages.view'
         ? 'Viewed session messages'
         : 'Viewed session API conversation history',
-    metadata: { sessionId },
+    metadata: { sessionId, ...(reason === undefined ? {} : { reason }) },
+  };
+  if (reason !== undefined) {
+    await recordAdminAction(ctx, entry);
+    return;
+  }
+  await recordCoalescedAdminAction(ctx, entry, {
+    windowKey: adminSessionViewAuditRedisKey({ adminUserId: ctx.user.id, action, sessionId }),
+    windowMs: SESSION_VIEW_AUDIT_WINDOW_MS,
   });
 }
 
 export const adminRouter = createTRPCRouter({
-  getPermissions: adminProcedure.query(async ({ ctx }) => {
-    const currentUser = await db.query.kilocode_users.findFirst({
-      where: eq(kilocode_users.id, ctx.user.id),
-    });
-
-    if (!currentUser || isBlockedAccount(currentUser) || !currentUser.is_admin) {
-      throw new TRPCError({ code: 'FORBIDDEN', message: 'Admin access required' });
-    }
-
+  getPermissions: adminProcedure.query(({ ctx }) => {
     return {
-      isSuperadmin: userIsSuperadmin(currentUser),
-      canViewSessions: userCanViewSessions(currentUser),
-      canManageCredits: userCanManageCredits(currentUser),
-      canExportApiRequestLogs: userCanExportApiRequestLogs(currentUser),
+      isSuperadmin: userIsSuperadmin(ctx.user),
+      canViewSessions: userCanViewSessions(ctx.user),
+      canManageCredits: userCanManageCredits(ctx.user),
+      canExportApiRequestLogs: userCanExportApiRequestLogs(ctx.user),
+      canUseInternalReadProxy: userCanUseInternalReadProxy(ctx.user),
+      canAccessFactory: userCanAccessKFactory(ctx.user),
     };
   }),
+  lookupSafetyIdentifier: adminProcedure
+    .meta({
+      adminAudit: {
+        kind: 'exempt',
+        reason: 'Mutation-typed read to keep IPs and safety identifiers out of request URLs',
+      },
+    })
+    .input(safetyIdentifierInput)
+    .mutation(async ({ input }) => {
+      try {
+        return await lookupSafetyIdentifier(input);
+      } catch (error) {
+        console.error('Safety identifier lookup failed', {
+          exception_name: sanitizedExceptionName(error),
+          database_error_code: getPostgresErrorCode(error),
+        });
+        throw new TRPCError({
+          code: 'INTERNAL_SERVER_ERROR',
+          message: 'Safety identifier lookup failed',
+        });
+      }
+    }),
   utsAccount: adminUtsAccountRouter,
+  utsRecovery: adminUtsRecoveryRouter,
+  signingKeys: adminUtsSigningKeysRouter,
   impactReferrals: adminImpactReferralsRouter,
   webhookTriggers: adminWebhookTriggersRouter,
+  secrets: adminSecretsRouter,
+  readProxy: adminReadProxyRouter,
   github: createTRPCRouter({
     lookupOrganizationInstallation: adminProcedure
       .meta({
@@ -657,9 +816,7 @@ export const adminRouter = createTRPCRouter({
         z
           .object({
             includeDrafts: z.boolean().optional(),
-            repos: z
-              .array(z.enum(['kilocode', 'cloud', 'kilo-marketplace', 'kilocode-legacy']))
-              .optional(),
+            repos: AdminGitHubReposSchema.optional(),
           })
           .optional()
       )
@@ -680,9 +837,7 @@ export const adminRouter = createTRPCRouter({
       .input(
         z
           .object({
-            repos: z
-              .array(z.enum(['kilocode', 'cloud', 'kilo-marketplace', 'kilocode-legacy']))
-              .optional(),
+            repos: AdminGitHubReposSchema.optional(),
           })
           .optional()
       )
@@ -745,8 +900,27 @@ export const adminRouter = createTRPCRouter({
       .mutation(async ({ input, ctx }) => {
         setAdminAuditTarget(userActionTarget(input.userId));
         const rotation = newPepperRotation();
-        const update = (executor: typeof db | DrizzleTransaction) =>
-          executor
+        // The pepper rotation evicts local device sessions in the same
+        // transaction: a refresh credential minted under the old pepper must
+        // not survive the reset on this service.
+        let revokedDeviceSessionIds: string[] = [];
+        const runReset = async (tx: DrizzleTransaction) => {
+          const [existing] = await tx
+            .select({
+              id: kilocode_users.id,
+              is_super_admin: kilocode_users.is_super_admin,
+            })
+            .from(kilocode_users)
+            .where(eq(kilocode_users.id, input.userId))
+            .for('update')
+            .limit(1);
+          if (existing?.is_super_admin && !ctx.user.is_super_admin) {
+            throw new TRPCError({
+              code: 'FORBIDDEN',
+              message: 'Only a superadmin can reset API keys for a superadmin account',
+            });
+          }
+          const [updated] = await tx
             .update(kilocode_users)
             .set({ api_token_pepper: rotation.pepper })
             .where(eq(kilocode_users.id, input.userId))
@@ -754,17 +928,27 @@ export const adminRouter = createTRPCRouter({
               id: kilocode_users.id,
               google_user_email: kilocode_users.google_user_email,
             });
+          if (updated) {
+            revokedDeviceSessionIds = await revokeUserSessions(tx, input.userId, {
+              stepUp: 'staff_api_reset',
+              deviceSession: 'staff_pepper_rotation',
+            });
+            // In the disabled-authority branch, enqueueing only advances the
+            // read-proxy generation for this event kind.
+            await enqueueUserAuthority(tx, input.userId, {
+              kind: 'revoke-api-credentials',
+              body: { actor: `admin:${ctx.user.id}`, reason: 'staff_api_reset' },
+            });
+          }
+          return updated;
+        };
         const target = webAuthorityEnabled()
-          ? await db.transaction(async tx => {
-              const [updated] = await update(tx);
-              if (updated)
-                await enqueueUserAuthority(tx, input.userId, {
-                  kind: 'revoke-api-credentials',
-                  body: { actor: `admin:${ctx.user.id}`, reason: 'staff_api_reset' },
-                });
-              return updated;
-            })
-          : (await update(db))[0];
+          ? await withWebAuthorityWriter(runReset)
+          : await db.transaction(runReset);
+        for (const sessionId of revokedDeviceSessionIds) invalidateDeviceSession(sessionId);
+        if (revokedDeviceSessionIds.length > 0) {
+          await scheduleDeviceSessionRealtimeClose({ kiloUserId: input.userId });
+        }
 
         // The owner learns that support reset the token, never from where.
         if (target) {
@@ -786,28 +970,126 @@ export const adminRouter = createTRPCRouter({
 
     signOutBrowserSessions: adminProcedure
       .meta({ adminAudit: { kind: 'handler', actions: ['user.browser_sessions.revoke'] } })
-      .input(ResetAPIKeySchema)
+      .input(SignOutBrowserSessionsSchema)
       .mutation(async ({ input, ctx }) => {
         setAdminAuditTarget(userActionTarget(input.userId));
-        // The recipient comes from the revoking update itself, so no read
-        // after the rotation can fail the action or skip the audit write.
-        const revocation = webAuthorityEnabled()
-          ? await db.transaction(async tx => {
-              const updated = await revokeWebSessions(input.userId, tx);
-              if (updated)
-                await enqueueUserAuthority(tx, input.userId, {
-                  kind: 'end-browser-sessions',
-                  body: { actor: `admin:${ctx.user.id}`, reason: 'staff_signout' },
+        const [targetUser] = await db
+          .select({ is_super_admin: kilocode_users.is_super_admin })
+          .from(kilocode_users)
+          .where(eq(kilocode_users.id, input.userId))
+          .limit(1);
+        if (targetUser?.is_super_admin && !ctx.user.is_super_admin) {
+          throw new TRPCError({
+            code: 'FORBIDDEN',
+            message: 'Only a superadmin can sign out browser sessions for a superadmin account',
+          });
+        }
+        // One `attemptId` per staff confirmation names the exact batch that confirmation
+        // committed, so its retry republishes that batch while a separate sign-out names a new
+        // one and ends any session that appeared in between. That key also makes the local
+        // rotation idempotent: the retry must not rotate the pepper again and end a session
+        // created after the first response was lost. Without it (an older client), the primary
+        // pepper keys the operation, exactly as the web and mobile sign-outs do: while UTS is
+        // unconfirmed the pepper has not rotated, so every retry names the batch the first
+        // attempt committed and UTS republishes it. The `staff:` prefix keeps this batch distinct
+        // from a mobile or web sign-out on the same pepper, and the admin keeps a staff sign-out
+        // of the same pepper from colliding with another admin's.
+        const attemptKey =
+          input.attemptId === undefined
+            ? undefined
+            : `staff:${ctx.user.id}:attempt:${input.attemptId}`;
+        if (
+          attemptKey === undefined ||
+          !(await hasWebSessionSignOutAttempt(input.userId, attemptKey))
+        ) {
+          // UTS ends the account's browser sessions before the pepper rotates and before the
+          // completion is audited: an unconfirmed end leaves both untouched so staff can retry.
+          // Keep the outbound UTS HTTP call outside `revokeWebSessions` (which acquires the global
+          // `web-uts-authority-sender` advisory lock); for ordinary admins, hold only the target
+          // user's row lock `FOR UPDATE` while checking `is_super_admin` and calling UTS so a
+          // concurrent promotion to superadmin cannot have its UTS sessions revoked.
+          if (requiresUtsSignOutConfirmation()) {
+            const environment = utsBrowserSessionServingEnvironment();
+            const endUtsForTarget = async (pepper: string | null) => {
+              const endedSession = attemptKey ?? `staff:${ctx.user.id}:pepper:${pepper ?? 'none'}`;
+              if (
+                environment === null ||
+                !(await endUtsBrowserSessionsOf(environment, input.userId, endedSession, {
+                  actor: `admin:${ctx.user.id}`,
+                  reason: 'staff_signout',
+                }))
+              ) {
+                throw new TRPCError({
+                  code: 'SERVICE_UNAVAILABLE',
+                  message:
+                    'Could not confirm browser sign-out with the token service. Please try again.',
                 });
-              return updated;
-            })
-          : await revokeWebSessions(input.userId);
-        if (revocation) {
-          await scheduleSecurityNotice(
-            revocation.user,
-            { type: 'browser_sessions_revoked', rotationId: revocation.rotationId },
-            supportSecurityNoticeRequest()
-          );
+              }
+            };
+            if (ctx.user.is_super_admin) {
+              const pepper =
+                attemptKey === undefined ? await readWebSessionPepper(input.userId) : null;
+              await endUtsForTarget(pepper);
+            } else {
+              await db.transaction(async tx => {
+                const [lockedTarget] = await tx
+                  .select({
+                    is_super_admin: kilocode_users.is_super_admin,
+                    web_session_pepper: kilocode_users.web_session_pepper,
+                  })
+                  .from(kilocode_users)
+                  .where(eq(kilocode_users.id, input.userId))
+                  .for('update')
+                  .limit(1);
+                if (lockedTarget?.is_super_admin) {
+                  throw new TRPCError({
+                    code: 'FORBIDDEN',
+                    message:
+                      'Only a superadmin can sign out browser sessions for a superadmin account',
+                  });
+                }
+                if (
+                  attemptKey !== undefined &&
+                  (await hasWebSessionSignOutAttempt(input.userId, attemptKey, tx))
+                ) {
+                  return;
+                }
+                await endUtsForTarget(lockedTarget?.web_session_pepper ?? null);
+              });
+            }
+          }
+          // The recipient comes from the revoking update itself, so no read
+          // after the rotation can fail the action or skip the audit write. A
+          // retried attempt resolves null: it already rotated and noticed. Keep
+          // a fast SQL-only superadmin re-check under row lock inside the
+          // revocation transaction as well so local pepper rotation cannot race
+          // with a promotion either.
+          const revocation = await revokeWebSessions(input.userId, undefined, {
+            ...(attemptKey === undefined ? {} : { attemptKey }),
+            beforeRevoke: async tx => {
+              if (ctx.user.is_super_admin) return;
+              const [lockedTarget] = await tx
+                .select({ is_super_admin: kilocode_users.is_super_admin })
+                .from(kilocode_users)
+                .where(eq(kilocode_users.id, input.userId))
+                .for('update')
+                .limit(1);
+              if (lockedTarget?.is_super_admin) {
+                throw new TRPCError({
+                  code: 'FORBIDDEN',
+                  message:
+                    'Only a superadmin can sign out browser sessions for a superadmin account',
+                });
+              }
+            },
+          });
+          if (revocation) {
+            await scheduleSecurityNotice(
+              revocation.user,
+              { type: 'browser_sessions_revoked', rotationId: revocation.rotationId },
+              supportSecurityNoticeRequest()
+            );
+          }
         }
 
         await recordAdminAction(ctx, {
@@ -879,6 +1161,12 @@ export const adminRouter = createTRPCRouter({
         if (!user) {
           throw new TRPCError({ code: 'NOT_FOUND', message: 'User not found' });
         }
+        if (user.is_super_admin && !ctx.user.is_super_admin) {
+          throw new TRPCError({
+            code: 'FORBIDDEN',
+            message: 'Only a superadmin can reset login credentials for a superadmin account',
+          });
+        }
 
         const domain = getLowerDomainFromEmail(user.google_user_email);
         if (domain) {
@@ -894,8 +1182,25 @@ export const adminRouter = createTRPCRouter({
 
         let recovery: MagicLinkRecoveryResult | null;
         try {
-          recovery = await resetAccountToMagicLink(input.userId);
+          recovery = await resetAccountToMagicLink(input.userId, {
+            allowSuperadmin: Boolean(ctx.user.is_super_admin),
+          });
         } catch (error) {
+          if (error instanceof SuperadminRecoveryForbiddenError) {
+            throw new TRPCError({
+              code: 'FORBIDDEN',
+              message: 'Only a superadmin can reset login credentials for a superadmin account',
+              cause: error,
+            });
+          }
+          if (error instanceof RecoveryMailboxOwnedElsewhereError) {
+            throw new TRPCError({
+              code: 'CONFLICT',
+              message:
+                "Account recovery did not run: another account already signs in with this user's email address. Resolve the duplicate before resetting.",
+              cause: error,
+            });
+          }
           // The reset runs in one transaction, so a failed revocation also
           // keeps the provider rows: never report a recovery that left the
           // prior holder signed in. A transient failure is a CONFLICT, which
@@ -955,10 +1260,8 @@ export const adminRouter = createTRPCRouter({
           });
         }
 
-        await db.transaction(async tx => {
-          await tx.execute(
-            sql`SELECT pg_advisory_xact_lock(hashtextextended(${`release-email:${normalizeEmail(input.expectedEmail)}`}, 0))`
-          );
+        await withWebAuthorityWriter(async tx => {
+          await lockPrimaryMailbox(tx, normalizeEmail(input.expectedEmail));
 
           const [user] = await tx
             .select({
@@ -967,6 +1270,7 @@ export const adminRouter = createTRPCRouter({
               emailDomain: kilocode_users.email_domain,
               hostedDomain: kilocode_users.hosted_domain,
               blockedReason: kilocode_users.blocked_reason,
+              isSuperAdmin: kilocode_users.is_super_admin,
             })
             .from(kilocode_users)
             .where(eq(kilocode_users.id, input.userId))
@@ -975,6 +1279,12 @@ export const adminRouter = createTRPCRouter({
 
           if (!user) {
             throw new TRPCError({ code: 'NOT_FOUND', message: 'User not found' });
+          }
+          if (user.isSuperAdmin && !ctx.user.is_super_admin) {
+            throw new TRPCError({
+              code: 'FORBIDDEN',
+              message: 'Only a superadmin can release the email address of a superadmin account',
+            });
           }
           if (user.googleUserEmail !== input.expectedEmail) {
             throw new TRPCError({
@@ -1067,13 +1377,7 @@ export const adminRouter = createTRPCRouter({
                   UNION ALL
                   SELECT 1 FROM ${kilocode_users} AS conflicting_user
                   WHERE conflicting_user.id <> ${user.id}
-                    AND (
-                      conflicting_user.normalized_email = ${normalizeEmail(user.googleUserEmail)}
-                      OR (
-                        conflicting_user.normalized_email IS NULL
-                        AND lower(conflicting_user.google_user_email) = lower(${user.googleUserEmail})
-                      )
-                    )
+                    AND ${primaryMailboxMatch(user.googleUserEmail, conflictingUser)}
                 )`
               )
             )
@@ -1111,12 +1415,13 @@ export const adminRouter = createTRPCRouter({
         addAdminAuditMetadata({ blocking: isBlocking });
         let didTransition = false;
 
-        const previousBlock = await db.transaction(async tx => {
+        const previousBlock = await withWebAuthorityWriter(async tx => {
           const [current] = await tx
             .select({
               blocked_reason: kilocode_users.blocked_reason,
               blocked_at: kilocode_users.blocked_at,
               blocked_by_kilo_user_id: kilocode_users.blocked_by_kilo_user_id,
+              is_super_admin: kilocode_users.is_super_admin,
             })
             .from(kilocode_users)
             .where(eq(kilocode_users.id, input.userId))
@@ -1124,18 +1429,49 @@ export const adminRouter = createTRPCRouter({
             .limit(1);
 
           if (input.blocked_reason) {
-            didTransition = await blockUser({
-              kiloUserId: input.userId,
-              reason: input.blocked_reason,
-              blockedByKiloUserId: ctx.user.id,
-              dbOrTx: tx,
-            });
+            if (isReservedDeletionBlockReason(input.blocked_reason)) {
+              throw new TRPCError({
+                code: 'BAD_REQUEST',
+                message: 'Block reason prefix is reserved for account deletion',
+              });
+            }
+            if (isRetiredInternalBotBlockedReason(input.blocked_reason.trim())) {
+              throw new TRPCError({
+                code: 'BAD_REQUEST',
+                message: 'Block reason prefix is reserved for internal bot retirement',
+              });
+            }
+            if (input.blocked_reason.trim() === 'service-account-deleted') {
+              throw new TRPCError({
+                code: 'BAD_REQUEST',
+                message: 'Block reason is reserved for service account deletion',
+              });
+            }
+            if (current?.is_super_admin) {
+              throw new TRPCError({
+                code: 'FORBIDDEN',
+                message: 'Cannot block a superadmin account',
+              });
+            }
           } else {
-            didTransition = Boolean(current?.blocked_reason);
+            const wasBlocked = Boolean(current && isBlockedAccount(current));
+            didTransition = wasBlocked;
             if (isGoneOrDeletingBlockedReason(current?.blocked_reason ?? null)) {
               throw new TRPCError({
                 code: 'FORBIDDEN',
                 message: 'Cannot unblock a user that is being deleted or already deleted',
+              });
+            }
+            if (isRetiredInternalBotBlockedReason(current?.blocked_reason ?? null)) {
+              throw new TRPCError({
+                code: 'FORBIDDEN',
+                message: 'Cannot unblock a retired internal bot user',
+              });
+            }
+            if (current?.blocked_reason === 'service-account-deleted') {
+              throw new TRPCError({
+                code: 'FORBIDDEN',
+                message: 'Cannot unblock a deleted service account',
               });
             }
             await tx
@@ -1146,7 +1482,7 @@ export const adminRouter = createTRPCRouter({
                 blocked_by_kilo_user_id: null,
               })
               .where(eq(kilocode_users.id, input.userId));
-            if (current?.blocked_reason || current?.blocked_at) {
+            if (wasBlocked) {
               await enqueueUserAuthority(tx, input.userId, {
                 kind: 'unblock',
                 body: { actor: `admin:${ctx.user.id}`, reason: 'access_unblock' },
@@ -1156,6 +1492,16 @@ export const adminRouter = createTRPCRouter({
 
           return current;
         });
+
+        if (input.blocked_reason) {
+          didTransition = await blockUser({
+            kiloUserId: input.userId,
+            reason: input.blocked_reason,
+            blockedByKiloUserId: ctx.user.id,
+          });
+        } else if (didTransition) {
+          invalidateOpenAiChatGptConnectorCache(input.userId);
+        }
 
         if (isBlocking) {
           await recordAdminAction(ctx, {
@@ -1209,9 +1555,16 @@ export const adminRouter = createTRPCRouter({
 
     getStytchFingerprints: adminProcedure
       .input(GetStytchFingerprintsSchema)
-      .query(async ({ input }) => {
+      .query(async ({ input, ctx }) => {
         const userId = input.kilo_user_id;
         const fingerprintType = input.fingerprint_type;
+
+        await recordAdminAction(ctx, {
+          action: 'user.stytch_fingerprints.view',
+          target: userActionTarget(userId),
+          message: 'Viewed user Stytch fingerprints',
+          metadata: { fingerprintType },
+        });
 
         const fingerprintsQuery = db
           .select({
@@ -1232,12 +1585,10 @@ export const adminRouter = createTRPCRouter({
           eq(stytch_fingerprints.kilo_user_id, userId)
         );
 
-        // Get all unique fingerprints of the selected type
         const uniqueFingerprints = [
           ...new Set(userFingerprints.map(fp => fp[fingerprintType]).filter(fp => fp != 'UNKNOWN')),
         ];
 
-        // Find all other users with the same fingerprints (excluding current user)
         const relatedFingerprints =
           uniqueFingerprints.length > 0
             ? await fingerprintsQuery
@@ -1254,7 +1605,6 @@ export const adminRouter = createTRPCRouter({
 
         const usersById = await findUsersByIds(relatedFingerprints.map(fp => fp.kilo_user_id));
 
-        // Map over unique user IDs to build result
         const relatedUsers = relatedFingerprints.map(fp => {
           const user = toNonNullish(usersById.get(fp.kilo_user_id));
           return {
@@ -1300,45 +1650,70 @@ export const adminRouter = createTRPCRouter({
           };
         }
 
-        // Fetch all issuances with their items for this subscription
-        const issuanceRows = await db
-          .select({
-            issueMonth: kilo_pass_issuances.issue_month,
-            issuanceCreatedAt: kilo_pass_issuances.created_at,
-            itemKind: kilo_pass_issuance_items.kind,
-            itemAmountUsd: kilo_pass_issuance_items.amount_usd,
-            itemCreatedAt: kilo_pass_issuance_items.created_at,
-            bonusPercentApplied: kilo_pass_issuance_items.bonus_percent_applied,
-          })
-          .from(kilo_pass_issuances)
-          .innerJoin(
-            kilo_pass_issuance_items,
-            eq(kilo_pass_issuance_items.kilo_pass_issuance_id, kilo_pass_issuances.id)
-          )
-          .where(eq(kilo_pass_issuances.kilo_pass_subscription_id, subscription.subscriptionId))
-          .orderBy(desc(kilo_pass_issuances.issue_month), asc(kilo_pass_issuance_items.created_at));
+        const [issuanceRows, topUpRows] = await Promise.all([
+          db
+            .select({
+              issuanceId: kilo_pass_issuances.id,
+              issueMonth: kilo_pass_issuances.issue_month,
+              issuanceCreatedAt: kilo_pass_issuances.created_at,
+              itemKind: kilo_pass_issuance_items.kind,
+              itemAmountUsd: kilo_pass_issuance_items.amount_usd,
+              itemCreatedAt: kilo_pass_issuance_items.created_at,
+              bonusPercentApplied: kilo_pass_issuance_items.bonus_percent_applied,
+            })
+            .from(kilo_pass_issuances)
+            .innerJoin(
+              kilo_pass_issuance_items,
+              eq(kilo_pass_issuance_items.kilo_pass_issuance_id, kilo_pass_issuances.id)
+            )
+            .where(eq(kilo_pass_issuances.kilo_pass_subscription_id, subscription.subscriptionId))
+            .orderBy(
+              desc(kilo_pass_issuances.issue_month),
+              asc(kilo_pass_issuance_items.created_at)
+            ),
+          db
+            .select({
+              issuanceId: kilo_pass_audit_log.related_monthly_issuance_id,
+              totalMicrodollars: sql<number>`coalesce(sum(${credit_transactions.amount_microdollars}), 0)::float`,
+            })
+            .from(kilo_pass_audit_log)
+            .innerJoin(
+              credit_transactions,
+              eq(kilo_pass_audit_log.related_credit_transaction_id, credit_transactions.id)
+            )
+            .where(
+              and(
+                eq(kilo_pass_audit_log.kilo_pass_subscription_id, subscription.subscriptionId),
+                eq(kilo_pass_audit_log.action, KiloPassAuditLogAction.BaseCreditsIssued),
+                eq(kilo_pass_audit_log.result, KiloPassAuditLogResult.Success),
+                sql`starts_with(${credit_transactions.stripe_payment_id}, 'kilo-pass-base-upgrade-topup:')`
+              )
+            )
+            .groupBy(kilo_pass_audit_log.related_monthly_issuance_id),
+        ]);
 
-        // Find the most recent base credit issuance to compute usage since
+        const topUpCentsByIssuanceId = new Map<string, number>();
+        for (const row of topUpRows) {
+          if (row.issuanceId) {
+            topUpCentsByIssuanceId.set(row.issuanceId, Math.round(row.totalMicrodollars / 10_000));
+          }
+        }
+
         const latestBaseIssuance = issuanceRows.find(
           r => r.itemKind === KiloPassIssuanceItemKind.Base
         );
 
         let currentPeriodUsageUsd: number | null = null;
         if (latestBaseIssuance) {
-          const result = await db
-            .select({
-              totalCost_mUsd: sql<unknown>`COALESCE(${sum(microdollar_usage.cost)}, 0)`,
-            })
-            .from(microdollar_usage)
-            .where(
-              and(
-                eq(microdollar_usage.kilo_user_id, input.userId),
-                isNull(microdollar_usage.organization_id),
-                sql`${microdollar_usage.created_at} >= ${latestBaseIssuance.itemCreatedAt}`,
-                sql`${microdollar_usage.created_at} < now()`
-              )
-            );
-          const raw = Number(result[0]?.totalCost_mUsd);
+          const raw = await db.transaction(
+            tx =>
+              readAdminKiloPassUsageMicrodollars(
+                tx,
+                input.userId,
+                latestBaseIssuance.itemCreatedAt
+              ),
+            { isolationLevel: 'repeatable read', accessMode: 'read only' }
+          );
           currentPeriodUsageUsd = isNaN(raw) ? 0 : Math.round(fromMicrodollars(raw) * 100) / 100;
         }
 
@@ -1351,14 +1726,20 @@ export const adminRouter = createTRPCRouter({
           subscription: {
             ...subscription,
           },
-          issuances: issuanceRows.map(r => ({
-            issueMonth: r.issueMonth,
-            issuanceCreatedAt: r.issuanceCreatedAt,
-            itemKind: r.itemKind,
-            itemAmountUsd: r.itemAmountUsd,
-            itemCreatedAt: r.itemCreatedAt,
-            bonusPercentApplied: r.bonusPercentApplied,
-          })),
+          issuances: issuanceRows.map(r => {
+            const topUpCents =
+              r.itemKind === KiloPassIssuanceItemKind.Base
+                ? (topUpCentsByIssuanceId.get(r.issuanceId) ?? 0)
+                : 0;
+            return {
+              issueMonth: r.issueMonth,
+              issuanceCreatedAt: r.issuanceCreatedAt,
+              itemKind: r.itemKind,
+              itemAmountUsd: (Math.round(r.itemAmountUsd * 100) + topUpCents) / 100,
+              itemCreatedAt: r.itemCreatedAt,
+              bonusPercentApplied: r.bonusPercentApplied,
+            };
+          }),
           currentPeriodUsageUsd,
           thresholds: {
             kiloPassThreshold_mUsd: user.kilo_pass_threshold,
@@ -1453,7 +1834,6 @@ export const adminRouter = createTRPCRouter({
       const hasAccess = earlybirdState.hasAccess || accessReason !== null;
       const effectiveAccessReason = earlybirdState.hasAccess ? 'earlybird' : accessReason;
 
-      // Build instance lookup for per-subscription context
       const instancesById = new Map(allInstances.map(inst => [inst.id, inst]));
 
       const subscriptions = allSubscriptions.map(sub => ({
@@ -1554,7 +1934,6 @@ export const adminRouter = createTRPCRouter({
           isReset = subscription.status === 'canceled';
           const previousTrialEndsAt = subscription.trial_ends_at;
           if (isReset) {
-            // Reset canceled subscription to a new trial
             const [updatedSubscription] = await tx
               .update(kiloclaw_subscriptions)
               .set({
@@ -1622,7 +2001,6 @@ export const adminRouter = createTRPCRouter({
                 )
               );
           } else {
-            // Just update the trial end date for an active trial
             const [updatedSubscription] = await tx
               .update(kiloclaw_subscriptions)
               .set({ trial_ends_at: input.trial_ends_at })
@@ -1999,8 +2377,22 @@ export const adminRouter = createTRPCRouter({
         return successResult();
       }),
 
-    getInvoices: adminProcedure.input(GetUserInvoicesSchema).query(async ({ input }) => {
+    getInvoices: adminProcedure.input(GetUserInvoicesSchema).query(async ({ input, ctx }) => {
       const invoices = await getStripeInvoices(input.stripe_customer_id);
+      const [owner] = await db
+        .select({ id: kilocode_users.id })
+        .from(kilocode_users)
+        .where(eq(kilocode_users.stripe_customer_id, input.stripe_customer_id))
+        .limit(1);
+      // The invoices are Stripe's view of the customer; the row names the Kilo
+      // user that owns the customer when one is linked, and only how many
+      // invoices were returned. Never a customer id or invoice detail.
+      await recordAdminAction(ctx, {
+        action: 'user.invoices.view',
+        target: owner ? userActionTarget(owner.id) : null,
+        message: 'Viewed user Stripe invoices',
+        metadata: { invoiceCount: invoices.length },
+      });
       return { invoices };
     }),
 
@@ -2037,7 +2429,6 @@ export const adminRouter = createTRPCRouter({
         // SQL expression for random jitter ±$1 (evaluated per-row)
         const jitterSql = sql`(random() - 0.5) * 2000000`;
 
-        // Jitter user balance
         await db
           .update(kilocode_users)
           .set({
@@ -2046,7 +2437,6 @@ export const adminRouter = createTRPCRouter({
           })
           .where(eq(kilocode_users.id, input.userId));
 
-        // Jitter all baselines for this user's personal credit transactions (each row gets different jitter)
         await db
           .update(credit_transactions)
           .set({
@@ -2079,6 +2469,12 @@ export const adminRouter = createTRPCRouter({
         // The helper writes the reason to the target user records (block reason,
         // admin note and credit transaction description); the audit rows repeat it.
         const reason = redactEmailAddressesInAuditText(input.reason);
+        if (isReservedDeletionBlockReason(reason)) {
+          throw new TRPCError({
+            code: 'BAD_REQUEST',
+            message: 'Block reason prefix is reserved for account deletion',
+          });
+        }
         // The helper creates the Stripe refund before its local transaction, so a
         // throw can leave a refund behind; the scope's failure row attributes it.
         addAdminAuditMetadata({ reason });
@@ -2125,6 +2521,7 @@ export const adminRouter = createTRPCRouter({
             refundedAmountCents: result.refundedAmountCents,
             balanceResetAmountUsd: result.balanceResetAmountUsd,
             alreadyBlocked: result.alreadyBlocked,
+            blockOutcome: result.blockOutcome,
             reason,
           },
         });
@@ -2134,6 +2531,7 @@ export const adminRouter = createTRPCRouter({
           refundedAmountCents: result.refundedAmountCents,
           balanceResetAmountUsd: result.balanceResetAmountUsd,
           alreadyBlocked: result.alreadyBlocked,
+          blockOutcome: result.blockOutcome,
         };
       }),
 
@@ -2170,7 +2568,7 @@ export const adminRouter = createTRPCRouter({
               // Case-sensitive suffix match — `like` (not `ilike`) so search
               // eligibility cannot disagree with isEligibleForPlatformAdmin.
               or(
-                ...platformAdminDomains.map(domain =>
+                ...CORPORATE_EMAIL_DOMAINS.map(domain =>
                   and(
                     eq(kilocode_users.hosted_domain, domain),
                     like(kilocode_users.google_user_email, `%@${domain}`)
@@ -2192,6 +2590,136 @@ export const adminRouter = createTRPCRouter({
         return candidates;
       }),
 
+    searchKFactoryCandidates: superadminProcedure
+      .input(SearchKFactoryCandidatesSchema)
+      .query(async ({ input }) => {
+        const escaped = input.query.replace(/[%_\\]/g, '\\$&');
+        return db
+          .select(platformAdminUserColumns)
+          .from(kilocode_users)
+          .where(
+            or(
+              ilike(kilocode_users.google_user_email, `%${escaped}%`),
+              ilike(kilocode_users.google_user_name, `%${escaped}%`),
+              eq(kilocode_users.id, input.query)
+            )
+          )
+          .orderBy(asc(kilocode_users.google_user_email), asc(kilocode_users.id))
+          .limit(20);
+      }),
+
+    setKFactoryAccess: superadminProcedure
+      .meta({ adminAudit: { kind: 'handler', actions: ['admin.kfactory_access.set'] } })
+      .input(SetKFactoryAccessSchema)
+      .mutation(async ({ input, ctx }) => {
+        setAdminAuditTarget(userActionTarget(input.userId));
+        const actorId = ctx.user.id;
+        const targetId = input.userId;
+        const outcome = await withWebAuthorityWriter(async tx => {
+          const lockIds = [...new Set([actorId, targetId])].sort();
+          const lockedRows = await tx
+            .select()
+            .from(kilocode_users)
+            .where(inArray(kilocode_users.id, lockIds))
+            .orderBy(asc(kilocode_users.id))
+            .for('update');
+
+          const actor = lockedRows.find(row => row.id === actorId);
+          const target = lockedRows.find(row => row.id === targetId);
+
+          if (!actor || isBlockedAccount(actor) || !userIsSuperadmin(actor)) {
+            throw new TRPCError({ code: 'FORBIDDEN', message: 'Superadmin access required' });
+          }
+          if (!target) {
+            throw new TRPCError({ code: 'NOT_FOUND', message: 'Target user not found' });
+          }
+
+          const previous = {
+            canAccessFactory: target.can_access_factory,
+          };
+          if (target.can_access_factory === input.canAccessFactory) {
+            return {
+              changed: false as const,
+              user: toPlatformAdminUser(target),
+              previous,
+              revokedDeviceSessionIds: [] as string[],
+            };
+          }
+
+          await enqueueUserAuthority(
+            tx,
+            target.id,
+            {
+              kind: 'end-browser-sessions',
+              body: { actor: `admin:${actor.id}`, reason: 'staff_signout' },
+            },
+            {
+              kind: 'revoke-api-credentials',
+              body: { actor: `admin:${actor.id}`, reason: 'staff_api_reset' },
+            }
+          );
+
+          const [updatedTarget] = await tx
+            .update(kilocode_users)
+            .set({
+              can_access_factory: input.canAccessFactory,
+              web_session_pepper: crypto.randomUUID(),
+              api_token_pepper: crypto.randomUUID(),
+            })
+            .where(eq(kilocode_users.id, target.id))
+            .returning();
+
+          if (!updatedTarget) {
+            throw new TRPCError({
+              code: 'INTERNAL_SERVER_ERROR',
+              message: 'Failed to update target user',
+            });
+          }
+
+          const revokedDeviceSessionIds = await revokeUserSessions(tx, target.id, {
+            stepUp: 'permission_change',
+            deviceSession: 'staff_pepper_rotation',
+          });
+
+          await tx.insert(user_admin_notes).values({
+            kilo_user_id: target.id,
+            admin_kilo_user_id: actor.id,
+            note_content: input.canAccessFactory
+              ? 'Granted KFactory access.'
+              : 'Revoked KFactory access.',
+          });
+
+          return {
+            changed: true as const,
+            user: toPlatformAdminUser(updatedTarget),
+            previous,
+            revokedDeviceSessionIds,
+          };
+        });
+
+        if (outcome.changed && outcome.revokedDeviceSessionIds.length > 0) {
+          for (const sessionId of outcome.revokedDeviceSessionIds) {
+            invalidateDeviceSession(sessionId);
+          }
+          await scheduleDeviceSessionRealtimeClose({ kiloUserId: targetId });
+        }
+
+        await recordAdminAction(ctx, {
+          action: 'admin.kfactory_access.set',
+          target: userActionTarget(targetId),
+          message: !outcome.changed
+            ? 'KFactory access already as requested'
+            : input.canAccessFactory
+              ? 'Granted KFactory access'
+              : 'Revoked KFactory access',
+          metadata: outcome.changed
+            ? { canAccessFactory: input.canAccessFactory, previous: outcome.previous }
+            : { canAccessFactory: input.canAccessFactory, changed: false },
+        });
+
+        return { changed: outcome.changed, user: outcome.user };
+      }),
+
     setPlatformAdminAccess: superadminProcedure
       .meta({ adminAudit: { kind: 'handler', actions: ['admin.platform_access.set'] } })
       .input(SetPlatformAdminAccessSchema)
@@ -2208,7 +2736,7 @@ export const adminRouter = createTRPCRouter({
         }
 
         const updateAccess = async (serializeSuperadminRemoval: boolean) =>
-          db.transaction(async tx => {
+          withWebAuthorityWriter(async tx => {
             if (serializeSuperadminRemoval) {
               await lockSuperadminMembership(tx);
             }
@@ -2276,6 +2804,7 @@ export const adminRouter = createTRPCRouter({
                       can_view_sessions: false,
                       can_manage_credits: false,
                       can_export_api_request_logs: false,
+                      can_use_internal_read_proxy: false,
                       web_session_pepper: crypto.randomUUID(),
                       api_token_pepper: crypto.randomUUID(),
                     }
@@ -2290,16 +2819,38 @@ export const adminRouter = createTRPCRouter({
               });
             }
 
+            let revokedReadProxyRow: ReadProxyRevocationRow | undefined;
             if (!input.isAdmin) {
               await revokeOpenSupportGrants(tx, {
                 actorKiloUserId: target.id,
                 reason: 'platform admin access revoked',
                 performedByKiloUserId: actor.id,
               });
+              const revoked = await revokeInternalReadProxyForSubjects(
+                tx,
+                [target.id],
+                'admin_demoted',
+                {
+                  unconditional: true,
+                }
+              );
+              const inserted = revoked[0];
+              if (inserted) {
+                revokedReadProxyRow = {
+                  id: inserted.operationId,
+                  user_id: inserted.userId,
+                  target_generation: inserted.generation,
+                  reason: 'admin_demoted',
+                };
+              }
             }
             // The session pepper and API pepper rotated above, so every step-up
-            // proof bound to the old credentials is no longer usable.
-            await revokeStepUpProofs(target.id, 'role_change', tx);
+            // proof bound to the old credentials is no longer usable, and the
+            // local device sessions minted under them are evicted with it.
+            const revokedDeviceSessionIds = await revokeUserSessions(tx, target.id, {
+              stepUp: 'role_change',
+              deviceSession: 'staff_pepper_rotation',
+            });
             await enqueueUserAuthority(
               tx,
               target.id,
@@ -2325,6 +2876,8 @@ export const adminRouter = createTRPCRouter({
               retryWithMembershipLock: false as const,
               result: { changed: true as const, user: toPlatformAdminUser(updatedTarget) },
               previous: adminRoleSnapshot(target),
+              revokedReadProxyRow,
+              revokedDeviceSessionIds,
             };
           });
 
@@ -2338,7 +2891,27 @@ export const adminRouter = createTRPCRouter({
             message: 'Failed to serialize superadmin revocation',
           });
         }
-
+        const revokedRow =
+          'revokedReadProxyRow' in attempt ? attempt.revokedReadProxyRow : undefined;
+        const attemptRevokedSessions =
+          'revokedDeviceSessionIds' in attempt ? (attempt.revokedDeviceSessionIds ?? []) : [];
+        if (attempt.result.changed && attemptRevokedSessions.length > 0) {
+          for (const sessionId of attemptRevokedSessions) {
+            invalidateDeviceSession(sessionId);
+          }
+          await scheduleDeviceSessionRealtimeClose({ kiloUserId: targetId });
+        }
+        if (attempt.result.changed && revokedRow) {
+          try {
+            after(async () => {
+              await deliverReadProxyRevocationRow(revokedRow, {
+                deadlineMs: Date.now() + 8_000,
+              }).catch(() => undefined);
+            });
+          } catch {
+            // Outside a Next.js request scope (e.g. direct tRPC caller in tests); recurring cron drains outbox.
+          }
+        }
         // user_admin_notes can be deleted by any admin, so the audit row is the
         // durable record of role changes.
         await recordAdminAction(ctx, {
@@ -2372,7 +2945,7 @@ export const adminRouter = createTRPCRouter({
           });
         }
 
-        const outcome = await db.transaction(async tx => {
+        const outcome = await withWebAuthorityWriter(async tx => {
           if (input.permissions.isSuperadmin !== undefined) {
             await lockSuperadminMembership(tx);
           }
@@ -2418,18 +2991,66 @@ export const adminRouter = createTRPCRouter({
               input.permissions.canExportApiRequestLogs !== target.can_export_api_request_logs && {
                 can_export_api_request_logs: input.permissions.canExportApiRequestLogs,
               }),
+            ...(input.permissions.canUseInternalReadProxy !== undefined &&
+              input.permissions.canUseInternalReadProxy !== target.can_use_internal_read_proxy && {
+                can_use_internal_read_proxy: input.permissions.canUseInternalReadProxy,
+              }),
+            ...(input.permissions.canAccessFactory !== undefined &&
+              input.permissions.canAccessFactory !== target.can_access_factory && {
+                can_access_factory: input.permissions.canAccessFactory,
+              }),
           };
 
           if (Object.keys(changes).length === 0) {
             return {
               result: { changed: false as const, user: toPlatformAdminUser(target) },
               audit: null,
+              revokedReadProxyRow: undefined,
             };
           }
 
           if (changes.is_super_admin === false) {
             await assertNotLastUnblockedSuperadmin(tx, target);
           }
+
+          // The direct revocation and the authority enqueue run BEFORE the
+          // user update flips `can_use_internal_read_proxy`: the enqueue's
+          // read-proxy bump judges the pre-change entitlement, so granting
+          // proxy access enqueues no revocation (and bumps no generation),
+          // while revoking still bumps exactly once via the direct call
+          // (the enqueue's own bump then dedupes on this transaction).
+          let revokedReadProxyRow: ReadProxyRevocationRow | undefined;
+          if (changes.can_use_internal_read_proxy === false) {
+            const revoked = await revokeInternalReadProxyForSubjects(
+              tx,
+              [target.id],
+              'permission_revoked',
+              {
+                unconditional: true,
+              }
+            );
+            const inserted = revoked[0];
+            if (inserted) {
+              revokedReadProxyRow = {
+                id: inserted.operationId,
+                user_id: inserted.userId,
+                target_generation: inserted.generation,
+                reason: 'permission_revoked',
+              };
+            }
+          }
+          await enqueueUserAuthority(
+            tx,
+            target.id,
+            {
+              kind: 'end-browser-sessions',
+              body: { actor: `admin:${ctx.user.id}`, reason: 'staff_signout' },
+            },
+            {
+              kind: 'revoke-api-credentials',
+              body: { actor: `admin:${ctx.user.id}`, reason: 'staff_api_reset' },
+            }
+          );
 
           const [updatedTarget] = await tx
             .update(kilocode_users)
@@ -2448,20 +3069,19 @@ export const adminRouter = createTRPCRouter({
             });
           }
 
-          await revokeStepUpProofs(target.id, 'permission_change', tx);
-          await enqueueUserAuthority(
-            tx,
-            target.id,
-            {
-              kind: 'end-browser-sessions',
-              body: { actor: `admin:${ctx.user.id}`, reason: 'staff_signout' },
-            },
-            {
-              kind: 'revoke-api-credentials',
-              body: { actor: `admin:${ctx.user.id}`, reason: 'staff_api_reset' },
-            }
-          );
-
+          // An emergency grant is self-issued super-admin authority, so it ends with the role.
+          if (changes.is_super_admin === false) {
+            await revokeOpenSupportGrants(tx, {
+              actorKiloUserId: target.id,
+              reason: 'superadmin access revoked',
+              performedByKiloUserId: actor.id,
+              grantKind: 'emergency',
+            });
+          }
+          const revokedDeviceSessionIds = await revokeUserSessions(tx, target.id, {
+            stepUp: 'permission_change',
+            deviceSession: 'staff_pepper_rotation',
+          });
           const notes = [
             changes.is_super_admin !== undefined &&
               (changes.is_super_admin
@@ -2479,6 +3099,14 @@ export const adminRouter = createTRPCRouter({
               (changes.can_export_api_request_logs
                 ? 'Granted API request log export access.'
                 : 'Revoked API request log export access.'),
+            changes.can_use_internal_read_proxy !== undefined &&
+              (changes.can_use_internal_read_proxy
+                ? 'Granted internal read proxy access.'
+                : 'Revoked internal read proxy access.'),
+            changes.can_access_factory !== undefined &&
+              (changes.can_access_factory
+                ? 'Granted KFactory access.'
+                : 'Revoked KFactory access.'),
           ].filter((note): note is string => typeof note === 'string');
 
           await tx.insert(user_admin_notes).values(
@@ -2492,9 +3120,34 @@ export const adminRouter = createTRPCRouter({
           return {
             result: { changed: true as const, user: toPlatformAdminUser(updatedTarget) },
             audit: { notes, changes, previous: adminRoleSnapshot(target) },
+            revokedReadProxyRow,
+            revokedDeviceSessionIds,
           };
         });
-
+        const outcomeRevokedSessions =
+          'revokedDeviceSessionIds' in outcome ? (outcome.revokedDeviceSessionIds ?? []) : [];
+        if (outcome.result.changed && outcomeRevokedSessions.length > 0) {
+          for (const sessionId of outcomeRevokedSessions) {
+            invalidateDeviceSession(sessionId);
+          }
+          await scheduleDeviceSessionRealtimeClose({ kiloUserId: targetId });
+        }
+        const revokedRow = outcome.revokedReadProxyRow;
+        if (
+          outcome.result.changed &&
+          outcome.audit?.changes.can_use_internal_read_proxy === false &&
+          revokedRow
+        ) {
+          try {
+            after(async () => {
+              await deliverReadProxyRevocationRow(revokedRow, {
+                deadlineMs: Date.now() + 8_000,
+              }).catch(() => undefined);
+            });
+          } catch {
+            // Outside a Next.js request scope (e.g. direct tRPC caller in tests); recurring cron drains outbox.
+          }
+        }
         await recordAdminAction(ctx, {
           action: 'admin.permissions.set',
           target: userActionTarget(targetId),
@@ -2588,11 +3241,12 @@ export const adminRouter = createTRPCRouter({
       const conditions = [];
 
       if (search) {
+        const escapedSearch = escapeLikePattern(search);
         conditions.push(
           or(
-            ilike(modelStats.name, `%${search}%`),
-            ilike(modelStats.openrouterId, `%${search}%`),
-            ilike(modelStats.slug, `%${search}%`)
+            ilike(modelStats.name, `%${escapedSearch}%`),
+            ilike(modelStats.openrouterId, `%${escapedSearch}%`),
+            ilike(modelStats.slug, `%${escapedSearch}%`)
           )
         );
       }
@@ -2684,8 +3338,7 @@ export const adminRouter = createTRPCRouter({
           .returning();
 
         if (newModel) setAdminAuditTarget({ type: 'model', id: newModel.id });
-        invalidateModelStatsCache();
-        revalidatePath('/api/models/stats');
+        invalidateAndRevalidateModelStats();
 
         return newModel;
       }),
@@ -2715,8 +3368,7 @@ export const adminRouter = createTRPCRouter({
           });
         }
 
-        invalidateModelStatsCache();
-        revalidatePath('/api/models/stats');
+        invalidateAndRevalidateModelStats();
 
         return updatedModel;
       }),
@@ -2747,9 +3399,7 @@ export const adminRouter = createTRPCRouter({
     bustCache: adminProcedure
       .meta({ adminAudit: { kind: 'declarative', action: 'model_stats.cache.bust' } })
       .mutation(() => {
-        invalidateModelStatsCache();
-        revalidatePath('/api/models/stats');
-        revalidatePath('/api/models/stats/[slug]', 'page');
+        invalidateAndRevalidateModelStats();
         return { success: true, message: 'Cache busted successfully' };
       }),
   }),
@@ -2791,7 +3441,8 @@ export const adminRouter = createTRPCRouter({
         return refreshMetadataCache();
       }),
     getLastSync: adminProcedure.query(async () => {
-      const [[latest], [syncState], [metadataCache]] = await Promise.all([
+      const now = new Date();
+      const [[latest], [syncState], [metadataCache], staleMetadataSources] = await Promise.all([
         db
           .select({ data: modelsByProvider.data })
           .from(modelsByProvider)
@@ -2812,8 +3463,8 @@ export const adminRouter = createTRPCRouter({
             oldestUpdatedAt: min(ai_gateway_metadata_cache.updated_at),
           })
           .from(ai_gateway_metadata_cache),
+        findStaleMetadataCacheSources(now, MAX_LISTED_STALE_METADATA_SOURCES),
       ]);
-      const now = new Date();
       const completedAt = parseIsoTimestamp(syncState?.lastCompletedAt ?? null);
       const directByokCompletedAt = parseIsoTimestamp(syncState?.directByokLastCompletedAt ?? null);
       const metadataCacheNewestUpdatedAt = parseIsoTimestamp(
@@ -2830,6 +3481,13 @@ export const adminRouter = createTRPCRouter({
         metadata_cache_newest_updated_at: metadataCacheNewestUpdatedAt?.toISOString() ?? null,
         metadata_cache_newest_updated_stale: isSyncStale(metadataCacheNewestUpdatedAt, now),
         metadata_cache_oldest_updated_at: metadataCacheOldestUpdatedAt?.toISOString() ?? null,
+        metadata_cache_stale_source_count: staleMetadataSources.count,
+        metadata_cache_stale_oldest_updated_at:
+          staleMetadataSources.oldestUpdatedAt?.toISOString() ?? null,
+        metadata_cache_stale_sources: staleMetadataSources.sources.map(source => ({
+          url: source.url,
+          updated_at: source.updatedAt?.toISOString() ?? null,
+        })),
         total_providers: latest?.data.total_providers ?? null,
         total_models: latest?.data.total_models ?? null,
       };
@@ -2837,19 +3495,7 @@ export const adminRouter = createTRPCRouter({
   }),
 
   apiRequestLog: createTRPCRouter({
-    getSummary: apiRequestLogExporterProcedure.query(async () => {
-      const [summary] = await db
-        .select({
-          recordCount: count(),
-          sizeBytes: sql<number>`pg_total_relation_size('api_request_log_2'::regclass)`.mapWith(
-            Number
-          ),
-          oldestCreatedAt: min(api_request_log_2.created_at),
-        })
-        .from(api_request_log_2);
-
-      return summary;
-    }),
+    checkAccess: apiRequestLogExporterProcedure.query(() => ({ ok: true as const })),
   }),
 
   alerting: adminAlertingRouter,
@@ -2866,22 +3512,14 @@ export const adminRouter = createTRPCRouter({
         z.object({
           cloud_agent_session_id: z
             .string()
-            .regex(/^(agent|workspace)_/, 'Invalid cloud agent session ID'),
+            .refine(
+              s => CLOUD_AGENT_SESSION_PREFIXES.some(prefix => s.startsWith(prefix)),
+              'Invalid cloud agent session ID'
+            ),
         })
       )
       .query(async ({ input }) => {
-        // Check v1 first
-        const [v1] = await db
-          .select({ session_id: cliSessions.session_id })
-          .from(cliSessions)
-          .where(eq(cliSessions.cloud_agent_session_id, input.cloud_agent_session_id))
-          .limit(1);
-
-        if (v1) {
-          return { session_id: v1.session_id };
-        }
-
-        // Then check v2
+        // Check v2 first so a legacy v1 row cannot shadow a v2 cloud agent session.
         const [v2] = await db
           .select({ session_id: cli_sessions_v2.session_id })
           .from(cli_sessions_v2)
@@ -2890,6 +3528,17 @@ export const adminRouter = createTRPCRouter({
 
         if (v2) {
           return { session_id: v2.session_id };
+        }
+
+        // Then check legacy v1
+        const [v1] = await db
+          .select({ session_id: cliSessions.session_id })
+          .from(cliSessions)
+          .where(eq(cliSessions.cloud_agent_session_id, input.cloud_agent_session_id))
+          .limit(1);
+
+        if (v1) {
+          return { session_id: v1.session_id };
         }
 
         throw new TRPCError({
@@ -2902,9 +3551,15 @@ export const adminRouter = createTRPCRouter({
       .input(z.object({ session_id: sessionIdSchema }))
       .query(async ({ input }) => {
         if (isNewSession(input.session_id)) {
-          // V2 session — query cli_sessions_v2
+          // V2 session — query cli_sessions_v2. The generated briefing and live summary quote
+          // the conversation, whose reads are audited content views, so metadata leaves them out.
+          const {
+            briefing_excerpt: _briefingExcerpt,
+            live_summary: _liveSummary,
+            ...metadataColumns
+          } = getTableColumns(cli_sessions_v2);
           const [session] = await db
-            .select()
+            .select(metadataColumns)
             .from(cli_sessions_v2)
             .where(eq(cli_sessions_v2.session_id, input.session_id))
             .limit(1);
@@ -2997,19 +3652,64 @@ export const adminRouter = createTRPCRouter({
       }),
 
     getMessages: sessionViewerProcedure
-      .input(z.object({ session_id: sessionIdSchema }))
+      .input(z.object({ session_id: sessionIdSchema, reason: sessionViewReasonSchema }))
       .query(async ({ input, ctx }) => {
         if (isNewSession(input.session_id)) {
-          const [session] = await db
+          // The workspace manifest is the authority on a hosted chat's owner and tenant; the
+          // manifest-first read keeps the retired row from choosing the transcript's tenant and
+          // source while both exist. The retired row is only the transition fallback.
+          const [placement] = await db
             .select({
-              sessionId: cli_sessions_v2.session_id,
-              userId: cli_sessions_v2.kilo_user_id,
-              organizationId: cli_sessions_v2.organization_id,
-              version: cli_sessions_v2.version,
+              userId: cloud_agent_worktrees.kilo_user_id,
+              organizationId: cloud_agent_worktrees.organization_id,
+              sessionManifest: cloud_agent_worktrees.session_manifest,
             })
-            .from(cli_sessions_v2)
-            .where(eq(cli_sessions_v2.session_id, input.session_id))
+            .from(cloud_agent_worktrees)
+            .where(
+              and(
+                isNull(cloud_agent_worktrees.deletion_started_at),
+                isNull(cloud_agent_worktrees.deletion_completed_at),
+                manifestContainsSessionValue('sessionId', input.session_id)
+              )
+            )
             .limit(1);
+          const placementEntry =
+            placement === undefined
+              ? undefined
+              : readWorktreeSessionManifest(placement.sessionManifest).find(
+                  candidate => candidate.sessionId === input.session_id
+                );
+          let session:
+            | {
+                sessionId: string;
+                userId: string;
+                organizationId: string | null;
+                version: number;
+                cloudAgentSessionId: string | null;
+              }
+            | undefined;
+          if (placement !== undefined && placementEntry !== undefined) {
+            session = {
+              sessionId: input.session_id,
+              userId: placement.userId,
+              organizationId: placement.organizationId,
+              version: CLI_SESSION_VERSION_BY_RUNTIME_HARNESS.kilo2,
+              cloudAgentSessionId: placementEntry.cloudAgentSessionId,
+            };
+          } else {
+            const [legacy] = await db
+              .select({
+                sessionId: cli_sessions_v2.session_id,
+                userId: cli_sessions_v2.kilo_user_id,
+                organizationId: cli_sessions_v2.organization_id,
+                version: cli_sessions_v2.version,
+                cloudAgentSessionId: cli_sessions_v2.cloud_agent_session_id,
+              })
+              .from(cli_sessions_v2)
+              .where(eq(cli_sessions_v2.session_id, input.session_id))
+              .limit(1);
+            session = legacy;
+          }
 
           if (!session) {
             throw new TRPCError({
@@ -3019,34 +3719,72 @@ export const adminRouter = createTRPCRouter({
           }
 
           await recordSessionContentView(ctx, 'cloud_agent_session.messages.view', {
-            sessionId: input.session_id,
+            sessionId: session.sessionId,
             ownerKiloUserId: session.userId,
+            reason: input.reason,
           });
 
-          try {
-            const transcript = await fetchSessionTranscript(session);
+          const read = await readSessionTranscriptForDisplay(session);
+
+          for (const failure of read.failures) {
+            if (failure.source === 'transcript') {
+              console.error('[SessionTraces] Failed to fetch v2 session snapshot', {
+                sessionId: input.session_id,
+                error: failure.error,
+              });
+            } else if (failure.source === 'cloud-agent') {
+              console.error('[SessionTraces] Failed to fetch Cloud Agent session history', {
+                sessionId: input.session_id,
+                error: failure.error,
+              });
+            } else {
+              console.error('[SessionTraces] Failed to fetch v2 session history', {
+                event: 'admin_session_trace_ingest_history_failed',
+                sessionId: input.session_id,
+                error: failure.error,
+              });
+            }
+          }
+
+          if (read.messages.length > 0) {
             return {
-              messages:
-                transcript?.source === 'ingest'
-                  ? sortSessionMessagesForDisplay(transcript.messages)
-                  : (transcript?.messages ?? []),
-              ...(transcript?.source === 'sync' && transcript.incompleteMessageCount > 0
-                ? { incompleteMessageCount: transcript.incompleteMessageCount }
+              messages: read.messages,
+              ...(read.incompleteMessageCount > 0
+                ? { incompleteMessageCount: read.incompleteMessageCount }
                 : {}),
               format: 'v2' as const,
             };
-          } catch (error) {
-            console.error('[SessionTraces] Failed to fetch v2 session snapshot', {
-              sessionId: input.session_id,
-              error,
-            });
-            return { messages: [], format: 'v2' as const };
           }
+
+          if (read.incompleteMessageCount > 0) {
+            return {
+              messages: [],
+              incompleteMessageCount: read.incompleteMessageCount,
+              format: 'v2' as const,
+            };
+          }
+
+          if (read.failures.length > 0) {
+            throw new TRPCError({
+              code: 'BAD_GATEWAY',
+              message: `Failed to load the session transcript: ${describeTranscriptFailure(
+                read.failures[0]?.error
+              )}`,
+            });
+          }
+
+          return {
+            messages: [],
+            format: 'v2' as const,
+          };
         }
 
         // V1 session — original logic
         const [session] = await db
           .select({
+            // The uuid column returns its canonical spelling, so an uppercase
+            // request never splits the coalescing key or the audit metadata.
+            sessionId: cliSessions.session_id,
             ui_messages_blob_url: cliSessions.ui_messages_blob_url,
             kilo_user_id: cliSessions.kilo_user_id,
           })
@@ -3062,8 +3800,9 @@ export const adminRouter = createTRPCRouter({
         }
 
         await recordSessionContentView(ctx, 'cloud_agent_session.messages.view', {
-          sessionId: input.session_id,
+          sessionId: session.sessionId,
           ownerKiloUserId: session.kilo_user_id,
+          reason: input.reason,
         });
 
         if (!session.ui_messages_blob_url) {
@@ -3079,7 +3818,7 @@ export const adminRouter = createTRPCRouter({
       }),
 
     getApiConversationHistory: sessionViewerProcedure
-      .input(z.object({ session_id: sessionIdSchema }))
+      .input(z.object({ session_id: sessionIdSchema, reason: sessionViewReasonSchema }))
       .query(async ({ input, ctx }) => {
         if (isNewSession(input.session_id)) {
           // V2 sessions have no separate raw API conversation history
@@ -3089,6 +3828,7 @@ export const adminRouter = createTRPCRouter({
         // V1 session — original logic
         const [session] = await db
           .select({
+            sessionId: cliSessions.session_id,
             api_conversation_history_blob_url: cliSessions.api_conversation_history_blob_url,
             kilo_user_id: cliSessions.kilo_user_id,
           })
@@ -3108,8 +3848,9 @@ export const adminRouter = createTRPCRouter({
         }
 
         await recordSessionContentView(ctx, 'cloud_agent_session.api_history.view', {
-          sessionId: input.session_id,
+          sessionId: session.sessionId,
           ownerKiloUserId: session.kilo_user_id,
+          reason: input.reason,
         });
 
         try {
@@ -3133,19 +3874,25 @@ export const adminRouter = createTRPCRouter({
   bulkUserCredits: bulkUserCreditsRouter,
   creditCampaigns: creditCampaignsRouter,
   internalBotUsers: adminInternalBotUsersRouter,
+  serviceAccounts: adminServiceAccountsRouter,
   cloudBillingSkus: cloudBillingSkusRouter,
   emailTesting: emailTestingRouter,
   botRequests: adminBotRequestsRouter,
   extendClawTrial: extendClawTrialRouter,
   customLlm: adminCustomLlmRouter,
   gatewayConfig: adminGatewayConfigRouter,
+  usageBackfill: adminUsageBackfillRouter,
   autoFreeConfig: adminAutoFreeConfigRouter,
   gatewayModelLists: adminGatewayModelListsRouter,
   enkryptCalls: adminEnkryptCallsRouter,
   vercelModelIdOverrides: adminVercelModelIdOverridesRouter,
   preferredProviderOrder: adminPreferredProviderOrderRouter,
+  byokOnlyProviders: adminByokOnlyProvidersRouter,
   customPricing: adminCustomPricingRouter,
   blacklistDomains: adminBlacklistDomainsRouter,
+  chatGptReservations: adminChatGptReservationsRouter,
+  claudeBilling: adminClaudeBillingRouter,
+
   requestLoggingOptIns: adminRequestLoggingOptInsRouter,
   bulkBlock: adminBulkBlockRouter,
   kiloPass: adminKiloPassRouter,
@@ -3153,12 +3900,12 @@ export const adminRouter = createTRPCRouter({
   disputes: adminStripeDisputesRouter,
   earlyFraudWarnings: adminStripeEarlyFraudWarningsRouter,
   actionAuditLogs: adminActionAuditLogsRouter,
+  maintenance: adminMaintenanceRouter,
   // Key kept as `securityAdvisorContent` for tRPC client compatibility —
   // admin UI consumers reference `trpc.admin.securityAdvisorContent.*`.
   // Backing router renamed to `adminShellSecurityContentRouter` as part of
   // the shell-security rebrand; the key/symbol asymmetry is intentional.
   securityAdvisorContent: adminShellSecurityContentRouter,
-  modelTraffic: adminModelTrafficRouter,
   modelEvalIngest: adminModelEvalIngestRouter,
   userDataExports: adminUserDataExportsRouter,
   userDeletionQueue: adminUserDeletionQueueRouter,

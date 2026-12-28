@@ -5,6 +5,7 @@ import { Pressable, View } from 'react-native';
 import { FormField } from '@/components/ui/form-field';
 import { Eye, EyeOff } from '@/components/ui/icons';
 import { Text } from '@/components/ui/text';
+import { COMPACT_H11_HIT_SLOP_DP } from '@/lib/a11y/tap-target';
 import { useThemeColors } from '@/lib/hooks/use-theme-colors';
 
 export function BackendHeadersField({
@@ -48,6 +49,7 @@ export function BackendHeadersField({
         </View>
       )}
       <Pressable
+        hitSlop={COMPACT_H11_HIT_SLOP_DP}
         className="min-h-11 flex-row items-center gap-2 self-start px-1 active:opacity-70"
         accessibilityRole="button"
         accessibilityLabel={revealLabel}

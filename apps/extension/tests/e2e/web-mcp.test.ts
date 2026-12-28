@@ -9,6 +9,7 @@ import {
   setExtensionStorage,
   startFixtureServer,
 } from './extension-context-fixture';
+import { submitAgentMessage } from './agent-composer-e2e-helpers';
 
 const WEB_MCP_SETTINGS_STORAGE_KEY = 'kiloWebMcpSettings';
 
@@ -74,7 +75,7 @@ const waitForRegisteredTool = async (page: Page): Promise<void> => {
 
           return Array.isArray(tools) ? tools.length : 0;
         }),
-      { timeout: 5000 }
+      { timeout: 15_000 }
     )
     .toBeGreaterThan(0);
 };
@@ -147,8 +148,7 @@ test('safe mode omits the page double tool when WebMCP in safe mode is off', asy
     await seedExtensionAuth(sidePanel);
     await sidePanel.reload();
 
-    await sidePanel.getByLabel('Message agent').fill('What tools are available?');
-    await sidePanel.getByLabel('Message agent').press('Enter');
+    await submitAgentMessage(sidePanel, 'What tools are available?');
 
     await expect(sidePanel.getByText('I will read the page.')).toBeVisible();
     expect(getGatewayToolNames(seenChatBodies[0])).not.toContain('double');
@@ -207,8 +207,7 @@ test('safe mode exposes and executes the page double tool when WebMCP in safe mo
     });
     await sidePanel.reload();
 
-    await sidePanel.getByLabel('Message agent').fill('Double 21.');
-    await sidePanel.getByLabel('Message agent').press('Enter');
+    await submitAgentMessage(sidePanel, 'Double 21.');
 
     // The page executed the tool and the panel shows the completed exchange.
     await expect(sidePanel.getByText('double completed')).toBeVisible();
@@ -267,8 +266,7 @@ test('dangerous mode sends the page double tool while the setting stays off', as
 
     await sidePanel.getByRole('button', { name: /Safe mode/u }).click();
     await sidePanel.getByRole('button', { name: 'Dangerous' }).click();
-    await sidePanel.getByLabel('Message agent').fill('What tools are available?');
-    await sidePanel.getByLabel('Message agent').press('Enter');
+    await submitAgentMessage(sidePanel, 'What tools are available?');
 
     await expect(sidePanel.getByText('I will read the page.')).toBeVisible();
     expect(getGatewayToolNames(seenChatBodies[0])).toContain('double');

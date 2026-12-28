@@ -1,7 +1,8 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import {
   MAX_WORKTREE_CHANGES_FILES,
   MAX_WORKTREE_CHANGES_BYTES,
+  MAX_WORKTREE_FILE_BYTES,
   worktreeRecoverySchema,
   worktreeSnapshotCaptureSchema,
   type WorktreeSnapshotCapture,
@@ -260,6 +261,50 @@ describe('flattenGroupedSnapshot', () => {
     const flat = flatten(grouped([{ ...web, capture: capture(7, 'b', ['a.ts'], true) }]));
     expect(flat?.capture.summary.truncated).toBe(true);
     expect(flat?.repositories?.[0]?.truncated).toBe(true);
+  });
+
+  it('rejects captures whose file records exceed the saved file budget', () => {
+    const oversizedCapture: WorktreeSnapshotCapture = {
+      ...web.capture,
+      files: web.capture.files.map(record => ({
+        ...record,
+        diff: { status: 'available' as const, patch: 'x'.repeat(MAX_WORKTREE_FILE_BYTES) },
+      })),
+    };
+    expect(worktreeSnapshotCaptureSchema.safeParse(oversizedCapture).success).toBe(false);
+    expect(parseReportedSnapshot(oversizedCapture, '/workspace/web', undefined)).toBeNull();
+    const oversizedGroup = grouped([{ ...web, capture: oversizedCapture }]);
+    expect(groupedWorktreeSnapshotSchema.safeParse(oversizedGroup).success).toBe(false);
+    expect(parseReportedSnapshot(oversizedGroup, '/workspace', route)).toBeNull();
+  });
+
+  it('validates and flattens grouped snapshots without JSON.stringify or TextEncoder encoding', () => {
+    const input = grouped([
+      {
+        ...web,
+        capture: {
+          ...web.capture,
+          recovery: {
+            files: [{ path: 'src/a.ts', status: 'modified', patch: 'net patch' }],
+          },
+        },
+      },
+      api,
+    ]);
+    const stringify = vi.spyOn(JSON, 'stringify');
+    const encode = vi.spyOn(TextEncoder.prototype, 'encode');
+    try {
+      const parsed = groupedWorktreeSnapshotSchema.safeParse(input);
+      expect(parsed.success).toBe(true);
+      if (!parsed.success) return;
+      expect(flattenGroupedSnapshot(parsed.data, '/workspace', route)).not.toBeNull();
+      expect(parseReportedSnapshot(input, '/workspace', route)).not.toBeNull();
+      expect(stringify).not.toHaveBeenCalled();
+      expect(encode).not.toHaveBeenCalled();
+    } finally {
+      stringify.mockRestore();
+      encode.mockRestore();
+    }
   });
 });
 

@@ -17,9 +17,31 @@
  *   --batch-size=<n>                  Rows per UPDATE statement (default 1000).
  *   --execute                         Write. Without it, the command prints counts only.
  *   --yes                             Skip the interactive confirmation of --execute.
+ *   --retry-realtime-closes           Also enqueue durable realtime-close
+ *                                     outbox rows for sessions an earlier run
+ *                                     already revoked, even when no live
+ *                                     sessions remain, and report the outbox
+ *                                     pending/sending/failed counts.
+ *   --require-realtime-close          Exit 1 when any secret-rotation session
+ *                                     is missing outbox rows for a receiver
+ *                                     or has a terminally failed close, so
+ *                                     the run cannot pass while sockets may
+ *                                     still be open. Also runs the enqueue
+ *                                     pass over every session this reason
+ *                                     already revoked, so previously revoked
+ *                                     sockets are covered even when no live
+ *                                     sessions remain.
  *
  * Idempotent: a rerun revokes only sessions that are still live, and leaves
- * sessions revoked earlier, for any reason, unchanged. Deletes no rows.
+ * sessions revoked earlier, for any reason, unchanged. Clears legacy delivery
+ * rows for the affected accounts.
+ * Rerun with --retry-realtime-closes --require-realtime-close to retry and
+ * gate the realtime closes after the database revocation has committed.
+ *
+ * This script never sends a realtime close itself: the prod-operator runner
+ * holds no service credentials, so every close is an outbox row under the
+ * `app-dml` lease, delivered later by the web cron drainer. The unconfirmed
+ * close counts therefore report zero by construction.
  *
  * Prints counts, the cutoff, and the database host only: no user ids, emails,
  * session ids, user agents, or token material.
@@ -34,17 +56,33 @@ import { DEVICE_SESSION_CACHE_TTL_MS } from '@kilocode/web-shared/lib/auth/devic
 import {
   DEFAULT_REVOKE_BATCH_SIZE,
   SECRET_ROTATION_REVOKED_REASON,
+  closeSecretRotationRevokedDeviceSessions,
   countLiveDeviceSessions,
   countSecretRotationRevokedSessions,
   revokeAllLiveDeviceSessions,
+  summarizeSecretRotationRealtimeCloses,
+  type SecretRotationRealtimeCloseSummary,
 } from '@/lib/auth/revoke-all-device-sessions';
+import {
+  accumulateUnconfirmedDeviceClosures,
+  emptyUnconfirmedDeviceClosures,
+} from '@/lib/auth/device-session-realtime';
 import { cliConfirm } from './lib/cli-confirm';
 
-type Args = { execute: boolean; yes: boolean; createdBefore: Date; batchSize: number };
+type Args = {
+  execute: boolean;
+  yes: boolean;
+  retryRealtimeCloses: boolean;
+  requireRealtimeClose: boolean;
+  createdBefore: Date;
+  batchSize: number;
+};
 
 function parseArgs(): Args {
   let execute = false;
   let yes = false;
+  let retryRealtimeCloses = false;
+  let requireRealtimeClose = false;
   let createdBefore = new Date();
   let batchSize = DEFAULT_REVOKE_BATCH_SIZE;
 
@@ -53,6 +91,10 @@ function parseArgs(): Args {
       execute = true;
     } else if (arg === '--yes') {
       yes = true;
+    } else if (arg === '--retry-realtime-closes') {
+      retryRealtimeCloses = true;
+    } else if (arg === '--require-realtime-close') {
+      requireRealtimeClose = true;
     } else if (arg.startsWith('--created-before=')) {
       const value = arg.slice('--created-before='.length);
       const parsed = new Date(value);
@@ -75,7 +117,7 @@ function parseArgs(): Args {
     throw new Error('--created-before must not be in the future');
   }
 
-  return { execute, yes, createdBefore, batchSize };
+  return { execute, yes, retryRealtimeCloses, requireRealtimeClose, createdBefore, batchSize };
 }
 
 async function main(): Promise<void> {
@@ -97,37 +139,101 @@ async function main(): Promise<void> {
     return;
   }
 
+  const unconfirmed = emptyUnconfirmedDeviceClosures();
+  let revokedLine: string | null = null;
+  let realtimeClosesEnqueued = 0;
+  // Every close is an outbox row, never a direct send: the runner holds no
+  // service credentials. With either close gate set, one authoritative
+  // enqueue pass below covers every session this reason has revoked before
+  // the cutoff — the ones just revoked and the ones an earlier run revoked
+  // — and the partial unique index dedupes the overlap, so
+  // `--require-realtime-close` verifies previously revoked sessions even
+  // when no live rows remain.
+  const authoritativeClose = args.requireRealtimeClose || args.retryRealtimeCloses;
+
   if (before.total === 0) {
     console.log('Nothing to revoke.');
-    return;
+  } else {
+    if (!args.yes) {
+      if (
+        !(await cliConfirm(
+          `Revoke ${before.total} live device sessions on ${primaryDatabaseHost()}? This signs out every affected device.`
+        ))
+      ) {
+        return;
+      }
+    }
+
+    const result = await revokeAllLiveDeviceSessions({
+      createdBefore: args.createdBefore,
+      batchSize: args.batchSize,
+      realtimeClose: 'enqueue',
+      onBatch: ({ batch, revokedInBatch, revokedTotal }) => {
+        console.log(`Batch ${batch}: revoked ${revokedInBatch} (total ${revokedTotal})`);
+      },
+    });
+    accumulateUnconfirmedDeviceClosures(unconfirmed, result.unconfirmedRealtimeClosures);
+    realtimeClosesEnqueued += result.realtimeClosesEnqueued;
+    revokedLine = `Revoked: ${result.revoked} in ${result.batches} batches`;
   }
 
-  if (!args.yes) {
-    await cliConfirm(
-      `Revoke ${before.total} live device sessions on ${primaryDatabaseHost()}? This signs out every affected device.`
+  let closeSummary: SecretRotationRealtimeCloseSummary | null = null;
+  if (authoritativeClose) {
+    if (before.total === 0 && !args.yes) {
+      if (
+        !(await cliConfirm(
+          `Retry realtime closes for already-revoked device sessions on ${primaryDatabaseHost()}?`
+        ))
+      ) {
+        return;
+      }
+    }
+    const retry = await closeSecretRotationRevokedDeviceSessions({
+      createdBefore: args.createdBefore,
+      batchSize: args.batchSize,
+      realtimeClose: 'enqueue',
+    });
+    accumulateUnconfirmedDeviceClosures(unconfirmed, retry.unconfirmedRealtimeClosures);
+    realtimeClosesEnqueued += retry.realtimeClosesEnqueued;
+    console.log(
+      `Enqueued realtime closes for ${retry.scanned} secret-rotation-revoked device sessions in ${retry.batches} batches`
+    );
+    closeSummary = await summarizeSecretRotationRealtimeCloses(args.createdBefore);
+    console.log(
+      `Realtime closes pending: ${closeSummary.pending}, sending: ${closeSummary.sending}, failed: ${closeSummary.failed}`
     );
   }
+  console.log(`Realtime closes enqueued: ${realtimeClosesEnqueued}`);
 
-  const result = await revokeAllLiveDeviceSessions({
-    createdBefore: args.createdBefore,
-    batchSize: args.batchSize,
-    onBatch: ({ batch, revokedInBatch, revokedTotal }) => {
-      console.log(`Batch ${batch}: revoked ${revokedInBatch} (total ${revokedTotal})`);
-    },
-  });
-
-  const after = await countLiveDeviceSessions(args.createdBefore);
-  const totalWithReason = await countSecretRotationRevokedSessions();
-
-  console.log(`Revoked: ${result.revoked} in ${result.batches} batches`);
-  console.log(`Live device sessions remaining before cutoff: ${after.total}`);
-  console.log(`Sessions with reason ${SECRET_ROTATION_REVOKED_REASON}: ${totalWithReason}`);
+  if (revokedLine !== null) {
+    console.log(revokedLine);
+  }
   console.log(
-    `Refresh is refused immediately. Access tokens signed with the current secret stay usable on a web or gateway instance for at most ${DEVICE_SESSION_CACHE_TTL_MS / 1000}s, until its device-session cache entry expires.`
+    `Unconfirmed realtime device-session closes: session-ingest ${unconfirmed['session-ingest']}, event-service ${unconfirmed['event-service']}`
   );
 
-  if (after.total !== 0) {
-    console.error('Expected no live sessions before the cutoff to remain; rerun the command.');
+  if (revokedLine !== null) {
+    const after = await countLiveDeviceSessions(args.createdBefore);
+    const totalWithReason = await countSecretRotationRevokedSessions();
+    console.log(`Live device sessions remaining before cutoff: ${after.total}`);
+    console.log(`Sessions with reason ${SECRET_ROTATION_REVOKED_REASON}: ${totalWithReason}`);
+    console.log(
+      `Refresh is refused immediately. Access tokens signed with the current secret stay usable on a web or gateway instance for at most ${DEVICE_SESSION_CACHE_TTL_MS / 1000}s, until its device-session cache entry expires.`
+    );
+    if (after.total !== 0) {
+      console.error('Expected no live sessions before the cutoff to remain; rerun the command.');
+      process.exitCode = 1;
+    }
+  }
+
+  if (
+    args.requireRealtimeClose &&
+    closeSummary !== null &&
+    (closeSummary.failed > 0 || closeSummary.coveredTuples < closeSummary.sessions * 2)
+  ) {
+    console.error(
+      'Realtime closes missing or failed for secret-rotation sessions; rerun with --retry-realtime-closes --require-realtime-close.'
+    );
     process.exitCode = 1;
   }
 }

@@ -1623,6 +1623,18 @@ describe('shared dispatch API resolution', () => {
     };
   }
 
+  it('skips the wakeup scenario when a Kilo v2 stack has no wakeup profile', async () => {
+    const scenario = SHARED_SCENARIOS['drain-scheduled-wakeup'];
+    const result = await runSharedScenario(scenario, {
+      config,
+      conversation: scenario.defaultConversation,
+      env: { ...dispatchEnv(), ...localEnvironment(sandboxStub()), kilo2Drain: { ready: true } },
+    });
+
+    expect(result.unsupported).toBe(true);
+    expect(result.message).toContain('cloudWakeups');
+  });
+
   it('injects the callback definition surface when the API argument is omitted', async () => {
     const run = vi.fn(async (a: LifecycleArgs) =>
       passingScenarioResult('callback-completion', a.conversation)
@@ -2238,6 +2250,42 @@ describe('converted load and fault scenarios', () => {
     expect(result.ok).toBe(false);
     expect(result.message).toContain('failed after the control-socket recycle');
     expect(mocks.prepareBrowserSession).toHaveBeenCalledTimes(1);
+  });
+
+  it('process-kill cleanup bounds releaseGate with an AbortSignal', async () => {
+    mocks.prepareBrowserSession.mockReset();
+    mocks.prepareBrowserSession.mockRejectedValue(new Error('prepare failed'));
+    mocks.releaseGate.mockReset();
+    mocks.releaseGate.mockResolvedValue(undefined);
+    const env: ScenarioEnvironment = {
+      profile: 'local-http',
+      requireControlPlaneSession: true,
+      sessionSandbox: {
+        waitForContainer: vi.fn(async () => 'container_1'),
+        currentContainer: vi.fn(async () => 'container_1'),
+      },
+      sandboxFaults: {} as unknown as SandboxFaultObservation,
+      controlPlaneV2: { ready: true },
+      controlPlaneRuntime: {
+        proveNewPlane: vi.fn(async () => ({ instanceId: 'container_1:4242', pid: 4242 })),
+      } as unknown as ScenarioEnvironment['controlPlaneRuntime'],
+    };
+
+    const result = await runSharedScenario(SHARED_SCENARIOS['kilo-kill-recovery'], {
+      config,
+      conversation: SHARED_SCENARIOS['kilo-kill-recovery'].defaultConversation,
+      api: 'unified',
+      timeoutMs: 1_000,
+      env,
+    });
+
+    expect(result.ok).toBe(false);
+    expect(mocks.releaseGate).toHaveBeenCalledTimes(1);
+    expect(mocks.releaseGate).toHaveBeenCalledWith(
+      config.fakeLlmUrl,
+      expect.stringContaining('kill-kilo-kill-recovery-'),
+      expect.any(AbortSignal)
+    );
   });
 });
 

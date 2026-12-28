@@ -1,0 +1,7 @@
+{
+  "jsPlugins": [{ "name": "no-render-browser-globals", "specifier": "../index.ts" }],
+  "categories": { "correctness": "off" },
+  "rules": {
+    "no-render-browser-globals/no-render-browser-globals": "error"
+  }
+}

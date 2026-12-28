@@ -4,6 +4,7 @@ import {
   isDefaultSessionTitle,
   kilo2ConversationSourceSchema,
   publishCloudAgentSessionStatusSchema,
+  sessionLiveSummaryChanged,
   sessionTitleSchema,
   type PublishCloudAgentSessionStatusParams,
   type SessionLiveSummary,
@@ -85,6 +86,12 @@ const storedStatusSchema = z.object({
 export function createSessionListStatusOutbox(input: {
   storage: Pick<DurableObjectStorage, 'kv'>;
   publish: (update: PublishCloudAgentSessionStatusParams) => Promise<void>;
+  /**
+   * The Session Sync summary mirror of the same snapshot: status and activity only, never the
+   * native rename (that is the CLI's title, not the user's override). A failure is recorded by the
+   * sink and does not stop the ingest publication.
+   */
+  publishMetadata?: (update: PublishCloudAgentSessionStatusParams) => Promise<unknown>;
 }) {
   let inFlight: Promise<void> | undefined;
   const current = () => {
@@ -105,7 +112,10 @@ export function createSessionListStatusOutbox(input: {
    * of a rename it already applied. `transcript` is the session card summary
    * and cost total of a Kilo v2 transcript; it rides every snapshot, and a
    * changed summary refreshes at most once per summary window, the first one
-   * at once.
+   * at once. `gitBranch` is a branch the wrapper observed; ingest applies it as
+   * a metadata change and notifies the browser even when the status is the same.
+   * An undelivered snapshot's branch rides a newer status change until a
+   * publication succeeds, so a busy update cannot drop the pending notice.
    */
   function record(
     identity: Pick<
@@ -118,9 +128,18 @@ export function createSessionListStatusOutbox(input: {
       activityAt?: number;
       title?: string;
       transcript?: { liveSummary: SessionLiveSummary; totalCostMicrodollars: number };
+      gitBranch?: string;
+      /** Publish a fresh snapshot even when status and activity are unchanged. */
+      force?: boolean;
     } = {}
   ): void {
     const previous = current();
+    // An undelivered snapshot is still pending: a newer snapshot keeps its
+    // branch until one publication succeeds, so a busy update cannot drop the
+    // only notification of a branch change.
+    const undeliveredBranch =
+      previous !== undefined && previous.dueAt !== null ? previous.update.gitBranch : undefined;
+    const gitBranch = observed.gitBranch ?? undeliveredBranch;
     const recordedActivityAt =
       previous?.update.lastActivityAt === undefined
         ? -Infinity
@@ -131,7 +150,8 @@ export function createSessionListStatusOutbox(input: {
     const recordedSummary = previous?.update.liveSummary;
     const summaryChanged =
       observed.transcript !== undefined &&
-      JSON.stringify(observed.transcript.liveSummary) !== JSON.stringify(recordedSummary);
+      (recordedSummary === undefined ||
+        sessionLiveSummaryChanged(recordedSummary, observed.transcript.liveSummary));
     // Refresh on observed activity, not a timer that would keep a silent or
     // disconnected runtime looking fresh indefinitely. Busy and retry refresh on
     // any event; other statuses on newer transcript activity, so a wait on input
@@ -143,6 +163,8 @@ export function createSessionListStatusOutbox(input: {
       summaryChanged &&
       (recordedSummary === undefined || sincePrevious >= LIST_STATUS_SUMMARY_REFRESH_MS);
     if (
+      observed.force !== true &&
+      observed.gitBranch === undefined &&
       observed.title === undefined &&
       previous?.update.status === status &&
       !activityDue &&
@@ -172,6 +194,7 @@ export function createSessionListStatusOutbox(input: {
           ? { lastActivityAt: new Date(activityAt).toISOString() }
           : {}),
         ...(rename === undefined ? {} : { rename }),
+        ...(gitBranch === undefined ? {} : { gitBranch }),
         ...(observed.transcript === undefined
           ? {}
           : {
@@ -202,6 +225,11 @@ export function createSessionListStatusOutbox(input: {
         PUBLISH_TIMEOUT_MS,
         'Session status publish timed out'
       );
+      // The mirror is a second sink of the same committed snapshot. It runs after the ingest
+      // publication so a slow mirror never delays the status the session card already shows.
+      if (input.publishMetadata !== undefined) {
+        await input.publishMetadata(pending.update).catch(() => undefined);
+      }
       if (current()?.update.transitionId === pending.update.transitionId) {
         input.storage.kv.put(LIST_STATUS_KEY, { ...pending, dueAt: null });
       }

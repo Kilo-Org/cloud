@@ -135,9 +135,9 @@ export type VariableEdit = Readonly<{ key: string; value: string; isSecret: bool
 
 /**
  * Apply a saved edit to the local list: replace the row with the same key, or
- * append a new one, and keep the key order the `get` query returns. The screen
- * calls this after `setVar` resolves so the row shows the saved value while the
- * invalidated detail query refetches.
+ * append a new one, and keep the key order the `get` query returns. Callers
+ * that edit an in-memory draft (the session draft editor) apply it there; the
+ * profile Variables screen reads the query cache the invalidation refetches.
  */
 export function applyVariableEdit(
   vars: readonly ProfileVarSource[],

@@ -71,16 +71,42 @@ describe('extension manifest', () => {
     }
   });
 
+  it('keeps navigation observation optional and available from the toggle', () => {
+    for (const browser of ['chrome', 'firefox'] as const) {
+      const manifest = readManifest(browser);
+
+      expect(manifest.permissions).not.toContain('webNavigation');
+      expect(manifest.optional_permissions).toContain('webNavigation');
+    }
+  });
+
   it('lets every browser group a session’s tabs', () => {
     for (const browser of ['chrome', 'firefox'] as const) {
       expect(readManifest(browser).permissions).toContain('tabGroups');
     }
   });
 
+  it('restricts images to bundled assets and screenshots in every browser', () => {
+    for (const browser of ['chrome', 'firefox'] as const) {
+      const policy = readManifest(browser).content_security_policy?.extension_pages;
+
+      expect(policy).toContain("script-src 'self'");
+      expect(policy).toContain("img-src 'self' data:");
+    }
+  });
+
+  it('keeps object and embed loads on the extension origin in every browser', () => {
+    for (const browser of ['chrome', 'firefox'] as const) {
+      const policy = readManifest(browser).content_security_policy?.extension_pages;
+
+      expect(policy).toContain("object-src 'self'");
+    }
+  });
+
   it('keeps the loopback socket on ws:// in Firefox extension pages', () => {
     const policy = readManifest('firefox').content_security_policy?.extension_pages;
 
-    expect(policy).toBe("script-src 'self';");
+    expect(policy).toContain("script-src 'self'");
     expect(policy).not.toContain('upgrade-insecure-requests');
   });
 });

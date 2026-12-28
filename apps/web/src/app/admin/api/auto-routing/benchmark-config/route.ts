@@ -9,6 +9,7 @@ import {
   getBenchmarkConfig,
   updateBenchmarkConfig,
 } from '@kilocode/web-shared/lib/ai-gateway/auto-routing-benchmark-admin-client';
+import { workerAdminResponseInit } from '@kilocode/web-shared/lib/ai-gateway/worker-admin-fetch';
 import {
   addAdminAuditMetadata,
   auditedAdminRoute,
@@ -25,7 +26,7 @@ export async function GET(request?: NextRequest) {
   );
   if (!router.success) return NextResponse.json({ error: 'Invalid router' }, { status: 400 });
   const result = await getBenchmarkConfig(router.data);
-  return NextResponse.json(result.body, { status: result.status });
+  return NextResponse.json(result.body, workerAdminResponseInit(result));
 }
 
 export const PUT = auditedAdminRoute(
@@ -49,6 +50,6 @@ export const PUT = auditedAdminRoute(
     addAdminAuditMetadata({ router: parsed.data.router });
 
     const result = await updateBenchmarkConfig(parsed.data, user.google_user_email);
-    return NextResponse.json(result.body, { status: result.status });
+    return NextResponse.json(result.body, workerAdminResponseInit(result));
   }
 );

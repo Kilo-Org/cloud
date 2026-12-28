@@ -1,0 +1,5 @@
+{
+  "jsPlugins": [{ "name": "pagination-int", "specifier": "../index.ts" }],
+  "categories": { "correctness": "off" },
+  "rules": { "pagination-int/require-int": "error" }
+}

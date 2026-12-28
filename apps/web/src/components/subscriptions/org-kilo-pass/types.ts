@@ -1,16 +1,15 @@
-export type OrgKiloPassTier = 'tier_19' | 'tier_49' | 'tier_199';
-export type OrgKiloPassCadence = 'monthly' | 'annual';
-export type OrgKiloPassCommercialState =
-  | 'pending_payment'
-  | 'active'
-  | 'cancel_at_period_end'
-  | 'ended';
-export type OrgKiloPassBonusState =
-  | 'locked'
-  | 'unlocked'
-  | 'upfront_granted'
-  | 'expired'
-  | 'missed';
+import type {
+  KiloPassCadence,
+  KiloPassOrgAgreementState,
+  KiloPassOrgBonusState,
+  KiloPassOrgConditionKind,
+  KiloPassTierValue,
+} from '@kilocode/app-shared/commerce';
+
+export type OrgKiloPassTier = KiloPassTierValue;
+export type OrgKiloPassCadence = `${KiloPassCadence}`;
+export type OrgKiloPassCommercialState = KiloPassOrgAgreementState;
+export type OrgKiloPassBonusState = KiloPassOrgBonusState;
 
 /**
  * Versioned display terms for one organization Pass tier. The summary, setup,
@@ -41,7 +40,7 @@ export type OrgKiloPassAllocation = {
 };
 
 export type OrgKiloPassCondition = {
-  kind: 'manual' | 'blocked' | 'overallocated' | 'failed' | 'payment_review';
+  kind: KiloPassOrgConditionKind;
   title: string;
   description: string;
   actionLabel?: string;

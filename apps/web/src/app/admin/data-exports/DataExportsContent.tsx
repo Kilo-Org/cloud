@@ -1,6 +1,6 @@
 'use client';
 
-import { useCallback, useEffect, useRef, useState, useTransition } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { keepPreviousData, useQuery } from '@tanstack/react-query';
 import { AlertCircle, RefreshCw, Search, X } from 'lucide-react';
 import { usePathname, useRouter, useSearchParams } from 'next/navigation';
@@ -19,15 +19,15 @@ import {
 } from '@/components/ui/select';
 import {
   applyDataExportFilters,
+  EMAIL_STATUS_FILTER_OPTIONS,
+  HEALTH_FILTER_OPTIONS,
   MAX_SEARCH_LENGTH,
   parseDataExportFilters,
   parseEmailStatusFilter,
   parseHealthFilter,
   parseStatusFilter,
-  type DataExportEmailStatusFilter,
+  STATUS_FILTER_OPTIONS,
   type DataExportFilters,
-  type DataExportHealthFilter,
-  type DataExportStatusFilter,
 } from './data-export-filters';
 import { formatTimestamp } from './data-export-format';
 import { DataExportsSummaryStrip } from './DataExportsSummaryStrip';
@@ -35,52 +35,64 @@ import { DataExportsTable } from './DataExportsTable';
 
 const PAGE_SIZE = 25;
 
-const healthOptions: Array<{ value: DataExportHealthFilter; label: string }> = [
-  { value: 'needs_attention', label: 'Needs attention' },
-  { value: 'active', label: 'Active' },
-  { value: 'terminal', label: 'Terminal' },
-  { value: 'all', label: 'All exports' },
-];
-
-const statusOptions: Array<{ value: DataExportStatusFilter | 'any'; label: string }> = [
-  { value: 'any', label: 'Any status' },
-  { value: 'queued', label: 'Queued' },
-  { value: 'processing', label: 'Processing' },
-  { value: 'finalizing', label: 'Finalizing' },
-  { value: 'ready', label: 'Ready' },
-  { value: 'failed', label: 'Failed' },
-  { value: 'expired', label: 'Expired' },
-];
-
-const emailStatusOptions: Array<{ value: DataExportEmailStatusFilter | 'any'; label: string }> = [
-  { value: 'any', label: 'Any email status' },
-  { value: 'pending', label: 'Pending' },
-  { value: 'sending', label: 'Sending' },
-  { value: 'sent', label: 'Sent' },
-  { value: 'failed', label: 'Failed' },
-];
+function filtersEqual(a: DataExportFilters, b: DataExportFilters): boolean {
+  return (
+    a.health === b.health &&
+    a.status === b.status &&
+    a.emailStatus === b.emailStatus &&
+    a.search === b.search &&
+    a.page === b.page
+  );
+}
 
 export function DataExportsContent() {
   const trpc = useTRPC();
   const router = useRouter();
   const pathname = usePathname();
   const searchParams = useSearchParams();
-  const filters = parseDataExportFilters(searchParams);
+  const [filters, setFilters] = useState<DataExportFilters>(() =>
+    parseDataExportFilters(searchParams)
+  );
   const desiredFiltersRef = useRef(filters);
-  const hasPendingNavigationRef = useRef(false);
-  const [isNavigationLocked, setIsNavigationLocked] = useState(false);
-  const [isNavigationPending, startNavigation] = useTransition();
+  const lastRequestedQueryStringRef = useRef(searchParams.toString());
+  const pendingNavigationQueriesRef = useRef<string[]>([]);
 
   const [searchDraft, setSearchDraft] = useState(filters.search ?? '');
-  useEffect(() => {
-    desiredFiltersRef.current = filters;
-  }, [filters.emailStatus, filters.health, filters.page, filters.search, filters.status]);
-  useEffect(() => {
-    if (!hasPendingNavigationRef.current) return;
-    hasPendingNavigationRef.current = false;
-    setIsNavigationLocked(false);
-  }, [searchParams]);
   useEffect(() => setSearchDraft(filters.search ?? ''), [filters.search]);
+
+  const requestUrlSync = useCallback(
+    (queryString: string, method: 'push' | 'replace') => {
+      lastRequestedQueryStringRef.current = queryString;
+      const pendingNavigationQueries = pendingNavigationQueriesRef.current;
+      pendingNavigationQueries.push(queryString);
+      if (pendingNavigationQueries.length > 100) {
+        pendingNavigationQueries.splice(0, pendingNavigationQueries.length - 100);
+      }
+      const url = `${pathname}${queryString ? `?${queryString}` : ''}`;
+      if (method === 'replace') {
+        router.replace(url, { scroll: false });
+      } else {
+        router.push(url, { scroll: false });
+      }
+    },
+    [pathname, router]
+  );
+
+  useEffect(() => {
+    const queryString = searchParams.toString();
+    const pendingNavigationQueries = pendingNavigationQueriesRef.current;
+    const pendingIndex = pendingNavigationQueries.indexOf(queryString);
+    if (pendingIndex !== -1) {
+      pendingNavigationQueries.splice(0, pendingIndex + 1);
+      return;
+    }
+    pendingNavigationQueries.length = 0;
+    lastRequestedQueryStringRef.current = queryString;
+    const next = parseDataExportFilters(searchParams);
+    if (filtersEqual(desiredFiltersRef.current, next)) return;
+    desiredFiltersRef.current = next;
+    setFilters(next);
+  }, [searchParams]);
 
   const summaryQuery = useQuery(trpc.admin.userDataExports.summary.queryOptions());
   const listQuery = useQuery({
@@ -99,16 +111,13 @@ export function DataExportsContent() {
     (next: Partial<DataExportFilters>) => {
       const merged: DataExportFilters = { ...desiredFiltersRef.current, ...next };
       desiredFiltersRef.current = merged;
+      setFilters(merged);
       const params = applyDataExportFilters(searchParams, merged);
       const queryString = params.toString();
-      if (queryString === searchParams.toString()) return;
-      hasPendingNavigationRef.current = true;
-      setIsNavigationLocked(true);
-      startNavigation(() => {
-        router.push(`${pathname}${queryString ? `?${queryString}` : ''}`, { scroll: false });
-      });
+      if (queryString === lastRequestedQueryStringRef.current) return;
+      requestUrlSync(queryString, 'push');
     },
-    [pathname, router, searchParams]
+    [requestUrlSync, searchParams]
   );
 
   const updateFilterAndResetPage = useCallback(
@@ -146,32 +155,25 @@ export function DataExportsContent() {
       normalizedPage === undefined ||
       normalizedPage === filters.page ||
       listQuery.isFetching ||
-      listQuery.isPlaceholderData ||
-      isNavigationPending
+      listQuery.isPlaceholderData
     )
       return;
     const normalized = { ...filters, page: normalizedPage };
     desiredFiltersRef.current = normalized;
+    setFilters(normalized);
     const params = applyDataExportFilters(searchParams, normalized);
     const queryString = params.toString();
-    if (queryString === searchParams.toString()) return;
-    hasPendingNavigationRef.current = true;
-    setIsNavigationLocked(true);
-    startNavigation(() => {
-      router.replace(`${pathname}${queryString ? `?${queryString}` : ''}`, { scroll: false });
-    });
+    if (queryString === lastRequestedQueryStringRef.current) return;
+    requestUrlSync(queryString, 'replace');
   }, [
     filters,
-    isNavigationPending,
     listQuery.isFetching,
     listQuery.isPlaceholderData,
     normalizedPage,
-    pathname,
-    router,
+    requestUrlSync,
     searchParams,
   ]);
 
-  const controlsDisabled = isNavigationLocked || isNavigationPending;
   const currentPage = pagination?.page ?? filters.page;
 
   return (
@@ -217,7 +219,6 @@ export function DataExportsContent() {
             </Label>
             <Select
               value={filters.health}
-              disabled={controlsDisabled}
               onValueChange={value =>
                 updateFilterAndResetPage({ health: parseHealthFilter(value) })
               }
@@ -226,7 +227,7 @@ export function DataExportsContent() {
                 <SelectValue />
               </SelectTrigger>
               <SelectContent>
-                {healthOptions.map(option => (
+                {HEALTH_FILTER_OPTIONS.map(option => (
                   <SelectItem key={option.value} value={option.value}>
                     {option.label}
                   </SelectItem>
@@ -240,7 +241,6 @@ export function DataExportsContent() {
             </Label>
             <Select
               value={filters.status ?? 'any'}
-              disabled={controlsDisabled}
               onValueChange={value =>
                 updateFilterAndResetPage({ status: parseStatusFilter(value) })
               }
@@ -249,7 +249,7 @@ export function DataExportsContent() {
                 <SelectValue />
               </SelectTrigger>
               <SelectContent>
-                {statusOptions.map(option => (
+                {STATUS_FILTER_OPTIONS.map(option => (
                   <SelectItem key={option.value} value={option.value}>
                     {option.label}
                   </SelectItem>
@@ -263,7 +263,6 @@ export function DataExportsContent() {
             </Label>
             <Select
               value={filters.emailStatus ?? 'any'}
-              disabled={controlsDisabled}
               onValueChange={value =>
                 updateFilterAndResetPage({ emailStatus: parseEmailStatusFilter(value) })
               }
@@ -272,7 +271,7 @@ export function DataExportsContent() {
                 <SelectValue />
               </SelectTrigger>
               <SelectContent>
-                {emailStatusOptions.map(option => (
+                {EMAIL_STATUS_FILTER_OPTIONS.map(option => (
                   <SelectItem key={option.value} value={option.value}>
                     {option.label}
                   </SelectItem>
@@ -295,29 +294,15 @@ export function DataExportsContent() {
               onChange={event => setSearchDraft(event.target.value)}
               placeholder="Export ID, user ID, or email"
               maxLength={MAX_SEARCH_LENGTH}
-              disabled={controlsDisabled}
               className="w-full sm:w-72"
             />
           </div>
           <div className="flex gap-2">
-            <Button
-              type="submit"
-              variant="secondary"
-              size="sm"
-              className="h-9"
-              disabled={controlsDisabled}
-            >
+            <Button type="submit" variant="secondary" size="sm" className="h-9">
               <Search /> Search
             </Button>
             {filters.search || searchDraft ? (
-              <Button
-                type="button"
-                variant="ghost"
-                size="sm"
-                className="h-9"
-                onClick={clearSearch}
-                disabled={controlsDisabled}
-              >
+              <Button type="button" variant="ghost" size="sm" className="h-9" onClick={clearSearch}>
                 <X /> Clear
               </Button>
             ) : null}
@@ -355,7 +340,7 @@ export function DataExportsContent() {
                 variant="secondary"
                 size="sm"
                 onClick={() => updateFilters({ page: Math.max(1, currentPage - 1) })}
-                disabled={currentPage <= 1 || listQuery.isFetching || controlsDisabled}
+                disabled={currentPage <= 1 || listQuery.isFetching}
               >
                 Previous
               </Button>
@@ -364,10 +349,7 @@ export function DataExportsContent() {
                 size="sm"
                 onClick={() => updateFilters({ page: currentPage + 1 })}
                 disabled={
-                  !pagination ||
-                  currentPage >= pagination.totalPages ||
-                  listQuery.isFetching ||
-                  controlsDisabled
+                  !pagination || currentPage >= pagination.totalPages || listQuery.isFetching
                 }
               >
                 Next

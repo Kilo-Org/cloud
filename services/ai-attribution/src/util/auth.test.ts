@@ -3,6 +3,7 @@ import { Hono } from 'hono';
 import { signKiloToken } from '@kilocode/worker-utils/kilo-token';
 import { AI_ATTRIBUTION_AUDIENCE } from '@kilocode/worker-utils/internal-service-token-audiences';
 import type { HonoContext } from '../ai-attribution.worker';
+import { stsBinding } from '../test-support/sts';
 import {
   authMiddleware,
   createIdentityMiddleware,
@@ -14,6 +15,12 @@ import {
 const mockGetWorkerDb = jest.fn();
 jest.mock('@kilocode/db/client', () => ({
   getWorkerDb: (...args: unknown[]) => mockGetWorkerDb(...args),
+}));
+
+const mockFindAttributionIdentityVerdict = jest.fn();
+jest.mock('./attribution-identity', () => ({
+  findAttributionIdentityVerdict: (...args: unknown[]) =>
+    mockFindAttributionIdentityVerdict(...args),
 }));
 
 const TEST_SECRET = 'ai-attribution-test-secret';
@@ -190,12 +197,12 @@ describe('authMiddleware', () => {
   it('preserves server errors from the secret provider without calling downstream', async () => {
     const { app, downstreamCalls } = buildApp();
     const token = await organizationToken({ audience: AI_ATTRIBUTION_AUDIENCE });
+    const binding: Env['STS'] = {
+      getBundle: async () => ({ status: 'denied', reason: 'identity_rejected' }),
+    };
     const env = {
-      NEXTAUTH_SECRET: {
-        get: async (): Promise<string> => {
-          throw new Error('test secret provider unavailable');
-        },
-      },
+      STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
+      STS: binding,
     } as Env;
 
     const response = await app.request(
@@ -213,7 +220,10 @@ describe('authMiddleware', () => {
   it('does not call the downstream handler for an invalid audience', async () => {
     const { app, downstreamCalls } = buildApp();
     const token = await organizationToken({ audience: 'another-service' });
-    const env = { NEXTAUTH_SECRET: { get: async () => TEST_SECRET } } as Env;
+    const env = {
+      STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
+      STS: stsBinding({ NEXTAUTH_SECRET: TEST_SECRET }),
+    } as Env;
 
     const response = await app.request(
       '/attributions/whoami',
@@ -231,13 +241,21 @@ describe('authMiddleware', () => {
     });
   });
 
-  it('sets the existing user and organization contexts for a valid token', async () => {
-    const { app, downstreamCalls } = buildApp(async () => null);
+  it('sets the legacy user and organization contexts, keeping the token role', async () => {
+    // The legacy route reports the role the signed token names; the live membership role is only
+    // what a UTS token, which names none, reports.
+    const { app, downstreamCalls } = buildApp(async () => ({
+      admitted: true,
+      organizationRole: 'member',
+    }));
     const token = await organizationToken({
       audience: AI_ATTRIBUTION_AUDIENCE,
       organizationRole: 'owner',
     });
-    const env = { NEXTAUTH_SECRET: { get: async () => TEST_SECRET } } as Env;
+    const env = {
+      STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
+      STS: stsBinding({ NEXTAUTH_SECRET: TEST_SECRET }),
+    } as Env;
 
     const response = await app.request(
       '/attributions/whoami',
@@ -263,10 +281,13 @@ describe('authMiddleware', () => {
     ['an identity with no account', 'identity_missing'],
     ['an identity that is no longer a member', 'membership_missing'],
   ] as const)('refuses %s with 403 and never reaches the handler', async (_label, refusal) => {
-    const checkIdentity = jest.fn(async () => refusal);
+    const checkIdentity = jest.fn(async () => ({ admitted: false as const, refusal }));
     const { app, downstreamCalls } = buildApp(checkIdentity);
     const token = await organizationToken({ audience: AI_ATTRIBUTION_AUDIENCE });
-    const env = { NEXTAUTH_SECRET: { get: async () => TEST_SECRET } } as Env;
+    const env = {
+      STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
+      STS: stsBinding({ NEXTAUTH_SECRET: TEST_SECRET }),
+    } as Env;
 
     const response = await app.request(
       '/attributions/whoami',
@@ -277,6 +298,7 @@ describe('authMiddleware', () => {
     );
 
     expect(checkIdentity).toHaveBeenCalledWith(env, {
+      credential: 'legacy',
       kiloUserId: USER_ID,
       organizationId: ORGANIZATION_ID,
       apiTokenPepper: null,
@@ -290,13 +312,19 @@ describe('authMiddleware', () => {
   });
 
   it('refuses a stale credential with 401 and never reaches the handler', async () => {
-    const checkIdentity = jest.fn(async () => 'credential_stale' as const);
+    const checkIdentity = jest.fn(async () => ({
+      admitted: false as const,
+      refusal: 'credential_stale' as const,
+    }));
     const { app, downstreamCalls } = buildApp(checkIdentity);
     const token = await organizationToken({
       audience: AI_ATTRIBUTION_AUDIENCE,
       pepper: 'pepper-previous',
     });
-    const env = { NEXTAUTH_SECRET: { get: async () => TEST_SECRET } } as Env;
+    const env = {
+      STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
+      STS: stsBinding({ NEXTAUTH_SECRET: TEST_SECRET }),
+    } as Env;
 
     const response = await app.request(
       '/attributions/whoami',
@@ -320,7 +348,10 @@ describe('authMiddleware', () => {
     });
     const { app, downstreamCalls } = buildApp(checkIdentity);
     const token = await organizationToken({ audience: AI_ATTRIBUTION_AUDIENCE });
-    const env = { NEXTAUTH_SECRET: { get: async () => TEST_SECRET } } as Env;
+    const env = {
+      STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
+      STS: stsBinding({ NEXTAUTH_SECRET: TEST_SECRET }),
+    } as Env;
 
     const response = await app.request(
       '/attributions/whoami',
@@ -346,7 +377,8 @@ describe('authMiddleware', () => {
     const { app, downstreamCalls } = buildApp();
     const token = await organizationToken({ audience: AI_ATTRIBUTION_AUDIENCE });
     const env = {
-      NEXTAUTH_SECRET: { get: async () => TEST_SECRET },
+      STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
+      STS: stsBinding({ NEXTAUTH_SECRET: TEST_SECRET }),
       HYPERDRIVE: { connectionString: 'postgres://hyperdrive-connection' },
     } as unknown as Env;
 
@@ -360,10 +392,101 @@ describe('authMiddleware', () => {
 
     expect(mockGetWorkerDb).toHaveBeenCalledWith(
       'postgres://hyperdrive-connection',
-      expect.objectContaining({ statement_timeout: 2_000 })
+      expect.objectContaining({
+        connectionTimeoutMillis: 2_000,
+        statement_timeout: 2_000,
+      })
     );
     expect(response.status).toBe(503);
     expect(downstreamCalls()).toBe(0);
     mockGetWorkerDb.mockReset();
+  });
+});
+
+describe('identity database connection', () => {
+  const databaseEnv = () =>
+    ({
+      STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
+      STS: stsBinding({ NEXTAUTH_SECRET: TEST_SECRET }),
+      HYPERDRIVE: { connectionString: 'postgres://hyperdrive-connection' },
+    }) as unknown as Env;
+
+  beforeEach(() => {
+    mockGetWorkerDb.mockReset();
+    mockFindAttributionIdentityVerdict.mockReset();
+  });
+
+  it('runs the identity check on one checked-out client and releases it once', async () => {
+    const events: string[] = [];
+    const release = jest.fn(() => {
+      events.push('release');
+    });
+    const client = { release };
+    const pool = {
+      $client: {
+        connect: jest.fn(async () => {
+          events.push('connect');
+          return client;
+        }),
+      },
+    };
+    mockGetWorkerDb.mockImplementation(() => pool);
+    mockFindAttributionIdentityVerdict.mockImplementation(async (db: unknown) => {
+      events.push('find');
+      expect(db).not.toBe(pool);
+      expect(typeof (db as { select?: unknown }).select).toBe('function');
+      return { admitted: true, organizationRole: 'member' };
+    });
+    const { app, downstreamCalls } = buildApp();
+    const token = await organizationToken({ audience: AI_ATTRIBUTION_AUDIENCE });
+
+    const response = await app.request(
+      '/attributions/whoami',
+      { headers: { Authorization: `Bearer ${token}` } },
+      databaseEnv()
+    );
+
+    expect(response.status).toBe(200);
+    expect(downstreamCalls()).toBe(1);
+    expect(events).toEqual(['connect', 'find', 'release']);
+    expect(release).toHaveBeenCalledTimes(1);
+    expect(release.mock.calls[0]).toEqual([]);
+  });
+
+  it('releases the client with the failure so a failed statement ends the connection', async () => {
+    const events: string[] = [];
+    const failure = new Error('statement failed');
+    const release = jest.fn((error?: unknown) => {
+      events.push(error === failure ? 'release-error' : 'release');
+    });
+    const client = { release };
+    const pool = {
+      $client: {
+        connect: jest.fn(async () => {
+          events.push('connect');
+          return client;
+        }),
+      },
+    };
+    mockGetWorkerDb.mockImplementation(() => pool);
+    mockFindAttributionIdentityVerdict.mockImplementation(async () => {
+      events.push('find');
+      throw failure;
+    });
+    const { app, downstreamCalls } = buildApp();
+    const token = await organizationToken({ audience: AI_ATTRIBUTION_AUDIENCE });
+
+    const response = await app.request(
+      '/attributions/whoami',
+      { headers: { Authorization: `Bearer ${token}` } },
+      databaseEnv()
+    );
+
+    expect(response.status).toBe(503);
+    expect(response.headers.get('retry-after')).toBe('5');
+    expect(response.headers.get('cache-control')).toBe('no-store');
+    expect(downstreamCalls()).toBe(0);
+    expect(events).toEqual(['connect', 'find', 'release-error']);
+    expect(release).toHaveBeenCalledWith(failure);
   });
 });

@@ -1,10 +1,8 @@
-import {
-  canManageSecurityAgent,
-  isPersonalSecurityScope,
-} from '@kilocode/app-shared/security-agent';
+import { isPersonalSecurityScope } from '@kilocode/app-shared/security-agent';
 import { useQuery, useQueryClient, type UseQueryResult } from '@tanstack/react-query';
 import { useCallback, useState } from 'react';
 
+import { classifyPermission } from '@/lib/code-reviewer-status';
 import { type SecurityAgentConfig } from '@/lib/security-agent';
 import { useOrganizationsList } from '@/lib/hooks/use-organizations-list';
 import { retryPausedRead, usePausedReadRetry } from '@/lib/query/retry-paused-read';
@@ -73,7 +71,23 @@ export function useSecurityAgentRepositories(scope: string) {
   return isPersonalSecurityScope(scope) ? personal : organization;
 }
 
-export function useRetrySecurityAgentSettings(scope: string) {
+export function useSecurityAgentRepositoryCount(scope: string) {
+  const trpc = useTRPC();
+  const personal = useQuery({
+    ...trpc.securityAgent.getRepositoryCount.queryOptions(),
+    enabled: isPersonalSecurityScope(scope),
+  });
+  const organization = useQuery({
+    ...trpc.organizations.securityAgent.getRepositoryCount.queryOptions({ organizationId: scope }),
+    enabled: !isPersonalSecurityScope(scope),
+  });
+  return isPersonalSecurityScope(scope) ? personal : organization;
+}
+
+export function useRetrySecurityAgentSettings(
+  scope: string,
+  options: { repositories?: 'list' | 'count' } = {}
+) {
   const trpc = useTRPC();
   const queryClient = useQueryClient();
   const [isRetrying, setIsRetrying] = useState(false);
@@ -82,6 +96,7 @@ export function useRetrySecurityAgentSettings(scope: string) {
   // identical error screen after a retry is indistinguishable from a retry
   // that never ran.
   const [lastAttemptFailed, setLastAttemptFailed] = useState(false);
+  const repositoriesMode = options.repositories ?? 'list';
   const retry = async () => {
     if (isRetrying) {
       return;
@@ -92,18 +107,22 @@ export function useRetrySecurityAgentSettings(scope: string) {
       ? [
           trpc.securityAgent.getPermissionStatus.queryKey(),
           trpc.securityAgent.getConfig.queryKey(),
-          trpc.securityAgent.getRepositories.queryKey(),
+          repositoriesMode === 'count'
+            ? trpc.securityAgent.getRepositoryCount.queryKey()
+            : trpc.securityAgent.getRepositories.queryKey(),
         ]
       : [
           trpc.organizations.securityAgent.getPermissionStatus.queryKey({ organizationId: scope }),
           trpc.organizations.securityAgent.getConfig.queryKey({ organizationId: scope }),
-          trpc.organizations.securityAgent.getRepositories.queryKey({ organizationId: scope }),
+          repositoriesMode === 'count'
+            ? trpc.organizations.securityAgent.getRepositoryCount.queryKey({
+                organizationId: scope,
+              })
+            : trpc.organizations.securityAgent.getRepositories.queryKey({ organizationId: scope }),
           trpc.organizations.list.queryKey(),
         ];
     const attempts = await Promise.allSettled(
-      keys.map(async queryKey => {
-        await retryPausedRead(queryClient, queryKey);
-      })
+      keys.map(queryKey => retryPausedRead(queryClient, queryKey))
     );
     // Each query retains its own error; wait for every request to settle before
     // allowing another attempt. The existing tRPC transport bounds request time.
@@ -168,8 +187,8 @@ export function useSecurityAgentLastSyncTime(scope: string, repoFullName?: strin
   return isPersonalSecurityScope(scope) ? personal : organization;
 }
 
-// Personal scope always has full access; `canManageSecurityAgent` owns the
-// organization role policy. `organizations.list` is already fetched
+// Personal scope always has full access; the shared permission classifier owns
+// the organization role policy. `organizations.list` is already fetched
 // app-wide for the org switcher, so this reuses that cache rather than adding
 // a new procedure (mirrors useCanEditReviewer in use-code-reviewer.ts:234).
 //
@@ -224,26 +243,22 @@ type SecurityAgentCapabilityStatus = 'loading' | 'error' | 'denied' | 'allowed';
 export function useSecurityAgentCapability(scope: string) {
   const { role, error, isLoading, isError, isFetching, refetch, hasData, isPending, fetchStatus } =
     useSecurityAgentOrgRoleQuery(scope);
-  const canManage = canManageSecurityAgent(scope, role);
+  const permission = classifyPermission({
+    isPersonal: isPersonalSecurityScope(scope),
+    isLoading,
+    isError,
+    isFetching,
+    hasData,
+    role,
+    refetch: () => void refetch(),
+  });
+  const canManage = permission.status === 'ready' && permission.canEdit;
   let status: SecurityAgentCapabilityStatus = 'loading';
-  if (isPersonalSecurityScope(scope)) {
-    status = 'allowed';
-  } else if (isError && (!hasData || role === undefined)) {
-    // Mirrors `classifyPermission`: a settled role stays authoritative, but
-    // only a role for THIS scope. A cached list that cannot answer for this
-    // scope plus a failed refetch is a retryable failure, not "no access" — a
-    // denial would disable the controls with no Retry offered.
-    status = 'error';
-  } else if (hasData) {
-    // A settled role stays authoritative: a failed background refetch must
-    // never demote an already-resolved capability to 'error'.
-    status = canManage ? 'allowed' : 'denied';
-  } else if (isPending) {
-    // Covers a cold launch whose read is still in flight: pending with no
-    // data yet.
-    status = 'loading';
+  if (permission.status === 'ready') {
+    status = permission.canEdit ? 'allowed' : 'denied';
+  } else {
+    status = permission.status;
   }
-  // Any other unresolved combination keeps the initial 'loading'.
 
   return {
     canManage,
@@ -267,7 +282,11 @@ export function useSecurityAgentCapability(scope: string) {
 // and flags stay for callers that need them.
 // Pass `enabled: false` when the caller offers no start action: the read polls
 // while the owner is at the limit, which no other state needs.
-export function useSecurityAnalysisCapacity(scope: string, enabled = true) {
+export function useSecurityAnalysisCapacity(
+  scope: string,
+  enabled = true,
+  referenceUpdatedAt?: number
+) {
   const trpc = useTRPC();
   const capacityInput = { status: 'open' as const, limit: 1, offset: 0 };
   // While the owner is at the limit nothing on this screen changes when a
@@ -275,20 +294,48 @@ export function useSecurityAnalysisCapacity(scope: string, enabled = true) {
   // so re-read the counters until a slot frees up, then stop.
   const refetchInterval = (query: {
     state: {
-      data?: { runningCount?: number; concurrencyLimit?: number };
+      data?: {
+        runningCount?: number;
+        concurrencyLimit?: number;
+        canStartAnalysis?: boolean;
+      };
       error?: unknown;
+      dataUpdatedAt?: number;
+      errorUpdatedAt?: number;
     };
-  }) =>
-    getSecurityAnalysisCapacityState({
-      runningCount: query.state.data?.runningCount,
-      concurrencyLimit: query.state.data?.concurrencyLimit,
+  }) => {
+    if (!enabled) {
+      return false;
+    }
+    const failed = Boolean(query.state.error);
+    const runningCount = query.state.data?.runningCount;
+    const concurrencyLimit = query.state.data?.concurrencyLimit;
+    const canStartAnalysis = query.state.data?.canStartAnalysis;
+    const hasCapacityData =
+      canStartAnalysis !== undefined ||
+      (runningCount !== undefined && concurrencyLimit !== undefined);
+    const stamp = failed ? (query.state.errorUpdatedAt ?? 0) : (query.state.dataUpdatedAt ?? 0);
+    if (
+      (failed || hasCapacityData) &&
+      referenceUpdatedAt !== undefined &&
+      referenceUpdatedAt > stamp
+    ) {
+      // A newer delivered findings page supersedes a cached probe answer, so
+      // the probe re-reads instead of serving stale counters.
+      return SECURITY_ANALYSIS_CAPACITY_POLL_MS;
+    }
+    // A failed read keeps the last counts, so the full state must not win here:
+    // the notice's explicit retry owns recovery, not a silent poll.
+    return getSecurityAnalysisCapacityState({
+      runningCount,
+      concurrencyLimit,
+      canStartAnalysis,
       isLoading: false,
-      // A failed read keeps the last counts, so the full state must not win
-      // here: the notice's explicit retry owns recovery, not a silent poll.
-      isError: Boolean(query.state.error),
+      isError: failed,
     }) === 'full'
       ? SECURITY_ANALYSIS_CAPACITY_POLL_MS
       : false;
+  };
   const personal = useQuery({
     ...trpc.securityAgent.listFindings.queryOptions(capacityInput),
     enabled: enabled && isPersonalSecurityScope(scope),
@@ -305,17 +352,22 @@ export function useSecurityAnalysisCapacity(scope: string, enabled = true) {
   const active = isPersonalSecurityScope(scope) ? personal : organization;
   const runningCount = active.data?.runningCount;
   const concurrencyLimit = active.data?.concurrencyLimit;
+  const canStartAnalysis = active.data?.canStartAnalysis;
   return {
     runningCount,
     concurrencyLimit,
+    canStartAnalysis,
     state: getSecurityAnalysisCapacityState({
       runningCount,
       concurrencyLimit,
+      canStartAnalysis,
       isLoading: active.isLoading,
       isError: active.isError,
     }),
     isLoading: active.isLoading,
     isError: active.isError,
+    dataUpdatedAt: active.dataUpdatedAt,
+    errorUpdatedAt: active.errorUpdatedAt,
     refetch: active.refetch,
   };
 }

@@ -4,8 +4,14 @@ import {
   AUTO_SMALL_FREE_MODEL_CONTEXT_LENGTH,
   isAutoSmallFreeModel,
 } from '@kilocode/web-shared/lib/ai-gateway/auto-small-free-model';
+import { readBoundedErrorBody } from '@kilocode/web-shared/lib/ai-gateway/bounded-error-body';
 import { getMaxTokens } from '@kilocode/web-shared/lib/ai-gateway/providers/openrouter/request-helpers';
 import type { GatewayRequest } from '@kilocode/web-shared/lib/ai-gateway/providers/openrouter/types';
+import {
+  rewriteErrorBodyIds,
+  type ErrorBodyIds,
+  type ResponseIdRewrite,
+} from '@kilocode/web-shared/lib/ai-gateway/rewriteModelResponse.shared';
 import { ProxyErrorType } from '@kilocode/web-shared/lib/proxy-error-types';
 import { warnExceptInTest } from '@kilocode/web-shared/lib/utils.server';
 
@@ -47,10 +53,7 @@ const upstreamErrorBodySchema = z.object({
 // bodies are left to the generic estimate-based path below (or forwarded
 // unchanged).
 async function extractUpstreamContextOverflowBody(response: Response): Promise<object | null> {
-  const parsedJson: unknown = await response
-    .clone()
-    .json()
-    .catch(() => null);
+  const parsedJson = await readBoundedErrorBody(response.clone());
   if (typeof parsedJson !== 'object' || parsedJson === null || Array.isArray(parsedJson)) {
     return null;
   }
@@ -75,19 +78,24 @@ export async function detectContextOverflow({
   requestedModel,
   request,
   response,
+  responseIds,
 }: {
   requestedModel: string;
   /** Null for a request that is not a chat request, which skips the estimate. */
   request: GatewayRequest | null;
   response: Response;
+  /** Replaces the response id of the upstream body the answer passes through. */
+  responseIds?: ResponseIdRewrite;
 }): Promise<NextResponse | null> {
   const upstreamBody = await extractUpstreamContextOverflowBody(response);
   if (upstreamBody) {
     warnExceptInTest(`Responding with ${response.status} upstream context-length overflow`);
-    return NextResponse.json(
-      { ...upstreamBody, error_type: ProxyErrorType.context_length_exceeded },
-      { status: response.status }
-    );
+    const body: ErrorBodyIds & { error_type: ProxyErrorType } = {
+      ...upstreamBody,
+      error_type: ProxyErrorType.context_length_exceeded,
+    };
+    if (responseIds) rewriteErrorBodyIds(body, responseIds);
+    return NextResponse.json(body, { status: response.status });
   }
 
   if (response.status !== 500 || !request) return null;

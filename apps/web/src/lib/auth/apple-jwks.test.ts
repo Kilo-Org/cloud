@@ -18,10 +18,10 @@ describe('verifyAppleJwtWithJwks', () => {
     jest.restoreAllMocks();
   });
 
-  const jwksResponse = (keys: ReturnType<typeof jwkForKey>[]) =>
+  const jwksResponse = (keys: ReturnType<typeof jwkForKey>[], originAt = Date.now()) =>
     new Response(JSON.stringify({ keys }), {
       status: 200,
-      headers: { 'Content-Type': 'application/json' },
+      headers: { 'Content-Type': 'application/json', Date: new Date(originAt).toUTCString() },
     });
   const signToken = (
     kid: string,
@@ -61,7 +61,7 @@ describe('verifyAppleJwtWithJwks', () => {
   const rawJwksResponse = (body: unknown) =>
     new Response(JSON.stringify(body), {
       status: 200,
-      headers: { 'Content-Type': 'application/json' },
+      headers: { 'Content-Type': 'application/json', Date: new Date(Date.now()).toUTCString() },
     });
 
   it('classifies JWT verification failures as client errors', async () => {
@@ -72,6 +72,19 @@ describe('verifyAppleJwtWithJwks', () => {
     await expect(verifyAppleJwtWithJwks(token, 'com.kilocode.kiloapp')).rejects.toThrow(
       AppleJwtClientError
     );
+  });
+
+  it('rejects verification without a configured audience before fetching keys', async () => {
+    const { verifyAppleJwtWithJwks } = await loadFreshModule();
+    const fetch = jest.spyOn(global, 'fetch').mockResolvedValue(jwksResponse([jwkForKey('key')]));
+    const token = signToken('key');
+
+    for (const audience of ['', [], ['']]) {
+      await expect(verifyAppleJwtWithJwks(token, audience)).rejects.toThrow(
+        'Apple JWT verification requires an audience'
+      );
+    }
+    expect(fetch).not.toHaveBeenCalled();
   });
 
   it('preserves JWKS fetch failures as server errors', async () => {
@@ -139,17 +152,69 @@ describe('verifyAppleJwtWithJwks', () => {
     const payload = await verifyAppleJwtWithJwks(oldToken, 'com.kilocode.kiloapp');
     expect(payload.sub).toBe('user-1');
     expect(fetchMock).toHaveBeenCalledTimes(1);
+    expect(fetchMock).toHaveBeenNthCalledWith(1, 'https://appleid.apple.com/auth/keys', {
+      signal: expect.any(AbortSignal),
+      next: { revalidate: 3600 },
+    });
 
     now += 31_000;
     const newToken = signToken('new-key', { sub: 'user-2' });
     const newPayload = await verifyAppleJwtWithJwks(newToken, 'com.kilocode.kiloapp');
     expect(newPayload.sub).toBe('user-2');
     expect(fetchMock).toHaveBeenCalledTimes(2);
+    expect(fetchMock).toHaveBeenNthCalledWith(2, 'https://appleid.apple.com/auth/keys', {
+      signal: expect.any(AbortSignal),
+      cache: 'no-store',
+    });
+  });
+
+  it.each(['stale', 'undated'])(
+    'does not bootstrap a cold isolate from a %s framework response during an outage',
+    async freshness => {
+      const { verifyAppleJwtWithJwks } = await loadFreshModule();
+      const now = 1_700_000_000_000;
+      jest.spyOn(Date, 'now').mockReturnValue(now);
+      const oldKey = jwkForKey('old-key');
+      const cached =
+        freshness === 'stale'
+          ? jwksResponse([oldKey], now - STALE_CACHE_MAX_AGE_MS - 1_000)
+          : Response.json({ keys: [oldKey] });
+      const fetchMock = jest
+        .spyOn(global, 'fetch')
+        .mockResolvedValueOnce(cached)
+        .mockResolvedValueOnce(new Response(null, { status: 503 }));
+
+      await expect(
+        verifyAppleJwtWithJwks(signToken('old-key'), 'com.kilocode.kiloapp')
+      ).rejects.toThrow('Failed to fetch Apple JWKS: 503');
+      expect(fetchMock).toHaveBeenNthCalledWith(2, 'https://appleid.apple.com/auth/keys', {
+        signal: expect.any(AbortSignal),
+        cache: 'no-store',
+      });
+    }
+  );
+
+  it('resolves a rotated kid on the first request with a warm framework cache', async () => {
+    const { verifyAppleJwtWithJwks } = await loadFreshModule();
+    const now = 1_700_000_000_000;
+    jest.spyOn(Date, 'now').mockReturnValue(now);
+    const fetchMock = jest
+      .spyOn(global, 'fetch')
+      .mockResolvedValueOnce(jwksResponse([jwkForKey('old-key')], now - 60_000))
+      .mockResolvedValueOnce(jwksResponse([jwkForKey('rotated-key')]));
+
+    await expect(
+      verifyAppleJwtWithJwks(signToken('rotated-key', { sub: 'fixture' }), 'com.kilocode.kiloapp')
+    ).resolves.toMatchObject({ sub: 'fixture' });
+    expect(fetchMock).toHaveBeenNthCalledWith(2, 'https://appleid.apple.com/auth/keys', {
+      signal: expect.any(AbortSignal),
+      cache: 'no-store',
+    });
   });
 
   it('refreshes the key set at cache expiry', async () => {
     const { verifyAppleJwtWithJwks } = await loadFreshModule();
-    let now = Date.now();
+    let now = Math.floor(Date.now() / 1000) * 1000;
     jest.spyOn(Date, 'now').mockImplementation(() => now);
     const fetchMock = jest
       .spyOn(global, 'fetch')
@@ -459,5 +524,114 @@ describe('verifyAppleJwtWithJwks', () => {
       verifyAppleJwtWithJwks(signToken('current-key', { sub: 'user-3' }), 'com.kilocode.kiloapp')
     ).resolves.toMatchObject({ sub: 'user-3' });
     expect(fetchMock).toHaveBeenCalledTimes(3);
+  });
+
+  it('refetches direct with a fresh timeout and clamps fetchedAt when the initial Date is far in the future', async () => {
+    const { verifyAppleJwtWithJwks } = await loadFreshModule();
+    let now = 1_700_000_000_000;
+    jest.spyOn(Date, 'now').mockImplementation(() => now);
+    const futureDate = new Date(now + 120_000).toUTCString();
+    const cdnAgedDirectDate = new Date(now - 30 * 60 * 1000).toUTCString();
+    const fetchMock = jest
+      .spyOn(global, 'fetch')
+      .mockResolvedValueOnce(
+        new Response(JSON.stringify({ keys: [jwkForKey('future-key')] }), {
+          status: 200,
+          headers: { 'content-type': 'application/json', date: futureDate },
+        })
+      )
+      .mockResolvedValueOnce(
+        new Response(JSON.stringify({ keys: [jwkForKey('direct-key')] }), {
+          status: 200,
+          headers: { 'content-type': 'application/json', date: cdnAgedDirectDate },
+        })
+      )
+      .mockResolvedValueOnce(
+        new Response(JSON.stringify({ keys: [jwkForKey('refreshed-key')] }), {
+          status: 200,
+          headers: {
+            'content-type': 'application/json',
+            date: new Date(now + 40 * 60 * 1000).toUTCString(),
+          },
+        })
+      );
+
+    await expect(
+      verifyAppleJwtWithJwks(signToken('direct-key', { sub: 'user-1' }), 'com.kilocode.kiloapp')
+    ).resolves.toMatchObject({ sub: 'user-1' });
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+    // Direct refetch gets its own AbortSignal instead of reusing the initial fetch's timer.
+    expect(fetchMock.mock.calls[1]?.[1]?.signal).not.toBe(fetchMock.mock.calls[0]?.[1]?.signal);
+
+    // Because the direct refetch's Date was 30 min old, advancing 35 min crosses the 1 h TTL
+    // and triggers a fresh fetch (whereas stamping Date.now() would not have refreshed yet).
+    now += 35 * 60 * 1000;
+    await expect(
+      verifyAppleJwtWithJwks(signToken('refreshed-key', { sub: 'user-2' }), 'com.kilocode.kiloapp')
+    ).resolves.toMatchObject({ sub: 'user-2' });
+    expect(fetchMock).toHaveBeenCalledTimes(3);
+  });
+
+  it('rejects an oversized chunked JWKS response without Content-Length and cancels the stream', async () => {
+    const { verifyAppleJwtWithJwks, AppleJwtClientError } = await loadFreshModule();
+    let cancelled = false;
+    let pulled = 0;
+    const oversizedStream = new ReadableStream<Uint8Array>({
+      pull(controller) {
+        pulled += 1;
+        controller.enqueue(new Uint8Array(16 * 1024).fill(0x20));
+      },
+      cancel() {
+        cancelled = true;
+      },
+    });
+    jest.spyOn(global, 'fetch').mockResolvedValueOnce(
+      new Response(oversizedStream, {
+        status: 200,
+        headers: { 'Content-Type': 'application/json', Date: new Date(Date.now()).toUTCString() },
+      })
+    );
+
+    const error = await verifyAppleJwtWithJwks(
+      signToken('oversized-key'),
+      'com.kilocode.kiloapp'
+    ).catch((reason: unknown) => reason);
+
+    expect(error).toBeInstanceOf(Error);
+    expect(error).not.toBeInstanceOf(AppleJwtClientError);
+    expect(error).toHaveProperty('message', 'Malformed Apple JWKS response: response too large');
+    expect(cancelled).toBe(true);
+    expect(pulled).toBeLessThanOrEqual(6);
+  });
+
+  it('rejects a JWKS response whose declared Content-Length exceeds the cap', async () => {
+    const { verifyAppleJwtWithJwks } = await loadFreshModule();
+    jest.spyOn(global, 'fetch').mockResolvedValueOnce(
+      new Response(JSON.stringify({ keys: [jwkForKey('known-key')] }), {
+        status: 200,
+        headers: {
+          'Content-Type': 'application/json',
+          'Content-Length': String(128 * 1024),
+          Date: new Date(Date.now()).toUTCString(),
+        },
+      })
+    );
+
+    await expect(
+      verifyAppleJwtWithJwks(signToken('known-key'), 'com.kilocode.kiloapp')
+    ).rejects.toThrow('Malformed Apple JWKS response: response too large');
+  });
+
+  it('rejects a JWKS response with more than the maximum allowed key entries', async () => {
+    const { verifyAppleJwtWithJwks } = await loadFreshModule();
+    const tooManyKeys = Array.from({ length: 65 }, (_, index) => ({
+      kty: 'EC',
+      kid: `extra-${index}`,
+    }));
+    jest.spyOn(global, 'fetch').mockResolvedValueOnce(rawJwksResponse({ keys: tooManyKeys }));
+
+    await expect(
+      verifyAppleJwtWithJwks(signToken('extra-0'), 'com.kilocode.kiloapp')
+    ).rejects.toThrow('Malformed Apple JWKS response: too many keys');
   });
 });

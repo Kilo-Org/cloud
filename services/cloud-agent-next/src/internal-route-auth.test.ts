@@ -1,4 +1,3 @@
-import { STS_ISSUERS } from '@kilocode/sts-contracts';
 import {
   INTERNAL_AUTH_OBSERVATION_EVENT,
   INTERNAL_SERVICE_AUTHORIZATION_HEADER,
@@ -7,7 +6,12 @@ import {
 import { Hono } from 'hono';
 import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 import type { HonoContext } from './hono-context.js';
-import { INTERNAL_ROUTES, requireInternalApi, type InternalRoute } from './internal-route-auth.js';
+import {
+  INTERNAL_ROUTES,
+  internalResourceMetadata,
+  requireInternalApi,
+  type InternalRoute,
+} from './internal-route-auth.js';
 import {
   serviceToken,
   stubKeySet,
@@ -15,6 +19,11 @@ import {
   type TestSigner,
   type TokenOverrides,
 } from './internal-service-auth.test-fixture.js';
+import {
+  INTERNAL_RESOURCE_METADATA_PATH,
+  ORG_PENDING_INTERACTIONS_FORWARD,
+} from './internal-service-auth.js';
+import type { Env } from './types.js';
 
 const SECRET = 'test-internal-secret';
 
@@ -41,12 +50,15 @@ app.all('/internal/:route', async c => {
   const refused = await requireInternalApi(c, c.req.param('route') as InternalRoute);
   return refused ?? c.text('admitted', 200);
 });
+app.get(INTERNAL_RESOURCE_METADATA_PATH, c => internalResourceMetadata(c.env) ?? c.notFound());
 
 type TestEnv = {
+  ENVIRONMENT?: string;
   INTERNAL_API_SECRET?: string;
-  INTERNAL_ROUTES_CREDENTIAL_ACCEPT?: string;
-  INTERNAL_CREDENTIAL_ACCEPT?: string;
   STS_ENVIRONMENT?: string;
+  STS_ISSUER?: string;
+  SECRETS_SOURCE?: Env['SECRETS_SOURCE'];
+  STS?: Env['STS'];
 };
 
 async function call(
@@ -69,8 +81,8 @@ function observed(): unknown[] {
     .map(({ route, auth, caller }) => ({ route, auth, caller }));
 }
 
-const STS = { INTERNAL_ROUTES_CREDENTIAL_ACCEPT: 'sts-only', STS_ENVIRONMENT: 'production' };
-const DUAL = { INTERNAL_ROUTES_CREDENTIAL_ACCEPT: 'legacy-and-sts', STS_ENVIRONMENT: 'production' };
+const STS = { ENVIRONMENT: 'production', STS_ENVIRONMENT: 'production' };
+const DUAL = { STS_ENVIRONMENT: 'production' };
 
 describe('INTERNAL_ROUTES', () => {
   it('gives every route one scope of the cloud-agent-next audience and admits only web', () => {
@@ -82,38 +94,11 @@ describe('INTERNAL_ROUTES', () => {
 
   it('gives each HTTP route its own STS label', () => {
     const labels = Object.values(INTERNAL_ROUTES).map(route => route.label);
-    expect(labels).toHaveLength(9);
-    expect(new Set(labels).size).toBe(9);
+    expect(new Set(labels).size).toBe(labels.length);
   });
 });
 
 describe('requireInternalApi, unset mode', () => {
-  it('keeps the legacy check exactly and never reads the service header or fetches keys', async () => {
-    vi.spyOn(console, 'log');
-    const fetch = stubKeySet(signer);
-    const ok = await call('streamsClose', { 'x-internal-api-key': SECRET, 'x-kilo-caller': 'web' });
-    expect(ok.status).toBe(200);
-    expect(observed()).toEqual([{ route: 'streams', auth: 'legacy_shared_secret', caller: 'web' }]);
-
-    const withToken = await call('streamsClose', {
-      [INTERNAL_SERVICE_AUTHORIZATION_HEADER]: await token(),
-    });
-    expect(withToken.status).toBe(401);
-    expect(await withToken.text()).toBe('Invalid or missing internal API key');
-    expect(fetch).not.toHaveBeenCalled();
-  });
-
-  it('ignores INTERNAL_CREDENTIAL_ACCEPT, which belongs to the tRPC guard', async () => {
-    const fetch = stubKeySet(signer);
-    const response = await call(
-      'streamsClose',
-      { 'x-internal-api-key': SECRET },
-      { INTERNAL_CREDENTIAL_ACCEPT: 'sts-only', STS_ENVIRONMENT: 'production' }
-    );
-    expect(response.status).toBe(200);
-    expect(fetch).not.toHaveBeenCalled();
-  });
-
   it('answers 500 without the secret, as before', async () => {
     const response = await call(
       'streamsClose',
@@ -124,41 +109,93 @@ describe('requireInternalApi, unset mode', () => {
   });
 });
 
+it('challenges a missing service bearer on the local broker profile', async () => {
+  const response = await call(
+    'streamsClose',
+    { 'x-internal-api-key': SECRET },
+    {
+      ENVIRONMENT: 'development',
+      SECRETS_SOURCE: 'sts',
+      STS_ENVIRONMENT: 'development',
+      STS_ISSUER: 'http://localhost:8825',
+    }
+  );
+  expect(response.status).toBe(401);
+  expect(response.headers.get('www-authenticate')).toContain(
+    'resource_metadata="http://localhost:8794/.well-known/oauth-protected-resource/internal"'
+  );
+});
+
+describe('requireInternalApi in production', () => {
+  const PRODUCTION = { ENVIRONMENT: 'production', STS_ENVIRONMENT: 'production' };
+
+  it('requires a scoped service token in production', async () => {
+    vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+    stubKeySet(signer);
+    expect((await call('streamsClose', { 'x-internal-api-key': SECRET }, PRODUCTION)).status).toBe(
+      401
+    );
+    const admitted = await call(
+      'streamsClose',
+      { [INTERNAL_SERVICE_AUTHORIZATION_HEADER]: await token() },
+      PRODUCTION
+    );
+    expect(admitted.status).toBe(200);
+  });
+
+  it('refuses both credentials together', async () => {
+    stubKeySet(signer);
+    const response = await call(
+      'streamsClose',
+      { [INTERNAL_SERVICE_AUTHORIZATION_HEADER]: await token(), 'x-internal-api-key': SECRET },
+      PRODUCTION
+    );
+    expect(response.status).toBe(400);
+  });
+
+  it('refuses the shared secret on the AWS setup route too', async () => {
+    const response = await call('byocAwsSetup', { 'x-internal-api-key': SECRET }, PRODUCTION);
+    expect(response.status).toBe(401);
+    expect(await response.text()).not.toBe('admitted');
+  });
+
+  it('advertises the route scopes without any selector', async () => {
+    const response = await app.request(INTERNAL_RESOURCE_METADATA_PATH, undefined, PRODUCTION);
+    expect(response.status).toBe(200);
+    expect(await response.json()).toMatchObject({
+      scopes_supported: expect.arrayContaining(
+        Object.values(INTERNAL_ROUTES).map(route => route.scope)
+      ),
+    });
+  });
+
+  it('advertises the org pending-interactions forward scope when UTS_FEED is bound', async () => {
+    const response = await app.request(INTERNAL_RESOURCE_METADATA_PATH, undefined, {
+      ...PRODUCTION,
+      UTS_FEED: {} as Env['UTS_FEED'],
+    });
+    expect(response.status).toBe(200);
+    expect(await response.json()).toMatchObject({
+      scopes_supported: expect.arrayContaining([ORG_PENDING_INTERACTIONS_FORWARD.scope]),
+    });
+  });
+});
+
 describe('requireInternalApi, STS', () => {
   it('admits a web token with the route scope and observes the exact route label', async () => {
     vi.spyOn(console, 'log');
     stubKeySet(signer);
     const response = await call(
-      'byocSnapshotBuildStart',
+      'byocAwsSetup',
       {
         [INTERNAL_SERVICE_AUTHORIZATION_HEADER]: await token({
-          scope: INTERNAL_ROUTES.byocSnapshotBuildStart.scope,
+          scope: INTERNAL_ROUTES.byocAwsSetup.scope,
         }),
       },
       STS
     );
     expect(response.status).toBe(200);
-    expect(observed()).toEqual([
-      { route: 'byoc_snapshot_build_start', auth: 'sts', caller: 'web' },
-    ]);
-  });
-
-  it('labels the two enrollment routes apart though they share one scope', async () => {
-    vi.spyOn(console, 'log');
-    stubKeySet(signer);
-    const credential = await token({ scope: 'cloud-agent-next:byoc-enrollment.read' });
-    for (const route of ['byocEnrollmentOrganizationRead', 'byocEnrollmentUserRead'] as const) {
-      const response = await call(
-        route,
-        { [INTERNAL_SERVICE_AUTHORIZATION_HEADER]: credential },
-        STS
-      );
-      expect(response.status).toBe(200);
-    }
-    expect(observed()).toEqual([
-      { route: 'byoc_enrollment_organization_read', auth: 'sts', caller: 'web' },
-      { route: 'byoc_enrollment_user_read', auth: 'sts', caller: 'web' },
-    ]);
+    expect(observed()).toEqual([{ route: 'byoc_aws_setup', auth: 'sts', caller: 'web' }]);
   });
 
   it('refuses another route scope, another audience or a non-web workload with 403', async () => {
@@ -184,8 +221,8 @@ describe('requireInternalApi, STS', () => {
     for (const credential of [
       await token({}, otherSigner),
       await token({ expired: true }),
-      await token({ env: 'staging' }),
-      await token({ iss: STS_ISSUERS.staging }),
+      await token({ env: 'development' }),
+      await token({ iss: 'https://sts.example.test' }),
     ]) {
       const response = await call(
         'streamsClose',
@@ -240,28 +277,6 @@ describe('requireInternalApi, STS', () => {
     vi.spyOn(console, 'warn').mockImplementation(() => undefined);
     stubKeySet(signer);
     const response = await call('streamsClose', { authorization: await token() }, STS);
-    expect(response.status).toBe(401);
-  });
-
-  it('answers 500 for an invalid mode, a missing environment or an environment without an origin', async () => {
-    vi.spyOn(console, 'error').mockImplementation(() => undefined);
-    vi.spyOn(console, 'warn').mockImplementation(() => undefined);
-    const credential = { [INTERNAL_SERVICE_AUTHORIZATION_HEADER]: await token() };
-    for (const env of [
-      { INTERNAL_ROUTES_CREDENTIAL_ACCEPT: 'sts' },
-      { INTERNAL_ROUTES_CREDENTIAL_ACCEPT: 'sts-only' },
-      { ...STS, STS_ENVIRONMENT: 'staging' },
-    ]) {
-      expect((await call('streamsClose', credential, env)).status).toBe(500);
-    }
-  });
-
-  it('refuses every request when disabled', async () => {
-    const response = await call(
-      'streamsClose',
-      { 'x-internal-api-key': SECRET },
-      { INTERNAL_ROUTES_CREDENTIAL_ACCEPT: 'disabled' }
-    );
     expect(response.status).toBe(401);
   });
 

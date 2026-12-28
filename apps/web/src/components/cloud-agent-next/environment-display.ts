@@ -35,13 +35,3 @@ export function additionalEnvironmentMembers(
   if (members.length <= 1) return [];
   return members.filter(member => !memberMatchesRepository(member, repository));
 }
-
-/** Every environment of the owner that contains the repository. */
-export function findRepositoryEnvironments(
-  environments: readonly EnvironmentSummary[],
-  repository: EnvironmentRepository
-): EnvironmentSummary[] {
-  return environments.filter(environment =>
-    environmentMembers(environment).some(member => memberMatchesRepository(member, repository))
-  );
-}

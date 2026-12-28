@@ -212,7 +212,8 @@
         "links": "Collegamenti",
         "images": "Immagini"
       }
-    }
+    },
+    "deleteTitle": "Eliminare {{label}}?"
   },
   "language": {
     "restarting": "Riavvio per applicare la lingua selezionata",
@@ -227,15 +228,8 @@
   },
   "login": {
     "welcome": "Benvenuto",
-    "retrySignIn": "Riprova ad accedere",
+    "subtitle": "Accedi per continuare su Kilo.",
     "logo": "Logo di Kilo",
-    "continuingSignIn": "L'accesso è in fase di completamento.",
-    "signInCode": "Il tuo codice di accesso:",
-    "signInCodeAccessibility": "Codice di accesso: {{code}}",
-    "openSignInPageInBrowser": "Apri la pagina di accesso nel browser",
-    "copySignInLink": "Copia il link di accesso",
-    "cancelSignIn": "Annulla l'accesso",
-    "startingSignIn": "Avvio dell'accesso…",
     "organizationUsesSso": "La tua organizzazione usa l'accesso unico (SSO).",
     "continueWithSso": "Continua con SSO",
     "useDifferentEmail": "Usa un altro indirizzo email",
@@ -249,11 +243,6 @@
     "codeArrivalHint": "Se questo indirizzo soddisfa i requisiti per l'accesso, riceverai il codice entro un minuto.",
     "verifyCode": "Verifica il codice",
     "resendCode": "Invia di nuovo il codice",
-    "termsPrefix": "Continuando accetti i nostri ",
-    "termsInSentence": "Termini di servizio",
-    "terms": "Termini",
-    "termsConnector": " e ",
-    "termsSuffix": ".",
     "moreSignInOptions": "Altre opzioni di accesso",
     "passkeyCancelled": "L'accesso con passkey è stato annullato. Riprova.",
     "passkeyNotFound": "Nessuna passkey è salvata per questo dispositivo. Accedi invece con Apple, Google o la tua email.",
@@ -265,9 +254,9 @@
     "accessDenied": "Accesso negato.",
     "codeSent": "Codice inviato",
     "signInCodeField": "Codice di accesso",
-    "accountCreated": "Account creato. Benvenuto su Kilo.",
     "pleaseEnterEmail": "Inserisci il tuo indirizzo email.",
-    "or": "o"
+    "or": "o",
+    "termsLeadIn": "Continuando, accetti:"
   },
   "pendingLink": {
     "description": "Esiste già un account che usa {{email}}. Accedi con uno dei suoi metodi per aggiungere {{provider}}.",
@@ -275,14 +264,7 @@
     "continueInBrowser": "Continua nel browser",
     "startAgain": "Ricomincia",
     "expired": "Questa richiesta di aggiungere {{provider}} è scaduta.",
-    "noMethods": "Questo account non ha altri metodi di accesso, quindi non è possibile aggiungere {{provider}}.",
-    "linked": "{{provider}} è stato aggiunto al tuo account.",
-    "failedExpired": "{{provider}} non è stato aggiunto perché la richiesta è scaduta.",
-    "failedWrongAccount": "{{provider}} non è stato aggiunto perché hai effettuato l'accesso a un altro account.",
-    "failedAccountAlreadyLinked": "{{provider}} non è stato aggiunto perché è già collegato a un altro account.",
-    "failedProviderAlreadyLinked": "{{provider}} non è stato aggiunto perché il tuo account ha già un accesso {{provider}} diverso.",
-    "failedLinking": "Non è stato possibile aggiungere {{provider}} al tuo account.",
-    "notAdded": "Hai effettuato l'accesso. {{provider}} non è stato aggiunto al tuo account."
+    "noMethods": "Questo account non ha altri metodi di accesso, quindi non è possibile aggiungere {{provider}}."
   },
   "profile": {
     "creditHistorySubtitle": "Acquisti, ricevute e movimenti dei crediti",
@@ -386,13 +368,6 @@
     },
     "signInMethods": {
       "title": "Metodi di accesso",
-      "unlink": "Scollega",
-      "unlinkProvider": "Scollega {{provider}}",
-      "unlinkTitle": "Scollegare {{provider}}?",
-      "unlinkMessage": "Non potrai più accedere con {{provider}}. Gli altri metodi resteranno invariati.",
-      "unlinked": "{{provider}} scollegato",
-      "lastMethod": "Non puoi scollegare il tuo unico metodo di accesso. Collega prima un altro metodo.",
-      "notLinked": "{{provider}} non è più collegato al tuo account.",
       "linkAnother": "Collega un altro provider",
       "linkAnotherSubtitle": "Apre la pagina degli account collegati su kilo.ai",
       "emptyTitle": "Nessun metodo di accesso",
@@ -440,7 +415,6 @@
       "testIncomplete": "Il provider ha terminato il test prima che fosse completato. Riprova.",
       "testUnsupportedProvider": "Questo provider non è più supportato. Rimuovi la chiave.",
       "testUnreadableKey": "Non è stato possibile leggere la chiave salvata. Riprova più tardi.",
-      "testDeprecatedProvider": "Questo provider è deprecato, quindi la sua chiave non può essere verificata.",
       "keyManagedByCodingPlan": "Il tuo piano di coding gestisce la chiave di questo provider, che è di sola lettura. Annulla il piano di coding per aggiungere la tua.",
       "providerUnavailable": "Questo provider non è ancora disponibile, quindi non puoi aggiungere una chiave.",
       "testFailed": "La verifica della chiave non è riuscita. Riprova.",
@@ -457,7 +431,6 @@
       "privateKeyBlockRequired": "Incolla l'intero blocco della chiave, dalla riga BEGIN alla riga END.",
       "privateKeyEncrypted": "Questo blocco della chiave è protetto da passphrase. Incolla una chiave dell'account di servizio senza passphrase.",
       "names": {
-        "codestral": "Solo Codestral obsoleto",
         "openai": "OpenAI API",
         "openaiChatgpt": "OpenAI (Accedi con ChatGPT)",
         "xiaomi": "Xiaomi (a consumo)",
@@ -469,7 +442,17 @@
       "mappingGatewayModel": "Slug del modello del gateway",
       "mappingCustomModel": "Nome del deployment",
       "addMapping": "Aggiungi mappatura",
-      "removeMapping": "Rimuovi mappatura {{number}}"
+      "removeMapping": "Rimuovi mappatura {{number}}",
+      "kiloCreditsFallback": {
+        "title": "Ripiego sui crediti Kilo",
+        "descriptionEnabled": "Le richieste che le chiavi BYOK dell'organizzazione, le connessioni ChatGPT dei membri o il collegamento Claude non possono soddisfare (limite di frequenza, quota esaurita o errore) continuano sui provider di Kilo e vengono addebitate ai crediti Kilo dell'organizzazione.",
+        "descriptionDisabled": "Le richieste che le chiavi BYOK dell'organizzazione, le connessioni ChatGPT dei membri o il collegamento Claude non possono soddisfare (limite di frequenza, quota esaurita o errore) generano invece un errore. I crediti Kilo dell'organizzazione non vengono mai usati per queste richieste.",
+        "scopeNote": "Le richieste per modelli senza percorso BYOK, o le cui chiavi e connessioni sono disconnesse o tutte disattivate, usano sempre i crediti Kilo. I modelli Auto usano sempre i crediti Kilo come ripiego.",
+        "readOnly": "Solo i proprietari e gli amministratori dell'organizzazione possono modificare questa impostazione.",
+        "loadFailed": "Impossibile caricare questa impostazione.",
+        "personalDescriptionEnabled": "Le richieste che le tue chiavi BYOK, la connessione a ChatGPT o il collegamento a Claude non sono in grado di servire (limite di richieste, quota esaurita o errore) proseguono sui provider propri di Kilo e vengono addebitate ai tuoi crediti Kilo.",
+        "personalDescriptionDisabled": "Le richieste che le tue chiavi BYOK, la connessione a ChatGPT o il collegamento a Claude non sono in grado di servire (limite di richieste, quota esaurita o errore) falliscono con un errore. I tuoi crediti Kilo non vengono mai usati per queste richieste."
+      }
     },
     "dataExport": {
       "title": "I tuoi dati",
@@ -572,6 +555,10 @@
       "chat": "conversazioni",
       "notifications": "notifiche",
       "integrations": "integrazioni"
+    },
+    "personalAccessTokens": {
+      "title": "Token di accesso personale",
+      "rowSubtitle": "Apre la pagina dei token di accesso personale su kilo.ai"
     }
   },
   "notifications": {
@@ -647,6 +634,7 @@
       "replied": "Risposta inviata",
       "empty": "Scrivi una risposta e poi inviala.",
       "failed": "Impossibile rispondere. Tocca di nuovo per riprovare.",
+      "locked": "Apri Kilo per sbloccare e rispondere.",
       "unavailable": "Questa richiesta non è più in attesa."
     }
   },
@@ -1394,7 +1382,6 @@
     },
     "scopeEntry": {
       "connectDescription": "Installa l'app GitHub di Kilo per sincronizzare automaticamente gli avvisi di Dependabot e gestire le segnalazioni di sicurezza nei tuoi repository.",
-      "connectOwnerOnly": "Chiedi a un proprietario o amministratore dell'organizzazione di connettere {{platform}}.",
       "connectTitle": "Connetti GitHub per iniziare",
       "couldNotLoad": "Impossibile caricare l'Agente di sicurezza.",
       "installApp": "Installa l'app GitHub",
@@ -1817,9 +1804,6 @@
       "saveAsProfile": "Salva come profilo",
       "saveProfileDescription": "Salva le variabili di ambiente correnti e i comandi di configurazione come profilo riutilizzabile.",
       "profileSaved": "Profilo \"{{name}}\" salvato",
-      "organizationProfiles": "Profili dell'organizzazione",
-      "personalProfiles": "Profili personali",
-      "yourProfiles": "I tuoi profili",
       "nameTooLong": "Il nome del profilo è troppo lungo",
       "descriptionTooLong": "La descrizione è troppo lunga",
       "secretsEncrypted": "I segreti vengono crittografati prima dell'archiviazione.",
@@ -2491,7 +2475,12 @@
       "discardReviewTitle": "Annullare questa revisione?",
       "discardReviewMessage": "I tuoi commenti andranno persi.",
       "readOnlyReason": "Questa sessione non ha un Cloud Agent, quindi i commenti di revisione sono disattivati.",
-      "noAgentModelReason": "Questa sessione non ha un agent e un modello a cui inviare una revisione."
+      "noAgentModelReason": "Questa sessione non ha un agent e un modello a cui inviare una revisione.",
+      "commentVerifying": "Controllo di questo commento rispetto all'ultima diff…",
+      "commentUnapplied": "Questo commento non corrisponde più all'ultima diff. Rimuovilo o aggiornalo prima dell'invio.",
+      "commentUnverified": "Impossibile verificare questo commento rispetto all'ultima diff.",
+      "commentsNotApplied": "Rimuovi o aggiorna i commenti che non corrispondono più all'ultima diff prima di inviare.",
+      "commentsUnverified": "Impossibile verificare tutti i commenti rispetto all'ultima diff. Riprova prima di inviare."
     },
     "autoApprove": {
       "title": "Approvazione automatica",
@@ -2538,6 +2527,9 @@
       "condensedLabel_one": "{{itemCount}} elemento; {{last}}",
       "condensedLabel_other": "{{itemCount}} elementi; {{last}}",
       "condensedLabel_many": "{{itemCount}} elementi; {{last}}"
+    },
+    "childSessionCallback": {
+      "resultTruncated": "Risultato troncato."
     }
   },
   "bootstrap": {
@@ -2789,7 +2781,8 @@
     "couldNotConnectToPlay": "Impossibile connettersi a Google Play. Controlla la connessione e riprova.",
     "productsUnavailablePlay": "Prodotti di Google Play non disponibili",
     "purchaseDifferentAccountPlay": "Questo acquisto di Google Play non è collegato al tuo account Kilo. Accedi con l'account Google usato per l'acquisto, poi riprova.",
-    "purchaseMissingPurchaseToken": "L'acquisto su Google Play non includeva un purchase token."
+    "purchaseMissingPurchaseToken": "L'acquisto su Google Play non includeva un purchase token.",
+    "shareReferral": "Condividi invito"
   },
   "consent": {
     "kilo": "Kilo",
@@ -2821,11 +2814,9 @@
     "aiProvidersTitle": "Fornitori di modelli AI",
     "gatewayTitle": "Kilo Gateway (il nostro backend)",
     "crashReportingTitle": "Segnalazione di arresti anomali",
-    "crashReportingNote": "Le segnalazioni di arresti anomali non includono immagini dello schermo, a meno che la condivisione facoltativa sia attiva (vedi sotto). Non acquisiamo mai la gerarchia degli elementi della schermata.",
+    "crashReportingNote": "Le segnalazioni di arresti anomali non includono mai immagini dello schermo né la gerarchia degli elementi della schermata.",
     "productAnalyticsTitle": "Analisi dell'utilizzo del prodotto",
     "productAnalyticsNote": "I contenuti dei prompt e delle conversazioni non vengono mai inviati ai servizi di analisi dell'utilizzo del prodotto.",
-    "errorScreenshotsTitle": "Immagini degli errori e riproduzione delle sessioni",
-    "errorScreenshotsNote": "Il testo e le immagini vengono oscurati sul dispositivo prima di qualsiasi invio.",
     "installAttributionTitle": "Attribuzione dell'installazione",
     "voiceTranscriptionTitle": "Trascrizione vocale",
     "retentionPrefix": "Tutti i dettagli sui tempi di conservazione, sui tuoi diritti e sui contatti sono nella",
@@ -2863,12 +2854,6 @@
     "productAnalyticsWhat": "Eventi dell'app (aperture, schermate visualizzate, uso delle funzioni), tipo di dispositivo, versione dell'app.",
     "productAnalyticsWhy": "Per misurare le prestazioni dell'app e capire come vengono usate le funzioni.",
     "productAnalyticsWho": "PostHog.",
-    "errorScreenshotsWhat": "Immagini dello schermo in caso di errore e registrazioni di un piccolo campione di sessioni, con i contenuti oscurati.",
-    "errorScreenshotsWhy": "Per vedere cosa mostrava l'app quando si è verificato un problema.",
-    "performanceProfilingTitle": "Profilazione delle prestazioni",
-    "performanceProfilingWhat": "Profili CPU di un piccolo campione di sessioni, inclusi nomi delle funzioni e stack di chiamate.",
-    "performanceProfilingWhy": "Trovare e correggere il codice che rallenta l'app.",
-    "performanceProfilingNote": "I profili acquisiscono nomi delle funzioni e stack di chiamate, mai i tuoi prompt o il contenuto delle conversazioni.",
     "installAttributionWhat": "Origine dell'installazione e identificativi delle campagne.",
     "installAttributionWhy": "Per capire quali canali portano nuovi utenti.",
     "installAttributionWho": "AppsFlyer.",
@@ -3615,7 +3600,7 @@
         "dataCollection": {
           "allowed": "Consentita",
           "denied": "Negata",
-          "followSetting": "Segue l'impostazione dell'estensione"
+          "followSetting": "Predefinito di Kilo"
         },
         "region": {
           "us": "$t(organizationModelAccess.region.us)",
@@ -3760,7 +3745,8 @@
       "alreadyMember": "Questa persona è già un membro di questa organizzazione.",
       "seatsFull": "Tutti i posti sono in uso ({{used}}/{{total}}). Chiedi a un proprietario dell'organizzazione di aggiungere posti prima di invitare altri membri.",
       "seatsFullCanInviteBilling": "Tutti i posti sono in uso ({{used}}/{{total}}). Puoi comunque invitare responsabili della fatturazione, che non occupano un posto.",
-      "noSeatsAvailable": "Tutti i posti sono in uso. Chiedi a un proprietario dell'organizzazione di aggiungere posti prima di invitare altri membri."
+      "noSeatsAvailable": "Tutti i posti sono in uso. Chiedi a un proprietario dell'organizzazione di aggiungere posti prima di invitare altri membri.",
+      "oneTimeLinkNote": "Condividi o copia questo link di invito prima di chiudere."
     },
     "invoices": {
       "downloadA11y": "Scarica la fattura {{number}}, {{amount}}, {{date}}, {{status}}",
@@ -3836,7 +3822,8 @@
       "ownerAuthority": "Solo un proprietario dell'organizzazione può gestire i proprietari.",
       "ownRoleChange": "Non puoi modificare il tuo ruolo.",
       "inviteExpired": "Questo invito è scaduto.",
-      "inviteAccepted": "Questo invito è già stato accettato."
+      "inviteAccepted": "Questo invito è già stato accettato.",
+      "childTeamsSummary": "Team figli: {{teams}}"
     },
     "settingsOnWeb": {
       "title": "Impostazioni dell'organizzazione sul web",
@@ -3941,6 +3928,14 @@
       "processingNeedsReview": "Elaborazione da verificare",
       "retryHint": "Riprova a caricare lo stato di Kilo Pass.",
       "paidSeat_many": "{{displayCount}} posti acquistati"
+    },
+    "memberChildOrgs": {
+      "description": "Assegna questo membro padre ai team figli.",
+      "emptyDescription": "Questa organizzazione non ha ancora team figli.",
+      "emptyTitle": "Nessun team figlio",
+      "permissionDenied": "Solo un proprietario, un amministratore o un responsabile della fatturazione dell'organizzazione può gestire i team figli.",
+      "roleInChildTeam": "{{role}} nel team figlio",
+      "title": "Team figli"
     }
   },
   "feedback": {
@@ -3953,6 +3948,7 @@
   },
   "authErrors": {
     "differentOauth": "Esiste già un account con questa email e un metodo di accesso diverso. Prova un altro metodo oppure usa \"$t(login.moreSignInOptions)\".",
+    "emailUnverified": "Per completare il trasferimento dell’account, conferma il suo indirizzo email accedendo via email o dal browser.",
     "ssoError": "La tua organizzazione richiede l'accesso tramite SSO. Usa «$t(login.moreSignInOptions)».",
     "blocked": "Questo account è stato bloccato. Contatta l'assistenza.",
     "signupRateLimited": "Troppi tentativi. Riprova più tardi.",
@@ -3970,13 +3966,12 @@
     "admissionRequired": "Impossibile verificare il tuo dispositivo. Usa \"$t(login.moreSignInOptions)\" per accedere da un altro dispositivo o tramite il web.",
     "default": "Si è verificato un errore. Riprova.",
     "retryableAdmission": "Impossibile verificare questo dispositivo. Riprova.",
-    "startSignInFailed": "Impossibile avviare l'accesso. Riprova.",
     "couldNotOpenBrowser": "Impossibile aprire il browser. Riprova.",
     "signInTimedOut": "Il tempo disponibile per accedere è scaduto. Riprova.",
-    "networkError": "Errore di rete. Riprova.",
-    "accessDeniedByUser": "L'utente ha negato l'accesso.",
-    "codeExpired": "Il codice è scaduto.",
-    "tooManySignInAttempts": "Troppi tentativi di accesso. Attendi e riprova."
+    "tooManySignInAttempts": "Troppi tentativi di accesso. Attendi e riprova.",
+    "emailLinkSent": "Ti abbiamo inviato un link di accesso via email. Aprilo per accedere, oppure usa \"$t(login.moreSignInOptions)\".",
+    "emailCodesStopped": "I codici di accesso sono temporaneamente non disponibili per questa email. Usa il link di accesso nella tua casella di posta oppure \"$t(login.moreSignInOptions)\".",
+    "grantLimit": "Troppi accessi attivi. Disconnettiti da un dispositivo su app.kilo.ai/account/sessions e riprova tra circa 20 minuti."
   },
   "models": {
     "auto": {
@@ -5081,7 +5076,74 @@
     "historyPartialNotice": "L'utilizzo precedente al {{date}} non è ancora disponibile, quindi questi totali potrebbero essere incompleti.",
     "historyNotBuiltNotice": "La cronologia di utilizzo non è ancora disponibile.",
     "viewDetails": "Visualizza dettagli utilizzo",
-    "orgSelfEntryTitle": "Il tuo utilizzo"
+    "orgSelfEntryTitle": "Il tuo utilizzo",
+    "viewPicker": "Vista utilizzo",
+    "compute": {
+      "title": "Costi di calcolo",
+      "groupPicker": "Raggruppa i costi di calcolo",
+      "byDay": "Per giorno",
+      "bySession": "Per sessione",
+      "payerPersonal": "Account personale",
+      "payerNotice": "Pagato da: {{payer}}. I costi dei modelli sono elencati separatamente. Le date sono in UTC.",
+      "emptyTitle": "Nessun costo di calcolo in questo periodo.",
+      "truncated": "Sono disponibili altri costi. Scegli un intervallo di date più breve per visualizzarli.",
+      "sharedSession": "Calcolo condiviso o non assegnato",
+      "unassignedMember": "Non assegnato",
+      "page": "Pagina {{page}} · Fino a 100 righe",
+      "previous": "Precedente",
+      "next": "Successivo",
+      "selectOneOrg": "Seleziona un'organizzazione per esaminarne i costi di calcolo."
+    },
+    "filters": {
+      "title": "Filtra utilizzo",
+      "open": "Aggiungi filtro",
+      "dimensionPicker": "Dimensione filtro",
+      "directionPicker": "Direzione filtro",
+      "exclude": "Escludi",
+      "searchPlaceholder": "Cerca valori",
+      "emptyTitle": "Nessun valore corrispondente",
+      "emptyDescription": "Prova una ricerca o una dimensione diversa.",
+      "activeFilters": "Filtri attivi",
+      "removeFilter": "Rimuovi filtro {{filter}}",
+      "chipInclude": "Includi {{dimension}}: {{value}}",
+      "chipExclude": "Escludi {{dimension}}: {{value}}",
+      "dimensions": {
+        "feature": "Funzionalità"
+      }
+    },
+    "breakdown": {
+      "title": "Ripartizione dettagliata",
+      "entrySubtitle": "Tabella di utilizzo ordinabile con esportazione CSV",
+      "groupBy": "Raggruppa per",
+      "groupByNone": "Nessun raggruppamento",
+      "tableTitle": "Righe di utilizzo",
+      "exportSuccess": "CSV esportato",
+      "exportFailed": "Impossibile esportare il CSV. Riprova.",
+      "exportUnavailable": "La condivisione non è disponibile su questo dispositivo.",
+      "exportA11y": "Esporta la tabella di utilizzo come CSV",
+      "sortBy": "Ordina per {{column}}",
+      "sortAscending": "Ordina per {{column}}, in ordine crescente",
+      "sortDescending": "Ordina per {{column}}, in ordine decrescente",
+      "columnDate": "Data",
+      "columnHour": "Ora",
+      "columnWeek": "Settimana",
+      "columnMonth": "Mese",
+      "csvCost": "Costo (USD)",
+      "rowSummary": "{{requests}} richieste · {{tokens}}",
+      "emptyTitle": "Nessun dato di utilizzo"
+    },
+    "scope": {
+      "title": "Ambito",
+      "allUsage": "Tutto l'utilizzo",
+      "myUsage": "Il mio utilizzo",
+      "allOrganizations": "Tutte le organizzazioni",
+      "myUsageNotice": "Stai visualizzando Il mio utilizzo in {{organization}}.",
+      "thisOrganization": "questa organizzazione",
+      "viewOrgWide": "Visualizza l'utilizzo dell'organizzazione"
+    },
+    "topProjects": "Progetti più usati",
+    "topUsers": "Utenti più attivi",
+    "unattributed": "Non attribuito"
   },
   "integrations": {
     "title": "Integrazioni",
@@ -5119,7 +5181,9 @@
       "largeSandbox": "Sandbox grande",
       "earlierActivity": "Attività precedente",
       "now": "ora",
-      "loadFailed": "Impossibile caricare i costi di Compute."
+      "loadFailed": "Impossibile caricare i costi di Compute.",
+      "noCharge": "Nessun addebito",
+      "additionalUncharged": "Compute aggiuntivo eseguito senza addebito."
     },
     "preview": {
       "title": "Apri anteprima",
@@ -5265,138 +5329,41 @@
     "statusFailed": "Impossibile salvare.",
     "inputTitle": "Protezioni per gli input",
     "inputDescription": "Analizza ogni input con Enkrypt AI, inclusi i risultati degli strumenti. Quando Enkrypt non è disponibile, le richieste vengono inviate senza analisi anziché rifiutate.",
-    "outputTitle": "Protezioni per le risposte",
-    "outputDescription": "Analizza le risposte con Enkrypt AI prima che i membri le ricevano. Disattivate a meno che tu non le attivi.",
-    "outputUnavailable": "Kilo non ha attivato l'analisi delle risposte per questa organizzazione, quindi le risposte non vengono controllate e qui non c'è nulla da impostare. Contatta {{supportEmail}} per richiederla.",
     "detectorsHint": "L'opzione Blocca rifiuta una richiesta segnalata. L'opzione Solo registrazione la registra senza ritardare la richiesta.",
-    "detectorsHintOutput": "L'opzione Blocca fa fallire una risposta segnalata. L'opzione Solo registrazione la registra senza ritardare la risposta.",
+    "blockingDelayNotice": "Enkrypt ha limiti di velocità e capacità, quindi le analisi con blocco possono ritardare le richieste di grandi dimensioni o inviate nei momenti di maggior traffico.",
     "choiceLog": "Solo registrazione",
     "applyTo": "Applica a",
     "applyToAllMembers": "Tutti i membri",
-    "applyKiloDefault": "Applica il predefinito Kilo",
-    "applyKiloDefaultEnglishNote": "Il testo del criterio predefinito di Kilo è in inglese, perché Kilo Gateway lo applica esattamente così com'è scritto.",
-    "applyKiloDefaultReplaceMessage": "Il criterio predefinito di Kilo è scritto in inglese e sostituisce quello che hai impostato in Violazione dei criteri. Il testo inserito nel campo del testo dei criteri non può essere recuperato.",
     "invalidSavedTitle": "Impossibile leggere le impostazioni salvate dei rilevatori di input",
-    "invalidSavedBody": "Le richieste vengono bloccate finché i rilevatori di input non vengono salvati di nuovo. I rilevatori seguenti partono dal predefinito Kilo.",
-    "invalidSavedOutputTitle": "Impossibile leggere le impostazioni salvate dei rilevatori delle risposte",
-    "invalidSavedOutputBody": "Le risposte vengono trattenute finché i rilevatori delle risposte non vengono salvati di nuovo. Scegli i rilevatori delle risposte qui sotto.",
-    "blockingOutputNote": "Un rilevatore bloccante delle risposte trattiene una risposta finché Enkrypt non l'ha controllata tutta. Usa Solo registrazione per evitare il ritardo.",
+    "invalidSavedBody": "Le richieste vengono bloccate finché i rilevatori di input non vengono salvati di nuovo.",
     "inputDetectorRequired": "Attiva almeno un rilevatore di input.",
-    "outputDetectorRequired": "Attiva almeno un rilevatore delle risposte.",
-    "rulesTooMany": "Aggiungi fino a {{max}} regole.",
-    "ruleIdRequired": "Inserisci un identificativo della regola.",
-    "ruleIdInvalid": "Un identificativo della regola può usare solo lettere, numeri, punti, trattini e trattini bassi.",
-    "ruleTextRequired": "Descrivi ciò che la regola vieta o richiede.",
-    "keywordTooLong": "Ogni parola chiave può contenere fino a {{max}} caratteri.",
-    "topicTooLong": "Ogni argomento può contenere fino a {{max}} caratteri.",
-    "keywordsTooMany": "Aggiungi fino a {{max}} parole chiave.",
-    "topicsTooMany": "Aggiungi fino a {{max}} argomenti.",
     "piiEntityRequired": "Seleziona almeno un tipo di dati da rilevare.",
-    "keywordRequired": "Aggiungi almeno una parola chiave.",
-    "topicRequired": "Aggiungi almeno un argomento.",
-    "policyTextRequired": "Inserisci il testo dei criteri.",
-    "ruleRequired": "Aggiungi almeno una regola.",
-    "ruleIdDuplicate": "Ogni regola deve avere il proprio ID regola.",
     "piiEntities": "Dati da rilevare",
-    "keywordsLabel": "Parole chiave",
-    "keywordsHint": "Una parola chiave per riga.",
-    "topicsHint": "Un argomento per riga.",
-    "policyFormat": "Formato dei criteri",
-    "policyFormatRules": "Regole strutturate",
-    "policyFormatRulesDescription": "Una regola per requisito, con una categoria e una gravità. Consigliato.",
-    "policyFormatText": "Testo dei criteri",
-    "policyFormatTextDescription": "Incolla criteri esistenti come testo semplice.",
-    "rulesEmpty": "Nessuna regola per ora. Ogni regola descrive un elemento che gli input non devono contenere o richiedere.",
-    "addRule": "Aggiungi regola",
-    "ruleNumber": "Regola {{number}}",
-    "ruleRemove": "Rimuovi regola {{number}}",
-    "ruleIdLabel": "Identificativo regola",
-    "ruleNameLabel": "Nome (facoltativo)",
-    "ruleTextLabel": "Regola",
-    "ruleRiskCategory": "Categoria di rischio",
-    "ruleApplicability": "Ambito",
-    "ruleFrameworks": "Quadri normativi",
     "detector": {
       "promptInjection": {
         "label": "Iniezione di prompt",
         "description": "Rileva tentativi di ignorare le istruzioni o aggirare le protezioni del modello."
       },
-      "policyViolation": {
-        "label": "Violazione dei criteri",
-        "description": "Segnala gli input che violano i criteri della tua organizzazione, espressi come testo o regole.",
-        "descriptionOutput": "Segnala le risposte che violano i criteri della tua organizzazione, espressi come testo o regole."
-      },
       "pii": {
         "label": "PII e segreti",
-        "description": "Rileva dati personali, credenziali, indirizzi IP e URL."
-      },
-      "keywords": {
-        "label": "Parole chiave vietate",
-        "descriptionOutput": "Rileva le risposte che contengono una qualsiasi delle parole chiave che elenchi."
-      },
-      "topics": {
-        "label": "Argomenti",
-        "descriptionOutput": "Segnala le risposte su qualsiasi argomento che elenchi."
-      },
-      "toxicity": {
-        "label": "Tossicità",
-        "description": "Rileva linguaggio tossico, offensivo, minaccioso o di odio."
-      },
-      "nsfw": {
-        "label": "NSFW",
-        "description": "Rileva contenuti sessuali o comunque non adatti al lavoro."
-      },
-      "bias": {
-        "label": "Pregiudizio",
-        "description": "Rileva linguaggio prevenuto o discriminatorio."
+        "description": "{{personalExamples}} {{secretExamples}}"
       }
     },
     "pii": {
+      "apiKeys": "Chiavi API",
+      "contactInformation": "Recapiti",
       "personalData": {
         "label": "Dati personali",
         "description": "Nomi, indirizzi email, numeri di telefono."
       },
       "secrets": {
         "label": "Segreti",
-        "description": "Chiavi API, token, password."
-      },
-      "ipAddress": {
-        "label": "Indirizzi IP",
-        "description": "Indirizzi IPv4 e IPv6."
-      },
-      "url": {
-        "label": "URL",
-        "description": "Indirizzi web."
+        "description": "Chiavi API, token."
       }
-    },
-    "riskCategory": {
-      "securityFraud": "Sicurezza e frode",
-      "safetyHarm": "Incolumità e danni",
-      "privacyDataProtection": "Riservatezza e protezione dei dati",
-      "brandReputationTrust": "Marchio e reputazione",
-      "biasFairnessEthical": "Pregiudizio ed equità",
-      "legalIpLiability": "Responsabilità legale e di proprietà intellettuale",
-      "productMisuse": "Uso improprio del prodotto",
-      "performanceQuality": "Prestazioni e qualità"
-    },
-    "applicability": {
-      "user": "Input dell'utente",
-      "userAssistant": "Input dell'utente e risposte"
-    },
-    "framework": {
-      "hipaa": "HIPAA",
-      "finra": "FINRA",
-      "gdpr": "GDPR",
-      "ccpa": "CCPA",
-      "owasp": "OWASP LLM Top 10 (2025)",
-      "nist": "NIST AI RMF",
-      "euAiAct": "Regolamento sull'IA dell'UE",
-      "iso": "ISO/IEC 42001"
     }
   },
   "organizationModelAccess": {
     "enterpriseOnlyTitle": "Funzionalità aziendale",
-    "enterpriseOnly": "Fornitori e modelli sono disponibili con il piano Enterprise.",
     "readOnly": "Solo i proprietari e gli amministratori dell'organizzazione possono modificare queste impostazioni.",
     "loadError": "Impossibile caricare fornitori e modelli",
     "tabModels": "Modelli",
@@ -5430,7 +5397,15 @@
       "eu": "Unione europea",
       "au": "Australia",
       "jp": "Giappone"
-    }
+    },
+    "autoRouting": "Instradamento automatico",
+    "autoRoutingDescription": "Scegli come Kilo seleziona i modelli per Efficient e Frontier e gestisci i router personalizzati per questa organizzazione.",
+    "autoRoutingReadOnly": "Solo i proprietari, gli amministratori e i gestori della fatturazione dell'organizzazione possono modificare le impostazioni di instradamento automatico. Qui puoi visualizzarle.",
+    "autoRoutingModeTitle": "Modalità di instradamento della piattaforma",
+    "autoRoutingModeDescription": "Scegli Precisione migliore per costo, Precisione migliore o Più economico, oppure eredita la modalità di ogni membro.",
+    "customRoutersTitle": "Router personalizzati",
+    "customRoutersDescription": "Instrada le richieste tra un pool di modelli che scegli tu, con lo stato di ogni voce e l'avanzamento del benchmark.",
+    "openAutoRouting": "Apri Instradamento automatico"
   },
   "settingsSearch": {
     "placeholder": "Cerca nelle preferenze",
@@ -5445,5 +5420,397 @@
       "notifications": "avvisi|notifiche push",
       "privacy": "analisi|tracciamento"
     }
+  },
+  "codingPlans": {
+    "title": "Piani Coding",
+    "profileSubtitle": "Visualizza i tuoi abbonamenti ai Piani Coding",
+    "intro": "Piani dei provider pagati con Kilo Credits.",
+    "emptyTitle": "Nessun Piano Coding",
+    "emptyDescription": "I Piani Coding a cui ti abboni appariranno qui.",
+    "sectionLive": "Piani attivi",
+    "sectionEnded": "Piani terminati",
+    "statusCanceled": "Annullato",
+    "priceMonthly": "{{amount}} al mese",
+    "priceForDays": "{{amount}} ogni {{days}} giorni",
+    "billingDateEndedAt": "Terminato il",
+    "billingDateGraceExpires": "Scadenza periodo di tolleranza",
+    "billingDateAccessEnds": "Accesso termina",
+    "billingDateRenewsAt": "Rinnovo il",
+    "attentionPastDue": "È necessario ripristinare il pagamento entro il {{date}}.",
+    "attentionPendingCancellation": "L'accesso rimane attivo fino al {{date}}.",
+    "staleRefresh": "Impossibile aggiornare i tuoi Piani Coding."
+  },
+  "ssh": {
+    "title": "SSH",
+    "subtitle": "Connettiti ai tuoi server.",
+    "storage": {
+      "lockedTitle": "Sblocca per usare SSH",
+      "lockedMessage": "Sblocca il dispositivo, poi riprova.",
+      "unavailableTitle": "Archiviazione non disponibile",
+      "unavailableMessage": "Impossibile aprire l'archivio locale dell'app. Riavvia Kilo, poi riprova."
+    },
+    "field": {
+      "value": "{{label}}: {{value}}"
+    },
+    "hosts": {
+      "menuTitle": "Opzioni SSH",
+      "emptyTitle": "Nessun host",
+      "emptyDescription": "Gli host salvati aprono un terminale sul tuo server.",
+      "addHost": "Aggiungi host",
+      "importConfig": "Importa dalla configurazione SSH",
+      "rowActions": "{{label}}, {{target}}. Apre un terminale; tieni premuto per modificare ed eliminare.",
+      "viaJump": "tramite {{label}}",
+      "deleteMessage": "Le sue impostazioni e i port forward vengono rimossi con esso. L'operazione non può essere annullata.",
+      "deleteFailed": "Impossibile eliminare l'host."
+    },
+    "editor": {
+      "newTitle": "Nuovo host",
+      "editTitle": "Modifica host",
+      "label": "Etichetta",
+      "labelPlaceholder": "Server di casa",
+      "hostname": "Nome host",
+      "hostnamePlaceholder": "server.example.com",
+      "port": "Porta",
+      "username": "Nome utente",
+      "password": "Password",
+      "key": "Chiave SSH",
+      "interactive": "Interattiva",
+      "passwordPlaceholder": "Digitata alla connessione, se non salvata",
+      "savePassword": "Salva password",
+      "savePasswordHint": "Conservata nell'archivio crittografato di questo dispositivo.",
+      "chooseKey": "Scegli una chiave",
+      "privateKey": "Chiave privata",
+      "noKeys": "Nessuna chiave",
+      "jumpHost": "Jump host",
+      "directConnection": "Connessione diretta",
+      "tmuxAttach": "Collega tmux",
+      "tmuxSession": "Nome della sessione tmux",
+      "saved": "Host salvato.",
+      "saveFailed": "Impossibile salvare l'host.",
+      "fieldRequired": "Questo campo è obbligatorio"
+    },
+    "errors": {
+      "outputLimit": "Il comando ha prodotto più output di quanto l'app possa contenere in memoria. Reindirizza l'output a un file o limita l'ambito del comando",
+      "bindTaken": "Quell'indirizzo è già inoltrato da un altro inoltro su questo host.",
+      "invalidPort": "Usa una porta da 1 a 65535",
+      "invalidCharacters": "Questo campo contiene caratteri che non possono essere usati.",
+      "jumpCycle": "Quell'host passa già attraverso questo."
+    },
+    "import": {
+      "title": "Importa configurazione SSH",
+      "description": "Incolla la tua configurazione SSH oppure scegli il file.",
+      "sourceLabel": "Configurazione SSH",
+      "chooseFile": "Scegli file",
+      "preview": "Anteprima",
+      "apply": "Importa host",
+      "imported": "Host importati.",
+      "importFailed": "Non è stato importato nulla.",
+      "nothingDescription": "Questa configurazione non descrive alcun host che questa app possa importare.",
+      "notImported": "Non importato",
+      "needsKey": "Richiede chiave",
+      "warnNeedsKey": "Il suo file di chiave non può essere importato. Scegli una chiave nell'editor.",
+      "warnJumpMissing": "{{target}} non è nell'importazione, quindi questo host si connette direttamente.",
+      "warnJumpMultiHop": "Viene importato solo il primo jump host.",
+      "warnJumpCycle": "{{target}} passa a sua volta attraverso questo host, quindi il suo jump è stato rimosso.",
+      "warnForward": "Impossibile leggere una riga di forward di questo host.",
+      "skippedNoUsername": "{{alias}} non ha una riga User.",
+      "skippedInvalidPort": "{{alias}} ha una porta che non è un numero da 1 a 65535.",
+      "unreadableFile": "Impossibile leggere quel file."
+    },
+    "knownHosts": {
+      "title": "Host conosciuti",
+      "emptyTitle": "Nessun host attendibile",
+      "emptyDescription": "La chiave di un host viene considerata attendibile la prima volta che ti connetti.",
+      "deleteTitle": "Dimenticare {{pattern}}?",
+      "deleteMessage": "Alla prossima connessione ti verrà chiesto di considerare attendibile di nuovo la sua chiave.",
+      "deleteFailed": "Impossibile rimuovere la chiave dell'host.",
+      "deleteLabel": "Dimentica {{pattern}}",
+      "firstTrustedOn": "Attendibile da {{date}}"
+    },
+    "session": {
+      "keyPrompt": "Sblocca per usare la tua chiave SSH",
+      "connectingStage": "Connessione a {{target}}…",
+      "reconnectingStage": "Riconnessione a {{target}}, tentativo {{attempt}}…",
+      "reconnectingTitle": "Riconnessione, tentativo {{attempt}}",
+      "retryNow": "Riprova ora",
+      "backToHosts": "Torna agli host",
+      "closedTitle": "Sessione terminata",
+      "closedDescription": "Questa shell non è più aperta. Avviane una nuova dall'elenco degli host.",
+      "disconnect": "Disconnetti",
+      "switcherTitle": "Sessioni",
+      "switchTo": "{{label}}, {{state}}",
+      "paste": "Incolla",
+      "hideKeyboard": "Nascondi tastiera",
+      "pasteTitle": "Incollare più righe?",
+      "pasteMultiLine": "Questo testo occupa più righe e viene inviato come un unico comando.",
+      "hostKeyTitle": "Chiave dell'host sconosciuta",
+      "hostKeyBody": "Prima connessione a {{pattern}}. Confronta questa impronta con quella riportata dal tuo server prima di considerarla attendibile.",
+      "hostKeyChangedTitle": "Chiave dell'host cambiata",
+      "hostKeyChangedBody": "{{pattern}} ha offerto una chiave {{algorithm}} diversa da quella considerata attendibile da questo dispositivo. Il server potrebbe essere stato ricostruito oppure qualcosa potrebbe intercettare la connessione.",
+      "hostKeyTrusted": "Attendibile",
+      "hostKeyOffered": "Offerta ora",
+      "openKnownHosts": "Apri host conosciuti",
+      "passwordBody": "{{label}} non ha una password salvata per questo host.",
+      "passphraseTitle": "Passphrase della chiave",
+      "passphrase": "Passphrase",
+      "passphraseBody": "Sblocca {{label}} con la sua passphrase.",
+      "unlock": "Sblocca",
+      "promptsSubmit": "Invia",
+      "promptLabel": "Risposta {{index}}",
+      "promptTitle": "Accedi al server",
+      "state": {
+        "connecting": "Connessione",
+        "hostKey": "Verifica della chiave dell'host",
+        "reconnecting": "Riconnessione",
+        "prompt": "In attesa della tua risposta"
+      },
+      "reason": {
+        "network": "Impossibile raggiungere il server.",
+        "timeout": "Il server non ha risposto in tempo.",
+        "channelClosed": "Il server ha chiuso la sessione.",
+        "disconnected": "La connessione è caduta.",
+        "authFailed": "Il server ha rifiutato l'accesso.",
+        "authCancelled": "L'accesso è stato annullato.",
+        "hostKeyRejected": "La chiave dell'host non è stata considerata attendibile.",
+        "unsupportedAlgorithm": "Il server e questo dispositivo non condividono alcun algoritmo supportato.",
+        "keyParse": "Impossibile leggere quella chiave privata.",
+        "wrongPassphrase": "Quella passphrase non ha sbloccato la chiave.",
+        "protocol": "La connessione non è riuscita prima dell'apertura della shell.",
+        "keyGeneration": "Impossibile generare la chiave.",
+        "notFound": "Il server non ha nulla in quel percorso.",
+        "cancelled": "La sessione è stata annullata.",
+        "forwarding": "Un inoltro di porta non è riuscito, quindi la sessione è stata chiusa.",
+        "localIo": "Questo dispositivo non è riuscito a leggere o scrivere la connessione.",
+        "keyMissing": "La chiave usata da questo host non è più archiviata.",
+        "hostMissing": "Questo host è stato eliminato.",
+        "unavailable": "Questa versione dell'app non supporta SSH.",
+        "closed": "La shell è terminata."
+      },
+      "trustOnce": "Fidati una volta",
+      "trustAndSave": "Fidati e salva",
+      "menuTitle": "Azioni sulla sessione",
+      "notifyWhenIdle": "Notifica quando l'output si ferma",
+      "notifyWhenIdleHint": "Invia una notifica quando il comando termina mentre l'app è in background.",
+      "commandFinished": "Comando terminato"
+    },
+    "keys": {
+      "generate": "Genera nuova chiave",
+      "name": "Nome chiave",
+      "import": "Importa chiave",
+      "generateTitle": "Genera una chiave",
+      "generateDescription": "La chiave viene creata su questo dispositivo e non lo lascia mai. Aggiungi la chiave pubblica alle chiavi autorizzate del server.",
+      "importTitle": "Importa una chiave",
+      "importDescription": "Incolla una chiave privata OpenSSH o PEM, oppure scegli il file.",
+      "fingerprint": "Impronta",
+      "publicKey": "Chiave pubblica",
+      "share": "Condividi chiave",
+      "copied": "Chiave pubblica copiata.",
+      "unreadable": "Impossibile leggere quella chiave.",
+      "unsupported": "L'algoritmo di questa chiave non è supportato.",
+      "createdTitle": "Chiave creata",
+      "createdDescription": "Aggiungi questa chiave pubblica agli authorized_keys del server, quindi connettiti con questa chiave.",
+      "copyPublicKey": "Copia chiave"
+    },
+    "backup": {
+      "exportTitle": "Esporta backup crittografato",
+      "importTitle": "Importa backup crittografato",
+      "exportDescription": "Tutto ciò che segue è crittografato con la tua passphrase. Conservala separatamente; non può essere recuperata.",
+      "importDescription": "Apri un backup SSH di Kilo per rivederne il contenuto prima di importare.",
+      "noFile": "Nessun file di backup selezionato",
+      "confirmPassphrase": "Conferma passphrase",
+      "strengthShort": "Usa almeno 8 caratteri",
+      "strengthGood": "Lunghezza buona · 12 o più caratteri sono più sicuri",
+      "strengthLong": "Passphrase lunga · conservala in un luogo sicuro",
+      "mismatch": "Le passphrase non corrispondono.",
+      "share": "Crittografa e condividi",
+      "unlock": "Sblocca backup",
+      "apply": "Importa backup",
+      "mergeStrategy": "Salta i duplicati",
+      "mergeDescription": "Mantieni gli host con la stessa etichetta, hostname, porta e utente, le chiavi con la stessa impronta e gli host conosciuti con lo stesso pattern e algoritmo della chiave. Vengono mantenuti anche gli snippet e i binding di inoltro corrispondenti.",
+      "conflicts": "Mantenuti su questo dispositivo",
+      "outcomeTitle": "Esito dell'importazione",
+      "toSkip": "Da saltare",
+      "counts": {
+        "hosts": "Host SSH",
+        "keys": "Chiavi private",
+        "snippets": "Snippet di comandi"
+      },
+      "wrongPassphrase": "Questa passphrase non ha sbloccato il backup. Riprova.",
+      "invalidExport": "Questo file non è un backup SSH di Kilo. Scegli un altro file.",
+      "fileError": "Impossibile leggere il file di backup.",
+      "storageError": "Impossibile salvare il backup. Non è stato importato nulla.",
+      "unavailable": "L'operazione di backup crittografato non è riuscita. Riprova.",
+      "empty": "Nulla da salvare",
+      "previewTitle": "Contenuto del backup",
+      "imported": "Backup SSH importato.",
+      "nothingNew": "Tutto ciò che è in questo backup è già su questo dispositivo."
+    },
+    "keyBar": {
+      "title": "Barra delle chiavi",
+      "subtitle": "Trascina una chiave per spostarla o disattivala per nasconderla.",
+      "editHint": "Tieni premuto per scegliere e riordinare le chiavi",
+      "restoreDefault": "Ripristina predefinito",
+      "moveUp": "Sposta {{label}} in alto",
+      "moveDown": "Sposta {{label}} in basso",
+      "show": "Mostra {{label}}",
+      "keepOne": "Almeno una chiave resta nella barra.",
+      "loadFailed": "Impossibile caricare la barra delle chiavi."
+    },
+    "sandbox": {
+      "title": "Terminale",
+      "subtitle": "Sandbox cloud",
+      "connectingTitle": "Apertura di un terminale",
+      "connectingMessage": "Connessione alla shell della sandbox.",
+      "reconnectingMessage": "La connessione al terminale è caduta. La sandbox continua a funzionare.",
+      "stoppedTitle": "La sandbox è arrestata",
+      "stoppedMessage": "Invia un messaggio nella sessione per risvegliarla, poi riprova.",
+      "exitedMessage": "La shell è terminata. Un nuovo terminale ne avvia una nuova.",
+      "newTerminal": "Nuovo terminale",
+      "disconnectedTitle": "Il terminale si è disconnesso",
+      "disconnectedMessage": "La sessione ha chiuso il terminale. Aprilo di nuovo dalla sessione.",
+      "unavailableTitle": "Terminale non disponibile",
+      "unavailableMessage": "La sandbox non è riuscita ad aprire un terminale. Riprova dalla sessione.",
+      "forbiddenMessage": "Questa sessione non consente un terminale interattivo.",
+      "notFoundMessage": "Questa sessione non ha una sandbox che questo account possa aprire."
+    },
+    "sandboxes": {
+      "title": "Sandbox Kilo",
+      "unnamed": "Sandbox senza titolo",
+      "open": "{{title}}, apre un terminale nella sua sandbox"
+    },
+    "snippets": {
+      "title": "Snippet",
+      "subtitle": "Comandi a portata di un tocco nel terminale.",
+      "manage": "Gestisci snippet",
+      "emptyTitle": "Ancora nessuno snippet",
+      "emptyDescription": "Salva un comando una volta, poi invialo da qualsiasi terminale.",
+      "add": "Aggiungi snippet",
+      "newTitle": "Nuovo snippet",
+      "edit": "Modifica snippet",
+      "name": "Nome dello snippet",
+      "namePlaceholder": "Distribuisci l'app web",
+      "command": "Comando shell",
+      "commandPlaceholder": "es. docker compose up -d",
+      "host": "Disponibile su",
+      "everyHost": "Tutti gli host",
+      "appendNewline": "Esegui subito",
+      "appendNewlineHint": "Invia un ritorno a capo dopo il comando, così viene eseguito invece di restare al prompt.",
+      "send": "{{label}}, invia questo snippet",
+      "rowActions": "{{label}}, modifica snippet",
+      "moveUp": "Sposta su",
+      "moveDown": "Sposta giù",
+      "deleteMessage": "Il comando salvato viene rimosso da ogni terminale che lo offriva."
+    },
+    "files": {
+      "title": "File remoti",
+      "openAction": "Sfoglia file",
+      "openFolder": "Apri cartella",
+      "kindFolder": "Cartella",
+      "openFolderHint": "Apre questa cartella.",
+      "openFileHint": "Apre un'anteprima o le sue azioni.",
+      "currentFolder": "{{name}}, cartella corrente",
+      "goUp": "Sali di una cartella",
+      "emptyTitle": "Questa cartella è vuota",
+      "emptyDescription": "I file caricati arrivano qui.",
+      "errorTitle": "Impossibile caricare questa cartella",
+      "waitingTitle": "Connessione per i file",
+      "waitingDescription": "I file si aprono non appena la sessione si connette.",
+      "newFolder": "Nuova cartella",
+      "upload": "Carica",
+      "fromFiles": "Scegli file",
+      "fromPhotos": "Scegli foto",
+      "invalidFileName": "Nome file non valido.",
+      "pickFailed": "Impossibile aprire il selettore.",
+      "share": "Condividi file",
+      "shareFailed": "Impossibile condividere il file.",
+      "preview": "Anteprima file",
+      "previewLoading": "Caricamento anteprima…",
+      "renameTitle": "Rinomina {{name}}",
+      "renameFailed": "Impossibile rinominare quella voce.",
+      "create": "Crea",
+      "newNameLabel": "Nuovo nome",
+      "nameHasSlash": "Un nome non può contenere una barra.",
+      "createFolderFailed": "Impossibile creare la cartella.",
+      "deleteTitle": "Eliminare {{name}}?",
+      "deleteFolderMessage": "La cartella e tutto il suo contenuto vengono rimossi dal server.",
+      "deleteFileMessage": "Il file viene rimosso dal server.",
+      "deleteFailed": "Impossibile eliminare quella voce.",
+      "transfers": {
+        "title": "Trasferimenti",
+        "clear": "Cancella completati",
+        "cancel": "Annulla {{name}}",
+        "retry": "Riprova {{name}}",
+        "share": "Condividi {{name}}",
+        "done": "Salvato ({{size}})",
+        "active": "{{percent}}% · {{transferred}} di {{total}}",
+        "activeUnknown": "{{size}} trasferiti"
+      },
+      "errors": {
+        "network": "La connessione al server è caduta.",
+        "permission": "Il server non lo ha consentito.",
+        "notFound": "Quel file non è più sul server.",
+        "local": "Impossibile leggere o scrivere il file su questo dispositivo.",
+        "cancelled": "Il trasferimento è stato annullato.",
+        "other": "Il trasferimento si è fermato prima di finire."
+      }
+    },
+    "forwards": {
+      "title": "Inoltri di porta",
+      "add": "Aggiungi inoltro",
+      "addTitle": "Nuovo inoltro",
+      "editTitle": "Modifica inoltro",
+      "editAction": "{{name}}, modifica inoltro",
+      "direction": "Direzione",
+      "local": "Inoltro locale",
+      "remote": "Inoltro remoto",
+      "localHint": "Ascolta su questo dispositivo e raggiunge la rete del server.",
+      "remoteHint": "Ascolta sul server e recapita a questo dispositivo.",
+      "localLine": "Locale",
+      "remoteLine": "Remoto",
+      "bindHost": "Indirizzo di ascolto",
+      "bindPort": "Porta di ascolto",
+      "destinationHost": "Host di destinazione",
+      "destinationPort": "Porta di destinazione",
+      "labelPlaceholder": "App web",
+      "autoStart": "Avvia quando la sessione si connette",
+      "autoStartShort": "Avvio automatico",
+      "hostRequired": "Inserisci un indirizzo.",
+      "deleteTitle": "Rimuovere {{name}}?",
+      "deleteMessage": "L'inoltro viene rimosso da questo host.",
+      "emptyTitle": "Nessun inoltro",
+      "emptyDescription": "Un inoltro raggiunge una porta sul server da questo dispositivo.",
+      "saveHostFirst": "Salva l'host per aggiungere inoltri.",
+      "loadFailed": "Impossibile caricare gli inoltri.",
+      "listening": "In ascolto sulla porta {{port}}",
+      "startAction": "Avvia {{name}}",
+      "stopAction": "Arresta {{name}}",
+      "stopped": "Non in esecuzione",
+      "openHint": "Apre questo inoltro nel browser.",
+      "manage": "Gestisci inoltri",
+      "errors": {
+        "portUnavailable": "Il server non ha consentito quella porta.",
+        "other": "L'inoltro si è fermato."
+      }
+    },
+    "notification": {
+      "body": "Sessioni aperte: {{sessions}}",
+      "disconnectAll": "Disconnetti tutte",
+      "sessions": "Sessioni SSH"
+    }
+  },
+  "support": {
+    "title": "Supporto",
+    "helpDescription": "Hai bisogno di aiuto, vuoi richiedere una funzionalità o chattare? Scrivici un'email e ti risponderemo.",
+    "email": "Supporto via email",
+    "emailAddress": "Contattaci all'indirizzo {{email}}",
+    "installTitle": "Installa Kilo",
+    "desktop": "Scarica Kilo Desktop",
+    "desktopSubtitle": "Download gratuito per macOS, Windows e Linux.",
+    "vscode": "Estensione VS Code",
+    "vscodeSubtitle": "Installa l'estensione Kilo Code dal marketplace.",
+    "jetbrains": "IDE JetBrains",
+    "jetbrainsSubtitle": "Installa il plugin Kilo Code per gli IDE JetBrains.",
+    "cliSubtitle": "Installa Kilo CLI.",
+    "allOptions": "Visualizza tutte le opzioni di installazione"
   }
 }

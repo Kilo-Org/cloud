@@ -54,8 +54,21 @@ describe('session-sync account-erasure destination', () => {
   });
 });
 
+describe('PostHog analytics configuration', () => {
+  it('exposes the canonical US API base and project ID', () => {
+    jest.isolateModules(() => {
+      const config = jest.requireActual<{
+        POSTHOG_API_BASE: string;
+        POSTHOG_PROJECT_ID: string;
+      }>('./web-config.server');
+      expect(config.POSTHOG_API_BASE).toBe('https://us.posthog.com');
+      expect(config.POSTHOG_PROJECT_ID).toBe('141915');
+    });
+  });
+});
+
 describe('NEXTAUTH_SECRET', () => {
-  it('loads web configuration without an environment signer, but fails a session check closed', async () => {
+  it('loads web configuration without an environment signer and does not hydrate an unscoped cookie', async () => {
     const env: NodeJS.ProcessEnv = { ...process.env, UTS_BROWSER_SESSIONS: 'on' };
     delete env.NEXTAUTH_SECRET;
     delete env.KILO_BROWSER_SESSIONS;
@@ -76,8 +89,8 @@ describe('NEXTAUTH_SECRET', () => {
         const response = await GET(
           new Request('http://localhost/api/auth/uts/session', { headers })
         );
-        expect(response.status).toBe(503);
-        expect(await response.json()).toEqual({ status: 'unavailable' });
+        expect(response.status).toBe(401);
+        expect(await response.json()).toEqual({ status: 'signed_out' });
         expect(response.headers.getSetCookie()).toEqual([]);
       });
     } finally {

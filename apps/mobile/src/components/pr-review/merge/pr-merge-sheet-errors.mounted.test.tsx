@@ -53,7 +53,6 @@ describe('PrMergeSheet mounted errors', () => {
     expect(visibleText(renderer)).toContain(`You don't have permission to merge this ${noun}.`);
     expect(button(renderer, 'Merge').props.disabled).toBe(true);
     expect(baseProps.onDismiss).not.toHaveBeenCalled();
-    expect(baseProps.onRefetch).not.toHaveBeenCalled();
   });
 
   it.each([

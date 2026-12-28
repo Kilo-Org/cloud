@@ -2,7 +2,7 @@ import { existsSync } from 'node:fs';
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
-import { spawn } from 'node:child_process';
+import { execFileSync, spawn } from 'node:child_process';
 import { profileConfigPath } from './runtime-profile.js';
 import { describe, expect, it, spyOn } from 'bun:test';
 import { createHash } from 'node:crypto';
@@ -14,9 +14,16 @@ import type {
   ControlPlaneRouteSpec,
   ControlPlaneSessionCredentialsPayload,
   ControlPlaneWrapperFrame,
+  SandboxPrepareSpec,
 } from '../../../src/shared/control-plane-protocol.js';
 import { controlPlaneWrapperFrameSchema } from '../../../src/shared/control-plane-protocol.js';
-import type { ControlDiagnosticFields } from '../../../src/shared/control-diagnostics.js';
+import {
+  controlLogBatchSchema,
+  type ControlDiagnosticFields,
+  type ControlDiagnosticRecord,
+  type ControlDiagnosticReporter,
+} from '../../../src/shared/control-diagnostics.js';
+import { createControlDiagnostics } from '../control/diagnostics.js';
 import {
   SessionRulesetNotAppliedError,
   SessionRulesetUnverifiedError,
@@ -28,12 +35,15 @@ import { createKiloHarness } from './kilo-harness.js';
 import * as processUtils from '../utils.js';
 import {
   createPreparationManager,
+  SandboxPrepareError,
   stackedBaseMismatchError,
   type PrepareRuntimePort,
   type PrepareDeps,
 } from './prepare.js';
-import type { WorkspaceStamp } from './workspace-stamp.js';
+import { readWorkspaceStamp, workspaceStampPath, type WorkspaceStamp } from './workspace-stamp.js';
 import { directoryHome } from './workspace-home.js';
+import { lastKnownRemoteRef } from '../control/worktree-git-operations.js';
+import { collectWorktreeSnapshot } from '../control/worktree-changes.js';
 
 const NOW = 1_800_000_000_000;
 import {
@@ -749,7 +759,12 @@ function routeSpec(overrides: Partial<ControlPlaneRouteSpec> = {}): ControlPlane
   };
 }
 
-type EnsureInput = { key: string; directory: string; env: Record<string, string> };
+type EnsureInput = {
+  key: string;
+  directory: string;
+  env: Record<string, string>;
+  secretEnvKeys?: readonly string[];
+};
 
 type Harness = {
   manager: ReturnType<typeof createPreparationManager>;
@@ -816,9 +831,13 @@ function createHarness(
     hasGit?: boolean;
     beforeEnsure?: () => Promise<void>;
     homeRoot?: string;
+    allocationId?: string;
+    realWorkspaceStamps?: boolean;
+    sandboxWorkload?: PrepareDeps['sandboxWorkload'];
     beforeInstall?: () => Promise<void>;
     recoverWorktree?: typeof restoreWorktreeRecovery;
     beforeWorkspace?: () => Promise<void>;
+    onDiagnostic?: ControlDiagnosticReporter;
     runSetup?: PrepareDeps['runSetup'];
     releaseCleanupDeadlineMs?: number;
     runtimes?: PrepareRuntimePort;
@@ -827,6 +846,10 @@ function createHarness(
     readRecentHistory?: PrepareDeps['readRecentHistory'];
     readHistoryPage?: PrepareDeps['readHistoryPage'];
     supportsHistoryPreload?: boolean;
+    /** False models a Worker that did not echo the git failure evidence capability. */
+    supportsGitFailureEvidence?: boolean;
+    /** The trusted startup env the manager reads the launch gate from. */
+    inheritedEnv?: NodeJS.ProcessEnv;
   } = {}
 ): Harness {
   const frames: ControlPlaneWrapperFrame[] = [];
@@ -893,7 +916,12 @@ function createHarness(
   const defaultRuntimes: PrepareRuntimePort = {
     ensure: async input => {
       ensureCalls += 1;
-      ensureInputs.push({ key: input.key, directory: input.directory, env: input.env });
+      ensureInputs.push({
+        key: input.key,
+        directory: input.directory,
+        env: input.env,
+        secretEnvKeys: input.secretEnvKeys,
+      });
       runtimeKeys.add(input.key);
       await options.beforeEnsure?.();
       if (ensureHung) return new Promise<HarnessClient>(() => undefined);
@@ -1002,18 +1030,24 @@ function createHarness(
   };
   const runtimes = options.runtimes ?? defaultRuntimes;
 
+  const onNativeDiagnostic: ControlDiagnosticReporter = (event, fields) => {
+    nativeDiagnostics.push({ event, fields });
+  };
   const manager = createPreparationManager({
+    onDiagnostic: options.onDiagnostic ?? onNativeDiagnostic,
     timers: activeTimers,
     emit: frame => frames.push(frame),
+    supportsGitFailureEvidence: () => options.supportsGitFailureEvidence !== false,
     log: message => logs.push(message),
-    onNativeDiagnostic: (event, fields) => nativeDiagnostics.push({ event, fields }),
+    onNativeDiagnostic,
     onPreparedRoute: spec => preparedRoutes.push(spec),
     runtimes,
     runSkillInstall: options.runSkillInstall,
     spawnSetup: options.spawnSetup,
-    inheritedEnv: {},
+    sandboxWorkload: options.sandboxWorkload,
+    inheritedEnv: options.inheritedEnv ?? {},
     homeRoots: homeRootsFor(options.homeRoot ?? '/tmp/prepare-test-homes'),
-    allocationId: 'alloc-current',
+    allocationId: options.allocationId ?? 'alloc-current',
     readRecentHistory: options.readRecentHistory,
     readHistoryPage: options.readHistoryPage,
     ...(options.releaseCleanupDeadlineMs === undefined
@@ -1033,6 +1067,9 @@ function createHarness(
       stamp = value;
     },
     mkdir: async () => undefined,
+    ...(options.realWorkspaceStamps
+      ? { mkdir: undefined, readStamp: undefined, writeStamp: undefined }
+      : {}),
     configureGitAuthor: async (_directory, _runGit, author) => {
       authorCalls.push(author);
     },
@@ -1340,6 +1377,56 @@ describe('createPreparationManager', () => {
     expect(progressSteps(harness.frames)).not.toContain('setup');
   });
 
+  it.each([
+    [undefined, 'workspace_setup_unknown'],
+    ['', 'workspace_setup_unknown'],
+    ['0', 'workspace_setup_unknown'],
+    ['true', 'workspace_setup_unknown'],
+    ['1', 'commit_read_timeout'],
+  ] as const)(
+    'reports the commit-read timeout subtype %s => %s from the launch gate only',
+    async (gate, expectedSubtype) => {
+      const harness = createHarness(FAST_TIMERS, {
+        inheritedEnv: gate === undefined ? {} : { CONTROL_PLANE_COMMIT_READ_TIMEOUT_SUBTYPE: gate },
+      });
+      const commitReads: Array<ProcessOptions | undefined> = [];
+      harness.setGit((args, options) => {
+        if (args.join(' ') !== 'rev-parse HEAD') return result(0);
+        commitReads.push(options);
+        return { ...result(124), terminationReason: 'timeout' };
+      });
+
+      await harness.manager.prepare(routeSpec({ git: { url: 'https://git.test/repo' } }));
+
+      // The gate changes only the reported subtype: one 30 s HEAD read, no Kilo start.
+      expect(commitReads).toEqual([
+        expect.objectContaining({ timeoutMs: 30_000, signal: expect.any(AbortSignal) }),
+      ]);
+      expect(harness.ensureCalls()).toBe(0);
+      const failures = harness.frames.filter(frame => frame.type === 'session.failed');
+      expect(failures).toHaveLength(1);
+      expect(failures[0]).toMatchObject({
+        reason: 'workspace_setup_failed',
+        subtype: expectedSubtype,
+      });
+      // Both wire sources carry the one selected subtype.
+      const failed = failures[0];
+      const step = failed?.type === 'session.failed' ? failed.step : undefined;
+      expect(
+        harness.nativeDiagnostics.filter(
+          entry => entry.event === 'wrapper.lifecycle' && entry.fields.phase === 'prepare_failed'
+        )
+      ).toEqual([
+        expect.objectContaining({
+          fields: expect.objectContaining({
+            preparationStep: step,
+            subtype: expectedSubtype,
+          }),
+        }),
+      ]);
+    }
+  );
+
   it('starts a fresh preparation requested before the released owner finishes', async () => {
     const entered = Promise.withResolvers<void>();
     const resume = Promise.withResolvers<void>();
@@ -1606,6 +1693,63 @@ describe('createPreparationManager', () => {
     expect(harness.ensureCalls()).toBe(1);
   });
 
+  it('seeds the durable last-known ref under the canonical namespace after checkout', async () => {
+    const resolved = 'a'.repeat(40);
+    const branch = 'session/scope-1';
+    const harness = createHarness();
+    harness.setGit(args => {
+      if (args[0] === 'rev-parse' && args.includes(`refs/remotes/origin/${branch}^{commit}`)) {
+        return { stdout: `${resolved}\n`, stderr: '', exitCode: 0 };
+      }
+      if (args[0] === 'merge-base') return result(0);
+      return result(0);
+    });
+    const spec = routeSpec({
+      git: { url: 'https://github.com/acme/repo.git' },
+      branch,
+      branchMode: 'working',
+    });
+
+    await harness.manager.prepare(spec);
+
+    expect(harness.gitCalls).toContainEqual(['update-ref', lastKnownRemoteRef(branch), resolved]);
+  });
+
+  it('skips seeding the durable ref when the generated branch exceeds the durable-ref bounds', async () => {
+    const resolved = 'b'.repeat(40);
+    const scopeId = 's'.repeat(250);
+    const branch = `session/${scopeId}`;
+    const harness = createHarness();
+    harness.setGit(args => {
+      if (args[0] === 'rev-parse' && args.includes(`refs/remotes/origin/${branch}^{commit}`)) {
+        return { stdout: `${resolved}\n`, stderr: '', exitCode: 0 };
+      }
+      if (args[0] === 'merge-base') return result(0);
+      return result(0);
+    });
+    const spec = routeSpec({
+      git: { url: 'https://github.com/acme/repo.git' },
+      kilo: {
+        scopeId,
+        token: 'kilo-token-1',
+        targets: {
+          backendBaseUrl: 'https://backend.test',
+          providerBaseUrl: 'https://provider.test',
+          sessionIngestBaseUrl: 'https://ingest.test',
+        },
+      },
+    });
+
+    await harness.manager.prepare(spec);
+
+    expect(lastFrame(harness.frames)).toEqual({
+      type: 'session.ready',
+      sessionId: spec.sessionId,
+      workspace: 'cloned',
+    });
+    expect(harness.gitCalls.some(args => args[0] === 'update-ref')).toBe(false);
+  });
+
   it('accepts a managed GitHub author in the frame and configures it after checkout', async () => {
     const harness = createHarness();
     const author = { name: 'Managed GitHub Author', email: 'author@example.com' };
@@ -1636,6 +1780,298 @@ describe('createPreparationManager', () => {
   });
 
   describe('Code Review clones', () => {
+    it('deepens just the target when the review fork predates the shallow boundary', async () => {
+      const root = await fs.mkdtemp(path.join(os.tmpdir(), 'review-history-'));
+      const env = {
+        PATH: process.env.PATH ?? '',
+        GIT_CONFIG_GLOBAL: '/dev/null',
+        GIT_CONFIG_SYSTEM: '/dev/null',
+      };
+      const git = (cwd: string, ...args: string[]) =>
+        execFileSync('git', args, { cwd, env, encoding: 'utf8' }).trim();
+      try {
+        git(root, 'init', '-q', '-b', 'main');
+        git(root, 'config', 'uploadpack.allowFilter', 'true');
+        // Build a long history in one process. Each provider head forks at a
+        // different distance from the tip, with no corresponding source branch.
+        const commit = (ref: string, mark: number, parent?: number, changes = '') =>
+          `commit ${ref}\nmark :${mark}\ncommitter Test <test@example.com> ${1700000000 + mark} +0000\ndata 1\nx\n${parent ? `from :${parent}\n` : ''}${changes}\n`;
+        const distances = [10, 250, 1200];
+        const tip = 1500;
+        // A file that exists only in the extended window must stay blobless.
+        const history = Array.from({ length: tip }, (_, i) =>
+          commit(
+            'refs/heads/stack/parent',
+            i + 1,
+            undefined,
+            i === 1100 ? 'M 100644 inline old.txt\ndata 3\nold\n' : i === 1101 ? 'D old.txt\n' : ''
+          )
+        ).join('');
+        const forks = distances
+          .map((distance, i) => commit(`refs/pull/${distance}/head`, tip + i + 1, tip - distance))
+          .join('');
+        execFileSync('git', ['fast-import', '--quiet'], {
+          cwd: root,
+          env,
+          input: history + forks + commit('refs/heads/main', tip + 4),
+        });
+        const historicalBlob = git(root, 'rev-parse', 'stack/parent~399:old.txt');
+        for (const distance of distances) {
+          const branch = `refs/pull/${distance}/head`;
+          const directory = path.join(root, `workspace-${distance}`);
+          const spec = routeSpec({
+            directory,
+            branch,
+            createdOnPlatform: 'code-review',
+            reviewBaseBranch: 'stack/parent',
+            git: { url: `file://${root}`, platform: 'github' },
+          });
+          const runGit = (args: string[], options?: ProcessOptions) =>
+            processUtils.git(args, { ...options, env, inheritEnv: false });
+          if (distance === 250) {
+            // Fail after clone but before the target alias and merge-base check.
+            const first = createHarness(timers({ cloneMs: 10_000 }));
+            first.setGit((args, options) =>
+              args[0] === 'show-ref' ? result(128) : runGit(args, options)
+            );
+            await first.manager.prepare(spec);
+            expect(lastFrame(first.frames)).toMatchObject({ type: 'session.failed' });
+          }
+          const harness = createHarness(timers({ cloneMs: 10_000 }), {
+            hasGit: existsSync(path.join(directory, '.git')),
+          });
+          harness.setGit(runGit);
+          await harness.manager.prepare(spec);
+          expect(lastFrame(harness.frames)).toMatchObject({ type: 'session.ready' });
+          if (distance === 250)
+            expect(harness.gitCalls.some(args => args.includes('clone'))).toBe(false);
+          expect(git(directory, 'symbolic-ref', 'refs/remotes/origin/HEAD')).toBe(
+            'refs/remotes/origin/stack/parent'
+          );
+          expect(git(directory, 'rev-parse', 'HEAD')).toBe(git(root, 'rev-parse', branch));
+          expect(git(directory, 'merge-base', 'origin/stack/parent', 'HEAD')).toBe(
+            git(root, 'rev-parse', `${branch}^`)
+          );
+          expect(git(directory, 'branch', '-r')).not.toContain('origin/main');
+          expect(
+            execFileSync('git', ['--no-lazy-fetch', 'cat-file', '--batch-check'], {
+              cwd: directory,
+              env,
+              encoding: 'utf8',
+              input: `${historicalBlob}\n`,
+            }).trim()
+          ).toBe(`${historicalBlob} missing`);
+          const count = Number(git(directory, 'rev-list', '--count', 'origin/stack/parent'));
+          if (distance === 10) expect(count).toBe(201);
+          if (distance === 250) expect(count).toBeLessThan(tip);
+          for (const args of harness.gitCalls.filter(args =>
+            args.includes('--no-write-fetch-head')
+          )) {
+            expect(args).toContain('--progress');
+          }
+        }
+      } finally {
+        await fs.rm(root, { recursive: true, force: true });
+      }
+    }, 30_000);
+
+    it.each(['github', 'gitlab'] as const)(
+      'keeps full merge history for a %s fork targeting a stacked branch, without unrelated refs',
+      async platform => {
+        const root = await fs.mkdtemp(path.join(os.tmpdir(), 'review-refs-'));
+        const directory = path.join(root, 'workspace');
+        const branch = platform === 'github' ? 'refs/pull/42/head' : 'refs/merge-requests/42/head';
+        const env = {
+          PATH: process.env.PATH ?? '',
+          GIT_CONFIG_GLOBAL: '/dev/null',
+          GIT_CONFIG_SYSTEM: '/dev/null',
+          GIT_AUTHOR_NAME: 'Test',
+          GIT_AUTHOR_EMAIL: 'test@example.com',
+          GIT_COMMITTER_NAME: 'Test',
+          GIT_COMMITTER_EMAIL: 'test@example.com',
+        };
+        const git = (cwd: string, ...args: string[]) =>
+          execFileSync('git', args, { cwd, env, encoding: 'utf8' }).trim();
+        const seed = (...args: string[]) => git(root, ...args);
+        const local = (...args: string[]) => git(directory, ...args);
+        try {
+          seed('init', '-q', '-b', 'main');
+          seed('config', 'uploadpack.allowFilter', 'true');
+          seed('commit', '-q', '--allow-empty', '-m', 'main');
+          seed('checkout', '-q', '-b', 'stack/parent');
+          seed('commit', '-q', '--allow-empty', '-m', 'stacked base');
+          const mergeBase = seed('rev-parse', 'HEAD');
+          seed('commit', '-q', '--allow-empty', '-m', 'base moves');
+          seed('checkout', '-q', '--detach', mergeBase);
+          await fs.writeFile(path.join(root, 'review.txt'), 'only on the fork');
+          seed('add', 'review.txt');
+          seed('commit', '-q', '-m', 'fork change');
+          seed('update-ref', branch, 'HEAD');
+          const head = seed('rev-parse', 'HEAD');
+          seed('checkout', '-q', '-b', 'unrelated', 'main');
+          seed('commit', '-q', '--allow-empty', '-m', 'unrelated');
+          seed('tag', 'unrelated-tag');
+          const unrelated = seed('rev-parse', 'HEAD');
+          seed('checkout', '-q', 'main');
+
+          const prepare = async (reviewBaseBranch: string, expectedHeadSha?: string) => {
+            const harness = createHarness(timers({ cloneMs: 10_000 }), {
+              hasGit: existsSync(path.join(directory, '.git')),
+            });
+            harness.setGit((args, options) =>
+              processUtils.git(args, { ...options, env, inheritEnv: false })
+            );
+            await harness.manager.prepare(
+              routeSpec({
+                createdOnPlatform: 'code-review',
+                branch,
+                directory,
+                reviewBaseBranch,
+                expectedHeadSha,
+                git: { url: `file://${root}`, platform },
+              })
+            );
+            return lastFrame(harness.frames);
+          };
+          expect(await prepare('stack/parent')).toMatchObject({
+            type: 'session.ready',
+            reviewCheckout: { cloneScope: 'review_base' },
+          });
+          expect(local('rev-parse', 'HEAD')).toBe(head);
+          expect(local('rev-parse', '--is-shallow-repository')).toBe('false');
+          expect(local('merge-base', 'origin/stack/parent', 'HEAD')).toBe(mergeBase);
+          expect(local('diff', '--name-only', 'origin/stack/parent...HEAD')).toBe('review.txt');
+          expect(local('config', '--get', 'remote.origin.partialclonefilter')).toBe('blob:none');
+          const snapshot = await collectWorktreeSnapshot(directory, { revision: 1 });
+          expect(snapshot.summary.comparison).toMatchObject({
+            baseRef: 'refs/remotes/origin/stack/parent',
+            mergeBase,
+            head,
+          });
+          expect(snapshot.summary.files.map(file => file.path)).toEqual(['review.txt']);
+          expect(
+            local('for-each-ref', '--format=%(refname)', 'refs/remotes', 'refs/tags').split('\n')
+          ).toEqual(['refs/remotes/origin/HEAD', 'refs/remotes/origin/stack/parent']);
+          expect(
+            execFileSync('git', ['--no-lazy-fetch', 'cat-file', '--batch-check'], {
+              cwd: directory,
+              env,
+              encoding: 'utf8',
+              input: `${unrelated}\n`,
+            }).trim()
+          ).toBe(`${unrelated} missing`);
+
+          await fs.rm(directory, { recursive: true });
+          expect(await prepare('deleted-base')).toMatchObject({
+            type: 'session.ready',
+            reviewCheckout: { cloneScope: 'default_branch' },
+          });
+          expect(local('rev-parse', 'HEAD')).toBe(head);
+          expect(local('rev-parse', 'origin/main')).toBe(seed('rev-parse', 'main'));
+          expect(local('branch', '-r')).not.toContain('origin/unrelated');
+          // A retry reuses this unstamped default-branch fallback. The target
+          // is still missing, so it must not trigger an all-heads fetch.
+          expect(await prepare('deleted-base')).toMatchObject({ type: 'session.ready' });
+          expect(local('rev-parse', 'HEAD')).toBe(head);
+          expect(local('branch', '-r')).not.toContain('origin/unrelated');
+          await fs.rm(directory, { recursive: true });
+          expect(await prepare('unrelated-tag')).toMatchObject({ type: 'session.ready' });
+          expect(local('rev-parse', 'HEAD')).toBe(head);
+          expect(local('rev-parse', 'origin/stack/parent')).toBe(seed('rev-parse', 'stack/parent'));
+          if (platform === 'github') {
+            await fs.rm(directory, { recursive: true });
+            seed('update-ref', '-d', branch);
+            // A failed preparation can leave the narrow clone unstamped. A
+            // retry must recover advertised commits even though it skips clone.
+            expect(await prepare('stack/parent')).toMatchObject({
+              type: 'session.failed',
+              subtype: 'git_branch_missing',
+            });
+            expect(await prepare('stack/parent', unrelated)).toMatchObject({
+              type: 'session.ready',
+              reviewCheckout: { expectedHeadFallback: 'used' },
+            });
+            expect(local('rev-parse', 'HEAD')).toBe(unrelated);
+          }
+        } finally {
+          await fs.rm(root, { recursive: true, force: true });
+        }
+      },
+      20_000
+    );
+
+    it.each([
+      ['clone', 'command'],
+      ['fetch', 'command'],
+      ['checkout', 'command'],
+      ['clone', 'shared_budget'],
+      ['fetch', 'shared_budget'],
+      ['checkout', 'shared_budget'],
+    ] as const)(
+      'attributes %s timeouts to the %s limit, including unfinished Git',
+      async (command, source) => {
+        const harness = createHarness(timers({ cloneMs: source === 'command' ? 2000 : 100 }));
+        harness.setGit(async (args, options) => {
+          if (args[0] === 'checkout') options?.onOutput?.('stderr', 'Updating files: 60%');
+          if (['clone', 'fetch', 'checkout'].includes(args[0])) await Bun.sleep(5);
+          if (args[0] !== command) return result(0);
+          if (source === 'command') return { ...result(124), terminationReason: 'hard_timeout' };
+          return new Promise<ExecResult>(resolve => {
+            // Test both a command that responds immediately to the deadline and
+            // commands that still haven't returned when the failure frame goes out.
+            if (command === 'fetch')
+              options?.signal?.addEventListener(
+                'abort',
+                () => resolve({ ...result(1), terminationReason: 'abort' }),
+                { once: true }
+              );
+          });
+        });
+        await harness.manager.prepare(
+          routeSpec({
+            createdOnPlatform: 'code-review',
+            git: { url: 'https://github.com/acme/repo.git', platform: 'github' },
+            branch: 'refs/pull/12/head',
+            reviewBaseBranch: 'private/target',
+            ...(command === 'fetch'
+              ? {
+                  roots: [
+                    {
+                      directory: '/tmp/prepare-test-worktree',
+                      repoFullName: 'acme/repo',
+                      git: { url: 'https://github.com/acme/repo.git', platform: 'github' as const },
+                      branch: 'refs/pull/12/head',
+                    },
+                  ],
+                }
+              : {}),
+          })
+        );
+        const frame = controlPlaneWrapperFrameSchema.parse(lastFrame(harness.frames));
+        expect(frame).toMatchObject({
+          type: 'session.failed',
+          step: command === 'clone' ? 'clone' : 'checkout',
+          subtype:
+            command === 'clone' || source === 'shared_budget'
+              ? 'git_clone_timeout'
+              : 'git_checkout_timeout',
+          reviewCheckout: {
+            reviewTimeoutPhase: command === 'fetch' ? 'review_ref_fetch' : command,
+            reviewTimeoutSource: source,
+            cloneScope: 'review_base',
+            ...(command === 'checkout' ? { checkoutPhase: 'updating_files' } : {}),
+          },
+        });
+        if (frame.type !== 'session.failed' || !frame.reviewCheckout)
+          throw new Error('missing timings');
+        const { cloneMs, reviewRefFetchMs, checkoutMs } = frame.reviewCheckout;
+        expect(cloneMs).toBeGreaterThan(0);
+        expect(reviewRefFetchMs > 0).toBe(command !== 'clone');
+        expect(checkoutMs > 0).toBe(command === 'checkout');
+        expect(JSON.stringify(frame)).not.toContain('private/target');
+      }
+    );
+
     it.each(['github', 'gitlab'] as const)(
       'uses a blobless clone and checks out the synthetic %s review ref directly',
       async platform => {
@@ -1655,7 +2091,9 @@ describe('createPreparationManager', () => {
         expect(harness.gitCalls[0]).toEqual([
           'clone',
           '--progress',
-          '--filter=blob:none',
+          '--depth=1',
+          '--single-branch',
+          '--no-tags',
           '--no-checkout',
           `https://${platform}.com/acme/repo.git`,
           spec.directory,
@@ -1670,6 +2108,316 @@ describe('createPreparationManager', () => {
       }
     );
 
+    it('checks out the stored expected head commit when a review pull ref is missing', async () => {
+      const harness = createHarness();
+      const expectedHeadSha = '0123456789abcdef0123456789abcdef01234567';
+      harness.setGit(args => {
+        if (args[0] === 'fetch') {
+          return result(128, "fatal: couldn't find remote ref refs/pull/12/head");
+        }
+        if (args[0] === '--no-lazy-fetch' && args[1] === 'rev-parse') {
+          return { stdout: `${expectedHeadSha}\n`, stderr: '', exitCode: 0 };
+        }
+        return result(0);
+      });
+
+      await harness.manager.prepare(
+        routeSpec({
+          createdOnPlatform: 'code-review',
+          git: { url: 'https://github.com/acme/repo.git', platform: 'github' },
+          branch: 'refs/pull/12/head',
+          expectedHeadSha,
+        })
+      );
+
+      expect(harness.gitCalls).toContainEqual([
+        'fetch',
+        '--progress',
+        'origin',
+        'refs/pull/12/head',
+      ]);
+      expect(harness.gitCalls).toContainEqual([
+        '--no-lazy-fetch',
+        'rev-parse',
+        '--verify',
+        '--quiet',
+        `${expectedHeadSha}^{commit}`,
+      ]);
+      expect(harness.gitCalls.filter(args => args[0] === 'checkout')).toEqual([
+        ['checkout', '--progress', '-B', 'refs/pull/12/head', expectedHeadSha],
+      ]);
+      expect(lastFrame(harness.frames)).toMatchObject({
+        type: 'session.ready',
+        reviewCheckout: { expectedHeadFallback: 'used' },
+      });
+    });
+
+    it('keeps git_branch_missing when a missing review pull ref has no local expected commit', async () => {
+      const harness = createHarness();
+      const expectedHeadSha = '0123456789abcdef0123456789abcdef01234567';
+      harness.setGit(args => {
+        if (args[0] === 'fetch') {
+          return result(128, "fatal: couldn't find remote ref refs/pull/12/head");
+        }
+        if (args[0] === '--no-lazy-fetch' && args[1] === 'rev-parse') {
+          return result(128, 'fatal: Needed a single revision');
+        }
+        return result(0);
+      });
+
+      await harness.manager.prepare(
+        routeSpec({
+          createdOnPlatform: 'code-review',
+          git: { url: 'https://github.com/acme/repo.git', platform: 'github' },
+          branch: 'refs/pull/12/head',
+          expectedHeadSha,
+        })
+      );
+
+      expect(harness.gitCalls).toContainEqual([
+        '--no-lazy-fetch',
+        'rev-parse',
+        '--verify',
+        '--quiet',
+        `${expectedHeadSha}^{commit}`,
+      ]);
+      expect(harness.gitCalls.filter(args => args[0] === 'checkout')).toEqual([]);
+      expect(lastFrame(harness.frames)).toMatchObject({
+        type: 'session.failed',
+        step: 'checkout',
+        subtype: 'git_branch_missing',
+        reviewCheckout: {
+          rootLfsRule: 'unknown',
+          reviewRefFetchMs: expect.any(Number),
+          checkoutMs: 0,
+          expectedHeadFallback: 'verification_failed',
+        },
+      });
+    });
+
+    it('retries a remote 5xx review-ref fetch before checkout', async () => {
+      const harness = createHarness();
+      let fetches = 0;
+      harness.setGit(args => {
+        if (args[0] === 'fetch') {
+          fetches += 1;
+          return fetches === 1
+            ? result(
+                128,
+                "fatal: unable to access 'https://github.com/acme/repo.git/': The requested URL returned error: 503"
+              )
+            : result(0);
+        }
+        return result(0);
+      });
+
+      await harness.manager.prepare(
+        routeSpec({
+          createdOnPlatform: 'code-review',
+          git: { url: 'https://github.com/acme/repo.git', platform: 'github' },
+          branch: 'refs/pull/12/head',
+        })
+      );
+
+      expect(fetches).toBe(2);
+      expect(harness.gitCalls.filter(args => args[0] === 'checkout')).toEqual([
+        ['checkout', '--progress', '-B', 'refs/pull/12/head', 'FETCH_HEAD'],
+      ]);
+      expect(lastFrame(harness.frames)?.type).toBe('session.ready');
+      expect(
+        harness.logs.some(line =>
+          line.includes('operation=fetch attempt=2 of=3 subtype=git_remote_server_error')
+        )
+      ).toBe(true);
+    });
+
+    it('adds review checkout diagnostics to a ready review preparation', async () => {
+      const harness = createHarness();
+
+      await harness.manager.prepare(
+        routeSpec({
+          createdOnPlatform: 'code-review',
+          git: { url: 'https://github.com/acme/repo.git', platform: 'github' },
+          branch: 'refs/pull/12/head',
+        })
+      );
+
+      expect(lastFrame(harness.frames)).toMatchObject({
+        type: 'session.ready',
+        reviewCheckout: {
+          treeEntryCount: 0,
+          rootLfsRule: 'not_declared',
+          reviewRefFetchMs: expect.any(Number),
+          checkoutMs: expect.any(Number),
+        },
+      });
+      expect(lastFrame(harness.frames)).not.toHaveProperty('reviewCheckout.expectedHeadFallback');
+    });
+
+    it('adds review checkout diagnostics when the checkout times out', async () => {
+      const harness = createHarness();
+      harness.setGit(async args => {
+        if (args[0] === 'checkout') {
+          // Let the probe settle first so this test covers the settled fields.
+          await new Promise(resolve => setTimeout(resolve, 10));
+          return { stdout: '', stderr: '', exitCode: 124, terminationReason: 'hard_timeout' };
+        }
+        return result(0);
+      });
+
+      await harness.manager.prepare(
+        routeSpec({
+          createdOnPlatform: 'code-review',
+          git: { url: 'https://github.com/acme/repo.git', platform: 'github' },
+          branch: 'refs/pull/12/head',
+        })
+      );
+
+      expect(lastFrame(harness.frames)).toMatchObject({
+        type: 'session.failed',
+        step: 'checkout',
+        subtype: 'git_checkout_timeout',
+        reviewCheckout: {
+          treeEntryCount: 0,
+          rootLfsRule: 'not_declared',
+          reviewRefFetchMs: expect.any(Number),
+          checkoutMs: expect.any(Number),
+        },
+      });
+    });
+
+    it('emits session.ready without waiting for a probe that never settles', async () => {
+      const harness = createHarness();
+      harness.setGit(args =>
+        args[0] === '--no-lazy-fetch' ? new Promise<ExecResult>(() => undefined) : result(0)
+      );
+      const startedAt = Date.now();
+
+      await harness.manager.prepare(
+        routeSpec({
+          createdOnPlatform: 'code-review',
+          git: { url: 'https://github.com/acme/repo.git', platform: 'github' },
+          branch: 'refs/pull/12/head',
+        })
+      );
+
+      expect(Date.now() - startedAt).toBeLessThan(2_000);
+      const frame = lastFrame(harness.frames);
+      expect(frame).toMatchObject({
+        type: 'session.ready',
+        reviewCheckout: {
+          rootLfsRule: 'unknown',
+          reviewRefFetchMs: expect.any(Number),
+          checkoutMs: expect.any(Number),
+        },
+      });
+      expect(frame).not.toHaveProperty('reviewCheckout.treeEntryCount');
+    });
+
+    it('emits a checkout timeout without waiting for a probe that never settles', async () => {
+      const harness = createHarness();
+      harness.setGit(args => {
+        if (args[0] === '--no-lazy-fetch') return new Promise<ExecResult>(() => undefined);
+        if (args[0] === 'checkout') {
+          return { stdout: '', stderr: '', exitCode: 124, terminationReason: 'hard_timeout' };
+        }
+        return result(0);
+      });
+      const startedAt = Date.now();
+
+      await harness.manager.prepare(
+        routeSpec({
+          createdOnPlatform: 'code-review',
+          git: { url: 'https://github.com/acme/repo.git', platform: 'github' },
+          branch: 'refs/pull/12/head',
+        })
+      );
+
+      expect(Date.now() - startedAt).toBeLessThan(2_000);
+      const frame = lastFrame(harness.frames);
+      expect(frame).toMatchObject({
+        type: 'session.failed',
+        step: 'checkout',
+        subtype: 'git_checkout_timeout',
+        reviewCheckout: {
+          rootLfsRule: 'unknown',
+          reviewRefFetchMs: expect.any(Number),
+          checkoutMs: expect.any(Number),
+        },
+      });
+      expect(frame).not.toHaveProperty('reviewCheckout.treeEntryCount');
+    });
+
+    it('does not add review checkout diagnostics to an ordinary preparation', async () => {
+      const harness = createHarness();
+
+      await harness.manager.prepare(
+        routeSpec({
+          git: { url: 'https://github.com/acme/repo.git', platform: 'github' },
+          branch: 'feature/one',
+        })
+      );
+
+      expect(lastFrame(harness.frames)).toMatchObject({ type: 'session.ready' });
+      expect(lastFrame(harness.frames)).not.toHaveProperty('reviewCheckout');
+    });
+
+    it('does not collect diagnostics when a snapshot restores a review ref', async () => {
+      const harness = createHarness(FAST_TIMERS, { hasGit: true });
+      harness.setStamp({ allocationId: 'alloc-builder', commit: 'old-commit' });
+      harness.setGit(args => {
+        if (args[0] === 'show-ref') return result(1);
+        if (args[0] === 'rev-parse') return { stdout: 'new-commit\n', stderr: '', exitCode: 0 };
+        return result(0);
+      });
+
+      await harness.manager.prepare(
+        routeSpec({ git: { url: 'https://github.com/acme/repo.git' }, branch: 'refs/pull/12/head' })
+      );
+
+      expect(lastFrame(harness.frames)).toMatchObject({
+        type: 'session.ready',
+        workspace: 'adopted',
+      });
+      expect(lastFrame(harness.frames)).not.toHaveProperty('reviewCheckout');
+    });
+
+    it('does not collect diagnostics when an ordinary session requests a synthetic ref', async () => {
+      const harness = createHarness();
+
+      await harness.manager.prepare(
+        routeSpec({
+          git: { url: 'https://github.com/acme/repo.git', platform: 'github' },
+          branch: 'refs/pull/12/head',
+        })
+      );
+
+      expect(
+        harness.gitCalls.some(args => args[0] === 'fetch' && args[3] === 'refs/pull/12/head')
+      ).toBe(true);
+      expect(lastFrame(harness.frames)).toMatchObject({ type: 'session.ready' });
+      expect(lastFrame(harness.frames)).not.toHaveProperty('reviewCheckout');
+    });
+
+    it('does not attach checkout diagnostics to a later preparation failure', async () => {
+      const harness = createHarness();
+      harness.setEnsureRejects(true);
+
+      await harness.manager.prepare(
+        routeSpec({
+          createdOnPlatform: 'code-review',
+          git: { url: 'https://github.com/acme/repo.git', platform: 'github' },
+          branch: 'refs/pull/12/head',
+        })
+      );
+
+      expect(lastFrame(harness.frames)).toMatchObject({
+        type: 'session.failed',
+        step: 'kilo_runtime',
+      });
+      expect(lastFrame(harness.frames)).not.toHaveProperty('reviewCheckout');
+    });
+
     it.each([
       ['code-review', 'bitbucket', 'plain-token', false],
       ['code-review', 'bitbucket', undefined, false],
@@ -1677,7 +2425,14 @@ describe('createPreparationManager', () => {
       ['code-review', 'bitbucket', `kcp1.c2FuZGJveA.bitbucket.${'ab12'.repeat(16)}`, true],
       ['code-review', 'bitbucket', `kcp1.c2FuZGJveA.github.${'ab12'.repeat(16)}`, false],
       ['code-review', undefined, 'token', false],
+      ['webhook', 'github', 'token', true],
+      ['scheduled', 'github', 'token', true],
+      ['webhook', 'gitlab', 'token', true],
+      ['webhook', 'bitbucket', 'plain-token', false],
       ['cloud-agent', 'github', 'token', false],
+      ['cloud-agent-web', 'github', 'token', false],
+      ['cloud-agent', 'gitlab', 'token', false],
+      ['cloud-agent', 'bitbucket', 'kbb1.capability', false],
       [undefined, 'github', 'token', false],
     ] as const)(
       'gates blobless clone for origin=%s platform=%s token=%s',
@@ -1691,13 +2446,169 @@ describe('createPreparationManager', () => {
         );
 
         const clone = harness.gitCalls.find(args => args[0] === 'clone');
-        expect(clone?.includes('--filter=blob:none')).toBe(blobless);
+        expect(clone?.includes('--depth=1')).toBe(blobless);
+        expect(clone?.includes('--single-branch')).toBe(blobless);
+        expect(clone?.includes('--no-tags')).toBe(blobless);
         expect(clone).not.toContain('--no-checkout');
-        expect(clone).not.toContain('--depth');
-        expect(clone).not.toContain('--single-branch');
+        expect(clone).not.toContain('--filter=blob:none');
         expect(lastFrame(harness.frames)?.type).toBe('session.ready');
       }
     );
+
+    it('keeps all remote branches for webhook clones targeting an explicit non-default branch', async () => {
+      const harness = createHarness();
+      await harness.manager.prepare(
+        routeSpec({
+          createdOnPlatform: 'webhook',
+          branch: 'release/v2',
+          git: { url: 'https://github.com/acme/repo.git', platform: 'github' },
+        })
+      );
+
+      const clone = harness.gitCalls.find(args => args[0] === 'clone');
+      expect(clone).toContain('--filter=blob:none');
+      expect(clone).not.toContain('--single-branch');
+      expect(clone).not.toContain('--no-tags');
+      expect(lastFrame(harness.frames)?.type).toBe('session.ready');
+    });
+
+    it('uses single-branch blobless clone for webhook working-branch sessions and passes managed GitHub checkout args', async () => {
+      const harness = createHarness();
+      let fetchedWorkingBranch = false;
+      harness.setGit(args => {
+        if (args[0] === 'show-ref' && args.at(-1) === 'refs/heads/session/kilo-test') {
+          return result(1);
+        }
+        if (args[0] === 'show-ref' && args.at(-1) === 'refs/remotes/origin/session/kilo-test') {
+          return fetchedWorkingBranch ? result(0) : result(1);
+        }
+        if (args.includes('fetch') && args.includes('session/kilo-test')) {
+          fetchedWorkingBranch = true;
+          return result(0);
+        }
+        return result(0);
+      });
+      const token = `kcp1.c2FuZGJveA.github.${'ab12'.repeat(16)}`;
+      await harness.manager.prepare(
+        routeSpec({
+          createdOnPlatform: 'webhook',
+          branch: 'session/kilo-test',
+          branchMode: 'working',
+          git: { url: 'https://github.com/acme/repo.git', platform: 'github', token },
+        })
+      );
+
+      const clone = harness.gitCalls.find(args => args.includes('clone'));
+      expect(clone).toContain('--depth=1');
+      expect(clone).toContain('--single-branch');
+      expect(clone).toContain('--no-tags');
+      expect(harness.gitCalls).toContainEqual([
+        'config',
+        'remote.origin.fetch',
+        '+refs/heads/*:refs/remotes/origin/*',
+      ]);
+      expect(harness.gitCalls).toContainEqual(['config', '--unset', 'remote.origin.tagOpt']);
+      expect(
+        harness.gitCalls.some(
+          args =>
+            args.includes('fetch') &&
+            args.includes('--no-tags') &&
+            args.includes('origin') &&
+            args.includes('session/kilo-test')
+        )
+      ).toBe(true);
+      const checkout = harness.gitCalls.find(args => args.includes('checkout'));
+      expect(checkout).toContain('http.https://github.com/.proactiveAuth=basic');
+      expect(checkout).toContain('http.https://github.com/.followRedirects=false');
+      expect(lastFrame(harness.frames)?.type).toBe('session.ready');
+    });
+
+    it('fails closed when probing a remote working branch fails with a network error after single-branch clone', async () => {
+      const harness = createHarness();
+      harness.setGit(args => {
+        if (args[0] === 'show-ref') {
+          return result(1);
+        }
+        if (args.includes('fetch') && args.includes('session/kilo-resumed')) {
+          return result(128, 'fatal: unable to access: Could not resolve host');
+        }
+        return result(0);
+      });
+      await harness.manager.prepare(
+        routeSpec({
+          createdOnPlatform: 'webhook',
+          branch: 'session/kilo-resumed',
+          branchMode: 'working',
+          git: { url: 'https://github.com/acme/repo.git', platform: 'github' },
+        })
+      );
+      expect(lastFrame(harness.frames)).toMatchObject({
+        type: 'session.failed',
+        subtype: 'git_network_failed',
+      });
+    });
+
+    it('creates a fresh local working branch when remote probe reports missing ref after single-branch clone', async () => {
+      const harness = createHarness();
+      harness.setGit(args => {
+        if (args[0] === 'show-ref') return result(1);
+        if (args.includes('fetch') && args.includes('session/kilo-fresh')) {
+          return result(128, "fatal: couldn't find remote ref session/kilo-fresh");
+        }
+        return result(0);
+      });
+      await harness.manager.prepare(
+        routeSpec({
+          createdOnPlatform: 'webhook',
+          branch: 'session/kilo-fresh',
+          branchMode: 'working',
+          git: { url: 'https://github.com/acme/repo.git', platform: 'github' },
+        })
+      );
+      expect(harness.gitCalls).toContainEqual([
+        'checkout',
+        '--progress',
+        '-b',
+        'session/kilo-fresh',
+      ]);
+      expect(lastFrame(harness.frames)?.type).toBe('session.ready');
+    });
+
+    it('probes the remote working branch on an unstamped retry that reuses an existing single-branch repository', async () => {
+      const harness = createHarness(FAST_TIMERS, { hasGit: true });
+      let fetchedWorkingBranch = false;
+      harness.setGit(args => {
+        if (args[0] === 'show-ref' && args.at(-1) === 'refs/heads/session/kilo-retry') {
+          return result(1);
+        }
+        if (args[0] === 'show-ref' && args.at(-1) === 'refs/remotes/origin/session/kilo-retry') {
+          return fetchedWorkingBranch ? result(0) : result(1);
+        }
+        if (args.includes('fetch') && args.includes('session/kilo-retry')) {
+          fetchedWorkingBranch = true;
+          return result(0);
+        }
+        return result(0);
+      });
+      await harness.manager.prepare(
+        routeSpec({
+          createdOnPlatform: 'webhook',
+          branch: 'session/kilo-retry',
+          branchMode: 'working',
+          git: { url: 'https://github.com/acme/repo.git', platform: 'github' },
+        })
+      );
+      expect(fetchedWorkingBranch).toBe(true);
+      expect(harness.gitCalls).toContainEqual([
+        'checkout',
+        '--progress',
+        '-b',
+        'session/kilo-retry',
+        '--track',
+        'origin/session/kilo-retry',
+      ]);
+      expect(lastFrame(harness.frames)?.type).toBe('session.ready');
+    });
 
     it('keeps non-review synthetic-ref clones unchanged', async () => {
       const harness = createHarness();
@@ -1714,12 +2625,12 @@ describe('createPreparationManager', () => {
       ]);
     });
 
-    it('retries a rejected filter once without it', async () => {
+    it('retries a rejected filter once without it on explicit-branch blobless clones', async () => {
       const harness = createHarness();
       const spec = routeSpec({
-        createdOnPlatform: 'code-review',
+        createdOnPlatform: 'webhook',
         git: { url: 'https://github.com/acme/repo.git', platform: 'github' },
-        branch: 'refs/pull/12/head',
+        branch: 'release/v2',
       });
       let clones = 0;
       harness.setGit(args => {
@@ -1735,9 +2646,39 @@ describe('createPreparationManager', () => {
       expect(cloneCalls).toHaveLength(2);
       expect(cloneCalls[0]).toContain('--filter=blob:none');
       expect(cloneCalls[1]).not.toContain('--filter=blob:none');
-      expect(cloneCalls[1]).toContain('--no-checkout');
       expect(harness.gitCalls).not.toContainEqual(['config', '--get', 'remote.origin.promisor']);
       expect(harness.logs.some(line => line.includes('mode=blobless_fallback attempts=2'))).toBe(
+        true
+      );
+      expect(lastFrame(harness.frames)?.type).toBe('session.ready');
+    });
+
+    it('falls back to plain deepen when server rejects --filter=blob:none during bitmap deepen', async () => {
+      const harness = createHarness();
+      const deepenCalls: string[][] = [];
+      harness.setGit(args => {
+        if (args[0] === 'rev-parse' && args[1] === '--is-shallow-repository') {
+          return { ...result(0), stdout: 'true\n' };
+        }
+        if (args.includes('--deepen=200')) {
+          deepenCalls.push(args);
+          return args.includes('--filter=blob:none')
+            ? result(128, 'fatal: filtering not recognized by server')
+            : result(0);
+        }
+        return result(0);
+      });
+      await harness.manager.prepare(
+        routeSpec({
+          createdOnPlatform: 'code-review',
+          git: { url: 'https://github.com/acme/repo.git', platform: 'github' },
+          branch: 'refs/pull/12/head',
+        })
+      );
+      expect(deepenCalls).toHaveLength(2);
+      expect(deepenCalls[0]).toContain('--filter=blob:none');
+      expect(deepenCalls[1]).not.toContain('--filter=blob:none');
+      expect(harness.logs.some(line => line.includes('mode=blobless_fallback attempts=1'))).toBe(
         true
       );
       expect(lastFrame(harness.frames)?.type).toBe('session.ready');
@@ -1748,7 +2689,8 @@ describe('createPreparationManager', () => {
       harness.setClone(result(128, 'fatal: server does not support filter'));
       await harness.manager.prepare(
         routeSpec({
-          createdOnPlatform: 'code-review',
+          createdOnPlatform: 'webhook',
+          branch: 'release/v2',
           git: { url: 'https://github.com/acme/repo.git', platform: 'github' },
         })
       );
@@ -1768,7 +2710,8 @@ describe('createPreparationManager', () => {
       });
       await harness.manager.prepare(
         routeSpec({
-          createdOnPlatform: 'code-review',
+          createdOnPlatform: 'webhook',
+          branch: 'release/v2',
           git: { url: 'https://github.com/acme/repo.git', platform: 'github' },
         })
       );
@@ -1791,19 +2734,18 @@ describe('createPreparationManager', () => {
         clones++;
         signal = options?.signal;
         if (clones === 1) return result(128, 'fatal: server does not support filter');
-        return new Promise<ExecResult>(resolve => {
-          options?.signal?.addEventListener(
-            'abort',
-            () => resolve(result(128, 'filter rejected')),
-            {
-              once: true,
-            }
-          );
-        });
+        const deferred = Promise.withResolvers<ExecResult>();
+        options?.signal?.addEventListener(
+          'abort',
+          () => deferred.resolve(result(128, 'filter rejected')),
+          { once: true }
+        );
+        return deferred.promise;
       });
       await harness.manager.prepare(
         routeSpec({
-          createdOnPlatform: 'code-review',
+          createdOnPlatform: 'webhook',
+          branch: 'release/v2',
           git: { url: 'https://github.com/acme/repo.git', platform: 'github' },
         })
       );
@@ -1843,7 +2785,7 @@ describe('createPreparationManager', () => {
       result(0, 'warning: filtering not recognized by server, ignoring'),
     ])('reports a full clone when promisor is not true', async promisor => {
       const harness = createHarness();
-      harness.setGit(args => (args[0] === 'config' ? promisor : result(0)));
+      harness.setGit(args => (args[0] === 'config' && args[1] === '--get' ? promisor : result(0)));
       await harness.manager.prepare(
         routeSpec({
           createdOnPlatform: 'code-review',
@@ -1921,7 +2863,9 @@ describe('createPreparationManager', () => {
     await harness.manager.prepare(spec);
 
     const failureLog = harness.logs.find(line => line.includes('control-plane prepare failed'));
-    expect(failureLog).toContain('matcher=git_rate_limited http=429 operation=clone route=managed');
+    expect(failureLog).toContain(
+      'matcher=git_rate_limited http=429 operation=clone route=managed termination=nonzero_exit'
+    );
     expect(failureLog).not.toContain('github.com');
     // Classification, retry count and the wire frame are unchanged.
     expect(harness.gitCalls.filter(args => args[0] === 'clone')).toHaveLength(3);
@@ -1931,6 +2875,194 @@ describe('createPreparationManager', () => {
       reason: 'workspace_setup_failed',
       step: 'clone',
       subtype: 'git_rate_limited',
+    });
+  });
+
+  it('retries a remote 5xx clone refusal within the existing budget and completes', async () => {
+    const harness = createHarness();
+    let clones = 0;
+    harness.setGit(args => {
+      if (args[0] !== 'clone') return result(0);
+      clones += 1;
+      return clones < 3
+        ? result(
+            128,
+            "fatal: unable to access 'https://github.com/acme/repo.git/': The requested URL returned error: 503"
+          )
+        : result(0);
+    });
+    const spec = routeSpec({
+      git: { url: 'https://github.com/acme/repo.git', token: 'managed-alias', platform: 'github' },
+    });
+
+    await harness.manager.prepare(spec);
+
+    expect(clones).toBe(3);
+    expect(lastFrame(harness.frames)?.type).toBe('session.ready');
+    expect(harness.logs.some(line => line.includes('attempts=3'))).toBe(true);
+    expect(
+      harness.logs.some(line =>
+        line.includes('operation=clone attempt=2 of=3 subtype=git_remote_server_error')
+      )
+    ).toBe(true);
+  });
+
+  it('names a persistent remote 5xx clone refusal instead of an unknown setup failure', async () => {
+    const harness = createHarness();
+    harness.setClone(
+      result(
+        128,
+        "fatal: unable to access 'https://github.com/acme/repo.git/': The requested URL returned error: 503"
+      )
+    );
+    const spec = routeSpec({
+      git: { url: 'https://github.com/acme/repo.git', token: 'managed-alias', platform: 'github' },
+    });
+
+    await harness.manager.prepare(spec);
+
+    expect(harness.gitCalls.filter(args => args[0] === 'clone')).toHaveLength(3);
+    expect(lastFrame(harness.frames)).toEqual({
+      type: 'session.failed',
+      sessionId: spec.sessionId,
+      reason: 'workspace_setup_failed',
+      step: 'clone',
+      subtype: 'git_remote_server_error',
+    });
+    expect(lastFrame(harness.frames)).not.toHaveProperty('gitFailure');
+    const failureLog = harness.logs.find(line => line.includes('control-plane prepare failed'));
+    expect(failureLog).toContain(
+      'matcher=git_remote_server_error http=503 operation=clone route=managed termination=nonzero_exit'
+    );
+  });
+
+  it('reports the closed classifier evidence for an unmatched clone refusal', async () => {
+    const harness = createHarness();
+    harness.setClone(
+      result(
+        128,
+        "fatal: unable to access 'https://github.com/acme/repo.git/': The requested URL returned error: 404"
+      )
+    );
+    const spec = routeSpec({
+      git: { url: 'https://github.com/acme/repo.git', token: 'managed-alias', platform: 'github' },
+    });
+
+    await harness.manager.prepare(spec);
+
+    expect(lastFrame(harness.frames)).toEqual({
+      type: 'session.failed',
+      sessionId: spec.sessionId,
+      reason: 'workspace_setup_failed',
+      step: 'clone',
+      subtype: 'workspace_setup_unknown',
+      gitFailure: {
+        matcher: 'unmatched',
+        operation: 'clone',
+        route: 'managed',
+        termination: 'nonzero_exit',
+        httpStatus: 404,
+        errorClass: 'repository_not_found',
+      },
+    });
+    // A 4xx stays outside the retry budget: exactly one clone attempt.
+    expect(harness.gitCalls.filter(args => args[0] === 'clone')).toHaveLength(1);
+    // The frame must pass the strict wire schema the Sandbox DO parses.
+    for (const frame of harness.frames) controlPlaneWrapperFrameSchema.parse(frame);
+  });
+
+  it('omits the classifier evidence when the Worker did not echo the capability', async () => {
+    const harness = createHarness(FAST_TIMERS, { supportsGitFailureEvidence: false });
+    harness.setClone(
+      result(
+        128,
+        "fatal: unable to access 'https://github.com/acme/repo.git/': The requested URL returned error: 404"
+      )
+    );
+    const spec = routeSpec({
+      git: { url: 'https://github.com/acme/repo.git', token: 'managed-alias', platform: 'github' },
+    });
+
+    await harness.manager.prepare(spec);
+
+    // Exactly the frame the worker received before the evidence existed: the
+    // strict schema of a rolled-back Worker would otherwise drop the failure.
+    expect(lastFrame(harness.frames)).toEqual({
+      type: 'session.failed',
+      sessionId: spec.sessionId,
+      reason: 'workspace_setup_failed',
+      step: 'clone',
+      subtype: 'workspace_setup_unknown',
+    });
+    expect(
+      harness.logs.some(line => line.includes('matcher=unmatched http=404 operation=clone'))
+    ).toBe(true);
+  });
+
+  it('reports the closed classifier evidence for an unmatched checkout lookup', async () => {
+    const harness = createHarness();
+    harness.setGit(args =>
+      args[0] === 'show-ref'
+        ? result(128, 'fatal: not a git repository (or any of the parent directories): .git')
+        : result(0)
+    );
+    const spec = routeSpec({
+      git: { url: 'https://github.com/acme/repo.git', token: 'managed-alias', platform: 'github' },
+    });
+
+    await harness.manager.prepare(spec);
+
+    // The lookup rewrap copies the evidence; a dropped copy would omit the field.
+    expect(lastFrame(harness.frames)).toEqual({
+      type: 'session.failed',
+      sessionId: spec.sessionId,
+      reason: 'workspace_setup_failed',
+      step: 'checkout',
+      subtype: 'workspace_setup_unknown',
+      gitFailure: {
+        matcher: 'unmatched',
+        operation: 'checkout',
+        route: 'managed',
+        termination: 'nonzero_exit',
+        errorClass: 'local_worktree',
+      },
+    });
+    for (const frame of harness.frames) controlPlaneWrapperFrameSchema.parse(frame);
+  });
+
+  it('names the inactivity timeout class on the failure line for a silent review-ref fetch', async () => {
+    const harness = createHarness();
+    const fetchOptions: ProcessOptions[] = [];
+    harness.setGit((args, options) => {
+      if (args[0] === 'config') return { ...result(0), stdout: 'true\n' };
+      if (args[0] === 'fetch') {
+        fetchOptions.push(options ?? {});
+        return { stdout: '', stderr: '', exitCode: 124, terminationReason: 'inactivity_timeout' };
+      }
+      return result(0);
+    });
+    const spec = routeSpec({
+      createdOnPlatform: 'code-review',
+      git: { url: 'https://github.com/acme/repo.git', platform: 'github', token: 'git-1' },
+      branch: 'refs/pull/12/head',
+    });
+
+    await harness.manager.prepare(spec);
+
+    // A review-ref fetch is the git call that runs under the inactivity timer;
+    // a plain clone only has the preparation deadline.
+    expect(fetchOptions[0]).toMatchObject({
+      inactivityTimeoutMs: 120_000,
+      hardTimeoutMs: 300_000,
+    });
+    const failureLog = harness.logs.find(line => line.includes('control-plane prepare failed'));
+    expect(failureLog).toContain(
+      'matcher=timeout http=none operation=checkout route=managed termination=inactivity_timeout'
+    );
+    expect(lastFrame(harness.frames)).toMatchObject({
+      type: 'session.failed',
+      step: 'checkout',
+      subtype: 'git_checkout_timeout',
     });
   });
 
@@ -2005,6 +3137,149 @@ describe('createPreparationManager', () => {
       '--track',
       'origin/feature',
     ]);
+  });
+
+  it('checks out the repository default branch without creating the session branch', async () => {
+    const harness = createHarness();
+    harness.setGit(args => {
+      if (args[0] === 'symbolic-ref') {
+        return { stdout: 'refs/remotes/origin/main\n', stderr: '', exitCode: 0 };
+      }
+      // The clone already created the local default branch.
+      if (args[0] === 'show-ref' && args[3] === 'refs/heads/main') return result(0);
+      return result(0);
+    });
+    const spec = routeSpec({
+      git: { url: 'https://github.com/acme/repo.git' },
+      branchMode: 'default',
+    });
+
+    await harness.manager.prepare(spec);
+
+    expect(harness.gitCalls).toContainEqual([
+      'symbolic-ref',
+      '--quiet',
+      'refs/remotes/origin/HEAD',
+    ]);
+    expect(harness.gitCalls).toContainEqual(['checkout', '--progress', 'main']);
+    expect(harness.gitCalls).not.toContainEqual([
+      'checkout',
+      '--progress',
+      '-B',
+      'session/scope-1',
+      'origin/session/scope-1',
+    ]);
+    expect(lastFrame(harness.frames)).toEqual({
+      type: 'session.ready',
+      sessionId: spec.sessionId,
+      workspace: 'cloned',
+    });
+  });
+
+  it('reports a default branch the remote head does not name', async () => {
+    const harness = createHarness();
+    harness.setGit(args => {
+      if (args[0] === 'symbolic-ref') return result(128, 'fatal: ref HEAD is not a symbolic ref');
+      if (args[0] === 'remote') return result(128, 'fatal: could not read from remote');
+      return result(0);
+    });
+    const spec = routeSpec({
+      git: { url: 'https://github.com/acme/repo.git' },
+      branchMode: 'default',
+    });
+
+    await harness.manager.prepare(spec);
+
+    expect(lastFrame(harness.frames)).toMatchObject({
+      type: 'session.failed',
+      step: 'checkout',
+      subtype: 'git_branch_missing',
+    });
+  });
+
+  it('reports a requested branch the fresh clone does not advertise', async () => {
+    const harness = createHarness();
+    harness.setGit(args => {
+      if (args[0] === 'show-ref' && args[3] === 'refs/remotes/origin/feature/one') return result(1);
+      // One dot per advertised branch: the clone has three of them.
+      if (args[0] === 'for-each-ref') return { stdout: '.\n.\n.\n', stderr: '', exitCode: 0 };
+      if (args[0] === 'checkout') {
+        return result(
+          128,
+          "fatal: 'origin/feature/one' is not a commit and a branch 'feature/one' cannot be created from it"
+        );
+      }
+      return result(0);
+    });
+    const spec = routeSpec({
+      git: { url: 'https://gitlab.com/acme/repo.git', platform: 'gitlab' },
+      branch: 'feature/one',
+    });
+
+    await harness.manager.prepare(spec);
+
+    // The missing ref is named at the choice that needs it; the unmatched
+    // checkout message never becomes the subtype. The clone's own ref count
+    // travels with the failure and no ref name is read.
+    expect(lastFrame(harness.frames)).toMatchObject({
+      type: 'session.failed',
+      step: 'checkout',
+      subtype: 'git_branch_missing',
+      remoteBranchRefCount: 3,
+    });
+    expect(harness.gitCalls).toContainEqual([
+      'for-each-ref',
+      '--format=.',
+      '--exclude=refs/remotes/origin/HEAD',
+      'refs/remotes/origin',
+    ]);
+    expect(harness.gitCalls.some(args => args[0] === 'checkout')).toBe(false);
+  });
+
+  it('keeps the missing-branch subtype when the clone ref count cannot be read', async () => {
+    const harness = createHarness();
+    harness.setGit(args => {
+      if (args[0] === 'show-ref' && args[3] === 'refs/remotes/origin/feature/one') return result(1);
+      if (args[0] === 'for-each-ref') return result(128, 'fatal: not a git repository');
+      return result(0);
+    });
+    const spec = routeSpec({
+      git: { url: 'https://gitlab.com/acme/repo.git', platform: 'gitlab' },
+      branch: 'feature/one',
+    });
+
+    await harness.manager.prepare(spec);
+
+    const frame = lastFrame(harness.frames);
+    expect(frame).toMatchObject({
+      type: 'session.failed',
+      step: 'checkout',
+      subtype: 'git_branch_missing',
+    });
+    expect(frame).not.toHaveProperty('remoteBranchRefCount');
+  });
+
+  it('checks out a requested branch the fresh clone advertises', async () => {
+    const harness = createHarness();
+    const spec = routeSpec({
+      git: { url: 'https://gitlab.com/acme/repo.git', platform: 'gitlab' },
+      branch: 'feature/one',
+    });
+
+    await harness.manager.prepare(spec);
+
+    expect(harness.gitCalls).toContainEqual([
+      'show-ref',
+      '--verify',
+      '--quiet',
+      'refs/remotes/origin/feature/one',
+    ]);
+    expect(harness.gitCalls.filter(args => args[0] === 'checkout')).toEqual([
+      ['checkout', '--progress', '-B', 'feature/one', 'origin/feature/one'],
+    ]);
+    // The ref count belongs to the failure path only.
+    expect(harness.gitCalls.some(args => args[0] === 'for-each-ref')).toBe(false);
+    expect(lastFrame(harness.frames)).toMatchObject({ type: 'session.ready' });
   });
 
   it('creates a stacked branch from the exact base SHA with --no-track', async () => {
@@ -2581,25 +3856,6 @@ describe('createPreparationManager', () => {
     ]);
   });
 
-  it('creates the Kilo session when the ingest export is an empty snapshot', async () => {
-    const harness = createHarness();
-    harness.setSessionExists(false);
-    harness.setRestore(async () => ({
-      ok: false,
-      code: null,
-      error: 'snapshot not found (404)',
-      step: 'download',
-      emptySnapshot: true,
-    }));
-    const spec = routeSpec();
-
-    await harness.manager.prepare(spec);
-
-    expect(lastFrame(harness.frames)).toEqual({ type: 'session.ready', sessionId: spec.sessionId });
-    expect(harness.restoreCalls()).toBe(1);
-    expect(harness.ensureSessionCalls()).toBe(1);
-  });
-
   it('logs an incomplete restore and completes preparation', async () => {
     const harness = createHarness();
     harness.setSessionExists(false);
@@ -2975,6 +4231,46 @@ describe('createPreparationManager', () => {
       { type: 'session.ready', sessionId: spec.sessionId, workspace: 'same' },
     ]);
     expect(harness.preparedRoutes).toEqual([incoming]);
+  });
+
+  it('keeps the fast path when an observed launch root re-prepares', async () => {
+    const harness = createHarness();
+    const spec = routeSpec({
+      git: { url: 'https://github.com/acme/repo.git' },
+      setupCommands: ['npm install'],
+    });
+    const roots: NonNullable<ControlPlaneRouteSpec['roots']> = [
+      {
+        directory: path.join(spec.directory, 'app'),
+        repoFullName: 'acme/app',
+        git: { url: 'https://github.com/acme/app.git', platform: 'github' },
+        branch: 'feature/switched',
+        branchMode: 'observed',
+        requestedBranch: 'main',
+      },
+      {
+        directory: path.join(spec.directory, 'lib'),
+        repoFullName: 'acme/lib',
+        git: { url: 'https://github.com/acme/lib.git', platform: 'github' },
+        branch: 'kilo/generated',
+        branchMode: 'working',
+      },
+    ];
+    await harness.manager.prepare({ ...spec, roots });
+    expect(harness.ensureCalls()).toBe(1);
+    expect(harness.setupCalls).toEqual(['npm install']);
+    harness.frames.length = 0;
+    harness.preparedRoutes.length = 0;
+
+    await harness.manager.prepare({ ...spec, roots: roots.map(root => ({ ...root })) });
+
+    // The observed root keeps the requested branch it was prepared with, so the
+    // re-prepare is a fast path and the workspace commands do not run again.
+    expect(harness.ensureCalls()).toBe(1);
+    expect(harness.setupCalls).toEqual(['npm install']);
+    expect(harness.frames.filter(frame => frame.type === 'session.ready')).toEqual([
+      { type: 'session.ready', sessionId: spec.sessionId, workspace: 'same' },
+    ]);
   });
 
   it('keeps the fast path and registers the incoming spec when only the attempt changes', async () => {
@@ -3616,14 +4912,8 @@ describe('createPreparationManager', () => {
       .filter(event => event.type === 'session.setup.output')
       .map(event => event.properties.output);
     expect(output).toEqual([
-      'Progress: resolved 10\n',
-      'Progress: resolved 20\n',
-      'warning: [REDACTED]\n',
-      'Done\n',
+      'Progress: resolved 10\nProgress: resolved 20\nwarning: [REDACTED]\nDone\n',
     ]);
-    expect(output.join('')).toBe(
-      'Progress: resolved 10\nProgress: resolved 20\nwarning: [REDACTED]\nDone\n'
-    );
     expect(events.at(-1)).toMatchObject({
       type: 'session.setup.finished',
       properties: { command: 1, exitCode: 0 },
@@ -3651,9 +4941,9 @@ describe('createPreparationManager', () => {
       .flatMap(frame => (frame.type === 'session.events' ? frame.events : []))
       .filter(event => event.type === 'session.setup.output')
       .map(event => event.properties.output);
-    expect(outputs).toContain('connecting [REDACTED]\n');
-    expect(outputs).toContain('warning: [REDACTED]\n');
+    expect(outputs).toEqual(['connecting [REDACTED]\nwarning: [REDACTED]\n']);
     expect(outputs.join('')).not.toContain('localhost');
+    expect(harness.ensureInputs[0]?.secretEnvKeys).toEqual(['DATABASE_URL']);
   });
 
   describe('managed GitHub invocation options', () => {
@@ -3687,6 +4977,26 @@ describe('createPreparationManager', () => {
         expect(lastFrame(harness.frames)?.type).toBe('session.ready');
       }
     );
+
+    it('keeps narrow review transfers on the URL-bound credential helper', async () => {
+      const harness = createHarness();
+      await harness.manager.prepare(
+        routeSpec({
+          createdOnPlatform: 'code-review',
+          git: { url, token, platform: 'github' },
+          branch: 'refs/pull/12/head',
+          reviewBaseBranch: 'release/next',
+        })
+      );
+      const network = harness.gitCalls.filter(args => args[0] === '-c');
+      expect(network.map(args => args.slice(0, 5))).toEqual(
+        ['clone', 'fetch', 'checkout'].map(command => [...config, command])
+      );
+      expect(network[0]).toContain('--branch=release/next');
+      expect(network[0]).toContain(url);
+      expect(network[1]).toContain('refs/pull/12/head');
+      expect(JSON.stringify([harness.gitCalls, harness.logs, harness.frames])).not.toContain(token);
+    });
 
     it('scopes both options to cached review-ref fetch, not checkout or credential refresh', async () => {
       const harness = createHarness(FAST_TIMERS, { hasGit: true });
@@ -3743,11 +5053,63 @@ describe('createPreparationManager', () => {
 const FOREIGN_STAMP = { allocationId: 'alloc-builder', commit: 'old-commit' };
 const REPO = 'https://github.com/acme/repo.git';
 
+it('gives a proxy with credentials to the clone but not to the runtime or setup commands', async () => {
+  // Built at runtime so a secret scanner does not read it as a credential URL.
+  const proxy = `http://${['SYN_user', 'SYN_value'].join(':')}@proxy.test:3128`;
+  const setupEnvs: Array<Record<string, string>> = [];
+  const harness = createHarness(FAST_TIMERS, {
+    inheritedEnv: { HTTPS_PROXY: proxy },
+    runSetup: async (_command, _directory, env) => {
+      setupEnvs.push(env);
+      return result(0);
+    },
+  });
+  let cloneEnv: ProcessOptions['env'];
+  harness.setGit((args, options) => {
+    if (args.includes('clone')) cloneEnv = options?.env;
+    return result(0);
+  });
+  await harness.manager.prepare(
+    routeSpec({ git: { url: 'https://git.test/repo' }, setupCommands: ['true'] })
+  );
+
+  expect(cloneEnv?.HTTPS_PROXY).toBe(proxy);
+  expect(setupEnvs).toHaveLength(1);
+  expect(harness.ensureInputs).toHaveLength(1);
+  expect(JSON.stringify([setupEnvs, harness.ensureInputs])).not.toContain('SYN_value');
+});
+
 function gitKinds(calls: string[][]): string[] {
   return calls.map(args => args.slice(0, args[0] === 'remote' ? 2 : 1).join(' '));
 }
 
 describe('restoring a workspace tail snapshot', () => {
+  it('rejects a workspace snapshot on a fresh allocation as invalid configuration', async () => {
+    const harness = createHarness();
+    const spec = routeSpec();
+
+    await harness.manager.prepare({
+      ...spec,
+      freshAllocation: true,
+      workspaceSnapshot: {
+        sourceAllocationId: 'alloc-builder',
+        workspaceId: 'worktree_00000000-0000-4000-8000-000000000000',
+        directory: spec.directory,
+      },
+    });
+
+    expect(harness.frames).toEqual([
+      {
+        type: 'session.failed',
+        sessionId: spec.sessionId,
+        reason: 'invalid_configuration',
+        step: 'restore',
+      },
+    ]);
+    expect(harness.ensureCalls()).toBe(0);
+    expect(harness.manager.isPreparing()).toBe(false);
+  });
+
   it('runs no commands and reports no command failures', async () => {
     const root = await fs.mkdtemp(path.join(os.tmpdir(), 'prepare-tail-'));
     const directory = path.join(root, 'workspace');
@@ -3792,15 +5154,52 @@ describe('restoring a workspace tail snapshot', () => {
       await fs.rm(root, { recursive: true, force: true });
     }
   });
+  it('logs the failed provenance check and its allocations', async () => {
+    const root = await fs.mkdtemp(path.join(os.tmpdir(), 'prepare-tail-'));
+    const directory = path.join(root, 'workspace');
+    await fs.mkdir(directory);
+    const workspaceId = 'worktree_00000000-0000-4000-8000-000000000000';
+    try {
+      const harness = createHarness(FAST_TIMERS, { hasGit: true });
+      harness.setStamp({
+        allocationId: 'alloc-other',
+        commit: 'old-commit',
+        workspaceId,
+        directory,
+      });
+      const spec = routeSpec({
+        directory,
+        kilo: { ...routeSpec().kilo!, scopeId: workspaceId },
+        git: { url: REPO },
+        workspaceSnapshot: { sourceAllocationId: 'alloc-builder', workspaceId, directory },
+      });
+
+      await harness.manager.prepare(spec);
+
+      expect(lastFrame(harness.frames)).toMatchObject({
+        type: 'session.failed',
+        step: 'restore',
+        reason: 'workspace_setup_failed',
+      });
+      expect(harness.logs.filter(line => line.includes('provenance mismatch'))).toEqual([
+        'workspace snapshot provenance mismatch session=ses_00000000000000000000000000 check=allocation stampAllocation=alloc-other sourceAllocation=alloc-builder allocation=alloc-current',
+      ]);
+    } finally {
+      await fs.rm(root, { recursive: true, force: true });
+    }
+  });
 });
 
 describe('adopting an environment snapshot', () => {
-  function adoptHarness() {
-    const harness = createHarness(FAST_TIMERS, { hasGit: true });
+  function adoptHarness(inheritedEnv: Record<string, string> = {}) {
+    const harness = createHarness(FAST_TIMERS, { hasGit: true, inheritedEnv });
     harness.setStamp(FOREIGN_STAMP);
     harness.setGit(args => {
       if (args[0] === 'show-ref') return result(1);
       if (args[0] === 'rev-parse') return { stdout: 'new-commit\n', stderr: '', exitCode: 0 };
+      if (args[0] === 'symbolic-ref') {
+        return { stdout: 'refs/remotes/origin/main\n', stderr: '', exitCode: 0 };
+      }
       return result(0);
     });
     return harness;
@@ -3820,11 +5219,14 @@ describe('adopting an environment snapshot', () => {
     expect(setUrl?.[3]).toBe(REPO);
     expect(gitKinds(harness.gitCalls).slice(0, 4)).toEqual([
       'remote set-url',
-      'fetch',
       'remote set-head',
-      'checkout',
+      'symbolic-ref',
+      'fetch',
     ]);
-    expect(harness.gitCalls).toContainEqual(['fetch', '--prune', 'origin']);
+    expect(harness.gitCalls).toContainEqual(['fetch', '--no-tags', 'origin', 'refs/heads/main']);
+    expect(harness.gitCalls.some(args => args[0] === 'fetch' && args.includes('--prune'))).toBe(
+      false
+    );
     expect(harness.gitCalls.some(args => args[0] === 'branch')).toBe(false);
     expect(harness.gitCalls).toContainEqual([
       'checkout',
@@ -3848,6 +5250,33 @@ describe('adopting an environment snapshot', () => {
       sessionId: spec.sessionId,
       workspace: 'adopted',
     });
+  });
+
+  it('gives a proxy with credentials to the wrapper checkout but not to the runtime', async () => {
+    // Built at runtime so a secret scanner does not read it as a credential URL.
+    const proxy = `http://${['SYN_user', 'SYN_value'].join(':')}@proxy.test:3128`;
+    const harness = adoptHarness({ HTTPS_PROXY: proxy });
+    const proxies = new Map<string, string | undefined>();
+    harness.setGit((args, options) => {
+      if (args[0] === 'fetch' || args[0] === 'checkout') {
+        proxies.set(args[0], options?.env?.HTTPS_PROXY);
+      }
+      if (args[0] === 'show-ref') return result(1);
+      if (args[0] === 'rev-parse') return { stdout: 'new-commit\n', stderr: '', exitCode: 0 };
+      if (args[0] === 'symbolic-ref') {
+        return { stdout: 'refs/remotes/origin/main\n', stderr: '', exitCode: 0 };
+      }
+      return result(0);
+    });
+
+    await harness.manager.prepare(routeSpec({ git: { url: REPO } }));
+
+    expect([...proxies]).toEqual([
+      ['fetch', proxy],
+      ['checkout', proxy],
+    ]);
+    expect(harness.ensureInputs).toHaveLength(1);
+    expect(JSON.stringify(harness.ensureInputs)).not.toContain('SYN_value');
   });
 
   it('adopts a stamp written by a snapshot-capturing wrapper', async () => {
@@ -4044,6 +5473,55 @@ describe('adopting an environment snapshot', () => {
       type: 'session.failed',
       step: 'restore',
       subtype: 'git_network_failed',
+    });
+    expect(harness.stamp()).toEqual(FOREIGN_STAMP);
+  });
+
+  it('retries a remote 5xx fetch before adopting', async () => {
+    const harness = adoptHarness();
+    let fetches = 0;
+    harness.setGit(args => {
+      if (args[0] === 'fetch') {
+        fetches += 1;
+        return fetches < 3
+          ? result(
+              128,
+              "fatal: unable to access 'https://github.com/acme/repo.git/': The requested URL returned error: 503"
+            )
+          : result(0);
+      }
+      if (args[0] === 'show-ref') return result(1);
+      return result(0);
+    });
+
+    await harness.manager.prepare(routeSpec({ git: { url: REPO } }));
+
+    expect(fetches).toBe(3);
+    expect(lastFrame(harness.frames)).toMatchObject({ workspace: 'adopted' });
+    expect(
+      harness.logs.filter(line => line.includes('control-plane remote git retry')).length
+    ).toBe(2);
+  });
+
+  it('names a persistent remote 5xx fetch instead of an unknown setup failure', async () => {
+    const harness = adoptHarness();
+    harness.setGit(args =>
+      args[0] === 'fetch'
+        ? result(
+            128,
+            "fatal: unable to access 'https://github.com/acme/repo.git/': The requested URL returned error: 502"
+          )
+        : result(0)
+    );
+
+    await harness.manager.prepare(routeSpec({ git: { url: REPO } }));
+
+    expect(harness.gitCalls.filter(args => args[0] === 'fetch')).toHaveLength(3);
+    expect(harness.gitCalls.some(args => args[0] === 'clone')).toBe(false);
+    expect(lastFrame(harness.frames)).toMatchObject({
+      type: 'session.failed',
+      step: 'restore',
+      subtype: 'git_remote_server_error',
     });
     expect(harness.stamp()).toEqual(FOREIGN_STAMP);
   });
@@ -4314,6 +5792,7 @@ describe('control-plane runtime profiles', () => {
       expect(env.KILO_GITHUB_REVIEW_API_BASE).toBeUndefined();
       const config = JSON.parse(env.KILO_CONFIG_CONTENT);
       expect(config.mcp.code_review.command).toEqual(['github-review-publish-mcp']);
+      expect(config.mcp.code_review.codemode).toBe(false);
       expect(config.permission.code_review_publish_review_summary).toBe('allow');
       expect(config.permission.bash['gh api repos/*/issues/*/comments* --input*']).toBe('deny');
       expect(config.permission.bash['gh pr comment']).toBe('deny');
@@ -5454,5 +6933,277 @@ describe('release cleanup with no live runtime client', () => {
     expect(() => manager.release('ses_a')).not.toThrow();
     await new Promise(resolve => setTimeout(resolve, 10));
     expect(abortCalls).toHaveLength(0);
+  });
+});
+
+describe('workspace-first preparation reuse', () => {
+  function testWorkload(root: string) {
+    return {
+      uid: process.getuid?.() ?? 0,
+      gid: process.getgid?.() ?? 0,
+      user: 'test-workload',
+      home: path.join(root, 'workload-home'),
+    };
+  }
+
+  it.each(['unstamped after failure', 'stamped after a lost reply'] as const)(
+    'prepares the same retained root when it is %s',
+    async mode => {
+      const root = await fs.mkdtemp(path.join(os.tmpdir(), 'prepare-retained-root-'));
+      const directory = path.join(root, 'workspace');
+      const file = path.join(directory, 'workspace-output');
+      const stampPath = workspaceStampPath(directory, false);
+      const workspaceId = 'worktree_11111111-1111-4111-8111-111111111111' as const;
+      const spec: SandboxPrepareSpec = {
+        workspaceId,
+        sessionId: 'workspace_11111111-1111-4111-8111-111111111111',
+        directory,
+        rootAlias: '/workspace',
+        mode: 'blank',
+        specRevision: 1,
+        attemptId: 'prepare-initial',
+        setupCommands: ['fixture-setup'],
+      };
+      try {
+        await fs.mkdir(directory);
+        const disk = await fs.stat(directory);
+        const uploadedRecords: ControlDiagnosticRecord[] = [];
+        const diagnostics = createControlDiagnostics({
+          uploadUrl: 'https://example.com/sandbox-logs/a/b/c',
+          uploadGrant: 'test-grant',
+          fetch: async (_url, init) => {
+            if (typeof init.body === 'string') {
+              uploadedRecords.push(...controlLogBatchSchema.parse(JSON.parse(init.body)).records);
+            }
+            return new Response(null, { status: 204 });
+          },
+        });
+        const first = createHarness(FAST_TIMERS, {
+          homeRoot: root,
+          allocationId: 'alloc-initial',
+          onDiagnostic: diagnostics.onDiagnostic,
+          realWorkspaceStamps: true,
+          sandboxWorkload: testWorkload(root),
+          runSetup: async () => {
+            await fs.writeFile(file, 'workspace data');
+            return result(0);
+          },
+        });
+        const unstamped = mode === 'unstamped after failure';
+        if (unstamped) {
+          // Simulate a prepare failure during the atomic stamp write.
+          await fs.mkdir(stampPath);
+          const failed = await first.manager.prepareSandbox(spec, undefined).catch(error => error);
+          expect(failed).toBeInstanceOf(SandboxPrepareError);
+          expect(first.logs).toContainEqual(
+            expect.stringContaining(
+              `control-plane sandbox prepare failed workspace=${workspaceId} step=setup error=`
+            )
+          );
+          await diagnostics.flush();
+          expect(uploadedRecords).toContainEqual(
+            expect.objectContaining({
+              event: 'wrapper.lifecycle',
+              fields: { phase: 'prepare_failed', preparationStep: 'setup' },
+            })
+          );
+          await fs.rmdir(stampPath);
+          expect(await readWorkspaceStamp(directory)).toBeNull();
+        } else {
+          // The prepare handler finished but the control plane lost its reply.
+          await first.manager.prepareSandbox(spec, undefined);
+          expect(await readWorkspaceStamp(directory)).toMatchObject({
+            allocationId: 'alloc-initial',
+          });
+        }
+        expect(first.setupCalls).toEqual(['fixture-setup']);
+        const resumed = createHarness(FAST_TIMERS, {
+          homeRoot: root,
+          allocationId: 'alloc-wake',
+          realWorkspaceStamps: true,
+          sandboxWorkload: testWorkload(root),
+        });
+        const provenance = { sourceAllocationId: 'alloc-initial', workspaceId, directory };
+        const rejected = await resumed.manager
+          .prepareSandbox(
+            unstamped
+              ? { ...spec, workspaceSnapshot: provenance }
+              : { ...spec, retainedAllocationId: 'unrelated-allocation' },
+            undefined
+          )
+          .catch(error => error);
+        expect(rejected).toBeInstanceOf(SandboxPrepareError);
+        expect(rejected).toMatchObject({
+          message: 'Workspace snapshot provenance does not match the prepared workspace',
+        });
+        expect(resumed.setupCalls).toEqual([]);
+        const prepared = await resumed.manager.prepareSandbox(
+          { ...spec, attemptId: 'prepare-wake', retainedAllocationId: 'alloc-initial' },
+          undefined
+        );
+        expect(prepared).toMatchObject({ outcome: 'blank', setupExecuted: unstamped });
+        expect(resumed.setupCalls).toEqual(unstamped ? ['fixture-setup'] : []);
+        expect(await fs.stat(directory)).toMatchObject({ dev: disk.dev, ino: disk.ino });
+        expect(await fs.readFile(file, 'utf8')).toBe('workspace data');
+        expect(await readWorkspaceStamp(directory)).toMatchObject({
+          allocationId: 'alloc-wake',
+          workspaceId,
+          directory,
+        });
+      } finally {
+        await fs.rm(root, { recursive: true, force: true });
+      }
+    }
+  );
+
+  it('prepares a blank workspace and skips duplicate setup for the first chat', async () => {
+    const root = await fs.mkdtemp(path.join(os.tmpdir(), 'prepare-first-chat-'));
+    try {
+      const harness = createHarness(FAST_TIMERS, {
+        homeRoot: root,
+        realWorkspaceStamps: true,
+        sandboxWorkload: testWorkload(root),
+      });
+      const workspaceId = 'worktree_11111111-1111-4111-8111-111111111111';
+      const sessionId =
+        `workspace_${workspaceId.slice('worktree_'.length)}` as `workspace_${string}`;
+      const directory = path.join(root, 'workspace');
+      const prepared = await harness.manager.prepareSandbox({
+        workspaceId,
+        sessionId,
+        directory,
+        rootAlias: '/workspace',
+        mode: 'blank',
+        specRevision: 1,
+        attemptId: 'sandbox-attempt-1',
+        setupCommands: ['echo first-setup'],
+      });
+      expect(prepared.outcome).toBe('blank');
+      expect(prepared.setupExecuted).toBe(true);
+      expect(harness.setupCalls).toEqual(['echo first-setup']);
+
+      await harness.manager.prepare(
+        routeSpec({
+          sessionId,
+          directory,
+          setupCommands: ['echo first-setup'],
+        })
+      );
+      // The workspace stamp proves this allocation already ran setup, so the
+      // first chat prepare reuses it instead of running the command again.
+      expect(harness.setupCalls).toEqual(['echo first-setup']);
+    } finally {
+      await fs.rm(root, { recursive: true, force: true });
+    }
+  });
+});
+
+describe('runPrepare LFS filter disablement', () => {
+  const LFS_POINTER = [
+    'version https://git-lfs.github.com/spec/v1',
+    'oid sha256:4d7a214614ab2935c943f9e0ff69d22eadbb8f32b1258daaa5e2ca24d17e2393',
+    'size 12345',
+    '',
+  ].join('\n');
+  const SAFE_GIT_ENV = {
+    PATH: process.env.PATH ?? '/usr/local/bin:/usr/bin:/bin',
+    GIT_AUTHOR_NAME: 'Fixture',
+    GIT_AUTHOR_EMAIL: 'fixture@example.com',
+    GIT_COMMITTER_NAME: 'Fixture',
+    GIT_COMMITTER_EMAIL: 'fixture@example.com',
+    GIT_CONFIG_GLOBAL: '/dev/null',
+    GIT_CONFIG_SYSTEM: '/dev/null',
+  };
+
+  async function createPoisonedOrigin(options: { lfsFileOnMain?: boolean } = {}) {
+    const root = await fs.mkdtemp(path.join(os.tmpdir(), 'prepare-lfs-'));
+    const marker = path.join(root, 'filter-ran');
+    const script = path.join(root, 'lfs-filter.sh');
+    await fs.writeFile(script, `#!/bin/sh\nprintf ran > '${marker}'\nexit 1\n`, { mode: 0o755 });
+    const systemConfig = path.join(root, 'system.gitconfig');
+    await fs.writeFile(
+      systemConfig,
+      `[filter "lfs"]\n\tsmudge = '${script}'\n\tclean = '${script}'\n\trequired = true\n`
+    );
+    const origin = path.join(root, 'origin');
+    await fs.mkdir(origin, { recursive: true });
+    const seed = (...args: string[]) =>
+      execFileSync('git', args, { cwd: origin, env: SAFE_GIT_ENV, encoding: 'utf8' }).trim();
+    seed('init', '-q', '-b', 'main');
+    seed('config', 'uploadpack.allowFilter', 'true');
+    await fs.writeFile(path.join(origin, '.gitattributes'), '*.bin filter=lfs\n');
+    await fs.writeFile(
+      path.join(origin, '.lfsconfig'),
+      '[lfs]\n\turl = https://example.test/lfs-should-not-contact\n'
+    );
+    seed('add', '.gitattributes', '.lfsconfig');
+    seed('commit', '-q', '-m', 'add lfs configuration');
+    await fs.writeFile(path.join(origin, 'asset.bin'), LFS_POINTER);
+    seed('add', 'asset.bin');
+    seed('commit', '-q', '-m', 'add lfs pointer');
+    seed('update-ref', 'refs/pull/12/head', 'HEAD');
+    if (options.lfsFileOnMain === false) {
+      // Keep the LFS-tracked file only on the review ref so the smudge filter
+      // runs during review checkout, not during the initial clone.
+      seed('reset', '--hard', 'HEAD~1');
+    }
+    return { root, marker, systemConfig, origin };
+  }
+
+  function poisonedRunGit(systemConfig: string) {
+    return (args: string[], options?: ProcessOptions) =>
+      processUtils.git(args, {
+        ...options,
+        env: {
+          PATH: process.env.PATH ?? '/usr/local/bin:/usr/bin:/bin',
+          ...options?.env,
+          GIT_CONFIG_SYSTEM: systemConfig,
+        },
+        inheritEnv: false,
+      });
+  }
+
+  it('clones and checks out an untrusted repository without running system LFS filters', async () => {
+    const fixture = await createPoisonedOrigin();
+    try {
+      const directory = path.join(fixture.root, 'workspace');
+      const harness = createHarness(timers({ cloneMs: 10_000 }));
+      harness.setGit(poisonedRunGit(fixture.systemConfig));
+      await harness.manager.prepare(
+        routeSpec({
+          directory,
+          git: { url: `file://${fixture.origin}`, platform: 'github' },
+        })
+      );
+
+      expect(lastFrame(harness.frames)?.type).toBe('session.ready');
+      expect(await fs.readFile(path.join(directory, 'asset.bin'), 'utf8')).toBe(LFS_POINTER);
+      expect(await fs.stat(fixture.marker).catch(() => undefined)).toBeUndefined();
+    } finally {
+      await fs.rm(fixture.root, { recursive: true, force: true });
+    }
+  });
+
+  it('checks out a synthetic review ref without running system LFS filters', async () => {
+    const fixture = await createPoisonedOrigin({ lfsFileOnMain: false });
+    try {
+      const directory = path.join(fixture.root, 'review-workspace');
+      const harness = createHarness(timers({ cloneMs: 10_000 }));
+      harness.setGit(poisonedRunGit(fixture.systemConfig));
+      await harness.manager.prepare(
+        routeSpec({
+          directory,
+          createdOnPlatform: 'code-review',
+          branch: 'refs/pull/12/head',
+          git: { url: `file://${fixture.origin}`, platform: 'github' },
+        })
+      );
+
+      expect(lastFrame(harness.frames)?.type).toBe('session.ready');
+      expect(await fs.readFile(path.join(directory, 'asset.bin'), 'utf8')).toBe(LFS_POINTER);
+      expect(await fs.stat(fixture.marker).catch(() => undefined)).toBeUndefined();
+    } finally {
+      await fs.rm(fixture.root, { recursive: true, force: true });
+    }
   });
 });

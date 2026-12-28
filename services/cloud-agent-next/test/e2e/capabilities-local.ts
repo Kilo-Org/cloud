@@ -252,7 +252,7 @@ function createLocalSandboxFaults(): SandboxFaultObservation {
   const requireMatchingWrapper = async (
     containerId: string,
     target: SandboxFaultTarget
-  ): Promise<void> => {
+  ): Promise<KiloServerProcessHandle> => {
     const expected = requireExpectedWrapper(target);
     const handle = await captureWrapper(containerId, target.wrapperProcessBasename);
     const observed = wrapperInstanceId(handle);
@@ -261,6 +261,7 @@ function createLocalSandboxFaults(): SandboxFaultObservation {
         `sandboxFaults: observed wrapper ${observed} does not match expected ${expected}`
       );
     }
+    return handle;
   };
 
   /** The one worker-log end cursor behind both cursor-shaped capability names. */
@@ -313,14 +314,7 @@ function createLocalSandboxFaults(): SandboxFaultObservation {
     },
     recycleWrapperSocket: async target => {
       const container = await requireOwnedContainer(target);
-      const expected = requireExpectedWrapper(target);
-      const handle = await captureWrapper(container.id, target.wrapperProcessBasename);
-      const observed = wrapperInstanceId(handle);
-      if (observed !== expected) {
-        throw new Error(
-          `sandboxFaults: observed wrapper ${observed} does not match expected ${expected}`
-        );
-      }
+      const handle = await requireMatchingWrapper(container.id, target);
       await recycleControlConnection(handle);
       return {
         recycled: true,
@@ -330,19 +324,13 @@ function createLocalSandboxFaults(): SandboxFaultObservation {
     },
     freezeWrapperProcess: async target => {
       const container = await requireOwnedContainer(target);
-      const expected = requireExpectedWrapper(target);
+      requireExpectedWrapper(target);
       if (frozenHandles.has(target.cloudAgentSessionId)) {
         throw new Error(
           `sandboxFaults: refusing to freeze ${target.cloudAgentSessionId}: a frozen wrapper handle is already outstanding`
         );
       }
-      const handle = await captureWrapper(container.id, target.wrapperProcessBasename);
-      const observed = wrapperInstanceId(handle);
-      if (observed !== expected) {
-        throw new Error(
-          `sandboxFaults: observed wrapper ${observed} does not match expected ${expected}`
-        );
-      }
+      const handle = await requireMatchingWrapper(container.id, target);
       await signalKiloServerProcess(handle, 'STOP');
       frozenHandles.set(target.cloudAgentSessionId, handle);
       return {
@@ -370,14 +358,7 @@ function createLocalSandboxFaults(): SandboxFaultObservation {
     },
     killWrapperProcess: async target => {
       const container = await requireOwnedContainer(target);
-      const expected = requireExpectedWrapper(target);
-      const handle = await captureWrapper(container.id, target.wrapperProcessBasename);
-      const observed = wrapperInstanceId(handle);
-      if (observed !== expected) {
-        throw new Error(
-          `sandboxFaults: observed wrapper ${observed} does not match expected ${expected}`
-        );
-      }
+      const handle = await requireMatchingWrapper(container.id, target);
       await signalKiloServerProcess(handle, 'KILL');
       frozenHandles.delete(target.cloudAgentSessionId);
       return {
@@ -984,6 +965,7 @@ export function createLocalScenarioEnvironment(options?: {
   };
 
   const databaseUrl = process.env.DATABASE_URL ?? process.env.POSTGRES_URL;
+  const wakeupProfileId = process.env.E2E_WAKEUP_PROFILE_ID;
   return {
     profile: 'local',
     requireControlPlaneSession: false,
@@ -999,6 +981,7 @@ export function createLocalScenarioEnvironment(options?: {
     callbacks: createLocalCallbacks(),
     gates: { parkedStreamsSupported: true },
     ...(process.env.E2E_KILO2_DRAIN === '1' ? { kilo2Drain: { ready: true as const } } : {}),
+    ...(wakeupProfileId ? { cloudWakeups: { profileId: wakeupProfileId } } : {}),
     sandboxFaults: createLocalSandboxFaults(),
     controlPlaneRuntime: createLocalControlPlaneRuntime(),
     // The report row lives in Postgres; without a connection string the

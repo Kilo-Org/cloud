@@ -93,9 +93,12 @@ type ChatHeaderProps = {
   sessionTitle?: string;
   sessionActive: boolean;
   sandboxStatusEligible?: boolean;
+  /** This chat, to return to after a sign-in that replaces a retired browser session. */
+  signInCallbackPath: string;
   /** Whether the source session is a Cloud Agent session that can be forked. */
   canForkToCloud?: boolean;
   stack?: ChatStackInfo | null;
+  onStackMenuOpenChange?: (open: boolean) => void;
   onSendStackInstruction?: (instruction: string) => Promise<boolean | void> | boolean | void;
   onStackOperationCompleted?: () => void;
 };
@@ -127,9 +130,11 @@ export function ChatHeader({
   sessionTitle,
   sessionActive,
   sandboxStatusEligible = false,
+  signInCallbackPath,
   canForkToCloud = false,
   sandboxScopeId,
   stack = null,
+  onStackMenuOpenChange,
   onSendStackInstruction,
   onStackOperationCompleted,
 }: ChatHeaderProps) {
@@ -147,6 +152,7 @@ export function ChatHeader({
       source: preflight.source,
       isPending: preflight.isPending && Boolean(stack && menuOpen),
       isError: preflight.isError,
+      ipAllowListMessage: preflight.ipAllowListMessage,
       fallbackCanCreate: stack?.canCreateStackedWorkspace,
       fallbackDisabledReason: stack?.createStackedWorkspaceDisabledReason,
     });
@@ -186,8 +192,8 @@ export function ChatHeader({
         }}
         sessionId={cloudAgentSessionId}
         organizationId={organizationId}
-        sandboxScopeId={sandboxScopeId}
         computeBillingEnabled={sandboxStatusEligible}
+        sessionActive={sessionActive}
         kiloSessionId={kiloSessionId}
         model={model}
         modelDisplayName={modelDisplayName}
@@ -214,6 +220,7 @@ export function ChatHeader({
         open={showFeedback}
         onOpenChange={setShowFeedback}
         onCloseAutoFocus={restoreMoreOptionsFocus}
+        currentUserId={currentUserId}
         organizationId={organizationId}
         kiloSessionId={kiloSessionId}
       />
@@ -257,15 +264,21 @@ export function ChatHeader({
           <SandboxStatusIndicator
             key={`sandbox-status:${organizationId ?? 'personal'}:${sandboxScopeId}`}
             scopeId={sandboxScopeId}
-            cloudAgentSessionId={cloudAgentSessionId}
             organizationId={organizationId}
             sessionActive={sessionActive}
+            signInCallbackPath={signInCallbackPath}
           />
         )}
         {(onToggleChanges || onToggleArtifacts || sandboxStatusEligible) && (
           <span aria-hidden="true" className="bg-border mx-0.5 h-4 w-px shrink-0" />
         )}
-        <DropdownMenu open={menuOpen} onOpenChange={setMenuOpen}>
+        <DropdownMenu
+          open={menuOpen}
+          onOpenChange={open => {
+            setMenuOpen(open);
+            onStackMenuOpenChange?.(open);
+          }}
+        >
           <DropdownMenuTrigger asChild>
             <Button
               ref={moreOptionsTriggerRef}

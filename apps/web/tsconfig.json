@@ -10,6 +10,7 @@
     "forceConsistentCasingInFileNames": true,
     "paths": {
       "@/*": ["./src/*"],
+      "posthog-js/react": ["./src/lib/posthog-react.tsx"],
       "@kilocode/web-shared/*": ["../../packages/web-shared/src/*"],
       "@kilocode/db": ["../../packages/db/src/index.ts"],
       "@kilocode/db/*": ["../../packages/db/src/*"],
@@ -17,6 +18,7 @@
       "@kilocode/encryption": ["../../packages/encryption/src/index.ts"],
       "@kilocode/worker-utils": ["../../packages/worker-utils/src/index.ts"],
       "@kilocode/worker-utils/*": ["../../packages/worker-utils/src/*"],
+      "@kilocode/uts-contracts": ["../../packages/uts-contracts/src/index.ts"],
       "@cloud-agent-shared": ["../../services/cloud-agent-next/src/shared/slash-commands.ts"],
       "@cloud-agent-shared/*": ["../../services/cloud-agent-next/src/shared/*"]
     },

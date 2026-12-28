@@ -1,6 +1,6 @@
 'use client';
 
-import { useEffect, useState, type ComponentProps, type MouseEvent } from 'react';
+import { useMemo, useState, type ComponentProps, type MouseEvent } from 'react';
 import { useMutation, useQueryClient } from '@tanstack/react-query';
 import { Archive, CloudOff, Download, FileText, RefreshCw, Trash2, X } from 'lucide-react';
 import { Button } from '@/components/ui/button';
@@ -18,6 +18,7 @@ import {
 import { useRawTRPCClient } from '@/lib/trpc/utils';
 import type { WorkspaceArtifactEntry } from '@kilocode/worker-utils/cloud-agent-workspace-artifacts';
 import { useWorkspaceArtifacts } from './useWorkspaceArtifacts';
+import { useSandboxStatus } from './sandbox-status-push';
 import {
   formatWorkspaceArtifactSize,
   groupWorkspaceArtifactsByFolder,
@@ -29,6 +30,8 @@ function artifactCountLabel(count: number) {
   return `${count} ${count === 1 ? 'artifact' : 'artifacts'}`;
 }
 
+const EMPTY_ENTRIES: readonly WorkspaceArtifactEntry[] = [];
+
 export function WorkspaceArtifactsButton({
   userId,
   cloudAgentSessionId,
@@ -38,6 +41,8 @@ export function WorkspaceArtifactsButton({
 }: {
   userId: string;
   cloudAgentSessionId: string;
+  /** The worktree scope its chats share; falls back to the chat id. */
+  sandboxScopeId?: string | null;
   organizationId?: string;
   open: boolean;
   onToggle: (event: MouseEvent<HTMLButtonElement>) => void;
@@ -46,14 +51,15 @@ export function WorkspaceArtifactsButton({
     userId,
     cloudAgentSessionId,
     organizationId,
-    enabled: true,
+    enabled: false,
     sandboxStatusEnabled: false,
   });
-  const entries = list.data?.entries ?? [];
-  const totalBytes = entries.reduce((total, entry) => total + entry.sizeBytes, 0);
-  const summary = entries.length
-    ? `${artifactCountLabel(entries.length)}, ${formatWorkspaceArtifactSize(totalBytes)} saved`
-    : 'Saved artifacts';
+  const entries = list.data?.entries ?? EMPTY_ENTRIES;
+  const summary = useMemo(() => {
+    if (entries.length === 0) return 'Saved artifacts';
+    const totalBytes = entries.reduce((total, entry) => total + entry.sizeBytes, 0);
+    return `${artifactCountLabel(entries.length)}, ${formatWorkspaceArtifactSize(totalBytes)} saved`;
+  }, [entries]);
 
   return (
     <Button
@@ -76,6 +82,7 @@ export function WorkspaceArtifactsButton({
 export function WorkspaceArtifactsView({
   userId,
   cloudAgentSessionId,
+  sandboxScopeId,
   organizationId,
   open,
   readOnly,
@@ -85,6 +92,8 @@ export function WorkspaceArtifactsView({
 }: {
   userId: string;
   cloudAgentSessionId: string;
+  /** The worktree scope its chats share; falls back to the chat id. */
+  sandboxScopeId?: string | null;
   organizationId?: string;
   open: boolean;
   readOnly: boolean;
@@ -94,22 +103,18 @@ export function WorkspaceArtifactsView({
 }) {
   const trpcClient = useRawTRPCClient();
   const queryClient = useQueryClient();
-  const { list, sandboxStatus, queryKey } = useWorkspaceArtifacts({
+  const { list, refreshSandboxStatus, queryKey } = useWorkspaceArtifacts({
     userId,
     cloudAgentSessionId,
+    sandboxScopeId,
     organizationId,
     enabled: open,
   });
+  const sandbox = useSandboxStatus(sandboxScopeId ?? cloudAgentSessionId);
   const [pendingDelete, setPendingDelete] = useState<WorkspaceArtifactEntry | null>(null);
   const [feedback, setFeedback] = useState<string | null>(null);
-  const entries = list.data?.entries ?? [];
-  const groups = groupWorkspaceArtifactsByFolder(entries);
-
-  useEffect(() => {
-    if (!open) return;
-    void list.refetch();
-    void sandboxStatus.refetch();
-  }, [open, list.refetch, sandboxStatus.refetch]);
+  const entries = list.data?.entries ?? EMPTY_ENTRIES;
+  const groups = useMemo(() => groupWorkspaceArtifactsByFolder(entries), [entries]);
 
   const download = useMutation({
     mutationFn: (entry: WorkspaceArtifactEntry) =>
@@ -165,8 +170,7 @@ export function WorkspaceArtifactsView({
     retry: false,
   });
 
-  const status = sandboxStatus.data?.status;
-  const sandboxNotRunning = isSandboxNotRunning(status);
+  const sandboxNotRunning = isSandboxNotRunning(sandbox?.status);
 
   return (
     <Sheet modal={false} open={open} onOpenChange={onOpenChange}>
@@ -321,7 +325,7 @@ export function WorkspaceArtifactsView({
             disabled={list.isFetching}
             onClick={() => {
               void list.refetch();
-              void sandboxStatus.refetch();
+              void refreshSandboxStatus();
             }}
           >
             <RefreshCw

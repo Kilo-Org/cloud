@@ -1,18 +1,21 @@
+import React from 'react';
+import { PrefetchedCloudChat } from '@/components/cloud-agent-next/server/PrefetchedCloudChat';
+import { createTRPCContext } from '@kilocode/web-shared/lib/trpc/init';
+import type * as TRPCInit from '@kilocode/web-shared/lib/trpc/init';
 import {
   createBearerCallerForUser,
   createCallerForUser,
   createSessionCallerForUser,
 } from '@/routers/test-utils';
 import {
-  ALLOWED_ADMIN_ADDRESS,
   OFF_NETWORK_ADDRESS,
   withAdminStepUpEnabled,
   withEnforcedAdminNetwork,
 } from '@/tests/helpers/admin-network.helper';
-import { StepUpRequiredError } from '@kilocode/web-shared/lib/admin/privileged-access';
 import { insertTestUser } from '@kilocode/web-shared/tests/helpers/user.helper';
 import { db } from '@kilocode/web-shared/lib/drizzle';
 import {
+  cli_session_retirements,
   cli_sessions_v2,
   github_branch_pull_requests,
   kilocode_users,
@@ -23,7 +26,10 @@ import {
 import { eq, and, inArray } from 'drizzle-orm';
 import type { User, Organization } from '@kilocode/db/schema';
 import type { KiloSdkStoredMessage } from '@kilocode/session-ingest-contracts';
-import { MAX_KILO_SDK_MESSAGES_CURSOR_LENGTH } from '@kilocode/session-ingest-contracts';
+import {
+  MAX_KILO_SDK_MESSAGES_CURSOR_LENGTH,
+  SESSION_TITLE_MAX_LENGTH,
+} from '@kilocode/session-ingest-contracts';
 import * as githubAdapter from '@/lib/integrations/platforms/github/adapter';
 import type * as GitHubAdapterModule from '@/lib/integrations/platforms/github/adapter';
 import {
@@ -35,6 +41,7 @@ import { TRPCError } from '@trpc/server';
 import { fetchRequestHandler } from '@trpc/server/adapters/fetch';
 import { rootRouter } from '@/routers/root-router';
 import {
+  cliSessionsV2Router,
   getPrLinkVerificationKey,
   parseGitHubOwnerRepo,
   parseGitHubPrUrl,
@@ -43,21 +50,36 @@ import {
 import type {
   fetchSessionDiff as FetchSessionDiffType,
   fetchSessionMessagesPage as FetchSessionMessagesPageType,
+  fetchSharedSession as FetchSharedSessionType,
+} from '@/lib/session-ingest-client';
+import {
+  SessionIngestUnavailableError,
+  sessionIngestResponseHeaders,
 } from '@/lib/session-ingest-client';
 import { notifyCliSessionRenamed } from '@/lib/cloud-agent/session-events';
+import type * as ResourceDelegation from '@/lib/auth/resource-delegation';
+import { createControlTokenForRequest } from '@/lib/auth/resource-delegation';
 import {
   CONTROL_PLANE_UPSTREAM_BUDGET_MS,
   ServiceFetchTimeoutError,
 } from '@/lib/bounded-service-fetch';
 import { captureException } from '@sentry/nextjs';
-
-function enableSupportAccess(enabled: boolean) {
-  if (enabled) process.env.SUPPORT_ACCESS_ENABLED = 'true';
-  else delete process.env.SUPPORT_ACCESS_ENABLED;
-}
+import { sessionIngestUserCredential } from '@/lib/auth/interactive-session-ingest';
+import {
+  SessionIngestCredentialUnavailableError,
+  isExpectedSessionIngestCredentialFailure,
+} from '@kilocode/web-shared/lib/trpc/session-ingest-credential-unavailable';
 
 // Mock the cloud agent client for watermark and runtime-state tests.
 const mockGetSession = jest.fn().mockRejectedValue(new Error('not mocked'));
+// The nullable read mirrors the real client: a caller that treats absence as a
+// value delegates to `getSession`, and a test that covers the absent-session
+// answer resolves null explicitly.
+const readSessionIfPresent = (sessionId: string, organizationId?: string) =>
+  organizationId === undefined
+    ? mockGetSession(sessionId)
+    : mockGetSession(sessionId, organizationId);
+const mockGetSessionIfPresent = jest.fn(readSessionIfPresent);
 const mockGetPreparationAttempts = jest.fn().mockResolvedValue([]);
 const mockDeleteCloudAgentSession = jest.fn().mockResolvedValue({ success: true });
 const mockDeleteHostedWorkspaceSession = jest.fn().mockResolvedValue({
@@ -69,6 +91,7 @@ const mockDeleteHostedWorkspaceSession = jest.fn().mockResolvedValue({
 jest.mock('@/lib/cloud-agent-next/cloud-agent-client', () => ({
   createCloudAgentNextClient: jest.fn(() => ({
     getSession: mockGetSession,
+    getSessionIfPresent: mockGetSessionIfPresent,
     getPreparationAttempts: mockGetPreparationAttempts,
     deleteSession: mockDeleteCloudAgentSession,
     deleteHostedWorkspaceSession: mockDeleteHostedWorkspaceSession,
@@ -85,6 +108,11 @@ jest.mock('@/lib/cloud-agent-next/cloud-agent-client', () => ({
 jest.mock('@/lib/auth/resource-delegation', () => ({
   createControlTokenForRequest: jest.fn(async () => ({ token: 'test-cloud-agent-control-token' })),
 }));
+
+jest.mock('@kilocode/web-shared/lib/trpc/init', () => {
+  const actual = jest.requireActual<typeof TRPCInit>('@kilocode/web-shared/lib/trpc/init');
+  return { ...actual, createTRPCContext: jest.fn(actual.createTRPCContext) };
+});
 
 jest.mock('@/lib/auth/kilo-token-signing', () => {
   const actual: Record<string, unknown> = jest.requireActual('@/lib/auth/kilo-token-signing');
@@ -105,8 +133,7 @@ jest.mock('@kilocode/web-shared/lib/config.server', () => {
   };
 });
 
-// `after()` only works inside a Next request scope. Capture callbacks so rename
-// notify tests can flush them outside a request context.
+// `after()` requires a Next request scope. Capture callbacks for tests that run outside it.
 const afterCallbacks: Array<() => void | Promise<void>> = [];
 jest.mock('next/server', () => {
   return {
@@ -119,6 +146,7 @@ jest.mock('next/server', () => {
 
 jest.mock('@/lib/cloud-agent/session-events', () => ({
   notifyCliSessionRenamed: jest.fn().mockResolvedValue({ delivered: true }),
+  queueWorkspaceUpdates: jest.fn(),
 }));
 
 jest.mock('@sentry/nextjs', () => {
@@ -161,6 +189,7 @@ jest.mock('@/lib/session-ingest-client', () => {
     ...actual,
     fetchSessionMessagesPage: jest.fn(),
     fetchSessionDiff: jest.fn(),
+    fetchSharedSession: jest.fn(),
   };
 });
 
@@ -576,6 +605,10 @@ describe('cli-sessions-v2-router', () => {
         `/cloud-agent/sessions/${sessionId}/src/app.ts`,
         `/cloud-agent/sessions/${sessionId}/src/app.ts`,
       ],
+      [
+        `/cloud-agent/sessions/${sessionId}/../../private/app.ts`,
+        `/cloud-agent/sessions/${sessionId}`,
+      ],
       [`/cloud-agent/sessions/${sessionId}-other/src/app.ts`, `/cloud-agent/sessions/${sessionId}`],
       ['/unrecognized/private/src/app.ts', `/cloud-agent/sessions/${sessionId}`],
       ['C:\\private\\src\\app.ts', `/cloud-agent/sessions/${sessionId}`],
@@ -848,7 +881,14 @@ describe('cli-sessions-v2-router', () => {
       await db.delete(cli_sessions_v2).where(eq(cli_sessions_v2.session_id, sessionId));
     });
 
-    it('returns the bounded page and the opaque next cursor for an owned session', async () => {
+    it('returns the bounded transcript without live metadata for a retired runtime ID', async () => {
+      await db
+        .update(cli_sessions_v2)
+        .set({ cloud_agent_session_id: 'agent_11111111-1111-4111-8111-111111111111' })
+        .where(eq(cli_sessions_v2.session_id, sessionId));
+      jest.mocked(createControlTokenForRequest).mockClear();
+      mockGetSession.mockClear();
+      mockGetPreparationAttempts.mockClear();
       const history = {
         messages: [
           {
@@ -895,83 +935,199 @@ describe('cli-sessions-v2-router', () => {
         parentSessionId: null,
         preparationAttempts: [],
       });
+      expect(createControlTokenForRequest).not.toHaveBeenCalled();
+      expect(mockGetSession).not.toHaveBeenCalled();
+      expect(mockGetPreparationAttempts).not.toHaveBeenCalled();
       expect(fetchSessionMessagesPage).toHaveBeenCalledWith(sessionId, regularUser.id, {
         limit: 50,
         budgetMs: expect.any(Number),
       });
     });
 
-    it('bounds a stalled history body by the upstream budget, before the outer deadline', async () => {
-      const startedBodyRead = Promise.withResolvers<void>();
-      const finishBody = Promise.withResolvers<void>();
-      const body = new ReadableStream<Uint8Array>(
-        {
-          async pull(controller) {
-            startedBodyRead.resolve();
-            await finishBody.promise;
-            controller.enqueue(
-              new TextEncoder().encode(
-                JSON.stringify({ success: true, kiloSessionId: sessionId, history: null })
-              )
-            );
-            controller.close();
-          },
-        },
-        { highWaterMark: 0 }
-      );
-      const { fetchSessionMessagesPage: readPage } = jest.requireActual<{
-        fetchSessionMessagesPage: typeof FetchSessionMessagesPageType;
-      }>('@/lib/session-ingest-client');
-      fetchSessionMessagesPage.mockImplementationOnce(readPage);
-      const upstream = jest.spyOn(global, 'fetch').mockResolvedValue(new Response(body));
-      const log = jest.spyOn(console, 'log').mockImplementation(() => undefined);
-      const path = 'cliSessionsV2.getSessionMessagesPage';
-      const url = new URL(`http://localhost/api/trpc/${path}`);
-      url.searchParams.set('input', JSON.stringify({ session_id: sessionId }));
-      const headersList = new Headers({
-        'x-kilo-client': 'mobile',
-        'x-kilo-app-platform': 'ios',
-        'x-kilo-app-version': '99.0.0',
+    it('caps the transcript read at the remaining mobile procedure window', async () => {
+      fetchSessionMessagesPage.mockResolvedValueOnce({
+        kiloSessionId: sessionId,
+        history: { messages: [], nextCursor: null, omittedItemCount: 0 },
+      });
+      const caller = await createCallerForUser(regularUser.id, {
+        controlPlaneStartedAt: performance.now() - 7_000,
       });
 
-      jest.useFakeTimers({ doNotFake: ['nextTick', 'setImmediate', 'queueMicrotask'] });
-      try {
-        const pending = fetchRequestHandler({
-          endpoint: '/api/trpc',
-          req: new Request(url, { headers: headersList }),
-          router: rootRouter,
-          createContext: () => ({ user: regularUser, headersList }),
-        });
-        let settled = false;
-        const observed = pending.then(response => {
-          settled = true;
-          return response;
-        });
-        const earlyResponse = await Promise.race([startedBodyRead.promise, observed]);
-        if (earlyResponse)
-          throw new Error(`HTTP ${earlyResponse.status} before the history body read`);
-        // The body is bounded by the upstream budget, so the read settles here
-        // instead of waiting for the outer 10 s control-plane deadline.
-        await jest.advanceTimersByTimeAsync(CONTROL_PLANE_UPSTREAM_BUDGET_MS);
+      await caller.cliSessionsV2.getSessionMessagesPage({ session_id: sessionId, limit: 50 });
 
-        const response = await pending;
-        expect(settled).toBe(true);
-        expect(response.status).toBe(503);
-        expect(await response.json()).toMatchObject({
-          error: { data: { code: 'SERVICE_UNAVAILABLE' } },
+      const options = fetchSessionMessagesPage.mock.calls[0]?.[2] as
+        | { budgetMs?: number }
+        | undefined;
+      expect(options?.budgetMs).toBeGreaterThan(0);
+      expect(options?.budgetMs).toBeLessThanOrEqual(1_100);
+    });
+
+    it('maps two exhausted connects to the retryable SERVICE_UNAVAILABLE', async () => {
+      fetchSessionMessagesPage.mockRejectedValueOnce(
+        new ServiceFetchTimeoutError(8_000, 8_000, 'fetch_headers')
+      );
+
+      const caller = await createCallerForUser(regularUser.id);
+      await expect(
+        caller.cliSessionsV2.getSessionMessagesPage({ session_id: sessionId, limit: 50 })
+      ).rejects.toMatchObject({ code: 'SERVICE_UNAVAILABLE' });
+    });
+
+    it('answers a caller abort as CLIENT_CLOSED_REQUEST without logging an upstream failure', async () => {
+      const controller = new AbortController();
+      const abort = Object.assign(new Error('The operation was aborted'), { name: 'AbortError' });
+      const log = jest.spyOn(console, 'log').mockImplementation(() => undefined);
+      const errorLog = jest.spyOn(console, 'error').mockImplementation(() => undefined);
+      fetchSessionMessagesPage.mockImplementationOnce(async () => {
+        controller.abort(abort);
+        throw abort;
+      });
+      try {
+        const caller = await createCallerForUser(regularUser.id, {
+          signal: controller.signal,
         });
+
+        const rejection = await caller.cliSessionsV2
+          .getSessionMessagesPage({ session_id: sessionId, limit: 50 })
+          .catch(error => error);
+
+        expect(rejection).toBeInstanceOf(TRPCError);
+        expect(rejection).toMatchObject({ code: 'CLIENT_CLOSED_REQUEST' });
+        expect((rejection as TRPCError).cause).toBe(abort);
+        expect(errorLog).not.toHaveBeenCalled();
+        expect(
+          log.mock.calls.filter(([line]) => String(line).includes('session_ingest_timeout'))
+        ).toEqual([]);
       } finally {
-        finishBody.resolve();
-        jest.useRealTimers();
-        upstream.mockRestore();
         log.mockRestore();
+        errorLog.mockRestore();
       }
+    });
+
+    describe.each(['direct', 'prefetch'] as const)('%s transcript read', surface => {
+      it.each(['credential', 'fetch_headers', 'response_body'] as const)(
+        'recovers from a %s timeout without losing history',
+        async stage => {
+          const stalled = Promise.withResolvers<void>();
+          const body = new ReadableStream<Uint8Array>(
+            {
+              pull: () => {
+                stalled.resolve();
+              },
+            },
+            { highWaterMark: 0 }
+          );
+          if (stage === 'credential') {
+            jest.mocked(sessionIngestUserCredential).mockImplementationOnce(() => {
+              stalled.resolve();
+              return new Promise(() => {});
+            });
+          }
+          const { fetchSessionMessagesPage: readPage } = jest.requireActual<{
+            fetchSessionMessagesPage: typeof FetchSessionMessagesPageType;
+          }>('@/lib/session-ingest-client');
+          fetchSessionMessagesPage.mockImplementation(readPage);
+          const history = {
+            messages: [privateAssistantMessage('/example/workspace')],
+            nextCursor: null,
+            omittedItemCount: 0,
+          };
+          const upstream = jest
+            .spyOn(global, 'fetch')
+            .mockImplementation(async () =>
+              Response.json({ success: true, kiloSessionId: sessionId, history })
+            );
+          if (stage === 'fetch_headers') {
+            upstream.mockImplementationOnce(() => {
+              stalled.resolve();
+              return new Promise(() => {});
+            });
+          } else if (stage === 'response_body') {
+            upstream.mockResolvedValueOnce(new Response(body));
+          }
+          const log = jest.spyOn(console, 'log').mockImplementation(() => undefined);
+          const errorLog = jest.spyOn(console, 'error').mockImplementation(() => undefined);
+          jest.mocked(captureException).mockClear();
+          const url = new URL('http://localhost/api/trpc/cliSessionsV2.getSessionMessagesPage');
+          url.searchParams.set('input', JSON.stringify({ session_id: sessionId }));
+          const headersList = new Headers({
+            'x-kilo-client': 'mobile',
+            'x-kilo-app-platform': 'ios',
+            'x-kilo-app-version': '99.0.0',
+          });
+
+          const requestPage = () =>
+            fetchRequestHandler({
+              endpoint: '/api/trpc',
+              req: new Request(url, { headers: headersList }),
+              router: rootRouter,
+              createContext: () => ({ user: regularUser, headersList }),
+            });
+          jest.useFakeTimers({ doNotFake: ['nextTick', 'setImmediate', 'queueMicrotask'] });
+          const afterCallbackStart = afterCallbacks.length;
+          try {
+            if (surface === 'prefetch') {
+              Object.assign(globalThis, { React });
+              jest.mocked(createTRPCContext).mockResolvedValueOnce({ user: regularUser });
+              const chat = PrefetchedCloudChat({ sessionId, organizationId: null, children: null });
+              expect(await Promise.race([stalled.promise, chat])).toBeUndefined();
+              await jest.advanceTimersByTimeAsync(1_500);
+              expect((await chat).props.state.queries).toEqual([]);
+              expect(afterCallbacks.length).toBe(afterCallbackStart);
+              expect(
+                log.mock.calls.filter(([line]) => String(line).includes('session_ingest_timeout'))
+              ).toEqual([]);
+            } else {
+              const pending = requestPage();
+              expect(await Promise.race([stalled.promise, pending])).toBeUndefined();
+              await jest.advanceTimersByTimeAsync(CONTROL_PLANE_UPSTREAM_BUDGET_MS);
+              const response = await pending;
+              expect(response.status).toBe(503);
+              expect(await response.json()).toMatchObject({
+                error: {
+                  message: 'Failed to fetch session messages page',
+                  data: { code: 'SERVICE_UNAVAILABLE' },
+                },
+              });
+              expect(
+                log.mock.calls.filter(([line]) => String(line).includes('session_ingest_timeout'))
+              ).toEqual([
+                [
+                  JSON.stringify({
+                    type: 'session_ingest_timeout',
+                    route: '/api/session/:sessionId/messages',
+                    stage,
+                    budget: 'control_plane_upstream',
+                    durationMs: CONTROL_PLANE_UPSTREAM_BUDGET_MS,
+                    outcome: 'timeout',
+                  }),
+                ],
+              ]);
+            }
+
+            expect(errorLog).not.toHaveBeenCalled();
+            expect(captureException).not.toHaveBeenCalled();
+
+            const retry = await requestPage();
+            expect(retry.status).toBe(200);
+            expect(await retry.json()).toMatchObject({
+              result: { data: { history } },
+            });
+          } finally {
+            afterCallbacks.splice(afterCallbackStart);
+            jest.useRealTimers();
+            upstream.mockRestore();
+            log.mockRestore();
+            errorLog.mockRestore();
+          }
+        }
+      );
     });
 
     it('shares one upstream deadline between the credential mint and the page fetch', async () => {
       await db
         .update(cli_sessions_v2)
-        .set({ cloud_agent_session_id: 'agent_session_deadline_fixture' })
+        .set({ cloud_agent_session_id: 'workspace_11111111-1111-4111-8111-111111111111' })
         .where(eq(cli_sessions_v2.session_id, sessionId));
       const mintStarted = Promise.withResolvers<void>();
       const credential = jest.requireMock('@/lib/auth/interactive-session-ingest') as {
@@ -1043,6 +1199,7 @@ describe('cli-sessions-v2-router', () => {
         expect(await response.json()).toMatchObject({
           error: { data: { code: 'SERVICE_UNAVAILABLE' } },
         });
+        expect(log).toHaveBeenCalledWith(expect.stringContaining('"durationMs":8000'));
       } finally {
         jest.useRealTimers();
         upstream.mockRestore();
@@ -1532,6 +1689,41 @@ describe('cli-sessions-v2-router', () => {
       expect(rejection.cause).toBe(timeoutError);
     });
 
+    it('records a retryable worker 503 in one line without a session or input value', async () => {
+      const unavailable = new SessionIngestUnavailableError(7);
+      fetchSessionMessagesPage.mockRejectedValueOnce(unavailable);
+      const log = jest.spyOn(console, 'log').mockImplementation(() => undefined);
+      const errorLog = jest.spyOn(console, 'error').mockImplementation(() => undefined);
+
+      try {
+        const caller = await createCallerForUser(regularUser.id);
+        const rejection = await caller.cliSessionsV2
+          .getSessionMessagesPage({ session_id: sessionId, limit: 50 })
+          .catch(err => err);
+
+        expect(rejection).toMatchObject({
+          code: 'SERVICE_UNAVAILABLE',
+          message: 'Failed to fetch session messages page',
+        });
+        expect(rejection.cause).toBe(unavailable);
+        expect(log).toHaveBeenCalledTimes(1);
+        const line = String(log.mock.calls[0]?.[0]);
+        expect(JSON.parse(line)).toEqual({
+          type: 'session_ingest_unavailable',
+          procedure: 'cliSessionsV2.getSessionMessagesPage',
+          endpoint: 'messagesPage',
+          cause: 'SessionIngestUnavailableError',
+          retryAfterSeconds: 7,
+        });
+        expect(line).not.toContain(sessionId);
+        expect(line).not.toContain(regularUser.id);
+        expect(errorLog).not.toHaveBeenCalled();
+      } finally {
+        log.mockRestore();
+        errorLog.mockRestore();
+      }
+    });
+
     it('rejects a continuation cursor without a positive limit', async () => {
       const caller = await createCallerForUser(regularUser.id);
 
@@ -1637,11 +1829,13 @@ describe('cli-sessions-v2-router', () => {
     );
 
     describe('watermark', () => {
-      const cloudAgentSessionId = 'agent_wm123456-1234-1234-1234-123456789abc';
+      const cloudAgentSessionId = 'workspace_11111111-1111-4111-8111-111111111111';
       const watermarkSessionId = 'ses_watermark_test_123456';
 
       beforeEach(async () => {
         mockGetSession.mockReset().mockRejectedValue(new Error('not mocked'));
+        mockGetPreparationAttempts.mockClear();
+        jest.mocked(createControlTokenForRequest).mockClear();
         await db.insert(cli_sessions_v2).values({
           session_id: watermarkSessionId,
           cloud_agent_session_id: cloudAgentSessionId,
@@ -1786,8 +1980,7 @@ describe('cli-sessions-v2-router', () => {
         });
       });
 
-      it('skips the watermark read on cursor pages (continuation reads)', async () => {
-        mockGetSession.mockRejectedValue(new Error('must not be called'));
+      it('skips live stream metadata on cursor pages for supported runtimes', async () => {
         fetchSessionMessagesPage.mockResolvedValueOnce({
           kiloSessionId: watermarkSessionId,
           history: { messages: [], nextCursor: null, omittedItemCount: 0 },
@@ -1803,9 +1996,10 @@ describe('cli-sessions-v2-router', () => {
           cursor: validCursor,
         });
 
-        // Cursor pages must skip the Cloud Agent read entirely.
+        expect(createControlTokenForRequest).not.toHaveBeenCalled();
         expect(mockGetSession).not.toHaveBeenCalled();
-        expect(result.watermarkEventId).toBeNull();
+        expect(mockGetPreparationAttempts).not.toHaveBeenCalled();
+        expect(result).toMatchObject({ watermarkEventId: null, preparationAttempts: [] });
       });
 
       it('starts fetchSessionMessagesPage while getSession is still unresolved (concurrency proof)', async () => {
@@ -1941,17 +2135,36 @@ describe('cli-sessions-v2-router', () => {
       );
     });
 
-    it('surfaces unreadable stored diffs as a retryable server error', async () => {
+    it('maps retryable and invalid stored diff outcomes to typed errors', async () => {
       fetchSessionDiff
         .mockResolvedValueOnce({ kind: 'retryable_failure' })
         .mockResolvedValueOnce({ kind: 'invalid_data' });
       const caller = await createCallerForUser(regularUser.id);
 
-      for (let attempt = 0; attempt < 2; attempt++) {
-        await expect(
-          caller.cliSessionsV2.getSessionDiff({ session_id: sessionId })
-        ).rejects.toMatchObject({ code: 'INTERNAL_SERVER_ERROR' });
-      }
+      await expect(
+        caller.cliSessionsV2.getSessionDiff({ session_id: sessionId })
+      ).rejects.toMatchObject({
+        code: 'SERVICE_UNAVAILABLE',
+        message: 'Session diff temporarily unavailable',
+      });
+      await expect(
+        caller.cliSessionsV2.getSessionDiff({ session_id: sessionId })
+      ).rejects.toMatchObject({
+        code: 'INTERNAL_SERVER_ERROR',
+        message: 'Session diff read failed: invalid_data',
+      });
+    });
+
+    it('rejects a permanently missing stored diff as NOT_FOUND', async () => {
+      fetchSessionDiff.mockResolvedValueOnce({ kind: 'missing' });
+      const caller = await createCallerForUser(regularUser.id);
+
+      await expect(
+        caller.cliSessionsV2.getSessionDiff({ session_id: sessionId })
+      ).rejects.toMatchObject({
+        code: 'NOT_FOUND',
+        message: 'Session diff not found',
+      });
     });
 
     it('maps a budget expiry to the retryable SERVICE_UNAVAILABLE', async () => {
@@ -1996,24 +2209,174 @@ describe('cli-sessions-v2-router', () => {
         'throws an operational failure',
         () => mockDeleteCloudAgentSession.mockRejectedValueOnce(new Error('Worker unavailable')),
       ],
-    ])(
-      'continues ingest cleanup with pending cleanup when the Worker %s',
-      async (_, failDeletion) => {
-        failDeletion();
-        const caller = await createCallerForUser(regularUser.id);
+      [
+        'returns an untyped 404',
+        () =>
+          mockDeleteCloudAgentSession.mockRejectedValueOnce(
+            Object.assign(new TRPCClientError('Worker route missing'), {
+              data: { httpStatus: 404 },
+            })
+          ),
+      ],
+    ])('retains ownership for retry when Cloud Agent %s', async (_, failDeletion) => {
+      failDeletion();
+      const caller = await createCallerForUser(regularUser.id);
 
-        await expect(caller.cliSessionsV2.delete({ session_id: sessionId })).resolves.toEqual({
-          success: true,
-          session_id: sessionId,
-          cleanup: 'pending',
+      await expect(caller.cliSessionsV2.delete({ session_id: sessionId })).rejects.toMatchObject({
+        code: 'SERVICE_UNAVAILABLE',
+        message: 'Cloud Agent could not confirm session deletion',
+      });
+
+      expect(mockDeleteCloudAgentSession).toHaveBeenCalledWith(cloudAgentSessionId, sessionId);
+      expect(fetchSpy).not.toHaveBeenCalledWith(
+        `https://test-ingest.example.com/api/session/${encodeURIComponent(sessionId)}`,
+        expect.objectContaining({ method: 'DELETE' })
+      );
+      expect(jest.mocked(captureException)).toHaveBeenCalled();
+    });
+
+    it('retries deletion without removing ownership while bot revocation is pending', async () => {
+      const message = 'bot_runtime_revocation_pending';
+      mockDeleteCloudAgentSession.mockRejectedValueOnce(
+        Object.assign(new TRPCClientError(message), {
+          data: { code: 'SERVICE_UNAVAILABLE', httpStatus: 503 },
+        })
+      );
+      const caller = await createCallerForUser(regularUser.id);
+      const input = { session_id: sessionId };
+      const ingestUrl = `https://test-ingest.example.com/api/session/${encodeURIComponent(sessionId)}`;
+
+      await expect(caller.cliSessionsV2.delete(input)).rejects.toMatchObject({
+        code: 'SERVICE_UNAVAILABLE',
+        message,
+      });
+      expect(fetchSpy).not.toHaveBeenCalledWith(
+        ingestUrl,
+        expect.objectContaining({ method: 'DELETE' })
+      );
+
+      await expect(caller.cliSessionsV2.delete(input)).resolves.toEqual({
+        success: true,
+        session_id: sessionId,
+        cleanup: 'complete',
+      });
+      expect(fetchSpy).toHaveBeenCalledWith(
+        ingestUrl,
+        expect.objectContaining({ method: 'DELETE' })
+      );
+    });
+
+    it('preserves committed ingest deletion with pending cleanup', async () => {
+      await db
+        .update(cli_sessions_v2)
+        .set({ cloud_agent_session_id: null })
+        .where(eq(cli_sessions_v2.session_id, sessionId));
+      fetchSpy.mockResolvedValueOnce(
+        Response.json({ success: true, cleanup: 'pending' }, { status: 202 })
+      );
+      const caller = await createCallerForUser(regularUser.id);
+      await expect(caller.cliSessionsV2.delete({ session_id: sessionId })).resolves.toEqual({
+        success: true,
+        session_id: sessionId,
+        cleanup: 'pending',
+      });
+    });
+
+    it.each([false, true])(
+      'checks root absence after a worker refusal (removed: %s)',
+      async removed => {
+        await db
+          .update(cli_sessions_v2)
+          .set({ cloud_agent_session_id: null })
+          .where(eq(cli_sessions_v2.session_id, sessionId));
+        fetchSpy.mockImplementationOnce(async () => {
+          if (removed)
+            await db.delete(cli_sessions_v2).where(eq(cli_sessions_v2.session_id, sessionId));
+          return Response.json({ success: false, error: 'session_not_found' }, { status: 404 });
         });
+        const caller = await createCallerForUser(regularUser.id);
+        const result = caller.cliSessionsV2.delete({ session_id: sessionId });
+        if (removed) {
+          await expect(result).resolves.toEqual({
+            success: true,
+            session_id: sessionId,
+            cleanup: 'pending',
+          });
+        } else {
+          await expect(result).rejects.toMatchObject({ code: 'NOT_FOUND' });
+        }
+      }
+    );
 
-        expect(mockDeleteCloudAgentSession).toHaveBeenCalledWith(cloudAgentSessionId);
-        expect(fetchSpy).toHaveBeenCalledWith(
-          `https://test-ingest.example.com/api/session/${encodeURIComponent(sessionId)}`,
-          expect.objectContaining({ method: 'DELETE' })
+    it.each([false, true])(
+      'rejects a scoped retry without an owner-bound retirement (another owner: %s)',
+      async foreign => {
+        await db.delete(cli_sessions_v2).where(eq(cli_sessions_v2.session_id, sessionId));
+        const other = foreign ? await insertTestUser() : null;
+        if (other) {
+          await db.insert(cli_session_retirements).values({
+            kilo_user_id: other.id,
+            session_id: sessionId,
+            erase_root_session_id: sessionId,
+          });
+        }
+        try {
+          fetchSpy.mockResolvedValueOnce(
+            Response.json({ success: false, error: 'session_not_found' }, { status: 404 })
+          );
+          await jest.mocked(sessionIngestUserCredential).withImplementation(
+            async () => ({ token: 'scoped-fixture' }),
+            async () => {
+              const caller = await createCallerForUser(regularUser.id);
+              await expect(
+                caller.cliSessionsV2.delete({ session_id: sessionId })
+              ).rejects.toMatchObject({ code: 'NOT_FOUND' });
+            }
+          );
+          expect(fetchSpy).not.toHaveBeenCalled();
+        } finally {
+          if (other)
+            await db
+              .delete(cli_session_retirements)
+              .where(
+                and(
+                  eq(cli_session_retirements.kilo_user_id, other.id),
+                  eq(cli_session_retirements.session_id, sessionId)
+                )
+              );
+        }
+      }
+    );
+
+    it.each([false, true])(
+      'delegates a retry for an owned retired root (scoped: %s)',
+      async scoped => {
+        await db.delete(cli_sessions_v2).where(eq(cli_sessions_v2.session_id, sessionId));
+        const owner = and(
+          eq(cli_session_retirements.kilo_user_id, regularUser.id),
+          eq(cli_session_retirements.session_id, sessionId)
         );
-        expect(jest.mocked(captureException)).toHaveBeenCalled();
+        await db.insert(cli_session_retirements).values({
+          kilo_user_id: regularUser.id,
+          session_id: sessionId,
+          erase_root_session_id: sessionId,
+        });
+        try {
+          fetchSpy.mockResolvedValueOnce(
+            Response.json({ success: true, cleanup: 'pending' }, { status: 202 })
+          );
+          await jest.mocked(sessionIngestUserCredential).withImplementation(
+            async () => (scoped ? { token: 'scoped-fixture' } : regularUser.id),
+            async () => {
+              const caller = await createCallerForUser(regularUser.id);
+              await expect(caller.cliSessionsV2.delete({ session_id: sessionId })).resolves.toEqual(
+                { success: true, session_id: sessionId, cleanup: 'pending' }
+              );
+            }
+          );
+        } finally {
+          await db.delete(cli_session_retirements).where(owner);
+        }
       }
     );
 
@@ -2036,7 +2399,7 @@ describe('cli-sessions-v2-router', () => {
         cleanup: 'complete',
       });
 
-      expect(mockDeleteCloudAgentSession).toHaveBeenCalledWith(cloudAgentSessionId);
+      expect(mockDeleteCloudAgentSession).toHaveBeenCalledWith(cloudAgentSessionId, sessionId);
       expect(fetchSpy).toHaveBeenCalledWith(
         `https://test-ingest.example.com/api/session/${encodeURIComponent(sessionId)}`,
         expect.objectContaining({ method: 'DELETE' })
@@ -2131,6 +2494,245 @@ describe('cli-sessions-v2-router', () => {
       await removeCreatorMembership();
     });
 
+    function signedCaller(organizationId = testOrganization.id) {
+      return cliSessionsV2Router.createCaller({
+        user: regularUser,
+        userBearerFamily: 'uts',
+        signedOrganizationId: organizationId,
+      });
+    }
+
+    it('binds stored-session reads and writes to the organization the credential signs', async () => {
+      const personalSessionId = 'ses_signed_scope_personal';
+      await db.insert(cli_sessions_v2).values({
+        session_id: personalSessionId,
+        kilo_user_id: regularUser.id,
+        created_on_platform: 'cloud-agent',
+      });
+      try {
+        const caller = signedCaller();
+        await expect(caller.get({ session_id: organizationSessionId })).resolves.toMatchObject({
+          organization_id: testOrganization.id,
+        });
+        await expect(
+          signedCaller(crypto.randomUUID()).get({ session_id: organizationSessionId })
+        ).rejects.toMatchObject({ code: 'FORBIDDEN' });
+
+        const input = { session_id: personalSessionId };
+        const refusal = {
+          code: 'FORBIDDEN',
+          message: 'Organization does not match the credential',
+        };
+        await expect(caller.get(input)).rejects.toMatchObject(refusal);
+        await expect(caller.getWithRuntimeState(input)).rejects.toMatchObject(refusal);
+        await expect(caller.rename({ ...input, title: 'Wrong tenant' })).rejects.toMatchObject(
+          refusal
+        );
+        await expect(caller.share(input)).rejects.toMatchObject(refusal);
+        await expect(caller.delete(input)).rejects.toMatchObject(refusal);
+      } finally {
+        await db.delete(cli_sessions_v2).where(eq(cli_sessions_v2.session_id, personalSessionId));
+      }
+    });
+
+    it.each(['uts', undefined] as const)(
+      'pins lists, search and recent repositories to the signed organization (bearer family %s)',
+      async userBearerFamily => {
+        const title = 'signed-tenant-search';
+        const gitUrl = 'https://github.com/test/signed-tenant';
+        const updatedSince = '2026-01-01T00:00:00.000Z';
+        await db
+          .update(cli_sessions_v2)
+          .set({ title, git_url: gitUrl })
+          .where(eq(cli_sessions_v2.session_id, organizationSessionId));
+        const caller = cliSessionsV2Router.createCaller({
+          user: regularUser,
+          userBearerFamily,
+          signedOrganizationId: testOrganization.id,
+        });
+        const listed = await caller.list({});
+        expect(listed.cliSessions.map(row => row.session_id)).toEqual([organizationSessionId]);
+        const searched = await caller.search({ search_string: title });
+        expect(searched.results.map(row => row.session_id)).toEqual([organizationSessionId]);
+        const recent = await caller.recentRepositories({ updatedSince });
+        expect(recent.repositories.map(row => row.gitUrl)).toEqual([gitUrl]);
+        await expect(caller.list({ organizationId: testOrganization.id })).resolves.toEqual(listed);
+        await expect(
+          caller.search({ search_string: title, organizationId: testOrganization.id })
+        ).resolves.toEqual(searched);
+        await expect(
+          caller.recentRepositories({ updatedSince, organizationId: testOrganization.id })
+        ).resolves.toEqual(recent);
+
+        for (const organizationId of [null, crypto.randomUUID()]) {
+          await expect(caller.list({ organizationId })).rejects.toMatchObject({
+            code: 'FORBIDDEN',
+          });
+          await expect(
+            caller.search({ search_string: title, organizationId })
+          ).rejects.toMatchObject({ code: 'FORBIDDEN' });
+          await expect(
+            caller.recentRepositories({ updatedSince, organizationId })
+          ).rejects.toMatchObject({ code: 'FORBIDDEN' });
+        }
+      }
+    );
+
+    it.each([{ userBearerFamily: 'uts' }, { utsPersonalScopeOnly: true }] as const)(
+      'limits unbound UTS and personal delegated callers to personal history: %j',
+      async authority => {
+        const personalId = 'ses_history_scope_personal';
+        const title = 'personal-tenant-search';
+        const gitUrl = 'https://github.com/test/personal-tenant';
+        const updatedSince = '2026-01-01T00:00:00.000Z';
+        const organizationId = testOrganization.id;
+        await db.insert(cli_sessions_v2).values({
+          session_id: personalId,
+          kilo_user_id: regularUser.id,
+          created_on_platform: 'cloud-agent',
+          title,
+          git_url: gitUrl,
+        });
+        try {
+          await db
+            .update(cli_sessions_v2)
+            .set({ title, git_url: 'https://github.com/test/org-tenant' })
+            .where(eq(cli_sessions_v2.session_id, organizationSessionId));
+          const caller = cliSessionsV2Router.createCaller({ user: regularUser, ...authority });
+          expect((await caller.list({})).cliSessions.map(row => row.session_id)).toContain(
+            personalId
+          );
+          expect(
+            (await caller.search({ search_string: title })).results.map(row => row.session_id)
+          ).toEqual([personalId]);
+          expect(
+            (await caller.recentRepositories({ updatedSince })).repositories.map(row => row.gitUrl)
+          ).not.toContain('https://github.com/test/org-tenant');
+          await expect(caller.get({ session_id: organizationSessionId })).rejects.toMatchObject({
+            code: 'FORBIDDEN',
+          });
+          await expect(caller.list({ organizationId })).rejects.toMatchObject({
+            code: 'FORBIDDEN',
+          });
+        } finally {
+          await db.delete(cli_sessions_v2).where(eq(cli_sessions_v2.session_id, personalId));
+        }
+      }
+    );
+
+    it('isolates CLI session list, messages and diff by signed tenant', async () => {
+      const [otherOrg] = await db
+        .insert(organizations)
+        .values({ name: 'Other CLI Session Tenant', created_by_kilo_user_id: regularUser.id })
+        .returning();
+      const personalSessionId = 'ses_cli_signed_personal';
+      const otherOrgSessionId = 'ses_cli_signed_other_org';
+      const { fetchSessionDiff } = jest.requireMock('@/lib/session-ingest-client') as {
+        fetchSessionDiff: jest.MockedFunction<typeof FetchSessionDiffType>;
+      };
+      const fetchSpy = jest.spyOn(global, 'fetch');
+      try {
+        await db.insert(organization_memberships).values({
+          organization_id: otherOrg.id,
+          kilo_user_id: regularUser.id,
+          role: 'member',
+        });
+        await db.insert(cli_sessions_v2).values([
+          {
+            session_id: personalSessionId,
+            kilo_user_id: regularUser.id,
+            created_on_platform: 'cloud-agent',
+          },
+          {
+            session_id: otherOrgSessionId,
+            kilo_user_id: regularUser.id,
+            organization_id: otherOrg.id,
+            created_on_platform: 'cloud-agent',
+          },
+        ]);
+
+        const signed = signedCaller();
+        const personal = cliSessionsV2Router.createCaller({
+          user: regularUser,
+          userBearerFamily: 'uts',
+        });
+
+        for (const [caller, ownSessionId, deniedSessions, deniedOrgs] of [
+          [
+            signed,
+            organizationSessionId,
+            [otherOrgSessionId, personalSessionId],
+            [otherOrg.id, null],
+          ],
+          [
+            personal,
+            personalSessionId,
+            [organizationSessionId, otherOrgSessionId],
+            [testOrganization.id, otherOrg.id],
+          ],
+        ] as const) {
+          expect((await caller.list({})).cliSessions.map(row => row.session_id)).toEqual([
+            ownSessionId,
+          ]);
+          const snapshot = {
+            info: { id: ownSessionId },
+            messages: [{ info: { id: 'msg_1', role: 'user' }, parts: [] }],
+          };
+          fetchSpy.mockResolvedValueOnce(Response.json(snapshot));
+          fetchSessionDiff.mockResolvedValueOnce({ kind: 'value', files: [] });
+          await expect(caller.getSessionMessages({ session_id: ownSessionId })).resolves.toEqual(
+            snapshot
+          );
+          await expect(caller.getSessionDiff({ session_id: ownSessionId })).resolves.toEqual({
+            kind: 'files',
+            files: [],
+          });
+          for (const organizationId of deniedOrgs) {
+            await expect(caller.list({ organizationId })).rejects.toMatchObject({
+              code: 'FORBIDDEN',
+            });
+          }
+          for (const session_id of deniedSessions) {
+            await expect(caller.getSessionMessages({ session_id })).rejects.toMatchObject({
+              code: 'FORBIDDEN',
+            });
+            await expect(caller.getSessionDiff({ session_id })).rejects.toMatchObject({
+              code: 'FORBIDDEN',
+            });
+          }
+        }
+      } finally {
+        fetchSpy.mockRestore();
+        fetchSessionDiff.mockReset();
+        await db
+          .delete(cli_sessions_v2)
+          .where(inArray(cli_sessions_v2.session_id, [personalSessionId, otherOrgSessionId]));
+        await db
+          .delete(organization_memberships)
+          .where(eq(organization_memberships.organization_id, otherOrg.id));
+        await db.delete(organizations).where(eq(organizations.id, otherOrg.id));
+      }
+    });
+
+    it('refuses cross-tenant worktree reads and writes before choosing a workspace', async () => {
+      const caller = signedCaller();
+      const worktreeId = 'worktree_12345678-1234-4234-9234-123456789abc' as const;
+      const refusal = { code: 'FORBIDDEN', message: 'Organization does not match the credential' };
+      for (const organizationId of [null, crypto.randomUUID()]) {
+        const scope = { organizationId, worktreeId };
+        const details = { organizationId, worktreeIds: [worktreeId] };
+        await expect(caller.worktreeDetails(details)).rejects.toMatchObject(refusal);
+        await expect(caller.worktreeParent(scope)).rejects.toMatchObject(refusal);
+        await expect(caller.listWorkspaces({ organizationId })).rejects.toMatchObject(refusal);
+        await expect(caller.workspaceSummaries(details)).rejects.toMatchObject(refusal);
+        await expect(caller.workspaceChats(scope)).rejects.toMatchObject(refusal);
+        await expect(
+          caller.renameWorktree({ ...scope, name: 'Wrong tenant' })
+        ).rejects.toMatchObject(refusal);
+        await expect(caller.deleteWorktree(scope)).rejects.toMatchObject(refusal);
+      }
+    });
+
     it('list omits organization sessions after their creator loses membership', async () => {
       const personalSessionId = 'ses_read_auth_personal_1234';
       await db.insert(cli_sessions_v2).values({
@@ -2160,7 +2762,7 @@ describe('cli-sessions-v2-router', () => {
       }
     });
 
-    it('list omits organization sessions after the organization is soft-deleted', async () => {
+    it('omits soft-deleted organizations in listings and hides their worktrees', async () => {
       const caller = await createCallerForUser(regularUser.id);
 
       try {
@@ -2173,6 +2775,16 @@ describe('cli-sessions-v2-router', () => {
         expect(result.cliSessions.map(session => session.session_id)).not.toContain(
           organizationSessionId
         );
+
+        const scoped = signedCaller();
+        const organizationId = testOrganization.id;
+        const worktreeId = 'worktree_12345678-1234-4234-9234-123456789abc' as const;
+        await expect(
+          scoped.worktreeDetails({ organizationId, worktreeIds: [worktreeId] })
+        ).resolves.toEqual({ worktrees: {} });
+        await expect(
+          scoped.renameWorktree({ organizationId, worktreeId, name: 'Unavailable workspace' })
+        ).rejects.toMatchObject({ code: 'NOT_FOUND' });
       } finally {
         await db
           .update(organizations)
@@ -2262,12 +2874,7 @@ describe('cli-sessions-v2-router', () => {
       });
 
       it('serves the same ordinary default view with support access on', async () => {
-        enableSupportAccess(true);
-        try {
-          await expectOrdinaryDefaultView(await createSessionCallerForUser(adminUser.id));
-        } finally {
-          enableSupportAccess(false);
-        }
+        await expectOrdinaryDefaultView(await createSessionCallerForUser(adminUser.id));
       });
 
       it('refuses an explicit organization view from an off-network browser session', async () => {
@@ -2293,17 +2900,12 @@ describe('cli-sessions-v2-router', () => {
         });
       });
 
-      it('refuses an explicit organization view without a step-up proof', async () => {
+      it('refuses an explicit organization view without a support grant', async () => {
         await withAdminStepUpEnabled(async () => {
           const caller = await createSessionCallerForUser(adminUser.id);
-          const error: unknown = await caller.cliSessionsV2
-            .list({ organizationId: testOrganization.id })
-            .catch(caught => caught);
-
-          if (!(error instanceof TRPCError)) throw error;
-          expect(error.code).toBe('FORBIDDEN');
-          expect(error.cause).toBeInstanceOf(StepUpRequiredError);
-          expect(error.cause).toMatchObject({ actionClass: 'support_read' });
+          await expect(
+            caller.cliSessionsV2.list({ organizationId: testOrganization.id })
+          ).rejects.toMatchObject({ code: 'FORBIDDEN' });
         });
       });
 
@@ -2317,36 +2919,13 @@ describe('cli-sessions-v2-router', () => {
           cause: expect.objectContaining({ code: 'BEARER_NOT_ALLOWED' }),
         });
       });
+    });
 
-      it('lets an admitted browser session see its own rows in the explicit organization', async () => {
-        await withEnforcedAdminNetwork(async () => {
-          const caller = await createSessionCallerForUser(adminUser.id, {
-            headers: ALLOWED_ADMIN_ADDRESS,
-          });
-          const organizationId = testOrganization.id;
-
-          const listed = await caller.cliSessionsV2.list({ organizationId });
-          expect(listed.cliSessions.map(session => session.session_id)).toEqual([
-            adminOrganizationSessionId,
-          ]);
-
-          const searched = await caller.cliSessionsV2.search({
-            search_string: searchTitle,
-            organizationId,
-          });
-          expect(searched.results.map(session => session.session_id)).toEqual([
-            adminOrganizationSessionId,
-          ]);
-
-          const recent = await caller.cliSessionsV2.recentRepositories({
-            updatedSince,
-            organizationId,
-          });
-          expect(recent.repositories.map(repository => repository.gitUrl)).toContain(
-            adminOrganizationGitUrl
-          );
-        });
-      });
+    it('rejects a search row offset beyond the bounded page window', async () => {
+      const caller = await createCallerForUser(regularUser.id);
+      await expect(
+        caller.cliSessionsV2.search({ search_string: 'bounded', cursor: 1_000_000 })
+      ).rejects.toMatchObject({ code: 'BAD_REQUEST' });
     });
 
     it('search omits organization sessions after their creator loses membership', async () => {
@@ -2454,6 +3033,26 @@ describe('cli-sessions-v2-router', () => {
         .from(cli_sessions_v2)
         .where(eq(cli_sessions_v2.session_id, organizationSessionId));
       expect(persisted?.title).toBe('user renamed title');
+    });
+
+    it('rename accepts the shared maximum title length and rejects one character more', async () => {
+      expect(SESSION_TITLE_MAX_LENGTH).toBe(200);
+
+      const caller = await createCallerForUser(regularUser.id);
+
+      await expect(
+        caller.cliSessionsV2.rename({
+          session_id: organizationSessionId,
+          title: 'x'.repeat(200),
+        })
+      ).resolves.toEqual({ title: 'x'.repeat(200) });
+
+      await expect(
+        caller.cliSessionsV2.rename({
+          session_id: organizationSessionId,
+          title: 'x'.repeat(201),
+        })
+      ).rejects.toMatchObject({ code: 'BAD_REQUEST' });
     });
 
     it('rename rejects an organization session after its creator loses membership', async () => {
@@ -2668,6 +3267,9 @@ describe('cli-sessions-v2-router', () => {
     it('rejects URLs that do not resolve to owner/repo', () => {
       expect(parseGitHubOwnerRepo('https://github.com/kilo')).toBeNull();
       expect(parseGitHubOwnerRepo('https://github.com/kilo/repo/tree/main')).toBeNull();
+      expect(parseGitHubOwnerRepo('https://github.com/kilo/repo/.git')).toBeNull();
+      expect(parseGitHubOwnerRepo('https://github.com/kilo/..')).toBeNull();
+      expect(parseGitHubOwnerRepo('git@github.com:kilo/..')).toBeNull();
       expect(parseGitHubOwnerRepo('not-a-url')).toBeNull();
     });
     it('rejects owner and repo values outside GitHub name charset for every URL form', () => {
@@ -2732,6 +3334,8 @@ describe('cli-sessions-v2-router', () => {
       await db.delete(cli_sessions_v2).where(eq(cli_sessions_v2.session_id, sessionId));
       mockGetSession.mockReset();
       mockGetSession.mockRejectedValue(new Error('not mocked'));
+      mockGetSessionIfPresent.mockReset();
+      mockGetSessionIfPresent.mockImplementation(readSessionIfPresent);
     });
 
     it.each([
@@ -2872,14 +3476,48 @@ describe('cli-sessions-v2-router', () => {
       });
     });
 
+    it('returns metadata without runtime state when the worker no longer keeps the session', async () => {
+      await insertWorkspaceSession();
+      mockGetSessionIfPresent.mockResolvedValueOnce(null);
+      const caller = await createCallerForUser(regularUser.id);
+      await expect(
+        caller.cliSessionsV2.getWithRuntimeState({ session_id: sessionId })
+      ).resolves.toMatchObject({ session_id: sessionId, runtimeState: null });
+      expect(mockGetSession).not.toHaveBeenCalled();
+    });
+
     it('returns metadata without runtime state when the worker reports NOT_FOUND', async () => {
       await insertWorkspaceSession();
-      mockGetSession.mockRejectedValue(workerTrpcError('NOT_FOUND', 404, false));
+      mockGetSessionIfPresent.mockRejectedValueOnce(workerTrpcError('NOT_FOUND', 404, false));
       const caller = await createCallerForUser(regularUser.id);
       await expect(
         caller.cliSessionsV2.getWithRuntimeState({ session_id: sessionId })
       ).resolves.toMatchObject({ session_id: sessionId, runtimeState: null });
     });
+
+    it.each([
+      [403, 'FORBIDDEN', 'This organization requires SSO sign-in'],
+      [503, 'SERVICE_UNAVAILABLE', 'Organization SSO policy is unavailable'],
+    ] as const)(
+      'propagates %s %s from createControlTokenForRequest without converting to INTERNAL_SERVER_ERROR',
+      async (status, code, message) => {
+        await insertWorkspaceSession();
+        const { TypedResourceDelegationError } = jest.requireActual<typeof ResourceDelegation>(
+          '@/lib/auth/resource-delegation'
+        );
+        const delegationError = new TypedResourceDelegationError(
+          status,
+          status === 403 ? 'FORBIDDEN' : 'MIGRATION_UNAVAILABLE',
+          message
+        );
+        jest.mocked(createControlTokenForRequest).mockRejectedValueOnce(delegationError);
+        const caller = await createCallerForUser(regularUser.id);
+        await expect(
+          caller.cliSessionsV2.getWithRuntimeState({ session_id: sessionId })
+        ).rejects.toMatchObject({ code, message });
+        expect(mockGetSessionIfPresent).not.toHaveBeenCalled();
+      }
+    );
 
     it('checks ownership before reading runtime state', async () => {
       await insertWorkspaceSession();
@@ -2887,7 +3525,10 @@ describe('cli-sessions-v2-router', () => {
       const caller = await createCallerForUser(otherUser.id);
       await expect(
         caller.cliSessionsV2.getWithRuntimeState({ session_id: sessionId })
-      ).rejects.toMatchObject({ code: 'NOT_FOUND' });
+      ).rejects.toMatchObject({
+        code: 'UNAUTHORIZED',
+        message: 'You do not have access to this session',
+      });
       expect(mockGetSession).not.toHaveBeenCalled();
     });
   });
@@ -3118,11 +3759,19 @@ describe('cli-sessions-v2-router', () => {
       }
     });
 
-    it('throws NOT_FOUND when the session is owned by another user', async () => {
+    it('distinguishes a session owned by another user from a missing one', async () => {
       const caller = await createCallerForUser(otherUser.id);
       await expect(
         caller.cliSessionsV2.getWithRuntimeState({ session_id: sessionWithPr })
-      ).rejects.toThrow('Session not found');
+      ).rejects.toMatchObject({
+        code: 'UNAUTHORIZED',
+        message: 'You do not have access to this session',
+      });
+      await expect(
+        caller.cliSessionsV2.getWithRuntimeState({
+          session_id: 'ses_never_ingested_unknown_id',
+        })
+      ).rejects.toMatchObject({ code: 'NOT_FOUND', message: 'Session not found' });
     });
 
     it('rejects org-scoped reads for a user who is no longer an org member', async () => {
@@ -4177,7 +4826,10 @@ describe('cli-sessions-v2-router', () => {
         threadsComplete: true,
       });
       const [persisted] = await readCacheRows();
-      expect(persisted.pr_observations).toEqual(observations);
+      expect(persisted.pr_observations).toEqual({
+        ...observations,
+        stackObservedAt: '2026-01-01T00:00:00.000Z',
+      });
       expect(persisted.pr_head_sha).toBe(head);
     });
 
@@ -4971,6 +5623,49 @@ describe('cli-sessions-v2-router', () => {
     });
   });
 
+  describe('getSharedSession', () => {
+    let fetchSharedSession: jest.MockedFunction<typeof FetchSharedSessionType>;
+
+    beforeEach(() => {
+      const { fetchSharedSession: imported } = jest.requireMock('@/lib/session-ingest-client') as {
+        fetchSharedSession: jest.MockedFunction<typeof FetchSharedSessionType>;
+      };
+      fetchSharedSession = imported;
+      fetchSharedSession.mockReset();
+    });
+
+    it('maps retryable unavailability to SERVICE_UNAVAILABLE with its Retry-After', async () => {
+      fetchSharedSession.mockRejectedValueOnce(new SessionIngestUnavailableError(7));
+      const caller = await createCallerForUser(regularUser.id);
+
+      const rejection = await caller.cliSessionsV2
+        .getSharedSession({ share_token: 'share.jwt.token' })
+        .catch(caught => caught);
+
+      expect(rejection).toMatchObject({
+        code: 'SERVICE_UNAVAILABLE',
+        message: 'Failed to fetch shared session',
+      });
+      expect(rejection.cause).toBeInstanceOf(SessionIngestUnavailableError);
+      expect(sessionIngestResponseHeaders([rejection])).toEqual({ 'Retry-After': '7' });
+    });
+
+    it('maps an upstream timeout to SERVICE_UNAVAILABLE', async () => {
+      fetchSharedSession.mockRejectedValueOnce(new ServiceFetchTimeoutError(8000));
+      const caller = await createCallerForUser(regularUser.id);
+
+      const rejection = await caller.cliSessionsV2
+        .getSharedSession({ share_token: 'share.jwt.token' })
+        .catch(caught => caught);
+
+      expect(rejection).toMatchObject({
+        code: 'SERVICE_UNAVAILABLE',
+        message: 'Failed to fetch shared session',
+      });
+      expect(rejection.cause).toBeInstanceOf(ServiceFetchTimeoutError);
+    });
+  });
+
   describe('share size result', () => {
     const sessionId = 'ses_share_oversized_info_0001';
     beforeEach(async () => {
@@ -5085,7 +5780,8 @@ describe('cli-sessions-v2-router', () => {
       expect(mockedNotifyCliSessionRenamed).toHaveBeenCalledWith({
         sessionId,
         title: 'web renamed title',
-        userId: regularUser.id,
+        organizationId: null,
+        credential: regularUser.id,
       });
     });
 
@@ -5106,7 +5802,8 @@ describe('cli-sessions-v2-router', () => {
       expect(mockedNotifyCliSessionRenamed).toHaveBeenCalledWith({
         sessionId,
         title: 'still renamed',
-        userId: regularUser.id,
+        organizationId: null,
+        credential: regularUser.id,
       });
       expect(mockedCaptureException).toHaveBeenCalledWith(
         notifyError,
@@ -5121,6 +5818,38 @@ describe('cli-sessions-v2-router', () => {
         .from(cli_sessions_v2)
         .where(eq(cli_sessions_v2.session_id, sessionId));
       expect(persisted?.title).toBe('still renamed');
+    });
+
+    it('reports a rate-limited credential as its own error instead of the dropped caller answer', async () => {
+      const rateLimited = new SessionIngestCredentialUnavailableError('mint', 'rate_limited', 34);
+      jest.mocked(sessionIngestUserCredential).mockRejectedValueOnce(rateLimited);
+
+      const caller = await createCallerForUser(regularUser.id);
+      const result = await caller.cliSessionsV2.rename({
+        session_id: sessionId,
+        title: 'rate limited rename',
+      });
+
+      expect(result).toEqual({ title: 'rate limited rename' });
+      await flushAfterCallbacks();
+
+      expect(mockedNotifyCliSessionRenamed).not.toHaveBeenCalled();
+      expect(mockedCaptureException).toHaveBeenCalledTimes(1);
+      const [captured, context] = mockedCaptureException.mock.calls[0]!;
+      expect((captured as Error).name).toBe('SessionIngestRenameNotifySkippedError');
+      expect((captured as Error).cause).toBe(rateLimited);
+      expect(context).toEqual({
+        tags: {
+          source: 'cli-sessions-v2-router',
+          endpoint: 'rename-notify',
+          credential_stage: 'mint',
+          credential_reason: 'rate_limited',
+        },
+        extra: { sessionId },
+      });
+      // The server Sentry beforeSend evaluates this value: the report is not the class
+      // it drops for the caller's expected answer.
+      expect(isExpectedSessionIngestCredentialFailure(captured)).toBe(false);
     });
 
     it('does not notify when the session is not found', async () => {

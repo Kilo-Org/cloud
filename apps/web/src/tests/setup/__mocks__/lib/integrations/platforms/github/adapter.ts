@@ -19,9 +19,26 @@ export async function deleteGitHubInstallation(_installationId: string): Promise
   return;
 }
 
+/**
+ * Tests that confirm the pull request head configure this mock. Throwing by
+ * default keeps an unconfigured test from reaching the network and makes the
+ * caller take its "head unconfirmed" path.
+ */
+export async function getPRHeadCommit(
+  _installationId: string,
+  _owner: string,
+  _repo: string,
+  _prNumber: number,
+  _appType: GitHubAppType = 'standard'
+): Promise<string> {
+  throw new Error('getPRHeadCommit is not configured in this test');
+}
+
 export async function exchangeGitHubOAuthCode(
   _code: string,
-  _appType: GitHubAppType = 'standard'
+  _appType: GitHubAppType = 'standard',
+  _codeVerifier?: string,
+  _redirectUri?: string
 ): Promise<{ id: string; login: string; accessToken: string }> {
   return { id: '12345', login: 'octocat', accessToken: 'mock-access-token' };
 }
@@ -50,13 +67,33 @@ export async function getCheckRunConclusion(): Promise<'success' | undefined> {
   return undefined;
 }
 
+export type GitHubInstallationClientScope = {
+  get(
+    installationId: string,
+    appType: GitHubAppType,
+    expectedIntegrationId?: string,
+    purpose?: 'workflow' | 'agent' | 'management' | 'code_review'
+  ): Promise<never>;
+};
+
+export function createGitHubInstallationClientScope(): GitHubInstallationClientScope {
+  return {
+    get() {
+      throw new Error('createGitHubInstallationClientScope is not configured in this test');
+    },
+  };
+}
+
 export async function addReactionToPR(
   _installationId: string,
   _owner: string,
   _repo: string,
   _issueNumber: number,
   _reaction: string,
-  _appType: GitHubAppType = 'standard'
+  _appType: GitHubAppType = 'standard',
+  _expectedIntegrationId?: string,
+  _purpose: 'workflow' | 'agent' | 'management' | 'code_review' = 'workflow',
+  _clientScope?: GitHubInstallationClientScope
 ): Promise<void> {
   return;
 }
@@ -67,7 +104,10 @@ export async function createCheckRun(
   _repo: string,
   _headSha: string,
   _options: unknown,
-  _appType: GitHubAppType = 'standard'
+  _appType: GitHubAppType = 'standard',
+  _expectedIntegrationId?: string,
+  _purpose: 'workflow' | 'agent' | 'management' | 'code_review' = 'workflow',
+  _clientScope?: GitHubInstallationClientScope
 ): Promise<number> {
   return 0;
 }
@@ -78,7 +118,10 @@ export async function updateCheckRun(
   _repo: string,
   _checkRunId: number,
   _updates: unknown,
-  _appType: GitHubAppType = 'standard'
+  _appType: GitHubAppType = 'standard',
+  _expectedIntegrationId?: string,
+  _purpose: 'workflow' | 'agent' | 'management' | 'code_review' = 'workflow',
+  _clientScope?: GitHubInstallationClientScope
 ): Promise<void> {
   return;
 }
@@ -89,7 +132,10 @@ export async function createPRComment(
   _repo: string,
   _prNumber: number,
   _body: string,
-  _appType: GitHubAppType = 'standard'
+  _appType: GitHubAppType = 'standard',
+  _expectedIntegrationId?: string,
+  _purpose: 'workflow' | 'agent' | 'management' | 'code_review' = 'workflow',
+  _clientScope?: GitHubInstallationClientScope
 ): Promise<void> {
   return;
 }
@@ -100,7 +146,10 @@ export async function hasPRCommentWithMarker(
   _repo: string,
   _prNumber: number,
   _marker: string,
-  _appType: GitHubAppType = 'standard'
+  _appType: GitHubAppType = 'standard',
+  _expectedIntegrationId?: string,
+  _purpose: 'workflow' | 'agent' | 'management' | 'code_review' = 'workflow',
+  _clientScope?: GitHubInstallationClientScope
 ): Promise<boolean> {
   return false;
 }
@@ -207,6 +256,17 @@ export function toGitHubRateLimitError(error: unknown): GitHubRateLimitError | n
   if (error instanceof GitHubRateLimitError) return error;
   if (!isGitHubRateLimitError(error)) return null;
   return new GitHubRateLimitError(parseRateLimitResetAt(error));
+}
+
+export async function fetchOpenPullRequestByNumber(_params: {
+  installationId: string;
+  owner: string;
+  repo: string;
+  number: number;
+  appType?: GitHubAppType;
+  signal?: AbortSignal;
+}): Promise<null> {
+  return null;
 }
 
 export async function fetchPullRequestByNumber(_params: {

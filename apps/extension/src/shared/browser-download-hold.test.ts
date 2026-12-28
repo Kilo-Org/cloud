@@ -21,6 +21,7 @@ import type {
 } from './browser-download-hold';
 import { DOWNLOAD_HOLD_STATE_KEY, startDownloadHold } from './browser-download-hold-host';
 import { installDownloadHoldOnGrant } from './browser-download-hold-listener';
+import { mergeReports, readState } from './browser-download-hold-record';
 
 const page = 'https://app.example/reports';
 
@@ -189,21 +190,28 @@ interface FakeStorage {
   /** The session names the last written record holds: what a restart would restore. */
   readonly recordKeys: () => string[];
   readonly release: () => void;
+  readonly releaseWrites: () => void;
   readonly setItem: (key: string, value: unknown) => Promise<void>;
   readonly store: () => unknown;
+  /** How many times the record was written: the deterministic measure of storage work. */
+  readonly writeCount: () => number;
 }
 
 /** A `storage.session` stand-in: one value per key, and optionally a deferred read for the hydration race. */
 const makeStorage = ({
   deferred = false,
+  deferredWrites = false,
   initial,
 }: {
   readonly deferred?: boolean;
+  readonly deferredWrites?: boolean;
   readonly initial?: unknown;
 }): FakeStorage => {
   const keys: string[] = [];
   const values = new Map<string, unknown>();
   const { promise, resolve } = Promise.withResolvers<void>();
+  const { promise: writeGate, resolve: releaseWrites } = Promise.withResolvers<void>();
+  let writes = 0;
 
   if (initial !== undefined) {
     values.set(DOWNLOAD_HOLD_STATE_KEY, initial);
@@ -232,10 +240,42 @@ const makeStorage = ({
     release: (): void => {
       resolve();
     },
+    releaseWrites,
     setItem: async (key: string, value: unknown): Promise<void> => {
-      values.set(key, value);
+      writes += 1;
+      const snapshot = structuredClone(value);
+
+      if (deferredWrites) {
+        await writeGate;
+      }
+
+      values.set(key, snapshot);
     },
     store: (): unknown => values.get(DOWNLOAD_HOLD_STATE_KEY),
+    writeCount: (): number => writes,
+  };
+};
+
+/** A `storage.session` stand-in whose next writes the browser refuses. */
+const makeFailingStorage = () => {
+  const stored = makeStorage({});
+  let failures = 0;
+
+  return {
+    failNextWrites: (count: number): void => {
+      failures = count;
+    },
+    storage: {
+      ...stored,
+      setItem: async (key: string, value: unknown): Promise<void> => {
+        if (failures > 0) {
+          failures -= 1;
+          throw new Error('the browser refused the write');
+        }
+
+        await stored.setItem(key, value);
+      },
+    },
   };
 };
 
@@ -813,6 +853,35 @@ describe('a download announced after its own item', () => {
     expect(hold.drain('session-1')).toEqual([]);
   });
 
+  it('is that settled file’s own event when Chrome announces it while the cancel is still in flight', async () => {
+    const downloads = makeDownloads();
+    const { hold, reports } = makeHold(downloads);
+
+    hold.tab(agentTab());
+
+    // The item is decided and its cancel is still pending when Chrome names the very same download.
+    hold.handle({ id: 1, referrer: page, url: 'https://app.example/reports/q4.pdf' }, () => {
+      downloads.order.push('suggest');
+    });
+    hold.announce({
+      guid: 'during-cancel',
+      suggestedFilename: 'q4.pdf',
+      tabId: 7,
+      url: 'https://app.example/reports/q4.pdf',
+    });
+    await vi.advanceTimersByTimeAsync(0);
+
+    expect(hold.drain('session-1').map(one => `${String(one.kept)}:${one.filename}`)).toEqual([
+      'false:q4.pdf',
+    ]);
+
+    await vi.advanceTimersByTimeAsync(TRIPWIRE_MS + 20);
+
+    // The announcement was the in-flight item's own event: no second, "may have been saved" report is owed.
+    expect(hold.drain('session-1')).toEqual([]);
+    expect(reports).toEqual(['stopped:q4.pdf']);
+  });
+
   it('is that settled file’s own event even when the browser stamped it before the settle', async () => {
     const downloads = makeDownloads();
     const { hold, reports } = makeHold(downloads);
@@ -842,6 +911,173 @@ describe('a download announced after its own item', () => {
 
     // The hold already answered for that file, so the tripwire must not report it as possibly saved a second time.
     expect(hold.drain('session-1')).toEqual([]);
+    expect(reports).toEqual(['stopped:q4.pdf']);
+  });
+
+  it('is a new file when Chrome names a second download of the same url', async () => {
+    const downloads = makeDownloads();
+    const { hold } = makeHold(downloads);
+    const url = 'https://app.example/reports/q4.pdf';
+    const suggest = () => {
+      downloads.order.push('suggest');
+    };
+
+    hold.tab(agentTab());
+    hold.announce({ guid: 'first', suggestedFilename: 'q4.pdf', tabId: 7, url });
+    hold.handle({ id: 1, url }, suggest);
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(hold.tracked(1)?.kind).toBe('blocked');
+
+    // The page starts the same file again and hides its referrer: only the announcement ties it to the agent's tab.
+    hold.announce({ guid: 'second', suggestedFilename: 'q4.pdf', tabId: 7, url });
+    hold.handle({ id: 2, url }, suggest);
+    await vi.advanceTimersByTimeAsync(0);
+
+    expect(hold.tracked(2)?.kind).toBe('blocked');
+    expect(downloads.order.filter(call => call === 'cancel')).toHaveLength(2);
+  });
+
+  it('owns a repeat whose announcement the first, unannounced file took', async () => {
+    const downloads = makeDownloads();
+    const { hold } = makeHold(downloads);
+    const url = 'https://app.example/reports/q4.pdf';
+
+    hold.tab(agentTab());
+    // The browser never announces this one.
+    hold.handle({ id: 1, referrer: page, url }, () => {});
+    await vi.advanceTimersByTimeAsync(0);
+
+    // The repeat hides its referrer, so its announcement was the only other tie to the agent's tab.
+    hold.announce({ guid: 'repeat', suggestedFilename: 'q4.pdf', tabId: 7, url });
+    hold.handle({ id: 2, url }, () => {});
+    await vi.advanceTimersByTimeAsync(0);
+
+    expect(hold.tracked(2)?.kind).toBe('blocked');
+  });
+
+  it('owns a repeat whose swallowed announcement named no guid', async () => {
+    const downloads = makeDownloads();
+    const { hold, reports } = makeHold(downloads);
+    const url = 'https://app.example/reports/q4.pdf';
+
+    hold.tab(agentTab());
+    hold.handle({ id: 1, referrer: page, url }, () => {});
+    await vi.advanceTimersByTimeAsync(0);
+    hold.announce({ suggestedFilename: 'q4.pdf', tabId: 7, url });
+    hold.handle({ id: 2, url }, () => {});
+    await vi.advanceTimersByTimeAsync(TRIPWIRE_MS + 20);
+
+    expect(hold.tracked(2)?.kind).toBe('blocked');
+    expect(reports).not.toContain('may-have-saved:q4.pdf');
+  });
+
+  it('owns a repeat whose item trails its swallowed announcement', async () => {
+    const downloads = makeDownloads();
+    const { hold } = makeHold(downloads);
+    const url = 'https://app.example/reports/q4.pdf';
+
+    hold.tab(agentTab());
+    hold.handle({ id: 1, referrer: page, url }, () => {});
+    await vi.advanceTimersByTimeAsync(0);
+    hold.announce({ guid: 'repeat', suggestedFilename: 'q4.pdf', tabId: 7, url });
+    await vi.advanceTimersByTimeAsync(TRIPWIRE_MS - 20);
+    hold.handle({ id: 2, url }, () => {});
+    await vi.advanceTimersByTimeAsync(0);
+
+    expect(hold.tracked(2)?.kind).toBe('blocked');
+  });
+
+  it('gives an unreferred file to the tab that announces it, not to one that settled its url before', async () => {
+    const downloads = makeDownloads();
+    const { hold } = makeHold(downloads);
+    const url = 'https://app.example/reports/q4.pdf';
+
+    hold.tab(agentTab());
+    hold.tab(agentTab({ page: 'https://app.example/other', session: 'session-2', tabId: 8 }));
+    hold.handle({ id: 1, referrer: page, url }, () => {});
+    await vi.advanceTimersByTimeAsync(0);
+    // Tab 7's settled file swallows its announcement; tab 8's is live.
+    hold.announce({ guid: 'late', suggestedFilename: 'q4.pdf', tabId: 7, url });
+    hold.announce({ guid: 'other-tab', suggestedFilename: 'q4.pdf', tabId: 8, url });
+    hold.handle({ id: 2, url }, () => {});
+    await vi.advanceTimersByTimeAsync(0);
+
+    expect(hold.tracked(2)?.tabId).toBe(8);
+  });
+
+  it('leaves a download another page started, whatever announcement was swallowed', async () => {
+    const downloads = makeDownloads();
+    const { hold } = makeHold(downloads);
+    const url = 'https://app.example/reports/q4.pdf';
+    let suggested = 0;
+
+    hold.tab(agentTab());
+    hold.handle({ id: 1, referrer: page, url }, () => {});
+    await vi.advanceTimersByTimeAsync(0);
+    hold.announce({ guid: 'late', suggestedFilename: 'q4.pdf', tabId: 7, url });
+    hold.handle({ id: 2, referrer: 'https://user.example/inbox', url }, () => {
+      suggested += 1;
+    });
+
+    expect(suggested).toBe(1);
+    expect(hold.tracked(2)).toBeUndefined();
+  });
+
+  it('leaves the user’s own download of a url the agent tab settled a moment ago', async () => {
+    const downloads = makeDownloads();
+    const { hold } = makeHold(downloads);
+    const url = 'https://app.example/reports/q4.pdf';
+    let suggested = 0;
+
+    hold.tab(agentTab());
+    hold.announce({ guid: 'first', suggestedFilename: 'q4.pdf', tabId: 7, url });
+    hold.handle({ id: 1, url }, () => {});
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(hold.tracked(1)?.kind).toBe('blocked');
+
+    // Typed in the address bar of another tab: no referrer, and no agent tab announces it.
+    hold.handle({ id: 2, url }, () => {
+      suggested += 1;
+    });
+    await vi.advanceTimersByTimeAsync(ATTRIBUTION_WAIT_MS + 20);
+
+    expect(suggested).toBe(1);
+    expect(hold.tracked(2)).toBeUndefined();
+  });
+
+  it('reports a file as possibly saved even when the same name was stopped before', async () => {
+    const downloads = makeDownloads();
+    const { hold, reports } = makeHold(downloads);
+
+    hold.tab(agentTab());
+    hold.handle({ id: 1, referrer: page, url: 'https://app.example/a/q4.pdf' }, () => {});
+    await vi.advanceTimersByTimeAsync(0);
+    downloads.refuseCancel();
+    hold.handle({ id: 2, referrer: page, url: 'https://app.example/b/q4.pdf' }, () => {});
+    await vi.advanceTimersByTimeAsync(TRIPWIRE_MS + 20);
+
+    expect(reports).toEqual(['stopped:q4.pdf', 'may-have-saved:q4.pdf']);
+    expect(hold.drain('session-1').map(one => `${String(one.kept)}:${one.filename}`)).toEqual([
+      'true:q4.pdf',
+    ]);
+  });
+
+  it('names a Windows file without the folders of the user', async () => {
+    const downloads = makeDownloads();
+    const { hold, reports } = makeHold(downloads);
+
+    hold.tab(agentTab());
+    hold.handle(
+      {
+        filename: String.raw`C:\Users\someone\Downloads\q4.pdf`,
+        id: 1,
+        referrer: page,
+        url: 'https://app.example/x',
+      },
+      () => {}
+    );
+    await vi.advanceTimersByTimeAsync(0);
+
     expect(reports).toEqual(['stopped:q4.pdf']);
   });
 
@@ -989,6 +1225,62 @@ describe('the recorded state', () => {
       secondHold.drain('session-1').map(report => `${String(report.kept)}:${report.filename}`)
     ).toEqual(['false:other.pdf']);
     expect(secondHold.drain('session-1')).toEqual([]);
+  });
+
+  it('preserves optional step, target, and report fields in a JSON-serialized record', async () => {
+    const storedStep = {
+      ...step,
+      boundOrigin: 'https://pay.example',
+      element: 'button#download',
+    };
+    // `JSON.stringify` mirrors `storage.session`: optional `undefined` step and url keys are omitted.
+    const serialized = JSON.stringify({
+      'session-1': {
+        need: {
+          expiresAt: 123,
+          kind: 'armed',
+          session: 'session-1',
+          step: storedStep,
+          tabId: 7,
+          target: {
+            kind: 'url',
+            page: 'https://app.example/reports',
+            url: 'https://app.example/reports/q4.pdf',
+          },
+        },
+        owed: [
+          {
+            filename: 'q4.pdf',
+            kept: false,
+            since: 5,
+            step: storedStep,
+            tabId: 7,
+          },
+        ],
+        tabs: [{ page, session: 'session-1', step: storedStep, tabId: 7 }],
+      },
+    });
+    const persisted = JSON.parse(serialized) as unknown;
+    const restored = await readState(makeStorage({ initial: persisted }));
+    const record = restored['session-1'];
+
+    expect(record?.need).toMatchObject({
+      kind: 'armed',
+      step: {
+        boundOrigin: 'https://pay.example',
+        element: 'button#download',
+      },
+      target: { kind: 'url', page: 'https://app.example/reports' },
+    });
+    expect(record?.owed[0]).toMatchObject({
+      filename: 'q4.pdf',
+      kept: false,
+      step: { boundOrigin: 'https://pay.example', element: 'button#download' },
+      tabId: 7,
+    });
+    expect(record?.owed[0]?.url).toBeUndefined();
+    expect(record?.tabs[0]?.step?.boundOrigin).toBe('https://pay.example');
+    expect(record?.tabs[0]?.step?.element).toBe('button#download');
   });
 
   it('keeps the origin a step approval is bound to across a worker restart', async () => {
@@ -1192,6 +1484,85 @@ describe('the recorded state', () => {
     expect(downloads.order).toStrictEqual(['suggest']);
   });
 
+  it('flushes queued mirror writes so a close deletion lands and is not replaced', async () => {
+    const storage = makeStorage({ deferredWrites: true });
+    const downloads = makeDownloads();
+    const hold = startChrome(downloads, storage);
+
+    await vi.advanceTimersByTimeAsync(0);
+
+    hold.tab(agentTab());
+    hold.arm(armedNeed({ url: 'https://app.example/reports/q4.pdf' }));
+    await vi.advanceTimersByTimeAsync(0);
+
+    // The first write holds at setItem, so later mutations queue behind it rather than racing it.
+    expect(storage.writeCount()).toBe(1);
+
+    hold.closeSession('session-1');
+
+    let flushed = false;
+    const flushing = (async (): Promise<void> => {
+      await hold.flush?.();
+      flushed = true;
+    })();
+
+    await vi.advanceTimersByTimeAsync(0);
+    expect(flushed).toBe(false);
+    expect(storage.writeCount()).toBe(1);
+
+    storage.releaseWrites();
+    await flushing;
+
+    expect(flushed).toBe(true);
+    expect(storage.writeCount()).toBe(2);
+    expect(storage.recordKeys()).toStrictEqual([]);
+  });
+
+  it('coalesces mutations queued during a blocked write into the final snapshot', async () => {
+    const storage = makeStorage({ deferredWrites: true });
+    const downloads = makeDownloads();
+    const hold = startChrome(downloads, storage);
+
+    await vi.advanceTimersByTimeAsync(0);
+
+    hold.tab(agentTab());
+    await vi.advanceTimersByTimeAsync(0);
+    expect(storage.writeCount()).toBe(1);
+
+    // A burst while the first write is still blocked: the final facts land in one write, not one per mutation.
+    hold.tab(agentTab({ tabId: 8 }));
+    hold.arm(armedNeed({ tabId: 8, url: 'https://app.example/reports/q4.pdf' }));
+    hold.tab({ detach: 7 });
+
+    let flushed = false;
+    const flushing = (async (): Promise<void> => {
+      await hold.flush?.();
+      flushed = true;
+    })();
+
+    await vi.advanceTimersByTimeAsync(0);
+    expect(flushed).toBe(false);
+    expect(storage.writeCount()).toBe(1);
+
+    storage.releaseWrites();
+    await flushing;
+
+    expect(flushed).toBe(true);
+    expect(storage.writeCount()).toBe(2);
+    expect(storage.recordKeys()).toStrictEqual(['session-1']);
+
+    expect(storage.store()).toMatchObject({
+      'session-1': { tabs: [{ tabId: 8 }] },
+    });
+
+    const second = makeDownloads();
+    const secondHold = startChrome(second, storage);
+
+    await vi.advanceTimersByTimeAsync(0);
+
+    expect(secondHold.needOf('session-1')?.kind).toBe('armed');
+  });
+
   it('lets a detach during the read win over a queued registration', async () => {
     const storage = makeStorage({ deferred: true, initial: {} });
     const downloads = makeDownloads();
@@ -1259,6 +1630,8 @@ describe('the recorded state', () => {
       })
     ).toBe(false);
     expect(firstHold.needOf('session-1')?.kind).toBe('spent');
+    // The queued mirror write lands before the restarted worker reads the record.
+    await vi.advanceTimersByTimeAsync(0);
 
     const second = makeDownloads();
     const secondHold = startChrome(second, storage);
@@ -1279,6 +1652,48 @@ describe('the recorded state', () => {
     expect(
       secondHold.drain('session-1').map(report => `${String(report.kept)}:${report.filename}`)
     ).toEqual(['false:q4.pdf']);
+  });
+
+  it('never re-arms a spent approval whose record could not be written', async () => {
+    const { failNextWrites, storage } = makeFailingStorage();
+    const first = makeDownloads();
+    const firstHold = startChrome(first, storage);
+    const attachment = 'https://app.example/reports/q4.pdf';
+
+    firstHold.tab(agentTab());
+    firstHold.arm(armedNeed({ url: attachment }));
+    await vi.advanceTimersByTimeAsync(0);
+    expect(JSON.stringify(storage.store())).toContain('armed');
+
+    // The approved file lands, and the browser refuses to store that the approval is spent.
+    failNextWrites(2);
+    firstHold.handle({ id: 1, referrer: page, url: attachment }, () => {});
+    await vi.advanceTimersByTimeAsync(0);
+
+    const secondHold = startChrome(makeDownloads(), storage);
+
+    await vi.advanceTimersByTimeAsync(0);
+    expect(secondHold.needOf('session-1')?.kind).not.toBe('armed');
+
+    // The restarted worker still guards the agent's tab: a file it starts is stopped.
+    secondHold.handle({ id: 2, referrer: page, url: attachment }, () => {});
+    await vi.advanceTimersByTimeAsync(0);
+    expect(secondHold.tracked(2)?.kind).toBe('blocked');
+  });
+
+  it('keeps the possibly saved report when both sides queued the same file', () => {
+    const stopped = {
+      filename: 'q4.pdf',
+      kept: false,
+      since: 1,
+      step: undefined,
+      tabId: 7,
+      url: 'https://app.example/reports/q4.pdf',
+    };
+    const kept = { ...stopped, kept: true };
+
+    expect(mergeReports([kept], [stopped])).toEqual([kept]);
+    expect(mergeReports([stopped], [kept])).toEqual([kept]);
   });
 
   /**
@@ -1405,6 +1820,112 @@ describe('the recorded state', () => {
     ).toBe(false);
     expect(downloads.order).toStrictEqual(['suggest']);
     expect(hold.drain('session-1')).toEqual([]);
+  });
+
+  it('writes nothing for an empty drain so routine tool calls do not rewrite the hold state', async () => {
+    const storage = makeStorage({});
+    const downloads = makeDownloads();
+    const hold = startChrome(downloads, storage);
+
+    await vi.advanceTimersByTimeAsync(0);
+    hold.tab(agentTab());
+    await vi.advanceTimersByTimeAsync(0);
+
+    const writes = storage.writeCount();
+
+    expect(hold.drain('session-1')).toEqual([]);
+    await vi.advanceTimersByTimeAsync(0);
+
+    expect(storage.writeCount()).toBe(writes);
+  });
+
+  it('persists a drain that clears owed reports so a restarted worker does not replay them', async () => {
+    const storage = makeStorage({});
+    const downloads = makeDownloads();
+    const hold = startChrome(downloads, storage);
+
+    await vi.advanceTimersByTimeAsync(0);
+    hold.tab(agentTab());
+    hold.arm(armedNeed({ url: 'https://app.example/reports/q4.pdf' }));
+    hold.handle({ id: 1, referrer: page, url: 'https://app.example/reports/other.pdf' }, () => {
+      downloads.order.push('suggest');
+    });
+    await vi.advanceTimersByTimeAsync(0);
+
+    const writes = storage.writeCount();
+
+    expect(hold.drain('session-1').map(report => report.filename)).toStrictEqual(['other.pdf']);
+    await vi.advanceTimersByTimeAsync(0);
+
+    // Draining cleared the stored report: the write landed.
+    expect(storage.writeCount()).toBe(writes + 1);
+
+    // A worker restarted after the drain does not replay the report it already handed back.
+    const second = startChrome(makeDownloads(), storage);
+    await vi.advanceTimersByTimeAsync(0);
+
+    expect(second.drain('session-1')).toStrictEqual([]);
+  });
+
+  it('skips no-op writes for unchanged tabs, unknown detaches and unknown closes', async () => {
+    const storage = makeStorage({});
+    const downloads = makeDownloads();
+    const hold = startChrome(downloads, storage);
+
+    await vi.advanceTimersByTimeAsync(0);
+    hold.tab(agentTab());
+    await vi.advanceTimersByTimeAsync(0);
+
+    // The post-hydration registration itself is a real change and lands in storage once.
+    expect(storage.writeCount()).toBe(1);
+
+    const writes = storage.writeCount();
+
+    hold.tab(agentTab());
+    hold.tab({ detach: 99 });
+    hold.closeSession('unknown-session');
+    await vi.advanceTimersByTimeAsync(0);
+
+    expect(storage.writeCount()).toBe(writes);
+
+    hold.tab({ detach: 7 });
+    await vi.advanceTimersByTimeAsync(0);
+
+    expect(storage.writeCount()).toBe(writes + 1);
+  });
+
+  it('skips a write for an identical approval re-armed after hydration', async () => {
+    const storage = makeStorage({});
+    const hold = startChrome(makeDownloads(), storage);
+
+    await vi.advanceTimersByTimeAsync(0);
+
+    const need = armedNeed({ url: 'https://app.example/reports/q4.pdf' });
+    hold.arm(need);
+    await vi.advanceTimersByTimeAsync(0);
+
+    expect(storage.writeCount()).toBe(1);
+
+    hold.arm(need);
+    await vi.advanceTimersByTimeAsync(0);
+
+    expect(storage.writeCount()).toBe(1);
+  });
+
+  it('does not rewrite an unchanged record after hydration', async () => {
+    const storage = makeStorage({
+      initial: {
+        'session-1': {
+          owed: [],
+          tabs: [{ page, session: 'session-1', step, tabId: 7 }],
+        },
+      },
+    });
+
+    startChrome(makeDownloads(), storage);
+    await vi.advanceTimersByTimeAsync(0);
+
+    expect(storage.writeCount()).toBe(0);
   });
 
   /**
@@ -1662,5 +2183,64 @@ describe('a sign-gated settle', () => {
 
     expect(outcome).toBe('decided');
     expect(reports).toStrictEqual(['stopped:report.txt', 'stopped:second.txt']);
+  });
+
+  it('does not poll or call sign while a decided item waits out the quiet window', async () => {
+    const downloads = makeDownloads();
+    let nowCalls = 0;
+    let signCalls = 0;
+    const hold = createDownloadHold({
+      cancel: downloads.api.cancel,
+      now: (): number => {
+        nowCalls += 1;
+
+        return Date.now();
+      },
+    });
+
+    hold.tab(agentTab());
+    hold.arm(armedNeed({ url: attachment }));
+    hold.handle({ id: 1, referrer: page, url: attachment }, () => {
+      downloads.order.push('suggest');
+    });
+
+    nowCalls = 0;
+    const settled = hold.settle('session-1', {
+      graceMs: 40,
+      sign: () => {
+        signCalls += 1;
+
+        return 'none';
+      },
+      since: Date.now(),
+      timeoutMs: 1500,
+    });
+
+    await vi.advanceTimersByTimeAsync(SETTLE_QUIET_MS + 20);
+    await expect(settled).resolves.toBe('decided');
+    expect(signCalls).toBe(0);
+    expect(nowCalls).toBeLessThan(10);
+  });
+
+  it('wakes an attribution wait as soon as the announcement names the item', async () => {
+    const downloads = makeDownloads();
+    const { hold } = makeHold(downloads);
+
+    hold.tab(agentTab());
+    hold.arm(armedNeed({ url: attachment }));
+
+    const suggested: string[] = [];
+
+    expect(
+      hold.handle({ id: 1, url: attachment }, () => {
+        suggested.push('suggest');
+      })
+    ).toBe(true);
+
+    hold.announce({ tabId: 7, url: attachment });
+    await vi.advanceTimersByTimeAsync(0);
+
+    expect(suggested).toEqual(['suggest']);
+    expect(hold.tracked(1)?.kind).toBe('allowed');
   });
 });

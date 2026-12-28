@@ -3,8 +3,10 @@ import { existsSync, readdirSync } from 'node:fs';
 import { join, relative, sep } from 'node:path';
 import test from 'node:test';
 
+import { resolveE2ePorts } from '../extension/scripts/resolve-e2e-ports.mjs';
 import {
   AI_GATEWAY_PATH_REWRITES,
+  LOCAL_AI_GATEWAY_BASE_PORT,
   buildAiGatewayRewrites,
   resolveAiGatewayOrigin,
 } from './ai-gateway-rewrites.mjs';
@@ -79,14 +81,10 @@ function resolveAppRoute(appDir, path) {
   return existsSync(routeFile) ? routeFile : undefined;
 }
 
-test('rewrites to the production and staging gateways by Vercel target environment', () => {
+test('rewrites to the production gateway on Vercel production', () => {
   assert.equal(
     resolveAiGatewayOrigin({ VERCEL: '1', VERCEL_TARGET_ENV: 'production' }),
     'https://ai-gateway.kilo.ai'
-  );
-  assert.equal(
-    resolveAiGatewayOrigin({ VERCEL: '1', VERCEL_TARGET_ENV: 'staging', VERCEL_ENV: 'preview' }),
-    'https://staging-ai-gateway.kilo.ai'
   );
 });
 
@@ -95,11 +93,38 @@ test('refuses to build a Vercel deployment without a known gateway', () => {
     () => buildAiGatewayRewrites({ VERCEL: '1', VERCEL_TARGET_ENV: 'preview' }),
     /No AI gateway for Vercel target "preview"/
   );
+  assert.throws(
+    () =>
+      buildAiGatewayRewrites({ VERCEL: '1', VERCEL_TARGET_ENV: 'staging', VERCEL_ENV: 'preview' }),
+    /The staging Vercel target is retired/
+  );
+  assert.throws(
+    () =>
+      buildAiGatewayRewrites({
+        AI_GATEWAY_URL: 'http://localhost:3010',
+        VERCEL: '1',
+        VERCEL_TARGET_ENV: 'staging',
+        VERCEL_ENV: 'preview',
+      }),
+    /The staging Vercel target is retired/
+  );
 });
 
 test('rewrites to the local gateway outside Vercel', () => {
-  assert.equal(resolveAiGatewayOrigin({}), 'http://localhost:3010');
-  assert.equal(resolveAiGatewayOrigin({ KILO_PORT_OFFSET: '2100' }), 'http://localhost:5110');
+  assert.equal(LOCAL_AI_GATEWAY_BASE_PORT, 3010);
+  assert.equal(new URL(resolveAiGatewayOrigin({})).port, String(LOCAL_AI_GATEWAY_BASE_PORT));
+  assert.equal(
+    new URL(resolveAiGatewayOrigin({ KILO_PORT_OFFSET: '2100' })).port,
+    String(LOCAL_AI_GATEWAY_BASE_PORT + 2100)
+  );
+  assert.equal(
+    new URL(resolveE2ePorts({}, {}).VITE_KILO_GATEWAY_URL).port,
+    String(LOCAL_AI_GATEWAY_BASE_PORT)
+  );
+  assert.equal(
+    new URL(resolveE2ePorts({ portOffset: 2100 }, {}).VITE_KILO_GATEWAY_URL).port,
+    String(LOCAL_AI_GATEWAY_BASE_PORT + 2100)
+  );
 });
 
 test('AI_GATEWAY_URL overrides the gateway origin', () => {
@@ -123,7 +148,6 @@ test('collapses versioned and unversioned gateway paths onto /api/v1', () => {
   assert.equal(rewritePath('/api/openrouter/v1/chat/completions'), '/api/v1/chat/completions');
   assert.equal(rewritePath('/api/openrouter/chat/completions'), '/api/v1/chat/completions');
   assert.equal(rewritePath('/api/gateway/typesafe/v1/systemone'), '/api/v1/systemone');
-  assert.equal(rewritePath('/api/fim/completions'), '/api/v1/fim/completions');
   assert.equal(
     rewritePath('/api/organizations/org-id/models/validate'),
     '/api/v1/organizations/org-id/models/validate'

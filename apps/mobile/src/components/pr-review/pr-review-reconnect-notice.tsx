@@ -4,7 +4,11 @@ import { Button } from '@/components/ui/button';
 import { Card } from '@/components/ui/card';
 import { Text } from '@/components/ui/text';
 import { gitlabInstanceMismatch } from '@/lib/pr-review/pr-review-connect-gate-view';
-import { type ProviderPrPlatform, useProviderPrScopeOrNull } from '@/lib/pr-review/provider-pr-ref';
+import {
+  isProviderRecoveryPlatform,
+  type ProviderPrPlatform,
+  useProviderPrScopeOrNull,
+} from '@/lib/pr-review/provider-pr-ref';
 import { useCheckGitHubConnection } from '@/lib/pr-review/use-check-github-connection';
 import { useCheckProviderConnection } from '@/lib/pr-review/use-check-provider-connection';
 
@@ -52,7 +56,7 @@ export function PrReviewReconnectNotice({
   const platform = explicitPlatform ?? scope?.ref.platform ?? 'github';
   const organizationId =
     explicitOrganizationId !== undefined ? explicitOrganizationId : (scope?.organizationId ?? null);
-  const providerPlatform = platform === 'github' ? null : platform;
+  const providerPlatform = isProviderRecoveryPlatform(platform) ? platform : null;
   const { t } = useTranslation();
 
   let title = t('prReview.reconnectNotice.title');

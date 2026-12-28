@@ -1,7 +1,6 @@
 import { z } from 'zod';
 import type { Env } from '../types.js';
 import { getSandboxSessionStub } from '../sandbox-session/session-stub.js';
-import { withDORetry } from '../utils/do-retry.js';
 import type { SandboxSessionV2 } from '../control-plane/session/session-do.js';
 
 /**
@@ -22,10 +21,6 @@ type ControlCancelSession = Pick<SandboxSessionV2, 'stop'>;
 
 type ControlSessionCancelDependencies = {
   getStub?: () => ControlCancelSession;
-  retry?: <T>(
-    operation: (session: ControlCancelSession) => Promise<T>,
-    operationName: string
-  ) => Promise<T>;
 };
 
 /**
@@ -45,11 +40,7 @@ export async function interruptControlSession(
   const stub =
     dependencies.getStub ??
     (() => getSandboxSessionStub(input.env, input.ownerId, input.sessionId));
-  const retry =
-    dependencies.retry ??
-    (<T>(operation: (session: ControlCancelSession) => Promise<T>, operationName: string) =>
-      withDORetry(stub, operation, operationName));
-  const result = await retry(session => session.stop(), 'stop');
+  const result = await stub().stop();
   if ('state' in result) return result;
   if (!result.interrupted) return undefined;
   return controlCancelReceiptSchema.parse({ state: 'confirmed' });

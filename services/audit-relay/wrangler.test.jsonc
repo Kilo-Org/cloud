@@ -1,16 +1,20 @@
 {
   "$schema": "node_modules/wrangler/config-schema.json",
-  // Test-only config for @cloudflare/vitest-pool-workers. It has no STS service binding, so the
+  // Test-only config for @cloudflare/vitest-plugin. It has no STS service binding, so the
   // Worker reads its two secrets from AUDIT_RELAY_LOCAL_SECRETS, the same seam `wrangler dev
-  // --env local` uses.
+  // --env local` uses. Runtime compatibility and Durable Object topology mirror production
+  // wrangler.jsonc; test/wrangler-config.test.ts guards that parity.
   "name": "audit-relay-test",
-  "main": "src/index.ts",
+  "main": "./src/index.ts",
   "compatibility_date": "2026-06-03",
-  "compatibility_flags": ["nodejs_compat"],
+  "compatibility_flags": ["nodejs_compat", "webcrypto_modern_algorithms"],
   "vars": {
+    "STS_BROKER_CALLER_HMAC_KEY": "synthetic-sts-worker-test-broker-key",
     "AXIOM_DATASET": "kilo-audit-test",
     "AXIOM_URL": "https://axiom.test",
-    "AUDIT_ENVIRONMENT": "local",
+    "AUDIT_ENVIRONMENT": "development",
+    "INFISICAL_AUDIT_URL": "https://infisical.test",
+    "INFISICAL_AUDIT_EXPORT_ENABLED": "true",
     "AUDIT_RELAY_LOCAL_SECRETS": "{\"AUDIT_RELAY_AXIOM_TOKEN\":\"test-axiom-token\",\"AUDIT_RELAY_SLACK_WEBHOOK_PAGE\":\"https://hooks.slack.test/audit-relay\"}",
   },
   "durable_objects": {

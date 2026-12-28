@@ -1,6 +1,6 @@
 'use client';
 
-import { useEffect } from 'react';
+import { useEffect, useState } from 'react';
 import { toast } from 'sonner';
 import { ReviewConfigForm } from '@/components/code-reviews/ReviewConfigForm';
 import { BitbucketReviewConfigForm } from '@/components/code-reviews/BitbucketReviewConfigForm';
@@ -26,18 +26,38 @@ import {
 import { useTRPC } from '@/lib/trpc/utils';
 import { useQuery } from '@tanstack/react-query';
 import { useFeatureFlagEnabled } from 'posthog-js/react';
+import { type CodeReviewPlatform } from '@kilocode/app-shared/code-review';
 import {
   CODE_REVIEW_COUNCIL_FLAG,
   CODE_REVIEW_MD_CONVERSION_FLAG,
 } from '@kilocode/app-shared/feature-flags';
 import Link from 'next/link';
-import { useRouter } from 'next/navigation';
 import { GitLabLogo } from '@/components/auth/GitLabLogo';
 import { GitHubLogo } from '@/components/auth/GitHubLogo';
 import { BitbucketLogo } from '@/components/auth/BitbucketLogo';
 
-type Platform = 'github' | 'gitlab' | 'bitbucket';
+type Platform = CodeReviewPlatform;
 type BitbucketView = 'config' | 'jobs';
+type ReviewAgentTab = 'config' | 'jobs' | 'memory' | 'analytics';
+
+const GITHUB_TABS: readonly ReviewAgentTab[] = ['config', 'jobs', 'memory', 'analytics'];
+const GITLAB_TABS: readonly ReviewAgentTab[] = ['config', 'jobs', 'analytics'];
+
+function parsePlatform(value: string | null): Platform {
+  return value === 'gitlab' || value === 'bitbucket' ? value : 'github';
+}
+
+function parseTab(platform: Platform, value: string | null): ReviewAgentTab {
+  const validTabs: readonly ReviewAgentTab[] =
+    platform === 'gitlab' ? GITLAB_TABS : platform === 'bitbucket' ? ['config'] : GITHUB_TABS;
+  return value && validTabs.includes(value as ReviewAgentTab)
+    ? (value as ReviewAgentTab)
+    : 'config';
+}
+
+function parseBitbucketView(value: string | null): BitbucketView {
+  return value === 'jobs' ? 'jobs' : 'config';
+}
 
 type ReviewAgentPageClientProps = {
   organizationId: string;
@@ -46,6 +66,7 @@ type ReviewAgentPageClientProps = {
   successMessage?: string;
   errorMessage?: string;
   initialPlatform?: Platform;
+  initialTab?: ReviewAgentTab;
   localCodeReviewDevelopmentEnabled?: boolean;
   returnTo?: string;
   initialBitbucketView?: BitbucketView;
@@ -58,13 +79,33 @@ export function ReviewAgentPageClient({
   successMessage,
   errorMessage,
   initialPlatform = 'github',
+  initialTab = 'config',
   localCodeReviewDevelopmentEnabled = false,
   returnTo,
   initialBitbucketView = 'config',
 }: ReviewAgentPageClientProps) {
   const trpc = useTRPC();
-  const router = useRouter();
-  const selectedPlatform = initialPlatform;
+  const [selectedPlatform, setSelectedPlatform] = useState<Platform>(initialPlatform);
+  const [selectedTab, setSelectedTab] = useState<ReviewAgentTab>(initialTab);
+  const [bitbucketView, setBitbucketView] = useState<BitbucketView>(initialBitbucketView);
+
+  useEffect(() => {
+    setSelectedPlatform(initialPlatform);
+    setSelectedTab(initialTab);
+    setBitbucketView(initialBitbucketView);
+  }, [initialPlatform, initialTab, initialBitbucketView]);
+
+  useEffect(() => {
+    const handlePopState = () => {
+      const params = new URLSearchParams(window.location.search);
+      const platform = parsePlatform(params.get('platform'));
+      setSelectedPlatform(platform);
+      setSelectedTab(parseTab(platform, params.get('tab')));
+      setBitbucketView(parseBitbucketView(params.get('view')));
+    };
+    window.addEventListener('popstate', handlePopState);
+    return () => window.removeEventListener('popstate', handlePopState);
+  }, []);
 
   // The council UI shows for `localMode || (entitled && rolloutFlag)`. Entitlement only
   // matters in the second branch, so skip the (DB-backed) entitlement query unless the
@@ -87,7 +128,20 @@ export function ReviewAgentPageClient({
   const conversionFlagEnabled = useFeatureFlagEnabled(CODE_REVIEW_MD_CONVERSION_FLAG);
   const conversionUiEnabled = localCodeReviewDevelopmentEnabled || !!conversionFlagEnabled;
 
+  const syncUrl = (params: URLSearchParams) => {
+    const queryString = params.toString();
+    const url = `/organizations/${organizationId}/code-reviews${queryString ? `?${queryString}` : ''}`;
+    try {
+      window.history.pushState(null, '', url);
+    } catch {
+      // Keep the client-side state usable when history updates are unavailable.
+    }
+  };
+
   const handlePlatformChange = (platform: Platform) => {
+    setSelectedPlatform(platform);
+    setSelectedTab('config');
+    setBitbucketView('config');
     const params = new URLSearchParams();
     if (platform !== 'github') {
       params.set('platform', platform);
@@ -95,17 +149,42 @@ export function ReviewAgentPageClient({
     if (returnTo) {
       params.set('returnTo', returnTo);
     }
-    const queryString = params.toString();
-    router.push(
-      `/organizations/${organizationId}/code-reviews${queryString ? `?${queryString}` : ''}`
-    );
+    syncUrl(params);
+  };
+
+  const handleTabChange = (tab: string) => {
+    const validTabs: readonly ReviewAgentTab[] =
+      selectedPlatform === 'gitlab'
+        ? GITLAB_TABS
+        : selectedPlatform === 'bitbucket'
+          ? ['config']
+          : GITHUB_TABS;
+    if (!validTabs.includes(tab as ReviewAgentTab)) {
+      return;
+    }
+    setSelectedTab(tab as ReviewAgentTab);
+    const params = new URLSearchParams();
+    if (selectedPlatform !== 'github') {
+      params.set('platform', selectedPlatform);
+    }
+    if (tab !== 'config') {
+      params.set('tab', tab);
+    }
+    if (returnTo) {
+      params.set('returnTo', returnTo);
+    }
+    syncUrl(params);
   };
 
   const handleBitbucketViewChange = (view: string) => {
+    if (view !== 'config' && view !== 'jobs') {
+      return;
+    }
+    setBitbucketView(view);
     const params = new URLSearchParams({ platform: 'bitbucket' });
     if (view === 'jobs') params.set('view', 'jobs');
     if (returnTo) params.set('returnTo', returnTo);
-    router.push(`/organizations/${organizationId}/code-reviews?${params.toString()}`);
+    syncUrl(params);
   };
 
   // Fetch GitHub App installation status
@@ -279,7 +358,7 @@ export function ReviewAgentPageClient({
           )}
 
           {/* GitHub Configuration Tabs */}
-          <Tabs defaultValue="config" className="w-full">
+          <Tabs value={selectedTab} onValueChange={handleTabChange} className="w-full">
             <TabsList className="grid h-auto w-full max-w-2xl grid-cols-2 sm:grid-cols-4">
               <TabsTrigger value="config" className="flex items-center gap-2">
                 <Settings2 className="h-4 w-4" />
@@ -308,11 +387,16 @@ export function ReviewAgentPageClient({
             </TabsList>
 
             <TabsContent value="config" className="mt-6 space-y-4">
+              {/* Org GitHub status reflects workflow connections only; delegated
+                  organizations report access through the repository listing. */}
               <ReviewConfigForm
                 organizationId={organizationId}
                 platform="github"
                 councilUiEnabled={councilUiEnabled}
                 conversionUiEnabled={conversionUiEnabled}
+                canManage={canManageGitLab}
+                integrationConnected={githubStatusData?.connected === true ? true : undefined}
+                localCodeReviewDevelopmentEnabled={localCodeReviewDevelopmentEnabled}
               />
             </TabsContent>
 
@@ -393,7 +477,7 @@ export function ReviewAgentPageClient({
           )}
 
           {/* GitLab Configuration Tabs */}
-          <Tabs defaultValue="config" className="w-full">
+          <Tabs value={selectedTab} onValueChange={handleTabChange} className="w-full">
             <TabsList className="grid h-auto w-full max-w-2xl grid-cols-2 sm:grid-cols-3">
               <TabsTrigger value="config" className="flex items-center gap-2">
                 <Settings2 className="h-4 w-4" />
@@ -419,6 +503,9 @@ export function ReviewAgentPageClient({
                 platform="gitlab"
                 councilUiEnabled={councilUiEnabled}
                 conversionUiEnabled={conversionUiEnabled}
+                canManage={canManageGitLab}
+                integrationConnected={gitlabStatusData?.connected}
+                localCodeReviewDevelopmentEnabled={localCodeReviewDevelopmentEnabled}
               />
             </TabsContent>
 
@@ -458,11 +545,7 @@ export function ReviewAgentPageClient({
             />
           )}
 
-          <Tabs
-            value={initialBitbucketView}
-            onValueChange={handleBitbucketViewChange}
-            className="w-full"
-          >
+          <Tabs value={bitbucketView} onValueChange={handleBitbucketViewChange} className="w-full">
             <TabsList className="grid h-auto w-full max-w-md grid-cols-2">
               <TabsTrigger value="config" className="flex min-h-11 items-center gap-2 sm:min-h-9">
                 <Settings2 className="h-4 w-4" />

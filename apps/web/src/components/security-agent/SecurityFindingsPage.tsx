@@ -3,27 +3,41 @@
 import { useEffect, useReducer, useRef } from 'react';
 import { useRouter, useSearchParams } from 'next/navigation';
 import Link from 'next/link';
-import { useQuery } from '@tanstack/react-query';
+import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { AlertTriangle, ExternalLink } from 'lucide-react';
 import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert';
 import { Button } from '@/components/ui/button';
-import { useTRPC } from '@/lib/trpc/utils';
 import {
-  OutcomeFilterSchema,
-  SecurityFindingStatusSchema,
-  SecuritySeveritySchema,
-} from '@/lib/security-agent/core/schemas';
+  parseSecurityFindingFilters,
+  SORT_OPTIONS,
+  toSecurityFindingParams,
+  type SecurityFindingFilters,
+  type SecurityFindingRouteParams,
+  type SecurityFindingSortBy,
+} from '@kilocode/app-shared/security-agent';
+import { useTRPC } from '@/lib/trpc/utils';
+import { EMPTY_SECURITY_FINDINGS_SUMMARY } from '@/lib/security-agent/core/types';
 import { DismissFindingDialog, type DismissReason } from './DismissFindingDialog';
 import { FindingDetailDialog } from './FindingDetailDialog';
 import { SecurityFindingsCard } from './SecurityFindingsCard';
 import type { SecurityFindingWithRemediation } from '@/lib/security-agent/db/security-remediation';
 import { useSecurityAgent } from './SecurityAgentContext';
-import { tryReserveManualAnalysisCapacity } from './manual-analysis-admission-copy';
+import { getSecurityAgentBasePath } from './security-agent-setup-state';
+import {
+  countOptimisticAdditionalAnalyses,
+  tryReserveManualAnalysisCapacity,
+} from './manual-analysis-admission-copy';
+import {
+  getActiveVisibleFindingIds,
+  useScopedFindingStatusPolling,
+} from './security-findings-polling';
 
 const PAGE_SIZE = 10;
+const CAPACITY_POLL_INTERVAL_MS = 5000;
+const CAPACITY_QUERY_PARAMS = { status: 'open' as const, limit: 1, offset: 0 };
 const EMPTY_FINDINGS: SecurityFindingWithRemediation[] = [];
 
-type Filters = {
+type CardFilters = {
   status?: string;
   severity?: string;
   repoFullName?: string;
@@ -31,12 +45,18 @@ type Filters = {
   overdue?: boolean;
 };
 
-type SortBy = 'severity_desc' | 'severity_asc' | 'sla_due_at_asc';
+const FILTER_URL_KEYS = [
+  'status',
+  'severity',
+  'outcomeFilter',
+  'repoFullName',
+  'sortBy',
+  'overdue',
+] as const;
 
 type PageState = {
   page: number;
-  filters: Filters;
-  sortBy: SortBy;
+  filterKey: string | null;
   selectedFinding: SecurityFindingWithRemediation | null;
   detailDialogOpen: boolean;
   dismissDialogOpen: boolean;
@@ -44,9 +64,8 @@ type PageState = {
 };
 
 type PageAction =
-  | { type: 'set-page'; page: number }
-  | { type: 'set-filters'; filters: Filters }
-  | { type: 'set-sort'; sortBy: SortBy }
+  | { type: 'set-page'; page: number; filterKey: string }
+  | { type: 'sync-filter-key'; filterKey: string }
   | { type: 'open-detail'; finding: SecurityFindingWithRemediation }
   | { type: 'open-deep-link' }
   | { type: 'set-detail-open'; open: boolean }
@@ -55,26 +74,10 @@ type PageAction =
   | { type: 'close-deep-link'; findingId: string }
   | { type: 'finish-dismiss' };
 
-type SearchParamsReader = {
-  get: (name: string) => string | null;
-};
-
-function createInitialPageState(searchParams: SearchParamsReader): PageState {
-  const statusParam = searchParams.get('status') ?? undefined;
-  const outcomeFilter = searchParams.get('outcomeFilter') ?? undefined;
-  const overdue = searchParams.get('overdue') === 'true';
-  const outcomeImpliesStatus = outcomeFilter === 'fixed' || outcomeFilter === 'dismissed';
-
+function createInitialPageState(): PageState {
   return {
     page: 1,
-    filters: {
-      status: overdue ? 'open' : outcomeImpliesStatus ? undefined : (statusParam ?? 'open'),
-      severity: searchParams.get('severity') ?? undefined,
-      repoFullName: searchParams.get('repoFullName') ?? undefined,
-      outcomeFilter,
-      overdue: overdue || undefined,
-    },
-    sortBy: overdue ? 'sla_due_at_asc' : 'severity_desc',
+    filterKey: null,
     selectedFinding: null,
     detailDialogOpen: false,
     dismissDialogOpen: false,
@@ -85,11 +88,10 @@ function createInitialPageState(searchParams: SearchParamsReader): PageState {
 function pageReducer(state: PageState, action: PageAction): PageState {
   switch (action.type) {
     case 'set-page':
-      return { ...state, page: action.page };
-    case 'set-filters':
-      return { ...state, filters: action.filters, page: 1 };
-    case 'set-sort':
-      return { ...state, sortBy: action.sortBy, page: 1 };
+      return { ...state, page: action.page, filterKey: action.filterKey };
+    case 'sync-filter-key':
+      if (state.filterKey === action.filterKey) return state;
+      return { ...state, filterKey: action.filterKey, page: 1 };
     case 'open-detail':
       return { ...state, selectedFinding: action.finding, detailDialogOpen: true };
     case 'open-deep-link':
@@ -153,13 +155,42 @@ export function SecurityFindingsPage() {
     gitHubError,
   } = useSecurityAgent();
   const trpc = useTRPC();
+  const queryClient = useQueryClient();
   const router = useRouter();
   const searchParams = useSearchParams();
-  const [state, dispatch] = useReducer(pageReducer, searchParams, createInitialPageState);
+  const [state, dispatch] = useReducer(pageReducer, undefined, createInitialPageState);
   const localAnalysisReservationIdsRef = useRef<Set<string> | null>(null);
   const findingsEnabled = isEnabled === true;
   const slaEnabled = configData?.slaEnabled ?? true;
-  const effectiveSortBy = slaEnabled ? state.sortBy : 'severity_desc';
+
+  const overdueParam = searchParams.get('overdue') ?? undefined;
+  const rawSortBy = searchParams.get('sortBy');
+  const validRawSortBy =
+    rawSortBy && (SORT_OPTIONS as readonly string[]).includes(rawSortBy) ? rawSortBy : undefined;
+  const filters = parseSecurityFindingFilters({
+    status: searchParams.get('status') ?? undefined,
+    severity: searchParams.get('severity') ?? undefined,
+    outcomeFilter: searchParams.get('outcomeFilter') ?? undefined,
+    repoFullName: searchParams.get('repoFullName') ?? undefined,
+    sortBy: validRawSortBy ?? (overdueParam === 'true' ? 'sla_due_at_asc' : undefined),
+    overdue: overdueParam,
+  });
+  const effectiveSortBy = slaEnabled ? filters.sortBy : 'severity_desc';
+  const filterKey = JSON.stringify([
+    filters.status,
+    filters.severity,
+    filters.outcome,
+    filters.repoFullName,
+    effectiveSortBy,
+    filters.overdue ?? false,
+  ]);
+  const page = state.filterKey === filterKey ? state.page : 1;
+
+  useEffect(() => {
+    if (state.filterKey !== filterKey) {
+      dispatch({ type: 'sync-filter-key', filterKey });
+    }
+  }, [state.filterKey, filterKey]);
 
   const findingIdParam = searchParams.get('findingId');
   const { data: deepLinkedFinding } = useQuery({
@@ -172,21 +203,22 @@ export function SecurityFindingsPage() {
     enabled: findingsEnabled && Boolean(findingIdParam),
   });
 
-  const parsedStatus = SecurityFindingStatusSchema.safeParse(state.filters.status);
-  const parsedSeverity = SecuritySeveritySchema.safeParse(state.filters.severity);
-  const parsedOutcome = OutcomeFilterSchema.safeParse(state.filters.outcomeFilter);
   const findingsQueryParams = {
-    status: parsedStatus.success ? parsedStatus.data : undefined,
-    severity: parsedSeverity.success ? parsedSeverity.data : undefined,
-    outcomeFilter: parsedOutcome.success ? parsedOutcome.data : undefined,
-    overdue: slaEnabled ? state.filters.overdue : undefined,
+    status: filters.status === 'all' ? undefined : filters.status,
+    severity: filters.severity === 'all' ? undefined : filters.severity,
+    outcomeFilter: filters.outcome === 'all' ? undefined : filters.outcome,
+    overdue: slaEnabled ? filters.overdue : undefined,
     sortBy: effectiveSortBy,
-    repoFullName: state.filters.repoFullName,
+    repoFullName: filters.repoFullName ?? undefined,
     limit: PAGE_SIZE,
-    offset: (state.page - 1) * PAGE_SIZE,
+    offset: (page - 1) * PAGE_SIZE,
   };
 
-  const { data: findingsData, isLoading: isLoadingFindings } = useQuery({
+  const {
+    data: findingsData,
+    dataUpdatedAt: findingsUpdatedAt,
+    isLoading: isLoadingFindings,
+  } = useQuery({
     ...(isOrg
       ? trpc.organizations.securityAgent.listFindings.queryOptions({
           organizationId: organizationId ?? '',
@@ -194,22 +226,6 @@ export function SecurityFindingsPage() {
         })
       : trpc.securityAgent.listFindings.queryOptions(findingsQueryParams)),
     enabled: findingsEnabled,
-    refetchInterval: query => {
-      const result = query.state.data;
-      if (!result) return false;
-      const hasActiveAnalysis =
-        (result.runningCount ?? 0) > 0 ||
-        result.findings.some(
-          finding => finding.analysis_status === 'pending' || finding.analysis_status === 'running'
-        );
-      const hasActiveRemediation = result.findings.some(
-        finding =>
-          finding.remediationSummary?.status === 'queued' ||
-          finding.remediationSummary?.status === 'launching' ||
-          finding.remediationSummary?.status === 'running'
-      );
-      return hasActiveAnalysis || hasActiveRemediation ? 5000 : false;
-    },
   });
 
   const { data: statsData } = useQuery({
@@ -224,26 +240,105 @@ export function SecurityFindingsPage() {
     ...(isOrg
       ? trpc.organizations.securityAgent.getLastSyncTime.queryOptions({
           organizationId: organizationId ?? '',
-          repoFullName: state.filters.repoFullName,
+          repoFullName: filters.repoFullName ?? undefined,
         })
       : trpc.securityAgent.getLastSyncTime.queryOptions({
-          repoFullName: state.filters.repoFullName,
+          repoFullName: filters.repoFullName ?? undefined,
         })),
     enabled: findingsEnabled,
   });
 
   const findings = findingsData?.findings ?? EMPTY_FINDINGS;
+  const activeVisibleFindingIds = getActiveVisibleFindingIds(findings);
+  const findingStatusesQueryOptions =
+    activeVisibleFindingIds.length > 0
+      ? isOrg
+        ? trpc.organizations.securityAgent.getFindingStatuses.queryOptions({
+            organizationId: organizationId ?? '',
+            findingIds: activeVisibleFindingIds,
+          })
+        : trpc.securityAgent.getFindingStatuses.queryOptions({
+            findingIds: activeVisibleFindingIds,
+          })
+      : null;
+
+  useScopedFindingStatusPolling({
+    activeIds: activeVisibleFindingIds,
+    findings,
+    enabled: findingsEnabled,
+    queryOptions: findingStatusesQueryOptions,
+    onInvalidate: invalidation => {
+      if (isOrg) {
+        const ownerInput = { organizationId: organizationId ?? '' };
+        if (invalidation.listFindings) {
+          void queryClient.invalidateQueries({
+            queryKey: trpc.organizations.securityAgent.listFindings.queryKey(ownerInput),
+          });
+        }
+        if (invalidation.stats) {
+          void queryClient.invalidateQueries({
+            queryKey: trpc.organizations.securityAgent.getStats.queryKey(ownerInput),
+          });
+        }
+        return;
+      }
+      if (invalidation.listFindings) {
+        void queryClient.invalidateQueries({
+          queryKey: trpc.securityAgent.listFindings.queryKey(),
+        });
+      }
+      if (invalidation.stats) {
+        void queryClient.invalidateQueries({
+          queryKey: trpc.securityAgent.getStats.queryKey(),
+        });
+      }
+    },
+  });
+
   const findingsById = new Map(findings.map(finding => [finding.id, finding]));
-  const serverRunningCount = findingsData?.runningCount ?? 0;
-  let optimisticAdditional = 0;
-  for (const id of startingAnalysisIds) {
-    const finding = findingsById.get(id);
-    if (finding && finding.analysis_status !== 'pending' && finding.analysis_status !== 'running') {
-      optimisticAdditional += 1;
-    }
-  }
+  const mainRunningCount = findingsData?.runningCount ?? 0;
+  const mainConcurrencyLimit = findingsData?.concurrencyLimit ?? 3;
+  const mainOptimisticAdditional = countOptimisticAdditionalAnalyses({
+    startingAnalysisIds,
+    findingsById,
+  });
+  // Keep owner-wide analysis capacity fresh with a one-row read while any
+  // analysis is running, without polling the visible findings page itself.
+  const capacityQueryEnabled = findingsEnabled && mainRunningCount + mainOptimisticAdditional > 0;
+  const { data: capacityData, dataUpdatedAt: capacityUpdatedAt } = useQuery({
+    ...(isOrg
+      ? trpc.organizations.securityAgent.listFindings.queryOptions({
+          organizationId: organizationId ?? '',
+          ...CAPACITY_QUERY_PARAMS,
+        })
+      : trpc.securityAgent.listFindings.queryOptions(CAPACITY_QUERY_PARAMS)),
+    enabled: capacityQueryEnabled,
+    staleTime: 0,
+    refetchInterval: query => {
+      const running = query.state.data?.runningCount;
+      return typeof running === 'number' && running > 0 ? CAPACITY_POLL_INTERVAL_MS : false;
+    },
+  });
+  const authoritativeCapacityData =
+    capacityQueryEnabled &&
+    capacityData !== undefined &&
+    Array.isArray(capacityData.activeAnalysisFindingIds) &&
+    capacityUpdatedAt >= findingsUpdatedAt
+      ? capacityData
+      : undefined;
+  const serverRunningCount = authoritativeCapacityData?.runningCount ?? mainRunningCount;
+  const concurrencyLimit = authoritativeCapacityData?.concurrencyLimit ?? mainConcurrencyLimit;
+  const authoritativeActiveFindingIds = authoritativeCapacityData
+    ? authoritativeCapacityData.activeAnalysisFindingIds
+    : Array.isArray(findingsData?.activeAnalysisFindingIds)
+      ? findingsData.activeAnalysisFindingIds
+      : undefined;
+  const optimisticAdditional = countOptimisticAdditionalAnalyses({
+    startingAnalysisIds,
+    findingsById,
+    authoritativeActiveFindingIds,
+  });
   const runningCount = serverRunningCount + optimisticAdditional;
-  const concurrencyLimit = findingsData?.concurrencyLimit ?? 3;
   const analysisAtCapacity = runningCount >= concurrencyLimit;
 
   useEffect(() => {
@@ -291,17 +386,50 @@ export function SecurityFindingsPage() {
     handleDismiss(activeFinding, reason, comment, () => dispatch({ type: 'finish-dismiss' }));
   };
 
-  const handleFiltersChange = (filters: Filters) => {
-    trackUiInteraction('findings_filtered');
-    dispatch({ type: 'set-filters', filters });
+  const basePath = getSecurityAgentBasePath(isOrg, organizationId);
+
+  const replaceFindingsUrl = (nextFilters: SecurityFindingFilters) => {
+    const params = new URLSearchParams(searchParams.toString());
+    const serialized: SecurityFindingRouteParams = toSecurityFindingParams(nextFilters);
+    // An overdue deep link defaults to the SLA sort when no sortBy parameter is
+    // present, so switching to severity_desc has to persist it explicitly or it
+    // would snap back to the SLA default on the next render.
+    if (nextFilters.overdue && nextFilters.sortBy === 'severity_desc') {
+      serialized.sortBy = 'severity_desc';
+    }
+    for (const key of FILTER_URL_KEYS) {
+      const value = serialized[key];
+      if (value === undefined) {
+        params.delete(key);
+      } else {
+        params.set(key, value);
+      }
+    }
+    const query = params.toString();
+    router.replace(query ? `${basePath}/findings?${query}` : `${basePath}/findings`, {
+      scroll: false,
+    });
   };
 
-  const handleSortByChange = (sortBy: SortBy) => {
+  const handleFiltersChange = (next: CardFilters) => {
     trackUiInteraction('findings_filtered');
-    dispatch({ type: 'set-sort', sortBy });
+    replaceFindingsUrl(
+      parseSecurityFindingFilters({
+        status: next.status ?? 'all',
+        severity: next.severity ?? 'all',
+        outcomeFilter: next.outcomeFilter ?? 'all',
+        repoFullName: next.repoFullName,
+        sortBy: filters.sortBy,
+        overdue: next.overdue ? 'true' : undefined,
+      })
+    );
   };
 
-  const basePath = isOrg ? `/organizations/${organizationId}/security-agent` : '/security-agent';
+  const handleSortByChange = (sortBy: SecurityFindingSortBy) => {
+    trackUiInteraction('findings_filtered');
+    replaceFindingsUrl({ ...filters, sortBy });
+  };
+
   const handleOpenFinding = (findingId: string) => {
     const params = new URLSearchParams(searchParams.toString());
     params.set('findingId', findingId);
@@ -327,16 +455,7 @@ export function SecurityFindingsPage() {
     );
   }
 
-  const stats = statsData ?? {
-    total: 0,
-    critical: 0,
-    high: 0,
-    medium: 0,
-    low: 0,
-    open: 0,
-    fixed: 0,
-    ignored: 0,
-  };
+  const stats = statsData ?? EMPTY_SECURITY_FINDINGS_SUMMARY;
 
   return (
     <>
@@ -366,9 +485,9 @@ export function SecurityFindingsPage() {
         repositories={filteredRepositories}
         stats={stats}
         totalCount={findingsData?.totalCount ?? 0}
-        page={state.page}
+        page={page}
         pageSize={PAGE_SIZE}
-        onPageChange={page => dispatch({ type: 'set-page', page })}
+        onPageChange={nextPage => dispatch({ type: 'set-page', page: nextPage, filterKey })}
         onFindingClick={finding => dispatch({ type: 'open-detail', finding })}
         onSync={handleSync}
         state={{
@@ -377,7 +496,13 @@ export function SecurityFindingsPage() {
           isEnabled: isEnabled ?? false,
           hasIntegration,
         }}
-        filters={state.filters}
+        filters={{
+          status: filters.status === 'all' ? undefined : filters.status,
+          severity: filters.severity === 'all' ? undefined : filters.severity,
+          outcomeFilter: filters.outcome === 'all' ? undefined : filters.outcome,
+          repoFullName: filters.repoFullName ?? undefined,
+          overdue: filters.overdue,
+        }}
         onFiltersChange={handleFiltersChange}
         installUrl={installUrl}
         onEnableClick={() => router.push(`${basePath}/config`)}

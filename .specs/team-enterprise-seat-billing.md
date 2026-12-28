@@ -440,7 +440,8 @@ consuming a seat.
 ### Subscription Access Control
 
 1. The system MUST restrict subscription creation, cancellation,
-   stop-cancellation, seat count changes, and billing portal access
+   stop-cancellation, seat count changes, billing portal access, and
+   organization billing-detail (legal name, address, tax ID) changes
    to organization owners and billing managers.
 2. The system MUST allow any organization member to view the current
    subscription status and seat usage.

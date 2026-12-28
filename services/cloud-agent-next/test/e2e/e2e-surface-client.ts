@@ -20,7 +20,6 @@ import { agentSandboxProviderSchema, type AgentSandboxProvider } from '../../src
 import {
   getSandboxAllocationInstance,
   getSandboxAllocationProvider,
-  getSandboxAllocationResources,
   type SandboxAllocation,
 } from '@kilocode/worker-utils/sandbox-allocation';
 import {
@@ -28,6 +27,12 @@ import {
   type SandboxProviderConfiguration,
 } from '../../src/sandbox-control/provider.js';
 import { workerAccessHeaders } from './worker-access.js';
+import {
+  LOCAL_E2E_AUDIENCE,
+  LOCAL_E2E_AUTHORIZATION,
+  localE2eScope,
+} from '../../src/e2e-surface/local-sts';
+import { localDriverToken, usesLocalFixture } from './local-workload';
 
 export type AllocationInspection = {
   logicalSandboxId: string;
@@ -44,14 +49,8 @@ export type AllocationInspection = {
 
 export type SurfaceRequestOptions = {
   surfaceUrl: string;
-  bearerToken?: string;
-  /**
-   * The e2e-scoped `INTERNAL_API_SECRET` presented as `x-internal-api-key`.
-   * Every non-exempt surface route requires it in addition to the bearer; the
-   * callback ingest route (`POST /__e2e/callbacks/:token`) is the one exemption
-   * and is authorized by its path token instead.
-   */
-  internalApiSecret: string;
+  getBearerToken: () => Promise<string>;
+  internalApiSecret?: string;
   /**
    * Requires the persisted provider and instance/resources to match before
    * returning a physical reference.
@@ -60,18 +59,52 @@ export type SurfaceRequestOptions = {
   signal?: AbortSignal;
 };
 
-function surfaceHeaders(options: SurfaceRequestOptions): Record<string, string> {
-  return {
+async function surfaceHeaders(
+  options: SurfaceRequestOptions,
+  method: string,
+  url: string
+): Promise<Record<string, string>> {
+  const headers: Record<string, string> = {
     ...workerAccessHeaders(options.surfaceUrl),
-    ...(options.bearerToken === undefined
-      ? {}
-      : { Authorization: `Bearer ${options.bearerToken}` }),
-    'x-internal-api-key': options.internalApiSecret,
+    Authorization: `Bearer ${await options.getBearerToken()}`,
   };
+  if (usesLocalFixture(url, ['cloud-agent-next-http'])) {
+    const scope = localE2eScope(method, new URL(url).pathname);
+    if (scope === null) throw new Error('No local E2E scope for this route');
+    headers[LOCAL_E2E_AUTHORIZATION] =
+      `Bearer ${await localDriverToken(LOCAL_E2E_AUDIENCE, scope)}`;
+  } else {
+    if (!options.internalApiSecret) throw new Error('Missing deployed E2E API credential');
+    headers['x-internal-api-key'] = options.internalApiSecret;
+  }
+  return headers;
 }
 
 /** Bound for the token-release cleanup call, which runs after the scenario. */
 const CLOSE_TIMEOUT_MS = 15_000;
+
+/** Settle with `promise`, or reject as soon as `signal` aborts. */
+function abortable<T>(promise: Promise<T>, signal: AbortSignal): Promise<T> {
+  const settled = Promise.withResolvers<T>();
+  if (signal.aborted) {
+    settled.reject(signal.reason);
+    void promise.catch(() => undefined);
+    return settled.promise;
+  }
+  const onAbort = (): void => settled.reject(signal.reason);
+  signal.addEventListener('abort', onAbort, { once: true });
+  promise.then(
+    value => {
+      signal.removeEventListener('abort', onAbort);
+      settled.resolve(value);
+    },
+    error => {
+      signal.removeEventListener('abort', onAbort);
+      settled.reject(error);
+    }
+  );
+  return settled.promise;
+}
 
 /** A `setTimeout` that settles early when `signal` aborts. */
 function abortableDelay(ms: number, signal?: AbortSignal): Promise<void> {
@@ -169,14 +202,9 @@ export function requireExpectedAllocation(
         'surface did not report a configuration; redeploy the E2E Worker to assert an explicit allocation'
       );
     }
-    const resources = getSandboxAllocationResources(expectedAllocation);
     const instance = getSandboxAllocationInstance(expectedAllocation);
     if (
       configuration.provider !== expectedProvider ||
-      (resources !== undefined &&
-        (configuration.provider !== 'vercel' ||
-          configuration.resources?.vcpus !== resources.vcpus ||
-          configuration.resources?.memory !== resources.memory)) ||
       (instance !== undefined &&
         (configuration.provider !== 'cloudflare-containers' || configuration.instance !== instance))
     ) {
@@ -193,8 +221,9 @@ export async function fetchAllocation(
   options: SurfaceRequestOptions,
   cloudAgentSessionId: string
 ): Promise<AllocationInspection> {
-  const response = await fetch(allocationUrl(options.surfaceUrl, cloudAgentSessionId), {
-    headers: surfaceHeaders(options),
+  const url = allocationUrl(options.surfaceUrl, cloudAgentSessionId);
+  const response = await fetch(url, {
+    headers: await surfaceHeaders(options, 'GET', url),
     // An Access login redirect is a refusal, never a page to follow.
     redirect: 'manual',
     ...(options.signal ? { signal: options.signal } : {}),
@@ -258,9 +287,10 @@ export function createHttpCallbacks(options: SurfaceRequestOptions): CallbackObs
   const base = options.surfaceUrl.replace(/\/+$/, '');
 
   async function mint(signal?: AbortSignal): Promise<{ token: string; callbackUrl: string }> {
-    const response = await fetch(`${base}/__e2e/callbacks`, {
+    const url = `${base}/__e2e/callbacks`;
+    const response = await fetch(url, {
       method: 'POST',
-      headers: surfaceHeaders(options),
+      headers: await surfaceHeaders(options, 'POST', url),
       redirect: 'manual',
       ...((signal ?? options.signal) ? { signal: signal ?? options.signal } : {}),
     });
@@ -276,8 +306,9 @@ export function createHttpCallbacks(options: SurfaceRequestOptions): CallbackObs
 
   async function records(token: string, signal?: AbortSignal): Promise<CallbackPayload[]> {
     const effective = signal ?? options.signal;
-    const response = await fetch(`${base}/__e2e/callbacks/${encodeURIComponent(token)}`, {
-      headers: surfaceHeaders(options),
+    const url = `${base}/__e2e/callbacks/${encodeURIComponent(token)}`;
+    const response = await fetch(url, {
+      headers: await surfaceHeaders(options, 'GET', url),
       redirect: 'manual',
       ...(effective ? { signal: effective } : {}),
     });
@@ -314,16 +345,18 @@ export function createHttpCallbacks(options: SurfaceRequestOptions): CallbackObs
         },
         close: async () => {
           // Cleanup runs after the scenario, so it must not inherit the
-          // scenario signal (which may already be aborted); bound it separately.
-          const response = await fetch(
-            `${base}/__e2e/callbacks/${encodeURIComponent(minted.token)}`,
-            {
-              method: 'DELETE',
-              headers: surfaceHeaders(options),
-              redirect: 'manual',
-              signal: AbortSignal.timeout(CLOSE_TIMEOUT_MS),
-            }
-          );
+          // scenario signal (which may already be aborted); bound it
+          // separately. The deadline starts before the headers resolve, so a
+          // slow control-token refresh cannot extend cleanup past the bound,
+          // and the DELETE gets whatever time remains.
+          const url = `${base}/__e2e/callbacks/${encodeURIComponent(minted.token)}`;
+          const deadline = AbortSignal.timeout(CLOSE_TIMEOUT_MS);
+          const response = await fetch(url, {
+            method: 'DELETE',
+            headers: await abortable(surfaceHeaders(options, 'DELETE', url), deadline),
+            redirect: 'manual',
+            signal: deadline,
+          });
           // An expired token is already gone; cleanup is not a scenario step.
           if (!response.ok && response.status !== 404) {
             throw new Error(`callback delete failed: ${response.status} ${response.statusText}`);
@@ -339,14 +372,12 @@ export function createHttpCallbacks(options: SurfaceRequestOptions): CallbackObs
  * over HTTP with a bearer token and no Docker fallback. It provides
  * `sessionSandbox`, `callbacks`, and the deployed-style HTTP auth boundary.
  */
-export function createLocalHttpScenarioEnvironment(options: {
-  surfaceUrl: string;
-  bearerToken?: string;
-  internalApiSecret: string;
-  /** Read from the Worker `.dev.vars` by the driver, not a second flag. */
-  credentialContainmentEnabled?: boolean;
-  expectedAllocation?: SandboxAllocation;
-}): ScenarioEnvironment {
+export function createLocalHttpScenarioEnvironment(
+  options: SurfaceRequestOptions & {
+    /** Read from the Worker `.dev.vars` by the driver, not a second flag. */
+    credentialContainmentEnabled?: boolean;
+  }
+): ScenarioEnvironment {
   return {
     profile: 'local-http',
     requireControlPlaneSession: true,

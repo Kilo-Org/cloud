@@ -1,6 +1,6 @@
 import { getItem, removeItem, setItem, setItemWithSignal } from '@/lib/persist/encrypted-kv';
 
-import { decodeBackendTarget, decodeLocalTarget } from './backend-target';
+import { chatTargetKind } from './backend-target';
 
 /** Where the per-chat choice lives. Absent means the default for the chat's model. */
 const PREFERENCE_SCOPE = 'chat-web-search';
@@ -13,7 +13,7 @@ const OFF = 'off';
  * other than Kilo, so a search billed to the Kilo account is opt-in there.
  */
 export function webSearchDefault(model: string): boolean {
-  return decodeLocalTarget(model) === null && decodeBackendTarget(model) === null;
+  return chatTargetKind(model) === 'kilo';
 }
 
 /**

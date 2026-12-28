@@ -1,17 +1,68 @@
 import assert from 'node:assert/strict';
-import { mkdtempSync, readFileSync, readdirSync, rmSync } from 'node:fs';
+import {
+  copyFileSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  readdirSync,
+  rmSync,
+  writeFileSync,
+} from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 import { parse } from 'jsonc-parser';
 import { openPackage, sha256 } from '../../pages/scripts/pinned.mjs';
 import { archiveOf, goodMembers } from '../../pages/scripts/test-archive.mjs';
-import { buildShell, receiptProblems, shellConfigProblems } from './shell.mjs';
+import {
+  buildShell,
+  CONFIG,
+  MODULE,
+  OUTPUT,
+  receiptProblems,
+  shellConfigProblems,
+} from './shell.mjs';
 
 const committed = parse(readFileSync(new URL('../wrangler.jsonc', import.meta.url), 'utf8'));
 
 /** The `output/wrangler.json` a Pages package ships. */
 const packaged = () => ({ main: 'worker.js', no_bundle: true, compatibility_date: '2026-11-15' });
+
+test('the shell layout constants match the Pages package contract', () => {
+  assert.deepEqual(
+    { OUTPUT, MODULE, CONFIG },
+    { OUTPUT: 'dist', MODULE: 'output/worker.js', CONFIG: 'output/wrangler.json' }
+  );
+});
+
+test('the shell derives its layout constants from the Pages package contract', async t => {
+  const scripts = path.dirname(fileURLToPath(import.meta.url));
+  const pagesScripts = path.resolve(scripts, '../../pages/scripts');
+  const root = mkdtempSync(path.join(tmpdir(), 'pages-output-shell-constants-'));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const scratchPages = path.join(root, 'pages', 'scripts');
+  const scratchOutput = path.join(root, 'pages-output', 'scripts');
+  mkdirSync(scratchPages, { recursive: true });
+  mkdirSync(scratchOutput, { recursive: true });
+  for (const name of ['package.mjs', 'pinned.mjs'])
+    copyFileSync(path.join(pagesScripts, name), path.join(scratchPages, name));
+  copyFileSync(path.join(scripts, 'shell.mjs'), path.join(scratchOutput, 'shell.mjs'));
+
+  const packagePath = path.join(scratchPages, 'package.mjs');
+  const original = readFileSync(packagePath, 'utf8');
+  const mutated = original.replace(
+    'export const OUTPUT_CONFIG = `${OUTPUT_DIR}/wrangler.json`;',
+    'export const OUTPUT_CONFIG = `${OUTPUT_DIR}/config.json`;'
+  );
+  assert.notEqual(mutated, original);
+  writeFileSync(packagePath, mutated);
+
+  const shell = await import(pathToFileURL(path.join(scratchOutput, 'shell.mjs')).href);
+  assert.equal(shell.OUTPUT, 'dist');
+  assert.equal(shell.MODULE, 'output/worker.js');
+  assert.equal(shell.CONFIG, 'output/config.json');
+});
 
 test('the committed configuration matches the package', () => {
   assert.deepEqual(shellConfigProblems(packaged(), committed), []);

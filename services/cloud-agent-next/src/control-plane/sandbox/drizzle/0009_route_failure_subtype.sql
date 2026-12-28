@@ -1,0 +1,1 @@
+ALTER TABLE `routes` ADD `failure_subtype` text;

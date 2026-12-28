@@ -1,4 +1,4 @@
-import { TOKEN_CLOCK_SKEW_SECONDS } from '@kilocode/sts-contracts';
+import { ACCESS_TOKEN_ALGORITHM, TOKEN_CLOCK_SKEW_SECONDS } from '@kilocode/sts-contracts';
 import { describe, expect, it } from 'vitest';
 import {
   TOKEN_KEY_CURRENT_MS,
@@ -9,8 +9,11 @@ import {
   advanceKeyRing,
   keepLatestSignedExp,
   keyRingDueAt,
+  PublicTokenJwkSchema,
   publishedKeys,
+  readStoredKeyRing,
   recordSignedExp,
+  TokenKeySchema,
   type GeneratedKey,
   type KeyRing,
 } from '../../src/tokens/key-ring';
@@ -76,7 +79,10 @@ describe('token key ring rotation', () => {
     const switched = await ringAt(published.ring, switchAt, generate);
     expect(switched.changes).toEqual([{ change: 'activated', kid: kid(2), retiredKid: kid(1) }]);
     expect(states(switched.ring)).toEqual({ [kid(1)]: 'retired', [kid(2)]: 'current' });
-    expect(switched.ring.keys.map(key => key.pkcs8)).toEqual([null, 'pkcs8-2']);
+    expect(switched.ring.keys.map(key => ('alg' in key ? key.priv : key.pkcs8))).toEqual([
+      null,
+      'pkcs8-2',
+    ]);
     expect(publishedKeys(switched.ring).map(key => key.kid)).toEqual([kid(1), kid(2)]);
 
     // It leaves the key set once its last token (exp rounded up to the minute) is past the
@@ -169,27 +175,54 @@ describe('emergency key removal', () => {
     expect(states(revoked.ring)).toEqual({ [kid(2)]: 'current' });
   });
 
-  it('drops a next or retired key without touching the current one', async () => {
+  it('drops the overlapping current key when revoking either a next or retired key', async () => {
     const generate = keyFactory();
-    const first = await ringAt({ keys: [] }, START, generate);
-    const published = await ringAt(first.ring, START + 23 * DAY_MS, generate);
+    const initial = await ringAt({ keys: [] }, START, generate);
+    const published = await ringAt(initial.ring, START + 23 * DAY_MS, generate);
     const nextRevoked = await ringAt(published.ring, START + 23 * DAY_MS + 1, generate, [kid(2)]);
-    // A replacement next key is published at once, 7 days ahead.
+    // Revoking `next` also rotates co-resident `current` (`cause: 'same_ring'`) since both live in the same DO storage.
     expect(nextRevoked.revocations).toEqual([
-      { kid: kid(2), state: 'next', cause: 'listed', replacementKid: kid(3) },
+      { kid: kid(1), state: 'current', cause: 'same_ring', replacementKid: kid(3) },
+      { kid: kid(2), state: 'next', cause: 'listed', replacementKid: kid(4) },
     ]);
-    expect(nextRevoked.changes).toEqual([]);
-    expect(nextRevoked.ring.keys.find(key => key.kid === kid(3))?.activatesAt).toBe(
-      START + 23 * DAY_MS + 1 + TOKEN_KEY_PUBLISH_AHEAD_MS
-    );
-    expect(states(nextRevoked.ring)).toEqual({ [kid(1)]: 'current', [kid(3)]: 'next' });
+    expect(states(nextRevoked.ring)).toEqual({ [kid(3)]: 'current', [kid(4)]: 'next' });
 
     const switched = await ringAt(published.ring, START + 30 * DAY_MS, generate);
     const retiredRevoked = await ringAt(switched.ring, START + 30 * DAY_MS + 1, generate, [kid(1)]);
     expect(retiredRevoked.revocations).toEqual([
       { kid: kid(1), state: 'retired', cause: 'listed', replacementKid: null },
+      { kid: kid(2), state: 'current', cause: 'same_ring', replacementKid: kid(5) },
     ]);
-    expect(states(retiredRevoked.ring)).toEqual({ [kid(2)]: 'current' });
+    expect(states(retiredRevoked.ring)).toEqual({ [kid(5)]: 'current' });
+  });
+
+  it('revokes a live successor when a pruned key is emergency-listed later', async () => {
+    const generate = keyFactory();
+    const first = await ringAt({ keys: [] }, START, generate);
+    const published = await ringAt(first.ring, START + 23 * DAY_MS, generate);
+    const switched = await ringAt(published.ring, START + 30 * DAY_MS, generate);
+    const removeAt = START + 30 * DAY_MS + TOKEN_KEY_RETIRED_GRACE_MS;
+    const removed = await ringAt(switched.ring, removeAt, generate);
+    expect(removed.ring.keys.map(key => key.kid)).toEqual([kid(2)]);
+    // The pruned key leaves a non-secret tombstone naming its lifetime.
+    expect(removed.tombstones).toEqual([
+      { kid: kid(1), createdAt: START, retiredAt: START + 30 * DAY_MS },
+    ]);
+    const now = removeAt + DAY_MS;
+    expect(keyRingDueAt(removed.ring, [kid(1)], now, removed.tombstones)).toBe(now);
+    const revoked = await advanceKeyRing(removed.ring, {
+      now,
+      revokedKids: [kid(1)],
+      generate,
+      tombstones: removed.tombstones,
+    });
+    // kid(2) shared storage with the pruned kid(1), so listing kid(1) still condemns it.
+    expect(revoked.revocations).toEqual([
+      { kid: kid(2), state: 'current', cause: 'same_ring', replacementKid: kid(3) },
+    ]);
+    expect(states(revoked.ring)).toEqual({ [kid(3)]: 'current' });
+    // No live key overlaps the pruned key any more, so its tombstone is forgotten.
+    expect(revoked.tombstones).toEqual([]);
   });
 });
 
@@ -208,5 +241,154 @@ describe('signed exp merge', () => {
     live.keys[0].maxExp = 0;
     keepLatestSignedExp(rotation.ring, live);
     expect(rotation.ring.keys.find(key => key.kid === kid(1))?.maxExp).toBe(1_900_000_020);
+  });
+});
+
+describe('ML-DSA-87 (AKP) key-ring rollback floor', () => {
+  it('reads, scrubs retired priv, rotates, and publishes AKP JWKs alongside Ed25519', async () => {
+    const validPub = 'A'.repeat(3456);
+    const stored = {
+      keys: [
+        {
+          kid: kid(1),
+          alg: 'ML-DSA-87' as const,
+          priv: 'stale-retired-priv',
+          pub: validPub,
+          state: 'retired' as const,
+          createdAt: START - 30 * DAY_MS,
+          activatesAt: START - 30 * DAY_MS,
+          retiredAt: START,
+          maxExp: 0,
+        },
+        {
+          kid: kid(2),
+          alg: 'ML-DSA-87' as const,
+          priv: 'active-mldsa-priv',
+          pub: validPub,
+          state: 'current' as const,
+          createdAt: START,
+          activatesAt: START,
+          retiredAt: null,
+          maxExp: 0,
+        },
+        {
+          kid: kid(3),
+          pkcs8: 'pkcs8-3',
+          x: kid(3),
+          state: 'next' as const,
+          createdAt: START + 23 * DAY_MS,
+          activatesAt: START + 30 * DAY_MS,
+          retiredAt: null,
+          maxExp: 0,
+        },
+      ],
+    };
+
+    const { ring, cleaned } = readStoredKeyRing(stored);
+    expect(cleaned).toBe(true);
+    expect(ring.keys[0]).toMatchObject({ kid: kid(1), state: 'retired', priv: null });
+
+    const jwks = publishedKeys(ring);
+    expect(jwks[0]).toEqual({
+      kty: 'AKP',
+      alg: 'ML-DSA-87',
+      pub: validPub,
+      kid: kid(1),
+      use: 'sig',
+    });
+    expect(jwks[2]).toMatchObject({ kty: 'OKP', crv: 'Ed25519', alg: 'EdDSA', kid: kid(3) });
+
+    // Rotating past activatesAt retires the ML-DSA-87 current key and clears its priv.
+    const switched = await ringAt(ring, START + 30 * DAY_MS, keyFactory());
+    const retiredMlDsa = switched.ring.keys.find(k => k.kid === kid(2));
+    expect(retiredMlDsa).toMatchObject({ state: 'retired', priv: null });
+  });
+});
+
+describe('discriminated key lifecycle and shared JWK validation', () => {
+  const validX = 'A'.repeat(43);
+  const activeEd25519 = {
+    kid: kid(1),
+    pkcs8: 'pkcs8-1',
+    x: validX,
+    state: 'next' as const,
+    createdAt: START,
+    activatesAt: START,
+    retiredAt: null,
+    maxExp: 0,
+  };
+
+  it('rejects impossible lifecycle combinations', () => {
+    expect(TokenKeySchema.safeParse(activeEd25519).success).toBe(true);
+    // An active key cannot be retired or lack private material.
+    expect(TokenKeySchema.safeParse({ ...activeEd25519, retiredAt: START }).success).toBe(false);
+    expect(TokenKeySchema.safeParse({ ...activeEd25519, pkcs8: null }).success).toBe(false);
+    // A retired key must carry its retirement timestamp and no private material.
+    expect(
+      TokenKeySchema.safeParse({
+        ...activeEd25519,
+        state: 'retired',
+        retiredAt: null,
+        pkcs8: null,
+      }).success
+    ).toBe(false);
+    expect(
+      TokenKeySchema.safeParse({
+        ...activeEd25519,
+        state: 'retired',
+        retiredAt: START,
+        pkcs8: 'stale-private-material',
+      }).success
+    ).toBe(false);
+    expect(
+      TokenKeySchema.safeParse({
+        ...activeEd25519,
+        state: 'retired',
+        retiredAt: START,
+        pkcs8: null,
+      }).success
+    ).toBe(true);
+  });
+
+  it('validates Ed25519 public JWK x canonically and rejects extra private fields', () => {
+    const jwk = {
+      kty: 'OKP',
+      crv: 'Ed25519',
+      x: validX,
+      kid: 'key-1',
+      alg: ACCESS_TOKEN_ALGORITHM,
+      use: 'sig',
+    };
+    expect(PublicTokenJwkSchema.safeParse(jwk).success).toBe(true);
+    expect(PublicTokenJwkSchema.safeParse({ ...jwk, x: 'short' }).success).toBe(false);
+    expect(PublicTokenJwkSchema.safeParse({ ...jwk, x: 'A'.repeat(42) }).success).toBe(false);
+    expect(PublicTokenJwkSchema.safeParse({ ...jwk, d: 'private-material' }).success).toBe(false);
+  });
+
+  it('cleans legacy stored rings by scrubbing private material and defaulting retiredAt', () => {
+    const legacy = {
+      kid: kid(1),
+      pkcs8: 'legacy-private-key',
+      x: validX,
+      state: 'retired' as const,
+      createdAt: START - 60_000,
+      activatesAt: START - 60_000,
+      maxExp: 0,
+    };
+    const { ring, cleaned } = readStoredKeyRing({ keys: [legacy] });
+    expect(cleaned).toBe(true);
+    expect(ring.keys[0]).toEqual({
+      ...legacy,
+      retiredAt: START - 60_000,
+      pkcs8: null,
+    });
+
+    const nullRetiredAt = readStoredKeyRing({ keys: [{ ...legacy, retiredAt: null }] });
+    expect(nullRetiredAt.cleaned).toBe(true);
+    expect(nullRetiredAt.ring.keys[0]).toMatchObject({ retiredAt: START - 60_000, pkcs8: null });
+
+    expect(() =>
+      readStoredKeyRing({ keys: [{ ...activeEd25519, state: 'current', retiredAt: START }] })
+    ).toThrow();
   });
 });

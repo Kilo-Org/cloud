@@ -5,10 +5,10 @@ import { createLocalHttpScenarioEnvironment } from '../../e2e/e2e-surface-client
 import {
   getSandboxAllocationInstance,
   getSandboxAllocationProvider,
-  getSandboxAllocationResources,
 } from '@kilocode/worker-utils/sandbox-allocation';
 
 const SECRET = 'e2e-internal-secret-0123456789';
+const getBearerToken = async () => 'fixture-control-token';
 
 afterEach(() => {
   vi.useRealTimers();
@@ -38,6 +38,7 @@ describe('createDeployedScenarioEnvironment', () => {
     for (const internalApiSecret of [undefined, '', '   ']) {
       const env = createDeployedScenarioEnvironment({
         surfaceUrl: 'https://worker.test',
+        getBearerToken,
         internalApiSecret,
       });
       expect(env.sessionSandbox).toBeUndefined();
@@ -45,9 +46,19 @@ describe('createDeployedScenarioEnvironment', () => {
     }
   });
 
-  it('adds the HTTP sessionSandbox and callbacks only when surfaceUrl and a secret are present', () => {
+  it('omits the HTTP capabilities without a control-token source', () => {
     const env = createDeployedScenarioEnvironment({
       surfaceUrl: 'https://worker.test',
+      internalApiSecret: SECRET,
+    });
+    expect(env.sessionSandbox).toBeUndefined();
+    expect(env.callbacks).toBeUndefined();
+  });
+
+  it('adds the HTTP sessionSandbox and callbacks with the full surface config', () => {
+    const env = createDeployedScenarioEnvironment({
+      surfaceUrl: 'https://worker.test',
+      getBearerToken,
       internalApiSecret: SECRET,
     });
     expect(env.sessionSandbox).toBeDefined();
@@ -70,7 +81,7 @@ describe('createDeployedScenarioEnvironment', () => {
 
     const env = createDeployedScenarioEnvironment({
       surfaceUrl: 'https://worker.test/',
-      bearerToken: 'token-1',
+      getBearerToken,
       internalApiSecret: SECRET,
     });
     const sink = await env.callbacks?.open();
@@ -87,9 +98,50 @@ describe('createDeployedScenarioEnvironment', () => {
     );
     const readInit = readCall === undefined ? undefined : (readCall[1] as RequestInit);
     expect(readInit?.headers).toMatchObject({
-      Authorization: 'Bearer token-1',
+      Authorization: `Bearer ${await getBearerToken()}`,
       'x-internal-api-key': SECRET,
     });
+  });
+
+  it('bounds callback cleanup when the control-token refresh stalls', async () => {
+    const fetchMock = vi.fn(async (_url: string | URL, init?: RequestInit) => {
+      if (init?.method === 'POST') {
+        return Response.json({
+          token: 'token-9',
+          callbackUrl: 'https://worker.test/__e2e/callbacks/token-9',
+        });
+      }
+      return new Response(null, { status: 204 });
+    });
+    vi.stubGlobal('fetch', fetchMock);
+
+    const stalled = Promise.withResolvers<string>();
+    let tokenCalls = 0;
+    const stallAfterMint = (): Promise<string> => {
+      tokenCalls += 1;
+      return tokenCalls === 1 ? Promise.resolve('fixture-control-token') : stalled.promise;
+    };
+    const deadline = new AbortController();
+    const timeout = vi.spyOn(AbortSignal, 'timeout').mockReturnValue(deadline.signal);
+
+    try {
+      const env = createLocalHttpScenarioEnvironment({
+        surfaceUrl: 'https://worker.test',
+        getBearerToken: stallAfterMint,
+        internalApiSecret: SECRET,
+      });
+      const sink = await env.callbacks!.open();
+      const closing = sink.close();
+      // The token refresh is still pending: the deadline bounds cleanup now,
+      // so the DELETE never starts.
+      deadline.abort(new Error('cleanup deadline exceeded'));
+
+      await expect(closing).rejects.toThrow(/cleanup deadline exceeded/);
+      expect(timeout).toHaveBeenCalledTimes(1);
+      expect(fetchMock).toHaveBeenCalledTimes(1);
+    } finally {
+      timeout.mockRestore();
+    }
   });
 
   it('reads physical provider refs from the surface allocation route with the internal key', async () => {
@@ -105,7 +157,7 @@ describe('createDeployedScenarioEnvironment', () => {
 
     const env = createDeployedScenarioEnvironment({
       surfaceUrl: 'https://worker.test/',
-      bearerToken: 'token-1',
+      getBearerToken,
       internalApiSecret: SECRET,
     });
     const container = await env.sessionSandbox?.currentContainer({
@@ -117,7 +169,7 @@ describe('createDeployedScenarioEnvironment', () => {
     const [url, init] = fetchMock.mock.calls[0] as [string, RequestInit];
     expect(url).toBe('https://worker.test/__e2e/inspect/allocation/agent_1');
     expect(init.headers).toMatchObject({
-      Authorization: 'Bearer token-1',
+      Authorization: `Bearer ${await getBearerToken()}`,
       'x-internal-api-key': SECRET,
     });
   });
@@ -138,7 +190,7 @@ describe('createDeployedScenarioEnvironment', () => {
 
     const env = createDeployedScenarioEnvironment({
       surfaceUrl: 'https://worker.test/',
-      bearerToken: 'token-1',
+      getBearerToken,
       internalApiSecret: SECRET,
     });
     const pending = env.sessionSandbox!.waitForContainer({
@@ -165,9 +217,9 @@ describe('createDeployedScenarioEnvironment', () => {
 
     const env = createDeployedScenarioEnvironment({
       surfaceUrl: 'https://worker.test/',
-      bearerToken: 'token-1',
+      getBearerToken,
       internalApiSecret: SECRET,
-      expectedAllocation: 'vercel-small',
+      expectedAllocation: 'cloudflare-containers-standard-3',
     });
 
     await expect(
@@ -176,7 +228,7 @@ describe('createDeployedScenarioEnvironment', () => {
         kiloSessionId: 'ses_1',
         timeoutMs: 5_000,
       })
-    ).rejects.toThrow(/did not match the requested "vercel"/);
+    ).rejects.toThrow(/did not match the requested "cloudflare-containers"/);
   });
 
   it('passes the boot wait when the observed provider matches the requested allocation', async () => {
@@ -184,8 +236,8 @@ describe('createDeployedScenarioEnvironment', () => {
       Response.json({
         logicalSandboxId: 'usr-123456789abc',
         physicalProviderRef: 'provider-ref-9',
-        provider: 'vercel',
-        configuration: { provider: 'vercel', resources: { vcpus: 2, memory: 4096 } },
+        provider: 'cloudflare-containers',
+        configuration: { provider: 'cloudflare-containers', instance: 'standard-3' },
         physicalState: 'running',
       })
     );
@@ -193,9 +245,9 @@ describe('createDeployedScenarioEnvironment', () => {
 
     const env = createDeployedScenarioEnvironment({
       surfaceUrl: 'https://worker.test/',
-      bearerToken: 'token-1',
+      getBearerToken,
       internalApiSecret: SECRET,
-      expectedAllocation: 'vercel-small',
+      expectedAllocation: 'cloudflare-containers-standard-3',
     });
 
     await expect(
@@ -220,7 +272,7 @@ describe('createDeployedScenarioEnvironment', () => {
 
     const env = createDeployedScenarioEnvironment({
       surfaceUrl: 'https://worker.test/',
-      bearerToken: 'token-1',
+      getBearerToken,
       internalApiSecret: SECRET,
     });
 
@@ -233,8 +285,6 @@ describe('createDeployedScenarioEnvironment', () => {
   });
 
   it.each([
-    ['vercel-small', 'vercel-large'],
-    ['vercel-large', 'vercel-small'],
     ['cloudflare-containers-standard-3', 'cloudflare-containers-standard-4'],
     ['cloudflare-containers-standard-4', 'cloudflare-containers-standard-3'],
   ] as const)('rejects requested %s when the pin selects %s', async (requested, observed) => {
@@ -246,10 +296,7 @@ describe('createDeployedScenarioEnvironment', () => {
           logicalSandboxId: 'usr-123456789abc',
           physicalProviderRef: 'provider-ref-9',
           provider,
-          configuration:
-            provider === 'vercel'
-              ? { provider, resources: getSandboxAllocationResources(observed) }
-              : { provider, instance: getSandboxAllocationInstance(observed) },
+          configuration: { provider, instance: getSandboxAllocationInstance(observed) },
           physicalState: 'running',
         })
       )
@@ -261,6 +308,7 @@ describe('createDeployedScenarioEnvironment', () => {
     ]) {
       const env = createEnvironment({
         surfaceUrl: 'https://worker.test',
+        getBearerToken,
         internalApiSecret: SECRET,
         expectedAllocation: requested,
       });
@@ -280,41 +328,37 @@ describe('createDeployedScenarioEnvironment', () => {
     }
   });
 
-  it.each([
-    'vercel-small',
-    'vercel-large',
-    'cloudflare-containers-standard-3',
-    'cloudflare-containers-standard-4',
-  ] as const)('accepts matching persisted configuration for %s', async requested => {
-    const provider = getSandboxAllocationProvider(requested);
-    vi.stubGlobal(
-      'fetch',
-      vi.fn(async () =>
-        Response.json({
-          logicalSandboxId: 'usr-123456789abc',
-          physicalProviderRef: 'provider-ref-9',
-          provider,
-          configuration:
-            provider === 'vercel'
-              ? { provider, resources: getSandboxAllocationResources(requested) }
-              : { provider, instance: getSandboxAllocationInstance(requested) },
-          physicalState: 'running',
+  it.each(['cloudflare-containers-standard-3', 'cloudflare-containers-standard-4'] as const)(
+    'accepts matching persisted configuration for %s',
+    async requested => {
+      const provider = getSandboxAllocationProvider(requested);
+      vi.stubGlobal(
+        'fetch',
+        vi.fn(async () =>
+          Response.json({
+            logicalSandboxId: 'usr-123456789abc',
+            physicalProviderRef: 'provider-ref-9',
+            provider,
+            configuration: { provider, instance: getSandboxAllocationInstance(requested) },
+            physicalState: 'running',
+          })
+        )
+      );
+      const env = createDeployedScenarioEnvironment({
+        surfaceUrl: 'https://worker.test',
+        getBearerToken,
+        internalApiSecret: SECRET,
+        expectedAllocation: requested,
+      });
+      await expect(
+        env.sessionSandbox!.waitForContainer({
+          cloudAgentSessionId: 'workspace_1',
+          kiloSessionId: 'ses_1',
+          timeoutMs: 5_000,
         })
-      )
-    );
-    const env = createDeployedScenarioEnvironment({
-      surfaceUrl: 'https://worker.test',
-      internalApiSecret: SECRET,
-      expectedAllocation: requested,
-    });
-    await expect(
-      env.sessionSandbox!.waitForContainer({
-        cloudAgentSessionId: 'workspace_1',
-        kiloSessionId: 'ses_1',
-        timeoutMs: 5_000,
-      })
-    ).resolves.toBe('provider-ref-9');
-  });
+      ).resolves.toBe('provider-ref-9');
+    }
+  );
 
   it.each([undefined, null])('fails closed on a missing configuration: %s', async configuration => {
     vi.stubGlobal(
@@ -323,7 +367,7 @@ describe('createDeployedScenarioEnvironment', () => {
         Response.json({
           logicalSandboxId: 'usr-123456789abc',
           physicalProviderRef: 'provider-ref-9',
-          provider: 'vercel',
+          provider: 'cloudflare-containers',
           configuration,
           physicalState: 'running',
         })
@@ -331,8 +375,9 @@ describe('createDeployedScenarioEnvironment', () => {
     );
     const env = createDeployedScenarioEnvironment({
       surfaceUrl: 'https://worker.test',
+      getBearerToken,
       internalApiSecret: SECRET,
-      expectedAllocation: 'vercel-small',
+      expectedAllocation: 'cloudflare-containers-standard-3',
     });
     await expect(
       env.sessionSandbox!.currentContainer({
@@ -349,14 +394,15 @@ describe('createDeployedScenarioEnvironment', () => {
         Response.json({
           logicalSandboxId: 'usr-123456789abc',
           physicalProviderRef: 'provider-ref-9',
-          provider: 'vercel',
-          configuration: { provider: 'vercel', resources: { vcpus: 99, memory: 1 } },
+          provider: 'cloudflare-containers',
+          configuration: { provider: 'cloudflare-containers', instance: 'standard-99' },
           physicalState: 'running',
         })
       )
     );
     const env = createDeployedScenarioEnvironment({
       surfaceUrl: 'https://worker.test',
+      getBearerToken,
       internalApiSecret: SECRET,
     });
     await expect(
@@ -379,7 +425,7 @@ describe('createDeployedScenarioEnvironment', () => {
 
     const env = createDeployedScenarioEnvironment({
       surfaceUrl: 'https://worker.test/',
-      bearerToken: 'token-1',
+      getBearerToken,
       internalApiSecret: SECRET,
     });
 
@@ -403,9 +449,9 @@ describe('createDeployedScenarioEnvironment', () => {
 
     const env = createDeployedScenarioEnvironment({
       surfaceUrl: 'https://worker.test/',
-      bearerToken: 'token-1',
+      getBearerToken,
       internalApiSecret: SECRET,
-      expectedAllocation: 'vercel-small',
+      expectedAllocation: 'cloudflare-containers-standard-3',
     });
 
     await expect(
@@ -435,8 +481,8 @@ describe('createDeployedScenarioEnvironment', () => {
       return Response.json({
         logicalSandboxId: 'usr-123456789abc',
         physicalProviderRef: 'provider-ref-9',
-        provider: 'vercel',
-        configuration: { provider: 'vercel', resources: { vcpus: 2, memory: 4096 } },
+        provider: 'cloudflare-containers',
+        configuration: { provider: 'cloudflare-containers', instance: 'standard-3' },
         physicalState: 'running',
       });
     });
@@ -444,9 +490,9 @@ describe('createDeployedScenarioEnvironment', () => {
 
     const env = createDeployedScenarioEnvironment({
       surfaceUrl: 'https://worker.test/',
-      bearerToken: 'token-1',
+      getBearerToken,
       internalApiSecret: SECRET,
-      expectedAllocation: 'vercel-small',
+      expectedAllocation: 'cloudflare-containers-standard-3',
     });
     const pending = env.sessionSandbox!.waitForContainer({
       cloudAgentSessionId: 'agent_1',

@@ -1,19 +1,24 @@
 import {
-  accountSecurityPushCopy,
-  genericPushContentForPushData,
   SECURITY_FINDING_PUSH_TITLE_KEYS,
   SECURITY_LIFECYCLE_I18N_KEY,
-  securityFindingSeverityLabel,
   type DispatchPushInput,
   type DispatchPushOutcome,
   type InternalDispatchRequest,
   type PerRecipientResult,
 } from '@kilocode/notifications';
+import {
+  accountSecurityPushCopy,
+  genericPushContentForPushData,
+  pushFallbackCopy,
+} from '@kilocode/notifications/i18n';
 
 import {
   DEFAULT_USER_NOTIFICATION_PREFERENCES,
+  isPushDataPreferenceEnabled,
   type UserNotificationPreferences,
 } from './cloud-agent-session-push';
+import { classifyDispatchError } from './dispatch-error';
+import { agentBriefingIdempotencyKey } from './push-idempotency';
 
 type RecipientDOStub = {
   dispatchPush: (input: DispatchPushInput) => Promise<DispatchPushOutcome>;
@@ -22,32 +27,13 @@ type RecipientDOStub = {
 export type InternalDispatchDeps = {
   getRecipientDOStub: (userId: string) => RecipientDOStub;
   /**
-   * Read the per-recipient notification preferences. Throw = fail-closed
-   * (suppress the recipient without calling dispatchPush). `null` = successful
-   * read with no row → default-on for every category.
+   * Read the notification preferences for a batch of recipients in one query.
+   * Throw = fail-closed (suppress every recipient without calling dispatchPush).
+   * Recipients missing from the returned Map have no row yet → default-on for
+   * every category.
    */
-  readPreferences: (userId: string) => Promise<UserNotificationPreferences | null>;
+  readPreferencesBatch: (userIds: string[]) => Promise<Map<string, UserNotificationPreferences>>;
 };
-
-/**
- * The stored title for a security finding push, which the reader shows verbatim
- * when the catalog key does not resolve. The level comes from the same lookup
- * the catalog path uses, so the fallback and the translated copy spell it the
- * same way, and a level this build does not know stays raw.
- */
-function securityFindingTitle(
-  notificationKind: 'new_finding' | 'sla_warning' | 'sla_breach',
-  severity: string
-): string {
-  switch (notificationKind) {
-    case 'new_finding':
-      return `New security finding (${securityFindingSeverityLabel('en', severity)})`;
-    case 'sla_warning':
-      return 'SLA warning';
-    case 'sla_breach':
-      return 'SLA breach';
-  }
-}
 
 function buildDispatchInput(userId: string, input: InternalDispatchRequest): DispatchPushInput {
   switch (input.kind) {
@@ -55,7 +41,7 @@ function buildDispatchInput(userId: string, input: InternalDispatchRequest): Dis
       return {
         userId,
         presenceContext: null,
-        idempotencyKey: `agent-briefing:${input.localDate}`,
+        idempotencyKey: agentBriefingIdempotencyKey(input.localDate),
         agentBriefing: { localDate: input.localDate, expiresAt: input.expiresAt },
         badge: null,
         push: {
@@ -71,29 +57,29 @@ function buildDispatchInput(userId: string, input: InternalDispatchRequest): Dis
           priority: 'default',
         },
       } satisfies DispatchPushInput;
-    case 'low_balance':
+    case 'low_balance': {
+      const i18nKey = 'internal.lowBalance';
+      const i18nParams = {
+        organizationName: input.organizationName,
+        minimumBalanceUsd: String(input.minimumBalanceUsd),
+      };
+      const data = { type: 'low_balance' as const, organizationId: input.organizationId };
       return {
         userId,
         presenceContext: null,
         idempotencyKey: `low-balance:${input.organizationId}`,
         badge: null,
         push: {
-          title: 'Low balance alert',
-          body: `${input.organizationName} balance fell below $${input.minimumBalanceUsd}`,
-          i18nKey: 'internal.lowBalance',
-          i18nParams: {
-            organizationName: input.organizationName,
-            minimumBalanceUsd: String(input.minimumBalanceUsd),
-          },
-          data: {
-            type: 'low_balance',
-            organizationId: input.organizationId,
-          },
+          ...pushFallbackCopy({ data, i18nKey, i18nParams }),
+          i18nKey,
+          i18nParams,
+          data,
           sound: 'default',
           priority: 'high',
         },
       } satisfies DispatchPushInput;
-    case 'spend_alert':
+    }
+    case 'spend_alert': {
       // One alert per firing episode, even with several recipients: the owner's
       // contacts must not get a second push for the same crossing, but a
       // condition that clears and crosses again inside the DO's idempotency
@@ -101,30 +87,43 @@ function buildDispatchInput(userId: string, input: InternalDispatchRequest): Dis
       // episode, so the key differs between two crossings; the amount is not
       // part of the identity so a re-evaluated sweep with a slightly different
       // total still dedupes.
+      const i18nKey = 'internal.spendAlert';
+      const i18nParams = {
+        scopeName: input.scopeName,
+        amountUsd: String(input.amountUsd),
+      };
+      const data = {
+        type: 'spend_alert' as const,
+        scope: input.scope,
+        ...(input.organizationId !== undefined ? { organizationId: input.organizationId } : {}),
+      };
       return {
         userId,
         presenceContext: null,
         idempotencyKey: `spend-alert:${input.scope}:${input.organizationId ?? 'personal'}:${input.alertKind}:${input.thresholdUsd}:${input.dedupeKey}`,
         badge: null,
         push: {
-          title: 'Spend alert',
-          body: `${input.scopeName} spend crossed $${input.amountUsd}`,
-          i18nKey: 'internal.spendAlert',
-          i18nParams: {
-            scopeName: input.scopeName,
-            amountUsd: String(input.amountUsd),
-          },
-          data: {
-            type: 'spend_alert',
-            scope: input.scope,
-            ...(input.organizationId !== undefined ? { organizationId: input.organizationId } : {}),
-          },
+          ...pushFallbackCopy({ data, i18nKey, i18nParams }),
+          i18nKey,
+          i18nParams,
+          data,
           sound: 'default',
           priority: 'high',
         },
       } satisfies DispatchPushInput;
+    }
     case 'security_finding': {
-      const title = securityFindingTitle(input.notificationKind, input.severity);
+      const i18nKey = SECURITY_FINDING_PUSH_TITLE_KEYS[input.notificationKind];
+      const i18nParams = {
+        severity: input.severity,
+        findingTitle: input.title,
+        repoFullName: input.repoFullName,
+      };
+      const data = {
+        type: 'security_finding' as const,
+        findingId: input.findingId,
+        scope: input.scope,
+      };
       return {
         userId,
         presenceContext: null,
@@ -137,51 +136,44 @@ function buildDispatchInput(userId: string, input: InternalDispatchRequest): Dis
           : `security-finding:${input.notificationId}`,
         badge: null,
         push: {
-          title,
-          body: `${input.title} in ${input.repoFullName}`,
-          i18nKey: SECURITY_FINDING_PUSH_TITLE_KEYS[input.notificationKind],
-          i18nParams: {
-            severity: input.severity,
-            findingTitle: input.title,
-            repoFullName: input.repoFullName,
-          },
-          data: {
-            type: 'security_finding',
-            findingId: input.findingId,
-            scope: input.scope,
-          },
+          ...pushFallbackCopy({ data, i18nKey, i18nParams }),
+          i18nKey,
+          i18nParams,
+          data,
           sound: 'default',
           priority: 'high',
         },
       } satisfies DispatchPushInput;
     }
-    case 'security_lifecycle':
+    case 'security_lifecycle': {
       // Lifecycle events carry no finding title/severity, so the full-preview
       // copy matches the generic preview copy in `push-copy.ts`: a status
       // update, never the "finding needs attention" body.
+      const i18nKey = SECURITY_LIFECYCLE_I18N_KEY;
+      const data = {
+        type: 'security_lifecycle' as const,
+        event: input.event,
+        findingId: input.findingId,
+        scope: input.scope,
+        ...(input.remediationId !== undefined ? { remediationId: input.remediationId } : {}),
+        ...(input.prUrl !== undefined ? { prUrl: input.prUrl } : {}),
+      };
       return {
         userId,
         presenceContext: null,
         idempotencyKey: `security-lifecycle:${input.findingId}:${input.event}:${input.remediationId ?? 'none'}`,
         badge: null,
         push: {
-          title: 'Kilo',
-          body: 'A security check has an update',
+          ...pushFallbackCopy({ data, i18nKey }),
           // The catalog mapping reads this key, so the payload and the shared
           // copy entries cannot drift apart.
-          i18nKey: SECURITY_LIFECYCLE_I18N_KEY,
-          data: {
-            type: 'security_lifecycle',
-            event: input.event,
-            findingId: input.findingId,
-            scope: input.scope,
-            ...(input.remediationId !== undefined ? { remediationId: input.remediationId } : {}),
-            ...(input.prUrl !== undefined ? { prUrl: input.prUrl } : {}),
-          },
+          i18nKey,
+          data,
           sound: 'default',
           priority: 'high',
         },
       } satisfies DispatchPushInput;
+    }
     case 'account_security':
       // The producer's key already names the event (a credential id, a
       // request id, or a time bucket), so a repeated dispatch of one event is
@@ -202,43 +194,12 @@ function buildDispatchInput(userId: string, input: InternalDispatchRequest): Dis
   }
 }
 
-function categoryEnabled(
-  prefs: UserNotificationPreferences,
-  kind: Exclude<InternalDispatchRequest['kind'], 'agent_briefing' | 'account_security'>
-): boolean {
-  switch (kind) {
-    case 'low_balance':
-      return prefs.balanceAlertsEnabled;
-    case 'spend_alert':
-      return prefs.spendAlertsEnabled;
-    case 'security_finding':
-    case 'security_lifecycle':
-      return prefs.securityFindingsEnabled;
-  }
-}
-
 /** Narrow DO outcomes that cannot occur with null presence / no rate limit. */
 function mapOutcome(kind: DispatchPushOutcome['kind']): PerRecipientResult['outcome'] {
   if (kind === 'suppressed_presence' || kind === 'suppressed_rate_limit') {
     return 'failed';
   }
   return kind;
-}
-
-/**
- * Reduce a DO failure message to a stable, content-free classification. The
- * raw message can carry upstream detail (an Expo response excerpt, a database
- * error string) that must not cross into client logs or Sentry; the token is
- * what the dispatch client aggregates and alerts on.
- */
-function classifyDispatchError(error: string): string {
-  if (error.startsWith('Expo rejected')) return 'expo_ticket_rejected';
-  if (error === 'Briefing eligibility read failed') return 'eligibility_read_failed';
-  if (error.startsWith('Accepted push bookkeeping failed')) return 'delivery_bookkeeping_failed';
-  if (error === 'Expo returned no classified push ticket outcomes') {
-    return 'unclassified_ticket_outcome';
-  }
-  return 'send_failed';
 }
 
 /**
@@ -291,26 +252,38 @@ export async function dispatchInternalPushCore(
     recipients.push(input.recipientUserId);
   }
 
+  if (recipients.length === 0) {
+    return { perRecipient: [] };
+  }
+
   const kind = input.kind;
+
+  let preferences: Map<string, UserNotificationPreferences> | undefined;
+  if (kind !== 'account_security') {
+    try {
+      preferences = await deps.readPreferencesBatch(recipients);
+    } catch {
+      return {
+        perRecipient: recipients.map(userId => ({
+          userId,
+          outcome: 'failed',
+          reason: 'preference_read_failed',
+        })),
+      };
+    }
+  }
 
   const results = await Promise.allSettled(
     recipients.map(async (userId): Promise<Omit<PerRecipientResult, 'userId'>> => {
+      const dispatchInput = buildDispatchInput(userId, input);
       if (kind !== 'account_security') {
-        let prefs: UserNotificationPreferences;
-        try {
-          const row = await deps.readPreferences(userId);
-          prefs = row ?? DEFAULT_USER_NOTIFICATION_PREFERENCES;
-        } catch {
-          return { outcome: 'failed', reason: 'preference_read_failed' };
-        }
-
-        if (!categoryEnabled(prefs, kind)) {
+        const prefs = preferences?.get(userId) ?? DEFAULT_USER_NOTIFICATION_PREFERENCES;
+        if (!isPushDataPreferenceEnabled(prefs, dispatchInput.push.data)) {
           return { outcome: 'suppressed_preference' };
         }
       }
 
       const stub = deps.getRecipientDOStub(userId);
-      const dispatchInput = buildDispatchInput(userId, input);
       const outcome = await stub.dispatchPush(dispatchInput);
       if (outcome.kind === 'failed') {
         const reason = classifyDispatchError(outcome.error);

@@ -2815,6 +2815,127 @@ describe('membership removal authority', () => {
     expect(secondEntry.revokedBefore).toBeGreaterThanOrEqual(orgOEntry.revokedBefore);
   });
 
+  it('revokes org-scoped tokens minted from a personal kilo-mobile grant without revoking the personal grant or other orgs', async () => {
+    const member = await insertAccount(owner);
+    const orgO = randomUUID();
+    const orgP = randomUUID();
+    authorityFixture
+      .organization(orgO)
+      .policy(orgO, 'off')
+      .member(member, orgO, 'member')
+      .organization(orgP)
+      .policy(orgP, 'off')
+      .member(member, orgP, 'member');
+
+    // No browser session and no kilo-cli grant: only a live personal kilo-mobile refresh grant.
+    const device = await owner.query<{ id: string }>(
+      `INSERT INTO uts.device_sessions (account_id, client_class, device_label, platform, auth_time, amr)
+       VALUES ($1, 'mobile', 'phone', 'ios', now(), '{passkey}') RETURNING id`,
+      [member]
+    );
+    const personalGrantId = randomUUID();
+    const tokenHash = randomBytes(32);
+    const jkt = randomBytes(32);
+    const scopes = [
+      KILO_API_UTS_SCOPES.cloudAgentSessionsRead,
+      KILO_API_UTS_SCOPES.codeReviewsWrite,
+      KILO_API_PROFILE_READ_SCOPE,
+    ].sort();
+    await owner.query(
+      `INSERT INTO uts.refresh_grants (id, account_id, device_session_id, client_id, client_class,
+         token_hash, dpop_jkt, allowed_scopes, org_id, idle_expires_at, expires_at)
+       VALUES ($1, $2, $3, 'kilo-mobile', 'mobile', $4, $5, $6::text[], NULL,
+         now() + interval '60 days', now() + interval '365 days')`,
+      [personalGrantId, member, device.rows[0].id, tokenHash, jkt, scopes]
+    );
+
+    const orgOMint = await grants.refreshFirstParty({
+      environment,
+      tokenHash,
+      grantId: personalGrantId,
+      clientId: 'kilo-mobile',
+      proof: proofOf(jkt),
+      requestedOrgId: orgO,
+      scopes: [KILO_API_UTS_SCOPES.codeReviewsWrite],
+      resources: ['kilo-api'],
+    });
+    if (orgOMint.outcome !== 'issued') throw new Error(`expected issued, got ${orgOMint.outcome}`);
+    expect(orgOMint.orgId).toBe(orgO);
+    expect(orgOMint.mintTime).toBeInstanceOf(Date);
+
+    const orgPMint = await grants.refreshFirstParty({
+      environment,
+      tokenHash,
+      grantId: personalGrantId,
+      clientId: 'kilo-mobile',
+      proof: proofOf(jkt),
+      requestedOrgId: orgP,
+      scopes: [KILO_API_UTS_SCOPES.cloudAgentSessionsRead],
+      resources: ['kilo-api'],
+    });
+    expect(orgPMint).toMatchObject({ outcome: 'issued', orgId: orgP });
+
+    authorityFixture.removeMember(member, orgO);
+    const removed = await membership(member, orgO, 'removed');
+    if (removed.outcome !== 'applied') throw new Error(`expected applied, got ${removed.outcome}`);
+
+    const orgOKey = await orgMembershipRevocationKey(member, orgO);
+    const orgPKey = await orgMembershipRevocationKey(member, orgP);
+    const orgOEntry = removed.feedEntries.find(
+      entry => entry.kind === 'subject' && entry.id === orgOKey
+    );
+    expect(orgOEntry).toBeDefined();
+    if (!orgOEntry || orgOEntry.kind !== 'subject') throw new Error('expected subject cutoff');
+    if (orgOMint.mintTime === undefined) throw new Error('expected mintTime on silent org mint');
+    const mintIatSeconds = Math.floor(orgOMint.mintTime.getTime() / 1000);
+    const wire = JSON.parse(serializeList(removed.feedEntries).text) as {
+      revoked_before: Record<string, number>;
+      revoked_sids: string[];
+    };
+    expect(wire.revoked_before[orgOKey]).toBeGreaterThanOrEqual(mintIatSeconds);
+    expect(wire.revoked_before[member]).toBeUndefined();
+    expect(wire.revoked_before[orgPKey]).toBeUndefined();
+    expect(wire.revoked_sids).not.toContain(personalGrantId);
+
+    // Personal grant stays active; personal and org-P refreshes keep working while org-O is denied.
+    expect(await orgStatuses(member)).toEqual({ [personalGrantId]: 'active' });
+    expect(
+      await grants.refreshFirstParty({
+        environment,
+        tokenHash,
+        grantId: personalGrantId,
+        clientId: 'kilo-mobile',
+        proof: proofOf(jkt),
+        scopes: [KILO_API_PROFILE_READ_SCOPE],
+        resources: ['kilo-api'],
+      })
+    ).toMatchObject({ outcome: 'issued', orgId: null });
+    expect(
+      await grants.refreshFirstParty({
+        environment,
+        tokenHash,
+        grantId: personalGrantId,
+        clientId: 'kilo-mobile',
+        proof: proofOf(jkt),
+        requestedOrgId: orgP,
+        scopes: [KILO_API_UTS_SCOPES.cloudAgentSessionsRead],
+        resources: ['kilo-api'],
+      })
+    ).toMatchObject({ outcome: 'issued', orgId: orgP });
+    expect(
+      await grants.refreshFirstParty({
+        environment,
+        tokenHash,
+        grantId: personalGrantId,
+        clientId: 'kilo-mobile',
+        proof: proofOf(jkt),
+        requestedOrgId: orgO,
+        scopes: [KILO_API_UTS_SCOPES.codeReviewsWrite],
+        resources: ['kilo-api'],
+      })
+    ).toEqual({ outcome: 'org_denied' });
+  });
+
   async function oidcPolicy(createdBy: string, orgId: string, name: string) {
     const botUserId = `bot-sa-${randomUUID()}`;
     const { rows } = await owner.query<{ id: string }>(

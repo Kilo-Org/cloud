@@ -1,3 +1,4 @@
+import { normalizeOrganizationId } from '@kilocode/app-shared/organizations';
 import {
   audienceOfScope,
   FirstPartyRefreshTokenSchema,
@@ -279,13 +280,19 @@ function accessTokenClaims(token: string) {
   return parseResponse(UtsClientAccessTokenClaimsSchema, body);
 }
 
-export function readScopedTokens(response: TokenResponse, expectedScopes: readonly string[]) {
+export function readScopedTokens(
+  response: TokenResponse,
+  expectedScopes: readonly string[],
+  expectedOrgId: string | null = null
+) {
   const { issuer, environment } = mobileUtsConfig();
+  const expectedOrg = expectedOrgId === null ? null : normalizeOrganizationId(expectedOrgId);
   const received = new Map<string, Token>();
   const now = Date.now();
   let subject: { userId: string; grantId: string } | undefined = undefined;
   for (const token of response.issued_tokens) {
     const claims = accessTokenClaims(token.access_token);
+    const claimOrg = claims.org === undefined ? null : normalizeOrganizationId(claims.org);
     const expiresAt = Math.min(claims.exp * 1000, now + token.expires_in * 1000);
     if (
       claims.iss !== issuer ||
@@ -294,8 +301,8 @@ export function readScopedTokens(response: TokenResponse, expectedScopes: readon
       claims.aud !== token.audience ||
       claims.scope !== token.scope ||
       !claims.sid ||
-      // The mobile grant is personal, so a minted token carries no organization.
-      (claims.org ?? null) !== null ||
+      // Personal refreshes carry no organization; silent org refreshes must match the requested org.
+      claimOrg !== expectedOrg ||
       claims.act !== undefined ||
       claims.bot_user ||
       claims.req !== undefined ||

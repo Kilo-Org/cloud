@@ -2,6 +2,7 @@ import { createHash } from 'node:crypto';
 import { TOKEN_CLOCK_SKEW_SECONDS } from '@kilocode/sts-contracts';
 import {
   KILO_CLI_CLIENT_ID,
+  KILO_MOBILE_CLIENT_ID,
   UTS_AUTHORITY_KIND_MEMBERSHIP_REMOVED,
   UTS_WORKFLOW_TOKEN_MAX_LIFETIME_SECONDS,
   isServiceAccountUserId,
@@ -664,18 +665,20 @@ export async function syncMembershipRemoval(
       ON CONFLICT (id) DO NOTHING
     `);
 
-    // Personal `kilo-cli` refresh grants and browser sessions can mint org-scoped access tokens
-    // carrying their personal `sid` without binding the grant/session row to `orgId`. Do not
-    // revoke those personal credentials (that would log the user out of personal and other-org
-    // sessions); instead publish a `(subject, orgId)` `revoked_before` cutoff in the deferred
-    // feed phase whenever any live personal credential could have minted an unexpired token.
+    // Personal `kilo-cli` and `kilo-mobile` primary refresh grants and browser sessions can mint
+    // org-scoped access tokens carrying their personal `sid` without binding the grant/session row
+    // to `orgId`. Do not revoke those personal credentials (that would log the user out of
+    // personal and other-org sessions); instead publish a `(subject, orgId)` `revoked_before`
+    // cutoff in the deferred feed phase whenever any live personal credential could have minted an
+    // unexpired token.
     const { rows: personalCreds } = await tx.execute<{ present: boolean }>(sql`
       SELECT (
         EXISTS (
           SELECT 1 FROM ${refreshGrants} AS g
           WHERE g.account_id = ${subject}
             AND g.org_id IS NULL
-            AND g.client_id = ${KILO_CLI_CLIENT_ID}
+            AND g.parent_grant_id IS NULL
+            AND g.client_id IN (${KILO_CLI_CLIENT_ID}, ${KILO_MOBILE_CLIENT_ID})
             AND g.status = 'active'
             AND g.idle_expires_at > ${grantFeedCutoff}
             AND g.expires_at > ${grantFeedCutoff}

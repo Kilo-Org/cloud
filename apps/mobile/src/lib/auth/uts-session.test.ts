@@ -1729,3 +1729,178 @@ describe('ensureMobileGrantRestored grant refusal', () => {
     remove();
   });
 });
+
+describe('organization-bound mobileAccessToken minting', () => {
+  const orgA = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa';
+  const orgB = 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb';
+
+  it('sends canonical lowercase org, keeps single-scope renewal, and isolates cache per org and personal slot', async () => {
+    const epoch = currentAuthEpoch();
+    publishMobileGrant(newSession(), epoch);
+    deps.requestUtsTokens.mockImplementation((_k: string, params: URLSearchParams) => {
+      const scopes = (params.get('scope') ?? '').split(' ').filter(Boolean);
+      const requestedOrg = params.get('org') ?? undefined;
+      return Promise.resolve(issued(scopes, 'development', requestedOrg));
+    });
+
+    const personalToken = await mobileAccessToken(CLOUD_AGENT_SESSIONS_READ_SCOPE, origin, epoch);
+    const orgAToken = await mobileAccessToken(CLOUD_AGENT_SESSIONS_READ_SCOPE, origin, epoch, {
+      organizationId: orgA.toUpperCase(),
+    });
+    const orgATokenCached = await mobileAccessToken(
+      CLOUD_AGENT_SESSIONS_READ_SCOPE,
+      origin,
+      epoch,
+      {
+        organizationId: orgA,
+      }
+    );
+    const orgBToken = await mobileAccessToken(CLOUD_AGENT_SESSIONS_READ_SCOPE, origin, epoch, {
+      organizationId: orgB,
+    });
+
+    expect(orgATokenCached).toBe(orgAToken);
+    expect(orgAToken).not.toBe(personalToken);
+    expect(orgBToken).not.toBe(orgAToken);
+    expect(orgBToken).not.toBe(personalToken);
+    expect(deps.requestUtsTokens).toHaveBeenCalledTimes(3);
+
+    const orgACall = deps.requestUtsTokens.mock.calls[1]?.[1] as URLSearchParams;
+    expect(orgACall.get('org')).toBe(orgA);
+    expect(orgACall.get('scope')).toBe(CLOUD_AGENT_SESSIONS_READ_SCOPE);
+    const orgBCall = deps.requestUtsTokens.mock.calls[2]?.[1] as URLSearchParams;
+    expect(orgBCall.get('org')).toBe(orgB);
+    expect(orgBCall.get('scope')).toBe(CLOUD_AGENT_SESSIONS_READ_SCOPE);
+  });
+
+  it('coalesces concurrent renewals for the same (scope, org) without coalescing across orgs or personal', async () => {
+    const epoch = currentAuthEpoch();
+    publishMobileGrant(newSession(), epoch);
+    const orgADeferred = Promise.withResolvers<unknown>();
+    const orgBDeferred = Promise.withResolvers<unknown>();
+    deps.requestUtsTokens.mockImplementation((_k: string, params: URLSearchParams) => {
+      if (params.get('org') === orgA) {
+        return orgADeferred.promise;
+      }
+      if (params.get('org') === orgB) {
+        return orgBDeferred.promise;
+      }
+      return Promise.resolve(issued((params.get('scope') ?? '').split(' '), 'development'));
+    });
+
+    const a1 = mobileAccessToken(CLOUD_AGENT_SESSIONS_READ_SCOPE, origin, epoch, {
+      organizationId: orgA,
+    });
+    const a2 = mobileAccessToken(CLOUD_AGENT_SESSIONS_READ_SCOPE, origin, epoch, {
+      organizationId: orgA,
+    });
+    const b1 = mobileAccessToken(CLOUD_AGENT_SESSIONS_READ_SCOPE, origin, epoch, {
+      organizationId: orgB,
+    });
+
+    await vi.waitFor(() => {
+      expect(deps.requestUtsTokens).toHaveBeenCalledTimes(2);
+    });
+    orgADeferred.resolve(issued(CLOUD_AGENT_SESSIONS_READ_SCOPE, 'development', orgA));
+    orgBDeferred.resolve(issued(CLOUD_AGENT_SESSIONS_READ_SCOPE, 'development', orgB));
+
+    const [tokA1, tokA2, tokB1] = await Promise.all([a1, a2, b1]);
+    expect(tokA1).toBe(tokA2);
+    expect(tokB1).not.toBe(tokA1);
+  });
+
+  it('rejects a mismatched org claim from the issuer as invalid_response without caching it', async () => {
+    const epoch = currentAuthEpoch();
+    publishMobileGrant(newSession(), epoch);
+    deps.requestUtsTokens
+      .mockResolvedValueOnce(issued(CLOUD_AGENT_SESSIONS_READ_SCOPE, 'development', orgB))
+      .mockResolvedValueOnce(issued(CLOUD_AGENT_SESSIONS_READ_SCOPE, 'development', orgA));
+
+    await expect(
+      mobileAccessToken(CLOUD_AGENT_SESSIONS_READ_SCOPE, origin, epoch, { organizationId: orgA })
+    ).rejects.toMatchObject({ code: 'invalid_response' });
+
+    // Nothing was cached on refusal: a follow-up call hits the issuer again.
+    await expect(
+      mobileAccessToken(CLOUD_AGENT_SESSIONS_READ_SCOPE, origin, epoch, { organizationId: orgA })
+    ).resolves.toContain('header.');
+    expect(deps.requestUtsTokens).toHaveBeenCalledTimes(2);
+  });
+
+  it('rejects an org renewal as superseded when the auth epoch changes mid-flight without caching', async () => {
+    const epoch = currentAuthEpoch();
+    const session = newSession();
+    publishMobileGrant(session, epoch);
+    const deferred = Promise.withResolvers<unknown>();
+    deps.requestUtsTokens.mockReturnValueOnce(deferred.promise);
+
+    const pending = mobileAccessToken(CLOUD_AGENT_SESSIONS_READ_SCOPE, origin, epoch, {
+      organizationId: orgA,
+    });
+    await vi.waitFor(() => {
+      expect(deps.requestUtsTokens).toHaveBeenCalledTimes(1);
+    });
+    bumpAuthEpoch();
+    deferred.resolve(issued(CLOUD_AGENT_SESSIONS_READ_SCOPE, 'development', orgA));
+
+    await expect(pending).rejects.toMatchObject({ code: 'superseded' });
+    expect(session.tokens.size).toBe(0);
+  });
+
+  it.each(['access_denied', 'interaction_required', 'invalid_scope'] as const)(
+    'does not retire the personal grant on non-terminal org refusal %s',
+    async code => {
+      const epoch = currentAuthEpoch();
+      publishMobileGrant(newSession(), epoch);
+      const refused = vi.fn(() => Promise.resolve());
+      const remove = setMobileGrantRefusedHandler(refused);
+      deps.requestUtsTokens
+        .mockRejectedValueOnce(new MobileUtsError(code))
+        .mockResolvedValueOnce(issued(MOBILE_STARTUP_SCOPES, 'development'));
+
+      await expect(
+        mobileAccessToken(CLOUD_AGENT_SESSIONS_READ_SCOPE, origin, epoch, { organizationId: orgA })
+      ).rejects.toMatchObject({ code });
+      expect(refused).not.toHaveBeenCalled();
+
+      // Primary personal grant remains active and usable.
+      await expect(mobileAccessToken(PROFILE_SCOPE, origin, epoch)).resolves.toContain('header.');
+      remove();
+    }
+  );
+
+  it('retires the grant on terminal invalid_grant during an org refresh', async () => {
+    const epoch = currentAuthEpoch();
+    await persistMobileGrant(newSession(), new AbortController().signal);
+    publishMobileGrant(newSession(), epoch);
+    const refused = vi.fn(() => Promise.resolve());
+    const remove = setMobileGrantRefusedHandler(refused);
+    deps.requestUtsTokens.mockRejectedValueOnce(new MobileUtsError('invalid_grant'));
+
+    await expect(
+      mobileAccessToken(CLOUD_AGENT_SESSIONS_READ_SCOPE, origin, epoch, { organizationId: orgA })
+    ).rejects.toMatchObject({ code: 'invalid_grant' });
+    expect(refused).toHaveBeenCalledExactlyOnceWith(epoch);
+    remove();
+  });
+
+  it('rejects non-UUID organizationId or sign-out teardown with organizationId before touching the issuer', async () => {
+    const epoch = currentAuthEpoch();
+    publishMobileGrant(newSession(), epoch);
+
+    await expect(
+      mobileAccessToken(CLOUD_AGENT_SESSIONS_READ_SCOPE, origin, epoch, {
+        organizationId: 'not-a-uuid',
+      })
+    ).rejects.toMatchObject({ code: 'invalid_request' });
+
+    await expect(
+      mobileAccessToken(CLOUD_AGENT_SESSIONS_READ_SCOPE, origin, epoch, {
+        organizationId: orgA,
+        allowSignOutTeardown: true,
+      })
+    ).rejects.toMatchObject({ code: 'invalid_request' });
+
+    expect(deps.requestUtsTokens).not.toHaveBeenCalled();
+  });
+});

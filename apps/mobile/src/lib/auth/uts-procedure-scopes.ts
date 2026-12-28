@@ -482,3 +482,16 @@ export const MOBILE_UTS_PROCEDURE_SCOPES = {
   'webhookTriggers.invoke': KILO_API_UTS_SCOPES.webhooksWrite,
   'webhookTriggers.update': KILO_API_UTS_SCOPES.webhooksWrite,
 };
+
+/**
+ * Organization procedures that require a signed `org` claim on the forwarded UTS bearer.
+ * Each procedure stays unbatched so its request carries one organization-bound token minted
+ * silently from the primary grant for its validated `organizationId` input.
+ */
+export const MOBILE_UTS_ORG_BOUND_PROCEDURES: ReadonlySet<string> = new Set([
+  'organizations.cloudAgentNext.getSessionMessagesPage',
+  'organizations.cloudAgentNext.getSessionToolPartDetail',
+  'organizations.cloudAgentNext.getSandboxSelectionOptions',
+  'organizations.reviewAgent.saveReviewConfig',
+  'organizations.reviewAgent.patchReviewConfig',
+]);

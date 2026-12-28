@@ -15076,8 +15076,18 @@ export const bouncer_credit_event_outbox = pgTable(
       .on(table.created_at)
       .where(sql`${table.status} = 'failed'`)
       .concurrently(),
-    // Due claims order oldest-first, and stale in-flight claims are reclaimed
-    // oldest-first, without reading terminal or other-state rows.
+    // Claiming due pending rows orders by the coalesced due time before
+    // creation order, without reading terminal or in-flight rows.
+    index('IDX_bouncer_credit_event_outbox_pending_due')
+      .on(
+        sql`coalesce(${table.next_attempt_at}, '-infinity'::timestamptz)`,
+        table.created_at,
+        table.id
+      )
+      .where(sql`${table.status} = 'pending'`)
+      .concurrently(),
+    // Immediate event claims order oldest-first, and stale in-flight claims are
+    // reclaimed oldest-first, without reading terminal or other-state rows.
     index('IDX_bouncer_credit_event_outbox_pending_claim')
       .on(table.created_at, table.id)
       .where(sql`${table.status} = 'pending'`)

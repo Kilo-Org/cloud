@@ -1630,6 +1630,8 @@
       }
     },
     "compute": {
+      "reasonKiloHosted": "Kilo-hostede containerstørrelser er ikke tilgængelige for kodegennemgange",
+      "reasonUnsupportedProvider": "Denne compute-udbyder er ikke tilgængelig for kodegennemgange",
       "title": "Computetildeling",
       "description": "Vælg den maskine, hver kodegennemgang kører på. Kilos standard bruger den dedikerede gennemgangscompute.",
       "kiloDefault": "Kilo-standardcompute",
@@ -1639,8 +1641,6 @@
       "loadFailed": "Computetildelingerne kunne ikke indlæses",
       "reasonSelectionDisabled": "Computevalg er ikke aktiveret for denne organisation",
       "reasonNotOffered": "Denne computetildeling tilbydes ikke længere",
-      "reasonKiloHosted": "Kilo-hostede containerstørrelser er ikke tilgængelige til kodegennemgange. Vælg Kilos standard eller en BYOC-tildeling.",
-      "reasonUnsupportedProvider": "Denne computeudbyder er ikke tilgængelig til kodegennemgange. Vælg Kilos standard eller en understøttet BYOC-tildeling.",
       "savedUnavailable": "Den gemte computetildeling er utilgængelig: {{reason}}. Vælg Kilos standard eller en anden mulighed for at erstatte den."
     }
   },

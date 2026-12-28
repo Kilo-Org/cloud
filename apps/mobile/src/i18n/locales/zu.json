@@ -1630,6 +1630,8 @@
       }
     },
     "compute": {
+      "reasonKiloHosted": "Amazinga eziqukumbi esisingathwa yi-Kilo awatholakali ekuhloleni kwekhodi",
+      "reasonUnsupportedProvider": "Lo mhlinzeki wekhompyutha akatholakali ekuhloleni kwekhodi",
       "title": "Isabelo sekhompyutha",
       "description": "Khetha umshini okusebenza kuwo ukuhlolwa kwekhodi ngakunye. Ikhompyutha emisiwe ye-Kilo isebenzisa ikhompyutha yokuhlola enikezelwe.",
       "kiloDefault": "Ikhompyutha emisiwe ye-Kilo",
@@ -1639,8 +1641,6 @@
       "loadFailed": "Asikwazanga ukulayisha izabelo zekhompyutha",
       "reasonSelectionDisabled": "Ukukhethwa kwekhompyutha akunikwanga amandla kule nhlangano",
       "reasonNotOffered": "Lesi sabelo sekhompyutha asisanikezwa",
-      "reasonKiloHosted": "Osayizi bekhonteyina abasingathwa yi-Kilo abatholakali zokuhlolwa kwekhodi. Khetha ikhompyutha emisiwe ye-Kilo noma isabelo se-BYOC.",
-      "reasonUnsupportedProvider": "Lo mhlinzeki wekhompyutha akatholakali zokuhlolwa kwekhodi. Khetha ikhompyutha emisiwe ye-Kilo noma isabelo se-BYOC esisekelwayo.",
       "savedUnavailable": "Isabelo sekhompyutha esigciniwe asitholakali: {{reason}}. Khetha ikhompyutha emisiwe ye-Kilo noma enye inketho ukuze usishintshe."
     }
   },

@@ -1076,6 +1076,8 @@
       }
     },
     "compute": {
+      "reasonKiloHosted": "Rozmiary kontenerów hostowanych przez Kilo nie są dostępne w przeglądach kodu",
+      "reasonUnsupportedProvider": "Ten dostawca mocy obliczeniowej nie jest dostępny w przeglądach kodu",
       "title": "Przydział mocy obliczeniowej",
       "description": "Wybierz maszynę, na której uruchamiany jest każdy przegląd kodu. Domyślna opcja Kilo korzysta z dedykowanych zasobów obliczeniowych do przeglądów.",
       "kiloDefault": "Domyślne zasoby obliczeniowe Kilo",
@@ -1085,8 +1087,6 @@
       "loadFailed": "Nie udało się wczytać przydziałów mocy obliczeniowej",
       "reasonSelectionDisabled": "Wybór zasobów obliczeniowych nie jest włączony dla tej organizacji",
       "reasonNotOffered": "Ten przydział mocy obliczeniowej nie jest już oferowany",
-      "reasonKiloHosted": "Rozmiary kontenerów hostowanych przez Kilo nie są dostępne do przeglądów kodu. Wybierz domyślną opcję Kilo lub przydział BYOC.",
-      "reasonUnsupportedProvider": "Ten dostawca zasobów obliczeniowych nie jest dostępny do przeglądów kodu. Wybierz domyślną opcję Kilo lub obsługiwany przydział BYOC.",
       "savedUnavailable": "Zapisany przydział mocy obliczeniowej jest niedostępny: {{reason}}. Wybierz domyślną opcję Kilo lub inną opcję, aby go zastąpić."
     }
   },

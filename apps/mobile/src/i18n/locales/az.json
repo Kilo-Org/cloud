@@ -1630,6 +1630,8 @@
       }
     },
     "compute": {
+      "reasonKiloHosted": "Kilo tərəfindən yerləşdirilən konteyner ölçüləri kod yoxlamaları üçün mövcud deyil",
+      "reasonUnsupportedProvider": "Bu hesablama provayderi kod yoxlamaları üçün mövcud deyil",
       "title": "Hesablama ayrılması",
       "description": "Hər kod yoxlamasının hansı maşında işlədiyini seçin. Kilo standartı xüsusi yoxlama hesablamasından istifadə edir.",
       "kiloDefault": "Kilo standart hesablaması",
@@ -1639,8 +1641,6 @@
       "loadFailed": "Hesablama ayrılmalarını yükləmək mümkün olmadı",
       "reasonSelectionDisabled": "Bu təşkilat üçün hesablama seçimi aktivləşdirilməyib",
       "reasonNotOffered": "Bu hesablama ayrılması artıq təklif edilmir",
-      "reasonKiloHosted": "Kilo tərəfindən yerləşdirilən konteyner ölçüləri kod yoxlamaları üçün əlçatan deyil. Kilo standartını və ya BYOC ayrılmasını seçin.",
-      "reasonUnsupportedProvider": "Bu hesablama provayderi kod yoxlamaları üçün əlçatan deyil. Kilo standartını və ya dəstəklənən BYOC ayrılmasını seçin.",
       "savedUnavailable": "Saxlanılmış hesablama ayrılması əlçatan deyil: {{reason}}. Onu əvəz etmək üçün Kilo standartını və ya başqa bir variantı seçin."
     }
   },

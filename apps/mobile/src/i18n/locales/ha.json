@@ -1630,6 +1630,8 @@
       }
     },
     "compute": {
+      "reasonKiloHosted": "Ba a samun girmayen kwantena da Kilo ke ɗaukar nauyi don bitar lambar shirin ba",
+      "reasonUnsupportedProvider": "Ba a samun wannan mai ba da sabis na lissafi don bitar lambar shirin ba",
       "title": "Rarraba ƙarfin lissafi",
       "description": "Zaɓi injin da kowane bitar lambar shiri zai gudana a kai. Kilo na asali yana amfani da ƙarfin lissafin bita na musamman.",
       "kiloDefault": "Ƙarfin lissafin Kilo na asali",
@@ -1639,8 +1641,6 @@
       "loadFailed": "An kasa loda rarraba ƙarfin lissafi",
       "reasonSelectionDisabled": "Ba a kunna zaɓin ƙarfin lissafi don wannan ƙungiyar ba",
       "reasonNotOffered": "Ba a ƙara bayar da wannan rarraba ƙarfin lissafi ba",
-      "reasonKiloHosted": "Girman kwantena da Kilo ke ɗaukar nauyinsu ba su samuwa don bitar lambar shiri. Zaɓi Kilo na asali ko rabawar BYOC.",
-      "reasonUnsupportedProvider": "Wannan mai bayar da ƙarfin lissafi ba ya samuwa don bitar lambar shiri. Zaɓi Kilo na asali ko rabawar BYOC da ake goyan bayanta.",
       "savedUnavailable": "Rabawar ƙarfin lissafi da aka adana ba ta samuwa: {{reason}}. Zaɓi Kilo na asali ko wani zaɓi don maye gurbinta."
     }
   },

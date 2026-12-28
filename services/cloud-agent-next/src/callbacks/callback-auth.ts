@@ -18,6 +18,8 @@ import {
 } from '@kilocode/worker-utils';
 import {
   SECURITY_ANALYSIS_ATTEMPT_PROOF_HEADER_LOWER,
+  SECURITY_ANALYSIS_CALLBACK_PATH_PATTERN,
+  SECURITY_REMEDIATION_CALLBACK_PATH_PATTERN,
   SECURITY_ANALYSIS_WEB_CALLBACK_PATH_PATTERN,
   SECURITY_CALLBACK_TOKEN_HEADER_LOWER,
 } from '@kilocode/worker-utils/security-callback-binding';
@@ -51,9 +53,8 @@ type CallbackRoute = {
  * `services/sts/policy/cloud-agent-next.yaml`, STS refuses it and nothing is sent under `sts`.
  * Origins are the production targets the callers build: the web app's `APP_URL` (bot, Security
  * Agent analysis and code review callbacks) and Webhook Agent Ingest's `WEBHOOK_AGENT_URL`. A
- * Security Auto Analysis callback goes over its service binding (`delivery.ts`), so its HTTP
- * route keeps its stored headers. The web app has no remediation callback route, so a remediation
- * callback in `web` routing mode matches no entry and keeps its stored headers.
+ * Security Auto Analysis callback goes over its service binding (`delivery.ts`). Only the two
+ * explicitly listed legacy HTTP paths can drain jobs queued before that migration.
  */
 export const CALLBACK_ROUTES: readonly CallbackRoute[] = [
   {
@@ -101,7 +102,24 @@ export function callbackRouteOf(url: string): CallbackRoute | null {
   );
 }
 
+function isLegacySecurityCallback(url: string): boolean {
+  let parsed: URL;
+  try {
+    parsed = new URL(url);
+  } catch {
+    return false;
+  }
+  return (
+    parsed.origin === 'https://security-auto-analysis.kilosessions.ai' &&
+    !parsed.username &&
+    !parsed.password &&
+    (SECURITY_ANALYSIS_CALLBACK_PATH_PATTERN.test(parsed.pathname) ||
+      SECURITY_REMEDIATION_CALLBACK_PATH_PATTERN.test(parsed.pathname))
+  );
+}
+
 export type CallbackAuthUnavailableReason =
+  | 'unlisted_callback_route'
   | 'webhook_callback_capability_unavailable'
   | 'web_proof_unavailable'
   | StsTokenUnavailableReason;
@@ -163,8 +181,13 @@ export async function callbackAuth(
 ): Promise<CallbackAuth> {
   const stored: Record<string, string> = { 'Content-Type': 'application/json', ...target.headers };
   const route = callbackRouteOf(target.url);
-  if (route === null) return { kind: 'headers', headers: stored };
   const production = env.ENVIRONMENT === 'production';
+  if (route === null) {
+    if (production && !isLegacySecurityCallback(target.url)) {
+      return { kind: 'unavailable', reason: 'unlisted_callback_route', terminal: true };
+    }
+    return { kind: 'headers', headers: stored };
+  }
   const isWebhook = route.webhook;
   // Production cannot deliver a webhook job without an STS pin. Local jobs can still drain
   // a stored legacy pin using their original HMAC.

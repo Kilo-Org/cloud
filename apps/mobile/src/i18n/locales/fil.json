@@ -1630,6 +1630,8 @@
       }
     },
     "compute": {
+      "reasonKiloHosted": "Hindi magagamit ang mga laki ng container na naka-host sa Kilo para sa mga pagsusuri ng code",
+      "reasonUnsupportedProvider": "Hindi magagamit ang provider ng compute na ito para sa mga pagsusuri ng code",
       "title": "Paglaan ng compute",
       "description": "Piliin ang makina na pinagpapatakbuhan ng bawat pagsusuri ng code. Gumagamit ang Kilo default ng nakalaang compute para sa pagsusuri.",
       "kiloDefault": "Kilo default na compute",
@@ -1639,8 +1641,6 @@
       "loadFailed": "Hindi ma-load ang mga paglaan ng compute",
       "reasonSelectionDisabled": "Hindi naka-enable ang pagpili ng compute para sa organisasyong ito",
       "reasonNotOffered": "Hindi na inaalok ang paglaan ng compute na ito",
-      "reasonKiloHosted": "Hindi available ang mga laki ng container na host ng Kilo para sa mga pagsusuri ng code. Pumili ng Kilo default o paglaan ng BYOC.",
-      "reasonUnsupportedProvider": "Hindi available ang provider ng compute na ito para sa mga pagsusuri ng code. Pumili ng Kilo default o sinusuportahang paglaan ng BYOC.",
       "savedUnavailable": "Hindi available ang naka-save na paglaan ng compute: {{reason}}. Pumili ng Kilo default o ibang opsyon para palitan ito."
     }
   },

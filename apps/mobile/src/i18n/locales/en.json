@@ -1617,8 +1617,8 @@
       "loadFailed": "Could not load compute allocations",
       "reasonSelectionDisabled": "Compute selection is not enabled for this organization",
       "reasonNotOffered": "This compute allocation is no longer offered",
-      "reasonKiloHosted": "Kilo-hosted container sizes are not available for code reviews. Choose Kilo default or a BYOC allocation.",
-      "reasonUnsupportedProvider": "This compute provider is not available for code reviews. Choose Kilo default or a supported BYOC allocation.",
+      "reasonKiloHosted": "Kilo-hosted container sizes are not available for code reviews",
+      "reasonUnsupportedProvider": "This compute provider is not available for code reviews",
       "savedUnavailable": "The saved compute allocation is unavailable: {{reason}}. Choose Kilo default or another option to replace it."
     },
     "decision": {

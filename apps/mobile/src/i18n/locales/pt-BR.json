@@ -1042,6 +1042,8 @@
       }
     },
     "compute": {
+      "reasonKiloHosted": "Os tamanhos de contêiner hospedados pela Kilo não estão disponíveis para revisões de código",
+      "reasonUnsupportedProvider": "Este provedor de computação não está disponível para revisões de código",
       "title": "Alocação de computação",
       "description": "Escolha a máquina em que cada revisão de código é executada. O padrão do Kilo usa a computação dedicada à revisão.",
       "kiloDefault": "Computação padrão do Kilo",
@@ -1051,8 +1053,6 @@
       "loadFailed": "Não foi possível carregar as alocações de computação",
       "reasonSelectionDisabled": "A seleção de computação não está ativada para esta organização",
       "reasonNotOffered": "Esta alocação de computação não é mais oferecida",
-      "reasonKiloHosted": "Os tamanhos de contêiner hospedados pelo Kilo não estão disponíveis para revisões de código. Escolha o padrão do Kilo ou uma alocação BYOC.",
-      "reasonUnsupportedProvider": "Este provedor de computação não está disponível para revisões de código. Escolha o padrão do Kilo ou uma alocação BYOC compatível.",
       "savedUnavailable": "A alocação de computação salva não está disponível: {{reason}}. Escolha o padrão do Kilo ou outra opção para substituí-la."
     }
   },

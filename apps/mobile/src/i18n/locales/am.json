@@ -1630,6 +1630,8 @@
       }
     },
     "compute": {
+      "reasonKiloHosted": "በKilo የሚስተናገዱ የኮንቴይነር መጠኖች ለኮድ ግምገማዎች አይገኙም",
+      "reasonUnsupportedProvider": "ይህ የማስላት አቅራቢ ለኮድ ግምገማዎች አይገኝም",
       "title": "የኮምፒውት ምደባ",
       "description": "እያንዳንዱ የኮድ ግምገማ የሚሠራበትን ማሽን ይምረጡ። የKilo ነባሪ የተወሰነውን የግምገማ ኮምፒውት ይጠቀማል።",
       "kiloDefault": "የKilo ነባሪ ኮምፒውት",
@@ -1639,8 +1641,6 @@
       "loadFailed": "የኮምፒውት ምደባዎችን መጫን አልተቻለም",
       "reasonSelectionDisabled": "የኮምፒውት ምርጫ ለዚህ ድርጅት አልነቃም",
       "reasonNotOffered": "ይህ የኮምፒውት ምደባ ከእንግዲህ አይቀርብም",
-      "reasonKiloHosted": "በKilo የሚስተናገዱ የኮንቴይነር መጠኖች ለኮድ ግምገማዎች አይገኙም። የKilo ነባሪን ወይም የBYOC ምደባን ይምረጡ።",
-      "reasonUnsupportedProvider": "ይህ የኮምፒውት አቅራቢ ለኮድ ግምገማዎች አይገኝም። የKilo ነባሪን ወይም የሚደገፍ የBYOC ምደባን ይምረጡ።",
       "savedUnavailable": "የተቀመጠው የኮምፒውት ምደባ አይገኝም፦ {{reason}}። እሱን ለመተካት የKilo ነባሪን ወይም ሌላ አማራጭ ይምረጡ።"
     }
   },

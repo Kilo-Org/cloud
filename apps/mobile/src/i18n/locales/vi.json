@@ -1068,6 +1068,8 @@
       }
     },
     "compute": {
+      "reasonKiloHosted": "Kích thước container do Kilo lưu trữ không có sẵn cho rà soát mã",
+      "reasonUnsupportedProvider": "Nhà cung cấp tính toán này không có sẵn cho rà soát mã",
       "title": "Phân bổ tài nguyên tính toán",
       "description": "Chọn máy mà mỗi lần rà soát mã chạy trên đó. Mặc định của Kilo sử dụng tài nguyên tính toán chuyên dụng cho rà soát.",
       "kiloDefault": "Tài nguyên tính toán mặc định của Kilo",
@@ -1077,8 +1079,6 @@
       "loadFailed": "Không thể tải các phân bổ tài nguyên tính toán",
       "reasonSelectionDisabled": "Tính năng chọn tài nguyên tính toán chưa được bật cho tổ chức này",
       "reasonNotOffered": "Phân bổ tài nguyên tính toán này không còn được cung cấp",
-      "reasonKiloHosted": "Kích thước vùng chứa do Kilo lưu trữ không khả dụng cho rà soát mã. Hãy chọn mặc định của Kilo hoặc một phân bổ BYOC.",
-      "reasonUnsupportedProvider": "Nhà cung cấp tài nguyên tính toán này không khả dụng cho rà soát mã. Hãy chọn mặc định của Kilo hoặc một phân bổ BYOC được hỗ trợ.",
       "savedUnavailable": "Phân bổ tài nguyên tính toán đã lưu không khả dụng: {{reason}}. Hãy chọn mặc định của Kilo hoặc tùy chọn khác để thay thế."
     }
   },

@@ -1630,6 +1630,8 @@
       }
     },
     "compute": {
+      "reasonKiloHosted": "Kāore e wātea ngā rahi ipu e whakahaeretia ana e Kilo mō ngā arotake waehere",
+      "reasonUnsupportedProvider": "Kāore tēnei kaiwhakarato rorohiko e wātea ana mō ngā arotake waehere",
       "title": "Te tohatoha rorohiko",
       "description": "Kōwhiria te mīhini ka whakahaeretia ai ia arotake waehere. Ka whakamahi te taunoa a Kilo i te rorohiko arotake motuhake.",
       "kiloDefault": "Te rorohiko taunoa a Kilo",
@@ -1639,8 +1641,6 @@
       "loadFailed": "Kāore i taea te uta i ngā tohatoha rorohiko",
       "reasonSelectionDisabled": "Kāore i te whakahohehia te kōwhiringa rorohiko mō tēnei rōpū",
       "reasonNotOffered": "Kāore tēnei tohatoha rorohiko e tukuna ana ināianei",
-      "reasonKiloHosted": "Kāore ngā rahi ipu e whakahaeretia ana e Kilo e wātea ana mō ngā arotake waehere. Kōwhiria te taunoa a Kilo, tētahi tohatoha BYOC rānei.",
-      "reasonUnsupportedProvider": "Kāore tēnei kaiwhakarato rorohiko e wātea ana mō ngā arotake waehere. Kōwhiria te taunoa a Kilo, tētahi tohatoha BYOC e tautokona ana rānei.",
       "savedUnavailable": "Kāore te tohatoha rorohiko kua tiakina e wātea ana: {{reason}}. Kōwhiria te taunoa a Kilo, tētahi atu kōwhiringa rānei hei whakakapi."
     }
   },

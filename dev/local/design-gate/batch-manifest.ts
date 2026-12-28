@@ -461,6 +461,7 @@ const DEV_ROUTES: readonly (readonly [RegExp, string, 'self'?])[] = [
   [/^dev\/byok-kilo-credits-fallback-fixture\//, '(auth)/byok-kilo-credits-fallback-fixture'],
   [/^dev\/session-compute-fixture/, '(auth)/session-compute-fixture'],
   [/^dev\/member-child-orgs-fixture\//, '(auth)/member-child-orgs-fixture'],
+  [/^dev\/integrations-github-manage-fixture/, '(auth)/integrations-github-manage-fixture'],
   [/^dev\/code-reviewer-compute-fixture\//, '(auth)/code-reviewer-compute-fixture'],
 ];
 

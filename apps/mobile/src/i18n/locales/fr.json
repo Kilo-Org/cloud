@@ -1038,6 +1038,8 @@
       }
     },
     "compute": {
+      "reasonKiloHosted": "Les tailles de conteneurs hébergés par Kilo ne sont pas disponibles pour les revues de code",
+      "reasonUnsupportedProvider": "Ce fournisseur de calcul n'est pas disponible pour les revues de code",
       "title": "Allocation de calcul",
       "description": "Choisissez la machine sur laquelle s'exécute chaque revue de code. Par défaut, Kilo utilise le calcul dédié aux revues.",
       "kiloDefault": "Calcul par défaut de Kilo",
@@ -1047,8 +1049,6 @@
       "loadFailed": "Impossible de charger les allocations de calcul",
       "reasonSelectionDisabled": "La sélection du calcul n'est pas activée pour cette organisation",
       "reasonNotOffered": "Cette allocation de calcul n'est plus proposée",
-      "reasonKiloHosted": "Les tailles de conteneur hébergées par Kilo ne sont pas disponibles pour les revues de code. Choisissez le calcul par défaut de Kilo ou une allocation BYOC.",
-      "reasonUnsupportedProvider": "Ce fournisseur de calcul n'est pas disponible pour les revues de code. Choisissez le calcul par défaut de Kilo ou une allocation BYOC prise en charge.",
       "savedUnavailable": "L'allocation de calcul enregistrée est indisponible : {{reason}}. Choisissez le calcul par défaut de Kilo ou une autre option pour la remplacer."
     }
   },

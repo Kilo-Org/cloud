@@ -1630,6 +1630,8 @@
       }
     },
     "compute": {
+      "reasonKiloHosted": "Guddinni konteeyinaraa Kilo keessatti keessummeeffame sakatta'a koodiif hin argamu",
+      "reasonUnsupportedProvider": "Dhiyeessaan shallaggii kun sakatta'a koodiif hin argamu",
       "title": "Ramaddii kompiitarii",
       "description": "Mashiinii sakatta'a koodii tokkoon tokkoon isaa irratti hojjetu filadhu. Durtii Kilo kompiitarii sakatta'aa addaa fayyadama.",
       "kiloDefault": "Kompiitarii durtii Kilo",
@@ -1639,8 +1641,6 @@
       "loadFailed": "Ramaddii kompiitarii fe'uun hin danda'amne",
       "reasonSelectionDisabled": "Dhaabbata kanaaf filannoon kompiitarii hin dandeessifamne",
       "reasonNotOffered": "Ramaddiin kompiitarii kun amma hin dhiyaatu",
-      "reasonKiloHosted": "Guddinni kontiineera Kilo irratti qabame sakatta'a koodiif hin argamu. Durtii Kilo ykn ramaddii BYOC filadhu.",
-      "reasonUnsupportedProvider": "Dhiyeessaan kompiitarii kun sakatta'a koodiif hin argamu. Durtii Kilo ykn ramaddii BYOC deeggarame filadhu.",
       "savedUnavailable": "Ramaddiin kompiitarii kuufame hin argamu: {{reason}}. Bakka isaa buusuuf Durtii Kilo ykn filannoo biraa filadhu."
     }
   },

@@ -1072,6 +1072,8 @@
       }
     },
     "compute": {
+      "reasonKiloHosted": "Los tamaños de contenedor alojados en Kilo no están disponibles para las revisiones de código",
+      "reasonUnsupportedProvider": "Este proveedor de computación no está disponible para las revisiones de código",
       "title": "Asignación de cómputo",
       "description": "Elige la máquina en la que se ejecuta cada revisión de código. El valor predeterminado de Kilo usa el cómputo de revisión dedicado.",
       "kiloDefault": "Cómputo predeterminado de Kilo",
@@ -1081,8 +1083,6 @@
       "loadFailed": "No se pudieron cargar las asignaciones de cómputo",
       "reasonSelectionDisabled": "La selección de cómputo no está habilitada para esta organización",
       "reasonNotOffered": "Esta asignación de cómputo ya no se ofrece",
-      "reasonKiloHosted": "Los tamaños de contenedor alojados en Kilo no están disponibles para revisiones de código. Elige el valor predeterminado de Kilo o una asignación BYOC.",
-      "reasonUnsupportedProvider": "Este proveedor de cómputo no está disponible para revisiones de código. Elige el valor predeterminado de Kilo o una asignación BYOC compatible.",
       "savedUnavailable": "La asignación de cómputo guardada no está disponible: {{reason}}. Elige el valor predeterminado de Kilo u otra opción para reemplazarla."
     }
   },

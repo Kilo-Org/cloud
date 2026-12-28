@@ -1630,6 +1630,8 @@
       }
     },
     "compute": {
+      "reasonKiloHosted": "Cabbirrada konteenarada ee ay Kilo martigeliso lama heli karo dib-u-eegista koodhka",
+      "reasonUnsupportedProvider": "Bixiyahan xisaabinta lama heli karo dib-u-eegista koodhka",
       "title": "Qoondaynta awoodda xisaabinta",
       "description": "Dooro mashiinka dib-u-eegis kasta oo koodhku ku socdo. Kilo caadiga ah wuxuu isticmaalaa awoodda xisaabinta dib-u-eegista ee gaarka ah.",
       "kiloDefault": "Awoodda xisaabinta caadiga ah ee Kilo",
@@ -1639,8 +1641,6 @@
       "loadFailed": "Lama soo dejin karin qoondaynno awoodda xisaabinta",
       "reasonSelectionDisabled": "Doorashada awoodda xisaabinta lama hawlgelin ururkan",
       "reasonNotOffered": "Qoondayntan awoodda xisaabinta mar dambe lama bixiyo",
-      "reasonKiloHosted": "Cabbirrada konteenarada ay Kilo martigeliso lama heli karo dib-u-eegisyada koodhka. Dooro awoodda xisaabinta caadiga ah ee Kilo ama qoondayn BYOC ah.",
-      "reasonUnsupportedProvider": "Bixiyahan awoodda xisaabinta lama heli karo dib-u-eegisyada koodhka. Dooro awoodda xisaabinta caadiga ah ee Kilo ama qoondayn BYOC ah oo la taageerayo.",
       "savedUnavailable": "Qoondaynta awoodda xisaabinta ee la kaydiyay lama heli karo: {{reason}}. Dooro awoodda xisaabinta caadiga ah ee Kilo ama ikhtiyaar kale si aad u beddesho."
     }
   },

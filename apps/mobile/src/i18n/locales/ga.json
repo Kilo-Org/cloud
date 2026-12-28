@@ -1720,6 +1720,8 @@
       }
     },
     "compute": {
+      "reasonKiloHosted": "Níl méideanna coimeádán Kilo-óstáilte ar fáil le haghaidh athbhreithnithe cóid",
+      "reasonUnsupportedProvider": "Níl an soláthraí ríomhaireachta seo ar fáil le haghaidh athbhreithnithe cóid",
       "title": "Leithdháileadh ríomhaireachta",
       "description": "Roghnaigh an meaisín a ritheann gach athbhreithniú cóid air. Úsáideann réamhshocrú Kilo an ríomhaireacht athbhreithnithe thiomnaithe.",
       "kiloDefault": "Ríomhaireacht réamhshocraithe Kilo",
@@ -1729,8 +1731,6 @@
       "loadFailed": "Níorbh fhéidir leithdháiltí ríomhaireachta a lódáil",
       "reasonSelectionDisabled": "Níl roghnú ríomhaireachta cumasaithe don eagraíocht seo",
       "reasonNotOffered": "Ní thairgtear an leithdháileadh ríomhaireachta seo a thuilleadh",
-      "reasonKiloHosted": "Níl méideanna coimeádán arna óstáil ag Kilo ar fáil le haghaidh athbhreithnithe cóid. Roghnaigh réamhshocrú Kilo nó leithdháileadh BYOC.",
-      "reasonUnsupportedProvider": "Níl an soláthraí ríomhaireachta seo ar fáil le haghaidh athbhreithnithe cóid. Roghnaigh réamhshocrú Kilo nó leithdháileadh BYOC tacaithe.",
       "savedUnavailable": "Níl an leithdháileadh ríomhaireachta sábháilte ar fáil: {{reason}}. Roghnaigh réamhshocrú Kilo nó rogha eile chun é a athsholáthar."
     }
   },

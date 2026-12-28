@@ -1038,6 +1038,8 @@
       }
     },
     "compute": {
+      "reasonKiloHosted": "Le dimensioni dei container ospitati da Kilo non sono disponibili per le revisioni del codice",
+      "reasonUnsupportedProvider": "Questo provider di calcolo non è disponibile per le revisioni del codice",
       "title": "Allocazione di calcolo",
       "description": "Scegli la macchina su cui viene eseguita ogni revisione del codice. L'impostazione predefinita di Kilo usa il calcolo dedicato per le revisioni.",
       "kiloDefault": "Calcolo predefinito di Kilo",
@@ -1047,8 +1049,6 @@
       "loadFailed": "Impossibile caricare le allocazioni di calcolo",
       "reasonSelectionDisabled": "La selezione del calcolo non è abilitata per questa organizzazione",
       "reasonNotOffered": "Questa allocazione di calcolo non viene più offerta",
-      "reasonKiloHosted": "Le dimensioni dei contenitori ospitati da Kilo non sono disponibili per le revisioni del codice. Scegli il valore predefinito di Kilo o un'allocazione BYOC.",
-      "reasonUnsupportedProvider": "Questo provider di calcolo non è disponibile per le revisioni del codice. Scegli il valore predefinito di Kilo o un'allocazione BYOC supportata.",
       "savedUnavailable": "L'allocazione di calcolo salvata non è disponibile: {{reason}}. Scegli il valore predefinito di Kilo o un'altra opzione per sostituirla."
     }
   },

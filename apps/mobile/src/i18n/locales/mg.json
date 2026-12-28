@@ -1630,6 +1630,8 @@
       }
     },
     "compute": {
+      "reasonKiloHosted": "Tsy misy haben'ny fitoeran-javatra ampiantranoina ao amin'ny Kilo ho an'ny fandinihana kaody",
+      "reasonUnsupportedProvider": "Tsy azo ampiasaina amin'ny fandinihana kaody ity mpamatsy fikajiana ity",
       "title": "Fizarana fikajiana",
       "description": "Safidio ny milina anaovana ny fanamarinana kaody tsirairay. Ny fikajiana mahazatra Kilo dia mampiasa ny fikajiana fanamarinana natokana.",
       "kiloDefault": "Fikajiana mahazatra Kilo",
@@ -1639,8 +1641,6 @@
       "loadFailed": "Tsy nety nampidirina ny fizarana fikajiana",
       "reasonSelectionDisabled": "Tsy navela ho an'ity fikambanana ity ny fisafidianana fikajiana",
       "reasonNotOffered": "Tsy atolotra intsony ity fizarana fikajiana ity",
-      "reasonKiloHosted": "Tsy azo ampiasaina amin'ny fanamarinana kaody ny haben'ny conteneur tantanin'i Kilo. Safidio ny fikajiana mahazatra Kilo na fizarana BYOC.",
-      "reasonUnsupportedProvider": "Tsy azo ampiasaina amin'ny fanamarinana kaody ity mpamatsy fikajiana ity. Safidio ny fikajiana mahazatra Kilo na fizarana BYOC tohanana.",
       "savedUnavailable": "Tsy misy ny fizarana fikajiana voatahiry: {{reason}}. Safidio ny fikajiana mahazatra Kilo na safidy hafa hanoloana azy."
     }
   },

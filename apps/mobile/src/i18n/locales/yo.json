@@ -1606,6 +1606,8 @@
       }
     },
     "compute": {
+      "reasonKiloHosted": "Àwọn ìwọ̀n container tí Kilo ń gbà kò sí fún àwọn àtúnyẹ̀wò kóòdù",
+      "reasonUnsupportedProvider": "Olùpèsè ìṣirò yìí kò sí fún àwọn àtúnyẹ̀wò kóòdù",
       "title": "Ìpín ìṣírò",
       "description": "Yan ẹ̀rọ tí àtúnyẹ̀wò kóòdù kọ̀ọ̀kan yóò máa ṣiṣẹ́ lórí. Àdáṣe Kilo ń lo ìṣírò àtúnyẹ̀wò àkànṣe.",
       "kiloDefault": "Ìṣírò àdáṣe Kilo",
@@ -1615,8 +1617,6 @@
       "loadFailed": "A kò lè gbé àwọn ìpín ìṣírò wọlé",
       "reasonSelectionDisabled": "A kò mú yíyan ìṣírò ṣiṣẹ́ fún ẹgbẹ́ yìí",
       "reasonNotOffered": "A kò tún pèsè ìpín ìṣírò yìí mọ́",
-      "reasonKiloHosted": "Àwọn ìwọ̀n kóńtéínà tí Kilo ń gbà kò sí fún àwọn àtúnyẹ̀wò kóòdù. Yan àdáṣe Kilo tàbí ìpín BYOC.",
-      "reasonUnsupportedProvider": "Olùpèsè ìṣírò yìí kò sí fún àwọn àtúnyẹ̀wò kóòdù. Yan àdáṣe Kilo tàbí ìpín BYOC tí a ṣe àtìlẹ́yìn fún.",
       "savedUnavailable": "Ìpín ìṣírò tí a fi pamọ́ kò sí: {{reason}}. Yan àdáṣe Kilo tàbí àṣàyàn mìíràn láti rọ́pò rẹ̀."
     }
   },

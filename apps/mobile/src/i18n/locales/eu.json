@@ -1630,6 +1630,8 @@
       }
     },
     "compute": {
+      "reasonKiloHosted": "Kilok ostatutako ontzi-tamainak ez daude erabilgarri kode-berrikuspenetarako",
+      "reasonUnsupportedProvider": "Konputazio-hornitzaile hau ez dago erabilgarri kode-berrikuspenetarako",
       "title": "Konputazio-esleipena",
       "description": "Aukeratu kode-berrikuspen bakoitza zein makinatan exekutatzen den. Kilo lehenetsiak berrikuspenetarako konputazio dedikatua erabiltzen du.",
       "kiloDefault": "Kilo lehenetsiko konputazioa",
@@ -1639,8 +1641,6 @@
       "loadFailed": "Ezin izan dira konputazio-esleipenak kargatu",
       "reasonSelectionDisabled": "Konputazio-hautaketa ez dago gaituta erakunde honetarako",
       "reasonNotOffered": "Konputazio-esleipen hau ez da jada eskaintzen",
-      "reasonKiloHosted": "Kilok ostatutako edukiontzi-tamainak ez daude erabilgarri kode-berrikuspenetarako. Aukeratu Kilo lehenetsia edo BYOC esleipen bat.",
-      "reasonUnsupportedProvider": "Konputazio-hornitzaile hau ez dago erabilgarri kode-berrikuspenetarako. Aukeratu Kilo lehenetsia edo onartutako BYOC esleipen bat.",
       "savedUnavailable": "Gordetako konputazio-esleipena ez dago erabilgarri: {{reason}}. Aukeratu Kilo lehenetsia edo beste aukera bat hura ordezkatzeko."
     }
   },

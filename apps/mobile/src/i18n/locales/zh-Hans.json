@@ -1064,6 +1064,8 @@
       }
     },
     "compute": {
+      "reasonKiloHosted": "Kilo 托管的容器规格不适用于代码审查",
+      "reasonUnsupportedProvider": "此计算提供商不适用于代码审查",
       "title": "计算分配",
       "description": "选择每次代码审查运行的机器。Kilo 默认使用专用审查计算资源。",
       "kiloDefault": "Kilo 默认计算",
@@ -1073,8 +1075,6 @@
       "loadFailed": "无法加载计算分配",
       "reasonSelectionDisabled": "此组织未启用计算选择",
       "reasonNotOffered": "此计算分配已不再提供",
-      "reasonKiloHosted": "Kilo 托管的容器规格不适用于代码审查。请选择 Kilo 默认或 BYOC 分配。",
-      "reasonUnsupportedProvider": "此计算提供商不适用于代码审查。请选择 Kilo 默认或受支持的 BYOC 分配。",
       "savedUnavailable": "已保存的计算分配不可用：{{reason}}。请选择 Kilo 默认或其他选项以替换。"
     }
   },

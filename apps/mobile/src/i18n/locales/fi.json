@@ -1630,6 +1630,8 @@
       }
     },
     "compute": {
+      "reasonKiloHosted": "Kilon ylläpitämät konttikoot eivät ole käytettävissä koodikatselmoinneissa",
+      "reasonUnsupportedProvider": "Tämä laskentapalveluntarjoaja ei ole käytettävissä koodikatselmoinneissa",
       "title": "Laskentavaraus",
       "description": "Valitse kone, jolla kukin koodikatselmointi suoritetaan. Kilon oletus käyttää koodikatselmointiin varattua laskentaa.",
       "kiloDefault": "Kilon oletuslaskenta",
@@ -1639,8 +1641,6 @@
       "loadFailed": "Laskentavarauksia ei voitu ladata",
       "reasonSelectionDisabled": "Laskentavarauksen valinta ei ole käytössä tässä organisaatiossa",
       "reasonNotOffered": "Tätä laskentavarausta ei enää tarjota",
-      "reasonKiloHosted": "Kilon isännöimiä konttikokoja ei ole saatavilla koodikatselmoinneille. Valitse Kilon oletus tai BYOC-varaus.",
-      "reasonUnsupportedProvider": "Tämä laskentapalveluntarjoaja ei ole saatavilla koodikatselmoinneille. Valitse Kilon oletus tai tuettu BYOC-varaus.",
       "savedUnavailable": "Tallennettu laskentavaraus ei ole saatavilla: {{reason}}. Valitse Kilon oletus tai toinen vaihtoehto korvataksesi sen."
     }
   },

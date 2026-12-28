@@ -1064,6 +1064,8 @@
       }
     },
     "compute": {
+      "reasonKiloHosted": "Kiloホストのコンテナサイズはコードレビューでは利用できません",
+      "reasonUnsupportedProvider": "このコンピュートプロバイダーはコードレビューでは利用できません",
       "title": "コンピュート割り当て",
       "description": "各コードレビューを実行するマシンを選択してください。Kiloデフォルトは専用のレビューコンピュートを使用します。",
       "kiloDefault": "Kiloデフォルトコンピュート",
@@ -1073,8 +1075,6 @@
       "loadFailed": "コンピュート割り当てを読み込めませんでした",
       "reasonSelectionDisabled": "この組織ではコンピュートの選択が有効になっていません",
       "reasonNotOffered": "このコンピュート割り当ては提供されなくなりました",
-      "reasonKiloHosted": "Kiloホストのコンテナサイズはコードレビューに利用できません。KiloデフォルトまたはBYOC割り当てを選択してください。",
-      "reasonUnsupportedProvider": "このコンピュートプロバイダーはコードレビューに利用できません。KiloデフォルトまたはサポートされているBYOC割り当てを選択してください。",
       "savedUnavailable": "保存されたコンピュート割り当ては利用できません：{{reason}}。置き換えるにはKiloデフォルトまたは別のオプションを選択してください。"
     }
   },

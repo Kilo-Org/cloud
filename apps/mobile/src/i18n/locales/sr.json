@@ -1660,6 +1660,8 @@
       }
     },
     "compute": {
+      "reasonKiloHosted": "Veličine kontejnera koje hostuje Kilo nisu dostupne za preglede koda",
+      "reasonUnsupportedProvider": "Ovaj provajder računarskih resursa nije dostupan za preglede koda",
       "title": "Dodela računarskih resursa",
       "description": "Izaberi mašinu na kojoj se pokreće svaki pregled koda. Kilo podrazumevano koristi namenske računarske resurse za pregled.",
       "kiloDefault": "Kilo podrazumevani računarski resursi",
@@ -1669,8 +1671,6 @@
       "loadFailed": "Nije moguće učitati dodele računarskih resursa",
       "reasonSelectionDisabled": "Izbor računarskih resursa nije omogućen za ovu organizaciju",
       "reasonNotOffered": "Ova dodela računarskih resursa više nije ponuđena",
-      "reasonKiloHosted": "Veličine kontejnera koje hostuje Kilo nisu dostupne za preglede koda. Izaberi Kilo podrazumevane resurse ili BYOC dodelu.",
-      "reasonUnsupportedProvider": "Ovaj pružalac računarskih resursa nije dostupan za preglede koda. Izaberi Kilo podrazumevane resurse ili podržanu BYOC dodelu.",
       "savedUnavailable": "Sačuvana dodela računarskih resursa nije dostupna: {{reason}}. Izaberi Kilo podrazumevane resurse ili drugu opciju da je zameniš."
     }
   },

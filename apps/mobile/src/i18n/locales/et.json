@@ -1630,6 +1630,8 @@
       }
     },
     "compute": {
+      "reasonKiloHosted": "Kilo majutatud konteinerisuurused ei ole koodi ülevaatuste jaoks saadaval",
+      "reasonUnsupportedProvider": "See arvutusressursside pakkuja ei ole koodi ülevaatuste jaoks saadaval",
       "title": "Arvutusressursi eraldamine",
       "description": "Vali masin, millel iga koodiülevaatus käivitub. Kilo vaikevalik kasutab spetsiaalset ülevaatuse arvutusressurssi.",
       "kiloDefault": "Kilo vaikimisi arvutusressurss",
@@ -1639,8 +1641,6 @@
       "loadFailed": "Arvutusressursi eraldisi ei õnnestunud laadida",
       "reasonSelectionDisabled": "Selle organisatsiooni jaoks pole arvutusressursi valik lubatud",
       "reasonNotOffered": "Seda arvutusressursi eraldist enam ei pakuta",
-      "reasonKiloHosted": "Kilo hostitud konteineri suurused pole koodiülevaatusteks saadaval. Vali Kilo vaikevalik või BYOC eraldis.",
-      "reasonUnsupportedProvider": "See arvutuspakkuja pole koodiülevaatusteks saadaval. Vali Kilo vaikevalik või toetatud BYOC eraldis.",
       "savedUnavailable": "Salvestatud arvutusressursi eraldis pole saadaval: {{reason}}. Asendamiseks vali Kilo vaikevalik või mõni muu valik."
     }
   },

@@ -1630,6 +1630,8 @@
       }
     },
     "compute": {
+      "reasonKiloHosted": "Kilo-driftede containerstørrelser er ikke tilgjengelige for kodegjennomgang",
+      "reasonUnsupportedProvider": "Denne beregningsleverandøren er ikke tilgjengelig for kodegjennomgang",
       "title": "Beregningstildeling",
       "description": "Velg maskinen hver kodegjennomgang kjører på. Kilo-standard bruker den dedikerte gjennomgangsberegningen.",
       "kiloDefault": "Kilo-standardberegning",
@@ -1639,8 +1641,6 @@
       "loadFailed": "Kunne ikke laste inn beregningstildelinger",
       "reasonSelectionDisabled": "Beregningstildeling er ikke aktivert for denne organisasjonen",
       "reasonNotOffered": "Denne beregningstildelingen tilbys ikke lenger",
-      "reasonKiloHosted": "Kilo-driftede containerstørrelser er ikke tilgjengelige for kodegjennomganger. Velg Kilo-standard eller en BYOC-tildeling.",
-      "reasonUnsupportedProvider": "Denne beregningsleverandøren er ikke tilgjengelig for kodegjennomganger. Velg Kilo-standard eller en støttet BYOC-tildeling.",
       "savedUnavailable": "Den lagrede beregningstildelingen er utilgjengelig: {{reason}}. Velg Kilo-standard eller et annet alternativ for å erstatte den."
     }
   },

@@ -58,7 +58,7 @@ const KILO_PASS_PREFETCH_TIMEOUT_MS = 1500;
 // usage rollup cannot delay state hydration past the deadline.
 const KILO_PASS_USAGE_PREFETCH_DEADLINE_MS = 1000;
 
-function reportKiloPassPrefetchError(error: unknown) {
+function reportProfilePrefetchError(error: unknown) {
   if (
     error instanceof TRPCError &&
     (error.code === 'UNAUTHORIZED' ||
@@ -70,17 +70,24 @@ function reportKiloPassPrefetchError(error: unknown) {
   Sentry.captureException(error);
 }
 
-async function prefetchKiloPass(
+async function prefetchProfileQueries(
   queryClient: QueryClient,
   user: Awaited<ReturnType<typeof userOrRedirect>>
 ): Promise<void> {
   try {
     const trpc = createTRPCOptionsProxy({ router: rootRouter, ctx: { user }, queryClient });
-    await queryClient.fetchQuery(
-      trpc.kiloPass.getState.queryOptions({ includeAverageMonthlyUsageLast3Months: true })
-    );
+    const results = await Promise.allSettled([
+      queryClient.fetchQuery(
+        trpc.kiloPass.getState.queryOptions({ includeAverageMonthlyUsageLast3Months: true })
+      ),
+      queryClient.fetchQuery(trpc.user.getCreditSummary.queryOptions({})),
+      queryClient.fetchQuery(trpc.user.getPaidCreditPolicy.queryOptions()),
+    ]);
+    for (const result of results) {
+      if (result.status === 'rejected') reportProfilePrefetchError(result.reason);
+    }
   } catch (error) {
-    reportKiloPassPrefetchError(error);
+    reportProfilePrefetchError(error);
   }
 }
 
@@ -106,8 +113,8 @@ export default async function ProfilePage({ searchParams }: AppPageProps) {
   const devicesQueryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   let prefetchTimer: ReturnType<typeof setTimeout> | undefined;
   const kiloPassUsageDeadlineAt = Date.now() + KILO_PASS_USAGE_PREFETCH_DEADLINE_MS;
-  const kiloPassPrefetch = Promise.race([
-    withUsageReadScope(() => prefetchKiloPass(queryClient, user), {
+  const profilePrefetch = Promise.race([
+    withUsageReadScope(() => prefetchProfileQueries(queryClient, user), {
       deadlineAt: kiloPassUsageDeadlineAt,
     }),
     new Promise<void>(resolve => {
@@ -152,7 +159,7 @@ export default async function ProfilePage({ searchParams }: AppPageProps) {
     getContributorChampionProfileBadgeForUser({ userId: user.id }),
     sessionRefPromise,
     accountPatsPromise,
-    kiloPassPrefetch,
+    profilePrefetch,
     devicesPrefetch,
   ]);
   const githubOAuthDisplayName = oauthDisplayNames.get('github') ?? null;
@@ -163,178 +170,181 @@ export default async function ProfilePage({ searchParams }: AppPageProps) {
     ? 'Remaining Personal Credits'
     : 'Remaining Credits';
   return (
-    // NOTE: When making changes to this structure, make sure to also update the structure in the loading.tsx file
-    <PageLayout title="Profile">
-      <div className="flex w-full flex-col gap-4 lg:flex-row">
-        <Card className="flex-1 rounded-xl shadow-sm">
-          <CardContent className="p-6">
-            <UserProfileCard
-              name={user.google_user_name}
-              email={user.google_user_email}
-              imageUrl={user.google_user_image_url}
-              hasCustomAvatar={isManagedAvatarUrl(user.google_user_image_url)}
-              linkedinUrl={user.linkedin_url ?? null}
-              githubUrl={user.github_url ?? null}
-              githubOAuthDisplayName={githubOAuthDisplayName}
-              contributorChampionTier={contributorChampionBadge?.tier ?? null}
-            />
-          </CardContent>
-        </Card>
+    <HydrationBoundary state={dehydrate(queryClient)}>
+      {/* NOTE: When making changes to this structure, make sure to also update the structure in the loading.tsx file */}
+      <PageLayout title="Profile">
+        <div className="flex w-full flex-col gap-4 lg:flex-row">
+          <Card className="flex-1 rounded-xl shadow-sm">
+            <CardContent className="p-6">
+              <UserProfileCard
+                name={user.google_user_name}
+                email={user.google_user_email}
+                imageUrl={user.google_user_image_url}
+                hasCustomAvatar={isManagedAvatarUrl(user.google_user_image_url)}
+                linkedinUrl={user.linkedin_url ?? null}
+                githubUrl={user.github_url ?? null}
+                githubOAuthDisplayName={githubOAuthDisplayName}
+                contributorChampionTier={contributorChampionBadge?.tier ?? null}
+              />
+            </CardContent>
+          </Card>
 
-        <Card className="flex-1 rounded-xl shadow-sm">
-          <CardHeader className="pb-2">
-            <CardTitle>{remainingCreditsText}</CardTitle>
-          </CardHeader>
-          <CardContent className="space-y-4">
-            <ProfileCreditsCounter />
-            <ProfileExpiringCredits />
-          </CardContent>
-        </Card>
-      </div>
-
-      <HydrationBoundary state={dehydrate(queryClient)}>
-        <ProfileKiloPassSection />
-      </HydrationBoundary>
-
-      <ProfileOrganizationsSection orgs={orgs} />
-
-      <div className="flex w-full flex-col gap-4 xl:flex-row xl:items-stretch">
-        <div className="flex-3">
-          <MessageErrorBoundary>
-            <CreditPurchaseOptions
-              isFirstPurchase={!hasPaid}
-              showOrganizationWarning={hasOrganizations}
-            />
-          </MessageErrorBoundary>
+          <Card className="flex-1 rounded-xl shadow-sm">
+            <CardHeader className="pb-2">
+              <CardTitle>{remainingCreditsText}</CardTitle>
+            </CardHeader>
+            <CardContent className="space-y-4">
+              <ProfileCreditsCounter />
+              <ProfileExpiringCredits />
+            </CardContent>
+          </Card>
         </div>
-      </div>
 
-      <Card className="w-full text-left">
-        <CardHeader>
-          <CardTitle className="flex items-center gap-2">
-            <Coins className="h-5 w-5" />
-            Automatic Top Up
-          </CardTitle>
-        </CardHeader>
-        <CardContent>
-          <AutoTopUpToggle />
-        </CardContent>
-      </Card>
+        <ProfileKiloPassSection />
 
-      <AutoRoutingModeCard />
+        <ProfileOrganizationsSection orgs={orgs} />
 
-      <CustomRoutersCard />
+        <div className="flex w-full flex-col gap-4 xl:flex-row xl:items-stretch">
+          <div className="flex-3">
+            <MessageErrorBoundary>
+              <CreditPurchaseOptions
+                isFirstPurchase={!hasPaid}
+                showOrganizationWarning={hasOrganizations}
+                purchaseActionVariant="secondary"
+              />
+            </MessageErrorBoundary>
+          </div>
+        </div>
 
-      {params.source && (
-        <SupportCard
-          kiloToken={legacyKiloToken}
-          ideName={ideName}
-          logoSrc={logoSrc}
-          isProminent={true}
-          legacyApiKey
-        />
-      )}
+        <Card className="w-full text-left">
+          <CardHeader>
+            <CardTitle className="flex items-center gap-2">
+              <Coins className="h-5 w-5" />
+              Automatic Top Up
+            </CardTitle>
+          </CardHeader>
+          <CardContent>
+            <AutoTopUpToggle />
+          </CardContent>
+        </Card>
 
-      <SurveyCredits user={user} hasPaid={hasPaid} />
+        <AutoRoutingModeCard />
 
-      <RedeemPromoCode />
+        <CustomRoutersCard />
 
-      {!params.source && (
-        <SupportCard
-          kiloToken={legacyKiloToken}
-          ideName={ideName}
-          logoSrc={logoSrc}
-          isProminent={false}
-          legacyApiKey
-        />
-      )}
+        {params.source && (
+          <SupportCard
+            kiloToken={legacyKiloToken}
+            ideName={ideName}
+            logoSrc={logoSrc}
+            isProminent={true}
+            legacyApiKey
+            downloadActionVariant="secondary"
+          />
+        )}
 
-      <AccountCredentialsCard
-        key={sessionRef ?? 'sign-in'}
-        sessionRef={sessionRef}
-        canSignIn={servesUtsBrowserSignIn()}
-        sandboxAccess={sandboxAccess}
-        initialKeys={initialKeys?.keys}
-        initialKeysFetchedAt={initialKeys?.fetchedAt}
-      />
+        <SurveyCredits user={user} hasPaid={hasPaid} />
 
-      <HydrationBoundary state={dehydrate(devicesQueryClient)}>
-        <SignedInDevicesCard
-          key={`devices-${sessionRef ?? 'sign-in'}`}
+        <RedeemPromoCode />
+
+        {!params.source && (
+          <SupportCard
+            kiloToken={legacyKiloToken}
+            ideName={ideName}
+            logoSrc={logoSrc}
+            isProminent={false}
+            legacyApiKey
+            downloadActionVariant="secondary"
+          />
+        )}
+
+        <AccountCredentialsCard
+          key={sessionRef ?? 'sign-in'}
           sessionRef={sessionRef}
           canSignIn={servesUtsBrowserSignIn()}
-          organizations={orgs.map(org => ({
-            id: org.organizationId,
-            name: org.organizationName,
-          }))}
+          sandboxAccess={sandboxAccess}
+          initialKeys={initialKeys?.keys}
+          initialKeysFetchedAt={initialKeys?.fetchedAt}
         />
-      </HydrationBoundary>
 
-      {!user.personal_account_disabled && (
-        <Card id="delete-account" className="w-full rounded-xl border-destructive/40 shadow">
-          <CardHeader>
-            <CardTitle className="mb-2 flex items-center gap-2">
-              <AlertTriangle className="size-5 text-destructive" />
-              Danger Zone
-            </CardTitle>
-            <CardDescription>
-              Account deletion is permanent and erases and anonymizes your personal account data
-              across Kilo services.
-            </CardDescription>
-          </CardHeader>
-          <CardContent>
-            <div className="flex flex-col gap-3">
-              <p className="text-muted-foreground text-sm">
-                Marketing emails and newsletters are unsubscribed automatically, and a negative
-                credit balance does not block deletion. We will confirm completion by email, and you
-                will be signed out after the deletion request starts. Cancel any active Kilo Pass or
-                KiloClaw subscription before starting:{' '}
-                <Link href="/subscriptions" className="underline underline-offset-4">
-                  review and cancel your subscriptions
-                </Link>
-                .
-              </p>
-              <DeleteAccountDialog />
-            </div>
-          </CardContent>
-        </Card>
-      )}
+        <HydrationBoundary state={dehydrate(devicesQueryClient)}>
+          <SignedInDevicesCard
+            key={`devices-${sessionRef ?? 'sign-in'}`}
+            sessionRef={sessionRef}
+            canSignIn={servesUtsBrowserSignIn()}
+            organizations={orgs.map(org => ({
+              id: org.organizationId,
+              name: org.organizationName,
+            }))}
+          />
+        </HydrationBoundary>
 
-      {process.env.NODE_ENV === 'development' && process.env.DEBUG_SHOW_DEV_UI && (
-        <Card className="w-full rounded-xl border-red-800 bg-red-950/50 shadow lg:w-1/2">
-          <CardHeader>
-            <CardTitle className="flex items-center gap-2 text-red-200">
-              <Wrench className="h-5 w-5" />
-              Development Tools
-            </CardTitle>
-            <CardDescription className="text-red-300">
-              These tools are only available in development mode.
-            </CardDescription>
-          </CardHeader>
-          <CardContent>
-            <div className="flex flex-col gap-4">
-              <div className="flex flex-col gap-2">
-                <p className="text-muted-foreground text-sm font-medium">Add Credits</p>
-                <DevCreditsButton mode="add" />
+        {!user.personal_account_disabled && (
+          <Card id="delete-account" className="w-full rounded-xl border-destructive/40 shadow">
+            <CardHeader>
+              <CardTitle className="mb-2 flex items-center gap-2">
+                <AlertTriangle className="size-5 text-destructive" />
+                Danger Zone
+              </CardTitle>
+              <CardDescription>
+                Account deletion is permanent and erases and anonymizes your personal account data
+                across Kilo services.
+              </CardDescription>
+            </CardHeader>
+            <CardContent>
+              <div className="flex flex-col gap-3">
+                <p className="text-muted-foreground text-sm">
+                  Marketing emails and newsletters are unsubscribed automatically, and a negative
+                  credit balance does not block deletion. We will confirm completion by email, and
+                  you will be signed out after the deletion request starts. Cancel any active Kilo
+                  Pass or KiloClaw subscription before starting:{' '}
+                  <Link href="/subscriptions" className="underline underline-offset-4">
+                    review and cancel your subscriptions
+                  </Link>
+                  .
+                </p>
+                <DeleteAccountDialog />
               </div>
-              <Separator />
-              <div className="flex flex-col gap-2">
-                <p className="text-muted-foreground text-sm font-medium">Consume Credits</p>
-                <DevCreditsButton mode="consume" />
+            </CardContent>
+          </Card>
+        )}
+
+        {process.env.NODE_ENV === 'development' && process.env.DEBUG_SHOW_DEV_UI && (
+          <Card className="w-full rounded-xl border-red-800 bg-red-950/50 shadow lg:w-1/2">
+            <CardHeader>
+              <CardTitle className="flex items-center gap-2 text-red-200">
+                <Wrench className="h-5 w-5" />
+                Development Tools
+              </CardTitle>
+              <CardDescription className="text-red-300">
+                These tools are only available in development mode.
+              </CardDescription>
+            </CardHeader>
+            <CardContent>
+              <div className="flex flex-col gap-4">
+                <div className="flex flex-col gap-2">
+                  <p className="text-muted-foreground text-sm font-medium">Add Credits</p>
+                  <DevCreditsButton mode="add" />
+                </div>
+                <Separator />
+                <div className="flex flex-col gap-2">
+                  <p className="text-muted-foreground text-sm font-medium">Consume Credits</p>
+                  <DevCreditsButton mode="consume" />
+                </div>
+                <Separator />
+                <div className="flex flex-col gap-2">
+                  <CreateKilocodeOrgButton />
+                </div>
+                <Separator />
+                <div className="flex flex-col gap-2">
+                  <p className="text-muted-foreground text-sm font-medium">Danger Zone</p>
+                  <DevNukeAccountButton kiloUserId={user.id} />
+                </div>
               </div>
-              <Separator />
-              <div className="flex flex-col gap-2">
-                <CreateKilocodeOrgButton />
-              </div>
-              <Separator />
-              <div className="flex flex-col gap-2">
-                <p className="text-muted-foreground text-sm font-medium">Danger Zone</p>
-                <DevNukeAccountButton kiloUserId={user.id} />
-              </div>
-            </div>
-          </CardContent>
-        </Card>
-      )}
-    </PageLayout>
+            </CardContent>
+          </Card>
+        )}
+      </PageLayout>
+    </HydrationBoundary>
   );
 }

@@ -82,9 +82,24 @@ function OrganizationComputeSelectionScreen({
   const capabilitiesBody = useQueryBodyState(capabilities);
   const save = useSaveReviewConfig(scope, platform);
   const popOnce = usePopOnce();
-  const failure =
-    queryBodyFailure(configBody, config.isFetching) ??
-    queryBodyFailure(capabilitiesBody, capabilities.isFetching);
+  const failures = [
+    queryBodyFailure(configBody, config.isFetching),
+    queryBodyFailure(capabilitiesBody, capabilities.isFetching),
+  ].filter(failure => failure !== null);
+  const failure: ComputeSelectionLoadFailure | null =
+    failures.length === 0
+      ? null
+      : {
+          variant: failures.some(candidate => candidate.variant === 'offline')
+            ? 'offline'
+            : 'server',
+          onRetry: () => {
+            for (const failedRead of failures) {
+              failedRead.onRetry();
+            }
+          },
+          isRetrying: failures.some(candidate => candidate.isRetrying),
+        };
   const isLoading =
     failure === null &&
     (configBody.body.status === 'loading' || capabilitiesBody.body.status === 'loading');
@@ -163,11 +178,16 @@ export function ComputeSelectionView({
       <View className="flex-1 bg-background">
         {header}
         <TabScreenScrollView className="flex-1" contentContainerClassName={SCREEN_BODY_CLASS}>
-          <RowGroup>
-            {SKELETON_ROWS.map(index => (
-              <RowSkeleton key={index} subtitle />
-            ))}
-          </RowGroup>
+          <Text variant="muted" className="text-sm">
+            {t('codeReviewer.compute.description')}
+          </Text>
+          <RadioGroup label={title}>
+            <RowGroup>
+              {SKELETON_ROWS.map(index => (
+                <RowSkeleton key={index} subtitle />
+              ))}
+            </RowGroup>
+          </RadioGroup>
         </TabScreenScrollView>
       </View>
     );

@@ -1630,6 +1630,8 @@
       }
     },
     "compute": {
+      "reasonKiloHosted": "Kilo tomonidan joylashtirilgan konteyner o‘lchamlari kod ko‘rib chiqish uchun mavjud emas",
+      "reasonUnsupportedProvider": "Bu hisoblash provayderi kod ko‘rib chiqish uchun mavjud emas",
       "title": "Hisoblash resurslari taqsimoti",
       "description": "Har bir kod tekshiruvi qaysi mashinada ishlashini tanlang. Kilo standarti maxsus tekshiruv hisoblash resurslaridan foydalanadi.",
       "kiloDefault": "Kilo standart hisoblash quvvati",
@@ -1639,8 +1641,6 @@
       "loadFailed": "Hisoblash resurslari taqsimotini yuklab bo'lmadi",
       "reasonSelectionDisabled": "Bu tashkilot uchun hisoblash resurslarini tanlash yoqilmagan",
       "reasonNotOffered": "Bu hisoblash resursi taqsimoti endi taklif etilmaydi",
-      "reasonKiloHosted": "Kilo tomonidan joylashtirilgan konteyner o'lchamlari kod tekshiruvlari uchun mavjud emas. Kilo standarti yoki BYOC taqsimotini tanlang.",
-      "reasonUnsupportedProvider": "Bu hisoblash provayderi kod tekshiruvlari uchun mavjud emas. Kilo standarti yoki qo'llab-quvvatlanadigan BYOC taqsimotini tanlang.",
       "savedUnavailable": "Saqlangan hisoblash resursi taqsimoti mavjud emas: {{reason}}. Uni almashtirish uchun Kilo standarti yoki boshqa variantni tanlang."
     }
   },

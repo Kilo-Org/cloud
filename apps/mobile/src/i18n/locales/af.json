@@ -1630,6 +1630,8 @@
       }
     },
     "compute": {
+      "reasonKiloHosted": "Kilo-gehuisde houergroottes is nie vir kodehersienings beskikbaar nie",
+      "reasonUnsupportedProvider": "Hierdie berekeningsverskaffer is nie vir kodehersienings beskikbaar nie",
       "title": "Berekeningstoewysing",
       "description": "Kies die masjien waarop elke kodehersiening uitgevoer word. Kilo se verstek gebruik die toegewyde hersieningsberekening.",
       "kiloDefault": "Kilo se verstekberekening",
@@ -1639,8 +1641,6 @@
       "loadFailed": "Kon nie berekeningstoewysings laai nie",
       "reasonSelectionDisabled": "Berekeningkeuse is nie vir hierdie organisasie geaktiveer nie",
       "reasonNotOffered": "Hierdie berekeningstoewysing word nie meer aangebied nie",
-      "reasonKiloHosted": "Kilo-gehoste houergroottes is nie vir kodehersienings beskikbaar nie. Kies Kilo-verstek of 'n BYOC-toewysing.",
-      "reasonUnsupportedProvider": "Hierdie berekeningsverskaffer is nie vir kodehersienings beskikbaar nie. Kies Kilo-verstek of 'n ondersteunde BYOC-toewysing.",
       "savedUnavailable": "Die gestoorde berekeningstoewysing is onbeskikbaar: {{reason}}. Kies Kilo-verstek of 'n ander opsie om dit te vervang."
     }
   },

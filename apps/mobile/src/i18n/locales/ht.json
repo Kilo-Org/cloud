@@ -1630,6 +1630,8 @@
       }
     },
     "compute": {
+      "reasonKiloHosted": "Gwosè kontenè ki òganize pa Kilo yo pa disponib pou revizyon kòd yo",
+      "reasonUnsupportedProvider": "Founisè kalkil sa a pa disponib pou revizyon kòd yo",
       "title": "Alokasyon konputasyon",
       "description": "Chwazi machin chak revizyon kòd ap kouri sou li. Kilo default sèvi ak konput revizyon dedye a.",
       "kiloDefault": "Konput Kilo default",
@@ -1639,8 +1641,6 @@
       "loadFailed": "Nou pa t ka chaje alokasyon konputasyon yo",
       "reasonSelectionDisabled": "Seleksyon konput pa aktive pou òganizasyon sa a",
       "reasonNotOffered": "Alokasyon konputasyon sa a pa ofri ankò",
-      "reasonKiloHosted": "Gwosè kontenè ki akomode pa Kilo yo pa disponib pou revizyon kòd. Chwazi Kilo default oswa yon alokasyon BYOC.",
-      "reasonUnsupportedProvider": "Founisè konput sa a pa disponib pou revizyon kòd. Chwazi Kilo default oswa yon alokasyon BYOC ki sipòte.",
       "savedUnavailable": "Alokasyon konputasyon ki anrejistre a pa disponib: {{reason}}. Chwazi Kilo default oswa yon lòt opsyon pou ranplase li."
     }
   },

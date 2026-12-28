@@ -1630,6 +1630,8 @@
       }
     },
     "compute": {
+      "reasonKiloHosted": "Madhësitë e kontejnerëve të strehuara nga Kilo nuk janë të disponueshme për shqyrtimet e kodit",
+      "reasonUnsupportedProvider": "Ky ofrues i llogaritjes nuk është i disponueshëm për shqyrtimet e kodit",
       "title": "Alokimi i llogaritjes",
       "description": "Zgjidh makinën në të cilën ekzekutohet çdo shqyrtim kodi. Parazgjedhja e Kilo përdor llogaritjen e dedikuar të shqyrtimit.",
       "kiloDefault": "Llogaritja e parazgjedhur e Kilo",
@@ -1639,8 +1641,6 @@
       "loadFailed": "Nuk u ngarkuan alokimet e llogaritjes",
       "reasonSelectionDisabled": "Zgjedhja e llogaritjes nuk është e aktivizuar për këtë organizatë",
       "reasonNotOffered": "Ky alokim llogaritjeje nuk ofrohet më",
-      "reasonKiloHosted": "Madhësitë e kontejnerëve të strehuar nga Kilo nuk janë të disponueshme për shqyrtimet e kodit. Zgjidh parazgjedhjen e Kilo ose një alokim BYOC.",
-      "reasonUnsupportedProvider": "Ky ofrues i llogaritjes nuk është i disponueshëm për shqyrtimet e kodit. Zgjidh parazgjedhjen e Kilo ose një alokim BYOC të mbështetur.",
       "savedUnavailable": "Alokimi i ruajtur i llogaritjes nuk është i disponueshëm: {{reason}}. Zgjidh parazgjedhjen e Kilo ose një opsion tjetër për ta zëvendësuar."
     }
   },

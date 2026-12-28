@@ -1605,6 +1605,8 @@
       }
     },
     "compute": {
+      "reasonKiloHosted": "Nha akpa ndị Kilo na-akwado adịghị maka nyocha koodu",
+      "reasonUnsupportedProvider": "Onye na-enye ọrụ mgbako a adịghị maka nyocha koodu",
       "title": "Oke kọmputa",
       "description": "Họrọ igwe nke nyocha koodu ọ bụla na-agba na ya. Ndabara Kilo na-eji kọmputa nyocha ahụ raara nye.",
       "kiloDefault": "Kọmputa ndabara Kilo",
@@ -1614,8 +1616,6 @@
       "loadFailed": "Enweghị ike ibudata oke kọmputa",
       "reasonSelectionDisabled": "Enyeghị ohere ịhọrọ kọmputa maka otu a",
       "reasonNotOffered": "A naghịzị enye oke kọmputa a",
-      "reasonKiloHosted": "Nha kọntena ndị Kilo na-akwado adịghị maka nyocha koodu. Họrọ ndabara Kilo ma ọ bụ oke BYOC.",
-      "reasonUnsupportedProvider": "Onye na-enye kọmputa a adịghị maka nyocha koodu. Họrọ ndabara Kilo ma ọ bụ oke BYOC akwadoro.",
       "savedUnavailable": "Oke kọmputa echekwara adịghị: {{reason}}. Họrọ ndabara Kilo ma ọ bụ nhọrọ ọzọ iji dochie ya."
     }
   },

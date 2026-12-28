@@ -1568,6 +1568,9 @@ describe('active-sessions-router', () => {
           `${mockWorkerUrl}/api/sessions/active`,
         ])
       );
+      const scoped = fetchSpy.mock.calls.find(([url]) => String(url).endsWith('/active/scoped'));
+      expect(new Headers(scoped?.[1]?.headers).get('authorization')).toBe(`Bearer ${token}`);
+      expect(scoped?.[1]?.redirect).toBe('error');
     });
 
     it('uses the selected tenant roster, prefers scoped rows on ID collision, and fails closed when unavailable', async () => {
@@ -1608,9 +1611,9 @@ describe('active-sessions-router', () => {
         const href = String(url);
         if (href.includes('/api/sessions/active/scoped')) {
           scopedCall += 1;
-          return scopedCall === 1
-            ? Response.json({ sessions: [row] })
-            : new Response(null, { status: 503 });
+          if (scopedCall === 1) return Response.json({ sessions: [row] });
+          if (scopedCall === 2) return new Response(null, { status: 503 });
+          return Response.json({ sessions: [{ ...row, organizationId: null }] });
         }
         return Response.json({
           sessions: [
@@ -1651,6 +1654,10 @@ describe('active-sessions-router', () => {
         `http://localhost:8821/api/sessions/active/scoped?organizationId=${organizationId}`,
         `http://localhost:8821/api/sessions/active/scoped?organizationId=${organizationId}`,
       ]);
+      // A malformed cross-tenant response cannot fall back to the matching legacy row.
+      await expect(caller.activeSessions.list({ organizationId })).rejects.toMatchObject({
+        code: 'BAD_GATEWAY',
+      });
     });
 
     it('keeps scoped roster rows when the legacy read fails, and rethrows when scoped is empty', async () => {

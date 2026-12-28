@@ -972,6 +972,10 @@ export const internal_read_proxy_revocations = pgTable(
       table.created_at
     ),
     index('IDX_internal_read_proxy_revocations_user_id').on(table.user_id),
+    index('IDX_internal_read_proxy_revocations_pending_attempt_created')
+      .on(table.attempt_count, table.created_at)
+      .where(isNull(table.delivered_at))
+      .concurrently(),
   ]
 );
 
@@ -15446,6 +15450,18 @@ export const stripe_service_fee_assessments = pgTable(
     uniqueIndex('UQ_stripe_service_fee_assessments_invoice_fee_line_item_id')
       .on(table.stripe_invoice_fee_line_item_id)
       .where(isNotNull(table.stripe_invoice_fee_line_item_id)),
+    index('IDX_stripe_service_fee_assessments_rollback_candidates')
+      .on(table.created_at, table.assessment_key)
+      .where(
+        sql`${table.outcome} = 'charged' AND ${table.settled_at} IS NOT NULL AND ${table.charged_fee_minor} > 0 AND (${table.charged_fee_minor} - ${table.refunded_fee_minor} - ${table.disputed_fee_minor}) > 0`
+      )
+      .concurrently(),
+    index('IDX_stripe_service_fee_assessments_unsettled_charged')
+      .on(table.created_at)
+      .where(
+        sql`${table.outcome} = 'charged' AND ${table.settled_at} IS NULL AND ${table.charged_fee_minor} > 0`
+      )
+      .concurrently(),
     enumCheck('stripe_service_fee_assessments_flow_check', table.flow, StripeServiceFeeFlow),
     enumCheck(
       'stripe_service_fee_assessments_outcome_check',
@@ -15576,6 +15592,10 @@ export const service_fee_rollback_refunds = pgTable(
       .on(table.stripe_refund_id)
       .where(isNotNull(table.stripe_refund_id)),
     index('IDX_service_fee_rollback_refunds_status').on(table.status),
+    index('IDX_service_fee_rollback_refunds_pending_updated_at')
+      .on(table.updated_at)
+      .where(sql`${table.status} = 'pending'`)
+      .concurrently(),
     enumCheck(
       'service_fee_rollback_refunds_status_check',
       table.status,

@@ -1630,6 +1630,8 @@
       }
     },
     "compute": {
+      "reasonKiloHosted": "Saizi za kontena zinazohifishwa na Kilo hazipatikani kwa ukaguzi wa msimbo",
+      "reasonUnsupportedProvider": "Mtoa huduma huyu wa kompyuta hapatikani kwa ukaguzi wa msimbo",
       "title": "Ugawaji wa rasilimali za kompyuta",
       "description": "Chagua mashine ambayo kila ukaguzi wa msimbo huendeshwa. Chaguo-msingi la Kilo hutumia rasilimali maalum za ukaguzi.",
       "kiloDefault": "Rasilimali chaguo-msingi za Kilo",
@@ -1639,8 +1641,6 @@
       "loadFailed": "Imeshindikana kupakia ugawaji wa rasilimali za kompyuta",
       "reasonSelectionDisabled": "Uteuzi wa rasilimali za kompyuta haujawezeshwa kwa shirika hili",
       "reasonNotOffered": "Ugawaji huu wa rasilimali za kompyuta hautoolewa tena",
-      "reasonKiloHosted": "Ukubwa wa kontena zinazohifadhiwa na Kilo haupatikani kwa ukaguzi wa msimbo. Chagua chaguo-msingi la Kilo au ugawaji wa BYOC.",
-      "reasonUnsupportedProvider": "Mtoa huduma huyu wa rasilimali za kompyuta haupatikani kwa ukaguzi wa msimbo. Chagua chaguo-msingi la Kilo au ugawaji wa BYOC unaotumika.",
       "savedUnavailable": "Ugawaji wa rasilimali za kompyuta uliohifadhiwa haupatikani: {{reason}}. Chagua chaguo-msingi la Kilo au chaguo lingine ili kuubadilisha."
     }
   },

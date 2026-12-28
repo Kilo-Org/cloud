@@ -1604,6 +1604,8 @@
       }
     },
     "compute": {
+      "reasonKiloHosted": "Saiz kontena yang dihoskan Kilo tidak tersedia untuk semakan kod",
+      "reasonUnsupportedProvider": "Penyedia pengiraan ini tidak tersedia untuk semakan kod",
       "title": "Peruntukan komputasi",
       "description": "Pilih mesin yang digunakan untuk setiap semakan kod. Lalai Kilo menggunakan komputasi semakan khusus.",
       "kiloDefault": "Komputasi lalai Kilo",
@@ -1613,8 +1615,6 @@
       "loadFailed": "Tidak dapat memuatkan peruntukan komputasi",
       "reasonSelectionDisabled": "Pemilihan komputasi tidak didayakan untuk organisasi ini",
       "reasonNotOffered": "Peruntukan komputasi ini tidak lagi ditawarkan",
-      "reasonKiloHosted": "Saiz kontena yang dihoskan oleh Kilo tidak tersedia untuk semakan kod. Pilih lalai Kilo atau peruntukan BYOC.",
-      "reasonUnsupportedProvider": "Penyedia komputasi ini tidak tersedia untuk semakan kod. Pilih lalai Kilo atau peruntukan BYOC yang disokong.",
       "savedUnavailable": "Peruntukan komputasi yang disimpan tidak tersedia: {{reason}}. Pilih lalai Kilo atau pilihan lain untuk menggantikannya."
     }
   },

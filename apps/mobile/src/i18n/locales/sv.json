@@ -1630,6 +1630,8 @@
       }
     },
     "compute": {
+      "reasonKiloHosted": "Kilo-värdbaserade containerstorlekar är inte tillgängliga för kodgranskningar",
+      "reasonUnsupportedProvider": "Den här beräkningsleverantören är inte tillgänglig för kodgranskningar",
       "title": "Beräkningsallokering",
       "description": "Välj maskinen som varje kodgranskning körs på. Kilo-standard använder den dedikerade beräkningsresursen för granskning.",
       "kiloDefault": "Kilo-standardberäkning",
@@ -1639,8 +1641,6 @@
       "loadFailed": "Kunde inte läsa in beräkningsallokeringar",
       "reasonSelectionDisabled": "Beräkningsval är inte aktiverat för den här organisationen",
       "reasonNotOffered": "Den här beräkningsallokeringen erbjuds inte längre",
-      "reasonKiloHosted": "Containerstorlekar som hanteras av Kilo är inte tillgängliga för kodgranskningar. Välj Kilo-standard eller en BYOC-allokering.",
-      "reasonUnsupportedProvider": "Den här beräkningsleverantören är inte tillgänglig för kodgranskningar. Välj Kilo-standard eller en BYOC-allokering som stöds.",
       "savedUnavailable": "Den sparade beräkningsallokeringen är inte tillgänglig: {{reason}}. Välj Kilo-standard eller ett annat alternativ för att ersätta den."
     }
   },

@@ -1690,6 +1690,8 @@
       }
     },
     "compute": {
+      "reasonKiloHosted": "Velikosti vsebnikov, ki jih gosti Kilo, niso na voljo za preglede kode",
+      "reasonUnsupportedProvider": "Ta ponudnik računalniških virov ni na voljo za preglede kode",
       "title": "Dodelitev računalniških virov",
       "description": "Izberi stroj, na katerem se izvaja vsak pregled kode. Privzeta možnost Kilo uporablja namenske računalniške vire za preglede.",
       "kiloDefault": "Privzeta dodelitev Kilo",
@@ -1699,8 +1701,6 @@
       "loadFailed": "Dodelitve računalniških virov ni bilo mogoče naložiti",
       "reasonSelectionDisabled": "Izbira računalniških virov za to organizacijo ni omogočena",
       "reasonNotOffered": "Ta dodelitev računalniških virov ni več na voljo",
-      "reasonKiloHosted": "Velikosti vsebnikov, ki jih gosti Kilo, niso na voljo za preglede kode. Izberi privzeto možnost Kilo ali dodelitev BYOC.",
-      "reasonUnsupportedProvider": "Ta ponudnik računalniških virov ni na voljo za preglede kode. Izberi privzeto možnost Kilo ali podprto dodelitev BYOC.",
       "savedUnavailable": "Shranjena dodelitev računalniških virov ni na voljo: {{reason}}. Izberi privzeto možnost Kilo ali drugo možnost, da jo zamenjaš."
     }
   },

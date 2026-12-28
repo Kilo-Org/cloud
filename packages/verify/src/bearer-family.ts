@@ -67,7 +67,9 @@ export function classifyBearerFamily(
   const headerEnd = head.indexOf('.');
   if (headerEnd === 0) return 'legacy';
   if (headerEnd === -1 && head.length > MAX_ENCODED_HEADER_LENGTH) return 'legacy';
-  if (header !== undefined) return isUtsProtectedHeader(header) ? 'uts' : 'legacy';
+  if (header !== undefined && header !== null) {
+    return isUtsProtectedHeader(header) ? 'uts' : 'legacy';
+  }
   const segment = headerEnd === -1 ? head : head.slice(0, headerEnd);
   return isUtsProtectedHeader(decodeBase64UrlJsonSegment(segment)) ? 'uts' : 'legacy';
 }

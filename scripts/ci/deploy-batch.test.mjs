@@ -9,7 +9,12 @@ import {
   parseCommitGraph,
   readCommitGraph,
 } from './deploy-batch.mjs';
-import { expectedScriptCommands, selectScriptPartition } from './run-test-scripts.mjs';
+import {
+  MAX_SCRIPT_CONCURRENCY,
+  expectedScriptCommands,
+  scriptConcurrency,
+  selectScriptPartition,
+} from './run-test-scripts.mjs';
 
 const sha = n => String(n).padStart(40, '0');
 function linearGraph(count) {
@@ -28,6 +33,16 @@ function input(overrides = {}) {
     ...overrides,
   };
 }
+
+test('script suite concurrency does not grow with the host CPU count', () => {
+  assert.equal(MAX_SCRIPT_CONCURRENCY, 16);
+  assert.equal(scriptConcurrency(58, 16), 16);
+  assert.equal(scriptConcurrency(58, 30), 16);
+  assert.equal(scriptConcurrency(58, 96), 16);
+  assert.equal(scriptConcurrency(58, 8), 8);
+  assert.equal(scriptConcurrency(5, 30), 5);
+  assert.equal(scriptConcurrency(1, 30), 2);
+});
 
 test('first-parent range returns superseded commits oldest first', () => {
   const commits = linearGraph(4);

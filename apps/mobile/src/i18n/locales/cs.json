@@ -1690,6 +1690,8 @@
       }
     },
     "compute": {
+      "reasonKiloHosted": "Velikosti kontejnerů hostovaných v Kile nejsou pro kontroly kódu k dispozici",
+      "reasonUnsupportedProvider": "Tento poskytovatel výpočetních prostředků není pro kontroly kódu k dispozici",
       "title": "Alokace výpočetních prostředků",
       "description": "Vyberte stroj, na kterém poběží každá kontrola kódu. Výchozí nastavení Kilo používá vyhrazené výpočetní prostředky pro kontroly.",
       "kiloDefault": "Výchozí výpočetní prostředky Kilo",
@@ -1699,8 +1701,6 @@
       "loadFailed": "Nepodařilo se načíst alokace výpočetních prostředků",
       "reasonSelectionDisabled": "Výběr výpočetních prostředků není pro tuto organizaci povolen",
       "reasonNotOffered": "Tato alokace výpočetních prostředků již není nabízena",
-      "reasonKiloHosted": "Velikosti kontejnerů hostovaných v Kilo nejsou pro kontroly kódu k dispozici. Zvolte výchozí nastavení Kilo nebo alokaci BYOC.",
-      "reasonUnsupportedProvider": "Tento poskytovatel výpočetních prostředků není pro kontroly kódu k dispozici. Zvolte výchozí nastavení Kilo nebo podporovanou alokaci BYOC.",
       "savedUnavailable": "Uložená alokace výpočetních prostředků není k dispozici: {{reason}}. Zvolte výchozí nastavení Kilo nebo jinou možnost, která ji nahradí."
     }
   },

@@ -3118,11 +3118,7 @@ describe('the shipped KWF security workload policies', () => {
       ],
 
       scannerGrants,
-      [
-        'KWF_ORCAROUTER_API_KEY',
-        'KWF_SLACK_ALERT_WEBHOOK_URL',
-        'KWF_SLACK_FEED_WEBHOOK_URL',
-      ],
+      ['KWF_ORCAROUTER_API_KEY', 'KWF_SLACK_ALERT_WEBHOOK_URL', 'KWF_SLACK_FEED_WEBHOOK_URL'],
     ],
   ])(
     'limits %s to its own production identity and grants',

@@ -649,13 +649,17 @@ describe('backfillUsageBatch', () => {
 
   test.each([
     { probeMs: 2_500, expiresAt: 90_000, batches: 85, status: 'budget' },
+    { probeMs: 2_500, expiresAt: 90_000, batches: 5, status: 'budget', intervalMs: 10_000 },
     { probeMs: 500, expiresAt: 90_000, batches: 97, status: 'budget' },
+    // The second pass finishes with 22s left. Another 15s would leave only 7s for ingest.
+    { probeMs: 4_000, expiresAt: 90_000, batches: 76, status: 'budget' },
+    { probeMs: 6_500, expiresAt: 90_000, batches: 74, status: 'budget', checks: 2 },
     { probeMs: 2_500, expiresAt: 40_000, batches: 65, status: 'unsafe' },
     { probeMs: 2_500, expiresAt: 43_000, batches: 71, status: 'budget' },
   ])(
-    'paces batches through $probeMs ms probes with evidence expiring at $expiresAt ms',
-    async ({ probeMs, expiresAt, batches, status }) => {
-      await db.execute(sql`UPDATE microdollar_usage_v2_backfill SET interval_ms = 500`);
+    'fits $batches paced batches through $probeMs ms probes with evidence expiring at $expiresAt ms',
+    async ({ probeMs, expiresAt, batches, status, checks = 3, intervalMs = 500 }) => {
+      await db.execute(sql`UPDATE microdollar_usage_v2_backfill SET interval_ms = ${intervalMs}`);
       let now = 0;
       const starts: number[] = [];
       let checkedAt = -Infinity;
@@ -687,9 +691,13 @@ describe('backfillUsageBatch', () => {
         const result = await runUsageBackfill(db, { ...createBackfillTelemetry(), log: jest.fn() });
         expect(result).toMatchObject({ status, batches });
         if (status === 'unsafe') expect(result).toMatchObject({ stop: 'ingest_stale' });
-        expect(collectReplicationHealth).toHaveBeenCalledTimes(3);
-        expect(starts.at(-1)).toBe(Math.min(RUN_BUDGET_MS, expiresAt) - 500);
-        expect(starts.every((start, i) => i === 0 || start - starts[i - 1] >= 500)).toBe(true);
+        expect(collectReplicationHealth).toHaveBeenCalledTimes(checks);
+        const limit = Math.min(RUN_BUDGET_MS, expiresAt);
+        expect(starts.at(-1)).toBeGreaterThanOrEqual(limit - intervalMs);
+        expect(starts.at(-1)).toBeLessThan(limit);
+        expect(starts.every((start, i) => i === 0 || start - starts[i - 1] >= intervalMs)).toBe(
+          true
+        );
       } finally {
         transaction.mockRestore();
         sleep.mockRestore();

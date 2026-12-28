@@ -308,7 +308,7 @@ export async function feedCall<
     return await withCallScope({ deadlineAt }, async signal => {
       if (signal.aborted) throw signal.reason;
       const stub = getFeedStub(env, config, prepared.feedIndex, {
-        retry: stubRetryForDeadline(deadlineAt),
+        retry: stubRetryForDeadline(deadlineAt - UTS_FEED_CALL_DEADLINE_MARGIN_MS),
       });
       const result = await call(stub, prepared.auth, deadlineAt);
       return withRpcResult(result, raw => schema.parse(raw));
@@ -363,7 +363,8 @@ export class FeedReads extends WorkerEntrypoint<Env> implements FeedReadsBinding
       FeedReadsListSchema,
       'uts.feed_reads.list',
       'list',
-      (stub, doAuth, deadlineAt) => stub.list(listHash, doAuth, deadlineAt),
+      (stub, doAuth, deadlineAt) =>
+        stub.list(listHash, doAuth, deadlineAt - UTS_FEED_CALL_DEADLINE_MARGIN_MS),
       auth
     );
   }
@@ -378,7 +379,8 @@ export class FeedReads extends WorkerEntrypoint<Env> implements FeedReadsBinding
       FeedReadsListsSchema,
       'uts.feed_reads.list',
       'lists',
-      (stub, doAuth, deadlineAt) => stub.lists(listHashes, doAuth, deadlineAt),
+      (stub, doAuth, deadlineAt) =>
+        stub.lists(listHashes, doAuth, deadlineAt - UTS_FEED_CALL_DEADLINE_MARGIN_MS),
       auth
     );
   }

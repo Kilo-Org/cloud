@@ -36,6 +36,7 @@ import type { OrgAuthority, OrgAuthorityAnswer } from '../../sso-authority/ports
 import {
   browserSessionSatisfiesOrgSso,
   cliOrgProofMatches,
+  effectiveSessionSso,
   isCliOrgPermissionPolicy,
   orgAuthorityIsMember,
   orgAuthorityRole,
@@ -57,7 +58,7 @@ import type {
   UserCodeEntry,
 } from '../store';
 import { writeSignInAudit, writeSignInNotice } from '../store-effects';
-import { DeviceAuthorityPrefetchMissing, effectiveDeviceSessionSso } from './exchange-store';
+import { DeviceAuthorityPrefetchMissing } from './exchange-store';
 
 const now = sql<string>`now()`;
 const c = deviceCodes;
@@ -166,7 +167,7 @@ export async function readDeviceCode(
   authority: OrgAuthorityAnswer | null,
   sessionSso?: OrgAuthority | null
 ): Promise<DeviceCodeRead> {
-  const effectiveSso = effectiveDeviceSessionSso(sessionSso, authority);
+  const effectiveSso = effectiveSessionSso(sessionSso, authority);
   const live = await liveBrowserSession(tx, entry.sessionTokenHash, effectiveSso);
   if (!live) return { outcome: 'no_session' };
   const result = await checkUserCode(tx, live.accountId, entry.clientIp, async () =>
@@ -294,7 +295,7 @@ export async function decideDeviceCode(
   // The page names the row it rendered: the hash alone would decide a newer row that reused the
   // same short code after this one expired or was cleaned up.
   const expected = and(pendingUserCode(userCodeHash), eq(c.id, input.deviceCodeId));
-  const effectiveSso = effectiveDeviceSessionSso(sessionSso, authority);
+  const effectiveSso = effectiveSessionSso(sessionSso, authority);
   const initial = await liveBrowserSession(tx, sessionTokenHash, effectiveSso);
   if (!initial) return 'no_session';
   await lockAccount(tx, initial.accountId);

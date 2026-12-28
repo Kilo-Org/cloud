@@ -266,7 +266,10 @@ function decide(request, target) {
       if (decision) return decision;
       if (sha === target) {
         const runsAtTarget = groups.get(sha);
-        if (runsAtTarget?.length === 1 && ['queued', 'in_progress'].includes(runsAtTarget[0].status)) {
+        if (
+          runsAtTarget?.length === 1 &&
+          ['queued', 'in_progress'].includes(runsAtTarget[0].status)
+        ) {
           return held('main-run-pending');
         }
         break;

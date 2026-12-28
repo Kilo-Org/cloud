@@ -474,7 +474,15 @@ function webTestFilterPaths() {
 function validate(workflow) {
   assert.deepEqual(
     Object.keys(workflow.jobs),
-    [detectJobName, prJobName, prResultJobName, prepareJobName, mergeJobName, 'catalog-index-admission', stsIndexJobName],
+    [
+      detectJobName,
+      prJobName,
+      prResultJobName,
+      prepareJobName,
+      mergeJobName,
+      'catalog-index-admission',
+      stsIndexJobName,
+    ],
     'exactly the fast detection job, the PR jobs, preparation, merge job, index admission and the index job'
   );
   const detect = workflow.jobs[detectJobName];

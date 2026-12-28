@@ -1135,7 +1135,7 @@ const gatedJobs = [
   workers.jobs['admit-manual'],
 ];
 
-  const modeCases = [
+const modeCases = [
   ['', 'legacy'],
   ['off', 'legacy'],
   ['shadow', 'legacy'],
@@ -2390,7 +2390,8 @@ test('catalog admission waits only on pending evidence before the push-only writ
       { encoding: 'utf8', env: { answers, GITHUB_SHA: 'a'.repeat(40) } }
     );
     assert.equal(result.status, status, result.stderr);
-    assert.equal(result.stdout, 'wait\n'.repeat(waits));
+    const timeout = answers.length === 60 ? '::error::Timed out waiting for CI\n' : '';
+    assert.equal(result.stdout, 'wait\n'.repeat(waits) + timeout);
   }
 });
 

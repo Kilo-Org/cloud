@@ -64,6 +64,7 @@ type Stub = {
   credentialReset?: SyncRow | Error;
   workosRelink?: SyncRow;
   membershipRemoval?: SyncRow | Error;
+  import?: Error;
   mirror?: { outcome: 'imported'; feedEntries: FeedEntry[] };
 };
 
@@ -91,6 +92,7 @@ function deps(stub: Stub = {}): InternalDeps & {
       return rows;
     },
     async importAccount() {
+      if (stub.import instanceof Error) throw stub.import;
       return { outcome: 'imported' };
     },
     async reconcileWebAccount() {
@@ -824,6 +826,64 @@ describe('import and authority sync', () => {
       retryAfter: '30',
       body: { outcome: 'retry_later', error: 'email_taken', operation_id: common.operation_id },
     });
+  });
+
+  it('refuses a concurrent passkey conflict and fails closed on other unique violations', async () => {
+    const importBody = {
+      app_user_id: 'oauth/google:1',
+      primary_email: 'user@example.com',
+      status: 'active',
+      verified_identities: [],
+      sso_authority: null,
+      passkeys: [],
+      source_version: 0,
+    };
+    const bearer = 'web uts:accounts.import';
+    const uniqueViolation = (table: string, constraint: string) =>
+      new IdentityStoreError('permanent', {
+        sqlState: '23505',
+        table,
+        constraint,
+        systemCode: undefined,
+      });
+
+    expect(
+      await call(
+        post(UTS_ACCOUNT_IMPORT_PATH, importBody, bearer),
+        deps({
+          import: uniqueViolation('passkey_credentials', 'passkey_credentials_credential_id_key'),
+        })
+      )
+    ).toEqual({
+      status: 409,
+      retryAfter: null,
+      body: { outcome: 'refused', error: 'passkey_taken' },
+    });
+
+    expect(
+      await call(
+        post(UTS_ACCOUNT_IMPORT_PATH, importBody, bearer),
+        deps({
+          import: uniqueViolation('sign_in_methods', 'sign_in_methods_provider_subject_key'),
+        })
+      )
+    ).toEqual({
+      status: 409,
+      retryAfter: null,
+      body: { outcome: 'refused', error: 'identity_taken' },
+    });
+
+    for (const [table, constraint] of [
+      ['accounts', 'passkey_credentials_credential_id_key'],
+      ['passkey_credentials', 'passkey_credentials_gate_pass_key'],
+    ] as const) {
+      await expect(
+        call(
+          post(UTS_ACCOUNT_IMPORT_PATH, importBody, bearer),
+          deps({ import: uniqueViolation(table, constraint) })
+        )
+      ).rejects.toBeInstanceOf(IdentityStoreError);
+    }
   });
 });
 

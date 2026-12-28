@@ -30,7 +30,7 @@ if [[ ${ACTION:-create} == settings ]]; then
     if [[ $1 == check ]]; then exit 0; fi
     : "${PLAN_DIR:?}" "${PLAN_SHA256:?}"
     recover() {
-      echo '::error::Cancel waiting settings runs. Run infra-apply.yml with root infra and mode apply to repair state without Cloudflare writes. If state already matches the declaration but Cloudflare differs, have an operator set the declared value in Cloudflare.'
+      echo '::error::Cancel waiting settings runs, then follow the recovery steps in infra/README.md, "Change D1 read replication".'
       exit 1
     }
     live() {

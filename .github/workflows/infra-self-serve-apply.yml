@@ -202,10 +202,12 @@ jobs:
         if: inputs.action == 'settings'
         run: bash infra/scripts/plan-self-serve.sh check
 
+      # Create and settings share one policy with one active token, so a second run waits.
       - name: Mint 15-minute Cloudflare token from STS
         id: sts
         env:
           STS_ENVIRONMENT: production
+          STS_DEPLOY_TOKEN_WAIT_FOR_ACTIVE_SLOT: '1'
         run: bash scripts/ci/sts-deploy-token.sh mint
 
       - name: Apply the checked plan

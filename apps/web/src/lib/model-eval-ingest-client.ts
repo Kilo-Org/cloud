@@ -58,8 +58,6 @@ export async function syncModelEvalPromotions(
       variable: 'model eval ingest sender',
       label: 'model eval ingest client',
       request: STS_MODEL_EVAL_INGEST_INTERNAL_CALL,
-      // Unreachable: an `admitSts`-only receiver has no legacy arm.
-      legacyHeaders: async () => ({}),
     }),
     CONTROL_PLANE_UPSTREAM_BUDGET_MS
   );

@@ -2,7 +2,7 @@ import { sql, type SQL } from 'drizzle-orm';
 
 import type { TaxonomyRouteKey } from '@kilocode/auto-routing-contracts';
 import { SUBTYPES_BY_TASK_TYPE } from '@kilocode/auto-routing-contracts';
-import { auto_model, auto_routing_usage_hourly } from '@kilocode/db/schema';
+import { auto_model, auto_routing_usage_hourly, mode, usage_model } from '@kilocode/db/schema';
 import { SUBTASK_TYPE_CODES } from '@kilocode/usage-contracts';
 import type { DrizzleDatabase } from '@kilocode/web-shared/lib/drizzle';
 import {
@@ -75,20 +75,52 @@ export function savingsRowSource(savingsStart: string | null): UsageRowSource {
   };
 }
 
-/** Confirmed Auto answers per UTC day, subtask code and alias of a `savingsRowSource`. */
-export function savingsAnswersSql(source: UsageSource): SQL {
+/**
+ * A dimension a savings read can also group answers by: the agent mode, or the
+ * raw served model id (`model_id`), which for Auto rows is the model Usage reports.
+ */
+export type SavingsSplit = 'mode' | 'servedModel';
+
+const SPLIT_LABELS: Record<SavingsSplit, { label: SQL; join: SQL }> = {
+  mode: {
+    label: sql`sd.mode`,
+    join: sql`LEFT JOIN ${mode} sd ON sd.mode_id = u.mode_id`,
+  },
+  servedModel: {
+    label: sql`sd.usage_model`,
+    join: sql`LEFT JOIN ${usage_model} sd ON sd.usage_model_id = u.model_id`,
+  },
+};
+
+/**
+ * Confirmed Auto answers per UTC day, subtask code and alias of a
+ * `savingsRowSource`, and per value of `split` as a `label` column, null when
+ * the row has none.
+ */
+export function savingsAnswersSql(source: UsageSource, split?: SavingsSplit): SQL {
+  // Without a split the statement is unchanged, byte for byte.
+  const splitLabel = split ? SPLIT_LABELS[split] : null;
+  const label = splitLabel
+    ? sql`
+      ${splitLabel.label} AS label,`
+    : sql``;
+  const join = splitLabel
+    ? sql`
+    ${splitLabel.join}`
+    : sql``;
+  const groups = splitLabel ? sql`, 4` : sql``;
   return sql`
     SELECT
       to_char(u.hour AT TIME ZONE 'UTC', 'YYYY-MM-DD') AS day,
       u.subtask_type,
-      am.auto_model,
+      am.auto_model,${label}
       SUM(u.auto_answer_count)::bigint AS answer_count,
       SUM(u.auto_answer_cost_microdollars)::bigint AS answer_cost_microdollars
     FROM ${source.from}
-    LEFT JOIN ${auto_model} am ON am.auto_model_id = u.auto_model_id
+    LEFT JOIN ${auto_model} am ON am.auto_model_id = u.auto_model_id${join}
     WHERE u.auto_answer_count > 0
-    GROUP BY 1, 2, 3
-    ORDER BY 1, 2, 3`;
+    GROUP BY 1, 2, 3${groups}
+    ORDER BY 1, 2, 3${groups}`;
 }
 
 /** Rows of `savingsAnswersSql`. An unrecognized subtask code reads as unknown. */
@@ -104,6 +136,9 @@ export function toSavingsAnswerRows(rows: readonly Record<string, unknown>[]): S
     answerCostMicrodollars: toSafeNumber(row.answer_cost_microdollars),
   }));
 }
+
+/** A savings answer row, with the value of the read's split when it has one. */
+export type SplitAnswerRow = SavingsAnswerRow & { value?: string | null };
 
 /** The covered hours of `window` per UTC day, as `day` and `hours` columns. */
 function coveredHoursSql(window: HourWindow, savingsStart: string | null): SQL | null {
@@ -156,22 +191,22 @@ export async function readSavingsCoverage(
  *
  * `statement` is passed to `queryUsage`. `result` splits its rows, and returns
  * null when the statement never ran, which is how `queryUsage` reads a scope
- * that matches nothing.
+ * that matches nothing. With `split`, each answer row also carries its `value`.
  */
-export function savingsRead(window: HourWindow, savingsStart: string | null) {
+export function savingsRead(window: HourWindow, savingsStart: string | null, split?: SavingsSplit) {
   let ran = false;
   return {
     statement(source: UsageSource): SQL {
       ran = true;
       const coverage = coveredHoursSql(window, savingsStart);
       return sql`
-        SELECT 'answer' AS kind, a.day, a.subtask_type, a.auto_model,
+        SELECT 'answer' AS kind, a.day, a.subtask_type, a.auto_model,${split ? sql` a.label,` : sql``}
           a.answer_count, a.answer_cost_microdollars, NULL::integer AS covered_hours
-        FROM (${savingsAnswersSql(source)}) a
+        FROM (${savingsAnswersSql(source, split)}) a
         ${
           coverage
             ? sql`UNION ALL
-        SELECT 'coverage', c.day, NULL, NULL, NULL, NULL, c.hours
+        SELECT 'coverage', c.day, NULL, NULL,${split ? sql` NULL,` : sql``} NULL, NULL, c.hours
         FROM (${coverage}) c`
             : sql``
         }
@@ -179,14 +214,21 @@ export function savingsRead(window: HourWindow, savingsStart: string | null) {
     },
     result(
       rows: readonly Record<string, unknown>[]
-    ): { answers: SavingsAnswerRow[]; coverage: SavingsDayCoverage[] } | null {
+    ): { answers: SplitAnswerRow[]; coverage: SavingsDayCoverage[] } | null {
       if (!ran) return null;
       const covered = new Map<string, number>();
       for (const row of rows) {
         if (row.kind === 'coverage') covered.set(String(row.day), toSafeNumber(row.covered_hours));
       }
+      const answerRows = rows.filter(row => row.kind === 'answer');
+      const answers = toSavingsAnswerRows(answerRows);
       return {
-        answers: toSavingsAnswerRows(rows.filter(row => row.kind === 'answer')),
+        answers: split
+          ? answers.map((answer, index) => {
+              const label = answerRows[index]?.label;
+              return { ...answer, value: typeof label === 'string' ? label : null };
+            })
+          : answers,
         coverage: dayCoverage(window, covered),
       };
     },

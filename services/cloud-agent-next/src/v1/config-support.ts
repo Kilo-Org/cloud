@@ -3,7 +3,7 @@ import { TRPCError } from '@trpc/server';
 import type { SecretEncryption } from '@kilocode/cloud-agent-profile';
 import { GcpKmsError } from '@kilocode/encryption';
 import { readLegacyBinding } from '@kilocode/secrets-client';
-import { createCloudAgentKmsSealer } from '../kms-envelope.js';
+import { createCloudAgentKmsSealer, requiresCloudAgentKms } from '../kms-envelope.js';
 import type { Env } from '../types.js';
 import { V1Failure } from './errors.js';
 
@@ -21,12 +21,13 @@ function encryptionUnavailable(): V1Failure {
  * the key is unavailable, and a write that must seal a value answers the key's retryable 503.
  */
 export async function agentSecretEncryptionForWrite(
-  env: Pick<Env, 'KMS_GCP' | 'AGENT_ENV_VARS_PRIVATE_KEY'>,
+  env: Pick<Env, 'KMS_GCP' | 'ENVIRONMENT' | 'AGENT_ENV_VARS_PRIVATE_KEY'>,
   needed: boolean
 ): Promise<SecretEncryption> {
   const sealer = createCloudAgentKmsSealer(env);
   if (sealer) return sealer;
   if (!needed) return '';
+  if (requiresCloudAgentKms(env)) throw encryptionUnavailable();
   try {
     const privateKey = await readLegacyBinding(env, 'AGENT_ENV_VARS_PRIVATE_KEY');
     const publicKey = createPublicKey(privateKey).export({ type: 'spki', format: 'pem' });

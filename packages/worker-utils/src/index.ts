@@ -279,10 +279,8 @@ export type {
   ParsedConnectionTicket,
 } from './connection-ticket.js';
 export {
-  CALLBACK_TOKEN_HEADER,
   CODE_REVIEW_ATTEMPT_PROOF_HEADER,
   CODE_REVIEW_ATTEMPT_PROOF_SCOPE,
-  CODE_REVIEW_STATUS_CALLBACK_SCOPE,
   deriveCallbackToken,
   verifyCallbackToken,
 } from './callback-token.js';

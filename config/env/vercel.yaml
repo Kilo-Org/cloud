@@ -1,11 +1,4 @@
 vars:
-  AGENT_ENV_VARS_PUBLIC_KEY:
-    description: Production non-secret Vercel config for AGENT_ENV_VARS_PUBLIC_KEY.
-    production: LS0tLS1CRUdJTiBQVUJMSUMgS0VZLS0tLS0KTUlJQklqQU5CZ2txaGtpRzl3MEJBUUVGQUFPQ0FROEFNSUlCQ2dLQ0FRRUF4WjlYWEhwQXZURlhPa3BCUG9LUgpqQVZtL2N0WGw1OWNiZmkzUGpDUFdmY3NjV21jVExnSlBJNFExaExoS1kvR0t2Lzh1RkloV00wRytrQUEyQTc3CnNDcmNncWhkNnFTUWtCcURoUDJlRVJwL3poTDRhSGZUZlZScm1sN1FEd09JZmI5K1Jzcnc5cjFDQ1dqTWZNL1MKNGcyVDVSMWNDRkFuTDJNNkJsQTFkSmlhaDljaG0zTXkvQlVRK0hmcVl4SWZDdVVBVmNvYjdCTUh5ZnUvUmtBeAp4T2hjajhlYzVGNUtmR0U5clM0QUFvQU1kekFvQytvMElMNVFuclZBM0xpamxzV2VTQ28zZy9JWkx0M2pzUHNZCm50ckRLTXN4NG54OS92elV0OEZRWlhrUktSTFdjMTlNUHM0WVRSOUhWOVFjMUJ5QVRUVm1nWDhQRXVieW5HMjIKc3dJREFRQUIKLS0tLS1FTkQgUFVCTElDIEtFWS0tLS0tCg==
-    targets:
-      - vercel:kilocode-ai-gateway
-      - vercel:kilocode-app
-    allowPublicName: Public non-secret Vercel configuration (AGENT_ENV_VARS_PUBLIC_KEY); verified not a secret.
   ANACONDA_CLIENT_ID:
     description: Production Anaconda OAuth client identifier.
     production: '8272288e-e862-4a1d-b31f-f06974b24c3f'

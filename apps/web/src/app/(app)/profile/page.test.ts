@@ -28,6 +28,10 @@ const mockKiloPassGetState = jest.fn();
 const mockKiloPassGetAverageUsage = jest.fn();
 const mockKiloPassGetStateQueryOptions = jest.fn();
 const mockKiloPassGetAverageQueryOptions = jest.fn();
+const mockUserGetCreditSummary = jest.fn();
+const mockUserGetCreditSummaryQueryOptions = jest.fn();
+const mockUserGetPaidCreditPolicy = jest.fn();
+const mockUserGetPaidCreditPolicyQueryOptions = jest.fn();
 
 function collectPropsByType(node: React.ReactNode, type: unknown, out: unknown[] = []): unknown[] {
   if (!React.isValidElement<{ children?: React.ReactNode }>(node)) return out;
@@ -161,6 +165,14 @@ describe('ProfilePage', () => {
       averageMonthlyUsageUsd: 12.5,
     });
     mockKiloPassGetAverageUsage.mockResolvedValue({ averageMonthlyUsageUsd: 12.5 });
+    mockUserGetCreditSummary.mockResolvedValue({
+      totalBalance_mUsd: 1_234_567,
+      expiringCreditGroups: [],
+    });
+    mockUserGetPaidCreditPolicy.mockResolvedValue({
+      creditExpiryPolicy: 'one_year',
+      passExpiryPolicy: 'one_year',
+    });
     mockCreateTRPCOptionsProxy.mockImplementation(() => ({
       kiloPass: {
         getState: {
@@ -178,6 +190,26 @@ describe('ProfilePage', () => {
             return {
               queryKey: ['kiloPass', 'getAverageMonthlyUsageLast3Months'],
               queryFn: mockKiloPassGetAverageUsage,
+            };
+          },
+        },
+      },
+      user: {
+        getCreditSummary: {
+          queryOptions: (input?: unknown) => {
+            mockUserGetCreditSummaryQueryOptions(input);
+            return {
+              queryKey: ['user', 'getCreditSummary', input],
+              queryFn: () => mockUserGetCreditSummary(input),
+            };
+          },
+        },
+        getPaidCreditPolicy: {
+          queryOptions: () => {
+            mockUserGetPaidCreditPolicyQueryOptions();
+            return {
+              queryKey: ['user', 'getPaidCreditPolicy'],
+              queryFn: mockUserGetPaidCreditPolicy,
             };
           },
         },
@@ -288,6 +320,8 @@ describe('ProfilePage', () => {
     expect(mockCreateTRPCOptionsProxy).not.toHaveBeenCalled();
     expect(mockKiloPassGetState).not.toHaveBeenCalled();
     expect(mockKiloPassGetAverageUsage).not.toHaveBeenCalled();
+    expect(mockUserGetCreditSummary).not.toHaveBeenCalled();
+    expect(mockUserGetPaidCreditPolicy).not.toHaveBeenCalled();
   });
 
   it('prefetches signed-in devices into HydrationBoundary alongside the profile loads', async () => {
@@ -485,6 +519,39 @@ describe('ProfilePage', () => {
     } finally {
       jest.useRealTimers();
     }
+  });
+
+  it('prefetches credit summary and credit policy alongside Kilo Pass state', async () => {
+    const user = { id: 'profile-user', personal_account_disabled: false };
+    const auth = { user };
+    mockCredentialIssuance.mockResolvedValue(auth);
+    mockGetCredentialCardReference.mockResolvedValue(null);
+    mockGenerateApiToken.mockResolvedValue('legacy-profile-token');
+    const { default: ProfilePage } = await import('./page');
+
+    const page = await ProfilePage({
+      params: Promise.resolve(undefined),
+      searchParams: Promise.resolve({}),
+    });
+
+    expect(mockUserGetCreditSummary).toHaveBeenCalledWith({});
+    expect(mockUserGetCreditSummaryQueryOptions).toHaveBeenCalledWith({});
+    expect(mockUserGetPaidCreditPolicy).toHaveBeenCalledTimes(1);
+    expect(mockUserGetPaidCreditPolicyQueryOptions).toHaveBeenCalledTimes(1);
+    const boundary = collectPropsByType(page, HydrationBoundary)[0] as
+      | { state: Parameters<typeof hydrate>[1] }
+      | undefined;
+    if (!boundary) throw new Error('missing HydrationBoundary');
+    const client = new QueryClient();
+    hydrate(client, boundary.state);
+    expect(client.getQueryData(['user', 'getCreditSummary', {}])).toEqual({
+      totalBalance_mUsd: 1_234_567,
+      expiringCreditGroups: [],
+    });
+    expect(client.getQueryData(['user', 'getPaidCreditPolicy'])).toEqual({
+      creditExpiryPolicy: 'one_year',
+      passExpiryPolicy: 'one_year',
+    });
   });
 
   it('prefetches state and recommendation in one query for a non-subscriber', async () => {
@@ -811,6 +878,7 @@ describe('ProfilePage', () => {
           logoSrc: undefined,
           isProminent: !!source,
           legacyApiKey: true,
+          downloadActionVariant: 'secondary',
         },
       ]);
       expect(credentialCards).toEqual([
@@ -899,7 +967,7 @@ describe('ProfilePage', () => {
     expect(mockGetCustomerInfo).not.toHaveBeenCalled();
     expect(mockSummarizeUserPayments).toHaveBeenCalledWith(user.id);
     expect(collectPropsByType(page, mockCreditPurchaseOptions)).toEqual([
-      { isFirstPurchase: false, showOrganizationWarning: true },
+      { isFirstPurchase: false, showOrganizationWarning: true, purchaseActionVariant: 'secondary' },
     ]);
     expect(collectPropsByType(page, mockSurveyCredits)).toEqual([{ user, hasPaid: true }]);
     expect(collectPropsByType(page, mockSignedInDevicesCard)).toEqual([
@@ -950,7 +1018,7 @@ describe('ProfilePage', () => {
     const page = await pagePromise;
 
     expect(collectPropsByType(page, mockCreditPurchaseOptions)).toEqual([
-      { isFirstPurchase: false, showOrganizationWarning: true },
+      { isFirstPurchase: false, showOrganizationWarning: true, purchaseActionVariant: 'secondary' },
     ]);
     expect(collectPropsByType(page, mockSignedInDevicesCard)).toEqual([
       {
@@ -984,7 +1052,7 @@ describe('ProfilePage', () => {
     expect(texts).toContain('Remaining Credits');
     expect(texts).not.toContain('Remaining Personal Credits');
     expect(collectPropsByType(page, mockCreditPurchaseOptions)).toEqual([
-      { isFirstPurchase: true, showOrganizationWarning: false },
+      { isFirstPurchase: true, showOrganizationWarning: false, purchaseActionVariant: 'secondary' },
     ]);
     expect(collectPropsByType(page, mockSurveyCredits)).toEqual([{ user, hasPaid: false }]);
     expect(collectPropsByType(page, mockSignedInDevicesCard)).toEqual([
@@ -1020,10 +1088,14 @@ describe('ProfilePage', () => {
       },
     ]);
     expect(collectPropsByType(page, mockCreditPurchaseOptions)).toEqual([
-      { isFirstPurchase: true, showOrganizationWarning: false },
+      { isFirstPurchase: true, showOrganizationWarning: false, purchaseActionVariant: 'secondary' },
     ]);
     expect(collectPropsByType(page, mockSignedInDevicesCard)).toEqual([
-      { sessionRef: null, canSignIn: true, organizations: [] },
+      {
+        sessionRef: null,
+        canSignIn: true,
+        organizations: [],
+      },
     ]);
   });
 });

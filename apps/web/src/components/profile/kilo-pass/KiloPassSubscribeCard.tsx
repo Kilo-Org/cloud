@@ -43,8 +43,11 @@ export function KiloPassSubscribeCard(props: {
 
   const tiers = Object.keys(KILO_PASS_TIER_CONFIG) as KiloPassTier[];
   // Without usage history there is no computed recommendation; keep a single
-  // primary CTA on the middle tier so the pricing hierarchy stays intact.
-  const effectiveRecommendedTier = recommendedTier ?? KiloPassTier.Tier49;
+  // primary CTA on the middle tier so the pricing hierarchy stays intact, label
+  // it as the default popular choice, and reserve "Recommended" for a
+  // computed recommendation.
+  const hasRecommendation = recommendedTier != null;
+  const primaryTier = recommendedTier ?? KiloPassTier.Tier49;
   const subscriptionStartedAtIso = new Date().toISOString();
   const { welcomeDescription } = getMonthlyBonusPreview({
     tier: KiloPassTier.Tier19,
@@ -99,7 +102,9 @@ export function KiloPassSubscribeCard(props: {
             pending={pending}
             showFirstMonthPromo={showFirstMonthPromo}
             subscriptionStartedAtIso={subscriptionStartedAtIso}
-            isRecommended={tier === effectiveRecommendedTier}
+            isRecommended={tier === recommendedTier}
+            isPrimary={tier === primaryTier}
+            badgeLabel={!hasRecommendation && tier === primaryTier ? 'Most popular' : undefined}
             onSelect={onSelectTier}
           />
         ))}

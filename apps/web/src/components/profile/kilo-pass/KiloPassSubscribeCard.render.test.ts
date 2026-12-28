@@ -147,6 +147,28 @@ describe('KiloPassSubscribeCard', () => {
       getButtonClasses(button).includes('bg-primary') ? 'primary' : 'secondary'
     );
     expect(buyVariants).toEqual(['secondary', 'primary', 'secondary']);
-    expect(html).toContain('Recommended');
+    expect(html).not.toContain('Recommended');
+    expect(html.match(/Most popular/g)).toHaveLength(1);
+  });
+
+  test('labels only the computed recommendation as recommended', async () => {
+    const html = await renderSubscribeCard({ recommendedTier: KiloPassTier.Tier199 });
+
+    expect(html.match(/Recommended/g)).toHaveLength(1);
+    expect(html).not.toContain('Most popular');
+    const buyButtons =
+      html.match(/<button[^>]*>(?:(?!<\/button>).)*Buy now(?:(?!<\/button>).)*<\/button>/g) ?? [];
+    expect(buyButtons.map(button => getButtonClasses(button).includes('bg-primary'))).toEqual([
+      false,
+      false,
+      true,
+    ]);
+  });
+
+  test('labels the recommended middle tier without a default badge', async () => {
+    const html = await renderSubscribeCard({ recommendedTier: KiloPassTier.Tier49 });
+
+    expect(html.match(/Recommended/g)).toHaveLength(1);
+    expect(html).not.toContain('Most popular');
   });
 });

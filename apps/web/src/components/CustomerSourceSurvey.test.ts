@@ -11,9 +11,9 @@ describe('shouldShowCustomerSourceSurvey', () => {
   });
 
   it('does not show after a user answers or dismisses the survey', () => {
-    expect(shouldShowCustomerSourceSurvey('GitHub', '/profile')).toBe(false);
-    expect(shouldShowCustomerSourceSurvey('', '/profile')).toBe(false);
-    expect(shouldShowCustomerSourceSurvey(undefined, '/profile')).toBe(false);
+    expect(shouldShowCustomerSourceSurvey('GitHub', '/dashboard')).toBe(false);
+    expect(shouldShowCustomerSourceSurvey('', '/dashboard')).toBe(false);
+    expect(shouldShowCustomerSourceSurvey(undefined, '/dashboard')).toBe(false);
   });
 
   it('does not show during product setup flows', () => {

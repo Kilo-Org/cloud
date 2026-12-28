@@ -27,6 +27,8 @@ export function KiloPassTierCard(props: {
   showFirstMonthPromo?: boolean;
   subscriptionStartedAtIso: string;
   isRecommended: boolean;
+  isPrimary?: boolean;
+  badgeLabel?: string;
   onSelect: (tier: KiloPassTier) => void;
 }) {
   const {
@@ -36,8 +38,11 @@ export function KiloPassTierCard(props: {
     showFirstMonthPromo = false,
     subscriptionStartedAtIso,
     isRecommended,
+    isPrimary = isRecommended,
+    badgeLabel,
     onSelect,
   } = props;
+  const resolvedBadgeLabel = isRecommended ? 'Recommended' : badgeLabel;
   const config = KILO_PASS_TIER_CONFIG[tier];
   const { firstMonthPercent, secondMonthPercent } = getMonthlyBonusPreview({
     tier,
@@ -58,16 +63,16 @@ export function KiloPassTierCard(props: {
     <div
       className={cn(
         'bg-surface-inset relative flex h-full flex-col rounded-xl p-4 text-left',
-        isRecommended && 'ring-border-strong ring-1',
+        isPrimary && 'ring-border-strong ring-1',
         pending ? 'cursor-not-allowed opacity-70' : 'cursor-default'
       )}
     >
-      {isRecommended && (
+      {resolvedBadgeLabel && (
         <Badge
           variant="secondary"
           className="absolute -top-2 left-1/2 -translate-x-1/2 rounded-full px-3"
         >
-          Recommended
+          {resolvedBadgeLabel}
         </Badge>
       )}
 
@@ -146,7 +151,7 @@ export function KiloPassTierCard(props: {
         </div>
         <Button
           type="button"
-          variant={isRecommended ? 'default' : 'secondary'}
+          variant={isPrimary ? 'default' : 'secondary'}
           onClick={handleSelect}
           disabled={pending}
           className="h-11 w-full sm:h-9"

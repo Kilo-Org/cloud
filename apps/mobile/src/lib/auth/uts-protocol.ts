@@ -1,3 +1,4 @@
+import { normalizeOrganizationId } from '@kilocode/app-shared/organizations';
 import {
   audienceOfScope,
   FirstPartyRefreshTokenSchema,
@@ -285,11 +286,13 @@ export function readScopedTokens(
   expectedOrgId: string | null = null
 ) {
   const { issuer, environment } = mobileUtsConfig();
+  const expectedOrg = expectedOrgId === null ? null : normalizeOrganizationId(expectedOrgId);
   const received = new Map<string, Token>();
   const now = Date.now();
   let subject: { userId: string; grantId: string } | undefined = undefined;
   for (const token of response.issued_tokens) {
     const claims = accessTokenClaims(token.access_token);
+    const claimOrg = claims.org === undefined ? null : normalizeOrganizationId(claims.org);
     const expiresAt = Math.min(claims.exp * 1000, now + token.expires_in * 1000);
     if (
       claims.iss !== issuer ||
@@ -299,7 +302,7 @@ export function readScopedTokens(
       claims.scope !== token.scope ||
       !claims.sid ||
       // Personal refreshes carry no organization; silent org refreshes must match the requested org.
-      (claims.org ?? null) !== expectedOrgId ||
+      claimOrg !== expectedOrg ||
       claims.act !== undefined ||
       claims.bot_user ||
       claims.req !== undefined ||

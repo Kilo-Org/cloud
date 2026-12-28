@@ -3701,6 +3701,26 @@ describe('kilo-mobile silent org mint on refreshFirstParty', () => {
     });
     expect(wrongSsoOrg).toEqual({ outcome: 'interaction_required' });
 
+    // An SSO-bearing mobile grant against a misconfigured SSO-required org (no live WorkOS
+    // connection) exercises selectedOrgAuthorityIsCurrent past the AMR check and answers
+    // non-terminal interaction_required.
+    const brokenSsoOrg = randomUUID();
+    authorityFixture
+      .organization(brokenSsoOrg)
+      .policy(brokenSsoOrg, 'required')
+      .member(accountId, brokenSsoOrg, 'member');
+    const brokenSsoWithAmr = await grants.refreshFirstParty({
+      environment,
+      tokenHash: sha256(exchanged.refreshToken),
+      grantId: exchanged.grantId,
+      clientId: KILO_MOBILE_CLIENT_ID,
+      proof: proofOf(jkt),
+      requestedOrgId: brokenSsoOrg,
+      scopes: [cloudAgentSessionsRead],
+      resources: ['kilo-api'],
+    });
+    expect(brokenSsoWithAmr).toEqual({ outcome: 'interaction_required' });
+
     // A home-widget child grant must never silent-mint for an organization.
     const widgetGrantId = randomUUID();
     const widgetToken = `kilo_rt_${token()}`;

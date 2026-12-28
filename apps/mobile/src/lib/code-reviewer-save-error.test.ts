@@ -94,4 +94,17 @@ describe('reviewerSaveFailure', () => {
       });
     }
   );
+
+  it.each(['invalid_scope', 'invalid_request', 'invalid_target'] as const)(
+    'treats deterministic MobileUtsError(%s) as non-retryable with the caller fallback copy',
+    code => {
+      const wrapped = new Error('Mobile authorization request was refused', {
+        cause: new MobileUtsError(code),
+      });
+      expect(saveFailure(wrapped)).toEqual({
+        message: SAVE_FALLBACK,
+        retryable: false,
+      });
+    }
+  );
 });

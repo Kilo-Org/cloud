@@ -14,8 +14,8 @@ vi.mock('@/lib/config', () => ({ WEB_BASE_URL: 'http://localhost:3000' }));
 vi.mock('@/lib/client-metadata', () => ({ buildClientMetadataHeaders: () => ({}) }));
 
 it('mints canonical org-bound tokens on unbatched single requests and never batches them with personal or other-org calls', async () => {
-  const orgA = '11111111-1111-4111-8111-111111111111';
-  const orgB = '22222222-2222-4222-8222-222222222222';
+  const orgA = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa';
+  const orgB = 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb';
   const client = createTRPCClient<MobileRouter>({
     links: [createMobileUtsTrpcLink(deps.fetch, new Set())],
   });
@@ -42,6 +42,14 @@ it('mints canonical org-bound tokens on unbatched single requests and never batc
       { organizationId: orgB },
       { context }
     ),
+    client.organizations.cloudAgentNext.getSessionMessagesPage.query(
+      {
+        organizationId: orgA.toUpperCase(),
+        sessionId: 'session-1',
+        kiloSessionId: 'kilo-1',
+      },
+      { context }
+    ),
     client.organizations.cloudAgentNext.getSessionToolPartDetail.query(
       {
         organizationId: orgA,
@@ -49,6 +57,16 @@ it('mints canonical org-bound tokens on unbatched single requests and never batc
         kiloSessionId: 'kilo-1',
         messageId: 'msg-1',
         partId: 'part-1',
+      },
+      { context }
+    ),
+    client.organizations.reviewAgent.saveReviewConfig.mutate(
+      {
+        organizationId: orgA.toUpperCase(),
+        reviewStyle: 'balanced',
+        focusAreas: [],
+        modelSlug: 'anthropic/claude-sonnet-4',
+        sandboxAllocation: 'aws-ec2-8g',
       },
       { context }
     ),
@@ -92,7 +110,7 @@ it('mints canonical org-bound tokens on unbatched single requests and never batc
     { organizationId: orgA }
   );
 
-  expect(deps.fetch).toHaveBeenCalledTimes(5);
+  expect(deps.fetch).toHaveBeenCalledTimes(7);
   expect(deps.fetch).toHaveBeenCalledWith(
     'http://localhost:3000/api/trpc/organizations.cloudAgentNext.getSandboxSelectionOptions',
     expect.objectContaining({
@@ -108,7 +126,21 @@ it('mints canonical org-bound tokens on unbatched single requests and never batc
     })
   );
   expect(deps.fetch).toHaveBeenCalledWith(
+    'http://localhost:3000/api/trpc/organizations.cloudAgentNext.getSessionMessagesPage',
+    expect.objectContaining({
+      method: 'POST',
+      headers: expect.objectContaining({ Authorization: `Bearer org-token-${orgA}` }),
+    })
+  );
+  expect(deps.fetch).toHaveBeenCalledWith(
     'http://localhost:3000/api/trpc/organizations.cloudAgentNext.getSessionToolPartDetail',
+    expect.objectContaining({
+      method: 'POST',
+      headers: expect.objectContaining({ Authorization: `Bearer org-token-${orgA}` }),
+    })
+  );
+  expect(deps.fetch).toHaveBeenCalledWith(
+    'http://localhost:3000/api/trpc/organizations.reviewAgent.saveReviewConfig',
     expect.objectContaining({
       method: 'POST',
       headers: expect.objectContaining({ Authorization: `Bearer org-token-${orgA}` }),

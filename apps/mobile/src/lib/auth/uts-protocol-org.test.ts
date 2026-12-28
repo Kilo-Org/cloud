@@ -17,8 +17,8 @@ vi.mock('./uts-config', () => ({
 }));
 
 describe('readScopedTokens organization binding', () => {
-  const orgA = '11111111-1111-4111-8111-111111111111';
-  const orgB = '22222222-2222-4222-8222-222222222222';
+  const orgA = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa';
+  const orgB = 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb';
   const tokenResponseWithOrg = (org?: string): TokenResponse => {
     const now = Math.floor(Date.now() / 1000);
     const claims = {
@@ -52,9 +52,9 @@ describe('readScopedTokens organization binding', () => {
     };
   };
 
-  it('accepts a token whose org claim matches expectedOrgId', () => {
+  it('accepts a token whose org claim matches expectedOrgId (including case-insensitive UUIDs)', () => {
     const result = readScopedTokens(
-      tokenResponseWithOrg(orgA),
+      tokenResponseWithOrg(orgA.toUpperCase()),
       [KILO_API_PROFILE_READ_SCOPE],
       orgA
     );

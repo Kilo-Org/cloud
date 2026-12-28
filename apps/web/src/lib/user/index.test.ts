@@ -2956,7 +2956,7 @@ describe('User', () => {
               organization_id: 'org_1',
               connection_id: 'conn_1',
             },
-            { workosConnectionId: 'conn_1' }
+            { workosConnectionId: 'conn_1', hashOpenAiIdentity: id => id }
           )
         );
 
@@ -3016,7 +3016,7 @@ describe('User', () => {
               organization_id: 'org_1',
               connection_id: 'conn_1',
             },
-            { workosConnectionId: 'conn_1' }
+            { workosConnectionId: 'conn_1', hashOpenAiIdentity: id => id }
           )
         );
 
@@ -3077,7 +3077,7 @@ describe('User', () => {
               organization_id: 'org_1',
               connection_id: 'conn_1',
             },
-            { workosConnectionId: 'conn_1' }
+            { workosConnectionId: 'conn_1', hashOpenAiIdentity: id => id }
           )
         );
 
@@ -6360,7 +6360,7 @@ describe('User', () => {
             organization_id: 'org_1',
             connection_id: 'conn_1',
           },
-          { workosConnectionId: 'conn_1' }
+          { workosConnectionId: 'conn_1', hashOpenAiIdentity: id => id }
         )
       );
 
@@ -6428,7 +6428,7 @@ describe('User', () => {
             organization_id: 'org_1',
             connection_id: 'conn_1',
           },
-          { workosConnectionId: 'conn_1' }
+          { workosConnectionId: 'conn_1', hashOpenAiIdentity: id => id }
         )
       );
 

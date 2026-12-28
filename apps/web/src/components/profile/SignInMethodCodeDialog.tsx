@@ -248,6 +248,13 @@ export function SignInMethodCodeDialog({
           </DialogDescription>
         </DialogHeader>
 
+        {change === 'link' && provider === 'openai' && (
+          <p className="text-sm">
+            Once linked, a ChatGPT account can't be used with a different Kilo account, even after
+            you unlink it or delete this account.
+          </p>
+        )}
+
         <form className="flex flex-col gap-2" onSubmit={handleSubmit}>
           <Label htmlFor={CODE_INPUT_ID}>Code</Label>
           <Input

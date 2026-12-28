@@ -46,7 +46,7 @@ it('looks up only the logged ID, audits release and protects a later reservation
   await expect(lookup(input)).resolves.toEqual({ ...input, createdAt: '2026-04-29T01:16:12.945Z' });
   await expect(release(input)).resolves.toEqual(input);
   await expect(lookup(input)).resolves.toBeNull();
-  await expect(isBlockedOpenAiIdentity(hmac, 'link')).resolves.toBe(false);
+  await expect(isBlockedOpenAiIdentity(hmac, admin.id)).resolves.toBe(false);
   const next = await reserve(hmac);
   await expect(release(input)).rejects.toMatchObject({ code: 'NOT_FOUND' });
   await expect(lookup(next)).resolves.toMatchObject(next);

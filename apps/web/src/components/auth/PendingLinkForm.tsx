@@ -73,7 +73,7 @@ export function pendingLinkErrorMessage(error: string): string {
     case linkingFailed:
       return 'The sign-in method could not be added. Try again.';
     case accountAlreadyLinked:
-      return 'This account is already linked to another user.';
+      return 'This account is or was linked to another Kilo account.';
     case providerAlreadyLinked:
       return 'This account already has this type of sign-in method linked.';
     case expired:

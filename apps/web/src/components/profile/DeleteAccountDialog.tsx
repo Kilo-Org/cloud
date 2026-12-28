@@ -98,6 +98,11 @@ export function DeleteAccountDialog() {
           </DialogDescription>
         </DialogHeader>
 
+        <p className="text-sm">
+          ChatGPT accounts you have linked to this account can't be used with a different Kilo
+          account after deletion.
+        </p>
+
         <p className="text-muted-foreground text-sm">
           <Link href="/subscriptions" className="underline underline-offset-4">
             Review and cancel your subscriptions

@@ -326,7 +326,8 @@ import {
   isBlockedOpenAiIdentity,
   prepareOpenAiIdentityHasher,
   type PreparedOpenAiIdentityHasher,
-  reserveBlockedOpenAiIdentities,
+  reserveDeletedOpenAiIdentities,
+  reserveOpenAiIdentities,
 } from './blocked-openai-identities';
 import { deleteUserPasskeys, revokeUserSessions } from '@/lib/user/session-revocation';
 import { invalidateDeviceSession } from '@kilocode/web-shared/lib/auth/device-session-cache';
@@ -978,6 +979,8 @@ export type WorkosSettlementOptions = {
    * quarantines the account.
    */
   workosConnectionId: string | null;
+  /** Prepared before the transaction, so reading the key never holds its locks. */
+  hashOpenAiIdentity: PreparedOpenAiIdentityHasher;
 };
 
 /**
@@ -995,11 +998,12 @@ export async function settleWorkosMethod(
   tx: DrizzleTransaction,
   user: User,
   args: CreateOrUpdateUserArgs,
-  { proof, workosConnectionId }: WorkosSettlementOptions
+  { proof, workosConnectionId, hashOpenAiIdentity }: WorkosSettlementOptions
 ): Promise<WorkosSettlement> {
   // Read the quarantine state before removing provider rows: handoff receipts and
   // correction rows cascade with the methods they reference.
   const quarantine = await readMailboxProofQuarantine(tx, user.id);
+  await reserveOpenAiIdentities(tx, user.id, hashOpenAiIdentity);
   // oxlint-disable-next-line drizzle/credential-delete-owner -- workos-relink
   const removed = await tx
     .delete(user_auth_provider)
@@ -1377,6 +1381,7 @@ export async function createOrUpdateUser(
         const precomputedWorkosHmac = await precomputeDeletionEmailHmac(
           userByEmail.google_user_email
         );
+        const hashOpenAiIdentity = await prepareOpenAiIdentityHasher();
         // The settlement locks the account row before it replaces its methods, matching the UTS
         // resolve path, and re-checks the status and deletion fence on the locked row.
         const settled = await withWebAuthorityWriter(async tx => {
@@ -1411,6 +1416,7 @@ export async function createOrUpdateUser(
           }
           return settleWorkosMethod(tx, locked, args, {
             workosConnectionId: args.connection_id ?? null,
+            hashOpenAiIdentity,
           });
         });
         if (settled.outcome === 'unavailable') return failureResult('SIGNUP-UNAVAILABLE');
@@ -1610,7 +1616,8 @@ export async function createOrUpdateUser(
     const hashIdentity = await prepareOpenAiIdentityHasher();
     if (hashIdentity instanceof Error) return failureResult('SIGNUP-UNAVAILABLE');
     openAiHmac = hashIdentity(args.provider_account_id);
-    if (await isBlockedOpenAiIdentity(openAiHmac, 'signup')) return failureResult('BLOCKED');
+    if (await isBlockedOpenAiIdentity(openAiHmac, null))
+      return failureResult(PENDING_LINK_FAILURES.accountAlreadyLinked);
   }
 
   const normalizedEmail = normalizeEmail(args.google_user_email);
@@ -1835,8 +1842,8 @@ export async function createOrUpdateUser(
       if (fence === 'unavailable') return failureResult('SIGNUP-UNAVAILABLE');
       if (fence === 'active') return failureResult('SYSTEM_ERROR');
 
-      if (openAiHmac && (await isBlockedOpenAiIdentity(openAiHmac, 'signup', tx)))
-        return failureResult('BLOCKED');
+      if (openAiHmac && (await isBlockedOpenAiIdentity(openAiHmac, null, tx)))
+        return failureResult(PENDING_LINK_FAILURES.accountAlreadyLinked);
 
       const [inserted] = await tx
         .insert(kilocode_users)
@@ -2501,8 +2508,9 @@ export async function anonymizeCloudUserData(
     );
   }
 
-  // Direct soft deletion skips the queue's access-disable step.
-  await reserveBlockedOpenAiIdentities(tx, user, hashOpenAiIdentity);
+  // Direct soft deletion skips the queue's access-disable step, and requests that an older worker
+  // disabled have no reservation yet.
+  await reserveDeletedOpenAiIdentities(tx, user.id, hashOpenAiIdentity);
 
   // Pre-0090 users can have NULL normalized_email but a real google_user_email.
   // Fall back to google_user_email so the tombstone hash still gets recorded
@@ -4228,7 +4236,7 @@ export async function linkAuthProviderToUser(
     if (fence === 'active') return null;
     if (txHooks?.assertAuthorized && !(await txHooks.assertAuthorized(tx))) return null;
     // Auto-link authorization can lock the SSO domain. Take the identity lock second, as signup does.
-    if (openAiHmac && (await isBlockedOpenAiIdentity(openAiHmac, 'link', tx)))
+    if (openAiHmac && (await isBlockedOpenAiIdentity(openAiHmac, kiloUserId, tx)))
       return PENDING_LINK_FAILURES.accountAlreadyLinked;
     const rows = await insert(tx);
     if (rows.length > 0 && webAuthorityEnabled()) await advanceUserAuthorityVersion(tx, kiloUserId);
@@ -4424,6 +4432,15 @@ export async function unlinkAuthProviderFromUser(
   const unlinkable = await checkAuthProviderUnlink(kiloUserId, provider);
   if (!unlinkable.success) return unlinkable;
 
+  // Checked before the approval is spent, so a missing key costs the person no code.
+  const hashOpenAiIdentity = provider === 'openai' ? await prepareOpenAiIdentityHasher() : null;
+  if (hashOpenAiIdentity instanceof Error) {
+    return trpcFailure({
+      code: 'SERVICE_UNAVAILABLE',
+      message: 'Your ChatGPT account could not be unlinked right now. Try again in a few minutes.',
+    });
+  }
+
   const held = await requiresWebAuthorityHold(kiloUserId);
   let mirroredVersion: number | undefined;
   if (!held) {
@@ -4470,8 +4487,9 @@ export async function unlinkAuthProviderFromUser(
     return null;
   }
 
-  async function remove(executor: typeof db | DrizzleTransaction, capture = true) {
+  async function remove(executor: DrizzleTransaction, capture = true) {
     if (provider === 'openai') {
+      await reserveOpenAiIdentities(executor, kiloUserId, hashOpenAiIdentity);
       // The personal delegated ChatGPT credential proves the same external
       // identity, so it dies in this transaction with the provider link.
       // Organization rows (per-member and shared-services) never match the
@@ -4512,7 +4530,7 @@ export async function unlinkAuthProviderFromUser(
           )
         );
     }
-    if (capture && 'rollback' in executor) {
+    if (capture) {
       await enqueueUserAuthority(executor, kiloUserId, ...removalEffects(removed));
     }
     return removed;

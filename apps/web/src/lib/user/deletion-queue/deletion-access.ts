@@ -6,7 +6,7 @@ import type { DrizzleTransaction } from '@kilocode/web-shared/lib/drizzle';
 import { invalidateOpenAiChatGptConnectorCache } from '@kilocode/web-shared/lib/ai-gateway/openai-chatgpt/connector-cache';
 import { invalidateDeviceSession } from '@kilocode/web-shared/lib/auth/device-session-cache';
 import {
-  reserveBlockedOpenAiIdentities,
+  reserveDeletedOpenAiIdentities,
   type PreparedOpenAiIdentityHasher,
 } from '../blocked-openai-identities';
 import {
@@ -43,15 +43,11 @@ export async function disableUserAccessForDeletion(
   }
 ): Promise<PostCommitInvalidation> {
   const [user] = await tx
-    .select({
-      id: kilocode_users.id,
-      blocked_at: kilocode_users.blocked_at,
-      blocked_reason: kilocode_users.blocked_reason,
-    })
+    .select({ id: kilocode_users.id })
     .from(kilocode_users)
     .where(eq(kilocode_users.id, params.userId))
     .for('update');
-  if (user) await reserveBlockedOpenAiIdentities(tx, user, params.hashOpenAiIdentity ?? null);
+  if (user) await reserveDeletedOpenAiIdentities(tx, user.id, params.hashOpenAiIdentity ?? null);
 
   await tx
     .update(kilocode_users)

@@ -1978,13 +1978,23 @@ export const deleted_user_email_tombstones = pgTable('deleted_user_email_tombsto
 
 export type DeletedUserEmailTombstone = typeof deleted_user_email_tombstones.$inferSelect;
 
-// Survives erasure of a previously blocked account. No user reference, email or raw subject.
-export const blocked_openai_identities = pgTable('blocked_openai_identities', {
-  provider_account_hmac: text().primaryKey(),
-  // A fresh reference on each reservation keeps old log entries from releasing a later block.
-  reservation_id: uuid().defaultRandom().notNull().unique(),
-  created_at: timestamp({ withTimezone: true, mode: 'string' }).defaultNow().notNull(),
-});
+// ChatGPT identities that left an account by unlinking or deletion. No email or raw subject.
+export const blocked_openai_identities = pgTable(
+  'blocked_openai_identities',
+  {
+    provider_account_hmac: text().primaryKey(),
+    // The only account that may link the identity again. Null refuses every account; deletion clears it.
+    kilo_user_id: text(),
+    // A fresh reference on each reservation keeps old log entries from releasing a later block.
+    reservation_id: uuid().defaultRandom().notNull().unique(),
+    created_at: timestamp({ withTimezone: true, mode: 'string' }).defaultNow().notNull(),
+  },
+  table => [
+    index('IDX_blocked_openai_identities_kilo_user_id')
+      .on(table.kilo_user_id)
+      .where(isNotNull(table.kilo_user_id)),
+  ]
+);
 
 export const impact_attribution_touches = pgTable(
   'impact_attribution_touches',

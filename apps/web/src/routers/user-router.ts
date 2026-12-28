@@ -2937,7 +2937,11 @@ export const userRouter = createTRPCRouter({
       const { code, challengeId } = await createSignInCode(userEmail, {
         purpose: MAGIC_LINK_TOKEN_PURPOSE.accountDeletion,
       });
-      const sendResult = await sendSignInCodeEmail(userEmail, code);
+      const sendResult = await sendSignInCodeEmail(
+        userEmail,
+        code,
+        "If you enter this code to delete your account, ChatGPT accounts you have linked to it can't be used with a different Kilo account afterwards."
+      );
       const includeDevCode = process.env.NODE_ENV !== 'production';
 
       if (sendResult.sent) {

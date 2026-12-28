@@ -309,7 +309,7 @@ describe('OpenAiChatGptCard returned authorization errors', () => {
       authErrorCode: 'ACCOUNT-ALREADY-LINKED',
     });
 
-    expect(html).toContain('This account is already linked to another user.');
+    expect(html).toContain('This account is or was linked to another Kilo account.');
     expect(html).not.toContain("We couldn't connect ChatGPT. Try again.");
     expect(html).toContain('Needs reconnect');
     expect(html.match(/Reconnect with ChatGPT/g)).toHaveLength(1);

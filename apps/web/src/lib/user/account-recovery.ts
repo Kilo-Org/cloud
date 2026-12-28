@@ -17,6 +17,10 @@ import { newPepperRotation } from '@kilocode/web-shared/lib/auth/pepper-rotation
 import { scheduleDeviceSessionRealtimeClose } from '@/lib/auth/device-session-realtime';
 import { getPostgresErrorCode } from '@/lib/db-errors';
 import {
+  prepareOpenAiIdentityHasher,
+  reserveOpenAiIdentities,
+} from '@/lib/user/blocked-openai-identities';
+import {
   clearOpenAiChatGptConnection,
   openAiChatGptPersonalOwner,
 } from '@kilocode/web-shared/lib/ai-gateway/openai-chatgpt/store';
@@ -121,6 +125,7 @@ export async function resetAccountToMagicLink(
   const webSessionRotation = newPepperRotation();
   const actor = 'system:account-recovery';
   const sourceProviders = eq(user_auth_provider.kilo_user_id, kiloUserId);
+  const hashOpenAiIdentity = await prepareOpenAiIdentityHasher();
   const apply = async (tx: DrizzleTransaction, held: boolean) => {
     const [existing] = await tx
       .select({
@@ -212,6 +217,7 @@ export async function resetAccountToMagicLink(
     const reset = credentialResetAuthorityEvent(mailbox, actor);
     const method = await lockMailboxMethod(tx, kiloUserId, mailbox);
     if (method === 'owned_elsewhere' && !held) throw new RecoveryMailboxOwnedElsewhereError();
+    await reserveOpenAiIdentities(tx, kiloUserId, hashOpenAiIdentity);
     // oxlint-disable-next-line drizzle/credential-delete-owner -- credential-reset
     const removed = await tx
       .delete(user_auth_provider)

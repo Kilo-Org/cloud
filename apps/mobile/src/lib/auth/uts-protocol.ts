@@ -279,7 +279,11 @@ function accessTokenClaims(token: string) {
   return parseResponse(UtsClientAccessTokenClaimsSchema, body);
 }
 
-export function readScopedTokens(response: TokenResponse, expectedScopes: readonly string[]) {
+export function readScopedTokens(
+  response: TokenResponse,
+  expectedScopes: readonly string[],
+  expectedOrgId: string | null = null
+) {
   const { issuer, environment } = mobileUtsConfig();
   const received = new Map<string, Token>();
   const now = Date.now();
@@ -294,8 +298,8 @@ export function readScopedTokens(response: TokenResponse, expectedScopes: readon
       claims.aud !== token.audience ||
       claims.scope !== token.scope ||
       !claims.sid ||
-      // The mobile grant is personal, so a minted token carries no organization.
-      (claims.org ?? null) !== null ||
+      // Personal refreshes carry no organization; silent org refreshes must match the requested org.
+      (claims.org ?? null) !== expectedOrgId ||
       claims.act !== undefined ||
       claims.bot_user ||
       claims.req !== undefined ||

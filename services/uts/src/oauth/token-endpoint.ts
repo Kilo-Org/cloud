@@ -1,6 +1,7 @@
 import {
   KILO_CLI_CLIENT_ID,
   KILO_MCP_ORG_PENDING_INTERACTIONS_SCOPE,
+  KILO_MOBILE_CLIENT_ID,
   KILO_WEB_CLIENT_ID,
   UTS_CLIENT_ATTESTATION_HEADERS,
   UTS_GRANT_TYPES,
@@ -211,7 +212,8 @@ const GRANT_ERRORS = {
     'the scopes are not all granted, a scope needs another role in the organization, or there are more than 8',
   invalid_target: 'each resource must name a Kilo service that a requested scope belongs to',
   interaction_required: 'organization_sso_required',
-  invalid_request: 'org may only be requested by kilo-cli with an account-scoped refresh grant',
+  invalid_request:
+    'org may only be requested by kilo-cli or kilo-mobile with an account-scoped refresh grant',
 } as const;
 
 /** The outcomes a grant statement refuses. */
@@ -1125,11 +1127,15 @@ async function refresh(request: Request, params: Params, deps: TokenDeps): Promi
   }
   let requestedOrgId: string | null = null;
   if (orgParam.status === 'present') {
-    if (identity.kind !== 'first_party' || identity.client.clientId !== KILO_CLI_CLIENT_ID) {
+    if (
+      identity.kind !== 'first_party' ||
+      (identity.client.clientId !== KILO_CLI_CLIENT_ID &&
+        identity.client.clientId !== KILO_MOBILE_CLIENT_ID)
+    ) {
       return oauthError(
         'invalid_request',
         400,
-        'org may only be requested by kilo-cli on refresh_token'
+        'org may only be requested by kilo-cli or kilo-mobile on refresh_token'
       );
     }
     const parsedOrg = z.uuid().safeParse(orgParam.value);

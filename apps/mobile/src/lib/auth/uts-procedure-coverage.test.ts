@@ -1,3 +1,4 @@
+/* oxlint-disable max-lines -- one cohesive coverage scanner and mobile UTS routing contract suite */
 import { readdirSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -17,7 +18,11 @@ import {
   MOBILE_SCOPES,
   ORGANIZATIONS_SCOPE,
 } from './uts-config';
-import { MOBILE_UTS_PROCEDURE_SCOPES, mobileUtsRoutedProcedures } from './uts-procedures';
+import {
+  MOBILE_UTS_ORG_BOUND_PROCEDURES,
+  MOBILE_UTS_PROCEDURE_SCOPES,
+  mobileUtsRoutedProcedures,
+} from './uts-procedures';
 
 /**
  * The link opts into selected Web procedures whose scope the sign-in grant holds. This suite fails
@@ -336,5 +341,20 @@ describe('mobile UTS procedure coverage', () => {
     expect(
       requested.filter(scope => UTS_SCOPE_REGISTRY[scope]?.requiresOrgClaim !== false)
     ).toEqual([]);
+  });
+
+  it('keeps every org-bound procedure mapped to a mobile silent-org scope that is not account-only', () => {
+    const mobileSilentOrgScopes = new Set<string>([
+      KILO_API_UTS_SCOPES.cloudAgentSessionsRead,
+      KILO_API_UTS_SCOPES.cloudAgentOrgSessionHistoryHydrate,
+      KILO_API_UTS_SCOPES.codeReviewsWrite,
+    ]);
+    for (const path of MOBILE_UTS_ORG_BOUND_PROCEDURES) {
+      const scope = (MOBILE_UTS_PROCEDURE_SCOPES as Record<string, string | undefined>)[path];
+      expect(scope).toBeDefined();
+      expect(mobileSilentOrgScopes.has(scope ?? '')).toBe(true);
+      expect(UTS_SCOPE_REGISTRY[scope ?? '']?.accountOnly).not.toBe(true);
+      expect(UTS_SCOPE_REGISTRY[scope ?? '']?.allowedClients).toContain(KILO_MOBILE_CLIENT_ID);
+    }
   });
 });

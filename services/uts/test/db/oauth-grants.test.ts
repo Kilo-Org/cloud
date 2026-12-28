@@ -2,8 +2,12 @@ import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import { AuditEventSchema, OCSF_CLASS } from '@kilocode/sts-contracts';
 import {
   KILO_API_AUDIENCE,
+  KILO_API_HOME_WIDGET_SCOPE,
+  KILO_API_MOBILE_ORG_PENDING_INTERACTIONS_SCOPE,
   KILO_API_PROFILE_READ_SCOPE,
   KILO_API_UTS_SCOPES,
+  KILO_MOBILE_CLIENT_ID,
+  KILO_MOBILE_REDIRECT_URI,
   KILO_EXTENSION_ORG_AGENT_LEGACY_SCOPES,
   KILO_EXTENSION_ORG_AGENT_SCOPES,
   KILO_MCP_AUDIENCE,
@@ -25,6 +29,7 @@ import {
 import type pg from 'pg';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { z } from 'zod';
+import { identityStoreAttestations } from '../../src/attest/store';
 import { IdentityStore } from '../../src/db/client';
 import { maintainRows } from '../../src/audit/outbox';
 import {
@@ -3478,7 +3483,255 @@ describe('kilo-cli silent org mint on refreshFirstParty', () => {
     });
     expect(disabledConn).toEqual({ outcome: 'invalid_grant' });
   });
+});
 
+describe('kilo-mobile silent org mint on refreshFirstParty', () => {
+  const {
+    cloudAgentSessionsRead,
+    cloudAgentOrgSessionHistoryHydrate,
+    codeReviewsWrite,
+    cloudAgentSessionsWrite,
+  } = KILO_API_UTS_SCOPES;
+
+  async function issueMobileGrant(
+    accountId: string,
+    scopes: string[],
+    overrides: Partial<IssueCodeInput> = {}
+  ) {
+    const sortedScopes = [...new Set(scopes)].sort();
+    const jkt = randomBytes(32);
+    const code = token();
+    const verifier = token();
+    const challenge = sha256(verifier).toString('base64url');
+    const issued = await grants.issueCode({
+      environment,
+      codeHash: sha256(code),
+      client: { kind: 'first_party', clientId: KILO_MOBILE_CLIENT_ID, dpopJkt: jkt },
+      accountId,
+      browserSessionId: null,
+      redirectUri: KILO_MOBILE_REDIRECT_URI,
+      audiences: [...new Set(sortedScopes.map(scope => scope.split(':')[0]))],
+      scopes: sortedScopes,
+      orgId: null,
+      codeChallenge: challenge,
+      authTime: new Date(),
+      amr: ['passkey'],
+      ...overrides,
+    });
+    expect(issued).toMatchObject({ outcome: 'issued' });
+    await identityStoreAttestations(new IdentityStore(app)).exempt({
+      environment,
+      codeHash: sha256(code),
+    });
+    const exchanged = exchangeInput(
+      { code, verifier, challenge, jkt },
+      {
+        clientId: KILO_MOBILE_CLIENT_ID,
+        redirectUri: KILO_MOBILE_REDIRECT_URI,
+        binding: {
+          kind: 'first_party',
+          proof: proofOf(jkt),
+          clientClass: 'mobile',
+          device: { ...device, platform: 'ios' },
+        },
+      }
+    );
+    expect(await grants.exchangeCode(exchanged)).toMatchObject({ outcome: 'issued' });
+    return { jkt, exchanged };
+  }
+
+  it.each([
+    ['consented sessions.read', true, cloudAgentSessionsRead, 'open', 'issued'],
+    [
+      'consented org-session-history.hydrate',
+      true,
+      cloudAgentOrgSessionHistoryHydrate,
+      'open',
+      'issued',
+    ],
+    ['consented code-reviews.write', true, codeReviewsWrite, 'open', 'issued'],
+    ['old grant missing scope', false, cloudAgentOrgSessionHistoryHydrate, 'open', 'invalid_scope'],
+    ['non-allowlisted sessions.write', true, cloudAgentSessionsWrite, 'open', 'invalid_scope'],
+    [
+      'non-allowlisted pending-interactions.read',
+      true,
+      KILO_API_MOBILE_ORG_PENDING_INTERACTIONS_SCOPE,
+      'open',
+      'invalid_scope',
+    ],
+    ['non-member org', true, cloudAgentSessionsRead, 'other', 'org_denied'],
+    ['enforced SSO without SSO proof', true, codeReviewsWrite, 'sso', 'interaction_required'],
+    ['misconfigured SSO org', true, cloudAgentSessionsRead, 'broken_sso', 'interaction_required'],
+  ] as const)('mobile silent org mint: %s', async (_label, consented, scope, orgKind, outcome) => {
+    const accountId = await insertAccount(owner);
+    const orgId = randomUUID();
+    authorityFixture
+      .organization(orgId)
+      .policy(orgId, orgKind === 'sso' || orgKind === 'broken_sso' ? 'required' : 'off');
+    if (orgKind !== 'other') authorityFixture.member(accountId, orgId, 'member');
+    if (orgKind === 'sso') {
+      authorityFixture.domain(orgId, 'mobile-sso.example.test', 'verified').connection(orgId, {
+        workosConnectionId: `conn_${randomUUID().slice(0, 8)}`,
+        workosOrganizationId: `org_${randomUUID().slice(0, 8)}`,
+      });
+    }
+    const grantedScopes = [KILO_API_PROFILE_READ_SCOPE, ...(consented ? [scope] : [])];
+    const { jkt, exchanged } = await issueMobileGrant(accountId, grantedScopes);
+
+    const refreshed = await grants.refreshFirstParty({
+      environment,
+      tokenHash: sha256(exchanged.refreshToken),
+      grantId: exchanged.grantId,
+      clientId: KILO_MOBILE_CLIENT_ID,
+      proof: proofOf(jkt),
+      requestedOrgId: orgId.toUpperCase(),
+      scopes: [scope],
+      resources: ['kilo-api'],
+    });
+    if (outcome === 'issued') {
+      expect(refreshed).toMatchObject({
+        outcome: 'issued',
+        orgId,
+        orgRole: 'member',
+        ssoOrganizationId: null,
+        scopes: [scope],
+      });
+    } else {
+      expect(refreshed).toEqual({ outcome });
+      // Non-terminal org refusals keep the primary personal grant live.
+      const personal = await grants.refreshFirstParty({
+        environment,
+        tokenHash: sha256(exchanged.refreshToken),
+        grantId: exchanged.grantId,
+        clientId: KILO_MOBILE_CLIENT_ID,
+        proof: proofOf(jkt),
+        scopes: [KILO_API_PROFILE_READ_SCOPE],
+        resources: ['kilo-api'],
+      });
+      expect(personal).toMatchObject({
+        outcome: 'issued',
+        orgId: null,
+        scopes: [KILO_API_PROFILE_READ_SCOPE],
+      });
+    }
+  });
+
+  it('reuses matching WorkOS SSO proof on a mobile personal grant for SSO-enforced orgs and refuses other orgs or widget child grants', async () => {
+    const accountId = await insertAccount(owner);
+    const ssoOrg = randomUUID();
+    const otherSsoOrg = randomUUID();
+    const openOrg = randomUUID();
+    const workosConnectionId = `conn_${randomUUID().slice(0, 8)}`;
+    const workosOrganizationId = `org_${randomUUID().slice(0, 8)}`;
+    authorityFixture
+      .organization(ssoOrg)
+      .policy(ssoOrg, 'required')
+      .domain(ssoOrg, 'mobile-match.example.test', 'verified')
+      .member(accountId, ssoOrg, 'owner')
+      .connection(ssoOrg, { workosConnectionId, workosOrganizationId });
+    authorityFixture
+      .organization(otherSsoOrg)
+      .policy(otherSsoOrg, 'required')
+      .domain(otherSsoOrg, 'mobile-other.example.test', 'verified')
+      .member(accountId, otherSsoOrg, 'member')
+      .connection(otherSsoOrg, {
+        workosConnectionId: `conn_${randomUUID().slice(0, 8)}`,
+        workosOrganizationId: `org_${randomUUID().slice(0, 8)}`,
+      });
+    authorityFixture
+      .organization(openOrg)
+      .policy(openOrg, 'off')
+      .member(accountId, openOrg, 'member');
+
+    const ssoSessionId = randomUUID();
+    const ssoAuthTime = new Date();
+    await owner.query(
+      `INSERT INTO uts.browser_sessions (id, account_id, token_hash, auth_time, amr,
+         idle_expires_at, expires_at, sso_connection_id, sso_organization_id)
+       VALUES ($1, $2, $3, $4, '{sso}', now() + interval '1 day', now() + interval '2 days', $5, $6)`,
+      [
+        ssoSessionId,
+        accountId,
+        randomBytes(32),
+        ssoAuthTime,
+        workosConnectionId,
+        workosOrganizationId,
+      ]
+    );
+
+    const { jkt, exchanged } = await issueMobileGrant(
+      accountId,
+      [
+        KILO_API_PROFILE_READ_SCOPE,
+        KILO_API_HOME_WIDGET_SCOPE,
+        cloudAgentSessionsRead,
+        cloudAgentOrgSessionHistoryHydrate,
+        codeReviewsWrite,
+      ],
+      { browserSessionId: ssoSessionId, authTime: ssoAuthTime, amr: ['sso'] }
+    );
+
+    const matched = await grants.refreshFirstParty({
+      environment,
+      tokenHash: sha256(exchanged.refreshToken),
+      grantId: exchanged.grantId,
+      clientId: KILO_MOBILE_CLIENT_ID,
+      proof: proofOf(jkt),
+      requestedOrgId: ssoOrg,
+      scopes: [cloudAgentOrgSessionHistoryHydrate],
+      resources: ['kilo-api'],
+    });
+    expect(matched).toMatchObject({
+      outcome: 'issued',
+      orgId: ssoOrg,
+      orgRole: 'owner',
+      ssoOrganizationId: workosOrganizationId,
+      scopes: [cloudAgentOrgSessionHistoryHydrate],
+    });
+
+    const wrongSsoOrg = await grants.refreshFirstParty({
+      environment,
+      tokenHash: sha256(exchanged.refreshToken),
+      grantId: exchanged.grantId,
+      clientId: KILO_MOBILE_CLIENT_ID,
+      proof: proofOf(jkt),
+      requestedOrgId: otherSsoOrg,
+      scopes: [cloudAgentSessionsRead],
+      resources: ['kilo-api'],
+    });
+    expect(wrongSsoOrg).toEqual({ outcome: 'interaction_required' });
+
+    // A home-widget child grant must never silent-mint for an organization.
+    const widgetGrantId = randomUUID();
+    const widgetToken = `kilo_rt_${token()}`;
+    const widget = await grants.exchangeHomeWidget({
+      environment,
+      parentTokenHash: sha256(exchanged.refreshToken),
+      parentGrantId: exchanged.grantId,
+      clientId: KILO_MOBILE_CLIENT_ID,
+      proof: proofOf(jkt),
+      scope: KILO_API_HOME_WIDGET_SCOPE,
+      orgId: null,
+      widgetGrantId,
+      widgetTokenHash: sha256(widgetToken),
+    });
+    expect(widget).toMatchObject({ outcome: 'issued' });
+
+    const childSilentOrg = await grants.refreshFirstParty({
+      environment,
+      tokenHash: sha256(widgetToken),
+      grantId: widgetGrantId,
+      clientId: KILO_MOBILE_CLIENT_ID,
+      proof: proofOf(jkt),
+      requestedOrgId: openOrg,
+      scopes: [cloudAgentSessionsRead],
+      resources: ['kilo-api'],
+    });
+    expect(childSilentOrg).toEqual({ outcome: 'invalid_request' });
+  });
+});
+
+describe('kilo-cli optional-SSO delegated exchange', () => {
   it('refuses optional-SSO delegated exchange once the grant original WorkOS connection becomes inactive', async () => {
     const accountId = await insertAccount(owner);
     const org = randomUUID();

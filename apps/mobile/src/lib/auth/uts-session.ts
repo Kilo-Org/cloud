@@ -92,10 +92,18 @@ export type MobileUtsSession = {
   tokens: Map<string, ScopedToken>;
 };
 
+const organizationIdSchema = z.uuid();
+
+function tokenSlotKey(scope: string, organizationId?: string): string {
+  return organizationId === undefined ? scope : `${scope}\0${organizationId}`;
+}
+
 /** Options for one access-token read; the default refuses once sign-out starts. */
 export type MobileAccessTokenOptions = {
   /** Lets the leaving grant mint a token for its own activity-token retirement during teardown. */
   readonly allowSignOutTeardown?: boolean;
+  /** Canonical organization UUID for a silent organization-bound token mint. */
+  readonly organizationId?: string;
 };
 
 type Renewal = {
@@ -307,19 +315,24 @@ function scheduleRetiredCredentialCleanup(refreshToken: string, key?: string): v
   })();
 }
 
-async function refresh(input: { key: string; refreshToken: string; scopes: readonly string[] }) {
-  const { key, refreshToken, scopes } = input;
+async function refresh(input: {
+  key: string;
+  refreshToken: string;
+  scopes: readonly string[];
+  organizationId?: string;
+}) {
+  const { key, refreshToken, scopes, organizationId } = input;
   const params = tokenSelection(scopes);
-  // The grant is personal: the issuer binds a token to an organization only for a
-  // grant issued for that organization, never from an `org` refresh parameter.
-  // Organization procedures admit the personal token and decide by membership.
   params.set('grant_type', UTS_GRANT_TYPES.refreshToken);
   params.set('refresh_token', refreshToken);
+  if (organizationId !== undefined) {
+    params.set('org', organizationId);
+  }
   const response = await requestUtsTokens(key, params);
   if (response.refresh_token !== undefined) {
     throw new MobileUtsError('invalid_response');
   }
-  return readScopedTokens(response, scopes);
+  return readScopedTokens(response, scopes, organizationId ?? null);
 }
 
 /**
@@ -933,8 +946,12 @@ function isTokenFresh(token: ScopedToken | undefined): token is ScopedToken {
  * startup scopes in one call, so their tokens lapse together; renewing one after the access TTL
  * would otherwise fire one `POST /token` and DPoP proof per scope.
  */
-function renewalScopes(owner: Active, scope: string): string[] {
-  if (owner.startupBatchRefused || !MOBILE_STARTUP_SCOPE_SET.has(scope)) {
+function renewalScopes(owner: Active, scope: string, organizationId?: string): string[] {
+  if (
+    organizationId !== undefined ||
+    owner.startupBatchRefused ||
+    !MOBILE_STARTUP_SCOPE_SET.has(scope)
+  ) {
     return [scope];
   }
   return MOBILE_STARTUP_SCOPES.filter(
@@ -963,8 +980,9 @@ async function renewOwner(input: {
   scope: string;
   scopes: readonly string[];
   allowSignOutTeardown: boolean;
+  organizationId?: string;
 }): Promise<Map<string, ScopedToken> | null> {
-  const { owner, scope, scopes, allowSignOutTeardown } = input;
+  const { owner, scope, scopes, allowSignOutTeardown, organizationId } = input;
   const { session, epoch } = owner;
   const lockEpoch = lockGeneration;
   try {
@@ -972,6 +990,7 @@ async function renewOwner(input: {
       key: session.key,
       refreshToken: session.refreshToken,
       scopes,
+      organizationId,
     });
     if (lockedSince(lockEpoch)) {
       throw new ProtectedDataUnavailableError();
@@ -1007,7 +1026,7 @@ async function renewOwner(input: {
       session.subject = subject;
     }
     for (const [renewedScope, renewed] of tokens) {
-      session.tokens.set(renewedScope, renewed);
+      session.tokens.set(tokenSlotKey(renewedScope, organizationId), renewed);
     }
     return tokens;
   } catch (error) {
@@ -1015,9 +1034,10 @@ async function renewOwner(input: {
       owner.startupBatchRefused = true;
       return null;
     }
-    /* A scope the grant cannot mint is refused for that call alone — a batch refusal already
-      returned null so every waiter retries its own scope — and clearing the session would sign
-      the account out over an optional permission. Only a grant the issuer no longer honours
+    /* A scope or organization refusal (`invalid_scope`, `access_denied`, `interaction_required`)
+      applies to that call alone — a batch refusal already returned null so every waiter retries
+      its own scope — and clearing the session would sign the account out over an optional
+      permission or one organization's policy. Only a grant the issuer no longer honours
       (`invalid_grant`) ends it. */
     await retireOnGrantRefusal(owner, error);
     throw error;
@@ -1046,18 +1066,19 @@ async function renewAccess(input: {
   owner: Active;
   scope: string;
   allowSignOutTeardown: boolean;
+  organizationId?: string;
 }): Promise<Map<string, ScopedToken> | null> {
-  const { owner, scope, allowSignOutTeardown } = input;
-  const scopes = renewalScopes(owner, scope);
+  const { owner, scope, allowSignOutTeardown, organizationId } = input;
+  const scopes = renewalScopes(owner, scope, organizationId);
   const renewal: Renewal = {
-    promise: renewOwner({ owner, scope, scopes, allowSignOutTeardown }),
+    promise: renewOwner({ owner, scope, scopes, allowSignOutTeardown, organizationId }),
     allowSignOutTeardown,
   };
   /* Registered before the first await: a concurrent read of any scope in the batch — the
      requested one included — joins this exchange instead of starting a second one. Every waiter
      holds the same promise. */
   for (const renewedScope of scopes) {
-    owner.renewals.set(renewedScope, renewal);
+    owner.renewals.set(tokenSlotKey(renewedScope, organizationId), renewal);
   }
   try {
     return await renewal.promise;
@@ -1065,8 +1086,9 @@ async function renewAccess(input: {
     /* Identity-guarded: a finishing batch must not delete a sibling's single-scope renewal
        that replaced its entry while the batch was settling. */
     for (const renewedScope of scopes) {
-      if (owner.renewals.get(renewedScope) === renewal) {
-        owner.renewals.delete(renewedScope);
+      const slot = tokenSlotKey(renewedScope, organizationId);
+      if (owner.renewals.get(slot) === renewal) {
+        owner.renewals.delete(slot);
       }
     }
   }
@@ -1075,14 +1097,19 @@ async function renewAccess(input: {
 async function awaitScopeToken(
   owner: Active,
   scope: string,
-  options: { readonly lockEpoch: number; readonly allowSignOutTeardown: boolean }
+  options: {
+    readonly lockEpoch: number;
+    readonly allowSignOutTeardown: boolean;
+    readonly organizationId?: string;
+  }
 ): Promise<string> {
-  const { lockEpoch, allowSignOutTeardown } = options;
-  const cached = owner.session.tokens.get(scope);
+  const { lockEpoch, allowSignOutTeardown, organizationId } = options;
+  const slot = tokenSlotKey(scope, organizationId);
+  const cached = owner.session.tokens.get(slot);
   if (isTokenFresh(cached)) {
     return cached.value;
   }
-  const existing = owner.renewals.get(scope);
+  const existing = owner.renewals.get(slot);
   /* A renewal started before the sign-out fence captured no teardown allowance and will reject
      when it lands; a teardown read starts its own exchange instead of joining that failure. */
   const teardownRead = allowSignOutTeardown && isSignOutActive();
@@ -1090,7 +1117,7 @@ async function awaitScopeToken(
     existing !== undefined && (!teardownRead || existing.allowSignOutTeardown) ? existing : null;
   const tokens = await (usableExisting !== null
     ? usableExisting.promise
-    : renewAccess({ owner, scope, allowSignOutTeardown }));
+    : renewAccess({ owner, scope, allowSignOutTeardown, organizationId }));
   if (lockedSince(lockEpoch)) {
     throw new ProtectedDataUnavailableError();
   }
@@ -1108,8 +1135,8 @@ async function awaitScopeToken(
      every waiter (originator and joined siblings alike) exits the batch cleanly and runs or
      joins an independent single-scope renewal for its own scope (or returns an already-fresh
      token if another caller just renewed it). */
-  if (existing !== undefined && owner.renewals.get(scope) === existing) {
-    owner.renewals.delete(scope);
+  if (existing !== undefined && owner.renewals.get(slot) === existing) {
+    owner.renewals.delete(slot);
   }
   return awaitScopeToken(owner, scope, options);
 }
@@ -1170,7 +1197,7 @@ export async function mobileUtsTicket(input: {
   return { ticket: issued.ticket, expiresAt: Date.now() + issued.expires_in * 1000 };
 }
 
-/** A token for one scope from the personal grant. */
+/** A token for one scope from the primary grant, optionally bound to one organization. */
 // eslint-disable-next-line max-params -- keeps the existing (scope, origin, epoch) signature and extends it with options
 export async function mobileAccessToken(
   scope: string,
@@ -1184,6 +1211,17 @@ export async function mobileAccessToken(
   }
   const lockEpoch = lockGeneration;
   const allowSignOutTeardown = options?.allowSignOutTeardown === true;
+  let organizationId: string | undefined = undefined;
+  if (options?.organizationId !== undefined) {
+    if (allowSignOutTeardown) {
+      throw new MobileUtsError('invalid_request');
+    }
+    const parsedOrg = organizationIdSchema.safeParse(options.organizationId);
+    if (!parsedOrg.success) {
+      throw new MobileUtsError('invalid_request');
+    }
+    organizationId = parsedOrg.data.toLowerCase();
+  }
   if (active === undefined && !isSignOutActive()) {
     // A headless caller (widget, push, approval action) has no provider to adopt the stored grant.
     await ensureMobileGrantRestored();
@@ -1201,9 +1239,9 @@ export async function mobileAccessToken(
   ) {
     throw new MobileUtsError('resource_not_available');
   }
-  const cached = owner.session.tokens.get(scope);
+  const cached = owner.session.tokens.get(tokenSlotKey(scope, organizationId));
   if (isTokenFresh(cached)) {
     return cached.value;
   }
-  return awaitScopeToken(owner, scope, { lockEpoch, allowSignOutTeardown });
+  return awaitScopeToken(owner, scope, { lockEpoch, allowSignOutTeardown, organizationId });
 }

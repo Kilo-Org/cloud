@@ -2,9 +2,11 @@ import { createExecutionContext } from 'cloudflare:test';
 import {
   KILO_API_AUDIENCE,
   KILO_API_UTS_SCOPES,
+  KILO_EXTENSION_CLIENT_ID,
   KILO_GATEWAY_AUDIENCE,
   KILO_GATEWAY_INFERENCE_SCOPE,
   KILO_MOBILE_CLIENT_ID,
+  KILO_PI_CLIENT_ID,
   KILO_WEB_CLIENT_ID,
   KILO_WEB_KID_PREFIX,
   UTS_ATTEST_JWT_CLIENT_AUTH,
@@ -3317,7 +3319,7 @@ describe('kilo-cli silent org refresh (/token org parameter)', () => {
     }
   });
 
-  it('rejects malformed org or non-kilo-cli client before touching the store', async () => {
+  it('rejects malformed org or unsupported first-party clients before touching the store', async () => {
     const key = await dpopKey();
     const grantId = crypto.randomUUID();
     const refreshToken = firstPartyRefreshToken(grantId, randomCredential());
@@ -3338,7 +3340,106 @@ describe('kilo-cli silent org refresh (/token org parameter)', () => {
     expect(badUuid.status).toBe(400);
     expect(await errorOf(badUuid)).toBe('invalid_request');
 
-    const wrongClient = await call(
+    for (const unsupportedClient of [KILO_EXTENSION_CLIENT_ID, KILO_PI_CLIENT_ID]) {
+      const wrongClient = await call(
+        formRequest(
+          '/token',
+          {
+            grant_type: 'refresh_token',
+            client_id: unsupportedClient,
+            refresh_token: refreshToken,
+            org: orgId,
+          },
+          { DPoP: await dpopProof(key) }
+        ),
+        deps
+      );
+      expect(wrongClient.status).toBe(400);
+      expect(await errorOf(wrongClient)).toBe('invalid_request');
+    }
+  });
+});
+
+describe('kilo-mobile silent org refresh (/token org parameter)', () => {
+  const orgId = 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb';
+  const {
+    cloudAgentOrgSessionHistoryHydrate,
+    cloudAgentSessionsRead,
+    codeReviewsWrite,
+    cloudAgentSessionsWrite,
+  } = KILO_API_UTS_SCOPES;
+
+  it.each([cloudAgentSessionsRead, cloudAgentOrgSessionHistoryHydrate, codeReviewsWrite] as const)(
+    'forwards %s with canonical lowercase org and mints an org-bound mobile token',
+    async scope => {
+      const key = await dpopKey();
+      const grantId = crypto.randomUUID();
+      const refreshToken = firstPartyRefreshToken(grantId, randomCredential());
+      const mintTimeSeconds = Math.floor(Date.now() / 1000) - 2;
+      let seen: FirstPartyRefreshInput | undefined;
+      const store = fakeGrants({
+        refreshFirstParty: async input => {
+          seen = input;
+          return {
+            outcome: 'issued',
+            ...minted({
+              orgId: input.requestedOrgId ?? null,
+              orgRole: 'member',
+              scopes: [scope],
+              mintTime: new Date(mintTimeSeconds * 1000 + 500),
+            }),
+          };
+        },
+      });
+      const deps = oauthDeps(store.access);
+      const response = await call(
+        formRequest(
+          '/token',
+          {
+            grant_type: 'refresh_token',
+            client_id: KILO_MOBILE_CLIENT_ID,
+            refresh_token: refreshToken,
+            org: orgId.toUpperCase(),
+            scope,
+            resource: 'urn:kilo:service:kilo-api',
+          },
+          { DPoP: await dpopProof(key) }
+        ),
+        deps
+      );
+      expect(response.status).toBe(200);
+      expect(seen).toMatchObject({
+        clientId: KILO_MOBILE_CLIENT_ID,
+        requestedOrgId: orgId,
+        scopes: [scope],
+      });
+      const body = TokenResponseSchema.parse(await response.json());
+      const { claims } = await verifiedClaims(
+        body.issued_tokens[0].access_token,
+        KILO_API_AUDIENCE
+      );
+      expect(claims.client_id).toBe(KILO_MOBILE_CLIENT_ID);
+      expect(claims.org).toBe(orgId);
+      expect(claims.scope).toBe(scope);
+      expect(claims.iat).toBe(mintTimeSeconds);
+    }
+  );
+
+  it.each([
+    ['old grant', cloudAgentOrgSessionHistoryHydrate, 'invalid_scope', 'invalid_scope'],
+    ['non-member', cloudAgentSessionsRead, 'org_denied', 'access_denied'],
+    ['enforced SSO', codeReviewsWrite, 'interaction_required', 'interaction_required'],
+    ['unsupported write', cloudAgentSessionsWrite, 'invalid_scope', 'invalid_scope'],
+    ['child grant', cloudAgentSessionsRead, 'invalid_request', 'invalid_request'],
+  ] as const)('returns the OAuth refusal for %s', async (_label, scope, outcome, error) => {
+    const key = await dpopKey();
+    const grantId = crypto.randomUUID();
+    const refreshToken = firstPartyRefreshToken(grantId, randomCredential());
+    const store = fakeGrants({
+      refreshFirstParty: async () => ({ outcome }),
+    });
+    const deps = oauthDeps(store.access);
+    const response = await call(
       formRequest(
         '/token',
         {
@@ -3346,13 +3447,22 @@ describe('kilo-cli silent org refresh (/token org parameter)', () => {
           client_id: KILO_MOBILE_CLIENT_ID,
           refresh_token: refreshToken,
           org: orgId,
+          scope,
+          resource: 'urn:kilo:service:kilo-api',
         },
         { DPoP: await dpopProof(key) }
       ),
       deps
     );
-    expect(wrongClient.status).toBe(400);
-    expect(await errorOf(wrongClient)).toBe('invalid_request');
+    expect(response.status).toBe(400);
+    if (error === 'interaction_required') {
+      expect(await response.json()).toEqual({
+        error,
+        error_description: 'organization_sso_required',
+      });
+    } else {
+      expect(await errorOf(response)).toBe(error);
+    }
   });
 });
 

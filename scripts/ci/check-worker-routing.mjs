@@ -8,7 +8,9 @@ import { jsoncToJson } from '../jsonc.mjs';
 const REPO_ROOT = fileURLToPath(new URL('../..', import.meta.url));
 const isNonAscii = value => [...value].some(char => char.charCodeAt(0) > 0x7f);
 export function normalizeHost(pattern) {
-  const value = String(pattern ?? '').trim().replace(/^[a-z][a-z0-9+.-]*:\/\//i, '');
+  const value = String(pattern ?? '')
+    .trim()
+    .replace(/^[a-z][a-z0-9+.-]*:\/\//i, '');
   return value.split('/')[0].toLowerCase().replace(/\.+$/, '');
 }
 const escapeHost = host => host.replace(/[.+?^${}()|[\]\\]/g, '\\$&').replace(/\*/g, '.*');

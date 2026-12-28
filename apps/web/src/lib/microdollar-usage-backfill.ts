@@ -233,7 +233,11 @@ export async function runUsageBackfill(db: DrizzleDatabase, telemetry = createBa
       const stop = await safeToCopy(db, telemetry);
       // Only operators change paused. End this run and probe again next minute.
       if (stop) return { status: 'unsafe', stop, ...progress };
-      nextProbe = Math.min(Date.now() + 20_000, ingest.expiresAt);
+      // Recheck early so the third probe can still reserve its full 8s ingest budget.
+      // When the remaining run fits in one 20s safety window, only expiry can cut it short.
+      const checkedAt = Date.now();
+      const recheckAt = deadline - checkedAt <= 20_000 ? deadline : checkedAt + 15_000;
+      nextProbe = Math.min(recheckAt, ingest.expiresAt);
       if (Date.now() >= deadline) break;
       if (Date.now() >= nextProbe) continue;
     }

@@ -10,7 +10,9 @@ import {
 } from '@kilocode/uts-contracts';
 
 /**
- * Production bot-token mint policies (`BOT_TOKEN_POLICIES = "bundled:production"` in wrangler.jsonc).
+ * Bundled bot-token mint policies: `BOT_TOKEN_POLICIES = "bundled:production"` in wrangler.jsonc
+ * (production) and `"bundled:development"` in wrangler.dev.jsonc (local development only, admitted
+ * only when `UTS_ENVIRONMENT === "development"`; it carries the benchmark policy alone).
  *
  * Kept as a reviewed source module instead of an inline Worker `vars` string because Cloudflare
  * Workers caps each plain-text binding at 5,120 bytes (`[code: 10054]`). Every entry is still

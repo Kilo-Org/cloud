@@ -166,8 +166,11 @@ function loadBotTokenPolicies(
   const trimmed = raw?.trim() ?? '';
   if (trimmed === '') return { status: 'off' };
   let json: unknown;
-  if (bundledBotTokenPolicies[trimmed]) {
-    const { environment, policies } = bundledBotTokenPolicies[trimmed];
+  const bundled = Object.hasOwn(bundledBotTokenPolicies, trimmed)
+    ? bundledBotTokenPolicies[trimmed]
+    : undefined;
+  if (bundled) {
+    const { environment, policies } = bundled;
     if (env.UTS_ENVIRONMENT !== environment) {
       return {
         status: 'misconfigured',

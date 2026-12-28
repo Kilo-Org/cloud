@@ -201,6 +201,21 @@ describe('bot-token policies', () => {
     expect(botTokenPolicies({ BOT_TOKEN_POLICIES: raw }, utsScopeEntry)).toEqual(first);
   });
 
+  it('treat inherited Object.prototype keys as inline JSON, not bundled selectors', () => {
+    for (const raw of ['constructor', 'toString', '__proto__', 'hasOwnProperty']) {
+      expect(load(raw)).toEqual({
+        status: 'misconfigured',
+        problems: ['BOT_TOKEN_POLICIES is not JSON'],
+      });
+      expect(
+        botTokenPolicies({ BOT_TOKEN_POLICIES: raw, UTS_ENVIRONMENT: 'production' }, utsScopeEntry)
+      ).toEqual({
+        status: 'misconfigured',
+        problems: ['BOT_TOKEN_POLICIES is not JSON'],
+      });
+    }
+  });
+
   it('admit bundled:production only when UTS_ENVIRONMENT is production', () => {
     for (const raw of ['bundled:production', '  bundled:production\n']) {
       const prod = botTokenPolicies(

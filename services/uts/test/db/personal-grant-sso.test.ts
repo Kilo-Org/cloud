@@ -956,6 +956,7 @@ describe('personal device-code exchange domain SSO', () => {
         environment,
         accountId,
         grantId: session.id,
+        kid: 'test-kid',
         orgId: null,
         name: 'SSO Personal PAT',
         tokenHash: rawHash,

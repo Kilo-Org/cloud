@@ -1,3 +1,4 @@
+import { canonicalOrganizationIdSchema } from '@kilocode/app-shared/organizations';
 import { type MobileRouter } from '@kilocode/trpc/mobile';
 import { httpBatchLink, httpLink, type Operation, splitLink, type TRPCLink } from '@trpc/client';
 import { ORG_PENDING_INTERACTIONS_PROCEDURE } from '@kilocode/uts-contracts';
@@ -12,7 +13,7 @@ import { MobileUtsError } from './uts-error';
 import { buildClientMetadataHeaders } from '@/lib/client-metadata';
 import { WEB_BASE_URL } from '@/lib/config';
 const operationEpoch = z.number().int();
-const orgBoundInputSchema = z.object({ organizationId: z.uuid() });
+const orgBoundInputSchema = z.object({ organizationId: canonicalOrganizationIdSchema });
 /**
  * Delivery cleanup procedures the leaving grant may still mint a token for while auth teardown
  * runs. Registration and every other procedure stay fenced once sign-out starts.
@@ -52,7 +53,7 @@ async function requestHeaders(
     if (!parsedInput.success) {
       throw new MobileUtsError('invalid_request');
     }
-    organizationId = parsedInput.data.organizationId.toLowerCase();
+    organizationId = parsedInput.data.organizationId;
   }
   const allowSignOutTeardown = opList.every(op => SIGN_OUT_TEARDOWN_PROCEDURES.has(op.path));
   if (allowSignOutTeardown && organizationId !== undefined) {

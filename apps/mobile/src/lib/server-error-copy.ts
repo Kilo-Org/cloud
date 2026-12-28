@@ -18,6 +18,7 @@ import {
 import { ORGANIZATION_INVITE_SEAT_LIMIT_REACHED } from '@kilocode/app-shared/organizations';
 
 import { i18n } from '@/i18n';
+import { MobileUtsError } from '@/lib/auth/uts-error';
 import { type TrialRefusalBillingStep, trialRefusalCopyKey } from '@/lib/trial-refusal-copy';
 import { readTrpcErrorField } from '@/lib/trpc-error';
 
@@ -194,11 +195,30 @@ function copyKeyFor(
  * `canManageBilling` and `billingStep` select the reader's copy for the trial
  * refusal; every other sentence has one explanation and ignores them.
  */
+/**
+ * Whether `error` (or its wrapped `TRPCClientError` cause) is a non-retryable organization
+ * token-mint refusal (`access_denied` for missing membership or `interaction_required` for
+ * unsatisfied organization SSO).
+ */
+export function isTerminalOrgMintRefusal(error: unknown): boolean {
+  if (error instanceof MobileUtsError) {
+    return error.code === 'access_denied' || error.code === 'interaction_required';
+  }
+  const cause = error instanceof Error ? error.cause : undefined;
+  return (
+    cause instanceof MobileUtsError &&
+    (cause.code === 'access_denied' || cause.code === 'interaction_required')
+  );
+}
+
 export function knownServerErrorCopyKey(
   error: unknown,
   canManageBilling = false,
   billingStep: TrialRefusalBillingStep = 'offered'
 ): string | null {
+  if (isTerminalOrgMintRefusal(error)) {
+    return 'agentChat.newSession.checkOrganizationAccess';
+  }
   const message = readTrpcErrorField(error, 'message');
   return message == null ? null : (copyKeyFor(message, canManageBilling, billingStep) ?? null);
 }

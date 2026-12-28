@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 
 import { i18n } from '@/i18n';
+import { MobileUtsError } from '@/lib/auth/uts-error';
 import { reviewerSaveFailure } from '@/lib/code-reviewer-save-error';
 import { ORGANIZATION_TRIAL_EXPIRED_MESSAGE } from '@/lib/server-error-copy';
 
@@ -80,4 +81,17 @@ describe('reviewerSaveFailure', () => {
     const failure = saveFailure(makeError('FORBIDDEN', ORGANIZATION_TRIAL_EXPIRED_MESSAGE));
     expect(failure.message).not.toContain('trial has expired');
   });
+
+  it.each(['access_denied', 'interaction_required'] as const)(
+    'treats a wrapped MobileUtsError(%s) org-mint refusal as non-retryable organization access failure',
+    code => {
+      const wrapped = new Error('Mobile authorization request was refused', {
+        cause: new MobileUtsError(code),
+      });
+      expect(saveFailure(wrapped)).toEqual({
+        message: i18n.t('agentChat.newSession.checkOrganizationAccess'),
+        retryable: false,
+      });
+    }
+  );
 });

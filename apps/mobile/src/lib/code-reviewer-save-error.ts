@@ -1,4 +1,4 @@
-import { knownServerErrorMessage } from '@/lib/server-error-copy';
+import { isTerminalOrgMintRefusal, knownServerErrorMessage } from '@/lib/server-error-copy';
 import { isTerminalTrpcCode, readTrpcErrorField } from '@/lib/trpc-error';
 
 /** What a rejected reviewer-config write shows, and whether it can be sent again. */
@@ -34,6 +34,7 @@ export function reviewerSaveFailure(
 ): ReviewerSaveFailure {
   return {
     message: knownServerErrorMessage(error, canManageBilling) ?? genericMessage,
-    retryable: !isTerminalTrpcCode(readTrpcErrorField(error, 'code')),
+    retryable:
+      !isTerminalOrgMintRefusal(error) && !isTerminalTrpcCode(readTrpcErrorField(error, 'code')),
   };
 }

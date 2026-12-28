@@ -1,4 +1,5 @@
 /* oxlint-disable max-lines -- the one UTS grant store keeps persistence, refresh, renewals, and revocation on the active owner */
+import { canonicalOrganizationIdSchema } from '@kilocode/app-shared/organizations';
 import {
   audienceOfScope,
   resourceOfAudience,
@@ -91,8 +92,6 @@ export type MobileUtsSession = {
   subject: { userId: string; grantId: string };
   tokens: Map<string, ScopedToken>;
 };
-
-const organizationIdSchema = z.uuid();
 
 function tokenSlotKey(scope: string, organizationId?: string): string {
   return organizationId === undefined ? scope : `${scope}\0${organizationId}`;
@@ -1216,11 +1215,11 @@ export async function mobileAccessToken(
     if (allowSignOutTeardown) {
       throw new MobileUtsError('invalid_request');
     }
-    const parsedOrg = organizationIdSchema.safeParse(options.organizationId);
+    const parsedOrg = canonicalOrganizationIdSchema.safeParse(options.organizationId);
     if (!parsedOrg.success) {
       throw new MobileUtsError('invalid_request');
     }
-    organizationId = parsedOrg.data.toLowerCase();
+    organizationId = parsedOrg.data;
   }
   if (active === undefined && !isSignOutActive()) {
     // A headless caller (widget, push, approval action) has no provider to adopt the stored grant.

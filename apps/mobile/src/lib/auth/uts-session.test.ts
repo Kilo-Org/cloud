@@ -1812,13 +1812,39 @@ describe('organization-bound mobileAccessToken minting', () => {
   it('rejects a mismatched org claim from the issuer as invalid_response without caching it', async () => {
     const epoch = currentAuthEpoch();
     publishMobileGrant(newSession(), epoch);
-    deps.requestUtsTokens.mockResolvedValueOnce(
-      issued(CLOUD_AGENT_SESSIONS_READ_SCOPE, 'development', orgB)
-    );
+    deps.requestUtsTokens
+      .mockResolvedValueOnce(issued(CLOUD_AGENT_SESSIONS_READ_SCOPE, 'development', orgB))
+      .mockResolvedValueOnce(issued(CLOUD_AGENT_SESSIONS_READ_SCOPE, 'development', orgA));
 
     await expect(
       mobileAccessToken(CLOUD_AGENT_SESSIONS_READ_SCOPE, origin, epoch, { organizationId: orgA })
     ).rejects.toMatchObject({ code: 'invalid_response' });
+
+    // Nothing was cached on refusal: a follow-up call hits the issuer again.
+    await expect(
+      mobileAccessToken(CLOUD_AGENT_SESSIONS_READ_SCOPE, origin, epoch, { organizationId: orgA })
+    ).resolves.toContain('header.');
+    expect(deps.requestUtsTokens).toHaveBeenCalledTimes(2);
+  });
+
+  it('rejects an org renewal as superseded when the auth epoch changes mid-flight without caching', async () => {
+    const epoch = currentAuthEpoch();
+    const session = newSession();
+    publishMobileGrant(session, epoch);
+    const deferred = Promise.withResolvers<unknown>();
+    deps.requestUtsTokens.mockReturnValueOnce(deferred.promise);
+
+    const pending = mobileAccessToken(CLOUD_AGENT_SESSIONS_READ_SCOPE, origin, epoch, {
+      organizationId: orgA,
+    });
+    await vi.waitFor(() => {
+      expect(deps.requestUtsTokens).toHaveBeenCalledTimes(1);
+    });
+    bumpAuthEpoch();
+    deferred.resolve(issued(CLOUD_AGENT_SESSIONS_READ_SCOPE, 'development', orgA));
+
+    await expect(pending).rejects.toMatchObject({ code: 'superseded' });
+    expect(session.tokens.size).toBe(0);
   });
 
   it.each(['access_denied', 'interaction_required', 'invalid_scope'] as const)(

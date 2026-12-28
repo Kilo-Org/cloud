@@ -9,6 +9,7 @@ import { Buffer } from 'node:buffer';
 import { SignJWT, calculateJwkThumbprint, exportJWK, generateKeyPair } from 'jose';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { z } from 'zod';
+import type * as StsContracts from '@kilocode/sts-contracts';
 import { webClientKeys } from '../../src/bff/client-auth';
 import type { GrantStore, GrantsAccess } from '../../src/grants/store';
 import {
@@ -645,6 +646,59 @@ describe('POST /par', () => {
       deps
     );
     expect(badAttest.status).toBe(401);
+  });
+
+  it('derives stored DPoP replay expiry from the shared clock skew and proof iat', async () => {
+    const nowSeconds = 1_800_000_000;
+    vi.useFakeTimers({ toFake: ['Date'] });
+    vi.setSystemTime(nowSeconds * 1000);
+    vi.resetModules();
+    vi.doMock('@kilocode/sts-contracts', async importOriginal => {
+      const actual = await importOriginal<typeof StsContracts>();
+      return { ...actual, TOKEN_CLOCK_SKEW_SECONDS: 42 };
+    });
+    try {
+      const { handleOAuthRequest: handleLoadedOAuthRequest } =
+        await import('../../src/oauth/routes');
+      const grants = ledgerGrants();
+      const deps = parDeps(grants.access);
+      const pair = await generateKeyPair('ES256', { extractable: true });
+      const publicJwk = await exportJWK(pair.publicKey);
+      const { dpop_jkt: _omitted, ...withoutJkt } = cliPush;
+      const submit = async (iat: number, ip: string): Promise<Date> => {
+        const proof = await new SignJWT({
+          jti: `par-skew-${crypto.randomUUID()}`,
+          htm: 'POST',
+          htu: `${ISSUER}/par`,
+          iat,
+        })
+          .setProtectedHeader({ alg: 'ES256', typ: 'dpop+jwt', jwk: publicJwk })
+          .sign(pair.privateKey);
+        const response = await handleLoadedOAuthRequest(
+          formRequest('/par', withoutJkt, { 'CF-Connecting-IP': ip, DPoP: proof }),
+          '/par',
+          deps
+        );
+        if (response === null) throw new Error('not served');
+        expect(response.status).toBe(201);
+        const input = z
+          .object({ dpopProof: z.object({ expiresAt: z.date() }) })
+          .parse(grants.calls.at(-1)?.input);
+        return input.dpopProof.expiresAt;
+      };
+
+      const replayLifetime = 2 * 42 + 1;
+      expect(await submit(nowSeconds - 10, '198.51.100.81')).toEqual(
+        new Date((nowSeconds + replayLifetime) * 1000)
+      );
+      expect(await submit(nowSeconds + 42, '198.51.100.82')).toEqual(
+        new Date((nowSeconds + 42 + replayLifetime) * 1000)
+      );
+    } finally {
+      vi.doUnmock('@kilocode/sts-contracts');
+      vi.resetModules();
+      vi.useRealTimers();
+    }
   });
 });
 

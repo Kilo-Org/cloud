@@ -150,6 +150,7 @@ const LOOPBACK_HOSTS = new Set(['127.0.0.1', '[::1]']);
  * compared in the form the client sent.
  */
 function isLoopbackRedirect(path: string, redirectUri: string): boolean {
+  if (redirectUri.includes('?') || redirectUri.includes('#')) return false;
   let url: URL;
   try {
     url = new URL(redirectUri);

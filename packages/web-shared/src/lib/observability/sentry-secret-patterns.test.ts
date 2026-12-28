@@ -502,14 +502,36 @@ describe('redactSecretValues', () => {
 
   // Each case is built from near matches of a pattern at a size far above the
   // production cap. The length argument skips the cut, so the patterns run on
-  // all of the text. These inputs are the catastrophic-backtracking shapes for
-  // each pattern family: a pattern that rescans or backtracks on them does not
-  // finish inside any test budget, so completion is the bound. (CPU-time ratios
-  // between two sizes measured GC and cache behaviour of the runner as much as
-  // the patterns, and failed healthy patterns under parallel load.) The output
-  // must also be a fixed point: a second pass over already-redacted text finds
-  // nothing new, which is what nested error reports rely on.
+  // all of the text. These inputs are the backtracking shapes for each pattern
+  // family. Two properties are asserted per case:
+  // - Growth: the exponent of per-redaction CPU time between a quarter-size
+  //   and a full-size input. Linear patterns measure about 1 (highest healthy
+  //   case measured under full CPU load: 1.06); a pattern that rescans its
+  //   input measures about 2. The minimum of several `process.cpuUsage`
+  //   samples per size keeps runner load (which only adds CPU time) from
+  //   inflating the smaller size's sample, and an exponent is independent of
+  //   machine speed, unlike the absolute CPU ratios this replaces — those
+  //   also priced GC and cache behaviour and failed healthy patterns in CI.
+  // - Transformation: exact marker counts (below) plus a fixed point — a
+  //   second pass over already-redacted text finds nothing new, which is what
+  //   nested error reports rely on.
   const LARGE_SIZE = 100_000;
+  const SMALL_SIZE = LARGE_SIZE / 4;
+  const MAX_GROWTH_EXPONENT = 1.5;
+  const MEASURE_ROUNDS = 5;
+  /** Minimum CPU microseconds per redaction of `input`, over warmed rounds. */
+  const cpuPerRedaction = (input: string, reps: number): number => {
+    let best = Number.POSITIVE_INFINITY;
+    for (let round = 0; round < MEASURE_ROUNDS; round++) {
+      const started = process.cpuUsage();
+      for (let rep = 0; rep < reps; rep++) {
+        redactSecretValues(input, input.length);
+      }
+      const elapsed = process.cpuUsage(started);
+      best = Math.min(best, (elapsed.user + elapsed.system) / reps);
+    }
+    return best;
+  };
   type Build = (size: number) => string;
   const nearMatches =
     (fragment: string, suffix = ''): Build =>
@@ -617,6 +639,13 @@ describe('redactSecretValues', () => {
       expect(redacted).toBe(large);
     }
     expect(redactSecretValues(redacted, redacted.length)).toBe(redacted);
+
+    const small = build(SMALL_SIZE);
+    redactSecretValues(small, small.length);
+    const smallCpu = cpuPerRedaction(small, LARGE_SIZE / SMALL_SIZE);
+    const largeCpu = cpuPerRedaction(large, 1);
+    const exponent = Math.log(largeCpu / Math.max(1, smallCpu)) / Math.log(LARGE_SIZE / SMALL_SIZE);
+    expect(exponent).toBeLessThan(MAX_GROWTH_EXPONENT);
   });
 });
 

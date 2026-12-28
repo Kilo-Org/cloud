@@ -7018,10 +7018,7 @@ test('local reusable workflow references use the ./.github/workflows form', () =
     for (const [name, job] of Object.entries(doc.jobs ?? {})) {
       if (typeof job.uses !== 'string') continue;
       if (job.uses.includes('.github/workflows/') && !job.uses.includes('@')) {
-        assert.ok(
-          job.uses.startsWith('./.github/workflows/'),
-          `${file}:${name} uses ${job.uses}`
-        );
+        assert.ok(job.uses.startsWith('./.github/workflows/'), `${file}:${name} uses ${job.uses}`);
       }
     }
   }

@@ -158,7 +158,6 @@ function requireCloudAgentServiceToken(label: string) {
       { ...cloudAgentRpcRoute, label },
       {
         waitUntil: p => ctx?.waitUntil(p),
-        mode: 'enforce',
         expectedCaller: caller.success ? caller.data.caller : undefined,
       }
     );

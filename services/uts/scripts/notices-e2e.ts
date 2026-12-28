@@ -23,6 +23,8 @@
 import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import { setTimeout as sleep } from 'node:timers/promises';
 import {
+  EVENT_SERVICE_SUBSCRIBE_SCOPE,
+  KILO_CLI_CLIENT_ID,
   UTS_ENDPOINTS,
   UTS_NOTICE_KINDS,
   UTS_SECURITY_PATH,
@@ -100,11 +102,11 @@ async function signIn(
   const url = new URL('authorize', base);
   for (const [name, value] of Object.entries({
     response_type: 'code',
-    client_id: 'kilo-cli',
+    client_id: KILO_CLI_CLIENT_ID,
     redirect_uri: CALLBACK,
     code_challenge: sha256(verifier).toString('base64url'),
     code_challenge_method: 'S256',
-    scope: 'event-service:events.subscribe',
+    scope: EVENT_SERVICE_SUBSCRIBE_SCOPE,
     state: 'notices-e2e',
     dpop_jkt: device.jkt,
   })) {
@@ -121,7 +123,7 @@ async function signIn(
       grant_type: 'authorization_code',
       code,
       redirect_uri: CALLBACK,
-      client_id: 'kilo-cli',
+      client_id: KILO_CLI_CLIENT_ID,
       code_verifier: verifier,
       device_label: label,
       device_platform: 'linux',
@@ -410,7 +412,8 @@ async function main() {
 
   // `/revoke` answers 503 with Retry-After until a feed object vouches for the entry: a feed that
   // has just bootstrapped signs its first head shortly after. A client repeats the same request.
-  const revoke = () => post('/revoke', { token: travelGrant.refreshToken, client_id: 'kilo-cli' });
+  const revoke = () =>
+    post('/revoke', { token: travelGrant.refreshToken, client_id: KILO_CLI_CLIENT_ID });
   let revoked = await revoke();
   let revokeAttempts = 1;
   while (revoked.status === 503 && revokeAttempts < 10) {

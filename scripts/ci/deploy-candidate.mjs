@@ -11,8 +11,18 @@ export const DEPLOY_GATE_MODE_VARIABLE = 'CI_DEPLOY_GATE';
 
 const SHA_PATTERN = /^[0-9a-f]{40}$/;
 const BLOCKING_CONCLUSIONS = new Set(['failure', 'timed_out', 'startup_failure']);
-const MAX_RUN_PAGES = 50;
-const MAX_JOB_PAGES = 10;
+const ACTIVE = new Set(['requested', 'waiting', 'pending', 'queued', 'in_progress']);
+const COMPLETED = new Set([
+  ...BLOCKING_CONCLUSIONS,
+  'success',
+  'cancelled',
+  'skipped',
+  'neutral',
+  'action_required',
+  'stale',
+]);
+const MAX_REQUESTS = 32;
+const DEADLINE_MS = 45_000;
 
 export function isSha(value) {
   return typeof value === 'string' && SHA_PATTERN.test(value);
@@ -54,207 +64,211 @@ function admitted(sha, runId, runAttempt) {
   return { kind: 'admitted', sha, runId, runAttempt };
 }
 
-function validateRunShape(run) {
-  if (!isRecord(run)) return 'workflow run is not an object';
-  if (!Number.isSafeInteger(run.id) || run.id <= 0) return 'workflow run id is invalid';
-  if (!Number.isSafeInteger(run.workflow_id) || run.workflow_id <= 0)
-    return 'workflow run workflow_id is invalid';
-  if (!Number.isSafeInteger(run.run_attempt) || run.run_attempt <= 0)
-    return 'workflow run run_attempt is invalid';
-  if (typeof run.path !== 'string' || run.path === '') return 'workflow run path is invalid';
-  if (typeof run.event !== 'string' || run.event === '') return 'workflow run event is invalid';
-  if (typeof run.head_branch !== 'string') return 'workflow run head_branch is invalid';
-  if (!isSha(run.head_sha)) return 'workflow run head_sha is invalid';
-  if (typeof run.status !== 'string' || run.status === '') return 'workflow run status is invalid';
-  if (run.conclusion !== null && typeof run.conclusion !== 'string')
-    return 'workflow run conclusion is invalid';
-  if (!isRecord(run.repository) || typeof run.repository.full_name !== 'string') {
-    return 'workflow run repository is invalid';
-  }
-  if (!isRecord(run.head_repository) || typeof run.head_repository.full_name !== 'string') {
-    return 'workflow run head_repository is invalid';
-  }
-  return null;
-}
-
 function isCanonicalRun(run, workflowId) {
   return (
-    run.workflow_id === workflowId &&
+    run?.workflow_id === workflowId &&
     run.path === CANONICAL_WORKFLOW_PATH &&
     run.event === 'push' &&
     run.head_branch === 'main' &&
-    run.repository.full_name === CANONICAL_REPOSITORY &&
-    run.head_repository.full_name === CANONICAL_REPOSITORY
+    run.repository?.full_name === CANONICAL_REPOSITORY &&
+    run.head_repository?.full_name === CANONICAL_REPOSITORY
   );
 }
 
-function validateJobShape(job) {
-  if (!isRecord(job)) return 'workflow job is not an object';
-  if (typeof job.name !== 'string' || job.name === '') return 'workflow job name is invalid';
-  if (typeof job.status !== 'string' || job.status === '') return 'workflow job status is invalid';
-  if (job.conclusion !== null && typeof job.conclusion !== 'string')
-    return 'workflow job conclusion is invalid';
-  if (job.started_at !== null && typeof job.started_at !== 'string')
-    return 'workflow job started_at is invalid';
-  if (!Array.isArray(job.steps)) return 'workflow job steps are invalid';
-  for (const step of job.steps) {
-    if (!isRecord(step)) return 'workflow job step is not an object';
-    if (typeof step.name !== 'string') return 'workflow job step name is invalid';
-    if (typeof step.status !== 'string' || step.status === '')
-      return 'workflow job step status is invalid';
-    if (step.conclusion !== null && typeof step.conclusion !== 'string') {
-      return 'workflow job step conclusion is invalid';
+function validateStatus(row) {
+  if (
+    row?.status === 'completed'
+      ? !COMPLETED.has(row.conclusion)
+      : !ACTIVE.has(row?.status) || row.conclusion !== null
+  ) {
+    throw new Error('inconsistent-status-or-conclusion');
+  }
+}
+
+function positive(value) {
+  return Number.isSafeInteger(value) && value > 0;
+}
+
+function validateRun(run) {
+  if (!positive(run.id) || !positive(run.run_attempt) || !isSha(run.head_sha)) {
+    throw new Error('invalid-workflow-run');
+  }
+  validateStatus(run);
+}
+
+function validateJobs(run) {
+  if (!Array.isArray(run.jobs)) throw new Error('missing-jobs');
+  const ids = new Set();
+  for (const job of run.jobs) {
+    if (
+      !positive(job?.id) ||
+      ids.has(job.id) ||
+      job.run_id !== run.id ||
+      job.run_attempt !== run.run_attempt ||
+      job.head_sha !== run.head_sha
+    ) {
+      throw new Error('inconsistent-job-identity');
+    }
+    ids.add(job.id);
+    validateStatus(job);
+    if (
+      !job.name ||
+      typeof job.name !== 'string' ||
+      !Array.isArray(job.steps) ||
+      (job.started_at !== null && typeof job.started_at !== 'string')
+    ) {
+      throw new Error('invalid-job');
+    }
+    for (const step of job.steps) {
+      if (typeof step?.name !== 'string') throw new Error('invalid-job-step');
+      validateStatus(step);
     }
   }
-  return null;
 }
 
 function jobStarted(job) {
-  return job.started_at !== null || job.status === 'in_progress' || job.status === 'completed';
+  return (
+    job.started_at !== null ||
+    job.steps.some(
+      step =>
+        step.started_at != null ||
+        step.status === 'in_progress' ||
+        (step.status === 'completed' && step.conclusion !== 'skipped')
+    )
+  );
 }
 
-/**
- * Classifies one canonical run that carries its same-attempt jobs.
- * Returns 'green', 'red', 'ignored', or an error string.
- */
-function classifyRun(run) {
-  if (run.status !== 'completed') return 'ignored';
-  if (run.conclusion === 'success') {
-    if (!Array.isArray(run.jobs)) return 'successful run is missing its jobs';
-    for (const requiredName of [VERDICT_JOB_NAME, DEPLOY_GATE_JOB_NAME]) {
-      const matches = run.jobs.filter(job => isRecord(job) && job.name === requiredName);
-      if (matches.length > 1) return `successful run has duplicate ${requiredName} jobs`;
-      if (matches.length === 0) return 'ignored';
-      const job = matches[0];
-      if (job.status !== 'completed' || job.conclusion !== 'success') return 'ignored';
-      const marker = job.steps.filter(
-        step => isRecord(step) && step.name === ENFORCING_MARKER_STEP
-      );
-      if (marker.length !== 1) return 'ignored';
-      if (marker[0].status !== 'completed' || marker[0].conclusion !== 'success') return 'ignored';
-    }
-    return 'green';
-  }
+function classifyAttempt(run) {
   if (BLOCKING_CONCLUSIONS.has(run.conclusion)) return 'red';
   if (run.conclusion === 'cancelled') {
-    if (!Array.isArray(run.jobs)) return 'cancelled run is missing its jobs';
-    return run.jobs.some(job => isRecord(job) && jobStarted(job)) ? 'red' : 'ignored';
+    validateJobs(run);
+    return run.jobs.some(jobStarted) ? 'red' : 'ignored';
+  }
+  if (run.conclusion !== 'success') return 'ignored';
+  validateJobs(run);
+  for (const name of [VERDICT_JOB_NAME, DEPLOY_GATE_JOB_NAME]) {
+    const matches = run.jobs.filter(job => job.name === name);
+    if (matches.length > 1) throw new Error('duplicate-verdict-job');
+    if (matches[0]?.conclusion !== 'success') return 'ignored';
+    const markers = matches[0].steps.filter(step => step.name === ENFORCING_MARKER_STEP);
+    if (markers.length !== 1 || markers[0].conclusion !== 'success') return 'ignored';
+  }
+  return 'green';
+}
+
+function validatePrevious(current, previous) {
+  if (
+    !isCanonicalRun(previous, current.workflow_id) ||
+    previous.id !== current.id ||
+    previous.run_attempt !== current.run_attempt - 1 ||
+    previous.head_sha !== current.head_sha ||
+    previous.status !== 'completed'
+  )
+    throw new Error('invalid-previous-attempt');
+  validateRun(previous);
+}
+
+// An earlier green can clear a red in that run, but only the current attempt
+// can authorize a deploy. Independent run IDs never clear each other's reds.
+function classifyRun(run) {
+  const current = classifyAttempt(run);
+  if (current !== 'ignored') return current;
+  while (run.run_attempt > 1) {
+    validatePrevious(run, run.previous);
+    run = run.previous;
+    const prior = classifyAttempt(run);
+    if (prior !== 'ignored') return prior === 'red' ? 'red' : 'ignored';
   }
   return 'ignored';
 }
 
-/**
- * Validates the shared evidence once so admission and latest decisions cannot
- * disagree. Returns an error decision, or the per-SHA classification index.
- */
-function buildIndex(evidence) {
-  if (!isRecord(evidence)) return { failure: error('evidence is not an object') };
-  const { workflow, runs, runsComplete, firstParentChain } = evidence;
-  if (!isRecord(workflow) || !Number.isSafeInteger(workflow.id) || workflow.id <= 0) {
-    return { failure: error('canonical workflow id is invalid') };
+function validateWorkflow(workflow) {
+  if (!positive(workflow?.id) || workflow.path !== CANONICAL_WORKFLOW_PATH) {
+    throw new Error('canonical-workflow-lookup-invalid');
   }
-  if (workflow.path !== CANONICAL_WORKFLOW_PATH) {
-    return { failure: error('canonical workflow path mismatch') };
+}
+
+function indexChain(chain) {
+  if (!Array.isArray(chain) || !chain.length) throw new Error('first-parent-chain-empty');
+  const positions = new Map();
+  for (const [index, sha] of chain.entries()) {
+    if (!isSha(sha) || positions.has(sha)) throw new Error('first-parent-chain-invalid');
+    positions.set(sha, index);
   }
-  if (runsComplete !== true) return { failure: error('workflow run list is incomplete') };
-  if (!Array.isArray(runs)) return { failure: error('workflow runs are invalid') };
-  if (!Array.isArray(firstParentChain) || firstParentChain.length === 0) {
-    return { failure: error('first-parent chain is empty') };
+  return positions;
+}
+
+function groupRuns(workflow, positions, rows) {
+  const groups = new Map();
+  const ids = new Set();
+  for (const row of rows) {
+    if (!isCanonicalRun(row, workflow.id)) continue;
+    validateRun(row);
+    if (!positions.has(row.head_sha)) throw new Error('run-outside-main-history');
+    if (ids.has(row.id)) throw new Error('duplicate-run-id');
+    ids.add(row.id);
+    if (!groups.has(row.head_sha)) groups.set(row.head_sha, []);
+    groups.get(row.head_sha).push(row);
   }
-  const position = new Map();
-  for (const [index, sha] of firstParentChain.entries()) {
-    if (!isSha(sha)) return { failure: error('first-parent chain contains an invalid SHA') };
-    if (position.has(sha)) return { failure: error('first-parent chain contains a duplicate SHA') };
-    position.set(sha, index);
-  }
-  const seenRunIds = new Set();
-  const greenBySha = new Map();
-  const redPositions = [];
+  return groups;
+}
+
+function decidePosition(runs, candidate) {
+  let green;
   for (const run of runs) {
-    const shapeFailure = validateRunShape(run);
-    if (shapeFailure) return { failure: error(shapeFailure) };
-    if (seenRunIds.has(run.id))
-      return { failure: error('workflow run list contains a duplicate run id') };
-    seenRunIds.add(run.id);
-    if (!isCanonicalRun(run, workflow.id)) continue;
-    if (run.status === 'completed' && Array.isArray(run.jobs)) {
-      for (const job of run.jobs) {
-        const jobFailure = validateJobShape(job);
-        if (jobFailure) return { failure: error(jobFailure) };
-      }
-    }
-    const runPosition = position.get(run.head_sha);
-    if (runPosition === undefined) continue;
-    const classification = classifyRun(run);
-    if (classification !== 'green' && classification !== 'red' && classification !== 'ignored') {
-      return { failure: error(classification) };
-    }
-    if (classification === 'green') {
-      const existing = greenBySha.get(run.head_sha);
-      if (existing && existing.id !== run.id) {
-        return { failure: error('multiple green runs for one SHA') };
-      }
-      greenBySha.set(run.head_sha, run);
-    } else if (classification === 'red') {
-      redPositions.push(runPosition);
+    // A first-attempt success on a newer SHA cannot block an exact request.
+    if (!candidate && run.conclusion === 'success' && run.run_attempt === 1) continue;
+    const verdict = classifyRun(run);
+    if (verdict === 'red') return held('newer-or-equal-main-run-is-red');
+    if (candidate && verdict === 'green') {
+      if (green) throw new Error('multiple-green-runs-for-one-sha');
+      green = admitted(run.head_sha, run.id, run.run_attempt);
     }
   }
-  return { position, greenBySha, redPositions };
+  return green;
 }
 
-function decideWithIndex(index, sha, baselineSha) {
-  const shaPosition = index.position.get(sha);
-  if (shaPosition === undefined) return held('sha-not-on-main-first-parent-chain');
-  if (baselineSha !== undefined && baselineSha !== null && baselineSha !== '') {
-    if (!isSha(baselineSha)) return error('baseline SHA is invalid');
-    const baselinePosition = index.position.get(baselineSha);
-    if (baselinePosition === undefined)
-      return error('baseline SHA is not on the first-parent chain');
-    if (shaPosition > baselinePosition) return held('sha-older-than-deployed-baseline');
-  }
-  if (index.redPositions.some(redPosition => redPosition <= shaPosition)) {
-    return held('newer-or-equal-main-run-is-red');
-  }
-  const green = index.greenBySha.get(sha);
-  if (!green) return held('no-qualifying-green-run-for-sha');
-  return admitted(sha, green.id, green.run_attempt);
-}
-
-/**
- * Pure admission decision. Evidence shape:
- * { workflow: {id, path}, runsComplete: true, firstParentChain: [newestSha, ...],
- *   runs: [{id, workflow_id, path, event, head_branch, head_sha, status, conclusion,
- *           run_attempt, repository: {full_name}, head_repository: {full_name},
- *           jobs?: [{name, status, conclusion, started_at, steps: [{name, status, conclusion}]}]}] }
- * Jobs are required on completed successful and cancelled canonical runs and
- * must come from that run's own attempt.
- */
-export function decideAdmission(request) {
+function decide(request, target) {
   if (!isRecord(request)) return error('admission request is not an object');
   const mode = deployGateMode(request.mode);
   if (mode === 'legacy') return { kind: 'legacy' };
   if (mode === 'hold') return held('deploy-gate-hold');
   if (mode === 'invalid') return held('deploy-gate-mode-invalid');
-  if (!isSha(request.sha)) return error('candidate SHA is invalid');
-  const index = buildIndex(request.evidence);
-  if (index.failure) return index.failure;
-  return decideWithIndex(index, request.sha, request.baselineSha);
+  if (target !== null && !isSha(target)) return error('candidate SHA is invalid');
+  try {
+    const { workflow, firstParentChain, runsComplete, runs, forSha, forBaseline } =
+      request.evidence;
+    validateWorkflow(workflow);
+    if (!Array.isArray(runs) || runsComplete !== true) return error('incomplete-evidence');
+    if (
+      forSha !== undefined &&
+      (forSha !== target || forBaseline !== (request.baselineSha ?? null))
+    ) {
+      return error('wrong-evidence-window');
+    }
+    const positions = indexChain(firstParentChain);
+    const groups = groupRuns(workflow, positions, runs);
+    const baseline = request.baselineSha;
+    if (baseline != null && !positions.has(baseline)) return error('invalid-baseline');
+    if (target !== null && !positions.has(target))
+      return held('sha-not-on-main-first-parent-chain');
+    for (const sha of firstParentChain) {
+      const decision = decidePosition(groups.get(sha) ?? [], target === null || target === sha);
+      if (decision) return decision;
+      if (sha === target || sha === baseline) break;
+    }
+    return held('no-admitted-sha-on-main-first-parent-chain');
+  } catch (caught) {
+    return error(caught.message);
+  }
+}
+
+export function decideAdmission(request) {
+  return decide(request, request?.sha ?? '');
 }
 
 export function decideLatestAdmitted(request) {
-  if (!isRecord(request)) return error('admission request is not an object');
-  const mode = deployGateMode(request.mode);
-  if (mode === 'legacy') return { kind: 'legacy' };
-  if (mode === 'hold') return held('deploy-gate-hold');
-  if (mode === 'invalid') return held('deploy-gate-mode-invalid');
-  const index = buildIndex(request.evidence);
-  if (index.failure) return index.failure;
-  for (const sha of request.evidence.firstParentChain) {
-    const decision = decideWithIndex(index, sha, request.baselineSha);
-    if (decision.kind === 'admitted') return decision;
-    if (decision.kind === 'error') return decision;
-  }
-  return held('no-admitted-sha-on-main-first-parent-chain');
+  return decide(request, null);
 }
 
 function boundedReason(value) {
@@ -263,10 +277,18 @@ function boundedReason(value) {
     .slice(0, 200);
 }
 
-async function fetchJson(fetchFn, url, token) {
+function remaining(deadline) {
+  const ms = Math.ceil(deadline - performance.now());
+  if (ms <= 0) throw new Error('decision-deadline-exceeded');
+  return ms;
+}
+
+async function fetchJson(fetchFn, url, token, signal) {
   let response;
   try {
     response = await fetchFn(url, {
+      redirect: 'error',
+      signal,
       headers: {
         accept: 'application/vnd.github+json',
         authorization: `Bearer ${token}`,
@@ -286,93 +308,153 @@ async function fetchJson(fetchFn, url, token) {
   }
 }
 
-async function fetchAllPages(fetchFn, makeUrl, token, listKey, maxPages) {
-  const items = [];
-  let total = null;
-  for (let page = 1; page <= maxPages; page += 1) {
-    const payload = await fetchJson(fetchFn, makeUrl(page), token);
-    if (!isRecord(payload) || !Array.isArray(payload[listKey]))
-      throw new Error('github-api-list-invalid');
-    if (!Number.isSafeInteger(payload.total_count) || payload.total_count < 0) {
-      throw new Error('github-api-total-count-invalid');
-    }
-    if (total === null) total = payload.total_count;
-    if (payload.total_count !== total) throw new Error('github-api-total-count-changed');
-    items.push(...payload[listKey]);
-    if (items.length > total) throw new Error('github-api-list-exceeds-total-count');
-    if (payload[listKey].length < 100) {
-      if (items.length !== total) throw new Error('github-api-list-incomplete');
-      return items;
-    }
-  }
-  throw new Error('github-api-list-incomplete');
+function pageRows(payload, key) {
+  const rows = payload?.[key];
+  if (
+    !Array.isArray(rows) ||
+    rows.length > 100 ||
+    !Number.isSafeInteger(payload.total_count) ||
+    payload.total_count < rows.length
+  )
+    throw new Error('github-api-list-invalid');
+  if (rows.length === 0 && payload.total_count !== 0) throw new Error('github-api-list-incomplete');
+  return rows;
 }
 
-export function firstParentChainFromGit(cwd) {
-  const raw = execFileSync('git', ['rev-list', '--first-parent', 'HEAD'], {
-    cwd,
-    encoding: 'utf8',
-    maxBuffer: 64 * 1024 * 1024,
-  });
-  const chain = raw
-    .split('\n')
-    .map(line => line.trim())
-    .filter(Boolean);
-  if (chain.length === 0 || chain.some(sha => !isSha(sha)))
-    throw new Error('first-parent-chain-invalid');
+// Only an attempt's jobs or one exact SHA require a complete, stable list.
+// Never require a stable total across the repository's entire push history.
+async function completeList(get, url, key) {
+  const rows = [];
+  let total;
+  for (let page = 1; ; page++) {
+    const payload = await get(`${url}per_page=100&page=${page}`);
+    const batch = pageRows(payload, key);
+    total ??= payload.total_count;
+    if (payload.total_count !== total) throw new Error('github-api-total-count-changed');
+    rows.push(...batch);
+    if (rows.length === total) return rows;
+    if (batch.length < 100 || rows.length > total) throw new Error('github-api-list-incomplete');
+  }
+}
+
+export function firstParentChainFromGit(cwd, deadline = performance.now() + DEADLINE_MS) {
+  const git = args =>
+    execFileSync('git', args, {
+      cwd,
+      encoding: 'utf8',
+      maxBuffer: 64 * 1024 * 1024,
+      timeout: remaining(deadline),
+      killSignal: 'SIGKILL',
+      stdio: ['ignore', 'pipe', 'ignore'],
+    }).trim();
+  // Fetch only the public main ref. Never switch the trusted reader checkout.
+  git([
+    'fetch',
+    '--no-tags',
+    '--filter=blob:none',
+    `https://github.com/${CANONICAL_REPOSITORY}.git`,
+    'refs/heads/main',
+  ]);
+  const chain = git(['rev-list', '--first-parent', 'FETCH_HEAD']).split('\n');
+  if (!chain.includes(git(['rev-parse', 'HEAD']))) throw new Error('trusted-head-not-on-main');
   return chain;
 }
 
-/** Thin GitHub adapter. The token is only ever sent to api.github.com. */
+async function hydrateRun(get, run, candidate) {
+  if (!candidate && run.conclusion === 'success' && run.run_attempt === 1) return;
+  const path = `/actions/runs/${run.id}/attempts/`;
+  while (true) {
+    if (run.conclusion === 'success' || run.conclusion === 'cancelled') {
+      run.jobs = await completeList(get, `${path}${run.run_attempt}/jobs?`, 'jobs');
+    }
+    if (run.run_attempt === 1 || classifyAttempt(run) !== 'ignored') return;
+    const previous = await get(`${path}${run.run_attempt - 1}`);
+    validatePrevious(run, previous);
+    run.previous = previous;
+    run = previous;
+  }
+}
+
+// A workflow list is ordered by run creation, not first-parent position.
+// When truncated, prove every relevant position (including gaps and same-SHA
+// siblings) with narrow searches instead of guessing where older pages start.
 export async function collectEvidence({
   fetchFn = globalThis.fetch,
   token,
   repository,
   firstParentChain,
+  cwd = process.cwd(),
   apiBase = 'https://api.github.com',
+  sha = null,
+  baselineSha = null,
+  deadline = performance.now() + DEADLINE_MS,
 } = {}) {
   if (apiBase !== 'https://api.github.com') throw new Error('github-api-base-not-allowed');
   if (repository !== CANONICAL_REPOSITORY) throw new Error('repository-not-canonical');
   if (typeof token !== 'string' || token === '') throw new Error('github-token-missing');
-  if (typeof fetchFn !== 'function') throw new Error('fetch-unavailable');
-  const repoPath = `${apiBase}/repos/${CANONICAL_REPOSITORY}`;
-  const workflow = await fetchJson(
-    fetchFn,
-    `${repoPath}/actions/workflows/${CANONICAL_WORKFLOW_FILE}`,
-    token
-  );
-  if (
-    !isRecord(workflow) ||
-    !Number.isSafeInteger(workflow.id) ||
-    workflow.path !== CANONICAL_WORKFLOW_PATH
-  ) {
-    throw new Error('canonical-workflow-lookup-invalid');
+  const signal = AbortSignal.timeout(remaining(deadline));
+  let requests = 0;
+  const get = async path => {
+    remaining(deadline);
+    if (++requests > MAX_REQUESTS) throw new Error('github-api-request-limit');
+    return fetchJson(fetchFn, `${apiBase}/repos/${CANONICAL_REPOSITORY}${path}`, token, signal);
+  };
+  const workflow = await get(`/actions/workflows/${CANONICAL_WORKFLOW_FILE}`);
+  validateWorkflow(workflow);
+  const url = `/actions/workflows/${workflow.id}/runs?branch=main&event=push&`;
+  const chain = firstParentChain ?? firstParentChainFromGit(cwd, deadline);
+  const page = await get(`${url}per_page=100&page=1`);
+  const rows = pageRows(page, 'workflow_runs');
+  const positions = indexChain(chain);
+  const groups = groupRuns(workflow, positions, rows);
+  const truncated = rows.length < page.total_count;
+  const runs = [];
+  for (const head of chain) {
+    let group = groups.get(head) ?? [];
+    if (truncated) {
+      const exact = await completeList(get, `${url}head_sha=${head}&`, 'workflow_runs');
+      const bySha = groupRuns(workflow, positions, exact);
+      const confirmed = bySha.get(head) ?? [];
+      if (
+        bySha.size > (confirmed.length ? 1 : 0) ||
+        group.some(
+          row =>
+            !confirmed.some(
+              other =>
+                other.id === row.id &&
+                other.run_attempt === row.run_attempt &&
+                other.status === row.status &&
+                other.conclusion === row.conclusion
+            )
+        )
+      ) {
+        throw new Error('github-api-run-window-changed');
+      }
+      group = confirmed;
+    }
+    // A definitive failure settles this position without consulting sibling jobs.
+    const red = group.find(run => BLOCKING_CONCLUSIONS.has(run.conclusion));
+    if (red) {
+      runs.push(red);
+      break;
+    }
+    const candidate = sha === null || sha === head;
+    for (const run of group) await hydrateRun(get, run, candidate);
+    runs.push(...group);
+    if (decidePosition(group, candidate) || head === sha || head === baselineSha) break;
   }
-  const runs = await fetchAllPages(
-    fetchFn,
-    page => `${repoPath}/actions/workflows/${workflow.id}/runs?per_page=100&page=${page}`,
-    token,
-    'workflow_runs',
-    MAX_RUN_PAGES
-  );
-  for (const run of runs) {
-    if (!isRecord(run) || run.status !== 'completed') continue;
-    if (run.conclusion !== 'success' && run.conclusion !== 'cancelled') continue;
-    if (!Number.isSafeInteger(run.id) || !Number.isSafeInteger(run.run_attempt)) continue;
-    run.jobs = await fetchAllPages(
-      fetchFn,
-      page =>
-        `${repoPath}/actions/runs/${run.id}/attempts/${run.run_attempt}/jobs?per_page=100&page=${page}`,
-      token,
-      'jobs',
-      MAX_JOB_PAGES
-    );
+  if (firstParentChain === undefined) {
+    const tip = await get('/git/ref/heads/main');
+    if (tip?.object?.sha !== chain[0]) throw new Error('main-tip-changed');
   }
+  remaining(deadline);
   return {
-    workflow: { id: workflow.id, path: workflow.path },
+    workflow,
+    firstParentChain: chain,
     runs,
     runsComplete: true,
-    firstParentChain,
+    forSha: sha,
+    forBaseline: baselineSha,
   };
 }
 
@@ -410,10 +492,14 @@ async function main(argv, env, cwd) {
   let decision;
   try {
     if (deployGateMode(mode) === 'enforce') {
+      const deadline = performance.now() + DEADLINE_MS;
       const evidence = await collectEvidence({
         token: env.GITHUB_TOKEN ?? env.GH_TOKEN,
         repository: env.GITHUB_REPOSITORY,
-        firstParentChain: firstParentChainFromGit(cwd),
+        cwd,
+        deadline,
+        sha: parsed.sha,
+        baselineSha: parsed.baselineSha,
         apiBase: env.GITHUB_API_URL
           ? env.GITHUB_API_URL.replace(/\/$/, '')
           : 'https://api.github.com',
@@ -422,6 +508,7 @@ async function main(argv, env, cwd) {
         parsed.command === 'require'
           ? decideAdmission({ mode, sha: parsed.sha, baselineSha: parsed.baselineSha, evidence })
           : decideLatestAdmitted({ mode, baselineSha: parsed.baselineSha, evidence });
+      remaining(deadline);
     } else {
       decision =
         parsed.command === 'require'

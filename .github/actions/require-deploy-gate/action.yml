@@ -2,8 +2,7 @@ name: 'Require deploy gate admission'
 description: >-
   Fails unless the SHA is admitted by the deploy gate reader
   (scripts/ci/deploy-candidate.mjs) when CI_DEPLOY_GATE is enforce or hold.
-  With the variable off, absent or shadow the step is a no-op and the caller's
-  legacy selector stays authoritative. Trusted-checkout contract: the caller
+  Callers skip this action in legacy modes. Trusted-checkout contract: the caller
   first checks out the calling workflow's own main revision (github.sha on
   refs/heads/main, fetch-depth 0) into a side path and invokes this action
   from that path (uses: ./<path>/.github/actions/require-deploy-gate), never
@@ -12,6 +11,9 @@ description: >-
   running the reader from it. Callers must run on refs/heads/main of
   Kilo-Org/cloud and grant at least contents: read and actions: read.
 inputs:
+  mode:
+    description: 'Exact CI_DEPLOY_GATE value from the calling workflow'
+    required: true
   sha:
     description: 'Full 40-hex commit SHA that must be admitted before a production mutation'
     required: true
@@ -23,12 +25,11 @@ runs:
   using: 'composite'
   steps:
     - name: Require deploy gate admission
-      if: ${{ vars.CI_DEPLOY_GATE != '' && vars.CI_DEPLOY_GATE != 'off' && vars.CI_DEPLOY_GATE != 'shadow' }}
       shell: bash
       env:
         INPUT_SHA: ${{ inputs.sha }}
         INPUT_BASELINE: ${{ inputs.baseline }}
-        CI_DEPLOY_GATE: ${{ vars.CI_DEPLOY_GATE }}
+        CI_DEPLOY_GATE: ${{ inputs.mode }}
         GITHUB_TOKEN: ${{ github.token }}
       run: |
         set -euo pipefail
@@ -40,7 +41,7 @@ runs:
           echo "::error::Deploy gate admission requires a 40-hex SHA" >&2
           exit 1
         fi
-        trusted_root=$(cd "$GITHUB_ACTION_PATH/../.." && pwd)
+        trusted_root=$(git -C "$GITHUB_ACTION_PATH" rev-parse --show-toplevel)
         head_sha=$(git -C "$trusted_root" rev-parse HEAD)
         if [ "$head_sha" != "$GITHUB_SHA" ]; then
           echo "::error::Trusted deploy gate checkout does not match the calling workflow revision" >&2

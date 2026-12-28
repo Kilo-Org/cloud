@@ -2,6 +2,11 @@
 'use client';
 
 import { useMutation, useQuery, useQueryClient, type QueryClient } from '@tanstack/react-query';
+import {
+  saveNetworkSecretChanges,
+  type NetworkSecretSaveFailure,
+} from '@/components/cloud-agent-next/network-secrets-form';
+import type { NetworkSecretChange } from '@kilocode/worker-utils/network-secrets';
 import type {
   CombinedProfileMetadataResult as CanonicalCombinedProfileMetadataResult,
   CombinedProfilesResult as CanonicalCombinedProfilesResult,
@@ -20,7 +25,7 @@ import type {
   ProfileSummaryWithOwner,
   ProfileVarResponse,
 } from '@kilocode/cloud-agent-profile';
-import { useTRPC } from '@/lib/trpc/utils';
+import { useRawTRPCClient, useTRPC } from '@/lib/trpc/utils';
 import { CLOUD_AGENT_METADATA_STALE_TIME } from '@/lib/cloud-agent/constants';
 import {
   useInvalidateCloudAgentSettings,
@@ -481,9 +486,110 @@ function patchCachedProfileUpdate(
   );
 }
 
+export type SaveProfileNetworkSecretsInput = {
+  profileId: string;
+  organizationId?: string;
+  changes: readonly NetworkSecretChange[];
+};
+
+export type SaveProfileNetworkSecretsResult = {
+  failures: NetworkSecretSaveFailure[];
+  saved: boolean;
+};
+
+type NetworkSecretDelete = Extract<NetworkSecretChange, { delete: true }>;
+type ProfileTrpcClient = ReturnType<typeof useRawTRPCClient>;
+
+const NETWORK_SECRET_FALLBACK_FAILURE = 'Could not save this network secret.';
+
+function networkSecretErrorMessage(error: unknown): string {
+  return error instanceof Error ? error.message : NETWORK_SECRET_FALLBACK_FAILURE;
+}
+
+/**
+ * Saves a batch of network secret changes for a profile: deletes run first with bounded
+ * concurrency, then all upserts are sent through the atomic setVars endpoint. Failures are
+ * returned in the original input order so callers can retain only unsaved values.
+ */
+export async function saveProfileNetworkSecrets(
+  trpcClient: ProfileTrpcClient,
+  input: SaveProfileNetworkSecretsInput
+): Promise<SaveProfileNetworkSecretsResult> {
+  const { profileId, organizationId, changes } = input;
+  const failures = new Array<NetworkSecretSaveFailure | undefined>(changes.length);
+  const deletes: NetworkSecretDelete[] = [];
+  const deleteOrigins = new WeakMap<NetworkSecretChange, number>();
+  const deleteFailures = new Map<number, string>();
+  const upsertIndexes: number[] = [];
+  let saved = false;
+
+  changes.forEach((change, index) => {
+    if ('delete' in change) {
+      const deleteChange: NetworkSecretDelete = { key: change.key, delete: true };
+      deletes.push(deleteChange);
+      deleteOrigins.set(deleteChange, index);
+    } else {
+      upsertIndexes.push(index);
+    }
+  });
+
+  await saveNetworkSecretChanges(deletes, async change => {
+    try {
+      await trpcClient.agentProfiles.deleteVar.mutate({
+        profileId,
+        organizationId,
+        key: change.key,
+      });
+      saved = true;
+    } catch (error) {
+      const origin = deleteOrigins.get(change);
+      if (origin !== undefined) deleteFailures.set(origin, networkSecretErrorMessage(error));
+      throw error;
+    }
+  });
+
+  for (const [index, message] of deleteFailures) {
+    const change = changes[index];
+    if (change) failures[index] = { key: change.key, message };
+  }
+
+  if (upsertIndexes.length > 0) {
+    const vars = upsertIndexes.map(index => {
+      const change = changes[index];
+      if (!change || 'delete' in change) {
+        throw new Error('Unexpected network secret change');
+      }
+      return {
+        key: change.key,
+        value: change.value,
+        isSecret: true,
+        networkSecret: { allowedHosts: change.allowedHosts, locations: change.locations },
+      };
+    });
+    try {
+      await trpcClient.agentProfiles.setVars.mutate({ profileId, organizationId, vars });
+      saved = true;
+    } catch (error) {
+      const message = networkSecretErrorMessage(error);
+      for (const index of upsertIndexes) {
+        const change = changes[index];
+        if (change) failures[index] = { key: change.key, message };
+      }
+    }
+  }
+
+  return {
+    failures: failures.filter(
+      (failure): failure is NetworkSecretSaveFailure => failure !== undefined
+    ),
+    saved,
+  };
+}
+
 type ProfileMutationCoreOptions = {
   queryClient: QueryClient;
   trpc: ReturnType<typeof useTRPC>;
+  trpcClient: ProfileTrpcClient;
   invalidateProfiles: () => Promise<void>;
   invalidateProfile: (
     profileId: string,
@@ -494,8 +600,14 @@ type ProfileMutationCoreOptions = {
 };
 
 function useProfileMutationsCore(options: ProfileMutationCoreOptions) {
-  const { queryClient, trpc, invalidateProfiles, invalidateProfile, invalidateDeleteSettings } =
-    options;
+  const {
+    queryClient,
+    trpc,
+    trpcClient,
+    invalidateProfiles,
+    invalidateProfile,
+    invalidateDeleteSettings,
+  } = options;
 
   const createProfile = useMutation(
     trpc.agentProfiles.create.mutationOptions({
@@ -581,6 +693,15 @@ function useProfileMutationsCore(options: ProfileMutationCoreOptions) {
       },
     })
   );
+
+  const saveNetworkSecrets = useMutation({
+    mutationFn: (variables: SaveProfileNetworkSecretsInput) =>
+      saveProfileNetworkSecrets(trpcClient, variables),
+    onSuccess: async (result, variables) => {
+      if (!result.saved) return;
+      await invalidateProfile(variables.profileId, variables.organizationId, ['vars']);
+    },
+  });
 
   const setCommands = useMutation(
     trpc.agentProfiles.setCommands.mutationOptions({
@@ -738,6 +859,7 @@ function useProfileMutationsCore(options: ProfileMutationCoreOptions) {
     setVar,
     setVars,
     deleteVar,
+    saveNetworkSecrets,
     setCommands,
     createMcp,
     updateMcp,
@@ -773,6 +895,7 @@ export function useProfileMutations(options: UseProfileMutationsOptions = {}) {
   const invalidateSettings = useInvalidateCloudAgentSettings(organizationId);
   const queryClient = useQueryClient();
   const trpc = useTRPC();
+  const trpcClient = useRawTRPCClient();
 
   const invalidateProfiles = async () => {
     await Promise.all([
@@ -821,6 +944,7 @@ export function useProfileMutations(options: UseProfileMutationsOptions = {}) {
   const mutations = useProfileMutationsCore({
     queryClient,
     trpc,
+    trpcClient,
     invalidateProfiles,
     invalidateProfile: (profileId, _organizationId, collections = []) =>
       invalidateProfile(profileId, collections),
@@ -917,6 +1041,7 @@ export function useCombinedProfileMutations(options: UseCombinedProfileMutations
   const invalidatePersonalSettings = useInvalidateCloudAgentSettings();
   const queryClient = useQueryClient();
   const trpc = useTRPC();
+  const trpcClient = useRawTRPCClient();
 
   const invalidateCombinedProfiles = async () => {
     await Promise.all([
@@ -982,6 +1107,7 @@ export function useCombinedProfileMutations(options: UseCombinedProfileMutations
   const mutations = useProfileMutationsCore({
     queryClient,
     trpc,
+    trpcClient,
     invalidateProfiles: invalidateCombinedProfiles,
     invalidateProfile: (profileId, profileOrgId, collections = []) =>
       invalidateProfile(profileId, profileOrgId, collections),

@@ -9,7 +9,7 @@ import {
   QueryObserver,
   type QueryObserverOptions,
 } from '@tanstack/react-query';
-import { createTRPCClient, type TRPCClient } from '@trpc/client';
+import { createTRPCClient, TRPCClientError, type TRPCClient } from '@trpc/client';
 import { observable } from '@trpc/server/observable';
 import { createTRPCOptionsProxy } from '@trpc/tanstack-react-query';
 import type { RootRouter } from '@/routers/root-router';
@@ -683,6 +683,356 @@ it.each(['personal', 'organization'] as const)(
     expect(keys.filter(key => JSON.stringify(key) === JSON.stringify(varsKey))).toHaveLength(1);
   }
 );
+
+type SaveNetworkSecretsResult = {
+  failures: Array<{ key: string; message: string }>;
+  saved: boolean;
+};
+
+function createProfileMutationClient(
+  options: {
+    failDeleteKeys?: readonly string[];
+    failSetVars?: string;
+    holdDeletes?: boolean;
+  } = {}
+) {
+  const calls: Array<{ path: string; input: Record<string, any> }> = [];
+  const pendingDeletes: Array<() => void> = [];
+  const client = createTRPCClient<RootRouter>({
+    links: [
+      () => opts =>
+        observable(observer => {
+          const path = opts.op.path;
+          const input = opts.op.input as Record<string, any>;
+          calls.push({ path, input });
+          if (path === 'agentProfiles.deleteVar' && options.failDeleteKeys?.includes(input.key)) {
+            observer.error(new TRPCClientError<RootRouter>(`Could not delete ${input.key}`));
+            return;
+          }
+          if (path === 'agentProfiles.setVars' && options.failSetVars) {
+            observer.error(new TRPCClientError<RootRouter>(options.failSetVars));
+            return;
+          }
+          const complete = () => {
+            observer.next({ result: { data: { success: true } } });
+            observer.complete();
+          };
+          if (path === 'agentProfiles.deleteVar' && options.holdDeletes) {
+            pendingDeletes.push(complete);
+            return;
+          }
+          complete();
+        }),
+    ],
+  });
+  return { client, calls, pendingDeletes };
+}
+
+function expectedProfileInvalidationKeys(
+  context: 'personal' | 'organization',
+  profileId: string
+): unknown[] {
+  const trpc = createTRPCOptionsProxy<RootRouter>({ client: trpcClient, queryClient });
+  if (context === 'personal') {
+    return [
+      trpc.agentProfiles.get.queryKey({ profileId, organizationId: undefined }),
+      trpc.agentProfiles.overview.queryKey({ profileId, organizationId: undefined }),
+      trpc.agentProfiles.vars.queryKey({ profileId, organizationId: undefined }),
+      trpc.agentProfiles.list.queryKey({ organizationId: undefined }),
+      trpc.agentProfiles.listMetadata.queryKey({ organizationId: undefined }),
+      trpc.agentProfiles.listCombined.queryKey(),
+      trpc.agentProfiles.listCombinedMetadata.queryKey(),
+    ];
+  }
+  return [
+    trpc.agentProfiles.get.queryKey({ profileId, organizationId: 'org-1' }),
+    trpc.agentProfiles.overview.queryKey({ profileId, organizationId: 'org-1' }),
+    trpc.agentProfiles.vars.queryKey({ profileId, organizationId: 'org-1' }),
+    trpc.agentProfiles.listCombined.queryKey(),
+    trpc.agentProfiles.listCombinedMetadata.queryKey(),
+    trpc.agentProfiles.list.queryKey({ organizationId: 'org-1' }),
+    trpc.agentProfiles.list.queryKey({ organizationId: undefined }),
+    trpc.agentProfiles.listMetadata.queryKey({ organizationId: 'org-1' }),
+    trpc.agentProfiles.listMetadata.queryKey({ organizationId: undefined }),
+  ];
+}
+
+it.each(['personal', 'organization'] as const)(
+  'batches network secret upserts after deletes and invalidates once in %s context',
+  async context => {
+    const { client, calls, pendingDeletes } = createProfileMutationClient({ holdDeletes: true });
+    trpcClient = client;
+    const keys: unknown[] = [];
+    jest.spyOn(queryClient, 'invalidateQueries').mockImplementation((filters = {}) => {
+      keys.push(filters.queryKey);
+      return Promise.resolve();
+    });
+    const changes = [
+      { key: 'DELETE_A', delete: true as const },
+      {
+        key: 'NEW_A',
+        value: 'synthetic-a',
+        allowedHosts: ['a.example.com'],
+        locations: ['header'] as ['header'],
+      },
+      { key: 'DELETE_B', delete: true as const },
+      {
+        key: 'NEW_B',
+        value: 'synthetic-b',
+        allowedHosts: ['b.example.com'],
+        locations: ['header'] as ['header'],
+      },
+    ];
+    let save: (() => Promise<unknown>) | undefined;
+    renderHook(() => {
+      const mutations =
+        context === 'personal'
+          ? useProfileMutations()
+          : useCombinedProfileMutations({ organizationId: 'org-1' });
+      save = () =>
+        mutations.saveNetworkSecrets.mutateAsync({
+          profileId: 'profile-1',
+          ...(context === 'organization' ? { organizationId: 'org-1' } : {}),
+          changes,
+        });
+    });
+    if (!save) throw new Error('Network secret mutation was not registered');
+
+    const pending = save();
+    await flushPendingMicrotasks();
+    expect(calls.map(call => call.path)).toEqual([
+      'agentProfiles.deleteVar',
+      'agentProfiles.deleteVar',
+    ]);
+    expect(pendingDeletes).toHaveLength(2);
+    expect(keys).toHaveLength(0);
+
+    for (const release of pendingDeletes) release();
+    await expect(pending).resolves.toEqual({ failures: [], saved: true });
+
+    expect(calls.map(call => call.path)).toEqual([
+      'agentProfiles.deleteVar',
+      'agentProfiles.deleteVar',
+      'agentProfiles.setVars',
+    ]);
+    expect(calls.filter(call => call.path === 'agentProfiles.setVar')).toHaveLength(0);
+    const owner = context === 'organization' ? { organizationId: 'org-1' } : {};
+    expect(calls[0]?.input).toEqual({ profileId: 'profile-1', ...owner, key: 'DELETE_A' });
+    expect(calls[1]?.input).toEqual({ profileId: 'profile-1', ...owner, key: 'DELETE_B' });
+    expect(calls[2]?.input).toEqual({
+      profileId: 'profile-1',
+      ...owner,
+      vars: [
+        {
+          key: 'NEW_A',
+          value: 'synthetic-a',
+          isSecret: true,
+          networkSecret: { allowedHosts: ['a.example.com'], locations: ['header'] },
+        },
+        {
+          key: 'NEW_B',
+          value: 'synthetic-b',
+          isSecret: true,
+          networkSecret: { allowedHosts: ['b.example.com'], locations: ['header'] },
+        },
+      ],
+    });
+    expect(keys).toEqual(expectedProfileInvalidationKeys(context, 'profile-1'));
+  }
+);
+
+it.each(['personal', 'organization'] as const)(
+  'invalidates once when upserts succeed after a delete failure in %s context',
+  async context => {
+    const { client, calls } = createProfileMutationClient({ failDeleteKeys: ['DELETE_A'] });
+    trpcClient = client;
+    const keys: unknown[] = [];
+    jest.spyOn(queryClient, 'invalidateQueries').mockImplementation((filters = {}) => {
+      keys.push(filters.queryKey);
+      return Promise.resolve();
+    });
+    const changes = [
+      {
+        key: 'NEW_FIRST',
+        value: 'synthetic-first',
+        allowedHosts: ['first.example.com'],
+        locations: ['header'] as ['header'],
+      },
+      { key: 'DELETE_A', delete: true as const },
+      {
+        key: 'NEW_SECOND',
+        value: 'synthetic-second',
+        allowedHosts: ['second.example.com'],
+        locations: ['header'] as ['header'],
+      },
+    ];
+    let save: (() => Promise<SaveNetworkSecretsResult>) | undefined;
+    renderHook(() => {
+      const mutations =
+        context === 'personal'
+          ? useProfileMutations()
+          : useCombinedProfileMutations({ organizationId: 'org-1' });
+      save = () =>
+        mutations.saveNetworkSecrets.mutateAsync({
+          profileId: 'profile-1',
+          ...(context === 'organization' ? { organizationId: 'org-1' } : {}),
+          changes,
+        });
+    });
+    if (!save) throw new Error('Network secret mutation was not registered');
+
+    await expect(save()).resolves.toEqual({
+      failures: [{ key: 'DELETE_A', message: 'Could not delete DELETE_A' }],
+      saved: true,
+    });
+    expect(calls.map(call => call.path)).toEqual([
+      'agentProfiles.deleteVar',
+      'agentProfiles.setVars',
+    ]);
+    expect(keys).toEqual(expectedProfileInvalidationKeys(context, 'profile-1'));
+  }
+);
+
+it.each(['personal', 'organization'] as const)(
+  'invalidates once with saved true when a delete succeeds and upserts fail in %s context',
+  async context => {
+    const { client, calls } = createProfileMutationClient({
+      failDeleteKeys: ['DELETE_B'],
+      failSetVars: 'Profiles are limited to 50 variables',
+    });
+    trpcClient = client;
+    const keys: unknown[] = [];
+    jest.spyOn(queryClient, 'invalidateQueries').mockImplementation((filters = {}) => {
+      keys.push(filters.queryKey);
+      return Promise.resolve();
+    });
+    const changes = [
+      {
+        key: 'NEW_A',
+        value: 'synthetic-a',
+        allowedHosts: ['a.example.com'],
+        locations: ['header'] as ['header'],
+      },
+      { key: 'DELETE_B', delete: true as const },
+      { key: 'DELETE_A', delete: true as const },
+      {
+        key: 'NEW_C',
+        value: 'synthetic-c',
+        allowedHosts: ['c.example.com'],
+        locations: ['header'] as ['header'],
+      },
+    ];
+    let save: (() => Promise<SaveNetworkSecretsResult>) | undefined;
+    renderHook(() => {
+      const mutations =
+        context === 'personal'
+          ? useProfileMutations()
+          : useCombinedProfileMutations({ organizationId: 'org-1' });
+      save = () =>
+        mutations.saveNetworkSecrets.mutateAsync({
+          profileId: 'profile-1',
+          ...(context === 'organization' ? { organizationId: 'org-1' } : {}),
+          changes,
+        });
+    });
+    if (!save) throw new Error('Network secret mutation was not registered');
+
+    await expect(save()).resolves.toEqual({
+      failures: [
+        { key: 'NEW_A', message: 'Profiles are limited to 50 variables' },
+        { key: 'DELETE_B', message: 'Could not delete DELETE_B' },
+        { key: 'NEW_C', message: 'Profiles are limited to 50 variables' },
+      ],
+      saved: true,
+    });
+    expect(calls.map(call => call.path)).toEqual([
+      'agentProfiles.deleteVar',
+      'agentProfiles.deleteVar',
+      'agentProfiles.setVars',
+    ]);
+    expect(keys).toEqual(expectedProfileInvalidationKeys(context, 'profile-1'));
+  }
+);
+
+it.each(['personal', 'organization'] as const)(
+  'returns failures in input order without invalidation when every operation fails in %s context',
+  async context => {
+    const { client, calls } = createProfileMutationClient({
+      failDeleteKeys: ['DELETE_B', 'DELETE_D'],
+      failSetVars: 'Profiles are limited to 50 variables',
+    });
+    trpcClient = client;
+    const keys: unknown[] = [];
+    jest.spyOn(queryClient, 'invalidateQueries').mockImplementation((filters = {}) => {
+      keys.push(filters.queryKey);
+      return Promise.resolve();
+    });
+    const changes = [
+      {
+        key: 'NEW_A',
+        value: 'synthetic-a',
+        allowedHosts: ['a.example.com'],
+        locations: ['header'] as ['header'],
+      },
+      { key: 'DELETE_B', delete: true as const },
+      {
+        key: 'NEW_C',
+        value: 'synthetic-c',
+        allowedHosts: ['c.example.com'],
+        locations: ['header'] as ['header'],
+      },
+      { key: 'DELETE_D', delete: true as const },
+    ];
+    let save: (() => Promise<SaveNetworkSecretsResult>) | undefined;
+    renderHook(() => {
+      const mutations =
+        context === 'personal'
+          ? useProfileMutations()
+          : useCombinedProfileMutations({ organizationId: 'org-1' });
+      save = () =>
+        mutations.saveNetworkSecrets.mutateAsync({
+          profileId: 'profile-1',
+          ...(context === 'organization' ? { organizationId: 'org-1' } : {}),
+          changes,
+        });
+    });
+    if (!save) throw new Error('Network secret mutation was not registered');
+
+    await expect(save()).resolves.toEqual({
+      failures: [
+        { key: 'NEW_A', message: 'Profiles are limited to 50 variables' },
+        { key: 'DELETE_B', message: 'Could not delete DELETE_B' },
+        { key: 'NEW_C', message: 'Profiles are limited to 50 variables' },
+        { key: 'DELETE_D', message: 'Could not delete DELETE_D' },
+      ],
+      saved: false,
+    });
+    expect(calls.map(call => call.path)).toEqual([
+      'agentProfiles.deleteVar',
+      'agentProfiles.deleteVar',
+      'agentProfiles.setVars',
+    ]);
+    expect(keys).toHaveLength(0);
+  }
+);
+
+it('does not issue network secret RPCs or invalidations when there are no changes', async () => {
+  const { client, calls } = createProfileMutationClient();
+  trpcClient = client;
+  const invalidate = jest
+    .spyOn(queryClient, 'invalidateQueries')
+    .mockImplementation(() => Promise.resolve());
+  let save: (() => Promise<unknown>) | undefined;
+  renderHook(() => {
+    const mutations = useProfileMutations();
+    save = () => mutations.saveNetworkSecrets.mutateAsync({ profileId: 'profile-1', changes: [] });
+  });
+  if (!save) throw new Error('Network secret mutation was not registered');
+
+  await expect(save()).resolves.toEqual({ failures: [], saved: false });
+  expect(calls).toHaveLength(0);
+  expect(invalidate).not.toHaveBeenCalled();
+});
 
 const updateProfileId = '00000000-0000-4000-8000-000000000001';
 const otherProfileId = '00000000-0000-4000-8000-000000000002';

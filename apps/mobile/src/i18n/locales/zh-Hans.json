@@ -3689,7 +3689,8 @@
       "ownerAuthority": "只有组织所有者才能管理所有者。",
       "ownRoleChange": "您无法更改自己的角色。",
       "inviteExpired": "该邀请已过期。",
-      "inviteAccepted": "该邀请已被接受。"
+      "inviteAccepted": "该邀请已被接受。",
+      "childTeamsSummary": "子团队：{{teams}}"
     },
     "settingsOnWeb": {
       "title": "网页版组织设置",
@@ -3791,6 +3792,14 @@
       "processingNeedsReview": "处理情况需要审核",
       "retryHint": "重新加载 Kilo Pass 状态。",
       "paidSeat_one": "{{displayCount}} 个已付费席位"
+    },
+    "memberChildOrgs": {
+      "description": "将此父级成员分配到子团队。",
+      "emptyDescription": "此组织尚无子团队。",
+      "emptyTitle": "暂无子团队",
+      "permissionDenied": "只有组织所有者、管理员或账单管理员才能管理子团队。",
+      "roleInChildTeam": "子团队中的{{role}}",
+      "title": "子团队"
     }
   },
   "feedback": {

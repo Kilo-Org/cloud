@@ -3748,7 +3748,8 @@
       "ownerAuthority": "یوازې د سازمان مالک کولی شي مالکان مدیریت کړي.",
       "ownRoleChange": "تاسو نشئ کولی خپله دنده بدله کړئ.",
       "inviteExpired": "دا بلنه پای ته رسېدلې ده.",
-      "inviteAccepted": "دا بلنه دمخه منل شوې ده."
+      "inviteAccepted": "دا بلنه دمخه منل شوې ده.",
+      "childTeamsSummary": "فرعي ډلې: {{teams}}"
     },
     "settingsOnWeb": {
       "title": "په ویب کې د سازمان ترتیبات",
@@ -3863,6 +3864,14 @@
       "processingBlocked": "پروسس بند شوی",
       "processingNeedsReview": "پروسس بیاکتنې ته اړتیا لري",
       "retryHint": "د Kilo Pass د حالت د بارولو بیا هڅه کوي."
+    },
+    "memberChildOrgs": {
+      "description": "دا اصلي غړی فرعي ډلو ته وټاکئ.",
+      "emptyDescription": "دې سازمان لا تر اوسه فرعي ډلې نلري.",
+      "emptyTitle": "فرعي ډلې نشته",
+      "permissionDenied": "یوازې د سازمان مالک، مدیر یا د بلونو مدیر کولی شي فرعي ډلې مدیریت کړي.",
+      "roleInChildTeam": "{{role}} په فرعي ډله کې",
+      "title": "فرعي ډلې"
     }
   },
   "authErrors": {

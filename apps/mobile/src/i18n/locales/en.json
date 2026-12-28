@@ -3819,6 +3819,14 @@
       "title": "Low balance alert",
       "thresholdError": "Enter an amount greater than 0"
     },
+    "memberChildOrgs": {
+      "description": "Assign this parent member to child teams.",
+      "emptyDescription": "This organization has no child teams yet.",
+      "emptyTitle": "No child teams",
+      "permissionDenied": "Only an organization owner, admin, or billing manager can manage child teams.",
+      "roleInChildTeam": "{{role}} in child team",
+      "title": "Child teams"
+    },
     "memberLimit": {
       "limitLabel": "Limit (USD per day)",
       "memberNotFound": "Member not found",
@@ -3832,6 +3840,7 @@
     },
     "members": {
       "changeRole": "Change role",
+      "childTeamsSummary": "Child teams: {{teams}}",
       "emptyDescriptionCanInvite": "Invite teammates to start collaborating in this organization.",
       "emptyDescriptionCannotInvite": "Ask an owner, admin, or billing manager to invite teammates.",
       "emptyTitle": "No members yet",

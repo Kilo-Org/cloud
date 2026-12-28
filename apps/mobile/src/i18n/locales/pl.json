@@ -3888,7 +3888,8 @@
       "ownerAuthority": "Tylko właściciel organizacji może zarządzać właścicielami.",
       "ownRoleChange": "Nie możesz zmienić własnej roli.",
       "inviteExpired": "To zaproszenie wygasło.",
-      "inviteAccepted": "To zaproszenie zostało już przyjęte."
+      "inviteAccepted": "To zaproszenie zostało już przyjęte.",
+      "childTeamsSummary": "Zespoły podrzędne: {{teams}}"
     },
     "settingsOnWeb": {
       "title": "Ustawienia organizacji w wersji internetowej",
@@ -3995,6 +3996,14 @@
       "retryHint": "Ponawia wczytywanie statusu Kilo Pass.",
       "paidSeat_few": "{{displayCount}} opłacone miejsca",
       "paidSeat_many": "{{displayCount}} opłaconych miejsc"
+    },
+    "memberChildOrgs": {
+      "description": "Przypisz tego członka nadrzędnego do zespołów podrzędnych.",
+      "emptyDescription": "Ta organizacja nie ma jeszcze zespołów podrzędnych.",
+      "emptyTitle": "Brak zespołów podrzędnych",
+      "permissionDenied": "Zespołami podrzędnymi może zarządzać tylko właściciel, administrator lub osoba zarządzająca rozliczeniami organizacji.",
+      "roleInChildTeam": "{{role}} w zespole podrzędnym",
+      "title": "Zespoły podrzędne"
     }
   },
   "feedback": {

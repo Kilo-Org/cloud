@@ -3820,7 +3820,8 @@
       "ownerAuthority": "רק בעל ארגון יכול לנהל בעלים.",
       "ownRoleChange": "אינך יכול לשנות את התפקיד שלך.",
       "inviteExpired": "ההזמנה הזו פגה.",
-      "inviteAccepted": "ההזמנה הזו כבר התקבלה."
+      "inviteAccepted": "ההזמנה הזו כבר התקבלה.",
+      "childTeamsSummary": "צוותי בת: {{teams}}"
     },
     "settingsOnWeb": {
       "title": "הגדרות הארגון באתר",
@@ -3925,6 +3926,14 @@
       "processingNeedsReview": "העיבוד דורש בדיקה",
       "retryHint": "מנסה שוב לטעון את מצב Kilo Pass.",
       "paidSeat_two": "רישיונות בתשלום: {{displayCount}}"
+    },
+    "memberChildOrgs": {
+      "description": "הקצה את חבר האב הזה לצוותי בת.",
+      "emptyDescription": "לארגון הזה אין עדיין צוותי בת.",
+      "emptyTitle": "אין צוותי בת",
+      "permissionDenied": "רק בעלים, מנהל או מנהל חיובים של ארגון יכולים לנהל צוותי בת.",
+      "roleInChildTeam": "{{role}} בצוות בת",
+      "title": "צוותי בת"
     }
   },
   "feedback": {

@@ -3690,7 +3690,8 @@
       "ownerAuthority": "ມີພຽງເຈົ້າຂອງອົງກອນເທົ່ານັ້ນທີ່ສາມາດຈັດການເຈົ້າຂອງໄດ້.",
       "ownRoleChange": "ທ່ານບໍ່ສາມາດປ່ຽນບົດບາດຂອງຕົນເອງໄດ້.",
       "inviteExpired": "ຄຳເຊີນນີ້ໝົດອາຍຸແລ້ວ.",
-      "inviteAccepted": "ຄຳເຊີນນີ້ໄດ້ຮັບການຕອບຮັບແລ້ວ."
+      "inviteAccepted": "ຄຳເຊີນນີ້ໄດ້ຮັບການຕອບຮັບແລ້ວ.",
+      "childTeamsSummary": "ທີມລູກ: {{teams}}"
     },
     "settingsOnWeb": {
       "title": "ການຕັ້ງຄ່າອົງກອນໃນເວັບ",
@@ -3804,6 +3805,14 @@
       "processingNeedsReview": "ຕ້ອງກວດສອບການປະມວນຜົນ",
       "retryHint": "ລອງໂຫຼດສະຖານະ Kilo Pass ອີກຄັ້ງ.",
       "paidSeat_one": "ສິດຜູ້ໃຊ້ທີ່ຊຳລະແລ້ວ {{displayCount}} ສິດ"
+    },
+    "memberChildOrgs": {
+      "description": "ກຳນົດສະມາຊິກຫຼັກນີ້ໃຫ້ກັບທີມລູກ.",
+      "emptyDescription": "ອົງກອນນີ້ຍັງບໍ່ມີທີມລູກເທື່ອ.",
+      "emptyTitle": "ບໍ່ມີທີມລູກ",
+      "permissionDenied": "ມີແຕ່ເຈົ້າຂອງອົງກອນ, ຜູ້ດູແລລະບົບ ຫຼື ຜູ້ຈັດການການຮຽກເກັບເງິນເທົ່ານັ້ນທີ່ສາມາດຈັດການທີມລູກໄດ້.",
+      "roleInChildTeam": "{{role}} ໃນທີມລູກ",
+      "title": "ທີມລູກ"
     }
   },
   "authErrors": {

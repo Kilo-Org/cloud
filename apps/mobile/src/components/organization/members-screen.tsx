@@ -150,6 +150,7 @@ export function OrganizationMembersScreen() {
   // Web's member card only pairs spend with the limit for a sales-demo
   // organization, so the row takes the same flag rather than deciding itself.
   const isSalesDemo = orgWithMembers.data?.settings.is_sales_demo === true;
+  const childOrganizations = orgWithMembers.data?.childOrganizations ?? [];
   const canInvite = isMoneyRole(role);
   // Membership management is owner-and-admin; owner management stays owner-only,
   // mirroring the server's `assertOwnerAuthority` and the web's role dropdowns.
@@ -216,6 +217,11 @@ export function OrganizationMembersScreen() {
                 (item.member.role !== 'owner' || canManageOwners)
               }
               canManageLimit={canManageRow && item.member.id !== currentUserId}
+              canManageChildOrganizations={
+                canInvite &&
+                (childOrganizations.length > 0 ||
+                  (item.member.childOrganizationMemberships?.length ?? 0) > 0)
+              }
               canManageBilling={isMoneyRole(role)}
               callerRole={role}
               enableUsageLimits={enableUsageLimits}

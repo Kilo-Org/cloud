@@ -3816,7 +3816,8 @@
       "ownerAuthority": "Doar un proprietar al organizației poate gestiona proprietarii.",
       "ownRoleChange": "Nu îți poți schimba propriul rol.",
       "inviteExpired": "Această invitație a expirat.",
-      "inviteAccepted": "Această invitație a fost deja acceptată."
+      "inviteAccepted": "Această invitație a fost deja acceptată.",
+      "childTeamsSummary": "Echipe subordonate: {{teams}}"
     },
     "settingsOnWeb": {
       "title": "Setările organizației pe web",
@@ -3933,6 +3934,14 @@
       "processingNeedsReview": "Procesarea necesită verificare",
       "retryHint": "Reîncearcă încărcarea stării Kilo Pass.",
       "paidSeat_few": "{{displayCount}} locuri plătite"
+    },
+    "memberChildOrgs": {
+      "description": "Atribuiți acest membru părinte echipelor subordonate.",
+      "emptyDescription": "Această organizație nu are încă echipe subordonate.",
+      "emptyTitle": "Nicio echipă subordonată",
+      "permissionDenied": "Doar proprietarul, un administrator sau un manager de facturare al organizației poate gestiona echipele subordonate.",
+      "roleInChildTeam": "{{role}} în echipa subordonată",
+      "title": "Echipe subordonate"
     }
   },
   "authErrors": {

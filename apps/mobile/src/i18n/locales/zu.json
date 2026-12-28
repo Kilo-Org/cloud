@@ -3748,7 +3748,8 @@
       "ownerAuthority": "Kuphela umnikazi wenhlangano ongakwazi ukuphatha abanikazi.",
       "ownRoleChange": "Awukwazi ukushintsha iqhaza lakho.",
       "inviteExpired": "Lesi simemo sesiphelelwe yisikhathi.",
-      "inviteAccepted": "Lesi simemo sesamukelwe kakade."
+      "inviteAccepted": "Lesi simemo sesamukelwe kakade.",
+      "childTeamsSummary": "Amathimba angaphansi: {{teams}}"
     },
     "settingsOnWeb": {
       "title": "Izilungiselelo zenhlangano kuwebhu",
@@ -3863,6 +3864,14 @@
       "processingBlocked": "Ukucutshungulwa kuvinjiwe",
       "processingNeedsReview": "Ukucutshungulwa kudinga ukuhlolwa",
       "retryHint": "Iphinda izame ukulayisha isimo se-Kilo Pass."
+    },
+    "memberChildOrgs": {
+      "description": "Yabela leli lungu elingumzali kumathimba angaphansi.",
+      "emptyDescription": "Le nhlangano ayinawo amathimba angaphansi okwamanje.",
+      "emptyTitle": "Awekho amathimba angaphansi",
+      "permissionDenied": "Ngumnikazi wenhlangano, umlawuli noma umphathi wokukhokha kuphela ongaphatha amathimba angaphansi.",
+      "roleInChildTeam": "{{role}} ethimbeni elingaphansi",
+      "title": "Amathimba angaphansi"
     }
   },
   "authErrors": {

@@ -3687,7 +3687,8 @@
       "ownerAuthority": "เฉพาะเจ้าขององค์กรเท่านั้นที่สามารถจัดการเจ้าของได้",
       "ownRoleChange": "คุณไม่สามารถเปลี่ยนบทบาทของตัวเองได้",
       "inviteExpired": "คำเชิญนี้หมดอายุแล้ว",
-      "inviteAccepted": "คำเชิญนี้ได้รับการตอบรับแล้ว"
+      "inviteAccepted": "คำเชิญนี้ได้รับการตอบรับแล้ว",
+      "childTeamsSummary": "ทีมย่อย: {{teams}}"
     },
     "settingsOnWeb": {
       "title": "การตั้งค่าองค์กรบนเว็บ",
@@ -3801,6 +3802,14 @@
       "processingNeedsReview": "ต้องตรวจสอบการประมวลผล",
       "retryHint": "ลองโหลดสถานะ Kilo Pass อีกครั้ง",
       "paidSeat_one": "สิทธิ์ใช้งานที่ชำระเงินแล้ว {{displayCount}} สิทธิ์"
+    },
+    "memberChildOrgs": {
+      "description": "กำหนดสมาชิกหลักนี้ให้กับทีมย่อย",
+      "emptyDescription": "องค์กรนี้ยังไม่มีทีมย่อย",
+      "emptyTitle": "ไม่มีทีมย่อย",
+      "permissionDenied": "เฉพาะเจ้าขององค์กร ผู้ดูแลระบบ หรือผู้ดูแลการเรียกเก็บเงินเท่านั้นที่จัดการทีมย่อยได้",
+      "roleInChildTeam": "{{role}} ในทีมย่อย",
+      "title": "ทีมย่อย"
     }
   },
   "authErrors": {

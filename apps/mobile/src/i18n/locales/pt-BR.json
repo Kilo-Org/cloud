@@ -3888,7 +3888,8 @@
       "ownerAuthority": "Apenas um proprietário da organização pode gerenciar proprietários.",
       "ownRoleChange": "Você não pode alterar sua própria função.",
       "inviteExpired": "Este convite expirou.",
-      "inviteAccepted": "Este convite já foi aceito."
+      "inviteAccepted": "Este convite já foi aceito.",
+      "childTeamsSummary": "Equipes filhas: {{teams}}"
     },
     "settingsOnWeb": {
       "title": "Configurações da organização na web",
@@ -3995,6 +3996,14 @@
       "processingNeedsReview": "O processamento precisa de revisão",
       "retryHint": "Tenta novamente carregar o status do Kilo Pass.",
       "paidSeat_many": "{{displayCount}} licenças pagas"
+    },
+    "memberChildOrgs": {
+      "description": "Atribua este membro pai a equipes filhas.",
+      "emptyDescription": "Esta organização ainda não tem equipes filhas.",
+      "emptyTitle": "Nenhuma equipe filha",
+      "permissionDenied": "Somente proprietários, administradores ou gerentes de cobrança de uma organização podem gerenciar equipes filhas.",
+      "roleInChildTeam": "{{role}} na equipe filha",
+      "title": "Equipes filhas"
     }
   },
   "feedback": {

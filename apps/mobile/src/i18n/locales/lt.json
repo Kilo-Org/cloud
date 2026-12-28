@@ -3884,7 +3884,8 @@
       "ownerAuthority": "Tik organizacijos savininkas gali valdyti savininkus.",
       "ownRoleChange": "Negalite pakeisti savo paties vaidmens.",
       "inviteExpired": "Šio kvietimo galiojimas baigėsi.",
-      "inviteAccepted": "Šis kvietimas jau buvo priimtas."
+      "inviteAccepted": "Šis kvietimas jau buvo priimtas.",
+      "childTeamsSummary": "Dukterinės komandos: {{teams}}"
     },
     "settingsOnWeb": {
       "title": "Organizacijos nustatymai žiniatinklyje",
@@ -4003,6 +4004,14 @@
       "retryHint": "Bando iš naujo įkelti Kilo Pass būseną.",
       "paidSeat_few": "{{displayCount}} apmokėtos vietos",
       "paidSeat_many": "{{displayCount}} apmokėtos vietos"
+    },
+    "memberChildOrgs": {
+      "description": "Priskirkite šį patronuojančios organizacijos narį dukterinėms komandoms.",
+      "emptyDescription": "Ši organizacija dar neturi dukterinių komandų.",
+      "emptyTitle": "Nėra dukterinių komandų",
+      "permissionDenied": "Dukterines komandas gali valdyti tik organizacijos savininkas, administratorius arba atsiskaitymų administratorius.",
+      "roleInChildTeam": "{{role}} dukterinėje komandoje",
+      "title": "Dukterinės komandos"
     }
   },
   "authErrors": {

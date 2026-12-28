@@ -3748,7 +3748,8 @@
       "ownerAuthority": "Se yon pwopriyetè òganizasyon sèlman ki ka jere pwopriyetè yo.",
       "ownRoleChange": "Ou pa ka chanje pwòp wòl ou.",
       "inviteExpired": "Envitasyon sa a ekspire.",
-      "inviteAccepted": "Yo deja aksepte envitasyon sa a."
+      "inviteAccepted": "Yo deja aksepte envitasyon sa a.",
+      "childTeamsSummary": "Ekip pitit: {{teams}}"
     },
     "settingsOnWeb": {
       "title": "Paramèt òganizasyon an sou entènèt",
@@ -3863,6 +3864,14 @@
       "processingBlocked": "Tretman bloke",
       "processingNeedsReview": "Tretman an bezwen verifikasyon",
       "retryHint": "Eseye chaje estati Kilo Pass la ankò."
+    },
+    "memberChildOrgs": {
+      "description": "Asiyen manm paran sa a nan ekip pitit yo.",
+      "emptyDescription": "Òganizasyon sa a poko gen ekip pitit.",
+      "emptyTitle": "Pa gen ekip pitit",
+      "permissionDenied": "Sèlman yon pwopriyetè òganizasyon, yon administratè oswa yon responsab faktirasyon ki ka jere ekip pitit yo.",
+      "roleInChildTeam": "{{role}} nan ekip pitit",
+      "title": "Ekip pitit"
     }
   },
   "authErrors": {

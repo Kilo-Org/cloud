@@ -3748,7 +3748,8 @@
       "ownerAuthority": "የድርጅት ባለቤት ብቻ ባለቤቶችን ማስተዳደር ይችላል።",
       "ownRoleChange": "የራስዎን ሚና መቀየር አይችሉም።",
       "inviteExpired": "ይህ ግብዣ ጊዜው አልፎበታል።",
-      "inviteAccepted": "ይህ ግብዣ አስቀድሞ ተቀብሏል።"
+      "inviteAccepted": "ይህ ግብዣ አስቀድሞ ተቀብሏል።",
+      "childTeamsSummary": "የልጅ ቡድኖች፦ {{teams}}"
     },
     "settingsOnWeb": {
       "title": "በድር ላይ ያሉ የድርጅት ቅንብሮች",
@@ -3863,6 +3864,14 @@
       "processingBlocked": "ሂደቱ ታግዷል",
       "processingNeedsReview": "ሂደቱ ግምገማ ይፈልጋል",
       "retryHint": "የKilo Pass ሁኔታን ለመጫን እንደገና ይሞክራል።"
+    },
+    "memberChildOrgs": {
+      "description": "ይህን ወላጅ አባል ወደ ልጅ ቡድኖች መድብ።",
+      "emptyDescription": "ይህ ድርጅት እስካሁን ምንም የልጅ ቡድኖች የሉትም።",
+      "emptyTitle": "ምንም የልጅ ቡድኖች የሉም",
+      "permissionDenied": "የልጅ ቡድኖችን ማስተዳደር የሚችሉት የድርጅቱ ባለቤት፣ አስተዳዳሪ ወይም የክፍያ አስተዳዳሪ ብቻ ናቸው።",
+      "roleInChildTeam": "{{role}} በልጅ ቡድን ውስጥ",
+      "title": "የልጅ ቡድኖች"
     }
   },
   "authErrors": {

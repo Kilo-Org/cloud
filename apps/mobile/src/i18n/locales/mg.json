@@ -3748,7 +3748,8 @@
       "ownerAuthority": "Ny tompon'ny fikambanana ihany no afaka mitantana ny tompony.",
       "ownRoleChange": "Tsy afaka manova ny andraikitrao ianao.",
       "inviteExpired": "Efa lany andro io fanasana io.",
-      "inviteAccepted": "Efa nekena io fanasana io."
+      "inviteAccepted": "Efa nekena io fanasana io.",
+      "childTeamsSummary": "Vondrona zana: {{teams}}"
     },
     "settingsOnWeb": {
       "title": "Fikirakiran'ny fikambanana amin'ny tranonkala",
@@ -3863,6 +3864,14 @@
       "processingBlocked": "Voasakana ny fikirakirana",
       "processingNeedsReview": "Mila dinihina ny fikirakirana",
       "retryHint": "Manandrana maka indray ny satan'ny Kilo Pass."
+    },
+    "memberChildOrgs": {
+      "description": "Ampifandraiso amin'ny vondrona zana ity mpikambana ray ity.",
+      "emptyDescription": "Tsy mbola manana vondrona zana io fikambanana io.",
+      "emptyTitle": "Tsy misy vondrona zana",
+      "permissionDenied": "Ny tompon'ny fikambanana, ny mpitantana na ny mpitantana ny faktiora ihany no afaka mitantana vondrona zana.",
+      "roleInChildTeam": "{{role}} ao amin'ny vondrona zana",
+      "title": "Vondrona zana"
     }
   },
   "authErrors": {

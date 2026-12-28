@@ -3748,7 +3748,8 @@
       "ownerAuthority": "Csak a szervezet tulajdonosa kezelheti a tulajdonosokat.",
       "ownRoleChange": "Nem módosíthatja a saját szerepkörét.",
       "inviteExpired": "Ez a meghívó lejárt.",
-      "inviteAccepted": "Ezt a meghívót már elfogadták."
+      "inviteAccepted": "Ezt a meghívót már elfogadták.",
+      "childTeamsSummary": "Alcsapatok: {{teams}}"
     },
     "settingsOnWeb": {
       "title": "Szervezeti beállítások a weben",
@@ -3863,6 +3864,14 @@
       "processingBlocked": "A feldolgozás blokkolva",
       "processingNeedsReview": "A feldolgozás felülvizsgálatot igényel",
       "retryHint": "Újra megpróbálja betölteni a Kilo Pass állapotát."
+    },
+    "memberChildOrgs": {
+      "description": "Rendelje hozzá ezt a szülőtagot alcsapatokhoz.",
+      "emptyDescription": "Ennek a szervezetnek még nincsenek alcsapatai.",
+      "emptyTitle": "Nincsenek alcsapatok",
+      "permissionDenied": "Az alcsapatokat csak a szervezet tulajdonosa, adminisztrátora vagy számlázási felelőse kezelheti.",
+      "roleInChildTeam": "{{role}} alcsapatban",
+      "title": "Alcsapatok"
     }
   },
   "authErrors": {

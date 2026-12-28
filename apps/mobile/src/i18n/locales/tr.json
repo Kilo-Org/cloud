@@ -3752,7 +3752,8 @@
       "ownerAuthority": "Yalnızca bir kuruluş sahibi sahipleri yönetebilir.",
       "ownRoleChange": "Kendi rolünüzü değiştiremezsiniz.",
       "inviteExpired": "Bu davetin süresi dolmuş.",
-      "inviteAccepted": "Bu davet zaten kabul edilmiş."
+      "inviteAccepted": "Bu davet zaten kabul edilmiş.",
+      "childTeamsSummary": "Alt ekipler: {{teams}}"
     },
     "settingsOnWeb": {
       "title": "Web'deki kuruluş ayarları",
@@ -3855,6 +3856,14 @@
       "processingBlocked": "İşleme engellendi",
       "processingNeedsReview": "İşlemin incelenmesi gerekiyor",
       "retryHint": "Kilo Pass durumunu yüklemeyi tekrar dener."
+    },
+    "memberChildOrgs": {
+      "description": "Bu üst üyeyi alt ekiplere atayın.",
+      "emptyDescription": "Bu kuruluşun henüz alt ekibi yok.",
+      "emptyTitle": "Alt ekip yok",
+      "permissionDenied": "Alt ekipleri yalnızca bir kuruluş sahibi, yöneticisi veya faturalandırma yöneticisi yönetebilir.",
+      "roleInChildTeam": "Alt ekipte {{role}}",
+      "title": "Alt ekipler"
     }
   },
   "feedback": {

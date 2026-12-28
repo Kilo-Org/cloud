@@ -3687,7 +3687,8 @@
       "ownerAuthority": "Hanya pemilik organisasi boleh mengurus pemilik.",
       "ownRoleChange": "Anda tidak boleh menukar peranan anda sendiri.",
       "inviteExpired": "Jemputan ini telah tamat tempoh.",
-      "inviteAccepted": "Jemputan ini telah pun diterima."
+      "inviteAccepted": "Jemputan ini telah pun diterima.",
+      "childTeamsSummary": "Pasukan anak: {{teams}}"
     },
     "settingsOnWeb": {
       "title": "Tetapan organisasi di web",
@@ -3801,6 +3802,14 @@
       "processingNeedsReview": "Pemprosesan memerlukan semakan",
       "retryHint": "Mencuba untuk memuatkan semula status Kilo Pass.",
       "paidSeat_one": "{{displayCount}} slot pengguna berbayar"
+    },
+    "memberChildOrgs": {
+      "description": "Tetapkan ahli induk ini kepada pasukan anak.",
+      "emptyDescription": "Organisasi ini belum mempunyai pasukan anak.",
+      "emptyTitle": "Tiada pasukan anak",
+      "permissionDenied": "Hanya pemilik, pentadbir atau pengurus pengebilan organisasi boleh mengurus pasukan anak.",
+      "roleInChildTeam": "{{role}} dalam pasukan anak",
+      "title": "Pasukan anak"
     }
   },
   "authErrors": {

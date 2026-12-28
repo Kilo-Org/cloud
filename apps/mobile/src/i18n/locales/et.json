@@ -3748,7 +3748,8 @@
       "ownerAuthority": "Ainult organisatsiooni omanik saab omanikke hallata.",
       "ownRoleChange": "Sa ei saa oma rolli muuta.",
       "inviteExpired": "See kutse on aegunud.",
-      "inviteAccepted": "See kutse on juba vastu võetud."
+      "inviteAccepted": "See kutse on juba vastu võetud.",
+      "childTeamsSummary": "Alammeeskonnad: {{teams}}"
     },
     "settingsOnWeb": {
       "title": "Organisatsiooni seaded veebis",
@@ -3863,6 +3864,14 @@
       "processingBlocked": "Töötlemine blokeeritud",
       "processingNeedsReview": "Töötlemine vajab ülevaatamist",
       "retryHint": "Proovib Kilo Passi oleku laadimist uuesti."
+    },
+    "memberChildOrgs": {
+      "description": "Määra see vanemliige alammeeskondadesse.",
+      "emptyDescription": "Sellel organisatsioonil pole veel alammeeskondi.",
+      "emptyTitle": "Alammeeskondi pole",
+      "permissionDenied": "Alammeeskondi saavad hallata ainult organisatsiooni omanik, administraator või arveldushaldur.",
+      "roleInChildTeam": "{{role}} alammeeskonnas",
+      "title": "Alammeeskonnad"
     }
   },
   "authErrors": {

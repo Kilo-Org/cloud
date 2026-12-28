@@ -3748,7 +3748,8 @@
       "ownerAuthority": "Mā te rangatira anake o te rōpū e taea te whakahaere i ngā rangatira.",
       "ownRoleChange": "Kāore e taea e koe te huri i tō ake tūranga.",
       "inviteExpired": "Kua pau te wā o tēnei pōwhiri.",
-      "inviteAccepted": "Kua whakaaetia kētia tēnei pōwhiri."
+      "inviteAccepted": "Kua whakaaetia kētia tēnei pōwhiri.",
+      "childTeamsSummary": "Ngā kapa tamariki: {{teams}}"
     },
     "settingsOnWeb": {
       "title": "Ngā tautuhinga rōpū i te ipurangi",
@@ -3863,6 +3864,14 @@
       "processingBlocked": "Kua āraitia te tukatuka",
       "processingNeedsReview": "Me arotake te tukatuka",
       "retryHint": "Ka whakamātau anō ki te uta i te tūnga Kilo Pass."
+    },
+    "memberChildOrgs": {
+      "description": "Tautapahia tēnei mema matua ki ngā kapa tamariki.",
+      "emptyDescription": "Kāore anō he kapa tamariki a tēnei rōpū.",
+      "emptyTitle": "Kāore he kapa tamariki",
+      "permissionDenied": "Mā te rangatira, te kaiwhakahaere, te kaiwhakahaere utu rānei o tētahi rōpū anake e taea te whakahaere i ngā kapa tamariki.",
+      "roleInChildTeam": "{{role}} i roto i te kapa tamariki",
+      "title": "Ngā kapa tamariki"
     }
   },
   "authErrors": {

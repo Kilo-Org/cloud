@@ -3748,7 +3748,8 @@
       "ownerAuthority": "Тек ұйым иесі ғана иелерді басқара алады.",
       "ownRoleChange": "Өз рөліңізді өзгерте алмайсыз.",
       "inviteExpired": "Бұл шақырудың мерзімі бітті.",
-      "inviteAccepted": "Бұл шақыру әлдеқашан қабылданған."
+      "inviteAccepted": "Бұл шақыру әлдеқашан қабылданған.",
+      "childTeamsSummary": "Еншілес топтар: {{teams}}"
     },
     "settingsOnWeb": {
       "title": "Вебтегі ұйым параметрлері",
@@ -3863,6 +3864,14 @@
       "processingBlocked": "Өңдеу бұғатталған",
       "processingNeedsReview": "Өңдеуді тексеру қажет",
       "retryHint": "Kilo Pass күйін жүктеуді қайталайды."
+    },
+    "memberChildOrgs": {
+      "description": "Бұл аталық мүшені еншілес топтарға тағайындаңыз.",
+      "emptyDescription": "Бұл ұйымда әлі еншілес топтар жоқ.",
+      "emptyTitle": "Еншілес топтар жоқ",
+      "permissionDenied": "Еншілес топтарды тек ұйымның иесі, әкімшісі немесе төлем менеджері басқара алады.",
+      "roleInChildTeam": "Еншілес топтағы {{role}}",
+      "title": "Еншілес топтар"
     }
   },
   "authErrors": {

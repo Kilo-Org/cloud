@@ -3820,7 +3820,8 @@
       "ownerAuthority": "Solo un proprietario dell'organizzazione può gestire i proprietari.",
       "ownRoleChange": "Non puoi modificare il tuo ruolo.",
       "inviteExpired": "Questo invito è scaduto.",
-      "inviteAccepted": "Questo invito è già stato accettato."
+      "inviteAccepted": "Questo invito è già stato accettato.",
+      "childTeamsSummary": "Team figli: {{teams}}"
     },
     "settingsOnWeb": {
       "title": "Impostazioni dell'organizzazione sul web",
@@ -3925,6 +3926,14 @@
       "processingNeedsReview": "Elaborazione da verificare",
       "retryHint": "Riprova a caricare lo stato di Kilo Pass.",
       "paidSeat_many": "{{displayCount}} posti acquistati"
+    },
+    "memberChildOrgs": {
+      "description": "Assegna questo membro padre ai team figli.",
+      "emptyDescription": "Questa organizzazione non ha ancora team figli.",
+      "emptyTitle": "Nessun team figlio",
+      "permissionDenied": "Solo un proprietario, un amministratore o un responsabile della fatturazione dell'organizzazione può gestire i team figli.",
+      "roleInChildTeam": "{{role}} nel team figlio",
+      "title": "Team figli"
     }
   },
   "feedback": {

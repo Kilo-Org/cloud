@@ -3748,7 +3748,8 @@
       "ownerAuthority": "Ni mmiliki wa shirika pekee anayeweza kusimamia wamiliki.",
       "ownRoleChange": "Huwezi kubadilisha jukumu lako mwenyewe.",
       "inviteExpired": "Mwaliko huu umeisha muda wake.",
-      "inviteAccepted": "Mwaliko huu tayari umekubaliwa."
+      "inviteAccepted": "Mwaliko huu tayari umekubaliwa.",
+      "childTeamsSummary": "Timu ndogo: {{teams}}"
     },
     "settingsOnWeb": {
       "title": "Mipangilio ya shirika kwenye wavuti",
@@ -3863,6 +3864,14 @@
       "processingBlocked": "Uchakataji umezuiliwa",
       "processingNeedsReview": "Uchakataji unahitaji ukaguzi",
       "retryHint": "Hujaribu tena kupakia hali ya Kilo Pass."
+    },
+    "memberChildOrgs": {
+      "description": "Weka mwanachama huyu mzazi kwenye timu ndogo.",
+      "emptyDescription": "Shirika hili bado halina timu ndogo.",
+      "emptyTitle": "Hakuna timu ndogo",
+      "permissionDenied": "Ni mmiliki, msimamizi, au msimamizi wa bili wa shirika pekee anayeweza kusimamia timu ndogo.",
+      "roleInChildTeam": "{{role}} katika timu ndogo",
+      "title": "Timu ndogo"
     }
   },
   "authErrors": {

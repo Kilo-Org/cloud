@@ -4024,7 +4024,8 @@
       "ownerAuthority": "لا يمكن إلا لمالك المؤسسة إدارة المالكين.",
       "ownRoleChange": "لا يمكنك تغيير دورك.",
       "inviteExpired": "انتهت صلاحية هذه الدعوة.",
-      "inviteAccepted": "تم قبول هذه الدعوة بالفعل."
+      "inviteAccepted": "تم قبول هذه الدعوة بالفعل.",
+      "childTeamsSummary": "الفرق التابعة: {{teams}}"
     },
     "settingsOnWeb": {
       "title": "إعدادات المؤسسة على الويب",
@@ -4135,6 +4136,14 @@
       "paidSeat_two": "مقعدان مدفوعان",
       "paidSeat_few": "{{displayCount}} مقاعد مدفوعة",
       "paidSeat_many": "{{displayCount}} مقعدًا مدفوعًا"
+    },
+    "memberChildOrgs": {
+      "description": "تعيين هذا العضو الرئيسي إلى الفرق التابعة.",
+      "emptyDescription": "لا توجد لدى هذه المؤسسة فرق تابعة بعد.",
+      "emptyTitle": "لا توجد فرق تابعة",
+      "permissionDenied": "يمكن فقط لمالك المؤسسة أو مشرفها أو مدير الفوترة فيها إدارة الفرق التابعة.",
+      "roleInChildTeam": "{{role}} في الفريق التابع",
+      "title": "الفرق التابعة"
     }
   },
   "feedback": {

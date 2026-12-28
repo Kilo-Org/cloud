@@ -3692,7 +3692,8 @@
       "ownerAuthority": "Ẹni tó ni àjọ nìkan ni ó lè ṣàkóso àwọn ẹni tó ni àjọ.",
       "ownRoleChange": "O kò lè yí ipò tirẹ padà.",
       "inviteExpired": "Ìkésíni yìí ti parí.",
-      "inviteAccepted": "A ti gba ìkésíni yìí."
+      "inviteAccepted": "A ti gba ìkésíni yìí.",
+      "childTeamsSummary": "Àwọn ẹgbẹ́ ọmọ: {{teams}}"
     },
     "settingsOnWeb": {
       "title": "Ààtò àjọ lórí wẹ́ẹ̀bù",
@@ -3806,6 +3807,14 @@
       "processingNeedsReview": "Ìmúṣẹ nílò àyẹ̀wò",
       "retryHint": "Ó tún gbìyànjú láti gbé ipò Kilo Pass wọlé.",
       "paidSeat_one": "ààyè {{displayCount}} tí a san owó rẹ̀"
+    },
+    "memberChildOrgs": {
+      "description": "Yàn ọmọ ẹgbẹ́ òbí yìí sí àwọn ẹgbẹ́ ọmọ.",
+      "emptyDescription": "Àjọ yìí kò tíì ní àwọn ẹgbẹ́ ọmọ.",
+      "emptyTitle": "Kò sí ẹgbẹ́ ọmọ",
+      "permissionDenied": "Ẹni tó ni àjọ, alákòóso tàbí olùṣàkóso ìsanwó nìkan ló lè ṣàkóso àwọn ẹgbẹ́ ọmọ.",
+      "roleInChildTeam": "{{role}} nínú ẹgbẹ́ ọmọ",
+      "title": "Àwọn ẹgbẹ́ ọmọ"
     }
   },
   "authErrors": {

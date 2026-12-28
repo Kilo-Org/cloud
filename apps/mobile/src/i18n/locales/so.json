@@ -3748,7 +3748,8 @@
       "ownerAuthority": "Kaliya milkiilaha ururka ayaa maamuli kara milkiilayaasha.",
       "ownRoleChange": "Ma beddeli kartid doorkaaga.",
       "inviteExpired": "Casuumaaddan waqtigeedii wuu dhammaaday.",
-      "inviteAccepted": "Casuumaaddan mar hore ayaa la aqbalay."
+      "inviteAccepted": "Casuumaaddan mar hore ayaa la aqbalay.",
+      "childTeamsSummary": "Kooxaha hoose: {{teams}}"
     },
     "settingsOnWeb": {
       "title": "Dejinta ururka ee shabakadda",
@@ -3863,6 +3864,14 @@
       "processingBlocked": "Habayntu waa la xannibay",
       "processingNeedsReview": "Habayntu waxay u baahan tahay dib-u-eegis",
       "retryHint": "Wuxuu mar kale isku dayaa inuu soo shubo xaaladda Kilo Pass."
+    },
+    "memberChildOrgs": {
+      "description": "U qoondee xubintan waalidka ah kooxaha hoose.",
+      "emptyDescription": "Ururkan weli ma laha kooxo hoose.",
+      "emptyTitle": "Ma jiraan kooxo hoose",
+      "permissionDenied": "Kaliya milkiilaha ururka, maamulaha ama maareeyaha biilasha ayaa maareyn kara kooxaha hoose.",
+      "roleInChildTeam": "{{role}} gudaha kooxda hoose",
+      "title": "Kooxaha hoose"
     }
   },
   "authErrors": {

@@ -3752,7 +3752,8 @@
       "ownerAuthority": "Nur ein Organisationsinhaber kann Inhaber verwalten.",
       "ownRoleChange": "Du kannst deine eigene Rolle nicht ändern.",
       "inviteExpired": "Diese Einladung ist abgelaufen.",
-      "inviteAccepted": "Diese Einladung wurde bereits angenommen."
+      "inviteAccepted": "Diese Einladung wurde bereits angenommen.",
+      "childTeamsSummary": "Unterteams: {{teams}}"
     },
     "settingsOnWeb": {
       "title": "Organisationseinstellungen im Web",
@@ -3855,6 +3856,14 @@
       "processingBlocked": "Verarbeitung blockiert",
       "processingNeedsReview": "Verarbeitung muss geprüft werden",
       "retryHint": "Lädt den Status von Kilo Pass erneut."
+    },
+    "memberChildOrgs": {
+      "description": "Weisen Sie dieses übergeordnete Mitglied den Unterteams zu.",
+      "emptyDescription": "Diese Organisation hat noch keine Unterteams.",
+      "emptyTitle": "Keine Unterteams",
+      "permissionDenied": "Nur Inhaber, Admins oder Abrechnungsmanager einer Organisation können Unterteams verwalten.",
+      "roleInChildTeam": "{{role}} im Unterteam",
+      "title": "Unterteams"
     }
   },
   "feedback": {

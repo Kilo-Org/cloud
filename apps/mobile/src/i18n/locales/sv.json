@@ -3748,7 +3748,8 @@
       "ownerAuthority": "Endast en organisationsägare kan hantera ägare.",
       "ownRoleChange": "Du kan inte ändra din egen roll.",
       "inviteExpired": "Den här inbjudan har gått ut.",
-      "inviteAccepted": "Den här inbjudan har redan accepterats."
+      "inviteAccepted": "Den här inbjudan har redan accepterats.",
+      "childTeamsSummary": "Barnteam: {{teams}}"
     },
     "settingsOnWeb": {
       "title": "Organisationsinställningar på webben",
@@ -3863,6 +3864,14 @@
       "processingBlocked": "Bearbetningen blockerad",
       "processingNeedsReview": "Bearbetningen kräver granskning",
       "retryHint": "Försöker läsa in Kilo Pass-status igen."
+    },
+    "memberChildOrgs": {
+      "description": "Tilldela den här överordnade medlemmen till barnteam.",
+      "emptyDescription": "Den här organisationen har inga barnteam än.",
+      "emptyTitle": "Inga barnteam",
+      "permissionDenied": "Endast en ägare, administratör eller faktureringsansvarig i en organisation kan hantera barnteam.",
+      "roleInChildTeam": "{{role}} i barnteam",
+      "title": "Barnteam"
     }
   },
   "authErrors": {

@@ -3816,7 +3816,8 @@
       "ownerAuthority": "Només un propietari de l'organització pot gestionar propietaris.",
       "ownRoleChange": "No pots canviar el teu propi rol.",
       "inviteExpired": "Aquesta invitació ha caducat.",
-      "inviteAccepted": "Aquesta invitació ja s'ha acceptat."
+      "inviteAccepted": "Aquesta invitació ja s'ha acceptat.",
+      "childTeamsSummary": "Equips filials: {{teams}}"
     },
     "settingsOnWeb": {
       "title": "Configuració de l'organització al web",
@@ -3933,6 +3934,14 @@
       "processingNeedsReview": "Cal revisar el processament",
       "retryHint": "Torna a provar de carregar l'estat de Kilo Pass.",
       "paidSeat_many": "{{displayCount}} llicències de pagament"
+    },
+    "memberChildOrgs": {
+      "description": "Assigna aquest membre principal als equips filials.",
+      "emptyDescription": "Aquesta organització encara no té equips filials.",
+      "emptyTitle": "No hi ha equips filials",
+      "permissionDenied": "Només un propietari, administrador o gestor de facturació d'una organització pot gestionar els equips filials.",
+      "roleInChildTeam": "{{role}} a l'equip filial",
+      "title": "Equips filials"
     }
   },
   "authErrors": {

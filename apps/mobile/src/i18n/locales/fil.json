@@ -3748,7 +3748,8 @@
       "ownerAuthority": "Ang may-ari lamang ng organisasyon ang maaaring mamahala ng mga may-ari.",
       "ownRoleChange": "Hindi mo maaaring baguhin ang iyong sariling tungkulin.",
       "inviteExpired": "Nag-expire na ang imbitasyong ito.",
-      "inviteAccepted": "Tinanggap na ang imbitasyong ito."
+      "inviteAccepted": "Tinanggap na ang imbitasyong ito.",
+      "childTeamsSummary": "Mga child team: {{teams}}"
     },
     "settingsOnWeb": {
       "title": "Mga setting ng organisasyon sa web",
@@ -3863,6 +3864,14 @@
       "processingBlocked": "Naharang ang pagproseso",
       "processingNeedsReview": "Kailangang suriin ang pagproseso",
       "retryHint": "Muling sinusubukang i-load ang status ng Kilo Pass."
+    },
+    "memberChildOrgs": {
+      "description": "Italaga ang parent member na ito sa mga child team.",
+      "emptyDescription": "Wala pang child team ang organisasyong ito.",
+      "emptyTitle": "Walang child team",
+      "permissionDenied": "Ang may-ari, admin o tagapamahala ng pagsingil lang ng organisasyon ang puwedeng pamahalaan ang mga child team.",
+      "roleInChildTeam": "{{role}} sa child team",
+      "title": "Mga child team"
     }
   },
   "authErrors": {

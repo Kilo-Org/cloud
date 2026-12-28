@@ -3884,7 +3884,8 @@
       "ownerAuthority": "Samo lastnik organizacije lahko upravlja z lastniki.",
       "ownRoleChange": "Svoje vloge ne morete spremeniti.",
       "inviteExpired": "To povabilo je poteklo.",
-      "inviteAccepted": "To povabilo je bilo že sprejeto."
+      "inviteAccepted": "To povabilo je bilo že sprejeto.",
+      "childTeamsSummary": "Podrejene ekipe: {{teams}}"
     },
     "settingsOnWeb": {
       "title": "Nastavitve organizacije na spletu",
@@ -4003,6 +4004,14 @@
       "retryHint": "Znova poskusi naložiti stanje naročnine Kilo Pass.",
       "paidSeat_two": "{{displayCount}} plačani uporabniški mesti",
       "paidSeat_few": "{{displayCount}} plačana uporabniška mesta"
+    },
+    "memberChildOrgs": {
+      "description": "Tega nadrejenega člana dodelite podrejenim ekipam.",
+      "emptyDescription": "Ta organizacija še nima podrejenih ekip.",
+      "emptyTitle": "Ni podrejenih ekip",
+      "permissionDenied": "Podrejene ekipe lahko upravlja samo lastnik organizacije, skrbnik ali skrbnik obračunavanja.",
+      "roleInChildTeam": "{{role}} v podrejeni ekipi",
+      "title": "Podrejene ekipe"
     }
   },
   "authErrors": {

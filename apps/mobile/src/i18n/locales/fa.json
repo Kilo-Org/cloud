@@ -3748,7 +3748,8 @@
       "ownerAuthority": "تنها مالک سازمان می‌تواند مالکان را مدیریت کند.",
       "ownRoleChange": "شما نمی‌توانید نقش خودتان را تغییر دهید.",
       "inviteExpired": "این دعوت‌نامه منقضی شده است.",
-      "inviteAccepted": "این دعوت‌نامه قبلاً پذیرفته شده است."
+      "inviteAccepted": "این دعوت‌نامه قبلاً پذیرفته شده است.",
+      "childTeamsSummary": "تیم‌های فرزند: {{teams}}"
     },
     "settingsOnWeb": {
       "title": "تنظیمات سازمان در وب",
@@ -3863,6 +3864,14 @@
       "processingBlocked": "پردازش متوقف شده است",
       "processingNeedsReview": "پردازش نیاز به بررسی دارد",
       "retryHint": "دوباره برای بارگذاری وضعیت Kilo Pass تلاش می‌کند."
+    },
+    "memberChildOrgs": {
+      "description": "این عضو سازمان والد را به تیم‌های فرزند اختصاص دهید.",
+      "emptyDescription": "این سازمان هنوز تیم فرزندی ندارد.",
+      "emptyTitle": "هیچ تیم فرزندی وجود ندارد",
+      "permissionDenied": "فقط مالک سازمان، مدیر یا مدیر صورتحساب می‌تواند تیم‌های فرزند را مدیریت کند.",
+      "roleInChildTeam": "{{role}} در تیم فرزند",
+      "title": "تیم‌های فرزند"
     }
   },
   "authErrors": {

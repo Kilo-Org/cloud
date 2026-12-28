@@ -19,6 +19,8 @@ import {
   getServiceFeeRollbackOverview,
   reconcileStaleServiceFeeRollbackClaims,
   serviceFeeRollbackIdempotencyKey,
+  type ServiceFeeRollbackReconcileResult,
+  type ServiceFeeRollbackRowResult,
   type ServiceFeeRollbackStripeClient,
 } from '@/lib/service-fees/rollback';
 
@@ -439,8 +441,9 @@ describe('executeServiceFeeRollbackBatch', () => {
     const pairReleased = new Promise<void>(resolve => {
       releasePair = resolve;
     });
+    let deadlineTimer: ReturnType<typeof setTimeout> | undefined;
     const deadline = new Promise<void>(resolve => {
-      setTimeout(resolve, 2_000);
+      deadlineTimer = setTimeout(resolve, 2_000);
     });
     const originalRetrieve = stripe.client.charges.retrieve;
     stripe.client.charges.retrieve = async (
@@ -459,7 +462,12 @@ describe('executeServiceFeeRollbackBatch', () => {
       }
     };
 
-    const results = await runBatch(stripe, candidates.length);
+    let results: ServiceFeeRollbackRowResult[];
+    try {
+      results = await runBatch(stripe, candidates.length);
+    } finally {
+      clearTimeout(deadlineTimer);
+    }
 
     expect(peakInFlight).toBeGreaterThan(1);
     expect(peakInFlight).toBeLessThanOrEqual(SERVICE_FEE_ROLLBACK_CONCURRENCY);
@@ -617,8 +625,9 @@ describe('reconcileStaleServiceFeeRollbackClaims', () => {
     const pairReleased = new Promise<void>(resolve => {
       releasePair = resolve;
     });
+    let deadlineTimer: ReturnType<typeof setTimeout> | undefined;
     const deadline = new Promise<void>(resolve => {
-      setTimeout(resolve, 2_000);
+      deadlineTimer = setTimeout(resolve, 2_000);
     });
     const originalList = stripe.client.refunds.list;
     stripe.client.refunds.list = (async (
@@ -636,11 +645,16 @@ describe('reconcileStaleServiceFeeRollbackClaims', () => {
       }
     }) as unknown as typeof stripe.client.refunds.list;
 
-    const results = await reconcileStaleServiceFeeRollbackClaims({
-      database: db,
-      stripe: stripe.client,
-      now: later(),
-    });
+    let results: ServiceFeeRollbackReconcileResult[];
+    try {
+      results = await reconcileStaleServiceFeeRollbackClaims({
+        database: db,
+        stripe: stripe.client,
+        now: later(),
+      });
+    } finally {
+      clearTimeout(deadlineTimer);
+    }
 
     expect(peakInFlight).toBeGreaterThan(1);
     expect(peakInFlight).toBeLessThanOrEqual(SERVICE_FEE_ROLLBACK_CONCURRENCY);

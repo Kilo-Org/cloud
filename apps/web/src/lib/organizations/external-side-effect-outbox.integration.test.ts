@@ -1,18 +1,27 @@
 import { randomUUID } from 'node:crypto';
-import { describe, test, expect } from '@jest/globals';
-import { and, asc, eq, inArray, sql } from 'drizzle-orm';
+import { describe, test, expect, jest } from '@jest/globals';
+import { and, asc, eq, inArray, sql, type SQL } from 'drizzle-orm';
 import { db } from '@kilocode/web-shared/lib/drizzle';
 import {
   external_side_effect_outbox,
   organization_invitations,
+  type ExternalSideEffectOutboxOperation,
+  type ExternalSideEffectOutboxPayload,
+  type ExternalSideEffectOutboxRow,
   type NewExternalSideEffectOutboxRow,
 } from '@kilocode/db/schema';
 import {
   claimDueKFactoryOrganizationErasures,
   cleanupInviteEmailOutbox,
   INVITE_EMAIL_OUTBOX_MAX_RETRY_BACKOFF_MS,
+  INVITE_EMAIL_OUTBOX_STALE_SENDING_WINDOW_MS,
   rearmFailedKFactoryOrganizationErasures,
+  reclaimStaleBotIdentityLinkPurges,
+  reclaimStaleInviteEmails,
+  reclaimStaleKFactoryOrganizationErasures,
+  reclaimStaleWebhookTriggerErasures,
   revokeInviteEmail,
+  type SideEffectOutboxDatabase,
 } from '@kilocode/db/external-side-effect-outbox';
 
 const LIVE_EXPIRES_AT = '2030-01-01T00:00:00.000Z';
@@ -1047,4 +1056,338 @@ describe('rearmFailedKFactoryOrganizationErasures operation scoping', () => {
       if (error !== rollback) throw error;
     }
   });
+});
+
+const CLOCK_SKEW_MS = 60 * 60 * 1000;
+
+const STALE_RECLAIM_OPERATIONS: readonly ExternalSideEffectOutboxOperation[] = [
+  'send_org_invite_email',
+  'purge_bot_identity_links',
+  'purge_webhook_triggers',
+  'purge_kfactory_organization',
+];
+
+type StaleReclaimCase = {
+  name: string;
+  operation: ExternalSideEffectOutboxOperation;
+  reclaim: (database: SideEffectOutboxDatabase) => Promise<ExternalSideEffectOutboxRow[]>;
+};
+
+const STALE_RECLAIM_CASES: StaleReclaimCase[] = [
+  {
+    name: 'invite email',
+    operation: 'send_org_invite_email',
+    reclaim: reclaimStaleInviteEmails,
+  },
+  {
+    name: 'bot identity link purge',
+    operation: 'purge_bot_identity_links',
+    reclaim: reclaimStaleBotIdentityLinkPurges,
+  },
+  {
+    name: 'webhook trigger erasure',
+    operation: 'purge_webhook_triggers',
+    reclaim: reclaimStaleWebhookTriggerErasures,
+  },
+  {
+    name: 'KFactory organization erasure',
+    operation: 'purge_kfactory_organization',
+    reclaim: reclaimStaleKFactoryOrganizationErasures,
+  },
+];
+
+function staleReclaimPayload(
+  operation: ExternalSideEffectOutboxOperation,
+  invitationId: string
+): ExternalSideEffectOutboxPayload {
+  switch (operation) {
+    case 'send_org_invite_email':
+      return { invitationId, redacted: true };
+    case 'purge_bot_identity_links':
+      return { userId: randomUUID() };
+    case 'purge_webhook_triggers':
+      return {
+        userId: randomUUID(),
+        personalTriggerIds: [randomUUID()],
+        organizationTriggers: [{ triggerId: randomUUID(), organizationId: randomUUID() }],
+      };
+    case 'purge_kfactory_organization':
+      return { organizationId: randomUUID() };
+  }
+  throw new Error(`Unexpected external side effect operation: ${String(operation)}`);
+}
+
+async function withSkewedApplicationClock<T>(nowMs: number, run: () => Promise<T>): Promise<T> {
+  jest.useFakeTimers({
+    now: nowMs,
+    doNotFake: [
+      'hrtime',
+      'nextTick',
+      'performance',
+      'queueMicrotask',
+      'requestAnimationFrame',
+      'cancelAnimationFrame',
+      'requestIdleCallback',
+      'cancelIdleCallback',
+      'setImmediate',
+      'clearImmediate',
+      'setInterval',
+      'clearInterval',
+      'setTimeout',
+      'clearTimeout',
+    ],
+  });
+  try {
+    return await run();
+  } finally {
+    jest.useRealTimers();
+  }
+}
+
+type ClaimedAtKind = 'just-before-cutoff' | 'exactly-at-cutoff' | 'just-after-cutoff' | 'null';
+
+type StaleReclaimFixture = {
+  key: string;
+  claimedAt: ClaimedAtKind;
+  row: NewExternalSideEffectOutboxRow;
+};
+
+describe('stale-reclaim-database-clock', () => {
+  for (const skew of [
+    { label: 'ahead of', offsetMs: CLOCK_SKEW_MS },
+    { label: 'behind', offsetMs: -CLOCK_SKEW_MS },
+  ]) {
+    for (const reclaimCase of STALE_RECLAIM_CASES) {
+      test(`reclaims ${reclaimCase.name} rows using the database clock with application time ${skew.label} it`, async () => {
+        const rollback = new Error('rollback transaction');
+
+        try {
+          await db.transaction(async tx => {
+            await tx.execute(
+              sql`CREATE TEMP TABLE external_side_effect_outbox (LIKE public.external_side_effect_outbox INCLUDING ALL) ON COMMIT DROP`
+            );
+
+            const { rows: nowRows } = await tx.execute<{ now: string }>(sql`SELECT now() AS now`);
+            const databaseNow = nowRows[0]?.now;
+            if (!databaseNow) throw new Error('database clock unavailable');
+            const databaseNowMs = new Date(databaseNow).getTime();
+            if (!Number.isFinite(databaseNowMs)) {
+              throw new Error('database clock did not parse to a valid timestamp');
+            }
+
+            const otherOperations = STALE_RECLAIM_OPERATIONS.filter(
+              operation => operation !== reclaimCase.operation
+            );
+            const invitationIds = {
+              justOlder: randomUUID(),
+              exactCutoff: randomUUID(),
+              justNewer: randomUUID(),
+              nullClaim: randomUUID(),
+              pendingStale: randomUUID(),
+              deliveredStale: randomUUID(),
+              failedStale: randomUUID(),
+              otherOperations: new Map(
+                otherOperations.map(operation => [operation, randomUUID()] as const)
+              ),
+            };
+
+            const fixtures: StaleReclaimFixture[] = [
+              {
+                key: 'just-older',
+                claimedAt: 'just-before-cutoff',
+                row: {
+                  operation: reclaimCase.operation,
+                  invitation_id: invitationIds.justOlder,
+                  payload: staleReclaimPayload(reclaimCase.operation, invitationIds.justOlder),
+                  status: 'sending',
+                  attempts: 2,
+                  next_attempt_at: NEXT_ATTEMPT_AT,
+                  last_error: 'stale-just-older',
+                },
+              },
+              {
+                key: 'exactly-at-cutoff',
+                claimedAt: 'exactly-at-cutoff',
+                row: {
+                  operation: reclaimCase.operation,
+                  invitation_id: invitationIds.exactCutoff,
+                  payload: staleReclaimPayload(reclaimCase.operation, invitationIds.exactCutoff),
+                  status: 'sending',
+                  attempts: 3,
+                  next_attempt_at: NEXT_ATTEMPT_AT,
+                  last_error: null,
+                },
+              },
+              {
+                key: 'just-newer',
+                claimedAt: 'just-after-cutoff',
+                row: {
+                  operation: reclaimCase.operation,
+                  invitation_id: invitationIds.justNewer,
+                  payload: staleReclaimPayload(reclaimCase.operation, invitationIds.justNewer),
+                  status: 'sending',
+                  attempts: 4,
+                  next_attempt_at: NEXT_ATTEMPT_AT,
+                  last_error: 'fresh-claim',
+                },
+              },
+              {
+                key: 'null-claim',
+                claimedAt: 'null',
+                row: {
+                  operation: reclaimCase.operation,
+                  invitation_id: invitationIds.nullClaim,
+                  payload: staleReclaimPayload(reclaimCase.operation, invitationIds.nullClaim),
+                  status: 'sending',
+                  attempts: 5,
+                  next_attempt_at: NEXT_ATTEMPT_AT,
+                  last_error: 'null-claim',
+                },
+              },
+              {
+                key: 'pending-stale-claim',
+                claimedAt: 'just-before-cutoff',
+                row: {
+                  operation: reclaimCase.operation,
+                  invitation_id: invitationIds.pendingStale,
+                  payload: staleReclaimPayload(reclaimCase.operation, invitationIds.pendingStale),
+                  status: 'pending',
+                  attempts: 1,
+                  next_attempt_at: NEXT_ATTEMPT_AT,
+                  last_error: 'pending-stale-claim',
+                },
+              },
+              {
+                key: 'delivered-stale-claim',
+                claimedAt: 'just-before-cutoff',
+                row: {
+                  operation: reclaimCase.operation,
+                  invitation_id: invitationIds.deliveredStale,
+                  payload: staleReclaimPayload(reclaimCase.operation, invitationIds.deliveredStale),
+                  status: 'delivered',
+                  attempts: 1,
+                  delivered_at: DELIVERED_AT,
+                  last_error: 'delivered-stale-claim',
+                },
+              },
+              {
+                key: 'failed-stale-claim',
+                claimedAt: 'just-before-cutoff',
+                row: {
+                  operation: reclaimCase.operation,
+                  invitation_id: invitationIds.failedStale,
+                  payload: staleReclaimPayload(reclaimCase.operation, invitationIds.failedStale),
+                  status: 'failed',
+                  attempts: 8,
+                  next_attempt_at: null,
+                  last_error: 'failed-stale-claim',
+                },
+              },
+              ...otherOperations.map((operation, index) => {
+                const invitationId = invitationIds.otherOperations.get(operation);
+                if (!invitationId) throw new Error(`missing fixture id for ${operation}`);
+                return {
+                  key: `other-${operation}`,
+                  claimedAt: 'just-before-cutoff' as const,
+                  row: {
+                    operation,
+                    invitation_id: invitationId,
+                    payload: staleReclaimPayload(operation, invitationId),
+                    status: 'sending' as const,
+                    attempts: index + 1,
+                    next_attempt_at: NEXT_ATTEMPT_AT,
+                    last_error: `other-${operation}`,
+                  },
+                };
+              }),
+            ];
+
+            await tx
+              .insert(external_side_effect_outbox)
+              .values(fixtures.map(fixture => fixture.row));
+
+            const updateClaimedAt = async (
+              claimedAt: Exclude<ClaimedAtKind, 'null'>,
+              value: SQL
+            ) => {
+              const ids = fixtures
+                .filter(fixture => fixture.claimedAt === claimedAt)
+                .map(fixture => fixture.row.invitation_id);
+              if (ids.length === 0) return;
+              await tx
+                .update(external_side_effect_outbox)
+                .set({ claimed_at: value })
+                .where(inArray(external_side_effect_outbox.invitation_id, ids));
+            };
+
+            await updateClaimedAt(
+              'just-before-cutoff',
+              sql`now() - (${INVITE_EMAIL_OUTBOX_STALE_SENDING_WINDOW_MS} * interval '1 millisecond') - interval '1 millisecond'`
+            );
+            await updateClaimedAt(
+              'exactly-at-cutoff',
+              sql`now() - (${INVITE_EMAIL_OUTBOX_STALE_SENDING_WINDOW_MS} * interval '1 millisecond')`
+            );
+            await updateClaimedAt(
+              'just-after-cutoff',
+              sql`now() - (${INVITE_EMAIL_OUTBOX_STALE_SENDING_WINDOW_MS} * interval '1 millisecond') + interval '1 millisecond'`
+            );
+
+            const loadRows = async () => {
+              const rows = await tx
+                .select()
+                .from(external_side_effect_outbox)
+                .orderBy(asc(external_side_effect_outbox.id));
+              return new Map(rows.map(row => [row.invitation_id, row] as const));
+            };
+            const keyByInvitationId = new Map(
+              fixtures.map(fixture => [fixture.row.invitation_id, fixture.key] as const)
+            );
+            const before = await loadRows();
+            expect(before.size).toBe(fixtures.length);
+
+            const reclaimed = await withSkewedApplicationClock(databaseNowMs + skew.offsetMs, () =>
+              reclaimCase.reclaim(tx)
+            );
+
+            const expectedReclaimedKeys = ['just-older', 'exactly-at-cutoff'];
+            const reclaimedKeys = reclaimed.map(
+              row => keyByInvitationId.get(row.invitation_id) ?? row.invitation_id
+            );
+            expect(reclaimedKeys.sort()).toEqual([...expectedReclaimedKeys].sort());
+
+            const after = await loadRows();
+            expect(after.size).toBe(fixtures.length);
+
+            for (const returnedRow of reclaimed) {
+              expect(after.get(returnedRow.invitation_id)).toEqual(returnedRow);
+            }
+
+            for (const fixture of fixtures) {
+              const beforeRow = before.get(fixture.row.invitation_id);
+              const afterRow = after.get(fixture.row.invitation_id);
+              if (!beforeRow || !afterRow) {
+                throw new Error(`missing fixture row for ${fixture.key}`);
+              }
+              if (expectedReclaimedKeys.includes(fixture.key)) {
+                expect(afterRow).toEqual({
+                  ...beforeRow,
+                  status: 'pending',
+                  claimed_at: null,
+                });
+              } else {
+                expect(afterRow).toEqual(beforeRow);
+              }
+            }
+
+            throw rollback;
+          });
+        } catch (error) {
+          if (error !== rollback) throw error;
+        } finally {
+          jest.useRealTimers();
+        }
+      });
+    }
+  }
 });

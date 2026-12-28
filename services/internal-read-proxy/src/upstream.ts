@@ -11,8 +11,12 @@ import {
 } from '@kilocode/worker-utils';
 import {
   INTERNAL_READ_PROXY_CREDENTIAL_PREFIX_PATTERN,
+  INTERNAL_READ_PROXY_JWT_PREFIX,
+  INTERNAL_READ_PROXY_POSTGRES_URL_PREFIX_SOURCE,
+  INTERNAL_READ_PROXY_PROVIDER_KEY_PATTERNS,
   INTERNAL_READ_PROXY_REDACTION_PLACEHOLDERS,
   INTERNAL_READ_PROXY_REQUEST_PREVIEW_MAX_CHARS,
+  INTERNAL_READ_PROXY_SENTRY_DSN_PATTERN_SOURCE,
   INTERNAL_READ_PROXY_TOKEN_PREFIX,
   INTERNAL_READ_PROXY_UPSTREAM_CREDENTIAL_PATTERNS,
   INTERNAL_READ_PROXY_UPSTREAM_CREDENTIAL_PREFIXES,
@@ -1239,6 +1243,20 @@ const UPSTREAM_CREDENTIAL_PREFIX_RE = new RegExp(
 );
 const IRP_TOKEN_PREFIX_GUARD_RE = new RegExp(IRP_TOKEN_PREFIX_LITERAL, 'i');
 const UTS_TOKEN_PREFIX_GUARD_RE = new RegExp(UTS_TOKEN_PREFIX_PATTERN, 'i');
+const JWT_PREFIX_LITERAL = escapeRegExpLiteral(INTERNAL_READ_PROXY_JWT_PREFIX);
+const OPENAI_KEY = INTERNAL_READ_PROXY_PROVIDER_KEY_PATTERNS.openai;
+const GITHUB_CLASSIC_KEY = INTERNAL_READ_PROXY_PROVIDER_KEY_PATTERNS.githubClassic;
+const GITHUB_FINE_GRAINED_KEY = INTERNAL_READ_PROXY_PROVIDER_KEY_PATTERNS.githubFineGrained;
+const OPENAI_KEY_PATTERN = new RegExp(OPENAI_KEY.source, 'g');
+const GITHUB_KEY_PATTERN = new RegExp(
+  `${GITHUB_CLASSIC_KEY.source}|${GITHUB_FINE_GRAINED_KEY.source}`,
+  'g'
+);
+const CREDENTIAL_URL_PATTERN = new RegExp(
+  `(?:${INTERNAL_READ_PROXY_POSTGRES_URL_PREFIX_SOURCE})[^\\s'"]+|${INTERNAL_READ_PROXY_SENTRY_DSN_PATTERN_SOURCE}`,
+  'gi'
+);
+const JWT_RUN_RE = new RegExp(`${JWT_PREFIX_LITERAL}[A-Za-z0-9_.-]+`, 'g');
 
 const SENSITIVE_TIERS: ReadonlyArray<PatternTier> = [
   {
@@ -1257,8 +1275,8 @@ const SENSITIVE_TIERS: ReadonlyArray<PatternTier> = [
     replacement: SECRET,
   },
   {
-    guard: text => text.indexOf('sk-') !== -1,
-    pattern: /sk-[A-Za-z0-9_-]{16,}/g,
+    guard: text => text.indexOf(OPENAI_KEY.prefix) !== -1,
+    pattern: OPENAI_KEY_PATTERN,
     replacement: SECRET,
   },
   {
@@ -1297,8 +1315,10 @@ const SENSITIVE_TIERS: ReadonlyArray<PatternTier> = [
     redact: redactBareSecretFields,
   },
   {
-    guard: text => text.indexOf('ghp_') !== -1 || text.indexOf('github_pat_') !== -1,
-    pattern: /ghp_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}/g,
+    guard: text =>
+      text.indexOf(GITHUB_CLASSIC_KEY.prefix) !== -1 ||
+      text.indexOf(GITHUB_FINE_GRAINED_KEY.prefix) !== -1,
+    pattern: GITHUB_KEY_PATTERN,
     replacement: SECRET,
   },
   {
@@ -1309,7 +1329,7 @@ const SENSITIVE_TIERS: ReadonlyArray<PatternTier> = [
   {
     guard: text => text.indexOf('://') !== -1,
     // Connection strings and Sentry DSNs (`https://<public key>@<host>/<project id>`).
-    pattern: /postgres(?:ql)?:\/\/[^\s'"]+|https?:\/\/[0-9a-f]+@[^/\s]+\/\d+/gi,
+    pattern: CREDENTIAL_URL_PATTERN,
     replacement: SECRET,
   },
   {
@@ -1339,21 +1359,19 @@ const SENSITIVE_TIERS: ReadonlyArray<PatternTier> = [
 // Linear-time JWT redactor: scans each `eyJ…` run once (no backtracking on adversarial input,
 // no payload-length cap, and catches identifier-prefixed embeddings like `jwt_eyJ…`) and redacts
 // 3-segment `header.payload.signature` tokens while preserving dotted suffixes such as `.json`.
-const JWT_RUN_RE = /eyJ[A-Za-z0-9_.-]+/g;
-
 function redactJwts(text: string): string {
   return text.replace(JWT_RUN_RE, run => {
     if (!run.includes('.')) return run;
     let out = '';
     let pos = 0;
     while (pos < run.length) {
-      if (run.startsWith('eyJ', pos)) {
+      if (run.startsWith(INTERNAL_READ_PROXY_JWT_PREFIX, pos)) {
         const firstDot = run.indexOf('.', pos);
         if (firstDot === -1) {
           out += run.slice(pos);
           break;
         }
-        if (firstDot >= pos + 4) {
+        if (firstDot >= pos + INTERNAL_READ_PROXY_JWT_PREFIX.length + 1) {
           const secondDot = run.indexOf('.', firstDot + 1);
           if (secondDot === -1) {
             out += run.slice(pos);
@@ -1372,7 +1390,7 @@ function redactJwts(text: string): string {
         pos = firstDot + 1;
         continue;
       }
-      const nextEyj = run.indexOf('eyJ', pos + 1);
+      const nextEyj = run.indexOf(INTERNAL_READ_PROXY_JWT_PREFIX, pos + 1);
       if (nextEyj === -1) {
         out += run.slice(pos);
         break;
@@ -1676,7 +1694,7 @@ export function utf8ByteLength(text: string): number {
 
 /** Replaces credentials, connection strings, DSNs, secret query values, and IP addresses. */
 export function redactCredentials(text: string): string {
-  let out = text.indexOf('eyJ') === -1 ? text : redactJwts(text);
+  let out = text.indexOf(INTERNAL_READ_PROXY_JWT_PREFIX) === -1 ? text : redactJwts(text);
   for (const tier of SENSITIVE_TIERS) {
     if (!tier.guard(out)) continue;
     out = 'redact' in tier ? tier.redact(out) : out.replace(tier.pattern, tier.replacement);

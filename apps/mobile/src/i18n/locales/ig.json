@@ -1603,6 +1603,11 @@
         "majority": "Ọtụtụ",
         "majorityDescription": "Na-egbochi njikọta naanị mgbe ọtụtụ ndị ọkachamara kọrọ nsogbu dị oké njọ."
       }
+    },
+    "autoResolveFixedThreads": {
+      "title": "Dozie eriri nyocha ndị e meziworo",
+      "githubSubtitle": "Mgbe nyocha ọzọ mechara gosi na e meziri ihe achọpụtara Kilo gara aga, dozie eriri nyocha ahụ. Nke a gụnyere nyocha aka nke na-ebipụta na PR. Eriri nwere nzaghachi, eriri sitere n'aka ndị odee ndị ọzọ, na ihe achọpụtara na-enweghị ihe akaebe doro anya na-anọgide mepere emepe.",
+      "gitlabSubtitle": "Mgbe nyocha ọzọ mechara gosi na e meziri ihe achọpụtara Kilo gara aga, dozie eriri nyocha ahụ. Naanị nyocha akpaka na-edozi eriri; nyocha aka na-ahapụ ha mepere emepe. Eriri nwere nzaghachi, eriri sitere n'aka ndị odee ndị ọzọ, na ihe achọpụtara na-enweghị ihe akaebe doro anya na-anọgide mepere emepe."
     }
   },
   "securityAgent": {

@@ -4315,6 +4315,8 @@ export const stytch_fingerprints = pgTable(
     index('idx_stytch_fingerprints_reasons_gin').using('gin', table.reasons),
     index('idx_verdict_action').on(table.verdict_action),
     index('idx_visitor_fingerprint').on(table.visitor_fingerprint),
+    index('idx_browser_fingerprint').on(table.browser_fingerprint).concurrently(),
+    index('idx_network_fingerprint').on(table.network_fingerprint).concurrently(),
   ]
 );
 

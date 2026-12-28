@@ -54,6 +54,25 @@ The daily run and a manual `infra` run share one STS policy, which allows one ac
 
 The schedule deliberately has no deduplication: while any root is not clean or the drift job did not succeed, the separate `notify` job posts one Slack message to the repository secret `DEPLOY_NOTIFY_SLACK_WEBHOOK_CI_URL`; a clean run posts nothing. The message has the repo label, the workflow run link, and one line per configured root; it contains no addresses and no artifacts are uploaded or downloaded. The notify job has no cloud credentials and only `contents: read`, and sharing `drift-notify.mjs` across repos uses `--label` and `--webhook-env`; `byok_lambda` obtains its webhook through the shared `.github/actions/sts-bundle` action. Pull requests, forks and manual runs never post or read the summary.
 
+## Change D1 read replication
+
+**Off until the infrastructure owner approves using the creation token for settings.** Creation is unchanged.
+
+1. Edit `infra/cloudflare_settings.auto.tfvars.json`. Change an existing database's value to `auto` or `disabled`.
+2. Open a pull request changing only this file.
+3. Get a code owner to review the final values, then merge.
+4. On `main`, run `infra-self-serve-apply.yml` with **settings** (the default, **create**, still creates resources).
+5. A different reviewer checks the full list of pending changes and approves `production-infra-apply`. The list compares declarations with state; the workflow checks Cloudflare after approval.
+
+The run refuses more than three updates, other changes, newer infrastructure on `main`, retries and live settings that differ from state. Cancel or reject any settings run waiting for approval before starting a new one.
+
+If a write is unconfirmed or Cloudflare differs from state:
+
+1. Run `infra-apply.yml` with root `infra` and mode `apply`. When Cloudflare already has the declared value, this repairs the state without writing to Cloudflare.
+2. If that run refuses an update, Cloudflare still has the old value. Start a new **settings** run.
+3. If both runs refuse, another merged change is also pending. Revert that change, repeat step 1, then merge it again.
+4. If the state has the declared value but Cloudflare has another one, ask an operator to set the declared value in Cloudflare.
+
 ## Self-serve Cloudflare resources (`infra/self-serve`)
 
 Engineers request a new D1 database, R2 bucket, KV namespace or Queue by editing one file: `infra/self-serve/resources.auto.tfvars.json`. Every field is required; `null` omits that optional provider attribute. Start from the example shape below and add only new entries (removing or changing an existing entry fails the check):

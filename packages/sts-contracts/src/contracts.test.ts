@@ -39,6 +39,7 @@ import {
   CALLER_DENIED_REASONS,
   RetryAfterSchema,
   STS_BUNDLE_HTTP_PATH,
+  SecretNameSchema,
   bundleResultHttpStatus,
 } from './bundle';
 import { CI_CALLER_DENIED_REASONS, RetryAfterSchema as CiRouteRetryAfterSchema } from './ci-route';
@@ -64,6 +65,8 @@ import {
   SECRET_CHANGE_REQUEST_ACTIVE_STATUSES,
   SECRET_CHANGE_REQUEST_STATUSES,
   SecretCrudResultSchema,
+  SecretFolderSchema,
+  SecretKeySchema,
   isActiveSecretChangeRequestStatus,
 } from './secret-crud';
 import { MintResultSchema } from './token';
@@ -604,6 +607,32 @@ describe('secret CRUD lifecycle contract', () => {
   it('re-exports the approver step-up window from service-names by identity', () => {
     expect(SecretCrudApproverStepUpMaxAgeSeconds).toBe(APPROVER_STEP_UP_MAX_AGE_SECONDS);
     expect(APPROVER_STEP_UP_MAX_AGE_SECONDS).toBe(600);
+  });
+
+  it('aliases SecretKeySchema to the canonical SecretNameSchema by identity', () => {
+    expect(SecretKeySchema).toBe(SecretNameSchema);
+    for (const valid of ['A', 'API_KEY', `${'A'.repeat(128)}`]) {
+      expect(SecretKeySchema.safeParse(valid).success).toBe(true);
+    }
+    for (const invalid of ['', 'api_key', '1KEY', `A${'A'.repeat(128)}`]) {
+      expect(SecretKeySchema.safeParse(invalid).success).toBe(false);
+    }
+  });
+
+  it('validates canonical secret folders using the shared workload-name pattern', () => {
+    for (const valid of ['/shared', `/workloads/${'a'.repeat(63)}`, '/ci/api-worker']) {
+      expect(SecretFolderSchema.safeParse(valid).success).toBe(true);
+    }
+    for (const invalid of [
+      '/',
+      '/shared/x',
+      '/workloads/',
+      `/workloads/${'a'.repeat(64)}`,
+      '/workloads/-bad',
+      '/ci/Upper',
+    ]) {
+      expect(SecretFolderSchema.safeParse(invalid).success).toBe(false);
+    }
   });
 
   it('classifies every lifecycle status as active or history through the shared predicate', () => {

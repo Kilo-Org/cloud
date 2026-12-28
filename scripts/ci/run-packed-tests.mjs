@@ -52,7 +52,13 @@ export function parsePackedRow(json) {
 
 export function computeKeys(
   row,
-  { os, arch, cwd = process.cwd(), keyFn = computeCheckCacheKey, scanFn = createCheckCacheKeyScan } = {}
+  {
+    os,
+    arch,
+    cwd = process.cwd(),
+    keyFn = computeCheckCacheKey,
+    scanFn = createCheckCacheKeyScan,
+  } = {}
 ) {
   // One shared repository scan for the whole bin; each key is exactly the
   // standalone key for that member (equivalence pinned in check-cache-key tests).
@@ -123,12 +129,22 @@ export const PACKED_WORKER_CAP = 4;
 // test writing to them could forge step outputs. No legacy workspace test
 // command reads them (the legacy steps run the same test commands, and the
 // workflow reads its own outputs outside the test process).
-const RUNNER_FILE_ENV = ['GITHUB_OUTPUT', 'GITHUB_ENV', 'GITHUB_PATH', 'GITHUB_STATE', 'GITHUB_STEP_SUMMARY'];
+const RUNNER_FILE_ENV = [
+  'GITHUB_OUTPUT',
+  'GITHUB_ENV',
+  'GITHUB_PATH',
+  'GITHUB_STATE',
+  'GITHUB_STEP_SUMMARY',
+];
 export function memberEnv(member, baseEnv, tmp) {
   const serial =
     member.name === 'event-service' ||
     (member.name === 'cloudflare-sts' && member.suite?.startsWith('node-'));
-  const env = { ...baseEnv, TMPDIR: tmp, VITEST_MAX_WORKERS: serial ? '1' : String(PACKED_WORKER_CAP) };
+  const env = {
+    ...baseEnv,
+    TMPDIR: tmp,
+    VITEST_MAX_WORKERS: serial ? '1' : String(PACKED_WORKER_CAP),
+  };
   for (const name of RUNNER_FILE_ENV) delete env[name];
   return env;
 }

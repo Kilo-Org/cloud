@@ -90,7 +90,10 @@ function setup(members, behaviour, extra = {}) {
       stderr: err,
       summaryPath: summary,
       outputPath: output,
-    commandResolver: resolver(behaviour), timeoutMs: extra.timeoutMs ?? 10000, graceMs: 200, closeGraceMs: 300,
+      commandResolver: resolver(behaviour),
+      timeoutMs: extra.timeoutMs ?? 10000,
+      graceMs: 200,
+      closeGraceMs: 300,
       keys: extra.keys ?? [],
       hits: extra.hits ?? [],
     },
@@ -272,7 +275,11 @@ test('decoded records retain logical identities and complete trailers', async ()
 
 test('a timed-out member that exits 0 on SIGTERM records failed, no receipt, no save', async () => {
   const keys = [{ key: 'k-grace', cacheable: true }];
-  const s = setup([member('grace-ws', 0)], { 'grace-ws': { graceful: true } }, { keys, hits: [false], timeoutMs: 400, records: true });
+  const s = setup(
+    [member('grace-ws', 0)],
+    { 'grace-ws': { graceful: true } },
+    { keys, hits: [false], timeoutMs: 400, records: true }
+  );
   const { exitCode, results } = await runPacked(s.args);
   assert.equal(exitCode, 1);
   assert.equal(results[0].status, 'timed-out');
@@ -286,7 +293,11 @@ test('a timed-out member that exits 0 on SIGTERM records failed, no receipt, no 
 });
 
 test('a helper holding stdout does not stall a passed member', async () => {
-  const s = setup([member('hold-ws', 0)], { 'hold-ws': { holdsStdout: true } }, { timeoutMs: 30000 });
+  const s = setup(
+    [member('hold-ws', 0)],
+    { 'hold-ws': { holdsStdout: true } },
+    { timeoutMs: 30000 }
+  );
   const started = Date.now();
   const { exitCode, results } = await runPacked(s.args);
   const elapsed = Date.now() - started;

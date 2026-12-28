@@ -28,6 +28,9 @@ on:
       deployment_url:
         description: 'Staged Vercel deployment URL'
         value: ${{ jobs.stage.outputs.deployment_url }}
+      source_sha:
+        description: 'Exact commit the staged deployment was built from'
+        value: ${{ jobs.stage.outputs.source_sha }}
 
 permissions:
   contents: read
@@ -55,6 +58,7 @@ jobs:
 
     outputs:
       deployment_url: ${{ steps.deploy.outputs.deployment_url }}
+      source_sha: ${{ steps.source.outputs.sha }}
 
     env:
       TARGET_ENVIRONMENT: ${{ inputs.target_environment }}
@@ -102,6 +106,15 @@ jobs:
           esac
           echo "policy_id=$policy_id" >> "$GITHUB_OUTPUT"
           echo "project_id_var=VERCEL_PROJECT_ID_$suffix" >> "$GITHUB_OUTPUT"
+
+      # The one source resolution for this job: the gate below, the checkout
+      # and the caller-visible output all carry this same commit.
+      - name: Resolve the source SHA
+        id: source
+        shell: bash
+        env:
+          SOURCE_SHA: ${{ inputs.source_sha || github.sha }}
+        run: echo "sha=$SOURCE_SHA" >> "$GITHUB_OUTPUT"
 
       # Exact-case classification: GitHub expression comparisons are
       # case-insensitive, so the raw variable value is classified in shell.

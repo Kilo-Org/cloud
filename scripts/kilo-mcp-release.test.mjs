@@ -467,7 +467,8 @@ test('the release jobs run on Blacksmith and use the pinned checkout', () => {
   const jobs = releaseWorkflow().jobs;
   for (const [name, count] of [
     ['prepare', 1],
-    ['tag', 2],
+    // Candidate, STS action, and the trusted deploy-gate side checkout.
+    ['tag', 3],
     ['publish', 1],
   ]) {
     assert.equal(jobs[name]['runs-on'], 'blacksmith-2vcpu-ubuntu-2404');
@@ -513,6 +514,9 @@ test('the release tag token is minted from STS only by the isolated tag job', ()
     assert.ok(
       step.uses === undefined ||
         step.uses === './.sts-github-app-token/.github/actions/sts-github-app-token' ||
+        // The deploy-gate reader also comes from a trusted workflow-commit
+        // side checkout, never from the deployed candidate.
+        step.uses === './.deploy-gate-trusted/.github/actions/require-deploy-gate' ||
         step.uses === blacksmithCheckout,
       `tag job must not use another action: ${step.uses}`
     );
@@ -520,7 +524,7 @@ test('the release tag token is minted from STS only by the isolated tag job', ()
       assert.doesNotMatch(step.run, /\b(pnpm|npm|yarn|wrangler|node)\b/, step.name);
     }
   }
-  assert.equal(tag.steps.length, 5);
+  assert.equal(tag.steps.length, 8);
   assert.equal(tag.outputs, undefined, 'no token leaves the job: the runner drops a masked output');
 
   // The local action executes its workspace copy, so it is checked out from main

@@ -370,7 +370,12 @@ test('only the isolated upload job reads the Cloud Agent Sentry bundle', () => {
   assert.equal(upload.permissions['id-token'], 'write');
   assert.equal(upload['continue-on-error'], true);
   assert.equal(caller.with.manual, "${{ inputs.worker != '' }}");
-  const [authorize, lookup, checkout, bundle, consume, warn] = upload.steps;
+  // The deploy gate steps (classify, trusted checkout, require) sit between the
+  // hand-off checkout and the bundle read; the remaining steps keep this order.
+  const [authorize, lookup, checkout, bundle, consume, warn] = upload.steps.filter(
+    step =>
+      !['Classify deploy gate mode', 'Checkout trusted deploy gate reader', 'Require deploy gate admission'].includes(step.name)
+  );
   assert.equal(authorize.name, 'Authorize manual deployment operator');
   assert.equal(authorize.if, 'inputs.manual');
   assert.equal(lookup.id, 'handoff');
@@ -405,8 +410,12 @@ test('Cloud Agent source maps still upload when a sibling matrix deployment fail
     }),
     true
   );
-  const [, lookup, checkout, bundle, consume] = workflow('cloud-agent-sentry-sourcemaps').jobs
-    .upload.steps;
+  const [, lookup, checkout, bundle, consume] = workflow(
+    'cloud-agent-sentry-sourcemaps'
+  ).jobs.upload.steps.filter(
+    step =>
+      !['Classify deploy gate mode', 'Checkout trusted deploy gate reader', 'Require deploy gate admission'].includes(step.name)
+  );
   const dir = mkdtempSync(join(tmpdir(), 'sentry-matrix-'));
   try {
     const output = join(dir, 'output');
@@ -971,8 +980,18 @@ test('deploy jobs use the pinned Blacksmith checkout and keep its required optio
     'The Vercel stage needs an unfiltered LFS checkout of the selected source'
   );
   const preflight = mobile.jobs.preflight.steps.filter(step => step.uses?.includes('/checkout@'));
-  assert.equal(preflight.length, 1, 'mobile preflight must check out once');
+  // The candidate checkout plus the trusted deploy-gate side checkout: exactly
+  // these two, and the candidate checkout keeps its exact settings.
+  assert.equal(preflight.length, 2, 'mobile preflight checks out the candidate and the trusted gate reader');
   assert.equal(preflight[0].with.lfs, true, 'mobile preflight still needs Git LFS objects');
+  assert.equal(preflight[1].name, 'Checkout trusted deploy gate reader');
+  assert.deepEqual(preflight[1].with, {
+    ref: '${{ github.sha }}',
+    path: '.deploy-gate-trusted',
+    'fetch-depth': 0,
+    filter: 'blob:none',
+    'persist-credentials': false,
+  });
 });
 
 test('change-detection gates keep blobs lazy with shallow CI checkouts', () => {
@@ -1329,13 +1348,17 @@ test('promotion re-admits the staged source at promotion time (red-after-staging
   assert.ok(pair.requireIndex < stepIndex(job, 'Promote Vercel deployment'));
   // Every in-repo caller passes the exact staged source, so promotion re-runs
   // the reader then; a newer red main holds it in the reader.
-  assert.equal(redeploy.jobs['promote-app'].with.source_sha, '${{ github.sha }}');
+  assert.equal(redeploy.jobs['promote-app'].with.source_sha, '${{ needs.stage-app.outputs.source_sha }}');
   assert.equal(redeploy.jobs['stage-app'].with.source_sha, '${{ github.sha }}');
-  assert.equal(secureProxy.jobs['promote-secure-proxy'].with.source_sha, '${{ github.sha }}');
+  assert.equal(secureProxy.jobs['promote-secure-proxy'].with.source_sha, '${{ needs.stage-secure-proxy.outputs.source_sha }}');
   assert.equal(secureProxy.jobs['stage-secure-proxy'].with.source_sha, '${{ github.sha }}');
-  for (const caller of ['promote-app', 'promote-ai-gateway']) {
-    assert.equal(production.jobs[caller].with.source_sha, '${{ needs.check-changes.outputs.target_sha }}', caller);
-  }
+  assert.equal(production.jobs['promote-app'].with.source_sha, '${{ needs.stage-app.outputs.source_sha }}');
+  assert.equal(production.jobs['promote-ai-gateway'].with.source_sha, '${{ needs.stage-ai-gateway.outputs.source_sha }}');
+  // The stage output is the one resolution the gate admits and the checkout uses.
+  const stageDoc = workflow('stage-vercel-deployment');
+  assert.equal(stageDoc.on.workflow_call.outputs.source_sha.value, '${{ jobs.stage.outputs.source_sha }}');
+  assert.equal(stageDoc.jobs.stage.outputs.source_sha, '${{ steps.source.outputs.sha }}');
+  assert.equal(stageDoc.jobs.stage.steps[stepIndex(stageDoc.jobs.stage, 'Resolve the source SHA')].env.SOURCE_SHA, gatePairs(stageDoc.jobs.stage)[0].require.with.sha);
   // Manual funnels: no credential job starts before the verify-main gate.
   assert.ok([redeploy.jobs['stage-app'].needs].flat().includes('verify-main'));
   assert.ok([secureProxy.jobs['sync-vercel-env'].needs].flat().includes('verify-main'));
@@ -1666,6 +1689,7 @@ test('ai-gateway deploys with each scheduled release and its promotion waits for
   ]);
   assert.deepEqual(promoteAiGateway.with, {
     deployment_url: '${{ needs.stage-ai-gateway.outputs.deployment_url }}',
+    source_sha: '${{ needs.stage-ai-gateway.outputs.source_sha }}',
     axiom_annotation_dataset: 'vercel',
     axiom_expected_project: 'kilocode-ai-gateway',
     vercel_cli_artifact: '${{ needs.vercel-cli.outputs.artifact }}',
@@ -2779,8 +2803,9 @@ test('production Worker changes use the deployment baseline', () => {
   const record = production.jobs['record-deployment'];
   assert.equal(record.permissions.deployments, 'write');
   assert.match(record.if, /needs\.deploy-workers\.result == 'success'/);
-  assert.match(record.steps[0].run, /scheduled-deploy-production/);
-  assert.equal(record.steps[0].env.SOURCE_SHA, '${{ needs.check-changes.outputs.target_sha }}');
+  const recordStep = record.steps.find(step => step.name === 'Record fully deployed production SHA');
+  assert.match(recordStep.run, /scheduled-deploy-production/);
+  assert.equal(recordStep.env.SOURCE_SHA, '${{ needs.check-changes.outputs.target_sha }}');
 });
 
 test('Worker detection and deploy run beside the Vercel chain', () => {
@@ -8559,7 +8584,9 @@ test('proxy promotion follows recorded production and recovery cannot build a ca
     runInNewContext(build.if, { github, vars, inputs: { source_sha: 'candidate' } }),
     true
   );
-  assert.equal(build.steps[0].with.ref, '${{ inputs.source_sha }}');
+  // The first step classifies the deploy-gate mode; the candidate checkout that
+  // follows the gate still pins exactly the caller-provided source.
+  assert.ok(build.steps.some(step => step.with?.ref === '${{ inputs.source_sha }}'));
   assert.equal(proxy.permissions['id-token'], undefined);
   assert.equal(build.permissions, undefined);
   assert.equal(release.permissions['id-token'], 'write');

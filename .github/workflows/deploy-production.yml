@@ -276,7 +276,7 @@ jobs:
     uses: ./.github/workflows/promote-vercel-deployment.yml
     with:
       deployment_url: ${{ needs.stage-app.outputs.deployment_url }}
-      source_sha: ${{ needs.check-changes.outputs.target_sha }}
+      source_sha: ${{ needs.stage-app.outputs.source_sha }}
       axiom_annotation_dataset: kilocode-app
       vercel_cli_artifact: ${{ needs.vercel-cli.outputs.artifact }}
       vercel_cli_sha256: ${{ needs.vercel-cli.outputs.sha256 }}
@@ -304,7 +304,7 @@ jobs:
     uses: ./.github/workflows/promote-vercel-deployment.yml
     with:
       deployment_url: ${{ needs.stage-ai-gateway.outputs.deployment_url }}
-      source_sha: ${{ needs.check-changes.outputs.target_sha }}
+      source_sha: ${{ needs.stage-ai-gateway.outputs.source_sha }}
       # The gateway has no dedicated Axiom dataset. Its logs reach Axiom through
       # the Axiom Vercel integration's drain, which feeds the shared `vercel`
       # dataset, so annotate promotes there.

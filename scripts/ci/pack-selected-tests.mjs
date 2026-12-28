@@ -31,16 +31,25 @@ function range(prefix, count) {
   return Array.from({ length: count }, (_, i) => `${prefix}${i + 1}`);
 }
 
-const ALWAYS_ISOLATED = new Set(['@kilocode/harness-sdk', '@kilocode/github-egress', 'kilo-mcp', 'kilo-extension']);
+const ALWAYS_ISOLATED = new Set([
+  '@kilocode/harness-sdk',
+  '@kilocode/github-egress',
+  'kilo-mcp',
+  'kilo-extension',
+]);
 
 // Measured successful command-step durations (seconds) from the broad run.
 export const WEIGHTS = {};
 {
   const put = (name, suite, seconds) => (WEIGHTS[suite ? `${name}#${suite}` : name] = seconds);
   put('cloudflare-sts', 'mint', 61);
-  [29, 58, 68, 36, 52, 60, 59, 31, 33, 39, 59, 22].forEach((s, i) => put('cloudflare-sts', `rest-${i + 1}`, s));
+  [29, 58, 68, 36, 52, 60, 59, 31, 33, 39, 59, 22].forEach((s, i) =>
+    put('cloudflare-sts', `rest-${i + 1}`, s)
+  );
   [41, 46].forEach((s, i) => put('cloudflare-sts', `node-${i + 1}`, s));
-  [53, 27, 40, 40, 34, 61, 32, 40, 32, 44, 49, 23].forEach((s, i) => put('cloudflare-uts', `shard-${i + 1}`, s));
+  [53, 27, 40, 40, 34, 61, 32, 40, 32, 44, 49, 23].forEach((s, i) =>
+    put('cloudflare-uts', `shard-${i + 1}`, s)
+  );
   put('cloudflare-uts', 'repo-script', 80);
   [54, 88, 63, 21].forEach((s, i) => put('auto-routing-benchmark', `vitest-${i + 1}`, s));
   put('auto-routing-benchmark', 'deploy', 59);
@@ -49,17 +58,38 @@ export const WEIGHTS = {};
   put('cloudflare-session-sync', 'shard-2', 80);
   put('cloudflare-session-sync', 'scripts', 14);
   for (const [name, s] of Object.entries({
-    '@kilocode/db': 35, '@kilocode/cloud-agent-profile': 13, 'event-service': 31,
-    'cloudflare-ai-attribution': 5, '@kilocode/worker-utils': 29, 'cloudflare-audit-relay': 71,
-    'kilo-code-review-worker': 39, 'container-usage-meter': 5, 'auto-routing': 21,
-    'cloudflare-gmail-push': 6, 'cloudflare-git-token-service': 34, 'cloudflare-internal-read-proxy': 85,
-    'kiloclaw-billing': 11, 'cloudflare-model-eval-ingest': 6, kiloclaw: 36, 'cloudflare-o11y': 35,
-    notifications: 40, 'github-app-relay': 24, '@kilocode/sandbox-egress': 10,
-    'cloudflare-security-auto-analysis': 18, 'kiloclaw-inbound-email': 4, 'cloudflare-security-sync': 6,
-    'cloudflare-session-ingest': 63, 'cloudflare-models-health-check': 2, 'cloudflare-scim-sync': 3,
-    'cloudflare-usage-ingest': 24, 'user-data-export': 6, 'cloudflare-uts-feed': 16,
-    'cloudflare-webhook-agent-ingest': 13, 'cloudflare-web-health-check': 2,
-  })) put(name, null, s);
+    '@kilocode/db': 35,
+    '@kilocode/cloud-agent-profile': 13,
+    'event-service': 31,
+    'cloudflare-ai-attribution': 5,
+    '@kilocode/worker-utils': 29,
+    'cloudflare-audit-relay': 71,
+    'kilo-code-review-worker': 39,
+    'container-usage-meter': 5,
+    'auto-routing': 21,
+    'cloudflare-gmail-push': 6,
+    'cloudflare-git-token-service': 34,
+    'cloudflare-internal-read-proxy': 85,
+    'kiloclaw-billing': 11,
+    'cloudflare-model-eval-ingest': 6,
+    kiloclaw: 36,
+    'cloudflare-o11y': 35,
+    notifications: 40,
+    'github-app-relay': 24,
+    '@kilocode/sandbox-egress': 10,
+    'cloudflare-security-auto-analysis': 18,
+    'kiloclaw-inbound-email': 4,
+    'cloudflare-security-sync': 6,
+    'cloudflare-session-ingest': 63,
+    'cloudflare-models-health-check': 2,
+    'cloudflare-scim-sync': 3,
+    'cloudflare-usage-ingest': 24,
+    'user-data-export': 6,
+    'cloudflare-uts-feed': 16,
+    'cloudflare-webhook-agent-ingest': 13,
+    'cloudflare-web-health-check': 2,
+  }))
+    put(name, null, s);
 }
 
 export function logicalId(member) {
@@ -76,9 +106,28 @@ export function commandFor(member, scriptsFiles = null) {
   const shard = prefix => Number(suite.slice(prefix.length));
   if (name === 'cloudflare-sts') {
     if (suite === 'mint')
-      return ['pnpm', '--filter', name, 'run', 'test:workers', 'test/worker/mint-core.test.ts', 'test/worker/mint-policy.test.ts', 'test/worker/mint-ci.test.ts', 'test/worker/mint-refusals.test.ts'];
+      return [
+        'pnpm',
+        '--filter',
+        name,
+        'run',
+        'test:workers',
+        'test/worker/mint-core.test.ts',
+        'test/worker/mint-policy.test.ts',
+        'test/worker/mint-ci.test.ts',
+        'test/worker/mint-refusals.test.ts',
+      ];
     if (suite?.startsWith('rest-'))
-      return ['pnpm', '--filter', name, 'run', 'test:workers', '--exclude', 'test/worker/mint-*.test.ts', `--shard=${shard('rest-')}/12`];
+      return [
+        'pnpm',
+        '--filter',
+        name,
+        'run',
+        'test:workers',
+        '--exclude',
+        'test/worker/mint-*.test.ts',
+        `--shard=${shard('rest-')}/12`,
+      ];
     if (suite?.startsWith('node-'))
       return ['pnpm', '--filter', name, 'run', 'test:node', `--shard=${shard('node-')}/2`];
   }
@@ -86,7 +135,22 @@ export function commandFor(member, scriptsFiles = null) {
     if (suite?.startsWith('shard-'))
       return ['pnpm', '--filter', name, 'run', 'test:workers', `--shard=${shard('shard-')}/12`];
     if (suite === 'repo-script')
-      return ['pnpm', '--filter', name, 'exec', 'vitest', 'run', '--config', 'vitest.node.config.ts', '--project', 'unit', '--project', 'repo', '--project', 'script'];
+      return [
+        'pnpm',
+        '--filter',
+        name,
+        'exec',
+        'vitest',
+        'run',
+        '--config',
+        'vitest.node.config.ts',
+        '--project',
+        'unit',
+        '--project',
+        'repo',
+        '--project',
+        'script',
+      ];
   }
   if (name === 'auto-routing-benchmark') {
     if (suite?.startsWith('vitest-'))
@@ -100,7 +164,8 @@ export function commandFor(member, scriptsFiles = null) {
       return ['pnpm', '--filter', name, 'exec', 'vitest', 'run', `--shard=${shard('shard-')}/2`];
     if (suite === 'scripts') {
       const files = scriptsFiles ?? defaultSessionSyncScripts();
-      if (files.length === 0) throw new Error('cloudflare-session-sync#scripts matched no script test files');
+      if (files.length === 0)
+        throw new Error('cloudflare-session-sync#scripts matched no script test files');
       return ['node', '--test', ...files];
     }
   }
@@ -110,9 +175,12 @@ export function commandFor(member, scriptsFiles = null) {
 function defaultSessionSyncScripts() {
   try {
     return readdirSync('services/session-sync/scripts')
-      .filter(f => f.endsWith('.test.mjs')).sort()
+      .filter(f => f.endsWith('.test.mjs'))
+      .sort()
       .map(f => `services/session-sync/scripts/${f}`);
-  } catch { return []; }
+  } catch {
+    return [];
+  }
 }
 
 const ROW_KEYS = new Set(['name', 'dir', 'runner', 'suite', 'fast']);
@@ -120,13 +188,24 @@ export function validateRows(rows) {
   if (!Array.isArray(rows)) throw new Error('workspace matrix is not an array');
   const seen = new Set();
   for (const row of rows) {
-    if (!row || typeof row !== 'object' || Array.isArray(row)) throw new Error('malformed workspace row');
-    for (const key of Object.keys(row)) if (!ROW_KEYS.has(key)) throw new Error(`unexpected field ${key} in workspace row`);
+    if (!row || typeof row !== 'object' || Array.isArray(row))
+      throw new Error('malformed workspace row');
+    for (const key of Object.keys(row))
+      if (!ROW_KEYS.has(key)) throw new Error(`unexpected field ${key} in workspace row`);
     if (typeof row.name !== 'string' || !row.name) throw new Error('workspace row missing name');
-    if (typeof row.dir !== 'string' || !row.dir || row.dir.startsWith('/') || row.dir.includes('..')) throw new Error(`workspace row ${row.name} has invalid dir`);
-    if (typeof row.runner !== 'string' || !row.runner) throw new Error(`workspace row ${row.name} missing runner`);
-    if (row.suite !== undefined && (typeof row.suite !== 'string' || !row.suite)) throw new Error(`workspace row ${row.name} has invalid suite`);
-    if (row.fast !== undefined && row.fast !== true) throw new Error(`workspace row ${row.name} has invalid fast`);
+    if (
+      typeof row.dir !== 'string' ||
+      !row.dir ||
+      row.dir.startsWith('/') ||
+      row.dir.includes('..')
+    )
+      throw new Error(`workspace row ${row.name} has invalid dir`);
+    if (typeof row.runner !== 'string' || !row.runner)
+      throw new Error(`workspace row ${row.name} missing runner`);
+    if (row.suite !== undefined && (typeof row.suite !== 'string' || !row.suite))
+      throw new Error(`workspace row ${row.name} has invalid suite`);
+    if (row.fast !== undefined && row.fast !== true)
+      throw new Error(`workspace row ${row.name} has invalid fast`);
     const id = logicalId(row);
     if (seen.has(id)) throw new Error(`duplicate logical workspace row ${id}`);
     seen.add(id);
@@ -140,23 +219,39 @@ export function isPackable(member, ctx = {}) {
   if (ALWAYS_ISOLATED.has(member.name)) return false;
   if (member.name === 'cloudflare-session-ingest' && ctx.heartbeatResponsible) return false;
   const suites = SPECIAL_SUITES[member.name];
-  if (suites) { if (!member.suite || !suites.includes(member.suite)) return false; }
-  else if (member.suite) return false;
+  if (suites) {
+    if (!member.suite || !suites.includes(member.suite)) return false;
+  } else if (member.suite) return false;
   const runners = [ctx.runnerMedium, ctx.runnerDefault].filter(Boolean);
   if (runners.length && !runners.includes(member.runner)) return false;
-  try { commandFor(member, ['services/session-sync/scripts/x.test.mjs']); } catch { return false; }
+  try {
+    commandFor(member, ['services/session-sync/scripts/x.test.mjs']);
+  } catch {
+    return false;
+  }
   return true;
 }
 
 export function packingEnabled(env = process.env, warn = () => {}) {
   const value = env.CI_PACK_TESTS ?? '';
-  if (value !== '' && value !== 'on' && value !== 'off') { warn(`invalid CI_PACK_TESTS=${value}; using legacy matrix`); return false; }
+  if (value !== '' && value !== 'on' && value !== 'off') {
+    warn(`invalid CI_PACK_TESTS=${value}; using legacy matrix`);
+    return false;
+  }
   if (value !== 'on') return false;
   if (env.CI_PACK_FORCE_FULL === 'true' || env.FORCED_FULL === 'true') return false;
   return env.GITHUB_EVENT_NAME === 'pull_request' || env.GITHUB_EVENT_NAME === 'merge_group';
 }
 
-export function packMatrix(rows, { enabled = false, runnerMedium = 'blacksmith-4vcpu-ubuntu-2404', runnerDefault = 'blacksmith-2vcpu-ubuntu-2404', heartbeatResponsible = false } = {}) {
+export function packMatrix(
+  rows,
+  {
+    enabled = false,
+    runnerMedium = 'blacksmith-4vcpu-ubuntu-2404',
+    runnerDefault = 'blacksmith-2vcpu-ubuntu-2404',
+    heartbeatResponsible = false,
+  } = {}
+) {
   validateRows(rows);
   if (!enabled || rows.length === 0) return { matrix: rows, expected: {} };
   const ctx = { runnerMedium, runnerDefault, heartbeatResponsible };
@@ -165,25 +260,39 @@ export function packMatrix(rows, { enabled = false, runnerMedium = 'blacksmith-4
   if (eligible.length < 2) return { matrix: rows, expected: {} };
   const total = eligible.reduce((a, m) => a + weightFor(m), 0);
   const perWorkspace = new Map();
-  for (const m of eligible) perWorkspace.set(m.name, (perWorkspace.get(m.name) ?? 0) + weightFor(m));
+  for (const m of eligible)
+    perWorkspace.set(m.name, (perWorkspace.get(m.name) ?? 0) + weightFor(m));
   const largestWorkspace = Math.max(...perWorkspace.values());
-  const binCount = Math.min(MAX_BINS, Math.max(
-    Math.ceil(total / (2 * TARGET_LANE_SECONDS)),
-    Math.ceil(largestWorkspace / TARGET_LANE_SECONDS),
-    Math.ceil(eligible.length / MAX_MEMBERS_PER_BIN), 1));
-  if (binCount * MAX_MEMBERS_PER_BIN < eligible.length) throw new Error('eligible rows exceed packed bin capacity');
+  const binCount = Math.min(
+    MAX_BINS,
+    Math.max(
+      Math.ceil(total / (2 * TARGET_LANE_SECONDS)),
+      Math.ceil(largestWorkspace / TARGET_LANE_SECONDS),
+      Math.ceil(eligible.length / MAX_MEMBERS_PER_BIN),
+      1
+    )
+  );
+  if (binCount * MAX_MEMBERS_PER_BIN < eligible.length)
+    throw new Error('eligible rows exceed packed bin capacity');
   const bins = Array.from({ length: binCount }, () => ({ members: [], loads: [0, 0] }));
-  const sorted = [...eligible].sort((a, b) => weightFor(b) - weightFor(a) || (logicalId(a) < logicalId(b) ? -1 : logicalId(a) > logicalId(b) ? 1 : 0));
+  const sorted = [...eligible].sort(
+    (a, b) =>
+      weightFor(b) - weightFor(a) ||
+      (logicalId(a) < logicalId(b) ? -1 : logicalId(a) > logicalId(b) ? 1 : 0)
+  );
   for (const member of sorted) {
     const lanes = [];
-    bins.forEach((bin, bi) => { for (let lane = 0; lane < 2; lane++) lanes.push({ bi, lane, load: bin.loads[lane] }); });
+    bins.forEach((bin, bi) => {
+      for (let lane = 0; lane < 2; lane++) lanes.push({ bi, lane, load: bin.loads[lane] });
+    });
     lanes.sort((a, b) => a.load - b.load || a.bi - b.bi || a.lane - b.lane);
     const choice = lanes.find(({ bi, lane }) => {
       const bin = bins[bi];
       if (bin.members.length >= MAX_MEMBERS_PER_BIN) return false;
       return !bin.members.some(m => m.name === member.name && m.lane !== lane);
     });
-    if (!choice) throw new Error(`no lane can take ${logicalId(member)} without same-workspace parallelism`);
+    if (!choice)
+      throw new Error(`no lane can take ${logicalId(member)} without same-workspace parallelism`);
     bins[choice.bi].members.push({ ...member, lane: choice.lane });
     bins[choice.bi].loads[choice.lane] += weightFor(member);
   }
@@ -198,10 +307,13 @@ export function packMatrix(rows, { enabled = false, runnerMedium = 'blacksmith-4
   // predictedSeconds is a planner aid; the workflow matrix keeps it harmless.
   const matrix = [...packed, ...isolated];
   const flat = matrix.flatMap(r => (r.bin ? r.members.map(({ lane, ...m }) => m) : [r]));
-  const canon = list => list.map(m => JSON.stringify(Object.fromEntries(Object.entries(m).sort()))).sort();
-  if (JSON.stringify(canon(flat)) !== JSON.stringify(canon(rows))) throw new Error('packed plan does not preserve the logical matrix multiset');
+  const canon = list =>
+    list.map(m => JSON.stringify(Object.fromEntries(Object.entries(m).sort()))).sort();
+  if (JSON.stringify(canon(flat)) !== JSON.stringify(canon(rows)))
+    throw new Error('packed plan does not preserve the logical matrix multiset');
   const expected = {};
-  for (const row of packed) expected[`bin_${String(row.bin).padStart(2, '0')}`] = row.members.map(logicalId).join(',');
+  for (const row of packed)
+    expected[`bin_${String(row.bin).padStart(2, '0')}`] = row.members.map(logicalId).join(',');
   return { matrix, expected, bins: packed };
 }
 
@@ -220,7 +332,9 @@ if (process.argv[1] === fileURLToPath(import.meta.url)) {
   for await (const chunk of process.stdin) input += chunk;
   try {
     const { matrix, expected } = planFromEnv(JSON.parse(input || '[]'));
-    process.stdout.write(`matrix=${JSON.stringify(matrix)}\nexpected=${JSON.stringify(expected)}\n`);
+    process.stdout.write(
+      `matrix=${JSON.stringify(matrix)}\nexpected=${JSON.stringify(expected)}\n`
+    );
   } catch (error) {
     console.error(`::error::pack-selected-tests: ${error.message}`);
     process.exit(1);

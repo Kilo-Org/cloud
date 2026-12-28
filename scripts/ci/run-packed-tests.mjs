@@ -11,10 +11,18 @@ import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { computeCheckCacheKey } from './check-cache-key.mjs';
 import {
-  buildScriptCommandRecord, createExecutionRecordEmitter, createExecutionTreeResolver,
-  executionRecordsEnabled, flushOutput,
+  buildScriptCommandRecord,
+  createExecutionRecordEmitter,
+  createExecutionTreeResolver,
+  executionRecordsEnabled,
+  flushOutput,
 } from './execution-record.mjs';
-import { PACKED_CONCURRENCY, VENDOR_CONCURRENCY, commandFor, logicalId } from './pack-selected-tests.mjs';
+import {
+  PACKED_CONCURRENCY,
+  VENDOR_CONCURRENCY,
+  commandFor,
+  logicalId,
+} from './pack-selected-tests.mjs';
 
 export { PACKED_CONCURRENCY, VENDOR_CONCURRENCY };
 export const MEMBER_TIMEOUT_MS = 15 * 60 * 1000;
@@ -22,7 +30,14 @@ const MAX_MEMBERS = 9;
 
 export function parsePackedRow(json) {
   const row = typeof json === 'string' ? JSON.parse(json) : json;
-  if (!row || !Number.isInteger(row.bin) || row.bin < 1 || !Array.isArray(row.members) || row.members.length === 0 || row.members.length > MAX_MEMBERS)
+  if (
+    !row ||
+    !Number.isInteger(row.bin) ||
+    row.bin < 1 ||
+    !Array.isArray(row.members) ||
+    row.members.length === 0 ||
+    row.members.length > MAX_MEMBERS
+  )
     throw new Error('invalid packed row');
   const seen = new Set();
   for (const m of row.members) {
@@ -35,10 +50,15 @@ export function parsePackedRow(json) {
   return row;
 }
 
-export function computeKeys(row, { os, arch, cwd = process.cwd(), keyFn = computeCheckCacheKey } = {}) {
+export function computeKeys(
+  row,
+  { os, arch, cwd = process.cwd(), keyFn = computeCheckCacheKey } = {}
+) {
   // Sequential on purpose (<= the 2-concurrent ceiling); each key is exactly
   // the standalone key for that member.
-  return row.members.map(m => keyFn({ kind: 'test', target: m.name, shard: m.suite ?? '', os, arch, cwd }));
+  return row.members.map(m =>
+    keyFn({ kind: 'test', target: m.name, shard: m.suite ?? '', os, arch, cwd })
+  );
 }
 
 export function prepareMisses(row, keys, hits) {
@@ -53,50 +73,95 @@ export function prepareMisses(row, keys, hits) {
 
 const EXTRA_CLOSURES = {
   'auto-routing': ['auto-routing-benchmark...'],
-  'kilo-code-review-worker': ['cloudflare-sts...'], 'cloudflare-git-token-service': ['cloudflare-sts...'],
-  'github-app-relay': ['cloudflare-sts...'], 'cloudflare-scim-sync': ['cloudflare-sts...'], 'cloudflare-session-sync': ['cloudflare-sts...'],
-  kiloclaw: ['kiloclaw-controller...'], 'kilo-mcp': ['@kilocode/worker-utils...'],
+  'kilo-code-review-worker': ['cloudflare-sts...'],
+  'cloudflare-git-token-service': ['cloudflare-sts...'],
+  'github-app-relay': ['cloudflare-sts...'],
+  'cloudflare-scim-sync': ['cloudflare-sts...'],
+  'cloudflare-session-sync': ['cloudflare-sts...'],
+  kiloclaw: ['kiloclaw-controller...'],
+  'kilo-mcp': ['@kilocode/worker-utils...'],
   'cloudflare-o11y': ['cloudflare-internal-read-proxy...'],
   'cloudflare-session-ingest': ['notifications...', 'cloudflare-security-auto-analysis...'],
-  'cloudflare-sts': ['cloudflare-git-token-service...', 'kilo-chat...', 'cloudflare-session-ingest...', 'cloud-agent-next...', 'cloudflare-ai-attribution...', 'auto-routing-benchmark...', 'auto-routing...', 'kilo-code-review-worker...', 'cloudflare-scim-sync...', 'cloudflare-session-sync...', 'user-data-export...'],
-  '@kilocode/uts-contracts': ['@kilocode/app-shared...'], '@kilocode/worker-uts-auth': ['@kilocode/app-shared...'],
-  'cloudflare-uts': ['web...', 'cloudflare-sts...'], 'cloudflare-uts-feed': ['cloudflare-uts...'],
+  'cloudflare-sts': [
+    'cloudflare-git-token-service...',
+    'kilo-chat...',
+    'cloudflare-session-ingest...',
+    'cloud-agent-next...',
+    'cloudflare-ai-attribution...',
+    'auto-routing-benchmark...',
+    'auto-routing...',
+    'kilo-code-review-worker...',
+    'cloudflare-scim-sync...',
+    'cloudflare-session-sync...',
+    'user-data-export...',
+  ],
+  '@kilocode/uts-contracts': ['@kilocode/app-shared...'],
+  '@kilocode/worker-uts-auth': ['@kilocode/app-shared...'],
+  'cloudflare-uts': ['web...', 'cloudflare-sts...'],
+  'cloudflare-uts-feed': ['cloudflare-uts...'],
 };
 export function installFiltersFor(names) {
   const filters = [];
-  const add = f => { if (!filters.includes(f)) filters.push(f); };
-  for (const name of names) { add(`${name}...`); for (const extra of EXTRA_CLOSURES[name] ?? []) add(extra); }
+  const add = f => {
+    if (!filters.includes(f)) filters.push(f);
+  };
+  for (const name of names) {
+    add(`${name}...`);
+    for (const extra of EXTRA_CLOSURES[name] ?? []) add(extra);
+  }
   add('kilocode-monorepo');
   return filters;
 }
 
 export function memberEnv(member, baseEnv, tmp) {
-  const serial = member.name === 'event-service' || (member.name === 'cloudflare-sts' && member.suite?.startsWith('node-'));
+  const serial =
+    member.name === 'event-service' ||
+    (member.name === 'cloudflare-sts' && member.suite?.startsWith('node-'));
   return { ...baseEnv, TMPDIR: tmp, VITEST_MAX_WORKERS: serial ? '1' : '2' };
 }
 
 export async function runPacked({
-  row, keys = [], hits = [], env = process.env, cwd = process.cwd(),
+  row,
+  keys = [],
+  hits = [],
+  env = process.env,
+  cwd = process.cwd(),
   concurrency = env.PACKED_VENDOR_FALLBACK === '1' ? VENDOR_CONCURRENCY : PACKED_CONCURRENCY,
-  timeoutMs = MEMBER_TIMEOUT_MS, graceMs = 5000, commandResolver = m => commandFor(m),
-  stdout = process.stdout, stderr = process.stderr, summaryPath = env.GITHUB_STEP_SUMMARY,
-  outputPath = env.GITHUB_OUTPUT, onSignal = null,
+  timeoutMs = MEMBER_TIMEOUT_MS,
+  graceMs = 5000,
+  commandResolver = m => commandFor(m),
+  stdout = process.stdout,
+  stderr = process.stderr,
+  summaryPath = env.GITHUB_STEP_SUMMARY,
+  outputPath = env.GITHUB_OUTPUT,
+  onSignal = null,
 } = {}) {
   parsePackedRow(row);
   const results = new Map();
   const children = new Set();
   let cancelledSignal = null;
-  const killGroup = (child, signal) => { try { process.kill(-child.pid, signal); } catch { try { child.kill(signal); } catch {} } };
+  const killGroup = (child, signal) => {
+    try {
+      process.kill(-child.pid, signal);
+    } catch {
+      try {
+        child.kill(signal);
+      } catch {}
+    }
+  };
   const handleSignal = signal => {
     if (cancelledSignal) return;
     cancelledSignal = signal;
     for (const child of children) killGroup(child, 'SIGTERM');
-    setTimeout(() => { for (const child of children) killGroup(child, 'SIGKILL'); }, graceMs).unref?.();
+    setTimeout(() => {
+      for (const child of children) killGroup(child, 'SIGKILL');
+    }, graceMs).unref?.();
     onSignal?.(signal);
   };
   const onInt = () => handleSignal('SIGINT');
   const onTerm = () => handleSignal('SIGTERM');
-  process.on('SIGINT', onInt); process.on('SIGTERM', onTerm);
+  process.on('SIGINT', onInt);
+  process.on('SIGTERM', onTerm);
 
   const treeFor = createExecutionTreeResolver();
   const recordsEnabled = executionRecordsEnabled(env);
@@ -106,98 +171,208 @@ export async function runPacked({
     try {
       emitter ??= createExecutionRecordEmitter({ stream: stdout });
       const record = buildScriptCommandRecord({
-        name: logicalId(member), exitCode: result.status === 'passed' || result.status === 'cached' ? 0 : (result.exitCode ?? 1),
-        signal: result.signal ?? null, elapsedMs: result.durationMs ?? 0, output: result.output ?? '',
+        name: logicalId(member),
+        exitCode:
+          result.status === 'passed' || result.status === 'cached' ? 0 : (result.exitCode ?? 1),
+        signal: result.signal ?? null,
+        elapsedMs: result.durationMs ?? 0,
+        output: result.output ?? '',
         context: {
-          repoRoot: env.GITHUB_WORKSPACE ?? cwd, project: member.dir, variant: 'named-command',
-          shard: member.suite ?? null, job: 'workspace-tests', tree: treeFor(env.GITHUB_WORKSPACE ?? cwd),
-          profile: { runtime: 'node-script', configuration: 'named-command', toolchain: 'node', cache: result.status === 'cached' ? 'hit' : 'miss', fixture: 'none' },
-        }, env,
+          repoRoot: env.GITHUB_WORKSPACE ?? cwd,
+          project: member.dir,
+          variant: 'named-command',
+          shard: member.suite ?? null,
+          job: 'workspace-tests',
+          tree: treeFor(env.GITHUB_WORKSPACE ?? cwd),
+          profile: {
+            runtime: 'node-script',
+            configuration: 'named-command',
+            toolchain: 'node',
+            cache: result.status === 'cached' ? 'hit' : 'miss',
+            fixture: 'none',
+          },
+        },
+        env,
       });
       if (result.status === 'cached') record.status = 'skipped';
       await emitter.emit([record]);
-    } catch { /* best effort */ }
+    } catch {
+      /* best effort */
+    }
   }
 
   function runMember(member, index) {
     return new Promise(resolve => {
       const id = logicalId(member);
-      if (cancelledSignal) { const r = { id, status: 'cancelled', signal: cancelledSignal, durationMs: 0 }; results.set(id, r); return resolve(r); }
+      if (cancelledSignal) {
+        const r = { id, status: 'cancelled', signal: cancelledSignal, durationMs: 0 };
+        results.set(id, r);
+        return resolve(r);
+      }
       if (keys[index]?.cacheable && hits[index] === true) {
         const r = { id, status: 'cached', durationMs: 0, key: keys[index].key };
-        results.set(id, r); return resolve(r);
+        results.set(id, r);
+        return resolve(r);
       }
       const argv = commandResolver(member);
       const tmp = mkdtempSync(join(tmpdir(), 'packed-test-'));
       const started = Date.now();
       let child;
       try {
-        child = spawn(argv[0], argv.slice(1), { cwd, env: memberEnv(member, env, tmp), detached: true, stdio: ['ignore', 'pipe', 'pipe'] });
+        child = spawn(argv[0], argv.slice(1), {
+          cwd,
+          env: memberEnv(member, env, tmp),
+          detached: true,
+          stdio: ['ignore', 'pipe', 'pipe'],
+        });
       } catch (error) {
-        const r = { id, status: 'failed', exitCode: 1, durationMs: Date.now() - started, output: String(error) };
-        results.set(id, r); return resolve(r);
+        const r = {
+          id,
+          status: 'failed',
+          exitCode: 1,
+          durationMs: Date.now() - started,
+          output: String(error),
+        };
+        results.set(id, r);
+        return resolve(r);
       }
       children.add(child);
       const chunks = [];
       let timedOut = false;
-      const timer = setTimeout(() => { timedOut = true; killGroup(child, 'SIGTERM'); setTimeout(() => killGroup(child, 'SIGKILL'), graceMs).unref?.(); }, timeoutMs);
-      const prefix = data => { chunks.push(data); stdout.write(data); };
-      child.stdout?.on('data', prefix); child.stderr?.on('data', prefix);
+      const timer = setTimeout(() => {
+        timedOut = true;
+        killGroup(child, 'SIGTERM');
+        setTimeout(() => killGroup(child, 'SIGKILL'), graceMs).unref?.();
+      }, timeoutMs);
+      const prefix = data => {
+        chunks.push(data);
+        stdout.write(data);
+      };
+      child.stdout?.on('data', prefix);
+      child.stderr?.on('data', prefix);
       child.on('error', error => {
-        clearTimeout(timer); children.delete(child);
-        const r = { id, status: 'failed', exitCode: 1, durationMs: Date.now() - started, output: Buffer.concat(chunks).toString() + String(error) };
-        results.set(id, r); resolve(r);
+        clearTimeout(timer);
+        children.delete(child);
+        const r = {
+          id,
+          status: 'failed',
+          exitCode: 1,
+          durationMs: Date.now() - started,
+          output: Buffer.concat(chunks).toString() + String(error),
+        };
+        results.set(id, r);
+        resolve(r);
       });
       child.on('close', (code, signal) => {
-        clearTimeout(timer); children.delete(child);
+        clearTimeout(timer);
+        children.delete(child);
         const output = Buffer.concat(chunks).toString();
         let r;
-        if (cancelledSignal) r = { id, status: 'cancelled', signal: cancelledSignal, durationMs: Date.now() - started, output };
-        else if (timedOut) r = { id, status: 'timed-out', exitCode: code, signal, durationMs: Date.now() - started, output };
-        else if (code === 0 && !signal) r = { id, status: 'passed', exitCode: 0, durationMs: Date.now() - started, output };
-        else r = { id, status: 'failed', exitCode: code, signal, durationMs: Date.now() - started, output };
+        if (cancelledSignal)
+          r = {
+            id,
+            status: 'cancelled',
+            signal: cancelledSignal,
+            durationMs: Date.now() - started,
+            output,
+          };
+        else if (timedOut)
+          r = {
+            id,
+            status: 'timed-out',
+            exitCode: code,
+            signal,
+            durationMs: Date.now() - started,
+            output,
+          };
+        else if (code === 0 && !signal)
+          r = { id, status: 'passed', exitCode: 0, durationMs: Date.now() - started, output };
+        else
+          r = {
+            id,
+            status: 'failed',
+            exitCode: code,
+            signal,
+            durationMs: Date.now() - started,
+            output,
+          };
         if (keys[index]?.key) r.key = keys[index].key;
-        results.set(id, r); resolve(r);
+        results.set(id, r);
+        resolve(r);
       });
     });
   }
 
   const indexed = row.members.map((m, i) => ({ m, i }));
-  const lanes = concurrency === 1 ? [indexed] : [0, 1].map(lane => indexed.filter(({ m }) => m.lane === lane));
-  await Promise.all(lanes.map(async lane => {
-    for (const { m, i } of lane) {
-      const r = await runMember(m, i);
-      await emitRecord(m, r);
-      // Lane continues after ordinary failures/timeouts; only cancellation stops dispatch (handled in runMember).
-    }
-  }));
-  process.off('SIGINT', onInt); process.off('SIGTERM', onTerm);
+  const lanes =
+    concurrency === 1 ? [indexed] : [0, 1].map(lane => indexed.filter(({ m }) => m.lane === lane));
+  await Promise.all(
+    lanes.map(async lane => {
+      for (const { m, i } of lane) {
+        const r = await runMember(m, i);
+        await emitRecord(m, r);
+        // Lane continues after ordinary failures/timeouts; only cancellation stops dispatch (handled in runMember).
+      }
+    })
+  );
+  process.off('SIGINT', onInt);
+  process.off('SIGTERM', onTerm);
 
   const ordered = row.members.map(m => results.get(logicalId(m)));
   const anyFailure = ordered.some(r => !['passed', 'cached'].includes(r.status));
   // Marker files for independently savable successful misses.
   for (const [i, r] of ordered.entries()) {
     if (r.status === 'passed' && keys[i]?.cacheable && keys[i].key) {
-      try { mkdirSync(join(cwd, '.ci-check-cache'), { recursive: true }); writeFileSync(join(cwd, '.ci-check-cache', `${keys[i].key}.pass`), ''); } catch {}
+      try {
+        mkdirSync(join(cwd, '.ci-check-cache'), { recursive: true });
+        writeFileSync(join(cwd, '.ci-check-cache', `${keys[i].key}.pass`), '');
+      } catch {}
     }
   }
   const lines = ['| workspace | status | duration | cache |', '| --- | --- | ---: | --- |'];
   for (const r of ordered) {
-    lines.push(`| ${r.id} | ${r.status} | ${((r.durationMs ?? 0) / 1000).toFixed(1)}s | ${r.status === 'cached' ? 'hit' : 'miss'} |`);
-    if (!['passed', 'cached'].includes(r.status)) stderr.write(`::error::packed member ${r.id} ${r.status} exit=${r.exitCode ?? ''} signal=${r.signal ?? ''}\n`);
+    lines.push(
+      `| ${r.id} | ${r.status} | ${((r.durationMs ?? 0) / 1000).toFixed(1)}s | ${r.status === 'cached' ? 'hit' : 'miss'} |`
+    );
+    if (!['passed', 'cached'].includes(r.status))
+      stderr.write(
+        `::error::packed member ${r.id} ${r.status} exit=${r.exitCode ?? ''} signal=${r.signal ?? ''}\n`
+      );
   }
-  if (summaryPath) { try { appendFileSync(summaryPath, `### Packed bin ${row.bin}\n${lines.join('\n')}\n`); } catch {} }
+  if (summaryPath) {
+    try {
+      appendFileSync(summaryPath, `### Packed bin ${row.bin}\n${lines.join('\n')}\n`);
+    } catch {}
+  }
   const outputs = [];
-  ordered.forEach((r, i) => outputs.push(`save_${i + 1}=${r.status === 'passed' && keys[i]?.cacheable ? 'true' : 'false'}`));
-  if (!anyFailure && !cancelledSignal) outputs.push(`bin_${String(row.bin).padStart(2, '0')}=${ordered.map(r => r.id).join(',')}`);
-  if (outputPath) { try { appendFileSync(outputPath, outputs.join('\n') + '\n'); } catch {} } else stdout.write(outputs.join('\n') + '\n');
+  ordered.forEach((r, i) =>
+    outputs.push(`save_${i + 1}=${r.status === 'passed' && keys[i]?.cacheable ? 'true' : 'false'}`)
+  );
+  if (!anyFailure && !cancelledSignal)
+    outputs.push(`bin_${String(row.bin).padStart(2, '0')}=${ordered.map(r => r.id).join(',')}`);
+  if (outputPath) {
+    try {
+      appendFileSync(outputPath, outputs.join('\n') + '\n');
+    } catch {}
+  } else stdout.write(outputs.join('\n') + '\n');
   await flushOutput([stdout, stderr]).catch(() => {});
-  const exitCode = cancelledSignal === 'SIGINT' ? 130 : cancelledSignal === 'SIGTERM' ? 143 : anyFailure ? 1 : 0;
+  const exitCode =
+    cancelledSignal === 'SIGINT' ? 130 : cancelledSignal === 'SIGTERM' ? 143 : anyFailure ? 1 : 0;
   return { exitCode, results: ordered, cancelledSignal };
 }
 
-function parseList(value) { try { const v = JSON.parse(value || '[]'); return Array.isArray(v) ? v : []; } catch { return []; } }
-function writeOut(env, text) { if (env.GITHUB_OUTPUT) appendFileSync(env.GITHUB_OUTPUT, text); else process.stdout.write(text); }
+function parseList(value) {
+  try {
+    const v = JSON.parse(value || '[]');
+    return Array.isArray(v) ? v : [];
+  } catch {
+    return [];
+  }
+}
+function writeOut(env, text) {
+  if (env.GITHUB_OUTPUT) appendFileSync(env.GITHUB_OUTPUT, text);
+  else process.stdout.write(text);
+}
 
 export async function main(argv = process.argv.slice(2), env = process.env) {
   const mode = argv[0];
@@ -205,15 +380,24 @@ export async function main(argv = process.argv.slice(2), env = process.env) {
   if (mode === 'keys') {
     const keys = computeKeys(row, { os: env.CHECK_OS, arch: env.CHECK_ARCH });
     const out = [];
-    for (let i = 0; i < MAX_MEMBERS; i++) { out.push(`key_${i + 1}=${keys[i]?.key ?? ''}`, `cacheable_${i + 1}=${keys[i]?.cacheable ? 'true' : 'false'}`); }
+    for (let i = 0; i < MAX_MEMBERS; i++) {
+      out.push(
+        `key_${i + 1}=${keys[i]?.key ?? ''}`,
+        `cacheable_${i + 1}=${keys[i]?.cacheable ? 'true' : 'false'}`
+      );
+    }
     out.push(`keys=${JSON.stringify(keys)}`);
-    writeOut(env, out.join('\n') + '\n'); return 0;
+    writeOut(env, out.join('\n') + '\n');
+    return 0;
   }
   const keys = parseList(env.KEYS);
   const hits = parseList(env.HITS).map(v => v === true || v === 'true');
   if (mode === 'prepare') {
     const p = prepareMisses(row, keys, hits);
-    writeOut(env, `misses=${JSON.stringify(p.misses)}\ninstall_workspaces=${JSON.stringify(p.installWorkspaces)}\ninstall_filters=${JSON.stringify(p.installFilters)}\ninstall_required=${p.installRequired}\n`);
+    writeOut(
+      env,
+      `misses=${JSON.stringify(p.misses)}\ninstall_workspaces=${JSON.stringify(p.installWorkspaces)}\ninstall_filters=${JSON.stringify(p.installFilters)}\ninstall_required=${p.installRequired}\n`
+    );
     return 0;
   }
   if (mode === 'run') {
@@ -224,5 +408,11 @@ export async function main(argv = process.argv.slice(2), env = process.env) {
 }
 
 if (process.argv[1] === fileURLToPath(import.meta.url)) {
-  main().then(code => process.exit(code), error => { console.error(`::error::run-packed-tests: ${error.message}`); process.exit(1); });
+  main().then(
+    code => process.exit(code),
+    error => {
+      console.error(`::error::run-packed-tests: ${error.message}`);
+      process.exit(1);
+    }
+  );
 }

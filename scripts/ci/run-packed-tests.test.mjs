@@ -7,57 +7,136 @@ import { Writable } from 'node:stream';
 import { decodeExecutionRecordLines } from './execution-record.mjs';
 import { computeKeys, installFiltersFor, prepareMisses, runPacked } from './run-packed-tests.mjs';
 
-const sink = () => { const chunks = []; const s = new Writable({ write(c, _e, cb) { chunks.push(Buffer.from(c)); cb(); } }); s.text = () => Buffer.concat(chunks).toString(); return s; };
-const member = (name, lane, suite) => ({ name, dir: `services/${name}`, ...(suite ? { suite } : {}), runner: 'r', lane });
+const sink = () => {
+  const chunks = [];
+  const s = new Writable({
+    write(c, _e, cb) {
+      chunks.push(Buffer.from(c));
+      cb();
+    },
+  });
+  s.text = () => Buffer.concat(chunks).toString();
+  return s;
+};
+const member = (name, lane, suite) => ({
+  name,
+  dir: `services/${name}`,
+  ...(suite ? { suite } : {}),
+  runner: 'r',
+  lane,
+});
 // Real subprocess commands keyed by member name; each appends its name to $ORDER_FILE.
 function resolver(behaviour) {
   return m => {
     const b = behaviour[m.name] ?? behaviour['*'] ?? { code: 0 };
-    if (b.sleepChild) return ['node', '-e', `const{spawn}=require('child_process');const fs=require('fs');fs.appendFileSync(process.env.ORDER_FILE,'${m.name}\\n');const c=spawn('node',['-e','setTimeout(()=>{},30000)'],{stdio:'ignore'});fs.writeFileSync(process.env.ORDER_FILE+'.childpid',String(c.pid));setTimeout(()=>{},30000)`];
-    if (b.sleep) return ['node', '-e', `require('fs').appendFileSync(process.env.ORDER_FILE,'${m.name}\\n');setTimeout(()=>process.exit(${b.code ?? 0}),${b.sleep})`];
-    return ['node', '-e', `require('fs').appendFileSync(process.env.ORDER_FILE,'${m.name}\\n');process.exit(${b.code ?? 0})`];
+    if (b.sleepChild)
+      return [
+        'node',
+        '-e',
+        `const{spawn}=require('child_process');const fs=require('fs');fs.appendFileSync(process.env.ORDER_FILE,'${m.name}\\n');const c=spawn('node',['-e','setTimeout(()=>{},30000)'],{stdio:'ignore'});fs.writeFileSync(process.env.ORDER_FILE+'.childpid',String(c.pid));setTimeout(()=>{},30000)`,
+      ];
+    if (b.sleep)
+      return [
+        'node',
+        '-e',
+        `require('fs').appendFileSync(process.env.ORDER_FILE,'${m.name}\\n');setTimeout(()=>process.exit(${b.code ?? 0}),${b.sleep})`,
+      ];
+    return [
+      'node',
+      '-e',
+      `require('fs').appendFileSync(process.env.ORDER_FILE,'${m.name}\\n');process.exit(${b.code ?? 0})`,
+    ];
   };
 }
 function setup(members, behaviour, extra = {}) {
   const dir = mkdtempSync(join(tmpdir(), 'packed-run-'));
-  const order = join(dir, 'order.txt'); writeFileSync(order, '');
-  const out = sink(), err = sink();
-  const summary = join(dir, 'summary.md'), output = join(dir, 'out.txt');
-  return { dir, order, out, err, summary, output, args: {
-    row: { name: 'packed-01', bin: 1, runner: 'r', members }, cwd: dir,
-    env: { ...process.env, ORDER_FILE: order, CI_EXECUTION_RECORDS: extra.records ? '1' : '0', GITHUB_WORKSPACE: dir },
-    stdout: out, stderr: err, summaryPath: summary, outputPath: output,
-    commandResolver: resolver(behaviour), timeoutMs: extra.timeoutMs ?? 10000, graceMs: 200,
-    keys: extra.keys ?? [], hits: extra.hits ?? [],
-  } };
+  const order = join(dir, 'order.txt');
+  writeFileSync(order, '');
+  const out = sink(),
+    err = sink();
+  const summary = join(dir, 'summary.md'),
+    output = join(dir, 'out.txt');
+  return {
+    dir,
+    order,
+    out,
+    err,
+    summary,
+    output,
+    args: {
+      row: { name: 'packed-01', bin: 1, runner: 'r', members },
+      cwd: dir,
+      env: {
+        ...process.env,
+        ORDER_FILE: order,
+        CI_EXECUTION_RECORDS: extra.records ? '1' : '0',
+        GITHUB_WORKSPACE: dir,
+      },
+      stdout: out,
+      stderr: err,
+      summaryPath: summary,
+      outputPath: output,
+      commandResolver: resolver(behaviour),
+      timeoutMs: extra.timeoutMs ?? 10000,
+      graceMs: 200,
+      keys: extra.keys ?? [],
+      hits: extra.hits ?? [],
+    },
+  };
 }
 
 test('a failed first command cannot hide behind a passing final command', async () => {
-  const s = setup([member('a-ws', 0), member('b-ws', 0)], { 'a-ws': { code: 3 }, 'b-ws': { code: 0 } });
+  const s = setup([member('a-ws', 0), member('b-ws', 0)], {
+    'a-ws': { code: 3 },
+    'b-ws': { code: 0 },
+  });
   const { exitCode, results } = await runPacked(s.args);
   assert.equal(exitCode, 1);
-  assert.deepEqual(results.map(r => r.status), ['failed', 'passed']);
+  assert.deepEqual(
+    results.map(r => r.status),
+    ['failed', 'passed']
+  );
   assert.ok(!readFileSync(s.output, 'utf8').includes('bin_01='));
 });
 
 test('a failed command does not prevent later commands from running', async () => {
-  const s = setup([member('a-ws', 0), member('b-ws', 1), member('c-ws', 0)], { 'a-ws': { code: 1 } });
+  const s = setup([member('a-ws', 0), member('b-ws', 1), member('c-ws', 0)], {
+    'a-ws': { code: 1 },
+  });
   const { exitCode } = await runPacked(s.args);
   assert.equal(exitCode, 1);
-  assert.deepEqual(readFileSync(s.order, 'utf8').trim().split('\n').sort(), ['a-ws', 'b-ws', 'c-ws']);
+  assert.deepEqual(readFileSync(s.order, 'utf8').trim().split('\n').sort(), [
+    'a-ws',
+    'b-ws',
+    'c-ws',
+  ]);
   const summary = readFileSync(s.summary, 'utf8');
   for (const n of ['a-ws', 'b-ws', 'c-ws']) assert.ok(summary.includes(n), n);
 });
 
 test('mixed hits run only misses and save only successful misses', async () => {
-  const keys = [{ key: 'k-hit', cacheable: true }, { key: 'k-pass', cacheable: true }, { key: 'k-fail', cacheable: true }];
-  const s = setup([member('hit-ws', 0), member('pass-ws', 0), member('fail-ws', 1)], { 'fail-ws': { code: 2 } }, { keys, hits: [true, false, false] });
+  const keys = [
+    { key: 'k-hit', cacheable: true },
+    { key: 'k-pass', cacheable: true },
+    { key: 'k-fail', cacheable: true },
+  ];
+  const s = setup(
+    [member('hit-ws', 0), member('pass-ws', 0), member('fail-ws', 1)],
+    { 'fail-ws': { code: 2 } },
+    { keys, hits: [true, false, false] }
+  );
   const { exitCode, results } = await runPacked(s.args);
   assert.equal(exitCode, 1);
-  assert.deepEqual(results.map(r => r.status), ['cached', 'passed', 'failed']);
+  assert.deepEqual(
+    results.map(r => r.status),
+    ['cached', 'passed', 'failed']
+  );
   assert.ok(!readFileSync(s.order, 'utf8').includes('hit-ws'));
   const out = readFileSync(s.output, 'utf8');
-  assert.ok(out.includes('save_1=false') && out.includes('save_2=true') && out.includes('save_3=false'), out);
+  assert.ok(
+    out.includes('save_1=false') && out.includes('save_2=true') && out.includes('save_3=false'),
+    out
+  );
   assert.ok(existsSync(join(s.dir, '.ci-check-cache', 'k-pass.pass')));
   assert.ok(!existsSync(join(s.dir, '.ci-check-cache', 'k-fail.pass')));
   const prep = prepareMisses(s.args.row, keys, [true, false, false]);
@@ -66,7 +145,10 @@ test('mixed hits run only misses and save only successful misses', async () => {
 });
 
 test('all hits need no dependency installation', async () => {
-  const keys = [{ key: 'k1', cacheable: true }, { key: 'k2', cacheable: true }];
+  const keys = [
+    { key: 'k1', cacheable: true },
+    { key: 'k2', cacheable: true },
+  ];
   const s = setup([member('a-ws', 0), member('b-ws', 1)], {}, { keys, hits: [true, true] });
   assert.equal(prepareMisses(s.args.row, keys, [true, true]).installRequired, false);
   const { exitCode } = await runPacked(s.args);
@@ -77,12 +159,33 @@ test('all hits need no dependency installation', async () => {
 
 test('packed keys equal standalone keys including shard and uncacheable policy', () => {
   const calls = [];
-  const fakeKey = ({ target, shard }) => { calls.push([target, shard]); return { key: `${target}|${shard}`, cacheable: !(target === 'cloudflare-sts' && shard.startsWith('node-')) }; };
-  const row = { name: 'packed-01', bin: 1, members: [member('cloudflare-sts', 0, 'rest-3'), member('@kilocode/db', 1), member('cloudflare-sts', 0, 'node-1')] };
+  const fakeKey = ({ target, shard }) => {
+    calls.push([target, shard]);
+    return {
+      key: `${target}|${shard}`,
+      cacheable: !(target === 'cloudflare-sts' && shard.startsWith('node-')),
+    };
+  };
+  const row = {
+    name: 'packed-01',
+    bin: 1,
+    members: [
+      member('cloudflare-sts', 0, 'rest-3'),
+      member('@kilocode/db', 1),
+      member('cloudflare-sts', 0, 'node-1'),
+    ],
+  };
   const keys = computeKeys(row, { os: 'Linux', arch: 'X64', keyFn: fakeKey });
   // Each member computed with its own target+shard (never the first member's key reused).
-  assert.deepEqual(calls, [['cloudflare-sts', 'rest-3'], ['@kilocode/db', ''], ['cloudflare-sts', 'node-1']]);
-  assert.deepEqual(keys.map(k => k.key), ['cloudflare-sts|rest-3', '@kilocode/db|', 'cloudflare-sts|node-1']);
+  assert.deepEqual(calls, [
+    ['cloudflare-sts', 'rest-3'],
+    ['@kilocode/db', ''],
+    ['cloudflare-sts', 'node-1'],
+  ]);
+  assert.deepEqual(
+    keys.map(k => k.key),
+    ['cloudflare-sts|rest-3', '@kilocode/db|', 'cloudflare-sts|node-1']
+  );
   assert.equal(keys[2].cacheable, false);
 });
 
@@ -94,11 +197,22 @@ test('executor inputs invalidate test pass markers', async () => {
 
 test('packed installation equals the union of standalone miss closures', () => {
   const filters = installFiltersFor(['cloudflare-uts', 'cloudflare-o11y', 'cloudflare-uts']);
-  assert.deepEqual(filters, ['cloudflare-uts...', 'web...', 'cloudflare-sts...', 'cloudflare-o11y...', 'cloudflare-internal-read-proxy...', 'kilocode-monorepo']);
+  assert.deepEqual(filters, [
+    'cloudflare-uts...',
+    'web...',
+    'cloudflare-sts...',
+    'cloudflare-o11y...',
+    'cloudflare-internal-read-proxy...',
+    'kilocode-monorepo',
+  ]);
 });
 
 test('a timeout terminates descendants and continues the lane', async () => {
-  const s = setup([member('slow-ws', 0), member('next-ws', 0)], { 'slow-ws': { sleepChild: true } }, { timeoutMs: 600 });
+  const s = setup(
+    [member('slow-ws', 0), member('next-ws', 0)],
+    { 'slow-ws': { sleepChild: true } },
+    { timeoutMs: 600 }
+  );
   const { exitCode, results } = await runPacked(s.args);
   assert.equal(exitCode, 1);
   assert.equal(results[0].status, 'timed-out');
@@ -109,7 +223,11 @@ test('a timeout terminates descendants and continues the lane', async () => {
 });
 
 test('cancellation terminates both process groups without starting pending work', async () => {
-  const s = setup([member('a-ws', 0), member('b-ws', 1), member('c-ws', 0)], { '*': { sleep: 30000 } }, { timeoutMs: 60000 });
+  const s = setup(
+    [member('a-ws', 0), member('b-ws', 1), member('c-ws', 0)],
+    { '*': { sleep: 30000 } },
+    { timeoutMs: 60000 }
+  );
   const promise = runPacked(s.args);
   await new Promise(r => setTimeout(r, 500));
   process.emit('SIGTERM');
@@ -121,8 +239,15 @@ test('cancellation terminates both process groups without starting pending work'
 });
 
 test('decoded records retain logical identities and complete trailers', async () => {
-  const keys = [{ key: 'k1', cacheable: true }, { key: 'k2', cacheable: true }];
-  const s = setup([member('cloudflare-sts', 0, 'rest-3'), member('hit-ws', 1)], {}, { records: true, keys, hits: [false, true] });
+  const keys = [
+    { key: 'k1', cacheable: true },
+    { key: 'k2', cacheable: true },
+  ];
+  const s = setup(
+    [member('cloudflare-sts', 0, 'rest-3'), member('hit-ws', 1)],
+    {},
+    { records: true, keys, hits: [false, true] }
+  );
   const { exitCode } = await runPacked(s.args);
   assert.equal(exitCode, 0);
   const decoded = decodeExecutionRecordLines(s.out.text());
@@ -135,7 +260,10 @@ test('decoded records retain logical identities and complete trailers', async ()
 
 test('concurrency stays fixed regardless of host CPU count', async () => {
   const src = readFileSync(new URL('./run-packed-tests.mjs', import.meta.url), 'utf8');
-  assert.ok(!/availableParallelism\s*\(/.test(src), 'executor must never scale fan-out by CPU count');
+  assert.ok(
+    !/availableParallelism\s*\(/.test(src),
+    'executor must never scale fan-out by CPU count'
+  );
   // Behavioural: 4 members across 2 lanes, max simultaneous <= 2 via barrier file counting.
   const members = [member('a-ws', 0), member('b-ws', 1), member('c-ws', 0), member('d-ws', 1)];
   const s = setup(members, { '*': { sleep: 400 } });
@@ -143,5 +271,8 @@ test('concurrency stays fixed regardless of host CPU count', async () => {
   const { exitCode } = await runPacked(s.args);
   const elapsed = Date.now() - started;
   assert.equal(exitCode, 0);
-  assert.ok(elapsed >= 700, `two serial lane steps expected, got ${elapsed}ms (would be ~400ms if all 4 ran at once)`);
+  assert.ok(
+    elapsed >= 700,
+    `two serial lane steps expected, got ${elapsed}ms (would be ~400ms if all 4 ran at once)`
+  );
 });

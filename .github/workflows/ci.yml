@@ -3954,15 +3954,105 @@ jobs:
           CHECK_ARCH: ${{ runner.arch }}
         run: node scripts/ci/run-packed-tests.mjs keys >> "$GITHUB_OUTPUT"
 
-      - {name: Restore packed check cache 1, id: packed_cache_1, if: "${{ matrix.workspace.bin && steps.packed_keys.outputs.cacheable_1 == 'true' }}", uses: "actions/cache/restore@668228422ae6a00e4ad889ee87cd7109ec5666a7", with: {path: ".ci-check-cache/${{ steps.packed_keys.outputs.key_1 }}.pass", key: "${{ steps.packed_keys.outputs.key_1 }}"}}
-      - {name: Restore packed check cache 2, id: packed_cache_2, if: "${{ matrix.workspace.bin && steps.packed_keys.outputs.cacheable_2 == 'true' }}", uses: "actions/cache/restore@668228422ae6a00e4ad889ee87cd7109ec5666a7", with: {path: ".ci-check-cache/${{ steps.packed_keys.outputs.key_2 }}.pass", key: "${{ steps.packed_keys.outputs.key_2 }}"}}
-      - {name: Restore packed check cache 3, id: packed_cache_3, if: "${{ matrix.workspace.bin && steps.packed_keys.outputs.cacheable_3 == 'true' }}", uses: "actions/cache/restore@668228422ae6a00e4ad889ee87cd7109ec5666a7", with: {path: ".ci-check-cache/${{ steps.packed_keys.outputs.key_3 }}.pass", key: "${{ steps.packed_keys.outputs.key_3 }}"}}
-      - {name: Restore packed check cache 4, id: packed_cache_4, if: "${{ matrix.workspace.bin && steps.packed_keys.outputs.cacheable_4 == 'true' }}", uses: "actions/cache/restore@668228422ae6a00e4ad889ee87cd7109ec5666a7", with: {path: ".ci-check-cache/${{ steps.packed_keys.outputs.key_4 }}.pass", key: "${{ steps.packed_keys.outputs.key_4 }}"}}
-      - {name: Restore packed check cache 5, id: packed_cache_5, if: "${{ matrix.workspace.bin && steps.packed_keys.outputs.cacheable_5 == 'true' }}", uses: "actions/cache/restore@668228422ae6a00e4ad889ee87cd7109ec5666a7", with: {path: ".ci-check-cache/${{ steps.packed_keys.outputs.key_5 }}.pass", key: "${{ steps.packed_keys.outputs.key_5 }}"}}
-      - {name: Restore packed check cache 6, id: packed_cache_6, if: "${{ matrix.workspace.bin && steps.packed_keys.outputs.cacheable_6 == 'true' }}", uses: "actions/cache/restore@668228422ae6a00e4ad889ee87cd7109ec5666a7", with: {path: ".ci-check-cache/${{ steps.packed_keys.outputs.key_6 }}.pass", key: "${{ steps.packed_keys.outputs.key_6 }}"}}
-      - {name: Restore packed check cache 7, id: packed_cache_7, if: "${{ matrix.workspace.bin && steps.packed_keys.outputs.cacheable_7 == 'true' }}", uses: "actions/cache/restore@668228422ae6a00e4ad889ee87cd7109ec5666a7", with: {path: ".ci-check-cache/${{ steps.packed_keys.outputs.key_7 }}.pass", key: "${{ steps.packed_keys.outputs.key_7 }}"}}
-      - {name: Restore packed check cache 8, id: packed_cache_8, if: "${{ matrix.workspace.bin && steps.packed_keys.outputs.cacheable_8 == 'true' }}", uses: "actions/cache/restore@668228422ae6a00e4ad889ee87cd7109ec5666a7", with: {path: ".ci-check-cache/${{ steps.packed_keys.outputs.key_8 }}.pass", key: "${{ steps.packed_keys.outputs.key_8 }}"}}
-      - {name: Restore packed check cache 9, id: packed_cache_9, if: "${{ matrix.workspace.bin && steps.packed_keys.outputs.cacheable_9 == 'true' }}", uses: "actions/cache/restore@668228422ae6a00e4ad889ee87cd7109ec5666a7", with: {path: ".ci-check-cache/${{ steps.packed_keys.outputs.key_9 }}.pass", key: "${{ steps.packed_keys.outputs.key_9 }}"}}
+      - {
+          name: Restore packed check cache 1,
+          id: packed_cache_1,
+          if: "${{ matrix.workspace.bin && steps.packed_keys.outputs.cacheable_1 == 'true' }}",
+          uses: 'actions/cache/restore@668228422ae6a00e4ad889ee87cd7109ec5666a7',
+          with:
+            {
+              path: '.ci-check-cache/${{ steps.packed_keys.outputs.key_1 }}.pass',
+              key: '${{ steps.packed_keys.outputs.key_1 }}',
+            },
+        }
+      - {
+          name: Restore packed check cache 2,
+          id: packed_cache_2,
+          if: "${{ matrix.workspace.bin && steps.packed_keys.outputs.cacheable_2 == 'true' }}",
+          uses: 'actions/cache/restore@668228422ae6a00e4ad889ee87cd7109ec5666a7',
+          with:
+            {
+              path: '.ci-check-cache/${{ steps.packed_keys.outputs.key_2 }}.pass',
+              key: '${{ steps.packed_keys.outputs.key_2 }}',
+            },
+        }
+      - {
+          name: Restore packed check cache 3,
+          id: packed_cache_3,
+          if: "${{ matrix.workspace.bin && steps.packed_keys.outputs.cacheable_3 == 'true' }}",
+          uses: 'actions/cache/restore@668228422ae6a00e4ad889ee87cd7109ec5666a7',
+          with:
+            {
+              path: '.ci-check-cache/${{ steps.packed_keys.outputs.key_3 }}.pass',
+              key: '${{ steps.packed_keys.outputs.key_3 }}',
+            },
+        }
+      - {
+          name: Restore packed check cache 4,
+          id: packed_cache_4,
+          if: "${{ matrix.workspace.bin && steps.packed_keys.outputs.cacheable_4 == 'true' }}",
+          uses: 'actions/cache/restore@668228422ae6a00e4ad889ee87cd7109ec5666a7',
+          with:
+            {
+              path: '.ci-check-cache/${{ steps.packed_keys.outputs.key_4 }}.pass',
+              key: '${{ steps.packed_keys.outputs.key_4 }}',
+            },
+        }
+      - {
+          name: Restore packed check cache 5,
+          id: packed_cache_5,
+          if: "${{ matrix.workspace.bin && steps.packed_keys.outputs.cacheable_5 == 'true' }}",
+          uses: 'actions/cache/restore@668228422ae6a00e4ad889ee87cd7109ec5666a7',
+          with:
+            {
+              path: '.ci-check-cache/${{ steps.packed_keys.outputs.key_5 }}.pass',
+              key: '${{ steps.packed_keys.outputs.key_5 }}',
+            },
+        }
+      - {
+          name: Restore packed check cache 6,
+          id: packed_cache_6,
+          if: "${{ matrix.workspace.bin && steps.packed_keys.outputs.cacheable_6 == 'true' }}",
+          uses: 'actions/cache/restore@668228422ae6a00e4ad889ee87cd7109ec5666a7',
+          with:
+            {
+              path: '.ci-check-cache/${{ steps.packed_keys.outputs.key_6 }}.pass',
+              key: '${{ steps.packed_keys.outputs.key_6 }}',
+            },
+        }
+      - {
+          name: Restore packed check cache 7,
+          id: packed_cache_7,
+          if: "${{ matrix.workspace.bin && steps.packed_keys.outputs.cacheable_7 == 'true' }}",
+          uses: 'actions/cache/restore@668228422ae6a00e4ad889ee87cd7109ec5666a7',
+          with:
+            {
+              path: '.ci-check-cache/${{ steps.packed_keys.outputs.key_7 }}.pass',
+              key: '${{ steps.packed_keys.outputs.key_7 }}',
+            },
+        }
+      - {
+          name: Restore packed check cache 8,
+          id: packed_cache_8,
+          if: "${{ matrix.workspace.bin && steps.packed_keys.outputs.cacheable_8 == 'true' }}",
+          uses: 'actions/cache/restore@668228422ae6a00e4ad889ee87cd7109ec5666a7',
+          with:
+            {
+              path: '.ci-check-cache/${{ steps.packed_keys.outputs.key_8 }}.pass',
+              key: '${{ steps.packed_keys.outputs.key_8 }}',
+            },
+        }
+      - {
+          name: Restore packed check cache 9,
+          id: packed_cache_9,
+          if: "${{ matrix.workspace.bin && steps.packed_keys.outputs.cacheable_9 == 'true' }}",
+          uses: 'actions/cache/restore@668228422ae6a00e4ad889ee87cd7109ec5666a7',
+          with:
+            {
+              path: '.ci-check-cache/${{ steps.packed_keys.outputs.key_9 }}.pass',
+              key: '${{ steps.packed_keys.outputs.key_9 }}',
+            },
+        }
 
       - name: Prepare packed tests
         id: packed_prepare
@@ -4000,15 +4090,96 @@ jobs:
           CI_EXECUTION_RECORDS: ${{ vars.CI_EXECUTION_RECORDS }}
         run: node scripts/ci/run-packed-tests.mjs run
 
-      - {name: Save packed check cache 1, if: "${{ !cancelled() && matrix.workspace.bin && steps.packed_run.outputs.save_1 == 'true' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) }}", uses: "actions/cache/save@668228422ae6a00e4ad889ee87cd7109ec5666a7", with: {path: ".ci-check-cache/${{ steps.packed_keys.outputs.key_1 }}.pass", key: "${{ steps.packed_keys.outputs.key_1 }}"}}
-      - {name: Save packed check cache 2, if: "${{ !cancelled() && matrix.workspace.bin && steps.packed_run.outputs.save_2 == 'true' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) }}", uses: "actions/cache/save@668228422ae6a00e4ad889ee87cd7109ec5666a7", with: {path: ".ci-check-cache/${{ steps.packed_keys.outputs.key_2 }}.pass", key: "${{ steps.packed_keys.outputs.key_2 }}"}}
-      - {name: Save packed check cache 3, if: "${{ !cancelled() && matrix.workspace.bin && steps.packed_run.outputs.save_3 == 'true' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) }}", uses: "actions/cache/save@668228422ae6a00e4ad889ee87cd7109ec5666a7", with: {path: ".ci-check-cache/${{ steps.packed_keys.outputs.key_3 }}.pass", key: "${{ steps.packed_keys.outputs.key_3 }}"}}
-      - {name: Save packed check cache 4, if: "${{ !cancelled() && matrix.workspace.bin && steps.packed_run.outputs.save_4 == 'true' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) }}", uses: "actions/cache/save@668228422ae6a00e4ad889ee87cd7109ec5666a7", with: {path: ".ci-check-cache/${{ steps.packed_keys.outputs.key_4 }}.pass", key: "${{ steps.packed_keys.outputs.key_4 }}"}}
-      - {name: Save packed check cache 5, if: "${{ !cancelled() && matrix.workspace.bin && steps.packed_run.outputs.save_5 == 'true' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) }}", uses: "actions/cache/save@668228422ae6a00e4ad889ee87cd7109ec5666a7", with: {path: ".ci-check-cache/${{ steps.packed_keys.outputs.key_5 }}.pass", key: "${{ steps.packed_keys.outputs.key_5 }}"}}
-      - {name: Save packed check cache 6, if: "${{ !cancelled() && matrix.workspace.bin && steps.packed_run.outputs.save_6 == 'true' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) }}", uses: "actions/cache/save@668228422ae6a00e4ad889ee87cd7109ec5666a7", with: {path: ".ci-check-cache/${{ steps.packed_keys.outputs.key_6 }}.pass", key: "${{ steps.packed_keys.outputs.key_6 }}"}}
-      - {name: Save packed check cache 7, if: "${{ !cancelled() && matrix.workspace.bin && steps.packed_run.outputs.save_7 == 'true' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) }}", uses: "actions/cache/save@668228422ae6a00e4ad889ee87cd7109ec5666a7", with: {path: ".ci-check-cache/${{ steps.packed_keys.outputs.key_7 }}.pass", key: "${{ steps.packed_keys.outputs.key_7 }}"}}
-      - {name: Save packed check cache 8, if: "${{ !cancelled() && matrix.workspace.bin && steps.packed_run.outputs.save_8 == 'true' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) }}", uses: "actions/cache/save@668228422ae6a00e4ad889ee87cd7109ec5666a7", with: {path: ".ci-check-cache/${{ steps.packed_keys.outputs.key_8 }}.pass", key: "${{ steps.packed_keys.outputs.key_8 }}"}}
-      - {name: Save packed check cache 9, if: "${{ !cancelled() && matrix.workspace.bin && steps.packed_run.outputs.save_9 == 'true' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) }}", uses: "actions/cache/save@668228422ae6a00e4ad889ee87cd7109ec5666a7", with: {path: ".ci-check-cache/${{ steps.packed_keys.outputs.key_9 }}.pass", key: "${{ steps.packed_keys.outputs.key_9 }}"}}
+      - {
+          name: Save packed check cache 1,
+          if: "${{ !cancelled() && matrix.workspace.bin && steps.packed_run.outputs.save_1 == 'true' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) }}",
+          uses: 'actions/cache/save@668228422ae6a00e4ad889ee87cd7109ec5666a7',
+          with:
+            {
+              path: '.ci-check-cache/${{ steps.packed_keys.outputs.key_1 }}.pass',
+              key: '${{ steps.packed_keys.outputs.key_1 }}',
+            },
+        }
+      - {
+          name: Save packed check cache 2,
+          if: "${{ !cancelled() && matrix.workspace.bin && steps.packed_run.outputs.save_2 == 'true' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) }}",
+          uses: 'actions/cache/save@668228422ae6a00e4ad889ee87cd7109ec5666a7',
+          with:
+            {
+              path: '.ci-check-cache/${{ steps.packed_keys.outputs.key_2 }}.pass',
+              key: '${{ steps.packed_keys.outputs.key_2 }}',
+            },
+        }
+      - {
+          name: Save packed check cache 3,
+          if: "${{ !cancelled() && matrix.workspace.bin && steps.packed_run.outputs.save_3 == 'true' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) }}",
+          uses: 'actions/cache/save@668228422ae6a00e4ad889ee87cd7109ec5666a7',
+          with:
+            {
+              path: '.ci-check-cache/${{ steps.packed_keys.outputs.key_3 }}.pass',
+              key: '${{ steps.packed_keys.outputs.key_3 }}',
+            },
+        }
+      - {
+          name: Save packed check cache 4,
+          if: "${{ !cancelled() && matrix.workspace.bin && steps.packed_run.outputs.save_4 == 'true' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) }}",
+          uses: 'actions/cache/save@668228422ae6a00e4ad889ee87cd7109ec5666a7',
+          with:
+            {
+              path: '.ci-check-cache/${{ steps.packed_keys.outputs.key_4 }}.pass',
+              key: '${{ steps.packed_keys.outputs.key_4 }}',
+            },
+        }
+      - {
+          name: Save packed check cache 5,
+          if: "${{ !cancelled() && matrix.workspace.bin && steps.packed_run.outputs.save_5 == 'true' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) }}",
+          uses: 'actions/cache/save@668228422ae6a00e4ad889ee87cd7109ec5666a7',
+          with:
+            {
+              path: '.ci-check-cache/${{ steps.packed_keys.outputs.key_5 }}.pass',
+              key: '${{ steps.packed_keys.outputs.key_5 }}',
+            },
+        }
+      - {
+          name: Save packed check cache 6,
+          if: "${{ !cancelled() && matrix.workspace.bin && steps.packed_run.outputs.save_6 == 'true' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) }}",
+          uses: 'actions/cache/save@668228422ae6a00e4ad889ee87cd7109ec5666a7',
+          with:
+            {
+              path: '.ci-check-cache/${{ steps.packed_keys.outputs.key_6 }}.pass',
+              key: '${{ steps.packed_keys.outputs.key_6 }}',
+            },
+        }
+      - {
+          name: Save packed check cache 7,
+          if: "${{ !cancelled() && matrix.workspace.bin && steps.packed_run.outputs.save_7 == 'true' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) }}",
+          uses: 'actions/cache/save@668228422ae6a00e4ad889ee87cd7109ec5666a7',
+          with:
+            {
+              path: '.ci-check-cache/${{ steps.packed_keys.outputs.key_7 }}.pass',
+              key: '${{ steps.packed_keys.outputs.key_7 }}',
+            },
+        }
+      - {
+          name: Save packed check cache 8,
+          if: "${{ !cancelled() && matrix.workspace.bin && steps.packed_run.outputs.save_8 == 'true' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) }}",
+          uses: 'actions/cache/save@668228422ae6a00e4ad889ee87cd7109ec5666a7',
+          with:
+            {
+              path: '.ci-check-cache/${{ steps.packed_keys.outputs.key_8 }}.pass',
+              key: '${{ steps.packed_keys.outputs.key_8 }}',
+            },
+        }
+      - {
+          name: Save packed check cache 9,
+          if: "${{ !cancelled() && matrix.workspace.bin && steps.packed_run.outputs.save_9 == 'true' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) }}",
+          uses: 'actions/cache/save@668228422ae6a00e4ad889ee87cd7109ec5666a7',
+          with:
+            {
+              path: '.ci-check-cache/${{ steps.packed_keys.outputs.key_9 }}.pass',
+              key: '${{ steps.packed_keys.outputs.key_9 }}',
+            },
+        }
       - name: Mount pnpm store (warm)
         if: ${{ !matrix.workspace.bin && startsWith(runner.name, 'kwf-spot-') && (matrix.workspace.name != 'kilo-extension' || github.event_name == 'merge_group') && steps.check_cache.outputs.cache-hit != 'true' }}
         uses: ./.github/actions/pnpm-store

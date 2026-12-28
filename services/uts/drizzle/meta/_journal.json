@@ -1275,6 +1275,20 @@
       "when": 1800010400000,
       "tag": "0181_allow_account_erasure_cascade_deletes",
       "breakpoints": true
+    },
+    {
+      "idx": 182,
+      "version": "7",
+      "when": 1800010800000,
+      "tag": "0182_personal_pat_sso_provenance",
+      "breakpoints": true
+    },
+    {
+      "idx": 183,
+      "version": "7",
+      "when": 1800011200000,
+      "tag": "0183_personal_pat_sso_provenance_validate_and_backfill",
+      "breakpoints": true
     }
   ]
 }

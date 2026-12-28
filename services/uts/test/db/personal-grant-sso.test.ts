@@ -2,9 +2,12 @@ import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import { UTS_GRANT_TYPES, utsScopeEntry } from '@kilocode/uts-contracts';
 import type pg from 'pg';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
+import { identityStoreAccount } from '../../src/account/store';
 import { identityStoreAttestations } from '../../src/attest/store';
 import { IdentityStore } from '../../src/db/client';
 import { personalGrantRefOf } from '../../src/grants/personal-sso';
+import { lookupPatHash } from '../../src/pat/lookup';
+import { lookupPat } from '../../src/db/lookups';
 import {
   type DeviceContext,
   type ExchangeCodeInput,
@@ -934,5 +937,52 @@ describe('personal device-code exchange domain SSO', () => {
     expect(await racing.exchangeDeviceCode(deviceExchangeInput(code, grantId))).toMatchObject({
       outcome: 'issued',
     });
+  });
+
+  it('stamps SSO provenance on personal PATs created from an SSO browser session and passes enforce lookup under uts_app', async () => {
+    const { domain, proof } = ssoDomain();
+    const accountId = await insertAccountWithEmail(`pat-sso@${domain}`);
+    const session = await browserSession(accountId, proof);
+    const patClient = await db.connect('uts_pat_a');
+    try {
+      const accountStore = identityStoreAccount(new IdentityStore(app), authorityFixture.ports, {
+        personalDomainSsoMode: 'enforce',
+      });
+      const rawHash = sha256(token());
+      const created = await accountStore.createPat({
+        environment,
+        accountId,
+        grantId: session.id,
+        sessionKind: 'browser',
+        orgId: null,
+        name: 'SSO Personal PAT',
+        tokenHash: rawHash,
+        lastFour: 'Ab12',
+        scope: 'gateway:models.read',
+        lifetimeDays: 30,
+      });
+      expect(created.outcome).toBe('created');
+      if (created.outcome === 'created') {
+        expect(created.ssoOrg).toBe(proof.workosOrganizationId);
+      }
+
+      const patDb = new IdentityStore(patClient);
+      const lookup = await lookupPatHash(
+        rawHash.toString('hex'),
+        hash => lookupPat(patDb, hash),
+        10,
+        undefined,
+        Date.now(),
+        undefined,
+        authorityFixture.sso,
+        {
+          personalDomainSsoMode: 'enforce',
+          primaryEmailLookup: async () => `pat-sso@${domain}`,
+        }
+      );
+      expect(lookup.status).toBe('ok');
+    } finally {
+      await patClient.end();
+    }
   });
 });

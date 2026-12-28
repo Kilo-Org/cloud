@@ -12,9 +12,11 @@ import {
   UTS_PENDING_WORKOS_INVITE_HEADER,
   UTS_SIGNIN_ADMISSION_EXPLICIT,
   UTS_SIGNIN_ADMISSION_HEADER,
+  UTS_SSO_DOMAINS_PATH,
   UTS_SSO_RESOLVE_PATH,
   UTS_SSO_RESOLVE_SCOPE,
   UtsOrgsListResponseSchema,
+  UtsSsoDomainsResponseSchema,
   UtsSsoResolveResponseSchema,
   signInAdmissionOf,
 } from '@kilocode/uts-contracts';
@@ -163,6 +165,77 @@ async function readWebAnswer(
  * under the `web:uts-sso.resolve` STS scope. A failure answers `retry`, so every caller refuses
  * rather than failing open.
  */
+/** Freshness window for the per-isolate SSO domain membership set. */
+export const SSO_DOMAIN_SET_FRESH_MS = 60_000;
+/** Stale-while-revalidate window so a brief Web outage does not 503 non-SSO personal users. */
+export const SSO_DOMAIN_SET_STALE_MS = 5 * 60_000;
+
+type DomainSetCacheEntry = {
+  domains: ReadonlySet<string>;
+  fetchedAt: number;
+};
+
+let domainSetCache: DomainSetCacheEntry | null = null;
+let domainSetInFlight: Promise<ReadonlySet<string> | null> | null = null;
+
+/** Resets the per-isolate SSO domain-set cache (used by unit tests). */
+export function resetSsoDomainSetCache(): void {
+  domainSetCache = null;
+  domainSetInFlight = null;
+}
+
+async function fetchSsoDomainSet(
+  binding: Env['STS'],
+  config: UtsConfig,
+  context: WaitUntil,
+  brokerProof: WebBrokerProof
+): Promise<ReadonlySet<string> | null> {
+  if (domainSetInFlight !== null) return domainSetInFlight;
+  const load = (async (): Promise<ReadonlySet<string> | null> => {
+    const answer = await readWebAnswer(
+      binding,
+      config,
+      context,
+      {
+        scope: UTS_SSO_RESOLVE_SCOPE,
+        path: UTS_SSO_DOMAINS_PATH,
+        body: {},
+      },
+      'uts.sso_authority.failed',
+      brokerProof
+    );
+    const parsed = UtsSsoDomainsResponseSchema.safeParse(answer?.body);
+    if (!parsed.success) return null;
+    const domains = new Set(parsed.data.domains.map(d => d.toLowerCase()));
+    domainSetCache = { domains, fetchedAt: Date.now() };
+    return domains;
+  })().finally(() => {
+    domainSetInFlight = null;
+  });
+  domainSetInFlight = load;
+  return load;
+}
+
+async function lookupCachedSsoDomainSet(
+  binding: Env['STS'],
+  config: UtsConfig,
+  context: WaitUntil,
+  brokerProof: WebBrokerProof
+): Promise<ReadonlySet<string> | null> {
+  const now = Date.now();
+  if (domainSetCache !== null) {
+    const age = now - domainSetCache.fetchedAt;
+    if (age < SSO_DOMAIN_SET_FRESH_MS) return domainSetCache.domains;
+    if (age < SSO_DOMAIN_SET_STALE_MS) {
+      context.waitUntil(
+        fetchSsoDomainSet(binding, config, context, brokerProof).catch(() => null)
+      );
+      return domainSetCache.domains;
+    }
+  }
+  return fetchSsoDomainSet(binding, config, context, brokerProof);
+}
+
 export function stsSsoAuthority(
   binding: Env['STS'],
   config: UtsConfig,
@@ -170,6 +243,12 @@ export function stsSsoAuthority(
   brokerProof: WebBrokerProof
 ): SsoAuthority {
   return async (input, options) => {
+    if (input.kind === 'domain') {
+      const domainSet = await lookupCachedSsoDomainSet(binding, config, context, brokerProof);
+      if (domainSet !== null && !domainSet.has(input.domain.toLowerCase())) {
+        return { outcome: 'not_found' };
+      }
+    }
     const answer = await readWebAnswer(
       binding,
       config,

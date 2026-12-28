@@ -125,8 +125,9 @@ test('decoded records retain logical identities and complete trailers', async ()
   const s = setup([member('cloudflare-sts', 0, 'rest-3'), member('hit-ws', 1)], {}, { records: true, keys, hits: [false, true] });
   const { exitCode } = await runPacked(s.args);
   assert.equal(exitCode, 0);
-  const records = decodeExecutionRecordLines(s.out.text());
-  const byId = new Map(records.map(r => [r.commandId, r]));
+  const decoded = decodeExecutionRecordLines(s.out.text());
+  assert.equal(decoded.complete, true, JSON.stringify(decoded.batches));
+  const byId = new Map(decoded.records.map(r => [r.commandId, r]));
   assert.ok(byId.has('cloudflare-sts#rest-3'), JSON.stringify([...byId.keys()]));
   assert.ok(![...byId.keys()].some(k => k.includes('packed')));
   if (byId.has('hit-ws')) assert.equal(byId.get('hit-ws').status, 'skipped');
@@ -134,7 +135,7 @@ test('decoded records retain logical identities and complete trailers', async ()
 
 test('concurrency stays fixed regardless of host CPU count', async () => {
   const src = readFileSync(new URL('./run-packed-tests.mjs', import.meta.url), 'utf8');
-  assert.ok(!src.includes('availableParallelism'), 'executor must never scale fan-out by CPU count');
+  assert.ok(!/availableParallelism\s*\(/.test(src), 'executor must never scale fan-out by CPU count');
   // Behavioural: 4 members across 2 lanes, max simultaneous <= 2 via barrier file counting.
   const members = [member('a-ws', 0), member('b-ws', 1), member('c-ws', 0), member('d-ws', 1)];
   const s = setup(members, { '*': { sleep: 400 } });

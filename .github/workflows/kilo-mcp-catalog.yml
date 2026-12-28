@@ -589,6 +589,7 @@ jobs:
   catalog-index-admission:
     needs: catalog-merge
     if: >-
+      !cancelled() && needs.catalog-merge.result == 'success' &&
       github.event_name == 'push' && github.ref == 'refs/heads/main' &&
       (vars.CI_DEPLOY_GATE == 'enforce' || vars.CI_DEPLOY_GATE == 'hold')
     runs-on: ${{ vars.RUNNER_DEFAULT_LABEL || 'blacksmith-2vcpu-ubuntu-2404' }}
@@ -634,13 +635,25 @@ jobs:
               jq -r --arg repo "$GITHUB_REPOSITORY" '.workflow_runs[] |
                 select(.event == "push" and .head_branch == "main" and .head_repository.full_name == $repo) |
                 .id')
+            # Rechecks under the writer lock use the latest actual write, not
+            # the enclosing job's cleanup result or just its last attempt.
+            # Truncation, a tie, or a partial last write forces a full rebuild.
             base=$(
               for id in $runs; do
-                gh api "$api/runs/$id/jobs?filter=latest&per_page=100" |
-                  jq -c '.jobs[] | select(.name == "catalog Vectorize index (main)" and .conclusion == "success") |
-                    .head_sha as $sha | .steps[] | select(.name == "Upsert Vectorize index and prune removed procedures" and .conclusion == "success") |
-                    {sha: $sha, at: .completed_at}' || exit 1
-              done | jq -sr 'max_by(.at).sha // empty'
+                gh api "$api/runs/$id/jobs?filter=all&per_page=100" |
+                  jq -c '
+                    if .total_count != (.jobs | length) then {}
+                    else .jobs[] | select(.name == "catalog Vectorize index (main)") |
+                      .head_sha as $sha | .steps[]? |
+                      select(.name == "Upsert Vectorize index and prune removed procedures" and
+                        .conclusion != "skipped" and (.started_at != null or .conclusion != null)) |
+                      {sha: $sha, at: .completed_at, outcome: .conclusion}
+                    end' || exit 1
+              done | jq -sr '
+                if any(.[]; .at == null) then empty
+                else group_by(.at) | last | select(length == 1) | .[0] |
+                  select(.outcome == "success") | .sha // empty
+                end'
             )
             if [ -z "$base" ]; then
               base=$(git hash-object -w -t tree /dev/null)

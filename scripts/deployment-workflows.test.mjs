@@ -376,6 +376,7 @@ test('only the isolated upload job reads the Cloud Agent Sentry bundle', () => {
     step =>
       ![
         'Classify deploy gate mode',
+        ...(job === production.jobs['db-gate'] ? ['Check reader destination'] : []),
         'Checkout trusted deploy gate reader',
         'Require deploy gate admission',
       ].includes(step.name)
@@ -1220,8 +1221,9 @@ test('deploy gate reads only Actions and contents before any candidate checkout 
         ...(manual ? ['Select CI-green commit'] : []),
       ]
     );
-    assert.equal(steps[start + 1].uses, blacksmithCheckout);
-    assert.equal(steps[start + 1].with.ref, '${{ github.sha }}');
+    const checkout = steps.find(step=>step.name==='Checkout trusted deploy gate reader');
+    assert.equal(checkout.uses, blacksmithCheckout);
+    assert.equal(checkout.with.ref, '${{ github.sha }}');
     assert.deepEqual(steps[start].env, { CI_DEPLOY_GATE: '${{ vars.CI_DEPLOY_GATE }}' });
     if (!manual) {
       assert.equal(steps[end + 1].with.ref, steps[end].with.sha);
@@ -1520,6 +1522,38 @@ test('nested checkout replay retries only evidence errors and restores a clean r
       const { result } = execute('0', {}, 'enforce', pair.require.with['checkout-path']);
       assert.equal(result.status, 0, result.stderr);
       verifyRuntimeSourceCheckout(source, cwd);
+    }
+    const db = production.jobs['db-gate'];
+    const dbPairs = gatePairs(db);
+    const tools = {};
+    for (const [index,pair] of dbPairs.entries()) {
+      const guard=db.steps[pair.checkoutIndex-1];
+      assert.equal(guard.name,'Check reader destination');
+      assert.equal(guard.if,DEPLOY_GATE_NONLEGACY_IF);
+      assert.equal(guard['continue-on-error'], undefined);
+      const check=()=>spawnSync('/bin/bash',['-eo','pipefail','-c',guard.run],{
+        cwd,encoding:'utf8',env:{...process.env,GITHUB_WORKSPACE:cwd,GITHUB_OUTPUT:receipt},
+      });
+      mkdirSync(root);
+      assert.equal(check().status,1);
+      rmSync(root,{recursive:true});
+      symlinkSync(join(cwd,'missing'),root);
+      assert.equal(check().status,1);
+      rmSync(root);
+      writeFileSync(receipt,'');
+      assert.equal(check().status,0);
+      if(index===0){
+        assert.equal(guard.id,'reader_tools');
+        for(const row of readFileSync(receipt,'utf8').trim().split('\n')) {
+          const [name,path]=row.split('=');
+          assert.ok(path.startsWith('/'));
+          tools[name]=path;
+        }
+      }
+      const pinned=Object.fromEntries(Object.entries(pair.require.env).map(([name,value])=>[name,evaluateExpression(value.slice(3,-2),{steps:{reader_tools:{outputs:tools}}})]));
+      const isolated=execute('0',{...pinned,PATH:'/nonexistent'});
+      assert.equal(isolated.result.status,0,isolated.result.stderr);
+      verifyRuntimeSourceCheckout(source,cwd);
     }
     const runnerPath = `${cwd}/./.deploy-gate-trusted/.github/actions/require-deploy-gate`;
     const replay = execute('0', { GITHUB_ACTION_PATH: runnerPath });
@@ -1927,6 +1961,7 @@ test('every privileged workflow job admits its source or has a current exemption
             assert.ok(
               [
                 'Classify deploy gate mode',
+                ...(key==='deploy-production/db-gate'?['Check reader destination']:[]),
                 'Verify main branch',
                 'Authorize pinned deployment operator',
                 'Authorize manual deployment operator',
@@ -2260,10 +2295,11 @@ test('promotion re-admits the staged source at promotion time (red-after-staging
   // Manual funnels: no credential job starts before the verify-main gate.
   assert.ok([redeploy.jobs['stage-app'].needs].flat().includes('verify-main'));
   assert.ok([secureProxy.jobs['sync-vercel-env'].needs].flat().includes('verify-main'));
-  const sync = secureProxy.jobs['sync-vercel-env'].if.replace('!cancelled() &&', '');
+  const sync = secureProxy.jobs['sync-vercel-env'].if;
   for (const mode of ['', 'off', 'shadow', 'hold', 'enforce']) {
     assert.equal(
-      evaluateExpression(sync, {
+      evaluateJobCondition(sync, {
+        cancelled:false,
         github: { repository: 'Kilo-Org/cloud', ref: 'refs/heads/main' },
         needs: { 'verify-main': { result: 'failure' } },
         vars: { CI_DEPLOY_GATE: mode, ENV_SYNC_VERCEL_OIDC_POLICY_ID: 'configured' },
@@ -2349,6 +2385,15 @@ test('app release re-admits before submission; privileged plans require entry ad
   assert.equal(evaluateExpression(reconcileExpr, recCtx('check')), false);
 });
 
+// A skipped transitive dependency suppresses a job without a status function,
+// even if its direct dependency explicitly ran and succeeded.
+function evaluateJobCondition(condition, context, ancestorResults = []) {
+  const explicit = /\b(?:success|failure|cancelled|always)\s*\(/.test(condition);
+  const results = [...ancestorResults,...Object.values(context.needs??{}).map(job=>job.result)];
+  if(!explicit && results.some(result=>result!=='success')) return false;
+  return evaluateExpression(condition,context);
+}
+
 test('catalog admission waits only on pending evidence before the push-only writer', () => {
   const jobs = workflow('kilo-mcp-catalog').jobs;
   const wait = jobs['catalog-index-admission'];
@@ -2376,27 +2421,31 @@ test('catalog admission waits only on pending evidence before the push-only writ
   for (const mode of ['', 'shadow', 'off', 'enforce', 'hold']) {
     const ctx = context(mode, 'skipped', '');
     const active = mode === 'enforce' || mode === 'hold';
-    assert.equal(evaluateExpression(wait.if, ctx), active);
-    assert.equal(evaluateExpression(writer.if, ctx), !active);
+    assert.equal(evaluateJobCondition(wait.if, ctx, ['skipped']), active);
+    assert.equal(evaluateJobCondition(writer.if, ctx, ['skipped']), !active);
     ctx.needs['catalog-merge'].outputs.catalog = '';
-    assert.equal(evaluateExpression(wait.if, ctx), active);
-    assert.equal(evaluateExpression(writer.if, ctx), false);
+    assert.equal(evaluateJobCondition(wait.if, ctx, ['skipped']), active);
+    assert.equal(evaluateJobCondition(writer.if, ctx, ['skipped']), false);
     if (active) {
       ctx.needs['catalog-index-admission'] = { result: 'success', outputs: { upsert: 'true' } };
-      assert.equal(evaluateExpression(writer.if, ctx), true);
+      assert.equal(evaluateJobCondition(writer.if, ctx, ['skipped']), true);
     }
   }
+  const failed=context('enforce','skipped','');
+  failed.needs['catalog-merge'].result='failure';
+  assert.equal(evaluateJobCondition(wait.if,failed),false);
+  assert.equal(evaluateJobCondition(writer.if,failed),false);
   for (const upsert of ['true', 'false']) {
     assert.equal(
       evaluateExpression(poll.if, { steps: { index_gate: { outputs: { needs_upsert: upsert } } } }),
       upsert === 'true'
     );
     assert.equal(
-      evaluateExpression(writer.if, context('enforce', 'success', upsert)),
+      evaluateJobCondition(writer.if, context('enforce', 'success', upsert)),
       upsert === 'true'
     );
   }
-  assert.equal(evaluateExpression(writer.if, context('enforce', 'failure', 'true')), false);
+  assert.equal(evaluateJobCondition(writer.if, context('enforce', 'failure', 'true')), false);
   for (const [answers, status, waits] of [
     ['pg', 0, 1],
     ['r', 1, 0],
@@ -3607,7 +3656,13 @@ test('one direct database gate: production holds the credential only', () => {
   assert.equal(trustedGateCheckout.with.path, '.deploy-gate-trusted');
   assert.equal(trustedGateCheckout.with['fetch-depth'], 0);
   assert.equal(trustedGateCheckout.with['persist-credentials'], false);
-  assert.equal(productionSteps.filter(step => step.run === dbGateInstall).length, 1);
+  const installs=productionSteps.filter(step=>step.run?.startsWith('pnpm install'));
+  assert.equal(installs.length,2);
+  for(const gate of ['legacy','on']) {
+    const active=installs.filter(step=>evaluateExpression(step.if.slice(3,-2),{steps:{deploy_gate_mode:{outputs:{gate}}}}));
+    assert.deepEqual(active.map(step=>step.run),[gate==='legacy'?dbGateInstall:dbGateInstall+' --ignore-scripts --ignore-pnpmfile']);
+    assert.ok(productionSteps.indexOf(active[0])<gatePairs(productionGate)[1].checkoutIndex);
+  }
   assert.equal(productionCheckout.with.ref, '${{ needs.check-changes.outputs.target_sha }}');
   assert.equal(productionCheckout.with.lfs, undefined, 'production db-gate checkout skips LFS');
   const productionIssue = productionSteps.findIndex(

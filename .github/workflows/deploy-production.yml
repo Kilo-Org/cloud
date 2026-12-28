@@ -85,6 +85,20 @@ jobs:
             *) echo '::error::Invalid CI_DEPLOY_GATE' >&2; exit 1 ;;
           esac
 
+      - name: Check reader destination
+        id: reader_tools
+        if: ${{ steps.deploy_gate_mode.outputs.gate == 'on' }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          path="$GITHUB_WORKSPACE/.deploy-gate-trusted"
+          if [[ -e "$path" || -L "$path" ]]; then
+            echo '::error::Reader destination must not exist' >&2
+            exit 1
+          fi
+          echo "git=$(type -P git)" >> "$GITHUB_OUTPUT"
+          echo "node=$(type -P node)" >> "$GITHUB_OUTPUT"
+
       - name: Checkout trusted deploy gate reader
         if: ${{ steps.deploy_gate_mode.outputs.gate == 'on' }}
         uses: useblacksmith/checkout@41cdeedae8edb2e684ba22896a5fd2a3cb85db6b
@@ -100,6 +114,9 @@ jobs:
       - name: Require deploy gate admission
         if: ${{ steps.deploy_gate_mode.outputs.gate == 'on' }}
         uses: ./.deploy-gate-trusted/.github/actions/require-deploy-gate # zizmor: ignore[self-repository]
+        env:
+          DEPLOY_GATE_GIT: ${{ steps.reader_tools.outputs.git }}
+          DEPLOY_GATE_NODE: ${{ steps.reader_tools.outputs.node }}
         with:
           mode: ${{ vars.CI_DEPLOY_GATE }}
           sha: ${{ needs.check-changes.outputs.target_sha }}
@@ -128,7 +145,23 @@ jobs:
       # its checkout skips LFS objects. Add `lfs: true` back before a step here
       # reads a path tracked by Git LFS.
       - name: Install dependencies
+        if: ${{ steps.deploy_gate_mode.outputs.gate == 'legacy' }}
         run: pnpm install --frozen-lockfile --filter '@kilocode/db...' --filter kilocode-monorepo
+
+      - name: Install dependencies without candidate hooks
+        if: ${{ steps.deploy_gate_mode.outputs.gate == 'on' }}
+        run: pnpm install --frozen-lockfile --filter '@kilocode/db...' --filter kilocode-monorepo --ignore-scripts --ignore-pnpmfile
+
+      - name: Check reader destination
+        if: ${{ steps.deploy_gate_mode.outputs.gate == 'on' }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          path="$GITHUB_WORKSPACE/.deploy-gate-trusted"
+          if [[ -e "$path" || -L "$path" ]]; then
+            echo '::error::Reader destination must not exist' >&2
+            exit 1
+          fi
 
       - name: Checkout trusted deploy gate reader
         if: ${{ steps.deploy_gate_mode.outputs.gate == 'on' }}
@@ -145,6 +178,9 @@ jobs:
       - name: Require deploy gate admission
         if: ${{ steps.deploy_gate_mode.outputs.gate == 'on' }}
         uses: ./.deploy-gate-trusted/.github/actions/require-deploy-gate # zizmor: ignore[self-repository]
+        env:
+          DEPLOY_GATE_GIT: ${{ steps.reader_tools.outputs.git }}
+          DEPLOY_GATE_NODE: ${{ steps.reader_tools.outputs.node }}
         with:
           mode: ${{ vars.CI_DEPLOY_GATE }}
           sha: ${{ needs.check-changes.outputs.target_sha }}

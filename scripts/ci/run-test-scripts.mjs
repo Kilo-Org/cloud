@@ -5,6 +5,7 @@ import { availableParallelism } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import {
+  RECORD_WRITE_TIMEOUT_MS,
   buildScriptCommandRecord,
   createExecutionRecordEmitter,
   createExecutionTreeResolver,
@@ -220,24 +221,30 @@ function flushOutput(stream) {
   if (!stream || typeof stream.write !== 'function') return Promise.resolve();
   return new Promise(resolve => {
     let settled = false;
+    let timer = null;
+    let onError = null;
     const finish = () => {
       if (settled) return;
       settled = true;
+      clearTimeout(timer);
+      if (onError !== null && typeof stream.off === 'function') stream.off('error', onError);
       resolve();
     };
-    const onError = () => finish();
+    onError = () => finish();
+    timer = setTimeout(finish, RECORD_WRITE_TIMEOUT_MS);
     try {
       if (typeof stream.once === 'function') stream.once('error', onError);
-      stream.write('', () => {
-        if (typeof stream.off === 'function') stream.off('error', onError);
-        finish();
-      });
+      stream.write('', () => finish());
     } catch {
       finish();
     }
   });
 }
 
+// Exit invariant: every wait on an output stream on this path is bounded by a
+// timer (record writes and the stderr flush use RECORD_WRITE_TIMEOUT_MS); after
+// the bound the process exits explicitly with the computed status, so nothing
+// here can wait without a bound.
 export async function runTestScriptsCli(options = {}) {
   const recordWriteState = { pending: false };
   const status = await runTestScripts({ ...options, recordWriteState });

@@ -1450,6 +1450,15 @@ test('wrapper exits with child status when the record write stalls on an unread 
   assert.equal(decoded.complete, true);
   assert.equal(decoded.orphanCount, 0);
   assert.equal(decoded.unparsedMarkerLines, 0);
+  for (const exitCode of [0, 7]) {
+    const bothUnreadFixture = makeFixture(exitCode);
+    const bothUnreadChild = spawnWrapper(bothUnreadFixture);
+    const bothUnreadResult = await waitForChildEvent(bothUnreadChild, 'exit', 10_000);
+    bothUnreadChild.stdout.destroy();
+    bothUnreadChild.stderr.destroy();
+    assert.equal(bothUnreadResult.signal, null);
+    assert.equal(bothUnreadResult.code, exitCode);
+  }
 });
 
 test('run-test-scripts exits when records stall on an unread pipe and flushes failure report', async () => {
@@ -1520,6 +1529,17 @@ test('run-test-scripts exits when records stall on an unread pipe and flushes fa
   assert.equal(decoded.complete, true);
   assert.equal(decoded.orphanCount, 0);
   assert.equal(decoded.unparsedMarkerLines, 0);
+  for (const [suites, expected] of [
+    [passingSuites, 0],
+    [failingSuites, 1],
+  ]) {
+    const bothUnreadChild = spawnScripts(suites);
+    const bothUnreadResult = await waitForChildEvent(bothUnreadChild, 'exit', 10_000);
+    bothUnreadChild.stdout.destroy();
+    bothUnreadChild.stderr.destroy();
+    assert.equal(bothUnreadResult.signal, null);
+    assert.equal(bothUnreadResult.code, expected);
+  }
 });
 
 test('compact command batches fit the largest real shard with margin', () => {

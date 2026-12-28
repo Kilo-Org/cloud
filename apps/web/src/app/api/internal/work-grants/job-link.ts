@@ -23,7 +23,6 @@ import {
 import { organizationWorkflowGitHubConnectionSql, unblockedAccountSql } from '@kilocode/db';
 import {
   type AutomationRuntimeAdmissionSchema,
-  INTERNAL_BOT_ORGANIZATION_ROLES,
   UTS_REVIEW_SESSION_RESUME_SCOPE,
 } from '@kilocode/uts-contracts';
 import { db } from '@kilocode/web-shared/lib/drizzle';
@@ -90,7 +89,7 @@ export function workflowGitHubConnectionRole() {
   );
 }
 
-export function defaultOrganizationPrincipalQuery(organizationId: string) {
+function unblockedOrganizationPrincipalQuery(organizationId: string, role: 'owner' | 'member') {
   return db
     .select({ id: kilocode_users.id })
     .from(organization_memberships)
@@ -98,16 +97,18 @@ export function defaultOrganizationPrincipalQuery(organizationId: string) {
     .where(
       and(
         eq(organization_memberships.organization_id, organizationId),
-        inArray(organization_memberships.role, INTERNAL_BOT_ORGANIZATION_ROLES),
+        eq(organization_memberships.role, role),
         unblockedAccountSql()
       )
     )
-    .orderBy(
-      sql`CASE WHEN ${organization_memberships.role} = 'owner' THEN 0 ELSE 1 END`,
-      asc(kilocode_users.created_at),
-      asc(kilocode_users.id)
-    )
+    .orderBy(asc(kilocode_users.created_at), asc(kilocode_users.id))
     .limit(1);
+}
+
+export function defaultOrganizationPrincipalQuery(organizationId: string) {
+  return sql<
+    string | null
+  >`COALESCE((${unblockedOrganizationPrincipalQuery(organizationId, 'owner')}), (${unblockedOrganizationPrincipalQuery(organizationId, 'member')}))`;
 }
 
 function activeFindingGitHubConnection() {

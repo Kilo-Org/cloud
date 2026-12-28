@@ -5053,6 +5053,9 @@ export const organization_memberships = pgTable(
     unique('UQ_organization_memberships_org_user').on(table.organization_id, table.kilo_user_id),
     index('IDX_organization_memberships_org_id').on(table.organization_id),
     index('IDX_organization_memberships_user_id').on(table.kilo_user_id),
+    index('IDX_organization_memberships_org_role_user')
+      .on(table.organization_id, table.role, table.kilo_user_id)
+      .concurrently(),
   ]
 );
 

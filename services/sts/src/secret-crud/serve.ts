@@ -2,6 +2,10 @@ import { Buffer } from 'node:buffer';
 import { timingSafeEqual } from 'node:crypto';
 import {
   SECRET_CRUD_EXECUTE_WRITE_ACTION,
+  SECRET_CRUD_LEDGER_DEADLINE_MS,
+  SECRET_CRUD_ROUTE_DEADLINE_MS,
+  SECRET_CRUD_SETTLEMENT_RESERVE_MS,
+  SECRET_CRUD_SETTLE_RETRY_DELAYS_MS,
   SECRET_CRUD_VALUE_SHA256_PATTERN,
   STS_SECRET_CRUD,
   STS_SECRET_CRUD_APPROVAL_CHALLENGE_PATH,
@@ -45,7 +49,6 @@ import {
 import { bytesToBase64url } from '@kilocode/worker-utils/base64url';
 import { sha256Hex } from '@kilocode/worker-utils/sha256';
 import type { z } from 'zod';
-import { SECRET_CRUD_LEDGER_DEADLINE_MS } from '../constants';
 import type { SecretCrudDO } from '../dos/SecretCrudDO';
 import type { ManagerConfig } from '../env';
 import type { InfisicalClient } from '../infisical/client';
@@ -285,33 +288,6 @@ function disposingLedger(
 const DEV_ENVIRONMENT_SLUG = 'dev';
 /** Settlement attempts for the `executed` transition; only the ledger RPC is ever retried. */
 const SETTLE_ATTEMPTS = 3;
-/** Bounded increasing backoff around settlement readback retries. */
-const SETTLE_RETRY_DELAYS_MS = [100, 250] as const;
-/**
- * Reserved tail of each mutating route's budget for settling an applied mutation. Covers one
- * full ledger RPC timeout plus the bounded backoff and a retry/readback RPC, so an ambiguous
- * commit can still be resolved inside the route budget. Pre-mutation work and the Infisical
- * call are bounded by the route deadline minus this window.
- */
-const SETTLEMENT_RESERVE_MS = SECRET_CRUD_LEDGER_DEADLINE_MS * 2 + SETTLE_RETRY_DELAYS_MS[1];
-/**
- * Execute-write's whole-route budget — claim, shared read, write and settlement — inside
- * the BFF's 25 s execute-write allowance. Pre-mutation work keeps its 13 s budget and the
- * remainder reserves settlement time.
- */
-const EXECUTE_WRITE_DEADLINE_MS = 13_000 + SETTLEMENT_RESERVE_MS;
-/**
- * The whole delete gate's budget — claim, scan, Axiom, every local tail, the final DELETE
- * and settlement — inside the BFF's 35 s delete-route allowance. Pre-mutation work keeps
- * its 23 s budget and the remainder reserves settlement time.
- */
-const DELETE_GATE_DEADLINE_MS = 23_000 + SETTLEMENT_RESERVE_MS;
-/**
- * Metadata listing's whole-route budget — login, recursive read, folder-enumeration fallback
- * and per-folder reads — inside the BFF's 20 s listing allowance, leaving headroom for ledger
- * auth and audit RPCs.
- */
-const LIST_METADATA_DEADLINE_MS = 15_000;
 /** BundleDO tails are proven in bounded parallel waves, never one unbounded serial walk. */
 const DELETE_TAIL_CONCURRENCY = 8;
 /**
@@ -327,7 +303,9 @@ const UNAVAILABLE: SecretCrudResult = { status: 'unavailable', retryAfterSeconds
 const INVALID: SecretCrudResult = { status: 'invalid_request' };
 
 function settleRetryDelay(attempt: number): number {
-  return SETTLE_RETRY_DELAYS_MS[Math.min(attempt, SETTLE_RETRY_DELAYS_MS.length - 1)];
+  return SECRET_CRUD_SETTLE_RETRY_DELAYS_MS[
+    Math.min(attempt, SECRET_CRUD_SETTLE_RETRY_DELAYS_MS.length - 1)
+  ];
 }
 
 async function sleepBeforeSettleRetry(deps: SecretCrudDeps, attempt: number): Promise<void> {
@@ -368,7 +346,7 @@ async function settleExecuted(
   const clock = deps.now ?? Date.now;
   // Settling an already-applied mutation must get a bounded window even when upstream work
   // consumed the route budget: never strand an applied change in `executing`.
-  const settlementDeadlineMs = Math.max(deadlineMs, clock() + SETTLEMENT_RESERVE_MS);
+  const settlementDeadlineMs = Math.max(deadlineMs, clock() + SECRET_CRUD_SETTLEMENT_RESERVE_MS);
   const deadlineExhausted = () => settlementDeadlineMs - clock() <= 0;
   const waitBeforeRetry = async (attempt: number): Promise<boolean> => {
     if (deadlineExhausted()) return false;
@@ -844,7 +822,7 @@ async function serveSecretCrudRoutes(
   switch (parsedBody.path) {
     case STS_SECRET_CRUD_LIST_METADATA_PATH: {
       if (!parsedBody.result.success) return INVALID;
-      const deadlineMs = now() + LIST_METADATA_DEADLINE_MS;
+      const deadlineMs = now() + SECRET_CRUD_ROUTE_DEADLINE_MS.listMetadata;
       const auth = await deps.ledger.authorizeDev({ staffSub: staff.sub });
       if (!auth.ok) return refused(auth.reason);
       const read = await client.listMetadataForCrud(prodSlug, deadlineMs);
@@ -991,8 +969,8 @@ async function serveSecretCrudRoutes(
     case STS_SECRET_CRUD_EXECUTE_WRITE_PATH: {
       if (!parsedBody.result.success) return INVALID;
       const parsed = parsedBody.result;
-      const deadlineMs = now() + EXECUTE_WRITE_DEADLINE_MS;
-      const mutationDeadlineMs = deadlineMs - SETTLEMENT_RESERVE_MS;
+      const deadlineMs = now() + SECRET_CRUD_ROUTE_DEADLINE_MS.executeWrite;
+      const mutationDeadlineMs = deadlineMs - SECRET_CRUD_SETTLEMENT_RESERVE_MS;
       const attemptId = crypto.randomUUID();
       // Every blind-write token must carry a decision binding to the exact request and secret
       // value digest it authorizes; verify with constant-time comparison before claiming the
@@ -1189,8 +1167,8 @@ async function serveSecretCrudRoutes(
       // One deadline and one settlement boundary for the whole gate: claim, scan,
       // Axiom, every local tail and the DELETE all run inside the reserved pre-mutation
       // budget, leaving settlement a bounded window after the mutation.
-      const deadlineMs = now() + DELETE_GATE_DEADLINE_MS;
-      const mutationDeadlineMs = deadlineMs - SETTLEMENT_RESERVE_MS;
+      const deadlineMs = now() + SECRET_CRUD_ROUTE_DEADLINE_MS.executeDelete;
+      const mutationDeadlineMs = deadlineMs - SECRET_CRUD_SETTLEMENT_RESERVE_MS;
       const attemptId = crypto.randomUUID();
       let claimed: Awaited<ReturnType<typeof deps.ledger.claimDelete>>;
       try {
@@ -1464,7 +1442,7 @@ async function serveSecretCrudRoutes(
 
     case STS_SECRET_CRUD_DEV_LIST_PATH: {
       if (!parsedBody.result.success) return INVALID;
-      const deadlineMs = now() + LIST_METADATA_DEADLINE_MS;
+      const deadlineMs = now() + SECRET_CRUD_ROUTE_DEADLINE_MS.listMetadata;
       const auth = await deps.ledger.authorizeDev({ staffSub: staff.sub, access: 'dev_read' });
       if (!auth.ok) return refused(auth.reason);
       if (deps.devClient === null) return { status: 'not_configured' };

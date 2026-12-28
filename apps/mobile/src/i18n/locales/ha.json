@@ -1628,6 +1628,11 @@
         "majority": "Rinjaye",
         "majorityDescription": "Yana hana haɗawa ne kawai idan yawancin ƙwararru suka ba da rahoton babbar matsala."
       }
+    },
+    "autoResolveFixedThreads": {
+      "title": "Warware zaren bita da aka gyara",
+      "githubSubtitle": "Lokacin da wani bita na baya ya tabbatar da an gyara wani abu da Kilo ya gano a baya, warware wannan zaren bita. Wannan ya haɗa da bita na hannu da ke bugawa zuwa buƙatar ja. Zaren da ke da amsoshi, zaren daga wasu marubuta, da abubuwan da aka gano ba tare da tabbataccen shaida ba suna kasancewa a buɗe.",
+      "gitlabSubtitle": "Lokacin da wani bita na baya ya tabbatar da an gyara wani abu da Kilo ya gano a baya, warware wannan zaren bita. Bita ta atomatik ne kawai ke warware zaren; bita na hannu yana barin su a buɗe. Zaren da ke da amsoshi, zaren daga wasu marubuta, da abubuwan da aka gano ba tare da tabbataccen shaida ba suna kasancewa a buɗe."
     }
   },
   "securityAgent": {

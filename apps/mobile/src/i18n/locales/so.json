@@ -1628,6 +1628,11 @@
         "majority": "Aqlabiyad",
         "majorityDescription": "Waxay xannibtaa isku-darka oo kaliya marka aqlabiyadda takhasusleyaashu ay soo sheegto arrin halis daran ah."
       }
+    },
+    "autoResolveFixedThreads": {
+      "title": "Xalli dunaha dib-u-eegista ee la hagaajiyay",
+      "githubSubtitle": "Marka dib-u-eegis dambe uu xaqiijiyo in natiijo Kilo hore la hagaajiyay, xalli dunta dib-u-eegistaas. Tan waxaa ku jira dib-u-eegis gacan ah oo lagu daabaco codsiga isku-daridda. Dunaha leh jawaabo, dunaha ka yimid qorayaal kale, iyo natiijooyin aan caddayn la hubin lahayn way sii furan yihiin.",
+      "gitlabSubtitle": "Marka dib-u-eegis dambe uu xaqiijiyo in natiijo Kilo hore la hagaajiyay, xalli dunta dib-u-eegistaas. Kaliya dib-u-eegisyo otomaatig ah ayaa xalliya dunaha; dib-u-eegis gacan ah ayaa iyaga furan ka dhigta. Dunaha leh jawaabo, dunaha ka yimid qorayaal kale, iyo natiijooyin aan caddayn la hubin lahayn way sii furan yihiin."
     }
   },
   "securityAgent": {

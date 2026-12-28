@@ -92,6 +92,7 @@ identity:
   environment: protected
   refs: [refs/heads/main]
   requireRefProtected: true
+  runnerEnvironments: [github-hosted]
   jobWorkflowRefs: [acme/protected/.github/workflows/deploy.yml@refs/heads/main]
   events: [workflow_dispatch]
 secrets: [APP_SECRET]

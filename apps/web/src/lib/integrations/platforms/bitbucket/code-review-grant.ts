@@ -102,23 +102,15 @@ export async function resolveBitbucketCodeReviewGrant(input: {
     .where(and(eq(organizations.id, input.organizationId), isNull(organizations.deleted_at)))
     .limit(1);
   if (!organization) return { kind: 'refused' };
-  const rows = await db
-    .select({
-      grantId: bitbucket_code_review_grants.grant_id,
-      organizationId: bitbucket_code_review_grants.organization_id,
-      workspaceUuid: bitbucket_code_review_grants.workspace_uuid,
-      revokedAt: bitbucket_code_review_grants.revoked_at,
-    })
-    .from(bitbucket_code_review_grants)
-    .where(eq(bitbucket_code_review_grants.platform_integration_id, input.workspace.integrationId));
-  const live = rows.find(
-    row =>
-      row.revokedAt === null &&
-      row.organizationId === input.organizationId &&
-      row.workspaceUuid === input.workspace.workspaceUuid
-  );
+  const live = await liveBitbucketCodeReviewGrant(input);
   if (live) return { kind: 'bound', grantId: live.grantId };
-  if (rows.length > 0) return { kind: 'revoked' };
+
+  const [historical] = await db
+    .select({ platformIntegrationId: bitbucket_code_review_grants.platform_integration_id })
+    .from(bitbucket_code_review_grants)
+    .where(eq(bitbucket_code_review_grants.platform_integration_id, input.workspace.integrationId))
+    .limit(1);
+  if (historical) return { kind: 'revoked' };
 
   // Never enrolled: recheck the receiver's own admission so an enrollment, reconnect or repository
   // deselection between the Web read and dispatch converges here too.

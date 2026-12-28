@@ -131,6 +131,7 @@ environmentGrants:
       - webhook-agent-ingest:internal.call
       - session-sync:internal.call
       - session-sync:summaries.read
+      - session-sync:transcript.read
       - notifications:internal.call
       - auto-routing:admin.read
       - auto-routing:admin.write

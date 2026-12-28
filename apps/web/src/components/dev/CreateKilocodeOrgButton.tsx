@@ -44,10 +44,10 @@ export function CreateKilocodeOrgButton() {
   };
 
   return (
-    <div className="relative">
+    <div className="relative flex flex-col items-start gap-1 pt-1">
       {/* Goofy brown tilted banner */}
       <div
-        className="absolute -top-4 -left-2 z-10"
+        className="z-10"
         style={{
           filter: 'drop-shadow(0 3px 6px rgba(0, 0, 0, 0.5))',
           transform: 'translateZ(0)',
@@ -67,10 +67,8 @@ export function CreateKilocodeOrgButton() {
         type="button"
         onClick={handleCreateOrg}
         disabled={isLoading}
-        className="border-primary bg-primary text-primary-foreground hover:bg-primary-hover focus-visible:ring-ring relative inline-flex h-9 w-full cursor-pointer items-center justify-center gap-2 overflow-hidden rounded-md border px-4 py-2 text-sm font-medium shadow-sm transition-all hover:shadow-md focus-visible:ring-[3px] focus-visible:outline-none disabled:pointer-events-none disabled:opacity-50"
+        className="border-border bg-secondary text-secondary-foreground hover:bg-accent focus-visible:ring-ring relative inline-flex h-9 w-full cursor-pointer items-center justify-center gap-2 overflow-hidden rounded-md border px-4 py-2 text-sm font-medium transition-all focus-visible:ring-[3px] focus-visible:outline-none disabled:pointer-events-none disabled:opacity-50"
         style={{
-          backgroundImage:
-            'repeating-linear-gradient(-45deg, transparent, transparent 5px, color-mix(in oklab, var(--primary-foreground) 18%, transparent) 5px, color-mix(in oklab, var(--primary-foreground) 18%, transparent) 10px)',
           fontFamily: "'Comic Sans MS', 'Marker Felt', cursive",
         }}
       >

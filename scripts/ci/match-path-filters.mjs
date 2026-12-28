@@ -430,12 +430,14 @@ if (import.meta.main && process.argv.includes('--web-test-from-test-only')) {
   process.stdout.write(webTestFromTestOnly(JSON.parse(readFileSync(0, 'utf8'))));
 } else if (import.meta.main) {
   const baseSha = process.env.BASE_SHA ?? '';
-  const mainReused = process.env.MAIN_REUSED === 'true' || process.env.SKIP_HEAVY === 'true';
+  const full = process.argv.includes('--full');
+  const mainReused =
+    !full && (process.env.MAIN_REUSED === 'true' || process.env.SKIP_HEAVY === 'true');
   const eventName = process.env.GITHUB_EVENT_NAME ?? '';
 
   let baseValid = false;
   let changedFiles = [];
-  if (!mainReused && SHA_RE.test(baseSha)) {
+  if (!full && !mainReused && SHA_RE.test(baseSha)) {
     try {
       execFileSync('git', ['cat-file', '-e', `${baseSha}^{commit}`], { stdio: 'ignore' });
       baseValid = true;
@@ -454,7 +456,7 @@ if (import.meta.main && process.argv.includes('--web-test-from-test-only')) {
     }
   }
 
-  const outputs = evaluateFilters({ changedFiles, baseValid, mainReused, eventName });
+  const outputs = evaluateFilters({ changedFiles, baseValid, mainReused, full, eventName });
   for (const [key, value] of Object.entries(outputs)) {
     process.stdout.write(`${key}=${value}\n`);
   }

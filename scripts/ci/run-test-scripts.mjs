@@ -55,6 +55,7 @@ const SUITES = [
   ['test:kilo-extension-release', ['pnpm', 'run', 'test:kilo-extension-release']],
   ['test:dependency-security', ['pnpm', 'run', 'test:dependency-security']],
   ['test:pqc-attest', ['pnpm', 'run', 'test:pqc-attest']],
+  ['ci-wiring-inventory', ['node', '--test', 'scripts/ci-wiring-inventory.test.mjs']],
   ['js-yaml-version', ['node', '--test', 'scripts/js-yaml-version.test.mjs']],
   ['dependency-cruiser-version', ['node', '--test', 'scripts/dependency-cruiser-version.test.mjs']],
   ['chromatic-version', ['node', '--test', 'scripts/chromatic-version.test.mjs']],
@@ -107,6 +108,14 @@ export function expectedScriptCommands(shardValue, suites = SUITES) {
   return selectScriptPartition(suites, shard).map(([name]) => name);
 }
 
+// Each suite is its own Node or tsx process tree. A host that shows more CPUs
+// must not start more suites at once than the job's process limit allows.
+export const MAX_SCRIPT_CONCURRENCY = 16;
+
+export function scriptConcurrency(selectedCount, parallelism = availableParallelism()) {
+  return Math.max(2, Math.min(selectedCount, parallelism, MAX_SCRIPT_CONCURRENCY));
+}
+
 export async function runTestScripts({
   argv = process.argv.slice(2),
   env = process.env,
@@ -121,7 +130,7 @@ export async function runTestScripts({
     return 1;
   }
 
-  const concurrency = Math.max(2, Math.min(selected.length, availableParallelism()));
+  const concurrency = scriptConcurrency(selected.length);
   let nextIndex = 0;
   const failures = [];
   const recordsEnabled = executionRecordsEnabled(env);

@@ -262,8 +262,6 @@ export const handleCliV2Sessions: DeletionHandler = async ({ request, step, cont
       variable: 'session sync user erase sender',
       label: 'session sync user erase',
       request: STS_SESSION_SYNC_INTERNAL_CALL,
-      // Unreachable: the Session Sync erase route admits only STS and has no legacy arm.
-      legacyHeaders: async () => ({}),
     });
     const init: RequestInit = { method: 'POST', headers: credential };
     if (sessionSyncSender.kind === 'sts') init.redirect = 'error';

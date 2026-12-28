@@ -53,6 +53,7 @@ export function baselineCostPerAnswerMicrodollars(
 }
 
 type Totals = { count: number; cost: number };
+const EMPTY_TOTAL: Readonly<Totals> = { count: 0, cost: 0 };
 
 /**
  * Daily savings per day, subtask and router: `baseline = answers ×
@@ -77,6 +78,8 @@ export function estimateDailySavings(input: {
   coverage: readonly SavingsDayCoverage[];
   baselines: Readonly<Record<AutoRouter, SavingsBaseline | null>>;
   dataAvailableSince: string | null;
+  /** Group series can omit unanswered days. Daily savings and breakdown totals stay dense. */
+  answeredCellsOnly?: boolean;
 }): SavingsEstimate {
   const coverage = [...input.coverage].sort((a, b) => a.day.localeCompare(b.day));
   const coveredDays = new Set(coverage.filter(c => c.coveredHours > 0).map(c => c.day));
@@ -117,11 +120,12 @@ export function estimateDailySavings(input: {
     let cumulative: number | null = null;
     for (const { day } of coverage) {
       const covered = coveredDays.has(day);
-      const total = covered ? (totals.get(`${day}|${rowKey}`) ?? { count: 0, cost: 0 }) : null;
+      const total = covered ? (totals.get(`${day}|${rowKey}`) ?? EMPTY_TOTAL) : null;
       const estimated = perAnswer !== null && isEstimatedDay(day);
       const baselineCost = estimated && total ? total.count * perAnswer : null;
       const savings = baselineCost !== null && total ? baselineCost - total.cost : null;
       if (savings !== null) cumulative = (cumulative ?? 0) + savings;
+      if (input.answeredCellsOnly && !total?.count) continue;
       cells.push({
         day,
         subtask,

@@ -43,13 +43,10 @@ import {
   PolicySnapshotSchema,
   bundleFolder,
   type Policy,
+  type PolicySnapshotEntry,
   type SecretAliases,
 } from '../policy/schema';
-import {
-  taggedGroupBundlePolicyHash,
-  type PolicyIndex,
-  type PolicySnapshotEntry,
-} from '../policy/load';
+import { taggedGroupBundlePolicyHash, type PolicyIndex } from '../policy/load';
 import {
   BuildBundleRequestSchema,
   type BuildBundleRequest,

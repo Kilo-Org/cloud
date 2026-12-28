@@ -82,12 +82,7 @@ export const localWorkers: Readonly<Record<string, LocalWorker>> = {
     feed: true,
     vars: { KILO_CHAT_LOCAL_SECRET_BINDINGS: 'false' },
   },
-  'kilo-mcp': {
-    caller: 'kilo-mcp',
-    profile: 'dev',
-    feed: true,
-    vars: { KILO_MCP_AUTHORIZATION_SERVER: 'uts' },
-  },
+  'kilo-mcp': { caller: 'kilo-mcp', profile: 'dev', feed: true },
   kiloclaw: { caller: 'kiloclaw', useDevVars: true },
   'kiloclaw-billing': { caller: 'kiloclaw-billing' },
   'kiloclaw-inbound-email': { caller: 'kiloclaw-inbound-email' },

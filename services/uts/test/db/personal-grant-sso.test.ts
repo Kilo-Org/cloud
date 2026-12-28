@@ -943,6 +943,10 @@ describe('personal device-code exchange domain SSO', () => {
     const { domain, proof } = ssoDomain();
     const accountId = await insertAccountWithEmail(`pat-sso@${domain}`);
     const session = await browserSession(accountId, proof);
+    await owner.query('UPDATE uts.browser_sessions SET bff_handle_hash = $2 WHERE id = $1', [
+      session.id,
+      sha256(token()),
+    ]);
     const patClient = await db.connect('uts_pat_a');
     try {
       const accountStore = identityStoreAccount(

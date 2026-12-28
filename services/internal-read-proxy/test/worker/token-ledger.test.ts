@@ -7,6 +7,7 @@ import {
 } from '@kilocode/sts-contracts';
 import { env, runInDurableObject } from 'cloudflare:test';
 import { drizzle } from 'drizzle-orm/durable-sqlite';
+import { getTableConfig } from 'drizzle-orm/sqlite-core';
 import { describe, expect, it } from 'vitest';
 import auditMigrations from '../../drizzle.audit/migrations';
 import tokenLedgerMigrations from '../../drizzle.token-ledger/migrations';
@@ -1599,6 +1600,105 @@ describe('TokenLedgerDO', () => {
         // composite index, not scan from the newest row and post-filter an OR expression.
         expect(detail).toContain('(created_at,token_id)<(?,?)');
       }
+    }
+  });
+
+  it('uses partial indexes over unrevoked tokens for sweep and active-token queries', async () => {
+    const partialIndexNames = [
+      'idx_read_proxy_token_live_expires_at',
+      'idx_read_proxy_token_active_subject_service_expires_at',
+    ];
+    const configuredIndexes = getTableConfig(tokenLedgerSchema.readProxyToken).indexes;
+    for (const name of partialIndexNames) {
+      const configured = configuredIndexes.find(indexConfig => indexConfig.config.name === name);
+      expect(configured).toBeDefined();
+      expect(configured?.config.where).toBeDefined();
+    }
+
+    const stub = ledgerStub('test-ledger-active-token-plan');
+    const now = Date.UTC(2026, 11, 10, 12, 0, 0);
+    await runInDurableObject(stub, (_instance, state) => {
+      const insert = (
+        tokenId: string,
+        subject: string,
+        expiresAt: number,
+        revokedAt: number | null
+      ) => {
+        state.storage.sql.exec(
+          `INSERT INTO read_proxy_token
+             (token_id, token_hash, subject, service, name, last_four, permission_generation,
+              created_at, expires_at, last_used_at, revoked_at, revoked_reason, allowed_resources)
+           VALUES (?, ?, ?, 'db', ?, 'abcd', 1, ?, ?, NULL, ?, NULL, NULL)`,
+          tokenId,
+          `hash-${tokenId}`,
+          subject,
+          tokenId,
+          now,
+          expiresAt,
+          revokedAt
+        );
+      };
+      // Retained revoked history vastly outnumbers the live rows, mirroring production.
+      for (let i = 0; i < 300; i += 1) {
+        insert(`plan-revoked-${String(i).padStart(3, '0')}`, 'plan-user', now + 60_000, now - 1);
+      }
+      for (let i = 0; i < 3; i += 1) {
+        insert(`plan-active-${String(i).padStart(3, '0')}`, 'plan-user', now + 60_000, null);
+      }
+    });
+
+    const plans = await runInDurableObject(stub, (_instance, state) => {
+      const explain = (query: string, ...params: (string | number | null)[]) =>
+        state.storage.sql
+          .exec<{ detail: string }>(`EXPLAIN QUERY PLAN ${query}`, ...params)
+          .toArray()
+          .map(row => row.detail)
+          .join('\n');
+      const indexDefinitions = state.storage.sql
+        .exec<{ name: string; sql: string | null }>(
+          `SELECT name, sql FROM sqlite_master WHERE type = 'index' AND name IN (?, ?)`,
+          ...partialIndexNames
+        )
+        .toArray();
+      return {
+        sweep: explain(
+          `SELECT token_id, subject, service, created_at FROM read_proxy_token
+           WHERE revoked_at IS NULL AND expires_at > ?`,
+          now
+        ),
+        activeLookup: explain(
+          `SELECT * FROM read_proxy_token
+           WHERE subject = ? AND service = ? AND revoked_at IS NULL AND expires_at > ?`,
+          'plan-user',
+          'db',
+          now
+        ),
+        activeList: explain(
+          `SELECT * FROM read_proxy_token
+           WHERE subject = ? AND service = ? AND revoked_at IS NULL AND expires_at > ?
+           ORDER BY created_at DESC`,
+          'plan-user',
+          'db',
+          now
+        ),
+        indexDefinitions,
+      };
+    });
+
+    expect(plans.sweep).toContain(
+      'SEARCH read_proxy_token USING INDEX idx_read_proxy_token_live_expires_at'
+    );
+    expect(plans.activeLookup).toContain(
+      'SEARCH read_proxy_token USING INDEX idx_read_proxy_token_active_subject_service_expires_at'
+    );
+    expect(plans.activeList).toContain(
+      'SEARCH read_proxy_token USING INDEX idx_read_proxy_token_active_subject_service_expires_at'
+    );
+    expect(plans.indexDefinitions.map(index => index.name).sort()).toEqual(
+      [...partialIndexNames].sort()
+    );
+    for (const definition of plans.indexDefinitions) {
+      expect(definition.sql).toContain('WHERE "read_proxy_token"."revoked_at" IS NULL');
     }
   });
 });

@@ -1,3 +1,4 @@
+import { sql } from 'drizzle-orm';
 import { index, integer, sqliteTable, text } from 'drizzle-orm/sqlite-core';
 
 export { auditEvent, auditPrune, auditWatermark } from '../audit/sqlite-schema';
@@ -33,6 +34,12 @@ export const readProxyToken = sqliteTable(
       table.createdAt,
       table.tokenId
     ),
+    index('idx_read_proxy_token_live_expires_at')
+      .on(table.expiresAt)
+      .where(sql`${table.revokedAt} IS NULL`),
+    index('idx_read_proxy_token_active_subject_service_expires_at')
+      .on(table.subject, table.service, table.expiresAt)
+      .where(sql`${table.revokedAt} IS NULL`),
   ]
 );
 

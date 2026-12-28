@@ -1,4 +1,6 @@
 import {
+  BENCHMARK_BOT,
+  BENCHMARK_BOT_SCOPES,
   GATEWAY_CI_BOTS,
   gatewayCiBotAccountId,
   gatewayCiBotMaxLifetimeSeconds,
@@ -219,6 +221,35 @@ describe('bot-token policies', () => {
       ).toEqual({
         status: 'misconfigured',
         problems: ['bundled:production BOT_TOKEN_POLICIES requires UTS_ENVIRONMENT=production'],
+      });
+    }
+  });
+
+  it('admit bundled:development only when UTS_ENVIRONMENT is development', () => {
+    const benchmarkPolicy = {
+      workload: BENCHMARK_BOT.workload,
+      account: BENCHMARK_BOT.userId,
+      org: BENCHMARK_BOT.organizationId,
+      scopes: Object.values(BENCHMARK_BOT_SCOPES),
+      lifetimeSeconds: BENCHMARK_BOT.maxLifetimeSeconds,
+    };
+    for (const raw of ['bundled:development', '  bundled:development\n']) {
+      expect(
+        botTokenPolicies({ BOT_TOKEN_POLICIES: raw, UTS_ENVIRONMENT: 'development' }, utsScopeEntry)
+      ).toEqual({ status: 'on', policies: [benchmarkPolicy] });
+    }
+    for (const envName of [undefined, 'production', 'staging', 'test']) {
+      expect(
+        botTokenPolicies(
+          {
+            BOT_TOKEN_POLICIES: 'bundled:development',
+            ...(envName === undefined ? {} : { UTS_ENVIRONMENT: envName }),
+          },
+          utsScopeEntry
+        )
+      ).toEqual({
+        status: 'misconfigured',
+        problems: ['bundled:development BOT_TOKEN_POLICIES requires UTS_ENVIRONMENT=development'],
       });
     }
   });

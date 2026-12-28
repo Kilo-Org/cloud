@@ -19,7 +19,9 @@ import type { Env } from '../env';
 import { memoizePolicy } from '../policy-cache';
 import type { ScopeRegistry } from '../scopes/policy';
 import {
+  BUNDLED_DEVELOPMENT_POLICIES_SELECTOR,
   BUNDLED_PRODUCTION_POLICIES_SELECTOR,
+  DEVELOPMENT_BOT_TOKEN_POLICIES,
   PRODUCTION_BOT_TOKEN_POLICIES,
 } from './production-policies';
 
@@ -27,7 +29,8 @@ import {
  * Bot-token policies (design 5.3, 6.5): which STS workload may mint tokens for which internal bot
  * account, in which organization, with which scopes and for how long. They are selected by the
  * Worker var `BOT_TOKEN_POLICIES` in `wrangler.jsonc` — either an inline JSON array or the exact
- * selector `"bundled:production"` (admitted only when `UTS_ENVIRONMENT === 'production'`), which
+ * selector `"bundled:production"` (admitted only when `UTS_ENVIRONMENT === 'production'`) or
+ * `"bundled:development"` (admitted only when `UTS_ENVIRONMENT === 'development'`), which
  * loads the reviewed list from `src/bot-token/production-policies.ts` to stay under Cloudflare's
  * 5,120-byte text-binding cap. An absent var or an empty array turns the mint off, and a var that
  * fails any rule below also keeps it off and logs the problems. Schema errors report the issue
@@ -129,6 +132,20 @@ export type BotTokenPolicies =
 
 const cachedBotTokenPolicies = memoizePolicy<ScopeRegistry, BotTokenPolicies>();
 
+const bundledBotTokenPolicies: Record<
+  string,
+  { environment: string; policies: readonly unknown[] }
+> = {
+  [BUNDLED_PRODUCTION_POLICIES_SELECTOR]: {
+    environment: 'production',
+    policies: PRODUCTION_BOT_TOKEN_POLICIES,
+  },
+  [BUNDLED_DEVELOPMENT_POLICIES_SELECTOR]: {
+    environment: 'development',
+    policies: DEVELOPMENT_BOT_TOKEN_POLICIES,
+  },
+};
+
 /**
  * Validates `BOT_TOKEN_POLICIES` against the scope registry `scopes`, once per registry, raw var
  * and environment (src/policy-cache.ts).
@@ -149,14 +166,15 @@ function loadBotTokenPolicies(
   const trimmed = raw?.trim() ?? '';
   if (trimmed === '') return { status: 'off' };
   let json: unknown;
-  if (trimmed === BUNDLED_PRODUCTION_POLICIES_SELECTOR) {
-    if (env.UTS_ENVIRONMENT !== 'production') {
+  if (bundledBotTokenPolicies[trimmed]) {
+    const { environment, policies } = bundledBotTokenPolicies[trimmed];
+    if (env.UTS_ENVIRONMENT !== environment) {
       return {
         status: 'misconfigured',
-        problems: ['bundled:production BOT_TOKEN_POLICIES requires UTS_ENVIRONMENT=production'],
+        problems: [`${trimmed} BOT_TOKEN_POLICIES requires UTS_ENVIRONMENT=${environment}`],
       };
     }
-    json = PRODUCTION_BOT_TOKEN_POLICIES;
+    json = policies;
   } else {
     try {
       json = JSON.parse(trimmed);

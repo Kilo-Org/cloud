@@ -54,17 +54,17 @@ The daily run and a manual `infra` run share one STS policy, which allows one ac
 
 The schedule deliberately has no deduplication: while any root is not clean or the drift job did not succeed, the separate `notify` job posts one Slack message to the repository secret `DEPLOY_NOTIFY_SLACK_WEBHOOK_CI_URL`; a clean run posts nothing. The message has the repo label, the workflow run link, and one line per configured root; it contains no addresses and no artifacts are uploaded or downloaded. The notify job has no cloud credentials and only `contents: read`, and sharing `drift-notify.mjs` across repos uses `--label` and `--webhook-env`; `byok_lambda` obtains its webhook through the shared `.github/actions/sts-bundle` action. Pull requests, forks and manual runs never post or read the summary.
 
-## Change D1 read replication
+## Change a Cloudflare setting
 
 **Off until the infrastructure owner approves using the creation token for settings.** Creation is unchanged.
 
-1. Edit `infra/cloudflare_settings.auto.tfvars.json`. Change an existing database's value to `auto` or `disabled`.
+1. Edit `infra/cloudflare_settings.auto.tfvars.json`. Set D1 replication to `auto` or `disabled`. For a queue, increase `message_retention_period` (60–1,209,600 seconds), change `delivery_delay` (0–43,200 seconds), or both. Use whole seconds.
 2. Open a pull request changing only this file.
 3. Get a code owner to review the final values, then merge.
 4. On `main`, run `infra-self-serve-apply.yml` with **settings** (the default, **create**, still creates resources).
 5. A different reviewer checks the full list of pending changes and approves `production-infra-apply`. The list compares declarations with state; the workflow checks Cloudflare after approval.
 
-The run refuses more than three updates, other changes, newer infrastructure on `main`, retries and live settings that differ from state. Cancel or reject any settings run waiting for approval before starting a new one.
+One run can update up to three databases and queues combined. It refuses pauses, shorter retention, other changes, newer infrastructure on `main`, retries and live settings that differ from state. Cancel or reject any settings run waiting for approval before starting a new one.
 
 If a write is unconfirmed or Cloudflare differs from state:
 

@@ -77,19 +77,21 @@ locals {
     "supermassive-black-hole-scrub"         = "63ed9b3e8df04b2e8a0e34f6388a440d"
     "factory-dispatch"                      = "c66cc27a9f0646b4a9bd292b9eef3347"
   }
+}
 
-  # Queues that keep messages for 14 days. Every other queue uses 4 days.
-  long_retention_queues = toset([
-    "kilo-audit",
-    "kilo-audit-dlq",
-    "kilo-audit-internal-read-proxy",
-    "kilo-audit-internal-read-proxy-dlq",
-    "kilo-audit-uts",
-    "kilo-audit-uts-dlq",
-    "usage-ingest-enkrypt-dlq-eu",
-    "usage-ingest-processing-dlq",
-    "usage-ingest-processing-dlq-eu",
-  ])
+variable "queue_settings" {
+  type     = map(object({ delivery_delay = number, message_retention_period = number }))
+  nullable = false
+  validation {
+    condition = (
+      toset(keys(var.queue_settings)) == toset(keys(local.production_queues)) &&
+      alltrue([for s in values(var.queue_settings) :
+        s.delivery_delay == floor(s.delivery_delay) && s.delivery_delay >= 0 && s.delivery_delay <= 43200 &&
+        s.message_retention_period == floor(s.message_retention_period) && s.message_retention_period >= 60 && s.message_retention_period <= 1209600
+      ])
+    )
+    error_message = "Set whole seconds for each queue: delay 0–43200 and retention 60–1209600."
+  }
 }
 
 import {
@@ -104,12 +106,13 @@ resource "cloudflare_queue" "all" {
   queue_name   = each.key
   jurisdiction = endswith(each.key, "-eu") ? "eu" : null
 
-  settings = {
-    delivery_delay           = 0
-    message_retention_period = contains(local.long_retention_queues, each.key) ? 1209600 : 345600
-  }
+  settings = merge(var.queue_settings[each.key], { delivery_paused = false })
 
   lifecycle {
     prevent_destroy = true
+    postcondition {
+      condition     = self.id == each.value
+      error_message = "Queue ID does not match the declared inventory. Check the state binding."
+    }
   }
 }

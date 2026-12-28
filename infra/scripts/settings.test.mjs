@@ -32,19 +32,43 @@ test('each declared D1 database has exactly one supported replication setting', 
   const databases = /d1_databases = \{([\s\S]*?)\n  \}/.exec(hcl)[1];
   const keys = [...databases.matchAll(/^    (\w+) = \{/gm)].map(match => match[1]);
   assert.ok(keys.length);
-  assert.deepEqual(Object.keys(file), ['d1_replication']);
+  assert.deepEqual(Object.keys(file).sort(), ['d1_replication', 'queue_settings']);
   assert.deepEqual(Object.keys(file.d1_replication).sort(), keys.sort());
   for (const [name, mode] of Object.entries(file.d1_replication))
     assert.ok(['auto', 'disabled'].includes(mode), `${name}: choose auto or disabled`);
 });
 
-function guard(t) {
+test('each declared queue has exactly the two supported settings in seconds', () => {
+  const { queue_settings } = JSON.parse(
+    readFileSync(path('../cloudflare_settings.auto.tfvars.json'))
+  );
+  const hcl = readFileSync(path('../cloudflare_queues.tf'), 'utf8');
+  const queues = /production_queues = \{([\s\S]*?)\n  \}/.exec(hcl)[1];
+  const keys = [...queues.matchAll(/^    "([^"]+)" +=/gm)].map(match => match[1]);
+  assert.ok(keys.length);
+  assert.deepEqual(Object.keys(queue_settings).sort(), keys.sort());
+  for (const [name, settings] of Object.entries(queue_settings)) {
+    assert.deepEqual(
+      Object.keys(settings).sort(),
+      ['delivery_delay', 'message_retention_period'],
+      name
+    );
+    const { delivery_delay: delay, message_retention_period: retention } = settings;
+    assert.ok(Number.isInteger(delay) && delay >= 0 && delay <= 43200, name);
+    assert.ok(Number.isInteger(retention) && retention >= 60 && retention <= 1209600, name);
+  }
+});
+
+const queue = 'demo-pilot-queue';
+const desired = { delivery_delay: 43200, message_retention_period: 1209600 };
+
+function guard(t, values = desired) {
   const root = dir(t);
   const names = [key, 'second', 'third', 'fourth'];
   const d1_replication = Object.fromEntries(names.map(name => [name, 'auto']));
   writeFileSync(
     join(root, 'cloudflare_settings.auto.tfvars.json'),
-    JSON.stringify({ d1_replication })
+    JSON.stringify({ d1_replication, queue_settings: { [queue]: values } })
   );
   return (edit = () => {}, ...flags) => {
     const data = structuredClone(plan);
@@ -87,6 +111,96 @@ test('settings list contains only public replication transitions, zero to three'
   assert.notEqual(check(undefined, '--import-only').status, 0);
 });
 
+const queueChange =
+  (edit, databases = 0) =>
+  (db, target, data, names) => {
+    if (databases === 0) db.actions = ['no-op'];
+    else many(databases)(db, target, data, names);
+    const c = data.resource_changes[1].change;
+    c.actions = ['update'];
+    Object.assign(c.after.settings, desired);
+    for (const field of [
+      'consumers',
+      'producers',
+      'consumers_total_count',
+      'producers_total_count',
+      'modified_on',
+    ]) {
+      delete c.after[field];
+      c.after_unknown[field] = true;
+    }
+    edit?.(c);
+  };
+
+test('both queue settings count as one resource alongside two databases', t => {
+  const check = guard(t);
+  const accepted = check(queueChange(null, 2));
+  assert.equal(accepted.status, 0, accepted.stderr);
+  assert.deepEqual(accepted.stdout.trim().split('\n'), [
+    `${queue} settings.delivery_delay 0 -> 43200`,
+    `${queue} settings.message_retention_period 345600 -> 1209600`,
+    `${key} ${setting} disabled -> auto`,
+    `second ${setting} disabled -> auto`,
+  ]);
+  assert.match(check(queueChange(null, 3)).stderr, /at most three/);
+  const min = guard(t, { delivery_delay: 0, message_retention_period: 61 });
+  const change = min(
+    queueChange(c => {
+      Object.assign(c.before.settings, { delivery_delay: 1, message_retention_period: 60 });
+      Object.assign(c.after.settings, { delivery_delay: 0, message_retention_period: 61 });
+    })
+  );
+  assert.equal(change.status, 0, change.stderr);
+  for (const leaf of Object.keys(desired)) {
+    const only = check(
+      queueChange(c => {
+        c.before.settings[leaf] = desired[leaf];
+      })
+    );
+    assert.equal(only.status, 0, only.stderr);
+    assert.equal(only.stdout.trim().split('\n').length, 1);
+  }
+});
+
+test('queue limits, identity and sibling settings are mandatory', t => {
+  const check = guard(t);
+  for (const [name, edit] of Object.entries({
+    paused: c => (c.after.settings.delivery_paused = true),
+    unpause: c => (c.before.settings.delivery_paused = true),
+    stillPaused: c => (c.before.settings.delivery_paused = c.after.settings.delivery_paused = true),
+    missing: c => delete c.after.settings.delivery_paused,
+    unknown: c => (c.after_unknown.settings = { delivery_paused: true }),
+    identity: c => (c.before.queue_id = c.after.queue_id = 'f'.repeat(32)),
+    renamed: c => (c.before.queue_name = c.after.queue_name = secret),
+    badId: c => (c.before.id = c.after.id = c.before.queue_id = c.after.queue_id = 'bad'),
+    extra: c => (c.after.settings.other = secret),
+    name: c => (c.after.queue_name = secret),
+    undeclared: c => (c.after.settings.delivery_delay = 1),
+    lowRetention: c => (c.before.settings.message_retention_period = 59),
+    short: c => (c.after.settings.message_retention_period = 60),
+    noChange: c => Object.assign(c.before.settings, desired),
+  })) {
+    const result = check(queueChange(edit));
+    assert.equal(result.status, 1, name);
+    assert.doesNotMatch(result.stdout + result.stderr, new RegExp(secret));
+  }
+  for (const [field, value] of [
+    ['delivery_delay', -1],
+    ['delivery_delay', 43201],
+    ['delivery_delay', 0.5],
+    ['delivery_delay', '2'],
+    ['message_retention_period', 1209601],
+    ['message_retention_period', 345601.5],
+    ['message_retention_period', 60],
+  ]) {
+    const checked = guard(t, { ...desired, [field]: value })(
+      queueChange(c => (c.after.settings[field] = value))
+    );
+    assert.equal(checked.status, 1, `${field} ${value}`);
+    assert.match(checked.stderr, new RegExp(field));
+  }
+});
+
 test('every unsafe change is refused without printing private plan fields', t => {
   const check = guard(t);
   for (const [name, edit] of Object.entries({
@@ -101,6 +215,7 @@ test('every unsafe change is refused without printing private plan fields', t =>
     import: c => (c.importing = { id: secret }),
     replace: c => (c.replace_paths = [['name']]),
     scope: (_c, r) => (r.type = secret),
+    arrayType: (_c, r) => (r.type = [r.type]),
     unmanaged: (_c, r) => (r.mode = 'data'),
     provider: (_c, r) => (r.provider_name = secret),
     providerMissing: (_c, _r, p) => delete p.configuration,

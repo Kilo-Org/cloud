@@ -564,7 +564,10 @@ export async function resolveEffectiveSessionConfiguration(
       .warn('Stored profile agents omitted from the session: their ids belong to the CLI');
   }
   assertResolvedConfigurationWithinSessionLimits(resolvedRequest.profile?.resolved);
-  if (requiresCloudAgentKms(ctx.env) && hasLegacyRsaProfileEnvelope(resolvedRequest.profile?.resolved)) {
+  if (
+    requiresCloudAgentKms(ctx.env) &&
+    hasLegacyRsaProfileEnvelope(resolvedRequest.profile?.resolved)
+  ) {
     throw new TRPCError({
       code: 'BAD_REQUEST',
       message: 'Legacy RSA credential envelopes are not accepted for new sessions',

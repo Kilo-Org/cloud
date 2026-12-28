@@ -415,7 +415,10 @@ export async function processDiscordBotMessage(
     discordEventContext !== undefined &&
     conversationContext !== undefined &&
     conversationContext.recentMessages.some(
-      message => !message.userId || message.userId !== discordEventContext.userId
+      message =>
+        !message.userId ||
+        (message.userId !== discordEventContext.userId &&
+          message.userId !== discordEventContext.botUserId)
     );
 
   if (discordEventContext && conversationContext) {

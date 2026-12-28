@@ -115,6 +115,7 @@ function expectCompletedMessages(messageIds: string[]) {
       guildId: GUILD_ID,
       userId: AUTHOR_ID,
       messageId,
+      botUserId: BOT_ID,
     });
     expect(postDiscordMessage).toHaveBeenCalledWith(CHANNEL_ID, 'Test reply', {
       messageReference: { message_id: messageId },

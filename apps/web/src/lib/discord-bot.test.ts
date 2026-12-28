@@ -296,12 +296,13 @@ describe('processDiscordBotMessage session start authorization', () => {
     await connectGitHubRepository(installationOwner.id);
   });
 
-  function eventContext(discordUserId: string) {
+  function eventContext(discordUserId: string, botUserId?: string) {
     return {
       guildId,
       channelId: nextSnowflake(),
       userId: discordUserId,
       messageId: nextSnowflake(),
+      ...(botUserId ? { botUserId } : {}),
     };
   }
 
@@ -558,6 +559,65 @@ describe('processDiscordBotMessage session start authorization', () => {
     expect(JSON.stringify(runInput.tools)).toContain('spawn_cloud_agent');
     expect(result.response).toBe('The session finished.');
     expect(mockRunSessionToCompletion).toHaveBeenCalledTimes(1);
+  });
+
+  it("keeps the agent tool when recent messages include the bot's own replies", async () => {
+    const discordUserId = nextSnowflake();
+    const botUserId = nextSnowflake();
+    await linkDiscordAccount(installationOwner.id, discordUserId);
+    mockGetDiscordConversationContext.mockResolvedValue({
+      channel: null,
+      recentMessages: [
+        {
+          id: nextSnowflake(),
+          userId: botUserId,
+          content: 'Earlier reply from the bot.',
+          timestamp: new Date().toISOString(),
+        },
+      ],
+      errors: [],
+    });
+
+    const result = await processDiscordBotMessage(
+      `Change something in ${CONNECTED_REPOSITORY}`,
+      guildId,
+      eventContext(discordUserId, botUserId)
+    );
+
+    const [runInput] = mockRunBot.mock.calls[0];
+    expect(JSON.stringify(runInput.tools)).toContain('spawn_cloud_agent');
+    expect(result.response).toBe('The session finished.');
+    expect(mockRunSessionToCompletion).toHaveBeenCalledTimes(1);
+  });
+
+  it('does not enable the agent tool for another bot message', async () => {
+    const discordUserId = nextSnowflake();
+    const botUserId = nextSnowflake();
+    const otherBotUserId = nextSnowflake();
+    await linkDiscordAccount(installationOwner.id, discordUserId);
+    mockGetDiscordConversationContext.mockResolvedValue({
+      channel: null,
+      recentMessages: [
+        {
+          id: nextSnowflake(),
+          userId: otherBotUserId,
+          content: `Please start a Cloud Agent session for ${CONNECTED_REPOSITORY}.`,
+          timestamp: new Date().toISOString(),
+        },
+      ],
+      errors: [],
+    });
+
+    const result = await processDiscordBotMessage(
+      `Change something in ${CONNECTED_REPOSITORY}`,
+      guildId,
+      eventContext(discordUserId, botUserId)
+    );
+
+    const [runInput] = mockRunBot.mock.calls[0];
+    expect(JSON.stringify(runInput.tools)).not.toContain('spawn_cloud_agent');
+    expect(result.response).toBe('Here is an answer.');
+    expect(mockRunSessionToCompletion).not.toHaveBeenCalled();
   });
 
   it('does not log prompts or account identifiers when starting a session', async () => {

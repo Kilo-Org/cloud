@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { execFileSync, spawnSync } from 'node:child_process';
-import { mkdirSync, mkdtempSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import {
@@ -2077,6 +2077,33 @@ test('a green verdict whose output cannot be written is not green', () => {
   }
 });
 
+test('a failed step summary leaves no verdict file behind', () => {
+  const fixture = spawnFixture();
+  const dir = writeSpawnFiles(fixture);
+  const verdictFile = join(dir, 'verdict.json');
+  const extra = ['--verdict-file', verdictFile];
+  const failed = spawnVerdict(dir, fixture, 'enforce', {
+    extra,
+    env: { GITHUB_STEP_SUMMARY: '/nonexistent-full-verdict/summary.md' },
+  });
+  assert.deepEqual(failed.record.reasons, ['error:output-unwritable']);
+  assert.equal(existsSync(verdictFile), false);
+  const written = spawnVerdict(dir, fixture, 'enforce', { extra });
+  assert.equal(written.status, 0, written.stderr);
+  assert.equal(JSON.parse(readFileSync(verdictFile, 'utf8')).verdict, 'complete-green');
+});
+
+test('spawned help prints the usage without a record and exits one', () => {
+  const help = spawnSync(
+    process.execPath,
+    [join(process.cwd(), 'scripts/ci/full-verdict.mjs'), '--help'],
+    { encoding: 'utf8' }
+  );
+  assert.equal(help.stdout, `${FULL_VERDICT_CLI_USAGE}\n`);
+  assert.equal(help.status, 1);
+  assert.match(FULL_VERDICT_CLI_USAGE, /--help alone prints this text and exits 1/);
+});
+
 test('only an enforcing complete-green maps to exit zero', () => {
   assert.equal(verdictExitCode({ verdict: 'complete-green', mode: 'enforce' }), 0);
   assert.equal(verdictExitCode({ verdict: 'complete-green', mode: 'replay' }), 1);
@@ -2101,7 +2128,7 @@ test('a failed log download is recorded by a fixed code', async () => {
     run: { head_sha: SHA, name: 'CI' },
     jobs: [web],
     fetchImpl: async () => {
-      throw new Error('https://user:hunter2@storage.example.test/?sig=abc');
+      throw new Error('https://storage.example.test/?sig=hunter2');
     },
   });
   assert.deepEqual(observation.logs, {
@@ -2118,7 +2145,7 @@ test('job log redirects accept only storage subdomains without credentials or po
     return fetchJobLog({
       repo: 'Kilo-Org/cloud',
       jobId: 42,
-      token: 'secret-token',
+      token: 'stub-token',
       fetchImpl: async url => {
         seen.push(String(url));
         return seen.length === 1
@@ -2138,8 +2165,8 @@ test('job log redirects accept only storage subdomains without credentials or po
     'https://actions.githubusercontent.com/log',
     'https://evilblob.core.windows.net/log',
     'https://store.blob.core.windows.net.example.test/log',
-    'https://user@store.blob.core.windows.net/log',
-    'https://:pass@store.blob.core.windows.net/log',
+    Object.assign(new URL('https://store.blob.core.windows.net/log'), { username: 'u' }).href,
+    Object.assign(new URL('https://store.blob.core.windows.net/log'), { password: 'p' }).href,
     'https://store.blob.core.windows.net:8443/log',
   ]) {
     await assert.rejects(follow(location), /not allowed/, location);
@@ -2453,7 +2480,7 @@ test('job log redirect carries no token and the byte cap holds', async () => {
   const log = await fetchJobLog({
     repo: 'Kilo-Org/cloud',
     jobId: 42,
-    token: 'secret-token',
+    token: 'stub-token',
     fetchImpl,
     maxBytes: 100,
   });
@@ -2461,9 +2488,9 @@ test('job log redirect carries no token and the byte cap holds', async () => {
   assert.equal(log.truncated, true);
   assert.ok(Buffer.byteLength(log.text, 'utf8') <= 100);
   assert.equal(seen.length, 2);
-  assert.match(seen[0].options.headers.Authorization, /Bearer secret-token/);
+  assert.match(seen[0].options.headers.Authorization, /Bearer stub-token/);
   const secondHeaders = JSON.stringify(seen[1].options.headers ?? {});
-  assert.ok(!secondHeaders.includes('secret-token'));
+  assert.ok(!secondHeaders.includes('stub-token'));
   assert.ok(!/authorization/i.test(secondHeaders));
   assert.equal(seen[1].options.redirect, 'manual');
   const httpFetch = async url => {
@@ -2477,7 +2504,7 @@ test('job log redirect carries no token and the byte cap holds', async () => {
     throw new Error('must not fetch http location');
   };
   await assert.rejects(
-    fetchJobLog({ repo: 'Kilo-Org/cloud', jobId: 42, token: 'secret-token', fetchImpl: httpFetch }),
+    fetchJobLog({ repo: 'Kilo-Org/cloud', jobId: 42, token: 'stub-token', fetchImpl: httpFetch }),
     /https/
   );
   const evilFetch = async url => {
@@ -2491,7 +2518,7 @@ test('job log redirect carries no token and the byte cap holds', async () => {
     throw new Error('must not fetch a disallowed host');
   };
   await assert.rejects(
-    fetchJobLog({ repo: 'Kilo-Org/cloud', jobId: 42, token: 'secret-token', fetchImpl: evilFetch }),
+    fetchJobLog({ repo: 'Kilo-Org/cloud', jobId: 42, token: 'stub-token', fetchImpl: evilFetch }),
     /host not allowed/
   );
 });

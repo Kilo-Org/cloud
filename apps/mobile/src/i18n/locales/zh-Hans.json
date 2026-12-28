@@ -751,7 +751,12 @@
     },
     "autoReviews": "自动审查",
     "bitbucket": {
-      "notConnectedReadOnlyPlan": "组织的试用期已结束，因此所有者必须前往 kilo.ai 更新账单信息。"
+      "notConnectedReadOnlyPlan": "组织的试用期已结束，因此所有者必须前往 kilo.ai 更新账单信息。",
+      "unexpectedScopesTitle": "令牌拥有额外权限",
+      "unexpectedScopesIntro": "Kilo 并未请求这些权限：",
+      "unexpectedScopesConsequence": "Cloud Agent 会话可以使用该令牌的完整工作区访问权限。如果这不是有意为之，请将令牌替换为仅包含所需权限的令牌。",
+      "unexpectedScopesReadOnly": "请让组织所有者、管理员或账单管理员替换该令牌。",
+      "replaceToken": "替换令牌"
     },
     "bitbucketConnect": {
       "managedOnWeb": "{{organization}} 的 Bitbucket 连接需在电脑上通过网页版进行管理。",

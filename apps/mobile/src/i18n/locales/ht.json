@@ -1450,7 +1450,12 @@
     "followReviewMd": "Swiv REVIEW.md",
     "followReviewMdSubtitle": "Respekte fichye enstriksyon REVIEW.md nan chak depo",
     "bitbucket": {
-      "notConnectedReadOnlyPlan": "Esè òganizasyon an fini, kidonk yon pwopriyetè dwe mete ajou faktirasyon sou kilo.ai."
+      "notConnectedReadOnlyPlan": "Esè òganizasyon an fini, kidonk yon pwopriyetè dwe mete ajou faktirasyon sou kilo.ai.",
+      "unexpectedScopesTitle": "Token an gen pèmisyon anplis",
+      "unexpectedScopesIntro": "Kilo pa t mande pèmisyon sa yo:",
+      "unexpectedScopesConsequence": "Sesyon Cloud Agent yo ka itilize tout aksè espas travay token an. Ranplase token an ak sèlman pèmisyon ki nesesè yo si sa pa t entansyonèl.",
+      "unexpectedScopesReadOnly": "Mande yon pwopriyetè òganizasyon, yon admin, oswa yon manadjè faktirasyon ranplase token an.",
+      "replaceToken": "Ranplase token an"
     },
     "bitbucketConnect": {
       "managedOnWeb": "Koneksyon Bitbucket pou {{organization}} jere sou entènèt la, apati yon òdinatè.",

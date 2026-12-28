@@ -1450,7 +1450,12 @@
     "followReviewMd": "REVIEW.mdను అనుసరించండి",
     "followReviewMdSubtitle": "ప్రతి రిపోజిటరీలోని REVIEW.md ఫైల్ సూచనలను పాటించండి",
     "bitbucket": {
-      "notConnectedReadOnlyPlan": "సంస్థ యొక్క ట్రయల్ ముగిసింది, కాబట్టి యజమాని kilo.ai లో బిల్లింగ్‌ను అప్‌డేట్ చేయాలి."
+      "notConnectedReadOnlyPlan": "సంస్థ యొక్క ట్రయల్ ముగిసింది, కాబట్టి యజమాని kilo.ai లో బిల్లింగ్‌ను అప్‌డేట్ చేయాలి.",
+      "unexpectedScopesTitle": "టోకెన్‌కు అదనపు అనుమతులు ఉన్నాయి",
+      "unexpectedScopesIntro": "Kilo ఈ అనుమతులను అభ్యర్థించలేదు:",
+      "unexpectedScopesConsequence": "Cloud Agent సెషన్‌లు టోకెన్ యొక్క పూర్తి వర్క్‌స్పేస్ యాక్సెస్‌ను ఉపయోగించగలవు. ఇది ఉద్దేశపూర్వకం కాకపోతే, అవసరమైన అనుమతులతో మాత్రమే టోకెన్‌ను భర్తీ చేయండి.",
+      "unexpectedScopesReadOnly": "సంస్థ యజమాని, అడ్మిన్ లేదా బిల్లింగ్ మేనేజర్‌ను టోకెన్‌ను భర్తీ చేయమని అడగండి.",
+      "replaceToken": "టోకెన్‌ను భర్తీ చేయండి"
     },
     "bitbucketConnect": {
       "managedOnWeb": "{{organization}} యొక్క Bitbucket కనెక్షన్ కంప్యూటర్ నుండి వెబ్‌లో నిర్వహించబడుతుంది.",

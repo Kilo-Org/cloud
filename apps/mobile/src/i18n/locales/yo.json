@@ -1428,7 +1428,12 @@
     "followReviewMd": "Tẹ̀lé REVIEW.md",
     "followReviewMdSubtitle": "Tẹ̀lé àwọn fáìlì ìtọ́sọ́nà REVIEW.md nínú ibi ìpamọ́ kọ̀ọ̀kan",
     "bitbucket": {
-      "notConnectedReadOnlyPlan": "Àkókò ìdánwò àjọ náà ti parí, nítorí náà ẹni tó ni àjọ gbọ́dọ̀ ṣe àtúnṣe ìsanwó ní kilo.ai."
+      "notConnectedReadOnlyPlan": "Àkókò ìdánwò àjọ náà ti parí, nítorí náà ẹni tó ni àjọ gbọ́dọ̀ ṣe àtúnṣe ìsanwó ní kilo.ai.",
+      "unexpectedScopesTitle": "Tọ́kẹ̀nì ní àwọn àṣẹ ìwọlé àfikún",
+      "unexpectedScopesIntro": "Kilo kò béèrè fún àwọn àṣẹ ìwọlé wọ̀nyí:",
+      "unexpectedScopesConsequence": "Àwọn ìpàdé Cloud Agent lè lo àṣẹ ìwọlé kíkún tọ́kẹ̀nì sí àyè iṣẹ́. Rọ́pò tọ́kẹ̀nì náà pẹ̀lú àwọn àṣẹ ìwọlé tó pọndandan nìkan bí èyí kò bá jẹ́ àìmọ̀ọ́mọ̀.",
+      "unexpectedScopesReadOnly": "Bẹ olùní ẹgbẹ́, alábòójútó, tàbí olùdarí ìsanwó láti rọ́pò tọ́kẹ̀nì náà.",
+      "replaceToken": "Rọ́pò tọ́kẹ̀nì"
     },
     "bitbucketConnect": {
       "managedOnWeb": "A ń ṣàkóso ìsopọ̀ Bitbucket ti {{organization}} lórí wẹ́ẹ̀bù láti orí kọ̀ǹpútà.",

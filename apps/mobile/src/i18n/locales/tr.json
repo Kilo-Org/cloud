@@ -753,7 +753,12 @@
     },
     "autoReviews": "Otomatik incelemeler",
     "bitbucket": {
-      "notConnectedReadOnlyPlan": "Kuruluşun deneme süresi sona erdi, bu yüzden sahibin kilo.ai adresinden faturalandırmayı güncellemesi gerekiyor."
+      "notConnectedReadOnlyPlan": "Kuruluşun deneme süresi sona erdi, bu yüzden sahibin kilo.ai adresinden faturalandırmayı güncellemesi gerekiyor.",
+      "unexpectedScopesTitle": "Belirtecin ek izinleri var",
+      "unexpectedScopesIntro": "Kilo bu izinleri istemedi:",
+      "unexpectedScopesConsequence": "Cloud Agent oturumları belirtecin tam çalışma alanı erişimini kullanabilir. Bu amaçlanmadıysa belirteci yalnızca gerekli izinlerle değiştir.",
+      "unexpectedScopesReadOnly": "Belirteci değiştirmesi için bir kuruluş sahibi, yönetici veya faturalandırma yöneticisinden istekte bulunun.",
+      "replaceToken": "Belirteci değiştir"
     },
     "bitbucketConnect": {
       "managedOnWeb": "{{organization}} için Bitbucket bağlantısı bir bilgisayardan web üzerinden yönetilir.",

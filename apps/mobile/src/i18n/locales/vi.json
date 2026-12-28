@@ -753,7 +753,12 @@
     },
     "autoReviews": "Rà soát tự động",
     "bitbucket": {
-      "notConnectedReadOnlyPlan": "Bản dùng thử của tổ chức đã kết thúc, vì vậy chủ sở hữu phải cập nhật thanh toán tại kilo.ai."
+      "notConnectedReadOnlyPlan": "Bản dùng thử của tổ chức đã kết thúc, vì vậy chủ sở hữu phải cập nhật thanh toán tại kilo.ai.",
+      "unexpectedScopesTitle": "Mã truy cập có thêm quyền",
+      "unexpectedScopesIntro": "Kilo đã không yêu cầu các quyền này:",
+      "unexpectedScopesConsequence": "Các phiên Cloud Agent có thể sử dụng toàn bộ quyền truy cập không gian làm việc của mã truy cập. Hãy thay thế mã truy cập bằng mã chỉ có các quyền cần thiết nếu đây không phải là ý định của bạn.",
+      "unexpectedScopesReadOnly": "Hãy yêu cầu chủ sở hữu, quản trị viên hoặc người quản lý thanh toán của tổ chức thay thế mã truy cập.",
+      "replaceToken": "Thay thế mã truy cập"
     },
     "bitbucketConnect": {
       "managedOnWeb": "Kết nối Bitbucket của {{organization}} được quản lý trên web từ máy tính.",

@@ -753,7 +753,12 @@
     },
     "autoReviews": "Automatische reviews",
     "bitbucket": {
-      "notConnectedReadOnlyPlan": "De proefperiode van de organisatie is afgelopen, dus een eigenaar moet de facturering bijwerken op kilo.ai."
+      "notConnectedReadOnlyPlan": "De proefperiode van de organisatie is afgelopen, dus een eigenaar moet de facturering bijwerken op kilo.ai.",
+      "unexpectedScopesTitle": "Token heeft extra machtigingen",
+      "unexpectedScopesIntro": "Kilo heeft deze machtigingen niet aangevraagd:",
+      "unexpectedScopesConsequence": "Cloud Agent-sessies kunnen de volledige werkruimtetoegang van het token gebruiken. Vervang het token door een token met alleen de vereiste machtigingen als dit niet de bedoeling is.",
+      "unexpectedScopesReadOnly": "Vraag een eigenaar, beheerder of factuurbeheerder van de organisatie om het token te vervangen.",
+      "replaceToken": "Token vervangen"
     },
     "bitbucketConnect": {
       "managedOnWeb": "De Bitbucket-verbinding voor {{organization}} wordt via het web op een computer beheerd.",

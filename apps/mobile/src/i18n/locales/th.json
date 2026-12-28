@@ -1425,7 +1425,12 @@
     "followReviewMd": "ปฏิบัติตาม REVIEW.md",
     "followReviewMdSubtitle": "ทำตามคำแนะนำในไฟล์ REVIEW.md ของแต่ละคลังโค้ด",
     "bitbucket": {
-      "notConnectedReadOnlyPlan": "การทดลองใช้งานขององค์กรสิ้นสุดลงแล้ว เจ้าของจึงต้องอัปเดตการเรียกเก็บเงินที่ kilo.ai"
+      "notConnectedReadOnlyPlan": "การทดลองใช้งานขององค์กรสิ้นสุดลงแล้ว เจ้าของจึงต้องอัปเดตการเรียกเก็บเงินที่ kilo.ai",
+      "unexpectedScopesTitle": "โทเค็นมีสิทธิ์เพิ่มเติม",
+      "unexpectedScopesIntro": "Kilo ไม่ได้ขอสิทธิ์เหล่านี้:",
+      "unexpectedScopesConsequence": "เซสชันของ Cloud Agent สามารถใช้สิทธิ์เข้าถึงพื้นที่ทำงานทั้งหมดของโทเค็นได้ หากไม่ได้ตั้งใจให้เป็นเช่นนี้ ให้แทนที่โทเค็นด้วยโทเค็นที่มีเฉพาะสิทธิ์ที่จำเป็น",
+      "unexpectedScopesReadOnly": "ขอให้เจ้าขององค์กร ผู้ดูแลระบบ หรือผู้จัดการการเรียกเก็บเงินแทนที่โทเค็น",
+      "replaceToken": "แทนที่โทเค็น"
     },
     "bitbucketConnect": {
       "managedOnWeb": "การเชื่อมต่อ Bitbucket ของ {{organization}} ได้รับการจัดการบนเว็บจากคอมพิวเตอร์",

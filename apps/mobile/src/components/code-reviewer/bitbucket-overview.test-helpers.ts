@@ -9,6 +9,7 @@ import { vi } from 'vitest';
 import { BitbucketOverview } from './bitbucket-overview';
 
 const state = vi.hoisted(() => ({
+  routerPush: vi.fn(),
   config: {
     isLoading: false,
     isError: false,
@@ -45,6 +46,7 @@ const state = vi.hoisted(() => ({
   orgBoundary: { resolved: true, resolving: false },
 }));
 
+export const routerPush = state.routerPush;
 export const config = state.config;
 export const readiness = state.readiness;
 export const status = state.status;
@@ -75,7 +77,7 @@ vi.mock('@/lib/a11y/motion', () => ({
     reducedMotion ? undefined : entrance,
 }));
 vi.mock('expo-router', () => ({
-  useRouter: () => ({ push: vi.fn() }),
+  useRouter: () => ({ push: state.routerPush }),
   useFocusEffect: () => undefined,
 }));
 // The overview's rows and cards draw shared icons, whose Lucide modules ship
@@ -113,7 +115,7 @@ vi.mock('@/components/screen-header', () => ({ ScreenHeader: () => null }));
 vi.mock('@/components/tab-screen', () => ({
   TabScreenScrollView: (props: { children?: unknown }) => props.children,
 }));
-vi.mock('@/components/ui/button', () => ({ Button: () => null }));
+vi.mock('@/components/ui/button', () => ({ Button: 'Button' }));
 vi.mock('@/components/ui/configure-row', () => ({ ConfigureRow: () => null }));
 vi.mock('@/components/ui/skeleton', () => ({
   Skeleton: () => {
@@ -202,7 +204,7 @@ export function makeConfig(over: Record<string, unknown> = {}) {
 
 const mountedRenderers: TestRenderer.ReactTestRenderer[] = [];
 
-export async function renderScreen() {
+export async function renderScreen(overrides: { canEdit?: boolean } = {}) {
   const ref: { current: TestRenderer.ReactTestRenderer | undefined } = { current: undefined };
   // The screen takes live query results; the harness supplies only the fields
   // its body reads, cast once at this boundary.
@@ -210,7 +212,7 @@ export async function renderScreen() {
     scope: 'org_1',
     config,
     toggle: { isPending: false, mutate: vi.fn() },
-    canEdit: true,
+    canEdit: overrides.canEdit ?? true,
     permissionLoading: false,
   } as unknown as Parameters<typeof BitbucketOverview>[0];
   await act(async () => {
@@ -233,6 +235,7 @@ export function unmountMountedRenderers() {
 }
 
 export function resetHarness() {
+  state.routerPush.mockReset();
   config.isLoading = false;
   config.isError = false;
   config.isFetching = false;

@@ -1450,7 +1450,12 @@
     "followReviewMd": "Bete REVIEW.md fitxategiko jarraibideak",
     "followReviewMdSubtitle": "Bete biltegi bakoitzeko REVIEW.md fitxategiko jarraibideak",
     "bitbucket": {
-      "notConnectedReadOnlyPlan": "Erakundearen probaldia amaitu da, beraz jabe batek fakturazioa eguneratu behar du kilo.ai-n."
+      "notConnectedReadOnlyPlan": "Erakundearen probaldia amaitu da, beraz jabe batek fakturazioa eguneratu behar du kilo.ai-n.",
+      "unexpectedScopesTitle": "Tokenak baimen gehigarriak ditu",
+      "unexpectedScopesIntro": "Kilok ez zituen baimen hauek eskatu:",
+      "unexpectedScopesConsequence": "Cloud Agent saioek tokenaren lan-eremuko sarbide osoa erabil dezakete. Ordezkatu tokena behar diren baimenekin soilik, hau nahi gabea bada.",
+      "unexpectedScopesReadOnly": "Eskatu erakundearen jabe, administratzaile edo fakturazio-kudeatzaile bati tokena ordezkatzeko.",
+      "replaceToken": "Ordezkatu tokena"
     },
     "bitbucketConnect": {
       "managedOnWeb": "{{organization}}-ren Bitbucket konexioa webean kudeatzen da, ordenagailu batetik.",

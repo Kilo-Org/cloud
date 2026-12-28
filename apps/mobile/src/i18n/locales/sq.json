@@ -1450,7 +1450,12 @@
     "followReviewMd": "Ndiq REVIEW.md",
     "followReviewMdSubtitle": "Respekto skedarët e udhëzimeve REVIEW.md të çdo depoje",
     "bitbucket": {
-      "notConnectedReadOnlyPlan": "Periudha e provës e organizatës ka përfunduar, prandaj pronari duhet të përditësojë faturimin në kilo.ai."
+      "notConnectedReadOnlyPlan": "Periudha e provës e organizatës ka përfunduar, prandaj pronari duhet të përditësojë faturimin në kilo.ai.",
+      "unexpectedScopesTitle": "Tokeni ka leje shtesë",
+      "unexpectedScopesIntro": "Kilo nuk i kërkoi këto leje:",
+      "unexpectedScopesConsequence": "Sesionet e Cloud Agent mund të përdorin qasjen e plotë të tokenit në hapësirën e punës. Zëvendëso tokenin me vetëm lejet e kërkuara nëse kjo nuk është e qëllimshme.",
+      "unexpectedScopesReadOnly": "Kërko nga një pronar organizate, administrator ose menaxher faturimi ta zëvendësojë tokenin.",
+      "replaceToken": "Zëvendëso tokenin"
     },
     "bitbucketConnect": {
       "managedOnWeb": "Lidhja me Bitbucket e {{organization}} menaxhohet në ueb nga një kompjuter.",

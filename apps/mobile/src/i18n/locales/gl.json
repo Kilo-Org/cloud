@@ -1450,7 +1450,12 @@
     "followReviewMd": "Seguir REVIEW.md",
     "followReviewMdSubtitle": "Respecta as instrucións do ficheiro REVIEW.md de cada repositorio",
     "bitbucket": {
-      "notConnectedReadOnlyPlan": "O período de proba da organización rematou, polo que un propietario debe actualizar a facturación en kilo.ai."
+      "notConnectedReadOnlyPlan": "O período de proba da organización rematou, polo que un propietario debe actualizar a facturación en kilo.ai.",
+      "unexpectedScopesTitle": "O token ten permisos adicionais",
+      "unexpectedScopesIntro": "Kilo non solicitou estes permisos:",
+      "unexpectedScopesConsequence": "As sesións do Axente na nube poden usar o acceso completo do token ao espazo de traballo. Substitúe o token por un con só os permisos necesarios se isto non é intencionado.",
+      "unexpectedScopesReadOnly": "Pídelle a un propietario, administrador ou xestor de facturación da organización que substitúa o token.",
+      "replaceToken": "Substituír o token"
     },
     "bitbucketConnect": {
       "managedOnWeb": "A conexión de Bitbucket con {{organization}} xestiónase na web desde un ordenador.",

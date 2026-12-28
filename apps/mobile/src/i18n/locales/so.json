@@ -1450,7 +1450,12 @@
     "followReviewMd": "Raac REVIEW.md",
     "followReviewMdSubtitle": "Raac tilmaamaha ku jira faylka REVIEW.md ee kayd kasta",
     "bitbucket": {
-      "notConnectedReadOnlyPlan": "Tijaabadii ururku way dhamaatay, sidaas darteed milkiilaha waa inuu cusboonaysiiyaa biilasha kilo.ai."
+      "notConnectedReadOnlyPlan": "Tijaabadii ururku way dhamaatay, sidaas darteed milkiilaha waa inuu cusboonaysiiyaa biilasha kilo.ai.",
+      "unexpectedScopesTitle": "Token-ka wuxuu leeyahay oggolaanshooyin dheeraad ah",
+      "unexpectedScopesIntro": "Kilo ma codsan oggolaanshooyinkan:",
+      "unexpectedScopesConsequence": "Fadhiyada Cloud Agent waxay isticmaali karaan gelitaanka buuxa ee token-ka ee goobta shaqada. Haddii tani aanay ula kac ahayn, ku beddel token-ka kaliya oggolaanshooyinka loo baahan yahay.",
+      "unexpectedScopesReadOnly": "Weydii milkiilaha ururka, maamulaha, ama maareeyaha biilasha inuu beddelo token-ka.",
+      "replaceToken": "Beddel token-ka"
     },
     "bitbucketConnect": {
       "managedOnWeb": "Xiriirka Bitbucket ee {{organization}} waxaa lagu maamulaa shabakadda iyadoo kombiyuutar la isticmaalayo.",

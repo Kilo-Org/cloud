@@ -1450,7 +1450,12 @@
     "followReviewMd": "Whaia a REVIEW.md",
     "followReviewMdSubtitle": "Whaia ngā kōnae tohutohu REVIEW.md o ia pūranga",
     "bitbucket": {
-      "notConnectedReadOnlyPlan": "Kua mutu te whakamātautau o te rōpū, nō reira me whakahou te rangatira i te nama i kilo.ai."
+      "notConnectedReadOnlyPlan": "Kua mutu te whakamātautau o te rōpū, nō reira me whakahou te rangatira i te nama i kilo.ai.",
+      "unexpectedScopesTitle": "He whakaaetanga tāpiri kei te tohu",
+      "unexpectedScopesIntro": "Kāore a Kilo i tono i ēnei whakaaetanga:",
+      "unexpectedScopesConsequence": "Ka taea e ngā wātū o te Māngai Kapua te whakamahi i te uru mokowāmahi katoa o te tohu. Whakakapia te tohu ki ngā whakaaetanga e hiahiatia ana anake mēnā kāore tēnei i te mea i whakaarotia.",
+      "unexpectedScopesReadOnly": "Me tono ki tētahi rangatira rōpū, kaiwhakahaere, kaiwhakahaere nama rānei kia whakakapia te tohu.",
+      "replaceToken": "Whakakapia te tohu"
     },
     "bitbucketConnect": {
       "managedOnWeb": "Ka whakahaerehia te hononga Bitbucket o {{organization}} i runga ipurangi, mā tētahi rorohiko.",

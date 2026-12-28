@@ -1427,7 +1427,12 @@
     "followReviewMd": "Soro REVIEW.md",
     "followReviewMdSubtitle": "Soro ntụziaka faịlụ REVIEW.md dị n'ebe nchekwa ọ bụla",
     "bitbucket": {
-      "notConnectedReadOnlyPlan": "Oge nnwale nke òtù ahụ agwụla, ya mere onye nwe òtù ga-emelite nhazi ụgwọ na kilo.ai."
+      "notConnectedReadOnlyPlan": "Oge nnwale nke òtù ahụ agwụla, ya mere onye nwe òtù ga-emelite nhazi ụgwọ na kilo.ai.",
+      "unexpectedScopesTitle": "Token nwere ikike ịnweta ndị ọzọ",
+      "unexpectedScopesIntro": "Kilo arịọghị ikike ịnweta ndị a:",
+      "unexpectedScopesConsequence": "Nnọkọ Cloud Agent nwere ike iji ohere ịnweta oghere ọrụ zuru oke nke token ahụ. Dochie token ahụ na naanị ikike ịnweta achọrọ ma ọ bụrụ na e bughị nke a n'obi.",
+      "unexpectedScopesReadOnly": "Rịọ onye nwe otu, onye nchịkwa, ma ọ bụ onye njikwa ụgwọ ka o dochie token ahụ.",
+      "replaceToken": "Dochie token"
     },
     "bitbucketConnect": {
       "managedOnWeb": "A na-elekọta njikọ Bitbucket nke {{organization}} na weebụ site na kọmputa.",

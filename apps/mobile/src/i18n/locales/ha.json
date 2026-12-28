@@ -1450,7 +1450,12 @@
     "followReviewMd": "Bi REVIEW.md",
     "followReviewMdSubtitle": "Bi umarnin fayil ɗin REVIEW.md na kowace ma'ajiya",
     "bitbucket": {
-      "notConnectedReadOnlyPlan": "Gwajin ƙungiyar ya ƙare, don haka dole ne mai ƙungiyar ya sabunta lissafin kuɗi a kilo.ai."
+      "notConnectedReadOnlyPlan": "Gwajin ƙungiyar ya ƙare, don haka dole ne mai ƙungiyar ya sabunta lissafin kuɗi a kilo.ai.",
+      "unexpectedScopesTitle": "Token ɗin yana da ƙarin izini",
+      "unexpectedScopesIntro": "Kilo bai nemi waɗannan izini ba:",
+      "unexpectedScopesConsequence": "Zaman Cloud Agent na iya amfani da cikakkiyar damar shiga muhallin aiki na token ɗin. Idan wannan ba da gangan ba ne, maye gurbin token ɗin da wanda ke da izinin da ake buƙata kawai.",
+      "unexpectedScopesReadOnly": "Ka nemi mai mallakar ƙungiyar, admin, ko manajan biyan kuɗi ya maye gurbin token ɗin.",
+      "replaceToken": "Maye gurbin token"
     },
     "bitbucketConnect": {
       "managedOnWeb": "Ana sarrafa haɗin Bitbucket da {{organization}} a yanar gizo daga kwamfuta.",

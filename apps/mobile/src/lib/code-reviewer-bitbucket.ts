@@ -58,6 +58,21 @@ export type BitbucketIntegrationStatus = RouterOutputs['organizations']['bitbuck
 export type BitbucketExistingIntegration = Pick<BitbucketIntegrationStatus, 'method'>;
 
 /**
+ * The provider scopes a connected Bitbucket workspace access token carries
+ * beyond the ones Kilo requested. OAuth connections, a disconnected integration
+ * and a status without unexpected scopes all answer an empty list.
+ */
+export function bitbucketUnexpectedScopes(
+  status: BitbucketIntegrationStatus | undefined
+): readonly string[] {
+  if (status?.method !== 'workspace_access_token' || status.status === 'not_connected') {
+    return [];
+  }
+  const scopes = 'unexpectedScopes' in status ? status.unexpectedScopes : undefined;
+  return Array.isArray(scopes) && scopes.length > 0 ? scopes : [];
+}
+
+/**
  * The one repair a not-ready Bitbucket workspace needs. A workspace with no
  * integration needs a token; one whose integration exists but whose token was
  * rejected or lacks a required permission needs a replacement token; one whose

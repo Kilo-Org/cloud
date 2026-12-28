@@ -1450,7 +1450,12 @@
     "followReviewMd": "REVIEW.md ಅನುಸರಿಸಿ",
     "followReviewMdSubtitle": "ಪ್ರತಿ ರೆಪೊಸಿಟರಿಯ REVIEW.md ಫೈಲ್‌ನ ಸೂಚನೆಗಳನ್ನು ಪಾಲಿಸಿ",
     "bitbucket": {
-      "notConnectedReadOnlyPlan": "ಸಂಸ್ಥೆಯ ಪ್ರಾಯೋಗಿಕ ಅವಧಿ ಮುಗಿದಿದೆ, ಆದ್ದರಿಂದ ಮಾಲೀಕರು kilo.ai ನಲ್ಲಿ ಬಿಲ್ಲಿಂಗ್ ನವೀಕರಿಸಬೇಕು."
+      "notConnectedReadOnlyPlan": "ಸಂಸ್ಥೆಯ ಪ್ರಾಯೋಗಿಕ ಅವಧಿ ಮುಗಿದಿದೆ, ಆದ್ದರಿಂದ ಮಾಲೀಕರು kilo.ai ನಲ್ಲಿ ಬಿಲ್ಲಿಂಗ್ ನವೀಕರಿಸಬೇಕು.",
+      "unexpectedScopesTitle": "ಟೋಕನ್ ಹೆಚ್ಚುವರಿ ಅನುಮತಿಗಳನ್ನು ಹೊಂದಿದೆ",
+      "unexpectedScopesIntro": "Kilo ಈ ಅನುಮತಿಗಳನ್ನು ವಿನಂತಿಸಿಲ್ಲ:",
+      "unexpectedScopesConsequence": "Cloud Agent ಸೆಷನ್‌ಗಳು ಟೋಕನ್‌ನ ಸಂಪೂರ್ಣ ಕಾರ್ಯಸ್ಥಳ ಪ್ರವೇಶವನ್ನು ಬಳಸಬಹುದು. ಇದು ಉದ್ದೇಶಪೂರ್ವಕವಾಗಿಲ್ಲದಿದ್ದರೆ, ಅಗತ್ಯವಿರುವ ಅನುಮತಿಗಳೊಂದಿಗೆ ಮಾತ್ರ ಟೋಕನ್ ಅನ್ನು ಬದಲಾಯಿಸಿ.",
+      "unexpectedScopesReadOnly": "ಟೋಕನ್ ಅನ್ನು ಬದಲಾಯಿಸಲು ಸಂಸ್ಥೆಯ ಮಾಲೀಕರು, ನಿರ್ವಾಹಕರು ಅಥವಾ ಬಿಲ್ಲಿಂಗ್ ವ್ಯವಸ್ಥಾಪಕರನ್ನು ಕೇಳಿ.",
+      "replaceToken": "ಟೋಕನ್ ಬದಲಾಯಿಸಿ"
     },
     "bitbucketConnect": {
       "managedOnWeb": "{{organization}} ನ Bitbucket ಸಂಪರ್ಕವನ್ನು ಕಂಪ್ಯೂಟರ್‌ನಿಂದ ವೆಬ್‌ನಲ್ಲಿ ನಿರ್ವಹಿಸಲಾಗುತ್ತದೆ.",

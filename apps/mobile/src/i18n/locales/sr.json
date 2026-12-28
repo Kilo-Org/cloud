@@ -1478,7 +1478,12 @@
     "followReviewMd": "Sledi uputstva iz REVIEW.md",
     "followReviewMdSubtitle": "Poštuj uputstva iz datoteke REVIEW.md u svakom repozitorijumu",
     "bitbucket": {
-      "notConnectedReadOnlyPlan": "Probni period organizacije je završen, pa vlasnik mora da ažurira naplatu na kilo.ai."
+      "notConnectedReadOnlyPlan": "Probni period organizacije je završen, pa vlasnik mora da ažurira naplatu na kilo.ai.",
+      "unexpectedScopesTitle": "Token ima dodatne dozvole",
+      "unexpectedScopesIntro": "Kilo nije zatražio ove dozvole:",
+      "unexpectedScopesConsequence": "Sesije Cloud Agent-a mogu koristiti pun pristup radnom prostoru koji token ima. Zameni token onim sa samo potrebnim dozvolama ako to nije namerno.",
+      "unexpectedScopesReadOnly": "Zamoli vlasnika organizacije, administratora ili menadžera za naplatu da zameni token.",
+      "replaceToken": "Zameni token"
     },
     "bitbucketConnect": {
       "managedOnWeb": "Bitbucket vezom sa {{organization}} upravlja se na vebu, sa računara.",

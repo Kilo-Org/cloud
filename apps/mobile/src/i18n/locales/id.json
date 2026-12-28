@@ -751,7 +751,12 @@
     },
     "autoReviews": "Tinjauan otomatis",
     "bitbucket": {
-      "notConnectedReadOnlyPlan": "Masa percobaan organisasi telah berakhir, jadi pemilik harus memperbarui penagihan di kilo.ai."
+      "notConnectedReadOnlyPlan": "Masa percobaan organisasi telah berakhir, jadi pemilik harus memperbarui penagihan di kilo.ai.",
+      "unexpectedScopesTitle": "Token memiliki izin tambahan",
+      "unexpectedScopesIntro": "Kilo tidak meminta izin ini:",
+      "unexpectedScopesConsequence": "Sesi Cloud Agent dapat menggunakan akses ruang kerja penuh token. Ganti token dengan hanya izin yang diperlukan jika ini tidak disengaja.",
+      "unexpectedScopesReadOnly": "Minta pemilik organisasi, admin, atau manajer penagihan untuk mengganti token.",
+      "replaceToken": "Ganti token"
     },
     "bitbucketConnect": {
       "managedOnWeb": "Koneksi Bitbucket untuk {{organization}} dikelola di web melalui komputer.",

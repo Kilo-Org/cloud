@@ -394,6 +394,13 @@ export function redirectSystemPath({
     if (codeReviewerAutoResolveFixture) {
       return `/(auth)/code-reviewer-auto-resolve-fixture?state=${codeReviewerAutoResolveFixture[1]}`;
     }
+    // Dev-only Bitbucket workspace token additional-permissions warning states
+    // (`kiloapp:///dev/bitbucket-scopes-warning-fixture/<manager|read-only>`).
+    const bitbucketScopesWarningFixture =
+      /(?:^|\/)dev\/bitbucket-scopes-warning-fixture\/([^/?#]+)\/?$/.exec(path);
+    if (bitbucketScopesWarningFixture) {
+      return `/(auth)/bitbucket-scopes-warning-fixture?state=${bitbucketScopesWarningFixture[1]}`;
+    }
     // Dev-only design-gate fixture states (`dev/usage-scope-fixture/<state>`,
     // `dev/org-auto-routing-fixture/<state>`,
     // `dev/byok-kilo-credits-fallback-fixture/<state>` and

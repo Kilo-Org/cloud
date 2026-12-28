@@ -1450,7 +1450,12 @@
     "followReviewMd": "Järgi faili REVIEW.md juhiseid",
     "followReviewMdSubtitle": "Järgi iga hoidla failis REVIEW.md olevaid juhiseid",
     "bitbucket": {
-      "notConnectedReadOnlyPlan": "Organisatsiooni prooviperiood on lõppenud, seega peab omanik arvelduse kilo.ai keskkonnas uuendama."
+      "notConnectedReadOnlyPlan": "Organisatsiooni prooviperiood on lõppenud, seega peab omanik arvelduse kilo.ai keskkonnas uuendama.",
+      "unexpectedScopesTitle": "Märgisel on lisaõigused",
+      "unexpectedScopesIntro": "Kilo ei taotlenud neid õigusi:",
+      "unexpectedScopesConsequence": "Cloud Agendi seansid saavad kasutada märgise täielikku juurdepääsu tööruumile. Kui see pole tahtlik, asenda märgis ainult vajalike õigustega.",
+      "unexpectedScopesReadOnly": "Palu organisatsiooni omanikul, administraatoril või arvelduse haldajal märgis asendada.",
+      "replaceToken": "Asenda märgis"
     },
     "bitbucketConnect": {
       "managedOnWeb": "Bitbucketi ühendust {{organization}}-ga hallatakse arvutis veebi kaudu.",

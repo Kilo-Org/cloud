@@ -1450,7 +1450,12 @@
     "followReviewMd": "REVIEW.md کی پیروی کریں",
     "followReviewMdSubtitle": "ہر ریپوزٹری کی REVIEW.md فائل میں دی گئی ہدایات پر عمل کریں",
     "bitbucket": {
-      "notConnectedReadOnlyPlan": "تنظیم کا مفت آزمائشی دور ختم ہو چکا ہے، اس لیے مالک کو ⁨kilo.ai⁩ پر بلنگ اپ ڈیٹ کرنی ہوگی۔"
+      "notConnectedReadOnlyPlan": "تنظیم کا مفت آزمائشی دور ختم ہو چکا ہے، اس لیے مالک کو ⁨kilo.ai⁩ پر بلنگ اپ ڈیٹ کرنی ہوگی۔",
+      "unexpectedScopesTitle": "ٹوکن میں اضافی اجازتیں ہیں",
+      "unexpectedScopesIntro": "Kilo نے ان اجازتوں کی درخواست نہیں کی:",
+      "unexpectedScopesConsequence": "Cloud Agent سیشنز ٹوکن کی ورک اسپیس تک مکمل رسائی استعمال کر سکتے ہیں۔ اگر یہ جان بوجھ کر نہیں کیا گیا تو ٹوکن کو صرف مطلوبہ اجازتوں کے ساتھ تبدیل کریں۔",
+      "unexpectedScopesReadOnly": "ٹوکن تبدیل کرنے کے لیے تنظیم کے مالک، ایڈمن یا بلنگ مینیجر سے کہیں۔",
+      "replaceToken": "ٹوکن تبدیل کریں"
     },
     "bitbucketConnect": {
       "managedOnWeb": "{{organization}} کا Bitbucket کنکشن کمپیوٹر سے ویب پر منظم کیا جاتا ہے۔",

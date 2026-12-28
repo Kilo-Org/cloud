@@ -1,8 +1,12 @@
-import { type OrganizationRole } from '@kilocode/app-shared/organizations';
+import {
+  canManageOrganizationBilling,
+  type OrganizationRole,
+} from '@kilocode/app-shared/organizations';
 import { useTranslation } from 'react-i18next';
 import { View } from 'react-native';
 import Animated, { FadeOut } from 'react-native-reanimated';
 
+import { BitbucketAdditionalPermissionsWarning } from '@/components/code-reviewer/bitbucket-additional-permissions-warning';
 import { IntegrationProviderRow } from '@/components/integrations/integration-provider-row';
 import { OrganizationBoundary } from '@/components/organization/organization-boundary';
 import { PermissionDenied } from '@/components/organization/permission-denied';
@@ -28,6 +32,7 @@ import {
 } from '@/lib/hooks/use-integrations';
 import { useBitbucketIntegrationStatus } from '@/lib/hooks/use-bitbucket';
 import { bitbucketConnectHref } from '@/lib/bitbucket-connect-navigation';
+import { bitbucketUnexpectedScopes } from '@/lib/code-reviewer-bitbucket';
 import { useOrgBoundary } from '@/lib/hooks/use-organization-queries';
 import { useOrgDeepLinkSelection } from '@/lib/hooks/use-org-deep-link-selection';
 import { SCREEN_BODY_CLASS } from '@/lib/layout';
@@ -183,6 +188,11 @@ export function IntegrationsScreen({ organizationId, settingsTarget }: Integrati
   // that offers the viewer no action. It names only the roles that can change at
   // least one of those rows, because the provider role sets differ.
   const noteKey = blockedNoteKey(blockedConnectionRoles({ rows, scope, role }));
+  const bitbucketRow = rows.find(row => row.provider === 'bitbucket');
+  const bitbucketWarningScopes =
+    organizationId !== undefined && scope === 'organization' && bitbucketRow?.installed === true
+      ? bitbucketUnexpectedScopes(bitbucket.data)
+      : [];
 
   // A GitHub row whose installations the hub cannot name is the only row with a
   // web management link, and it opens the app-shell integration page through a
@@ -274,6 +284,13 @@ export function IntegrationsScreen({ organizationId, settingsTarget }: Integrati
                 </SettingsTarget>
               ))}
             </RowGroup>
+          ) : null}
+          {bitbucketWarningScopes.length > 0 && organizationId !== undefined ? (
+            <BitbucketAdditionalPermissionsWarning
+              scopes={bitbucketWarningScopes}
+              canManage={canManageOrganizationBilling(role)}
+              scope={organizationId}
+            />
           ) : null}
         </Section>
       </SettingsSearchScrollView>

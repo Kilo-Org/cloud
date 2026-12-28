@@ -1450,7 +1450,12 @@
     "followReviewMd": "REVIEW.md অনুসরণ করুন",
     "followReviewMdSubtitle": "প্রতিটি রিপোজিটরির REVIEW.md ফাইলের নির্দেশনা অনুসরণ করুন",
     "bitbucket": {
-      "notConnectedReadOnlyPlan": "সংস্থার ট্রায়াল শেষ হয়েছে, তাই একজন মালিককে kilo.ai-এ বিলিং আপডেট করতে হবে।"
+      "notConnectedReadOnlyPlan": "সংস্থার ট্রায়াল শেষ হয়েছে, তাই একজন মালিককে kilo.ai-এ বিলিং আপডেট করতে হবে।",
+      "unexpectedScopesTitle": "টোকেনে অতিরিক্ত অনুমতি রয়েছে",
+      "unexpectedScopesIntro": "Kilo এই অনুমতিগুলো অনুরোধ করেনি:",
+      "unexpectedScopesConsequence": "Cloud Agent সেশনগুলো টোকেনের সম্পূর্ণ ওয়ার্কস্পেস অ্যাক্সেস ব্যবহার করতে পারে। এটি যদি ইচ্ছাকৃত না হয়, তবে শুধু প্রয়োজনীয় অনুমতিসহ টোকেনটি প্রতিস্থাপন করুন।",
+      "unexpectedScopesReadOnly": "টোকেনটি প্রতিস্থাপন করতে একজন সংস্থার মালিক, অ্যাডমিন বা বিলিং ম্যানেজারকে অনুরোধ করুন।",
+      "replaceToken": "টোকেন প্রতিস্থাপন করুন"
     },
     "bitbucketConnect": {
       "managedOnWeb": "{{organization}}-এর Bitbucket সংযোগ কম্পিউটার থেকে ওয়েবে পরিচালনা করা হয়।",

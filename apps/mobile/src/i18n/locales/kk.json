@@ -1450,7 +1450,12 @@
     "followReviewMd": "REVIEW.md нұсқауларын орындау",
     "followReviewMdSubtitle": "Әр репозиторийдегі REVIEW.md файлының нұсқауларын орындау",
     "bitbucket": {
-      "notConnectedReadOnlyPlan": "Ұйымның сынақ мерзімі аяқталды, сондықтан иесі kilo.ai сайтында төлемді жаңартуы керек."
+      "notConnectedReadOnlyPlan": "Ұйымның сынақ мерзімі аяқталды, сондықтан иесі kilo.ai сайтында төлемді жаңартуы керек.",
+      "unexpectedScopesTitle": "Токенде қосымша рұқсаттар бар",
+      "unexpectedScopesIntro": "Kilo бұл рұқсаттарды сұратқан жоқ:",
+      "unexpectedScopesConsequence": "Cloud Agent сеанстары токеннің жұмыс кеңістігіне толық кіру мүмкіндігін пайдалана алады. Егер бұл әдейі болмаса, токенді тек қажетті рұқсаттармен ауыстырыңыз.",
+      "unexpectedScopesReadOnly": "Ұйым иесінен, әкімшіден немесе төлем жөніндегі менеджерден токенді ауыстыруды сұраңыз.",
+      "replaceToken": "Токенді ауыстыру"
     },
     "bitbucketConnect": {
       "managedOnWeb": "{{organization}} үшін Bitbucket қосылымы компьютерден веб арқылы басқарылады.",

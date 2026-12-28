@@ -1562,7 +1562,12 @@
     "followReviewMd": "Dilyn REVIEW.md",
     "followReviewMdSubtitle": "Dilyn y cyfarwyddiadau yn ffeil REVIEW.md pob ystorfa",
     "bitbucket": {
-      "notConnectedReadOnlyPlan": "Mae treial y sefydliad wedi dod i ben, felly rhaid i berchnogydd ddiweddaru bilio ar kilo.ai."
+      "notConnectedReadOnlyPlan": "Mae treial y sefydliad wedi dod i ben, felly rhaid i berchnogydd ddiweddaru bilio ar kilo.ai.",
+      "unexpectedScopesTitle": "Mae gan y tocyn ganiatadau ychwanegol",
+      "unexpectedScopesIntro": "Ni ofynnodd Kilo am y caniatadau hyn:",
+      "unexpectedScopesConsequence": "Gall sesiynau Asiant Cwmwl ddefnyddio mynediad llawn y tocyn i'r gweithle. Os nad yw hyn yn fwriadol, disodlwch y tocyn â'r caniatadau gofynnol yn unig.",
+      "unexpectedScopesReadOnly": "Gofynnwch i berchennog sefydliad, gweinyddwr neu reolwr bilio ddisodli'r tocyn.",
+      "replaceToken": "Disodli'r tocyn"
     },
     "bitbucketConnect": {
       "managedOnWeb": "Caiff cysylltiad Bitbucket ag {{organization}} ei reoli ar y we o gyfrifiadur.",

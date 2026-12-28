@@ -1450,7 +1450,12 @@
     "followReviewMd": "Sundin ang REVIEW.md",
     "followReviewMdSubtitle": "Sundin ang mga tagubilin sa REVIEW.md file ng bawat repository",
     "bitbucket": {
-      "notConnectedReadOnlyPlan": "Natapos na ang trial ng organisasyon, kaya kailangang i-update ng may-ari ang billing sa kilo.ai."
+      "notConnectedReadOnlyPlan": "Natapos na ang trial ng organisasyon, kaya kailangang i-update ng may-ari ang billing sa kilo.ai.",
+      "unexpectedScopesTitle": "May karagdagang mga pahintulot ang token",
+      "unexpectedScopesIntro": "Hindi hiniling ng Kilo ang mga pahintulot na ito:",
+      "unexpectedScopesConsequence": "Magagamit ng mga session ng Cloud Agent ang buong access sa workspace ng token. Palitan ang token ng may mga kinakailangang pahintulot lang kung hindi ito sinasadya.",
+      "unexpectedScopesReadOnly": "Hilingin sa isang may-ari ng organisasyon, admin, o manager ng pagsingil na palitan ang token.",
+      "replaceToken": "Palitan ang token"
     },
     "bitbucketConnect": {
       "managedOnWeb": "Pinamamahalaan sa web gamit ang computer ang koneksyon sa Bitbucket ng {{organization}}.",

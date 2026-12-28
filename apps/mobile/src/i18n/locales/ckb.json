@@ -1450,7 +1450,12 @@
     "followReviewMd": "پابەندی REVIEW.md بە",
     "followReviewMdSubtitle": "لە هەر کۆگایەکدا ڕێنماییەکانی پەڕگەی REVIEW.md جێبەجێ بکە",
     "bitbucket": {
-      "notConnectedReadOnlyPlan": "تاقیکردنەوەی ڕێکخراوەکە کۆتایی هاتووە، بۆیە دەبێت خاوەنێک لە ⁨kilo.ai⁩ پارەدان نوێ بکاتەوە."
+      "notConnectedReadOnlyPlan": "تاقیکردنەوەی ڕێکخراوەکە کۆتایی هاتووە، بۆیە دەبێت خاوەنێک لە ⁨kilo.ai⁩ پارەدان نوێ بکاتەوە.",
+      "unexpectedScopesTitle": "تۆکنەکە مۆڵەتی زیادەی هەیە",
+      "unexpectedScopesIntro": "Kilo ئەم مۆڵەتانەی داوا نەکردووە:",
+      "unexpectedScopesConsequence": "دانیشتنەکانی Cloud Agent دەتوانن دەستگەیشتنی تەواوی تۆکنەکە بۆ بۆشایی کار بەکاربهێنن. ئەگەر ئەمە بە مەبەست نەبوو، تۆکنەکە بگۆڕە بۆ تەنها ئەو مۆڵەتانەی پێویستن.",
+      "unexpectedScopesReadOnly": "داوا لە خاوەنی ڕێکخراو، بەڕێوەبەر، یان بەڕێوەبەری پارەدان بکە تۆکنەکە بگۆڕێت.",
+      "replaceToken": "تۆکنەکە بگۆڕە"
     },
     "bitbucketConnect": {
       "managedOnWeb": "پەیوەندیی Bitbucket بۆ {{organization}} لە وێبدا و لە کۆمپیوتەرێکەوە بەڕێوە دەبرێت.",

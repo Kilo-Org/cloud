@@ -757,7 +757,12 @@
     },
     "autoReviews": "Automatyczne przeglądy",
     "bitbucket": {
-      "notConnectedReadOnlyPlan": "Okres próbny organizacji zakończył się, więc właściciel musi zaktualizować rozliczenia na kilo.ai."
+      "notConnectedReadOnlyPlan": "Okres próbny organizacji zakończył się, więc właściciel musi zaktualizować rozliczenia na kilo.ai.",
+      "unexpectedScopesTitle": "Token ma dodatkowe uprawnienia",
+      "unexpectedScopesIntro": "Kilo nie zażądało tych uprawnień:",
+      "unexpectedScopesConsequence": "Sesje Cloud Agent mogą korzystać z pełnego dostępu tokena do obszaru roboczego. Jeśli nie jest to zamierzone, zastąp go tokenem, który ma tylko wymagane uprawnienia.",
+      "unexpectedScopesReadOnly": "Poproś właściciela organizacji, administratora lub osobę zarządzającą rozliczeniami o zastąpienie tokena.",
+      "replaceToken": "Zastąp token"
     },
     "bitbucketConnect": {
       "managedOnWeb": "Połączeniem {{organization}} z Bitbucket zarządza się w przeglądarce na komputerze.",

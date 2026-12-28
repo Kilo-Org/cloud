@@ -1427,7 +1427,12 @@
     "followReviewMd": "ປະຕິບັດຕາມ REVIEW.md",
     "followReviewMdSubtitle": "ປະຕິບັດຕາມຄຳແນະນຳໃນໄຟລ໌ REVIEW.md ຂອງແຕ່ລະຄັງໂຄ້ດ",
     "bitbucket": {
-      "notConnectedReadOnlyPlan": "ການທົດລອງຂອງອົງກອນໄດ້ສິ້ນສຸດລົງແລ້ວ ດັ່ງນັ້ນເຈົ້າຂອງອົງກອນຕ້ອງອັບເດດການຮຽກເກັບເງິນທີ່ kilo.ai."
+      "notConnectedReadOnlyPlan": "ການທົດລອງຂອງອົງກອນໄດ້ສິ້ນສຸດລົງແລ້ວ ດັ່ງນັ້ນເຈົ້າຂອງອົງກອນຕ້ອງອັບເດດການຮຽກເກັບເງິນທີ່ kilo.ai.",
+      "unexpectedScopesTitle": "ໂທເຄັນມີສິດເພີ່ມເຕີມ",
+      "unexpectedScopesIntro": "Kilo ບໍ່ໄດ້ຮ້ອງຂໍສິດເຫຼົ່ານີ້:",
+      "unexpectedScopesConsequence": "ເຊສຊັນ Cloud Agent ສາມາດໃຊ້ສິດເຂົ້າເຖິງພື້ນທີ່ເຮັດວຽກເຕັມຮູບແບບຂອງໂທເຄັນໄດ້. ຖ້າບໍ່ແມ່ນການຕັ້ງໃຈ, ໃຫ້ປ່ຽນໂທເຄັນເປັນສິດທີ່ຈຳເປັນເທົ່ານັ້ນ.",
+      "unexpectedScopesReadOnly": "ຂໍໃຫ້ເຈົ້າຂອງອົງກອນ, ຜູ້ດູແລ, ຫຼື ຜູ້ຈັດການການບິນ ປ່ຽນໂທເຄັນ.",
+      "replaceToken": "ປ່ຽນໂທເຄັນ"
     },
     "bitbucketConnect": {
       "managedOnWeb": "ການເຊື່ອມຕໍ່ Bitbucket ຂອງ {{organization}} ຖືກຈັດການຢູ່ໃນເວັບຈາກຄອມພິວເຕີ.",

@@ -761,7 +761,12 @@
     },
     "autoReviews": "مراجعات تلقائية",
     "bitbucket": {
-      "notConnectedReadOnlyPlan": "انتهت الفترة التجريبية للمؤسسة، لذا يجب على المالك تحديث الفوترة على ⁨kilo.ai⁩."
+      "notConnectedReadOnlyPlan": "انتهت الفترة التجريبية للمؤسسة، لذا يجب على المالك تحديث الفوترة على ⁨kilo.ai⁩.",
+      "unexpectedScopesTitle": "للرمز صلاحيات إضافية",
+      "unexpectedScopesIntro": "لم يطلب Kilo هذه الصلاحيات:",
+      "unexpectedScopesConsequence": "يمكن لجلسات Cloud Agent استخدام كامل صلاحيات مساحة العمل الممنوحة للرمز. استبدل الرمز برمز يمتلك الصلاحيات المطلوبة فقط إذا لم يكن ذلك مقصودًا.",
+      "unexpectedScopesReadOnly": "اطلب من مالك المؤسسة أو المشرف أو مدير الفوترة استبدال الرمز.",
+      "replaceToken": "استبدال الرمز"
     },
     "bitbucketConnect": {
       "managedOnWeb": "تتم إدارة اتصال Bitbucket الخاص بالمؤسسة {{organization}} عبر الويب من جهاز كمبيوتر.",

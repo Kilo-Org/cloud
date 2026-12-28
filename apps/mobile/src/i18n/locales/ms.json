@@ -1426,7 +1426,12 @@
     "followReviewMd": "Ikuti REVIEW.md",
     "followReviewMdSubtitle": "Patuhi fail arahan REVIEW.md dalam setiap repositori",
     "bitbucket": {
-      "notConnectedReadOnlyPlan": "Percubaan organisasi telah tamat, jadi pemilik mesti mengemas kini bil di kilo.ai."
+      "notConnectedReadOnlyPlan": "Percubaan organisasi telah tamat, jadi pemilik mesti mengemas kini bil di kilo.ai.",
+      "unexpectedScopesTitle": "Token mempunyai kebenaran tambahan",
+      "unexpectedScopesIntro": "Kilo tidak meminta kebenaran ini:",
+      "unexpectedScopesConsequence": "Sesi Ejen Cloud boleh menggunakan akses ruang kerja penuh token. Gantikan token dengan kebenaran yang diperlukan sahaja jika ini tidak disengajakan.",
+      "unexpectedScopesReadOnly": "Minta pemilik organisasi, pentadbir atau pengurus bil untuk menggantikan token.",
+      "replaceToken": "Gantikan token"
     },
     "bitbucketConnect": {
       "managedOnWeb": "Sambungan Bitbucket untuk {{organization}} diurus di web melalui komputer.",

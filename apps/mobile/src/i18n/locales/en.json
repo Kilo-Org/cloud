@@ -1552,7 +1552,12 @@
     "followReviewMd": "Follow REVIEW.md",
     "followReviewMdSubtitle": "Honor per-repo REVIEW.md instruction files",
     "bitbucket": {
-      "notConnectedReadOnlyPlan": "The organization's trial has ended, so an owner must update billing at kilo.ai."
+      "notConnectedReadOnlyPlan": "The organization's trial has ended, so an owner must update billing at kilo.ai.",
+      "unexpectedScopesTitle": "Token has additional permissions",
+      "unexpectedScopesIntro": "Kilo did not request these permissions:",
+      "unexpectedScopesConsequence": "Cloud Agent sessions can use the token's full workspace access. Replace the token with only the required permissions if this is not intentional.",
+      "unexpectedScopesReadOnly": "Ask an organization owner, admin, or billing manager to replace the token.",
+      "replaceToken": "Replace token"
     },
     "bitbucketConnect": {
       "managedOnWeb": "The Bitbucket connection for {{organization}} is managed on the web from a computer.",

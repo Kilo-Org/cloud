@@ -1450,7 +1450,12 @@
     "followReviewMd": "REVIEW.md ਦੀ ਪਾਲਣਾ ਕਰੋ",
     "followReviewMdSubtitle": "ਹਰ ਰਿਪੋਜ਼ਟਰੀ ਦੀ REVIEW.md ਫਾਈਲ ਦੀਆਂ ਹਦਾਇਤਾਂ ਦੀ ਪਾਲਣਾ ਕਰੋ",
     "bitbucket": {
-      "notConnectedReadOnlyPlan": "ਸੰਸਥਾ ਦਾ ਟਰਾਇਲ ਖਤਮ ਹੋ ਗਿਆ ਹੈ, ਇਸ ਲਈ ਮਾਲਕ ਨੂੰ kilo.ai 'ਤੇ ਬਿਲਿੰਗ ਅੱਪਡੇਟ ਕਰਨੀ ਪਵੇਗੀ।"
+      "notConnectedReadOnlyPlan": "ਸੰਸਥਾ ਦਾ ਟਰਾਇਲ ਖਤਮ ਹੋ ਗਿਆ ਹੈ, ਇਸ ਲਈ ਮਾਲਕ ਨੂੰ kilo.ai 'ਤੇ ਬਿਲਿੰਗ ਅੱਪਡੇਟ ਕਰਨੀ ਪਵੇਗੀ।",
+      "unexpectedScopesTitle": "ਟੋਕਨ ਵਿੱਚ ਵਾਧੂ ਇਜਾਜ਼ਤਾਂ ਹਨ",
+      "unexpectedScopesIntro": "Kilo ਨੇ ਇਹ ਇਜਾਜ਼ਤਾਂ ਨਹੀਂ ਮੰਗੀਆਂ:",
+      "unexpectedScopesConsequence": "Cloud Agent ਸੈਸ਼ਨ ਟੋਕਨ ਦੀ ਪੂਰੀ ਵਰਕਸਪੇਸ ਪਹੁੰਚ ਵਰਤ ਸਕਦੇ ਹਨ। ਜੇ ਇਹ ਜਾਣ-ਬੁੱਝ ਕੇ ਨਹੀਂ ਕੀਤਾ ਗਿਆ, ਤਾਂ ਟੋਕਨ ਨੂੰ ਸਿਰਫ਼ ਲੋੜੀਂਦੀਆਂ ਇਜਾਜ਼ਤਾਂ ਵਾਲੇ ਟੋਕਨ ਨਾਲ ਬਦਲੋ।",
+      "unexpectedScopesReadOnly": "ਸੰਗਠਨ ਦੇ ਮਾਲਕ, ਐਡਮਿਨ ਜਾਂ ਬਿਲਿੰਗ ਮੈਨੇਜਰ ਨੂੰ ਟੋਕਨ ਬਦਲਣ ਲਈ ਕਹੋ।",
+      "replaceToken": "ਟੋਕਨ ਬਦਲੋ"
     },
     "bitbucketConnect": {
       "managedOnWeb": "{{organization}} ਦਾ Bitbucket ਕਨੈਕਸ਼ਨ ਕੰਪਿਊਟਰ ਤੋਂ ਵੈੱਬ ਉੱਤੇ ਪ੍ਰਬੰਧਿਤ ਕੀਤਾ ਜਾਂਦਾ ਹੈ।",

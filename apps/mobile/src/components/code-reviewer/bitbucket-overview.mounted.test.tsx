@@ -19,11 +19,13 @@ import {
   readiness,
   renderScreen,
   resetHarness,
+  routerPush,
   skeletonRenders,
   status,
   unmountMountedRenderers,
 } from './bitbucket-overview.test-helpers';
 import { ReviewerHeader } from '@/components/code-reviewer/reviewer-header';
+import { lightColors } from '@/lib/hooks/use-theme-colors';
 
 beforeEach(resetHarness);
 
@@ -140,6 +142,117 @@ function connectActions(root: TestRenderer.ReactTestRenderer) {
     deep: false,
   });
 }
+
+describe('BitbucketOverview additional permissions warning', () => {
+  const UNEXPECTED_SCOPES = ['pipeline:write', 'repository:admin'];
+
+  function unexpectedScopesStatus(over: Record<string, unknown> = {}) {
+    return {
+      method: 'workspace_access_token',
+      status: 'connected',
+      integrationId: 'bitbucket-1',
+      unexpectedScopes: UNEXPECTED_SCOPES,
+      ...over,
+    };
+  }
+
+  function textValues(renderer: TestRenderer.ReactTestRenderer): string[] {
+    return renderer.root
+      .findAllByType('Text')
+      .map(node => node.props.children)
+      .filter((child): child is string => typeof child === 'string');
+  }
+
+  it('warns above the Automatic reviews card and replaces the token from the manager button', async () => {
+    config.data = makeConfig();
+    status.data = unexpectedScopesStatus();
+
+    const renderer = await renderScreen();
+    const painted = textValues(renderer);
+    const title = i18n.t('codeReviewer.bitbucket.unexpectedScopesTitle');
+    const body = i18n.t('codeReviewer.bitbucket.unexpectedScopesConsequence');
+    const autoReviews = i18n.t('codeReviewer.autoReviews');
+    const scopeList = UNEXPECTED_SCOPES.join(', ');
+
+    expect(painted).toContain(title);
+    expect(painted).toContain(i18n.t('codeReviewer.bitbucket.unexpectedScopesIntro'));
+    expect(painted).toContain(scopeList);
+    expect(painted).toContain(body);
+    expect(painted.indexOf(title)).toBeLessThan(painted.indexOf(autoReviews));
+
+    const alerts = renderer.root.findAll(node => node.props.accessibilityRole === 'alert');
+    expect(alerts).toHaveLength(1);
+    expect(alerts[0]?.props.accessible).toBe(true);
+    expect(alerts[0]?.props.accessibilityLiveRegion).toBe('polite');
+    // The alert carries only the text, so the button below it stays its own focus target.
+    expect(alerts[0]?.findAllByType('Button')).toHaveLength(0);
+
+    const cards = renderer.root.findAll(
+      node =>
+        typeof node.props.className === 'string' && node.props.className.includes('bg-warn-tile-bg')
+    );
+    expect(cards).toHaveLength(1);
+    expect(cards[0]?.props.className).toContain('border-warn-tile-border');
+
+    const titleNode = renderer.root
+      .findAllByType('Text')
+      .find(node => node.props.children === title);
+    expect(titleNode?.props.className).toContain('text-warn');
+    const bodyNode = renderer.root.findAllByType('Text').find(node => node.props.children === body);
+    expect(bodyNode?.props.className).toContain('text-foreground');
+    const scopesNode = renderer.root
+      .findAllByType('Text')
+      .find(node => node.props.children === scopeList);
+    expect(scopesNode?.props.variant).toBe('mono');
+    expect(scopesNode?.props.className).toContain('text-foreground');
+
+    const icon = renderer.root.findAllByType('TriangleAlert')[0];
+    expect(icon?.props.color).toBe(lightColors.warn);
+
+    const buttons = renderer.root.findAllByType('Button');
+    expect(buttons).toHaveLength(1);
+    const onPress = buttons[0]?.props.onPress as (() => void) | undefined;
+    expect(onPress).toBeDefined();
+    act(() => {
+      onPress?.();
+    });
+    expect(routerPush).toHaveBeenCalledWith({
+      pathname: '/(app)/bitbucket-connect',
+      params: { scope: 'org_1' },
+    });
+  });
+
+  it('guides a viewer who cannot manage the connection without offering the button', async () => {
+    config.data = makeConfig();
+    status.data = unexpectedScopesStatus();
+    const readOnly = i18n.t('codeReviewer.bitbucket.unexpectedScopesReadOnly');
+
+    const renderer = await renderScreen({ canEdit: false });
+
+    expect(textValues(renderer)).toContain(i18n.t('codeReviewer.bitbucket.unexpectedScopesTitle'));
+    expect(textValues(renderer)).toContain(readOnly);
+    expect(readOnly).toContain('organization owner, admin, or billing manager');
+    expect(renderer.root.findAllByType('Button')).toHaveLength(0);
+    expect(routerPush).not.toHaveBeenCalled();
+  });
+
+  it('renders no warning for empty scopes, OAuth, or a disconnected status', async () => {
+    config.data = makeConfig();
+    status.data = unexpectedScopesStatus({ unexpectedScopes: [] });
+    const empty = await renderScreen();
+    expect(empty.root.findAll(node => node.props.accessibilityRole === 'alert')).toHaveLength(0);
+
+    status.data = unexpectedScopesStatus({ method: 'oauth' });
+    const oauth = await renderScreen();
+    expect(oauth.root.findAll(node => node.props.accessibilityRole === 'alert')).toHaveLength(0);
+
+    status.data = unexpectedScopesStatus({ status: 'not_connected' });
+    const disconnected = await renderScreen();
+    expect(
+      disconnected.root.findAll(node => node.props.accessibilityRole === 'alert')
+    ).toHaveLength(0);
+  });
+});
 
 describe('BitbucketOverview OAuth connection card', () => {
   /** The row title the card paints over the managed-on-web line. */

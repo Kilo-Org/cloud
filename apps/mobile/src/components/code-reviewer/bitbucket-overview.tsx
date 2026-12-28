@@ -5,6 +5,7 @@ import Animated, { FadeIn, LinearTransition } from 'react-native-reanimated';
 
 import { EmptyState, StateAction } from '@/components/empty-state';
 import { openModelPicker } from '@/components/agents/model-selector';
+import { BitbucketAdditionalPermissionsWarning } from '@/components/code-reviewer/bitbucket-additional-permissions-warning';
 import { BitbucketSetupRecovery } from '@/components/code-reviewer/bitbucket-setup-recovery';
 import {
   buildOverviewRows,
@@ -22,7 +23,11 @@ import { renderRowTrailing } from '@/components/ui/row-trailing';
 import { Text } from '@/components/ui/text';
 import { PlatformOverviewSkeleton } from '@/components/code-reviewer/platform-overview-skeleton';
 import { TabScreenScrollView } from '@/components/tab-screen';
-import { bitbucketRepair, classifyBitbucketConnection } from '@/lib/code-reviewer-bitbucket';
+import {
+  bitbucketRepair,
+  bitbucketUnexpectedScopes,
+  classifyBitbucketConnection,
+} from '@/lib/code-reviewer-bitbucket';
 import { bitbucketConnectHref } from '@/lib/bitbucket-connect-navigation';
 import { useBitbucketIntegrationStatus } from '@/lib/hooks/use-bitbucket';
 import { PLATFORM_CAPABILITIES } from '@/lib/code-reviewer-config';
@@ -272,6 +277,12 @@ export function BitbucketOverview({
                   message={t('common.couldNotLoadRepositories')}
                 />
               )}
+
+              <BitbucketAdditionalPermissionsWarning
+                scopes={bitbucketUnexpectedScopes(integrationStatus.data)}
+                canManage={canEdit}
+                scope={scope}
+              />
 
               <Card>
                 <View className="flex-row items-center justify-between">

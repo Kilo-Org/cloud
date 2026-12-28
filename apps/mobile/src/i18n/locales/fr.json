@@ -721,7 +721,12 @@
     },
     "autoReviews": "Revues automatiques",
     "bitbucket": {
-      "notConnectedReadOnlyPlan": "L'essai de l'organisation a pris fin, donc un propriétaire doit mettre à jour la facturation sur kilo.ai."
+      "notConnectedReadOnlyPlan": "L'essai de l'organisation a pris fin, donc un propriétaire doit mettre à jour la facturation sur kilo.ai.",
+      "unexpectedScopesTitle": "Le jeton dispose d'autorisations supplémentaires",
+      "unexpectedScopesIntro": "Kilo n'a pas demandé ces autorisations :",
+      "unexpectedScopesConsequence": "Les sessions Cloud Agent peuvent utiliser l'accès complet à l'espace de travail du jeton. Remplacez le jeton par un jeton disposant uniquement des autorisations requises si ce n'est pas intentionnel.",
+      "unexpectedScopesReadOnly": "Demandez à un propriétaire, à un administrateur ou à un responsable de la facturation de l'organisation de remplacer le jeton.",
+      "replaceToken": "Remplacer le jeton"
     },
     "bitbucketConnect": {
       "managedOnWeb": "La connexion Bitbucket à {{organization}} se gère sur le web, depuis un ordinateur.",

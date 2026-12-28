@@ -1450,7 +1450,12 @@
     "followReviewMd": "REVIEW.mdን ይከተሉ",
     "followReviewMdSubtitle": "በእያንዳንዱ ማከማቻ ውስጥ ያሉትን የREVIEW.md መመሪያ ፋይሎች ይከተሉ",
     "bitbucket": {
-      "notConnectedReadOnlyPlan": "የድርጅቱ የሙከራ ጊዜ አልቋል፤ ስለዚህ ባለቤት በkilo.ai ላይ የክፍያ መረጃውን ማዘመን አለበት።"
+      "notConnectedReadOnlyPlan": "የድርጅቱ የሙከራ ጊዜ አልቋል፤ ስለዚህ ባለቤት በkilo.ai ላይ የክፍያ መረጃውን ማዘመን አለበት።",
+      "unexpectedScopesTitle": "ቶከኑ ተጨማሪ ፈቃዶች አሉት",
+      "unexpectedScopesIntro": "Kilo እነዚህን ፈቃዶች አልጠየቀም፦",
+      "unexpectedScopesConsequence": "የCloud Agent ክፍለ ጊዜዎች የቶከኑን ሙሉ የሥራ ቦታ መዳረሻ መጠቀም ይችላሉ። ይህ አላስፈላጊ ከሆነ ቶከኑን በሚፈለጉት ፈቃዶች ብቻ ይተኩ።",
+      "unexpectedScopesReadOnly": "ቶከኑን እንዲተኩ የድርጅት ባለቤትን፣ አስተዳዳሪን ወይም የክፍያ አስተዳዳሪን ይጠይቁ።",
+      "replaceToken": "ቶከን ይተኩ"
     },
     "bitbucketConnect": {
       "managedOnWeb": "የ{{organization}} የBitbucket ግንኙነት ከኮምፒውተር በድር ላይ ይተዳደራል።",

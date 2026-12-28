@@ -1450,7 +1450,12 @@
     "followReviewMd": "Landela i-REVIEW.md",
     "followReviewMdSubtitle": "Landela imiyalo yamafayela e-REVIEW.md enqolobaneni ngayinye yekhodi",
     "bitbucket": {
-      "notConnectedReadOnlyPlan": "Isilingo senhlangano siphelile, ngakho umnikazi kufanele abuyekeze ukukhokhela ku-kilo.ai."
+      "notConnectedReadOnlyPlan": "Isilingo senhlangano siphelile, ngakho umnikazi kufanele abuyekeze ukukhokhela ku-kilo.ai.",
+      "unexpectedScopesTitle": "Ithokheni inezimvume ezengeziwe",
+      "unexpectedScopesIntro": "I-Kilo ayizange icele lezi zimvume:",
+      "unexpectedScopesConsequence": "Amaseshini e-Cloud Agent angasebenzisa ukufinyelela okuphelele kwendawo yokusebenza kwithokheni. Shintsha ithokheni ibe nezimvume ezidingekayo kuphela uma lokhu bekungahlosiwe.",
+      "unexpectedScopesReadOnly": "Cela umnikazi wenhlangano, umlawuli, noma umphathi wezokukhokha ukuthi ashintshe ithokheni.",
+      "replaceToken": "Shintsha ithokheni"
     },
     "bitbucketConnect": {
       "managedOnWeb": "Uxhumano lwe-Bitbucket lwe-{{organization}} luphathwa kuwebhu ngekhompyutha.",

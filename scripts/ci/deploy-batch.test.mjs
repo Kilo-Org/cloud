@@ -1,8 +1,8 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import {
-  cooldownDecision,
   decideBatch,
+  fetchWorkflowRuns,
   firstParentChain,
   firstParentRange,
   isAncestor,
@@ -19,14 +19,13 @@ function linearGraph(count) {
     parents: i === 0 ? [] : [sha(i)],
   }));
 }
-const PROBE = '2026-12-28T12:00:00.000Z';
 function input(overrides = {}) {
   return {
     candidateSha: sha(4),
     commits: linearGraph(4),
     verifiedBaselineSha: sha(1),
     baselineState: 'known',
-    probeStartedAt: PROBE,
+    historyState: 'ok',
     ...overrides,
   };
 }
@@ -141,29 +140,42 @@ test('divergent and second-parent-only baselines block', () => {
   assert.equal(divergent.reason, 'divergent-baseline');
 });
 
-test('cooldown uses the reservation server completion time, not the cron time', () => {
-  const decision = decideBatch(
+test('a candidate behind the baseline or the sampled sha is blocked in every baseline state', () => {
+  for (const baselineState of ['known', 'missing', 'expired']) {
+    const decision = decideBatch(
+      input({ candidateSha: sha(2), verifiedBaselineSha: sha(4), baselineState })
+    );
+    assert.equal(decision.state, 'blocked', baselineState);
+    assert.equal(decision.reason, 'stale-candidate', baselineState);
+  }
+  const behindSampled = decideBatch(
     input({
-      scheduledAt: '2026-12-28T08:17:00.000Z',
-      lastReservation: { completedAt: '2026-12-28T11:45:00.000Z', workflowConclusion: 'failure' },
+      candidateSha: sha(2),
+      verifiedBaselineSha: null,
+      baselineState: 'missing',
+      sampled: { sha: sha(4) },
     })
   );
-  assert.equal(decision.state, 'retryable');
-  assert.equal(decision.reason, 'cooldown');
-  assert.equal(decision.eligibleAt, '2026-12-28T12:15:00.000Z');
-  const elapsed = decideBatch(
-    input({
-      scheduledAt: '2026-12-28T11:59:00.000Z',
-      lastReservation: { completedAt: '2026-12-28T11:29:00.000Z', workflowConclusion: 'cancelled' },
-    })
+  assert.equal(behindSampled.state, 'blocked');
+  assert.equal(behindSampled.reason, 'stale-candidate');
+  const behindSampledKnown = decideBatch(
+    input({ candidateSha: sha(2), sampled: { sha: sha(4) } })
   );
-  assert.equal(elapsed.state, 'admitted');
-  const pure = cooldownDecision({
-    lastReservationCompletedAt: '2026-12-28T11:30:00.000Z',
-    probeStartedAt: PROBE,
-  });
-  assert.equal(pure.elapsed, true);
-  assert.equal(pure.elapsedSeconds, 1800);
+  assert.equal(behindSampledKnown.state, 'blocked');
+  assert.equal(behindSampledKnown.reason, 'stale-candidate');
+});
+
+test('history and baseline states are required and known needs a sha', () => {
+  const noHistory = input();
+  delete noHistory.historyState;
+  assert.equal(decideBatch(noHistory).state, 'blocked');
+  assert.equal(decideBatch(noHistory).reason, 'invalid-input');
+  const noBaselineState = input();
+  delete noBaselineState.baselineState;
+  assert.equal(decideBatch(noBaselineState).reason, 'invalid-input');
+  const knownNull = decideBatch(input({ verifiedBaselineSha: null, baselineState: 'known' }));
+  assert.equal(knownNull.state, 'blocked');
+  assert.equal(knownNull.reason, 'baseline-known-without-sha');
 });
 
 test('history gaps retry instead of admitting', () => {
@@ -217,7 +229,8 @@ test('history summary keeps a reservation from a later-failed workflow', () => {
       7: [
         {
           id: 70,
-          name: 'reserve-shadow-batch',
+          run_id: 7,
+          name: 'reserve-batch',
           status: 'completed',
           conclusion: 'success',
           completed_at: '2026-12-28T11:45:00.000Z',
@@ -226,7 +239,8 @@ test('history summary keeps a reservation from a later-failed workflow', () => {
       8: [
         {
           id: 80,
-          name: 'reserve-shadow-batch',
+          run_id: 8,
+          name: 'reserve-batch',
           status: 'completed',
           conclusion: 'skipped',
           completed_at: '2026-12-28T11:50:00.000Z',
@@ -236,6 +250,119 @@ test('history summary keeps a reservation from a later-failed workflow', () => {
   });
   assert.equal(summary.lastReservation.completedAt, '2026-12-28T11:45:00.000Z');
   assert.equal(summary.lastReservation.workflowConclusion, 'failure');
+  assert.equal(summary.historyState, 'ok');
+});
+
+test('history summary fails closed on missing or incomplete history', () => {
+  const run = { id: 7, run_attempt: 1, head_sha: sha(4), status: 'completed', conclusion: 'success' };
+  const missingJobs = summarizeActionsHistory({ runs: [run], jobsByRunId: {} });
+  assert.equal(missingJobs.historyState, 'ambiguous');
+  assert.equal(missingJobs.lastReservation, null);
+  const inProgress = summarizeActionsHistory({
+    runs: [run],
+    jobsByRunId: {
+      7: [
+        {
+          id: 70,
+          run_id: 7,
+          name: 'reserve-batch',
+          status: 'in_progress',
+          conclusion: null,
+          completed_at: null,
+        },
+      ],
+    },
+  });
+  assert.equal(inProgress.historyState, 'ambiguous');
+  const noCompletedAt = summarizeActionsHistory({
+    runs: [run],
+    jobsByRunId: {
+      7: [
+        {
+          id: 70,
+          run_id: 7,
+          name: 'reserve-batch',
+          status: 'completed',
+          conclusion: 'success',
+          completed_at: null,
+        },
+      ],
+    },
+  });
+  assert.equal(noCompletedAt.historyState, 'ambiguous');
+  assert.equal(noCompletedAt.lastReservation, null);
+  const wrongRun = summarizeActionsHistory({
+    runs: [run],
+    jobsByRunId: {
+      7: [
+        {
+          id: 70,
+          run_id: 99,
+          name: 'reserve-batch',
+          status: 'completed',
+          conclusion: 'success',
+          completed_at: '2026-12-28T11:45:00.000Z',
+        },
+      ],
+    },
+  });
+  assert.equal(wrongRun.historyState, 'ambiguous');
+  assert.throws(
+    () =>
+      summarizeActionsHistory({
+        runs: [run],
+        jobsByRunId: {
+          7: [
+            {
+              id: 70,
+              run_id: 7,
+              name: 'reserve-batch',
+              status: 'completed',
+              conclusion: 'success',
+              completed_at: '1',
+            },
+          ],
+        },
+      }),
+    /invalid/i
+  );
+});
+
+test('workflow run listing paginates and reports a truncated gap', async () => {
+  const page = (ids, total) => ({
+    ok: true,
+    json: async () => ({
+      total_count: total,
+      workflow_runs: ids.map(id => ({
+        id,
+        run_attempt: 1,
+        head_sha: sha(4),
+        status: 'completed',
+        conclusion: 'success',
+      })),
+    }),
+  });
+  const pages = [page([1, 2], 3), page([3], 3)];
+  const full = await fetchWorkflowRuns({
+    repo: 'Kilo-Org/cloud',
+    workflowId: 'ci.yml',
+    token: 't',
+    perPage: 2,
+    fetchImpl: async () => pages.shift(),
+  });
+  assert.equal(full.runs.length, 3);
+  assert.equal(full.totalCount, 3);
+  assert.equal(full.historyState, 'ok');
+  const truncated = await fetchWorkflowRuns({
+    repo: 'Kilo-Org/cloud',
+    workflowId: 'ci.yml',
+    token: 't',
+    perPage: 1,
+    maxPages: 1,
+    fetchImpl: async () => page([1], 500),
+  });
+  assert.equal(truncated.historyState, 'recent-gap');
+  assert.equal(truncated.totalCount, 500);
 });
 
 test('script partition selector keeps sorted modulo behaviour', () => {

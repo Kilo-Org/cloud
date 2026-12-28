@@ -1,5 +1,6 @@
 import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import { AuditEventSchema } from '@kilocode/sts-contracts';
+import { PLAY_INTEGRITY_DAILY_DECODE_BUDGETS } from '@kilocode/uts-contracts';
 import type pg from 'pg';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import {
@@ -675,6 +676,27 @@ describe('the Play decode budget of the code exchange (B3-29)', () => {
       { scope: 'account', key: accountId, decodes: 5, today: true },
       { scope: 'project', key: 'exchange', decodes: 2, today: true },
     ]);
+  });
+
+  it('accepts the exchange budget at cap minus one and refuses at the cap', async () => {
+    await owner.query(`DELETE FROM uts.play_decode_budget WHERE scope = 'project'`);
+    const network = '192.0.2.1';
+    const accountId = await insertAccount(owner);
+    const refusedAccountId = await insertAccount(owner);
+    await setDecodes('project', 'exchange', PLAY_INTEGRITY_DAILY_DECODE_BUDGETS.utsExchange - 1);
+    try {
+      expect(await reserve(accountId, network)).toBe(true);
+      expect(await budgetRows(accountId)).toEqual([
+        { scope: 'account', key: accountId, decodes: 1, today: true },
+        { scope: 'project', key: 'exchange', decodes: 4000, today: true },
+      ]);
+      expect(await reserve(refusedAccountId, network)).toBe(false);
+      expect(await budgetRows(refusedAccountId)).toEqual([
+        { scope: 'project', key: 'exchange', decodes: 4000, today: true },
+      ]);
+    } finally {
+      await owner.query(`DELETE FROM uts.play_decode_budget WHERE scope = 'project'`);
+    }
   });
 
   it('claims and reserves one Play exchange decode in one transaction, rolling the claim back when spent', async () => {

@@ -208,15 +208,45 @@ test('packed keys equal standalone keys including shard and uncacheable policy',
       member('cloudflare-sts', 0, 'node-1'),
     ],
   };
-  const keys = computeKeys(row, { os: 'Linux', arch: 'X64', cwd: '/repo', keyFn: fakeKey, scanFn: cwd => ({ fakeScanFor: cwd }) });
+  const keys = computeKeys(row, {
+    os: 'Linux',
+    arch: 'X64',
+    cwd: '/repo',
+    keyFn: fakeKey,
+    scanFn: cwd => ({ fakeScanFor: cwd }),
+  });
   // The full argument object is forwarded per member: kind, os, arch, cwd
   // and the shared scan, each with its own target+shard (never the first
   // member's key reused). The uncacheable policy itself is pinned against
   // the real key function in check-cache-key.test.mjs.
   assert.deepEqual(calls, [
-    { kind: 'test', target: 'cloudflare-sts', shard: 'rest-3', os: 'Linux', arch: 'X64', cwd: '/repo', scan: { fakeScanFor: '/repo' } },
-    { kind: 'test', target: '@kilocode/db', shard: '', os: 'Linux', arch: 'X64', cwd: '/repo', scan: { fakeScanFor: '/repo' } },
-    { kind: 'test', target: 'cloudflare-sts', shard: 'node-1', os: 'Linux', arch: 'X64', cwd: '/repo', scan: { fakeScanFor: '/repo' } },
+    {
+      kind: 'test',
+      target: 'cloudflare-sts',
+      shard: 'rest-3',
+      os: 'Linux',
+      arch: 'X64',
+      cwd: '/repo',
+      scan: { fakeScanFor: '/repo' },
+    },
+    {
+      kind: 'test',
+      target: '@kilocode/db',
+      shard: '',
+      os: 'Linux',
+      arch: 'X64',
+      cwd: '/repo',
+      scan: { fakeScanFor: '/repo' },
+    },
+    {
+      kind: 'test',
+      target: 'cloudflare-sts',
+      shard: 'node-1',
+      os: 'Linux',
+      arch: 'X64',
+      cwd: '/repo',
+      scan: { fakeScanFor: '/repo' },
+    },
   ]);
   assert.deepEqual(
     keys.map(k => k.key),
@@ -344,7 +374,9 @@ test('member temp directories are removed after the member settles', async () =>
   const before = new Set(readdirSync(tmpdir()).filter(name => name.startsWith('packed-test-')));
   const s = setup([member('a-ws', 0), member('b-ws', 1)], { 'b-ws': { code: 1 } });
   await runPacked(s.args);
-  const leaked = readdirSync(tmpdir()).filter(name => name.startsWith('packed-test-') && !before.has(name));
+  const leaked = readdirSync(tmpdir()).filter(
+    name => name.startsWith('packed-test-') && !before.has(name)
+  );
   assert.deepEqual(leaked, []);
 });
 
@@ -357,7 +389,6 @@ test('a loud member streams through and still records its failure', async () => 
   assert.equal(decoded.records.find(r => r.commandId === 'loud-ws')?.status, 'failed');
   assert.ok(s.out.text().length > 1 << 20, 'the job log still receives the full stream');
 });
-
 
 test('worker caps honor lower workspace config limits', () => {
   const capOf = m => memberEnv(m, {}, '/tmp/x').VITEST_MAX_WORKERS;
@@ -385,12 +416,16 @@ test('no packable vitest config caps workers below the packed table', () => {
       for (const file of readdirSync(dir)) {
         if (!/^vitest\.config\.(ts|mts|js|mjs)$/.test(file)) continue;
         const text = readFileSync(join(dir, file), 'utf8');
-        const cap = /Math\.min\(\s*(\d+)/.exec(text)?.[1] ?? /maxWorkers\s*:\s*(\d+)/.exec(text)?.[1];
+        const cap =
+          /Math\.min\(\s*(\d+)/.exec(text)?.[1] ?? /maxWorkers\s*:\s*(\d+)/.exec(text)?.[1];
         if (cap !== undefined && Number(cap) < PACKED_WORKER_CAP) {
           if (!(CONFIG_WORKER_LIMITS[manifest.name] <= Number(cap)))
             offenders.push(`${manifest.name}: config caps at ${cap}`);
         }
-        if (/fileParallelism\s*:\s*false/.test(text) && packedWorkerCap({ name: manifest.name }) !== 1)
+        if (
+          /fileParallelism\s*:\s*false/.test(text) &&
+          packedWorkerCap({ name: manifest.name }) !== 1
+        )
           offenders.push(`${manifest.name}: fileParallelism false but packed cap is not 1`);
       }
     }

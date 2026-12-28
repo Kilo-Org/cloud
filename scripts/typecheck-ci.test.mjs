@@ -9477,7 +9477,9 @@ test('packed commands and install filters match the legacy workflow steps', () =
   // Every workspace a legacy step singles out by name must be suite-expanded
   // or unpackable, so a packed run can never silently skip its extra step.
   const namedInSteps = new Set(
-    steps.flatMap(step => [...String(step.if ?? '').matchAll(/matrix\.workspace\.name == '([^']+)'/g)].map(m => m[1]))
+    steps.flatMap(step =>
+      [...String(step.if ?? '').matchAll(/matrix\.workspace\.name == '([^']+)'/g)].map(m => m[1])
+    )
   );
   for (const name of namedInSteps)
     assert.ok(

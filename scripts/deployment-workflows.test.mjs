@@ -1660,7 +1660,7 @@ function assertClassifier(job, label) {
   assert.match(step.run, /''\|off\|shadow\) echo ['"]gate=legacy['"]/, label);
   assert.match(step.run, /enforce\|hold\) echo ['"]gate=on['"]/, label);
   assert.match(step.run, /\*\) echo ['"]::error::[^'"]*['"] >&2; exit 1/, label);
-  assert.equal(step.if, undefined,label);
+  assert.equal(step.if, undefined, label);
   assert.equal(step['continue-on-error'], undefined, label);
   return (job.steps ?? []).indexOf(step);
 }
@@ -1728,7 +1728,8 @@ const exemptions = {
   'ci/vercel-firewall-rules': 'Read-only firewall comparison',
   'ci/uts-migrations': 'Automatic migrations are part of CI itself, before the verdict',
   'decide-vercel-apps/verify': 'Reads deployment metadata only',
-  'deploy-ai-gateway-secure-proxy/sync-vercel-env': 'Uses the shared manifest reconciler with ancestry checks',
+  'deploy-ai-gateway-secure-proxy/sync-vercel-env':
+    'Uses the shared manifest reconciler with ancestry checks',
   'deploy-ai-gateway-secure-proxy/stage-secure-proxy':
     'Delegates admission to stage-vercel-deployment.yml',
   'deploy-ai-gateway-secure-proxy/promote-secure-proxy':
@@ -1853,20 +1854,24 @@ test('every in-repository reusable call grants every scope requested by every jo
   }
 });
 
-test('known external main callers grant every scope used by configuration reconciliation',()=>{
-  const called=workflow('reconcile-env-vars');
-  const permissions={contents:'read','id-token':'write'};
-  const callers=[
+test('known external main callers grant every scope used by configuration reconciliation', () => {
+  const called = workflow('reconcile-env-vars');
+  const permissions = { contents: 'read', 'id-token': 'write' };
+  const callers = [
     'Kilo-Org/kilocode/sync-vercel',
     'Kilo-Org/kilocode/drift-vercel',
     'Kilo-Org/kilocode-landing/sync-vercel',
     'Kilo-Org/kilocode-landing/drift-vercel',
     'Kilo-Org/bouncer/sync-github',
   ];
-  for(const caller of callers) {
-    for(const [name,job] of Object.entries(called.jobs)) {
-      checkCeiling(permissions,job.permissions??called.permissions,caller+' -> reconcile-env-vars/'+name);
-      assert.equal(gatePairs(job).length,0);
+  for (const caller of callers) {
+    for (const [name, job] of Object.entries(called.jobs)) {
+      checkCeiling(
+        permissions,
+        job.permissions ?? called.permissions,
+        caller + ' -> reconcile-env-vars/' + name
+      );
+      assert.equal(gatePairs(job).length, 0);
     }
   }
 });
@@ -2530,7 +2535,7 @@ test('legacy differential: execute each consumer classifier and evaluate both st
           },
           inputs: { pinned_version_id: '', mode: 'apply', kind: 'vercel' },
           needs: { build: { result: 'success' } },
-          github: { event_name: 'workflow_dispatch',ref:'refs/heads/main' },
+          github: { event_name: 'workflow_dispatch', ref: 'refs/heads/main' },
         };
         for (const pair of pairs) {
           for (const step of [pair.checkout, pair.require]) {
@@ -2539,8 +2544,14 @@ test('legacy differential: execute each consumer classifier and evaluate both st
               expected === 'on',
               file + ':' + jobName + ' ' + value
             );
-            if(file==='extension-store-release' && jobName==='build-artifacts') {
-              assert.equal(evaluateExpression(step.if.slice(3,-2),{...context,github:{ref:'refs/heads/preview'}}),false);
+            if (file === 'extension-store-release' && jobName === 'build-artifacts') {
+              assert.equal(
+                evaluateExpression(step.if.slice(3, -2), {
+                  ...context,
+                  github: { ref: 'refs/heads/preview' },
+                }),
+                false
+              );
             }
             evaluated++;
           }
@@ -6322,7 +6333,7 @@ test('only Vercel stage, promotion, decision, db-gate, Worker deploy, proxy and 
     );
     for (const id of bundles) {
       assert.deepEqual(deployment.jobs[id].permissions, {
-        ...(id==='sync-vercel-env'?{}:{actions: 'read'}),
+        ...(id === 'sync-vercel-env' ? {} : { actions: 'read' }),
         contents: 'read',
         'id-token': 'write',
       });

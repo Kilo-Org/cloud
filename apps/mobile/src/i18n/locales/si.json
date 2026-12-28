@@ -3863,6 +3863,38 @@
       "processingBlocked": "සැකසීම අවහිර වී ඇත",
       "processingNeedsReview": "සැකසීම සමාලෝචනය කළ යුතුයි",
       "retryHint": "Kilo Pass තත්ත්වය පූරණය කිරීමට නැවත උත්සාහ කරයි."
+    },
+    "setup": {
+      "title": "සංවිධාන සැකසුම",
+      "reopenTitle": "සංවිධාන සැකසුම සම්පූර්ණ කරන්න",
+      "progressLabel": "එක්වීමේ ප්‍රගතිය",
+      "progressDescription": "ඔබේ සංවිධානය සූදානම් කිරීමට මෙම පියවර සම්පූර්ණ කරන්න.",
+      "progressCompleteDescription": "සියලුම සැකසුම් පියවර සම්පූර්ණයි.",
+      "progressA11y": "පියවර {{total}} න් {{completed}} සම්පූර්ණයි",
+      "steps": {
+        "sourceControl": {
+          "title": "මූලාශ්‍ර පාලනය සම්බන්ධ කරන්න",
+          "description": "Kilo ඔබේ ගබඩා සමඟ කටයුතු කිරීමට GitHub සම්බන්ධ කරන්න."
+        },
+        "codeReviewer": {
+          "title": "Code Reviewer සක්‍රිය කරන්න",
+          "description": "pull requests සහ merge requests සඳහා AI සහාය සහිත සමාලෝචන සක්‍රිය කරන්න."
+        },
+        "inviteTeam": {
+          "title": "ඔබේ කණ්ඩායමට ආරාධනා කරන්න",
+          "description": "Kilo තුළ සහයෝගයෙන් කටයුතු කිරීමට සගයන් සංවිධානයට එක් කරන්න."
+        }
+      },
+      "done": "සම්පූර්ණ කළ පියවර",
+      "connectSourceControlAction": "මූලාශ්‍ර පාලනය සම්බන්ධ කරන්න",
+      "enableCodeReviewerAction": "සක්‍රිය කරන්න",
+      "enableCodeReviewerFailed": "Code Reviewer සක්‍රිය කළ නොහැකි විය.",
+      "inviteTeamAction": "ආරාධනා කරන්න",
+      "completedTitle": "ඔබේ සංවිධානය සූදානම්",
+      "completedDescription": "ඔබ සැකසුම් පියවර {{total}} න් {{completed}} සම්පූර්ණ කළා.",
+      "openOrganization": "සංවිධානය විවෘත කරන්න",
+      "errorTitle": "සංවිධාන සැකසුම පරීක්ෂා කළ නොහැකි විය",
+      "errorDescription": "ඔබ සම්බන්ධ වී ඇති බව තහවුරු කර නැවත උත්සාහ කරන්න."
     }
   },
   "authErrors": {

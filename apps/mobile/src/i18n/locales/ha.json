@@ -3863,6 +3863,38 @@
       "processingBlocked": "An toshe sarrafawa",
       "processingNeedsReview": "Ana buƙatar duba yadda ake sarrafawa",
       "retryHint": "Yana sake gwada loda halin Kilo Pass."
+    },
+    "setup": {
+      "title": "Saitin ƙungiya",
+      "reopenTitle": "Kammala saitin ƙungiya",
+      "progressLabel": "Ci gaban fara aiki",
+      "progressDescription": "Kammala waɗannan matakan don shirya ƙungiyarka.",
+      "progressCompleteDescription": "An kammala duk matakan saitin.",
+      "progressA11y": "An kammala matakai {{completed}} cikin {{total}}",
+      "steps": {
+        "sourceControl": {
+          "title": "Haɗa sarrafa tushen lamba",
+          "description": "Haɗa GitHub don Kilo ya iya aiki da ma'ajiyoyin lambobinka."
+        },
+        "codeReviewer": {
+          "title": "Kunna Mai Bita na Lamba",
+          "description": "Kunna bita da AI ke taimakawa don buƙatun ja da buƙatun haɗawa."
+        },
+        "inviteTeam": {
+          "title": "Gayyaci tawagarka",
+          "description": "Kawo abokan aiki cikin ƙungiyar don su iya aiki tare a Kilo."
+        }
+      },
+      "done": "An kammala mataki",
+      "connectSourceControlAction": "Haɗa sarrafa tushen lamba",
+      "enableCodeReviewerAction": "Kunna",
+      "enableCodeReviewerFailed": "An kasa kunna Mai Bita na Lamba.",
+      "inviteTeamAction": "Gayyata",
+      "completedTitle": "Ƙungiyarka tana shirye",
+      "completedDescription": "Ka kammala matakan saiti {{completed}} cikin {{total}}.",
+      "openOrganization": "Buɗe ƙungiya",
+      "errorTitle": "An kasa duba saitin ƙungiya",
+      "errorDescription": "Tabbatar cewa kana da haɗi sannan ka sake gwadawa."
     }
   },
   "authErrors": {

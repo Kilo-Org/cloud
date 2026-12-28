@@ -3806,6 +3806,38 @@
       "processingNeedsReview": "Ìmúṣẹ nílò àyẹ̀wò",
       "retryHint": "Ó tún gbìyànjú láti gbé ipò Kilo Pass wọlé.",
       "paidSeat_one": "ààyè {{displayCount}} tí a san owó rẹ̀"
+    },
+    "setup": {
+      "title": "Ìṣètò àjọ",
+      "reopenTitle": "Parí ìṣètò àjọ",
+      "progressLabel": "Ìtẹ̀síwájú ìbẹ̀rẹ̀",
+      "progressDescription": "Parí àwọn ìgbésẹ̀ wọ̀nyí láti mú àjọ rẹ sílẹ̀.",
+      "progressCompleteDescription": "Gbogbo àwọn ìgbésẹ̀ ìṣètò ti parí.",
+      "progressA11y": "{{completed}} nínú {{total}} ìgbésẹ̀ ti parí",
+      "steps": {
+        "sourceControl": {
+          "title": "So ìṣàkóso orísun pọ̀",
+          "description": "So GitHub pọ̀ kí Kilo lè ṣiṣẹ́ pẹ̀lú àwọn ibi ìpamọ́ rẹ."
+        },
+        "codeReviewer": {
+          "title": "Tan Olùṣàyẹ̀wò Kóòdù",
+          "description": "Mú àwọn àyẹ̀wò tí AI ṣèrànwọ́ ṣiṣẹ́ fún àwọn ìbéèrè fífà àti àwọn ìbéèrè àdàpọ̀."
+        },
+        "inviteTeam": {
+          "title": "Késíni ẹgbẹ́ rẹ",
+          "description": "Mú àwọn ẹlẹ́gbẹ́ wọ inú àjọ kí wọ́n lè ṣiṣẹ́ pọ̀ ní Kilo."
+        }
+      },
+      "done": "Ìgbésẹ̀ tí a ti parí",
+      "connectSourceControlAction": "Ṣàso ìṣàkóso orísun",
+      "enableCodeReviewerAction": "Tan",
+      "enableCodeReviewerFailed": "A kò lè tan Olùṣàyẹ̀wò Kóòdù.",
+      "inviteTeamAction": "Késíni",
+      "completedTitle": "Àjọ rẹ ti ṣetán",
+      "completedDescription": "O parí {{completed}} nínú {{total}} ìgbésẹ̀ ìṣètò.",
+      "openOrganization": "Ṣí àjọ",
+      "errorTitle": "A kò lè yẹ̀wò ìṣètò àjọ",
+      "errorDescription": "Rí i dájú pé o ti so pọ̀, kí o sì gbìyànjú lẹ́ẹ̀kan sí i."
     }
   },
   "authErrors": {

@@ -4143,6 +4143,38 @@
       "paidSeat_two": "{{displayCount}} sedd daledig",
       "paidSeat_few": "{{displayCount}} sedd daledig",
       "paidSeat_many": "{{displayCount}} sedd daledig"
+    },
+    "setup": {
+      "title": "Gosod sefydliad",
+      "reopenTitle": "Gorffen gosod sefydliad",
+      "progressLabel": "Cynnydd y broses ymgysylltu",
+      "progressDescription": "Cwblhewch y camau hyn i baratoi eich sefydliad.",
+      "progressCompleteDescription": "Mae pob cam gosod wedi'i gwblhau.",
+      "progressA11y": "{{completed}} o {{total}} cam wedi'u cwblhau",
+      "steps": {
+        "sourceControl": {
+          "title": "Cysylltu rheolaeth ffynhonnell",
+          "description": "Cysylltwch GitHub fel y gall Kilo weithio gyda'ch storfeydd."
+        },
+        "codeReviewer": {
+          "title": "Troi Adolygydd Cod ymlaen",
+          "description": "Galluogi adolygiadau gyda chymorth AI ar gyfer ceisiadau tynnu a cheisiadau uno."
+        },
+        "inviteTeam": {
+          "title": "Gwahodd eich tîm",
+          "description": "Dewch â'ch cydweithwyr i'r sefydliad fel y gallant gydweithio yn Kilo."
+        }
+      },
+      "done": "Cam wedi'i gwblhau",
+      "connectSourceControlAction": "Cysylltu rheolaeth ffynhonnell",
+      "enableCodeReviewerAction": "Troi ymlaen",
+      "enableCodeReviewerFailed": "Methu troi Adolygydd Cod ymlaen.",
+      "inviteTeamAction": "Gwahodd",
+      "completedTitle": "Mae eich sefydliad yn barod",
+      "completedDescription": "Gwnaethoch gwblhau {{completed}} o {{total}} cam gosod.",
+      "openOrganization": "Agor sefydliad",
+      "errorTitle": "Methu gwirio gosod y sefydliad",
+      "errorDescription": "Sicrhewch eich bod wedi cysylltu a rhowch gynnig arall arni."
     }
   },
   "authErrors": {

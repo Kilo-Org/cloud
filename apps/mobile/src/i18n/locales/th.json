@@ -3801,6 +3801,38 @@
       "processingNeedsReview": "ต้องตรวจสอบการประมวลผล",
       "retryHint": "ลองโหลดสถานะ Kilo Pass อีกครั้ง",
       "paidSeat_one": "สิทธิ์ใช้งานที่ชำระเงินแล้ว {{displayCount}} สิทธิ์"
+    },
+    "setup": {
+      "title": "ตั้งค่าองค์กร",
+      "reopenTitle": "ตั้งค่าองค์กรให้เสร็จสิ้น",
+      "progressLabel": "ความคืบหน้าการเริ่มใช้งาน",
+      "progressDescription": "ทำตามขั้นตอนเหล่านี้ให้ครบเพื่อเตรียมองค์กรของคุณ",
+      "progressCompleteDescription": "ขั้นตอนการตั้งค่าทั้งหมดเสร็จสมบูรณ์แล้ว",
+      "progressA11y": "เสร็จแล้ว {{completed}} จาก {{total}} ขั้นตอน",
+      "steps": {
+        "sourceControl": {
+          "title": "เชื่อมต่อระบบควบคุมซอร์สโค้ด",
+          "description": "เชื่อมต่อ GitHub เพื่อให้ Kilo ทำงานกับพื้นที่เก็บโค้ดของคุณได้"
+        },
+        "codeReviewer": {
+          "title": "เปิดใช้ผู้ตรวจสอบโค้ด",
+          "description": "เปิดใช้การตรวจสอบที่ช่วยโดยปัญญาประดิษฐ์สำหรับคำขอดึงโค้ดและคำขอผสานโค้ด"
+        },
+        "inviteTeam": {
+          "title": "เชิญทีมของคุณ",
+          "description": "นำเพื่อนร่วมทีมเข้ามาในองค์กรเพื่อให้พวกเขาทำงานร่วมกันใน Kilo ได้"
+        }
+      },
+      "done": "ขั้นตอนที่เสร็จแล้ว",
+      "connectSourceControlAction": "เชื่อมต่อระบบควบคุมซอร์สโค้ด",
+      "enableCodeReviewerAction": "เปิดใช้",
+      "enableCodeReviewerFailed": "ไม่สามารถเปิดใช้ผู้ตรวจสอบโค้ดได้",
+      "inviteTeamAction": "เชิญ",
+      "completedTitle": "องค์กรของคุณพร้อมแล้ว",
+      "completedDescription": "คุณทำขั้นตอนการตั้งค่าเสร็จแล้ว {{completed}} จาก {{total}} ขั้นตอน",
+      "openOrganization": "เปิดองค์กร",
+      "errorTitle": "ไม่สามารถตรวจสอบการตั้งค่าองค์กรได้",
+      "errorDescription": "โปรดตรวจสอบว่าคุณเชื่อมต่ออยู่และลองอีกครั้ง"
     }
   },
   "authErrors": {

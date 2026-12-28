@@ -3863,6 +3863,38 @@
       "processingBlocked": "Qayta ishlash bloklandi",
       "processingNeedsReview": "Qayta ishlash jarayonini tekshirish kerak",
       "retryHint": "Kilo Pass holatini qayta yuklaydi."
+    },
+    "setup": {
+      "title": "Tashkilotni sozlash",
+      "reopenTitle": "Tashkilot sozlashni yakunlash",
+      "progressLabel": "Boshlang'ich sozlash jarayoni",
+      "progressDescription": "Tashkilotingizni tayyorlash uchun ushbu bosqichlarni bajaring.",
+      "progressCompleteDescription": "Barcha sozlash bosqichlari yakunlandi.",
+      "progressA11y": "{{total}} bosqichdan {{completed}} tasi yakunlangan",
+      "steps": {
+        "sourceControl": {
+          "title": "Manba nazoratini ulash",
+          "description": "Kilo repozitoriyalaringiz bilan ishlashi uchun GitHub'ni ulang."
+        },
+        "codeReviewer": {
+          "title": "Code Reviewer'ni yoqish",
+          "description": "Pull request va merge requestlar uchun AI yordamidagi ko'rib chiqishni yoqing."
+        },
+        "inviteTeam": {
+          "title": "Jamoangizni taklif qiling",
+          "description": "Jamoadoshlaringizni tashkilotga qo'shing, shunda ular Kilo'da hamkorlik qila oladi."
+        }
+      },
+      "done": "Yakunlangan bosqich",
+      "connectSourceControlAction": "Manba nazoratini ulash",
+      "enableCodeReviewerAction": "Yoqish",
+      "enableCodeReviewerFailed": "Code Reviewer'ni yoqib bo'lmadi.",
+      "inviteTeamAction": "Taklif qilish",
+      "completedTitle": "Tashkilotingiz tayyor",
+      "completedDescription": "Siz {{total}} sozlash bosqichidan {{completed}} tasini yakunladingiz.",
+      "openOrganization": "Tashkilotni ochish",
+      "errorTitle": "Tashkilot sozlanishini tekshirib bo'lmadi",
+      "errorDescription": "Ulanganligingizni tekshirib, qayta urinib ko'ring."
     }
   },
   "authErrors": {

@@ -1,3 +1,4 @@
+/* eslint-disable max-lines -- One ordered redirect map owns every development fixture link. */
 import { getShareExtensionKey } from 'expo-share-intent';
 
 import { agentChatPickerFixtureRoute } from '@/lib/agent-chat-picker-fixture';
@@ -372,6 +373,16 @@ export function redirectSystemPath({
       /(?:^|\/)dev\/usage-breakdown-fixture\/(happy|org|empty|loading|error)\/?$/.exec(path);
     // eslint-disable-next-line curly -- keep the dev redirect dense within the file's line budget
     if (usageBreakdown) return `/(auth)/usage-breakdown-fixture?state=${usageBreakdown[1]}`;
+    // Dev-only organization setup checklist states
+    // (`kiloapp:///dev/organization-setup-fixture/<state>`): each link opens one
+    // fixed checklist state without a backend.
+    const organizationSetupFixture =
+      /(?:^|\/)dev\/organization-setup-fixture\/(loading|incomplete|completed|error)\/?$/.exec(
+        path
+      );
+    if (organizationSetupFixture) {
+      return `/(auth)/organization-setup-fixture?state=${organizationSetupFixture[1]}`;
+    }
     // Dev-only usage breakdown section states (`kiloapp:///dev/usage-breakdowns-fixture/<state>`):
     // each link opens one fixed ranked-breakdown state without a backend.
     const usageBreakdowns =

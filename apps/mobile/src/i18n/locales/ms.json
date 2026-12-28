@@ -3801,6 +3801,38 @@
       "processingNeedsReview": "Pemprosesan memerlukan semakan",
       "retryHint": "Mencuba untuk memuatkan semula status Kilo Pass.",
       "paidSeat_one": "{{displayCount}} slot pengguna berbayar"
+    },
+    "setup": {
+      "title": "Persediaan organisasi",
+      "reopenTitle": "Selesaikan persediaan organisasi",
+      "progressLabel": "Kemajuan onboarding",
+      "progressDescription": "Lengkapkan langkah ini untuk menyediakan organisasi anda.",
+      "progressCompleteDescription": "Semua langkah persediaan telah selesai.",
+      "progressA11y": "{{completed}} daripada {{total}} langkah selesai",
+      "steps": {
+        "sourceControl": {
+          "title": "Sambungkan kawalan sumber",
+          "description": "Sambungkan GitHub supaya Kilo boleh bekerja dengan repositori anda."
+        },
+        "codeReviewer": {
+          "title": "Hidupkan Code Reviewer",
+          "description": "Dayakan ulasan dibantu AI untuk permintaan tarik dan permintaan gabungan."
+        },
+        "inviteTeam": {
+          "title": "Jemput pasukan anda",
+          "description": "Bawa rakan sepasukan ke dalam organisasi supaya mereka boleh bekerjasama dalam Kilo."
+        }
+      },
+      "done": "Langkah selesai",
+      "connectSourceControlAction": "Pautkan kawalan sumber",
+      "enableCodeReviewerAction": "Hidupkan",
+      "enableCodeReviewerFailed": "Tidak dapat menghidupkan Code Reviewer.",
+      "inviteTeamAction": "Jemput",
+      "completedTitle": "Organisasi anda sudah sedia",
+      "completedDescription": "Anda telah melengkapkan {{completed}} daripada {{total}} langkah persediaan.",
+      "openOrganization": "Buka organisasi",
+      "errorTitle": "Tidak dapat menyemak persediaan organisasi",
+      "errorDescription": "Pastikan anda bersambung dan cuba lagi."
     }
   },
   "authErrors": {

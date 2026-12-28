@@ -3863,6 +3863,38 @@
       "processingBlocked": "Боловсруулах ажиллагаа зогссон",
       "processingNeedsReview": "Боловсруулах ажиллагааг шалгах шаардлагатай",
       "retryHint": "Kilo Pass-ийн төлөвийг дахин ачаална."
+    },
+    "setup": {
+      "title": "Байгууллагын тохиргоо",
+      "reopenTitle": "Байгууллагын тохиргоог дуусгах",
+      "progressLabel": "Эхлэх үйл явцын явц",
+      "progressDescription": "Байгууллагаа бэлтгэхийн тулд эдгээр алхмыг гүйцэтгэнэ үү.",
+      "progressCompleteDescription": "Тохиргооны бүх алхам дууссан.",
+      "progressA11y": "{{total}} алхмаас {{completed}} дууссан",
+      "steps": {
+        "sourceControl": {
+          "title": "Эх кодны удирдлага холбох",
+          "description": "Kilo таны репозиторуудтай ажиллахын тулд GitHub холбоно уу."
+        },
+        "codeReviewer": {
+          "title": "Code Reviewer-г асаах",
+          "description": "AI-ийн туслалцаатай хяналтыг pull request болон merge request-д идэвхжүүлнэ үү."
+        },
+        "inviteTeam": {
+          "title": "Багийнхаа гишүүдийг урих",
+          "description": "Хамтрагчдаа байгууллагад нэмж, тэд Kilo дээр хамтран ажиллах боломж олгоно уу."
+        }
+      },
+      "done": "Дууссан алхам",
+      "connectSourceControlAction": "Эх кодны удирдлага холбох",
+      "enableCodeReviewerAction": "Асаах",
+      "enableCodeReviewerFailed": "Code Reviewer-г асааж чадсангүй.",
+      "inviteTeamAction": "Урих",
+      "completedTitle": "Таны байгууллага бэлэн болсон",
+      "completedDescription": "Та тохиргооны {{total}} алхмаас {{completed}} алхмыг дуусгасан.",
+      "openOrganization": "Байгууллагыг нээх",
+      "errorTitle": "Байгууллагын тохиргоог шалгаж чадсангүй",
+      "errorDescription": "Холбогдсон эсэхээ шалгаад дахин оролдоно уу."
     }
   },
   "authErrors": {

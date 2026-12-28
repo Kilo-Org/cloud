@@ -3792,6 +3792,38 @@
       "processingBlocked": "処理がブロックされています",
       "processingNeedsReview": "処理内容の確認が必要",
       "retryHint": "Kilo Passのステータスの読み込みを再試行します。"
+    },
+    "setup": {
+      "title": "組織のセットアップ",
+      "reopenTitle": "組織のセットアップを完了",
+      "progressLabel": "オンボーディングの進捗",
+      "progressDescription": "組織を準備するために、次の手順を完了してください。",
+      "progressCompleteDescription": "すべてのセットアップ手順が完了しました。",
+      "progressA11y": "{{total}}ステップ中{{completed}}ステップ完了",
+      "steps": {
+        "sourceControl": {
+          "title": "ソース管理を接続",
+          "description": "Kiloがリポジトリで作業できるように、GitHubを接続します。"
+        },
+        "codeReviewer": {
+          "title": "Code Reviewerを有効にする",
+          "description": "プルリクエストとマージリクエストのAI支援レビューを有効にします。"
+        },
+        "inviteTeam": {
+          "title": "チームを招待",
+          "description": "チームメンバーを組織に招待し、Kiloで共同作業できるようにします。"
+        }
+      },
+      "done": "完了した手順",
+      "connectSourceControlAction": "ソース管理をリンク",
+      "enableCodeReviewerAction": "有効にする",
+      "enableCodeReviewerFailed": "Code Reviewerを有効にできませんでした。",
+      "inviteTeamAction": "招待",
+      "completedTitle": "組織の準備ができました",
+      "completedDescription": "セットアップ手順{{total}}個のうち{{completed}}個を完了しました。",
+      "openOrganization": "組織を開く",
+      "errorTitle": "組織のセットアップを確認できませんでした",
+      "errorDescription": "接続を確認して、もう一度お試しください。"
     }
   },
   "feedback": {

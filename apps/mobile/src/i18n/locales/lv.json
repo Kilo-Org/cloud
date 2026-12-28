@@ -3933,6 +3933,38 @@
       "processingNeedsReview": "Apstrāde jāpārbauda",
       "retryHint": "Atkārtoti mēģina ielādēt Kilo Pass statusu.",
       "paidSeat_zero": "{{displayCount}} apmaksātu vietu"
+    },
+    "setup": {
+      "title": "Organizācijas iestatīšana",
+      "reopenTitle": "Pabeigt organizācijas iestatīšanu",
+      "progressLabel": "Sākotnējās iestatīšanas gaita",
+      "progressDescription": "Pabeidziet šos soļus, lai sagatavotu savu organizāciju.",
+      "progressCompleteDescription": "Visi iestatīšanas soļi ir pabeigti.",
+      "progressA11y": "Pabeigti {{completed}} no {{total}} soļiem",
+      "steps": {
+        "sourceControl": {
+          "title": "Savienot avota kodu vadību",
+          "description": "Savienojiet GitHub, lai Kilo varētu strādāt ar jūsu repozitorijiem."
+        },
+        "codeReviewer": {
+          "title": "Ieslēgt koda pārskatītāju",
+          "description": "Iespējiet AI atbalstītus pārskatus izmaiņu pieprasījumiem un sapludināšanas pieprasījumiem."
+        },
+        "inviteTeam": {
+          "title": "Uzaiciniet savu komandu",
+          "description": "Pievienojiet komandas biedrus organizācijai, lai viņi varētu sadarboties Kilo."
+        }
+      },
+      "done": "Pabeigts solis",
+      "connectSourceControlAction": "Saistīt avota kodu vadību",
+      "enableCodeReviewerAction": "Ieslēgt",
+      "enableCodeReviewerFailed": "Neizdevās ieslēgt koda pārskatītāju.",
+      "inviteTeamAction": "Uzaicināt",
+      "completedTitle": "Jūsu organizācija ir gatava",
+      "completedDescription": "Jūs pabeidzāt {{completed}} no {{total}} iestatīšanas soļiem.",
+      "openOrganization": "Atvērt organizāciju",
+      "errorTitle": "Neizdevās pārbaudīt organizācijas iestatīšanu",
+      "errorDescription": "Pārliecinieties, ka esat savienots, un mēģiniet vēlreiz."
     }
   },
   "authErrors": {

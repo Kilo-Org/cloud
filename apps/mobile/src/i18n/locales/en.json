@@ -3864,6 +3864,38 @@
       "inviteExpired": "This invitation has expired.",
       "inviteAccepted": "This invitation has already been accepted."
     },
+    "setup": {
+      "title": "Organization setup",
+      "reopenTitle": "Finish organization setup",
+      "progressLabel": "Onboarding progress",
+      "progressDescription": "Complete these steps to prepare your organization.",
+      "progressCompleteDescription": "All setup steps are complete.",
+      "progressA11y": "{{completed}} of {{total}} steps complete",
+      "steps": {
+        "sourceControl": {
+          "title": "Connect source control",
+          "description": "Connect GitHub so Kilo can work with your repositories."
+        },
+        "codeReviewer": {
+          "title": "Turn on Code Reviewer",
+          "description": "Enable AI-assisted reviews for pull requests and merge requests."
+        },
+        "inviteTeam": {
+          "title": "Invite your team",
+          "description": "Bring teammates into the organization so they can collaborate in Kilo."
+        }
+      },
+      "done": "Completed step",
+      "connectSourceControlAction": "Link source control",
+      "enableCodeReviewerAction": "Turn on",
+      "enableCodeReviewerFailed": "Couldn't turn on Code Reviewer.",
+      "inviteTeamAction": "Invite",
+      "completedTitle": "Your organization is ready",
+      "completedDescription": "You completed {{completed}} of {{total}} setup steps.",
+      "openOrganization": "Open organization",
+      "errorTitle": "Couldn't check organization setup",
+      "errorDescription": "Make sure you're connected and try again."
+    },
     "settingsOnWeb": {
       "title": "Organization settings on the web",
       "usageDetails": "Usage details",

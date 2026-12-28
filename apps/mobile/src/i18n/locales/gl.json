@@ -3863,6 +3863,38 @@
       "processingBlocked": "Procesamento bloqueado",
       "processingNeedsReview": "Cómpre revisar o procesamento",
       "retryHint": "Volve tentar cargar o estado de Kilo Pass."
+    },
+    "setup": {
+      "title": "Configuración da organización",
+      "reopenTitle": "Rematar a configuración da organización",
+      "progressLabel": "Progreso da incorporación",
+      "progressDescription": "Completa estes pasos para preparar a túa organización.",
+      "progressCompleteDescription": "Todos os pasos da configuración están completados.",
+      "progressA11y": "{{completed}} de {{total}} pasos completados",
+      "steps": {
+        "sourceControl": {
+          "title": "Conectar o control de código fonte",
+          "description": "Conecta GitHub para que Kilo poida traballar cos teus repositorios."
+        },
+        "codeReviewer": {
+          "title": "Activar o Revisor de código",
+          "description": "Activa as revisións asistidas por IA para xestións de extracción e xestións de fusión."
+        },
+        "inviteTeam": {
+          "title": "Convidar o teu equipo",
+          "description": "Trae compañeiros á organización para que poidan colaborar en Kilo."
+        }
+      },
+      "done": "Paso completado",
+      "connectSourceControlAction": "Vincular o control de código fonte",
+      "enableCodeReviewerAction": "Activar",
+      "enableCodeReviewerFailed": "Non se puido activar o Revisor de código.",
+      "inviteTeamAction": "Convidar",
+      "completedTitle": "A túa organización está lista",
+      "completedDescription": "Completaches {{completed}} de {{total}} pasos da configuración.",
+      "openOrganization": "Abrir a organización",
+      "errorTitle": "Non se puido comprobar a configuración da organización",
+      "errorDescription": "Asegúrate de que estás conectado e téntao de novo."
     }
   },
   "authErrors": {

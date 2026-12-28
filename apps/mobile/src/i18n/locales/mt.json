@@ -4073,6 +4073,38 @@
       "paidSeat_two": "{{displayCount}} postijiet imħallsa",
       "paidSeat_few": "{{displayCount}} postijiet imħallsa",
       "paidSeat_many": "{{displayCount}}-il post imħallas"
+    },
+    "setup": {
+      "title": "Twaqqif tal-organizzazzjoni",
+      "reopenTitle": "Iffinalizza t-twaqqif tal-organizzazzjoni",
+      "progressLabel": "Progress tal-onboarding",
+      "progressDescription": "Kompli dawn il-passi biex tipprepara l-organizzazzjoni tiegħek.",
+      "progressCompleteDescription": "Il-passi kollha tat-twaqqif tlestew.",
+      "progressA11y": "{{completed}} minn {{total}} passi mlestew",
+      "steps": {
+        "sourceControl": {
+          "title": "Qabbad il-kontroll tas-sors",
+          "description": "Qabbad GitHub biex Kilo tkun tista' taħdem mar-repożitorji tiegħek."
+        },
+        "codeReviewer": {
+          "title": "Attiva l-Code Reviewer",
+          "description": "Ippermetti reviżjonijiet assistiti mill-AI għal pull requests u merge requests."
+        },
+        "inviteTeam": {
+          "title": "Stieden lit-tim tiegħek",
+          "description": "Ġib sħabek fl-organizzazzjoni biex ikunu jistgħu jikkollaboraw f'Kilo."
+        }
+      },
+      "done": "Pass komplut",
+      "connectSourceControlAction": "Qabbad il-kontroll tas-sors",
+      "enableCodeReviewerAction": "Attiva",
+      "enableCodeReviewerFailed": "Ma stajtx nattiva l-Code Reviewer.",
+      "inviteTeamAction": "Stieden",
+      "completedTitle": "L-organizzazzjoni tiegħek hija lesta",
+      "completedDescription": "Inti kkompletajt {{completed}} minn {{total}} passi tat-twaqqif.",
+      "openOrganization": "Iftaħ l-organizzazzjoni",
+      "errorTitle": "Ma stajtx niċċekkja t-twaqqif tal-organizzazzjoni",
+      "errorDescription": "Kun żgur li inti konness u erġa' pprova."
     }
   },
   "authErrors": {

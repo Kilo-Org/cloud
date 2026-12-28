@@ -3863,6 +3863,38 @@
       "processingBlocked": "پرۆسەکردن ڕاگیراوە",
       "processingNeedsReview": "پرۆسەکردن پێویستی بە پێداچوونەوە هەیە",
       "retryHint": "دووبارە هەوڵ دەدات دۆخی Kilo Pass بار بکات."
+    },
+    "setup": {
+      "title": "ڕێکخستنی ڕێکخراو",
+      "reopenTitle": "تەواوکردنی ڕێکخستنی ڕێکخراو",
+      "progressLabel": "پێشکەوتنی ئاشناکردن",
+      "progressDescription": "ئەم هەنگاوانە تەواو بکە بۆ ئامادەکردنی ڕێکخراوەکەت.",
+      "progressCompleteDescription": "هەموو هەنگاوەکانی ڕێکخستن تەواوبوون.",
+      "progressA11y": "{{completed}} لە {{total}} هەنگاو تەواوبوون",
+      "steps": {
+        "sourceControl": {
+          "title": "پەیوەستکردنی کۆنترۆڵی سەرچاوە",
+          "description": "GitHub پەیوەست بکە تا Kilo بتوانێت لەگەڵ کۆگاکانی تۆدا کار بکات."
+        },
+        "codeReviewer": {
+          "title": "چالاککردنی پێداچوونەوەکەری کۆد",
+          "description": "پێداچوونەوەکانی یارمەتیدراو بە AI بۆ داواکارییەکانی pull و داواکارییەکانی merge چالاک بکە."
+        },
+        "inviteTeam": {
+          "title": "تیمەکەت بانگهێشت بکە",
+          "description": "هاوکارانی تیمەکەت بێنە ناو ڕێکخراوەکە بۆ ئەوەی بتوانن لە Kilo کاری هاوبەش بکەن."
+        }
+      },
+      "done": "هەنگاوی تەواوکراو",
+      "connectSourceControlAction": "کۆنترۆڵی سەرچاوە پەیوەست بکە",
+      "enableCodeReviewerAction": "چالاک بکە",
+      "enableCodeReviewerFailed": "نەتوانرا پێداچوونەوەکەری کۆد چالاک بکرێت.",
+      "inviteTeamAction": "بانگهێشت بکە",
+      "completedTitle": "ڕێکخراوەکەت ئامادەیە",
+      "completedDescription": "تۆ {{completed}} لە {{total}} هەنگاوی ڕێکخستن تەواو کردووە.",
+      "openOrganization": "ڕێکخراو بکەرەوە",
+      "errorTitle": "نەتوانرا ڕێکخستنی ڕێکخراو بپشکنرێت",
+      "errorDescription": "دڵنیابە کە پەیوەستیت و دووبارە هەوڵ بدە."
     }
   },
   "authErrors": {

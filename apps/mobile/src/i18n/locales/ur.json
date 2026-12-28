@@ -3863,6 +3863,38 @@
       "processingBlocked": "پروسیسنگ مسدود",
       "processingNeedsReview": "پروسیسنگ کا جائزہ درکار ہے",
       "retryHint": "Kilo Pass کی حالت دوبارہ لوڈ کرنے کی کوشش کرتا ہے۔"
+    },
+    "setup": {
+      "title": "تنظیم کا سیٹ اپ",
+      "reopenTitle": "تنظیم کا سیٹ اپ مکمل کریں",
+      "progressLabel": "آن بورڈنگ کی پیش رفت",
+      "progressDescription": "اپنی تنظیم کو تیار کرنے کے لیے یہ مراحل مکمل کریں۔",
+      "progressCompleteDescription": "سیٹ اپ کے تمام مراحل مکمل ہو گئے ہیں۔",
+      "progressA11y": "{{total}} میں سے {{completed}} مراحل مکمل",
+      "steps": {
+        "sourceControl": {
+          "title": "سورس کنٹرول منسلک کریں",
+          "description": "GitHub کو منسلک کریں تاکہ Kilo آپ کی ریپوزٹریز کے ساتھ کام کر سکے۔"
+        },
+        "codeReviewer": {
+          "title": "Code Reviewer کو آن کریں",
+          "description": "پل ریکویسٹس اور مرج ریکویسٹس کے لیے AI کی مدد سے جائزے فعال کریں۔"
+        },
+        "inviteTeam": {
+          "title": "اپنی ٹیم کو مدعو کریں",
+          "description": "ٹیم کے ساتھیوں کو تنظیم میں شامل کریں تاکہ وہ Kilo میں تعاون کر سکیں۔"
+        }
+      },
+      "done": "مکمل شدہ مرحلہ",
+      "connectSourceControlAction": "سورس کنٹرول لنک کریں",
+      "enableCodeReviewerAction": "آن کریں",
+      "enableCodeReviewerFailed": "Code Reviewer کو آن نہیں کیا جا سکا۔",
+      "inviteTeamAction": "مدعو کریں",
+      "completedTitle": "آپ کی تنظیم تیار ہے",
+      "completedDescription": "آپ نے {{total}} میں سے {{completed}} سیٹ اپ مراحل مکمل کیے۔",
+      "openOrganization": "تنظیم کھولیں",
+      "errorTitle": "تنظیم کا سیٹ اپ چیک نہیں کیا جا سکا",
+      "errorDescription": "یقینی بنائیں کہ آپ منسلک ہیں اور دوبارہ کوشش کریں۔"
     }
   },
   "authErrors": {

@@ -3863,6 +3863,38 @@
       "processingBlocked": "Behandling blokeret",
       "processingNeedsReview": "Behandlingen skal gennemgås",
       "retryHint": "Prøver at indlæse status for Kilo Pass igen."
+    },
+    "setup": {
+      "title": "Opsætning af organisation",
+      "reopenTitle": "Fuldfør organisationsopsætningen",
+      "progressLabel": "Fremdrift for onboarding",
+      "progressDescription": "Fuldfør disse trin for at forberede din organisation.",
+      "progressCompleteDescription": "Alle opsætningstrin er fuldført.",
+      "progressA11y": "{{completed}} af {{total}} trin fuldført",
+      "steps": {
+        "sourceControl": {
+          "title": "Forbind kildekodekontrol",
+          "description": "Forbind GitHub, så Kilo kan arbejde med dine repositories."
+        },
+        "codeReviewer": {
+          "title": "Aktivér Code Reviewer",
+          "description": "Aktivér AI-assisterede anmeldelser for pull requests og merge requests."
+        },
+        "inviteTeam": {
+          "title": "Inviter dit team",
+          "description": "Få kolleger med i organisationen, så de kan samarbejde i Kilo."
+        }
+      },
+      "done": "Fuldført trin",
+      "connectSourceControlAction": "Tilknyt kildekodekontrol",
+      "enableCodeReviewerAction": "Aktivér",
+      "enableCodeReviewerFailed": "Kunne ikke aktivere Code Reviewer.",
+      "inviteTeamAction": "Inviter",
+      "completedTitle": "Din organisation er klar",
+      "completedDescription": "Du har fuldført {{completed}} af {{total}} opsætningstrin.",
+      "openOrganization": "Åbn organisation",
+      "errorTitle": "Kunne ikke kontrollere organisationsopsætningen",
+      "errorDescription": "Sørg for, at du er forbundet, og prøv igen."
     }
   },
   "authErrors": {

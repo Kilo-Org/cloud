@@ -4003,6 +4003,38 @@
       "retryHint": "Znova skúša načítať stav Kilo Pass.",
       "paidSeat_few": "{{displayCount}} platené miesta",
       "paidSeat_many": "{{displayCount}} plateného miesta"
+    },
+    "setup": {
+      "title": "Nastavenie organizácie",
+      "reopenTitle": "Dokončiť nastavenie organizácie",
+      "progressLabel": "Priebeh onboardingu",
+      "progressDescription": "Dokončte tieto kroky na prípravu vašej organizácie.",
+      "progressCompleteDescription": "Všetky kroky nastavenia sú dokončené.",
+      "progressA11y": "{{completed}} z {{total}} krokov dokončených",
+      "steps": {
+        "sourceControl": {
+          "title": "Pripojiť správu zdrojového kódu",
+          "description": "Pripojte GitHub, aby Kilo mohlo pracovať s vašimi repozitármi."
+        },
+        "codeReviewer": {
+          "title": "Zapnúť Code Reviewer",
+          "description": "Zapnite recenzie s podporou AI pre pull requesty a merge requesty."
+        },
+        "inviteTeam": {
+          "title": "Pozvite svoj tím",
+          "description": "Pozvite kolegov do organizácie, aby mohli spolupracovať v aplikácii Kilo."
+        }
+      },
+      "done": "Dokončený krok",
+      "connectSourceControlAction": "Prepojiť správu zdrojového kódu",
+      "enableCodeReviewerAction": "Zapnúť",
+      "enableCodeReviewerFailed": "Nepodarilo sa zapnúť Code Reviewer.",
+      "inviteTeamAction": "Pozvať",
+      "completedTitle": "Vaša organizácia je pripravená",
+      "completedDescription": "Dokončili ste {{completed}} z {{total}} krokov nastavenia.",
+      "openOrganization": "Otvoriť organizáciu",
+      "errorTitle": "Nepodarilo sa skontrolovať nastavenie organizácie",
+      "errorDescription": "Uistite sa, že máte pripojenie, a skúste to znova."
     }
   },
   "authErrors": {

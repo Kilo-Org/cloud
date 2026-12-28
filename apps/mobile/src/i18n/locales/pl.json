@@ -3995,6 +3995,38 @@
       "retryHint": "Ponawia wczytywanie statusu Kilo Pass.",
       "paidSeat_few": "{{displayCount}} opłacone miejsca",
       "paidSeat_many": "{{displayCount}} opłaconych miejsc"
+    },
+    "setup": {
+      "title": "Konfiguracja organizacji",
+      "reopenTitle": "Zakończ konfigurację organizacji",
+      "progressLabel": "Postęp wdrażania",
+      "progressDescription": "Wykonaj te kroki, aby przygotować swoją organizację.",
+      "progressCompleteDescription": "Wszystkie kroki konfiguracji zostały ukończone.",
+      "progressA11y": "Ukończono {{completed}} z {{total}} kroków",
+      "steps": {
+        "sourceControl": {
+          "title": "Połącz system kontroli wersji",
+          "description": "Połącz GitHub, aby Kilo mogło pracować z Twoimi repozytoriami."
+        },
+        "codeReviewer": {
+          "title": "Włącz Code Reviewer",
+          "description": "Włącz recenzje wspierane przez AI dla żądań pull i żądań scalenia."
+        },
+        "inviteTeam": {
+          "title": "Zaproś swój zespół",
+          "description": "Dodaj członków zespołu do organizacji, aby mogli współpracować w Kilo."
+        }
+      },
+      "done": "Ukończony krok",
+      "connectSourceControlAction": "Powiąż system kontroli wersji",
+      "enableCodeReviewerAction": "Włącz",
+      "enableCodeReviewerFailed": "Nie udało się włączyć Code Reviewer.",
+      "inviteTeamAction": "Zaproś",
+      "completedTitle": "Twoja organizacja jest gotowa",
+      "completedDescription": "Ukończono {{completed}} z {{total}} kroków konfiguracji.",
+      "openOrganization": "Otwórz organizację",
+      "errorTitle": "Nie udało się sprawdzić konfiguracji organizacji",
+      "errorDescription": "Upewnij się, że masz połączenie, i spróbuj ponownie."
     }
   },
   "feedback": {

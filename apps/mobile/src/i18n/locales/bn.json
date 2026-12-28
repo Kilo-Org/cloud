@@ -3863,6 +3863,38 @@
       "processingBlocked": "প্রক্রিয়াকরণ আটকে আছে",
       "processingNeedsReview": "প্রক্রিয়াকরণ পর্যালোচনা করা প্রয়োজন",
       "retryHint": "Kilo Pass-এর অবস্থা লোড করার জন্য আবার চেষ্টা করে।"
+    },
+    "setup": {
+      "title": "সংস্থা সেটআপ",
+      "reopenTitle": "সংস্থা সেটআপ সম্পন্ন করুন",
+      "progressLabel": "অনবোর্ডিং অগ্রগতি",
+      "progressDescription": "আপনার সংস্থা প্রস্তুত করতে এই ধাপগুলো সম্পন্ন করুন।",
+      "progressCompleteDescription": "সব সেটআপ ধাপ সম্পন্ন হয়েছে।",
+      "progressA11y": "{{completed}} / {{total}} ধাপ সম্পন্ন",
+      "steps": {
+        "sourceControl": {
+          "title": "সোর্স কন্ট্রোল সংযুক্ত করুন",
+          "description": "GitHub সংযুক্ত করুন যাতে Kilo আপনার রিপোজিটরিগুলোর সাথে কাজ করতে পারে।"
+        },
+        "codeReviewer": {
+          "title": "কোড রিভিউয়ার চালু করুন",
+          "description": "পুল রিকোয়েস্ট এবং মার্জ রিকোয়েস্টের জন্য AI-সহায়ক রিভিউ সক্রিয় করুন।"
+        },
+        "inviteTeam": {
+          "title": "আপনার টিমকে আমন্ত্রণ জানান",
+          "description": "টিমের সদস্যদের সংস্থায় যুক্ত করুন যাতে তারা Kilo-তে সহযোগিতা করতে পারে।"
+        }
+      },
+      "done": "সম্পন্ন ধাপ",
+      "connectSourceControlAction": "সোর্স কন্ট্রোল লিংক করুন",
+      "enableCodeReviewerAction": "চালু করুন",
+      "enableCodeReviewerFailed": "কোড রিভিউয়ার চালু করা যায়নি।",
+      "inviteTeamAction": "আমন্ত্রণ জানান",
+      "completedTitle": "আপনার সংস্থা প্রস্তুত",
+      "completedDescription": "আপনি {{total}}টির মধ্যে {{completed}}টি সেটআপ ধাপ সম্পন্ন করেছেন।",
+      "openOrganization": "সংস্থা খুলুন",
+      "errorTitle": "সংস্থা সেটআপ পরীক্ষা করা যায়নি",
+      "errorDescription": "আপনি সংযুক্ত আছেন তা নিশ্চিত করে আবার চেষ্টা করুন।"
     }
   },
   "authErrors": {

@@ -3863,6 +3863,38 @@
       "processingBlocked": "ਪ੍ਰਕਿਰਿਆ ਰੁਕੀ ਹੋਈ ਹੈ",
       "processingNeedsReview": "ਪ੍ਰਕਿਰਿਆ ਦੀ ਸਮੀਖਿਆ ਦੀ ਲੋੜ ਹੈ",
       "retryHint": "Kilo Pass ਦੀ ਸਥਿਤੀ ਲੋਡ ਕਰਨ ਦੀ ਦੁਬਾਰਾ ਕੋਸ਼ਿਸ਼ ਕਰਦਾ ਹੈ।"
+    },
+    "setup": {
+      "title": "ਸੰਸਥਾ ਸੈੱਟਅੱਪ",
+      "reopenTitle": "ਸੰਸਥਾ ਸੈੱਟਅੱਪ ਪੂਰਾ ਕਰੋ",
+      "progressLabel": "ਆਨਬੋਰਡਿੰਗ ਪ੍ਰਗਤੀ",
+      "progressDescription": "ਆਪਣੀ ਸੰਸਥਾ ਤਿਆਰ ਕਰਨ ਲਈ ਇਹ ਕਦਮ ਪੂਰੇ ਕਰੋ।",
+      "progressCompleteDescription": "ਸਾਰੇ ਸੈੱਟਅੱਪ ਕਦਮ ਪੂਰੇ ਹੋ ਗਏ ਹਨ।",
+      "progressA11y": "{{total}} ਵਿੱਚੋਂ {{completed}} ਕਦਮ ਪੂਰੇ ਹੋਏ",
+      "steps": {
+        "sourceControl": {
+          "title": "ਸੋਰਸ ਕੰਟਰੋਲ ਕਨੈਕਟ ਕਰੋ",
+          "description": "GitHub ਨੂੰ ਕਨੈਕਟ ਕਰੋ ਤਾਂ ਜੋ Kilo ਤੁਹਾਡੀਆਂ ਰਿਪੋਜ਼ਟਰੀਆਂ ਨਾਲ ਕੰਮ ਕਰ ਸਕੇ।"
+        },
+        "codeReviewer": {
+          "title": "Code Reviewer ਚਾਲੂ ਕਰੋ",
+          "description": "ਪੁੱਲ ਰਿਕੁਐਸਟਾਂ ਅਤੇ ਮਰਜ ਰਿਕੁਐਸਟਾਂ ਲਈ AI-ਸਹਾਇਤਾ ਵਾਲੀਆਂ ਸਮੀਖਿਆਵਾਂ ਚਾਲੂ ਕਰੋ।"
+        },
+        "inviteTeam": {
+          "title": "ਆਪਣੀ ਟੀਮ ਨੂੰ ਸੱਦਾ ਦਿਓ",
+          "description": "ਟੀਮ ਦੇ ਮੈਂਬਰਾਂ ਨੂੰ ਸੰਸਥਾ ਵਿੱਚ ਸ਼ਾਮਲ ਕਰੋ ਤਾਂ ਜੋ ਉਹ Kilo ਵਿੱਚ ਸਹਿਯੋਗ ਕਰ ਸਕਣ।"
+        }
+      },
+      "done": "ਪੂਰਾ ਹੋਇਆ ਕਦਮ",
+      "connectSourceControlAction": "ਸੋਰਸ ਕੰਟਰੋਲ ਲਿੰਕ ਕਰੋ",
+      "enableCodeReviewerAction": "ਚਾਲੂ ਕਰੋ",
+      "enableCodeReviewerFailed": "Code Reviewer ਚਾਲੂ ਨਹੀਂ ਹੋ ਸਕਿਆ।",
+      "inviteTeamAction": "ਸੱਦਾ ਦਿਓ",
+      "completedTitle": "ਤੁਹਾਡੀ ਸੰਸਥਾ ਤਿਆਰ ਹੈ",
+      "completedDescription": "ਤੁਸੀਂ {{total}} ਵਿੱਚੋਂ {{completed}} ਸੈੱਟਅੱਪ ਕਦਮ ਪੂਰੇ ਕੀਤੇ।",
+      "openOrganization": "ਸੰਸਥਾ ਖੋਲ੍ਹੋ",
+      "errorTitle": "ਸੰਸਥਾ ਸੈੱਟਅੱਪ ਦੀ ਜਾਂਚ ਨਹੀਂ ਹੋ ਸਕੀ",
+      "errorDescription": "ਪੱਕਾ ਕਰੋ ਕਿ ਤੁਸੀਂ ਕਨੈਕਟ ਹੋ ਅਤੇ ਦੁਬਾਰਾ ਕੋਸ਼ਿਸ਼ ਕਰੋ।"
     }
   },
   "authErrors": {

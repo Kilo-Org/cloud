@@ -3790,6 +3790,38 @@
       "processingNeedsReview": "처리 검토 필요",
       "retryHint": "Kilo Pass 상태를 다시 불러옵니다.",
       "paidSeat_one": "유료 라이선스 {{displayCount}}개"
+    },
+    "setup": {
+      "title": "조직 설정",
+      "reopenTitle": "조직 설정 완료하기",
+      "progressLabel": "온보딩 진행 상황",
+      "progressDescription": "조직을 준비하려면 다음 단계를 완료하세요.",
+      "progressCompleteDescription": "모든 설정 단계가 완료되었습니다.",
+      "progressA11y": "{{total}}개 단계 중 {{completed}}개 완료",
+      "steps": {
+        "sourceControl": {
+          "title": "소스 제어 연결",
+          "description": "Kilo가 리포지토리와 작업할 수 있도록 GitHub를 연결하세요."
+        },
+        "codeReviewer": {
+          "title": "Code Reviewer 켜기",
+          "description": "풀 리퀘스트 및 머지 리퀘스트에 대한 AI 지원 리뷰를 활성화하세요."
+        },
+        "inviteTeam": {
+          "title": "팀 초대하기",
+          "description": "팀원을 조직에 초대하여 Kilo에서 협업할 수 있게 하세요."
+        }
+      },
+      "done": "완료된 단계",
+      "connectSourceControlAction": "소스 제어 연결하기",
+      "enableCodeReviewerAction": "켜기",
+      "enableCodeReviewerFailed": "Code Reviewer를 켤 수 없습니다.",
+      "inviteTeamAction": "초대",
+      "completedTitle": "조직이 준비되었습니다",
+      "completedDescription": "{{total}}개의 설정 단계 중 {{completed}}개를 완료했습니다.",
+      "openOrganization": "조직 열기",
+      "errorTitle": "조직 설정을 확인할 수 없습니다",
+      "errorDescription": "연결 상태를 확인한 후 다시 시도하세요."
     }
   },
   "feedback": {

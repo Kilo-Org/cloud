@@ -3863,6 +3863,38 @@
       "processingBlocked": "დამუშავება დაბლოკილია",
       "processingNeedsReview": "დამუშავება შემოწმებას საჭიროებს",
       "retryHint": "ხელახლა ცდილობს Kilo Pass-ის სტატუსის ჩატვირთვას."
+    },
+    "setup": {
+      "title": "ორგანიზაციის დაყენება",
+      "reopenTitle": "დაასრულეთ ორგანიზაციის დაყენება",
+      "progressLabel": "ონბორდინგის პროგრესი",
+      "progressDescription": "შეასრულეთ ეს ნაბიჯები თქვენი ორგანიზაციის მოსამზადებლად.",
+      "progressCompleteDescription": "დაყენების ყველა ნაბიჯი დასრულებულია.",
+      "progressA11y": "დასრულებულია {{completed}} ნაბიჯი {{total}}-დან",
+      "steps": {
+        "sourceControl": {
+          "title": "წყაროს კონტროლის დაკავშირება",
+          "description": "დააკავშირეთ GitHub, რომ Kilo-მ შეძლოს თქვენს რეპოზიტორებთან მუშაობა."
+        },
+        "codeReviewer": {
+          "title": "Code Reviewer-ის ჩართვა",
+          "description": "ჩართეთ AI-ის მხარდაჭერით მიმოხილვები pull request-ებისა და merge request-ებისთვის."
+        },
+        "inviteTeam": {
+          "title": "მოიწვიეთ თქვენი გუნდი",
+          "description": "შემოიყვანეთ გუნდის წევრები ორგანიზაციაში, რომ მათ შეძლონ Kilo-ში თანამშრომლობა."
+        }
+      },
+      "done": "დასრულებული ნაბიჯი",
+      "connectSourceControlAction": "წყაროს კონტროლის მიბმა",
+      "enableCodeReviewerAction": "ჩართვა",
+      "enableCodeReviewerFailed": "Code Reviewer-ის ჩართვა ვერ მოხერხდა.",
+      "inviteTeamAction": "მოწვევა",
+      "completedTitle": "თქვენი ორგანიზაცია მზადაა",
+      "completedDescription": "თქვენ დაასრულეთ დაყენების {{completed}} ნაბიჯი {{total}}-დან.",
+      "openOrganization": "ორგანიზაციის გახსნა",
+      "errorTitle": "ორგანიზაციის დაყენების შემოწმება ვერ მოხერხდა",
+      "errorDescription": "დარწმუნდით, რომ დაკავშირებული ხართ, და სცადეთ ხელახლა."
     }
   },
   "authErrors": {

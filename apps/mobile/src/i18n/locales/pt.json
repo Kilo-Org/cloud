@@ -4003,6 +4003,38 @@
       "processingNeedsReview": "O processamento requer revisão",
       "retryHint": "Volta a tentar carregar o estado do Kilo Pass.",
       "paidSeat_many": "{{displayCount}} lugares pagos"
+    },
+    "setup": {
+      "title": "Configuração da organização",
+      "reopenTitle": "Concluir configuração da organização",
+      "progressLabel": "Progresso da integração",
+      "progressDescription": "Conclua estes passos para preparar a sua organização.",
+      "progressCompleteDescription": "Todos os passos de configuração estão concluídos.",
+      "progressA11y": "{{completed}} de {{total}} passos concluídos",
+      "steps": {
+        "sourceControl": {
+          "title": "Ligar controlo de código-fonte",
+          "description": "Ligue o GitHub para que o Kilo possa trabalhar com os seus repositórios."
+        },
+        "codeReviewer": {
+          "title": "Ativar o Code Reviewer",
+          "description": "Ative as revisões assistidas por IA para pull requests e merge requests."
+        },
+        "inviteTeam": {
+          "title": "Convide a sua equipa",
+          "description": "Traga colegas de equipa para a organização para que possam colaborar no Kilo."
+        }
+      },
+      "done": "Passo concluído",
+      "connectSourceControlAction": "Ligar controlo de código-fonte",
+      "enableCodeReviewerAction": "Ativar",
+      "enableCodeReviewerFailed": "Não foi possível ativar o Code Reviewer.",
+      "inviteTeamAction": "Convidar",
+      "completedTitle": "A sua organização está pronta",
+      "completedDescription": "Concluiu {{completed}} de {{total}} passos de configuração.",
+      "openOrganization": "Abrir organização",
+      "errorTitle": "Não foi possível verificar a configuração da organização",
+      "errorDescription": "Certifique-se de que está ligado e tente novamente."
     }
   },
   "authErrors": {

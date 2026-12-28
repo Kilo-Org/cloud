@@ -3925,6 +3925,38 @@
       "processingNeedsReview": "Traitement à examiner",
       "retryHint": "Relance le chargement du statut de Kilo Pass.",
       "paidSeat_many": "{{displayCount}} licences payées"
+    },
+    "setup": {
+      "title": "Configuration de l'organisation",
+      "reopenTitle": "Terminer la configuration de l'organisation",
+      "progressLabel": "Progression de l'intégration",
+      "progressDescription": "Effectuez ces étapes pour préparer votre organisation.",
+      "progressCompleteDescription": "Toutes les étapes de configuration sont terminées.",
+      "progressA11y": "{{completed}} sur {{total}} étapes terminées",
+      "steps": {
+        "sourceControl": {
+          "title": "Connecter la gestion de code source",
+          "description": "Connectez GitHub pour que Kilo puisse travailler avec vos dépôts."
+        },
+        "codeReviewer": {
+          "title": "Activer Code Reviewer",
+          "description": "Activez les revues assistées par IA pour les pull requests et les merge requests."
+        },
+        "inviteTeam": {
+          "title": "Invitez votre équipe",
+          "description": "Ajoutez vos coéquipiers à l'organisation pour qu'ils puissent collaborer dans Kilo."
+        }
+      },
+      "done": "Étape terminée",
+      "connectSourceControlAction": "Lier la gestion de code source",
+      "enableCodeReviewerAction": "Activer",
+      "enableCodeReviewerFailed": "Impossible d'activer Code Reviewer.",
+      "inviteTeamAction": "Inviter",
+      "completedTitle": "Votre organisation est prête",
+      "completedDescription": "Vous avez terminé {{completed}} sur {{total}} étapes de configuration.",
+      "openOrganization": "Ouvrir l'organisation",
+      "errorTitle": "Impossible de vérifier la configuration de l'organisation",
+      "errorDescription": "Vérifiez que vous êtes connecté et réessayez."
     }
   },
   "feedback": {

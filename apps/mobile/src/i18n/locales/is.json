@@ -3863,6 +3863,38 @@
       "processingBlocked": "Vinnsla stöðvuð",
       "processingNeedsReview": "Vinnsla þarfnast yfirferðar",
       "retryHint": "Reynir aftur að hlaða stöðu Kilo Pass."
+    },
+    "setup": {
+      "title": "Uppsetning félags",
+      "reopenTitle": "Ljúka uppsetningu félags",
+      "progressLabel": "Framvinda aðlögunar",
+      "progressDescription": "Ljúktu við þessi skref til að undirbúa félagið þitt.",
+      "progressCompleteDescription": "Öllum uppsetningarskrefum er lokið.",
+      "progressA11y": "{{completed}} af {{total}} skrefum lokið",
+      "steps": {
+        "sourceControl": {
+          "title": "Tengja upprunastýringu",
+          "description": "Tengdu GitHub svo Kilo geti unnið með geymslurnar þínar."
+        },
+        "codeReviewer": {
+          "title": "Kveikja á Code Reviewer",
+          "description": "Virkjaðu gervigreindarstuddar kóðayfirferðir fyrir pull-beiðnir og merge-beiðnir."
+        },
+        "inviteTeam": {
+          "title": "Bjóða teyminu þínu",
+          "description": "Fáðu liðsfélaga inn í félagið svo þeir geti unnið saman í Kilo."
+        }
+      },
+      "done": "Skref lokið",
+      "connectSourceControlAction": "Tengja upprunastýringu",
+      "enableCodeReviewerAction": "Kveikja á",
+      "enableCodeReviewerFailed": "Ekki tókst að kveikja á Code Reviewer.",
+      "inviteTeamAction": "Bjóða",
+      "completedTitle": "Félagið þitt er tilbúið",
+      "completedDescription": "Þú kláraðir {{completed}} af {{total}} uppsetningarskrefum.",
+      "openOrganization": "Opna félag",
+      "errorTitle": "Ekki tókst að athuga uppsetningu félags",
+      "errorDescription": "Gakktu úr skugga um að tenging sé til staðar og reyndu aftur."
     }
   },
   "authErrors": {

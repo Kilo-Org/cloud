@@ -3855,6 +3855,38 @@
       "processingBlocked": "Verarbeitung blockiert",
       "processingNeedsReview": "Verarbeitung muss geprüft werden",
       "retryHint": "Lädt den Status von Kilo Pass erneut."
+    },
+    "setup": {
+      "title": "Organisation einrichten",
+      "reopenTitle": "Einrichtung der Organisation abschließen",
+      "progressLabel": "Onboarding-Fortschritt",
+      "progressDescription": "Schließe diese Schritte ab, um deine Organisation vorzubereiten.",
+      "progressCompleteDescription": "Alle Einrichtungsschritte sind abgeschlossen.",
+      "progressA11y": "{{completed}} von {{total}} Schritten abgeschlossen",
+      "steps": {
+        "sourceControl": {
+          "title": "Quellcodeverwaltung verbinden",
+          "description": "Verbinde GitHub, damit Kilo mit deinen Repositories arbeiten kann."
+        },
+        "codeReviewer": {
+          "title": "Code Reviewer aktivieren",
+          "description": "Aktiviere KI-gestützte Reviews für Pull Requests und Merge Requests."
+        },
+        "inviteTeam": {
+          "title": "Team einladen",
+          "description": "Hole Teammitglieder in die Organisation, damit sie in Kilo zusammenarbeiten können."
+        }
+      },
+      "done": "Abgeschlossener Schritt",
+      "connectSourceControlAction": "Quellcodeverwaltung verknüpfen",
+      "enableCodeReviewerAction": "Aktivieren",
+      "enableCodeReviewerFailed": "Code Reviewer konnte nicht aktiviert werden.",
+      "inviteTeamAction": "Einladen",
+      "completedTitle": "Deine Organisation ist bereit",
+      "completedDescription": "Du hast {{completed}} von {{total}} Einrichtungsschritten abgeschlossen.",
+      "openOrganization": "Organisation öffnen",
+      "errorTitle": "Einrichtung der Organisation konnte nicht geprüft werden",
+      "errorDescription": "Stelle sicher, dass du verbunden bist, und versuche es erneut."
     }
   },
   "feedback": {

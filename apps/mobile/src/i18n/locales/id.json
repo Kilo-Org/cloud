@@ -3795,6 +3795,38 @@
       "processingNeedsReview": "Pemrosesan perlu ditinjau",
       "retryHint": "Mencoba memuat ulang status Kilo Pass.",
       "paidSeat_one": "{{displayCount}} lisensi berbayar"
+    },
+    "setup": {
+      "title": "Penyiapan organisasi",
+      "reopenTitle": "Selesaikan penyiapan organisasi",
+      "progressLabel": "Kemajuan onboarding",
+      "progressDescription": "Selesaikan langkah-langkah ini untuk menyiapkan organisasi Anda.",
+      "progressCompleteDescription": "Semua langkah penyiapan sudah selesai.",
+      "progressA11y": "{{completed}} dari {{total}} langkah selesai",
+      "steps": {
+        "sourceControl": {
+          "title": "Hubungkan kontrol sumber",
+          "description": "Hubungkan GitHub agar Kilo dapat bekerja dengan repositori Anda."
+        },
+        "codeReviewer": {
+          "title": "Aktifkan Code Reviewer",
+          "description": "Aktifkan tinjauan berbantuan AI untuk pull request dan merge request."
+        },
+        "inviteTeam": {
+          "title": "Undang tim Anda",
+          "description": "Ajak rekan tim bergabung ke organisasi agar dapat berkolaborasi di Kilo."
+        }
+      },
+      "done": "Langkah selesai",
+      "connectSourceControlAction": "Tautkan kontrol sumber",
+      "enableCodeReviewerAction": "Aktifkan",
+      "enableCodeReviewerFailed": "Tidak dapat mengaktifkan Code Reviewer.",
+      "inviteTeamAction": "Undang",
+      "completedTitle": "Organisasi Anda siap",
+      "completedDescription": "Anda telah menyelesaikan {{completed}} dari {{total}} langkah penyiapan.",
+      "openOrganization": "Buka organisasi",
+      "errorTitle": "Tidak dapat memeriksa penyiapan organisasi",
+      "errorDescription": "Pastikan Anda terhubung dan coba lagi."
     }
   },
   "feedback": {

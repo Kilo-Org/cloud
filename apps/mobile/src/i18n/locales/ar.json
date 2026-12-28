@@ -4135,6 +4135,38 @@
       "paidSeat_two": "مقعدان مدفوعان",
       "paidSeat_few": "{{displayCount}} مقاعد مدفوعة",
       "paidSeat_many": "{{displayCount}} مقعدًا مدفوعًا"
+    },
+    "setup": {
+      "title": "إعداد المؤسسة",
+      "reopenTitle": "إنهاء إعداد المؤسسة",
+      "progressLabel": "تقدم الإعداد",
+      "progressDescription": "أكمل هذه الخطوات لتهيئة مؤسستك.",
+      "progressCompleteDescription": "اكتملت جميع خطوات الإعداد.",
+      "progressA11y": "اكتمل {{completed}} من {{total}} خطوات",
+      "steps": {
+        "sourceControl": {
+          "title": "ربط التحكم في المصدر",
+          "description": "اربط GitHub حتى يتمكن Kilo من العمل مع مستودعاتك."
+        },
+        "codeReviewer": {
+          "title": "تشغيل مراجع الكود",
+          "description": "فعّل المراجعات المدعومة بالذكاء الاصطناعي لطلبات السحب وطلبات الدمج."
+        },
+        "inviteTeam": {
+          "title": "دعوة فريقك",
+          "description": "أضف زملاءك إلى المؤسسة ليتعاونوا في Kilo."
+        }
+      },
+      "done": "خطوة مكتملة",
+      "connectSourceControlAction": "ربط التحكم في المصدر",
+      "enableCodeReviewerAction": "تشغيل",
+      "enableCodeReviewerFailed": "تعذّر تشغيل مراجع الكود.",
+      "inviteTeamAction": "دعوة",
+      "completedTitle": "مؤسستك جاهزة",
+      "completedDescription": "أكملت {{completed}} من {{total}} خطوات الإعداد.",
+      "openOrganization": "فتح المؤسسة",
+      "errorTitle": "تعذّر التحقق من إعداد المؤسسة",
+      "errorDescription": "تأكد من أنك متصل وحاول مرة أخرى."
     }
   },
   "feedback": {

@@ -15,6 +15,7 @@ import {
   Pencil,
   Plug,
   Receipt,
+  ScrollText,
   Users,
   Wallet,
 } from '@/components/ui/icons';
@@ -72,6 +73,8 @@ import {
 } from '@/lib/hooks/use-organization-queries';
 import { useThemeColors } from '@/lib/hooks/use-theme-colors';
 import { useOrganization } from '@/lib/organization-context';
+import { shouldShowOrganizationSetupRow } from '@/lib/organization-onboarding';
+import { ORGANIZATION_SETUP_PATH } from '@/lib/organization-navigation';
 import { PROFILE_TAB_HREF } from '@/lib/profile-navigation';
 import { organizationErrorMessage } from '@/lib/server-error-copy';
 import { HIDDEN_BALANCE } from '@/lib/storage-keys';
@@ -178,6 +181,11 @@ export function OrganizationHubScreen({ organizationIdOverride }: OrganizationHu
   }
 
   const showMoney = isMoneyRole(role);
+  const canReopenSetup = shouldShowOrganizationSetupRow({
+    role,
+    createdAt: org.created_at,
+    nowMs: Date.now(),
+  });
   // An unknown parent link with no membership arriving is not a state the row
   // can settle into: it would keep its placeholder forever, so it offers the
   // retry that asks the membership payload again instead.
@@ -431,6 +439,15 @@ export function OrganizationHubScreen({ organizationIdOverride }: OrganizationHu
         />
 
         <RowGroup leadingTile>
+          {canReopenSetup && (
+            <ConfigureRow
+              icon={ScrollText}
+              title={t('organization.setup.reopenTitle')}
+              onPress={() => {
+                router.push(ORGANIZATION_SETUP_PATH);
+              }}
+            />
+          )}
           <ConfigureRow
             icon={Users}
             title={t('organization.members.title')}

@@ -4073,6 +4073,38 @@
       "paidSeat_two": "{{displayCount}} shuíochán íoctha",
       "paidSeat_few": "{{displayCount}} shuíochán íoctha",
       "paidSeat_many": "{{displayCount}} suíochán íoctha"
+    },
+    "setup": {
+      "title": "Socrú na heagraíochta",
+      "reopenTitle": "Críochnaigh socrú na heagraíochta",
+      "progressLabel": "Dul chun cinn ionduchtaithe",
+      "progressDescription": "Críochnaigh na céimeanna seo chun do eagraíocht a ullmhú.",
+      "progressCompleteDescription": "Tá na céimeanna socraithe go léir críochnaithe.",
+      "progressA11y": "{{completed}} as {{total}} céim críochnaithe",
+      "steps": {
+        "sourceControl": {
+          "title": "Ceangail rialú foinse",
+          "description": "Ceangail GitHub ionas gur féidir le Kilo oibriú le do stórtha."
+        },
+        "codeReviewer": {
+          "title": "Cuir Code Reviewer ar siúl",
+          "description": "Cumasaigh athbhreithnithe le cúnamh AI le haghaidh iarratais tarraingthe agus iarratais chumasc."
+        },
+        "inviteTeam": {
+          "title": "Tabhair cuireadh do do fhoireann",
+          "description": "Tabhair comhghleacaithe isteach san eagraíocht ionas gur féidir leo comhoibriú in Kilo."
+        }
+      },
+      "done": "Céim críochnaithe",
+      "connectSourceControlAction": "Nasc rialú foinse",
+      "enableCodeReviewerAction": "Cuir ar siúl",
+      "enableCodeReviewerFailed": "Níorbh fhéidir Code Reviewer a chur ar siúl.",
+      "inviteTeamAction": "Tabhair cuireadh",
+      "completedTitle": "Tá d'eagraíocht réidh",
+      "completedDescription": "Chríochnaigh tú {{completed}} as {{total}} céim socraithe.",
+      "openOrganization": "Oscail eagraíocht",
+      "errorTitle": "Níorbh fhéidir socrú na heagraíochta a sheiceáil",
+      "errorDescription": "Cinntigh go bhfuil tú ceangailte agus bain triail eile as."
     }
   },
   "authErrors": {

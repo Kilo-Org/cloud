@@ -3792,6 +3792,38 @@
       "processingBlocked": "處理受阻",
       "processingNeedsReview": "處理程序待審查",
       "retryHint": "重新載入 Kilo Pass 狀態。"
+    },
+    "setup": {
+      "title": "組織設定",
+      "reopenTitle": "完成組織設定",
+      "progressLabel": "入門進度",
+      "progressDescription": "完成這些步驟以準備好您的組織。",
+      "progressCompleteDescription": "所有設定步驟皆已完成。",
+      "progressA11y": "已完成 {{completed}} 個步驟，共 {{total}} 個",
+      "steps": {
+        "sourceControl": {
+          "title": "連結原始碼控制",
+          "description": "連結 GitHub，讓 Kilo 能夠與您的儲存庫搭配運作。"
+        },
+        "codeReviewer": {
+          "title": "開啟 Code Reviewer",
+          "description": "為提取請求與合併請求啟用 AI 輔助審查。"
+        },
+        "inviteTeam": {
+          "title": "邀請您的團隊",
+          "description": "將隊友加入組織，讓他們可以在 Kilo 中協作。"
+        }
+      },
+      "done": "已完成步驟",
+      "connectSourceControlAction": "連結原始碼控制",
+      "enableCodeReviewerAction": "開啟",
+      "enableCodeReviewerFailed": "無法開啟 Code Reviewer。",
+      "inviteTeamAction": "邀請",
+      "completedTitle": "您的組織已準備就緒",
+      "completedDescription": "您已完成 {{total}} 個設定步驟中的 {{completed}} 個。",
+      "openOrganization": "開啟組織",
+      "errorTitle": "無法檢查組織設定",
+      "errorDescription": "請確認您已連線，然後再試一次。"
     }
   },
   "feedback": {

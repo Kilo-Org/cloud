@@ -3933,6 +3933,38 @@
       "processingNeedsReview": "Potrebna je provera obrade",
       "retryHint": "Pokušava ponovo da učita status pretplate Kilo Pass.",
       "paidSeat_few": "{{displayCount}} plaćena mesta"
+    },
+    "setup": {
+      "title": "Podešavanje organizacije",
+      "reopenTitle": "Završite podešavanje organizacije",
+      "progressLabel": "Napredak početnog podešavanja",
+      "progressDescription": "Završite ove korake da biste pripremili organizaciju.",
+      "progressCompleteDescription": "Svi koraci podešavanja su završeni.",
+      "progressA11y": "{{completed}} od {{total}} koraka završeno",
+      "steps": {
+        "sourceControl": {
+          "title": "Povežite kontrolu izvornog koda",
+          "description": "Povežite GitHub da bi Kilo mogao da radi sa vašim repozitorijumima."
+        },
+        "codeReviewer": {
+          "title": "Uključite Code Reviewer",
+          "description": "Omogućite preglede uz pomoć veštačke inteligencije za zahteve za povlačenje i zahteve za spajanje."
+        },
+        "inviteTeam": {
+          "title": "Pozovite svoj tim",
+          "description": "Dovedite članove tima u organizaciju da bi mogli da sarađuju u Kilo-u."
+        }
+      },
+      "done": "Završen korak",
+      "connectSourceControlAction": "Poveži kontrolu izvornog koda",
+      "enableCodeReviewerAction": "Uključi",
+      "enableCodeReviewerFailed": "Nije moguće uključiti Code Reviewer.",
+      "inviteTeamAction": "Pozovi",
+      "completedTitle": "Vaša organizacija je spremna",
+      "completedDescription": "Završili ste {{completed}} od {{total}} koraka podešavanja.",
+      "openOrganization": "Otvori organizaciju",
+      "errorTitle": "Nije moguće proveriti podešavanje organizacije",
+      "errorDescription": "Proverite da li ste povezani i pokušajte ponovo."
     }
   },
   "authErrors": {

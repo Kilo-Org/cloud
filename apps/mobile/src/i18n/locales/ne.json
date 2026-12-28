@@ -3863,6 +3863,38 @@
       "processingBlocked": "प्रशोधन रोकिएको",
       "processingNeedsReview": "प्रशोधनको समीक्षा आवश्यक",
       "retryHint": "Kilo Pass को स्थिति लोड गर्न पुनः प्रयास गर्छ।"
+    },
+    "setup": {
+      "title": "संस्था सेटअप",
+      "reopenTitle": "संस्था सेटअप पूरा गर्नुहोस्",
+      "progressLabel": "अनबोर्डिङ प्रगति",
+      "progressDescription": "आफ्नो संस्था तयार पार्न यी चरणहरू पूरा गर्नुहोस्।",
+      "progressCompleteDescription": "सबै सेटअप चरणहरू पूरा भए।",
+      "progressA11y": "{{total}} मध्ये {{completed}} चरण पूरा भए",
+      "steps": {
+        "sourceControl": {
+          "title": "स्रोत नियन्त्रण जडान गर्नुहोस्",
+          "description": "Kilo ले तपाईंका रिपोजिटरीहरूसँग काम गर्न सक्ने गरी GitHub जडान गर्नुहोस्।"
+        },
+        "codeReviewer": {
+          "title": "Code Reviewer सक्रिय गर्नुहोस्",
+          "description": "पुल अनुरोध र मर्ज अनुरोधहरूका लागि AI-सहायतित समीक्षाहरू सक्षम गर्नुहोस्।"
+        },
+        "inviteTeam": {
+          "title": "आफ्नो टोलीलाई निमन्त्रणा गर्नुहोस्",
+          "description": "Kilo मा सहकार्य गर्न सक्ने गरी साथीहरूलाई संस्थामा ल्याउनुहोस्।"
+        }
+      },
+      "done": "पूरा भएको चरण",
+      "connectSourceControlAction": "स्रोत नियन्त्रण लिङ्क गर्नुहोस्",
+      "enableCodeReviewerAction": "सक्रिय गर्नुहोस्",
+      "enableCodeReviewerFailed": "Code Reviewer सक्रिय गर्न सकिएन।",
+      "inviteTeamAction": "निमन्त्रणा गर्नुहोस्",
+      "completedTitle": "तपाईंको संस्था तयार छ",
+      "completedDescription": "तपाईंले {{total}} मध्ये {{completed}} सेटअप चरण पूरा गर्नुभयो।",
+      "openOrganization": "संस्था खोल्नुहोस्",
+      "errorTitle": "संस्था सेटअप जाँच्न सकिएन",
+      "errorDescription": "तपाईं जडान भएको निश्चित गरी फेरि प्रयास गर्नुहोस्।"
     }
   },
   "authErrors": {

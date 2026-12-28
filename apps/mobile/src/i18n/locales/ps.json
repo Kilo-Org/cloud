@@ -3863,6 +3863,38 @@
       "processingBlocked": "پروسس بند شوی",
       "processingNeedsReview": "پروسس بیاکتنې ته اړتیا لري",
       "retryHint": "د Kilo Pass د حالت د بارولو بیا هڅه کوي."
+    },
+    "setup": {
+      "title": "د سازمان تنظیم",
+      "reopenTitle": "د سازمان تنظیم بشپړ کړئ",
+      "progressLabel": "د پیل پرمختګ",
+      "progressDescription": "خپل سازمان چمتو کولو لپاره دا ګامونه بشپړ کړئ.",
+      "progressCompleteDescription": "د تنظیم ټول ګامونه بشپړ دي.",
+      "progressA11y": "له {{total}} څخه {{completed}} ګامونه بشپړ دي",
+      "steps": {
+        "sourceControl": {
+          "title": "سرچ کنټرول وصل کړئ",
+          "description": "GitHub وصل کړئ ترڅو Kilo ستاسو د مخزنونو سره کار وکړي."
+        },
+        "codeReviewer": {
+          "title": "کوډ بیاکتونکی فعال کړئ",
+          "description": "د pull request او merge request لپاره د AI په مرسته بیاکتنې فعالې کړئ."
+        },
+        "inviteTeam": {
+          "title": "خپل ټیم ته بلنه ورکړئ",
+          "description": "خپل ټیم غړي سازمان ته راوړئ ترڅو په Kilo کې یوځای کار وکړي."
+        }
+      },
+      "done": "بشپړ شوی ګام",
+      "connectSourceControlAction": "سرچ کنټرول ونښلئ",
+      "enableCodeReviewerAction": "فعال کړئ",
+      "enableCodeReviewerFailed": "کوډ بیاکتونکی فعال نشو.",
+      "inviteTeamAction": "بلنه",
+      "completedTitle": "ستاسو سازمان چمتو دی",
+      "completedDescription": "تاسو له {{total}} څخه {{completed}} تنظیمي ګامونه بشپړ کړل.",
+      "openOrganization": "سازمان پرانیزئ",
+      "errorTitle": "د سازمان تنظیم ونه ګوتل شو",
+      "errorDescription": "ډاډ ترلاسه کړئ چې وصل یاست او بیا هڅه وکړئ."
     }
   },
   "authErrors": {

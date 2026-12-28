@@ -22,3 +22,9 @@ export const ORGANIZATION_HUB_ROUTE_NAME = 'index';
  * screen that cannot pick an organization can still make one.
  */
 export const CREATE_ORGANIZATION_HREF = '/(app)/(tabs)/(3_profile)/organization/create' as Href;
+
+/**
+ * The post-create organization setup checklist. The create flow lands here,
+ * and the hub offers it again to billing-role members of a new organization.
+ */
+export const ORGANIZATION_SETUP_PATH = '/(app)/(tabs)/(3_profile)/organization/setup' as Href;

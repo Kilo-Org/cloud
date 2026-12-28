@@ -3863,6 +3863,38 @@
       "processingBlocked": "Prozesamendua blokeatuta",
       "processingNeedsReview": "Prozesamenduak berrikuspena behar du",
       "retryHint": "Kilo Pass-en egoera kargatzen saiatzen da berriro."
+    },
+    "setup": {
+      "title": "Erakundearen konfigurazioa",
+      "reopenTitle": "Amaitu erakundearen konfigurazioa",
+      "progressLabel": "Prestaketaren aurrerapena",
+      "progressDescription": "Osatu urrats hauek zure erakundea prestatzeko.",
+      "progressCompleteDescription": "Konfigurazio-urrats guztiak osatuta daude.",
+      "progressA11y": "{{total}} urratsetatik {{completed}} osatuta",
+      "steps": {
+        "sourceControl": {
+          "title": "Konektatu iturburu-kontrola",
+          "description": "Konektatu GitHub Kilok zure biltegietan lan egin dezan."
+        },
+        "codeReviewer": {
+          "title": "Aktibatu Code Reviewer",
+          "description": "Gaitu AAk lagundutako berrikuspenak pull request eta merge requestetarako."
+        },
+        "inviteTeam": {
+          "title": "Gonbidatu zure taldea",
+          "description": "Ekarri taldekideak erakundera Kilon elkarrekin lan egin dezaten."
+        }
+      },
+      "done": "Osatutako urratsa",
+      "connectSourceControlAction": "Lotu iturburu-kontrola",
+      "enableCodeReviewerAction": "Aktibatu",
+      "enableCodeReviewerFailed": "Ezin izan da Code Reviewer aktibatu.",
+      "inviteTeamAction": "Gonbidatu",
+      "completedTitle": "Zure erakundea prest dago",
+      "completedDescription": "{{total}} konfigurazio-urratsetatik {{completed}} osatu dituzu.",
+      "openOrganization": "Ireki erakundea",
+      "errorTitle": "Ezin izan da erakundearen konfigurazioa egiaztatu",
+      "errorDescription": "Ziurtatu konektatuta zaudela eta saiatu berriro."
     }
   },
   "authErrors": {

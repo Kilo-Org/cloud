@@ -3855,6 +3855,38 @@
       "processingBlocked": "Không thể tiếp tục xử lý",
       "processingNeedsReview": "Cần kiểm tra quá trình xử lý",
       "retryHint": "Thử tải lại trạng thái Kilo Pass."
+    },
+    "setup": {
+      "title": "Thiết lập tổ chức",
+      "reopenTitle": "Hoàn tất thiết lập tổ chức",
+      "progressLabel": "Tiến độ thiết lập ban đầu",
+      "progressDescription": "Hoàn thành các bước này để chuẩn bị tổ chức của bạn.",
+      "progressCompleteDescription": "Tất cả các bước thiết lập đã hoàn tất.",
+      "progressA11y": "Đã hoàn thành {{completed}} trên {{total}} bước",
+      "steps": {
+        "sourceControl": {
+          "title": "Kết nối quản lý mã nguồn",
+          "description": "Kết nối GitHub để Kilo có thể làm việc với các kho lưu trữ của bạn."
+        },
+        "codeReviewer": {
+          "title": "Bật Code Reviewer",
+          "description": "Bật đánh giá có hỗ trợ AI cho pull request và merge request."
+        },
+        "inviteTeam": {
+          "title": "Mời nhóm của bạn",
+          "description": "Đưa đồng đội vào tổ chức để họ có thể cộng tác trong Kilo."
+        }
+      },
+      "done": "Bước đã hoàn thành",
+      "connectSourceControlAction": "Liên kết quản lý mã nguồn",
+      "enableCodeReviewerAction": "Bật",
+      "enableCodeReviewerFailed": "Không thể bật Code Reviewer.",
+      "inviteTeamAction": "Mời",
+      "completedTitle": "Tổ chức của bạn đã sẵn sàng",
+      "completedDescription": "Bạn đã hoàn thành {{completed}} trên {{total}} bước thiết lập.",
+      "openOrganization": "Mở tổ chức",
+      "errorTitle": "Không thể kiểm tra thiết lập tổ chức",
+      "errorDescription": "Hãy đảm bảo bạn đã kết nối và thử lại."
     }
   },
   "feedback": {

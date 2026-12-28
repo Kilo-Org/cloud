@@ -3863,6 +3863,38 @@
       "processingBlocked": "Adeemsi uggurameera",
       "processingNeedsReview": "Adeemsi sakatta'uu barbaada",
       "retryHint": "Haala Kilo Pass fe'uuf deebi'ee yaala."
+    },
+    "setup": {
+      "title": "Qindaa'ina dhaabbataa",
+      "reopenTitle": "Qindaa'ina dhaabbataa xumuri",
+      "progressLabel": "Adeemsa makamuu",
+      "progressDescription": "Dhaabbata kee qopheessuuf tarkaanfiiwwan kana xumuri.",
+      "progressCompleteDescription": "Tarkaanfiiwwan qindaa'inaa hunda xumuramaniiru.",
+      "progressA11y": "Tarkaanfiiwwan {{total}} keessaa {{completed}} xumuramaniiru",
+      "steps": {
+        "sourceControl": {
+          "title": "Madda too'annoo walqabsiisi",
+          "description": "GitHub walqabsiisi akka Kilo repositoorii kee waliin hojjechuu danda'uuf."
+        },
+        "codeReviewer": {
+          "title": "Gamaaggama Koodii bani",
+          "description": "Gaaffiiwwan dhiyeessii fi makaa'umsaaf gamaaggama AI'n deeggarame dandeessisi."
+        },
+        "inviteTeam": {
+          "title": "Garee kee affeeri",
+          "description": "Hojjettiiwwan garee kee dhaabbata keessatti fidii, akka isaan Kilo keessatti waliin hojjechuu danda'aniif."
+        }
+      },
+      "done": "Tarkaanfii xumurame",
+      "connectSourceControlAction": "Madda too'annoo walqabsiisi",
+      "enableCodeReviewerAction": "Dandeessisi",
+      "enableCodeReviewerFailed": "Gamaaggama Koodii dandeessisuu hin dandeenye.",
+      "inviteTeamAction": "Affeeri",
+      "completedTitle": "Dhaabbanni kee qopheera",
+      "completedDescription": "Tarkaanfiiwwan qindaa'inaa {{total}} keessaa {{completed}} xumurte.",
+      "openOrganization": "Dhaabbata bani",
+      "errorTitle": "Qindaa'ina dhaabbataa ilaaluu hin dandeenye",
+      "errorDescription": "Walqabsiinni kee jiraachuu mirkaneessii irra deebi'ii yaali."
     }
   },
   "authErrors": {

@@ -3805,6 +3805,38 @@
       "processingNeedsReview": "လုပ်ဆောင်မှု ပြန်လည်စစ်ဆေးရန် လိုအပ်သည်",
       "retryHint": "Kilo Pass အခြေအနေကို ထပ်ရယူကြည့်ပါမည်။",
       "paidSeat_one": "ငွေပေးချေထားသော အသုံးပြုခွင့်နေရာ {{displayCount}} ခု"
+    },
+    "setup": {
+      "title": "အဖွဲ့အစည်း ပြင်ဆင်ခြင်း",
+      "reopenTitle": "အဖွဲ့အစည်း ပြင်ဆင်ခြင်းကို အပြီးသတ်ပါ",
+      "progressLabel": "စတင်အသုံးပြုမှု တိုးတက်မှု",
+      "progressDescription": "သင့်အဖွဲ့အစည်းကို ပြင်ဆင်ရန် ဤအဆင့်များကို ပြီးအောင်လုပ်ပါ။",
+      "progressCompleteDescription": "ပြင်ဆင်မှု အဆင့်အားလုံး ပြီးစီးပါပြီ။",
+      "progressA11y": "အဆင့် {{total}} ခုအနက် {{completed}} ခု ပြီးစီးပါပြီ",
+      "steps": {
+        "sourceControl": {
+          "title": "အရင်းအမြစ် ထိန်းချုပ်မှုကို ချိတ်ဆက်ပါ",
+          "description": "Kilo သည် သင့်သိုလှောင်ရုံများနှင့် အလုပ်လုပ်နိုင်ရန် GitHub ကို ချိတ်ဆက်ပါ။"
+        },
+        "codeReviewer": {
+          "title": "Code Reviewer ကို ဖွင့်ပါ",
+          "description": "Pull request နှင့် merge request များအတွက် AI အကူအညီဖြင့် သုံးသပ်ခြင်းကို ဖွင့်ပါ။"
+        },
+        "inviteTeam": {
+          "title": "သင့်အဖွဲ့ကို ဖိတ်ကြားပါ",
+          "description": "အဖွဲ့ဖော်များကို အဖွဲ့အစည်းထဲ ခေါ်ဆောင်ပြီး Kilo တွင် ပူးပေါင်းလုပ်ဆောင်နိုင်စေပါ။"
+        }
+      },
+      "done": "ပြီးစီးသော အဆင့်",
+      "connectSourceControlAction": "အရင်းအမြစ် ထိန်းချုပ်မှု ချိတ်ဆက်ပါ",
+      "enableCodeReviewerAction": "ဖွင့်ပါ",
+      "enableCodeReviewerFailed": "Code Reviewer ကို ဖွင့်၍မရပါ။",
+      "inviteTeamAction": "ဖိတ်ကြားပါ",
+      "completedTitle": "သင့်အဖွဲ့အစည်း အသင့်ဖြစ်ပါပြီ",
+      "completedDescription": "သင်သည် ပြင်ဆင်မှု အဆင့် {{total}} ခုအနက် {{completed}} ခုကို ပြီးစီးခဲ့ပါပြီ။",
+      "openOrganization": "အဖွဲ့အစည်းကို ဖွင့်ပါ",
+      "errorTitle": "အဖွဲ့အစည်း ပြင်ဆင်မှုကို စစ်ဆေး၍မရပါ",
+      "errorDescription": "ချိတ်ဆက်မှုရှိကြောင်း သေချာပြီး ထပ်စမ်းကြည့်ပါ။"
     }
   },
   "authErrors": {

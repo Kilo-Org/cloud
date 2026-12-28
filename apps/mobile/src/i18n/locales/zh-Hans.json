@@ -3791,6 +3791,38 @@
       "processingNeedsReview": "处理情况需要审核",
       "retryHint": "重新加载 Kilo Pass 状态。",
       "paidSeat_one": "{{displayCount}} 个已付费席位"
+    },
+    "setup": {
+      "title": "组织设置",
+      "reopenTitle": "完成组织设置",
+      "progressLabel": "入门进度",
+      "progressDescription": "完成以下步骤以准备好你的组织。",
+      "progressCompleteDescription": "所有设置步骤均已完成。",
+      "progressA11y": "已完成 {{completed}}/{{total}} 个步骤",
+      "steps": {
+        "sourceControl": {
+          "title": "连接源代码管理",
+          "description": "连接 GitHub，以便 Kilo 可以与你的仓库协作。"
+        },
+        "codeReviewer": {
+          "title": "开启 Code Reviewer",
+          "description": "为拉取请求和合并请求启用 AI 辅助审查。"
+        },
+        "inviteTeam": {
+          "title": "邀请你的团队",
+          "description": "将队友加入组织，以便他们在 Kilo 中协作。"
+        }
+      },
+      "done": "已完成步骤",
+      "connectSourceControlAction": "连接源代码管理",
+      "enableCodeReviewerAction": "开启",
+      "enableCodeReviewerFailed": "无法开启 Code Reviewer。",
+      "inviteTeamAction": "邀请",
+      "completedTitle": "你的组织已准备就绪",
+      "completedDescription": "你已完成 {{completed}}/{{total}} 个设置步骤。",
+      "openOrganization": "打开组织",
+      "errorTitle": "无法检查组织设置",
+      "errorDescription": "请确保你已连接，然后重试。"
     }
   },
   "feedback": {

@@ -3863,6 +3863,38 @@
       "processingBlocked": "Uchakataji umezuiliwa",
       "processingNeedsReview": "Uchakataji unahitaji ukaguzi",
       "retryHint": "Hujaribu tena kupakia hali ya Kilo Pass."
+    },
+    "setup": {
+      "title": "Usanidi wa shirika",
+      "reopenTitle": "Kamilisha usanidi wa shirika",
+      "progressLabel": "Maendeleo ya uandikishaji",
+      "progressDescription": "Kamilisha hatua hizi ili kuandaa shirika lako.",
+      "progressCompleteDescription": "Hatua zote za usanidi zimekamilika.",
+      "progressA11y": "Hatua {{completed}} kati ya {{total}} zimekamilika",
+      "steps": {
+        "sourceControl": {
+          "title": "Unganisha udhibiti wa vyanzo",
+          "description": "Unganisha GitHub ili Kilo iweze kufanya kazi na hazina zako."
+        },
+        "codeReviewer": {
+          "title": "Washa Code Reviewer",
+          "description": "Washa ukaguzi unaosaidiwa na AI kwa pull requests na merge requests."
+        },
+        "inviteTeam": {
+          "title": "Alika timu yako",
+          "description": "Leta wenzako wa timu kwenye shirika ili waweze kushirikiana katika Kilo."
+        }
+      },
+      "done": "Hatua imekamilika",
+      "connectSourceControlAction": "Husisha udhibiti wa vyanzo",
+      "enableCodeReviewerAction": "Washa",
+      "enableCodeReviewerFailed": "Imeshindikana kuwasha Code Reviewer.",
+      "inviteTeamAction": "Alika",
+      "completedTitle": "Shirika lako liko tayari",
+      "completedDescription": "Umekamilisha hatua {{completed}} kati ya {{total}} za usanidi.",
+      "openOrganization": "Fungua shirika",
+      "errorTitle": "Imeshindikana kukagua usanidi wa shirika",
+      "errorDescription": "Hakikisha umeunganishwa kisha ujaribu tena."
     }
   },
   "authErrors": {

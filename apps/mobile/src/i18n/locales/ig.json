@@ -3804,6 +3804,38 @@
       "processingBlocked": "Egbochiri nhazi",
       "processingNeedsReview": "Nhazi chọrọ nyocha",
       "retryHint": "Ọ na-anwa ibudata ọnọdụ Kilo Pass ọzọ."
+    },
+    "setup": {
+      "title": "Nhazi òtù",
+      "reopenTitle": "Mechaa nhazi òtù",
+      "progressLabel": "Ọganihu nnabata",
+      "progressDescription": "Mechaa usoro ndị a iji kwadebe òtù gị.",
+      "progressCompleteDescription": "Emechaala usoro nhazi niile.",
+      "progressA11y": "{{completed}} n'ime {{total}} usoro emechara",
+      "steps": {
+        "sourceControl": {
+          "title": "Jikọọ njikwa isi mmalite",
+          "description": "Jikọọ GitHub ka Kilo wee nwee ike ịrụ ọrụ na ebe nchekwa koodu gị."
+        },
+        "codeReviewer": {
+          "title": "Gbanye Onye Nyocha Koodu",
+          "description": "Kwado nyocha nke AI na-enyere aka maka arịrịọ pull na arịrịọ merge."
+        },
+        "inviteTeam": {
+          "title": "Kpọọ ndị otu gị òkù",
+          "description": "Weta ndị otu gị n'òtù ka ha nwee ike imekọ ihe ọnụ na Kilo."
+        }
+      },
+      "done": "Emechara usoro",
+      "connectSourceControlAction": "Jikọọ njikwa isi mmalite",
+      "enableCodeReviewerAction": "Gbanye",
+      "enableCodeReviewerFailed": "Enweghị ike ịgbanye Onye Nyocha Koodu.",
+      "inviteTeamAction": "Kpọọ òkù",
+      "completedTitle": "Òtù gị dị njikere",
+      "completedDescription": "I mechara {{completed}} n'ime {{total}} usoro nhazi.",
+      "openOrganization": "Mepee òtù",
+      "errorTitle": "Enweghị ike ịlele nhazi òtù",
+      "errorDescription": "Gbaa mbọ hụ na ijikọrọ ma nwaa ọzọ."
     }
   },
   "authErrors": {

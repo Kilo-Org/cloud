@@ -3804,6 +3804,38 @@
       "processingNeedsReview": "ຕ້ອງກວດສອບການປະມວນຜົນ",
       "retryHint": "ລອງໂຫຼດສະຖານະ Kilo Pass ອີກຄັ້ງ.",
       "paidSeat_one": "ສິດຜູ້ໃຊ້ທີ່ຊຳລະແລ້ວ {{displayCount}} ສິດ"
+    },
+    "setup": {
+      "title": "ການຕັ້ງຄ່າອົງກອນ",
+      "reopenTitle": "ສຳເລັດການຕັ້ງຄ່າອົງກອນ",
+      "progressLabel": "ຄວາມຄືບໜ້າການເລີ່ມຕົ້ນນຳໃຊ້",
+      "progressDescription": "ສຳເລັດຂັ້ນຕອນເຫຼົ່ານີ້ເພື່ອກະກຽມອົງກອນຂອງທ່ານ.",
+      "progressCompleteDescription": "ຂັ້ນຕອນການຕັ້ງຄ່າທັງໝົດສຳເລັດແລ້ວ.",
+      "progressA11y": "ສຳເລັດ {{completed}} ຈາກ {{total}} ຂັ້ນຕອນ",
+      "steps": {
+        "sourceControl": {
+          "title": "ເຊື່ອມຕໍ່ການຄວບຄຸມແຫຼ່ງຂໍ້ມູນ",
+          "description": "ເຊື່ອມຕໍ່ GitHub ເພື່ອໃຫ້ Kilo ສາມາດເຮັດວຽກກັບບ່ອນເກັບຂໍ້ມູນຂອງທ່ານໄດ້."
+        },
+        "codeReviewer": {
+          "title": "ເປີດ Code Reviewer",
+          "description": "ເປີດໃຊ້ການກວດສອບທີ່ຊ່ວຍໂດຍ AI ສຳລັບ pull request ແລະ merge request."
+        },
+        "inviteTeam": {
+          "title": "ເຊີນທີມງານຂອງທ່ານ",
+          "description": "ເພີ່ມເພື່ອນຮ່ວມທີມເຂົ້າໃນອົງກອນເພື່ອໃຫ້ເຂົາເຈົ້າສາມາດຮ່ວມມືກັນໃນ Kilo ໄດ້."
+        }
+      },
+      "done": "ຂັ້ນຕອນທີ່ສຳເລັດແລ້ວ",
+      "connectSourceControlAction": "ເຊື່ອມຕໍ່ການຄວບຄຸມແຫຼ່ງຂໍ້ມູນ",
+      "enableCodeReviewerAction": "ເປີດ",
+      "enableCodeReviewerFailed": "ບໍ່ສາມາດເປີດ Code Reviewer ໄດ້.",
+      "inviteTeamAction": "ເຊີນ",
+      "completedTitle": "ອົງກອນຂອງທ່ານພ້ອມແລ້ວ",
+      "completedDescription": "ທ່ານໄດ້ສຳເລັດ {{completed}} ຈາກ {{total}} ຂັ້ນຕອນການຕັ້ງຄ່າ.",
+      "openOrganization": "ເປີດອົງກອນ",
+      "errorTitle": "ບໍ່ສາມາດກວດສອບການຕັ້ງຄ່າອົງກອນໄດ້",
+      "errorDescription": "ກະລຸນາໃຫ້ແນ່ໃຈວ່າທ່ານເຊື່ອມຕໍ່ແລ້ວ ແລະລອງອີກຄັ້ງ."
     }
   },
   "authErrors": {

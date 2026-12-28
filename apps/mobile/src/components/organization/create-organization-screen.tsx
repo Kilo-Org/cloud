@@ -19,7 +19,11 @@ import { type OrgListEntry } from '@/lib/hooks/use-organization-queries';
 import { SCREEN_BODY_CLASS } from '@/lib/layout';
 import { useRouteFocused } from '@/lib/navigation/route-focus';
 import { useStackSafeReplace } from '@/lib/navigation/stack-safe-replace';
-import { ORGANIZATION_HUB_PATH, ORGANIZATION_HUB_ROUTE_NAME } from '@/lib/organization-navigation';
+import {
+  ORGANIZATION_HUB_PATH,
+  ORGANIZATION_HUB_ROUTE_NAME,
+  ORGANIZATION_SETUP_PATH,
+} from '@/lib/organization-navigation';
 import { useOrganization } from '@/lib/organization-context';
 import { CREATE_ORGANIZATION_FORM_DRAFT_KEY } from '@/lib/persist/drafts';
 import { type FormDraftState, useFormDraft } from '@/lib/persist/use-form-draft';
@@ -273,12 +277,11 @@ function CreateOrganizationBody({
         }
         selectOrganizationRef.current(organizationId);
         // The boundary enters this screen with the hub already beneath it, so
-        // pushing or replacing with the hub would leave two of them and Back
-        // would return to the stale one instead of leaving the flow. Pop over
-        // the existing hub instead (`dismissTo` dispatches POP_TO, one commit).
-        // POP_TO with no matching route rewrites the stack in one commit, the
+        // pop over that hub and open the setup checklist above it instead of
+        // leaving two hubs. `dismissTo` dispatches POP_TO in one commit; with
+        // no matching route it rewrites the stack in one commit, the
         // remove-and-insert shape that crashes the Android native stack, so the
-        // push-based entry keeps the push plus post-transition retire.
+        // push-based entry replaces create with setup through the safe helper.
         const state = navigation.getState();
         const exit = staleOrganizationScopeExit({
           routes: state.routes,
@@ -287,9 +290,10 @@ function CreateOrganizationBody({
         });
         if (exit === 'hub') {
           router.dismissTo(ORGANIZATION_HUB_PATH);
+          router.push(ORGANIZATION_SETUP_PATH);
           return;
         }
-        stackSafeRouter.replace(ORGANIZATION_HUB_PATH);
+        stackSafeRouter.replace(ORGANIZATION_SETUP_PATH);
       } finally {
         submitLockedRef.current = false;
         setSettling(false);

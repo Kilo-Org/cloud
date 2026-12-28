@@ -3863,6 +3863,38 @@
       "processingBlocked": "Өңдеу бұғатталған",
       "processingNeedsReview": "Өңдеуді тексеру қажет",
       "retryHint": "Kilo Pass күйін жүктеуді қайталайды."
+    },
+    "setup": {
+      "title": "Ұйымды баптау",
+      "reopenTitle": "Ұйымды баптауды аяқтау",
+      "progressLabel": "Бастапқы баптау барысы",
+      "progressDescription": "Ұйымыңызды дайындау үшін осы қадамдарды орындаңыз.",
+      "progressCompleteDescription": "Барлық баптау қадамдары аяқталды.",
+      "progressA11y": "{{total}} қадамның {{completed}} аяқталды",
+      "steps": {
+        "sourceControl": {
+          "title": "Бастапқы кодты басқаруды қосу",
+          "description": "Kilo репозиторийлеріңізбен жұмыс істей алуы үшін GitHub-ты қосыңыз."
+        },
+        "codeReviewer": {
+          "title": "Code Reviewer мүмкіндігін қосу",
+          "description": "Pull сұраулары мен merge сұраулары үшін ЖИ көмегімен жасалатын шолуларды қосу."
+        },
+        "inviteTeam": {
+          "title": "Командаңызды шақыру",
+          "description": "Kilo ішінде бірлесіп жұмыс істей алуы үшін командаластарыңызды ұйымға қосыңыз."
+        }
+      },
+      "done": "Аяқталған қадам",
+      "connectSourceControlAction": "Бастапқы кодты басқаруды байланыстыру",
+      "enableCodeReviewerAction": "Қосу",
+      "enableCodeReviewerFailed": "Code Reviewer мүмкіндігін қосу мүмкін болмады.",
+      "inviteTeamAction": "Шақыру",
+      "completedTitle": "Ұйымыңыз дайын",
+      "completedDescription": "Сіз {{total}} баптау қадамының {{completed}} аяқтадыңыз.",
+      "openOrganization": "Ұйымды ашу",
+      "errorTitle": "Ұйым баптауын тексеру мүмкін болмады",
+      "errorDescription": "Қосылғаныңызға көз жеткізіп, қайталап көріңіз."
     }
   },
   "authErrors": {

@@ -3933,6 +3933,38 @@
       "processingNeedsReview": "Procesarea necesită verificare",
       "retryHint": "Reîncearcă încărcarea stării Kilo Pass.",
       "paidSeat_few": "{{displayCount}} locuri plătite"
+    },
+    "setup": {
+      "title": "Configurarea organizației",
+      "reopenTitle": "Finalizează configurarea organizației",
+      "progressLabel": "Progresul configurării",
+      "progressDescription": "Completează acești pași pentru a-ți pregăti organizația.",
+      "progressCompleteDescription": "Toți pașii de configurare sunt finalizați.",
+      "progressA11y": "{{completed}} din {{total}} pași finalizați",
+      "steps": {
+        "sourceControl": {
+          "title": "Conectează controlul sursă",
+          "description": "Conectează GitHub pentru ca Kilo să poată lucra cu repository-urile tale."
+        },
+        "codeReviewer": {
+          "title": "Activează Code Reviewer",
+          "description": "Activează recenziile asistate de AI pentru pull request-uri și merge request-uri."
+        },
+        "inviteTeam": {
+          "title": "Invită-ți echipa",
+          "description": "Adu-ți colegii în organizație pentru ca aceștia să poată colabora în Kilo."
+        }
+      },
+      "done": "Pas finalizat",
+      "connectSourceControlAction": "Conectează controlul sursă",
+      "enableCodeReviewerAction": "Activează",
+      "enableCodeReviewerFailed": "Nu s-a putut activa Code Reviewer.",
+      "inviteTeamAction": "Invită",
+      "completedTitle": "Organizația ta este gata",
+      "completedDescription": "Ai finalizat {{completed}} din {{total}} pași de configurare.",
+      "openOrganization": "Deschide organizația",
+      "errorTitle": "Nu s-a putut verifica configurarea organizației",
+      "errorDescription": "Asigură-te că ești conectat și încearcă din nou."
     }
   },
   "authErrors": {

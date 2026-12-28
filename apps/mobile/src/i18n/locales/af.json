@@ -3863,6 +3863,38 @@
       "processingBlocked": "Verwerking geblokkeer",
       "processingNeedsReview": "Verwerking vereis hersiening",
       "retryHint": "Probeer weer om die Kilo Pass-status te laai."
+    },
+    "setup": {
+      "title": "Organisasie-opstelling",
+      "reopenTitle": "Voltooi organisasie-opstelling",
+      "progressLabel": "Aanboordingsvordering",
+      "progressDescription": "Voltooi hierdie stappe om jou organisasie voor te berei.",
+      "progressCompleteDescription": "Alle opstellingsstappe is voltooi.",
+      "progressA11y": "{{completed}} van {{total}} stappe voltooi",
+      "steps": {
+        "sourceControl": {
+          "title": "Koppel bronbeheer",
+          "description": "Koppel GitHub sodat Kilo met jou repo's kan werk."
+        },
+        "codeReviewer": {
+          "title": "Skakel Code Reviewer aan",
+          "description": "Aktiveer KI-ondersteunde nasiene vir pull requests en merge requests."
+        },
+        "inviteTeam": {
+          "title": "Nooi jou span uit",
+          "description": "Bring spanmaats in die organisasie in sodat hulle in Kilo kan saamwerk."
+        }
+      },
+      "done": "Voltooide stap",
+      "connectSourceControlAction": "Koppel bronbeheer",
+      "enableCodeReviewerAction": "Skakel aan",
+      "enableCodeReviewerFailed": "Kon nie Code Reviewer aanskakel nie.",
+      "inviteTeamAction": "Nooi uit",
+      "completedTitle": "Jou organisasie is gereed",
+      "completedDescription": "Jy het {{completed}} van {{total}} opstellingsstappe voltooi.",
+      "openOrganization": "Open organisasie",
+      "errorTitle": "Kon nie organisasie-opstelling nagaan nie",
+      "errorDescription": "Maak seker jy is verbind en probeer weer."
     }
   },
   "authErrors": {

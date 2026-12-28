@@ -3863,6 +3863,38 @@
       "processingBlocked": "Η επεξεργασία έχει μπλοκαριστεί",
       "processingNeedsReview": "Η επεξεργασία χρειάζεται έλεγχο",
       "retryHint": "Προσπαθεί ξανά να φορτώσει την κατάσταση του Kilo Pass."
+    },
+    "setup": {
+      "title": "Ρύθμιση οργανισμού",
+      "reopenTitle": "Ολοκλήρωση ρύθμισης οργανισμού",
+      "progressLabel": "Πρόοδος ενσωμάτωσης",
+      "progressDescription": "Ολοκληρώστε αυτά τα βήματα για να προετοιμάσετε τον οργανισμό σας.",
+      "progressCompleteDescription": "Όλα τα βήματα ρύθμισης έχουν ολοκληρωθεί.",
+      "progressA11y": "{{completed}} από {{total}} βήματα ολοκληρωμένα",
+      "steps": {
+        "sourceControl": {
+          "title": "Σύνδεση ελέγχου πηγαίου κώδικα",
+          "description": "Συνδέστε το GitHub ώστε το Kilo να μπορεί να εργάζεται με τα αποθετήριά σας."
+        },
+        "codeReviewer": {
+          "title": "Ενεργοποίηση του Code Reviewer",
+          "description": "Ενεργοποιήστε ελέγχους με υποστήριξη AI για αιτήματα έλξης και αιτήματα συγχώνευσης."
+        },
+        "inviteTeam": {
+          "title": "Προσκαλέστε την ομάδα σας",
+          "description": "Φέρτε τα μέλη της ομάδας σας στον οργανισμό ώστε να μπορούν να συνεργάζονται στο Kilo."
+        }
+      },
+      "done": "Ολοκληρωμένο βήμα",
+      "connectSourceControlAction": "Σύνδεση ελέγχου πηγαίου κώδικα",
+      "enableCodeReviewerAction": "Ενεργοποίηση",
+      "enableCodeReviewerFailed": "Δεν ήταν δυνατή η ενεργοποίηση του Code Reviewer.",
+      "inviteTeamAction": "Πρόσκληση",
+      "completedTitle": "Ο οργανισμός σας είναι έτοιμος",
+      "completedDescription": "Ολοκληρώσατε {{completed}} από {{total}} βήματα ρύθμισης.",
+      "openOrganization": "Άνοιγμα οργανισμού",
+      "errorTitle": "Δεν ήταν δυνατός ο έλεγχος της ρύθμισης του οργανισμού",
+      "errorDescription": "Βεβαιωθείτε ότι είστε συνδεδεμένοι και δοκιμάστε ξανά."
     }
   },
   "authErrors": {

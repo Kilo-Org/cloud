@@ -3800,6 +3800,38 @@
       "processingBlocked": "ការដំណើរការត្រូវបានរារាំង",
       "processingNeedsReview": "ការដំណើរការត្រូវការការពិនិត្យ",
       "retryHint": "ព្យាយាមផ្ទុកស្ថានភាព Kilo Pass ម្តងទៀត។"
+    },
+    "setup": {
+      "title": "ការរៀបចំអង្គការ",
+      "reopenTitle": "បញ្ចប់ការរៀបចំអង្គការ",
+      "progressLabel": "វឌ្ឍនភាពនៃការចាប់ផ្តើមប្រើប្រាស់",
+      "progressDescription": "បំពេញជំហានទាំងនេះដើម្បីរៀបចំអង្គការរបស់អ្នក។",
+      "progressCompleteDescription": "ជំហានរៀបចំទាំងអស់បានបញ្ចប់។",
+      "progressA11y": "បានបញ្ចប់ {{completed}} ក្នុងចំណោម {{total}} ជំហាន",
+      "steps": {
+        "sourceControl": {
+          "title": "ភ្ជាប់ប្រព័ន្ធគ្រប់គ្រងប្រភពកូដ",
+          "description": "ភ្ជាប់ GitHub ដើម្បីឱ្យ Kilo អាចធ្វើការជាមួយឃ្លាំងកូដរបស់អ្នក។"
+        },
+        "codeReviewer": {
+          "title": "បើក Code Reviewer",
+          "description": "បើកការពិនិត្យដោយជំនួយ AI សម្រាប់ pull requests និង merge requests។"
+        },
+        "inviteTeam": {
+          "title": "អញ្ជើញក្រុមការងាររបស់អ្នក",
+          "description": "នាំសមាជិកក្រុមចូលក្នុងអង្គការ ដើម្បីឱ្យពួកគេអាចសហការគ្នាក្នុង Kilo។"
+        }
+      },
+      "done": "ជំហានដែលបានបញ្ចប់",
+      "connectSourceControlAction": "ភ្ជាប់ប្រព័ន្ធគ្រប់គ្រងប្រភពកូដ",
+      "enableCodeReviewerAction": "បើក",
+      "enableCodeReviewerFailed": "មិនអាចបើក Code Reviewer បានទេ។",
+      "inviteTeamAction": "អញ្ជើញ",
+      "completedTitle": "អង្គការរបស់អ្នករួចរាល់ហើយ",
+      "completedDescription": "អ្នកបានបញ្ចប់ {{completed}} ក្នុងចំណោម {{total}} ជំហានរៀបចំ។",
+      "openOrganization": "បើកអង្គការ",
+      "errorTitle": "មិនអាចពិនិត្យការរៀបចំអង្គការបានទេ",
+      "errorDescription": "សូមប្រាកដថាអ្នកមានការតភ្ជាប់ ហើយព្យាយាមម្ដងទៀត។"
     }
   },
   "authErrors": {

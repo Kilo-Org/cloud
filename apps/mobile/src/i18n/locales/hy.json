@@ -3863,6 +3863,38 @@
       "processingBlocked": "Մշակումն արգելափակված է",
       "processingNeedsReview": "Մշակումը ստուգման կարիք ունի",
       "retryHint": "Կրկին փորձում է բեռնել Kilo Pass-ի կարգավիճակը։"
+    },
+    "setup": {
+      "title": "Կազմակերպության կարգավորում",
+      "reopenTitle": "Ավարտել կազմակերպության կարգավորումը",
+      "progressLabel": "Միացման առաջընթաց",
+      "progressDescription": "Կատարեք այս քայլերը՝ ձեր կազմակերպությունը պատրաստելու համար։",
+      "progressCompleteDescription": "Կարգավորման բոլոր քայլերն ավարտված են։",
+      "progressA11y": "Ավարտված է {{completed}} քայլ {{total}}-ից",
+      "steps": {
+        "sourceControl": {
+          "title": "Միացնել կոդի կառավարումը",
+          "description": "Միացրեք GitHub-ը, որպեսզի Kilo-ն կարողանա աշխատել ձեր պահոցների հետ։"
+        },
+        "codeReviewer": {
+          "title": "Միացնել Code Reviewer-ը",
+          "description": "Միացրեք AI-ի աջակցությամբ ակնարկները pull request-ների և merge request-ների համար։"
+        },
+        "inviteTeam": {
+          "title": "Հրավիրեք ձեր թիմին",
+          "description": "Միացրեք թիմակիցներին կազմակերպությանը, որպեսզի նրանք կարողանան համագործակցել Kilo-ում։"
+        }
+      },
+      "done": "Ավարտված քայլ",
+      "connectSourceControlAction": "Կապել կոդի կառավարումը",
+      "enableCodeReviewerAction": "Միացնել",
+      "enableCodeReviewerFailed": "Չհաջողվեց միացնել Code Reviewer-ը։",
+      "inviteTeamAction": "Հրավիրել",
+      "completedTitle": "Ձեր կազմակերպությունը պատրաստ է",
+      "completedDescription": "Դուք ավարտել եք կարգավորման {{completed}} քայլը {{total}}-ից։",
+      "openOrganization": "Բացել կազմակերպությունը",
+      "errorTitle": "Չհաջողվեց ստուգել կազմակերպության կարգավորումը",
+      "errorDescription": "Համոզվեք, որ միացված եք, և փորձեք կրկին։"
     }
   },
   "authErrors": {

@@ -3863,6 +3863,38 @@
       "processingBlocked": "ପ୍ରକ୍ରିୟାକରଣ ଅଟକିଛି",
       "processingNeedsReview": "ପ୍ରକ୍ରିୟାକରଣର ସମୀକ୍ଷା ଆବଶ୍ୟକ",
       "retryHint": "Kilo Pass ସ୍ଥିତି ପୁଣି ଲୋଡ୍ କରିବାକୁ ଚେଷ୍ଟା କରେ।"
+    },
+    "setup": {
+      "title": "ସଂଗଠନ ସେଟଅପ୍",
+      "reopenTitle": "ସଂଗଠନ ସେଟଅପ୍ ସମ୍ପୂର୍ଣ୍ଣ କରନ୍ତୁ",
+      "progressLabel": "ଅନବୋର୍ଡିଂ ପ୍ରଗତି",
+      "progressDescription": "ଆପଣଙ୍କ ସଂଗଠନ ପ୍ରସ୍ତୁତ କରିବା ପାଇଁ ଏହି ପଦକ୍ଷେପଗୁଡ଼ିକ ସମ୍ପୂର୍ଣ୍ଣ କରନ୍ତୁ।",
+      "progressCompleteDescription": "ସମସ୍ତ ସେଟଅପ୍ ପଦକ୍ଷେପ ସମ୍ପୂର୍ଣ୍ଣ ହୋଇଛି।",
+      "progressA11y": "{{total}} ମଧ୍ୟରୁ {{completed}} ଟି ପଦକ୍ଷେପ ସମ୍ପୂର୍ଣ୍ଣ",
+      "steps": {
+        "sourceControl": {
+          "title": "ସୋର୍ସ କଣ୍ଟ୍ରୋଲ୍ ସଂଯୋଗ କରନ୍ତୁ",
+          "description": "GitHub ସଂଯୋଗ କରନ୍ତୁ ଯାହା ଫଳରେ Kilo ଆପଣଙ୍କ ରିପୋଜିଟୋରୀଗୁଡ଼ିକ ସହିତ କାମ କରିପାରିବ।"
+        },
+        "codeReviewer": {
+          "title": "Code Reviewer ଚାଲୁ କରନ୍ତୁ",
+          "description": "ପୁଲ୍ ରିକ୍ୱେଷ୍ଟ ଏବଂ ମର୍ଜ୍ ରିକ୍ୱେଷ୍ଟ ପାଇଁ AI-ସହାୟକ ସମୀକ୍ଷା ସକ୍ଷମ କରନ୍ତୁ।"
+        },
+        "inviteTeam": {
+          "title": "ଆପଣଙ୍କ ଟିମ୍ କୁ ଆମନ୍ତ୍ରଣ କରନ୍ତୁ",
+          "description": "ସହକର୍ମୀମାନଙ୍କୁ ସଂଗଠନକୁ ଆଣନ୍ତୁ ଯାହା ଫଳରେ ସେମାନେ Kiloରେ ସହଯୋଗ କରିପାରିବେ।"
+        }
+      },
+      "done": "ସମ୍ପୂର୍ଣ୍ଣ ପଦକ୍ଷେପ",
+      "connectSourceControlAction": "ସୋର୍ସ କଣ୍ଟ୍ରୋଲ୍ ଲିଙ୍କ୍ କରନ୍ତୁ",
+      "enableCodeReviewerAction": "ଚାଲୁ କରନ୍ତୁ",
+      "enableCodeReviewerFailed": "Code Reviewer ଚାଲୁ କରିପାରିଲୁ ନାହିଁ।",
+      "inviteTeamAction": "ଆମନ୍ତ୍ରଣ କରନ୍ତୁ",
+      "completedTitle": "ଆପଣଙ୍କ ସଂଗଠନ ପ୍ରସ୍ତୁତ ଅଛି",
+      "completedDescription": "ଆପଣ {{total}} ମଧ୍ୟରୁ {{completed}} ଟି ସେଟଅପ୍ ପଦକ୍ଷେପ ସମ୍ପୂର୍ଣ୍ଣ କରିଛନ୍ତି।",
+      "openOrganization": "ସଂଗଠନ ଖୋଲନ୍ତୁ",
+      "errorTitle": "ସଂଗଠନ ସେଟଅପ୍ ଯାଞ୍ଚ କରିପାରିଲୁ ନାହିଁ",
+      "errorDescription": "ଆପଣ ସଂଯୁକ୍ତ ଅଛନ୍ତି ନିଶ୍ଚିତ କରନ୍ତୁ ଏବଂ ପୁଣି ଚେଷ୍ଟା କରନ୍ତୁ।"
     }
   },
   "authErrors": {

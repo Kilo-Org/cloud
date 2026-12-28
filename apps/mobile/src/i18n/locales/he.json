@@ -3925,6 +3925,38 @@
       "processingNeedsReview": "העיבוד דורש בדיקה",
       "retryHint": "מנסה שוב לטעון את מצב Kilo Pass.",
       "paidSeat_two": "רישיונות בתשלום: {{displayCount}}"
+    },
+    "setup": {
+      "title": "הגדרת ארגון",
+      "reopenTitle": "סיום הגדרת הארגון",
+      "progressLabel": "התקדמות ההצטרפות",
+      "progressDescription": "השלם את השלבים האלה כדי להכין את הארגון שלך.",
+      "progressCompleteDescription": "כל שלבי ההגדרה הושלמו.",
+      "progressA11y": "{{completed}} מתוך {{total}} שלבים הושלמו",
+      "steps": {
+        "sourceControl": {
+          "title": "חיבור לבקרת מקור",
+          "description": "חבר את GitHub כדי ש-Kilo יוכל לעבוד עם המאגרים שלך."
+        },
+        "codeReviewer": {
+          "title": "הפעלת Code Reviewer",
+          "description": "הפעל סקירות בסיוע AI לבקשות משיכה ובקשות מיזוג."
+        },
+        "inviteTeam": {
+          "title": "הזמנת הצוות שלך",
+          "description": "הבא את חברי הצוות לארגון כדי שיוכלו לשתף פעולה ב-Kilo."
+        }
+      },
+      "done": "השלב הושלם",
+      "connectSourceControlAction": "קישור בקרת מקור",
+      "enableCodeReviewerAction": "הפעל",
+      "enableCodeReviewerFailed": "לא ניתן היה להפעיל את Code Reviewer.",
+      "inviteTeamAction": "הזמן",
+      "completedTitle": "הארגון שלך מוכן",
+      "completedDescription": "השלמת {{completed}} מתוך {{total}} שלבי הגדרה.",
+      "openOrganization": "פתיחת הארגון",
+      "errorTitle": "לא ניתן היה לבדוק את הגדרת הארגון",
+      "errorDescription": "ודא שאתה מחובר ונסה שוב."
     }
   },
   "feedback": {

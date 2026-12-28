@@ -3863,6 +3863,38 @@
       "processingBlocked": "Kua āraitia te tukatuka",
       "processingNeedsReview": "Me arotake te tukatuka",
       "retryHint": "Ka whakamātau anō ki te uta i te tūnga Kilo Pass."
+    },
+    "setup": {
+      "title": "Whakaritenga rōpū",
+      "reopenTitle": "Whakaotia te whakaritenga rōpū",
+      "progressLabel": "Te ahu whakamua o te whakaurunga",
+      "progressDescription": "Whakaotia ēnei kaupae hei whakarite i tō rōpū.",
+      "progressCompleteDescription": "Kua oti katoa ngā kaupae whakarite.",
+      "progressA11y": "Kua oti {{completed}} o {{total}} ngā kaupae",
+      "steps": {
+        "sourceControl": {
+          "title": "Honoa te whakahaere puna",
+          "description": "Honoa a GitHub kia taea ai e Kilo te mahi me ō pūranga."
+        },
+        "codeReviewer": {
+          "title": "Whakahohehia te Kaiarotake Waehere",
+          "description": "Whakahohehia ngā arotake āwhina AI mō ngā tono kume me ngā tono whakakotahi."
+        },
+        "inviteTeam": {
+          "title": "Pōwhiritia tō tīma",
+          "description": "Kawea mai ō hoa tīma ki roto i te rōpū kia taea ai e rātou te mahi tahi i Kilo."
+        }
+      },
+      "done": "Kua oti te kaupae",
+      "connectSourceControlAction": "Honoa te whakahaere puna",
+      "enableCodeReviewerAction": "Whakahohe",
+      "enableCodeReviewerFailed": "Kāore i taea te whakahohe i te Kaiarotake Waehere.",
+      "inviteTeamAction": "Pōwhiritia",
+      "completedTitle": "Kua rite tō rōpū",
+      "completedDescription": "Kua whakaotia e koe {{completed}} o {{total}} ngā kaupae whakarite.",
+      "openOrganization": "Whakatuwheratia te rōpū",
+      "errorTitle": "Kāore i taea te tirotiro i te whakaritenga o te rōpū",
+      "errorDescription": "Me whakarite kei te hono koe, kātahi ka ngana anō."
     }
   },
   "authErrors": {

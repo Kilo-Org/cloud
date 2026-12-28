@@ -3863,6 +3863,38 @@
       "processingBlocked": "પ્રક્રિયા અવરોધિત છે",
       "processingNeedsReview": "પ્રક્રિયાની સમીક્ષા જરૂરી છે",
       "retryHint": "Kilo Passની સ્થિતિ લોડ કરવા ફરી પ્રયાસ કરે છે."
+    },
+    "setup": {
+      "title": "સંસ્થા સેટઅપ",
+      "reopenTitle": "સંસ્થા સેટઅપ પૂર્ણ કરો",
+      "progressLabel": "ઑનબોર્ડિંગ પ્રગતિ",
+      "progressDescription": "તમારી સંસ્થા તૈયાર કરવા આ સ્ટેપ્સ પૂર્ણ કરો.",
+      "progressCompleteDescription": "બધા સેટઅપ સ્ટેપ્સ પૂર્ણ થયા છે.",
+      "progressA11y": "{{total}} માંથી {{completed}} સ્ટેપ્સ પૂર્ણ",
+      "steps": {
+        "sourceControl": {
+          "title": "સોર્સ કંટ્રોલ જોડો",
+          "description": "GitHub જોડો જેથી Kilo તમારી રિપોઝિટરીઝ સાથે કામ કરી શકે."
+        },
+        "codeReviewer": {
+          "title": "Code Reviewer ચાલુ કરો",
+          "description": "પુલ રિક્વેસ્ટ અને મર્જ રિક્વેસ્ટ માટે AI-સહાયિત રિવ્યૂ સક્ષમ કરો."
+        },
+        "inviteTeam": {
+          "title": "તમારી ટીમને આમંત્રિત કરો",
+          "description": "ટીમના સાથીઓને સંસ્થામાં જોડો જેથી તેઓ Kilo માં સહયોગ કરી શકે."
+        }
+      },
+      "done": "પૂર્ણ થયેલ સ્ટેપ",
+      "connectSourceControlAction": "સોર્સ કંટ્રોલ લિંક કરો",
+      "enableCodeReviewerAction": "ચાલુ કરો",
+      "enableCodeReviewerFailed": "Code Reviewer ચાલુ કરી શકાયું નથી.",
+      "inviteTeamAction": "આમંત્રિત કરો",
+      "completedTitle": "તમારી સંસ્થા તૈયાર છે",
+      "completedDescription": "તમે {{total}} માંથી {{completed}} સેટઅપ સ્ટેપ્સ પૂર્ણ કર્યા.",
+      "openOrganization": "સંસ્થા ખોલો",
+      "errorTitle": "સંસ્થા સેટઅપ ચકાસી શકાયું નથી",
+      "errorDescription": "ખાતરી કરો કે તમે કનેક્ટેડ છો અને ફરી પ્રયાસ કરો."
     }
   },
   "authErrors": {

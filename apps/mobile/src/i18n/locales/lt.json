@@ -4003,6 +4003,38 @@
       "retryHint": "Bando iš naujo įkelti Kilo Pass būseną.",
       "paidSeat_few": "{{displayCount}} apmokėtos vietos",
       "paidSeat_many": "{{displayCount}} apmokėtos vietos"
+    },
+    "setup": {
+      "title": "Organizacijos sąranka",
+      "reopenTitle": "Užbaikite organizacijos sąranką",
+      "progressLabel": "Įvedimo eiga",
+      "progressDescription": "Atlikite šiuos veiksmus, kad paruoštumėte savo organizaciją.",
+      "progressCompleteDescription": "Visi sąrankos veiksmai atlikti.",
+      "progressA11y": "Atlikta {{completed}} iš {{total}} veiksmų",
+      "steps": {
+        "sourceControl": {
+          "title": "Prijunkite šaltinio valdymą",
+          "description": "Prijunkite GitHub, kad Kilo galėtų dirbti su jūsų saugyklomis."
+        },
+        "codeReviewer": {
+          "title": "Įjunkite Code Reviewer",
+          "description": "Įgalinkite DI palaikomas peržiūras ištraukimo užklausoms ir sujungimo užklausoms."
+        },
+        "inviteTeam": {
+          "title": "Pakvieskite savo komandą",
+          "description": "Pakvieskite komandos narius į organizaciją, kad jie galėtų bendradarbiauti Kilo."
+        }
+      },
+      "done": "Atliktas veiksmas",
+      "connectSourceControlAction": "Susieti šaltinio valdymą",
+      "enableCodeReviewerAction": "Įjungti",
+      "enableCodeReviewerFailed": "Nepavyko įjungti Code Reviewer.",
+      "inviteTeamAction": "Pakviesti",
+      "completedTitle": "Jūsų organizacija paruošta",
+      "completedDescription": "Atlikote {{completed}} iš {{total}} sąrankos veiksmų.",
+      "openOrganization": "Atidaryti organizaciją",
+      "errorTitle": "Nepavyko patikrinti organizacijos sąrankos",
+      "errorDescription": "Įsitikinkite, kad esate prisijungę, ir bandykite dar kartą."
     }
   },
   "authErrors": {

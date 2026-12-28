@@ -3863,6 +3863,38 @@
       "processingBlocked": "പ്രോസസ്സിംഗ് തടഞ്ഞു",
       "processingNeedsReview": "പ്രോസസ്സിംഗ് പരിശോധിക്കണം",
       "retryHint": "Kilo Pass നില ലോഡ് ചെയ്യാൻ വീണ്ടും ശ്രമിക്കുന്നു."
+    },
+    "setup": {
+      "title": "ഓർഗനൈസേഷൻ സെറ്റപ്പ്",
+      "reopenTitle": "ഓർഗനൈസേഷൻ സെറ്റപ്പ് പൂർത്തിയാക്കുക",
+      "progressLabel": "ഓൺബോർഡിംഗ് പുരോഗതി",
+      "progressDescription": "നിങ്ങളുടെ ഓർഗനൈസേഷൻ തയ്യാറാക്കാൻ ഈ ഘട്ടങ്ങൾ പൂർത്തിയാക്കുക.",
+      "progressCompleteDescription": "സെറ്റപ്പ് ഘട്ടങ്ങളെല്ലാം പൂർത്തിയായി.",
+      "progressA11y": "{{total}}-ൽ {{completed}} ഘട്ടങ്ങൾ പൂർത്തിയായി",
+      "steps": {
+        "sourceControl": {
+          "title": "സോഴ്സ് കൺട്രോൾ ബന്ധിപ്പിക്കുക",
+          "description": "Kilo-യ്ക്ക് നിങ്ങളുടെ റിപ്പോസിറ്ററികളിൽ പ്രവർത്തിക്കാൻ GitHub ബന്ധിപ്പിക്കുക."
+        },
+        "codeReviewer": {
+          "title": "കോഡ് റിവ്യൂവർ ഓണാക്കുക",
+          "description": "പുൾ റിക്വസ്റ്റുകൾക്കും മെർജ് റിക്വസ്റ്റുകൾക്കും AI-സഹായത്തോടെയുള്ള റിവ്യൂകൾ പ്രവർത്തനക്ഷമമാക്കുക."
+        },
+        "inviteTeam": {
+          "title": "നിങ്ങളുടെ ടീമിനെ ക്ഷണിക്കുക",
+          "description": "Kilo-യിൽ സഹകരിക്കാൻ സഹപ്രവർത്തകരെ ഓർഗനൈസേഷനിൽ ചേർക്കുക."
+        }
+      },
+      "done": "പൂർത്തിയാക്കിയ ഘട്ടം",
+      "connectSourceControlAction": "സോഴ്സ് കൺട്രോൾ ലിങ്ക് ചെയ്യുക",
+      "enableCodeReviewerAction": "ഓണാക്കുക",
+      "enableCodeReviewerFailed": "കോഡ് റിവ്യൂവർ ഓണാക്കാനായില്ല.",
+      "inviteTeamAction": "ക്ഷണിക്കുക",
+      "completedTitle": "നിങ്ങളുടെ ഓർഗനൈസേഷൻ തയ്യാറാണ്",
+      "completedDescription": "{{total}} സെറ്റപ്പ് ഘട്ടങ്ങളിൽ {{completed}} എണ്ണം നിങ്ങൾ പൂർത്തിയാക്കി.",
+      "openOrganization": "ഓർഗനൈസേഷൻ തുറക്കുക",
+      "errorTitle": "ഓർഗനൈസേഷൻ സെറ്റപ്പ് പരിശോധിക്കാനായില്ല",
+      "errorDescription": "നിങ്ങൾ കണക്റ്റ് ചെയ്തിട്ടുണ്ടെന്ന് ഉറപ്പാക്കി വീണ്ടും ശ്രമിക്കുക."
     }
   },
   "authErrors": {

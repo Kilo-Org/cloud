@@ -3863,6 +3863,38 @@
       "processingBlocked": "Emal bloklanıb",
       "processingNeedsReview": "Emalı yoxlamaq lazımdır",
       "retryHint": "Kilo Pass statusunun yüklənməsinə yenidən cəhd edir."
+    },
+    "setup": {
+      "title": "Təşkilatın qurulması",
+      "reopenTitle": "Təşkilatın qurulmasını tamamlayın",
+      "progressLabel": "Qoşulma gedişatı",
+      "progressDescription": "Təşkilatınızı hazırlamaq üçün bu addımları tamamlayın.",
+      "progressCompleteDescription": "Bütün qurulma addımları tamamlandı.",
+      "progressA11y": "{{total}} addımdan {{completed}} addım tamamlandı",
+      "steps": {
+        "sourceControl": {
+          "title": "Mənbə kod idarəetməsini qoşun",
+          "description": "Kilo repozitoriyalarınızla işləyə bilsin deyə GitHub-u qoşun."
+        },
+        "codeReviewer": {
+          "title": "Code Reviewer-i işə salın",
+          "description": "Pull request-lər və merge request-lər üçün süni intellekt dəstəkli rəyləri aktivləşdirin."
+        },
+        "inviteTeam": {
+          "title": "Komandanızı dəvət edin",
+          "description": "Komanda yoldaşlarınızı təşkilata gətirin ki, onlar Kilo-da birlikdə işləyə bilsinlər."
+        }
+      },
+      "done": "Tamamlanmış addım",
+      "connectSourceControlAction": "Mənbə kod idarəetməsini qoşun",
+      "enableCodeReviewerAction": "İşə salın",
+      "enableCodeReviewerFailed": "Code Reviewer-i işə salmaq mümkün olmadı.",
+      "inviteTeamAction": "Dəvət et",
+      "completedTitle": "Təşkilatınız hazırdır",
+      "completedDescription": "{{total}} qurulma addımından {{completed}} addımı tamamladınız.",
+      "openOrganization": "Təşkilatı aç",
+      "errorTitle": "Təşkilatın qurulmasını yoxlamaq mümkün olmadı",
+      "errorDescription": "Bağlantınızın olduğundan əmin olun və yenidən cəhd edin."
     }
   },
   "authErrors": {

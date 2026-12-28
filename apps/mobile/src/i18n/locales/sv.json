@@ -3863,6 +3863,38 @@
       "processingBlocked": "Bearbetningen blockerad",
       "processingNeedsReview": "Bearbetningen kräver granskning",
       "retryHint": "Försöker läsa in Kilo Pass-status igen."
+    },
+    "setup": {
+      "title": "Konfigurera organisation",
+      "reopenTitle": "Slutför organisationskonfigurationen",
+      "progressLabel": "Introduktionsförlopp",
+      "progressDescription": "Slutför de här stegen för att förbereda din organisation.",
+      "progressCompleteDescription": "Alla konfigurationssteg är slutförda.",
+      "progressA11y": "{{completed}} av {{total}} steg slutförda",
+      "steps": {
+        "sourceControl": {
+          "title": "Anslut versionshantering",
+          "description": "Anslut GitHub så att Kilo kan arbeta med dina kodförvar."
+        },
+        "codeReviewer": {
+          "title": "Aktivera Code Reviewer",
+          "description": "Aktivera AI-assisterade granskningar för pull requests och merge requests."
+        },
+        "inviteTeam": {
+          "title": "Bjud in ditt team",
+          "description": "Ta med teammedlemmar till organisationen så att de kan samarbeta i Kilo."
+        }
+      },
+      "done": "Slutfört steg",
+      "connectSourceControlAction": "Länka versionshantering",
+      "enableCodeReviewerAction": "Aktivera",
+      "enableCodeReviewerFailed": "Det gick inte att aktivera Code Reviewer.",
+      "inviteTeamAction": "Bjud in",
+      "completedTitle": "Din organisation är redo",
+      "completedDescription": "Du har slutfört {{completed}} av {{total}} konfigurationssteg.",
+      "openOrganization": "Öppna organisation",
+      "errorTitle": "Det gick inte att kontrollera organisationens konfiguration",
+      "errorDescription": "Kontrollera att du är ansluten och försök igen."
     }
   },
   "authErrors": {

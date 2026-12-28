@@ -3863,6 +3863,38 @@
       "processingBlocked": "Habayntu waa la xannibay",
       "processingNeedsReview": "Habayntu waxay u baahan tahay dib-u-eegis",
       "retryHint": "Wuxuu mar kale isku dayaa inuu soo shubo xaaladda Kilo Pass."
+    },
+    "setup": {
+      "title": "Dejinta ururka",
+      "reopenTitle": "Dhammee dejinta ururka",
+      "progressLabel": "Horukaca ku biirista",
+      "progressDescription": "Dhammee tallaabooyinkan si aad u diyaariso ururkaaga.",
+      "progressCompleteDescription": "Dhammaan tallaabooyinka dejinta waa la dhammeeyay.",
+      "progressA11y": "{{completed}} ka mid ah {{total}} tallaabo ayaa la dhammeeyay",
+      "steps": {
+        "sourceControl": {
+          "title": "Ku xir kontoroolka isha",
+          "description": "Ku xir GitHub si Kilo ugu shaqeeyo keydkaaga koodhka."
+        },
+        "codeReviewer": {
+          "title": "Daar Code Reviewer",
+          "description": "Daar dib u eegis ay AI caawiso ee codsiyada pull iyo merge."
+        },
+        "inviteTeam": {
+          "title": "Martiqiiso kooxdaada",
+          "description": "Keena asxaabtaada kooxda ururka si ay ugu wada shaqeeyaan Kilo."
+        }
+      },
+      "done": "Tallaabo la dhammeeyay",
+      "connectSourceControlAction": "Ku xir kontoroolka isha",
+      "enableCodeReviewerAction": "Daar",
+      "enableCodeReviewerFailed": "Lama daari karin Code Reviewer.",
+      "inviteTeamAction": "Martiqiiso",
+      "completedTitle": "Ururkaaga waa diyaar",
+      "completedDescription": "Waxaad dhammeysay {{completed}} ka mid ah {{total}} tallaabooyinka dejinta.",
+      "openOrganization": "Fur ururka",
+      "errorTitle": "Lama hubin karin dejinta ururka",
+      "errorDescription": "Hubi inaad ku xiran tahay oo isku day mar kale."
     }
   },
   "authErrors": {

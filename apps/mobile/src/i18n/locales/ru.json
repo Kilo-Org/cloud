@@ -3995,6 +3995,38 @@
       "retryHint": "Повторяет загрузку статуса Kilo Pass.",
       "paidSeat_few": "{{displayCount}} оплаченных места",
       "paidSeat_many": "{{displayCount}} оплаченных мест"
+    },
+    "setup": {
+      "title": "Настройка организации",
+      "reopenTitle": "Завершите настройку организации",
+      "progressLabel": "Прогресс настройки",
+      "progressDescription": "Выполните эти шаги, чтобы подготовить организацию.",
+      "progressCompleteDescription": "Все шаги настройки выполнены.",
+      "progressA11y": "Выполнено шагов: {{completed}} из {{total}}",
+      "steps": {
+        "sourceControl": {
+          "title": "Подключите систему контроля версий",
+          "description": "Подключите GitHub, чтобы Kilo мог работать с вашими репозиториями."
+        },
+        "codeReviewer": {
+          "title": "Включите Code Reviewer",
+          "description": "Включите ревью с помощью ИИ для пул-реквестов и запросов на слияние."
+        },
+        "inviteTeam": {
+          "title": "Пригласите команду",
+          "description": "Пригласите коллег в организацию, чтобы они могли совместно работать в Kilo."
+        }
+      },
+      "done": "Шаг выполнен",
+      "connectSourceControlAction": "Подключить систему контроля версий",
+      "enableCodeReviewerAction": "Включить",
+      "enableCodeReviewerFailed": "Не удалось включить Code Reviewer.",
+      "inviteTeamAction": "Пригласить",
+      "completedTitle": "Ваша организация готова",
+      "completedDescription": "Вы выполнили {{completed}} из {{total}} шагов настройки.",
+      "openOrganization": "Открыть организацию",
+      "errorTitle": "Не удалось проверить настройку организации",
+      "errorDescription": "Убедитесь, что вы подключены, и повторите попытку."
     }
   },
   "feedback": {

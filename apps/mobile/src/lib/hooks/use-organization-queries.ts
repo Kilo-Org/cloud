@@ -107,6 +107,25 @@ export function useOrgWithMembers(organizationId: string | null, enabled = true)
 }
 
 /**
+ * The organization setup checklist for a billing-role member. The procedure is
+ * billing-role and organization scoped, so callers pass the resolved org id and
+ * keep the read off until the boundary confirms it.
+ */
+export function useOrgOnboardingChecklist(organizationId: string | null, enabled = true) {
+  const trpc = useTRPC();
+  return useQuery(
+    trpc.organizations.getOnboardingChecklist.queryOptions(
+      { organizationId: organizationId ?? '' },
+      {
+        enabled: enabled && organizationId != null,
+        // A paused first read leaves the setup screen with no exit.
+        ...SETTLE_WHILE_OFFLINE,
+      }
+    )
+  );
+}
+
+/**
  * Reconciles the parent link reported by `organizations.list` with the one from
  * `organizations.withMembers`. The two payloads come from separate cache
  * entries, so the strictly newer `dataUpdatedAt` wins in both directions: a

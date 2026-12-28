@@ -3863,6 +3863,38 @@
       "processingBlocked": "Käsittely estetty",
       "processingNeedsReview": "Käsittely vaatii tarkistusta",
       "retryHint": "Yrittää ladata Kilo Passin tilan uudelleen."
+    },
+    "setup": {
+      "title": "Organisaation käyttöönotto",
+      "reopenTitle": "Viimeistele organisaation käyttöönotto",
+      "progressLabel": "Käyttöönoton edistyminen",
+      "progressDescription": "Suorita nämä vaiheet organisaatiosi valmisteluun.",
+      "progressCompleteDescription": "Kaikki käyttöönoton vaiheet on suoritettu.",
+      "progressA11y": "{{completed}}/{{total}} vaihetta suoritettu",
+      "steps": {
+        "sourceControl": {
+          "title": "Yhdistä lähdekoodin hallinta",
+          "description": "Yhdistä GitHub, jotta Kilo voi työskennellä tietovarastojesi kanssa."
+        },
+        "codeReviewer": {
+          "title": "Ota Code Reviewer käyttöön",
+          "description": "Ota käyttöön tekoälyavusteiset koodikatselmoinnit pull requesteille ja merge requesteille."
+        },
+        "inviteTeam": {
+          "title": "Kutsu tiimisi",
+          "description": "Tuo tiimikaverit organisaatioon, jotta he voivat tehdä yhteistyötä Kilossa."
+        }
+      },
+      "done": "Suoritettu vaihe",
+      "connectSourceControlAction": "Linkitä lähdekoodin hallinta",
+      "enableCodeReviewerAction": "Ota käyttöön",
+      "enableCodeReviewerFailed": "Code Revieweria ei voitu ottaa käyttöön.",
+      "inviteTeamAction": "Kutsu",
+      "completedTitle": "Organisaatiosi on valmis",
+      "completedDescription": "Suoritit {{completed}}/{{total}} käyttöönoton vaihetta.",
+      "openOrganization": "Avaa organisaatio",
+      "errorTitle": "Organisaation käyttöönoton tarkistaminen epäonnistui",
+      "errorDescription": "Varmista, että olet yhteydessä, ja yritä uudelleen."
     }
   },
   "authErrors": {

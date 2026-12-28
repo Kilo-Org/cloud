@@ -3863,6 +3863,38 @@
       "processingBlocked": "پردازش متوقف شده است",
       "processingNeedsReview": "پردازش نیاز به بررسی دارد",
       "retryHint": "دوباره برای بارگذاری وضعیت Kilo Pass تلاش می‌کند."
+    },
+    "setup": {
+      "title": "راه‌اندازی سازمان",
+      "reopenTitle": "تکمیل راه‌اندازی سازمان",
+      "progressLabel": "پیشرفت شروع به کار",
+      "progressDescription": "برای آماده‌سازی سازمان خود این مراحل را کامل کنید.",
+      "progressCompleteDescription": "همه مراحل راه‌اندازی کامل شده‌اند.",
+      "progressA11y": "{{completed}} از {{total}} مرحله کامل شده",
+      "steps": {
+        "sourceControl": {
+          "title": "اتصال کنترل منبع",
+          "description": "GitHub را متصل کنید تا Kilo بتواند با مخازن شما کار کند."
+        },
+        "codeReviewer": {
+          "title": "فعال‌سازی Code Reviewer",
+          "description": "بازبینی‌های با کمک هوش مصنوعی را برای pull requestها و merge requestها فعال کنید."
+        },
+        "inviteTeam": {
+          "title": "تیم خود را دعوت کنید",
+          "description": "هم‌تیمی‌ها را به سازمان بیاورید تا بتوانند در Kilo همکاری کنند."
+        }
+      },
+      "done": "مرحله تکمیل‌شده",
+      "connectSourceControlAction": "اتصال کنترل منبع",
+      "enableCodeReviewerAction": "فعال‌سازی",
+      "enableCodeReviewerFailed": "Code Reviewer فعال نشد.",
+      "inviteTeamAction": "دعوت",
+      "completedTitle": "سازمان شما آماده است",
+      "completedDescription": "شما {{completed}} از {{total}} مرحله راه‌اندازی را کامل کردید.",
+      "openOrganization": "باز کردن سازمان",
+      "errorTitle": "بررسی راه‌اندازی سازمان ممکن نشد",
+      "errorDescription": "مطمئن شوید که متصل هستید و دوباره تلاش کنید."
     }
   },
   "authErrors": {

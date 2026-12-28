@@ -3863,6 +3863,38 @@
       "processingBlocked": "Naharang ang pagproseso",
       "processingNeedsReview": "Kailangang suriin ang pagproseso",
       "retryHint": "Muling sinusubukang i-load ang status ng Kilo Pass."
+    },
+    "setup": {
+      "title": "Pag-setup ng organisasyon",
+      "reopenTitle": "Tapusin ang pag-setup ng organisasyon",
+      "progressLabel": "Progreso ng onboarding",
+      "progressDescription": "Kumpletuhin ang mga hakbang na ito para ihanda ang iyong organisasyon.",
+      "progressCompleteDescription": "Kumpleto na ang lahat ng hakbang sa pag-setup.",
+      "progressA11y": "{{completed}} sa {{total}} na hakbang ang kumpleto",
+      "steps": {
+        "sourceControl": {
+          "title": "Ikonekta ang source control",
+          "description": "Ikonekta ang GitHub para makapagtrabaho ang Kilo sa iyong mga repository."
+        },
+        "codeReviewer": {
+          "title": "I-on ang Code Reviewer",
+          "description": "Paganahin ang mga review na may tulong ng AI para sa mga pull request at merge request."
+        },
+        "inviteTeam": {
+          "title": "Imbitahin ang iyong team",
+          "description": "Isama ang mga kasamahan sa organisasyon para makapagtulungan sila sa Kilo."
+        }
+      },
+      "done": "Nakumpletong hakbang",
+      "connectSourceControlAction": "I-link ang source control",
+      "enableCodeReviewerAction": "I-on",
+      "enableCodeReviewerFailed": "Hindi ma-on ang Code Reviewer.",
+      "inviteTeamAction": "Imbitahan",
+      "completedTitle": "Handa na ang iyong organisasyon",
+      "completedDescription": "Nakumpleto mo ang {{completed}} sa {{total}} na hakbang sa pag-setup.",
+      "openOrganization": "Buksan ang organisasyon",
+      "errorTitle": "Hindi ma-check ang pag-setup ng organisasyon",
+      "errorDescription": "Siguraduhing konektado ka at subukan muli."
     }
   },
   "authErrors": {

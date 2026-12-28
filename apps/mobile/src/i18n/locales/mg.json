@@ -3863,6 +3863,38 @@
       "processingBlocked": "Voasakana ny fikirakirana",
       "processingNeedsReview": "Mila dinihina ny fikirakirana",
       "retryHint": "Manandrana maka indray ny satan'ny Kilo Pass."
+    },
+    "setup": {
+      "title": "Fanamboarana ny fikambanana",
+      "reopenTitle": "Ataovy vita ny fanamboarana ny fikambanana",
+      "progressLabel": "Fandrosoan'ny fampidirana",
+      "progressDescription": "Vitao ireto dingana ireto raha hanomana ny fikambananao.",
+      "progressCompleteDescription": "Vita daholo ny dingana rehetra amin'ny fanamboarana.",
+      "progressA11y": "{{completed}} amin'ny {{total}} dingana no vita",
+      "steps": {
+        "sourceControl": {
+          "title": "Ampifandraiso ny fanaraha-maso loharano",
+          "description": "Ampifandraiso amin'ny GitHub ny Kilo mba ahafahany miasa amin'ireo tahirizanao."
+        },
+        "codeReviewer": {
+          "title": "Ampandeho ny Code Reviewer",
+          "description": "Ampandeho ny fanamarinana mampiasa AI ho an'ny pull request sy merge request."
+        },
+        "inviteTeam": {
+          "title": "Asao ny ekipanao",
+          "description": "Ampidiro ao amin'ny fikambanana ny mpiara-miasa mba ahafahany miara-miasa ao amin'ny Kilo."
+        }
+      },
+      "done": "Dingana vita",
+      "connectSourceControlAction": "Ampifandraiso ny fanaraha-maso loharano",
+      "enableCodeReviewerAction": "Ampandeho",
+      "enableCodeReviewerFailed": "Tsy nahavita nampandeha ny Code Reviewer.",
+      "inviteTeamAction": "Asao",
+      "completedTitle": "Vonona ny fikambananao",
+      "completedDescription": "Nahavita {{completed}} amin'ny {{total}} dingana fanamboarana ianao.",
+      "openOrganization": "Sokafy ny fikambanana",
+      "errorTitle": "Tsy afaka nanamarina ny fanamboarana ny fikambanana",
+      "errorDescription": "Ataovy azo antoka fa mifandray ianao ary andramo indray."
     }
   },
   "authErrors": {

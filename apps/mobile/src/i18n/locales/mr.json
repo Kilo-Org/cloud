@@ -3863,6 +3863,38 @@
       "processingBlocked": "प्रक्रिया अडवली आहे",
       "processingNeedsReview": "प्रक्रिया तपासणे आवश्यक आहे",
       "retryHint": "Kilo Pass ची स्थिती लोड करण्याचा पुन्हा प्रयत्न करते."
+    },
+    "setup": {
+      "title": "संस्था सेटअप",
+      "reopenTitle": "संस्था सेटअप पूर्ण करा",
+      "progressLabel": "ऑनबोर्डिंग प्रगती",
+      "progressDescription": "तुमच्या संस्थेला तयार करण्यासाठी हे टप्पे पूर्ण करा.",
+      "progressCompleteDescription": "सर्व सेटअप टप्पे पूर्ण झाले आहेत.",
+      "progressA11y": "{{total}} पैकी {{completed}} टप्पे पूर्ण",
+      "steps": {
+        "sourceControl": {
+          "title": "स्रोत नियंत्रण कनेक्ट करा",
+          "description": "Kilo तुमच्या रेपॉझिटरीजसह काम करू शकेल यासाठी GitHub कनेक्ट करा."
+        },
+        "codeReviewer": {
+          "title": "Code Reviewer चालू करा",
+          "description": "पुल रिक्वेस्ट आणि मर्ज रिक्वेस्टसाठी AI-सहाय्यित रिव्ह्यू सक्षम करा."
+        },
+        "inviteTeam": {
+          "title": "तुमच्या टीमला आमंत्रित करा",
+          "description": "तुमच्या सहकाऱ्यांना संस्थेत आणा जेणेकरून ते Kilo मध्ये सहयोग करू शकतील."
+        }
+      },
+      "done": "पूर्ण झालेला टप्पा",
+      "connectSourceControlAction": "स्रोत नियंत्रण लिंक करा",
+      "enableCodeReviewerAction": "चालू करा",
+      "enableCodeReviewerFailed": "Code Reviewer चालू करता आले नाही.",
+      "inviteTeamAction": "आमंत्रित करा",
+      "completedTitle": "तुमची संस्था तयार आहे",
+      "completedDescription": "तुम्ही {{total}} पैकी {{completed}} सेटअप टप्पे पूर्ण केले.",
+      "openOrganization": "संस्था उघडा",
+      "errorTitle": "संस्था सेटअप तपासता आले नाही",
+      "errorDescription": "तुम्ही कनेक्ट आहात याची खात्री करा आणि पुन्हा प्रयत्न करा."
     }
   },
   "authErrors": {

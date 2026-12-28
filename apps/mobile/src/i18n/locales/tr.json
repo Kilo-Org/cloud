@@ -3855,6 +3855,38 @@
       "processingBlocked": "İşleme engellendi",
       "processingNeedsReview": "İşlemin incelenmesi gerekiyor",
       "retryHint": "Kilo Pass durumunu yüklemeyi tekrar dener."
+    },
+    "setup": {
+      "title": "Kuruluş kurulumu",
+      "reopenTitle": "Kuruluş kurulumunu tamamla",
+      "progressLabel": "Kurulum ilerlemesi",
+      "progressDescription": "Kuruluşunuzu hazırlamak için bu adımları tamamlayın.",
+      "progressCompleteDescription": "Tüm kurulum adımları tamamlandı.",
+      "progressA11y": "{{total}} adımdan {{completed}} adım tamamlandı",
+      "steps": {
+        "sourceControl": {
+          "title": "Kaynak denetimini bağla",
+          "description": "Kilo'nun depolarınızla çalışabilmesi için GitHub'ı bağlayın."
+        },
+        "codeReviewer": {
+          "title": "Code Reviewer'ı aç",
+          "description": "Çekme istekleri ve birleştirme istekleri için yapay zeka destekli incelemeleri etkinleştirin."
+        },
+        "inviteTeam": {
+          "title": "Ekibinizi davet edin",
+          "description": "Ekip arkadaşlarınızı kuruluşa getirin, böylece Kilo'da birlikte çalışabilirler."
+        }
+      },
+      "done": "Tamamlanan adım",
+      "connectSourceControlAction": "Kaynak denetimini bağla",
+      "enableCodeReviewerAction": "Aç",
+      "enableCodeReviewerFailed": "Code Reviewer açılamadı.",
+      "inviteTeamAction": "Davet et",
+      "completedTitle": "Kuruluşunuz hazır",
+      "completedDescription": "{{total}} kurulum adımından {{completed}} tanesini tamamladınız.",
+      "openOrganization": "Kuruluşu aç",
+      "errorTitle": "Kuruluş kurulumu kontrol edilemedi",
+      "errorDescription": "Bağlı olduğunuzdan emin olup tekrar deneyin."
     }
   },
   "feedback": {

@@ -3863,6 +3863,38 @@
       "processingBlocked": "Përpunimi i bllokuar",
       "processingNeedsReview": "Përpunimi kërkon shqyrtim",
       "retryHint": "Riprovon ngarkimin e statusit të Kilo Pass."
+    },
+    "setup": {
+      "title": "Konfigurimi i organizatës",
+      "reopenTitle": "Përfundo konfigurimin e organizatës",
+      "progressLabel": "Përparimi i onboarding",
+      "progressDescription": "Plotësoni këto hapa për të përgatitur organizatën tuaj.",
+      "progressCompleteDescription": "Të gjithë hapat e konfigurimit janë plotësuar.",
+      "progressA11y": "{{completed}} nga {{total}} hapa të plotësuar",
+      "steps": {
+        "sourceControl": {
+          "title": "Lidh kontrollin e burimit",
+          "description": "Lidh GitHub që Kilo të mund të punojë me depotë tuaja."
+        },
+        "codeReviewer": {
+          "title": "Aktivizo Code Reviewer",
+          "description": "Aktivizo rishikimet e ndihmuara nga IA për kërkesat pull dhe kërkesat merge."
+        },
+        "inviteTeam": {
+          "title": "Fto ekipin tuaj",
+          "description": "Sillni shokët e ekipit në organizatë që të mund të bashkëpunojnë në Kilo."
+        }
+      },
+      "done": "Hap i plotësuar",
+      "connectSourceControlAction": "Lidh kontrollin e burimit",
+      "enableCodeReviewerAction": "Aktivizo",
+      "enableCodeReviewerFailed": "Nuk u aktivizua dot Code Reviewer.",
+      "inviteTeamAction": "Fto",
+      "completedTitle": "Organizata juaj është gati",
+      "completedDescription": "Plotësuat {{completed}} nga {{total}} hapa të konfigurimit.",
+      "openOrganization": "Hap organizatën",
+      "errorTitle": "Nuk u kontrollua dot konfigurimi i organizatës",
+      "errorDescription": "Sigurohuni që jeni të lidhur dhe provoni përsëri."
     }
   },
   "authErrors": {

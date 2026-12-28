@@ -3855,6 +3855,38 @@
       "processingBlocked": "प्रोसेसिंग अवरुद्ध",
       "processingNeedsReview": "प्रोसेसिंग की समीक्षा आवश्यक है",
       "retryHint": "Kilo Pass की स्थिति फिर से लोड करने की कोशिश करता है।"
+    },
+    "setup": {
+      "title": "संगठन सेटअप",
+      "reopenTitle": "संगठन सेटअप पूरा करें",
+      "progressLabel": "ऑनबोर्डिंग प्रगति",
+      "progressDescription": "अपने संगठन को तैयार करने के लिए ये चरण पूरे करें।",
+      "progressCompleteDescription": "सभी सेटअप चरण पूरे हो गए हैं।",
+      "progressA11y": "{{total}} में से {{completed}} चरण पूरे",
+      "steps": {
+        "sourceControl": {
+          "title": "सोर्स कंट्रोल कनेक्ट करें",
+          "description": "GitHub कनेक्ट करें ताकि Kilo आपके रिपॉज़िटरी के साथ काम कर सके।"
+        },
+        "codeReviewer": {
+          "title": "Code Reviewer चालू करें",
+          "description": "पुल रिक्वेस्ट और मर्ज रिक्वेस्ट के लिए AI-सहायित समीक्षाएँ सक्षम करें।"
+        },
+        "inviteTeam": {
+          "title": "अपनी टीम को आमंत्रित करें",
+          "description": "साथियों को संगठन में लाएँ ताकि वे Kilo में सहयोग कर सकें।"
+        }
+      },
+      "done": "पूरा हुआ चरण",
+      "connectSourceControlAction": "सोर्स कंट्रोल लिंक करें",
+      "enableCodeReviewerAction": "चालू करें",
+      "enableCodeReviewerFailed": "Code Reviewer चालू नहीं हो सका।",
+      "inviteTeamAction": "आमंत्रित करें",
+      "completedTitle": "आपका संगठन तैयार है",
+      "completedDescription": "आपने {{total}} में से {{completed}} सेटअप चरण पूरे किए।",
+      "openOrganization": "संगठन खोलें",
+      "errorTitle": "संगठन सेटअप जाँचा नहीं जा सका",
+      "errorDescription": "सुनिश्चित करें कि आप कनेक्टेड हैं और फिर से प्रयास करें।"
     }
   },
   "feedback": {

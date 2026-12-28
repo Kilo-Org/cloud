@@ -3863,6 +3863,38 @@
       "processingBlocked": "Tretman bloke",
       "processingNeedsReview": "Tretman an bezwen verifikasyon",
       "retryHint": "Eseye chaje estati Kilo Pass la ankò."
+    },
+    "setup": {
+      "title": "Konfigirasyon òganizasyon",
+      "reopenTitle": "Fini konfigirasyon òganizasyon an",
+      "progressLabel": "Pwogrè entegrasyon",
+      "progressDescription": "Konplete etap sa yo pou prepare òganizasyon ou.",
+      "progressCompleteDescription": "Tout etap konfigirasyon yo fini.",
+      "progressA11y": "{{completed}} sou {{total}} etap fini",
+      "steps": {
+        "sourceControl": {
+          "title": "Konekte kontwòl sous",
+          "description": "Konekte GitHub pou Kilo ka travay ak depo ou yo."
+        },
+        "codeReviewer": {
+          "title": "Aktive Code Reviewer",
+          "description": "Aktive revizyon ki asiste pa AI pou pull requests ak merge requests."
+        },
+        "inviteTeam": {
+          "title": "Envite ekip ou",
+          "description": "Mete manm ekip yo nan òganizasyon an pou yo ka kolabore nan Kilo."
+        }
+      },
+      "done": "Etap fini",
+      "connectSourceControlAction": "Lye kontwòl sous",
+      "enableCodeReviewerAction": "Aktive",
+      "enableCodeReviewerFailed": "Nou pa t ka aktive Code Reviewer.",
+      "inviteTeamAction": "Envite",
+      "completedTitle": "Òganizasyon ou pare",
+      "completedDescription": "Ou fini {{completed}} sou {{total}} etap konfigirasyon.",
+      "openOrganization": "Louvri òganizasyon",
+      "errorTitle": "Pa t ka verifye konfigirasyon òganizasyon an",
+      "errorDescription": "Asire ou konekte epi eseye ankò."
     }
   },
   "authErrors": {

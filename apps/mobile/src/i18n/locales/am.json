@@ -3863,6 +3863,38 @@
       "processingBlocked": "ሂደቱ ታግዷል",
       "processingNeedsReview": "ሂደቱ ግምገማ ይፈልጋል",
       "retryHint": "የKilo Pass ሁኔታን ለመጫን እንደገና ይሞክራል።"
+    },
+    "setup": {
+      "title": "የድርጅት ማዋቀር",
+      "reopenTitle": "የድርጅት ማዋቀርን ያጠናቅቁ",
+      "progressLabel": "የማስጀመሪያ ሂደት",
+      "progressDescription": "ድርጅትዎን ለማዘጋጀት እነዚህን ደረጃዎች ያጠናቅቁ።",
+      "progressCompleteDescription": "ሁሉም የማዋቀሪያ ደረጃዎች ተጠናቅቀዋል።",
+      "progressA11y": "{{completed}} ከ{{total}} ደረጃዎች ተጠናቅቀዋል",
+      "steps": {
+        "sourceControl": {
+          "title": "የምንጭ ቁጥጥርን ያገናኙ",
+          "description": "Kilo ከማከማቻዎችዎ ጋር እንዲሰራ GitHubን ያገናኙ።"
+        },
+        "codeReviewer": {
+          "title": "Code Reviewerን ያብሩ",
+          "description": "ለመሳብ ጥያቄዎች እና ለማዋሃድ ጥያቄዎች በAI የተደገፉ ግምገማዎችን ያንቁ።"
+        },
+        "inviteTeam": {
+          "title": "ቡድንዎን ይጋብዙ",
+          "description": "የቡድን አባላትን ወደ ድርጅቱ ያምጡ እንዲሁም በKilo ውስጥ አብረው እንዲሰሩ ያድርጉ።"
+        }
+      },
+      "done": "የተጠናቀቀ ደረጃ",
+      "connectSourceControlAction": "የምንጭ ቁጥጥርን ያገናኙ",
+      "enableCodeReviewerAction": "ያብሩ",
+      "enableCodeReviewerFailed": "Code Reviewerን ማብራት አልተቻለም።",
+      "inviteTeamAction": "ይጋብዙ",
+      "completedTitle": "ድርጅትዎ ዝግጁ ነው",
+      "completedDescription": "ከ{{total}} የማዋቀሪያ ደረጃዎች {{completed}} አጠናቅቀዋል።",
+      "openOrganization": "ድርጅቱን ይክፈቱ",
+      "errorTitle": "የድርጅት ማዋቀርን መፈተሽ አልተቻለም",
+      "errorDescription": "መገናኘትዎን ያረጋግጡ እና እንደገና ይሞክሩ።"
     }
   },
   "authErrors": {

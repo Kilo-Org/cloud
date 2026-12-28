@@ -3863,6 +3863,38 @@
       "processingBlocked": "Töötlemine blokeeritud",
       "processingNeedsReview": "Töötlemine vajab ülevaatamist",
       "retryHint": "Proovib Kilo Passi oleku laadimist uuesti."
+    },
+    "setup": {
+      "title": "Organisatsiooni seadistamine",
+      "reopenTitle": "Lõpeta organisatsiooni seadistamine",
+      "progressLabel": "Kasutuselevõtu edenemine",
+      "progressDescription": "Täida need sammud, et organisatsioon ette valmistada.",
+      "progressCompleteDescription": "Kõik seadistamise sammud on lõpetatud.",
+      "progressA11y": "{{completed}}/{{total}} sammu lõpetatud",
+      "steps": {
+        "sourceControl": {
+          "title": "Ühenda lähtekoodihaldus",
+          "description": "Ühenda GitHub, et Kilo saaks sinu hoidlatega töötada."
+        },
+        "codeReviewer": {
+          "title": "Lülita Code Reviewer sisse",
+          "description": "Luba tehisintellekti abiga ülevaated tõmbe- ja ühendamistaotlustele."
+        },
+        "inviteTeam": {
+          "title": "Kutsu oma meeskond",
+          "description": "Too meeskonnakaaslased organisatsiooni, et nad saaksid Kilos koostööd teha."
+        }
+      },
+      "done": "Lõpetatud samm",
+      "connectSourceControlAction": "Ühenda lähtekoodihaldus",
+      "enableCodeReviewerAction": "Lülita sisse",
+      "enableCodeReviewerFailed": "Code Reviewerit ei õnnestunud sisse lülitada.",
+      "inviteTeamAction": "Kutsu",
+      "completedTitle": "Sinu organisatsioon on valmis",
+      "completedDescription": "Sa lõpetasid {{completed}} seadistamise sammu {{total}}-st.",
+      "openOrganization": "Ava organisatsioon",
+      "errorTitle": "Organisatsiooni seadistust ei õnnestunud kontrollida",
+      "errorDescription": "Veendu, et oled ühendatud, ja proovi uuesti."
     }
   },
   "authErrors": {

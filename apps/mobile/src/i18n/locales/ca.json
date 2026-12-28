@@ -3933,6 +3933,38 @@
       "processingNeedsReview": "Cal revisar el processament",
       "retryHint": "Torna a provar de carregar l'estat de Kilo Pass.",
       "paidSeat_many": "{{displayCount}} llicències de pagament"
+    },
+    "setup": {
+      "title": "Configuració de l'organització",
+      "reopenTitle": "Acaba la configuració de l'organització",
+      "progressLabel": "Progrés d'incorporació",
+      "progressDescription": "Completa aquests passos per preparar la teva organització.",
+      "progressCompleteDescription": "Tots els passos de configuració estan completats.",
+      "progressA11y": "{{completed}} de {{total}} passos completats",
+      "steps": {
+        "sourceControl": {
+          "title": "Connecta el control de versions",
+          "description": "Connecta GitHub perquè Kilo pugui treballar amb els teus repositoris."
+        },
+        "codeReviewer": {
+          "title": "Activa el revisor de codi",
+          "description": "Activa revisions assistides per IA per a les sol·licituds d'extracció i de fusió."
+        },
+        "inviteTeam": {
+          "title": "Convida el teu equip",
+          "description": "Incorpora companys d'equip a l'organització perquè puguin col·laborar a Kilo."
+        }
+      },
+      "done": "Pas completat",
+      "connectSourceControlAction": "Enllaça el control de versions",
+      "enableCodeReviewerAction": "Activa",
+      "enableCodeReviewerFailed": "No s'ha pogut activar el revisor de codi.",
+      "inviteTeamAction": "Convida",
+      "completedTitle": "La teva organització està a punt",
+      "completedDescription": "Has completat {{completed}} de {{total}} passos de configuració.",
+      "openOrganization": "Obre l'organització",
+      "errorTitle": "No s'ha pogut comprovar la configuració de l'organització",
+      "errorDescription": "Assegura't que tens connexió i torna-ho a provar."
     }
   },
   "authErrors": {

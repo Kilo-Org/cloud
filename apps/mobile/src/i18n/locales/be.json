@@ -4003,6 +4003,38 @@
       "retryHint": "Паўтарае загрузку статусу Kilo Pass.",
       "paidSeat_few": "{{displayCount}} аплачаныя месцы",
       "paidSeat_many": "{{displayCount}} аплачаных месцаў"
+    },
+    "setup": {
+      "title": "Наладка арганізацыі",
+      "reopenTitle": "Завяршыць наладку арганізацыі",
+      "progressLabel": "Прагрэс адаптацыі",
+      "progressDescription": "Выканайце гэтыя крокі, каб падрыхтаваць вашу арганізацыю.",
+      "progressCompleteDescription": "Усе крокі наладкі выкананы.",
+      "progressA11y": "Выканана {{completed}} з {{total}} крокаў",
+      "steps": {
+        "sourceControl": {
+          "title": "Падключыць кантроль версій",
+          "description": "Падключыце GitHub, каб Kilo мог працаваць з вашымі рэпазіторыямі."
+        },
+        "codeReviewer": {
+          "title": "Уключыць Code Reviewer",
+          "description": "Уключыце агляды з падтрымкай ШІ для pull-запытаў і merge-запытаў."
+        },
+        "inviteTeam": {
+          "title": "Запрасіць каманду",
+          "description": "Дадайце калегаў у арганізацыю, каб яны маглі супрацоўнічаць у Kilo."
+        }
+      },
+      "done": "Выкананы крок",
+      "connectSourceControlAction": "Звязаць кантроль версій",
+      "enableCodeReviewerAction": "Уключыць",
+      "enableCodeReviewerFailed": "Не ўдалося ўключыць Code Reviewer.",
+      "inviteTeamAction": "Запрасіць",
+      "completedTitle": "Ваша арганізацыя гатова",
+      "completedDescription": "Вы выканалі {{completed}} з {{total}} крокаў наладкі.",
+      "openOrganization": "Адкрыць арганізацыю",
+      "errorTitle": "Не ўдалося праверыць наладку арганізацыі",
+      "errorDescription": "Пераканайцеся, што вы падключаны, і паспрабуйце яшчэ раз."
     }
   },
   "authErrors": {

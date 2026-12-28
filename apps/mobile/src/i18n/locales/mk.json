@@ -3863,6 +3863,38 @@
       "processingBlocked": "Обработката е блокирана",
       "processingNeedsReview": "Потребна е проверка на обработката",
       "retryHint": "Повторно се обидува да го вчита статусот на Kilo Pass."
+    },
+    "setup": {
+      "title": "Поставување на организацијата",
+      "reopenTitle": "Завршете го поставувањето на организацијата",
+      "progressLabel": "Напредок на воведувањето",
+      "progressDescription": "Завршете ги овие чекори за да ја подготвите вашата организација.",
+      "progressCompleteDescription": "Сите чекори од поставувањето се завршени.",
+      "progressA11y": "{{completed}} од {{total}} чекори се завршени",
+      "steps": {
+        "sourceControl": {
+          "title": "Поврзете контрола на изворниот код",
+          "description": "Поврзете GitHub за да може Kilo да работи со вашите репозиториуми."
+        },
+        "codeReviewer": {
+          "title": "Вклучете Code Reviewer",
+          "description": "Овозможете прегледи потпомогнати од AI за pull барања и merge барања."
+        },
+        "inviteTeam": {
+          "title": "Поканете го вашиот тим",
+          "description": "Вклучете колеги во организацијата за да можат да соработуваат во Kilo."
+        }
+      },
+      "done": "Завршен чекор",
+      "connectSourceControlAction": "Поврзете контрола на изворниот код",
+      "enableCodeReviewerAction": "Вклучи",
+      "enableCodeReviewerFailed": "Не успеа вклучувањето на Code Reviewer.",
+      "inviteTeamAction": "Поканете",
+      "completedTitle": "Вашата организација е подготвена",
+      "completedDescription": "Завршивте {{completed}} од {{total}} чекори од поставувањето.",
+      "openOrganization": "Отворете ја организацијата",
+      "errorTitle": "Не можеше да се провери поставувањето на организацијата",
+      "errorDescription": "Проверете дали сте поврзани и обидете се повторно."
     }
   },
   "authErrors": {

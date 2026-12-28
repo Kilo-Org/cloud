@@ -3863,6 +3863,38 @@
       "processingBlocked": "A feldolgozás blokkolva",
       "processingNeedsReview": "A feldolgozás felülvizsgálatot igényel",
       "retryHint": "Újra megpróbálja betölteni a Kilo Pass állapotát."
+    },
+    "setup": {
+      "title": "Szervezet beállítása",
+      "reopenTitle": "Szervezet beállításának befejezése",
+      "progressLabel": "Első beállítás előrehaladása",
+      "progressDescription": "Végezd el ezeket a lépéseket a szervezeted előkészítéséhez.",
+      "progressCompleteDescription": "Minden beállítási lépés kész.",
+      "progressA11y": "{{completed}} / {{total}} lépés kész",
+      "steps": {
+        "sourceControl": {
+          "title": "Forráskezelés csatlakoztatása",
+          "description": "Csatlakoztasd a GitHubot, hogy a Kilo a tárolóiddal dolgozhasson."
+        },
+        "codeReviewer": {
+          "title": "Code Reviewer bekapcsolása",
+          "description": "AI-támogatású ellenőrzések engedélyezése pull requestekhez és merge requestekhez."
+        },
+        "inviteTeam": {
+          "title": "Hívd meg a csapatodat",
+          "description": "Hozd be a csapattársaidat a szervezetbe, hogy együttműködhessenek a Kilóban."
+        }
+      },
+      "done": "Befejezett lépés",
+      "connectSourceControlAction": "Forráskezelés összekapcsolása",
+      "enableCodeReviewerAction": "Bekapcsolás",
+      "enableCodeReviewerFailed": "Nem sikerült bekapcsolni a Code Reviewert.",
+      "inviteTeamAction": "Meghívás",
+      "completedTitle": "A szervezeted készen áll",
+      "completedDescription": "{{completed}} / {{total}} beállítási lépést teljesítettél.",
+      "openOrganization": "Szervezet megnyitása",
+      "errorTitle": "Nem sikerült ellenőrizni a szervezet beállítását",
+      "errorDescription": "Győződj meg róla, hogy csatlakozva vagy, és próbáld újra."
     }
   },
   "authErrors": {

@@ -3863,6 +3863,38 @@
       "processingBlocked": "Ukucutshungulwa kuvinjiwe",
       "processingNeedsReview": "Ukucutshungulwa kudinga ukuhlolwa",
       "retryHint": "Iphinda izame ukulayisha isimo se-Kilo Pass."
+    },
+    "setup": {
+      "title": "Ukusethwa kwenhlangano",
+      "reopenTitle": "Qedela ukusethwa kwenhlangano",
+      "progressLabel": "Inqubekela phambili yokungeniswa",
+      "progressDescription": "Qedela lezi zinyathelo ukuze ulungiselele inhlangano yakho.",
+      "progressCompleteDescription": "Zonke izinyathelo zokusethwa ziqediwe.",
+      "progressA11y": "{{completed}} kwezinyathelo ezingu-{{total}} ziqediwe",
+      "steps": {
+        "sourceControl": {
+          "title": "Xhuma ukulawulwa komthombo",
+          "description": "Xhuma i-GitHub ukuze i-Kilo ikwazi ukusebenza namakhosombe akho."
+        },
+        "codeReviewer": {
+          "title": "Vula i-Code Reviewer",
+          "description": "Nika amandla ukubuyekezwa okusizwa yi-AI kwezicelo zokudonsa nezicelo zokuhlanganisa."
+        },
+        "inviteTeam": {
+          "title": "Mema ithimba lakho",
+          "description": "Letha amalungu ethimba enhlangano ukuze bakwazi ukusebenzisana ku-Kilo."
+        }
+      },
+      "done": "Isinyathelo esiqediwe",
+      "connectSourceControlAction": "Xhuma ukulawulwa komthombo",
+      "enableCodeReviewerAction": "Vula",
+      "enableCodeReviewerFailed": "Akukwazekanga ukuvula i-Code Reviewer.",
+      "inviteTeamAction": "Mema",
+      "completedTitle": "Inhlangano yakho isilungele",
+      "completedDescription": "Uqedile {{completed}} kwezinyathelo zokusethwa ezingu-{{total}}.",
+      "openOrganization": "Vula inhlangano",
+      "errorTitle": "Akukwazekanga ukuhlola ukusethwa kwenhlangano",
+      "errorDescription": "Qiniseka ukuthi uxhumekile bese uzama futhi."
     }
   },
   "authErrors": {

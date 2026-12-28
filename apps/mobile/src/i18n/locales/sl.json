@@ -4003,6 +4003,38 @@
       "retryHint": "Znova poskusi naložiti stanje naročnine Kilo Pass.",
       "paidSeat_two": "{{displayCount}} plačani uporabniški mesti",
       "paidSeat_few": "{{displayCount}} plačana uporabniška mesta"
+    },
+    "setup": {
+      "title": "Nastavitev organizacije",
+      "reopenTitle": "Dokončajte nastavitev organizacije",
+      "progressLabel": "Napredek uvajanja",
+      "progressDescription": "Dokončajte te korake, da pripravite svojo organizacijo.",
+      "progressCompleteDescription": "Vsi koraki nastavitve so končani.",
+      "progressA11y": "Končanih {{completed}} od {{total}} korakov",
+      "steps": {
+        "sourceControl": {
+          "title": "Povežite nadzor izvorne kode",
+          "description": "Povežite GitHub, da bo Kilo lahko delal z vašimi repozitoriji."
+        },
+        "codeReviewer": {
+          "title": "Vklopite Code Reviewer",
+          "description": "Omogočite preglede s pomočjo umetne inteligence za pull in merge zahteve."
+        },
+        "inviteTeam": {
+          "title": "Povabite svojo ekipo",
+          "description": "Pridružite sodelavce organizaciji, da bodo lahko sodelovali v Kilu."
+        }
+      },
+      "done": "Končan korak",
+      "connectSourceControlAction": "Poveži nadzor izvorne kode",
+      "enableCodeReviewerAction": "Vklopi",
+      "enableCodeReviewerFailed": "Ni bilo mogoče vklopiti Code Reviewer.",
+      "inviteTeamAction": "Povabi",
+      "completedTitle": "Vaša organizacija je pripravljena",
+      "completedDescription": "Končali ste {{completed}} od {{total}} korakov nastavitve.",
+      "openOrganization": "Odpri organizacijo",
+      "errorTitle": "Ni bilo mogoče preveriti nastavitve organizacije",
+      "errorDescription": "Prepričajte se, da ste povezani, in poskusite znova."
     }
   },
   "authErrors": {

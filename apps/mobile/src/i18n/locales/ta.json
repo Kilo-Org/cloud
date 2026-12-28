@@ -3863,6 +3863,38 @@
       "processingBlocked": "செயலாக்கம் தடுக்கப்பட்டது",
       "processingNeedsReview": "செயலாக்கத்தை மதிப்பாய்வு செய்ய வேண்டும்",
       "retryHint": "Kilo Pass நிலையை மீண்டும் ஏற்ற முயற்சிக்கும்."
+    },
+    "setup": {
+      "title": "நிறுவன அமைப்பு",
+      "reopenTitle": "நிறுவன அமைப்பை முடிக்கவும்",
+      "progressLabel": "ஆன்போர்டிங் முன்னேற்றம்",
+      "progressDescription": "உங்கள் நிறுவனத்தைத் தயார்படுத்த இந்தப் படிகளை முடிக்கவும்.",
+      "progressCompleteDescription": "அனைத்து அமைப்புப் படிகளும் நிறைவடைந்தன.",
+      "progressA11y": "{{total}} படிகளில் {{completed}} முடிந்துவிட்டன",
+      "steps": {
+        "sourceControl": {
+          "title": "மூலக் கட்டுப்பாட்டை இணைக்கவும்",
+          "description": "Kilo உங்கள் களஞ்சியங்களுடன் பணிபுரிய GitHub-ஐ இணைக்கவும்."
+        },
+        "codeReviewer": {
+          "title": "Code Reviewer-ஐ இயக்கவும்",
+          "description": "புல் ரிக்வெஸ்ட்கள் மற்றும் மெர்ஜ் ரிக்வெஸ்ட்களுக்கான AI உதவியுடன் கூடிய மதிப்பாய்வுகளை இயக்கவும்."
+        },
+        "inviteTeam": {
+          "title": "உங்கள் குழுவை அழைக்கவும்",
+          "description": "Kilo-வில் ஒத்துழைக்கும்படி குழு உறுப்பினர்களை நிறுவனத்திற்குள் சேர்க்கவும்."
+        }
+      },
+      "done": "முடிந்த படி",
+      "connectSourceControlAction": "மூலக் கட்டுப்பாட்டை இணைக்கவும்",
+      "enableCodeReviewerAction": "இயக்கவும்",
+      "enableCodeReviewerFailed": "Code Reviewer-ஐ இயக்க முடியவில்லை.",
+      "inviteTeamAction": "அழை",
+      "completedTitle": "உங்கள் நிறுவனம் தயாராக உள்ளது",
+      "completedDescription": "{{total}} அமைப்புப் படிகளில் {{completed}} படிகளை முடித்துள்ளீர்கள்.",
+      "openOrganization": "நிறுவனத்தைத் திற",
+      "errorTitle": "நிறுவன அமைப்பைச் சரிபார்க்க முடியவில்லை",
+      "errorDescription": "இணைப்பில் இருப்பதை உறுதிசெய்து மீண்டும் முயற்சிக்கவும்."
     }
   },
   "authErrors": {

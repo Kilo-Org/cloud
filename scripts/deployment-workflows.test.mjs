@@ -2278,11 +2278,19 @@ test('one direct database gate: production holds the credential only', () => {
     'POSTGRES_URL is scoped to DB steps only'
   );
   const productionSteps = productionGate.steps;
+  const productionCheckouts = productionSteps.filter(step => step.uses === blacksmithCheckout);
   assert.equal(
-    productionSteps.filter(step => step.uses === blacksmithCheckout).length,
-    1,
-    'production keeps one checkout'
+    productionCheckouts.length,
+    2,
+    'production keeps the candidate checkout and the trusted deploy gate checkout only'
   );
+  const trustedGateCheckout = productionCheckouts[1];
+  assert.equal(trustedGateCheckout.name, 'Checkout trusted deploy gate reader');
+  assert.equal(trustedGateCheckout.if, DEPLOY_GATE_NONLEGACY_IF);
+  assert.equal(trustedGateCheckout.with.ref, '${{ github.sha }}');
+  assert.equal(trustedGateCheckout.with.path, '.deploy-gate-trusted');
+  assert.equal(trustedGateCheckout.with['fetch-depth'], 0);
+  assert.equal(trustedGateCheckout.with['persist-credentials'], false);
   assert.equal(productionSteps.filter(step => step.run === dbGateInstall).length, 1);
   const productionCheckout = productionSteps.find(step => step.uses === blacksmithCheckout);
   assert.equal(productionCheckout.with.ref, '${{ needs.check-changes.outputs.target_sha }}');

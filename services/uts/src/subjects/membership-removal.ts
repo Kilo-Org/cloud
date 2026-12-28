@@ -31,8 +31,10 @@ import {
   workSources,
   worktreeRuntimeGrants,
   worktreeRuntimeGrantRevocations,
+  workspaceSidebarGrantRevocations,
   workspaceSidebarGrants,
 } from '../db/schema';
+import { lockWorkspaceSidebarGrants } from '../exchange/workspace-grant-locks';
 import { recordThirdPartyFamilyRevocations, revokeFirstPartyGrants } from '../grants/end';
 import { enqueueBackchannelLogoutsForFamilies } from '../oauth/backchannel-logout-outbox';
 import { grantFeedCutoff } from '../grants/limits';
@@ -625,8 +627,19 @@ export async function syncMembershipRemoval(
     counts.endedSessionIngestRuntimeParents = endedParents.length;
 
     // Sidebar grants end in place; worktree runtime grants retire through their tombstone
-    // table (whose trigger publishes the feed entry) in the deferred feed phase below.
+    // table (whose trigger publishes the feed entry) in the deferred feed phase below. Take every
+    // removed grant's advisory lock in id order before the row locks so the tombstone trigger
+    // cannot invert `sidebarGrant`'s grant-lock-before-row-lock order.
     const sidebars = workspaceSidebarGrants;
+    const sidebarGrants = await tx
+      .select({ id: sidebars.id })
+      .from(sidebars)
+      .where(and(eq(sidebars.accountId, subject), eq(sidebars.orgId, orgId)))
+      .orderBy(sidebars.id);
+    await lockWorkspaceSidebarGrants(
+      tx,
+      sidebarGrants.map(row => row.id)
+    );
     const endedSidebars = await tx
       .update(sidebars)
       .set({ endedAt: sql`now()` })
@@ -640,6 +653,16 @@ export async function syncMembershipRemoval(
         tx,
         endedSidebars.map(row => systemAuditInput('ai.kilo.uts.grant.revoked', { grantId: row.id }))
       );
+    // Sidebar retirement state lives in the durable tombstone table; write every removed
+    // grant's tombstone in one set-based statement before the deferred feed phase so it
+    // survives eviction of the live rows while keeping `ended_at` for in-flight Workers.
+    await tx.execute(sql`
+      INSERT INTO ${workspaceSidebarGrantRevocations} (id, parent_binding)
+      SELECT id, parent_binding FROM ${sidebars}
+      WHERE account_id = ${subject} AND org_id = ${orgId} AND ended_at IS NOT NULL
+      ORDER BY id
+      ON CONFLICT (id) DO NOTHING
+    `);
 
     // Personal `kilo-cli` refresh grants and browser sessions can mint org-scoped access tokens
     // carrying their personal `sid` without binding the grant/session row to `orgId`. Do not

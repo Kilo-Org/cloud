@@ -48,6 +48,10 @@ export function advisoryTryLockSharedSql(namespace: AdvisoryLockNamespace, key: 
   return sql`pg_try_advisory_xact_lock_shared(${advisoryLockExpression(namespace, key)})`;
 }
 
+export function advisoryTryLockSql(namespace: AdvisoryLockNamespace, key: SQL): SQL {
+  return sql`pg_try_advisory_xact_lock(${advisoryLockExpression(namespace, key)})`;
+}
+
 /** The 32-bit `hashtext` variant used by the OIDC policy create lock. */
 export function advisoryHashLockSql(namespace: AdvisoryLockNamespace, key: SQL): SQL {
   return sql`pg_advisory_xact_lock(hashtext(${namespaceLiteral(namespace)} || ${key}))`;

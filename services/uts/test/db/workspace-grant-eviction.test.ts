@@ -209,6 +209,10 @@ describe('workspace grant TTL eviction and live-delete guards', () => {
     const fullyExpiredSidebar = await insertSidebarGrant(account, session, '-1 minute', {
       parentDeadlineOffsetSeconds: -60,
     });
+    const endedFullyExpiredSidebar = await insertSidebarGrant(account, session, '-1 minute', {
+      ended: true,
+      parentDeadlineOffsetSeconds: -60,
+    });
     const endedLiveParentSidebar = await insertSidebarGrant(account, session, '-1 minute', {
       ended: true,
       parentDeadlineOffsetSeconds: 600,
@@ -228,12 +232,25 @@ describe('workspace grant TTL eviction and live-delete guards', () => {
     );
     const sidebarRows = await owner.query<{ id: string }>(
       'SELECT id FROM uts.workspace_sidebar_grants WHERE id = ANY($1::uuid[])',
-      [[fullyExpiredSidebar, endedLiveParentSidebar, unendedLiveParentSidebar, liveSidebar]]
+      [
+        [
+          fullyExpiredSidebar,
+          endedFullyExpiredSidebar,
+          endedLiveParentSidebar,
+          unendedLiveParentSidebar,
+          liveSidebar,
+        ],
+      ]
+    );
+    const tombstones = await owner.query<{ id: string }>(
+      'SELECT id FROM uts.workspace_sidebar_grant_revocations WHERE id = ANY($1::uuid[])',
+      [[fullyExpiredSidebar, endedFullyExpiredSidebar]]
     );
     expect(worktreeRows.rows).toEqual([{ id: liveWorktree }]);
     expect(sidebarRows.rows.map(row => row.id).sort()).toEqual(
       [endedLiveParentSidebar, unendedLiveParentSidebar, liveSidebar].sort()
     );
+    expect(tombstones.rows).toEqual([{ id: endedFullyExpiredSidebar }]);
   });
 
   it('deletes unlocked expired workspace grants and skips locked rows', async () => {
@@ -284,6 +301,50 @@ describe('workspace grant TTL eviction and live-delete guards', () => {
         [lockedSidebar, eligibleSidebar],
       ]);
     }
+  });
+
+  it('skips sidebar grants whose per-grant advisory lock is held without blocking the tombstone trigger', async () => {
+    const account = await insertAccount(owner);
+    const session = await insertBrowserSession(owner, account);
+    const grantId = await insertSidebarGrant(account, session, '-1 minute', {
+      ended: true,
+      parentDeadlineOffsetSeconds: -60,
+    });
+
+    await owner.query('BEGIN');
+    try {
+      await owner.query(
+        "SELECT pg_advisory_xact_lock_shared(hashtextextended('workspace_sidebar_grant:' || $1::uuid::text, 0))",
+        [grantId]
+      );
+      const steps = await withStore(store => maintainRows(store, 'workspace_grants'));
+      expect(steps).toEqual([
+        { kind: 'worktree_runtime_grants', deleted: 0 },
+        { kind: 'workspace_sidebar_grants', deleted: 0 },
+      ]);
+      const stillLive = await owner.query(
+        `SELECT
+          (SELECT count(*)::int FROM uts.workspace_sidebar_grants WHERE id = $1) AS grants,
+          (SELECT count(*)::int FROM uts.workspace_sidebar_grant_revocations WHERE id = $1) AS tombstones`,
+        [grantId]
+      );
+      expect(stillLive.rows).toEqual([{ grants: 1, tombstones: 0 }]);
+    } finally {
+      await owner.query('ROLLBACK');
+    }
+
+    const afterRelease = await withStore(store => maintainRows(store, 'workspace_grants'));
+    expect(afterRelease).toEqual([
+      { kind: 'worktree_runtime_grants', deleted: 0 },
+      { kind: 'workspace_sidebar_grants', deleted: 1 },
+    ]);
+    const retired = await owner.query(
+      `SELECT
+        (SELECT count(*)::int FROM uts.workspace_sidebar_grants WHERE id = $1) AS grants,
+        (SELECT count(*)::int FROM uts.workspace_sidebar_grant_revocations WHERE id = $1) AS tombstones`,
+      [grantId]
+    );
+    expect(retired.rows).toEqual([{ grants: 0, tombstones: 1 }]);
   });
 
   it('allows browser_sessions ON DELETE CASCADE to remove live child workspace grants', async () => {

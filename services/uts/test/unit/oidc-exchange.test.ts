@@ -1761,6 +1761,62 @@ describe('mintForTrustPolicies OIDC verification memoization', () => {
     expect(getCalls()).toBe(4);
   });
 
+  it('logs a structured warning when a forced JWKS refresh fails and preserves the verification failure', async () => {
+    clearOidcJwksCache();
+    const issuer = 'https://oidc-refresh-fail.example.com';
+    const oldKey = await generateSigningKey('refresh-fail-1');
+    const rotatedKey = await generateSigningKey('refresh-fail-1');
+    const now = Math.floor(Date.now() / 1000);
+    const token = await signJwt({
+      keyPair: rotatedKey.keyPair,
+      kid: 'refresh-fail-1',
+      issuer,
+      subject: 'repo:acme/app:main',
+      audience: utsIssuer,
+      now,
+    });
+    let jwksRequests = 0;
+    const fetcher = (async (url: string | URL | Request) => {
+      const target = typeof url === 'string' ? url : url instanceof URL ? url.toString() : url.url;
+      if (target.endsWith('/.well-known/openid-configuration')) {
+        return Response.json({ issuer, jwks_uri: `${issuer}/jwks` });
+      }
+      jwksRequests++;
+      if (jwksRequests === 1) {
+        return new Response(JSON.stringify({ keys: [oldKey.publicJwk] }), { status: 200 });
+      }
+      return new Response('unavailable', { status: 500 });
+    }) as typeof fetch;
+    const warnSpy = vi.spyOn(console, 'warn').mockImplementation(() => {});
+
+    const result = await mintForTrustPolicies({
+      store: fakeMintStore(),
+      utsIssuer,
+      token,
+      serviceAccountId: botUserId,
+      policies: [makePolicy({ id: 'pol-refresh-fail', issuer })],
+      environment: 'production',
+      grantType: 'token_exchange',
+      verify: { requireIat: true },
+      signInferenceToken: async () => ({ status: 'signed', token: 'minted-jwt' }),
+      isServiceAccountActive: async () => 'active',
+      fetchImpl: fetcher,
+    });
+
+    expect(result).toMatchObject({ ok: false, status: 400, error: 'invalid_grant' });
+    expect(jwksRequests).toBe(2);
+    const warnings = warnSpy.mock.calls.map(([line]) => String(line));
+    expect(warnings).toHaveLength(1);
+    const warning = JSON.parse(warnings[0] ?? '{}') as Record<string, unknown>;
+    expect(warning).toMatchObject({
+      event: 'uts.oidc.jwks_refresh_failed',
+      issuer,
+      grantType: 'token_exchange',
+    });
+    expect(warning.error).toContain('HTTP 500');
+    expect(warnings[0]).not.toContain(token);
+  });
+
   it.each(['https://OIDC-DECLARED.example.com', 'https://oidc-declared.example.com:443'])(
     'mints a token whose iss matches the discovery-declared spelling %s without refreshing JWKS',
     async declaredIssuer => {

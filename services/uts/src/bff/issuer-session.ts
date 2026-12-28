@@ -216,7 +216,7 @@ export async function readIssuerBrowserSession(
         amr: browserSessions.amr,
         ssoConnectionId: browserSessions.ssoConnectionId,
         ssoOrganizationId: browserSessions.ssoOrganizationId,
-        refresh: sql<boolean>`${browserSessions.lastSeenAt} < now() - interval '5 minutes'`,
+        refresh: sql<boolean>`${browserSessions.lastSeenAt} < now() - ${browserSessionTouchInterval}`,
         hasHandle: sql<boolean>`${browserSessions.handleHash} is not null`,
       })
       .from(browserSessions)

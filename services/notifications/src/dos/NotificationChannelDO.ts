@@ -56,6 +56,7 @@ import {
 } from '../lib/dispatch-error';
 import { isStalePastAlarm, shouldReplaceAlarm } from '@kilocode/worker-utils';
 import { readNotificationsSecret } from '../secrets';
+import { parseQueueTraceContext, runWithTraceContext, type QueueTraceCarrier } from '../trace';
 
 // `pending` means badge mutation happened before an Expo attempt and must not
 // repeat. `accepted` means Expo accepted at least one push and only post-send
@@ -324,20 +325,24 @@ export class NotificationChannelDO extends DurableObject<ChannelEnv> {
     userId: string;
     organizationId: string | null;
     approvalChanged?: boolean;
+    traceContext?: QueueTraceCarrier['trace_context'];
   }): Promise<void> {
+    const traceContext = parseQueueTraceContext(params.traceContext);
     await this.withLegacyAdmission(
       async () => {
         await this.ensureMigratedFromLegacy(params.userId);
         const { userId, organizationId, approvalChanged } = params;
         // A thrown error leaves this Durable Object as an exported exception record:
         // only the fixed label crosses, never a database message with its params.
-        await withDiagnosticStage('glanceable_refresh', () =>
-          refreshGlanceableSnapshot(
-            { userId, organizationId },
-            this.ctx.storage,
-            glanceableDeliveryDeps(this.env, this.ctx),
-            Date.now,
-            { approvalChanged }
+        await runWithTraceContext(traceContext, () =>
+          withDiagnosticStage('glanceable_refresh', () =>
+            refreshGlanceableSnapshot(
+              { userId, organizationId },
+              this.ctx.storage,
+              glanceableDeliveryDeps(this.env, this.ctx, traceContext),
+              Date.now,
+              { approvalChanged }
+            )
           )
         );
       },

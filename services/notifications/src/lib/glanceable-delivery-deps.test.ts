@@ -9,6 +9,7 @@ import type * as ApnsWidgetModule from './apns-widget';
 import type * as ExpoPushModule from './expo-push';
 import { glanceableDeliveryDeps, selectWidgetTargets } from './glanceable-delivery-deps';
 import { checkWidgetGrantRevocations } from '../auth';
+import { parseTraceContext, runWithTraceContext } from '../trace';
 
 // Registration reads find no row unless a test sets `fakeDb.rows`; only the
 // provider gate and the cleanup failure label are under test.
@@ -84,6 +85,27 @@ function fakeEnv(vars: Record<string, unknown>) {
     ...vars,
   } as unknown as Env;
   return { env, expoGet, apnsGet, getBundle };
+}
+
+function snapshotEnv() {
+  return fakeEnv({
+    WORKER_ENV: 'development',
+    KILO_WEB_API_BASE_URL: 'https://app.kilo.ai',
+    STS: {
+      mintTokens: async () => ({
+        status: 'ok',
+        tokens: [
+          {
+            ...STS_WEB_GLANCEABLE_SNAPSHOT_READ,
+            status: 'issued',
+            token: 'snapshot-fixture',
+            jti: 'snapshot-fixture',
+            expiresAt: Math.floor(Date.now() / 1000) + 300,
+          },
+        ],
+      }),
+    },
+  }).env;
 }
 
 describe('glanceableDeliveryDeps activity token cleanup', () => {
@@ -844,6 +866,150 @@ describe('glanceableDeliveryDeps empty sends skip credential reads', () => {
   });
 });
 
+describe('glanceableDeliveryDeps trace context', () => {
+  afterEach(() => {
+    vi.unstubAllGlobals();
+  });
+
+  const TRACEPARENT = '00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01';
+  const OTHER_TRACEPARENT = '00-11111111111111111111111111111111-2222222222222222-01';
+
+  function captureSnapshot(traceContext?: { traceparent: string; tracestate?: string }) {
+    const requests: Headers[] = [];
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (_url: string, init: RequestInit) => {
+        requests.push(new Headers(init.headers));
+        return new Response(null, { status: 503 });
+      })
+    );
+    const deps = glanceableDeliveryDeps(snapshotEnv(), { waitUntil: vi.fn() }, traceContext);
+    return { deps, requests };
+  }
+
+  it('forwards ambient traceparent and tracestate on the snapshot fetch', async () => {
+    const { deps, requests } = captureSnapshot();
+    const trace = parseTraceContext(
+      new Headers({ traceparent: TRACEPARENT, tracestate: 'vendor=value' })
+    );
+
+    await runWithTraceContext(trace, () => deps.buildSnapshot('user-1', null));
+
+    expect(requests).toHaveLength(1);
+    expect(requests[0].get('traceparent')).toBe(TRACEPARENT);
+    expect(requests[0].get('tracestate')).toBe('vendor=value');
+  });
+
+  it('uses explicit trace context without mixing ambient tracestate', async () => {
+    const { deps, requests } = captureSnapshot({ traceparent: OTHER_TRACEPARENT });
+    const ambient = parseTraceContext(
+      new Headers({ traceparent: TRACEPARENT, tracestate: 'ambient=value' })
+    );
+
+    await runWithTraceContext(ambient, () => deps.buildSnapshot('user-1', null));
+
+    expect(requests).toHaveLength(1);
+    expect(requests[0].get('traceparent')).toBe(OTHER_TRACEPARENT);
+    expect(requests[0].has('tracestate')).toBe(false);
+  });
+
+  it('never falls back to ambient context when explicit traceparent is malformed', async () => {
+    const ambient = parseTraceContext(
+      new Headers({ traceparent: TRACEPARENT, tracestate: 'ambient=value' })
+    );
+    const malformed = [
+      'ff-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01',
+      '00-00000000000000000000000000000000-00f067aa0ba902b7-01',
+      '00-4bf92f3577b34da6a3ce929d0e0e4736-0000000000000000-01',
+      '00-zzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzz-00f067aa0ba902b7-01',
+      '00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7',
+    ];
+    for (const traceparent of malformed) {
+      const { deps, requests } = captureSnapshot({ traceparent, tracestate: 'explicit=value' });
+
+      await runWithTraceContext(ambient, () => deps.buildSnapshot('user-1', null));
+
+      expect(requests).toHaveLength(1);
+      expect(requests[0].has('traceparent')).toBe(false);
+      expect(requests[0].has('tracestate')).toBe(false);
+    }
+  });
+
+  it('drops only malformed tracestate while preserving a valid traceparent', async () => {
+    const malformedTracestate = ['', 'a'.repeat(513), 'bad\nstate', 'bad\u0001state'];
+    for (const tracestate of malformedTracestate) {
+      const { deps, requests } = captureSnapshot({ traceparent: TRACEPARENT, tracestate });
+
+      await deps.buildSnapshot('user-1', null);
+
+      expect(requests).toHaveLength(1);
+      expect(requests[0].get('traceparent')).toBe(TRACEPARENT);
+      expect(requests[0].has('tracestate')).toBe(false);
+    }
+  });
+
+  it('omits trace headers when untraced or nested in an undefined scope', async () => {
+    const { deps, requests } = captureSnapshot();
+    const ambient = parseTraceContext(
+      new Headers({ traceparent: TRACEPARENT, tracestate: 'ambient=value' })
+    );
+
+    await deps.buildSnapshot('user-1', null);
+    await runWithTraceContext(ambient, () =>
+      runWithTraceContext(undefined, () => deps.buildSnapshot('user-1', null))
+    );
+
+    expect(requests).toHaveLength(2);
+    for (const headers of requests) {
+      expect(headers.has('traceparent')).toBe(false);
+      expect(headers.has('tracestate')).toBe(false);
+    }
+  });
+
+  it('keeps concurrent ambient trace contexts isolated on a shared deps instance', async () => {
+    const captured: Array<{ traceparent: string | null; tracestate: string | null }> = [];
+    let release = () => {};
+    const gate = new Promise<void>(resolve => {
+      release = resolve;
+    });
+    let calls = 0;
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (_url: string, init: RequestInit) => {
+        const headers = new Headers(init.headers);
+        captured.push({
+          traceparent: headers.get('traceparent'),
+          tracestate: headers.get('tracestate'),
+        });
+        calls += 1;
+        if (calls === 2) release();
+        await gate;
+        return new Response(null, { status: 503 });
+      })
+    );
+    const deps = glanceableDeliveryDeps(snapshotEnv(), { waitUntil: vi.fn() });
+    const first = parseTraceContext(
+      new Headers({ traceparent: TRACEPARENT, tracestate: 'first=1' })
+    );
+    const second = parseTraceContext(
+      new Headers({ traceparent: OTHER_TRACEPARENT, tracestate: 'second=2' })
+    );
+
+    await Promise.all([
+      runWithTraceContext(first, () => deps.buildSnapshot('user-1', null)),
+      runWithTraceContext(second, () => deps.buildSnapshot('user-2', null)),
+    ]);
+
+    expect(captured).toHaveLength(2);
+    expect(captured).toEqual(
+      expect.arrayContaining([
+        { traceparent: TRACEPARENT, tracestate: 'first=1' },
+        { traceparent: OTHER_TRACEPARENT, tracestate: 'second=2' },
+      ])
+    );
+  });
+});
+
 describe('glanceableDeliveryDeps discarded response bodies', () => {
   afterEach(() => {
     vi.unstubAllGlobals();
@@ -859,27 +1025,6 @@ describe('glanceableDeliveryDeps discarded response bodies', () => {
         cancelled.push(label);
       },
     });
-  }
-
-  function snapshotEnv() {
-    return fakeEnv({
-      WORKER_ENV: 'development',
-      KILO_WEB_API_BASE_URL: 'https://app.kilo.ai',
-      STS: {
-        mintTokens: async () => ({
-          status: 'ok',
-          tokens: [
-            {
-              ...STS_WEB_GLANCEABLE_SNAPSHOT_READ,
-              status: 'issued',
-              token: 'snapshot-fixture',
-              jti: 'snapshot-fixture',
-              expiresAt: Math.floor(Date.now() / 1000) + 300,
-            },
-          ],
-        }),
-      },
-    }).env;
   }
 
   it('cancels the body of a non-2xx answer and keeps the failed read', async () => {

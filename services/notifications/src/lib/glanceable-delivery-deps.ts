@@ -20,6 +20,12 @@ import { deliverableRows, utsGrantLiveness, type DeliveryGrantRow } from './deli
 import { sendPushNotifications, type ExpoPushMessage } from './expo-push';
 import type { GlanceableDeliveryDeps, IosActivityToken } from './glanceable-delivery';
 import { sessionCardSourceSchema, sessionLiveUpdateExpoMessage } from './session-card-delivery';
+import {
+  currentTraceContext,
+  parseQueueTraceContext,
+  traceHeaders,
+  type QueueTraceCarrier,
+} from '../trace';
 
 const deliveryExtrasSchema = z.object({
   liveActivitySnapshot: z.record(z.string(), z.unknown()).optional(),
@@ -113,7 +119,8 @@ export function glanceableDeliveryDeps(
   env: Env & {
     STS?: BundleBinding & MintBinding;
   },
-  ctx: SecretsExecutionContext
+  ctx: SecretsExecutionContext,
+  traceContext?: QueueTraceCarrier['trace_context']
 ): GlanceableDeliveryDeps {
   let db: ReturnType<typeof getWorkerDb> | undefined;
   const getDbForCall = () => (db ??= getWorkerDb(env.HYPERDRIVE.connectionString));
@@ -297,6 +304,9 @@ export function glanceableDeliveryDeps(
 
   return {
     buildSnapshot: async (userId, organizationId) => {
+      const activeTrace = parseQueueTraceContext(
+        traceContext !== undefined ? traceContext : currentTraceContext()
+      );
       const baseUrl = env.KILO_WEB_API_BASE_URL;
       if (!baseUrl) {
         console.warn('KILO_WEB_API_BASE_URL missing; skipping glanceable aggregate delivery');
@@ -328,6 +338,7 @@ export function glanceableDeliveryDeps(
             headers: {
               accept: 'application/json',
               'content-type': 'application/json',
+              ...traceHeaders(activeTrace),
               [credential.header]: credential.value,
             },
             body: JSON.stringify({ userId, organizationId }),

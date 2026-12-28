@@ -76,6 +76,7 @@ import { diagnosticMessageAcrossRpc, withDiagnosticStage } from './lib/diagnosti
 import { dispatchInternalPushCore } from './lib/internal-dispatch-push';
 import { pruneNotificationHistory } from './lib/notification-history-prune';
 import { queue } from './queue-consumer';
+import { parseTraceContext, runWithTraceContext, toQueueTraceCarrier } from './trace';
 import {
   logCredentialRefused,
   logSecretUnavailable,
@@ -427,7 +428,12 @@ app.post(NOTIFICATIONS_GLANCEABLE_REFRESH_PATH, async c => {
 
   const { userId, organizationId } = parsed.data;
   const stub = getNotificationChannelStub(c.env, userId);
-  await stub.refreshGlanceableSnapshot({ userId, organizationId });
+  const { trace_context: traceContext } = toQueueTraceCarrier(parseTraceContext(c.req.raw.headers));
+  await stub.refreshGlanceableSnapshot({
+    userId,
+    organizationId,
+    ...(traceContext === undefined ? {} : { traceContext }),
+  });
   return c.json({ ok: true });
 });
 
@@ -440,7 +446,9 @@ app.post(NOTIFICATIONS_GLANCEABLE_REFRESH_PATH, async c => {
  */
 export class NotificationsService extends WorkerEntrypoint<Env> {
   override async fetch(request: Request): Promise<Response> {
-    return app.fetch(request, this.env, this.ctx);
+    return runWithTraceContext(parseTraceContext(request.headers), () =>
+      app.fetch(request, this.env, this.ctx)
+    );
   }
 
   override async queue(batch: MessageBatch): Promise<void> {

@@ -913,29 +913,67 @@ describe('createUtsAuthGate', () => {
       resourceOriginOf: () => 'https://cloud-agent.kilosessions.ai',
       routes: { read: { scopes: [READ], tenant: 'personal' } },
       scopeRegistry: fixtureScopeRegistry({
-        [READ]: { allowedClients: [FIXTURE_CLIENT, THIRD_PARTY_CLIENTS] },
+        [READ]: {
+          allowedClients: [FIXTURE_CLIENT, THIRD_PARTY_CLIENTS],
+          thirdPartySafe: true,
+        },
       }),
     });
     const env: UserBearerEnv = { environment: 'development', feed: fixture.feed };
-    const cimdJwt = await fixture.mint({
+    const decideWithClient = async (clientId: string) => {
+      const jwt = await fixture.mint({
+        sub: 'user-1',
+        aud: AUDIENCE,
+        scope: READ,
+        client_id: clientId,
+      });
+      return gate.decide({ authorization: `Bearer ${jwt}` }, 'read', env, () => {});
+    };
+    expect(await decideWithClient('https://partner.example/oauth/client.json')).toMatchObject({
+      kind: 'admitted',
+      credential: 'access_token',
+    });
+    expect(
+      await decideWithClient(
+        'https://uts.kiloapps.io/oauth/dcr/00000000-0000-4000-8000-000000000001'
+      )
+    ).toMatchObject({ kind: 'admitted', credential: 'access_token' });
+    for (const malformed of [
+      'https://partner.example',
+      'https://alice@partner.example/oauth/client.json',
+      'https://partner.example:443/oauth/client.json',
+      'https://partner.example/oauth/client.json?x=1',
+      'https://partner.example/oauth/client.json#frag',
+      'https://PARTNER.example/oauth/client.json',
+    ]) {
+      expect(await decideWithClient(malformed)).toMatchObject({
+        kind: 'refused',
+        status: 403,
+        reason: 'client_not_allowed',
+      });
+    }
+    const unsafeGate = createUtsAuthGate({
+      resourceOriginOf: () => 'https://cloud-agent.kilosessions.ai',
+      routes: { read: { scopes: [READ], tenant: 'personal' } },
+      scopeRegistry: fixtureScopeRegistry({
+        [READ]: { allowedClients: [FIXTURE_CLIENT, THIRD_PARTY_CLIENTS] },
+      }),
+    });
+    const unsafeJwt = await fixture.mint({
       sub: 'user-1',
       aud: AUDIENCE,
       scope: READ,
       client_id: 'https://partner.example/oauth/client.json',
     });
     expect(
-      await gate.decide({ authorization: `Bearer ${cimdJwt}` }, 'read', env, () => {})
-    ).toMatchObject({ kind: 'admitted', credential: 'access_token' });
-
-    const spoofedJwt = await fixture.mint({
-      sub: 'user-1',
-      aud: AUDIENCE,
-      scope: READ,
-      client_id: THIRD_PARTY_CLIENTS,
-    });
-    expect(
-      await gate.decide({ authorization: `Bearer ${spoofedJwt}` }, 'read', env, () => {})
+      await unsafeGate.decide({ authorization: `Bearer ${unsafeJwt}` }, 'read', env, () => {})
     ).toMatchObject({ kind: 'refused', status: 403, reason: 'client_not_allowed' });
+
+    expect(await decideWithClient(THIRD_PARTY_CLIENTS)).toMatchObject({
+      kind: 'refused',
+      status: 403,
+      reason: 'client_not_allowed',
+    });
   });
 
   it('isolates PAT lookup caches across distinct lookup authorities sharing one feed and environment', async () => {

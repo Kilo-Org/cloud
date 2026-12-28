@@ -181,7 +181,18 @@ jobs:
             # upsert. Only a completed write is a baseline. Bound the history
             # scan; a missing receipt means rebuild, never assume up to date.
             api="repos/$GITHUB_REPOSITORY/actions"
-            runs=$(gh api "$api/workflows/kilo-mcp-catalog.yml/runs?event=push&branch=main&per_page=30" |
+            read_receipt() {
+              local attempt response
+              for attempt in 1 2 3; do
+                if response=$(gh api "$@"); then
+                  printf '%s\n' "$response"
+                  return 0
+                fi
+                if [[ "$attempt" == 3 ]]; then return 1; fi
+                sleep 1
+              done
+            }
+            runs=$(read_receipt "$api/workflows/kilo-mcp-catalog.yml/runs?event=push&branch=main&per_page=30" |
               jq -r --arg repo "$GITHUB_REPOSITORY" '.workflow_runs | sort_by(.run_number) | reverse[] |
                 select(.event == "push" and .head_branch == "main" and .head_repository.full_name == $repo) |
                 [.id, .head_sha] | @tsv')
@@ -195,7 +206,7 @@ jobs:
               newer=true
               while read -r id sha; do
                 if [[ "$id" == "$GITHUB_RUN_ID" ]]; then newer=false; fi
-                gh api "$api/runs/$id/jobs?filter=all&per_page=100" --paginate |
+                read_receipt "$api/runs/$id/jobs?filter=all&per_page=100" --paginate |
                   jq -sc --arg sha "$sha" --argjson newer "$newer" '
                     [.[].jobs[]] as $jobs |
                     if length == 0 or any(.[]; .total_count != ($jobs | length)) then {newer: $newer}
@@ -231,7 +242,9 @@ jobs:
             *) emit "Push base SHA is all zeros; failing closed and upserting the catalog index." true ;;
           esac
           if ! git rev-parse --verify "${base}^{tree}" > /dev/null 2>&1; then
-            git fetch --no-tags --filter=blob:none origin "$base" > /dev/null 2>&1 \
+            depth=()
+            if [[ "$GITHUB_JOB" == catalog-detect ]]; then depth=(--depth=1); fi
+            git fetch --no-tags --filter=blob:none "${depth[@]}" origin "$base" > /dev/null 2>&1 \
               || emit "Could not fetch push base $base; failing closed and upserting the catalog index." true
             git rev-parse --verify "${base}^{commit}" > /dev/null 2>&1 \
               || emit "Push base $base is unreachable; failing closed and upserting the catalog index." true
@@ -240,6 +253,21 @@ jobs:
             emit "Could not diff index inputs against $base; failing closed and upserting the catalog index." true
           fi
           if [ -z "$changed" ]; then
+            if [[ "$CI_DEPLOY_GATE" == enforce || "$CI_DEPLOY_GATE" == hold ]]; then
+              # Equal endpoints can hide a write followed by a revert if the
+              # intermediate run was deleted. Prove the whole receipt interval.
+              covers_base() {
+                local chain
+                chain=$(git rev-list --first-parent --max-count=31 HEAD) && grep -Fxq "$base" <<< "$chain"
+              }
+              if ! covers_base && [[ "$GITHUB_JOB" == catalog-detect ]]; then
+                git fetch --no-tags --filter=blob:none --depth=31 origin "$GITHUB_SHA" >/dev/null 2>&1 ||
+                  emit "Could not read the receipt interval; rebuilding." true
+              fi
+              if ! covers_base || ! touched=$(git rev-list --first-parent --max-count=1 "$base..HEAD" -- "${inputs[@]}") || [[ -n "$touched" ]]; then
+                emit "Index inputs changed or history is incomplete since the last write; rebuilding." true
+              fi
+            fi
             emit "Index inputs unchanged since $base; skipping STS mint and Vectorize upsert." false
           fi
           if [[ "$CI_DEPLOY_GATE" != enforce && "$CI_DEPLOY_GATE" != hold ]]; then
@@ -460,7 +488,7 @@ jobs:
       checksum: ${{ steps.package.outputs.checksum }}
     steps:
       # Keep catalog-prepare mirror-free end to end: its artifact feeds the
-      # OIDC-holding catalog-merge job. Two commits carry HEAD and HEAD^1. No
+      # OIDC-holding catalog-verify job. Two commits carry HEAD and HEAD^1. No
       # blob filter, for the same reason as the PR job: the whole tree is written.
       - uses: useblacksmith/checkout@41cdeedae8edb2e684ba22896a5fd2a3cb85db6b
         env:
@@ -611,11 +639,13 @@ jobs:
           compression-level: 0
           retention-days: 7
 
-  catalog-merge:
-    name: catalog + Vectorize (main)
+  catalog-verify:
+    name: Verify generated catalog and skill
     needs: [catalog-detect, catalog-prepare]
-    # The required check must report a preparation failure instead of skipping.
-    if: ${{ !cancelled() && github.event_name == 'push' && github.ref == 'refs/heads/main' }}
+    if: >-
+      github.event_name == 'push' && github.ref == 'refs/heads/main' &&
+      needs.catalog-detect.result == 'success' && needs.catalog-prepare.result == 'success' &&
+      needs.catalog-prepare.outputs.catalog == 'true'
     runs-on: ${{ vars.RUNNER_LARGE_LABEL || 'blacksmith-8vcpu-ubuntu-2404' }}
     timeout-minutes: 20
     environment:
@@ -624,17 +654,7 @@ jobs:
     permissions:
       contents: read
       id-token: write
-    outputs:
-      catalog: ${{ needs.catalog-prepare.outputs.catalog }}
-      gate: ${{ needs.catalog-detect.outputs.gate }}
-      upsert: ${{ needs.catalog-detect.outputs.upsert }}
     steps:
-      - name: Require catalog workspace preparation
-        if: >-
-          needs.catalog-detect.result != 'success' ||
-          (needs.catalog-detect.outputs.catalog == 'true' && needs.catalog-prepare.result != 'success')
-        run: exit 1
-
       - uses: useblacksmith/checkout@41cdeedae8edb2e684ba22896a5fd2a3cb85db6b
         env:
           BLACKSMITH_VM_ID: ''
@@ -710,6 +730,25 @@ jobs:
             exit 1
           fi
 
+  catalog-merge:
+    name: catalog + Vectorize (main)
+    needs: [catalog-detect, catalog-prepare, catalog-verify]
+    if: ${{ !cancelled() && github.event_name == 'push' && github.ref == 'refs/heads/main' }}
+    runs-on: ${{ vars.RUNNER_DEFAULT_LABEL || 'blacksmith-2vcpu-ubuntu-2404' }}
+    timeout-minutes: 5
+    permissions: {}
+    outputs:
+      catalog: ${{ needs.catalog-prepare.outputs.catalog }}
+      gate: ${{ needs.catalog-detect.outputs.gate }}
+      upsert: ${{ needs.catalog-detect.outputs.upsert }}
+    steps:
+      - name: Require catalog verification
+        if: >-
+          needs.catalog-detect.result != 'success' ||
+          (needs.catalog-detect.outputs.catalog == 'true' &&
+          (needs.catalog-prepare.result != 'success' || needs.catalog-verify.result != 'success'))
+        run: exit 1
+
   # The writer repeats the receipt and input checks after taking its lock.
   catalog-index-admission:
     needs: catalog-merge
@@ -761,7 +800,7 @@ jobs:
 
   # The index mints a scoped token over GitHub OIDC (policy ci-deploy-cloud-mcp-catalog: Vectorize
   # and Workers AI Read / Write); it reads no stored CLOUDFLARE_API_TOKEN. It runs after
-  # catalog-merge verifies the regenerated files, including on recovery pushes.
+  # the required result confirms drift verification, including on recovery pushes.
   catalog-index-sts:
     name: catalog Vectorize index (main)
     needs: [catalog-merge, catalog-index-admission]
@@ -951,6 +990,26 @@ jobs:
           CLOUDFLARE_API_TOKEN: ${{ steps.sts.outputs.token }}
           CLOUDFLARE_ACCOUNT_ID: e115e769bcdd4c3d66af59d3332cb394
         run: bash scripts/ci/check-catalog-workers-ai.sh
+
+      - name: Checkout trusted deploy gate reader
+        if: ${{ steps.deploy_gate_mode.outputs.gate == 'on' && steps.index_gate.outputs.needs_upsert == 'true' }}
+        uses: useblacksmith/checkout@41cdeedae8edb2e684ba22896a5fd2a3cb85db6b
+        env:
+          BLACKSMITH_VM_ID: ''
+        with:
+          ref: ${{ github.sha }}
+          path: .deploy-gate-trusted
+          fetch-depth: 0
+          filter: blob:none
+          persist-credentials: false
+
+      - name: Require deploy gate admission
+        if: ${{ steps.deploy_gate_mode.outputs.gate == 'on' && steps.index_gate.outputs.needs_upsert == 'true' }}
+        uses: ./.deploy-gate-trusted/.github/actions/require-deploy-gate # zizmor: ignore[self-repository]
+        with:
+          checkout-path: .deploy-gate-trusted
+          mode: ${{ vars.CI_DEPLOY_GATE }}
+          sha: ${{ github.sha }}
 
       - name: Upsert Vectorize index and prune removed procedures
         if: steps.index_gate.outputs.needs_upsert == 'true'

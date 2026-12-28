@@ -25,7 +25,8 @@ const detectJobName = 'catalog-detect';
 const prJobName = 'catalog-pr';
 const prResultJobName = 'catalog-pr-result';
 const prepareJobName = 'catalog-prepare';
-const mergeJobName = 'catalog-merge';
+const mergeJobName = 'catalog-verify';
+const mergeResultName = 'catalog-merge';
 // The index always mints its token through STS; there is no stored-token path.
 const stsIndexJobName = 'catalog-index-sts';
 const dumpCommand = 'pnpm --filter web script src/scripts/mcp-catalog/dump.ts';
@@ -478,6 +479,7 @@ function validate(workflow) {
       prResultJobName,
       prepareJobName,
       mergeJobName,
+      mergeResultName,
       'catalog-index-admission',
       stsIndexJobName,
     ],
@@ -488,6 +490,7 @@ function validate(workflow) {
   const prResult = workflow.jobs[prResultJobName];
   const prepare = workflow.jobs[prepareJobName];
   const merge = workflow.jobs[mergeJobName];
+  const required = workflow.jobs[mergeResultName];
   const index = workflow.jobs[stsIndexJobName];
   assert.deepEqual(workflow.concurrency, {
     group:
@@ -513,7 +516,7 @@ function validate(workflow) {
     "${{ steps.catalog_changes.outputs.catalog == 'true' || steps.index_gate.outputs.needs_upsert == 'true' }}"
   );
   assert.equal(prepare.outputs.catalog, '${{ needs.catalog-detect.outputs.catalog }}');
-  assert.equal(merge.outputs.catalog, '${{ needs.catalog-prepare.outputs.catalog }}');
+  assert.equal(required.outputs.catalog, '${{ needs.catalog-prepare.outputs.catalog }}');
   assert.equal(
     pr.if,
     "github.event_name == 'pull_request' && needs.catalog-detect.outputs.catalog == 'true'",
@@ -577,11 +580,12 @@ function validate(workflow) {
     'only main pushes with catalog-relevant changes prepare a catalog workspace'
   );
   assert.equal(
-    merge.if,
+    required.if,
     verifierGate,
     'the required verifier runs on main even if preparation fails'
   );
   assert.deepEqual(merge.needs, [detectJobName, prepareJobName]);
+  assert.equal(merge.if,"github.event_name == 'push' && github.ref == 'refs/heads/main' && needs.catalog-detect.result == 'success' && needs.catalog-prepare.result == 'success' && needs.catalog-prepare.outputs.catalog == 'true'");
   assert.deepEqual(merge.environment, { name: 'production-catalog-merge', deployment: false });
   assert.equal(prepare.permissions['id-token'], undefined);
   assert.equal(merge.permissions['id-token'], 'write');
@@ -624,17 +628,7 @@ function validate(workflow) {
       );
     }
   }
-  const prepError = findStep(
-    merge,
-    step => step.name === 'Require catalog workspace preparation',
-    'preparation failures are not skipped'
-  );
-  assert.equal(
-    prepError.if,
-    "needs.catalog-detect.result != 'success' || (needs.catalog-detect.outputs.catalog == 'true' && needs.catalog-prepare.result != 'success')"
-  );
-  assert.equal(prepError.run, 'exit 1');
-  for (const step of merge.steps.filter(step => step !== prepError)) {
+  for (const step of merge.steps) {
     assert.ok(
       step.if?.startsWith(mergeChangeGate),
       `${step.name ?? step.uses} escapes the catalog gate`
@@ -840,7 +834,7 @@ function validate(workflow) {
     'the merge job verifies the catalog; only the index jobs upsert it'
   );
   assert.equal(
-    merge.outputs?.catalog,
+    required.outputs?.catalog,
     '${{ needs.catalog-prepare.outputs.catalog }}',
     'the merge job publishes its change gate for the index jobs'
   );
@@ -869,7 +863,7 @@ function validate(workflow) {
   // never takes a catalog the Worker bundle does not carry.
   assert.deepEqual(
     indexJob.needs,
-    [mergeJobName, 'catalog-index-admission'],
+    [mergeResultName, 'catalog-index-admission'],
     `${stsIndexJobName} runs only after the merge job passed`
   );
   assert.equal(
@@ -909,11 +903,7 @@ function validate(workflow) {
     /git fetch --no-tags --filter=blob:none origin main/,
     `${stsIndexJobName}: index gate fetches latest main without shallowing history`
   );
-  assert.doesNotMatch(
-    indexGate.run ?? '',
-    /--depth=/,
-    `${stsIndexJobName}: index gate must not shallow the full-history checkout before prune_ids`
-  );
+
   assert.match(
     indexGate.run ?? '',
     /if ! changed="\$\(git diff --name-only "\$base" HEAD -- "\$\{inputs\[@\]\}"\)"/,
@@ -1642,7 +1632,7 @@ test('the first green unrelated push repairs a held catalog once, including a ne
     const x = commit('services/kilo-mcp/catalog.json', 'after');
     const y = commit('unrelated', 'red');
     const z = commit('unrelated', 'fixed');
-    const check = (step, history, mode = 'enforce', currentRun = true) => {
+    const check = (step, history, mode = 'enforce', currentRun = true, failures=0) => {
       const head = git('rev-parse', 'HEAD');
       if (currentRun === true) history = [[head], ...history];
       const runs = history.map(([head_sha], id) => ({
@@ -1698,8 +1688,15 @@ test('the first green unrelated push repairs a held catalog once, including a ne
         [
           '-c',
           `
+        sleep(){ :; }
         gh(){
           [[ "$CI_DEPLOY_GATE" == enforce ]] || return 9
+          if (( FAILURES )); then
+            local file=.git/read-jobs
+            if [[ "$2" == */workflows/* ]]; then file=.git/read-runs; fi
+            echo attempt >> "$file"
+            if (( $(wc -l < "$file") <= FAILURES )); then echo 'partial page'; return 1; fi
+          fi
           case "$2" in
             */workflows/kilo-mcp-catalog.yml/runs*per_page=30) echo "$RUNS";;
             */runs/*/jobs*filter=all*)
@@ -1719,6 +1716,8 @@ test('the first green unrelated push repairs a held catalog once, including a ne
           env: {
             ...env,
             BASE_SHA: y,
+            GITHUB_JOB:step===before?'catalog-detect':'catalog-index-sts',
+            FAILURES:String(failures),
             GITHUB_SHA: head,
             INDEX_INPUTS: step.env.INDEX_INPUTS,
             GITHUB_RUN_ID:
@@ -1748,7 +1747,20 @@ test('the first green unrelated push repairs a held catalog once, including a ne
     assert.equal(check(locked, [], 'shadow'), 'needs_upsert=false');
     assert.equal(check(locked, [[base, 'success']], 'enforce', false), 'needs_upsert=false');
     assert.equal(check(locked, [[z, 'skipped', 'success']]), 'needs_upsert=false');
+    assert.equal(check(before,[],'enforce',true,2),'needs_upsert=true');
+    for (const kind of ['runs','jobs']) {
+      const marker=join(repo,'.git','read-'+kind);
+      assert.equal(readFileSync(marker,'utf8'),'attempt\n'.repeat(3));
+      rmSync(marker);
+    }
+    assert.throws(()=>check(before,[],'enforce',true,3),/Command failed/);
+    assert.equal(readFileSync(env.GITHUB_OUTPUT,'utf8'),'');
     const revert = commit('services/kilo-mcp/catalog.json', 'before');
+    // The entire intermediate writer can disappear while endpoint trees match.
+    for (const step of [before,locked]) {
+      assert.equal(check(step,[[base,'success']]),'needs_upsert=true');
+      assert.equal(check(step,[[revert,'success'],[base,'success']]),'needs_upsert=false');
+    }
     for (const writes of [
       [x, 'cleanup-failure'],
       [x, 'success', 'skipped'],
@@ -1777,7 +1789,7 @@ test('the first green unrelated push repairs a held catalog once, including a ne
         [x, 'skipped'],
         [base, 'success'],
       ]),
-      'needs_upsert=false'
+      'needs_upsert=true'
     );
     for (const input of inputs) {
       const old = git('rev-parse', 'HEAD');

@@ -1,8 +1,16 @@
+import { execFileSync } from 'node:child_process';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
 import { localDatabaseUrl } from '../../scripts/e2e-store';
-import { localAdminUrl } from '../../scripts/local-postgres';
+import {
+  DEFAULT_UTS_PG_PORT,
+  LOCAL_ADMIN_DATABASE,
+  LOCAL_ADMIN_HOST,
+  LOCAL_ADMIN_PASSWORD,
+  LOCAL_ADMIN_USER,
+  localAdminUrl,
+} from '../../scripts/local-postgres';
 
 /**
  * The end-to-end scripts connect `pg` as the local admin and app logins. `pg` takes TLS and other
@@ -77,5 +85,48 @@ describe('scripts/signin-e2e.ts database URL', () => {
     const source = readFileSync(join(process.cwd(), 'scripts', 'signin-e2e.ts'), 'utf8');
     expect(source).toContain("localDatabaseUrl('UTS_E2E_ADMIN_URL')");
     expect(source).not.toContain('z.url().parse(process.env.UTS_E2E_ADMIN_URL)');
+  });
+});
+
+describe('scripts/local-postgres.env', () => {
+  it('matches the TypeScript local admin defaults when sourced by bash', () => {
+    const output = execFileSync(
+      'bash',
+      [
+        '-c',
+        'source scripts/local-postgres.env && printf "%s|%s|%s|%s|%s" "$LOCAL_ADMIN_HOST" "$LOCAL_ADMIN_DATABASE" "$LOCAL_ADMIN_USER" "$LOCAL_ADMIN_PASSWORD" "$DEFAULT_UTS_PG_PORT"',
+      ],
+      { cwd: process.cwd(), encoding: 'utf8' }
+    );
+    expect(output).toBe(
+      [
+        LOCAL_ADMIN_HOST,
+        LOCAL_ADMIN_DATABASE,
+        LOCAL_ADMIN_USER,
+        LOCAL_ADMIN_PASSWORD,
+        DEFAULT_UTS_PG_PORT,
+      ].join('|')
+    );
+  });
+
+  it('is sourced by local-db.sh and migration-gate.sh without hardcoded defaults', () => {
+    const lines = (path: string[]) =>
+      readFileSync(join(process.cwd(), ...path), 'utf8')
+        .split('\n')
+        .map(line => line.replace(/(^|\s)#.*$/, '').trim())
+        .filter(Boolean);
+    for (const path of [
+      ['scripts', 'local-db.sh'],
+      ['test', 'migration-gate.sh'],
+    ]) {
+      const source = lines(path);
+      expect(source.some(line => /^(?:source|\.)\s+\S*local-postgres\.env["']?$/.test(line))).toBe(
+        true
+      );
+      const body = source.join('\n');
+      expect(body).not.toContain(LOCAL_ADMIN_USER);
+      expect(body).not.toContain(LOCAL_ADMIN_PASSWORD);
+      expect(body).not.toContain(String(DEFAULT_UTS_PG_PORT));
+    }
   });
 });

@@ -1678,6 +1678,22 @@
         "majority": "Většinové",
         "majorityDescription": "Zablokuje sloučení, jen když většina specialistů nahlásí kritický problém."
       }
+    },
+    "compute": {
+      "description": "Vyberte stroj, na kterém se každá kontrola kódu spouští. Výchozí nastavení Kilo používá vyhrazený výpočetní výkon pro kontroly.",
+      "kiloDefaultDescription": "Vyhrazený výpočetní výkon Kilo pro kontroly",
+      "loading": "Načítání možností výpočetního výkonu…",
+      "empty": "Pro kontroly kódu nejsou k dispozici žádné alokace výpočetního výkonu.",
+      "error": "Nepodařilo se načíst možnosti výpočetního výkonu.",
+      "unavailableSavedTitle": "Uložená alokace výpočetního výkonu není k dispozici",
+      "unavailableSavedDescription": "Vyberte výchozí nastavení Kilo nebo jinou alokaci a poté uložte.",
+      "readOnly": "Výpočetní výkon mohou měnit pouze vlastníci organizace, správci a správci fakturace.",
+      "reasons": {
+        "hosted": "Velikosti kontejnerů hostovaných v Kilo nejsou pro kontroly kódu k dispozici. Vyberte výchozí nastavení Kilo nebo alokaci BYOC.",
+        "unsupportedProvider": "Tento poskytovatel výpočetního výkonu není pro kontroly kódu k dispozici. Vyberte výchozí nastavení Kilo nebo podporovanou alokaci BYOC.",
+        "disabled": "Výběr výpočetního výkonu není pro tuto organizaci povolen",
+        "notOffered": "Tato alokace výpočetního výkonu již není nabízena"
+      }
     }
   },
   "securityAgent": {

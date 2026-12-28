@@ -1618,6 +1618,22 @@
         "majority": "Koʻpchilik",
         "majorityDescription": "Birlashtirishni faqat mutaxassislarning koʻpchiligi jiddiy muammoni xabar qilganda toʻsadi."
       }
+    },
+    "compute": {
+      "description": "Har bir kod ko'rib chiqish qaysi mashinada ishlashini tanlang. Kilo standarti maxsus ko'rib chiqish hisoblash resursidan foydalanadi.",
+      "kiloDefaultDescription": "Kilo uchun maxsus ko'rib chiqish hisoblash resursi",
+      "loading": "Hisoblash variantlari yuklanmoqda…",
+      "empty": "Kod ko'rib chiqish uchun hisoblash ajratmalari mavjud emas.",
+      "error": "Hisoblash variantlarini yuklab bo'lmadi.",
+      "unavailableSavedTitle": "Saqlangan hisoblash ajratmasi mavjud emas",
+      "unavailableSavedDescription": "Kilo standartini yoki boshqa ajratmani tanlang, so'ng saqlang.",
+      "readOnly": "Hisoblashni faqat tashkilot egalari, administratorlar va hisob-kitob menejerlari o'zgartira oladi.",
+      "reasons": {
+        "hosted": "Kilo tomonidan joylashtirilgan konteyner o'lchamlari kod ko'rib chiqish uchun mavjud emas. Kilo standartini yoki BYOC ajratmasini tanlang.",
+        "unsupportedProvider": "Bu hisoblash provayderi kod ko'rib chiqish uchun mavjud emas. Kilo standartini yoki qo'llab-quvvatlanadigan BYOC ajratmasini tanlang.",
+        "disabled": "Bu tashkilot uchun hisoblash tanlash yoqilmagan",
+        "notOffered": "Bu hisoblash ajratmasi endi taklif etilmaydi"
+      }
     }
   },
   "securityAgent": {

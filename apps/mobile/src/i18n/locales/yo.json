@@ -1594,6 +1594,22 @@
         "majority": "Ọ̀pọ̀ jù",
         "majorityDescription": "Ń dènà àkópọ̀ kìkì nígbà tí ọ̀pọ̀ àwọn akọ́ṣẹ́mọṣọ́ bá sọ àbùkù tó le jù."
       }
+    },
+    "compute": {
+      "description": "Yan ẹ̀rọ tí àtúnyẹ̀wò kóòdù kọ̀ọ̀kan yóò ṣiṣẹ́ lórí. Ìpìlẹ̀ Kilo ń lo ìṣirò àtúnyẹ̀wò àkànṣe.",
+      "kiloDefaultDescription": "Ìṣirò àtúnyẹ̀wò Kilo àkànṣe",
+      "loading": "Ń gbé àwọn àṣàyàn ìṣirò wọlé…",
+      "empty": "Kò sí àwọn ìpín ìṣirò tó wà fún àwọn àtúnyẹ̀wò kóòdù.",
+      "error": "A kò lè gbé àwọn àṣàyàn ìṣirò wọlé.",
+      "unavailableSavedTitle": "Ìpín ìṣirò tí a fi pamọ́ kò wà",
+      "unavailableSavedDescription": "Yan ìpìlẹ̀ Kilo tàbí ìpín mìíràn, lẹ́yìn náà fi pamọ́.",
+      "readOnly": "Àwọn olówó ẹgbẹ́, alábójútó, àti olùṣàkóso ìsanwó nìkan lè yí ìṣirò padà.",
+      "reasons": {
+        "hosted": "Àwọn ìwọ̀n kọ́ńtẹ́nà tí Kilo ń gbà kò wà fún àwọn àtúnyẹ̀wò kóòdù. Yan ìpìlẹ̀ Kilo tàbí ìpín BYOC.",
+        "unsupportedProvider": "Olùpèsè ìṣirò yìí kò wà fún àwọn àtúnyẹ̀wò kóòdù. Yan ìpìlẹ̀ Kilo tàbí ìpín BYOC tí a ṣe àtìlẹ́yìn fún.",
+        "disabled": "A kò mú ìyàn ìṣirò ṣiṣẹ́ fún ẹgbẹ́ yìí",
+        "notOffered": "A kò tún pèsè ìpín ìṣirò yìí mọ́"
+      }
     }
   },
   "securityAgent": {

@@ -1618,6 +1618,22 @@
         "majority": "Majorite",
         "majorityDescription": "Bloke fizyon an sèlman lè pifò espesyalis rapòte yon pwoblèm kritik."
       }
+    },
+    "compute": {
+      "description": "Chwazi machin chak revizyon kòd ap kouri sou li. Kilo default itilize konpitè revizyon dedye a.",
+      "kiloDefaultDescription": "Kompitè revizyon Kilo dedye",
+      "loading": "Ap chaje opsyon konpitè yo…",
+      "empty": "Pa gen okenn alokasyon konpitè ki disponib pou revizyon kòd.",
+      "error": "Nou pa t ka chaje opsyon konpitè yo.",
+      "unavailableSavedTitle": "Alokasyon konpitè ki anrejistre a pa disponib",
+      "unavailableSavedDescription": "Chwazi Kilo default oswa yon lòt alokasyon, epi anrejistre.",
+      "readOnly": "Se sèlman pwopriyetè òganizasyon yo, admin yo ak jesyonè fakti yo ki ka chanje konpitè.",
+      "reasons": {
+        "hosted": "Gwosè kontenè ki ebèje pa Kilo yo pa disponib pou revizyon kòd. Chwazi Kilo default oswa yon alokasyon BYOC.",
+        "unsupportedProvider": "Founisè konpitè sa a pa disponib pou revizyon kòd. Chwazi Kilo default oswa yon alokasyon BYOC ki sipòte.",
+        "disabled": "Seleksyon konpitè pa aktive pou òganizasyon sa a",
+        "notOffered": "Alokasyon konpitè sa a pa ofri ankò"
+      }
     }
   },
   "securityAgent": {

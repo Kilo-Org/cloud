@@ -1,5 +1,6 @@
 /* eslint-disable max-lines -- One reviewer overview: each read state (loading, connect, error, ready) returns its own surface, and the ready branch's row config is the picker call plus the toggle wiring. */
 import { type Href } from 'expo-router';
+import { useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { View } from 'react-native';
 import { ActivityIndicator } from '@/components/ui/activity-indicator';
@@ -8,6 +9,7 @@ import Animated, { FadeIn, LinearTransition } from 'react-native-reanimated';
 import { openModelPicker } from '@/components/agents/model-selector';
 import { ActionRequiredBanner } from '@/components/code-reviewer/action-required-banner';
 import { BitbucketOverview } from '@/components/code-reviewer/bitbucket-overview';
+import { ComputePickerSheet } from '@/components/code-reviewer/compute-picker-sheet';
 import {
   buildOverviewRows,
   resolveRowOnPress,
@@ -27,6 +29,7 @@ import { Text } from '@/components/ui/text';
 import { Bot, ScrollText } from '@/components/ui/icons';
 import { TabScreenScrollView } from '@/components/tab-screen';
 import { PLATFORM_CAPABILITIES, type ReviewerPlatform } from '@/lib/code-reviewer-config';
+import { savedReviewComputeLabel, shouldShowReviewComputeRow } from '@/lib/code-reviewer-compute';
 import { canConnectProvider } from '@/lib/code-reviewer-status';
 import { STATE_ACTION_CLASS } from '@/lib/a11y/tap-target';
 import { SCREEN_BODY_CLASS } from '@/lib/layout';
@@ -36,9 +39,11 @@ import { selectReducedMotionEntrance, useMotionPolicy } from '@/lib/a11y/motion'
 import { useQueryBodyState } from '@/lib/hooks/use-query-body-state';
 import {
   classifyProviderState,
+  PERSONAL_SCOPE,
   useGitHubStatus,
   useGitLabStatus,
   useGitLabWebhookWarning,
+  useReviewComputeOptions,
   useReviewConfig,
   useReviewerPermission,
   useSaveReviewConfig,
@@ -73,6 +78,10 @@ export function PlatformOverviewScreen({
   // error with retry, or a loading state. Bitbucket renders its own overview,
   // which owns its restart, so this screen must not run a second one.
   const configBody = useQueryBodyState(config, { restartable: platform !== 'bitbucket' });
+  const computeOptions = useReviewComputeOptions(scope, platform, {
+    enabled: scope !== PERSONAL_SCOPE && config.data != null,
+  });
+  const [computePickerOpen, setComputePickerOpen] = useState(false);
 
   if (permission.status === 'error') {
     return (
@@ -203,6 +212,15 @@ export function PlatformOverviewScreen({
     });
   };
 
+  const savedAllocation = data?.sandboxAllocation ?? null;
+  const showComputeRow =
+    data != null &&
+    scope !== PERSONAL_SCOPE &&
+    shouldShowReviewComputeRow(computeOptions.data, savedAllocation);
+  const computeSubtitle =
+    savedAllocation === null
+      ? t('organization.auditLog.detail.dataCollection.followSetting')
+      : (savedReviewComputeLabel(computeOptions.data, savedAllocation) ?? savedAllocation);
   const rows =
     data == null
       ? null
@@ -226,6 +244,14 @@ export function PlatformOverviewScreen({
                   pushField('council');
                 }
               : undefined,
+          computeRow: showComputeRow
+            ? {
+                subtitle: computeSubtitle,
+                onPress: () => {
+                  setComputePickerOpen(true);
+                },
+              }
+            : undefined,
         });
 
   return (
@@ -380,6 +406,29 @@ export function PlatformOverviewScreen({
           )}
         </Animated.View>
       </TabScreenScrollView>
+      {scope !== PERSONAL_SCOPE ? (
+        <ComputePickerSheet
+          visible={computePickerOpen}
+          savedAllocation={savedAllocation}
+          value={savedAllocation}
+          capabilities={computeOptions.data}
+          isLoading={computeOptions.isLoading}
+          isError={computeOptions.isError && computeOptions.data === undefined}
+          isRetrying={computeOptions.isFetching}
+          canEdit={canEdit}
+          saving={save.isPending}
+          onSelect={allocation => {
+            setComputePickerOpen(false);
+            save.mutate({ sandboxAllocation: allocation });
+          }}
+          onRetry={() => {
+            void computeOptions.refetch();
+          }}
+          onClose={() => {
+            setComputePickerOpen(false);
+          }}
+        />
+      ) : null}
     </View>
   );
 }

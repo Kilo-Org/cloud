@@ -112,9 +112,8 @@ export function redirectSystemPath({
     if (loginFixture) return loginFixture;
     // Dev-only chat conversation in a fixed state (`dev/chat-fixture/<state>`).
     const chatFixture = /(?:^|\/)dev\/chat-fixture\/([a-z]+)\/?(?:[?#].*)?$/.exec(path);
-    if (chatFixture) {
-      return `/(app)/chat-fixture?state=${chatFixture[1]}`;
-    }
+    // eslint-disable-next-line curly -- keep the dev redirect dense within the file's line budget
+    if (chatFixture) return `/(app)/chat-fixture?state=${chatFixture[1]}`;
     // Dev-only: open a Security Agent screen as its group's only route
     // (`kiloapp:///dev/security-agent-single-route-fixture/<scope>/<route…>`).
     const singleRouteFixture = securityAgentSingleRouteFixtureRoute(path);
@@ -336,6 +335,10 @@ export function redirectSystemPath({
       }
       return `/(auth)/child-session-callback-fixture${query ? `?${query}` : ''}`;
     }
+    // Dev-only Code Reviewer compute picker states (`kiloapp:///dev/code-reviewer-compute-fixture/<state>`).
+    const computeFixture = /dev\/code-reviewer-compute-fixture\/([a-z]+)/.exec(path);
+    // eslint-disable-next-line curly -- keep the dev redirect dense within the file's line budget
+    if (computeFixture) return `/(auth)/code-reviewer-compute-fixture?state=${computeFixture[1]}`;
     // Dev-only Coding Plans list states (`kiloapp:///dev/coding-plans-fixture?state=happy`
     // or `.../coding-plans-fixture/<state>`): the fixture renders each fixed answer state.
     const codingPlansFixture =

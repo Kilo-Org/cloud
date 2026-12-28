@@ -1618,6 +1618,22 @@
         "majority": "Maro an'isa",
         "majorityDescription": "Manakana ny fampiraisana ihany raha ny ankamaroan'ny manam-pahaizana no mitatitra olana mafy."
       }
+    },
+    "compute": {
+      "description": "Fidio ny milina hanatanterahana ny fanamarinana kaody tsirairay. Ny Kilo default dia mampiasa ny kajy natokana ho an'ny fanamarinana.",
+      "kiloDefaultDescription": "Kajy natokana ho an'ny fanamarinana ao amin'ny Kilo",
+      "loading": "Mampiditra ny safidy kajy…",
+      "empty": "Tsy misy fizarana kajy azo ampiasaina ho an'ny fanamarinana kaody.",
+      "error": "Tsy nety nampidirina ny safidy kajy.",
+      "unavailableSavedTitle": "Tsy azo ampiasaina ny fizarana kajy voatahiry",
+      "unavailableSavedDescription": "Fidio ny Kilo default na fizarana hafa, dia tehirizo.",
+      "readOnly": "Ireo tompon'ny fikambanana, mpitantana ary mpitantana faktiora ihany no afaka manova ny kajy.",
+      "reasons": {
+        "hosted": "Tsy misy ny haben'ny kaontenera omen'ny Kilo ho an'ny fanamarinana kaody. Fidio ny Kilo default na fizarana BYOC.",
+        "unsupportedProvider": "Tsy azo ampiasaina ho an'ny fanamarinana kaody ity mpamatsy kajy ity. Fidio ny Kilo default na fizarana BYOC tohanana.",
+        "disabled": "Tsy mbola voavelana ho an'ity fikambanana ity ny fifidianana kajy",
+        "notOffered": "Tsy atolotra intsony ity fizarana kajy ity"
+      }
     }
   },
   "securityAgent": {

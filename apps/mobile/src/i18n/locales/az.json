@@ -1618,6 +1618,22 @@
         "majority": "Əksəriyyət",
         "majorityDescription": "Birləşdirməni yalnız mütəxəssislərin əksəriyyəti kritik problem bildirdikdə bloklayır."
       }
+    },
+    "compute": {
+      "description": "Hər kod yoxlamasının işləyəcəyi maşını seç. Kilo standartı yoxlama üçün ayrılmış hesablamadan istifadə edir.",
+      "kiloDefaultDescription": "Kilo üçün ayrılmış yoxlama hesablaması",
+      "loading": "Hesablama seçimləri yüklənir…",
+      "empty": "Kod yoxlamaları üçün əlçatan hesablama ayrılması yoxdur.",
+      "error": "Hesablama seçimləri yüklənə bilmədi.",
+      "unavailableSavedTitle": "Saxlanılmış hesablama ayrılması əlçatan deyil",
+      "unavailableSavedDescription": "Kilo standartını və ya başqa ayrılmanı seç, sonra yadda saxla.",
+      "readOnly": "Hesablamanı yalnız təşkilat sahibləri, administratorlar və hesablaşma menecerləri dəyişə bilər.",
+      "reasons": {
+        "hosted": "Kilo-da yerləşdirilən konteyner ölçüləri kod yoxlamaları üçün əlçatan deyil. Kilo standartını və ya BYOC ayrılmasını seç.",
+        "unsupportedProvider": "Bu hesablama provayderi kod yoxlamaları üçün əlçatan deyil. Kilo standartını və ya dəstəklənən BYOC ayrılmasını seç.",
+        "disabled": "Bu təşkilat üçün hesablama seçimi aktivləşdirilməyib",
+        "notOffered": "Bu hesablama ayrılması artıq təklif edilmir"
+      }
     }
   },
   "securityAgent": {

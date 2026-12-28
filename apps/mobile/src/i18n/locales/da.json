@@ -1618,6 +1618,22 @@
         "majority": "Flertal",
         "majorityDescription": "Blokerer kun sammenfletningen, når de fleste specialister rapporterer et kritisk problem."
       }
+    },
+    "compute": {
+      "description": "Vælg den maskine, hver kodegennemgang kører på. Kilo-standard bruger den dedikerede compute til kodegennemgang.",
+      "kiloDefaultDescription": "Dedikeret Kilo-gennemgangscompute",
+      "loading": "Indlæser computemuligheder…",
+      "empty": "Der er ingen tilgængelige compute-tildelinger til kodegennemgange.",
+      "error": "Computemulighederne kunne ikke indlæses.",
+      "unavailableSavedTitle": "Den gemte compute-tildeling er ikke tilgængelig",
+      "unavailableSavedDescription": "Vælg Kilo-standard eller en anden tildeling, og gem derefter.",
+      "readOnly": "Kun organisationsejere, administratorer og faktureringsansvarlige kan ændre compute.",
+      "reasons": {
+        "hosted": "Kilo-hostede containerstørrelser er ikke tilgængelige til kodegennemgange. Vælg Kilo-standard eller en BYOC-tildeling.",
+        "unsupportedProvider": "Denne compute-udbyder er ikke tilgængelig til kodegennemgange. Vælg Kilo-standard eller en understøttet BYOC-tildeling.",
+        "disabled": "Computevalg er ikke aktiveret for denne organisation",
+        "notOffered": "Denne compute-tildeling tilbydes ikke længere"
+      }
     }
   },
   "securityAgent": {

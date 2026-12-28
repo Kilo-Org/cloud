@@ -13,7 +13,9 @@ import { CODE_REVIEW_ACTION_REQUIRED_REASONS } from '@kilocode/app-shared/code-r
 import { SUPPORT_EMAIL } from '@kilocode/app-shared/support';
 
 import { i18n } from '@/i18n';
+import { type ReviewComputeCapabilities } from '@/lib/code-reviewer-compute';
 
+import { ComputePickerSheet } from './compute-picker-sheet';
 import { PlatformOverviewScreen } from './platform-overview-screen';
 import { ProviderConnectState } from './provider-connect-state';
 
@@ -71,6 +73,17 @@ const openPicker = vi.hoisted(() => vi.fn());
 
 const councilEntry = vi.hoisted(() => ({ available: false }));
 
+const computeOptions = vi.hoisted(() => ({
+  data: undefined as ReviewComputeCapabilities | undefined,
+  isLoading: false,
+  isError: false,
+  isFetching: false,
+  refetch: vi.fn(),
+}));
+const computeHookCalls = vi.hoisted(
+  () => [] as { scope: string; platform: string; options?: { enabled?: boolean } }[]
+);
+
 /** Every row the screen handed the row primitive, in render order. */
 const configureRows = vi.hoisted(
   () => [] as { title?: string; subtitle?: string; onPress?: () => void }[]
@@ -87,6 +100,7 @@ vi.mock('react-native', () => ({
   Platform: { OS: 'ios' },
   useColorScheme: () => 'light',
   View: 'View',
+  ScrollView: 'ScrollView',
   Switch: 'Switch',
   Pressable: 'Pressable',
   ActivityIndicator: 'ActivityIndicator',
@@ -165,6 +179,12 @@ vi.mock('@/components/platform-error-screen', () => ({
   },
 }));
 vi.mock('@/components/screen-header', () => ({ ScreenHeader: () => null }));
+vi.mock('@/components/sheet-header', () => ({ SheetHeader: 'SheetHeader' }));
+vi.mock('@/components/ui/sheet', () => ({
+  Sheet: (props: { visible?: boolean; children?: unknown }) =>
+    props.visible === true ? props.children : null,
+}));
+vi.mock('@/components/ui/choice-row', () => ({ ChoiceRow: 'ChoiceRow' }));
 vi.mock('@/components/ui/preference-row', () => ({
   PreferenceRow: () => null,
 }));
@@ -178,6 +198,7 @@ vi.mock('@/components/ui/icons', () => ({
   GitMerge: 'GitMerge',
   MessageSquareText: 'MessageSquareText',
   ScrollText: 'ScrollText',
+  Server: 'Server',
   ShieldCheck: 'ShieldCheck',
   Users: 'Users',
 }));
@@ -238,6 +259,10 @@ vi.mock('@/lib/hooks/use-code-reviewer', () => ({
     };
   },
   useGitLabWebhookWarning: () => ({ hasWebhookSyncWarning: webhookWarning.shown }),
+  useReviewComputeOptions: (scope: string, platform: string, options?: { enabled?: boolean }) => {
+    computeHookCalls.push({ scope, platform, options });
+    return computeOptions;
+  },
   useReviewConfig: () => config,
   useReviewerPermission: () => permission,
   useSaveReviewConfig: () => saveMutation,
@@ -273,6 +298,7 @@ function makeConfig(over: Record<string, unknown> = {}) {
     selectedRepositoryIds: [],
     repositoryModelOverrides: [],
     disableReviewMd: false,
+    sandboxAllocation: null,
     actionRequired: null,
     ...over,
   };
@@ -399,6 +425,12 @@ beforeEach(() => {
   openPicker.mockClear();
   councilEntry.available = false;
   configureRows.length = 0;
+  computeOptions.data = undefined;
+  computeOptions.isLoading = false;
+  computeOptions.isError = false;
+  computeOptions.isFetching = false;
+  computeOptions.refetch.mockClear();
+  computeHookCalls.length = 0;
 });
 
 describe('PlatformOverviewScreen provider status gating', () => {
@@ -926,6 +958,197 @@ describe('PlatformOverviewScreen rows entrance', () => {
     const renderer = await render();
 
     expect(rowsContainer(renderer)?.props.entering).toBeDefined();
+  });
+});
+
+const OFFERED_COMPUTE: ReviewComputeCapabilities = {
+  enabled: true,
+  options: [
+    {
+      allocation: {
+        provider: { id: 'aws-ec2', account: 'byoc' },
+        instanceType: 'c7i.large',
+      },
+    },
+  ],
+};
+
+type SheetProps = Parameters<typeof ComputePickerSheet>[0];
+
+async function renderComputeSheet(overrides: Partial<SheetProps> = {}) {
+  const onSelect = vi.fn<SheetProps['onSelect']>();
+  const onRetry = vi.fn<SheetProps['onRetry']>();
+  const onClose = vi.fn<SheetProps['onClose']>();
+  const ref: { current: TestRenderer.ReactTestRenderer | undefined } = { current: undefined };
+  await act(async () => {
+    ref.current = TestRenderer.create(
+      createElement(ComputePickerSheet, {
+        visible: true,
+        savedAllocation: null,
+        value: null,
+        capabilities: OFFERED_COMPUTE,
+        isLoading: false,
+        isError: false,
+        canEdit: true,
+        onSelect,
+        onRetry,
+        onClose,
+        ...overrides,
+      })
+    );
+    await Promise.resolve();
+  });
+  const renderer = ref.current;
+  if (!renderer) {
+    throw new Error('renderer was not created');
+  }
+  const choiceRows = () => renderer.root.findAllByType('ChoiceRow' as never);
+  return { renderer, choiceRows, onSelect, onRetry, onClose };
+}
+
+describe('PlatformOverviewScreen compute selection', () => {
+  it('never shows the Compute row on a personal scope and disables the offers read', async () => {
+    config.data = makeConfig();
+    computeOptions.data = OFFERED_COMPUTE;
+
+    const renderer = await render('personal');
+
+    expect(computeHookCalls.at(-1)?.options?.enabled).toBe(false);
+    expect(configureRows.some(row => row.title === 'Compute')).toBe(false);
+    renderer.unmount();
+  });
+
+  it('hides the Compute row when no offer exists and nothing is saved', async () => {
+    config.data = makeConfig();
+    computeOptions.data = { enabled: true, options: [] };
+
+    const renderer = await render('org-1');
+
+    expect(computeHookCalls.at(-1)?.options?.enabled).toBe(true);
+    expect(configureRows.some(row => row.title === 'Compute')).toBe(false);
+    renderer.unmount();
+  });
+
+  it('shows the saved allocation label on the organization Compute row', async () => {
+    config.data = makeConfig({ sandboxAllocation: 'aws-ec2-4g' });
+    computeOptions.data = OFFERED_COMPUTE;
+
+    const renderer = await render('org-1');
+
+    const row = configureRows.find(candidate => candidate.title === 'Compute');
+    expect(row?.subtitle).toBe('AWS EC2 · 2 vCPU · 4 GiB');
+    renderer.unmount();
+  });
+
+  it('keeps an unavailable saved allocation row so an admin can clear it to default', async () => {
+    config.data = makeConfig({ sandboxAllocation: 'aws-ec2-8g' });
+    computeOptions.data = { enabled: false, options: [] };
+
+    const renderer = await render('org-1');
+    const row = configureRows.find(candidate => candidate.title === 'Compute');
+    expect(row?.subtitle).toBe('aws-ec2-8g');
+
+    act(() => {
+      row?.onPress?.();
+    });
+    const rows = renderer.root.findAllByType('ChoiceRow' as never);
+    const defaultRow = rows.find(
+      candidate =>
+        candidate.props.label ===
+        i18n.t('organization.auditLog.detail.dataCollection.followSetting')
+    );
+    const savedRow = rows.find(candidate => candidate.props.label === 'aws-ec2-8g');
+    expect(savedRow?.props.disabled).toBe(true);
+    expect(defaultRow?.props.disabled).toBe(false);
+
+    await press(defaultRow as TestRenderer.ReactTestInstance);
+    expect(saveMutation.mutate).toHaveBeenCalledWith({ sandboxAllocation: null });
+    renderer.unmount();
+  });
+
+  it('disables the row press for a member who cannot edit', async () => {
+    permission.canEdit = false;
+    config.data = makeConfig({ sandboxAllocation: 'aws-ec2-4g' });
+    computeOptions.data = OFFERED_COMPUTE;
+
+    const renderer = await render('org-1');
+
+    const row = configureRows.find(candidate => candidate.title === 'Compute');
+    expect(row).toBeDefined();
+    expect(row?.onPress).toBeUndefined();
+    renderer.unmount();
+  });
+});
+
+describe('ComputePickerSheet states', () => {
+  it('shows a loading state', async () => {
+    const { renderer, choiceRows } = await renderComputeSheet({
+      capabilities: undefined,
+      isLoading: true,
+    });
+    expect(collectText(renderer.toJSON())).toContain(i18n.t('codeReviewer.compute.loading'));
+    expect(choiceRows()).toHaveLength(0);
+    renderer.unmount();
+  });
+
+  it('shows an empty state when no review-capable offer exists', async () => {
+    const { renderer, choiceRows } = await renderComputeSheet({
+      capabilities: { enabled: true, options: [] },
+    });
+    expect(collectText(renderer.toJSON())).toContain(i18n.t('codeReviewer.compute.empty'));
+    expect(choiceRows()).toHaveLength(0);
+    renderer.unmount();
+  });
+
+  it('shows an error state with retry', async () => {
+    const { renderer, choiceRows, onRetry } = await renderComputeSheet({
+      capabilities: undefined,
+      isError: true,
+    });
+    expect(collectText(renderer.toJSON())).toContain(i18n.t('codeReviewer.compute.error'));
+    const retry = renderer.root
+      .findAllByType('Pressable' as never)
+      .find(node => node.props.accessibilityLabel === i18n.t('common.retry'));
+    expect(retry).toBeDefined();
+    await press(retry as TestRenderer.ReactTestInstance);
+    expect(onRetry).toHaveBeenCalledTimes(1);
+    expect(choiceRows()).toHaveLength(0);
+    renderer.unmount();
+  });
+
+  it('lists Kilo default and offered allocations and reports the selection', async () => {
+    const { renderer, choiceRows, onSelect } = await renderComputeSheet();
+    const rows = choiceRows();
+    expect(rows.map(row => row.props.label)).toEqual(['Kilo default', 'AWS EC2 · 2 vCPU · 4 GiB']);
+    await press(rows[1] as TestRenderer.ReactTestInstance);
+    expect(onSelect).toHaveBeenCalledWith('aws-ec2-4g');
+    await press(rows[0] as TestRenderer.ReactTestInstance);
+    expect(onSelect).toHaveBeenLastCalledWith(null);
+    renderer.unmount();
+  });
+
+  it('surfaces an unavailable saved allocation and lets it clear to default', async () => {
+    const { renderer, choiceRows, onSelect } = await renderComputeSheet({
+      savedAllocation: 'aws-ec2-8g',
+      value: 'aws-ec2-8g',
+    });
+    const texts = collectText(renderer.toJSON());
+    expect(texts).toContain(i18n.t('codeReviewer.compute.unavailableSavedTitle'));
+    expect(texts).toContain(i18n.t('codeReviewer.compute.reasons.notOffered'));
+    const rows = choiceRows();
+    const savedRow = rows.find(row => row.props.label === 'aws-ec2-8g');
+    expect(savedRow?.props.disabled).toBe(true);
+    const defaultRow = rows.find(row => row.props.label === 'Kilo default');
+    expect(defaultRow).toBeDefined();
+    await press(defaultRow as TestRenderer.ReactTestInstance);
+    expect(onSelect).toHaveBeenCalledWith(null);
+    renderer.unmount();
+  });
+
+  it('disables every selection row when the reader cannot edit', async () => {
+    const { renderer, choiceRows } = await renderComputeSheet({ canEdit: false });
+    expect(choiceRows().every(row => row.props.disabled === true)).toBe(true);
+    renderer.unmount();
   });
 });
 

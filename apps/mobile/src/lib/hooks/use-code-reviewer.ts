@@ -152,6 +152,26 @@ export function useGitLabRepositories(scope: string, enabled: boolean) {
 }
 
 /**
+ * Review compute offers for an organization's Code Reviewer settings. Personal
+ * scopes have no compute selection and must never issue this request.
+ */
+export function useReviewComputeOptions(
+  scope: string,
+  platform: ReviewerPlatform,
+  { enabled = true }: { enabled?: boolean } = {}
+) {
+  const trpc = useTRPC();
+  return useQuery({
+    ...trpc.organizations.cloudAgentNext.getSandboxSelectionOptions.queryOptions({
+      organizationId: scope,
+      repositoryType: platform,
+      capability: 'review',
+    }),
+    enabled: enabled && !isPersonal(scope),
+  });
+}
+
+/**
  * Single source for both getReviewConfig query-options branches. Keeping the
  * real personal platform while disabled lets reads, cache readers, and writes
  * share one query key on supported platforms; only the unsupported personal
@@ -693,6 +713,9 @@ export function useSaveReviewConfig(scope: string, platform: ReviewerPlatform) {
       // these two keys are pulled out here and forwarded on the org branch only.
       council: rawCouncil,
       councilEnabledRepositoryIds: rawCouncilEnabledRepositoryIds,
+      // The review compute allocation is organization-only: the personal PATCH
+      // procedure does not accept it, so forward it on the org branch only.
+      sandboxAllocation: rawSandboxAllocation,
       ...restPatch
     } = patch;
     // The personal schema only accepts numeric repository IDs (bitbucket, the
@@ -747,6 +770,9 @@ export function useSaveReviewConfig(scope: string, platform: ReviewerPlatform) {
           ...(rawCouncil !== undefined ? { council: rawCouncil } : {}),
           ...(rawCouncilEnabledRepositoryIds !== undefined
             ? { councilEnabledRepositoryIds: rawCouncilEnabledRepositoryIds }
+            : {}),
+          ...(rawSandboxAllocation !== undefined
+            ? { sandboxAllocation: rawSandboxAllocation }
             : {}),
           ...gitlabAutoConfigure,
         });

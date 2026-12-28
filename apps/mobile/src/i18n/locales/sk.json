@@ -1678,6 +1678,22 @@
         "majority": "Väčšina",
         "majorityDescription": "Zablokuje zlúčenie len vtedy, keď väčšina špecialistov nahlási kritický problém."
       }
+    },
+    "compute": {
+      "description": "Vyberte stroj, na ktorom sa každá kontrola kódu spúšťa. Predvolené nastavenie Kilo používa vyhradenú výpočtovú kapacitu na kontroly.",
+      "kiloDefaultDescription": "Vyhradená výpočtová kapacita Kilo na kontroly",
+      "loading": "Načítavajú sa možnosti výpočtovej kapacity…",
+      "empty": "Pre kontroly kódu nie sú dostupné žiadne pridelenia výpočtovej kapacity.",
+      "error": "Možnosti výpočtovej kapacity sa nepodarilo načítať.",
+      "unavailableSavedTitle": "Uložené pridelenie výpočtovej kapacity nie je dostupné",
+      "unavailableSavedDescription": "Vyberte predvolené nastavenie Kilo alebo iné pridelenie a potom uložte.",
+      "readOnly": "Výpočtovú kapacitu môžu meniť iba vlastníci organizácie, správcovia a správcovia fakturácie.",
+      "reasons": {
+        "hosted": "Veľkosti kontajnerov hostované v Kilo nie sú pre kontroly kódu dostupné. Vyberte predvolené nastavenie Kilo alebo pridelenie BYOC.",
+        "unsupportedProvider": "Tento poskytovateľ výpočtovej kapacity nie je pre kontroly kódu dostupný. Vyberte predvolené nastavenie Kilo alebo podporované pridelenie BYOC.",
+        "disabled": "Výber výpočtovej kapacity nie je pre túto organizáciu povolený",
+        "notOffered": "Toto pridelenie výpočtovej kapacity sa už neponúka"
+      }
     }
   },
   "securityAgent": {

@@ -1618,6 +1618,22 @@
         "majority": "Meirihluti",
         "majorityDescription": "Hindrar sameininguna aðeins þegar meirihluti sérfræðinga tilkynnir alvarlegt vandamál."
       }
+    },
+    "compute": {
+      "description": "Veldu vélina sem hver kóðarýni keyrir á. Sjálfgefin stilling Kilo notar sérstakt reikniafl fyrir yfirferð.",
+      "kiloDefaultDescription": "Sérstakt reikniafl Kilo fyrir yfirferð",
+      "loading": "Hleður valkostum fyrir reikniafl…",
+      "empty": "Engar úthlutanir reikniafls eru tiltækar fyrir kóðarýni.",
+      "error": "Ekki tókst að hlaða valkostum fyrir reikniafl.",
+      "unavailableSavedTitle": "Vistuð úthlutun reikniafls er ekki tiltæk",
+      "unavailableSavedDescription": "Veldu sjálfgefna stillingu Kilo eða aðra úthlutun og vistaðu síðan.",
+      "readOnly": "Aðeins eigendur, stjórnendur og reikningsstjórar samtaka geta breytt reikniafli.",
+      "reasons": {
+        "hosted": "Stærðir gáma sem Kilo hýsir eru ekki tiltækar fyrir kóðarýni. Veldu sjálfgefna stillingu Kilo eða BYOC-úthlutun.",
+        "unsupportedProvider": "Þessi reikniaflsveitandi er ekki tiltækur fyrir kóðarýni. Veldu sjálfgefna stillingu Kilo eða studda BYOC-úthlutun.",
+        "disabled": "Val á reikniafli er ekki virkt fyrir þessi samtök",
+        "notOffered": "Þessi úthlutun reikniafls er ekki lengur í boði"
+      }
     }
   },
   "securityAgent": {

@@ -1593,6 +1593,22 @@
         "majority": "Ọtụtụ",
         "majorityDescription": "Na-egbochi njikọta naanị mgbe ọtụtụ ndị ọkachamara kọrọ nsogbu dị oké njọ."
       }
+    },
+    "compute": {
+      "description": "Họrọ igwe nke nyocha koodu ọ bụla na-agba na ya. Ndabere Kilo na-eji kọmputa nyocha ahaziri iche.",
+      "kiloDefaultDescription": "Kọmputa nyocha Kilo ahaziri iche",
+      "loading": "Na-ebudata nhọrọ kọmputa…",
+      "empty": "Enweghị ekenye kọmputa ọ bụla dị maka nyocha koodu.",
+      "error": "Enweghị ike ibudata nhọrọ kọmputa.",
+      "unavailableSavedTitle": "Ekenye kọmputa echekwara adịghị",
+      "unavailableSavedDescription": "Họrọ ndabere Kilo ma ọ bụ ekenye ọzọ, wee chekwaa.",
+      "readOnly": "Naanị ndị nwe otu, ndị nchịkwa, na ndị njikwa ụgwọ nwere ike ịgbanwe kọmputa.",
+      "reasons": {
+        "hosted": "Nha akpa ndị Kilo na-akwado adịghị maka nyocha koodu. Họrọ ndabere Kilo ma ọ bụ ekenye BYOC.",
+        "unsupportedProvider": "Onye na-enye kọmputa a adịghị maka nyocha koodu. Họrọ ndabere Kilo ma ọ bụ ekenye BYOC a na-akwado.",
+        "disabled": "Enweghị ike ịhọrọ kọmputa maka otu a",
+        "notOffered": "A naghịzi enye ekenye kọmputa a"
+      }
     }
   },
   "securityAgent": {

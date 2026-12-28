@@ -21,6 +21,7 @@ vi.mock('@/components/ui/icons', () => ({
   Gauge: 'Gauge',
   MessageSquareText: 'MessageSquareText',
   ScrollText: 'ScrollText',
+  Server: 'Server',
   ShieldCheck: 'ShieldCheck',
 }));
 
@@ -95,6 +96,34 @@ describe('buildOverviewRows model label', () => {
     expect(modelSubtitle(makeConfig({ modelSlug: 'deepseek/deepseek-v4.1-flash-1017' }), [])).toBe(
       'deepseek v4.1 flash 1017'
     );
+  });
+});
+
+describe('buildOverviewRows compute row', () => {
+  it('uses the organization compute row when supplied and omits it otherwise', () => {
+    const config = makeConfig();
+    const withoutCompute = buildOverviewRows({
+      data: config,
+      capabilities,
+      models: [],
+      modelsLoading: false,
+      onOpenModelPicker: () => undefined,
+    });
+    expect(withoutCompute.some(row => row.field === 'compute')).toBe(false);
+
+    const onPress = () => undefined;
+    const withCompute = buildOverviewRows({
+      data: config,
+      capabilities,
+      models: [],
+      modelsLoading: false,
+      onOpenModelPicker: () => undefined,
+      computeRow: { subtitle: 'AWS EC2 · 2 vCPU · 4 GiB', onPress },
+    });
+    const row = withCompute.find(candidate => candidate.field === 'compute');
+    expect(row?.title).toBe('Compute');
+    expect(row?.subtitle).toBe('AWS EC2 · 2 vCPU · 4 GiB');
+    expect(row?.onPress).toBe(onPress);
   });
 });
 

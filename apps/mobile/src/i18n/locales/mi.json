@@ -1618,6 +1618,22 @@
         "majority": "Nuinga",
         "majorityDescription": "Ka ārai i te whakakotahitanga ina pūrongohia e te nuinga o ngā mātanga he take tino kino anake."
       }
+    },
+    "compute": {
+      "description": "Kōwhiria te mīhini e whakahaerehia ai ia arotake waehere. Ka whakamahi te taunoa o Kilo i te rorohiko arotake motuhake.",
+      "kiloDefaultDescription": "Te rorohiko arotake motuhake o Kilo",
+      "loading": "Kei te uta ngā kōwhiringa rorohiko…",
+      "empty": "Kāore he whakawhiwhinga rorohiko e wātea ana mō ngā arotake waehere.",
+      "error": "Kāore i taea te uta ngā kōwhiringa rorohiko.",
+      "unavailableSavedTitle": "Kāore e wātea ana te whakawhiwhinga rorohiko kua tiakina",
+      "unavailableSavedDescription": "Kōwhiria te taunoa o Kilo, tētahi atu whakawhiwhinga rānei, kātahi ka tiaki.",
+      "readOnly": "Ko ngā kaipupuri rōpū, ngā kaiwhakahaere, me ngā kaiwhakahaere nama anake ka taea te huri i te rorohiko.",
+      "reasons": {
+        "hosted": "Kāore e wātea ana ngā rahi ipu e whakahaerehia ana e Kilo mō ngā arotake waehere. Kōwhiria te taunoa o Kilo, tētahi whakawhiwhinga BYOC rānei.",
+        "unsupportedProvider": "Kāore e wātea ana tēnei kaiwhakarato rorohiko mō ngā arotake waehere. Kōwhiria te taunoa o Kilo, tētahi whakawhiwhinga BYOC e tautokohia ana rānei.",
+        "disabled": "Kāore i te whakahohehia te kōwhiringa rorohiko mō tēnei rōpū",
+        "notOffered": "Kua kore e tukuna tēnei whakawhiwhinga rorohiko"
+      }
     }
   },
   "securityAgent": {

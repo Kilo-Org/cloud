@@ -1026,6 +1026,22 @@
         "majority": "Majorité",
         "majorityDescription": "Bloque la fusion uniquement si la plupart des spécialistes signalent un problème critique."
       }
+    },
+    "compute": {
+      "description": "Choisissez la machine sur laquelle chaque revue de code s'exécute. La valeur par défaut de Kilo utilise l'infrastructure de calcul dédiée aux revues.",
+      "kiloDefaultDescription": "Calcul dédié aux revues Kilo",
+      "loading": "Chargement des options de calcul…",
+      "empty": "Aucune allocation de calcul n'est disponible pour les revues de code.",
+      "error": "Impossible de charger les options de calcul.",
+      "unavailableSavedTitle": "Allocation de calcul enregistrée indisponible",
+      "unavailableSavedDescription": "Choisissez la valeur par défaut de Kilo ou une autre allocation, puis enregistrez.",
+      "readOnly": "Seuls les propriétaires, les administrateurs et les responsables de la facturation de l'organisation peuvent modifier le calcul.",
+      "reasons": {
+        "hosted": "Les tailles de conteneur hébergées par Kilo ne sont pas disponibles pour les revues de code. Choisissez la valeur par défaut de Kilo ou une allocation BYOC.",
+        "unsupportedProvider": "Ce fournisseur de calcul n'est pas disponible pour les revues de code. Choisissez la valeur par défaut de Kilo ou une allocation BYOC prise en charge.",
+        "disabled": "La sélection du calcul n'est pas activée pour cette organisation",
+        "notOffered": "Cette allocation de calcul n'est plus proposée"
+      }
     }
   },
   "securityAgent": {

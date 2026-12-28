@@ -1618,6 +1618,22 @@
         "majority": "Shumicë",
         "majorityDescription": "Bllokon bashkimin vetëm kur shumica e ekspertëve raporton një problem kritik."
       }
+    },
+    "compute": {
+      "description": "Zgjidh makinën në të cilën ekzekutohet çdo shqyrtim kodi. Parazgjedhja e Kilo-s përdor llogaritjen e dedikuar të shqyrtimit.",
+      "kiloDefaultDescription": "Llogaritja e dedikuar për shqyrtimet e Kilo-s",
+      "loading": "Po ngarkohen opsionet e llogaritjes…",
+      "empty": "Nuk ka alokime llogaritjeje të disponueshme për shqyrtimet e kodit.",
+      "error": "Nuk u ngarkuan opsionet e llogaritjes.",
+      "unavailableSavedTitle": "Alokimi i ruajtur i llogaritjes nuk është i disponueshëm",
+      "unavailableSavedDescription": "Zgjidh parazgjedhjen e Kilo-s ose një alokim tjetër, pastaj ruaj.",
+      "readOnly": "Vetëm pronarët, administratorët dhe menaxherët e faturimit të organizatës mund të ndryshojnë llogaritjen.",
+      "reasons": {
+        "hosted": "Madhësitë e kontejnerëve të hostuar nga Kilo nuk janë të disponueshme për shqyrtimet e kodit. Zgjidh parazgjedhjen e Kilo-s ose një alokim BYOC.",
+        "unsupportedProvider": "Ky ofrues i llogaritjes nuk është i disponueshëm për shqyrtimet e kodit. Zgjidh parazgjedhjen e Kilo-s ose një alokim BYOC të mbështetur.",
+        "disabled": "Zgjedhja e llogaritjes nuk është e aktivizuar për këtë organizatë",
+        "notOffered": "Ky alokim i llogaritjes nuk ofrohet më"
+      }
     }
   },
   "securityAgent": {

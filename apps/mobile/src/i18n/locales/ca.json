@@ -1648,6 +1648,22 @@
         "majority": "Per majoria",
         "majorityDescription": "Bloqueja la fusió només si la majoria d'especialistes informen d'una incidència crítica."
       }
+    },
+    "compute": {
+      "description": "Tria la màquina en què s'executa cada revisió de codi. L'opció per defecte de Kilo utilitza el còmput dedicat a les revisions.",
+      "kiloDefaultDescription": "Còmput dedicat de Kilo per a revisions",
+      "loading": "Carregant les opcions de còmput…",
+      "empty": "No hi ha cap assignació de còmput disponible per a les revisions de codi.",
+      "error": "No s'han pogut carregar les opcions de còmput.",
+      "unavailableSavedTitle": "L'assignació de còmput desada no està disponible",
+      "unavailableSavedDescription": "Tria el valor per defecte de Kilo o una altra assignació i, després, desa.",
+      "readOnly": "Només els propietaris, administradors i gestors de facturació de l'organització poden canviar el còmput.",
+      "reasons": {
+        "hosted": "Les mides dels contenidors allotjats per Kilo no estan disponibles per a les revisions de codi. Tria el valor per defecte de Kilo o una assignació BYOC.",
+        "unsupportedProvider": "Aquest proveïdor de còmput no està disponible per a les revisions de codi. Tria el valor per defecte de Kilo o una assignació BYOC compatible.",
+        "disabled": "La selecció de còmput no està habilitada per a aquesta organització",
+        "notOffered": "Aquesta assignació de còmput ja no s'ofereix"
+      }
     }
   },
   "securityAgent": {

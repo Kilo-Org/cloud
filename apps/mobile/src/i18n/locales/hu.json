@@ -1618,6 +1618,22 @@
         "majority": "Többségi",
         "majorityDescription": "Csak akkor blokkolja az összevonást, ha a szakértők többsége kritikus problémát jelez."
       }
+    },
+    "compute": {
+      "description": "Válaszd ki a gépet, amelyen az egyes kódellenőrzések futnak. A Kilo alapértelmezett beállítása a dedikált ellenőrzési számítási kapacitást használja.",
+      "kiloDefaultDescription": "Dedikált Kilo ellenőrzési számítási kapacitás",
+      "loading": "Számítási lehetőségek betöltése…",
+      "empty": "Nem érhető el számítási allokáció a kódellenőrzésekhez.",
+      "error": "Nem sikerült betölteni a számítási lehetőségeket.",
+      "unavailableSavedTitle": "A mentett számítási allokáció nem érhető el",
+      "unavailableSavedDescription": "Válaszd a Kilo alapértelmezettet vagy egy másik allokációt, majd mentsd el.",
+      "readOnly": "Csak a szervezet tulajdonosai, adminisztrátorai és számlázási kezelői módosíthatják a számítási kapacitást.",
+      "reasons": {
+        "hosted": "A Kilo által üzemeltetett konténerméretek nem érhetők el a kódellenőrzésekhez. Válaszd a Kilo alapértelmezettet vagy egy BYOC-allokációt.",
+        "unsupportedProvider": "Ez a számítási szolgáltató nem érhető el a kódellenőrzésekhez. Válaszd a Kilo alapértelmezettet vagy egy támogatott BYOC-allokációt.",
+        "disabled": "A számítási kapacitás kiválasztása nincs engedélyezve ennél a szervezetnél",
+        "notOffered": "Ez a számítási allokáció már nem érhető el"
+      }
     }
   },
   "securityAgent": {

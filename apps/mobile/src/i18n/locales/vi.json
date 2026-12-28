@@ -1056,6 +1056,22 @@
         "majority": "Đa số",
         "majorityDescription": "Chỉ chặn việc hợp nhất khi đa số chuyên gia báo cáo vấn đề nghiêm trọng."
       }
+    },
+    "compute": {
+      "description": "Chọn máy chạy từng lượt rà soát mã. Kilo mặc định sử dụng tài nguyên tính toán rà soát chuyên dụng.",
+      "kiloDefaultDescription": "Tài nguyên tính toán rà soát chuyên dụng của Kilo",
+      "loading": "Đang tải các tùy chọn tài nguyên tính toán…",
+      "empty": "Không có phân bổ tài nguyên tính toán nào cho rà soát mã.",
+      "error": "Không thể tải các tùy chọn tài nguyên tính toán.",
+      "unavailableSavedTitle": "Phân bổ tài nguyên tính toán đã lưu không khả dụng",
+      "unavailableSavedDescription": "Chọn Kilo mặc định hoặc phân bổ khác, rồi lưu.",
+      "readOnly": "Chỉ chủ sở hữu tổ chức, quản trị viên và người quản lý thanh toán mới có thể thay đổi tài nguyên tính toán.",
+      "reasons": {
+        "hosted": "Kích thước vùng chứa do Kilo lưu trữ không khả dụng cho rà soát mã. Chọn Kilo mặc định hoặc phân bổ BYOC.",
+        "unsupportedProvider": "Nhà cung cấp tài nguyên tính toán này không khả dụng cho rà soát mã. Chọn Kilo mặc định hoặc phân bổ BYOC được hỗ trợ.",
+        "disabled": "Lựa chọn tài nguyên tính toán chưa được bật cho tổ chức này",
+        "notOffered": "Phân bổ tài nguyên tính toán này không còn được cung cấp"
+      }
     }
   },
   "securityAgent": {

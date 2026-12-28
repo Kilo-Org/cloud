@@ -1738,6 +1738,22 @@
         "majority": "Mwyafrif",
         "majorityDescription": "Yn rhwystro'r cyfuno dim ond pan fydd y rhan fwyaf o'r arbenigwyr yn adrodd problem gritigol."
       }
+    },
+    "compute": {
+      "description": "Dewiswch y peiriant y mae pob adolygiad cod yn rhedeg arno. Mae rhagosodiad Kilo yn defnyddio cyfrifiadura adolygu pwrpasol.",
+      "kiloDefaultDescription": "Cyfrifiadura adolygu Kilo pwrpasol",
+      "loading": "Wrthi'n llwytho opsiynau cyfrifiadura…",
+      "empty": "Nid oes unrhyw ddyranniadau cyfrifiadura ar gael ar gyfer adolygiadau cod.",
+      "error": "Ni ellid llwytho opsiynau cyfrifiadura.",
+      "unavailableSavedTitle": "Nid yw'r dyranniad cyfrifiadura a gadwyd ar gael",
+      "unavailableSavedDescription": "Dewiswch ragosodiad Kilo neu ddyranniad arall, yna cadwch.",
+      "readOnly": "Dim ond perchnogion sefydliadau, gweinyddwyr, a rheolwyr bilio all newid cyfrifiadura.",
+      "reasons": {
+        "hosted": "Nid yw meintiau cynwysyddion a gynhelir gan Kilo ar gael ar gyfer adolygiadau cod. Dewiswch ragosodiad Kilo neu ddyranniad BYOC.",
+        "unsupportedProvider": "Nid yw'r darparwr cyfrifiadura hwn ar gael ar gyfer adolygiadau cod. Dewiswch ragosodiad Kilo neu ddyranniad BYOC a gefnogir.",
+        "disabled": "Nid yw dewis cyfrifiadura wedi'i alluogi ar gyfer y sefydliad hwn",
+        "notOffered": "Nid yw'r dyranniad cyfrifiadura hwn yn cael ei gynnig mwyach"
+      }
     }
   },
   "securityAgent": {

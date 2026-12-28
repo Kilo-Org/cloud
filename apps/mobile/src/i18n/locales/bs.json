@@ -1648,6 +1648,22 @@
         "majority": "Većina",
         "majorityDescription": "Blokira spajanje samo kada većina specijalista prijavi kritičan problem."
       }
+    },
+    "compute": {
+      "description": "Odaberi mašinu na kojoj se pokreće svaki pregled koda. Kilo podrazumijevano koristi namjensko računanje za preglede.",
+      "kiloDefaultDescription": "Namjensko Kilo računanje za preglede",
+      "loading": "Učitavanje opcija računanja…",
+      "empty": "Nema dostupnih alokacija računanja za preglede koda.",
+      "error": "Nije moguće učitati opcije računanja.",
+      "unavailableSavedTitle": "Sačuvana alokacija računanja nije dostupna",
+      "unavailableSavedDescription": "Odaberi Kilo podrazumijevano ili drugu alokaciju, a zatim sačuvaj.",
+      "readOnly": "Samo vlasnici organizacije, administratori i menadžeri za naplatu mogu mijenjati računanje.",
+      "reasons": {
+        "hosted": "Veličine kontejnera koje hostuje Kilo nisu dostupne za preglede koda. Odaberi Kilo podrazumijevano ili BYOC alokaciju.",
+        "unsupportedProvider": "Ovaj provajder računanja nije dostupan za preglede koda. Odaberi Kilo podrazumijevano ili podržanu BYOC alokaciju.",
+        "disabled": "Odabir računanja nije omogućen za ovu organizaciju",
+        "notOffered": "Ova alokacija računanja se više ne nudi"
+      }
     }
   },
   "securityAgent": {

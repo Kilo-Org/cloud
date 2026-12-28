@@ -1618,6 +1618,22 @@
         "majority": "Baay'ina",
         "majorityDescription": "Yoo ogeessota baay'een rakkoo cimaa gabaasan qofa walitti makuu uggura."
       }
+    },
+    "compute": {
+      "description": "Mashiina sakatta'i koodii tokkoon tokkoon isaa irratti hojjetu filadhu. Kilo durtii kompiitarii sakatta'aa addaatiif oolaa fayyadama.",
+      "kiloDefaultDescription": "Kompiitarii sakatta'aa Kilo addaatiif oole",
+      "loading": "Filannoowwan kompiitarii fe'aa jira…",
+      "empty": "Sakatta'oota koodiif ramaddiin kompiitarii argamu hin jiru.",
+      "error": "Filannoowwan kompiitarii fe'uun hin danda'amne.",
+      "unavailableSavedTitle": "Ramaddiin kompiitarii kuufame hin argamu",
+      "unavailableSavedDescription": "Kilo durtii ykn ramaddii biraa filadhu, achiis olkaa'i.",
+      "readOnly": "Abbootii dhaabbataa, adminoota, fi bulchitoota kaffaltii qofa kompiitarii jijjiiruu danda'u.",
+      "reasons": {
+        "hosted": "Safaroota konteeyinaraa Kilo keessatti kennaman sakatta'oota koodiif hin argaman. Kilo durtii ykn ramaddii BYOC filadhu.",
+        "unsupportedProvider": "Dhiyeessaan kompiitarii kun sakatta'oota koodiif hin argamu. Kilo durtii ykn ramaddii BYOC deeggarame filadhu.",
+        "disabled": "Filannoon kompiitarii dhaabbata kanaaf hin dandeessifamne",
+        "notOffered": "Ramaddiin kompiitarii kun kana booda hin dhiyaatu"
+      }
     }
   },
   "securityAgent": {

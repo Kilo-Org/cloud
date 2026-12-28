@@ -1648,6 +1648,22 @@
         "majority": "Većina",
         "majorityDescription": "Blokira spajanje samo kada većina stručnjaka prijavi kritičan problem."
       }
+    },
+    "compute": {
+      "description": "Izaberi mašinu na kojoj se pokreće svaki pregled koda. Kilo podrazumevano koristi namenske računske resurse za pregled.",
+      "kiloDefaultDescription": "Namenski Kilo računarski resursi za pregled",
+      "loading": "Učitavanje opcija računarskih resursa…",
+      "empty": "Nema dostupnih alokacija računarskih resursa za preglede koda.",
+      "error": "Nije moguće učitati opcije računarskih resursa.",
+      "unavailableSavedTitle": "Sačuvana alokacija računarskih resursa nije dostupna",
+      "unavailableSavedDescription": "Izaberi Kilo podrazumevano ili drugu alokaciju, zatim sačuvaj.",
+      "readOnly": "Samo vlasnici organizacije, administratori i menadžeri za naplatu mogu da promene računske resurse.",
+      "reasons": {
+        "hosted": "Veličine kontejnera koje hostuje Kilo nisu dostupne za preglede koda. Izaberi Kilo podrazumevano ili BYOC alokaciju.",
+        "unsupportedProvider": "Ovaj provajder računarskih resursa nije dostupan za preglede koda. Izaberi Kilo podrazumevano ili podržanu BYOC alokaciju.",
+        "disabled": "Izbor računarskih resursa nije omogućen za ovu organizaciju",
+        "notOffered": "Ova alokacija računarskih resursa više nije u ponudi"
+      }
     }
   },
   "securityAgent": {

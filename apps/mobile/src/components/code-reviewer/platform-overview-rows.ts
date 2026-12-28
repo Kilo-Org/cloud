@@ -6,6 +6,7 @@ import {
   type LucideIcon,
   MessageSquareText,
   ScrollText,
+  Server,
   ShieldCheck,
   Users,
 } from '@/components/ui/icons';
@@ -45,6 +46,7 @@ export function buildOverviewRows({
   onOpenModelPicker,
   onOpenReviewMemory,
   onOpenCouncil,
+  computeRow,
 }: {
   data: ReviewConfigData;
   capabilities: (typeof PLATFORM_CAPABILITIES)[keyof typeof PLATFORM_CAPABILITIES];
@@ -58,6 +60,8 @@ export function buildOverviewRows({
    * the council route paints the refusal that explains it.
    */
   onOpenCouncil?: () => void;
+  /** Organization-only compute selection row, shown when offers or a saved choice exist. */
+  computeRow?: { subtitle: string; onPress: () => void };
 }): OverviewRow[] {
   return [
     {
@@ -101,6 +105,17 @@ export function buildOverviewRows({
       subtitle: modelLabelFromCatalogue(models, data.modelSlug),
       onPress: modelsLoading || models.length === 0 ? undefined : onOpenModelPicker,
     },
+    ...(computeRow
+      ? [
+          {
+            field: 'compute',
+            icon: Server,
+            title: i18n.t('cloudAgent.compute.title'),
+            subtitle: computeRow.subtitle,
+            onPress: computeRow.onPress,
+          },
+        ]
+      : []),
     ...(capabilities.gateRow
       ? [
           {

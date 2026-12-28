@@ -1618,6 +1618,22 @@
         "majority": "Nakararami",
         "majorityDescription": "Hinaharangan lang ang merge kapag karamihan ng espesyalista ay nag-ulat ng kritikal na isyu."
       }
+    },
+    "compute": {
+      "description": "Piliin ang machine kung saan tumatakbo ang bawat pagsusuri ng code. Ginagamit ng Kilo default ang nakalaang compute para sa pagsusuri.",
+      "kiloDefaultDescription": "Nakalaang compute ng Kilo para sa pagsusuri",
+      "loading": "Nilo-load ang mga opsyon sa compute…",
+      "empty": "Walang magagamit na alokasyon ng compute para sa mga pagsusuri ng code.",
+      "error": "Hindi ma-load ang mga opsyon sa compute.",
+      "unavailableSavedTitle": "Hindi available ang naka-save na alokasyon ng compute",
+      "unavailableSavedDescription": "Piliin ang Kilo default o ibang alokasyon, pagkatapos ay i-save.",
+      "readOnly": "Tanging mga owner, admin, at billing manager ng organisasyon lang ang makakapagbago ng compute.",
+      "reasons": {
+        "hosted": "Hindi available ang mga laki ng container na naka-host sa Kilo para sa mga pagsusuri ng code. Piliin ang Kilo default o isang alokasyon ng BYOC.",
+        "unsupportedProvider": "Hindi available ang provider ng compute na ito para sa mga pagsusuri ng code. Piliin ang Kilo default o isang suportadong alokasyon ng BYOC.",
+        "disabled": "Hindi naka-enable ang pagpili ng compute para sa organisasyong ito",
+        "notOffered": "Hindi na inaalok ang alokasyon ng compute na ito"
+      }
     }
   },
   "securityAgent": {

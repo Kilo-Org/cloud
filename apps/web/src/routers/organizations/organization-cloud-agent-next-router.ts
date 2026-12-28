@@ -759,6 +759,7 @@ export async function readOrganizationCloudAgentSessionMessagesPage(
 
 export const organizationCloudAgentNextRouter = createTRPCRouter({
   getSandboxSelectionOptions: organizationMemberProcedure
+    .meta({ uts: KILO_API_UTS_SCOPES.cloudAgentSessionsRead, utsOrganizationBound: true })
     .input(
       z.object({
         devcontainer: z.boolean().optional(),

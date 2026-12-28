@@ -1618,6 +1618,22 @@
         "majority": "Flertall",
         "majorityDescription": "Blokkerer flettingen bare når de fleste spesialistene rapporterer et kritisk problem."
       }
+    },
+    "compute": {
+      "description": "Velg maskinen hver kodegjennomgang kjører på. Kilo-standard bruker dedikert gjennomgangsberegning.",
+      "kiloDefaultDescription": "Dedikert Kilo-gjennomgangsberegning",
+      "loading": "Laster inn beregningsalternativer…",
+      "empty": "Ingen beregningstildelinger er tilgjengelige for kodegjennomganger.",
+      "error": "Kunne ikke laste inn beregningsalternativer.",
+      "unavailableSavedTitle": "Lagret beregningstildeling er utilgjengelig",
+      "unavailableSavedDescription": "Velg Kilo-standard eller en annen tildeling, og lagre deretter.",
+      "readOnly": "Bare organisasjonseiere, administratorer og faktureringsansvarlige kan endre beregning.",
+      "reasons": {
+        "hosted": "Kilo-driftede containerstørrelser er ikke tilgjengelige for kodegjennomganger. Velg Kilo-standard eller en BYOC-tildeling.",
+        "unsupportedProvider": "Denne beregningsleverandøren er ikke tilgjengelig for kodegjennomganger. Velg Kilo-standard eller en støttet BYOC-tildeling.",
+        "disabled": "Beregningsvalg er ikke aktivert for denne organisasjonen",
+        "notOffered": "Denne beregningstildelingen tilbys ikke lenger"
+      }
     }
   },
   "securityAgent": {

@@ -1056,6 +1056,22 @@
         "majority": "Çoğunluk",
         "majorityDescription": "Birleştirmeyi yalnızca uzmanların çoğu kritik bir sorun bildirirse engeller."
       }
+    },
+    "compute": {
+      "description": "Her kod incelemesinin üzerinde çalışacağı makineyi seç. Kilo varsayılanı, incelemelere özel işlem kaynağını kullanır.",
+      "kiloDefaultDescription": "Kilo incelemelerine özel işlem kaynağı",
+      "loading": "İşlem kaynağı seçenekleri yükleniyor…",
+      "empty": "Kod incelemeleri için kullanılabilir işlem tahsisi yok.",
+      "error": "İşlem kaynağı seçenekleri yüklenemedi.",
+      "unavailableSavedTitle": "Kaydedilen işlem tahsisi kullanılamıyor",
+      "unavailableSavedDescription": "Kilo varsayılanını veya başka bir tahsisi seç, sonra kaydet.",
+      "readOnly": "İşlem kaynağını yalnızca kuruluş sahipleri, yöneticiler ve faturalandırma yöneticileri değiştirebilir.",
+      "reasons": {
+        "hosted": "Kilo tarafından barındırılan kapsayıcı boyutları kod incelemeleri için kullanılamıyor. Kilo varsayılanını veya bir BYOC tahsisini seç.",
+        "unsupportedProvider": "Bu işlem sağlayıcısı kod incelemeleri için kullanılamıyor. Kilo varsayılanını veya desteklenen bir BYOC tahsisini seç.",
+        "disabled": "Bu kuruluş için işlem seçimi etkin değil",
+        "notOffered": "Bu işlem tahsisi artık sunulmuyor"
+      }
     }
   },
   "securityAgent": {

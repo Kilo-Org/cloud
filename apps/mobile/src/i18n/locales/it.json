@@ -1026,6 +1026,22 @@
         "majority": "Maggioranza",
         "majorityDescription": "Blocca l'unione solo se la maggior parte degli specialisti segnala un problema critico."
       }
+    },
+    "compute": {
+      "description": "Scegli la macchina su cui viene eseguita ogni revisione del codice. Il valore predefinito di Kilo usa il calcolo dedicato per le revisioni.",
+      "kiloDefaultDescription": "Calcolo dedicato di Kilo per le revisioni",
+      "loading": "Caricamento delle opzioni di calcolo…",
+      "empty": "Nessuna allocazione di calcolo disponibile per le revisioni del codice.",
+      "error": "Impossibile caricare le opzioni di calcolo.",
+      "unavailableSavedTitle": "Allocazione di calcolo salvata non disponibile",
+      "unavailableSavedDescription": "Scegli il valore predefinito di Kilo o un'altra allocazione, poi salva.",
+      "readOnly": "Solo i proprietari dell'organizzazione, gli amministratori e i responsabili della fatturazione possono modificare il calcolo.",
+      "reasons": {
+        "hosted": "Le dimensioni dei container ospitati da Kilo non sono disponibili per le revisioni del codice. Scegli il valore predefinito di Kilo o un'allocazione BYOC.",
+        "unsupportedProvider": "Questo provider di calcolo non è disponibile per le revisioni del codice. Scegli il valore predefinito di Kilo o un'allocazione BYOC supportata.",
+        "disabled": "La selezione del calcolo non è abilitata per questa organizzazione",
+        "notOffered": "Questa allocazione di calcolo non è più disponibile"
+      }
     }
   },
   "securityAgent": {

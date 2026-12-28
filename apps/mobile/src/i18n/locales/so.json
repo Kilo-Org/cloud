@@ -1618,6 +1618,22 @@
         "majority": "Aqlabiyad",
         "majorityDescription": "Waxay xannibtaa isku-darka oo kaliya marka aqlabiyadda takhasusleyaashu ay soo sheegto arrin halis daran ah."
       }
+    },
+    "compute": {
+      "description": "Dooro mishiinka dib-u-eegis koodh kastaa ku socdo. Kilo caadiga ah wuxuu isticmaalaa xisaabinta dib-u-eegista ee gaarka ah.",
+      "kiloDefaultDescription": "Xisaabinta dib-u-eegista Kilo ee gaarka ah",
+      "loading": "Soo dejinaya ikhtiyaarada xisaabinta…",
+      "empty": "Ma jiraan qoondaynno xisaabineed oo loo heli karo dib-u-eegista koodhka.",
+      "error": "Lama soo dejin karin ikhtiyaarada xisaabinta.",
+      "unavailableSavedTitle": "Qoondaynta xisaabinta ee la kaydiyay lama heli karo",
+      "unavailableSavedDescription": "Dooro Kilo caadiga ah ama qoondayn kale, kadibna kaydi.",
+      "readOnly": "Kaliya milkiilayaasha ururka, maamulayaasha, iyo maareeyayaasha biilasha ayaa beddeli kara xisaabinta.",
+      "reasons": {
+        "hosted": "Cabbirrada konteenarada ee ay Kilo martigeliso lama heli karo dib-u-eegista koodhka. Dooro Kilo caadiga ah ama qoondaynta BYOC.",
+        "unsupportedProvider": "Bixiyahan xisaabinta lama heli karo dib-u-eegista koodhka. Dooro Kilo caadiga ah ama qoondaynta BYOC ee la taageero.",
+        "disabled": "Doorashada xisaabinta lama hawlgelin ururkan",
+        "notOffered": "Qoondayntan xisaabinta mar dambe lama bixinayo"
+      }
     }
   },
   "securityAgent": {

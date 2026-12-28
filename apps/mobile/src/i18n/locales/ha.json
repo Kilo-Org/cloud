@@ -1618,6 +1618,22 @@
         "majority": "Rinjaye",
         "majorityDescription": "Yana hana haɗawa ne kawai idan yawancin ƙwararru suka ba da rahoton babbar matsala."
       }
+    },
+    "compute": {
+      "description": "Zaɓi injin da kowace bitar lambar shiri za ta gudana a kai. Tsoho na Kilo yana amfani da na'urar sarrafa bita ta musamman.",
+      "kiloDefaultDescription": "Na'urar sarrafa bita ta Kilo ta musamman",
+      "loading": "Ana loda zaɓuɓɓukan sarrafawa…",
+      "empty": "Babu rabon sarrafawa da ke akwai don bitar lambar shiri.",
+      "error": "An kasa loda zaɓuɓɓukan sarrafawa.",
+      "unavailableSavedTitle": "Ba a samun rabon sarrafawa da aka adana",
+      "unavailableSavedDescription": "Zaɓi tsoho na Kilo ko wani rabo, sannan ka adana.",
+      "readOnly": "Masu mallakar ƙungiya, masu gudanarwa, da masu kula da lissafin kuɗi ne kawai za su iya canza sarrafawa.",
+      "reasons": {
+        "hosted": "Girman kwantena da Kilo ke ɗauka ba su samuwa don bitar lambar shiri. Zaɓi tsoho na Kilo ko rabon BYOC.",
+        "unsupportedProvider": "Wannan mai samar da sarrafawa ba ya samuwa don bitar lambar shiri. Zaɓi tsoho na Kilo ko rabon BYOC da ake tallafawa.",
+        "disabled": "Ba a kunna zaɓin sarrafawa don wannan ƙungiya ba",
+        "notOffered": "Ba a ƙara bayar da wannan rabon sarrafawa ba"
+      }
     }
   },
   "securityAgent": {

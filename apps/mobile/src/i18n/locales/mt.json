@@ -1708,6 +1708,22 @@
         "majority": "Maġġoranza",
         "majorityDescription": "Jibblokka l-għaqda biss meta l-maġġoranza tal-ispeċjalisti tirrapporta problema kritika."
       }
+    },
+    "compute": {
+      "description": "Agħżel il-magna li fuqha taħdem kull reviżjoni tal-kodiċi. Il-default ta' Kilo juża l-komputazzjoni ddedikata għar-reviżjoni.",
+      "kiloDefaultDescription": "Komputazzjoni ddedikata għar-reviżjoni ta' Kilo",
+      "loading": "Qed jitgħabbew l-għażliet tal-komputazzjoni…",
+      "empty": "M'hemm l-ebda allokazzjoni tal-komputazzjoni disponibbli għar-reviżjonijiet tal-kodiċi.",
+      "error": "Ma setgħux jitgħabbew l-għażliet tal-komputazzjoni.",
+      "unavailableSavedTitle": "L-allokazzjoni tal-komputazzjoni ssejvjata mhix disponibbli",
+      "unavailableSavedDescription": "Agħżel il-default ta' Kilo jew allokazzjoni oħra, imbagħad issejvja.",
+      "readOnly": "L-sidien tal-organizzazzjoni, l-amministraturi u l-maniġers tal-iffatturar biss jistgħu jbiddlu l-komputazzjoni.",
+      "reasons": {
+        "hosted": "Id-daqsijiet tal-kontejners ospitati minn Kilo mhumiex disponibbli għar-reviżjonijiet tal-kodiċi. Agħżel il-default ta' Kilo jew allokazzjoni BYOC.",
+        "unsupportedProvider": "Dan il-fornitur tal-komputazzjoni mhuwiex disponibbli għar-reviżjonijiet tal-kodiċi. Agħżel il-default ta' Kilo jew allokazzjoni BYOC appoġġjata.",
+        "disabled": "L-għażla tal-komputazzjoni mhix attivata għal din l-organizzazzjoni",
+        "notOffered": "Din l-allokazzjoni tal-komputazzjoni m'għadhiex offruta"
+      }
     }
   },
   "securityAgent": {

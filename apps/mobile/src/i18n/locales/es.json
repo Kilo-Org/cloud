@@ -1060,6 +1060,22 @@
         "majority": "Mayoría",
         "majorityDescription": "Bloquea la fusión solo si la mayoría de los especialistas informa de un problema crítico."
       }
+    },
+    "compute": {
+      "description": "Elige la máquina en la que se ejecuta cada revisión de código. La opción predeterminada de Kilo usa el cómputo dedicado para revisiones.",
+      "kiloDefaultDescription": "Cómputo dedicado de Kilo para revisiones",
+      "loading": "Cargando opciones de cómputo…",
+      "empty": "No hay asignaciones de cómputo disponibles para las revisiones de código.",
+      "error": "No se pudieron cargar las opciones de cómputo.",
+      "unavailableSavedTitle": "La asignación de cómputo guardada no está disponible",
+      "unavailableSavedDescription": "Elige la opción predeterminada de Kilo u otra asignación y guarda.",
+      "readOnly": "Solo los propietarios, administradores y gestores de facturación de la organización pueden cambiar el cómputo.",
+      "reasons": {
+        "hosted": "Los tamaños de contenedor alojados por Kilo no están disponibles para las revisiones de código. Elige la opción predeterminada de Kilo o una asignación BYOC.",
+        "unsupportedProvider": "Este proveedor de cómputo no está disponible para las revisiones de código. Elige la opción predeterminada de Kilo o una asignación BYOC compatible.",
+        "disabled": "La selección de cómputo no está habilitada para esta organización",
+        "notOffered": "Esta asignación de cómputo ya no se ofrece"
+      }
     }
   },
   "securityAgent": {

@@ -1678,6 +1678,22 @@
         "majority": "Večina",
         "majorityDescription": "Blokira združitev le, ko večina strokovnjakov prijavi kritično težavo."
       }
+    },
+    "compute": {
+      "description": "Izberi stroj, na katerem se izvaja vsak pregled kode. Privzeta možnost Kila uporablja namenske računalniške vire za preglede.",
+      "kiloDefaultDescription": "Namenski računalniški viri za preglede Kila",
+      "loading": "Nalaganje možnosti računalniških virov…",
+      "empty": "Za preglede kode ni na voljo nobene dodelitve računalniških virov.",
+      "error": "Možnosti računalniških virov ni bilo mogoče naložiti.",
+      "unavailableSavedTitle": "Shranjena dodelitev računalniških virov ni na voljo",
+      "unavailableSavedDescription": "Izberi privzeto možnost Kila ali drugo dodelitev, nato shrani.",
+      "readOnly": "Računalniške vire lahko spreminjajo samo lastniki organizacije, skrbniki in upravitelji obračuna.",
+      "reasons": {
+        "hosted": "Velikosti vsebnikov, ki jih gosti Kilo, niso na voljo za preglede kode. Izberi privzeto možnost Kila ali dodelitev BYOC.",
+        "unsupportedProvider": "Ta ponudnik računalniških virov ni na voljo za preglede kode. Izberi privzeto možnost Kila ali podprto dodelitev BYOC.",
+        "disabled": "Izbira računalniških virov ni omogočena za to organizacijo",
+        "notOffered": "Ta dodelitev računalniških virov se ne ponuja več"
+      }
     }
   },
   "securityAgent": {

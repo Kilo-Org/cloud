@@ -9,6 +9,7 @@ import {
   type PersonalReviewPlatform,
   type RepositoryModelOverrideInput,
 } from '@kilocode/app-shared/code-review';
+import { type SandboxAllocation } from '@kilocode/app-shared/cloud-agent';
 import { type inferRouterOutputs, type MobileRouter } from '@kilocode/trpc/mobile';
 
 import { parseOrganizationScope } from '@/lib/cloud-agent-scope';
@@ -118,13 +119,13 @@ type OrgReviewConfig = RouterOutputs['organizations']['reviewAgent']['getReviewC
 
 // The two getReviewConfig outputs differ only in their id-carrying fields:
 // personal GitHub/GitLab ids are numeric, while org Bitbucket ids are UUID
-// strings. Every other field is shared. The optimistic cache writes keep a
-// single mixed `(number | string)[]` selection (and mixed-id model overrides)
-// for both scopes, so derive the union from the router outputs and widen just
-// those two fields to the form the cache already uses.
+// strings. Every other field is shared, except the personal compute field is
+// always null; the optimistic cache writes keep one shared field shape for both
+// scopes, so widen the ids, mixed-id overrides, and compute field the cache uses.
 type ReviewConfigIdFields = {
   selectedRepositoryIds: (number | string)[];
   repositoryModelOverrides: RepositoryModelOverrideInput[];
+  sandboxAllocation: SandboxAllocation | null;
 };
 
 export type ReviewConfigData =
@@ -145,4 +146,5 @@ export type ConfigPatch = CodeReviewConfigPatch &
   Partial<{
     council: CouncilConfig | null;
     councilEnabledRepositoryIds: (number | string)[];
+    sandboxAllocation: SandboxAllocation | null;
   }>;

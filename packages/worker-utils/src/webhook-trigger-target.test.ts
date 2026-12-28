@@ -343,6 +343,28 @@ describe('trigger update cross-field validation', () => {
     ]);
   });
 
+  it('allows clearing the matching creator execution identity without webhook auth', () => {
+    expect(
+      validateTriggerUpdateCrossFields(
+        { clearExecutionUserId: 'creator' },
+        { ...creatorConfig, webhookAuthConfigured: false },
+        intervalFactory()
+      )
+    ).toEqual([]);
+    expect(
+      validateTriggerUpdateCrossFields(
+        { clearExecutionUserId: 'another-user' },
+        { ...creatorConfig, webhookAuthConfigured: false },
+        intervalFactory()
+      )
+    ).toEqual([
+      { path: ['webhookAuth'], message: triggerConfigErrors.webhookAuthRequiredForCreator },
+    ]);
+    const updateSchema = createTriggerConfigUpdateInputSchema(intervalFactory());
+    expect(updateSchema.safeParse({ clearExecutionUserId: 'creator' }).success).toBe(true);
+    expect(updateSchema.safeParse({ clearExecutionUserId: '' }).success).toBe(false);
+  });
+
   it('reports an invalid stored timezone for cron-only updates', () => {
     const issues = validateTriggerUpdateCrossFields(
       { cronExpression: '* * * * *' },

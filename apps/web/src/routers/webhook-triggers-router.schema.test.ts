@@ -87,6 +87,8 @@ const mockDbInsert = jest.fn();
 const mockDbUpdate = jest.fn();
 const mockDbUpdateSet = jest.fn();
 const mockDbDelete = jest.fn();
+const mockSelectKilocodeUser = jest.fn<() => Promise<Array<Record<string, unknown>>>>();
+const mockSelectOutboxMarker = jest.fn<() => Promise<Array<Record<string, unknown>>>>();
 const mockFindAdmin = jest.fn<() => Promise<Partial<User> | undefined>>();
 const mockSelectWhere = jest.fn<(condition?: SQL) => Promise<Array<Record<string, unknown>>>>();
 const mockSelectV1Sessions = jest.fn<() => Promise<Array<Record<string, unknown>>>>(() =>
@@ -101,57 +103,72 @@ const mockSelectManifest = jest.fn<() => Promise<Array<Record<string, unknown>>>
 );
 
 jest.mock('@kilocode/web-shared/lib/drizzle', () => {
-  const { cliSessions, cli_sessions_v2, cloud_agent_environment_vars, cloud_agent_worktrees } =
-    jest.requireActual('@kilocode/db/schema') as {
-      cliSessions: unknown;
-      cli_sessions_v2: unknown;
-      cloud_agent_environment_vars: unknown;
-      cloud_agent_worktrees: unknown;
-    };
+  const {
+    cliSessions,
+    cli_sessions_v2,
+    cloud_agent_environment_vars,
+    cloud_agent_worktrees,
+    kilocode_users,
+    external_side_effect_outbox,
+  } = jest.requireActual('@kilocode/db/schema') as {
+    cliSessions: unknown;
+    cli_sessions_v2: unknown;
+    cloud_agent_environment_vars: unknown;
+    cloud_agent_worktrees: unknown;
+    kilocode_users: unknown;
+    external_side_effect_outbox: unknown;
+  };
+  const dbMock = {
+    query: { kilocode_users: { findFirst: mockFindAdmin } },
+    select: () => ({
+      from: (table: unknown) => ({
+        leftJoin: () => ({ where: () => ({ limit: mockSelectChat }) }),
+        where: (condition?: SQL) => {
+          let result: Promise<Array<Record<string, unknown>>>;
+          if (table === cliSessions) result = mockSelectV1Sessions();
+          else if (table === cli_sessions_v2) result = mockSelectV2Sessions();
+          else if (table === cloud_agent_worktrees) result = mockSelectManifest();
+          else if (table === cloud_agent_environment_vars) result = Promise.resolve([]);
+          else if (table === kilocode_users) result = mockSelectKilocodeUser();
+          else if (table === external_side_effect_outbox) result = mockSelectOutboxMarker();
+          else result = mockSelectWhere(condition);
+          const builder = {
+            limit: () => result,
+            // `orderBy` keeps the chain: the owner/tenant-scoped manifest lookup orders before
+            // it limits, and the suite must model that builder shape.
+            orderBy: () => builder,
+            for: () => result,
+            then: result.then.bind(result),
+          };
+          return builder;
+        },
+      }),
+    }),
+    insert: mockDbInsert.mockImplementation(() => ({
+      values: () => ({
+        returning: () =>
+          Promise.resolve([
+            {
+              id: '00000000-0000-4000-8000-000000000002',
+              created_at: '2026-01-01T00:00:00.000Z',
+            },
+          ]),
+      }),
+    })),
+    update: mockDbUpdate.mockImplementation(() => ({
+      set: (values: unknown) => {
+        mockDbUpdateSet(values);
+        return { where: () => Promise.resolve() };
+      },
+    })),
+    delete: mockDbDelete.mockImplementation(() => ({
+      where: () => Promise.resolve(),
+    })),
+  };
   return {
     db: {
-      query: { kilocode_users: { findFirst: mockFindAdmin } },
-      select: () => ({
-        from: (table: unknown) => ({
-          leftJoin: () => ({ where: () => ({ limit: mockSelectChat }) }),
-          where: (condition?: SQL) => {
-            let result: Promise<Array<Record<string, unknown>>>;
-            if (table === cliSessions) result = mockSelectV1Sessions();
-            else if (table === cli_sessions_v2) result = mockSelectV2Sessions();
-            else if (table === cloud_agent_worktrees) result = mockSelectManifest();
-            else if (table === cloud_agent_environment_vars) result = Promise.resolve([]);
-            else result = mockSelectWhere(condition);
-            const builder = {
-              limit: () => result,
-              // `orderBy` keeps the chain: the owner/tenant-scoped manifest lookup orders before
-              // it limits, and the suite must model that builder shape.
-              orderBy: () => builder,
-              then: result.then.bind(result),
-            };
-            return builder;
-          },
-        }),
-      }),
-      insert: mockDbInsert.mockImplementation(() => ({
-        values: () => ({
-          returning: () =>
-            Promise.resolve([
-              {
-                id: '00000000-0000-4000-8000-000000000002',
-                created_at: '2026-01-01T00:00:00.000Z',
-              },
-            ]),
-        }),
-      })),
-      update: mockDbUpdate.mockImplementation(() => ({
-        set: (values: unknown) => {
-          mockDbUpdateSet(values);
-          return { where: () => Promise.resolve() };
-        },
-      })),
-      delete: mockDbDelete.mockImplementation(() => ({
-        where: () => Promise.resolve(),
-      })),
+      ...dbMock,
+      transaction: (callback: (tx: typeof dbMock) => Promise<unknown>) => callback(dbMock),
     },
   };
 });
@@ -193,7 +210,12 @@ let createAdminCaller: ReturnType<
 >;
 let invalidateCloudAgentSessionIdCache: typeof InvalidateCloudAgentSessionIdCacheType;
 
-const user = { id: 'user-1', is_admin: false } as User;
+const user = {
+  id: 'user-1',
+  is_admin: false,
+  web_session_pepper: null,
+  api_token_pepper: 'api-token-pepper',
+} as User;
 const creatorSecret = 'creator-secret-0123456789';
 const createInput = {
   triggerId: 'trigger-id',
@@ -220,6 +242,10 @@ const triggerConfig: TriggerConfigResponse = {
 };
 
 beforeAll(async () => {
+  mockSelectKilocodeUser.mockResolvedValue([
+    { web_session_pepper: null, api_token_pepper: 'api-token-pepper' },
+  ]);
+  mockSelectOutboxMarker.mockResolvedValue([]);
   // `jest` comes from '@jest/globals', so the `jest.mock` calls above are not
   // hoisted. Loading tRPC init here, after them, makes the staff admission read
   // the current row through the mocked database rather than the real one.
@@ -789,6 +815,53 @@ describe('webhook trigger variant inputs', () => {
     expect(mockDbInsert).not.toHaveBeenCalled();
     expect(mockDbDelete).not.toHaveBeenCalled();
     expect(mockCreateWorkerTrigger).not.toHaveBeenCalled();
+  });
+
+  it('rejects trigger creation when sign-in credentials were reset before the insert locked', async () => {
+    mockSelectKilocodeUser.mockResolvedValueOnce([
+      { web_session_pepper: 'rotated-web', api_token_pepper: 'rotated-api' },
+    ]);
+
+    await expect(createCaller({ user }).create(createInput)).rejects.toMatchObject({
+      code: 'UNAUTHORIZED',
+    });
+    expect(mockDbInsert).not.toHaveBeenCalled();
+    expect(mockCreateWorkerTrigger).not.toHaveBeenCalled();
+  });
+
+  it('rejects trigger creation while the same trigger id is still being removed', async () => {
+    mockSelectOutboxMarker.mockResolvedValueOnce([
+      {
+        payload: {
+          userId: user.id,
+          personalTriggerIds: [createInput.triggerId],
+          organizationTriggers: [],
+        },
+      },
+    ]);
+
+    await expect(createCaller({ user }).create(createInput)).rejects.toMatchObject({
+      code: 'CONFLICT',
+      message: `Trigger Name "${createInput.triggerId}" is still being removed`,
+    });
+    expect(mockDbInsert).not.toHaveBeenCalled();
+    expect(mockCreateWorkerTrigger).not.toHaveBeenCalled();
+  });
+
+  it('removes the worker trigger when sign-in credentials reset while creation is in flight', async () => {
+    mockSelectKilocodeUser
+      .mockResolvedValueOnce([{ web_session_pepper: null, api_token_pepper: 'api-token-pepper' }])
+      .mockResolvedValueOnce([
+        { web_session_pepper: 'rotated-web', api_token_pepper: 'rotated-api' },
+      ]);
+    mockDeleteWorkerTrigger.mockResolvedValueOnce({ success: true });
+
+    await expect(createCaller({ user }).create(createInput)).rejects.toMatchObject({
+      code: 'UNAUTHORIZED',
+    });
+    expect(mockCreateWorkerTrigger).toHaveBeenCalledTimes(1);
+    expect(mockDbDelete).toHaveBeenCalledTimes(1);
+    expect(mockDeleteWorkerTrigger).toHaveBeenCalledWith(user.id, undefined, createInput.triggerId);
   });
 
   it('invokes nothing when the webhook agent worker is not configured', async () => {

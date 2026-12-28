@@ -190,6 +190,7 @@ type WebhookAuthUpdateInput = {
 };
 
 type UpdateConfigInput = {
+  clearExecutionUserId?: string;
   mode?: string;
   model?: string;
   variant?: string | null;
@@ -645,9 +646,13 @@ export class TriggerDO extends DurableObject<Env> {
     };
 
     const webhookAuth = await this.resolveWebhookAuthOnUpdate(existingConfig, updates.webhookAuth);
+    const clearExecutionUser =
+      updates.clearExecutionUserId !== undefined &&
+      existingConfig.executionUserId === updates.clearExecutionUserId;
 
     const updatedConfig: TriggerConfig = {
       ...existingConfig,
+      executionUserId: clearExecutionUser ? null : existingConfig.executionUserId,
       mode: updates.mode ?? existingConfig.mode,
       model: updates.model ?? existingConfig.model,
       variant: resolveNullable(updates.variant, existingConfig.variant),
@@ -673,6 +678,7 @@ export class TriggerDO extends DurableObject<Env> {
     this.db
       .update(triggerConfigTable)
       .set({
+        execution_user_id: updatedConfig.executionUserId ?? null,
         mode: updatedConfig.mode,
         model: updatedConfig.model,
         variant: updatedConfig.variant ?? null,

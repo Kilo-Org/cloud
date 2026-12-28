@@ -1,6 +1,7 @@
 import '@/tests/setup/mock-device-session-realtime';
 import { randomUUID } from 'node:crypto';
 import {
+  agent_environment_profiles,
   cloud_agent_webhook_triggers,
   device_sessions,
   external_side_effect_outbox,
@@ -75,8 +76,20 @@ const mockUpdateWorkerTrigger = jest.fn(
     success: true,
   })
 );
+const mockGetOrgWorkerTriggerExecutionUserIds = jest.fn(
+  async (
+    ..._args: unknown[]
+  ): Promise<{ supported: true; executionUserIds: Map<string, string | null> }> => ({
+    supported: true,
+    executionUserIds: new Map(),
+  })
+);
+const mockGetWorkerTrigger = jest.fn(async (..._args: unknown[]) => ({ found: false }) as const);
 jest.mock('@/lib/webhook-agent/webhook-agent-client', () => ({
   deleteWorkerTrigger: (...args: unknown[]) => mockDeleteWorkerTrigger(...args),
+  getOrgWorkerTriggerExecutionUserIds: (...args: unknown[]) =>
+    mockGetOrgWorkerTriggerExecutionUserIds(...args),
+  getWorkerTrigger: (...args: unknown[]) => mockGetWorkerTrigger(...args),
   updateWorkerTrigger: (...args: unknown[]) => mockUpdateWorkerTrigger(...args),
 }));
 
@@ -86,6 +99,11 @@ let mockOnPrepare: (() => Promise<void>) | undefined;
 beforeEach(() => {
   mockDeleteWorkerTrigger.mockReset().mockResolvedValue({ success: true });
   mockUpdateWorkerTrigger.mockReset().mockResolvedValue({ success: true });
+  mockGetOrgWorkerTriggerExecutionUserIds.mockReset().mockResolvedValue({
+    supported: true,
+    executionUserIds: new Map(),
+  });
+  mockGetWorkerTrigger.mockReset().mockResolvedValue({ found: false });
 });
 
 async function withAuthority<T>(work: () => Promise<T>) {
@@ -567,6 +585,115 @@ it('deletes personal webhook triggers and keeps organization triggers while clea
   ).toEqual([]);
 });
 
+it('detaches organization triggers that run as the recovered user', async () => {
+  const { user } = await insertRecoverableAccount({ withEmailMethod: true });
+  const organization = await createTestOrganization(
+    `Recovery creator triggers ${randomUUID()}`,
+    user.id,
+    0
+  );
+  const [profile] = await db
+    .insert(agent_environment_profiles)
+    .values({
+      owned_by_user_id: user.id,
+      name: `Recovery creator profile ${randomUUID()}`,
+    })
+    .returning({ id: agent_environment_profiles.id });
+  const organizationTriggerId = `org-creator-${randomUUID()}`;
+  await db.insert(cloud_agent_webhook_triggers).values({
+    trigger_id: organizationTriggerId,
+    organization_id: organization.id,
+    profile_id: profile!.id,
+    github_repo: 'owner/repo',
+  });
+  mockGetOrgWorkerTriggerExecutionUserIds.mockResolvedValue({
+    supported: true,
+    executionUserIds: new Map<string, string | null>([[organizationTriggerId, user.id]]),
+  });
+  mockUpdateWorkerTrigger.mockClear();
+
+  await expect(resetAccountToMagicLink(user.id)).resolves.not.toBeNull();
+
+  expect(
+    await db
+      .select({
+        triggerId: cloud_agent_webhook_triggers.trigger_id,
+        profileId: cloud_agent_webhook_triggers.profile_id,
+      })
+      .from(cloud_agent_webhook_triggers)
+      .where(eq(cloud_agent_webhook_triggers.organization_id, organization.id))
+  ).toEqual([{ triggerId: organizationTriggerId, profileId: null }]);
+  expect(mockUpdateWorkerTrigger).toHaveBeenCalledWith(
+    undefined,
+    organization.id,
+    organizationTriggerId,
+    { profileId: null },
+    expect.objectContaining({ budgetMs: expect.any(Number) })
+  );
+  expect(mockUpdateWorkerTrigger).toHaveBeenCalledWith(
+    undefined,
+    organization.id,
+    organizationTriggerId,
+    { clearExecutionUserId: user.id },
+    expect.objectContaining({ budgetMs: expect.any(Number) })
+  );
+  expect(
+    await db
+      .select()
+      .from(external_side_effect_outbox)
+      .where(
+        and(
+          eq(external_side_effect_outbox.operation, 'purge_webhook_triggers'),
+          eq(external_side_effect_outbox.invitation_id, webhookTriggerErasureOutboxId(user.id))
+        )
+      )
+  ).toEqual([]);
+});
+
+it('keeps a durable organization creator cleanup marker when the worker is unavailable', async () => {
+  const { user } = await insertRecoverableAccount({ withEmailMethod: true });
+  const organization = await createTestOrganization(
+    `Recovery creator cleanup ${randomUUID()}`,
+    user.id,
+    0
+  );
+  const organizationTriggerId = `org-creator-${randomUUID()}`;
+  await db.insert(cloud_agent_webhook_triggers).values({
+    trigger_id: organizationTriggerId,
+    organization_id: organization.id,
+    github_repo: 'owner/repo',
+  });
+  mockGetOrgWorkerTriggerExecutionUserIds.mockRejectedValueOnce(new Error('worker unavailable'));
+  const warn = jest.spyOn(console, 'warn').mockImplementation(() => {});
+
+  try {
+    await expect(resetAccountToMagicLink(user.id)).resolves.not.toBeNull();
+    expect(warn).toHaveBeenCalledWith('Webhook trigger erasure deferred', { errorName: 'Error' });
+  } finally {
+    warn.mockRestore();
+  }
+
+  const [marker] = await db
+    .select()
+    .from(external_side_effect_outbox)
+    .where(
+      and(
+        eq(external_side_effect_outbox.operation, 'purge_webhook_triggers'),
+        eq(external_side_effect_outbox.invitation_id, webhookTriggerErasureOutboxId(user.id))
+      )
+    );
+  expect(marker?.payload).toEqual({
+    userId: user.id,
+    personalTriggerIds: [],
+    organizationTriggers: [],
+    organizationCreatorDetach: {
+      organizationIds: [organization.id],
+      createdBefore: expect.stringMatching(/^\d{4}-\d{2}-\d{2} /),
+    },
+  });
+  expect(marker).toMatchObject({ status: 'pending' });
+});
+
 it('keeps a durable webhook trigger cleanup marker when recovery worker purge fails', async () => {
   const { user } = await insertRecoverableAccount({ withEmailMethod: true });
   const personalTriggerId = `personal-${randomUUID()}`;
@@ -655,8 +782,8 @@ it('merges trigger ids and resets the cleanup marker when recovery repeats', asy
     .set({
       payload: {
         userId: user.id,
-        personalTriggerIds: [firstTriggerId, secondTriggerId],
-        organizationTriggers: [organizationTrigger, organizationTrigger],
+        personalTriggerIds: [firstTriggerId],
+        organizationTriggers: [organizationTrigger],
       },
       status: 'failed',
       attempts: 3,
@@ -666,6 +793,28 @@ it('merges trigger ids and resets the cleanup marker when recovery repeats', asy
       last_error: 'previous failure',
     })
     .where(eq(external_side_effect_outbox.id, existing!.id));
+  const organization = await createTestOrganization(`Recovery merge ${randomUUID()}`, user.id, 0);
+  const [profile] = await db
+    .insert(agent_environment_profiles)
+    .values({
+      owned_by_user_id: user.id,
+      name: `Recovery profile ${randomUUID()}`,
+    })
+    .returning({ id: agent_environment_profiles.id });
+  const profileOrganizationTriggerId = `org-profile-${randomUUID()}`;
+  const [profileOrganizationTrigger] = await db
+    .insert(cloud_agent_webhook_triggers)
+    .values({
+      trigger_id: profileOrganizationTriggerId,
+      organization_id: organization.id,
+      profile_id: profile!.id,
+      github_repo: 'owner/repo',
+    })
+    .returning({ id: cloud_agent_webhook_triggers.id });
+  mockGetOrgWorkerTriggerExecutionUserIds.mockResolvedValue({
+    supported: true,
+    executionUserIds: new Map<string, string | null>([[profileOrganizationTriggerId, user.id]]),
+  });
   await db.insert(cloud_agent_webhook_triggers).values({
     trigger_id: secondTriggerId,
     user_id: user.id,
@@ -693,12 +842,23 @@ it('merges trigger ids and resets the cleanup marker when recovery repeats', asy
     );
   expect(markers).toHaveLength(1);
   const marker = markers[0]!;
-  const mergedPayload = marker.payload as WebhookTriggerErasureOutboxPayload;
-  expect(mergedPayload.userId).toBe(user.id);
-  expect([...mergedPayload.personalTriggerIds].sort()).toEqual(
+  const mergedData = marker.payload as WebhookTriggerErasureOutboxPayload;
+  expect(mergedData.userId).toBe(user.id);
+  expect([...mergedData.personalTriggerIds].sort()).toEqual(
     [firstTriggerId, secondTriggerId].sort()
   );
-  expect(mergedPayload.organizationTriggers).toEqual([organizationTrigger]);
+  expect(
+    [...mergedData.organizationTriggers].sort((a, b) => a.triggerId.localeCompare(b.triggerId))
+  ).toEqual(
+    [
+      organizationTrigger,
+      {
+        triggerId: profileOrganizationTriggerId,
+        organizationId: organization.id,
+        rowId: profileOrganizationTrigger!.id,
+      },
+    ].sort((a, b) => a.triggerId.localeCompare(b.triggerId))
+  );
   expect(marker).toMatchObject({
     status: 'pending',
     attempts: 0,

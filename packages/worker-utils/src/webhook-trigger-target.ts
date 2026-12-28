@@ -274,6 +274,11 @@ export type TriggerConfigCreateInput = {
 
 /** Request payload accepted by the worker update-trigger endpoint. */
 export type TriggerConfigUpdateInput = {
+  /**
+   * Internal-only: clear creator execution when it still names this user.
+   * Trigger owners cannot change the execution identity through normal edits.
+   */
+  clearExecutionUserId?: string;
   mode?: string;
   model?: string;
   variant?: string | null;
@@ -553,6 +558,7 @@ export function createTriggerConfigUpdateInputSchema(createCron: CronFactory) {
   return z
     .object({
       executionUserId: z.never().optional(),
+      clearExecutionUserId: z.string().min(1).optional(),
       cloudAgentSessionId: z
         .never({
           error: 'The target chat cannot be changed. Create a new trigger to use a different chat.',
@@ -602,6 +608,7 @@ export function createTriggerConfigUpdateInputSchema(createCron: CronFactory) {
 }
 
 export type TriggerUpdateCrossFieldInput = {
+  clearExecutionUserId?: string | undefined;
   sandboxAllocation?: SandboxAllocation | null | undefined;
   environmentId?: string | null | undefined;
   bodySchema?: WebhookBodySchema | null | undefined;
@@ -707,6 +714,7 @@ export function validateTriggerUpdateCrossFields(
 
   if (
     existingConfig.executionUserId &&
+    existingConfig.executionUserId !== updates.clearExecutionUserId &&
     existingConfig.activationMode !== 'scheduled' &&
     !hasWebhookAuthAfterUpdate(existingConfig, updates.webhookAuth)
   ) {

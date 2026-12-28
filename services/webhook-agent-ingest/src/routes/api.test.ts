@@ -408,6 +408,55 @@ describe('creator execution contract', () => {
       expect(updateConfig).not.toHaveBeenCalled();
     }
   );
+
+  it('forwards a matching creator execution clear on the internal update route', async () => {
+    const { env, updateConfig } = createRouteHarness({
+      ...existingConfig('cloud_agent'),
+      executionUserId: 'oauth/creator',
+      webhookAuthHeader: 'x-secret',
+      webhookAuthSecretHash: 'hash',
+    });
+    const response = await apiRequest(
+      '/triggers/org/org-1/trigger-1',
+      {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ clearExecutionUserId: 'oauth/creator' }),
+      },
+      env
+    );
+
+    expect(response.status).toBe(200);
+    expect(updateConfig).toHaveBeenCalledWith({ clearExecutionUserId: 'oauth/creator' });
+  });
+
+  it('rejects clearing webhook auth when the creator identity does not match', async () => {
+    const { env, updateConfig } = createRouteHarness({
+      ...existingConfig('cloud_agent'),
+      executionUserId: 'oauth/creator',
+      webhookAuthHeader: 'x-secret',
+      webhookAuthSecretHash: 'hash',
+    });
+    const response = await apiRequest(
+      '/triggers/org/org-1/trigger-1',
+      {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          clearExecutionUserId: 'another-user',
+          webhookAuth: { header: null, secret: null },
+        }),
+      },
+      env
+    );
+
+    expect(response.status).toBe(400);
+    expect(await response.json()).toMatchObject({
+      success: false,
+      error: 'Webhook auth is required for creator execution',
+    });
+    expect(updateConfig).not.toHaveBeenCalled();
+  });
 });
 
 describe('trigger sandbox allocation routes', () => {

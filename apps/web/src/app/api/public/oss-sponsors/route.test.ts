@@ -1,6 +1,6 @@
 import { describe, test, expect, afterEach } from '@jest/globals';
 import { GET, OPTIONS } from './route';
-import { db } from '@kilocode/web-shared/lib/drizzle';
+import { db, readDb } from '@kilocode/web-shared/lib/drizzle';
 import { organizations, organization_memberships, kilocode_users } from '@kilocode/db/schema';
 import { insertTestUser } from '@kilocode/web-shared/tests/helpers/user.helper';
 import { createTestOrganization } from '@kilocode/web-shared/tests/helpers/organization.helper';
@@ -62,6 +62,39 @@ describe('GET /api/public/oss-sponsors', () => {
     expect(body).toEqual([
       { githubUrl: 'https://github.com/test-org/repo-a', tier: 1 },
     ]);
+  });
+
+  test('projects only OSS sponsor fields and excludes explicit JSON null URLs', async () => {
+    const user = await insertTestUser();
+
+    await createTestOrganization('null-url-repo', user.id, 0, {
+      oss_sponsorship_tier: 1,
+      oss_github_url: null,
+      oss_monthly_credit_amount_microdollars: 10_000_000,
+      default_model: 'synthetic/unrelated-model',
+    } satisfies OrganizationSettings);
+
+    await createTestOrganization('projected-repo', user.id, 0, {
+      oss_sponsorship_tier: 2,
+      oss_github_url: 'https://github.com/projection-org/projected-repo',
+      oss_monthly_credit_amount_microdollars: 10_000_000,
+    } satisfies OrganizationSettings);
+
+    const selectSpy = jest.spyOn(readDb, 'select');
+    try {
+      const response = await GET();
+      const body = await response.json();
+
+      expect(body).toEqual([
+        { githubUrl: 'https://github.com/projection-org/projected-repo', tier: 2 },
+      ]);
+      expect(selectSpy).toHaveBeenCalledTimes(1);
+      const projection = selectSpy.mock.calls[0]?.[0] as Record<string, unknown> | undefined;
+      expect(Object.keys(projection ?? {})).toEqual(['githubUrl', 'tier']);
+      expect(Object.keys(projection ?? {})).not.toContain('settings');
+    } finally {
+      selectSpy.mockRestore();
+    }
   });
 
   test('returns multiple sponsors sorted by database order', async () => {

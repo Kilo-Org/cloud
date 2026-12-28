@@ -688,6 +688,48 @@ it('queues an active grant when the stored authorization is revoked', async () =
   }
 });
 
+it('queues only grants belonging to the revoked authorization', async () => {
+  const revoked = await liveAuthorization();
+  const unrelated = await liveAuthorization();
+  const revokedGrantId = randomUUID();
+  const unrelatedGrantId = randomUUID();
+  await db.transaction(async tx => {
+    await bindGitHubForgeGrant(tx, revoked.authorizationId, revoked.generation, {
+      grantId: revokedGrantId,
+      environment: 'development',
+    });
+    await bindGitHubForgeGrant(tx, unrelated.authorizationId, unrelated.generation, {
+      grantId: unrelatedGrantId,
+      environment: 'development',
+    });
+  });
+  mockUtsConnection.mockResolvedValue(null);
+  const warnSpy = jest.spyOn(console, 'warn').mockImplementation(() => undefined);
+  try {
+    await revokeStoredGitHubUserAuthorization(
+      revoked.githubUserId,
+      'standard',
+      'github_app_authorization'
+    );
+    const [queuedGrant] = await db
+      .select()
+      .from(user_github_forge_grants)
+      .where(eq(user_github_forge_grants.grant_id, revokedGrantId));
+    expect(queuedGrant.next_retire_attempt_at).not.toBe('infinity');
+    expect(new Date(queuedGrant.next_retire_attempt_at).getTime()).toBeLessThanOrEqual(Date.now());
+    const [untouchedGrant] = await db
+      .select()
+      .from(user_github_forge_grants)
+      .where(eq(user_github_forge_grants.grant_id, unrelatedGrantId));
+    expect(untouchedGrant.next_retire_attempt_at).toBe('infinity');
+  } finally {
+    warnSpy.mockRestore();
+    await db
+      .delete(user_github_forge_grants)
+      .where(inArray(user_github_forge_grants.grant_id, [revokedGrantId, unrelatedGrantId]));
+  }
+});
+
 it('leaves a retired grant pending when the UTS connection is unavailable', async () => {
   const { generation, authorizationId } = await liveAuthorization();
   const grantId = await bindGrant(authorizationId, generation, 'development');

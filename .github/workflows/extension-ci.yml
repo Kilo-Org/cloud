@@ -5,12 +5,19 @@ on:
     branches: [main]
   pull_request:
   merge_group:
+  workflow_call:
+    inputs:
+      force_full:
+        description: 'Run complete extension verification without change-based narrowing'
+        required: false
+        default: false
+        type: boolean
 
 # Cancel in-progress runs when a new commit is pushed to the same PR; give main
 # pushes and merge groups unique run groups so queued runs are never cancelled.
 concurrency:
-  group: ${{ github.workflow }}-${{ github.event_name == 'pull_request' && github.event.pull_request.number || github.run_id }}
-  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+  group: ${{ inputs.force_full && 'extension-full-' || '' }}${{ github.workflow }}-${{ github.event_name == 'pull_request' && !inputs.force_full && github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' && !inputs.force_full }}
 
 # Every job runs repository and dependency code from the triggering ref, which
 # a pull request controls, so no job holds a secret or a write scope. Each job
@@ -28,7 +35,7 @@ jobs:
       pull-requests: read
       actions: read
     outputs:
-      extension: ${{ steps.filter.outputs.extension == 'true' || steps.workspaces.outputs.extension == 'true' }}
+      extension: ${{ inputs.force_full || steps.filter.outputs.extension == 'true' || steps.workspaces.outputs.extension == 'true' }}
       # What the Chrome e2e shards read. The bundle holds the extension, the two
       # workspace packages it imports at run time and the install inputs; the
       # web sources reach it as declarations only, which `verify` typechecks.
@@ -36,7 +43,7 @@ jobs:
       # selects the extension for a web-source change as well, because the tRPC
       # declaration program reads the web routers, and that selection would
       # start the shards for an input the bundle cannot observe.
-      extension_e2e: ${{ steps.filter.outputs.extension_e2e == 'true' || steps.cloud_agent_sdk_runtime.outputs.runtime == 'true' || (github.event_name == 'merge_group' && steps.base.outputs.base_sha == '') }}
+      extension_e2e: ${{ inputs.force_full || steps.filter.outputs.extension_e2e == 'true' || steps.cloud_agent_sdk_runtime.outputs.runtime == 'true' || (github.event_name == 'merge_group' && steps.base.outputs.base_sha == '') }}
     steps:
       # Shallow blobless checkout (fetch-depth: 2) already carries HEAD, HEAD^1,
       # and HEAD^2 for pull_request merge commits. Non-PR bases are fetched
@@ -137,7 +144,7 @@ jobs:
       # or any API error.
       - name: Verify canonical merge-queue CI reuse on main
         id: main_reuse
-        if: github.event_name == 'push' && github.ref == 'refs/heads/main' && github.repository == 'Kilo-Org/cloud'
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main' && github.repository == 'Kilo-Org/cloud' && !inputs.force_full
         env:
           GH_TOKEN: ${{ github.token }}
           WORKFLOW_FILE: extension-ci.yml
@@ -152,7 +159,7 @@ jobs:
       # Fetch a missing base commit lazily, matching ci.yml and kilo-app-ci.yml.
       - name: Fetch diff base
         id: base
-        if: steps.main_reuse.outputs.reused != 'true'
+        if: steps.main_reuse.outputs.reused != 'true' && !inputs.force_full
         env:
           PR_BASE_SHA: ${{ github.event.pull_request.base.sha }}
           MERGE_GROUP_BASE_SHA: ${{ github.event.merge_group.base_sha }}
@@ -184,7 +191,7 @@ jobs:
       # transient resets; a persistent failure still fails the job.
       - name: Detect dependency-input changes
         id: filter_resources
-        if: steps.main_reuse.outputs.reused != 'true'
+        if: steps.main_reuse.outputs.reused != 'true' && !inputs.force_full
         continue-on-error: true
         uses: dorny/paths-filter@fbd0ab8f3e69293af611ebaee6363fc25e6d187d # v4.0.1
         with:
@@ -195,7 +202,7 @@ jobs:
               - 'patches/**'
       - name: Detect dependency-input changes (retry)
         id: filter_resources_retry
-        if: steps.filter_resources.outcome == 'failure'
+        if: steps.filter_resources.outcome == 'failure' && !inputs.force_full
         uses: dorny/paths-filter@fbd0ab8f3e69293af611ebaee6363fc25e6d187d # v4.0.1
         with:
           filters: |
@@ -213,7 +220,7 @@ jobs:
       # The input set comes from the detector, so it stays in one place.
       - name: Detect dependency-input changes against the detector base
         id: resources_base
-        if: steps.main_reuse.outputs.reused != 'true'
+        if: steps.main_reuse.outputs.reused != 'true' && !inputs.force_full
         env:
           BASE_SHA: ${{ steps.base.outputs.base_sha }}
         run: |
@@ -245,13 +252,14 @@ jobs:
       # selects every workspace with tests, so a wrong skip cannot drop a check.
       - name: Install root dependencies
         if: >-
+          !inputs.force_full &&
           steps.main_reuse.outputs.reused != 'true' &&
           (steps.filter_resources.outputs.resources == 'true' || steps.filter_resources_retry.outputs.resources == 'true' || steps.resources_base.outputs.manifests == 'true')
         run: pnpm --filter kilocode-monorepo install --frozen-lockfile --ignore-scripts
 
       - name: Detect explicit changes
         id: filter
-        if: steps.main_reuse.outputs.reused != 'true'
+        if: steps.main_reuse.outputs.reused != 'true' && !inputs.force_full
         uses: dorny/paths-filter@fbd0ab8f3e69293af611ebaee6363fc25e6d187d # v4.0.1
         with:
           base: ${{ github.event_name == 'merge_group' && steps.base.outputs.base_sha || '' }}
@@ -304,7 +312,7 @@ jobs:
       # those files without relying on negation patterns in the path filter.
       - name: Detect cloud-agent-sdk runtime changes
         id: cloud_agent_sdk_runtime
-        if: steps.main_reuse.outputs.reused != 'true' && steps.filter.outputs.extension_e2e != 'true'
+        if: steps.main_reuse.outputs.reused != 'true' && steps.filter.outputs.extension_e2e != 'true' && !inputs.force_full
         env:
           BASE_SHA: ${{ steps.base.outputs.base_sha }}
         run: |
@@ -328,7 +336,7 @@ jobs:
 
       - name: Detect affected workspaces
         id: workspaces
-        if: steps.main_reuse.outputs.reused != 'true'
+        if: steps.main_reuse.outputs.reused != 'true' && !inputs.force_full
         env:
           BASE_SHA: ${{ steps.base.outputs.base_sha }}
         run: |
@@ -444,7 +452,7 @@ jobs:
       - name: Verify (typecheck, lint, unit tests)
         env:
           KILO_TYPECHECK_TRPC_BUILT: '1'
-          BLACKSMITH_TEST_SELECTION: ${{ vars.BLACKSMITH_TEST_SELECTION }}
+          BLACKSMITH_TEST_SELECTION: ${{ inputs.force_full && '0' || vars.BLACKSMITH_TEST_SELECTION }}
         run: pnpm --filter kilo-extension verify
 
   # Chrome end-to-end tests. The Playwright suite runs one worker at a time, so it

@@ -945,15 +945,17 @@ describe('personal device-code exchange domain SSO', () => {
     const session = await browserSession(accountId, proof);
     const patClient = await db.connect('uts_pat_a');
     try {
-      const accountStore = identityStoreAccount(new IdentityStore(app), authorityFixture.ports, {
-        personalDomainSsoMode: 'enforce',
-      });
+      const accountStore = identityStoreAccount(
+        new IdentityStore(app),
+        authorityFixture.ports,
+        undefined,
+        { personalDomainSsoMode: 'enforce' }
+      );
       const rawHash = sha256(token());
       const created = await accountStore.createPat({
         environment,
         accountId,
         grantId: session.id,
-        sessionKind: 'browser',
         orgId: null,
         name: 'SSO Personal PAT',
         tokenHash: rawHash,
@@ -969,7 +971,22 @@ describe('personal device-code exchange domain SSO', () => {
       const patDb = new IdentityStore(patClient);
       const lookup = await lookupPatHash(
         rawHash.toString('hex'),
-        hash => lookupPat(patDb, hash),
+        async hash => {
+          const row = await lookupPat(patDb, hash);
+          if (row === null) return null;
+          return {
+            patId: row.pat_id,
+            accountId: row.account_id,
+            audience: row.audience,
+            scope: row.scope,
+            scopes: row.scopes,
+            orgId: row.org_id,
+            ssoOrg: row.sso_organization_id,
+            ssoConnectionId: row.sso_connection_id,
+            primaryEmail: row.primary_email,
+            expiresAt: row.expires_at,
+          };
+        },
         10,
         undefined,
         Date.now(),

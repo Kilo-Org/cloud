@@ -18,7 +18,7 @@ const config = {
   stsIssuer: 'https://sts.example.test',
 } as unknown as UtsConfig;
 
-const brokerProof = { caller: 'uts', environment: 'development', key: undefined };
+const brokerProof = undefined;
 
 function mockStsBinding(): Env['STS'] {
   return {

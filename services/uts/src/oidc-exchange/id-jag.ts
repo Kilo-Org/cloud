@@ -214,6 +214,7 @@ export async function exchangeIdJagAssertion(
       if (!parsed.success) return false;
       const nowSeconds = Math.floor(Date.now() / 1000);
       if (
+        parsed.data.iat > nowSeconds + OIDC_JWT_CLOCK_SKEW_SECONDS ||
         parsed.data.exp <= parsed.data.iat ||
         parsed.data.exp - parsed.data.iat > MAX_ID_JAG_LIFETIME_SECONDS ||
         parsed.data.exp > nowSeconds + MAX_ID_JAG_LIFETIME_SECONDS + OIDC_JWT_CLOCK_SKEW_SECONDS

@@ -44,6 +44,7 @@ import {
   consumePushedAuthorizationRequest,
   insertPushedAuthorizationRequest,
   REFRESH_GRANT_LOCK_TIMEOUT_MS,
+  type RefreshInvalidScopeReason,
   type StorePushedRequestInput,
   type StorePushedRequestResult,
 } from './refresh-queries';
@@ -151,6 +152,8 @@ export type FirstPartyRefreshInput = TokenSelection & {
    * (account-scoped) refresh grant. Null or omitted mints under the grant's own binding.
    */
   requestedOrgId?: string | null;
+  /** Optional observer for which validation gate refused an `invalid_scope` outcome. */
+  onInvalidScope?: (reason: RefreshInvalidScopeReason) => void;
 };
 
 export type ThirdPartyRefreshInput = TokenSelection & {

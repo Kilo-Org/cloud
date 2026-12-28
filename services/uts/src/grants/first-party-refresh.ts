@@ -35,7 +35,13 @@ import {
   type PersonalGrantSso,
 } from './personal-sso';
 import { FIRST_PARTY_REFRESH_LIFETIMES } from './refresh-lifetimes';
-import { consumeProof, readFirstPartyRefresh, selectTokenScopes } from './refresh-queries';
+import {
+  consumeProof,
+  readFirstPartyRefresh,
+  selectTokenScopes,
+  type InvalidScopeReason,
+  type RefreshInvalidScopeReason,
+} from './refresh-queries';
 import type {
   FirstPartyRefreshInput,
   FirstPartyRefreshResult,
@@ -278,6 +284,8 @@ export async function refreshFirstParty(
     (grant.orgId === null || grant.orgId.toLowerCase() !== requestedOrgId.toLowerCase())
       ? requestedOrgId
       : null;
+  const invalidScope = (reason: RefreshInvalidScopeReason) => input.onInvalidScope?.(reason);
+  const scopeSelectionObserver = (reason: InvalidScopeReason) => input.onInvalidScope?.(reason);
   let mintedOrgId = grant.orgId;
   let mintedOrgRole: UtsOrgRole | null = null;
   let chosen:
@@ -292,6 +300,7 @@ export async function refreshFirstParty(
         !grant.scopes.includes(KILO_API_PROFILE_READ_SCOPE) ||
         !grant.scopes.includes(KILO_GATEWAY_INFERENCE_SCOPE)
       ) {
+        invalidScope('silent_org_grant_missing_prereq');
         return { outcome: 'invalid_scope' };
       }
       const allowedSilentScopes = [
@@ -304,12 +313,16 @@ export async function refreshFirstParty(
           ? [KILO_API_UTS_SCOPES.cloudAgentSessionsRead]
           : []),
       ];
-      if (
-        input.scopes === null ||
-        input.scopes.length === 0 ||
-        input.scopes.some(scope => !CLI_SILENT_ORG_SCOPES.includes(scope)) ||
-        input.scopes.some(scope => !allowedSilentScopes.includes(scope))
-      ) {
+      if (input.scopes === null || input.scopes.length === 0) {
+        invalidScope('silent_org_scope_required');
+        return { outcome: 'invalid_scope' };
+      }
+      if (input.scopes.some(scope => !CLI_SILENT_ORG_SCOPES.includes(scope))) {
+        invalidScope('silent_org_scope_not_allowed');
+        return { outcome: 'invalid_scope' };
+      }
+      if (input.scopes.some(scope => !allowedSilentScopes.includes(scope))) {
+        invalidScope('silent_org_scope_not_granted');
         return { outcome: 'invalid_scope' };
       }
       const cli = selectedCliOrgAuthority(authority);
@@ -336,20 +349,22 @@ export async function refreshFirstParty(
       if (authority === null || authority.kind !== 'member') return { outcome: 'org_denied' };
       mintedOrgId = authority.organization.id;
       mintedOrgRole = authority.organization.role;
-      chosen = selectTokenScopes(allowedSilentScopes, input, mintedOrgRole);
+      chosen = selectTokenScopes(allowedSilentScopes, input, mintedOrgRole, scopeSelectionObserver);
       if (chosen.outcome !== 'ok') return { outcome: chosen.outcome };
     } else if (grant.clientId === KILO_MOBILE_CLIENT_ID) {
       if (!grant.scopes.includes(KILO_API_PROFILE_READ_SCOPE)) {
+        invalidScope('silent_org_grant_missing_prereq');
         return { outcome: 'invalid_scope' };
       }
       const allowedSilentScopes = MOBILE_SILENT_ORG_SCOPES.filter(scope =>
         grant.scopes.includes(scope)
       );
-      if (
-        input.scopes === null ||
-        input.scopes.length === 0 ||
-        input.scopes.some(scope => !allowedSilentScopes.includes(scope))
-      ) {
+      if (input.scopes === null || input.scopes.length === 0) {
+        invalidScope('silent_org_scope_required');
+        return { outcome: 'invalid_scope' };
+      }
+      if (input.scopes.some(scope => !allowedSilentScopes.includes(scope))) {
+        invalidScope('silent_org_scope_not_granted');
         return { outcome: 'invalid_scope' };
       }
       authorityForBoundRow(silentOrgId, authority);
@@ -371,7 +386,7 @@ export async function refreshFirstParty(
       }
       mintedOrgId = authority.organization.id;
       mintedOrgRole = authority.organization.role;
-      chosen = selectTokenScopes(allowedSilentScopes, input, mintedOrgRole);
+      chosen = selectTokenScopes(allowedSilentScopes, input, mintedOrgRole, scopeSelectionObserver);
       if (chosen.outcome !== 'ok') return { outcome: chosen.outcome };
     } else {
       return { outcome: 'invalid_request' };
@@ -381,7 +396,7 @@ export async function refreshFirstParty(
     if (!state.storedAllowed) return { outcome: 'invalid_grant' };
     if (state.cliPolicy && !state.cliCurrent) return { outcome: 'invalid_grant' };
     mintedOrgRole = state.role;
-    chosen = selectTokenScopes(grant.scopes, input, mintedOrgRole);
+    chosen = selectTokenScopes(grant.scopes, input, mintedOrgRole, scopeSelectionObserver);
     if (chosen.outcome !== 'ok') return { outcome: chosen.outcome };
   }
 

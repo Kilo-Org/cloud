@@ -5,24 +5,28 @@ import {
   STS_INTERNAL_READ_PROXY_DB_EXPLAIN,
   STS_INTERNAL_READ_PROXY_PYLON_READ,
   STS_INTERNAL_READ_PROXY_SENTRY_READ,
-  type BundleResult,
 } from '@kilocode/sts-contracts';
-import { createExecutionContext, env, waitOnExecutionContext } from 'cloudflare:test';
+import { env } from 'cloudflare:test';
 import { describe, expect, it, vi } from 'vitest';
-import { verifyQueryWorkloadToken, verifyStsWorkload, type AuthDeps } from '../../src/auth';
-import { readConfig, type Env } from '../../src/env';
-import { handleRequest } from '../../src/index';
-import { queryAuditEvents } from './audit-events';
-import { fakeAuthDeps } from './fake-auth';
+import { verifyQueryWorkloadToken, verifyStsWorkload } from '../../src/auth';
+import type { Env } from '../../src/env';
+import {
+  STS_BEARER,
+  createFailingVerifier,
+  createStsVerifier,
+  createWorkloadProxy,
+  queryWorkloadAuditEvents,
+} from './workload-harness';
 
-const CONFIG = readConfig(env);
 const AXIOM_TOKEN_NAME = 'IRP_AXIOM_QUERY_TOKEN';
 const UPSTREAM_AXIOM_TOKEN = ['xaat', 'synthetic-only'].join('-');
 const SENTRY_TOKEN_NAME = 'IRP_SENTRY_READ_TOKEN';
 const UPSTREAM_SENTRY_TOKEN = ['sntrys', 'synthetic-only'].join('_');
 const PYLON_TOKEN_NAME = 'IRP_PYLON_READ_TOKEN';
 const UPSTREAM_PYLON_TOKEN = ['pylon', 'synthetic', 'only'].join('-');
-const STS_BEARER = 'sts-kwf-scanner-jwt';
+const DB_REPLICA = {
+  connectionString: ['postgres://synthetic', ':synthetic', '@127.0.0.1:5432/synthetic'].join(''),
+} as Env['DB_REPLICA'];
 const AXIOM_BODY = {
   apl: "['cloudflare-logpush'] | summarize count()",
   startTime: '2026-12-09T00:00:00Z',
@@ -41,83 +45,20 @@ type StsOverrides = {
   issuerKind?: string;
 };
 
-let currentJti = crypto.randomUUID();
-
-function stsVerifier(overrides: StsOverrides = {}) {
-  const verify = vi.fn(async (_input: string, route: { scope: string }) => {
-    const now = Math.floor(Date.now() / 1000);
-    return {
-      ok: true as const,
-      issuerKind: overrides.issuerKind ?? 'sts',
-      credential: overrides.credential ?? 'access_token',
-      caller: { kind: 'service' as const, workload: overrides.workload ?? 'kwf-scanner' },
-      claims: {
-        iss: 'http://localhost:8825',
-        aud: 'internal-read-proxy',
-        sub: `service:${overrides.workload ?? 'kwf-scanner'}`,
-        client_id: overrides.workload ?? 'kwf-scanner',
-        jti: overrides.jti ?? currentJti,
-        iat: now,
-        exp: now + (overrides.expOffsetSeconds ?? 300),
-        env: 'development' as const,
-        scope: route.scope,
-      },
-    };
-  });
-  return {
-    verify,
-    warm: vi.fn(),
-    checkBrowserSession: vi.fn(async () => ({ ok: true as const })),
-    checkUtsTokenRecord: vi.fn(async () => ({ ok: true as const })),
-    checkUtsPatRecord: vi.fn(async () => ({ ok: true as const })),
-  } as unknown as AuthDeps['verifier'];
-}
-
-function failingVerifier(status: number) {
-  const verify = vi.fn(async () => ({ ok: false as const, status, reason: 'verifier_refusal' }));
-  return {
-    verify,
-    warm: vi.fn(),
-    checkBrowserSession: vi.fn(async () => ({ ok: true as const })),
-    checkUtsTokenRecord: vi.fn(async () => ({ ok: true as const })),
-  } as unknown as AuthDeps['verifier'];
-}
-
 async function setup(
   fetchUpstream: typeof fetch,
-  verifier: AuthDeps['verifier'],
-  options?: { nowMs?: () => number; envOverrides?: Partial<Env> }
+  options: {
+    verifierOverrides?: StsOverrides;
+    failingStatus?: number;
+    nowMs?: () => number;
+    envOverrides?: Partial<Env>;
+  } = {}
 ) {
-  currentJti = crypto.randomUUID();
-  const bundle: BundleResult = {
-    status: 'ok',
-    workload: 'internal-read-proxy',
-    environment: 'development',
-    etag: '"0123456789abcdef"',
-    stale: false,
-    fetchedAt: new Date().toISOString(),
-    secrets: {
-      [AXIOM_TOKEN_NAME]: { value: UPSTREAM_AXIOM_TOKEN, version: 1 },
-      [SENTRY_TOKEN_NAME]: { value: UPSTREAM_SENTRY_TOKEN, version: 1 },
-      [PYLON_TOKEN_NAME]: { value: UPSTREAM_PYLON_TOKEN, version: 1 },
-    },
-    missing: [],
-  };
-  const testEnv: Env = {
-    STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
-    ...env,
-    ...options?.envOverrides,
-    DB_REPLICA: {
-      connectionString: 'postgres://synthetic:synthetic@127.0.0.1:5432/synthetic',
-    } as Env['DB_REPLICA'],
-    STS: {
-      getBundle: vi.fn(async () => bundle),
-      async mintTokens() {
-        throw new Error('unexpected STS mint');
-      },
-    },
-  };
-  const authDeps = fakeAuthDeps({ verifier });
+  const jti = crypto.randomUUID();
+  const verifier =
+    options.failingStatus === undefined
+      ? createStsVerifier({ workload: 'kwf-scanner', jti, ...options.verifierOverrides })
+      : createFailingVerifier(options.failingStatus);
   const executeExplain = vi.fn(async () => ({
     status: 'ok' as const,
     plan: [{ Plan: { 'Node Type': 'Index Scan' } }],
@@ -131,41 +72,20 @@ async function setup(
     truncated: false,
     durationMs: 1,
   }));
-  return {
-    authDeps,
-    executeExplain,
-    executeQuery,
-    jti: currentJti,
-    async post(path: string, body: unknown, bearer: string | null = STS_BEARER) {
-      const ctx = createExecutionContext();
-      const response = await handleRequest(
-        new Request(`https://read-proxy.test${path}`, {
-          method: 'POST',
-          headers: {
-            ...(bearer === null ? {} : { authorization: `Bearer ${bearer}` }),
-            'content-type': 'application/json',
-          },
-          body: JSON.stringify(body),
-        }),
-        testEnv,
-        ctx,
-        {
-          authDeps: () => authDeps,
-          fetch: fetchUpstream,
-          executeExplain,
-          executeQuery,
-          ...(options?.nowMs === undefined ? {} : { nowMs: options.nowMs }),
-        }
-      );
-      const text = await response.text();
-      await waitOnExecutionContext(ctx);
-      return {
-        status: response.status,
-        headers: response.headers,
-        body: JSON.parse(text) as unknown,
-      };
+  const proxy = await createWorkloadProxy({
+    fetch: fetchUpstream,
+    verifier,
+    secrets: {
+      [AXIOM_TOKEN_NAME]: UPSTREAM_AXIOM_TOKEN,
+      [SENTRY_TOKEN_NAME]: UPSTREAM_SENTRY_TOKEN,
+      [PYLON_TOKEN_NAME]: UPSTREAM_PYLON_TOKEN,
     },
-  };
+    executeQuery,
+    executeExplain,
+    nowMs: options.nowMs,
+    envOverrides: { DB_REPLICA, ...options.envOverrides },
+  });
+  return { ...proxy, executeExplain, executeQuery, jti, verifier };
 }
 
 describe('kwf-scanner STS workload authentication', () => {
@@ -177,18 +97,17 @@ describe('kwf-scanner STS workload authentication', () => {
         tables: [{ fields: [{ name: 'count_', type: 'integer' }], columns: [[10]] }],
       })
     );
-    const verifier = stsVerifier();
-    const proxy = await setup(fetchUpstream, verifier);
+    const proxy = await setup(fetchUpstream);
     const res = await proxy.post(PATHS.axiomApl, AXIOM_BODY);
     expect(res.status).toBe(200);
     expect(res.body).toMatchObject({ status: 'ok', rowCount: 1, rows: [[10]] });
-    expect(verifier.verify).toHaveBeenCalledWith(
+    expect(proxy.verifier.verify).toHaveBeenCalledWith(
       `Bearer ${STS_BEARER}`,
       { issuer: 'sts', scope: STS_INTERNAL_READ_PROXY_AXIOM_READ.scope },
       expect.anything()
     );
     expect(proxy.authDeps.checkWebEligibility).not.toHaveBeenCalled();
-    const events = await queryAuditEvents(env, CONFIG, 'axiom', proxy.jti);
+    const events = await queryWorkloadAuditEvents('axiom', proxy.jti);
     expect(events.map(e => e.type)).toEqual([
       'ai.kilo.internal_read_proxy.query.admitted',
       'ai.kilo.internal_read_proxy.query.executed',
@@ -200,18 +119,17 @@ describe('kwf-scanner STS workload authentication', () => {
 
   it('admits kwf-scanner on /v1/db/explain with workload scope and durable audit events', async () => {
     const fetchUpstream = vi.fn<typeof fetch>();
-    const verifier = stsVerifier();
-    const proxy = await setup(fetchUpstream, verifier);
+    const proxy = await setup(fetchUpstream);
     const res = await proxy.post(PATHS.dbExplain, EXPLAIN_BODY);
     expect(res.status).toBe(200);
     expect(res.body).toMatchObject({ status: 'ok' });
     expect(proxy.executeExplain).toHaveBeenCalledTimes(1);
-    expect(verifier.verify).toHaveBeenCalledWith(
+    expect(proxy.verifier.verify).toHaveBeenCalledWith(
       `Bearer ${STS_BEARER}`,
       { issuer: 'sts', scope: STS_INTERNAL_READ_PROXY_DB_EXPLAIN.scope },
       expect.anything()
     );
-    const events = await queryAuditEvents(env, CONFIG, 'db', proxy.jti);
+    const events = await queryWorkloadAuditEvents('db', proxy.jti);
     expect(events.map(e => e.type)).toEqual([
       'ai.kilo.internal_read_proxy.query.admitted',
       'ai.kilo.internal_read_proxy.query.executed',
@@ -229,8 +147,7 @@ describe('kwf-scanner STS workload authentication', () => {
         },
       ])
     );
-    const verifier = stsVerifier();
-    const proxy = await setup(fetchUpstream, verifier);
+    const proxy = await setup(fetchUpstream);
     const res = await proxy.post(PATHS.sentryIssuesList, {
       project: 'kilocode-web',
       query: 'is:unresolved environment:production',
@@ -253,12 +170,12 @@ describe('kwf-scanner STS workload authentication', () => {
     expect(upstreamUrl.searchParams.get('sort')).toBe('freq');
     expect(upstreamUrl.searchParams.get('statsPeriod')).toBe('14d');
     expect(upstreamUrl.searchParams.get('limit')).toBe('25');
-    expect(verifier.verify).toHaveBeenCalledWith(
+    expect(proxy.verifier.verify).toHaveBeenCalledWith(
       `Bearer ${STS_BEARER}`,
       { issuer: 'sts', scope: STS_INTERNAL_READ_PROXY_SENTRY_READ.scope },
       expect.anything()
     );
-    const events = await queryAuditEvents(env, CONFIG, 'sentry', proxy.jti);
+    const events = await queryWorkloadAuditEvents('sentry', proxy.jti);
     expect(events.map(e => e.type)).toEqual([
       'ai.kilo.internal_read_proxy.query.admitted',
       'ai.kilo.internal_read_proxy.query.executed',
@@ -276,8 +193,7 @@ describe('kwf-scanner STS workload authentication', () => {
     const fetchUpstream = vi.fn<typeof fetch>(async () =>
       Response.json({ data: [], pagination: { cursor: null, has_next_page: false } })
     );
-    const verifier = stsVerifier();
-    const proxy = await setup(fetchUpstream, verifier);
+    const proxy = await setup(fetchUpstream);
     const res = await proxy.post(PATHS.pylonIssuesSearch, {
       startTime: '2026-11-17T20:00:00.000Z',
       endTime: '2026-12-17T20:00:00.000Z',
@@ -285,13 +201,13 @@ describe('kwf-scanner STS workload authentication', () => {
     expect(res.status).toBe(200);
     expect(res.body).toMatchObject({ status: 'ok', nextCursor: null, issues: [] });
     expect(fetchUpstream).toHaveBeenCalledTimes(1);
-    expect(verifier.verify).toHaveBeenCalledWith(
+    expect(proxy.verifier.verify).toHaveBeenCalledWith(
       `Bearer ${STS_BEARER}`,
       { issuer: 'sts', scope: STS_INTERNAL_READ_PROXY_PYLON_READ.scope },
       expect.anything()
     );
     expect(proxy.authDeps.checkWebEligibility).not.toHaveBeenCalled();
-    const events = await queryAuditEvents(env, CONFIG, 'pylon', proxy.jti);
+    const events = await queryWorkloadAuditEvents('pylon', proxy.jti);
     expect(events.map(e => e.type)).toEqual([
       'ai.kilo.internal_read_proxy.query.admitted',
       'ai.kilo.internal_read_proxy.query.executed',
@@ -306,8 +222,7 @@ describe('kwf-scanner STS workload authentication', () => {
 
   it('refuses non-admitted routes (/v1/db/query, /v1/r2/*, /v1/analytics-engine/sql) before verifier', async () => {
     const fetchUpstream = vi.fn<typeof fetch>();
-    const verifier = stsVerifier();
-    const proxy = await setup(fetchUpstream, verifier);
+    const proxy = await setup(fetchUpstream);
     for (const [path, body] of [
       [PATHS.dbQuery, { sql: 'SELECT 1' }],
       [PATHS.r2List, { bucket: 'cloud-agent-runtime' }],
@@ -317,7 +232,7 @@ describe('kwf-scanner STS workload authentication', () => {
       expect(res.status, path).toBe(401);
       expect(res.body, path).toEqual({ status: 'unauthorized' });
     }
-    expect(verifier.verify).not.toHaveBeenCalled();
+    expect(proxy.verifier.verify).not.toHaveBeenCalled();
     expect(proxy.executeQuery).not.toHaveBeenCalled();
     expect(fetchUpstream).not.toHaveBeenCalled();
   });
@@ -331,7 +246,7 @@ describe('kwf-scanner STS workload authentication', () => {
       { jti: 'not-a-uuid' },
     ]) {
       const fetchUpstream = vi.fn<typeof fetch>();
-      const proxy = await setup(fetchUpstream, stsVerifier(overrides));
+      const proxy = await setup(fetchUpstream, { verifierOverrides: overrides });
       const res = await proxy.post(PATHS.axiomApl, AXIOM_BODY);
       expect(res.status, JSON.stringify(overrides)).toBe(401);
       expect(res.body, JSON.stringify(overrides)).toEqual({ status: 'unauthorized' });
@@ -341,7 +256,7 @@ describe('kwf-scanner STS workload authentication', () => {
 
   it('maps verifier 503 to 503 unavailable with Retry-After', async () => {
     const fetchUpstream = vi.fn<typeof fetch>();
-    const proxy = await setup(fetchUpstream, failingVerifier(503));
+    const proxy = await setup(fetchUpstream, { failingStatus: 503 });
     const res = await proxy.post(PATHS.axiomApl, AXIOM_BODY);
     expect(res.status).toBe(503);
     expect(res.headers.get('retry-after')).toBe('15');
@@ -350,7 +265,8 @@ describe('kwf-scanner STS workload authentication', () => {
 
   it('records query.denied through AuditDO when the ledger refuses the audit', async () => {
     const fetchUpstream = vi.fn<typeof fetch>();
-    const proxy = await setup(fetchUpstream, stsVerifier({ expOffsetSeconds: -10 }), {
+    const proxy = await setup(fetchUpstream, {
+      verifierOverrides: { expOffsetSeconds: -10 },
       envOverrides: {
         TOKEN_LEDGER_DO: {
           ...env.TOKEN_LEDGER_DO,
@@ -373,18 +289,18 @@ describe('kwf-scanner STS workload authentication', () => {
     expect(res.status).toBe(401);
     expect(res.body).toEqual({ status: 'unauthorized' });
     expect(fetchUpstream).not.toHaveBeenCalled();
-    const events = await queryAuditEvents(env, CONFIG, 'axiom', proxy.jti);
+    const events = await queryWorkloadAuditEvents('axiom', proxy.jti);
     expect(events.map(e => e.type)).toEqual(['ai.kilo.internal_read_proxy.query.denied']);
   });
 
   it('rejects an expired STS workload token and audits query.denied', async () => {
     const fetchUpstream = vi.fn<typeof fetch>();
-    const proxy = await setup(fetchUpstream, stsVerifier({ expOffsetSeconds: -10 }));
+    const proxy = await setup(fetchUpstream, { verifierOverrides: { expOffsetSeconds: -10 } });
     const res = await proxy.post(PATHS.axiomApl, AXIOM_BODY);
     expect(res.status).toBe(401);
     expect(res.body).toEqual({ status: 'unauthorized' });
     expect(fetchUpstream).not.toHaveBeenCalled();
-    const events = await queryAuditEvents(env, CONFIG, 'axiom', proxy.jti);
+    const events = await queryWorkloadAuditEvents('axiom', proxy.jti);
     expect(events.map(e => e.type)).toEqual(['ai.kilo.internal_read_proxy.query.denied']);
   });
 
@@ -398,12 +314,15 @@ describe('kwf-scanner STS workload authentication', () => {
       clockCalls += 1;
       return clockCalls === 1 ? (nowSec + 10) * 1000 : (nowSec + 400) * 1000;
     };
-    const proxy = await setup(fetchUpstream, stsVerifier({ expOffsetSeconds: 300 }), { nowMs });
+    const proxy = await setup(fetchUpstream, {
+      verifierOverrides: { expOffsetSeconds: 300 },
+      nowMs,
+    });
     const res = await proxy.post(PATHS.axiomApl, AXIOM_BODY);
     expect(res.status).toBe(401);
     expect(res.body).toEqual({ status: 'unauthorized' });
     expect(fetchUpstream).not.toHaveBeenCalled();
-    const events = await queryAuditEvents(env, CONFIG, 'axiom', proxy.jti);
+    const events = await queryWorkloadAuditEvents('axiom', proxy.jti);
     expect(events.map(e => e.type)).toEqual([
       'ai.kilo.internal_read_proxy.query.admitted',
       'ai.kilo.internal_read_proxy.query.denied',
@@ -413,7 +332,7 @@ describe('kwf-scanner STS workload authentication', () => {
   it('enforces the per-workload per-minute rate limit on the service ledger', async () => {
     const baseNow = Date.now() + 120_000;
     const fetchUpstream = vi.fn<typeof fetch>();
-    const proxy = await setup(fetchUpstream, stsVerifier(), { nowMs: () => baseNow });
+    const proxy = await setup(fetchUpstream, { nowMs: () => baseNow });
     for (let i = 0; i < INTERNAL_READ_PROXY_RATE_LIMIT_PER_MINUTE; i += 1) {
       const ok = await proxy.post(PATHS.dbExplain, EXPLAIN_BODY);
       expect(ok.status, `call ${i}`).toBe(200);
@@ -434,7 +353,7 @@ describe('shared STS workload verification', () => {
   const authorized = () => request({ authorization: 'Bearer synthetic-token' });
 
   it('rejects a missing authorization header without calling the verifier', async () => {
-    const verifier = stsVerifier({ workload });
+    const verifier = createStsVerifier({ workload });
     await expect(
       verifyStsWorkload(request(), scope, workload, verifier, waitUntil)
     ).resolves.toEqual({ ok: false, kind: 'identity_rejected' });
@@ -445,7 +364,7 @@ describe('shared STS workload verification', () => {
   });
 
   it('maps a verifier outage to unavailable', async () => {
-    const verifier = failingVerifier(503);
+    const verifier = createFailingVerifier(503);
     await expect(
       verifyStsWorkload(authorized(), scope, workload, verifier, waitUntil)
     ).resolves.toEqual({ ok: false, kind: 'unavailable', retryAfterSeconds: 15 });
@@ -462,26 +381,27 @@ describe('shared STS workload verification', () => {
       { workload: 'other-service' },
     ]) {
       await expect(
-        verifyStsWorkload(authorized(), scope, workload, stsVerifier(overrides), waitUntil)
+        verifyStsWorkload(authorized(), scope, workload, createStsVerifier(overrides), waitUntil)
       ).resolves.toEqual({ ok: false, kind: 'identity_rejected' });
       await expect(
-        verifyQueryWorkloadToken(authorized(), queryTarget, stsVerifier(overrides), waitUntil)
+        verifyQueryWorkloadToken(authorized(), queryTarget, createStsVerifier(overrides), waitUntil)
       ).resolves.toEqual({ ok: false, kind: 'unauthorized' });
     }
   });
 
   it('returns the matched workload, token id, and expiry for a query token', async () => {
     const now = Math.floor(Date.now() / 1000);
+    const jti = crypto.randomUUID();
     const result = await verifyQueryWorkloadToken(
       authorized(),
       queryTarget,
-      stsVerifier({ workload }),
+      createStsVerifier({ workload, jti }),
       waitUntil
     );
     expect(result).toEqual({
       ok: true,
       workload,
-      jti: currentJti,
+      jti,
       expiresAtMs: expect.any(Number),
     });
     if (result.ok) {

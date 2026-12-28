@@ -263,4 +263,45 @@ describe('KFactory organization erasure outbox drainer', () => {
     expect(summary.claimed).toBe(0);
     warn.mockRestore();
   });
+
+  it('rejects when owner rows remain after erasing the organization workspace', async () => {
+    mockCountBlobs.mockResolvedValueOnce(1);
+
+    await expect(eraseKFactoryOrganizationWorkspace(organizationId)).rejects.toThrow(
+      'KFactory organization workspace rows remain after erasure'
+    );
+
+    expect(mockEraseOwner).toHaveBeenCalledWith(expect.anything(), `org:${organizationId}`);
+    expect(mockCountBlobs).toHaveBeenCalledWith(expect.anything(), `org:${organizationId}`);
+    expect(mockEraseOwner.mock.invocationCallOrder[0]).toBeLessThan(
+      mockCountBlobs.mock.invocationCallOrder[0]!
+    );
+  });
+
+  it('keeps the outbox row retrying when owner rows remain after draining', async () => {
+    mockClaim.mockReset();
+    mockClaim.mockResolvedValueOnce([outboxRow({ organizationId })]).mockResolvedValue([]);
+    mockCountBlobs.mockResolvedValue(2);
+    mockMarkRetry.mockResolvedValue({
+      outcome: 'retried',
+      row: outboxRow({ organizationId }, { attempts: 1, status: 'pending' }),
+    });
+    const warn = jest.spyOn(console, 'warn').mockImplementation(() => undefined);
+
+    try {
+      const summary = await dispatchQueuedKFactoryOrganizationErasures();
+
+      expect(summary).toMatchObject({ claimed: 1, delivered: 0, retried: 1, failed: 0 });
+      expect(mockEraseOwner).toHaveBeenCalledWith(expect.anything(), `org:${organizationId}`);
+      expect(mockCountBlobs).toHaveBeenCalledWith(expect.anything(), `org:${organizationId}`);
+      expect(mockDelete).not.toHaveBeenCalled();
+      expect(mockMarkRetry).toHaveBeenCalledWith(expect.anything(), {
+        id: 'outbox-1',
+        claimedAt: '2026-12-27T17:00:00.000Z',
+        error: 'kfactory_organization_erasure_failed',
+      });
+    } finally {
+      warn.mockRestore();
+    }
+  });
 });

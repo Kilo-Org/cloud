@@ -26,6 +26,7 @@ import type * as Sentry from '@sentry/nextjs';
 import { captureException } from '@sentry/nextjs';
 import { describe, expect, it, beforeEach } from '@jest/globals';
 import { cleanupDbForTest, db } from '@kilocode/web-shared/lib/drizzle';
+import { withWebAuthorityWriter } from '@kilocode/web-shared/lib/uts-bff/web-authority-outbox';
 import { blacklisted_domains, blacklisted_domains_settings, kilocode_users } from '@kilocode/db';
 import { insertTestUser } from '@kilocode/web-shared/tests/helpers/user.helper';
 import type { RedisClient } from '@kilocode/web-shared/lib/redis';
@@ -809,7 +810,7 @@ describe('admin.blacklistDomains.set', () => {
     const { version } = await caller.admin.blacklistDomains.get();
     const deletionReady = Promise.withResolvers<number>();
     const releaseDeletion = Promise.withResolvers<void>();
-    const deletion = db.transaction(async tx => {
+    const deletion = withWebAuthorityWriter(async tx => {
       const { rows } = await tx.execute<{ pid: number }>(sql`SELECT pg_backend_pid() AS pid`);
       if (!rows[0]) throw new Error('Missing deletion transaction PID');
       await anonymizeCloudUserData(tx, admin.id);
@@ -923,7 +924,7 @@ describe('admin.blacklistDomains.set', () => {
     try {
       expect(await waitForTransactionLock(blocker.pid, 'blocker')).toBe(true);
       const deletionStarted = Promise.withResolvers<number>();
-      const deletion = db.transaction(async tx => {
+      const deletion = withWebAuthorityWriter(async tx => {
         const { rows } = await tx.execute<{ pid: number }>(sql`SELECT pg_backend_pid() AS pid`);
         if (!rows[0]) throw new Error('Missing deletion transaction PID');
         deletionStarted.resolve(rows[0].pid);

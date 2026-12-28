@@ -51,6 +51,7 @@ import {
   passkey_credentials,
   user_auth_provider,
   uts_web_authority_intents,
+  uts_web_authority_outbox,
   uts_web_authority_versions,
 } from '@kilocode/db/schema';
 import type { User } from '@kilocode/db/schema';
@@ -61,7 +62,7 @@ import { db } from '@kilocode/web-shared/lib/drizzle';
 import { withWebAuthorityWriter } from '@kilocode/web-shared/lib/uts-bff/web-authority-outbox';
 import { insertTestUser } from '@kilocode/web-shared/tests/helpers/user.helper';
 import { verifyAppleJwtWithJwks } from '@/lib/auth/apple-jwks';
-import { removeHeldPasskey } from '@/lib/auth/passkey';
+import { deletePasskey, removeHeldPasskey } from '@/lib/auth/passkey';
 import { POST as appleNotification } from '@/app/api/auth/apple-notifications/route';
 import {
   anonymizeCloudUserData,
@@ -83,6 +84,8 @@ afterEach(async () => {
   await clearUtsCopyFixtures(done);
 });
 
+type Mode = 'unheld' | 'held';
+
 async function withAuthority<T>(work: () => Promise<T>) {
   const previous = process.env;
   process.env = {
@@ -101,7 +104,7 @@ const credentialIdOf = (userId: string) => Buffer.from(userId).toString('base64u
 const APPLE_LINKED_AT = '2023-11-14T22:13:19.000Z';
 const APPLE_EVENT_TIME = 1_700_000_000;
 
-async function seedAccount() {
+async function seedAccount(mode: Mode) {
   const user = await insertTestUser({ google_user_email: `guard-${randomUUID()}@example.com` });
   subjects.push(user.id);
   await db.insert(user_auth_provider).values([
@@ -133,9 +136,11 @@ async function seedAccount() {
     credential_id: credentialIdOf(user.id),
     public_key: 'public-key',
   });
-  await db
-    .insert(uts_web_authority_versions)
-    .values({ stream: 'user', subject: user.id, source_version: 40, hold_required: true });
+  if (mode === 'held') {
+    await db
+      .insert(uts_web_authority_versions)
+      .values({ stream: 'user', subject: user.id, source_version: 40, hold_required: true });
+  }
   return user;
 }
 
@@ -155,7 +160,13 @@ async function passkeysOf(userId: string) {
 }
 
 /** The authority effects the deleting transaction handed UTS for the subject. */
-async function effectsOf(subject: string): Promise<unknown[]> {
+async function effectsOf(mode: Mode, subject: string): Promise<unknown[]> {
+  if (mode === 'unheld') {
+    return db
+      .select({ kind: uts_web_authority_outbox.kind, body: uts_web_authority_outbox.body })
+      .from(uts_web_authority_outbox)
+      .where(eq(uts_web_authority_outbox.subject, subject));
+  }
   const intents = await db
     .select({ request: uts_web_authority_intents.request })
     .from(uts_web_authority_intents)
@@ -208,16 +219,17 @@ function settleUnprovenWorkosClaim(user: User) {
     )
   );
 }
-describe('Web credential delete hands UTS its effect', () => {
+
+describe.each<Mode>(['unheld', 'held'])('%s Web credential delete hands UTS its effect', mode => {
   it('provider unlink removes the identity in UTS', async () => {
-    const user = await seedAccount();
+    const user = await seedAccount(mode);
 
     await expect(
       withAuthority(() => unlinkAuthProviderFromUser(user.id, 'github'))
     ).resolves.toMatchObject({ success: true });
 
     expect(await methodsOf(user.id)).toEqual(['apple', 'google']);
-    expect(await effectsOf(user.id)).toContainEqual(
+    expect(await effectsOf(mode, user.id)).toContainEqual(
       effect('credential-removal', {
         credential: { kind: 'identity', provider: 'github', provider_subject: `github-${user.id}` },
       })
@@ -225,21 +237,23 @@ describe('Web credential delete hands UTS its effect', () => {
   });
 
   it('passkey delete removes the passkey in UTS', async () => {
-    const user = await seedAccount();
+    const user = await seedAccount(mode);
     const credentialId = credentialIdOf(user.id);
 
     await withAuthority(() =>
-      removeHeldPasskey({ userId: user.id, credentialId, authorize: async () => true })
+      mode === 'held'
+        ? removeHeldPasskey({ userId: user.id, credentialId, authorize: async () => true })
+        : deletePasskey(user.id, credentialId)
     );
 
     expect(await passkeysOf(user.id)).toEqual([]);
-    expect(await effectsOf(user.id)).toContainEqual(
+    expect(await effectsOf(mode, user.id)).toContainEqual(
       effect('credential-removal', { credential: { kind: 'passkey', credential_id: credentialId } })
     );
   });
 
   it('Apple revocation removes the Apple identity in UTS', async () => {
-    const user = await seedAccount();
+    const user = await seedAccount(mode);
 
     const response = await withAuthority(() =>
       appleNotification(appleRevocation(`apple-${user.id}`))
@@ -247,7 +261,7 @@ describe('Web credential delete hands UTS its effect', () => {
 
     expect(response.status).toBe(200);
     expect(await methodsOf(user.id)).toEqual(['github', 'google']);
-    expect(await effectsOf(user.id)).toContainEqual(
+    expect(await effectsOf(mode, user.id)).toContainEqual(
       effect('credential-removal', {
         credential: { kind: 'identity', provider: 'apple', provider_subject: `apple-${user.id}` },
       })
@@ -255,25 +269,25 @@ describe('Web credential delete hands UTS its effect', () => {
   });
 
   it('admin reset to magic link resets the credentials in UTS', async () => {
-    const user = await seedAccount();
+    const user = await seedAccount(mode);
 
     await withAuthority(() => resetAccountToMagicLink(user.id));
 
     expect(await methodsOf(user.id)).toEqual(['email']);
     expect(await passkeysOf(user.id)).toEqual([]);
-    expect(await effectsOf(user.id)).toContainEqual(
+    expect(await effectsOf(mode, user.id)).toContainEqual(
       effect('credential-reset', { primary_email: user.google_user_email })
     );
   });
 
   it('account soft delete revokes the account in UTS', async () => {
-    const user = await seedAccount();
+    const user = await seedAccount(mode);
 
     await withAuthority(() => softDeleteUser(user.id));
 
     expect(await methodsOf(user.id)).toEqual([]);
     expect(await passkeysOf(user.id)).toEqual([]);
-    expect(await effectsOf(user.id)).toContainEqual(
+    expect(await effectsOf(mode, user.id)).toContainEqual(
       effect('revoke', { reason: 'account_deleted' })
     );
   });
@@ -281,7 +295,7 @@ describe('Web credential delete hands UTS its effect', () => {
 
 describe('held account deletion skipped by its plan', () => {
   it('records a bot-identity purge marker when cleanup fails without a committed marker', async () => {
-    const user = await seedAccount();
+    const user = await seedAccount('held');
     await db
       .update(kilocode_users)
       .set({ blocked_reason: createSoftDeletedBlockedReason() })
@@ -313,9 +327,9 @@ describe('held account deletion skipped by its plan', () => {
   });
 });
 
-describe('account-wide Web credential delete hands UTS its effect', () => {
+describe('unheld account-wide Web credential delete hands UTS its effect', () => {
   it('WorkOS relink of an unproven claim replaces every method and passkey in UTS', async () => {
-    const user = await seedAccount();
+    const user = await seedAccount('unheld');
 
     await withAuthority(() => settleUnprovenWorkosClaim(user));
 
@@ -327,7 +341,7 @@ describe('account-wide Web credential delete hands UTS its effect', () => {
   });
 
   it('account erasure from the deletion queue revokes the account in UTS', async () => {
-    const user = await seedAccount();
+    const user = await seedAccount('unheld');
 
     await withAuthority(() =>
       withWebAuthorityWriter(tx => anonymizeCloudUserData(tx, user.id))

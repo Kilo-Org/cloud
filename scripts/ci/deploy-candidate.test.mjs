@@ -765,6 +765,16 @@ test('baseline bounds job reads even if older positions have completed successes
   );
 });
 
+test('the total deadline includes the final response body', async t => {
+  let now = 0;
+  t.mock.method(performance, 'now', () => now);
+  const api = adapter([run(D, 'cancelled')], () => {
+    now = 1001;
+    return { total_count: 0, jobs: [] };
+  });
+  await assert.rejects(api.collect({ deadline: 1000, sha: D }), /deadline-exceeded/);
+});
+
 test('a stale checkout sees a newer main red and fails closed on a moving live tip', () => {
   const cwd = mkdtempSync(join(tmpdir(), 'deploy-live-'));
   const env = {

@@ -1280,6 +1280,36 @@ test('production re-verifies admission from a trusted main checkout before the m
   }
 });
 
+test('manual deploy gate selects only from trusted main without checking out the requested SHA', () => {
+  const manual = workers.jobs['admit-manual'];
+  const select = manual.steps.find(step => step.id === 'select');
+  const dir = mkdtempSync(join(tmpdir(), 'trusted-select-'));
+  const root = join(dir, '.deploy-gate-trusted');
+  const output = join(dir, 'output');
+  const sha = 'a'.repeat(40);
+  try {
+    mkdirSync(join(root, 'scripts/ci'), { recursive: true });
+    writeFileSync(join(root, 'scripts/ci/deploy-candidate.mjs'), `
+      if (process.argv[2] !== 'latest' || process.env.CI_DEPLOY_GATE !== 'enforce') process.exit(2);
+      console.log('${sha}');
+    `);
+    for (const requested of ['', 'b'.repeat(40), 'invalid']) {
+      writeFileSync(output, '');
+      const result = spawnSync('bash', ['-eo', 'pipefail', '-c', `gh() { exit 9; }\n${select.run}`], {
+        cwd: dir, encoding: 'utf8',
+        env: {
+          PATH: process.env.PATH, CI_DEPLOY_GATE: 'enforce', DEPLOY_GATE_PATH: 'on',
+          REQUESTED_SHA: requested, GITHUB_OUTPUT: output, GITHUB_STEP_SUMMARY: join(dir, 'summary'),
+        },
+      });
+      assert.equal(result.status, requested === 'invalid' ? 1 : 0, result.stderr);
+      assert.equal(readFileSync(output, 'utf8'), requested === 'invalid' ? '' : `source_sha=${requested || sha}\n`);
+    }
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
 test('manual Worker deploys re-verify admission after selection before any OIDC job can start', () => {
   const names = workers.jobs['admit-manual'].steps.map(step => step.name);
   const select = names.indexOf('Select CI-green commit');

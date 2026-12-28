@@ -10,6 +10,7 @@ import {
 } from '../exchange/bot-runtime-authority';
 import type { OrgAuthority, OrgAuthorityAnswer } from '../sso-authority/ports';
 import type { DiscordStreamAuthorityTarget } from '../sso-authority/prefetch';
+import { ticketLifetimeInterval } from './issue';
 
 async function liveRun(
   tx: UtsDb,
@@ -167,7 +168,7 @@ export async function issueDiscordStreamTicket(
       SELECT clock_timestamp() AS at
     ), issued AS (
       INSERT INTO ${streamTickets} (ticket_hash, run_id, expires_at)
-      SELECT ${hash}::bytea, ${target.runId}::uuid, least(${live.deadline}::timestamptz, timing.at + interval '60 seconds')
+      SELECT ${hash}::bytea, ${target.runId}::uuid, least(${live.deadline}::timestamptz, timing.at + ${ticketLifetimeInterval})
       FROM ${runs}
       CROSS JOIN timing
       WHERE run_id = ${target.runId}::uuid

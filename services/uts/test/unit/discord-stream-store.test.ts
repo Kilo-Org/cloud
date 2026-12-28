@@ -1,3 +1,4 @@
+import { UTS_TICKET_LIFETIME_SECONDS } from '@kilocode/uts-contracts';
 import { getTableName, sql, type SQL } from 'drizzle-orm';
 import { PgDialect } from 'drizzle-orm/pg-core';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
@@ -290,6 +291,8 @@ describe('Discord stream transaction batching', () => {
     expect(text).toMatch(/with timing as \( select clock_timestamp\(\) as at \)/);
     expect(text).toMatch(/insert into .*discord_run_stream_tickets/);
     expect(text).toMatch(/from .*discord_run_streams"? cross join timing/);
+    expect(text).toMatch(/timing\.at \+ make_interval\(secs =>/);
+    expect(mocks.queries[1]!.params).toContain(UTS_TICKET_LIFETIME_SECONDS);
     expect(text).toMatch(/and payer_id =/);
     expect(text).toMatch(/and payer_org is not distinct from/);
     expect(text).toMatch(/delete from .*discord_run_stream_tickets"? as existing/);

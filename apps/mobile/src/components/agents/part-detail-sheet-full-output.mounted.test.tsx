@@ -1,6 +1,6 @@
 /* eslint-disable max-lines -- cohesive mounted suite for previewed tool-part loading states */
 import { type ToolPart } from '@kilocode/cloud-agent-sdk';
-import { QueryClient } from '@tanstack/react-query';
+import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import {
   createElement,
   type ReactElement,
@@ -263,6 +263,29 @@ describe('PartDetailSheet previewed tool output', () => {
     expect(bodyPart(renderer).state).toMatchObject({ output: 'complete output' });
     expect(statusNode(renderer)).toBeUndefined();
     expect(textNodes(renderer)).not.toContain('Showing a preview. Loading the full output…');
+    unmount();
+  });
+
+  it('keeps the loaded complete output while the sheet dismisses', async () => {
+    personalQuery.mockResolvedValue(foundDetail);
+    const { renderer, queryClient, unmount } = await renderWithProviders(
+      sheetTree(previewPart, true)
+    );
+
+    await waitFor(() => {
+      const state = bodyPart(renderer).state;
+      return state.status === 'completed' && state.output === 'complete output';
+    });
+    expect(bodyPart(renderer).state).toMatchObject({ output: 'complete output' });
+
+    act(() => {
+      renderer.update(
+        createElement(QueryClientProvider, { client: queryClient }, sheetTree(previewPart, false))
+      );
+    });
+    expect(bodyPart(renderer).state).toMatchObject({ output: 'complete output' });
+    expect(textNodes(renderer)).not.toContain('Showing a preview. Loading the full output…');
+    expect(statusNode(renderer)).toBeUndefined();
     unmount();
   });
 

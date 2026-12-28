@@ -209,6 +209,17 @@ describe('MonoScrollBlock mounted', () => {
     const className = propOf(text, 'className') as string;
     expect(className).toContain('font-mono text-xs leading-[1rem]');
     expect(className).not.toContain('shrink-0');
+    expect(propOf(text, 'style')).toMatchObject({ direction: 'ltr', writingDirection: 'ltr' });
+
+    await unmount(renderer);
+  });
+
+  it('pins LTR paragraph direction for transcript blocks in scroll mode', async () => {
+    const renderer = await mount(blockElement({ inTranscript: true }));
+
+    expect(findByType(renderer.root, 'SelectableText')).toHaveLength(0);
+    const text = findMonoText(renderer.root, 'Text');
+    expect(propOf(text, 'style')).toMatchObject({ direction: 'ltr', writingDirection: 'ltr' });
 
     await unmount(renderer);
   });

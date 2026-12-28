@@ -131,7 +131,11 @@ export function MonoScrollBlock({
       <View className={containerClassName}>
         <View style={MONO_SCROLL_DIRECTION_STYLE}>
           {inTranscript ? (
-            <Text selectable={textSelectable} className={cn(wrapContentClasses, textClassName)}>
+            <Text
+              selectable={textSelectable}
+              className={cn(wrapContentClasses, textClassName)}
+              style={codeFieldTextStyle()}
+            >
               {displayText}
             </Text>
           ) : (
@@ -171,6 +175,7 @@ export function MonoScrollBlock({
               selectable={textSelectable}
               onLayout={handleContentLayout}
               className={cn(contentClasses, textClassName)}
+              style={codeFieldTextStyle()}
             >
               {displayText}
             </Text>

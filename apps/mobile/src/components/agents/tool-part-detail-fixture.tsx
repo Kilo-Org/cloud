@@ -6,9 +6,15 @@ import { DetailScreenScrollView } from '@/components/detail-screen';
 import { ScreenHeader } from '@/components/screen-header';
 import { SCREEN_BODY_CLASS } from '@/lib/layout';
 
+import { MonoScrollSheetProvider } from './mono-scroll-block';
 import { ToolDetailNotice } from './part-detail-sheet';
 import { type ToolDetailState } from './tool-part-detail-state';
 import { ToolPartDetailBody } from './tool-part-detail-body';
+
+const FIXTURE_SHEET_CONTEXT = {
+  mode: 'wrap' as const,
+  track: () => () => undefined,
+};
 
 const FIXTURE_STATES = ['loading', 'complete', 'too-large', 'unavailable', 'error'] as const;
 type FixtureState = (typeof FIXTURE_STATES)[number];
@@ -96,7 +102,9 @@ export function ToolPartDetailFixture({ state }: Readonly<{ state?: string }>) {
       >
         <View className="gap-2">
           {notice ? <ToolDetailNotice state={notice} onRetry={() => undefined} /> : null}
-          <ToolPartDetailBody part={part} />
+          <MonoScrollSheetProvider value={FIXTURE_SHEET_CONTEXT}>
+            <ToolPartDetailBody part={part} />
+          </MonoScrollSheetProvider>
         </View>
       </DetailScreenScrollView>
     </View>

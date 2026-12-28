@@ -165,11 +165,14 @@ function PreviewToolPartDetail({
       deriveToolDetailView({
         preview,
         revision,
-        requested: visible,
+        // Keep the loaded result through the dismissal animation while the
+        // query itself is disabled; the sheet stays mounted until the native
+        // dismissal settles.
+        requested: true,
         scoped,
         query: { status, data, error },
       }),
-    [preview, revision, visible, scoped, status, data, error]
+    [preview, revision, scoped, status, data, error]
   );
   const { refetch } = query;
   const retry = useCallback(() => {

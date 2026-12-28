@@ -24,7 +24,7 @@ import { shouldReplaceAlarm } from '../dos/alarm';
 import { feedOfObjectId, storedFeedCheck } from '../dos/stubs';
 import { readConfig, type Env, type UtsConfig } from '../env';
 import { type IdentityStoreBinding, identityStoreBinding } from '../grants/binding';
-import { generateFeedKey, importSigningKey } from '../keys/ed25519';
+import { generateFeedKey, importSigningKey, isUtsSigningAlg } from '../keys/ed25519';
 import {
   advance,
   bootstrapState,
@@ -303,6 +303,8 @@ export class UtsFeedDO extends DurableObject<Env> {
     if (gate.mode === 'unavailable') return { status: 'unavailable' };
     const phase = this.#settled();
     if (phase.status === 'refused') return { status: 'misconfigured' };
+    const alg = phase.state.current.publicJwk.alg;
+    if (!isUtsSigningAlg(alg)) return { status: 'misconfigured' };
     const waitDeadlineAt =
       options?.deadlineAt !== undefined && Number.isFinite(options.deadlineAt)
         ? Math.min(startedAt + HEAD_BACKFILL_WAIT_MS, options.deadlineAt - HEAD_DEADLINE_MARGIN_MS)
@@ -316,7 +318,7 @@ export class UtsFeedDO extends DurableObject<Env> {
       );
     }
     const answer = await this.#ledger.head(
-      { kid: phase.state.current.kid, signingKey: phase.signingKey },
+      { kid: phase.state.current.kid, signingKey: phase.signingKey, alg },
       Date.now()
     );
     if (answer.status === 'refused') return { status: 'unavailable' };

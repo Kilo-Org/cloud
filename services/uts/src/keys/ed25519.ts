@@ -1,3 +1,4 @@
+import { ACCESS_TOKEN_ALGORITHMS, MlDsa87PrivateJwkSchema } from '@kilocode/sts-contracts';
 import {
   feedKid,
   oidcKid,
@@ -5,6 +6,7 @@ import {
   UtsPublicJwkSchema,
   type UtsPublicJwk,
 } from '@kilocode/uts-contracts';
+import { generateMlDsa87Key } from '@kilocode/worker-utils';
 import { calculateJwkThumbprint, exportJWK, generateKeyPair, importJWK } from 'jose';
 import { z } from 'zod';
 
@@ -13,13 +15,6 @@ const Ed25519PrivateJwkSchema = z.strictObject({
   crv: z.literal('Ed25519'),
   x: z.string().min(1),
   d: z.string().min(1),
-});
-
-const MlDsa87PrivateJwkSchema = z.strictObject({
-  kty: z.literal('AKP'),
-  alg: z.literal('ML-DSA-87'),
-  pub: z.string().min(1),
-  priv: z.string().min(1),
 });
 
 export const Es384PrivateJwkSchema = z.strictObject({
@@ -38,7 +33,7 @@ export const PrivateJwkSchema = z.discriminatedUnion('kty', [
 export type PrivateJwk = z.infer<typeof PrivateJwkSchema>;
 
 /** The JWS algorithms an access-token (`uts-token-`) signing key may carry; never `ES384`. */
-export const UTS_SIGNING_ALGS = ['ML-DSA-87', 'EdDSA'] as const;
+export const UTS_SIGNING_ALGS = ACCESS_TOKEN_ALGORITHMS;
 export type UtsSigningAlg = (typeof UTS_SIGNING_ALGS)[number];
 
 /**
@@ -69,13 +64,7 @@ export type KeyMaterial = { kid: string; publicJwk: UtsPublicJwk; privateJwk: Pr
  * promotes the pre-published `ML-DSA-87` `next` key, and remain in JWKS through full token drain.
  */
 async function generateKey(kidOf: (thumbprint: string) => string): Promise<KeyMaterial> {
-  const pair = await generateKeyPair('ML-DSA-87', { extractable: true });
-  const privateJwk = MlDsa87PrivateJwkSchema.parse(await exportJWK(pair.privateKey));
-  const thumbprint = await calculateJwkThumbprint({
-    kty: 'AKP',
-    alg: 'ML-DSA-87',
-    pub: privateJwk.pub,
-  });
+  const { privateJwk, thumbprint } = await generateMlDsa87Key();
   const kid = kidOf(thumbprint);
   const publicJwk = UtsPublicJwkSchema.parse({
     kty: 'AKP',

@@ -1,3 +1,4 @@
+import { ACCESS_TOKEN_ALGORITHMS } from '@kilocode/sts-contracts';
 import { UtsPublicJwkSchema } from '@kilocode/uts-contracts';
 import { describe, expect, it } from 'vitest';
 import {
@@ -9,6 +10,10 @@ import {
 import { openIdProviderMetadata } from '../../src/metadata/authorization-server';
 
 describe('UTS signing algorithms', () => {
+  it('uses the canonical access-token allowlist as the single source of truth', () => {
+    expect(UTS_SIGNING_ALGS).toBe(ACCESS_TOKEN_ALGORITHMS);
+  });
+
   it('covers every published key algorithm for ID Tokens, and all but ES384 for access tokens', () => {
     const published = UtsPublicJwkSchema.options.map(option => option.shape.alg.value);
     expect([...UTS_ID_TOKEN_SIGNING_ALGS].sort()).toEqual([...published].sort());

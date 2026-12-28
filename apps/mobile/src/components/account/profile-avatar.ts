@@ -65,18 +65,51 @@ async function saveAvatarWithinBudget(
 }
 
 /**
+ * Decodes the picked image with a bounded longest edge. The decoder is asked
+ * for the bound, but a loader that ignores it would hand back a full-resolution
+ * image, so the rendered size is enforced again and the intermediate released.
+ */
+async function renderBoundedAvatar(uri: string): Promise<ImageManipulator.ImageRef> {
+  const loaded = await ImageManipulator.ImageManipulator.manipulate(uri, {
+    maxWidth: MAX_AVATAR_DIMENSION,
+    maxHeight: MAX_AVATAR_DIMENSION,
+  }).renderAsync();
+  const scale = Math.min(1, MAX_AVATAR_DIMENSION / Math.max(loaded.width, loaded.height));
+  if (scale >= 1) {
+    return loaded;
+  }
+  try {
+    return await ImageManipulator.ImageManipulator.manipulate(loaded)
+      .resize({
+        width: Math.round(loaded.width * scale),
+        height: Math.round(loaded.height * scale),
+      })
+      .renderAsync();
+  } finally {
+    loaded.release();
+  }
+}
+
+/**
  * Center-crops the picked image to a 256×256 square and encodes it as JPEG
  * within the server's 128 KiB avatar budget, stepping quality down until it
- * fits. Every intermediate native image is released in a finally block.
+ * fits. The source dimensions are checked before any downscale, so a valid
+ * extreme-aspect photo is not refused for its scaled-down narrow edge. Every
+ * intermediate native image is released in a finally block.
  */
-async function encodeAvatar(uri: string): Promise<string> {
+async function encodeAvatar(uri: string, width: number, height: number): Promise<string> {
+  const hasSourceDimensions =
+    Number.isFinite(width) && Number.isFinite(height) && width > 0 && height > 0;
+  if (hasSourceDimensions && (width < MIN_AVATAR_DIMENSION || height < MIN_AVATAR_DIMENSION)) {
+    throw new AvatarEncodeFailure('too-small');
+  }
   let decoded: ImageManipulator.ImageRef | undefined = undefined;
   try {
-    decoded = await ImageManipulator.ImageManipulator.manipulate(uri, {
-      maxWidth: MAX_AVATAR_DIMENSION,
-      maxHeight: MAX_AVATAR_DIMENSION,
-    }).renderAsync();
-    if (decoded.width < MIN_AVATAR_DIMENSION || decoded.height < MIN_AVATAR_DIMENSION) {
+    decoded = await renderBoundedAvatar(uri);
+    if (
+      !hasSourceDimensions &&
+      (decoded.width < MIN_AVATAR_DIMENSION || decoded.height < MIN_AVATAR_DIMENSION)
+    ) {
       throw new AvatarEncodeFailure('too-small');
     }
     const side = Math.min(decoded.width, decoded.height);
@@ -104,7 +137,8 @@ async function encodeAvatar(uri: string): Promise<string> {
  * can explain.
  */
 export async function pickAvatarImage(): Promise<AvatarPickResult> {
-  let assetUri: string | undefined = undefined;
+  let asset: { readonly uri: string; readonly width: number; readonly height: number } | undefined =
+    undefined;
   try {
     const permission = await ImagePicker.requestMediaLibraryPermissionsAsync();
     if (!permission.granted) {
@@ -117,16 +151,22 @@ export async function pickAvatarImage(): Promise<AvatarPickResult> {
       quality: 1,
     });
     if (!result.canceled) {
-      assetUri = result.assets[0]?.uri;
+      const picked = result.assets[0];
+      if (picked !== undefined) {
+        asset = { uri: picked.uri, width: picked.width, height: picked.height };
+      }
     }
   } catch {
     return { status: 'failed', reason: 'picker' };
   }
-  if (assetUri === undefined) {
+  if (asset === undefined) {
     return { status: 'cancelled' };
   }
   try {
-    return { status: 'picked', dataBase64: await encodeAvatar(assetUri) };
+    return {
+      status: 'picked',
+      dataBase64: await encodeAvatar(asset.uri, asset.width, asset.height),
+    };
   } catch (error) {
     if (error instanceof AvatarEncodeFailure) {
       return { status: 'failed', reason: error.reason };

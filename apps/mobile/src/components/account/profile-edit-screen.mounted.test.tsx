@@ -22,6 +22,7 @@ type ConfirmRequest = {
 
 type MutationOptions = {
   kind?: MutationKind;
+  networkMode?: string;
   onSuccess?: (data?: UploadResult) => void;
   onError?: (error: Error) => void;
 };
@@ -496,6 +497,51 @@ describe('ProfileEditScreen', () => {
     const root = await mount();
 
     expect(root.findAll(node => Object.is(node.type, 'QueryError'))).toHaveLength(1);
+  });
+
+  it('attempts photo mutations even while the device reports offline', async () => {
+    await mount();
+
+    expect(state.uploadOptions?.networkMode).toBe('always');
+    expect(state.removeOptions?.networkMode).toBe('always');
+  });
+
+  it('disables the photo actions while a link save is pending', async () => {
+    state.pending = true;
+    const root = await mount();
+
+    expect(avatarButton(root, UPLOAD_LABEL).props.disabled).toBe(true);
+    await pressUpload(root);
+    expect(state.pickAvatar).not.toHaveBeenCalled();
+  });
+
+  it('disables Save and refuses a no-change Save while a photo is uploading', async () => {
+    state.pickAvatar.mockResolvedValueOnce({ status: 'picked', dataBase64: 'AVATAR' });
+    const root = await mount();
+
+    await pressUpload(root);
+
+    expect(state.uploadMutate).toHaveBeenCalledTimes(1);
+    expect(saveButton(root).props.disabled).toBe(true);
+    press(root);
+    expect(state.back).not.toHaveBeenCalled();
+  });
+
+  it('ignores an upload outcome after the screen unmounted', async () => {
+    state.pickAvatar.mockResolvedValueOnce({ status: 'picked', dataBase64: 'AVATAR' });
+    const root = await mount();
+    await pressUpload(root);
+    const uploadOptions = state.uploadOptions;
+
+    act(() => renderer?.unmount());
+    renderer = undefined;
+    act(() => {
+      uploadOptions?.onSuccess?.({
+        image_url: 'https://app.kilo.ai/api/avatars/00000000-0000-4000-8000-000000000001',
+      });
+    });
+
+    expect(state.toastSuccess).not.toHaveBeenCalled();
   });
 
   it('keeps the fields live and takes one save while a save is pending', async () => {

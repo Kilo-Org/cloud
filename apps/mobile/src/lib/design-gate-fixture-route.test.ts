@@ -12,6 +12,15 @@ describe('designGateFixtureRoute', () => {
     }
   );
 
+  it.each(['loading', 'happy', 'uploaded', 'error'])(
+    'routes the profile edit fixture state %s',
+    state => {
+      expect(designGateFixtureRoute(`/dev/profile-edit-fixture/${state}`)).toBe(
+        `/(auth)/profile-edit-fixture?state=${state}`
+      );
+    }
+  );
+
   it('keeps the existing usage scope and Auto routing fixture routes', () => {
     expect(designGateFixtureRoute('/dev/usage-scope-fixture/org-admin')).toBe(
       '/(auth)/usage-scope-fixture?state=org-admin'

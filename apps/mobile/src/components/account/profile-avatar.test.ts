@@ -98,10 +98,10 @@ function allowPermission(): void {
   picker.requestPermission.mockResolvedValue({ granted: true });
 }
 
-function pickImage(uri = IMAGE_URI): void {
+function pickImage(uri = IMAGE_URI, width = 800, height = 600): void {
   picker.launchLibrary.mockResolvedValue({
     canceled: false,
-    assets: [{ uri }],
+    assets: [{ uri, width, height }],
   });
 }
 
@@ -160,7 +160,7 @@ describe('pickAvatarImage', () => {
 
   it('centers the crop on a portrait image', async () => {
     allowPermission();
-    pickImage();
+    pickImage(IMAGE_URI, 300, 500);
     makeImage(300, 500);
     makeImage(AVATAR_SIZE, AVATAR_SIZE, 'AAAA');
 
@@ -168,14 +168,42 @@ describe('pickAvatarImage', () => {
     expect(manipulator.crops).toEqual([{ originX: 0, originY: 100, width: 300, height: 300 }]);
   });
 
-  it('refuses an image below the minimum dimensions and releases it', async () => {
+  it('refuses an image below the minimum dimensions before decoding it', async () => {
     allowPermission();
-    pickImage();
-    const decoded = makeImage(15, 300);
+    pickImage(IMAGE_URI, 15, 300);
 
     expect(await pickAvatarImage()).toEqual({ status: 'failed', reason: 'too-small' });
+    expect(manipulator.sources).toEqual([]);
     expect(manipulator.crops).toEqual([]);
-    expect(decoded.release).toHaveBeenCalledOnce();
+  });
+
+  it('accepts an extreme-aspect image whose source meets the minimum dimensions', async () => {
+    allowPermission();
+    pickImage(IMAGE_URI, 20, 2000);
+    makeImage(10, 1024);
+    makeImage(AVATAR_SIZE, AVATAR_SIZE, 'AAAA');
+
+    expect(await pickAvatarImage()).toEqual({ status: 'picked', dataBase64: 'AAAA' });
+    expect(manipulator.crops).toEqual([{ originX: 0, originY: 507, width: 10, height: 10 }]);
+  });
+
+  it('re-enforces the decode bound when the loader returns a full-resolution image', async () => {
+    allowPermission();
+    pickImage(IMAGE_URI, 4000, 2000);
+    const loaded = makeImage(4000, 2000);
+    const resized = makeImage(1024, 512);
+    const cropped = makeImage(AVATAR_SIZE, AVATAR_SIZE, 'AAAA');
+
+    expect(await pickAvatarImage()).toEqual({ status: 'picked', dataBase64: 'AAAA' });
+    expect(manipulator.sources).toEqual([IMAGE_URI, loaded, resized]);
+    expect(manipulator.resizes).toEqual([
+      { width: 1024, height: 512 },
+      { width: AVATAR_SIZE, height: AVATAR_SIZE },
+    ]);
+    expect(manipulator.crops).toEqual([{ originX: 256, originY: 0, width: 512, height: 512 }]);
+    expect(loaded.release).toHaveBeenCalledOnce();
+    expect(resized.release).toHaveBeenCalledOnce();
+    expect(cropped.release).toHaveBeenCalledOnce();
   });
 
   it('releases the decoded image when the crop render fails', async () => {

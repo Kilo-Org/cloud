@@ -377,12 +377,10 @@ export function redirectSystemPath({
       /(?:^|\/)dev\/usage-breakdowns-fixture\/(happy|loading|empty|error)\/?$/.exec(path);
     // eslint-disable-next-line curly -- keep the dev redirect dense within the file's line budget
     if (usageBreakdowns) return `/(auth)/usage-breakdowns-fixture?state=${usageBreakdowns[1]}`;
-    const editFixture = /(?:^|\/)dev\/profile-edit-fixture\/([^/?#]+)\/?$/.exec(path);
-    // eslint-disable-next-line curly -- keep the dev redirect dense within the file's line budget
-    if (editFixture) return `/(auth)/profile-edit-fixture?state=${editFixture[1]}`;
     // Dev-only design-gate fixture states (`dev/usage-scope-fixture/<state>`,
-    // `dev/org-auto-routing-fixture/<state>` and
-    // `dev/byok-kilo-credits-fallback-fixture/<state>`).
+    // `dev/org-auto-routing-fixture/<state>`,
+    // `dev/byok-kilo-credits-fallback-fixture/<state>` and
+    // `dev/profile-edit-fixture/<state>`).
     const designGateFixture = designGateFixtureRoute(path);
     // eslint-disable-next-line curly -- keep the dev redirect dense within the file's line budget
     if (designGateFixture) return designGateFixture;

@@ -1,8 +1,11 @@
+import { Asset } from 'expo-asset';
 import { Redirect, useLocalSearchParams } from 'expo-router';
 import { useTranslation } from 'react-i18next';
 
 import fixtureAvatar from '@/../assets/images/logo-mark.png';
 import { ProfileEditView } from '@/components/account/profile-edit-screen';
+
+const FIXTURE_AVATAR_URI = Asset.fromModule(fixtureAvatar).uri;
 
 const FIXTURE_STATES = ['loading', 'happy', 'uploaded', 'error'] as const;
 type FixtureState = (typeof FIXTURE_STATES)[number];
@@ -44,11 +47,10 @@ export default function ProfileEditFixtureRoute() {
     <ProfileEditView
       links={loading ? LOADING_LINKS : LOADED_LINKS}
       avatar={{
-        url: null,
+        url: uploaded ? FIXTURE_AVATAR_URI : null,
         error: failed ? t('profile.editProfile.photoUploadFailed') : null,
         activity: null,
       }}
-      avatarImageSource={uploaded ? fixtureAvatar : undefined}
       isRetrying={false}
       onRetry={noop}
       onDone={noop}

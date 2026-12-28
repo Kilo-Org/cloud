@@ -20,10 +20,13 @@ import { Skeleton } from '@/components/ui/skeleton';
 import { Text } from '@/components/ui/text';
 import { announcingToast } from '@/lib/a11y/announcing-toast';
 import { STATE_ACTION_CLASS } from '@/lib/a11y/tap-target';
+import { useSurfaceFeedback } from '@/lib/hooks/use-surface-feedback';
 import { useThemeColors } from '@/lib/hooks/use-theme-colors';
 import { SCREEN_BODY_CLASS } from '@/lib/layout';
 import { usePopOnce } from '@/lib/navigation/pop-once';
 import { PROFILE_TAB_HREF } from '@/lib/profile-navigation';
+import { MUTATE_WHILE_OFFLINE } from '@/lib/query/settle-while-offline';
+import { type SurfaceAttempt } from '@/lib/surface-feedback';
 import { useTRPC } from '@/lib/trpc';
 import { cn } from '@/lib/utils';
 
@@ -40,16 +43,12 @@ type LinksView =
 
 type AvatarActivity = 'encoding' | 'uploading' | 'removing';
 
-type AvatarContext = { readonly url: string | null };
+type AvatarFailureKind = AvatarPickFailureReason | 'permission-denied' | 'upload' | 'remove';
 
-type AvatarPhase =
-  | { readonly kind: 'ready' }
-  | { readonly kind: 'encoding' }
-  | { readonly kind: 'uploading' }
-  | { readonly kind: 'removing' }
-  | { readonly kind: 'failed'; readonly message: string };
-
-type AvatarState = AvatarContext & { readonly phase: AvatarPhase };
+type AvatarFailure = {
+  readonly kind: AvatarFailureKind;
+  readonly message: string;
+};
 
 type AvatarView = {
   readonly url: string | null;
@@ -63,24 +62,6 @@ const AVATAR_FAILURE_KEYS = {
   picker: 'agentChat.attachmentPicker.couldNotOpenPhotoPicker',
   unreadable: 'agentChat.attachmentPicker.imageUnreadable',
 } as const satisfies Record<AvatarPickFailureReason, string>;
-
-function withAvatarPhase(avatar: AvatarState, phase: AvatarPhase): AvatarState {
-  return { url: avatar.url, phase };
-}
-
-function toAvatarView(avatar: AvatarState): AvatarView {
-  const activity =
-    avatar.phase.kind === 'encoding' ||
-    avatar.phase.kind === 'uploading' ||
-    avatar.phase.kind === 'removing'
-      ? avatar.phase.kind
-      : null;
-  return {
-    url: avatar.url,
-    error: avatar.phase.kind === 'failed' ? avatar.phase.message : null,
-    activity,
-  };
-}
 
 /**
  * The rule `user.updateProfile` applies, checked before the round trip so a typo
@@ -114,25 +95,30 @@ function submittedUrl(value: string, initial: string | null): string | null | un
 type FieldsProps = {
   readonly linkedinUrl: string | null;
   readonly githubUrl: string | null;
+  /** A photo action is in flight, so the link form stays out of its way. */
+  readonly avatarBusy: boolean;
+  /** The link save's pending state, so the photo actions stay out of its way. */
+  readonly onSavePendingChange: (pending: boolean) => void;
   /** The screen's one exit: the save completing, or a Save that changed nothing. */
   readonly onDone: () => void;
 };
 
 function ProfileAvatarSection({
   avatar,
-  imageSource,
+  linkSavePending,
   onUpload,
   onRemove,
 }: Readonly<{
   avatar: AvatarView;
-  imageSource?: number;
+  linkSavePending: boolean;
   onUpload: () => void;
   onRemove: () => void;
 }>) {
   const { t } = useTranslation();
   const colors = useThemeColors();
   const busy = avatar.activity !== null;
-  const previewSource = imageSource ?? (avatar.url === null ? undefined : { uri: avatar.url });
+  const disabled = busy || linkSavePending;
+  const previewSource = avatar.url === null ? undefined : { uri: avatar.url };
   return (
     <View className="gap-2">
       <FormFieldLabel label={t('profile.editProfile.photoLabel')} />
@@ -162,9 +148,13 @@ function ProfileAvatarSection({
               size="sm"
               className={STATE_ACTION_CLASS}
               accessibilityLabel={t('profile.editProfile.uploadPhoto')}
-              disabled={busy}
+              disabled={disabled}
               loading={avatar.activity === 'encoding' || avatar.activity === 'uploading'}
-              onPress={onUpload}
+              onPress={() => {
+                if (!disabled) {
+                  onUpload();
+                }
+              }}
             >
               <ImageIcon size={16} color={colors.foreground} />
               <Text>{t('profile.editProfile.uploadPhoto')}</Text>
@@ -175,9 +165,13 @@ function ProfileAvatarSection({
                 size="sm"
                 className={STATE_ACTION_CLASS}
                 accessibilityLabel={t('profile.editProfile.removePhoto')}
-                disabled={busy}
+                disabled={disabled}
                 loading={avatar.activity === 'removing'}
-                onPress={onRemove}
+                onPress={() => {
+                  if (!disabled) {
+                    onRemove();
+                  }
+                }}
               >
                 <Trash2 size={16} color={colors.foreground} />
                 <Text>{t('profile.editProfile.removePhoto')}</Text>
@@ -187,7 +181,9 @@ function ProfileAvatarSection({
           <Text variant="caption">{t('profile.editProfile.photoHint')}</Text>
         </View>
       </View>
-      <AccessibleStatus message={avatar.error} className="text-sm" />
+      <View className="min-h-5">
+        <AccessibleStatus message={avatar.error} className="text-sm" />
+      </View>
     </View>
   );
 }
@@ -232,7 +228,13 @@ function ProfileEditSkeleton() {
  * prompt states it): the person can still read the link being sent, and a refused
  * save leaves it there to retry.
  */
-function ProfileLinkForm({ linkedinUrl, githubUrl, onDone }: FieldsProps) {
+function ProfileLinkForm({
+  linkedinUrl,
+  githubUrl,
+  avatarBusy,
+  onSavePendingChange,
+  onDone,
+}: FieldsProps) {
   const { t } = useTranslation();
   const colorScheme = useColorScheme();
   const trpc = useTRPC();
@@ -252,6 +254,7 @@ function ProfileLinkForm({ linkedinUrl, githubUrl, onDone }: FieldsProps) {
         // A completion can arrive after the reader left, and this form can still
         // be mounted then; releasing the lock keeps Save usable for a later edit.
         submitLockedRef.current = false;
+        onSavePendingChange(false);
         // The screen's read is cached for the default staleTime, so a quick return
         // would show the links as they were before this save.
         void queryClient.invalidateQueries({ queryKey: trpc.user.getProfileLinks.queryKey() });
@@ -265,9 +268,21 @@ function ProfileLinkForm({ linkedinUrl, githubUrl, onDone }: FieldsProps) {
       // releases the form so the typed link can be sent again.
       onError: error => {
         submitLockedRef.current = false;
+        onSavePendingChange(false);
         toast.error(error.message);
       },
     })
+  );
+
+  useEffect(() => {
+    onSavePendingChange(update.isPending);
+  }, [onSavePendingChange, update.isPending]);
+
+  useEffect(
+    () => () => {
+      onSavePendingChange(false);
+    },
+    [onSavePendingChange]
   );
 
   const onSubmit = () => {
@@ -277,7 +292,7 @@ function ProfileLinkForm({ linkedinUrl, githubUrl, onDone }: FieldsProps) {
     // shared across renders and is set before the request, so it closes that
     // window. `isPending` stays the settle-time half of the check: it holds
     // until the mutation actually settles, including the wait for it to start.
-    if (update.isPending || submitLockedRef.current) {
+    if (avatarBusy || update.isPending || submitLockedRef.current) {
       return;
     }
     const linkedin = submittedUrl(linkedinRef.current, linkedinUrl);
@@ -294,6 +309,7 @@ function ProfileLinkForm({ linkedinUrl, githubUrl, onDone }: FieldsProps) {
       return;
     }
     submitLockedRef.current = true;
+    onSavePendingChange(true);
     update.mutate({
       ...(linkedin === undefined ? {} : { linkedin_url: linkedin }),
       ...(github === undefined ? {} : { github_url: github }),
@@ -335,7 +351,7 @@ function ProfileLinkForm({ linkedinUrl, githubUrl, onDone }: FieldsProps) {
         className={cn(STATE_ACTION_CLASS, 'border-transparent bg-accent-soft')}
         onPress={onSubmit}
         loading={update.isPending}
-        disabled={update.isPending}
+        disabled={update.isPending || avatarBusy}
       >
         <Text className="text-accent-soft-foreground">{t('common.save')}</Text>
       </Button>
@@ -352,7 +368,6 @@ function ProfileLinkForm({ linkedinUrl, githubUrl, onDone }: FieldsProps) {
 export function ProfileEditView({
   links,
   avatar,
-  avatarImageSource,
   isRetrying,
   onRetry,
   onDone,
@@ -363,7 +378,6 @@ export function ProfileEditView({
 }: Readonly<{
   links: LinksView;
   avatar: AvatarView;
-  avatarImageSource?: number;
   isRetrying: boolean;
   onRetry: () => void;
   onDone: () => void;
@@ -373,6 +387,7 @@ export function ProfileEditView({
   dialog?: ReactNode;
 }>) {
   const { t } = useTranslation();
+  const [linkSavePending, setLinkSavePending] = useState(false);
   let body: ReactNode = null;
   if (links.status === 'loading') {
     body = <ProfileEditSkeleton />;
@@ -383,13 +398,15 @@ export function ProfileEditView({
       <>
         <ProfileAvatarSection
           avatar={avatar}
-          imageSource={avatarImageSource}
+          linkSavePending={linkSavePending}
           onUpload={onUploadPhoto}
           onRemove={onRemovePhoto}
         />
         <ProfileLinkForm
           linkedinUrl={links.linkedinUrl}
           githubUrl={links.githubUrl}
+          avatarBusy={avatar.activity !== null}
+          onSavePendingChange={setLinkSavePending}
           onDone={onDone}
         />
       </>
@@ -440,51 +457,39 @@ export function ProfileEditScreen() {
   const trpc = useTRPC();
   const links = useQuery(trpc.user.getProfileLinks.queryOptions());
   const { confirm, dialog } = useConfirmDialog();
-  const [avatar, setAvatar] = useState<AvatarState>({
-    url: null,
-    phase: { kind: 'ready' },
-  });
-  const avatarAttemptRef = useRef(0);
-  const avatarBusyRef = useRef(false);
+  const avatarFeedback = useSurfaceFeedback<AvatarFailure>();
+  const [avatarUrl, setAvatarUrl] = useState<string | null>(null);
+  const [avatarActivity, setAvatarActivity] = useState<AvatarActivity | null>(null);
   const activeAvatarMutationRef = useRef<{
-    readonly attempt: number;
     readonly kind: 'upload' | 'remove';
+    readonly attempt: SurfaceAttempt<AvatarFailure>;
   } | null>(null);
-
-  useEffect(
-    () => () => {
-      avatarAttemptRef.current += 1;
-      avatarBusyRef.current = false;
-      activeAvatarMutationRef.current = null;
-    },
-    []
-  );
 
   const uploadAvatar = useMutation(
     trpc.user.uploadAvatar.mutationOptions({
+      ...MUTATE_WHILE_OFFLINE,
       onSuccess: data => {
         const active = activeAvatarMutationRef.current;
-        if (active?.kind !== 'upload' || active.attempt !== avatarAttemptRef.current) {
+        if (active?.kind !== 'upload' || !active.attempt.owns()) {
           return;
         }
         activeAvatarMutationRef.current = null;
-        avatarBusyRef.current = false;
-        setAvatar({ url: data.image_url, phase: { kind: 'ready' } });
+        active.attempt.abandon();
+        setAvatarUrl(data.image_url);
+        setAvatarActivity(null);
         announcingToast.success(t('profile.editProfile.photoSaved'));
       },
       onError: error => {
         const active = activeAvatarMutationRef.current;
-        if (active?.kind !== 'upload' || active.attempt !== avatarAttemptRef.current) {
+        if (active?.kind !== 'upload' || !active.attempt.owns()) {
           return;
         }
         activeAvatarMutationRef.current = null;
-        avatarBusyRef.current = false;
-        setAvatar(prev =>
-          withAvatarPhase(prev, {
-            kind: 'failed',
-            message: t('profile.editProfile.photoUploadFailed'),
-          })
-        );
+        active.attempt.fail({
+          kind: 'upload',
+          message: t('profile.editProfile.photoUploadFailed'),
+        });
+        setAvatarActivity(null);
         toast.error(error.message);
       },
     })
@@ -492,83 +497,79 @@ export function ProfileEditScreen() {
 
   const removeAvatar = useMutation(
     trpc.user.removeAvatar.mutationOptions({
+      ...MUTATE_WHILE_OFFLINE,
       onSuccess: () => {
         const active = activeAvatarMutationRef.current;
-        if (active?.kind !== 'remove' || active.attempt !== avatarAttemptRef.current) {
+        if (active?.kind !== 'remove' || !active.attempt.owns()) {
           return;
         }
         activeAvatarMutationRef.current = null;
-        avatarBusyRef.current = false;
-        setAvatar({ url: null, phase: { kind: 'ready' } });
+        active.attempt.abandon();
+        setAvatarUrl(null);
+        setAvatarActivity(null);
         announcingToast.success(t('profile.editProfile.photoRemoved'));
       },
       onError: error => {
         const active = activeAvatarMutationRef.current;
-        if (active?.kind !== 'remove' || active.attempt !== avatarAttemptRef.current) {
+        if (active?.kind !== 'remove' || !active.attempt.owns()) {
           return;
         }
         activeAvatarMutationRef.current = null;
-        avatarBusyRef.current = false;
-        setAvatar(prev =>
-          withAvatarPhase(prev, {
-            kind: 'failed',
-            message: t('profile.editProfile.photoRemoveFailed'),
-          })
-        );
+        active.attempt.fail({
+          kind: 'remove',
+          message: t('profile.editProfile.photoRemoveFailed'),
+        });
+        setAvatarActivity(null);
         toast.error(error.message);
       },
     })
   );
 
   const uploadPhoto = async (): Promise<void> => {
-    if (avatarBusyRef.current) {
+    const attempt = avatarFeedback.begin();
+    if (attempt === null) {
       return;
     }
-    avatarBusyRef.current = true;
-    const attempt = avatarAttemptRef.current + 1;
-    avatarAttemptRef.current = attempt;
-    setAvatar(prev => withAvatarPhase(prev, { kind: 'encoding' }));
+    setAvatarActivity('encoding');
     const result = await pickAvatarImage();
-    if (avatarAttemptRef.current !== attempt) {
+    if (!attempt.owns()) {
       return;
     }
     if (result.status === 'cancelled') {
-      avatarBusyRef.current = false;
-      setAvatar(prev => withAvatarPhase(prev, { kind: 'ready' }));
+      attempt.abandon();
+      setAvatarActivity(null);
       return;
     }
     if (result.status === 'failed' || result.status === 'permission-denied') {
-      avatarBusyRef.current = false;
       const message =
         result.status === 'permission-denied'
           ? t('profile.editProfile.photoPermissionDenied')
           : t(AVATAR_FAILURE_KEYS[result.reason]);
-      setAvatar(prev => withAvatarPhase(prev, { kind: 'failed', message }));
-      announcingToast.error(message);
+      attempt.fail({
+        kind: result.status === 'permission-denied' ? 'permission-denied' : result.reason,
+        message,
+      });
+      setAvatarActivity(null);
+      toast.error(message);
       return;
     }
-    activeAvatarMutationRef.current = { attempt, kind: 'upload' };
-    setAvatar(prev => withAvatarPhase(prev, { kind: 'uploading' }));
+    activeAvatarMutationRef.current = { kind: 'upload', attempt };
+    setAvatarActivity('uploading');
     uploadAvatar.mutate({ data_base64: result.dataBase64 });
   };
 
   const removePhoto = (): void => {
-    if (avatarBusyRef.current) {
-      return;
-    }
     confirm({
       title: t('profile.editProfile.photoRemoveTitle'),
       message: t('profile.editProfile.photoRemoveMessage'),
       confirmLabel: t('common.remove'),
       onConfirm: () => {
-        if (avatarBusyRef.current) {
+        const attempt = avatarFeedback.begin();
+        if (attempt === null) {
           return;
         }
-        avatarBusyRef.current = true;
-        const attempt = avatarAttemptRef.current + 1;
-        avatarAttemptRef.current = attempt;
-        activeAvatarMutationRef.current = { attempt, kind: 'remove' };
-        setAvatar(prev => withAvatarPhase(prev, { kind: 'removing' }));
+        activeAvatarMutationRef.current = { kind: 'remove', attempt };
+        setAvatarActivity('removing');
         removeAvatar.mutate();
       },
     });
@@ -585,10 +586,17 @@ export function ProfileEditScreen() {
     };
   }
 
+  const avatarView: AvatarView = {
+    url: avatarUrl,
+    error:
+      avatarFeedback.feedback.status === 'failed' ? avatarFeedback.feedback.failure.message : null,
+    activity: avatarFeedback.feedback.status === 'pending' ? avatarActivity : null,
+  };
+
   return (
     <ProfileEditView
       links={linksView}
-      avatar={toAvatarView(avatar)}
+      avatar={avatarView}
       isRetrying={links.isFetching}
       onRetry={() => void links.refetch()}
       onDone={popOnce}

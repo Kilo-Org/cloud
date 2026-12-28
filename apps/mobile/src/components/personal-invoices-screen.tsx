@@ -1,10 +1,15 @@
 import { useRouter } from 'expo-router';
 import { useTranslation } from 'react-i18next';
+import { View } from 'react-native';
 
 import { InvoiceListScreen } from '@/components/invoice-list-screen';
 import { Button } from '@/components/ui/button';
+import { ConfigureRow } from '@/components/ui/configure-row';
+import { Mail } from '@/components/ui/icons';
+import { RowGroup } from '@/components/ui/row-group';
 import { Text } from '@/components/ui/text';
 import { STATE_ACTION_CLASS } from '@/lib/a11y/tap-target';
+import { openAppShellHandoff } from '@/lib/app-shell-handoff';
 import { useRouteForegroundRefresh } from '@/lib/hooks/use-route-foreground-refresh';
 import { usePersonalInvoicesPage } from '@/lib/hooks/use-personal-credits';
 import { CREDIT_HISTORY_HREF, PROFILE_TAB_HREF } from '@/lib/profile-navigation';
@@ -33,6 +38,25 @@ export function PersonalInvoicesScreen() {
       isRetentionLimited={isRetentionLimited}
       emptyTitle={t('organization.invoices.emptyTitle')}
       emptyDescription={t('invoices.personalEmptyDescription')}
+      topSlot={
+        <View className="px-4 pb-3 pt-3">
+          <RowGroup leadingTile>
+            <ConfigureRow
+              icon={Mail}
+              title={t('invoices.billingEmail')}
+              subtitle={t('invoices.billingEmailDescription')}
+              subtitleNumberOfLines={2}
+              accessibilityLabel={t('invoices.billingEmailAction')}
+              onPress={() => {
+                void openAppShellHandoff(
+                  { page: 'billing-email' },
+                  { label: t('invoices.billingEmail'), retryOnError: true }
+                );
+              }}
+            />
+          </RowGroup>
+        </View>
+      }
       emptyAction={
         <Button
           variant="outline"

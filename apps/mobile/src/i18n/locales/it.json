@@ -5149,7 +5149,10 @@
   },
   "invoices": {
     "personalEmptyDescription": "Le fatture dei tuoi acquisti personali appaiono qui dopo il primo addebito. Le ricevute dall'App Store e da Google Play sono in Cronologia crediti.",
-    "personalPeriod": "Ultimi 12 mesi"
+    "personalPeriod": "Ultimi 12 mesi",
+    "billingEmail": "Email di fatturazione",
+    "billingEmailAction": "Modifica email di fatturazione",
+    "billingEmailDescription": "Visualizza o aggiorna l'indirizzo email a cui vengono inviate le notifiche di fatturazione e le fatture."
   },
   "cloudAgent": {
     "compute": {

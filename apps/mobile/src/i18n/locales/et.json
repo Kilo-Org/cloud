@@ -5055,7 +5055,10 @@
   },
   "invoices": {
     "personalEmptyDescription": "Sinu enda ostude arved kuvatakse siin pärast arve esitamist. Kviitungid App Store'ist ja Google Playst on Krediitide ajaloos.",
-    "personalPeriod": "Viimased 12 kuud"
+    "personalPeriod": "Viimased 12 kuud",
+    "billingEmail": "Arveldusmeil",
+    "billingEmailAction": "Muuda arveldusmeili",
+    "billingEmailDescription": "Vaata või uuenda e-posti aadressi, kuhu saadetakse arveldusteavitused ja arved."
   },
   "cloudAgent": {
     "compute": {

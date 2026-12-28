@@ -5055,7 +5055,10 @@
   },
   "invoices": {
     "personalEmptyDescription": "તમને બિલ મોકલવામાં આવે પછી તમારી પોતાની ખરીદીઓના ઇન્વૉઇસ અહીં દેખાય છે. App Store અને Google Playની રસીદો ક્રેડિટ ઇતિહાસમાં છે.",
-    "personalPeriod": "છેલ્લા 12 મહિના"
+    "personalPeriod": "છેલ્લા 12 મહિના",
+    "billingEmail": "બિલિંગ ઇમેઇલ",
+    "billingEmailAction": "બિલિંગ ઇમેઇલ બદલો",
+    "billingEmailDescription": "બિલિંગ સૂચનાઓ અને ઇન્વૉઇસ જ્યાં મોકલવામાં આવે છે તે ઇમેઇલ સરનામું જુઓ અથવા અપડેટ કરો."
   },
   "cloudAgent": {
     "compute": {

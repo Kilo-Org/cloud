@@ -5055,7 +5055,10 @@
   },
   "invoices": {
     "personalEmptyDescription": "Hóa đơn cho các giao dịch mua của riêng bạn hiển thị tại đây sau khi bạn được tính phí. Biên lai từ App Store và Google Play có trong Lịch sử tín dụng.",
-    "personalPeriod": "12 tháng gần nhất"
+    "personalPeriod": "12 tháng gần nhất",
+    "billingEmail": "Email thanh toán",
+    "billingEmailAction": "Thay đổi email thanh toán",
+    "billingEmailDescription": "Xem hoặc cập nhật địa chỉ email nơi gửi thông báo thanh toán và hóa đơn."
   },
   "cloudAgent": {
     "compute": {

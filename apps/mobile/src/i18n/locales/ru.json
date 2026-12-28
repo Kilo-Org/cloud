@@ -5243,7 +5243,10 @@
   },
   "invoices": {
     "personalEmptyDescription": "Счета за ваши личные покупки появляются здесь после первого списания. Чеки в App Store и Google Play находятся в разделе «История кредитов».",
-    "personalPeriod": "Последние 12 месяцев"
+    "personalPeriod": "Последние 12 месяцев",
+    "billingEmail": "Платёжный email",
+    "billingEmailAction": "Изменить платёжный email",
+    "billingEmailDescription": "Просматривайте или обновляйте адрес электронной почты, на который отправляются уведомления о платежах и счета."
   },
   "cloudAgent": {
     "compute": {

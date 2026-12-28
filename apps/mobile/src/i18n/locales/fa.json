@@ -5055,7 +5055,10 @@
   },
   "invoices": {
     "personalEmptyDescription": "فاکتورهای خریدهای شخصی‌تان پس از صدور صورتحساب در اینجا نمایش داده می‌شوند. رسید از App Store و رسید از Google Play در تاریخچهٔ اعتبار هستند.",
-    "personalPeriod": "12 ماه اخیر"
+    "personalPeriod": "12 ماه اخیر",
+    "billingEmail": "ایمیل صورت‌حساب",
+    "billingEmailAction": "تغییر ایمیل صورت‌حساب",
+    "billingEmailDescription": "مشاهده یا به‌روزرسانی نشانی ایمیلی که اعلان‌های صورت‌حساب و فاکتورها به آن ارسال می‌شوند."
   },
   "cloudAgent": {
     "compute": {

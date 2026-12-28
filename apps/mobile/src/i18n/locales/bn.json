@@ -5055,7 +5055,10 @@
   },
   "invoices": {
     "personalEmptyDescription": "আপনার কাছ থেকে বিল নেওয়া হলে আপনার নিজের কেনাকাটার ইনভয়েস এখানে দেখা যায়। App Store-এর রসিদ এবং Google Play-এর রসিদ ক্রেডিট ইতিহাসে আছে।",
-    "personalPeriod": "শেষ 12 মাস"
+    "personalPeriod": "শেষ 12 মাস",
+    "billingEmail": "বিলিং ইমেল",
+    "billingEmailAction": "বিলিং ইমেল পরিবর্তন করুন",
+    "billingEmailDescription": "যে ইমেল ঠিকানায় বিলিং বিজ্ঞপ্তি এবং ইনভয়েস পাঠানো হয় তা দেখুন বা আপডেট করুন।"
   },
   "cloudAgent": {
     "compute": {

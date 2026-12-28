@@ -5243,7 +5243,10 @@
   },
   "invoices": {
     "personalEmptyDescription": "As faturas das suas compras aparecem aqui assim que você for cobrado. Os recibos da App Store e do Google Play estão no Histórico de créditos.",
-    "personalPeriod": "Últimos 12 meses"
+    "personalPeriod": "Últimos 12 meses",
+    "billingEmail": "E-mail de cobrança",
+    "billingEmailAction": "Alterar e-mail de cobrança",
+    "billingEmailDescription": "Veja ou atualize o endereço de e-mail para onde as notificações de cobrança e as faturas são enviadas."
   },
   "cloudAgent": {
     "compute": {

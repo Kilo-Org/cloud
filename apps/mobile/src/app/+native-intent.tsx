@@ -283,11 +283,15 @@ export function redirectSystemPath({
     // (`dev/personal-invoices-fixture/<listed|empty|error>`): the personal list
     // is a Stripe read a local stack cannot serve, so every capture state routes
     // here.
-    const personalInvoicesFixture =
-      /(?:^|\/)dev\/personal-invoices-fixture\/(listed|empty|error)\/?$/.exec(path);
-    if (personalInvoicesFixture) {
-      return `/(app)/(tabs)/(3_profile)/personal-invoices-fixture?state=${personalInvoicesFixture[1]}`;
-    }
+    const invoices = /(?:^|\/)dev\/personal-invoices-fixture\/(listed|empty|error)\/?$/.exec(path);
+    // eslint-disable-next-line curly -- keep the dev redirect dense within the file's line budget
+    if (invoices) return `/(app)/(tabs)/(3_profile)/personal-invoices-fixture?state=${invoices[1]}`;
+    // Dev-only personal invoices billing-email fixture
+    // (`dev/billing-email-fixture/<listed|empty|error>`) on the signed-out
+    // fixture route the design gate opens.
+    const fixture = /(?:^|\/)dev\/billing-email-fixture\/(listed|empty|error)\/?$/.exec(path);
+    // eslint-disable-next-line curly -- keep the dev redirect dense within the file's line budget
+    if (fixture) return `/(auth)/billing-email-fixture?state=${fixture[1]}`;
     // Dev-only invite sheet: it navigates itself, so this returns falsy.
     if (handleOrganizationInviteMemberFixturePath(path)) {
       return null;

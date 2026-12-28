@@ -5055,7 +5055,10 @@
   },
   "invoices": {
     "personalEmptyDescription": "Fakti pou pwòp acha ou yo ap parèt isit la yon fwa yo faktire w. Resi ki nan App Store ak Resi ki nan Google Play yo nan Istorik kredi.",
-    "personalPeriod": "Dènye 12 mwa yo"
+    "personalPeriod": "Dènye 12 mwa yo",
+    "billingEmail": "Imèl pou faktirasyon",
+    "billingEmailAction": "Chanje imèl pou faktirasyon",
+    "billingEmailDescription": "Gade oswa mete ajou adrès imèl kote yo voye notifikasyon faktirasyon yo ak fakti yo."
   },
   "cloudAgent": {
     "compute": {

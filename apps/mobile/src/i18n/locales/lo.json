@@ -4972,7 +4972,10 @@
   },
   "invoices": {
     "personalEmptyDescription": "ໃບແຈ້ງໜີ້ສຳລັບການຊື້ຂອງທ່ານເອງສະແດງຢູ່ບ່ອນນີ້ເມື່ອມີການຮຽກເກັບເງິນ. ໃບຮັບເງິນຈາກ App Store ແລະ Google Play ຢູ່ໃນປະຫວັດເຄຣດິດ.",
-    "personalPeriod": "12 ເດືອນຜ່ານມາ"
+    "personalPeriod": "12 ເດືອນຜ່ານມາ",
+    "billingEmail": "ອີເມວການຮຽກເກັບເງິນ",
+    "billingEmailAction": "ປ່ຽນອີເມວການຮຽກເກັບເງິນ",
+    "billingEmailDescription": "ເບິ່ງ ຫຼື ອັບເດດທີ່ຢູ່ອີເມວທີ່ສົ່ງການແຈ້ງເຕືອນການຮຽກເກັບເງິນ ແລະ ໃບແຈ້ງໜີ້ໄປ."
   },
   "cloudAgent": {
     "compute": {

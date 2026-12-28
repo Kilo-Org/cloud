@@ -5243,7 +5243,10 @@
   },
   "invoices": {
     "personalEmptyDescription": "Faktury za Twoje zakupy pojawiają się tutaj po pierwszym obciążeniu. Potwierdzenia w App Store i Google Play znajdują się w sekcji Historia kredytów.",
-    "personalPeriod": "Ostatnie 12 miesięcy"
+    "personalPeriod": "Ostatnie 12 miesięcy",
+    "billingEmail": "E-mail do rozliczeń",
+    "billingEmailAction": "Zmień e-mail do rozliczeń",
+    "billingEmailDescription": "Wyświetl lub zaktualizuj adres e-mail, na który wysyłane są powiadomienia rozliczeniowe i faktury."
   },
   "cloudAgent": {
     "compute": {

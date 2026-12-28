@@ -5055,7 +5055,10 @@
   },
   "invoices": {
     "personalEmptyDescription": "Fakturaer for dine egne kjøp vises her når du har blitt fakturert. Kvitteringer fra App Store og Google Play finnes i Kreditthistorikk.",
-    "personalPeriod": "Siste 12 måneder"
+    "personalPeriod": "Siste 12 måneder",
+    "billingEmail": "Fakturerings-e-post",
+    "billingEmailAction": "Endre fakturerings-e-post",
+    "billingEmailDescription": "Se eller oppdater e-postadressen som faktureringsvarsler og fakturaer sendes til."
   },
   "cloudAgent": {
     "compute": {

@@ -4969,7 +4969,10 @@
   },
   "invoices": {
     "personalEmptyDescription": "ใบแจ้งหนี้สำหรับการซื้อของคุณเองจะแสดงที่นี่เมื่อมีการเรียกเก็บเงิน ใบเสร็จจาก App Store และใบเสร็จจาก Google Play อยู่ในประวัติเครดิต",
-    "personalPeriod": "ย้อนหลัง 12 เดือน"
+    "personalPeriod": "ย้อนหลัง 12 เดือน",
+    "billingEmail": "อีเมลการเรียกเก็บเงิน",
+    "billingEmailAction": "เปลี่ยนอีเมลการเรียกเก็บเงิน",
+    "billingEmailDescription": "ดูหรืออัปเดตที่อยู่อีเมลที่ใช้ส่งการแจ้งเตือนการเรียกเก็บเงินและใบแจ้งหนี้"
   },
   "cloudAgent": {
     "compute": {

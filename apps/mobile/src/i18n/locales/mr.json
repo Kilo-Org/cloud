@@ -5055,7 +5055,10 @@
   },
   "invoices": {
     "personalEmptyDescription": "तुम्हाला बिल आकारले गेल्यावर तुमच्या स्वतःच्या खरेदीचे इनव्हॉइस येथे दिसतात. App Store कडून पावती आणि Google Play कडून पावती क्रेडिट इतिहासात आहेत.",
-    "personalPeriod": "मागील 12 महिने"
+    "personalPeriod": "मागील 12 महिने",
+    "billingEmail": "बिलिंग ईमेल",
+    "billingEmailAction": "बिलिंग ईमेल बदला",
+    "billingEmailDescription": "ज्या ईमेल पत्त्यावर बिलिंग सूचना आणि इनव्हॉइस पाठवले जातात तो पत्ता पहा किंवा अपडेट करा."
   },
   "cloudAgent": {
     "compute": {

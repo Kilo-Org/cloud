@@ -43,6 +43,8 @@ const screenHeaders = vi.hoisted(() => ({
 
 const navigation = vi.hoisted(() => ({ push: vi.fn() }));
 
+const openAppShellHandoff = vi.hoisted(() => vi.fn());
+
 const emptyStates = vi.hoisted(() => ({
   rendered: [] as {
     title?: string;
@@ -106,6 +108,12 @@ vi.mock('@/components/empty-state', () => ({
 
 vi.mock('expo-router', () => ({ useRouter: () => ({ push: navigation.push }) }));
 
+vi.mock('@/lib/app-shell-handoff', () => ({ openAppShellHandoff }));
+
+vi.mock('@/components/ui/configure-row', () => ({ ConfigureRow: 'ConfigureRow' }));
+
+vi.mock('@/components/ui/row-group', () => ({ RowGroup: 'RowGroup' }));
+
 vi.mock('@/components/query-error', () => ({
   QueryError: () => null,
 }));
@@ -130,7 +138,11 @@ vi.mock('@/components/ui/skeleton', () => ({ Skeleton: 'Skeleton' }));
 
 vi.mock('@/components/ui/text', () => ({ Text: 'Text' }));
 
-vi.mock('@/components/ui/icons', () => ({ Download: 'Download', FileText: 'FileText' }));
+vi.mock('@/components/ui/icons', () => ({
+  Download: 'Download',
+  FileText: 'FileText',
+  Mail: 'Mail',
+}));
 
 vi.mock('react-native-reanimated', () => ({
   default: { View: 'AnimatedView' },
@@ -177,6 +189,12 @@ const INVOICE = {
 
 beforeEach(() => {
   pageQuery.data = null;
+  pageQuery.isPending = false;
+  pageQuery.isError = false;
+  pageQuery.isFetchNextPageError = false;
+  pageQuery.isFetching = false;
+  pageQuery.isFetchingNextPage = false;
+  pageQuery.error = null;
   pageHook.entries = [];
   pageHook.hasMore = false;
   pageHook.isRetentionLimited = false;
@@ -184,6 +202,7 @@ beforeEach(() => {
   screenHeaders.rendered = [];
   emptyStates.rendered = [];
   navigation.push.mockClear();
+  openAppShellHandoff.mockClear();
 });
 
 describe('PersonalInvoicesScreen header', () => {
@@ -231,6 +250,68 @@ describe('PersonalInvoicesScreen header', () => {
       onPress?.();
     });
     expect(navigation.push).toHaveBeenCalledWith('/(app)/(tabs)/(3_profile)/credit-history');
+  });
+});
+
+describe('PersonalInvoicesScreen billing email handoff', () => {
+  it('renders one billing email row and opens the billing email handoff', async () => {
+    pageQuery.data = { pages: [{ entries: [INVOICE], nextCursor: null, hasMore: false }] };
+    pageHook.entries = [INVOICE];
+
+    const { renderer } = await renderWithProviders(createElement(PersonalInvoicesScreen));
+    const rows = renderer.root.findAll(
+      node =>
+        String(node.type) === 'ConfigureRow' && node.props.title === i18n.t('invoices.billingEmail')
+    );
+    expect(rows).toHaveLength(1);
+    expect(rows[0]?.props.subtitle).toBe(i18n.t('invoices.billingEmailDescription'));
+    expect(rows[0]?.props.accessibilityLabel).toBe(i18n.t('invoices.billingEmailAction'));
+
+    const onPress = rows[0]?.props.onPress as (() => void) | undefined;
+    expect(onPress).toBeDefined();
+    await act(() => {
+      onPress?.();
+    });
+    expect(openAppShellHandoff).toHaveBeenCalledWith(
+      { page: 'billing-email' },
+      { label: i18n.t('invoices.billingEmail'), retryOnError: true }
+    );
+  });
+
+  it.each([
+    [
+      'empty',
+      () => {
+        pageQuery.data = { pages: [] };
+        pageHook.entries = [];
+      },
+    ],
+    [
+      'error',
+      () => {
+        pageQuery.data = null;
+        pageQuery.isError = true;
+        pageQuery.error = new Error('Read failed');
+        pageHook.entries = [];
+      },
+    ],
+    [
+      'loading',
+      () => {
+        pageQuery.data = null;
+        pageQuery.isPending = true;
+        pageHook.entries = [];
+      },
+    ],
+  ] as const)('keeps the billing email row in the %s state', async (_name, applyState) => {
+    applyState();
+
+    const { renderer } = await renderWithProviders(createElement(PersonalInvoicesScreen));
+    const rows = renderer.root.findAll(
+      node =>
+        String(node.type) === 'ConfigureRow' && node.props.title === i18n.t('invoices.billingEmail')
+    );
+    expect(rows).toHaveLength(1);
   });
 });
 

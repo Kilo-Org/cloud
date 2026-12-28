@@ -4967,7 +4967,10 @@
   },
   "invoices": {
     "personalEmptyDescription": "产生扣费后，你个人购买的发票显示在这里。App Store 和 Google Play 的收据位于积分记录。",
-    "personalPeriod": "最近 12 个月"
+    "personalPeriod": "最近 12 个月",
+    "billingEmail": "账单邮箱",
+    "billingEmailAction": "更改账单邮箱",
+    "billingEmailDescription": "查看或更新用于接收账单通知和发票所发送到的邮箱地址。"
   },
   "cloudAgent": {
     "compute": {

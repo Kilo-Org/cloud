@@ -5243,7 +5243,10 @@
   },
   "invoices": {
     "personalEmptyDescription": "Faktury za vaše vlastní nákupy se zde zobrazí po vyúčtování. Účtenky z App Store a Google Play jsou v Historii kreditů.",
-    "personalPeriod": "Posledních 12 měsíců"
+    "personalPeriod": "Posledních 12 měsíců",
+    "billingEmail": "Fakturační e-mail",
+    "billingEmailAction": "Změnit fakturační e-mail",
+    "billingEmailDescription": "Zobrazte nebo aktualizujte e-mailovou adresu, na kterou se posílají fakturační oznámení a faktury."
   },
   "cloudAgent": {
     "compute": {

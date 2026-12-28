@@ -91,6 +91,11 @@ type InvoiceListScreenProps = Readonly<{
    * whose empty copy points elsewhere passes the control that opens it.
    */
   emptyAction?: ReactNode;
+  /**
+   * An optional block rendered above every state inside the side-inset
+   * container, e.g. a scope-level action or summary.
+   */
+  topSlot?: ReactNode;
 }>;
 
 /**
@@ -109,6 +114,7 @@ export function InvoiceListScreen({
   emptyTitle,
   emptyDescription,
   emptyAction,
+  topSlot,
 }: InvoiceListScreenProps) {
   const { t } = useTranslation();
   const paddingBottom = useTabBarBottomPadding();
@@ -274,6 +280,7 @@ export function InvoiceListScreen({
     <View className="flex-1 bg-background">
       <ScreenHeader title={title} subtitle={subtitle} backFallback={backFallback} />
       <View className="flex-1" style={sideInsetStyle}>
+        {topSlot}
         {showsRefreshBand ? <RefreshProgress refreshControl={refreshControl} /> : null}
         {body}
       </View>

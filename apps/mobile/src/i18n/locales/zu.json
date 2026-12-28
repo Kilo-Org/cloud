@@ -5055,7 +5055,10 @@
   },
   "invoices": {
     "personalEmptyDescription": "Ama-invoyisi okuthenga kwakho avela lapha uma usukhokhisiwe. Ama-irisidi avela ku-App Store naku-Google Play atholakala kuMlando wamakhredithi.",
-    "personalPeriod": "Izinyanga eziyi-12 ezidlule"
+    "personalPeriod": "Izinyanga eziyi-12 ezidlule",
+    "billingEmail": "I-imeyili yokukhokha",
+    "billingEmailAction": "Shintsha i-imeyili yokukhokha",
+    "billingEmailDescription": "Buka noma ubuyekeze ikheli le-imeyili okuthunyelwa kulo izaziso zokukhokha nama-invoyisi."
   },
   "cloudAgent": {
     "compute": {

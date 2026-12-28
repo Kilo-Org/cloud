@@ -5149,7 +5149,10 @@
   },
   "invoices": {
     "personalEmptyDescription": "Les factures de vos achats personnels apparaissent ici dès votre première facturation. Les reçus disponibles sur l'App Store et sur Google Play se trouvent dans l'Historique des crédits.",
-    "personalPeriod": "12 derniers mois"
+    "personalPeriod": "12 derniers mois",
+    "billingEmail": "E-mail de facturation",
+    "billingEmailAction": "Modifier l'e-mail de facturation",
+    "billingEmailDescription": "Consultez ou mettez à jour l'adresse e-mail à laquelle sont envoyées les notifications de facturation et les factures."
   },
   "cloudAgent": {
     "compute": {

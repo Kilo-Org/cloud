@@ -5149,7 +5149,10 @@
   },
   "invoices": {
     "personalEmptyDescription": "Facturile pentru achizițiile tale personale apar aici după prima facturare. Chitanțele din App Store și din Google Play sunt în Istoric credite.",
-    "personalPeriod": "Ultimele 12 luni"
+    "personalPeriod": "Ultimele 12 luni",
+    "billingEmail": "Email de facturare",
+    "billingEmailAction": "Schimbă emailul de facturare",
+    "billingEmailDescription": "Vizualizează sau actualizează adresa de email la care sunt trimise notificările de facturare și facturile."
   },
   "cloudAgent": {
     "compute": {

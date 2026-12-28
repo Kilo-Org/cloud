@@ -49,6 +49,12 @@ vi.mock('@/lib/hooks/use-route-foreground-refresh', () => ({
   useRouteForegroundRefresh: vi.fn(),
 }));
 
+vi.mock('@/lib/app-shell-handoff', () => ({ openAppShellHandoff: vi.fn() }));
+
+vi.mock('@/components/ui/configure-row', () => ({ ConfigureRow: 'ConfigureRow' }));
+
+vi.mock('@/components/ui/row-group', () => ({ RowGroup: 'RowGroup' }));
+
 vi.mock('@/lib/invoice-download', () => ({
   selectInvoiceRowState: () => 'no-affordance',
   getInvoiceDownloadErrorMessage: String,
@@ -97,6 +103,7 @@ vi.mock('@/components/ui/icons', () => ({
   Download: 'Download',
   FileText: 'FileText',
   Lock: 'Lock',
+  Mail: 'Mail',
   RotateCcw: 'RotateCcw',
   SearchX: 'SearchX',
   ServerCrash: 'ServerCrash',

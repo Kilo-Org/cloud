@@ -5055,7 +5055,10 @@
   },
   "invoices": {
     "personalEmptyDescription": "Rechnungen für deine eigenen Käufe werden hier angezeigt, sobald dir etwas in Rechnung gestellt wurde. Belege im App Store und bei Google Play findest du im Credit-Verlauf.",
-    "personalPeriod": "Letzte 12 Monate"
+    "personalPeriod": "Letzte 12 Monate",
+    "billingEmail": "Abrechnungs-E-Mail",
+    "billingEmailAction": "Abrechnungs-E-Mail ändern",
+    "billingEmailDescription": "Sieh dir die E-Mail-Adresse an, an die Abrechnungsbenachrichtigungen und Rechnungen gesendet werden, oder aktualisiere sie."
   },
   "cloudAgent": {
     "compute": {

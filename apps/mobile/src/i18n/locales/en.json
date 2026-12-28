@@ -5074,7 +5074,10 @@
   },
   "invoices": {
     "personalPeriod": "Last 12 months",
-    "personalEmptyDescription": "Invoices for your own purchases appear here once you are billed. App Store and Google Play receipts are in Credit history."
+    "personalEmptyDescription": "Invoices for your own purchases appear here once you are billed. App Store and Google Play receipts are in Credit history.",
+    "billingEmail": "Billing email",
+    "billingEmailAction": "Change billing email",
+    "billingEmailDescription": "View or update the email address where billing notifications and invoices are sent."
   },
   "cloudAgent": {
     "compute": {

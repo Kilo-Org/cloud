@@ -3091,6 +3091,17 @@
     },
     "childSessionCallback": {
       "resultTruncated": "Emaitza moztu da."
+    },
+    "commitDetails": {
+      "title": "Commitaren xehetasunak",
+      "rowAccessibility": "{{hash}} commitaren xehetasunak",
+      "emptySubject": "Commitaren gaia hutsik",
+      "emptyMessage": "Commitaren mezua hutsik",
+      "messageTruncated": "Mezua moztu da.",
+      "commitHash": "Commitaren hash-a",
+      "pushStatus": "Push egoera",
+      "notPushed": "Push egin gabe",
+      "copyHash": "Kopiatu hash-a"
     }
   },
   "bootstrap": {

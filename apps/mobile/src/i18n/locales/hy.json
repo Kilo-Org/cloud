@@ -3091,6 +3091,17 @@
     },
     "childSessionCallback": {
       "resultTruncated": "Արդյունքը կրճատվել է։"
+    },
+    "commitDetails": {
+      "title": "Ամրագրման մանրամասները",
+      "rowAccessibility": "Ամրագրման {{hash}} մանրամասները",
+      "emptySubject": "Ամրագրման թեման դատարկ է",
+      "emptyMessage": "Ամրագրման հաղորդագրությունը դատարկ է",
+      "messageTruncated": "Հաղորդագրությունը կրճատվել է։",
+      "commitHash": "Ամրագրման հեշ",
+      "pushStatus": "Հրումի կարգավիճակ",
+      "notPushed": "Չի հրվել",
+      "copyHash": "Պատճենել հեշը"
     }
   },
   "bootstrap": {

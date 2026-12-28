@@ -2529,6 +2529,17 @@
     },
     "childSessionCallback": {
       "resultTruncated": "परिणाम छोटा कर दिया गया।"
+    },
+    "commitDetails": {
+      "title": "कमिट का विवरण",
+      "rowAccessibility": "कमिट {{hash}} का विवरण",
+      "emptySubject": "कमिट का विषय खाली है",
+      "emptyMessage": "कमिट का संदेश खाली है",
+      "messageTruncated": "संदेश छोटा कर दिया गया है।",
+      "commitHash": "कमिट हैश",
+      "pushStatus": "पुश स्थिति",
+      "notPushed": "पुश नहीं किया गया",
+      "copyHash": "हैश कॉपी करें"
     }
   },
   "bootstrap": {

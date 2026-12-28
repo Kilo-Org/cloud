@@ -1,6 +1,8 @@
 /* eslint-disable max-lines -- Marker rules need one fixture per state; the file is a single builder harness. */
 import { describe, expect, it, vi } from 'vitest';
 
+import { type SessionCommit } from '@kilocode/cloud-agent-sdk';
+
 import {
   clearCondenseTranscriptCache,
   collectTranscriptItemKeysByPart,
@@ -8,6 +10,7 @@ import {
   condenseTranscriptToolRuns,
   getSessionTranscriptItemKey,
   getSessionTranscriptItemMessageId,
+  getSessionTranscriptItemType,
   mergeSessionTranscript,
   TRANSCRIPT_TIME_MARKER_GAP_MS,
 } from '@/components/agents/session-transcript';
@@ -869,6 +872,63 @@ describe('session transcript', () => {
     );
   });
 
+  it('appends anchored commits after their message row with stable keys and identity', () => {
+    const base = 1_000_000_000;
+    const user = userMessageWithTextAt('msg_user', base, 'ship it');
+    const assistant = assistantMessageWithTextAt('msg_assistant', base + 1000);
+    const sessionCommit: SessionCommit = {
+      repository: 'acme/widgets',
+      commitHash: 'abcdef0123456789abcdef0123456789abcdef01',
+      commitMessage: 'Ship it',
+      userMessageId: 'msg_user',
+      messageId: 'msg_assistant',
+      committedAt: '2026-09-01T10:00:00.000Z',
+      pushStatus: 'pushed',
+    };
+
+    const transcript = mergeSessionTranscript([user, assistant], [], {
+      commits: [sessionCommit],
+    });
+
+    expect(keysOf(transcript)).toEqual([
+      'msg_user',
+      'msg_assistant',
+      'commit:acme/widgets:abcdef0123456789abcdef0123456789abcdef01',
+    ]);
+    expect(messageIdsOf(transcript)).toEqual(['msg_user', 'msg_assistant', null]);
+    expect(transcript[2]).toMatchObject({ type: 'commit', commit: sessionCommit });
+    const commitItem = transcript[2];
+    expect(commitItem).toBeDefined();
+    if (commitItem !== undefined) {
+      expect(getSessionTranscriptItemType(commitItem)).toBe('commit');
+    }
+    expect(collectTranscriptItemKeysByPart(transcript).size).toBe(2);
+
+    const again = mergeSessionTranscript([user, assistant], [], {
+      commits: [sessionCommit],
+    });
+    expect(again[2]).toBe(transcript[2]);
+  });
+
+  it('keeps the commit item key repository-free when no repository is present', () => {
+    const base = 1_000_000_000;
+    const assistant = assistantMessageWithTextAt('msg_assistant', base);
+    const sessionCommit: SessionCommit = {
+      commitHash: 'abcdef0123456789abcdef0123456789abcdef01',
+      commitMessage: 'Ship it',
+      userMessageId: 'msg_user',
+      messageId: 'msg_assistant',
+      committedAt: '2026-09-01T10:00:00.000Z',
+      pushStatus: 'unknown',
+    };
+
+    const transcript = mergeSessionTranscript([assistant], [], { commits: [sessionCommit] });
+    expect(keysOf(transcript)).toEqual([
+      'msg_assistant',
+      'commit:abcdef0123456789abcdef0123456789abcdef01',
+    ]);
+  });
+
   it('rebuilds a message item when a prepend moves its time marker', () => {
     const base = 1_000_000_000;
     const page = [userMessageAt('m2', base)];
@@ -886,6 +946,30 @@ describe('session transcript', () => {
 });
 
 describe('condenseTranscriptToolRuns', () => {
+  it('flushes an open tool run at a commit boundary and preserves the commit item', () => {
+    const base = 1_000_000_000;
+    const toolMessage = assistantToolOnlyMessageAt('msg_tools', base, ['t1', 't2']);
+    const sessionCommit: SessionCommit = {
+      repository: 'acme/widgets',
+      commitHash: 'abcdef0123456789abcdef0123456789abcdef01',
+      commitMessage: 'Ship it',
+      userMessageId: 'msg_user',
+      messageId: 'msg_tools',
+      committedAt: '2026-09-01T10:00:00.000Z',
+      pushStatus: 'pushed',
+    };
+    clearCondenseTranscriptCache();
+    const transcript = mergeSessionTranscript([toolMessage], [], { commits: [sessionCommit] });
+
+    const condensed = condenseTranscriptToolRuns(transcript);
+    expect(keysOf(condensed)).toEqual([
+      'tool-run:t1',
+      'commit:acme/widgets:abcdef0123456789abcdef0123456789abcdef01',
+    ]);
+    expect(condensed[1]).toBe(transcript[1]);
+    expect(collectTranscriptItemKeysByPart(condensed).size).toBe(2);
+  });
+
   it('merges two consecutive tool-only assistant messages into one run in order', () => {
     const base = 1_000_000_000;
     const messages = [

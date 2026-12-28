@@ -2496,6 +2496,17 @@
     },
     "childSessionCallback": {
       "resultTruncated": "結果は切り捨てられました。"
+    },
+    "commitDetails": {
+      "title": "コミットの詳細",
+      "rowAccessibility": "コミット {{hash}} の詳細",
+      "emptySubject": "コミットの件名が空です",
+      "emptyMessage": "コミットメッセージが空です",
+      "messageTruncated": "メッセージは切り詰められました。",
+      "commitHash": "コミットハッシュ",
+      "pushStatus": "プッシュの状態",
+      "notPushed": "未プッシュ",
+      "copyHash": "ハッシュをコピー"
     }
   },
   "bootstrap": {

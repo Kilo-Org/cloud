@@ -3091,6 +3091,17 @@
     },
     "childSessionCallback": {
       "resultTruncated": "Нәтиже қысқартылды."
+    },
+    "commitDetails": {
+      "title": "Коммит мәліметтері",
+      "rowAccessibility": "{{hash}} коммитінің мәліметтері",
+      "emptySubject": "Коммит тақырыбы бос",
+      "emptyMessage": "Коммит хабарламасы бос",
+      "messageTruncated": "Хабарлама қысқартылды.",
+      "commitHash": "Коммит хэші",
+      "pushStatus": "Жіберу күйі",
+      "notPushed": "Жіберілмеген",
+      "copyHash": "Хэшті көшіру"
     }
   },
   "bootstrap": {

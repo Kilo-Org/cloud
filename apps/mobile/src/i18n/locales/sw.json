@@ -3091,6 +3091,17 @@
     },
     "childSessionCallback": {
       "resultTruncated": "Matokeo yamekatwa."
+    },
+    "commitDetails": {
+      "title": "Maelezo ya hifadhi",
+      "rowAccessibility": "Maelezo ya hifadhi {{hash}}",
+      "emptySubject": "Kichwa cha hifadhi ni tupu",
+      "emptyMessage": "Ujumbe wa hifadhi ni tupu",
+      "messageTruncated": "Ujumbe umekatwa.",
+      "commitHash": "Hash ya hifadhi",
+      "pushStatus": "Hali ya kusukuma",
+      "notPushed": "Haijasukumwa",
+      "copyHash": "Nakili hash"
     }
   },
   "bootstrap": {

@@ -3091,6 +3091,17 @@
     },
     "childSessionCallback": {
       "resultTruncated": "Natiijada waa la gaabiyay."
+    },
+    "commitDetails": {
+      "title": "Faahfaahinta diiwaangelinta",
+      "rowAccessibility": "Faahfaahinta diiwaangelinta {{hash}}",
+      "emptySubject": "Mawduuca diiwaangelinta madhan",
+      "emptyMessage": "Farriinta diiwaangelinta madhan",
+      "messageTruncated": "Farriinta waa la gaabiyay.",
+      "commitHash": "Hash-ka diiwaangelinta",
+      "pushStatus": "Xaaladda riixidda",
+      "notPushed": "Lama riixin",
+      "copyHash": "Nuqul ka samee hash-ka"
     }
   },
   "bootstrap": {

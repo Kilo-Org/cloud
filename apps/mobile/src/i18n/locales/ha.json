@@ -3091,6 +3091,17 @@
     },
     "childSessionCallback": {
       "resultTruncated": "An yanke sakamakon."
+    },
+    "commitDetails": {
+      "title": "Bayanan adanawa",
+      "rowAccessibility": "Bayanai na adanawa {{hash}}",
+      "emptySubject": "Babu taken adanawa",
+      "emptyMessage": "Babu saƙon adanawa",
+      "messageTruncated": "An yanke saƙon.",
+      "commitHash": "Hash na adanawa",
+      "pushStatus": "Matsayin turawa",
+      "notPushed": "Ba a tura shi ba",
+      "copyHash": "Kwafi hash ɗin"
     }
   },
   "bootstrap": {

@@ -3091,6 +3091,17 @@
     },
     "childSessionCallback": {
       "resultTruncated": "ଫଳାଫଳ ଛୋଟ କରାଯାଇଛି।"
+    },
+    "commitDetails": {
+      "title": "କମିଟ୍ ବିବରଣୀ",
+      "rowAccessibility": "କମିଟ୍ {{hash}} ର ବିବରଣୀ",
+      "emptySubject": "ଖାଲି କମିଟ୍ ବିଷୟ",
+      "emptyMessage": "ଖାଲି କମିଟ୍ ବାର୍ତ୍ତା",
+      "messageTruncated": "ବାର୍ତ୍ତା ଛୋଟ କରାଯାଇଛି।",
+      "commitHash": "କମିଟ୍ ହ୍ୟାସ୍",
+      "pushStatus": "ପୁଶ୍ ସ୍ଥିତି",
+      "notPushed": "ପୁଶ୍ ହୋଇନାହିଁ",
+      "copyHash": "ହ୍ୟାସ୍ କପି କରନ୍ତୁ"
     }
   },
   "bootstrap": {

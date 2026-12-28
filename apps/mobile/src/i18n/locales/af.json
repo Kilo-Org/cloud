@@ -3091,6 +3091,17 @@
     },
     "childSessionCallback": {
       "resultTruncated": "Resultaat is afgekap."
+    },
+    "commitDetails": {
+      "title": "Vaslêbesonderhede",
+      "rowAccessibility": "Vaslêbesonderhede vir {{hash}}",
+      "emptySubject": "Leë vaslê-onderwerp",
+      "emptyMessage": "Leë vaslêboodskap",
+      "messageTruncated": "Boodskap afgekap.",
+      "commitHash": "Vaslê-hash",
+      "pushStatus": "Stootstatus",
+      "notPushed": "Nie gestoot nie",
+      "copyHash": "Kopieer hash"
     }
   },
   "bootstrap": {

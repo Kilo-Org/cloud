@@ -3037,6 +3037,17 @@
     },
     "childSessionCallback": {
       "resultTruncated": "ผลลัพธ์ถูกตัดทอน"
+    },
+    "commitDetails": {
+      "title": "รายละเอียดคอมมิต",
+      "rowAccessibility": "รายละเอียดคอมมิต {{hash}}",
+      "emptySubject": "หัวเรื่องคอมมิตว่างเปล่า",
+      "emptyMessage": "ข้อความคอมมิตว่างเปล่า",
+      "messageTruncated": "ข้อความถูกตัดทอน",
+      "commitHash": "แฮชคอมมิต",
+      "pushStatus": "สถานะการพุช",
+      "notPushed": "ยังไม่ได้พุช",
+      "copyHash": "คัดลอกแฮช"
     }
   },
   "bootstrap": {

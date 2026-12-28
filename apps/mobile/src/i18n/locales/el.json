@@ -3091,6 +3091,17 @@
     },
     "childSessionCallback": {
       "resultTruncated": "Το αποτέλεσμα περικόπηκε."
+    },
+    "commitDetails": {
+      "title": "Λεπτομέρειες καταχώρισης",
+      "rowAccessibility": "Λεπτομέρειες καταχώρισης {{hash}}",
+      "emptySubject": "Κενό θέμα καταχώρισης",
+      "emptyMessage": "Κενό μήνυμα καταχώρισης",
+      "messageTruncated": "Το μήνυμα περικόπηκε.",
+      "commitHash": "Hash καταχώρισης",
+      "pushStatus": "Κατάσταση push",
+      "notPushed": "Δεν έχει γίνει push",
+      "copyHash": "Αντιγραφή hash"
     }
   },
   "bootstrap": {

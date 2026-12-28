@@ -3091,6 +3091,17 @@
     },
     "childSessionCallback": {
       "resultTruncated": "Resultado truncado."
+    },
+    "commitDetails": {
+      "title": "Detalles da confirmación",
+      "rowAccessibility": "Detalles da confirmación {{hash}}",
+      "emptySubject": "Asunto da confirmación baleiro",
+      "emptyMessage": "Mensaxe da confirmación baleira",
+      "messageTruncated": "Mensaxe truncada.",
+      "commitHash": "Hash da confirmación",
+      "pushStatus": "Estado do envío",
+      "notPushed": "Non enviado",
+      "copyHash": "Copiar hash"
     }
   },
   "bootstrap": {

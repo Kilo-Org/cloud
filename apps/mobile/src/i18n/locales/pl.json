@@ -2599,6 +2599,17 @@
     },
     "childSessionCallback": {
       "resultTruncated": "Wynik został obcięty."
+    },
+    "commitDetails": {
+      "title": "Szczegóły zatwierdzenia",
+      "rowAccessibility": "Szczegóły zatwierdzenia {{hash}}",
+      "emptySubject": "Pusty temat zatwierdzenia",
+      "emptyMessage": "Pusta wiadomość zatwierdzenia",
+      "messageTruncated": "Wiadomość została obcięta.",
+      "commitHash": "Hash zatwierdzenia",
+      "pushStatus": "Status wypychania",
+      "notPushed": "Nie wypchnięto",
+      "copyHash": "Kopiuj hash"
     }
   },
   "bootstrap": {

@@ -3091,6 +3091,17 @@
     },
     "childSessionCallback": {
       "resultTruncated": "ফলাফল সংক্ষিপ্ত করা হয়েছে।"
+    },
+    "commitDetails": {
+      "title": "কমিটের বিবরণ",
+      "rowAccessibility": "কমিট {{hash}} এর বিবরণ",
+      "emptySubject": "কমিটের বিষয় খালি",
+      "emptyMessage": "কমিটের বার্তা খালি",
+      "messageTruncated": "বার্তাটি সংক্ষিপ্ত করা হয়েছে।",
+      "commitHash": "কমিট হ্যাশ",
+      "pushStatus": "পুশের অবস্থা",
+      "notPushed": "পুশ করা হয়নি",
+      "copyHash": "হ্যাশ কপি করুন"
     }
   },
   "bootstrap": {

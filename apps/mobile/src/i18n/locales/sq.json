@@ -3091,6 +3091,17 @@
     },
     "childSessionCallback": {
       "resultTruncated": "Rezultati u shkurtua."
+    },
+    "commitDetails": {
+      "title": "Detajet e regjistrimit",
+      "rowAccessibility": "Detajet e regjistrimit {{hash}}",
+      "emptySubject": "Subjekti i regjistrimit është bosh",
+      "emptyMessage": "Mesazhi i regjistrimit është bosh",
+      "messageTruncated": "Mesazhi u shkurtua.",
+      "commitHash": "Hash i regjistrimit",
+      "pushStatus": "Statusi i dërgimit",
+      "notPushed": "Nuk është dërguar",
+      "copyHash": "Kopjo hash-in"
     }
   },
   "bootstrap": {

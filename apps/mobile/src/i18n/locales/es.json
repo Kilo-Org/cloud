@@ -2564,6 +2564,17 @@
     },
     "childSessionCallback": {
       "resultTruncated": "Resultado truncado."
+    },
+    "commitDetails": {
+      "title": "Detalles de la confirmación",
+      "rowAccessibility": "Detalles de la confirmación {{hash}}",
+      "emptySubject": "Asunto de confirmación vacío",
+      "emptyMessage": "Mensaje de confirmación vacío",
+      "messageTruncated": "Mensaje truncado.",
+      "commitHash": "Hash de confirmación",
+      "pushStatus": "Estado de envío",
+      "notPushed": "No enviado",
+      "copyHash": "Copiar hash"
     }
   },
   "bootstrap": {

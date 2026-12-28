@@ -3213,6 +3213,17 @@
     },
     "childSessionCallback": {
       "resultTruncated": "Výsledek byl zkrácen."
+    },
+    "commitDetails": {
+      "title": "Podrobnosti commitu",
+      "rowAccessibility": "Podrobnosti commitu {{hash}}",
+      "emptySubject": "Prázdný předmět commitu",
+      "emptyMessage": "Prázdná zpráva commitu",
+      "messageTruncated": "Zpráva byla zkrácena.",
+      "commitHash": "Hash commitu",
+      "pushStatus": "Stav odeslání",
+      "notPushed": "Neodesláno",
+      "copyHash": "Kopírovat hash"
     }
   },
   "bootstrap": {

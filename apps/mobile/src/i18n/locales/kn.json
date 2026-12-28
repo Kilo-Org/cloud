@@ -3091,6 +3091,17 @@
     },
     "childSessionCallback": {
       "resultTruncated": "ಫಲಿತಾಂಶವನ್ನು ಮೊಟಕುಗೊಳಿಸಲಾಗಿದೆ."
+    },
+    "commitDetails": {
+      "title": "ಕಮಿಟ್ ವಿವರಗಳು",
+      "rowAccessibility": "ಕಮಿಟ್ {{hash}} ವಿವರಗಳು",
+      "emptySubject": "ಖಾಲಿ ಕಮಿಟ್ ವಿಷಯ",
+      "emptyMessage": "ಖಾಲಿ ಕಮಿಟ್ ಸಂದೇಶ",
+      "messageTruncated": "ಸಂದೇಶವನ್ನು ಸಂಕ್ಷೇಪಿಸಲಾಗಿದೆ.",
+      "commitHash": "ಕಮಿಟ್ ಹ್ಯಾಶ್",
+      "pushStatus": "ಪುಶ್ ಸ್ಥಿತಿ",
+      "notPushed": "ಪುಶ್ ಮಾಡಲಾಗಿಲ್ಲ",
+      "copyHash": "ಹ್ಯಾಶ್ ನಕಲಿಸಿ"
     }
   },
   "bootstrap": {

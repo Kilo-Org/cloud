@@ -2564,6 +2564,17 @@
     },
     "childSessionCallback": {
       "resultTruncated": "התוצאה קוצרה."
+    },
+    "commitDetails": {
+      "title": "פרטי הקומיט",
+      "rowAccessibility": "פרטי הקומיט {{hash}}",
+      "emptySubject": "נושא הקומיט ריק",
+      "emptyMessage": "הודעת הקומיט ריקה",
+      "messageTruncated": "ההודעה קוצרה.",
+      "commitHash": "האש הקומיט",
+      "pushStatus": "סטטוס דחיפה",
+      "notPushed": "לא נדחף",
+      "copyHash": "העתקת האש"
     }
   },
   "bootstrap": {

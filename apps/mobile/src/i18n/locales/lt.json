@@ -3213,6 +3213,17 @@
     },
     "childSessionCallback": {
       "resultTruncated": "Rezultatas sutrumpintas."
+    },
+    "commitDetails": {
+      "title": "Įrašo informacija",
+      "rowAccessibility": "Įrašo {{hash}} informacija",
+      "emptySubject": "Tuščia įrašo tema",
+      "emptyMessage": "Tuščia įrašo žinutė",
+      "messageTruncated": "Žinutė sutrumpinta.",
+      "commitHash": "Įrašo maišos reikšmė",
+      "pushStatus": "Išsiuntimo būsena",
+      "notPushed": "Neišsiųsta",
+      "copyHash": "Kopijuoti maišos reikšmę"
     }
   },
   "bootstrap": {

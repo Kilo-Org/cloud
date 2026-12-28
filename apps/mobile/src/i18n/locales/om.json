@@ -3091,6 +3091,17 @@
     },
     "childSessionCallback": {
       "resultTruncated": "Bu'aan gabaabfame."
+    },
+    "commitDetails": {
+      "title": "Ibsa galmeessaa",
+      "rowAccessibility": "Ibsa galmeessaa {{hash}}",
+      "emptySubject": "Mata-duree galmeessaa duwwaa",
+      "emptyMessage": "Ergaa galmeessaa duwwaa",
+      "messageTruncated": "Ergaan murtaa'eera.",
+      "commitHash": "Hashii galmeessaa",
+      "pushStatus": "Haala pushii",
+      "notPushed": "Push hin godhamne",
+      "copyHash": "Hashii kopii godhi"
     }
   },
   "bootstrap": {

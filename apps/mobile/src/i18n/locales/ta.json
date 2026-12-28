@@ -3091,6 +3091,17 @@
     },
     "childSessionCallback": {
       "resultTruncated": "முடிவு துண்டிக்கப்பட்டது."
+    },
+    "commitDetails": {
+      "title": "கமிட் விவரங்கள்",
+      "rowAccessibility": "கமிட் {{hash}} விவரங்கள்",
+      "emptySubject": "காலியான கமிட் தலைப்பு",
+      "emptyMessage": "காலியான கமிட் செய்தி",
+      "messageTruncated": "செய்தி துண்டிக்கப்பட்டது.",
+      "commitHash": "கமிட் ஹாஷ்",
+      "pushStatus": "புஷ் நிலை",
+      "notPushed": "புஷ் செய்யப்படவில்லை",
+      "copyHash": "ஹாஷை நகலெடுக்கவும்"
     }
   },
   "bootstrap": {

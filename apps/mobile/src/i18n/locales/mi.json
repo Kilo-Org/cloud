@@ -3091,6 +3091,17 @@
     },
     "childSessionCallback": {
       "resultTruncated": "Kua tapahia te hua."
+    },
+    "commitDetails": {
+      "title": "Ngā taipitopito whakapūmau",
+      "rowAccessibility": "Ngā taipitopito whakapūmau {{hash}}",
+      "emptySubject": "Kāore he kaupapa whakapūmau",
+      "emptyMessage": "Kāore he karere whakapūmau",
+      "messageTruncated": "Kua tapahia te karere.",
+      "commitHash": "Hash whakapūmau",
+      "pushStatus": "Tūnga pana",
+      "notPushed": "Kāore anō i pana",
+      "copyHash": "Tāruatia te hash"
     }
   },
   "bootstrap": {

@@ -596,6 +596,12 @@ vi.mock('@/components/agents/tool-run-sheet-host', () => ({
 vi.mock('@/components/agents/tool-run-rows', () => ({
   CondensedToolRunRow: 'CondensedToolRunRow',
 }));
+vi.mock('@/components/agents/commit-row', () => ({
+  CommitRow: 'CommitRow',
+}));
+vi.mock('@/components/agents/commit-details-sheet', () => ({
+  CommitDetailsSheet: 'CommitDetailsSheet',
+}));
 vi.mock('@/components/agents/part-renderer', () => ({
   PartRenderer: 'PartRenderer',
 }));
@@ -658,6 +664,7 @@ function makeManager() {
       agentStatus: { value: { type: 'connected' } },
       cloudStatus: { value: null },
       preparationAttempts: { value: [] },
+      commits: { value: [] },
       canSend: { value: true },
       canInterrupt: { value: false },
       isReadOnly: { value: false },

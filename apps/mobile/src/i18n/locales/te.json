@@ -3093,6 +3093,17 @@
     },
     "childSessionCallback": {
       "resultTruncated": "ఫలితం కత్తిరించబడింది."
+    },
+    "commitDetails": {
+      "title": "కమిట్ వివరాలు",
+      "rowAccessibility": "కమిట్ {{hash}} వివరాలు",
+      "emptySubject": "ఖాళీ కమిట్ సబ్జెక్ట్",
+      "emptyMessage": "ఖాళీ కమిట్ సందేశం",
+      "messageTruncated": "సందేశం కత్తిరించబడింది.",
+      "commitHash": "కమిట్ హాష్",
+      "pushStatus": "పుష్ స్థితి",
+      "notPushed": "పుష్ చేయలేదు",
+      "copyHash": "హాష్‌ను కాపీ చేయండి"
     }
   },
   "bootstrap": {

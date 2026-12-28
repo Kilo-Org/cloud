@@ -3037,6 +3037,17 @@
     },
     "childSessionCallback": {
       "resultTruncated": "Keputusan dipotong."
+    },
+    "commitDetails": {
+      "title": "Butiran komit",
+      "rowAccessibility": "Butiran komit {{hash}}",
+      "emptySubject": "Subjek komit kosong",
+      "emptyMessage": "Mesej komit kosong",
+      "messageTruncated": "Mesej dipendekkan.",
+      "commitHash": "Hash komit",
+      "pushStatus": "Status tolakan",
+      "notPushed": "Belum ditolak",
+      "copyHash": "Salin hash"
     }
   },
   "bootstrap": {

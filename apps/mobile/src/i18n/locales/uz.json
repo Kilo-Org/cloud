@@ -3091,6 +3091,17 @@
     },
     "childSessionCallback": {
       "resultTruncated": "Natija qisqartirildi."
+    },
+    "commitDetails": {
+      "title": "Kommit tafsilotlari",
+      "rowAccessibility": "{{hash}} kommiti tafsilotlari",
+      "emptySubject": "Bo'sh kommit mavzusi",
+      "emptyMessage": "Bo'sh kommit xabari",
+      "messageTruncated": "Xabar qisqartirildi.",
+      "commitHash": "Kommit xeshi",
+      "pushStatus": "Push holati",
+      "notPushed": "Push qilinmagan",
+      "copyHash": "Xeshni nusxalash"
     }
   },
   "bootstrap": {

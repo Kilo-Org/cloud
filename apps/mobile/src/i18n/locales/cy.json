@@ -3335,6 +3335,17 @@
     },
     "childSessionCallback": {
       "resultTruncated": "Canlyniad wedi'i dorri."
+    },
+    "commitDetails": {
+      "title": "Manylion cyflwyno",
+      "rowAccessibility": "Manylion cyflwyno {{hash}}",
+      "emptySubject": "Pwnc cyflwyno yn wag",
+      "emptyMessage": "Neges cyflwyno yn wag",
+      "messageTruncated": "Neges wedi'i thocio.",
+      "commitHash": "Hash cyflwyno",
+      "pushStatus": "Statws gwthio",
+      "notPushed": "Heb ei wthio",
+      "copyHash": "Copïo hash"
     }
   },
   "bootstrap": {

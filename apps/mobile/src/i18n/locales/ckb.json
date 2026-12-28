@@ -3091,6 +3091,17 @@
     },
     "childSessionCallback": {
       "resultTruncated": "ئەنجامەکە کورتکرایەوە."
+    },
+    "commitDetails": {
+      "title": "وردەکارییەکانی کۆمیت",
+      "rowAccessibility": "وردەکارییەکانی کۆمیتی {{hash}}",
+      "emptySubject": "بابەتی کۆمیت بەتاڵە",
+      "emptyMessage": "پەیامی کۆمیت بەتاڵە",
+      "messageTruncated": "پەیامەکە کورتکرایەوە.",
+      "commitHash": "هاشی کۆمیت",
+      "pushStatus": "دۆخی پاڵنەدان",
+      "notPushed": "پاڵنەنراوە",
+      "copyHash": "کۆپیکردنی هاش"
     }
   },
   "bootstrap": {

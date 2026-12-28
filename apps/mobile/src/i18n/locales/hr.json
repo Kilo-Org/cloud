@@ -3152,6 +3152,17 @@
     },
     "childSessionCallback": {
       "resultTruncated": "Rezultat je skraćen."
+    },
+    "commitDetails": {
+      "title": "Pojedinosti commita",
+      "rowAccessibility": "Pojedinosti commita {{hash}}",
+      "emptySubject": "Prazan naslov commita",
+      "emptyMessage": "Prazna poruka commita",
+      "messageTruncated": "Poruka je skraćena.",
+      "commitHash": "Hash commita",
+      "pushStatus": "Status pusha",
+      "notPushed": "Nije pushano",
+      "copyHash": "Kopiraj hash"
     }
   },
   "bootstrap": {

@@ -3091,6 +3091,17 @@
     },
     "childSessionCallback": {
       "resultTruncated": "Voafetra ny valiny."
+    },
+    "commitDetails": {
+      "title": "Antsipirian'ny fandraketana",
+      "rowAccessibility": "Antsipirian'ny fandraketana {{hash}}",
+      "emptySubject": "Lohatenin'ny fandraketana foana",
+      "emptyMessage": "Hafatry ny fandraketana foana",
+      "messageTruncated": "Voafintina ny hafatra.",
+      "commitHash": "Hash-n'ny fandraketana",
+      "pushStatus": "Toe-javon'ny fandefasana",
+      "notPushed": "Tsy nalefa",
+      "copyHash": "Adikao ny hash"
     }
   },
   "bootstrap": {

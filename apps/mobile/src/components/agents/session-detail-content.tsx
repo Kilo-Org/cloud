@@ -4,6 +4,7 @@ import {
   type KiloSessionId,
   type MessageDeliveryState,
   type PreparationAttempt,
+  type SessionCommit,
   type StoredMessage,
 } from '@kilocode/cloud-agent-sdk';
 import {
@@ -53,6 +54,8 @@ import { RemoteSessionExitFailure } from '@/components/agents/remote-session-exi
 import { restartAgentSession } from '@/components/agents/restart-agent-session';
 import { useStackSafeReplace } from '@/lib/navigation/stack-safe-replace';
 import { addCreditsDestinationFor } from '@/lib/credits/add-credits-destination';
+import { CommitDetailsSheet } from '@/components/agents/commit-details-sheet';
+import { CommitRow } from '@/components/agents/commit-row';
 import { MessageBubble } from '@/components/agents/message-bubble';
 import { MessageDetailsSheet } from '@/components/agents/message-details-sheet';
 import { MessageErrorBoundary } from '@/components/agents/message-error-boundary';
@@ -175,6 +178,10 @@ import {
   resolveSessionMessageListOpenMode,
   useSessionListOpenSettleState,
 } from '@/components/agents/use-session-list-open-settle';
+import {
+  commitsByMessageAnchor,
+  isCommitSummaryRepresented,
+} from '@/components/agents/session-commits';
 import {
   clearCondenseTranscriptCache,
   collectTranscriptItemKeysByPart,
@@ -459,6 +466,7 @@ export function SessionDetailContent({
   const agentStatus = useAtomValue(manager.atoms.agentStatus);
   const cloudStatus = useAtomValue(manager.atoms.cloudStatus);
   const preparationAttempts = useAtomValue(manager.atoms.preparationAttempts);
+  const commits = useAtomValue(manager.atoms.commits);
   // A failed preparation row is the run's own failure statement, so it counts as
   // content: without this the zero-message open would replace it with the
   // page-load card. Only a failed attempt counts — a running or completed one is
@@ -570,6 +578,7 @@ export function SessionDetailContent({
     useState<ContextSheetIdentity | null>(null);
   const [detailsMessageId, setDetailsMessageId] = useState<string | null>(null);
   const detailsMessageIdRef = useRef<string | null>(null);
+  const [selectedCommit, setSelectedCommit] = useState<SessionCommit | null>(null);
   const [isGoalEditOpen, setIsGoalEditOpen] = useState(false);
   // The live viewport position (the topmost visible message), reported by the
   // transcript list. It feeds the OS handoff advertiser and the route's search
@@ -1295,6 +1304,14 @@ export function SessionDetailContent({
     setCancelQueuedSheetStatus(current => (current?.messageId === messageId ? null : current));
   }, []);
 
+  const handleOpenCommit = useCallback((commit: SessionCommit) => {
+    setSelectedCommit(commit);
+  }, []);
+
+  const handleCloseCommit = useCallback(() => {
+    setSelectedCommit(null);
+  }, []);
+
   const visibleMessages = useMemo(() => {
     const base =
       droppedQueuedIds.size === 0 && supersededMessageIds.size === 0
@@ -1318,6 +1335,10 @@ export function SessionDetailContent({
   const displayedMessages = useMemo(
     () => (hideReasoningRows ? withoutReasoningParts(visibleMessages) : visibleMessages),
     [visibleMessages, hideReasoningRows]
+  );
+  const commitsAfterMessage = useMemo(
+    () => commitsByMessageAnchor(displayedMessages, commits),
+    [displayedMessages, commits]
   );
 
   // Subagent transcript views resolve their rows through this callback, so the
@@ -1377,6 +1398,7 @@ export function SessionDetailContent({
     const merged = mergeSessionTranscript(displayedMessages, attempts, {
       deliveryStates: pendingMessages,
       dropUnrenderableUserRows,
+      commits,
     });
     // A failed attempt states its own failure, with the stage and the reason,
     // and the row that triggered it carries the turn's recovery actions. The
@@ -1412,6 +1434,7 @@ export function SessionDetailContent({
     pendingMessages,
     supersededMessageIds,
     dropUnrenderableUserRows,
+    commits,
   ]);
   // Condensing is opt-in: with the preference off the derived transcript is the
   // same array identity, so nothing below re-renders differently.
@@ -1498,6 +1521,7 @@ export function SessionDetailContent({
     setCancelQueuedSheetStatus(null);
     detailsMessageIdRef.current = null;
     setDetailsMessageId(null);
+    setSelectedCommit(null);
     cancelingQueuedIdsRef.current = new Set();
     setCancelingQueuedIds(EMPTY_IDS);
     canceledQueuedIdsRef.current = new Set();
@@ -1886,6 +1910,9 @@ export function SessionDetailContent({
       if (item.type === 'preparation') {
         return <PreparationGroup attempt={item.attempt} />;
       }
+      if (item.type === 'commit') {
+        return <CommitRow commit={item.commit} onPress={handleOpenCommit} />;
+      }
       if (item.type === 'tool-run') {
         // Match the inset and row rhythm of a message row so the condensed row
         // sits flush with its neighbours rather than full-bleed.
@@ -1983,6 +2010,7 @@ export function SessionDetailContent({
       addCredits,
       handleCopyToComposer,
       handleOpenDetails,
+      handleOpenCommit,
       handleRestoreQueued,
       canceledQueuedMessages,
       unansweredPromptId,
@@ -2309,6 +2337,7 @@ export function SessionDetailContent({
   const footerStatusIndicator =
     terminalError === null &&
     statusIndicator !== null &&
+    !isCommitSummaryRepresented(statusIndicator, commitsAfterMessage) &&
     !statusIndicatorDuplicatesMessageFailure({
       indicator: statusIndicator,
       failure: footerMessageFailure,
@@ -3224,6 +3253,12 @@ export function SessionDetailContent({
             onForkFromHere={
               detailsForkCut !== null && sessionDataLoaded ? handleForkFromHere : undefined
             }
+          />
+
+          <CommitDetailsSheet
+            visible={selectedCommit !== null}
+            commit={selectedCommit}
+            onClose={handleCloseCommit}
           />
 
           {childSessionSheet.sheet ? (

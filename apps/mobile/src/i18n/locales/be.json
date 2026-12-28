@@ -3213,6 +3213,17 @@
     },
     "childSessionCallback": {
       "resultTruncated": "Вынік абрэзаны."
+    },
+    "commitDetails": {
+      "title": "Падрабязнасці каміта",
+      "rowAccessibility": "Падрабязнасці каміта {{hash}}",
+      "emptySubject": "Пустая тэма каміта",
+      "emptyMessage": "Пустое паведамленне каміта",
+      "messageTruncated": "Паведамленне абрэзана.",
+      "commitHash": "Хэш каміта",
+      "pushStatus": "Статус адпраўкі",
+      "notPushed": "Не адпраўлены",
+      "copyHash": "Капіяваць хэш"
     }
   },
   "bootstrap": {

@@ -3039,6 +3039,17 @@
     },
     "childSessionCallback": {
       "resultTruncated": "Ebelatara nsonaazụ ya."
+    },
+    "commitDetails": {
+      "title": "Nkọwa nchekwa",
+      "rowAccessibility": "Nkọwa nchekwa {{hash}}",
+      "emptySubject": "Isiokwu nchekwa tọgbọrọ chakoo",
+      "emptyMessage": "Ozi nchekwa tọgbọrọ chakoo",
+      "messageTruncated": "Ebelatara ozi ahụ.",
+      "commitHash": "Hash nchekwa",
+      "pushStatus": "Ọnọdụ ịkwanye",
+      "notPushed": "Akpọnyereghị",
+      "copyHash": "Detuo hash"
     }
   },
   "bootstrap": {

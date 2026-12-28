@@ -3091,6 +3091,17 @@
     },
     "childSessionCallback": {
       "resultTruncated": "Niðurstaðan var styfð."
+    },
+    "commitDetails": {
+      "title": "Upplýsingar um skráningu",
+      "rowAccessibility": "Upplýsingar um skráningu {{hash}}",
+      "emptySubject": "Tómt skráningarefni",
+      "emptyMessage": "Tóm skráningarskilaboð",
+      "messageTruncated": "Skilaboðin voru stytt.",
+      "commitHash": "Hash skráningar",
+      "pushStatus": "Staða ýtingar",
+      "notPushed": "Ekki ýtt",
+      "copyHash": "Afrita hash"
     }
   },
   "bootstrap": {

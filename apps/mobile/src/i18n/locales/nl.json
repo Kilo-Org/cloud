@@ -2529,6 +2529,17 @@
     },
     "childSessionCallback": {
       "resultTruncated": "Resultaat afgekapt."
+    },
+    "commitDetails": {
+      "title": "Commitdetails",
+      "rowAccessibility": "Commitdetails van {{hash}}",
+      "emptySubject": "Leeg commitonderwerp",
+      "emptyMessage": "Leeg commitbericht",
+      "messageTruncated": "Bericht ingekort.",
+      "commitHash": "Commit-hash",
+      "pushStatus": "Pushstatus",
+      "notPushed": "Niet gepusht",
+      "copyHash": "Hash kopiëren"
     }
   },
   "bootstrap": {

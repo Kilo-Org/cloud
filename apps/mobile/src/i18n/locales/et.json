@@ -3091,6 +3091,17 @@
     },
     "childSessionCallback": {
       "resultTruncated": "Tulemus on kärbitud."
+    },
+    "commitDetails": {
+      "title": "Kinnituse üksikasjad",
+      "rowAccessibility": "Kinnituse {{hash}} üksikasjad",
+      "emptySubject": "Tühi kinnituse teema",
+      "emptyMessage": "Tühi kinnituse sõnum",
+      "messageTruncated": "Sõnum on kärbitud.",
+      "commitHash": "Kinnituse räsi",
+      "pushStatus": "Tõukamise olek",
+      "notPushed": "Pole tõugatud",
+      "copyHash": "Kopeeri räsi"
     }
   },
   "bootstrap": {

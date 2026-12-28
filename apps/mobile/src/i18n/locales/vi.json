@@ -2529,6 +2529,17 @@
     },
     "childSessionCallback": {
       "resultTruncated": "Kết quả đã bị cắt ngắn."
+    },
+    "commitDetails": {
+      "title": "Chi tiết ghi nhận",
+      "rowAccessibility": "Chi tiết ghi nhận {{hash}}",
+      "emptySubject": "Tiêu đề ghi nhận trống",
+      "emptyMessage": "Nội dung ghi nhận trống",
+      "messageTruncated": "Nội dung đã bị rút gọn.",
+      "commitHash": "Mã băm ghi nhận",
+      "pushStatus": "Trạng thái đẩy",
+      "notPushed": "Chưa đẩy",
+      "copyHash": "Sao chép mã băm"
     }
   },
   "bootstrap": {

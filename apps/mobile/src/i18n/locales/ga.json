@@ -3274,6 +3274,17 @@
     },
     "childSessionCallback": {
       "resultTruncated": "Toradh giorraithe."
+    },
+    "commitDetails": {
+      "title": "Sonraí an taifeadta",
+      "rowAccessibility": "Sonraí an taifeadta {{hash}}",
+      "emptySubject": "Ábhar folamh an taifeadta",
+      "emptyMessage": "Teachtaireacht fholamh an taifeadta",
+      "messageTruncated": "Giorraíodh an teachtaireacht.",
+      "commitHash": "Hais an taifeadta",
+      "pushStatus": "Stádas brú",
+      "notPushed": "Gan brú",
+      "copyHash": "Cóipeáil an hais"
     }
   },
   "bootstrap": {

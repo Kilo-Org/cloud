@@ -3091,6 +3091,17 @@
     },
     "childSessionCallback": {
       "resultTruncated": "Resultatet avkortades."
+    },
+    "commitDetails": {
+      "title": "Commit-information",
+      "rowAccessibility": "Commit-information för {{hash}}",
+      "emptySubject": "Tomt commit-ämne",
+      "emptyMessage": "Tomt commit-meddelande",
+      "messageTruncated": "Meddelandet är avkortat.",
+      "commitHash": "Commit-hash",
+      "pushStatus": "Push-status",
+      "notPushed": "Inte pushad",
+      "copyHash": "Kopiera hash"
     }
   },
   "bootstrap": {

@@ -2530,6 +2530,17 @@
     },
     "childSessionCallback": {
       "resultTruncated": "Risultato troncato."
+    },
+    "commitDetails": {
+      "title": "Dettagli del commit",
+      "rowAccessibility": "Dettagli del commit {{hash}}",
+      "emptySubject": "Oggetto del commit vuoto",
+      "emptyMessage": "Messaggio del commit vuoto",
+      "messageTruncated": "Messaggio troncato.",
+      "commitHash": "Hash del commit",
+      "pushStatus": "Stato del push",
+      "notPushed": "Non inviato con push",
+      "copyHash": "Copia hash"
     }
   },
   "bootstrap": {

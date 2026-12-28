@@ -3152,6 +3152,17 @@
     },
     "childSessionCallback": {
       "resultTruncated": "Rezultāts saīsināts."
+    },
+    "commitDetails": {
+      "title": "Fiksēšanas informācija",
+      "rowAccessibility": "Informācija par fiksēšanu {{hash}}",
+      "emptySubject": "Tukšs fiksēšanas temats",
+      "emptyMessage": "Tukšs fiksēšanas ziņojums",
+      "messageTruncated": "Ziņojums saīsināts.",
+      "commitHash": "Fiksēšanas hash",
+      "pushStatus": "Nosūtīšanas statuss",
+      "notPushed": "Nav nosūtīts",
+      "copyHash": "Kopēt hash"
     }
   },
   "bootstrap": {

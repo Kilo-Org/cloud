@@ -3274,6 +3274,17 @@
     },
     "childSessionCallback": {
       "resultTruncated": "Ir-riżultat imqassar."
+    },
+    "commitDetails": {
+      "title": "Dettalji tar-reġistrazzjoni",
+      "rowAccessibility": "Dettalji tar-reġistrazzjoni {{hash}}",
+      "emptySubject": "Suġġett tar-reġistrazzjoni vojt",
+      "emptyMessage": "Messaġġ tar-reġistrazzjoni vojt",
+      "messageTruncated": "Il-messaġġ ġie maqtugħ.",
+      "commitHash": "Hash tar-reġistrazzjoni",
+      "pushStatus": "Status tal-push",
+      "notPushed": "Mhux imbuttat",
+      "copyHash": "Ikkopja l-hash"
     }
   },
   "bootstrap": {

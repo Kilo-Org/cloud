@@ -3091,6 +3091,17 @@
     },
     "childSessionCallback": {
       "resultTruncated": "ഫലം വെട്ടിച്ചുരുക്കി."
+    },
+    "commitDetails": {
+      "title": "കമ്മിറ്റ് വിശദാംശങ്ങൾ",
+      "rowAccessibility": "കമ്മിറ്റ് {{hash}} വിശദാംശങ്ങൾ",
+      "emptySubject": "കമ്മിറ്റ് വിഷയം ശൂന്യമാണ്",
+      "emptyMessage": "കമ്മിറ്റ് സന്ദേശം ശൂന്യമാണ്",
+      "messageTruncated": "സന്ദേശം വെട്ടിച്ചുരുക്കി.",
+      "commitHash": "കമ്മിറ്റ് ഹാഷ്",
+      "pushStatus": "പുഷ് നില",
+      "notPushed": "പുഷ് ചെയ്തിട്ടില്ല",
+      "copyHash": "ഹാഷ് പകർത്തുക"
     }
   },
   "bootstrap": {

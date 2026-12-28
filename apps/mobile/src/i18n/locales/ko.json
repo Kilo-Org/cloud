@@ -2496,6 +2496,17 @@
     },
     "childSessionCallback": {
       "resultTruncated": "결과가 잘렸습니다."
+    },
+    "commitDetails": {
+      "title": "커밋 세부 정보",
+      "rowAccessibility": "커밋 {{hash}} 세부 정보",
+      "emptySubject": "비어 있는 커밋 제목",
+      "emptyMessage": "비어 있는 커밋 메시지",
+      "messageTruncated": "메시지가 잘렸습니다.",
+      "commitHash": "커밋 해시",
+      "pushStatus": "푸시 상태",
+      "notPushed": "푸시되지 않음",
+      "copyHash": "해시 복사"
     }
   },
   "bootstrap": {

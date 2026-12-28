@@ -3091,6 +3091,17 @@
     },
     "childSessionCallback": {
       "resultTruncated": "შედეგი შეკვეცილია."
+    },
+    "commitDetails": {
+      "title": "კომიტის დეტალები",
+      "rowAccessibility": "კომიტის {{hash}} დეტალები",
+      "emptySubject": "კომიტის თემა ცარიელია",
+      "emptyMessage": "კომიტის შეტყობინება ცარიელია",
+      "messageTruncated": "შეტყობინება შეკვეცილია.",
+      "commitHash": "კომიტის ჰეში",
+      "pushStatus": "გაგზავნის სტატუსი",
+      "notPushed": "არ არის გაგზავნილი",
+      "copyHash": "ჰეშის კოპირება"
     }
   },
   "bootstrap": {

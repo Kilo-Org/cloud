@@ -3152,6 +3152,17 @@
     },
     "childSessionCallback": {
       "resultTruncated": "Resultat truncat."
+    },
+    "commitDetails": {
+      "title": "Detalls de la consignació",
+      "rowAccessibility": "Detalls de la consignació {{hash}}",
+      "emptySubject": "Assumpte de consignació buit",
+      "emptyMessage": "Missatge de consignació buit",
+      "messageTruncated": "Missatge truncat.",
+      "commitHash": "Hash de consignació",
+      "pushStatus": "Estat de l'enviament",
+      "notPushed": "No enviat",
+      "copyHash": "Copia el hash"
     }
   },
   "bootstrap": {

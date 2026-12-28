@@ -3042,6 +3042,17 @@
     },
     "childSessionCallback": {
       "resultTruncated": "A ti gé àbájáde náà kúrú."
+    },
+    "commitDetails": {
+      "title": "Àwọn àlàyé àkọsílẹ̀",
+      "rowAccessibility": "Àwọn àlàyé àkọsílẹ̀ {{hash}}",
+      "emptySubject": "Kò sí àkòrí àkọsílẹ̀",
+      "emptyMessage": "Kò sí ìfiránṣẹ́ àkọsílẹ̀",
+      "messageTruncated": "A gé ìfiránṣẹ́ náà kúrú.",
+      "commitHash": "Hash àkọsílẹ̀",
+      "pushStatus": "Ipò títẹ̀",
+      "notPushed": "Kò tíì tẹ̀ ẹ́",
+      "copyHash": "Ṣe àdàkọ hash"
     }
   },
   "bootstrap": {

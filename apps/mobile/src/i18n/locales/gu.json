@@ -3091,6 +3091,17 @@
     },
     "childSessionCallback": {
       "resultTruncated": "પરિણામ કાપી નાખવામાં આવ્યું."
+    },
+    "commitDetails": {
+      "title": "કમિટની વિગતો",
+      "rowAccessibility": "કમિટ {{hash}}ની વિગતો",
+      "emptySubject": "ખાલી કમિટ વિષય",
+      "emptyMessage": "ખાલી કમિટ સંદેશ",
+      "messageTruncated": "સંદેશ કપાયો છે.",
+      "commitHash": "કમિટ હૅશ",
+      "pushStatus": "પુશ સ્થિતિ",
+      "notPushed": "પુશ કરેલ નથી",
+      "copyHash": "હૅશની નકલ કરો"
     }
   },
   "bootstrap": {

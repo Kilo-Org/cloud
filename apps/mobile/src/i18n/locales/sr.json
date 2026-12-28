@@ -3152,6 +3152,17 @@
     },
     "childSessionCallback": {
       "resultTruncated": "Rezultat je skraćen."
+    },
+    "commitDetails": {
+      "title": "Detalji komita",
+      "rowAccessibility": "Detalji komita {{hash}}",
+      "emptySubject": "Prazan naslov komita",
+      "emptyMessage": "Prazna poruka komita",
+      "messageTruncated": "Poruka je skraćena.",
+      "commitHash": "Heš komita",
+      "pushStatus": "Status push-a",
+      "notPushed": "Nije push-ovano",
+      "copyHash": "Kopiraj heš"
     }
   },
   "bootstrap": {

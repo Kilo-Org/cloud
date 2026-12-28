@@ -3091,6 +3091,17 @@
     },
     "childSessionCallback": {
       "resultTruncated": "Pinaikli ang resulta."
+    },
+    "commitDetails": {
+      "title": "Mga detalye ng commit",
+      "rowAccessibility": "Mga detalye ng commit {{hash}}",
+      "emptySubject": "Walang laman ang paksa ng commit",
+      "emptyMessage": "Walang laman ang mensahe ng commit",
+      "messageTruncated": "Pinutol ang mensahe.",
+      "commitHash": "Hash ng commit",
+      "pushStatus": "Katayuan ng push",
+      "notPushed": "Hindi pa na-push",
+      "copyHash": "Kopyahin ang hash"
     }
   },
   "bootstrap": {

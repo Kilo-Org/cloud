@@ -2497,6 +2497,17 @@
     },
     "childSessionCallback": {
       "resultTruncated": "結果已截斷。"
+    },
+    "commitDetails": {
+      "title": "提交詳細資料",
+      "rowAccessibility": "提交 {{hash}} 詳細資料",
+      "emptySubject": "提交主旨為空",
+      "emptyMessage": "提交訊息為空",
+      "messageTruncated": "訊息已截斷。",
+      "commitHash": "提交雜湊",
+      "pushStatus": "推送狀態",
+      "notPushed": "尚未推送",
+      "copyHash": "複製雜湊"
     }
   },
   "bootstrap": {

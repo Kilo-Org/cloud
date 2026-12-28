@@ -3091,6 +3091,17 @@
     },
     "childSessionCallback": {
       "resultTruncated": "نتیجه کوتاه شد."
+    },
+    "commitDetails": {
+      "title": "جزئیات کامیت",
+      "rowAccessibility": "جزئیات کامیت {{hash}}",
+      "emptySubject": "موضوع کامیت خالی است",
+      "emptyMessage": "پیام کامیت خالی است",
+      "messageTruncated": "پیام کوتاه شد.",
+      "commitHash": "هش کامیت",
+      "pushStatus": "وضعیت پوش",
+      "notPushed": "پوش نشده",
+      "copyHash": "کپی هش"
     }
   },
   "bootstrap": {

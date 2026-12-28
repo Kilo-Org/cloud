@@ -3091,6 +3091,17 @@
     },
     "childSessionCallback": {
       "resultTruncated": "نتیجہ کاٹ دیا گیا۔"
+    },
+    "commitDetails": {
+      "title": "کمٹ کی تفصیلات",
+      "rowAccessibility": "کمٹ {{hash}} کی تفصیلات",
+      "emptySubject": "کمٹ کا عنوان خالی ہے",
+      "emptyMessage": "کمٹ کا پیغام خالی ہے",
+      "messageTruncated": "پیغام مختصر کر دیا گیا ہے۔",
+      "commitHash": "کمٹ ہیش",
+      "pushStatus": "پش اسٹیٹس",
+      "notPushed": "پش نہیں کیا گیا",
+      "copyHash": "ہیش کاپی کریں"
     }
   },
   "bootstrap": {

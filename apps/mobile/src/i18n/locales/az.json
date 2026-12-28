@@ -3091,6 +3091,17 @@
     },
     "childSessionCallback": {
       "resultTruncated": "Nəticə qısaldıldı."
+    },
+    "commitDetails": {
+      "title": "Commit təfərrüatları",
+      "rowAccessibility": "Commit {{hash}} təfərrüatları",
+      "emptySubject": "Boş commit mövzusu",
+      "emptyMessage": "Boş commit mesajı",
+      "messageTruncated": "Mesaj qısaldıldı.",
+      "commitHash": "Commit heşi",
+      "pushStatus": "Push statusu",
+      "notPushed": "Push edilməyib",
+      "copyHash": "Heşi kopyala"
     }
   },
   "bootstrap": {

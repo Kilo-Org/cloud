@@ -3091,6 +3091,17 @@
     },
     "childSessionCallback": {
       "resultTruncated": "Rezilta a koupe."
+    },
+    "commitDetails": {
+      "title": "Detay anrejistreman an",
+      "rowAccessibility": "Detay pou anrejistreman {{hash}} a",
+      "emptySubject": "Sijè anrejistreman an vid",
+      "emptyMessage": "Mesaj anrejistreman an vid",
+      "messageTruncated": "Mesaj la koupe.",
+      "commitHash": "Hash anrejistreman an",
+      "pushStatus": "Estati push la",
+      "notPushed": "Pa push",
+      "copyHash": "Kopye hash la"
     }
   },
   "bootstrap": {

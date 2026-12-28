@@ -2599,6 +2599,17 @@
     },
     "childSessionCallback": {
       "resultTruncated": "Результат обрізано."
+    },
+    "commitDetails": {
+      "title": "Відомості про коміт",
+      "rowAccessibility": "Відомості про коміт {{hash}}",
+      "emptySubject": "Порожній заголовок коміта",
+      "emptyMessage": "Порожнє повідомлення коміта",
+      "messageTruncated": "Повідомлення обрізано.",
+      "commitHash": "Хеш коміта",
+      "pushStatus": "Статус надсилання",
+      "notPushed": "Не надіслано",
+      "copyHash": "Копіювати хеш"
     }
   },
   "bootstrap": {

@@ -2529,6 +2529,17 @@
     },
     "childSessionCallback": {
       "resultTruncated": "Ergebnis gekürzt."
+    },
+    "commitDetails": {
+      "title": "Commit-Details",
+      "rowAccessibility": "Details zu Commit {{hash}}",
+      "emptySubject": "Leerer Commit-Betreff",
+      "emptyMessage": "Leere Commit-Nachricht",
+      "messageTruncated": "Nachricht wurde gekürzt.",
+      "commitHash": "Commit-Hash",
+      "pushStatus": "Push-Status",
+      "notPushed": "Nicht gepusht",
+      "copyHash": "Hash kopieren"
     }
   },
   "bootstrap": {

@@ -2669,6 +2669,17 @@
     },
     "childSessionCallback": {
       "resultTruncated": "تم اقتطاع النتيجة."
+    },
+    "commitDetails": {
+      "title": "تفاصيل الإيداع",
+      "rowAccessibility": "تفاصيل الإيداع {{hash}}",
+      "emptySubject": "موضوع الإيداع فارغ",
+      "emptyMessage": "رسالة الإيداع فارغة",
+      "messageTruncated": "تم اقتطاع الرسالة.",
+      "commitHash": "هاش الإيداع",
+      "pushStatus": "حالة الدفع",
+      "notPushed": "لم يتم الدفع",
+      "copyHash": "نسخ الهاش"
     }
   },
   "bootstrap": {

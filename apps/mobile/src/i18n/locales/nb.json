@@ -3091,6 +3091,17 @@
     },
     "childSessionCallback": {
       "resultTruncated": "Resultatet er avkortet."
+    },
+    "commitDetails": {
+      "title": "Commit-detaljer",
+      "rowAccessibility": "Detaljer for commit {{hash}}",
+      "emptySubject": "Tomt commit-emne",
+      "emptyMessage": "Tom commit-melding",
+      "messageTruncated": "Meldingen er avkortet.",
+      "commitHash": "Commit-hash",
+      "pushStatus": "Push-status",
+      "notPushed": "Ikke pushet",
+      "copyHash": "Kopier hash"
     }
   },
   "bootstrap": {

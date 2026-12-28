@@ -402,6 +402,16 @@ export function redirectSystemPath({
     if (sessionChangesReviewFixture) {
       return `/(auth)/session-changes-review-fixture?state=${sessionChangesReviewFixture[1]}`;
     }
+    // Dev-only Session commits fixture states
+    // (`kiloapp:///dev/session-commits-fixture/<inline|sheet|sheet-not-pushed|sheet-empty-message>`).
+    const sessionCommitsFixture =
+      /(?:^|\/)dev\/session-commits-fixture\/(inline|sheet|sheet-not-pushed|sheet-empty-message)\/?$/.exec(
+        path
+      );
+    // eslint-disable-next-line curly -- keep the dev redirect dense within the file's line budget
+    if (sessionCommitsFixture) {
+      return `/(auth)/session-commits-fixture?state=${sessionCommitsFixture[1]}`;
+    }
     // Dev-only Kilo Pass subscription states (`kiloapp:///dev/kilo-pass-fixture/<state>`):
     // each link opens one fixed screen state without a backend.
     const kiloPassFixture =

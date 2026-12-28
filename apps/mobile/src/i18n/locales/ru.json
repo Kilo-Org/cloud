@@ -2599,6 +2599,17 @@
     },
     "childSessionCallback": {
       "resultTruncated": "Результат обрезан."
+    },
+    "commitDetails": {
+      "title": "Сведения о коммите",
+      "rowAccessibility": "Сведения о коммите {{hash}}",
+      "emptySubject": "Пустая тема коммита",
+      "emptyMessage": "Пустое сообщение коммита",
+      "messageTruncated": "Сообщение обрезано.",
+      "commitHash": "Хэш коммита",
+      "pushStatus": "Статус отправки",
+      "notPushed": "Не отправлено",
+      "copyHash": "Копировать хэш"
     }
   },
   "bootstrap": {

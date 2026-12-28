@@ -3091,6 +3091,17 @@
     },
     "childSessionCallback": {
       "resultTruncated": "ਨਤੀਜਾ ਛੋਟਾ ਕੀਤਾ ਗਿਆ।"
+    },
+    "commitDetails": {
+      "title": "ਕਮਿਟ ਵੇਰਵੇ",
+      "rowAccessibility": "ਕਮਿਟ {{hash}} ਦੇ ਵੇਰਵੇ",
+      "emptySubject": "ਖਾਲੀ ਕਮਿਟ ਵਿਸ਼ਾ",
+      "emptyMessage": "ਖਾਲੀ ਕਮਿਟ ਸੁਨੇਹਾ",
+      "messageTruncated": "ਸੁਨੇਹਾ ਛੋਟਾ ਕੀਤਾ ਗਿਆ।",
+      "commitHash": "ਕਮਿਟ ਹੈਸ਼",
+      "pushStatus": "ਪੁਸ਼ ਸਥਿਤੀ",
+      "notPushed": "ਪੁਸ਼ ਨਹੀਂ ਕੀਤਾ ਗਿਆ",
+      "copyHash": "ਹੈਸ਼ ਕਾਪੀ ਕਰੋ"
     }
   },
   "bootstrap": {

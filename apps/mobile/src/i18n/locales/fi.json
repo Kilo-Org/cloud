@@ -3091,6 +3091,17 @@
     },
     "childSessionCallback": {
       "resultTruncated": "Tulos katkaistu."
+    },
+    "commitDetails": {
+      "title": "Muutostallennuksen tiedot",
+      "rowAccessibility": "Muutostallennuksen {{hash}} tiedot",
+      "emptySubject": "Tyhjä muutostallennuksen aihe",
+      "emptyMessage": "Tyhjä muutostallennuksen viesti",
+      "messageTruncated": "Viesti katkaistu.",
+      "commitHash": "Muutostallennuksen hash",
+      "pushStatus": "Työntämisen tila",
+      "notPushed": "Ei työnnetty",
+      "copyHash": "Kopioi hash"
     }
   },
   "bootstrap": {

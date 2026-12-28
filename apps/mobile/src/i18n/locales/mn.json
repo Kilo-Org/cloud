@@ -3091,6 +3091,17 @@
     },
     "childSessionCallback": {
       "resultTruncated": "Үр дүн таслагдсан."
+    },
+    "commitDetails": {
+      "title": "Коммитын дэлгэрэнгүй мэдээлэл",
+      "rowAccessibility": "Коммит {{hash}}-ийн дэлгэрэнгүй мэдээлэл",
+      "emptySubject": "Коммитын гарчиг хоосон",
+      "emptyMessage": "Коммитын мессеж хоосон",
+      "messageTruncated": "Мессеж тасалдсан.",
+      "commitHash": "Коммитын хэш",
+      "pushStatus": "Push төлөв",
+      "notPushed": "Push хийгээгүй",
+      "copyHash": "Хэш хуулах"
     }
   },
   "bootstrap": {

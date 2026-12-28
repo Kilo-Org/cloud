@@ -3041,6 +3041,17 @@
     },
     "childSessionCallback": {
       "resultTruncated": "ရလဒ်ကို ဖြတ်တောက်ထားပါသည်။"
+    },
+    "commitDetails": {
+      "title": "မှတ်တမ်းတင်မှု အသေးစိတ်",
+      "rowAccessibility": "မှတ်တမ်းတင်မှု {{hash}} အသေးစိတ်",
+      "emptySubject": "မှတ်တမ်းတင်မှု ခေါင်းစဉ် မရှိပါ",
+      "emptyMessage": "မှတ်တမ်းတင်မှု မက်ဆေ့ခ်ျ မရှိပါ",
+      "messageTruncated": "မက်ဆေ့ခ်ျကို ဖြတ်တောက်ထားသည်။",
+      "commitHash": "မှတ်တမ်းတင်မှု ဟက်ရှ်",
+      "pushStatus": "တွန်းပို့မှု အခြေအနေ",
+      "notPushed": "မတွန်းပို့ရသေးပါ",
+      "copyHash": "ဟက်ရှ် ကူးယူပါ"
     }
   },
   "bootstrap": {

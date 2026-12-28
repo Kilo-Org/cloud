@@ -3091,6 +3091,17 @@
     },
     "childSessionCallback": {
       "resultTruncated": "Az eredmény csonkolva."
+    },
+    "commitDetails": {
+      "title": "Véglegesítés részletei",
+      "rowAccessibility": "{{hash}} véglegesítés részletei",
+      "emptySubject": "Üres véglegesítési tárgy",
+      "emptyMessage": "Üres véglegesítési üzenet",
+      "messageTruncated": "Az üzenet csonkolva.",
+      "commitHash": "Véglegesítés hash értéke",
+      "pushStatus": "Feltolás állapota",
+      "notPushed": "Nincs feltolva",
+      "copyHash": "Hash érték másolása"
     }
   },
   "bootstrap": {

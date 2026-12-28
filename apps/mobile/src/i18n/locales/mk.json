@@ -3091,6 +3091,17 @@
     },
     "childSessionCallback": {
       "resultTruncated": "Резултатот е скратен."
+    },
+    "commitDetails": {
+      "title": "Детали за комитот",
+      "rowAccessibility": "Детали за комитот {{hash}}",
+      "emptySubject": "Празен наслов на комитот",
+      "emptyMessage": "Празна порака за комитот",
+      "messageTruncated": "Пораката е скратена.",
+      "commitHash": "Хеш на комитот",
+      "pushStatus": "Статус на прикачување",
+      "notPushed": "Не е прикачено",
+      "copyHash": "Копирај хеш"
     }
   },
   "bootstrap": {

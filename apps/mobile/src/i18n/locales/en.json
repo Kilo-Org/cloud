@@ -2711,6 +2711,17 @@
       "reportAiResponseFailedRetryable": "Couldn't report this response.",
       "reportAiResponseFailedTerminal": "This response can't be reported."
     },
+    "commitDetails": {
+      "title": "Commit details",
+      "rowAccessibility": "Commit {{hash}} details",
+      "emptySubject": "Empty commit subject",
+      "emptyMessage": "Empty commit message",
+      "messageTruncated": "Message truncated.",
+      "commitHash": "Commit hash",
+      "pushStatus": "Push status",
+      "notPushed": "Not pushed",
+      "copyHash": "Copy hash"
+    },
     "modelCost": {
       "lessThan": "<{{amount}}",
       "perMillion": "{{inputLabel}} {{input}} · {{outputLabel}} {{output}} / {{million}} {{tokens}}"

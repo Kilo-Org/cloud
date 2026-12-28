@@ -3091,6 +3091,17 @@
     },
     "childSessionCallback": {
       "resultTruncated": "Резултатът е съкратен."
+    },
+    "commitDetails": {
+      "title": "Подробности за комита",
+      "rowAccessibility": "Подробности за комита {{hash}}",
+      "emptySubject": "Празна тема на комита",
+      "emptyMessage": "Празно съобщение на комита",
+      "messageTruncated": "Съобщението е съкратено.",
+      "commitHash": "Хеш на комита",
+      "pushStatus": "Статус на push",
+      "notPushed": "Не е изпратен",
+      "copyHash": "Копирай хеша"
     }
   },
   "bootstrap": {

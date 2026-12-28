@@ -3152,6 +3152,17 @@
     },
     "childSessionCallback": {
       "resultTruncated": "Rezultat trunchiat."
+    },
+    "commitDetails": {
+      "title": "Detalii commit",
+      "rowAccessibility": "Detalii commit {{hash}}",
+      "emptySubject": "Subiect de commit gol",
+      "emptyMessage": "Mesaj de commit gol",
+      "messageTruncated": "Mesaj trunchiat.",
+      "commitHash": "Hash commit",
+      "pushStatus": "Stare push",
+      "notPushed": "Netrimis",
+      "copyHash": "Copiază hash-ul"
     }
   },
   "bootstrap": {

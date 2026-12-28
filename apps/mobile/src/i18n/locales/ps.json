@@ -3091,6 +3091,17 @@
     },
     "childSessionCallback": {
       "resultTruncated": "پایله لنډه شوه."
+    },
+    "commitDetails": {
+      "title": "د کمیټ جزیات",
+      "rowAccessibility": "د کمیټ {{hash}} جزیات",
+      "emptySubject": "د کمیټ خالي موضوع",
+      "emptyMessage": "د کمیټ خالي پیغام",
+      "messageTruncated": "پیغام لنډ شو.",
+      "commitHash": "د کمیټ هش",
+      "pushStatus": "د پش حالت",
+      "notPushed": "پش نه شو",
+      "copyHash": "هش کاپي کړئ"
     }
   },
   "bootstrap": {

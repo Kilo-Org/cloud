@@ -3040,6 +3040,17 @@
     },
     "childSessionCallback": {
       "resultTruncated": "ຜົນໄດ້ຮັບຖືກຕັດຫຍໍ້."
+    },
+    "commitDetails": {
+      "title": "ລາຍລະອຽດການບັນທຶກ",
+      "rowAccessibility": "ລາຍລະອຽດການບັນທຶກ {{hash}}",
+      "emptySubject": "ຫົວຂໍ້ການບັນທຶກຫວ່າງເປົ່າ",
+      "emptyMessage": "ຂໍ້ຄວາມການບັນທຶກຫວ່າງເປົ່າ",
+      "messageTruncated": "ຂໍ້ຄວາມຖືກຕັດສັ້ນ.",
+      "commitHash": "ແຮັຊການບັນທຶກ",
+      "pushStatus": "ສະຖານະການ push",
+      "notPushed": "ຍັງບໍ່ໄດ້ push",
+      "copyHash": "ຄັດລອກແຮັຊ"
     }
   },
   "bootstrap": {

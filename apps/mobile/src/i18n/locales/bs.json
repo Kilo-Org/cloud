@@ -3152,6 +3152,17 @@
     },
     "childSessionCallback": {
       "resultTruncated": "Rezultat je skraćen."
+    },
+    "commitDetails": {
+      "title": "Detalji potvrde",
+      "rowAccessibility": "Detalji potvrde {{hash}}",
+      "emptySubject": "Prazan naslov potvrde",
+      "emptyMessage": "Prazna poruka potvrde",
+      "messageTruncated": "Poruka je skraćena.",
+      "commitHash": "Hash potvrde",
+      "pushStatus": "Status slanja",
+      "notPushed": "Nije poslano",
+      "copyHash": "Kopiraj hash"
     }
   },
   "bootstrap": {

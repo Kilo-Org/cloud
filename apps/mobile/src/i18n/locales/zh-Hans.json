@@ -2496,6 +2496,17 @@
     },
     "childSessionCallback": {
       "resultTruncated": "结果已截断。"
+    },
+    "commitDetails": {
+      "title": "提交详情",
+      "rowAccessibility": "提交 {{hash}} 的详情",
+      "emptySubject": "提交主题为空",
+      "emptyMessage": "提交信息为空",
+      "messageTruncated": "信息已截断。",
+      "commitHash": "提交哈希",
+      "pushStatus": "推送状态",
+      "notPushed": "未推送",
+      "copyHash": "复制哈希"
     }
   },
   "bootstrap": {

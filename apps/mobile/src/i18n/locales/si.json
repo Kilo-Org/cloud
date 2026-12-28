@@ -3091,6 +3091,17 @@
     },
     "childSessionCallback": {
       "resultTruncated": "ප්‍රතිඵලය කෙටි කරන ලදී."
+    },
+    "commitDetails": {
+      "title": "කමිට් විස්තර",
+      "rowAccessibility": "කමිට් {{hash}} විස්තර",
+      "emptySubject": "කමිට් මාතෘකාව හිස්ය",
+      "emptyMessage": "කමිට් පණිවිඩය හිස්ය",
+      "messageTruncated": "පණිවිඩය කෙටි කරන ලදී.",
+      "commitHash": "කමිට් හැෂ්",
+      "pushStatus": "තල්ලු කිරීමේ තත්ත්වය",
+      "notPushed": "තල්ලු කර නැත",
+      "copyHash": "හැෂ් පිටපත් කරන්න"
     }
   },
   "bootstrap": {

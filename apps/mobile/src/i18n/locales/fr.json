@@ -2456,6 +2456,17 @@
     },
     "childSessionCallback": {
       "resultTruncated": "Résultat tronqué."
+    },
+    "commitDetails": {
+      "title": "Détails de la validation",
+      "rowAccessibility": "Détails de la validation {{hash}}",
+      "emptySubject": "Objet de validation vide",
+      "emptyMessage": "Message de validation vide",
+      "messageTruncated": "Message tronqué.",
+      "commitHash": "Hash de validation",
+      "pushStatus": "Statut du push",
+      "notPushed": "Non poussé",
+      "copyHash": "Copier le hash"
     }
   },
   "bootstrap": {

@@ -3091,6 +3091,17 @@
     },
     "childSessionCallback": {
       "resultTruncated": "Umphumela unqanyuliwe."
+    },
+    "commitDetails": {
+      "title": "Imininingwane yokuqopha",
+      "rowAccessibility": "Imininingwane yokuqopha {{hash}}",
+      "emptySubject": "Isihloko sokuqopha esingenalutho",
+      "emptyMessage": "Umlayezo wokuqopha ongenalutho",
+      "messageTruncated": "Umlayezo unqanyuliwe.",
+      "commitHash": "Ihashi yokuqopha",
+      "pushStatus": "Isimo sokupusha",
+      "notPushed": "Akukapushwa",
+      "copyHash": "Kopisha ihashi"
     }
   },
   "bootstrap": {

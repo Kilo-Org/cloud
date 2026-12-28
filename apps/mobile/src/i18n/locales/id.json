@@ -2498,6 +2498,17 @@
     },
     "childSessionCallback": {
       "resultTruncated": "Hasil dipotong."
+    },
+    "commitDetails": {
+      "title": "Detail commit",
+      "rowAccessibility": "Detail commit {{hash}}",
+      "emptySubject": "Subjek commit kosong",
+      "emptyMessage": "Pesan commit kosong",
+      "messageTruncated": "Pesan dipotong.",
+      "commitHash": "Hash commit",
+      "pushStatus": "Status push",
+      "notPushed": "Belum di-push",
+      "copyHash": "Salin hash"
     }
   },
   "bootstrap": {

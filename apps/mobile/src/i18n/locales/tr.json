@@ -2529,6 +2529,17 @@
     },
     "childSessionCallback": {
       "resultTruncated": "Sonuç kısaltıldı."
+    },
+    "commitDetails": {
+      "title": "İşleme ayrıntıları",
+      "rowAccessibility": "{{hash}} işleme ayrıntıları",
+      "emptySubject": "Boş işleme konusu",
+      "emptyMessage": "Boş işleme mesajı",
+      "messageTruncated": "Mesaj kısaltıldı.",
+      "commitHash": "İşleme karması",
+      "pushStatus": "Gönderme durumu",
+      "notPushed": "Gönderilmedi",
+      "copyHash": "Karmayı kopyala"
     }
   },
   "bootstrap": {

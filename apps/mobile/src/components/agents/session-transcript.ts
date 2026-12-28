@@ -4,13 +4,16 @@ import {
   type MessageDeliveryState,
   type Part,
   type PreparationAttempt,
+  type SessionCommit,
   type StoredMessage,
   type ToolPart,
 } from '@kilocode/cloud-agent-sdk';
 
 import { isSameLocalDay, isValidTranscriptTime } from './message-time-label';
 import { messageRendersContent, partRendersContent } from './message-visibility';
+import { commitsByMessageAnchor, getSessionCommitItemKey } from './session-commits';
 import {
+  memoizedCommitItem,
   memoizedMessageFragment,
   memoizedMessageItem,
   memoizedPreparationItem,
@@ -61,6 +64,9 @@ export function getSessionTranscriptItemKey(item: SessionTranscriptItem): string
   if (item.type === 'preparation') {
     return `preparation:${item.attempt.id}`;
   }
+  if (item.type === 'commit') {
+    return getSessionCommitItemKey(item.commit);
+  }
   return item.id;
 }
 
@@ -68,8 +74,8 @@ export function getSessionTranscriptItemKey(item: SessionTranscriptItem): string
  * Records, for every part an item renders, the key of the item that renders it.
  * A `message` item maps the subset it actually renders (`item.parts` when a
  * condensed run split the message, else every content-rendering part); a
- * `tool-run` item maps the parts it holds; a preparation attempt renders no part
- * and is skipped.
+ * `tool-run` item maps the parts it holds; a preparation attempt and a commit
+ * render no part and are skipped.
  */
 export function collectTranscriptItemKeysByPart(
   items: readonly SessionTranscriptItem[]
@@ -129,7 +135,7 @@ export function getSessionTranscriptItemMessageId(item: SessionTranscriptItem): 
   if (item.type === 'message') {
     return item.message.info.id;
   }
-  if (item.type === 'preparation') {
+  if (item.type === 'preparation' || item.type === 'commit') {
     return null;
   }
   return item.messageId;
@@ -147,6 +153,11 @@ export type SessionTranscriptOptions = {
    * rebuilds with the default streaming behavior.
    */
   dropUnrenderableUserRows?: boolean;
+  /**
+   * Commits recorded for this session, anchored after the message rows they
+   * belong to. Omitted by callers that have no commit stream.
+   */
+  commits?: readonly SessionCommit[];
 };
 
 /**
@@ -215,6 +226,10 @@ export function mergeSessionTranscript(
   const items: SessionTranscriptItem[] = [];
   const messageIds = new Set<string>();
   const deliveryStates = options?.deliveryStates;
+  const anchoredCommits =
+    options?.commits !== undefined && options.commits.length > 0
+      ? commitsByMessageAnchor(messages, options.commits)
+      : undefined;
   let previousCreated: number | undefined = undefined;
   for (const message of messages) {
     messageIds.add(message.info.id);
@@ -241,6 +256,9 @@ export function mergeSessionTranscript(
     }
     for (const attempt of byMessageId.get(message.info.id) ?? []) {
       items.push(memoizedPreparationItem(attempt));
+    }
+    for (const commit of anchoredCommits?.get(message.info.id) ?? []) {
+      items.push(memoizedCommitItem(commit));
     }
   }
   // An orphan attempt has no loaded row to sit under, so it trails the
@@ -418,7 +436,7 @@ function renderedPartsForItem(
   item: SessionTranscriptItem,
   trustCondensedSplitParts: boolean
 ): readonly Part[] {
-  if (item.type === 'preparation') {
+  if (item.type === 'preparation' || item.type === 'commit') {
     return [];
   }
   if (item.type === 'tool-run') {
@@ -436,7 +454,7 @@ function collectAllPartKeys(
 ): TranscriptItemKeysByPart {
   const keysByPart = new Map<string, string>();
   for (const item of items) {
-    if (item.type !== 'preparation') {
+    if (item.type !== 'preparation' && item.type !== 'commit') {
       const key = getSessionTranscriptItemKey(item);
       const partIds: string[] = [];
       for (const part of renderedPartsForItem(item, trustCondensedSplitParts)) {
@@ -474,7 +492,7 @@ function collectFromCondensedPrefix({
   const overrides = new Map<string, string | undefined>();
   for (let index = prefixCount; index < prefixSource.length; index += 1) {
     const oldItem = prefixSource[index];
-    if (oldItem !== undefined && oldItem.type !== 'preparation') {
+    if (oldItem !== undefined && oldItem.type !== 'preparation' && oldItem.type !== 'commit') {
       for (const partId of partIdsForCondensedItem(oldItem)) {
         overrides.set(partId, undefined);
       }
@@ -482,7 +500,7 @@ function collectFromCondensedPrefix({
   }
   for (let index = prefixCount; index < items.length; index += 1) {
     const item = items[index];
-    if (item !== undefined && item.type !== 'preparation') {
+    if (item !== undefined && item.type !== 'preparation' && item.type !== 'commit') {
       const key = getSessionTranscriptItemKey(item);
       const partIds: string[] = [];
       for (const part of renderedPartsForItem(item, true)) {

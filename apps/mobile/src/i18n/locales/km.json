@@ -3037,6 +3037,17 @@
     },
     "childSessionCallback": {
       "resultTruncated": "លទ្ធផលត្រូវបានកាត់ខ្លី។"
+    },
+    "commitDetails": {
+      "title": "ព័ត៌មានលម្អិតនៃការកត់ត្រា",
+      "rowAccessibility": "ព័ត៌មានលម្អិតនៃការកត់ត្រា {{hash}}",
+      "emptySubject": "មិនមានប្រធានបទការកត់ត្រាទេ",
+      "emptyMessage": "មិនមានសារការកត់ត្រាទេ",
+      "messageTruncated": "សារត្រូវបានកាត់ខ្លី។",
+      "commitHash": "ហាសនៃការកត់ត្រា",
+      "pushStatus": "ស្ថានភាពរុញ",
+      "notPushed": "មិនទាន់រុញ",
+      "copyHash": "ចម្លងហាស"
     }
   },
   "bootstrap": {

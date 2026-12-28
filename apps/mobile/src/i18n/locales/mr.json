@@ -3091,6 +3091,17 @@
     },
     "childSessionCallback": {
       "resultTruncated": "निकाल छोटा केला."
+    },
+    "commitDetails": {
+      "title": "कमिट तपशील",
+      "rowAccessibility": "कमिट {{hash}} चे तपशील",
+      "emptySubject": "कमिटचा विषय रिकामा आहे",
+      "emptyMessage": "कमिट संदेश रिकामा आहे",
+      "messageTruncated": "संदेश कापला गेला आहे.",
+      "commitHash": "कमिट हॅश",
+      "pushStatus": "पुश स्थिती",
+      "notPushed": "पुश केलेले नाही",
+      "copyHash": "हॅश कॉपी करा"
     }
   },
   "bootstrap": {

@@ -3091,6 +3091,17 @@
     },
     "childSessionCallback": {
       "resultTruncated": "ውጤቱ ተቆርጧል።"
+    },
+    "commitDetails": {
+      "title": "የመመዝገብ ዝርዝሮች",
+      "rowAccessibility": "የመመዝገብ {{hash}} ዝርዝሮች",
+      "emptySubject": "ባዶ የመመዝገብ ርዕስ",
+      "emptyMessage": "ባዶ የመመዝገብ መልእክት",
+      "messageTruncated": "መልእክቱ ተቆርጧል።",
+      "commitHash": "የመመዝገብ ሃሽ",
+      "pushStatus": "የመግፋት ሁኔታ",
+      "notPushed": "አልተገፋም",
+      "copyHash": "ሃሽ ይቅዱ"
     }
   },
   "bootstrap": {

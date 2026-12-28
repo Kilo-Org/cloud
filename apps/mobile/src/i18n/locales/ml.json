@@ -1450,7 +1450,12 @@
     "followReviewMd": "REVIEW.md പിന്തുടരുക",
     "followReviewMdSubtitle": "ഓരോ റിപ്പോസിറ്ററിയിലെയും REVIEW.md ഫയലിലെ നിർദ്ദേശങ്ങൾ പാലിക്കുക",
     "bitbucket": {
-      "notConnectedReadOnlyPlan": "സ്ഥാപനത്തിന്റെ ട്രയൽ അവസാനിച്ചു, അതിനാൽ ഉടമ kilo.ai-ൽ ബില്ലിംഗ് അപ്ഡേറ്റ് ചെയ്യണം."
+      "notConnectedReadOnlyPlan": "സ്ഥാപനത്തിന്റെ ട്രയൽ അവസാനിച്ചു, അതിനാൽ ഉടമ kilo.ai-ൽ ബില്ലിംഗ് അപ്ഡേറ്റ് ചെയ്യണം.",
+      "unexpectedScopesTitle": "ടോക്കണിന് അധിക അനുമതികളുണ്ട്",
+      "unexpectedScopesIntro": "Kilo ഈ അനുമതികൾ അഭ്യർത്ഥിച്ചിട്ടില്ല:",
+      "unexpectedScopesConsequence": "Cloud Agent സെഷനുകൾക്ക് ടോക്കണിന്റെ മുഴുവൻ വർക്ക്സ്പെയ്സ് ആക്സസ് ഉപയോഗിക്കാം. ഇത് ഉദ്ദേശിച്ചതല്ലെങ്കിൽ ആവശ്യമായ അനുമതികൾ മാത്രമുള്ള ടോക്കൺ ഉപയോഗിച്ച് മാറ്റുക.",
+      "unexpectedScopesReadOnly": "ടോക്കൺ മാറ്റാൻ ഓർഗനൈസേഷൻ ഉടമയോ അഡ്മിനെയോ ബില്ലിംഗ് മാനേജറെയോ ആവശ്യപ്പെടുക.",
+      "replaceToken": "ടോക്കൺ മാറ്റുക"
     },
     "bitbucketConnect": {
       "managedOnWeb": "{{organization}}-ന്റെ Bitbucket കണക്ഷൻ ഒരു കമ്പ്യൂട്ടറിൽ നിന്ന് വെബിലാണ് നിയന്ത്രിക്കുന്നത്.",

@@ -757,7 +757,12 @@
     },
     "autoReviews": "Автоматичні перевірки",
     "bitbucket": {
-      "notConnectedReadOnlyPlan": "Пробний період організації завершився, тож власник має оновити платіжні дані на kilo.ai."
+      "notConnectedReadOnlyPlan": "Пробний період організації завершився, тож власник має оновити платіжні дані на kilo.ai.",
+      "unexpectedScopesTitle": "Токен має додаткові дозволи",
+      "unexpectedScopesIntro": "Kilo не запитував ці дозволи:",
+      "unexpectedScopesConsequence": "Сеанси Cloud Agent можуть використовувати повний доступ токена до робочого простору. Якщо це не навмисно, замініть токен на токен лише з потрібними дозволами.",
+      "unexpectedScopesReadOnly": "Попросіть власника організації, адміністратора або менеджера з оплати замінити токен.",
+      "replaceToken": "Замінити токен"
     },
     "bitbucketConnect": {
       "managedOnWeb": "Підключенням Bitbucket для {{organization}} можна керувати лише у вебверсії з комп'ютера.",

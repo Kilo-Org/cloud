@@ -1450,7 +1450,12 @@
     "followReviewMd": "Araho ny REVIEW.md",
     "followReviewMdSubtitle": "Araho ny torolalana ao amin'ny rakitra REVIEW.md isaky ny tahirin-kaody",
     "bitbucket": {
-      "notConnectedReadOnlyPlan": "Lasa ny fe-potoana fanandramana ho an'ny fikambanana, ka tsy maintsy manavao ny faktiora ao amin'ny kilo.ai ny tompony."
+      "notConnectedReadOnlyPlan": "Lasa ny fe-potoana fanandramana ho an'ny fikambanana, ka tsy maintsy manavao ny faktiora ao amin'ny kilo.ai ny tompony.",
+      "unexpectedScopesTitle": "Manana alalana fanampiny ny token",
+      "unexpectedScopesIntro": "Tsy nangataka ireo alalana ireo i Kilo:",
+      "unexpectedScopesConsequence": "Ny fivoriana Cloud Agent dia afaka mampiasa ny alalana feno hidirana amin'ny sehatra fiasana an'ny token. Raha tsy niniana izany, soloy amin'ny token tsy misy afa-tsy ireo alalana ilaina.",
+      "unexpectedScopesReadOnly": "Angataho ny tompon'ny fikambanana, mpitantana, na mpitantana faktiora hanolo ny token.",
+      "replaceToken": "Soloy ny token"
     },
     "bitbucketConnect": {
       "managedOnWeb": "Ny fifandraisana Bitbucket amin'ny {{organization}} dia tantanana amin'ny tranonkala, avy amin'ny solosaina.",

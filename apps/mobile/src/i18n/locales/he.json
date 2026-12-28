@@ -755,7 +755,12 @@
     },
     "autoReviews": "סקירות אוטומטיות",
     "bitbucket": {
-      "notConnectedReadOnlyPlan": "תקופת הניסיון של הארגון הסתיימה, ולכן הבעלים חייבים לעדכן את החיוב ב-⁨kilo.ai⁩."
+      "notConnectedReadOnlyPlan": "תקופת הניסיון של הארגון הסתיימה, ולכן הבעלים חייבים לעדכן את החיוב ב-⁨kilo.ai⁩.",
+      "unexpectedScopesTitle": "לאסימון יש הרשאות נוספות",
+      "unexpectedScopesIntro": "Kilo לא ביקש את ההרשאות האלה:",
+      "unexpectedScopesConsequence": "סשנים של Cloud Agent יכולים להשתמש בגישה המלאה של האסימון לסביבת העבודה. אם הדבר אינו מכוון, החלף את האסימון באסימון בעל ההרשאות הנדרשות בלבד.",
+      "unexpectedScopesReadOnly": "בקש מבעלים של הארגון, מנהל או מנהל חיובים להחליף את האסימון.",
+      "replaceToken": "החלפת אסימון"
     },
     "bitbucketConnect": {
       "managedOnWeb": "החיבור של {{organization}} ל-Bitbucket מנוהל באתר דרך מחשב.",

@@ -1450,7 +1450,12 @@
     "followReviewMd": "REVIEW.md fayliga amal qilish",
     "followReviewMdSubtitle": "Har bir repozitoriyaning REVIEW.md faylidagi ko'rsatmalarga amal qilish",
     "bitbucket": {
-      "notConnectedReadOnlyPlan": "Tashkilotning sinov muddati tugadi, shuning uchun egasi kilo.ai saytida hisob-kitobni yangilashi kerak."
+      "notConnectedReadOnlyPlan": "Tashkilotning sinov muddati tugadi, shuning uchun egasi kilo.ai saytida hisob-kitobni yangilashi kerak.",
+      "unexpectedScopesTitle": "Tokenda qo'shimcha ruxsatlar mavjud",
+      "unexpectedScopesIntro": "Kilo ushbu ruxsatlarni so'ramadi:",
+      "unexpectedScopesConsequence": "Cloud Agent seanslari tokenning ish maydoniga to'liq kirish huquqidan foydalanishi mumkin. Agar bu ataylab qilinmagan bo'lsa, tokenni faqat zarur ruxsatlar bilan almashtiring.",
+      "unexpectedScopesReadOnly": "Tokenni almashtirishni tashkilot egasi, administrator yoki hisob-kitob menejeridan so'rang.",
+      "replaceToken": "Tokenni almashtirish"
     },
     "bitbucketConnect": {
       "managedOnWeb": "{{organization}} uchun Bitbucket ulanishi kompyuterdan veb orqali boshqariladi.",

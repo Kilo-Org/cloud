@@ -1450,7 +1450,12 @@
     "followReviewMd": "Fylgja REVIEW.md",
     "followReviewMdSubtitle": "Fylgja leiðbeiningum í REVIEW.md-skrá hverrar geymslu",
     "bitbucket": {
-      "notConnectedReadOnlyPlan": "Próftímabili fyrirtækisins er lokið, svo eigandi þarf að uppfæra greiðsluupplýsingar á kilo.ai."
+      "notConnectedReadOnlyPlan": "Próftímabili fyrirtækisins er lokið, svo eigandi þarf að uppfæra greiðsluupplýsingar á kilo.ai.",
+      "unexpectedScopesTitle": "Aðgangslykill hefur viðbótarheimildir",
+      "unexpectedScopesIntro": "Kilo bað ekki um þessar heimildir:",
+      "unexpectedScopesConsequence": "Cloud Agent-lotur geta notað fullan vinnusvæðisaðgang aðgangslykilsins. Skiptu út aðgangslyklinum fyrir annan með aðeins nauðsynlegum heimildum ef þetta er ekki viljandi.",
+      "unexpectedScopesReadOnly": "Biddu eiganda samtakanna, stjórnanda eða reikningsstjóra um að skipta út aðgangslyklinum.",
+      "replaceToken": "Skipta út aðgangslykli"
     },
     "bitbucketConnect": {
       "managedOnWeb": "Bitbucket-tengingu við {{organization}} er stjórnað á vefnum í tölvu.",

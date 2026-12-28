@@ -753,7 +753,12 @@
     },
     "autoReviews": "Automatische Reviews",
     "bitbucket": {
-      "notConnectedReadOnlyPlan": "Die Testphase der Organisation ist beendet, daher muss ein Inhaber die Abrechnung unter kilo.ai aktualisieren."
+      "notConnectedReadOnlyPlan": "Die Testphase der Organisation ist beendet, daher muss ein Inhaber die Abrechnung unter kilo.ai aktualisieren.",
+      "unexpectedScopesTitle": "Token hat zusätzliche Berechtigungen",
+      "unexpectedScopesIntro": "Kilo hat diese Berechtigungen nicht angefordert:",
+      "unexpectedScopesConsequence": "Cloud-Agent-Sitzungen können den vollständigen Workspace-Zugriff des Tokens nutzen. Ersetze das Token durch eines mit nur den erforderlichen Berechtigungen, wenn dies nicht beabsichtigt ist.",
+      "unexpectedScopesReadOnly": "Bitte einen Inhaber, Admin oder Abrechnungsmanager der Organisation, das Token zu ersetzen.",
+      "replaceToken": "Token ersetzen"
     },
     "bitbucketConnect": {
       "managedOnWeb": "Die Bitbucket-Verbindung für {{organization}} wird im Web über einen Computer verwaltet.",

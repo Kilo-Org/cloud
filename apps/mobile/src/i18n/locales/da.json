@@ -1450,7 +1450,12 @@
     "followReviewMd": "Følg REVIEW.md",
     "followReviewMdSubtitle": "Følg instruktionerne i hvert kodelagers REVIEW.md-fil",
     "bitbucket": {
-      "notConnectedReadOnlyPlan": "Organisationens prøveperiode er udløbet, så en ejer skal opdatere betalingen på kilo.ai."
+      "notConnectedReadOnlyPlan": "Organisationens prøveperiode er udløbet, så en ejer skal opdatere betalingen på kilo.ai.",
+      "unexpectedScopesTitle": "Token har yderligere tilladelser",
+      "unexpectedScopesIntro": "Kilo har ikke anmodet om disse tilladelser:",
+      "unexpectedScopesConsequence": "Cloud Agent-sessioner kan bruge tokenets fulde adgang til arbejdsområdet. Erstat tokenet med kun de krævede tilladelser, hvis dette ikke er tilsigtet.",
+      "unexpectedScopesReadOnly": "Bed en ejer, administrator eller faktureringsansvarlig i organisationen om at erstatte tokenet.",
+      "replaceToken": "Erstat token"
     },
     "bitbucketConnect": {
       "managedOnWeb": "Bitbucket-forbindelsen til {{organization}} administreres på nettet fra en computer.",

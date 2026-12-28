@@ -1450,7 +1450,12 @@
     "followReviewMd": "REVIEW.md-ის მითითებების დაცვა",
     "followReviewMdSubtitle": "თითოეული რეპოზიტორის REVIEW.md ფაილში მოცემული ინსტრუქციების დაცვა",
     "bitbucket": {
-      "notConnectedReadOnlyPlan": "ორგანიზაციის საცდელი პერიოდი დასრულდა, ამიტომ მფლობელმა ბილინგი უნდა განაახლოს kilo.ai-ზე."
+      "notConnectedReadOnlyPlan": "ორგანიზაციის საცდელი პერიოდი დასრულდა, ამიტომ მფლობელმა ბილინგი უნდა განაახლოს kilo.ai-ზე.",
+      "unexpectedScopesTitle": "ტოკენს დამატებითი ნებართვები აქვს",
+      "unexpectedScopesIntro": "Kilo-მ ეს ნებართვები არ მოითხოვა:",
+      "unexpectedScopesConsequence": "Cloud Agent-ის სესიებს შეუძლიათ გამოიყენონ ტოკენის სრული წვდომა სამუშაო სივრცეზე. თუ ეს განზრახ არ მოხდა, ჩაანაცვლეთ ტოკენი მხოლოდ საჭირო ნებართვებით.",
+      "unexpectedScopesReadOnly": "სთხოვეთ ორგანიზაციის მფლობელს, ადმინისტრატორს ან ბილინგის მენეჯერს ტოკენის ჩანაცვლება.",
+      "replaceToken": "ტოკენის ჩანაცვლება"
     },
     "bitbucketConnect": {
       "managedOnWeb": "{{organization}}-ის Bitbucket-თან კავშირი იმართება ვებში, კომპიუტერიდან.",

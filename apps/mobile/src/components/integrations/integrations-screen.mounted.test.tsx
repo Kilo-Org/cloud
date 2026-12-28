@@ -37,7 +37,17 @@ const state = vi.hoisted(() => ({
     error: undefined as unknown,
   },
   githubConnections: { data: [] as unknown[] | undefined, isPending: false },
-  bitbucket: { data: undefined as { integrationId: string | null } | undefined, isPending: false },
+  bitbucket: {
+    data: undefined as
+      | {
+          integrationId: string | null;
+          method?: string;
+          status?: string;
+          unexpectedScopes?: string[];
+        }
+      | undefined,
+    isPending: false,
+  },
   role: undefined as string | undefined,
   orgResolved: true,
   orgs: [] as { organizationId: string; organizationName?: string; role?: string }[],
@@ -222,6 +232,7 @@ vi.mock('@/components/ui/icons', () => ({
   GitCommit: 'GitCommit',
   GitMerge: 'GitMerge',
   MessageSquare: 'MessageSquare',
+  TriangleAlert: 'TriangleAlert',
 }));
 vi.mock('@/lib/config', () => ({ WEB_BASE_URL: 'https://app.kilo.ai' }));
 vi.mock('react-native', () => ({
@@ -465,6 +476,109 @@ describe('IntegrationsScreen', () => {
 
     expect(calls.bitbucketRefetch).toHaveBeenCalledOnce();
     expect(calls.confirm).not.toHaveBeenCalled();
+  });
+
+  describe('Bitbucket additional permissions warning', () => {
+    const UNEXPECTED_SCOPES = ['pipeline:write', 'repository:admin'];
+
+    function bitbucketStatus(over: Record<string, unknown> = {}) {
+      return {
+        integrationId: 'bitbucket-1',
+        method: 'workspace_access_token',
+        status: 'connected',
+        unexpectedScopes: UNEXPECTED_SCOPES,
+        ...over,
+      };
+    }
+
+    function warning(root: TestRenderer.ReactTestInstance) {
+      return root.findAll(node => node.props.accessibilityRole === 'alert');
+    }
+
+    function replaceButton(root: TestRenderer.ReactTestInstance) {
+      const label = i18n.t('codeReviewer.bitbucket.replaceToken');
+      return findOne(root, 'Button').find(button =>
+        button.findAllByType('TextMock').some(text => text.props.children === label)
+      );
+    }
+
+    it('warns below the provider list and replaces the token from the manager button', () => {
+      state.role = 'owner';
+      state.statuses.data = [
+        { platform: 'bitbucket', installed: true, installation: { accountLogin: 'workspace' } },
+      ];
+      state.bitbucket = { data: bitbucketStatus(), isPending: false };
+      const root = mount('org-1').root;
+
+      expect(warning(root)).toHaveLength(1);
+      expect(warning(root)[0]?.props.accessibilityLiveRegion).toBe('polite');
+      expect(
+        rowTitled(root, 'Bitbucket').findAll(node => node.props.accessibilityRole === 'alert')
+      ).toHaveLength(0);
+      expect(texts(root)).toContain(i18n.t('codeReviewer.bitbucket.unexpectedScopesTitle'));
+      expect(texts(root)).toContain(UNEXPECTED_SCOPES.join(', '));
+      expect(texts(root)).toContain(i18n.t('codeReviewer.bitbucket.unexpectedScopesConsequence'));
+
+      const replace = replaceButton(root);
+      expect(replace).toBeDefined();
+      press(replace ?? null);
+      expect(calls.push).toHaveBeenCalledWith({
+        pathname: '/(app)/bitbucket-connect',
+        params: { scope: 'org-1' },
+      });
+    });
+
+    it.each(['owner', 'admin', 'billing_manager'])('offers the replace button to a %s', role => {
+      state.role = role;
+      state.statuses.data = [
+        { platform: 'bitbucket', installed: true, installation: { accountLogin: 'workspace' } },
+      ];
+      state.bitbucket = { data: bitbucketStatus(), isPending: false };
+
+      expect(replaceButton(mount('org-1').root)).toBeDefined();
+    });
+
+    it('guides a member who cannot manage the connection without offering a button', () => {
+      state.role = 'member';
+      state.statuses.data = [
+        { platform: 'bitbucket', installed: true, installation: { accountLogin: 'workspace' } },
+      ];
+      state.bitbucket = { data: bitbucketStatus(), isPending: false };
+      const root = mount('org-1').root;
+      const readOnly = i18n.t('codeReviewer.bitbucket.unexpectedScopesReadOnly');
+
+      expect(warning(root)).toHaveLength(1);
+      expect(texts(root)).toContain(readOnly);
+      expect(readOnly).toContain('organization owner, admin, or billing manager');
+      expect(findOne(root, 'Button')).toHaveLength(0);
+    });
+
+    it('keeps the warning off the personal scope', () => {
+      state.role = 'owner';
+      state.statuses.data = [
+        { platform: 'bitbucket', installed: true, installation: { accountLogin: 'workspace' } },
+      ];
+      state.bitbucket = { data: bitbucketStatus(), isPending: false };
+
+      expect(warning(mount().root)).toHaveLength(0);
+    });
+
+    it('keeps the warning off a disconnected Bitbucket row and an empty scope list', () => {
+      state.role = 'owner';
+      state.statuses.data = [{ platform: 'bitbucket', installed: false, installation: null }];
+      state.bitbucket = { data: bitbucketStatus(), isPending: false };
+      const disconnected = mount('org-1');
+      expect(warning(disconnected.root)).toHaveLength(0);
+      act(() => {
+        disconnected.unmount();
+      });
+
+      state.statuses.data = [
+        { platform: 'bitbucket', installed: true, installation: { accountLogin: 'workspace' } },
+      ];
+      state.bitbucket = { data: bitbucketStatus({ unexpectedScopes: [] }), isPending: false };
+      expect(warning(mount('org-1').root)).toHaveLength(0);
+    });
   });
 
   it('disconnects an organization connection after the destructive confirmation', () => {

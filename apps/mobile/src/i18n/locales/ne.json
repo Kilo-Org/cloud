@@ -1450,7 +1450,12 @@
     "followReviewMd": "REVIEW.md का निर्देशन पालना गर्नुहोस्",
     "followReviewMdSubtitle": "हरेक रिपोजिटरीको REVIEW.md फाइलमा भएका निर्देशन पालना गर्नुहोस्",
     "bitbucket": {
-      "notConnectedReadOnlyPlan": "संस्थाको परीक्षण अवधि सकिएको छ, त्यसैले मालिकले kilo.ai मा बिलिङ अद्यावधिक गर्नुपर्छ।"
+      "notConnectedReadOnlyPlan": "संस्थाको परीक्षण अवधि सकिएको छ, त्यसैले मालिकले kilo.ai मा बिलिङ अद्यावधिक गर्नुपर्छ।",
+      "unexpectedScopesTitle": "टोकनसँग थप अनुमतिहरू छन्",
+      "unexpectedScopesIntro": "Kilo ले यी अनुमतिहरू अनुरोध गरेको थिएन:",
+      "unexpectedScopesConsequence": "Cloud Agent सत्रहरूले टोकनको पूर्ण वर्कस्पेस पहुँच प्रयोग गर्न सक्छन्। यो जानाजान गरिएको होइन भने, आवश्यक अनुमतिहरू मात्र भएको टोकनले यसलाई बदल्नुहोस्।",
+      "unexpectedScopesReadOnly": "टोकन बदल्न संस्थाको मालिक, प्रशासक वा बिलिङ व्यवस्थापकलाई भन्नुहोस्।",
+      "replaceToken": "टोकन बदल्नुहोस्"
     },
     "bitbucketConnect": {
       "managedOnWeb": "{{organization}} को Bitbucket जडान कम्प्युटरबाट वेबमा व्यवस्थापन गरिन्छ।",

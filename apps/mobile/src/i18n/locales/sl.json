@@ -1506,7 +1506,12 @@
     "followReviewMd": "Upoštevaj REVIEW.md",
     "followReviewMdSubtitle": "Upoštevaj navodila iz datotek REVIEW.md v posameznih skladiščih",
     "bitbucket": {
-      "notConnectedReadOnlyPlan": "Preizkusna doba organizacije se je končala, zato mora lastnik posodobiti obračun na kilo.ai."
+      "notConnectedReadOnlyPlan": "Preizkusna doba organizacije se je končala, zato mora lastnik posodobiti obračun na kilo.ai.",
+      "unexpectedScopesTitle": "Žeton ima dodatna dovoljenja",
+      "unexpectedScopesIntro": "Kilo teh dovoljenj ni zahteval:",
+      "unexpectedScopesConsequence": "Seje Cloud Agent lahko uporabijo celoten dostop žetona do delovnega prostora. Če to ni namerno, zamenjaj žeton z žetonom, ki ima samo zahtevana dovoljenja.",
+      "unexpectedScopesReadOnly": "Zamenjavo žetona zahtevaj od lastnika organizacije, skrbnika ali upravitelja obračuna.",
+      "replaceToken": "Zamenjaj žeton"
     },
     "bitbucketConnect": {
       "managedOnWeb": "Povezava Bitbucket za {{organization}} se upravlja v spletu z računalnika.",

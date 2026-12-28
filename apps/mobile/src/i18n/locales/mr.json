@@ -1450,7 +1450,12 @@
     "followReviewMd": "REVIEW.md मधील सूचना पाळा",
     "followReviewMdSubtitle": "प्रत्येक रिपॉझिटरीतील REVIEW.md फाइलमधील सूचना पाळा",
     "bitbucket": {
-      "notConnectedReadOnlyPlan": "संस्थेची चाचणी संपली आहे, म्हणून मालकाने kilo.ai वर बिलिंग अपडेट करणे आवश्यक आहे."
+      "notConnectedReadOnlyPlan": "संस्थेची चाचणी संपली आहे, म्हणून मालकाने kilo.ai वर बिलिंग अपडेट करणे आवश्यक आहे.",
+      "unexpectedScopesTitle": "टोकनला अतिरिक्त परवानग्या आहेत",
+      "unexpectedScopesIntro": "Kilo ने या परवानग्या मागितल्या नाहीत:",
+      "unexpectedScopesConsequence": "Cloud Agent सत्रे टोकनचा संपूर्ण वर्कस्पेस प्रवेश वापरू शकतात. हे जाणीवपूर्वक नसेल, तर टोकनला फक्त आवश्यक परवानग्यांसह बदला.",
+      "unexpectedScopesReadOnly": "संस्थेच्या मालकाला, अॅडमिनला किंवा बिलिंग मॅनेजरला टोकन बदलण्यास सांगा.",
+      "replaceToken": "टोकन बदला"
     },
     "bitbucketConnect": {
       "managedOnWeb": "{{organization}} चे Bitbucket कनेक्शन संगणकावरून वेबवर व्यवस्थापित केले जाते.",

@@ -1,3 +1,4 @@
+/* eslint-disable max-lines -- one suite covers the token field, readiness repairs, scope warning, failure copy, and the shared Bitbucket contract */
 import { type TFunction } from 'i18next';
 import { describe, expect, it, vi } from 'vitest';
 
@@ -12,8 +13,10 @@ import {
 import {
   BITBUCKET_TOKEN_MAX_LENGTH,
   bitbucketConnectionFailure,
+  type BitbucketIntegrationStatus,
   type BitbucketReadiness,
   bitbucketRepair,
+  bitbucketUnexpectedScopes,
   readBitbucketToken,
 } from './code-reviewer-bitbucket';
 
@@ -163,6 +166,60 @@ describe('bitbucketRepair', () => {
       kind: 'refresh-repositories',
       integrationId: 'integration-1',
     });
+  });
+});
+
+function integrationStatus(overrides: Record<string, unknown> = {}): BitbucketIntegrationStatus {
+  return {
+    status: 'connected',
+    recoveryAction: null,
+    method: 'workspace_access_token',
+    integrationId: 'integration-1',
+    integrationStatus: 'active',
+    workspace: { uuid: 'workspace-1', slug: 'acme', displayName: 'Acme' },
+    invalidatedAt: null,
+    invalidationReason: null,
+    lastValidatedAt: null,
+    unexpectedScopes: ['pipeline:write', 'repository:admin'],
+    repositoryCache: { status: 'available', repositories: [], syncedAt: null },
+    ...overrides,
+  } as unknown as BitbucketIntegrationStatus;
+}
+
+describe('bitbucketUnexpectedScopes', () => {
+  it('returns unexpected scopes for a connected workspace access token', () => {
+    expect(bitbucketUnexpectedScopes(integrationStatus())).toEqual([
+      'pipeline:write',
+      'repository:admin',
+    ]);
+  });
+
+  it('keeps the warning for a workspace token that needs reconnection', () => {
+    expect(bitbucketUnexpectedScopes(integrationStatus({ status: 'reconnect_required' }))).toEqual([
+      'pipeline:write',
+      'repository:admin',
+    ]);
+  });
+
+  it('returns no scopes for OAuth, disconnected, absent and empty-scope statuses', () => {
+    const oauthWithoutField = {
+      method: 'oauth',
+      status: 'connected',
+      integrationId: 'oauth-1',
+      workspace: null,
+    } as unknown as BitbucketIntegrationStatus;
+    expect(bitbucketUnexpectedScopes(oauthWithoutField)).toEqual([]);
+    expect(
+      bitbucketUnexpectedScopes(integrationStatus({ method: 'oauth', unexpectedScopes: ['admin'] }))
+    ).toEqual([]);
+    expect(bitbucketUnexpectedScopes(integrationStatus({ status: 'not_connected' }))).toEqual([]);
+    expect(bitbucketUnexpectedScopes(undefined)).toEqual([]);
+    expect(bitbucketUnexpectedScopes(integrationStatus({ unexpectedScopes: [] }))).toEqual([]);
+    expect(
+      bitbucketUnexpectedScopes(
+        integrationStatus({ unexpectedScopes: undefined as unknown as string[] })
+      )
+    ).toEqual([]);
   });
 });
 

@@ -1450,7 +1450,12 @@
     "followReviewMd": "Следвай REVIEW.md",
     "followReviewMdSubtitle": "Спазвай инструкциите във файла REVIEW.md на всяко хранилище",
     "bitbucket": {
-      "notConnectedReadOnlyPlan": "Пробният период на организацията е приключил, затова собственик трябва да актуализира фактурирането на kilo.ai."
+      "notConnectedReadOnlyPlan": "Пробният период на организацията е приключил, затова собственик трябва да актуализира фактурирането на kilo.ai.",
+      "unexpectedScopesTitle": "Токенът има допълнителни разрешения",
+      "unexpectedScopesIntro": "Kilo не е поискал тези разрешения:",
+      "unexpectedScopesConsequence": "Сесиите на Cloud Agent могат да използват пълния достъп на токена до работното пространство. Ако това не е умишлено, замени токена с такъв само с необходимите разрешения.",
+      "unexpectedScopesReadOnly": "Помоли собственик на организация, администратор или мениджър на фактурирането да замени токена.",
+      "replaceToken": "Замени токена"
     },
     "bitbucketConnect": {
       "managedOnWeb": "Връзката на {{organization}} с Bitbucket се управлява в уеб версията от компютър.",

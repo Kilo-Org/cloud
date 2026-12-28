@@ -1450,7 +1450,12 @@
     "followReviewMd": "REVIEW.md зааврыг дагах",
     "followReviewMdSubtitle": "Репозитори бүрийн REVIEW.md файл дахь зааврыг дагах",
     "bitbucket": {
-      "notConnectedReadOnlyPlan": "Байгууллагын туршилтын хугацаа дууссан тул эзэмшигч нь kilo.ai дээр төлбөрийн мэдээллээ шинэчлэх ёстой."
+      "notConnectedReadOnlyPlan": "Байгууллагын туршилтын хугацаа дууссан тул эзэмшигч нь kilo.ai дээр төлбөрийн мэдээллээ шинэчлэх ёстой.",
+      "unexpectedScopesTitle": "Токенд нэмэлт эрх байна",
+      "unexpectedScopesIntro": "Kilo эдгээр эрхийг хүсээгүй:",
+      "unexpectedScopesConsequence": "Cloud Agent-ийн сессүүд токены ажлын талбарын бүрэн хандах эрхийг ашиглах боломжтой. Хэрэв энэ нь санаатай бус бол токеныг зөвхөн шаардлагатай эрхтэйгээр солино уу.",
+      "unexpectedScopesReadOnly": "Байгууллагын эзэн, админ эсвэл төлбөрийн менежерээс токеныг солихыг хүснэ үү.",
+      "replaceToken": "Токеныг солих"
     },
     "bitbucketConnect": {
       "managedOnWeb": "{{organization}}-ийн Bitbucket холболтыг компьютерээс вэб дээр удирддаг.",

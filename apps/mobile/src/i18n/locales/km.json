@@ -1424,7 +1424,12 @@
     "followReviewMd": "អនុវត្តតាម REVIEW.md",
     "followReviewMdSubtitle": "អនុវត្តតាមការណែនាំក្នុងឯកសារ REVIEW.md របស់ឃ្លាំងកូដនីមួយៗ",
     "bitbucket": {
-      "notConnectedReadOnlyPlan": "ការសាកល្បងរបស់ស្ថាប័នបានបញ្ចប់ ដូច្នេះម្ចាស់ត្រូវធ្វើបច្ចុប្បន្នភាពវិក្កយបត្រនៅ kilo.ai។"
+      "notConnectedReadOnlyPlan": "ការសាកល្បងរបស់ស្ថាប័នបានបញ្ចប់ ដូច្នេះម្ចាស់ត្រូវធ្វើបច្ចុប្បន្នភាពវិក្កយបត្រនៅ kilo.ai។",
+      "unexpectedScopesTitle": "ថូខឹនមានសិទ្ធិបន្ថែម",
+      "unexpectedScopesIntro": "Kilo មិនបានស្នើសុំសិទ្ធិទាំងនេះទេ៖",
+      "unexpectedScopesConsequence": "សម័យ Cloud Agent អាចប្រើប្រាស់សិទ្ធិចូលប្រើកន្លែងធ្វើការពេញលេញរបស់ថូខឹន។ សូមជំនួសថូខឹនដោយមានតែសិទ្ធិដែលចាំបាច់ ប្រសិនបើនេះមិនមែនជាចេតនា។",
+      "unexpectedScopesReadOnly": "សូមស្នើឱ្យម្ចាស់អង្គការ អ្នកគ្រប់គ្រង ឬអ្នកគ្រប់គ្រងវិក្កយបត្រជំនួសថូខឹន។",
+      "replaceToken": "ជំនួសថូខឹន"
     },
     "bitbucketConnect": {
       "managedOnWeb": "ការតភ្ជាប់ Bitbucket របស់ {{organization}} ត្រូវបានគ្រប់គ្រងនៅលើវេបតាមកុំព្យូទ័រ។",

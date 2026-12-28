@@ -1506,7 +1506,12 @@
     "followReviewMd": "Laikytis REVIEW.md instrukcijų",
     "followReviewMdSubtitle": "Laikytis kiekvienos saugyklos REVIEW.md faile pateiktų instrukcijų",
     "bitbucket": {
-      "notConnectedReadOnlyPlan": "Organizacijos bandomasis laikotarpis baigėsi, todėl savininkas turi atnaujinti atsiskaitymą adresu kilo.ai."
+      "notConnectedReadOnlyPlan": "Organizacijos bandomasis laikotarpis baigėsi, todėl savininkas turi atnaujinti atsiskaitymą adresu kilo.ai.",
+      "unexpectedScopesTitle": "Žetonas turi papildomų leidimų",
+      "unexpectedScopesIntro": "Kilo neprašė šių leidimų:",
+      "unexpectedScopesConsequence": "Cloud Agent sesijos gali naudoti visą žetono prieigą prie darbo srities. Jei tai nebuvo daroma tyčia, pakeisk žetoną tokiu, kuris turi tik reikiamus leidimus.",
+      "unexpectedScopesReadOnly": "Paprašyk organizacijos savininko, administratoriaus arba atsiskaitymų tvarkytojo pakeisti žetoną.",
+      "replaceToken": "Pakeisti žetoną"
     },
     "bitbucketConnect": {
       "managedOnWeb": "{{organization}} Bitbucket ryšys valdomas žiniatinklyje naudojant kompiuterį.",

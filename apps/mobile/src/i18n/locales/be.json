@@ -1506,7 +1506,12 @@
     "followReviewMd": "Выконваць інструкцыі REVIEW.md",
     "followReviewMdSubtitle": "Выконваць інструкцыі з файла REVIEW.md у кожным рэпазіторыі",
     "bitbucket": {
-      "notConnectedReadOnlyPlan": "Пробны перыяд арганізацыі скончыўся, таму ўладальнік павінен абнавіць плацежныя даныя на kilo.ai."
+      "notConnectedReadOnlyPlan": "Пробны перыяд арганізацыі скончыўся, таму ўладальнік павінен абнавіць плацежныя даныя на kilo.ai.",
+      "unexpectedScopesTitle": "Токен мае дадатковыя дазволы",
+      "unexpectedScopesIntro": "Kilo не запытваў гэтыя дазволы:",
+      "unexpectedScopesConsequence": "Сеансы Cloud Agent могуць выкарыстоўваць поўны доступ токена да працоўнай прасторы. Замяніце токен на такі, што мае толькі неабходныя дазволы, калі гэта не было зроблена наўмысна.",
+      "unexpectedScopesReadOnly": "Папрасіце ўладальніка арганізацыі, адміністратара або менеджара па аплаце замяніць токен.",
+      "replaceToken": "Замяніць токен"
     },
     "bitbucketConnect": {
       "managedOnWeb": "Падключэнне Bitbucket для {{organization}} кіруецца ў вэб-версіі з камп'ютара.",

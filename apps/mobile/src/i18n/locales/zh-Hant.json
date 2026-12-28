@@ -751,7 +751,12 @@
     },
     "autoReviews": "自動審查",
     "bitbucket": {
-      "notConnectedReadOnlyPlan": "組織的試用期已結束，因此擁有者必須前往 kilo.ai 更新帳單資訊。"
+      "notConnectedReadOnlyPlan": "組織的試用期已結束，因此擁有者必須前往 kilo.ai 更新帳單資訊。",
+      "unexpectedScopesTitle": "權杖具有額外權限",
+      "unexpectedScopesIntro": "Kilo 並未要求這些權限：",
+      "unexpectedScopesConsequence": "Cloud Agent 工作階段可使用該權杖的完整工作區存取權限。若這並非預期情況，請改用僅具備必要權限的權杖。",
+      "unexpectedScopesReadOnly": "請要求組織的擁有者、管理員或帳單管理員更換權杖。",
+      "replaceToken": "更換權杖"
     },
     "bitbucketConnect": {
       "managedOnWeb": "{{organization}} 的 Bitbucket 連線需在電腦上透過網頁版管理。",

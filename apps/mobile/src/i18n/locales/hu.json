@@ -1450,7 +1450,12 @@
     "followReviewMd": "REVIEW.md követése",
     "followReviewMdSubtitle": "Az adattárankénti REVIEW.md utasításfájlok követése",
     "bitbucket": {
-      "notConnectedReadOnlyPlan": "A szervezet próbaidőszaka lejárt, ezért a tulajdonosnak frissítenie kell a számlázást a kilo.ai oldalon."
+      "notConnectedReadOnlyPlan": "A szervezet próbaidőszaka lejárt, ezért a tulajdonosnak frissítenie kell a számlázást a kilo.ai oldalon.",
+      "unexpectedScopesTitle": "A token további jogosultságokkal rendelkezik",
+      "unexpectedScopesIntro": "A Kilo nem kérte ezeket a jogosultságokat:",
+      "unexpectedScopesConsequence": "A Cloud Agent-munkamenetek használhatják a token teljes munkaterület-hozzáférését. Ha ez nem szándékos, cseréld ki a tokent csak a szükséges jogosultságokkal rendelkezőre.",
+      "unexpectedScopesReadOnly": "Kérd meg a szervezet tulajdonosát, rendszergazdáját vagy számlázási kezelőjét, hogy cserélje ki a tokent.",
+      "replaceToken": "Token cseréje"
     },
     "bitbucketConnect": {
       "managedOnWeb": "{{organization}} Bitbucket-kapcsolata a weben, számítógépről kezelhető.",

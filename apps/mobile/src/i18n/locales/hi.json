@@ -753,7 +753,12 @@
     },
     "autoReviews": "स्वचालित समीक्षाएँ",
     "bitbucket": {
-      "notConnectedReadOnlyPlan": "संगठन का परीक्षण समाप्त हो गया है, इसलिए मालिक को kilo.ai पर बिलिंग अपडेट करनी होगी।"
+      "notConnectedReadOnlyPlan": "संगठन का परीक्षण समाप्त हो गया है, इसलिए मालिक को kilo.ai पर बिलिंग अपडेट करनी होगी।",
+      "unexpectedScopesTitle": "टोकन में अतिरिक्त अनुमतियाँ हैं",
+      "unexpectedScopesIntro": "Kilo ने इन अनुमतियों का अनुरोध नहीं किया था:",
+      "unexpectedScopesConsequence": "Cloud Agent सत्र टोकन की पूरी वर्कस्पेस पहुँच का उपयोग कर सकते हैं। यदि यह जानबूझकर नहीं किया गया है, तो टोकन को केवल आवश्यक अनुमतियों वाले टोकन से बदलें।",
+      "unexpectedScopesReadOnly": "टोकन बदलने के लिए किसी संगठन मालिक, एडमिन या बिलिंग प्रबंधक से कहें।",
+      "replaceToken": "टोकन बदलें"
     },
     "bitbucketConnect": {
       "managedOnWeb": "{{organization}} का Bitbucket कनेक्शन कंप्यूटर से वेब पर प्रबंधित किया जाता है।",

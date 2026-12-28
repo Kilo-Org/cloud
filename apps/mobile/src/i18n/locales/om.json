@@ -1450,7 +1450,12 @@
     "followReviewMd": "REVIEW.md hordofi",
     "followReviewMdSubtitle": "Faayiloota qajeelfamaa REVIEW.md kuusaa koodii tokkoon tokkoo keessa jiran kabaji",
     "bitbucket": {
-      "notConnectedReadOnlyPlan": "Yeroon yaalii dhaabbataa xumurameera, kanaaf abbaan dhaabbataa kaffaltii kilo.ai irratti haaromsuu qaba."
+      "notConnectedReadOnlyPlan": "Yeroon yaalii dhaabbataa xumurameera, kanaaf abbaan dhaabbataa kaffaltii kilo.ai irratti haaromsuu qaba.",
+      "unexpectedScopesTitle": "Tokoniin hayyama dabalataa qaba",
+      "unexpectedScopesIntro": "Kilo hayyamoota kana hin gaafanne:",
+      "unexpectedScopesConsequence": "Seeshinootni Cloud Agent tokonii kanaan hayyama iddoo hojii guutuu fayyadaluu danda'u. Yoo kun kaayyoo hin taane, tokonii hayyamoota barbaachisan qofa qabuun bakka buusi.",
+      "unexpectedScopesReadOnly": "Abbaa dhaabbataa, admin, ykn bulchaa kaffaltii tokonii akka bakka buusan gaafadhu.",
+      "replaceToken": "Tokonii bakka buusi"
     },
     "bitbucketConnect": {
       "managedOnWeb": "Walqunnamtiin Bitbucket {{organization}}iif weebii irratti kompiitara irraa bulfama.",

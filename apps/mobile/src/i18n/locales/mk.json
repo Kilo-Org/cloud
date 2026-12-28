@@ -1450,7 +1450,12 @@
     "followReviewMd": "Следи REVIEW.md",
     "followReviewMdSubtitle": "Почитувај ги упатствата во датотеката REVIEW.md во секое складиште",
     "bitbucket": {
-      "notConnectedReadOnlyPlan": "Пробниот период на организацијата заврши, затоа сопственикот мора да го ажурира наплатувањето на kilo.ai."
+      "notConnectedReadOnlyPlan": "Пробниот период на организацијата заврши, затоа сопственикот мора да го ажурира наплатувањето на kilo.ai.",
+      "unexpectedScopesTitle": "Токенот има дополнителни дозволи",
+      "unexpectedScopesIntro": "Kilo не ги побара овие дозволи:",
+      "unexpectedScopesConsequence": "Сесиите на Cloud Agent можат да го искористат целосниот пристап на токенот до работниот простор. Ако ова не е намерно, замени го токенот со само потребните дозволи.",
+      "unexpectedScopesReadOnly": "Побарај од сопственик на организација, администратор или менаџер за наплата да го замени токенот.",
+      "replaceToken": "Замени токен"
     },
     "bitbucketConnect": {
       "managedOnWeb": "Врската со Bitbucket на {{organization}} се управува преку веб од компјутер.",

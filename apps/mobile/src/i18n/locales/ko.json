@@ -751,7 +751,12 @@
     },
     "autoReviews": "자동 리뷰",
     "bitbucket": {
-      "notConnectedReadOnlyPlan": "조직의 체험이 종료되었으므로 소유자가 kilo.ai에서 결제 정보를 업데이트해야 합니다."
+      "notConnectedReadOnlyPlan": "조직의 체험이 종료되었으므로 소유자가 kilo.ai에서 결제 정보를 업데이트해야 합니다.",
+      "unexpectedScopesTitle": "토큰에 추가 권한이 있습니다",
+      "unexpectedScopesIntro": "Kilo가 요청하지 않은 권한:",
+      "unexpectedScopesConsequence": "클라우드 에이전트 세션은 토큰의 전체 작업 영역 액세스 권한을 사용할 수 있습니다. 의도한 것이 아니라면 필요한 권한만 있는 토큰으로 교체하세요.",
+      "unexpectedScopesReadOnly": "조직 소유자, 관리자 또는 결제 관리자에게 토큰을 교체해 달라고 요청하세요.",
+      "replaceToken": "토큰 교체"
     },
     "bitbucketConnect": {
       "managedOnWeb": "{{organization}}의 Bitbucket 연결은 컴퓨터에서 웹으로 관리됩니다.",

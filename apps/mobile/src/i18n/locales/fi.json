@@ -1450,7 +1450,12 @@
     "followReviewMd": "Noudata REVIEW.md-ohjeita",
     "followReviewMdSubtitle": "Noudata koodivarastokohtaisia REVIEW.md-ohjeita",
     "bitbucket": {
-      "notConnectedReadOnlyPlan": "Organisaation kokeilujakso on päättynyt, joten omistajan on päivitettävä laskutus osoitteessa kilo.ai."
+      "notConnectedReadOnlyPlan": "Organisaation kokeilujakso on päättynyt, joten omistajan on päivitettävä laskutus osoitteessa kilo.ai.",
+      "unexpectedScopesTitle": "Tunnuksella on lisäoikeuksia",
+      "unexpectedScopesIntro": "Kilo ei pyytänyt näitä oikeuksia:",
+      "unexpectedScopesConsequence": "Cloud Agent -istunnot voivat käyttää tunnuksen täyttä työtilan käyttöoikeutta. Vaihda tunnus sellaiseen, jolla on vain tarvittavat oikeudet, jos tämä ei ole tarkoituksellista.",
+      "unexpectedScopesReadOnly": "Pyydä organisaation omistajaa, ylläpitäjää tai laskutuksen hallinnoijaa vaihtamaan tunnus.",
+      "replaceToken": "Vaihda tunnus"
     },
     "bitbucketConnect": {
       "managedOnWeb": "{{organization}}-organisaation Bitbucket-yhteyttä hallitaan verkossa tietokoneella.",

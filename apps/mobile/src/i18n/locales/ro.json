@@ -1478,7 +1478,12 @@
     "followReviewMd": "Respectă REVIEW.md",
     "followReviewMdSubtitle": "Respectă instrucțiunile din fișierul REVIEW.md al fiecărui depozit",
     "bitbucket": {
-      "notConnectedReadOnlyPlan": "Perioada de probă a organizației s-a încheiat, așa că un proprietar trebuie să actualizeze facturarea pe kilo.ai."
+      "notConnectedReadOnlyPlan": "Perioada de probă a organizației s-a încheiat, așa că un proprietar trebuie să actualizeze facturarea pe kilo.ai.",
+      "unexpectedScopesTitle": "Tokenul are permisiuni suplimentare",
+      "unexpectedScopesIntro": "Kilo nu a solicitat aceste permisiuni:",
+      "unexpectedScopesConsequence": "Sesiunile Cloud Agent pot folosi accesul complet al tokenului la spațiul de lucru. Înlocuiește tokenul cu unul care are doar permisiunile necesare dacă acest lucru nu este intenționat.",
+      "unexpectedScopesReadOnly": "Solicită unui proprietar, administrator sau manager de facturare al organizației să înlocuiască tokenul.",
+      "replaceToken": "Înlocuiește tokenul"
     },
     "bitbucketConnect": {
       "managedOnWeb": "Conexiunea Bitbucket pentru {{organization}} se gestionează pe web, de pe un computer.",

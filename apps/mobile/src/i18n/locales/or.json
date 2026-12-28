@@ -1450,7 +1450,12 @@
     "followReviewMd": "REVIEW.md ଅନୁସରଣ କରନ୍ତୁ",
     "followReviewMdSubtitle": "ପ୍ରତ୍ୟେକ ରିପୋଜିଟୋରୀର REVIEW.md ଫାଇଲ୍‌ରେ ଥିବା ନିର୍ଦ୍ଦେଶ ମାନନ୍ତୁ",
     "bitbucket": {
-      "notConnectedReadOnlyPlan": "ସଂଗଠନର ଟ୍ରାୟଲ୍ ଅବଧି ଶେଷ ହୋଇଛି, ତେଣୁ ମାଲିକଙ୍କୁ kilo.ai ରେ ବିଲିଂ ଅପଡେଟ୍ କରିବାକୁ ହେବ।"
+      "notConnectedReadOnlyPlan": "ସଂଗଠନର ଟ୍ରାୟଲ୍ ଅବଧି ଶେଷ ହୋଇଛି, ତେଣୁ ମାଲିକଙ୍କୁ kilo.ai ରେ ବିଲିଂ ଅପଡେଟ୍ କରିବାକୁ ହେବ।",
+      "unexpectedScopesTitle": "ଟୋକେନ୍‌ରେ ଅତିରିକ୍ତ ଅନୁମତି ଅଛି",
+      "unexpectedScopesIntro": "Kilo ଏହି ଅନୁମତିଗୁଡ଼ିକ ଅନୁରୋଧ କରି ନଥିଲା:",
+      "unexpectedScopesConsequence": "Cloud Agent ସେସନ୍‌ଗୁଡ଼ିକ ଟୋକେନ୍‌ର ସମ୍ପୂର୍ଣ୍ଣ କାର୍ଯ୍ୟକ୍ଷେତ୍ର ପ୍ରବେଶ ବ୍ୟବହାର କରିପାରିବେ। ଯଦି ଏହା ଉଦ୍ଦେଶ୍ୟମୂଳକ ନୁହେଁ, ତେବେ କେବଳ ଆବଶ୍ୟକ ଅନୁମତି ସହିତ ଟୋକେନ୍ ବଦଳାନ୍ତୁ।",
+      "unexpectedScopesReadOnly": "ଟୋକେନ୍ ବଦଳାଇବା ପାଇଁ ସଂସ୍ଥାର ମାଲିକ, ଆଡମିନ୍ କିମ୍ବା ବିଲିଂ ପରିଚାଳକଙ୍କୁ କୁହନ୍ତୁ।",
+      "replaceToken": "ଟୋକେନ୍ ବଦଳାନ୍ତୁ"
     },
     "bitbucketConnect": {
       "managedOnWeb": "{{organization}}ର Bitbucket ସଂଯୋଗ ଏକ କମ୍ପ୍ୟୁଟରରୁ ୱେବରେ ପରିଚାଳନା କରାଯାଏ।",

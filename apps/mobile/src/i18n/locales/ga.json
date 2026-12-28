@@ -1534,7 +1534,12 @@
     "followReviewMd": "Lean REVIEW.md",
     "followReviewMdSubtitle": "Lean na treoracha sna comhaid REVIEW.md i ngach stór",
     "bitbucket": {
-      "notConnectedReadOnlyPlan": "Tá tréimhse trialach na heagraíochta thart, mar sin caithfidh úinéir an billeáil a nuashonrú ag kilo.ai."
+      "notConnectedReadOnlyPlan": "Tá tréimhse trialach na heagraíochta thart, mar sin caithfidh úinéir an billeáil a nuashonrú ag kilo.ai.",
+      "unexpectedScopesTitle": "Tá ceadanna breise ag an gcomhartha",
+      "unexpectedScopesIntro": "Níor iarr Kilo na ceadanna seo:",
+      "unexpectedScopesConsequence": "Is féidir le seisiúin Cloud Agent úsáid a bhaint as lánrochtain an chomhartha ar an spás oibre. Mura bhfuil sé seo d'aon ghnó, cuir comhartha nach bhfuil aige ach na ceadanna riachtanacha in ionad an chomhartha.",
+      "unexpectedScopesReadOnly": "Iarr ar úinéir eagraíochta, ar riarthóir, nó ar bhainisteoir billeála an comhartha a athchur.",
+      "replaceToken": "Athchuir an comhartha"
     },
     "bitbucketConnect": {
       "managedOnWeb": "Bainistítear nasc Bitbucket le {{organization}} ar an ngréasán ó ríomhaire.",

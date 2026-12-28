@@ -1506,7 +1506,12 @@
     "followReviewMd": "Riadiť sa pokynmi v REVIEW.md",
     "followReviewMdSubtitle": "Dodržiavať pokyny v súbore REVIEW.md každého repozitára",
     "bitbucket": {
-      "notConnectedReadOnlyPlan": "Skúšobné obdobie organizácie sa skončilo, preto vlastník musí aktualizovať fakturáciu na kilo.ai."
+      "notConnectedReadOnlyPlan": "Skúšobné obdobie organizácie sa skončilo, preto vlastník musí aktualizovať fakturáciu na kilo.ai.",
+      "unexpectedScopesTitle": "Token má ďalšie povolenia",
+      "unexpectedScopesIntro": "Kilo tieto povolenia nevyžiadalo:",
+      "unexpectedScopesConsequence": "Relácie Cloud Agent môžu využívať plný prístup tokenu k pracovnému priestoru. Ak to nie je zámerné, nahraďte token tokenom iba s požadovanými povoleniami.",
+      "unexpectedScopesReadOnly": "Požiadajte vlastníka organizácie, správcu alebo správcu fakturácie o nahradenie tokenu.",
+      "replaceToken": "Nahradiť token"
     },
     "bitbucketConnect": {
       "managedOnWeb": "Pripojenie {{organization}} k Bitbucketu sa spravuje na webe z počítača.",

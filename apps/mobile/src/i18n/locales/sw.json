@@ -1450,7 +1450,12 @@
     "followReviewMd": "Fuata REVIEW.md",
     "followReviewMdSubtitle": "Fuata maagizo katika faili ya REVIEW.md ya kila hazina",
     "bitbucket": {
-      "notConnectedReadOnlyPlan": "Kipindi cha majaribio cha shirika kimeisha, kwa hivyo mmiliki anapaswa kusasisha malipo kwenye kilo.ai."
+      "notConnectedReadOnlyPlan": "Kipindi cha majaribio cha shirika kimeisha, kwa hivyo mmiliki anapaswa kusasisha malipo kwenye kilo.ai.",
+      "unexpectedScopesTitle": "Tokeni ina ruhusa za ziada",
+      "unexpectedScopesIntro": "Kilo haikuomba ruhusa hizi:",
+      "unexpectedScopesConsequence": "Vipindi vya Wakala wa Wingu vinaweza kutumia ufikiaji kamili wa nafasi ya kazi ya tokeni. Badilisha tokeni iwe na ruhusa zinazohitajika tu ikiwa hii haikusudiwi.",
+      "unexpectedScopesReadOnly": "Omba mmiliki wa shirika, msimamizi, au meneja wa bili kubadilisha tokeni.",
+      "replaceToken": "Badilisha tokeni"
     },
     "bitbucketConnect": {
       "managedOnWeb": "Muunganisho wa Bitbucket wa {{organization}} unasimamiwa kwenye wavuti kutoka kwenye kompyuta.",

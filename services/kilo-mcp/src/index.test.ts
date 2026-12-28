@@ -3776,24 +3776,21 @@ describe('MCP 2025-11-25 conformance, metadata, scope step-up, and trace propaga
       resolveUtsStepUpScope(
         'organizations.cloudAgentNext.getPendingInteractions',
         { organizationId: orgId, cloudAgentSessionId: 'ses-1' },
-        orgReadAuth,
-        true
+        orgReadAuth
       )
     ).toBe('kilo-mcp:cloud-agent.pending-interactions.read');
     expect(
       resolveUtsStepUpScope(
         'organizations.cloudAgentNext.getPendingInteractions',
         JSON.stringify({ organizationId: orgId, cloudAgentSessionId: 'ses-1' }),
-        orgReadAuth,
-        true
+        orgReadAuth
       )
     ).toBe('kilo-mcp:cloud-agent.pending-interactions.read');
     expect(
       resolveUtsStepUpScope(
         'organizations.cloudAgentNext.getPendingInteractions',
         { organizationId: otherOrgId, cloudAgentSessionId: 'ses-1' },
-        orgReadAuth,
-        true
+        orgReadAuth
       )
     ).toBeNull();
     // Personal read caller passing stringified JSON naming an org gets null (matches enforcement).
@@ -3801,17 +3798,16 @@ describe('MCP 2025-11-25 conformance, metadata, scope step-up, and trace propaga
       resolveUtsStepUpScope(
         'organizations.cloudAgentNext.getPendingInteractions',
         JSON.stringify({ organizationId: orgId, cloudAgentSessionId: 'ses-1' }),
-        utsAuth,
-        false
+        utsAuth
       )
     ).toBeNull();
     for (const path of ['models.list', 'models.preferred', 'models.providerNames']) {
-      expect(resolveUtsStepUpScope(path, undefined, orgReadAuth, true)).toBe(
+      expect(resolveUtsStepUpScope(path, undefined, orgReadAuth)).toBe(
         'kilo-mcp:catalog.invoke'
       );
     }
-    expect(resolveUtsStepUpScope('admin.users.list', undefined, orgReadAuth, true)).toBeNull();
-    expect(resolveUtsStepUpScope('does.not.exist', undefined, orgReadAuth, true)).toBeNull();
+    expect(resolveUtsStepUpScope('admin.users.list', undefined, orgReadAuth)).toBeNull();
+    expect(resolveUtsStepUpScope('does.not.exist', undefined, orgReadAuth)).toBeNull();
   });
 
   it('forwards valid SEP-414 traceparent/tracestate from params._meta upstream and ignores invalid ones', async () => {

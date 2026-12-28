@@ -295,9 +295,7 @@ type Settlement = { userId: string; method: Method; acceptedAt: string; enqueue:
 type HandoffUpdate = { observation: UtsAuthMethodObservation } | { settlement: Settlement };
 
 function lazyEnabled(): boolean {
-  return (
-    process.env.UTS_ACCOUNT_IMPORT_LAZY === 'on' && utsBrowserSessionServingEnvironment() !== null
-  );
+  return utsBrowserSessionServingEnvironment() !== null;
 }
 
 async function lockProofOwner(tx: DrizzleTransaction, userId: string): Promise<boolean> {

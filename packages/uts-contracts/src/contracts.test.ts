@@ -469,17 +469,8 @@ describe('cloud-agent-next sessions.preview scope', () => {
 });
 
 describe('Kilo MCP grant scopes', () => {
-  it('derives Kilo MCP scopes from the registry with the gate fail-closed', () => {
+  it('derives every Kilo MCP grant scope from the registry', () => {
     expect(utsGrantScopesForAudience(KILO_MCP_AUDIENCE)).toEqual([
-      KILO_MCP_CATALOG_READ_SCOPE,
-      KILO_MCP_CATALOG_INVOKE_SCOPE,
-    ]);
-    expect(
-      utsGrantScopesForAudience(KILO_MCP_AUDIENCE, { mcpOrgPendingInteractions: false })
-    ).toEqual([KILO_MCP_CATALOG_READ_SCOPE, KILO_MCP_CATALOG_INVOKE_SCOPE]);
-    expect(
-      utsGrantScopesForAudience(KILO_MCP_AUDIENCE, { mcpOrgPendingInteractions: true })
-    ).toEqual([
       KILO_MCP_CATALOG_READ_SCOPE,
       KILO_MCP_CATALOG_INVOKE_SCOPE,
       KILO_MCP_ORG_PENDING_INTERACTIONS_SCOPE,
@@ -487,10 +478,7 @@ describe('Kilo MCP grant scopes', () => {
     expect(utsGrantScopesForAudience(KILO_MCP_AUDIENCE)).toEqual(
       Object.entries(UTS_SCOPE_REGISTRY)
         .filter(
-          ([, entry]) =>
-            entry.audience === KILO_MCP_AUDIENCE &&
-            entry.issuance === 'grant' &&
-            entry.mcpOrgPendingInteractions !== true
+          ([, entry]) => entry.audience === KILO_MCP_AUDIENCE && entry.issuance === 'grant'
         )
         .map(([scope]) => scope)
     );

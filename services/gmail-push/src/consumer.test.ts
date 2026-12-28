@@ -523,9 +523,6 @@ describe('handleQueue', () => {
   });
 
   it('aborts a stalled controller request after the timeout and retries with backoff', async () => {
-    // Fake Date with the timers so the STS client's attempt-age checks use the same clock
-    // as the batch and deadline timers; a wall-clock stall cannot restart its attempts.
-    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] });
     const kiloclawFetch = mockKiloclawResponses(
       {
         flyAppName: 'test-app',
@@ -536,12 +533,27 @@ describe('handleQueue', () => {
       'gw-token-xyz'
     );
     const { env, queueSend } = createMockEnv(kiloclawFetch);
-    let controllerFetchStarted = false;
+    // Prime the STS token cache for this binding under real timers. The first delivery pays
+    // the mint batch window and the WebCrypto broker proof; with those held in cache, the
+    // stalled delivery below reaches the controller fetch on microtasks alone, so no step
+    // before the abort depends on how fast the runner schedules real work.
+    globalThis.fetch = vi.fn().mockResolvedValue(new Response('ok', { status: 200 }));
+    const priming = createMockMessage({
+      userId: TEST_USER,
+      pubSubBody: TEST_PUBSUB_BODY,
+      messageId: TEST_MESSAGE_ID,
+    });
+    await handleQueue(createBatch([priming]), env);
+    expect(priming.ack).toHaveBeenCalledOnce();
+    expect(env.STS.mintTokens).toHaveBeenCalled();
+
+    // Fake Date with the timers so the STS client's attempt-age checks use the same clock
+    // as the batch and deadline timers; a wall-clock stall cannot restart its attempts.
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] });
     const fetchStarted = Promise.withResolvers<void>();
     globalThis.fetch = vi.fn(
       (_url: Parameters<typeof fetch>[0], init?: RequestInit) =>
         new Promise<Response>((_resolve, reject) => {
-          controllerFetchStarted = true;
           fetchStarted.resolve();
           if (!init?.signal) {
             reject(new Error('missing abort signal'));
@@ -560,12 +572,6 @@ describe('handleQueue', () => {
     });
 
     const pending = handleQueue(createBatch([msg]), env);
-    // vi.waitFor polls on safe real timers while advancing the fake timers, so the unfaked
-    // WebCrypto broker-proof work can settle before the mint batch reaches the controller fetch.
-    await vi.waitFor(() => expect(controllerFetchStarted).toBe(true), {
-      timeout: 5_000,
-      interval: 50,
-    });
     await fetchStarted.promise;
     await vi.advanceTimersByTimeAsync(10_000);
     await pending;

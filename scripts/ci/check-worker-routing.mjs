@@ -45,14 +45,14 @@ export function checkWorkerRouting(repoRoot = REPO_ROOT) {
           const message = `Worker ${worker} (${file}): non-ASCII host ${host}; write it in punycode in wrangler.jsonc`;
           throw new Error(message);
         }
-        claims.push({ environment: environment ?? 'production', file, host, worker });
+        claims.push({ file, host, worker });
       }
     }
   }
   for (let i = 0; i < claims.length; i += 1) {
     for (const b of claims.slice(i + 1)) {
       const a = claims[i];
-      if (a.file === b.file && a.environment === b.environment) continue;
+      if (a.file === b.file && a.worker === b.worker) continue;
       if (!overlaps(a.host, b.host)) continue;
       const hosts = a.host === b.host ? a.host : `${a.host} and ${b.host}`;
       const message = `Worker ${a.worker} (${a.file}) and Worker ${b.worker} (${b.file}) claim the same or an overlapping host: ${hosts}`;

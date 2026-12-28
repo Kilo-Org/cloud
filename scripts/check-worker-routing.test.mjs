@@ -81,6 +81,12 @@ test('two environments of the same Worker cannot claim the same production host'
   assert.match(message, /Worker sts-local \(services\/sts\/wrangler\.jsonc\)/);
   assert.ok(message.includes('sts.example.test'));
 });
+test('an environment named production counts as its own Worker only with its own name', () => {
+  const routes = [{ pattern: 'api.example.test', custom_domain: true }];
+  const files = name => ({ a: { name: 'a', routes, env: { production: { name, routes } } } });
+  assert.match(collision(files('a-live')), /Worker a .* Worker a-live/);
+  assert.equal(failure(files('a')), '');
+});
 let unstableReadConfig;
 try {
   const require = createRequire(join(repoRoot, 'services/usage-ingest/package.json'));
@@ -91,7 +97,7 @@ try {
 }
 test('effective hosts match Wrangler parser once', { skip: !unstableReadConfig }, () => {
   const claims = checkWorkerRouting(repoRoot);
-  const actual = claims.map(c => `${c.file}|${c.environment}|${c.worker}|${c.host}`).sort();
+  const actual = claims.map(c => `${c.file}|${c.worker}|${c.host}`).sort();
   const files = [...new Set(claims.map(c => c.file))].sort();
   const rendered = [];
   for (const file of files) {
@@ -106,7 +112,7 @@ test('effective hosts match Wrangler parser once', { skip: !unstableReadConfig }
         const pattern = typeof entry === 'string' ? entry : entry.pattern;
         const host = normalizeHost(pattern);
         if (host) {
-          rendered.push(`${file}|${environment ?? 'production'}|${parsed.name}|${host}`);
+          rendered.push(`${file}|${parsed.name}|${host}`);
         }
       }
     }

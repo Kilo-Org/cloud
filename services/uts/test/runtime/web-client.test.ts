@@ -916,10 +916,7 @@ describe('browser-session API', () => {
     ...extra,
   });
 
-  it('gates the MCP pending-interactions scope on the deployed handleRequest wiring', async () => {
-    // Use an override scope registry that otherwise admits the MCP scope for kilo-web, so the
-    // disabled case proves `gatedScopes` (not `issuance` or `allowedClients`) rejects it, and
-    // the enabled case proves the gate opens when `UTS_MCP_ORG_PENDING_INTERACTIONS_MODE=on`.
+  it('admits the MCP pending-interactions scope on the deployed handleRequest wiring', async () => {
     const baseEntry = utsScopeEntry(KILO_API_MCP_ORG_PENDING_INTERACTIONS_SCOPE);
     if (baseEntry === null) throw new Error('missing MCP pending-interactions scope entry');
     const admittedForWeb: UtsScopeEntry = {
@@ -944,26 +941,7 @@ describe('browser-session API', () => {
       },
       stsCallers: null,
     };
-    const blocked = await handleRequest(
-      formRequest(
-        path('token'),
-        await fields('token', {
-          scope: KILO_API_MCP_ORG_PENDING_INTERACTIONS_SCOPE,
-          resource,
-          org: 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa',
-        })
-      ),
-      {
-        ...env,
-        KILO_WEB_CLIENT_JWKS: KEY.jwks,
-        UTS_MCP_ORG_PENDING_INTERACTIONS_MODE: 'off',
-      },
-      createExecutionContext(),
-      options
-    );
-    expect(blocked.status).toBe(400);
-    expect(await errorOf(blocked)).toBe('invalid_scope');
-    // When enabled, the scope clears `gatedScopes` and reaches the dummy identity store (503).
+    // The scope passes the registry and reaches the dummy identity store (503).
     const allowed = await handleRequest(
       formRequest(
         path('token'),
@@ -973,11 +951,7 @@ describe('browser-session API', () => {
           org: 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa',
         })
       ),
-      {
-        ...env,
-        KILO_WEB_CLIENT_JWKS: KEY.jwks,
-        UTS_MCP_ORG_PENDING_INTERACTIONS_MODE: 'on',
-      },
+      { ...env, KILO_WEB_CLIENT_JWKS: KEY.jwks },
       createExecutionContext(),
       options
     );

@@ -97,7 +97,6 @@ const DEPLOYMENT_CONFIGS: Readonly<Record<string, true>> = {
 const LOCAL_ONLY_READER_NAMES: Readonly<Record<string, readonly string[]>> = {
   'kilo-code-review-worker': ['INTERNAL_API_SECRET'],
   'cloudflare-gmail-push': ['INTERNAL_API_SECRET'],
-  'kiloclaw-inbound-email': ['INTERNAL_API_SECRET'],
   'cloud-agent-next': ['INTERNAL_API_SECRET'],
   'auto-routing-benchmark': ['INTERNAL_API_SECRET'],
   'git-token-service': ['NEXTAUTH_SECRET'],

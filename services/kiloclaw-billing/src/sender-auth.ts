@@ -1,4 +1,4 @@
-import type { SecretsExecutionContext } from '@kilocode/secrets-client';
+import { brokerProofFromEnv, type SecretsExecutionContext } from '@kilocode/secrets-client';
 import {
   STS_KILOCLAW_PLATFORM_LIFECYCLE_WRITE,
   STS_WEB_KILOCLAW_BILLING_SIDE_EFFECTS_WRITE,
@@ -9,7 +9,6 @@ import {
   webStsCredential,
   type WebInternalCredentialFailure,
 } from '@kilocode/worker-utils/web-internal-credential';
-import { kiloclawBillingBrokerProof } from './secrets.js';
 import type { BillingWorkerEnv } from './types.js';
 
 /** The resolved credential as the header a request carries. */
@@ -53,7 +52,7 @@ export async function billingSideEffectsCredential(
     workerEnv === 'development' ? { STS: env.STS, STS_ISSUER: env.STS_ISSUER } : { STS: env.STS },
     STS_WEB_KILOCLAW_BILLING_SIDE_EFFECTS_WRITE,
     url,
-    { ctx, brokerProof: () => kiloclawBillingBrokerProof(env) }
+    { ctx, brokerProof: () => brokerProofFromEnv(env, 'kiloclaw-billing', workerEnv) }
   );
   if (credential.kind === 'unavailable') {
     throw new SenderCredentialError(credential.reason, credential.reason === 'token_unavailable');
@@ -69,9 +68,9 @@ export async function kiloclawPlatformCredential(
   env: BillingWorkerEnv,
   ctx?: SecretsExecutionContext
 ): Promise<SenderCredential> {
-  requireWorkerEnvironment(env.WORKER_ENV);
+  const workerEnv = requireWorkerEnvironment(env.WORKER_ENV);
   const read = await readStsToken(env.STS, STS_KILOCLAW_PLATFORM_LIFECYCLE_WRITE, ctx, {
-    brokerProof: kiloclawBillingBrokerProof(env),
+    brokerProof: brokerProofFromEnv(env, 'kiloclaw-billing', workerEnv),
   });
   if (read.kind === 'unavailable') {
     throw new SenderCredentialError(read.reason, read.reason === 'token_unavailable');

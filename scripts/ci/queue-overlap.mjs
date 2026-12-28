@@ -2,7 +2,12 @@
 import { execFileSync } from 'node:child_process';
 import { readFileSync } from 'node:fs';
 
-import { GLOBAL, isDependencyInput, selectAffected, workspaceGraph } from '../affected-workspaces.mjs';
+import {
+  GLOBAL,
+  isDependencyInput,
+  selectAffected,
+  workspaceGraph,
+} from '../affected-workspaces.mjs';
 
 const REPO = 'Kilo-Org/cloud';
 const QUEUE = 'refs/heads/gh-readonly-queue/main/';
@@ -11,7 +16,8 @@ const MAX_COMMITS = 250;
 const MAX_FILES = 300;
 const MAX_RESPONSE_BYTES = 1024 * 1024;
 const RAW = ['--raw', '--no-abbrev', '--no-renames', '-z'];
-const isSha = value => typeof value === 'string' && /^[0-9a-f]{40}$/.test(value) && !/^0+$/.test(value);
+const isSha = value =>
+  typeof value === 'string' && /^[0-9a-f]{40}$/.test(value) && !/^0+$/.test(value);
 const unknown = reason => ({ decision: 'unknown', reason });
 const overlap = reason => ({ decision: 'overlap', reason });
 
@@ -27,7 +33,8 @@ const staticInputs = [
   /(^|\/)\.(gitignore|gitattributes|editorconfig|prettierignore)$/,
   /^\.pnpmfile\.mjs$/,
 ];
-const isGlobal = path => isDependencyInput(path) || staticInputs.some(pattern => pattern.test(path));
+const isGlobal = path =>
+  isDependencyInput(path) || staticInputs.some(pattern => pattern.test(path));
 
 function runGit(args, timeout) {
   const bytes = execFileSync('git', args, {
@@ -44,8 +51,14 @@ function runGit(args, timeout) {
 // require the corresponding queue refs to point at those exact commits too.
 function queueEntries(git, base, head, group) {
   if (group?.base_ref !== 'refs/heads/main' || group.head_sha !== head) return null;
-  const history = git('log', '--first-parent', '--reverse', `-n${MAX_ENTRIES + 1}`,
-    '--format=%H%x09%P%x09%s', `${base}..${head}`);
+  const history = git(
+    'log',
+    '--first-parent',
+    '--reverse',
+    `-n${MAX_ENTRIES + 1}`,
+    '--format=%H%x09%P%x09%s',
+    `${base}..${head}`
+  );
   const lines = history.trimEnd().split('\n');
   if (lines.length > MAX_ENTRIES) return null;
   const entries = [];
@@ -62,7 +75,9 @@ function queueEntries(git, base, head, group) {
   if (parent !== head || last.ref !== group.head_ref || last.parent !== group.base_sha) return null;
   if (entries.length > 1) {
     const earlier = entries.slice(0, -1);
-    const refs = new Set(git('ls-remote', '--refs', 'origin', ...earlier.map(entry => entry.ref)).split('\n'));
+    const refs = new Set(
+      git('ls-remote', '--refs', 'origin', ...earlier.map(entry => entry.ref)).split('\n')
+    );
     if (!earlier.every(entry => refs.has(`${entry.sha}\t${entry.ref}`))) return null;
   }
   return entries;
@@ -87,8 +102,14 @@ async function pullHead(number, token, fetchImpl, timeout) {
     json += decoder.decode(chunk, { stream: true });
   }
   const pr = JSON.parse(json + decoder.decode());
-  if (pr?.number !== number || pr.state !== 'open' || pr.base?.ref !== 'main' ||
-    pr.head?.repo?.full_name !== REPO || !isSha(pr.head.sha)) return null;
+  if (
+    pr?.number !== number ||
+    pr.state !== 'open' ||
+    pr.base?.ref !== 'main' ||
+    pr.head?.repo?.full_name !== REPO ||
+    !isSha(pr.head.sha)
+  )
+    return null;
   return pr.head.sha;
 }
 
@@ -99,7 +120,8 @@ function changes(raw) {
   const deletedFiles = [];
   if (raw) {
     const fields = raw.split('\0');
-    if (fields.pop() !== '' || fields.length % 2 !== 0 || fields.length / 2 >= MAX_FILES) return null;
+    if (fields.pop() !== '' || fields.length % 2 !== 0 || fields.length / 2 >= MAX_FILES)
+      return null;
     for (let i = 0; i < fields.length; i += 2) {
       const status = fields[i].match(/^:\d{6} \d{6} [0-9a-f]{40} [0-9a-f]{40} ([AMD])$/)?.[1];
       const path = fields[i + 1];
@@ -114,7 +136,9 @@ function changes(raw) {
 function driftSince(git, fork, parent) {
   if (fork === parent) return changes('');
   const range = `${fork}..${parent}`;
-  const commits = git('rev-list', '--first-parent', '--parents', `-n${MAX_COMMITS + 1}`, range).trim().split('\n');
+  const commits = git('rev-list', '--first-parent', '--parents', `-n${MAX_COMMITS + 1}`, range)
+    .trim()
+    .split('\n');
   if (commits.length > MAX_COMMITS) return null;
   let expected = parent;
   for (const line of commits) {
@@ -127,10 +151,10 @@ function driftSince(git, fork, parent) {
   return changes(git('log', '--first-parent', '--format=', ...RAW, range));
 }
 
-export async function evaluateQueueOverlap(env = process.env, {
-  fetchImpl = fetch, git: execute = runGit, graph, now = Date.now,
-  group,
-} = {}) {
+export async function evaluateQueueOverlap(
+  env = process.env,
+  { fetchImpl = fetch, git: execute = runGit, graph, now = Date.now, group } = {}
+) {
   if (env.GITHUB_EVENT_NAME !== 'merge_group' || env.GITHUB_REPOSITORY !== REPO)
     return unknown('not-canonical-merge-group');
   if (env.CI_FAST_GATE !== 'enforce' && env.CI_FAST_GATE !== 'packed') return unknown('disabled');
@@ -160,9 +184,19 @@ export async function evaluateQueueOverlap(env = process.env, {
       if (!prHead) return unknown('unverified-pull');
       // The changes checkout is shallow. Fetch both sides to a bounded depth;
       // a missing or ambiguous fork is not a reason to use a newer base.
-      git('fetch', '--quiet', '--no-tags', '--no-recurse-submodules', '--filter=blob:none',
-        `--depth=${MAX_COMMITS + 1}`, 'origin', `refs/pull/${number}/head`, base);
-      if (git('rev-parse', '--verify', 'FETCH_HEAD').trim() !== prHead) return unknown('head-changed');
+      git(
+        'fetch',
+        '--quiet',
+        '--no-tags',
+        '--no-recurse-submodules',
+        '--filter=blob:none',
+        `--depth=${MAX_COMMITS + 1}`,
+        'origin',
+        `refs/pull/${number}/head`,
+        base
+      );
+      if (git('rev-parse', '--verify', 'FETCH_HEAD').trim() !== prHead)
+        return unknown('head-changed');
       const fork = git('merge-base', '--all', base, prHead).trim();
       if (!isSha(fork)) return unknown('ambiguous-fork');
       const drift = driftSince(git, fork, parent);

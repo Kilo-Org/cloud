@@ -597,7 +597,16 @@ export function relativeReferences(dirs, runGit = git) {
   const ownerOf = ownerLookup(dirs);
   let out = '';
   try {
-    out = runGit('grep', '-I', '-l', '-z', '-F', '../', '--', ...SOURCE_GLOBS.map(ext => `*.${ext}`));
+    out = runGit(
+      'grep',
+      '-I',
+      '-l',
+      '-z',
+      '-F',
+      '../',
+      '--',
+      ...SOURCE_GLOBS.map(ext => `*.${ext}`)
+    );
   } catch (error) {
     if (error.status !== 1) throw error;
   }
@@ -1733,7 +1742,11 @@ export function selectGroups({ full_checks: fullChecks = [], dirs = [], packages
 export function workspaceGraph(items = workspaces(), dirtyWorkspaces, runGit) {
   const dirs = items.map(item => item.dir);
   const references = relativeReferences(dirs, runGit);
-  return { items, references, targetClosures: collectTargetClosures(items, dirs, references, dirtyWorkspaces) };
+  return {
+    items,
+    references,
+    targetClosures: collectTargetClosures(items, dirs, references, dirtyWorkspaces),
+  };
 }
 
 function detect(base, worktree, omitReaderEdges = []) {

@@ -458,21 +458,41 @@ test('only exact queue opt-ins can change non-trpc matrix scheduling', () => {
       "contains(fromJSON(needs.changes.outputs.typecheck_groups), 'trpc') || contains(fromJSON(needs.changes.outputs.lint_groups), 'trpc')",
     'format-check': undefined,
   };
-  const deferringJobs = Object.keys(jobs).filter(name => jobs[name].if?.includes('static_deferred'));
+  const deferringJobs = Object.keys(jobs).filter(name =>
+    jobs[name].if?.includes('static_deferred')
+  );
   assert.deepEqual(deferringJobs.sort(), ['lint-groups', 'typecheck-groups']);
   for (const event of ['pull_request', 'push', 'merge_group']) {
-    for (const gate of [undefined, '', 'off', 'shadow', 'invalid', 'Enforce', 'PACKED', 'enforce ', 'enforce', 'packed']) {
+    for (const gate of [
+      undefined,
+      '',
+      'off',
+      'shadow',
+      'invalid',
+      'Enforce',
+      'PACKED',
+      'enforce ',
+      'enforce',
+      'packed',
+    ]) {
       const active = event === 'merge_group' && (gate === 'enforce' || gate === 'packed');
       const context = { ...ciJobContext({ event }), vars: { CI_FAST_GATE: gate } };
       // Exercise the real case-sensitive shell gate. Actions == ignores case.
-      const result = spawnSync('bash', ['-c', `git() { :; }; node() { :; }; GITHUB_OUTPUT=$(mktemp); trap 'rm -f "$GITHUB_OUTPUT"' EXIT; ${base.run}\ncat "$GITHUB_OUTPUT"`], {
-        encoding: 'utf8',
-        env: {
-          PATH: process.env.PATH,
-          GITHUB_EVENT_NAME: event,
-          CI_FAST_GATE: renderGha(base.env.CI_FAST_GATE, context),
-        },
-      });
+      const result = spawnSync(
+        'bash',
+        [
+          '-c',
+          `git() { :; }; node() { :; }; GITHUB_OUTPUT=$(mktemp); trap 'rm -f "$GITHUB_OUTPUT"' EXIT; ${base.run}\ncat "$GITHUB_OUTPUT"`,
+        ],
+        {
+          encoding: 'utf8',
+          env: {
+            PATH: process.env.PATH,
+            GITHUB_EVENT_NAME: event,
+            CI_FAST_GATE: renderGha(base.env.CI_FAST_GATE, context),
+          },
+        }
+      );
       assert.equal(result.status, 0, result.stderr);
       const fast_gate = result.stdout.match(/^fast_gate=(.*)$/m)?.[1] ?? '';
       context.steps.base = { outputs: { fast_gate } };
@@ -518,11 +538,23 @@ test('queue wrapper refuses a changed verifier or workflow before running node',
     git('init', '-q');
     mkdirSync(join(cwd, 'scripts/ci'), { recursive: true });
     mkdirSync(join(cwd, '.github/workflows'), { recursive: true });
-    const module = join(cwd, 'scripts/ci/queue-overlap.mjs');
-    writeFileSync(module, `import { writeFileSync } from 'node:fs'; writeFileSync('called', 'yes'); console.log('disjoint');`);
+    const verifierPath = join(cwd, 'scripts/ci/queue-overlap.mjs');
+    writeFileSync(
+      verifierPath,
+      `import { writeFileSync } from 'node:fs'; writeFileSync('called', 'yes'); console.log('disjoint');`
+    );
     const save = () => {
       git('add', '.github', 'scripts');
-      git('-c', 'user.name=CI', '-c', 'user.email=ci@example.invalid', 'commit', '--no-gpg-sign', '-qm', 'fixture');
+      git(
+        '-c',
+        'user.name=CI',
+        '-c',
+        'user.email=ci@example.invalid',
+        'commit',
+        '--no-gpg-sign',
+        '-qm',
+        'fixture'
+      );
       return git('rev-parse', 'HEAD');
     };
     let base = save();
@@ -530,7 +562,8 @@ test('queue wrapper refuses a changed verifier or workflow before running node',
       const output = join(cwd, 'output');
       writeFileSync(output, '');
       const result = spawnSync('bash', ['-ec', step.run], {
-        cwd, encoding: 'utf8',
+        cwd,
+        encoding: 'utf8',
         env: { PATH: process.env.PATH, GITHUB_OUTPUT: output, BASE_SHA: base },
       });
       assert.equal(result.status, 0, result.stderr);
@@ -539,7 +572,11 @@ test('queue wrapper refuses a changed verifier or workflow before running node',
       rmSync(join(cwd, 'called'), { force: true });
     };
     run(true, true);
-    for (const path of ['scripts/affected-workspaces.mjs', '.github/workflows/ci.yml', 'scripts/ci/queue-overlap.mjs']) {
+    for (const path of [
+      'scripts/affected-workspaces.mjs',
+      '.github/workflows/ci.yml',
+      'scripts/ci/queue-overlap.mjs',
+    ]) {
       writeFileSync(join(cwd, path), `throw new Error('failed');`);
       const next = save();
       run(false, false);

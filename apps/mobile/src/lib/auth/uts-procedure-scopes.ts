@@ -130,12 +130,14 @@ export const MOBILE_UTS_PROCEDURE_SCOPES = {
   'kiloPass.resumeCancelledSubscription': KILO_API_UTS_SCOPES.billingWrite,
   'kiloPass.resumePausedSubscription': KILO_API_UTS_SCOPES.billingWrite,
   // kilo-api:byok.read
+  'byok.getKiloCreditsFallback': KILO_API_UTS_SCOPES.byokRead,
   'byok.list': KILO_API_UTS_SCOPES.byokRead,
   'byok.listProviders': KILO_API_UTS_SCOPES.byokRead,
   // kilo-api:byok.write
   'byok.create': KILO_API_UTS_SCOPES.byokWrite,
   'byok.delete': KILO_API_UTS_SCOPES.byokWrite,
   'byok.setEnabled': KILO_API_UTS_SCOPES.byokWrite,
+  'byok.setKiloCreditsFallback': KILO_API_UTS_SCOPES.byokWrite,
   'byok.testApiKey': KILO_API_UTS_SCOPES.byokWrite,
   'byok.update': KILO_API_UTS_SCOPES.byokWrite,
   // kilo-api:cloud-agent.pending-interactions.read

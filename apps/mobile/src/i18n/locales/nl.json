@@ -441,7 +441,15 @@
       "mappingGatewayModel": "Slug van gatewaymodel",
       "mappingCustomModel": "Deploymentnaam",
       "addMapping": "Koppeling toevoegen",
-      "removeMapping": "Koppeling {{number}} verwijderen"
+      "removeMapping": "Koppeling {{number}} verwijderen",
+      "kiloCreditsFallback": {
+        "title": "Terugvallen op Kilo-tegoed",
+        "descriptionEnabled": "Verzoeken die niet kunnen worden afgehandeld door de BYOK-sleutels van de organisatie, de ChatGPT-verbindingen van leden of de Claude-koppeling (snelheidslimiet, quotum overschreden of storing), worden voortgezet via Kilo's eigen providers en worden afgeschreven van het Kilo-tegoed van de organisatie.",
+        "descriptionDisabled": "Verzoeken die niet kunnen worden afgehandeld door de BYOK-sleutels van de organisatie, de ChatGPT-verbindingen van leden of de Claude-koppeling (snelheidslimiet, quotum overschreden of storing), mislukken in plaats daarvan met een fout. Het Kilo-tegoed van de organisatie wordt er nooit voor gebruikt.",
+        "scopeNote": "Verzoeken voor modellen zonder BYOK-route, of waarvan de sleutels en verbindingen losgekoppeld of allemaal uitgeschakeld zijn, gebruiken altijd Kilo-tegoed. Automatische modellen vallen altijd terug op Kilo-tegoed.",
+        "readOnly": "Alleen eigenaren en beheerders van de organisatie kunnen deze instelling wijzigen.",
+        "loadFailed": "Deze instelling kon niet worden geladen."
+      }
     },
     "dataExport": {
       "title": "Je gegevens",

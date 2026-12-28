@@ -441,7 +441,15 @@
       "mappingGatewayModel": "Gateway-Modell-Slug",
       "mappingCustomModel": "Deployment-Name",
       "addMapping": "Zuordnung hinzufügen",
-      "removeMapping": "Zuordnung {{number}} entfernen"
+      "removeMapping": "Zuordnung {{number}} entfernen",
+      "kiloCreditsFallback": {
+        "title": "Fallback auf Kilo-Guthaben",
+        "descriptionEnabled": "Anfragen, die nicht von den BYOK-Schlüsseln der Organisation, den ChatGPT-Verbindungen der Mitglieder oder der Claude-Verknüpfung bedient werden können (Ratenlimit erreicht, Kontingent erschöpft oder fehlgeschlagen), laufen weiter über die eigenen Anbieter von Kilo und werden dem Kilo-Guthaben der Organisation belastet.",
+        "descriptionDisabled": "Anfragen, die nicht von den BYOK-Schlüsseln der Organisation, den ChatGPT-Verbindungen der Mitglieder oder der Claude-Verknüpfung bedient werden können (Ratenlimit erreicht, Kontingent erschöpft oder fehlgeschlagen), schlagen stattdessen mit einem Fehler fehl. Das Kilo-Guthaben der Organisation wird dafür nie verwendet.",
+        "scopeNote": "Anfragen für Modelle ohne BYOK-Route oder bei denen die Schlüssel und Verbindungen getrennt oder alle deaktiviert sind, nutzen immer Kilo-Guthaben. Auto-Modelle fallen immer auf Kilo-Guthaben zurück.",
+        "readOnly": "Nur Inhaber und Administratoren der Organisation können diese Einstellung ändern.",
+        "loadFailed": "Diese Einstellung konnte nicht geladen werden."
+      }
     },
     "dataExport": {
       "title": "Deine Daten",

@@ -440,7 +440,15 @@
       "mappingGatewayModel": "게이트웨이 모델 슬러그",
       "mappingCustomModel": "배포 이름",
       "addMapping": "매핑 추가",
-      "removeMapping": "매핑 {{number}} 삭제"
+      "removeMapping": "매핑 {{number}} 삭제",
+      "kiloCreditsFallback": {
+        "title": "Kilo 크레딧으로 대체",
+        "descriptionEnabled": "조직의 BYOK 키, 구성원의 ChatGPT 연결 또는 Claude 연결이 처리할 수 없는 요청(속도 제한, 할당량 초과 또는 실패)은 Kilo 자체 제공업체에서 계속 처리되며 조직의 Kilo 크레딧에 청구됩니다.",
+        "descriptionDisabled": "조직의 BYOK 키, 구성원의 ChatGPT 연결 또는 Claude 연결이 처리할 수 없는 요청(속도 제한, 할당량 초과 또는 실패)은 대신 오류로 실패합니다. 해당 요청에는 조직의 Kilo 크레딧이 절대 사용되지 않습니다.",
+        "scopeNote": "BYOK 경로가 없는 모델 또는 키와 연결이 해제되었거나 모두 꺼진 모델에 대한 요청은 항상 Kilo 크레딧을 사용합니다. 자동 모델은 항상 Kilo 크레딧으로 대체됩니다.",
+        "readOnly": "조직 소유자 및 관리자만 이 설정을 변경할 수 있습니다.",
+        "loadFailed": "이 설정을 불러올 수 없습니다."
+      }
     },
     "dataExport": {
       "title": "내 데이터",

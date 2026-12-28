@@ -441,7 +441,15 @@
       "mappingGatewayModel": "Gateway model slug'ı",
       "mappingCustomModel": "Dağıtım adı",
       "addMapping": "Eşleme ekle",
-      "removeMapping": "{{number}}. eşlemeyi kaldır"
+      "removeMapping": "{{number}}. eşlemeyi kaldır",
+      "kiloCreditsFallback": {
+        "title": "Kilo kredilerine geri dön",
+        "descriptionEnabled": "Kuruluşun BYOK anahtarları, üyelerin ChatGPT bağlantıları veya Claude bağlantısının hizmet veremediği (hız sınırına takılan, kotası dolan veya hata veren) istekler Kilo'nun kendi sağlayıcılarında devam eder ve kuruluşun Kilo kredilerinden ücretlendirilir.",
+        "descriptionDisabled": "Kuruluşun BYOK anahtarları, üyelerin ChatGPT bağlantıları veya Claude bağlantısının hizmet veremediği (hız sınırına takılan, kotası dolan veya hata veren) istekler bunun yerine hatayla başarısız olur. Bu istekler için kuruluşun Kilo kredileri hiçbir zaman kullanılmaz.",
+        "scopeNote": "BYOK rotası olmayan ya da anahtarları ve bağlantıları kesilmiş veya tamamen kapatılmış modellere yönelik istekler her zaman Kilo kredilerini kullanır. Otomatik modeller her zaman Kilo kredilerine geri döner.",
+        "readOnly": "Bu ayarı yalnızca kuruluş sahipleri ve yöneticileri değiştirebilir.",
+        "loadFailed": "Bu ayar yüklenemedi."
+      }
     },
     "dataExport": {
       "title": "Verilerin",

@@ -442,7 +442,15 @@
       "mappingGatewayModel": "Slug del modelo del gateway",
       "mappingCustomModel": "Nombre de implementación",
       "addMapping": "Añadir asignación",
-      "removeMapping": "Eliminar asignación {{number}}"
+      "removeMapping": "Eliminar asignación {{number}}",
+      "kiloCreditsFallback": {
+        "title": "Recurrir a los créditos de Kilo como alternativa",
+        "descriptionEnabled": "Las solicitudes que las claves BYOK de la organización, las conexiones de ChatGPT de los miembros o el vínculo de Claude no puedan atender (limitadas por frecuencia, sin cuota o con errores) continúan con los proveedores propios de Kilo y se cobran a los créditos de Kilo de la organización.",
+        "descriptionDisabled": "Las solicitudes que las claves BYOK de la organización, las conexiones de ChatGPT de los miembros o el vínculo de Claude no puedan atender (limitadas por frecuencia, sin cuota o con errores) fallan con un error en su lugar. Nunca se usan los créditos de Kilo de la organización para ellas.",
+        "scopeNote": "Las solicitudes para modelos sin ruta BYOK, o cuyas claves y conexiones están desconectadas o todas desactivadas, siempre usan créditos de Kilo. Los modelos automáticos siempre recurren a los créditos de Kilo como alternativa.",
+        "readOnly": "Solo los propietarios y administradores de la organización pueden cambiar este ajuste.",
+        "loadFailed": "No se pudo cargar este ajuste."
+      }
     },
     "dataExport": {
       "title": "Tus datos",

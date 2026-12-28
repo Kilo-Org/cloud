@@ -442,7 +442,15 @@
       "mappingGatewayModel": "Slug du modèle de la passerelle",
       "mappingCustomModel": "Nom du déploiement",
       "addMapping": "Ajouter une correspondance",
-      "removeMapping": "Supprimer la correspondance {{number}}"
+      "removeMapping": "Supprimer la correspondance {{number}}",
+      "kiloCreditsFallback": {
+        "title": "Recourir aux crédits Kilo",
+        "descriptionEnabled": "Les requêtes que les clés BYOK de l'organisation, les connexions ChatGPT des membres ou la liaison Claude ne peuvent pas traiter (limitation de débit, quota dépassé ou échec) continuent sur les fournisseurs propres à Kilo et sont facturées sur les crédits Kilo de l'organisation.",
+        "descriptionDisabled": "Les requêtes que les clés BYOK de l'organisation, les connexions ChatGPT des membres ou la liaison Claude ne peuvent pas traiter (limitation de débit, quota dépassé ou échec) échouent alors avec une erreur. Les crédits Kilo de l'organisation ne sont jamais utilisés pour ces requêtes.",
+        "scopeNote": "Les requêtes portant sur des modèles sans route BYOK, ou dont les clés et connexions sont déconnectées ou toutes désactivées, utilisent toujours les crédits Kilo. Les modèles Auto se rabattent toujours sur les crédits Kilo.",
+        "readOnly": "Seuls les propriétaires et les administrateurs de l'organisation peuvent modifier ce paramètre.",
+        "loadFailed": "Ce paramètre n'a pas pu être chargé."
+      }
     },
     "dataExport": {
       "title": "Vos données",

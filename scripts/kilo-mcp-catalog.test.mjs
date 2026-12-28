@@ -585,7 +585,10 @@ function validate(workflow) {
     'the required verifier runs on main even if preparation fails'
   );
   assert.deepEqual(merge.needs, [detectJobName, prepareJobName]);
-  assert.equal(merge.if,"github.event_name == 'push' && github.ref == 'refs/heads/main' && needs.catalog-detect.result == 'success' && needs.catalog-prepare.result == 'success' && needs.catalog-prepare.outputs.catalog == 'true'");
+  assert.equal(
+    merge.if,
+    "github.event_name == 'push' && github.ref == 'refs/heads/main' && needs.catalog-detect.result == 'success' && needs.catalog-prepare.result == 'success' && needs.catalog-prepare.outputs.catalog == 'true'"
+  );
   assert.deepEqual(merge.environment, { name: 'production-catalog-merge', deployment: false });
   assert.equal(prepare.permissions['id-token'], undefined);
   assert.equal(merge.permissions['id-token'], 'write');
@@ -1632,7 +1635,7 @@ test('the first green unrelated push repairs a held catalog once, including a ne
     const x = commit('services/kilo-mcp/catalog.json', 'after');
     const y = commit('unrelated', 'red');
     const z = commit('unrelated', 'fixed');
-    const check = (step, history, mode = 'enforce', currentRun = true, failures=0) => {
+    const check = (step, history, mode = 'enforce', currentRun = true, failures = 0) => {
       const head = git('rev-parse', 'HEAD');
       if (currentRun === true) history = [[head], ...history];
       const runs = history.map(([head_sha], id) => ({
@@ -1716,8 +1719,8 @@ test('the first green unrelated push repairs a held catalog once, including a ne
           env: {
             ...env,
             BASE_SHA: y,
-            GITHUB_JOB:step===before?'catalog-detect':'catalog-index-sts',
-            FAILURES:String(failures),
+            GITHUB_JOB: step === before ? 'catalog-detect' : 'catalog-index-sts',
+            FAILURES: String(failures),
             GITHUB_SHA: head,
             INDEX_INPUTS: step.env.INDEX_INPUTS,
             GITHUB_RUN_ID:
@@ -1747,19 +1750,25 @@ test('the first green unrelated push repairs a held catalog once, including a ne
     assert.equal(check(locked, [], 'shadow'), 'needs_upsert=false');
     assert.equal(check(locked, [[base, 'success']], 'enforce', false), 'needs_upsert=false');
     assert.equal(check(locked, [[z, 'skipped', 'success']]), 'needs_upsert=false');
-    assert.equal(check(before,[],'enforce',true,2),'needs_upsert=true');
-    for (const kind of ['runs','jobs']) {
-      const marker=join(repo,'.git','read-'+kind);
-      assert.equal(readFileSync(marker,'utf8'),'attempt\n'.repeat(3));
+    assert.equal(check(before, [], 'enforce', true, 2), 'needs_upsert=true');
+    for (const kind of ['runs', 'jobs']) {
+      const marker = join(repo, '.git', 'read-' + kind);
+      assert.equal(readFileSync(marker, 'utf8'), 'attempt\n'.repeat(3));
       rmSync(marker);
     }
-    assert.throws(()=>check(before,[],'enforce',true,3),/Command failed/);
-    assert.equal(readFileSync(env.GITHUB_OUTPUT,'utf8'),'');
+    assert.throws(() => check(before, [], 'enforce', true, 3), /Command failed/);
+    assert.equal(readFileSync(env.GITHUB_OUTPUT, 'utf8'), '');
     const revert = commit('services/kilo-mcp/catalog.json', 'before');
     // The entire intermediate writer can disappear while endpoint trees match.
-    for (const step of [before,locked]) {
-      assert.equal(check(step,[[base,'success']]),'needs_upsert=true');
-      assert.equal(check(step,[[revert,'success'],[base,'success']]),'needs_upsert=false');
+    for (const step of [before, locked]) {
+      assert.equal(check(step, [[base, 'success']]), 'needs_upsert=true');
+      assert.equal(
+        check(step, [
+          [revert, 'success'],
+          [base, 'success'],
+        ]),
+        'needs_upsert=false'
+      );
     }
     for (const writes of [
       [x, 'cleanup-failure'],

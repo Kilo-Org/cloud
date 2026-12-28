@@ -1580,31 +1580,66 @@ test('nested checkout replay retries only evidence errors and restores a clean r
         verifyRuntimeSourceCheckout(source, cwd);
       }
     }
-    const catalogWriter=workflow('kilo-mcp-catalog').jobs['catalog-index-sts'];
-    const catalogPairs=gatePairs(catalogWriter);
-    assert.equal(catalogPairs.length,2);
-    const [entry,final] = catalogPairs;
-    assert.ok(entry.requireIndex<stepIndex(catalogWriter,'Get a deploy token from STS'));
-    assert.equal(final.checkoutIndex,stepIndex(catalogWriter,'Wait for Workers AI authentication')+1);
-    const upsertIndex=stepIndex(catalogWriter,'Upsert Vectorize index and prune removed procedures');
-    assert.equal(final.requireIndex+1,upsertIndex);
-    const {decideAdmission,CANONICAL_REPOSITORY,CANONICAL_WORKFLOW_PATH}=await import('./ci/deploy-candidate.mjs');
-    const newer='c'.repeat(40);
-    const repository={full_name:CANONICAL_REPOSITORY};
-    const decision=decideAdmission({sha,mode:'enforce',evidence:{
-      workflow:{id:1,path:CANONICAL_WORKFLOW_PATH},firstParentChain:[newer,sha],runsComplete:true,
-      runs:[{id:2,workflow_id:1,path:CANONICAL_WORKFLOW_PATH,repository,head_repository:repository,event:'push',head_branch:'main',head_sha:newer,run_attempt:1,status:'completed',conclusion:'failure'}],
-    }});
-    assert.deepEqual(decision,{kind:'held',reason:'newer-or-equal-main-run-is-red'});
-    const context = {steps:{deploy_gate_mode:{outputs:{gate:'on'}},index_gate:{outputs:{needs_upsert:'true'}}}};
-    assert.equal(execute('0').result.status,0);
-    assert.equal(evaluateExpression(final.require.if.slice(3,-2),context),true);
-    const rejection=execute('1');
-    assert.equal(rejection.result.status,1);
-    verifyRuntimeSourceCheckout(source,cwd);
-    assert.equal(evaluateJobCondition(catalogWriter.steps[upsertIndex].if,context,['failure']),false);
-    context.steps.index_gate.outputs.needs_upsert='false';
-    assert.equal(evaluateExpression(final.require.if.slice(3,-2),context),false);
+    const catalogWriter = workflow('kilo-mcp-catalog').jobs['catalog-index-sts'];
+    const catalogPairs = gatePairs(catalogWriter);
+    assert.equal(catalogPairs.length, 2);
+    const [entry, final] = catalogPairs;
+    assert.ok(entry.requireIndex < stepIndex(catalogWriter, 'Get a deploy token from STS'));
+    assert.equal(
+      final.checkoutIndex,
+      stepIndex(catalogWriter, 'Wait for Workers AI authentication') + 1
+    );
+    const upsertIndex = stepIndex(
+      catalogWriter,
+      'Upsert Vectorize index and prune removed procedures'
+    );
+    assert.equal(final.requireIndex + 1, upsertIndex);
+    const { decideAdmission, CANONICAL_REPOSITORY, CANONICAL_WORKFLOW_PATH } =
+      await import('./ci/deploy-candidate.mjs');
+    const newer = 'c'.repeat(40);
+    const repository = { full_name: CANONICAL_REPOSITORY };
+    const decision = decideAdmission({
+      sha,
+      mode: 'enforce',
+      evidence: {
+        workflow: { id: 1, path: CANONICAL_WORKFLOW_PATH },
+        firstParentChain: [newer, sha],
+        runsComplete: true,
+        runs: [
+          {
+            id: 2,
+            workflow_id: 1,
+            path: CANONICAL_WORKFLOW_PATH,
+            repository,
+            head_repository: repository,
+            event: 'push',
+            head_branch: 'main',
+            head_sha: newer,
+            run_attempt: 1,
+            status: 'completed',
+            conclusion: 'failure',
+          },
+        ],
+      },
+    });
+    assert.deepEqual(decision, { kind: 'held', reason: 'newer-or-equal-main-run-is-red' });
+    const context = {
+      steps: {
+        deploy_gate_mode: { outputs: { gate: 'on' } },
+        index_gate: { outputs: { needs_upsert: 'true' } },
+      },
+    };
+    assert.equal(execute('0').result.status, 0);
+    assert.equal(evaluateExpression(final.require.if.slice(3, -2), context), true);
+    const rejection = execute('1');
+    assert.equal(rejection.result.status, 1);
+    verifyRuntimeSourceCheckout(source, cwd);
+    assert.equal(
+      evaluateJobCondition(catalogWriter.steps[upsertIndex].if, context, ['failure']),
+      false
+    );
+    context.steps.index_gate.outputs.needs_upsert = 'false';
+    assert.equal(evaluateExpression(final.require.if.slice(3, -2), context), false);
     const runnerPath = `${cwd}/./.deploy-gate-trusted/.github/actions/require-deploy-gate`;
     const replay = execute('0', { GITHUB_ACTION_PATH: runnerPath });
     assert.equal(replay.result.status, 0, replay.result.stderr);
@@ -2008,7 +2043,9 @@ test('every privileged workflow job admits its source or has a current exemption
             pair,
             key === 'infra-apply/apply' && index === 1
               ? { ...row, extraIf: " && inputs.mode == 'apply'" }
-              : key==='kilo-mcp-catalog/catalog-index-sts' && index===1 ? {...row,extraIf:" && steps.index_gate.outputs.needs_upsert == 'true'"}:row
+              : key === 'kilo-mcp-catalog/catalog-index-sts' && index === 1
+                ? { ...row, extraIf: " && steps.index_gate.outputs.needs_upsert == 'true'" }
+                : row
           );
         }
         const exception = {
@@ -2324,9 +2361,15 @@ test('job conditions use exact shell classification, never case-insensitive gate
   for (const [file, doc] of allWorkflows())
     for (const [name, job] of Object.entries(doc.jobs)) {
       assert.doesNotMatch(job.if ?? '', /CI_DEPLOY_GATE/i, file + '/' + name);
-      for(const step of job.steps??[]){
-        if(file==='ci.yml' && name==='changes' && step.name==='Compute full inventory in shadow' && step.if==="${{ vars.CI_DEPLOY_GATE != '' }}")continue;
-        assert.doesNotMatch(step.if??'',/CI_DEPLOY_GATE/i,file+'/'+name+'/'+step.name);
+      for (const step of job.steps ?? []) {
+        if (
+          file === 'ci.yml' &&
+          name === 'changes' &&
+          step.name === 'Compute full inventory in shadow' &&
+          step.if === "${{ vars.CI_DEPLOY_GATE != '' }}"
+        )
+          continue;
+        assert.doesNotMatch(step.if ?? '', /CI_DEPLOY_GATE/i, file + '/' + name + '/' + step.name);
       }
     }
   const detect = workflow('kilo-mcp-catalog').jobs['catalog-detect'];
@@ -2472,32 +2515,39 @@ function evaluateJobCondition(condition, context, ancestorResults = []) {
 }
 
 test('only a prepared main push can start the catalog verifier; the read-only result reports failures', () => {
-  const jobs=workflow('kilo-mcp-catalog').jobs;
-  const verifier=jobs['catalog-verify'];
-  const result=jobs['catalog-merge'];
-  assert.equal(result.name,'catalog + Vectorize (main)');
-  assert.deepEqual(result.permissions,{});
-  assert.equal(result.environment,undefined);
-  assert.deepEqual(result.needs,['catalog-detect','catalog-prepare','catalog-verify']);
-  const failure=result.steps.find(step=>step.name==='Require catalog verification');
-  assert.equal(failure.run,'exit 1');
-  for(const [detect,changed,prepare,verify,starts,fails] of [
-    ['failure','','skipped','skipped',false,true],
-    ['success','false','skipped','skipped',false,false],
-    ['success','true','failure','skipped',false,true],
-    ['success','true','skipped','skipped',false,true],
-    ['success','true','success','failure',true,true],
-    ['success','true','success','skipped',true,true],
-    ['success','true','success','success',true,false],
+  const jobs = workflow('kilo-mcp-catalog').jobs;
+  const verifier = jobs['catalog-verify'];
+  const result = jobs['catalog-merge'];
+  assert.equal(result.name, 'catalog + Vectorize (main)');
+  assert.deepEqual(result.permissions, {});
+  assert.equal(result.environment, undefined);
+  assert.deepEqual(result.needs, ['catalog-detect', 'catalog-prepare', 'catalog-verify']);
+  const failure = result.steps.find(step => step.name === 'Require catalog verification');
+  assert.equal(failure.run, 'exit 1');
+  for (const [detect, changed, prepare, verify, starts, fails] of [
+    ['failure', '', 'skipped', 'skipped', false, true],
+    ['success', 'false', 'skipped', 'skipped', false, false],
+    ['success', 'true', 'failure', 'skipped', false, true],
+    ['success', 'true', 'skipped', 'skipped', false, true],
+    ['success', 'true', 'success', 'failure', true, true],
+    ['success', 'true', 'success', 'skipped', true, true],
+    ['success', 'true', 'success', 'success', true, false],
   ]) {
-    const context={cancelled:false,github:{event_name:'push',ref:'refs/heads/main'},needs:{
-      'catalog-detect':{result:detect,outputs:{catalog:changed}},
-      'catalog-prepare':{result:prepare,outputs:{catalog:prepare==='success'?changed:''}},
-    }};
-    assert.equal(evaluateJobCondition(verifier.if,context),starts);
-    context.needs['catalog-verify']={result:verify};
-    assert.equal(evaluateJobCondition(result.if.slice(3,-2),context),true);
-    assert.equal(evaluateExpression(failure.if,context),fails);
+    const context = {
+      cancelled: false,
+      github: { event_name: 'push', ref: 'refs/heads/main' },
+      needs: {
+        'catalog-detect': { result: detect, outputs: { catalog: changed } },
+        'catalog-prepare': {
+          result: prepare,
+          outputs: { catalog: prepare === 'success' ? changed : '' },
+        },
+      },
+    };
+    assert.equal(evaluateJobCondition(verifier.if, context), starts);
+    context.needs['catalog-verify'] = { result: verify };
+    assert.equal(evaluateJobCondition(result.if.slice(3, -2), context), true);
+    assert.equal(evaluateExpression(failure.if, context), fails);
   }
 });
 
@@ -2629,7 +2679,7 @@ test('legacy differential: execute each consumer classifier and evaluate both st
           steps: {
             deploy_gate_mode: { outputs: { gate } },
             handoff: { outputs: { artifact_id: '1' } },
-            index_gate:{outputs:{needs_upsert:'true'}},
+            index_gate: { outputs: { needs_upsert: 'true' } },
           },
           inputs: { pinned_version_id: '', mode: 'apply', kind: 'vercel' },
           needs: { build: { result: 'success' } },

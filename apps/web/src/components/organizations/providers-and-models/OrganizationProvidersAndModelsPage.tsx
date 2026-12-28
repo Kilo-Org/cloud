@@ -529,7 +529,7 @@ function EnterpriseModelAccess({
       <Tabs
         defaultValue="models"
         // Lets the end of the page scroll clear of the fixed status bar.
-        className={hasUnsavedChanges ? 'max-xl:pb-32' : undefined}
+        className={hasUnsavedChanges ? 'pb-32' : undefined}
         onValueChange={value => {
           setActiveTab(value);
           if (value === 'auto-routing') setAutoRoutingTabMounted(true);

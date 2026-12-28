@@ -2,6 +2,7 @@ import { memo, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } fr
 import { Checkbox } from '@/components/ui/checkbox';
 import { Input } from '@/components/ui/input';
 import { Button } from '@/components/ui/button';
+import { cn } from '@/lib/utils';
 import { LockableContainer } from '@/components/organizations/LockableContainer';
 import {
   Table,
@@ -424,12 +425,15 @@ export function ModelsTab({
 }) {
   const id = useId();
   const showEnabledProviders = scope === 'organization';
+  // The organization page scrolls as a whole; the group policy drawer keeps its own scroll area.
+  const scrollsWithPage = scope === 'organization';
   const scrollContainerRef = useRef<HTMLDivElement>(null);
   const heightCacheRef = useRef<{
     key: string;
     entries: ModelsTableRowHeightCache;
   }>({ key: '', entries: new Map() });
   const [scrollTop, setScrollTop] = useState(0);
+  const [viewportHeight, setViewportHeight] = useState(MODELS_TABLE_VIEWPORT_HEIGHT);
   const [rowHeightVersion, setRowHeightVersion] = useState(0);
 
   // "Show enabled only" also lists models granted by a provider, which are enabled already.
@@ -498,17 +502,35 @@ export function ModelsTab({
   }, [filteredModelRows, cacheKey, rowHeightVersion]);
 
   const layout = useMemo(
-    () => computeModelsTableLayout(rowHeights, scrollTop),
-    [rowHeights, scrollTop]
+    () => computeModelsTableLayout(rowHeights, scrollTop, viewportHeight),
+    [rowHeights, scrollTop, viewportHeight]
   );
 
   useEffect(() => {
+    if (scrollsWithPage) return;
     setScrollTop(0);
     if (scrollContainerRef.current) scrollContainerRef.current.scrollTop = 0;
-  }, [filterKey]);
+  }, [filterKey, scrollsWithPage]);
+
+  useLayoutEffect(() => {
+    if (isLoading || !scrollsWithPage) return;
+    const element = scrollContainerRef.current;
+    if (!element) return;
+    const updateViewport = () => {
+      setScrollTop(Math.max(0, -element.getBoundingClientRect().top));
+      setViewportHeight(window.innerHeight);
+    };
+    updateViewport();
+    window.addEventListener('scroll', updateViewport, { passive: true });
+    window.addEventListener('resize', updateViewport);
+    return () => {
+      window.removeEventListener('scroll', updateViewport);
+      window.removeEventListener('resize', updateViewport);
+    };
+  }, [isLoading, scrollsWithPage]);
 
   useEffect(() => {
-    if (isLoading) return;
+    if (isLoading || scrollsWithPage) return;
     const element = scrollContainerRef.current;
     if (!element) return;
     const handleScroll = () => {
@@ -517,7 +539,7 @@ export function ModelsTab({
     };
     element.addEventListener('scroll', handleScroll, { passive: true });
     return () => element.removeEventListener('scroll', handleScroll);
-  }, [isLoading]);
+  }, [isLoading, scrollsWithPage]);
 
   useLayoutEffect(() => {
     if (isLoading) return;
@@ -556,6 +578,9 @@ export function ModelsTab({
             ? 'Choose which models organization members can use.'
             : 'An enabled model can use any provider, including providers the organization disabled.'}
         </p>
+        {!isLoading && !canEdit && (
+          <p>Only organization owners and admins can change model access.</p>
+        )}
         {routePolicyByModelId && (
           <PolicyExplanation>
             {scope === 'organization' && (
@@ -651,14 +676,24 @@ export function ModelsTab({
             </div>
             <div
               ref={scrollContainerRef}
-              className="@container relative max-h-[560px] overflow-y-auto"
+              className={cn(
+                '@container relative',
+                // Scroll anchoring would follow the resized spacer rows and move the page.
+                scrollsWithPage ? '[overflow-anchor:none]' : 'max-h-[560px] overflow-y-auto'
+              )}
             >
               <Table
                 aria-label="Models"
                 aria-rowcount={filteredModelRows.length + 1}
                 className="table-fixed [&_td]:py-1"
               >
-                <TableHeader className="bg-card sticky top-0 z-10 border-b-0 shadow-[inset_0_-1px_0_var(--border)] [&_th]:h-9 [&_tr]:h-9 [&_tr]:border-b-0">
+                <TableHeader
+                  className={cn(
+                    'bg-card sticky z-10 border-b-0 shadow-[inset_0_-1px_0_var(--border)] [&_th]:h-9 [&_tr]:h-9 [&_tr]:border-b-0',
+                    // Clears the sticky app top bar.
+                    scrollsWithPage ? 'top-14' : 'top-0'
+                  )}
+                >
                   <TableRow>
                     <TableHead scope="col" className="w-11 pl-4">
                       <span className="sr-only">Allowed</span>
@@ -773,12 +808,6 @@ export function ModelsTab({
               )}
             </div>
           </div>
-
-          {!canEdit ? (
-            <div className="text-muted-foreground text-sm">
-              Only organization owners and admins can change model access.
-            </div>
-          ) : null}
         </LockableContainer>
       )}
     </div>

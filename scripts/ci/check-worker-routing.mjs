@@ -1,7 +1,7 @@
-#!/usr/bin/env node
 // Fail when two Workers claim the same or overlapping host in services/*/wrangler.jsonc.
-import { existsSync, readdirSync, readFileSync, realpathSync } from 'node:fs';
-import { join, resolve } from 'node:path';
+// scripts/check-worker-routing.test.mjs runs this for the repository in the ci-wiring job.
+import { existsSync, readdirSync, readFileSync } from 'node:fs';
+import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { effectiveRoutes } from '../deploy-bundle.mjs';
 import { jsoncToJson } from '../jsonc.mjs';
@@ -60,16 +60,4 @@ export function checkWorkerRouting(repoRoot = REPO_ROOT) {
     }
   }
   return claims;
-}
-const isMain =
-  Boolean(process.argv[1]) &&
-  realpathSync(fileURLToPath(import.meta.url)) === realpathSync(resolve(process.argv[1]));
-if (isMain) {
-  try {
-    checkWorkerRouting();
-    process.stdout.write('Worker routing hosts are unambiguous.\n');
-  } catch (error) {
-    process.stderr.write(`::error::${error.message}\n`);
-    process.exitCode = 1;
-  }
 }

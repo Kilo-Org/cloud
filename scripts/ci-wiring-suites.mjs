@@ -94,6 +94,7 @@ export const wiringSuiteSeconds = {
   'scripts/changes-filter-retry.test.mjs': 1,
   'scripts/typecheck-ci.test.mjs': 15,
   'scripts/wiring-imports.test.mjs': 1,
+  'scripts/check-worker-routing.test.mjs': 2,
   'scripts/deploy-bundle.test.mjs': 12,
   'scripts/deploy-prebuilt-worker.test.mjs': 1,
   'scripts/deployment-workflows.test.mjs': 30,

@@ -1,20 +1,29 @@
-name: Infra Self-serve Create
+name: Infra Self-serve
 
-# Creates the merged requests of infra/self-serve/resources.auto.tfvars.json. A person starts it on
-# main. The plan job lists what the run creates, and a reviewer of the production-infra-apply
-# environment approves that list. To switch it off, see infra/README.md, "Switch on".
+# Plan against state, then apply the list approved in production-infra-apply.
 on:
   workflow_dispatch:
+    inputs:
+      action:
+        description: Create resources or apply existing D1 settings
+        required: true
+        default: create
+        type: choice
+        options: [create, settings]
+
+env:
+  ACTION: ${{ inputs.action }}
+  SETTINGS_ENABLED: 'false'
 
 permissions: {}
 
 concurrency:
-  group: infra-self-serve-apply
+  group: ${{ inputs.action == 'settings' && 'infra-workflow_dispatch-apply' || 'infra-self-serve-apply' }}
   cancel-in-progress: false
 
 jobs:
   plan:
-    name: List the requests to create
+    name: List the requested changes
     if: github.event_name == 'workflow_dispatch' && github.repository == 'Kilo-Org/cloud' && github.ref == 'refs/heads/main'
     runs-on: blacksmith-2vcpu-ubuntu-2404
     timeout-minutes: 15
@@ -52,13 +61,17 @@ jobs:
           rm -f /tmp/tofu.tar.gz
           tofu version
 
+      - name: Check that settings are enabled
+        if: inputs.action == 'settings'
+        run: bash infra/scripts/plan-self-serve.sh check
+
       - name: Authenticate to Google Cloud (read-only account)
         uses: google-github-actions/auth@7c6bc770dae815cd3e89ee6cdf493a5fab2cc093 # v3.0.0
         with:
           workload_identity_provider: projects/1000529458754/locations/global/workloadIdentityPools/opentofu-cloud-iac/providers/github-actions-drift
           service_account: opentofu-drift@kilocode.iam.gserviceaccount.com
 
-      # Without a refresh the plan compares only the request file with the state: no Cloudflare token.
+      # Compare declarations against state without a Cloudflare token.
       - name: Plan and list
         id: plan
         env:
@@ -76,7 +89,7 @@ jobs:
           fi
 
   create:
-    name: Create self-serve resources
+    name: Apply approved ${{ inputs.action }}
     needs: plan
     if: needs.plan.outputs.digest != '' && github.event_name == 'workflow_dispatch' && github.repository == 'Kilo-Org/cloud' && github.ref == 'refs/heads/main'
     runs-on: blacksmith-2vcpu-ubuntu-2404
@@ -178,6 +191,10 @@ jobs:
           mode: ${{ vars.CI_DEPLOY_GATE }}
           sha: ${{ github.sha }}
 
+      - name: Check current infrastructure before requesting the token
+        if: inputs.action == 'settings'
+        run: bash infra/scripts/plan-self-serve.sh check
+
       - name: Mint 15-minute Cloudflare token from STS
         id: sts
         env:
@@ -192,6 +209,9 @@ jobs:
         run: |
           set -euo pipefail
           unset ACTIONS_ID_TOKEN_REQUEST_TOKEN ACTIONS_ID_TOKEN_REQUEST_URL
+          if [ "${ACTION:-create}" = settings ]; then
+            exec bash infra/scripts/plan-self-serve.sh apply
+          fi
           if ! echo "$PLAN_SHA256  $PLAN_DIR/tfplan" | sha256sum --check --status; then
             echo '::error::The plan changed after the check. Start a new run.'
             exit 1

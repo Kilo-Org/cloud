@@ -9,6 +9,7 @@
 import { readdirSync, readFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
+import { isDeepStrictEqual as equal } from 'node:util';
 
 export function collectHclKeys(root) {
   const keys = new Set();
@@ -210,9 +211,129 @@ export function checkPlanNoDestroy(plan, { importOnly = false, createOnly = fals
   return { ok: true, violations: [], error: null };
 }
 
+const computed = ['file_size', 'num_tables', 'version'];
+const writable = obj =>
+  Object.fromEntries(Object.entries(obj).filter(([key]) => !computed.includes(key)));
+const marked = obj =>
+  obj !== false && (!obj || typeof obj !== 'object' || Object.values(obj).some(marked));
+const noop = actions => equal(actions, ['no-op']);
+class SettingsError extends Error {}
+
+function differences(expected, actual) {
+  const keys = new Set([...Object.keys(expected), ...Object.keys(actual)]);
+  const known =
+    'name uuid id account_id created_at jurisdiction primary_location_hint fields read_replication'.split(
+      ' '
+    );
+  return [...keys]
+    .filter(k => !equal(expected[k], actual[k]))
+    .map(k => (known.includes(k) ? k : 'other field'));
+}
+
+async function live(key, planned, phase) {
+  const { account_id, id, ...expected } = writable(planned);
+  const url = `https://api.cloudflare.com/client/v4/accounts/${account_id}/d1/database/${id}`;
+  const body = await fetch(url, {
+    headers: { Authorization: `Bearer ${process.env.CLOUDFLARE_API_TOKEN}` },
+    redirect: 'error',
+    signal: AbortSignal.timeout(10000),
+  })
+    .then(response => response.ok && response.json())
+    .catch(() => null);
+  if (body?.success !== true || !body.result)
+    throw new SettingsError(`Cannot read ${key} read_replication.mode from Cloudflare`);
+  const actual = {
+    fields: null,
+    jurisdiction: null,
+    primary_location_hint: null,
+    ...writable(body.result),
+  };
+  const changed = differences(expected, actual);
+  if (changed.length) {
+    const message =
+      phase === 'before'
+        ? `someone changed ${key} outside of IaC`
+        : `Cloudflare did not confirm ${key}`;
+    throw new SettingsError(`${message}: ${changed.join(', ')}`);
+  }
+}
+
+async function settingsOnly(plan, root, phase) {
+  const settings = JSON.parse(
+    readFileSync(join(root, 'cloudflare_settings.auto.tfvars.json'), 'utf8')
+  ).d1_replication;
+  const list = [];
+  const seen = new Set();
+  if (
+    typeof plan?.format_version !== 'string' ||
+    plan.errored ||
+    !Array.isArray(plan.resource_changes)
+  )
+    throw new SettingsError('Invalid settings plan');
+  if (plan.resource_drift !== undefined && !equal(plan.resource_drift, []))
+    throw new SettingsError('Reconcile infrastructure drift first');
+  if (Object.values(plan.output_changes ?? {}).some(o => !noop(o.actions)))
+    throw new SettingsError('Settings cannot change outputs');
+  for (const { address, index, type, change, previous_address } of plan.resource_changes) {
+    const key =
+      typeof index === 'string' && /^[a-z0-9_]+$/.test(index) && Object.hasOwn(settings, index)
+        ? index
+        : null;
+    const label = key ? `${key} read_replication.mode` : 'Unlisted resource';
+    const refuse = reason => {
+      throw new SettingsError(`${label}: ${reason}`);
+    };
+    if (typeof address !== 'string' || seen.has(address)) refuse('missing or duplicate address');
+    seen.add(address);
+    if (
+      previous_address !== undefined ||
+      change.importing !== undefined ||
+      change.replace_paths?.length
+    )
+      refuse('no moves, imports or replacements');
+    if (noop(change.actions)) continue;
+    if (
+      !key ||
+      type !== 'cloudflare_d1_database' ||
+      address !== `${type}.all["${key}"]` ||
+      !equal(change.actions, ['update'])
+    )
+      refuse('only in-place D1 replication updates are allowed');
+    if (list.length === 3) refuse('at most three databases per run');
+    for (const [field, flags] of Object.entries(change)) {
+      if (!/_(unknown|sensitive)$/.test(field)) continue;
+      if (!flags || typeof flags !== 'object' || marked(writable(flags)))
+        refuse('unknown or sensitive setting');
+    }
+    const { before, after } = change;
+    if (
+      !/^[a-f0-9]{32}$/.test(before.account_id) ||
+      !/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/.test(before.id) ||
+      before.id !== before.uuid
+    )
+      refuse('invalid database identity');
+    const from = before.read_replication?.mode;
+    const to = after.read_replication?.mode;
+    if (
+      !['disabled', 'auto'].includes(from) ||
+      !['disabled', 'auto'].includes(to) ||
+      from === to ||
+      to !== settings[key]
+    )
+      refuse('expected a switch between disabled and auto to the declared value');
+    const expected = writable(before);
+    expected.read_replication = { ...before.read_replication, mode: to };
+    const extra = differences(expected, writable(after));
+    if (extra.length) refuse(`also changes ${extra.join(', ')}`);
+    if (phase) await live(key, change[phase], phase);
+    list.push(`${label} ${from} -> ${to}`);
+  }
+  if (!phase && list.length) console.log(list.sort().join('\n'));
+}
+
 function usage() {
   console.error(
-    'Usage: node infra/scripts/check-plan-no-destroy.mjs <plan.json> [--import-only | --create-only] [--root <dir>]'
+    'Usage: node infra/scripts/check-plan-no-destroy.mjs <plan.json> [--import-only | --create-only | --settings-only] [--root <dir>]'
   );
   process.exit(2);
 }
@@ -221,19 +342,21 @@ function main() {
   const args = process.argv.slice(2);
   let importOnly = false;
   let createOnly = false;
+  let settings = false;
   let root = process.env.TF_ROOT;
   let planPath;
   for (let index = 0; index < args.length; index += 1) {
     const arg = args[index];
     if (arg === '--import-only') importOnly = true;
     else if (arg === '--create-only') createOnly = true;
+    else if (arg === '--settings-only') settings = true;
     else if (arg === '--root') {
       root = args[++index];
       if (!root || root.startsWith('--')) usage();
     } else if (arg.startsWith('--') || planPath) usage();
     else planPath = arg;
   }
-  if (!planPath || (importOnly && createOnly)) usage();
+  if (!planPath || [importOnly, createOnly, settings].filter(Boolean).length > 1) usage();
 
   let parsed;
   try {
@@ -244,6 +367,14 @@ function main() {
     process.exit(1);
   }
 
+  if (settings) {
+    return settingsOnly(parsed, root ?? 'infra', process.env.CHECK_LIVE).catch(error => {
+      console.error(
+        `::error::${error instanceof SettingsError ? error.message : 'Cannot verify D1 settings; check state and Cloudflare access'}`
+      );
+      process.exitCode = 1;
+    });
+  }
   const result = checkPlanNoDestroy(parsed, { importOnly, createOnly });
   if (!result.ok) {
     if (typeof result.error === 'string' && result.error.startsWith('Invalid plan JSON')) {

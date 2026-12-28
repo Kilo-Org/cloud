@@ -1499,8 +1499,7 @@ describe('user router - account deletion', () => {
     expect(mockSendSignInCodeEmail).toHaveBeenCalledTimes(1);
     expect(mockSendSignInCodeEmail).toHaveBeenCalledWith(
       deletionUser.google_user_email,
-      expect.any(String),
-      expect.stringContaining('ChatGPT')
+      expect.any(String)
     );
     expect(result.challengeId).toEqual(expect.any(String));
     expect(result.devCode).toEqual(expect.any(String));
@@ -1515,8 +1514,7 @@ describe('user router - account deletion', () => {
     // user's own address, never a client-provided value.
     expect(mockSendSignInCodeEmail).toHaveBeenCalledWith(
       deletionUser.google_user_email,
-      expect.any(String),
-      expect.stringContaining('ChatGPT')
+      expect.any(String)
     );
   });
 

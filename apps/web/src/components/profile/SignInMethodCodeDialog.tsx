@@ -85,7 +85,7 @@ export type SignInMethodChallenge = {
 
 /** Shown before a ChatGPT account is linked. */
 export const CHATGPT_LINK_NOTICE =
-  "Once linked, a ChatGPT account can't be used with a different Kilo account, even after you unlink it or delete this account.";
+  "Once linked, a ChatGPT account can't be used with a different Kilo account.";
 
 export type SignInMethodCodeDialogProps = {
   open: boolean;

@@ -498,7 +498,7 @@ export function signUpCardPage(view: {
       : turnstileWidget(view.siteKey, 'interaction-only', TURNSTILE_CREATE_ACTION);
   const chatGptNote =
     view.provider === 'openai'
-      ? `<p class="hint">You can't use this ChatGPT account with a different Kilo account later, even after you unlink it or delete this account.</p>\n`
+      ? `<p class="hint">You can't use this ChatGPT account with a different Kilo account later.</p>\n`
       : '';
   return render(
     'Create your Kilo account',

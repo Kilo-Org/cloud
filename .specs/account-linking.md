@@ -169,9 +169,8 @@ account must not move to another.
    keep a reference to the deleted account.
 3. A reservation MUST hold until an administrator releases it. Changing the
    identity's email MUST NOT bypass it.
-4. The web app MUST warn about this before a ChatGPT account is linked,
-   unlinked, or lost to account deletion. User-facing copy MUST NOT show a
-   reservation ID.
+4. The web app MUST warn about this before a ChatGPT account is linked or
+   unlinked. User-facing copy MUST NOT show a reservation ID.
 5. A refusal due to this reservation MUST log the operation and an opaque
    reservation ID, without the provider subject, email, or identity hash.
 6. Administrators MUST be able to look up that ID and release that specific

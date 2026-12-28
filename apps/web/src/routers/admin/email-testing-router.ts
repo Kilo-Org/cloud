@@ -94,7 +94,7 @@ export function fixtureTemplateVars(template: TemplateName): Record<string, stri
         app_url: NEXTAUTH_URL,
       };
     case 'signInCode':
-      return { code: '482913', email: 'user@example.com', expires_in: '10 minutes', notice: '' };
+      return { code: '482913', email: 'user@example.com', expires_in: '10 minutes' };
     case 'accountLinkCode':
       return {
         code: '482913',

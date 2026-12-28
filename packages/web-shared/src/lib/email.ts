@@ -517,19 +517,13 @@ export async function sendMagicLinkEmail(
   });
 }
 
-/** `notice` is a plain-text consequence of entering the code, shown below it. */
-export async function sendSignInCodeEmail(
-  email: string,
-  code: string,
-  notice?: string
-): Promise<SendResult> {
+export async function sendSignInCodeEmail(email: string, code: string): Promise<SendResult> {
   return send({
     to: email,
     templateName: 'signInCode',
     templateVars: {
       code,
       email,
-      notice: notice ?? '',
       expires_in: `${SIGN_IN_CODE_EXPIRY_MINUTES} minutes`,
     },
   });

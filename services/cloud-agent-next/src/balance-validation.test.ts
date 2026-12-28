@@ -536,6 +536,19 @@ describe('balance-validation', () => {
         });
       });
 
+      it.each(['[]', '[{"balance":10,"isDepleted":false}]'])(
+        'returns 500 when the balance response is a JSON array: %s',
+        async body => {
+          fetchMock.mockResolvedValue(new Response(body, { status: 200 }));
+
+          await expect(validateBalanceOnly('valid-token', undefined, mockEnv)).resolves.toEqual({
+            success: false,
+            status: 500,
+            message: 'Invalid balance response',
+          });
+        }
+      );
+
       it('returns 500 when the balance response exceeds the bounded body limit', async () => {
         const cancel = vi.fn(async () => {});
         const oversized = JSON.stringify({

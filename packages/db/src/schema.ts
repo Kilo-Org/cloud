@@ -8977,6 +8977,17 @@ export const cli_sessions_v2 = pgTable(
         sql`${table.parent_session_id} IS NULL AND ${table.cloud_agent_session_id} IS NOT NULL AND ${table.git_url} IS NOT NULL`
       )
       .concurrently(),
+    // Supports clearing briefing excerpts when a user disables briefing
+    // context, which filters by owner and either organization or personal
+    // scope with a non-null excerpt. Btree indexes store NULLs, so the same
+    // index serves organization (`organization_id = $2`) and personal
+    // (`organization_id IS NULL`) clears. The partial predicate keeps
+    // sessions without an excerpt out of the index. Built concurrently —
+    // `cli_sessions_v2` is large.
+    index('IDX_cli_sessions_v2_user_org_briefing_excerpt')
+      .on(table.kilo_user_id, table.organization_id)
+      .where(sql`${table.briefing_excerpt} IS NOT NULL`)
+      .concurrently(),
   ]
 );
 

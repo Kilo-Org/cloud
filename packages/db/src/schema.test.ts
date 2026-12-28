@@ -1470,6 +1470,118 @@ it('migration 0610 adds a retry-safe concurrent covering index for manifest aggr
   }
 });
 
+const CLI_SESSIONS_BRIEFING_EXCERPT_INDEX = 'IDX_cli_sessions_v2_user_org_briefing_excerpt';
+const CLI_SESSIONS_BRIEFING_EXCERPT_PREDICATE = '"cli_sessions_v2"."briefing_excerpt" IS NOT NULL';
+const CLI_SESSIONS_BRIEFING_EXCERPT_COLUMNS = ['kilo_user_id', 'organization_id'];
+const CLI_SESSIONS_EXISTING_INDEXES = [
+  'IDX_cli_sessions_v2_parent_session_id_kilo_user_id',
+  'IDX_cli_sessions_v2_profile_id',
+  'IDX_cli_sessions_v2_profile_activity',
+  'IDX_cli_sessions_v2_organization_id',
+  'IDX_cli_sessions_v2_org_cloud_agent',
+  'IDX_cli_sessions_v2_user_updated',
+  'IDX_cli_sessions_v2_user_session',
+  'IDX_cli_sessions_v2_user_activity',
+  'IDX_cli_sessions_v2_briefing_activity',
+  'IDX_cli_sessions_v2_user_created',
+  'IDX_cli_sessions_v2_user_worktree_updated',
+  'IDX_cli_sessions_v2_org_worktree_updated',
+  'IDX_cli_sessions_v2_workspace_activity',
+  'IDX_cli_sessions_v2_workspace_active',
+  'IDX_cli_sessions_v2_git_url_pr_number',
+  'IDX_cli_sessions_v2_live_roster_active',
+  'IDX_cli_sessions_v2_standalone_organization',
+  'IDX_cli_sessions_v2_standalone_user',
+  'IDX_cli_sessions_v2_user_cloud_agent_created',
+  'IDX_cli_sessions_v2_user_cloud_agent_live_recency',
+  'IDX_cli_sessions_v2_user_cloud_agent_scope_unlinked',
+  'IDX_cli_sessions_v2_user_org_cloud_agent_repo_usage',
+];
+
+it('migration 0613 adds a retry-safe concurrent partial index for briefing excerpt clears', () => {
+  const migration = fs.readFileSync(
+    path.join(__dirname, 'migrations/0613_cli_sessions_v2_briefing_excerpt_index.sql'),
+    'utf8'
+  );
+  const statements = migration.split('--> statement-breakpoint').map(statement => statement.trim());
+  expect(statements).toEqual([
+    'COMMIT;',
+    'SET statement_timeout = 0;',
+    'SET lock_timeout = 0;',
+    `DROP INDEX CONCURRENTLY IF EXISTS "${CLI_SESSIONS_BRIEFING_EXCERPT_INDEX}";`,
+    `CREATE INDEX CONCURRENTLY "${CLI_SESSIONS_BRIEFING_EXCERPT_INDEX}" ON "cli_sessions_v2" USING btree (${CLI_SESSIONS_BRIEFING_EXCERPT_COLUMNS.map(column => `"${column}"`).join(',')}) WHERE ${CLI_SESSIONS_BRIEFING_EXCERPT_PREDICATE};`,
+    'RESET lock_timeout;',
+    'RESET statement_timeout;',
+    'BEGIN;',
+  ]);
+
+  const dialect = new PgDialect();
+  const tableConfig = getTableConfig(schema.cli_sessions_v2);
+  const index = tableConfig.indexes.find(
+    candidate => candidate.config.name === CLI_SESSIONS_BRIEFING_EXCERPT_INDEX
+  );
+  expect(index).toBeDefined();
+  if (!index) throw new Error('missing briefing excerpt index');
+  expect(index.config.unique).toBe(false);
+  expect(index.config.concurrently).toBe(true);
+  expect(
+    index.config.columns.map(column => {
+      const name = (column as { name?: unknown }).name;
+      return typeof name === 'string' ? name : dialect.sqlToQuery(column as SQL).sql;
+    })
+  ).toEqual(CLI_SESSIONS_BRIEFING_EXCERPT_COLUMNS);
+  expect(dialect.sqlToQuery(index.config.where as SQL).sql).toBe(
+    CLI_SESSIONS_BRIEFING_EXCERPT_PREDICATE
+  );
+
+  const journal = JSON.parse(
+    fs.readFileSync(path.join(__dirname, 'migrations/meta/_journal.json'), 'utf8')
+  ) as { entries: { idx: number; when: number; tag: string }[] };
+  const entry = journal.entries.find(
+    candidate => candidate.tag === '0613_cli_sessions_v2_briefing_excerpt_index'
+  );
+  expect(entry).toBeDefined();
+  if (!entry) throw new Error('missing journal entry');
+  expect(entry.idx).toBe(613);
+  for (const earlier of journal.entries.slice(0, journal.entries.indexOf(entry))) {
+    expect(entry.when).toBeGreaterThan(earlier.when);
+    expect(entry.idx).toBeGreaterThan(earlier.idx);
+  }
+
+  const previousSnapshot = JSON.parse(
+    fs.readFileSync(path.join(__dirname, 'migrations/meta/0612_snapshot.json'), 'utf8')
+  ) as { id: string };
+  const currentSnapshot = JSON.parse(
+    fs.readFileSync(path.join(__dirname, 'migrations/meta/0613_snapshot.json'), 'utf8')
+  ) as {
+    prevId: string;
+    tables: Record<string, { indexes: Record<string, unknown> }>;
+  };
+  expect(currentSnapshot.prevId).toBe(previousSnapshot.id);
+  const sessionIndexes = currentSnapshot.tables['public.cli_sessions_v2']?.indexes;
+  expect(sessionIndexes[CLI_SESSIONS_BRIEFING_EXCERPT_INDEX]).toEqual({
+    name: CLI_SESSIONS_BRIEFING_EXCERPT_INDEX,
+    columns: CLI_SESSIONS_BRIEFING_EXCERPT_COLUMNS.map(column => ({
+      expression: column,
+      isExpression: false,
+      asc: true,
+      nulls: 'last',
+    })),
+    isUnique: false,
+    where: CLI_SESSIONS_BRIEFING_EXCERPT_PREDICATE,
+    concurrently: true,
+    method: 'btree',
+    with: {},
+  });
+  for (const existing of CLI_SESSIONS_EXISTING_INDEXES) {
+    expect(sessionIndexes[existing]).toBeDefined();
+  }
+  const schemaIndexNames = new Set(tableConfig.indexes.map(candidate => candidate.config.name));
+  for (const existing of CLI_SESSIONS_EXISTING_INDEXES) {
+    expect(schemaIndexNames.has(existing)).toBe(true);
+  }
+});
+
 type CreditTransactionIndexDefinition = {
   columns: string[];
   unique: boolean;

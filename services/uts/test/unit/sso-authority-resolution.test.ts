@@ -1,7 +1,8 @@
-import type {
-  UtsOrgsListItem,
-  UtsOrgsListResponse,
-  UtsSsoResolveResponse,
+import {
+  UtsOrgsListResponseSchema,
+  type UtsOrgsListItem,
+  type UtsOrgsListResponse,
+  type UtsSsoResolveResponse,
 } from '@kilocode/uts-contracts';
 import type { SQL } from 'drizzle-orm';
 import { PgDialect } from 'drizzle-orm/pg-core';
@@ -568,6 +569,54 @@ describe('authority version propagation', () => {
       await expect(sso({ kind: 'organization', appOrganizationId: ORG })).resolves.toEqual({
         outcome: 'not_found',
       });
+    } finally {
+      fetchSpy.mockRestore();
+    }
+  });
+
+  it('parses schema-valid organizations directory payloads larger than 256 KiB', async () => {
+    const organizations: UtsOrgsListItem[] = Array.from({ length: 500 }, (_, index) => ({
+      id: `00000000-0000-4000-8000-${String(index + 1).padStart(12, '0')}`,
+      name: '界'.repeat(255),
+      role: 'member',
+      ssoEnforcement: 'off',
+    }));
+    const payload: UtsOrgsListResponse = {
+      outcome: 'ok',
+      organizations,
+      authority_version: 7,
+    };
+    expect(UtsOrgsListResponseSchema.parse(payload)).toEqual(payload);
+    const serialized = JSON.stringify(payload);
+    expect(new TextEncoder().encode(serialized).byteLength).toBeGreaterThan(256 * 1024);
+
+    const binding = {
+      mintTokens: async (request: { tokens: { audience: string; scope: string }[] }) => ({
+        status: 'ok' as const,
+        tokens: request.tokens.map(({ audience, scope }) => ({
+          status: 'issued' as const,
+          audience,
+          scope,
+          token: 'sts-test-token',
+          jti: `jti-${scope}`,
+          expiresAt: Math.floor(Date.now() / 1000) + 300,
+        })),
+      }),
+    };
+    const config = { environment: 'production' } as Parameters<typeof stsOrgsDirectory>[1];
+    const ctx = { waitUntil: () => undefined };
+    const fetchSpy = vi.spyOn(globalThis, 'fetch');
+    try {
+      fetchSpy.mockResolvedValueOnce(
+        new Response(serialized, { headers: { 'content-type': 'application/json' } })
+      );
+      const orgs = stsOrgsDirectory(
+        binding as unknown as Parameters<typeof stsOrgsDirectory>[0],
+        config,
+        ctx,
+        BROKER_PROOF
+      );
+      await expect(orgs({ appUserId: 'user-1' })).resolves.toEqual(payload);
     } finally {
       fetchSpy.mockRestore();
     }

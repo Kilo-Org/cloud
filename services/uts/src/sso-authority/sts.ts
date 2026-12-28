@@ -64,6 +64,16 @@ function logAuthorityFailed(
   );
 }
 
+/** Default cap for the small authority bodies (resolve and service-account creation). */
+const DEFAULT_AUTHORITY_RESPONSE_MAX_BYTES = 256 * 1024;
+
+/**
+ * The organizations list schema allows 500 organizations with 255-character names and 100 service
+ * accounts each, so its valid JSON answer can exceed 256 KiB. Keep a bounded cap far above the
+ * schema's worst case instead of rejecting valid directory answers as invalid JSON.
+ */
+export const ORGS_LIST_RESPONSE_MAX_BYTES = 16 * 1024 * 1024;
+
 /**
  * One live Web call for an authority answer: the STS token of the scope, the bounded POST to the
  * route's origin, and the schema-validated body. `null` means the call failed; the caller treats
@@ -75,7 +85,8 @@ async function readWebAnswer(
   context: WaitUntil,
   call: { scope: string; path: string; body: unknown; headers?: Record<string, string> },
   event: 'uts.sso_authority.failed' | 'uts.orgs_directory.failed',
-  brokerProof: WebBrokerProof
+  brokerProof: WebBrokerProof,
+  maxBytes: number = DEFAULT_AUTHORITY_RESPONSE_MAX_BYTES
 ): Promise<{ body: unknown; headers: Headers } | null> {
   const startedAt = Date.now();
   const elapsed = () => Date.now() - startedAt;
@@ -120,9 +131,9 @@ async function readWebAnswer(
   }
   let body: unknown;
   try {
-    // A faulty Web answer must never buffer unbounded in the mint isolate: cap the body well
-    // above any authority answer (an orgs list included) and treat overflow as invalid.
-    const text = await readBoundedText(response.body, 256 * 1024);
+    // A faulty Web answer must never buffer unbounded in the mint isolate: cap the body at the
+    // caller's bound and treat overflow as invalid.
+    const text = await readBoundedText(response.body, maxBytes);
     if (text === null) throw new Error('authority response too large');
     body = JSON.parse(text) as unknown;
   } catch {
@@ -203,7 +214,8 @@ export function stsOrgsDirectory(
         },
       },
       'uts.orgs_directory.failed',
-      brokerProof
+      brokerProof,
+      ORGS_LIST_RESPONSE_MAX_BYTES
     );
     const parsed = UtsOrgsListResponseSchema.safeParse(answer?.body);
     if (!parsed.success) return { outcome: 'retry' };
@@ -281,7 +293,8 @@ export function stsSignInOrgAdmission(
         },
       },
       'uts.orgs_directory.failed',
-      brokerProof
+      brokerProof,
+      ORGS_LIST_RESPONSE_MAX_BYTES
     );
     const parsed = UtsOrgsListResponseSchema.safeParse(answer?.body);
     if (!parsed.success) return { kind: 'unavailable' };

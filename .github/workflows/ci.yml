@@ -3498,6 +3498,22 @@ jobs:
           fetch-depth: 2
           persist-credentials: false
 
+      # A re-run of failed jobs keeps the earlier `changes` result. The gated
+      # migrations and deploy-gate need this job's result from the same attempt.
+      - name: Refuse a stale full-mode re-run
+        if: ${{ github.run_attempt != '1' }}
+        run: |
+          set -euo pipefail
+          tip=$(timeout 30 git ls-remote origin refs/heads/main | cut -f1)
+          if [ -z "$tip" ]; then
+            echo "::error::could not read the tip of main for this re-run" >&2
+            exit 1
+          fi
+          if [ "$tip" != "$GITHUB_SHA" ]; then
+            echo "::error::stale re-run: this run is for $GITHUB_SHA but main is at $tip; re-run the newest main push instead" >&2
+            exit 1
+          fi
+
       - name: Setup pnpm
         uses: pnpm/action-setup@fc06bc1257f339d1d5d8b3a19a8cae5388b55320 # v4.4.0
 

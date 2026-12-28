@@ -6884,6 +6884,33 @@ test('production migrations and the deploy gate wait for a complete-green verdic
   for (const run of otherRuns) {
     assert.equal(evaluateStepCondition(stale.if, gateContext({ ...run, runAttempt: '2' })), false);
   }
+  const staleIndex = verdict.steps.findIndex(
+    step => step.name === 'Refuse a stale full-mode re-run'
+  );
+  assert.ok(staleIndex > 0, 'full-tests checks the tip again when changes is inherited');
+  assert.match(verdict.steps[staleIndex - 1].uses, /checkout@/);
+  assert.equal(verdict.steps[staleIndex].run, stale.run, 'both jobs run the same tip check');
+  assert.equal(evaluateStepCondition(verdict.steps[staleIndex].if, enforcing()), false);
+  assert.equal(
+    evaluateStepCondition(verdict.steps[staleIndex].if, enforcing({ runAttempt: '2' })),
+    true
+  );
+  assert.ok(
+    verdict.steps.slice(staleIndex + 1).every(step => step.if === undefined),
+    'no verdict step runs after a refused re-run'
+  );
+  for (const [attempt, migrates] of [
+    ['1', false],
+    ['2', true],
+  ]) {
+    const context = enforcing({ runAttempt: '2', results: { 'full-tests': 'success' } });
+    context.needs['full-tests'].outputs = { attempt };
+    assert.equal(
+      evaluateStepCondition(gated.if, context),
+      migrates,
+      `attempt 2 with the full-tests result of attempt ${attempt}`
+    );
+  }
   {
     const root = mkdtempSync(join(tmpdir(), 'ci-stale-rerun-'));
     try {

@@ -1047,6 +1047,17 @@ ${permissions}
     expect(problems(bakePolicy.replace('[Kilo-Org/kilo-workflow]', '[Kilo-Org/cloud]'))).toContain(
       kwfPublisherOnly
     );
+    expect(problems(bakePolicy.replace('  requireRefProtected: true\n', ''))).toContain(
+      kwfPublisherOnly
+    );
+    expect(
+      problems(
+        bakePolicy.replace(
+          '  directWorkflow: true\n',
+          '  directWorkflow: true\n  callerWorkflowRefs: [Kilo-Org/kilo-workflow/.github/workflows/bake-warm-runner-image.yml@refs/heads/main]\n'
+        )
+      )
+    ).toContain(kwfPublisherOnly);
     expect(problems(bakePolicy.replace('pull_requests: write', 'issues: write'))).toContain(
       kwfPublisherOnly
     );

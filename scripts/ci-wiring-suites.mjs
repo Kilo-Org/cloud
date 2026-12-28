@@ -116,7 +116,7 @@ export const wiringExtras = [
 
 export const WIRING_SHARD_COUNT = 4;
 
-export const wiringShardCommand = `node scripts/ci-wiring-suites.mjs --shard "\${{ matrix.shard }}/${WIRING_SHARD_COUNT}"`;
+export const wiringShardCommand = `node scripts/ci-wiring-suites.mjs --shard "$SHARD/${WIRING_SHARD_COUNT}"`;
 
 const weightOf = entry => entry.seconds ?? DEFAULT_SUITE_SECONDS;
 

@@ -620,7 +620,9 @@ jobs:
       # unnoticed. This step is the only place the suite runs, for the same
       # reason as the list above.
       - name: Test workflow wiring
-        run: node scripts/ci-wiring-suites.mjs --shard "${{ matrix.shard }}/4"
+        env:
+          SHARD: ${{ matrix.shard }}
+        run: node scripts/ci-wiring-suites.mjs --shard "$SHARD/4"
 
   # The product-source contract checks: each bundled plugin's copy of the shared
   # wire schemas must match the package it is synced from, every exact runtime

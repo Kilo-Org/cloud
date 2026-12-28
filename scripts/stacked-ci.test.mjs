@@ -116,6 +116,11 @@ function validateCheck(workflow, jobName) {
   const checks = steps.filter(step => step.run === wiringShardCommand);
   assert.equal(checks.length, 1, `${jobName}: run the check exactly once`);
   const step = checks[0];
+  assert.deepEqual(
+    step.env,
+    { SHARD: '${{ matrix.shard }}' },
+    `${jobName}: the shard reaches the runner through the step env`
+  );
   assert.equal(step.if, undefined, `${jobName}: check step must be unconditional`);
   assert.equal(
     step['continue-on-error'],

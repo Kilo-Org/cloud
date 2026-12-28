@@ -18,6 +18,7 @@ import {
 } from './credential-authority';
 import { rejectAuthorityEffect, restoreHeldAccount } from './held-effects';
 import { recordOperation } from './operation-receipts';
+import { SUBJECT_REVOCATION_RETENTION_MINUTES } from './revocation-cutoff';
 import {
   beginCredentialOperation,
   settleCredentialResult,
@@ -188,7 +189,7 @@ export async function syncWorkosRelink(
       tx,
       subject,
       'workos_relink',
-      70,
+      SUBJECT_REVOCATION_RETENTION_MINUTES,
       { environment, auditPats: true },
       'credential'
     );

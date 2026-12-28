@@ -33,7 +33,10 @@ import { feedPublisher } from '../../revocation/publish';
 import { feedEntriesOfTransaction, verifiedFeedEntries } from '../../revocation/store';
 import { lockSubject } from '../../subjects/authority-locks';
 import { endRuntimeLeases } from '../../subjects/revoke-store';
-import { writeSubjectRevocationCutoff } from '../../subjects/revocation-cutoff';
+import {
+  SUBJECT_REVOCATION_RETENTION_MINUTES,
+  writeSubjectRevocationCutoff,
+} from '../../subjects/revocation-cutoff';
 import type { Window } from '../../windows';
 import { lockAccount } from '../identity-settlement';
 import {
@@ -350,7 +353,7 @@ export async function applyBackchannelLogout(
 
       // A user logout also advances the account's revocation cutoff and publishes the matching
       // `subject` feed entry so tokens issued before this logout cannot verify or refresh.
-      await writeSubjectRevocationCutoff(tx, accountId, 70);
+      await writeSubjectRevocationCutoff(tx, accountId, SUBJECT_REVOCATION_RETENTION_MINUTES);
     }
   }
 

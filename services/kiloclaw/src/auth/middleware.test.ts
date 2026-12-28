@@ -172,7 +172,7 @@ describe('authMiddleware', () => {
     );
     expect(getBundle).toHaveBeenCalled();
     expect(response.status).toBe(503);
-    expect(response.headers.get('retry-after')).toBe('5');
+    expect(response.headers.get('retry-after')).toBe('30');
     expect(response.headers.get('cache-control')).toBe('no-store');
     expect(downstreamExecutions).toBe(0);
   });

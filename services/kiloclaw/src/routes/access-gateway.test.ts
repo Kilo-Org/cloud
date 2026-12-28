@@ -128,7 +128,7 @@ describe('access-gateway cookie scoping', () => {
       );
       expect(getBundle).toHaveBeenCalled();
       expect(response.status).toBe(503);
-      expect(response.headers.get('retry-after')).toBe('5');
+      expect(response.headers.get('retry-after')).toBe('30');
       expect(getWorkerDb).not.toHaveBeenCalled();
     }
   );

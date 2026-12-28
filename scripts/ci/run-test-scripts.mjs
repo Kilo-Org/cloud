@@ -107,6 +107,14 @@ export function expectedScriptCommands(shardValue, suites = SUITES) {
   return selectScriptPartition(suites, shard).map(([name]) => name);
 }
 
+// Each suite is its own Node or tsx process tree. A host that shows more CPUs
+// must not start more suites at once than the job's memory limit was sized for.
+export const MAX_SCRIPT_CONCURRENCY = 16;
+
+export function scriptConcurrency(selectedCount, parallelism = availableParallelism()) {
+  return Math.max(2, Math.min(selectedCount, parallelism, MAX_SCRIPT_CONCURRENCY));
+}
+
 export async function runTestScripts({
   argv = process.argv.slice(2),
   env = process.env,
@@ -121,7 +129,7 @@ export async function runTestScripts({
     return 1;
   }
 
-  const concurrency = Math.max(2, Math.min(selected.length, availableParallelism()));
+  const concurrency = scriptConcurrency(selected.length);
   let nextIndex = 0;
   const failures = [];
   const recordsEnabled = executionRecordsEnabled(env);

@@ -187,15 +187,6 @@ function copyKeyFor(
 }
 
 /**
- * The catalog key for a server sentence the app explains, or `null` when it has
- * none. Surfaces that persist a failure (or re-translate it after a language
- * change) keep the key; everything that renders once reads
- * `knownServerErrorMessage`.
- *
- * `canManageBilling` and `billingStep` select the reader's copy for the trial
- * refusal; every other sentence has one explanation and ignores them.
- */
-/**
  * Whether `error` (or its wrapped `TRPCClientError` cause) is a non-retryable organization
  * token-mint refusal (`access_denied` for missing membership or `interaction_required` for
  * unsatisfied organization SSO).
@@ -211,6 +202,15 @@ export function isTerminalOrgMintRefusal(error: unknown): boolean {
   );
 }
 
+/**
+ * The catalog key for a server sentence the app explains, or `null` when it has
+ * none. Surfaces that persist a failure (or re-translate it after a language
+ * change) keep the key; everything that renders once reads
+ * `knownServerErrorMessage`.
+ *
+ * `canManageBilling` and `billingStep` select the reader's copy for the trial
+ * refusal; every other sentence has one explanation and ignores them.
+ */
 export function knownServerErrorCopyKey(
   error: unknown,
   canManageBilling = false,

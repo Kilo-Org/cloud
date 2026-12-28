@@ -35,6 +35,10 @@ const passkeySupport = vi.hoisted(() => ({ supported: true }));
 // Google client ID both come from outside the component.
 const providers = vi.hoisted(() => ({ appleAvailable: false, googleConfigured: false }));
 
+// A test can hold Apple's availability check open so the late capability flip
+// lands after the tall layout has already measured the group.
+const appleAuth = vi.hoisted(() => ({ pending: null as Promise<boolean> | null }));
+
 // What the screen reads from the hook: a fixed result object plus the one piece
 // of state the busy treatment depends on.
 const nativeAuth = vi.hoisted(() => ({
@@ -81,6 +85,9 @@ vi.mock('@/lib/login-draft', () => ({
 
 vi.mock('expo-apple-authentication', () => ({
   isAvailableAsync: vi.fn(async () => {
+    if (appleAuth.pending) {
+      return appleAuth.pending;
+    }
     await Promise.resolve();
     return providers.appleAvailable;
   }),
@@ -285,6 +292,25 @@ function directViewChildren(node: I): I[] {
   );
 }
 
+type GroupLayoutEvent = { nativeEvent: { layout: { y: number; height: number } } };
+
+/** Reports the tall sign-in group's measured layout frame, as native layout does. */
+function reportGroupLayout(root: I, layout: { y: number; height: number }): void {
+  const centered = directViewChildren(mainColumn(root))[0];
+  if (!centered) {
+    throw new Error('expected the tall sign-in wrapper');
+  }
+  const group = directViewChildren(centered)[0];
+  if (!group) {
+    throw new Error('expected the tall sign-in group');
+  }
+  act(() => {
+    (group.props.onLayout as (event: GroupLayoutEvent) => void)({
+      nativeEvent: { layout },
+    });
+  });
+}
+
 /** The box a control's className declares, in dp: its own height and width. */
 function boxDp(className: string): { width: number; height: number } {
   const size = (axis: 'h' | 'w'): number => {
@@ -352,6 +378,7 @@ function providerRows(root: I): I[] {
 beforeEach(() => {
   providers.appleAvailable = false;
   providers.googleConfigured = false;
+  appleAuth.pending = null;
 });
 
 describe('IdleAuth provider chrome parity', () => {
@@ -1935,7 +1962,7 @@ describe('IdleAuth sign-in hierarchy', () => {
     expect(children[1]?.findAll(node => node === startAgain)).toHaveLength(1);
   });
 
-  it('keeps the centered tall sign-in anchor fixed across state-driven height changes', async () => {
+  it('keeps the centered tall sign-in anchor fixed across measured height changes', async () => {
     nativeAuth.requestEmailCode.mockReset().mockResolvedValue(true);
     const header = createElement('View', { className: 'brand-header' }, 'Brand header');
     const renderer = await mountIdleAuth(vi.fn<StartFn>(), undefined, { header });
@@ -1944,22 +1971,20 @@ describe('IdleAuth sign-in hierarchy', () => {
       throw new Error('expected the centered tall wrapper');
     }
     expect(centeredBefore.props.className).toBe('grow justify-center');
-    const groupBefore = directViewChildren(centeredBefore)[0];
-    if (!groupBefore) {
-      throw new Error('expected the tall sign-in group');
-    }
     // The first layout reports the centered top offset from the flex layout.
-    act(() => {
-      (groupBefore.props.onLayout as (event: { nativeEvent: { layout: { y: number } } }) => void)({
-        nativeEvent: { layout: { y: 64 } },
-      });
-    });
+    reportGroupLayout(renderer.root, { y: 64, height: 300 });
 
     await act(async () => {
       await (
         findButton(renderer.root, 'Continue with email').props.onPress as () => Promise<void>
       )();
     });
+
+    const centeredAfterSwitch = directViewChildren(mainColumn(renderer.root))[0];
+    expect(centeredAfterSwitch?.props.className).toBe('grow justify-center');
+    // The taller code step reports its recentered frame; the wrapper pins the
+    // previous centered top instead of following the new one.
+    reportGroupLayout(renderer.root, { y: 12, height: 404 });
 
     const centeredAfter = directViewChildren(mainColumn(renderer.root))[0];
     if (!centeredAfter) {
@@ -1970,21 +1995,68 @@ describe('IdleAuth sign-in hierarchy', () => {
     expect(renderer.root.findAllByType('EmailOtpForm')).toHaveLength(1);
 
     // Later layout reports do not re-center the anchored group.
-    const groupAfter = directViewChildren(centeredAfter)[0];
-    if (!groupAfter) {
-      throw new Error('expected the anchored tall group');
-    }
-    act(() => {
-      (groupAfter.props.onLayout as (event: { nativeEvent: { layout: { y: number } } }) => void)({
-        nativeEvent: { layout: { y: 12 } },
-      });
-    });
+    reportGroupLayout(renderer.root, { y: 12, height: 404 });
     act(() => {
       (renderer.root.findByType('EmailOtpForm').props.onBack as () => void)();
     });
     const centeredBack = directViewChildren(mainColumn(renderer.root))[0];
     expect(centeredBack?.props.className).toBe('grow');
     expect(centeredBack?.props.style).toEqual({ paddingTop: 64 });
+  });
+
+  it('anchors the tall sign-in when async provider availability grows the group', async () => {
+    const deferred: { resolve: (available: boolean) => void } = { resolve: () => undefined };
+    appleAuth.pending = new Promise<boolean>(resolve => {
+      deferred.resolve = resolve;
+    });
+    const header = createElement('View', { className: 'brand-header' }, 'Brand header');
+    const renderer = await mountIdleAuth(vi.fn<StartFn>(), undefined, { header });
+    reportGroupLayout(renderer.root, { y: 120, height: 240 });
+
+    await act(async () => {
+      deferred.resolve(true);
+      await Promise.resolve();
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(findButton(renderer.root, 'Sign in with Apple')).toBeDefined();
+    reportGroupLayout(renderer.root, { y: 90, height: 300 });
+
+    const anchored = directViewChildren(mainColumn(renderer.root))[0];
+    expect(anchored?.props.className).toBe('grow');
+    expect(anchored?.props.style).toEqual({ paddingTop: 120 });
+  });
+
+  it('anchors the tall sign-in when the header prop grows and shrinks', async () => {
+    const start = vi.fn<StartFn>();
+    const header = createElement('View', { className: 'brand-header' }, 'Brand header');
+    const failedHeader = createElement(
+      'View',
+      { className: 'brand-header' },
+      'Brand header',
+      createElement('Text', { className: 'error' }, 'Could not complete sign-in')
+    );
+    const renderer = await mountIdleAuth(start, undefined, { header });
+    reportGroupLayout(renderer.root, { y: 100, height: 280 });
+
+    act(() => {
+      renderer.update(createElement(IdleAuth, { header: failedHeader, start }));
+    });
+    reportGroupLayout(renderer.root, { y: 84, height: 312 });
+
+    const anchored = directViewChildren(mainColumn(renderer.root))[0];
+    expect(anchored?.props.className).toBe('grow');
+    expect(anchored?.props.style).toEqual({ paddingTop: 100 });
+
+    // The shell clears its failure line when the next attempt starts; the
+    // shrinking group keeps the same top instead of recentering downward.
+    act(() => {
+      renderer.update(createElement(IdleAuth, { header, start }));
+    });
+    reportGroupLayout(renderer.root, { y: 100, height: 280 });
+    const afterShrink = directViewChildren(mainColumn(renderer.root))[0];
+    expect(afterShrink?.props.className).toBe('grow');
+    expect(afterShrink?.props.style).toEqual({ paddingTop: 100 });
   });
 
   it('keeps the disclosure surface and legal footer divider in RTL and compact layouts', async () => {

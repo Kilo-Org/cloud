@@ -54,7 +54,7 @@ function resolver(behaviour) {
         `const{spawn}=require('child_process');const fs=require('fs');fs.appendFileSync(process.env.ORDER_FILE,'${m.name}\\n');const c=spawn('node',['-e','setTimeout(()=>{},30000)'],{stdio:'inherit'});fs.writeFileSync(process.env.ORDER_FILE+'.childpid',String(c.pid));process.exit(0)`,
       ];
     if (b.loud)
-      return ['node', '-e', `process.stdout.write('x'.repeat(1 << 20));process.exit(3)`];
+      return ['node', '-e', `require('fs').writeSync(1,'x'.repeat(1 << 20));process.exit(3)`];
     if (b.envProbe)
       return [
         'node',

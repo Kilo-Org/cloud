@@ -9484,7 +9484,14 @@ test('packed commands and install filters match the legacy workflow steps', () =
       SPECIAL_SUITES[name] !== undefined ||
         !isPackable(
           { name, dir: 'x/x', runner: 'blacksmith-4vcpu-ubuntu-2404' },
-          { runnerMedium: 'blacksmith-4vcpu-ubuntu-2404', runnerDefault: 'blacksmith-2vcpu-ubuntu-2404' }
+          {
+            runnerMedium: 'blacksmith-4vcpu-ubuntu-2404',
+            runnerDefault: 'blacksmith-2vcpu-ubuntu-2404',
+            // The heartbeat step belongs to this job in this mode, and its
+            // owner is unpackable then (it packs only when the step is
+            // delegated to the script DB job).
+            heartbeatResponsible: true,
+          }
         ),
       `${name} is singled out by a legacy step but is packable without a suite`
     );

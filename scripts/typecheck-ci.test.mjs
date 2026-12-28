@@ -6882,8 +6882,8 @@ test('the local checks restore and save a content-addressed check cache', () => 
       assert.equal(key.env.CHECK_TARGET, '${{ matrix.workspace.name }}');
       assert.equal(
         key.if,
-        "matrix.workspace.name != 'kilo-extension' || github.event_name == 'merge_group'",
-        'workspace-tests skips check cache for non-merge-group kilo-extension rows'
+        "${{ !matrix.workspace.bin && (matrix.workspace.name != 'kilo-extension' || github.event_name == 'merge_group') }}",
+        'workspace-tests skips check cache for non-merge-group kilo-extension rows and packed rows (per-member packed keys instead)'
       );
       assert.equal(
         key.env.CHECK_SHARD,
@@ -8716,4 +8716,26 @@ test('no workflow or composite action interpolates expressions directly into run
     }
   }
   assert.deepEqual(offenders, [], 'expressions must reach run scripts through env, never ${{');
+});
+
+test('cache restore and save slots cover exactly the supported bin width', () => {
+  const steps = ciJobs['workspace-tests'].steps;
+  const restores = steps.filter(step => step.id?.startsWith('packed_cache_'));
+  const saves = steps.filter(step => step.name?.startsWith('Save packed check cache'));
+  assert.equal(restores.length, 9);
+  assert.equal(saves.length, 9);
+  for (const save of saves) assert.match(String(save.if), /head\.repo\.full_name == github\.repository/, 'fork PRs cannot save pass markers');
+  const outputs = ciJobs['workspace-tests'].outputs;
+  assert.deepEqual(Object.keys(outputs).sort(), Array.from({ length: 12 }, (_, i) => `bin_${String(i + 1).padStart(2, '0')}`).sort());
+});
+
+test('selected workspace skips and missing bin receipts fail the required check', () => {
+  const step = ciJobs.test.steps.find(s => s.name === 'Check test results');
+  assert.equal(step.env.WORKSPACE_EXPECTED, '${{ needs.changes.outputs.workspace_expected }}');
+  assert.match(step.run, /WORKSPACE_COMPLETED/);
+  assert.match(step.run, /\$result == "success"/);
+  assert.equal(ciJobs.changes.outputs.workspace_expected, '${{ steps.workspaces.outputs.expected }}');
+  const detect = ciJobs.changes.steps.find(s => s.id === 'workspaces');
+  assert.equal(detect.env.CI_PACK_TESTS, '${{ vars.CI_PACK_TESTS }}');
+  assert.match(detect.run, /pack-selected-tests\.mjs/);
 });

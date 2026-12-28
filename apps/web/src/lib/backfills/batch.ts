@@ -15,7 +15,8 @@ export type BackfillBatchResult = {
 export async function runUserBackfillBatch(
   candidates: SQL | undefined,
   updateSet: PgUpdateSetSource<typeof kilocode_users>,
-  onUpdated?: (userIds: string[]) => Promise<void>
+  onUpdated?: (userIds: string[]) => Promise<void>,
+  deadlineAt = Number.POSITIVE_INFINITY
 ): Promise<BackfillBatchResult> {
   let totalProcessed = 0;
   // A short select is the only reliable signal the candidate set is exhausted;
@@ -23,6 +24,8 @@ export async function runUserBackfillBatch(
   let reachedEnd = false;
 
   for (let i = 0; i < BACKFILL_BATCHES_PER_REQUEST; i++) {
+    if (Date.now() >= deadlineAt) break;
+
     const rows = await db
       .select({ id: kilocode_users.id })
       .from(kilocode_users)
@@ -33,6 +36,8 @@ export async function runUserBackfillBatch(
       reachedEnd = true;
       break;
     }
+
+    if (Date.now() >= deadlineAt) break;
 
     const updated = await db
       .update(kilocode_users)

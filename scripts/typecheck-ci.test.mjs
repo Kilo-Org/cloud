@@ -6679,7 +6679,23 @@ test('no pass marker is restored, written or saved in the full mode', () => {
       step => /cache\/save@/.test(step.uses) && /\.pass$/.test(step.with.path)
     )
   );
-  assert.equal(saved.length, lanes.length, 'every marker save belongs to a tested lane');
+  // Packed bins save through the workspace lane's nine bounded slots; a
+  // packed row never exists in the full mode, so none of them can save there.
+  const packedSaves = ciJobs['workspace-tests'].steps.filter(
+    step => /cache\/save@/.test(step.uses ?? '') && String(step.if).includes('packed_run')
+  );
+  assert.equal(packedSaves.length, 9, 'nine packed marker saves');
+  for (const step of packedSaves)
+    assert.equal(
+      evaluateStepCondition(step.if, enforcing()),
+      false,
+      `${step.name} cannot save in the full mode`
+    );
+  assert.equal(
+    saved.length,
+    lanes.length + packedSaves.length,
+    'every marker save belongs to a tested lane'
+  );
 });
 
 test('the full mode keeps every shared cache write of a main push', () => {

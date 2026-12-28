@@ -1,12 +1,13 @@
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import test from 'node:test';
 
 import {
+  LOOKUP_DEADLINE_MS,
   MAX_BASE_SEARCH_ANCESTORS,
   checkUtsMigrationsNeeded,
   sanitizeOutputValue,
@@ -37,9 +38,9 @@ function makeGit({
   chain = [HEAD, BEFORE],
   visibleChain = null,
   resolvable = null,
-  diffOutput = '',
-  diffByBase = {},
-  diffThrows = false,
+  logOutput = '',
+  logByBase = {},
+  logThrows = false,
   shallow = false,
   fetchSucceeds = true,
   revListThrows = false,
@@ -71,26 +72,42 @@ function makeGit({
       for (const sha of chain) commits.add(sha);
       return '';
     }
-    if (args[0] === 'diff') {
-      if (diffThrows) throw new Error('diff failed');
-      const base = args[4];
-      return base in diffByBase ? diffByBase[base] : diffOutput;
+    if (args[0] === 'log') {
+      if (logThrows) throw new Error('log failed');
+      const base = args.at(-1).split('..')[0];
+      return base in logByBase ? logByBase[base] : logOutput;
     }
     throw new Error(`unexpected git args: ${args.join(' ')}`);
   }
   return { git, calls };
 }
 
+function countRows(output) {
+  return output.split('\n').filter(line => line !== '').length;
+}
+
 function makeGh({
-  runsOutput = '',
-  runsBySha = {},
-  jobsOutputs = {},
+  runsRows = [],
+  rawRunsPages = null,
+  jobsByRun = {},
+  jobsTotalByRun = {},
+  rawJobsByRun = {},
   workflowOutput = `${WORKFLOW_ID}\t.github/workflows/ci.yml\tactive\n`,
   throwOn = null,
+  throwOnRunJobs = null,
+  latencyMs = 0,
+  clock = { t: 0 },
 } = {}) {
   const calls = [];
-  function gh(args) {
+  function gh(args, { timeoutMs = Number.POSITIVE_INFINITY } = {}) {
     calls.push(args);
+    if (latencyMs > 0) {
+      if (latencyMs > timeoutMs) {
+        clock.t += timeoutMs;
+        throw new Error('gh timed out');
+      }
+      clock.t += latencyMs;
+    }
     const endpoint = args.find(arg => arg.startsWith('repos/')) ?? '';
     if (endpoint.endsWith('/actions/workflows/ci.yml')) {
       if (throwOn === 'workflow') throw new Error('gh workflow failed');
@@ -98,20 +115,27 @@ function makeGh({
     }
     if (endpoint.endsWith('/runs')) {
       if (throwOn === 'runs') throw new Error('gh runs failed');
-      const shaArg = args.find(arg => arg.startsWith('head_sha='));
-      const sha = shaArg ? shaArg.slice('head_sha='.length) : '';
-      return sha in runsBySha ? runsBySha[sha] : runsOutput;
+      const pageArg = args.find(arg => arg.startsWith('page='));
+      const page = pageArg ? Number(pageArg.slice('page='.length)) : 1;
+      if (rawRunsPages) return rawRunsPages[page - 1] ?? `__total__\t${runsRows.length}\n`;
+      const pageRows = runsRows.slice((page - 1) * 100, page * 100);
+      return `__total__\t${runsRows.length}\n${pageRows.join('')}`;
     }
     if (endpoint.includes('/jobs')) {
-      if (throwOn === 'jobs') throw new Error('gh jobs failed');
       const runMatch = endpoint.match(/\/runs\/(\d+)\/attempts\/(\d+)\/jobs/);
       const key = runMatch ? `${runMatch[1]}:${runMatch[2]}` : '';
-      if (key in jobsOutputs) return jobsOutputs[key];
-      return '';
+      if (throwOn === 'jobs') throw new Error('gh jobs failed');
+      if (throwOnRunJobs && runMatch && runMatch[1] === throwOnRunJobs) {
+        throw new Error('gh jobs failed for run');
+      }
+      if (key in rawJobsByRun) return rawJobsByRun[key];
+      const rows = jobsByRun[key] ?? '';
+      const total = jobsTotalByRun[key] ?? countRows(rows);
+      return `__total__\t${total}\n${rows}`;
     }
     throw new Error(`unexpected gh endpoint: ${endpoint}`);
   }
-  return { gh, calls };
+  return { gh, calls, clock };
 }
 
 function runsRow({
@@ -139,10 +163,10 @@ function jobRow({
   return `${name}\t${conclusion}\t${status}\t${sha}\n`;
 }
 
-function verifiedGh(sha = BEFORE, rowOverrides = {}, jobOverrides = {}) {
+function verified(sha = BEFORE, rowOverrides = {}, jobOverrides = {}) {
   return {
-    runsBySha: { [sha]: runsRow({ sha, ...rowOverrides }) },
-    jobsOutputs: {
+    runsRows: [runsRow({ sha, ...rowOverrides })],
+    jobsByRun: {
       [`${rowOverrides.id ?? RUN_ID}:${rowOverrides.attempt ?? ATTEMPT}`]: jobRow({
         sha,
         ...jobOverrides,
@@ -151,12 +175,35 @@ function verifiedGh(sha = BEFORE, rowOverrides = {}, jobOverrides = {}) {
   };
 }
 
+function combineGh(...parts) {
+  const merged = { runsRows: [], jobsByRun: {} };
+  for (const part of parts) {
+    merged.runsRows.push(...(part.runsRows ?? []));
+    Object.assign(merged.jobsByRun, part.jobsByRun ?? {});
+    for (const [key, value] of Object.entries(part)) {
+      if (key !== 'runsRows' && key !== 'jobsByRun') merged[key] = value;
+    }
+  }
+  return merged;
+}
+
 function evaluate({ gitOptions, ghOptions, input = {} } = {}) {
   const { git, calls: gitCalls } = makeGit(gitOptions);
-  const { gh, calls: ghCalls } = makeGh(ghOptions);
-  const outcome = checkUtsMigrationsNeeded(baseInput(input), { git, gh });
-  return { outcome, gitCalls, ghCalls };
+  const { gh, calls: ghCalls, clock } = makeGh(ghOptions);
+  const outcome = checkUtsMigrationsNeeded(baseInput(input), { git, gh, now: () => clock.t });
+  return { outcome, gitCalls, ghCalls, clock };
 }
+
+const LOG_ARGS = base => [
+  'log',
+  '-z',
+  '--first-parent',
+  '-m',
+  '--no-renames',
+  '--name-only',
+  '--format=',
+  `${base}..${HEAD}`,
+];
 
 test('workflow_dispatch and other non-main-push contexts always run migrations', () => {
   for (const [label, overrides] of [
@@ -198,13 +245,13 @@ test('HEAD_SHA must resolve locally', () => {
   });
   assert.equal(outcome.runMigrate, true);
   assert.match(outcome.reason, /HEAD_SHA is not resolvable/);
-  assert.ok(!gitCalls.some(args => args[0] === 'diff'));
+  assert.ok(!gitCalls.some(args => args[0] === 'log'));
 });
 
 test('unavailable first-parent history fails closed', () => {
   const { outcome } = evaluate({
     gitOptions: { revListThrows: true },
-    ghOptions: verifiedGh(),
+    ghOptions: verified(),
   });
   assert.equal(outcome.runMigrate, true);
   assert.match(outcome.reason, /verification required/);
@@ -216,9 +263,9 @@ test('shallow checkout is deepened once to find an older verified base', () => {
       chain: [HEAD, MID, OLD],
       visibleChain: [HEAD, MID],
       shallow: true,
-      diffByBase: { [OLD]: 'docs/readme.md\0' },
+      logByBase: { [OLD]: 'docs/readme.md\0' },
     },
-    ghOptions: verifiedGh(OLD),
+    ghOptions: verified(OLD),
     input: { beforeSha: MID },
   });
   assert.equal(outcome.runMigrate, false);
@@ -229,14 +276,29 @@ test('shallow checkout is deepened once to find an older verified base', () => {
   );
 });
 
-test('diff failure fails closed', () => {
+test('a failed deepen fetch fails closed instead of skipping', () => {
   const { outcome } = evaluate({
-    gitOptions: { diffThrows: true },
-    ghOptions: verifiedGh(),
+    gitOptions: {
+      chain: [HEAD, MID, OLD],
+      visibleChain: [HEAD, MID],
+      shallow: true,
+      fetchSucceeds: false,
+    },
+    ghOptions: verified(OLD),
+    input: { beforeSha: MID },
+  });
+  assert.equal(outcome.runMigrate, true);
+  assert.match(outcome.reason, /verification required/);
+});
+
+test('range traversal failure fails closed', () => {
+  const { outcome } = evaluate({
+    gitOptions: { logThrows: true },
+    ghOptions: verified(),
   });
   assert.equal(outcome.runMigrate, true);
   assert.equal(outcome.baseSha, BEFORE);
-  assert.match(outcome.reason, /Could not diff/);
+  assert.match(outcome.reason, /verification required/);
 });
 
 test('any UTS migration or launcher input change in the examined range runs migrations', () => {
@@ -261,32 +323,56 @@ test('any UTS migration or launcher input change in the examined range runs migr
     '.nvmrc',
   ]) {
     const { outcome, gitCalls } = evaluate({
-      gitOptions: { diffOutput: `docs/readme.md\0${path}\0` },
-      ghOptions: verifiedGh(),
+      gitOptions: { logOutput: `docs/readme.md\0${path}\0` },
+      ghOptions: verified(),
     });
     assert.equal(outcome.runMigrate, true, path);
     assert.equal(outcome.baseSha, BEFORE, path);
     assert.match(outcome.reason, /UTS migration input changed/, path);
     assert.deepEqual(
-      gitCalls.find(args => args[0] === 'diff'),
-      ['diff', '-z', '--no-renames', '--name-only', BEFORE, HEAD],
+      gitCalls.find(args => args[0] === 'log'),
+      LOG_ARGS(BEFORE),
       path
     );
   }
 });
 
+test('a path changed and reverted inside the range still runs migrations (per-commit union)', () => {
+  const { outcome, gitCalls } = evaluate({
+    gitOptions: {
+      chain: [HEAD, MID, OLD],
+      logByBase: {
+        [OLD]: 'services/uts/drizzle/0001_m.sql\0services/uts/drizzle/0001_m.sql\0docs/readme.md\0',
+      },
+    },
+    ghOptions: combineGh(
+      {
+        runsRows: [runsRow({ sha: MID, status: 'in_progress', conclusion: '' })],
+      },
+      verified(OLD, { id: '777' })
+    ),
+    input: { beforeSha: MID },
+  });
+  assert.equal(outcome.runMigrate, true);
+  assert.equal(outcome.baseSha, OLD);
+  assert.deepEqual(
+    gitCalls.find(args => args[0] === 'log'),
+    LOG_ARGS(OLD)
+  );
+});
+
 test('consecutive pushes: unrelated edit with the immediate parent verified skips migration', () => {
   const { outcome, gitCalls, ghCalls } = evaluate({
-    gitOptions: { diffOutput: 'apps/web/src/page.tsx\0docs/readme.md\0' },
-    ghOptions: verifiedGh(),
+    gitOptions: { logOutput: 'apps/web/src/page.tsx\0docs/readme.md\0' },
+    ghOptions: verified(),
   });
   assert.equal(outcome.runMigrate, false);
   assert.equal(outcome.baseSha, BEFORE);
   assert.equal(outcome.headSha, HEAD);
 
   assert.deepEqual(
-    gitCalls.find(args => args[0] === 'diff'),
-    ['diff', '-z', '--no-renames', '--name-only', BEFORE, HEAD]
+    gitCalls.find(args => args[0] === 'log'),
+    LOG_ARGS(BEFORE)
   );
 
   const workflowCall = ghCalls.find(args =>
@@ -299,15 +385,16 @@ test('consecutive pushes: unrelated edit with the immediate parent verified skip
     `repos/Kilo-Org/cloud/actions/workflows/${WORKFLOW_ID}/runs`,
     'branch=main',
     'event=push',
-    `head_sha=${BEFORE}`,
-    '--paginate',
+    'per_page=100',
+    'page=1',
   ]) {
     assert.ok(runsCall.includes(expected), `runs query must include ${expected}`);
   }
   assert.ok(
-    !runsCall.includes('status=success'),
-    'runs query must rely on local validation, not the lagging status index'
+    !runsCall.some(arg => arg.startsWith('head_sha=')),
+    'runs are listed once and indexed by head SHA, not queried per ancestor'
   );
+  assert.ok(!runsCall.includes('--paginate'), 'run pages are bounded and fetched explicitly');
   const jobsCall = ghCalls.find(args => args.some(arg => arg.includes('/jobs')));
   assert.ok(
     jobsCall.includes(
@@ -321,26 +408,22 @@ test('replaced push: a migration in a run cancelled before it started stays in t
   const { outcome, gitCalls } = evaluate({
     gitOptions: {
       chain: [HEAD, MID, OLD],
-      diffByBase: {
-        [MID]: 'docs/readme.md\0',
+      logByBase: {
         [OLD]: 'services/uts/migrations/0002_more.sql\0docs/readme.md\0',
       },
     },
-    ghOptions: {
-      runsBySha: {
-        [MID]: runsRow({ sha: MID, conclusion: 'cancelled' }),
-        [OLD]: runsRow({ sha: OLD }),
-      },
-      jobsOutputs: { [`${RUN_ID}:${ATTEMPT}`]: jobRow({ sha: OLD }) },
-    },
+    ghOptions: combineGh(
+      { runsRows: [runsRow({ sha: MID, conclusion: 'cancelled' })] },
+      verified(OLD, { id: '777' })
+    ),
     input: { beforeSha: MID },
   });
   assert.equal(outcome.runMigrate, true);
   assert.equal(outcome.baseSha, OLD);
   assert.match(outcome.reason, /services\/uts\/migrations\/0002_more\.sql/);
   assert.deepEqual(
-    gitCalls.find(args => args[0] === 'diff'),
-    ['diff', '-z', '--no-renames', '--name-only', OLD, HEAD]
+    gitCalls.find(args => args[0] === 'log'),
+    LOG_ARGS(OLD)
   );
 });
 
@@ -348,18 +431,15 @@ test('a run that failed before the migration job does not block a clean whole ra
   const { outcome } = evaluate({
     gitOptions: {
       chain: [HEAD, MID, OLD],
-      diffByBase: { [OLD]: 'docs/readme.md\0apps/web/src/page.tsx\0' },
+      logByBase: { [OLD]: 'docs/readme.md\0apps/web/src/page.tsx\0' },
     },
-    ghOptions: {
-      runsBySha: {
-        [MID]: runsRow({ sha: MID, conclusion: 'failure' }),
-        [OLD]: runsRow({ sha: OLD, id: '777' }),
+    ghOptions: combineGh(
+      {
+        runsRows: [runsRow({ sha: MID, conclusion: 'failure' })],
+        jobsByRun: { [`${RUN_ID}:${ATTEMPT}`]: jobRow({ sha: MID, conclusion: 'failure' }) },
       },
-      jobsOutputs: {
-        [`${RUN_ID}:${ATTEMPT}`]: jobRow({ sha: MID, conclusion: 'failure' }),
-        [`777:${ATTEMPT}`]: jobRow({ sha: OLD }),
-      },
-    },
+      verified(OLD, { id: '777' })
+    ),
     input: { beforeSha: MID },
   });
   assert.equal(outcome.runMigrate, false);
@@ -368,8 +448,8 @@ test('a run that failed before the migration job does not block a clean whole ra
 
 test('a successful migration job in an overall-failed run is a verified base', () => {
   const { outcome } = evaluate({
-    gitOptions: { diffOutput: 'docs/readme.md\0' },
-    ghOptions: verifiedGh(BEFORE, { conclusion: 'failure' }),
+    gitOptions: { logOutput: 'docs/readme.md\0' },
+    ghOptions: verified(BEFORE, { conclusion: 'failure' }),
   });
   assert.equal(outcome.runMigrate, false);
   assert.equal(outcome.baseSha, BEFORE);
@@ -379,19 +459,18 @@ test('rerun: only the exact latest attempt can verify a base', () => {
   const { outcome, ghCalls } = evaluate({
     gitOptions: {
       chain: [HEAD, MID, OLD],
-      diffByBase: { [OLD]: 'services/uts/scripts/migrate.ts\0' },
+      logByBase: { [OLD]: 'services/uts/scripts/migrate.ts\0' },
     },
-    ghOptions: {
-      runsBySha: {
-        [MID]: runsRow({ sha: MID, attempt: '2' }),
-        [OLD]: runsRow({ sha: OLD, id: '777' }),
+    ghOptions: combineGh(
+      {
+        runsRows: [runsRow({ sha: MID, attempt: '2' })],
+        jobsByRun: {
+          [`${RUN_ID}:1`]: jobRow({ sha: MID }),
+          [`${RUN_ID}:2`]: jobRow({ sha: MID, conclusion: 'failure' }),
+        },
       },
-      jobsOutputs: {
-        [`${RUN_ID}:1`]: jobRow({ sha: MID }),
-        [`${RUN_ID}:2`]: jobRow({ sha: MID, conclusion: 'failure' }),
-        [`777:${ATTEMPT}`]: jobRow({ sha: OLD }),
-      },
-    },
+      verified(OLD, { id: '777' })
+    ),
     input: { beforeSha: MID },
   });
   assert.equal(outcome.runMigrate, true);
@@ -404,18 +483,15 @@ test('rerun: only the exact latest attempt can verify a base', () => {
 
 test('the candidate head itself is never its own base', () => {
   const { outcome, ghCalls } = evaluate({
-    ghOptions: {
-      runsBySha: { [HEAD]: runsRow({ sha: HEAD }) },
-      jobsOutputs: { [`${RUN_ID}:${ATTEMPT}`]: jobRow({ sha: HEAD }) },
-    },
+    ghOptions: verified(HEAD),
   });
   assert.equal(outcome.runMigrate, true);
-  assert.ok(!ghCalls.some(args => args.includes(`head_sha=${HEAD}`)));
+  assert.ok(!ghCalls.some(args => args.some(arg => arg.includes('/jobs'))));
 });
 
 test('a skipped migration job never verifies a base', () => {
   const { outcome } = evaluate({
-    ghOptions: verifiedGh(BEFORE, {}, { conclusion: 'skipped' }),
+    ghOptions: verified(BEFORE, {}, { conclusion: 'skipped' }),
   });
   assert.equal(outcome.runMigrate, true);
   assert.match(outcome.reason, /verification required/);
@@ -423,14 +499,14 @@ test('a skipped migration job never verifies a base', () => {
 
 test('non-ASCII, quoted, and newline-containing paths are parsed with -z delimiter', () => {
   const { outcome } = evaluate({
-    gitOptions: { diffOutput: 'docs/café "notes"\nline2.md\0docs/另一份.md\0' },
-    ghOptions: verifiedGh(),
+    gitOptions: { logOutput: 'docs/café "notes"\nline2.md\0docs/另一份.md\0' },
+    ghOptions: verified(),
   });
   assert.equal(outcome.runMigrate, false);
 
   const changed = evaluate({
-    gitOptions: { diffOutput: 'docs/café "notes".md\0services/uts/migrations/0001_café "x".sql\0' },
-    ghOptions: verifiedGh(),
+    gitOptions: { logOutput: 'docs/café "notes".md\0services/uts/migrations/0001_café "x".sql\0' },
+    ghOptions: verified(),
   });
   assert.equal(changed.outcome.runMigrate, true);
   assert.match(changed.outcome.reason, /UTS migration input changed/);
@@ -438,32 +514,21 @@ test('non-ASCII, quoted, and newline-containing paths are parsed with -z delimit
 
 test('missing or non-canonical runs never verify a base', () => {
   const cases = [
-    { label: 'no runs', runsBySha: {} },
-    {
-      label: 'in progress',
-      runsBySha: { [BEFORE]: runsRow({ status: 'in_progress', conclusion: '' }) },
-    },
-    { label: 'not main branch', runsBySha: { [BEFORE]: runsRow({ branch: 'feature' }) } },
-    { label: 'not push event', runsBySha: { [BEFORE]: runsRow({ event: 'workflow_dispatch' }) } },
-    { label: 'different head sha', runsBySha: { [BEFORE]: runsRow({ sha: OTHER }) } },
-    { label: 'wrong workflow id', runsBySha: { [BEFORE]: runsRow({ workflowId: '123' }) } },
-    {
-      label: 'wrong workflow path',
-      runsBySha: { [BEFORE]: runsRow({ path: '.github/workflows/other.yml' }) },
-    },
-    { label: 'wrong repository', runsBySha: { [BEFORE]: runsRow({ repository: 'Other/cloud' }) } },
-    {
-      label: 'wrong head repository',
-      runsBySha: { [BEFORE]: runsRow({ headRepository: 'Fork/cloud' }) },
-    },
-    { label: 'non-numeric run id', runsBySha: { [BEFORE]: runsRow({ id: 'abc' }) } },
-    { label: 'non-numeric attempt', runsBySha: { [BEFORE]: runsRow({ attempt: 'x' }) } },
+    { label: 'no runs', runsRows: [] },
+    { label: 'in progress', runsRows: [runsRow({ status: 'in_progress', conclusion: '' })] },
+    { label: 'not main branch', runsRows: [runsRow({ branch: 'feature' })] },
+    { label: 'not push event', runsRows: [runsRow({ event: 'workflow_dispatch' })] },
+    { label: 'different head sha', runsRows: [runsRow({ sha: OTHER })] },
+    { label: 'wrong workflow id', runsRows: [runsRow({ workflowId: '123' })] },
+    { label: 'wrong workflow path', runsRows: [runsRow({ path: '.github/workflows/other.yml' })] },
+    { label: 'wrong repository', runsRows: [runsRow({ repository: 'Other/cloud' })] },
+    { label: 'wrong head repository', runsRows: [runsRow({ headRepository: 'Fork/cloud' })] },
   ];
   for (const testCase of cases) {
     const { outcome } = evaluate({
       ghOptions: {
-        runsBySha: testCase.runsBySha,
-        jobsOutputs: { [`${RUN_ID}:${ATTEMPT}`]: jobRow(), [`abc:x`]: jobRow() },
+        runsRows: testCase.runsRows,
+        jobsByRun: { [`${RUN_ID}:${ATTEMPT}`]: jobRow() },
       },
     });
     assert.equal(outcome.runMigrate, true, testCase.label);
@@ -475,7 +540,11 @@ test('a run without exactly one completed successful migrate job never verifies 
   const cases = [
     { label: 'no jobs', output: '' },
     { label: 'job failed', output: jobRow({ conclusion: 'failure' }) },
-    { label: 'job in progress', output: jobRow({ status: 'in_progress' }) },
+    { label: 'job skipped', output: jobRow({ conclusion: 'skipped' }) },
+    { label: 'job cancelled', output: jobRow({ conclusion: 'cancelled' }) },
+    { label: 'job neutral', output: jobRow({ conclusion: 'neutral' }) },
+    { label: 'job timed out', output: jobRow({ conclusion: 'timed_out' }) },
+    { label: 'job in progress', output: jobRow({ status: 'in_progress', conclusion: '' }) },
     { label: 'wrong job name', output: jobRow({ name: 'uts-migrations / build' }) },
     { label: 'job wrong head sha', output: jobRow({ sha: OTHER }) },
     { label: 'duplicate migrate jobs', output: jobRow() + jobRow() },
@@ -483,8 +552,8 @@ test('a run without exactly one completed successful migrate job never verifies 
   for (const testCase of cases) {
     const { outcome } = evaluate({
       ghOptions: {
-        runsBySha: { [BEFORE]: runsRow() },
-        jobsOutputs: { [`${RUN_ID}:${ATTEMPT}`]: testCase.output },
+        runsRows: [runsRow()],
+        jobsByRun: { [`${RUN_ID}:${ATTEMPT}`]: testCase.output },
       },
     });
     assert.equal(outcome.runMigrate, true, testCase.label);
@@ -496,7 +565,7 @@ test('gh api errors and malformed responses fail closed', () => {
   for (const [label, ghOptions] of [
     ['workflow lookup error', { throwOn: 'workflow' }],
     ['runs error', { throwOn: 'runs' }],
-    ['jobs error', { ...verifiedGh(), throwOn: 'jobs' }],
+    ['jobs error', { ...verified(), throwOn: 'jobs' }],
     [
       'inactive workflow',
       { workflowOutput: `${WORKFLOW_ID}\t.github/workflows/ci.yml\tdisabled_manually\n` },
@@ -506,20 +575,70 @@ test('gh api errors and malformed responses fail closed', () => {
       { workflowOutput: `${WORKFLOW_ID}\t.github/workflows/other.yml\tactive\n` },
     ],
     ['malformed workflow row', { workflowOutput: 'bad\trow\n' }],
-    ['malformed runs row', { runsBySha: { [BEFORE]: 'bad\trow\n' } }],
+    ['malformed runs row', { runsRows: ['bad\trow\n'] }],
+    ['non-numeric run id', { runsRows: [runsRow({ id: 'abc' })] }],
+    ['non-numeric attempt', { runsRows: [runsRow({ attempt: 'x' })] }],
+    ['unknown run conclusion', { runsRows: [runsRow({ conclusion: 'weird' })] }],
+    ['unknown run status', { runsRows: [runsRow({ status: 'exploded', conclusion: '' })] }],
     [
       'malformed jobs row',
+      { runsRows: [runsRow()], jobsByRun: { [`${RUN_ID}:${ATTEMPT}`]: 'only\tthree\n' } },
+    ],
+    [
+      'incomplete jobs page (total exceeds returned rows)',
       {
-        runsBySha: { [BEFORE]: runsRow() },
-        jobsOutputs: { [`${RUN_ID}:${ATTEMPT}`]: 'only\tthree\n' },
+        runsRows: [runsRow()],
+        jobsByRun: { [`${RUN_ID}:${ATTEMPT}`]: jobRow() },
+        jobsTotalByRun: { [`${RUN_ID}:${ATTEMPT}`]: 2 },
       },
     ],
+    [
+      'incomplete runs page (total exceeds returned rows)',
+      {
+        rawRunsPages: [`__total__\t2\n${runsRow()}`],
+        jobsByRun: { [`${RUN_ID}:${ATTEMPT}`]: jobRow() },
+      },
+    ],
+    ['empty runs response', { rawRunsPages: [''] }],
   ]) {
     const { outcome, gitCalls } = evaluate({ ghOptions });
     assert.equal(outcome.runMigrate, true, label);
     assert.match(outcome.reason, /verification required/, label);
-    assert.ok(!gitCalls.some(args => args[0] === 'diff'), label);
+    assert.ok(!gitCalls.some(args => args[0] === 'log'), label);
   }
+});
+
+test('a failing nearer lookup never falls back to an older verified base', () => {
+  const cleanRange = {
+    chain: [HEAD, MID, OLD],
+    logByBase: { [OLD]: 'docs/readme.md\0', [MID]: 'docs/readme.md\0' },
+  };
+  const jobsThrow = evaluate({
+    gitOptions: cleanRange,
+    ghOptions: combineGh(
+      { runsRows: [runsRow({ sha: MID, id: '555' })] },
+      verified(OLD, { id: '777' }),
+      { throwOnRunJobs: '555' }
+    ),
+    input: { beforeSha: MID },
+  });
+  assert.equal(jobsThrow.outcome.runMigrate, true);
+  assert.match(jobsThrow.outcome.reason, /indeterminate; verification required/);
+  assert.ok(!jobsThrow.gitCalls.some(args => args[0] === 'log'));
+
+  const malformedJobs = evaluate({
+    gitOptions: cleanRange,
+    ghOptions: combineGh(
+      {
+        runsRows: [runsRow({ sha: MID, id: '555' })],
+        jobsByRun: { [`555:${ATTEMPT}`]: 'only\tthree\n' },
+      },
+      verified(OLD, { id: '777' })
+    ),
+    input: { beforeSha: MID },
+  });
+  assert.equal(malformedJobs.outcome.runMigrate, true);
+  assert.match(malformedJobs.outcome.reason, /indeterminate; verification required/);
 });
 
 test('paginated candidate runs: a later matching run with a successful job verifies the base', () => {
@@ -527,10 +646,8 @@ test('paginated candidate runs: a later matching run with a successful job verif
   const secondAttempt = '2';
   const { outcome, ghCalls } = evaluate({
     ghOptions: {
-      runsBySha: {
-        [BEFORE]: runsRow() + runsRow({ id: secondRunId, attempt: secondAttempt }),
-      },
-      jobsOutputs: {
+      runsRows: [runsRow(), runsRow({ id: secondRunId, attempt: secondAttempt })],
+      jobsByRun: {
         [`${RUN_ID}:${ATTEMPT}`]: jobRow({ conclusion: 'failure' }),
         [`${secondRunId}:${secondAttempt}`]: jobRow(),
       },
@@ -542,21 +659,70 @@ test('paginated candidate runs: a later matching run with a successful job verif
   assert.equal(jobQueries.length, 2);
 });
 
-test('the search is bounded and never truncates the examined range to an unverified base', () => {
+test('the run listing is bounded to three pages and jobs are read only for indexed ancestors', () => {
+  const filler = Array.from({ length: 250 }, (_, index) =>
+    runsRow({ id: String(10_000 + index), sha: (index + 4096).toString(16).padStart(40, '0') })
+  );
+  const { outcome, ghCalls } = evaluate({
+    gitOptions: { chain: [HEAD, BEFORE, OLD], logOutput: 'docs/readme.md\0' },
+    ghOptions: combineGh({ runsRows: filler }, verified(BEFORE)),
+    input: { beforeSha: BEFORE },
+  });
+  assert.equal(outcome.runMigrate, false);
+  const pageCalls = ghCalls.filter(args => args.some(arg => arg.endsWith('/runs')));
+  assert.equal(pageCalls.length, 3);
+  const jobCalls = ghCalls.filter(args => args.some(arg => arg.includes('/jobs')));
+  assert.equal(jobCalls.length, 1, 'jobs are read only for the nearest indexed ancestor');
+});
+
+test('cumulative lookup latency stops at the total deadline with verification required', () => {
+  const mids = Array.from({ length: 8 }, (_, index) =>
+    (index + 8192).toString(16).padStart(40, '0')
+  );
+  const parts = mids.map((sha, index) => ({
+    runsRows: [runsRow({ sha, id: String(20_000 + index), conclusion: 'failure' })],
+    jobsByRun: {
+      [`${20_000 + index}:${ATTEMPT}`]: jobRow({ sha, conclusion: 'failure' }),
+    },
+  }));
+  const { outcome, ghCalls, clock } = evaluate({
+    gitOptions: { chain: [HEAD, ...mids, OLD], logOutput: 'docs/readme.md\0' },
+    ghOptions: combineGh(...parts, verified(OLD, { id: '777' }), { latencyMs: 10_000 }),
+    input: { beforeSha: mids[0] },
+  });
+  assert.equal(outcome.runMigrate, true);
+  assert.match(outcome.reason, /indeterminate; verification required/);
+  assert.ok(clock.t <= LOOKUP_DEADLINE_MS, `clock ${clock.t} must stay within the deadline`);
+  assert.ok(
+    !ghCalls.some(args => args.some(arg => arg.includes('/runs/777/'))),
+    'the verified older base is never reached once the deadline is spent'
+  );
+});
+
+test('a single lookup exceeding the per-call timeout fails closed', () => {
+  const { outcome, ghCalls } = evaluate({
+    ghOptions: { ...verified(), latencyMs: 25_000 },
+  });
+  assert.equal(outcome.runMigrate, true);
+  assert.match(outcome.reason, /indeterminate; verification required/);
+  assert.equal(ghCalls.length, 1);
+});
+
+test('the ancestor search is bounded and never truncates the examined range to an unverified base', () => {
   const chain = Array.from({ length: MAX_BASE_SEARCH_ANCESTORS + 12 }, (_, index) =>
     (index + 1).toString(16).padStart(40, '0')
   );
   const beyondBound = chain[MAX_BASE_SEARCH_ANCESTORS + 5];
   const { outcome, gitCalls, ghCalls } = evaluate({
     gitOptions: { chain },
-    ghOptions: verifiedGh(beyondBound),
+    ghOptions: verified(beyondBound),
     input: { beforeSha: chain[1], headSha: chain[0] },
   });
   assert.equal(outcome.runMigrate, true);
   assert.match(outcome.reason, /verification required/);
-  assert.ok(!gitCalls.some(args => args[0] === 'diff'));
-  const runsQueries = ghCalls.filter(args => args.some(arg => arg.endsWith('/runs')));
-  assert.equal(runsQueries.length, MAX_BASE_SEARCH_ANCESTORS);
+  assert.ok(!gitCalls.some(args => args[0] === 'log'));
+  const jobQueries = ghCalls.filter(args => args.some(arg => arg.includes('/jobs')));
+  assert.equal(jobQueries.length, 0, 'the beyond-bound ancestor is never examined');
 });
 
 test('a verified base far behind the candidate examines the whole first-parent range', () => {
@@ -567,59 +733,117 @@ test('a verified base far behind the candidate examines the whole first-parent r
   const { outcome, gitCalls } = evaluate({
     gitOptions: {
       chain,
-      diffByBase: { [base]: 'packages/sts-contracts/src/index.ts\0' },
+      logByBase: { [base]: 'packages/sts-contracts/src/index.ts\0' },
     },
-    ghOptions: verifiedGh(base),
+    ghOptions: verified(base),
     input: { beforeSha: chain[1], headSha: chain[0] },
   });
   assert.equal(outcome.runMigrate, true);
   assert.equal(outcome.baseSha, base);
   assert.deepEqual(
-    gitCalls.find(args => args[0] === 'diff'),
-    ['diff', '-z', '--no-renames', '--name-only', base, chain[0]]
+    gitCalls.find(args => args[0] === 'log'),
+    [
+      'log',
+      '-z',
+      '--first-parent',
+      '-m',
+      '--no-renames',
+      '--name-only',
+      '--format=',
+      `${base}..${chain[0]}`,
+    ]
   );
 });
+
+function initRepo(dir) {
+  const git = args => execFileSync('git', args, { cwd: dir, encoding: 'utf8' }).trim();
+  git(['init', '--initial-branch=main']);
+  git(['config', 'user.email', 'fixture@example.invalid']);
+  git(['config', 'user.name', 'Fixture']);
+  return git;
+}
+
+function commitFile(git, dir, path, contents, message) {
+  const absolute = join(dir, path);
+  mkdirSync(dirname(absolute), { recursive: true });
+  writeFileSync(absolute, contents);
+  git(['add', path]);
+  git(['commit', '-m', message]);
+  return git(['rev-parse', 'HEAD']);
+}
 
 test('real git: only first-parent ancestors can become the base', () => {
   const dir = mkdtempSync(join(tmpdir(), 'uts-migration-range-'));
   try {
-    const git = args => execFileSync('git', args, { cwd: dir, encoding: 'utf8' }).trim();
-    git(['init', '--initial-branch=main']);
-    git(['config', 'user.email', 'fixture@example.invalid']);
-    git(['config', 'user.name', 'Fixture']);
-    writeFileSync(join(dir, 'a.txt'), 'a\n');
-    git(['add', 'a.txt']);
-    git(['commit', '-m', 'base']);
-    const base = git(['rev-parse', 'HEAD']);
+    const git = initRepo(dir);
+    const base = commitFile(git, dir, 'a.txt', 'a\n', 'base');
     git(['switch', '-c', 'side']);
-    writeFileSync(join(dir, 'side.txt'), 'side\n');
-    git(['add', 'side.txt']);
-    git(['commit', '-m', 'side']);
-    const side = git(['rev-parse', 'HEAD']);
+    const side = commitFile(git, dir, 'side.txt', 'side\n', 'side');
     git(['switch', 'main']);
-    writeFileSync(join(dir, 'b.txt'), 'b\n');
-    git(['add', 'b.txt']);
-    git(['commit', '-m', 'main work']);
+    commitFile(git, dir, 'b.txt', 'b\n', 'main work');
     git(['merge', '--no-ff', '-m', 'merge side', 'side']);
     const head = git(['rev-parse', 'HEAD']);
     const before = git(['rev-parse', 'HEAD^']);
 
-    const { gh } = makeGh({
-      runsBySha: {
-        [side]: runsRow({ sha: side }),
-        [base]: runsRow({ sha: base, id: '777' }),
-      },
-      jobsOutputs: {
-        [`${RUN_ID}:${ATTEMPT}`]: jobRow({ sha: side }),
-        [`777:${ATTEMPT}`]: jobRow({ sha: base }),
-      },
-    });
+    const { gh } = makeGh(
+      combineGh(
+        {
+          runsRows: [runsRow({ sha: side })],
+          jobsByRun: { [`${RUN_ID}:${ATTEMPT}`]: jobRow({ sha: side }) },
+        },
+        verified(base, { id: '777' })
+      )
+    );
     const outcome = checkUtsMigrationsNeeded(
       baseInput({ beforeSha: before, headSha: head, cwd: dir }),
       { gh }
     );
     assert.equal(outcome.runMigrate, false);
     assert.equal(outcome.baseSha, base);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('real git: a migration added and then reverted inside the range runs the launcher', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'uts-migration-revert-'));
+  try {
+    const git = initRepo(dir);
+    const base = commitFile(git, dir, 'a.txt', 'a\n', 'base');
+    const mid = commitFile(git, dir, 'services/uts/drizzle/0001_m.sql', 'select 1;\n', 'migration');
+    git(['revert', '--no-edit', 'HEAD']);
+    const head = git(['rev-parse', 'HEAD']);
+
+    const variants = [
+      [
+        'B still in progress',
+        combineGh(
+          { runsRows: [runsRow({ sha: mid, id: '555', status: 'in_progress', conclusion: '' })] },
+          verified(base, { id: '777' })
+        ),
+      ],
+      [
+        'B failed after applying',
+        combineGh(
+          {
+            runsRows: [runsRow({ sha: mid, id: '555', conclusion: 'failure' })],
+            jobsByRun: { [`555:${ATTEMPT}`]: jobRow({ sha: mid, conclusion: 'failure' }) },
+          },
+          verified(base, { id: '777' })
+        ),
+      ],
+      ['only A verified, no B run at all', verified(base, { id: '777' })],
+    ];
+    for (const [label, ghOptions] of variants) {
+      const { gh } = makeGh(ghOptions);
+      const outcome = checkUtsMigrationsNeeded(
+        baseInput({ beforeSha: mid, headSha: head, cwd: dir }),
+        { gh }
+      );
+      assert.equal(outcome.runMigrate, true, label);
+      assert.equal(outcome.baseSha, base, label);
+      assert.match(outcome.reason, /services\/uts\/drizzle\/0001_m\.sql/, label);
+    }
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }

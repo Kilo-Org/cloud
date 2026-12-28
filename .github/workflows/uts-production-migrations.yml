@@ -38,7 +38,6 @@ jobs:
       actions: read
     outputs:
       run_migrate: ${{ steps.detect.outputs.run_migrate }}
-      migration_base_sha: ${{ steps.detect.outputs.base_sha }}
     steps:
       - uses: useblacksmith/checkout@75c49b6ed30ce59336e9252425796cfcfac155f8 # v1.8.3
         with:

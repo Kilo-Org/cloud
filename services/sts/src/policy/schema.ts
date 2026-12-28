@@ -113,6 +113,7 @@ export const GITHUB_PRODUCTION_REF_EXCEPTIONS = [
     environment: 'automation',
     refs: ['refs/heads/v2'],
     requireRefProtected: true,
+    directWorkflow: true,
     jobWorkflowRefs: ['Kilo-Org/kilocode/.github/workflows/kilo-v2.yml@refs/heads/v2'],
     events: ['push'],
     environments: ['production'],
@@ -554,6 +555,8 @@ type PinnedPolicy = {
   refs: readonly string[];
   /** Absent: `identity.requireRefProtected` is not pinned. */
   requireRefProtected?: true;
+  /** Absent: `identity.directWorkflow` is not pinned. */
+  directWorkflow?: true;
   /** Absent: `identity.legacySubject` must be absent. */
   legacySubject?: true;
   jobWorkflowRefs: readonly string[];
@@ -577,6 +580,7 @@ function matchesPin(policy: Policy, identity: GithubIdentity, pin: PinnedPolicy)
     sameList(identity.refs, pin.refs) &&
     (pin.requireRefProtected === undefined ||
       identity.requireRefProtected === pin.requireRefProtected) &&
+    (pin.directWorkflow === undefined || identity.directWorkflow === pin.directWorkflow) &&
     identity.legacySubject === pin.legacySubject &&
     sameList(identity.jobWorkflowRefs, pin.jobWorkflowRefs) &&
     sameList(identity.events, pin.events) &&

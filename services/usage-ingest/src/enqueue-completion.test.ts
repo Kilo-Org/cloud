@@ -130,6 +130,7 @@ describe('enqueue completion observed while the send is still pending', () => {
       event: 'usage_ingest_enqueue_observed',
       usage_id: usage.core.id,
       outcome: 'unavailable',
+      error_name: 'Error',
     });
     expect(JSON.stringify(observed)).not.toContain('secret queue failure');
   });

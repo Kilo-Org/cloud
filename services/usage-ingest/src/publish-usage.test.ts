@@ -51,7 +51,7 @@ describe('production ingress timing', () => {
       usage_id: usage.core.id,
       outcome: fail ? 'unavailable' : 'accepted',
       ...(fail
-        ? {}
+        ? { error_name: 'Error' }
         : {
             publisher_entry_at_ms: expect.any(Number),
             before_send_at_ms: expect.any(Number),
@@ -320,45 +320,84 @@ describe('trace context propagation', () => {
     });
   });
 
+  const SECRET_ENQUEUE_ERROR = 'secret queue failure details';
+
   it.each([
     {
       name: 'rejects asynchronously',
-      createSend: () => vi.fn().mockRejectedValue(new Error('queue')),
+      failure: 'async',
+      errorName: 'TypeError',
+      createSend: () => vi.fn().mockRejectedValue(new TypeError(SECRET_ENQUEUE_ERROR)),
     },
     {
       name: 'throws synchronously',
+      failure: 'sync',
+      errorName: 'RangeError',
       createSend: () =>
         vi.fn(() => {
-          throw new Error('queue');
+          throw new RangeError(SECRET_ENQUEUE_ERROR);
         }),
     },
-  ])('logs trace_id when the queue send $name', async ({ createSend }) => {
-    const info = vi.spyOn(console, 'info').mockImplementation(() => {});
-    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
-    const send = createSend();
-    const env = {
-      STS_ENVIRONMENT: 'development',
-      USAGE_INGEST_PUBLISH_SECRET: 'secret',
-      USAGE_INGEST_QUEUE: { send },
-    } as unknown as Env;
+  ])(
+    'logs bounded error attribution and trace_id when the queue send $name',
+    async ({ failure, errorName: expectedErrorName, createSend }) => {
+      for (const withContext of [false, true]) {
+        const info = vi.spyOn(console, 'info').mockImplementation(() => {});
+        const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+        const send = createSend();
+        const env = {
+          STS_ENVIRONMENT: 'development',
+          USAGE_INGEST_PUBLISH_SECRET: 'secret',
+          USAGE_INGEST_QUEUE: { send },
+        } as unknown as Env;
+        const registered: Promise<unknown>[] = [];
+        const ctx = withContext
+          ? ({
+              waitUntil: vi.fn((promise: Promise<unknown>) => {
+                registered.push(Promise.resolve(promise));
+              }),
+              passThroughOnException: vi.fn(),
+            } as unknown as ExecutionContext)
+          : undefined;
 
-    const response = await handleFetch(
-      requestWithHeaders({ traceparent: TRACEPARENT, tracestate: TRACESTATE }),
-      env
-    );
+        const response = await handleFetch(
+          requestWithHeaders({ traceparent: TRACEPARENT, tracestate: TRACESTATE }),
+          env,
+          ctx
+        );
+        await Promise.all(registered);
 
-    expect(response.status).toBe(503);
-    expect(send).toHaveBeenCalledTimes(1);
-    const infoLogs = parseLogs(info);
-    const warnLogs = parseLogs(warn);
-    expect(infoLogs.find(log => log.event === 'usage_ingest_enqueue_start')).toMatchObject({
-      trace_id: TRACE_ID,
-    });
-    expect(warnLogs.find(log => log.event === 'usage_ingest_enqueue')).toMatchObject({
-      outcome: 'unavailable',
-      trace_id: TRACE_ID,
-    });
-  });
+        expect(response.status).toBe(503);
+        expect(send).toHaveBeenCalledTimes(1);
+        const infoLogs = parseLogs(info);
+        const warnLogs = parseLogs(warn);
+        expect(infoLogs.find(log => log.event === 'usage_ingest_enqueue_start')).toMatchObject({
+          trace_id: TRACE_ID,
+        });
+        expect(warnLogs.find(log => log.event === 'usage_ingest_enqueue')).toMatchObject({
+          outcome: 'unavailable',
+          error_name: expectedErrorName,
+          trace_id: TRACE_ID,
+          send_duration_ms: expect.any(Number),
+        });
+        const observed = warnLogs.filter(log => log.event === 'usage_ingest_enqueue_observed');
+        if (failure === 'async' && withContext) {
+          expect(observed).toMatchObject([
+            {
+              outcome: 'unavailable',
+              error_name: expectedErrorName,
+              trace_id: TRACE_ID,
+              send_duration_ms: expect.any(Number),
+            },
+          ]);
+        } else {
+          expect(observed).toEqual([]);
+        }
+        expect(JSON.stringify([...infoLogs, ...warnLogs])).not.toContain(SECRET_ENQUEUE_ERROR);
+        vi.restoreAllMocks();
+      }
+    }
+  );
 
   it('drops the whole context for a malformed traceparent', async () => {
     const info = vi.spyOn(console, 'info').mockImplementation(() => {});

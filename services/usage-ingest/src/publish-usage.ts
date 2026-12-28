@@ -148,15 +148,21 @@ async function handlePublishUsage(
 type StartedSend = {
   pending: Promise<unknown>;
   sendStartedAt: number;
-  accepted: Promise<boolean>;
+  accepted: Promise<string | undefined>;
   traceId?: string;
 };
 
-function logEnqueueUnavailable(usageId: string, sendStartedAt: number, traceId?: string): void {
+function logEnqueueUnavailable(
+  usageId: string,
+  sendStartedAt: number,
+  errorNameValue: string,
+  traceId?: string
+): void {
   logSafely('warn', () => ({
     event: 'usage_ingest_enqueue',
     usage_id: usageId,
     outcome: 'unavailable',
+    error_name: errorNameValue,
     after_send_at_ms: Date.now(),
     send_duration_ms: Math.round(performance.now() - sendStartedAt),
     ...(traceId === undefined ? {} : { trace_id: traceId }),
@@ -186,8 +192,8 @@ function startSend(
     pending = env.USAGE_INGEST_QUEUE.send(usage satisfies LlmUsageQueueMessage, {
       contentType: 'json',
     });
-  } catch {
-    logEnqueueUnavailable(usage.core.id, sendStartedAt, traceId);
+  } catch (error) {
+    logEnqueueUnavailable(usage.core.id, sendStartedAt, errorName(error), traceId);
     return errorResponse('Queue unavailable', 503);
   }
   const usageId = usage.core.id;
@@ -204,18 +210,21 @@ function startSend(
         ...(traceId === undefined ? {} : { trace_id: traceId }),
         ...queueMetrics(response),
       }));
-      return true;
+      return undefined;
     },
-    () => {
+    (error: unknown) => {
+      const name = errorName(error);
       if (ctx) {
         logSafely('warn', () => ({
           event: 'usage_ingest_enqueue_observed',
           usage_id: usageId,
           outcome: 'unavailable',
+          error_name: name,
           send_duration_ms: Math.round(performance.now() - sendStartedAt),
+          ...(traceId === undefined ? {} : { trace_id: traceId }),
         }));
       }
-      return false;
+      return name;
     }
   );
   if (ctx) {
@@ -233,8 +242,9 @@ function startSend(
 }
 
 async function finishSend(send: StartedSend, usageId: string): Promise<Response> {
-  if (await send.accepted) return new Response(null, { status: 202 });
-  logEnqueueUnavailable(usageId, send.sendStartedAt, send.traceId);
+  const failureName = await send.accepted;
+  if (failureName === undefined) return new Response(null, { status: 202 });
+  logEnqueueUnavailable(usageId, send.sendStartedAt, failureName, send.traceId);
   return errorResponse('Queue unavailable', 503);
 }
 

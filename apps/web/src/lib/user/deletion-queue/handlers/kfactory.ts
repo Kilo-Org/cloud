@@ -218,18 +218,10 @@ export const handleKfactoryData: DeletionHandler = async ({ request, step, conte
     const finalizedProgress = { ...progress };
     delete finalizedProgress.page_offset;
     delete finalizedProgress.scanned_count;
-    if (resumedOwnerIndex > 0) {
-      const totalDeleted = carriedDeleted + deletedCount;
-      if ((finalizedProgress.processed_count ?? 0) === 0 && totalDeleted === 0) {
-        return { kind: 'not_applicable' };
-      }
-      finalizedProgress.processed_count = (finalizedProgress.processed_count ?? 0) + totalDeleted;
-      return { kind: 'succeeded', progress: finalizedProgress };
-    }
-
+    const totalDeleted = carriedDeleted + deletedCount;
     if ((finalizedProgress.processed_count ?? 0) === 0) {
-      if (deletedCount === 0) return { kind: 'not_applicable' };
-      return { kind: 'succeeded', progress: incrementProcessed(finalizedProgress, deletedCount) };
+      if (totalDeleted === 0) return { kind: 'not_applicable' };
+      return { kind: 'succeeded', progress: incrementProcessed(finalizedProgress, totalDeleted) };
     }
     return { kind: 'succeeded', progress: finalizedProgress };
   } finally {

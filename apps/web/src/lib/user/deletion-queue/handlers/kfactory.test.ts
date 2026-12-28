@@ -443,6 +443,56 @@ describe('handleKfactoryData', () => {
     });
   });
 
+  it('keeps blob progress when resuming after a partial owner erasure', async () => {
+    const row = testRow(
+      'content',
+      '00000000-0000-4000-8000-000000000061',
+      '1970-01-01T00:00:00.000000Z'
+    );
+    const { store } = createStore();
+    kfactoryBlobStoreMock.mockResolvedValue(store);
+    listBatchMock.mockResolvedValueOnce({ rows: [row], lastCursor: testCursor(row) });
+    listBatchMock.mockResolvedValueOnce({ rows: [] });
+    countRowsMock.mockResolvedValue(1);
+    let remaining = 60_000;
+    eraseOwnerMock.mockImplementation(async (_db, ownerId) => {
+      if (ownerId === workspaceOwnerId) {
+        remaining = 0;
+        return 5;
+      }
+      return 7;
+    });
+
+    const first = await handleKfactoryData({
+      request: { user_id: 'synthetic-owner' } as UserDeletionRequest,
+      step: step({}),
+      context: handlerContext(() => remaining),
+    });
+
+    expect(first).toEqual({
+      kind: 'continue',
+      progress: { processed_count: 1, page_offset: 1, scanned_count: 5 },
+    });
+
+    const savedProgress = first.kind === 'continue' ? first.progress : undefined;
+    eraseOwnerMock.mockClear();
+    listBatchMock.mockClear();
+    countRowsMock.mockClear();
+
+    const resumed = await handleKfactoryData({
+      request: { user_id: 'synthetic-owner' } as UserDeletionRequest,
+      step: step(savedProgress ? { ...savedProgress } : {}),
+      context: handlerContext(),
+    });
+
+    expect(eraseOwnerMock).toHaveBeenCalledTimes(1);
+    expect(eraseOwnerMock).toHaveBeenCalledWith(fakeDb, legacyOwnerId);
+    expect(resumed).toEqual({
+      kind: 'succeeded',
+      progress: { processed_count: 1 },
+    });
+  });
+
   it('deletes legacy bare-owner blobs and rows alongside the Personal workspace', async () => {
     const legacyRow = testRow(
       'content',

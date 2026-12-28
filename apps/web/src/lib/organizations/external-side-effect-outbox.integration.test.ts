@@ -9,10 +9,13 @@ import {
   type ExternalSideEffectOutboxPayload,
   type ExternalSideEffectOutboxRow,
   type NewExternalSideEffectOutboxRow,
+  type WebhookTriggerErasureOutboxPayload,
 } from '@kilocode/db/schema';
 import {
   claimDueKFactoryOrganizationErasures,
   cleanupInviteEmailOutbox,
+  deleteWebhookTriggerErasure,
+  enqueueWebhookTriggerErasure,
   INVITE_EMAIL_OUTBOX_MAX_RETRY_BACKOFF_MS,
   INVITE_EMAIL_OUTBOX_STALE_SENDING_WINDOW_MS,
   rearmFailedKFactoryOrganizationErasures,
@@ -21,6 +24,7 @@ import {
   reclaimStaleKFactoryOrganizationErasures,
   reclaimStaleWebhookTriggerErasures,
   revokeInviteEmail,
+  webhookTriggerErasureOutboxId,
   type SideEffectOutboxDatabase,
 } from '@kilocode/db/external-side-effect-outbox';
 
@@ -1390,4 +1394,132 @@ describe('stale-reclaim-database-clock', () => {
       });
     }
   }
+});
+
+describe('webhook trigger erasure outbox merging', () => {
+  test('keeps an in-flight claim while merging new trigger work and fences its delete', async () => {
+    const rollback = new Error('rollback transaction');
+    try {
+      await db.transaction(async tx => {
+        const userId = randomUUID();
+        const firstPersonal = `personal-${randomUUID()}`;
+        const secondPersonal = `personal-${randomUUID()}`;
+        const firstPersonalRowId = randomUUID();
+        const secondPersonalRowId = randomUUID();
+        const firstOrganizationId = randomUUID();
+        const secondOrganizationId = randomUUID();
+        const sharedTriggerId = `org-${randomUUID()}`;
+        const firstOrganizationTrigger = {
+          triggerId: sharedTriggerId,
+          organizationId: firstOrganizationId,
+          rowId: randomUUID(),
+        };
+        const secondOrganizationTrigger = {
+          triggerId: sharedTriggerId,
+          organizationId: secondOrganizationId,
+          rowId: randomUUID(),
+        };
+        await enqueueWebhookTriggerErasure(tx, {
+          userId,
+          personalTriggerIds: [firstPersonal],
+          personalTriggerRowIds: { [firstPersonal]: firstPersonalRowId },
+          organizationTriggers: [firstOrganizationTrigger],
+          organizationCreatorDetach: {
+            organizationIds: [firstOrganizationId],
+            createdBefore: '2026-01-01T00:00:00.000Z',
+          },
+        });
+        const [claimed] = await tx
+          .update(external_side_effect_outbox)
+          .set({
+            status: 'sending',
+            attempts: 2,
+            claimed_at: CLAIMED_AT,
+            next_attempt_at: NEXT_ATTEMPT_AT,
+            last_error: 'previous attempt',
+          })
+          .where(
+            eq(external_side_effect_outbox.invitation_id, webhookTriggerErasureOutboxId(userId))
+          )
+          .returning();
+
+        await enqueueWebhookTriggerErasure(tx, {
+          userId,
+          personalTriggerIds: [secondPersonal],
+          personalTriggerRowIds: { [secondPersonal]: secondPersonalRowId },
+          organizationTriggers: [secondOrganizationTrigger],
+          organizationCreatorDetach: {
+            organizationIds: [secondOrganizationId],
+            createdBefore: '2026-01-02T00:00:00.000Z',
+          },
+        });
+
+        const [merged] = await tx
+          .select()
+          .from(external_side_effect_outbox)
+          .where(
+            eq(external_side_effect_outbox.invitation_id, webhookTriggerErasureOutboxId(userId))
+          );
+        const mergedData = merged!.payload as WebhookTriggerErasureOutboxPayload;
+        expect(merged).toMatchObject({
+          id: claimed!.id,
+          status: 'sending',
+          attempts: 2,
+          claimed_at: claimed!.claimed_at,
+          next_attempt_at: claimed!.next_attempt_at,
+          last_error: 'previous attempt',
+        });
+        expect(new Date(merged!.claimed_at!).toISOString()).toBe(CLAIMED_AT);
+        expect(new Date(merged!.next_attempt_at!).toISOString()).toBe(NEXT_ATTEMPT_AT);
+        expect([...mergedData.personalTriggerIds].sort()).toEqual(
+          [firstPersonal, secondPersonal].sort()
+        );
+        expect(mergedData.personalTriggerRowIds).toEqual({
+          [firstPersonal]: firstPersonalRowId,
+          [secondPersonal]: secondPersonalRowId,
+        });
+        const organizationSortKey = (entry: { organizationId: string; triggerId: string }) =>
+          `${entry.organizationId}:${entry.triggerId}`;
+        expect(
+          [...mergedData.organizationTriggers].sort((a, b) =>
+            organizationSortKey(a).localeCompare(organizationSortKey(b))
+          )
+        ).toEqual(
+          [firstOrganizationTrigger, secondOrganizationTrigger].sort((a, b) =>
+            organizationSortKey(a).localeCompare(organizationSortKey(b))
+          )
+        );
+        expect([...(mergedData.organizationCreatorDetach?.organizationIds ?? [])].sort()).toEqual(
+          [firstOrganizationId, secondOrganizationId].sort()
+        );
+        expect(mergedData.organizationCreatorDetach?.createdBefore).toBeDefined();
+        expect(new Date(mergedData.organizationCreatorDetach!.createdBefore).toISOString()).toBe(
+          '2026-01-02T00:00:00.000Z'
+        );
+
+        const staleDeleted = await deleteWebhookTriggerErasure(tx, userId, {
+          id: claimed!.id,
+          claimedAt: CLAIMED_AT,
+          expectedMarkerData: claimed!.payload as typeof mergedData,
+        });
+        expect(staleDeleted).toBe(false);
+        const wrongClaimDeleted = await deleteWebhookTriggerErasure(tx, userId, {
+          id: claimed!.id,
+          claimedAt: '2025-01-05T00:00:00.000Z',
+          expectedMarkerData: mergedData,
+        });
+        expect(wrongClaimDeleted).toBe(false);
+        const deleted = await deleteWebhookTriggerErasure(tx, userId, {
+          id: claimed!.id,
+          claimedAt: CLAIMED_AT,
+          expectedMarkerData: mergedData,
+        });
+        expect(deleted).toBe(true);
+
+        throw rollback;
+      });
+    } catch (error) {
+      if (error !== rollback) throw error;
+    }
+  });
 });

@@ -14913,10 +14913,36 @@ export type BotIdentityLinkPurgeOutboxPayload = {
   userId: string;
 };
 
+export type WebhookTriggerErasureOrganizationTrigger = {
+  triggerId: string;
+  organizationId: string;
+  /** Registry row this cleanup belongs to; absent on markers enqueued before row tracking. */
+  rowId?: string;
+  /**
+   * Profile detached from the registry row when this cleanup was enqueued.
+   * Worker cleanup only clears this profile while the live row still has no profile.
+   */
+  clearedProfileId?: string;
+  /** Remove the worker trigger instead of retaining it with its creator profile detached. */
+  deleteTrigger?: boolean;
+};
+
+export type WebhookTriggerErasureCreatorDetach = {
+  organizationIds: string[];
+  createdBefore: string;
+};
+
 export type WebhookTriggerErasureOutboxPayload = {
   userId: string;
   personalTriggerIds: string[];
-  organizationTriggers: { triggerId: string; organizationId: string }[];
+  /**
+   * Registry row id captured with a personal trigger cleanup. Worker deletion is
+   * fenced on it so a recreated trigger with the same id keeps its own storage.
+   */
+  personalTriggerRowIds?: Record<string, string>;
+  organizationTriggers: WebhookTriggerErasureOrganizationTrigger[];
+  /** Organization triggers created before the cutoff that still execute as `userId`. */
+  organizationCreatorDetach?: WebhookTriggerErasureCreatorDetach;
 };
 
 export type KFactoryOrganizationErasureOutboxPayload = {

@@ -5063,7 +5063,11 @@
   },
   "invoices": {
     "personalEmptyDescription": "Fakturor för dina egna köp visas här när du har fakturerats. Kvitton från App Store och Google Play finns i Kredithistorik.",
-    "personalPeriod": "Senaste 12 månaderna"
+    "personalPeriod": "Senaste 12 månaderna",
+    "billingEmail": {
+      "title": "Fakturerings-e-post",
+      "subtitle": "Hantera e-postadressen för faktureringsaviseringar och fakturor"
+    }
   },
   "cloudAgent": {
     "compute": {

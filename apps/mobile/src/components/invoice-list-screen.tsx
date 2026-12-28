@@ -91,6 +91,12 @@ type InvoiceListScreenProps = Readonly<{
    * whose empty copy points elsewhere passes the control that opens it.
    */
   emptyAction?: ReactNode;
+  /**
+   * Optional block rendered above the populated list and above the empty
+   * state, at the page gutter. A scope whose list has a row above its invoice
+   * rows passes that row here.
+   */
+  header?: ReactNode;
 }>;
 
 /**
@@ -109,6 +115,7 @@ export function InvoiceListScreen({
   emptyTitle,
   emptyDescription,
   emptyAction,
+  header,
 }: InvoiceListScreenProps) {
   const { t } = useTranslation();
   const paddingBottom = useTabBarBottomPadding();
@@ -118,6 +125,7 @@ export function InvoiceListScreen({
   // app is open), so both bodies offer the same pull over the read.
   const [refreshing, onRefresh] = useManualRefresh(query.refetch, t('common.couldNotRefresh'));
   const refreshControl = <RefreshControl refreshing={refreshing} onRefresh={onRefresh} />;
+  const listHeader = header ? <View className="px-4 pb-3">{header}</View> : null;
 
   // `InvoiceRow` is memoized at module scope, so the renderer keeps one identity
   // across data updates and only the changed rows re-render.
@@ -183,13 +191,16 @@ export function InvoiceListScreen({
     );
   } else if (isEmptyList) {
     body = (
-      <EmptyState
-        icon={FileText}
-        title={emptyTitle}
-        description={emptyDescription}
-        action={emptyAction}
-        refreshControl={refreshControl}
-      />
+      <Animated.View entering={FadeIn.duration(200)} className="flex-1">
+        {listHeader}
+        <EmptyState
+          icon={FileText}
+          title={emptyTitle}
+          description={emptyDescription}
+          action={emptyAction}
+          refreshControl={refreshControl}
+        />
+      </Animated.View>
     );
   } else {
     const footer = (
@@ -254,6 +265,7 @@ export function InvoiceListScreen({
           getItemType={() => 'invoice'}
           contentContainerStyle={listContentContainerStyle}
           refreshControl={refreshControl}
+          ListHeaderComponent={listHeader ?? undefined}
           ListEmptyComponent={
             <EmptyState
               placement="top"

@@ -5063,7 +5063,11 @@
   },
   "invoices": {
     "personalEmptyDescription": "Facturen voor je eigen aankopen verschijnen hier zodra je wordt gefactureerd. Bonnen in de App Store en Google Play staan in Tegoedgeschiedenis.",
-    "personalPeriod": "Laatste 12 maanden"
+    "personalPeriod": "Laatste 12 maanden",
+    "billingEmail": {
+      "title": "Facturatie-e-mailadres",
+      "subtitle": "Beheer het e-mailadres voor facturatiemeldingen en facturen"
+    }
   },
   "cloudAgent": {
     "compute": {

@@ -5157,7 +5157,11 @@
   },
   "invoices": {
     "personalEmptyDescription": "Rēķini par jūsu pirkumiem šeit parādās, kad jums tiks izrakstīts rēķins. Kvīti veikalā App Store un pakalpojumā Google Play atrodas sadaļā Kredītu vēsture.",
-    "personalPeriod": "Pēdējie 12 mēneši"
+    "personalPeriod": "Pēdējie 12 mēneši",
+    "billingEmail": {
+      "title": "Norēķinu e-pasts",
+      "subtitle": "Pārvaldiet e-pasta adresi norēķinu paziņojumiem un rēķiniem"
+    }
   },
   "cloudAgent": {
     "compute": {

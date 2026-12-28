@@ -3,8 +3,12 @@ import { useTranslation } from 'react-i18next';
 
 import { InvoiceListScreen } from '@/components/invoice-list-screen';
 import { Button } from '@/components/ui/button';
+import { ConfigureRow } from '@/components/ui/configure-row';
+import { Mail } from '@/components/ui/icons';
+import { RowGroup } from '@/components/ui/row-group';
 import { Text } from '@/components/ui/text';
 import { STATE_ACTION_CLASS } from '@/lib/a11y/tap-target';
+import { openAppShellHandoff } from '@/lib/app-shell-handoff';
 import { useRouteForegroundRefresh } from '@/lib/hooks/use-route-foreground-refresh';
 import { usePersonalInvoicesPage } from '@/lib/hooks/use-personal-credits';
 import { CREDIT_HISTORY_HREF, PROFILE_TAB_HREF } from '@/lib/profile-navigation';
@@ -21,6 +25,7 @@ export function PersonalInvoicesScreen() {
   // An invoice can appear off-screen (a renewal charging while the app is
   // backgrounded), so the list refreshes when the route regains foreground.
   useRouteForegroundRefresh([[['user', 'invoicesPage']]]);
+  const billingEmailLabel = t('invoices.billingEmail.title');
 
   return (
     <InvoiceListScreen
@@ -33,6 +38,22 @@ export function PersonalInvoicesScreen() {
       isRetentionLimited={isRetentionLimited}
       emptyTitle={t('organization.invoices.emptyTitle')}
       emptyDescription={t('invoices.personalEmptyDescription')}
+      header={
+        <RowGroup leadingTile>
+          <ConfigureRow
+            icon={Mail}
+            title={billingEmailLabel}
+            subtitle={t('invoices.billingEmail.subtitle')}
+            subtitleNumberOfLines={2}
+            onPress={() => {
+              void openAppShellHandoff(
+                { page: 'billing-email' },
+                { label: billingEmailLabel, retryOnError: true }
+              );
+            }}
+          />
+        </RowGroup>
+      }
       emptyAction={
         <Button
           variant="outline"

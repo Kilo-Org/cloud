@@ -6,7 +6,7 @@
 import { createElement, type ReactElement } from 'react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
-import { act, type ReactTestInstance } from '@/test/renderer';
+import { act, type ReactTestInstance, type ReactTestRenderer } from '@/test/renderer';
 import { renderWithProviders } from '@/test/render-with-providers';
 
 import { i18n } from '@/i18n';
@@ -42,6 +42,8 @@ const screenHeaders = vi.hoisted(() => ({
 }));
 
 const navigation = vi.hoisted(() => ({ push: vi.fn() }));
+
+const openAppShellHandoff = vi.hoisted(() => vi.fn());
 
 const emptyStates = vi.hoisted(() => ({
   rendered: [] as {
@@ -106,6 +108,12 @@ vi.mock('@/components/empty-state', () => ({
 
 vi.mock('expo-router', () => ({ useRouter: () => ({ push: navigation.push }) }));
 
+vi.mock('@/lib/app-shell-handoff', () => ({ openAppShellHandoff }));
+
+vi.mock('@/components/ui/configure-row', () => ({ ConfigureRow: 'ConfigureRow' }));
+
+vi.mock('@/components/ui/row-group', () => ({ RowGroup: 'RowGroup' }));
+
 vi.mock('@/components/query-error', () => ({
   QueryError: () => null,
 }));
@@ -130,7 +138,11 @@ vi.mock('@/components/ui/skeleton', () => ({ Skeleton: 'Skeleton' }));
 
 vi.mock('@/components/ui/text', () => ({ Text: 'Text' }));
 
-vi.mock('@/components/ui/icons', () => ({ Download: 'Download', FileText: 'FileText' }));
+vi.mock('@/components/ui/icons', () => ({
+  Download: 'Download',
+  FileText: 'FileText',
+  Mail: 'Mail',
+}));
 
 vi.mock('react-native-reanimated', () => ({
   default: { View: 'AnimatedView' },
@@ -157,8 +169,13 @@ vi.mock('react-native', () => ({
 }));
 
 vi.mock('@shopify/flash-list', () => ({
-  FlashList: (props: { ListFooterComponent?: ReactElement }) =>
-    createElement('FlashList', props, props.ListFooterComponent ?? null),
+  FlashList: (props: { ListHeaderComponent?: ReactElement; ListFooterComponent?: ReactElement }) =>
+    createElement(
+      'FlashList',
+      props,
+      props.ListHeaderComponent ?? null,
+      props.ListFooterComponent ?? null
+    ),
 }));
 
 vi.mock('@/components/tab-screen', () => ({
@@ -184,6 +201,7 @@ beforeEach(() => {
   screenHeaders.rendered = [];
   emptyStates.rendered = [];
   navigation.push.mockClear();
+  openAppShellHandoff.mockClear();
 });
 
 describe('PersonalInvoicesScreen header', () => {
@@ -231,6 +249,55 @@ describe('PersonalInvoicesScreen header', () => {
       onPress?.();
     });
     expect(navigation.push).toHaveBeenCalledWith('/(app)/(tabs)/(3_profile)/credit-history');
+  });
+});
+
+function billingEmailRows(renderer: ReactTestRenderer) {
+  return renderer.root.findAll(
+    node =>
+      String(node.type) === 'ConfigureRow' &&
+      node.props.title === i18n.t('invoices.billingEmail.title')
+  );
+}
+
+describe('PersonalInvoicesScreen billing email', () => {
+  it('renders the billing email row above the populated list and opens the app shell handoff', async () => {
+    pageQuery.data = { pages: [{ entries: [INVOICE], nextCursor: null, hasMore: false }] };
+    pageHook.entries = [INVOICE];
+
+    const { renderer } = await renderWithProviders(createElement(PersonalInvoicesScreen));
+
+    const rows = billingEmailRows(renderer);
+    expect(rows).toHaveLength(1);
+    expect(rows[0]?.props.icon).toBe('Mail');
+    expect(rows[0]?.props.subtitle).toBe(i18n.t('invoices.billingEmail.subtitle'));
+
+    await act(() => {
+      (rows[0]?.props.onPress as (() => void) | undefined)?.();
+    });
+    expect(openAppShellHandoff).toHaveBeenCalledWith(
+      { page: 'billing-email' },
+      { label: i18n.t('invoices.billingEmail.title'), retryOnError: true }
+    );
+  });
+
+  it('renders the billing email row above the empty state and opens the app shell handoff', async () => {
+    pageQuery.data = { pages: [] };
+    pageHook.entries = [];
+
+    const { renderer } = await renderWithProviders(createElement(PersonalInvoicesScreen));
+
+    expect(emptyStates.rendered).toHaveLength(1);
+    const rows = billingEmailRows(renderer);
+    expect(rows).toHaveLength(1);
+
+    await act(() => {
+      (rows[0]?.props.onPress as (() => void) | undefined)?.();
+    });
+    expect(openAppShellHandoff).toHaveBeenCalledWith(
+      { page: 'billing-email' },
+      { label: i18n.t('invoices.billingEmail.title'), retryOnError: true }
+    );
   });
 });
 

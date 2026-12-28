@@ -55,6 +55,8 @@ vi.mock('@/lib/invoice-download', () => ({
   shareInvoicePdf: vi.fn(),
 }));
 
+vi.mock('@/lib/app-shell-handoff', () => ({ openAppShellHandoff: vi.fn() }));
+
 // The pull-to-refresh failure announcement is not what this state exercises.
 vi.mock('@/lib/a11y/announcing-toast', () => ({
   announcingToast: { error: vi.fn(), success: vi.fn(), warning: vi.fn() },
@@ -97,6 +99,7 @@ vi.mock('@/components/ui/icons', () => ({
   Download: 'Download',
   FileText: 'FileText',
   Lock: 'Lock',
+  Mail: 'Mail',
   RotateCcw: 'RotateCcw',
   SearchX: 'SearchX',
   ServerCrash: 'ServerCrash',

@@ -5063,7 +5063,11 @@
   },
   "invoices": {
     "personalEmptyDescription": "Ödəniş tutulduqdan sonra şəxsi alışlarınızın fakturaları burada görünür. App Store və Google Play qəbzləri Kredit tarixçəsindədir.",
-    "personalPeriod": "Son 12 ay"
+    "personalPeriod": "Son 12 ay",
+    "billingEmail": {
+      "title": "Ödəniş e-poçtu",
+      "subtitle": "Ödəniş bildirişləri və fakturalar üçün e-poçt ünvanını idarə edin"
+    }
   },
   "cloudAgent": {
     "compute": {

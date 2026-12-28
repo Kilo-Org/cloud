@@ -5063,7 +5063,11 @@
   },
   "invoices": {
     "personalEmptyDescription": "ክፍያ ከተጠየቀብዎ በኋላ ለራስዎ ግዢዎች የሚወጡ የክፍያ መጠየቂያዎች እዚህ ይታያሉ። ደረሰኝ ከApp Store እና ደረሰኝ ከGoogle Play በክሬዲት ታሪክ ውስጥ ይገኛሉ።",
-    "personalPeriod": "ያለፉት 12 ወራት"
+    "personalPeriod": "ያለፉት 12 ወራት",
+    "billingEmail": {
+      "title": "የክፍያ ኢሜይል",
+      "subtitle": "ለክፍያ ማሳወቂያዎች እና ለክፍያ መጠየቂያዎች የኢሜይል አድራሻን ያስተዳድሩ"
+    }
   },
   "cloudAgent": {
     "compute": {

@@ -5157,7 +5157,11 @@
   },
   "invoices": {
     "personalEmptyDescription": "Fakture za vaše lične kupovine pojavljuju se ovdje nakon što vam se izvrši naplata. Potvrde iz trgovine App Store i Google Play nalaze se u Historiji kredita.",
-    "personalPeriod": "Posljednjih 12 mjeseci"
+    "personalPeriod": "Posljednjih 12 mjeseci",
+    "billingEmail": {
+      "title": "Email za naplatu",
+      "subtitle": "Upravljajte adresom e-pošte za obavještenja o naplati i fakture"
+    }
   },
   "cloudAgent": {
     "compute": {

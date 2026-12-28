@@ -5063,7 +5063,11 @@
   },
   "invoices": {
     "personalEmptyDescription": "Ankara za ununuzi wako binafsi zinaonekana hapa baada ya kutozwa. Risiti kutoka App Store na Google Play ziko katika Historia ya salio.",
-    "personalPeriod": "Miezi 12 iliyopita"
+    "personalPeriod": "Miezi 12 iliyopita",
+    "billingEmail": {
+      "title": "Barua pepe ya bili",
+      "subtitle": "Dhibiti anwani ya barua pepe kwa arifa za bili na ankara"
+    }
   },
   "cloudAgent": {
     "compute": {

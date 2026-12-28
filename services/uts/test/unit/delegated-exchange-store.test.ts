@@ -428,20 +428,30 @@ describe('delegated exchange statements', () => {
 });
 
 describe('delegated exchange contract bindings', () => {
-  it('derives the broker actor and lifetime cap from the canonical contracts', async () => {
+  it('delegates MCP admission to the canonical predicate and uses the lifetime cap', async () => {
     vi.resetModules();
     vi.doMock('@kilocode/uts-contracts', async importOriginal => {
       const actual = await importOriginal<typeof UtsContracts>();
       return {
         ...actual,
-        UTS_TOKEN_EXCHANGE_ACTOR: 'mock-broker',
         UTS_EXCHANGED_TOKEN_MAX_LIFETIME_SECONDS: 7,
+        mcpPendingInteractionsExchangeAllowed: (request: {
+          clientKind: string;
+          actor: string;
+          subjectScope: string;
+          orgId: string | null | undefined;
+        }) =>
+          request.actor === 'mock-broker' &&
+          actual.mcpPendingInteractionsExchangeAllowed({
+            ...request,
+            clientKind: 'third_party',
+            actor: actual.UTS_TOKEN_EXCHANGE_ACTOR,
+          }),
       };
     });
     try {
       const contractsModule = await import('@kilocode/uts-contracts');
       const storeModule = await import('../../src/token/delegated-store');
-      expect(contractsModule.UTS_TOKEN_EXCHANGE_ACTOR).toBe('mock-broker');
       expect(contractsModule.UTS_EXCHANGED_TOKEN_MAX_LIFETIME_SECONDS).toBe(7);
 
       const oldActor = database(query => (isClaim(query) ? [[input.grantId]] : undefined));
@@ -449,6 +459,16 @@ describe('delegated exchange contract bindings', () => {
         storeModule.exchangeDelegated(oldActor.db, mcpInput, authority)
       ).resolves.toEqual({ outcome: 'invalid_grant' });
       expect(oldActor.queries.some(isMcpGateFamilySelect)).toBe(false);
+
+      const unbound = database(query => (isClaim(query) ? [[input.grantId]] : undefined));
+      await expect(
+        storeModule.exchangeDelegated(
+          unbound.db,
+          { ...mcpInput, actor: 'mock-broker', orgId: null },
+          authority
+        )
+      ).resolves.toEqual({ outcome: 'invalid_grant' });
+      expect(unbound.queries.some(isMcpGateFamilySelect)).toBe(false);
 
       const canonicalActor = database(query => {
         if (isMcpGateFamilySelect(query)) return mcpGateRows();

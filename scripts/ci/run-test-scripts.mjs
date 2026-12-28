@@ -11,8 +11,13 @@ import {
   decodeScriptOutput,
   executionRecordsEnabled,
   flushOutput,
-  warnExecutionRecord,
 } from './execution-record.mjs';
+
+const ignoreStdioError = () => {
+  // A closed drain drops output silently; it must never crash the runner.
+};
+process.stdout.on('error', ignoreStdioError);
+process.stderr.on('error', ignoreStdioError);
 
 // Parallel runner for `pnpm run test:scripts`. Each entry is an independent
 // unit suite with no shared mutable state; running them concurrently cuts wall
@@ -93,7 +98,6 @@ export async function runTestScripts({
   stdout = process.stdout,
   stderr = process.stderr,
   suites = SUITES,
-  recordWriteState = null,
 } = {}) {
   const shard = parseShard(argv);
   const selected = shard
@@ -111,7 +115,6 @@ export async function runTestScripts({
   const failures = [];
   const recordsEnabled = executionRecordsEnabled(env);
   let recordEmitter = null;
-  let recordWarned = false;
   const recordShard = shard ? `${shard.shard}/${shard.total}` : null;
   const recordContext = {
     repoRoot: env.GITHUB_WORKSPACE ?? process.cwd(),
@@ -130,21 +133,11 @@ export async function runTestScripts({
   if (recordsEnabled) {
     recordContext.tree = executionTreeFor(recordContext.repoRoot);
   }
-  const warnRecordOnce = error => {
-    if (!recordWarned) {
-      recordWarned = true;
-      warnExecutionRecord(error);
-    }
-  };
-
   async function emitScriptRecord({ name, code, signal, elapsedMs, ok, output }) {
     if (!recordsEnabled) return;
     try {
       if (recordEmitter === null) {
-        recordEmitter = createExecutionRecordEmitter({
-          stream: process.stdout,
-          onError: warnRecordOnce,
-        });
+        recordEmitter = createExecutionRecordEmitter({ stream: process.stdout });
       }
       await recordEmitter.emit([
         buildScriptCommandRecord({
@@ -157,8 +150,8 @@ export async function runTestScripts({
           env,
         }),
       ]);
-    } catch (error) {
-      warnRecordOnce(error);
+    } catch {
+      // Record emission is best effort; a missing batch trailer is the loss signal.
     }
   }
 
@@ -194,17 +187,13 @@ export async function runTestScripts({
     })
   );
 
-  const finish = status => {
-    if (recordWriteState && recordEmitter?.hasPendingWrite()) recordWriteState.pending = true;
-    return status;
-  };
   if (failures.length > 0) {
     for (const failure of failures) {
       stderr.write(`\n--- FAILED: ${failure.name} ---\n${failure.output}\n`);
     }
-    return finish(1);
+    return 1;
   }
-  return finish(0);
+  return 0;
 }
 
 function isMainModule() {
@@ -217,19 +206,13 @@ function isMainModule() {
   }
 }
 
-// Exit invariant: every wait on an output stream on this path is bounded by a
-// timer (record writes: 2,000 ms; stderr flush: 2,000 ms without progress,
-// 30,000 ms overall); after the bound the process exits explicitly with the
-// computed status, so nothing herein can wait without a bound. The failure
-// path always takes the bounded flush + explicit exit branch.
+// Exit rule: after the child finished and the records were attempted, call the
+// bounded flush (10,000 ms overall), then process.exit(status) ALWAYS. There
+// is no natural-exit branch, so no output-stream wait outlives this point.
 export async function runTestScriptsCli(options = {}) {
-  const recordWriteState = { pending: false };
-  const status = await runTestScripts({ ...options, recordWriteState });
-  if (recordWriteState.pending || status !== 0) {
-    await flushOutput(process.stderr);
-    process.exit(status);
-  }
-  process.exitCode = status;
+  const status = await runTestScripts(options);
+  await flushOutput();
+  process.exit(status);
 }
 
 if (isMainModule()) await runTestScriptsCli();

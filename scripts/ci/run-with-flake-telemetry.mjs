@@ -22,8 +22,13 @@ import {
   flushOutput,
   normalizeExecutionReport,
   redactSensitiveText,
-  warnExecutionRecord,
 } from './execution-record.mjs';
+
+const ignoreStdioError = () => {
+  // A closed drain drops output silently; it must never crash the wrapper.
+};
+process.stdout.on('error', ignoreStdioError);
+process.stderr.on('error', ignoreStdioError);
 
 export const MAX_RERUN_FAILED_FILES = 3;
 export const DEFAULT_FLAKE_REPORT_PATH = '/tmp/ci-flakes.jsonl';
@@ -440,8 +445,6 @@ export async function runWithFlakeTelemetry({
   fetchImpl = globalThis.fetch,
   now = () => new Date(),
   recordStream = null,
-  recordWriteState = null,
-  warn = warnExecutionRecord,
 }) {
   if (!SUPPORTED_RUNNERS.has(runner)) {
     throw new Error(`unsupported runner: ${runner}`);
@@ -460,13 +463,6 @@ export async function runWithFlakeTelemetry({
     recordsEnabled = false;
   }
   let recordEmitter = null;
-  let recordWarned = false;
-  const warnRecordOnce = error => {
-    if (!recordWarned) {
-      recordWarned = true;
-      warn(error);
-    }
-  };
   const emitRecordsSafely = async build => {
     if (!recordsEnabled) return;
     try {
@@ -474,12 +470,11 @@ export async function runWithFlakeTelemetry({
       if (recordEmitter === null) {
         recordEmitter = createExecutionRecordEmitter({
           stream: recordStream ?? process.stdout,
-          onError: warnRecordOnce,
         });
       }
       await recordEmitter.emit(records);
-    } catch (error) {
-      warnRecordOnce(error);
+    } catch {
+      // Record emission is best effort; a missing batch trailer is the loss signal.
     }
   };
   const project = wrapperProjectName(runnerRoot, env);
@@ -741,7 +736,6 @@ export async function runWithFlakeTelemetry({
     return { kind: 'flaked_and_recovered', exitCode: 0, events };
   } finally {
     rmSync(reportDir, { recursive: true, force: true });
-    if (recordWriteState && recordEmitter?.hasPendingWrite()) recordWriteState.pending = true;
   }
 }
 
@@ -773,16 +767,13 @@ function isMainModule() {
   }
 }
 
-// Exit invariant: every wait on an output stream on this path is bounded by a
-// timer (record writes: 2,000 ms; stderr flush: 2,000 ms without progress,
-// 30,000 ms overall); after the bound the process exits explicitly with the
-// computed status, so nothing here can wait without a bound.
+// Exit rule: after the child finished and the records were attempted (the
+// Axiom post above is awaited inside runWithFlakeTelemetry with its own
+// 5,000 ms limit), call the bounded flush (10,000 ms overall), then
+// process.exit(status) ALWAYS. There is no natural-exit branch, so no
+// output-stream wait outlives this point.
 if (isMainModule()) {
-  const recordWriteState = { pending: false };
-  const outcome = await main(process.argv.slice(2), { recordWriteState });
-  if (recordWriteState.pending) {
-    await flushOutput(process.stderr);
-    process.exit(outcome.exitCode);
-  }
-  process.exitCode = outcome.exitCode;
+  const outcome = await main(process.argv.slice(2));
+  await flushOutput();
+  process.exit(outcome.exitCode);
 }

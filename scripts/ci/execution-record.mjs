@@ -10,7 +10,7 @@ export const EXECUTION_RECORD_MARKER = '[execution-record]';
 export const EXECUTION_RECORDS_ENV = 'CI_EXECUTION_RECORDS';
 export const DEFAULT_MAX_JOB_RECORD_BYTES = 524_288;
 export const RECORD_WRITE_TIMEOUT_MS = 2_000;
-export const RECORD_FLUSH_MAX_MS = 30_000;
+export const RECORD_FLUSH_MAX_MS = 10_000;
 export const MAX_REDACTION_INPUT_CHARS = 8_192;
 
 const MAX_FILE_CHARS = 512;
@@ -666,87 +666,48 @@ export function executionRecordsEnabled(env = process.env) {
   return env?.[EXECUTION_RECORDS_ENV]?.trim() === '1';
 }
 
-export function warnExecutionRecord(error) {
-  const message = error instanceof Error ? error.message : String(error);
-  let onError = null;
-  try {
-    onError = () => {};
-    process.stderr.once('error', onError);
-    process.stderr.write(`${EXECUTION_RECORD_MARKER} warning: ${message}\n`, () => {
-      queueMicrotask(() => process.stderr.off?.('error', onError));
-    });
-  } catch {
-    if (onError !== null) process.stderr.off?.('error', onError);
-    // A failed warning is dropped silently and never changes the exit status.
-  }
-}
-
-export function flushOutput(stream) {
-  if (!stream || typeof stream.write !== 'function') return Promise.resolve();
+export function flushOutput(streams = [process.stdout, process.stderr]) {
+  const list = (Array.isArray(streams) ? streams : [streams]).filter(
+    stream => stream && typeof stream.write === 'function'
+  );
+  if (list.length === 0) return Promise.resolve();
+  const drained = () => list.every(stream => (stream.writableLength ?? 0) === 0);
+  if (drained()) return Promise.resolve();
   return new Promise(resolve => {
     let settled = false;
-    let idleTimer = null;
-    let overallTimer = null;
-    let progressTimer = null;
-    let onError = null;
-    let onDrain = null;
-    let lastLength = stream.writableLength ?? 0;
-    let lastBytes = stream.bytesWritten ?? 0;
-    const finish = (removeErrorListener = true) => {
-      if (settled) {
-        if (removeErrorListener && onError !== null && typeof stream.off === 'function') {
+    let pending = list.length;
+    const finish = () => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      for (const stream of list) {
+        if (typeof stream.off === 'function') {
+          stream.off('drain', onDrain);
           stream.off('error', onError);
         }
-        return;
       }
-      settled = true;
-      clearTimeout(idleTimer);
-      clearTimeout(overallTimer);
-      clearInterval(progressTimer);
-      if (removeErrorListener && onError !== null && typeof stream.off === 'function') {
-        stream.off('error', onError);
-      }
-      if (onDrain !== null && typeof stream.off === 'function') stream.off('drain', onDrain);
       resolve();
     };
-    const armIdle = () => {
-      clearTimeout(idleTimer);
-      idleTimer = setTimeout(finish, RECORD_WRITE_TIMEOUT_MS);
+    const check = () => {
+      pending -= 1;
+      if (pending <= 0 && drained()) finish();
     };
-    onError = () => {
-      if (settled) {
-        if (typeof stream.off === 'function') stream.off('error', onError);
-        return;
-      }
-      finish();
+    const onDrain = () => {
+      if (drained()) finish();
     };
-    onDrain = () => armIdle();
-    overallTimer = setTimeout(finish, RECORD_FLUSH_MAX_MS);
-    progressTimer = setInterval(() => {
-      const length = stream.writableLength ?? 0;
-      const bytes = stream.bytesWritten ?? 0;
-      if (length < lastLength || bytes > lastBytes) {
-        lastLength = length;
-        lastBytes = bytes;
-        armIdle();
-      }
-    }, 100);
-    armIdle();
-    try {
-      if (typeof stream.once === 'function') stream.once('error', onError);
+    const onError = () => finish();
+    const timer = setTimeout(finish, RECORD_FLUSH_MAX_MS);
+    for (const stream of list) {
       if (typeof stream.on === 'function') stream.on('drain', onDrain);
-      stream.write('', error => {
-        if (error) {
-          queueMicrotask(() => {
-            if (typeof stream.off === 'function') stream.off('error', onError);
-          });
-          finish(false);
-        } else {
-          finish();
-        }
-      });
-    } catch {
-      finish();
+      if (typeof stream.once === 'function') stream.once('error', onError);
+      try {
+        stream.write('', error => {
+          if (error) queueMicrotask(() => check());
+          else check();
+        });
+      } catch {
+        check();
+      }
     }
   });
 }
@@ -1038,7 +999,6 @@ export function createExecutionRecordEmitter({
   maxBytes = DEFAULT_MAX_JOB_RECORD_BYTES,
   maxProcessBytes = DEFAULT_MAX_JOB_RECORD_BYTES,
   maxWriteMs = RECORD_WRITE_TIMEOUT_MS,
-  onError,
   now = () => performance.now(),
   setTimer = (fn, ms) => setTimeout(fn, ms),
   clearTimer = handle => clearTimeout(handle),
@@ -1054,17 +1014,6 @@ export function createExecutionRecordEmitter({
   let droppedRecords = 0;
   let truncated = false;
   let stopped = false;
-  let warned = false;
-  let unsettled = false;
-  const reportFailure = error => {
-    if (warned) return;
-    warned = true;
-    try {
-      onError?.(error);
-    } catch {
-      // A recorder warning must never escape the recorder.
-    }
-  };
   const writeOnce = text =>
     new Promise(resolve => {
       let settled = false;
@@ -1079,7 +1028,6 @@ export function createExecutionRecordEmitter({
         else if (typeof stream?.removeListener === 'function')
           stream.removeListener('error', onError);
         onError = null;
-        unsettled = false;
       };
       const finishFailure = (error, deferDetach = false, keepListener = false) => {
         if (settled) return;
@@ -1088,11 +1036,11 @@ export function createExecutionRecordEmitter({
         if (drainHandler !== null && typeof stream.off === 'function') {
           stream.off('drain', drainHandler);
         }
-        if (keepListener) unsettled = true;
-        else if (deferDetach) queueMicrotask(detachError);
+        if (keepListener) {
+          // Listener stays attached until the timed-out write settles.
+        } else if (deferDetach) queueMicrotask(detachError);
         else detachError();
         stopped = true;
-        if (!keepListener) reportFailure(error);
         resolve(false);
       };
       const arm = () => {
@@ -1133,7 +1081,6 @@ export function createExecutionRecordEmitter({
       try {
         const returned = stream.write(text, error => {
           if (settled) {
-            unsettled = false;
             if (error) queueMicrotask(detachError);
             else detachError();
             return;
@@ -1274,9 +1221,6 @@ export function createExecutionRecordEmitter({
         queue.push({ run: () => runEmit(records), resolve, reject });
         if (!active) startNext();
       });
-    },
-    hasPendingWrite() {
-      return unsettled;
     },
     stats() {
       return { emittedRecords, droppedRecords, truncated, bytesUsed };

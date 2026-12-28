@@ -817,17 +817,13 @@ test('observation failure preserves existing CI exit status', async t => {
   assert.equal(offStream.text(), '');
 
   passingFixture.env.CI_EXECUTION_RECORDS = '1';
-  const passWarnings = [];
   const warnedPass = await runWrapper({
     runner: 'jest',
     fixture: passingFixture,
     env: passingFixture.env,
     recordStream: explodingStream,
-    warn: error => passWarnings.push(error),
   });
   assert.deepEqual(warnedPass, { kind: 'clean_pass', exitCode: 0 });
-  assert.equal(passWarnings.length, 1);
-  assert.match(String(passWarnings[0]), /record stream exploded/);
 
   const failingFixture = makeFakeRunner(t, {
     runner: 'jest',
@@ -849,19 +845,16 @@ test('observation failure preserves existing CI exit status', async t => {
     })
   );
   failingFixture.env.CI_EXECUTION_RECORDS = '1';
-  const failWarnings = [];
   const warnedFail = await runWrapper({
     runner: 'jest',
     fixture: failingFixture,
     env: failingFixture.env,
     recordStream: explodingStream,
     fetchImpl: () => assert.fail('no network on failed tests'),
-    warn: error => failWarnings.push(error),
   });
   assert.equal(warnedFail.kind, 'failed');
   assert.equal(warnedFail.exitCode, 7);
   assert.equal(warnedFail.reason, 'systemic');
-  assert.equal(failWarnings.length, 1);
 });
 
 test('legacy ci-flake-v1 remains schema compatible', async t => {
@@ -1347,10 +1340,6 @@ test('closed stdout pipe keeps the wrapped exit status with recording on', async
   assert.equal(offPass.code, 0);
   assert.equal(onPass.code, 0);
   assert.equal(onPass.stderr.includes("Unhandled 'error' event"), false);
-  const passWarnings = onPass.stderr
-    .split('\n')
-    .filter(line => line.startsWith(`${EXECUTION_RECORD_MARKER} warning:`));
-  assert.equal(passWarnings.length, 1);
   const offPassBoth = await runClosedStdout(passingFixture, '0', { closeStderr: true });
   const onPassBoth = await runClosedStdout(passingFixture, '1', { closeStderr: true });
   assert.equal(offPassBoth.code, 0);
@@ -1373,10 +1362,6 @@ test('closed stdout pipe keeps the wrapped exit status with recording on', async
   assert.equal(onFail.code, 7);
   assert.equal(onFail.code, offFail.code);
   assert.equal(onFail.stderr.includes("Unhandled 'error' event"), false);
-  const failWarnings = onFail.stderr
-    .split('\n')
-    .filter(line => line.startsWith(`${EXECUTION_RECORD_MARKER} warning:`));
-  assert.equal(failWarnings.length, 1);
   const offFailBoth = await runClosedStdout(failingFixture, '0', { closeStderr: true });
   const onFailBoth = await runClosedStdout(failingFixture, '1', { closeStderr: true });
   assert.equal(onFailBoth.code, offFailBoth.code);
@@ -1571,6 +1556,9 @@ test('run-test-scripts exits when records stall on an unread pipe and flushes fa
   const failureOutput =
     "require('node:fs').writeSync(1, 'FAIL_REPORT_START\\n' + 'x'.repeat(200000) + '\\nFAIL_REPORT_END_MARKER\\n'); process.exit(7)";
   const failingSuitesCode = `[...Array.from({ length: 27 }, (_, i) => ['pass-' + i + '-' + 'x'.repeat(8192), ['true']]), ['fail-suite', [process.execPath, '-e', ${JSON.stringify(failureOutput)}]]]`;
+  const slowFailureOutput =
+    "require('node:fs').writeSync(1, 'FAIL_REPORT_START\\n' + 'x'.repeat(600000) + '\\nFAIL_REPORT_END_MARKER\\n'); process.exit(7)";
+  const slowFailingSuitesCode = `[...Array.from({ length: 27 }, (_, i) => ['pass-' + i + '-' + 'x'.repeat(8192), ['true']]), ['fail-suite', [process.execPath, '-e', ${JSON.stringify(slowFailureOutput)}]]]`;
   const env = { ...process.env, CI_EXECUTION_RECORDS: '1' };
   delete env.AXIOM_API_TOKEN;
   delete env.AXIOM_CI_FLAKES_DATASET;
@@ -1619,6 +1607,26 @@ test('run-test-scripts exits when records stall on an unread pipe and flushes fa
   assert.equal(decoded.complete, true);
   assert.equal(decoded.orphanCount, 0);
   assert.equal(decoded.unparsedMarkerLines, 0);
+  const slowChild = spawnScripts(slowFailingSuitesCode);
+  let slowStderr = '';
+  let slowBuffered = 0;
+  slowChild.stderr.on('data', chunk => {
+    slowBuffered += chunk.length;
+    slowStderr += String(chunk);
+    if (slowBuffered >= 50 * 1024) {
+      slowBuffered = 0;
+      slowChild.stderr.pause();
+      setTimeout(() => slowChild.stderr.resume(), 100);
+    }
+  });
+  const slowResult = await waitForChildEvent(slowChild, 'exit', 60_000);
+  slowChild.stdout.destroy();
+  slowChild.stderr.destroy();
+  assert.equal(slowResult.signal, null);
+  assert.equal(slowResult.code, 1);
+  assert.ok(slowStderr.length > 500_000);
+  assert.match(slowStderr, /--- FAILED: fail-suite ---/);
+  assert.match(slowStderr, /FAIL_REPORT_END_MARKER/);
   for (const [suites, expected] of [
     [passingSuitesCode, 0],
     [failingSuitesCode, 1],
@@ -2048,7 +2056,6 @@ test('real suite-level failure fixtures record status, duration, fingerprint and
       env: recoveryFixture.env,
       recordStream: recoveryStream,
       fetchImpl: async () => new Response('{}', { status: 200 }),
-      warn: error => assert.fail(`unexpected warning: ${String(error)}`),
     });
     assert.equal(recoveryOutcome.kind, 'flaked_and_recovered');
     assert.equal(recoveryOutcome.exitCode, 0);
@@ -2505,7 +2512,6 @@ test('decoder reports a trailer whose rows disagree with decoded rows', () => {
 test('decoder reports a batch as incomplete when the writer stops before its trailer', async () => {
   const records = decoderRecordsFor(10);
   const timers = fakeTimers();
-  const warnings = [];
   let accepted = '';
   const stream = {
     write(text) {
@@ -2519,12 +2525,10 @@ test('decoder reports a batch as incomplete when the writer stops before its tra
     now: timers.now,
     setTimer: timers.setTimer,
     clearTimer: timers.clearTimer,
-    onError: error => warnings.push(error),
   });
   const pending = emitter.emit(records);
   timers.advance(2_000);
   await pending;
-  assert.equal(warnings.length, 0);
   assert.equal(accepted.endsWith('\n'), true);
   const decoded = decodeExecutionRecordLines(accepted);
   assert.equal(decoded.records.length, 2);
@@ -2654,14 +2658,12 @@ function runEmitterChild(streamSource) {
     'let nextId = 1;',
     'const timers = new Map();',
     'const writes = [];',
-    'const warnings = [];',
     `const stream = ${streamSource};`,
     'const emitter = createExecutionRecordEmitter({',
     '  stream,',
     '  now: () => clock,',
     '  setTimer: (fn, ms) => { const id = nextId; nextId += 1; timers.set(id, { at: clock + ms, fn }); return id; },',
     '  clearTimer: id => { timers.delete(id); },',
-    '  onError: error => warnings.push(String(error.message ?? error)),',
     '});',
     "const report = { testResults: [{ name: '/repo/apps/web/src/a.test.ts', status: 'passed', assertionResults: [{ fullName: 'passes', title: 'passes', status: 'passed', failureMessages: [] }], startTime: 1000, endTime: 1010 }] };",
     `const record = normalizeExecutionReport({ runner: 'jest', project: 'apps/web', variant: 'default', root: '/repo/apps/web', attempt: 1, report, exitCode: 0, elapsedMs: 100, context: { repoRoot: '/repo', repo: 'Kilo-Org/cloud', workflow: 'CI', event: 'pull_request', runId: '1', runAttempt: '1', job: 'web-test (1/36)', shard: '1', testedSha: '${SHA}', tree: '${'e'.repeat(40)}', commandId: 'child-command', profile: { runtime: 'node-jest', configuration: 'default', toolchain: 'node', cache: 'unknown', fixture: 'none' } } })[0];`,
@@ -2675,7 +2677,7 @@ function runEmitterChild(streamSource) {
     '}',
     'const firstResult = await first;',
     "const secondResult = await emitter.emit([{ ...record, file: 'apps/web/src/b.test.ts' }]);",
-    'process.stdout.write(JSON.stringify({ firstResult, secondResult, writes: writes.length, warnings }));',
+    'process.stdout.write(JSON.stringify({ firstResult, secondResult, writes: writes.length }));',
   ].join('\n');
   return spawnSync(process.execPath, ['--input-type=module', '--eval', script], {
     cwd: REPO_ROOT,
@@ -2768,7 +2770,6 @@ test('emitter stops at the write limit when a stream callback never fires and ke
   assert.equal(result.status, 0, result.stderr);
   const summary = JSON.parse(result.stdout);
   assert.equal(summary.writes, 1);
-  assert.equal(summary.warnings.length, 0);
   assert.equal(summary.firstResult.emitted, 1);
   assert.equal(summary.secondResult.emitted, 0);
   assert.equal(summary.secondResult.dropped, 1);
@@ -2781,11 +2782,34 @@ test('emitter stops after a stream error and keeps exit status', () => {
   assert.equal(result.status, 0, result.stderr);
   const summary = JSON.parse(result.stdout);
   assert.equal(summary.writes, 1);
-  assert.equal(summary.warnings.length, 1);
-  assert.match(summary.warnings[0], /broken pipe/);
   assert.equal(summary.firstResult.emitted, 1);
   assert.equal(summary.secondResult.emitted, 0);
   assert.equal(summary.secondResult.dropped, 1);
+});
+
+test('a failed emit writes nothing to stdout or stderr', () => {
+  const moduleUrl = pathToFileURL(join(REPO_ROOT, 'scripts', 'ci', 'execution-record.mjs')).href;
+  const script = [
+    `import { EventEmitter } from 'node:events';`,
+    `import { createExecutionRecordEmitter, normalizeExecutionReport } from ${JSON.stringify(moduleUrl)};`,
+    'const writes = [];',
+    'const stream = new EventEmitter();',
+    'stream.write = (text, done) => { writes.push(text); queueMicrotask(() => { const error = new Error("broken pipe"); done(error); stream.emit("error", error); }); return true; };',
+    'const emitter = createExecutionRecordEmitter({ stream });',
+    "const report = { testResults: [{ name: '/repo/apps/web/src/a.test.ts', status: 'passed', assertionResults: [{ fullName: 'passes', title: 'passes', status: 'passed', failureMessages: [] }], startTime: 1000, endTime: 1010 }] };",
+    `const record = normalizeExecutionReport({ runner: 'jest', project: 'apps/web', variant: 'default', root: '/repo/apps/web', attempt: 1, report, exitCode: 0, elapsedMs: 100, context: { repoRoot: '/repo', repo: 'Kilo-Org/cloud', workflow: 'CI', event: 'pull_request', runId: '1', runAttempt: '1', job: 'web-test (1/36)', shard: '1', testedSha: '${SHA}', tree: '${'e'.repeat(40)}', commandId: 'silent-command', profile: { runtime: 'node-jest', configuration: 'default', toolchain: 'node', cache: 'unknown', fixture: 'none' } } })[0];`,
+    'const firstResult = await emitter.emit([record]);',
+    'process.stdout.write(JSON.stringify({ firstResult, writes: writes.length }));',
+  ].join('\n');
+  const result = spawnSync(process.execPath, ['--input-type=module', '--eval', script], {
+    cwd: REPO_ROOT,
+    encoding: 'utf8',
+  });
+  assert.equal(result.status, 0, result.stderr);
+  assert.equal(result.stderr, '');
+  const summary = JSON.parse(result.stdout);
+  assert.equal(summary.firstResult.emitted, 1);
+  assert.equal(summary.writes, 1);
 });
 
 test('emitter attaches its stream error listener only for one in-flight write', async () => {
@@ -2802,7 +2826,6 @@ test('emitter attaches its stream error listener only for one in-flight write', 
     now: timers.now,
     setTimer: timers.setTimer,
     clearTimer: timers.clearTimer,
-    onError: () => {},
   });
   assert.equal(stream.listenerCount('error'), baseline);
   assert.throws(() => stream.emit('error', new Error('idle stream error')), /idle stream error/);
@@ -2826,7 +2849,6 @@ test('emitter attaches its stream error listener only for one in-flight write', 
     now: timers.now,
     setTimer: timers.setTimer,
     clearTimer: timers.clearTimer,
-    onError: () => {},
   });
   let timeoutCallback = null;
   stream.write = (text, done) => {
@@ -2851,7 +2873,6 @@ test('emitter keeps its error listener until a timed-out write fails with EPIPE'
     'let nextId = 1;',
     'const timers = new Map();',
     'const writes = [];',
-    'const warnings = [];',
     'let callback = null;',
     'const stream = new EventEmitter();',
     'stream.write = (text, done) => { writes.push(text); callback = done; return true; };',
@@ -2860,7 +2881,6 @@ test('emitter keeps its error listener until a timed-out write fails with EPIPE'
     '  now: () => clock,',
     '  setTimer: (fn, ms) => { const id = nextId; nextId += 1; timers.set(id, { at: clock + ms, fn }); return id; },',
     '  clearTimer: id => { timers.delete(id); },',
-    '  onError: error => warnings.push(String(error.message ?? error)),',
     '});',
     'const initial = stream.listenerCount("error");',
     "const report = { testResults: [{ name: '/repo/apps/web/src/a.test.ts', status: 'passed', assertionResults: [{ fullName: 'passes', title: 'passes', status: 'passed', failureMessages: [] }], startTime: 1000, endTime: 1010 }] };",
@@ -2883,7 +2903,7 @@ test('emitter keeps its error listener until a timed-out write fails with EPIPE'
     'stream.emit("error", epipe);',
     'await Promise.resolve();',
     'const afterLate = stream.listenerCount("error");',
-    'process.stdout.write(JSON.stringify({ initial, during, afterTimeout, afterSecond, afterLate, warnings, secondResult, writes: writes.length }));',
+    'process.stdout.write(JSON.stringify({ initial, during, afterTimeout, afterSecond, afterLate, secondResult, writes: writes.length }));',
   ].join('\n');
   const result = spawnSync(process.execPath, ['--input-type=module', '--eval', script], {
     cwd: REPO_ROOT,
@@ -2897,7 +2917,6 @@ test('emitter keeps its error listener until a timed-out write fails with EPIPE'
   assert.equal(summary.afterSecond, 1);
   assert.equal(summary.afterLate, 0);
   assert.equal(summary.writes, 1);
-  assert.equal(summary.warnings.length, 0);
   assert.equal(summary.secondResult.emitted, 0);
 });
 
@@ -2911,11 +2930,7 @@ test('emitter serializes emits and stops queued emits after a write error', asyn
       return true;
     },
   };
-  const warnings = [];
-  const emitter = createExecutionRecordEmitter({
-    stream,
-    onError: error => warnings.push(error),
-  });
+  const emitter = createExecutionRecordEmitter({ stream });
   const first = emitter.emit(decoderRecordsFor(1, { job: 'serial-one' }));
   const second = emitter.emit(decoderRecordsFor(1, { job: 'serial-two' }));
   const third = emitter.emit(decoderRecordsFor(1, { job: 'serial-three' }));
@@ -2927,8 +2942,6 @@ test('emitter serializes emits and stops queued emits after a write error', asyn
   const results = await Promise.all([first, second, third]);
   assert.equal(results.length, 3);
   assert.equal(writes.length, 2);
-  assert.equal(warnings.length, 1);
-  assert.match(String(warnings[0]), /second write failed/);
   assert.ok(writes[0].includes('serial-one'));
   assert.ok(writes[1].includes('serial-two'));
   assert.equal(
@@ -3020,7 +3033,7 @@ test('run-test-scripts keeps the same exit status on a closed stdout with record
   const offClosed = await run('0', false);
   const onClosed = await run('1', false);
   assert.equal(onClosed.code, offClosed.code);
-  assert.notEqual(offClosed.code, 0);
+  assert.equal(offClosed.code, 0);
   const offOpen = await run('0', true);
   const onOpen = await run('1', true);
   assert.equal(offOpen.code, 0);

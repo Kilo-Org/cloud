@@ -3142,6 +3142,33 @@
     },
     "childSessionCallback": {
       "resultTruncated": "Rezultat je skraćen."
+    },
+    "transcriptCards": {
+      "fixtureTitle": "Kartice prijepisa",
+      "reviewFeedbackTitle": "Povratne informacije o pregledu koda",
+      "reviewCardAccessibility": "Povratne informacije o pregledu koda, {{summary}}",
+      "reviewDetailsTitle": "Pojedinosti povratnih informacija o pregledu",
+      "reviewDetailsDescription": "Pojedinosti samo za čitanje iz pregleda poslanog agentu.",
+      "reviewOverallComment": "Opći komentar",
+      "reviewRangeLine": "Redak {{line}}",
+      "reviewRangeLines": "Retci {{startLine}}–{{endLine}}",
+      "continuedAutomatically": "Automatski nastavljeno",
+      "continuationInterrupted": "Prethodni je odgovor prekinut.",
+      "continuationRestarted": "Poslužitelj se ponovno pokrenuo dok je agent radio.",
+      "continuationOutputLimit": "Odgovor je dosegnuo ograničenje izlaznih tokena.",
+      "commitCardAccessibility": "Pojedinosti commita {{shortHash}}",
+      "commitDetailsTitle": "Pojedinosti commita",
+      "commitHash": "Hash commita",
+      "commitCommittedAt": "Potvrđeno u",
+      "commitPushStatus": "Status slanja",
+      "commitPushed": "Poslano",
+      "commitPushFailed": "Slanje nije uspjelo",
+      "commitNotPushed": "Nije poslano",
+      "commitPushUnknown": "Status slanja nepoznat",
+      "commitMessageTruncated": "Poruka je skraćena.",
+      "commitEmptySubject": "Prazan naslov commita",
+      "commitEmptyMessage": "Prazna poruka commita",
+      "copyCommitHash": "Kopiraj hash"
     }
   },
   "bootstrap": {

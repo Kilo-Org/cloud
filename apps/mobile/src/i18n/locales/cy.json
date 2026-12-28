@@ -3325,6 +3325,33 @@
     },
     "childSessionCallback": {
       "resultTruncated": "Canlyniad wedi'i dorri."
+    },
+    "transcriptCards": {
+      "fixtureTitle": "Cardiau trawsgrifiad",
+      "reviewFeedbackTitle": "Adborth adolygiad cod",
+      "reviewCardAccessibility": "Adborth adolygiad cod, {{summary}}",
+      "reviewDetailsTitle": "Manylion adborth adolygiad",
+      "reviewDetailsDescription": "Manylion darllen yn unig o'r adolygiad a anfonwyd at yr asiant.",
+      "reviewOverallComment": "Sylw cyffredinol",
+      "reviewRangeLine": "Llinell {{line}}",
+      "reviewRangeLines": "Llinellau {{startLine}}–{{endLine}}",
+      "continuedAutomatically": "Parhawyd yn awtomatig",
+      "continuationInterrupted": "Cafodd yr ymateb blaenorol ei dorri.",
+      "continuationRestarted": "Ailgychwynnwyd y gweinydd tra oedd yr asiant yn gweithio.",
+      "continuationOutputLimit": "Cyrhaeddodd yr ymateb y terfyn tocynnau allbwn.",
+      "commitCardAccessibility": "Manylion cyflwyno {{shortHash}}",
+      "commitDetailsTitle": "Manylion cyflwyno",
+      "commitHash": "Hash cyflwyno",
+      "commitCommittedAt": "Cyflwynwyd ar",
+      "commitPushStatus": "Statws gwthio",
+      "commitPushed": "Wedi gwthio",
+      "commitPushFailed": "Methodd gwthio",
+      "commitNotPushed": "Heb ei wthio",
+      "commitPushUnknown": "Statws gwthio anhysbys",
+      "commitMessageTruncated": "Neges wedi'i thocio.",
+      "commitEmptySubject": "Pwnc cyflwyno gwag",
+      "commitEmptyMessage": "Neges cyflwyno wag",
+      "copyCommitHash": "Copïo hash"
     }
   },
   "bootstrap": {

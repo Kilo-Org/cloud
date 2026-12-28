@@ -3081,6 +3081,33 @@
     },
     "childSessionCallback": {
       "resultTruncated": "ውጤቱ ተቆርጧል።"
+    },
+    "transcriptCards": {
+      "fixtureTitle": "የግልባጭ ካርዶች",
+      "reviewFeedbackTitle": "የኮድ ግምገማ አስተያየት",
+      "reviewCardAccessibility": "የኮድ ግምገማ አስተያየት፣ {{summary}}",
+      "reviewDetailsTitle": "የግምገማ አስተያየት ዝርዝሮች",
+      "reviewDetailsDescription": "ወደ ኤጀንቱ ከተላከው ግምገማ ማንበብ ብቻ የሚቻሉ ዝርዝሮች።",
+      "reviewOverallComment": "አጠቃላይ አስተያየት",
+      "reviewRangeLine": "መስመር {{line}}",
+      "reviewRangeLines": "መስመሮች {{startLine}}–{{endLine}}",
+      "continuedAutomatically": "በራስ-ሰር ቀጥሏል",
+      "continuationInterrupted": "ያለፈው ምላሽ ተቋርጧል።",
+      "continuationRestarted": "ኤጀንቱ እየሰራ ሳለ አገልጋዩ እንደገና ተጀምሯል።",
+      "continuationOutputLimit": "ምላሹ የውጤት ቶከን ገደቡ ላይ ደርሷል።",
+      "commitCardAccessibility": "የኮሚት {{shortHash}} ዝርዝሮች",
+      "commitDetailsTitle": "የኮሚት ዝርዝሮች",
+      "commitHash": "የኮሚት ሃሽ",
+      "commitCommittedAt": "የተመዘገበበት ጊዜ",
+      "commitPushStatus": "የመግፋት ሁኔታ",
+      "commitPushed": "ተገፍቷል",
+      "commitPushFailed": "መግፋት አልተሳካም",
+      "commitNotPushed": "አልተገፋም",
+      "commitPushUnknown": "የመግፋት ሁኔታ አይታወቅም",
+      "commitMessageTruncated": "መልእክቱ ተቆራርጧል።",
+      "commitEmptySubject": "ባዶ የኮሚት ርዕስ",
+      "commitEmptyMessage": "ባዶ የኮሚት መልእክት",
+      "copyCommitHash": "ሃሹን ይቅዱ"
     }
   },
   "bootstrap": {

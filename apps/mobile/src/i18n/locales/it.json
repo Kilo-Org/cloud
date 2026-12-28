@@ -2520,6 +2520,33 @@
     },
     "childSessionCallback": {
       "resultTruncated": "Risultato troncato."
+    },
+    "transcriptCards": {
+      "fixtureTitle": "Schede della trascrizione",
+      "reviewFeedbackTitle": "Feedback sulla revisione del codice",
+      "reviewCardAccessibility": "Feedback sulla revisione del codice, {{summary}}",
+      "reviewDetailsTitle": "Dettagli del feedback sulla revisione del codice",
+      "reviewDetailsDescription": "Dettagli di sola lettura dalla revisione inviata all'agente.",
+      "reviewOverallComment": "Commento generale",
+      "reviewRangeLine": "Riga {{line}}",
+      "reviewRangeLines": "Righe {{startLine}}–{{endLine}}",
+      "continuedAutomatically": "Continuazione automatica",
+      "continuationInterrupted": "La risposta precedente è stata interrotta.",
+      "continuationRestarted": "Il server si è riavviato mentre l'agente stava lavorando.",
+      "continuationOutputLimit": "La risposta ha raggiunto il limite di token in output.",
+      "commitCardAccessibility": "Dettagli del commit {{shortHash}}",
+      "commitDetailsTitle": "Dettagli del commit",
+      "commitHash": "Hash del commit",
+      "commitCommittedAt": "Data del commit",
+      "commitPushStatus": "Stato del push",
+      "commitPushed": "Push eseguito",
+      "commitPushFailed": "Push non riuscito",
+      "commitNotPushed": "Push non eseguito",
+      "commitPushUnknown": "Stato del push sconosciuto",
+      "commitMessageTruncated": "Messaggio troncato.",
+      "commitEmptySubject": "Oggetto del commit vuoto",
+      "commitEmptyMessage": "Messaggio del commit vuoto",
+      "copyCommitHash": "Copia hash"
     }
   },
   "bootstrap": {

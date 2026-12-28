@@ -3081,6 +3081,33 @@
     },
     "childSessionCallback": {
       "resultTruncated": "An yanke sakamakon."
+    },
+    "transcriptCards": {
+      "fixtureTitle": "Katunan tarihin tattaunawa",
+      "reviewFeedbackTitle": "Bayanin bita na code",
+      "reviewCardAccessibility": "Bayanin bita na code, {{summary}}",
+      "reviewDetailsTitle": "Cikakkun bayanan bita",
+      "reviewDetailsDescription": "Bayanan karantawa kawai daga bitar da aka aika wa wakili.",
+      "reviewOverallComment": "Sharhin gaba ɗaya",
+      "reviewRangeLine": "Layi {{line}}",
+      "reviewRangeLines": "Layukan {{startLine}}–{{endLine}}",
+      "continuedAutomatically": "An ci gaba ta atomatik",
+      "continuationInterrupted": "An katse amsar da ta gabata.",
+      "continuationRestarted": "An sake kunna uwar garken yayin da wakili yake aiki.",
+      "continuationOutputLimit": "Amsar ta kai iyakar token na fitarwa.",
+      "commitCardAccessibility": "Cikakkun bayanan commit {{shortHash}}",
+      "commitDetailsTitle": "Cikakkun bayanan commit",
+      "commitHash": "Hash na commit",
+      "commitCommittedAt": "An yi commit a",
+      "commitPushStatus": "Matsayin turawa",
+      "commitPushed": "An tura",
+      "commitPushFailed": "Tura ya kasa",
+      "commitNotPushed": "Ba a tura ba",
+      "commitPushUnknown": "Ba a san matsayin turawa ba",
+      "commitMessageTruncated": "An yanke saƙon.",
+      "commitEmptySubject": "Babu taken commit",
+      "commitEmptyMessage": "Babu saƙon commit",
+      "copyCommitHash": "Kwafi hash"
     }
   },
   "bootstrap": {

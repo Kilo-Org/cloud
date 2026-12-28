@@ -3081,6 +3081,33 @@
     },
     "childSessionCallback": {
       "resultTruncated": "Արդյունքը կրճատվել է։"
+    },
+    "transcriptCards": {
+      "fixtureTitle": "Սղագրության քարտեր",
+      "reviewFeedbackTitle": "Կոդի ստուգման արձագանք",
+      "reviewCardAccessibility": "Կոդի ստուգման արձագանք, {{summary}}",
+      "reviewDetailsTitle": "Կոդի ստուգման արձագանքի մանրամասները",
+      "reviewDetailsDescription": "Գործակալին ուղարկված ստուգման մանրամասները՝ միայն կարդալու համար։",
+      "reviewOverallComment": "Ընդհանուր մեկնաբանություն",
+      "reviewRangeLine": "Տող {{line}}",
+      "reviewRangeLines": "Տողեր {{startLine}}–{{endLine}}",
+      "continuedAutomatically": "Ավտոմատ շարունակվեց",
+      "continuationInterrupted": "Նախորդ պատասխանն ընդհատվել է։",
+      "continuationRestarted": "Սերվերը վերագործարկվեց, մինչ գործակալը աշխատում էր։",
+      "continuationOutputLimit": "Պատասխանը հասել է ելքային թոքենների սահմանին։",
+      "commitCardAccessibility": "{{shortHash}} ամրագրման մանրամասները",
+      "commitDetailsTitle": "Ամրագրման մանրամասները",
+      "commitHash": "Ամրագրման հեշ",
+      "commitCommittedAt": "Ամրագրման ժամանակը",
+      "commitPushStatus": "Ուղարկման կարգավիճակ",
+      "commitPushed": "Ուղարկված է",
+      "commitPushFailed": "Ուղարկումը ձախողվեց",
+      "commitNotPushed": "Չի ուղարկվել",
+      "commitPushUnknown": "Ուղարկման կարգավիճակն անհայտ է",
+      "commitMessageTruncated": "Հաղորդագրությունը կրճատվել է։",
+      "commitEmptySubject": "Ամրագրման դատարկ վերնագիր",
+      "commitEmptyMessage": "Ամրագրման դատարկ հաղորդագրություն",
+      "copyCommitHash": "Պատճենել հեշը"
     }
   },
   "bootstrap": {

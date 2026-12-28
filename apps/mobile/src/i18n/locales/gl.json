@@ -3081,6 +3081,33 @@
     },
     "childSessionCallback": {
       "resultTruncated": "Resultado truncado."
+    },
+    "transcriptCards": {
+      "fixtureTitle": "Tarxetas de transcrición",
+      "reviewFeedbackTitle": "Comentarios da revisión de código",
+      "reviewCardAccessibility": "Comentarios da revisión de código, {{summary}}",
+      "reviewDetailsTitle": "Detalles dos comentarios da revisión",
+      "reviewDetailsDescription": "Detalles de só lectura da revisión enviada ao axente.",
+      "reviewOverallComment": "Comentario xeral",
+      "reviewRangeLine": "Liña {{line}}",
+      "reviewRangeLines": "Liñas {{startLine}}–{{endLine}}",
+      "continuedAutomatically": "Continuada automaticamente",
+      "continuationInterrupted": "A resposta anterior interrompeuse.",
+      "continuationRestarted": "O servidor reiniciouse mentres o axente estaba a traballar.",
+      "continuationOutputLimit": "A resposta acadou o límite de tokens de saída.",
+      "commitCardAccessibility": "Detalles do commit {{shortHash}}",
+      "commitDetailsTitle": "Detalles do commit",
+      "commitHash": "Hash do commit",
+      "commitCommittedAt": "Data do commit",
+      "commitPushStatus": "Estado do envío",
+      "commitPushed": "Enviado",
+      "commitPushFailed": "Erro ao enviar",
+      "commitNotPushed": "Non enviado",
+      "commitPushUnknown": "Estado do envío descoñecido",
+      "commitMessageTruncated": "Mensaxe truncada.",
+      "commitEmptySubject": "Asunto do commit baleiro",
+      "commitEmptyMessage": "Mensaxe do commit baleira",
+      "copyCommitHash": "Copiar hash"
     }
   },
   "bootstrap": {

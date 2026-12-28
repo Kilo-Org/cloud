@@ -3081,6 +3081,33 @@
     },
     "childSessionCallback": {
       "resultTruncated": "Emaitza moztu da."
+    },
+    "transcriptCards": {
+      "fixtureTitle": "Transkripzio-txartelak",
+      "reviewFeedbackTitle": "Kode-berrikuspenaren iritzia",
+      "reviewCardAccessibility": "Kode-berrikuspenaren iritzia, {{summary}}",
+      "reviewDetailsTitle": "Berrikuspenaren iritziaren xehetasunak",
+      "reviewDetailsDescription": "Agentearengana bidalitako berrikuspenaren xehetasunak, irakurtzeko soilik.",
+      "reviewOverallComment": "Iruzkin orokorra",
+      "reviewRangeLine": "{{line}}. lerroa",
+      "reviewRangeLines": "{{startLine}}–{{endLine}} lerroak",
+      "continuedAutomatically": "Automatikoki jarraitu da",
+      "continuationInterrupted": "Aurreko erantzuna eten egin zen.",
+      "continuationRestarted": "Zerbitzaria berrabiarazi zen agentea lanean ari zela.",
+      "continuationOutputLimit": "Erantzunak irteerako token-muga lortu du.",
+      "commitCardAccessibility": "{{shortHash}} commitaren xehetasunak",
+      "commitDetailsTitle": "Commitaren xehetasunak",
+      "commitHash": "Commitaren hash-a",
+      "commitCommittedAt": "Commita egin zeneko ordua",
+      "commitPushStatus": "Pusharen egoera",
+      "commitPushed": "Push eginda",
+      "commitPushFailed": "Pushak huts egin du",
+      "commitNotPushed": "Push egin gabe",
+      "commitPushUnknown": "Pusharen egoera ezezaguna",
+      "commitMessageTruncated": "Mezua moztu da.",
+      "commitEmptySubject": "Commitaren gaia hutsik",
+      "commitEmptyMessage": "Commitaren mezua hutsik",
+      "copyCommitHash": "Kopiatu hash-a"
     }
   },
   "bootstrap": {

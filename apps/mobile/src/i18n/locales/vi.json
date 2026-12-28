@@ -2519,6 +2519,33 @@
     },
     "childSessionCallback": {
       "resultTruncated": "Kết quả đã bị cắt ngắn."
+    },
+    "transcriptCards": {
+      "fixtureTitle": "Thẻ bản ghi",
+      "reviewFeedbackTitle": "Phản hồi đánh giá mã",
+      "reviewCardAccessibility": "Phản hồi đánh giá mã, {{summary}}",
+      "reviewDetailsTitle": "Chi tiết phản hồi đánh giá",
+      "reviewDetailsDescription": "Chi tiết chỉ đọc từ bản đánh giá đã gửi cho agent.",
+      "reviewOverallComment": "Nhận xét tổng thể",
+      "reviewRangeLine": "Dòng {{line}}",
+      "reviewRangeLines": "Dòng {{startLine}}–{{endLine}}",
+      "continuedAutomatically": "Tự động tiếp tục",
+      "continuationInterrupted": "Phản hồi trước đã bị ngắt.",
+      "continuationRestarted": "Máy chủ đã khởi động lại trong khi agent đang xử lý.",
+      "continuationOutputLimit": "Phản hồi đã đạt giới hạn token đầu ra.",
+      "commitCardAccessibility": "Chi tiết commit {{shortHash}}",
+      "commitDetailsTitle": "Chi tiết commit",
+      "commitHash": "Mã băm commit",
+      "commitCommittedAt": "Thời điểm commit",
+      "commitPushStatus": "Trạng thái push",
+      "commitPushed": "Đã push",
+      "commitPushFailed": "Push thất bại",
+      "commitNotPushed": "Chưa push",
+      "commitPushUnknown": "Không rõ trạng thái push",
+      "commitMessageTruncated": "Nội dung tin nhắn đã bị rút gọn.",
+      "commitEmptySubject": "Tiêu đề commit trống",
+      "commitEmptyMessage": "Nội dung commit trống",
+      "copyCommitHash": "Sao chép mã băm"
     }
   },
   "bootstrap": {

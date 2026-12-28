@@ -2486,6 +2486,33 @@
     },
     "childSessionCallback": {
       "resultTruncated": "結果は切り捨てられました。"
+    },
+    "transcriptCards": {
+      "fixtureTitle": "会話履歴カード",
+      "reviewFeedbackTitle": "コードレビューのフィードバック",
+      "reviewCardAccessibility": "コードレビューのフィードバック、{{summary}}",
+      "reviewDetailsTitle": "レビューフィードバックの詳細",
+      "reviewDetailsDescription": "エージェントに送信されたレビューの読み取り専用の詳細です。",
+      "reviewOverallComment": "全体コメント",
+      "reviewRangeLine": "{{line}}行目",
+      "reviewRangeLines": "{{startLine}}–{{endLine}}行目",
+      "continuedAutomatically": "自動的に続行されました",
+      "continuationInterrupted": "前回の応答は中断されました。",
+      "continuationRestarted": "エージェントの作業中にサーバーが再起動しました。",
+      "continuationOutputLimit": "応答が出力トークンの上限に達しました。",
+      "commitCardAccessibility": "コミット{{shortHash}}の詳細",
+      "commitDetailsTitle": "コミットの詳細",
+      "commitHash": "コミットハッシュ",
+      "commitCommittedAt": "コミット日時",
+      "commitPushStatus": "プッシュの状態",
+      "commitPushed": "プッシュ済み",
+      "commitPushFailed": "プッシュに失敗しました",
+      "commitNotPushed": "未プッシュ",
+      "commitPushUnknown": "プッシュの状態は不明です",
+      "commitMessageTruncated": "メッセージは省略されています。",
+      "commitEmptySubject": "コミットの件名が空です",
+      "commitEmptyMessage": "コミットメッセージが空です",
+      "copyCommitHash": "ハッシュをコピー"
     }
   },
   "bootstrap": {

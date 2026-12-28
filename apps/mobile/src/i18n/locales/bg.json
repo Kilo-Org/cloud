@@ -3081,6 +3081,33 @@
     },
     "childSessionCallback": {
       "resultTruncated": "Резултатът е съкратен."
+    },
+    "transcriptCards": {
+      "fixtureTitle": "Карти на записа",
+      "reviewFeedbackTitle": "Обратна връзка от прегледа на кода",
+      "reviewCardAccessibility": "Обратна връзка от прегледа на кода, {{summary}}",
+      "reviewDetailsTitle": "Подробности за обратната връзка от прегледа",
+      "reviewDetailsDescription": "Подробности само за четене от прегледа, изпратен към агента.",
+      "reviewOverallComment": "Общ коментар",
+      "reviewRangeLine": "Ред {{line}}",
+      "reviewRangeLines": "Редове {{startLine}}–{{endLine}}",
+      "continuedAutomatically": "Продължено автоматично",
+      "continuationInterrupted": "Предишният отговор беше прекъснат.",
+      "continuationRestarted": "Сървърът се рестартира, докато агентът работеше.",
+      "continuationOutputLimit": "Отговорът достигна лимита за изходни токени.",
+      "commitCardAccessibility": "Подробности за комита {{shortHash}}",
+      "commitDetailsTitle": "Подробности за комита",
+      "commitHash": "Хеш на комита",
+      "commitCommittedAt": "Създаден на",
+      "commitPushStatus": "Статус на изпращането",
+      "commitPushed": "Изпратен",
+      "commitPushFailed": "Неуспешно изпращане",
+      "commitNotPushed": "Не е изпратен",
+      "commitPushUnknown": "Статусът на изпращането е неизвестен",
+      "commitMessageTruncated": "Съобщението е съкратено.",
+      "commitEmptySubject": "Празна тема на комита",
+      "commitEmptyMessage": "Празно съобщение на комита",
+      "copyCommitHash": "Копирай хеша"
     }
   },
   "bootstrap": {

@@ -4,13 +4,16 @@ import {
   type MessageDeliveryState,
   type Part,
   type PreparationAttempt,
+  type SessionCommit,
   type StoredMessage,
   type ToolPart,
 } from '@kilocode/cloud-agent-sdk';
 
 import { isSameLocalDay, isValidTranscriptTime } from './message-time-label';
 import { messageRendersContent, partRendersContent } from './message-visibility';
+import { commitsByMessageAnchor } from './session-commits';
 import {
+  memoizedCommitItem,
   memoizedMessageFragment,
   memoizedMessageItem,
   memoizedPreparationItem,
@@ -60,6 +63,9 @@ export function getSessionTranscriptItemKey(item: SessionTranscriptItem): string
   }
   if (item.type === 'preparation') {
     return `preparation:${item.attempt.id}`;
+  }
+  if (item.type === 'commit') {
+    return `commit:${item.commit.commitHash}`;
   }
   return item.id;
 }
@@ -129,7 +135,7 @@ export function getSessionTranscriptItemMessageId(item: SessionTranscriptItem): 
   if (item.type === 'message') {
     return item.message.info.id;
   }
-  if (item.type === 'preparation') {
+  if (item.type === 'preparation' || item.type === 'commit') {
     return null;
   }
   return item.messageId;
@@ -147,6 +153,11 @@ export type SessionTranscriptOptions = {
    * rebuilds with the default streaming behavior.
    */
   dropUnrenderableUserRows?: boolean;
+  /**
+   * Auto-commit outcomes to anchor after their matching transcript messages.
+   * Commits with no loaded or completed anchor are omitted.
+   */
+  commits?: readonly SessionCommit[];
 };
 
 /**
@@ -211,6 +222,7 @@ export function mergeSessionTranscript(
     const attempts = byMessageId.get(attempt.triggerMessageId) ?? [];
     byMessageId.set(attempt.triggerMessageId, [...attempts, attempt]);
   }
+  const commitsByAnchor = commitsByMessageAnchor(messages, options?.commits ?? []);
 
   const items: SessionTranscriptItem[] = [];
   const messageIds = new Set<string>();
@@ -241,6 +253,9 @@ export function mergeSessionTranscript(
     }
     for (const attempt of byMessageId.get(message.info.id) ?? []) {
       items.push(memoizedPreparationItem(attempt));
+    }
+    for (const commit of commitsByAnchor.get(message.info.id) ?? []) {
+      items.push(memoizedCommitItem(commit));
     }
   }
   // An orphan attempt has no loaded row to sit under, so it trails the
@@ -418,7 +433,7 @@ function renderedPartsForItem(
   item: SessionTranscriptItem,
   trustCondensedSplitParts: boolean
 ): readonly Part[] {
-  if (item.type === 'preparation') {
+  if (item.type === 'preparation' || item.type === 'commit') {
     return [];
   }
   if (item.type === 'tool-run') {
@@ -436,7 +451,7 @@ function collectAllPartKeys(
 ): TranscriptItemKeysByPart {
   const keysByPart = new Map<string, string>();
   for (const item of items) {
-    if (item.type !== 'preparation') {
+    if (item.type !== 'preparation' && item.type !== 'commit') {
       const key = getSessionTranscriptItemKey(item);
       const partIds: string[] = [];
       for (const part of renderedPartsForItem(item, trustCondensedSplitParts)) {

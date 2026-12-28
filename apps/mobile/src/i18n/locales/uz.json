@@ -3081,6 +3081,33 @@
     },
     "childSessionCallback": {
       "resultTruncated": "Natija qisqartirildi."
+    },
+    "transcriptCards": {
+      "fixtureTitle": "Transkript kartalari",
+      "reviewFeedbackTitle": "Kod tekshiruvi bo'yicha fikr-mulohazalar",
+      "reviewCardAccessibility": "Kod tekshiruvi bo'yicha fikr-mulohazalar, {{summary}}",
+      "reviewDetailsTitle": "Tekshiruv fikr-mulohazalari tafsilotlari",
+      "reviewDetailsDescription": "Agentga yuborilgan tekshiruvdan olingan faqat o'qish uchun tafsilotlar.",
+      "reviewOverallComment": "Umumiy izoh",
+      "reviewRangeLine": "Qator {{line}}",
+      "reviewRangeLines": "{{startLine}}–{{endLine}} qatorlar",
+      "continuedAutomatically": "Avtomatik davom ettirildi",
+      "continuationInterrupted": "Oldingi javob uzildi.",
+      "continuationRestarted": "Agent ishlayotganda server qayta ishga tushdi.",
+      "continuationOutputLimit": "Javob chiqish tokenlari chegarasiga yetdi.",
+      "commitCardAccessibility": "{{shortHash}} kommit tafsilotlari",
+      "commitDetailsTitle": "Kommit tafsilotlari",
+      "commitHash": "Kommit xeshi",
+      "commitCommittedAt": "Kommit qilingan vaqt",
+      "commitPushStatus": "Push holati",
+      "commitPushed": "Push qilindi",
+      "commitPushFailed": "Push amalga oshmadi",
+      "commitNotPushed": "Push qilinmagan",
+      "commitPushUnknown": "Push holati noma'lum",
+      "commitMessageTruncated": "Xabar qisqartirildi.",
+      "commitEmptySubject": "Kommit mavzusi bo'sh",
+      "commitEmptyMessage": "Kommit xabari bo'sh",
+      "copyCommitHash": "Xeshni nusxalash"
     }
   },
   "bootstrap": {

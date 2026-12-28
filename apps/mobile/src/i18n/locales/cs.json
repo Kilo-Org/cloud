@@ -3203,6 +3203,33 @@
     },
     "childSessionCallback": {
       "resultTruncated": "Výsledek byl zkrácen."
+    },
+    "transcriptCards": {
+      "fixtureTitle": "Karty přepisu",
+      "reviewFeedbackTitle": "Zpětná vazba k revizi kódu",
+      "reviewCardAccessibility": "Zpětná vazba k revizi kódu, {{summary}}",
+      "reviewDetailsTitle": "Podrobnosti zpětné vazby k revizi",
+      "reviewDetailsDescription": "Podrobnosti pouze pro čtení z revize odeslané agentovi.",
+      "reviewOverallComment": "Celkový komentář",
+      "reviewRangeLine": "Řádek {{line}}",
+      "reviewRangeLines": "Řádky {{startLine}}–{{endLine}}",
+      "continuedAutomatically": "Automaticky pokračováno",
+      "continuationInterrupted": "Předchozí odpověď byla přerušena.",
+      "continuationRestarted": "Server se restartoval během práce agenta.",
+      "continuationOutputLimit": "Odpověď dosáhla limitu výstupních tokenů.",
+      "commitCardAccessibility": "Podrobnosti commitu {{shortHash}}",
+      "commitDetailsTitle": "Podrobnosti commitu",
+      "commitHash": "Hash commitu",
+      "commitCommittedAt": "Vytvořeno v",
+      "commitPushStatus": "Stav push",
+      "commitPushed": "Odesláno",
+      "commitPushFailed": "Push se nezdařil",
+      "commitNotPushed": "Neodesláno",
+      "commitPushUnknown": "Stav push neznámý",
+      "commitMessageTruncated": "Zpráva zkrácena.",
+      "commitEmptySubject": "Prázdný předmět commitu",
+      "commitEmptyMessage": "Prázdná zpráva commitu",
+      "copyCommitHash": "Kopírovat hash"
     }
   },
   "bootstrap": {

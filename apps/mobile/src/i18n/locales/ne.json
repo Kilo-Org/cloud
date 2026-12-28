@@ -3081,6 +3081,33 @@
     },
     "childSessionCallback": {
       "resultTruncated": "नतिजा छोट्याइयो।"
+    },
+    "transcriptCards": {
+      "fixtureTitle": "ट्रान्सक्रिप्ट कार्डहरू",
+      "reviewFeedbackTitle": "कोड समीक्षा प्रतिक्रिया",
+      "reviewCardAccessibility": "कोड समीक्षा प्रतिक्रिया, {{summary}}",
+      "reviewDetailsTitle": "समीक्षा प्रतिक्रियाको विवरण",
+      "reviewDetailsDescription": "एजेन्टलाई पठाइएको समीक्षाको पढ्न मात्र मिल्ने विवरण।",
+      "reviewOverallComment": "समग्र टिप्पणी",
+      "reviewRangeLine": "लाइन {{line}}",
+      "reviewRangeLines": "लाइनहरू {{startLine}}–{{endLine}}",
+      "continuedAutomatically": "स्वचालित रूपमा जारी राखियो",
+      "continuationInterrupted": "अघिल्लो प्रतिक्रिया बाधित भयो।",
+      "continuationRestarted": "एजेन्ट काम गर्दा सर्भर पुनः सुरु भयो।",
+      "continuationOutputLimit": "प्रतिक्रिया आउटपुट टोकन सीमामा पुग्यो।",
+      "commitCardAccessibility": "कमिट {{shortHash}} विवरण",
+      "commitDetailsTitle": "कमिट विवरण",
+      "commitHash": "कमिट ह्यास",
+      "commitCommittedAt": "कमिट गरिएको समय",
+      "commitPushStatus": "पुश स्थिति",
+      "commitPushed": "पुश गरियो",
+      "commitPushFailed": "पुश असफल भयो",
+      "commitNotPushed": "पुश गरिएको छैन",
+      "commitPushUnknown": "पुश स्थिति अज्ञात",
+      "commitMessageTruncated": "सन्देश छोटो पारियो।",
+      "commitEmptySubject": "कमिट विषय खाली छ",
+      "commitEmptyMessage": "कमिट सन्देश खाली छ",
+      "copyCommitHash": "ह्यास प्रतिलिपि गर्नुहोस्"
     }
   },
   "bootstrap": {

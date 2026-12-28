@@ -3081,6 +3081,33 @@
     },
     "childSessionCallback": {
       "resultTruncated": "پایله لنډه شوه."
+    },
+    "transcriptCards": {
+      "fixtureTitle": "د متن کارتونه",
+      "reviewFeedbackTitle": "د کوډ بیاکتنې نظر",
+      "reviewCardAccessibility": "د کوډ بیاکتنې نظر، {{summary}}",
+      "reviewDetailsTitle": "د بیاکتنې د نظر جزیات",
+      "reviewDetailsDescription": "له ایجینټ ته لېږل شوې بیاکتنې څخه یوازې لوستل کېدونکي جزیات.",
+      "reviewOverallComment": "ټولیزه تبصره",
+      "reviewRangeLine": "کرښه {{line}}",
+      "reviewRangeLines": "کرښې {{startLine}}–{{endLine}}",
+      "continuedAutomatically": "په اتوماتیک ډول دوام ورکړل شو",
+      "continuationInterrupted": "مخکینی ځواب پرې شو.",
+      "continuationRestarted": "د ایجینټ د کار پر مهال سرور بیا پیل شو.",
+      "continuationOutputLimit": "ځواب د وتلو ټوکنونو حد ته ورسېد.",
+      "commitCardAccessibility": "د کمیټ {{shortHash}} جزیات",
+      "commitDetailsTitle": "د کمیټ جزیات",
+      "commitHash": "د کمیټ هش",
+      "commitCommittedAt": "د کمیټ کېدو وخت",
+      "commitPushStatus": "د پش حالت",
+      "commitPushed": "پش شو",
+      "commitPushFailed": "پش ناکام شو",
+      "commitNotPushed": "پش نه شو",
+      "commitPushUnknown": "د پش حالت ناڅرګند دی",
+      "commitMessageTruncated": "پیغام لنډ شو.",
+      "commitEmptySubject": "د کمیټ خالي موضوع",
+      "commitEmptyMessage": "د کمیټ خالي پیغام",
+      "copyCommitHash": "هش کاپي کړئ"
     }
   },
   "bootstrap": {

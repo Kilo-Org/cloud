@@ -2486,6 +2486,33 @@
     },
     "childSessionCallback": {
       "resultTruncated": "결과가 잘렸습니다."
+    },
+    "transcriptCards": {
+      "fixtureTitle": "기록 카드",
+      "reviewFeedbackTitle": "코드 리뷰 피드백",
+      "reviewCardAccessibility": "코드 리뷰 피드백, {{summary}}",
+      "reviewDetailsTitle": "리뷰 피드백 세부 정보",
+      "reviewDetailsDescription": "에이전트에 전송된 리뷰의 읽기 전용 세부 정보입니다.",
+      "reviewOverallComment": "전체 코멘트",
+      "reviewRangeLine": "{{line}}번 줄",
+      "reviewRangeLines": "{{startLine}}–{{endLine}}번 줄",
+      "continuedAutomatically": "자동으로 계속됨",
+      "continuationInterrupted": "이전 응답이 중단되었습니다.",
+      "continuationRestarted": "에이전트가 작업하는 동안 서버가 다시 시작되었습니다.",
+      "continuationOutputLimit": "응답이 출력 토큰 한도에 도달했습니다.",
+      "commitCardAccessibility": "커밋 {{shortHash}} 세부 정보",
+      "commitDetailsTitle": "커밋 세부 정보",
+      "commitHash": "커밋 해시",
+      "commitCommittedAt": "커밋 일시",
+      "commitPushStatus": "푸시 상태",
+      "commitPushed": "푸시됨",
+      "commitPushFailed": "푸시 실패",
+      "commitNotPushed": "푸시되지 않음",
+      "commitPushUnknown": "푸시 상태 알 수 없음",
+      "commitMessageTruncated": "메시지가 잘렸습니다.",
+      "commitEmptySubject": "커밋 제목 없음",
+      "commitEmptyMessage": "커밋 메시지 없음",
+      "copyCommitHash": "해시 복사"
     }
   },
   "bootstrap": {

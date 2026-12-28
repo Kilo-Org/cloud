@@ -3027,6 +3027,33 @@
     },
     "childSessionCallback": {
       "resultTruncated": "លទ្ធផលត្រូវបានកាត់ខ្លី។"
+    },
+    "transcriptCards": {
+      "fixtureTitle": "កាតកំណត់ត្រាសន្ទនា",
+      "reviewFeedbackTitle": "មតិកែលម្អការពិនិត្យកូដ",
+      "reviewCardAccessibility": "មតិកែលម្អការពិនិត្យកូដ, {{summary}}",
+      "reviewDetailsTitle": "ព័ត៌មានលម្អិតនៃមតិកែលម្អការពិនិត្យ",
+      "reviewDetailsDescription": "ព័ត៌មានលម្អិតដែលអាចអានបានតែប៉ុណ្ណោះពីការពិនិត្យដែលបានផ្ញើទៅភ្នាក់ងារ។",
+      "reviewOverallComment": "មតិយោបល់សរុប",
+      "reviewRangeLine": "បន្ទាត់ {{line}}",
+      "reviewRangeLines": "បន្ទាត់ {{startLine}}–{{endLine}}",
+      "continuedAutomatically": "បន្តដោយស្វ័យប្រវត្តិ",
+      "continuationInterrupted": "ការឆ្លើយតបពីមុនត្រូវបានរំខាន។",
+      "continuationRestarted": "ម៉ាស៊ីនមេបានចាប់ផ្តើមឡើងវិញខណៈពេលដែលភ្នាក់ងារកំពុងដំណើរការ។",
+      "continuationOutputLimit": "ការឆ្លើយតបបានឈានដល់ដែនកំណត់ថូខិនទិន្នផល។",
+      "commitCardAccessibility": "ព័ត៌មានលម្អិតនៃការកត់ត្រា {{shortHash}}",
+      "commitDetailsTitle": "ព័ត៌មានលម្អិតនៃការកត់ត្រា",
+      "commitHash": "ហាសនៃការកត់ត្រា",
+      "commitCommittedAt": "បានកត់ត្រានៅ",
+      "commitPushStatus": "ស្ថានភាពរុញ",
+      "commitPushed": "បានរុញ",
+      "commitPushFailed": "ការរុញបានបរាជ័យ",
+      "commitNotPushed": "មិនបានរុញ",
+      "commitPushUnknown": "មិនស្គាល់ស្ថានភាពរុញ",
+      "commitMessageTruncated": "សារត្រូវបានកាត់ខ្លី។",
+      "commitEmptySubject": "ប្រធានបទការកត់ត្រាទទេ",
+      "commitEmptyMessage": "សារការកត់ត្រាទទេ",
+      "copyCommitHash": "ចម្លងហាស"
     }
   },
   "bootstrap": {

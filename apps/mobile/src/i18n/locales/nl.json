@@ -2519,6 +2519,33 @@
     },
     "childSessionCallback": {
       "resultTruncated": "Resultaat afgekapt."
+    },
+    "transcriptCards": {
+      "fixtureTitle": "Transcriptkaarten",
+      "reviewFeedbackTitle": "Code review-feedback",
+      "reviewCardAccessibility": "Code review-feedback, {{summary}}",
+      "reviewDetailsTitle": "Details van reviewfeedback",
+      "reviewDetailsDescription": "Alleen-lezen details van de review die naar de agent is verzonden.",
+      "reviewOverallComment": "Algemene opmerking",
+      "reviewRangeLine": "Regel {{line}}",
+      "reviewRangeLines": "Regels {{startLine}}–{{endLine}}",
+      "continuedAutomatically": "Automatisch voortgezet",
+      "continuationInterrupted": "Het vorige antwoord is onderbroken.",
+      "continuationRestarted": "De server is opnieuw gestart terwijl de agent bezig was.",
+      "continuationOutputLimit": "Het antwoord heeft de limiet voor outputtokens bereikt.",
+      "commitCardAccessibility": "Details van commit {{shortHash}}",
+      "commitDetailsTitle": "Commitdetails",
+      "commitHash": "Commit-hash",
+      "commitCommittedAt": "Gecommit op",
+      "commitPushStatus": "Pushstatus",
+      "commitPushed": "Gepusht",
+      "commitPushFailed": "Push mislukt",
+      "commitNotPushed": "Niet gepusht",
+      "commitPushUnknown": "Pushstatus onbekend",
+      "commitMessageTruncated": "Bericht afgekapt.",
+      "commitEmptySubject": "Leeg commit-onderwerp",
+      "commitEmptyMessage": "Leeg commitbericht",
+      "copyCommitHash": "Hash kopiëren"
     }
   },
   "bootstrap": {

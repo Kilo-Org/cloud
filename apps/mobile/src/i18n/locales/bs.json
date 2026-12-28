@@ -3142,6 +3142,33 @@
     },
     "childSessionCallback": {
       "resultTruncated": "Rezultat je skraćen."
+    },
+    "transcriptCards": {
+      "fixtureTitle": "Kartice transkripta",
+      "reviewFeedbackTitle": "Povratne informacije o pregledu koda",
+      "reviewCardAccessibility": "Povratne informacije o pregledu koda, {{summary}}",
+      "reviewDetailsTitle": "Detalji povratnih informacija o pregledu",
+      "reviewDetailsDescription": "Detalji samo za čitanje iz pregleda poslanog agentu.",
+      "reviewOverallComment": "Opći komentar",
+      "reviewRangeLine": "Red {{line}}",
+      "reviewRangeLines": "Redovi {{startLine}}–{{endLine}}",
+      "continuedAutomatically": "Automatski nastavljeno",
+      "continuationInterrupted": "Prethodni odgovor je prekinut.",
+      "continuationRestarted": "Server se ponovo pokrenuo dok je agent radio.",
+      "continuationOutputLimit": "Odgovor je dostigao ograničenje izlaznih tokena.",
+      "commitCardAccessibility": "Detalji potvrde {{shortHash}}",
+      "commitDetailsTitle": "Detalji potvrde",
+      "commitHash": "Hash potvrde",
+      "commitCommittedAt": "Potvrđeno u",
+      "commitPushStatus": "Status slanja",
+      "commitPushed": "Poslano",
+      "commitPushFailed": "Slanje nije uspjelo",
+      "commitNotPushed": "Nije poslano",
+      "commitPushUnknown": "Status slanja nepoznat",
+      "commitMessageTruncated": "Poruka potvrde je skraćena.",
+      "commitEmptySubject": "Prazan naslov potvrde",
+      "commitEmptyMessage": "Prazna poruka potvrde",
+      "copyCommitHash": "Kopiraj hash"
     }
   },
   "bootstrap": {

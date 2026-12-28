@@ -3081,6 +3081,33 @@
     },
     "childSessionCallback": {
       "resultTruncated": "Rezultati u shkurtua."
+    },
+    "transcriptCards": {
+      "fixtureTitle": "Kartat e transkriptit",
+      "reviewFeedbackTitle": "Komente për rishikimin e kodit",
+      "reviewCardAccessibility": "Komente për rishikimin e kodit, {{summary}}",
+      "reviewDetailsTitle": "Detajet e komenteve të rishikimit",
+      "reviewDetailsDescription": "Detaje vetëm për lexim nga rishikimi që iu dërgua agjentit.",
+      "reviewOverallComment": "Komenti i përgjithshëm",
+      "reviewRangeLine": "Rreshti {{line}}",
+      "reviewRangeLines": "Rreshtat {{startLine}}–{{endLine}}",
+      "continuedAutomatically": "Vazhdoi automatikisht",
+      "continuationInterrupted": "Përgjigja e mëparshme u ndërpre.",
+      "continuationRestarted": "Serveri u rinis ndërsa agjenti po punonte.",
+      "continuationOutputLimit": "Përgjigja arriti kufirin e tokenëve të daljes.",
+      "commitCardAccessibility": "Detajet e regjistrimit {{shortHash}}",
+      "commitDetailsTitle": "Detajet e regjistrimit",
+      "commitHash": "Hash-i i regjistrimit",
+      "commitCommittedAt": "Regjistruar më",
+      "commitPushStatus": "Statusi i dërgimit",
+      "commitPushed": "U dërgua",
+      "commitPushFailed": "Dërgimi dështoi",
+      "commitNotPushed": "Nuk u dërgua",
+      "commitPushUnknown": "Statusi i dërgimit i panjohur",
+      "commitMessageTruncated": "Mesazhi u shkurtua.",
+      "commitEmptySubject": "Subjekti i regjistrimit është bosh",
+      "commitEmptyMessage": "Mesazhi i regjistrimit është bosh",
+      "copyCommitHash": "Kopjo hash-in"
     }
   },
   "bootstrap": {

@@ -3081,6 +3081,33 @@
     },
     "childSessionCallback": {
       "resultTruncated": "Kua tapahia te hua."
+    },
+    "transcriptCards": {
+      "fixtureTitle": "Ngā kāri tuhinga kōrero",
+      "reviewFeedbackTitle": "Urupare arotake waehere",
+      "reviewCardAccessibility": "Urupare arotake waehere, {{summary}}",
+      "reviewDetailsTitle": "Ngā taipitopito urupare arotake",
+      "reviewDetailsDescription": "Ngā taipitopito pānui anake mai i te arotake i tukuna ki te kaiwhakahaere.",
+      "reviewOverallComment": "Kōrero whānui",
+      "reviewRangeLine": "Rārangi {{line}}",
+      "reviewRangeLines": "Ngā rārangi {{startLine}}–{{endLine}}",
+      "continuedAutomatically": "I haere tonu aunoa",
+      "continuationInterrupted": "I haukotia te urupare o mua.",
+      "continuationRestarted": "I whakaara anō te tūmau i te wā e mahi ana te kaiwhakahaere.",
+      "continuationOutputLimit": "Kua tae te urupare ki te rohe tohu whakaputa.",
+      "commitCardAccessibility": "Ngā taipitopito whakapūmau {{shortHash}}",
+      "commitDetailsTitle": "Ngā taipitopito whakapūmau",
+      "commitHash": "Hash whakapūmau",
+      "commitCommittedAt": "I whakapūmautia i",
+      "commitPushStatus": "Tūnga pana",
+      "commitPushed": "Kua panaia",
+      "commitPushFailed": "I rahua te pana",
+      "commitNotPushed": "Kāore i panaia",
+      "commitPushUnknown": "Kāore i mōhiotia te tūnga pana",
+      "commitMessageTruncated": "Kua poroa te karere.",
+      "commitEmptySubject": "Kaupapa whakapūmau kau",
+      "commitEmptyMessage": "Karere whakapūmau kau",
+      "copyCommitHash": "Tāruatia te hash"
     }
   },
   "bootstrap": {

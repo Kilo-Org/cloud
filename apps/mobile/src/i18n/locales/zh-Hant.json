@@ -2487,6 +2487,33 @@
     },
     "childSessionCallback": {
       "resultTruncated": "結果已截斷。"
+    },
+    "transcriptCards": {
+      "fixtureTitle": "對話記錄卡片",
+      "reviewFeedbackTitle": "程式碼審查意見回饋",
+      "reviewCardAccessibility": "程式碼審查意見回饋，{{summary}}",
+      "reviewDetailsTitle": "審查意見回饋詳細資料",
+      "reviewDetailsDescription": "從傳送給代理程式的審查取得的唯讀詳細資料。",
+      "reviewOverallComment": "整體留言",
+      "reviewRangeLine": "第 {{line}} 行",
+      "reviewRangeLines": "第 {{startLine}}–{{endLine}} 行",
+      "continuedAutomatically": "已自動繼續",
+      "continuationInterrupted": "先前的回應已中斷。",
+      "continuationRestarted": "代理程式運作期間伺服器重新啟動。",
+      "continuationOutputLimit": "回應已達到輸出 token 上限。",
+      "commitCardAccessibility": "提交 {{shortHash}} 詳細資料",
+      "commitDetailsTitle": "提交詳細資料",
+      "commitHash": "提交雜湊",
+      "commitCommittedAt": "提交時間",
+      "commitPushStatus": "推送狀態",
+      "commitPushed": "已推送",
+      "commitPushFailed": "推送失敗",
+      "commitNotPushed": "未推送",
+      "commitPushUnknown": "推送狀態不明",
+      "commitMessageTruncated": "訊息已截斷。",
+      "commitEmptySubject": "提交主旨為空",
+      "commitEmptyMessage": "提交訊息為空",
+      "copyCommitHash": "複製雜湊"
     }
   },
   "bootstrap": {

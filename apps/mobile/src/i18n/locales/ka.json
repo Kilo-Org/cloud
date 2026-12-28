@@ -3081,6 +3081,33 @@
     },
     "childSessionCallback": {
       "resultTruncated": "შედეგი შეკვეცილია."
+    },
+    "transcriptCards": {
+      "fixtureTitle": "ჩანაწერის ბარათები",
+      "reviewFeedbackTitle": "კოდის მიმოხილვის გამოხმაურება",
+      "reviewCardAccessibility": "კოდის მიმოხილვის გამოხმაურება, {{summary}}",
+      "reviewDetailsTitle": "მიმოხილვის გამოხმაურების დეტალები",
+      "reviewDetailsDescription": "მხოლოდ სანახავად დეტალები აგენტისთვის გაგზავნილი მიმოხილვიდან.",
+      "reviewOverallComment": "ზოგადი კომენტარი",
+      "reviewRangeLine": "ხაზი {{line}}",
+      "reviewRangeLines": "ხაზები {{startLine}}–{{endLine}}",
+      "continuedAutomatically": "ავტომატურად გაგრძელდა",
+      "continuationInterrupted": "წინა პასუხი შეწყდა.",
+      "continuationRestarted": "სერვერი გადატვირთა აგენტის მუშაობისას.",
+      "continuationOutputLimit": "პასუხმა გამომავალი ტოკენების ლიმიტს მიაღწია.",
+      "commitCardAccessibility": "კომიტის {{shortHash}} დეტალები",
+      "commitDetailsTitle": "კომიტის დეტალები",
+      "commitHash": "კომიტის ჰეში",
+      "commitCommittedAt": "კომიტის შესრულების დრო",
+      "commitPushStatus": "გაგზავნის სტატუსი",
+      "commitPushed": "გაგზავნილია",
+      "commitPushFailed": "გაგზავნა ვერ მოხერხდა",
+      "commitNotPushed": "არ არის გაგზავნილი",
+      "commitPushUnknown": "გაგზავნის სტატუსი უცნობია",
+      "commitMessageTruncated": "შეტყობინება შეკვეცილია.",
+      "commitEmptySubject": "კომიტის სათაური ცარიელია",
+      "commitEmptyMessage": "კომიტის შეტყობინება ცარიელია",
+      "copyCommitHash": "ჰეშის კოპირება"
     }
   },
   "bootstrap": {

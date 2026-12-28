@@ -3081,6 +3081,33 @@
     },
     "childSessionCallback": {
       "resultTruncated": "Resultatet avkortades."
+    },
+    "transcriptCards": {
+      "fixtureTitle": "Transkriptkort",
+      "reviewFeedbackTitle": "Feedback från kodgranskning",
+      "reviewCardAccessibility": "Feedback från kodgranskning, {{summary}}",
+      "reviewDetailsTitle": "Detaljer om granskningsfeedback",
+      "reviewDetailsDescription": "Skrivskyddade detaljer från granskningen som skickades till agenten.",
+      "reviewOverallComment": "Övergripande kommentar",
+      "reviewRangeLine": "Rad {{line}}",
+      "reviewRangeLines": "Rader {{startLine}}–{{endLine}}",
+      "continuedAutomatically": "Fortsattes automatiskt",
+      "continuationInterrupted": "Det föregående svaret avbröts.",
+      "continuationRestarted": "Servern startades om medan agenten arbetade.",
+      "continuationOutputLimit": "Svaret nådde gränsen för utdatatokens.",
+      "commitCardAccessibility": "Information om commit {{shortHash}}",
+      "commitDetailsTitle": "Commit-information",
+      "commitHash": "Commit-hash",
+      "commitCommittedAt": "Committad den",
+      "commitPushStatus": "Push-status",
+      "commitPushed": "Pushad",
+      "commitPushFailed": "Push misslyckades",
+      "commitNotPushed": "Inte pushad",
+      "commitPushUnknown": "Push-status okänd",
+      "commitMessageTruncated": "Meddelandet har trunkerats.",
+      "commitEmptySubject": "Tom commit-ämnesrad",
+      "commitEmptyMessage": "Tomt commit-meddelande",
+      "copyCommitHash": "Kopiera hash"
     }
   },
   "bootstrap": {

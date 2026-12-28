@@ -3081,6 +3081,33 @@
     },
     "childSessionCallback": {
       "resultTruncated": "Matokeo yamekatwa."
+    },
+    "transcriptCards": {
+      "fixtureTitle": "Kadi za nakala ya mazungumzo",
+      "reviewFeedbackTitle": "Maoni ya ukaguzi wa msimbo",
+      "reviewCardAccessibility": "Maoni ya ukaguzi wa msimbo, {{summary}}",
+      "reviewDetailsTitle": "Maelezo ya maoni ya ukaguzi",
+      "reviewDetailsDescription": "Maelezo ya kusoma tu kutoka kwenye ukaguzi uliotumwa kwa wakala.",
+      "reviewOverallComment": "Maoni ya jumla",
+      "reviewRangeLine": "Mstari {{line}}",
+      "reviewRangeLines": "Mistari {{startLine}}–{{endLine}}",
+      "continuedAutomatically": "Imeendelea kiotomatiki",
+      "continuationInterrupted": "Jibu la awali lilikatizwa.",
+      "continuationRestarted": "Seva ilianza upya wakati wakala alikuwa akifanya kazi.",
+      "continuationOutputLimit": "Jibu lilifika kikomo cha tokeni za matokeo.",
+      "commitCardAccessibility": "Maelezo ya uhifadhi {{shortHash}}",
+      "commitDetailsTitle": "Maelezo ya uhifadhi",
+      "commitHash": "Hash ya uhifadhi",
+      "commitCommittedAt": "Imehifadhiwa mnamo",
+      "commitPushStatus": "Hali ya kusukuma",
+      "commitPushed": "Imesukumwa",
+      "commitPushFailed": "Kusukuma kumeshindikana",
+      "commitNotPushed": "Haijasukumwa",
+      "commitPushUnknown": "Hali ya kusukuma haijulikani",
+      "commitMessageTruncated": "Ujumbe umefupishwa.",
+      "commitEmptySubject": "Mada tupu ya uhifadhi",
+      "commitEmptyMessage": "Ujumbe tupu wa uhifadhi",
+      "copyCommitHash": "Nakili hash"
     }
   },
   "bootstrap": {

@@ -3081,6 +3081,33 @@
     },
     "childSessionCallback": {
       "resultTruncated": "निकाल छोटा केला."
+    },
+    "transcriptCards": {
+      "fixtureTitle": "ट्रान्सक्रिप्ट कार्डे",
+      "reviewFeedbackTitle": "कोड रिव्ह्यू अभिप्राय",
+      "reviewCardAccessibility": "कोड रिव्ह्यू अभिप्राय, {{summary}}",
+      "reviewDetailsTitle": "रिव्ह्यू अभिप्रायाचे तपशील",
+      "reviewDetailsDescription": "एजंटला पाठवलेल्या रिव्ह्यूमधील फक्त-वाचनीय तपशील.",
+      "reviewOverallComment": "एकूण टिप्पणी",
+      "reviewRangeLine": "ओळ {{line}}",
+      "reviewRangeLines": "ओळी {{startLine}}–{{endLine}}",
+      "continuedAutomatically": "स्वयंचलितपणे सुरू ठेवले",
+      "continuationInterrupted": "मागील प्रतिसादात व्यत्यय आला.",
+      "continuationRestarted": "एजंट काम करत असताना सर्व्हर पुन्हा सुरू झाला.",
+      "continuationOutputLimit": "प्रतिसाद आउटपुट टोकन मर्यादेपर्यंत पोहोचला.",
+      "commitCardAccessibility": "कमिट {{shortHash}} चे तपशील",
+      "commitDetailsTitle": "कमिटचे तपशील",
+      "commitHash": "कमिट हॅश",
+      "commitCommittedAt": "कमिट केल्याची वेळ",
+      "commitPushStatus": "पुश स्थिती",
+      "commitPushed": "पुश केले",
+      "commitPushFailed": "पुश अयशस्वी",
+      "commitNotPushed": "पुश केलेले नाही",
+      "commitPushUnknown": "पुश स्थिती अज्ञात",
+      "commitMessageTruncated": "संदेश छोटा केला आहे.",
+      "commitEmptySubject": "रिकामा कमिट विषय",
+      "commitEmptyMessage": "रिकामा कमिट संदेश",
+      "copyCommitHash": "हॅश कॉपी करा"
     }
   },
   "bootstrap": {

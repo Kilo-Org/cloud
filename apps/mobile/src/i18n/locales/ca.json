@@ -3142,6 +3142,33 @@
     },
     "childSessionCallback": {
       "resultTruncated": "Resultat truncat."
+    },
+    "transcriptCards": {
+      "fixtureTitle": "Targetes de transcripció",
+      "reviewFeedbackTitle": "Comentaris de la revisió de codi",
+      "reviewCardAccessibility": "Comentaris de la revisió de codi, {{summary}}",
+      "reviewDetailsTitle": "Detalls dels comentaris de la revisió",
+      "reviewDetailsDescription": "Detalls de només lectura de la revisió enviada a l'agent.",
+      "reviewOverallComment": "Comentari general",
+      "reviewRangeLine": "Línia {{line}}",
+      "reviewRangeLines": "Línies {{startLine}}–{{endLine}}",
+      "continuedAutomatically": "S'ha continuat automàticament",
+      "continuationInterrupted": "La resposta anterior es va interrompre.",
+      "continuationRestarted": "El servidor es va reiniciar mentre l'agent treballava.",
+      "continuationOutputLimit": "La resposta ha arribat al límit de tokens de sortida.",
+      "commitCardAccessibility": "Detalls del commit {{shortHash}}",
+      "commitDetailsTitle": "Detalls del commit",
+      "commitHash": "Hash del commit",
+      "commitCommittedAt": "Consignat el",
+      "commitPushStatus": "Estat del push",
+      "commitPushed": "Push fet",
+      "commitPushFailed": "El push ha fallat",
+      "commitNotPushed": "Push no fet",
+      "commitPushUnknown": "Estat del push desconegut",
+      "commitMessageTruncated": "Missatge truncat.",
+      "commitEmptySubject": "Assumpte del commit buit",
+      "commitEmptyMessage": "Missatge del commit buit",
+      "copyCommitHash": "Copia el hash"
     }
   },
   "bootstrap": {

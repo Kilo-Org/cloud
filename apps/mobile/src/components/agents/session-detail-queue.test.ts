@@ -658,6 +658,7 @@ function makeManager() {
       agentStatus: { value: { type: 'connected' } },
       cloudStatus: { value: null },
       preparationAttempts: { value: [] },
+      commits: { value: [] },
       canSend: { value: true },
       canInterrupt: { value: false },
       isReadOnly: { value: false },

@@ -3264,6 +3264,33 @@
     },
     "childSessionCallback": {
       "resultTruncated": "Toradh giorraithe."
+    },
+    "transcriptCards": {
+      "fixtureTitle": "Cártaí tras-scríbhinn",
+      "reviewFeedbackTitle": "Aiseolas athbhreithnithe cóid",
+      "reviewCardAccessibility": "Aiseolas athbhreithnithe cóid, {{summary}}",
+      "reviewDetailsTitle": "Sonraí aiseolais athbhreithnithe",
+      "reviewDetailsDescription": "Sonraí inléite amháin ón athbhreithniú a seoladh chuig an ngníomhaire.",
+      "reviewOverallComment": "Trácht foriomlán",
+      "reviewRangeLine": "Líne {{line}}",
+      "reviewRangeLines": "Línte {{startLine}}–{{endLine}}",
+      "continuedAutomatically": "Leanadh air go huathoibríoch",
+      "continuationInterrupted": "Cuireadh isteach ar an bhfreagra roimhe seo.",
+      "continuationRestarted": "Atosaíodh an freastalaí nuair a bhí an gníomhaire ag obair.",
+      "continuationOutputLimit": "Sroicheadh teorainn deilbhíní aschuir.",
+      "commitCardAccessibility": "Sonraí tiomantais {{shortHash}}",
+      "commitDetailsTitle": "Sonraí tiomantais",
+      "commitHash": "Hais tiomantais",
+      "commitCommittedAt": "Tiomadadh ag",
+      "commitPushStatus": "Stádas brú",
+      "commitPushed": "Brúite",
+      "commitPushFailed": "Theip ar an mbrú",
+      "commitNotPushed": "Níor brúdh",
+      "commitPushUnknown": "Níl stádas an bhrú ar eolas",
+      "commitMessageTruncated": "Gearradh an teachtaireacht.",
+      "commitEmptySubject": "Ábhar tiomantais folamh",
+      "commitEmptyMessage": "Teachtaireacht tiomantais fholamh",
+      "copyCommitHash": "Cóipeáil an hais"
     }
   },
   "bootstrap": {

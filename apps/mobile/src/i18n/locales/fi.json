@@ -3081,6 +3081,33 @@
     },
     "childSessionCallback": {
       "resultTruncated": "Tulos katkaistu."
+    },
+    "transcriptCards": {
+      "fixtureTitle": "Keskustelutallenteen kortit",
+      "reviewFeedbackTitle": "Koodikatselmoinnin palaute",
+      "reviewCardAccessibility": "Koodikatselmoinnin palaute, {{summary}}",
+      "reviewDetailsTitle": "Katselmointipalautteen tiedot",
+      "reviewDetailsDescription": "Vain luettavat tiedot agentille lähetetystä katselmoinnista.",
+      "reviewOverallComment": "Yleinen kommentti",
+      "reviewRangeLine": "Rivi {{line}}",
+      "reviewRangeLines": "Rivit {{startLine}}–{{endLine}}",
+      "continuedAutomatically": "Jatkui automaattisesti",
+      "continuationInterrupted": "Edellinen vastaus keskeytyi.",
+      "continuationRestarted": "Palvelin käynnistyi uudelleen agentin työskennellessä.",
+      "continuationOutputLimit": "Vastaus saavutti tulostuksen token-rajan.",
+      "commitCardAccessibility": "Muutostallennuksen {{shortHash}} tiedot",
+      "commitDetailsTitle": "Muutostallennuksen tiedot",
+      "commitHash": "Muutostallennuksen hash",
+      "commitCommittedAt": "Tallennettu",
+      "commitPushStatus": "Työnnön tila",
+      "commitPushed": "Työnnetty",
+      "commitPushFailed": "Työntö epäonnistui",
+      "commitNotPushed": "Ei työnnetty",
+      "commitPushUnknown": "Työnnön tila tuntematon",
+      "commitMessageTruncated": "Viesti katkaistu.",
+      "commitEmptySubject": "Tyhjä muutostallennuksen aihe",
+      "commitEmptyMessage": "Tyhjä muutostallennuksen viesti",
+      "copyCommitHash": "Kopioi hash"
     }
   },
   "bootstrap": {

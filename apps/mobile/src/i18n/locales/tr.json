@@ -2519,6 +2519,33 @@
     },
     "childSessionCallback": {
       "resultTruncated": "Sonuç kısaltıldı."
+    },
+    "transcriptCards": {
+      "fixtureTitle": "Döküm kartları",
+      "reviewFeedbackTitle": "Kod incelemesi geri bildirimi",
+      "reviewCardAccessibility": "Kod incelemesi geri bildirimi, {{summary}}",
+      "reviewDetailsTitle": "İnceleme geri bildirimi ayrıntıları",
+      "reviewDetailsDescription": "Ajana gönderilen incelemenin salt okunur ayrıntıları.",
+      "reviewOverallComment": "Genel yorum",
+      "reviewRangeLine": "Satır {{line}}",
+      "reviewRangeLines": "Satırlar {{startLine}}–{{endLine}}",
+      "continuedAutomatically": "Otomatik olarak devam etti",
+      "continuationInterrupted": "Önceki yanıt kesintiye uğradı.",
+      "continuationRestarted": "Ajan çalışırken sunucu yeniden başlatıldı.",
+      "continuationOutputLimit": "Yanıt, çıktı token sınırına ulaştı.",
+      "commitCardAccessibility": "Commit {{shortHash}} ayrıntıları",
+      "commitDetailsTitle": "Commit ayrıntıları",
+      "commitHash": "Commit hash'i",
+      "commitCommittedAt": "İşlenme zamanı",
+      "commitPushStatus": "Push durumu",
+      "commitPushed": "Push edildi",
+      "commitPushFailed": "Push başarısız oldu",
+      "commitNotPushed": "Push edilmedi",
+      "commitPushUnknown": "Push durumu bilinmiyor",
+      "commitMessageTruncated": "Mesaj kısaltıldı.",
+      "commitEmptySubject": "Boş commit konusu",
+      "commitEmptyMessage": "Boş commit mesajı",
+      "copyCommitHash": "Hash'i kopyala"
     }
   },
   "bootstrap": {

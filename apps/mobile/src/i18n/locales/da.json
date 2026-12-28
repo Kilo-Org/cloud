@@ -3081,6 +3081,33 @@
     },
     "childSessionCallback": {
       "resultTruncated": "Resultatet er afkortet."
+    },
+    "transcriptCards": {
+      "fixtureTitle": "Transskriptionskort",
+      "reviewFeedbackTitle": "Feedback på kodegennemgang",
+      "reviewCardAccessibility": "Feedback på kodegennemgang, {{summary}}",
+      "reviewDetailsTitle": "Detaljer om feedback på kodegennemgang",
+      "reviewDetailsDescription": "Skrivebeskyttede oplysninger fra gennemgangen, der blev sendt til agenten.",
+      "reviewOverallComment": "Samlet kommentar",
+      "reviewRangeLine": "Linje {{line}}",
+      "reviewRangeLines": "Linjer {{startLine}}–{{endLine}}",
+      "continuedAutomatically": "Fortsat automatisk",
+      "continuationInterrupted": "Det forrige svar blev afbrudt.",
+      "continuationRestarted": "Serveren blev genstartet, mens agenten arbejdede.",
+      "continuationOutputLimit": "Svaret nåede grænsen for output-tokens.",
+      "commitCardAccessibility": "Oplysninger om commit {{shortHash}}",
+      "commitDetailsTitle": "Oplysninger om commit",
+      "commitHash": "Commit-hash",
+      "commitCommittedAt": "Commit-tidspunkt",
+      "commitPushStatus": "Push-status",
+      "commitPushed": "Pushet",
+      "commitPushFailed": "Push mislykkedes",
+      "commitNotPushed": "Ikke pushet",
+      "commitPushUnknown": "Push-status ukendt",
+      "commitMessageTruncated": "Beskeden er afkortet.",
+      "commitEmptySubject": "Tomt commit-emne",
+      "commitEmptyMessage": "Tom commit-besked",
+      "copyCommitHash": "Kopiér hash"
     }
   },
   "bootstrap": {

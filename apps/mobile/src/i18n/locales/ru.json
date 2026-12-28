@@ -2589,6 +2589,33 @@
     },
     "childSessionCallback": {
       "resultTruncated": "Результат обрезан."
+    },
+    "transcriptCards": {
+      "fixtureTitle": "Карточки транскрипта",
+      "reviewFeedbackTitle": "Отзыв о проверке кода",
+      "reviewCardAccessibility": "Отзыв о проверке кода, {{summary}}",
+      "reviewDetailsTitle": "Сведения об отзыве о проверке",
+      "reviewDetailsDescription": "Сведения только для чтения из отзыва, отправленного агенту.",
+      "reviewOverallComment": "Общий комментарий",
+      "reviewRangeLine": "Строка {{line}}",
+      "reviewRangeLines": "Строки {{startLine}}–{{endLine}}",
+      "continuedAutomatically": "Продолжено автоматически",
+      "continuationInterrupted": "Предыдущий ответ был прерван.",
+      "continuationRestarted": "Сервер перезапустился, пока агент работал.",
+      "continuationOutputLimit": "Ответ достиг лимита выходных токенов.",
+      "commitCardAccessibility": "Сведения о коммите {{shortHash}}",
+      "commitDetailsTitle": "Сведения о коммите",
+      "commitHash": "Хеш коммита",
+      "commitCommittedAt": "Дата коммита",
+      "commitPushStatus": "Статус отправки",
+      "commitPushed": "Отправлен",
+      "commitPushFailed": "Не удалось отправить",
+      "commitNotPushed": "Не отправлен",
+      "commitPushUnknown": "Статус отправки неизвестен",
+      "commitMessageTruncated": "Сообщение усечено.",
+      "commitEmptySubject": "Пустая тема коммита",
+      "commitEmptyMessage": "Пустое сообщение коммита",
+      "copyCommitHash": "Копировать хеш"
     }
   },
   "bootstrap": {

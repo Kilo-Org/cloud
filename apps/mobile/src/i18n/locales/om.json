@@ -3081,6 +3081,33 @@
     },
     "childSessionCallback": {
       "resultTruncated": "Bu'aan gabaabfame."
+    },
+    "transcriptCards": {
+      "fixtureTitle": "Kaardiiwwan galmee",
+      "reviewFeedbackTitle": "Yaada gamaaggama koodii",
+      "reviewCardAccessibility": "Yaada gamaaggama koodii, {{summary}}",
+      "reviewDetailsTitle": "Ibsa yaada gamaaggamaa",
+      "reviewDetailsDescription": "Ibsa dubbisuu qofa gamaaggama agentitti ergame irraa.",
+      "reviewOverallComment": "Yaada waliigalaa",
+      "reviewRangeLine": "Sarara {{line}}",
+      "reviewRangeLines": "Sararoota {{startLine}}–{{endLine}}",
+      "continuedAutomatically": "Ofumaan itti fufe",
+      "continuationInterrupted": "Deebiin duraanii addaan cite.",
+      "continuationRestarted": "Seerveriin yeroo agentiin hojii irra jiru irra deebi'ee eegale.",
+      "continuationOutputLimit": "Deebiin daangaa tokenii ba'aa qaqqabe.",
+      "commitCardAccessibility": "Ibsa galmeessaa {{shortHash}}",
+      "commitDetailsTitle": "Ibsa galmeessaa",
+      "commitHash": "Haashii galmeessaa",
+      "commitCommittedAt": "Yeroo galmeeffame",
+      "commitPushStatus": "Haala dhiibuu",
+      "commitPushed": "Dhiibameera",
+      "commitPushFailed": "Dhiibuun hin milkoofne",
+      "commitNotPushed": "Hin dhiibamne",
+      "commitPushUnknown": "Haala dhiibuu hin beekamu",
+      "commitMessageTruncated": "Ergaan gabaabfame.",
+      "commitEmptySubject": "Mata-duree galmeessaa duwwaa",
+      "commitEmptyMessage": "Ergaa galmeessaa duwwaa",
+      "copyCommitHash": "Haashii kopii godhi"
     }
   },
   "bootstrap": {

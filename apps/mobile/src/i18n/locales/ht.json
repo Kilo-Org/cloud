@@ -3081,6 +3081,33 @@
     },
     "childSessionCallback": {
       "resultTruncated": "Rezilta a koupe."
+    },
+    "transcriptCards": {
+      "fixtureTitle": "Kat transkripsyon",
+      "reviewFeedbackTitle": "Retou revizyon kòd",
+      "reviewCardAccessibility": "Retou revizyon kòd, {{summary}}",
+      "reviewDetailsTitle": "Detay retou revizyon an",
+      "reviewDetailsDescription": "Detay ki ka li sèlman ki soti nan revizyon an voye bay ajan an.",
+      "reviewOverallComment": "Kòmantè jeneral",
+      "reviewRangeLine": "Liy {{line}}",
+      "reviewRangeLines": "Liy {{startLine}}–{{endLine}}",
+      "continuedAutomatically": "Kontinye otomatikman",
+      "continuationInterrupted": "Repons anvan an te entèwonpi.",
+      "continuationRestarted": "Sèvè a te rekòmanse pandan ajan an t ap travay.",
+      "continuationOutputLimit": "Repons lan te rive nan limit token pwodiksyon an.",
+      "commitCardAccessibility": "Detay commit {{shortHash}}",
+      "commitDetailsTitle": "Detay commit",
+      "commitHash": "Hash commit",
+      "commitCommittedAt": "Commit fèt nan",
+      "commitPushStatus": "Estati push",
+      "commitPushed": "Push fèt",
+      "commitPushFailed": "Push echwe",
+      "commitNotPushed": "Pa push",
+      "commitPushUnknown": "Estati push enkoni",
+      "commitMessageTruncated": "Mesaj la koupe.",
+      "commitEmptySubject": "Sijè commit vid",
+      "commitEmptyMessage": "Mesaj commit vid",
+      "copyCommitHash": "Kopye hash"
     }
   },
   "bootstrap": {

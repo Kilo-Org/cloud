@@ -3081,6 +3081,33 @@
     },
     "childSessionCallback": {
       "resultTruncated": "Niðurstaðan var styfð."
+    },
+    "transcriptCards": {
+      "fixtureTitle": "Samtalsferilskort",
+      "reviewFeedbackTitle": "Endurgjöf vegna kóðaryfirferðar",
+      "reviewCardAccessibility": "Endurgjöf vegna kóðaryfirferðar, {{summary}}",
+      "reviewDetailsTitle": "Upplýsingar um endurgjöf vegna yfirferðar",
+      "reviewDetailsDescription": "Skrifvarin upplýsingar úr yfirferðinni sem send var til agentsins.",
+      "reviewOverallComment": "Heildarathugasemd",
+      "reviewRangeLine": "Lína {{line}}",
+      "reviewRangeLines": "Línur {{startLine}}–{{endLine}}",
+      "continuedAutomatically": "Haldið áfram sjálfkrafa",
+      "continuationInterrupted": "Fyrra svar var rofið.",
+      "continuationRestarted": "Þjónninn endurræsti sig á meðan agentinn var að vinna.",
+      "continuationOutputLimit": "Svarið náði hámarki úttakstákna.",
+      "commitCardAccessibility": "Upplýsingar um skráningu {{shortHash}}",
+      "commitDetailsTitle": "Upplýsingar um skráningu",
+      "commitHash": "Skráningarhash",
+      "commitCommittedAt": "Skráningartími",
+      "commitPushStatus": "Staða ýtingar",
+      "commitPushed": "Ýtt",
+      "commitPushFailed": "Ýting mistókst",
+      "commitNotPushed": "Ekki ýtt",
+      "commitPushUnknown": "Staða ýtingar óþekkt",
+      "commitMessageTruncated": "Skilaboðin stytt.",
+      "commitEmptySubject": "Tómt efni skráningar",
+      "commitEmptyMessage": "Tóm skráningarskilaboð",
+      "copyCommitHash": "Afrita hash"
     }
   },
   "bootstrap": {

@@ -3027,6 +3027,33 @@
     },
     "childSessionCallback": {
       "resultTruncated": "ผลลัพธ์ถูกตัดทอน"
+    },
+    "transcriptCards": {
+      "fixtureTitle": "การ์ดบันทึกการสนทนา",
+      "reviewFeedbackTitle": "ข้อเสนอแนะจากการรีวิวโค้ด",
+      "reviewCardAccessibility": "ข้อเสนอแนะจากการรีวิวโค้ด, {{summary}}",
+      "reviewDetailsTitle": "รายละเอียดข้อเสนอแนะจากการรีวิว",
+      "reviewDetailsDescription": "รายละเอียดแบบอ่านอย่างเดียวจากการรีวิวที่ส่งให้เอเจนต์",
+      "reviewOverallComment": "ความคิดเห็นโดยรวม",
+      "reviewRangeLine": "บรรทัด {{line}}",
+      "reviewRangeLines": "บรรทัด {{startLine}}–{{endLine}}",
+      "continuedAutomatically": "ดำเนินการต่อโดยอัตโนมัติ",
+      "continuationInterrupted": "การตอบกลับก่อนหน้าถูกขัดจังหวะ",
+      "continuationRestarted": "เซิร์ฟเวอร์รีสตาร์ทขณะที่เอเจนต์กำลังทำงาน",
+      "continuationOutputLimit": "การตอบกลับถึงขีดจำกัดโทเค็นเอาต์พุต",
+      "commitCardAccessibility": "รายละเอียดคอมมิต {{shortHash}}",
+      "commitDetailsTitle": "รายละเอียดคอมมิต",
+      "commitHash": "แฮชคอมมิต",
+      "commitCommittedAt": "คอมมิตเมื่อ",
+      "commitPushStatus": "สถานะการพุช",
+      "commitPushed": "พุชแล้ว",
+      "commitPushFailed": "พุชไม่สำเร็จ",
+      "commitNotPushed": "ยังไม่ได้พุช",
+      "commitPushUnknown": "ไม่ทราบสถานะการพุช",
+      "commitMessageTruncated": "ข้อความถูกตัดทอน",
+      "commitEmptySubject": "หัวข้อคอมมิตว่าง",
+      "commitEmptyMessage": "ข้อความคอมมิตว่าง",
+      "copyCommitHash": "คัดลอกแฮช"
     }
   },
   "bootstrap": {

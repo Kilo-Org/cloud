@@ -2659,6 +2659,33 @@
     },
     "childSessionCallback": {
       "resultTruncated": "تم اقتطاع النتيجة."
+    },
+    "transcriptCards": {
+      "fixtureTitle": "بطاقات سجل المحادثة",
+      "reviewFeedbackTitle": "ملاحظات مراجعة الكود",
+      "reviewCardAccessibility": "ملاحظات مراجعة الكود، {{summary}}",
+      "reviewDetailsTitle": "تفاصيل ملاحظات المراجعة",
+      "reviewDetailsDescription": "تفاصيل للقراءة فقط من المراجعة المرسلة إلى الوكيل.",
+      "reviewOverallComment": "التعليق العام",
+      "reviewRangeLine": "السطر {{line}}",
+      "reviewRangeLines": "الأسطر {{startLine}}–{{endLine}}",
+      "continuedAutomatically": "تمت المتابعة تلقائيًا",
+      "continuationInterrupted": "توقفت الاستجابة السابقة.",
+      "continuationRestarted": "أُعيد تشغيل الخادم أثناء عمل الوكيل.",
+      "continuationOutputLimit": "بلغت الاستجابة حد رموز الإخراج.",
+      "commitCardAccessibility": "تفاصيل الإيداع {{shortHash}}",
+      "commitDetailsTitle": "تفاصيل الإيداع",
+      "commitHash": "تجزئة الإيداع",
+      "commitCommittedAt": "تم الإيداع في",
+      "commitPushStatus": "حالة الدفع",
+      "commitPushed": "تم الدفع",
+      "commitPushFailed": "فشل الدفع",
+      "commitNotPushed": "لم يتم الدفع",
+      "commitPushUnknown": "حالة الدفع غير معروفة",
+      "commitMessageTruncated": "تم اقتطاع الرسالة.",
+      "commitEmptySubject": "موضوع الإيداع فارغ",
+      "commitEmptyMessage": "رسالة الإيداع فارغة",
+      "copyCommitHash": "نسخ التجزئة"
     }
   },
   "bootstrap": {

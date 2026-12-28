@@ -3083,6 +3083,33 @@
     },
     "childSessionCallback": {
       "resultTruncated": "ఫలితం కత్తిరించబడింది."
+    },
+    "transcriptCards": {
+      "fixtureTitle": "ట్రాన్స్క్రిప్ట్ కార్డ్‌లు",
+      "reviewFeedbackTitle": "కోడ్ సమీక్ష అభిప్రాయం",
+      "reviewCardAccessibility": "కోడ్ సమీక్ష అభిప్రాయం, {{summary}}",
+      "reviewDetailsTitle": "సమీక్ష అభిప్రాయం వివరాలు",
+      "reviewDetailsDescription": "ఏజెంట్‌కు పంపిన సమీక్ష నుండి చదవడం మాత్రమే సాధ్యమయ్యే వివరాలు.",
+      "reviewOverallComment": "మొత్తం వ్యాఖ్య",
+      "reviewRangeLine": "లైన్ {{line}}",
+      "reviewRangeLines": "లైన్లు {{startLine}}–{{endLine}}",
+      "continuedAutomatically": "స్వయంచాలకంగా కొనసాగింది",
+      "continuationInterrupted": "మునుపటి ప్రతిస్పందన అంతరాయం కలిగింది.",
+      "continuationRestarted": "ఏజెంట్ పని చేస్తున్నప్పుడు సర్వర్ మళ్లీ ప్రారంభమైంది.",
+      "continuationOutputLimit": "ప్రతిస్పందన అవుట్‌పుట్ టోకెన్ పరిమితిని చేరుకుంది.",
+      "commitCardAccessibility": "కమిట్ {{shortHash}} వివరాలు",
+      "commitDetailsTitle": "కమిట్ వివరాలు",
+      "commitHash": "కమిట్ హాష్",
+      "commitCommittedAt": "కమిట్ చేసిన సమయం",
+      "commitPushStatus": "పుష్ స్థితి",
+      "commitPushed": "పుష్ చేయబడింది",
+      "commitPushFailed": "పుష్ విఫలమైంది",
+      "commitNotPushed": "పుష్ చేయలేదు",
+      "commitPushUnknown": "పుష్ స్థితి తెలియదు",
+      "commitMessageTruncated": "సందేశం కత్తిరించబడింది.",
+      "commitEmptySubject": "ఖాళీ కమిట్ విషయం",
+      "commitEmptyMessage": "ఖాళీ కమిట్ సందేశం",
+      "copyCommitHash": "హాష్‌ను కాపీ చేయండి"
     }
   },
   "bootstrap": {

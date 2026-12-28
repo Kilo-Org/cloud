@@ -2,6 +2,7 @@ import {
   type MessageDeliveryState,
   type Part,
   type PreparationAttempt,
+  type SessionCommit,
   type StoredMessage,
   type ToolPart,
 } from '@kilocode/cloud-agent-sdk';
@@ -33,6 +34,7 @@ type CachedMessageItem = {
 
 const messageItemMemo = new WeakMap<StoredMessage, CachedMessageItem>();
 const preparationItemMemo = new WeakMap<PreparationAttempt, SessionTranscriptItem>();
+const commitItemMemo = new WeakMap<SessionCommit, SessionTranscriptItem>();
 
 /** The identity-stable `message` item for one row, rebuilt only when its inputs change. */
 export function memoizedMessageItem(
@@ -71,6 +73,17 @@ export function memoizedPreparationItem(attempt: PreparationAttempt): SessionTra
   }
   const item: SessionTranscriptItem = { type: 'preparation', attempt };
   preparationItemMemo.set(attempt, item);
+  return item;
+}
+
+/** The identity-stable `commit` item for one auto-commit record. */
+export function memoizedCommitItem(commit: SessionCommit): SessionTranscriptItem {
+  const cached = commitItemMemo.get(commit);
+  if (cached !== undefined) {
+    return cached;
+  }
+  const item: SessionTranscriptItem = { type: 'commit', commit };
+  commitItemMemo.set(commit, item);
   return item;
 }
 

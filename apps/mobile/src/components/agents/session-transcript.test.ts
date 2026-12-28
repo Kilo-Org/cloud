@@ -11,6 +11,7 @@ import {
   mergeSessionTranscript,
   TRANSCRIPT_TIME_MARKER_GAP_MS,
 } from '@/components/agents/session-transcript';
+import { type SessionCommit } from '@kilocode/cloud-agent-sdk';
 import type * as SessionTranscriptMemo from '@/components/agents/session-transcript-memo';
 
 const transcriptMemoCalls = vi.hoisted(() => ({
@@ -422,6 +423,57 @@ describe('getSessionTranscriptItemMessageId', () => {
 });
 
 describe('session transcript', () => {
+  it('places anchored commits after their message and preparation attempt', () => {
+    const messages = [userMessageAt('msg_001', 1000), assistantMessageWithTextAt('msg_002', 2000)];
+    const attempts = [attempt('attempt_001', 'msg_001')];
+    const commit: SessionCommit = {
+      commitHash: 'a'.repeat(40),
+      commitMessage: 'Fix transcript',
+      messageId: 'msg_002',
+      userMessageId: 'msg_001',
+      committedAt: '2026-09-01T10:00:00Z',
+      pushStatus: 'pushed',
+    };
+
+    const transcript = mergeSessionTranscript(messages, attempts, { commits: [commit] });
+
+    expect(keysOf(transcript)).toEqual([
+      'msg_001',
+      'preparation:attempt_001',
+      'msg_002',
+      `commit:${commit.commitHash}`,
+    ]);
+    const last = transcript.at(-1);
+    expect(last?.type).toBe('commit');
+    expect(last ? getSessionTranscriptItemMessageId(last) : undefined).toBeNull();
+  });
+
+  it('omits commits anchored to missing or incomplete turns', () => {
+    const user = userMessageAt('msg_001', 1000);
+    const reply = assistantMessageWithTextAt('msg_002', 2000);
+    reply.info.parentID = user.info.id;
+    (reply.info.time as { completed?: number }).completed = 2100;
+    const incomplete = assistantMessageWithStreamedTextAt('msg_003', 3000, 'still going');
+    incomplete.info.parentID = user.info.id;
+    const direct: SessionCommit = {
+      commitHash: 'a'.repeat(40),
+      commitMessage: 'Missing anchor',
+      messageId: 'msg_missing',
+      userMessageId: 'msg_001',
+      committedAt: '2026-09-01T10:00:00Z',
+      pushStatus: 'unknown',
+    };
+    const userAnchored: SessionCommit = {
+      ...direct,
+      commitHash: 'b'.repeat(40),
+      messageId: 'msg_001',
+    };
+    const transcript = mergeSessionTranscript([user, reply, incomplete], [], {
+      commits: [direct, userAnchored],
+    });
+    expect(keysOf(transcript)).toEqual(['msg_001', 'msg_002', 'msg_003']);
+  });
+
   it('places preparation attempts after their trigger message', () => {
     const messages = [message('msg_001'), message('msg_002')];
     const attempts = [attempt('attempt_001', 'msg_001')];

@@ -3081,6 +3081,33 @@
     },
     "childSessionCallback": {
       "resultTruncated": "Үр дүн таслагдсан."
+    },
+    "transcriptCards": {
+      "fixtureTitle": "Ярианы бичвэрийн картууд",
+      "reviewFeedbackTitle": "Кодын шалгалтын санал хүсэлт",
+      "reviewCardAccessibility": "Кодын шалгалтын санал хүсэлт, {{summary}}",
+      "reviewDetailsTitle": "Шалгалтын санал хүсэлтийн дэлгэрэнгүй",
+      "reviewDetailsDescription": "Агент руу илгээсэн шалгалтын зөвхөн унших боломжтой дэлгэрэнгүй мэдээлэл.",
+      "reviewOverallComment": "Ерөнхий сэтгэгдэл",
+      "reviewRangeLine": "{{line}} мөр",
+      "reviewRangeLines": "{{startLine}}–{{endLine}} мөр",
+      "continuedAutomatically": "Автоматаар үргэлжилсэн",
+      "continuationInterrupted": "Өмнөх хариулт тасалдсан.",
+      "continuationRestarted": "Агент ажиллаж байх үед сервер дахин ачаалагдсан.",
+      "continuationOutputLimit": "Хариулт гаралтын токены хязгаарт хүрсэн.",
+      "commitCardAccessibility": "{{shortHash}} коммитын дэлгэрэнгүй",
+      "commitDetailsTitle": "Коммитын дэлгэрэнгүй",
+      "commitHash": "Коммитын хэш",
+      "commitCommittedAt": "Коммит хийсэн цаг",
+      "commitPushStatus": "Түлхэлтийн төлөв",
+      "commitPushed": "Түлхсэн",
+      "commitPushFailed": "Түлхэж чадсангүй",
+      "commitNotPushed": "Түлхээгүй",
+      "commitPushUnknown": "Түлхэлтийн төлөв тодорхойгүй",
+      "commitMessageTruncated": "Мессеж таслагдсан.",
+      "commitEmptySubject": "Коммитын сэдэв хоосон",
+      "commitEmptyMessage": "Коммитын мессеж хоосон",
+      "copyCommitHash": "Хэш хуулах"
     }
   },
   "bootstrap": {

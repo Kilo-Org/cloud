@@ -3031,6 +3031,33 @@
     },
     "childSessionCallback": {
       "resultTruncated": "ရလဒ်ကို ဖြတ်တောက်ထားပါသည်။"
+    },
+    "transcriptCards": {
+      "fixtureTitle": "စကားဝိုင်းမှတ်တမ်း ကတ်များ",
+      "reviewFeedbackTitle": "ကုဒ်သုံးသပ်ချက် တုံ့ပြန်ချက်",
+      "reviewCardAccessibility": "ကုဒ်သုံးသပ်ချက် တုံ့ပြန်ချက်၊ {{summary}}",
+      "reviewDetailsTitle": "သုံးသပ်ချက် တုံ့ပြန်ချက် အသေးစိတ်",
+      "reviewDetailsDescription": "အေးဂျင့်ထံ ပို့ထားသည့် သုံးသပ်ချက်မှ ဖတ်ရှုရုံသာ အသေးစိတ်အချက်အလက်များ။",
+      "reviewOverallComment": "အလုံးစုံမှတ်ချက်",
+      "reviewRangeLine": "လိုင်း {{line}}",
+      "reviewRangeLines": "လိုင်း {{startLine}}–{{endLine}}",
+      "continuedAutomatically": "အလိုအလျောက် ဆက်လက်လုပ်ဆောင်ခဲ့သည်",
+      "continuationInterrupted": "ယခင်တုံ့ပြန်ချက်ကို ကြားဖြတ်ခဲ့သည်။",
+      "continuationRestarted": "အေးဂျင့် အလုပ်လုပ်နေစဉ် ဆာဗာ ပြန်လည်စတင်ခဲ့သည်။",
+      "continuationOutputLimit": "တုံ့ပြန်ချက်သည် အထွက် တိုကင် ကန့်သတ်ချက်သို့ ရောက်ရှိသွားခဲ့သည်။",
+      "commitCardAccessibility": "မှတ်တမ်းတင် {{shortHash}} အသေးစိတ်",
+      "commitDetailsTitle": "မှတ်တမ်းတင် အသေးစိတ်",
+      "commitHash": "မှတ်တမ်းတင် hash",
+      "commitCommittedAt": "မှတ်တမ်းတင်သည့်အချိန်",
+      "commitPushStatus": "Push အခြေအနေ",
+      "commitPushed": "Push လုပ်ပြီးပါပြီ",
+      "commitPushFailed": "Push လုပ်၍မရပါ",
+      "commitNotPushed": "Push မလုပ်ရသေးပါ",
+      "commitPushUnknown": "Push အခြေအနေ မသိရပါ",
+      "commitMessageTruncated": "မက်ဆေ့ခ်ျကို ဖြတ်တောက်ထားသည်။",
+      "commitEmptySubject": "မှတ်တမ်းတင် ခေါင်းစဉ် ဗလာ",
+      "commitEmptyMessage": "မှတ်တမ်းတင် မက်ဆေ့ခ်ျ ဗလာ",
+      "copyCommitHash": "hash ကူးယူပါ"
     }
   },
   "bootstrap": {

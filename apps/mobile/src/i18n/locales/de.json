@@ -2519,6 +2519,33 @@
     },
     "childSessionCallback": {
       "resultTruncated": "Ergebnis gekürzt."
+    },
+    "transcriptCards": {
+      "fixtureTitle": "Transkriptkarten",
+      "reviewFeedbackTitle": "Code-Review-Feedback",
+      "reviewCardAccessibility": "Code-Review-Feedback, {{summary}}",
+      "reviewDetailsTitle": "Details zum Review-Feedback",
+      "reviewDetailsDescription": "Schreibgeschützte Details aus dem Review, das an den Agenten gesendet wurde.",
+      "reviewOverallComment": "Gesamtkommentar",
+      "reviewRangeLine": "Zeile {{line}}",
+      "reviewRangeLines": "Zeilen {{startLine}}–{{endLine}}",
+      "continuedAutomatically": "Automatisch fortgesetzt",
+      "continuationInterrupted": "Die vorherige Antwort wurde unterbrochen.",
+      "continuationRestarted": "Der Server wurde neu gestartet, während der Agent arbeitete.",
+      "continuationOutputLimit": "Die Antwort hat das Limit für Ausgabe-Tokens erreicht.",
+      "commitCardAccessibility": "Details zu Commit {{shortHash}}",
+      "commitDetailsTitle": "Commit-Details",
+      "commitHash": "Commit-Hash",
+      "commitCommittedAt": "Committet am",
+      "commitPushStatus": "Push-Status",
+      "commitPushed": "Gepusht",
+      "commitPushFailed": "Push fehlgeschlagen",
+      "commitNotPushed": "Nicht gepusht",
+      "commitPushUnknown": "Push-Status unbekannt",
+      "commitMessageTruncated": "Nachricht gekürzt.",
+      "commitEmptySubject": "Leerer Commit-Betreff",
+      "commitEmptyMessage": "Leere Commit-Nachricht",
+      "copyCommitHash": "Hash kopieren"
     }
   },
   "bootstrap": {

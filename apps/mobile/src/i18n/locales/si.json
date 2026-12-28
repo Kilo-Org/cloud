@@ -3081,6 +3081,33 @@
     },
     "childSessionCallback": {
       "resultTruncated": "ප්‍රතිඵලය කෙටි කරන ලදී."
+    },
+    "transcriptCards": {
+      "fixtureTitle": "සංවාද පිටපත් කාඩ්පත්",
+      "reviewFeedbackTitle": "කේත සමාලෝචන ප්‍රතිපෝෂණය",
+      "reviewCardAccessibility": "කේත සමාලෝචන ප්‍රතිපෝෂණය, {{summary}}",
+      "reviewDetailsTitle": "සමාලෝචන ප්‍රතිපෝෂණ විස්තර",
+      "reviewDetailsDescription": "ඒජන්ට් වෙත යවන ලද සමාලෝචනයෙන් ලබා ගත් කියවීමට පමණක් වන විස්තර.",
+      "reviewOverallComment": "සමස්ත විවරණය",
+      "reviewRangeLine": "පේළිය {{line}}",
+      "reviewRangeLines": "පේළි {{startLine}}–{{endLine}}",
+      "continuedAutomatically": "ස්වයංක්‍රීයව දිගටම කරන ලදී",
+      "continuationInterrupted": "පෙර ප්‍රතිචාරයට බාධා විය.",
+      "continuationRestarted": "ඒජන්ට් ක්‍රියාත්මක වෙමින් සිටියදී සේවාදායකය නැවත ආරම්භ විය.",
+      "continuationOutputLimit": "ප්‍රතිචාරය ප්‍රතිදාන ටෝකන් සීමාවට ළඟා විය.",
+      "commitCardAccessibility": "කමිට් {{shortHash}} විස්තර",
+      "commitDetailsTitle": "කමිට් විස්තර",
+      "commitHash": "කමිට් හෑෂ්",
+      "commitCommittedAt": "කමිට් කළ වේලාව",
+      "commitPushStatus": "තල්ලු කිරීමේ තත්ත්වය",
+      "commitPushed": "තල්ලු කරන ලදී",
+      "commitPushFailed": "තල්ලු කිරීම අසාර්ථක විය",
+      "commitNotPushed": "තල්ලු කර නැත",
+      "commitPushUnknown": "තල්ලු කිරීමේ තත්ත්වය නොදනී",
+      "commitMessageTruncated": "පණිවිඩය කපා හරින ලදී.",
+      "commitEmptySubject": "හිස් කමිට් මාතෘකාව",
+      "commitEmptyMessage": "හිස් කමිට් පණිවිඩය",
+      "copyCommitHash": "හෑෂ් පිටපත් කරන්න"
     }
   },
   "bootstrap": {

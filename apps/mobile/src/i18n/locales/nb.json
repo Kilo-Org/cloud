@@ -3081,6 +3081,33 @@
     },
     "childSessionCallback": {
       "resultTruncated": "Resultatet er avkortet."
+    },
+    "transcriptCards": {
+      "fixtureTitle": "Samtaleloggkort",
+      "reviewFeedbackTitle": "Tilbakemelding fra kodegjennomgang",
+      "reviewCardAccessibility": "Tilbakemelding fra kodegjennomgang, {{summary}}",
+      "reviewDetailsTitle": "Detaljer for tilbakemelding fra kodegjennomgang",
+      "reviewDetailsDescription": "Skrivebeskyttede detaljer fra kodegjennomgangen som ble sendt til agenten.",
+      "reviewOverallComment": "Samlet kommentar",
+      "reviewRangeLine": "Linje {{line}}",
+      "reviewRangeLines": "Linjer {{startLine}}–{{endLine}}",
+      "continuedAutomatically": "Automatisk fortsettelse",
+      "continuationInterrupted": "Det forrige svaret ble avbrutt.",
+      "continuationRestarted": "Serveren ble startet på nytt mens agenten arbeidet.",
+      "continuationOutputLimit": "Svaret nådde grensen for utdatatokener.",
+      "commitCardAccessibility": "Detaljer for commit {{shortHash}}",
+      "commitDetailsTitle": "Commit-detaljer",
+      "commitHash": "Commit-hash",
+      "commitCommittedAt": "Commitet",
+      "commitPushStatus": "Push-status",
+      "commitPushed": "Pushet",
+      "commitPushFailed": "Push mislyktes",
+      "commitNotPushed": "Ikke pushet",
+      "commitPushUnknown": "Push-status ukjent",
+      "commitMessageTruncated": "Meldingen er avkortet.",
+      "commitEmptySubject": "Tomt commit-emne",
+      "commitEmptyMessage": "Tom commit-melding",
+      "copyCommitHash": "Kopier hash"
     }
   },
   "bootstrap": {

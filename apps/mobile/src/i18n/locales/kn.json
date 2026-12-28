@@ -3081,6 +3081,33 @@
     },
     "childSessionCallback": {
       "resultTruncated": "ಫಲಿತಾಂಶವನ್ನು ಮೊಟಕುಗೊಳಿಸಲಾಗಿದೆ."
+    },
+    "transcriptCards": {
+      "fixtureTitle": "ಪ್ರತಿಲೇಖನ ಕಾರ್ಡ್‌ಗಳು",
+      "reviewFeedbackTitle": "ಕೋಡ್ ವಿಮರ್ಶೆ ಪ್ರತಿಕ್ರಿಯೆ",
+      "reviewCardAccessibility": "ಕೋಡ್ ವಿಮರ್ಶೆ ಪ್ರತಿಕ್ರಿಯೆ, {{summary}}",
+      "reviewDetailsTitle": "ವಿಮರ್ಶೆ ಪ್ರತಿಕ್ರಿಯೆ ವಿವರಗಳು",
+      "reviewDetailsDescription": "ಏಜೆಂಟ್‌ಗೆ ಕಳುಹಿಸಲಾದ ವಿಮರ್ಶೆಯ ಓದಲು-ಮಾತ್ರ ವಿವರಗಳು.",
+      "reviewOverallComment": "ಒಟ್ಟಾರೆ ಕಾಮೆಂಟ್",
+      "reviewRangeLine": "ಸಾಲು {{line}}",
+      "reviewRangeLines": "ಸಾಲುಗಳು {{startLine}}–{{endLine}}",
+      "continuedAutomatically": "ಸ್ವಯಂಚಾಲಿತವಾಗಿ ಮುಂದುವರಿದಿದೆ",
+      "continuationInterrupted": "ಹಿಂದಿನ ಪ್ರತಿಕ್ರಿಯೆಯನ್ನು ಅಡ್ಡಿಪಡಿಸಲಾಗಿದೆ.",
+      "continuationRestarted": "ಏಜೆಂಟ್ ಕೆಲಸ ಮಾಡುತ್ತಿದ್ದಾಗ ಸರ್ವರ್ ಮರುಪ್ರಾರಂಭವಾಯಿತು.",
+      "continuationOutputLimit": "ಪ್ರತಿಕ್ರಿಯೆ ಔಟ್‌ಪುಟ್ ಟೋಕನ್ ಮಿತಿಯನ್ನು ತಲುಪಿದೆ.",
+      "commitCardAccessibility": "ಕಮಿಟ್ {{shortHash}} ವಿವರಗಳು",
+      "commitDetailsTitle": "ಕಮಿಟ್ ವಿವರಗಳು",
+      "commitHash": "ಕಮಿಟ್ ಹ್ಯಾಶ್",
+      "commitCommittedAt": "ಕಮಿಟ್ ಮಾಡಿದ ಸಮಯ",
+      "commitPushStatus": "ಪುಶ್ ಸ್ಥಿತಿ",
+      "commitPushed": "ಪುಶ್ ಮಾಡಲಾಗಿದೆ",
+      "commitPushFailed": "ಪುಶ್ ವಿಫಲವಾಗಿದೆ",
+      "commitNotPushed": "ಪುಶ್ ಆಗಿಲ್ಲ",
+      "commitPushUnknown": "ಪುಶ್ ಸ್ಥಿತಿ ತಿಳಿದಿಲ್ಲ",
+      "commitMessageTruncated": "ಸಂದೇಶ ಸಂಕ್ಷೀಪಿಸಲಾಗಿದೆ.",
+      "commitEmptySubject": "ಖಾಲಿ ಕಮಿಟ್ ವಿಷಯ",
+      "commitEmptyMessage": "ಖಾಲಿ ಕಮಿಟ್ ಸಂದೇಶ",
+      "copyCommitHash": "ಹ್ಯಾಶ್ ನಕಲಿಸಿ"
     }
   },
   "bootstrap": {

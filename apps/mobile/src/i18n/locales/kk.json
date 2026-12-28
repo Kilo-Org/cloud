@@ -3081,6 +3081,33 @@
     },
     "childSessionCallback": {
       "resultTruncated": "Нәтиже қысқартылды."
+    },
+    "transcriptCards": {
+      "fixtureTitle": "Жазба карталары",
+      "reviewFeedbackTitle": "Кодты қарау пікірі",
+      "reviewCardAccessibility": "Кодты қарау пікірі, {{summary}}",
+      "reviewDetailsTitle": "Қарау пікірінің мәліметтері",
+      "reviewDetailsDescription": "Агентке жіберілген қараудан алынған тек оқуға арналған мәліметтер.",
+      "reviewOverallComment": "Жалпы пікір",
+      "reviewRangeLine": "Жол {{line}}",
+      "reviewRangeLines": "{{startLine}}–{{endLine}} жолдары",
+      "continuedAutomatically": "Автоматты түрде жалғасты",
+      "continuationInterrupted": "Алдыңғы жауап үзілді.",
+      "continuationRestarted": "Агент жұмыс істеп тұрғанда сервер қайта іске қосылды.",
+      "continuationOutputLimit": "Жауап шығыс токен шегіне жетті.",
+      "commitCardAccessibility": "Коммит {{shortHash}} мәліметтері",
+      "commitDetailsTitle": "Коммит мәліметтері",
+      "commitHash": "Коммит хэші",
+      "commitCommittedAt": "Коммит жасалған уақыт",
+      "commitPushStatus": "Жіберу күйі",
+      "commitPushed": "Жіберілді",
+      "commitPushFailed": "Жіберу сәтсіз аяқталды",
+      "commitNotPushed": "Жіберілмеді",
+      "commitPushUnknown": "Жіберу күйі белгісіз",
+      "commitMessageTruncated": "Хабарлама қысқартылды.",
+      "commitEmptySubject": "Коммит тақырыбы бос",
+      "commitEmptyMessage": "Коммит хабарламасы бос",
+      "copyCommitHash": "Хэшті көшіру"
     }
   },
   "bootstrap": {

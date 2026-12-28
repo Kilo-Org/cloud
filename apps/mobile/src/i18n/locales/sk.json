@@ -3203,6 +3203,33 @@
     },
     "childSessionCallback": {
       "resultTruncated": "Výsledok bol skrátený."
+    },
+    "transcriptCards": {
+      "fixtureTitle": "Karty prepisu",
+      "reviewFeedbackTitle": "Spätná väzba z kontroly kódu",
+      "reviewCardAccessibility": "Spätná väzba z kontroly kódu, {{summary}}",
+      "reviewDetailsTitle": "Podrobnosti spätnej väzby z kontroly",
+      "reviewDetailsDescription": "Podrobnosti iba na čítanie z kontroly odoslanej agentovi.",
+      "reviewOverallComment": "Celkový komentár",
+      "reviewRangeLine": "Riadok {{line}}",
+      "reviewRangeLines": "Riadky {{startLine}}–{{endLine}}",
+      "continuedAutomatically": "Pokračovalo sa automaticky",
+      "continuationInterrupted": "Predchádzajúca odpoveď bola prerušená.",
+      "continuationRestarted": "Server sa reštartoval, kým agent pracoval.",
+      "continuationOutputLimit": "Odpoveď dosiahla limit výstupných tokenov.",
+      "commitCardAccessibility": "Podrobnosti commitu {{shortHash}}",
+      "commitDetailsTitle": "Podrobnosti commitu",
+      "commitHash": "Hash commitu",
+      "commitCommittedAt": "Vytvorený dňa",
+      "commitPushStatus": "Stav push",
+      "commitPushed": "Pushnuté",
+      "commitPushFailed": "Push zlyhal",
+      "commitNotPushed": "Nepushnuté",
+      "commitPushUnknown": "Stav push neznámy",
+      "commitMessageTruncated": "Správa bola skrátená.",
+      "commitEmptySubject": "Prázdny predmet commitu",
+      "commitEmptyMessage": "Prázdna správa commitu",
+      "copyCommitHash": "Kopírovať hash"
     }
   },
   "bootstrap": {

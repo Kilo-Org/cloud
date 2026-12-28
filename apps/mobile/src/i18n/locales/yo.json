@@ -3032,6 +3032,33 @@
     },
     "childSessionCallback": {
       "resultTruncated": "A ti gé àbájáde náà kúrú."
+    },
+    "transcriptCards": {
+      "fixtureTitle": "Àwọn káàdì àkọsílẹ̀",
+      "reviewFeedbackTitle": "Èsì àyẹ̀wò kóòdù",
+      "reviewCardAccessibility": "Èsì àyẹ̀wò kóòdù, {{summary}}",
+      "reviewDetailsTitle": "Àwọn àlàyé èsì àyẹ̀wò",
+      "reviewDetailsDescription": "Àwọn àlàyé kíkà nìkan láti inú àyẹ̀wò tí a fi ránṣẹ́ sí aṣojú.",
+      "reviewOverallComment": "Àlàyé gbogbogbò",
+      "reviewRangeLine": "Ìlà {{line}}",
+      "reviewRangeLines": "Àwọn ìlà {{startLine}}–{{endLine}}",
+      "continuedAutomatically": "Tẹ̀síwájú fúnrarẹ̀",
+      "continuationInterrupted": "A dá ìdáhùn tó ṣáájú dúró.",
+      "continuationRestarted": "Sápọ́ náà tún bẹ̀rẹ̀ nígbà tí aṣojú ń ṣiṣẹ́.",
+      "continuationOutputLimit": "Ìdáhùn náà dé ìpín tọ́kẹ́nì ìjáde.",
+      "commitCardAccessibility": "Àwọn àlàyé àkọsílẹ̀ {{shortHash}}",
+      "commitDetailsTitle": "Àwọn àlàyé àkọsílẹ̀",
+      "commitHash": "Háṣì àkọsílẹ̀",
+      "commitCommittedAt": "A ṣe àkọsílẹ̀ ní",
+      "commitPushStatus": "Ipò títẹ̀",
+      "commitPushed": "A ti tẹ̀",
+      "commitPushFailed": "Títẹ̀ kùnà",
+      "commitNotPushed": "A kò tẹ̀",
+      "commitPushUnknown": "A kò mọ ipò títẹ̀",
+      "commitMessageTruncated": "A gé ìfiránṣẹ́ àkọsílẹ̀ kúrú.",
+      "commitEmptySubject": "Àkòrí àkọsílẹ̀ òfo",
+      "commitEmptyMessage": "Ìfiránṣẹ́ àkọsílẹ̀ òfo",
+      "copyCommitHash": "Ṣe àdàkọ háṣì"
     }
   },
   "bootstrap": {

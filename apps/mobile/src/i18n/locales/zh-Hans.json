@@ -2486,6 +2486,33 @@
     },
     "childSessionCallback": {
       "resultTruncated": "结果已截断。"
+    },
+    "transcriptCards": {
+      "fixtureTitle": "对话记录卡片",
+      "reviewFeedbackTitle": "代码审查反馈",
+      "reviewCardAccessibility": "代码审查反馈，{{summary}}",
+      "reviewDetailsTitle": "审查反馈详情",
+      "reviewDetailsDescription": "已发送给智能体的审查反馈的只读详情。",
+      "reviewOverallComment": "总体评论",
+      "reviewRangeLine": "第 {{line}} 行",
+      "reviewRangeLines": "第 {{startLine}}–{{endLine}} 行",
+      "continuedAutomatically": "已自动继续",
+      "continuationInterrupted": "上一条回复已中断。",
+      "continuationRestarted": "智能体工作期间服务器已重启。",
+      "continuationOutputLimit": "回复已达到输出 token 上限。",
+      "commitCardAccessibility": "提交 {{shortHash}} 详情",
+      "commitDetailsTitle": "提交详情",
+      "commitHash": "提交哈希",
+      "commitCommittedAt": "提交时间",
+      "commitPushStatus": "推送状态",
+      "commitPushed": "已推送",
+      "commitPushFailed": "推送失败",
+      "commitNotPushed": "未推送",
+      "commitPushUnknown": "推送状态未知",
+      "commitMessageTruncated": "提交消息已截断。",
+      "commitEmptySubject": "提交主题为空",
+      "commitEmptyMessage": "提交消息为空",
+      "copyCommitHash": "复制哈希"
     }
   },
   "bootstrap": {

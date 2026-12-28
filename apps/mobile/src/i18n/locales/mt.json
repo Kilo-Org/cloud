@@ -3264,6 +3264,33 @@
     },
     "childSessionCallback": {
       "resultTruncated": "Ir-riżultat imqassar."
+    },
+    "transcriptCards": {
+      "fixtureTitle": "Kards tat-traskrizzjoni",
+      "reviewFeedbackTitle": "Feedback tar-reviżjoni tal-kodiċi",
+      "reviewCardAccessibility": "Feedback tar-reviżjoni tal-kodiċi, {{summary}}",
+      "reviewDetailsTitle": "Dettalji tal-feedback tar-reviżjoni",
+      "reviewDetailsDescription": "Dettalji għall-qari biss mir-reviżjoni mibgħuta lill-aġent.",
+      "reviewOverallComment": "Kumment ġenerali",
+      "reviewRangeLine": "Linja {{line}}",
+      "reviewRangeLines": "Linji {{startLine}}–{{endLine}}",
+      "continuedAutomatically": "Kompliet awtomatikament",
+      "continuationInterrupted": "Ir-risposta ta' qabel ġiet interrotta.",
+      "continuationRestarted": "Is-server reġa' beda waqt li l-aġent kien qed jaħdem.",
+      "continuationOutputLimit": "Ir-risposta laħqet il-limitu ta' tokens tal-output.",
+      "commitCardAccessibility": "Dettalji tar-reġistrazzjoni {{shortHash}}",
+      "commitDetailsTitle": "Dettalji tar-reġistrazzjoni",
+      "commitHash": "Hash tar-reġistrazzjoni",
+      "commitCommittedAt": "Irreġistrat fi",
+      "commitPushStatus": "Status tal-push",
+      "commitPushed": "Il-push sar",
+      "commitPushFailed": "Il-push falla",
+      "commitNotPushed": "Il-push ma sarx",
+      "commitPushUnknown": "Status tal-push mhux magħruf",
+      "commitMessageTruncated": "Il-messaġġ ġie maqtugħ.",
+      "commitEmptySubject": "Suġġett tar-reġistrazzjoni vojt",
+      "commitEmptyMessage": "Messaġġ tar-reġistrazzjoni vojt",
+      "copyCommitHash": "Ikkopja l-hash"
     }
   },
   "bootstrap": {

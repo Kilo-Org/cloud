@@ -3081,6 +3081,33 @@
     },
     "childSessionCallback": {
       "resultTruncated": "نتیجہ کاٹ دیا گیا۔"
+    },
+    "transcriptCards": {
+      "fixtureTitle": "ٹرانسکرپٹ کارڈز",
+      "reviewFeedbackTitle": "کوڈ ریویو فیڈبیک",
+      "reviewCardAccessibility": "کوڈ ریویو فیڈبیک، {{summary}}",
+      "reviewDetailsTitle": "ریویو فیڈبیک کی تفصیلات",
+      "reviewDetailsDescription": "ایجنٹ کو بھیجے گئے ریویو کی صرف پڑھنے کے قابل تفصیلات۔",
+      "reviewOverallComment": "مجموعی تبصرہ",
+      "reviewRangeLine": "سطر {{line}}",
+      "reviewRangeLines": "سطریں {{startLine}}–{{endLine}}",
+      "continuedAutomatically": "خودکار طور پر جاری رکھا گیا",
+      "continuationInterrupted": "پچھلا جواب منقطع ہو گیا تھا۔",
+      "continuationRestarted": "ایجنٹ کے کام کے دوران سرور دوبارہ شروع ہو گیا۔",
+      "continuationOutputLimit": "جواب آؤٹ پٹ ٹوکن کی حد تک پہنچ گیا۔",
+      "commitCardAccessibility": "کمٹ {{shortHash}} کی تفصیلات",
+      "commitDetailsTitle": "کمٹ کی تفصیلات",
+      "commitHash": "کمٹ ہیش",
+      "commitCommittedAt": "کمٹ کا وقت",
+      "commitPushStatus": "پش کی حیثیت",
+      "commitPushed": "پش ہو گیا",
+      "commitPushFailed": "پش ناکام ہو گیا",
+      "commitNotPushed": "پش نہیں ہوا",
+      "commitPushUnknown": "پش کی حیثیت نامعلوم",
+      "commitMessageTruncated": "پیغام مختصر کر دیا گیا۔",
+      "commitEmptySubject": "کمٹ کا موضوع خالی ہے",
+      "commitEmptyMessage": "کمٹ کا پیغام خالی ہے",
+      "copyCommitHash": "ہیش کاپی کریں"
     }
   },
   "bootstrap": {

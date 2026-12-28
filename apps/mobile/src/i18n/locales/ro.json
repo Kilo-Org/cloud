@@ -3142,6 +3142,33 @@
     },
     "childSessionCallback": {
       "resultTruncated": "Rezultat trunchiat."
+    },
+    "transcriptCards": {
+      "fixtureTitle": "Carduri de transcriere",
+      "reviewFeedbackTitle": "Feedback pentru revizuirea codului",
+      "reviewCardAccessibility": "Feedback pentru revizuirea codului, {{summary}}",
+      "reviewDetailsTitle": "Detalii feedback de revizuire",
+      "reviewDetailsDescription": "Detalii doar pentru citire din revizuirea trimisă agentului.",
+      "reviewOverallComment": "Comentariu general",
+      "reviewRangeLine": "Linia {{line}}",
+      "reviewRangeLines": "Liniile {{startLine}}–{{endLine}}",
+      "continuedAutomatically": "Continuat automat",
+      "continuationInterrupted": "Răspunsul anterior a fost întrerupt.",
+      "continuationRestarted": "Serverul a repornit în timp ce agentul lucra.",
+      "continuationOutputLimit": "Răspunsul a atins limita de tokeni de ieșire.",
+      "commitCardAccessibility": "Detalii commit {{shortHash}}",
+      "commitDetailsTitle": "Detalii commit",
+      "commitHash": "Hash commit",
+      "commitCommittedAt": "Creat la",
+      "commitPushStatus": "Stare push",
+      "commitPushed": "Push efectuat",
+      "commitPushFailed": "Push eșuat",
+      "commitNotPushed": "Fără push",
+      "commitPushUnknown": "Stare push necunoscută",
+      "commitMessageTruncated": "Mesaj trunchiat.",
+      "commitEmptySubject": "Subiect de commit gol",
+      "commitEmptyMessage": "Mesaj de commit gol",
+      "copyCommitHash": "Copiază hashul"
     }
   },
   "bootstrap": {

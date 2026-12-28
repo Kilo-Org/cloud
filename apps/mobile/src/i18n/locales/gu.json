@@ -3081,6 +3081,33 @@
     },
     "childSessionCallback": {
       "resultTruncated": "પરિણામ કાપી નાખવામાં આવ્યું."
+    },
+    "transcriptCards": {
+      "fixtureTitle": "ટ્રાન્સ્ક્રિપ્ટ કાર્ડો",
+      "reviewFeedbackTitle": "કોડ રિવ્યૂ પ્રતિસાદ",
+      "reviewCardAccessibility": "કોડ રિવ્યૂ પ્રતિસાદ, {{summary}}",
+      "reviewDetailsTitle": "રિવ્યૂ પ્રતિસાદની વિગતો",
+      "reviewDetailsDescription": "એજન્ટને મોકલેલા રિવ્યૂની માત્ર વાંચી શકાય તેવી વિગતો.",
+      "reviewOverallComment": "એકંદર ટિપ્પણી",
+      "reviewRangeLine": "લાઇન {{line}}",
+      "reviewRangeLines": "લાઇનો {{startLine}}–{{endLine}}",
+      "continuedAutomatically": "આપોઆપ ચાલુ થયું",
+      "continuationInterrupted": "પાછલો પ્રતિસાદ વચ્ચે અટક્યો હતો.",
+      "continuationRestarted": "એજન્ટ કામ કરી રહ્યો હતો ત્યારે સર્વર ફરીથી શરૂ થયો.",
+      "continuationOutputLimit": "પ્રતિસાદ આઉટપુટ ટોકન મર્યાદા સુધી પહોંચ્યો.",
+      "commitCardAccessibility": "કમિટ {{shortHash}}ની વિગતો",
+      "commitDetailsTitle": "કમિટની વિગતો",
+      "commitHash": "કમિટ હેશ",
+      "commitCommittedAt": "કમિટ થયાનો સમય",
+      "commitPushStatus": "પુશ સ્થિતિ",
+      "commitPushed": "પુશ થયું",
+      "commitPushFailed": "પુશ નિષ્ફળ ગયું",
+      "commitNotPushed": "પુશ થયું નથી",
+      "commitPushUnknown": "પુશ સ્થિતિ અજ્ઞાત",
+      "commitMessageTruncated": "સંદેશ કાપવામાં આવ્યો.",
+      "commitEmptySubject": "ખાલી કમિટ વિષય",
+      "commitEmptyMessage": "ખાલી કમિટ સંદેશ",
+      "copyCommitHash": "હેશની નકલ કરો"
     }
   },
   "bootstrap": {

@@ -3081,6 +3081,33 @@
     },
     "childSessionCallback": {
       "resultTruncated": "Umphumela unqanyuliwe."
+    },
+    "transcriptCards": {
+      "fixtureTitle": "Amakhadi ombhalo",
+      "reviewFeedbackTitle": "Impendulo yokubuyekezwa kwekhodi",
+      "reviewCardAccessibility": "Impendulo yokubuyekezwa kwekhodi, {{summary}}",
+      "reviewDetailsTitle": "Imininingwane yempendulo yokubuyekezwa",
+      "reviewDetailsDescription": "Imininingwane engafundwa kuphela evela ekubuyekezweni okuthunyelwe ku-agent.",
+      "reviewOverallComment": "Izwana lilonke",
+      "reviewRangeLine": "Umugqa {{line}}",
+      "reviewRangeLines": "Imigqa {{startLine}}–{{endLine}}",
+      "continuedAutomatically": "Kuqhubekile ngokuzenzakalela",
+      "continuationInterrupted": "Impendulo yangaphambilini yaphazanyiswa.",
+      "continuationRestarted": "Iseva yaqala kabusha ngenkathi i-agent isebenza.",
+      "continuationOutputLimit": "Impendulo ifinyelele umkhawulo wamathokheni okukhiphayo.",
+      "commitCardAccessibility": "Imininingwane yokuqopha {{shortHash}}",
+      "commitDetailsTitle": "Imininingwane yokuqopha",
+      "commitHash": "I-hashi yokuqopha",
+      "commitCommittedAt": "Kuqoshwe ngo",
+      "commitPushStatus": "Isimo sokuthumela",
+      "commitPushed": "Kuthunyelwe",
+      "commitPushFailed": "Ukuthumela kuhlulekile",
+      "commitNotPushed": "Akukathunyelwa",
+      "commitPushUnknown": "Isimo sokuthumela asaziwa",
+      "commitMessageTruncated": "Umlayezo unqanyulwe.",
+      "commitEmptySubject": "Isihloko sokuqopha esingenalutho",
+      "commitEmptyMessage": "Umlayezo wokuqopha ongenalutho",
+      "copyCommitHash": "Kopisha i-hashi"
     }
   },
   "bootstrap": {

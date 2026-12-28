@@ -3142,6 +3142,33 @@
     },
     "childSessionCallback": {
       "resultTruncated": "Rezultāts saīsināts."
+    },
+    "transcriptCards": {
+      "fixtureTitle": "Sarakstes kartītes",
+      "reviewFeedbackTitle": "Koda pārskatīšanas atsauksmes",
+      "reviewCardAccessibility": "Koda pārskatīšanas atsauksmes, {{summary}}",
+      "reviewDetailsTitle": "Pārskatīšanas atsauksmju informācija",
+      "reviewDetailsDescription": "Tikai lasāma informācija no aģentam nosūtītā pārskatījuma.",
+      "reviewOverallComment": "Vispārīgs komentārs",
+      "reviewRangeLine": "Rinda {{line}}",
+      "reviewRangeLines": "Rindas {{startLine}}–{{endLine}}",
+      "continuedAutomatically": "Turpināts automātiski",
+      "continuationInterrupted": "Iepriekšējā atbilde tika pārtraukta.",
+      "continuationRestarted": "Serveris restartējās, kamēr aģents strādāja.",
+      "continuationOutputLimit": "Atbilde sasniedza izvades žetonu ierobežojumu.",
+      "commitCardAccessibility": "Fiksējuma {{shortHash}} informācija",
+      "commitDetailsTitle": "Fiksējuma informācija",
+      "commitHash": "Fiksējuma hash",
+      "commitCommittedAt": "Fiksēšanas laiks",
+      "commitPushStatus": "Nosūtīšanas statuss",
+      "commitPushed": "Nosūtīts",
+      "commitPushFailed": "Nosūtīšana neizdevās",
+      "commitNotPushed": "Nav nosūtīts",
+      "commitPushUnknown": "Nosūtīšanas statuss nav zināms",
+      "commitMessageTruncated": "Ziņojums saīsināts.",
+      "commitEmptySubject": "Tukšs fiksējuma temats",
+      "commitEmptyMessage": "Tukšs fiksējuma ziņojums",
+      "copyCommitHash": "Kopēt hash"
     }
   },
   "bootstrap": {

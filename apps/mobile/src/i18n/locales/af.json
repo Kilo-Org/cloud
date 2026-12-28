@@ -3081,6 +3081,33 @@
     },
     "childSessionCallback": {
       "resultTruncated": "Resultaat is afgekap."
+    },
+    "transcriptCards": {
+      "fixtureTitle": "Transkripsiekaarte",
+      "reviewFeedbackTitle": "Kode-oorsigterugvoer",
+      "reviewCardAccessibility": "Kode-oorsigterugvoer, {{summary}}",
+      "reviewDetailsTitle": "Besonderhede van oorsigterugvoer",
+      "reviewDetailsDescription": "Net-lees besonderhede van die oorsig wat aan die agent gestuur is.",
+      "reviewOverallComment": "Algehele opmerking",
+      "reviewRangeLine": "Reël {{line}}",
+      "reviewRangeLines": "Reëls {{startLine}}–{{endLine}}",
+      "continuedAutomatically": "Outomaties voortgesit",
+      "continuationInterrupted": "Die vorige antwoord is onderbreek.",
+      "continuationRestarted": "Die bediener het herbegin terwyl die agent gewerk het.",
+      "continuationOutputLimit": "Die antwoord het die uitset-tokenlimiet bereik.",
+      "commitCardAccessibility": "Besonderhede van vaslegging {{shortHash}}",
+      "commitDetailsTitle": "Vasleggingsbesonderhede",
+      "commitHash": "Vasleggingshash",
+      "commitCommittedAt": "Vasgelê op",
+      "commitPushStatus": "Stootstatus",
+      "commitPushed": "Gestoot",
+      "commitPushFailed": "Stoot het misluk",
+      "commitNotPushed": "Nie gestoot nie",
+      "commitPushUnknown": "Stootstatus onbekend",
+      "commitMessageTruncated": "Boodskap is verkort.",
+      "commitEmptySubject": "Leë vasleggingsonderwerp",
+      "commitEmptyMessage": "Leë vasleggingsboodskap",
+      "copyCommitHash": "Kopieer hash"
     }
   },
   "bootstrap": {

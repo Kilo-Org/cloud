@@ -2446,6 +2446,33 @@
     },
     "childSessionCallback": {
       "resultTruncated": "Résultat tronqué."
+    },
+    "transcriptCards": {
+      "fixtureTitle": "Cartes de transcription",
+      "reviewFeedbackTitle": "Retour de revue de code",
+      "reviewCardAccessibility": "Retour de revue de code, {{summary}}",
+      "reviewDetailsTitle": "Détails du retour de revue",
+      "reviewDetailsDescription": "Détails en lecture seule de la revue envoyée à l'agent.",
+      "reviewOverallComment": "Commentaire général",
+      "reviewRangeLine": "Ligne {{line}}",
+      "reviewRangeLines": "Lignes {{startLine}}–{{endLine}}",
+      "continuedAutomatically": "Poursuivi automatiquement",
+      "continuationInterrupted": "La réponse précédente a été interrompue.",
+      "continuationRestarted": "Le serveur a redémarré pendant que l'agent travaillait.",
+      "continuationOutputLimit": "La réponse a atteint la limite de jetons de sortie.",
+      "commitCardAccessibility": "Détails du commit {{shortHash}}",
+      "commitDetailsTitle": "Détails du commit",
+      "commitHash": "Hachage du commit",
+      "commitCommittedAt": "Validé le",
+      "commitPushStatus": "Statut du push",
+      "commitPushed": "Poussé",
+      "commitPushFailed": "Échec du push",
+      "commitNotPushed": "Non poussé",
+      "commitPushUnknown": "Statut du push inconnu",
+      "commitMessageTruncated": "Message tronqué.",
+      "commitEmptySubject": "Objet du commit vide",
+      "commitEmptyMessage": "Message de commit vide",
+      "copyCommitHash": "Copier le hachage"
     }
   },
   "bootstrap": {

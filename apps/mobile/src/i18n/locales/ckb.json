@@ -3081,6 +3081,33 @@
     },
     "childSessionCallback": {
       "resultTruncated": "ئەنجامەکە کورتکرایەوە."
+    },
+    "transcriptCards": {
+      "fixtureTitle": "کارتەکانی تۆمار",
+      "reviewFeedbackTitle": "فیدباکی پێداچوونەوەی کۆد",
+      "reviewCardAccessibility": "فیدباکی پێداچوونەوەی کۆد، {{summary}}",
+      "reviewDetailsTitle": "وردەکارییەکانی فیدباکی پێداچوونەوە",
+      "reviewDetailsDescription": "وردەکارییەکانی تەنها بۆ خوێندنەوە لە پێداچوونەوەکەوە کە بۆ ئەجێنتەکە نێردراوە.",
+      "reviewOverallComment": "کۆمێنتی گشتی",
+      "reviewRangeLine": "هێڵی {{line}}",
+      "reviewRangeLines": "هێڵەکانی {{startLine}}–{{endLine}}",
+      "continuedAutomatically": "بە شێوەیەکی خۆکار بەردەوامبوو",
+      "continuationInterrupted": "وەڵامی پێشوو پچڕا.",
+      "continuationRestarted": "سێرڤەرەکە لە کاتی کارکردنی ئەجێنتەکەدا دووبارە دەستی پێکردەوە.",
+      "continuationOutputLimit": "وەڵامەکە گەیشتە سنووری تۆکنەکانی دەرچوون.",
+      "commitCardAccessibility": "وردەکارییەکانی کۆمیت {{shortHash}}",
+      "commitDetailsTitle": "وردەکارییەکانی کۆمیت",
+      "commitHash": "هاشی کۆمیت",
+      "commitCommittedAt": "کۆمیتکراوە لە",
+      "commitPushStatus": "دۆخی پاڵنەدان",
+      "commitPushed": "پاڵنراوە",
+      "commitPushFailed": "پاڵنەدان سەرنەکەوت",
+      "commitNotPushed": "پاڵنەنراوە",
+      "commitPushUnknown": "دۆخی پاڵنەدان نەزانراوە",
+      "commitMessageTruncated": "پەیامەکە کورتکراوەتەوە.",
+      "commitEmptySubject": "سەرپەڕەی کۆمیت بەتاڵە",
+      "commitEmptyMessage": "پەیامی کۆمیت بەتاڵە",
+      "copyCommitHash": "کۆپیکردنی هاش"
     }
   },
   "bootstrap": {

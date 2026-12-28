@@ -3029,6 +3029,33 @@
     },
     "childSessionCallback": {
       "resultTruncated": "Ebelatara nsonaazụ ya."
+    },
+    "transcriptCards": {
+      "fixtureTitle": "Kaadị ndekọ",
+      "reviewFeedbackTitle": "Nzaghachi nyocha koodu",
+      "reviewCardAccessibility": "Nzaghachi nyocha koodu, {{summary}}",
+      "reviewDetailsTitle": "Nkọwa nzaghachi nyocha",
+      "reviewDetailsDescription": "Nkọwa naanị ịgụ sitere na nyocha ezigara onye ọrụ ahụ.",
+      "reviewOverallComment": "Nkwupụta n'ozuzu",
+      "reviewRangeLine": "Ahịrị {{line}}",
+      "reviewRangeLines": "Ahịrị {{startLine}}–{{endLine}}",
+      "continuedAutomatically": "A gara n'ihu na-akpaghị aka",
+      "continuationInterrupted": "A kwụsịrị nzaghachi gara aga.",
+      "continuationRestarted": "Ihe nkesa malitere ọzọ mgbe onye ọrụ ahụ na-arụ ọrụ.",
+      "continuationOutputLimit": "Nzaghachi ahụ ruru oke token mmepụta.",
+      "commitCardAccessibility": "Nkọwa commit {{shortHash}}",
+      "commitDetailsTitle": "Nkọwa commit",
+      "commitHash": "Hash commit",
+      "commitCommittedAt": "E mere commit na",
+      "commitPushStatus": "Ọnọdụ push",
+      "commitPushed": "E meela push",
+      "commitPushFailed": "Push dara",
+      "commitNotPushed": "E mebeghị push",
+      "commitPushUnknown": "Amaghị ọnọdụ push",
+      "commitMessageTruncated": "E gbubiri ozi ahụ.",
+      "commitEmptySubject": "Isiokwu commit tọgbọrọ chakoo",
+      "commitEmptyMessage": "Ozi commit tọgbọrọ chakoo",
+      "copyCommitHash": "Detuo hash"
     }
   },
   "bootstrap": {

@@ -3203,6 +3203,33 @@
     },
     "childSessionCallback": {
       "resultTruncated": "Вынік абрэзаны."
+    },
+    "transcriptCards": {
+      "fixtureTitle": "Карткі транскрыпту",
+      "reviewFeedbackTitle": "Водгук на рэв'ю кода",
+      "reviewCardAccessibility": "Водгук на рэв'ю кода, {{summary}}",
+      "reviewDetailsTitle": "Падрабязнасці водгуку на рэв'ю",
+      "reviewDetailsDescription": "Падрабязнасці толькі для чытання з рэв'ю, адпраўленага агенту.",
+      "reviewOverallComment": "Агульны каментарый",
+      "reviewRangeLine": "Радок {{line}}",
+      "reviewRangeLines": "Радкі {{startLine}}–{{endLine}}",
+      "continuedAutomatically": "Працягнута аўтаматычна",
+      "continuationInterrupted": "Папярэдні адказ быў перапынены.",
+      "continuationRestarted": "Сервер перазапусціўся, пакуль агент працаваў.",
+      "continuationOutputLimit": "Адказ дасягнуў ліміту токенаў вываду.",
+      "commitCardAccessibility": "Падрабязнасці каміта {{shortHash}}",
+      "commitDetailsTitle": "Падрабязнасці каміта",
+      "commitHash": "Хэш каміта",
+      "commitCommittedAt": "Створаны",
+      "commitPushStatus": "Статус адпраўкі",
+      "commitPushed": "Адпраўлены",
+      "commitPushFailed": "Не ўдалося адправіць",
+      "commitNotPushed": "Не адпраўлены",
+      "commitPushUnknown": "Статус адпраўкі невядомы",
+      "commitMessageTruncated": "Паведамленне скарочана.",
+      "commitEmptySubject": "Пустая тэма каміта",
+      "commitEmptyMessage": "Пустое паведамленне каміта",
+      "copyCommitHash": "Капіяваць хэш"
     }
   },
   "bootstrap": {

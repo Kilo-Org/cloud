@@ -3081,6 +3081,33 @@
     },
     "childSessionCallback": {
       "resultTruncated": "Nəticə qısaldıldı."
+    },
+    "transcriptCards": {
+      "fixtureTitle": "Transkript kartları",
+      "reviewFeedbackTitle": "Kod baxışı rəyi",
+      "reviewCardAccessibility": "Kod baxışı rəyi, {{summary}}",
+      "reviewDetailsTitle": "Baxış rəyinin təfərrüatları",
+      "reviewDetailsDescription": "Agenta göndərilən baxışdan yalnız oxuna bilən təfərrüatlar.",
+      "reviewOverallComment": "Ümumi şərh",
+      "reviewRangeLine": "Sətir {{line}}",
+      "reviewRangeLines": "Sətirlər {{startLine}}–{{endLine}}",
+      "continuedAutomatically": "Avtomatik davam etdirildi",
+      "continuationInterrupted": "Əvvəlki cavab kəsildi.",
+      "continuationRestarted": "Agent işləyərkən server yenidən başladıldı.",
+      "continuationOutputLimit": "Cavab çıxış token limitinə çatdı.",
+      "commitCardAccessibility": "Commit {{shortHash}} təfərrüatları",
+      "commitDetailsTitle": "Commit təfərrüatları",
+      "commitHash": "Commit heşi",
+      "commitCommittedAt": "Commit edildiyi vaxt",
+      "commitPushStatus": "Push statusu",
+      "commitPushed": "Push edildi",
+      "commitPushFailed": "Push uğursuz oldu",
+      "commitNotPushed": "Push edilmədi",
+      "commitPushUnknown": "Push statusu məlum deyil",
+      "commitMessageTruncated": "Mesaj qısaldıldı.",
+      "commitEmptySubject": "Boş commit mövzusu",
+      "commitEmptyMessage": "Boş commit mesajı",
+      "copyCommitHash": "Heşi kopyala"
     }
   },
   "bootstrap": {

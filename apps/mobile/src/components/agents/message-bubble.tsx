@@ -1,6 +1,7 @@
 /* eslint-disable max-lines -- the transcript element-tree suite asserts this component's unrendered tree, so splitting the failure footer behind a component boundary would hide every assertion's target */
-import { memo, useCallback, useMemo } from 'react';
+import { memo, type ReactNode, useCallback, useMemo } from 'react';
 import { type Part, type PreparationAttempt, type StoredMessage } from '@kilocode/cloud-agent-sdk';
+import { parseWorktreeReviewMessage } from '@kilocode/app-shared/worktree-review';
 import { AlertCircle, Clock } from '@/components/ui/icons';
 import { type AccessibilityActionEvent, Platform, Pressable, View } from 'react-native';
 import { useTranslation } from 'react-i18next';
@@ -43,6 +44,9 @@ import {
 } from './child-session-callback';
 import { ChildSessionCallbackCard } from './child-session-callback-card';
 import { type OpenChildSession } from './child-session-section';
+import { parseRuntimeContinuation } from './runtime-continuation';
+import { RuntimeContinuationCard } from './runtime-continuation-card';
+import { WorktreeReviewMessageCard } from './worktree-review-message-card';
 
 /** Restore keeps the platform minimum target despite the compact button size. */
 const QUEUED_CONTROL_MIN_HEIGHT = Platform.OS === 'android' ? 'min-h-12' : 'min-h-11';
@@ -191,6 +195,19 @@ function MessageBubbleImpl({
     () => (isUser ? parseChildSessionCallbackPrompt(userTextContent) : null),
     [isUser, userTextContent]
   );
+  const worktreeReview = useMemo(
+    () => (isUser ? parseWorktreeReviewMessage(userTextContent) : null),
+    [isUser, userTextContent]
+  );
+  const isUnconfirmedSubmission = message.info.role === 'user' && message.info.synthetic === true;
+  // Unconfirmed submissions never render a runtime continuation card: a typed
+  // prompt that happens to match the text is still the person's own message.
+  const runtimeContinuation = useMemo(
+    () => (isUser && !isUnconfirmedSubmission ? parseRuntimeContinuation(parts) : null),
+    [isUser, isUnconfirmedSubmission, parts]
+  );
+  const hasStructuredCard =
+    childSessionCallback !== null || worktreeReview !== null || runtimeContinuation !== null;
   const callbackCopyText = useMemo(
     () => (childSessionCallback ? childSessionCallbackCopyText(childSessionCallback) : undefined),
     [childSessionCallback]
@@ -418,27 +435,39 @@ function MessageBubbleImpl({
     // own predicate answers for the bubble: a row whose parts render nothing —
     // or whose only part is the server's synthetic context wrapper — draws no
     // bubble, and must not leave the empty strip around it.
-    const drawsBubble = childSessionCallback !== null || userBubbleRendersContent(parts);
+    const drawsBubble = hasStructuredCard || userBubbleRendersContent(parts);
     const drawsControls = hasBadgeSlot === true || onRestoreQueued !== undefined;
-    const callbackBubble = childSessionCallback ? (
-      <View className="items-end gap-1">
+    let structuredCard: ReactNode = null;
+    if (childSessionCallback) {
+      structuredCard = (
         <ChildSessionCallbackCard
           callback={childSessionCallback}
           onOpenChildSession={onOpenChildSession}
         />
-        {fileParts.length > 0 ? (
-          <Bubble side="user">
-            <InMessageBubbleContext.Provider value>
-              {fileParts.map(part => (
-                <FilePartRenderer
-                  key={part.id}
-                  part={part}
-                  onLongPress={onLongPressDetails ? handleLongPress : undefined}
-                />
-              ))}
-            </InMessageBubbleContext.Provider>
-          </Bubble>
-        ) : null}
+      );
+    } else if (worktreeReview) {
+      structuredCard = <WorktreeReviewMessageCard review={worktreeReview} />;
+    } else if (runtimeContinuation) {
+      structuredCard = <RuntimeContinuationCard continuation={runtimeContinuation} />;
+    }
+    const structuredFileParts =
+      fileParts.length > 0 ? (
+        <Bubble side="user">
+          <InMessageBubbleContext.Provider value>
+            {fileParts.map(part => (
+              <FilePartRenderer
+                key={part.id}
+                part={part}
+                onLongPress={onLongPressDetails ? handleLongPress : undefined}
+              />
+            ))}
+          </InMessageBubbleContext.Provider>
+        </Bubble>
+      ) : null;
+    const callbackBubble = structuredCard ? (
+      <View className={cn('gap-1', childSessionCallback ? 'items-end' : 'w-full')}>
+        {structuredCard}
+        {structuredFileParts}
       </View>
     ) : (
       <Bubble side="user">
@@ -478,7 +507,7 @@ function MessageBubbleImpl({
                 pointerEvents="none"
               />
             ) : null}
-            <View className={cn('gap-1', childSessionCallback === null ? 'items-end' : 'w-full')}>
+            <View className={cn('gap-1', hasStructuredCard ? 'w-full' : 'items-end')}>
               {drawsBubble ? callbackBubble : null}
               {hasBadgeSlot || onRestoreQueued ? (
                 <View className="flex-row items-center gap-2 self-end pr-1">

@@ -2554,6 +2554,33 @@
     },
     "childSessionCallback": {
       "resultTruncated": "Resultado truncado."
+    },
+    "transcriptCards": {
+      "fixtureTitle": "Tarjetas de transcripción",
+      "reviewFeedbackTitle": "Comentarios de revisión de código",
+      "reviewCardAccessibility": "Comentarios de revisión de código, {{summary}}",
+      "reviewDetailsTitle": "Detalles de los comentarios de revisión",
+      "reviewDetailsDescription": "Detalles de solo lectura de la revisión enviada al agente.",
+      "reviewOverallComment": "Comentario general",
+      "reviewRangeLine": "Línea {{line}}",
+      "reviewRangeLines": "Líneas {{startLine}}–{{endLine}}",
+      "continuedAutomatically": "Continuado automáticamente",
+      "continuationInterrupted": "La respuesta anterior se interrumpió.",
+      "continuationRestarted": "El servidor se reinició mientras el agente trabajaba.",
+      "continuationOutputLimit": "La respuesta alcanzó el límite de tokens de salida.",
+      "commitCardAccessibility": "Detalles del commit {{shortHash}}",
+      "commitDetailsTitle": "Detalles del commit",
+      "commitHash": "Hash del commit",
+      "commitCommittedAt": "Confirmado el",
+      "commitPushStatus": "Estado del push",
+      "commitPushed": "Push completado",
+      "commitPushFailed": "Error al hacer push",
+      "commitNotPushed": "No enviado",
+      "commitPushUnknown": "Estado del push desconocido",
+      "commitMessageTruncated": "Mensaje truncado.",
+      "commitEmptySubject": "Asunto del commit vacío",
+      "commitEmptyMessage": "Mensaje del commit vacío",
+      "copyCommitHash": "Copiar hash"
     }
   },
   "bootstrap": {

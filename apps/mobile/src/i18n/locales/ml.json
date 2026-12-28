@@ -3081,6 +3081,33 @@
     },
     "childSessionCallback": {
       "resultTruncated": "ഫലം വെട്ടിച്ചുരുക്കി."
+    },
+    "transcriptCards": {
+      "fixtureTitle": "ട്രാൻസ്ക്രിപ്റ്റ് കാർഡുകൾ",
+      "reviewFeedbackTitle": "കോഡ് റിവ്യൂ ഫീഡ്ബാക്ക്",
+      "reviewCardAccessibility": "കോഡ് റിവ്യൂ ഫീഡ്ബാക്ക്, {{summary}}",
+      "reviewDetailsTitle": "റിവ്യൂ ഫീഡ്ബാക്ക് വിശദാംശങ്ങൾ",
+      "reviewDetailsDescription": "ഏജന്റിന് അയച്ച റിവ്യൂവിൽ നിന്നുള്ള വായനയ്ക്ക് മാത്രമുള്ള വിശദാംശങ്ങൾ.",
+      "reviewOverallComment": "മൊത്തത്തിലുള്ള കമന്റ്",
+      "reviewRangeLine": "വരി {{line}}",
+      "reviewRangeLines": "വരികൾ {{startLine}}–{{endLine}}",
+      "continuedAutomatically": "സ്വയമേവ തുടർന്നു",
+      "continuationInterrupted": "മുമ്പത്തെ പ്രതികരണം തടസ്സപ്പെട്ടു.",
+      "continuationRestarted": "ഏജന്റ് പ്രവർത്തിക്കുന്നതിനിടയിൽ സെർവർ പുനരാരംഭിച്ചു.",
+      "continuationOutputLimit": "പ്രതികരണം ഔട്ട്പുട്ട് ടോക്കൺ പരിധിയിലെത്തി.",
+      "commitCardAccessibility": "കമ്മിറ്റ് {{shortHash}} വിശദാംശങ്ങൾ",
+      "commitDetailsTitle": "കമ്മിറ്റ് വിശദാംശങ്ങൾ",
+      "commitHash": "കമ്മിറ്റ് ഹാഷ്",
+      "commitCommittedAt": "കമ്മിറ്റ് ചെയ്ത സമയം",
+      "commitPushStatus": "പുഷ് നില",
+      "commitPushed": "പുഷ് ചെയ്തു",
+      "commitPushFailed": "പുഷ് പരാജയപ്പെട്ടു",
+      "commitNotPushed": "പുഷ് ചെയ്തിട്ടില്ല",
+      "commitPushUnknown": "പുഷ് നില അജ്ഞാതം",
+      "commitMessageTruncated": "സന്ദേശം വെട്ടിച്ചുരുക്കി.",
+      "commitEmptySubject": "ഒഴിഞ്ഞ കമ്മിറ്റ് വിഷയം",
+      "commitEmptyMessage": "ഒഴിഞ്ഞ കമ്മിറ്റ് സന്ദേശം",
+      "copyCommitHash": "ഹാഷ് പകർത്തുക"
     }
   },
   "bootstrap": {

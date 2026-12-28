@@ -3081,6 +3081,33 @@
     },
     "childSessionCallback": {
       "resultTruncated": "ଫଳାଫଳ ଛୋଟ କରାଯାଇଛି।"
+    },
+    "transcriptCards": {
+      "fixtureTitle": "ଟ୍ରାନ୍ସକ୍ରିପ୍ଟ କାର୍ଡ",
+      "reviewFeedbackTitle": "କୋଡ୍ ସମୀକ୍ଷା ମତାମତ",
+      "reviewCardAccessibility": "କୋଡ୍ ସମୀକ୍ଷା ମତାମତ, {{summary}}",
+      "reviewDetailsTitle": "ସମୀକ୍ଷା ମତାମତ ବିବରଣୀ",
+      "reviewDetailsDescription": "ଏଜେଣ୍ଟକୁ ପଠାଯାଇଥିବା ସମୀକ୍ଷାରୁ କେବଳ ପଢ଼ିପାରିବା ବିବରଣୀ।",
+      "reviewOverallComment": "ସାମଗ୍ରିକ ମନ୍ତବ୍ୟ",
+      "reviewRangeLine": "ଧାଡ଼ି {{line}}",
+      "reviewRangeLines": "ଧାଡ଼ି {{startLine}}–{{endLine}}",
+      "continuedAutomatically": "ସ୍ୱଚାଳିତ ଭାବେ ଜାରି ରଖାଯାଇଛି",
+      "continuationInterrupted": "ପୂର୍ବ ପ୍ରତିକ୍ରିୟା ବାଧାପ୍ରାପ୍ତ ହୋଇଥିଲା।",
+      "continuationRestarted": "ଏଜେଣ୍ଟ କାମ କରୁଥିବା ବେଳେ ସର୍ଭର ପୁଣି ଆରମ୍ଭ ହୋଇଥିଲା।",
+      "continuationOutputLimit": "ପ୍ରତିକ୍ରିୟା ଆଉଟପୁଟ୍ ଟୋକେନ୍ ସୀମାରେ ପହଞ୍ଚିଛି।",
+      "commitCardAccessibility": "କମିଟ୍ {{shortHash}} ବିବରଣୀ",
+      "commitDetailsTitle": "କମିଟ୍ ବିବରଣୀ",
+      "commitHash": "କମିଟ୍ ହ୍ୟାସ୍",
+      "commitCommittedAt": "କମିଟ୍ ହୋଇଥିବା ସମୟ",
+      "commitPushStatus": "ପୁସ୍ ସ୍ଥିତି",
+      "commitPushed": "ପୁସ୍ ହୋଇଛି",
+      "commitPushFailed": "ପୁସ୍ ବିଫଳ ହେଲା",
+      "commitNotPushed": "ପୁସ୍ ହୋଇନାହିଁ",
+      "commitPushUnknown": "ପୁସ୍ ସ୍ଥିତି ଅଜ୍ଞାତ",
+      "commitMessageTruncated": "ସନ୍ଦେଶ କଟିଯାଇଛି।",
+      "commitEmptySubject": "ଖାଲି କମିଟ୍ ବିଷୟ",
+      "commitEmptyMessage": "ଖାଲି କମିଟ୍ ସନ୍ଦେଶ",
+      "copyCommitHash": "ହ୍ୟାସ୍ କପି କରନ୍ତୁ"
     }
   },
   "bootstrap": {

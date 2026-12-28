@@ -1,3 +1,4 @@
+/* eslint-disable max-lines -- Composes the native-intent concerns and dev fixture routes in dispatch order. */
 import { getShareExtensionKey } from 'expo-share-intent';
 
 import { agentChatPickerFixtureRoute } from '@/lib/agent-chat-picker-fixture';
@@ -335,6 +336,21 @@ export function redirectSystemPath({
         return `/(auth)/child-session-callback-fixture?state=${state}`;
       }
       return `/(auth)/child-session-callback-fixture${query ? `?${query}` : ''}`;
+    }
+    // Dev-only transcript card states
+    // (`kiloapp:///dev/transcript-cards-fixture/<state>`): the fixture renders
+    // the review feedback, continuation, and commit cards without a backend.
+    const transcriptCardsFixture =
+      /(?:^|\/)dev\/transcript-cards-fixture(?:\/(all|review|continuation|commit))?\/?(?:\?([^#]*))?(?:#.*)?$/.exec(
+        path
+      );
+    if (transcriptCardsFixture) {
+      const state = transcriptCardsFixture[1];
+      const query = transcriptCardsFixture[2];
+      if (state !== undefined) {
+        return `/(auth)/transcript-cards-fixture?state=${state}`;
+      }
+      return `/(auth)/transcript-cards-fixture${query ? `?${query}` : ''}`;
     }
     // Dev-only Coding Plans list states (`kiloapp:///dev/coding-plans-fixture?state=happy`
     // or `.../coding-plans-fixture/<state>`): the fixture renders each fixed answer state.

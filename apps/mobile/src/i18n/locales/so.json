@@ -3081,6 +3081,33 @@
     },
     "childSessionCallback": {
       "resultTruncated": "Natiijada waa la gaabiyay."
+    },
+    "transcriptCards": {
+      "fixtureTitle": "Kaararka qoraalka",
+      "reviewFeedbackTitle": "Jawaab-celinta dib-u-eegista koodka",
+      "reviewCardAccessibility": "Jawaab-celinta dib-u-eegista koodka, {{summary}}",
+      "reviewDetailsTitle": "Faahfaahinta jawaab-celinta dib-u-eegista",
+      "reviewDetailsDescription": "Faahfaahin la akhrin karaa oo keliya oo ka imanaya dib-u-eegista loo diray wakiilka.",
+      "reviewOverallComment": "Faallo guud",
+      "reviewRangeLine": "Xariiq {{line}}",
+      "reviewRangeLines": "Xariiqyada {{startLine}}–{{endLine}}",
+      "continuedAutomatically": "Si otomaatig ah ayaa loo sii waday",
+      "continuationInterrupted": "Jawaabtii hore waa la joojiyay.",
+      "continuationRestarted": "Seerfarku wuu dib u bilowday intii wakiilku shaqeynayay.",
+      "continuationOutputLimit": "Jawaabtu waxay gaartay xadka token-yada soo-saarka.",
+      "commitCardAccessibility": "Faahfaahinta diiwaangelinta {{shortHash}}",
+      "commitDetailsTitle": "Faahfaahinta diiwaangelinta",
+      "commitHash": "Hash-ka diiwaangelinta",
+      "commitCommittedAt": "La diiwaangeliyay",
+      "commitPushStatus": "Xaaladda riixida",
+      "commitPushed": "Waa la riixay",
+      "commitPushFailed": "Riixista waa fashilantay",
+      "commitNotPushed": "Lama riixin",
+      "commitPushUnknown": "Xaaladda riixida lama garanayo",
+      "commitMessageTruncated": "Farriinta waa la gaabiyay.",
+      "commitEmptySubject": "Mawduuca diiwaangelinta oo madhan",
+      "commitEmptyMessage": "Farriinta diiwaangelinta oo madhan",
+      "copyCommitHash": "Nuqul ka samee hash-ka"
     }
   },
   "bootstrap": {

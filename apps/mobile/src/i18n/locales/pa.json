@@ -3081,6 +3081,33 @@
     },
     "childSessionCallback": {
       "resultTruncated": "ਨਤੀਜਾ ਛੋਟਾ ਕੀਤਾ ਗਿਆ।"
+    },
+    "transcriptCards": {
+      "fixtureTitle": "ਲਿਖਤ ਕਾਰਡ",
+      "reviewFeedbackTitle": "ਕੋਡ ਸਮੀਖਿਆ ਫੀਡਬੈਕ",
+      "reviewCardAccessibility": "ਕੋਡ ਸਮੀਖਿਆ ਫੀਡਬੈਕ, {{summary}}",
+      "reviewDetailsTitle": "ਸਮੀਖਿਆ ਫੀਡਬੈਕ ਦੇ ਵੇਰਵੇ",
+      "reviewDetailsDescription": "ਏਜੰਟ ਨੂੰ ਭੇਜੀ ਗਈ ਸਮੀਖਿਆ ਤੋਂ ਸਿਰਫ਼ ਪੜ੍ਹੇ ਜਾ ਸਕਣ ਵਾਲੇ ਵੇਰਵੇ।",
+      "reviewOverallComment": "ਸਮੁੱਚੀ ਟਿੱਪਣੀ",
+      "reviewRangeLine": "ਲਾਈਨ {{line}}",
+      "reviewRangeLines": "ਲਾਈਨਾਂ {{startLine}}–{{endLine}}",
+      "continuedAutomatically": "ਆਪਣੇ ਆਪ ਜਾਰੀ ਰੱਖਿਆ ਗਿਆ",
+      "continuationInterrupted": "ਪਿਛਲਾ ਜਵਾਬ ਵਿਚਕਾਰ ਰੁਕ ਗਿਆ ਸੀ।",
+      "continuationRestarted": "ਏਜੰਟ ਦੇ ਕੰਮ ਕਰਦੇ ਸਮੇਂ ਸਰਵਰ ਮੁੜ ਸ਼ੁਰੂ ਹੋ ਗਿਆ।",
+      "continuationOutputLimit": "ਜਵਾਬ ਆਊਟਪੁੱਟ ਟੋਕਨ ਸੀਮਾ ਤੱਕ ਪਹੁੰਚ ਗਿਆ।",
+      "commitCardAccessibility": "ਕਮਿਟ {{shortHash}} ਦੇ ਵੇਰਵੇ",
+      "commitDetailsTitle": "ਕਮਿਟ ਦੇ ਵੇਰਵੇ",
+      "commitHash": "ਕਮਿਟ ਹੈਸ਼",
+      "commitCommittedAt": "ਕਮਿਟ ਕੀਤਾ ਗਿਆ ਸਮਾਂ",
+      "commitPushStatus": "ਪੁਸ਼ ਸਥਿਤੀ",
+      "commitPushed": "ਪੁਸ਼ ਕੀਤਾ ਗਿਆ",
+      "commitPushFailed": "ਪੁਸ਼ ਅਸਫਲ ਰਿਹਾ",
+      "commitNotPushed": "ਪੁਸ਼ ਨਹੀਂ ਕੀਤਾ ਗਿਆ",
+      "commitPushUnknown": "ਪੁਸ਼ ਸਥਿਤੀ ਅਣਜਾਣ ਹੈ",
+      "commitMessageTruncated": "ਸੁਨੇਹਾ ਛੋਟਾ ਕੀਤਾ ਗਿਆ।",
+      "commitEmptySubject": "ਖਾਲੀ ਕਮਿਟ ਵਿਸ਼ਾ",
+      "commitEmptyMessage": "ਖਾਲੀ ਕਮਿਟ ਸੁਨੇਹਾ",
+      "copyCommitHash": "ਹੈਸ਼ ਕਾਪੀ ਕਰੋ"
     }
   },
   "bootstrap": {

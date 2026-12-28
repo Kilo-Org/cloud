@@ -3081,6 +3081,33 @@
     },
     "childSessionCallback": {
       "resultTruncated": "Az eredmény csonkolva."
+    },
+    "transcriptCards": {
+      "fixtureTitle": "Átirat kártyái",
+      "reviewFeedbackTitle": "Kódellenőrzési visszajelzés",
+      "reviewCardAccessibility": "Kódellenőrzési visszajelzés, {{summary}}",
+      "reviewDetailsTitle": "Értékelési visszajelzés részletei",
+      "reviewDetailsDescription": "Csak olvasható részletek az ügynöknek küldött értékelésből.",
+      "reviewOverallComment": "Általános megjegyzés",
+      "reviewRangeLine": "{{line}}. sor",
+      "reviewRangeLines": "{{startLine}}–{{endLine}}. sor",
+      "continuedAutomatically": "Automatikus folytatás",
+      "continuationInterrupted": "Az előző válasz megszakadt.",
+      "continuationRestarted": "A szerver újraindult, amíg az ügynök dolgozott.",
+      "continuationOutputLimit": "A válasz elérte a kimeneti tokenkorlátot.",
+      "commitCardAccessibility": "Véglegesítés {{shortHash}} részletei",
+      "commitDetailsTitle": "Véglegesítés részletei",
+      "commitHash": "Véglegesítési hash",
+      "commitCommittedAt": "Véglegesítés időpontja",
+      "commitPushStatus": "Feltöltési állapot",
+      "commitPushed": "Feltöltve",
+      "commitPushFailed": "A feltöltés nem sikerült",
+      "commitNotPushed": "Nincs feltöltve",
+      "commitPushUnknown": "Ismeretlen feltöltési állapot",
+      "commitMessageTruncated": "Az üzenet csonkítva van.",
+      "commitEmptySubject": "Üres véglegesítési tárgy",
+      "commitEmptyMessage": "Üres véglegesítési üzenet",
+      "copyCommitHash": "Hash másolása"
     }
   },
   "bootstrap": {

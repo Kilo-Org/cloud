@@ -3081,6 +3081,33 @@
     },
     "childSessionCallback": {
       "resultTruncated": "Резултатот е скратен."
+    },
+    "transcriptCards": {
+      "fixtureTitle": "Картички со транскрипт",
+      "reviewFeedbackTitle": "Повратни информации од преглед на код",
+      "reviewCardAccessibility": "Повратни информации од преглед на код, {{summary}}",
+      "reviewDetailsTitle": "Детали за повратните информации од прегледот",
+      "reviewDetailsDescription": "Детали само за читање од прегледот испратен до агентот.",
+      "reviewOverallComment": "Општ коментар",
+      "reviewRangeLine": "Линија {{line}}",
+      "reviewRangeLines": "Линии {{startLine}}–{{endLine}}",
+      "continuedAutomatically": "Продолжено автоматски",
+      "continuationInterrupted": "Претходниот одговор беше прекинат.",
+      "continuationRestarted": "Серверот се рестартираше додека агентот работеше.",
+      "continuationOutputLimit": "Одговорот го достигна ограничувањето на токените за излез.",
+      "commitCardAccessibility": "Детали за комитот {{shortHash}}",
+      "commitDetailsTitle": "Детали за комитот",
+      "commitHash": "Хеш на комитот",
+      "commitCommittedAt": "Комитирано во",
+      "commitPushStatus": "Статус на испраќање",
+      "commitPushed": "Испратено",
+      "commitPushFailed": "Не успеа испраќањето",
+      "commitNotPushed": "Не е испратено",
+      "commitPushUnknown": "Статусот на испраќањето е непознат",
+      "commitMessageTruncated": "Пораката е скратена.",
+      "commitEmptySubject": "Празен наслов на комитот",
+      "commitEmptyMessage": "Празна порака на комитот",
+      "copyCommitHash": "Копирај хеш"
     }
   },
   "bootstrap": {

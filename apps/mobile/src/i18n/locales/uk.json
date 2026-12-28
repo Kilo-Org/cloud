@@ -2589,6 +2589,33 @@
     },
     "childSessionCallback": {
       "resultTruncated": "Результат обрізано."
+    },
+    "transcriptCards": {
+      "fixtureTitle": "Картки транскрипту",
+      "reviewFeedbackTitle": "Відгук перевірки коду",
+      "reviewCardAccessibility": "Відгук перевірки коду, {{summary}}",
+      "reviewDetailsTitle": "Відомості про відгук перевірки",
+      "reviewDetailsDescription": "Відомості лише для читання з перевірки, надісланої агенту.",
+      "reviewOverallComment": "Загальний коментар",
+      "reviewRangeLine": "Рядок {{line}}",
+      "reviewRangeLines": "Рядки {{startLine}}–{{endLine}}",
+      "continuedAutomatically": "Продовжено автоматично",
+      "continuationInterrupted": "Попередню відповідь було перервано.",
+      "continuationRestarted": "Сервер перезапустився, поки агент працював.",
+      "continuationOutputLimit": "Відповідь досягла ліміту вихідних токенів.",
+      "commitCardAccessibility": "Відомості про коміт {{shortHash}}",
+      "commitDetailsTitle": "Відомості про коміт",
+      "commitHash": "Хеш коміту",
+      "commitCommittedAt": "Час коміту",
+      "commitPushStatus": "Статус відправлення",
+      "commitPushed": "Відправлено",
+      "commitPushFailed": "Не вдалося відправити",
+      "commitNotPushed": "Не відправлено",
+      "commitPushUnknown": "Статус відправлення невідомий",
+      "commitMessageTruncated": "Повідомлення обрізано.",
+      "commitEmptySubject": "Порожня тема коміту",
+      "commitEmptyMessage": "Порожнє повідомлення коміту",
+      "copyCommitHash": "Копіювати хеш"
     }
   },
   "bootstrap": {

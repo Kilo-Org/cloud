@@ -2589,6 +2589,33 @@
     },
     "childSessionCallback": {
       "resultTruncated": "Wynik został obcięty."
+    },
+    "transcriptCards": {
+      "fixtureTitle": "Karty zapisu",
+      "reviewFeedbackTitle": "Opinie z przeglądu kodu",
+      "reviewCardAccessibility": "Opinie z przeglądu kodu, {{summary}}",
+      "reviewDetailsTitle": "Szczegóły opinii z przeglądu",
+      "reviewDetailsDescription": "Szczegóły tylko do odczytu z przeglądu wysłanego do agenta.",
+      "reviewOverallComment": "Komentarz ogólny",
+      "reviewRangeLine": "Wiersz {{line}}",
+      "reviewRangeLines": "Wiersze {{startLine}}–{{endLine}}",
+      "continuedAutomatically": "Kontynuowano automatycznie",
+      "continuationInterrupted": "Poprzednia odpowiedź została przerwana.",
+      "continuationRestarted": "Serwer uruchomił się ponownie podczas pracy agenta.",
+      "continuationOutputLimit": "Odpowiedź osiągnęła limit tokenów wyjściowych.",
+      "commitCardAccessibility": "Szczegóły zatwierdzenia {{shortHash}}",
+      "commitDetailsTitle": "Szczegóły zatwierdzenia",
+      "commitHash": "Hash zatwierdzenia",
+      "commitCommittedAt": "Data zatwierdzenia",
+      "commitPushStatus": "Status wypchnięcia",
+      "commitPushed": "Wypchnięto",
+      "commitPushFailed": "Wypchnięcie nie powiodło się",
+      "commitNotPushed": "Nie wypchnięto",
+      "commitPushUnknown": "Nieznany status wypchnięcia",
+      "commitMessageTruncated": "Wiadomość skrócona.",
+      "commitEmptySubject": "Pusty temat zatwierdzenia",
+      "commitEmptyMessage": "Pusta wiadomość zatwierdzenia",
+      "copyCommitHash": "Kopiuj hash"
     }
   },
   "bootstrap": {

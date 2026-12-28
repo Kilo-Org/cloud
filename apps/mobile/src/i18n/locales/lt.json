@@ -3203,6 +3203,33 @@
     },
     "childSessionCallback": {
       "resultTruncated": "Rezultatas sutrumpintas."
+    },
+    "transcriptCards": {
+      "fixtureTitle": "Nuorašo kortelės",
+      "reviewFeedbackTitle": "Kodo peržiūros atsiliepimai",
+      "reviewCardAccessibility": "Kodo peržiūros atsiliepimai, {{summary}}",
+      "reviewDetailsTitle": "Peržiūros atsiliepimų informacija",
+      "reviewDetailsDescription": "Tik skaitoma informacija iš agentui išsiųstos peržiūros.",
+      "reviewOverallComment": "Bendras komentaras",
+      "reviewRangeLine": "Eilutė {{line}}",
+      "reviewRangeLines": "Eilutės {{startLine}}–{{endLine}}",
+      "continuedAutomatically": "Tęsta automatiškai",
+      "continuationInterrupted": "Ankstesnis atsakymas buvo nutrauktas.",
+      "continuationRestarted": "Agentui dirbant serveris buvo paleistas iš naujo.",
+      "continuationOutputLimit": "Atsakymas pasiekė išvesties žetonų limitą.",
+      "commitCardAccessibility": "Įrašo {{shortHash}} informacija",
+      "commitDetailsTitle": "Įrašo informacija",
+      "commitHash": "Įrašo maišos reikšmė",
+      "commitCommittedAt": "Įrašymo laikas",
+      "commitPushStatus": "Siuntimo būsena",
+      "commitPushed": "Išsiųsta",
+      "commitPushFailed": "Nepavyko išsiųsti",
+      "commitNotPushed": "Neišsiųsta",
+      "commitPushUnknown": "Siuntimo būsena nežinoma",
+      "commitMessageTruncated": "Žinutė sutrumpinta.",
+      "commitEmptySubject": "Tuščia įrašo tema",
+      "commitEmptyMessage": "Tuščia įrašo žinutė",
+      "copyCommitHash": "Kopijuoti maišos reikšmę"
     }
   },
   "bootstrap": {

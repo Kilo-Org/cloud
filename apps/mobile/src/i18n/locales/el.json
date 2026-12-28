@@ -3081,6 +3081,33 @@
     },
     "childSessionCallback": {
       "resultTruncated": "Το αποτέλεσμα περικόπηκε."
+    },
+    "transcriptCards": {
+      "fixtureTitle": "Κάρτες μεταγραφής",
+      "reviewFeedbackTitle": "Ανατροφοδότηση ελέγχου κώδικα",
+      "reviewCardAccessibility": "Ανατροφοδότηση ελέγχου κώδικα, {{summary}}",
+      "reviewDetailsTitle": "Λεπτομέρειες ανατροφοδότησης ελέγχου",
+      "reviewDetailsDescription": "Λεπτομέρειες μόνο για ανάγνωση από τον έλεγχο που στάλθηκε στον πράκτορα.",
+      "reviewOverallComment": "Γενικό σχόλιο",
+      "reviewRangeLine": "Γραμμή {{line}}",
+      "reviewRangeLines": "Γραμμές {{startLine}}–{{endLine}}",
+      "continuedAutomatically": "Συνεχίστηκε αυτόματα",
+      "continuationInterrupted": "Η προηγούμενη απάντηση διακόπηκε.",
+      "continuationRestarted": "Ο διακομιστής επανεκκινήθηκε ενώ ο πράκτορας εργαζόταν.",
+      "continuationOutputLimit": "Η απάντηση έφτασε το όριο διακριτικών εξόδου.",
+      "commitCardAccessibility": "Λεπτομέρειες καταχώρισης {{shortHash}}",
+      "commitDetailsTitle": "Λεπτομέρειες καταχώρισης",
+      "commitHash": "Κατακερματισμός καταχώρισης",
+      "commitCommittedAt": "Καταχωρίστηκε στις",
+      "commitPushStatus": "Κατάσταση push",
+      "commitPushed": "Έγινε push",
+      "commitPushFailed": "Το push απέτυχε",
+      "commitNotPushed": "Δεν έγινε push",
+      "commitPushUnknown": "Άγνωστη κατάσταση push",
+      "commitMessageTruncated": "Το μήνυμα περικόπηκε.",
+      "commitEmptySubject": "Κενό θέμα καταχώρισης",
+      "commitEmptyMessage": "Κενό μήνυμα καταχώρισης",
+      "copyCommitHash": "Αντιγραφή κατακερματισμού"
     }
   },
   "bootstrap": {

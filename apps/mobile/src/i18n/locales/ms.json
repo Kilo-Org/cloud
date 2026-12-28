@@ -3027,6 +3027,33 @@
     },
     "childSessionCallback": {
       "resultTruncated": "Keputusan dipotong."
+    },
+    "transcriptCards": {
+      "fixtureTitle": "Kad transkrip",
+      "reviewFeedbackTitle": "Maklum balas semakan kod",
+      "reviewCardAccessibility": "Maklum balas semakan kod, {{summary}}",
+      "reviewDetailsTitle": "Butiran maklum balas semakan",
+      "reviewDetailsDescription": "Butiran baca sahaja daripada semakan yang dihantar kepada ejen.",
+      "reviewOverallComment": "Komen keseluruhan",
+      "reviewRangeLine": "Baris {{line}}",
+      "reviewRangeLines": "Baris {{startLine}}–{{endLine}}",
+      "continuedAutomatically": "Diteruskan secara automatik",
+      "continuationInterrupted": "Respons sebelumnya telah terganggu.",
+      "continuationRestarted": "Pelayan dimulakan semula semasa ejen sedang bekerja.",
+      "continuationOutputLimit": "Respons mencapai had token output.",
+      "commitCardAccessibility": "Butiran komit {{shortHash}}",
+      "commitDetailsTitle": "Butiran komit",
+      "commitHash": "Hash komit",
+      "commitCommittedAt": "Dikomit pada",
+      "commitPushStatus": "Status push",
+      "commitPushed": "Dipush",
+      "commitPushFailed": "Push gagal",
+      "commitNotPushed": "Belum dipush",
+      "commitPushUnknown": "Status push tidak diketahui",
+      "commitMessageTruncated": "Mesej dipotong.",
+      "commitEmptySubject": "Subjek komit kosong",
+      "commitEmptyMessage": "Mesej komit kosong",
+      "copyCommitHash": "Salin hash"
     }
   },
   "bootstrap": {

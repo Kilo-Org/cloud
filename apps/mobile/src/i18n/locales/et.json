@@ -3081,6 +3081,33 @@
     },
     "childSessionCallback": {
       "resultTruncated": "Tulemus on kärbitud."
+    },
+    "transcriptCards": {
+      "fixtureTitle": "Vestlusajaloo kaardid",
+      "reviewFeedbackTitle": "Koodiülevaatuse tagasiside",
+      "reviewCardAccessibility": "Koodiülevaatuse tagasiside, {{summary}}",
+      "reviewDetailsTitle": "Ülevaatuse tagasiside üksikasjad",
+      "reviewDetailsDescription": "Ainult lugemiseks mõeldud üksikasjad agendile saadetud ülevaatusest.",
+      "reviewOverallComment": "Üldine kommentaar",
+      "reviewRangeLine": "Rida {{line}}",
+      "reviewRangeLines": "Read {{startLine}}–{{endLine}}",
+      "continuedAutomatically": "Jätkati automaatselt",
+      "continuationInterrupted": "Eelmine vastus katkestati.",
+      "continuationRestarted": "Server taaskäivitus agenti töötamise ajal.",
+      "continuationOutputLimit": "Vastus jõudis väljundtokenite piirini.",
+      "commitCardAccessibility": "Kinnituse {{shortHash}} üksikasjad",
+      "commitDetailsTitle": "Kinnituse üksikasjad",
+      "commitHash": "Kinnituse räsi",
+      "commitCommittedAt": "Kinnitamise aeg",
+      "commitPushStatus": "Tõukamise olek",
+      "commitPushed": "Tõugatud",
+      "commitPushFailed": "Tõukamine ebaõnnestus",
+      "commitNotPushed": "Ei ole tõugatud",
+      "commitPushUnknown": "Tõukamise olek teadmata",
+      "commitMessageTruncated": "Sõnum on kärbitud.",
+      "commitEmptySubject": "Tühi kinnituse teema",
+      "commitEmptyMessage": "Tühi kinnituse sõnum",
+      "copyCommitHash": "Kopeeri räsi"
     }
   },
   "bootstrap": {

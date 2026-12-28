@@ -3081,6 +3081,33 @@
     },
     "childSessionCallback": {
       "resultTruncated": "முடிவு துண்டிக்கப்பட்டது."
+    },
+    "transcriptCards": {
+      "fixtureTitle": "உரையாடல் பதிவு அட்டைகள்",
+      "reviewFeedbackTitle": "குறியீடு மதிப்பாய்வுக் கருத்து",
+      "reviewCardAccessibility": "குறியீடு மதிப்பாய்வுக் கருத்து, {{summary}}",
+      "reviewDetailsTitle": "மதிப்பாய்வுக் கருத்து விவரங்கள்",
+      "reviewDetailsDescription": "ஏஜென்ட்டுக்கு அனுப்பப்பட்ட மதிப்பாய்விலிருந்து படிக்க மட்டுமேயான விவரங்கள்.",
+      "reviewOverallComment": "ஒட்டுமொத்தக் கருத்து",
+      "reviewRangeLine": "வரி {{line}}",
+      "reviewRangeLines": "வரிகள் {{startLine}}–{{endLine}}",
+      "continuedAutomatically": "தானாகவே தொடரப்பட்டது",
+      "continuationInterrupted": "முந்தைய பதில் குறுக்கிடப்பட்டது.",
+      "continuationRestarted": "ஏஜென்ட் வேலை செய்துகொண்டிருந்தபோது சேவையகம் மறுதொடக்கம் செய்யப்பட்டது.",
+      "continuationOutputLimit": "பதில் வெளியீட்டு டோக்கன் வரம்பை எட்டியது.",
+      "commitCardAccessibility": "கமிட் {{shortHash}} விவரங்கள்",
+      "commitDetailsTitle": "கமிட் விவரங்கள்",
+      "commitHash": "கமிட் ஹாஷ்",
+      "commitCommittedAt": "கமிட் செய்யப்பட்ட நேரம்",
+      "commitPushStatus": "புஷ் நிலை",
+      "commitPushed": "புஷ் செய்யப்பட்டது",
+      "commitPushFailed": "புஷ் தோல்வியடைந்தது",
+      "commitNotPushed": "புஷ் செய்யப்படவில்லை",
+      "commitPushUnknown": "புஷ் நிலை தெரியவில்லை",
+      "commitMessageTruncated": "செய்தி துண்டிக்கப்பட்டது.",
+      "commitEmptySubject": "காலியான கமிட் தலைப்பு",
+      "commitEmptyMessage": "காலியான கமிட் செய்தி",
+      "copyCommitHash": "ஹாஷை நகலெடுக்கவும்"
     }
   },
   "bootstrap": {

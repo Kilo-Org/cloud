@@ -3081,6 +3081,33 @@
     },
     "childSessionCallback": {
       "resultTruncated": "نتیجه کوتاه شد."
+    },
+    "transcriptCards": {
+      "fixtureTitle": "کارت‌های متن گفت‌وگو",
+      "reviewFeedbackTitle": "بازخورد بازبینی کد",
+      "reviewCardAccessibility": "بازخورد بازبینی کد، {{summary}}",
+      "reviewDetailsTitle": "جزئیات بازخورد بازبینی",
+      "reviewDetailsDescription": "جزئیات فقط خواندنی از بازبینی ارسال‌شده به عامل.",
+      "reviewOverallComment": "نظر کلی",
+      "reviewRangeLine": "خط {{line}}",
+      "reviewRangeLines": "خطوط {{startLine}}–{{endLine}}",
+      "continuedAutomatically": "به‌طور خودکار ادامه یافت",
+      "continuationInterrupted": "پاسخ قبلی قطع شد.",
+      "continuationRestarted": "سرور هنگام کار عامل راه‌اندازی مجدد شد.",
+      "continuationOutputLimit": "پاسخ به محدودیت توکن خروجی رسید.",
+      "commitCardAccessibility": "جزئیات کامیت {{shortHash}}",
+      "commitDetailsTitle": "جزئیات کامیت",
+      "commitHash": "هش کامیت",
+      "commitCommittedAt": "زمان کامیت",
+      "commitPushStatus": "وضعیت پوش",
+      "commitPushed": "پوش شد",
+      "commitPushFailed": "پوش ناموفق بود",
+      "commitNotPushed": "پوش نشده",
+      "commitPushUnknown": "وضعیت پوش نامشخص",
+      "commitMessageTruncated": "پیام کوتاه شد.",
+      "commitEmptySubject": "موضوع کامیت خالی",
+      "commitEmptyMessage": "پیام کامیت خالی",
+      "copyCommitHash": "کپی هش"
     }
   },
   "bootstrap": {

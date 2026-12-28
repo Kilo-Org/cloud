@@ -3081,6 +3081,33 @@
     },
     "childSessionCallback": {
       "resultTruncated": "Voafetra ny valiny."
+    },
+    "transcriptCards": {
+      "fixtureTitle": "Karatra rakitsoratra",
+      "reviewFeedbackTitle": "Fanehoan-kevitra momba ny fanamarinana kaody",
+      "reviewCardAccessibility": "Fanehoan-kevitra momba ny fanamarinana kaody, {{summary}}",
+      "reviewDetailsTitle": "Antsipirian'ny fanehoan-kevitra momba ny fanamarinana",
+      "reviewDetailsDescription": "Antsipiriana azo vakina ihany avy amin'ny fanamarinana nalefa tany amin'ny agent.",
+      "reviewOverallComment": "Fanehoan-kevitra ankapobeny",
+      "reviewRangeLine": "Andalana {{line}}",
+      "reviewRangeLines": "Andalana {{startLine}}–{{endLine}}",
+      "continuedAutomatically": "Notohizana ho azy",
+      "continuationInterrupted": "Nofakana ny valiny teo aloha.",
+      "continuationRestarted": "Niantomboka indray ny mpizara raha mbola niasa ny agent.",
+      "continuationOutputLimit": "Nahatratra ny fetran'ny token famoahana ny valiny.",
+      "commitCardAccessibility": "Antsipirian'ny fandraketana {{shortHash}}",
+      "commitDetailsTitle": "Antsipirian'ny fandraketana",
+      "commitHash": "Hash fandraketana",
+      "commitCommittedAt": "Norakitra tamin'ny",
+      "commitPushStatus": "Toe-javatra fanosehana",
+      "commitPushed": "Voatosika",
+      "commitPushFailed": "Tsy nahomby ny fanosehana",
+      "commitNotPushed": "Tsy voatosika",
+      "commitPushUnknown": "Tsy fantatra ny toe-javatra fanosehana",
+      "commitMessageTruncated": "Notapahina ny hafatra.",
+      "commitEmptySubject": "Lohatenin'ny fandraketana foana",
+      "commitEmptyMessage": "Hafatry ny fandraketana foana",
+      "copyCommitHash": "Adikao ny hash"
     }
   },
   "bootstrap": {

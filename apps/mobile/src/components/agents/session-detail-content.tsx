@@ -53,6 +53,7 @@ import { RemoteSessionExitFailure } from '@/components/agents/remote-session-exi
 import { restartAgentSession } from '@/components/agents/restart-agent-session';
 import { useStackSafeReplace } from '@/lib/navigation/stack-safe-replace';
 import { addCreditsDestinationFor } from '@/lib/credits/add-credits-destination';
+import { CommitCard } from '@/components/agents/commit-card';
 import { MessageBubble } from '@/components/agents/message-bubble';
 import { MessageDetailsSheet } from '@/components/agents/message-details-sheet';
 import { MessageErrorBoundary } from '@/components/agents/message-error-boundary';
@@ -459,6 +460,7 @@ export function SessionDetailContent({
   const agentStatus = useAtomValue(manager.atoms.agentStatus);
   const cloudStatus = useAtomValue(manager.atoms.cloudStatus);
   const preparationAttempts = useAtomValue(manager.atoms.preparationAttempts);
+  const commits = useAtomValue(manager.atoms.commits);
   // A failed preparation row is the run's own failure statement, so it counts as
   // content: without this the zero-message open would replace it with the
   // page-load card. Only a failed attempt counts — a running or completed one is
@@ -1377,6 +1379,7 @@ export function SessionDetailContent({
     const merged = mergeSessionTranscript(displayedMessages, attempts, {
       deliveryStates: pendingMessages,
       dropUnrenderableUserRows,
+      commits,
     });
     // A failed attempt states its own failure, with the stage and the reason,
     // and the row that triggered it carries the turn's recovery actions. The
@@ -1409,6 +1412,7 @@ export function SessionDetailContent({
   }, [
     displayedMessages,
     preparationAttempts,
+    commits,
     pendingMessages,
     supersededMessageIds,
     dropUnrenderableUserRows,
@@ -1885,6 +1889,9 @@ export function SessionDetailContent({
     ({ item }: { item: SessionTranscriptItem }) => {
       if (item.type === 'preparation') {
         return <PreparationGroup attempt={item.attempt} />;
+      }
+      if (item.type === 'commit') {
+        return <CommitCard commit={item.commit} />;
       }
       if (item.type === 'tool-run') {
         // Match the inset and row rhythm of a message row so the condensed row

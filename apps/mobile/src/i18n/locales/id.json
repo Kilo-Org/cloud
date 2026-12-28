@@ -2488,6 +2488,33 @@
     },
     "childSessionCallback": {
       "resultTruncated": "Hasil dipotong."
+    },
+    "transcriptCards": {
+      "fixtureTitle": "Kartu transkrip",
+      "reviewFeedbackTitle": "Umpan balik tinjauan kode",
+      "reviewCardAccessibility": "Umpan balik tinjauan kode, {{summary}}",
+      "reviewDetailsTitle": "Detail umpan balik tinjauan",
+      "reviewDetailsDescription": "Detail hanya baca dari tinjauan yang dikirim ke agen.",
+      "reviewOverallComment": "Komentar keseluruhan",
+      "reviewRangeLine": "Baris {{line}}",
+      "reviewRangeLines": "Baris {{startLine}}–{{endLine}}",
+      "continuedAutomatically": "Dilanjutkan secara otomatis",
+      "continuationInterrupted": "Respons sebelumnya terputus.",
+      "continuationRestarted": "Server dimulai ulang saat agen bekerja.",
+      "continuationOutputLimit": "Respons mencapai batas token keluaran.",
+      "commitCardAccessibility": "Detail commit {{shortHash}}",
+      "commitDetailsTitle": "Detail commit",
+      "commitHash": "Hash commit",
+      "commitCommittedAt": "Di-commit pada",
+      "commitPushStatus": "Status push",
+      "commitPushed": "Sudah di-push",
+      "commitPushFailed": "Push gagal",
+      "commitNotPushed": "Belum di-push",
+      "commitPushUnknown": "Status push tidak diketahui",
+      "commitMessageTruncated": "Pesan dipotong.",
+      "commitEmptySubject": "Subjek commit kosong",
+      "commitEmptyMessage": "Pesan commit kosong",
+      "copyCommitHash": "Salin hash"
     }
   },
   "bootstrap": {

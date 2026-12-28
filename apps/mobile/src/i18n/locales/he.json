@@ -2554,6 +2554,33 @@
     },
     "childSessionCallback": {
       "resultTruncated": "התוצאה קוצרה."
+    },
+    "transcriptCards": {
+      "fixtureTitle": "כרטיסי תמליל",
+      "reviewFeedbackTitle": "משוב סקירת קוד",
+      "reviewCardAccessibility": "משוב סקירת קוד, {{summary}}",
+      "reviewDetailsTitle": "פרטי משוב סקירת הקוד",
+      "reviewDetailsDescription": "פרטים לקריאה בלבד מהסקירה שנשלחה לסוכן.",
+      "reviewOverallComment": "תגובה כללית",
+      "reviewRangeLine": "שורה {{line}}",
+      "reviewRangeLines": "שורות {{startLine}}–{{endLine}}",
+      "continuedAutomatically": "המשך אוטומטי",
+      "continuationInterrupted": "התגובה הקודמת הופסקה.",
+      "continuationRestarted": "השרת הופעל מחדש בזמן שהסוכן עבד.",
+      "continuationOutputLimit": "התגובה הגיעה למגבלת טוקני הפלט.",
+      "commitCardAccessibility": "פרטי קומיט {{shortHash}}",
+      "commitDetailsTitle": "פרטי הקומיט",
+      "commitHash": "האש של הקומיט",
+      "commitCommittedAt": "בוצע קומיט ב",
+      "commitPushStatus": "סטטוס דחיפה",
+      "commitPushed": "נדחף",
+      "commitPushFailed": "הדחיפה נכשלה",
+      "commitNotPushed": "לא נדחף",
+      "commitPushUnknown": "סטטוס הדחיפה לא ידוע",
+      "commitMessageTruncated": "ההודעה קוצרה.",
+      "commitEmptySubject": "נושא הקומיט ריק",
+      "commitEmptyMessage": "הודעת הקומיט ריקה",
+      "copyCommitHash": "העתקת האש"
     }
   },
   "bootstrap": {

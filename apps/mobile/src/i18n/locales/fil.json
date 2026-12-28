@@ -3081,6 +3081,33 @@
     },
     "childSessionCallback": {
       "resultTruncated": "Pinaikli ang resulta."
+    },
+    "transcriptCards": {
+      "fixtureTitle": "Mga card ng transkrip",
+      "reviewFeedbackTitle": "Feedback sa code review",
+      "reviewCardAccessibility": "Feedback sa code review, {{summary}}",
+      "reviewDetailsTitle": "Mga detalye ng feedback sa review",
+      "reviewDetailsDescription": "Mga detalyeng mababasa lang mula sa review na ipinadala sa agent.",
+      "reviewOverallComment": "Pangkalahatang komento",
+      "reviewRangeLine": "Linya {{line}}",
+      "reviewRangeLines": "Mga linya {{startLine}}–{{endLine}}",
+      "continuedAutomatically": "Awtomatikong ipinagpatuloy",
+      "continuationInterrupted": "Naputol ang naunang tugon.",
+      "continuationRestarted": "Nag-restart ang server habang gumagawa ang agent.",
+      "continuationOutputLimit": "Naabot ng tugon ang limitasyon ng output token.",
+      "commitCardAccessibility": "Mga detalye ng commit {{shortHash}}",
+      "commitDetailsTitle": "Mga detalye ng commit",
+      "commitHash": "Hash ng commit",
+      "commitCommittedAt": "Petsa ng pag-commit",
+      "commitPushStatus": "Status ng push",
+      "commitPushed": "Na-push",
+      "commitPushFailed": "Nabigo ang pag-push",
+      "commitNotPushed": "Hindi na-push",
+      "commitPushUnknown": "Hindi alam ang status ng push",
+      "commitMessageTruncated": "Naputol ang mensahe.",
+      "commitEmptySubject": "Walang laman na subject ng commit",
+      "commitEmptyMessage": "Walang laman na mensahe ng commit",
+      "copyCommitHash": "Kopyahin ang hash"
     }
   },
   "bootstrap": {

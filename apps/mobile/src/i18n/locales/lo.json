@@ -3030,6 +3030,33 @@
     },
     "childSessionCallback": {
       "resultTruncated": "ຜົນໄດ້ຮັບຖືກຕັດຫຍໍ້."
+    },
+    "transcriptCards": {
+      "fixtureTitle": "ບັດບັນທຶກການສົນທະນາ",
+      "reviewFeedbackTitle": "ຄຳຄິດເຫັນການກວດສອບໂຄດ",
+      "reviewCardAccessibility": "ຄຳຄິດເຫັນການກວດສອບໂຄດ, {{summary}}",
+      "reviewDetailsTitle": "ລາຍລະອຽດຄຳຄິດເຫັນການກວດສອບ",
+      "reviewDetailsDescription": "ລາຍລະອຽດແບບອ່ານໄດ້ຢ່າງດຽວຈາກການກວດສອບທີ່ສົ່ງໄປຫາ Agent.",
+      "reviewOverallComment": "ຄຳຄິດເຫັນລວມ",
+      "reviewRangeLine": "ແຖວທີ {{line}}",
+      "reviewRangeLines": "ແຖວທີ {{startLine}}–{{endLine}}",
+      "continuedAutomatically": "ສືບຕໍ່ແບບອັດຕະໂນມັດ",
+      "continuationInterrupted": "ການຕອບກັບກ່ອນໜ້າຖືກຂັດຂວາງ.",
+      "continuationRestarted": "ເຊີບເວີໄດ້ເລີ່ມໃໝ່ຂະນະທີ່ Agent ກຳລັງເຮັດວຽກ.",
+      "continuationOutputLimit": "ການຕອບກັບໄດ້ຮອດຂີດຈຳກັດ token ຜົນອອກແລ້ວ.",
+      "commitCardAccessibility": "ລາຍລະອຽດການບັນທຶກ {{shortHash}}",
+      "commitDetailsTitle": "ລາຍລະອຽດການບັນທຶກ",
+      "commitHash": "ແຮຊການບັນທຶກ",
+      "commitCommittedAt": "ບັນທຶກເມື່ອ",
+      "commitPushStatus": "ສະຖານະການສົ່ງຂຶ້ນ",
+      "commitPushed": "ສົ່ງຂຶ້ນແລ້ວ",
+      "commitPushFailed": "ການສົ່ງຂຶ້ນລົ້ມເຫຼວ",
+      "commitNotPushed": "ບໍ່ໄດ້ສົ່ງຂຶ້ນ",
+      "commitPushUnknown": "ບໍ່ຮູ້ສະຖານະການສົ່ງຂຶ້ນ",
+      "commitMessageTruncated": "ຂໍ້ຄວາມຖືກຕັດຫຍໍ້.",
+      "commitEmptySubject": "ຫົວຂໍ້ການບັນທຶກຫວ່າງເປົ່າ",
+      "commitEmptyMessage": "ຂໍ້ຄວາມການບັນທຶກຫວ່າງເປົ່າ",
+      "copyCommitHash": "ຄັດລອກແຮຊ"
     }
   },
   "bootstrap": {

@@ -3203,6 +3203,33 @@
     },
     "childSessionCallback": {
       "resultTruncated": "Rezultat je skrajšan."
+    },
+    "transcriptCards": {
+      "fixtureTitle": "Kartice zapisa",
+      "reviewFeedbackTitle": "Povratne informacije o pregledu kode",
+      "reviewCardAccessibility": "Povratne informacije o pregledu kode, {{summary}}",
+      "reviewDetailsTitle": "Podrobnosti povratnih informacij o pregledu kode",
+      "reviewDetailsDescription": "Podrobnosti samo za branje iz pregleda, poslanega agentu.",
+      "reviewOverallComment": "Splošni komentar",
+      "reviewRangeLine": "Vrstica {{line}}",
+      "reviewRangeLines": "Vrstice {{startLine}}–{{endLine}}",
+      "continuedAutomatically": "Samodejno nadaljevano",
+      "continuationInterrupted": "Prejšnji odgovor je bil prekinjen.",
+      "continuationRestarted": "Strežnik se je znova zagnal, medtem ko je agent deloval.",
+      "continuationOutputLimit": "Odgovor je dosegel omejitev izhodnih žetonov.",
+      "commitCardAccessibility": "Podrobnosti potrditve {{shortHash}}",
+      "commitDetailsTitle": "Podrobnosti potrditve",
+      "commitHash": "Zgoščena vrednost potrditve",
+      "commitCommittedAt": "Potrjeno ob",
+      "commitPushStatus": "Stanje potiskanja",
+      "commitPushed": "Potisnjeno",
+      "commitPushFailed": "Potiskanje ni uspelo",
+      "commitNotPushed": "Ni potisnjeno",
+      "commitPushUnknown": "Stanje potiskanja ni znano",
+      "commitMessageTruncated": "Sporočilo je skrajšano.",
+      "commitEmptySubject": "Prazen naslov potrditve",
+      "commitEmptyMessage": "Prazno sporočilo potrditve",
+      "copyCommitHash": "Kopiraj zgoščeno vrednost"
     }
   },
   "bootstrap": {

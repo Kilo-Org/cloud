@@ -138,6 +138,30 @@ function backendResponse(body: unknown, status = 200) {
   });
 }
 
+function streamedBackendResponse(bytes: Uint8Array, chunkCount: number) {
+  const chunkSize = Math.ceil(bytes.byteLength / chunkCount);
+  const stream = new ReadableStream<Uint8Array>({
+    start(controller) {
+      for (let offset = 0; offset < bytes.byteLength; offset += chunkSize) {
+        controller.enqueue(bytes.slice(offset, offset + chunkSize));
+      }
+      controller.close();
+    },
+  });
+  return new Response(stream, {
+    status: 200,
+    headers: { 'content-type': 'application/json' },
+  });
+}
+
+function paddedRefreshJson(targetBytes: number): Uint8Array {
+  const json = JSON.stringify({ status: 'refreshed', retryAt: null });
+  const bytes = new Uint8Array(targetBytes);
+  bytes.fill(0x20, json.length);
+  bytes.set(new TextEncoder().encode(json), 0);
+  return bytes;
+}
+
 const fetchMock = vi.fn();
 
 beforeEach(() => {
@@ -289,6 +313,26 @@ describe('refreshHostedWorkspacePullRequest', () => {
 
     expect(result.refresh).toEqual({ status: 'failed', retryAt: null });
     expect(result.pullRequest).toMatchObject({ number: 142 });
+  });
+
+  it('accepts a streamed valid refresh response of exactly 256 KiB', async () => {
+    fetchMock.mockResolvedValueOnce(streamedBackendResponse(paddedRefreshJson(256 * 1024), 3));
+    const test = fixture({ summary: pullRequest() });
+
+    const result = await test.caller.refreshHostedWorkspacePullRequest({ workspaceId });
+
+    expect(result.refresh).toEqual({ status: 'refreshed', retryAt: null });
+    expect(result.pullRequest).toEqual(pullRequest());
+  });
+
+  it('keeps cached data when a streamed valid refresh response exceeds 256 KiB', async () => {
+    fetchMock.mockResolvedValueOnce(streamedBackendResponse(paddedRefreshJson(256 * 1024 + 1), 3));
+    const test = fixture({ summary: pullRequest() });
+
+    const result = await test.caller.refreshHostedWorkspacePullRequest({ workspaceId });
+
+    expect(result.refresh).toEqual({ status: 'failed', retryAt: null });
+    expect(result.pullRequest).toEqual(pullRequest());
   });
 
   it('keeps cached data when the backend is unreachable', async () => {

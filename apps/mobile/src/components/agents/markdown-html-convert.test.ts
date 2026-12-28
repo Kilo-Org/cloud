@@ -1,3 +1,4 @@
+/* eslint-disable max-lines -- table conversion tests cover valid, ragged, streaming, and sparse HTML inputs in one suite */
 import { describe, expect, it } from 'vitest';
 
 import { convertHtmlToMarkdown } from './markdown-html-convert';
@@ -220,6 +221,49 @@ describe('convertHtmlToMarkdown block tags', () => {
     ]) {
       expect(convertHtmlToMarkdown(html)).toBe(html);
     }
+  });
+
+  it('escapes consecutive, leading, trailing, and mixed-escape pipes in cells', () => {
+    const row = (cellHtml: string) =>
+      convertHtmlToMarkdown(
+        `<table><tr><th>A</th></tr><tr><td>${cellHtml}</td></tr></table>`
+      ).split('\n')[2];
+    const tick = '`';
+    expect(row('a||b')).toBe(String.raw`| a\|\|b |`);
+    expect(row('|a|')).toBe(String.raw`| \|a\| |`);
+    expect(row(String.raw`<code>|\||</code>`)).toBe(String.raw`| ${tick}\|\|\|${tick} |`);
+    expect(row(String.raw`<code>a\|b</code>`)).toBe(String.raw`| ${tick}a\|b${tick} |`);
+    expect(row(String.raw`<code>a\\|b</code>`)).toBe(String.raw`| ${tick}a\\\|b${tick} |`);
+  });
+
+  it('escapes long backslash runs in table cells without stalling', () => {
+    const run = 100_000;
+    const slashes = '\\'.repeat(run);
+    const columns = '| A |\n| --- |\n';
+    const noPipe = `<table><tr><th>A</th></tr><tr><td>${slashes}</td></tr></table>`;
+    expect(convertHtmlToMarkdown(noPipe)).toBe(`${columns}| ${'\\'.repeat(run * 2)} |`);
+    const beforePipe = `<table><tr><th>A</th></tr><tr><td>${slashes}x|y</td></tr></table>`;
+    expect(convertHtmlToMarkdown(beforePipe)).toBe(`${columns}| ${'\\'.repeat(run * 2)}x\\|y |`);
+  });
+
+  it('keeps overly sparse HTML tables verbatim', () => {
+    const sparseTable = (columns: number, emptyRows: number) =>
+      `<table><tr>${'<th>h</th>'.repeat(columns)}</tr>${'<tr></tr>'.repeat(emptyRows)}</table>`;
+    const single = sparseTable(100, 5);
+    expect(convertHtmlToMarkdown(single)).toBe(single);
+    const repeated = Array.from({ length: 20 }, () => sparseTable(2, 5)).join('\n');
+    expect(convertHtmlToMarkdown(repeated)).toBe(repeated);
+  });
+
+  it('formats zero-cell and ragged rows at header width', () => {
+    expect(
+      convertHtmlToMarkdown(
+        '<table><tr><th>A</th><th>B</th></tr><tr></tr><tr><td>x</td></tr></table>'
+      )
+    ).toBe('| A | B |\n| --- | --- |\n|  |  |\n| x |  |');
+    expect(convertHtmlToMarkdown('<table><tr><th>Only</th></tr><tr></tr></table>')).toBe(
+      '| Only |\n| --- |\n|  |'
+    );
   });
 
   it('keeps a block that does not own its lines as HTML', () => {

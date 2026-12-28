@@ -1628,6 +1628,20 @@
         "majority": "Maro an'isa",
         "majorityDescription": "Manakana ny fampiraisana ihany raha ny ankamaroan'ny manam-pahaizana no mitatitra olana mafy."
       }
+    },
+    "compute": {
+      "title": "Fizarana fikajiana",
+      "description": "Safidio ny milina anaovana ny fanamarinana kaody tsirairay. Ny fikajiana mahazatra Kilo dia mampiasa ny fikajiana fanamarinana natokana.",
+      "kiloDefault": "Fikajiana mahazatra Kilo",
+      "kiloDefaultDescription": "Ampiasao amin'ny fanamarinana ny conteneur fanamarinana Kilo natokana.",
+      "emptyTitle": "Tsy misy fizarana fikajiana azo ampiasaina amin'ny fanamarinana kaody.",
+      "emptyDescription": "Mampiasa ny conteneur fanamarinana Kilo natokana foana ny fanamarinana.",
+      "loadFailed": "Tsy nety nampidirina ny fizarana fikajiana",
+      "reasonSelectionDisabled": "Tsy navela ho an'ity fikambanana ity ny fisafidianana fikajiana",
+      "reasonNotOffered": "Tsy atolotra intsony ity fizarana fikajiana ity",
+      "reasonKiloHosted": "Tsy azo ampiasaina amin'ny fanamarinana kaody ny haben'ny conteneur tantanin'i Kilo. Safidio ny fikajiana mahazatra Kilo na fizarana BYOC.",
+      "reasonUnsupportedProvider": "Tsy azo ampiasaina amin'ny fanamarinana kaody ity mpamatsy fikajiana ity. Safidio ny fikajiana mahazatra Kilo na fizarana BYOC tohanana.",
+      "savedUnavailable": "Tsy misy ny fizarana fikajiana voatahiry: {{reason}}. Safidio ny fikajiana mahazatra Kilo na safidy hafa hanoloana azy."
     }
   },
   "securityAgent": {

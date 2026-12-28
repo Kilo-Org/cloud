@@ -1628,6 +1628,20 @@
         "majority": "Meirihluti",
         "majorityDescription": "Hindrar sameininguna aðeins þegar meirihluti sérfræðinga tilkynnir alvarlegt vandamál."
       }
+    },
+    "compute": {
+      "title": "Úthlutun reiknigetu",
+      "description": "Veldu vélina sem hver yfirferð kóðans keyrir á. Sjálfgefin stilling Kilo notar sérstaka reiknigetu fyrir yfirferðir.",
+      "kiloDefault": "Sjálfgefin reiknigeta Kilo",
+      "kiloDefaultDescription": "Keyra yfirferðir í sérstöku Kilo-yfirferðaíláti.",
+      "emptyTitle": "Engar úthlutanir reiknigetu eru tiltækar fyrir kóðayfirferðir.",
+      "emptyDescription": "Yfirferðir nota enn sérstakt Kilo-yfirferðaílát.",
+      "loadFailed": "Ekki tókst að sækja úthlutanir reiknigetu",
+      "reasonSelectionDisabled": "Val á reiknigetu er ekki virkt fyrir þessi samtök",
+      "reasonNotOffered": "Þessi úthlutun reiknigetu er ekki lengur í boði",
+      "reasonKiloHosted": "Stærðir Kilo-hýstraðra íláta eru ekki tiltækar fyrir kóðayfirferðir. Veldu sjálfgefna reiknigetu Kilo eða BYOC-úthlutun.",
+      "reasonUnsupportedProvider": "Þessi reiknigetuveitandi er ekki tiltækur fyrir kóðayfirferðir. Veldu sjálfgefna reiknigetu Kilo eða studda BYOC-úthlutun.",
+      "savedUnavailable": "Vistuð úthlutun reiknigetu er ekki tiltæk: {{reason}}. Veldu sjálfgefna reiknigetu Kilo eða annan valkost til að skipta henni út."
     }
   },
   "securityAgent": {

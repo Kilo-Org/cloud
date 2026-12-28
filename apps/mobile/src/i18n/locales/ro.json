@@ -1658,6 +1658,20 @@
         "majority": "Majoritate",
         "majorityDescription": "Blochează îmbinarea doar când majoritatea experților raportează o problemă critică."
       }
+    },
+    "compute": {
+      "title": "Alocare de calcul",
+      "description": "Alege mașina pe care rulează fiecare revizuire de cod. Kilo implicit folosește resursele de calcul dedicate revizuirii.",
+      "kiloDefault": "Resurse de calcul implicite Kilo",
+      "kiloDefaultDescription": "Rulează revizuirile în containerul dedicat de revizuire Kilo.",
+      "emptyTitle": "Nu sunt disponibile alocări de calcul pentru revizuirile de cod.",
+      "emptyDescription": "Revizuirile folosesc în continuare containerul dedicat de revizuire Kilo.",
+      "loadFailed": "Nu s-au putut încărca alocările de calcul",
+      "reasonSelectionDisabled": "Selecția resurselor de calcul nu este activată pentru această organizație",
+      "reasonNotOffered": "Această alocare de calcul nu mai este oferită",
+      "reasonKiloHosted": "Dimensiunile containerelor găzduite de Kilo nu sunt disponibile pentru revizuirile de cod. Alege Kilo implicit sau o alocare BYOC.",
+      "reasonUnsupportedProvider": "Acest furnizor de calcul nu este disponibil pentru revizuirile de cod. Alege Kilo implicit sau o alocare BYOC acceptată.",
+      "savedUnavailable": "Alocarea de calcul salvată nu este disponibilă: {{reason}}. Alege Kilo implicit sau altă opțiune pentru a o înlocui."
     }
   },
   "securityAgent": {

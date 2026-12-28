@@ -1604,6 +1604,20 @@
         "majority": "Ọ̀pọ̀ jù",
         "majorityDescription": "Ń dènà àkópọ̀ kìkì nígbà tí ọ̀pọ̀ àwọn akọ́ṣẹ́mọṣọ́ bá sọ àbùkù tó le jù."
       }
+    },
+    "compute": {
+      "title": "Ìpín ìṣírò",
+      "description": "Yan ẹ̀rọ tí àtúnyẹ̀wò kóòdù kọ̀ọ̀kan yóò máa ṣiṣẹ́ lórí. Àdáṣe Kilo ń lo ìṣírò àtúnyẹ̀wò àkànṣe.",
+      "kiloDefault": "Ìṣírò àdáṣe Kilo",
+      "kiloDefaultDescription": "Máa ṣe àwọn àtúnyẹ̀wò lórí kóńtéínà àtúnyẹ̀wò Kilo àkànṣe.",
+      "emptyTitle": "Kò sí àwọn ìpín ìṣírò tó wà fún àwọn àtúnyẹ̀wò kóòdù.",
+      "emptyDescription": "Àwọn àtúnyẹ̀wò ṣì ń lo kóńtéínà àtúnyẹ̀wò Kilo àkànṣe.",
+      "loadFailed": "A kò lè gbé àwọn ìpín ìṣírò wọlé",
+      "reasonSelectionDisabled": "A kò mú yíyan ìṣírò ṣiṣẹ́ fún ẹgbẹ́ yìí",
+      "reasonNotOffered": "A kò tún pèsè ìpín ìṣírò yìí mọ́",
+      "reasonKiloHosted": "Àwọn ìwọ̀n kóńtéínà tí Kilo ń gbà kò sí fún àwọn àtúnyẹ̀wò kóòdù. Yan àdáṣe Kilo tàbí ìpín BYOC.",
+      "reasonUnsupportedProvider": "Olùpèsè ìṣírò yìí kò sí fún àwọn àtúnyẹ̀wò kóòdù. Yan àdáṣe Kilo tàbí ìpín BYOC tí a ṣe àtìlẹ́yìn fún.",
+      "savedUnavailable": "Ìpín ìṣírò tí a fi pamọ́ kò sí: {{reason}}. Yan àdáṣe Kilo tàbí àṣàyàn mìíràn láti rọ́pò rẹ̀."
     }
   },
   "securityAgent": {

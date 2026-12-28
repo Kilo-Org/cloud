@@ -12,6 +12,7 @@ import {
 import { type inferRouterOutputs, type MobileRouter } from '@kilocode/trpc/mobile';
 
 import { parseOrganizationScope } from '@/lib/cloud-agent-scope';
+import { type ReviewComputeAllocation } from '@/lib/code-reviewer-compute';
 import { parseParam } from '@/lib/route-params';
 
 export {
@@ -145,4 +146,6 @@ export type ConfigPatch = CodeReviewConfigPatch &
   Partial<{
     council: CouncilConfig | null;
     councilEnabledRepositoryIds: (number | string)[];
+    /** Organization only: the review compute allocation; null selects Kilo default. */
+    sandboxAllocation: ReviewComputeAllocation | null;
   }>;

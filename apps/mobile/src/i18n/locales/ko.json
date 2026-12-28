@@ -1062,6 +1062,20 @@
         "majority": "다수결",
         "majorityDescription": "전문가 과반수가 치명적인 문제를 보고할 때만 병합을 막습니다."
       }
+    },
+    "compute": {
+      "title": "컴퓨팅 할당",
+      "description": "각 코드 리뷰가 실행될 머신을 선택하세요. Kilo 기본값은 전용 리뷰 컴퓨팅을 사용합니다.",
+      "kiloDefault": "Kilo 기본 컴퓨팅",
+      "kiloDefaultDescription": "전용 Kilo 리뷰 컨테이너에서 리뷰를 실행합니다.",
+      "emptyTitle": "코드 리뷰에 사용할 수 있는 컴퓨팅 할당이 없습니다.",
+      "emptyDescription": "리뷰는 계속 전용 Kilo 리뷰 컨테이너를 사용합니다.",
+      "loadFailed": "컴퓨팅 할당을 불러오지 못했습니다",
+      "reasonSelectionDisabled": "이 조직에서는 컴퓨팅 선택이 활성화되어 있지 않습니다",
+      "reasonNotOffered": "이 컴퓨팅 할당은 더 이상 제공되지 않습니다",
+      "reasonKiloHosted": "Kilo 호스팅 컨테이너 크기는 코드 리뷰에 사용할 수 없습니다. Kilo 기본값 또는 BYOC 할당을 선택하세요.",
+      "reasonUnsupportedProvider": "이 컴퓨팅 제공자는 코드 리뷰에 사용할 수 없습니다. Kilo 기본값 또는 지원되는 BYOC 할당을 선택하세요.",
+      "savedUnavailable": "저장된 컴퓨팅 할당을 사용할 수 없습니다: {{reason}}. Kilo 기본값 또는 다른 옵션을 선택하여 교체하세요."
     }
   },
   "securityAgent": {

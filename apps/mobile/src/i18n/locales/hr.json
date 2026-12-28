@@ -1658,6 +1658,20 @@
         "majority": "Većina",
         "majorityDescription": "Blokira spajanje samo kada većina stručnjaka prijavi kritičan problem."
       }
+    },
+    "compute": {
+      "title": "Dodjela računalnih resursa",
+      "description": "Odaberi stroj na kojem se izvodi svaki pregled koda. Kilo zadano koristi namjenske računalne resurse za preglede.",
+      "kiloDefault": "Kilo zadani računalni resursi",
+      "kiloDefaultDescription": "Izvodi preglede u namjenskom Kilo spremniku za preglede.",
+      "emptyTitle": "Nema dostupnih dodjela računalnih resursa za preglede koda.",
+      "emptyDescription": "Pregledi će i dalje koristiti namjenski Kilo spremnik za preglede.",
+      "loadFailed": "Nije moguće učitati dodjele računalnih resursa",
+      "reasonSelectionDisabled": "Odabir računalnih resursa nije omogućen za ovu organizaciju",
+      "reasonNotOffered": "Ova dodjela računalnih resursa više nije dostupna",
+      "reasonKiloHosted": "Veličine spremnika koje hostira Kilo nisu dostupne za preglede koda. Odaberi Kilo zadano ili BYOC dodjelu.",
+      "reasonUnsupportedProvider": "Ovaj pružatelj računalnih resursa nije dostupan za preglede koda. Odaberi Kilo zadano ili podržanu BYOC dodjelu.",
+      "savedUnavailable": "Spremljena dodjela računalnih resursa nije dostupna: {{reason}}. Odaberi Kilo zadano ili drugu opciju kao zamjenu."
     }
   },
   "securityAgent": {

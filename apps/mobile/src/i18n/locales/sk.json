@@ -1688,6 +1688,20 @@
         "majority": "Väčšina",
         "majorityDescription": "Zablokuje zlúčenie len vtedy, keď väčšina špecialistov nahlási kritický problém."
       }
+    },
+    "compute": {
+      "title": "Alokácia výpočtových zdrojov",
+      "description": "Vyberte stroj, na ktorom beží každá kontrola kódu. Predvolená možnosť Kilo používa vyhradené výpočtové zdroje na kontrolu.",
+      "kiloDefault": "Predvolené výpočtové zdroje Kilo",
+      "kiloDefaultDescription": "Spúšťať kontroly vo vyhradenom kontajneri Kilo na kontrolu.",
+      "emptyTitle": "Pre kontroly kódu nie sú dostupné žiadne alokácie výpočtových zdrojov.",
+      "emptyDescription": "Kontroly stále používajú vyhradený kontajner Kilo na kontrolu.",
+      "loadFailed": "Nepodarilo sa načítať alokácie výpočtových zdrojov",
+      "reasonSelectionDisabled": "Výber výpočtových zdrojov nie je pre túto organizáciu povolený",
+      "reasonNotOffered": "Táto alokácia výpočtových zdrojov sa už neponúka",
+      "reasonKiloHosted": "Veľkosti kontajnerov hostovaných v službe Kilo nie sú dostupné pre kontroly kódu. Vyberte predvolené výpočtové zdroje Kilo alebo alokáciu BYOC.",
+      "reasonUnsupportedProvider": "Tento poskytovateľ výpočtových zdrojov nie je dostupný pre kontroly kódu. Vyberte predvolené výpočtové zdroje Kilo alebo podporovanú alokáciu BYOC.",
+      "savedUnavailable": "Uložená alokácia výpočtových zdrojov nie je dostupná: {{reason}}. Vyberte predvolené výpočtové zdroje Kilo alebo inú možnosť, ktorá ju nahradí."
     }
   },
   "securityAgent": {

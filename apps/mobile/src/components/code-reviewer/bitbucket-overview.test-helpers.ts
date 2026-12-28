@@ -151,6 +151,14 @@ vi.mock('@/lib/hooks/use-code-reviewer', () => ({
     },
     refetch: vi.fn(),
   }),
+  useReviewComputeCapabilities: () => ({
+    data: undefined,
+    isLoading: false,
+    isError: false,
+    isFetching: false,
+    fetchStatus: 'idle',
+    refetch: vi.fn(),
+  }),
   useSaveReviewConfig: () => ({ isPending: false, mutate: vi.fn() }),
 }));
 vi.mock('@/lib/hooks/use-bitbucket', () => ({

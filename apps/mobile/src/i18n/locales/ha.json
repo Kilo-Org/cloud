@@ -1628,6 +1628,20 @@
         "majority": "Rinjaye",
         "majorityDescription": "Yana hana haɗawa ne kawai idan yawancin ƙwararru suka ba da rahoton babbar matsala."
       }
+    },
+    "compute": {
+      "title": "Rarraba ƙarfin lissafi",
+      "description": "Zaɓi injin da kowane bitar lambar shiri zai gudana a kai. Kilo na asali yana amfani da ƙarfin lissafin bita na musamman.",
+      "kiloDefault": "Ƙarfin lissafin Kilo na asali",
+      "kiloDefaultDescription": "Gudanar da bita a kan kwantena na bita na Kilo na musamman.",
+      "emptyTitle": "Babu rarraba ƙarfin lissafi da ke samuwa don bitar lambar shiri.",
+      "emptyDescription": "Bitar har yanzu tana amfani da kwantena na bita na Kilo na musamman.",
+      "loadFailed": "An kasa loda rarraba ƙarfin lissafi",
+      "reasonSelectionDisabled": "Ba a kunna zaɓin ƙarfin lissafi don wannan ƙungiyar ba",
+      "reasonNotOffered": "Ba a ƙara bayar da wannan rarraba ƙarfin lissafi ba",
+      "reasonKiloHosted": "Girman kwantena da Kilo ke ɗaukar nauyinsu ba su samuwa don bitar lambar shiri. Zaɓi Kilo na asali ko rabawar BYOC.",
+      "reasonUnsupportedProvider": "Wannan mai bayar da ƙarfin lissafi ba ya samuwa don bitar lambar shiri. Zaɓi Kilo na asali ko rabawar BYOC da ake goyan bayanta.",
+      "savedUnavailable": "Rabawar ƙarfin lissafi da aka adana ba ta samuwa: {{reason}}. Zaɓi Kilo na asali ko wani zaɓi don maye gurbinta."
     }
   },
   "securityAgent": {

@@ -215,6 +215,27 @@ export function useReviewConfig(
   return (isPersonal(scope) ? personal : org) as UseQueryResult<ReviewConfigData>;
 }
 
+/**
+ * Organization-only review compute offers: the same capability-filtered read
+ * the web picker uses, disabled for a personal scope so it never sends an
+ * organization input.
+ */
+export function useReviewComputeCapabilities(
+  scope: string,
+  platform: ReviewerPlatform,
+  { enabled = true }: { enabled?: boolean } = {}
+) {
+  const trpc = useTRPC();
+  return useQuery({
+    ...trpc.organizations.cloudAgentNext.getSandboxSelectionOptions.queryOptions({
+      organizationId: scope,
+      repositoryType: platform,
+      capability: 'review',
+    }),
+    enabled: enabled && !isPersonal(scope),
+  });
+}
+
 export function useReviewConfigQueryKey(scope: string, platform: ReviewerPlatform) {
   const trpc = useTRPC();
   const options = buildReviewConfigQueryOptions({ trpc, scope, platform, enabled: true });
@@ -689,10 +710,12 @@ export function useSaveReviewConfig(scope: string, platform: ReviewerPlatform) {
     const {
       selectedRepositoryIds: rawSelectedRepositoryIds,
       repositoryModelOverrides: rawRepositoryModelOverrides,
-      // Council is org-only (the personal PATCH schema does not accept it), so
-      // these two keys are pulled out here and forwarded on the org branch only.
+      // Council and compute are org-only (the personal PATCH schema does not
+      // accept them), so these keys are pulled out here and forwarded on the
+      // org branch only.
       council: rawCouncil,
       councilEnabledRepositoryIds: rawCouncilEnabledRepositoryIds,
+      sandboxAllocation: rawSandboxAllocation,
       ...restPatch
     } = patch;
     // The personal schema only accepts numeric repository IDs (bitbucket, the
@@ -747,6 +770,9 @@ export function useSaveReviewConfig(scope: string, platform: ReviewerPlatform) {
           ...(rawCouncil !== undefined ? { council: rawCouncil } : {}),
           ...(rawCouncilEnabledRepositoryIds !== undefined
             ? { councilEnabledRepositoryIds: rawCouncilEnabledRepositoryIds }
+            : {}),
+          ...(rawSandboxAllocation !== undefined
+            ? { sandboxAllocation: rawSandboxAllocation }
             : {}),
           ...gitlabAutoConfigure,
         });

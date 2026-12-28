@@ -1066,6 +1066,20 @@
         "majority": "Meerderheid",
         "majorityDescription": "Blokkeert de samenvoeging alleen wanneer de meeste deskundigen een kritiek probleem melden."
       }
+    },
+    "compute": {
+      "title": "Toewijzing van rekenkracht",
+      "description": "Kies de machine waarop elke code review wordt uitgevoerd. De Kilo-standaard gebruikt de toegewezen rekenkracht voor reviews.",
+      "kiloDefault": "Kilo-standaardrekenkracht",
+      "kiloDefaultDescription": "Voer reviews uit op de speciale Kilo-reviewcontainer.",
+      "emptyTitle": "Er zijn geen rekenkrachttoewijzingen beschikbaar voor code reviews.",
+      "emptyDescription": "Reviews gebruiken nog steeds de speciale Kilo-reviewcontainer.",
+      "loadFailed": "Kan rekenkrachttoewijzingen niet laden",
+      "reasonSelectionDisabled": "Rekenkrachtselectie is niet ingeschakeld voor deze organisatie",
+      "reasonNotOffered": "Deze rekenkrachttoewijzing wordt niet meer aangeboden",
+      "reasonKiloHosted": "Door Kilo gehoste containergroottes zijn niet beschikbaar voor code reviews. Kies de Kilo-standaard of een BYOC-toewijzing.",
+      "reasonUnsupportedProvider": "Deze rekenkrachtprovider is niet beschikbaar voor code reviews. Kies de Kilo-standaard of een ondersteunde BYOC-toewijzing.",
+      "savedUnavailable": "De opgeslagen rekenkrachttoewijzing is niet beschikbaar: {{reason}}. Kies de Kilo-standaard of een andere optie om deze te vervangen."
     }
   },
   "securityAgent": {

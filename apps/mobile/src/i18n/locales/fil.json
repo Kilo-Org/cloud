@@ -1628,6 +1628,20 @@
         "majority": "Nakararami",
         "majorityDescription": "Hinaharangan lang ang merge kapag karamihan ng espesyalista ay nag-ulat ng kritikal na isyu."
       }
+    },
+    "compute": {
+      "title": "Paglaan ng compute",
+      "description": "Piliin ang makina na pinagpapatakbuhan ng bawat pagsusuri ng code. Gumagamit ang Kilo default ng nakalaang compute para sa pagsusuri.",
+      "kiloDefault": "Kilo default na compute",
+      "kiloDefaultDescription": "Patakbuhin ang mga pagsusuri sa nakalaang container ng Kilo para sa pagsusuri.",
+      "emptyTitle": "Walang available na paglaan ng compute para sa mga pagsusuri ng code.",
+      "emptyDescription": "Ginagamit pa rin ng mga pagsusuri ang nakalaang container ng Kilo para sa pagsusuri.",
+      "loadFailed": "Hindi ma-load ang mga paglaan ng compute",
+      "reasonSelectionDisabled": "Hindi naka-enable ang pagpili ng compute para sa organisasyong ito",
+      "reasonNotOffered": "Hindi na inaalok ang paglaan ng compute na ito",
+      "reasonKiloHosted": "Hindi available ang mga laki ng container na host ng Kilo para sa mga pagsusuri ng code. Pumili ng Kilo default o paglaan ng BYOC.",
+      "reasonUnsupportedProvider": "Hindi available ang provider ng compute na ito para sa mga pagsusuri ng code. Pumili ng Kilo default o sinusuportahang paglaan ng BYOC.",
+      "savedUnavailable": "Hindi available ang naka-save na paglaan ng compute: {{reason}}. Pumili ng Kilo default o ibang opsyon para palitan ito."
     }
   },
   "securityAgent": {

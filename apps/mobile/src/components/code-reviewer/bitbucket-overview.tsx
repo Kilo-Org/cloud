@@ -25,13 +25,15 @@ import { TabScreenScrollView } from '@/components/tab-screen';
 import { bitbucketRepair, classifyBitbucketConnection } from '@/lib/code-reviewer-bitbucket';
 import { bitbucketConnectHref } from '@/lib/bitbucket-connect-navigation';
 import { useBitbucketIntegrationStatus } from '@/lib/hooks/use-bitbucket';
-import { PLATFORM_CAPABILITIES } from '@/lib/code-reviewer-config';
+import { isPersonal, PLATFORM_CAPABILITIES } from '@/lib/code-reviewer-config';
+import { reviewComputeOverviewSubtitle } from '@/lib/code-reviewer-compute';
 import { SCREEN_BODY_CLASS } from '@/lib/layout';
 import { encodeRouteSegment } from '@/lib/route-params';
 import { selectReducedMotionEntrance, useMotionPolicy } from '@/lib/a11y/motion';
 import { useQueryBodyState } from '@/lib/hooks/use-query-body-state';
 import {
   useBitbucketReadiness,
+  useReviewComputeCapabilities,
   type useReviewConfig,
   useSaveReviewConfig,
   type useToggleReviewer,
@@ -70,6 +72,7 @@ export function BitbucketOverview({
   const organizationName = orgBoundary.org?.organizationName;
   const scopeTitle = organizationName ?? t('common.organization');
   const save = useSaveReviewConfig(scope, 'bitbucket');
+  const computeCapabilities = useReviewComputeCapabilities(scope, 'bitbucket');
   const { models, isLoading: modelsLoading } = useReviewerModels(scope);
   const { reducedMotion } = useMotionPolicy();
   // The body of the config read has exactly one surface: rows from cache, an
@@ -221,6 +224,14 @@ export function BitbucketOverview({
   // readiness read without a workspace slug paints the label alone, so the row
   // keeps one line and matches the sibling Follow REVIEW.md row.
   const autoReviewsWorkspace = readiness.data?.workspace?.slug;
+  const computeSubtitle =
+    data == null || isPersonal(scope)
+      ? undefined
+      : reviewComputeOverviewSubtitle(
+          computeCapabilities.data,
+          data.sandboxAllocation ?? null,
+          t('codeReviewer.compute.kiloDefault')
+        );
   const rows =
     data == null
       ? null
@@ -229,6 +240,7 @@ export function BitbucketOverview({
           capabilities,
           models,
           modelsLoading,
+          computeSubtitle,
           onOpenModelPicker: () => {
             openModelPicker(pushOnce, {
               options: models,

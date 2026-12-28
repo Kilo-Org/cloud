@@ -1066,6 +1066,20 @@
         "majority": "Çoğunluk",
         "majorityDescription": "Birleştirmeyi yalnızca uzmanların çoğu kritik bir sorun bildirirse engeller."
       }
+    },
+    "compute": {
+      "title": "Hesaplama tahsisi",
+      "description": "Her kod incelemesinin çalışacağı makineyi seç. Kilo varsayılanı, incelemelere ayrılmış hesaplama kaynağını kullanır.",
+      "kiloDefault": "Kilo varsayılan hesaplama kaynağı",
+      "kiloDefaultDescription": "İncelemeleri ayrılmış Kilo inceleme kapsayıcısında çalıştır.",
+      "emptyTitle": "Kod incelemeleri için kullanılabilir hesaplama tahsisi yok.",
+      "emptyDescription": "İncelemeler yine de ayrılmış Kilo inceleme kapsayıcısını kullanır.",
+      "loadFailed": "Hesaplama tahsisleri yüklenemedi",
+      "reasonSelectionDisabled": "Bu kuruluş için hesaplama seçimi etkin değil",
+      "reasonNotOffered": "Bu hesaplama tahsisi artık sunulmuyor",
+      "reasonKiloHosted": "Kilo tarafından barındırılan kapsayıcı boyutları kod incelemeleri için kullanılamaz. Kilo varsayılanını veya bir BYOC tahsisini seç.",
+      "reasonUnsupportedProvider": "Bu hesaplama sağlayıcısı kod incelemeleri için kullanılamaz. Kilo varsayılanını veya desteklenen bir BYOC tahsisini seç.",
+      "savedUnavailable": "Kaydedilen hesaplama tahsisi kullanılamıyor: {{reason}}. Bunu değiştirmek için Kilo varsayılanını veya başka bir seçeneği seç."
     }
   },
   "securityAgent": {

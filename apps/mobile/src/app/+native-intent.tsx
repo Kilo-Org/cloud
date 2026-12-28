@@ -380,11 +380,17 @@ export function redirectSystemPath({
     // eslint-disable-next-line curly -- keep the dev redirect dense within the file's line budget
     if (usageBreakdowns) return `/(auth)/usage-breakdowns-fixture?state=${usageBreakdowns[1]}`;
     // Dev-only design-gate fixture states (`dev/usage-scope-fixture/<state>`,
-    // `dev/org-auto-routing-fixture/<state>` and
-    // `dev/byok-kilo-credits-fallback-fixture/<state>`).
+    // `dev/org-auto-routing-fixture/<state>`,
+    // `dev/byok-kilo-credits-fallback-fixture/<state>`, and
+    // `dev/code-reviewer-compute-fixture/<state>`).
     const designGateFixture = designGateFixtureRoute(path);
     // eslint-disable-next-line curly -- keep the dev redirect dense within the file's line budget
     if (designGateFixture) return designGateFixture;
+    const codeReviewerComputeFixture =
+      /(?:^|\/)dev\/code-reviewer-compute-fixture\/(loading|empty|error|happy)\/?$/.exec(path);
+    if (codeReviewerComputeFixture) {
+      return `/(auth)/code-reviewer-compute-fixture?state=${codeReviewerComputeFixture[1]}`;
+    }
     // Dev-only Session Changes review verification states
     // (`kiloapp:///dev/session-changes-review-fixture/<state>`).
     const sessionChangesReviewFixture =

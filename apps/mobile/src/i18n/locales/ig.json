@@ -1603,6 +1603,20 @@
         "majority": "Ọtụtụ",
         "majorityDescription": "Na-egbochi njikọta naanị mgbe ọtụtụ ndị ọkachamara kọrọ nsogbu dị oké njọ."
       }
+    },
+    "compute": {
+      "title": "Oke kọmputa",
+      "description": "Họrọ igwe nke nyocha koodu ọ bụla na-agba na ya. Ndabara Kilo na-eji kọmputa nyocha ahụ raara nye.",
+      "kiloDefault": "Kọmputa ndabara Kilo",
+      "kiloDefaultDescription": "Gbaa nyocha na kọntena nyocha Kilo raara nye.",
+      "emptyTitle": "Ọ dịghị oke kọmputa dị maka nyocha koodu.",
+      "emptyDescription": "Nyocha ka na-eji kọntena nyocha Kilo raara nye.",
+      "loadFailed": "Enweghị ike ibudata oke kọmputa",
+      "reasonSelectionDisabled": "Enyeghị ohere ịhọrọ kọmputa maka otu a",
+      "reasonNotOffered": "A naghịzị enye oke kọmputa a",
+      "reasonKiloHosted": "Nha kọntena ndị Kilo na-akwado adịghị maka nyocha koodu. Họrọ ndabara Kilo ma ọ bụ oke BYOC.",
+      "reasonUnsupportedProvider": "Onye na-enye kọmputa a adịghị maka nyocha koodu. Họrọ ndabara Kilo ma ọ bụ oke BYOC akwadoro.",
+      "savedUnavailable": "Oke kọmputa echekwara adịghị: {{reason}}. Họrọ ndabara Kilo ma ọ bụ nhọrọ ọzọ iji dochie ya."
     }
   },
   "securityAgent": {

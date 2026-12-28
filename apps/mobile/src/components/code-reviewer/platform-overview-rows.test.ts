@@ -21,6 +21,7 @@ vi.mock('@/components/ui/icons', () => ({
   Gauge: 'Gauge',
   MessageSquareText: 'MessageSquareText',
   ScrollText: 'ScrollText',
+  Server: 'Server',
   ShieldCheck: 'ShieldCheck',
 }));
 
@@ -95,6 +96,35 @@ describe('buildOverviewRows model label', () => {
     expect(modelSubtitle(makeConfig({ modelSlug: 'deepseek/deepseek-v4.1-flash-1017' }), [])).toBe(
       'deepseek v4.1 flash 1017'
     );
+  });
+});
+
+describe('buildOverviewRows compute row', () => {
+  it('omits the row when the organization has no compute setting to show', () => {
+    const rows = buildOverviewRows({
+      data: makeConfig(),
+      capabilities,
+      models: [],
+      modelsLoading: false,
+      onOpenModelPicker: () => undefined,
+    });
+
+    expect(rows.some(row => row.field === 'compute')).toBe(false);
+  });
+
+  it('names the compute setting with the destination screen title', () => {
+    const rows = buildOverviewRows({
+      data: makeConfig(),
+      capabilities,
+      models: [],
+      modelsLoading: false,
+      onOpenModelPicker: () => undefined,
+      computeSubtitle: 'AWS EC2 · 2 vCPU · 8 GiB',
+    });
+    const computeRow = rows.find(row => row.field === 'compute');
+
+    expect(computeRow?.title).toBe('Compute allocation');
+    expect(computeRow?.subtitle).toBe('AWS EC2 · 2 vCPU · 8 GiB');
   });
 });
 

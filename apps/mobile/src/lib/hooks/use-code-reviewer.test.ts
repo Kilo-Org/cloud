@@ -95,6 +95,7 @@ type PersonalPatch = {
   }[];
   disableReviewMd?: boolean;
   autoConfigureWebhooks?: boolean;
+  sandboxAllocation?: string | null;
 };
 
 type OrgPatch = PersonalPatch & { organizationId: string };
@@ -638,6 +639,32 @@ describe('useSaveReviewConfig mutationFn payload shape', () => {
     expect(sent).not.toHaveProperty('autoConfigureWebhooks');
     // And the route family must be the PATCH, not the legacy save.
     expect(personalSaveMutateMock).not.toHaveBeenCalled();
+  });
+
+  it('strips sandboxAllocation from a personal patch and forwards it on the org patch', async () => {
+    const personal = getSaveOptions(PERSONAL_SCOPE, 'github');
+    await personal.mutationFn?.({ sandboxAllocation: 'aws-ec2-8g' });
+
+    const personalSent = personalPatchMutateMock.mock.calls[0]?.[0] as PersonalPatch;
+    expect(personalSent).toEqual({ platform: 'github' });
+    expect(personalSent).not.toHaveProperty('sandboxAllocation');
+
+    const org = getSaveOptions('org_42', 'github');
+    await org.mutationFn?.({ sandboxAllocation: 'aws-ec2-8g' });
+    await org.mutationFn?.({ sandboxAllocation: null });
+
+    const orgSent = orgPatchMutateMock.mock.calls[0]?.[0] as OrgPatch;
+    expect(orgSent).toEqual({
+      organizationId: 'org_42',
+      platform: 'github',
+      sandboxAllocation: 'aws-ec2-8g',
+    });
+    const cleared = orgPatchMutateMock.mock.calls[1]?.[0] as OrgPatch;
+    expect(cleared).toEqual({
+      organizationId: 'org_42',
+      platform: 'github',
+      sandboxAllocation: null,
+    });
   });
 
   it('sends ONLY edited fields for a personal github multi-field patch', async () => {

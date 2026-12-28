@@ -27,6 +27,7 @@ import { Text } from '@/components/ui/text';
 import { Bot, ScrollText } from '@/components/ui/icons';
 import { TabScreenScrollView } from '@/components/tab-screen';
 import { PLATFORM_CAPABILITIES, type ReviewerPlatform } from '@/lib/code-reviewer-config';
+import { reviewComputeOverviewSubtitle } from '@/lib/code-reviewer-compute';
 import { canConnectProvider } from '@/lib/code-reviewer-status';
 import { STATE_ACTION_CLASS } from '@/lib/a11y/tap-target';
 import { SCREEN_BODY_CLASS } from '@/lib/layout';
@@ -36,9 +37,11 @@ import { selectReducedMotionEntrance, useMotionPolicy } from '@/lib/a11y/motion'
 import { useQueryBodyState } from '@/lib/hooks/use-query-body-state';
 import {
   classifyProviderState,
+  PERSONAL_SCOPE,
   useGitHubStatus,
   useGitLabStatus,
   useGitLabWebhookWarning,
+  useReviewComputeCapabilities,
   useReviewConfig,
   useReviewerPermission,
   useSaveReviewConfig,
@@ -61,6 +64,7 @@ export function PlatformOverviewScreen({
   const githubStatus = useGitHubStatus(scope, { enabled: platform === 'github' });
   const gitlabStatus = useGitLabStatus(scope, { enabled: platform === 'gitlab' });
   const config = useReviewConfig(scope, platform);
+  const computeCapabilities = useReviewComputeCapabilities(scope, platform);
   const toggle = useToggleReviewer(scope, platform);
   const save = useSaveReviewConfig(scope, platform);
   const permission = useReviewerPermission(scope);
@@ -203,6 +207,14 @@ export function PlatformOverviewScreen({
     });
   };
 
+  const computeSubtitle =
+    data == null || scope === PERSONAL_SCOPE
+      ? undefined
+      : reviewComputeOverviewSubtitle(
+          computeCapabilities.data,
+          data.sandboxAllocation ?? null,
+          t('codeReviewer.compute.kiloDefault')
+        );
   const rows =
     data == null
       ? null
@@ -211,6 +223,7 @@ export function PlatformOverviewScreen({
           capabilities,
           models,
           modelsLoading,
+          computeSubtitle,
           onOpenModelPicker: openReviewerModelPicker,
           onOpenReviewMemory:
             platform === 'github'

@@ -1628,6 +1628,20 @@
         "majority": "Meerderheid",
         "majorityDescription": "Blokkeer die samesmelting net wanneer die meeste spesialiste 'n kritieke kwessie rapporteer."
       }
+    },
+    "compute": {
+      "title": "Berekeningstoewysing",
+      "description": "Kies die masjien waarop elke kodehersiening uitgevoer word. Kilo se verstek gebruik die toegewyde hersieningsberekening.",
+      "kiloDefault": "Kilo se verstekberekening",
+      "kiloDefaultDescription": "Voer hersienings uit op die toegewyde Kilo-hersieningshouer.",
+      "emptyTitle": "Geen berekeningstoewysings is vir kodehersienings beskikbaar nie.",
+      "emptyDescription": "Hersienings gebruik steeds die toegewyde Kilo-hersieningshouer.",
+      "loadFailed": "Kon nie berekeningstoewysings laai nie",
+      "reasonSelectionDisabled": "Berekeningkeuse is nie vir hierdie organisasie geaktiveer nie",
+      "reasonNotOffered": "Hierdie berekeningstoewysing word nie meer aangebied nie",
+      "reasonKiloHosted": "Kilo-gehoste houergroottes is nie vir kodehersienings beskikbaar nie. Kies Kilo-verstek of 'n BYOC-toewysing.",
+      "reasonUnsupportedProvider": "Hierdie berekeningsverskaffer is nie vir kodehersienings beskikbaar nie. Kies Kilo-verstek of 'n ondersteunde BYOC-toewysing.",
+      "savedUnavailable": "Die gestoorde berekeningstoewysing is onbeskikbaar: {{reason}}. Kies Kilo-verstek of 'n ander opsie om dit te vervang."
     }
   },
   "securityAgent": {

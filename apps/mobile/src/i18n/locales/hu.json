@@ -1628,6 +1628,20 @@
         "majority": "Többségi",
         "majorityDescription": "Csak akkor blokkolja az összevonást, ha a szakértők többsége kritikus problémát jelez."
       }
+    },
+    "compute": {
+      "title": "Számítási erőforrás-kiosztás",
+      "description": "Válaszd ki a gépet, amelyen az egyes kódellenőrzések futnak. A Kilo alapértelmezett beállítása a dedikált ellenőrzési számítási erőforrást használja.",
+      "kiloDefault": "Kilo alapértelmezett számítási erőforrása",
+      "kiloDefaultDescription": "Az ellenőrzések futtatása a dedikált Kilo ellenőrzőkonténeren.",
+      "emptyTitle": "Nem érhetők el számítási erőforrás-kiosztások a kódellenőrzésekhez.",
+      "emptyDescription": "Az ellenőrzések továbbra is a dedikált Kilo ellenőrzőkonténert használják.",
+      "loadFailed": "Nem sikerült betölteni a számítási erőforrás-kiosztásokat",
+      "reasonSelectionDisabled": "A számítási erőforrás kiválasztása nincs engedélyezve ennél a szervezetnél",
+      "reasonNotOffered": "Ez a számítási erőforrás-kiosztás már nem elérhető",
+      "reasonKiloHosted": "A Kilo által üzemeltetett konténerméretek nem érhetők el a kódellenőrzésekhez. Válaszd a Kilo alapértelmezett beállítását vagy egy BYOC-kiosztást.",
+      "reasonUnsupportedProvider": "Ez a számítási erőforrás-szolgáltató nem érhető el a kódellenőrzésekhez. Válaszd a Kilo alapértelmezett beállítását vagy egy támogatott BYOC-kiosztást.",
+      "savedUnavailable": "A mentett számítási erőforrás-kiosztás nem érhető el: {{reason}}. Válaszd a Kilo alapértelmezett beállítását vagy egy másik lehetőséget a lecseréléséhez."
     }
   },
   "securityAgent": {

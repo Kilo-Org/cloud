@@ -1688,6 +1688,20 @@
         "majority": "Maioria",
         "majorityDescription": "Bloqueia a fusão apenas quando a maioria dos especialistas comunica um problema crítico."
       }
+    },
+    "compute": {
+      "title": "Alocação de computação",
+      "description": "Escolhe a máquina em que cada revisão de código é executada. A predefinição do Kilo usa a computação dedicada de revisão.",
+      "kiloDefault": "Computação predefinida do Kilo",
+      "kiloDefaultDescription": "Executa as revisões no contentor dedicado de revisão do Kilo.",
+      "emptyTitle": "Não há alocações de computação disponíveis para revisões de código.",
+      "emptyDescription": "As revisões continuam a usar o contentor dedicado de revisão do Kilo.",
+      "loadFailed": "Não foi possível carregar as alocações de computação",
+      "reasonSelectionDisabled": "A seleção de computação não está ativada para esta organização",
+      "reasonNotOffered": "Esta alocação de computação já não é oferecida",
+      "reasonKiloHosted": "Os tamanhos de contentor alojados no Kilo não estão disponíveis para revisões de código. Escolhe a predefinição do Kilo ou uma alocação BYOC.",
+      "reasonUnsupportedProvider": "Este fornecedor de computação não está disponível para revisões de código. Escolhe a predefinição do Kilo ou uma alocação BYOC suportada.",
+      "savedUnavailable": "A alocação de computação guardada está indisponível: {{reason}}. Escolhe a predefinição do Kilo ou outra opção para a substituir."
     }
   },
   "securityAgent": {

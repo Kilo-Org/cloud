@@ -1628,6 +1628,20 @@
         "majority": "Enemmistö",
         "majorityDescription": "Estää yhdistämisen vain, jos useimmat asiantuntijat raportoivat kriittisen ongelman."
       }
+    },
+    "compute": {
+      "title": "Laskentavaraus",
+      "description": "Valitse kone, jolla kukin koodikatselmointi suoritetaan. Kilon oletus käyttää koodikatselmointiin varattua laskentaa.",
+      "kiloDefault": "Kilon oletuslaskenta",
+      "kiloDefaultDescription": "Suorita katselmoinnit Kilon koodikatselmoinnille varatussa kontissa.",
+      "emptyTitle": "Koodikatselmoinneille ei ole saatavilla laskentavarauksia.",
+      "emptyDescription": "Katselmoinnit käyttävät silti Kilon koodikatselmoinnille varattua konttia.",
+      "loadFailed": "Laskentavarauksia ei voitu ladata",
+      "reasonSelectionDisabled": "Laskentavarauksen valinta ei ole käytössä tässä organisaatiossa",
+      "reasonNotOffered": "Tätä laskentavarausta ei enää tarjota",
+      "reasonKiloHosted": "Kilon isännöimiä konttikokoja ei ole saatavilla koodikatselmoinneille. Valitse Kilon oletus tai BYOC-varaus.",
+      "reasonUnsupportedProvider": "Tämä laskentapalveluntarjoaja ei ole saatavilla koodikatselmoinneille. Valitse Kilon oletus tai tuettu BYOC-varaus.",
+      "savedUnavailable": "Tallennettu laskentavaraus ei ole saatavilla: {{reason}}. Valitse Kilon oletus tai toinen vaihtoehto korvataksesi sen."
     }
   },
   "securityAgent": {

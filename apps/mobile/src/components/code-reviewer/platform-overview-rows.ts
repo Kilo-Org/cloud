@@ -6,6 +6,7 @@ import {
   type LucideIcon,
   MessageSquareText,
   ScrollText,
+  Server,
   ShieldCheck,
   Users,
 } from '@/components/ui/icons';
@@ -45,6 +46,7 @@ export function buildOverviewRows({
   onOpenModelPicker,
   onOpenReviewMemory,
   onOpenCouncil,
+  computeSubtitle,
 }: {
   data: ReviewConfigData;
   capabilities: (typeof PLATFORM_CAPABILITIES)[keyof typeof PLATFORM_CAPABILITIES];
@@ -52,6 +54,8 @@ export function buildOverviewRows({
   modelsLoading: boolean;
   onOpenModelPicker: () => void;
   onOpenReviewMemory?: () => void;
+  /** Present only when the organization has review compute to offer or clear. */
+  computeSubtitle?: string;
   /**
    * Wired whenever the build supports council for this scope (the rollout flag
    * on an organization); the plan check is not the caller's question, because
@@ -101,6 +105,16 @@ export function buildOverviewRows({
       subtitle: modelLabelFromCatalogue(models, data.modelSlug),
       onPress: modelsLoading || models.length === 0 ? undefined : onOpenModelPicker,
     },
+    ...(computeSubtitle === undefined
+      ? []
+      : [
+          {
+            field: 'compute',
+            icon: Server,
+            title: i18n.t('codeReviewer.compute.title'),
+            subtitle: computeSubtitle,
+          },
+        ]),
     ...(capabilities.gateRow
       ? [
           {

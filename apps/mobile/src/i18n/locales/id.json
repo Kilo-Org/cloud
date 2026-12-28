@@ -1062,6 +1062,20 @@
         "majority": "Mayoritas",
         "majorityDescription": "Memblokir penggabungan hanya jika sebagian besar spesialis melaporkan masalah kritis."
       }
+    },
+    "compute": {
+      "title": "Alokasi komputasi",
+      "description": "Pilih mesin tempat setiap tinjauan kode dijalankan. Default Kilo menggunakan komputasi tinjauan khusus.",
+      "kiloDefault": "Komputasi default Kilo",
+      "kiloDefaultDescription": "Jalankan tinjauan pada kontainer tinjauan Kilo khusus.",
+      "emptyTitle": "Tidak ada alokasi komputasi yang tersedia untuk tinjauan kode.",
+      "emptyDescription": "Tinjauan tetap menggunakan kontainer tinjauan Kilo khusus.",
+      "loadFailed": "Tidak dapat memuat alokasi komputasi",
+      "reasonSelectionDisabled": "Pemilihan komputasi tidak diaktifkan untuk organisasi ini",
+      "reasonNotOffered": "Alokasi komputasi ini tidak lagi ditawarkan",
+      "reasonKiloHosted": "Ukuran kontainer yang dihosting Kilo tidak tersedia untuk tinjauan kode. Pilih default Kilo atau alokasi BYOC.",
+      "reasonUnsupportedProvider": "Penyedia komputasi ini tidak tersedia untuk tinjauan kode. Pilih default Kilo atau alokasi BYOC yang didukung.",
+      "savedUnavailable": "Alokasi komputasi yang disimpan tidak tersedia: {{reason}}. Pilih default Kilo atau opsi lain untuk menggantinya."
     }
   },
   "securityAgent": {

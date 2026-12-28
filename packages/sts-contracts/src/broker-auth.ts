@@ -68,112 +68,93 @@ function base64urlToBytes(encoded: string): Uint8Array {
   return Uint8Array.from(binString, char => char.codePointAt(0) ?? 0);
 }
 
-const MAX_CANONICAL_DEPTH = 16;
-const MAX_CANONICAL_NODES = 1024;
+/** Maximum container nesting before canonicalization gives up (legitimate requests stay under 5). */
+const MAX_CANONICAL_DEPTH = 8;
+/** Maximum visited values, array elements and own enumerable object properties per argument. */
+const MAX_CANONICAL_NODES = 256;
+/** Maximum canonical UTF-16 code units per argument, including JSON punctuation. */
 const MAX_CANONICAL_CHARS = 16 * 1024;
 
-type CanonicalState = {
-  remainingNodes: number;
-  remainingChars: number;
-  ancestors: Set<object>;
-  parts: string[];
-};
+type CanonicalBudget = { nodes: number; remainingChars: number };
 
-function consumeCanonicalNode(state: CanonicalState): void {
-  if (state.remainingNodes <= 0) throw new RangeError('broker RPC argument is too large');
-  state.remainingNodes -= 1;
+function reserveCanonicalChars(budget: CanonicalBudget, count: number): void {
+  if (count > budget.remainingChars) {
+    throw new RangeError('a broker RPC argument is too large to canonicalize');
+  }
+  budget.remainingChars -= count;
 }
 
-function reserveCanonicalChars(state: CanonicalState, count: number): void {
-  if (count > state.remainingChars) throw new RangeError('broker RPC argument is too large');
-  state.remainingChars -= count;
+function canonicalString(value: string, budget: CanonicalBudget): string {
+  if (value.length > budget.remainingChars) {
+    throw new RangeError('a broker RPC argument is too large to canonicalize');
+  }
+  const serialized = JSON.stringify(value);
+  reserveCanonicalChars(budget, serialized.length);
+  return serialized;
 }
 
-function releaseCanonicalChars(state: CanonicalState, count: number): void {
-  state.remainingChars += count;
-}
-
-function emitCanonical(state: CanonicalState, fragment: string): void {
-  reserveCanonicalChars(state, fragment.length);
-  state.parts.push(fragment);
-}
-
-function encodeCanonicalValue(value: unknown, depth: number, state: CanonicalState): void {
-  consumeCanonicalNode(state);
+function canonicalValue(value: unknown, depth: number, budget: CanonicalBudget): string {
+  if (depth > MAX_CANONICAL_DEPTH) {
+    throw new RangeError('a broker RPC argument is nested too deeply');
+  }
+  if (budget.nodes <= 0) {
+    throw new RangeError('a broker RPC argument has too many values');
+  }
+  budget.nodes -= 1;
   if (value === undefined) {
-    emitCanonical(state, 'undefined');
-    return;
+    reserveCanonicalChars(budget, 'undefined'.length);
+    return 'undefined';
+  }
+  if (value === null) {
+    reserveCanonicalChars(budget, 'null'.length);
+    return 'null';
   }
   if (typeof value === 'string') {
-    if (value.length + 2 > state.remainingChars) {
-      throw new RangeError('broker RPC argument is too large');
-    }
-    emitCanonical(state, JSON.stringify(value));
-    return;
+    return canonicalString(value, budget);
   }
-  if (value === null || typeof value === 'boolean') {
-    emitCanonical(state, JSON.stringify(value));
-    return;
+  if (typeof value === 'boolean') {
+    reserveCanonicalChars(budget, value ? 'true'.length : 'false'.length);
+    return value ? 'true' : 'false';
   }
   if (typeof value === 'number' && Number.isFinite(value)) {
-    emitCanonical(state, JSON.stringify(value));
-    return;
+    const serialized = JSON.stringify(value);
+    reserveCanonicalChars(budget, serialized.length);
+    return serialized;
   }
   if (Array.isArray(value)) {
-    if (state.ancestors.has(value)) throw new TypeError('broker RPC argument is cyclic');
-    if (depth >= MAX_CANONICAL_DEPTH) throw new RangeError('broker RPC argument is too deep');
-    if (value.length > state.remainingNodes) {
-      throw new RangeError('broker RPC argument is too large');
+    const length = value.length;
+    if (length > budget.nodes) {
+      throw new RangeError('a broker RPC argument has too many values');
     }
-    state.ancestors.add(value);
-    try {
-      emitCanonical(state, '[');
-      for (let index = 0; index < value.length; index += 1) {
-        if (index > 0) emitCanonical(state, ',');
-        encodeCanonicalValue(value[index], depth + 1, state);
-      }
-      emitCanonical(state, ']');
-    } finally {
-      state.ancestors.delete(value);
+    reserveCanonicalChars(budget, 2 + Math.max(0, length - 1));
+    const items: string[] = [];
+    for (let index = 0; index < length; index += 1) {
+      items.push(canonicalValue(value[index], depth + 1, budget));
     }
-    return;
+    return `[${items.join(',')}]`;
   }
   if (typeof value === 'object') {
     const prototype: unknown = Object.getPrototypeOf(value);
     if (prototype === Object.prototype || prototype === null) {
-      const objectValue = value as Record<string, unknown>;
-      if (state.ancestors.has(value)) throw new TypeError('broker RPC argument is cyclic');
-      if (depth >= MAX_CANONICAL_DEPTH) throw new RangeError('broker RPC argument is too deep');
-      state.ancestors.add(value);
-      try {
-        const entries: Array<[string, unknown]> = [];
-        for (const key in objectValue) {
-          if (!Object.hasOwn(objectValue, key)) continue;
-          consumeCanonicalNode(state);
-          reserveCanonicalChars(state, key.length + 2);
-          const member = objectValue[key];
-          if (member === undefined) continue;
-          entries.push([key, member]);
+      reserveCanonicalChars(budget, 2);
+      const members: Array<{ key: string; text: string }> = [];
+      for (const key in value) {
+        if (!Object.hasOwn(value, key)) continue;
+        if (budget.nodes <= 0) {
+          throw new RangeError('a broker RPC argument has too many values');
         }
-        entries.sort(([left], [right]) => (left < right ? -1 : 1));
-        emitCanonical(state, '{');
-        for (let index = 0; index < entries.length; index += 1) {
-          const entry = entries[index];
-          if (entry === undefined) continue;
-          const [key, member] = entry;
-          if (index > 0) emitCanonical(state, ',');
-          // The collection pass reserved a minimum for every own key so oversized undefined-key
-          // objects fail early; defined keys now pay their actual emitted length instead.
-          releaseCanonicalChars(state, key.length + 2);
-          const encodedKey = JSON.stringify(key);
-          emitCanonical(state, `${encodedKey}:`);
-          encodeCanonicalValue(member, depth + 1, state);
+        const member = (value as Record<string, unknown>)[key];
+        if (member === undefined) {
+          budget.nodes -= 1;
+          continue;
         }
-        emitCanonical(state, '}');
-      } finally {
-        state.ancestors.delete(value);
+        reserveCanonicalChars(budget, members.length === 0 ? 1 : 2);
+        const serializedKey = canonicalString(key, budget);
+        const serializedMember = canonicalValue(member, depth + 1, budget);
+        members.push({ key, text: `${serializedKey}:${serializedMember}` });
       }
-      return;
+      members.sort((left, right) => (left.key < right.key ? -1 : 1));
+      return `{${members.map(member => member.text).join(',')}}`;
     }
   }
   throw new TypeError('a broker RPC argument is not plain data');
@@ -181,14 +162,10 @@ function encodeCanonicalValue(value: unknown, depth: number, state: CanonicalSta
 
 /** Key-order-independent text of plain RPC data; an undefined member equals an absent one. */
 function canonicalArgument(value: unknown): string {
-  const state: CanonicalState = {
-    remainingNodes: MAX_CANONICAL_NODES,
+  return canonicalValue(value, 0, {
+    nodes: MAX_CANONICAL_NODES,
     remainingChars: MAX_CANONICAL_CHARS,
-    ancestors: new Set<object>(),
-    parts: [],
-  };
-  encodeCanonicalValue(value, 0, state);
-  return state.parts.join('');
+  });
 }
 
 async function brokerArgumentsDigest(args: readonly unknown[]): Promise<string> {

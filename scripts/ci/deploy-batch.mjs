@@ -18,18 +18,7 @@ const timestampSchema = z
   .refine(value => Number.isFinite(Date.parse(value)), 'invalid timestamp');
 const batchInputSchema = z.object({
   candidateSha: z.string().regex(SHA_RE),
-  candidateTree: z.string().regex(SHA_RE).optional(),
-  inventoryVersion: z.string().min(1).optional(),
   commits: z.array(commitSchema).max(MAX_GRAPH_COMMITS),
-  sampled: z
-    .object({
-      sha: z.string().regex(SHA_RE),
-      tree: z.string().regex(SHA_RE).optional(),
-      inventoryVersion: z.string().min(1).optional(),
-    })
-    .nullable()
-    .optional()
-    .default(null),
   verifiedBaselineSha: z.string().regex(SHA_RE).nullable().optional().default(null),
   baselineState: z.enum(['known', 'missing', 'expired']),
   observedPushRunShas: z.array(z.string().regex(SHA_RE)).nullable().optional().default(null),
@@ -125,25 +114,10 @@ export function decideBatch(rawInput) {
   if (input.baselineState === 'known' && input.verifiedBaselineSha === null) {
     return blocked('baseline-known-without-sha');
   }
-  if (input.sampled) {
-    const sameSha = input.sampled.sha === candidateSha;
-    const sameTree =
-      input.candidateTree &&
-      input.sampled.tree === input.candidateTree &&
-      (input.sampled.inventoryVersion ?? null) === (input.inventoryVersion ?? null);
-    if (sameSha || sameTree) return idle('already-sampled');
-  }
   if (
     input.verifiedBaselineSha !== null &&
     input.verifiedBaselineSha !== candidateSha &&
     isAncestor(input.commits, candidateSha, input.verifiedBaselineSha)
-  ) {
-    return blocked('stale-candidate');
-  }
-  if (
-    input.sampled &&
-    input.sampled.sha !== candidateSha &&
-    isAncestor(input.commits, candidateSha, input.sampled.sha)
   ) {
     return blocked('stale-candidate');
   }
@@ -238,65 +212,6 @@ const runSummarySchema = z.object({
   conclusion: z.string().nullable().optional(),
   created_at: timestampSchema.optional(),
 });
-const historyJobSchema = z.object({
-  id: z.number().int().positive(),
-  run_id: z.number().int().positive().optional(),
-  name: z.string().min(1),
-  status: z.string().min(1),
-  conclusion: z.string().nullable().optional(),
-  completed_at: timestampSchema.nullable().optional(),
-});
-
-export function summarizeActionsHistory({
-  runs,
-  jobsByRunId,
-  reservationJobName = 'reserve-batch',
-}) {
-  const parsedRuns = z.array(runSummarySchema).parse(runs);
-  const problems = [];
-  let lastReservation = null;
-  for (const run of parsedRuns) {
-    const rawJobs = jobsByRunId?.[String(run.id)];
-    if (rawJobs === undefined) {
-      problems.push(`jobs-missing-for-run:${run.id}`);
-      continue;
-    }
-    const jobs = z.array(historyJobSchema).parse(rawJobs);
-    for (const job of jobs) {
-      if (job.run_id !== undefined && job.run_id !== run.id) {
-        problems.push(`job-run-mismatch:${job.id}`);
-        continue;
-      }
-      if (job.name !== reservationJobName) continue;
-      if (job.status !== 'completed') {
-        problems.push(`reservation-not-completed:${job.id}`);
-        continue;
-      }
-      if (job.conclusion !== 'success') continue;
-      if (!job.completed_at) {
-        problems.push(`reservation-missing-completed-at:${job.id}`);
-        continue;
-      }
-      if (
-        lastReservation === null ||
-        Date.parse(job.completed_at) > Date.parse(lastReservation.completedAt)
-      ) {
-        lastReservation = {
-          completedAt: job.completed_at,
-          workflowConclusion: run.conclusion ?? 'unknown',
-          runId: run.id,
-        };
-      }
-    }
-  }
-  return {
-    lastReservation,
-    runCount: parsedRuns.length,
-    historyState: problems.length > 0 ? 'ambiguous' : 'ok',
-    problems,
-  };
-}
-
 export async function fetchWorkflowRuns({
   repo,
   workflowId,

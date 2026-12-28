@@ -8,7 +8,6 @@ import {
   isAncestor,
   parseCommitGraph,
   readCommitGraph,
-  summarizeActionsHistory,
 } from './deploy-batch.mjs';
 import { expectedScriptCommands, selectScriptPartition } from './run-test-scripts.mjs';
 
@@ -43,25 +42,8 @@ test('first-parent range returns superseded commits oldest first', () => {
   assert.equal(decision.pushCountUnknown, false);
 });
 
-test('no newer candidate and identical sampled tree stay idle', () => {
+test('no newer candidate stays idle', () => {
   assert.equal(decideBatch(input({ candidateSha: sha(1), commits: linearGraph(1) })).state, 'idle');
-  const sameTree = decideBatch(
-    input({
-      candidateTree: sha(99),
-      inventoryVersion: 'v1',
-      sampled: { sha: sha(3), tree: sha(99), inventoryVersion: 'v1' },
-    })
-  );
-  assert.equal(sameTree.state, 'idle');
-  assert.equal(sameTree.reason, 'already-sampled');
-  const newTree = decideBatch(
-    input({
-      candidateTree: sha(98),
-      inventoryVersion: 'v1',
-      sampled: { sha: sha(3), tree: sha(99), inventoryVersion: 'v1' },
-    })
-  );
-  assert.equal(newTree.state, 'admitted');
 });
 
 test('late older rerun never regresses a newer baseline', () => {
@@ -140,7 +122,7 @@ test('divergent and second-parent-only baselines block', () => {
   assert.equal(divergent.reason, 'divergent-baseline');
 });
 
-test('a candidate behind the baseline or the sampled sha is blocked in every baseline state', () => {
+test('a candidate behind the baseline is blocked in every baseline state', () => {
   for (const baselineState of ['known', 'missing', 'expired']) {
     const decision = decideBatch(
       input({ candidateSha: sha(2), verifiedBaselineSha: sha(4), baselineState })
@@ -148,21 +130,6 @@ test('a candidate behind the baseline or the sampled sha is blocked in every bas
     assert.equal(decision.state, 'blocked', baselineState);
     assert.equal(decision.reason, 'stale-candidate', baselineState);
   }
-  const behindSampled = decideBatch(
-    input({
-      candidateSha: sha(2),
-      verifiedBaselineSha: null,
-      baselineState: 'missing',
-      sampled: { sha: sha(4) },
-    })
-  );
-  assert.equal(behindSampled.state, 'blocked');
-  assert.equal(behindSampled.reason, 'stale-candidate');
-  const behindSampledKnown = decideBatch(
-    input({ candidateSha: sha(2), sampled: { sha: sha(4) } })
-  );
-  assert.equal(behindSampledKnown.state, 'blocked');
-  assert.equal(behindSampledKnown.reason, 'stale-candidate');
 });
 
 test('history and baseline states are required and known needs a sha', () => {
@@ -216,115 +183,6 @@ test('git graph parsing and adapter use argv only and validate shas', () => {
   assert.throws(
     () => readCommitGraph({ candidateSha: 'x; rm -rf /', execFileImpl: () => '' }),
     /full commit SHA/
-  );
-});
-
-test('history summary keeps a reservation from a later-failed workflow', () => {
-  const summary = summarizeActionsHistory({
-    runs: [
-      { id: 7, run_attempt: 1, head_sha: sha(4), status: 'completed', conclusion: 'failure' },
-      { id: 8, run_attempt: 1, head_sha: sha(4), status: 'completed', conclusion: 'success' },
-    ],
-    jobsByRunId: {
-      7: [
-        {
-          id: 70,
-          run_id: 7,
-          name: 'reserve-batch',
-          status: 'completed',
-          conclusion: 'success',
-          completed_at: '2026-12-28T11:45:00.000Z',
-        },
-      ],
-      8: [
-        {
-          id: 80,
-          run_id: 8,
-          name: 'reserve-batch',
-          status: 'completed',
-          conclusion: 'skipped',
-          completed_at: '2026-12-28T11:50:00.000Z',
-        },
-      ],
-    },
-  });
-  assert.equal(summary.lastReservation.completedAt, '2026-12-28T11:45:00.000Z');
-  assert.equal(summary.lastReservation.workflowConclusion, 'failure');
-  assert.equal(summary.historyState, 'ok');
-});
-
-test('history summary fails closed on missing or incomplete history', () => {
-  const run = { id: 7, run_attempt: 1, head_sha: sha(4), status: 'completed', conclusion: 'success' };
-  const missingJobs = summarizeActionsHistory({ runs: [run], jobsByRunId: {} });
-  assert.equal(missingJobs.historyState, 'ambiguous');
-  assert.equal(missingJobs.lastReservation, null);
-  const inProgress = summarizeActionsHistory({
-    runs: [run],
-    jobsByRunId: {
-      7: [
-        {
-          id: 70,
-          run_id: 7,
-          name: 'reserve-batch',
-          status: 'in_progress',
-          conclusion: null,
-          completed_at: null,
-        },
-      ],
-    },
-  });
-  assert.equal(inProgress.historyState, 'ambiguous');
-  const noCompletedAt = summarizeActionsHistory({
-    runs: [run],
-    jobsByRunId: {
-      7: [
-        {
-          id: 70,
-          run_id: 7,
-          name: 'reserve-batch',
-          status: 'completed',
-          conclusion: 'success',
-          completed_at: null,
-        },
-      ],
-    },
-  });
-  assert.equal(noCompletedAt.historyState, 'ambiguous');
-  assert.equal(noCompletedAt.lastReservation, null);
-  const wrongRun = summarizeActionsHistory({
-    runs: [run],
-    jobsByRunId: {
-      7: [
-        {
-          id: 70,
-          run_id: 99,
-          name: 'reserve-batch',
-          status: 'completed',
-          conclusion: 'success',
-          completed_at: '2026-12-28T11:45:00.000Z',
-        },
-      ],
-    },
-  });
-  assert.equal(wrongRun.historyState, 'ambiguous');
-  assert.throws(
-    () =>
-      summarizeActionsHistory({
-        runs: [run],
-        jobsByRunId: {
-          7: [
-            {
-              id: 70,
-              run_id: 7,
-              name: 'reserve-batch',
-              status: 'completed',
-              conclusion: 'success',
-              completed_at: '1',
-            },
-          ],
-        },
-      }),
-    /invalid/i
   );
 });
 

@@ -16,6 +16,13 @@ const SHA_RE = /^[0-9a-f]{40}$/;
 const API_BASE = 'https://api.github.com';
 const REQUEST_TIMEOUT_MS = 30_000;
 
+export const EXCLUDED_JOBS = {
+  'full-tests': 'the verdict job itself; it is still running when the verdict is computed',
+  'deploy-gate': 'the gate consumer; it runs only after the verdict',
+  'uts-migrations':
+    'production migrations run after the verdict and need it (nested jobs included)',
+};
+
 export const CONTROL_JOBS = new Set([
   'changes',
   'mobile-changes',
@@ -100,7 +107,10 @@ export function inventoryDigest(inventory) {
 }
 
 function parseJobName(rawName, ciQualifier) {
-  if (rawName === 'vercel-firewall-rules / vercel-firewall-read') {
+  if (
+    rawName === 'vercel-firewall-rules / verify' ||
+    rawName === 'vercel-firewall-rules / vercel-firewall-read'
+  ) {
     return { name: 'vercel-firewall-rules', qualifier: ciQualifier ?? '' };
   }
   const sep = rawName.indexOf(' / ');
@@ -160,30 +170,36 @@ const UTS_STEPS = suite => {
     return { steps: ['Exercise the UTS migration gate over local TLS'] };
   return { steps: [] };
 };
-function workspaceStep(identity) {
+function workspaceSteps(identity) {
   const [name, suite] = identity.split('#');
-  if (!suite) return 'Run tests';
-  if (name === 'kilo-extension') return 'Run kilo-extension tests';
+  if (!suite) {
+    if (name === '@kilocode/github-egress') return ['Run tests', 'Test AWS templates'];
+    if (name === 'kilo-mcp') return ['Run tests', 'Run kilo-mcp official MCP conformance'];
+    return ['Run tests'];
+  }
+  if (name === 'kilo-extension') return ['Run kilo-extension tests'];
   if (name === 'cloudflare-sts') {
-    if (suite === 'mint') return 'Run STS mint tests';
-    if (suite.startsWith('rest-')) return 'Run remaining STS tests';
-    return 'Run STS repo and runtime tests';
+    if (suite === 'mint') return ['Run STS mint tests'];
+    if (suite.startsWith('rest-')) return ['Run remaining STS tests'];
+    return ['Run STS repo and runtime tests'];
   }
   if (name === 'cloudflare-uts') {
     return suite === 'repo-script'
-      ? 'Run UTS repo, script, and unit tests'
-      : 'Run UTS Worker test shards';
+      ? ['Run UTS repo, script, and unit tests']
+      : ['Run UTS Worker test shards'];
   }
   if (name === 'auto-routing-benchmark') {
-    if (suite === 'deploy') return 'Run auto-routing-benchmark deploy tests';
-    if (suite === 'python') return 'Run auto-routing-benchmark Python tests';
-    return 'Run auto-routing-benchmark vitest tests';
+    if (suite === 'deploy') return ['Run auto-routing-benchmark deploy tests'];
+    if (suite === 'python') return ['Run auto-routing-benchmark Python tests'];
+    return ['Run auto-routing-benchmark vitest tests'];
   }
-  if (name === 'kilo-chat') return 'Run kilo-chat tests';
+  if (name === 'kilo-chat') return ['Run kilo-chat tests'];
   if (name === 'cloudflare-session-sync') {
-    return suite === 'scripts' ? 'Run session-sync script tests' : 'Run session-sync vitest shards';
+    return suite === 'scripts'
+      ? ['Run session-sync script tests']
+      : ['Run session-sync vitest shards'];
   }
-  return 'Run tests';
+  return ['Run tests'];
 }
 
 export function expectedJobs(
@@ -293,7 +309,7 @@ export function expectedJobs(
     const [name, suite] = identity.split('#');
     add('workspaces', identity, suite ? `test (${name} ${suite})` : `test (${name})`, {
       kind: 'workspace',
-      steps: [workspaceStep(identity)],
+      steps: workspaceSteps(identity),
     });
   }
   for (const identity of families.mobile ?? []) {
@@ -347,7 +363,12 @@ function hasSetupFailureOnly(job) {
   return failed.length > 0 && failed.every(s => SETUP_STEP_RE.test(s.name));
 }
 
-const ANSI_RE = /\x1b(?:\[[0-?]*[ -/]*[@-~]|\][^\x07\x1b]*(?:\x07|\x1b\\))/g;
+const ESC = String.fromCharCode(0x1b);
+const BEL = String.fromCharCode(0x07);
+const ANSI_RE = new RegExp(
+  `${ESC}(?:\\[[0-?]*[ -/]*[@-~]|\\][^${BEL}${ESC}]*(?:${BEL}|${ESC}\\\\))`,
+  'g'
+);
 const CA_LINE_RE =
   /^(?:\d{4}-\d{2}-\d{2}T[\d:.]+Z )?Cloud Agent logical part ([A-Za-z0-9_-]+): (passed|failed \(exit \d+\)|cancelled \([^)]*\))\s*$/;
 
@@ -414,8 +435,13 @@ function evaluateRecords(expectation, job, log, candidate, scriptCommands) {
   if (!decoded.complete) return { state: 'unproven', reason: 'records-incomplete' };
   if (log.truncated) return { state: 'unproven', reason: 'log-truncated' };
   if (matching.length === 0) return { state: 'unproven', reason: 'records-empty' };
-  if (matching.some(r => (r.recovery && r.recovery !== 'none') || r.status === 'failed'))
-    return { state: 'unproven', reason: 'record-recovered' };
+  const recovered = [
+    ...new Set(
+      matching
+        .filter(r => (r.recovery && r.recovery !== 'none') || r.status === 'failed')
+        .map(r => r.file ?? r.commandId)
+    ),
+  ];
   if (expectation.kind === 'script-records') {
     const expected = scriptCommands[expectation.recordShard];
     if (!expected) return { state: 'unproven', reason: 'script-commands-unknown' };
@@ -429,14 +455,14 @@ function evaluateRecords(expectation, job, log, candidate, scriptCommands) {
     if (missing.length > 0)
       return { state: 'unproven', reason: `script-commands-missing:${missing[0]}` };
     if (extra.length > 0) return { state: 'unproven', reason: `script-commands-extra:${extra[0]}` };
-    return { state: 'proven', reason: 'script-records' };
+    return { state: 'proven', reason: 'script-records', recovered };
   }
   if (finalRecords.some(r => r.status !== 'passed' && r.status !== 'skipped'))
     return { state: 'unproven', reason: 'record-not-passed' };
   if (!finalRecords.some(r => r.status === 'passed'))
     return { state: 'unproven', reason: 'records-no-executed-assertions' };
   if (finalRecords.some(r => !r.file)) return { state: 'unproven', reason: 'record-no-file' };
-  return { state: 'proven', reason: 'execution-records' };
+  return { state: 'proven', reason: 'execution-records', recovered };
 }
 
 function evaluateCloudAgentPart(expectation, log) {
@@ -460,10 +486,7 @@ function evaluateCloudAgentPart(expectation, log) {
 
 function evaluateWithJob(expectation, job, { logs, candidate, scriptCommands }) {
   const log = logs[String(job.id)];
-  if (
-    (expectation.kind === 'records' || expectation.kind === 'script-records') &&
-    log?.available
-  ) {
+  if ((expectation.kind === 'records' || expectation.kind === 'script-records') && log?.available) {
     const evaluated = evaluateRecords(expectation, job, log, candidate, scriptCommands);
     if (evaluated.state === 'failed' || evaluated.state === 'inconclusive') return evaluated;
   }
@@ -502,8 +525,7 @@ function evaluateWithJob(expectation, job, { logs, candidate, scriptCommands }) 
     case 'job':
       return { state: 'proven', reason: 'job-success' };
     case 'steps': {
-      if (expectation.steps.length === 0)
-        return { state: 'unproven', reason: 'no-step-evidence' };
+      if (expectation.steps.length === 0) return { state: 'unproven', reason: 'no-step-evidence' };
       for (const name of expectation.steps) {
         if (stepState(job, name) !== 'success')
           return { state: 'unproven', reason: `step-not-run:${name}` };
@@ -518,9 +540,11 @@ function evaluateWithJob(expectation, job, { logs, candidate, scriptCommands }) 
       return { state: 'proven', reason: 'alternative-step-success' };
     }
     case 'workspace': {
-      if (stepState(job, expectation.steps[0]) !== 'success')
-        return { state: 'unproven', reason: 'command-step-not-run' };
-      return { state: 'unproven', reason: 'no-execution-record' };
+      for (const name of expectation.steps) {
+        if (stepState(job, name) !== 'success')
+          return { state: 'unproven', reason: `command-step-not-run:${name}` };
+      }
+      return { state: 'proven', reason: 'command-step' };
     }
     case 'cloud-agent-part':
       return evaluateCloudAgentPart(expectation, log);
@@ -572,10 +596,7 @@ function classifyLooseJob(job, globalProblems) {
   const conclusion = job.conclusion ?? 'unknown';
   if (job.status === 'completed' && conclusion === 'failure') {
     globalProblems.push({ name: job.name, state: 'failed', reason: 'job-failed' });
-  } else if (
-    job.status !== 'completed' ||
-    (conclusion !== 'success' && conclusion !== 'skipped')
-  ) {
+  } else if (job.status !== 'completed' || (conclusion !== 'success' && conclusion !== 'skipped')) {
     globalProblems.push({
       name: job.name,
       state: 'inconclusive',
@@ -633,11 +654,12 @@ export function reconcileFullRun(rawObservation) {
       continue;
     }
     const { name, qualifier } = parseJobName(job.name, obs.ciQualifier);
+    if (name === 'full-tests' || name === 'deploy-gate') continue;
     if (CONTROL_JOBS.has(name)) {
       classifyLooseJob(job, globalProblems);
       continue;
     }
-    if (name === 'uts-migrations') {
+    if (name === 'uts-migrations' || qualifier === 'uts-migrations') {
       if (job.status === 'completed') {
         if (job.conclusion === 'success') {
           unexpected.push({ name: job.name, reason: 'production-migration-ran' });
@@ -666,13 +688,15 @@ export function reconcileFullRun(rawObservation) {
   const context = { logs: obs.logs, candidate, scriptCommands: obs.scriptCommands };
   const results = expectations.map(expectation => {
     const label = `${expectation.family}:${expectation.identity}`;
-    const candidates = candidatesByKey.get(jobKey(expectation.qualifier, expectation.jobName)) ?? [];
+    const candidates =
+      candidatesByKey.get(jobKey(expectation.qualifier, expectation.jobName)) ?? [];
     if (candidates.length === 0)
       return { label, ...expectation, state: 'missing', reason: 'job-absent' };
     let worst = null;
     for (const job of candidates) {
       const evaluated = evaluateWithJob(expectation, job, context);
-      if (worst === null || STATE_RANK[evaluated.state] > STATE_RANK[worst.state]) worst = evaluated;
+      if (worst === null || STATE_RANK[evaluated.state] > STATE_RANK[worst.state])
+        worst = evaluated;
     }
     return { label, ...expectation, ...worst };
   });
@@ -691,8 +715,7 @@ export function reconcileFullRun(rawObservation) {
         /record-(repo|workflow|sha|tree|run|attempt|job|project|shard)-mismatch/.test(r.reason)
     );
   const hasFailure =
-    results.some(r => r.state === 'failed') ||
-    globalProblems.some(p => p.state === 'failed');
+    results.some(r => r.state === 'failed') || globalProblems.some(p => p.state === 'failed');
   const hasInconclusive =
     results.some(r => r.state === 'inconclusive') ||
     globalProblems.some(p => p.state === 'inconclusive') ||
@@ -769,6 +792,9 @@ function finish({
   const inconclusive = byState('inconclusive');
   const unexpectedLabels = unexpected.map(u => `${u.name} (${u.reason})`).sort();
   const globalLabels = globalProblems.map(p => `${p.name} (${p.state}:${p.reason})`).sort();
+  const recoveredLabels = results
+    .flatMap(r => (r.recovered ?? []).map(file => `${r.label}:${file}`))
+    .sort();
   return {
     schema: FULL_VERDICT_SCHEMA,
     mode,
@@ -777,6 +803,7 @@ function finish({
     inventoryDigest: digest,
     inventoryProblems: inventoryProblems.slice(0, MAX_SAMPLE).map(cutItem),
     provenanceProblems: provenanceProblems.slice(0, MAX_SAMPLE).map(cutItem),
+    recovered: recoveredLabels.slice(0, MAX_SAMPLE).map(cutItem),
     totals: {
       expected: results.length,
       proven: proven.length,
@@ -790,6 +817,7 @@ function finish({
       globalInconclusive: globalProblems.filter(p => p.state === 'inconclusive').length,
       inventoryProblems: inventoryProblems.length,
       provenanceProblems: provenanceProblems.length,
+      recovered: recoveredLabels.length,
     },
     byFamily,
     samples: {
@@ -854,7 +882,10 @@ export function formatVerdictSummary(verdict) {
   list('Missing', verdict.samples.missing);
   list('Inconclusive', verdict.samples.inconclusive);
   list('Unexpected jobs', verdict.samples.unexpected);
-  if (verdict.samples.globalProblems) list('Other failed or interrupted jobs', verdict.samples.globalProblems);
+  if (verdict.samples.globalProblems)
+    list('Other failed or interrupted jobs', verdict.samples.globalProblems);
+  if ((verdict.recovered ?? []).length > 0)
+    list('Recovered after retry', sample(verdict.recovered));
   if ((verdict.inventoryProblems ?? []).length > 0) {
     list('Inventory problems', sample(verdict.inventoryProblems));
   }
@@ -1100,6 +1131,12 @@ export function assertCheckoutMatches({ headSha, tree, trustTree = false, cwd = 
   );
 }
 
+export const FULL_VERDICT_CLI_USAGE = `Usage: node scripts/ci/full-verdict.mjs --run-id <id> --attempt <n> --tree <sha> --mode enforce --mobile-qualifier 'mobile-full' --extension-qualifier 'extension-full' [--ci-qualifier <name>] [--repo <owner/name>] [--summary-file <path>] [--verdict-file <path>]
+Offline replay: add --jobs-file <path> --run-file <path> --logs-dir <dir> [--script-commands-file <path>] [--trust-tree=true]
+Environment: GH_TOKEN or GITHUB_TOKEN for live reads; GITHUB_RUN_ID / GITHUB_RUN_ATTEMPT default the run.
+Prints one bounded full-verdict-v1 record and appends the job summary to GITHUB_STEP_SUMMARY.
+Exit status: 0 only when the verdict is complete-green; any other verdict or any error exits 1 after printing the record.`;
+
 function parseArgs(argv) {
   const args = {};
   for (let i = 0; i < argv.length; i += 1) {
@@ -1117,7 +1154,33 @@ export async function runFullVerdictCli({
   env = process.env,
   stdout = process.stdout,
 } = {}) {
+  if (argv.includes('--help')) {
+    stdout.write(`${FULL_VERDICT_CLI_USAGE}\n`);
+    return null;
+  }
   const args = parseArgs(argv);
+  let verdict;
+  try {
+    verdict = await computeVerdict(args, env);
+  } catch (error) {
+    verdict = reconcileFullRun({});
+    verdict.mode = ['enforce', 'shadow', 'replay'].includes(args.mode) ? args.mode : 'enforce';
+    verdict.reasons = [`error:${String(error.message).slice(0, 160)}`];
+    console.error(`full-verdict: ${error.message}`);
+  }
+  stdout.write(`${formatVerdictRecord(verdict)}\n`);
+  if (args['summary-file']) {
+    const { writeFileSync } = await import('node:fs');
+    writeFileSync(args['summary-file'], formatVerdictSummary(verdict));
+  }
+  if (args['verdict-file']) {
+    const { writeFileSync } = await import('node:fs');
+    writeFileSync(args['verdict-file'], `${JSON.stringify(verdict, null, 2)}\n`);
+  }
+  return verdict;
+}
+
+async function computeVerdict(args, env) {
   const repo = args.repo ?? 'Kilo-Org/cloud';
   const runId = args['run-id'] ?? env.GITHUB_RUN_ID;
   const runAttempt = args.attempt ?? env.GITHUB_RUN_ATTEMPT ?? '1';
@@ -1187,29 +1250,27 @@ export async function runFullVerdictCli({
       trustTree: args['trust-tree'] === 'true',
     });
   }
-  const verdict = reconcileFullRun(observation);
-  stdout.write(`${formatVerdictRecord(verdict)}\n`);
-  if (args['summary-file']) {
-    const { writeFileSync } = await import('node:fs');
-    writeFileSync(args['summary-file'], formatVerdictSummary(verdict));
-  }
-  if (args['verdict-file']) {
-    const { writeFileSync } = await import('node:fs');
-    writeFileSync(args['verdict-file'], `${JSON.stringify(verdict, null, 2)}\n`);
-  }
-  return verdict;
+  return reconcileFullRun(observation);
 }
 
 if (isMainModule(import.meta.url, process.argv[1])) {
   try {
     const verdict = await runFullVerdictCli();
-    if (process.env.GITHUB_STEP_SUMMARY) {
-      const { appendFileSync } = await import('node:fs');
-      appendFileSync(process.env.GITHUB_STEP_SUMMARY, formatVerdictSummary(verdict));
+    if (verdict !== null) {
+      if (process.env.GITHUB_STEP_SUMMARY) {
+        const { appendFileSync } = await import('node:fs');
+        appendFileSync(process.env.GITHUB_STEP_SUMMARY, formatVerdictSummary(verdict));
+      }
+      process.exitCode = verdict.verdict === 'complete-green' ? 0 : 1;
     }
-    process.exitCode = verdict.verdict === 'complete-green' ? 0 : 1;
   } catch (error) {
     console.error(`full-verdict: ${error.message}`);
+    const fallback = reconcileFullRun({});
+    console.log(formatVerdictRecord(fallback));
+    if (process.env.GITHUB_STEP_SUMMARY) {
+      const { appendFileSync } = await import('node:fs');
+      appendFileSync(process.env.GITHUB_STEP_SUMMARY, formatVerdictSummary(fallback));
+    }
     process.exit(1);
   }
 }

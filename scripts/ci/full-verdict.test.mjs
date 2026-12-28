@@ -5,8 +5,10 @@ import {
   fetchJobLog,
   formatVerdictRecord,
   formatVerdictSummary,
+  FULL_VERDICT_CLI_USAGE,
   parseCloudAgentTerminalLines,
   reconcileFullRun,
+  runFullVerdictCli,
 } from './full-verdict.mjs';
 
 const SHA = 'a'.repeat(40);
@@ -246,8 +248,9 @@ test('packed cloud agent pair with one terminal line missing is not green', () =
 
 test('cloud agent terminal line parser distinguishes passed failed cancelled', () => {
   const parts = parseCloudAgentTerminalLines(
-    'x Cloud Agent logical part unit-1: passed\nCloud Agent logical part unit-2: failed (exit 3)\nCloud Agent logical part other: cancelled (SIGTERM)\nnoise'
+    'x Cloud Agent logical part unit-9: passed\n2026-12-28T15:15:44.0949950Z Cloud Agent logical part unit-1: passed\nCloud Agent logical part unit-2: failed (exit 3)\nCloud Agent logical part other: cancelled (SIGTERM)\nnoise'
   );
+  assert.equal(parts.get('unit-9'), undefined);
   assert.deepEqual(parts.get('unit-1'), ['passed']);
   assert.deepEqual(parts.get('unit-2'), ['failed']);
   assert.deepEqual(parts.get('other'), ['cancelled']);
@@ -375,7 +378,7 @@ test('setup-only failure is inconclusive while execution failure is red', () => 
   assert.equal(execution.verdict, 'red');
 });
 
-test('workspace success without execution records stays unproven', () => {
+test('a workspace row proves by its suite-specific command step', () => {
   nextJobId = 800;
   const inventory = miniInventory({
     workspaces: ['cloudflare-sts#mint', '@kilocode/worker-utils'],
@@ -387,16 +390,34 @@ test('workspace success without execution records stays unproven', () => {
       job('test (@kilocode/worker-utils)', 'success', [['Run tests']]),
     ],
   });
-  assert.equal(verdict.verdict, 'incomplete');
-  assert.equal(verdict.totals.unproven, 2);
-  assert.match(verdict.samples.unproven.items.join(','), /no-execution-record/);
+  assert.equal(verdict.verdict, 'complete-green');
+  assert.equal(verdict.totals.proven, 2);
+  assert.ok(verdict.results.every(r => r.reason === 'command-step'));
+  const egress = observe({
+    inventory: miniInventory({ workspaces: ['@kilocode/github-egress'] }),
+    jobs: [job('test (@kilocode/github-egress)', 'success', [['Run tests']])],
+  });
+  assert.equal(egress.verdict, 'incomplete');
+  assert.match(egress.samples.unproven.items.join(','), /Test AWS templates/);
+  const mcp = observe({
+    inventory: miniInventory({ workspaces: ['kilo-mcp'] }),
+    jobs: [
+      job('test (kilo-mcp)', 'success', [['Run tests'], ['Run kilo-mcp official MCP conformance']]),
+    ],
+  });
+  assert.equal(mcp.verdict, 'complete-green');
 });
 
 test('workspace cache-skip of the command step is reported distinctly', () => {
   nextJobId = 900;
   const verdict = observe({
     inventory: miniInventory({ workspaces: ['kilo-mcp'] }),
-    jobs: [job('test (kilo-mcp)', 'success', [['Run tests', 'skipped']])],
+    jobs: [
+      job('test (kilo-mcp)', 'success', [
+        ['Run tests', 'skipped'],
+        ['Run kilo-mcp official MCP conformance'],
+      ]),
+    ],
   });
   assert.equal(verdict.verdict, 'incomplete');
   assert.match(verdict.samples.unproven.items.join(','), /command-step-not-run/);
@@ -640,7 +661,7 @@ test('bounded samples report overflow counts', () => {
   const identities = Array.from({ length: 30 }, (_, i) => `ws-${i}`);
   const verdict = observe({
     inventory: miniInventory({ workspaces: identities }),
-    jobs: identities.map(id => job(`test (${id})`, 'success', [['Run tests']])),
+    jobs: identities.map(id => job(`test (${id})`, 'success', [['Run tests', 'skipped']])),
   });
   assert.equal(verdict.samples.unproven.items.length, 20);
   assert.equal(verdict.samples.unproven.overflow, 10);
@@ -652,7 +673,7 @@ test('summary escapes hostile identity text', () => {
   nextJobId = 1800;
   const verdict = observe({
     inventory: miniInventory({ workspaces: ['x|y<script>'] }),
-    jobs: [job('test (x|y<script>)', 'success', [['Run tests']])],
+    jobs: [job('test (x|y<script>)', 'success', [['Run tests', 'skipped']])],
   });
   const summary = formatVerdictSummary(verdict);
   assert.ok(!summary.includes('<script>'));
@@ -722,7 +743,8 @@ test('incomplete or unknown inventory is a coverage defect', () => {
     scriptCommands: {},
   });
   assert.equal(omitted.verdict, 'incomplete');
-  assert.ok(omitted.inventoryProblems.some(p => p.includes('workspaces')));
+  assert.ok(omitted.totals.inventoryProblems > 20);
+  assert.ok(omitted.inventoryProblems.some(p => p.startsWith('missing-obligation:')));
   const wrongTotal = observe({
     inventory: { families: { dedicated: ['format-check'] }, cloudAgentRows: [], total: 500 },
     jobs: [formatJob()],
@@ -810,11 +832,7 @@ test('failed control and migration jobs are never compatible with green', () => 
 test('job rows are bound to the run attempt and commit', () => {
   nextJobId = 2200;
   const inventory = miniInventory({ dedicated: ['format-check'] });
-  for (const overrides of [
-    { run_id: 9 },
-    { run_attempt: 7 },
-    { head_sha: 'd'.repeat(40) },
-  ]) {
+  for (const overrides of [{ run_id: 9 }, { run_attempt: 7 }, { head_sha: 'd'.repeat(40) }]) {
     const verdict = observe({
       inventory,
       jobs: [job('format-check', 'success', [['Format check']], overrides)],
@@ -856,14 +874,15 @@ test('result precedence holds for every pair', () => {
     dedicated: ['format-check', 'repo-guards'],
     web: ['web-shard-1'],
   });
-  const failedJob = () =>
-    job('format-check', 'failure', [['Format check', 'failure']]);
+  const failedJob = () => job('format-check', 'failure', [['Format check', 'failure']]);
   const cancelledJob = () => job('format-check', 'cancelled');
-  const greenGuards = () =>
-    job('repo-guards', 'success', [['Run plugin and inventory guards']]);
+  const greenGuards = () => job('repo-guards', 'success', [['Run plugin and inventory guards']]);
   const badProvenanceWeb = () => {
     const web = job('web-test (1/1)');
-    return { web, logs: { [web.id]: { available: true, text: webLog(1, { tree: 'd'.repeat(40) }) } } };
+    return {
+      web,
+      logs: { [web.id]: { available: true, text: webLog(1, { tree: 'd'.repeat(40) }) } },
+    };
   };
   const missingWeb = () => job('web-test (1/1)', 'skipped');
   {
@@ -898,11 +917,7 @@ test('result precedence holds for every pair', () => {
     const web = job('web-test (1/1)');
     const verdict = observe({
       inventory,
-      jobs: [
-        job('format-check', 'success', [['Format check']]),
-        greenGuards(),
-        web,
-      ],
+      jobs: [job('format-check', 'success', [['Format check']]), greenGuards(), web],
       logs: { [web.id]: { available: true, text: webLog(1) } },
       apiProblems: ['jobs-api-gap'],
     });
@@ -945,9 +960,7 @@ test('confirmed failures inside cancelled or timed out jobs are red', () => {
     });
     assert.equal(verdict.verdict, 'red', conclusion);
   }
-  const agentInventory = miniInventory({ 'cloud-agent': ['unit-1', 'unit-2'] }, [
-    'unit-1+unit-2',
-  ]);
+  const agentInventory = miniInventory({ 'cloud-agent': ['unit-1', 'unit-2'] }, ['unit-1+unit-2']);
   const agent = job('cloud-agent-next (unit-1+unit-2)', 'cancelled');
   const verdict = observe({
     inventory: agentInventory,
@@ -996,8 +1009,9 @@ test('cloud agent terminal lines are anchored and row-bound', () => {
   assert.equal(duplicate.verdict, 'incomplete');
   assert.match(duplicate.samples.unproven.items.join(','), /duplicate/);
   assert.equal(
-    run('Cloud Agent logical part unit-1: passed\nCloud Agent logical part unit-2: failed (exit 2)\n')
-      .verdict,
+    run(
+      'Cloud Agent logical part unit-1: passed\nCloud Agent logical part unit-2: failed (exit 2)\n'
+    ).verdict,
     'red'
   );
   assert.equal(
@@ -1007,10 +1021,9 @@ test('cloud agent terminal lines are anchored and row-bound', () => {
     'inconclusive'
   );
   assert.equal(
-    run(
-      'Cloud Agent logical part unit-1: passed\nCloud Agent logical part unit-2: passed\n',
-      { truncated: true }
-    ).verdict,
+    run('Cloud Agent logical part unit-1: passed\nCloud Agent logical part unit-2: passed\n', {
+      truncated: true,
+    }).verdict,
     'incomplete'
   );
   const outside = run(
@@ -1023,7 +1036,7 @@ test('cloud agent terminal lines are anchored and row-bound', () => {
   assert.equal(outsidePassed.verdict, 'incomplete');
 });
 
-test('record gaps stay unproven or inconclusive, never green', () => {
+test('record gaps stay unproven or inconclusive; recovered flakes pass and are listed', () => {
   nextJobId = 2800;
   const inventory = miniInventory({ web: ['web-shard-1'] });
   const truncatedFlag = () => {
@@ -1044,14 +1057,22 @@ test('record gaps stay unproven or inconclusive, never green', () => {
         [web.id]: {
           available: true,
           text: webLog(1, {
-            rows: [{ ...passedFile('apps/web/src/x.test.ts'), recovery: 'recovered' }],
+            rows: [
+              {
+                ...passedFile('apps/web/src/x.test.ts'),
+                status: 'failed',
+                failureFingerprint: 'c'.repeat(64),
+              },
+              { ...passedFile('apps/web/src/x.test.ts'), attempt: 2, recovery: 'recovered' },
+            ],
           }),
         },
       },
     });
   };
-  assert.equal(recovered().verdict, 'incomplete');
-  assert.match(recovered().samples.unproven.items.join(','), /record-recovered/);
+  assert.equal(recovered().verdict, 'complete-green');
+  assert.equal(recovered().totals.recovered, 1);
+  assert.match(recovered().recovered.join(','), /web:web-shard-1:apps\/web\/src\/x\.test\.ts/);
   const missingLog = observe({ inventory, jobs: [job('web-test (1/1)')] });
   assert.equal(missingLog.verdict, 'inconclusive');
 });
@@ -1133,6 +1154,55 @@ test('attempt jobs pagination rejects a changed total and a short page', async (
   );
 });
 
+test('the verdict job, the gate, and downstream migrations are the only exclusions', () => {
+  nextJobId = 3200;
+  const inventory = miniInventory({ dedicated: ['format-check', 'vercel-firewall-rules'] });
+  const verdict = observe({
+    inventory,
+    jobs: [
+      job('format-check', 'success', [['Format check']]),
+      job('vercel-firewall-rules / verify'),
+      job('full-tests', null, [], { status: 'in_progress' }),
+      job('deploy-gate', null, [], { status: 'queued' }),
+      job('uts-migrations / migrate', null, [], { status: 'queued' }),
+    ],
+  });
+  assert.equal(verdict.verdict, 'complete-green');
+  const otherVerify = observe({
+    inventory: miniInventory({ dedicated: ['format-check'] }),
+    extensionQualifier: 'extension-full',
+    jobs: [
+      job('format-check', 'success', [['Format check']]),
+      job('extension-full / verify', 'failure'),
+    ],
+  });
+  assert.equal(otherVerify.verdict, 'red');
+  const running = observe({
+    inventory: miniInventory({ dedicated: ['format-check'] }),
+    jobs: [
+      job('format-check', 'success', [['Format check']]),
+      job('some-check', null, [], { status: 'in_progress' }),
+    ],
+  });
+  assert.equal(running.verdict, 'inconclusive');
+});
+
+test('cli usage carries the enforcing contract and help needs no run', async () => {
+  assert.match(
+    FULL_VERDICT_CLI_USAGE,
+    /--mode enforce --mobile-qualifier 'mobile-full' --extension-qualifier 'extension-full'/
+  );
+  assert.match(FULL_VERDICT_CLI_USAGE, /0 only when the verdict is complete-green/);
+  const chunks = [];
+  const result = await runFullVerdictCli({
+    argv: ['--help'],
+    env: {},
+    stdout: { write: text => chunks.push(text) },
+  });
+  assert.equal(result, null);
+  assert.match(chunks.join(''), /full-verdict-v1/);
+});
+
 test('job log redirect carries no token and the byte cap holds', async () => {
   const seen = [];
   const bigBody = new ReadableStream({
@@ -1168,7 +1238,7 @@ test('job log redirect carries no token and the byte cap holds', async () => {
   assert.ok(!secondHeaders.includes('secret-token'));
   assert.ok(!/authorization/i.test(secondHeaders));
   assert.equal(seen[1].options.redirect, 'error');
-  const httpFetch = async (url, options = {}) => {
+  const httpFetch = async url => {
     if (String(url).includes('api.github.com')) {
       return {
         status: 302,

@@ -4,6 +4,7 @@ import { randomBytes, randomUUID } from 'node:crypto';
 import { TRPCError } from '@trpc/server';
 import { db } from '@kilocode/web-shared/lib/drizzle';
 import { INTEGRATION_STATUS, PLATFORM } from '@/lib/integrations/core/constants';
+import { isValidGitLabProjectPath, isValidGitLabUsername } from '@/lib/integrations/core/schemas';
 import type { Owner, PlatformRepository } from '@/lib/integrations/core/types';
 import {
   platform_access_token_credentials,
@@ -102,6 +103,18 @@ function gitLabOAuthMetadataFields(input: StoreGitLabOAuthIntegrationInput) {
 export async function storeGitLabOAuthIntegration(
   input: StoreGitLabOAuthIntegrationInput
 ): Promise<StoreGitLabOAuthIntegrationResult> {
+  if (!isValidGitLabUsername(input.providerUser.login)) {
+    throw new TRPCError({
+      code: 'BAD_REQUEST',
+      message: 'Invalid GitLab account login',
+    });
+  }
+  const repositories =
+    input.repositories === null
+      ? null
+      : input.repositories.filter(
+          repo => Number.isSafeInteger(repo.id) && isValidGitLabProjectPath(repo.full_name)
+        );
   const [existing] = await db
     .select({
       id: platform_integrations.id,
@@ -263,7 +276,7 @@ export async function storeGitLabOAuthIntegration(
           suspended_at: null,
           suspended_by: null,
           repositories:
-            input.repositories ??
+            repositories ??
             (changedInstance || changedAccount ? null : (currentIntegration?.repositories ?? null)),
           repositories_synced_at: repositoriesSyncedAt,
           updated_at: new Date().toISOString(),
@@ -275,14 +288,12 @@ export async function storeGitLabOAuthIntegration(
         await fenceInstallationWorkGrants(
           tx,
           [integrationId],
-          removedWorkGrantRepositories(
-            currentIntegration?.repositories ?? null,
-            input.repositories
-          ).map(projectId =>
-            buildGitLabPlatformRepositoryId({
-              instanceUrl: input.providerBaseUrl,
-              projectId: Number(projectId),
-            })
+          removedWorkGrantRepositories(currentIntegration?.repositories ?? null, repositories).map(
+            projectId =>
+              buildGitLabPlatformRepositoryId({
+                instanceUrl: input.providerBaseUrl,
+                projectId: Number(projectId),
+              })
           )
         );
       }
@@ -375,7 +386,7 @@ export async function storeGitLabOAuthIntegration(
       scopes: input.scopes,
       repository_access: 'all',
       integration_status: INTEGRATION_STATUS.ACTIVE,
-      repositories: input.repositories,
+      repositories,
       repositories_synced_at: repositoriesSyncedAt,
       metadata,
       installed_at: new Date().toISOString(),

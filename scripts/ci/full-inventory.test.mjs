@@ -1,12 +1,16 @@
 import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
 import { readFileSync } from 'node:fs';
 import test from 'node:test';
+
+import { load } from 'js-yaml';
 
 import { selectGroups } from '../affected-workspaces.mjs';
 import { CLOUD_AGENT_FULL_PARTS, CLOUD_AGENT_FULL_ROWS } from './cloud-agent-plan.mjs';
 import { evaluateFilters, loadFilters } from './match-path-filters.mjs';
 import {
   DB_SUITES,
+  JOB_EXCLUSIONS,
   SPECIAL_SUITES,
   expandWorkspaceRows,
   formatInventoryRecord,
@@ -15,6 +19,7 @@ import {
   missingObligations,
   resolveDeployGateMode,
   runFullInventory,
+  workflowCoverageProblems,
 } from './full-inventory.mjs';
 
 const repoFile = path => readFileSync(new URL(`../../${path}`, import.meta.url), 'utf8');
@@ -38,6 +43,15 @@ test('deploy gate mode rejects an invalid value', () => {
 
 test('deploy gate mode rejects enforce as unimplemented permission', () => {
   assert.throws(() => resolveDeployGateMode('enforce'), /grants no permission/);
+});
+
+test('deploy gate mode rejects hold as unimplemented permission', () => {
+  assert.throws(() => resolveDeployGateMode('hold'), /grants no permission/);
+});
+
+test('deploy gate parser treats OFF as off and rejects SHADOW', () => {
+  assert.equal(resolveDeployGateMode('OFF'), 'off');
+  assert.throws(() => resolveDeployGateMode('SHADOW'), /is invalid/);
 });
 
 test('off produces no record', () => {
@@ -144,6 +158,110 @@ test('special suites match the workspace expansion in ci.yml', () => {
 test('db suites match the test_scripts_db literal in ci.yml', () => {
   const ci = repoFile('.github/workflows/ci.yml');
   assert.ok(ci.includes(`test_scripts_db_suites='${JSON.stringify(DB_SUITES)}'`));
+});
+
+test('validator requires the mobile ssh rust integration check', () => {
+  const inventory = fullInventory({ workspaceRows: fakeRows });
+  inventory.families.dedicated = inventory.families.dedicated.filter(
+    check => check !== 'mobile-ssh-rust-integration'
+  );
+  assert.ok(
+    missingObligations(inventory).includes('dedicated:mobile-ssh-rust-integration')
+  );
+});
+
+test('record reports an unresolved base as invalid', () => {
+  const inventory = runFullInventory({
+    env: { CI_DEPLOY_GATE: 'shadow', BASE_SHA: '' },
+    stdout: { write: () => {} },
+    workspaceRows: fakeRows,
+  });
+  assert.equal(inventory.baseValid, false);
+});
+
+test('record reports a resolved base as valid', () => {
+  const head = execFileSync('git', ['rev-parse', 'HEAD'], { encoding: 'utf8' }).trim();
+  const inventory = runFullInventory({
+    env: { CI_DEPLOY_GATE: 'shadow', BASE_SHA: head },
+    stdout: { write: () => {} },
+    workspaceRows: fakeRows,
+  });
+  assert.equal(inventory.baseValid, true);
+});
+
+test('receipt reuse suppresses the plan without counting as main reuse', () => {
+  const inventory = runFullInventory({
+    env: { CI_DEPLOY_GATE: 'shadow', BASE_SHA: '', SKIP_HEAVY: 'true' },
+    stdout: { write: () => {} },
+    workspaceRows: fakeRows,
+  });
+  assert.equal(inventory.mainReused, false);
+  assert.equal(inventory.planSuppressedByReuse, true);
+});
+
+test('shadow record with the real workspace rows stays under 64 KiB', () => {
+  const writes = [];
+  const inventory = runFullInventory({
+    env: { CI_DEPLOY_GATE: 'shadow', BASE_SHA: '' },
+    stdout: { write: text => writes.push(text) },
+  });
+  assert.ok(inventory.families.workspaces.length > 60);
+  assert.equal(writes.length, 1);
+  assert.ok(writes[0].length < 64 * 1024, `${writes[0].length} bytes`);
+});
+
+const workflowInputs = () => {
+  const ciText = repoFile('.github/workflows/ci.yml');
+  const ciDoc = load(ciText);
+  const specialSuiteNames = [
+    ...new Set([...ciText.matchAll(/\$n == "([^"]+)"/g)].map(match => match[1])),
+  ].filter(name => {
+    const start = ciText.indexOf(`$n == "${name}"`);
+    return ciText.slice(start, ciText.indexOf('elif', start + 1)).includes('suite:"');
+  });
+  const matrixStart = ciText.indexOf('Detect changed workspaces with tests');
+  const matrixBlock = ciText.slice(matrixStart, ciText.indexOf('Compute full inventory', matrixStart));
+  const workspaceExcludes = [
+    ...new Set([...matrixBlock.matchAll(/--exclude ([a-z0-9@/_.-]+)/g)].map(match => match[1])),
+  ];
+  const shards = ciDoc.jobs['test-scripts'].strategy.matrix.shard;
+  return {
+    jobNames: Object.keys(ciDoc.jobs),
+    specialSuiteNames,
+    workspaceExcludes,
+    scriptShards: shards.map(shard => `${shard}/${shards.length}`),
+  };
+};
+
+test('every ci.yml job maps to a family, a dedicated check, or a reasoned exclusion', () => {
+  assert.deepEqual(workflowCoverageProblems(workflowInputs()), []);
+  for (const [job, reason] of Object.entries(JOB_EXCLUSIONS)) {
+    assert.ok(reason.trim().length > 10, `${job} needs an exclusion reason`);
+  }
+});
+
+test('workflow coverage rejects a job with no inventory mapping', () => {
+  const inputs = workflowInputs();
+  inputs.jobNames = [...inputs.jobNames, 'fake-new-job'];
+  assert.ok(
+    workflowCoverageProblems(inputs).some(problem => problem.includes('fake-new-job'))
+  );
+});
+
+test('workflow coverage rejects a special suite split the inventory does not know', () => {
+  const inputs = workflowInputs();
+  inputs.specialSuiteNames = [...inputs.specialSuiteNames, 'new-suite-workspace'];
+  assert.ok(
+    workflowCoverageProblems(inputs).some(problem => problem.includes('new-suite-workspace'))
+  );
+});
+
+test('workflow coverage rejects a removed workspace exclude', () => {
+  const inputs = workflowInputs();
+  inputs.workspaceExcludes = inputs.workspaceExcludes.filter(dir => dir !== 'apps/mobile');
+  assert.ok(
+    workflowCoverageProblems(inputs).some(problem => problem.includes('apps/mobile'))
+  );
 });
 
 test('format record carries family counts', () => {

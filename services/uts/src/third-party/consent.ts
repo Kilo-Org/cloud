@@ -29,11 +29,11 @@ import {
   signInChoices,
   type SignInMethods,
 } from '../signin/flows';
+import { PERSONAL_ORG_VALUE, SERVICE_ACCOUNT_CREATE_VALUE } from '../signin/consent-form';
 import {
   type AppListing,
   type ConsentView,
   type OrganizationPicker,
-  PERSONAL_ORG_VALUE,
   appSignInHref,
   appsPage,
   confirmAppPage,
@@ -86,7 +86,6 @@ const RETRY_ORG_PARAM = 'retry_org';
 const RETRY_SERVICE_ACCOUNT_PARAM = 'retry_sa';
 /** The submitted new Service Account name a review-only retry pre-fills. */
 const RETRY_SERVICE_ACCOUNT_NAME_PARAM = 'retry_sa_name';
-const SERVICE_ACCOUNT_CREATE_VALUE = '__create__';
 const SERVICE_ACCOUNT_NAME_INVISIBLE_RE = /[\s\u200b-\u200f\u2028-\u202f\u2060-\u206f\ufeff]/g;
 
 /** The form's Service Account name rule, shared by submissions and retry pre-fills. */

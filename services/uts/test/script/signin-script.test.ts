@@ -1,3 +1,4 @@
+import { readFileSync } from 'node:fs';
 import { setImmediate } from 'node:timers/promises';
 import { runInNewContext } from 'node:vm';
 import { describe, expect, it, vi } from 'vitest';
@@ -22,6 +23,7 @@ import {
 import { codeEntryPage, linkConfirmPage } from '../../src/signin/email/routes';
 import type * as UtsContracts from '@kilocode/uts-contracts';
 import { TURNSTILE_RESPONSE_FIELD } from '../../src/signin/email/turnstile';
+import { PERSONAL_ORG_VALUE, SERVICE_ACCOUNT_CREATE_VALUE } from '../../src/signin/consent-form';
 import { SIGNIN_SCRIPT_URL, signInScript } from '../../src/signin/script';
 import {
   USER_CODE_ALPHABET,
@@ -4266,5 +4268,46 @@ describe('busy spinner and status tones', () => {
     await page.pageShow();
     expect(page.element('passkey-sign-in').disabled).toBe(false);
     expect(page.element('passkey-sign-in').getAttribute('aria-busy')).toBeNull();
+  });
+});
+
+describe('consent form sentinel single source of truth', () => {
+  it('derives rendered choices and client script from the shared constants', async () => {
+    expect(PERSONAL_ORG_VALUE).toBe('personal');
+    expect(SERVICE_ACCOUNT_CREATE_VALUE).toBe('__create__');
+    const html = await consentPage({
+      clientName: 'Example App',
+      clientId: 'https://app.example/client',
+      lines: [{ scope: 'profile', text: 'Read your profile' }],
+      orgId: null,
+      picker: {
+        organizations: [
+          {
+            id: 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa',
+            name: 'Org A',
+            canManageServiceAccounts: true,
+          },
+        ],
+        selected: null,
+        allowPersonal: true,
+      },
+      allowServiceAccount: true,
+      serviceAccountId: SERVICE_ACCOUNT_CREATE_VALUE,
+      redirectUri: 'https://app.example/callback',
+      rpId: RP_ID,
+      sessionId: '11111111-1111-4111-8111-111111111111',
+      state: 'ask',
+    }).text();
+    expect(html).toContain(`<option value="${PERSONAL_ORG_VALUE}"`);
+    expect(html).toContain(`<option value="${SERVICE_ACCOUNT_CREATE_VALUE}" selected>`);
+    const scriptSource = readFileSync(
+      new URL('../../src/signin/script.ts', import.meta.url).pathname,
+      'utf8'
+    );
+    expect(scriptSource).toContain(
+      "import { PERSONAL_ORG_VALUE, SERVICE_ACCOUNT_CREATE_VALUE } from './consent-form';"
+    );
+    expect(scriptSource).not.toContain('__create__');
+    expect(scriptSource).not.toContain("'personal'");
   });
 });

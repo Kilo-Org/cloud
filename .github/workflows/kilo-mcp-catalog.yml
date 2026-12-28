@@ -98,7 +98,7 @@ jobs:
           fi
           # A multi-commit push can place `before` outside the two-commit
           # checkout; fetch that commit's trees lazily.
-          if ! git rev-parse --verify "${base}^{tree}" > /dev/null 2>&1; then
+          if ! git rev-parse --verify "${base}^{commit}" > /dev/null 2>&1; then
             if ! git fetch --no-tags --filter=blob:none --depth=1 origin "$base" > /dev/null 2>&1; then
               echo "::warning::Could not fetch base commit $base for catalog change detection"
             fi
@@ -656,7 +656,7 @@ jobs:
             *[!0]*) ;;
             *) emit "Push base SHA is all zeros; failing closed and upserting the catalog index." true ;;
           esac
-          if ! git rev-parse --verify "${base}^{commit}" > /dev/null 2>&1; then
+          if ! git rev-parse --verify "${base}^{tree}" > /dev/null 2>&1; then
             git fetch --no-tags --filter=blob:none origin "$base" > /dev/null 2>&1 \
               || emit "Could not fetch push base $base; failing closed and upserting the catalog index." true
             git rev-parse --verify "${base}^{commit}" > /dev/null 2>&1 \

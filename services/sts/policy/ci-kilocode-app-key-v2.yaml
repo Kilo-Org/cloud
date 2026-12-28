@@ -20,6 +20,7 @@ identity:
   refs:
     - refs/heads/v2
   requireRefProtected: true
+  directWorkflow: true
   jobWorkflowRefs:
     - Kilo-Org/kilocode/.github/workflows/kilo-v2.yml@refs/heads/v2
   events:

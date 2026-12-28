@@ -16,6 +16,7 @@ import { DEFAULT_BOT_MODEL } from '@/lib/bot/constants';
 import { isOrganizationModelUpdateAllowed } from '@kilocode/web-shared/lib/organizations/group-policies/model-access/model-access.server';
 import { getUniqueViolationConstraint } from '@/lib/db-errors';
 import { getOwnershipConditions, isOwnedBy } from '@/lib/integrations/core/owner';
+import { withInstallationServerLock } from '@/lib/integrations/oauth/workspace-installation-lock';
 
 // OAuth scopes requested when installing Kilo into a Linear workspace.
 // `app:mentionable` combined with `actor=app` gives us an app-actor install
@@ -34,6 +35,13 @@ const LINEAR_REVOKE_URL = 'https://api.linear.app/oauth/revoke';
 const LINEAR_TOKEN_URL = 'https://api.linear.app/oauth/token';
 
 /**
+ * How long the retirement's token revocation may take before it fails. The
+ * locked section runs one workspace lookup plus this request, keeping its worst
+ * case (`1s + 2s = 3s`) below the installation lock wait (`5s`).
+ */
+export const LINEAR_RETIRE_REVOKE_TIMEOUT_MS = 2_000;
+
+/**
  * Revoke a Linear OAuth access token. This uninstalls the OAuth app from the
  * workspace on Linear's side, so a subsequent reinstall does not show the
  * "already installed" prompt.
@@ -44,7 +52,8 @@ const LINEAR_TOKEN_URL = 'https://api.linear.app/oauth/token';
  */
 export async function revokeLinearToken(
   token: string,
-  tokenTypeHint: 'access_token' | 'refresh_token' = 'access_token'
+  tokenTypeHint: 'access_token' | 'refresh_token' = 'access_token',
+  options: { timeoutMs?: number } = {}
 ): Promise<boolean> {
   try {
     const body = new URLSearchParams({
@@ -56,6 +65,9 @@ export async function revokeLinearToken(
       method: 'POST',
       headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
       body: body.toString(),
+      ...(options.timeoutMs === undefined
+        ? {}
+        : { signal: AbortSignal.timeout(options.timeoutMs) }),
     });
 
     // 200 = revoked. 400/401 typically mean the token was already revoked or
@@ -319,6 +331,30 @@ export async function getInstallationByOrganizationId(
 }
 
 /**
+ * Whether any Linear connection row records `organizationId`. Retirement leaves
+ * a workspace that a connection recorded after the move alone, so delayed
+ * cleanup never removes a newly connected owner's installation or identity
+ * links.
+ */
+async function hasLinearWorkspaceRecord(
+  organizationId: string,
+  database: typeof db | DrizzleTransaction = db
+): Promise<boolean> {
+  const [integration] = await database
+    .select({ id: platform_integrations.id })
+    .from(platform_integrations)
+    .where(
+      and(
+        eq(platform_integrations.platform, PLATFORM.LINEAR),
+        eq(platform_integrations.platform_installation_id, organizationId)
+      )
+    )
+    .limit(1);
+
+  return !!integration;
+}
+
+/**
  * Find a Linear `platform_integrations` row for `organizationId` that belongs to
  * a different Kilo owner. Callers use this before persisting a workspace
  * installation so a workspace owned elsewhere is rejected without writing to
@@ -519,11 +555,19 @@ export async function retirePreviousLinearWorkspace(
   } = {}
 ): Promise<void> {
   try {
-    if (previous.accessToken) {
-      await revokeLinearToken(previous.accessToken);
-    }
-    await options.deleteChatSdkInstallation?.(previous.organizationId);
-    await options.deleteChatSdkIdentityCache?.(previous.organizationId);
+    await withInstallationServerLock(PLATFORM.LINEAR, previous.organizationId, async tx => {
+      if (await hasLinearWorkspaceRecord(previous.organizationId, tx)) {
+        return;
+      }
+
+      if (previous.accessToken) {
+        await revokeLinearToken(previous.accessToken, 'access_token', {
+          timeoutMs: LINEAR_RETIRE_REVOKE_TIMEOUT_MS,
+        });
+      }
+      await options.deleteChatSdkInstallation?.(previous.organizationId);
+      await options.deleteChatSdkIdentityCache?.(previous.organizationId);
+    });
   } catch (error) {
     // The new connection is already committed; this cleanup runs beside it.
     captureException(error, {

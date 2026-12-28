@@ -24,10 +24,16 @@ import { getDefaultAllowedModel } from '@/lib/slack-bot/model-allow-list';
 import {
   exchangeLinearOAuthCode,
   fetchLinearOAuthIdentity,
+  LINEAR_RETIRE_REVOKE_TIMEOUT_MS,
   LinearWorkspaceAlreadyConnectedError,
   retirePreviousLinearWorkspace,
   upsertLinearInstallation,
 } from './linear-service';
+import {
+  INSTALLATION_LOCK_WAIT_MS,
+  INSTALLATION_SERVER_LOCK_STATEMENT_TIMEOUT_MS,
+  withWorkspaceInstallationLock,
+} from '@/lib/integrations/oauth/workspace-installation-lock';
 
 describe('fetchLinearOAuthIdentity', () => {
   beforeEach(() => {
@@ -421,6 +427,181 @@ describe('upsertLinearInstallation', () => {
         deleteChatSdkIdentityCache: async () => undefined,
       }
     );
+  });
+
+  test('retirement leaves a workspace that another owner records alone', async () => {
+    await upsertLinearInstallation({
+      owner: { type: 'user', id: user.id },
+      organizationId: 'workspace-left-by-owner',
+      organizationName: 'Workspace Left By Owner',
+      botUserId: 'bot-1',
+    });
+
+    const { previousWorkspace } = await upsertLinearInstallation(
+      {
+        owner: { type: 'user', id: user.id },
+        organizationId: 'workspace-new-owner-target',
+        organizationName: 'Workspace New Owner Target',
+        botUserId: 'bot-1',
+      },
+      { getChatSdkAccessToken: async () => 'old-token' }
+    );
+    if (!previousWorkspace) throw new Error('expected a replaced workspace');
+
+    await upsertLinearInstallation({
+      owner: { type: 'user', id: otherUser.id },
+      organizationId: 'workspace-left-by-owner',
+      organizationName: 'Workspace Left By Owner',
+      botUserId: 'bot-2',
+    });
+
+    const fetchSpy = jest.fn(async () => new Response(null, { status: 200 }));
+    globalThis.fetch = fetchSpy as unknown as typeof fetch;
+    const deletedInstallations: string[] = [];
+    const deletedIdentityCaches: string[] = [];
+
+    await retirePreviousLinearWorkspace(previousWorkspace, {
+      deleteChatSdkInstallation: async id => {
+        deletedInstallations.push(id);
+      },
+      deleteChatSdkIdentityCache: async id => {
+        deletedIdentityCaches.push(id);
+      },
+    });
+
+    expect(fetchSpy).not.toHaveBeenCalled();
+    expect(deletedInstallations).toEqual([]);
+    expect(deletedIdentityCaches).toEqual([]);
+    const [row] = await db
+      .select()
+      .from(platform_integrations)
+      .where(
+        and(
+          eq(platform_integrations.platform, PLATFORM.LINEAR),
+          eq(platform_integrations.owned_by_user_id, otherUser.id)
+        )
+      );
+    expect(row?.platform_installation_id).toBe('workspace-left-by-owner');
+    expect(row?.integration_status).toBe(INTEGRATION_STATUS.ACTIVE);
+  });
+
+  test('retirement leaves a workspace that its previous owner reconnected alone', async () => {
+    await upsertLinearInstallation({
+      owner: { type: 'user', id: user.id },
+      organizationId: 'workspace-reconnected',
+      organizationName: 'Workspace Reconnected',
+      botUserId: 'bot-1',
+    });
+
+    const { previousWorkspace } = await upsertLinearInstallation(
+      {
+        owner: { type: 'user', id: user.id },
+        organizationId: 'workspace-temporary',
+        organizationName: 'Workspace Temporary',
+        botUserId: 'bot-1',
+      },
+      { getChatSdkAccessToken: async () => 'old-token' }
+    );
+    if (!previousWorkspace) throw new Error('expected a replaced workspace');
+
+    await upsertLinearInstallation({
+      owner: { type: 'user', id: user.id },
+      organizationId: 'workspace-reconnected',
+      organizationName: 'Workspace Reconnected',
+      botUserId: 'bot-1',
+    });
+
+    const fetchSpy = jest.fn(async () => new Response(null, { status: 200 }));
+    globalThis.fetch = fetchSpy as unknown as typeof fetch;
+    const deletedInstallations: string[] = [];
+
+    await retirePreviousLinearWorkspace(previousWorkspace, {
+      deleteChatSdkInstallation: async id => {
+        deletedInstallations.push(id);
+      },
+      deleteChatSdkIdentityCache: async () => undefined,
+    });
+
+    expect(fetchSpy).not.toHaveBeenCalled();
+    expect(deletedInstallations).toEqual([]);
+  });
+
+  test('retirement holds the workspace lock until cleanup finishes', async () => {
+    const workspaceId = `workspace-lock-${crypto.randomUUID()}`;
+    let signalCleanupEntered!: () => void;
+    const cleanupEntered = new Promise<void>(resolve => {
+      signalCleanupEntered = resolve;
+    });
+    let releaseCleanup!: () => void;
+    const cleanupGate = new Promise<void>(resolve => {
+      releaseCleanup = resolve;
+    });
+
+    const retirement = retirePreviousLinearWorkspace(
+      { organizationId: workspaceId, accessToken: null },
+      {
+        deleteChatSdkInstallation: async () => {
+          signalCleanupEntered();
+          await cleanupGate;
+        },
+        deleteChatSdkIdentityCache: async () => undefined,
+      }
+    );
+
+    await cleanupEntered;
+
+    let connectEntered = false;
+    const connect = withWorkspaceInstallationLock(
+      PLATFORM.LINEAR,
+      { type: 'user', id: otherUser.id },
+      workspaceId,
+      async tx => {
+        connectEntered = true;
+        return await upsertLinearInstallation(
+          {
+            owner: { type: 'user', id: otherUser.id },
+            organizationId: workspaceId,
+            organizationName: 'Workspace Locked',
+            botUserId: 'bot-2',
+          },
+          {},
+          tx
+        );
+      }
+    );
+
+    await new Promise(resolve => setTimeout(resolve, 100));
+    const enteredWhileLocked = connectEntered;
+
+    releaseCleanup();
+    await retirement;
+    const { integration } = await connect;
+
+    expect(enteredWhileLocked).toBe(false);
+    expect(connectEntered).toBe(true);
+    expect(integration.platform_installation_id).toBe(workspaceId);
+    expect(integration.integration_status).toBe(INTEGRATION_STATUS.ACTIVE);
+  });
+
+  test('retirement bounds token revocation below the workspace lock wait', async () => {
+    const timeoutSpy = jest.spyOn(AbortSignal, 'timeout');
+    const fetchSpy = jest.fn(
+      async (_input: string | URL | Request, _init?: RequestInit): Promise<Response> =>
+        new Response(null, { status: 200 })
+    );
+    globalThis.fetch = fetchSpy as unknown as typeof fetch;
+
+    await retirePreviousLinearWorkspace({
+      organizationId: `workspace-revoke-${crypto.randomUUID()}`,
+      accessToken: 'old-token',
+    });
+
+    expect(timeoutSpy).toHaveBeenCalledWith(LINEAR_RETIRE_REVOKE_TIMEOUT_MS);
+    expect(fetchSpy.mock.calls[0]?.[1]?.signal).toBe(timeoutSpy.mock.results[0]?.value);
+    expect(
+      INSTALLATION_SERVER_LOCK_STATEMENT_TIMEOUT_MS + LINEAR_RETIRE_REVOKE_TIMEOUT_MS
+    ).toBeLessThan(INSTALLATION_LOCK_WAIT_MS);
+    timeoutSpy.mockRestore();
   });
 
   test('reinstalling onto the same workspace reports no replaced workspace', async () => {

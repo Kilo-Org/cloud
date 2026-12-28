@@ -105,6 +105,7 @@ import {
   getSessionMessagesPageInputSchema,
   CLI_SESSION_VERSION_BY_RUNTIME_HARNESS,
   isControlPlaneSessionId,
+  workspaceAnchorSessionId,
   hostedWorkspacePullRequestRefreshFailureCause as failureCause,
   hostedWorkspacePullRequestRefreshFailureReason as failureReason,
   sessionTitleSchema,
@@ -656,10 +657,6 @@ const WorktreeInputSchema = z.object({
   worktreeId: cloudAgentWorktreeIdSchema,
   organizationId: z.uuid().nullable(),
 });
-
-function workspaceAnchorSessionId(worktreeId: string): string {
-  return `workspace_${worktreeId.slice('worktree_'.length)}`;
-}
 
 const WorktreeDetailsInputSchema = z.object({
   worktreeIds: z
@@ -2512,6 +2509,7 @@ export const cliSessionsV2Router = createTRPCRouter({
     await assertWorktreeScope(ctx, input.organizationId);
 
     const anchorSessionId = workspaceAnchorSessionId(input.worktreeId);
+    if (!anchorSessionId) return null;
     const organizationCondition =
       input.organizationId === null
         ? isNull(cli_sessions_v2.organization_id)

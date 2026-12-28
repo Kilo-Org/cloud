@@ -6,6 +6,8 @@ import {
   operation_ledgers,
 } from '@kilocode/db/schema';
 import {
+  WORKSPACE_SESSION_ID_PREFIX,
+  WORKTREE_ID_PREFIX,
   appendWorktreeSessionManifestEntries,
   parseWorktreeSessionManifest,
   cloudAgentWorktreeIdSchema,
@@ -48,8 +50,7 @@ import { validatedRootManifestEntries } from './worktree-session-manifest';
 // Matches `workspace_${z.uuid()}` with the same RFC 9562, nil, and max UUID
 // grammar as `z.uuid()`, so the list semi-join agrees with
 // `workspaceSessionIdSchema.safeParse`.
-const WORKSPACE_SESSION_ID_SQL_PATTERN =
-  '^workspace_(?:[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$';
+const WORKSPACE_SESSION_ID_SQL_PATTERN = `^${WORKSPACE_SESSION_ID_PREFIX}(?:[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$`;
 
 const folderInputSchema = z.object({ folderId: uuidSchema });
 const folderOutputSchema = z.object({
@@ -793,7 +794,8 @@ export const workspaceFoldersRouter = createTRPCRouter({
       if (groupedWorktreeId === null && input.folderId === null) return { success: true };
 
       const worktreeId =
-        groupedWorktreeId ?? `worktree_${input.sessionId.slice('workspace_'.length)}`;
+        groupedWorktreeId ??
+        `${WORKTREE_ID_PREFIX}${input.sessionId.slice(WORKSPACE_SESSION_ID_PREFIX.length)}`;
       let sessionManifest: WorktreeSessionManifestEntry[] | undefined;
       if (groupedWorktreeId) {
         await lockMovableWorktree(ctx.sidebarDb, ctx.sidebarScope, groupedWorktreeId);

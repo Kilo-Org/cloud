@@ -561,18 +561,18 @@ export function ModelsTab({
             {scope === 'organization' && (
               <p>
                 {newModelsDisabledByDefault
-                  ? 'New models are disabled by default, as set on the Advanced policies tab.'
-                  : 'New models from enabled providers are enabled by default.'}{' '}
-                A group policy in &quot;Specific models and providers&quot; mode gives its own
-                members the models and providers it selects.
+                  ? 'New models stay disabled until an admin enables them. This is set in Advanced policies.'
+                  : 'New models from enabled providers are enabled automatically.'}{' '}
+                Group policies can also give their members access to other models and providers.
               </p>
             )}
             <ListPrivacyDescription list="models" />
             {showRegions && (
               <p>
                 <strong className="text-foreground font-medium">Regions:</strong> where at least one
-                enabled provider can keep inference for requests paid with Kilo credits. A dash
-                means none is reported. Requests with your own key ignore the inference region.
+                enabled provider can process requests paid with Kilo credits. A dash means none is
+                reported. The inference region setting does not apply to requests with your own API
+                key.
               </p>
             )}
           </PolicyExplanation>
@@ -643,7 +643,7 @@ export function ModelsTab({
                       If you set the inference region to{' '}
                       {ORGANIZATION_DATA_REGION_NAMES[excludedRegion]}, requests to these models
                       paid with Kilo credits are blocked automatically. You do not need to disable
-                      the models here.
+                      them here.
                     </p>
                   )}
                 </div>
@@ -776,7 +776,7 @@ export function ModelsTab({
 
           {!canEdit ? (
             <div className="text-muted-foreground text-sm">
-              Only organization owners can edit model access.
+              Only organization owners and admins can change model access.
             </div>
           ) : null}
         </LockableContainer>

@@ -154,9 +154,7 @@ async function saveAndCaptureInput(page: Page): Promise<Record<string, unknown>>
   await page.getByRole('button', { name: 'Save Changes' }).click();
   const request = await requestPromise;
   expect((await responsePromise).ok()).toBe(true);
-  await expect(
-    page.getByText('Success! The providers and models have been updated for your organization.')
-  ).toBeVisible();
+  await expect(page.getByText('Model and provider access saved')).toBeVisible();
   return batchedInputSchema.parse(request.postDataJSON())['0'];
 }
 
@@ -290,13 +288,13 @@ test.describe('organization model allow list', () => {
       try {
         await expect(save).toBeDisabled();
         await expect(modelCheckbox(page, modelB)).toBeDisabled();
-        await expect(page.getByText('Only organization owners can edit model access.')).toHaveCount(
-          0
-        );
+        await expect(
+          page.getByText('Only organization owners and admins can change model access.')
+        ).toHaveCount(0);
         await page.getByRole('tab', { name: 'Providers' }).click();
         await expect(providerCheckbox(page, providerAlpha)).toBeDisabled();
         await expect(
-          page.getByText('Only organization owners can edit provider access.')
+          page.getByText('Only organization owners and admins can change provider access.')
         ).toHaveCount(0);
       } finally {
         release.resolve();
@@ -384,7 +382,9 @@ test.describe('organization model allow list', () => {
         .getByRole('button', { name: 'View provider details' })
         .click();
       const dialog = page.getByRole('dialog');
-      await expect(dialog.getByText('Enables on the next sync or model save.')).toBeVisible();
+      await expect(
+        dialog.getByText('Will be enabled automatically, or when you next save model changes.')
+      ).toBeVisible();
       await dialog.getByRole('button', { name: 'Keep disabled' }).click();
       await page.keyboard.press('Escape');
       expect((await saveAndCaptureInput(page)).model_changes).toEqual({

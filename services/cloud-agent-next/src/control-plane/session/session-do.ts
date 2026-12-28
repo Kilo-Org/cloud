@@ -4059,7 +4059,7 @@ export class SandboxSessionV2 extends DurableObject<Env> {
   }
 
   private envelopeKeys(): EnvelopeKeys {
-    return cloudAgentEnvelopeKeys(this.env, 'cloud-agent-env', { allowLegacyDoSnapshot: true });
+    return cloudAgentEnvelopeKeys(this.env, 'cloud-agent-env');
   }
 
   private async unsealAuthorization(

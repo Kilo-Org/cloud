@@ -1955,7 +1955,7 @@ export async function prepareSessionCredentials(input: {
   ) {
     invalidCredentials();
   }
-  const keys = cloudAgentEnvelopeKeys(env, 'cloud-agent-env', { allowLegacyDoSnapshot: true });
+  const keys = cloudAgentEnvelopeKeys(env, 'cloud-agent-env');
   const payload = buildSessionAttachPayload(
     metadata,
     undefined,

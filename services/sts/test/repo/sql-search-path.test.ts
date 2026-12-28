@@ -317,6 +317,46 @@ describe('operator SQL search_path pins', () => {
     );
   });
 
+  it('setup-lease-issuer-app.sql excludes every protected browser and session table before granting', () => {
+    const sql = readFileSync(join(serviceRoot, 'sql', 'setup-lease-issuer-app.sql'), 'utf8');
+    const start = sql.indexOf('CREATE OR REPLACE FUNCTION kilo_mig_lease.create_operator_lease(');
+    expect(start).toBeGreaterThanOrEqual(0);
+    const end = sql.indexOf('$$;', start);
+    expect(end).toBeGreaterThan(start);
+    const body = sql.slice(start, end);
+
+    const arrayMatch = /excluded_tables\s+constant\s+text\[\]\s*:=\s*ARRAY\[([\s\S]*?)\]/i.exec(
+      body
+    );
+    expect(arrayMatch).not.toBeNull();
+    const excluded = [...(arrayMatch?.[1] ?? '').matchAll(/'([^']+)'/g)].map(match => match[1]);
+    expect(new Set(excluded).size).toBe(excluded.length);
+
+    const protectedSql = readFileSync(
+      join(serviceRoot, 'sql', 'browser-acl/browser-protected-relations.sql'),
+      'utf8'
+    );
+    const protectedRelations = [...protectedSql.matchAll(/\('public',\s*'([^']+)'\)/g)].map(
+      match => match[1]
+    );
+    const protectedTables = protectedRelations.filter(name => name !== 'microdollar_usage_view');
+    expect(protectedTables.length).toBeGreaterThanOrEqual(5);
+    expect(excluded).toEqual(
+      expect.arrayContaining([...protectedTables, 'uts_guided_subject_reservations'])
+    );
+
+    const guardAt = body.indexOf('FROM pg_catalog.pg_class c');
+    const createRoleAt = body.indexOf('CREATE ROLE %I NOLOGIN');
+    expect(guardAt).toBeGreaterThanOrEqual(0);
+    expect(createRoleAt).toBeGreaterThan(guardAt);
+    const guard = body.slice(guardAt, createRoleAt);
+    expect(guard).toContain("pg_catalog.starts_with(c.relname, 'web_session_')");
+    expect(guard).toContain("c.relkind IN ('r', 'p')");
+    expect(guard).toContain('c.relname <> ALL (excluded_tables)');
+    expect(guard).toMatch(/IF\s+unclassified\s+IS\s+NOT\s+NULL\s+THEN/);
+    expect(body).toContain('c.relname <> ALL (excluded_tables)');
+  });
+
   it.each([
     'harden-runtime-db-roles.sql',
     'setup-internal-read-proxy.sql',

@@ -923,6 +923,15 @@ DECLARE
   granted_inherit boolean := false;
   granted_standalone boolean := false;
   had_self_grant boolean;
+  excluded_tables constant text[] := ARRAY[
+    'web_browser_authorities',
+    'web_browser_continuations',
+    'play_integrity_decode_budget',
+    'web_session_revoked_sessions',
+    'web_session_signout_attempts',
+    'uts_guided_subject_reservations'
+  ];
+  unclassified text;
 BEGIN
   IF session_user NOT IN ('kilo_lease_issuer', 'postgres') THEN
     RAISE EXCEPTION 'unauthorized caller for kilo_mig_lease.create_operator_lease';
@@ -956,6 +965,22 @@ BEGIN
 
   SELECT target, migration_role INTO STRICT cfg FROM kilo_mig_lease.config WHERE id = 1;
   mig_role := cfg.migration_role::text;
+
+  -- Refuse to provision an operator lease when a protected web_browser_/web_session_ table in
+  -- `public` is not classified here. New protected relations must be added to `excluded_tables`
+  -- before any lease can be issued, so an omission fails closed instead of granting access.
+  SELECT pg_catalog.string_agg(c.relname, ', ' ORDER BY c.relname)
+  INTO unclassified
+  FROM pg_catalog.pg_class c
+  JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
+  WHERE n.nspname = 'public'
+    AND c.relkind IN ('r', 'p')
+    AND (pg_catalog.starts_with(c.relname, 'web_browser_')
+      OR pg_catalog.starts_with(c.relname, 'web_session_'))
+    AND c.relname <> ALL (excluded_tables);
+  IF unclassified IS NOT NULL THEN
+    RAISE EXCEPTION 'unclassified protected table(s) in public: %', unclassified;
+  END IF;
 
   -- The login stays NOLOGIN until the last statement, so an error anywhere below leaves nothing
   -- that can connect. It is NEVER granted to `kilo_lease_issuer`.
@@ -1001,11 +1026,7 @@ BEGIN
     JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
     WHERE n.nspname = 'public'
       AND c.relkind IN ('r', 'p')
-      AND c.relname <> ALL (ARRAY[
-        'web_browser_authorities',
-        'web_browser_continuations',
-        'uts_guided_subject_reservations'
-      ])
+      AND c.relname <> ALL (excluded_tables)
     ORDER BY c.oid
   LOOP
     IF access_mode = 'readonly' THEN

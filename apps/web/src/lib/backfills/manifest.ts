@@ -19,7 +19,8 @@ export const BACKFILL_MANIFEST = {
     endpoint: '/admin/api/backfills/normalized-email',
     countField: 'missing',
     title: 'Normalized email',
-    description: 'Lowercase addresses, strip + aliases and remove dots from Gmail usernames.',
+    description:
+      'Lowercase addresses, strip + aliases, remove Gmail dots, and canonicalize IDN domains.',
     doneLabel: 'All filled',
     actionLabel: 'Run batch',
     remainingLabel: 'missing',

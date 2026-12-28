@@ -8,7 +8,11 @@ import {
   platform_bot_grants,
   user_auth_provider,
 } from '@kilocode/db/schema';
-import { getDeliveredEmailAddress, normalizeEmail } from '@kilocode/web-shared/lib/email-address';
+import {
+  emailDomainVariants,
+  getDeliveredEmailAddress,
+  normalizeEmail,
+} from '@kilocode/web-shared/lib/email-address';
 import { isGmailEmailDomain } from '@kilocode/uts-contracts';
 import type { AuthProviderId } from '@kilocode/db/schema-types';
 import type { DrizzleTransaction } from '@kilocode/web-shared/lib/drizzle';
@@ -171,7 +175,7 @@ export async function resetAccountToMagicLink(
     const accountDomain = normalizedAccountEmail.slice(normalizedAccountEmail.lastIndexOf('@') + 1);
     const candidateDomains = isGmailEmailDomain(accountDomain)
       ? ['gmail.com', 'googlemail.com']
-      : [accountDomain];
+      : emailDomainVariants(accountDomain);
     const candidates = await tx
       .select({ token_hash: magic_link_tokens.token_hash, email: magic_link_tokens.email })
       .from(magic_link_tokens)

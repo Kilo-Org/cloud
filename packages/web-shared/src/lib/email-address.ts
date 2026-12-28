@@ -1,7 +1,17 @@
 import {
   canonicalizeEmailDomain,
+  emailAddressVariants,
+  emailDomainVariants,
   normalizeEmail as normalizeCanonicalEmail,
+  normalizedEmailVariants,
 } from '@kilocode/uts-contracts';
+
+export {
+  canonicalizeEmailDomain,
+  emailAddressVariants,
+  emailDomainVariants,
+  normalizedEmailVariants,
+};
 
 /**
  * Splits an address at its last `@` into the local part and the domain. An

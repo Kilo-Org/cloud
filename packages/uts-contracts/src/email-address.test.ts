@@ -1,5 +1,12 @@
 import { describe, expect, it } from 'vitest';
-import { canonicalizeEmailDomain, isGmailEmailDomain, normalizeEmail } from './email-address';
+import {
+  canonicalizeEmailDomain,
+  emailAddressVariants,
+  emailDomainVariants,
+  isGmailEmailDomain,
+  normalizeEmail,
+  normalizedEmailVariants,
+} from './email-address';
 
 const address = (local: string, domain: string) => `${local}@${domain}`;
 const shorthandIpv4 = ['127', '1'].join('.');
@@ -27,8 +34,36 @@ describe('canonicalizeEmailDomain', () => {
     ['münchen.example#hash', 'münchen.example#hash'],
     ['münchen%2eexample', 'münchen%2eexample'],
     ['xn--a.com', 'xn--a.com'],
+    ['münchen.example\u0000', 'münchen.example\u0000'],
+    ['münchen.example\u0007', 'münchen.example\u0007'],
+    ['münchen.example\u001f', 'münchen.example\u001f'],
+    ['\u0001münchen.example', '\u0001münchen.example'],
+    ['münchen\u000b.example', 'münchen\u000b.example'],
   ])('%j -> %j', (domain, expected) => {
     expect(canonicalizeEmailDomain(domain)).toBe(expected);
+  });
+});
+
+describe('domain and address lookup variants', () => {
+  it.each([
+    ['xn--mnchen-3ya.example', 'münchen.example'],
+    ['münchen.example', 'xn--mnchen-3ya.example'],
+    ['example.com', 'example.com'],
+  ])('includes both forms for %j', (domain, counterpart) => {
+    expect(emailDomainVariants(domain)).toEqual(expect.arrayContaining([domain, counterpart]));
+  });
+
+  it('normalizes stored address spellings in both domain forms', () => {
+    const variants = normalizedEmailVariants('First.Last+tag@xn--mnchen-3ya.example');
+    expect(variants).toEqual(
+      expect.arrayContaining(['first.last@xn--mnchen-3ya.example', 'first.last@münchen.example'])
+    );
+    expect(emailAddressVariants('First.Last+tag@xn--mnchen-3ya.example')).toEqual(
+      expect.arrayContaining([
+        'first.last+tag@xn--mnchen-3ya.example',
+        'first.last+tag@münchen.example',
+      ])
+    );
   });
 });
 

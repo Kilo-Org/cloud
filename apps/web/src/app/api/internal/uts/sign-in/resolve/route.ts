@@ -66,9 +66,10 @@ import {
 import { isEmailBlacklisted } from '@kilocode/web-shared/lib/blacklist-domains-config';
 import { db, type DrizzleConnection } from '@kilocode/web-shared/lib/drizzle';
 import {
+  emailAddressVariants,
   getDeliveredEmailAddress,
   getLowerDomainFromEmail,
-  normalizeEmail,
+  normalizedEmailVariants,
 } from '@kilocode/web-shared/lib/email-address';
 import {
   addSsoUserToOrganization,
@@ -141,8 +142,8 @@ const PROVIDER_OBSERVED_AT_HEADER = UTS_PROVIDER_OBSERVED_AT_HEADER;
 
 function primaryMailboxIndex(email: string) {
   return or(
-    eq(sql`lower(${users.google_user_email})`, email),
-    eq(users.normalized_email, normalizeEmail(email))
+    inArray(sql`lower(${users.google_user_email})`, emailAddressVariants(email)),
+    inArray(users.normalized_email, normalizedEmailVariants(email))
   );
 }
 

@@ -1,5 +1,6 @@
 import { emptyUnconfirmedDeviceClosures } from '@/lib/auth/device-session-realtime';
 import { adminProcedure, createTRPCRouter } from '@kilocode/web-shared/lib/trpc/init';
+import { canonicalizeEmailDomain } from '@kilocode/web-shared/lib/email-address';
 import { getRedisClient } from '@kilocode/web-shared/lib/redis';
 import {
   BlacklistDomainsInputSchema,
@@ -105,7 +106,7 @@ export const adminBlacklistDomainsRouter = createTRPCRouter({
     .input(AdminBlacklistDomainsInputSchema)
     .mutation(async ({ input, ctx }) => {
       const normalizedDomains = [
-        ...new Set(input.domains.map(d => d.toLowerCase().trim()).filter(Boolean)),
+        ...new Set(input.domains.map(d => canonicalizeEmailDomain(d.trim())).filter(Boolean)),
       ];
 
       let saved;
@@ -133,7 +134,9 @@ export const adminBlacklistDomainsRouter = createTRPCRouter({
               message: 'Blacklist changed. Reload the complete list before saving.',
             });
           }
-          const previousDomains = new Set(previous.domains);
+          const previousDomains = new Set(
+            previous.domains.map(domain => canonicalizeEmailDomain(domain.trim()))
+          );
           const addedDomains = normalizedDomains.filter(domain => !previousDomains.has(domain));
           const settings = {
             blocked_signup_tlds: normalizeSignupTlds(
@@ -267,6 +270,9 @@ export const adminBlacklistDomainsRouter = createTRPCRouter({
 // blacklist entry matches a domain when the domain equals it or is a
 // subdomain of it.
 export function isDomainOnBlacklist(domain: string, normalizedBlacklist: string[]): boolean {
-  const lower = domain.toLowerCase();
-  return normalizedBlacklist.some(entry => lower === entry || lower.endsWith('.' + entry));
+  const lowered = canonicalizeEmailDomain(domain.trim());
+  return normalizedBlacklist.some(entry => {
+    const canonicalEntry = canonicalizeEmailDomain(entry.trim());
+    return lowered === canonicalEntry || lowered.endsWith(`.${canonicalEntry}`);
+  });
 }

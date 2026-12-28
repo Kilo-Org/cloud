@@ -14,6 +14,11 @@ import {
 import { getUniqueViolationConstraint } from '@/lib/db-errors';
 import { logImpactReferralDebug } from '@/lib/impact/debug';
 import {
+  canonicalizeEmailDomain,
+  emailAddressVariants,
+  normalizedEmailVariants,
+} from '@kilocode/web-shared/lib/email-address';
+import {
   redactLandingPathForLogs,
   type ParsedImpactAffiliateTouch,
   type ParsedImpactReferralTouch,
@@ -95,7 +100,27 @@ function isImpactAdvocateRegisterParticipantPayload(
 }
 
 export function hashNormalizedEmailForDeletionTombstone(normalizedEmail: string): string {
-  return createHash('sha256').update(normalizedEmail.trim().toLowerCase(), 'utf8').digest('hex');
+  const trimmed = normalizedEmail.trim().toLowerCase();
+  const at = trimmed.lastIndexOf('@');
+  const value =
+    at === -1
+      ? trimmed
+      : `${trimmed.slice(0, at)}@${canonicalizeEmailDomain(trimmed.slice(at + 1))}`;
+  return createHash('sha256').update(value, 'utf8').digest('hex');
+}
+
+/** All tombstone hashes a stored address may have under either domain spelling. */
+export function deletionEmailTombstoneHashes(email: string): string[] {
+  const hashes = new Set<string>();
+  for (const candidate of [
+    email,
+    ...emailAddressVariants(email),
+    ...normalizedEmailVariants(email),
+  ]) {
+    hashes.add(createHash('sha256').update(candidate.trim().toLowerCase(), 'utf8').digest('hex'));
+    hashes.add(hashNormalizedEmailForDeletionTombstone(candidate));
+  }
+  return [...hashes];
 }
 
 export async function recordImpactAffiliateTouch(params: {

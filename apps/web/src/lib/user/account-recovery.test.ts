@@ -449,6 +449,28 @@ it('retires mixed-case and unowned +tag tokens but preserves a token for a disti
   ]);
 });
 
+it('retires a magic-link token stored under the Unicode domain spelling', async () => {
+  const user = await insertTestUser({
+    google_user_email: 'user@xn--mnchen-3ya.example',
+  });
+  const futureDate = new Date(Date.now() + 1000 * 60 * 60).toISOString();
+  await db.insert(magic_link_tokens).values({
+    token_hash: 'unicode-domain-link',
+    email: 'user@münchen.example',
+    expires_at: futureDate,
+    purpose: 'magic_link',
+  });
+
+  await expect(resetAccountToMagicLink(user.id)).resolves.not.toBeNull();
+
+  expect(
+    await db
+      .select({ token_hash: magic_link_tokens.token_hash })
+      .from(magic_link_tokens)
+      .where(eq(magic_link_tokens.token_hash, 'unicode-domain-link'))
+  ).toEqual([]);
+});
+
 it('deletes claimed pending links so a pre-reset claim cannot reattach a provider', async () => {
   const user = await insertTestUser();
   const { pendingLink } = await createPendingLink({

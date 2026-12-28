@@ -6,6 +6,7 @@ import {
 } from '@/lib/auth/device-session-realtime';
 import { db } from '@kilocode/web-shared/lib/drizzle';
 import { kilocode_users } from '@kilocode/db';
+import { canonicalizeEmailDomain } from '@kilocode/web-shared/lib/email-address';
 import { and, eq, isNull, or, sql, type SQL } from 'drizzle-orm';
 import { emailHostSql, hasLocalPartSql } from '@/lib/abuse/blacklist-domain-stats';
 import {
@@ -25,21 +26,31 @@ export type BlacklistedEmailHost = {
   count: number;
 };
 
+function emailDomainMatchesCanonicalBlacklist(
+  domain: string,
+  blacklistedDomains: ReadonlySet<string>
+): boolean {
+  const labels = canonicalizeEmailDomain(domain.trim()).split('.');
+  for (let i = 0; i < labels.length; i++) {
+    if (blacklistedDomains.has(labels.slice(i).join('.'))) return true;
+  }
+  return false;
+}
+
 /**
  * Matches one email domain against blacklist entries. An entry matches the
  * domain itself or any of its parent domains, so blocking `example.com` also
  * matches `sub.example.com` while `notexample.com` stays unmatched. Domains
- * are compared on label boundaries, never as raw string suffixes.
+ * are compared on canonical label boundaries, never as raw string suffixes.
  */
 export function emailDomainMatchesBlacklist(
   domain: string,
   blacklistedDomains: ReadonlySet<string>
 ): boolean {
-  const labels = domain.toLowerCase().split('.');
-  for (let i = 0; i < labels.length; i++) {
-    if (blacklistedDomains.has(labels.slice(i).join('.'))) return true;
-  }
-  return false;
+  const canonicalBlacklist = new Set(
+    [...blacklistedDomains].map(entry => canonicalizeEmailDomain(entry.trim())).filter(Boolean)
+  );
+  return emailDomainMatchesCanonicalBlacklist(domain, canonicalBlacklist);
 }
 
 /**
@@ -59,7 +70,9 @@ export async function findBlacklistedEmailHosts(
   domains: string[],
   fromDb: Pick<typeof db, 'select'> = db
 ): Promise<BlacklistedEmailHost[]> {
-  const blacklist = new Set(domains.map(domain => domain.toLowerCase().trim()).filter(Boolean));
+  const blacklist = new Set(
+    domains.map(domain => canonicalizeEmailDomain(domain.trim())).filter(Boolean)
+  );
   if (blacklist.size === 0) return [];
 
   const rows = await fromDb
@@ -72,7 +85,7 @@ export async function findBlacklistedEmailHosts(
     .where(and(unblockedUserCondition, blockableUserCondition(), hasLocalPartSql))
     .groupBy(emailHostSql, kilocode_users.email_domain);
 
-  return rows.filter(row => emailDomainMatchesBlacklist(row.email_host, blacklist));
+  return rows.filter(row => emailDomainMatchesCanonicalBlacklist(row.email_host, blacklist));
 }
 
 /**

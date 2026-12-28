@@ -1,5 +1,6 @@
 import type { DrizzleClient } from '@kilocode/db/client';
 import { kilocode_users } from '@kilocode/db/schema';
+import { canonicalizeEmailDomain } from '@kilocode/web-shared/lib/email-address';
 import { emailDomainSuffixes } from '@kilocode/worker-utils/account-access';
 import { count, sql } from 'drizzle-orm';
 
@@ -68,7 +69,12 @@ export function computeBlacklistStats(
   emailHostCounts: readonly EmailHostCount[],
   limit?: number
 ): BlacklistStats {
-  const lookup = new Set(blacklistedDomains.map(domain => domain.toLowerCase()));
+  const canonicalDomains = [
+    ...new Set(
+      blacklistedDomains.map(domain => canonicalizeEmailDomain(domain.trim())).filter(Boolean)
+    ),
+  ];
+  const lookup = new Set(canonicalDomains);
   const counts = new Map<string, number>();
 
   for (const row of emailHostCounts) {
@@ -88,7 +94,7 @@ export function computeBlacklistStats(
 
   const domainCounts = blacklistedDomains.map(domain => ({
     domain,
-    blockedCount: counts.get(domain.toLowerCase()) ?? 0,
+    blockedCount: counts.get(canonicalizeEmailDomain(domain.trim())) ?? 0,
   }));
 
   domainCounts.sort((a, b) => b.blockedCount - a.blockedCount);
@@ -96,6 +102,6 @@ export function computeBlacklistStats(
   return {
     domains: limit === undefined ? domainCounts : domainCounts.slice(0, limit),
     totalDomains: blacklistedDomains.length,
-    totalBlockedUsers: domainCounts.reduce((sum, d) => sum + d.blockedCount, 0),
+    totalBlockedUsers: canonicalDomains.reduce((sum, domain) => sum + (counts.get(domain) ?? 0), 0),
   };
 }

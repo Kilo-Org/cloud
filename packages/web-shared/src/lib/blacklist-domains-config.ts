@@ -4,6 +4,7 @@ import { captureException } from '@sentry/nextjs';
 import { asc } from 'drizzle-orm';
 import { blacklisted_domains, blacklisted_domains_settings } from '@kilocode/db/schema';
 import { createEmailDomainBlacklistCache } from '@kilocode/worker-utils/account-access';
+import { canonicalizeEmailDomain } from '@kilocode/web-shared/lib/email-address';
 import { db } from '@kilocode/web-shared/lib/drizzle';
 import { getEnvVariable } from '@kilocode/web-shared/lib/dotenvx';
 import { errorExceptInTest } from '@kilocode/web-shared/lib/utils.server';
@@ -173,5 +174,5 @@ export async function listBlacklistedDomains(
     .select({ domain: blacklisted_domains.domain })
     .from(blacklisted_domains)
     .orderBy(asc(blacklisted_domains.domain));
-  return rows.map(row => row.domain);
+  return [...new Set(rows.map(row => canonicalizeEmailDomain(row.domain.trim())))];
 }

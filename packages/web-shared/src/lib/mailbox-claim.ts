@@ -1,7 +1,11 @@
 import { kilocode_users } from '@kilocode/db/schema';
 import type { DrizzleTransaction } from '@kilocode/web-shared/lib/drizzle';
-import { normalizeEmail } from '@kilocode/web-shared/lib/email-address';
-import { and, eq, inArray, isNull, ne, sql } from 'drizzle-orm';
+import {
+  emailAddressVariants,
+  normalizeEmail,
+  normalizedEmailVariants,
+} from '@kilocode/web-shared/lib/email-address';
+import { and, inArray, isNull, ne, sql } from 'drizzle-orm';
 import type { AnyColumn, SQL } from 'drizzle-orm';
 
 type PrimaryMailboxColumns = {
@@ -27,9 +31,13 @@ export function primaryMailboxMatch(
   table: PrimaryMailboxColumns = kilocode_users,
   normalizedEmail: string = normalizeEmail(email)
 ): SQL {
-  return sql`(${eq(table.normalized_email, normalizedEmail)} OR (${isNull(
+  const normalizedTargets = new Set(normalizedEmailVariants(email));
+  normalizedTargets.add(normalizedEmail);
+  for (const variant of normalizedEmailVariants(normalizedEmail)) normalizedTargets.add(variant);
+  const rawTargets = emailAddressVariants(email);
+  return sql`(${inArray(table.normalized_email, [...normalizedTargets])} OR (${isNull(
     table.normalized_email
-  )} AND lower(${table.google_user_email}) = lower(${email.trim()})))`;
+  )} AND ${inArray(sql`lower(${table.google_user_email})`, rawTargets)}))`;
 }
 
 /** Set-based form of {@link primaryMailboxMatch} for conflict lookups across many emails. */
@@ -37,11 +45,15 @@ export function primaryMailboxesMatch(
   emails: readonly string[],
   table: PrimaryMailboxColumns = kilocode_users
 ): SQL {
-  const normalizedEmails = [...new Set(emails.map(normalizeEmail))];
-  const lowerEmails = [...new Set(emails.map(email => email.toLowerCase().trim()))];
-  return sql`(${inArray(table.normalized_email, normalizedEmails)} OR (${isNull(
+  const normalizedEmails = new Set<string>();
+  const lowerEmails = new Set<string>();
+  for (const email of emails) {
+    for (const variant of normalizedEmailVariants(email)) normalizedEmails.add(variant);
+    for (const variant of emailAddressVariants(email)) lowerEmails.add(variant);
+  }
+  return sql`(${inArray(table.normalized_email, [...normalizedEmails])} OR (${isNull(
     table.normalized_email
-  )} AND ${inArray(sql`lower(${table.google_user_email})`, lowerEmails)}))`;
+  )} AND ${inArray(sql`lower(${table.google_user_email})`, [...lowerEmails])}))`;
 }
 
 export async function lockAndFindConflictingPrimaryMailbox(

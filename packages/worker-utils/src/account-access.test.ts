@@ -510,17 +510,36 @@ describe('email domain blacklist lookups', () => {
     expect(await cache.isBlacklisted(db, 'example.com@legit.org')).toBe(false);
   });
 
-  it('looks up IDN hosts in canonical A-label form', async () => {
+  it('looks up IDN hosts in canonical A-label form and their stored Unicode form', async () => {
     const { db, lookups } = blacklistDb(['xn--mnchen-3ya.example']);
     const cache = createEmailDomainBlacklistCache();
 
     expect(await cache.isBlacklisted(db, address('dev', 'Mail.München.EXAMPLE'))).toBe(true);
     expect(lookups).toEqual([
       {
-        sql: '"blacklisted_domains"."domain" in ($1, $2, $3)',
-        domains: ['mail.xn--mnchen-3ya.example', 'xn--mnchen-3ya.example', 'example'],
+        sql: '"blacklisted_domains"."domain" in ($1, $2, $3, $4, $5)',
+        domains: [
+          'mail.xn--mnchen-3ya.example',
+          'mail.münchen.example',
+          'xn--mnchen-3ya.example',
+          'münchen.example',
+          'example',
+        ],
       },
     ]);
+  });
+
+  it('matches stored Unicode blacklist entries for a canonical A-label address', async () => {
+    const { db, lookups } = blacklistDb(['münchen.example']);
+    const cache = createEmailDomainBlacklistCache();
+
+    expect(await cache.isBlacklisted(db, address('dev', 'xn--mnchen-3ya.example'))).toBe(true);
+    expect(await findBlacklistedDomains(db, ['xn--mnchen-3ya.example'])).toEqual(
+      new Set(['xn--mnchen-3ya.example'])
+    );
+    expect(lookups[0]?.domains).toEqual(
+      expect.arrayContaining(['xn--mnchen-3ya.example', 'münchen.example'])
+    );
   });
 
   it('does not query for an address or domain list without suffixes', async () => {

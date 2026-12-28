@@ -2,6 +2,7 @@ import * as z from 'zod';
 import { TRPCError } from '@trpc/server';
 import { and, asc, desc, eq, inArray, lt, or } from 'drizzle-orm';
 
+import { normalizedEmailVariants } from '@kilocode/web-shared/lib/email-address';
 import { adminProcedure, createTRPCRouter } from '@kilocode/web-shared/lib/trpc/init';
 import { db } from '@kilocode/web-shared/lib/drizzle';
 import {
@@ -266,7 +267,6 @@ function getRewardKindForProduct(product: ImpactReferralProduct): ImpactReferral
 }
 
 async function findReferrer(search: string) {
-  const normalizedSearch = search.trim().toLowerCase();
   const [referrer] = await db
     .select({
       id: kilocode_users.id,
@@ -279,7 +279,7 @@ async function findReferrer(search: string) {
       or(
         eq(kilocode_users.id, search),
         eq(kilocode_users.google_user_email, search),
-        eq(kilocode_users.normalized_email, normalizedSearch)
+        inArray(kilocode_users.normalized_email, normalizedEmailVariants(search))
       )
     )
     .limit(1);

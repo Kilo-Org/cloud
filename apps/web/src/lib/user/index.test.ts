@@ -751,6 +751,26 @@ describe('User', () => {
       ).resolves.toEqual(new Map([['normalized-conflict@example.com', true]]));
     });
 
+    it('matches a legacy Unicode normalized address from its Punycode spelling', async () => {
+      const owner = await insertTestUser({
+        google_user_email: 'legacy@xn--mnchen-3ya.example',
+        google_user_name: 'Legacy IDN User',
+        normalized_email: 'legacy@münchen.example',
+      });
+      const currentUser = await insertTestUser({
+        google_user_email: 'current-idn@example.com',
+        google_user_name: 'Current IDN User',
+      });
+
+      await expect(getAllUserProviders('Legacy@xn--mnchen-3ya.example')).resolves.toMatchObject({
+        kind: 'found',
+        user: { kiloUserId: owner.id },
+      });
+      await expect(
+        getCrossAccountEmailConflicts(['Legacy+tag@xn--mnchen-3ya.example'], currentUser.id)
+      ).resolves.toEqual(new Map([['Legacy+tag@xn--mnchen-3ya.example', true]]));
+    });
+
     it('returns null for an email that is not linked to an account', async () => {
       await expect(getAllUserProviders('no-match@example.com')).resolves.toEqual({
         kind: 'not_found',
@@ -2342,6 +2362,35 @@ describe('User', () => {
       expect(result.success).toBe(false);
       if (result.success) return;
       expect(result.error).toBe('EMAIL-ALREADY-USED');
+    });
+
+    it('rejects new signups that match a stored Unicode normalized domain through Punycode', async () => {
+      const existing = await insertTestUser({
+        id: 'existing-unicode-normalized',
+        google_user_email: 'owner@münchen.example',
+        normalized_email: 'dedup.idn@münchen.example',
+      });
+
+      const result = await createOrUpdateUser(
+        {
+          google_user_email: 'dedup.idn+alias@xn--mnchen-3ya.example',
+          google_user_name: 'Dedup IDN User',
+          google_user_image_url: 'https://example.com/avatar.png',
+          hosted_domain: null,
+          provider: 'github',
+          provider_account_id: 'github-dedup-idn',
+        },
+        undefined,
+        false,
+        new Headers({ 'x-forwarded-for': '203.0.113.66' })
+      );
+
+      expect(result).toEqual({ success: false, error: 'EMAIL-ALREADY-USED' });
+      expect(
+        await db.query.kilocode_users.findFirst({
+          where: eq(kilocode_users.id, existing.id),
+        })
+      ).toMatchObject({ normalized_email: 'dedup.idn@münchen.example' });
     });
 
     it('keeps signup available when affiliate attribution persistence fails', async () => {

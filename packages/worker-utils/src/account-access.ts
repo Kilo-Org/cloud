@@ -21,7 +21,10 @@ import {
 } from '@kilocode/organization-entitlement';
 import { and, eq, inArray, isNotNull, isNull, notInArray, sql, type SQL } from 'drizzle-orm';
 import { alias, type AnyPgColumn, type PgSelect } from 'drizzle-orm/pg-core';
-import { canonicalizeEmailDomain } from '../../uts-contracts/src/email-address';
+import {
+  canonicalizeEmailDomain,
+  emailDomainVariants,
+} from '../../uts-contracts/src/email-address';
 import {
   activeOrganizationJoinCondition,
   directOrganizationMembershipCondition,
@@ -627,11 +630,15 @@ export async function findBlacklistedDomains(
   domains: readonly string[]
 ): Promise<Set<string>> {
   if (domains.length === 0) return new Set();
+  const lookups = [
+    ...new Set(domains.flatMap(domain => emailDomainVariants(domain.trim())).filter(Boolean)),
+  ];
+  if (lookups.length === 0) return new Set();
   const rows = await db
     .select({ domain: blacklisted_domains.domain })
     .from(blacklisted_domains)
-    .where(inArray(blacklisted_domains.domain, [...domains]));
-  return new Set(rows.map(row => row.domain));
+    .where(inArray(blacklisted_domains.domain, lookups));
+  return new Set(rows.map(row => canonicalizeEmailDomain(row.domain.trim())));
 }
 
 // Access checks may lag an admin change by this long, as they did when every process cached

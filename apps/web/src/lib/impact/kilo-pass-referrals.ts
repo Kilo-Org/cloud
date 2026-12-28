@@ -13,7 +13,7 @@ import {
   queueImpactAdvocateRewardRedemption,
   type AdverseReferralPaymentReason,
 } from '@/lib/impact/referral-delivery';
-import { hashNormalizedEmailForDeletionTombstone } from '@/lib/impact/referral';
+import { deletionEmailTombstoneHashes } from '@/lib/impact/referral';
 import { logImpactReferralDebug } from '@/lib/impact/debug';
 import { KILO_PASS_TIER_CONFIG } from '@kilocode/web-shared/lib/kilo-pass/constants';
 import {
@@ -216,9 +216,9 @@ async function hasDeletedUserEmailTombstone(params: {
     .select({ hash: deleted_user_email_tombstones.normalized_email_hash })
     .from(deleted_user_email_tombstones)
     .where(
-      eq(
+      inArray(
         deleted_user_email_tombstones.normalized_email_hash,
-        hashNormalizedEmailForDeletionTombstone(params.normalizedEmail)
+        deletionEmailTombstoneHashes(params.normalizedEmail)
       )
     )
     .limit(1);

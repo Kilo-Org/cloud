@@ -3733,6 +3733,57 @@ describe('User', () => {
       expect(remainingOutboxInvitationIds).toEqual([nearMissExample.id, nearMissGmail.id].sort());
     });
 
+    it('deletes invitations, outbox rows and normalized-purpose tokens stored with a Unicode domain', async () => {
+      const user = await insertTestUser({
+        google_user_email: 'jane.doe@xn--mnchen-3ya.example',
+        normalized_email: 'jane.doe@xn--mnchen-3ya.example',
+      });
+      const other = await insertTestUser();
+      const orgId = randomUUID();
+      await db.insert(organizations).values({
+        id: orgId,
+        name: 'Unicode Org',
+        stripe_customer_id: `stripe-org-${orgId}`,
+        plan: 'teams',
+      });
+      const futureDate = new Date(Date.now() + 60 * 60 * 1000).toISOString();
+      const [invitation] = await db
+        .insert(organization_invitations)
+        .values({
+          organization_id: orgId,
+          email: 'jane.doe@münchen.example',
+          role: 'member',
+          invited_by: other.id,
+          token: 'unicode-domain-token',
+          expires_at: futureDate,
+        })
+        .returning();
+      await db.insert(external_side_effect_outbox).values({
+        invitation_id: invitation.id,
+        payload: {
+          invitationId: invitation.id,
+          to: 'jane.doe@münchen.example',
+          organizationName: 'Unicode Org',
+          inviterName: 'Inviter',
+          acceptInviteUrl: 'https://example.com/accept',
+        },
+        status: 'pending',
+      });
+      await db.insert(magic_link_tokens).values({
+        token_hash: 'unicode-normalized-token-hash',
+        email: 'jane.doe@münchen.example',
+        expires_at: futureDate,
+        purpose: 'sign_in_method_change',
+        challenge_id: randomUUID(),
+      });
+
+      await softDeleteUser(user.id);
+
+      expect(await db.select().from(organization_invitations)).toEqual([]);
+      expect(await db.select().from(external_side_effect_outbox)).toEqual([]);
+      expect(await db.select().from(magic_link_tokens)).toEqual([]);
+    });
+
     it("deletes the user's partitioned webhook events, which no foreign key cascades into", async () => {
       const user1 = await insertTestUser();
       const user2 = await insertTestUser();

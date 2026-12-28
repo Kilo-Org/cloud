@@ -271,6 +271,12 @@ describe('isDomainOnBlacklist', () => {
   it('returns false on empty blacklist', () => {
     expect(isDomainOnBlacklist('anything.com', [])).toBe(false);
   });
+
+  it('matches Unicode and Punycode blacklist entries in both directions', () => {
+    const punycode = 'xn--mnchen-3ya.example';
+    expect(isDomainOnBlacklist('mail.münchen.example', [punycode])).toBe(true);
+    expect(isDomainOnBlacklist('mail.xn--mnchen-3ya.example', ['münchen.example'])).toBe(true);
+  });
 });
 
 describe('computeBlacklistStats', () => {
@@ -418,6 +424,22 @@ describe('computeBlacklistStats', () => {
     expect(stats.domains).toEqual([]);
     expect(stats.totalDomains).toBe(0);
     expect(stats.totalBlockedUsers).toBe(0);
+  });
+
+  it('matches Unicode and Punycode hosts for blacklist entries in both forms', () => {
+    const stats = computeBlacklistStats(
+      ['münchen.example', 'xn--mnchen-3ya.example'],
+      [
+        { email_host: 'mail.münchen.example', has_local_part: true, count: 2 },
+        { email_host: 'other.xn--mnchen-3ya.example', has_local_part: true, count: 3 },
+      ]
+    );
+
+    expect(stats.domains).toEqual([
+      { domain: 'münchen.example', blockedCount: 5 },
+      { domain: 'xn--mnchen-3ya.example', blockedCount: 5 },
+    ]);
+    expect(stats.totalBlockedUsers).toBe(5);
   });
 });
 
@@ -754,6 +776,18 @@ describe('admin.blacklistDomains.set', () => {
     expect(mockedRedisDel).not.toHaveBeenCalled();
     expect(mockedRedisEval).toHaveBeenCalledTimes(1);
     expect(mockedCaptureException).not.toHaveBeenCalled();
+  });
+
+  it('stores Unicode domains in their canonical Punycode form', async () => {
+    const caller = await createSessionCallerForUser(admin.id);
+    const { version } = await caller.admin.blacklistDomains.get();
+    const result = await caller.admin.blacklistDomains.set({
+      domains: ['MÜNCHEN.EXAMPLE'],
+      expected_version: version,
+    });
+
+    expect(result.domains).toEqual(['xn--mnchen-3ya.example']);
+    expect(await tableDomains()).toEqual(['xn--mnchen-3ya.example']);
   });
 
   it('stores normalized settings and editor metadata on repeated saves, including an empty list', async () => {

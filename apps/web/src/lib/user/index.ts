@@ -309,6 +309,7 @@ import {
   getDeliveredEmailAddress,
   getLowerDomainFromEmail,
   normalizeEmail,
+  normalizedEmailVariants,
 } from '@kilocode/web-shared/lib/email-address';
 import { NORMALIZED_EMAIL_CODE_PURPOSES } from '@kilocode/web-shared/lib/auth/email-code-policy';
 import {
@@ -2285,12 +2286,15 @@ const normalizeEmailTrimChars =
 /**
  * The account's canonical address spellings. `user.normalized_email` can name
  * an address different from the current `google_user_email`, and both are
- * identity spellings for invitations.
+ * identity spellings for invitations. Each address includes its stored-domain
+ * variants so rows written before IDN domain canonicalization still match.
  */
 function buildNormalizedEmailTargets(emails: readonly (string | null | undefined)[]) {
   const addresses = new Set<string>();
   for (const email of emails) {
-    if (typeof email === 'string') addresses.add(normalizeEmail(email));
+    if (typeof email === 'string') {
+      for (const variant of normalizedEmailVariants(email)) addresses.add(variant);
+    }
   }
   return [...addresses];
 }
@@ -2733,7 +2737,7 @@ export async function anonymizeCloudUserData(
     .delete(magic_link_tokens)
     .where(
       and(
-        eq(magic_link_tokens.email, normalizeEmail(originalEmail)),
+        inArray(magic_link_tokens.email, normalizedEmailVariants(originalEmail)),
         inArray(magic_link_tokens.purpose, [...NORMALIZED_EMAIL_CODE_PURPOSES])
       )
     );
@@ -4006,7 +4010,7 @@ export async function getCrossAccountEmailConflicts(
         linkedProviderMatches.some(match => match.email.toLowerCase() === lowerEmail) ||
         primaryEmailMatches.some(match =>
           match.normalizedEmail
-            ? match.normalizedEmail === normalizedEmail
+            ? normalizeEmail(match.normalizedEmail) === normalizedEmail
             : match.primaryEmail.toLowerCase() === lowerEmail
         );
       return [email, hasConflict];

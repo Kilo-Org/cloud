@@ -14,9 +14,8 @@ import {
   UserDeletionStepKey,
 } from '@kilocode/db/schema-types';
 import { isSoftDeletedBlockedReason } from '@kilocode/db/user-soft-delete';
-import { hashNormalizedEmailForDeletionTombstone } from '@/lib/impact/referral';
+import { deletionEmailTombstoneHashes } from '@/lib/impact/referral';
 import { db, type DrizzleTransaction } from '@kilocode/web-shared/lib/drizzle';
-import { normalizeEmail } from '@kilocode/web-shared/lib/email-address';
 import { catalogForVersion } from '@/lib/user/deletion-queue/deletion-catalog';
 import { USER_DELETION_CATALOG_VERSION } from '@kilocode/web-shared/lib/user/deletion-queue/deletion-constants';
 import { writeDeletionAudit } from '@/lib/user/deletion-queue/deletion-audit';
@@ -661,10 +660,7 @@ export async function classifyCloudSubject(
     };
   }
 
-  const tombstoneHashes = [
-    hashNormalizedEmailForDeletionTombstone(params.email),
-    hashNormalizedEmailForDeletionTombstone(normalizeEmail(params.email)),
-  ];
+  const tombstoneHashes = deletionEmailTombstoneHashes(params.email);
   const [tombstone] = await tx
     .select({ hash: deleted_user_email_tombstones.normalized_email_hash })
     .from(deleted_user_email_tombstones)

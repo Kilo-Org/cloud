@@ -8,6 +8,7 @@ import { insertTestUser } from '@kilocode/web-shared/tests/helpers/user.helper';
 import {
   backfillBlockBlacklistedDomainsBatch,
   blacklistedHostCondition,
+  emailDomainMatchesBlacklist,
   findBlacklistedEmailHosts,
 } from './block-blacklisted-domains';
 
@@ -393,6 +394,37 @@ describe('backfillBlockBlacklistedDomainsBatch', () => {
       blocked_reason: null,
       api_token_pepper: 'prior-pepper',
     });
+  });
+});
+
+describe('emailDomainMatchesBlacklist', () => {
+  it('matches Unicode and Punycode spellings in both directions on label boundaries', () => {
+    const punycode = 'xn--mnchen-3ya.example';
+    expect(emailDomainMatchesBlacklist('mail.münchen.example', new Set([punycode]))).toBe(true);
+    expect(
+      emailDomainMatchesBlacklist('mail.xn--mnchen-3ya.example', new Set(['münchen.example']))
+    ).toBe(true);
+    expect(emailDomainMatchesBlacklist('notmünchen.example', new Set([punycode]))).toBe(false);
+  });
+
+  it('finds hosts stored with either domain spelling', async () => {
+    const unicodeUser = await insertTestUser({
+      google_user_email: 'a@münchen.example',
+      email_domain: 'xn--mnchen-3ya.example',
+    });
+    const punycodeUser = await insertTestUser({
+      google_user_email: 'b@xn--mnchen-3ya.example',
+      email_domain: 'xn--mnchen-3ya.example',
+    });
+
+    const matches = await findBlacklistedEmailHosts(['münchen.example']);
+    expect(matches.map(match => match.email_host).sort()).toEqual([
+      'münchen.example',
+      'xn--mnchen-3ya.example',
+    ]);
+    expect(await unblockedMatches(['xn--mnchen-3ya.example'])).toEqual(
+      expect.arrayContaining([unicodeUser.id, punycodeUser.id])
+    );
   });
 });
 

@@ -4264,6 +4264,13 @@
       "when": 1798461464954,
       "tag": "0608_service_fee_rollback_partial_indexes",
       "breakpoints": true
+    },
+    {
+      "idx": 609,
+      "version": "7",
+      "when": 1798462464954,
+      "tag": "0609_code_indexing_manifest_covering_index",
+      "breakpoints": true
     }
   ]
 }

@@ -364,7 +364,16 @@
       "linkedinLabel": "LinkedIn URL",
       "githubLabel": "GitHub URL",
       "invalidUrl": "Ievadi URL, kas sākas ar http:// vai https://",
-      "saved": "Profils atjaunināts"
+      "saved": "Profils atjaunināts",
+      "photoLabel": "Profila foto",
+      "uploadPhoto": "Augšupielādēt foto",
+      "uploading": "Notiek foto augšupielāde…",
+      "removing": "Noņem…",
+      "photoHint": "PNG, JPEG vai WebP. Centrā apgriezts kvadrātā.",
+      "avatarTooSmall": "Attēlam jābūt vismaz 16×16 pikseļu lielam.",
+      "avatarTooLarge": "Apstrādātais attēls pārsniedz 128 KiB ierobežojumu. Mēģini izmantot vienkāršāku foto.",
+      "avatarUnreadable": "Neizdevās dekodēt izvēlēto attēlu.",
+      "avatarProcessFailed": "Neizdevās apstrādāt izvēlēto attēlu."
     },
     "signInMethods": {
       "title": "Pierakstīšanās metodes",

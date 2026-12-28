@@ -364,7 +364,16 @@
       "linkedinLabel": "LinkedIn URL",
       "githubLabel": "GitHub URL",
       "invalidUrl": "Unesi URL koji počinje s http:// ili https://",
-      "saved": "Profil je ažuriran"
+      "saved": "Profil je ažuriran",
+      "photoLabel": "Profilna fotografija",
+      "uploadPhoto": "Učitaj fotografiju",
+      "uploading": "Učitavanje fotografije…",
+      "removing": "Uklanjanje…",
+      "photoHint": "PNG, JPEG ili WebP. Izrezuje se u kvadrat po sredini.",
+      "avatarTooSmall": "Slika mora imati najmanje 16×16 piksela.",
+      "avatarTooLarge": "Obrađena slika prelazi ograničenje od 128 KiB. Pokušaj s jednostavnijom fotografijom.",
+      "avatarUnreadable": "Odabranu sliku nije moguće dekodirati.",
+      "avatarProcessFailed": "Odabranu sliku nije moguće obraditi."
     },
     "signInMethods": {
       "title": "Načini prijave",

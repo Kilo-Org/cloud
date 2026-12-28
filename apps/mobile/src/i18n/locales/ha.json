@@ -363,7 +363,16 @@
       "linkedinLabel": "URL na LinkedIn",
       "githubLabel": "URL na GitHub",
       "invalidUrl": "Shigar da URL da ya fara da http:// ko https://",
-      "saved": "An sabunta bayanin martaba"
+      "saved": "An sabunta bayanin martaba",
+      "photoLabel": "Hoton martaba",
+      "uploadPhoto": "Loda hoto",
+      "uploading": "Ana loda hoto…",
+      "removing": "Ana cirewa…",
+      "photoHint": "PNG, JPEG, ko WebP. Ana yanke shi a tsakiya zuwa murabba'i.",
+      "avatarTooSmall": "Dole hoton ya kasance aƙalla pixels 16×16.",
+      "avatarTooLarge": "Hoton da aka sarrafa ya wuce iyakar 128 KiB. Gwada hoto mafi sauƙi.",
+      "avatarUnreadable": "An kasa warware hoton da aka zaɓa.",
+      "avatarProcessFailed": "An kasa sarrafa hoton da aka zaɓa."
     },
     "signInMethods": {
       "title": "Hanyoyin shiga",

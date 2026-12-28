@@ -365,7 +365,16 @@
       "linkedinLabel": "URL LinkedIn",
       "githubLabel": "URL GitHub",
       "invalidUrl": "Увядзіце URL, які пачынаецца з http:// або https://",
-      "saved": "Профіль абноўлены"
+      "saved": "Профіль абноўлены",
+      "photoLabel": "Фота профілю",
+      "uploadPhoto": "Загрузіць фота",
+      "uploading": "Загрузка фота…",
+      "removing": "Выдаленне…",
+      "photoHint": "PNG, JPEG або WebP. Абразаецца па цэнтры да квадрата.",
+      "avatarTooSmall": "Выява павінна быць не менш за 16×16 пікселяў.",
+      "avatarTooLarge": "Апрацаваная выява перавышае ліміт 128 КіБ. Паспрабуйце прасцейшае фота.",
+      "avatarUnreadable": "Не ўдалося дэкадаваць выбраную выяву.",
+      "avatarProcessFailed": "Не ўдалося апрацаваць выбраную выяву."
     },
     "signInMethods": {
       "title": "Спосабы ўваходу",

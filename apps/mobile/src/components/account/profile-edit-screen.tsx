@@ -1,6 +1,8 @@
+/* eslint-disable max-lines -- the profile form owns its uncontrolled link fields and photo actions beside the screen's load/error framing. */
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
+import * as ImagePicker from 'expo-image-picker';
 import { useRouter } from 'expo-router';
-import { type ReactNode, useCallback, useRef, useState } from 'react';
+import { type ReactNode, useCallback, useEffect, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { View } from 'react-native';
 import { toast } from 'sonner-native';
@@ -8,12 +10,22 @@ import { toast } from 'sonner-native';
 import { QueryError } from '@/components/query-error';
 import { ScreenHeader } from '@/components/screen-header';
 import { TabScreenScrollView } from '@/components/tab-screen';
+import { AccessibleStatus } from '@/components/ui/accessible-status';
 import { Button } from '@/components/ui/button';
 import { FormField } from '@/components/ui/form-field';
+import { FormFieldLabel } from '@/components/ui/form-field-label';
+import { Image } from '@/components/ui/image';
 import { Skeleton } from '@/components/ui/skeleton';
 import { Text } from '@/components/ui/text';
 import { announcingToast } from '@/lib/a11y/announcing-toast';
 import { STATE_ACTION_CLASS } from '@/lib/a11y/tap-target';
+import { IMAGE_PICKER_OPTIONS, launchImagePicker } from '@/lib/agent-attachments/image-picker';
+import {
+  AvatarImageError,
+  cropAndEncodeAvatar,
+  fetchProfileSummary,
+  PROFILE_AVATAR_QUERY_KEY,
+} from '@/lib/avatar-upload';
 import { SCREEN_BODY_CLASS } from '@/lib/layout';
 import { usePopOnce } from '@/lib/navigation/pop-once';
 import { PROFILE_TAB_HREF } from '@/lib/profile-navigation';
@@ -50,9 +62,24 @@ function submittedUrl(value: string, initial: string | null): string | null | un
   return trimmed === '' ? null : trimmed;
 }
 
+function initialsFrom(name: string, email: string): string {
+  const source = name.trim() === '' ? email.trim() : name.trim();
+  if (source === '') {
+    return '';
+  }
+  return source
+    .split(/\s+/u)
+    .map(part => part.charAt(0).toLocaleUpperCase())
+    .join('')
+    .slice(0, 2);
+}
+
 type FieldsProps = {
   readonly linkedinUrl: string | null;
   readonly githubUrl: string | null;
+  readonly avatarUrl: string | null;
+  readonly displayName: string;
+  readonly email: string;
   /** The screen's one exit: the save completing, or a Save that changed nothing. */
   readonly onDone: () => void;
 };
@@ -71,7 +98,14 @@ type FieldsProps = {
  * prompt states it): the person can still read the link being sent, and a refused
  * save leaves it there to retry.
  */
-function ProfileLinkForm({ linkedinUrl, githubUrl, onDone }: FieldsProps) {
+function ProfileLinkForm({
+  linkedinUrl,
+  githubUrl,
+  avatarUrl,
+  displayName,
+  email,
+  onDone,
+}: FieldsProps) {
   const { t } = useTranslation();
   const trpc = useTRPC();
   const queryClient = useQueryClient();
@@ -80,9 +114,22 @@ function ProfileLinkForm({ linkedinUrl, githubUrl, onDone }: FieldsProps) {
   // A save that is already in flight must not be sent again by a press that
   // arrives before the pending render commits.
   const submitLockedRef = useRef(false);
+  const avatarBusyRef = useRef(false);
+  const isMountedRef = useRef(true);
   const [linkedinError, setLinkedinError] = useState<string | null>(null);
   const [githubError, setGithubError] = useState<string | null>(null);
+  const [avatarUrlState, setAvatarUrlState] = useState<string | null>(avatarUrl);
+  const [avatarError, setAvatarError] = useState<string | null>(null);
+  const [encodingAvatar, setEncodingAvatar] = useState(false);
   const validateUrl = createProfileUrlError(t('profile.editProfile.invalidUrl'));
+  const isMounted = () => isMountedRef.current;
+
+  useEffect(() => {
+    isMountedRef.current = true;
+    return () => {
+      isMountedRef.current = false;
+    };
+  }, []);
 
   const update = useMutation(
     trpc.user.updateProfile.mutationOptions({
@@ -107,6 +154,107 @@ function ProfileLinkForm({ linkedinUrl, githubUrl, onDone }: FieldsProps) {
       },
     })
   );
+
+  const invalidateProfile = () => {
+    void queryClient.invalidateQueries({ queryKey: trpc.user.getProfileLinks.queryKey() });
+    void queryClient.invalidateQueries({ queryKey: PROFILE_AVATAR_QUERY_KEY });
+  };
+
+  const uploadAvatar = useMutation(
+    trpc.user.uploadAvatar.mutationOptions({
+      onSuccess: data => {
+        avatarBusyRef.current = false;
+        setAvatarUrlState(data.image_url);
+        setAvatarError(null);
+        invalidateProfile();
+      },
+      onError: error => {
+        avatarBusyRef.current = false;
+        setAvatarError(error.message);
+        toast.error(error.message);
+      },
+    })
+  );
+
+  const removeAvatar = useMutation(
+    trpc.user.removeAvatar.mutationOptions({
+      onSuccess: () => {
+        avatarBusyRef.current = false;
+        setAvatarUrlState(null);
+        setAvatarError(null);
+        invalidateProfile();
+      },
+      onError: error => {
+        avatarBusyRef.current = false;
+        setAvatarError(error.message);
+        toast.error(error.message);
+      },
+    })
+  );
+
+  const isUploadingAvatar = encodingAvatar || uploadAvatar.isPending;
+  const isRemovingAvatar = removeAvatar.isPending;
+  const isAvatarBusy = isUploadingAvatar || isRemovingAvatar;
+  const canRemoveAvatar = avatarUrlState !== null && avatarUrlState !== '';
+  const initials = initialsFrom(displayName, email);
+
+  const describeAvatarError = (error: unknown): string => {
+    if (error instanceof AvatarImageError) {
+      if (error.reason === 'tooSmall') {
+        return t('profile.editProfile.avatarTooSmall');
+      }
+      if (error.reason === 'tooLarge') {
+        return t('profile.editProfile.avatarTooLarge');
+      }
+      return t('profile.editProfile.avatarUnreadable');
+    }
+    return t('profile.editProfile.avatarProcessFailed');
+  };
+
+  const handleUploadAvatar = async () => {
+    if (avatarBusyRef.current || uploadAvatar.isPending || removeAvatar.isPending) {
+      return;
+    }
+    avatarBusyRef.current = true;
+    setAvatarError(null);
+    let uploadStarted = false;
+    try {
+      const assets = await launchImagePicker(
+        ImagePicker.launchImageLibraryAsync(IMAGE_PICKER_OPTIONS)
+      );
+      const asset = assets[0];
+      if (asset === undefined || !isMounted()) {
+        return;
+      }
+      setEncodingAvatar(true);
+      const dataBase64 = await cropAndEncodeAvatar(asset.uri);
+      if (!isMounted()) {
+        return;
+      }
+      uploadStarted = true;
+      uploadAvatar.mutate({ data_base64: dataBase64 });
+    } catch (error) {
+      if (isMounted()) {
+        setAvatarError(describeAvatarError(error));
+      }
+    } finally {
+      if (isMounted()) {
+        setEncodingAvatar(false);
+      }
+      if (!uploadStarted) {
+        avatarBusyRef.current = false;
+      }
+    }
+  };
+
+  const handleRemoveAvatar = () => {
+    if (avatarBusyRef.current || uploadAvatar.isPending || removeAvatar.isPending) {
+      return;
+    }
+    avatarBusyRef.current = true;
+    setAvatarError(null);
+    removeAvatar.mutate();
+  };
 
   const onSubmit = () => {
     // One save at a time. `update.isPending` is read from the render that made
@@ -140,6 +288,69 @@ function ProfileLinkForm({ linkedinUrl, githubUrl, onDone }: FieldsProps) {
 
   return (
     <>
+      <View className="gap-1.5">
+        <FormFieldLabel label={t('profile.editProfile.photoLabel')} />
+        <View className="flex-row items-center gap-3">
+          <View className="size-14 items-center justify-center overflow-hidden rounded-full border border-input bg-secondary-fill">
+            {avatarUrlState !== null && avatarUrlState !== '' ? (
+              <Image
+                source={{ uri: avatarUrlState }}
+                className="size-14 rounded-full"
+                transition={0}
+                accessibilityIgnoresInvertColors
+              />
+            ) : (
+              <Text className="text-base font-semibold text-secondary-foreground">
+                {initials === '' ? '?' : initials}
+              </Text>
+            )}
+          </View>
+          <View className="min-w-0 flex-1 gap-2">
+            <View className="flex-row flex-wrap items-center gap-2">
+              <Button
+                variant="outline"
+                size="sm"
+                onPress={() => {
+                  void handleUploadAvatar();
+                }}
+                loading={isUploadingAvatar}
+                disabled={isAvatarBusy}
+                accessibilityLabel={
+                  isUploadingAvatar
+                    ? t('profile.editProfile.uploading')
+                    : t('profile.editProfile.uploadPhoto')
+                }
+              >
+                <Text>
+                  {isUploadingAvatar
+                    ? t('profile.editProfile.uploading')
+                    : t('profile.editProfile.uploadPhoto')}
+                </Text>
+              </Button>
+              {canRemoveAvatar ? (
+                <Button
+                  variant="outline-destructive"
+                  size="sm"
+                  onPress={handleRemoveAvatar}
+                  loading={isRemovingAvatar}
+                  disabled={isAvatarBusy}
+                  accessibilityLabel={
+                    isRemovingAvatar ? t('profile.editProfile.removing') : t('common.remove')
+                  }
+                >
+                  <Text>
+                    {isRemovingAvatar ? t('profile.editProfile.removing') : t('common.remove')}
+                  </Text>
+                </Button>
+              ) : null}
+            </View>
+            <Text variant="caption">{t('profile.editProfile.photoHint')}</Text>
+          </View>
+        </View>
+        {avatarError === null ? null : (
+          <AccessibleStatus message={avatarError} className="text-sm" />
+        )}
+      </View>
       <FormField
         label={t('profile.editProfile.linkedinLabel')}
         defaultValue={linkedinUrl ?? ''}
@@ -181,14 +392,13 @@ function ProfileLinkForm({ linkedinUrl, githubUrl, onDone }: FieldsProps) {
 }
 
 /**
- * The links on the account's public profile. Four states: the saved values load
- * behind skeletons sized to the two fields, a failed read keeps its retry, the
- * form is the happy path, and a refused save reports the server's own message.
+ * The account's public profile fields. Four states: the saved values load
+ * behind skeletons sized to the photo controls and the two fields, a failed
+ * read keeps its retry, the form is the happy path, and refused mutations
+ * report the server's own message.
  *
- * This screen only edits the profile links (`linkedin_url` and `github_url`),
- * so the account name is not editable here. `updateProfile` does accept and
- * persist `display_name`, updating `google_user_name` and
- * `display_name_edited_at`; a name field could be exposed separately.
+ * This screen only edits the profile links (`linkedin_url` and `github_url`)
+ * and the profile photo, so the account name is not editable here.
  */
 export function ProfileEditScreen() {
   const { t } = useTranslation();
@@ -212,11 +422,22 @@ export function ProfileEditScreen() {
   }, [popOnce, router]);
   const trpc = useTRPC();
   const links = useQuery(trpc.user.getProfileLinks.queryOptions());
+  const profile = useQuery({
+    queryKey: PROFILE_AVATAR_QUERY_KEY,
+    queryFn: fetchProfileSummary,
+  });
 
   let body: ReactNode = null;
-  if (links.isPending) {
+  if (links.isPending || profile.isPending) {
     body = (
       <>
+        <View className="flex-row items-center gap-3">
+          <Skeleton className="size-14 rounded-full" />
+          <View className="flex-1 gap-2">
+            <Skeleton className="h-9 w-36 rounded-md" />
+            <Skeleton className="h-3 w-44" />
+          </View>
+        </View>
         <View className="gap-1">
           <Skeleton className="h-3 w-24" />
           <Skeleton className="h-12 rounded-md" />
@@ -235,6 +456,9 @@ export function ProfileEditScreen() {
       <ProfileLinkForm
         linkedinUrl={links.data.linkedinUrl}
         githubUrl={links.data.githubUrl}
+        avatarUrl={profile.data?.avatarUrl ?? null}
+        displayName={profile.data?.name ?? ''}
+        email={profile.data?.email ?? ''}
         onDone={popOnce}
       />
     );

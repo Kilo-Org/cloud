@@ -364,7 +364,16 @@
       "linkedinLabel": "URL de LinkedIn",
       "githubLabel": "URL de GitHub",
       "invalidUrl": "Introdueix un URL que comenci per http:// o https://",
-      "saved": "S'ha actualitzat el perfil"
+      "saved": "S'ha actualitzat el perfil",
+      "photoLabel": "Foto de perfil",
+      "uploadPhoto": "Puja una foto",
+      "uploading": "S'està pujant la foto…",
+      "removing": "S'està eliminant…",
+      "photoHint": "PNG, JPEG o WebP. Retallada al centre per fer-la quadrada.",
+      "avatarTooSmall": "La imatge ha de ser com a mínim de 16×16 píxels.",
+      "avatarTooLarge": "La imatge processada supera el límit de 128 KiB. Prova amb una foto més senzilla.",
+      "avatarUnreadable": "No s'ha pogut descodificar la imatge seleccionada.",
+      "avatarProcessFailed": "No s'ha pogut processar la imatge seleccionada."
     },
     "signInMethods": {
       "title": "Mètodes d'inici de sessió",

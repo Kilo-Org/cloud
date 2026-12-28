@@ -363,7 +363,16 @@
       "linkedinLabel": "URL LinkedIn",
       "githubLabel": "URL GitHub",
       "invalidUrl": "Antre yon URL ki kòmanse ak http:// oswa https://",
-      "saved": "Pwofil la mete ajou"
+      "saved": "Pwofil la mete ajou",
+      "photoLabel": "Foto pwofil",
+      "uploadPhoto": "Telechaje foto",
+      "uploading": "N ap telechaje foto…",
+      "removing": "N ap retire…",
+      "photoHint": "PNG, JPEG, oswa WebP. Koupe nan mitan pou fè kare.",
+      "avatarTooSmall": "Imaj la dwe gen omwen 16×16 piksèl.",
+      "avatarTooLarge": "Imaj trete a depase limit 128 KiB la. Eseye yon foto pi senp.",
+      "avatarUnreadable": "Nou pa t ka dekode imaj ou chwazi a.",
+      "avatarProcessFailed": "Nou pa t ka trete imaj ou chwazi a."
     },
     "signInMethods": {
       "title": "Metòd koneksyon",

@@ -363,7 +363,16 @@
       "linkedinLabel": "URL LinkedIn",
       "githubLabel": "URL GitHub",
       "invalidUrl": "URL http:// ykn https:// jedhee jalqabu galchi",
-      "saved": "Piroofaayiliin haaromfameera"
+      "saved": "Piroofaayiliin haaromfameera",
+      "photoLabel": "Suuraa profaayilii",
+      "uploadPhoto": "Suuraa ol fe'i",
+      "uploading": "Suuraa ol fe'aa jira…",
+      "removing": "Haqaa jira…",
+      "photoHint": "PNG, JPEG, yookaan WebP. Giddugaleessatti gara iskuweeriiitti murame.",
+      "avatarTooSmall": "Suuraan yoo xiqqaate 16×16 piikselii ta'uu qaba.",
+      "avatarTooLarge": "Suuraan adeemsifame daangaa 128 KiB caala. Suuraa salphaa yaali.",
+      "avatarUnreadable": "Suuraa filatame hiikuu hin danda'amne.",
+      "avatarProcessFailed": "Suuraa filatame adeemsisuu hin danda'amne."
     },
     "signInMethods": {
       "title": "Malawwan seensaa",

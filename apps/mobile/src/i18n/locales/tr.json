@@ -363,7 +363,16 @@
       "linkedinLabel": "LinkedIn URL'si",
       "githubLabel": "GitHub URL'si",
       "invalidUrl": "http:// veya https:// ile başlayan bir URL gir",
-      "saved": "Profil güncellendi"
+      "saved": "Profil güncellendi",
+      "photoLabel": "Profil fotoğrafı",
+      "uploadPhoto": "Fotoğraf yükle",
+      "uploading": "Fotoğraf yükleniyor…",
+      "removing": "Kaldırılıyor…",
+      "photoHint": "PNG, JPEG veya WebP. Kareye ortadan kırpılır.",
+      "avatarTooSmall": "Görsel en az 16×16 piksel olmalı.",
+      "avatarTooLarge": "İşlenen görsel 128 KiB sınırını aşıyor. Daha basit bir fotoğraf deneyin.",
+      "avatarUnreadable": "Seçilen görselin kodu çözülemedi.",
+      "avatarProcessFailed": "Seçilen görsel işlenemedi."
     },
     "signInMethods": {
       "title": "Oturum açma yöntemleri",

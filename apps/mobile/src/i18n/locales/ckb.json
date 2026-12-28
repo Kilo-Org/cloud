@@ -363,7 +363,16 @@
       "linkedinLabel": "URLی LinkedIn",
       "githubLabel": "URLی GitHub",
       "invalidUrl": "URLێک بنووسە کە بە ⁦http://⁩ یان ⁦https://⁩ دەست پێ بکات",
-      "saved": "پرۆفایل نوێکرایەوە"
+      "saved": "پرۆفایل نوێکرایەوە",
+      "photoLabel": "وێنەی پرۆفایل",
+      "uploadPhoto": "بارکردنی وێنە",
+      "uploading": "وێنە بار دەکرێت…",
+      "removing": "لادەبرێت…",
+      "photoHint": "PNG، JPEG، یان WebP. لە ناوەندەوە بۆ چوارگۆشە دەبڕدرێت.",
+      "avatarTooSmall": "وێنە دەبێت لانیکەم ١٦×١٦ پیکسڵ بێت.",
+      "avatarTooLarge": "وێنەی پرۆسێسکراو لە سنووری ١٢٨ KiB تێدەپەڕێت. وێنەیەکی سادەتر تاقی بکەرەوە.",
+      "avatarUnreadable": "نەتوانرا وێنەی هەڵبژێردراو شی بکرێتەوە.",
+      "avatarProcessFailed": "نەتوانرا وێنەی هەڵبژێردراو پرۆسێس بکرێت."
     },
     "signInMethods": {
       "title": "ڕێگاکانی چوونەژوورەوە",

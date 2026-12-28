@@ -363,7 +363,16 @@
       "linkedinLabel": "LinkedIn-URL",
       "githubLabel": "GitHub-URL",
       "invalidUrl": "Anna URL-osoite, joka alkaa http:// tai https://",
-      "saved": "Profiili päivitetty"
+      "saved": "Profiili päivitetty",
+      "photoLabel": "Profiilikuva",
+      "uploadPhoto": "Lataa kuva",
+      "uploading": "Ladataan kuvaa…",
+      "removing": "Poistetaan…",
+      "photoHint": "PNG, JPEG tai WebP. Keskeltä neliöksi rajattu.",
+      "avatarTooSmall": "Kuvan on oltava vähintään 16×16 pikseliä.",
+      "avatarTooLarge": "Käsitelty kuva ylittää 128 KiB:n rajan. Kokeile yksinkertaisempaa kuvaa.",
+      "avatarUnreadable": "Valittua kuvaa ei voitu purkaa.",
+      "avatarProcessFailed": "Valitun kuvan käsittely epäonnistui."
     },
     "signInMethods": {
       "title": "Kirjautumistavat",

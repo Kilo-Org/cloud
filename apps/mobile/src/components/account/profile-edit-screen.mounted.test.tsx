@@ -1,19 +1,22 @@
-/* eslint-disable max-lines -- one suite covers every state, save outcome and exit of this screen, and each case drives the same react-native, expo-router and tRPC mock harness declared here. */
+/* eslint-disable max-lines -- one suite covers every state, save outcome, photo action and exit of this screen, and each case drives the same react-native, expo-router and tRPC mock harness declared here. */
 import { createElement, type ElementType } from 'react';
 import { afterEach, beforeEach, describe, expect, it, type Mock, vi } from 'vitest';
 
 import '@/i18n';
 import { resetLeaveSettle } from '@/lib/navigation/leave-settle';
 import { act, type ReactTestRenderer } from '@/test/renderer';
-import { renderWithProviders } from '@/test/render-with-providers';
+import { renderWithProviders, waitFor } from '@/test/render-with-providers';
 
 import { ProfileEditScreen } from './profile-edit-screen';
 import type * as ReactQuery from '@tanstack/react-query';
 
 type Links = { linkedinUrl: string | null; githubUrl: string | null };
+type AvatarProfile = { avatarUrl: string | null; name: string; email: string };
+type MutationKind = 'updateProfile' | 'uploadAvatar' | 'removeAvatar';
 
 type MutationOptions = {
-  onSuccess?: () => void;
+  __name?: MutationKind;
+  onSuccess?: (data?: { image_url?: string }) => void;
   onError?: (error: Error) => void;
 };
 
@@ -21,9 +24,14 @@ type ScreenState = {
   invalidate: Mock;
   links: Links;
   error: boolean;
+  avatar: AvatarProfile;
+  avatarError: boolean;
+  avatarPending: boolean;
   mutations: MutationOptions[];
   mutate: Mock;
-  pending: boolean;
+  pendingMutations: MutationKind[];
+  crop: Mock;
+  picker: Mock;
   back: Mock;
   focused: boolean;
   headerBack: (() => void) | undefined;
@@ -34,9 +42,14 @@ type ScreenState = {
 const state = vi.hoisted((): ScreenState => ({
   links: { linkedinUrl: null, githubUrl: null },
   error: false,
+  avatar: { avatarUrl: null, name: 'Ada Lovelace', email: 'ada@example.com' },
+  avatarError: false,
+  avatarPending: false,
   mutations: [] as MutationOptions[],
   mutate: vi.fn(),
-  pending: false,
+  pendingMutations: [],
+  crop: vi.fn(),
+  picker: vi.fn(),
   invalidate: vi.fn(),
   back: vi.fn(),
   focused: true,
@@ -74,23 +87,56 @@ vi.mock('expo-router', () => {
   };
   return { useRouter: () => router, useNavigation: () => navigation };
 });
+vi.mock('expo-image-picker', () => ({
+  launchImageLibraryAsync: (...args: unknown[]) => state.picker(...args),
+}));
+vi.mock('@/lib/avatar-upload', () => {
+  class AvatarImageError extends Error {
+    readonly reason: string;
+
+    constructor(reason: string) {
+      super(reason);
+      this.reason = reason;
+    }
+  }
+  return {
+    AvatarImageError,
+    PROFILE_AVATAR_QUERY_KEY: ['profile', 'avatar'],
+    fetchProfileSummary: () => Promise.resolve(state.avatar),
+    cropAndEncodeAvatar: (uri: string) => state.crop(uri),
+  };
+});
 vi.mock('@tanstack/react-query', async importOriginal => {
   // The provider and client stay real so renderWithProviders works; only the
   // hooks the screen calls are replaced.
   const actual = await importOriginal<typeof ReactQuery>();
   return {
     ...actual,
-    useQuery: () => ({
-      data: state.links,
-      isPending: false,
-      isError: state.error,
-      isFetching: false,
-      refetch: vi.fn(),
-    }),
+    useQuery: (options: { queryKey?: readonly unknown[] }) => {
+      if (options.queryKey?.[0] === 'profile') {
+        return {
+          data: state.avatar,
+          isPending: state.avatarPending,
+          isError: state.avatarError,
+          isFetching: false,
+          refetch: vi.fn(),
+        };
+      }
+      return {
+        data: state.links,
+        isPending: false,
+        isError: state.error,
+        isFetching: false,
+        refetch: vi.fn(),
+      };
+    },
     useQueryClient: () => ({ invalidateQueries: state.invalidate }),
     useMutation: (options: MutationOptions) => {
       state.mutations.push(options);
-      return { mutate: state.mutate, isPending: state.pending };
+      return {
+        mutate: state.mutate,
+        isPending: state.pendingMutations.includes(options.__name ?? 'updateProfile'),
+      };
     },
   };
 });
@@ -98,14 +144,24 @@ vi.mock('sonner-native', () => ({ toast: { error: state.toastError, success: vi.
 vi.mock('@/lib/a11y/announcing-toast', () => ({
   announcingToast: { success: state.toastSuccess, error: vi.fn() },
 }));
-vi.mock('@/lib/trpc', () => ({
-  useTRPC: () => ({
-    user: {
-      getProfileLinks: { queryOptions: () => ({}), queryKey: () => [] },
-      updateProfile: { mutationOptions: (options: MutationOptions) => options },
-    },
-  }),
-}));
+vi.mock('@/lib/trpc', () => {
+  const mutationOptions =
+    (name: MutationKind) =>
+    (options: MutationOptions): MutationOptions => ({ ...options, __name: name });
+  return {
+    useTRPC: () => ({
+      user: {
+        getProfileLinks: {
+          queryOptions: () => ({ queryKey: ['user', 'getProfileLinks'] }),
+          queryKey: () => [],
+        },
+        updateProfile: { mutationOptions: mutationOptions('updateProfile') },
+        uploadAvatar: { mutationOptions: mutationOptions('uploadAvatar') },
+        removeAvatar: { mutationOptions: mutationOptions('removeAvatar') },
+      },
+    }),
+  };
+});
 vi.mock('@/components/screen-header', () => ({
   // The real header runs its `onBack` for a Back press; keep that callback so a
   // test can deliver the press.
@@ -116,13 +172,17 @@ vi.mock('@/components/screen-header', () => ({
 }));
 vi.mock('@/components/tab-screen', () => ({ TabScreenScrollView: 'ScrollView' }));
 vi.mock('@/components/query-error', () => ({ QueryError: 'QueryError' }));
+vi.mock('@/components/ui/accessible-status', () => ({ AccessibleStatus: 'AccessibleStatus' }));
 vi.mock('@/components/ui/skeleton', () => ({ Skeleton: 'Skeleton' }));
 vi.mock('@/components/ui/text', () => ({ Text: 'Text' }));
 vi.mock('@/components/ui/button', () => ({ Button: 'Button' }));
 vi.mock('@/components/ui/form-field', () => ({ FormField: 'FormField' }));
+vi.mock('@/components/ui/form-field-label', () => ({ FormFieldLabel: 'FormFieldLabel' }));
+vi.mock('@/components/ui/image', () => ({ Image: 'Image' }));
 
 const FIELD = 'FormField' as ElementType;
 const BUTTON = 'Button' as ElementType;
+const TEXT = 'Text' as ElementType;
 
 let renderer: ReactTestRenderer | undefined = undefined;
 
@@ -148,21 +208,53 @@ function typeGithub(root: ReactTestRenderer['root'], value: string): void {
   });
 }
 
-function saveButton(root: ReactTestRenderer['root']) {
-  const found = root.findAll(
-    node => Object.is(node.type, BUTTON) && node.props.className !== undefined
+function buttonsWithText(root: ReactTestRenderer['root'], label: string) {
+  return root.findAll(
+    node =>
+      Object.is(node.type, BUTTON) &&
+      node.findAll(child => Object.is(child.type, TEXT) && child.props.children === label).length >
+        0
   );
-  const last = found.at(-1);
-  if (!last) {
-    throw new Error('missing Save button');
+}
+
+function button(root: ReactTestRenderer['root'], label: string) {
+  const [only] = buttonsWithText(root, label);
+  if (!only) {
+    throw new Error(`missing ${label} button`);
   }
-  return last;
+  return only;
+}
+
+function pressButton(root: ReactTestRenderer['root'], label: string): void {
+  act(() => {
+    (button(root, label).props.onPress as () => void)();
+  });
+}
+
+function saveButton(root: ReactTestRenderer['root']) {
+  return button(root, 'Save');
 }
 
 function press(root: ReactTestRenderer['root']): void {
-  act(() => {
-    (saveButton(root).props.onPress as () => void)();
-  });
+  pressButton(root, 'Save');
+}
+
+function mutation(name: MutationKind): MutationOptions {
+  const found = state.mutations.toReversed().find(options => options.__name === name);
+  if (!found) {
+    throw new Error(`missing ${name} mutation`);
+  }
+  return found;
+}
+
+function statusMessages(root: ReactTestRenderer['root']) {
+  return root
+    .findAll(node => Object.is(node.type, 'AccessibleStatus'))
+    .map(node => node.props.message);
+}
+
+function textValues(root: ReactTestRenderer['root']) {
+  return root.findAll(node => Object.is(node.type, TEXT)).map(node => node.props.children);
 }
 
 /**
@@ -187,8 +279,15 @@ beforeEach(() => {
   resetLeaveSettle();
   state.links = { linkedinUrl: null, githubUrl: null };
   state.error = false;
+  state.avatar = { avatarUrl: null, name: 'Ada Lovelace', email: 'ada@example.com' };
+  state.avatarError = false;
+  state.avatarPending = false;
   state.mutations = [];
-  state.pending = false;
+  state.pendingMutations = [];
+  state.crop.mockReset();
+  state.crop.mockResolvedValue('BASE64');
+  state.picker.mockReset();
+  state.picker.mockResolvedValue({ canceled: false, assets: [] });
   state.focused = true;
   state.headerBack = undefined;
   state.mutate.mockClear();
@@ -215,6 +314,122 @@ describe('ProfileEditScreen', () => {
     expect(field(root, 'GitHub URL').props.defaultValue).toBe('https://github.com/ada');
   });
 
+  it('shows initials and hides Remove when the account has no avatar', async () => {
+    const root = await mount();
+
+    expect(root.findAll(node => Object.is(node.type, 'Image'))).toHaveLength(0);
+    expect(buttonsWithText(root, 'Remove')).toHaveLength(0);
+    expect(textValues(root)).toContain('AL');
+  });
+
+  it('uploads a picked photo and updates the preview on success', async () => {
+    state.avatar = { avatarUrl: null, name: 'Ada Lovelace', email: 'ada@example.com' };
+    state.picker.mockResolvedValue({
+      canceled: false,
+      assets: [{ uri: 'file:///picked.jpg', width: 800, height: 600 }],
+    });
+    state.crop.mockResolvedValue('BASE64DATA');
+    const root = await mount();
+
+    pressButton(root, 'Upload photo');
+    await waitFor(() => state.mutate.mock.calls.length > 0);
+
+    expect(state.picker).toHaveBeenCalledWith({ mediaTypes: ['images'], quality: 1 });
+    expect(state.crop).toHaveBeenCalledWith('file:///picked.jpg');
+    expect(state.mutate).toHaveBeenCalledWith({ data_base64: 'BASE64DATA' });
+
+    act(() => {
+      mutation('uploadAvatar').onSuccess?.({ image_url: 'https://cdn.example.test/new.png' });
+    });
+
+    expect(state.invalidate).toHaveBeenCalledWith({ queryKey: [] });
+    expect(state.invalidate).toHaveBeenCalledWith({ queryKey: ['profile', 'avatar'] });
+    const images = root.findAll(node => Object.is(node.type, 'Image'));
+    expect(images).toHaveLength(1);
+    expect(images[0]?.props.source).toEqual({ uri: 'https://cdn.example.test/new.png' });
+    expect(buttonsWithText(root, 'Remove')).toHaveLength(1);
+  });
+
+  it('removes the avatar and hides Remove on success', async () => {
+    state.avatar = {
+      avatarUrl: 'https://cdn.example.test/old.png',
+      name: 'Ada Lovelace',
+      email: 'ada@example.com',
+    };
+    const root = await mount();
+
+    expect(buttonsWithText(root, 'Remove')).toHaveLength(1);
+    pressButton(root, 'Remove');
+
+    expect(state.mutate.mock.calls).toEqual([[]]);
+
+    act(() => {
+      mutation('removeAvatar').onSuccess?.();
+    });
+
+    expect(state.invalidate).toHaveBeenCalledWith({ queryKey: [] });
+    expect(state.invalidate).toHaveBeenCalledWith({ queryKey: ['profile', 'avatar'] });
+    expect(root.findAll(node => Object.is(node.type, 'Image'))).toHaveLength(0);
+    expect(buttonsWithText(root, 'Remove')).toHaveLength(0);
+  });
+
+  it('surfaces upload failures via toast and inline text', async () => {
+    state.picker.mockResolvedValue({
+      canceled: false,
+      assets: [{ uri: 'file:///picked.jpg', width: 800, height: 600 }],
+    });
+    const root = await mount();
+
+    pressButton(root, 'Upload photo');
+    await waitFor(() => state.mutate.mock.calls.length > 0);
+
+    act(() => {
+      mutation('uploadAvatar').onError?.(new Error('Too many avatar uploads. Please wait.'));
+    });
+
+    expect(state.toastError).toHaveBeenCalledWith('Too many avatar uploads. Please wait.');
+    expect(statusMessages(root)).toContain('Too many avatar uploads. Please wait.');
+  });
+
+  it('surfaces remove failures via toast and inline text', async () => {
+    state.avatar = {
+      avatarUrl: 'https://cdn.example.test/old.png',
+      name: 'Ada Lovelace',
+      email: 'ada@example.com',
+    };
+    const root = await mount();
+
+    pressButton(root, 'Remove');
+    act(() => {
+      mutation('removeAvatar').onError?.(new Error('Could not remove photo.'));
+    });
+
+    expect(state.toastError).toHaveBeenCalledWith('Could not remove photo.');
+    expect(statusMessages(root)).toContain('Could not remove photo.');
+  });
+
+  it.each(['uploadAvatar', 'removeAvatar'] as const)(
+    'disables only the photo actions while %s is pending and keeps the link fields live',
+    async pending => {
+      state.avatar = {
+        avatarUrl: 'https://cdn.example.test/old.png',
+        name: 'Ada Lovelace',
+        email: 'ada@example.com',
+      };
+      state.pendingMutations = [pending];
+      const root = await mount();
+
+      const uploadLabel = pending === 'uploadAvatar' ? 'Uploading photo…' : 'Upload photo';
+      const removeLabel = pending === 'removeAvatar' ? 'Removing…' : 'Remove';
+      expect(field(root, 'LinkedIn URL').props.disabled).toBeUndefined();
+      expect(field(root, 'GitHub URL').props.disabled).toBeUndefined();
+      expect(button(root, uploadLabel).props.loading).toBe(pending === 'uploadAvatar');
+      expect(button(root, removeLabel).props.loading).toBe(pending === 'removeAvatar');
+      expect(button(root, uploadLabel).props.disabled).toBe(true);
+      expect(button(root, removeLabel).props.disabled).toBe(true);
+    }
+  );
+
   it('submits only the edited link and returns on success', async () => {
     const root = await mount();
 
@@ -228,7 +443,7 @@ describe('ProfileEditScreen', () => {
     expect(state.mutate).toHaveBeenCalledWith({ linkedin_url: 'https://www.linkedin.com/in/ada' });
 
     act(() => {
-      state.mutations[0]?.onSuccess?.();
+      mutation('updateProfile').onSuccess?.();
     });
     expect(state.invalidate).toHaveBeenCalledWith({ queryKey: [] });
     expect(state.back).toHaveBeenCalledTimes(1);
@@ -245,7 +460,7 @@ describe('ProfileEditScreen', () => {
     // The reader's Back reached the navigator, so this screen is already leaving.
     state.focused = false;
     act(() => {
-      state.mutations.at(-1)?.onSuccess?.();
+      mutation('updateProfile').onSuccess?.();
     });
 
     expect(state.invalidate).toHaveBeenCalledWith({ queryKey: [] });
@@ -259,12 +474,12 @@ describe('ProfileEditScreen', () => {
     typeGithub(root, 'https://github.com/ada');
     press(root);
     act(() => {
-      state.mutations.at(-1)?.onSuccess?.();
+      mutation('updateProfile').onSuccess?.();
     });
     expect(state.back).toHaveBeenCalledTimes(1);
 
     act(() => {
-      state.mutations.at(-1)?.onSuccess?.();
+      mutation('updateProfile').onSuccess?.();
     });
     expect(state.back).toHaveBeenCalledTimes(1);
 
@@ -287,7 +502,7 @@ describe('ProfileEditScreen', () => {
     // The mutation settles first: the completion pops the editor and opens the
     // leave window.
     act(() => {
-      state.mutations.at(-1)?.onSuccess?.();
+      mutation('updateProfile').onSuccess?.();
     });
     expect(state.invalidate).toHaveBeenCalledWith({ queryKey: [] });
     expect(state.back).toHaveBeenCalledTimes(1);
@@ -313,7 +528,7 @@ describe('ProfileEditScreen', () => {
     // the save settles.
     state.focused = false;
     act(() => {
-      state.mutations.at(-1)?.onSuccess?.();
+      mutation('updateProfile').onSuccess?.();
     });
 
     expect(state.invalidate).toHaveBeenCalledWith({ queryKey: [] });
@@ -366,7 +581,7 @@ describe('ProfileEditScreen', () => {
     press(root);
 
     act(() => {
-      state.mutations[0]?.onError?.(new Error('Could not update profile'));
+      mutation('updateProfile').onError?.(new Error('Could not update profile'));
     });
 
     expect(state.toastError).toHaveBeenCalledWith('Could not update profile');
@@ -382,7 +597,7 @@ describe('ProfileEditScreen', () => {
 
   it('keeps the fields live and takes one save while a save is pending', async () => {
     state.links = { linkedinUrl: 'https://www.linkedin.com/in/ada', githubUrl: null };
-    state.pending = true;
+    state.pendingMutations = ['updateProfile'];
     const root = await mount();
 
     // The pending repaint of an Android text input publishes a text state built

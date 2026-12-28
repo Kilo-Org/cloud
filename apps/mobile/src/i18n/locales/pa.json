@@ -363,7 +363,16 @@
       "linkedinLabel": "LinkedIn URL",
       "githubLabel": "GitHub URL",
       "invalidUrl": "ਅਜਿਹਾ URL ਦਰਜ ਕਰੋ ਜੋ http:// ਜਾਂ https:// ਨਾਲ ਸ਼ੁਰੂ ਹੁੰਦਾ ਹੋਵੇ",
-      "saved": "ਪ੍ਰੋਫਾਈਲ ਅੱਪਡੇਟ ਹੋ ਗਈ"
+      "saved": "ਪ੍ਰੋਫਾਈਲ ਅੱਪਡੇਟ ਹੋ ਗਈ",
+      "photoLabel": "ਪ੍ਰੋਫਾਈਲ ਫੋਟੋ",
+      "uploadPhoto": "ਫੋਟੋ ਅੱਪਲੋਡ ਕਰੋ",
+      "uploading": "ਫੋਟੋ ਅੱਪਲੋਡ ਹੋ ਰਹੀ ਹੈ…",
+      "removing": "ਹਟਾਇਆ ਜਾ ਰਿਹਾ ਹੈ…",
+      "photoHint": "PNG, JPEG, ਜਾਂ WebP। ਵਰਗਾਕਾਰ ਬਣਾਉਣ ਲਈ ਵਿਚਕਾਰੋਂ ਕੱਟਿਆ ਜਾਂਦਾ ਹੈ।",
+      "avatarTooSmall": "ਚਿੱਤਰ ਘੱਟੋ-ਘੱਟ 16×16 ਪਿਕਸਲ ਦਾ ਹੋਣਾ ਚਾਹੀਦਾ ਹੈ।",
+      "avatarTooLarge": "ਪ੍ਰੋਸੈਸ ਕੀਤਾ ਚਿੱਤਰ 128 KiB ਦੀ ਸੀਮਾ ਤੋਂ ਵੱਧ ਹੈ। ਕੋਈ ਸਰਲ ਫੋਟੋ ਅਜ਼ਮਾਓ।",
+      "avatarUnreadable": "ਚੁਣੇ ਗਏ ਚਿੱਤਰ ਨੂੰ ਡੀਕੋਡ ਨਹੀਂ ਕੀਤਾ ਜਾ ਸਕਿਆ।",
+      "avatarProcessFailed": "ਚੁਣੇ ਗਏ ਚਿੱਤਰ ਨੂੰ ਪ੍ਰੋਸੈਸ ਨਹੀਂ ਕੀਤਾ ਜਾ ਸਕਿਆ।"
     },
     "signInMethods": {
       "title": "ਸਾਈਨ ਇਨ ਦੇ ਤਰੀਕੇ",

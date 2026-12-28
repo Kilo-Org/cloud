@@ -360,8 +360,10 @@ export const MOBILE_UTS_PROCEDURE_SCOPES = {
   'user.getProfileLinks': KILO_API_UTS_SCOPES.profileRead,
   'user.hasGatewayUsage': KILO_API_UTS_SCOPES.profileRead,
   // kilo-api:profile.write
+  'user.removeAvatar': KILO_API_UTS_SCOPES.profileWrite,
   'user.setNotificationPreferences': KILO_API_UTS_SCOPES.profileWrite,
   'user.updateProfile': KILO_API_UTS_SCOPES.profileWrite,
+  'user.uploadAvatar': KILO_API_UTS_SCOPES.profileWrite,
   // kilo-api:pull-requests.merge
   'githubPrReview.disableAutoMerge': KILO_API_UTS_SCOPES.pullRequestsMerge,
   'githubPrReview.enableAutoMerge': KILO_API_UTS_SCOPES.pullRequestsMerge,

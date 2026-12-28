@@ -363,7 +363,16 @@
       "linkedinLabel": "LinkedIn URL",
       "githubLabel": "GitHub URL",
       "invalidUrl": "ایسا URL درج کریں جو http:// یا https:// سے شروع ہو",
-      "saved": "پروفائل اپ ڈیٹ ہو گئی"
+      "saved": "پروفائل اپ ڈیٹ ہو گئی",
+      "photoLabel": "پروفائل تصویر",
+      "uploadPhoto": "تصویر اپ لوڈ کریں",
+      "uploading": "تصویر اپ لوڈ ہو رہی ہے…",
+      "removing": "ہٹایا جا رہا ہے…",
+      "photoHint": "PNG، JPEG، یا WebP۔ مربع شکل میں مرکز سے کاٹی جائے گی۔",
+      "avatarTooSmall": "تصویر کم از کم 16×16 پکسلز کی ہونی چاہیے۔",
+      "avatarTooLarge": "کارروائی شدہ تصویر 128 KiB کی حد سے تجاوز کرتی ہے۔ کوئی سادہ تصویر آزمائیں۔",
+      "avatarUnreadable": "منتخب تصویر کو ڈی کوڈ نہیں کیا جا سکا۔",
+      "avatarProcessFailed": "منتخب تصویر پر کارروائی نہیں ہو سکی۔"
     },
     "signInMethods": {
       "title": "سائن ان کے طریقے",

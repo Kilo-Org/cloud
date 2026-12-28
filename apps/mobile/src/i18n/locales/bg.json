@@ -363,7 +363,16 @@
       "linkedinLabel": "URL адрес в LinkedIn",
       "githubLabel": "URL адрес в GitHub",
       "invalidUrl": "Въведи URL адрес, който започва с http:// или https://",
-      "saved": "Профилът е актуализиран"
+      "saved": "Профилът е актуализиран",
+      "photoLabel": "Профилна снимка",
+      "uploadPhoto": "Качи снимка",
+      "uploading": "Качване на снимка…",
+      "removing": "Премахване…",
+      "photoHint": "PNG, JPEG или WebP. Изрязва се централно до квадрат.",
+      "avatarTooSmall": "Изображението трябва да е поне 16×16 пиксела.",
+      "avatarTooLarge": "Обработеното изображение надвишава лимита от 128 KiB. Опитай с по-проста снимка.",
+      "avatarUnreadable": "Не успяхме да декодираме избраното изображение.",
+      "avatarProcessFailed": "Не успяхме да обработим избраното изображение."
     },
     "signInMethods": {
       "title": "Методи за вход",

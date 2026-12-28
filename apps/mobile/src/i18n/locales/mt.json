@@ -366,7 +366,16 @@
       "linkedinLabel": "URL ta' LinkedIn",
       "githubLabel": "URL ta' GitHub",
       "invalidUrl": "Daħħal URL li jibda b'http:// jew https://",
-      "saved": "Il-profil ġie aġġornat"
+      "saved": "Il-profil ġie aġġornat",
+      "photoLabel": "Ritratt tal-profil",
+      "uploadPhoto": "Tella' ritratt",
+      "uploading": "Qed jitella' r-ritratt…",
+      "removing": "Qed jitneħħa…",
+      "photoHint": "PNG, JPEG jew WebP. Maqtugħ miċ-ċentru biex isir kwadru.",
+      "avatarTooSmall": "L-immaġini trid tkun mill-inqas 16×16 pixel.",
+      "avatarTooLarge": "L-immaġini pproċessata taqbeż il-limitu ta' 128 KiB. Ipprova ritratt iktar sempliċi.",
+      "avatarUnreadable": "Ma setgħetx tiġi dekodifikata l-immaġini magħżula.",
+      "avatarProcessFailed": "Ma setgħetx tiġi pproċessata l-immaġini magħżula."
     },
     "signInMethods": {
       "title": "Metodi ta' dħul",

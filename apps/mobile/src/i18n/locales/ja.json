@@ -362,7 +362,16 @@
       "linkedinLabel": "LinkedInのURL",
       "githubLabel": "GitHubのURL",
       "invalidUrl": "http:// または https:// で始まるURLを入力してください",
-      "saved": "プロフィールを更新しました"
+      "saved": "プロフィールを更新しました",
+      "photoLabel": "プロフィール写真",
+      "uploadPhoto": "写真をアップロード",
+      "uploading": "写真をアップロード中…",
+      "removing": "削除中…",
+      "photoHint": "PNG、JPEG、WebP。中央で正方形に切り抜かれます。",
+      "avatarTooSmall": "画像は16×16ピクセル以上である必要があります。",
+      "avatarTooLarge": "処理後の画像が128 KiBの上限を超えています。よりシンプルな写真をお試しください。",
+      "avatarUnreadable": "選択した画像をデコードできませんでした。",
+      "avatarProcessFailed": "選択した画像を処理できませんでした。"
     },
     "signInMethods": {
       "title": "サインイン方法",

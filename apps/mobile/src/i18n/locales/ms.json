@@ -362,7 +362,16 @@
       "linkedinLabel": "URL LinkedIn",
       "githubLabel": "URL GitHub",
       "invalidUrl": "Masukkan URL yang bermula dengan http:// atau https://",
-      "saved": "Profil dikemas kini"
+      "saved": "Profil dikemas kini",
+      "photoLabel": "Foto profil",
+      "uploadPhoto": "Muat naik foto",
+      "uploading": "Memuat naik foto…",
+      "removing": "Membuang…",
+      "photoHint": "PNG, JPEG atau WebP. Dipotong di tengah menjadi segi empat sama.",
+      "avatarTooSmall": "Imej mesti sekurang-kurangnya 16×16 piksel.",
+      "avatarTooLarge": "Imej yang diproses melebihi had 128 KiB. Cuba foto yang lebih ringkas.",
+      "avatarUnreadable": "Tidak dapat menyahkod imej yang dipilih.",
+      "avatarProcessFailed": "Tidak dapat memproses imej yang dipilih."
     },
     "signInMethods": {
       "title": "Kaedah log masuk",

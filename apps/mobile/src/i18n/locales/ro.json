@@ -364,7 +364,16 @@
       "linkedinLabel": "URL LinkedIn",
       "githubLabel": "URL GitHub",
       "invalidUrl": "Introdu un URL care începe cu http:// sau https://",
-      "saved": "Profil actualizat"
+      "saved": "Profil actualizat",
+      "photoLabel": "Fotografie de profil",
+      "uploadPhoto": "Încarcă o fotografie",
+      "uploading": "Se încarcă fotografia…",
+      "removing": "Se elimină…",
+      "photoHint": "PNG, JPEG sau WebP. Decupată central în format pătrat.",
+      "avatarTooSmall": "Imaginea trebuie să aibă cel puțin 16×16 pixeli.",
+      "avatarTooLarge": "Imaginea procesată depășește limita de 128 KiB. Încearcă o fotografie mai simplă.",
+      "avatarUnreadable": "Imaginea selectată nu a putut fi decodificată.",
+      "avatarProcessFailed": "Imaginea selectată nu a putut fi procesată."
     },
     "signInMethods": {
       "title": "Metode de autentificare",

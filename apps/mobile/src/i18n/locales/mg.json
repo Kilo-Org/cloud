@@ -363,7 +363,16 @@
       "linkedinLabel": "URL LinkedIn",
       "githubLabel": "URL GitHub",
       "invalidUrl": "Ampidiro URL manomboka amin'ny http:// na https://",
-      "saved": "Voavao ny mombamomba"
+      "saved": "Voavao ny mombamomba",
+      "photoLabel": "Sary mombamomba",
+      "uploadPhoto": "Ampakatra ny sary",
+      "uploading": "Eo am-pampakatra ny sary…",
+      "removing": "Eo am-pesorana…",
+      "photoHint": "PNG, JPEG, na WebP. Voatapaka eo afovoany ho efamira.",
+      "avatarTooSmall": "Tsy maintsy 16×16 piksely farafahakeliny ny sary.",
+      "avatarTooLarge": "Mihoatra ny fetra 128 KiB ny sary voatsabo. Andramo sary tsotra kokoa.",
+      "avatarUnreadable": "Tsy azo novakiana ny sary voafidy.",
+      "avatarProcessFailed": "Tsy azo tsaboina ny sary voafidy."
     },
     "signInMethods": {
       "title": "Fomba fidirana",

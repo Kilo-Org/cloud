@@ -365,7 +365,16 @@
       "linkedinLabel": "LinkedIn URL",
       "githubLabel": "GitHub URL",
       "invalidUrl": "Įveskite URL, prasidedantį http:// arba https://",
-      "saved": "Profilis atnaujintas"
+      "saved": "Profilis atnaujintas",
+      "photoLabel": "Profilio nuotrauka",
+      "uploadPhoto": "Įkelti nuotrauką",
+      "uploading": "Įkeliama nuotrauka…",
+      "removing": "Šalinama…",
+      "photoHint": "PNG, JPEG arba WebP. Apkerpama iki kvadrato, centruojant.",
+      "avatarTooSmall": "Paveikslėlis turi būti bent 16×16 pikselių.",
+      "avatarTooLarge": "Apdorotas paveikslėlis viršija 128 KiB ribą. Pabandykite paprastesnę nuotrauką.",
+      "avatarUnreadable": "Nepavyko atkoduoti pasirinkto paveikslėlio.",
+      "avatarProcessFailed": "Nepavyko apdoroti pasirinkto paveikslėlio."
     },
     "signInMethods": {
       "title": "Prisijungimo būdai",

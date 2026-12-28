@@ -63,9 +63,8 @@ export function redirectSystemPath({
   // fixture/reconnecting|gaps`): the handler records the state and returns the
   // demo route, so the resolver lands on the screen with the fixture active.
   const nativeRemoteFixture = nativeRemoteFixtureRoute(path);
-  if (nativeRemoteFixture) {
-    return nativeRemoteFixture;
-  }
+  // eslint-disable-next-line curly -- keep the dev redirect dense within the file's line budget
+  if (nativeRemoteFixture) return nativeRemoteFixture;
   // Dev-only Home fixture links (`kiloapp:///dev/home-fixture/<name>`).
   if (__DEV__ && handleHomeFixturePath(path)) {
     return null;
@@ -404,6 +403,8 @@ export function redirectSystemPath({
     if (patFixture) return '/(auth)/personal-access-tokens-fixture';
     // eslint-disable-next-line curly -- keep the dev redirect dense within the file's line budget
     if (/(?:^|\/)dev\/support-fixture\/?(?:[?#].*)?$/.test(path)) return '/(auth)/support-fixture';
+    // eslint-disable-next-line curly -- keep the dev redirect dense within the file's line budget
+    if (/dev\/profile-edit-fixture(?:[?#/]|$)/.test(path)) return '/(auth)/profile-edit-fixture';
   }
   if (handleAppActionPath({ path, initial })) {
     return null;

@@ -363,7 +363,16 @@
       "linkedinLabel": "LinkedIn-URL",
       "githubLabel": "GitHub-URL",
       "invalidUrl": "Angiv en URL, der starter med http:// eller https://",
-      "saved": "Profilen er opdateret"
+      "saved": "Profilen er opdateret",
+      "photoLabel": "Profilbillede",
+      "uploadPhoto": "Upload billede",
+      "uploading": "Uploader billede…",
+      "removing": "Fjerner…",
+      "photoHint": "PNG, JPEG eller WebP. Beskæres centreret til en firkant.",
+      "avatarTooSmall": "Billedet skal være mindst 16×16 pixels.",
+      "avatarTooLarge": "Det behandlede billede overskrider grænsen på 128 KiB. Prøv et enklere billede.",
+      "avatarUnreadable": "Kunne ikke afkode det valgte billede.",
+      "avatarProcessFailed": "Kunne ikke behandle det valgte billede."
     },
     "signInMethods": {
       "title": "Loginmetoder",

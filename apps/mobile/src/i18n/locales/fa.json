@@ -363,7 +363,16 @@
       "linkedinLabel": "نشانی LinkedIn",
       "githubLabel": "نشانی GitHub",
       "invalidUrl": "نشانی‌ای وارد کنید که با http:// یا https:// شروع شود",
-      "saved": "نمایه به‌روزرسانی شد"
+      "saved": "نمایه به‌روزرسانی شد",
+      "photoLabel": "عکس پروفایل",
+      "uploadPhoto": "بارگذاری عکس",
+      "uploading": "در حال بارگذاری عکس…",
+      "removing": "در حال حذف…",
+      "photoHint": "PNG، JPEG یا WebP. برای مربعی شدن از مرکز بریده می‌شود.",
+      "avatarTooSmall": "تصویر باید حداقل ۱۶×۱۶ پیکسل باشد.",
+      "avatarTooLarge": "تصویر پردازش‌شده از محدودیت ۱۲۸ KiB فراتر می‌رود. عکس ساده‌تری را امتحان کنید.",
+      "avatarUnreadable": "رمزگشایی تصویر انتخاب‌شده ممکن نشد.",
+      "avatarProcessFailed": "پردازش تصویر انتخاب‌شده ممکن نشد."
     },
     "signInMethods": {
       "title": "روش‌های ورود",

@@ -362,7 +362,16 @@
       "linkedinLabel": "LinkedIn URL",
       "githubLabel": "GitHub URL",
       "invalidUrl": "http:// 또는 https://로 시작하는 URL을 입력하세요",
-      "saved": "프로필이 업데이트됨"
+      "saved": "프로필이 업데이트됨",
+      "photoLabel": "프로필 사진",
+      "uploadPhoto": "사진 업로드",
+      "uploading": "사진 업로드 중…",
+      "removing": "제거 중…",
+      "photoHint": "PNG, JPEG 또는 WebP. 정사각형으로 중앙 크롭됩니다.",
+      "avatarTooSmall": "이미지는 최소 16×16픽셀이어야 합니다.",
+      "avatarTooLarge": "처리된 이미지가 128 KiB 제한을 초과합니다. 더 간단한 사진을 사용해 보세요.",
+      "avatarUnreadable": "선택한 이미지를 디코딩할 수 없습니다.",
+      "avatarProcessFailed": "선택한 이미지를 처리할 수 없습니다."
     },
     "signInMethods": {
       "title": "로그인 방법",

@@ -363,7 +363,16 @@
       "linkedinLabel": "LinkedIn-URL",
       "githubLabel": "GitHub-URL",
       "invalidUrl": "Gib eine URL ein, die mit http:// oder https:// beginnt",
-      "saved": "Profil aktualisiert"
+      "saved": "Profil aktualisiert",
+      "photoLabel": "Profilfoto",
+      "uploadPhoto": "Foto hochladen",
+      "uploading": "Foto wird hochgeladen…",
+      "removing": "Wird entfernt…",
+      "photoHint": "PNG, JPEG oder WebP. Mittig zu einem Quadrat zugeschnitten.",
+      "avatarTooSmall": "Das Bild muss mindestens 16×16 Pixel groß sein.",
+      "avatarTooLarge": "Das verarbeitete Bild überschreitet das Limit von 128 KiB. Versuch es mit einem einfacheren Foto.",
+      "avatarUnreadable": "Das ausgewählte Bild konnte nicht dekodiert werden.",
+      "avatarProcessFailed": "Das ausgewählte Bild konnte nicht verarbeitet werden."
     },
     "signInMethods": {
       "title": "Anmeldemethoden",

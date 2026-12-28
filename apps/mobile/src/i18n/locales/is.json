@@ -363,7 +363,16 @@
       "linkedinLabel": "LinkedIn-slóð",
       "githubLabel": "GitHub-slóð",
       "invalidUrl": "Sláðu inn slóð sem byrjar á http:// eða https://",
-      "saved": "Prófíll uppfærður"
+      "saved": "Prófíll uppfærður",
+      "photoLabel": "Prófílmynd",
+      "uploadPhoto": "Hlaða upp mynd",
+      "uploading": "Hleð upp mynd…",
+      "removing": "Fjarlægi…",
+      "photoHint": "PNG, JPEG eða WebP. Miðklippt í ferning.",
+      "avatarTooSmall": "Myndin verður að vera að minnsta kosti 16×16 pixlar.",
+      "avatarTooLarge": "Unnin mynd fer yfir 128 KiB mörkin. Prófaðu einfaldari mynd.",
+      "avatarUnreadable": "Ekki tókst að afkóða valda mynd.",
+      "avatarProcessFailed": "Ekki tókst að vinna valda mynd."
     },
     "signInMethods": {
       "title": "Innskráningarleiðir",

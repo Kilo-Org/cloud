@@ -364,7 +364,16 @@
       "linkedinLabel": "כתובת URL של LinkedIn",
       "githubLabel": "כתובת URL של GitHub",
       "invalidUrl": "יש להזין כתובת URL שמתחילה ב-http:// או ב-https://",
-      "saved": "הפרופיל עודכן"
+      "saved": "הפרופיל עודכן",
+      "photoLabel": "תמונת פרופיל",
+      "uploadPhoto": "העלאת תמונה",
+      "uploading": "מעלה תמונה…",
+      "removing": "מסיר…",
+      "photoHint": "PNG, JPEG או WebP. חיתוך למרכז לריבוע.",
+      "avatarTooSmall": "התמונה חייבת להיות לפחות 16×16 פיקסלים.",
+      "avatarTooLarge": "התמונה המעובדת חורגת ממגבלת 128 KiB. נסו תמונה פשוטה יותר.",
+      "avatarUnreadable": "לא ניתן היה לפענח את התמונה שנבחרה.",
+      "avatarProcessFailed": "לא ניתן היה לעבד את התמונה שנבחרה."
     },
     "signInMethods": {
       "title": "שיטות התחברות",

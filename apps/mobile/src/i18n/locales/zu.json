@@ -363,7 +363,16 @@
       "linkedinLabel": "I-URL ye-LinkedIn",
       "githubLabel": "I-URL ye-GitHub",
       "invalidUrl": "Faka i-URL eqala ngo-http:// noma https://",
-      "saved": "Iphrofayela ibuyekeziwe"
+      "saved": "Iphrofayela ibuyekeziwe",
+      "photoLabel": "Isithombe sephrofayela",
+      "uploadPhoto": "Layisha isithombe",
+      "uploading": "Kulayishwa isithombe…",
+      "removing": "Kuyasuswa…",
+      "photoHint": "PNG, JPEG, noma WebP. Kusikwa maphakathi ukuze kube isikwele.",
+      "avatarTooSmall": "Isithombe kufanele sibe okungenani 16×16 amaphikseli.",
+      "avatarTooLarge": "Isithombe esicutshunguliwe sidlula umkhawulo we-128 KiB. Zama isithombe esilula.",
+      "avatarUnreadable": "Asikwazanga ukukhipha ikhodi yesithombe esikhethiwe.",
+      "avatarProcessFailed": "Asikwazanga ukucubungula isithombe esikhethiwe."
     },
     "signInMethods": {
       "title": "Izindlela zokungena",

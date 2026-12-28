@@ -362,7 +362,16 @@
       "linkedinLabel": "URL LinkedIn",
       "githubLabel": "URL GitHub",
       "invalidUrl": "Tinye URL na-amalite na http:// ma ọ bụ https://",
-      "saved": "Emelitere profaịlụ"
+      "saved": "Emelitere profaịlụ",
+      "photoLabel": "Foto profaịlụ",
+      "uploadPhoto": "Bulite foto",
+      "uploading": "Na-ebulite foto…",
+      "removing": "Na-ewepụ…",
+      "photoHint": "PNG, JPEG, ma ọ bụ WebP. A na-egbutu ya n'etiti ka ọ bụrụ square.",
+      "avatarTooSmall": "Foto ga-abụrịrị ma ọ dịkarịa ala 16×16 piksel.",
+      "avatarTooLarge": "Foto a haziri agafeela oke 128 KiB. Nwaa foto dị mfe.",
+      "avatarUnreadable": "Enweghị ike ịdekoodu foto ahọpụtara.",
+      "avatarProcessFailed": "Enweghị ike ịhazi foto ahọpụtara."
     },
     "signInMethods": {
       "title": "Ụzọ ịbanye",

@@ -363,7 +363,16 @@
       "linkedinLabel": "LinkedIn URL",
       "githubLabel": "GitHub URL",
       "invalidUrl": "http:// эсвэл https://-ээр эхэлсэн URL оруулна уу",
-      "saved": "Профайл шинэчлэгдлээ"
+      "saved": "Профайл шинэчлэгдлээ",
+      "photoLabel": "Профайлын зураг",
+      "uploadPhoto": "Зураг байршуулах",
+      "uploading": "Зураг байршуулж байна…",
+      "removing": "Хасаж байна…",
+      "photoHint": "PNG, JPEG эсвэл WebP. Төвөөс нь квадрат хэлбэрээр тайрна.",
+      "avatarTooSmall": "Зураг дор хаяж 16×16 пиксел байх ёстой.",
+      "avatarTooLarge": "Боловсруулсан зураг 128 KiB хязгаараас хэтэрсэн байна. Илүү энгийн зураг туршиж үзнэ үү.",
+      "avatarUnreadable": "Сонгосон зургийг тайлж чадсангүй.",
+      "avatarProcessFailed": "Сонгосон зургийг боловсруулж чадсангүй."
     },
     "signInMethods": {
       "title": "Нэвтрэх аргууд",

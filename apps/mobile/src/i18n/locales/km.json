@@ -362,7 +362,16 @@
       "linkedinLabel": "URL LinkedIn",
       "githubLabel": "URL GitHub",
       "invalidUrl": "បញ្ចូល URL ដែលចាប់ផ្តើមដោយ http:// ឬ https://",
-      "saved": "បានធ្វើបច្ចុប្បន្នភាពប្រូហ្វាល់"
+      "saved": "បានធ្វើបច្ចុប្បន្នភាពប្រូហ្វាល់",
+      "photoLabel": "រូបថតប្រវត្តិរូប",
+      "uploadPhoto": "ផ្ទុកឡើងរូបថត",
+      "uploading": "កំពុងផ្ទុកឡើងរូបថត…",
+      "removing": "កំពុងដកចេញ…",
+      "photoHint": "PNG, JPEG ឬ WebP។ កាត់ចំកណ្តាលទៅជារាងការ៉េ។",
+      "avatarTooSmall": "រូបភាពត្រូវមានទំហំយ៉ាងតិច 16×16 ភីកសែល។",
+      "avatarTooLarge": "រូបភាពដែលបានដំណើរការលើសពីដែនកំណត់ 128 KiB។ សូមសាកល្បងរូបថតដែលសាមញ្ញជាង។",
+      "avatarUnreadable": "មិនអាចឌិកូដរូបភាពដែលបានជ្រើសរើសបានទេ។",
+      "avatarProcessFailed": "មិនអាចដំណើរការរូបភាពដែលបានជ្រើសរើសបានទេ។"
     },
     "signInMethods": {
       "title": "វិធីចូលគណនី",

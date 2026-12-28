@@ -363,7 +363,16 @@
       "linkedinLabel": "LinkedIn-URL",
       "githubLabel": "GitHub-URL",
       "invalidUrl": "Ange en URL som börjar med http:// eller https://",
-      "saved": "Profilen har uppdaterats"
+      "saved": "Profilen har uppdaterats",
+      "photoLabel": "Profilbild",
+      "uploadPhoto": "Ladda upp foto",
+      "uploading": "Laddar upp foto…",
+      "removing": "Tar bort…",
+      "photoHint": "PNG, JPEG eller WebP. Beskärs centrerat till en kvadrat.",
+      "avatarTooSmall": "Bilden måste vara minst 16×16 pixlar.",
+      "avatarTooLarge": "Den bearbetade bilden överskrider gränsen på 128 KiB. Prova ett enklare foto.",
+      "avatarUnreadable": "Det gick inte att avkoda den valda bilden.",
+      "avatarProcessFailed": "Det gick inte att bearbeta den valda bilden."
     },
     "signInMethods": {
       "title": "Inloggningsmetoder",

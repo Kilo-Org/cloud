@@ -362,7 +362,16 @@
       "linkedinLabel": "URL LinkedIn",
       "githubLabel": "URL GitHub",
       "invalidUrl": "Tẹ URL tí ó bẹ̀rẹ̀ pẹ̀lú http:// tàbí https://",
-      "saved": "A ti ṣe ìmúdójúìwọ̀n profaili"
+      "saved": "A ti ṣe ìmúdójúìwọ̀n profaili",
+      "photoLabel": "Fọ́tò profáìlì",
+      "uploadPhoto": "Gbé fọ́tò wọlé",
+      "uploading": "Ń gbé fọ́tò wọlé…",
+      "removing": "Ń yọ kúrò…",
+      "photoHint": "PNG, JPEG, tàbí WebP. A gé e ní àárín láti di onígun mẹ́rin.",
+      "avatarTooSmall": "Àwòrán gbọ́dọ̀ jẹ́ 16×16 píksẹ́lì ó kéré tán.",
+      "avatarTooLarge": "Àwòrán tí a ti ṣiṣẹ́ lórí rẹ̀ kọjá ààlà 128 KiB. Gbìyànjú fọ́tò tí ó rọrùn jù.",
+      "avatarUnreadable": "A kò lè tú kóòdù àwòrán tí a yàn.",
+      "avatarProcessFailed": "A kò lè ṣiṣẹ́ lórí àwòrán tí a yàn."
     },
     "signInMethods": {
       "title": "Àwọn ọ̀nà ìwọlé",

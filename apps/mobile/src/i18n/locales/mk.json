@@ -363,7 +363,16 @@
       "linkedinLabel": "LinkedIn URL",
       "githubLabel": "GitHub URL",
       "invalidUrl": "Внеси URL што започнува со http:// или https://",
-      "saved": "Профилот е ажуриран"
+      "saved": "Профилот е ажуриран",
+      "photoLabel": "Профилна фотографија",
+      "uploadPhoto": "Прикачи фотографија",
+      "uploading": "Се прикачува фотографија…",
+      "removing": "Се отстранува…",
+      "photoHint": "PNG, JPEG или WebP. Се центрира и се сече на квадрат.",
+      "avatarTooSmall": "Сликата мора да биде најмалку 16×16 пиксели.",
+      "avatarTooLarge": "Обработената слика ја надминува границата од 128 KiB. Обиди се со поедноставна фотографија.",
+      "avatarUnreadable": "Не можеше да се декодира избраната слика.",
+      "avatarProcessFailed": "Не можеше да се обработи избраната слика."
     },
     "signInMethods": {
       "title": "Начини на најава",

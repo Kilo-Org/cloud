@@ -363,7 +363,16 @@
       "linkedinLabel": "LinkedIn URL",
       "githubLabel": "GitHub URL",
       "invalidUrl": "Մուտքագրեք http:// կամ https:// նախածանցով սկսվող URL",
-      "saved": "Պրոֆիլը թարմացվեց"
+      "saved": "Պրոֆիլը թարմացվեց",
+      "photoLabel": "Պրոֆիլի լուսանկար",
+      "uploadPhoto": "Վերբեռնել լուսանկար",
+      "uploading": "Վերբեռնվում է լուսանկարը…",
+      "removing": "Հեռացվում է…",
+      "photoHint": "PNG, JPEG կամ WebP։ Պատկերը կենտրոնից կտրվում է քառակուսի։",
+      "avatarTooSmall": "Պատկերը պետք է լինի առնվազն 16×16 պիքսել։",
+      "avatarTooLarge": "Մշակված պատկերը գերազանցում է 128 ԿիԲ սահմանը։ Փորձեք ավելի պարզ լուսանկար։",
+      "avatarUnreadable": "Չհաջողվեց վերծանել ընտրված պատկերը։",
+      "avatarProcessFailed": "Չհաջողվեց մշակել ընտրված պատկերը։"
     },
     "signInMethods": {
       "title": "Մուտքի եղանակներ",

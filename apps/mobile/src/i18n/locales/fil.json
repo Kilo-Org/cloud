@@ -363,7 +363,16 @@
       "linkedinLabel": "URL ng LinkedIn",
       "githubLabel": "URL ng GitHub",
       "invalidUrl": "Maglagay ng URL na nagsisimula sa http:// o https://",
-      "saved": "Na-update ang profile"
+      "saved": "Na-update ang profile",
+      "photoLabel": "Larawan sa profile",
+      "uploadPhoto": "Mag-upload ng larawan",
+      "uploading": "Ina-upload ang larawan…",
+      "removing": "Inaalis…",
+      "photoHint": "PNG, JPEG, o WebP. Iko-crop sa gitna para maging parisukat.",
+      "avatarTooSmall": "Dapat hindi bababa sa 16×16 pixels ang larawan.",
+      "avatarTooLarge": "Lumampas ang naprosesong larawan sa 128 KiB na limitasyon. Subukan ang mas simpleng larawan.",
+      "avatarUnreadable": "Hindi ma-decode ang napiling larawan.",
+      "avatarProcessFailed": "Hindi maproseso ang napiling larawan."
     },
     "signInMethods": {
       "title": "Mga paraan ng pag-sign in",

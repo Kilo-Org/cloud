@@ -363,7 +363,16 @@
       "linkedinLabel": "LinkedIn-URL",
       "githubLabel": "GitHub-URL",
       "invalidUrl": "Adj meg egy http:// vagy https:// előtaggal kezdődő URL-t",
-      "saved": "Profil frissítve"
+      "saved": "Profil frissítve",
+      "photoLabel": "Profilkép",
+      "uploadPhoto": "Fotó feltöltése",
+      "uploading": "Fotó feltöltése…",
+      "removing": "Eltávolítás…",
+      "photoHint": "PNG, JPEG vagy WebP. Középre igazítva négyzetre vágva.",
+      "avatarTooSmall": "A képnek legalább 16×16 képpontosnak kell lennie.",
+      "avatarTooLarge": "A feldolgozott kép meghaladja a 128 KiB-os korlátot. Próbálj egy egyszerűbb fotót.",
+      "avatarUnreadable": "Nem sikerült dekódolni a kiválasztott képet.",
+      "avatarProcessFailed": "Nem sikerült feldolgozni a kiválasztott képet."
     },
     "signInMethods": {
       "title": "Bejelentkezési módok",

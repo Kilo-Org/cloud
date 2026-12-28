@@ -363,7 +363,16 @@
       "linkedinLabel": "LinkedIn URL manzili",
       "githubLabel": "GitHub URL manzili",
       "invalidUrl": "http:// yoki https:// bilan boshlanadigan URL kiriting",
-      "saved": "Profil yangilandi"
+      "saved": "Profil yangilandi",
+      "photoLabel": "Profil rasmi",
+      "uploadPhoto": "Rasm yuklash",
+      "uploading": "Rasm yuklanmoqda…",
+      "removing": "O‘chirilmoqda…",
+      "photoHint": "PNG, JPEG yoki WebP. Kvadrat shaklida markazdan kesiladi.",
+      "avatarTooSmall": "Rasm kamida 16×16 piksel bo‘lishi kerak.",
+      "avatarTooLarge": "Qayta ishlangan rasm 128 KiB chegarasidan oshib ketdi. Oddiyroq rasmni sinab ko‘ring.",
+      "avatarUnreadable": "Tanlangan rasmni dekodlab bo‘lmadi.",
+      "avatarProcessFailed": "Tanlangan rasmni qayta ishlab bo‘lmadi."
     },
     "signInMethods": {
       "title": "Kirish usullari",

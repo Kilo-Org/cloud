@@ -363,7 +363,16 @@
       "linkedinLabel": "LinkedIn URL",
       "githubLabel": "GitHub URL",
       "invalidUrl": "http:// немесе https:// деп басталатын URL енгізіңіз",
-      "saved": "Профиль жаңартылды"
+      "saved": "Профиль жаңартылды",
+      "photoLabel": "Профиль фотосы",
+      "uploadPhoto": "Фото жүктеу",
+      "uploading": "Фото жүктелуде…",
+      "removing": "Алынып тасталуда…",
+      "photoHint": "PNG, JPEG немесе WebP. Шаршы пішінге ортасынан қиылады.",
+      "avatarTooSmall": "Сурет кемінде 16×16 пиксель болуы керек.",
+      "avatarTooLarge": "Өңделген сурет 128 KiB шегінен асады. Қарапайымдау фотоны байқап көріңіз.",
+      "avatarUnreadable": "Таңдалған суретті декодтау мүмкін болмады.",
+      "avatarProcessFailed": "Таңдалған суретті өңдеу мүмкін болмады."
     },
     "signInMethods": {
       "title": "Кіру тәсілдері",

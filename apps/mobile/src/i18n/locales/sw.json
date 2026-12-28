@@ -363,7 +363,16 @@
       "linkedinLabel": "URL ya LinkedIn",
       "githubLabel": "URL ya GitHub",
       "invalidUrl": "Weka URL inayoanza na http:// au https://",
-      "saved": "Wasifu umesasishwa"
+      "saved": "Wasifu umesasishwa",
+      "photoLabel": "Picha ya wasifu",
+      "uploadPhoto": "Pakia picha",
+      "uploading": "Inapakia picha…",
+      "removing": "Inaondoa…",
+      "photoHint": "PNG, JPEG, au WebP. Inakatwa katikati hadi mraba.",
+      "avatarTooSmall": "Picha lazima iwe angalau pikseli 16×16.",
+      "avatarTooLarge": "Picha iliyochakatwa inazidi kikomo cha 128 KiB. Jaribu picha rahisi zaidi.",
+      "avatarUnreadable": "Imeshindikana kufafanua picha iliyochaguliwa.",
+      "avatarProcessFailed": "Imeshindikana kuchakata picha iliyochaguliwa."
     },
     "signInMethods": {
       "title": "Njia za kuingia",

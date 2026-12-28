@@ -363,7 +363,16 @@
       "linkedinLabel": "LinkedIn URL-i",
       "githubLabel": "GitHub URL-i",
       "invalidUrl": "http:// və ya https:// ilə başlayan URL daxil et",
-      "saved": "Profil yeniləndi"
+      "saved": "Profil yeniləndi",
+      "photoLabel": "Profil şəkli",
+      "uploadPhoto": "Şəkil yüklə",
+      "uploading": "Şəkil yüklənir…",
+      "removing": "Silinir…",
+      "photoHint": "PNG, JPEG və ya WebP. Kvadrat formada mərkəzdən kəsilir.",
+      "avatarTooSmall": "Şəkil ən azı 16×16 piksel olmalıdır.",
+      "avatarTooLarge": "Emal edilmiş şəkil 128 KiB həddini aşır. Daha sadə şəkil yoxla.",
+      "avatarUnreadable": "Seçilmiş şəkli deşifrə etmək mümkün olmadı.",
+      "avatarProcessFailed": "Seçilmiş şəkli emal etmək mümkün olmadı."
     },
     "signInMethods": {
       "title": "Giriş üsulları",

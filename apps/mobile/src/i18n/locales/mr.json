@@ -363,7 +363,16 @@
       "linkedinLabel": "LinkedIn URL",
       "githubLabel": "GitHub URL",
       "invalidUrl": "http:// किंवा https:// ने सुरू होणारी URL प्रविष्ट करा",
-      "saved": "प्रोफाइल अपडेट केले"
+      "saved": "प्रोफाइल अपडेट केले",
+      "photoLabel": "प्रोफाइल फोटो",
+      "uploadPhoto": "फोटो अपलोड करा",
+      "uploading": "फोटो अपलोड होत आहे…",
+      "removing": "काढत आहे…",
+      "photoHint": "PNG, JPEG किंवा WebP. चौरसात मध्यभागातून क्रॉप केले जाईल.",
+      "avatarTooSmall": "प्रतिमा किमान 16×16 पिक्सेलची असावी.",
+      "avatarTooLarge": "प्रक्रिया केलेली प्रतिमा 128 KiB मर्यादेपेक्षा मोठी आहे. साधा फोटो वापरून पहा.",
+      "avatarUnreadable": "निवडलेली प्रतिमा डीकोड करता आली नाही.",
+      "avatarProcessFailed": "निवडलेली प्रतिमा प्रक्रिया करता आली नाही."
     },
     "signInMethods": {
       "title": "साइन-इन पद्धती",

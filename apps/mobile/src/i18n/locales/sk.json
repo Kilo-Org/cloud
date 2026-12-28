@@ -365,7 +365,16 @@
       "linkedinLabel": "URL na LinkedIn",
       "githubLabel": "URL na GitHub",
       "invalidUrl": "Zadaj URL, ktorá začína http:// alebo https://",
-      "saved": "Profil bol aktualizovaný"
+      "saved": "Profil bol aktualizovaný",
+      "photoLabel": "Profilová fotka",
+      "uploadPhoto": "Nahrať fotku",
+      "uploading": "Nahráva sa fotka…",
+      "removing": "Odstraňuje sa…",
+      "photoHint": "PNG, JPEG alebo WebP. Orezané na štvorec so stredovým zarovnaním.",
+      "avatarTooSmall": "Obrázok musí mať aspoň 16×16 pixelov.",
+      "avatarTooLarge": "Spracovaný obrázok prekračuje limit 128 KiB. Skús jednoduchšiu fotku.",
+      "avatarUnreadable": "Vybraný obrázok sa nepodarilo dekódovať.",
+      "avatarProcessFailed": "Vybraný obrázok sa nepodarilo spracovať."
     },
     "signInMethods": {
       "title": "Spôsoby prihlásenia",

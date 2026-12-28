@@ -363,7 +363,16 @@
       "linkedinLabel": "URL LinkedIn",
       "githubLabel": "URL GitHub",
       "invalidUrl": "Εισήγαγε ένα URL που ξεκινά με http:// ή https://",
-      "saved": "Το προφίλ ενημερώθηκε"
+      "saved": "Το προφίλ ενημερώθηκε",
+      "photoLabel": "Φωτογραφία προφίλ",
+      "uploadPhoto": "Μεταφόρτωση φωτογραφίας",
+      "uploading": "Μεταφόρτωση φωτογραφίας…",
+      "removing": "Αφαίρεση…",
+      "photoHint": "PNG, JPEG ή WebP. Κεντραρισμένη περικοπή σε τετράγωνο.",
+      "avatarTooSmall": "Η εικόνα πρέπει να είναι τουλάχιστον 16×16 pixel.",
+      "avatarTooLarge": "Η επεξεργασμένη εικόνα υπερβαίνει το όριο των 128 KiB. Δοκίμασε μια πιο απλή φωτογραφία.",
+      "avatarUnreadable": "Δεν ήταν δυνατή η αποκωδικοποίηση της επιλεγμένης εικόνας.",
+      "avatarProcessFailed": "Δεν ήταν δυνατή η επεξεργασία της επιλεγμένης εικόνας."
     },
     "signInMethods": {
       "title": "Μέθοδοι σύνδεσης",

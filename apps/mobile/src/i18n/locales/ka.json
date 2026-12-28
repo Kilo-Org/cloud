@@ -363,7 +363,16 @@
       "linkedinLabel": "LinkedIn-ის URL",
       "githubLabel": "GitHub-ის URL",
       "invalidUrl": "შეიყვანეთ URL, რომელიც იწყება http://-ით ან https://-ით",
-      "saved": "პროფილი განახლდა"
+      "saved": "პროფილი განახლდა",
+      "photoLabel": "პროფილის ფოტო",
+      "uploadPhoto": "ფოტოს ატვირთვა",
+      "uploading": "ფოტო იტვირთება…",
+      "removing": "იშლება…",
+      "photoHint": "PNG, JPEG ან WebP. ცენტრით კვადრატამდე მოჭრილი.",
+      "avatarTooSmall": "სურათი უნდა იყოს მინიმუმ 16×16 პიქსელი.",
+      "avatarTooLarge": "დამუშავებული სურათი აღემატება 128 KiB ლიმიტს. სცადეთ უფრო მარტივი ფოტო.",
+      "avatarUnreadable": "არჩეული სურათის დეკოდირება ვერ მოხერხდა.",
+      "avatarProcessFailed": "არჩეული სურათის დამუშავება ვერ მოხერხდა."
     },
     "signInMethods": {
       "title": "შესვლის მეთოდები",

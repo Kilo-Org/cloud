@@ -367,7 +367,16 @@
       "linkedinLabel": "URL LinkedIn",
       "githubLabel": "URL GitHub",
       "invalidUrl": "Rhowch URL sy'n dechrau gyda http:// neu https://",
-      "saved": "Proffil wedi'i ddiweddaru"
+      "saved": "Proffil wedi'i ddiweddaru",
+      "photoLabel": "Llun proffil",
+      "uploadPhoto": "Uwchlwytho llun",
+      "uploading": "Yn uwchlwytho llun…",
+      "removing": "Yn dileu…",
+      "photoHint": "PNG, JPEG, neu WebP. Wedi'i docio o'r canol i sgwâr.",
+      "avatarTooSmall": "Rhaid i'r ddelwedd fod o leiaf 16×16 picsel.",
+      "avatarTooLarge": "Mae'r ddelwedd wedi'i phrosesu yn fwy na'r terfyn 128 KiB. Rhowch gynnig ar lun symlach.",
+      "avatarUnreadable": "Methu datgodio'r ddelwedd a ddewiswyd.",
+      "avatarProcessFailed": "Methu prosesu'r ddelwedd a ddewiswyd."
     },
     "signInMethods": {
       "title": "Dulliau mewngofnodi",

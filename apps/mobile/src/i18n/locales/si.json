@@ -363,7 +363,16 @@
       "linkedinLabel": "LinkedIn URL",
       "githubLabel": "GitHub URL",
       "invalidUrl": "http:// හෝ https:// වලින් ආරම්භ වන URL එකක් ඇතුළත් කරන්න",
-      "saved": "පැතිකඩ යාවත්කාලීන කරන ලදී"
+      "saved": "පැතිකඩ යාවත්කාලීන කරන ලදී",
+      "photoLabel": "පැතිකඩ ඡායාරූපය",
+      "uploadPhoto": "ඡායාරූපය උඩුගත කරන්න",
+      "uploading": "ඡායාරූපය උඩුගත කරමින්…",
+      "removing": "ඉවත් කරමින්…",
+      "photoHint": "PNG, JPEG, හෝ WebP. චතුරස්‍රයට මධ්‍යයෙන් කපා ඇත.",
+      "avatarTooSmall": "රූපය අවම වශයෙන් 16×16 පික්සල් විය යුතුය.",
+      "avatarTooLarge": "සකසන ලද රූපය 128 KiB සීමාව ඉක්මවයි. සරල ඡායාරූපයක් උත්සාහ කරන්න.",
+      "avatarUnreadable": "තෝරාගත් රූපය විකේතනය කළ නොහැකි විය.",
+      "avatarProcessFailed": "තෝරාගත් රූපය සැකසිය නොහැකි විය."
     },
     "signInMethods": {
       "title": "පුරනය වීමේ ක්‍රම",

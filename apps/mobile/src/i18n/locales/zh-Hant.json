@@ -362,7 +362,16 @@
       "linkedinLabel": "LinkedIn 網址",
       "githubLabel": "GitHub 網址",
       "invalidUrl": "請輸入以 http:// 或 https:// 開頭的網址",
-      "saved": "個人資料已更新"
+      "saved": "個人資料已更新",
+      "photoLabel": "個人資料照片",
+      "uploadPhoto": "上傳照片",
+      "uploading": "正在上傳照片…",
+      "removing": "正在移除…",
+      "photoHint": "PNG、JPEG 或 WebP。置中裁切為正方形。",
+      "avatarTooSmall": "圖片必須至少為 16×16 像素。",
+      "avatarTooLarge": "處理後的圖片超過 128 KiB 上限。請試試較簡單的照片。",
+      "avatarUnreadable": "無法解碼選取的圖片。",
+      "avatarProcessFailed": "無法處理選取的圖片。"
     },
     "signInMethods": {
       "title": "登入方式",

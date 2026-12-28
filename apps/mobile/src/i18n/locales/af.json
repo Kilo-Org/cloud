@@ -363,7 +363,16 @@
       "linkedinLabel": "LinkedIn-URL",
       "githubLabel": "GitHub-URL",
       "invalidUrl": "Voer 'n URL in wat met http:// of https:// begin",
-      "saved": "Profiel bygewerk"
+      "saved": "Profiel bygewerk",
+      "photoLabel": "Profielfoto",
+      "uploadPhoto": "Laai foto op",
+      "uploading": "Laai foto op…",
+      "removing": "Verwyder…",
+      "photoHint": "PNG, JPEG of WebP. Gesentreer bygesny tot 'n vierkant.",
+      "avatarTooSmall": "Beeld moet minstens 16×16 pixels wees.",
+      "avatarTooLarge": "Verwerkte beeld oorskry die 128 KiB-limiet. Probeer 'n eenvoudiger foto.",
+      "avatarUnreadable": "Kon nie die gekose beeld dekodeer nie.",
+      "avatarProcessFailed": "Kon nie die gekose beeld verwerk nie."
     },
     "signInMethods": {
       "title": "Aanmeldmetodes",

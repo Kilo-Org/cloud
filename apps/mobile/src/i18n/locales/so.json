@@ -363,7 +363,16 @@
       "linkedinLabel": "URL-ka LinkedIn",
       "githubLabel": "URL-ka GitHub",
       "invalidUrl": "Geli URL ku bilaabma http:// ama https://",
-      "saved": "Bogga shakhsiga waa la cusboonaysiiyay"
+      "saved": "Bogga shakhsiga waa la cusboonaysiiyay",
+      "photoLabel": "Sawirka astaanta",
+      "uploadPhoto": "Soo geli sawir",
+      "uploading": "Sawirka waa la soo gelinayaa…",
+      "removing": "Waa la saarayaa…",
+      "photoHint": "PNG, JPEG, ama WebP. Dhexda ayaa loo jaraa si ay u noqoto labajibbaaran.",
+      "avatarTooSmall": "Sawirku waa inuu ugu yaraan 16×16 pixel noqdaa.",
+      "avatarTooLarge": "Sawirka la habeeyay wuxuu dhaafayaa xadka 128 KiB. Isku day sawir ka fudud.",
+      "avatarUnreadable": "Lama fasiixin karin sawirka la doortay.",
+      "avatarProcessFailed": "Lama habeeyn karin sawirka la doortay."
     },
     "signInMethods": {
       "title": "Hababka soo gelidda",

@@ -366,7 +366,16 @@
       "linkedinLabel": "URL LinkedIn",
       "githubLabel": "URL GitHub",
       "invalidUrl": "Cuir isteach URL a thosaíonn le http:// nó https://",
-      "saved": "Nuashonraíodh an phróifíl"
+      "saved": "Nuashonraíodh an phróifíl",
+      "photoLabel": "Grianghraf próifíle",
+      "uploadPhoto": "Uaslódáil grianghraf",
+      "uploading": "Ag uaslódáil grianghraif…",
+      "removing": "Ag baint…",
+      "photoHint": "PNG, JPEG nó WebP. Gearrtar ón lár go cearnóg é.",
+      "avatarTooSmall": "Caithfidh an íomhá a bheith 16×16 picteilín ar a laghad.",
+      "avatarTooLarge": "Sáraíonn an íomhá phróiseáilte an teorainn 128 KiB. Bain triail as grianghraf níos simplí.",
+      "avatarUnreadable": "Níorbh fhéidir an íomhá roghnaithe a dhíchódú.",
+      "avatarProcessFailed": "Níorbh fhéidir an íomhá roghnaithe a phróiseáil."
     },
     "signInMethods": {
       "title": "Modhanna sínithe isteach",

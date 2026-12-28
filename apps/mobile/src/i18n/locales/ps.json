@@ -363,7 +363,16 @@
       "linkedinLabel": "د LinkedIn URL",
       "githubLabel": "د GitHub URL",
       "invalidUrl": "داسې URL ولیکئ چې په http:// یا https:// پیل شي",
-      "saved": "پروفایل تازه شو"
+      "saved": "پروفایل تازه شو",
+      "photoLabel": "د پروفایل عکس",
+      "uploadPhoto": "عکس پورته کړئ",
+      "uploading": "عکس پورته کېږي…",
+      "removing": "لرې کېږي…",
+      "photoHint": "PNG، JPEG، یا WebP. په مربع بڼه د مرکز له مخې پرې شوی.",
+      "avatarTooSmall": "انځور باید لږ تر لږه 16×16 پکسل وي.",
+      "avatarTooLarge": "پروسس شوی انځور له 128 KiB حد څخه ډېر دی. یو ساده عکس وکاروئ.",
+      "avatarUnreadable": "ټاکل شوی انځور ډیکوډ نه شو.",
+      "avatarProcessFailed": "ټاکل شوی انځور پروسس نه شو."
     },
     "signInMethods": {
       "title": "د ننوتلو لارې",

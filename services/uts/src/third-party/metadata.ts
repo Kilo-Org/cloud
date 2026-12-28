@@ -18,7 +18,7 @@ export * from './limits';
  * - the URL is HTTPS on the default port, with a path, without credentials, a query or a
  *   fragment, in its canonical form, and its host is a domain name: never an IP literal, a
  *   single label, `localhost` or a name of a private name space (`.local`, `.internal`,
- *   `.localhost`, `.home.arpa`), or a Kilo-owned zone; deployment also requires public fetches;
+ *   `.localhost`, `.arpa`), or a Kilo-owned zone; deployment also requires public fetches;
  * - no redirect is followed: a 3xx answer refuses the client;
  * - the answer must be `200` (or `304` for a revalidation) with a JSON content type and at most
  *   8 KiB of body, read as a stream that stops at the limit, within 5 seconds in all;
@@ -96,7 +96,7 @@ export function clientMetadataFetchBudget(
 }
 
 /** Host names of private name spaces, which never name a public client. */
-const PRIVATE_NAME_SUFFIXES = ['.localhost', '.local', '.internal', '.home.arpa'];
+const PRIVATE_NAME_SUFFIXES = ['.localhost', '.local', '.internal', '.arpa'];
 const KILO_ZONES = ['kiloapps.io', 'kilo.ai', 'kilocode.ai', 'kilosessions.ai', 'kilo-sts.dev'];
 const IPV4_LITERAL = /^\d{1,3}(\.\d{1,3}){3}$/;
 /** A DNS name of at least two labels, each 1 to 63 letters, digits or hyphens, no edge hyphen. */

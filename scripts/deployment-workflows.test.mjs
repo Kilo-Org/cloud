@@ -1289,21 +1289,36 @@ test('manual deploy gate selects only from trusted main without checking out the
   const sha = 'a'.repeat(40);
   try {
     mkdirSync(join(root, 'scripts/ci'), { recursive: true });
-    writeFileSync(join(root, 'scripts/ci/deploy-candidate.mjs'), `
+    writeFileSync(
+      join(root, 'scripts/ci/deploy-candidate.mjs'),
+      `
       if (process.argv[2] !== 'latest' || process.env.CI_DEPLOY_GATE !== 'enforce') process.exit(2);
       console.log('${sha}');
-    `);
+    `
+    );
     for (const requested of ['', 'b'.repeat(40), 'invalid']) {
       writeFileSync(output, '');
-      const result = spawnSync('bash', ['-eo', 'pipefail', '-c', `gh() { exit 9; }\n${select.run}`], {
-        cwd: dir, encoding: 'utf8',
-        env: {
-          PATH: process.env.PATH, CI_DEPLOY_GATE: 'enforce', DEPLOY_GATE_PATH: 'on',
-          REQUESTED_SHA: requested, GITHUB_OUTPUT: output, GITHUB_STEP_SUMMARY: join(dir, 'summary'),
-        },
-      });
+      const result = spawnSync(
+        'bash',
+        ['-eo', 'pipefail', '-c', `gh() { exit 9; }\n${select.run}`],
+        {
+          cwd: dir,
+          encoding: 'utf8',
+          env: {
+            PATH: process.env.PATH,
+            CI_DEPLOY_GATE: 'enforce',
+            DEPLOY_GATE_PATH: 'on',
+            REQUESTED_SHA: requested,
+            GITHUB_OUTPUT: output,
+            GITHUB_STEP_SUMMARY: join(dir, 'summary'),
+          },
+        }
+      );
       assert.equal(result.status, requested === 'invalid' ? 1 : 0, result.stderr);
-      assert.equal(readFileSync(output, 'utf8'), requested === 'invalid' ? '' : `source_sha=${requested || sha}\n`);
+      assert.equal(
+        readFileSync(output, 'utf8'),
+        requested === 'invalid' ? '' : `source_sha=${requested || sha}\n`
+      );
     }
   } finally {
     rmSync(dir, { recursive: true, force: true });

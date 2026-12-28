@@ -693,6 +693,9 @@ describe('device code exchange store', () => {
     expect(isDeviceLockedSelect(queries[2])).toBe(true);
     expect(isGatePassSelect(queries[3])).toBe(true);
     expect(isBrowserSessionShareSelect(queries[4])).toBe(true);
+    expect(queries[4].text).toContain('uts.revocations');
+    expect(queries[4].text).toContain('subject_cutoff');
+    expect(queries[4].text).toMatch(/for share/i);
     expect(isProofInsert(queries[5])).toBe(true);
   });
 

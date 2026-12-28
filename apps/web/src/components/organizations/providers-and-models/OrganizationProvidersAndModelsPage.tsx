@@ -291,9 +291,9 @@ function EnterpriseModelAccess({
 
       // Saving can also classify unseen models or preserve changes from another admin.
       loadAllowLists(result.settings, 'INIT_FROM_SERVER');
-      toast.success('Success! The providers and models have been updated for your organization.');
+      toast.success('Model and provider access saved');
     } catch {
-      toast.error('Failed to save settings. Please try again.');
+      toast.error('Could not save model and provider access. Try again.');
     }
   }, [
     canEditLists,
@@ -519,8 +519,8 @@ function EnterpriseModelAccess({
     <>
       {isByokRulesError && !kiloByokOnlyProviderRules && (
         <div className="flex flex-wrap items-center gap-3 text-sm" role="alert">
-          Unable to load which models need your own API key. Model protections are hidden and BYOK
-          requirements may be missing.
+          Unable to load which models need your own API key (BYOK). Privacy details are hidden and
+          some BYOK labels may be missing.
           <Button variant="outline" size="sm" onClick={() => void refetchByokRules()}>
             Retry
           </Button>

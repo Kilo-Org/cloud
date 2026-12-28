@@ -9,7 +9,7 @@ export function PendingModelNotice({
 }) {
   return (
     <div className="text-muted-foreground mt-1 flex flex-wrap items-center gap-2 text-xs whitespace-normal">
-      Enables on the next sync or model save.
+      Will be enabled automatically, or when you next save model changes.
       {onKeepDisabled && (
         <Button
           type="button"

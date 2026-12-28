@@ -117,6 +117,23 @@ export function buildTokenHistoryBatchQuery(
     .orderBy(desc(t.createdAt), desc(t.tokenId))
     .limit(input.batchSize);
 }
+/**
+ * Builds the exact active-token sweep query used by
+ * `TokenLedgerDO.listActiveTokensForRevocationSweep`.
+ * Exported so the query-plan regression test can `EXPLAIN QUERY PLAN` the production Drizzle query.
+ */
+export function buildActiveTokensForRevocationSweepQuery(db: LedgerDb, now: number) {
+  const t = schema.readProxyToken;
+  return db
+    .select({
+      tokenId: t.tokenId,
+      subject: t.subject,
+      service: t.service,
+      createdAt: t.createdAt,
+    })
+    .from(t)
+    .where(and(isNull(t.revokedAt), gt(t.expiresAt, now)));
+}
 const sweepTokenColumns = {
   tokenId: schema.readProxyToken.tokenId,
   subject: schema.readProxyToken.subject,
@@ -771,16 +788,7 @@ export class TokenLedgerDO extends DurableObject<Env> {
     // Recover any pending outbox rows whose initial post-commit alarm scheduling failed (including
     // on otherwise idle ledgers) on the 5-minute cron sweep.
     if (this.#outbox.hasPending()) this.#scheduleRelay(now);
-    const rows = this.#db
-      .select({
-        tokenId: schema.readProxyToken.tokenId,
-        subject: schema.readProxyToken.subject,
-        service: schema.readProxyToken.service,
-        createdAt: schema.readProxyToken.createdAt,
-      })
-      .from(schema.readProxyToken)
-      .where(and(isNull(schema.readProxyToken.revokedAt), gt(schema.readProxyToken.expiresAt, now)))
-      .all();
+    const rows = buildActiveTokensForRevocationSweepQuery(this.#db, now).all();
     // A row naming no known service is skipped, so it cannot fail the sweep of every other token.
     return rows.flatMap(row => {
       const service = InternalReadProxyKnownServiceSchema.safeParse(row.service);

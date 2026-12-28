@@ -12,6 +12,7 @@ import auditMigrations from '../../drizzle.audit/migrations';
 import tokenLedgerMigrations from '../../drizzle.token-ledger/migrations';
 import { DB_MAX_HARD_BUDGET_MS } from '../../src/db/query';
 import {
+  buildActiveTokensForRevocationSweepQuery,
   buildTokenHistoryBatchQuery,
   IN_FLIGHT_LEASE_TTL_MS,
   LEASE_HARD_DEADLINE_MARGIN_MS,
@@ -1510,6 +1511,109 @@ describe('TokenLedgerDO', () => {
     expect(listed.status).toBe('listed');
     if (listed.status !== 'listed') throw new Error('expected listed');
     expect(listed.tokens).toEqual([]);
+  });
+
+  it('seeks active tokens for the revocation sweep through the revoked/expiry index', async () => {
+    const stub = ledgerStub('test-ledger-revocation-sweep-plan');
+    const now = Date.UTC(2026, 11, 10, 12, 0, 0);
+    const rows: Array<{
+      tokenId: string;
+      service: 'db' | 'r2';
+      revokedAt: number | null;
+      expiresAt: number;
+      createdAt: number;
+    }> = [
+      {
+        tokenId: 'active-db',
+        service: 'db',
+        revokedAt: null,
+        expiresAt: now + 60_000,
+        createdAt: now - 5000,
+      },
+      {
+        tokenId: 'active-r2',
+        service: 'r2',
+        revokedAt: null,
+        expiresAt: now + 120_000,
+        createdAt: now - 4000,
+      },
+      {
+        tokenId: 'revoked-unexpired',
+        service: 'db',
+        revokedAt: now - 1000,
+        expiresAt: now + 60_000,
+        createdAt: now - 3000,
+      },
+      {
+        tokenId: 'expired-unrevoked',
+        service: 'r2',
+        revokedAt: null,
+        expiresAt: now - 1,
+        createdAt: now - 2000,
+      },
+      {
+        tokenId: 'revoked-expired',
+        service: 'db',
+        revokedAt: now - 2000,
+        expiresAt: now - 1,
+        createdAt: now - 1000,
+      },
+    ];
+    await runInDurableObject(stub, (_instance, state) => {
+      for (const row of rows) {
+        state.storage.sql.exec(
+          `INSERT INTO read_proxy_token
+             (token_id, token_hash, subject, service, name, last_four, permission_generation,
+              created_at, expires_at, last_used_at, revoked_at, revoked_reason, allowed_resources)
+           VALUES (?, ?, 'sweep-index-user', ?, ?, 'abcd', 1, ?, ?, NULL, ?, NULL, NULL)`,
+          row.tokenId,
+          `hash-${row.tokenId}`,
+          row.service,
+          row.tokenId,
+          row.createdAt,
+          row.expiresAt,
+          row.revokedAt
+        );
+      }
+    });
+    const plan = await runInDurableObject(stub, (_instance, state) => {
+      const built = buildActiveTokensForRevocationSweepQuery(
+        drizzle(state.storage, { schema: tokenLedgerSchema }),
+        now
+      ).toSQL();
+      return state.storage.sql
+        .exec<{ detail: string }>(
+          `EXPLAIN QUERY PLAN ${built.sql}`,
+          ...(built.params as (string | number | null)[])
+        )
+        .toArray()
+        .map(row => row.detail)
+        .join('\n');
+    });
+    expect(plan).toContain(
+      'SEARCH read_proxy_token USING INDEX idx_read_proxy_token_revoked_at_expires_at (revoked_at=? AND expires_at>?)'
+    );
+    const active = await stub.listActiveTokensForRevocationSweep({ nowMs: now });
+    expect(active).toHaveLength(2);
+    expect(new Set(active.map(token => token.tokenId))).toEqual(
+      new Set(['active-db', 'active-r2'])
+    );
+    expect(active).toEqual(
+      expect.arrayContaining([
+        {
+          tokenId: 'active-db',
+          subject: 'sweep-index-user',
+          service: 'db',
+          createdAt: now - 5000,
+        },
+        {
+          tokenId: 'active-r2',
+          subject: 'sweep-index-user',
+          service: 'r2',
+          createdAt: now - 4000,
+        },
+      ])
+    );
   });
 
   it('seeks the history cursor through the composite indexes without sorting', async () => {

@@ -8,6 +8,7 @@ import { base64urlToBytes } from '@kilocode/worker-utils/base64url';
 import {
   ACCESS_TOKEN_ALGORITHM,
   ACCESS_TOKEN_TYPE,
+  AUDIT_BATCH_MAX_EVENTS,
   MintRequestSchema,
   SERVICE_TOKEN_LIFETIME_SECONDS,
   STS_GITHUB_APP_RELAY_STS_MINT,
@@ -61,6 +62,8 @@ import {
 import { doCapabilityRefused, mintDoCapability } from './capability-auth';
 import { AlarmRuns, ensureSchemaVersion, errorName } from './common';
 import { getTokenKeySetStub, getTokenSignerId, tokenSignerObjectName } from './stubs';
+
+type RelayResult = 'full' | 'done' | 'failed';
 
 /** KV storage key of the key ring (see `crypto/key-store.ts`). */
 const KEY_RING_NAME = 'token-key-ring';
@@ -285,12 +288,12 @@ export class TokenSignerDO extends DurableObject<Env> {
     const expiresAt =
       input.attestationExp === null ? lifetimeCap : Math.min(lifetimeCap, input.attestationExp);
     if (expiresAt - issuedAt < MIN_TOKEN_LIFETIME_SECONDS) {
-      if (this.#needsAlarm && !this.#servicingAlarm) await this.#scheduleAlarm(Date.now(), false);
+      if (this.#needsAlarm && !this.#servicingAlarm) await this.#scheduleAlarm(Date.now());
       return { status: 'attestation_expiring' };
     }
 
     const key = this.#currentKey();
-    if (this.#needsAlarm && !this.#servicingAlarm) await this.#scheduleAlarm(Date.now(), false);
+    if (this.#needsAlarm && !this.#servicingAlarm) await this.#scheduleAlarm(Date.now());
     const signingKey = await this.#signingKey(key);
     const tokens = await Promise.all(
       input.request.tokens.map(async ({ audience, scope }): Promise<IssuedToken> => {
@@ -371,7 +374,7 @@ export class TokenSignerDO extends DurableObject<Env> {
       throw new Error('sts do capability refused');
     }
     await this.#advanceIfDue();
-    if (this.#needsAlarm && !this.#servicingAlarm) await this.#scheduleAlarm(Date.now(), false);
+    if (this.#needsAlarm && !this.#servicingAlarm) await this.#scheduleAlarm(Date.now());
     while (this.#notifying !== null) await this.#notifying;
     return { keys: publishedKeys(this.#ring) };
   }
@@ -384,15 +387,18 @@ export class TokenSignerDO extends DurableObject<Env> {
 
   async #runAlarm(): Promise<void> {
     this.#alarm.clear();
-    let relayFailed = false;
+    let relay: RelayResult;
     this.#servicingAlarm = true;
     try {
       const now = Date.now();
       await this.#advanceIfDue();
       try {
-        await this.#audit.relay(this.#stream);
+        // Cold rows need schema validation. Yield to mints after one page, even on a restart
+        // with a large backlog. Only queue acceptance moves the durable relay watermark.
+        const sent = await this.#audit.relay(this.#stream, { maxBatches: 1 });
+        relay = sent === AUDIT_BATCH_MAX_EVENTS ? 'full' : 'done';
       } catch (error) {
-        relayFailed = true;
+        relay = 'failed';
         console.warn('sts: token audit relay failed; rows stay for the next alarm', {
           reason: errorName(error),
         });
@@ -402,7 +408,7 @@ export class TokenSignerDO extends DurableObject<Env> {
       this.#servicingAlarm = false;
     }
     const endNow = Date.now();
-    if (relayFailed) {
+    if (relay === 'failed') {
       const retryAt = endNow + RELAY_RETRY_MS;
       this.#relayRetryAt = retryAt;
       this.ctx.storage.kv.put(RELAY_NEXT_AT_KEY, retryAt);
@@ -410,7 +416,7 @@ export class TokenSignerDO extends DurableObject<Env> {
       this.#relayRetryAt = 0;
       this.ctx.storage.kv.delete(RELAY_NEXT_AT_KEY);
     }
-    await this.#scheduleAlarm(endNow, relayFailed, true);
+    await this.#scheduleAlarm(endNow, relay);
   }
 
   #currentKey(): ActiveTokenKey {
@@ -570,21 +576,26 @@ export class TokenSignerDO extends DurableObject<Env> {
 
   /**
    * The earliest of: the next ring change, a relay of unsent rows, the next prune. From the
-   * alarm itself (`fromAlarm`) the next wake replaces the firing one; from `mint()`/`getJwks()`
+   * alarm itself the next wake replaces the firing one; from `mint()`/`getJwks()`
    * it only ever brings a persisted alarm forward, so a cold start never pushes an earlier
    * relay alarm later.
    */
-  async #scheduleAlarm(now: number, relayFailed: boolean, fromAlarm = false): Promise<void> {
+  async #scheduleAlarm(now: number, relay?: RelayResult): Promise<void> {
     const ring = this.#ring;
-    const rawAuditAt = this.#audit.nextAlarmAt(now, relayFailed);
-    const activeRetry = relayFailed ? undefined : this.#activeRelayRetryAt(now);
+    // At peak a shard writes 211 rows/s. Drain full pages at the one-second alarm floor,
+    // not the normal 30s batching delay, or a busy signer would hit the backpressure cap.
+    const rawAuditAt =
+      relay === 'full' && this.#audit.unrelayedCount() > 0
+        ? now + 1_000
+        : this.#audit.nextAlarmAt(now, relay === 'failed');
+    const activeRetry = relay === 'failed' ? undefined : this.#activeRelayRetryAt(now);
     const auditAt =
       rawAuditAt !== null && activeRetry !== undefined
         ? Math.max(rawAuditAt, activeRetry)
         : rawAuditAt;
     const target = keyRingDueAt(ring, this.#config.revokedTokenKids, now, this.#tombstones);
     const at = Math.max(auditAt === null ? target : Math.min(target, auditAt), now + 1_000);
-    if (fromAlarm) await this.#alarm.replaceAt(at);
+    if (relay !== undefined) await this.#alarm.replaceAt(at);
     else await this.#alarm.scheduleAt(at);
     if (this.#ring === ring) this.#needsAlarm = false;
   }

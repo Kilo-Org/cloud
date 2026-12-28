@@ -3718,6 +3718,35 @@ test('the STS Worker deploys before every Worker that reads its secret bundle', 
   }
 });
 
+test('STS readiness blocks dependent Workers on a failed or empty key set', t => {
+  const steps = workflow('deploy-sts').jobs.deploy.steps;
+  const probe = steps.find(step => step.id === 'readiness');
+  const retry = steps.findIndex(step => step.name === 'Deploy to Cloudflare Workers (retry)');
+  assert.ok(retry >= 0 && steps.indexOf(probe) > retry);
+  assert.equal(probe.if, undefined);
+  assert.ok(!probe['continue-on-error']);
+  const dir = mkdtempSync(join(tmpdir(), 'sts-readiness-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const script = `curl() {
+    [[ "\${!#}" == https://sts.kilo-sts.dev/.well-known/jwks.json ]] || return 1
+    printf '%s' "$BODY" > "$RUNNER_TEMP/sts-jwks.json"
+    printf '%s' "$STATUS"
+    return "$EXIT_CODE"
+  }
+  ${probe.run}`;
+  const run = (status, body, exitCode = 0) =>
+    spawnSync('bash', ['-eo', 'pipefail', '-c', script], {
+      env: { ...process.env, RUNNER_TEMP: dir, STATUS: status, BODY: body, EXIT_CODE: exitCode },
+    }).status;
+  const healthy = '{"keys":[{"kid":"current"}]}';
+  assert.equal(run(200, healthy), 0);
+  assert.notEqual(run(200, healthy, 28), 0);
+  assert.notEqual(run(302, healthy), 0);
+  for (const body of ['', 'not json', '{}', '{"keys":[]}', '{"keys":[{}]}']) {
+    assert.notEqual(run(200, body), 0);
+  }
+});
+
 test('a Pages pin move deploys the output shell beside Pages', t => {
   const detect = workers.jobs['detect-changes'];
   const script = detect.steps.find(step => step.id === 'set-matrix').run;

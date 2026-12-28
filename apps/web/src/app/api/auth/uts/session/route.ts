@@ -1,10 +1,21 @@
-import { browserSessionResponse } from '@kilocode/web-shared/lib/uts-bff/browser-session';
+import { readNextAuthSecret } from '@kilocode/web-shared/lib/tokens';
+import {
+  browserSessionResponse,
+  existingBrowserSessionSetup,
+  isAppOriginSubmission,
+} from '@kilocode/web-shared/lib/uts-bff/browser-session';
+import {
+  DBSC_PENDING_COOKIE,
+  DBSC_REGISTRATION_HEADER,
+  dbscOriginSupported,
+  pendingDbscRegistration,
+} from '@kilocode/web-shared/lib/uts-bff/dbsc';
 import { utsBrowserSessionEnvironment } from '@kilocode/web-shared/lib/uts-bff/browser-session-config';
 import {
   hasBrowserBinding,
   hasScopedBrowserAuthority,
 } from '@kilocode/web-shared/lib/uts-bff/web-browser-authority';
-import { getBrowserSessionState } from '@kilocode/web-shared/lib/user/server';
+import { getBrowserSessionStateWithAuthority } from '@kilocode/web-shared/lib/user/server';
 import {
   browserSessionCheckOutcome,
   logBrowserSessionCheck,
@@ -33,12 +44,14 @@ export async function GET(request?: Request): Promise<Response> {
     logBrowserSessionCheck(request, 'route_unavailable');
     return browserSessionResponse({ status: 404 });
   }
-  const state = await getBrowserSessionState();
+  const { state, authorityRead } = await getBrowserSessionStateWithAuthority({
+    requestHeaders: request?.headers,
+  });
   const outcome = browserSessionCheckOutcome(state);
   logBrowserSessionCheck(request, outcome);
   switch (state.status) {
-    case 'signed_in':
-      return browserSessionResponse({
+    case 'signed_in': {
+      const response = browserSessionResponse({
         status: 200,
         json: {
           status: 'signed_in',
@@ -47,6 +60,36 @@ export async function GET(request?: Request): Promise<Response> {
           isNewUser: state.isNewUser,
         },
       });
+      if (
+        state.family !== 'uts' ||
+        authorityRead?.kind !== 'current' ||
+        !cookieHeader?.includes(`${DBSC_PENDING_COOKIE}=`) ||
+        request?.headers.get('sec-fetch-site') !== 'same-origin'
+      ) {
+        return response;
+      }
+      try {
+        const setup = existingBrowserSessionSetup();
+        if (
+          !setup ||
+          !dbscOriginSupported(setup.appOrigin) ||
+          !isAppOriginSubmission(setup, request)
+        ) {
+          return response;
+        }
+        const registration = pendingDbscRegistration(
+          await readNextAuthSecret(),
+          setup.appOrigin,
+          authorityRead.authority.generation,
+          cookieHeader
+        );
+        if (registration !== null) response.headers.set(DBSC_REGISTRATION_HEADER, registration);
+      } catch {
+        // A failed device binding must never downgrade the signed-in answer.
+        console.warn(JSON.stringify({ event: 'uts.session.dbsc_unavailable' }));
+      }
+      return response;
+    }
     case 'unavailable':
       return browserSessionResponse({
         status: 503,

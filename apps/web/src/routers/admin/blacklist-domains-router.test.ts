@@ -46,6 +46,7 @@ import {
   isEmailBlacklisted,
 } from '@kilocode/web-shared/lib/blacklist-domains-config';
 import type { User } from '@kilocode/db/schema';
+import { createHash } from 'node:crypto';
 
 const { redisClient } = jest.requireMock<{ redisClient: RedisClient }>(
   '@kilocode/web-shared/lib/redis'
@@ -66,7 +67,7 @@ const redisValues = new Map<string, string>();
 const redisTtls = new Map<string, number>();
 
 const saveFailureMessage = 'Blacklist save failed. Reload the list before retrying.';
-const conflictMessage = 'Blacklist changed. Reload the complete list before saving.';
+const conflictMessage = 'Blacklist changed. Reload the list before saving.';
 const unusedVersion = '0'.repeat(64);
 
 type StoredSettings = {
@@ -695,6 +696,8 @@ describe('admin.blacklistDomains.set', () => {
 
     expect(result).toEqual({
       domains: ['mailinator.com'],
+      addedCount: 1,
+      removedCount: 0,
       blocked_signup_tlds: ['shop', 'top'],
       updated_at: expect.any(String),
       updated_by: admin.id,
@@ -1115,6 +1118,8 @@ describe('admin.blacklistDomains.set', () => {
     });
 
     expect(result.domains).toEqual(['mailinator.com', 'spam.org']);
+    expect(result.addedCount).toBe(1);
+    expect(result.removedCount).toBe(1);
     expect(await tableDomains()).toEqual(['mailinator.com', 'spam.org']);
     expect(result.backfill).toEqual({
       blocked: 0,
@@ -1130,6 +1135,100 @@ describe('admin.blacklistDomains.set', () => {
       .from(kilocode_users)
       .where(eq(kilocode_users.id, existing.id));
     expect(row.blocked_reason).toBeNull();
+  });
+
+  it('applies actual delta changes from a filtered page and only backfills newly added domains', async () => {
+    await insertSettings();
+    await insertBlacklistedDomains(['keep.example', 'off-page.example', 'remove.example']);
+    const existing = await insertTestUser({ google_user_email: 'existing@keep.example' });
+    const added = await insertTestUser({ google_user_email: 'added@new.example' });
+    const caller = await createSessionCallerForUser(admin.id);
+    const page = await caller.admin.blacklistDomains.get({ search: 'REMOVE', offset: 0, limit: 1 });
+    expect(page.domains).toEqual(['remove.example']);
+    await expect(isEmailBlacklisted('added@new.example')).resolves.toBe(false);
+    await expect(isEmailBlacklisted('user@remove.example')).resolves.toBe(true);
+
+    const result = await caller.admin.blacklistDomains.set({
+      add: [' Keep.EXAMPLE ', ' New.EXAMPLE ', 'new.example'],
+      remove: ['remove.example', 'remove.example', 'missing.example'],
+      expected_version: page.version,
+    });
+
+    expect(result).toMatchObject({
+      domains: [],
+      addedCount: 1,
+      removedCount: 1,
+      blocked_signup_tlds: ['asia'],
+      updated_by: admin.id,
+      backfill: { blocked: 1, remaining: false, failed: false },
+    });
+    expect(await tableDomains()).toEqual(['keep.example', 'new.example', 'off-page.example']);
+    expect(mockedBackfill).toHaveBeenCalledTimes(1);
+    expect(mockedBackfill).toHaveBeenCalledWith({ actorId: admin.id, domains: ['new.example'] });
+    expect(mockedRedisEval).toHaveBeenCalledTimes(1);
+    await expect(isEmailBlacklisted('added@new.example')).resolves.toBe(true);
+    await expect(isEmailBlacklisted('user@remove.example')).resolves.toBe(false);
+    const rows = await db
+      .select({ id: kilocode_users.id, reason: kilocode_users.blocked_reason })
+      .from(kilocode_users)
+      .where(inArray(kilocode_users.id, [existing.id, added.id]));
+    expect(Object.fromEntries(rows.map(row => [row.id, row.reason]))).toEqual({
+      [existing.id]: null,
+      [added.id]: 'domainblocked',
+    });
+  });
+
+  it('removes the exact stored key without changing another row with the same lowercase form', async () => {
+    await insertBlacklistedDomains(['Case.example', 'case.example']);
+    const caller = await createSessionCallerForUser(admin.id);
+    const page = await caller.admin.blacklistDomains.get({ search: 'case', offset: 0, limit: 2 });
+    expect(page.domains).toContain('Case.example');
+
+    const result = await caller.admin.blacklistDomains.set({
+      add: [],
+      remove: ['Case.example', 'CASE.example'],
+      expected_version: page.version,
+    });
+
+    expect(result).toMatchObject({ domains: [], addedCount: 0, removedCount: 1 });
+    expect(await tableDomains()).toEqual(['case.example']);
+    expect(mockedBackfill).not.toHaveBeenCalled();
+  });
+
+  it('rejects the entire batch if it includes a bare TLD or a URL', async () => {
+    const caller = await createSessionCallerForUser(admin.id);
+    const { version } = await caller.admin.blacklistDomains.get();
+    for (const invalid of ['com', 'https://example.com', 'foo@example.com', 'com.']) {
+      await expect(
+        caller.admin.blacklistDomains.set({
+          add: ['new.example', invalid],
+          remove: [],
+          expected_version: version,
+        })
+      ).rejects.toMatchObject({ code: 'BAD_REQUEST' });
+    }
+    expect(await tableDomains()).toEqual([]);
+    expect(mockedBackfill).not.toHaveBeenCalled();
+  });
+
+  it('rejects mixed mutation forms and conflicting delta changes', async () => {
+    await insertBlacklistedDomains(['previous.example']);
+    const caller = await createSessionCallerForUser(admin.id);
+    const { version } = await caller.admin.blacklistDomains.get();
+    const mixed = { domains: [], add: [], remove: [], expected_version: version };
+    await expect(caller.admin.blacklistDomains.set(mixed)).rejects.toMatchObject({
+      code: 'BAD_REQUEST',
+    });
+    await expect(
+      caller.admin.blacklistDomains.set({
+        add: [' Previous.EXAMPLE '],
+        remove: ['previous.example'],
+        expected_version: version,
+      })
+    ).rejects.toMatchObject({ code: 'BAD_REQUEST' });
+    expect(await tableDomains()).toEqual(['previous.example']);
+    expect(await tableSettings()).toEqual([]);
+    expect(mockedBackfill).not.toHaveBeenCalled();
   });
 
   it.each([{ domains: ['mailinator.com'] }, { domains: [] }])(
@@ -1229,6 +1328,32 @@ describe('admin.blacklistDomains.set', () => {
     expect(mockedBackfill).not.toHaveBeenCalled();
   });
 
+  it('rejects a delta after an off-page direct edit that did not change the counts', async () => {
+    await insertBlacklistedDomains(['first.example', 'other.example']);
+    const caller = await createSessionCallerForUser(admin.id);
+    const input = { search: 'first', offset: 0, limit: 1 };
+    const page = await caller.admin.blacklistDomains.get(input);
+    await db
+      .update(blacklisted_domains)
+      .set({ domain: 'renamed.example' })
+      .where(eq(blacklisted_domains.domain, 'other.example'));
+
+    const current = await caller.admin.blacklistDomains.get(input);
+    expect(current.version).not.toBe(page.version);
+    expect(current).toEqual({ ...page, version: current.version });
+    await expect(
+      caller.admin.blacklistDomains.set({
+        add: ['new.example'],
+        remove: ['first.example'],
+        expected_version: page.version,
+      })
+    ).rejects.toMatchObject({ code: 'CONFLICT', message: conflictMessage });
+    expect(await tableDomains()).toEqual(['first.example', 'renamed.example']);
+    expect(await tableSettings()).toEqual([]);
+    expect(mockedBackfill).not.toHaveBeenCalled();
+    expect(mockedRedisEval).not.toHaveBeenCalled();
+  });
+
   it('rejects a stale version after the settings changed without changing anything', async () => {
     await insertSettings();
     await insertBlacklistedDomains(['first.example']);
@@ -1303,81 +1428,90 @@ describe('admin.blacklistDomains.set', () => {
     }
   });
 
-  it('leaves the table and settings intact on a second-batch failure and backfills new domains on retry', async () => {
-    await insertBlacklistedDomains(['previous.example']);
-    const previousRaw = storeSettings(previousSettings);
-    const addedDomains = Array.from({ length: 1001 }, (_, i) => `batch${i}.example`);
-    const domains = ['previous.example', ...addedDomains];
-    const existing = await insertTestUser({
-      google_user_email: 'existing@previous.example',
-      email_domain: 'previous.example',
-    });
-    const target = await insertTestUser({
-      google_user_email: 'target@batch1000.example',
-      email_domain: 'batch1000.example',
-    });
-    const caller = await createSessionCallerForUser(admin.id);
-    const { version } = await caller.admin.blacklistDomains.get();
-    const input = { domains, expected_version: version };
-    await db.execute(sql`
+  it.each(['replacement', 'delta'])(
+    'rolls the %s save back on a second-batch failure and backfills new domains on retry',
+    async mode => {
+      await insertBlacklistedDomains(['previous.example', 'removed.example']);
+      const previousRaw = storeSettings(previousSettings);
+      const addedDomains = Array.from({ length: 1001 }, (_, i) => `batch${i}.example`);
+      const domains = ['previous.example', ...addedDomains];
+      const existing = await insertTestUser({
+        google_user_email: 'existing@previous.example',
+        email_domain: 'previous.example',
+      });
+      const target = await insertTestUser({
+        google_user_email: 'target@batch1000.example',
+        email_domain: 'batch1000.example',
+      });
+      const caller = await createSessionCallerForUser(admin.id);
+      const { version } = await caller.admin.blacklistDomains.get();
+      const input =
+        mode === 'delta'
+          ? { add: addedDomains, remove: ['removed.example'], expected_version: version }
+          : { domains, expected_version: version };
+      await db.execute(sql`
       CREATE FUNCTION public.fail_blacklist_second_batch() RETURNS trigger AS $$
       BEGIN
-        IF (SELECT count(*) FROM public.blacklisted_domains) = 1000 THEN
+        IF NEW.domain = 'batch1000.example' THEN
           RAISE EXCEPTION 'forced second blacklist batch failure';
         END IF;
-        RETURN NULL;
+        RETURN NEW;
       END;
       $$ LANGUAGE plpgsql;
       CREATE TRIGGER fail_blacklist_second_batch
         BEFORE INSERT ON public.blacklisted_domains
-        FOR EACH STATEMENT EXECUTE FUNCTION public.fail_blacklist_second_batch();
+        FOR EACH ROW EXECUTE FUNCTION public.fail_blacklist_second_batch();
     `);
-    try {
-      await expect(caller.admin.blacklistDomains.set(input)).rejects.toMatchObject({
-        code: 'INTERNAL_SERVER_ERROR',
-        message: saveFailureMessage,
-        cause: { cause: { message: 'forced second blacklist batch failure' } },
-      });
+      try {
+        await expect(caller.admin.blacklistDomains.set(input)).rejects.toMatchObject({
+          code: 'INTERNAL_SERVER_ERROR',
+          message: saveFailureMessage,
+          cause: { cause: { message: 'forced second blacklist batch failure' } },
+        });
 
-      expect(await tableDomains()).toEqual(['previous.example']);
-      expect(redisValues.get(BLACKLIST_DOMAINS_SETTINGS_REDIS_KEY)).toBe(previousRaw);
-      expect(mockedRedisSet).not.toHaveBeenCalled();
-      expect(mockedRedisDel).not.toHaveBeenCalled();
-      expect(mockedRedisEval).not.toHaveBeenCalled();
-      expect(mockedBackfill).not.toHaveBeenCalled();
-    } finally {
-      await db.execute(sql`
+        expect(await tableDomains()).toEqual(['previous.example', 'removed.example']);
+        expect(await tableSettings()).toEqual([]);
+        expect(redisValues.get(BLACKLIST_DOMAINS_SETTINGS_REDIS_KEY)).toBe(previousRaw);
+        expect(mockedRedisSet).not.toHaveBeenCalled();
+        expect(mockedRedisDel).not.toHaveBeenCalled();
+        expect(mockedRedisEval).not.toHaveBeenCalled();
+        expect(mockedBackfill).not.toHaveBeenCalled();
+      } finally {
+        await db.execute(sql`
         DROP TRIGGER fail_blacklist_second_batch ON public.blacklisted_domains;
         DROP FUNCTION public.fail_blacklist_second_batch();
       `);
-    }
-    const result = await caller.admin.blacklistDomains.set(input);
+      }
+      const result = await caller.admin.blacklistDomains.set(input);
 
-    expect(result.backfill).toEqual({
-      blocked: 1,
-      remaining: false,
-      failed: false,
-      unconfirmedClosures: { 'session-ingest': 0, 'event-service': 0 },
-    });
-    expect(mockedRedisSet).not.toHaveBeenCalled();
-    expect(mockedRedisDel).not.toHaveBeenCalled();
-    expect(mockedRedisEval).toHaveBeenCalledTimes(1);
-    expect(mockedBackfill).toHaveBeenCalledTimes(1);
-    expect(mockedBackfill).toHaveBeenCalledWith({ actorId: admin.id, domains: addedDomains });
-    expect(await db.select({ count: count() }).from(blacklisted_domains)).toEqual([
-      { count: domains.length },
-    ]);
-    const rows = await db
-      .select({ id: kilocode_users.id, blocked_reason: kilocode_users.blocked_reason })
-      .from(kilocode_users)
-      .where(inArray(kilocode_users.id, [existing.id, target.id]));
-    expect(rows).toEqual(
-      expect.arrayContaining([
-        { id: existing.id, blocked_reason: null },
-        { id: target.id, blocked_reason: 'domainblocked' },
-      ])
-    );
-  });
+      expect(result.addedCount).toBe(addedDomains.length);
+      expect(result.removedCount).toBe(1);
+      expect(result.backfill).toEqual({
+        blocked: 1,
+        remaining: false,
+        failed: false,
+        unconfirmedClosures: { 'session-ingest': 0, 'event-service': 0 },
+      });
+      expect(mockedRedisSet).not.toHaveBeenCalled();
+      expect(mockedRedisDel).not.toHaveBeenCalled();
+      expect(mockedRedisEval).toHaveBeenCalledTimes(1);
+      expect(mockedBackfill).toHaveBeenCalledTimes(1);
+      expect(mockedBackfill).toHaveBeenCalledWith({ actorId: admin.id, domains: addedDomains });
+      expect(await db.select({ count: count() }).from(blacklisted_domains)).toEqual([
+        { count: domains.length },
+      ]);
+      const rows = await db
+        .select({ id: kilocode_users.id, blocked_reason: kilocode_users.blocked_reason })
+        .from(kilocode_users)
+        .where(inArray(kilocode_users.id, [existing.id, target.id]));
+      expect(rows).toEqual(
+        expect.arrayContaining([
+          { id: existing.id, blocked_reason: null },
+          { id: target.id, blocked_reason: 'domainblocked' },
+        ])
+      );
+    }
+  );
 
   it('serializes saves before reading the current list and rejects the stale concurrent version', async () => {
     await insertSettings({ ...previousSettings, blocked_signup_tlds: ['shop'] });
@@ -1446,12 +1580,15 @@ describe('admin.blacklistDomains.set', () => {
     const caller = await createSessionCallerForUser(admin.id);
     const { version } = await caller.admin.blacklistDomains.get();
     const result = await caller.admin.blacklistDomains.set({
-      domains: [],
+      add: [],
+      remove: [],
       blocked_tlds: ['  .ASIA  ', 'shop', 'asia'],
       expected_version: version,
     });
 
     expect(result.blocked_signup_tlds).toEqual(['asia', 'shop']);
+    expect(result.addedCount).toBe(0);
+    expect(result.removedCount).toBe(0);
     expect(await tableSettings()).toEqual([{ id: 1, ...settingsFields(result) }]);
 
     // A TLD gates new signups only, so existing accounts stay untouched.
@@ -1506,6 +1643,8 @@ describe('admin.blacklistDomains.get', () => {
 
     expect(config).toEqual({
       domains: [],
+      totalCount: 0,
+      matchCount: 0,
       blocked_signup_tlds: ['shop', 'top'],
       updated_at: null,
       updated_by: null,
@@ -1525,8 +1664,69 @@ describe('admin.blacklistDomains.get', () => {
     expect(config).toEqual({
       ...previousSettings,
       domains: ['mailinator.com', 'spam.org'],
+      totalCount: 2,
+      matchCount: 2,
       version: expect.stringMatching(/^[0-9a-f]{64}$/),
     });
+  });
+
+  it('sorts and filters literal case-insensitive matches before applying the offset and limit', async () => {
+    await insertSettings();
+    await insertBlacklistedDomains([
+      'z%_example.org',
+      'a%_EXAMPLE.org',
+      'zaaexample.org',
+      'other.org',
+    ]);
+    const caller = await createSessionCallerForUser(admin.id);
+    const complete = await caller.admin.blacklistDomains.get();
+    const input = { search: '%_ExAmPlE', offset: 0, limit: 1 };
+
+    await expect(caller.admin.blacklistDomains.get(input)).resolves.toEqual({
+      ...complete,
+      domains: ['a%_EXAMPLE.org'],
+      matchCount: 2,
+    });
+    await expect(caller.admin.blacklistDomains.get({ ...input, offset: 1 })).resolves.toEqual({
+      ...complete,
+      domains: ['z%_example.org'],
+      matchCount: 2,
+    });
+    await expect(caller.admin.blacklistDomains.get({ ...input, offset: 2 })).resolves.toEqual({
+      ...complete,
+      domains: [],
+      matchCount: 2,
+    });
+    await expect(
+      caller.admin.blacklistDomains.get({ ...input, search: 'not-found' })
+    ).resolves.toEqual({
+      ...complete,
+      domains: [],
+      matchCount: 0,
+    });
+    expect(complete.totalCount).toBe(4);
+    expect(complete.matchCount).toBe(4);
+  });
+
+  it('keeps the legacy version for the full list even when it contains escaped characters', async () => {
+    await insertSettings();
+    await insertBlacklistedDomains(['mailinator.com', 'legacy"\\\n\x01.example']);
+    const caller = await createSessionCallerForUser(admin.id);
+    const { domains } = await caller.admin.blacklistDomains.get();
+    const expected = createHash('sha256')
+      .update(JSON.stringify({ domains, settings: previousSettings }))
+      .digest('hex');
+
+    await expect(
+      caller.admin.blacklistDomains.get({ search: '', offset: 1, limit: 1 })
+    ).resolves.toMatchObject({ version: expected });
+  });
+
+  it('rejects out-of-range page sizes', async () => {
+    const caller = await createSessionCallerForUser(admin.id);
+    await expect(
+      caller.admin.blacklistDomains.get({ search: '', offset: 0, limit: 101 })
+    ).rejects.toMatchObject({ code: 'BAD_REQUEST' });
   });
 
   it('keeps the version stable until the table or the settings change', async () => {
@@ -1585,6 +1785,8 @@ describe('admin.blacklistDomains.get', () => {
       updated_by: null,
       updated_by_email: null,
       domains: ['postgres.example'],
+      totalCount: 1,
+      matchCount: 1,
       version: expect.stringMatching(/^[0-9a-f]{64}$/),
     });
     expect(mockedRedisGet).not.toHaveBeenCalled();

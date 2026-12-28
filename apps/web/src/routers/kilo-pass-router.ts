@@ -345,6 +345,7 @@ const GetStateInputSchema = z
   .object({
     includeAverageMonthlyUsageLast3Months: z.boolean().optional(),
   })
+  .nullable()
   .optional();
 
 const GetStateOutputSchema = z.object({

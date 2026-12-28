@@ -188,7 +188,7 @@ type KiloPassCaller = {
     webUrl: string | null;
     program: string | null;
   }>;
-  getState: (input?: { includeAverageMonthlyUsageLast3Months?: boolean }) => Promise<{
+  getState: (input?: { includeAverageMonthlyUsageLast3Months?: boolean } | null) => Promise<{
     subscription: {
       stripeSubscriptionId: string | null;
       paymentProvider: KiloPassPaymentProvider;
@@ -3217,6 +3217,21 @@ describe('kiloPassRouter', () => {
       expect(getSentryMock().captureException).not.toHaveBeenCalled();
     });
 
+    it('accepts explicit null input and keeps the legacy response without usage reads', async () => {
+      const user = await insertTestUser();
+      const caller = await createCallerForUser(user.id);
+
+      const { result, queryCount } = await measureQueryCount(() => caller.kiloPass.getState(null));
+
+      expect(result).toEqual({
+        subscription: null,
+        isEligibleForFirstMonthPromo: true,
+      });
+      expect(result).not.toHaveProperty('averageMonthlyUsageUsd');
+      expect(queryCount).toBe(1);
+      expect(getSentryMock().captureException).not.toHaveBeenCalled();
+    });
+
     it('returns the recommendation with state for a user without a subscription', async () => {
       const user = await insertTestUser();
       await recordUsageHours(cutoff, builtEnd);
@@ -4680,6 +4695,20 @@ describe('kiloPassRouter', () => {
       await expect(personalCaller.kiloPass.getChurnkeyAuthHash()).resolves.toEqual({
         customerId: 'cus_kilo_pass_org_scope',
         hash: expectedHash,
+      });
+    });
+
+    it('rejects an organization-bound credential calling getState with explicit null input', async () => {
+      const user = await insertTestUser({
+        google_user_email: 'kilo-pass-org-scope-null@example.com',
+      });
+      const orgCaller = await createUtsBearerCallerForUser(user.id, {
+        signedOrganizationId: crypto.randomUUID(),
+      });
+
+      await expect(orgCaller.kiloPass.getState(null)).rejects.toMatchObject({
+        code: 'FORBIDDEN',
+        message: 'Organization does not match the credential',
       });
     });
   });

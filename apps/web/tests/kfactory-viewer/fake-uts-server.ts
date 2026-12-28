@@ -1,4 +1,7 @@
-import { createFakeUts, type FakeUts } from '@kilocode/web-shared/tests/helpers/uts-kilo-web.helper';
+import {
+  createFakeUts,
+  type FakeUts,
+} from '@kilocode/web-shared/tests/helpers/uts-kilo-web.helper';
 import http from 'node:http';
 import { kfactoryViewerUtsClientKey } from './env';
 
@@ -10,14 +13,9 @@ export type FakeUtsServer = {
 /** Serves the in-process fake UTS on the fixed development issuer origin the app calls. */
 export async function startFakeUtsServer(): Promise<FakeUtsServer> {
   const privateJwk = kfactoryViewerUtsClientKey();
-  const { kty, crv, x, kid } = JSON.parse(privateJwk) as Record<'kty' | 'crv' | 'x' | 'kid', string>;
-  const publicKey = await crypto.subtle.importKey(
-    'jwk',
-    { kty, crv, x },
-    { name: 'Ed25519' },
-    false,
-    ['verify']
-  );
+  const { kty, crv, x, kid } = JSON.parse(privateJwk) as Record<string, string>;
+  const publicJwk = { kty, crv, x };
+  const publicKey = await crypto.subtle.importKey('jwk', publicJwk, 'Ed25519', false, ['verify']);
   const uts = createFakeUts({ privateJwk, publicKey, kid });
 
   const server = http.createServer(async (request, response) => {

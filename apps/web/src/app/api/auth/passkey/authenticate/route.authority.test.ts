@@ -89,12 +89,12 @@ const authority = {
   state: 'live',
 } as BrowserAuthority;
 
-function submit(body: unknown, cookie: string, browserOrigin = origin, web = true) {
+function submit(body: unknown, cookie: string, browserOrigin: string | null = origin, web = true) {
   return POST(
     new NextRequest(`${origin}/api/auth/passkey/authenticate`, {
       method: 'POST',
       headers: {
-        origin: browserOrigin,
+        ...(browserOrigin === null ? {} : { origin: browserOrigin }),
         cookie,
         'content-type': 'application/json',
         ...(web ? { [PASSKEY_WEB_SIGN_IN_HEADER]: '1' } : {}),
@@ -238,11 +238,19 @@ test('an unbound or foreign-origin Web request never delegates to native', async
 
 test('an unmarked native caller keeps the ticket path without a scoped read', async () => {
   jest.mocked(verifyAuthentication).mockResolvedValue({ ticket: 'fixture-native-ticket' });
-  expect(await (await submit(verify, '', origin, false)).json()).toEqual({
+  expect(await (await submit(verify, '', null, false)).json()).toEqual({
     ticket: 'fixture-native-ticket',
   });
   expect(readBrowserAuthority).not.toHaveBeenCalled();
   expect(publishBrowserAuthority).not.toHaveBeenCalled();
+});
+
+test('an Origin-bearing request without the web header is refused, never given a native ticket', async () => {
+  jest.mocked(verifyAuthentication).mockResolvedValue({ ticket: 'fixture-native-ticket' });
+  const response = await submit(verify, '', origin, false);
+  expect(response.status).toBe(403);
+  expect(await response.json()).toEqual({ error: 'browser_session_refused' });
+  expect(verifyAuthentication).not.toHaveBeenCalled();
 });
 
 test('a marked browser cannot opt out of the established-session check', async () => {

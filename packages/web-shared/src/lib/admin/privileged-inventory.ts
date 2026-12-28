@@ -1212,9 +1212,7 @@ export const internalElevationSites: readonly InternalElevationSite[] = [
     file: 'packages/web-shared/src/lib/user/server.ts',
     actionClass: 'platform_read',
     surface: 'rest',
-    reads: [
-      { snippet: 'if(opts.adminOnly&&!user.is_admin)', use: 'prefilter' },
-    ],
+    reads: [{ snippet: 'if(opts.adminOnly&&!user.is_admin)', use: 'prefilter' }],
   },
   {
     // Invite acceptance decides from the inviter's current row: staff without a

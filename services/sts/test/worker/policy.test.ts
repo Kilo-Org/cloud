@@ -273,6 +273,7 @@ const WEB_PRODUCTION_SCOPES = [
   'webhook-agent-ingest:internal.call',
   'session-sync:internal.call',
   'session-sync:summaries.read',
+  'session-sync:transcript.read',
   'notifications:internal.call',
   'auto-routing:admin.read',
   'auto-routing:admin.write',
@@ -2606,6 +2607,8 @@ const UTS_LOCAL_CREDENTIAL_SCOPES: Readonly<Record<string, readonly string[]>> =
   'cloud-agent-next': [
     'uts:runtime-handle.issue',
     'uts:runtime-handle.verify',
+    'uts:sandbox-grant.issue',
+    'uts:sandbox-token.mint',
     'uts:pats.lookup',
     'uts:preview-session.issue',
     'uts:preview-session.verify',
@@ -2646,7 +2649,7 @@ describe('phase 2 C1 grants of the shipped policies', () => {
     'webhook-agent-ingest:execution.callback': ['cloud-agent-next'],
     'session-sync:hosted-lifecycle.write': ['cloud-agent-next', 'session-ingest'],
     'session-sync:summaries.read': ['cloud-agent-next', 'session-ingest', 'web'],
-    'session-sync:transcript.read': ['session-ingest'],
+    'session-sync:transcript.read': ['session-ingest', 'web'],
     'web:code-review.status-callback': ['kilo-code-review-worker'],
     'cloud-agent-next:session.prepare': [
       'cloudflare-webhook-agent-ingest',
@@ -2793,8 +2796,8 @@ describe('phase 2 C1 grants of the shipped policies', () => {
     'uts:keys.revoke-kid': 'UTS',
     'uts:recovery.clear': 'UTS credential-recovery clear',
     [STS_UTS_SIGNUP_JA4_WRITE.scope]: 'UTS Web sign-up JA4 registration',
-    'uts:sandbox-grant.issue': 'UTS sandbox grant; no shipped grant',
-    'uts:sandbox-token.mint': 'UTS sandbox broker mint; no shipped grant',
+    'uts:sandbox-grant.issue': 'UTS sandbox grant',
+    'uts:sandbox-token.mint': 'UTS sandbox broker mint',
     'uts:runtime-handle.issue': 'UTS sandbox-local handle',
     'uts:runtime-handle.verify': 'UTS sandbox-local handle',
     'uts:preview-session.issue': 'UTS preview-host session',
@@ -3388,17 +3391,9 @@ describe('UTS account grants of the shipped web policy (D151)', () => {
     expect(developmentHolders).toEqual([]);
   });
 
-  it.each(STS_ENVIRONMENTS)('registers but does not grant sandbox authority in %s', environment => {
-    const sandbox = ['uts:sandbox-grant.issue', 'uts:sandbox-token.mint'];
-    expect(STS_SCOPE_REGISTRY.uts.scopes).toEqual(expect.arrayContaining(sandbox));
-    expect(
-      policyIndex
-        .forEnvironment(environment)
-        .filter(policy => policy.scopes.some(scope => sandbox.includes(scope)))
-    ).toEqual([]);
-  });
-
   it.each([
+    'uts:sandbox-grant.issue',
+    'uts:sandbox-token.mint',
     'uts:runtime-handle.issue',
     'uts:runtime-handle.verify',
     'uts:preview-session.issue',

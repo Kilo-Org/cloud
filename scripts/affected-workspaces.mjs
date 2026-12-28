@@ -1857,7 +1857,19 @@ function printPackageGroup() {
 
 if (import.meta.main) {
   const args = process.argv.slice(2);
-  if (args[0] === '--groups') printGroups();
+  if (args[0] === '--full') {
+    const base = args[1] ?? '';
+    let baseValid = false;
+    if (base) {
+      try {
+        execFileSync('git', ['cat-file', '-e', `${base}^{commit}`], { stdio: 'ignore' });
+        baseValid = true;
+      } catch {
+        baseValid = false;
+      }
+    }
+    console.log(JSON.stringify(fullSelection({ base, baseValid })));
+  } else if (args[0] === '--groups') printGroups();
   else if (args[0] === '--package-group') printPackageGroup();
   else {
     const omitReaderEdges = [];

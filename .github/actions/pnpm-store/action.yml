@@ -20,7 +20,7 @@ runs:
       with:
         key: ${{ github.repository }}-node-modules-${{ github.repository == 'Kilo-Org/cloud' && (((github.event_name == 'push' || github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') && github.ref == 'refs/heads/main') || (github.event_name == 'merge_group' && github.event.merge_group.base_ref == 'refs/heads/main')) && 'main' || 'pr' }}-${{ runner.os }}-${{ runner.arch }}
         path: ./node_modules
-        commit: ${{ github.repository == 'Kilo-Org/cloud' && (github.event_name == 'push' || github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') && github.ref == 'refs/heads/main' && 'true' || 'false' }}
+        commit: ${{ github.repository == 'Kilo-Org/cloud' && (github.event_name == 'push' || github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') && github.ref == 'refs/heads/main' && github.workflow_ref != 'Kilo-Org/cloud/.github/workflows/ci-full-shadow.yml@refs/heads/main' && 'true' || 'false' }}
 
     - name: Check host RAM pnpm store
       id: warm_store
@@ -99,12 +99,13 @@ runs:
       uses: ./.github/actions/pnpm-store/cleanup
 
     - name: Restore Node toolcache
-      if: ${{ !startsWith(runner.name, 'kwf-spot-') }}
+      if: ${{ !startsWith(runner.name, 'kwf-spot-') && !(github.event_name == 'schedule' && github.workflow_ref == 'Kilo-Org/cloud/.github/workflows/ci-full-shadow.yml@refs/heads/main') }}
       uses: ./.github/actions/pnpm-store/node-cache
 
     - name: Configure pnpm store
       shell: bash
       env:
+        SHADOW_FULL: ${{ github.event_name == 'schedule' && github.workflow_ref == 'Kilo-Org/cloud/.github/workflows/ci-full-shadow.yml@refs/heads/main' }}
         IS_WARM_SPOT: ${{ startsWith(runner.name, 'kwf-spot-') }}
         WARM_STORE: ${{ steps.warm_store.outputs.path }}
         SEED_SOURCE: ${{ steps.pnpm_seed.outputs.source }}
@@ -144,7 +145,7 @@ runs:
           } >> "$GITHUB_ENV"
         else
           USE_WARM_STORE=false
-          if [ "$IS_WARM_SPOT" = "true" ] && [ "$MAIN_CACHE_REFRESH" != "true" ] && [ -n "$WARM_STORE" ] && [ -d "$WARM_STORE" ] && [ -w "$WARM_STORE" ]; then
+          if [ "${SHADOW_FULL:-false}" != "true" ] && [ "$IS_WARM_SPOT" = "true" ] && [ "$MAIN_CACHE_REFRESH" != "true" ] && [ -n "$WARM_STORE" ] && [ -d "$WARM_STORE" ] && [ -w "$WARM_STORE" ]; then
             used_pct=$(df -P "$WARM_STORE" | awk 'NR==2 {gsub(/%/, "", $5); print $5}')
             if [ "${used_pct:-0}" -lt 80 ]; then
               if [ ! -f "$WARM_STORE/.ready" ]; then

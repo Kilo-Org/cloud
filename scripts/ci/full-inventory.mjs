@@ -185,6 +185,7 @@ export const WORKSPACE_EXCLUDES = [
   'services/cloud-agent-next',
   'apps/web',
   'apps/mobile',
+  'apps/extension',
   'packages/harness-sdk',
 ];
 

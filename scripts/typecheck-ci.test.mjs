@@ -948,7 +948,7 @@ test('every Chromium install skips apt and restores the browser cache first', ()
 
 test('lightweight sidecar-free jobs prefer the fast-lane runners', () => {
   const lane = fallback =>
-    `\${{ (github.event_name == 'merge_group' || (github.event_name == 'push' && github.ref == 'refs/heads/main')) && github.repository == 'Kilo-Org/cloud' && ((startsWith(vars.KWF_FAST_RUNNER_LABEL, 'kwf-') && vars.KWF_FAST_RUNNER_LABEL) || (startsWith(vars.KWF_WARM_RUNNER_LABEL, 'kwf-') && vars.KWF_WARM_RUNNER_LABEL)) || (github.event_name == 'pull_request' && github.repository == 'Kilo-Org/cloud' && github.event.pull_request.head.repo.full_name == 'Kilo-Org/cloud' && ((startsWith(vars.KWF_PR_FAST_RUNNER_LABEL, 'kwf-') && vars.KWF_PR_FAST_RUNNER_LABEL) || (startsWith(vars.KWF_PR_WARM_RUNNER_LABEL, 'kwf-') && vars.KWF_PR_WARM_RUNNER_LABEL))) || (${fallback}) }}`;
+    `\${{ ((inputs.force_full && github.event_name == 'schedule' && github.ref == 'refs/heads/main' && github.workflow_ref == 'Kilo-Org/cloud/.github/workflows/ci-full-shadow.yml@refs/heads/main' && github.run_attempt == '1') || github.event_name == 'merge_group' || (github.event_name == 'push' && github.ref == 'refs/heads/main')) && github.repository == 'Kilo-Org/cloud' && ((startsWith(vars.KWF_FAST_RUNNER_LABEL, 'kwf-') && vars.KWF_FAST_RUNNER_LABEL) || (startsWith(vars.KWF_WARM_RUNNER_LABEL, 'kwf-') && vars.KWF_WARM_RUNNER_LABEL)) || (github.event_name == 'pull_request' && github.repository == 'Kilo-Org/cloud' && github.event.pull_request.head.repo.full_name == 'Kilo-Org/cloud' && ((startsWith(vars.KWF_PR_FAST_RUNNER_LABEL, 'kwf-') && vars.KWF_PR_FAST_RUNNER_LABEL) || (startsWith(vars.KWF_PR_WARM_RUNNER_LABEL, 'kwf-') && vars.KWF_PR_WARM_RUNNER_LABEL))) || (${fallback}) }}`;
   for (const [id, fallback] of [
     ['dependency-cycle-check', "vars.RUNNER_MEDIUM_LABEL || 'blacksmith-4vcpu-ubuntu-2404'"],
     ['drizzle-check', "vars.RUNNER_DEFAULT_LABEL || 'blacksmith-2vcpu-ubuntu-2404'"],
@@ -1110,7 +1110,7 @@ test('one job saves the compiler plugin cache and every reader restores it', () 
   ]);
   assert.equal(
     ciJobs['workspace-tests'].steps.find(step => step.uses?.startsWith('actions/cache/save@')).if,
-    "matrix.workspace.name == '@kilocode/harness-sdk' && steps.plugins.outputs.cache-hit != 'true' && needs.changes.outputs.harness_sdk != 'true' && needs.changes.outputs.ttsc_plugin_missing != 'true' && steps.check_cache.outputs.cache-hit != 'true'",
+    "${{ !inputs.force_full && matrix.workspace.name == '@kilocode/harness-sdk' && steps.plugins.outputs.cache-hit != 'true' && needs.changes.outputs.harness_sdk != 'true' && needs.changes.outputs.ttsc_plugin_missing != 'true' && steps.check_cache.outputs.cache-hit != 'true' }}",
     'the two savers must not both save in one run'
   );
 });
@@ -2016,13 +2016,18 @@ test('the tRPC declarations action probes first only when a base is provided', (
       steps.indexOf(restored) < steps.indexOf(build),
     'the probe runs before the key, restore and build'
   );
-  for (const step of [key, cache, restored]) {
+  for (const step of [key, restored]) {
     assert.equal(
       step.if,
       "steps.probe.outputs.types_changed != 'false'",
       `${step.name} skips a proven unchanged program and still runs without a probe`
     );
   }
+  assert.equal(
+    cache.if,
+    "steps.probe.outputs.types_changed != 'false' && !(github.event_name == 'schedule' && github.workflow_ref == 'Kilo-Org/cloud/.github/workflows/ci-full-shadow.yml@refs/heads/main')",
+    'the combined restore/save cache skips a proven unchanged program and the shadow caller'
+  );
 });
 
 // The CI action runs on multi-vCPU runners while local builds stay capped for
@@ -2127,7 +2132,11 @@ test('the harness SDK action shares one dist entry across runner operating syste
   assert.equal(build.run, harnessBuild);
   assert.equal(build.if, rebuild);
   assert.equal(save.uses, 'actions/cache/save@668228422ae6a00e4ad889ee87cd7109ec5666a7');
-  assert.equal(save.if, rebuild, 'only a build that runs is saved');
+  assert.equal(
+    save.if,
+    `${rebuild} && !(github.event_name == 'schedule' && github.workflow_ref == 'Kilo-Org/cloud/.github/workflows/ci-full-shadow.yml@refs/heads/main')`,
+    'only a build that runs is saved'
+  );
   assert.equal(save.with.path, 'packages/harness-sdk/dist');
   assert.equal(save.with.key, distKey, 'the save writes the key the restore reads');
   assert.ok(steps.indexOf(build) < steps.indexOf(save), 'the save follows the build');
@@ -2146,7 +2155,7 @@ test('the harness SDK action shares one dist entry across runner operating syste
   assert.ok(macSave, 'the build action writes the macOS key');
   assert.equal(
     macSave.if,
-    "runner.os == 'macOS' && steps.restored.outputs.usable != 'true' && steps.plugins.outputs.cache-hit != 'true'"
+    "runner.os == 'macOS' && steps.restored.outputs.usable != 'true' && steps.plugins.outputs.cache-hit != 'true' && !(github.event_name == 'schedule' && github.workflow_ref == 'Kilo-Org/cloud/.github/workflows/ci-full-shadow.yml@refs/heads/main')"
   );
   assert.equal(steps.indexOf(macSave), steps.length - 1);
 });
@@ -2210,7 +2219,7 @@ test('one trpc-checks job builds the declarations once and runs typecheck and li
   );
   assert.equal(
     job['runs-on'],
-    "${{ (github.event_name == 'merge_group' || (github.event_name == 'push' && github.ref == 'refs/heads/main')) && github.repository == 'Kilo-Org/cloud' && startsWith(vars.KWF_WARM_RUNNER_LABEL, 'kwf-') && vars.KWF_WARM_RUNNER_LABEL || (github.event_name == 'pull_request' && github.repository == 'Kilo-Org/cloud' && github.event.pull_request.head.repo.full_name == 'Kilo-Org/cloud' && startsWith(vars.KWF_PR_WARM_RUNNER_LABEL, 'kwf-') && vars.KWF_PR_WARM_RUNNER_LABEL) || (vars.RUNNER_LARGE_LABEL || 'blacksmith-8vcpu-ubuntu-2404') }}"
+    "${{ ((inputs.force_full && github.event_name == 'schedule' && github.ref == 'refs/heads/main' && github.workflow_ref == 'Kilo-Org/cloud/.github/workflows/ci-full-shadow.yml@refs/heads/main' && github.run_attempt == '1') || github.event_name == 'merge_group' || (github.event_name == 'push' && github.ref == 'refs/heads/main')) && github.repository == 'Kilo-Org/cloud' && startsWith(vars.KWF_WARM_RUNNER_LABEL, 'kwf-') && vars.KWF_WARM_RUNNER_LABEL || (github.event_name == 'pull_request' && github.repository == 'Kilo-Org/cloud' && github.event.pull_request.head.repo.full_name == 'Kilo-Org/cloud' && startsWith(vars.KWF_PR_WARM_RUNNER_LABEL, 'kwf-') && vars.KWF_PR_WARM_RUNNER_LABEL) || (vars.RUNNER_LARGE_LABEL || 'blacksmith-8vcpu-ubuntu-2404') }}"
   );
   assert.equal(
     job.steps.filter(step => String(step.uses).startsWith('useblacksmith/checkout@')).length,
@@ -2691,7 +2700,7 @@ test('the cloud-agent-next parts install the closures their suites read', () => 
   );
   assert.equal(
     job['runs-on'],
-    "${{ (github.event_name == 'merge_group' || (github.event_name == 'push' && github.ref == 'refs/heads/main')) && github.repository == 'Kilo-Org/cloud' && startsWith(vars.KWF_WARM_RUNNER_LABEL, 'kwf-') && vars.KWF_WARM_RUNNER_LABEL || (github.event_name == 'pull_request' && github.repository == 'Kilo-Org/cloud' && github.event.pull_request.head.repo.full_name == 'Kilo-Org/cloud' && startsWith(vars.KWF_PR_WARM_RUNNER_LABEL, 'kwf-') && vars.KWF_PR_WARM_RUNNER_LABEL) || (vars.RUNNER_LARGE_LABEL || 'blacksmith-8vcpu-ubuntu-2404') }}"
+    "${{ ((inputs.force_full && github.event_name == 'schedule' && github.ref == 'refs/heads/main' && github.workflow_ref == 'Kilo-Org/cloud/.github/workflows/ci-full-shadow.yml@refs/heads/main' && github.run_attempt == '1') || github.event_name == 'merge_group' || (github.event_name == 'push' && github.ref == 'refs/heads/main')) && github.repository == 'Kilo-Org/cloud' && startsWith(vars.KWF_WARM_RUNNER_LABEL, 'kwf-') && vars.KWF_WARM_RUNNER_LABEL || (github.event_name == 'pull_request' && github.repository == 'Kilo-Org/cloud' && github.event.pull_request.head.repo.full_name == 'Kilo-Org/cloud' && startsWith(vars.KWF_PR_WARM_RUNNER_LABEL, 'kwf-') && vars.KWF_PR_WARM_RUNNER_LABEL) || (vars.RUNNER_LARGE_LABEL || 'blacksmith-8vcpu-ubuntu-2404') }}"
   );
 });
 
@@ -3342,7 +3351,7 @@ test('workspace-tests sizes heavy rows on medium and the rest on default', () =>
   );
   assert.equal(
     ciJobs['workspace-tests']['runs-on'],
-    "${{ (github.event_name == 'merge_group' || (github.event_name == 'push' && github.ref == 'refs/heads/main')) && github.repository == 'Kilo-Org/cloud' && matrix.workspace.suite != 'python' && ((matrix.workspace.fast == true && startsWith(vars.KWF_FAST_RUNNER_LABEL, 'kwf-') && vars.KWF_FAST_RUNNER_LABEL) || (startsWith(vars.KWF_WARM_RUNNER_LABEL, 'kwf-') && vars.KWF_WARM_RUNNER_LABEL)) || (github.event_name == 'pull_request' && github.repository == 'Kilo-Org/cloud' && github.event.pull_request.head.repo.full_name == 'Kilo-Org/cloud' && matrix.workspace.suite != 'python' && ((matrix.workspace.fast == true && startsWith(vars.KWF_PR_FAST_RUNNER_LABEL, 'kwf-') && vars.KWF_PR_FAST_RUNNER_LABEL) || (startsWith(vars.KWF_PR_WARM_RUNNER_LABEL, 'kwf-') && vars.KWF_PR_WARM_RUNNER_LABEL))) || (matrix.workspace.runner || vars.RUNNER_DEFAULT_LABEL || 'blacksmith-2vcpu-ubuntu-2404') }}"
+    "${{ ((inputs.force_full && github.event_name == 'schedule' && github.ref == 'refs/heads/main' && github.workflow_ref == 'Kilo-Org/cloud/.github/workflows/ci-full-shadow.yml@refs/heads/main' && github.run_attempt == '1') || github.event_name == 'merge_group' || (github.event_name == 'push' && github.ref == 'refs/heads/main')) && github.repository == 'Kilo-Org/cloud' && matrix.workspace.suite != 'python' && ((matrix.workspace.fast == true && startsWith(vars.KWF_FAST_RUNNER_LABEL, 'kwf-') && vars.KWF_FAST_RUNNER_LABEL) || (startsWith(vars.KWF_WARM_RUNNER_LABEL, 'kwf-') && vars.KWF_WARM_RUNNER_LABEL)) || (github.event_name == 'pull_request' && github.repository == 'Kilo-Org/cloud' && github.event.pull_request.head.repo.full_name == 'Kilo-Org/cloud' && matrix.workspace.suite != 'python' && ((matrix.workspace.fast == true && startsWith(vars.KWF_PR_FAST_RUNNER_LABEL, 'kwf-') && vars.KWF_PR_FAST_RUNNER_LABEL) || (startsWith(vars.KWF_PR_WARM_RUNNER_LABEL, 'kwf-') && vars.KWF_PR_WARM_RUNNER_LABEL))) || (matrix.workspace.runner || vars.RUNNER_DEFAULT_LABEL || 'blacksmith-2vcpu-ubuntu-2404') }}"
   );
 });
 
@@ -3540,7 +3549,7 @@ test('test-scripts and test-scripts-db start only for the inputs their suites re
   assert.equal(scriptJob.name, 'test-scripts (${{ matrix.shard }}/2)');
   assert.equal(
     scriptJob['runs-on'],
-    "${{ (github.event_name == 'merge_group' || (github.event_name == 'push' && github.ref == 'refs/heads/main')) && github.repository == 'Kilo-Org/cloud' && startsWith(vars.KWF_WARM_RUNNER_LABEL, 'kwf-') && vars.KWF_WARM_RUNNER_LABEL || (github.event_name == 'pull_request' && github.repository == 'Kilo-Org/cloud' && github.event.pull_request.head.repo.full_name == 'Kilo-Org/cloud' && startsWith(vars.KWF_PR_WARM_RUNNER_LABEL, 'kwf-') && vars.KWF_PR_WARM_RUNNER_LABEL) || (vars.RUNNER_LARGE_LABEL || 'blacksmith-8vcpu-ubuntu-2404') }}"
+    "${{ ((inputs.force_full && github.event_name == 'schedule' && github.ref == 'refs/heads/main' && github.workflow_ref == 'Kilo-Org/cloud/.github/workflows/ci-full-shadow.yml@refs/heads/main' && github.run_attempt == '1') || github.event_name == 'merge_group' || (github.event_name == 'push' && github.ref == 'refs/heads/main')) && github.repository == 'Kilo-Org/cloud' && startsWith(vars.KWF_WARM_RUNNER_LABEL, 'kwf-') && vars.KWF_WARM_RUNNER_LABEL || (github.event_name == 'pull_request' && github.repository == 'Kilo-Org/cloud' && github.event.pull_request.head.repo.full_name == 'Kilo-Org/cloud' && startsWith(vars.KWF_PR_WARM_RUNNER_LABEL, 'kwf-') && vars.KWF_PR_WARM_RUNNER_LABEL) || (vars.RUNNER_LARGE_LABEL || 'blacksmith-8vcpu-ubuntu-2404') }}"
   );
   assert.equal(dbJob.if, "needs.changes.outputs.test_scripts_db_suites != '[]'");
   assert.equal(dbJob.strategy['fail-fast'], false);
@@ -3612,7 +3621,7 @@ test('test-scripts and test-scripts-db start only for the inputs their suites re
   );
   assert.equal(
     dbJob['runs-on'],
-    "${{ (github.event_name == 'merge_group' || (github.event_name == 'push' && github.ref == 'refs/heads/main')) && github.repository == 'Kilo-Org/cloud' && startsWith(vars.KWF_WARM_RUNNER_LABEL, 'kwf-') && vars.KWF_WARM_RUNNER_LABEL || (github.event_name == 'pull_request' && github.repository == 'Kilo-Org/cloud' && github.event.pull_request.head.repo.full_name == 'Kilo-Org/cloud' && startsWith(vars.KWF_PR_WARM_RUNNER_LABEL, 'kwf-') && vars.KWF_PR_WARM_RUNNER_LABEL) || (vars.RUNNER_LARGE_LABEL || 'blacksmith-8vcpu-ubuntu-2404') }}"
+    "${{ ((inputs.force_full && github.event_name == 'schedule' && github.ref == 'refs/heads/main' && github.workflow_ref == 'Kilo-Org/cloud/.github/workflows/ci-full-shadow.yml@refs/heads/main' && github.run_attempt == '1') || github.event_name == 'merge_group' || (github.event_name == 'push' && github.ref == 'refs/heads/main')) && github.repository == 'Kilo-Org/cloud' && startsWith(vars.KWF_WARM_RUNNER_LABEL, 'kwf-') && vars.KWF_WARM_RUNNER_LABEL || (github.event_name == 'pull_request' && github.repository == 'Kilo-Org/cloud' && github.event.pull_request.head.repo.full_name == 'Kilo-Org/cloud' && startsWith(vars.KWF_PR_WARM_RUNNER_LABEL, 'kwf-') && vars.KWF_PR_WARM_RUNNER_LABEL) || (vars.RUNNER_LARGE_LABEL || 'blacksmith-8vcpu-ubuntu-2404') }}"
   );
   for (const service of ['postgres', 'redis', 'redis-http']) {
     assert.match(
@@ -4280,7 +4289,7 @@ test('the shared Postgres job selects each suite from its own paths and database
   );
   assert.equal(
     job['runs-on'],
-    "${{ needs.changes.outputs.auto_routing_postgres == 'true' && (vars.RUNNER_MEDIUM_LABEL || 'blacksmith-4vcpu-ubuntu-2404') || ((github.event_name == 'merge_group' || (github.event_name == 'push' && github.ref == 'refs/heads/main')) && github.repository == 'Kilo-Org/cloud' && startsWith(vars.KWF_WARM_RUNNER_LABEL, 'kwf-') && vars.KWF_WARM_RUNNER_LABEL || (github.event_name == 'pull_request' && github.repository == 'Kilo-Org/cloud' && github.event.pull_request.head.repo.full_name == 'Kilo-Org/cloud' && startsWith(vars.KWF_PR_WARM_RUNNER_LABEL, 'kwf-') && vars.KWF_PR_WARM_RUNNER_LABEL) || (vars.RUNNER_MEDIUM_LABEL || 'blacksmith-4vcpu-ubuntu-2404')) }}"
+    "${{ needs.changes.outputs.auto_routing_postgres == 'true' && (vars.RUNNER_MEDIUM_LABEL || 'blacksmith-4vcpu-ubuntu-2404') || (((inputs.force_full && github.event_name == 'schedule' && github.ref == 'refs/heads/main' && github.workflow_ref == 'Kilo-Org/cloud/.github/workflows/ci-full-shadow.yml@refs/heads/main' && github.run_attempt == '1') || github.event_name == 'merge_group' || (github.event_name == 'push' && github.ref == 'refs/heads/main')) && github.repository == 'Kilo-Org/cloud' && startsWith(vars.KWF_WARM_RUNNER_LABEL, 'kwf-') && vars.KWF_WARM_RUNNER_LABEL || (github.event_name == 'pull_request' && github.repository == 'Kilo-Org/cloud' && github.event.pull_request.head.repo.full_name == 'Kilo-Org/cloud' && startsWith(vars.KWF_PR_WARM_RUNNER_LABEL, 'kwf-') && vars.KWF_PR_WARM_RUNNER_LABEL) || (vars.RUNNER_MEDIUM_LABEL || 'blacksmith-4vcpu-ubuntu-2404')) }}"
   );
   const postgresImage = String(job.services.postgres.image);
   assert.match(
@@ -4596,6 +4605,7 @@ test('the UTS Postgres job installs the UTS closure and routes warm rows to a pr
   assert.equal(job.name, 'uts-postgres (${{ matrix.suite }})');
   assert.deepEqual(job.strategy, {
     'fail-fast': false,
+    'max-parallel': '${{ inputs.force_full && 2 || 256 }}',
     matrix: {
       suite: '${{ fromJSON(needs.changes.outputs.uts_postgres_suites) }}',
     },
@@ -6179,10 +6189,10 @@ test('the extension matrix row defers to extension CI outside the merge queue', 
     /elif \$n == "kilo-extension" then\s+\(\. \+ \{suite:"shard-1", runner:\$med\}\),\s+\(\. \+ \{suite:"shard-2", runner:\$med\}\)/
   );
   const matrix = ciJobs.changes.steps.find(step => step.id === 'workspaces');
-  assert.doesNotMatch(
+  assert.match(
     matrix.run,
-    /--exclude apps\/extension/,
-    'the required test context on the merge queue needs this row, so it stays in the matrix'
+    /excludes=\(--exclude services\/cloud-agent-next --exclude apps\/web --exclude apps\/mobile\)\nif \[ "\$\{FORCE_FULL:-\}" = "true" \]; then\n  excludes\+=\(--exclude apps\/extension\)/,
+    'only the forced branch excludes the extension row: the required test context on the merge queue needs this row, so it stays in the matrix'
   );
 
   const extensionCi = load(
@@ -6436,6 +6446,486 @@ test('force_full runs every mobile and extension job and changes nothing when fa
   );
   assert.deepEqual(mobileDoc.jobs['mobile-test'].strategy.matrix.shard, [1, 2, 3, 4, 5, 6]);
   assert.deepEqual(extensionDoc.jobs['e2e-chrome-shard'].strategy.matrix.shard, [1, 2, 3, 4]);
+});
+
+test('ci force_full is dormant, canonical-only and isolated', () => {
+  const ciDoc = workflows['ci.yml'];
+  assert.deepEqual(ciDoc.on.workflow_call.inputs.force_full, {
+    description: 'Run the complete CI suite without change-based narrowing',
+    required: false,
+    default: false,
+    type: 'boolean',
+  });
+  assert.deepEqual(Object.keys(ciDoc.on).sort(), [
+    'merge_group',
+    'pull_request',
+    'push',
+    'workflow_call',
+  ]);
+  const workflowDirectory = new URL('../.github/workflows/', import.meta.url);
+  for (const file of readdirSync(workflowDirectory).filter(entry => /\.ya?ml$/.test(entry))) {
+    const doc = loadWorkflow(readFileSync(new URL(file, workflowDirectory), 'utf8'));
+    const calls = Object.values(doc.jobs ?? {}).filter(job => typeof job.uses === 'string');
+    const mobile = calls.filter(job => job.uses.includes('kilo-app-ci.yml'));
+    const extension = calls.filter(job => job.uses.includes('extension-ci.yml'));
+    if (mobile.length > 0 && extension.length > 0) {
+      for (const job of [...mobile, ...extension]) {
+        assert.notEqual(
+          job.with?.force_full,
+          undefined,
+          `${file} calls both reusable suites, so it passes force_full to both`
+        );
+      }
+    }
+    for (const job of calls) {
+      if (job.uses.includes('workflows/ci.yml')) {
+        assert.equal(job.with?.force_full, undefined, 'no caller requests ci force_full yet');
+      }
+    }
+  }
+
+  const labels = {
+    KWF_FAST_RUNNER_LABEL: 'kwf-fast',
+    KWF_WARM_RUNNER_LABEL: 'kwf-warm',
+    KWF_PR_FAST_RUNNER_LABEL: 'kwf-pr-fast',
+    KWF_PR_WARM_RUNNER_LABEL: 'kwf-pr-warm',
+    RUNNER_DEFAULT_LABEL: 'runner-default',
+    RUNNER_MEDIUM_LABEL: 'runner-medium',
+    RUNNER_LARGE_LABEL: 'runner-large',
+    BLACKSMITH_TEST_SELECTION: '1',
+    VERCEL_FIREWALL_PR_OIDC_POLICY_ID: 'policy',
+  };
+  const stepOutputs = {
+    outputs: {
+      'cache-hit': 'false',
+      cacheable: 'true',
+      reused: 'false',
+      key: 'key',
+      hit: 'false',
+      bin: 'bin',
+      scopes: '[]',
+      typecheck: 'success',
+      lint: 'success',
+    },
+  };
+  const contextFor = ({
+    event_name = 'pull_request',
+    ref = 'refs/pull/1/merge',
+    workflow_ref = 'Kilo-Org/cloud/.github/workflows/ci.yml@refs/pull/1/merge',
+    run_attempt = '1',
+    headRepo = 'Kilo-Org/cloud',
+    repository = 'Kilo-Org/cloud',
+    inputs,
+    vars = labels,
+    cacheable = 'true',
+  } = {}) => ({
+    ...(inputs === undefined ? {} : { inputs }),
+    github: {
+      workflow: 'CI',
+      event_name,
+      ref,
+      workflow_ref,
+      run_attempt,
+      repository,
+      run_id: 42,
+      sha: 'abc',
+      event: {
+        pull_request: {
+          number: 7,
+          head: { repo: { full_name: headRepo }, sha: 'abc' },
+          user: { login: 'kilo-kwf-publisher[bot]' },
+          base: { ref: 'main', sha: 'def' },
+        },
+        merge_group: { base_ref: 'refs/heads/main', base_sha: 'def' },
+      },
+    },
+    vars,
+    runner: { name: 'kwf-spot-1', os: 'Linux', arch: 'X64' },
+    matrix: {
+      group: 'packages',
+      suite: 'identity-store-1',
+      part: 'unit-1',
+      shard: 1,
+      workspace: { name: '@kilocode/harness-sdk', suite: '', runner: 'runner-medium', fast: false },
+    },
+    steps: {
+      check_cache: stepOutputs,
+      check_key: { outputs: { cacheable, key: 'key' } },
+      typecheck_cache: stepOutputs,
+      lint_cache: stepOutputs,
+      typecheck_key: { outputs: { cacheable, key: 'key' } },
+      lint_key: { outputs: { cacheable, key: 'key' } },
+      plugins: stepOutputs,
+      oxfmt_cache: stepOutputs,
+      plan: { outputs: { typecheck: 'true', lint: 'true' } },
+      trpc_run: { outputs: { typecheck: 'success', lint: 'success' } },
+      main_reuse: { outputs: { reused: 'false' } },
+      kwf_receipt: { outputs: { reused: 'false' } },
+      kwf_verified: { outputs: { scopes: '[]' } },
+      ttsc_probe: { outputs: { 'cache-matched-key': '' } },
+      python_venv: stepOutputs,
+    },
+    needs: {
+      changes: {
+        outputs: {
+          main_reused: 'false',
+          affected: '{"full":true,"dirs":[],"packages":[],"test_only_packages":[]}',
+          typecheck_groups: '["trpc"]',
+          lint_groups: '["trpc"]',
+          test_scripts_db: 'true',
+          data_session_ingest: 'true',
+          harness_sdk: 'false',
+          ttsc_plugin_missing: 'false',
+          auto_routing_postgres: 'false',
+          vercel_firewall_rules: 'true',
+        },
+        result: 'success',
+      },
+    },
+    job: { services: { postgres: { id: 'postgres' } } },
+  });
+  const shaded =
+    "((inputs.force_full && github.event_name == 'schedule' && github.ref == 'refs/heads/main' && github.workflow_ref == 'Kilo-Org/cloud/.github/workflows/ci-full-shadow.yml@refs/heads/main' && github.run_attempt == '1') || github.event_name == 'merge_group' || (github.event_name == 'push' && github.ref == 'refs/heads/main'))";
+  const unshaded =
+    "(github.event_name == 'merge_group' || (github.event_name == 'push' && github.ref == 'refs/heads/main'))";
+  const legacyOf = value => {
+    let text = String(value).split(shaded).join(unshaded);
+    text = text.split("inputs.force_full && '0' || ").join('');
+    text = text.split('!inputs.force_full && ').join('');
+    return text;
+  };
+  const todayContexts = [];
+  for (const event of [
+    { event_name: 'pull_request' },
+    { event_name: 'pull_request', headRepo: 'fork/cloud' },
+    {
+      event_name: 'merge_group',
+      ref: 'refs/heads/gh-readonly-queue/main/pr-1',
+      workflow_ref: 'Kilo-Org/cloud/.github/workflows/ci.yml@refs/heads/gh-readonly-queue/main/pr-1',
+    },
+    {
+      event_name: 'push',
+      ref: 'refs/heads/main',
+      workflow_ref: 'Kilo-Org/cloud/.github/workflows/ci.yml@refs/heads/main',
+    },
+  ]) {
+    for (const inputs of [undefined, { force_full: false }]) {
+      for (const vars of [labels, { ...labels, KWF_WARM_RUNNER_LABEL: '', KWF_FAST_RUNNER_LABEL: '' }]) {
+        todayContexts.push(contextFor({ ...event, inputs, vars }));
+      }
+    }
+  }
+  let compared = 0;
+  const compareTemplate = (label, value) => {
+    if (typeof value !== 'string' || !value.includes('inputs.force_full')) return;
+    const legacy = legacyOf(value);
+    for (const context of todayContexts) {
+      compared += 1;
+      assert.deepEqual(
+        evaluateTemplate(value, context),
+        evaluateTemplate(legacy, context),
+        `${label} is unchanged without force_full`
+      );
+    }
+  };
+  const compareCondition = (label, value) => {
+    if (typeof value !== 'string' || !value.includes('inputs.force_full')) return;
+    if (value.includes('uts-production-migrations') || label === 'uts-migrations.if') return;
+    const legacy = legacyOf(value);
+    for (const context of todayContexts) {
+      compared += 1;
+      assert.equal(
+        evaluateStepCondition(value, context),
+        evaluateStepCondition(legacy, context),
+        `${label} is unchanged without force_full`
+      );
+    }
+  };
+  for (const [jobName, job] of Object.entries(ciDoc.jobs)) {
+    compareTemplate(`${jobName}.runs-on`, job['runs-on']);
+    compareTemplate(`${jobName}.max-parallel`, job.strategy?.['max-parallel']);
+    for (const [key, value] of Object.entries(job.env ?? {})) {
+      if (key === 'BLACKSMITH_TEST_SELECTION') compareTemplate(`${jobName}.env.${key}`, value);
+    }
+    for (const service of Object.values(job.services ?? {})) {
+      compareTemplate(`${jobName}.service.image`, service.image);
+    }
+    if (jobName !== 'uts-migrations') compareCondition(`${jobName}.if`, job.if);
+    for (const step of job.steps ?? []) {
+      compareCondition(`${jobName}:${step.name ?? step.uses}`, step.if);
+      for (const name of Object.keys(step.env ?? {})) {
+        if (name === 'FORCE_FULL') continue;
+      }
+    }
+  }
+  const changesSteps = Object.fromEntries(
+    ciDoc.jobs.changes.steps.filter(step => step.id).map(step => [step.id, step])
+  );
+  for (const id of ['ttsc_probe', 'main_reuse', 'kwf_receipt', 'kwf_verified']) {
+    compareCondition(`changes.${id}`, changesSteps[id].if);
+  }
+  assert.ok(compared > 400, `compared ${compared} evaluated cases`);
+  assert.equal(
+    evaluateStepCondition(
+      ciDoc.jobs['uts-migrations'].if,
+      contextFor({
+        event_name: 'push',
+        ref: 'refs/heads/main',
+        workflow_ref: 'Kilo-Org/cloud/.github/workflows/ci.yml@refs/heads/main',
+      })
+    ),
+    true,
+    'a direct main push still runs production migrations'
+  );
+  for (const context of todayContexts) {
+    assert.equal(evaluateTemplate(ciDoc.env.BLACKSMITH_TEST_SELECTION, context), '1');
+    assert.equal(ghaTruthy(evaluateTemplate(ciDoc.jobs.changes.outputs.force_full, context)), false);
+  }
+
+  const canonical = contextFor({
+    event_name: 'schedule',
+    ref: 'refs/heads/main',
+    workflow_ref: 'Kilo-Org/cloud/.github/workflows/ci-full-shadow.yml@refs/heads/main',
+    inputs: { force_full: true },
+  });
+  assert.equal(evaluateTemplate(ciDoc.jobs.changes.outputs.force_full, canonical), true);
+  for (const [label, overrides] of [
+    ['a foreign caller workflow', { workflow_ref: 'Kilo-Org/cloud/.github/workflows/other.yml@refs/heads/main' }],
+    ['a pull-request-triggered caller', { event_name: 'pull_request', ref: 'refs/pull/1/merge', workflow_ref: 'Kilo-Org/cloud/.github/workflows/ci-full-shadow.yml@refs/pull/1/merge' }],
+    ['a rerun', { run_attempt: '2' }],
+    ['a non-main ref', { ref: 'refs/heads/topic', workflow_ref: 'Kilo-Org/cloud/.github/workflows/ci-full-shadow.yml@refs/heads/topic' }],
+    ['a foreign repository', { repository: 'fork/cloud' }],
+  ]) {
+    const context = contextFor({
+      event_name: 'schedule',
+      ref: 'refs/heads/main',
+      workflow_ref: 'Kilo-Org/cloud/.github/workflows/ci-full-shadow.yml@refs/heads/main',
+      inputs: { force_full: true },
+      ...overrides,
+    });
+    assert.equal(
+      evaluateTemplate(ciDoc.jobs.changes.outputs.force_full, context),
+      false,
+      `${label} gets no forced root selection`
+    );
+    assert.notEqual(
+      evaluateTemplate(ciDoc.jobs.changes['runs-on'], context),
+      'kwf-warm',
+      `${label} gets no warm self-hosted runner from the input alone`
+    );
+  }
+  assert.equal(evaluateTemplate(ciDoc.jobs.changes['runs-on'], canonical), 'kwf-fast');
+  assert.equal(renderGha(ciDoc.concurrency.group, canonical), 'ci-full-CI-42');
+  assert.equal(evaluateTemplate(ciDoc.concurrency['cancel-in-progress'], canonical), false);
+  assert.equal(evaluateTemplate(ciDoc.env.BLACKSMITH_TEST_SELECTION, canonical), '0');
+  for (const [jobName, job] of Object.entries(ciDoc.jobs)) {
+    if (job.env?.BLACKSMITH_TEST_SELECTION) {
+      assert.equal(
+        evaluateTemplate(job.env.BLACKSMITH_TEST_SELECTION, canonical),
+        '0',
+        `${jobName} disables selective execution when forced`
+      );
+    }
+  }
+  assert.equal(evaluateStepCondition(ciDoc.jobs['uts-migrations'].if, canonical), false);
+  assert.equal(evaluateStepCondition(ciDoc.jobs['vercel-firewall-rules'].if, canonical), false);
+  assert.equal(
+    evaluateStepCondition(
+      ciDoc.jobs['uts-migrations'].if,
+      contextFor({
+        event_name: 'push',
+        ref: 'refs/heads/main',
+        workflow_ref: 'Kilo-Org/cloud/.github/workflows/other.yml@refs/heads/main',
+      })
+    ),
+    false,
+    'a false-input foreign caller on main cannot reach production migrations'
+  );
+
+  const lanes = [
+    ['trpc-checks', 'typecheck_key', 'typecheck_cache'],
+    ['trpc-checks', 'lint_key', 'lint_cache'],
+    ['typecheck-groups', 'check_key', 'check_cache'],
+    ['lint-groups', 'check_key', 'check_cache'],
+    ['build', 'check_key', 'check_cache'],
+    ['build-ai-gateway', 'check_key', 'check_cache'],
+    ['workspace-tests', 'check_key', 'check_cache'],
+  ];
+  for (const [jobName, keyId, cacheId] of lanes) {
+    const steps = ciDoc.jobs[jobName].steps;
+    const key = steps.find(step => step.id === keyId);
+    assert.ok(key, `${jobName} has its marker key step`);
+    assert.equal(
+      evaluateStepCondition(key.if, canonical),
+      false,
+      `${jobName} computes no marker key when forced`
+    );
+    const forcedMiss = contextFor({
+      event_name: 'schedule',
+      ref: 'refs/heads/main',
+      workflow_ref: 'Kilo-Org/cloud/.github/workflows/ci-full-shadow.yml@refs/heads/main',
+      inputs: { force_full: true },
+      cacheable: '',
+    });
+    const restore = steps.find(step => step.id === cacheId);
+    assert.equal(
+      evaluateStepCondition(restore.if, forcedMiss),
+      false,
+      `${jobName} restores no pass marker when forced`
+    );
+    for (const step of steps) {
+      if ((step.run ?? '').includes('.pass')) {
+        assert.equal(
+          evaluateStepCondition(step.if, forcedMiss),
+          false,
+          `${jobName} writes no pass marker when forced`
+        );
+      }
+      if ((step.uses ?? '').startsWith('actions/cache/save@') && (step.with?.path ?? '').includes('.pass')) {
+        assert.equal(
+          evaluateStepCondition(step.if, forcedMiss),
+          false,
+          `${jobName} saves no pass marker when forced`
+        );
+      }
+    }
+  }
+  const forcedMiss = contextFor({
+    event_name: 'schedule',
+    ref: 'refs/heads/main',
+    workflow_ref: 'Kilo-Org/cloud/.github/workflows/ci-full-shadow.yml@refs/heads/main',
+    inputs: { force_full: true },
+    cacheable: '',
+  });
+  for (const [jobName, job] of Object.entries(ciDoc.jobs)) {
+    for (const step of job.steps ?? []) {
+      if (
+        (step.uses ?? '').startsWith('actions/cache/save@') ||
+        (step.uses ?? '').startsWith('actions/cache@')
+      ) {
+        assert.equal(
+          evaluateStepCondition(step.if, forcedMiss),
+          false,
+          `${jobName}:${step.name} writes no shared cache when forced`
+        );
+      }
+    }
+  }
+  const bun = ciDoc.jobs['cloud-agent-next'].steps.find(step =>
+    (step.uses ?? '').startsWith('oven-sh/setup-bun@')
+  );
+  assert.equal(evaluateTemplate(bun.with['no-cache'], canonical), true);
+  assert.equal(
+    evaluateTemplate(bun.with['no-cache'], contextFor({ inputs: { force_full: false } })),
+    false
+  );
+  for (const [jobName, cap] of [
+    ['typecheck-groups', 2],
+    ['lint-groups', 2],
+    ['web-test', 4],
+    ['test-scripts', 1],
+    ['test-scripts-db', 2],
+    ['cloud-agent-next', 4],
+    ['uts-postgres', 2],
+    ['workspace-tests', 6],
+  ]) {
+    assert.equal(evaluateTemplate(ciDoc.jobs[jobName].strategy['max-parallel'], canonical), cap);
+    assert.equal(
+      evaluateTemplate(ciDoc.jobs[jobName].strategy['max-parallel'], todayContexts[0]),
+      256
+    );
+  }
+  assert.match(changesSteps.filters.run, /match-path-filters\.mjs --full/);
+  assert.match(changesSteps.affected.run, /affected-workspaces\.mjs --full/);
+  assert.match(changesSteps.cloud_agent.run, /cloud-agent-plan\.mjs --full/);
+  assert.match(changesSteps.workspaces.run, /changed-workspaces\.sh --all/);
+  for (const id of ['filters', 'affected', 'cloud_agent', 'workspaces']) {
+    assert.equal(
+      evaluateTemplate(changesSteps[id].env.FORCE_FULL, canonical),
+      true,
+      `${id} sees the canonical forced mode`
+    );
+    for (const context of todayContexts) {
+      assert.equal(ghaTruthy(evaluateTemplate(changesSteps[id].env.FORCE_FULL, context)), false);
+    }
+  }
+
+  const pnpmStore = load(
+    readFileSync(new URL('../.github/actions/pnpm-store/action.yml', import.meta.url), 'utf8')
+  );
+  const mount = pnpmStore.runs.steps.find(step => step.name === 'Mount node_modules');
+  const shadowGithub = {
+    github: {
+      repository: 'Kilo-Org/cloud',
+      event_name: 'schedule',
+      ref: 'refs/heads/main',
+      workflow_ref: 'Kilo-Org/cloud/.github/workflows/ci-full-shadow.yml@refs/heads/main',
+      job: 'build',
+    },
+    runner: { name: 'kwf-spot-1', os: 'Linux', arch: 'X64' },
+    steps: { pnpm_seed: { outputs: { source: 'seed' } }, warm_store: { outputs: {} } },
+  };
+  assert.equal(evaluateTemplate(mount.with.commit, shadowGithub), 'false');
+  assert.equal(
+    evaluateTemplate(mount.with.commit, {
+      ...shadowGithub,
+      github: { ...shadowGithub.github, workflow_ref: 'Kilo-Org/cloud/.github/workflows/kilo-app-release.yml@refs/heads/main' },
+    }),
+    'true',
+    'an ordinary scheduled main workflow still commits its sticky disk'
+  );
+  for (const name of [
+    'Look up main pnpm store archive (exact key)',
+    'Cache pnpm store (non-Blacksmith, main cache refresh on lockfile change)',
+    'Restore Node toolcache',
+  ]) {
+    const step = pnpmStore.runs.steps.find(candidate => candidate.name === name);
+    assert.equal(evaluateStepCondition(step.if, shadowGithub), false, `${name} stands down in shadow`);
+  }
+  const configure = pnpmStore.runs.steps.find(step => step.name === 'Configure pnpm store');
+  assert.equal(evaluateTemplate(configure.env.SHADOW_FULL, shadowGithub), true);
+  assert.match(configure.run, /SHADOW_FULL:-\s*false/);
+  const trpcAction = load(
+    readFileSync(new URL('../.github/actions/trpc-declarations/action.yml', import.meta.url), 'utf8')
+  );
+  const probeContext = { ...shadowGithub, steps: { probe: { outputs: { types_changed: 'true' } } } };
+  assert.equal(
+    evaluateStepCondition(
+      trpcAction.runs.steps.find(step => step.id === 'cache').if,
+      probeContext
+    ),
+    false,
+    'the combined tRPC cache never saves in shadow'
+  );
+  assert.equal(
+    evaluateStepCondition(
+      trpcAction.runs.steps.find(step => step.id === 'cache_restore').if,
+      probeContext
+    ),
+    true,
+    'the restore-only tRPC cache serves shadow'
+  );
+  const harnessAction = load(
+    readFileSync(new URL('../.github/actions/harness-sdk-build/action.yml', import.meta.url), 'utf8')
+  );
+  const harnessContext = {
+    ...shadowGithub,
+    runner: { os: 'macOS' },
+    steps: {
+      restored: { outputs: { usable: 'false' } },
+      plugins: { outputs: { 'cache-hit': 'false' } },
+    },
+  };
+  for (const name of ['Save harness SDK build', 'Save compiler plugins']) {
+    assert.equal(
+      evaluateStepCondition(
+        harnessAction.runs.steps.find(step => step.name === name).if,
+        harnessContext
+      ),
+      false,
+      `${name} never saves in shadow`
+    );
+  }
 });
 
 const isInfraStep = step =>
@@ -6849,7 +7339,7 @@ test('the local checks restore and save a content-addressed check cache', () => 
       assert.equal(key.env.CHECK_TARGET, '${{ matrix.workspace.name }}');
       assert.equal(
         key.if,
-        "matrix.workspace.name != 'kilo-extension' || github.event_name == 'merge_group'",
+        "${{ !inputs.force_full && (matrix.workspace.name != 'kilo-extension' || github.event_name == 'merge_group') }}",
         'workspace-tests skips check cache for non-merge-group kilo-extension rows'
       );
       assert.equal(

@@ -52,8 +52,16 @@ runs:
 
     - name: Restore tRPC declarations
       id: cache
-      if: steps.probe.outputs.types_changed != 'false'
+      if: steps.probe.outputs.types_changed != 'false' && !(github.event_name == 'schedule' && github.workflow_ref == 'Kilo-Org/cloud/.github/workflows/ci-full-shadow.yml@refs/heads/main')
       uses: actions/cache@668228422ae6a00e4ad889ee87cd7109ec5666a7 # v5.0.4
+      with:
+        path: packages/trpc/dist
+        key: trpc-declarations-${{ steps.key.outputs.key }}
+
+    - name: Restore tRPC declarations (shadow, restore-only)
+      id: cache_restore
+      if: steps.probe.outputs.types_changed != 'false' && github.event_name == 'schedule' && github.workflow_ref == 'Kilo-Org/cloud/.github/workflows/ci-full-shadow.yml@refs/heads/main'
+      uses: actions/cache/restore@668228422ae6a00e4ad889ee87cd7109ec5666a7 # v5.0.4
       with:
         path: packages/trpc/dist
         key: trpc-declarations-${{ steps.key.outputs.key }}
@@ -67,7 +75,7 @@ runs:
       if: steps.probe.outputs.types_changed != 'false'
       shell: bash
       env:
-        CACHE_HIT: ${{ steps.cache.outputs.cache-hit }}
+        CACHE_HIT: ${{ steps.cache.outputs.cache-hit || steps.cache_restore.outputs.cache-hit }}
       run: |
         set -euo pipefail
         usable='false'

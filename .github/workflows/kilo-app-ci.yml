@@ -69,7 +69,7 @@ jobs:
   # must validate) and the catalog audit runs under `i18n-catalogs` unless this
   # job marks the change mobile, where `i18n-leftover` already carries it.
   mobile-changes:
-    runs-on: ${{ (github.event_name == 'merge_group' || (github.event_name == 'push' && github.ref == 'refs/heads/main')) && github.repository == 'Kilo-Org/cloud' && ((startsWith(vars.KWF_FAST_RUNNER_LABEL, 'kwf-') && vars.KWF_FAST_RUNNER_LABEL) || (startsWith(vars.KWF_WARM_RUNNER_LABEL, 'kwf-') && vars.KWF_WARM_RUNNER_LABEL)) || (github.event_name == 'pull_request' && github.repository == 'Kilo-Org/cloud' && github.event.pull_request.head.repo.full_name == 'Kilo-Org/cloud' && ((startsWith(vars.KWF_PR_FAST_RUNNER_LABEL, 'kwf-') && vars.KWF_PR_FAST_RUNNER_LABEL) || (startsWith(vars.KWF_PR_WARM_RUNNER_LABEL, 'kwf-') && vars.KWF_PR_WARM_RUNNER_LABEL))) || (vars.RUNNER_DEFAULT_LABEL || 'blacksmith-2vcpu-ubuntu-2404') }}
+    runs-on: ${{ ((inputs.force_full && github.event_name == 'schedule' && github.ref == 'refs/heads/main' && github.workflow_ref == 'Kilo-Org/cloud/.github/workflows/ci-full-shadow.yml@refs/heads/main' && github.run_attempt == '1') || github.event_name == 'merge_group' || (github.event_name == 'push' && github.ref == 'refs/heads/main')) && github.repository == 'Kilo-Org/cloud' && ((startsWith(vars.KWF_FAST_RUNNER_LABEL, 'kwf-') && vars.KWF_FAST_RUNNER_LABEL) || (startsWith(vars.KWF_WARM_RUNNER_LABEL, 'kwf-') && vars.KWF_WARM_RUNNER_LABEL)) || (github.event_name == 'pull_request' && github.repository == 'Kilo-Org/cloud' && github.event.pull_request.head.repo.full_name == 'Kilo-Org/cloud' && ((startsWith(vars.KWF_PR_FAST_RUNNER_LABEL, 'kwf-') && vars.KWF_PR_FAST_RUNNER_LABEL) || (startsWith(vars.KWF_PR_WARM_RUNNER_LABEL, 'kwf-') && vars.KWF_PR_WARM_RUNNER_LABEL))) || (vars.RUNNER_DEFAULT_LABEL || 'blacksmith-2vcpu-ubuntu-2404') }}
     # Allow for a cold partial clone and change detection.
     timeout-minutes: 10
     permissions:
@@ -97,9 +97,11 @@ jobs:
           REPO: ${{ github.repository }}
           REF: ${{ github.ref }}
           SHA: ${{ github.sha }}
+          FORCE_FULL: ${{ inputs.force_full }}
         run: |
           set -euo pipefail
           CACHE="/home/runner/actions-runner/_work/.kwf-git-cache"
+          if [ "${FORCE_FULL:-}" = "true" ]; then CACHE="${RUNNER_TEMP:-/tmp}/kwf-git-cache"; fi
           MIRROR="/run/kwf-warm/cloud.git"
           URL="https://github.com/${REPO}.git"
           mkdir -p "$CACHE/objects/info"
@@ -357,7 +359,7 @@ jobs:
   prepare-harness-sdk:
     needs: mobile-changes
     if: needs.mobile-changes.outputs.mobile == 'true'
-    runs-on: ${{ (github.event_name == 'merge_group' || (github.event_name == 'push' && github.ref == 'refs/heads/main')) && github.repository == 'Kilo-Org/cloud' && startsWith(vars.KWF_WARM_RUNNER_LABEL, 'kwf-') && vars.KWF_WARM_RUNNER_LABEL || (github.event_name == 'pull_request' && github.repository == 'Kilo-Org/cloud' && github.event.pull_request.head.repo.full_name == 'Kilo-Org/cloud' && startsWith(vars.KWF_PR_WARM_RUNNER_LABEL, 'kwf-') && vars.KWF_PR_WARM_RUNNER_LABEL) || (vars.RUNNER_MEDIUM_LABEL || 'blacksmith-4vcpu-ubuntu-2404') }}
+    runs-on: ${{ ((inputs.force_full && github.event_name == 'schedule' && github.ref == 'refs/heads/main' && github.workflow_ref == 'Kilo-Org/cloud/.github/workflows/ci-full-shadow.yml@refs/heads/main' && github.run_attempt == '1') || github.event_name == 'merge_group' || (github.event_name == 'push' && github.ref == 'refs/heads/main')) && github.repository == 'Kilo-Org/cloud' && startsWith(vars.KWF_WARM_RUNNER_LABEL, 'kwf-') && vars.KWF_WARM_RUNNER_LABEL || (github.event_name == 'pull_request' && github.repository == 'Kilo-Org/cloud' && github.event.pull_request.head.repo.full_name == 'Kilo-Org/cloud' && startsWith(vars.KWF_PR_WARM_RUNNER_LABEL, 'kwf-') && vars.KWF_PR_WARM_RUNNER_LABEL) || (vars.RUNNER_MEDIUM_LABEL || 'blacksmith-4vcpu-ubuntu-2404') }}
     timeout-minutes: 20
     steps:
       - name: Fast warm checkout
@@ -367,9 +369,11 @@ jobs:
           REPO: ${{ github.repository }}
           REF: ${{ github.ref }}
           SHA: ${{ github.sha }}
+          FORCE_FULL: ${{ inputs.force_full }}
         run: |
           set -euo pipefail
           CACHE="/home/runner/actions-runner/_work/.kwf-git-cache"
+          if [ "${FORCE_FULL:-}" = "true" ]; then CACHE="${RUNNER_TEMP:-/tmp}/kwf-git-cache"; fi
           MIRROR="/run/kwf-warm/cloud.git"
           URL="https://github.com/${REPO}.git"
           mkdir -p "$CACHE/objects/info"
@@ -460,7 +464,7 @@ jobs:
     if: needs.mobile-changes.outputs.mobile == 'true'
     outputs:
       types_changed: ${{ steps.trpc.outputs.types_changed }}
-    runs-on: ${{ (github.event_name == 'merge_group' || (github.event_name == 'push' && github.ref == 'refs/heads/main')) && github.repository == 'Kilo-Org/cloud' && startsWith(vars.KWF_WARM_RUNNER_LABEL, 'kwf-') && vars.KWF_WARM_RUNNER_LABEL || (github.event_name == 'pull_request' && github.repository == 'Kilo-Org/cloud' && github.event.pull_request.head.repo.full_name == 'Kilo-Org/cloud' && startsWith(vars.KWF_PR_WARM_RUNNER_LABEL, 'kwf-') && vars.KWF_PR_WARM_RUNNER_LABEL) || (vars.RUNNER_MEDIUM_LABEL || 'blacksmith-4vcpu-ubuntu-2404') }}
+    runs-on: ${{ ((inputs.force_full && github.event_name == 'schedule' && github.ref == 'refs/heads/main' && github.workflow_ref == 'Kilo-Org/cloud/.github/workflows/ci-full-shadow.yml@refs/heads/main' && github.run_attempt == '1') || github.event_name == 'merge_group' || (github.event_name == 'push' && github.ref == 'refs/heads/main')) && github.repository == 'Kilo-Org/cloud' && startsWith(vars.KWF_WARM_RUNNER_LABEL, 'kwf-') && vars.KWF_WARM_RUNNER_LABEL || (github.event_name == 'pull_request' && github.repository == 'Kilo-Org/cloud' && github.event.pull_request.head.repo.full_name == 'Kilo-Org/cloud' && startsWith(vars.KWF_PR_WARM_RUNNER_LABEL, 'kwf-') && vars.KWF_PR_WARM_RUNNER_LABEL) || (vars.RUNNER_MEDIUM_LABEL || 'blacksmith-4vcpu-ubuntu-2404') }}
     timeout-minutes: 20
     steps:
       - name: Fast warm checkout
@@ -470,9 +474,11 @@ jobs:
           REPO: ${{ github.repository }}
           REF: ${{ github.ref }}
           SHA: ${{ github.sha }}
+          FORCE_FULL: ${{ inputs.force_full }}
         run: |
           set -euo pipefail
           CACHE="/home/runner/actions-runner/_work/.kwf-git-cache"
+          if [ "${FORCE_FULL:-}" = "true" ]; then CACHE="${RUNNER_TEMP:-/tmp}/kwf-git-cache"; fi
           MIRROR="/run/kwf-warm/cloud.git"
           URL="https://github.com/${REPO}.git"
           mkdir -p "$CACHE/objects/info"
@@ -579,7 +585,7 @@ jobs:
   mobile-typecheck:
     needs: [mobile-changes, prepare-harness-sdk, prepare-trpc]
     if: needs.mobile-changes.outputs.mobile == 'true' && needs.mobile-changes.outputs.lint_only != 'true' && (needs.mobile-changes.outputs.trpc_only != 'true' || needs.prepare-trpc.outputs.types_changed == 'true')
-    runs-on: ${{ (github.event_name == 'merge_group' || (github.event_name == 'push' && github.ref == 'refs/heads/main')) && github.repository == 'Kilo-Org/cloud' && startsWith(vars.KWF_WARM_RUNNER_LABEL, 'kwf-') && vars.KWF_WARM_RUNNER_LABEL || (github.event_name == 'pull_request' && github.repository == 'Kilo-Org/cloud' && github.event.pull_request.head.repo.full_name == 'Kilo-Org/cloud' && startsWith(vars.KWF_PR_WARM_RUNNER_LABEL, 'kwf-') && vars.KWF_PR_WARM_RUNNER_LABEL) || (vars.RUNNER_MEDIUM_LABEL || 'blacksmith-4vcpu-ubuntu-2404') }}
+    runs-on: ${{ ((inputs.force_full && github.event_name == 'schedule' && github.ref == 'refs/heads/main' && github.workflow_ref == 'Kilo-Org/cloud/.github/workflows/ci-full-shadow.yml@refs/heads/main' && github.run_attempt == '1') || github.event_name == 'merge_group' || (github.event_name == 'push' && github.ref == 'refs/heads/main')) && github.repository == 'Kilo-Org/cloud' && startsWith(vars.KWF_WARM_RUNNER_LABEL, 'kwf-') && vars.KWF_WARM_RUNNER_LABEL || (github.event_name == 'pull_request' && github.repository == 'Kilo-Org/cloud' && github.event.pull_request.head.repo.full_name == 'Kilo-Org/cloud' && startsWith(vars.KWF_PR_WARM_RUNNER_LABEL, 'kwf-') && vars.KWF_PR_WARM_RUNNER_LABEL) || (vars.RUNNER_MEDIUM_LABEL || 'blacksmith-4vcpu-ubuntu-2404') }}
     timeout-minutes: 15
     steps:
       - name: Fast warm checkout
@@ -589,9 +595,11 @@ jobs:
           REPO: ${{ github.repository }}
           REF: ${{ github.ref }}
           SHA: ${{ github.sha }}
+          FORCE_FULL: ${{ inputs.force_full }}
         run: |
           set -euo pipefail
           CACHE="/home/runner/actions-runner/_work/.kwf-git-cache"
+          if [ "${FORCE_FULL:-}" = "true" ]; then CACHE="${RUNNER_TEMP:-/tmp}/kwf-git-cache"; fi
           MIRROR="/run/kwf-warm/cloud.git"
           URL="https://github.com/${REPO}.git"
           mkdir -p "$CACHE/objects/info"
@@ -700,7 +708,7 @@ jobs:
   mobile-lint:
     needs: [mobile-changes, prepare-harness-sdk, prepare-trpc]
     if: needs.mobile-changes.outputs.mobile == 'true' && (needs.mobile-changes.outputs.trpc_only != 'true' || needs.prepare-trpc.outputs.types_changed == 'true')
-    runs-on: ${{ (github.event_name == 'merge_group' || (github.event_name == 'push' && github.ref == 'refs/heads/main')) && github.repository == 'Kilo-Org/cloud' && startsWith(vars.KWF_WARM_RUNNER_LABEL, 'kwf-') && vars.KWF_WARM_RUNNER_LABEL || (github.event_name == 'pull_request' && github.repository == 'Kilo-Org/cloud' && github.event.pull_request.head.repo.full_name == 'Kilo-Org/cloud' && startsWith(vars.KWF_PR_WARM_RUNNER_LABEL, 'kwf-') && vars.KWF_PR_WARM_RUNNER_LABEL) || (vars.RUNNER_MEDIUM_LABEL || 'blacksmith-4vcpu-ubuntu-2404') }}
+    runs-on: ${{ ((inputs.force_full && github.event_name == 'schedule' && github.ref == 'refs/heads/main' && github.workflow_ref == 'Kilo-Org/cloud/.github/workflows/ci-full-shadow.yml@refs/heads/main' && github.run_attempt == '1') || github.event_name == 'merge_group' || (github.event_name == 'push' && github.ref == 'refs/heads/main')) && github.repository == 'Kilo-Org/cloud' && startsWith(vars.KWF_WARM_RUNNER_LABEL, 'kwf-') && vars.KWF_WARM_RUNNER_LABEL || (github.event_name == 'pull_request' && github.repository == 'Kilo-Org/cloud' && github.event.pull_request.head.repo.full_name == 'Kilo-Org/cloud' && startsWith(vars.KWF_PR_WARM_RUNNER_LABEL, 'kwf-') && vars.KWF_PR_WARM_RUNNER_LABEL) || (vars.RUNNER_MEDIUM_LABEL || 'blacksmith-4vcpu-ubuntu-2404') }}
     timeout-minutes: 15
     steps:
       - name: Fast warm checkout
@@ -710,9 +718,11 @@ jobs:
           REPO: ${{ github.repository }}
           REF: ${{ github.ref }}
           SHA: ${{ github.sha }}
+          FORCE_FULL: ${{ inputs.force_full }}
         run: |
           set -euo pipefail
           CACHE="/home/runner/actions-runner/_work/.kwf-git-cache"
+          if [ "${FORCE_FULL:-}" = "true" ]; then CACHE="${RUNNER_TEMP:-/tmp}/kwf-git-cache"; fi
           MIRROR="/run/kwf-warm/cloud.git"
           URL="https://github.com/${REPO}.git"
           mkdir -p "$CACHE/objects/info"
@@ -803,7 +813,7 @@ jobs:
   i18n-leftover:
     needs: mobile-changes
     if: needs.mobile-changes.outputs.mobile == 'true' && needs.mobile-changes.outputs.trpc_only != 'true'
-    runs-on: ${{ (github.event_name == 'merge_group' || (github.event_name == 'push' && github.ref == 'refs/heads/main')) && github.repository == 'Kilo-Org/cloud' && startsWith(vars.KWF_WARM_RUNNER_LABEL, 'kwf-') && vars.KWF_WARM_RUNNER_LABEL || (github.event_name == 'pull_request' && github.repository == 'Kilo-Org/cloud' && github.event.pull_request.head.repo.full_name == 'Kilo-Org/cloud' && startsWith(vars.KWF_PR_WARM_RUNNER_LABEL, 'kwf-') && vars.KWF_PR_WARM_RUNNER_LABEL) || (vars.RUNNER_DEFAULT_LABEL || 'blacksmith-2vcpu-ubuntu-2404') }}
+    runs-on: ${{ ((inputs.force_full && github.event_name == 'schedule' && github.ref == 'refs/heads/main' && github.workflow_ref == 'Kilo-Org/cloud/.github/workflows/ci-full-shadow.yml@refs/heads/main' && github.run_attempt == '1') || github.event_name == 'merge_group' || (github.event_name == 'push' && github.ref == 'refs/heads/main')) && github.repository == 'Kilo-Org/cloud' && startsWith(vars.KWF_WARM_RUNNER_LABEL, 'kwf-') && vars.KWF_WARM_RUNNER_LABEL || (github.event_name == 'pull_request' && github.repository == 'Kilo-Org/cloud' && github.event.pull_request.head.repo.full_name == 'Kilo-Org/cloud' && startsWith(vars.KWF_PR_WARM_RUNNER_LABEL, 'kwf-') && vars.KWF_PR_WARM_RUNNER_LABEL) || (vars.RUNNER_DEFAULT_LABEL || 'blacksmith-2vcpu-ubuntu-2404') }}
     timeout-minutes: 15
     steps:
       - name: Fast warm checkout
@@ -813,9 +823,11 @@ jobs:
           REPO: ${{ github.repository }}
           REF: ${{ github.ref }}
           SHA: ${{ github.sha }}
+          FORCE_FULL: ${{ inputs.force_full }}
         run: |
           set -euo pipefail
           CACHE="/home/runner/actions-runner/_work/.kwf-git-cache"
+          if [ "${FORCE_FULL:-}" = "true" ]; then CACHE="${RUNNER_TEMP:-/tmp}/kwf-git-cache"; fi
           MIRROR="/run/kwf-warm/cloud.git"
           URL="https://github.com/${REPO}.git"
           mkdir -p "$CACHE/objects/info"
@@ -913,7 +925,7 @@ jobs:
   i18n-catalogs:
     needs: mobile-changes
     if: inputs.force_full || (needs.mobile-changes.outputs.catalogs == 'true' && (needs.mobile-changes.outputs.mobile != 'true' || needs.mobile-changes.outputs.trpc_only == 'true'))
-    runs-on: ${{ (github.event_name == 'merge_group' || (github.event_name == 'push' && github.ref == 'refs/heads/main')) && github.repository == 'Kilo-Org/cloud' && startsWith(vars.KWF_WARM_RUNNER_LABEL, 'kwf-') && vars.KWF_WARM_RUNNER_LABEL || (github.event_name == 'pull_request' && github.repository == 'Kilo-Org/cloud' && github.event.pull_request.head.repo.full_name == 'Kilo-Org/cloud' && startsWith(vars.KWF_PR_WARM_RUNNER_LABEL, 'kwf-') && vars.KWF_PR_WARM_RUNNER_LABEL) || (vars.RUNNER_DEFAULT_LABEL || 'blacksmith-2vcpu-ubuntu-2404') }}
+    runs-on: ${{ ((inputs.force_full && github.event_name == 'schedule' && github.ref == 'refs/heads/main' && github.workflow_ref == 'Kilo-Org/cloud/.github/workflows/ci-full-shadow.yml@refs/heads/main' && github.run_attempt == '1') || github.event_name == 'merge_group' || (github.event_name == 'push' && github.ref == 'refs/heads/main')) && github.repository == 'Kilo-Org/cloud' && startsWith(vars.KWF_WARM_RUNNER_LABEL, 'kwf-') && vars.KWF_WARM_RUNNER_LABEL || (github.event_name == 'pull_request' && github.repository == 'Kilo-Org/cloud' && github.event.pull_request.head.repo.full_name == 'Kilo-Org/cloud' && startsWith(vars.KWF_PR_WARM_RUNNER_LABEL, 'kwf-') && vars.KWF_PR_WARM_RUNNER_LABEL) || (vars.RUNNER_DEFAULT_LABEL || 'blacksmith-2vcpu-ubuntu-2404') }}
     timeout-minutes: 10
     steps:
       - name: Fast warm checkout
@@ -923,9 +935,11 @@ jobs:
           REPO: ${{ github.repository }}
           REF: ${{ github.ref }}
           SHA: ${{ github.sha }}
+          FORCE_FULL: ${{ inputs.force_full }}
         run: |
           set -euo pipefail
           CACHE="/home/runner/actions-runner/_work/.kwf-git-cache"
+          if [ "${FORCE_FULL:-}" = "true" ]; then CACHE="${RUNNER_TEMP:-/tmp}/kwf-git-cache"; fi
           MIRROR="/run/kwf-warm/cloud.git"
           URL="https://github.com/${REPO}.git"
           mkdir -p "$CACHE/objects/info"
@@ -1007,7 +1021,7 @@ jobs:
   check-unused:
     needs: [mobile-changes, prepare-harness-sdk]
     if: needs.mobile-changes.outputs.mobile == 'true'
-    runs-on: ${{ (github.event_name == 'merge_group' || (github.event_name == 'push' && github.ref == 'refs/heads/main')) && github.repository == 'Kilo-Org/cloud' && startsWith(vars.KWF_WARM_RUNNER_LABEL, 'kwf-') && vars.KWF_WARM_RUNNER_LABEL || (github.event_name == 'pull_request' && github.repository == 'Kilo-Org/cloud' && github.event.pull_request.head.repo.full_name == 'Kilo-Org/cloud' && startsWith(vars.KWF_PR_WARM_RUNNER_LABEL, 'kwf-') && vars.KWF_PR_WARM_RUNNER_LABEL) || (vars.RUNNER_DEFAULT_LABEL || 'blacksmith-2vcpu-ubuntu-2404') }}
+    runs-on: ${{ ((inputs.force_full && github.event_name == 'schedule' && github.ref == 'refs/heads/main' && github.workflow_ref == 'Kilo-Org/cloud/.github/workflows/ci-full-shadow.yml@refs/heads/main' && github.run_attempt == '1') || github.event_name == 'merge_group' || (github.event_name == 'push' && github.ref == 'refs/heads/main')) && github.repository == 'Kilo-Org/cloud' && startsWith(vars.KWF_WARM_RUNNER_LABEL, 'kwf-') && vars.KWF_WARM_RUNNER_LABEL || (github.event_name == 'pull_request' && github.repository == 'Kilo-Org/cloud' && github.event.pull_request.head.repo.full_name == 'Kilo-Org/cloud' && startsWith(vars.KWF_PR_WARM_RUNNER_LABEL, 'kwf-') && vars.KWF_PR_WARM_RUNNER_LABEL) || (vars.RUNNER_DEFAULT_LABEL || 'blacksmith-2vcpu-ubuntu-2404') }}
     timeout-minutes: 15
     steps:
       - name: Fast warm checkout
@@ -1017,9 +1031,11 @@ jobs:
           REPO: ${{ github.repository }}
           REF: ${{ github.ref }}
           SHA: ${{ github.sha }}
+          FORCE_FULL: ${{ inputs.force_full }}
         run: |
           set -euo pipefail
           CACHE="/home/runner/actions-runner/_work/.kwf-git-cache"
+          if [ "${FORCE_FULL:-}" = "true" ]; then CACHE="${RUNNER_TEMP:-/tmp}/kwf-git-cache"; fi
           MIRROR="/run/kwf-warm/cloud.git"
           URL="https://github.com/${REPO}.git"
           mkdir -p "$CACHE/objects/info"
@@ -1114,12 +1130,13 @@ jobs:
     name: mobile-test (${{ matrix.shard }}/6)
     strategy:
       fail-fast: false
+      max-parallel: ${{ inputs.force_full && 2 || 256 }}
       matrix:
         shard: [1, 2, 3, 4, 5, 6]
-    runs-on: ${{ (github.event_name == 'merge_group' || (github.event_name == 'push' && github.ref == 'refs/heads/main')) && github.repository == 'Kilo-Org/cloud' && startsWith(vars.KWF_WARM_RUNNER_LABEL, 'kwf-') && vars.KWF_WARM_RUNNER_LABEL || (github.event_name == 'pull_request' && github.repository == 'Kilo-Org/cloud' && github.event.pull_request.head.repo.full_name == 'Kilo-Org/cloud' && startsWith(vars.KWF_PR_WARM_RUNNER_LABEL, 'kwf-') && vars.KWF_PR_WARM_RUNNER_LABEL) || (vars.RUNNER_MEDIUM_LABEL || 'blacksmith-4vcpu-ubuntu-2404') }}
+    runs-on: ${{ ((inputs.force_full && github.event_name == 'schedule' && github.ref == 'refs/heads/main' && github.workflow_ref == 'Kilo-Org/cloud/.github/workflows/ci-full-shadow.yml@refs/heads/main' && github.run_attempt == '1') || github.event_name == 'merge_group' || (github.event_name == 'push' && github.ref == 'refs/heads/main')) && github.repository == 'Kilo-Org/cloud' && startsWith(vars.KWF_WARM_RUNNER_LABEL, 'kwf-') && vars.KWF_WARM_RUNNER_LABEL || (github.event_name == 'pull_request' && github.repository == 'Kilo-Org/cloud' && github.event.pull_request.head.repo.full_name == 'Kilo-Org/cloud' && startsWith(vars.KWF_PR_WARM_RUNNER_LABEL, 'kwf-') && vars.KWF_PR_WARM_RUNNER_LABEL) || (vars.RUNNER_MEDIUM_LABEL || 'blacksmith-4vcpu-ubuntu-2404') }}
     timeout-minutes: 20
     env:
-      BLACKSMITH_TEST_SELECTION: ${{ inputs.force_full && '0' || ((((github.event_name == 'merge_group' || (github.event_name == 'push' && github.ref == 'refs/heads/main')) && github.repository == 'Kilo-Org/cloud' && startsWith(vars.KWF_WARM_RUNNER_LABEL, 'kwf-')) || (github.event_name == 'pull_request' && github.repository == 'Kilo-Org/cloud' && github.event.pull_request.head.repo.full_name == 'Kilo-Org/cloud' && startsWith(vars.KWF_PR_WARM_RUNNER_LABEL, 'kwf-'))) && '0' || vars.BLACKSMITH_TEST_SELECTION) }}
+      BLACKSMITH_TEST_SELECTION: ${{ inputs.force_full && '0' || (((((inputs.force_full && github.event_name == 'schedule' && github.ref == 'refs/heads/main' && github.workflow_ref == 'Kilo-Org/cloud/.github/workflows/ci-full-shadow.yml@refs/heads/main' && github.run_attempt == '1') || github.event_name == 'merge_group' || (github.event_name == 'push' && github.ref == 'refs/heads/main')) && github.repository == 'Kilo-Org/cloud' && startsWith(vars.KWF_WARM_RUNNER_LABEL, 'kwf-')) || (github.event_name == 'pull_request' && github.repository == 'Kilo-Org/cloud' && github.event.pull_request.head.repo.full_name == 'Kilo-Org/cloud' && startsWith(vars.KWF_PR_WARM_RUNNER_LABEL, 'kwf-'))) && '0' || vars.BLACKSMITH_TEST_SELECTION) }}
       CI_EXECUTION_RECORDS: ${{ vars.CI_EXECUTION_RECORDS }}
     steps:
       - name: Fast warm checkout
@@ -1129,9 +1146,11 @@ jobs:
           REPO: ${{ github.repository }}
           REF: ${{ github.ref }}
           SHA: ${{ github.sha }}
+          FORCE_FULL: ${{ inputs.force_full }}
         run: |
           set -euo pipefail
           CACHE="/home/runner/actions-runner/_work/.kwf-git-cache"
+          if [ "${FORCE_FULL:-}" = "true" ]; then CACHE="${RUNNER_TEMP:-/tmp}/kwf-git-cache"; fi
           MIRROR="/run/kwf-warm/cloud.git"
           URL="https://github.com/${REPO}.git"
           mkdir -p "$CACHE/objects/info"
@@ -1225,7 +1244,7 @@ jobs:
   mobile-test-result:
     needs: [mobile-changes, prepare-harness-sdk, prepare-trpc, mobile-test, i18n-catalogs]
     if: ${{ !cancelled() }}
-    runs-on: ${{ (github.event_name == 'merge_group' || (github.event_name == 'push' && github.ref == 'refs/heads/main')) && github.repository == 'Kilo-Org/cloud' && ((startsWith(vars.KWF_FAST_RUNNER_LABEL, 'kwf-') && vars.KWF_FAST_RUNNER_LABEL) || (startsWith(vars.KWF_WARM_RUNNER_LABEL, 'kwf-') && vars.KWF_WARM_RUNNER_LABEL)) || (github.event_name == 'pull_request' && github.repository == 'Kilo-Org/cloud' && github.event.pull_request.head.repo.full_name == 'Kilo-Org/cloud' && ((startsWith(vars.KWF_PR_FAST_RUNNER_LABEL, 'kwf-') && vars.KWF_PR_FAST_RUNNER_LABEL) || (startsWith(vars.KWF_PR_WARM_RUNNER_LABEL, 'kwf-') && vars.KWF_PR_WARM_RUNNER_LABEL))) || 'ubuntu-latest' }}
+    runs-on: ${{ ((inputs.force_full && github.event_name == 'schedule' && github.ref == 'refs/heads/main' && github.workflow_ref == 'Kilo-Org/cloud/.github/workflows/ci-full-shadow.yml@refs/heads/main' && github.run_attempt == '1') || github.event_name == 'merge_group' || (github.event_name == 'push' && github.ref == 'refs/heads/main')) && github.repository == 'Kilo-Org/cloud' && ((startsWith(vars.KWF_FAST_RUNNER_LABEL, 'kwf-') && vars.KWF_FAST_RUNNER_LABEL) || (startsWith(vars.KWF_WARM_RUNNER_LABEL, 'kwf-') && vars.KWF_WARM_RUNNER_LABEL)) || (github.event_name == 'pull_request' && github.repository == 'Kilo-Org/cloud' && github.event.pull_request.head.repo.full_name == 'Kilo-Org/cloud' && ((startsWith(vars.KWF_PR_FAST_RUNNER_LABEL, 'kwf-') && vars.KWF_PR_FAST_RUNNER_LABEL) || (startsWith(vars.KWF_PR_WARM_RUNNER_LABEL, 'kwf-') && vars.KWF_PR_WARM_RUNNER_LABEL))) || 'ubuntu-latest' }}
     timeout-minutes: 5
     steps:
       - name: Check test results

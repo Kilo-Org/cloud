@@ -68,7 +68,7 @@ runs:
     # input hash would restore that tree and rebuild. A second job that loses
     # the reserve race only logs it.
     - name: Save harness SDK build
-      if: steps.restored.outputs.usable != 'true'
+      if: steps.restored.outputs.usable != 'true' && !(github.event_name == 'schedule' && github.workflow_ref == 'Kilo-Org/cloud/.github/workflows/ci-full-shadow.yml@refs/heads/main')
       uses: actions/cache/save@668228422ae6a00e4ad889ee87cd7109ec5666a7 # v5.0.4
       with:
         path: packages/harness-sdk/dist
@@ -79,7 +79,7 @@ runs:
     # it. On Linux this stays read-only, and ci.yml keeps its one writer. The
     # save follows the build, which is what may have compiled the plugins.
     - name: Save compiler plugins
-      if: runner.os == 'macOS' && steps.restored.outputs.usable != 'true' && steps.plugins.outputs.cache-hit != 'true'
+      if: runner.os == 'macOS' && steps.restored.outputs.usable != 'true' && steps.plugins.outputs.cache-hit != 'true' && !(github.event_name == 'schedule' && github.workflow_ref == 'Kilo-Org/cloud/.github/workflows/ci-full-shadow.yml@refs/heads/main')
       uses: actions/cache/save@668228422ae6a00e4ad889ee87cd7109ec5666a7 # v5.0.4
       with:
         path: node_modules/.cache/ttsc/plugins

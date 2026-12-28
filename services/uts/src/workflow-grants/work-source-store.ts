@@ -1,4 +1,5 @@
 import {
+  BOT_RUNTIME_PURPOSES,
   SecurityPrincipalRequestSchema,
   UTS_GIT_FORGE_PURPOSE,
   UTS_GIT_FORGE_WORKLOAD,
@@ -1078,7 +1079,7 @@ export function workSources(
                         eq(s.kind, 'installation'),
                         eq(g.requestingWorkload, 'web'),
                         isNull(s.parentGrantId),
-                        inArray(g.purpose, ['slack-bot', 'github-bot', 'discord-bot'])
+                        inArray(g.purpose, BOT_RUNTIME_PURPOSES)
                       )
                     : undefined
                 )

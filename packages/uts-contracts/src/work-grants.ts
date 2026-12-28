@@ -50,11 +50,6 @@ export const BotRuntimeIssueSchema = z.strictObject({
   session_deadline: z.number().int().positive().max(253402300799),
   request_id: z.uuid().optional(),
 });
-export const BotRuntimePurposeSchema = z.enum(['slack-bot', 'github-bot', 'discord-bot']);
-export type BotRuntimePurpose = z.infer<typeof BotRuntimePurposeSchema>;
-export const BotRuntimePlatformSchema = z.enum(['slack', 'github', 'discord']);
-export type BotRuntimePlatform = z.infer<typeof BotRuntimePlatformSchema>;
-
 /** The audience of the Cloud Agent Next service and its UTS resource server. */
 export { CLOUD_AGENT_NEXT_AUDIENCE };
 /** The bot work-grant scope audience: `<audience>:<application>.<operation>`. */
@@ -70,8 +65,24 @@ export const BOT_SESSION_APPLICATIONS = {
   slack: { platform: 'slack', purpose: 'slack-bot' },
   'github-bot': { platform: 'github', purpose: 'github-bot' },
   discord: { platform: 'discord', purpose: 'discord-bot' },
-} as const satisfies Record<string, { platform: BotRuntimePlatform; purpose: BotRuntimePurpose }>;
+} as const;
 export type BotSessionApplication = keyof typeof BOT_SESSION_APPLICATIONS;
+
+type BotSessionApplicationPurpose =
+  (typeof BOT_SESSION_APPLICATIONS)[BotSessionApplication]['purpose'];
+type BotSessionApplicationPlatform =
+  (typeof BOT_SESSION_APPLICATIONS)[BotSessionApplication]['platform'];
+
+export const BOT_RUNTIME_PURPOSES = [
+  ...new Set(Object.values(BOT_SESSION_APPLICATIONS).map(({ purpose }) => purpose)),
+] as [BotSessionApplicationPurpose, ...BotSessionApplicationPurpose[]];
+export type BotRuntimePurpose = (typeof BOT_RUNTIME_PURPOSES)[number];
+export const BotRuntimePurposeSchema = z.enum(BOT_RUNTIME_PURPOSES);
+export const BOT_RUNTIME_PLATFORMS = [
+  ...new Set(Object.values(BOT_SESSION_APPLICATIONS).map(({ platform }) => platform)),
+] as [BotSessionApplicationPlatform, ...BotSessionApplicationPlatform[]];
+export type BotRuntimePlatform = (typeof BOT_RUNTIME_PLATFORMS)[number];
+export const BotRuntimePlatformSchema = z.enum(BOT_RUNTIME_PLATFORMS);
 
 /**
  * The gateway inference scope each bot application carries, or null when the platform has none.

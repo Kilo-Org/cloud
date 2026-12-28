@@ -919,17 +919,34 @@ test('a stale checkout sees a newer main red and fails closed on a moving live t
         };`
       );
       if (tip === live) {
-        const summary = join(cwd,'summary');
+        const summary = join(cwd, 'summary');
         const pending = newer.status === 'queued';
-        for (const [mode, reason] of [['hold','deploy-gate-hold'],['enforce',pending?'verdict-pending':'newer-or-equal-main-run-is-red']]) {
-          writeFileSync(summary,'');
-          const result=spawnSync(process.execPath,['--import','./api.mjs',script,'--entry','latest','--baseline',pinned],{cwd,encoding:'utf8',env:{...env,GITHUB_SHA:live,GITHUB_STEP_SUMMARY:summary,CI_DEPLOY_GATE:mode}});
-          assert.equal(result.status,1,result.stderr);
-          const decision=JSON.parse(result.stdout);
-          assert.equal(decision.reason,reason);
-          assert.equal(decision.sha,live);
-          const text=readFileSync(summary,'utf8');
-          for (const expected of ['held',reason,live,mode==='hold'?'actions/workflows/ci.yml': 'actions/runs/'+newer.id]) assert.ok(text.includes(String(expected)),text);
+        for (const [mode, reason] of [
+          ['hold', 'deploy-gate-hold'],
+          ['enforce', pending ? 'verdict-pending' : 'newer-or-equal-main-run-is-red'],
+        ]) {
+          writeFileSync(summary, '');
+          const result = spawnSync(
+            process.execPath,
+            ['--import', './api.mjs', script, '--entry', 'latest', '--baseline', pinned],
+            {
+              cwd,
+              encoding: 'utf8',
+              env: { ...env, GITHUB_SHA: live, GITHUB_STEP_SUMMARY: summary, CI_DEPLOY_GATE: mode },
+            }
+          );
+          assert.equal(result.status, 1, result.stderr);
+          const decision = JSON.parse(result.stdout);
+          assert.equal(decision.reason, reason);
+          assert.equal(decision.sha, live);
+          const text = readFileSync(summary, 'utf8');
+          for (const expected of [
+            'held',
+            reason,
+            live,
+            mode === 'hold' ? 'actions/workflows/ci.yml' : 'actions/runs/' + newer.id,
+          ])
+            assert.ok(text.includes(String(expected)), text);
         }
       }
       for (const args of [['require', '--sha', pinned], ['latest']]) {
@@ -942,27 +959,40 @@ test('a stale checkout sees a newer main red and fails closed on a moving live t
         assert.equal(result.stdout, expected === 0 ? `${pinned}\n` : '');
       }
     }
-    for (const [scenario,reason] of [['baseline','no-new-admitted-commit'],['shadow','no-admitted-sha-on-main-first-parent-chain'],['missing','entry-run-missing-or-ambiguous'],['malformed','github-api-response-invalid'],['rate-limit','github-api-status-429']]) {
-      const current=run(live,'success');
-      const rows=scenario==='missing'?[]:[current];
-      const jobs=scenario==='shadow'?[{...current.jobs[0],name:'legacy'}]:current.jobs;
-      writeFileSync(join(cwd,'api.mjs'),`globalThis.fetch=async url=>{
+    for (const [scenario, reason] of [
+      ['baseline', 'no-new-admitted-commit'],
+      ['shadow', 'no-admitted-sha-on-main-first-parent-chain'],
+      ['missing', 'entry-run-missing-or-ambiguous'],
+      ['malformed', 'github-api-response-invalid'],
+      ['rate-limit', 'github-api-status-429'],
+    ]) {
+      const current = run(live, 'success');
+      const rows = scenario === 'missing' ? [] : [current];
+      const jobs = scenario === 'shadow' ? [{ ...current.jobs[0], name: 'legacy' }] : current.jobs;
+      writeFileSync(
+        join(cwd, 'api.mjs'),
+        `globalThis.fetch=async url=>{
         if('${scenario}'==='rate-limit')return {status:429};
         if('${scenario}'==='malformed')return {};
-        const body=url.endsWith('ci.yml')?${JSON.stringify(WORKFLOW)}:url.includes('/runs?')?${JSON.stringify({total_count:rows.length,workflow_runs:rows})}:url.includes('/jobs?')?${JSON.stringify({total_count:jobs.length,jobs})}:{object:{sha:'${live}'}};
-        return {status:200,json:async()=>body};}`);
-      const summary=join(cwd,'entry-summary');
-      writeFileSync(summary,'');
-      const result=spawnSync(process.execPath,['--import','./api.mjs',script,'--entry','latest','--baseline',live],{cwd,encoding:'utf8',env:{...env,GITHUB_SHA:live,GITHUB_STEP_SUMMARY:summary}});
-      const held=scenario==='baseline'||scenario==='shadow';
-      assert.equal(result.status,held?1:2,result.stderr);
-      assert.match(result.stderr,new RegExp(reason));
-      if(held){
-        assert.equal(JSON.parse(result.stdout).reason,reason);
-        assert.match(readFileSync(summary,'utf8'),new RegExp('actions/runs/'+current.id));
-      }else{
-        assert.equal(result.stdout,'');
-        assert.equal(readFileSync(summary,'utf8'),'');
+        const body=url.endsWith('ci.yml')?${JSON.stringify(WORKFLOW)}:url.includes('/runs?')?${JSON.stringify({ total_count: rows.length, workflow_runs: rows })}:url.includes('/jobs?')?${JSON.stringify({ total_count: jobs.length, jobs })}:{object:{sha:'${live}'}};
+        return {status:200,json:async()=>body};}`
+      );
+      const summary = join(cwd, 'entry-summary');
+      writeFileSync(summary, '');
+      const result = spawnSync(
+        process.execPath,
+        ['--import', './api.mjs', script, '--entry', 'latest', '--baseline', live],
+        { cwd, encoding: 'utf8', env: { ...env, GITHUB_SHA: live, GITHUB_STEP_SUMMARY: summary } }
+      );
+      const held = scenario === 'baseline' || scenario === 'shadow';
+      assert.equal(result.status, held ? 1 : 2, result.stderr);
+      assert.match(result.stderr, new RegExp(reason));
+      if (held) {
+        assert.equal(JSON.parse(result.stdout).reason, reason);
+        assert.match(readFileSync(summary, 'utf8'), new RegExp('actions/runs/' + current.id));
+      } else {
+        assert.equal(result.stdout, '');
+        assert.equal(readFileSync(summary, 'utf8'), '');
       }
     }
     for (const [scenario, expected] of [

@@ -159,21 +159,41 @@ test('Slack payload uses the failed run metadata and safely serializes special c
   assert.equal(payload.blocks[3].text.text, `<${run.html_url}|View failed workflow run>`);
 });
 
-test('one completed enforcing CI failure owns the hold page, not the held consumers',async()=>{
-  const payloadStep=job.steps[0];
-  assert.equal(payloadStep.env.CI_DEPLOY_GATE,'${{ vars.CI_DEPLOY_GATE }}');
-  assert.equal(job.steps.filter(step=>step.uses?.startsWith('slackapi/')).length,1);
-  assert.equal(shouldNotify({...failedRun,name:'Kilo MCP catalog',conclusion:'success'}),false);
-  assert.equal(shouldNotify({...releaseRun,conclusion:'success'}),false);
-  const AsyncFunction=Object.getPrototypeOf(async function(){}).constructor;
-  for(const [run,mode,held] of [[failedRun,'enforce',true],[failedRun,'shadow',false],[failedRun,'off',false],[failedRun,'',false],[releaseRun,'enforce',false]]) {
-    assert.equal(shouldNotify(run),true);
-    const sent=[];
-    await new AsyncFunction('context','core','process',payloadStep.with.script)({payload:{workflow_run:run},serverUrl:'https://github.com',repo:{owner:'Kilo-Org',repo:'cloud'}},{setOutput:(_,value)=>sent.push(JSON.parse(value))},{env:{CI_DEPLOY_GATE:mode}});
-    assert.equal(sent.length,1);
-    const sentence='Production deployments are held until main is green.';
-    assert.equal(sent[0].text.includes(sentence),held);
-    assert.equal(sent[0].blocks.some(block=>block.text?.text===sentence),held);
+test('one completed enforcing CI failure owns the hold page, not the held consumers', async () => {
+  const payloadStep = job.steps[0];
+  assert.equal(payloadStep.env.CI_DEPLOY_GATE, '${{ vars.CI_DEPLOY_GATE }}');
+  assert.equal(job.steps.filter(step => step.uses?.startsWith('slackapi/')).length, 1);
+  assert.equal(
+    shouldNotify({ ...failedRun, name: 'Kilo MCP catalog', conclusion: 'success' }),
+    false
+  );
+  assert.equal(shouldNotify({ ...releaseRun, conclusion: 'success' }), false);
+  const AsyncFunction = Object.getPrototypeOf(async function () {}).constructor;
+  for (const [run, mode, held] of [
+    [failedRun, 'enforce', true],
+    [failedRun, 'shadow', false],
+    [failedRun, 'off', false],
+    [failedRun, '', false],
+    [releaseRun, 'enforce', false],
+  ]) {
+    assert.equal(shouldNotify(run), true);
+    const sent = [];
+    await new AsyncFunction('context', 'core', 'process', payloadStep.with.script)(
+      {
+        payload: { workflow_run: run },
+        serverUrl: 'https://github.com',
+        repo: { owner: 'Kilo-Org', repo: 'cloud' },
+      },
+      { setOutput: (_, value) => sent.push(JSON.parse(value)) },
+      { env: { CI_DEPLOY_GATE: mode } }
+    );
+    assert.equal(sent.length, 1);
+    const sentence = 'Production deployments are held until main is green.';
+    assert.equal(sent[0].text.includes(sentence), held);
+    assert.equal(
+      sent[0].blocks.some(block => block.text?.text === sentence),
+      held
+    );
   }
 });
 

@@ -1242,27 +1242,73 @@ test('deploy gate reads only Actions and contents before any candidate checkout 
   }
 });
 
-test('quiet scheduled entries leave all production and mobile consumers skipped',()=>{
-  for(const [doc,entry,outputs] of [[production,'check-changes',{should_deploy:'false',github_app_relay_changed:'false',has_env_manifest:'false',github_egress_changed:'false'}],[workflow('kilo-app-release'),'check-changes',{}]]){
-    const needs=Object.fromEntries(Object.keys(doc.jobs).map(name=>[name,name===entry?{result:'success',outputs}:{result:'skipped',outputs:{}}]));
-    for (const [name,job] of Object.entries(doc.jobs)) {
-      if(name===entry)continue;
-      const dependencies=Object.fromEntries([job.needs].flat().map(key=>[key,needs[key]]));
-      const run=evaluateJobCondition(job.if.replace(/^\$\{\{|\}\}$/g,''),{needs:dependencies,cancelled:false,vars:{BYOC_PROXY_RELEASE_ENABLED:'true',ENV_SYNC_VERCEL_OIDC_POLICY_ID:'configured'},github:{repository:'Kilo-Org/cloud',ref:'refs/heads/main',event_name:'schedule'}});
-      assert.equal(run,false,doc.name+'/'+name);
+test('quiet scheduled entries leave all production and mobile consumers skipped', () => {
+  for (const [doc, entry, outputs] of [
+    [
+      production,
+      'check-changes',
+      {
+        should_deploy: 'false',
+        github_app_relay_changed: 'false',
+        has_env_manifest: 'false',
+        github_egress_changed: 'false',
+      },
+    ],
+    [workflow('kilo-app-release'), 'check-changes', {}],
+  ]) {
+    const needs = Object.fromEntries(
+      Object.keys(doc.jobs).map(name => [
+        name,
+        name === entry ? { result: 'success', outputs } : { result: 'skipped', outputs: {} },
+      ])
+    );
+    for (const [name, job] of Object.entries(doc.jobs)) {
+      if (name === entry) continue;
+      const dependencies = Object.fromEntries([job.needs].flat().map(key => [key, needs[key]]));
+      const run = evaluateJobCondition(job.if.replace(/^\$\{\{|\}\}$/g, ''), {
+        needs: dependencies,
+        cancelled: false,
+        vars: { BYOC_PROXY_RELEASE_ENABLED: 'true', ENV_SYNC_VERCEL_OIDC_POLICY_ID: 'configured' },
+        github: { repository: 'Kilo-Org/cloud', ref: 'refs/heads/main', event_name: 'schedule' },
+      });
+      assert.equal(run, false, doc.name + '/' + name);
     }
   }
 });
 
-test('scheduled entry skips only explicit holds; manual and reader failures are loud',()=>{
-  const script=gate.jobs.check.steps.find(step=>step.id==='changes').run;
-  const dir=mkdtempSync(join(tmpdir(),'selector-'));
-  const sha='a'.repeat(40),base='b'.repeat(40),output=join(dir,'output');
-  const cases=['deploy-gate-hold','verdict-pending','newer-or-equal-main-run-is-red','no-new-admitted-commit','no-admitted-sha-on-main-first-parent-chain'];
+test('scheduled entry skips only explicit holds; manual and reader failures are loud', () => {
+  const script = gate.jobs.check.steps.find(step => step.id === 'changes').run;
+  const dir = mkdtempSync(join(tmpdir(), 'selector-'));
+  const sha = 'a'.repeat(40),
+    base = 'b'.repeat(40),
+    output = join(dir, 'output');
+  const cases = [
+    'deploy-gate-hold',
+    'verdict-pending',
+    'newer-or-equal-main-run-is-red',
+    'no-new-admitted-commit',
+    'no-admitted-sha-on-main-first-parent-chain',
+  ];
   try {
-    for (const phase of ['latest','require'])for(const event of ['schedule','workflow_dispatch'])for(const answer of [...cases,'crash','error','invalid','wrong-exit','unexpected','admit']) {
-      writeFileSync(output,'');
-      const result=spawnSync('bash',['-eo','pipefail','-c',`
+    for (const phase of ['latest', 'require'])
+      for (const event of ['schedule', 'workflow_dispatch'])
+        for (const answer of [
+          ...cases,
+          'crash',
+          'error',
+          'invalid',
+          'wrong-exit',
+          'unexpected',
+          'admit',
+        ]) {
+          writeFileSync(output, '');
+          const result = spawnSync(
+            'bash',
+            [
+              '-eo',
+              'pipefail',
+              '-c',
+              `
         git(){ case "$1" in hash-object) echo empty;;diff) return 1;;esac;return 0; }
         gh(){ if [[ "$2" = */statuses* ]];then echo success;else printf '1\\t%s\\n' "$BASE";fi; }
         node(){
@@ -1278,14 +1324,52 @@ test('scheduled entry skips only explicit holds; manual and reader failures are 
             *) printf '{"kind":"held","reason":"%s","sha":"%s"}' "$ANSWER" "$SHA";return 1;;
           esac
         }
-        ${script}`],{cwd:dir,encoding:'utf8',env:{PATH:process.env.PATH,CI_DEPLOY_GATE:'enforce',DEPLOY_GATE_PATH:'on',GITHUB_EVENT_NAME:event,SHA:sha,BASE:base,ANSWER:answer,PHASE:phase,GITHUB_REPOSITORY:'Kilo-Org/cloud',GITHUB_OUTPUT:output,GITHUB_STEP_SUMMARY:join(dir,'summary'),WORKFLOW_FILE:'deploy-production.yml'}});
-      const skip=event==='schedule' && cases.includes(answer);
-      assert.equal(result.status,skip||answer==='admit'?0:1,[phase,event,answer,result.stderr].join('/'));
-      const values=Object.fromEntries(readFileSync(output,'utf8').trim().split('\n').filter(Boolean).map(line=>line.split('=')));
-      if(skip)assert.deepEqual(values,{should_deploy:'false',github_app_relay_changed:'false',has_env_manifest:'false',github_egress_changed:'false'});
-      else assert.equal(values.should_deploy,answer==='admit'?'true':undefined);
-    }
-  }finally{rmSync(dir,{recursive:true,force:true})}
+        ${script}`,
+            ],
+            {
+              cwd: dir,
+              encoding: 'utf8',
+              env: {
+                PATH: process.env.PATH,
+                CI_DEPLOY_GATE: 'enforce',
+                DEPLOY_GATE_PATH: 'on',
+                GITHUB_EVENT_NAME: event,
+                SHA: sha,
+                BASE: base,
+                ANSWER: answer,
+                PHASE: phase,
+                GITHUB_REPOSITORY: 'Kilo-Org/cloud',
+                GITHUB_OUTPUT: output,
+                GITHUB_STEP_SUMMARY: join(dir, 'summary'),
+                WORKFLOW_FILE: 'deploy-production.yml',
+              },
+            }
+          );
+          const skip = event === 'schedule' && cases.includes(answer);
+          assert.equal(
+            result.status,
+            skip || answer === 'admit' ? 0 : 1,
+            [phase, event, answer, result.stderr].join('/')
+          );
+          const values = Object.fromEntries(
+            readFileSync(output, 'utf8')
+              .trim()
+              .split('\n')
+              .filter(Boolean)
+              .map(line => line.split('='))
+          );
+          if (skip)
+            assert.deepEqual(values, {
+              should_deploy: 'false',
+              github_app_relay_changed: 'false',
+              has_env_manifest: 'false',
+              github_egress_changed: 'false',
+            });
+          else assert.equal(values.should_deploy, answer === 'admit' ? 'true' : undefined);
+        }
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
 });
 
 test('production re-verifies admission from a trusted main checkout before the migration lease and the relay deploy', () => {
@@ -1466,7 +1550,7 @@ test('nested checkout replay retries only evidence errors and restores a clean r
         mode,
         baseline: verdicts === '0' ? baseline : action.inputs.baseline.default,
         'checkout-path': path,
-        'scheduled-entry':action.inputs['scheduled-entry'].default,
+        'scheduled-entry': action.inputs['scheduled-entry'].default,
       };
       const context = { inputs, github: { token: 'fixture' } };
       const env = Object.fromEntries(
@@ -1607,7 +1691,12 @@ test('nested checkout replay retries only evidence errors and restores a clean r
         ],
       },
     });
-    assert.deepEqual(decision, { kind: 'held', reason: 'newer-or-equal-main-run-is-red',sha:newer,runId:2 });
+    assert.deepEqual(decision, {
+      kind: 'held',
+      reason: 'newer-or-equal-main-run-is-red',
+      sha: newer,
+      runId: 2,
+    });
     const context = {
       steps: {
         deploy_gate_mode: { outputs: { gate: 'on' } },
@@ -1625,29 +1714,48 @@ test('nested checkout replay retries only evidence errors and restores a clean r
     );
     context.steps.index_gate.outputs.needs_upsert = 'false';
     assert.equal(evaluateExpression(final.require.if.slice(3, -2), context), false);
-    const mobile=workflow('kilo-app-release').jobs['check-changes'];
-    const [pair]=gatePairs(mobile);
-    const entryStep=pair.require;
-    assert.equal(entryStep.id,'entry');
-    assert.equal(action.outputs.admitted.value,'${{ steps.reader.outputs.admitted }}');
-    assert.equal(step.id,'reader');
-    const gateOutput=join(cwd,'.git/entry');
-    for(const [event,verdict,expectedStatus,expectedOutput,allow] of [
-      ['schedule','0',0,'admitted=true',true],
-      ['schedule','1',0,'admitted=false',false],
-      ['schedule','222',2,'',false],
-      ['schedule','9',9,'',false],
-      ['workflow_dispatch','1',1,'',false],
-      ['workflow_dispatch','0',0,'',true],
+    const mobile = workflow('kilo-app-release').jobs['check-changes'];
+    const [pair] = gatePairs(mobile);
+    const entryStep = pair.require;
+    assert.equal(entryStep.id, 'entry');
+    assert.equal(action.outputs.admitted.value, '${{ steps.reader.outputs.admitted }}');
+    assert.equal(step.id, 'reader');
+    const gateOutput = join(cwd, '.git/entry');
+    for (const [event, verdict, expectedStatus, expectedOutput, allow] of [
+      ['schedule', '0', 0, 'admitted=true', true],
+      ['schedule', '1', 0, 'admitted=false', false],
+      ['schedule', '222', 2, '', false],
+      ['schedule', '9', 9, '', false],
+      ['workflow_dispatch', '1', 1, '', false],
+      ['workflow_dispatch', '0', 0, '', true],
     ]) {
-      writeFileSync(gateOutput,'');
-      const opt=evaluateExpression(entryStep.with['scheduled-entry'].slice(3,-2),{github:{event_name:event}});
-      const {result}=execute(verdict,{SCHEDULED_ENTRY:String(opt),GITHUB_EVENT_NAME:event,GITHUB_JOB:'check-changes',GITHUB_WORKFLOW_REF:'Kilo-Org/cloud/.github/workflows/kilo-app-release.yml@refs/heads/main',GITHUB_OUTPUT:gateOutput});
-      assert.equal(result.status,expectedStatus,result.stderr);
-      const value=readFileSync(gateOutput,'utf8').trim();
-      assert.equal(value,expectedOutput);
-      const context={github:{event_name:event},steps:{deploy_gate_mode:{outputs:{gate:'on'}},entry:{outputs:{admitted:value.split('=')[1]}}}};
-      for(const candidate of mobile.steps.slice(pair.requireIndex+1,pair.requireIndex+3))assert.equal(evaluateJobCondition(candidate.if,context,result.status?['failure']:[]),allow);
+      writeFileSync(gateOutput, '');
+      const opt = evaluateExpression(entryStep.with['scheduled-entry'].slice(3, -2), {
+        github: { event_name: event },
+      });
+      const { result } = execute(verdict, {
+        SCHEDULED_ENTRY: String(opt),
+        GITHUB_EVENT_NAME: event,
+        GITHUB_JOB: 'check-changes',
+        GITHUB_WORKFLOW_REF:
+          'Kilo-Org/cloud/.github/workflows/kilo-app-release.yml@refs/heads/main',
+        GITHUB_OUTPUT: gateOutput,
+      });
+      assert.equal(result.status, expectedStatus, result.stderr);
+      const value = readFileSync(gateOutput, 'utf8').trim();
+      assert.equal(value, expectedOutput);
+      const context = {
+        github: { event_name: event },
+        steps: {
+          deploy_gate_mode: { outputs: { gate: 'on' } },
+          entry: { outputs: { admitted: value.split('=')[1] } },
+        },
+      };
+      for (const candidate of mobile.steps.slice(pair.requireIndex + 1, pair.requireIndex + 3))
+        assert.equal(
+          evaluateJobCondition(candidate.if, context, result.status ? ['failure'] : []),
+          allow
+        );
     }
     const runnerPath = `${cwd}/./.deploy-gate-trusted/.github/actions/require-deploy-gate`;
     const replay = execute('0', { GITHUB_ACTION_PATH: runnerPath });
@@ -2050,7 +2158,8 @@ test('every privileged workflow job admits its source or has a current exemption
         assert.ok(row, key + ': add an admitted SHA row');
         rows.delete(key);
         for (const [index, pair] of pairs.entries()) {
-          if(key!=='kilo-app-release/check-changes') assert.equal(pair.require.with['scheduled-entry'],undefined,key);
+          if (key !== 'kilo-app-release/check-changes')
+            assert.equal(pair.require.with['scheduled-entry'], undefined, key);
           assertGatePair(
             pair,
             key === 'infra-apply/apply' && index === 1
@@ -2629,14 +2738,14 @@ test('catalog admission waits only on pending evidence before the push-only writ
   assert.equal(locked.run, initial.run);
   assert.deepEqual(locked.env, initial.env);
   const poll = wait.steps.at(-1);
-  assert.equal(poll.id,'poll');
-  assert.equal(wait.outputs.admitted,'${{ steps.poll.outputs.admitted }}');
+  assert.equal(poll.id, 'poll');
+  assert.equal(wait.outputs.admitted, '${{ steps.poll.outputs.admitted }}');
   const ctx = (gate, catalog, upsert, result) => ({
     cancelled: false,
     github: { event_name: 'push', ref: 'refs/heads/main' },
     needs: {
       'catalog-merge': { result: 'success', outputs: { gate, catalog, upsert } },
-      'catalog-index-admission': { result,outputs:{admitted:'true'} },
+      'catalog-index-admission': { result, outputs: { admitted: 'true' } },
     },
   });
   for (const gate of ['legacy', 'on', '']) {
@@ -2672,15 +2781,29 @@ test('catalog admission waits only on pending evidence before the push-only writ
   assert.equal(evaluateJobCondition(wait.if, success), false);
   assert.equal(evaluateJobCondition(writer.if, success), false);
   assert.equal(evaluateJobCondition(writer.if, ctx('on', 'true', 'true', 'failure')), false);
-  const receiptDir=mkdtempSync(join(tmpdir(),'catalog-wait-'));
-  const output=join(receiptDir,'output');
-  try{
-    for (const [answers,status,waits,admitted] of [
-      ['pg',0,1,true],['r',0,0,false],['pr',0,1,false],['c',0,0,false],['h',0,0,false],
-      ['eeg',0,2,true],['eee',2,2,false],['eepeeg',0,5,true],['eer',0,2,false],['p'.repeat(60),0,59,false],['x',1,0,false],['bad',1,0,false],
-    ]){
-      writeFileSync(output,'');
-      const result=spawnSync('/bin/bash',['-c',`
+  const receiptDir = mkdtempSync(join(tmpdir(), 'catalog-wait-'));
+  const output = join(receiptDir, 'output');
+  try {
+    for (const [answers, status, waits, admitted] of [
+      ['pg', 0, 1, true],
+      ['r', 0, 0, false],
+      ['pr', 0, 1, false],
+      ['c', 0, 0, false],
+      ['h', 0, 0, false],
+      ['eeg', 0, 2, true],
+      ['eee', 2, 2, false],
+      ['eepeeg', 0, 5, true],
+      ['eer', 0, 2, false],
+      ['p'.repeat(60), 0, 59, false],
+      ['x', 1, 0, false],
+      ['bad', 1, 0, false],
+    ]) {
+      writeFileSync(output, '');
+      const result = spawnSync(
+        '/bin/bash',
+        [
+          '-c',
+          `
         sleep(){ echo wait; }
         node(){
           [[ "$*" == "scripts/ci/deploy-candidate.mjs --entry require --sha $GITHUB_SHA" ]] || return 9
@@ -2697,17 +2820,29 @@ test('catalog admission waits only on pending evidence before the push-only writ
           printf '{"kind":"held","reason":"%s","sha":"%s"}' "$reason" "$GITHUB_SHA"; return 1
         }
         ${poll.run}
-      `],{encoding:'utf8',env:{answers,GITHUB_SHA:'a'.repeat(40),GITHUB_OUTPUT:output,GITHUB_STEP_SUMMARY:join(receiptDir,'summary')}});
-      assert.equal(result.status,status,answers+result.stderr);
-      assert.equal(result.stdout,'wait\n'.repeat(waits));
-      const outcome=readFileSync(output,'utf8').trim();
-      assert.equal(outcome,status===0?'admitted='+admitted:'');
-      const context=ctx('on','true','true',status===0?'success':'failure');
-      context.needs['catalog-index-admission'].outputs={admitted:outcome.split('=')[1]};
-      assert.equal(evaluateJobCondition(writer.if,context),admitted);
+      `,
+        ],
+        {
+          encoding: 'utf8',
+          env: {
+            answers,
+            GITHUB_SHA: 'a'.repeat(40),
+            GITHUB_OUTPUT: output,
+            GITHUB_STEP_SUMMARY: join(receiptDir, 'summary'),
+          },
+        }
+      );
+      assert.equal(result.status, status, answers + result.stderr);
+      assert.equal(result.stdout, 'wait\n'.repeat(waits));
+      const outcome = readFileSync(output, 'utf8').trim();
+      assert.equal(outcome, status === 0 ? 'admitted=' + admitted : '');
+      const context = ctx('on', 'true', 'true', status === 0 ? 'success' : 'failure');
+      context.needs['catalog-index-admission'].outputs = { admitted: outcome.split('=')[1] };
+      assert.equal(evaluateJobCondition(writer.if, context), admitted);
     }
-  }finally{rmSync(receiptDir,{recursive:true,force:true})}
-
+  } finally {
+    rmSync(receiptDir, { recursive: true, force: true });
+  }
 });
 
 test('promotion and publication recheck immediately after preparation', () => {

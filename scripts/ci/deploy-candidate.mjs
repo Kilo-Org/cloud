@@ -229,7 +229,8 @@ function decidePosition(runs, candidate) {
     // A first-attempt success on a newer SHA cannot block an exact request.
     if (!candidate && run.conclusion === 'success' && run.run_attempt === 1) continue;
     const verdict = classifyRun(run);
-    if (verdict === 'red') return { ...held('newer-or-equal-main-run-is-red'), sha: run.head_sha, runId: run.id };
+    if (verdict === 'red')
+      return { ...held('newer-or-equal-main-run-is-red'), sha: run.head_sha, runId: run.id };
     if (candidate && verdict === 'green') {
       if (green) throw new Error('multiple-green-runs-for-one-sha');
       green = admitted(run.head_sha, run.id, run.run_attempt);
@@ -571,25 +572,47 @@ export function parseCliArgs(argv) {
 // Only entry points can turn a hold into a no-op. A recheck can follow real writes.
 function entryDecision(decision, parsed, evidence, triggerSha) {
   if (decision.kind === 'error') return decision;
-  if (decision.kind === 'admitted' && (parsed.command !== 'latest' || decision.sha !== parsed.baselineSha)) return decision;
+  if (
+    decision.kind === 'admitted' &&
+    (parsed.command !== 'latest' || decision.sha !== parsed.baselineSha)
+  )
+    return decision;
   if (decision.reason === 'newer-or-equal-main-run-is-red') return decision;
   if (decision.reason === 'deploy-gate-hold') return { ...decision, sha: parsed.sha ?? triggerSha };
-  if (!evidence || decision.reason === 'sha-not-on-main-first-parent-chain') return error('entry-evidence-invalid');
+  if (!evidence || decision.reason === 'sha-not-on-main-first-parent-chain')
+    return error('entry-evidence-invalid');
   const sha = parsed.sha ?? evidence.firstParentChain[0];
   const matching = evidence.runs.filter(run => run.head_sha === sha);
   if (matching.length !== 1) return error('entry-run-missing-or-ambiguous');
   const [run] = matching;
-  const reason = ACTIVE.has(run.status) ? 'verdict-pending' : decision.kind === 'admitted' ? 'no-new-admitted-commit' : decision.reason;
+  const reason = ACTIVE.has(run.status)
+    ? 'verdict-pending'
+    : decision.kind === 'admitted'
+      ? 'no-new-admitted-commit'
+      : decision.reason;
   return { kind: 'held', reason, sha, runId: run.id };
 }
 
 function reportHold(decision, summary) {
-  const {sha,reason,runId} = decision;
+  const { sha, reason, runId } = decision;
   if (!isSha(sha)) throw new Error('invalid-blocking-commit');
-  const actions = 'https://github.com/'+CANONICAL_REPOSITORY+'/actions';
-  const link = runId ? actions+'/runs/'+runId : actions+'/workflows/ci.yml?query=branch%3Amain+event%3Apush+sha%3A'+sha;
-  appendFileSync(summary, 'Deploy **held**: `'+reason+'` · `'+sha+'` · [CI '+(runId?'run':'runs for commit')+']('+link+')\n');
-  process.stdout.write(JSON.stringify(decision)+'\n');
+  const actions = 'https://github.com/' + CANONICAL_REPOSITORY + '/actions';
+  const link = runId
+    ? actions + '/runs/' + runId
+    : actions + '/workflows/ci.yml?query=branch%3Amain+event%3Apush+sha%3A' + sha;
+  appendFileSync(
+    summary,
+    'Deploy **held**: `' +
+      reason +
+      '` · `' +
+      sha +
+      '` · [CI ' +
+      (runId ? 'run' : 'runs for commit') +
+      '](' +
+      link +
+      ')\n'
+  );
+  process.stdout.write(JSON.stringify(decision) + '\n');
 }
 
 async function main(argv, env, cwd) {
@@ -634,8 +657,8 @@ async function main(argv, env, cwd) {
           : decideLatestAdmitted({ mode });
     }
     if (entry) {
-      decision=entryDecision(decision,parsed,evidence,env.GITHUB_SHA);
-      if(decision.kind==='held') reportHold(decision,env.GITHUB_STEP_SUMMARY);
+      decision = entryDecision(decision, parsed, evidence, env.GITHUB_SHA);
+      if (decision.kind === 'held') reportHold(decision, env.GITHUB_STEP_SUMMARY);
     }
   } catch (caught) {
     process.stderr.write(

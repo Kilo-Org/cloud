@@ -258,7 +258,10 @@ test('latest returns the newest admitted SHA and holds when the newest completed
 test('an independent same-SHA red blocks even a later green; a green rerun clears its own red', () => {
   const green = run(D, 'success', { run_attempt: 2 });
   const red = run(D, 'failure', { run_attempt: 3 });
-  for (const runs of [[green, red], [red, green]]) {
+  for (const runs of [
+    [green, red],
+    [red, green],
+  ]) {
     assert.equal(admit(D, runs).kind, 'held');
     assert.equal(decideLatestAdmitted({ mode: 'enforce', evidence: evidence(runs) }).kind, 'held');
   }
@@ -269,10 +272,18 @@ test('an independent same-SHA red blocks even a later green; a green rerun clear
 
 test('indeterminate status or conclusion fails closed even behind a newer running main push', () => {
   for (const [status, conclusion] of [
-    ['completed', null], ['unknown', 'failure'], ['completed', 'unknown'],
-    ['queued', 'success'], ['in_progress', 'failure'], ['completed', 'queued'],
+    ['completed', null],
+    ['unknown', 'failure'],
+    ['completed', 'unknown'],
+    ['queued', 'success'],
+    ['in_progress', 'failure'],
+    ['completed', 'queued'],
   ]) {
-    const rows = [run(D, null, { status: 'queued' }), run(C, conclusion, { status }), run(B, 'success')];
+    const rows = [
+      run(D, null, { status: 'queued' }),
+      run(C, conclusion, { status }),
+      run(B, 'success'),
+    ];
     assert.equal(admit(B, rows).kind, 'error');
     assert.equal(decideLatestAdmitted({ mode: 'enforce', evidence: evidence(rows) }).kind, 'error');
   }
@@ -280,7 +291,9 @@ test('indeterminate status or conclusion fails closed even behind a newer runnin
 
 test('unstarted terminal cancellation is ignored unless a step executed', () => {
   const cancelled = run(D, 'cancelled', {
-    jobs: [{ name: 'test', status: 'completed', conclusion: 'cancelled', started_at: null, steps: [] }],
+    jobs: [
+      { name: 'test', status: 'completed', conclusion: 'cancelled', started_at: null, steps: [] },
+    ],
   });
   const rows = [cancelled, run(C, 'success')];
   assert.equal(admit(C, rows).kind, 'admitted');
@@ -314,7 +327,10 @@ test('duplicate jobs, duplicate markers and decorated names cannot qualify', () 
 });
 
 test('workflow path and repository are independently required for both red and green', () => {
-  for (const mismatch of [{ path: '.github/workflows/copied.yml' }, { repository: { full_name: 'fork/cloud' } }]) {
+  for (const mismatch of [
+    { path: '.github/workflows/copied.yml' },
+    { repository: { full_name: 'fork/cloud' } },
+  ]) {
     assert.equal(admit(D, [run(D, 'success', mismatch)]).kind, 'held');
     assert.equal(admit(C, [run(D, 'failure', mismatch), run(C, 'success')]).kind, 'admitted');
   }
@@ -387,9 +403,14 @@ function adapter(rows, respond, options = {}) {
   };
   return {
     calls,
-    collect: args => collectEvidence({
-      fetchFn, repository: 'Kilo-Org/cloud', token: 'test-token', firstParentChain: CHAIN, ...args,
-    }),
+    collect: args =>
+      collectEvidence({
+        fetchFn,
+        repository: 'Kilo-Org/cloud',
+        token: 'test-token',
+        firstParentChain: CHAIN,
+        ...args,
+      }),
   };
 }
 
@@ -398,11 +419,15 @@ test('40,000-run history settles at the tip without jobs from unrelated or older
   const { jobs, ...listed } = tip;
   const rows = [listed, run(C, 'success'), run(B, 'cancelled'), run(A, 'failure')];
   while (rows.length < 100) rows.push({ event: 'pull_request', head_repository: null });
-  const api = adapter(rows, (path, params) => {
-    if (params.get('head_sha') === D) return { total_count: 1, workflow_runs: [listed] };
-    assert.ok(path.endsWith(`/runs/${tip.id}/attempts/1/jobs`));
-    return { total_count: jobs.length, jobs };
-  }, { total: 40_000 });
+  const api = adapter(
+    rows,
+    (path, params) => {
+      if (params.get('head_sha') === D) return { total_count: 1, workflow_runs: [listed] };
+      assert.ok(path.endsWith(`/runs/${tip.id}/attempts/1/jobs`));
+      return { total_count: jobs.length, jobs };
+    },
+    { total: 40_000 }
+  );
   const collected = await api.collect();
   assert.equal(decideLatestAdmitted({ mode: 'enforce', evidence: collected }).sha, D);
   assert.equal(api.calls.length, 4);
@@ -411,11 +436,21 @@ test('40,000-run history settles at the tip without jobs from unrelated or older
 test('exact pagination finds a same-SHA red beyond the visible history prefix', async () => {
   const green = run(D, 'success');
   const page = [green, ...Array.from({ length: 99 }, () => run(D, null, { status: 'queued' }))];
-  const api = adapter(page, (path, params) => {
-    if (path.endsWith('/jobs')) return { total_count: 2, jobs: green.jobs };
-    return { total_count: 101, workflow_runs: params.get('page') === '1' ? page : [run(D, 'failure')] };
-  }, { total: 40_000 });
-  assert.equal(decideLatestAdmitted({ mode: 'enforce', evidence: await api.collect() }).kind, 'held');
+  const api = adapter(
+    page,
+    (path, params) => {
+      if (path.endsWith('/jobs')) return { total_count: 2, jobs: green.jobs };
+      return {
+        total_count: 101,
+        workflow_runs: params.get('page') === '1' ? page : [run(D, 'failure')],
+      };
+    },
+    { total: 40_000 }
+  );
+  assert.equal(
+    decideLatestAdmitted({ mode: 'enforce', evidence: await api.collect() }).kind,
+    'held'
+  );
 });
 
 test('odd noncanonical rows cannot trigger jobs or invalidate evidence', async () => {
@@ -424,7 +459,9 @@ test('odd noncanonical rows cannot trigger jobs or invalidate evidence', async (
     run(D, 'success', { repository: null, id: 'bad' }),
     run(D, 'cancelled', { event: 'pull_request', head_repository: null, status: null }),
     run(D, 'success', { path: 'elsewhere', run_attempt: null }),
-    run(D, 'success'), green, run(B, 'success'),
+    run(D, 'success'),
+    green,
+    run(B, 'success'),
   ];
   const api = adapter(rows, path => {
     assert.ok(path.endsWith(`/runs/${green.id}/attempts/1/jobs`));
@@ -437,7 +474,10 @@ test('odd noncanonical rows cannot trigger jobs or invalidate evidence', async (
 test('pending and cancelled reruns retain earlier reds for latest and require', async () => {
   for (const status of ['queued', 'in_progress', 'completed']) {
     for (const conclusion of ['failure', 'timed_out', 'startup_failure']) {
-      const current = run(D, status === 'completed' ? 'cancelled' : null, { status, run_attempt: 3 });
+      const current = run(D, status === 'completed' ? 'cancelled' : null, {
+        status,
+        run_attempt: 3,
+      });
       const second = run(D, 'cancelled', { id: current.id, run_attempt: 2 });
       const first = run(D, conclusion, { id: current.id });
       const api = adapter([current, run(C, 'success')], path => {
@@ -446,7 +486,10 @@ test('pending and cancelled reruns retain earlier reds for latest and require', 
         assert.ok(path.endsWith(`/runs/${current.id}/attempts/1`));
         return first;
       });
-      assert.equal(decideLatestAdmitted({ mode: 'enforce', evidence: await api.collect() }).kind, 'held');
+      assert.equal(
+        decideLatestAdmitted({ mode: 'enforce', evidence: await api.collect() }).kind,
+        'held'
+      );
       assert.equal(admit(C, [], { evidence: await api.collect({ sha: C }) }).kind, 'held');
     }
   }
@@ -455,8 +498,13 @@ test('pending and cancelled reruns retain earlier reds for latest and require', 
 test('a pending rerun cannot authorize from a prior green or mix attempt identities', async () => {
   const current = run(D, null, { status: 'queued', run_attempt: 2 });
   const prior = run(D, 'success', { id: current.id });
-  const api = adapter([current], path => path.endsWith('/jobs') ? { total_count: 2, jobs: prior.jobs } : prior);
-  assert.equal(decideLatestAdmitted({ mode: 'enforce', evidence: await api.collect() }).kind, 'held');
+  const api = adapter([current], path =>
+    path.endsWith('/jobs') ? { total_count: 2, jobs: prior.jobs } : prior
+  );
+  assert.equal(
+    decideLatestAdmitted({ mode: 'enforce', evidence: await api.collect() }).kind,
+    'held'
+  );
   prior.head_sha = C;
   await assert.rejects(api.collect(), /invalid-previous-attempt/);
 });
@@ -474,15 +522,22 @@ test('job pagination rejects changing totals, mixed attempts and repeated IDs ac
   ]) {
     const api = adapter([green], (path, params) => {
       assert.ok(path.endsWith(`/runs/${green.id}/attempts/2/jobs`));
-      return params.get('page') === '1' ? { total_count: 101, jobs: page } : { total_count: total, jobs: [last] };
+      return params.get('page') === '1'
+        ? { total_count: 101, jobs: page }
+        : { total_count: total, jobs: [last] };
     });
     if (expected) await assert.rejects(api.collect(), expected);
-    else assert.equal(decideLatestAdmitted({ mode: 'enforce', evidence: await api.collect() }).sha, D);
+    else
+      assert.equal(decideLatestAdmitted({ mode: 'enforce', evidence: await api.collect() }).sha, D);
   }
 });
 
 test('request cap and total deadline stop unbounded evidence collection', async () => {
-  const api = adapter([run(D, null, { status: 'queued' })], () => ({ total_count: 0, workflow_runs: [] }), { total: 1000 });
+  const api = adapter(
+    [run(D, null, { status: 'queued' })],
+    () => ({ total_count: 0, workflow_runs: [] }),
+    { total: 1000 }
+  );
   const chain = Array.from({ length: 40 }, (_, i) => i.toString(16).padStart(40, '0'));
   chain.push(D);
   await assert.rejects(api.collect({ firstParentChain: chain, deadline: 0 }), /deadline/);
@@ -494,9 +549,14 @@ test('request cap and total deadline stop unbounded evidence collection', async 
 test('a stale checkout sees a newer main red and fails closed on a moving live tip', () => {
   const cwd = mkdtempSync(join(tmpdir(), 'deploy-live-'));
   const env = {
-    ...process.env, GIT_CONFIG_GLOBAL: '/dev/null', GIT_CONFIG_SYSTEM: '/dev/null',
-    GIT_ALLOW_PROTOCOL: 'file', CI_DEPLOY_GATE: 'enforce', GITHUB_API_URL: 'https://api.github.com',
-    GITHUB_TOKEN: 'test-token', GITHUB_REPOSITORY: 'Kilo-Org/cloud',
+    ...process.env,
+    GIT_CONFIG_GLOBAL: '/dev/null',
+    GIT_CONFIG_SYSTEM: '/dev/null',
+    GIT_ALLOW_PROTOCOL: 'file',
+    CI_DEPLOY_GATE: 'enforce',
+    GITHUB_API_URL: 'https://api.github.com',
+    GITHUB_TOKEN: 'test-token',
+    GITHUB_REPOSITORY: 'Kilo-Org/cloud',
   };
   const git = (...args) => execFileSync('git', args, { cwd, env, encoding: 'utf8' }).trim();
   try {
@@ -516,16 +576,23 @@ test('a stale checkout sees a newer main red and fails closed on a moving live t
       [run(live, null, { status: 'queued' }), live, 0],
       [run(live, null, { status: 'queued' }), pinned, 2],
     ]) {
-      writeFileSync(join(cwd, 'api.mjs'), `
+      writeFileSync(
+        join(cwd, 'api.mjs'),
+        `
         globalThis.fetch = async url => {
           const body = url.endsWith('ci.yml') ? ${JSON.stringify(WORKFLOW)}
             : url.includes('/runs?') ? ${JSON.stringify({ total_count: 2, workflow_runs: [newer, green] })}
             : url.includes('/jobs?') ? ${JSON.stringify({ total_count: 2, jobs: green.jobs })}
             : url.endsWith('/git/ref/heads/main') ? {object: {sha: '${tip}'}} : null;
           return {status: 200, json: async () => body};
-        };`);
+        };`
+      );
       for (const args of [['require', '--sha', pinned], ['latest']]) {
-        const result = spawnSync(process.execPath, ['--import', './api.mjs', script, ...args], { cwd, env, encoding: 'utf8' });
+        const result = spawnSync(process.execPath, ['--import', './api.mjs', script, ...args], {
+          cwd,
+          env,
+          encoding: 'utf8',
+        });
         assert.equal(result.status, expected, result.stderr);
         assert.equal(result.stdout, expected === 0 ? `${pinned}\n` : '');
       }

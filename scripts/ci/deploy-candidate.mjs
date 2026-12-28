@@ -13,7 +13,13 @@ const SHA_PATTERN = /^[0-9a-f]{40}$/;
 const BLOCKING_CONCLUSIONS = new Set(['failure', 'timed_out', 'startup_failure']);
 const ACTIVE = new Set(['requested', 'waiting', 'pending', 'queued', 'in_progress']);
 const COMPLETED = new Set([
-  ...BLOCKING_CONCLUSIONS, 'success', 'cancelled', 'skipped', 'neutral', 'action_required', 'stale',
+  ...BLOCKING_CONCLUSIONS,
+  'success',
+  'cancelled',
+  'skipped',
+  'neutral',
+  'action_required',
+  'stale',
 ]);
 const MAX_REQUESTS = 32;
 const DEADLINE_MS = 45_000;
@@ -70,8 +76,11 @@ function isCanonicalRun(run, workflowId) {
 }
 
 function validateStatus(row) {
-  if (row?.status === 'completed' ? !COMPLETED.has(row.conclusion)
-    : !ACTIVE.has(row?.status) || row.conclusion !== null) {
+  if (
+    row?.status === 'completed'
+      ? !COMPLETED.has(row.conclusion)
+      : !ACTIVE.has(row?.status) || row.conclusion !== null
+  ) {
     throw new Error('inconsistent-status-or-conclusion');
   }
 }
@@ -91,14 +100,23 @@ function validateJobs(run) {
   if (!Array.isArray(run.jobs)) throw new Error('missing-jobs');
   const ids = new Set();
   for (const job of run.jobs) {
-    if (!positive(job?.id) || ids.has(job.id) || job.run_id !== run.id ||
-        job.run_attempt !== run.run_attempt || job.head_sha !== run.head_sha) {
+    if (
+      !positive(job?.id) ||
+      ids.has(job.id) ||
+      job.run_id !== run.id ||
+      job.run_attempt !== run.run_attempt ||
+      job.head_sha !== run.head_sha
+    ) {
       throw new Error('inconsistent-job-identity');
     }
     ids.add(job.id);
     validateStatus(job);
-    if (!job.name || typeof job.name !== 'string' || !Array.isArray(job.steps) ||
-        (job.started_at !== null && typeof job.started_at !== 'string')) {
+    if (
+      !job.name ||
+      typeof job.name !== 'string' ||
+      !Array.isArray(job.steps) ||
+      (job.started_at !== null && typeof job.started_at !== 'string')
+    ) {
       throw new Error('invalid-job');
     }
     for (const step of job.steps) {
@@ -109,9 +127,14 @@ function validateJobs(run) {
 }
 
 function jobStarted(job) {
-  return job.started_at !== null || job.steps.some(step =>
-    step.started_at != null || step.status === 'in_progress' ||
-    (step.status === 'completed' && step.conclusion !== 'skipped')
+  return (
+    job.started_at !== null ||
+    job.steps.some(
+      step =>
+        step.started_at != null ||
+        step.status === 'in_progress' ||
+        (step.status === 'completed' && step.conclusion !== 'skipped')
+    )
   );
 }
 
@@ -134,9 +157,14 @@ function classifyAttempt(run) {
 }
 
 function validatePrevious(current, previous) {
-  if (!isCanonicalRun(previous, current.workflow_id) || previous.id !== current.id ||
-      previous.run_attempt !== current.run_attempt - 1 || previous.head_sha !== current.head_sha ||
-      previous.status !== 'completed') throw new Error('invalid-previous-attempt');
+  if (
+    !isCanonicalRun(previous, current.workflow_id) ||
+    previous.id !== current.id ||
+    previous.run_attempt !== current.run_attempt - 1 ||
+    previous.head_sha !== current.head_sha ||
+    previous.status !== 'completed'
+  )
+    throw new Error('invalid-previous-attempt');
   validateRun(previous);
 }
 
@@ -208,17 +236,22 @@ function decide(request, target) {
   if (mode === 'invalid') return held('deploy-gate-mode-invalid');
   if (target !== null && !isSha(target)) return error('candidate SHA is invalid');
   try {
-    const { workflow, firstParentChain, runsComplete, runs, forSha, forBaseline } = request.evidence;
+    const { workflow, firstParentChain, runsComplete, runs, forSha, forBaseline } =
+      request.evidence;
     validateWorkflow(workflow);
     if (!Array.isArray(runs) || runsComplete !== true) return error('incomplete-evidence');
-    if (forSha !== undefined && (forSha !== target || forBaseline !== (request.baselineSha ?? null))) {
+    if (
+      forSha !== undefined &&
+      (forSha !== target || forBaseline !== (request.baselineSha ?? null))
+    ) {
       return error('wrong-evidence-window');
     }
     const positions = indexChain(firstParentChain);
     const groups = groupRuns(workflow, positions, runs);
     const baseline = request.baselineSha;
     if (baseline != null && !positions.has(baseline)) return error('invalid-baseline');
-    if (target !== null && !positions.has(target)) return held('sha-not-on-main-first-parent-chain');
+    if (target !== null && !positions.has(target))
+      return held('sha-not-on-main-first-parent-chain');
     for (const sha of firstParentChain) {
       const decision = decidePosition(groups.get(sha) ?? [], target === null || target === sha);
       if (decision) return decision;
@@ -277,8 +310,13 @@ async function fetchJson(fetchFn, url, token, signal) {
 
 function pageRows(payload, key) {
   const rows = payload?.[key];
-  if (!Array.isArray(rows) || rows.length > 100 || !Number.isSafeInteger(payload.total_count) ||
-      payload.total_count < rows.length) throw new Error('github-api-list-invalid');
+  if (
+    !Array.isArray(rows) ||
+    rows.length > 100 ||
+    !Number.isSafeInteger(payload.total_count) ||
+    payload.total_count < rows.length
+  )
+    throw new Error('github-api-list-invalid');
   if (rows.length === 0 && payload.total_count !== 0) throw new Error('github-api-list-incomplete');
   return rows;
 }
@@ -300,13 +338,23 @@ async function completeList(get, url, key) {
 }
 
 export function firstParentChainFromGit(cwd, deadline = performance.now() + DEADLINE_MS) {
-  const git = args => execFileSync('git', args, {
-    cwd, encoding: 'utf8', maxBuffer: 64 * 1024 * 1024,
-    timeout: remaining(deadline), killSignal: 'SIGKILL',
-    stdio: ['ignore', 'pipe', 'ignore'],
-  }).trim();
+  const git = args =>
+    execFileSync('git', args, {
+      cwd,
+      encoding: 'utf8',
+      maxBuffer: 64 * 1024 * 1024,
+      timeout: remaining(deadline),
+      killSignal: 'SIGKILL',
+      stdio: ['ignore', 'pipe', 'ignore'],
+    }).trim();
   // Fetch only the public main ref. Never switch the trusted reader checkout.
-  git(['fetch', '--no-tags', '--filter=blob:none', `https://github.com/${CANONICAL_REPOSITORY}.git`, 'refs/heads/main']);
+  git([
+    'fetch',
+    '--no-tags',
+    '--filter=blob:none',
+    `https://github.com/${CANONICAL_REPOSITORY}.git`,
+    'refs/heads/main',
+  ]);
   const chain = git(['rev-list', '--first-parent', 'FETCH_HEAD']).split('\n');
   if (!chain.includes(git(['rev-parse', 'HEAD']))) throw new Error('trusted-head-not-on-main');
   return chain;
@@ -367,9 +415,19 @@ export async function collectEvidence({
       const exact = await completeList(get, `${url}head_sha=${head}&`, 'workflow_runs');
       const bySha = groupRuns(workflow, positions, exact);
       const confirmed = bySha.get(head) ?? [];
-      if (bySha.size > (confirmed.length ? 1 : 0) || group.some(row =>
-        !confirmed.some(other => other.id === row.id && other.run_attempt === row.run_attempt &&
-          other.status === row.status && other.conclusion === row.conclusion))) {
+      if (
+        bySha.size > (confirmed.length ? 1 : 0) ||
+        group.some(
+          row =>
+            !confirmed.some(
+              other =>
+                other.id === row.id &&
+                other.run_attempt === row.run_attempt &&
+                other.status === row.status &&
+                other.conclusion === row.conclusion
+            )
+        )
+      ) {
         throw new Error('github-api-run-window-changed');
       }
       group = confirmed;
@@ -384,7 +442,14 @@ export async function collectEvidence({
     if (tip?.object?.sha !== chain[0]) throw new Error('main-tip-changed');
   }
   remaining(deadline);
-  return { workflow, firstParentChain: chain, runs, runsComplete: true, forSha: sha, forBaseline: baselineSha };
+  return {
+    workflow,
+    firstParentChain: chain,
+    runs,
+    runsComplete: true,
+    forSha: sha,
+    forBaseline: baselineSha,
+  };
 }
 
 export function parseCliArgs(argv) {

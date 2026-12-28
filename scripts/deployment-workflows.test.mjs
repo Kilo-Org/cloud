@@ -1088,7 +1088,10 @@ test('deploy gate replaces the success-only lookup outside legacy modes and rech
   const check = gate.jobs.check.steps.find(step => step.id === 'changes');
   assert.equal(check.env.CI_DEPLOY_GATE, '${{ vars.CI_DEPLOY_GATE }}');
   assert.equal(check.env.DEPLOY_GATE_PATH, '${{ steps.deploy_gate_mode.outputs.gate }}');
-  assert.match(check.run, /if \[ "\$DEPLOY_GATE_PATH" = legacy \]; then\s+if ! target_sha=\$\(find_latest_successful_main_push ci\.yml HEAD\)/);
+  assert.match(
+    check.run,
+    /if \[ "\$DEPLOY_GATE_PATH" = legacy \]; then\s+if ! target_sha=\$\(find_latest_successful_main_push ci\.yml HEAD\)/
+  );
   assert.match(check.run, /elif target_sha=\$\(run_deploy_gate latest\)/);
   assert.match(check.run, /run_deploy_gate require --sha "\$target_sha" --baseline "\$base_sha"/);
   assert.match(check.run, /node scripts\/ci\/deploy-candidate\.mjs "\$@"/);
@@ -1103,9 +1106,20 @@ const gatedJobs = [
 
 test('deploy gate legacy differential and invalid cases execute every classifier before selection or checkout', () => {
   const cases = [
-    ['', 'legacy'], ['off', 'legacy'], ['shadow', 'legacy'], ['enforce', 'on'], ['hold', 'on'],
-    ['bogus', null], ['OFF', null], ['Off', null], ['SHADOW', null], ['Shadow', null],
-    ['ENFORCE', null], ['Hold', null], ['off ', null], ['shadow\n', null],
+    ['', 'legacy'],
+    ['off', 'legacy'],
+    ['shadow', 'legacy'],
+    ['enforce', 'on'],
+    ['hold', 'on'],
+    ['bogus', null],
+    ['OFF', null],
+    ['Off', null],
+    ['SHADOW', null],
+    ['Shadow', null],
+    ['ENFORCE', null],
+    ['Hold', null],
+    ['off ', null],
+    ['shadow\n', null],
   ];
   const directory = mkdtempSync(join(tmpdir(), 'deploy-gate-mode-'));
   const output = join(directory, 'output');
@@ -1123,7 +1137,8 @@ test('deploy gate legacy differential and invalid cases execute every classifier
       for (const [value, expected] of cases) {
         writeFileSync(output, '');
         const result = spawnSync('/bin/bash', ['-eo', 'pipefail', '-c', mode.run], {
-          cwd: directory, encoding: 'utf8',
+          cwd: directory,
+          encoding: 'utf8',
           env: { PATH: '', GITHUB_OUTPUT: output, CI_DEPLOY_GATE: value },
         });
         assert.equal(result.status, expected === null ? 1 : 0, `${value}: ${result.stderr}`);
@@ -1131,7 +1146,9 @@ test('deploy gate legacy differential and invalid cases execute every classifier
         assert.equal(actual, expected === null ? '' : `gate=${expected}\n`);
         for (const step of gated) {
           assert.equal(step.if, DEPLOY_GATE_NONLEGACY_IF);
-          const context = { steps: { deploy_gate_mode: { outputs: { gate: actual.trim().split('=')[1] } } } };
+          const context = {
+            steps: { deploy_gate_mode: { outputs: { gate: actual.trim().split('=')[1] } } },
+          };
           assert.equal(evaluateExpression(step.if.slice(3, -2), context), expected === 'on', value);
         }
       }
@@ -1177,7 +1194,12 @@ test('manual Worker deploys re-verify admission after selection before any OIDC 
 });
 
 test('nested checkout replay runs the action with the selected SHA and blocks held credentials', () => {
-  const action = load(readFileSync(new URL('../.github/actions/require-deploy-gate/action.yml', import.meta.url), 'utf8'));
+  const action = load(
+    readFileSync(
+      new URL('../.github/actions/require-deploy-gate/action.yml', import.meta.url),
+      'utf8'
+    )
+  );
   assert.equal(action.runs.using, 'composite');
   assert.equal(action.inputs.sha.required, true);
   assert.equal(action.inputs.mode.required, true);
@@ -1194,20 +1216,34 @@ test('nested checkout replay runs the action with the selected SHA and blocks he
   try {
     mkdirSync(actionPath, { recursive: true });
     mkdirSync(join(root, 'scripts/ci'), { recursive: true });
-    const git = (...args) => execFileSync('git', args, {
-      cwd: root, encoding: 'utf8',
-      env: { ...process.env, GIT_CONFIG_SYSTEM: '/dev/null', GIT_CONFIG_GLOBAL: '/dev/null' },
-    }).trim();
+    const git = (...args) =>
+      execFileSync('git', args, {
+        cwd: root,
+        encoding: 'utf8',
+        env: { ...process.env, GIT_CONFIG_SYSTEM: '/dev/null', GIT_CONFIG_GLOBAL: '/dev/null' },
+      }).trim();
     git('init', '-q');
-    git('-c', 'user.name=test', '-c', 'user.email=test@example.com', 'commit', '-qm', 'reader', '--allow-empty');
+    git(
+      '-c',
+      'user.name=test',
+      '-c',
+      'user.email=test@example.com',
+      'commit',
+      '-qm',
+      'reader',
+      '--allow-empty'
+    );
     const head = git('rev-parse', 'HEAD');
-    writeFileSync(join(root, 'scripts/ci/deploy-candidate.mjs'), `
+    writeFileSync(
+      join(root, 'scripts/ci/deploy-candidate.mjs'),
+      `
       import { writeFileSync } from 'node:fs';
       writeFileSync(process.env.RECEIPT, JSON.stringify({
         args: process.argv.slice(2), mode: process.env.CI_DEPLOY_GATE, token: process.env.GITHUB_TOKEN,
       }));
       process.exitCode = Number(process.env.VERDICT);
-    `);
+    `
+    );
     for (const job of gatedJobs) {
       const checkout = job.steps.find(s => s.name === 'Checkout trusted deploy gate reader');
       const admission = job.steps.find(s => s.name === 'Require deploy gate admission');
@@ -1215,30 +1251,61 @@ test('nested checkout replay runs the action with the selected SHA and blocks he
       assert.equal(checkout.with['persist-credentials'], false);
       assert.equal(admission.uses, `./${checkout.with.path}/.github/actions/require-deploy-gate`);
       assert.equal(admission.with.mode, '${{ vars.CI_DEPLOY_GATE }}');
-      const target = job === workers.jobs['admit-manual'] ? '${{ steps.select.outputs.source_sha }}' : '${{ needs.check-changes.outputs.target_sha }}';
+      const target =
+        job === workers.jobs['admit-manual']
+          ? '${{ steps.select.outputs.source_sha }}'
+          : '${{ needs.check-changes.outputs.target_sha }}';
       assert.equal(admission.with.sha, target);
-      for (const [mode, verdict] of [['enforce', 0], ['enforce', 1], ['hold', 1], ['enforce', 2]]) {
-        const inputs = { sha, baseline: verdict === 0 ? baseline : action.inputs.baseline.default, mode };
+      for (const [mode, verdict] of [
+        ['enforce', 0],
+        ['enforce', 1],
+        ['hold', 1],
+        ['enforce', 2],
+      ]) {
+        const inputs = {
+          sha,
+          baseline: verdict === 0 ? baseline : action.inputs.baseline.default,
+          mode,
+        };
         const context = { inputs, github: { token: 'fixture' } };
-        const env = Object.fromEntries(Object.entries(step.env).map(([name, expression]) =>
-          [name, evaluateExpression(expression.slice(3, -2), context)]));
+        const env = Object.fromEntries(
+          Object.entries(step.env).map(([name, expression]) => [
+            name,
+            evaluateExpression(expression.slice(3, -2), context),
+          ])
+        );
         const execute = overrides => {
           rmSync(receipt, { force: true });
           return spawnSync('bash', ['-eo', 'pipefail', '-c', step.run], {
-            cwd, encoding: 'utf8',
-            env: { ...process.env, ...env, GITHUB_REPOSITORY: 'Kilo-Org/cloud',
-              GITHUB_REF: 'refs/heads/main', GITHUB_SHA: head, GITHUB_ACTION_PATH: actionPath,
-              RECEIPT: receipt, VERDICT: String(verdict), ...overrides },
+            cwd,
+            encoding: 'utf8',
+            env: {
+              ...process.env,
+              ...env,
+              GITHUB_REPOSITORY: 'Kilo-Org/cloud',
+              GITHUB_REF: 'refs/heads/main',
+              GITHUB_SHA: head,
+              GITHUB_ACTION_PATH: actionPath,
+              RECEIPT: receipt,
+              VERDICT: String(verdict),
+              ...overrides,
+            },
           });
         };
         const result = execute();
         assert.equal(result.status, verdict, result.stderr);
         assert.deepEqual(JSON.parse(readFileSync(receipt, 'utf8')), {
-          mode, token: 'fixture', args: ['require', '--sha', sha, ...(verdict === 0 ? ['--baseline', baseline] : [])],
+          mode,
+          token: 'fixture',
+          args: ['require', '--sha', sha, ...(verdict === 0 ? ['--baseline', baseline] : [])],
         });
         if (verdict === 0) {
-          for (const wrong of [{ GITHUB_REF: 'refs/heads/feature' }, { GITHUB_REPOSITORY: 'fork/cloud' },
-            { GITHUB_SHA: sha }, { INPUT_SHA: 'not-a-commit' }]) {
+          for (const wrong of [
+            { GITHUB_REF: 'refs/heads/feature' },
+            { GITHUB_REPOSITORY: 'fork/cloud' },
+            { GITHUB_SHA: sha },
+            { INPUT_SHA: 'not-a-commit' },
+          ]) {
             assert.equal(execute(wrong).status, 1);
             assert.equal(existsSync(receipt), false);
           }

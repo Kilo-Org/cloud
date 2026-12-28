@@ -8620,6 +8620,21 @@ export const cloud_agent_worktrees = pgTable(
       .on(table.git_url, table.git_branch)
       .where(isNotNull(table.git_branch))
       .concurrently(),
+    // Tenant-scoped live branch lookups for the pull_request webhook. The strict equality
+    // predicates on git_url, git_branch, and the tenant column imply the IS NOT NULL clauses,
+    // while deletion_started_at IS NULL excludes both in-flight deletions and tombstones.
+    index('IDX_cloud_agent_worktrees_org_git_url_branch_live')
+      .on(table.organization_id, table.git_url, table.git_branch)
+      .where(
+        sql`${table.organization_id} IS NOT NULL AND ${table.git_url} IS NOT NULL AND ${table.git_branch} IS NOT NULL AND ${table.deletion_started_at} IS NULL`
+      )
+      .concurrently(),
+    index('IDX_cloud_agent_worktrees_user_git_url_branch_live')
+      .on(table.kilo_user_id, table.git_url, table.git_branch)
+      .where(
+        sql`${table.organization_id} IS NULL AND ${table.git_url} IS NOT NULL AND ${table.git_branch} IS NOT NULL AND ${table.deletion_started_at} IS NULL`
+      )
+      .concurrently(),
     check(
       'cloud_agent_worktrees_deletion_check',
       sql`${table.deletion_completed_at} IS NULL OR (${table.deletion_started_at} IS NOT NULL AND ${table.name} IS NULL AND ${table.deletion_manifest} IS NULL AND ${table.runtime_locations} = '[]'::jsonb AND ${table.session_manifest} = '[]'::jsonb)`

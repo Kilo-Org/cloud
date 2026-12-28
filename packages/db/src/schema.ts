@@ -8443,6 +8443,14 @@ export const cliSessions = pgTable(
     // Mirror of `IDX_cli_sessions_v2_user_created` for bounded list/top-N
     // lookups ordered by `created_at`. Built concurrently — `cli_sessions` is large.
     index('IDX_cli_sessions_user_created').on(table.kilo_user_id, table.created_at).concurrently(),
+    // Keyset pagination tiebreakers for list queries ordered by updated_at/created_at
+    // descending and session_id descending. Built concurrently — `cli_sessions` is large.
+    index('IDX_cli_sessions_user_updated_session')
+      .on(table.kilo_user_id, table.updated_at, table.session_id)
+      .concurrently(),
+    index('IDX_cli_sessions_user_created_session')
+      .on(table.kilo_user_id, table.created_at, table.session_id)
+      .concurrently(),
     index('idx_cli_sessions_forked_from').on(table.forked_from),
     index('idx_cli_sessions_parent_session_id').on(table.parent_session_id),
   ]

@@ -1,6 +1,6 @@
 import 'server-only';
 
-import { and, eq, isNull } from 'drizzle-orm';
+import { and, eq, isNull, sql } from 'drizzle-orm';
 import { kilo_pass_pause_events } from '@kilocode/db/schema';
 import type { DrizzleConnection } from '@kilocode/web-shared/lib/drizzle';
 import {
@@ -42,7 +42,7 @@ export async function openPauseEvent(
     .onConflictDoUpdate({
       target: kilo_pass_pause_events.kilo_pass_subscription_id,
       targetWhere: isNull(kilo_pass_pause_events.resumed_at),
-      set: { resumes_at: resumesAt },
+      set: { resumes_at: resumesAt, updated_at: sql`now()` },
     });
 }
 

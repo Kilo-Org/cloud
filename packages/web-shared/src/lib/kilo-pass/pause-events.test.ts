@@ -4,7 +4,7 @@ import { kilo_pass_pause_events, kilo_pass_subscriptions } from '@kilocode/db/sc
 import { KiloPassCadence, KiloPassTier } from '@kilocode/web-shared/lib/kilo-pass/enums';
 import type { StripeSubscriptionStatus } from '@kilocode/db/schema-types';
 import { insertTestUser } from '@kilocode/web-shared/tests/helpers/user.helper';
-import { eq } from 'drizzle-orm';
+import { eq, sql } from 'drizzle-orm';
 import {
   openPauseEvent,
   closePauseEvent,
@@ -96,6 +96,36 @@ describe('openPauseEvent', () => {
     // resumes_at should be updated to the new value
     expect(rows[0]!.resumes_at).toMatch(/2026-03-01/);
     expect(rows[0]!.resumed_at).toBeNull();
+  });
+
+  test('refreshes updated_at when updating an existing open event', async () => {
+    const user = await insertTestUser({ total_microdollars_acquired: 0, microdollars_used: 0 });
+    const subId = await insertTestSubscription({ kiloUserId: user.id });
+
+    await openPauseEvent(db, {
+      kiloPassSubscriptionId: subId,
+      pausedAt: '2026-01-15T00:00:00.000Z',
+      resumesAt: '2026-02-15T00:00:00.000Z',
+    });
+
+    await db.execute(
+      sql`UPDATE kilo_pass_pause_events SET updated_at = '2020-01-01T00:00:00.000Z' WHERE kilo_pass_subscription_id = ${subId}`
+    );
+
+    await openPauseEvent(db, {
+      kiloPassSubscriptionId: subId,
+      pausedAt: '2026-01-15T00:00:00.000Z',
+      resumesAt: '2026-03-01T00:00:00.000Z',
+    });
+
+    const rows = await db
+      .select()
+      .from(kilo_pass_pause_events)
+      .where(eq(kilo_pass_pause_events.kilo_pass_subscription_id, subId));
+
+    expect(rows).toHaveLength(1);
+    expect(rows[0]!.resumes_at).toMatch(/2026-03-01/);
+    expect(rows[0]!.updated_at).not.toMatch(/^2020-/);
   });
 
   test('preserves paused_at when updating an existing open event', async () => {

@@ -109,6 +109,7 @@ export const GITHUB_PRODUCTION_REF_EXCEPTIONS = [
     repository: 'Kilo-Org/kilocode',
     repositoryId: '946087422',
     repositoryOwnerId: '201822503',
+    legacySubject: true,
     environment: 'automation',
     refs: ['refs/heads/v2'],
     requireRefProtected: true,
@@ -554,6 +555,8 @@ type PinnedPolicy = {
   refs: readonly string[];
   /** Absent: `identity.requireRefProtected` is not pinned. */
   requireRefProtected?: true;
+  /** Absent: `identity.legacySubject` must be absent. */
+  legacySubject?: true;
   jobWorkflowRefs: readonly string[];
   events: readonly string[];
   /** Absent: `identity.callerWorkflowRefs` is not pinned. */
@@ -575,6 +578,7 @@ function matchesPin(policy: Policy, identity: GithubIdentity, pin: PinnedPolicy)
     sameList(identity.refs, pin.refs) &&
     (pin.requireRefProtected === undefined ||
       identity.requireRefProtected === pin.requireRefProtected) &&
+    identity.legacySubject === pin.legacySubject &&
     sameList(identity.jobWorkflowRefs, pin.jobWorkflowRefs) &&
     sameList(identity.events, pin.events) &&
     identity.jobWorkflowEvents === undefined &&

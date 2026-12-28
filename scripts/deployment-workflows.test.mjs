@@ -2555,6 +2555,8 @@ test('deployment conditions consume the exact gate classification', () => {
     'extension-ci.yml/e2e-chrome',
     'kilo-app-ci.yml/mobile-changes',
     'kilo-app-ci.yml/mobile-test-result',
+    // Notification only: the payload step rechecks the exact mode before reading jobs or sending.
+    'notify-main-failure.yml/notify',
   ]);
   for (const [file, doc] of allWorkflows())
     for (const [name, job] of Object.entries(doc.jobs)) {

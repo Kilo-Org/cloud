@@ -198,6 +198,14 @@ test('enforcing CI notifies once for every red conclusion and skips unstarted ca
     );
     const outputs = {};
     const repo = { owner: 'Kilo-Org', repo: 'cloud' };
+    if (conclusion !== 'failure') {
+      await script(
+        { payload: { workflow_run: run }, repo },
+        { setOutput: () => assert.fail('Only exact enforce can send this notification') },
+        { env: { CI_DEPLOY_GATE: 'Enforce' } },
+        { paginate: () => assert.fail('Only exact enforce can inspect cancelled jobs') }
+      );
+    }
     let reads = 0;
     await script(
       { payload: { workflow_run: run }, serverUrl: 'https://github.com', repo },

@@ -1406,7 +1406,9 @@ export async function reconcilePaidUsageReceipts(
       )
       .bind(new Date(options.now ?? Date.now()).toISOString(), ...admitted.results.map(r => r.id))
       .run();
-    return summary;
+    // The read was unavailable, so none of the inspected rows were booked or confirmed free;
+    // report them as still pending rather than a misleading all-zero summary.
+    return { ...summary, pending: admitted.results.length };
   }
   const byUsageId = new Map(receipts.map(receipt => [receipt.usageId, receipt]));
   // Every inspected row is advanced exactly once at the end of this pass, whatever its
@@ -1601,6 +1603,7 @@ async function readUsageReceipts(
     { ctx, signal, brokerProof: () => stsBrokerProof(env) }
   );
   if (credential.kind === 'unavailable') return null;
+  const usageCount = Math.min(usageIds.length, 100);
   let response: Response;
   try {
     response = await fetchImpl(url, {
@@ -1610,14 +1613,58 @@ async function readUsageReceipts(
       body: JSON.stringify({ usageIds }),
       signal,
     });
-  } catch {
+  } catch (error) {
+    console.error(
+      JSON.stringify({
+        event: 'benchmark_paid_usage_receipts_read_failed',
+        reason: 'fetch_failed',
+        usageCount,
+        error: formatError(error).error,
+      })
+    );
     return null;
   }
-  if (!response.ok) return null;
-  const parsed = BenchmarkUsageReceiptResponseSchema.safeParse(
-    await response.json().catch(() => null)
-  );
-  return parsed.success ? parsed.data.receipts : null;
+  if (!response.ok) {
+    console.error(
+      JSON.stringify({
+        event: 'benchmark_paid_usage_receipts_read_failed',
+        reason: 'http_error',
+        status: response.status,
+        usageCount,
+        error: `http_status_${response.status}`,
+      })
+    );
+    return null;
+  }
+  let payload: unknown;
+  try {
+    payload = await response.json();
+  } catch (error) {
+    console.error(
+      JSON.stringify({
+        event: 'benchmark_paid_usage_receipts_read_failed',
+        reason: 'parse_failed',
+        parseStage: 'json',
+        usageCount,
+        error: formatError(error).error,
+      })
+    );
+    return null;
+  }
+  const parsed = BenchmarkUsageReceiptResponseSchema.safeParse(payload);
+  if (!parsed.success) {
+    console.error(
+      JSON.stringify({
+        event: 'benchmark_paid_usage_receipts_read_failed',
+        reason: 'parse_failed',
+        parseStage: 'schema',
+        usageCount,
+        error: parsed.error.issues[0]?.code ?? 'schema_mismatch',
+      })
+    );
+    return null;
+  }
+  return parsed.data.receipts;
 }
 
 /**

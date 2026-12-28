@@ -1673,8 +1673,127 @@ describe('receipt reconciliation', () => {
         { fetchImpl: receiptsFetch(seen) }
       );
       expect(summary.recorded).toBe(0);
+      expect(summary.pending).toBe(1);
       expect(seen).toHaveLength(0);
       expect(countRows('SELECT COUNT(*) AS count FROM paid_attempt_usage')).toBe(0);
+    });
+  });
+
+  describe('receipt read failure telemetry', () => {
+    const usageId = 'aaaa1111-1111-4111-8111-111111111111';
+    const RAW_MARKER = 'raw-response-body-marker';
+
+    function seedOne(): void {
+      seedAdmitted({
+        id: 'w1',
+        usageId,
+        assignmentId: 'bbbb2222-2222-4222-8222-222222222222',
+        model: 'vendor/alpha',
+        projectId: benchmarkProjectId({ scope: 'user', slug: 'pool-one', routerId: ROUTER_ID }),
+        updatedAt: '2026-01-01T00:00:00.000Z',
+      });
+    }
+
+    async function reconcileWithLogs(fetchImpl: typeof fetch) {
+      const lines: string[] = [];
+      const spy = vi.spyOn(console, 'error').mockImplementation((line: unknown) => {
+        lines.push(String(line));
+      });
+      try {
+        const summary = await reconcilePaidUsageReceipts(paidBindings(db), { fetchImpl });
+        return { summary, lines };
+      } finally {
+        spy.mockRestore();
+      }
+    }
+
+    function assertPendingAndNoBooking(
+      summary: { recorded: number; pending: number; mismatched: number },
+      lines: string[]
+    ) {
+      expect(summary).toEqual({ recorded: 0, pending: 1, mismatched: 0 });
+      expect(countRows('SELECT COUNT(*) AS count FROM paid_attempt_usage')).toBe(0);
+      const updated = sqlite
+        .prepare('SELECT updated_at FROM paid_model_requests WHERE id = ?')
+        .get('w1') as { updated_at: string };
+      expect(updated.updated_at).not.toBe('2026-01-01T00:00:00.000Z');
+      // No usage identifiers or raw upstream response bodies leak into telemetry.
+      expect(lines).toHaveLength(1);
+      expect(lines[0]).not.toContain(usageId);
+      expect(lines[0]).not.toContain(RAW_MARKER);
+    }
+
+    it('logs a bounded structured event when the receipt fetch rejects', async () => {
+      seedOne();
+      const { summary, lines } = await reconcileWithLogs(async () => {
+        throw new Error('receipts network unavailable');
+      });
+      assertPendingAndNoBooking(summary, lines);
+      const event = JSON.parse(lines[0] ?? '{}') as Record<string, unknown>;
+      expect(event).toMatchObject({
+        event: 'benchmark_paid_usage_receipts_read_failed',
+        reason: 'fetch_failed',
+        usageCount: 1,
+      });
+      expect(typeof event.error).toBe('string');
+      expect(String(event.error)).toContain('receipts network unavailable');
+    });
+
+    it('logs a bounded structured event on a non-OK receipt HTTP response', async () => {
+      seedOne();
+      const { summary, lines } = await reconcileWithLogs(
+        async () => new Response(RAW_MARKER, { status: 503 })
+      );
+      assertPendingAndNoBooking(summary, lines);
+      const event = JSON.parse(lines[0] ?? '{}') as Record<string, unknown>;
+      expect(event).toMatchObject({
+        event: 'benchmark_paid_usage_receipts_read_failed',
+        reason: 'http_error',
+        status: 503,
+        usageCount: 1,
+      });
+      expect(typeof event.error).toBe('string');
+    });
+
+    it('logs a bounded structured event when the receipt JSON cannot be parsed', async () => {
+      seedOne();
+      const { summary, lines } = await reconcileWithLogs(
+        async () =>
+          new Response(`{not-json ${RAW_MARKER}`, {
+            status: 200,
+            headers: { 'content-type': 'application/json' },
+          })
+      );
+      assertPendingAndNoBooking(summary, lines);
+      const event = JSON.parse(lines[0] ?? '{}') as Record<string, unknown>;
+      expect(event).toMatchObject({
+        event: 'benchmark_paid_usage_receipts_read_failed',
+        reason: 'parse_failed',
+        parseStage: 'json',
+        usageCount: 1,
+      });
+      expect(typeof event.error).toBe('string');
+    });
+
+    it('logs a bounded structured event when the receipt schema does not match', async () => {
+      seedOne();
+      const { summary, lines } = await reconcileWithLogs(
+        async () =>
+          new Response(JSON.stringify({ receipts: [{ bogus: RAW_MARKER }] }), {
+            status: 200,
+            headers: { 'content-type': 'application/json' },
+          })
+      );
+      assertPendingAndNoBooking(summary, lines);
+      const event = JSON.parse(lines[0] ?? '{}') as Record<string, unknown>;
+      expect(event).toMatchObject({
+        event: 'benchmark_paid_usage_receipts_read_failed',
+        reason: 'parse_failed',
+        parseStage: 'schema',
+        usageCount: 1,
+      });
+      expect(typeof event.error).toBe('string');
+      expect(String(event.error).length).toBeLessThanOrEqual(64);
     });
   });
 });

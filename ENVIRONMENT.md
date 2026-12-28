@@ -1234,7 +1234,6 @@ Cloud Agent Next uses binding identity for its scoped Session Ingest proxy and h
 | `USER_GITHUB_APP_TOKEN_ACTIVE_KEY_ID` | `worker:git-token-service` | — | `github-user-token-prod-v1` | Cloudflare Worker Wrangler non-secret variable `USER_GITHUB_APP_TOKEN_ACTIVE_KEY_ID`. |
 | `USER_GITHUB_APP_TOKEN_ACTIVE_PUBLIC_KEY` | `vercel:kilocode-ai-gateway`, `vercel:kilocode-app` | — | `LS0tLS1CRUdJTiBQVUJMSUMgS0VZLS0tLS0KTUlJQ0lqQU5CZ2txaGtpRzl3M…` | Production non-secret Vercel config for USER_GITHUB_APP_TOKEN_ACTIVE_PUBLIC_KEY. |
 | `USER_GITHUB_APP_TOKEN_ACTIVE_PUBLIC_KEY` | `worker:git-token-service` | — | `LS0tLS1CRUdJTiBQVUJMSUMgS0VZLS0tLS0KTUlJQ0lqQU5CZ2txaGtpRzl3M…` | Cloudflare Worker Wrangler non-secret variable `USER_GITHUB_APP_TOKEN_ACTIVE_PUBLIC_KEY`. |
-| `UTS_ACCOUNT_IMPORT_DRAIN` | `vercel:kilocode-app` | — | `all` | Production UTS account import drain mode. |
 | `UTS_ACCOUNT_IMPORT_PROVIDERS` | `vercel:kilocode-app` | — | `apple,claude,openai,anaconda,linkedin` | Production non-secret Vercel config for UTS_ACCOUNT_IMPORT_PROVIDERS. |
 | `UTS_ACCOUNT_IMPORT_PROVIDER_ATTESTATIONS` | `worker:uts` | — | `bundled:production` | Cloudflare Worker Wrangler non-secret variable `UTS_ACCOUNT_IMPORT_PROVIDER_ATTESTATIONS`. |
 | `UTS_ACCOUNT_IMPORT_PROVIDER_REGISTRATION_VERSIONS` | `worker:uts` | — | `bundled:production` | Cloudflare Worker Wrangler non-secret variable `UTS_ACCOUNT_IMPORT_PROVIDER_REGISTRATION_VERSIONS`. |
@@ -1245,8 +1244,6 @@ Cloud Agent Next uses binding identity for its scoped Session Ingest proxy and h
 | `UTS_PERSONAL_DOMAIN_SSO_MODE` | `worker:uts` | — | `observe` | Cloudflare Worker Wrangler non-secret variable `UTS_PERSONAL_DOMAIN_SSO_MODE`. |
 | `UTS_STAFF_ACCOUNT_IDS` | `worker:uts` | — | `bdec2a94-2beb-4486-906e-cae1e1c15bec,ce12ef3d-ae95-4d77-b4f0-…` | Cloudflare Worker Wrangler non-secret variable `UTS_STAFF_ACCOUNT_IDS`. |
 | `UTS_TURNSTILE_SITE_KEY` | `worker:uts` | — | `0x4AAAAAAGf6ms6rusQO-TwK` | Cloudflare Worker Wrangler non-secret variable `UTS_TURNSTILE_SITE_KEY`. |
-| `UTS_WEB_AUTHORITY_HEARTBEAT` | `vercel:kilocode-app` | — | `on` | Production non-secret Vercel config enabling Web authority readiness heartbeat renewal from cron. |
-| `UTS_WEB_AUTHORITY_HOLD` | `vercel:kilocode-app` | — | `on` | Production non-secret Vercel config enabling Web authority hold draining and readiness renewal. |
 | `VERCEL_FIREWALL_OIDC_POLICY_ID` | `github:repo` | — | `pol_d0ece356-de3e-496a-8720-1692b9ae8ed3` | Vercel firewall OIDC policy identifier used by deploy workflows. |
 | `VERCEL_ORG_ID` | `github:repo` | — | `team_ItxRShuUkJaEd9GmXMEEgunb` | Vercel team ID for the Kilo organization. |
 | `VERCEL_PROJECT_ID` | `github:repo` | — | `prj_iGmNl2t9tMQbxzsO6beeTn4LLIwg` | Default Vercel project ID used by deployment workflows. |

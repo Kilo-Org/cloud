@@ -943,7 +943,6 @@ describe('Organizations', () => {
       const flags = jest.replaceProperty(process, 'env', {
         ...process.env,
         UTS_BROWSER_SESSIONS: 'on',
-        UTS_WEB_AUTHORITY_HOLD: 'on',
       });
       try {
         await expect(addSsoUserToOrganization(organization.id, member.id)).resolves.toBe(false);
@@ -1784,7 +1783,6 @@ describe('Organizations', () => {
         process.env = {
           ...previousEnv,
           UTS_BROWSER_SESSIONS: 'on',
-          UTS_WEB_AUTHORITY_HOLD: 'on',
         };
       });
 

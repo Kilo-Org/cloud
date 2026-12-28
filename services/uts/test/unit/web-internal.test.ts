@@ -133,6 +133,56 @@ function call(overrides: Partial<WebPostCall> = {}): WebPostCall {
 
 afterEach(() => vi.restoreAllMocks());
 
+describe('postWeb cancellation', () => {
+  it('returns a timeout before minting or fetching when the signal is already aborted', async () => {
+    const controller = new AbortController();
+    controller.abort();
+    const binding = sts();
+    const fetchSpy = vi.spyOn(globalThis, 'fetch');
+    const result = await postWeb(binding, config, ctx, call({ signal: controller.signal }));
+    expect(result).toEqual({ status: 'request_failed', reason: 'timeout' });
+    expect(fetchSpy).not.toHaveBeenCalled();
+  });
+
+  it('aborts a pending fetch with a timeout when the caller signal aborts', async () => {
+    const fetchCalled = Promise.withResolvers<void>();
+    const fetchSpy = vi.spyOn(globalThis, 'fetch').mockImplementation((_input, init) => {
+      const signal = init?.signal;
+      fetchCalled.resolve();
+      return new Promise<Response>((_resolve, reject) => {
+        if (signal?.aborted) {
+          reject(signal.reason);
+          return;
+        }
+        signal?.addEventListener('abort', () => reject(signal.reason), { once: true });
+      });
+    });
+    const controller = new AbortController();
+    const pending = postWeb(sts(), config, ctx, call({ signal: controller.signal }));
+    await fetchCalled.promise;
+    controller.abort();
+    expect(await pending).toEqual({ status: 'request_failed', reason: 'timeout' });
+    expect(fetchSpy).toHaveBeenCalledTimes(1);
+  });
+
+  it('returns a timeout without fetching when the signal aborts during the STS mint', async () => {
+    const mintCalled = Promise.withResolvers<void>();
+    const binding = {
+      mintTokens: vi.fn(async () => {
+        mintCalled.resolve();
+        return await new Promise<MintResult>(() => undefined);
+      }),
+    };
+    const fetchSpy = vi.spyOn(globalThis, 'fetch');
+    const controller = new AbortController();
+    const pending = postWeb(binding, config, ctx, call({ signal: controller.signal }));
+    await mintCalled.promise;
+    controller.abort();
+    expect(await pending).toEqual({ status: 'request_failed', reason: 'timeout' });
+    expect(fetchSpy).not.toHaveBeenCalled();
+  });
+});
+
 describe('postWeb W3C trace context', () => {
   it('propagates ambient traceparent and tracestate', async () => {
     const captured = captureFetch();

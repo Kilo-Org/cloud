@@ -231,6 +231,61 @@ describe('memoizeSsoAuthority', () => {
     for (const waiter of waiters) expect(await waiter).toEqual(ok);
   });
 
+  it('returns retry without calling upstream when the caller signal is already aborted', async () => {
+    const controller = new AbortController();
+    controller.abort();
+    const inner = vi.fn(async () => ok);
+    const sso = memoizeSsoAuthority(inner);
+    expect(await sso(request, { signal: controller.signal, timeoutMs: 500 })).toEqual(retry);
+    expect(inner).not.toHaveBeenCalled();
+  });
+
+  it('does not publish a shared slot for a timeout-bounded read', async () => {
+    const pending: PromiseWithResolvers<UtsSsoResolveResponse>[] = [];
+    const inner = vi.fn((_request: UtsSsoResolveRequest, _options?: { timeoutMs?: number }) => {
+      const deferred = Promise.withResolvers<UtsSsoResolveResponse>();
+      pending.push(deferred);
+      return deferred.promise;
+    });
+    const sso = memoizeSsoAuthority(inner);
+    const bounded = sso(request, { timeoutMs: 500 });
+    expect(inner).toHaveBeenCalledTimes(1);
+    expect(inner.mock.calls[0]?.[1]).toEqual({ timeoutMs: 500 });
+    const owner = sso(request);
+    const waiter = sso(request);
+    expect(inner).toHaveBeenCalledTimes(2);
+    expect(inner.mock.calls[1]).toEqual([request]);
+    pending[1]?.resolve(ok);
+    expect(await owner).toEqual(ok);
+    await vi.advanceTimersByTimeAsync(10);
+    expect(await waiter).toEqual(ok);
+    pending[0]?.resolve(retry);
+    expect(await bounded).toEqual(retry);
+    expect(inner).toHaveBeenCalledTimes(2);
+  });
+
+  it('aborts a polling caller without deleting or replacing the owner slot', async () => {
+    const ownerDeferred = Promise.withResolvers<UtsSsoResolveResponse>();
+    const inner = vi.fn(() => ownerDeferred.promise);
+    const sso = memoizeSsoAuthority(inner);
+    const owner = sso(request);
+    const controller = new AbortController();
+    const clearTimeoutSpy = vi.spyOn(globalThis, 'clearTimeout');
+    const cancelled = sso(request, { signal: controller.signal, timeoutMs: 500 });
+    expect(inner).toHaveBeenCalledTimes(1);
+    controller.abort();
+    expect(await cancelled).toEqual(retry);
+    expect(clearTimeoutSpy).toHaveBeenCalled();
+    clearTimeoutSpy.mockRestore();
+    const waiter = sso(request);
+    expect(inner).toHaveBeenCalledTimes(1);
+    ownerDeferred.resolve(ok);
+    expect(await owner).toEqual(ok);
+    await vi.advanceTimersByTimeAsync(300);
+    expect(await waiter).toEqual(ok);
+    expect(inner).toHaveBeenCalledTimes(1);
+  });
+
   it('does not let a slower older read overwrite a newer policy answer after takeover', async () => {
     const pending: PromiseWithResolvers<UtsSsoResolveResponse>[] = [];
     const inner = vi.fn(() => {

@@ -1168,6 +1168,121 @@ it('migration 0602 adds retry-safe concurrent actor email and target id indexes 
   });
 });
 
+const SERVICE_FEE_ROLLBACK_CANDIDATES_INDEX =
+  'IDX_stripe_service_fee_assessments_rollback_candidates';
+const SERVICE_FEE_UNSETTLED_CHARGED_INDEX = 'IDX_stripe_service_fee_assessments_unsettled_charged';
+const SERVICE_FEE_PENDING_UPDATED_INDEX = 'IDX_service_fee_rollback_refunds_pending_updated_at';
+const SERVICE_FEE_ROLLBACK_CANDIDATES_PREDICATE = `"stripe_service_fee_assessments"."outcome" = 'charged' AND "stripe_service_fee_assessments"."settled_at" IS NOT NULL AND "stripe_service_fee_assessments"."charged_fee_minor" > 0 AND ("stripe_service_fee_assessments"."charged_fee_minor" - "stripe_service_fee_assessments"."refunded_fee_minor" - "stripe_service_fee_assessments"."disputed_fee_minor") > 0`;
+const SERVICE_FEE_UNSETTLED_CHARGED_PREDICATE = `"stripe_service_fee_assessments"."outcome" = 'charged' AND "stripe_service_fee_assessments"."settled_at" IS NULL AND "stripe_service_fee_assessments"."charged_fee_minor" > 0`;
+const SERVICE_FEE_PENDING_UPDATED_PREDICATE = `"service_fee_rollback_refunds"."status" = 'pending'`;
+
+it('migration 0608 adds retry-safe concurrent partial indexes for service fee rollback', () => {
+  const migration = fs.readFileSync(
+    path.join(__dirname, 'migrations/0608_service_fee_rollback_partial_indexes.sql'),
+    'utf8'
+  );
+  const statements = migration.split('--> statement-breakpoint').map(statement => statement.trim());
+  expect(statements).toEqual([
+    'COMMIT;',
+    'SET statement_timeout = 0;',
+    'SET lock_timeout = 0;',
+    `DROP INDEX CONCURRENTLY IF EXISTS "${SERVICE_FEE_ROLLBACK_CANDIDATES_INDEX}";`,
+    `CREATE INDEX CONCURRENTLY "${SERVICE_FEE_ROLLBACK_CANDIDATES_INDEX}" ON "stripe_service_fee_assessments" USING btree ("created_at","assessment_key") WHERE ${SERVICE_FEE_ROLLBACK_CANDIDATES_PREDICATE};`,
+    `DROP INDEX CONCURRENTLY IF EXISTS "${SERVICE_FEE_UNSETTLED_CHARGED_INDEX}";`,
+    `CREATE INDEX CONCURRENTLY "${SERVICE_FEE_UNSETTLED_CHARGED_INDEX}" ON "stripe_service_fee_assessments" USING btree ("created_at") WHERE ${SERVICE_FEE_UNSETTLED_CHARGED_PREDICATE};`,
+    `DROP INDEX CONCURRENTLY IF EXISTS "${SERVICE_FEE_PENDING_UPDATED_INDEX}";`,
+    `CREATE INDEX CONCURRENTLY "${SERVICE_FEE_PENDING_UPDATED_INDEX}" ON "service_fee_rollback_refunds" USING btree ("updated_at") WHERE ${SERVICE_FEE_PENDING_UPDATED_PREDICATE};`,
+    'RESET lock_timeout;',
+    'RESET statement_timeout;',
+    'BEGIN;',
+  ]);
+
+  const dialect = new PgDialect();
+  const indexesFor = (table: PgTable) =>
+    new Map(
+      getTableConfig(table).indexes.map(index => [
+        index.config.name,
+        {
+          columns: index.config.columns.map(column => {
+            const name = (column as { name?: unknown }).name;
+            return typeof name === 'string' ? name : dialect.sqlToQuery(column as SQL).sql;
+          }),
+          concurrently: index.config.concurrently,
+          where: index.config.where ? dialect.sqlToQuery(index.config.where).sql : null,
+        },
+      ])
+    );
+  const assessmentIndexes = indexesFor(schema.stripe_service_fee_assessments);
+  expect(assessmentIndexes.get(SERVICE_FEE_ROLLBACK_CANDIDATES_INDEX)).toEqual({
+    columns: ['created_at', 'assessment_key'],
+    concurrently: true,
+    where: SERVICE_FEE_ROLLBACK_CANDIDATES_PREDICATE,
+  });
+  expect(assessmentIndexes.get(SERVICE_FEE_UNSETTLED_CHARGED_INDEX)).toEqual({
+    columns: ['created_at'],
+    concurrently: true,
+    where: SERVICE_FEE_UNSETTLED_CHARGED_PREDICATE,
+  });
+  const rollbackIndexes = indexesFor(schema.service_fee_rollback_refunds);
+  expect(rollbackIndexes.get(SERVICE_FEE_PENDING_UPDATED_INDEX)).toEqual({
+    columns: ['updated_at'],
+    concurrently: true,
+    where: SERVICE_FEE_PENDING_UPDATED_PREDICATE,
+  });
+  expect(rollbackIndexes.has('IDX_service_fee_rollback_refunds_status')).toBe(true);
+
+  const journal = JSON.parse(
+    fs.readFileSync(path.join(__dirname, 'migrations/meta/_journal.json'), 'utf8')
+  ) as { entries: { idx: number; when: number; tag: string }[] };
+  const entry = journal.entries.find(
+    candidate => candidate.tag === '0608_service_fee_rollback_partial_indexes'
+  );
+  expect(entry).toBeDefined();
+  if (!entry) throw new Error('missing journal entry');
+  expect(entry.idx).toBe(608);
+  for (const earlier of journal.entries.slice(0, journal.entries.indexOf(entry))) {
+    expect(entry.when).toBeGreaterThan(earlier.when);
+  }
+
+  const previousSnapshot = JSON.parse(
+    fs.readFileSync(path.join(__dirname, 'migrations/meta/0607_snapshot.json'), 'utf8')
+  ) as { id: string };
+  const currentSnapshot = JSON.parse(
+    fs.readFileSync(path.join(__dirname, 'migrations/meta/0608_snapshot.json'), 'utf8')
+  ) as {
+    prevId: string;
+    tables: Record<string, { indexes: Record<string, unknown> }>;
+  };
+  expect(currentSnapshot.prevId).toBe(previousSnapshot.id);
+  expect(
+    currentSnapshot.tables['public.stripe_service_fee_assessments']?.indexes[
+      SERVICE_FEE_ROLLBACK_CANDIDATES_INDEX
+    ]
+  ).toMatchObject({
+    isUnique: false,
+    concurrently: true,
+    where: SERVICE_FEE_ROLLBACK_CANDIDATES_PREDICATE,
+  });
+  expect(
+    currentSnapshot.tables['public.stripe_service_fee_assessments']?.indexes[
+      SERVICE_FEE_UNSETTLED_CHARGED_INDEX
+    ]
+  ).toMatchObject({
+    isUnique: false,
+    concurrently: true,
+    where: SERVICE_FEE_UNSETTLED_CHARGED_PREDICATE,
+  });
+  expect(
+    currentSnapshot.tables['public.service_fee_rollback_refunds']?.indexes[
+      SERVICE_FEE_PENDING_UPDATED_INDEX
+    ]
+  ).toMatchObject({
+    isUnique: false,
+    concurrently: true,
+    where: SERVICE_FEE_PENDING_UPDATED_PREDICATE,
+  });
+});
+
 type CreditTransactionIndexDefinition = {
   columns: string[];
   unique: boolean;

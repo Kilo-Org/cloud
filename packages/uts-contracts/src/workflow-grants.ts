@@ -198,19 +198,23 @@ export function workflowScopeEligible(scope: string, entry: UtsScopeEntry): bool
 /** The most scopes one grant names. */
 export const UTS_WORKFLOW_GRANT_MAX_SCOPES = 8;
 
-/** The Web migration request: one existing forge connection's owner and its exact grant scopes. */
-export const WorkflowGrantMigrateGitForgeRequestSchema = z.strictObject({
+/** The connection identity fields shared by migration mint and derived revoke requests. */
+const MigratedGitForgeConnectionIdentitySchema = z.strictObject({
   user_id: z.string().min(1).max(255),
   scopes: z.array(UtsScopeSchema).min(1).max(UTS_WORKFLOW_GRANT_MAX_SCOPES),
   org: canonicalUuid.nullable().optional(),
-  /** When the connection's owner last authorized it; the grant dies with a later revocation. */
-  authorized_at: z.iso.datetime(),
   /**
    * The backfill checkpoint's key for this connection: the grant id is derived from it, so a
    * replay of the same request mints the same grant instead of a second one.
    */
   idempotency_key: z.string().min(1).max(255),
 });
+/** The Web migration request: one existing forge connection's owner and its exact grant scopes. */
+export const WorkflowGrantMigrateGitForgeRequestSchema =
+  MigratedGitForgeConnectionIdentitySchema.extend({
+    /** When the connection's owner last authorized it; the grant dies with a later revocation. */
+    authorized_at: z.iso.datetime(),
+  });
 export const WorkflowGrantMigrateGitForgeResponseSchema = z.strictObject({ grant_id: z.uuid() });
 
 /**
@@ -222,12 +226,7 @@ export const WorkflowGrantMigrateGitForgeRevokeRequestSchema = z.union([
     grant_id: canonicalUuid,
     user_id: z.string().min(1).max(255),
   }),
-  z.strictObject({
-    idempotency_key: z.string().min(1).max(255),
-    user_id: z.string().min(1).max(255),
-    scopes: z.array(UtsScopeSchema).min(1).max(UTS_WORKFLOW_GRANT_MAX_SCOPES),
-    org: canonicalUuid.nullable().optional(),
-  }),
+  MigratedGitForgeConnectionIdentitySchema,
 ]);
 export const WorkflowGrantMigrateGitForgeRevokeResponseSchema = z.strictObject({
   revoked: z.boolean(),

@@ -25,6 +25,7 @@ import {
 } from '../../src/constants';
 import type { CloudflareTokenPolicy } from '../../src/cloudflare/client';
 import {
+  DEPLOY_GRANT_FIELD_ROLE,
   deployGrantCoverageSource,
   deployGrantCoverageTail,
   deployGrantSnapshotKey,
@@ -55,7 +56,7 @@ import { getDeployTokenStub } from '../../src/dos/stubs';
 import { InfisicalClient } from '../../src/infisical/client';
 import { signManagerAssertion } from '../../src/infisical/sign-manager-assertion';
 import { loadPolicies, type PolicyIndex } from '../../src/policy/load';
-import type { CloudflareDeployGrant } from '../../src/policy/schema';
+import { CloudflareDeployGrantSchema, type CloudflareDeployGrant } from '../../src/policy/schema';
 import { config, env, fixtureIdentityDigest } from './test-env';
 import {
   ACCOUNT_ID,
@@ -582,6 +583,96 @@ describe('reaper', () => {
     };
     expect(deployGrantCoverageSource(mappedReordered)).toBe(deployGrantCoverageSource(mapped));
     expect(deployGrantSnapshotKey(mappedReordered)).toBe(deployGrantSnapshotKey(mapped));
+  });
+
+  it('classifies every deploy-grant schema field and moves the hashes by its declared role', () => {
+    const tag = 'a'.repeat(32);
+    const base: CloudflareDeployGrant = {
+      grant: 'cloudflare-deploy',
+      permissionSet: 'x-deploy',
+      permissionGroups: [
+        { id: ROUTES_GROUP, scope: 'zone', name: 'Routes Write' },
+        { id: D1_GROUP, scope: 'account', name: 'D1 Write' },
+      ],
+      zones: [MORE_ZONES[0], ZONE_ID],
+      intendedScripts: ['web', 'o11y'],
+      intendedRoutes: ['example.org/*', 'example.com/*'],
+      scriptTags: { web: tag, o11y: OTHER_SCRIPT_TAG },
+      intendedRoutesByScript: { web: ['example.com/*'], o11y: ['example.org/*'] },
+      permissionGroupsByScript: { web: [D1_GROUP], o11y: [ROUTES_GROUP] },
+      zonesByScript: { web: [ZONE_ID], o11y: [MORE_ZONES[0]] },
+      ttlSeconds: 3600,
+      maxActive: 1,
+      maxPerHour: 2,
+      maxPerRun: 7,
+    };
+    const mutators: Record<
+      Exclude<keyof CloudflareDeployGrant, 'grant'>,
+      (grant: CloudflareDeployGrant) => CloudflareDeployGrant
+    > = {
+      permissionSet: grant => ({ ...grant, permissionSet: 'renamed-set' }),
+      permissionGroups: grant => ({
+        ...grant,
+        permissionGroups: grant.permissionGroups.map((group, index) =>
+          index === 0 ? { ...group, id: 'f'.repeat(32) } : group
+        ),
+      }),
+      zones: grant => ({ ...grant, zones: [ZONE_ID] }),
+      intendedScripts: grant => ({
+        ...grant,
+        intendedScripts: [...grant.intendedScripts, 'extra'],
+      }),
+      intendedRoutes: grant => ({
+        ...grant,
+        intendedRoutes: [...grant.intendedRoutes, 'example.net/*'],
+      }),
+      scriptTags: grant => ({
+        ...grant,
+        scriptTags: { ...(grant.scriptTags ?? {}), web: 'b'.repeat(32) },
+      }),
+      allowAllScripts: grant => ({ ...grant, allowAllScripts: true }),
+      intendedRoutesByScript: grant => ({
+        ...grant,
+        intendedRoutesByScript: {
+          ...(grant.intendedRoutesByScript ?? {}),
+          web: ['example.net/*'],
+        },
+      }),
+      permissionGroupsByScript: grant => ({
+        ...grant,
+        permissionGroupsByScript: {
+          ...(grant.permissionGroupsByScript ?? {}),
+          web: [ROUTES_GROUP],
+        },
+      }),
+      zonesByScript: grant => ({
+        ...grant,
+        zonesByScript: { ...(grant.zonesByScript ?? {}), web: [MORE_ZONES[0]] },
+      }),
+      ttlSeconds: grant => ({ ...grant, ttlSeconds: grant.ttlSeconds + 60 }),
+      maxActive: grant => ({ ...grant, maxActive: grant.maxActive + 1 }),
+      maxPerHour: grant => ({ ...grant, maxPerHour: grant.maxPerHour + 1 }),
+      maxPerRun: grant => ({ ...grant, maxPerRun: 8 }),
+    };
+
+    const schemaKeys = Object.keys(CloudflareDeployGrantSchema.shape).sort();
+    const roleKeys = Object.keys(DEPLOY_GRANT_FIELD_ROLE).sort();
+    expect(roleKeys).toEqual(schemaKeys);
+
+    const source = deployGrantCoverageSource(base);
+    const snapshotKey = deployGrantSnapshotKey(base);
+    for (const [field, role] of Object.entries(DEPLOY_GRANT_FIELD_ROLE)) {
+      if (field === 'grant') continue;
+      const mutate = mutators[field as Exclude<keyof CloudflareDeployGrant, 'grant'>];
+      if (mutate === undefined) throw new Error(`missing variant for ${field}`);
+      const variant = mutate(base);
+      if (role === 'coverage') {
+        expect(deployGrantCoverageSource(variant)).not.toBe(source);
+      } else {
+        expect(deployGrantCoverageSource(variant)).toBe(source);
+      }
+      expect(deployGrantSnapshotKey(variant)).not.toBe(snapshotKey);
+    }
   });
 
   it('encodes permission groups as JSON tuples so an embedding name cannot alias two groups', () => {

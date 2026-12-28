@@ -2773,7 +2773,11 @@
         "header": "Titolu",
         "question": "Mistoqsija",
         "options": "Għażliet"
-      }
+      },
+      "fullOutputLoading": "Qed tintwera previżjoni. Qed jitgħabba l-output sħiħ…",
+      "fullOutputTooLarge": "L-output sħiħ huwa kbir wisq biex jintwera hawn. Qed tintwera previżjoni.",
+      "fullOutputUnavailable": "L-output sħiħ m'għadux disponibbli. Qed tintwera previżjoni.",
+      "fullOutputError": "Ma setax jitgħabba l-output sħiħ. Qed tintwera previżjoni."
     },
     "messageErrorBoundary": {
       "failedToRender": "Ma setax jintwera l-kontenut."

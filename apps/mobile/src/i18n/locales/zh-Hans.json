@@ -2026,7 +2026,11 @@
         "header": "标题",
         "question": "问题",
         "options": "选项"
-      }
+      },
+      "fullOutputLoading": "正在显示预览。正在加载完整输出…",
+      "fullOutputTooLarge": "完整输出过大，无法在此显示。正在显示预览。",
+      "fullOutputUnavailable": "完整输出已不再可用。正在显示预览。",
+      "fullOutputError": "无法加载完整输出。正在显示预览。"
     },
     "messageErrorBoundary": {
       "failedToRender": "无法显示内容。"

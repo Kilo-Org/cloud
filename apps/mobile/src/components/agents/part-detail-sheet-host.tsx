@@ -19,11 +19,18 @@ const KEYBOARD_DISMISS_FALLBACK_MS = 1000;
 
 type PartDetailSheetHostProps = {
   messages: readonly StoredMessage[];
+  cloudAgentSessionId?: string | null;
+  organizationId?: string | undefined;
   children: ReactNode;
 };
 
 /** Keep the leaving part until native dismissal completes, then present any queued part. */
-export function PartDetailSheetHost({ messages, children }: Readonly<PartDetailSheetHostProps>) {
+export function PartDetailSheetHost({
+  messages,
+  cloudAgentSessionId = null,
+  organizationId,
+  children,
+}: Readonly<PartDetailSheetHostProps>) {
   const [phase, setPhase] = useState<PartDetailPhase>({ kind: 'closed' });
   const keyboardVisible = useKeyboardState(state => state.isVisible);
   const keyboardVisibleRef = useRef(keyboardVisible);
@@ -89,6 +96,8 @@ export function PartDetailSheetHost({ messages, children }: Readonly<PartDetailS
       <PartDetailSheet
         visible={isSheetVisible(phase)}
         part={part}
+        cloudAgentSessionId={cloudAgentSessionId}
+        organizationId={organizationId}
         onClose={close}
         onDismiss={handleDismiss}
       />

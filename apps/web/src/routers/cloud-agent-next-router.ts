@@ -1773,6 +1773,7 @@ export const cloudAgentNextRouter = createTRPCRouter({
 
   /** Complete stored details for an expanded tool preview; authorized on every read. */
   getSessionToolPartDetail: personalProcedure
+    .meta({ uts: KILO_API_UTS_SCOPES.cloudAgentSessionsRead })
     .input(baseGetSessionToolPartDetailNextSchema)
     .output(baseGetSessionToolPartDetailNextOutputSchema)
     .query(async ({ ctx, input }) => {

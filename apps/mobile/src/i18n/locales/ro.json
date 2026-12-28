@@ -2667,7 +2667,11 @@
         "header": "Titlu",
         "question": "Întrebare",
         "options": "Opțiuni"
-      }
+      },
+      "fullOutputLoading": "Se afișează o previzualizare. Se încarcă rezultatul complet…",
+      "fullOutputTooLarge": "Rezultatul complet este prea mare pentru a fi afișat aici. Se afișează o previzualizare.",
+      "fullOutputUnavailable": "Rezultatul complet nu mai este disponibil. Se afișează o previzualizare.",
+      "fullOutputError": "Nu s-a putut încărca rezultatul complet. Se afișează o previzualizare."
     },
     "messageErrorBoundary": {
       "failedToRender": "Nu s-a putut afișa conținutul."

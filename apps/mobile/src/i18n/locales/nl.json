@@ -2052,7 +2052,11 @@
         "header": "Kop",
         "question": "Vraag",
         "options": "Opties"
-      }
+      },
+      "fullOutputLoading": "Voorbeeld wordt weergegeven. De volledige uitvoer wordt geladen…",
+      "fullOutputTooLarge": "De volledige uitvoer is te groot om hier weer te geven. Voorbeeld wordt weergegeven.",
+      "fullOutputUnavailable": "De volledige uitvoer is niet meer beschikbaar. Voorbeeld wordt weergegeven.",
+      "fullOutputError": "De volledige uitvoer kon niet worden geladen. Voorbeeld wordt weergegeven."
     },
     "messageErrorBoundary": {
       "failedToRender": "De inhoud kon niet worden weergegeven."

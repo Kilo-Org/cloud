@@ -2079,7 +2079,11 @@
         "header": "Encabezado",
         "question": "Pregunta",
         "options": "Opciones"
-      }
+      },
+      "fullOutputLoading": "Mostrando una vista previa. Cargando la salida completa…",
+      "fullOutputTooLarge": "La salida completa es demasiado grande para mostrarla aquí. Mostrando una vista previa.",
+      "fullOutputUnavailable": "La salida completa ya no está disponible. Mostrando una vista previa.",
+      "fullOutputError": "No se pudo cargar la salida completa. Mostrando una vista previa."
     },
     "messageErrorBoundary": {
       "failedToRender": "No se pudo mostrar el contenido."

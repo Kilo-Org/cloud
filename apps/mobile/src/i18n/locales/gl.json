@@ -2614,7 +2614,11 @@
         "header": "Encabezamento",
         "question": "Pregunta",
         "options": "Opcións"
-      }
+      },
+      "fullOutputLoading": "Mostrando unha vista previa. Cargando a saída completa…",
+      "fullOutputTooLarge": "A saída completa é demasiado grande para mostrala aquí. Mostrando unha vista previa.",
+      "fullOutputUnavailable": "A saída completa xa non está dispoñible. Mostrando unha vista previa.",
+      "fullOutputError": "Non se puido cargar a saída completa. Mostrando unha vista previa."
     },
     "messageErrorBoundary": {
       "failedToRender": "Non se puido mostrar o contido."

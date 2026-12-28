@@ -168,6 +168,7 @@ export const MOBILE_UTS_PROCEDURE_SCOPES = {
   'cliSessionsV2.search': KILO_API_UTS_SCOPES.cloudAgentSessionsRead,
   'cloudAgentNext.getSandboxStatus': KILO_API_UTS_SCOPES.cloudAgentSessionsRead,
   'cloudAgentNext.getSession': KILO_API_UTS_SCOPES.cloudAgentSessionsRead,
+  'cloudAgentNext.getSessionToolPartDetail': KILO_API_UTS_SCOPES.cloudAgentSessionsRead,
   'cloudAgentNext.getWorkspaceSnapshotRecovery': KILO_API_UTS_SCOPES.cloudAgentSessionsRead,
   'cloudAgentNext.getWorktreeChanges': KILO_API_UTS_SCOPES.cloudAgentSessionsRead,
   'cloudAgentNext.getWorktreeFile': KILO_API_UTS_SCOPES.cloudAgentSessionsRead,

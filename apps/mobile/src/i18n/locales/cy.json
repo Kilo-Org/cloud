@@ -2826,7 +2826,11 @@
         "header": "Pennawd",
         "question": "Cwestiwn",
         "options": "Opsiynau"
-      }
+      },
+      "fullOutputLoading": "Yn dangos rhagolwg. Yn llwytho'r allbwn llawn…",
+      "fullOutputTooLarge": "Mae'r allbwn llawn yn rhy fawr i'w ddangos yma. Yn dangos rhagolwg.",
+      "fullOutputUnavailable": "Nid yw'r allbwn llawn ar gael mwyach. Yn dangos rhagolwg.",
+      "fullOutputError": "Methu llwytho'r allbwn llawn. Yn dangos rhagolwg."
     },
     "messageErrorBoundary": {
       "failedToRender": "Methu dangos y cynnwys."

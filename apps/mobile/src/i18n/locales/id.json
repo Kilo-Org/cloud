@@ -2027,7 +2027,11 @@
         "header": "Judul",
         "question": "Pertanyaan",
         "options": "Pilihan"
-      }
+      },
+      "fullOutputLoading": "Menampilkan pratinjau. Memuat output lengkap…",
+      "fullOutputTooLarge": "Output lengkap terlalu besar untuk ditampilkan di sini. Menampilkan pratinjau.",
+      "fullOutputUnavailable": "Output lengkap tidak lagi tersedia. Menampilkan pratinjau.",
+      "fullOutputError": "Tidak dapat memuat output lengkap. Menampilkan pratinjau."
     },
     "messageErrorBoundary": {
       "failedToRender": "Gagal menampilkan konten."

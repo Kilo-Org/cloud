@@ -2614,7 +2614,11 @@
         "header": "Kanun",
         "question": "Tambaya",
         "options": "Zaɓuɓɓuka"
-      }
+      },
+      "fullOutputLoading": "Ana nuna samfoti. Ana loda cikakken abin fitarwa…",
+      "fullOutputTooLarge": "Cikakken abin fitarwa ya yi girma don a nuna shi a nan. Ana nuna samfoti.",
+      "fullOutputUnavailable": "Cikakken abin fitarwa ba ya samuwa kuma. Ana nuna samfoti.",
+      "fullOutputError": "An kasa loda cikakken abin fitarwa. Ana nuna samfoti."
     },
     "messageErrorBoundary": {
       "failedToRender": "An kasa nuna abubuwan da ke ciki."

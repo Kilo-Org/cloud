@@ -2614,7 +2614,11 @@
         "header": "Izenburua",
         "question": "Galdera",
         "options": "Aukerak"
-      }
+      },
+      "fullOutputLoading": "Aurrebista bat erakusten ari da. Irteera osoa kargatzen…",
+      "fullOutputTooLarge": "Irteera osoa handiegia da hemen erakusteko. Aurrebista bat erakusten ari da.",
+      "fullOutputUnavailable": "Irteera osoa jada ez dago erabilgarri. Aurrebista bat erakusten ari da.",
+      "fullOutputError": "Ezin izan da irteera osoa kargatu. Aurrebista bat erakusten ari da."
     },
     "messageErrorBoundary": {
       "failedToRender": "Ezin izan da edukia bistaratu."

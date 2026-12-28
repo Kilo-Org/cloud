@@ -2571,7 +2571,11 @@
         "header": "Àkọlé",
         "question": "Ìbéèrè",
         "options": "Àwọn àṣàyàn"
-      }
+      },
+      "fullOutputLoading": "Ń ṣe àfihàn ìṣáájú. Ń gbé ìjáde kíkún wọlé…",
+      "fullOutputTooLarge": "Ìjáde kíkún tóbí jù lọ láti fi hàn níbí. Ń ṣe àfihàn ìṣáájú.",
+      "fullOutputUnavailable": "Ìjáde kíkún kò tún wà. Ń ṣe àfihàn ìṣáájú.",
+      "fullOutputError": "A kò lè gbé ìjáde kíkún wọlé. Ń ṣe àfihàn ìṣáájú."
     },
     "messageErrorBoundary": {
       "failedToRender": "A kò lè fi àkóónú hàn."

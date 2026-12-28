@@ -2614,7 +2614,11 @@
         "header": "Kichwa",
         "question": "Swali",
         "options": "Chaguo"
-      }
+      },
+      "fullOutputLoading": "Inaonyesha kihakiki. Inapakia matokeo kamili…",
+      "fullOutputTooLarge": "Matokeo kamili ni makubwa mno kuonyeshwa hapa. Inaonyesha kihakiki.",
+      "fullOutputUnavailable": "Matokeo kamili hayapatikani tena. Inaonyesha kihakiki.",
+      "fullOutputError": "Imeshindikana kupakia matokeo kamili. Inaonyesha kihakiki."
     },
     "messageErrorBoundary": {
       "failedToRender": "Imeshindikana kuonyesha maudhui."

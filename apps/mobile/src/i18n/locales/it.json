@@ -2045,7 +2045,11 @@
         "header": "Intestazione",
         "question": "Domanda",
         "options": "Opzioni"
-      }
+      },
+      "fullOutputLoading": "Visualizzazione di un'anteprima. Caricamento dell'output completo…",
+      "fullOutputTooLarge": "L'output completo è troppo grande per essere mostrato qui. Visualizzazione di un'anteprima.",
+      "fullOutputUnavailable": "L'output completo non è più disponibile. Visualizzazione di un'anteprima.",
+      "fullOutputError": "Impossibile caricare l'output completo. Visualizzazione di un'anteprima."
     },
     "messageErrorBoundary": {
       "failedToRender": "Impossibile visualizzare il contenuto."

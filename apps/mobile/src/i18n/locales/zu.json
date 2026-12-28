@@ -2614,7 +2614,11 @@
         "header": "Isihloko",
         "question": "Umbuzo",
         "options": "Izinketho"
-      }
+      },
+      "fullOutputLoading": "Kuboniswa ukubuka kokuqala. Kulayishwa umphumela ogcwele…",
+      "fullOutputTooLarge": "Umphumela ogcwele mkhulu kakhulu ukuba ungaboniswa lapha. Kuboniswa ukubuka kokuqala.",
+      "fullOutputUnavailable": "Umphumela ogcwele awusatholakali. Kuboniswa ukubuka kokuqala.",
+      "fullOutputError": "Asikwazanga ukulayisha umphumela ogcwele. Kuboniswa ukubuka kokuqala."
     },
     "messageErrorBoundary": {
       "failedToRender": "Asikwazanga ukubonisa okuqukethwe."

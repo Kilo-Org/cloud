@@ -2708,6 +2708,10 @@
     "partDetail": {
       "detailsUnavailable": "Details unavailable",
       "detailsUnavailableDescription": "This item is no longer in the session.",
+      "fullOutputLoading": "Showing a preview. Loading the full output…",
+      "fullOutputTooLarge": "The full output is too large to show here. Showing a preview.",
+      "fullOutputUnavailable": "The full output is no longer available. Showing a preview.",
+      "fullOutputError": "Couldn't load the full output. Showing a preview.",
       "textDisplay": "Text display",
       "thinking": "Thinking",
       "thought": "Thought",

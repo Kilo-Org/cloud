@@ -2614,7 +2614,11 @@
         "header": "Lohateny",
         "question": "Fanontaniana",
         "options": "Safidy"
-      }
+      },
+      "fullOutputLoading": "Mampiseho fijerena mialoha. Eo am-pakana ny vokatra feno…",
+      "fullOutputTooLarge": "Lehibe loatra ny vokatra feno ka tsy azo aseho eto. Mampiseho fijerena mialoha.",
+      "fullOutputUnavailable": "Tsy misy intsony ny vokatra feno. Mampiseho fijerena mialoha.",
+      "fullOutputError": "Tsy voaray ny vokatra feno. Mampiseho fijerena mialoha."
     },
     "messageErrorBoundary": {
       "failedToRender": "Tsy nahomby ny fampisehoana ny votoaty."

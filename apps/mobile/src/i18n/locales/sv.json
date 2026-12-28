@@ -2614,7 +2614,11 @@
         "header": "Rubrik",
         "question": "Fråga",
         "options": "Alternativ"
-      }
+      },
+      "fullOutputLoading": "Visar en förhandsvisning. Läser in hela utdatan…",
+      "fullOutputTooLarge": "Hela utdatan är för stor för att visas här. Visar en förhandsvisning.",
+      "fullOutputUnavailable": "Hela utdatan är inte längre tillgänglig. Visar en förhandsvisning.",
+      "fullOutputError": "Det gick inte att läsa in hela utdatan. Visar en förhandsvisning."
     },
     "messageErrorBoundary": {
       "failedToRender": "Det gick inte att visa innehållet."

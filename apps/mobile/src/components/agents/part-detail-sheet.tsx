@@ -1,4 +1,9 @@
-import { type Part } from '@kilocode/cloud-agent-sdk';
+/* eslint-disable max-lines -- the sheet keeps its preview full-output status banner beside the shared part-detail body */
+import { type Part, type ToolPart } from '@kilocode/cloud-agent-sdk';
+import {
+  readToolDetailMarker,
+  type ToolDetailMarker,
+} from '@kilocode/cloud-agent-sdk/tool-part-detail';
 import { type ReactNode, useCallback, useMemo, useState } from 'react';
 import { ScrollView, View } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
@@ -6,10 +11,14 @@ import { useTranslation } from 'react-i18next';
 
 import { CenteredState } from '@/components/centered-state';
 import { SheetHeader } from '@/components/sheet-header';
+import { AccessibleStatus } from '@/components/ui/accessible-status';
+import { ActivityIndicator } from '@/components/ui/activity-indicator';
+import { Button } from '@/components/ui/button';
 import { SelectableText } from '@/components/ui/selectable-text';
 import { Text } from '@/components/ui/text';
 import { SegmentedControl } from '@/components/ui/segmented-control';
 import { getLanguageSnapshot } from '@/i18n';
+import { useThemeColors } from '@/lib/hooks/use-theme-colors';
 import { SCREEN_BODY_CLASS } from '@/lib/layout';
 import { cn } from '@/lib/utils';
 import { useTranslatedToolSummary } from '@/lib/tool-summary-translation/use-translated-tool-summary';
@@ -26,16 +35,25 @@ import { isPartStreaming, isReasoningPart, isToolPart } from './part-types';
 import { useToolCardImageUri } from './tool-card-image-cache';
 import { ToolPartDetailBody } from './tool-part-detail-body';
 import { buildResultRowsModel, type ResultRowsKind } from './tool-list-model';
+import { type ToolDetailState } from './tool-part-detail-state';
 import { useIsUntrustedTranscript } from './untrusted-transcript-context';
 import { usePartDetailAutoScroll } from './use-part-detail-auto-scroll';
+import { useToolPartDetail } from './use-tool-part-detail';
 import { VanishedPartState } from './vanished-part-state';
 
-type PartDetailSheetProps = {
+type PartDetailSheetViewProps = {
   visible: boolean;
   part: Part | null;
   onClose: () => void;
   /** Fires after the native dismiss animation completes. */
   onDismiss?: () => void;
+  /** Compact notice rendered above the tool body while its full details load. */
+  notice?: ReactNode;
+};
+
+type PartDetailSheetProps = PartDetailSheetViewProps & {
+  cloudAgentSessionId?: string | null;
+  organizationId?: string | undefined;
 };
 
 function renderPartContent(part: Part): ReactNode {
@@ -54,6 +72,68 @@ function renderPartContent(part: Part): ReactNode {
     );
   }
   return null;
+}
+
+/**
+ * One compact status banner above a previewed tool body. The region keeps a
+ * consistent height across loading, too-large, unavailable and error states so
+ * the content below stays put while the detail request settles.
+ */
+export function ToolPartDetailNotice({
+  state,
+  onRetry,
+}: Readonly<{ state: ToolDetailState; onRetry: () => void }>) {
+  const { t } = useTranslation();
+  const colors = useThemeColors();
+  if (state.status === 'idle' || state.status === 'complete') {
+    return null;
+  }
+  let message = '';
+  switch (state.status) {
+    case 'loading': {
+      message = t('agentChat.partDetail.fullOutputLoading');
+      break;
+    }
+    case 'too_large': {
+      message = t('agentChat.partDetail.fullOutputTooLarge');
+      break;
+    }
+    case 'unavailable': {
+      message = t('agentChat.partDetail.fullOutputUnavailable');
+      break;
+    }
+    case 'error': {
+      message = t('agentChat.partDetail.fullOutputError');
+      break;
+    }
+    default: {
+      const exhaustive: never = state;
+      void exhaustive;
+      return null;
+    }
+  }
+  return (
+    <View className="min-h-12 flex-row items-center gap-2">
+      {state.status === 'loading' ? (
+        <ActivityIndicator size="small" color={colors.mutedForeground} />
+      ) : null}
+      <AccessibleStatus
+        message={message}
+        tone={state.status === 'error' ? 'error' : 'status'}
+        className="flex-1 text-sm"
+      />
+      {state.status === 'error' ? (
+        <Button
+          variant="outline"
+          size="sm"
+          accessibilityLabel={t('common.retry')}
+          onPress={onRetry}
+        >
+          <Text>{t('common.retry')}</Text>
+        </Button>
+      ) : null}
+    </View>
+  );
 }
 
 /**
@@ -79,12 +159,13 @@ function renderPartContent(part: Part): ReactNode {
  * plain `Text` instead of `SelectableText` for frame rate, then swaps back to
  * the selectable path when the part finishes.
  */
-export function PartDetailSheet({
+export function PartDetailSheetView({
   visible,
   part,
   onClose,
   onDismiss,
-}: Readonly<PartDetailSheetProps>) {
+  notice,
+}: Readonly<PartDetailSheetViewProps>) {
   const insets = useSafeAreaInsets();
   const { t } = useTranslation();
   const untrusted = useIsUntrustedTranscript();
@@ -171,7 +252,10 @@ export function PartDetailSheet({
     if (centered) {
       return (
         <CenteredState contentContainerClassName="px-4">
-          <View className="items-center py-6">{content}</View>
+          <View className={cn('items-center py-6', notice !== undefined && 'w-full gap-2')}>
+            {notice}
+            {content}
+          </View>
         </CenteredState>
       );
     }
@@ -189,6 +273,7 @@ export function PartDetailSheet({
         onLayout={autoFollow.handleLayout}
         scrollEventThrottle={16}
       >
+        {notice}
         {content}
       </ScrollView>
     );
@@ -221,5 +306,77 @@ export function PartDetailSheet({
 
       <View style={{ height: insets.bottom }} className="bg-background" />
     </SessionPageSheet>
+  );
+}
+
+function PreviewPartDetailSheet({
+  visible,
+  preview,
+  marker,
+  cloudAgentSessionId,
+  organizationId,
+  onClose,
+  onDismiss,
+}: Readonly<{
+  visible: boolean;
+  preview: ToolPart;
+  marker: ToolDetailMarker;
+  cloudAgentSessionId: string | null;
+  organizationId: string | undefined;
+  onClose: () => void;
+  onDismiss?: () => void;
+}>) {
+  const detail = useToolPartDetail({
+    preview,
+    marker,
+    visible,
+    cloudAgentSessionId,
+    organizationId,
+  });
+  const handleRetry = detail.retry;
+  const notice =
+    detail.state.status === 'idle' || detail.state.status === 'complete' ? undefined : (
+      <ToolPartDetailNotice state={detail.state} onRetry={handleRetry} />
+    );
+  return (
+    <PartDetailSheetView
+      visible={visible}
+      part={detail.part}
+      onClose={onClose}
+      onDismiss={onDismiss}
+      notice={notice}
+    />
+  );
+}
+
+/**
+ * Detail sheet for a non-message transcript part. Previewed tool parts lazily
+ * load their complete stored call while the sheet is open for a personal Cloud
+ * Agent session; every other part uses the preview as-is.
+ */
+export function PartDetailSheet({
+  visible,
+  part,
+  onClose,
+  onDismiss,
+  cloudAgentSessionId = null,
+  organizationId,
+}: Readonly<PartDetailSheetProps>) {
+  const marker = part !== null && isToolPart(part) ? readToolDetailMarker(part) : undefined;
+  if (part !== null && isToolPart(part) && marker !== undefined) {
+    return (
+      <PreviewPartDetailSheet
+        visible={visible}
+        preview={part}
+        marker={marker}
+        cloudAgentSessionId={cloudAgentSessionId}
+        organizationId={organizationId}
+        onClose={onClose}
+        onDismiss={onDismiss}
+      />
+    );
+  }
+  return (
+    <PartDetailSheetView visible={visible} part={part} onClose={onClose} onDismiss={onDismiss} />
   );
 }

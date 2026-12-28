@@ -3068,7 +3068,11 @@ export function SessionDetailContent({
     openChildHydrationState?.status === 'ready' ? openChildHydrationState.omittedItemCount : 0;
 
   return (
-    <PartDetailSheetHost messages={messages}>
+    <PartDetailSheetHost
+      messages={messages}
+      cloudAgentSessionId={cloudAgentSessionId}
+      organizationId={organizationId}
+    >
       <ToolRunSheetHost messages={messages}>
         <View className="flex-1 bg-background">
           {/* Advertise the session and its position to the OS (iOS Handoff,

@@ -2614,7 +2614,11 @@
         "header": "Cinwaan",
         "question": "Su'aal",
         "options": "Xulashooyin"
-      }
+      },
+      "fullOutputLoading": "Waxaa la muujinayaa horudhac. Wax-soo-saarka buuxda waa la soo shubayaa…",
+      "fullOutputTooLarge": "Wax-soo-saarka buuxda aad buu u weyn yahay in halkan la muujiyo. Waxaa la muujinayaa horudhac.",
+      "fullOutputUnavailable": "Wax-soo-saarka buuxda mar dambe lama heli karo. Waxaa la muujinayaa horudhac.",
+      "fullOutputError": "Wax-soo-saarka buuxda lama soo shubi karin. Waxaa la muujinayaa horudhac."
     },
     "messageErrorBoundary": {
       "failedToRender": "Nuxurka lama soo bandhigi karin."

@@ -2614,7 +2614,11 @@
         "header": "سرلیک",
         "question": "پوښتنه",
         "options": "اختیارونه"
-      }
+      },
+      "fullOutputLoading": "یو مخکتنه ښودل کېږي. بشپړه پایله بارېږي…",
+      "fullOutputTooLarge": "بشپړه پایله د دلته ښودلو لپاره ډېره لویه ده. یو مخکتنه ښودل کېږي.",
+      "fullOutputUnavailable": "بشپړه پایله نوره د لاسرسي وړ نه ده. یو مخکتنه ښودل کېږي.",
+      "fullOutputError": "بشپړه پایله بار نه شوه. یو مخکتنه ښودل کېږي."
     },
     "messageErrorBoundary": {
       "failedToRender": "منځپانګه ونه ښودل شوه."

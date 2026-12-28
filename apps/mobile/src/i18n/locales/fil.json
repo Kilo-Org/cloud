@@ -2614,7 +2614,11 @@
         "header": "Pamagat",
         "question": "Tanong",
         "options": "Pagpipilian"
-      }
+      },
+      "fullOutputLoading": "Nagpapakita ng preview. Nilo-load ang buong output…",
+      "fullOutputTooLarge": "Masyadong malaki ang buong output para ipakita rito. Nagpapakita ng preview.",
+      "fullOutputUnavailable": "Hindi na available ang buong output. Nagpapakita ng preview.",
+      "fullOutputError": "Hindi ma-load ang buong output. Nagpapakita ng preview."
     },
     "messageErrorBoundary": {
       "failedToRender": "Hindi maipakita ang nilalaman."

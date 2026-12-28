@@ -2566,7 +2566,11 @@
         "header": "Pengepala",
         "question": "Soalan",
         "options": "Pilihan"
-      }
+      },
+      "fullOutputLoading": "Menunjukkan pratonton. Memuatkan output penuh…",
+      "fullOutputTooLarge": "Output penuh terlalu besar untuk ditunjukkan di sini. Menunjukkan pratonton.",
+      "fullOutputUnavailable": "Output penuh tidak lagi tersedia. Menunjukkan pratonton.",
+      "fullOutputError": "Tidak dapat memuatkan output penuh. Menunjukkan pratonton."
     },
     "messageErrorBoundary": {
       "failedToRender": "Gagal memaparkan kandungan."

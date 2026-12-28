@@ -2667,7 +2667,11 @@
         "header": "Encapçalament",
         "question": "Pregunta",
         "options": "Opcions"
-      }
+      },
+      "fullOutputLoading": "S'està mostrant una previsualització. S'està carregant la sortida completa…",
+      "fullOutputTooLarge": "La sortida completa és massa gran per mostrar-la aquí. Es mostra una previsualització.",
+      "fullOutputUnavailable": "La sortida completa ja no està disponible. Es mostra una previsualització.",
+      "fullOutputError": "No s'ha pogut carregar la sortida completa. Es mostra una previsualització."
     },
     "messageErrorBoundary": {
       "failedToRender": "No s'ha pogut mostrar el contingut."

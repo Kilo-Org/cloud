@@ -2614,7 +2614,11 @@
         "header": "Titulli",
         "question": "Pyetja",
         "options": "Opsionet"
-      }
+      },
+      "fullOutputLoading": "Po shfaqet një pamje paraprake. Po ngarkohet rezultati i plotë…",
+      "fullOutputTooLarge": "Rezultati i plotë është shumë i madh për t'u shfaqur këtu. Po shfaqet një pamje paraprake.",
+      "fullOutputUnavailable": "Rezultati i plotë nuk është më i disponueshëm. Po shfaqet një pamje paraprake.",
+      "fullOutputError": "Nuk u ngarkua rezultati i plotë. Po shfaqet një pamje paraprake."
     },
     "messageErrorBoundary": {
       "failedToRender": "Nuk u shfaq përmbajtja."

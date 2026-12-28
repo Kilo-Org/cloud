@@ -2614,7 +2614,11 @@
         "header": "Tit",
         "question": "Kesyon",
         "options": "Opsyon"
-      }
+      },
+      "fullOutputLoading": "N ap montre yon apèsi. N ap chaje rezilta konplè a…",
+      "fullOutputTooLarge": "Rezilta konplè a twò gwo pou montre li isit la. N ap montre yon apèsi.",
+      "fullOutputUnavailable": "Rezilta konplè a pa disponib ankò. N ap montre yon apèsi.",
+      "fullOutputError": "Nou pa t ka chaje rezilta konplè a. N ap montre yon apèsi."
     },
     "messageErrorBoundary": {
       "failedToRender": "Nou pa t ka afiche kontni an."

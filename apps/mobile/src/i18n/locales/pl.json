@@ -2106,7 +2106,11 @@
         "header": "Nagłówek",
         "question": "Pytanie",
         "options": "Opcje"
-      }
+      },
+      "fullOutputLoading": "Wyświetlany jest podgląd. Wczytywanie pełnych danych wyjściowych…",
+      "fullOutputTooLarge": "Pełne dane wyjściowe są zbyt duże, aby je tutaj wyświetlić. Wyświetlany jest podgląd.",
+      "fullOutputUnavailable": "Pełne dane wyjściowe nie są już dostępne. Wyświetlany jest podgląd.",
+      "fullOutputError": "Nie udało się wczytać pełnych danych wyjściowych. Wyświetlany jest podgląd."
     },
     "messageErrorBoundary": {
       "failedToRender": "Nie udało się wyświetlić treści."

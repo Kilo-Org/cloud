@@ -2160,7 +2160,11 @@
         "header": "العنوان",
         "question": "السؤال",
         "options": "الخيارات"
-      }
+      },
+      "fullOutputLoading": "تُعرض معاينة. جارٍ تحميل المخرجات الكاملة…",
+      "fullOutputTooLarge": "المخرجات الكاملة كبيرة جدًا بحيث لا يمكن عرضها هنا. تُعرض معاينة.",
+      "fullOutputUnavailable": "لم تعد المخرجات الكاملة متاحة. تُعرض معاينة.",
+      "fullOutputError": "تعذّر تحميل المخرجات الكاملة. تُعرض معاينة."
     },
     "messageErrorBoundary": {
       "failedToRender": "تعذّر عرض المحتوى."

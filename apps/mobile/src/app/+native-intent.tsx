@@ -1,3 +1,4 @@
+/* eslint-disable max-lines -- the native-intent fixture mapping table stays in one resolver */
 import { getShareExtensionKey } from 'expo-share-intent';
 
 import { agentChatPickerFixtureRoute } from '@/lib/agent-chat-picker-fixture';
@@ -179,6 +180,14 @@ export function redirectSystemPath({
     const partDetailFixture = /(?:^|\/)dev\/part-detail-transition-fixture\/?(\?.*)?$/.exec(path);
     if (partDetailFixture) {
       return `/(auth)/part-detail-transition-fixture${partDetailFixture[1] ?? ''}`;
+    }
+    // Dev-only Part Detail full-output states
+    // (`kiloapp:///dev/part-detail-full-output-fixture/<state>`): each link
+    // opens one fixed loading, complete, too-large, unavailable or error state.
+    const partDetailFullOutputFixture =
+      /(?:^|\/)dev\/part-detail-full-output-fixture\/([a-z][a-z_-]*)\/?$/.exec(path);
+    if (partDetailFullOutputFixture) {
+      return `/(auth)/part-detail-full-output-fixture?state=${partDetailFullOutputFixture[1]}`;
     }
     if (/(?:^|\/)dev\/attachment-chip-fixture\/?(?:[?#].*)?$/.test(path)) {
       return '/(app)/attachment-chip-fixture';

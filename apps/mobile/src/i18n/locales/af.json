@@ -2614,7 +2614,11 @@
         "header": "Opskrif",
         "question": "Vraag",
         "options": "Keuses"
-      }
+      },
+      "fullOutputLoading": "Wys 'n voorskou. Die volle uitset word gelaai…",
+      "fullOutputTooLarge": "Die volle uitset is te groot om hier te wys. Wys 'n voorskou.",
+      "fullOutputUnavailable": "Die volle uitset is nie meer beskikbaar nie. Wys 'n voorskou.",
+      "fullOutputError": "Die volle uitset kon nie gelaai word nie. Wys 'n voorskou."
     },
     "messageErrorBoundary": {
       "failedToRender": "Die inhoud kon nie vertoon word nie."

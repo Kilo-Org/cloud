@@ -2614,7 +2614,11 @@
         "header": "Başlıq",
         "question": "Sual",
         "options": "Seçimlər"
-      }
+      },
+      "fullOutputLoading": "Önizləmə göstərilir. Tam çıxış yüklənir…",
+      "fullOutputTooLarge": "Tam çıxış burada göstərmək üçün çox böyükdür. Önizləmə göstərilir.",
+      "fullOutputUnavailable": "Tam çıxış artıq əlçatan deyil. Önizləmə göstərilir.",
+      "fullOutputError": "Tam çıxışı yükləmək mümkün olmadı. Önizləmə göstərilir."
     },
     "messageErrorBoundary": {
       "failedToRender": "Məzmunu göstərmək mümkün olmadı."

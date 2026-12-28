@@ -2052,7 +2052,11 @@
         "header": "Überschrift",
         "question": "Frage",
         "options": "Optionen"
-      }
+      },
+      "fullOutputLoading": "Vorschau wird angezeigt. Die vollständige Ausgabe wird geladen…",
+      "fullOutputTooLarge": "Die vollständige Ausgabe ist zu groß, um sie hier anzuzeigen. Vorschau wird angezeigt.",
+      "fullOutputUnavailable": "Die vollständige Ausgabe ist nicht mehr verfügbar. Vorschau wird angezeigt.",
+      "fullOutputError": "Die vollständige Ausgabe konnte nicht geladen werden. Vorschau wird angezeigt."
     },
     "messageErrorBoundary": {
       "failedToRender": "Der Inhalt konnte nicht angezeigt werden."

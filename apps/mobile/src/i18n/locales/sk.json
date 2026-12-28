@@ -2720,7 +2720,11 @@
         "header": "Nadpis",
         "question": "Otázka",
         "options": "Možnosti"
-      }
+      },
+      "fullOutputLoading": "Zobrazuje sa náhľad. Načítava sa úplný výstup…",
+      "fullOutputTooLarge": "Úplný výstup je príliš veľký na zobrazenie. Zobrazuje sa náhľad.",
+      "fullOutputUnavailable": "Úplný výstup už nie je dostupný. Zobrazuje sa náhľad.",
+      "fullOutputError": "Úplný výstup sa nepodarilo načítať. Zobrazuje sa náhľad."
     },
     "messageErrorBoundary": {
       "failedToRender": "Obsah sa nepodarilo zobraziť."

@@ -2614,7 +2614,11 @@
         "header": "አርዕስት",
         "question": "ጥያቄ",
         "options": "አማራጮች"
-      }
+      },
+      "fullOutputLoading": "ቅድመ እይታ በማሳየት ላይ። ሙሉውን ውጤት በመጫን ላይ…",
+      "fullOutputTooLarge": "ሙሉው ውጤት እዚህ ለማሳየት በጣም ትልቅ ነው። ቅድመ እይታ በማሳየት ላይ።",
+      "fullOutputUnavailable": "ሙሉው ውጤት ከእንግዲህ አይገኝም። ቅድመ እይታ በማሳየት ላይ።",
+      "fullOutputError": "ሙሉውን ውጤት መጫን አልተቻለም። ቅድመ እይታ በማሳየት ላይ።"
     },
     "messageErrorBoundary": {
       "failedToRender": "ይዘቱን ማሳየት አልተሳካም።"

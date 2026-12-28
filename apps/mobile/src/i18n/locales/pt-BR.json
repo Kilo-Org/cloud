@@ -2072,7 +2072,11 @@
         "header": "Cabeçalho",
         "question": "Pergunta",
         "options": "Opções"
-      }
+      },
+      "fullOutputLoading": "Mostrando uma prévia. Carregando a saída completa…",
+      "fullOutputTooLarge": "A saída completa é grande demais para ser mostrada aqui. Mostrando uma prévia.",
+      "fullOutputUnavailable": "A saída completa não está mais disponível. Mostrando uma prévia.",
+      "fullOutputError": "Não foi possível carregar a saída completa. Mostrando uma prévia."
     },
     "messageErrorBoundary": {
       "failedToRender": "Não foi possível exibir o conteúdo."

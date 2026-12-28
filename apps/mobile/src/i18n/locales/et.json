@@ -2614,7 +2614,11 @@
         "header": "Pealkiri",
         "question": "Küsimus",
         "options": "Valikud"
-      }
+      },
+      "fullOutputLoading": "Kuvatakse eelvaadet. Laaditakse kogu väljundit…",
+      "fullOutputTooLarge": "Kogu väljund on liiga suur, et siin kuvada. Kuvatakse eelvaadet.",
+      "fullOutputUnavailable": "Kogu väljund pole enam saadaval. Kuvatakse eelvaadet.",
+      "fullOutputError": "Kogu väljundit ei õnnestunud laadida. Kuvatakse eelvaadet."
     },
     "messageErrorBoundary": {
       "failedToRender": "Sisu kuvamine ebaõnnestus."

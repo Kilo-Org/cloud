@@ -2720,7 +2720,11 @@
         "header": "Título",
         "question": "Pergunta",
         "options": "Opções"
-      }
+      },
+      "fullOutputLoading": "A mostrar uma pré-visualização. A carregar a saída completa…",
+      "fullOutputTooLarge": "A saída completa é demasiado grande para ser mostrada aqui. A mostrar uma pré-visualização.",
+      "fullOutputUnavailable": "A saída completa já não está disponível. A mostrar uma pré-visualização.",
+      "fullOutputError": "Não foi possível carregar a saída completa. A mostrar uma pré-visualização."
     },
     "messageErrorBoundary": {
       "failedToRender": "Não foi possível apresentar o conteúdo."

@@ -12,7 +12,9 @@ import {
   type Ref,
   useImperativeHandle,
 } from 'react';
+import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { act, TestRenderer } from '@/test/renderer';
+import { waitFor } from '@/test/render-with-providers';
 import { beforeEach, describe, expect, it, type Mock, vi } from 'vitest';
 
 // Real block, imported before the sheet: the hoisted body-mock factory runs
@@ -21,12 +23,24 @@ import { MonoScrollBlock } from './mono-scroll-block';
 import { PartDetailSheet } from './part-detail-sheet';
 import { PartDetailSheetHost } from './part-detail-sheet-host';
 import { useOpenPartDetail } from './open-part-detail-context';
+import { i18n } from '@/i18n';
 import { setConfig } from '@/lib/tool-summary-translation/tool-summary-translation-runtime';
 
 const { requestMock, readMock, writeMock } = vi.hoisted(() => ({
   requestMock: vi.fn(),
   readMock: vi.fn(),
   writeMock: vi.fn(),
+}));
+const toolDetailQuery = vi.hoisted(() =>
+  vi.fn<(input: Record<string, unknown>) => Promise<unknown>>()
+);
+
+vi.mock('@/lib/trpc', () => ({
+  trpcClient: {
+    cloudAgentNext: {
+      getSessionToolPartDetail: { query: toolDetailQuery },
+    },
+  },
 }));
 
 vi.mock('@/lib/tool-summary-translation/tool-summary-translation-client', () => ({
@@ -40,7 +54,7 @@ vi.mock('@/lib/persist/tool-summary-translation-cache', () => ({
 }));
 
 vi.mock('@/lib/hooks/use-theme-colors', () => ({
-  useThemeColors: () => ({ background: '#000' }),
+  useThemeColors: () => ({ background: '#000', mutedForeground: '#666' }),
 }));
 const scrollMock = vi.hoisted(() => ({
   scrollToEnd: vi.fn<(params?: { animated?: boolean }) => void>(),
@@ -50,6 +64,8 @@ vi.mock('react-native', () => ({
     useImperativeHandle(props.ref, () => scrollMock, []);
     return createElement('ScrollView', { ...props, ref: undefined });
   },
+  AccessibilityInfo: { announceForAccessibility: vi.fn() },
+  ActivityIndicator: 'ActivityIndicator',
   Pressable: 'Pressable',
   View: 'View',
   Platform: { OS: 'ios' },
@@ -119,12 +135,17 @@ vi.mock('react-native-gesture-handler', () => ({
 // SegmentedControl is NOT mocked: the real control renders so its
 // radiogroup/radio semantics are under test.
 vi.mock('./tool-part-detail-body', () => ({
-  ToolPartDetailBody: ({ part }: { part: ToolPart }) => {
+  ToolPartDetailBody: (props: { part: ToolPart }) => {
+    const { part } = props;
     const input = part.state.input;
     const output = part.state.status === 'completed' ? part.state.output : undefined;
     const hasMono =
       part.tool === 'bash' ? Boolean(output) : Object.keys(input).length > 0 || Boolean(output);
-    return hasMono ? createElement(MonoScrollBlock, { key: part.id, content: LONG_LINE }) : null;
+    return createElement(
+      'ToolPartDetailBody',
+      { part },
+      hasMono ? createElement(MonoScrollBlock, { key: part.id, content: LONG_LINE }) : null
+    );
   },
 }));
 
@@ -797,6 +818,258 @@ async function settleTranslation(): Promise<void> {
     }
   });
 }
+
+const WORKSPACE_SESSION = 'workspace_00000000-0000-4000-8000-000000000001';
+const PREVIEW_MARKER = {
+  version: 1,
+  revision: 7,
+  omitted: ['output'],
+  omittedCount: 1,
+  omittedBytes: 42,
+};
+
+function makePreviewBashPart(id = 'prt_1', output = 'preview text'): ToolPart {
+  const part: ToolPart & { cloudDetail: typeof PREVIEW_MARKER } = {
+    ...makeBashPart(id, 'cat big.log', { output }),
+    sessionID: 'ses_root',
+    messageID: 'msg_1',
+    cloudDetail: PREVIEW_MARKER,
+  };
+  return part;
+}
+
+function makeCompleteBashPart(id = 'prt_1', output = 'complete text'): ToolPart {
+  return {
+    ...makeBashPart(id, 'cat big.log', { output }),
+    sessionID: 'ses_root',
+    messageID: 'msg_1',
+  };
+}
+
+type PreviewSheetOptions = {
+  visible?: boolean;
+  cloudAgentSessionId?: string | null;
+  organizationId?: string;
+};
+
+function previewSheetElement(part: Part | null, options: PreviewSheetOptions = {}): ReactElement {
+  return createElement(PartDetailSheet, {
+    visible: options.visible ?? true,
+    part,
+    cloudAgentSessionId:
+      options.cloudAgentSessionId === undefined ? WORKSPACE_SESSION : options.cloudAgentSessionId,
+    organizationId: options.organizationId,
+    onClose: vi.fn<() => void>(),
+  });
+}
+
+function createTestQueryClient(): QueryClient {
+  return new QueryClient({
+    defaultOptions: { queries: { retryDelay: 0, gcTime: Infinity, staleTime: Infinity } },
+  });
+}
+
+async function mountWithQuery(
+  element: ReactElement,
+  queryClient = createTestQueryClient()
+): Promise<{ renderer: TestRenderer.ReactTestRenderer; queryClient: QueryClient }> {
+  const ref: { current?: TestRenderer.ReactTestRenderer } = {};
+  await act(async () => {
+    await Promise.resolve();
+    ref.current = TestRenderer.create(
+      createElement(QueryClientProvider, { client: queryClient }, element)
+    );
+  });
+  if (!ref.current) {
+    throw new Error('renderer was not created');
+  }
+  return { renderer: ref.current, queryClient };
+}
+
+function hasText(root: TestRenderer.ReactTestInstance, text: string): boolean {
+  return findByType(root, 'Text').some(node => propOf(node, 'children') === text);
+}
+
+function bodyPart(renderer: TestRenderer.ReactTestRenderer): ToolPart | undefined {
+  return propOf(findByType(renderer.root, 'ToolPartDetailBody')[0], 'part') as ToolPart | undefined;
+}
+
+function bodyOutput(renderer: TestRenderer.ReactTestRenderer): string | undefined {
+  const state = bodyPart(renderer)?.state;
+  return state?.status === 'completed' ? state.output : undefined;
+}
+
+function retryButton(
+  renderer: TestRenderer.ReactTestRenderer
+): TestRenderer.ReactTestInstance | undefined {
+  return findByType(renderer.root, 'Pressable').find(
+    node => propOf(node, 'accessibilityLabel') === i18n.t('common.retry')
+  );
+}
+
+async function pressRetry(renderer: TestRenderer.ReactTestRenderer): Promise<void> {
+  const button = retryButton(renderer);
+  if (!button) {
+    throw new Error('Retry button not found');
+  }
+  await act(async () => {
+    await Promise.resolve();
+    (propOf(button, 'onPress') as () => void)();
+  });
+}
+
+describe('PartDetailSheet full tool output', () => {
+  beforeEach(() => {
+    toolDetailQuery.mockReset();
+  });
+
+  it('lazily fetches the complete call for a visible personal preview and replaces the preview', async () => {
+    const pending = Promise.withResolvers<unknown>();
+    toolDetailQuery.mockReturnValue(pending.promise);
+    const { renderer, queryClient } = await mountWithQuery(
+      previewSheetElement(makePreviewBashPart())
+    );
+
+    await waitFor(() => toolDetailQuery.mock.calls.length === 1);
+    expect(toolDetailQuery).toHaveBeenCalledWith({
+      sessionId: WORKSPACE_SESSION,
+      kiloSessionId: 'ses_root',
+      messageId: 'msg_1',
+      partId: 'prt_1',
+      callId: 'call-prt_1',
+    });
+    await waitFor(() => hasText(renderer.root, i18n.t('agentChat.partDetail.fullOutputLoading')));
+    expect(bodyOutput(renderer)).toBe('preview text');
+
+    await act(async () => {
+      pending.resolve({
+        kind: 'found',
+        source: { version: 'v1' },
+        revision: PREVIEW_MARKER.revision,
+        part: makeCompleteBashPart('prt_1', 'complete text'),
+      });
+      await Promise.resolve();
+    });
+
+    await waitFor(() => bodyOutput(renderer) === 'complete text');
+    expect(hasText(renderer.root, i18n.t('agentChat.partDetail.fullOutputLoading'))).toBe(false);
+    await unmount(renderer);
+    queryClient.clear();
+  });
+
+  it('does not fetch for closed, complete, organization, or missing-session sheets', async () => {
+    const hidden = await mountWithQuery(
+      previewSheetElement(makePreviewBashPart(), { visible: false })
+    );
+    await act(async () => {
+      await Promise.resolve();
+    });
+    expect(toolDetailQuery).not.toHaveBeenCalled();
+    await unmount(hidden.renderer);
+    hidden.queryClient.clear();
+
+    const complete = await mountWithQuery(previewSheetElement(makeCompleteBashPart()));
+    await act(async () => {
+      await Promise.resolve();
+    });
+    expect(toolDetailQuery).not.toHaveBeenCalled();
+    await unmount(complete.renderer);
+    complete.queryClient.clear();
+
+    const organization = await mountWithQuery(
+      previewSheetElement(makePreviewBashPart(), { organizationId: 'org_1' })
+    );
+    await waitFor(() =>
+      hasText(organization.renderer.root, i18n.t('agentChat.partDetail.fullOutputUnavailable'))
+    );
+    expect(toolDetailQuery).not.toHaveBeenCalled();
+    expect(bodyOutput(organization.renderer)).toBe('preview text');
+    await unmount(organization.renderer);
+    organization.queryClient.clear();
+
+    const missingSession = await mountWithQuery(
+      previewSheetElement(makePreviewBashPart(), { cloudAgentSessionId: null })
+    );
+    await waitFor(() =>
+      hasText(missingSession.renderer.root, i18n.t('agentChat.partDetail.fullOutputUnavailable'))
+    );
+    expect(toolDetailQuery).not.toHaveBeenCalled();
+    expect(bodyOutput(missingSession.renderer)).toBe('preview text');
+    await unmount(missingSession.renderer);
+    missingSession.queryClient.clear();
+  });
+
+  it.each([
+    [
+      'a too-large response',
+      { kind: 'too_large', bytes: 512 },
+      'agentChat.partDetail.fullOutputTooLarge',
+    ],
+    ['an absent stored call', { kind: 'not_found' }, 'agentChat.partDetail.fullOutputUnavailable'],
+    [
+      'a stale revision',
+      {
+        kind: 'found',
+        source: { version: 'v1' },
+        revision: PREVIEW_MARKER.revision - 1,
+        part: makeCompleteBashPart(),
+      },
+      'agentChat.partDetail.fullOutputUnavailable',
+    ],
+  ] as const)('keeps the preview for %s', async (_name, wire, copyKey) => {
+    toolDetailQuery.mockResolvedValue(wire);
+    const { renderer, queryClient } = await mountWithQuery(
+      previewSheetElement(makePreviewBashPart())
+    );
+
+    await waitFor(() => hasText(renderer.root, i18n.t(copyKey)));
+    expect(bodyOutput(renderer)).toBe('preview text');
+    expect(retryButton(renderer)).toBeUndefined();
+    await unmount(renderer);
+    queryClient.clear();
+  });
+
+  it('retries a transient failure once and lets Retry recover the full output', async () => {
+    toolDetailQuery
+      .mockRejectedValueOnce({ data: { httpStatus: 503 } })
+      .mockRejectedValueOnce({ data: { httpStatus: 503 } })
+      .mockResolvedValue({
+        kind: 'found',
+        source: { version: 'v1' },
+        revision: PREVIEW_MARKER.revision,
+        part: makeCompleteBashPart('prt_1', 'recovered text'),
+      });
+    const { renderer, queryClient } = await mountWithQuery(
+      previewSheetElement(makePreviewBashPart())
+    );
+
+    await waitFor(() => hasText(renderer.root, i18n.t('agentChat.partDetail.fullOutputError')));
+    expect(toolDetailQuery).toHaveBeenCalledTimes(2);
+    expect(bodyOutput(renderer)).toBe('preview text');
+
+    await pressRetry(renderer);
+    await waitFor(() => bodyOutput(renderer) === 'recovered text');
+    expect(toolDetailQuery).toHaveBeenCalledTimes(3);
+    await unmount(renderer);
+    queryClient.clear();
+  });
+
+  it('surfaces a terminal access error as unavailable without retrying', async () => {
+    toolDetailQuery.mockRejectedValue({ data: { code: 'FORBIDDEN' } });
+    const { renderer, queryClient } = await mountWithQuery(
+      previewSheetElement(makePreviewBashPart())
+    );
+
+    await waitFor(() =>
+      hasText(renderer.root, i18n.t('agentChat.partDetail.fullOutputUnavailable'))
+    );
+    expect(toolDetailQuery).toHaveBeenCalledTimes(1);
+    expect(retryButton(renderer)).toBeUndefined();
+    expect(bodyOutput(renderer)).toBe('preview text');
+    await unmount(renderer);
+    queryClient.clear();
+  });
+});
 
 describe('PartDetailSheet tool-summary translation gate', () => {
   beforeEach(() => {

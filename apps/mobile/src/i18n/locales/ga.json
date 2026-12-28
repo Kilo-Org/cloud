@@ -2773,7 +2773,11 @@
         "header": "Ceannteideal",
         "question": "Ceist",
         "options": "Roghanna"
-      }
+      },
+      "fullOutputLoading": "Tá réamhamharc á thaispeáint. Ag lódáil an aschuir iomláin…",
+      "fullOutputTooLarge": "Tá an t-aschur iomlán rómhór le taispeáint anseo. Tá réamhamharc á thaispeáint.",
+      "fullOutputUnavailable": "Níl an t-aschur iomlán ar fáil a thuilleadh. Tá réamhamharc á thaispeáint.",
+      "fullOutputError": "Níorbh fhéidir an t-aschur iomlán a lódáil. Tá réamhamharc á thaispeáint."
     },
     "messageErrorBoundary": {
       "failedToRender": "Níorbh fhéidir an t-ábhar a thaispeáint."

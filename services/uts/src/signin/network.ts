@@ -1,5 +1,4 @@
-import { z } from 'zod';
-import { parseIPv6 } from '@kilocode/worker-utils/client-geo';
+import { CfGeoSchema, parseIPv6 } from '@kilocode/worker-utils/client-geo';
 import { ClientAddressSchema, unmappedAddress } from '../network-address';
 import type { NetworkContext } from './store';
 
@@ -11,21 +10,11 @@ import type { NetworkContext } from './store';
  * in that address's /24, not in one IPv6 /48 that every such address would share.
  */
 
-const CfSchema = z.looseObject({
-  asn: z.number().int().positive().optional().catch(undefined),
-  country: z
-    .string()
-    .regex(/^[A-Z]{2}$/)
-    .optional()
-    .catch(undefined),
-  city: z.string().min(1).max(128).optional().catch(undefined),
-});
-
 /** At most the 512 characters a session row keeps. */
 const MAX_USER_AGENT_LENGTH = 512;
 
 export function requestNetwork(request: Request): NetworkContext {
-  const cf = CfSchema.safeParse(request.cf).data;
+  const cf = CfGeoSchema.safeParse(request.cf).data;
   const userAgent = request.headers.get('User-Agent');
   return {
     userAgent:

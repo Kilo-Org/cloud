@@ -14,8 +14,14 @@ import { z } from 'zod';
  * host, and the day domain separator retires it after a day.
  */
 
-const CfSchema = z.looseObject({ asn: z.unknown(), country: z.unknown() });
-const AsnSchema = z.number().int().positive();
+export const CfAsnSchema = z.number().int().positive();
+export const CfCountrySchema = z.string().regex(/^[A-Z]{2}$/);
+export const CfCitySchema = z.string().min(1).max(128);
+export const CfGeoSchema = z.looseObject({
+  asn: CfAsnSchema.optional().catch(undefined),
+  country: CfCountrySchema.optional().catch(undefined),
+  city: CfCitySchema.optional().catch(undefined),
+});
 
 export type ClientGeoRequest = {
   readonly headers: { get(name: string): string | null };
@@ -44,7 +50,6 @@ export type ClientGeoOptions = {
 
 const OCTET = '(?:25[0-5]|2[0-4]\\d|1\\d\\d|[1-9]?\\d)';
 const IPV4 = new RegExp(`^(${OCTET})\\.(${OCTET})\\.(${OCTET})\\.(${OCTET})$`);
-const COUNTRY = /^[A-Z]{2}$/;
 const HASH_HEX_LENGTH = 16;
 const HASH_BYTES = HASH_HEX_LENGTH / 2;
 const HASH_DOMAIN = 'client-geo:v1';
@@ -53,13 +58,12 @@ export async function clientGeoContext(
   request: ClientGeoRequest,
   options: ClientGeoOptions = {}
 ): Promise<ClientGeoContext> {
-  // The two edge fields are parsed independently: a malformed ASN must not discard a valid country.
-  const cf = CfSchema.safeParse(request.cf).data;
+  // Each edge field is parsed independently: a malformed sibling is dropped instead of the rest.
+  const cf = CfGeoSchema.safeParse(request.cf).data;
   const network = networkIdentity(request.headers.get('cf-connecting-ip'));
-  const country = cf?.country;
   return {
-    cfAsn: AsnSchema.safeParse(cf?.asn).data ?? null,
-    cfCountry: typeof country === 'string' && COUNTRY.test(country) ? country : null,
+    cfAsn: cf?.asn ?? null,
+    cfCountry: cf?.country ?? null,
     clientIpHash:
       network === null || options.hashKey === undefined || options.hashKey.length === 0
         ? null

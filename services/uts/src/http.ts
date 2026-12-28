@@ -90,8 +90,7 @@ import {
 import { handleGrantsLiveRequest, identityStoreGrantsLive } from './grants/live';
 import { handleBrowserSessionRequest, isBrowserSessionPath } from './bff/routes';
 import { webClientKeys } from './bff/client-auth';
-import type { WebClientDeps } from './bff/deps';
-import { webSessionAccess } from './bff/store';
+import { type WebClientDeps, createWebClientDeps, sealKeyFromStatus } from './bff/deps';
 import { memoizeOrgsDirectory, memoizeSsoAuthority } from './sso-authority/cache';
 import { browserSessionWindows } from './bff/limits';
 import { webClientUnavailable } from './bff/responses';
@@ -389,23 +388,23 @@ function browserSessionDeps(
     sso: input => builtPorts().sso(input),
   };
   const secrets = requestSecrets(env, config, ctx);
-  return {
+  return createWebClientDeps({
+    env,
     config,
-    keys: () => webClientKeys(env),
-    sessions: webSessionAccess(connectionString, ctx, lazyPorts, {
-      personalDomainSsoMode: config.personalDomainSsoMode,
-    }),
+    connectionString,
+    ctx,
+    ports: lazyPorts,
     sign: options?.signer ?? signerAccess(env, config, ctx),
     scopes: gatedScopes(config, options?.scopes ?? utsScopeEntry),
     publish: feedPublisher(env, config, ctx),
     sealKey: async () => {
       const { emailHashKey } = signInConfigFor(env, await secrets(), config);
-      if (emailHashKey.status === 'on') return { status: 'on', key: emailHashKey.hashKey };
-      return emailHashKey.status === 'unavailable' ? { status: 'unavailable' } : undefined;
+      return sealKeyFromStatus(
+        emailHashKey.status,
+        emailHashKey.status === 'on' ? emailHashKey.hashKey : undefined
+      );
     },
-    windows: browserSessionWindows,
-    now: Date.now,
-  };
+  });
 }
 
 /** One lookup answer, or the retryable 503 the unprovisioned PAT store answers. */

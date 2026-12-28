@@ -2,7 +2,7 @@
 // handlers, with only the Durable Object, the database and the logger replaced.
 jest.mock('cloudflare:workers', () => ({ DurableObject: class {} }), { virtual: true });
 jest.mock('./util/logger', () => ({
-  logger: { info: jest.fn(), warn: jest.fn(), error: jest.fn() },
+  logger: { info: jest.fn(), warn: jest.fn(), error: jest.fn(), setTags: jest.fn() },
 }));
 
 const trackAttribution = jest.fn();

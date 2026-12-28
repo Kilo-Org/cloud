@@ -8,6 +8,7 @@ import {
   type AttributionTarget,
 } from './dos/AttributionTracker.do';
 import { logger } from './util/logger';
+import { parseTraceContext, traceLogFields, type TraceContext } from './trace';
 import { resError, resSuccess } from '@kilocode/worker-utils';
 import {
   attributionProtectedResourceMetadata,
@@ -61,12 +62,22 @@ export type HonoContext = {
     // The UTS contract of the route, named before the bearer middleware runs. A route without one
     // is served by the legacy credential only.
     uts_route?: AttributionUserRoute;
+    // The inbound request's validated W3C trace context, when present.
+    trace_context?: TraceContext;
   };
 };
 
 const app = new Hono<HonoContext>();
 
 app.use('*', useWorkersLogger('ai-attribution'));
+app.use('*', async (c, next) => {
+  const traceContext = parseTraceContext(c.req.raw.headers);
+  if (traceContext) {
+    logger.setTags(traceLogFields(traceContext));
+    c.set('trace_context', traceContext);
+  }
+  await next();
+});
 
 app.get('/health', c => {
   return c.json({
@@ -378,6 +389,7 @@ app.onError((err, c) => {
   logger.error('Unhandled error', {
     error: err.message,
     stack: err.stack,
+    ...traceLogFields(c.get('trace_context')),
   });
   return c.json({ success: false, error: 'Internal server error' }, 500);
 });

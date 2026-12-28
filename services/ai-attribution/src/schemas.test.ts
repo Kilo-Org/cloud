@@ -9,7 +9,7 @@ jest.mock('cloudflare:workers', () => ({ DurableObject: class {} }), {
 import { stsBinding } from './test-support/sts';
 
 jest.mock('./util/logger', () => ({
-  logger: { info: jest.fn(), warn: jest.fn(), error: jest.fn() },
+  logger: { info: jest.fn(), warn: jest.fn(), error: jest.fn(), setTags: jest.fn() },
 }));
 
 const trackAttribution = jest.fn();

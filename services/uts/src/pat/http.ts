@@ -1,4 +1,5 @@
 import { STS_UTS_BOT_KEY_LOOKUP, STS_UTS_PAT_LOOKUP } from '@kilocode/sts-contracts';
+import { PAT_LOOKUP_TIMEOUT_MS } from '@kilocode/verify';
 import {
   KILO_GATEWAY_AUDIENCE,
   KILO_GATEWAY_INFERENCE_SCOPE,
@@ -36,8 +37,8 @@ export const SANDBOX_V1_PAT_TARGET = {
 } as const;
 
 const MAX_BODY_BYTES = 128;
-// Leave time for the response before the verifier's own five-second lookup deadline.
-const DEADLINE_MS = 4500;
+// Leave time for the response before the verifier's own lookup deadline.
+const DEADLINE_MS = PAT_LOOKUP_TIMEOUT_MS - 500;
 
 /**
  * One lookup answer, whichever credential kind asked: a live record, a miss, or the two retryable

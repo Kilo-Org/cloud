@@ -3,6 +3,7 @@ import {
   type UtsBotKeyLookupResult,
   type UtsPatLookupResult,
 } from '@kilocode/uts-contracts';
+import { PAT_LOOKUP_TIMEOUT_MS } from '@kilocode/verify';
 import { z } from 'zod';
 import {
   type IdentityStore,
@@ -117,7 +118,7 @@ export type BotKeyLookupStore = (
  * it destroys the socket, and `pg-cloudflare` ends a socket by first writing to it, which waits
  * for a connect that never completes. So the deadline races the whole lookup instead.
  */
-export const PAT_LOOKUP_DEADLINE_MS = 5 * 1000;
+export const PAT_LOOKUP_DEADLINE_MS = PAT_LOOKUP_TIMEOUT_MS;
 /**
  * Upper bound on a direct (non-`waitUntil`) observe-mode personal-domain SSO probe, so slow or
  * throwing Web/replica responses can never exhaust `PAT_LOOKUP_DEADLINE_MS` or return 503.

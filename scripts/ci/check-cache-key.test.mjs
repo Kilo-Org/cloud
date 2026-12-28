@@ -991,7 +991,11 @@ console.log(JSON.stringify(out));
   repo.write('packages/peer/src/shared.ts', 'export const peer = 2;\n');
   repo.commit('peer change');
   const after = runParity();
-  assert.equal(after['reader#'].alone.cacheable, true, 'reader stays cacheable after the peer change');
+  assert.equal(
+    after['reader#'].alone.cacheable,
+    true,
+    'reader stays cacheable after the peer change'
+  );
   assert.notEqual(after['reader#'].alone.key, before['reader#'].alone.key);
   assert.deepEqual(after['reader#'].shared, after['reader#'].alone);
 });

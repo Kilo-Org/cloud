@@ -62,7 +62,7 @@ vars:
     targets:
       - github:repo
   CI_DEPLOY_GATE:
-    description: Full-inventory deploy gate mode for CI selection ('off' disables; 'shadow' computes and prints the full inventory only; 'enforce' and 'hold' are reserved).
+    description: Full-inventory deploy gate mode for CI selection ('off' disables; 'shadow' and 'hold' compute and print the full inventory only; 'enforce' runs the full inventory on every main push and gates production migrations on its verdict).
     production: 'shadow'
     targets:
       - github:repo

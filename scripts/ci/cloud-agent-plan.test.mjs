@@ -527,12 +527,12 @@ test('Cloud Agent planner command line rejects unknown event and missing next-ch
   }
 });
 
-test('Cloud Agent planner command line returns the full plan for --full on schedule only', () => {
+test('Cloud Agent planner command line returns the full plan for --full and still rejects schedule', () => {
   const result = spawnSync(process.execPath, [plannerScript, '--full'], {
     input: '{}',
     encoding: 'utf8',
     env: cliEnv({
-      GITHUB_EVENT_NAME: 'schedule',
+      GITHUB_EVENT_NAME: 'push',
       CLOUD_AGENT_OWN: 'false',
       CLOUD_AGENT_NEXT_CHANGED: 'false',
       CLOUD_AGENT_TARGETED_PARTS: '["unit-targeted"]',
@@ -555,7 +555,7 @@ test('Cloud Agent planner command line returns the full plan for --full on sched
   const unsupported = spawnSync(process.execPath, [plannerScript, '--full'], {
     input: '{}',
     encoding: 'utf8',
-    env: cliEnv({ GITHUB_EVENT_NAME: 'workflow_dispatch' }),
+    env: cliEnv({ GITHUB_EVENT_NAME: 'schedule' }),
   });
   assert.notEqual(unsupported.status, 0);
   assert.match(unsupported.stderr, /GITHUB_EVENT_NAME/);
@@ -616,12 +616,6 @@ test('Cloud Agent planner step env and stdin select parts end to end', () => {
     }
     if (/^\$\{\{\s*steps\.pr_labels\.outputs\.labels\s*\}\}$/.test(expression)) {
       return JSON.stringify(labels);
-    }
-    if (
-      expression ===
-      "${{ inputs.force_full && github.event_name == 'schedule' && github.ref == 'refs/heads/main' && github.repository == 'Kilo-Org/cloud' && github.workflow_ref == 'Kilo-Org/cloud/.github/workflows/ci-full-shadow.yml@refs/heads/main' && github.run_attempt == '1' }}"
-    ) {
-      return 'false';
     }
     throw new Error(`unsupported planner env expression: ${expression}`);
   };

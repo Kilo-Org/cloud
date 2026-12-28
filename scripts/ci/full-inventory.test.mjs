@@ -47,12 +47,25 @@ test('deploy gate mode rejects an invalid value', () => {
   assert.throws(() => resolveDeployGateMode('enabled'), /CI_DEPLOY_GATE="enabled" is invalid/);
 });
 
-test('deploy gate mode rejects enforce as unimplemented permission', () => {
-  assert.throws(() => resolveDeployGateMode('enforce'), /grants no permission/);
+test('deploy gate mode accepts enforce and hold', () => {
+  assert.equal(resolveDeployGateMode('enforce'), 'enforce');
+  assert.equal(resolveDeployGateMode('hold'), 'hold');
 });
 
-test('deploy gate mode rejects hold as unimplemented permission', () => {
-  assert.throws(() => resolveDeployGateMode('hold'), /grants no permission/);
+test('only the enforcing gate can request the full mode', () => {
+  const run = env => runFullInventory({ env, stdout: { write() {} }, workspaceRows: fakeRows });
+  for (const mode of ['off', 'shadow', 'hold']) {
+    assert.throws(
+      () => run({ CI_DEPLOY_GATE: mode, FORCE_FULL: 'true' }),
+      /requires CI_DEPLOY_GATE=enforce/
+    );
+  }
+  assert.throws(
+    () => run({ CI_DEPLOY_GATE: 'enforce', FORCE_FULL: 'true' }),
+    /differs from the full inventory/,
+    'a selection that was never published is drift'
+  );
+  assert.ok(run({ CI_DEPLOY_GATE: 'enforce', FORCE_FULL: 'false' }), 'other runs only record');
 });
 
 test('deploy gate parser treats OFF as off and rejects SHADOW', () => {

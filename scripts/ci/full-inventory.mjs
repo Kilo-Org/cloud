@@ -15,12 +15,7 @@ export const DEPLOY_GATE_VALUES = ['off', 'shadow', 'enforce', 'hold'];
 export function resolveDeployGateMode(value) {
   const mode = (value ?? '').trim();
   if (mode === '' || mode.toLowerCase() === 'off') return 'off';
-  if (mode === 'shadow') return 'shadow';
-  if (mode === 'enforce' || mode === 'hold') {
-    throw new Error(
-      `CI_DEPLOY_GATE=${mode} is recognized but not implemented yet; it grants no permission`
-    );
-  }
+  if (DEPLOY_GATE_VALUES.includes(mode)) return mode;
   throw new Error(
     `CI_DEPLOY_GATE=${JSON.stringify(value ?? '')} is invalid; expected one of ${DEPLOY_GATE_VALUES.join(', ')}`
   );
@@ -264,7 +259,12 @@ export const JOB_EXCLUSIONS = {
   typecheck: 'fan-in aggregate over the typecheck family',
   lint: 'fan-in aggregate over the lint family',
   'uts-migrations':
-    'production migration that runs only on main pushes; later slices gate the migration receipt separately from test selection',
+    'production migration that runs only on main pushes while the deploy gate does not enforce',
+  'uts-migrations-gated': 'production migration of the full mode; it runs only after the verdict',
+  'mobile-full': 'calls kilo-app-ci.yml, whose jobs the mobile family names',
+  'extension-full': 'calls extension-ci.yml, whose jobs the extension family names',
+  'full-tests': 'the verdict over every other family; it runs no checks of its own',
+  'deploy-gate': 'fan-in over the verdict and the production migration',
 };
 
 export function workflowCoverageProblems({
@@ -442,6 +442,74 @@ export function missingObligations(inventory, { workspaceIdentities = null } = {
   return missing;
 }
 
+// Compare what the `changes` job published with the independently computed
+// inventory. The workspace matrix rows already carry their suite, so they are
+// named here and never expanded a second time.
+export function selectionProblems(inventory, env) {
+  const problems = [];
+  const json = name => {
+    try {
+      return JSON.parse(env[name] ?? '');
+    } catch {
+      problems.push(`${name} is not valid JSON`);
+      return null;
+    }
+  };
+  const filters = json('SELECTED_FILTERS') ?? {};
+  const affected = json('SELECTED_AFFECTED') ?? {};
+  const typecheck = json('SELECTED_TYPECHECK') ?? [];
+  const lint = json('SELECTED_LINT') ?? [];
+  const db = json('SELECTED_DB_SUITES') ?? [];
+  const agentRows = json('SELECTED_AGENT_ROWS') ?? [];
+  const workspaces = json('SELECTED_WORKSPACES') ?? [];
+  const compare = (family, expected, actual) => {
+    const seen = new Set();
+    for (const id of actual) {
+      if (seen.has(id)) problems.push(`${family}:${id} is selected twice`);
+      seen.add(id);
+      if (!expected.includes(id)) problems.push(`${family}:${id} is not in the inventory`);
+    }
+    for (const id of expected) {
+      if (!seen.has(id)) problems.push(`${family}:${id} is not selected`);
+    }
+  };
+  if (affected.full !== true) problems.push('the affected selection is not full');
+  if (filters.web_test_mode !== 'full') problems.push('the web selection is not full');
+  const { families } = inventory;
+  compare('typecheck', families.typecheck, typecheck);
+  compare('lint', families.lint, lint);
+  compare('db', families.db, db);
+  compare('uts', families.uts, parseJsonList(filters.uts_postgres_suites));
+  compare(
+    'web',
+    families.web,
+    parseJsonList(filters.web_test_shards).map(shard => `web-shard-${shard}`)
+  );
+  compare('cloud-agent', inventory.cloudAgentRows, agentRows);
+  compare(
+    'filters',
+    families.filters,
+    Object.keys(loadFilters()).filter(name => filters[name] === 'true')
+  );
+  compare(
+    'workspaces',
+    families.workspaces,
+    workspaces.map(row => (row.suite ? `${row.name}#${row.suite}` : row.name))
+  );
+  if (affected.full === true) {
+    compare(
+      'dedicated',
+      families.dedicated,
+      dedicatedChecks({
+        affected,
+        filters,
+        groups: { typecheck_groups: typecheck, lint_groups: lint },
+      })
+    );
+  }
+  return problems;
+}
+
 export function formatInventoryRecord(inventory, { mode, durationMs, ownershipProblems = [] }) {
   return `full-inventory ${JSON.stringify({
     mode,
@@ -470,6 +538,10 @@ export function runFullInventory({
   inventory: givenInventory,
 } = {}) {
   const mode = resolveDeployGateMode(env.CI_DEPLOY_GATE);
+  const full = env.FORCE_FULL === 'true';
+  if (full && mode !== 'enforce') {
+    throw new Error(`the full mode requires CI_DEPLOY_GATE=enforce; got ${mode}`);
+  }
   if (mode === 'off') return null;
   const started = performance.now();
   const base = env.BASE_SHA ?? '';
@@ -497,6 +569,12 @@ export function runFullInventory({
   }
   if (duplicates.length > 0) {
     failures.push(`full inventory has duplicate ownership: ${duplicates.join(', ')}`);
+  }
+  if (full) {
+    const drift = selectionProblems(inventory, env);
+    if (drift.length > 0) {
+      failures.push(`the selection differs from the full inventory: ${drift.join(', ')}`);
+    }
   }
   if (failures.length > 0) throw new Error(failures.join('; '));
   return inventory;

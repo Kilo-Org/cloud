@@ -279,10 +279,7 @@ if (isMainModule(import.meta.url, process.argv[1]) && process.argv[2] === '--val
       process.env.CLOUD_AGENT_NEXT_CHANGED
     );
     const eventName = process.env.GITHUB_EVENT_NAME;
-    if (
-      typeof eventName !== 'string' ||
-      (!SUPPORTED_EVENTS.has(eventName) && !(full && eventName === 'schedule'))
-    ) {
+    if (typeof eventName !== 'string' || !SUPPORTED_EVENTS.has(eventName)) {
       throw new Error(
         `GITHUB_EVENT_NAME must be one of "pull_request", "merge_group", or "push"; got ${
           eventName === undefined ? 'absent' : JSON.stringify(eventName)

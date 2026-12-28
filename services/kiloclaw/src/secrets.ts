@@ -32,13 +32,23 @@ export async function readRequestSigner(
   try {
     return await readNextAuthSecret(env, ctx);
   } catch (error) {
-    console.warn('[auth] Signer temporarily unavailable', {
+    const retryable = error instanceof SecretUnavailableError ? error.retryable : false;
+    console.warn(retryable ? '[auth] Signer temporarily unavailable' : '[auth] Signer unavailable', {
       name: error instanceof Error ? error.name : 'UnknownError',
       code: error instanceof SecretUnavailableError ? error.code : undefined,
+      retryable,
     });
+    const headers: Record<string, string> = { 'cache-control': 'no-store' };
+    if (retryable) {
+      const retryAfter =
+        error instanceof SecretUnavailableError && error.retryAfterSeconds !== undefined
+          ? String(error.retryAfterSeconds)
+          : '5';
+      headers['retry-after'] = retryAfter;
+    }
     return Response.json(
-      { error: 'Signer is temporarily unavailable' },
-      { status: 503, headers: { 'cache-control': 'no-store', 'retry-after': '5' } }
+      { error: retryable ? 'Signer is temporarily unavailable' : 'Signer is unavailable' },
+      { status: 503, headers }
     );
   }
 }

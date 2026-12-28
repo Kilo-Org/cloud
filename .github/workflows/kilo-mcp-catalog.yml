@@ -489,7 +489,7 @@ jobs:
     timeout-minutes: 20
     permissions:
       contents: read
-    # Same-run handoff to the required catalog-merge check.
+    # Same-run handoff to catalog-verify.
     outputs:
       catalog: ${{ needs.catalog-detect.outputs.catalog }}
       artifact: ${{ steps.package.outputs.artifact }}

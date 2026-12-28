@@ -3266,14 +3266,17 @@ do not remove ledger rows or run unreviewed down SQL.
 #### Production migrations from CI
 
 The workflow `UTS production migrations` (`.github/workflows/uts-production-migrations.yml`)
-applies pending migrations on each push to `main` except under `hold`. A failed apply fails CI.
+applies pending migrations on pushes to `main` except under `hold`. Under `enforce`, migrations
+start only after a complete green verdict from the same CI attempt. A failed apply fails CI.
 During a hold, automatic migrations do not run. CI can be green without a successful
 `uts-migrations / migrate` job, and UTS Workers refuse that commit without this receipt.
 
 To leave a hold, pause scheduled production deploys (`DEPLOY_RECONCILER_PAUSED=true`)
-before changing `CI_DEPLOY_GATE`. Select **Re-run all jobs** on the tip of `main` or land a new
-push. Check that CI is green and `uts-migrations / migrate` succeeded for that commit before
-resuming scheduled deploys.
+before changing `CI_DEPLOY_GATE`. Also set `DEPLOY_RECONCILER_PAUSED` and `CI_DEPLOY_GATE` in
+`config/env/github.yaml` so the next variable sync cannot undo the pause or restore the old mode.
+Select **Re-run all jobs** on the tip of `main` or land a new push. Check that CI is green and
+`uts-migrations / migrate` succeeded for that commit before clearing the pause in both the
+repository settings and the manifest.
 
 - `mode: status` prints each migration on the checkout as `applied <name>` or `pending <name>`,
   read-only.

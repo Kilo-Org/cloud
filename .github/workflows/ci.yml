@@ -3366,9 +3366,10 @@ jobs:
           docker rm -f ssh-core-password ssh-core-twofactor ssh-core-silent ssh-core-http ssh-core-bastion ssh-core-target || true
           docker network rm ssh-core-net || true
 
-  # Every push to main runs UTS migrations except under hold. A held commit
-  # can have green CI without a migration receipt. Before resuming deploys,
-  # rerun all jobs on the tip or land another push with migrations enabled.
+  # Main pushes run UTS migrations except under hold. Under enforce, only a
+  # complete green verdict from the same attempt allows migrations to start.
+  # A held commit can have green CI without a migration receipt. Before resuming
+  # deploys, rerun all jobs on the tip or land a push with migrations enabled.
   # The called workflow binds the environment and issues the lease.
   uts-migrations:
     if: github.repository == 'Kilo-Org/cloud' && github.ref == 'refs/heads/main' && (vars.CI_DEPLOY_GATE == '' || vars.CI_DEPLOY_GATE == 'off' || vars.CI_DEPLOY_GATE == 'shadow')

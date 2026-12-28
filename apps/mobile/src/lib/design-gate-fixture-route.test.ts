@@ -13,7 +13,7 @@ describe('designGateFixtureRoute', () => {
   );
 
   it('routes the organization setup fixture states', () => {
-    for (const state of ['loading', 'error', 'empty', 'in-progress', 'complete']) {
+    for (const state of ['loading', 'error', 'empty', 'in-progress', 'complete', 'summary-error']) {
       expect(designGateFixtureRoute(`/dev/organization-setup-fixture/${state}`)).toBe(
         `/(auth)/organization-setup-fixture?state=${state}`
       );

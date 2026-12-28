@@ -1,5 +1,5 @@
 /* eslint-disable max-lines -- The setup screen owns the four checklist states, the progress readout, the completion summary and the data wrapper on one screen. */
-import { useMutation, useQuery } from '@tanstack/react-query';
+import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { type Href, useRouter } from 'expo-router';
 import { useTranslation } from 'react-i18next';
 import { View } from 'react-native';
@@ -38,6 +38,7 @@ import { Skeleton } from '@/components/ui/skeleton';
 import { Text } from '@/components/ui/text';
 import { announcingToast } from '@/lib/a11y/announcing-toast';
 import { NEUTRAL_TINT, toneColor } from '@/lib/agent-color';
+import { settleReviewerWrite } from '@/lib/hooks/reviewer-settled-refresh';
 import { isMoneyRole, useOrgBoundary } from '@/lib/hooks/use-organization-queries';
 import { useRouteForegroundRefresh } from '@/lib/hooks/use-route-foreground-refresh';
 import { useThemeColors } from '@/lib/hooks/use-theme-colors';
@@ -61,6 +62,7 @@ type OrganizationSetupViewProps = Readonly<{
   isLoading: boolean;
   isError: boolean;
   summaryLoading: boolean;
+  summaryError: boolean;
   codeReviewerPending: boolean;
   onRetry: () => void;
   onStepAction: (action: OrganizationSetupAction, href: Href | null) => void;
@@ -70,9 +72,25 @@ type OrganizationSetupViewProps = Readonly<{
 function CompletionCreditsNote({
   loading,
   note,
-}: Readonly<{ loading: boolean; note: string | null }>) {
+  error,
+  onRetry,
+}: Readonly<{ loading: boolean; note: string | null; error: boolean; onRetry: () => void }>) {
+  const { t } = useTranslation();
   if (loading) {
     return <Skeleton className="h-4 w-56 rounded bg-muted-soft" />;
+  }
+  if (error) {
+    return (
+      <View className="flex-row items-center gap-3">
+        <Text variant="muted">{t('common.somethingWentWrong')}</Text>
+        <StateAction
+          label={t('common.retry')}
+          icon={RefreshCw}
+          onPress={onRetry}
+          emphasis="quiet"
+        />
+      </View>
+    );
   }
   if (note == null) {
     return null;
@@ -117,6 +135,7 @@ export function OrganizationSetupView({
   isLoading,
   isError,
   summaryLoading,
+  summaryError,
   codeReviewerPending,
   onRetry,
   onStepAction,
@@ -206,7 +225,12 @@ export function OrganizationSetupView({
               <Text variant="heading">{completion.title}</Text>
             </View>
             <Text variant="muted">{completion.description}</Text>
-            <CompletionCreditsNote loading={summaryLoading} note={completion.creditsNote} />
+            <CompletionCreditsNote
+              loading={summaryLoading}
+              note={completion.creditsNote}
+              error={summaryError}
+              onRetry={onRetry}
+            />
             <Button
               accessibilityLabel={completion.openOrganizationLabel}
               onPress={() => {
@@ -262,6 +286,7 @@ export function OrganizationSetupView({
 function useOrganizationSetup(organizationId: string | null, enabled: boolean) {
   const trpc = useTRPC();
   const { t } = useTranslation();
+  const queryClient = useQueryClient();
   const checklistQuery = useQuery(
     trpc.organizations.getOnboardingChecklist.queryOptions(
       { organizationId: organizationId ?? '' },
@@ -293,17 +318,28 @@ function useOrganizationSetup(organizationId: string | null, enabled: boolean) {
   const toggleReviewer = useMutation(
     trpc.organizations.reviewAgent.toggleReviewAgent.mutationOptions({
       ...MUTATE_WHILE_OFFLINE,
-      onSuccess: () => {
+      onSuccess: result => {
+        if (!result.success) {
+          announcingToast.error(t('codeReviewer.updateFailed'));
+          return;
+        }
         void checklistQuery.refetch();
         void summaryQuery.refetch();
         announcingToast.success(t('organization.setup.codeReviewerEnabled'));
       },
       onError: error => {
-        announcingToast.error(organizationErrorMessage(error));
+        announcingToast.error(organizationErrorMessage(error, true, 'absent'));
+      },
+      onSettled: async (_data, _error, variables) => {
+        const reviewConfigKey = trpc.organizations.reviewAgent.getReviewConfig.queryOptions({
+          organizationId: variables.organizationId,
+          platform: variables.platform,
+        }).queryKey;
+        await settleReviewerWrite(queryClient, variables.organizationId, reviewConfigKey);
       },
     })
   );
-  return { checklistQuery, summaryQuery, toggleReviewer };
+  return { checklistQuery, summaryQuery, toggleReviewer, refresh };
 }
 
 type OrganizationSetupScreenProps = Readonly<{
@@ -324,7 +360,7 @@ export function OrganizationSetupScreen({
   const { organizationId, role, org, isResolving } = useOrgBoundary(organizationIdOverride);
   const hasBillingRole = isMoneyRole(role);
   const setupEnabled = !isResolving && organizationId != null && org != null && hasBillingRole;
-  const { checklistQuery, summaryQuery, toggleReviewer } = useOrganizationSetup(
+  const { checklistQuery, summaryQuery, toggleReviewer, refresh } = useOrganizationSetup(
     organizationId,
     setupEnabled
   );
@@ -362,11 +398,12 @@ export function OrganizationSetupScreen({
       summary={summaryQuery.data}
       isLoading={checklistQuery.isPending}
       isError={checklistQuery.isError && checklistQuery.data == null}
-      summaryLoading={complete && summaryQuery.isPending}
+      summaryLoading={
+        complete && (summaryQuery.isPending || (summaryQuery.isError && summaryQuery.isFetching))
+      }
+      summaryError={complete && summaryQuery.isError && summaryQuery.data == null}
       codeReviewerPending={toggleReviewer.isPending}
-      onRetry={() => {
-        void checklistQuery.refetch();
-      }}
+      onRetry={refresh}
       onStepAction={(action, href) => {
         if (action === 'enable-code-reviewer') {
           const platform = checklist?.connectedPlatform;

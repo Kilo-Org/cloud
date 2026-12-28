@@ -17,6 +17,9 @@ const queryFns = vi.hoisted(() => ({
 
 const toggleMutationFn = vi.hoisted(() => vi.fn());
 const mutationOptionsSpy = vi.hoisted(() => vi.fn<(options: Record<string, unknown>) => void>());
+const organizationErrorMessage = vi.hoisted(() =>
+  vi.fn((value: unknown) => (value instanceof Error ? value.message : String(value)))
+);
 const route = vi.hoisted(() => ({
   push: vi.fn<(href: unknown) => void>(),
   dismissTo: vi.fn<(href: unknown) => void>(),
@@ -94,6 +97,17 @@ vi.mock('@/lib/trpc', () => ({
         }),
       },
       reviewAgent: {
+        getReviewConfig: {
+          queryOptions: (input: { organizationId: string; platform: string }) => ({
+            queryKey: [
+              'organizations',
+              'reviewAgent',
+              'getReviewConfig',
+              input.organizationId,
+              input.platform,
+            ],
+          }),
+        },
         toggleReviewAgent: {
           mutationOptions: (options: Record<string, unknown>) => {
             mutationOptionsSpy(options);
@@ -131,8 +145,7 @@ vi.mock('@/lib/hooks/use-theme-colors', () => ({
 vi.mock('@/lib/a11y/announcing-toast', () => ({ announcingToast: announced }));
 
 vi.mock('@/lib/server-error-copy', () => ({
-  organizationErrorMessage: (error: unknown) =>
-    error instanceof Error ? error.message : String(error),
+  organizationErrorMessage,
 }));
 
 vi.mock('@/lib/utils', () => ({
@@ -219,6 +232,10 @@ beforeEach(() => {
   queryFns.summary.mockReset();
   toggleMutationFn.mockReset();
   mutationOptionsSpy.mockReset();
+  organizationErrorMessage.mockReset();
+  organizationErrorMessage.mockImplementation((value: unknown) =>
+    value instanceof Error ? value.message : String(value)
+  );
   route.push.mockReset();
   route.dismissTo.mockReset();
   announced.success.mockReset();
@@ -295,7 +312,8 @@ describe('OrganizationSetupScreen', () => {
       return Promise.resolve({ success: true });
     });
 
-    const { renderer, unmount } = await mount();
+    const { renderer, unmount, queryClient } = await mount();
+    const invalidateSpy = vi.spyOn(queryClient, 'invalidateQueries');
     await waitFor(() => renderer.root.findAllByType('RowFrame').length === 3);
 
     const codeReviewer = rowWithTestID(renderer, 'organization-setup-step-code-reviewer');
@@ -316,6 +334,20 @@ describe('OrganizationSetupScreen', () => {
     await waitFor(() => texts(renderer).includes(i18n.t('organization.setup.completion.title')));
     expect(announced.success).toHaveBeenCalledWith(
       i18n.t('organization.setup.codeReviewerEnabled')
+    );
+    await waitFor(() =>
+      invalidateSpy.mock.calls.some(
+        ([options]) =>
+          JSON.stringify((options as { queryKey?: unknown }).queryKey) ===
+          JSON.stringify(['organizations', 'reviewAgent', 'getReviewConfig', 'org-1', 'github'])
+      )
+    );
+    await waitFor(() =>
+      invalidateSpy.mock.calls.some(
+        ([options]) =>
+          JSON.stringify((options as { queryKey?: unknown }).queryKey) ===
+          JSON.stringify(['organizations.auditLogs.list', 'org-1'])
+      )
     );
     unmount();
   });
@@ -391,6 +423,69 @@ describe('OrganizationSetupScreen', () => {
     expect(renderer.root.findAllByType('PermissionDenied')).toHaveLength(1);
     expect(queryFns.checklist).not.toHaveBeenCalled();
     expect(renderer.root.findAllByType('RowFrame')).toHaveLength(0);
+    unmount();
+  });
+
+  it('surfaces a completion-summary failure and retries both reads', async () => {
+    queryFns.checklist.mockResolvedValue(COMPLETE_CHECKLIST);
+    queryFns.summary.mockRejectedValue(new Error('summary failed'));
+
+    const { renderer, unmount } = await mount();
+    await waitFor(() => texts(renderer).includes(i18n.t('common.somethingWentWrong')));
+    expect(renderer.root.findAllByType('StateAction')).toHaveLength(1);
+
+    queryFns.checklist.mockClear();
+    queryFns.summary.mockClear();
+    const retry = renderer.root.findAllByType('StateAction')[0];
+    const retryOnPress = retry?.props.onPress as (() => void) | undefined;
+    await act(() => {
+      retryOnPress?.();
+    });
+    await waitFor(
+      () => queryFns.checklist.mock.calls.length > 0 && queryFns.summary.mock.calls.length > 0
+    );
+    unmount();
+  });
+
+  it('does not announce success when the reviewer toggle resolves unsuccessful', async () => {
+    queryFns.checklist.mockResolvedValue(IN_PROGRESS_CHECKLIST);
+    toggleMutationFn.mockResolvedValue({ success: false });
+
+    const { renderer, unmount } = await mount();
+    await waitFor(() => renderer.root.findAllByType('RowFrame').length === 3);
+
+    const codeReviewer = rowWithTestID(renderer, 'organization-setup-step-code-reviewer');
+    const codeReviewerOnPress = codeReviewer?.props.onPress as (() => void) | undefined;
+    await act(() => {
+      codeReviewerOnPress?.();
+    });
+
+    await waitFor(() => toggleMutationFn.mock.calls.length === 1);
+    await waitFor(() =>
+      (announced.error as ReturnType<typeof vi.fn>).mock.calls.some(
+        ([message]) => message === i18n.t('codeReviewer.updateFailed')
+      )
+    );
+    expect(announced.success).not.toHaveBeenCalled();
+    unmount();
+  });
+
+  it('uses billing-role copy without a billing step on mutation errors', async () => {
+    queryFns.checklist.mockResolvedValue(IN_PROGRESS_CHECKLIST);
+    const failure = new Error('failed');
+    toggleMutationFn.mockRejectedValue(failure);
+
+    const { renderer, unmount } = await mount();
+    await waitFor(() => renderer.root.findAllByType('RowFrame').length === 3);
+
+    const codeReviewer = rowWithTestID(renderer, 'organization-setup-step-code-reviewer');
+    const codeReviewerOnPress = codeReviewer?.props.onPress as (() => void) | undefined;
+    await act(() => {
+      codeReviewerOnPress?.();
+    });
+
+    await waitFor(() => announced.error.mock.calls.length > 0);
+    expect(organizationErrorMessage).toHaveBeenCalledWith(failure, true, 'absent');
     unmount();
   });
 

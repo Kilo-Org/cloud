@@ -7,10 +7,10 @@ import {
 
 /**
  * Development-only route for the design gate: the organization setup checklist
- * in its loading, error, empty, in-progress and complete states. The development
- * fixture path in `src/lib/design-gate-fixture-route.ts` maps to it, and a
- * release build refuses the path outright so the fixture is never reachable
- * while signed out.
+ * in its loading, error, empty, in-progress, complete and summary-error states.
+ * The development fixture path in `src/lib/design-gate-fixture-route.ts` maps to
+ * it, and a release build refuses the path outright so the fixture is never
+ * reachable while signed out.
  */
 export default function OrganizationSetupFixtureRoute() {
   const { state } = useLocalSearchParams<{ state?: string }>();

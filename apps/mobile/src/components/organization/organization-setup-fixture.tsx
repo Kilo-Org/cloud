@@ -5,7 +5,14 @@ import {
 } from '@/components/organization/organization-setup-model';
 import { OrganizationSetupView } from '@/components/organization/organization-setup-screen';
 
-const FIXTURE_STATES = ['loading', 'error', 'empty', 'in-progress', 'complete'] as const;
+const FIXTURE_STATES = [
+  'loading',
+  'error',
+  'empty',
+  'in-progress',
+  'complete',
+  'summary-error',
+] as const;
 const FIXTURE_STEP_KEYS = [
   'source-control',
   'code-reviewer',
@@ -38,7 +45,12 @@ const COMPLETE_CHECKLIST = fixtureChecklist(
   'github'
 );
 const IN_PROGRESS_CHECKLIST = fixtureChecklist(['source-control'], 'github');
-const NOT_STARTED_CHECKLIST = fixtureChecklist([], null);
+const EMPTY_CHECKLIST: OrganizationSetupChecklist = {
+  steps: [],
+  completedCount: 0,
+  totalCount: 0,
+  connectedPlatform: null,
+};
 const COMPLETE_SUMMARY: OrganizationSetupSummary = {
   balanceMicrodollars: 5_000_000,
   recommendationsDigestEnabled: true,
@@ -51,12 +63,13 @@ function checklistForState(
 ): OrganizationSetupChecklist | undefined {
   switch (state) {
     case 'empty': {
-      return NOT_STARTED_CHECKLIST;
+      return EMPTY_CHECKLIST;
     }
     case 'in-progress': {
       return IN_PROGRESS_CHECKLIST;
     }
-    case 'complete': {
+    case 'complete':
+    case 'summary-error': {
       return COMPLETE_CHECKLIST;
     }
     case 'loading':
@@ -73,7 +86,7 @@ function checklistForState(
 /**
  * Development-only renderer for the organization setup screen. Each design-gate
  * link selects one still state (`loading`, `error`, `empty`, `in-progress`,
- * `complete`) without touching a backend.
+ * `complete`, `summary-error`) without touching a backend.
  */
 export function OrganizationSetupFixture({
   state,
@@ -87,6 +100,7 @@ export function OrganizationSetupFixture({
       isLoading={state === 'loading'}
       isError={state === 'error'}
       summaryLoading={false}
+      summaryError={state === 'summary-error'}
       codeReviewerPending={false}
       onRetry={noop}
       onStepAction={noop}

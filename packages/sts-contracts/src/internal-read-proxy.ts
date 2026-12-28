@@ -669,7 +669,7 @@ const SubjectRevokedAttrsSchema = z.strictObject({
   operationId: z.uuid(),
   maxGeneration: InternalReadProxyGenerationSchema,
   revokedCount: z.number().int().nonnegative(),
-  reason: z.enum(['admin_demoted', 'permission_revoked', 'account_deleted', 'account_blocked']),
+  reason: InternalReadProxyRevocationReasonSchema,
 });
 
 const DbOperationSchema = z.enum(INTERNAL_READ_PROXY_OPERATIONS.db);

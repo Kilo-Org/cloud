@@ -1150,7 +1150,7 @@ test('production re-verifies admission from a trusted main checkout before the m
     assert.equal(checkoutStep.with['fetch-depth'], 0);
     assert.equal(checkoutStep.with['persist-credentials'], false);
     const admission = production.jobs[jobName].steps[requireStep];
-    assert.equal(admission.uses, './.deploy-gate-trusted/.github/actions/require-deploy-gate');
+    assert.equal(admission.uses, '$/.deploy-gate-trusted/.github/actions/require-deploy-gate');
     assert.equal(admission.with.sha, '${{ needs.check-changes.outputs.target_sha }}');
   }
 });

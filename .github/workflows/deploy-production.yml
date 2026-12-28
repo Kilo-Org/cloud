@@ -116,7 +116,7 @@ jobs:
 
       - name: Require deploy gate admission
         if: ${{ vars.CI_DEPLOY_GATE != '' && vars.CI_DEPLOY_GATE != 'off' && vars.CI_DEPLOY_GATE != 'shadow' }}
-        uses: ./.deploy-gate-trusted/.github/actions/require-deploy-gate
+        uses: $/.deploy-gate-trusted/.github/actions/require-deploy-gate
         with:
           sha: ${{ needs.check-changes.outputs.target_sha }}
 
@@ -383,7 +383,7 @@ jobs:
 
       - name: Require deploy gate admission
         if: ${{ vars.CI_DEPLOY_GATE != '' && vars.CI_DEPLOY_GATE != 'off' && vars.CI_DEPLOY_GATE != 'shadow' }}
-        uses: ./.deploy-gate-trusted/.github/actions/require-deploy-gate
+        uses: $/.deploy-gate-trusted/.github/actions/require-deploy-gate
         with:
           sha: ${{ needs.check-changes.outputs.target_sha }}
 

@@ -206,10 +206,12 @@ jobs:
               fi
               echo "::notice::Deploy gate holds candidate $target_sha against the deployed baseline"
               echo "Deploy gate holds candidate \`$target_sha\`." >> "$GITHUB_STEP_SUMMARY"
-              echo "should_deploy=false" >> "$GITHUB_OUTPUT"
-              echo "github_app_relay_changed=false" >> "$GITHUB_OUTPUT"
-              echo "has_env_manifest=false" >> "$GITHUB_OUTPUT"
-              echo "github_egress_changed=false" >> "$GITHUB_OUTPUT"
+              {
+                echo "should_deploy=false"
+                echo "github_app_relay_changed=false"
+                echo "has_env_manifest=false"
+                echo "github_egress_changed=false"
+              } >> "$GITHUB_OUTPUT"
               exit 0
             fi
           fi

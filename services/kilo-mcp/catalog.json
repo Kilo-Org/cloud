@@ -10614,7 +10614,7 @@
         "cloud_agent_session_id": {
           "type": "string",
           "minLength": 1,
-          "maxLength": 255
+          "maxLength": 256
         }
       },
       "required": [
@@ -10712,7 +10712,7 @@
         "cloud_agent_session_id": {
           "type": "string",
           "minLength": 1,
-          "maxLength": 255
+          "maxLength": 256
         }
       },
       "required": [
@@ -10864,7 +10864,7 @@
         "cloud_agent_session_id": {
           "type": "string",
           "minLength": 1,
-          "maxLength": 255
+          "maxLength": 256
         }
       },
       "required": [
@@ -10969,7 +10969,7 @@
         "cloud_agent_session_id": {
           "type": "string",
           "minLength": 1,
-          "maxLength": 255
+          "maxLength": 256
         }
       },
       "required": [
@@ -11579,7 +11579,7 @@
         "cloud_agent_session_id": {
           "type": "string",
           "minLength": 1,
-          "maxLength": 255
+          "maxLength": 256
         }
       },
       "required": [
@@ -13335,8 +13335,7 @@
       "type": "object",
       "properties": {
         "cloudAgentSessionId": {
-          "type": "string",
-          "pattern": "^workspace_[\\w-]+$"
+          "type": "string"
         }
       },
       "required": [
@@ -13442,8 +13441,7 @@
       "type": "object",
       "properties": {
         "cloudAgentSessionId": {
-          "type": "string",
-          "pattern": "^workspace_[\\w-]+$"
+          "type": "string"
         }
       },
       "required": [
@@ -27622,8 +27620,7 @@
           "type": "object",
           "properties": {
             "cloudAgentSessionId": {
-              "type": "string",
-              "pattern": "^workspace_[\\w-]+$"
+              "type": "string"
             },
             "organizationId": {
               "type": "string",
@@ -27731,8 +27728,7 @@
           "type": "object",
           "properties": {
             "cloudAgentSessionId": {
-              "type": "string",
-              "pattern": "^workspace_[\\w-]+$"
+              "type": "string"
             },
             "organizationId": {
               "type": "string",

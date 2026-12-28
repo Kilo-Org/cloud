@@ -457,6 +457,7 @@ describe('callbackAuth', () => {
     const STS = mintBinding();
     const env = {
       STS,
+      STS_BROKER_CALLER_HMAC_KEY: 'synthetic-cloud-agent-next-test-broker-key',
       KILOCODE_BACKEND_BASE_URL: 'http://localhost:3000',
     };
     const target = {

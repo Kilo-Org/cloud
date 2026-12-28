@@ -1,4 +1,5 @@
 import { isBlockedAccount, type AccountBlockFields } from '@kilocode/app-shared/auth';
+import { canonicalizeEmailDomain } from '@kilocode/app-shared/organizations/sso-domain';
 import type { WorkerDb } from '@kilocode/db/client';
 import {
   blacklisted_domains,
@@ -598,10 +599,26 @@ export function canSpendPaidUsage(balance: number): boolean {
 // The longest DNS name. A longer suffix cannot be a blocked domain, so skipping it bounds the
 // lookup for an arbitrarily long address without changing which addresses match.
 const MAX_DOMAIN_LENGTH = 253;
+const DOMAIN_DOT_SEPARATORS = '.。．｡';
+
+function findNextDomainDot(value: string, fromIndex: number): number {
+  for (let index = Math.max(0, fromIndex); index < value.length; index += 1) {
+    if (DOMAIN_DOT_SEPARATORS.includes(value[index] ?? '')) return index;
+  }
+  return -1;
+}
+
+function appendCanonicalDomainSuffix(suffixes: string[], rawSuffix: string): void {
+  if (!rawSuffix) return;
+  const canonical = canonicalizeEmailDomain(rawSuffix);
+  if (canonical.length <= MAX_DOMAIN_LENGTH) suffixes.push(canonical);
+}
 
 /**
  * The label-boundary suffixes of an address's host, longest first. An address without '@' only
  * yields dotted suffixes, because the original matcher needed '@' for an exact-domain match.
+ * Suffixes are canonicalized to lowercase ASCII Punycode, and hosts longer than a DNS name are
+ * bounded at the last ASCII or Unicode dot boundary within the trailing window.
  */
 export function emailDomainSuffixes(email: string): string[] {
   const normalizedEmail = email.toLowerCase();
@@ -609,13 +626,15 @@ export function emailDomainSuffixes(email: string): string[] {
   const host = normalizedEmail.slice(at + 1);
   const minStart = Math.max(0, host.length - MAX_DOMAIN_LENGTH);
   const suffixes: string[] = [];
-  if (at !== -1 && minStart === 0 && host.length > 0) suffixes.push(host);
+  if (at !== -1 && minStart === 0 && host.length > 0) {
+    appendCanonicalDomainSuffix(suffixes, host);
+  }
   for (
-    let dot = host.indexOf('.', Math.max(0, minStart - 1));
+    let dot = findNextDomainDot(host, Math.max(0, minStart - 1));
     dot !== -1 && dot + 1 < host.length;
-    dot = host.indexOf('.', dot + 1)
+    dot = findNextDomainDot(host, dot + 1)
   ) {
-    suffixes.push(host.slice(dot + 1));
+    appendCanonicalDomainSuffix(suffixes, host.slice(dot + 1));
   }
   return suffixes;
 }
@@ -675,6 +694,6 @@ export function isEmailBlacklistedByDomain(
   blacklistedDomains: readonly string[] | undefined
 ): boolean {
   if (!blacklistedDomains?.length) return false;
-  const index = new Set(blacklistedDomains.map(domain => domain.toLowerCase()));
+  const index = new Set(blacklistedDomains.map(domain => canonicalizeEmailDomain(domain)));
   return emailDomainSuffixes(email).some(suffix => index.has(suffix));
 }

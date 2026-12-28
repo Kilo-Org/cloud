@@ -18,6 +18,10 @@ export function isValidDomain(domain: string): boolean {
 }
 
 const ASCII_SSO_DOMAIN = /^[a-z0-9.-]+$/;
+const MAX_DOMAIN_LENGTH = 253;
+const MAX_CANONICAL_DOMAIN_INPUT_LENGTH = 1024;
+const UNICODE_DOT_SEPARATOR = /[.。．｡]/;
+const WHITESPACE_REGEX = /\s/;
 
 /** Whether the string contains any non-ASCII code point. */
 export function hasNonAsciiCodePoint(value: string): boolean {
@@ -108,6 +112,44 @@ function isValidPunycodeLabel(label: string): boolean {
   return hasNonAscii;
 }
 
+function hasUnsupportedAsciiDomainCharacter(value: string): boolean {
+  for (let index = 0; index < value.length; index += 1) {
+    const code = value.charCodeAt(index);
+    if (code >= 0x80) continue;
+    const isLowerLetter = code >= 0x61 && code <= 0x7a;
+    const isDigit = code >= 0x30 && code <= 0x39;
+    if (!isLowerLetter && !isDigit && code !== 0x2d && code !== 0x2e) return true;
+  }
+  return false;
+}
+
+/**
+ * Canonicalizes a domain to its lowercase ASCII Punycode (A-label) form via WHATWG URL
+ * (UTS #46). Plain ASCII domains without Punycode labels take a fast path. Inputs that
+ * carry URL delimiters, whitespace, invalid Punycode labels, or exceed the length limit
+ * are returned lowercased and otherwise unchanged so distinct malformed strings never
+ * collide.
+ */
+export function canonicalizeEmailDomain(domain: string): string {
+  const lowered = domain.toLowerCase();
+  if (lowered.length > MAX_CANONICAL_DOMAIN_INPUT_LENGTH) return lowered;
+  if (ASCII_SSO_DOMAIN.test(lowered) && !lowered.includes('xn--')) return lowered;
+  if (
+    WHITESPACE_REGEX.test(lowered) ||
+    hasUnsupportedAsciiDomainCharacter(lowered) ||
+    !lowered.split(UNICODE_DOT_SEPARATOR).every(isValidPunycodeLabel)
+  ) {
+    return lowered;
+  }
+
+  try {
+    const hostname = new URL(`https://${lowered}`).hostname.toLowerCase();
+    return ASCII_SSO_DOMAIN.test(hostname) ? hostname : lowered;
+  } catch {
+    return lowered;
+  }
+}
+
 /**
  * Normalizes an SSO domain: trims, lowercases, and validates it, and canonicalizes
  * IDNs to their ASCII Punycode (A-label) form.
@@ -118,18 +160,12 @@ function isValidPunycodeLabel(label: string): boolean {
  */
 export function normalizeSsoDomain(domain: string): string | null {
   const lowered = domain.trim().toLowerCase();
-  if (!isValidDomain(lowered)) return null;
-  if (ASCII_SSO_DOMAIN.test(lowered) && !lowered.includes('xn--')) return lowered;
-
-  let hostname: string;
-  try {
-    hostname = new URL(`https://${lowered}`).hostname.toLowerCase();
-  } catch {
-    return null;
-  }
-  if (!isValidDomain(hostname)) return null;
-  if (!hostname.split('.').every(isValidPunycodeLabel)) return null;
-  return hostname;
+  if (lowered.length > MAX_DOMAIN_LENGTH) return null;
+  const canonical = canonicalizeEmailDomain(lowered);
+  if (!ASCII_SSO_DOMAIN.test(canonical)) return null;
+  if (!isValidDomain(canonical)) return null;
+  if (!canonical.split('.').every(isValidPunycodeLabel)) return null;
+  return canonical;
 }
 
 /**

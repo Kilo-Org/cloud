@@ -2,6 +2,7 @@ import 'server-only';
 import * as z from 'zod';
 import { captureException } from '@sentry/nextjs';
 import { asc } from 'drizzle-orm';
+import { canonicalizeEmailDomain } from '@kilocode/app-shared/organizations/sso-domain';
 import { blacklisted_domains, blacklisted_domains_settings } from '@kilocode/db/schema';
 import { createEmailDomainBlacklistCache } from '@kilocode/worker-utils/account-access';
 import { db } from '@kilocode/web-shared/lib/drizzle';
@@ -46,12 +47,14 @@ export const BlacklistDomainsInputSchema = z.object({
  */
 export function normalizeSignupTlds(values: readonly string[]): string[] {
   const normalized = values
-    .map(value =>
-      value
+    .map(value => {
+      const trimmed = value
         .trim()
         .toLowerCase()
-        .replace(/^\.+|\.+$/g, '')
-    )
+        .replace(/^[.。．｡]+|[.。．｡]+$/g, '');
+      if (!trimmed) return '';
+      return canonicalizeEmailDomain(trimmed).replace(/^[.。．｡]+|[.。．｡]+$/g, '');
+    })
     .filter(Boolean);
   return [...new Set(normalized)];
 }

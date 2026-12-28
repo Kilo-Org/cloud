@@ -24,6 +24,7 @@ import { TRPCError } from '@trpc/server';
 import { sql, count, isNotNull, desc, min, max, eq } from 'drizzle-orm';
 import * as z from 'zod';
 import { createHash } from 'node:crypto';
+import { canonicalizeEmailDomain } from '@kilocode/app-shared/organizations/sso-domain';
 import { addAdminAuditMetadata } from '@kilocode/web-shared/lib/admin/admin-action-audit';
 import { backfillBlockBlacklistedDomainsBatch } from '@/lib/abuse/block-blacklisted-domains';
 import {
@@ -105,7 +106,7 @@ export const adminBlacklistDomainsRouter = createTRPCRouter({
     .input(AdminBlacklistDomainsInputSchema)
     .mutation(async ({ input, ctx }) => {
       const normalizedDomains = [
-        ...new Set(input.domains.map(d => d.toLowerCase().trim()).filter(Boolean)),
+        ...new Set(input.domains.map(d => canonicalizeEmailDomain(d.trim())).filter(Boolean)),
       ];
 
       let saved;

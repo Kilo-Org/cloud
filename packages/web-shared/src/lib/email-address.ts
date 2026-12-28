@@ -1,3 +1,4 @@
+import { canonicalizeEmailDomain } from '@kilocode/app-shared/organizations/sso-domain';
 import { normalizeEmail as normalizeCanonicalEmail } from '@kilocode/uts-contracts';
 
 /**
@@ -18,7 +19,14 @@ function splitAtLastAt(email: string): { local: string; domain: string } | null 
  */
 export function getLowerDomainFromEmail(email: string): string | null {
   const split = splitAtLastAt(email);
-  return split?.domain.toLowerCase() || null;
+  if (!split) return null;
+  const lowered = split.domain.toLowerCase();
+  const trimmedStart = lowered.trimStart();
+  const leading = lowered.slice(0, lowered.length - trimmedStart.length);
+  const trimmed = trimmedStart.trimEnd();
+  const trailing = trimmedStart.slice(trimmed.length);
+  if (!trimmed) return lowered || null;
+  return `${leading}${canonicalizeEmailDomain(trimmed)}${trailing}`;
 }
 
 /**

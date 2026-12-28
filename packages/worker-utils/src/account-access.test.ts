@@ -175,6 +175,37 @@ describe('account access rules', () => {
     expect(isEmailBlacklistedByDomain('user@spam.com', undefined)).toBe(false);
   });
 
+  it('matches IDN, fullwidth, Unicode-dot and A-label forms identically', () => {
+    const unicodeDot = String.fromCharCode(0x3002);
+    const toFullwidth = (value: string) =>
+      [...value]
+        .map(char => String.fromCharCode(char === '.' ? 0xff0e : char.charCodeAt(0) + 0xfee0))
+        .join('');
+
+    expect(
+      isEmailBlacklistedByDomain('user@münchen.example.com', ['xn--mnchen-3ya.example.com'])
+    ).toBe(true);
+    expect(
+      isEmailBlacklistedByDomain('user@xn--mnchen-3ya.example.com', ['münchen.example.com'])
+    ).toBe(true);
+    expect(
+      isEmailBlacklistedByDomain(`user@münchen${unicodeDot}example.com`, [
+        'xn--mnchen-3ya.example.com',
+      ])
+    ).toBe(true);
+    expect(
+      isEmailBlacklistedByDomain(`user@${toFullwidth('mail.example.com')}`, [
+        toFullwidth('mail.example.com'),
+      ])
+    ).toBe(true);
+    expect(isEmailBlacklistedByDomain('user@sub.उदाहरण.example.com', ['उदाहरण.example.com'])).toBe(
+      true
+    );
+    expect(isEmailBlacklistedByDomain('user@münchen.example.com', ['other.example.com'])).toBe(
+      false
+    );
+  });
+
   it('matches a list entry that sits several labels above the host', () => {
     expect(isEmailBlacklistedByDomain('user@a.b.c.spam.com', ['spam.com'])).toBe(true);
     expect(isEmailBlacklistedByDomain('user@a.b.c.spam.com', ['b.c.spam.com'])).toBe(true);
@@ -439,6 +470,56 @@ describe('emailDomainSuffixes', () => {
     expect(emailDomainSuffixes('user@evil.com.')).toEqual(['evil.com.', 'com.']);
   });
 
+  it('canonicalizes IDN, fullwidth and Unicode-dot hosts to ASCII Punycode', () => {
+    const unicodeDot = String.fromCharCode(0x3002);
+    const toFullwidth = (value: string) =>
+      [...value]
+        .map(char => String.fromCharCode(char === '.' ? 0xff0e : char.charCodeAt(0) + 0xfee0))
+        .join('');
+
+    expect(emailDomainSuffixes('user@münchen.example.com')).toEqual([
+      'xn--mnchen-3ya.example.com',
+      'example.com',
+      'com',
+    ]);
+    expect(emailDomainSuffixes('user@mail.münchen.example.com')).toEqual([
+      'mail.xn--mnchen-3ya.example.com',
+      'xn--mnchen-3ya.example.com',
+      'example.com',
+      'com',
+    ]);
+    expect(emailDomainSuffixes(`user@mu\u0308nchen${unicodeDot}example.com`)).toEqual([
+      'xn--mnchen-3ya.example.com',
+      'example.com',
+      'com',
+    ]);
+    expect(emailDomainSuffixes(`user@${toFullwidth('mail.example.com')}`)).toEqual([
+      'mail.example.com',
+      'example.com',
+      'com',
+    ]);
+    expect(emailDomainSuffixes('user@xn--mnchen-3ya.example.com')).toEqual([
+      'xn--mnchen-3ya.example.com',
+      'example.com',
+      'com',
+    ]);
+  });
+
+  it('bounds long Unicode hosts at a dot boundary and canonicalizes their suffixes', () => {
+    const unicodeDot = String.fromCharCode(0x3002);
+    const asciiDotHost = `${'münchen.'.repeat(40)}example.com`;
+    const asciiDotSuffixes = emailDomainSuffixes(`user@${asciiDotHost}`);
+    expect(asciiDotSuffixes.every(suffix => suffix.length <= 253)).toBe(true);
+    expect(asciiDotSuffixes).toContain('xn--mnchen-3ya.example.com');
+    expect(asciiDotSuffixes[asciiDotSuffixes.length - 1]).toBe('com');
+
+    const unicodeDotHost = `${`münchen${unicodeDot}`.repeat(40)}example.com`;
+    const unicodeDotSuffixes = emailDomainSuffixes(`user@${unicodeDotHost}`);
+    expect(unicodeDotSuffixes.every(suffix => suffix.length <= 253)).toBe(true);
+    expect(unicodeDotSuffixes).toContain('xn--mnchen-3ya.example.com');
+    expect(unicodeDotSuffixes[unicodeDotSuffixes.length - 1]).toBe('com');
+  });
+
   it('skips suffixes longer than a DNS name', () => {
     const longestName = `${'a'.repeat(249)}.com`;
     expect(longestName).toHaveLength(253);
@@ -499,6 +580,20 @@ describe('email domain blacklist lookups', () => {
     );
     expect(lookups).toHaveLength(1);
     expect(lookups[0]?.sql).toBe('"blacklisted_domains"."domain" in ($1, $2, $3)');
+  });
+
+  it('looks up canonicalized suffixes for IDN addresses', async () => {
+    const unicodeDot = String.fromCharCode(0x3002);
+    const { db, lookups } = blacklistDb(['xn--mnchen-3ya.example.com']);
+    const cache = createEmailDomainBlacklistCache();
+
+    expect(await cache.isBlacklisted(db, `dev@München${unicodeDot}EXAMPLE.COM`)).toBe(true);
+    expect(lookups).toEqual([
+      {
+        sql: '"blacklisted_domains"."domain" in ($1, $2, $3)',
+        domains: ['xn--mnchen-3ya.example.com', 'example.com', 'com'],
+      },
+    ]);
   });
 });
 

@@ -29,7 +29,10 @@ const PRINTABLE_ASCII = /^[\x20-\x7e]+$/;
 export function decodeUtf8(buffer) {
   if (!Buffer.isBuffer(buffer)) return { ok: false, error: 'Input is not a byte buffer.' };
   try {
-    return { ok: true, text: new TextDecoder('utf-8', { fatal: true }).decode(buffer) };
+    return {
+      ok: true,
+      text: new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(buffer),
+    };
   } catch {
     return { ok: false, error: 'Input is not valid UTF-8.' };
   }
@@ -271,7 +274,7 @@ export function validateRequestAgainstPolicy(request, policy) {
   };
 }
 
-export function inspectRequestBuffer(buffer) {
+function inspectRequestBuffer(buffer) {
   if (buffer === null) return { ok: true, state: 'absent' };
   if (!Buffer.isBuffer(buffer)) return fail('Cloudflare change request is not a Git blob.');
   if (buffer.length > MAX_REQUEST_BYTES) return fail('Cloudflare change request is too large.');

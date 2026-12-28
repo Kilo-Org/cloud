@@ -217,15 +217,7 @@ const COMPUTED_FIELDS = {
 
 const omitPaths = (object, paths) => {
   if (!isPlainObject(object) || paths.length === 0) return object;
-  const copy = {};
-  for (const [key, value] of Object.entries(object)) {
-    if (paths.includes(key)) continue;
-    const nested = paths
-      .filter(path => path.startsWith(`${key}.`))
-      .map(path => path.slice(key.length + 1));
-    copy[key] = nested.length > 0 ? omitPaths(value, nested) : value;
-  }
-  return copy;
+  return Object.fromEntries(Object.entries(object).filter(([key]) => !paths.includes(key)));
 };
 
 const driftIsOnlyComputed = entry => {

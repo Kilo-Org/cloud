@@ -734,61 +734,111 @@ test('CLI change-policy mode prints safe summaries, refuses disabled areas and f
 const fixture = name =>
   JSON.parse(readFileSync(new URL(`./fixtures/cloudflare/${name}.json`, import.meta.url), 'utf8'));
 
+const targetChange = (plan, type) =>
+  plan.resource_changes.find(
+    change => change.type === type && change.change.actions[0] === 'update'
+  );
+
+const driftWith = (before, address, type, computedChanges) => ({
+  address,
+  type,
+  change: {
+    actions: ['update'],
+    before: structuredClone(before),
+    after: { ...structuredClone(before), ...computedChanges },
+  },
+});
+
+const d1Drift = plan => {
+  const target = targetChange(plan, 'cloudflare_d1_database');
+  const before = target.change.before;
+  return driftWith(before, target.address, 'cloudflare_d1_database', {
+    file_size: before.file_size + 4096,
+    num_tables: before.num_tables + 1,
+    version: `${before.version}-drift`,
+  });
+};
+
+const queueDrift = plan => {
+  const target = targetChange(plan, 'cloudflare_queue');
+  const before = target.change.before;
+  return driftWith(before, target.address, 'cloudflare_queue', {
+    consumers: [{ name: 'drift-consumer' }],
+    consumers_total_count: before.consumers_total_count + 1,
+    modified_on: '2026-01-02T00:00:00Z',
+    producers: [{ name: 'drift-producer' }],
+    producers_total_count: before.producers_total_count + 1,
+  });
+};
+
+const withDrift = (plan, entries) => ({ ...plan, resource_drift: entries });
+
 test('change-policy mode admits real provider plans with computed-only noise and drift', () => {
+  const d1 = fixture('d1-replication');
+  const retention = fixture('queue-retention');
+  const delay = fixture('queue-delay');
   const cases = [
-    ['d1-replication', d1Request],
-    ['d1-replication-drift', d1Request],
-    ['queue-retention', queueRequest('settings.message_retention_period')],
-    ['queue-retention-drift', queueRequest('settings.message_retention_period')],
-    ['queue-retention-d1-drift', queueRequest('settings.message_retention_period')],
-    ['queue-delay', queueRequest('settings.delivery_delay')],
-    ['queue-delay-drift', queueRequest('settings.delivery_delay')],
+    ['d1-replication', d1, d1Request],
+    ['queue-retention', retention, queueRequest('settings.message_retention_period')],
+    ['queue-delay', delay, queueRequest('settings.delivery_delay')],
+    ['d1 replication with drift', withDrift(d1, [d1Drift(d1)]), d1Request],
+    [
+      'queue retention with drift',
+      withDrift(retention, [queueDrift(retention)]),
+      queueRequest('settings.message_retention_period'),
+    ],
+    [
+      'queue retention with D1 drift',
+      withDrift(retention, [d1Drift(d1)]),
+      queueRequest('settings.message_retention_period'),
+    ],
+    [
+      'queue delay with drift',
+      withDrift(delay, [queueDrift(delay)]),
+      queueRequest('settings.delivery_delay'),
+    ],
   ];
-  for (const [name, request] of cases) {
-    const result = guardPolicy(fixture(name), request);
+  for (const [name, plan, request] of cases) {
+    const result = guardPolicy(plan, request);
     assert.equal(result.ok, true, `${name}: ${result.error}`);
   }
-  const versionDrift = fixture('d1-replication-drift');
-  versionDrift.resource_drift[0].change.after.version = 'development';
-  const versionResult = guardPolicy(versionDrift, d1Request);
-  assert.equal(versionResult.ok, true, versionResult.error);
 });
 
 test('change-policy mode refuses writable queue noise and non-computed drift or unknowns', () => {
   const queue = fixture('queue-retention');
-  const queueChange = queue.resource_changes.find(
-    change => change.type === 'cloudflare_queue' && change.change.actions[0] === 'update'
-  );
+  const queueChange = targetChange(queue, 'cloudflare_queue');
   queueChange.change.after_unknown.settings.delivery_paused = true;
   const paused = guardPolicy(queue, queueRequest('settings.message_retention_period'));
   assert.equal(paused.ok, false);
   assert.match(paused.error, /unknown or sensitive writable values/);
 
-  const realDrift = fixture('d1-replication-drift');
-  realDrift.resource_drift[0].change.after.name = 'other-db';
-  const drift = guardPolicy(realDrift, d1Request);
+  const d1 = fixture('d1-replication');
+  const d1DriftEntry = d1Drift(d1);
+  d1DriftEntry.change.after.name = 'other-db';
+  const drift = guardPolicy(withDrift(d1, [d1DriftEntry]), d1Request);
   assert.equal(drift.ok, false);
   assert.match(drift.error, /drift/);
 
-  const queueDrift = fixture('queue-retention-drift');
-  queueDrift.resource_drift[0].change.after.settings.delivery_paused = true;
-  const settingsDrift = guardPolicy(queueDrift, queueRequest('settings.message_retention_period'));
+  const queueDriftEntry = queueDrift(queue);
+  queueDriftEntry.change.after.settings = {
+    ...queueDriftEntry.change.after.settings,
+    delivery_paused: true,
+  };
+  const settingsDrift = guardPolicy(
+    withDrift(queue, [queueDriftEntry]),
+    queueRequest('settings.message_retention_period')
+  );
   assert.equal(settingsDrift.ok, false);
   assert.match(settingsDrift.error, /drift/);
 
   const unknown = fixture('d1-replication');
-  unknown.resource_changes.find(
-    change => change.type === 'cloudflare_d1_database'
-  ).change.after_unknown.extra = true;
+  targetChange(unknown, 'cloudflare_d1_database').change.after_unknown.extra = true;
   const extraUnknown = guardPolicy(unknown, d1Request);
   assert.equal(extraUnknown.ok, false);
   assert.match(extraUnknown.error, /unknown or sensitive writable values/);
 
   const delivery = fixture('queue-delay');
-  const deliveryChange = delivery.resource_changes.find(
-    change => change.type === 'cloudflare_queue' && change.change.actions[0] === 'update'
-  );
-  deliveryChange.change.after_unknown.settings.delivery_paused = true;
+  targetChange(delivery, 'cloudflare_queue').change.after_unknown.settings.delivery_paused = true;
   const unknownDelivery = guardPolicy(delivery, queueRequest('settings.delivery_delay'));
   assert.equal(unknownDelivery.ok, false);
 });

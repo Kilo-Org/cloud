@@ -163,6 +163,28 @@ test('strict JSON rejects escaped duplicates, controls and unsafe integers', () 
   assert.equal(parseStrictJson('01').ok, false);
 });
 
+test('a UTF-8 byte order mark is refused', () => {
+  const bomRequest = Buffer.concat([
+    Buffer.from([0xef, 0xbb, 0xbf]),
+    Buffer.from(requestText(d1Request)),
+  ]);
+  const result = checkCloudflareRequest({
+    base: null,
+    head: bomRequest,
+    changedPaths: [REQUEST_PATH],
+    policy: d1Policy,
+  });
+  assert.equal(result.ok, false);
+  assert.match(result.error, /Invalid JSON/);
+});
+
+test('a raw U+007F DEL character is refused', () => {
+  const rawDel = `{"resource":"approved-replica-pilot","attribute":"read_replication.mode","from":"disabled","to":"auto\u007f"}`;
+  const result = admit({ head: rawDel });
+  assert.equal(result.ok, false);
+  assert.match(result.error, /control character/);
+});
+
 test('bounds reject oversized and deeply nested requests before they can be parsed', () => {
   const padded = `${' '.repeat(5000)}${requestText(d1Request)}`;
   const oversized = admit({ head: padded });

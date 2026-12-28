@@ -1,4 +1,5 @@
 import { execFileSync } from 'node:child_process';
+import { appendFileSync } from 'node:fs';
 import { pathToFileURL } from 'node:url';
 
 export const CANONICAL_REPOSITORY = 'Kilo-Org/cloud';
@@ -228,7 +229,7 @@ function decidePosition(runs, candidate) {
     // A first-attempt success on a newer SHA cannot block an exact request.
     if (!candidate && run.conclusion === 'success' && run.run_attempt === 1) continue;
     const verdict = classifyRun(run);
-    if (verdict === 'red') return held('newer-or-equal-main-run-is-red');
+    if (verdict === 'red') return { ...held('newer-or-equal-main-run-is-red'), sha: run.head_sha, runId: run.id };
     if (candidate && verdict === 'green') {
       if (green) throw new Error('multiple-green-runs-for-one-sha');
       green = admitted(run.head_sha, run.id, run.run_attempt);
@@ -401,7 +402,6 @@ async function hydrateRun(get, run, candidate) {
 }
 
 class WindowChanged extends Error {}
-class AdmissionHold extends Error {}
 
 function checkRows(before, after, complete) {
   if (
@@ -490,7 +490,7 @@ async function readWindow(get, workflow, chain, sha, baselineSha, verifyTip) {
     for (const [head, rows] of window) {
       const current = closing.groups.get(head) ?? [];
       if (closing.truncated && rows.some(row => !current.some(other => other.id === row.id))) {
-        throw new AdmissionHold('github-api-run-window-uncovered');
+        throw new Error('github-api-run-window-uncovered');
       }
       checkRows(rows, current, true);
     }
@@ -519,7 +519,7 @@ export async function collectEvidence({
   let requests = 0;
   const get = async path => {
     remaining(deadline);
-    if (++requests > MAX_REQUESTS) throw new AdmissionHold('github-api-request-limit');
+    if (++requests > MAX_REQUESTS) throw new Error('github-api-request-limit');
     return fetchJson(fetchFn, `${apiBase}/repos/${CANONICAL_REPOSITORY}${path}`, token, signal);
   };
   const workflow = await get(`/actions/workflows/${CANONICAL_WORKFLOW_FILE}`);
@@ -568,11 +568,36 @@ export function parseCliArgs(argv) {
   return parsed;
 }
 
+// Only entry points can turn a hold into a no-op. A recheck can follow real writes.
+function entryDecision(decision, parsed, evidence, triggerSha) {
+  if (decision.kind === 'error') return decision;
+  if (decision.kind === 'admitted' && (parsed.command !== 'latest' || decision.sha !== parsed.baselineSha)) return decision;
+  if (decision.reason === 'newer-or-equal-main-run-is-red') return decision;
+  if (decision.reason === 'deploy-gate-hold') return { ...decision, sha: parsed.sha ?? triggerSha };
+  if (!evidence || decision.reason === 'sha-not-on-main-first-parent-chain') return error('entry-evidence-invalid');
+  const sha = parsed.sha ?? evidence.firstParentChain[0];
+  const matching = evidence.runs.filter(run => run.head_sha === sha);
+  if (matching.length !== 1) return error('entry-run-missing-or-ambiguous');
+  const [run] = matching;
+  const reason = ACTIVE.has(run.status) ? 'verdict-pending' : decision.kind === 'admitted' ? 'no-new-admitted-commit' : decision.reason;
+  return { kind: 'held', reason, sha, runId: run.id };
+}
+
+function reportHold(decision, summary) {
+  const {sha,reason,runId} = decision;
+  if (!isSha(sha)) throw new Error('invalid-blocking-commit');
+  const actions = 'https://github.com/'+CANONICAL_REPOSITORY+'/actions';
+  const link = runId ? actions+'/runs/'+runId : actions+'/workflows/ci.yml?query=branch%3Amain+event%3Apush+sha%3A'+sha;
+  appendFileSync(summary, 'Deploy **held**: `'+reason+'` · `'+sha+'` · [CI '+(runId?'run':'runs for commit')+']('+link+')\n');
+  process.stdout.write(JSON.stringify(decision)+'\n');
+}
+
 async function main(argv, env, cwd) {
-  const parsed = parseCliArgs(argv);
+  const entry = argv[0] === '--entry';
+  const parsed = parseCliArgs(entry ? argv.slice(1) : argv);
   if (!parsed) {
     process.stderr.write(
-      'usage: deploy-candidate.mjs require --sha <40hex> [--baseline <40hex>] | latest [--baseline <40hex>]\n'
+      'usage: deploy-candidate.mjs [--entry] require --sha <40hex> [--baseline <40hex>] | latest [--baseline <40hex>]\n'
     );
     return 2;
   }
@@ -582,10 +607,11 @@ async function main(argv, env, cwd) {
     return 1;
   }
   let decision;
+  let evidence;
   try {
     if (deployGateMode(mode) === 'enforce') {
       const deadline = performance.now() + DEADLINE_MS;
-      const evidence = await collectEvidence({
+      evidence = await collectEvidence({
         token: env.GITHUB_TOKEN ?? env.GH_TOKEN,
         repository: env.GITHUB_REPOSITORY,
         cwd,
@@ -607,11 +633,11 @@ async function main(argv, env, cwd) {
           ? decideAdmission({ mode, sha: parsed.sha })
           : decideLatestAdmitted({ mode });
     }
-  } catch (caught) {
-    if (caught instanceof AdmissionHold) {
-      process.stderr.write(`held: ${caught.message}\n`);
-      return 1;
+    if (entry) {
+      decision=entryDecision(decision,parsed,evidence,env.GITHUB_SHA);
+      if(decision.kind==='held') reportHold(decision,env.GITHUB_STEP_SUMMARY);
     }
+  } catch (caught) {
     process.stderr.write(
       `error: ${boundedReason(caught instanceof Error ? caught.message : 'unknown')}\n`
     );

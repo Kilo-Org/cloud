@@ -48,6 +48,8 @@ jobs:
     steps:
       - name: Build Slack payload
         id: payload
+        env:
+          CI_DEPLOY_GATE: ${{ vars.CI_DEPLOY_GATE }}
         uses: actions/github-script@ed597411d8f924073f98dfc5c65a23a2325f34cd # v8
         with:
           script: |
@@ -78,6 +80,11 @@ jobs:
                 },
               ],
             };
+            if (run.name === 'CI' && process.env.CI_DEPLOY_GATE === 'enforce') {
+              const message = 'Production deployments are held until main is green.';
+              payload.text += ' ' + message;
+              payload.blocks.push({ type: 'section', text: { type: 'plain_text', text: message } });
+            }
             core.setOutput('payload', JSON.stringify(payload));
 
       - name: Notify Slack

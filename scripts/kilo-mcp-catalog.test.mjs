@@ -871,7 +871,7 @@ function validate(workflow) {
   );
   assert.equal(
     indexJob.if,
-    "!cancelled() && needs.catalog-merge.result == 'success' && needs.catalog-merge.outputs.catalog == 'true' && ((needs.catalog-merge.outputs.gate == 'legacy' && needs.catalog-index-admission.result == 'skipped') || (needs.catalog-merge.outputs.gate == 'on' && needs.catalog-index-admission.result == 'success'))",
+    "!cancelled() && needs.catalog-merge.result == 'success' && needs.catalog-merge.outputs.catalog == 'true' && ((needs.catalog-merge.outputs.gate == 'legacy' && needs.catalog-index-admission.result == 'skipped') || (needs.catalog-merge.outputs.gate == 'on' && needs.catalog-index-admission.result == 'success' && needs.catalog-index-admission.outputs.admitted == 'true'))",
     `${stsIndexJobName} runs on catalog-relevant main pushes`
   );
   const upsert = findStep(

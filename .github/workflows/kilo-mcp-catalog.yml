@@ -767,6 +767,8 @@ jobs:
       needs.catalog-merge.outputs.catalog == 'true'
     runs-on: ${{ vars.RUNNER_DEFAULT_LABEL || 'blacksmith-2vcpu-ubuntu-2404' }}
     timeout-minutes: 40
+    outputs:
+      admitted: ${{ steps.poll.outputs.admitted }}
     permissions:
       actions: read
       contents: read
@@ -783,6 +785,7 @@ jobs:
           sparse-checkout: /scripts/ci/deploy-candidate.mjs
 
       - name: Wait for this push to pass CI
+        id: poll
         env:
           GITHUB_TOKEN: ${{ github.token }}
           CI_DEPLOY_GATE: ${{ vars.CI_DEPLOY_GATE }}
@@ -791,18 +794,24 @@ jobs:
           errors=0
           for attempt in {1..60}; do
             status=0
-            reason=$(node scripts/ci/deploy-candidate.mjs require --sha "$GITHUB_SHA" 2>&1 >/dev/null) || status=$?
-            if [ "$status" = 0 ]; then exit 0; fi
-            echo "$reason" >&2
-            if [ "$status" = 2 ]; then
+            answer=$(node scripts/ci/deploy-candidate.mjs --entry require --sha "$GITHUB_SHA") || status=$?
+            if [[ "$status" == 0 && "$answer" == "$GITHUB_SHA" ]]; then
+              echo 'admitted=true' >> "$GITHUB_OUTPUT"
+              exit 0
+            elif [[ "$status" == 2 ]]; then
               errors=$((errors + 1))
-              if [ "$errors" -gt 2 ]; then exit 2; fi
-            elif [ "$status" = 1 ] && [ "$reason" = 'held: main-run-pending' ]; then
+              if [[ "$errors" -gt 2 || "$attempt" == 60 ]]; then exit 2; fi
+            elif [[ "$status" == 1 ]] && jq -se 'length == 1 and (.[0] | .kind == "held" and (.sha | test("^[0-9a-f]{40}$")) and (.reason | test("^[a-z-]+$")))' <<< "$answer" >/dev/null; then
+              if [[ "$attempt" == 60 ]] || ! jq -e '.reason == "verdict-pending"' <<< "$answer" >/dev/null; then
+                echo 'admitted=false' >> "$GITHUB_OUTPUT"
+                exit 0
+              fi
+              : > "$GITHUB_STEP_SUMMARY"
               errors=0
             else
-              exit "$status"
+              echo '::error::Invalid deploy gate response' >&2
+              exit 1
             fi
-            if [ "$attempt" = 60 ]; then echo '::error::Timed out waiting for CI'; exit 1; fi
             sleep 30
           done
 
@@ -816,7 +825,8 @@ jobs:
       !cancelled() && needs.catalog-merge.result == 'success' &&
       needs.catalog-merge.outputs.catalog == 'true' &&
       ((needs.catalog-merge.outputs.gate == 'legacy' && needs.catalog-index-admission.result == 'skipped') ||
-      (needs.catalog-merge.outputs.gate == 'on' && needs.catalog-index-admission.result == 'success'))
+      (needs.catalog-merge.outputs.gate == 'on' && needs.catalog-index-admission.result == 'success' &&
+      needs.catalog-index-admission.outputs.admitted == 'true'))
     runs-on: ${{ vars.RUNNER_LARGE_LABEL || 'blacksmith-8vcpu-ubuntu-2404' }}
     concurrency:
       group: ${{ github.workflow }}-index-${{ github.ref }}

@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { execFileSync, spawnSync } from 'node:child_process';
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
@@ -918,6 +918,20 @@ test('a stale checkout sees a newer main red and fails closed on a moving live t
           return {status: 200, json: async () => body};
         };`
       );
+      if (tip === live) {
+        const summary = join(cwd,'summary');
+        const pending = newer.status === 'queued';
+        for (const [mode, reason] of [['hold','deploy-gate-hold'],['enforce',pending?'verdict-pending':'newer-or-equal-main-run-is-red']]) {
+          writeFileSync(summary,'');
+          const result=spawnSync(process.execPath,['--import','./api.mjs',script,'--entry','latest','--baseline',pinned],{cwd,encoding:'utf8',env:{...env,GITHUB_SHA:live,GITHUB_STEP_SUMMARY:summary,CI_DEPLOY_GATE:mode}});
+          assert.equal(result.status,1,result.stderr);
+          const decision=JSON.parse(result.stdout);
+          assert.equal(decision.reason,reason);
+          assert.equal(decision.sha,live);
+          const text=readFileSync(summary,'utf8');
+          for (const expected of ['held',reason,live,mode==='hold'?'actions/workflows/ci.yml': 'actions/runs/'+newer.id]) assert.ok(text.includes(String(expected)),text);
+        }
+      }
       for (const args of [['require', '--sha', pinned], ['latest']]) {
         const result = spawnSync(process.execPath, ['--import', './api.mjs', script, ...args], {
           cwd,
@@ -930,7 +944,7 @@ test('a stale checkout sees a newer main red and fails closed on a moving live t
     }
     for (const [scenario, expected] of [
       ['move', 0],
-      ['limit', 1],
+      ['limit', 2],
       ['detached', 2],
     ]) {
       if (scenario === 'detached') git('commit', '-qm', 'off main', '--allow-empty');
@@ -956,7 +970,7 @@ test('a stale checkout sees a newer main red and fails closed on a moving live t
       });
       assert.equal(result.status, expected, result.stderr);
       if (scenario === 'move') assert.match(result.stderr, /refreshed[\s\S]*snapshot-after-tip/);
-      if (scenario === 'limit') assert.match(result.stderr, /held: github-api-request-limit/);
+      if (scenario === 'limit') assert.match(result.stderr, /error: github-api-request-limit/);
       if (scenario === 'detached') {
         assert.match(result.stderr, /trusted-head-not-on-main/);
         git('checkout', '-q', '--detach', pinned);

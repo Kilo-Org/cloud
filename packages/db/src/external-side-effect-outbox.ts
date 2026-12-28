@@ -638,7 +638,12 @@ export function webhookTriggerErasureOutboxId(userId: string): string {
   return `${hash.slice(0, 8)}-${hash.slice(8, 12)}-5${hash.slice(13, 16)}-a${hash.slice(17, 20)}-${hash.slice(20, 32)}`;
 }
 
-/** Enqueues durable worker cleanup for triggers removed from the registry. */
+/**
+ * Enqueues durable worker cleanup for triggers removed from the registry.
+ * A deterministic marker per user means repeated removals (for example a
+ * recovery followed by account deletion) merge into the existing row instead
+ * of dropping trigger ids that still need worker cleanup.
+ */
 export async function enqueueWebhookTriggerErasure(
   database: SideEffectOutboxDatabase,
   payload: WebhookTriggerErasureOutboxPayload
@@ -650,7 +655,36 @@ export async function enqueueWebhookTriggerErasure(
       invitation_id: webhookTriggerErasureOutboxId(payload.userId),
       payload,
     })
-    .onConflictDoNothing({ target: external_side_effect_outbox.invitation_id });
+    .onConflictDoUpdate({
+      target: external_side_effect_outbox.invitation_id,
+      setWhere: eq(external_side_effect_outbox.operation, WEBHOOK_TRIGGER_ERASURE_OPERATION),
+      set: {
+        operation: WEBHOOK_TRIGGER_ERASURE_OPERATION,
+        payload: sql<WebhookTriggerErasureOutboxPayload>`jsonb_build_object(
+          'userId', excluded.payload->>'userId',
+          'personalTriggerIds', (
+            SELECT coalesce(jsonb_agg(DISTINCT personal.trigger_id), '[]'::jsonb)
+            FROM jsonb_array_elements_text(
+              coalesce(${external_side_effect_outbox.payload}->'personalTriggerIds', '[]'::jsonb)
+              || coalesce(excluded.payload->'personalTriggerIds', '[]'::jsonb)
+            ) AS personal(trigger_id)
+          ),
+          'organizationTriggers', (
+            SELECT coalesce(jsonb_agg(DISTINCT organization.trigger_row), '[]'::jsonb)
+            FROM jsonb_array_elements(
+              coalesce(${external_side_effect_outbox.payload}->'organizationTriggers', '[]'::jsonb)
+              || coalesce(excluded.payload->'organizationTriggers', '[]'::jsonb)
+            ) AS organization(trigger_row)
+          )
+        )`,
+        status: 'pending',
+        attempts: 0,
+        next_attempt_at: null,
+        claimed_at: null,
+        delivered_at: null,
+        last_error: null,
+      },
+    });
 }
 
 export async function getWebhookTriggerErasure(

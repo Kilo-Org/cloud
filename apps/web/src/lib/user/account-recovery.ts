@@ -1,6 +1,7 @@
 import { randomUUID } from 'crypto';
 import { and, eq, inArray, isNull, ne, or, sql } from 'drizzle-orm';
 import {
+  cloud_agent_webhook_triggers,
   kilocode_users,
   magic_link_tokens,
   passkey_credentials,
@@ -21,6 +22,11 @@ import {
   openAiChatGptPersonalOwner,
 } from '@kilocode/web-shared/lib/ai-gateway/openai-chatgpt/store';
 import { deleteUserPasskeys, revokeUserSessions } from '@/lib/user/session-revocation';
+import { enqueueWebhookTriggerErasure } from '@kilocode/db/external-side-effect-outbox';
+import {
+  flushWebhookTriggerErasureForUser,
+  WEBHOOK_TRIGGER_ERASURE_CLEANUP_BUDGET_MS,
+} from '@/lib/user/webhook-trigger-erasure';
 import {
   credentialResetAuthorityEvent,
   enqueueUserAuthority,
@@ -147,6 +153,30 @@ export async function resetAccountToMagicLink(
     // pre-reset account, and leaving the row lets its completion reattach a
     // provider after the reset.
     await tx.delete(pending_auth_links).where(eq(pending_auth_links.kilo_user_id, kiloUserId));
+    // Personal webhook triggers run under the account's recovered authority.
+    // Delete them with their durable Trigger DO cleanup in this transaction;
+    // organization triggers belong to the organization and stay intact.
+    // A single DELETE ... RETURNING captures every row it removes, so a
+    // concurrent insert between a separate SELECT and DELETE cannot have its
+    // Trigger DO erased without being enqueued for cleanup.
+    const personalWebhookTriggerIds = (
+      await tx
+        .delete(cloud_agent_webhook_triggers)
+        .where(
+          and(
+            eq(cloud_agent_webhook_triggers.user_id, kiloUserId),
+            isNull(cloud_agent_webhook_triggers.organization_id)
+          )
+        )
+        .returning({ triggerId: cloud_agent_webhook_triggers.trigger_id })
+    ).map(row => row.triggerId);
+    if (personalWebhookTriggerIds.length > 0) {
+      await enqueueWebhookTriggerErasure(tx, {
+        userId: kiloUserId,
+        personalTriggerIds: personalWebhookTriggerIds,
+        organizationTriggers: [],
+      });
+    }
     // Delegated credentials prove the removed methods, not the mailbox: the
     // personal ChatGPT connection and live bot grants die with the reset,
     // and the Discord membership state the removed Discord method proved is
@@ -257,6 +287,7 @@ export async function resetAccountToMagicLink(
       removedPasskeyCount,
       revokedSessionIds,
       reset,
+      personalWebhookTriggerIds,
     };
   };
   // The hold plans once to prepare UTS and again inside the commit. Only the first plan may
@@ -326,6 +357,18 @@ export async function resetAccountToMagicLink(
   }
 
   await scheduleDeviceSessionRealtimeClose({ kiloUserId });
+
+  if (outcome.personalWebhookTriggerIds.length > 0) {
+    try {
+      await flushWebhookTriggerErasureForUser(kiloUserId, {
+        deadlineMs: Date.now() + WEBHOOK_TRIGGER_ERASURE_CLEANUP_BUDGET_MS,
+      });
+    } catch (error) {
+      console.warn('Webhook trigger erasure deferred', {
+        errorName: error instanceof Error ? error.name : 'Unknown',
+      });
+    }
+  }
 
   return {
     removedProviders: outcome.removedProviders,

@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 // Execute one packed workspace bin. Fixed concurrency: 2 lanes on warm
-// runners, 1 on vendor fallback; never derived from availableParallelism().
+// runners, 1 on vendor fallback; never derived from the host CPU count.
 // Budget: 8 GiB per active workspace process tree, container pids stay far
 // below 2048 (each member caps Vitest workers at 2, Jest-using package
 // scripts keep their own tighter settings).

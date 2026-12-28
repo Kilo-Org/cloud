@@ -2,6 +2,7 @@ import {
   INTERNAL_READ_PROXY_KNOWN_SERVICES,
   INTERNAL_READ_PROXY_MAX_REQUEST_BODY_BYTES,
   INTERNAL_READ_PROXY_MAX_TOKEN_HISTORY,
+  INTERNAL_READ_PROXY_MINT_ACTION,
   INTERNAL_READ_PROXY_PATHS,
   INTERNAL_READ_PROXY_TOKEN_PATTERN,
   INTERNAL_READ_PROXY_TOKEN_PREFIX,
@@ -490,7 +491,7 @@ export async function handleRequest(
       const expectedParamsHash = await hashInternalReadProxyMintParams(parsed.data);
       if (
         binding === undefined ||
-        binding.action !== 'read_proxy_mint' ||
+        binding.action !== INTERNAL_READ_PROXY_MINT_ACTION ||
         binding.service !== parsed.data.service ||
         binding.ttl_days !== parsed.data.ttlDays ||
         binding.params_hash !== expectedParamsHash

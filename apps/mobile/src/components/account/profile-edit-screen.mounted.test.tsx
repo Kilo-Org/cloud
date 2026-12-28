@@ -5,7 +5,7 @@ import { afterEach, beforeEach, describe, expect, it, type Mock, vi } from 'vite
 import '@/i18n';
 import { resetLeaveSettle } from '@/lib/navigation/leave-settle';
 import { act, type ReactTestRenderer } from '@/test/renderer';
-import { renderWithProviders } from '@/test/render-with-providers';
+import { renderWithProviders, waitFor } from '@/test/render-with-providers';
 
 import { ProfileEditScreen } from './profile-edit-screen';
 import type * as ReactQuery from '@tanstack/react-query';
@@ -13,17 +13,36 @@ import type * as ReactQuery from '@tanstack/react-query';
 type Links = { linkedinUrl: string | null; githubUrl: string | null };
 
 type MutationOptions = {
-  onSuccess?: () => void;
+  _kind?: 'update' | 'upload' | 'remove';
+  onSuccess?: (data?: unknown) => void;
   onError?: (error: Error) => void;
+};
+
+type MutationState = {
+  mutations: MutationOptions[];
+  mutate: Mock;
+  pending: boolean;
+};
+
+type ConfirmRequest = {
+  title: string;
+  message: string;
+  confirmLabel: string;
+  onConfirm: () => void;
 };
 
 type ScreenState = {
   invalidate: Mock;
   links: Links;
+  linksPending: boolean;
   error: boolean;
   mutations: MutationOptions[];
   mutate: Mock;
   pending: boolean;
+  upload: MutationState;
+  remove: MutationState;
+  launchImageLibrary: Mock;
+  confirmRequests: ConfirmRequest[];
   back: Mock;
   focused: boolean;
   headerBack: (() => void) | undefined;
@@ -33,10 +52,15 @@ type ScreenState = {
 
 const state = vi.hoisted((): ScreenState => ({
   links: { linkedinUrl: null, githubUrl: null },
+  linksPending: false,
   error: false,
   mutations: [] as MutationOptions[],
   mutate: vi.fn(),
   pending: false,
+  upload: { mutations: [], mutate: vi.fn(), pending: false },
+  remove: { mutations: [], mutate: vi.fn(), pending: false },
+  launchImageLibrary: vi.fn(),
+  confirmRequests: [],
   invalidate: vi.fn(),
   back: vi.fn(),
   focused: true,
@@ -82,15 +106,48 @@ vi.mock('@tanstack/react-query', async importOriginal => {
     ...actual,
     useQuery: () => ({
       data: state.links,
-      isPending: false,
+      isPending: state.linksPending,
       isError: state.error,
       isFetching: false,
       refetch: vi.fn(),
     }),
     useQueryClient: () => ({ invalidateQueries: state.invalidate }),
     useMutation: (options: MutationOptions) => {
-      state.mutations.push(options);
+      if (options._kind === 'upload') {
+        return { mutate: state.upload.mutate, isPending: state.upload.pending };
+      }
+      if (options._kind === 'remove') {
+        return { mutate: state.remove.mutate, isPending: state.remove.pending };
+      }
       return { mutate: state.mutate, isPending: state.pending };
+    },
+  };
+});
+vi.mock('expo-image-picker', () => ({ launchImageLibraryAsync: state.launchImageLibrary }));
+vi.mock('expo-image-manipulator', () => {
+  const saveResult = {
+    uri: 'file:///cache/avatar.webp',
+    width: 256,
+    height: 256,
+    base64: 'AVATAR_B64',
+  };
+  return {
+    SaveFormat: { WEBP: 'webp', PNG: 'png', JPEG: 'jpeg' },
+    ImageManipulator: {
+      manipulate: () => {
+        const context = {
+          crop: () => context,
+          resize: () => context,
+          renderAsync: () =>
+            Promise.resolve({
+              width: 400,
+              height: 400,
+              release: vi.fn(),
+              saveAsync: () => Promise.resolve(saveResult),
+            }),
+        };
+        return context;
+      },
     },
   };
 });
@@ -102,10 +159,44 @@ vi.mock('@/lib/trpc', () => ({
   useTRPC: () => ({
     user: {
       getProfileLinks: { queryOptions: () => ({}), queryKey: () => [] },
-      updateProfile: { mutationOptions: (options: MutationOptions) => options },
+      updateProfile: {
+        mutationOptions: (options: MutationOptions) => {
+          state.mutations.push(options);
+          return { ...options, _kind: 'update' };
+        },
+      },
+      uploadAvatar: {
+        mutationOptions: (options: MutationOptions) => {
+          state.upload.mutations.push(options);
+          return { ...options, _kind: 'upload' };
+        },
+      },
+      removeAvatar: {
+        mutationOptions: (options: MutationOptions) => {
+          state.remove.mutations.push(options);
+          return { ...options, _kind: 'remove' };
+        },
+      },
     },
   }),
 }));
+vi.mock('@/lib/hooks/use-theme-colors', () => ({
+  useThemeColors: () => ({
+    foreground: '#000000',
+    mutedForeground: '#666666',
+    destructive: '#ff0000',
+  }),
+}));
+vi.mock('@/components/ui/dialog', () => ({
+  useConfirmDialog: () => ({
+    confirm: (request: ConfirmRequest) => {
+      state.confirmRequests.push(request);
+    },
+    dialog: 'ConfirmDialog',
+  }),
+}));
+vi.mock('@/components/ui/image', () => ({ Image: 'Image' }));
+vi.mock('@/components/ui/icons', () => ({ ImageIcon: 'ImageIcon', Trash2: 'Trash2' }));
 vi.mock('@/components/screen-header', () => ({
   // The real header runs its `onBack` for a Back press; keep that callback so a
   // test can deliver the press.
@@ -165,6 +256,23 @@ function press(root: ReactTestRenderer['root']): void {
   });
 }
 
+function labelledButton(root: ReactTestRenderer['root'], label: string) {
+  const found = root.findAll(
+    node => Object.is(node.type, BUTTON) && node.props.accessibilityLabel === label
+  );
+  const [only] = found;
+  if (!only || found.length !== 1) {
+    throw new Error(`expected one ${label} button, found ${found.length}`);
+  }
+  return only;
+}
+
+function pressLabelled(root: ReactTestRenderer['root'], label: string): void {
+  act(() => {
+    (labelledButton(root, label).props.onPress as () => void)();
+  });
+}
+
 /**
  * The reader's Back on this screen's header. The real header dispatches through
  * `useHeaderBack`: a declared `onBack` is the handler, and without one it pops
@@ -186,9 +294,14 @@ beforeEach(() => {
   vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
   resetLeaveSettle();
   state.links = { linkedinUrl: null, githubUrl: null };
+  state.linksPending = false;
   state.error = false;
   state.mutations = [];
   state.pending = false;
+  state.upload = { mutations: [], mutate: vi.fn(), pending: false };
+  state.remove = { mutations: [], mutate: vi.fn(), pending: false };
+  state.launchImageLibrary.mockReset();
+  state.confirmRequests = [];
   state.focused = true;
   state.headerBack = undefined;
   state.mutate.mockClear();
@@ -388,6 +501,7 @@ describe('ProfileEditScreen', () => {
     // The pending repaint of an Android text input publishes a text state built
     // from `defaultValue`, the link last saved, so the fields never take the
     // pending disable: they would show the old link instead of the one being sent.
+    expect(field(root, 'Display name').props.disabled).toBeUndefined();
     expect(field(root, 'LinkedIn URL').props.disabled).toBeUndefined();
     expect(field(root, 'GitHub URL').props.disabled).toBeUndefined();
     expect(saveButton(root).props.loading).toBe(true);
@@ -411,5 +525,103 @@ describe('ProfileEditScreen', () => {
 
     expect(state.mutate).toHaveBeenCalledTimes(1);
     expect(state.mutate).toHaveBeenCalledWith({ github_url: 'https://github.com/ada' });
+  });
+
+  it('shows skeletons while the saved data loads', async () => {
+    state.linksPending = true;
+    const root = await mount();
+
+    expect(root.findAll(node => Object.is(node.type, 'Skeleton')).length).toBeGreaterThan(0);
+    expect(root.findAll(node => Object.is(node.type, FIELD))).toHaveLength(0);
+  });
+
+  it('submits a trimmed display name and leaves the links untouched', async () => {
+    const root = await mount();
+
+    act(() => {
+      (field(root, 'Display name').props.onChangeText as (value: string) => void)(
+        '  Ada Lovelace  '
+      );
+    });
+    press(root);
+
+    expect(state.mutate).toHaveBeenCalledWith({ display_name: 'Ada Lovelace' });
+  });
+
+  it('rejects a display name with @ without a round trip', async () => {
+    const root = await mount();
+
+    act(() => {
+      (field(root, 'Display name').props.onChangeText as (value: string) => void)('ada @handle');
+    });
+    press(root);
+
+    expect(state.mutate).not.toHaveBeenCalled();
+    expect(field(root, 'Display name').props.error).toBe('Display name cannot contain @');
+  });
+
+  it('uploads a picked photo, ignores a duplicate press, and previews the saved avatar', async () => {
+    state.launchImageLibrary.mockResolvedValue({
+      canceled: false,
+      assets: [{ uri: 'file:///photo.jpg' }],
+    });
+    const root = await mount();
+
+    pressLabelled(root, 'Upload photo');
+    await waitFor(() => state.upload.mutate.mock.calls.length === 1);
+    expect(state.upload.mutate).toHaveBeenCalledWith({ data_base64: 'AVATAR_B64' });
+
+    pressLabelled(root, 'Upload photo');
+    await act(async () => {
+      await Promise.resolve();
+    });
+    expect(state.upload.mutate).toHaveBeenCalledTimes(1);
+
+    act(() => {
+      state.upload.mutations.at(-1)?.onSuccess?.({
+        image_url: 'https://example.test/avatar.webp',
+      });
+    });
+    expect(state.toastSuccess).toHaveBeenCalledWith('Profile photo updated');
+    const images = root.findAll(node => Object.is(node.type, 'Image'));
+    expect(images).toHaveLength(1);
+    expect(images[0]?.props.source).toEqual({ uri: 'https://example.test/avatar.webp' });
+  });
+
+  it('asks to confirm photo removal and removes once on confirmation', async () => {
+    const root = await mount();
+
+    pressLabelled(root, 'Remove photo');
+    expect(state.confirmRequests).toHaveLength(1);
+    expect(state.remove.mutate).not.toHaveBeenCalled();
+    const request = state.confirmRequests[0];
+    expect(request?.title).toBe('Remove profile photo?');
+
+    act(() => {
+      request?.onConfirm();
+      request?.onConfirm();
+    });
+    expect(state.remove.mutate).toHaveBeenCalledTimes(1);
+
+    act(() => {
+      state.remove.mutations.at(-1)?.onSuccess?.();
+    });
+    expect(state.toastSuccess).toHaveBeenCalledWith('Profile photo removed');
+  });
+
+  it('reports avatar upload failures through the error toast', async () => {
+    state.launchImageLibrary.mockResolvedValue({
+      canceled: false,
+      assets: [{ uri: 'file:///photo.jpg' }],
+    });
+    const root = await mount();
+
+    pressLabelled(root, 'Upload photo');
+    await waitFor(() => state.upload.mutate.mock.calls.length === 1);
+    act(() => {
+      state.upload.mutations.at(-1)?.onError?.(new Error('Upload refused'));
+    });
+
+    expect(state.toastError).toHaveBeenCalledWith('Upload refused');
   });
 });

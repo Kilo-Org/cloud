@@ -1,3 +1,4 @@
+/* eslint-disable max-lines -- the checked-in dev-fixture redirect table stays in one file: new fixtures add their redirect entries here. */
 import { getShareExtensionKey } from 'expo-share-intent';
 
 import { agentChatPickerFixtureRoute } from '@/lib/agent-chat-picker-fixture';
@@ -398,6 +399,22 @@ export function redirectSystemPath({
     const patFixture = /(?:^|\/)dev\/personal-access-tokens-fixture\/?(?:[?#].*)?$/.test(path);
     // eslint-disable-next-line curly -- keep the dev redirect dense within the file's line budget
     if (patFixture) return '/(auth)/personal-access-tokens-fixture';
+    // Dev-only Edit profile states (`kiloapp:///dev/profile-edit-fixture?state=happy`).
+    const profileEditFixture =
+      /(?:^|\/)dev\/profile-edit-fixture(?:\/(loading|error|happy))?\/?(?:\?([^#]*))?(?:#.*)?$/.exec(
+        path
+      );
+    if (profileEditFixture) {
+      const state = profileEditFixture[1];
+      const query = profileEditFixture[2];
+      let search = '';
+      if (state) {
+        search = `?state=${state}`;
+      } else if (query) {
+        search = `?${query}`;
+      }
+      return `/(auth)/profile-edit-fixture${search}`;
+    }
   }
   if (handleAppActionPath({ path, initial })) {
     return null;

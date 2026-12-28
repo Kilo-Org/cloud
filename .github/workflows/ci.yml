@@ -563,11 +563,28 @@ jobs:
             ))' <<< "$matrix")
           echo "matrix=$matrix" >> "$GITHUB_OUTPUT"
 
-      # A record that can fail nothing, except in the full mode: there a selection
-      # that differs from the independent full inventory fails this job.
-      - name: Compute full inventory
+      - name: Compute full inventory in shadow
         if: ${{ vars.CI_DEPLOY_GATE != '' }}
-        continue-on-error: ${{ env.FORCE_FULL != 'true' }}
+        continue-on-error: true
+        timeout-minutes: 1
+        env:
+          CI_DEPLOY_GATE: ${{ vars.CI_DEPLOY_GATE }}
+          BASE_SHA: ${{ steps.base.outputs.base_sha }}
+          MAIN_REUSED: ${{ steps.main_reuse.outputs.reused }}
+          SKIP_HEAVY: ${{ steps.main_reuse.outputs.reused == 'true' || steps.kwf_receipt.outputs.reused == 'true' }}
+          SELECTED_FILTERS: ${{ toJSON(steps.filters.outputs) }}
+          SELECTED_AFFECTED: ${{ steps.affected.outputs.affected }}
+          SELECTED_TYPECHECK: ${{ steps.affected.outputs.typecheck_groups }}
+          SELECTED_LINT: ${{ steps.affected.outputs.lint_groups }}
+          SELECTED_DB_SUITES: ${{ steps.affected.outputs.test_scripts_db_suites }}
+          SELECTED_AGENT_ROWS: ${{ steps.cloud_agent.outputs.rows }}
+          SELECTED_WORKSPACES: ${{ steps.workspaces.outputs.matrix }}
+        run: timeout 30 node scripts/ci/full-inventory.mjs
+
+      # In the full mode the same check is mandatory: a selection that differs
+      # from the independent full inventory fails this job.
+      - name: Enforce full selection v1
+        if: ${{ env.FORCE_FULL == 'true' }}
         timeout-minutes: 1
         env:
           CI_DEPLOY_GATE: ${{ vars.CI_DEPLOY_GATE }}
@@ -3475,15 +3492,10 @@ jobs:
       - name: Install root dependencies
         run: pnpm --filter kilocode-monorepo install --frozen-lockfile --ignore-scripts
 
-      - name: Verify the full run
+      - name: Enforce deploy gate v1
         env:
           GITHUB_TOKEN: ${{ github.token }}
-          RUN_ID: ${{ github.run_id }}
-          RUN_ATTEMPT: ${{ github.run_attempt }}
-        run: |
-          set -euo pipefail
-          tree=$(git rev-parse 'HEAD^{tree}')
-          node scripts/ci/full-verdict.mjs --run-id "$RUN_ID" --attempt "$RUN_ATTEMPT" --tree "$tree" --mode enforce --mobile-qualifier 'mobile-full' --extension-qualifier 'extension-full'
+        run: node scripts/ci/full-verdict.mjs --run-id "$GITHUB_RUN_ID" --attempt "$GITHUB_RUN_ATTEMPT" --tree "$(git rev-parse 'HEAD^{tree}')" --mode enforce --mobile-qualifier 'mobile-full' --extension-qualifier 'extension-full'
 
   # Production readers require this job and its versioned step in the same attempt.
   deploy-gate:

@@ -2384,28 +2384,26 @@ test('the affected detector reads the resolved base SHA from the base step', () 
   }
 });
 
-test('the full-inventory step fails the run in the full mode only', () => {
+test('the full-inventory shadow step stays isolated and lets the script judge the gate value', () => {
   const steps = ciJobs.changes.steps;
-  const step = steps.find(candidate => candidate.name === 'Compute full inventory');
-  assert.ok(step, 'changes: full-inventory step is missing');
+  const step = steps.find(candidate => candidate.name === 'Compute full inventory in shadow');
+  assert.ok(step, 'changes: full-inventory shadow step is missing');
   assert.equal(
     step,
-    steps.at(-1),
-    'the inventory step must stay last so it can delay nothing upstream'
+    steps.at(-2),
+    'the shadow step stays ahead of only the enforcing step, so it delays nothing upstream'
   );
   assert.equal(step.if, "${{ vars.CI_DEPLOY_GATE != '' }}");
-  for (const [full, tolerated] of [
-    [false, true],
-    [undefined, true],
-    [true, false],
-  ]) {
-    // The runner stores an env value as a string.
-    const env = { FORCE_FULL: full === undefined ? undefined : String(full) };
-    assert.equal(evaluateTemplate(step['continue-on-error'], { env }), tolerated, String(full));
-  }
+  assert.equal(step['continue-on-error'], true, 'shadow compute must never fail the run');
   assert.equal(step['timeout-minutes'], 1);
-  assert.equal(step.id, undefined, 'no change output may read the inventory step');
+  assert.equal(step.id, undefined, 'no change output may read the shadow step');
   assert.match(step.run, /timeout 30 node scripts\/ci\/full-inventory\.mjs/);
+  const enforce = steps.at(-1);
+  assert.equal(enforce.name, 'Enforce full selection v1');
+  assert.equal(enforce.if, "${{ env.FORCE_FULL == 'true' }}");
+  assert.equal(enforce['continue-on-error'], undefined);
+  assert.equal(enforce.run, step.run);
+  assert.deepEqual(enforce.env, step.env);
 });
 
 // The matrix step reuses the document the detector step published: dropping the
@@ -6789,7 +6787,7 @@ test('production migrations and the deploy gate wait for a complete-green verdic
   assert.match(verdict.if, /always\(\)/);
   assert.equal(
     verdict.steps.at(-1).run.trim().split('\n').at(-1),
-    `node scripts/ci/full-verdict.mjs --run-id "$RUN_ID" --attempt "$RUN_ATTEMPT" --tree "$tree" --mode enforce --mobile-qualifier 'mobile-full' --extension-qualifier 'extension-full'`
+    `node scripts/ci/full-verdict.mjs --run-id "$GITHUB_RUN_ID" --attempt "$GITHUB_RUN_ATTEMPT" --tree "$(git rev-parse 'HEAD^{tree}')" --mode enforce --mobile-qualifier 'mobile-full' --extension-qualifier 'extension-full'`
   );
   assert.ok(verdict.steps.every(step => step['continue-on-error'] === undefined));
 
@@ -6801,10 +6799,12 @@ test('production migrations and the deploy gate wait for a complete-green verdic
       assert.equal(evaluateStepCondition(job.if, gateContext(run)), false, JSON.stringify(run));
     }
   }
-  assert.deepEqual(
-    gate.steps.map(step => step.name),
-    ['Enforce deploy gate v1']
-  );
+  assert.deepEqual(gate.steps.map(step => step.name), ['Enforce deploy gate v1']);
+  assert.equal(verdict.steps.at(-1).name, 'Enforce deploy gate v1');
+  for (const [jobName, job] of Object.entries(ciDoc.jobs)) {
+    const named = (job.steps ?? []).filter(step => step.name === 'Enforce deploy gate v1').length;
+    assert.equal(named, jobName === 'full-tests' || jobName === 'deploy-gate' ? 1 : 0, jobName);
+  }
   const outcomes = ['success', 'failure', 'cancelled', 'skipped', ''];
   for (const tests of outcomes) {
     for (const migrations of outcomes) {
@@ -6868,10 +6868,10 @@ test('the detector steps select exactly the full inventory in the full mode', ()
     }
     const matrix = JSON.parse(context.steps.workspaces.outputs.matrix);
     assert.ok(!matrix.some(row => row.name === 'kilo-extension'));
-    const complete = run('Compute full inventory');
+    const complete = run('Enforce full selection v1');
     assert.equal(complete.status, 0, complete.stderr);
 
-    const drifted = run('Compute full inventory', {
+    const drifted = run('Enforce full selection v1', {
       SELECTED_WORKSPACES: JSON.stringify(matrix.slice(1)),
     });
     assert.notEqual(drifted.status, 0, 'a lost workspace row fails the full mode');
@@ -6879,7 +6879,7 @@ test('the detector steps select exactly the full inventory in the full mode', ()
 
     // Expressions compare strings without case, the script does not: a value in
     // the wrong case enters the full mode and fails here, before any verdict.
-    const wrongCase = run('Compute full inventory', { CI_DEPLOY_GATE: 'ENFORCE' });
+    const wrongCase = run('Enforce full selection v1', { CI_DEPLOY_GATE: 'ENFORCE' });
     assert.notEqual(wrongCase.status, 0);
     assert.match(wrongCase.stderr, /CI_DEPLOY_GATE="ENFORCE" is invalid/);
   } finally {

@@ -1,3 +1,4 @@
+import { ORGANIZATION_SESSION_ACCESS_ROLES } from '@kilocode/app-shared/organizations';
 import {
   type AutomationRuntimeSource,
   type UtsEnvironment,
@@ -168,7 +169,19 @@ export async function automationRuntimePurpose(
   const activePrincipal =
     orgAuthorityIsMember(authorities.principal) &&
     (principalRole === 'owner' || principalRole === 'member');
+  const roleHasSessionAccess = (candidate: typeof role) =>
+    ORGANIZATION_SESSION_ACCESS_ROLES.some(allowed => allowed === candidate);
   switch (source.scope) {
+    case 'cloud-agent-next:webhook.creator.execute':
+      if (
+        org === null ||
+        source.subject !== authority.owner ||
+        !orgAuthorityIsMember(authorities.principal) ||
+        !roleHasSessionAccess(role) ||
+        !roleHasSessionAccess(principalRole)
+      )
+        return null;
+      break;
     case 'cloud-agent-next:webhook.org-bot.execute':
       if (
         org === null ||

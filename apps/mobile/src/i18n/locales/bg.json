@@ -5300,7 +5300,22 @@
     "autoRoutingModeDescription": "Изберете Най-добра точност за долар, Най-добра точност или Най-евтино, или наследете режима на всеки член.",
     "customRoutersTitle": "Персонализирани маршрутизатори",
     "customRoutersDescription": "Пренасочвайте заявки през избран от вас набор от модели, със статус на записите и напредък по бенчмарка.",
-    "openAutoRouting": "Отворете автоматичното маршрутизиране"
+    "openAutoRouting": "Отворете автоматичното маршрутизиране",
+    "modelDetails": {
+      "contextLength": "Дължина на контекста",
+      "author": "Автор",
+      "noTraining": "Без обучение",
+      "zdr": "Нулево задържане на данни (ZDR)",
+      "safetyOnly": "Само за безопасност",
+      "openRouterRequired": "Изисква се OpenRouter",
+      "byokRequired": "Изисква се BYOK",
+      "billedByProvider": "Таксува се от доставчика",
+      "pricing": "Вход {{promptPrice}} · Изход {{completionPrice}}",
+      "regions": "Региони: {{regions}}",
+      "loadError": "Подробностите за модела не можаха да се заредят.",
+      "emptyTitle": "Няма налични подробности за модела",
+      "emptyDescription": "Този модел все още не е в каталога."
+    }
   },
   "settingsSearch": {
     "placeholder": "Търсене в предпочитанията",

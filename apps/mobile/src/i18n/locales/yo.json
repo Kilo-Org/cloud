@@ -5220,7 +5220,22 @@
     "autoRoutingModeDescription": "Yan Dára jùlọ ní ìtẹ́lọ́rùn fún dọ́là kan, Ìtẹ́lọ́rùn tó dára jùlọ, tàbí Tó kéré jùlọ ní owó, tàbí jogún ipò ọmọ ẹgbẹ́ kọ̀ọ̀kan.",
     "customRoutersTitle": "Àwọn olùtọ́sọ́nà aṣa",
     "customRoutersDescription": "Tọ́ àwọn ìbéèrè kọjá àkójọ àwọn àwòṣe tí o yan, pẹ̀lú ipò ìwọlé àti ìtẹ̀síwájú benchmark.",
-    "openAutoRouting": "Ṣí ìtọ́sọ́nà aládàáṣe"
+    "openAutoRouting": "Ṣí ìtọ́sọ́nà aládàáṣe",
+    "modelDetails": {
+      "contextLength": "Gígùn àyíká",
+      "author": "Olùkọ̀wé",
+      "noTraining": "Kò sí ìdánilẹ́kọ̀ọ́",
+      "zdr": "Kò sí ìtọ́jú dátà (ZDR)",
+      "safetyOnly": "Ààbò nìkan",
+      "openRouterRequired": "A nílò OpenRouter",
+      "byokRequired": "A nílò BYOK",
+      "billedByProvider": "Olùpèsè ló ń gbà owó",
+      "pricing": "Ìwọlé {{promptPrice}} · Ìjáde {{completionPrice}}",
+      "regions": "Àwọn ẹkùn: {{regions}}",
+      "loadError": "Àwọn kúlẹ̀kúlẹ̀ àwòṣe kò lè gbé wọlé.",
+      "emptyTitle": "Kò sí àwọn kúlẹ̀kúlẹ̀ àwòṣe tó wà",
+      "emptyDescription": "Àwòṣe yìí kò tíì sí nínú àkójọ àwòṣe."
+    }
   },
   "settingsSearch": {
     "placeholder": "Ṣàwárí àwọn ààyò",

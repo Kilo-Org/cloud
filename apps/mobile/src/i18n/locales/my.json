@@ -5218,7 +5218,22 @@
     "autoRoutingModeDescription": "Best accuracy per dollar၊ Best accuracy သို့မဟုတ် Cheapest ကို ရွေးချယ်ပါ၊ သို့မဟုတ် အဖွဲ့ဝင်တစ်ဦးစီ၏ မုဒ်ကို အမွေဆက်ခံပါ။",
     "customRoutersTitle": "စိတ်ကြိုက် လမ်းကြောင်းပေးစနစ်များ",
     "customRoutersDescription": "သင်ရွေးချယ်ထားသော မော်ဒယ်အစုတစ်ခုအတွင်း တောင်းဆိုမှုများကို လမ်းကြောင်းပေးပြီး ထည့်သွင်းမှုအခြေအနေနှင့် ဘင်ချ်မာ့ခ် တိုးတက်မှုကို ကြည့်ရှုပါ။",
-    "openAutoRouting": "အလိုအလျောက် လမ်းကြောင်းပေးခြင်းကို ဖွင့်ရန်"
+    "openAutoRouting": "အလိုအလျောက် လမ်းကြောင်းပေးခြင်းကို ဖွင့်ရန်",
+    "modelDetails": {
+      "contextLength": "အကြောင်းအရာ အရှည်",
+      "author": "စာရေးသူ",
+      "noTraining": "လေ့ကျင့်မှုမရှိ",
+      "zdr": "ဒေတာ သိမ်းဆည်းခြင်း မရှိခြင်း (ZDR)",
+      "safetyOnly": "ဘေးကင်းရေးအတွက်သာ",
+      "openRouterRequired": "OpenRouter လိုအပ်သည်",
+      "byokRequired": "BYOK လိုအပ်သည်",
+      "billedByProvider": "ပံ့ပိုးသူမှ ငွေတောင်းခံသည်",
+      "pricing": "အဝင် {{promptPrice}} · အထွက် {{completionPrice}}",
+      "regions": "ဒေသများ: {{regions}}",
+      "loadError": "မော်ဒယ်အသေးစိတ်အချက်အလက်များကို ဖွင့်မရပါ။",
+      "emptyTitle": "မော်ဒယ်အသေးစိတ်အချက်အလက် မရရှိနိုင်ပါ",
+      "emptyDescription": "ဤမော်ဒယ်သည် ကတ်တလောက်တွင် မရှိသေးပါ။"
+    }
   },
   "settingsSearch": {
     "placeholder": "ဆက်တင်များ ရှာရန်",

@@ -5217,7 +5217,22 @@
     "autoRoutingModeDescription": "ເລືອກ ຄວາມຖືກຕ້ອງດີທີ່ສຸດຕໍ່ໂດລາ, ຄວາມຖືກຕ້ອງດີທີ່ສຸດ ຫຼື ຖືກທີ່ສຸດ, ຫຼື ສືບທອດໂໝດຂອງສະມາຊິກແຕ່ລະຄົນ.",
     "customRoutersTitle": "ເຣົາເຕີແບບກຳນົດເອງ",
     "customRoutersDescription": "ກຳນົດເສັ້ນທາງຄຳຮ້ອງຂໍຜ່ານກຸ່ມຕົວແບບທີ່ທ່ານເລືອກ, ພ້ອມສະຖານະການເຂົ້າ ແລະ ຄວາມຄືບໜ້າການວັດແທກມາດຕະຖານ.",
-    "openAutoRouting": "ເປີດການກຳນົດເສັ້ນທາງອັດຕະໂນມັດ"
+    "openAutoRouting": "ເປີດການກຳນົດເສັ້ນທາງອັດຕະໂນມັດ",
+    "modelDetails": {
+      "contextLength": "ຄວາມຍາວຂອງບໍລິບົດ",
+      "author": "ຜູ້ຂຽນ",
+      "noTraining": "ບໍ່ຝຶກອົບຮົມ",
+      "zdr": "ບໍ່ເກັບຮັກສາຂໍ້ມູນ (ZDR)",
+      "safetyOnly": "ຄວາມປອດໄພເທົ່ານັ້ນ",
+      "openRouterRequired": "ຕ້ອງໃຊ້ OpenRouter",
+      "byokRequired": "ຕ້ອງໃຊ້ BYOK",
+      "billedByProvider": "ຄິດໄລ່ໂດຍຜູ້ໃຫ້ບໍລິການ",
+      "pricing": "ເຂົ້າ {{promptPrice}} · ອອກ {{completionPrice}}",
+      "regions": "ພູມິພາກ: {{regions}}",
+      "loadError": "ບໍ່ສາມາດໂຫຼດລາຍລະອຽດຕົວແບບໄດ້.",
+      "emptyTitle": "ບໍ່ມີລາຍລະອຽດຕົວແບບ",
+      "emptyDescription": "ຕົວແບບນີ້ຍັງບໍ່ມີໃນລາຍການຕົວແບບເທື່ອ."
+    }
   },
   "settingsSearch": {
     "placeholder": "ຄົ້ນຫາການຕັ້ງຄ່າສ່ວນຕົວ",

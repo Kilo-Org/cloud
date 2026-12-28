@@ -5300,7 +5300,22 @@
     "autoRoutingModeDescription": "Επιλέξτε Καλύτερη ακρίβεια ανά δολάριο, Καλύτερη ακρίβεια ή Φθηνότερο, ή κληρονομήστε τη λειτουργία κάθε μέλους.",
     "customRoutersTitle": "Προσαρμοσμένοι δρομολογητές",
     "customRoutersDescription": "Δρομολογήστε αιτήματα σε ένα σύνολο μοντέλων που επιλέγετε, με κατάσταση καταχώρισης και πρόοδο συγκριτικής αξιολόγησης.",
-    "openAutoRouting": "Άνοιγμα Αυτόματης δρομολόγησης"
+    "openAutoRouting": "Άνοιγμα Αυτόματης δρομολόγησης",
+    "modelDetails": {
+      "contextLength": "Μήκος περιβάλλοντος",
+      "author": "Δημιουργός",
+      "noTraining": "Χωρίς εκπαίδευση",
+      "zdr": "Μηδενική διατήρηση δεδομένων (ZDR)",
+      "safetyOnly": "Μόνο ασφάλεια",
+      "openRouterRequired": "Απαιτείται OpenRouter",
+      "byokRequired": "Απαιτείται BYOK",
+      "billedByProvider": "Χρέωση από τον πάροχο",
+      "pricing": "Είσοδος {{promptPrice}} · Έξοδος {{completionPrice}}",
+      "regions": "Περιοχές: {{regions}}",
+      "loadError": "Δεν ήταν δυνατή η φόρτωση λεπτομερειών μοντέλου.",
+      "emptyTitle": "Δεν υπάρχουν διαθέσιμες λεπτομέρειες μοντέλου",
+      "emptyDescription": "Αυτό το μοντέλο δεν βρίσκεται ακόμη στον κατάλογο."
+    }
   },
   "settingsSearch": {
     "placeholder": "Αναζήτηση προτιμήσεων",

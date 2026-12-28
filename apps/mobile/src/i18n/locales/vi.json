@@ -5300,7 +5300,22 @@
     "autoRoutingModeDescription": "Chọn Độ chính xác tốt nhất trên mỗi đô la, Độ chính xác tốt nhất hoặc Rẻ nhất, hoặc kế thừa chế độ của từng thành viên.",
     "customRoutersTitle": "Bộ định tuyến tùy chỉnh",
     "customRoutersDescription": "Định tuyến yêu cầu qua một nhóm mô hình bạn chọn, kèm trạng thái từng mục và tiến độ benchmark.",
-    "openAutoRouting": "Mở Định tuyến tự động"
+    "openAutoRouting": "Mở Định tuyến tự động",
+    "modelDetails": {
+      "contextLength": "Độ dài ngữ cảnh",
+      "author": "Tác giả",
+      "noTraining": "Không huấn luyện",
+      "zdr": "Không lưu trữ dữ liệu (ZDR)",
+      "safetyOnly": "Chỉ an toàn",
+      "openRouterRequired": "Yêu cầu OpenRouter",
+      "byokRequired": "Yêu cầu BYOK",
+      "billedByProvider": "Do nhà cung cấp tính phí",
+      "pricing": "Đầu vào {{promptPrice}} · Đầu ra {{completionPrice}}",
+      "regions": "Khu vực: {{regions}}",
+      "loadError": "Không thể tải chi tiết mô hình.",
+      "emptyTitle": "Không có chi tiết mô hình",
+      "emptyDescription": "Mô hình này chưa có trong danh mục."
+    }
   },
   "settingsSearch": {
     "placeholder": "Tìm tùy chọn",

@@ -5394,7 +5394,22 @@
     "autoRoutingModeDescription": "Izvēlieties Labākā precizitāte par dolāru, Labākā precizitāte vai Lētākais, vai pārmantojiet katra dalībnieka režīmu.",
     "customRoutersTitle": "Pielāgotie maršrutētāji",
     "customRoutersDescription": "Maršrutējiet pieprasījumus pa jūsu izvēlētu modeļu kopu, redzot ieraksta statusu un etalonēšanas progresu.",
-    "openAutoRouting": "Atvērt automātisko maršrutēšanu"
+    "openAutoRouting": "Atvērt automātisko maršrutēšanu",
+    "modelDetails": {
+      "contextLength": "Konteksta garums",
+      "author": "Autors",
+      "noTraining": "Bez apmācības",
+      "zdr": "Nulles datu saglabāšana (ZDR)",
+      "safetyOnly": "Tikai drošības nolūkos",
+      "openRouterRequired": "Nepieciešams OpenRouter",
+      "byokRequired": "Nepieciešams BYOK",
+      "billedByProvider": "Rēķinu izraksta nodrošinātājs",
+      "pricing": "Ievade {{promptPrice}} · Izvade {{completionPrice}}",
+      "regions": "Reģioni: {{regions}}",
+      "loadError": "Neizdevās ielādēt modeļa informāciju.",
+      "emptyTitle": "Modeļa informācija nav pieejama",
+      "emptyDescription": "Šis modelis vēl nav katalogā."
+    }
   },
   "settingsSearch": {
     "placeholder": "Iestatījumu meklēšana",

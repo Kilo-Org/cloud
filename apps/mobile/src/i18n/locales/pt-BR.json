@@ -5488,7 +5488,22 @@
     "autoRoutingModeDescription": "Escolha Melhor precisão por dólar, Melhor precisão ou Mais econômico, ou herde o modo de cada membro.",
     "customRoutersTitle": "Roteadores personalizados",
     "customRoutersDescription": "Encaminhe solicitações por um conjunto de modelos que você escolhe, com status de entrada e progresso do benchmark.",
-    "openAutoRouting": "Abrir roteamento automático"
+    "openAutoRouting": "Abrir roteamento automático",
+    "modelDetails": {
+      "contextLength": "Comprimento do contexto",
+      "author": "Autor",
+      "noTraining": "Sem treinamento",
+      "zdr": "Retenção zero de dados (ZDR)",
+      "safetyOnly": "Apenas segurança",
+      "openRouterRequired": "OpenRouter obrigatório",
+      "byokRequired": "BYOK obrigatório",
+      "billedByProvider": "Cobrado pelo provedor",
+      "pricing": "Entrada {{promptPrice}} · Saída {{completionPrice}}",
+      "regions": "Regiões: {{regions}}",
+      "loadError": "Não foi possível carregar os detalhes do modelo.",
+      "emptyTitle": "Nenhum detalhe de modelo disponível",
+      "emptyDescription": "Este modelo ainda não está no catálogo."
+    }
   },
   "settingsSearch": {
     "placeholder": "Pesquisar preferências",

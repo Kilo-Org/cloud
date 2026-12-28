@@ -5300,7 +5300,22 @@
     "autoRoutingModeDescription": "Piliin ang pinakamahusay na katumpakan bawat dolyar, pinakamahusay na katumpakan, o pinakamura, o manahin ang mode ng bawat miyembro.",
     "customRoutersTitle": "Mga custom na router",
     "customRoutersDescription": "I-route ang mga request sa isang pool ng mga modelong pipiliin mo, kasama ang status ng entry at progreso ng benchmark.",
-    "openAutoRouting": "Buksan ang Awtomatikong pag-route"
+    "openAutoRouting": "Buksan ang Awtomatikong pag-route",
+    "modelDetails": {
+      "contextLength": "Haba ng konteksto",
+      "author": "May-akda",
+      "noTraining": "Walang training",
+      "zdr": "Walang retention ng data (ZDR)",
+      "safetyOnly": "Kaligtasan lang",
+      "openRouterRequired": "Kailangan ng OpenRouter",
+      "byokRequired": "Kailangan ng BYOK",
+      "billedByProvider": "Sinisingil ng provider",
+      "pricing": "Input {{promptPrice}} · Output {{completionPrice}}",
+      "regions": "Mga rehiyon: {{regions}}",
+      "loadError": "Hindi ma-load ang mga detalye ng modelo.",
+      "emptyTitle": "Walang detalye ng modelo na available",
+      "emptyDescription": "Wala pa sa catalog ang modelong ito."
+    }
   },
   "settingsSearch": {
     "placeholder": "Maghanap sa mga kagustuhan",

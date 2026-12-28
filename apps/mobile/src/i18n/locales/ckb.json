@@ -5300,7 +5300,22 @@
     "autoRoutingModeDescription": "باشترین وردی بۆ هەر دۆلارێک، باشترین وردی، یان هەرزانیترین هەڵبژێرە، یان شێوازی هەر ئەندامێک بەمێرە.",
     "customRoutersTitle": "ڕاوتەرە تایبەتەکان",
     "customRoutersDescription": "داواکارییەکان بەسەر کۆمەڵێک مۆدێل کە هەڵدەبژێریت ئاڕاستە بکە، لەگەڵ دۆخی چوونەژوورەوە و پێشکەوتنی پێوەر.",
-    "openAutoRouting": "کردنەوەی ئاڕاستەکردنی خۆکار"
+    "openAutoRouting": "کردنەوەی ئاڕاستەکردنی خۆکار",
+    "modelDetails": {
+      "contextLength": "درێژی چوارچێوەی دەق",
+      "author": "نووسەر",
+      "noTraining": "بێ ڕاهێنان",
+      "zdr": "هێشتنەوەی داتا سفرە (ZDR)",
+      "safetyOnly": "تەنها سەلامەتی",
+      "openRouterRequired": "OpenRouter پێویستە",
+      "byokRequired": "BYOK پێویستە",
+      "billedByProvider": "لەلایەن دابینکەر پسوولە دەکرێت",
+      "pricing": "تێدان {{promptPrice}} · دەرچوون {{completionPrice}}",
+      "regions": "ناوچەکان: {{regions}}",
+      "loadError": "وردەکارییەکانی مۆدێل بار نەکران.",
+      "emptyTitle": "هیچ وردەکارییەکی مۆدێل بەردەست نییە",
+      "emptyDescription": "ئەم مۆدێلە هێشتا لە کاتالۆگدا نییە."
+    }
   },
   "settingsSearch": {
     "placeholder": "گەڕان بەدوای ڕێکخستنەکاندا",

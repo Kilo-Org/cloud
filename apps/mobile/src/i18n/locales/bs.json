@@ -5394,7 +5394,22 @@
     "autoRoutingModeDescription": "Odaberite najbolju tačnost po dolaru, najbolju tačnost ili najjeftinije, ili naslijedite način usmjeravanja svakog člana.",
     "customRoutersTitle": "Prilagođeni ruteri",
     "customRoutersDescription": "Usmjeravajte zahtjeve kroz skup modela koji odaberete, sa statusom stavke i napretkom benchmarka.",
-    "openAutoRouting": "Otvori automatsko usmjeravanje"
+    "openAutoRouting": "Otvori automatsko usmjeravanje",
+    "modelDetails": {
+      "contextLength": "Dužina konteksta",
+      "author": "Autor",
+      "noTraining": "Bez treniranja",
+      "zdr": "Nulta retencija podataka (ZDR)",
+      "safetyOnly": "Samo sigurnost",
+      "openRouterRequired": "Potreban OpenRouter",
+      "byokRequired": "Potreban BYOK",
+      "billedByProvider": "Naplaćuje pružalac",
+      "pricing": "Ulaz {{promptPrice}} · Izlaz {{completionPrice}}",
+      "regions": "Regije: {{regions}}",
+      "loadError": "Detalji modela se nisu mogli učitati.",
+      "emptyTitle": "Nema dostupnih detalja modela",
+      "emptyDescription": "Ovaj model još nije u katalogu."
+    }
   },
   "settingsSearch": {
     "placeholder": "Pretraga postavki",

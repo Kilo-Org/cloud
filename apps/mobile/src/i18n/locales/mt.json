@@ -5582,7 +5582,22 @@
     "autoRoutingModeDescription": "Agħżel L-aħjar preċiżjoni għal kull dollaru, L-aħjar preċiżjoni, jew L-irħas, jew iret il-modalità ta' kull membru.",
     "customRoutersTitle": "Routers personalizzati",
     "customRoutersDescription": "Idderieġi t-talbiet fost grupp ta' mudelli li tagħżel, b'status tad-dħul u progress tal-benchmark.",
-    "openAutoRouting": "Iftaħ l-Instradament awtomatiku"
+    "openAutoRouting": "Iftaħ l-Instradament awtomatiku",
+    "modelDetails": {
+      "contextLength": "Tul tal-kuntest",
+      "author": "Awtur",
+      "noTraining": "Ebda taħriġ",
+      "zdr": "Żamma ta' dejta żero (ZDR)",
+      "safetyOnly": "Sikurezza biss",
+      "openRouterRequired": "Jinħtieġ OpenRouter",
+      "byokRequired": "Jinħtieġ BYOK",
+      "billedByProvider": "Iffatturat mill-fornitur",
+      "pricing": "Dħul {{promptPrice}} · Ħruġ {{completionPrice}}",
+      "regions": "Reġjuni: {{regions}}",
+      "loadError": "Id-dettalji tal-mudell ma setgħux jitgħabbew.",
+      "emptyTitle": "M'hemm l-ebda dettalji tal-mudell disponibbli",
+      "emptyDescription": "Dan il-mudell għadu mhux fil-katalgu."
+    }
   },
   "settingsSearch": {
     "placeholder": "Tfittxija tal-preferenzi",

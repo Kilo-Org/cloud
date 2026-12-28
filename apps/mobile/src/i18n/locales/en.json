@@ -5313,6 +5313,21 @@
     "inferenceRegion": "Inference region",
     "inferenceRegionDescription": "Pins requests routed through the Vercel AI Gateway to this region. Requests for a model that is not available in the region fail with an error.",
     "disableOpenrouterNote": "Disabling OpenRouter also blocks BYOK keys that route requests through it.",
+    "modelDetails": {
+      "contextLength": "Context length",
+      "author": "Author",
+      "noTraining": "No training",
+      "zdr": "Zero data retention (ZDR)",
+      "safetyOnly": "Safety only",
+      "openRouterRequired": "OpenRouter required",
+      "byokRequired": "BYOK required",
+      "billedByProvider": "Billed by provider",
+      "pricing": "In {{promptPrice}} · Out {{completionPrice}}",
+      "regions": "Regions: {{regions}}",
+      "loadError": "Model details couldn't load.",
+      "emptyTitle": "No model details available",
+      "emptyDescription": "This model isn't in the catalog yet."
+    },
     "region": {
       "global": "Global",
       "us": "United States",

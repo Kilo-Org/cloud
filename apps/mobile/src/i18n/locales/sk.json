@@ -5488,7 +5488,22 @@
     "autoRoutingModeDescription": "Vyberte Najlepšia presnosť za dolár, Najlepšia presnosť alebo Najlacnejšie, prípadne zdediť režim každého člena.",
     "customRoutersTitle": "Vlastné smerovače",
     "customRoutersDescription": "Smerujte požiadavky naprieč súborom modelov, ktorý si vyberiete, so stavom položiek a priebehom benchmarku.",
-    "openAutoRouting": "Otvoriť Automatické smerovanie"
+    "openAutoRouting": "Otvoriť Automatické smerovanie",
+    "modelDetails": {
+      "contextLength": "Dĺžka kontextu",
+      "author": "Autor",
+      "noTraining": "Bez trénovania",
+      "zdr": "Nulové uchovávanie údajov (ZDR)",
+      "safetyOnly": "Iba bezpečnosť",
+      "openRouterRequired": "Vyžaduje sa OpenRouter",
+      "byokRequired": "Vyžaduje sa BYOK",
+      "billedByProvider": "Účtuje poskytovateľ",
+      "pricing": "Vstup {{promptPrice}} · Výstup {{completionPrice}}",
+      "regions": "Regióny: {{regions}}",
+      "loadError": "Podrobnosti modelu sa nepodarilo načítať.",
+      "emptyTitle": "Nie sú k dispozícii žiadne podrobnosti modelu",
+      "emptyDescription": "Tento model zatiaľ nie je v katalógu."
+    }
   },
   "settingsSearch": {
     "placeholder": "Hľadať predvoľby",

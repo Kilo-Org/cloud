@@ -67,9 +67,8 @@ export function redirectSystemPath({
     return nativeRemoteFixture;
   }
   // Dev-only Home fixture links (`kiloapp:///dev/home-fixture/<name>`).
-  if (__DEV__ && handleHomeFixturePath(path)) {
-    return null;
-  }
+  // eslint-disable-next-line curly -- keep the dev redirect dense within the file's line budget
+  if (__DEV__ && handleHomeFixturePath(path)) return null;
   // Dev-only SSH fixture links (`kiloapp:///dev/ssh-fixture/<name>`).
   if (__DEV__ && handleSshFixturePath(path)) {
     return null;
@@ -378,9 +377,10 @@ export function redirectSystemPath({
       /(?:^|\/)dev\/usage-breakdowns-fixture\/(happy|loading|empty|error)\/?$/.exec(path);
     // eslint-disable-next-line curly -- keep the dev redirect dense within the file's line budget
     if (usageBreakdowns) return `/(auth)/usage-breakdowns-fixture?state=${usageBreakdowns[1]}`;
-    // Dev-only design-gate fixture states (`dev/usage-scope-fixture/<state>`,
-    // `dev/org-auto-routing-fixture/<state>` and
-    // `dev/byok-kilo-credits-fallback-fixture/<state>`).
+    // Dev-only design-gate fixture states for usage scope, auto routing, BYOK credits, and model details.
+    const orgModelDetails = /dev\/org-model-details-fixture\/([^/?#]+)/.exec(path);
+    // eslint-disable-next-line curly -- keep the dev redirect dense within the file's line budget
+    if (orgModelDetails) return `/(auth)/org-model-details-fixture?state=${orgModelDetails[1]}`;
     const designGateFixture = designGateFixtureRoute(path);
     // eslint-disable-next-line curly -- keep the dev redirect dense within the file's line budget
     if (designGateFixture) return designGateFixture;

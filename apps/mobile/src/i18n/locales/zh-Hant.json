@@ -5213,7 +5213,22 @@
     "autoRoutingModeDescription": "選擇「每美元最佳準確度」、「最佳準確度」或「最便宜」，或沿用各成員的模式。",
     "customRoutersTitle": "自訂路由器",
     "customRoutersDescription": "將請求路由至您選擇的模型池，並顯示項目狀態與基準測試進度。",
-    "openAutoRouting": "開啟自動路由"
+    "openAutoRouting": "開啟自動路由",
+    "modelDetails": {
+      "contextLength": "上下文長度",
+      "author": "作者",
+      "noTraining": "不進行訓練",
+      "zdr": "零資料保留 (ZDR)",
+      "safetyOnly": "僅安全用途",
+      "openRouterRequired": "需要 OpenRouter",
+      "byokRequired": "需要 BYOK",
+      "billedByProvider": "由供應商計費",
+      "pricing": "輸入 {{promptPrice}} · 輸出 {{completionPrice}}",
+      "regions": "區域：{{regions}}",
+      "loadError": "無法載入模型詳細資料。",
+      "emptyTitle": "沒有可用的模型詳細資料",
+      "emptyDescription": "此模型尚未加入目錄。"
+    }
   },
   "settingsSearch": {
     "placeholder": "搜尋偏好設定",

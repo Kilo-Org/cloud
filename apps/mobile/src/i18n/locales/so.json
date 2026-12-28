@@ -5300,7 +5300,22 @@
     "autoRoutingModeDescription": "Dooro Saxnaanta ugu wanaagsan dollarka, Saxnaanta ugu wanaagsan, ama Ugu jaban, ama qaado habka xubin kasta.",
     "customRoutersTitle": "Jiheeyayaal gaar ah",
     "customRoutersDescription": "U jihee codsiyada koox moodeello ah oo aad dooratay, oo leh xaaladda gelitaanka iyo horumarka benchmark-ga.",
-    "openAutoRouting": "Fur jiheynta otomaatigga ah"
+    "openAutoRouting": "Fur jiheynta otomaatigga ah",
+    "modelDetails": {
+      "contextLength": "Dhererka macnaha",
+      "author": "Qoraaga",
+      "noTraining": "Tababar la'aan",
+      "zdr": "Haynta xogta eber (ZDR)",
+      "safetyOnly": "Badbaado kaliya",
+      "openRouterRequired": "OpenRouter ayaa loo baahan yahay",
+      "byokRequired": "BYOK ayaa loo baahan yahay",
+      "billedByProvider": "Bixiyaha ayaa biilasha bixiya",
+      "pricing": "Gelin {{promptPrice}} · Soo saar {{completionPrice}}",
+      "regions": "Gobollada: {{regions}}",
+      "loadError": "Faahfaahinta moodeelka lama soo dejisan karin.",
+      "emptyTitle": "Ma jiraan faahfaahin moodeel oo diyaar ah",
+      "emptyDescription": "Moodeelkani weli kuma jiro kataloogga."
+    }
   },
   "settingsSearch": {
     "placeholder": "Raadinta dookhyada",

@@ -15,6 +15,7 @@ import { Skeleton } from '@/components/ui/skeleton';
 import { cn } from '@/lib/utils';
 import { useSideInsetStyle } from '@/lib/screen-insets';
 import {
+  useModelsByProvider,
   useOrgAvailableModels,
   useOrgGatewaySettings,
   useOrgModelCatalog,
@@ -73,6 +74,10 @@ export function OrganizationProvidersAndModelsScreen() {
   const catalog = useOrgModelCatalog(enterprise);
   const gateway = useOrgGatewaySettings(organizationId, enterprise);
   const providerNameRows = useProviderDisplayNames(enterprise);
+  // The heavy provider detail payload only feeds the model details sheet, so
+  // it stays outside the first-paint skeleton gate: the lists paint without it
+  // and the sheet renders its own loading, error and retry states.
+  const providerDetails = useModelsByProvider(enterprise);
   // The Providers tab titles each row with the gateway's display name, so the
   // rows look their name up by the slug they store.
   const providerNames = useMemo(
@@ -197,6 +202,11 @@ export function OrganizationProvidersAndModelsScreen() {
         gatewayIsError={gateway.isError}
         gatewayIsFetching={gateway.isFetching}
         onRetryGateway={() => void gateway.refetch()}
+        providerDetails={providerDetails.data}
+        providerDetailsIsPending={providerDetails.isPending}
+        providerDetailsIsError={providerDetails.isError}
+        providerDetailsIsFetching={providerDetails.isFetching}
+        onRetryProviderDetails={() => void providerDetails.refetch()}
       />
     </View>
   );

@@ -5488,7 +5488,22 @@
     "autoRoutingModeDescription": "Pasirinkite „Geriausias tikslumas už dolerį“, „Geriausias tikslumas“ arba „Pigiausias“, arba paveldėkite kiekvieno nario režimą.",
     "customRoutersTitle": "Pasirinktiniai maršrutizatoriai",
     "customRoutersDescription": "Nukreipkite užklausas per jūsų pasirinktą modelių telkinį, matydami įrašų būseną ir našumo testų eigą.",
-    "openAutoRouting": "Atidaryti automatinį maršrutizavimą"
+    "openAutoRouting": "Atidaryti automatinį maršrutizavimą",
+    "modelDetails": {
+      "contextLength": "Konteksto ilgis",
+      "author": "Autorius",
+      "noTraining": "Be mokymo",
+      "zdr": "Nulinis duomenų saugojimas (ZDR)",
+      "safetyOnly": "Tik saugumui",
+      "openRouterRequired": "Reikia OpenRouter",
+      "byokRequired": "Reikia BYOK",
+      "billedByProvider": "Apmokestina teikėjas",
+      "pricing": "Įvestis {{promptPrice}} · Išvestis {{completionPrice}}",
+      "regions": "Regionai: {{regions}}",
+      "loadError": "Nepavyko įkelti modelio informacijos.",
+      "emptyTitle": "Modelio informacijos nėra",
+      "emptyDescription": "Šio modelio kataloge dar nėra."
+    }
   },
   "settingsSearch": {
     "placeholder": "Nuostatų paieška",

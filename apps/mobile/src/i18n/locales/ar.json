@@ -5676,7 +5676,22 @@
     "autoRoutingModeDescription": "اختر Best accuracy per dollar أو Best accuracy أو Cheapest، أو ورّث وضع كل عضو.",
     "customRoutersTitle": "الموجّهات المخصصة",
     "customRoutersDescription": "وجّه الطلبات عبر مجموعة من النماذج تختارها، مع حالة الإدخال وتقدّم القياس المرجعي.",
-    "openAutoRouting": "فتح التوجيه التلقائي"
+    "openAutoRouting": "فتح التوجيه التلقائي",
+    "modelDetails": {
+      "contextLength": "طول السياق",
+      "author": "المؤلف",
+      "noTraining": "بلا تدريب",
+      "zdr": "عدم الاحتفاظ بالبيانات (ZDR)",
+      "safetyOnly": "السلامة فقط",
+      "openRouterRequired": "يتطلب OpenRouter",
+      "byokRequired": "يتطلب BYOK",
+      "billedByProvider": "الفوترة من المزوّد",
+      "pricing": "الإدخال {{promptPrice}} · الإخراج {{completionPrice}}",
+      "regions": "المناطق: {{regions}}",
+      "loadError": "تعذّر تحميل تفاصيل النموذج.",
+      "emptyTitle": "لا تتوفر تفاصيل عن النموذج",
+      "emptyDescription": "هذا النموذج غير موجود في الكتالوج بعد."
+    }
   },
   "settingsSearch": {
     "placeholder": "البحث في الإعدادات",

@@ -5676,7 +5676,22 @@
     "autoRoutingModeDescription": "Dewiswch Y cywirdeb gorau fesul doler, Y cywirdeb gorau, neu Y rhataf, neu etifeddwch fodd pob aelod.",
     "customRoutersTitle": "Llwywyr personol",
     "customRoutersDescription": "Llwybrwch geisiadau ar draws cronfa o fodelau rydych yn eu dewis, gyda statws y cofnod a chynnydd meincnod.",
-    "openAutoRouting": "Agor Llwybro awtomatig"
+    "openAutoRouting": "Agor Llwybro awtomatig",
+    "modelDetails": {
+      "contextLength": "Hyd y cyd-destun",
+      "author": "Awdur",
+      "noTraining": "Dim hyfforddiant",
+      "zdr": "Dim cadw data (ZDR)",
+      "safetyOnly": "Diogelwch yn unig",
+      "openRouterRequired": "OpenRouter yn ofynnol",
+      "byokRequired": "BYOK yn ofynnol",
+      "billedByProvider": "Yn cael ei filio gan y darparwr",
+      "pricing": "Mewnbwn {{promptPrice}} · Allbwn {{completionPrice}}",
+      "regions": "Rhanbarthau: {{regions}}",
+      "loadError": "Methu llwytho manylion y model.",
+      "emptyTitle": "Nid oes manylion model ar gael",
+      "emptyDescription": "Nid yw'r model hwn yn y catalog eto."
+    }
   },
   "settingsSearch": {
     "placeholder": "Chwilio am ddewisiadau",

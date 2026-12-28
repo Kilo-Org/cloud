@@ -5300,7 +5300,22 @@
     "autoRoutingModeDescription": "Valitse Paras tarkkuus euroa kohden, Paras tarkkuus tai Halvin, tai peri jokaisen jäsenen tila.",
     "customRoutersTitle": "Mukautetut reitittimet",
     "customRoutersDescription": "Reititä pyynnöt valitsemaasi mallijoukkoon, ja näet merkintöjen tilan ja benchmarkin edistymisen.",
-    "openAutoRouting": "Avaa automaattinen reititys"
+    "openAutoRouting": "Avaa automaattinen reititys",
+    "modelDetails": {
+      "contextLength": "Kontekstin pituus",
+      "author": "Tekijä",
+      "noTraining": "Ei koulutusta",
+      "zdr": "Nollatietojen säilytys (ZDR)",
+      "safetyOnly": "Vain turvallisuus",
+      "openRouterRequired": "Vaatii OpenRouterin",
+      "byokRequired": "Vaatii BYOK-avaimen",
+      "billedByProvider": "Palveluntarjoaja laskuttaa",
+      "pricing": "Sisään {{promptPrice}} · Ulos {{completionPrice}}",
+      "regions": "Alueet: {{regions}}",
+      "loadError": "Mallin tietoja ei voitu ladata.",
+      "emptyTitle": "Mallin tietoja ei ole saatavilla",
+      "emptyDescription": "Tämä malli ei ole vielä luettelossa."
+    }
   },
   "settingsSearch": {
     "placeholder": "Hae asetuksia",

@@ -5300,7 +5300,22 @@
     "autoRoutingModeDescription": "Kies Beste nauwkeurigheid per dollar, Beste nauwkeurigheid of Goedkoopste, of neem de modus van elk lid over.",
     "customRoutersTitle": "Aangepaste routers",
     "customRoutersDescription": "Routeer verzoeken over een pool van modellen die je kiest, met de status van vermeldingen en de voortgang van benchmarks.",
-    "openAutoRouting": "Automatische routering openen"
+    "openAutoRouting": "Automatische routering openen",
+    "modelDetails": {
+      "contextLength": "Contextlengte",
+      "author": "Auteur",
+      "noTraining": "Geen training",
+      "zdr": "Geen gegevensopslag (ZDR)",
+      "safetyOnly": "Alleen veiligheid",
+      "openRouterRequired": "OpenRouter vereist",
+      "byokRequired": "BYOK vereist",
+      "billedByProvider": "Gefactureerd door de aanbieder",
+      "pricing": "In {{promptPrice}} · Uit {{completionPrice}}",
+      "regions": "Regio's: {{regions}}",
+      "loadError": "Modeldetails konden niet worden geladen.",
+      "emptyTitle": "Geen modeldetails beschikbaar",
+      "emptyDescription": "Dit model staat nog niet in de catalogus."
+    }
   },
   "settingsSearch": {
     "placeholder": "Voorkeuren zoeken",

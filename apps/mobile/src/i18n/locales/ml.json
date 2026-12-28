@@ -5300,7 +5300,22 @@
     "autoRoutingModeDescription": "ഡോളറിന് ഏറ്റവും മികച്ച കൃത്യത, ഏറ്റവും മികച്ച കൃത്യത, അല്ലെങ്കിൽ ഏറ്റവും വിലക്കുറവുള്ളത് എന്നിവയിൽ ഒന്ന് തിരഞ്ഞെടുക്കുക, അല്ലെങ്കിൽ ഓരോ അംഗത്തിന്റെയും മോഡ് അനുവർത്തിക്കുക.",
     "customRoutersTitle": "കസ്റ്റം റൂട്ടറുകൾ",
     "customRoutersDescription": "നിങ്ങൾ തിരഞ്ഞെടുക്കുന്ന മോഡലുകളുടെ ഒരു പൂളിലൂടെ അഭ്യർത്ഥനകൾ റൂട്ട് ചെയ്യുക, എൻട്രി നിലയും ബെഞ്ച്മാർക്ക് പുരോഗതിയും സഹിതം.",
-    "openAutoRouting": "ഓട്ടോ റൂട്ടിംഗ് തുറക്കുക"
+    "openAutoRouting": "ഓട്ടോ റൂട്ടിംഗ് തുറക്കുക",
+    "modelDetails": {
+      "contextLength": "കോൺടെക്സ്റ്റ് ദൈർഘ്യം",
+      "author": "രചയിതാവ്",
+      "noTraining": "പരിശീലനമില്ല",
+      "zdr": "പൂജ്യം ഡാറ്റ നിലനിർത്തൽ (ZDR)",
+      "safetyOnly": "സുരക്ഷ മാത്രം",
+      "openRouterRequired": "OpenRouter ആവശ്യമാണ്",
+      "byokRequired": "BYOK ആവശ്യമാണ്",
+      "billedByProvider": "പ്രൊവൈഡർ ബിൽ ചെയ്യുന്നു",
+      "pricing": "ഇൻ {{promptPrice}} · ഔട്ട് {{completionPrice}}",
+      "regions": "പ്രദേശങ്ങൾ: {{regions}}",
+      "loadError": "മോഡൽ വിശദാംശങ്ങൾ ലോഡ് ചെയ്യാനായില്ല.",
+      "emptyTitle": "മോഡൽ വിശദാംശങ്ങൾ ലഭ്യമല്ല",
+      "emptyDescription": "ഈ മോഡൽ ഇതുവരെ കാറ്റലോഗിൽ ഇല്ല."
+    }
   },
   "settingsSearch": {
     "placeholder": "മുൻഗണനകൾ തിരയൽ",

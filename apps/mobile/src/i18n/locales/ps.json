@@ -5300,7 +5300,22 @@
     "autoRoutingModeDescription": "د هر ډالر لپاره غوره دقت، غوره دقت، یا تر ټولو ارزانه وټاکئ، یا د هر غړي حالت په میراث واخلئ.",
     "customRoutersTitle": "ځانګړي روټرونه",
     "customRoutersDescription": "غوښتنې د هغو ماډلونو په یوه ټولګه کې چې تاسو ټاکئ لارښوونه کړئ، د ننوتلو حالت او د بنچمارک پرمختګ سره.",
-    "openAutoRouting": "اتوماتیک لارښوونه پرانیزئ"
+    "openAutoRouting": "اتوماتیک لارښوونه پرانیزئ",
+    "modelDetails": {
+      "contextLength": "د کانتکست اوږدوالی",
+      "author": "لیکوال",
+      "noTraining": "هیڅ روزنه نشته",
+      "zdr": "د ډاټا نه ساتل (ZDR)",
+      "safetyOnly": "یوازې خوندیتوب",
+      "openRouterRequired": "OpenRouter اړین دی",
+      "byokRequired": "BYOK اړین دی",
+      "billedByProvider": "د عرضه کوونکي لخوا فاکتور کېږي",
+      "pricing": "داخل {{promptPrice}} · وتون {{completionPrice}}",
+      "regions": "سیمې: {{regions}}",
+      "loadError": "د ماډل تفصیلات پورته نشو.",
+      "emptyTitle": "د ماډل هیڅ تفصیلات شتون نه لري",
+      "emptyDescription": "دا ماډل لا تر اوسه په کتلاګ کې نشته."
+    }
   },
   "settingsSearch": {
     "placeholder": "د غوره توبونو لټون",

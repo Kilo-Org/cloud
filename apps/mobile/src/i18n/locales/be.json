@@ -5488,7 +5488,22 @@
     "autoRoutingModeDescription": "Выберыце «Найлепшая дакладнасць за долар», «Найлепшая дакладнасць» або «Найтаннейшы» ці пераймайце рэжым кожнага ўдзельніка.",
     "customRoutersTitle": "Уласныя маршрутызатары",
     "customRoutersDescription": "Накіроўвайце запыты праз пул абраных вамі мадэляў са статусам запісаў і прагрэсам бенчмаркаў.",
-    "openAutoRouting": "Адкрыць аўтаматычную маршрутызацыю"
+    "openAutoRouting": "Адкрыць аўтаматычную маршрутызацыю",
+    "modelDetails": {
+      "contextLength": "Даўжыня кантэксту",
+      "author": "Аўтар",
+      "noTraining": "Без навучання",
+      "zdr": "Нулявое захоўванне даных (ZDR)",
+      "safetyOnly": "Толькі бяспека",
+      "openRouterRequired": "Патрабуецца OpenRouter",
+      "byokRequired": "Патрабуецца BYOK",
+      "billedByProvider": "Аплачваецца пастаўшчыком",
+      "pricing": "Уваход {{promptPrice}} · Выхад {{completionPrice}}",
+      "regions": "Рэгіёны: {{regions}}",
+      "loadError": "Не ўдалося загрузіць звесткі пра мадэль.",
+      "emptyTitle": "Звесткі пра мадэль недаступныя",
+      "emptyDescription": "Гэтай мадэлі яшчэ няма ў каталозе."
+    }
   },
   "settingsSearch": {
     "placeholder": "Пошук налад",

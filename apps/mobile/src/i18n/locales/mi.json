@@ -5300,7 +5300,22 @@
     "autoRoutingModeDescription": "Kōwhiria te Tika Pai mō ia Tāra, te Tika Pai, te Utu Iti Rawa rānei, ka whakamahi rānei i te aratau a ia mema.",
     "customRoutersTitle": "Ngā arataki ritenga",
     "customRoutersDescription": "Aratakina ngā tono puta noa i tētahi kohinga tauira e kōwhiria ana e koe, me te tūnga o te urunga me te ahunga whakamua o te inenga tohu.",
-    "openAutoRouting": "Whakatuwhera i te Arataki aunoa"
+    "openAutoRouting": "Whakatuwhera i te Arataki aunoa",
+    "modelDetails": {
+      "contextLength": "Roanga horopaki",
+      "author": "Kaituhi",
+      "noTraining": "Kāore he whakangungu",
+      "zdr": "Kāore e tiakina ngā raraunga (ZDR)",
+      "safetyOnly": "Haumaru anake",
+      "openRouterRequired": "E hiahiatia ana a OpenRouter",
+      "byokRequired": "E hiahiatia ana te BYOK",
+      "billedByProvider": "Ka utua e te kaiwhakarato",
+      "pricing": "Whakauru {{promptPrice}} · Whakaputa {{completionPrice}}",
+      "regions": "Ngā rohe: {{regions}}",
+      "loadError": "Kāore i taea te uta i ngā taipitopito tauira.",
+      "emptyTitle": "Kāore he taipitopito tauira e wātea ana",
+      "emptyDescription": "Kāore anō tēnei tauira kia uru ki te putumōhio."
+    }
   },
   "settingsSearch": {
     "placeholder": "Rapua ngā manakohanga",

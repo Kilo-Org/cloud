@@ -1,3 +1,4 @@
+/* eslint-disable max-lines -- the list harness covers both lists' rows, keyboard frame and row-body details opens in one fixture */
 import { createElement, Fragment } from 'react';
 import { afterEach, assert, beforeEach, describe, expect, it, vi } from 'vitest';
 
@@ -350,6 +351,39 @@ describe('ModelAllowList rows', () => {
     // not cost the row its retirement date.
     expect(rows(root)).toEqual([{ title: 'fixture-anthropic/model', subtitle: undefined }]);
     expect(root.findByType('PreferenceRow' as never).props.note).toBe(modelRowNote(model, i18n.t));
+  });
+
+  it('opens model details from the row body even when the switch is disabled or exempt', async () => {
+    const onModelPress = vi.fn<(model: ModelRow) => void>();
+    const exempt: ModelRow = { id: 'kilo-auto/free', name: 'Auto', exempt: true };
+    const view = await renderWithProviders(
+      createElement(ModelAllowList, {
+        ...LIST_PROPS,
+        disabled: true,
+        onModelPress,
+        models: [...MODELS, exempt],
+      })
+    );
+    renderer = view.renderer;
+    const rowNodes = view.renderer.root.findAllByType('PreferenceRow' as never);
+
+    expect(rowNodes).toHaveLength(2);
+    expect(rowNodes.map(row => row.props.disabled)).toEqual([true, true]);
+    for (const row of rowNodes) {
+      expect(row.props.onPress).toBeTypeOf('function');
+    }
+    const [firstRow, secondRow] = rowNodes;
+    if (firstRow === undefined || secondRow === undefined) {
+      throw new Error('expected two model rows');
+    }
+    act(() => {
+      (firstRow.props.onValueChange as (next: boolean) => void)(true);
+      (firstRow.props.onPress as () => void)();
+      (secondRow.props.onPress as () => void)();
+    });
+
+    expect(onChange).not.toHaveBeenCalled();
+    expect(onModelPress.mock.calls).toEqual([[MODELS[0]], [exempt]]);
   });
 });
 

@@ -5300,7 +5300,22 @@
     "autoRoutingModeDescription": "Dollar başına ən yaxşı dəqiqlik, Ən yaxşı dəqiqlik və ya Ən ucuz variantını seçin və ya hər bir üzvün rejimini miras alın.",
     "customRoutersTitle": "Fərdi marşrutlaşdırıcılar",
     "customRoutersDescription": "Giriş statusu və benchmark irəliləyişi ilə birlikdə sorğuları seçdiyiniz model hovuzu üzrə yönləndirin.",
-    "openAutoRouting": "Avtomatik yönləndirməni aç"
+    "openAutoRouting": "Avtomatik yönləndirməni aç",
+    "modelDetails": {
+      "contextLength": "Kontekst uzunluğu",
+      "author": "Müəllif",
+      "noTraining": "Təlim yoxdur",
+      "zdr": "Məlumatların saxlanmaması (ZDR)",
+      "safetyOnly": "Yalnız təhlükəsizlik",
+      "openRouterRequired": "OpenRouter tələb olunur",
+      "byokRequired": "BYOK tələb olunur",
+      "billedByProvider": "Provayder tərəfindən hesablanır",
+      "pricing": "Giriş {{promptPrice}} · Çıxış {{completionPrice}}",
+      "regions": "Regionlar: {{regions}}",
+      "loadError": "Model detalları yüklənmədi.",
+      "emptyTitle": "Model detalları mövcud deyil",
+      "emptyDescription": "Bu model hələ kataloqda yoxdur."
+    }
   },
   "settingsSearch": {
     "placeholder": "Seçim axtarışı",

@@ -5300,7 +5300,22 @@
     "autoRoutingModeDescription": "Wähle Beste Genauigkeit pro Dollar, Beste Genauigkeit oder Günstigste, oder übernimm den Modus jedes Mitglieds.",
     "customRoutersTitle": "Benutzerdefinierte Router",
     "customRoutersDescription": "Leite Anfragen über einen Pool selbst gewählter Modelle weiter, mit Eintragsstatus und Benchmark-Fortschritt.",
-    "openAutoRouting": "Auto-Routing öffnen"
+    "openAutoRouting": "Auto-Routing öffnen",
+    "modelDetails": {
+      "contextLength": "Kontextlänge",
+      "author": "Autor",
+      "noTraining": "Kein Training",
+      "zdr": "Keine Datenaufbewahrung (ZDR)",
+      "safetyOnly": "Nur Sicherheit",
+      "openRouterRequired": "OpenRouter erforderlich",
+      "byokRequired": "BYOK erforderlich",
+      "billedByProvider": "Abrechnung durch Anbieter",
+      "pricing": "Eingabe {{promptPrice}} · Ausgabe {{completionPrice}}",
+      "regions": "Regionen: {{regions}}",
+      "loadError": "Modelldetails konnten nicht geladen werden.",
+      "emptyTitle": "Keine Modelldetails verfügbar",
+      "emptyDescription": "Dieses Modell ist noch nicht im Katalog."
+    }
   },
   "settingsSearch": {
     "placeholder": "Einstellungen suchen",

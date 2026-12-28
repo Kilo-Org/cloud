@@ -5216,7 +5216,22 @@
     "autoRoutingModeDescription": "Pilih Akurasi terbaik per dolar, Akurasi terbaik, atau Termurah, atau warisi mode setiap anggota.",
     "customRoutersTitle": "Perute kustom",
     "customRoutersDescription": "Rutekan permintaan melalui kumpulan model yang Anda pilih, dengan status entri dan kemajuan benchmark.",
-    "openAutoRouting": "Buka Perutean otomatis"
+    "openAutoRouting": "Buka Perutean otomatis",
+    "modelDetails": {
+      "contextLength": "Panjang konteks",
+      "author": "Penulis",
+      "noTraining": "Tanpa pelatihan",
+      "zdr": "Retensi data nol (ZDR)",
+      "safetyOnly": "Hanya keamanan",
+      "openRouterRequired": "Memerlukan OpenRouter",
+      "byokRequired": "Memerlukan BYOK",
+      "billedByProvider": "Ditagih oleh penyedia",
+      "pricing": "Masuk {{promptPrice}} · Keluar {{completionPrice}}",
+      "regions": "Wilayah: {{regions}}",
+      "loadError": "Detail model tidak dapat dimuat.",
+      "emptyTitle": "Tidak ada detail model yang tersedia",
+      "emptyDescription": "Model ini belum ada di katalog."
+    }
   },
   "settingsSearch": {
     "placeholder": "Cari preferensi",

@@ -5218,7 +5218,22 @@
     "autoRoutingModeDescription": "Họrọ Nkenke kachasị mma kwa dollar, Nkenke kachasị mma, ma ọ bụ Kachasị ọnụ ala, ma ọ bụ keta ụdị onye otu ọ bụla.",
     "customRoutersTitle": "Rọta ahaziri ahazi",
     "customRoutersDescription": "Na-ebuga arịrịọ n'ofe otu ihe nlere ị họọrọ, yana ọnọdụ ntinye na ọganihu benchmark.",
-    "openAutoRouting": "Mepee Ntụgharị ụzọ akpaaka"
+    "openAutoRouting": "Mepee Ntụgharị ụzọ akpaaka",
+    "modelDetails": {
+      "contextLength": "Ogologo ihe gbara gburugburu",
+      "author": "Onye edemede",
+      "noTraining": "Enweghị ọzụzụ",
+      "zdr": "Enweghị idebe data (ZDR)",
+      "safetyOnly": "Naanị nchekwa",
+      "openRouterRequired": "Achọrọ OpenRouter",
+      "byokRequired": "Achọrọ BYOK",
+      "billedByProvider": "Onye na-enye ọrụ na-ana ụgwọ",
+      "pricing": "Ntinye {{promptPrice}} · Mpụta {{completionPrice}}",
+      "regions": "Mpaghara: {{regions}}",
+      "loadError": "Enweghị ike ibudata nkọwa ihe nlere.",
+      "emptyTitle": "Ọnweghị nkọwa ihe nlere dị",
+      "emptyDescription": "Ihe nlere a adịbeghị na katalọgụ."
+    }
   },
   "settingsSearch": {
     "placeholder": "Chọọ Mmasị",

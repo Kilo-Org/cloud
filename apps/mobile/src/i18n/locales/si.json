@@ -5300,7 +5300,22 @@
     "autoRoutingModeDescription": "ඩොලරයකට හොඳම නිරවද්‍යතාව, හොඳම නිරවද්‍යතාව, හෝ අඩුම මිල තෝරන්න, නැතහොත් එක් එක් සාමාජිකයාගේ මාදිලිය උරුම කරගන්න.",
     "customRoutersTitle": "අභිරුචි රවුටර",
     "customRoutersDescription": "ඔබ තෝරන ආකෘති සමූහයක් හරහා ඉල්ලීම් මාර්ගගත කරන්න, පිවිසුම් තත්ත්වය සහ බෙන්ච්මාර්ක් ප්‍රගතිය සමඟ.",
-    "openAutoRouting": "ස්වයංක්‍රීය මාර්ගගත කිරීම විවෘත කරන්න"
+    "openAutoRouting": "ස්වයංක්‍රීය මාර්ගගත කිරීම විවෘත කරන්න",
+    "modelDetails": {
+      "contextLength": "සන්දර්භ දිග",
+      "author": "කර්තෘ",
+      "noTraining": "පුහුණුවක් නැත",
+      "zdr": "ශුන්‍ය දත්ත රඳවා ගැනීම (ZDR)",
+      "safetyOnly": "ආරක්ෂාව පමණයි",
+      "openRouterRequired": "OpenRouter අවශ්‍යයි",
+      "byokRequired": "BYOK අවශ්‍යයි",
+      "billedByProvider": "සපයන්නා විසින් බිල්පත් කරනු ලැබේ",
+      "pricing": "ආදානය {{promptPrice}} · ප්‍රතිදානය {{completionPrice}}",
+      "regions": "කලාප: {{regions}}",
+      "loadError": "ආකෘති විස්තර පූරණය කළ නොහැකි විය.",
+      "emptyTitle": "ආකෘති විස්තර නොමැත",
+      "emptyDescription": "මෙම ආකෘතිය තවමත් නාමාවලියේ නොමැත."
+    }
   },
   "settingsSearch": {
     "placeholder": "මනාප සොයන්න",

@@ -87,6 +87,9 @@ vi.mock('@/components/organization/model-access-lists', () => ({
   ModelAllowList: 'ModelAllowList',
   ProviderAllowList: 'ProviderAllowList',
 }));
+vi.mock('@/components/organization/model-details-sheet', () => ({
+  ModelDetailsSheet: 'ModelDetailsSheet',
+}));
 vi.mock('@/components/organization/providers-gateways-section', () => ({
   GatewaySettingsSection: 'GatewaySettingsSection',
 }));

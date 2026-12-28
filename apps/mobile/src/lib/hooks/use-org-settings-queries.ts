@@ -97,6 +97,18 @@ export function useProviderDisplayNames(enabled: boolean) {
   );
 }
 
+/**
+ * Every provider's offerings with the prices and data-policy details the model
+ * details sheet shows. The query stays outside the screen's first-paint
+ * skeleton gate so the model lists can paint while it loads.
+ */
+export function useModelsByProvider(enabled: boolean) {
+  const trpc = useTRPC();
+  return useQuery(
+    trpc.models.byProvider.queryOptions(undefined, { enabled, ...SETTLE_WHILE_OFFLINE })
+  );
+}
+
 /** The gateway's own two settings; `available` says whether the organization may change them. */
 export function useOrgGatewaySettings(organizationId: string | null, enabled: boolean) {
   const trpc = useTRPC();

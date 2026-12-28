@@ -5300,7 +5300,22 @@
     "autoRoutingModeDescription": "Har bir dollar uchun eng yuqori aniqlik, Eng yuqori aniqlik yoki Eng arzonni tanlang yoki har bir a'zoning rejimini meros qilib oling.",
     "customRoutersTitle": "Maxsus yo'naltiruvchilar",
     "customRoutersDescription": "Siz tanlagan modellar to'plami bo'ylab so'rovlarni yo'naltiring, kirish holati va benchmark jarayoni bilan.",
-    "openAutoRouting": "Avtomatik yo'naltirishni ochish"
+    "openAutoRouting": "Avtomatik yo'naltirishni ochish",
+    "modelDetails": {
+      "contextLength": "Kontekst uzunligi",
+      "author": "Muallif",
+      "noTraining": "O'qitilmaydi",
+      "zdr": "Nol ma'lumot saqlash (ZDR)",
+      "safetyOnly": "Faqat xavfsizlik",
+      "openRouterRequired": "OpenRouter talab qilinadi",
+      "byokRequired": "BYOK talab qilinadi",
+      "billedByProvider": "Provayder tomonidan hisoblanadi",
+      "pricing": "Kirish {{promptPrice}} · Chiqish {{completionPrice}}",
+      "regions": "Hududlar: {{regions}}",
+      "loadError": "Model tafsilotlarini yuklab bo'lmadi.",
+      "emptyTitle": "Model tafsilotlari mavjud emas",
+      "emptyDescription": "Bu model hali katalogda yo'q."
+    }
   },
   "settingsSearch": {
     "placeholder": "Sozlamalarni qidirish",

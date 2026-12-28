@@ -5300,7 +5300,22 @@
     "autoRoutingModeDescription": "Vali parim täpsus dollari kohta, parim täpsus või soodsaim, või päranda iga liikme režiim.",
     "customRoutersTitle": "Kohandatud marsruutijad",
     "customRoutersDescription": "Suuna päringud sinu valitud mudelite kogumile, koos kirje oleku ja võrdlustesti edenemisega.",
-    "openAutoRouting": "Ava automaatne marsruutimine"
+    "openAutoRouting": "Ava automaatne marsruutimine",
+    "modelDetails": {
+      "contextLength": "Konteksti pikkus",
+      "author": "Autor",
+      "noTraining": "Treeninguta",
+      "zdr": "Andmete säilitamine puudub (ZDR)",
+      "safetyOnly": "Ainult ohutus",
+      "openRouterRequired": "Nõuab OpenRouterit",
+      "byokRequired": "Nõuab BYOK-i",
+      "billedByProvider": "Arve esitab teenusepakkuja",
+      "pricing": "Sisse {{promptPrice}} · Välja {{completionPrice}}",
+      "regions": "Piirkonnad: {{regions}}",
+      "loadError": "Mudeli andmeid ei õnnestunud laadida.",
+      "emptyTitle": "Mudeli andmeid pole saadaval",
+      "emptyDescription": "See mudel pole veel kataloogis."
+    }
   },
   "settingsSearch": {
     "placeholder": "Eelistuste otsing",

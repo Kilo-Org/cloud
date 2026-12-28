@@ -5300,7 +5300,22 @@
     "autoRoutingModeDescription": "Доллар тутамд хамгийн сайн нарийвчлал, Хамгийн сайн нарийвчлал эсвэл Хамгийн хямдыг сонгох, эсвэл гишүүн бүрийн горимыг өвлөх.",
     "customRoutersTitle": "Захиалгат чиглүүлэлтүүд",
     "customRoutersDescription": "Таны сонгосон загварын сангаас хүсэлтүүдийг чиглүүлж, оруулгын төлөв болон жишиг үнэлгээний явцыг харуулна.",
-    "openAutoRouting": "Автомат чиглүүлэлтийг нээх"
+    "openAutoRouting": "Автомат чиглүүлэлтийг нээх",
+    "modelDetails": {
+      "contextLength": "Контекстийн урт",
+      "author": "Зохиогч",
+      "noTraining": "Сургалтгүй",
+      "zdr": "Өгөгдөл хадгалахгүй (ZDR)",
+      "safetyOnly": "Зөвхөн аюулгүй байдал",
+      "openRouterRequired": "OpenRouter шаардлагатай",
+      "byokRequired": "BYOK шаардлагатай",
+      "billedByProvider": "Нийлүүлэгчээр төлбөр тооцно",
+      "pricing": "Оролт {{promptPrice}} · Гаралт {{completionPrice}}",
+      "regions": "Бүсүүд: {{regions}}",
+      "loadError": "Загварын дэлгэрэнгүй мэдээлэл ачаалагдсангүй.",
+      "emptyTitle": "Загварын дэлгэрэнгүй мэдээлэл байхгүй",
+      "emptyDescription": "Энэ загвар каталогт хараахан байхгүй байна."
+    }
   },
   "settingsSearch": {
     "placeholder": "Тохиргоо хайх",

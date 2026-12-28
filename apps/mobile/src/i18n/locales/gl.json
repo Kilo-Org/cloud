@@ -5300,7 +5300,22 @@
     "autoRoutingModeDescription": "Escolle Mellor precisión por dólar, Mellor precisión ou Máis barato, ou herda o modo de cada membro.",
     "customRoutersTitle": "Encamiñadores personalizados",
     "customRoutersDescription": "Encamiña solicitudes entre un conxunto de modelos que escollas, con estado da entrada e progreso do benchmark.",
-    "openAutoRouting": "Abrir encamiñamento automático"
+    "openAutoRouting": "Abrir encamiñamento automático",
+    "modelDetails": {
+      "contextLength": "Lonxitude do contexto",
+      "author": "Autor",
+      "noTraining": "Sen adestramento",
+      "zdr": "Sen retención de datos (ZDR)",
+      "safetyOnly": "Só seguridade",
+      "openRouterRequired": "Requírese OpenRouter",
+      "byokRequired": "Requírese BYOK",
+      "billedByProvider": "Facturado polo provedor",
+      "pricing": "Entrada {{promptPrice}} · Saída {{completionPrice}}",
+      "regions": "Rexións: {{regions}}",
+      "loadError": "Non se puideron cargar os detalles do modelo.",
+      "emptyTitle": "Non hai detalles do modelo dispoñibles",
+      "emptyDescription": "Este modelo aínda non está no catálogo."
+    }
   },
   "settingsSearch": {
     "placeholder": "Buscar preferencias",

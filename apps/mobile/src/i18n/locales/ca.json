@@ -5394,7 +5394,22 @@
     "autoRoutingModeDescription": "Tria Millor precisió per dòlar, Millor precisió o El més barat, o hereta el mode de cada membre.",
     "customRoutersTitle": "Encaminadors personalitzats",
     "customRoutersDescription": "Encamina les sol·licituds a través d'un conjunt de models que triïs, amb l'estat de l'entrada i el progrés del benchmark.",
-    "openAutoRouting": "Obre l'encaminament automàtic"
+    "openAutoRouting": "Obre l'encaminament automàtic",
+    "modelDetails": {
+      "contextLength": "Longitud del context",
+      "author": "Autor",
+      "noTraining": "Sense entrenament",
+      "zdr": "Retenció zero de dades (ZDR)",
+      "safetyOnly": "Només seguretat",
+      "openRouterRequired": "Cal OpenRouter",
+      "byokRequired": "Cal BYOK",
+      "billedByProvider": "Facturat pel proveïdor",
+      "pricing": "Entrada {{promptPrice}} · Sortida {{completionPrice}}",
+      "regions": "Regions: {{regions}}",
+      "loadError": "No s'han pogut carregar els detalls del model.",
+      "emptyTitle": "No hi ha detalls del model disponibles",
+      "emptyDescription": "Aquest model encara no és al catàleg."
+    }
   },
   "settingsSearch": {
     "placeholder": "Cerca a les preferències",

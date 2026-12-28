@@ -5488,7 +5488,22 @@
     "autoRoutingModeDescription": "Виберіть «Найкраща точність за долар», «Найкраща точність» або «Найдешевше» чи успадкуйте режим кожного учасника.",
     "customRoutersTitle": "Користувацькі маршрутизатори",
     "customRoutersDescription": "Маршрутизуйте запити через пул моделей, який ви вибрали, зі статусом запису та прогресом бенчмарків.",
-    "openAutoRouting": "Відкрити автоматичну маршрутизацію"
+    "openAutoRouting": "Відкрити автоматичну маршрутизацію",
+    "modelDetails": {
+      "contextLength": "Довжина контексту",
+      "author": "Автор",
+      "noTraining": "Без навчання",
+      "zdr": "Нульове збереження даних (ZDR)",
+      "safetyOnly": "Лише безпека",
+      "openRouterRequired": "Потрібен OpenRouter",
+      "byokRequired": "Потрібен BYOK",
+      "billedByProvider": "Оплата через провайдера",
+      "pricing": "Вхід {{promptPrice}} · Вихід {{completionPrice}}",
+      "regions": "Регіони: {{regions}}",
+      "loadError": "Не вдалося завантажити відомості про модель.",
+      "emptyTitle": "Немає доступних відомостей про модель",
+      "emptyDescription": "Цієї моделі ще немає в каталозі."
+    }
   },
   "settingsSearch": {
     "placeholder": "Пошук налаштувань",

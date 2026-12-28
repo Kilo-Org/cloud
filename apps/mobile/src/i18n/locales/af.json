@@ -5300,7 +5300,22 @@
     "autoRoutingModeDescription": "Kies Beste akkuraatheid per dollar, Beste akkuraatheid of Goedkoopste, of erf elke lid se modus.",
     "customRoutersTitle": "Pasgemaakte roeters",
     "customRoutersDescription": "Roeteer versoeke oor 'n poel modelle wat jy kies, met inskrywingsstatus en maatstafvordering.",
-    "openAutoRouting": "Maak Outomatiese roetering oop"
+    "openAutoRouting": "Maak Outomatiese roetering oop",
+    "modelDetails": {
+      "contextLength": "Kontekslengte",
+      "author": "Outeur",
+      "noTraining": "Geen opleiding",
+      "zdr": "Zero-databewaring (ZDR)",
+      "safetyOnly": "Slegs veiligheid",
+      "openRouterRequired": "OpenRouter word vereis",
+      "byokRequired": "BYOK word vereis",
+      "billedByProvider": "Gefaktureer deur verskaffer",
+      "pricing": "In {{promptPrice}} · Uit {{completionPrice}}",
+      "regions": "Streke: {{regions}}",
+      "loadError": "Modelbesonderhede kon nie laai nie.",
+      "emptyTitle": "Geen modelbesonderhede beskikbaar nie",
+      "emptyDescription": "Hierdie model is nog nie in die katalogus nie."
+    }
   },
   "settingsSearch": {
     "placeholder": "Soek voorkeure",

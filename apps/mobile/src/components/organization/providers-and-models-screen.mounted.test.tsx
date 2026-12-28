@@ -57,6 +57,13 @@ const h = vi.hoisted(() => ({
     isError: false,
     isFetching: false,
   },
+  providerDetails: {
+    data: undefined as unknown,
+    isPending: false,
+    isError: false,
+    isFetching: false,
+  },
+  providerDetailsRefetchCalls: 0,
   isMoneyRole: true,
 }));
 
@@ -89,6 +96,13 @@ vi.mock('@/components/ui/segmented-control', () => ({
 vi.mock('@/components/ui/skeleton', () => ({ Skeleton: 'Skeleton' }));
 vi.mock('@/lib/screen-insets', () => ({ useSideInsetStyle: () => ({}) }));
 vi.mock('@/lib/hooks/use-org-settings-queries', () => ({
+  useModelsByProvider: () => ({
+    ...h.providerDetails,
+    refetch: () => {
+      h.providerDetailsRefetchCalls += 1;
+      return Promise.resolve();
+    },
+  }),
   useOrgAvailableModels: () => ({ ...h.models, refetch: h.refetch }),
   useOrgGatewaySettings: () => ({ ...h.gateway, refetch: h.refetch }),
   useOrgModelCatalog: () => ({ ...h.catalog, refetch: h.refetch }),
@@ -147,6 +161,11 @@ beforeEach(() => {
   h.providerNames.isPending = false;
   h.providerNames.isError = false;
   h.providerNames.isFetching = false;
+  h.providerDetails.data = undefined;
+  h.providerDetails.isPending = false;
+  h.providerDetails.isError = false;
+  h.providerDetails.isFetching = false;
+  h.providerDetailsRefetchCalls = 0;
   setCatalog({});
 });
 
@@ -246,5 +265,48 @@ describe('OrganizationProvidersAndModelsScreen plan parity', () => {
       'organization.settingsOnWeb.providersAndModels'
     );
     expect(root.findByType('ModelAccessForm' as never)).toBeDefined();
+  });
+
+  it('keeps painting the form while provider details load and hands the sheet its state', () => {
+    const details = { providers: [] };
+    h.providerDetails = {
+      ...h.providerDetails,
+      data: undefined,
+      isPending: true,
+      isError: false,
+      isFetching: true,
+    };
+    const root = mount();
+
+    expect(root.findAllByType('Skeleton' as never)).toHaveLength(0);
+    const form = root.findByType('ModelAccessForm' as never);
+    expect(form.props).toMatchObject({
+      providerDetails: undefined,
+      providerDetailsIsPending: true,
+      providerDetailsIsError: false,
+      providerDetailsIsFetching: true,
+    });
+
+    act(() => {
+      renderer?.unmount();
+      renderer = undefined;
+    });
+    h.providerDetails = {
+      data: details,
+      isPending: false,
+      isError: false,
+      isFetching: true,
+    };
+    const loaded = mount();
+    const loadedForm = loaded.findByType('ModelAccessForm' as never);
+    expect(loadedForm.props).toMatchObject({
+      providerDetails: details,
+      providerDetailsIsPending: false,
+      providerDetailsIsFetching: true,
+    });
+    act(() => {
+      (loadedForm.props.onRetryProviderDetails as () => void)();
+    });
+    expect(h.providerDetailsRefetchCalls).toBe(1);
   });
 });

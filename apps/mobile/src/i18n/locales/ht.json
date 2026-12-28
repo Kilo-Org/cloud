@@ -5300,7 +5300,22 @@
     "autoRoutingModeDescription": "Chwazi Pi bon presizyon pou chak dola, Pi bon presizyon, oswa Pi bon mache, oswa eritye mòd chak manm.",
     "customRoutersTitle": "Woutè pèsonalize",
     "customRoutersDescription": "Dirije demann yo atravè yon gwoup modèl ou chwazi, ak estati antre ak pwogrè benchmark.",
-    "openAutoRouting": "Louvri woutaj otomatik"
+    "openAutoRouting": "Louvri woutaj otomatik",
+    "modelDetails": {
+      "contextLength": "Longè kontèks",
+      "author": "Otè",
+      "noTraining": "Pa gen antrènman",
+      "zdr": "Zewo retansyon done (ZDR)",
+      "safetyOnly": "Sèlman sekirite",
+      "openRouterRequired": "OpenRouter obligatwa",
+      "byokRequired": "BYOK obligatwa",
+      "billedByProvider": "Faktire pa founisè a",
+      "pricing": "Antre {{promptPrice}} · Soti {{completionPrice}}",
+      "regions": "Rejyon: {{regions}}",
+      "loadError": "Detay modèl la pa t kapab chaje.",
+      "emptyTitle": "Pa gen detay modèl ki disponib",
+      "emptyDescription": "Modèl sa a poko nan katalòg la."
+    }
   },
   "settingsSearch": {
     "placeholder": "Non preferans lan",

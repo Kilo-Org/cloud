@@ -5300,7 +5300,22 @@
     "autoRoutingModeDescription": "ਪ੍ਰਤੀ ਡਾਲਰ ਸਭ ਤੋਂ ਵਧੀਆ ਸ਼ੁੱਧਤਾ, ਸਭ ਤੋਂ ਵਧੀਆ ਸ਼ੁੱਧਤਾ, ਜਾਂ ਸਭ ਤੋਂ ਸਸਤਾ ਚੁਣੋ, ਜਾਂ ਹਰ ਮੈਂਬਰ ਦਾ ਮੋਡ ਅਪਣਾਓ।",
     "customRoutersTitle": "ਕਸਟਮ ਰਾਊਟਰ",
     "customRoutersDescription": "ਤੁਹਾਡੇ ਚੁਣੇ ਮਾਡਲਾਂ ਦੇ ਪੂਲ ਵਿੱਚ ਬੇਨਤੀਆਂ ਰੂਟ ਕਰੋ, ਜਿਸ ਵਿੱਚ ਐਂਟਰੀ ਸਥਿਤੀ ਅਤੇ ਬੈਂਚਮਾਰਕ ਪ੍ਰਗਤੀ ਸ਼ਾਮਲ ਹੈ।",
-    "openAutoRouting": "ਆਟੋ ਰੂਟਿੰਗ ਖੋਲ੍ਹੋ"
+    "openAutoRouting": "ਆਟੋ ਰੂਟਿੰਗ ਖੋਲ੍ਹੋ",
+    "modelDetails": {
+      "contextLength": "ਸੰਦਰਭ ਲੰਬਾਈ",
+      "author": "ਲੇਖਕ",
+      "noTraining": "ਕੋਈ ਟ੍ਰੇਨਿੰਗ ਨਹੀਂ",
+      "zdr": "ਜ਼ੀਰੋ ਡਾਟਾ ਰਿਟੈਂਸ਼ਨ (ZDR)",
+      "safetyOnly": "ਸਿਰਫ਼ ਸੁਰੱਖਿਆ",
+      "openRouterRequired": "OpenRouter ਲੋੜੀਂਦਾ ਹੈ",
+      "byokRequired": "BYOK ਲੋੜੀਂਦਾ ਹੈ",
+      "billedByProvider": "ਪ੍ਰਦਾਤਾ ਵੱਲੋਂ ਬਿਲ ਕੀਤਾ ਜਾਂਦਾ ਹੈ",
+      "pricing": "ਇਨ {{promptPrice}} · ਆਊਟ {{completionPrice}}",
+      "regions": "ਖੇਤਰ: {{regions}}",
+      "loadError": "ਮਾਡਲ ਵੇਰਵੇ ਲੋਡ ਨਹੀਂ ਹੋ ਸਕੇ।",
+      "emptyTitle": "ਕੋਈ ਮਾਡਲ ਵੇਰਵੇ ਉਪਲਬਧ ਨਹੀਂ",
+      "emptyDescription": "ਇਹ ਮਾਡਲ ਅਜੇ ਕੈਟਾਲਾਗ ਵਿੱਚ ਨਹੀਂ ਹੈ।"
+    }
   },
   "settingsSearch": {
     "placeholder": "ਤਰਜੀਹਾਂ ਦੀ ਖੋਜ",

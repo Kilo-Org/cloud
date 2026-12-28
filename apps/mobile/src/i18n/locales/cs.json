@@ -5488,7 +5488,22 @@
     "autoRoutingModeDescription": "Zvolte Nejlepší přesnost za cenu, Nejvyšší přesnost nebo Nejlevnější, anebo převezměte režim každého člena.",
     "customRoutersTitle": "Vlastní směrovače",
     "customRoutersDescription": "Směrujte požadavky přes fond modelů, který si zvolíte, se stavem jednotlivých položek a průběhem benchmarků.",
-    "openAutoRouting": "Otevřít automatické směrování"
+    "openAutoRouting": "Otevřít automatické směrování",
+    "modelDetails": {
+      "contextLength": "Délka kontextu",
+      "author": "Autor",
+      "noTraining": "Bez trénování",
+      "zdr": "Nulové uchovávání dat (ZDR)",
+      "safetyOnly": "Pouze pro bezpečnost",
+      "openRouterRequired": "Vyžaduje OpenRouter",
+      "byokRequired": "Vyžaduje BYOK",
+      "billedByProvider": "Fakturuje poskytovatel",
+      "pricing": "Vstup {{promptPrice}} · Výstup {{completionPrice}}",
+      "regions": "Regiony: {{regions}}",
+      "loadError": "Podrobnosti modelu se nepodařilo načíst.",
+      "emptyTitle": "Podrobnosti modelu nejsou k dispozici",
+      "emptyDescription": "Tento model zatím není v katalogu."
+    }
   },
   "settingsSearch": {
     "placeholder": "Hledat předvolby",

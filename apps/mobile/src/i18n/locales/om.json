@@ -5300,7 +5300,22 @@
     "autoRoutingModeDescription": "Qulqullina dollarii tokkoof caalaa, Qulqullina caalaa, yookaan Kan caalaa rakatu filadhu, yookaan haala miseensa hunda dhaali.",
     "customRoutersTitle": "Kallattiiwwan addaa",
     "customRoutersDescription": "Gaaffiiwwan moodeloota filatte tuuta keessa kallatti, haala seensaa fi adeemsa benchmark waliin.",
-    "openAutoRouting": "Kallattii ofumaa bani"
+    "openAutoRouting": "Kallattii ofumaa bani",
+    "modelDetails": {
+      "contextLength": "Dheerina konteekstii",
+      "author": "Qopheessaa",
+      "noTraining": "Leenjii hin jiru",
+      "zdr": "Kuusaa daataa zeeroo (ZDR)",
+      "safetyOnly": "Nageenya qofa",
+      "openRouterRequired": "OpenRouter barbaachisa",
+      "byokRequired": "BYOK barbaachisa",
+      "billedByProvider": "Dhiyeessaa irraa kaffalama",
+      "pricing": "Galii {{promptPrice}} · Ba'ii {{completionPrice}}",
+      "regions": "Naannoo: {{regions}}",
+      "loadError": "Ibsi moodelaa fe'uu hin dandeenye.",
+      "emptyTitle": "Ibsi moodelaa hin argamu",
+      "emptyDescription": "Moodeliin kun hanga ammaatti kaataalogii keessa hin jiru."
+    }
   },
   "settingsSearch": {
     "placeholder": "Barbaacha filannoowwanii",

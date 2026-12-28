@@ -5300,7 +5300,22 @@
     "autoRoutingModeDescription": "Vælg Bedste nøjagtighed pr. dollar, Bedste nøjagtighed eller Billigste, eller nedarv hvert medlems tilstand.",
     "customRoutersTitle": "Brugerdefinerede routere",
     "customRoutersDescription": "Diriger anmodninger på tværs af en pulje af modeller, du vælger, med status for indgange og benchmark-fremskridt.",
-    "openAutoRouting": "Åbn Auto-routing"
+    "openAutoRouting": "Åbn Auto-routing",
+    "modelDetails": {
+      "contextLength": "Kontekstlængde",
+      "author": "Forfatter",
+      "noTraining": "Ingen træning",
+      "zdr": "Nul datalagring (ZDR)",
+      "safetyOnly": "Kun sikkerhed",
+      "openRouterRequired": "OpenRouter påkrævet",
+      "byokRequired": "BYOK påkrævet",
+      "billedByProvider": "Faktureres af udbyder",
+      "pricing": "Ind {{promptPrice}} · Ud {{completionPrice}}",
+      "regions": "Regioner: {{regions}}",
+      "loadError": "Modeldetaljer kunne ikke indlæses.",
+      "emptyTitle": "Ingen modeldetaljer tilgængelige",
+      "emptyDescription": "Denne model er ikke i kataloget endnu."
+    }
   },
   "settingsSearch": {
     "placeholder": "Søg efter indstillinger",

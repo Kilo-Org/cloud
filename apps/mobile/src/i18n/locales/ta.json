@@ -5300,7 +5300,22 @@
     "autoRoutingModeDescription": "டாலருக்கு சிறந்த துல்லியம், சிறந்த துல்லியம் அல்லது மிகக் குறைந்த விலை என்பதைத் தேர்வு செய்யவும், அல்லது ஒவ்வொரு உறுப்பினரின் முறையையும் பெறவும்.",
     "customRoutersTitle": "தனிப்பயன் வழிமாற்றிகள்",
     "customRoutersDescription": "நுழைவு நிலை மற்றும் பெஞ்ச்மார்க் முன்னேற்றத்துடன் கூடிய, நீங்கள் தேர்ந்தெடுக்கும் மாடல்களின் தொகுப்பு முழுவதும் கோரிக்கைகளை வழிமாற்றவும்.",
-    "openAutoRouting": "தானியங்கு வழிமாற்றத்தைத் திற"
+    "openAutoRouting": "தானியங்கு வழிமாற்றத்தைத் திற",
+    "modelDetails": {
+      "contextLength": "சூழல் நீளம்",
+      "author": "ஆசிரியர்",
+      "noTraining": "பயிற்சி இல்லை",
+      "zdr": "பூஜ்ஜிய தரவு தக்கவைப்பு (ZDR)",
+      "safetyOnly": "பாதுகாப்பு மட்டும்",
+      "openRouterRequired": "OpenRouter தேவை",
+      "byokRequired": "BYOK தேவை",
+      "billedByProvider": "வழங்குநரால் கட்டணம்",
+      "pricing": "உள்ளீடு {{promptPrice}} · வெளியீடு {{completionPrice}}",
+      "regions": "பிராந்தியங்கள்: {{regions}}",
+      "loadError": "மாடல் விவரங்களை ஏற்ற முடியவில்லை.",
+      "emptyTitle": "மாடல் விவரங்கள் எதுவும் கிடைக்கவில்லை",
+      "emptyDescription": "இந்த மாடல் இன்னும் அட்டவணையில் இல்லை."
+    }
   },
   "settingsSearch": {
     "placeholder": "விருப்பத்தேர்வுத் தேடல்",

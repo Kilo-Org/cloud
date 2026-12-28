@@ -5300,7 +5300,22 @@
     "autoRoutingModeDescription": "Välj Bästa noggrannhet per dollar, Bästa noggrannhet eller Billigast, eller ärv varje medlems läge.",
     "customRoutersTitle": "Anpassade routrar",
     "customRoutersDescription": "Dirigera begäranden över en pool med modeller som du väljer, med status för poster och benchmark-framsteg.",
-    "openAutoRouting": "Öppna Autorouting"
+    "openAutoRouting": "Öppna Autorouting",
+    "modelDetails": {
+      "contextLength": "Kontextlängd",
+      "author": "Författare",
+      "noTraining": "Ingen träning",
+      "zdr": "Ingen datalagring (ZDR)",
+      "safetyOnly": "Endast säkerhet",
+      "openRouterRequired": "OpenRouter krävs",
+      "byokRequired": "BYOK krävs",
+      "billedByProvider": "Faktureras av leverantören",
+      "pricing": "In {{promptPrice}} · Ut {{completionPrice}}",
+      "regions": "Regioner: {{regions}}",
+      "loadError": "Modelldetaljer kunde inte läsas in.",
+      "emptyTitle": "Inga modelldetaljer är tillgängliga",
+      "emptyDescription": "Den här modellen finns inte i katalogen än."
+    }
   },
   "settingsSearch": {
     "placeholder": "Sök inställningar",

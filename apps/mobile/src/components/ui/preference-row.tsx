@@ -59,6 +59,12 @@ type PreferenceRowProps = Readonly<{
   accessibilityLabel?: string;
   /** Test handle for the row's own container, for native E2E scripts. */
   testID?: string;
+  /**
+   * Opens a surface of its own from the row body. When set, the body stays
+   * pressable even while the switch is disabled (a read-only viewer or an
+   * exempt item), and only the trailing switch respects `disabled`.
+   */
+  onPress?: () => void;
 }>;
 
 /** Switch row shaped like the Notifications category row. */
@@ -76,6 +82,7 @@ export function PreferenceRow({
   resolveValue,
   accessibilityLabel,
   testID,
+  onPress,
 }: PreferenceRowProps) {
   const colors = useThemeColors();
   const isDark = useColorScheme() === 'dark';
@@ -106,8 +113,14 @@ export function PreferenceRow({
     onValueChange(!(resolveValue?.() ?? value));
   };
   // A tap on the title flips the same value the switch does, so it answers with
-  // the same selection tick; the switch's own flip ticks inside `RowFrame`.
+  // the same selection tick; the switch's own flip ticks inside `RowFrame`. A
+  // row that opens a details surface from its body keeps that surface reachable
+  // while the switch itself is disabled.
   const pressRow = () => {
+    if (onPress !== undefined) {
+      onPress();
+      return;
+    }
     selectionHaptic();
     flip();
   };
@@ -198,7 +211,8 @@ export function PreferenceRow({
         accessibilityState: { disabled, busy, checked: value },
       }}
       onPress={pressRow}
-      disabled={disabled}
+      disabled={onPress === undefined ? disabled : false}
+      contentAccessibilityLabel={onPress === undefined ? undefined : title}
     >
       {/* Disabled cue is the muted title, not row opacity — see the same
           pattern in notifications-screen's CategoryRow. */}

@@ -5488,7 +5488,22 @@
     "autoRoutingModeDescription": "Wybierz opcję Najlepsza dokładność na dolara, Najlepsza dokładność lub Najtaniej, albo dziedzicz tryb każdego członka.",
     "customRoutersTitle": "Niestandardowe routery",
     "customRoutersDescription": "Kieruj żądania przez wybraną pulę modeli, ze statusem wpisów i postępem benchmarku.",
-    "openAutoRouting": "Otwórz automatyczne kierowanie"
+    "openAutoRouting": "Otwórz automatyczne kierowanie",
+    "modelDetails": {
+      "contextLength": "Długość kontekstu",
+      "author": "Autor",
+      "noTraining": "Brak trenowania",
+      "zdr": "Zerowa retencja danych (ZDR)",
+      "safetyOnly": "Tylko bezpieczeństwo",
+      "openRouterRequired": "Wymagany OpenRouter",
+      "byokRequired": "Wymagany BYOK",
+      "billedByProvider": "Rozliczane przez dostawcę",
+      "pricing": "Wejście {{promptPrice}} · Wyjście {{completionPrice}}",
+      "regions": "Regiony: {{regions}}",
+      "loadError": "Nie udało się załadować szczegółów modelu.",
+      "emptyTitle": "Brak dostępnych szczegółów modelu",
+      "emptyDescription": "Tego modelu nie ma jeszcze w katalogu."
+    }
   },
   "settingsSearch": {
     "placeholder": "Szukaj w preferencjach",

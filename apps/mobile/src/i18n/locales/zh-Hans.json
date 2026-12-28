@@ -5212,7 +5212,22 @@
     "autoRoutingModeDescription": "选择每美元最佳准确度、最佳准确度或最便宜，或继承每个成员的模式。",
     "customRoutersTitle": "自定义路由器",
     "customRoutersDescription": "在你选择的模型池中路由请求，并显示条目状态和基准测试进度。",
-    "openAutoRouting": "打开自动路由"
+    "openAutoRouting": "打开自动路由",
+    "modelDetails": {
+      "contextLength": "上下文长度",
+      "author": "作者",
+      "noTraining": "不用于训练",
+      "zdr": "零数据保留 (ZDR)",
+      "safetyOnly": "仅用于安全",
+      "openRouterRequired": "需要 OpenRouter",
+      "byokRequired": "需要 BYOK",
+      "billedByProvider": "由提供商计费",
+      "pricing": "输入 {{promptPrice}} · 输出 {{completionPrice}}",
+      "regions": "区域：{{regions}}",
+      "loadError": "模型详情加载失败。",
+      "emptyTitle": "没有可用的模型详情",
+      "emptyDescription": "此模型尚未加入目录。"
+    }
   },
   "settingsSearch": {
     "placeholder": "搜索偏好设置",

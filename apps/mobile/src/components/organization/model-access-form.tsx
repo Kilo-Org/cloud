@@ -5,6 +5,7 @@ import { View } from 'react-native';
 
 import { AutoRoutingHandoffSection } from '@/components/organization/auto-routing-handoff-section';
 import { ModelAllowList, ProviderAllowList } from '@/components/organization/model-access-lists';
+import { ModelDetailsSheet } from '@/components/organization/model-details-sheet';
 import { GatewaySettingsSection } from '@/components/organization/providers-gateways-section';
 import { useMetadataLeaveGuard } from '@/components/profiles/use-metadata-leave-guard';
 import { AccessibleStatus } from '@/components/ui/accessible-status';
@@ -27,10 +28,14 @@ import {
   initialDraft,
   type ModelAccessDraft,
   modelAccessSave,
+  type ModelRow,
   modelRows,
   prepareUsableModels,
   providerRows,
+  toggleModel,
+  toggleProvider,
 } from '@/lib/organization/model-access';
+import { type ModelsByProviderResult } from '@/lib/organization/model-details';
 import { type SettingsSaveFailure, settingsSaveStatus } from '@/lib/organization/settings-save';
 import {
   formEdits,
@@ -51,6 +56,8 @@ const BLOCKING_ISSUE_KEYS = {
   'empty-provider-list': 'organizationModelAccess.emptyProviderList',
   'empty-model-list': 'organizationModelAccess.emptyModelList',
 } as const;
+
+const noopProviderDetailsRetry = () => undefined;
 
 /**
  * The two lists the organization's routing policy is: which providers may
@@ -78,6 +85,11 @@ export function ModelAccessForm({
   gatewayIsError,
   gatewayIsFetching,
   onRetryGateway,
+  providerDetails,
+  providerDetailsIsPending = false,
+  providerDetailsIsError = false,
+  providerDetailsIsFetching = false,
+  onRetryProviderDetails = noopProviderDetailsRetry,
 }: Readonly<{
   organizationId: string;
   canEdit: boolean;
@@ -107,6 +119,11 @@ export function ModelAccessForm({
   gatewayIsError: boolean;
   gatewayIsFetching: boolean;
   onRetryGateway: () => void;
+  providerDetails?: ModelsByProviderResult;
+  providerDetailsIsPending?: boolean;
+  providerDetailsIsError?: boolean;
+  providerDetailsIsFetching?: boolean;
+  onRetryProviderDetails?: () => void;
 }>) {
   const { t } = useTranslation();
   // The lists take the tab-screen frame, which also carries the window side
@@ -120,6 +137,7 @@ export function ModelAccessForm({
   const save = useSaveOrgModelAccess(organizationId, canManageBilling);
   const { feedback, begin, clearWhere } = useSurfaceFeedback<SettingsSaveFailure>();
   const [tab, setTab] = useState<Tab>('models');
+  const [detailsModel, setDetailsModel] = useState<ModelRow | null>(null);
   // A provider saved in the allow list but no longer served by any catalog model
   // still gates routing, so the list keeps it instead of hiding a value the
   // admin can then never remove. The rows themselves come from the whole
@@ -206,6 +224,10 @@ export function ModelAccessForm({
   // instead of discarding them.
   const { baseline } = form;
   const draft = canEdit ? form.draft : baseline;
+  const enabledProviderSlugs = useMemo(
+    () => new Set(draft.providerAllowList),
+    [draft.providerAllowList]
+  );
 
   // The lists also live in the account-scoped encrypted store: a device language
   // change that flips the text direction reloads the bundle, which kills this
@@ -473,6 +495,9 @@ export function ModelAccessForm({
           draft={draft}
           onChange={onDraftChange}
           disabled={!canEdit || saving}
+          onModelPress={model => {
+            setDetailsModel(model);
+          }}
         />
       ) : null}
       {/* An empty row set shows the screen-level notice above instead of a list
@@ -519,6 +544,36 @@ export function ModelAccessForm({
           canEditBilling={canManageBilling}
         />
       ) : null}
+      <ModelDetailsSheet
+        model={detailsModel}
+        availableModels={models}
+        providerDetails={providerDetails}
+        providerDetailsIsPending={providerDetailsIsPending}
+        providerDetailsIsError={providerDetailsIsError}
+        providerDetailsIsFetching={providerDetailsIsFetching}
+        onRetryProviderDetails={onRetryProviderDetails}
+        showGatewayAvailability={gateway !== undefined}
+        disabled={!canEdit || saving}
+        modelEnabled={
+          detailsModel === null
+            ? false
+            : detailsModel.exempt === true || draft.modelAllowList.includes(detailsModel.id)
+        }
+        modelExempt={detailsModel?.exempt === true}
+        enabledProviderSlugs={enabledProviderSlugs}
+        onToggleModel={nextAllowed => {
+          if (detailsModel === null || detailsModel.exempt === true) {
+            return;
+          }
+          onDraftChange(toggleModel(draft, detailsModel.id, nextAllowed));
+        }}
+        onToggleProvider={(providerSlug, nextEnabled) => {
+          onDraftChange(toggleProvider(draft, providerSlug, nextEnabled));
+        }}
+        onClose={() => {
+          setDetailsModel(null);
+        }}
+      />
       {guard.dialog}
     </View>
   );

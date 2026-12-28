@@ -5300,7 +5300,22 @@
     "autoRoutingModeDescription": "Ընտրեք «Լավագույն ճշգրտություն մեկ դոլարի համար», «Լավագույն ճշգրտություն» կամ «Ամենաէժան», կամ ժառանգեք յուրաքանչյուր անդամի ռեժիմը։",
     "customRoutersTitle": "Հատուկ երթուղիչներ",
     "customRoutersDescription": "Ուղղորդեք հարցումները ձեր ընտրած մոդելների խմբի միջով՝ մուտքի կարգավիճակով և չափանիշների առաջընթացով։",
-    "openAutoRouting": "Բացել ավտոմատ երթուղավորումը"
+    "openAutoRouting": "Բացել ավտոմատ երթուղավորումը",
+    "modelDetails": {
+      "contextLength": "Համատեքստի երկարություն",
+      "author": "Հեղինակ",
+      "noTraining": "Ուսուցում չկա",
+      "zdr": "Տվյալների զրոյական պահպանում (ZDR)",
+      "safetyOnly": "Միայն անվտանգության համար",
+      "openRouterRequired": "Պահանջվում է OpenRouter",
+      "byokRequired": "Պահանջվում է BYOK",
+      "billedByProvider": "Վճարը գանձվում է մատակարարի կողմից",
+      "pricing": "Մուտք {{promptPrice}} · Ելք {{completionPrice}}",
+      "regions": "Տարածաշրջաններ՝ {{regions}}",
+      "loadError": "Մոդելի մանրամասները չհաջողվեց բեռնել։",
+      "emptyTitle": "Մոդելի մանրամասներ հասանելի չեն",
+      "emptyDescription": "Այս մոդելը դեռ կատալոգում չկա։"
+    }
   },
   "settingsSearch": {
     "placeholder": "Նախապատվությունների որոնում",

@@ -5488,7 +5488,22 @@
     "autoRoutingModeDescription": "Izberite med možnostmi Najboljša natančnost na dolar, Najboljša natančnost in Najcenejše ali podedujte način posameznega člana.",
     "customRoutersTitle": "Usmerjevalniki po meri",
     "customRoutersDescription": "Usmerjajte zahteve prek nabora modelov, ki ga izberete, s statusom vnosa in napredkom primerjalnega testiranja.",
-    "openAutoRouting": "Odpri samodejno usmerjanje"
+    "openAutoRouting": "Odpri samodejno usmerjanje",
+    "modelDetails": {
+      "contextLength": "Dolžina konteksta",
+      "author": "Avtor",
+      "noTraining": "Brez učenja",
+      "zdr": "Ničelna hramba podatkov (ZDR)",
+      "safetyOnly": "Samo varnost",
+      "openRouterRequired": "Zahtevan OpenRouter",
+      "byokRequired": "Zahtevan BYOK",
+      "billedByProvider": "Obračuna ponudnik",
+      "pricing": "Vhod {{promptPrice}} · Izhod {{completionPrice}}",
+      "regions": "Regije: {{regions}}",
+      "loadError": "Podrobnosti modela ni bilo mogoče naložiti.",
+      "emptyTitle": "Na voljo ni podrobnosti modela",
+      "emptyDescription": "Tega modela še ni v katalogu."
+    }
   },
   "settingsSearch": {
     "placeholder": "Iskanje nastavitev",

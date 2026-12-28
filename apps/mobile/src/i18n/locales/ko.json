@@ -5211,7 +5211,22 @@
     "autoRoutingModeDescription": "달러당 최고 정확도, 최고 정확도 또는 최저 비용을 선택하거나 각 구성원의 모드를 상속하세요.",
     "customRoutersTitle": "사용자 지정 라우터",
     "customRoutersDescription": "선택한 모델 풀을 통해 요청을 라우팅하고 항목 상태와 벤치마크 진행 상황을 확인할 수 있습니다",
-    "openAutoRouting": "자동 라우팅 열기"
+    "openAutoRouting": "자동 라우팅 열기",
+    "modelDetails": {
+      "contextLength": "컨텍스트 길이",
+      "author": "제작자",
+      "noTraining": "학습 미사용",
+      "zdr": "데이터 보존 없음(ZDR)",
+      "safetyOnly": "안전성 전용",
+      "openRouterRequired": "OpenRouter 필요",
+      "byokRequired": "BYOK 필요",
+      "billedByProvider": "공급자 청구",
+      "pricing": "입력 {{promptPrice}} · 출력 {{completionPrice}}",
+      "regions": "리전: {{regions}}",
+      "loadError": "모델 세부 정보를 불러오지 못했습니다.",
+      "emptyTitle": "모델 세부 정보 없음",
+      "emptyDescription": "이 모델은 아직 카탈로그에 없습니다."
+    }
   },
   "settingsSearch": {
     "placeholder": "환경설정 검색",

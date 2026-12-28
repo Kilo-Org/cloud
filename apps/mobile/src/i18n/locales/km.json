@@ -5213,7 +5213,22 @@
     "autoRoutingModeDescription": "ជ្រើសរើសរវាង ភាពត្រឹមត្រូវល្អបំផុតក្នុងមួយដុល្លារ ភាពត្រឹមត្រូវល្អបំផុត ឬតម្លៃថោកបំផុត ឬបន្តរបៀបរបស់សមាជិកម្នាក់ៗ។",
     "customRoutersTitle": "រ៉ោតទ័រផ្ទាល់ខ្លួន",
     "customRoutersDescription": "បញ្ជូនសំណើតាមរយៈក្រុមម៉ូដែលដែលអ្នកជ្រើសរើស ជាមួយស្ថានភាពធាតុ និងវឌ្ឍនភាពបេនឆ៍ម៉ាក។",
-    "openAutoRouting": "បើកការបង្វែរស្វ័យប្រវត្តិ"
+    "openAutoRouting": "បើកការបង្វែរស្វ័យប្រវត្តិ",
+    "modelDetails": {
+      "contextLength": "ប្រវែងបរិបទ",
+      "author": "អ្នកនិពន្ធ",
+      "noTraining": "គ្មានការបណ្តុះបណ្តាល",
+      "zdr": "ការរក្សាទុកទិន្នន័យសូន្យ (ZDR)",
+      "safetyOnly": "សុវត្ថិភាពតែប៉ុណ្ណោះ",
+      "openRouterRequired": "ត្រូវការ OpenRouter",
+      "byokRequired": "ត្រូវការ BYOK",
+      "billedByProvider": "គិតថ្លៃដោយអ្នកផ្តល់សេវា",
+      "pricing": "ចូល {{promptPrice}} · ចេញ {{completionPrice}}",
+      "regions": "តំបន់៖ {{regions}}",
+      "loadError": "មិនអាចផ្ទុកព័ត៌មានលម្អិតម៉ូដែលបានទេ។",
+      "emptyTitle": "គ្មានព័ត៌មានលម្អិតម៉ូដែលដែលអាចប្រើបានទេ",
+      "emptyDescription": "ម៉ូដែលនេះមិនទាន់មាននៅក្នុងកាតាឡុកទេ។"
+    }
   },
   "settingsSearch": {
     "placeholder": "ស្វែងរកចំណូលចិត្ត",

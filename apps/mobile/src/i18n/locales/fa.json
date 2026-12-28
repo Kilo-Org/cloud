@@ -5300,7 +5300,22 @@
     "autoRoutingModeDescription": "بهترین دقت به ازای هر دلار، بهترین دقت یا ارزان‌ترین را انتخاب کنید، یا حالت هر عضو را به ارث ببرید.",
     "customRoutersTitle": "مسیریاب‌های سفارشی",
     "customRoutersDescription": "درخواست‌ها را در میان مجموعه‌ای از مدل‌های انتخابی شما مسیریابی کنید، همراه با وضعیت ورودی و پیشرفت بنچمارک.",
-    "openAutoRouting": "باز کردن مسیریابی خودکار"
+    "openAutoRouting": "باز کردن مسیریابی خودکار",
+    "modelDetails": {
+      "contextLength": "طول زمینه",
+      "author": "سازنده",
+      "noTraining": "بدون آموزش",
+      "zdr": "عدم نگهداری داده (ZDR)",
+      "safetyOnly": "فقط ایمنی",
+      "openRouterRequired": "نیازمند OpenRouter",
+      "byokRequired": "نیازمند BYOK",
+      "billedByProvider": "صورت‌حساب توسط ارائه‌دهنده",
+      "pricing": "ورودی {{promptPrice}} · خروجی {{completionPrice}}",
+      "regions": "مناطق: {{regions}}",
+      "loadError": "جزئیات مدل بارگیری نشد.",
+      "emptyTitle": "هیچ جزئیات مدلی در دسترس نیست",
+      "emptyDescription": "این مدل هنوز در کاتالوگ نیست."
+    }
   },
   "settingsSearch": {
     "placeholder": "جست‌وجوی تنظیمات دلخواه",

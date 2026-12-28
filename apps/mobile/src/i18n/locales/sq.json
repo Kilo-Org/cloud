@@ -5300,7 +5300,22 @@
     "autoRoutingModeDescription": "Zgjidhni Saktësia më e mirë për dollar, Saktësia më e mirë ose Më e lira, ose trashëgoni mënyrën e secilit anëtar.",
     "customRoutersTitle": "Rrugëzues të personalizuar",
     "customRoutersDescription": "Rrugëzoni kërkesat nëpër një grup modelesh që zgjidhni, me statusin e hyrjes dhe progresin e benchmark-ut.",
-    "openAutoRouting": "Hap Rrugëzimin automatik"
+    "openAutoRouting": "Hap Rrugëzimin automatik",
+    "modelDetails": {
+      "contextLength": "Gjatësia e kontekstit",
+      "author": "Autori",
+      "noTraining": "Pa trajnim",
+      "zdr": "Ruajtje zero e të dhënave (ZDR)",
+      "safetyOnly": "Vetëm për siguri",
+      "openRouterRequired": "Kërkohet OpenRouter",
+      "byokRequired": "Kërkohet BYOK",
+      "billedByProvider": "Faturuar nga ofruesi",
+      "pricing": "Hyrje {{promptPrice}} · Dalje {{completionPrice}}",
+      "regions": "Rajonet: {{regions}}",
+      "loadError": "Detajet e modelit nuk u ngarkuan dot.",
+      "emptyTitle": "Nuk ka detaje të disponueshme për modelin",
+      "emptyDescription": "Ky model nuk është ende në katalog."
+    }
   },
   "settingsSearch": {
     "placeholder": "Kërkim preferencash",

@@ -5300,7 +5300,22 @@
     "autoRoutingModeDescription": "Изберете Најдобра точност по долар, Најдобра точност или Најевтино, или наследете го режимот на секој член.",
     "customRoutersTitle": "Прилагодени рутери",
     "customRoutersDescription": "Насочувајте барања низ група модели што ја избирате, со статус на ставките и напредок на бенчмаркот.",
-    "openAutoRouting": "Отвори автоматско насочување"
+    "openAutoRouting": "Отвори автоматско насочување",
+    "modelDetails": {
+      "contextLength": "Должина на контекстот",
+      "author": "Автор",
+      "noTraining": "Без тренирање",
+      "zdr": "Нула задржување на податоци (ZDR)",
+      "safetyOnly": "Само безбедност",
+      "openRouterRequired": "Потребен е OpenRouter",
+      "byokRequired": "Потребен е BYOK",
+      "billedByProvider": "Наплаќа добавувачот",
+      "pricing": "Влез {{promptPrice}} · Излез {{completionPrice}}",
+      "regions": "Региони: {{regions}}",
+      "loadError": "Деталите за моделот не можеа да се вчитаат.",
+      "emptyTitle": "Нема достапни детали за моделот",
+      "emptyDescription": "Овој модел сè уште не е во каталогот."
+    }
   },
   "settingsSearch": {
     "placeholder": "Пребарување поставки",

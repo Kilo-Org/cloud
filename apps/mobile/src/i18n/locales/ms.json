@@ -5214,7 +5214,22 @@
     "autoRoutingModeDescription": "Pilih Ketepatan terbaik bagi setiap dolar, Ketepatan terbaik atau Paling murah, atau warisi mod setiap ahli.",
     "customRoutersTitle": "Penghala tersuai",
     "customRoutersDescription": "Halakan permintaan merentas kumpulan model pilihan anda, dengan status entri dan kemajuan penanda aras.",
-    "openAutoRouting": "Buka penghalaan automatik"
+    "openAutoRouting": "Buka penghalaan automatik",
+    "modelDetails": {
+      "contextLength": "Panjang konteks",
+      "author": "Pengarang",
+      "noTraining": "Tiada latihan",
+      "zdr": "Pengekalan data sifar (ZDR)",
+      "safetyOnly": "Keselamatan sahaja",
+      "openRouterRequired": "OpenRouter diperlukan",
+      "byokRequired": "BYOK diperlukan",
+      "billedByProvider": "Dibilkan oleh pembekal",
+      "pricing": "Masuk {{promptPrice}} · Keluar {{completionPrice}}",
+      "regions": "Wilayah: {{regions}}",
+      "loadError": "Butiran model tidak dapat dimuatkan.",
+      "emptyTitle": "Tiada butiran model tersedia",
+      "emptyDescription": "Model ini belum ada dalam katalog."
+    }
   },
   "settingsSearch": {
     "placeholder": "Cari keutamaan",

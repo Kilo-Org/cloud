@@ -5300,7 +5300,22 @@
     "autoRoutingModeDescription": "Safidio ny Fahitsiana tsara indrindra isaky ny dolara, Fahitsiana tsara indrindra, na Mora indrindra, na mandova ny fomba an'ny mpikambana tsirairay.",
     "customRoutersTitle": "Lalana namboarina",
     "customRoutersDescription": "Ampandehano ny fangatahana amin'ny vondron'ny modely nofidinao, miaraka amin'ny satahidin'ny fidirana sy ny fandrosoan'ny benchmark.",
-    "openAutoRouting": "Sokafy ny fandefasana mandeha ho azy"
+    "openAutoRouting": "Sokafy ny fandefasana mandeha ho azy",
+    "modelDetails": {
+      "contextLength": "Halavan'ny contexte",
+      "author": "Mpanoratra",
+      "noTraining": "Tsy misy fanofanana",
+      "zdr": "Tsy fitahirizana angona (ZDR)",
+      "safetyOnly": "Fiarovana fotsiny",
+      "openRouterRequired": "Ilaina ny OpenRouter",
+      "byokRequired": "Ilaina ny BYOK",
+      "billedByProvider": "Ny mpamatsy no mampandoa",
+      "pricing": "Miditra {{promptPrice}} · Mivoaka {{completionPrice}}",
+      "regions": "Faritra: {{regions}}",
+      "loadError": "Tsy afaka nampiditra ny antsipirian'ny modely.",
+      "emptyTitle": "Tsy misy antsipirian'ny modely azo",
+      "emptyDescription": "Tsy mbola ao amin'ny katalaogy ity modely ity."
+    }
   },
   "settingsSearch": {
     "placeholder": "Karohy ny safidy",

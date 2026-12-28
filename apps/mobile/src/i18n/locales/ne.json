@@ -5300,7 +5300,22 @@
     "autoRoutingModeDescription": "प्रति डलर उत्कृष्ट शुद्धता, उत्कृष्ट शुद्धता, वा सबैभन्दा सस्तो छनोट गर्नुहोस्, वा प्रत्येक सदस्यको मोड इनहेरिट गर्नुहोस्।",
     "customRoutersTitle": "कस्टम राउटरहरू",
     "customRoutersDescription": "तपाईंले छनोट गरेका मोडेलहरूको पूलभरि अनुरोधहरू रुट गर्नुहोस्, प्रविष्टि स्थिति र बेन्चमार्क प्रगतिसहित।",
-    "openAutoRouting": "स्वचालित रुटिङ खोल्नुहोस्"
+    "openAutoRouting": "स्वचालित रुटिङ खोल्नुहोस्",
+    "modelDetails": {
+      "contextLength": "सन्दर्भ लम्बाइ",
+      "author": "लेखक",
+      "noTraining": "कुनै प्रशिक्षण छैन",
+      "zdr": "शून्य डाटा प्रतिधारण (ZDR)",
+      "safetyOnly": "सुरक्षा मात्र",
+      "openRouterRequired": "OpenRouter आवश्यक छ",
+      "byokRequired": "BYOK आवश्यक छ",
+      "billedByProvider": "प्रदायकद्वारा बिल गरिन्छ",
+      "pricing": "इन {{promptPrice}} · आउट {{completionPrice}}",
+      "regions": "क्षेत्रहरू: {{regions}}",
+      "loadError": "मोडेल विवरणहरू लोड गर्न सकिएन।",
+      "emptyTitle": "कुनै मोडेल विवरण उपलब्ध छैन",
+      "emptyDescription": "यो मोडेल अझै क्याटलगमा छैन।"
+    }
   },
   "settingsSearch": {
     "placeholder": "रुचिहरूको खोजी",

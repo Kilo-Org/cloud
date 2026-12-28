@@ -5300,7 +5300,22 @@
     "autoRoutingModeDescription": "Veldu Besta nákvæmni á dollar, Besta nákvæmni eða Ódýrasta, eða erfa ham hvers meðlims.",
     "customRoutersTitle": "Sérsniðnir beinar",
     "customRoutersDescription": "Beindu beiðnum yfir safn líkana sem þú velur, með stöðu atriða og framvindu viðmiðunarprófana.",
-    "openAutoRouting": "Opna sjálfvirka leiðslu"
+    "openAutoRouting": "Opna sjálfvirka leiðslu",
+    "modelDetails": {
+      "contextLength": "Samhengislengd",
+      "author": "Höfundur",
+      "noTraining": "Engin þjálfun",
+      "zdr": "Engin gagnageymsla (ZDR)",
+      "safetyOnly": "Aðeins öryggi",
+      "openRouterRequired": "Krefst OpenRouter",
+      "byokRequired": "Krefst BYOK",
+      "billedByProvider": "Veitandi rukkar",
+      "pricing": "Inn {{promptPrice}} · Út {{completionPrice}}",
+      "regions": "Svæði: {{regions}}",
+      "loadError": "Ekki tókst að hlaða líkanaupplýsingum.",
+      "emptyTitle": "Engar líkanaupplýsingar tiltækar",
+      "emptyDescription": "Þetta líkan er ekki enn í líkanaskránni."
+    }
   },
   "settingsSearch": {
     "placeholder": "Leita að kjörstillingum",

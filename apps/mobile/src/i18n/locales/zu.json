@@ -5300,7 +5300,22 @@
     "autoRoutingModeDescription": "Khetha Ukunemba okuhle kakhulu ngokwedola, Ukunemba okuhle kakhulu, noma Okushibhile kakhulu, noma uthole imodi yelungu ngalinye njengefa.",
     "customRoutersTitle": "Amaroutha angokwezifiso",
     "customRoutersDescription": "Dlulisa izicelo kuqoqo lamamodeli owakhethayo, nesimo sokungena nenqubekela phambili ye-benchmark.",
-    "openAutoRouting": "Vula ukuhlela okuzenzakalelayo"
+    "openAutoRouting": "Vula ukuhlela okuzenzakalelayo",
+    "modelDetails": {
+      "contextLength": "Ubude bomongo",
+      "author": "Umbhali",
+      "noTraining": "Akukho kuqeqeshwa",
+      "zdr": "Akukho kugcinwa kwedatha (ZDR)",
+      "safetyOnly": "Ukuphepha kuphela",
+      "openRouterRequired": "I-OpenRouter iyadingeka",
+      "byokRequired": "I-BYOK iyadingeka",
+      "billedByProvider": "Kukhokhiswa umhlinzeki",
+      "pricing": "Okokufaka {{promptPrice}} · Okokuphuma {{completionPrice}}",
+      "regions": "Izifunda: {{regions}}",
+      "loadError": "Imininingwane yemodeli ayikwazanga ukulayishwa.",
+      "emptyTitle": "Ayikho imininingwane yemodeli etholakalayo",
+      "emptyDescription": "Le modeli ayikho okwamanje kukhathalogi."
+    }
   },
   "settingsSearch": {
     "placeholder": "Sesha okuncamelayo",

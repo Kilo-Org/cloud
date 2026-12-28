@@ -5300,7 +5300,22 @@
     "autoRoutingModeDescription": "Dolar başına en iyi doğruluk, En iyi doğruluk veya En ucuz seçeneğini belirleyin ya da her üyenin modunu devralın.",
     "customRoutersTitle": "Özel yönlendiriciler",
     "customRoutersDescription": "Seçtiğiniz model havuzu genelinde istekleri yönlendirin; giriş durumu ve kıyaslama ilerlemesi ile birlikte.",
-    "openAutoRouting": "Otomatik yönlendirmeyi aç"
+    "openAutoRouting": "Otomatik yönlendirmeyi aç",
+    "modelDetails": {
+      "contextLength": "Bağlam uzunluğu",
+      "author": "Yazar",
+      "noTraining": "Eğitim yok",
+      "zdr": "Sıfır veri saklama (ZDR)",
+      "safetyOnly": "Yalnızca güvenlik",
+      "openRouterRequired": "OpenRouter gerekli",
+      "byokRequired": "BYOK gerekli",
+      "billedByProvider": "Sağlayıcı tarafından faturalandırılır",
+      "pricing": "Giriş {{promptPrice}} · Çıkış {{completionPrice}}",
+      "regions": "Bölgeler: {{regions}}",
+      "loadError": "Model ayrıntıları yüklenemedi.",
+      "emptyTitle": "Kullanılabilir model ayrıntısı yok",
+      "emptyDescription": "Bu model henüz katalogda değil."
+    }
   },
   "settingsSearch": {
     "placeholder": "Tercih ara",

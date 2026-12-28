@@ -5300,7 +5300,22 @@
     "autoRoutingModeDescription": "Velg Beste nøyaktighet per dollar, Beste nøyaktighet eller Billigst, eller arv hvert medlems modus.",
     "customRoutersTitle": "Egendefinerte rutere",
     "customRoutersDescription": "Rut forespørsler på tvers av en pool med modeller du velger, med status for oppføringer og fremdrift for benchmark.",
-    "openAutoRouting": "Åpne Automatisk ruting"
+    "openAutoRouting": "Åpne Automatisk ruting",
+    "modelDetails": {
+      "contextLength": "Kontekstlengde",
+      "author": "Utvikler",
+      "noTraining": "Ingen trening",
+      "zdr": "Null datalagring (ZDR)",
+      "safetyOnly": "Kun sikkerhet",
+      "openRouterRequired": "OpenRouter kreves",
+      "byokRequired": "BYOK kreves",
+      "billedByProvider": "Faktureres av leverandør",
+      "pricing": "Inn {{promptPrice}} · Ut {{completionPrice}}",
+      "regions": "Regioner: {{regions}}",
+      "loadError": "Kunne ikke laste inn modelldetaljer.",
+      "emptyTitle": "Ingen modelldetaljer tilgjengelige",
+      "emptyDescription": "Denne modellen er ikke i katalogen ennå."
+    }
   },
   "settingsSearch": {
     "placeholder": "Søk etter innstillinger…",

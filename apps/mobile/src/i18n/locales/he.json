@@ -5394,7 +5394,22 @@
     "autoRoutingModeDescription": "בחר את הדיוק הטוב ביותר לכל דולר, הדיוק הטוב ביותר או הזול ביותר, או ירש את המצב של כל חבר.",
     "customRoutersTitle": "נתבים מותאמים אישית",
     "customRoutersDescription": "נתב בקשות דרך מאגר מודלים שבחרת, עם סטטוס כניסה והתקדמות בנצ'מרק.",
-    "openAutoRouting": "פתח ניתוב אוטומטי"
+    "openAutoRouting": "פתח ניתוב אוטומטי",
+    "modelDetails": {
+      "contextLength": "אורך הקשר",
+      "author": "מחבר",
+      "noTraining": "ללא אימון",
+      "zdr": "ללא שמירת נתונים (ZDR)",
+      "safetyOnly": "בטיחות בלבד",
+      "openRouterRequired": "נדרש OpenRouter",
+      "byokRequired": "נדרש BYOK",
+      "billedByProvider": "חיוב על ידי הספק",
+      "pricing": "קלט {{promptPrice}} · פלט {{completionPrice}}",
+      "regions": "אזורים: {{regions}}",
+      "loadError": "לא ניתן היה לטעון את פרטי המודל.",
+      "emptyTitle": "אין פרטי מודל זמינים",
+      "emptyDescription": "המודל הזה עדיין לא בקטלוג."
+    }
   },
   "settingsSearch": {
     "placeholder": "חיפוש העדפות",

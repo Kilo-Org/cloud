@@ -5582,7 +5582,22 @@
     "autoRoutingModeDescription": "Roghnaigh An cruinneas is fearr in aghaidh an dollar, An cruinneas is fearr, nó Is saoire, nó glac le mód gach comhalta mar oidhreacht.",
     "customRoutersTitle": "Ródóirí saincheaptha",
     "customRoutersDescription": "Ródáil iarratais ar fud comhthiomsaithe samhlacha a roghnaíonn tú, le stádas iontrála agus dul chun cinn tagarmharcála.",
-    "openAutoRouting": "Oscail Ródú uathoibríoch"
+    "openAutoRouting": "Oscail Ródú uathoibríoch",
+    "modelDetails": {
+      "contextLength": "Fad comhthéacs",
+      "author": "Údar",
+      "noTraining": "Gan oiliúint",
+      "zdr": "Gan aon choimeád ar shonraí (ZDR)",
+      "safetyOnly": "Sábháilteacht amháin",
+      "openRouterRequired": "Teastaíonn OpenRouter",
+      "byokRequired": "Teastaíonn BYOK",
+      "billedByProvider": "Billeáilte ag an soláthraí",
+      "pricing": "Isteach {{promptPrice}} · Amach {{completionPrice}}",
+      "regions": "Réigiúin: {{regions}}",
+      "loadError": "Níorbh fhéidir sonraí na samhla a lódáil.",
+      "emptyTitle": "Níl aon sonraí samhla ar fáil",
+      "emptyDescription": "Níl an tsamhail seo sa chatalóg fós."
+    }
   },
   "settingsSearch": {
     "placeholder": "Cuardach roghanna",

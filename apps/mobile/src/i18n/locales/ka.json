@@ -5300,7 +5300,22 @@
     "autoRoutingModeDescription": "აირჩიეთ საუკეთესო სიზუსტე ფასზე, საუკეთესო სიზუსტე ან ყველაზე იაფი, ან მემკვიდრეობით მიიღეთ თითოეული წევრის რეჟიმი.",
     "customRoutersTitle": "მორგებული მარშრუტიზატორები",
     "customRoutersDescription": "მარშრუტიზაცია გაატარეთ თქვენს მიერ არჩეულ მოდელთა პულზე, ჩანაწერის სტატუსით და ბენჩმარკის პროგრესით.",
-    "openAutoRouting": "ავტომატური მარშრუტიზაციის გახსნა"
+    "openAutoRouting": "ავტომატური მარშრუტიზაციის გახსნა",
+    "modelDetails": {
+      "contextLength": "კონტექსტის სიგრძე",
+      "author": "ავტორი",
+      "noTraining": "ტრენინგის გარეშე",
+      "zdr": "მონაცემთა ნულოვანი შენახვა (ZDR)",
+      "safetyOnly": "მხოლოდ უსაფრთხოება",
+      "openRouterRequired": "საჭიროა OpenRouter",
+      "byokRequired": "საჭიროა BYOK",
+      "billedByProvider": "პროვაიდერის მიერ დაბილინგებული",
+      "pricing": "შესვლა {{promptPrice}} · გამოსვლა {{completionPrice}}",
+      "regions": "რეგიონები: {{regions}}",
+      "loadError": "მოდელის დეტალები ვერ ჩაიტვირთა.",
+      "emptyTitle": "მოდელის დეტალები არ არის ხელმისაწვდომი",
+      "emptyDescription": "ეს მოდელი ჯერ კატალოგში არ არის."
+    }
   },
   "settingsSearch": {
     "placeholder": "პარამეტრების ძებნა",

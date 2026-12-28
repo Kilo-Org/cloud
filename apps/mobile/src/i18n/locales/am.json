@@ -5300,7 +5300,22 @@
     "autoRoutingModeDescription": "በዶላር ምርጥ ትክክለኛነትን፣ ምርጥ ትክክለኛነትን ወይም በጣም ርካሽን ይምረጡ፣ ወይም የእያንዳንዱን አባል ሁነታ ይውረሱ።",
     "customRoutersTitle": "ብጁ ራውተሮች",
     "customRoutersDescription": "ጥያቄዎችን በመረጡት የሞዴሎች ስብስብ ላይ ያዘዋውሩ፣ ከመግቢያ ሁኔታ እና ከቤንችማርክ ሂደት ጋር።",
-    "openAutoRouting": "ራስ-ሰር ማዘዋወርን ክፈት"
+    "openAutoRouting": "ራስ-ሰር ማዘዋወርን ክፈት",
+    "modelDetails": {
+      "contextLength": "የአውድ ርዝመት",
+      "author": "ደራሲ",
+      "noTraining": "ስልጠና የለም",
+      "zdr": "ዜሮ የመረጃ ማቆየት (ZDR)",
+      "safetyOnly": "ደህንነት ብቻ",
+      "openRouterRequired": "OpenRouter ያስፈልጋል",
+      "byokRequired": "BYOK ያስፈልጋል",
+      "billedByProvider": "በአቅራቢው ይከፈላል",
+      "pricing": "ግብዓት {{promptPrice}} · ውጤት {{completionPrice}}",
+      "regions": "ክልሎች፦ {{regions}}",
+      "loadError": "የሞዴል ዝርዝሮች መጫን አልተቻለም።",
+      "emptyTitle": "ምንም የሞዴል ዝርዝሮች አይገኙም",
+      "emptyDescription": "ይህ ሞዴል እስካሁን በካታሎግ ውስጥ የለም።"
+    }
   },
   "settingsSearch": {
     "placeholder": "የምርጫዎች ፍለጋ",

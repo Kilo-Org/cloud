@@ -5300,7 +5300,22 @@
     "autoRoutingModeDescription": "Válassza a Legjobb pontosság dolláronként, a Legjobb pontosság vagy a Legolcsóbb lehetőséget, illetve örökölje az egyes tagok módját.",
     "customRoutersTitle": "Egyéni útválasztók",
     "customRoutersDescription": "Irányítsa a kéréseket az Ön által választott modellek készletén keresztül, belépési állapottal és benchmark-előrehaladással.",
-    "openAutoRouting": "Automatikus útvonalválasztás megnyitása"
+    "openAutoRouting": "Automatikus útvonalválasztás megnyitása",
+    "modelDetails": {
+      "contextLength": "Kontextus hossza",
+      "author": "Szerző",
+      "noTraining": "Nem használják tanításra",
+      "zdr": "Zéró adatmegőrzés (ZDR)",
+      "safetyOnly": "Csak biztonsági célokra",
+      "openRouterRequired": "OpenRouter szükséges",
+      "byokRequired": "BYOK szükséges",
+      "billedByProvider": "A szolgáltató számlázza",
+      "pricing": "Bemenet: {{promptPrice}} · Kimenet: {{completionPrice}}",
+      "regions": "Régiók: {{regions}}",
+      "loadError": "A modell részleteit nem sikerült betölteni.",
+      "emptyTitle": "Nincsenek elérhető modellrészletek",
+      "emptyDescription": "Ez a modell még nem szerepel a katalógusban."
+    }
   },
   "settingsSearch": {
     "placeholder": "Beállítások keresése",

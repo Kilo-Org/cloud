@@ -5300,7 +5300,22 @@
     "autoRoutingModeDescription": "શ્રેષ્ઠ ચોકસાઈ પ્રતિ ડોલર, શ્રેષ્ઠ ચોકસાઈ અથવા સૌથી સસ્તું પસંદ કરો, અથવા દરેક સભ્યનો મોડ વારસામાં લો.",
     "customRoutersTitle": "કસ્ટમ રાઉટર્સ",
     "customRoutersDescription": "તમે પસંદ કરો તે મોડેલોના પૂલમાં વિનંતીઓ રૂટ કરો, એન્ટ્રી સ્ટેટસ અને બેન્ચમાર્ક પ્રગતિ સાથે.",
-    "openAutoRouting": "ઓટો રૂટિંગ ખોલો"
+    "openAutoRouting": "ઓટો રૂટિંગ ખોલો",
+    "modelDetails": {
+      "contextLength": "સંદર્ભ લંબાઈ",
+      "author": "લેખક",
+      "noTraining": "કોઈ તાલીમ નથી",
+      "zdr": "શૂન્ય ડેટા રિટેન્શન (ZDR)",
+      "safetyOnly": "ફક્ત સલામતી",
+      "openRouterRequired": "OpenRouter જરૂરી",
+      "byokRequired": "BYOK જરૂરી",
+      "billedByProvider": "પ્રદાતા દ્વારા બિલ કરવામાં આવે છે",
+      "pricing": "ઇન {{promptPrice}} · આઉટ {{completionPrice}}",
+      "regions": "પ્રદેશો: {{regions}}",
+      "loadError": "મોડેલની વિગતો લોડ થઈ શકી નથી.",
+      "emptyTitle": "કોઈ મોડેલ વિગતો ઉપલબ્ધ નથી",
+      "emptyDescription": "આ મોડેલ હજી કેટલોગમાં નથી."
+    }
   },
   "settingsSearch": {
     "placeholder": "પસંદગીઓ શોધો",

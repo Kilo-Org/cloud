@@ -5300,7 +5300,22 @@
     "autoRoutingModeDescription": "Chagua Usahihi bora kwa dola, Usahihi bora, au Nafuu zaidi, au urithi hali ya kila mwanachama.",
     "customRoutersTitle": "Vipanga njia maalum",
     "customRoutersDescription": "Elekeza maombi kwenye kundi la modeli unazochagua, pamoja na hali ya kuingia na maendeleo ya kipimo.",
-    "openAutoRouting": "Fungua Uelekezaji otomatiki"
+    "openAutoRouting": "Fungua Uelekezaji otomatiki",
+    "modelDetails": {
+      "contextLength": "Urefu wa muktadha",
+      "author": "Mwandishi",
+      "noTraining": "Hakuna mafunzo",
+      "zdr": "Uhifadhi sifuri wa data (ZDR)",
+      "safetyOnly": "Usalama pekee",
+      "openRouterRequired": "OpenRouter inahitajika",
+      "byokRequired": "BYOK inahitajika",
+      "billedByProvider": "Hutozwa na mtoa huduma",
+      "pricing": "Pembejeo {{promptPrice}} · Pato {{completionPrice}}",
+      "regions": "Maeneo: {{regions}}",
+      "loadError": "Maelezo ya modeli hayakuweza kupakiwa.",
+      "emptyTitle": "Hakuna maelezo ya modeli yanayopatikana",
+      "emptyDescription": "Modeli hii bado haiko kwenye katalogi."
+    }
   },
   "settingsSearch": {
     "placeholder": "Utafutaji wa mapendeleo",

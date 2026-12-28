@@ -5300,7 +5300,22 @@
     "autoRoutingModeDescription": "ପ୍ରତି ଡଲାରରେ ସର୍ବୋତ୍ତମ ସଠିକତା, ସର୍ବୋତ୍ତମ ସଠିକତା, କିମ୍ବା ସବୁଠାରୁ ସସ୍ତା ବାଛନ୍ତୁ, କିମ୍ବା ପ୍ରତ୍ୟେକ ସଦସ୍ୟଙ୍କ ମୋଡ୍ ଉତ୍ତରାଧିକାର କରନ୍ତୁ।",
     "customRoutersTitle": "କଷ୍ଟମ ରାଉଟରଗୁଡ଼ିକ",
     "customRoutersDescription": "ଆପଣ ବାଛିଥିବା ମଡେଲଗୁଡ଼ିକର ପୁଲ୍ ମଧ୍ୟରେ ଅନୁରୋଧଗୁଡ଼ିକୁ ରୁଟ୍ କରନ୍ତୁ, ପ୍ରବେଶ ସ୍ଥିତି ଏବଂ ବେଞ୍ଚମାର୍କ ପ୍ରଗତି ସହିତ।",
-    "openAutoRouting": "ଅଟୋ ରାଉଟିଂ ଖୋଲନ୍ତୁ"
+    "openAutoRouting": "ଅଟୋ ରାଉଟିଂ ଖୋଲନ୍ତୁ",
+    "modelDetails": {
+      "contextLength": "ପ୍ରସଙ୍ଗ ଦୈର୍ଘ୍ୟ",
+      "author": "ଲେଖକ",
+      "noTraining": "କୌଣସି ତାଲିମ ନାହିଁ",
+      "zdr": "ଶୂନ୍ୟ ଡାଟା ଧାରଣ (ZDR)",
+      "safetyOnly": "କେବଳ ସୁରକ୍ଷା",
+      "openRouterRequired": "OpenRouter ଆବଶ୍ୟକ",
+      "byokRequired": "BYOK ଆବଶ୍ୟକ",
+      "billedByProvider": "ପ୍ରଦାତା ଦ୍ୱାରା ବିଲ୍ ହୁଏ",
+      "pricing": "ଇନ {{promptPrice}} · ଆଉଟ {{completionPrice}}",
+      "regions": "ଅଞ୍ଚଳ: {{regions}}",
+      "loadError": "ମଡେଲ ବିବରଣୀ ଲୋଡ ହୋଇପାରିଲା ନାହିଁ।",
+      "emptyTitle": "କୌଣସି ମଡେଲ ବିବରଣୀ ଉପଲବ୍ଧ ନାହିଁ",
+      "emptyDescription": "ଏହି ମଡେଲ ଏପର୍ଯ୍ୟନ୍ତ କାଟାଲଗରେ ନାହିଁ।"
+    }
   },
   "settingsSearch": {
     "placeholder": "ପସନ୍ଦ ଖୋଜନ୍ତୁ",

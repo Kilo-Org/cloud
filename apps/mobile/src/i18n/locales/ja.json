@@ -5213,7 +5213,22 @@
     "autoRoutingModeDescription": "「コストあたりの最高精度」「最高精度」「最安」から選択するか、各メンバーのモードを継承します。",
     "customRoutersTitle": "カスタムルーター",
     "customRoutersDescription": "選択したモデルのプール全体にリクエストをルーティングし、エントリーのステータスとベンチマークの進捗を表示します。",
-    "openAutoRouting": "自動ルーティングを開く"
+    "openAutoRouting": "自動ルーティングを開く",
+    "modelDetails": {
+      "contextLength": "コンテキスト長",
+      "author": "作成者",
+      "noTraining": "トレーニングなし",
+      "zdr": "ゼロデータ保持（ZDR）",
+      "safetyOnly": "安全性のみ",
+      "openRouterRequired": "OpenRouterが必要",
+      "byokRequired": "BYOKが必要",
+      "billedByProvider": "プロバイダーによる請求",
+      "pricing": "入力 {{promptPrice}} · 出力 {{completionPrice}}",
+      "regions": "リージョン: {{regions}}",
+      "loadError": "モデル詳細を読み込めませんでした。",
+      "emptyTitle": "利用可能なモデル詳細はありません",
+      "emptyDescription": "このモデルはまだカタログにありません。"
+    }
   },
   "settingsSearch": {
     "placeholder": "設定を検索",

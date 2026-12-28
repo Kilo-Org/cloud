@@ -1,3 +1,4 @@
+/* eslint-disable max-lines -- both allow lists share one frame, search header and row harness */
 import { FlashList, type ListRenderItemInfo } from '@shopify/flash-list';
 import { type ReactNode, useCallback, useMemo, useState } from 'react';
 import { useTranslation } from 'react-i18next';
@@ -239,11 +240,14 @@ export function ModelAllowList({
   draft,
   onChange,
   disabled,
+  onModelPress,
 }: Readonly<{
   models: readonly ModelRow[];
   draft: ModelAccessDraft;
   onChange: (next: ModelAccessDraft) => void;
   disabled: boolean;
+  /** Opens the model details sheet; the row body stays pressable while the switch is disabled. */
+  onModelPress?: (model: ModelRow) => void;
 }>) {
   const { t } = useTranslation();
   const [search, setSearch] = useState('');
@@ -284,10 +288,17 @@ export function ModelAllowList({
               onChange(toggleModel(draft, item.id, next));
             }
           }}
+          onPress={
+            onModelPress === undefined
+              ? undefined
+              : () => {
+                  onModelPress(item);
+                }
+          }
         />
       </RowGroupItem>
     ),
-    [draft, disabled, enabled, onChange, shown.length, t]
+    [draft, disabled, enabled, onChange, onModelPress, shown.length, t]
   );
 
   const emptyLabel = (() => {

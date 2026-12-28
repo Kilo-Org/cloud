@@ -5214,7 +5214,22 @@
     "autoRoutingModeDescription": "เลือกความแม่นยำสูงสุดต่อค่าใช้จ่าย, ความแม่นยำสูงสุด หรือประหยัดที่สุด หรือสืบทอดโหมดของสมาชิกแต่ละราย",
     "customRoutersTitle": "เราเตอร์กำหนดเอง",
     "customRoutersDescription": "กำหนดเส้นทางคำขอผ่านกลุ่มโมเดลที่คุณเลือก พร้อมสถานะรายการและความคืบหน้าของการทดสอบประสิทธิภาพ",
-    "openAutoRouting": "เปิดการกำหนดเส้นทางอัตโนมัติ"
+    "openAutoRouting": "เปิดการกำหนดเส้นทางอัตโนมัติ",
+    "modelDetails": {
+      "contextLength": "ความยาวบริบท",
+      "author": "ผู้พัฒนา",
+      "noTraining": "ไม่ใช้ข้อมูลเพื่อการฝึก",
+      "zdr": "ไม่เก็บรักษาข้อมูล (ZDR)",
+      "safetyOnly": "เพื่อความปลอดภัยเท่านั้น",
+      "openRouterRequired": "ต้องใช้ OpenRouter",
+      "byokRequired": "ต้องใช้ BYOK",
+      "billedByProvider": "คิดค่าบริการโดยผู้ให้บริการ",
+      "pricing": "ขาเข้า {{promptPrice}} · ขาออก {{completionPrice}}",
+      "regions": "ภูมิภาค: {{regions}}",
+      "loadError": "ไม่สามารถโหลดรายละเอียดโมเดลได้",
+      "emptyTitle": "ไม่มีรายละเอียดโมเดลที่พร้อมใช้งาน",
+      "emptyDescription": "โมเดลนี้ยังไม่อยู่ในแค็ตตาล็อก"
+    }
   },
   "settingsSearch": {
     "placeholder": "ค้นหาการตั้งค่า",

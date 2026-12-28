@@ -479,6 +479,22 @@ export class SharedExchangedToken {
     };
   }
 
+  private isRefusedValue(plainKey: string, token: string): boolean {
+    return this.refusedTokens.has(token) || this.dropped.get(plainKey)?.token === token;
+  }
+
+  private validMemoryEntry(plainKey: string): Entry | null {
+    const entry = this.memory.get(plainKey);
+    if (
+      entry === undefined ||
+      entry.untilMs <= this.clock.now() ||
+      this.isRefusedValue(plainKey, entry.token)
+    ) {
+      return null;
+    }
+    return entry;
+  }
+
   private remember(key: string, entry: Entry, shared: boolean): void {
     if (this.refusedTokens.has(entry.token)) return;
     const now = this.clock.now();
@@ -641,15 +657,7 @@ export class SharedExchangedToken {
       return false;
     }
     const plainKey = `${issuer}\n${deployment}\n${audience}`;
-    const remembered = this.memory.get(plainKey);
-    if (
-      remembered !== undefined &&
-      remembered.untilMs > this.clock.now() &&
-      !this.refusedTokens.has(remembered.token) &&
-      this.dropped.get(plainKey)?.token !== remembered.token
-    ) {
-      return true;
-    }
+    if (this.validMemoryEntry(plainKey) !== null) return true;
     if (memoryOnly || this.dropped.has(plainKey)) return false;
     const key = await this.cacheKeyFor(issuer, deployment, audience);
     const version = this.keyVersion.get(plainKey) ?? 0;
@@ -658,20 +666,10 @@ export class SharedExchangedToken {
     const entry = asEntry(value, deployment, audience, issuer);
     const expSeconds = Math.floor(this.clock.now() / 1000);
     if (entry === null || entry.exp - MIN_REMAINING_SECONDS <= expSeconds) return false;
-    if (this.refusedTokens.has(entry.token) || entry.token === this.dropped.get(plainKey)?.token) {
-      return false;
-    }
+    if (this.isRefusedValue(plainKey, entry.token)) return false;
     // A concurrent acquire() may have installed its own freshly exchanged token (`shared: false`)
     // while this probe read the cache: keep that provenance intact.
-    const current = this.memory.get(plainKey);
-    if (
-      current !== undefined &&
-      current.untilMs > this.clock.now() &&
-      !this.refusedTokens.has(current.token) &&
-      this.dropped.get(plainKey)?.token !== current.token
-    ) {
-      return true;
-    }
+    if (this.validMemoryEntry(plainKey) !== null) return true;
     this.remember(plainKey, entry, true);
     return true;
   }
@@ -696,15 +694,8 @@ export class SharedExchangedToken {
     const key = `${issuer}\n${deployment}\n${audience}`;
     const running = this.pending.get(key);
     if (running !== undefined) return running;
-    const remembered = this.memory.get(key);
-    if (
-      remembered !== undefined &&
-      remembered.untilMs > this.clock.now() &&
-      !this.refusedTokens.has(remembered.token) &&
-      this.dropped.get(key)?.token !== remembered.token
-    ) {
-      return Promise.resolve(this.memoryHit(remembered));
-    }
+    const remembered = this.validMemoryEntry(key);
+    if (remembered !== null) return Promise.resolve(this.memoryHit(remembered));
     const acquisition = this.acquire(baseToken, audience, exchange).finally(() => {
       if (this.pending.get(key) === acquisition) this.pending.delete(key);
     });
@@ -832,13 +823,6 @@ export class SharedExchangedToken {
       return fail('the base token has no exp');
     }
     const plainKey = `${baseIssuer}\n${deployment}\n${audience}`;
-    const isRefusedValue = (token: string): boolean =>
-      this.refusedTokens.has(token) || token === this.dropped.get(plainKey)?.token;
-
-    const remembered = this.memory.get(plainKey);
-    if (remembered !== undefined && remembered.untilMs > clock.now()) {
-      return finish('memory', remembered);
-    }
     // Check epoch and refused status synchronously with no await before returning the token.
     const keep = (
       source: TokenSource,
@@ -847,7 +831,7 @@ export class SharedExchangedToken {
       if (found === null) return null;
       if (
         (this.keyVersion.get(plainKey) ?? 0) !== found.version ||
-        isRefusedValue(found.entry.token)
+        this.isRefusedValue(plainKey, found.entry.token)
       ) {
         return null;
       }
@@ -870,7 +854,7 @@ export class SharedExchangedToken {
       if (exchanged === null) {
         return fail('the exchanged token is not one STS accepts for this deployment and audience');
       }
-      if (isRefusedValue(exchanged.token)) {
+      if (this.isRefusedValue(plainKey, exchanged.token)) {
         return fail('the exchanged token was already refused by STS');
       }
       const ttl = cacheTtlSeconds(exchanged.exp, nowSeconds());
@@ -896,10 +880,8 @@ export class SharedExchangedToken {
         return true;
       });
       if (settled === LATE) return fail('no token before the deadline');
-      const afterDrop = this.memory.get(plainKey);
-      if (afterDrop !== undefined && afterDrop.untilMs > clock.now()) {
-        return finish('memory', afterDrop);
-      }
+      const afterDrop = this.validMemoryEntry(plainKey);
+      if (afterDrop !== null) return finish('memory', afterDrop);
     }
     let kept: SharedTokenResult | null = null;
     if (!memoryOnly) {

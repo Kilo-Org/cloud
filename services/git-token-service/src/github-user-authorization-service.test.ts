@@ -2148,6 +2148,46 @@ describe('GitHubUserAuthorizationService.getUserAccessToken', () => {
     );
   });
 
+  it('does not queue grant retirement when revocation loses to a concurrent reconnect', async () => {
+    const replacement = { ...makeRow(), credential_version: 2 };
+    database.grantUpdates = [];
+    database.grantUpdateConditions = [];
+    database.updateLosesRace = true;
+    database.rowAfterLostUpdate = replacement;
+    vi.stubGlobal('fetch', vi.fn());
+
+    await makeService().getUserAccessToken('user_1', {
+      op: 'reportRejected',
+      authorizationId: 'authorization_1',
+      credentialVersion: 1,
+    });
+
+    expect(database.updates).toHaveLength(1);
+    expect(database.grantUpdates).toEqual([]);
+    expect(database.grantUpdateConditions).toEqual([]);
+    expect(database.rows[0]).toEqual(replacement);
+  });
+
+  it('does not queue grant retirement when revocation loses to a concurrent revocation', async () => {
+    const replacement = { ...makeRow(), revoked_at: new Date().toISOString() };
+    database.grantUpdates = [];
+    database.grantUpdateConditions = [];
+    database.updateLosesRace = true;
+    database.rowAfterLostUpdate = replacement;
+    vi.stubGlobal('fetch', vi.fn());
+
+    await makeService().getUserAccessToken('user_1', {
+      op: 'reportRejected',
+      authorizationId: 'authorization_1',
+      credentialVersion: 1,
+    });
+
+    expect(database.updates).toHaveLength(1);
+    expect(database.grantUpdates).toEqual([]);
+    expect(database.grantUpdateConditions).toEqual([]);
+    expect(database.rows[0]).toEqual(replacement);
+  });
+
   it('returns the current credential when reportRejected carries a stale id or version', async () => {
     vi.stubGlobal('fetch', vi.fn());
 

@@ -5,6 +5,7 @@ import { advisoryLockSql } from '../db/advisory-locks';
 import { IdentityStoreError, type UtsDb } from '../db/client';
 import { accounts, passkeyCredentials, pendingMailboxMoves, signInMethods } from '../db/schema';
 import type { FeedMode } from '../grants/end';
+import { SUBJECT_REVOCATION_KEEP_MINUTES } from '../revocation/entries';
 import type { OrgAuthority, SsoAuthority } from '../sso-authority/ports';
 import {
   requiresSsoAuthority,
@@ -377,7 +378,7 @@ export async function containCredentialRecovery(
     tx,
     subject,
     reason,
-    70,
+    SUBJECT_REVOCATION_KEEP_MINUTES,
     { environment, auditPats: true, consumeEmailCodes: false },
     feedMode
   );
@@ -390,5 +391,5 @@ export async function containCredentialRecovery(
       updatedAt: sql`now()`,
     })
     .where(eq(accounts.id, subject));
-  await blockInFeed(tx, subject, 70);
+  await blockInFeed(tx, subject, SUBJECT_REVOCATION_KEEP_MINUTES);
 }

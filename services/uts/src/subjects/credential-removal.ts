@@ -16,6 +16,7 @@ import {
   subjectTombstones,
 } from '../db/schema';
 import type { FeedMode } from '../grants/end';
+import { SUBJECT_REVOCATION_KEEP_MINUTES } from '../revocation/entries';
 import { feedEntriesOfTransaction } from '../revocation/store';
 import {
   containCredentialRecovery,
@@ -291,7 +292,7 @@ export async function syncCredentialRemoval(
       tx,
       subject,
       'credential_change',
-      70,
+      SUBJECT_REVOCATION_KEEP_MINUTES,
       { environment, auditPats: true },
       feedMode
     );
@@ -476,7 +477,7 @@ export async function removeMirroredCredentials(
       tx,
       subject,
       'credential_change',
-      70,
+      SUBJECT_REVOCATION_KEEP_MINUTES,
       { environment, auditPats: true },
       feedMode
     );

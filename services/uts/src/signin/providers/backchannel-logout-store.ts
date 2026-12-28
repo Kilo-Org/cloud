@@ -28,7 +28,7 @@ import {
   revokeFirstPartyGrants,
   revokeThirdPartyFamilies,
 } from '../../grants/end';
-import { FeedEntriesSchema } from '../../revocation/entries';
+import { FeedEntriesSchema, SUBJECT_REVOCATION_KEEP_MINUTES } from '../../revocation/entries';
 import { feedPublisher } from '../../revocation/publish';
 import { feedEntriesOfTransaction, verifiedFeedEntries } from '../../revocation/store';
 import { lockSubject } from '../../subjects/authority-locks';
@@ -350,7 +350,7 @@ export async function applyBackchannelLogout(
 
       // A user logout also advances the account's revocation cutoff and publishes the matching
       // `subject` feed entry so tokens issued before this logout cannot verify or refresh.
-      await writeSubjectRevocationCutoff(tx, accountId, 70);
+      await writeSubjectRevocationCutoff(tx, accountId, SUBJECT_REVOCATION_KEEP_MINUTES);
     }
   }
 

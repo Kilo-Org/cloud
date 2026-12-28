@@ -27,7 +27,7 @@ import {
   revokeOidcTrustPolicy,
   type StoredOidcTrustPolicy,
 } from '../oidc-exchange/store';
-import { StatementFeedEntriesSchema } from '../revocation/entries';
+import { credentialFeedExpiry, StatementFeedEntriesSchema } from '../revocation/entries';
 import { liveFeedEntries } from '../revocation/store';
 import { tierBChecks, type TierBCheck as GateCheck } from '../signin/gates-store';
 import { type OrgAuthority, proofMatches } from '../sso-authority/ports';
@@ -409,7 +409,7 @@ async function recordRevocation(
   const ref = hash.toString('base64url', 0, 6);
   const { rows } = await tx.execute(sql`
     insert into ${revocations} (kind, subject_id, feed_expires_at)
-    values (${kind}, ${id}, now() + interval '15 minutes')
+    values (${kind}, ${id}, ${credentialFeedExpiry})
     on conflict (kind, subject_id) do nothing
     returning kind, subject_id as id, null as revoked_before,
       floor(extract(epoch from revoked_at) * 1000)::float8 as revoked_at,

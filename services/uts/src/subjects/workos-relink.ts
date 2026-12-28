@@ -4,6 +4,7 @@ import { and, eq, sql } from 'drizzle-orm';
 import { writeAuditEvent } from '../audit/write';
 import type { UtsDb } from '../db/client';
 import { notices, passkeyCredentials, signInMethods, subjectTombstones } from '../db/schema';
+import { SUBJECT_REVOCATION_KEEP_MINUTES } from '../revocation/entries';
 import { feedEntriesOfTransaction } from '../revocation/store';
 import {
   containCredentialRecovery,
@@ -188,7 +189,7 @@ export async function syncWorkosRelink(
       tx,
       subject,
       'workos_relink',
-      70,
+      SUBJECT_REVOCATION_KEEP_MINUTES,
       { environment, auditPats: true },
       'credential'
     );

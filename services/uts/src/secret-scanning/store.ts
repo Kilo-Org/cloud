@@ -12,7 +12,11 @@ import {
 import { accounts, notices, orgBotKeys, personalAccessTokens, revocations } from '../db/schema';
 import type { Env, UtsConfig } from '../env';
 import { identityStoreBinding } from '../grants/binding';
-import { type FeedEntry, StatementFeedEntriesSchema } from '../revocation/entries';
+import {
+  credentialFeedExpiry,
+  type FeedEntry,
+  StatementFeedEntriesSchema,
+} from '../revocation/entries';
 import { feedPublisher } from '../revocation/publish';
 import { liveFeedEntries } from '../revocation/store';
 import type { Window } from '../windows';
@@ -73,7 +77,7 @@ async function recordRevocation(
 ): Promise<LeakOutcome> {
   const { rows } = await tx.execute(sql`
     insert into ${revocations} (kind, subject_id, feed_expires_at)
-    values (${leak.kind}, ${row.id}, now() + interval '15 minutes')
+    values (${leak.kind}, ${row.id}, ${credentialFeedExpiry})
     on conflict (kind, subject_id) do nothing
     returning kind, subject_id as id, null as revoked_before,
       floor(extract(epoch from revoked_at) * 1000)::float8 as revoked_at,
@@ -260,7 +264,7 @@ async function revokeChunk(
   if (updated.length > 0) {
     const revocationValues = sql.join(
       updated.map(
-        row => sql`(${row.kind}::uts.revocation_kind, ${row.id}, now() + interval '15 minutes')`
+        row => sql`(${row.kind}::uts.revocation_kind, ${row.id}, ${credentialFeedExpiry})`
       ),
       sql`, `
     );

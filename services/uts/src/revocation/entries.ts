@@ -1,6 +1,9 @@
 import { Buffer } from 'node:buffer';
 import { createHash } from 'node:crypto';
-import type { RevocationListWire } from '@kilocode/uts-contracts';
+import {
+  UTS_BOT_TOKEN_MAX_LIFETIME_SECONDS,
+  type RevocationListWire,
+} from '@kilocode/uts-contracts';
 import { sql } from 'drizzle-orm';
 import { z } from 'zod';
 import { revocationKind } from '../db/tables';
@@ -10,6 +13,16 @@ export const [grantFeedExpiry, grantFeedCutoff] = [
   sql`now() + ${grantFeedGrace}`,
   sql`now() - ${grantFeedGrace}`,
 ];
+
+/** Exact match for the `pat` revocation feed expiry check constraint (revoked_at + 15 minutes). */
+export const credentialFeedExpiry = sql`now() + interval '15 minutes'`;
+
+/** The standard subject revocation retention window: the bot token lifetime plus a 10-minute grace. */
+export const SUBJECT_REVOCATION_KEEP_MINUTES =
+  Math.ceil(UTS_BOT_TOKEN_MAX_LIFETIME_SECONDS / 60) + 10;
+
+/** A deleted account's subject revocation retention: 24 hours. */
+export const ACCOUNT_DELETED_REVOCATION_KEEP_MINUTES = 24 * 60;
 
 type RevocationKind = (typeof revocationKind.enumValues)[number];
 type IdKind = Exclude<RevocationKind, 'subject'>;

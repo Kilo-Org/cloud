@@ -39,7 +39,13 @@ import {
 } from '../db/schema';
 import { oidcTrustPolicies } from '../db/tables';
 import { type FeedMode, revokeThirdPartyFamilies } from '../grants/end';
-import { grantFeedExpiry, type FeedEntry } from '../revocation/entries';
+import {
+  ACCOUNT_DELETED_REVOCATION_KEEP_MINUTES,
+  credentialFeedExpiry,
+  grantFeedExpiry,
+  SUBJECT_REVOCATION_KEEP_MINUTES,
+  type FeedEntry,
+} from '../revocation/entries';
 import { feedEntriesOfTransaction } from '../revocation/store';
 import { base64url } from '../token/credentials';
 import { lockSubject } from './authority-locks';
@@ -267,7 +273,7 @@ export async function revokePats(
   if (ended.length)
     await tx.execute(
       sql`INSERT INTO ${revocations} (kind, subject_id, feed_expires_at)
-    SELECT 'pat', id, now() + interval '15 minutes'
+    SELECT 'pat', id, ${credentialFeedExpiry}
     FROM unnest(${sql.param(ended.map(row => row.id))}::text[]) AS ids(id)
     ON CONFLICT (kind, subject_id) DO NOTHING`
     );
@@ -685,7 +691,7 @@ export async function revokeEverything(
       FROM unnest(${sql.param(thirdPartyFeedIds)}::text[]) AS ids(id)`);
   if (patIds.length !== 0)
     feedParts.push(sql`
-      SELECT 'pat'::uts.revocation_kind, id, now() + interval '15 minutes'
+      SELECT 'pat'::uts.revocation_kind, id, ${credentialFeedExpiry}
       FROM unnest(${sql.param(patIds)}::text[]) AS ids(id)`);
   if (workflowGrantIds.length !== 0)
     feedParts.push(sql`
@@ -742,7 +748,7 @@ export async function revokeForMirrorNarrowing(
     tx,
     input.subject,
     operation.reason,
-    70,
+    SUBJECT_REVOCATION_KEEP_MINUTES,
     { environment: input.environment },
     'conservative'
   );
@@ -880,10 +886,10 @@ async function applyUnheld(
             : null;
         if (creds !== null) await writeServiceAccountRevocations(tx, creds);
         // Publish a subject cutoff (plus credential-level revocations above) rather than a
-        // 70-minute blocked_account row, because guard_revocation_progress forbids publishing
+        // standard-window blocked_account row, because guard_revocation_progress forbids publishing
         // unblocked_account without an active uts.accounts row; subject cutoff immediately revokes
         // all existing tokens while allowing post-unblock tokens with newer iat to verify cleanly.
-        await writeSubjectRevocationCutoff(tx, subject, 70);
+        await writeSubjectRevocationCutoff(tx, subject, SUBJECT_REVOCATION_KEEP_MINUTES);
         await audit(tx, input, 'subject.tombstoned', 3001, 99, {
           operation: dbOperation,
           ...(creds === null
@@ -964,7 +970,9 @@ async function applyUnheld(
             : deleting
               ? 'account_deleted'
               : 'account_recovery';
-        const keep = deleting ? 1440 : 70;
+        const keep = deleting
+          ? ACCOUNT_DELETED_REVOCATION_KEEP_MINUTES
+          : SUBJECT_REVOCATION_KEEP_MINUTES;
         counts = await revokeEverything(
           tx,
           subject,
@@ -1009,7 +1017,7 @@ async function applyUnheld(
       classUid = 3002;
       activityId = 2;
       if (reason === SSF_SIGNAL.reason) {
-        await writeSubjectRevocationCutoff(tx, subject, 70);
+        await writeSubjectRevocationCutoff(tx, subject, SUBJECT_REVOCATION_KEEP_MINUTES);
         const ended = await endDeviceGrantsOf(tx, subject, 'session_ended', feedMode, 'all');
         const thirdPartyFamilies = (
           await revokeThirdPartyFamilies(

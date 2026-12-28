@@ -1820,6 +1820,26 @@ function detect(base, worktree, omitReaderEdges = []) {
   );
 }
 
+export function fullSelection({ base = '', baseValid = true, items = workspaces() } = {}) {
+  const dirs = items.map(item => item.dir).sort();
+  const nameOf = new Map(items.map(item => [item.dir, item.name]));
+  return {
+    base,
+    base_valid: baseValid,
+    full: true,
+    reasons: ['explicit-full'],
+    full_checks: ['lint', 'typecheck'],
+    dirs,
+    deploy_dirs: dirs,
+    packages: dirs.map(dir => nameOf.get(dir)).sort(),
+    test_only_dirs: [],
+    test_only_packages: [],
+    test_only_files: [],
+    own_test_only_dirs: [],
+    config_test_dirs: [],
+  };
+}
+
 // Print the CI matrix groups for the selection JSON on standard input.
 function printGroups() {
   console.log(JSON.stringify(selectGroups(JSON.parse(readFileSync(0, 'utf8')))));
@@ -1837,7 +1857,21 @@ function printPackageGroup() {
 
 if (import.meta.main) {
   const args = process.argv.slice(2);
-  if (args[0] === '--groups') printGroups();
+  if (args[0] === '--full') {
+    const base = args[1] ?? '';
+    const baseValid =
+      base === '' ||
+      (/^[0-9a-f]{40}$/.test(base) &&
+        (() => {
+          try {
+            git('cat-file', '-e', `${base}^{commit}`);
+            return true;
+          } catch {
+            return false;
+          }
+        })());
+    console.log(JSON.stringify(fullSelection({ base, baseValid })));
+  } else if (args[0] === '--groups') printGroups();
   else if (args[0] === '--package-group') printPackageGroup();
   else {
     const omitReaderEdges = [];

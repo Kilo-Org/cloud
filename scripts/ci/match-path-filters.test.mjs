@@ -28,6 +28,21 @@ test('resources filter matches DEPENDENCY_INPUTS exactly', () => {
   assert.deepEqual(filters.resources, DEPENDENCY_INPUTS);
 });
 
+test('explicit full forces every filter even when main was reused', () => {
+  const out = evaluateFilters({
+    changedFiles: [],
+    baseValid: true,
+    mainReused: true,
+    full: true,
+    eventName: 'push',
+  });
+  for (const name of Object.keys(loadFilters())) {
+    assert.equal(out[name], 'true', name);
+  }
+  assert.equal(out.web_test_mode, 'full');
+  assert.equal(JSON.parse(out.uts_postgres_suites).length, 6);
+});
+
 test('mainReused disables every filter cleanly', () => {
   const out = evaluateFilters({
     changedFiles: ['package.json'],

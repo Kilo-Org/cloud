@@ -546,15 +546,18 @@ describe('handleQueue', () => {
     });
     await handleQueue(createBatch([priming]), env);
     // The priming delivery must have succeeded through issued tokens, not the
-    // retry path (which also acks): one mint per platform scope, no re-enqueue.
+    // retry path (which also acks): one token request per platform scope, no
+    // re-enqueue. Count token requests, not transport calls: the two
+    // concurrent lookups join the mint batch in whichever order their broker
+    // proofs settle, and the client may carry both in one call.
     expect(priming.ack).toHaveBeenCalledOnce();
     expect(queueSend).not.toHaveBeenCalled();
-    expect(sts.mintTokens).toHaveBeenCalledTimes(2);
-    expect(
-      sts.mintTokens.mock.calls.map(([request]) => request.tokens.map(token => token.scope))
-    ).toEqual([
-      ['kiloclaw:platform.status.read'],
-      ['kiloclaw:platform.gateway-token.read'],
+    const primedScopes = sts.mintTokens.mock.calls
+      .flatMap(([request]) => request.tokens.map(token => token.scope))
+      .sort();
+    expect(primedScopes).toEqual([
+      'kiloclaw:platform.gateway-token.read',
+      'kiloclaw:platform.status.read',
     ]);
     sts.mintTokens.mockClear();
 

@@ -63,6 +63,7 @@ jobs:
       web_test_files: ${{ steps.filters.outputs.web_test_files }}
       web_test_from_test_only: ${{ steps.affected.outputs.web_test_from_test_only }}
       workspace_matrix: ${{ steps.workspaces.outputs.matrix }}
+      workspace_expected: ${{ steps.workspaces.outputs.expected }}
       affected: ${{ steps.affected.outputs.affected }}
       typecheck_groups: ${{ steps.affected.outputs.typecheck_groups }}
       typecheck_groups_non_trpc: ${{ steps.affected.outputs.typecheck_groups_non_trpc }}
@@ -431,9 +432,13 @@ jobs:
           HARNESS_SDK: ${{ steps.filters.outputs.harness_sdk == 'true' || (github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.ttsc_probe.outputs.cache-matched-key == '') }}
           RUNNER_DEFAULT: ${{ vars.RUNNER_DEFAULT_LABEL || 'blacksmith-2vcpu-ubuntu-2404' }}
           RUNNER_MEDIUM: ${{ vars.RUNNER_MEDIUM_LABEL || 'blacksmith-4vcpu-ubuntu-2404' }}
+          CI_PACK_TESTS: ${{ vars.CI_PACK_TESTS }}
+          TEST_SCRIPTS_DB: ${{ steps.filters.outputs.test_scripts_db }}
+          DATA_SESSION_INGEST: ${{ steps.affected.outputs.full != 'true' && contains(fromJSON(steps.affected.outputs.affected).packages, 'cloudflare-session-ingest') }}
         run: |
           if [ "$SKIP_HEAVY" = "true" ]; then
             echo "matrix=[]" >> "$GITHUB_OUTPUT"
+            echo "expected={}" >> "$GITHUB_OUTPUT"
             exit 0
           fi
           mapfile -t includes < <(jq -r '.test_only_dirs[] | ("--include", .)' <<< "$AFFECTED")
@@ -534,7 +539,9 @@ jobs:
               else true
               end
             ))' <<< "$matrix")
-          echo "matrix=$matrix" >> "$GITHUB_OUTPUT"
+          # Packing is evaluated once here; the executor follows the emitted
+          # row shape. Off/unset/push keep the matrix above byte-for-byte.
+          printf '%s' "$matrix" | node scripts/ci/pack-selected-tests.mjs >> "$GITHUB_OUTPUT"
 
       - name: Compute full inventory in shadow
         if: ${{ vars.CI_DEPLOY_GATE != '' }}
@@ -2294,10 +2301,21 @@ jobs:
         env:
           RESULTS: ${{ toJSON(needs.*.result) }}
           REPO_GUARDS_RESULT: ${{ needs.repo-guards.result }}
+          WORKSPACE_MATRIX: ${{ needs.changes.outputs.workspace_matrix }}
+          WORKSPACE_RESULT: ${{ needs.workspace-tests.result }}
+          WORKSPACE_EXPECTED: ${{ needs.changes.outputs.workspace_expected }}
+          WORKSPACE_COMPLETED: ${{ toJSON(needs.workspace-tests.outputs) }}
         run: |
           echo "$RESULTS"
           [[ "$REPO_GUARDS_RESULT" == success ]] &&
             jq -e 'type == "array" and length > 0 and all(.[]; . == "success" or . == "skipped")' <<< "$RESULTS" >/dev/null
+          # Fail closed: a nonempty selection must have run, and every packed
+          # bin must present its exact completion receipt.
+          jq -e --arg result "$WORKSPACE_RESULT" --argjson expected "$WORKSPACE_EXPECTED" --argjson completed "$WORKSPACE_COMPLETED" '
+            if length == 0 then ($result == "skipped" and $expected == {})
+            elif $expected == {} then $result == "success"
+            else $result == "success" and ($expected == ($completed | with_entries(select(.key | IN($expected | keys[])))))
+            end' <<< "$WORKSPACE_MATRIX" >/dev/null
 
   build:
     needs: changes
@@ -3807,8 +3825,21 @@ jobs:
       matrix:
         workspace: ${{ fromJson(needs.changes.outputs.workspace_matrix) }}
     name: ${{ format('test ({0}{1})', matrix.workspace.name, matrix.workspace.suite && format(' {0}', matrix.workspace.suite) || '') }}
+    outputs:
+      bin_01: ${{ steps.packed_run.outputs.bin_01 }}
+      bin_02: ${{ steps.packed_run.outputs.bin_02 }}
+      bin_03: ${{ steps.packed_run.outputs.bin_03 }}
+      bin_04: ${{ steps.packed_run.outputs.bin_04 }}
+      bin_05: ${{ steps.packed_run.outputs.bin_05 }}
+      bin_06: ${{ steps.packed_run.outputs.bin_06 }}
+      bin_07: ${{ steps.packed_run.outputs.bin_07 }}
+      bin_08: ${{ steps.packed_run.outputs.bin_08 }}
+      bin_09: ${{ steps.packed_run.outputs.bin_09 }}
+      bin_10: ${{ steps.packed_run.outputs.bin_10 }}
+      bin_11: ${{ steps.packed_run.outputs.bin_11 }}
+      bin_12: ${{ steps.packed_run.outputs.bin_12 }}
     runs-on: ${{ (github.event_name == 'merge_group' || (github.event_name == 'push' && github.ref == 'refs/heads/main')) && github.repository == 'Kilo-Org/cloud' && matrix.workspace.suite != 'python' && ((matrix.workspace.fast == true && startsWith(vars.KWF_FAST_RUNNER_LABEL, 'kwf-') && vars.KWF_FAST_RUNNER_LABEL) || (startsWith(vars.KWF_WARM_RUNNER_LABEL, 'kwf-') && vars.KWF_WARM_RUNNER_LABEL)) || (github.event_name == 'pull_request' && github.repository == 'Kilo-Org/cloud' && github.event.pull_request.head.repo.full_name == 'Kilo-Org/cloud' && matrix.workspace.suite != 'python' && ((matrix.workspace.fast == true && startsWith(vars.KWF_PR_FAST_RUNNER_LABEL, 'kwf-') && vars.KWF_PR_FAST_RUNNER_LABEL) || (startsWith(vars.KWF_PR_WARM_RUNNER_LABEL, 'kwf-') && vars.KWF_PR_WARM_RUNNER_LABEL))) || (matrix.workspace.runner || vars.RUNNER_DEFAULT_LABEL || 'blacksmith-2vcpu-ubuntu-2404') }}
-    timeout-minutes: 15
+    timeout-minutes: ${{ matrix.workspace.bin && 30 || 15 }}
     env:
       BLACKSMITH_TEST_SELECTION: ${{ matrix.workspace.suite != 'python' && (((github.event_name == 'merge_group' || (github.event_name == 'push' && github.ref == 'refs/heads/main')) && github.repository == 'Kilo-Org/cloud' && startsWith(vars.KWF_WARM_RUNNER_LABEL, 'kwf-')) || (github.event_name == 'pull_request' && github.repository == 'Kilo-Org/cloud' && github.event.pull_request.head.repo.full_name == 'Kilo-Org/cloud' && startsWith(vars.KWF_PR_WARM_RUNNER_LABEL, 'kwf-'))) && '0' || vars.BLACKSMITH_TEST_SELECTION }}
     steps:
@@ -3890,7 +3921,7 @@ jobs:
 
       - name: Compute check cache key
         id: check_key
-        if: matrix.workspace.name != 'kilo-extension' || github.event_name == 'merge_group'
+        if: ${{ !matrix.workspace.bin && (matrix.workspace.name != 'kilo-extension' || github.event_name == 'merge_group') }}
         env:
           CHECK_KIND: test
           CHECK_TARGET: ${{ matrix.workspace.name }}
@@ -3912,12 +3943,78 @@ jobs:
           path: .ci-check-cache/${{ steps.check_key.outputs.key }}.pass
           key: ${{ steps.check_key.outputs.key }}
 
+      # Packed rows: per-member keys equal the standalone keys; nine bounded
+      # restore/save slots match MAX_MEMBERS_PER_BIN in the planner.
+      - name: Compute packed check cache keys
+        id: packed_keys
+        if: ${{ matrix.workspace.bin }}
+        env:
+          PACKED_ROW: ${{ toJSON(matrix.workspace) }}
+          CHECK_OS: ${{ runner.os }}
+          CHECK_ARCH: ${{ runner.arch }}
+        run: node scripts/ci/run-packed-tests.mjs keys >> "$GITHUB_OUTPUT"
+
+      - {name: Restore packed check cache 1, id: packed_cache_1, if: "${{ matrix.workspace.bin && steps.packed_keys.outputs.cacheable_1 == 'true' }}", uses: "actions/cache/restore@668228422ae6a00e4ad889ee87cd7109ec5666a7", with: {path: ".ci-check-cache/${{ steps.packed_keys.outputs.key_1 }}.pass", key: "${{ steps.packed_keys.outputs.key_1 }}"}}
+      - {name: Restore packed check cache 2, id: packed_cache_2, if: "${{ matrix.workspace.bin && steps.packed_keys.outputs.cacheable_2 == 'true' }}", uses: "actions/cache/restore@668228422ae6a00e4ad889ee87cd7109ec5666a7", with: {path: ".ci-check-cache/${{ steps.packed_keys.outputs.key_2 }}.pass", key: "${{ steps.packed_keys.outputs.key_2 }}"}}
+      - {name: Restore packed check cache 3, id: packed_cache_3, if: "${{ matrix.workspace.bin && steps.packed_keys.outputs.cacheable_3 == 'true' }}", uses: "actions/cache/restore@668228422ae6a00e4ad889ee87cd7109ec5666a7", with: {path: ".ci-check-cache/${{ steps.packed_keys.outputs.key_3 }}.pass", key: "${{ steps.packed_keys.outputs.key_3 }}"}}
+      - {name: Restore packed check cache 4, id: packed_cache_4, if: "${{ matrix.workspace.bin && steps.packed_keys.outputs.cacheable_4 == 'true' }}", uses: "actions/cache/restore@668228422ae6a00e4ad889ee87cd7109ec5666a7", with: {path: ".ci-check-cache/${{ steps.packed_keys.outputs.key_4 }}.pass", key: "${{ steps.packed_keys.outputs.key_4 }}"}}
+      - {name: Restore packed check cache 5, id: packed_cache_5, if: "${{ matrix.workspace.bin && steps.packed_keys.outputs.cacheable_5 == 'true' }}", uses: "actions/cache/restore@668228422ae6a00e4ad889ee87cd7109ec5666a7", with: {path: ".ci-check-cache/${{ steps.packed_keys.outputs.key_5 }}.pass", key: "${{ steps.packed_keys.outputs.key_5 }}"}}
+      - {name: Restore packed check cache 6, id: packed_cache_6, if: "${{ matrix.workspace.bin && steps.packed_keys.outputs.cacheable_6 == 'true' }}", uses: "actions/cache/restore@668228422ae6a00e4ad889ee87cd7109ec5666a7", with: {path: ".ci-check-cache/${{ steps.packed_keys.outputs.key_6 }}.pass", key: "${{ steps.packed_keys.outputs.key_6 }}"}}
+      - {name: Restore packed check cache 7, id: packed_cache_7, if: "${{ matrix.workspace.bin && steps.packed_keys.outputs.cacheable_7 == 'true' }}", uses: "actions/cache/restore@668228422ae6a00e4ad889ee87cd7109ec5666a7", with: {path: ".ci-check-cache/${{ steps.packed_keys.outputs.key_7 }}.pass", key: "${{ steps.packed_keys.outputs.key_7 }}"}}
+      - {name: Restore packed check cache 8, id: packed_cache_8, if: "${{ matrix.workspace.bin && steps.packed_keys.outputs.cacheable_8 == 'true' }}", uses: "actions/cache/restore@668228422ae6a00e4ad889ee87cd7109ec5666a7", with: {path: ".ci-check-cache/${{ steps.packed_keys.outputs.key_8 }}.pass", key: "${{ steps.packed_keys.outputs.key_8 }}"}}
+      - {name: Restore packed check cache 9, id: packed_cache_9, if: "${{ matrix.workspace.bin && steps.packed_keys.outputs.cacheable_9 == 'true' }}", uses: "actions/cache/restore@668228422ae6a00e4ad889ee87cd7109ec5666a7", with: {path: ".ci-check-cache/${{ steps.packed_keys.outputs.key_9 }}.pass", key: "${{ steps.packed_keys.outputs.key_9 }}"}}
+
+      - name: Prepare packed tests
+        id: packed_prepare
+        if: ${{ matrix.workspace.bin }}
+        env:
+          PACKED_ROW: ${{ toJSON(matrix.workspace) }}
+          KEYS: ${{ steps.packed_keys.outputs.keys }}
+          HITS: ${{ format('[{0},{1},{2},{3},{4},{5},{6},{7},{8}]', steps.packed_cache_1.outputs.cache-hit == 'true', steps.packed_cache_2.outputs.cache-hit == 'true', steps.packed_cache_3.outputs.cache-hit == 'true', steps.packed_cache_4.outputs.cache-hit == 'true', steps.packed_cache_5.outputs.cache-hit == 'true', steps.packed_cache_6.outputs.cache-hit == 'true', steps.packed_cache_7.outputs.cache-hit == 'true', steps.packed_cache_8.outputs.cache-hit == 'true', steps.packed_cache_9.outputs.cache-hit == 'true') }}
+        run: node scripts/ci/run-packed-tests.mjs prepare >> "$GITHUB_OUTPUT"
+
+      - name: Mount pnpm store (warm, packed)
+        if: ${{ matrix.workspace.bin && startsWith(runner.name, 'kwf-spot-') && steps.packed_prepare.outputs.install_required == 'true' }}
+        uses: ./.github/actions/pnpm-store
+
+      - name: Setup pnpm (packed)
+        if: ${{ matrix.workspace.bin && steps.packed_prepare.outputs.install_required == 'true' }}
+        uses: pnpm/action-setup@fc06bc1257f339d1d5d8b3a19a8cae5388b55320 # v4.4.0
+
+      - name: Install packed dependencies
+        if: ${{ matrix.workspace.bin && steps.packed_prepare.outputs.install_required == 'true' }}
+        env:
+          INSTALL_FILTERS: ${{ steps.packed_prepare.outputs.install_filters }}
+        run: |
+          mapfile -t args < <(jq -r '.[] | ("--filter", .)' <<< "$INSTALL_FILTERS")
+          pnpm install --frozen-lockfile "${args[@]}"
+
+      - name: Run packed tests
+        id: packed_run
+        if: ${{ matrix.workspace.bin }}
+        env:
+          PACKED_ROW: ${{ toJSON(matrix.workspace) }}
+          KEYS: ${{ steps.packed_keys.outputs.keys }}
+          HITS: ${{ format('[{0},{1},{2},{3},{4},{5},{6},{7},{8}]', steps.packed_cache_1.outputs.cache-hit == 'true', steps.packed_cache_2.outputs.cache-hit == 'true', steps.packed_cache_3.outputs.cache-hit == 'true', steps.packed_cache_4.outputs.cache-hit == 'true', steps.packed_cache_5.outputs.cache-hit == 'true', steps.packed_cache_6.outputs.cache-hit == 'true', steps.packed_cache_7.outputs.cache-hit == 'true', steps.packed_cache_8.outputs.cache-hit == 'true', steps.packed_cache_9.outputs.cache-hit == 'true') }}
+          PACKED_VENDOR_FALLBACK: ${{ startsWith(runner.name, 'kwf-spot-') && '0' || '1' }}
+          CI_EXECUTION_RECORDS: ${{ vars.CI_EXECUTION_RECORDS }}
+        run: node scripts/ci/run-packed-tests.mjs run
+
+      - {name: Save packed check cache 1, if: "${{ !cancelled() && matrix.workspace.bin && steps.packed_run.outputs.save_1 == 'true' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) }}", uses: "actions/cache/save@668228422ae6a00e4ad889ee87cd7109ec5666a7", with: {path: ".ci-check-cache/${{ steps.packed_keys.outputs.key_1 }}.pass", key: "${{ steps.packed_keys.outputs.key_1 }}"}}
+      - {name: Save packed check cache 2, if: "${{ !cancelled() && matrix.workspace.bin && steps.packed_run.outputs.save_2 == 'true' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) }}", uses: "actions/cache/save@668228422ae6a00e4ad889ee87cd7109ec5666a7", with: {path: ".ci-check-cache/${{ steps.packed_keys.outputs.key_2 }}.pass", key: "${{ steps.packed_keys.outputs.key_2 }}"}}
+      - {name: Save packed check cache 3, if: "${{ !cancelled() && matrix.workspace.bin && steps.packed_run.outputs.save_3 == 'true' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) }}", uses: "actions/cache/save@668228422ae6a00e4ad889ee87cd7109ec5666a7", with: {path: ".ci-check-cache/${{ steps.packed_keys.outputs.key_3 }}.pass", key: "${{ steps.packed_keys.outputs.key_3 }}"}}
+      - {name: Save packed check cache 4, if: "${{ !cancelled() && matrix.workspace.bin && steps.packed_run.outputs.save_4 == 'true' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) }}", uses: "actions/cache/save@668228422ae6a00e4ad889ee87cd7109ec5666a7", with: {path: ".ci-check-cache/${{ steps.packed_keys.outputs.key_4 }}.pass", key: "${{ steps.packed_keys.outputs.key_4 }}"}}
+      - {name: Save packed check cache 5, if: "${{ !cancelled() && matrix.workspace.bin && steps.packed_run.outputs.save_5 == 'true' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) }}", uses: "actions/cache/save@668228422ae6a00e4ad889ee87cd7109ec5666a7", with: {path: ".ci-check-cache/${{ steps.packed_keys.outputs.key_5 }}.pass", key: "${{ steps.packed_keys.outputs.key_5 }}"}}
+      - {name: Save packed check cache 6, if: "${{ !cancelled() && matrix.workspace.bin && steps.packed_run.outputs.save_6 == 'true' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) }}", uses: "actions/cache/save@668228422ae6a00e4ad889ee87cd7109ec5666a7", with: {path: ".ci-check-cache/${{ steps.packed_keys.outputs.key_6 }}.pass", key: "${{ steps.packed_keys.outputs.key_6 }}"}}
+      - {name: Save packed check cache 7, if: "${{ !cancelled() && matrix.workspace.bin && steps.packed_run.outputs.save_7 == 'true' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) }}", uses: "actions/cache/save@668228422ae6a00e4ad889ee87cd7109ec5666a7", with: {path: ".ci-check-cache/${{ steps.packed_keys.outputs.key_7 }}.pass", key: "${{ steps.packed_keys.outputs.key_7 }}"}}
+      - {name: Save packed check cache 8, if: "${{ !cancelled() && matrix.workspace.bin && steps.packed_run.outputs.save_8 == 'true' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) }}", uses: "actions/cache/save@668228422ae6a00e4ad889ee87cd7109ec5666a7", with: {path: ".ci-check-cache/${{ steps.packed_keys.outputs.key_8 }}.pass", key: "${{ steps.packed_keys.outputs.key_8 }}"}}
+      - {name: Save packed check cache 9, if: "${{ !cancelled() && matrix.workspace.bin && steps.packed_run.outputs.save_9 == 'true' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) }}", uses: "actions/cache/save@668228422ae6a00e4ad889ee87cd7109ec5666a7", with: {path: ".ci-check-cache/${{ steps.packed_keys.outputs.key_9 }}.pass", key: "${{ steps.packed_keys.outputs.key_9 }}"}}
       - name: Mount pnpm store (warm)
-        if: ${{ startsWith(runner.name, 'kwf-spot-') && (matrix.workspace.name != 'kilo-extension' || github.event_name == 'merge_group') && steps.check_cache.outputs.cache-hit != 'true' }}
+        if: ${{ !matrix.workspace.bin && startsWith(runner.name, 'kwf-spot-') && (matrix.workspace.name != 'kilo-extension' || github.event_name == 'merge_group') && steps.check_cache.outputs.cache-hit != 'true' }}
         uses: ./.github/actions/pnpm-store
 
       - name: Setup pnpm
-        if: ${{ (!startsWith(runner.name, 'kwf-spot-') || matrix.workspace.name != 'kilo-extension' || github.event_name == 'merge_group') && steps.check_cache.outputs.cache-hit != 'true' }}
+        if: ${{ !matrix.workspace.bin && (!startsWith(runner.name, 'kwf-spot-') || matrix.workspace.name != 'kilo-extension' || github.event_name == 'merge_group') && steps.check_cache.outputs.cache-hit != 'true' }}
         uses: pnpm/action-setup@fc06bc1257f339d1d5d8b3a19a8cae5388b55320 # v4.4.0
 
       # Only the workspace's dependency closure and the root project are
@@ -3942,6 +4039,7 @@ jobs:
       # reporting on every run, and a skipped step passes the required `test`.
       - name: Install dependencies
         if: >-
+          !matrix.workspace.bin &&
           (matrix.workspace.name != 'kilo-extension' || github.event_name == 'merge_group') &&
           steps.check_cache.outputs.cache-hit != 'true'
         env:
@@ -4011,6 +4109,7 @@ jobs:
 
       - name: Run tests
         if: >-
+          !matrix.workspace.bin &&
           matrix.workspace.name != 'cloudflare-sts' &&
           matrix.workspace.name != 'cloudflare-uts' &&
           matrix.workspace.name != 'auto-routing-benchmark' &&

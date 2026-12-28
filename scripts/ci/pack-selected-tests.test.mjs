@@ -1,0 +1,126 @@
+import assert from 'node:assert/strict';
+import { test } from 'node:test';
+import { MAX_BINS, MAX_MEMBERS_PER_BIN, commandFor, logicalId, packMatrix, planFromEnv, weightFor } from './pack-selected-tests.mjs';
+
+const MED = 'blacksmith-4vcpu-ubuntu-2404';
+const DEF = 'blacksmith-2vcpu-ubuntu-2404';
+const row = (name, dir, suite, runner = MED, extra = {}) => ({ name, dir, ...(suite ? { suite } : {}), runner, ...extra });
+function broad() {
+  const rows = [];
+  const plain = ['@kilocode/db:packages/db', '@kilocode/cloud-agent-profile:packages/cloud-agent-profile', 'event-service:services/event-service', 'cloudflare-ai-attribution:services/ai-attribution', '@kilocode/worker-utils:packages/worker-utils', 'cloudflare-audit-relay:services/audit-relay', 'kilo-code-review-worker:services/code-review-worker', 'container-usage-meter:services/container-usage-meter', 'auto-routing:services/auto-routing', 'cloudflare-gmail-push:services/gmail-push', 'cloudflare-git-token-service:services/git-token-service', 'cloudflare-internal-read-proxy:services/internal-read-proxy', 'kiloclaw-billing:services/kiloclaw-billing', 'cloudflare-model-eval-ingest:services/model-eval-ingest', 'kiloclaw:services/kiloclaw', 'cloudflare-o11y:services/o11y', 'notifications:services/notifications', 'github-app-relay:services/github-app-relay', '@kilocode/sandbox-egress:packages/sandbox-egress', 'cloudflare-security-auto-analysis:services/security-auto-analysis', 'kiloclaw-inbound-email:services/kiloclaw-inbound-email', 'cloudflare-security-sync:services/security-sync', 'cloudflare-session-ingest:services/session-ingest', 'cloudflare-models-health-check:services/models-health-check', 'cloudflare-scim-sync:services/scim-sync', 'cloudflare-usage-ingest:services/usage-ingest', 'user-data-export:services/user-data-export', 'cloudflare-uts-feed:services/uts-feed', 'cloudflare-webhook-agent-ingest:services/webhook-agent-ingest', 'cloudflare-web-health-check:services/web-health-check'];
+  plain.forEach((p, i) => { const [name, dir] = p.split(':'); rows.push(row(name, dir, null, i % 2 ? DEF : MED)); });
+  rows.push(row('cloudflare-sts', 'services/sts', 'mint'));
+  for (let i = 1; i <= 12; i++) rows.push(row('cloudflare-sts', 'services/sts', `rest-${i}`));
+  for (let i = 1; i <= 2; i++) rows.push(row('cloudflare-sts', 'services/sts', `node-${i}`));
+  for (let i = 1; i <= 12; i++) rows.push(row('cloudflare-uts', 'services/uts', `shard-${i}`));
+  rows.push(row('cloudflare-uts', 'services/uts', 'repo-script'));
+  for (let i = 1; i <= 4; i++) rows.push(row('auto-routing-benchmark', 'services/auto-routing-benchmark', `vitest-${i}`));
+  rows.push(row('auto-routing-benchmark', 'services/auto-routing-benchmark', 'deploy'));
+  rows.push(row('auto-routing-benchmark', 'services/auto-routing-benchmark', 'python'));
+  for (let i = 1; i <= 3; i++) rows.push(row('kilo-chat', 'services/kilo-chat', `shard-${i}`));
+  rows.push(row('cloudflare-session-sync', 'services/session-sync', 'shard-1'));
+  rows.push(row('cloudflare-session-sync', 'services/session-sync', 'shard-2'));
+  rows.push(row('cloudflare-session-sync', 'services/session-sync', 'scripts'));
+  rows.push(row('cloudflare-latency-ingest', 'services/latency-ingest', null, DEF, { fast: true }));
+  rows.push(row('kilo-extension', 'apps/extension', 'shard-1'));
+  rows.push(row('kilo-extension', 'apps/extension', 'shard-2'));
+  return rows;
+}
+const flat = matrix => matrix.flatMap(r => (r.bin ? r.members.map(({ lane, ...m }) => m) : [r]));
+const ids = list => list.map(logicalId).sort();
+const commands = list => list.filter(m => { try { commandFor(m, ['services/session-sync/scripts/a.test.mjs']); return true; } catch { return false; } }).map(m => commandFor(m, ['services/session-sync/scripts/a.test.mjs']).join(' ')).sort();
+
+test('broad selection preserves every logical workspace and suite exactly once', () => {
+  const rows = broad();
+  assert.equal(rows.length, 73);
+  const { matrix, expected } = packMatrix(rows, { enabled: true, runnerMedium: MED, runnerDefault: DEF });
+  assert.deepEqual(ids(flat(matrix)), ids(rows));
+  assert.deepEqual(commands(flat(matrix).filter(m => !['python'].includes(m.suite) && m.name !== 'kilo-extension' && !m.fast)), commands(rows.filter(m => m.suite !== 'python' && m.name !== 'kilo-extension' && !m.fast)));
+  const packed = matrix.filter(r => r.bin);
+  assert.equal(packed.length, 12);
+  assert.equal(matrix.filter(r => !r.bin).length, 4);
+  assert.equal(Object.keys(expected).length, 12);
+  // Shard denominators are logical identity: /12 must survive.
+  assert.ok(commands(flat(matrix)).some(c => c.includes('--shard=12/12')));
+  assert.ok(!commands(flat(matrix)).some(c => c.includes('/11')));
+});
+
+test('single workspace and empty selection retain their original semantics', () => {
+  assert.deepEqual(packMatrix([], { enabled: true }), { matrix: [], expected: {} });
+  const one = [row('@kilocode/db', 'packages/db', null, DEF)];
+  const out = packMatrix(one, { enabled: true, runnerMedium: MED, runnerDefault: DEF });
+  assert.deepEqual(out.matrix, one); assert.deepEqual(out.expected, {});
+});
+
+test('push and disabled packing preserve the original expanded matrix', () => {
+  const rows = broad();
+  for (const env of [
+    { CI_PACK_TESTS: 'on', GITHUB_EVENT_NAME: 'push', RUNNER_MEDIUM: MED, RUNNER_DEFAULT: DEF },
+    { CI_PACK_TESTS: 'off', GITHUB_EVENT_NAME: 'pull_request', RUNNER_MEDIUM: MED, RUNNER_DEFAULT: DEF },
+    { GITHUB_EVENT_NAME: 'pull_request', RUNNER_MEDIUM: MED, RUNNER_DEFAULT: DEF },
+    { CI_PACK_TESTS: 'bogus', GITHUB_EVENT_NAME: 'pull_request', RUNNER_MEDIUM: MED, RUNNER_DEFAULT: DEF },
+  ]) {
+    const out = planFromEnv(rows, env, () => {});
+    assert.equal(JSON.stringify(out.matrix), JSON.stringify(rows));
+    assert.deepEqual(out.expected, {});
+  }
+  const on = planFromEnv(rows, { CI_PACK_TESTS: 'on', GITHUB_EVENT_NAME: 'merge_group', RUNNER_MEDIUM: MED, RUNNER_DEFAULT: DEF }, () => {});
+  assert.equal(on.matrix.filter(r => r.bin).length, 12);
+});
+
+test('repository-only STS and UTS selections never widen', () => {
+  const rows = [row('cloudflare-sts', 'services/sts', 'node-1'), row('cloudflare-sts', 'services/sts', 'node-2'), row('cloudflare-uts', 'services/uts', 'repo-script'), row('@kilocode/db', 'packages/db', null, DEF)];
+  const { matrix } = packMatrix(rows, { enabled: true, runnerMedium: MED, runnerDefault: DEF });
+  assert.deepEqual(ids(flat(matrix)), ids(rows));
+});
+
+test('isolated profiles retain their original runner and suite', () => {
+  const { matrix } = packMatrix(broad(), { enabled: true, runnerMedium: MED, runnerDefault: DEF });
+  const iso = matrix.filter(r => !r.bin);
+  assert.deepEqual(ids(iso), ['auto-routing-benchmark#python', 'cloudflare-latency-ingest', 'kilo-extension#shard-1', 'kilo-extension#shard-2']);
+  assert.equal(iso.find(r => r.name === 'cloudflare-latency-ingest').fast, true);
+  // Python must never land in an ordinary bin.
+  assert.ok(!flat(matrix.filter(r => r.bin)).some(m => m.suite === 'python'));
+  for (const extra of [row('@kilocode/harness-sdk', 'packages/harness-sdk', null), row('@kilocode/github-egress', 'packages/github-egress', null, DEF), row('kilo-mcp', 'services/kilo-mcp', null)]) {
+    const out = packMatrix([...broad().slice(0, 5), extra], { enabled: true, runnerMedium: MED, runnerDefault: DEF });
+    assert.ok(out.matrix.some(r => !r.bin && r.name === extra.name), extra.name);
+  }
+});
+
+test('packed bins are nonempty bounded and deterministic', () => {
+  const a = packMatrix(broad(), { enabled: true, runnerMedium: MED, runnerDefault: DEF });
+  const b = packMatrix(broad(), { enabled: true, runnerMedium: MED, runnerDefault: DEF });
+  assert.equal(JSON.stringify(a.matrix), JSON.stringify(b.matrix));
+  assert.ok(a.matrix.filter(r => r.bin).length <= MAX_BINS);
+  for (const bin of a.matrix.filter(r => r.bin)) {
+    assert.ok(bin.members.length >= 1 && bin.members.length <= MAX_MEMBERS_PER_BIN);
+    assert.equal(bin.runner, MED);
+    assert.ok(bin.predictedSeconds <= 200, `bin ${bin.bin} predicted ${bin.predictedSeconds}`);
+  }
+});
+
+test('same workspace never executes in parallel within a bin', () => {
+  const { matrix } = packMatrix(broad(), { enabled: true, runnerMedium: MED, runnerDefault: DEF });
+  for (const bin of matrix.filter(r => r.bin)) {
+    const laneByName = new Map();
+    for (const m of bin.members) {
+      if (laneByName.has(m.name)) assert.equal(laneByName.get(m.name), m.lane, `${m.name} in bin ${bin.bin}`);
+      laneByName.set(m.name, m.lane);
+    }
+  }
+});
+
+test('unknown workspace weights do not remove obligations', () => {
+  const rows = [row('totally-new-ws', 'services/new', null, DEF), row('another-new', 'services/new2', null, MED), row('@kilocode/db', 'packages/db', null, DEF)];
+  assert.equal(weightFor(rows[0]), 45);
+  const { matrix } = packMatrix(rows, { enabled: true, runnerMedium: MED, runnerDefault: DEF });
+  assert.deepEqual(ids(flat(matrix)), ids(rows));
+});
+
+test('missing duplicate and malformed members fail planning', () => {
+  assert.throws(() => packMatrix([{ name: 'x' }], { enabled: true }), /dir|runner/);
+  const dup = [row('@kilocode/db', 'packages/db', null, DEF), row('@kilocode/db', 'packages/db', null, DEF)];
+  assert.throws(() => packMatrix(dup, { enabled: true, runnerMedium: MED, runnerDefault: DEF }), /duplicate/);
+  assert.throws(() => packMatrix([{ ...row('@kilocode/db', 'packages/db', null, DEF), bin: 1 }], { enabled: true }), /unexpected field/);
+  assert.throws(() => packMatrix('nope', { enabled: true }), /not an array/);
+});

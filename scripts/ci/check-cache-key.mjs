@@ -74,8 +74,14 @@ const LINT_ROOT_FILES = [
 // Typecheck reads the orchestration script on top of the shared inputs.
 const TYPECHECK_ROOT_FILES = ['scripts/typecheck-all.sh'];
 
+// Packed workspace execution reads the planner and executor; a change to
+// either can change a packed test result, so both invalidate test markers.
+// Packed members use this same algorithm, so a packed key equals the
+// standalone key for the same target and shard.
+const TEST_ROOT_FILES = ['scripts/ci/pack-selected-tests.mjs', 'scripts/ci/run-packed-tests.mjs'];
+
 export const ROOT_FILES_BY_KIND = {
-  test: SHARED_ROOT_FILES,
+  test: [...SHARED_ROOT_FILES, ...TEST_ROOT_FILES],
   typecheck: [...SHARED_ROOT_FILES, ...TYPECHECK_ROOT_FILES],
   lint: [...SHARED_ROOT_FILES, ...LINT_ROOT_FILES],
 };

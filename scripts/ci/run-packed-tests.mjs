@@ -2,7 +2,8 @@
 // Execute one packed workspace bin. Fixed concurrency: 2 lanes on warm
 // runners, 1 on vendor fallback; never derived from the host CPU count.
 // Budget: 8 GiB per active workspace process tree, container pids stay far
-// below 2048 (each member caps Vitest workers at 2, Jest-using package
+// below 2048 (each member caps Vitest workers at a fixed 4 or lower where
+// its own config demands it; Jest-using package
 // scripts keep their own tighter settings).
 import { spawn } from 'node:child_process';
 import { appendFileSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
@@ -136,14 +137,28 @@ const RUNNER_FILE_ENV = [
   'GITHUB_STATE',
   'GITHUB_STEP_SUMMARY',
 ];
-export function memberEnv(member, baseEnv, tmp) {
-  const serial =
+// A workspace whose own vitest config caps workers below the packed cap
+// keeps its lower limit: VITEST_MAX_WORKERS would otherwise replace it.
+// cloudflare-uts caps at 2 so parallel workerd runtimes do not starve cold
+// Durable Object calls on busy runners. The config-scan test fails when a
+// packable workspace gains a lower limit that is not listed here.
+export const CONFIG_WORKER_LIMITS = { 'cloudflare-uts': 2 };
+
+export function packedWorkerCap(member) {
+  if (
     member.name === 'event-service' ||
-    (member.name === 'cloudflare-sts' && member.suite?.startsWith('node-'));
+    (member.name === 'cloudflare-sts' && member.suite?.startsWith('node-'))
+  )
+    return 1;
+  const limit = CONFIG_WORKER_LIMITS[member.name];
+  return limit === undefined ? PACKED_WORKER_CAP : Math.min(PACKED_WORKER_CAP, limit);
+}
+
+export function memberEnv(member, baseEnv, tmp) {
   const env = {
     ...baseEnv,
     TMPDIR: tmp,
-    VITEST_MAX_WORKERS: serial ? '1' : String(PACKED_WORKER_CAP),
+    VITEST_MAX_WORKERS: String(packedWorkerCap(member)),
   };
   for (const name of RUNNER_FILE_ENV) delete env[name];
   return env;
@@ -409,21 +424,8 @@ export async function runPacked({
   ordered.forEach((r, i) =>
     outputs.push(`save_${i + 1}=${r.status === 'passed' && keys[i]?.cacheable ? 'true' : 'false'}`)
   );
-  if (!anyFailure && !cancelledSignal) {
-    const receipt = ordered.map(r => r.id).join(',');
-    outputs.push(`bin_${String(row.bin).padStart(2, '0')}=${receipt}`);
-    // Matrix job outputs keep only the last leg, so the receipt also goes to
-    // a file the workflow uploads as an artifact for the aggregate to read.
-    try {
-      mkdirSync(join(cwd, '.ci-packed-receipts'), { recursive: true });
-      writeFileSync(
-        join(cwd, '.ci-packed-receipts', `bin_${String(row.bin).padStart(2, '0')}.txt`),
-        receipt
-      );
-    } catch {
-      /* the aggregate fails closed without the artifact */
-    }
-  }
+  if (!anyFailure && !cancelledSignal)
+    outputs.push(`bin_${String(row.bin).padStart(2, '0')}=${ordered.map(r => r.id).join(',')}`);
   if (outputPath) {
     try {
       appendFileSync(outputPath, outputs.join('\n') + '\n');

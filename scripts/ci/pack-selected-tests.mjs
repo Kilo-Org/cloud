@@ -6,7 +6,8 @@
 // constant, never derived from the host CPU count: a bin budgets 8 GiB per
 // active workspace process tree (2 x 8 GiB + 5 GiB parent/pnpm overhead
 // within 21 GiB) and stays far below the 2048 container process limit
-// because each member also caps its own Vitest workers at 2.
+// because each member also caps its own Vitest workers (fixed cap 4, lower
+// where a workspace config demands it).
 import { readdirSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 
@@ -283,8 +284,7 @@ export function packingEnabled(env = process.env, warn = () => {}) {
   if (value !== 'on') return false;
   // Full mode (the enforcing main-push deploy gate) always runs the legacy
   // matrix: the full inventory and verdict name the unpacked workspace steps.
-  if (env.FORCE_FULL === 'true' || env.CI_PACK_FORCE_FULL === 'true' || env.FORCED_FULL === 'true')
-    return false;
+  if (env.FORCE_FULL === 'true') return false;
   return env.GITHUB_EVENT_NAME === 'pull_request' || env.GITHUB_EVENT_NAME === 'merge_group';
 }
 

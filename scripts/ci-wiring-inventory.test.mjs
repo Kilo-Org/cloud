@@ -175,7 +175,7 @@ function validateWiringJob(ci) {
       WORKSPACE_MATRIX: '${{ needs.changes.outputs.workspace_matrix }}',
       WORKSPACE_RESULT: '${{ needs.workspace-tests.result }}',
       WORKSPACE_EXPECTED: '${{ needs.changes.outputs.workspace_expected }}',
-      WORKSPACE_COMPLETED: '{}',
+      WORKSPACE_COMPLETED: '${{ toJSON(needs.workspace-tests.outputs) }}',
     },
   });
 }

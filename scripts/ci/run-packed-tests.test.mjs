@@ -3,9 +3,19 @@ import { mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync, existsSy
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { after, test } from 'node:test';
+import { fileURLToPath } from 'node:url';
 import { Writable } from 'node:stream';
 import { decodeExecutionRecordLines } from './execution-record.mjs';
-import { computeKeys, installFiltersFor, prepareMisses, runPacked } from './run-packed-tests.mjs';
+import {
+  CONFIG_WORKER_LIMITS,
+  PACKED_WORKER_CAP,
+  computeKeys,
+  installFiltersFor,
+  memberEnv,
+  packedWorkerCap,
+  prepareMisses,
+  runPacked,
+} from './run-packed-tests.mjs';
 
 const sink = () => {
   const chunks = [];
@@ -348,11 +358,47 @@ test('a loud member streams through and still records its failure', async () => 
   assert.ok(s.out.text().length > 1 << 20, 'the job log still receives the full stream');
 });
 
-test('a complete bin writes its receipt file for the artifact upload', async () => {
-  const s = setup([member('a-ws', 0), member('b-ws', 1)], {});
-  const { exitCode } = await runPacked(s.args);
-  assert.equal(exitCode, 0);
-  assert.equal(readFileSync(join(s.dir, '.ci-packed-receipts', 'bin_01.txt'), 'utf8'), 'a-ws,b-ws');
+
+test('worker caps honor lower workspace config limits', () => {
+  const capOf = m => memberEnv(m, {}, '/tmp/x').VITEST_MAX_WORKERS;
+  assert.equal(capOf(member('event-service', 0)), '1');
+  assert.equal(capOf(member('cloudflare-sts', 0, 'node-1')), '1');
+  assert.equal(capOf(member('cloudflare-uts', 0, 'shard-1')), '2');
+  assert.equal(capOf(member('cloudflare-uts', 0, 'repo-script')), '2');
+  assert.equal(capOf(member('@kilocode/db', 0)), String(PACKED_WORKER_CAP));
+  assert.equal(packedWorkerCap(member('kiloclaw', 0)), 4);
+});
+
+test('no packable vitest config caps workers below the packed table', () => {
+  const root = fileURLToPath(new URL('../..', import.meta.url));
+  const offenders = [];
+  for (const area of ['services', 'packages']) {
+    for (const entry of readdirSync(join(root, area), { withFileTypes: true })) {
+      if (!entry.isDirectory()) continue;
+      const dir = join(root, area, entry.name);
+      let manifest;
+      try {
+        manifest = JSON.parse(readFileSync(join(dir, 'package.json'), 'utf8'));
+      } catch {
+        continue;
+      }
+      for (const file of readdirSync(dir)) {
+        if (!/^vitest\.config\.(ts|mts|js|mjs)$/.test(file)) continue;
+        const text = readFileSync(join(dir, file), 'utf8');
+        const cap = /Math\.min\(\s*(\d+)/.exec(text)?.[1] ?? /maxWorkers\s*:\s*(\d+)/.exec(text)?.[1];
+        if (cap !== undefined && Number(cap) < PACKED_WORKER_CAP) {
+          if (!(CONFIG_WORKER_LIMITS[manifest.name] <= Number(cap)))
+            offenders.push(`${manifest.name}: config caps at ${cap}`);
+        }
+        if (/fileParallelism\s*:\s*false/.test(text) && packedWorkerCap({ name: manifest.name }) !== 1)
+          offenders.push(`${manifest.name}: fileParallelism false but packed cap is not 1`);
+      }
+    }
+  }
+  assert.deepEqual(offenders, []);
+  // The one listed limit still matches its config.
+  const utsConfig = readFileSync(join(root, 'services/uts/vitest.config.ts'), 'utf8');
+  assert.match(utsConfig, /maxWorkers:\s*Math\.min\(2,/);
 });
 
 test('concurrency stays fixed regardless of host CPU count', async () => {

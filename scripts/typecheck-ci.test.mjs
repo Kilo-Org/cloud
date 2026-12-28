@@ -41,7 +41,7 @@ import {
   stopPrivatePostgres,
 } from './ci/private-postgres.mjs';
 import { CLOUD_AGENT_FULL_PARTS, planCloudAgentParts } from './ci/cloud-agent-plan.mjs';
-import { SPECIAL_SUITES, commandFor } from './ci/pack-selected-tests.mjs';
+import { SPECIAL_SUITES, WEIGHTS, commandFor, isPackable } from './ci/pack-selected-tests.mjs';
 import { installFiltersFor } from './ci/run-packed-tests.mjs';
 import { evaluateFilters, loadFilters, matchesFilterPattern } from './ci/match-path-filters.mjs';
 import { wiringShardCommand, wiringSuites } from './ci-wiring-suites.mjs';
@@ -1636,24 +1636,7 @@ test('the required test result denies a missing repo-guards (ACL + PQC + plugin 
     0,
     'bins in the matrix without expected receipts fail'
   );
-  // Receipts also arrive as downloaded artifact files in CI.
-  const receiptsDir = fileURLToPath(new URL('../packed-receipts', import.meta.url));
-  mkdirSync(receiptsDir, { recursive: true });
-  try {
-    writeFileSync(join(receiptsDir, 'bin_01.txt'), 'a,b');
-    assert.equal(
-      aggregate('success', '["success"]', {
-        matrix: '[{"name":"packed-01","bin":1}]',
-        result: 'success',
-        expected: '{"bin_01":"a,b"}',
-        completed: '{}',
-      }),
-      0,
-      'a downloaded receipt file completes the bin'
-    );
-  } finally {
-    rmSync(receiptsDir, { recursive: true, force: true });
-  }
+
   for (const guards of ['skipped', 'failure', 'cancelled', '']) {
     assert.notEqual(aggregate(guards, '["success","skipped"]'), 0, `repo-guards result ${guards}`);
   }
@@ -9491,20 +9474,24 @@ test('packed commands and install filters match the legacy workflow steps', () =
     const expanded = [...block.matchAll(/suite:"([^"]+)"/g)].map(m => m[1]);
     assert.deepEqual(expanded, suites, `${name} suite expansion`);
   }
-  // Install filters: the legacy case statement, executed with a stub pnpm.
-  for (const name of [
-    'auto-routing',
-    'kilo-code-review-worker',
-    'kiloclaw',
-    'kilo-mcp',
-    'cloudflare-o11y',
-    'cloudflare-session-ingest',
-    'cloudflare-sts',
-    '@kilocode/uts-contracts',
-    'cloudflare-uts',
-    'cloudflare-uts-feed',
-    '@kilocode/db',
-  ]) {
+  // Every workspace a legacy step singles out by name must be suite-expanded
+  // or unpackable, so a packed run can never silently skip its extra step.
+  const namedInSteps = new Set(
+    steps.flatMap(step => [...String(step.if ?? '').matchAll(/matrix\.workspace\.name == '([^']+)'/g)].map(m => m[1]))
+  );
+  for (const name of namedInSteps)
+    assert.ok(
+      SPECIAL_SUITES[name] !== undefined ||
+        !isPackable(
+          { name, dir: 'x/x', runner: 'blacksmith-4vcpu-ubuntu-2404' },
+          { runnerMedium: 'blacksmith-4vcpu-ubuntu-2404', runnerDefault: 'blacksmith-2vcpu-ubuntu-2404' }
+        ),
+      `${name} is singled out by a legacy step but is packable without a suite`
+    );
+  // Install filters: the legacy case statement, executed with a stub pnpm,
+  // for every weighted workspace name.
+  const allNames = [...new Set(Object.keys(WEIGHTS).map(id => id.split('#')[0]))].sort();
+  for (const name of allNames) {
     const legacy = runStep('Install dependencies', { WORKSPACE: name });
     const expected = [
       'pnpm',
@@ -9529,16 +9516,11 @@ test('cache restore and save slots cover exactly the supported bin width', () =>
       /head\.repo\.full_name == github\.repository/,
       'fork PRs cannot save pass markers'
     );
-  // Receipts travel as artifacts, never matrix outputs (only the last leg's
-  // outputs survive), and the aggregate downloads them before checking.
-  assert.equal(ciJobs['workspace-tests'].outputs, undefined);
-  const upload = steps.find(step => step.name === 'Upload packed receipt');
-  assert.ok(upload, 'packed legs upload their receipt artifact');
-  assert.match(String(upload.if), /hashFiles\('\.ci-packed-receipts\/\*\.txt'\)/);
-  const download = ciJobs.test.steps.find(step => step.name === 'Download packed receipts');
-  assert.ok(download, 'the aggregate downloads packed receipts');
-  assert.equal(download.with.pattern, 'packed-receipt-*');
-  assert.equal(download.with['merge-multiple'], true);
+  const outputs = ciJobs['workspace-tests'].outputs;
+  assert.deepEqual(
+    Object.keys(outputs).sort(),
+    Array.from({ length: 18 }, (_, i) => `bin_${String(i + 1).padStart(2, '0')}`).sort()
+  );
 });
 
 test('selected workspace skips and missing bin receipts fail the required check', () => {

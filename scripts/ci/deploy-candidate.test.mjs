@@ -904,7 +904,7 @@ test('a stale checkout sees a newer main red and fails closed on a moving live t
     const script = new URL('./deploy-candidate.mjs', import.meta.url).pathname;
     for (const [newer, tip, expected] of [
       [run(live, 'failure'), live, 1],
-      [run(live, null, { status: 'queued',created_at: new Date().toISOString() }), live, 0],
+      [run(live, null, { status: 'queued', created_at: new Date().toISOString() }), live, 0],
       [run(live, null, { status: 'queued' }), pinned, 2],
     ]) {
       writeFileSync(
@@ -959,27 +959,41 @@ test('a stale checkout sees a newer main red and fails closed on a moving live t
         assert.equal(result.stdout, expected === 0 ? `${pinned}\n` : '');
       }
     }
-    const active=(sha,minutes)=>run(sha,null,{status:'queued',created_at:new Date(Date.now()-minutes*60_000).toISOString()});
-    for(const [rows,expected,status] of [
-      [[active(live,1),active(pinned,119)],'verdict-pending',1],
-      [[active(live,1),active(pinned,121)],'verdict-pending-too-long',2],
-      [[run(live,null,{status:'waiting'})],'invalid-pending-run-age',2],
-      [[active(live,1),active(live,2),green],'entry-run-missing-or-ambiguous',2],
-      [[green],'no-new-admitted-commit',1],
-    ]){
-      writeFileSync(join(cwd,'api.mjs'),`globalThis.fetch=async url=>{
-        const body=url.endsWith('ci.yml')?${JSON.stringify(WORKFLOW)}:url.includes('/runs?')?${JSON.stringify({total_count:rows.length,workflow_runs:rows})}:url.includes('/jobs?')?${JSON.stringify({total_count:green.jobs.length,jobs:green.jobs})}:{object:{sha:'${live}'}};
-        return {status:200,json:async()=>body};}`);
-      const summary=join(cwd,'active-summary');writeFileSync(summary,'');
-      const result=spawnSync(process.execPath,['--import','./api.mjs',script,'--entry','latest','--baseline',pinned],{cwd,encoding:'utf8',env:{...env,GITHUB_SHA:live,GITHUB_STEP_SUMMARY:summary}});
-      assert.equal(result.status,status,result.stderr);
-      assert.ok(result.stderr.includes(expected),result.stderr);
-      if(status===2){assert.equal(result.stdout,'');assert.equal(readFileSync(summary,'utf8'),'');}
-      else {
-        const decision=JSON.parse(result.stdout);
-        assert.equal(decision.reason,expected);
-        assert.equal(decision.sha,expected==='verdict-pending'?live:pinned);
-        assert.equal(decision.runId,rows[0].id);
+    const active = (sha, minutes) =>
+      run(sha, null, {
+        status: 'queued',
+        created_at: new Date(Date.now() - minutes * 60_000).toISOString(),
+      });
+    for (const [rows, expected, status] of [
+      [[active(live, 1), active(pinned, 119)], 'verdict-pending', 1],
+      [[active(live, 1), active(pinned, 121)], 'verdict-pending-too-long', 2],
+      [[run(live, null, { status: 'waiting' })], 'invalid-pending-run-age', 2],
+      [[active(live, 1), active(live, 2), green], 'entry-run-missing-or-ambiguous', 2],
+      [[green], 'no-new-admitted-commit', 1],
+    ]) {
+      writeFileSync(
+        join(cwd, 'api.mjs'),
+        `globalThis.fetch=async url=>{
+        const body=url.endsWith('ci.yml')?${JSON.stringify(WORKFLOW)}:url.includes('/runs?')?${JSON.stringify({ total_count: rows.length, workflow_runs: rows })}:url.includes('/jobs?')?${JSON.stringify({ total_count: green.jobs.length, jobs: green.jobs })}:{object:{sha:'${live}'}};
+        return {status:200,json:async()=>body};}`
+      );
+      const summary = join(cwd, 'active-summary');
+      writeFileSync(summary, '');
+      const result = spawnSync(
+        process.execPath,
+        ['--import', './api.mjs', script, '--entry', 'latest', '--baseline', pinned],
+        { cwd, encoding: 'utf8', env: { ...env, GITHUB_SHA: live, GITHUB_STEP_SUMMARY: summary } }
+      );
+      assert.equal(result.status, status, result.stderr);
+      assert.ok(result.stderr.includes(expected), result.stderr);
+      if (status === 2) {
+        assert.equal(result.stdout, '');
+        assert.equal(readFileSync(summary, 'utf8'), '');
+      } else {
+        const decision = JSON.parse(result.stdout);
+        assert.equal(decision.reason, expected);
+        assert.equal(decision.sha, expected === 'verdict-pending' ? live : pinned);
+        assert.equal(decision.runId, rows[0].id);
       }
     }
     for (const [scenario, reason] of [

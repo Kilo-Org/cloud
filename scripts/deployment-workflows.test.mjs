@@ -1276,9 +1276,12 @@ test('quiet scheduled entries leave all production and mobile consumers skipped'
   }
 });
 
-function installHoldFilter(dir){
-  mkdirSync(join(dir,'scripts/ci'),{recursive:true});
-  writeFileSync(join(dir,'scripts/ci/deploy-hold.jq'),readFileSync(new URL('./ci/deploy-hold.jq',import.meta.url)));
+function installHoldFilter(dir) {
+  mkdirSync(join(dir, 'scripts/ci'), { recursive: true });
+  writeFileSync(
+    join(dir, 'scripts/ci/deploy-hold.jq'),
+    readFileSync(new URL('./ci/deploy-hold.jq', import.meta.url))
+  );
 }
 
 test('scheduled entry skips only explicit holds; manual and reader failures are loud', () => {
@@ -1323,9 +1326,10 @@ test('scheduled entry skips only explicit holds; manual and reader failures are 
         node(){
           if [[ "$1" == -e ]]; then echo false;return;fi
           [[ "$2" == --entry ]] || return 99
-          if [[ "$3" != "$PHASE" || "$ANSWER" == admit ]];then echo "$SHA";return;fi
+          if [[ "$3" != "$PHASE" ]];then echo "$SHA";return;fi
           echo call >&2
           case "$ANSWER" in
+            admit) echo "$SHA";return;;
             recover) if [[ "$attempt" == 3 ]];then echo "$SHA";return 0;fi;return 2;;
             crash) echo 'held: main-run-pending' >&2;return 1;;
             error) echo 'error: github-api-status-502' >&2;return 2;;
@@ -1356,10 +1360,14 @@ test('scheduled entry skips only explicit holds; manual and reader failures are 
               },
             }
           );
-          const admitted=['recover','admit'].includes(answer);
+          const admitted = ['recover', 'admit'].includes(answer);
           const skip = event === 'schedule' && cases.includes(answer);
-          const attempts=['recover','error','wrong-exit'].includes(answer)?3:1;
-          assert.equal(result.stderr.split('\n').filter(line=>line==='call').length,attempts,answer);
+          const attempts = ['recover', 'error', 'wrong-exit'].includes(answer) ? 3 : 1;
+          assert.equal(
+            result.stderr.split('\n').filter(line => line === 'call').length,
+            attempts,
+            answer
+          );
           assert.equal(
             result.status,
             skip || admitted ? 0 : 1,
@@ -1736,12 +1744,19 @@ test('nested checkout replay retries only evidence errors and restores a clean r
     assert.equal(action.outputs.admitted.value, '${{ steps.reader.outputs.admitted }}');
     assert.equal(step.id, 'reader');
     const gateOutput = join(cwd, '.git/entry');
-    for (const [event, verdict, expectedStatus, expectedOutput, allow,reason='deploy-gate-hold'] of [
+    for (const [
+      event,
+      verdict,
+      expectedStatus,
+      expectedOutput,
+      allow,
+      reason = 'deploy-gate-hold',
+    ] of [
       ['schedule', '0', 0, 'admitted=true', true],
       ['schedule', '1', 0, 'admitted=false', false],
-      ['schedule','1',1,'',false,'unknown-reason'],
-      ['schedule','10',0,'admitted=true',true,'verdict-pending'],
-      ['schedule','11',0,'admitted=false',false,'verdict-pending'],
+      ['schedule', '1', 1, '', false, 'unknown-reason'],
+      ['schedule', '10', 0, 'admitted=true', true, 'verdict-pending'],
+      ['schedule', '11', 0, 'admitted=false', false, 'verdict-pending'],
       ['schedule', '222', 2, '', false],
       ['schedule', '9', 9, '', false],
       ['workflow_dispatch', '1', 1, '', false],
@@ -1751,9 +1766,9 @@ test('nested checkout replay retries only evidence errors and restores a clean r
       const opt = evaluateExpression(entryStep.with['scheduled-entry'].slice(3, -2), {
         github: { event_name: event },
       });
-      const { result,calls } = execute(verdict, {
-        HOLD_REASON:reason,
-        GITHUB_STEP_SUMMARY:join(cwd,'.git/summary'),
+      const { result, calls } = execute(verdict, {
+        HOLD_REASON: reason,
+        GITHUB_STEP_SUMMARY: join(cwd, '.git/summary'),
         SCHEDULED_ENTRY: String(opt),
         GITHUB_EVENT_NAME: event,
         GITHUB_JOB: 'check-changes',
@@ -1762,7 +1777,7 @@ test('nested checkout replay retries only evidence errors and restores a clean r
         GITHUB_OUTPUT: gateOutput,
       });
       assert.equal(result.status, expectedStatus, result.stderr);
-      assert.equal(calls.length,verdict.length);
+      assert.equal(calls.length, verdict.length);
       const value = readFileSync(gateOutput, 'utf8').trim();
       assert.equal(value, expectedOutput);
       const context = {
@@ -1778,7 +1793,8 @@ test('nested checkout replay retries only evidence errors and restores a clean r
           allow
         );
     }
-    for(const RETURN_SHA of ['', 'f'.repeat(40)]) assert.equal(execute('0',{RETURN_SHA}).result.status,1);
+    for (const RETURN_SHA of ['', 'f'.repeat(40)])
+      assert.equal(execute('0', { RETURN_SHA }).result.status, 1);
     const runnerPath = `${cwd}/./.deploy-gate-trusted/.github/actions/require-deploy-gate`;
     const replay = execute('0', { GITHUB_ACTION_PATH: runnerPath });
     assert.equal(replay.result.status, 0, replay.result.stderr);
@@ -2807,7 +2823,9 @@ test('catalog admission waits only on pending evidence before the push-only writ
   const output = join(receiptDir, 'output');
   try {
     installHoldFilter(receiptDir);
-    assert.ok(wait.steps[0].with['sparse-checkout'].split('\n').includes('/scripts/ci/deploy-hold.jq'));
+    assert.ok(
+      wait.steps[0].with['sparse-checkout'].split('\n').includes('/scripts/ci/deploy-hold.jq')
+    );
     for (const [answers, status, waits, admitted] of [
       ['pg', 0, 1, true],
       ['r', 0, 0, false],
@@ -2819,8 +2837,8 @@ test('catalog admission waits only on pending evidence before the push-only writ
       ['eepeeg', 0, 5, true],
       ['eer', 0, 2, false],
       ['p'.repeat(60), 1, 59, false],
-      ['pp',1,1,false],
-      ['u',1,0,false],
+      ['pp', 1, 1, false],
+      ['u', 1, 0, false],
       ['x', 1, 0, false],
       ['bad', 1, 0, false],
     ]) {
@@ -2850,10 +2868,10 @@ test('catalog admission waits only on pending evidence before the push-only writ
       `,
         ],
         {
-          cwd:receiptDir,
+          cwd: receiptDir,
           encoding: 'utf8',
           env: {
-            PATH:process.env.PATH,
+            PATH: process.env.PATH,
             answers,
             GITHUB_SHA: 'a'.repeat(40),
             GITHUB_OUTPUT: output,
@@ -2862,7 +2880,7 @@ test('catalog admission waits only on pending evidence before the push-only writ
         }
       );
       assert.equal(result.status, status, answers + result.stderr);
-      if(/^p+$/.test(answers))assert.match(result.stderr,/Timed out waiting for CI/);
+      if (/^p+$/.test(answers)) assert.match(result.stderr, /Timed out waiting for CI/);
       assert.equal(result.stdout, 'wait\n'.repeat(waits));
       const outcome = readFileSync(output, 'utf8').trim();
       assert.equal(outcome, status === 0 ? 'admitted=' + admitted : '');

@@ -591,7 +591,12 @@ function entryDecision(decision, parsed, evidence, triggerSha) {
   const sha = parsed.sha ?? evidence.firstParentChain[0];
   const matching = evidence.runs.filter(run => run.head_sha === sha);
   if (matching.length === 0 && decision.kind === 'admitted') {
-    return { kind: 'held', reason: 'no-new-admitted-commit', sha: decision.sha, runId: decision.runId };
+    return {
+      kind: 'held',
+      reason: 'no-new-admitted-commit',
+      sha: decision.sha,
+      runId: decision.runId,
+    };
   }
   if (matching.length !== 1) return error('entry-run-missing-or-ambiguous');
   const [run] = matching;

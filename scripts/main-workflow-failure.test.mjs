@@ -26,11 +26,11 @@ const failedRun = {
 // The mobile release submits on a twice-daily schedule, never on push.
 const releaseRun = { ...failedRun, name: 'kilo-app Release', event: 'schedule' };
 
-function shouldNotify(run, mode='') {
+function shouldNotify(run, mode = '') {
   return (
     workflow.on.workflow_run.workflows.includes(run.name) &&
     runInNewContext(job.if, {
-      vars:{CI_DEPLOY_GATE:mode},
+      vars: { CI_DEPLOY_GATE: mode },
       github: {
         ref: 'refs/heads/main',
         repository: 'Kilo-Org/cloud',
@@ -45,7 +45,7 @@ test('watches completed main workflows without checkout and with only Actions re
   assert.deepEqual(workflow.on.workflow_run.types, ['completed']);
   assert.deepEqual(workflow.on.workflow_run.branches, ['main']);
   assert.deepEqual(workflow.permissions, {});
-  assert.deepEqual(job.permissions, { actions:'read' });
+  assert.deepEqual(job.permissions, { actions: 'read' });
   assert.equal(workflow.concurrency, undefined);
   assert.equal(job['timeout-minutes'], 5);
   assert.ok(job.steps.every(step => step.uses && !step.uses.includes('checkout')));
@@ -162,34 +162,75 @@ test('Slack payload uses the failed run metadata and safely serializes special c
   assert.equal(payload.blocks[3].text.text, `<${run.html_url}|View failed workflow run>`);
 });
 
-test('enforcing CI notifies once for every red conclusion and skips unstarted cancellations',async()=>{
-  const AsyncFunction=Object.getPrototypeOf(async function(){}).constructor;
-  const script=new AsyncFunction('context','core','process','github',job.steps[0].with.script);
-  for(const [conclusion,startedJob,expected] of [
-    ['failure',null,true],['timed_out',null,true],['startup_failure',null,true],
-    ['cancelled',null,false],['cancelled',{runner_id:2},true],['cancelled',{status:'in_progress'},true],
-    ['cancelled',{steps:[{status:'completed',conclusion:'cancelled'}]},true],
-    ['cancelled',{steps:[{started_at:'2026-01-01T00:00:00Z',status:'queued'}]},true],
-    ['cancelled',{steps:[{started_at:'2026-01-01T00:00:00Z',status:'completed',conclusion:'skipped'}]},false],
+test('enforcing CI notifies once for every red conclusion and skips unstarted cancellations', async () => {
+  const AsyncFunction = Object.getPrototypeOf(async function () {}).constructor;
+  const script = new AsyncFunction(
+    'context',
+    'core',
+    'process',
+    'github',
+    job.steps[0].with.script
+  );
+  for (const [conclusion, startedJob, expected] of [
+    ['failure', null, true],
+    ['timed_out', null, true],
+    ['startup_failure', null, true],
+    ['cancelled', null, false],
+    ['cancelled', { runner_id: 2 }, true],
+    ['cancelled', { status: 'in_progress' }, true],
+    ['cancelled', { steps: [{ status: 'completed', conclusion: 'cancelled' }] }, true],
+    ['cancelled', { steps: [{ started_at: '2026-01-01T00:00:00Z', status: 'queued' }] }, true],
+    [
+      'cancelled',
+      {
+        steps: [{ started_at: '2026-01-01T00:00:00Z', status: 'completed', conclusion: 'skipped' }],
+      },
+      false,
+    ],
   ]) {
-    const run={...failedRun,conclusion};
-    assert.equal(shouldNotify(run,'enforce'),true,conclusion);
-    for (const mode of ['','shadow','off','hold']) assert.equal(shouldNotify(run,mode),conclusion==='failure');
-    assert.equal(shouldNotify({...run,name:'Kilo MCP catalog'},'enforce'),conclusion==='failure');
-    const outputs={}; const repo={owner:'Kilo-Org',repo:'cloud'};let reads=0;
-    await script({payload:{workflow_run:run},serverUrl:'https://github.com',repo},
-      {setOutput:(name,value)=>{outputs[name]=value}}, {env:{CI_DEPLOY_GATE:'enforce'}},
-      {paginate:async (route,params)=>{
-        reads++;
-        assert.equal(route,'GET /repos/{owner}/{repo}/actions/runs/{run_id}/attempts/{attempt_number}/jobs');
-        assert.deepEqual(params,{...repo,run_id:run.id,attempt_number:run.run_attempt,per_page:100});
-        const skipped={status:'completed',runner_id:0,steps:[]};
-        return [...Array(100).fill(skipped),{...skipped,...startedJob}];
-      }});
-    assert.equal(reads,conclusion==='cancelled'?1:0);
-    const delivered=runInNewContext(job.steps[1].if,{steps:{payload:{outputs:{payload:'',...outputs}}}});
-    assert.equal(delivered,expected,conclusion);
-    if(expected)assert.match(JSON.parse(outputs.payload).text,/held until main is green/);
+    const run = { ...failedRun, conclusion };
+    assert.equal(shouldNotify(run, 'enforce'), true, conclusion);
+    for (const mode of ['', 'shadow', 'off', 'hold'])
+      assert.equal(shouldNotify(run, mode), conclusion === 'failure');
+    assert.equal(
+      shouldNotify({ ...run, name: 'Kilo MCP catalog' }, 'enforce'),
+      conclusion === 'failure'
+    );
+    const outputs = {};
+    const repo = { owner: 'Kilo-Org', repo: 'cloud' };
+    let reads = 0;
+    await script(
+      { payload: { workflow_run: run }, serverUrl: 'https://github.com', repo },
+      {
+        setOutput: (name, value) => {
+          outputs[name] = value;
+        },
+      },
+      { env: { CI_DEPLOY_GATE: 'enforce' } },
+      {
+        paginate: async (route, params) => {
+          reads++;
+          assert.equal(
+            route,
+            'GET /repos/{owner}/{repo}/actions/runs/{run_id}/attempts/{attempt_number}/jobs'
+          );
+          assert.deepEqual(params, {
+            ...repo,
+            run_id: run.id,
+            attempt_number: run.run_attempt,
+            per_page: 100,
+          });
+          const skipped = { status: 'completed', runner_id: 0, steps: [] };
+          return [...Array(100).fill(skipped), { ...skipped, ...startedJob }];
+        },
+      }
+    );
+    assert.equal(reads, conclusion === 'cancelled' ? 1 : 0);
+    const delivered = runInNewContext(job.steps[1].if, {
+      steps: { payload: { outputs: { payload: '', ...outputs } } },
+    });
+    assert.equal(delivered, expected, conclusion);
+    if (expected) assert.match(JSON.parse(outputs.payload).text, /held until main is green/);
   }
 });
 

@@ -1,5 +1,6 @@
 import {
   DEFAULT_PASSKEY_NAME,
+  PASSKEY_TRANSPORTS,
   UTS_DEVICE_CODE_LIFETIME_SECONDS,
   UTS_DEVICE_DECISION_PATH,
   UTS_DEVICE_VERIFICATION_PATH,
@@ -66,7 +67,7 @@ const SCRIPT = `'use strict';
     code.length === CODE_LENGTH
       ? code.slice(0, CODE_GROUP_SIZE) + '-' + code.slice(CODE_GROUP_SIZE)
       : code;
-  const TRANSPORTS = ['ble', 'hybrid', 'internal', 'nfc', 'usb', 'smart-card', 'cable'];
+  const TRANSPORTS = ${JSON.stringify(PASSKEY_TRANSPORTS)};
   const PAGE = document.body.dataset.page;
 
   const toBytes = value => {

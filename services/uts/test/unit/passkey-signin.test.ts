@@ -1,7 +1,8 @@
 import { Buffer } from 'node:buffer';
 import { encode } from 'cbor2';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { z } from 'zod';
+import type * as UtsContracts from '@kilocode/uts-contracts';
 import { type UtsSignInResolveResponse } from '@kilocode/uts-contracts';
 import type { UtsConfig } from '../../src/env';
 import { lastMethodCookie } from '../../src/signin/last-method';
@@ -654,6 +655,38 @@ describe('a native bridge attestation', () => {
       publicKeyAlgorithm: -7,
       publicKey: 'a2V5',
     });
+  });
+
+  it('derives the accepted transports from the shared contract constant', async () => {
+    vi.resetModules();
+    vi.doMock('@kilocode/uts-contracts', async importOriginal => {
+      const actual = await importOriginal<typeof UtsContracts>();
+      return {
+        ...actual,
+        PASSKEY_TRANSPORTS: ['x-drift-check-transport'] as never,
+      };
+    });
+    try {
+      const { RegistrationResponseSchema: mockedSchema } =
+        await import('../../src/signin/passkey/ceremonies');
+      const registration = (transports: string[]) => ({
+        id: 'Y3JlZA',
+        rawId: 'Y3JlZA',
+        type: 'public-key',
+        authenticatorAttachment: null,
+        clientExtensionResults: null,
+        response: {
+          clientDataJSON: 'Y2xpZW50',
+          attestationObject: 'YXR0',
+          transports,
+        },
+      });
+      expect(mockedSchema.safeParse(registration(['x-drift-check-transport'])).success).toBe(true);
+      expect(mockedSchema.safeParse(registration(['internal'])).success).toBe(false);
+    } finally {
+      vi.doUnmock('@kilocode/uts-contracts');
+      vi.resetModules();
+    }
   });
 
   it.each([

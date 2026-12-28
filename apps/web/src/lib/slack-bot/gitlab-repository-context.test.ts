@@ -68,6 +68,18 @@ describe('formatGitLabRepositoriesForPrompt', () => {
     expect(result).toContain('nested groups');
   });
 
+  test('accepts PostgreSQL timestamp text for repositoriesSyncedAt', () => {
+    const result = formatGitLabRepositoriesForPrompt({
+      accountLogin: 'gitlab-user',
+      repositoryAccess: 'selected',
+      repositoriesSyncedAt: '2026-04-29 01:16:12.945+00',
+      instanceUrl: 'https://gitlab.com',
+      repositories: [{ id: 1, name: 'project-a', full_name: 'mygroup/project-a', private: false }],
+    });
+
+    expect(result).toContain('Repositories synced at: 2026-04-29T01:16:12.945+00:00');
+  });
+
   test('shows "all access" message when repositoryAccess is "all" and no repos listed', () => {
     const context: GitLabRepositoryContext = {
       accountLogin: 'gitlab-user',

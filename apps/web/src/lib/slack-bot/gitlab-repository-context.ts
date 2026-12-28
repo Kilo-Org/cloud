@@ -7,6 +7,7 @@ import { PLATFORM } from '@/lib/integrations/core/constants';
 import { isPlatformIntegrationHealthy } from '@/lib/integrations/core/health';
 import { isValidGitLabProjectPath, isValidGitLabUsername } from '@/lib/integrations/core/schemas';
 import { getIntegrationForOwner } from '@/lib/integrations/db/platform-integrations';
+import { normalizeTimestamp } from '@/lib/byok/format-date';
 import { renderBoundedRepositoryList } from './repository-prompt-budget';
 
 export type GitLabRepositoryContext = {
@@ -66,9 +67,14 @@ export function formatGitLabRepositoriesForPrompt(context: GitLabRepositoryConte
     context.repositoryAccess && safeScalar.test(context.repositoryAccess)
       ? context.repositoryAccess
       : null;
+  const normalizedSyncedAt = context.repositoriesSyncedAt
+    ? normalizeTimestamp(context.repositoriesSyncedAt)
+    : null;
   const repositoriesSyncedAt =
-    context.repositoriesSyncedAt && safeScalar.test(context.repositoriesSyncedAt)
-      ? context.repositoriesSyncedAt
+    normalizedSyncedAt &&
+    safeScalar.test(normalizedSyncedAt) &&
+    !Number.isNaN(new Date(normalizedSyncedAt).getTime())
+      ? normalizedSyncedAt
       : null;
   const repositories = (context.repositories ?? []).filter(
     repo => Number.isSafeInteger(repo.id) && isValidGitLabProjectPath(repo.full_name)

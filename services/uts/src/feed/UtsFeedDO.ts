@@ -593,7 +593,11 @@ export class UtsFeedDO extends DurableObject<Env> {
 
   async #load(): Promise<void> {
     const now = Date.now();
-    const stored: unknown = await this.ctx.storage.get(KEY_STATE);
+    const [values, alarm] = await Promise.all([
+      this.ctx.storage.get([KEY_STATE, FORGOTTEN_KIDS_KEY]),
+      this.ctx.storage.getAlarm(),
+    ]);
+    const stored: unknown = values.get(KEY_STATE);
     let loaded: Loaded;
     if (stored !== undefined) {
       // A stored object needs no name: an alarm or a raw id opens it without one.
@@ -602,8 +606,7 @@ export class UtsFeedDO extends DurableObject<Env> {
         this.#loadFailed(persisted.error);
         return;
       }
-      const forgottenStored = await this.ctx.storage.get(FORGOTTEN_KIDS_KEY);
-      const forgotten = ForgottenKidsSchema.safeParse(forgottenStored ?? []);
+      const forgotten = ForgottenKidsSchema.safeParse(values.get(FORGOTTEN_KIDS_KEY) ?? []);
       if (!forgotten.success) {
         this.#loadFailed(forgotten.error);
         return;
@@ -636,7 +639,6 @@ export class UtsFeedDO extends DurableObject<Env> {
     // so the deploy that binds the store does not wait for it. A transient error here leaves the
     // object unloaded, and the next attempt reads the persisted state instead of making new keys.
     const interval = feedAlarmIntervalMs(identityStoreBinding(this.env));
-    const alarm = await this.ctx.storage.getAlarm();
     if (shouldReplaceAlarm(alarm, now + interval, now)) {
       await this.ctx.storage.setAlarm(now + interval);
     }

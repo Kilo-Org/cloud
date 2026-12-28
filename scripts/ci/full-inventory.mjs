@@ -347,12 +347,7 @@ export function runFullInventory({
   const base = env.BASE_SHA ?? '';
   const inventory = fullInventory({
     base,
-    baseValid:
-      env.BASE_VALID === 'true'
-        ? true
-        : env.BASE_VALID === 'false'
-          ? false
-          : resolvedBaseValid(base),
+    baseValid: resolvedBaseValid(base),
     mainReused: env.MAIN_REUSED === 'true',
     planSuppressedByReuse: env.MAIN_REUSED === 'true' || env.SKIP_HEAVY === 'true',
     ...(workspaceRows ? { workspaceRows } : {}),

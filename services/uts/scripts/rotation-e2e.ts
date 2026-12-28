@@ -496,7 +496,12 @@ async function main(): Promise<void> {
     console.log(`   rotation object: ${JSON.stringify(phase)}`);
     check(phase.phase !== 'lost', '4. the rotation object holds every login');
     const mintLog = logLines.join('');
-    const values = [...Object.values(seeds), ...managerSecrets.values(), SWITCH_TOKEN];
+    const values = [
+      ...Object.values(seeds),
+      ...managerSecrets.values(),
+      SWITCH_TOKEN,
+      new URL(store.urls.import).password,
+    ];
     check(
       values.every(value => !mintLog.includes(value)),
       '4. no password or token in the Worker log'

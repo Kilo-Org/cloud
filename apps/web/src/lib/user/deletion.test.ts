@@ -1,4 +1,5 @@
 import { cleanupDbForTest, db } from '@kilocode/web-shared/lib/drizzle';
+import { withWebAuthorityWriter } from '@kilocode/web-shared/lib/uts-bff/web-authority-outbox';
 import {
   device_auth_requests,
   device_sessions,
@@ -41,7 +42,7 @@ describe('disableUserAccessForDeletion', () => {
       })
       .returning({ id: device_auth_requests.id });
 
-    await db.transaction(async tx => {
+    await withWebAuthorityWriter(async tx => {
       await disableUserAccessForDeletion(tx, {
         userId: user.id,
         requestedByKiloUserId: admin.id,
@@ -80,7 +81,7 @@ describe('disableUserAccessForDeletion', () => {
       web_session_pepper: 'web-pepper-before',
     });
 
-    await db.transaction(async tx => {
+    await withWebAuthorityWriter(async tx => {
       await disableUserAccessForDeletion(tx, {
         userId: user.id,
         requestedByKiloUserId: admin.id,

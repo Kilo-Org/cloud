@@ -6,7 +6,7 @@ import test from 'node:test';
 import { load } from 'js-yaml';
 
 import { evaluateFilters } from './ci/match-path-filters.mjs';
-import { wiringExtras, wiringSuites } from './ci-wiring-suites.mjs';
+import { wiringExtras, wiringSuiteParts, wiringSuites } from './ci-wiring-suites.mjs';
 
 // This guard runs in the `test-scripts` job, not in `ci-wiring`: a guard inside
 // the list it protects disappears together with its own row. Both expectations
@@ -77,6 +77,28 @@ test('the wiring job runs exactly the pinned suites', () => {
   assert.deepEqual(wiringSuites, EXPECTED_SUITES);
 });
 
+const EXPECTED_PARTS = {
+  'scripts/ci/execution-record.test.mjs': 4,
+  'scripts/ci/scan-commit-range-trufflehog.test.mjs': 3,
+};
+
+const partCounts = parts =>
+  Object.fromEntries(Object.entries(parts).map(([file, entry]) => [file, entry.parts]));
+
+function validateParts(parts) {
+  assert.deepEqual(partCounts(parts), EXPECTED_PARTS);
+}
+
+test('the wiring job splits exactly the pinned suites into the pinned parts', () => {
+  validateParts(wiringSuiteParts);
+});
+
+test('the wiring parts pin rejects a removed partition entry', () => {
+  const parts = { ...wiringSuiteParts };
+  delete parts['scripts/ci/execution-record.test.mjs'];
+  assert.throws(() => validateParts(parts), assert.AssertionError);
+});
+
 test('the wiring job runs exactly the pinned extra commands', () => {
   assert.deepEqual(
     wiringExtras.map(extra => extra.command),
@@ -110,7 +132,12 @@ function validateWiringJob(ci) {
       SKIP_HEAVY:
         "${{ steps.main_reuse.outputs.reused == 'true' || steps.kwf_receipt.outputs.reused == 'true' }}",
     },
-    run: 'node scripts/ci/match-path-filters.mjs >> "$GITHUB_OUTPUT"',
+    run:
+      'if [ "${FORCE_FULL:-}" = "true" ]; then\n' +
+      '  node scripts/ci/match-path-filters.mjs --full >> "$GITHUB_OUTPUT"\n' +
+      'else\n' +
+      '  node scripts/ci/match-path-filters.mjs >> "$GITHUB_OUTPUT"\n' +
+      'fi\n',
   });
   const { steps, ...job } = ci.jobs['ci-wiring'];
   delete job['runs-on'];

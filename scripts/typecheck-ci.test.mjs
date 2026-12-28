@@ -6725,7 +6725,11 @@ test('matrix limits apply in the full mode only', () => {
     'uts-postgres': 6,
   };
   const matrices = Object.keys(ciJobs).filter(name => ciJobs[name].strategy);
-  assert.deepEqual(matrices.sort(), Object.keys(limits).sort());
+  assert.deepEqual(matrices.sort(), [...Object.keys(limits), 'ci-wiring'].sort());
+  assert.deepEqual(ciJobs['ci-wiring'].strategy, {
+    'fail-fast': false,
+    matrix: { shard: [1, 2, 3, 4] },
+  });
   for (const [name, limit] of Object.entries(limits)) {
     const value = ciJobs[name].strategy['max-parallel'];
     assert.equal(evaluateTemplate(value, enforcing()), limit, name);
@@ -7049,7 +7053,7 @@ test('the detector steps select exactly the full inventory in the full mode', ()
   }
 });
 
-const PENDING_MODULES = [{ path: 'scripts/ci/full-verdict.mjs', pr: 24853 }];
+const PENDING_MODULES = [];
 
 test('local reusable workflow references use the ./.github/workflows form', () => {
   const directory = new URL('../.github/workflows/', import.meta.url);

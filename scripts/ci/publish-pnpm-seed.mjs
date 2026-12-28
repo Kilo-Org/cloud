@@ -22,9 +22,9 @@ const REPO = 'Kilo-Org/cloud',
   PLATFORM = 'linux',
   ARCH = 'x64',
   LIBC = 'glibc';
-const STORE_VERSION = 'v11',
-  NODE_VERSION = '24.24.0',
-  PNPM_VERSION = '11.1.2';
+const STORE_VERSION = 'v11';
+export const NODE_VERSION = '24.24.0';
+export const PNPM_VERSION = '11.1.2';
 export const MAX_COMPRESSED_BYTES = 2 * 1024 * 1024 * 1024;
 export const MAX_UNPACKED_BYTES = 16 * 1024 * 1024 * 1024;
 export const MAX_FILE_COUNT = 1_000_000;
@@ -483,13 +483,21 @@ async function putManifestCreateOnly(storage, manifest, manifestPath, manifestTe
   }
 }
 
+async function readCurrentPointer(storage) {
+  const currentObject = await storage.getObject(CURRENT_POINTER_PATH);
+  return { currentObject, current: currentObject ? validatePointer(currentObject.body) : null };
+}
+
+function staleResult(current) {
+  return { published: false, reason: 'stale', pointer: current };
+}
+
 async function updateCurrent(storage, key, order) {
   for (let attempt = 0; attempt < 8; attempt++) {
-    const currentObject = await storage.getObject(CURRENT_POINTER_PATH);
-    const current = currentObject ? validatePointer(currentObject.body) : null;
+    const { currentObject, current } = await readCurrentPointer(storage);
     // Pointer generation is the publishing run's ordering value, never the manifest's.
     if (current && BigInt(order) <= BigInt(current.generation)) {
-      return { published: false, reason: 'stale', pointer: current };
+      return staleResult(current);
     }
     const pointer = { version: 1, key, generation: order };
     try {
@@ -518,6 +526,10 @@ export async function publishPnpmSeed({ storage, manifest, archive, order }) {
   if (bytes.length !== validated.compressedBytes || sha256(bytes) !== validated.archiveSha256) {
     throw seedError('archive_mismatch', 'archive mismatch');
   }
+  const initial = await readCurrentPointer(storage);
+  if (initial.current && BigInt(order) <= BigInt(initial.current.generation)) {
+    return staleResult(initial.current);
+  }
   const manifestText = serializePnpmSeedManifest(validated);
   let activeManifest = await readExistingManifest(storage, validated.key);
   if (!activeManifest) {
@@ -531,7 +543,7 @@ export async function publishPnpmSeed({ storage, manifest, archive, order }) {
   }
   const result = await updateCurrent(storage, activeManifest.key, order);
   if (!result.published) {
-    return { published: false, reason: result.reason, pointer: result.pointer };
+    return staleResult(result.pointer);
   }
   return {
     published: true,
@@ -626,6 +638,19 @@ export function createGcsSeedStorage(options) {
       });
       if (response.status === 412 || response.status === 409) {
         throw namedError('SeedStorageConflictError', 'precondition_failed', 'conflict');
+      }
+      if (response.status === 403 && String(match ?? '') === '0') {
+        const existsUrl = `${base}/storage/v1/b/${bucketPath}/o/${encodeURIComponent(path)}`;
+        const exists = await fetch(existsUrl, {
+          headers,
+          signal: AbortSignal.timeout(60000),
+        });
+        if (exists.ok) {
+          throw namedError('SeedStorageConflictError', 'precondition_failed', 'conflict');
+        }
+        if (exists.status !== 404) {
+          throw seedError('storage_get_failed', `HTTP ${exists.status}`);
+        }
       }
       if (!response.ok) throw seedError('storage_put_failed', `HTTP ${response.status}`);
       const json = await response.json();

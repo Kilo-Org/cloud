@@ -13,9 +13,12 @@
 #   run id of the publishing run. Run ids grow across new runs, and a re-run of
 #   an old run keeps its old run id, so it cannot raise the pointer above a
 #   newer run. The pointer's ordering value is not the manifest's generation.
-# - The pointer is replaced only when the new ordering value is higher than the
-#   value read, inside an ifGenerationMatch precondition; a lower or equal value
-#   is a clean stale no-op that exits 0.
+# - v1/current.json is read and validated before any blob or manifest write; a
+#   lower or equal ordering value returns stale with zero writes. The final
+#   pointer update also checks the precondition so an overtake gives stale.
+# - The prepare job publishes the exact artifact name as a job output and the
+#   publish job downloads that output, so a rerun of publish alone can reuse
+#   the prepare artifact from the earlier attempt within its retention.
 # - A stale or wrong pointer can only make a host miss, never use wrong
 #   packages: the consumer compares the pointer key with the checkout key.
 name: publish-ci-pnpm-seed
@@ -58,6 +61,8 @@ jobs:
     timeout-minutes: 60
     permissions:
       contents: read
+    outputs:
+      artifact_name: ${{ steps.artifact_name.outputs.name }}
     steps:
       - name: Checkout trusted main
         uses: useblacksmith/checkout@41cdeedae8edb2e684ba22896a5fd2a3cb85db6b
@@ -117,10 +122,14 @@ jobs:
             --repo-root "$GITHUB_WORKSPACE" \
             --scratch "$RUNNER_TEMP/seed-validation"
 
+      - name: Name seed artifact
+        id: artifact_name
+        run: echo "name=pnpm-seed-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}" >> "$GITHUB_OUTPUT"
+
       - name: Upload verified seed artifact
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         with:
-          name: pnpm-seed-${{ github.run_id }}-${{ github.run_attempt }}
+          name: ${{ steps.artifact_name.outputs.name }}
           path: ${{ runner.temp }}/seed
           retention-days: 1
           compression-level: 0
@@ -156,7 +165,7 @@ jobs:
       - name: Download verified seed artifact
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
         with:
-          name: pnpm-seed-${{ github.run_id }}-${{ github.run_attempt }}
+          name: ${{ needs.prepare.outputs.artifact_name }}
           path: ${{ runner.temp }}/seed
 
       - name: Re-verify artifact digests

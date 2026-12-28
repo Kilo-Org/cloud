@@ -18,6 +18,13 @@ import { getUniqueViolationConstraint } from '@/lib/db-errors';
 import { getOwnershipConditions, isOwnedBy } from '@/lib/integrations/core/owner';
 import { withInstallationServerLock } from '@/lib/integrations/oauth/workspace-installation-lock';
 import { withTimeout } from '@kilocode/worker-utils/timeout';
+import type { LinearCleanupContext } from './linear-installation-cleanup';
+
+export type { LinearCleanupContext };
+export {
+  deleteLinearAdapterInstallation,
+  isLinearInstallationCleanupPending,
+} from './linear-installation-cleanup';
 
 // OAuth scopes requested when installing Kilo into a Linear workspace.
 // `app:mentionable` combined with `actor=app` gives us an app-actor install
@@ -552,11 +559,6 @@ export async function upsertLinearInstallation(
     throw error;
   }
 }
-
-export type LinearCleanupContext = {
-  signal: AbortSignal;
-  deadlineMs: number;
-};
 
 type LinearRetireOptions = {
   deleteChatSdkInstallation?: (

@@ -11,6 +11,7 @@ import {
   exchangeLinearOAuthCode,
   fetchLinearOAuthIdentity,
   getConflictingLinearInstallation,
+  LINEAR_RETIRE_CLEANUP_TIMEOUT_MS,
   LinearWorkspaceAlreadyConnectedError,
   retirePreviousLinearWorkspace,
   revokeLinearToken,
@@ -23,6 +24,7 @@ import {
   getPlatformIntegrationById,
 } from '@/lib/bot/platform-helpers';
 import { PLATFORM } from '@/lib/integrations/core/constants';
+import { deleteLinearAdapterInstallation } from '@/lib/integrations/linear-installation-cleanup';
 import { createSignedToken } from '@/lib/signed-token';
 import { ensureMemberOrganizationAccess } from '@kilocode/web-shared/routers/organizations/utils';
 import { ORGANIZATION_MANAGE_ROLES } from '@kilocode/app-shared/organizations';
@@ -90,10 +92,39 @@ jest.mock('@kilocode/web-shared/lib/organizations/organization-sso-policy', () =
     mockAssertOrganizationSso(ctx, organizationId),
 }));
 jest.mock('@/lib/bot', () => {
+  const locks = new Map<string, { threadId: string; token: string; expiresAt: number }>();
+  let nextToken = 0;
+  const state = {
+    acquireLock: async (threadId: string, ttlMs: number) => {
+      const existing = locks.get(threadId);
+      if (existing && existing.expiresAt > Date.now()) return null;
+      const lock = { threadId, token: `lock-${++nextToken}`, expiresAt: Date.now() + ttlMs };
+      locks.set(threadId, lock);
+      return lock;
+    },
+    extendLock: async (
+      lock: { threadId: string; token: string; expiresAt: number },
+      ttlMs: number
+    ) => {
+      const existing = locks.get(lock.threadId);
+      if (!existing || existing.token !== lock.token || existing.expiresAt <= Date.now()) {
+        return false;
+      }
+      existing.expiresAt = Date.now() + ttlMs;
+      return true;
+    },
+    releaseLock: async (lock: { threadId: string; token: string }) => {
+      const existing = locks.get(lock.threadId);
+      if (existing && existing.token === lock.token) locks.delete(lock.threadId);
+    },
+    get: async () => null,
+    set: async () => undefined,
+    delete: async () => undefined,
+  };
   const bot = {
     initialize: jest.fn(async () => undefined),
     getAdapter: jest.fn(),
-    getState: jest.fn(() => ({ kind: 'state' })),
+    getState: jest.fn(() => state),
   };
   return { getBot: async () => bot, bot };
 });
@@ -185,6 +216,38 @@ function makeRequest(pathWithQuery: string) {
   return new NextRequest(`http://localhost:3000${pathWithQuery}`);
 }
 
+function createStateAdapterStub() {
+  let nextToken = 0;
+  const locks = new Map<string, { threadId: string; token: string; expiresAt: number }>();
+  return {
+    acquireLock: async (threadId: string, ttlMs: number) => {
+      const existing = locks.get(threadId);
+      if (existing && existing.expiresAt > Date.now()) return null;
+      const lock = { threadId, token: `lock-${++nextToken}`, expiresAt: Date.now() + ttlMs };
+      locks.set(threadId, lock);
+      return lock;
+    },
+    extendLock: async (
+      lock: { threadId: string; token: string; expiresAt: number },
+      ttlMs: number
+    ) => {
+      const existing = locks.get(lock.threadId);
+      if (!existing || existing.token !== lock.token || existing.expiresAt <= Date.now()) {
+        return false;
+      }
+      existing.expiresAt = Date.now() + ttlMs;
+      return true;
+    },
+    releaseLock: async (lock: { threadId: string; token: string }) => {
+      const existing = locks.get(lock.threadId);
+      if (existing && existing.token === lock.token) locks.delete(lock.threadId);
+    },
+    get: async () => null,
+    set: async () => undefined,
+    delete: async () => undefined,
+  };
+}
+
 function expectRedirectLocation(response: Response, expectedPathWithQuery: string) {
   const location = response.headers.get('location');
   expect(location).toBeTruthy();
@@ -231,6 +294,7 @@ describe('GET /api/integrations/linear/callback', () => {
     });
     mockedGetConflictingLinearInstallation.mockResolvedValue(null);
     mockedRetirePreviousLinearWorkspace.mockResolvedValue(undefined);
+    (bot.getState as jest.Mock).mockReturnValue(createStateAdapterStub());
 
     getInstallation = jest.fn<Promise<unknown>, [string]>(async () => null);
     setInstallation = jest.fn<Promise<void>, [string, unknown]>(async () => undefined);
@@ -663,6 +727,72 @@ describe('GET /api/integrations/linear/callback', () => {
         priorWorkspaceId,
         cleanupContext
       );
+
+      const abortedController = new AbortController();
+      abortedController.abort();
+      await retireOptions?.deleteChatSdkInstallation?.(priorWorkspaceId, {
+        signal: abortedController.signal,
+        deadlineMs: Date.now(),
+      });
+      expect(deleteInstallation).not.toHaveBeenCalledWith(priorWorkspaceId);
+
+      await retireOptions?.deleteChatSdkInstallation?.(priorWorkspaceId, {
+        signal: new AbortController().signal,
+        deadlineMs: Date.now() + LINEAR_RETIRE_CLEANUP_TIMEOUT_MS,
+      });
+      expect(deleteInstallation).toHaveBeenCalledWith(priorWorkspaceId);
+    } finally {
+      await db.delete(kilocode_users).where(eq(kilocode_users.id, USER_ID));
+    }
+  });
+
+  test('rejects a reconnect while workspace installation cleanup is still in flight', async () => {
+    await insertTestUser({ id: USER_ID });
+    try {
+      const deleting = Promise.withResolvers<void>();
+      const started = Promise.withResolvers<void>();
+      const cleanupAdapter = {
+        deleteInstallation: jest.fn(async () => {
+          started.resolve();
+          await deleting.promise;
+        }),
+      };
+      const cleanup = deleteLinearAdapterInstallation(ORGANIZATION_ID, cleanupAdapter, {
+        state: bot.getState(),
+        context: {
+          signal: new AbortController().signal,
+          deadlineMs: Date.now() + LINEAR_RETIRE_CLEANUP_TIMEOUT_MS,
+        },
+      });
+      await started.promise;
+
+      const state = await createProviderState();
+      const response = await callLinearCallback(
+        makeRequest(`/api/integrations/linear/callback?code=abc&state=${state}`)
+      );
+
+      expectRedirectLocation(response, '/integrations/linear?error=installation_failed');
+      expect(setInstallation).not.toHaveBeenCalled();
+      expect(mockedUpsertLinearInstallation).not.toHaveBeenCalled();
+
+      deleting.resolve();
+      await cleanup;
+
+      mockedUpsertLinearInstallation.mockResolvedValue({
+        integration: {} as never,
+        previousWorkspace: null,
+      });
+      const retryState = await createProviderState();
+      const retried = await callLinearCallback(
+        makeRequest(`/api/integrations/linear/callback?code=abc&state=${retryState}`)
+      );
+
+      expectRedirectLocation(retried, '/integrations/linear?success=installed');
+      expect(setInstallation).toHaveBeenCalledWith(
+        ORGANIZATION_ID,
+        expect.objectContaining({ accessToken: 'lin_app_tok', organizationId: ORGANIZATION_ID })
+      );
+      expect(mockedUpsertLinearInstallation).toHaveBeenCalledTimes(1);
     } finally {
       await db.delete(kilocode_users).where(eq(kilocode_users.id, USER_ID));
     }

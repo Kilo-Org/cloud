@@ -22,8 +22,10 @@ import { PLATFORM, INTEGRATION_STATUS } from '@/lib/integrations/core/constants'
 import { DEFAULT_BOT_MODEL } from '@/lib/bot/constants';
 import { getDefaultAllowedModel } from '@/lib/slack-bot/model-allow-list';
 import {
+  deleteLinearAdapterInstallation,
   exchangeLinearOAuthCode,
   fetchLinearOAuthIdentity,
+  isLinearInstallationCleanupPending,
   LINEAR_RETIRE_CLEANUP_TIMEOUT_MS,
   LINEAR_RETIRE_REVOKE_TIMEOUT_MS,
   LinearWorkspaceAlreadyConnectedError,
@@ -157,6 +159,193 @@ describe('exchangeLinearOAuthCode', () => {
     const result = exchangeLinearOAuthCode('fixture-code');
     await expect(result).rejects.toHaveProperty('message', message);
     await expect(result).rejects.not.toHaveProperty('cause');
+  });
+});
+
+function createCleanupState() {
+  let nextToken = 0;
+  const locks = new Map<string, { threadId: string; token: string; expiresAt: number }>();
+  const state = {
+    acquireLock: jest.fn(async (threadId: string, ttlMs: number) => {
+      const existing = locks.get(threadId);
+      if (existing && existing.expiresAt > Date.now()) return null;
+      const lock = { threadId, token: `lock-${++nextToken}`, expiresAt: Date.now() + ttlMs };
+      locks.set(threadId, lock);
+      return lock;
+    }),
+    extendLock: jest.fn(
+      async (lock: { threadId: string; token: string; expiresAt: number }, ttlMs: number) => {
+        const existing = locks.get(lock.threadId);
+        if (!existing || existing.token !== lock.token || existing.expiresAt <= Date.now()) {
+          return false;
+        }
+        existing.expiresAt = Date.now() + ttlMs;
+        return true;
+      }
+    ),
+    releaseLock: jest.fn(async (lock: { threadId: string; token: string }) => {
+      const existing = locks.get(lock.threadId);
+      if (existing && existing.token === lock.token) locks.delete(lock.threadId);
+    }),
+    get: jest.fn(async () => null),
+    set: jest.fn(async () => undefined),
+    delete: jest.fn(async () => undefined),
+  };
+  return { state, locks };
+}
+
+describe('Linear installation cleanup ordering', () => {
+  test('skips the adapter deletion when cleanup is already aborted', async () => {
+    const controller = new AbortController();
+    controller.abort();
+    const deleteInstallation = jest.fn(async () => undefined);
+
+    await deleteLinearAdapterInstallation(
+      `workspace-aborted-${crypto.randomUUID()}`,
+      { deleteInstallation },
+      {
+        context: { signal: controller.signal, deadlineMs: Date.now() },
+      }
+    );
+
+    expect(deleteInstallation).not.toHaveBeenCalled();
+  });
+
+  test('cleanup remains pending until an aborted installation deletion settles', async () => {
+    const organizationId = `workspace-settling-${crypto.randomUUID()}`;
+    const { state } = createCleanupState();
+    const deleting = Promise.withResolvers<void>();
+    const started = Promise.withResolvers<void>();
+    const deleteInstallation = jest.fn(async () => {
+      started.resolve();
+      await deleting.promise;
+    });
+    const controller = new AbortController();
+
+    const cleanup = deleteLinearAdapterInstallation(
+      organizationId,
+      { deleteInstallation },
+      {
+        state: state as never,
+        context: { signal: controller.signal, deadlineMs: Date.now() + 1_000 },
+      }
+    );
+    await started.promise;
+    controller.abort();
+
+    await expect(isLinearInstallationCleanupPending(state as never, organizationId)).resolves.toBe(
+      true
+    );
+
+    deleting.resolve();
+    await cleanup;
+    expect(deleteInstallation).toHaveBeenCalledTimes(1);
+    expect(state.releaseLock).toHaveBeenCalledTimes(1);
+
+    await expect(isLinearInstallationCleanupPending(state as never, organizationId)).resolves.toBe(
+      false
+    );
+  });
+
+  test('does not delete when the shared cleanup lease cannot be acquired', async () => {
+    const organizationId = `workspace-lease-error-${crypto.randomUUID()}`;
+    const { state } = createCleanupState();
+    state.acquireLock.mockRejectedValueOnce(new Error('state store unavailable'));
+    const deleteInstallation = jest.fn(async () => undefined);
+
+    await expect(
+      deleteLinearAdapterInstallation(
+        organizationId,
+        { deleteInstallation },
+        {
+          state: state as never,
+          context: { signal: new AbortController().signal, deadlineMs: Date.now() + 1_000 },
+        }
+      )
+    ).rejects.toThrow('state store unavailable');
+
+    expect(deleteInstallation).not.toHaveBeenCalled();
+  });
+
+  test('cleanup pending check propagates lease store failures', async () => {
+    const organizationId = `workspace-pending-error-${crypto.randomUUID()}`;
+    const { state } = createCleanupState();
+    state.acquireLock.mockRejectedValueOnce(new Error('state store unavailable'));
+
+    await expect(
+      isLinearInstallationCleanupPending(state as never, organizationId)
+    ).rejects.toThrow('state store unavailable');
+  });
+
+  test('rejects a second cleanup while one holds the workspace lease', async () => {
+    const organizationId = `workspace-overlap-${crypto.randomUUID()}`;
+    const { state } = createCleanupState();
+    const deleting = Promise.withResolvers<void>();
+    const started = Promise.withResolvers<void>();
+    const firstDelete = jest.fn(async () => {
+      started.resolve();
+      await deleting.promise;
+    });
+    const secondDelete = jest.fn(async () => undefined);
+
+    const first = deleteLinearAdapterInstallation(
+      organizationId,
+      { deleteInstallation: firstDelete },
+      {
+        state: state as never,
+        context: { signal: new AbortController().signal, deadlineMs: Date.now() + 1_000 },
+      }
+    );
+    await started.promise;
+
+    await expect(
+      deleteLinearAdapterInstallation(
+        organizationId,
+        { deleteInstallation: secondDelete },
+        {
+          state: state as never,
+          context: { signal: new AbortController().signal, deadlineMs: Date.now() + 1_000 },
+        }
+      )
+    ).rejects.toThrow('Linear workspace cleanup is already in progress');
+    expect(secondDelete).not.toHaveBeenCalled();
+
+    deleting.resolve();
+    await first;
+  });
+
+  test('renews the workspace lease while an installation deletion is still in flight', async () => {
+    jest.useFakeTimers();
+    try {
+      const organizationId = `workspace-renew-${crypto.randomUUID()}`;
+      const { state, locks } = createCleanupState();
+      const deleting = Promise.withResolvers<void>();
+      const started = Promise.withResolvers<void>();
+      const deleteInstallation = jest.fn(async () => {
+        started.resolve();
+        await deleting.promise;
+      });
+
+      const cleanup = deleteLinearAdapterInstallation(
+        organizationId,
+        { deleteInstallation },
+        {
+          state: state as never,
+          context: { signal: new AbortController().signal, deadlineMs: Date.now() + 1_000 },
+        }
+      );
+      await started.promise;
+
+      await jest.advanceTimersByTimeAsync(35_000);
+      expect(state.extendLock).toHaveBeenCalled();
+      expect(locks.size).toBe(1);
+
+      deleting.resolve();
+      await cleanup;
+      expect(locks.size).toBe(0);
+    } finally {
+      jest.useRealTimers();
+    }
   });
 });
 

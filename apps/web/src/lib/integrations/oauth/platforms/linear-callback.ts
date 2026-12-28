@@ -21,6 +21,10 @@ import {
   revokeLinearToken,
   upsertLinearInstallation,
 } from '@/lib/integrations/linear-service';
+import {
+  deleteLinearAdapterInstallation,
+  isLinearInstallationCleanupPending,
+} from '@/lib/integrations/linear-installation-cleanup';
 import { verifyOAuthState } from '@/lib/integrations/oauth-state';
 import {
   assertOAuthOrganizationSso,
@@ -442,6 +446,12 @@ export async function handleLinearOAuthCallback(request: NextRequest) {
           return { response: conflictRedirect, previousWorkspace: null };
         }
 
+        // A retired workspace's installation removal can outlive its database
+        // lock after timing out; do not write a replacement while it is in flight.
+        if (await isLinearInstallationCleanupPending(bot.getState(), organizationId)) {
+          throw new Error('Linear workspace cleanup is still in progress');
+        }
+
         const previousInstallation = await linearAdapter.getInstallation(organizationId);
 
         await linearAdapter.setInstallation(organizationId, {
@@ -502,7 +512,11 @@ export async function handleLinearOAuthCallback(request: NextRequest) {
     // write has committed, giving the two writes one outcome.
     if (install.previousWorkspace) {
       await retirePreviousLinearWorkspace(install.previousWorkspace, {
-        deleteChatSdkInstallation: id => linearAdapter.deleteInstallation(id),
+        deleteChatSdkInstallation: (id, context) =>
+          deleteLinearAdapterInstallation(id, linearAdapter, {
+            state: bot.getState(),
+            context,
+          }),
         deleteChatSdkIdentityCache: async (id, context) => {
           await unlinkTeamKiloUsers(bot.getState(), PLATFORM.LINEAR, id, context);
         },

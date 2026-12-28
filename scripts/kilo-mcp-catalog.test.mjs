@@ -1645,16 +1645,21 @@ test('the first green unrelated push repairs a held catalog once, including a ne
       }));
       const receipts = history.map(([head_sha, ...attempts], i) => ({
         total_count: attempts.length + (attempts.includes('truncated') ? 1 : 0),
-        jobs: attempts.map((result,attempt) => {
-          const outcome=result==='cleanup-failure'?'success':result;
-          const at = new Date(100000 - i * 1000 + attempt*100).toISOString();
+        jobs: attempts.map((result, attempt) => {
+          const outcome = result === 'cleanup-failure' ? 'success' : result;
+          const at = new Date(100000 - i * 1000 + attempt * 100).toISOString();
           return {
-            head_sha, name: 'catalog Vectorize index (main)',
-            conclusion: result==='cleanup-failure'?'failure':result,
-            steps:[{
-              name:'Upsert Vectorize index and prune removed procedures',
-              conclusion:outcome, started_at:at, completed_at:at,
-            }],
+            head_sha,
+            name: 'catalog Vectorize index (main)',
+            conclusion: result === 'cleanup-failure' ? 'failure' : result,
+            steps: [
+              {
+                name: 'Upsert Vectorize index and prune removed procedures',
+                conclusion: outcome,
+                started_at: at,
+                completed_at: at,
+              },
+            ],
           };
         }),
       }));
@@ -1703,20 +1708,32 @@ test('the first green unrelated push repairs a held catalog once, including a ne
     }
     assert.equal(check(before, []), 'needs_upsert=true');
     assert.equal(check(locked, [], 'shadow'), 'needs_upsert=false');
-    const revert=commit('services/kilo-mcp/catalog.json','before');
+    const revert = commit('services/kilo-mcp/catalog.json', 'before');
     for (const writes of [
-      [x,'cleanup-failure'],
-      [x,'success','skipped'],
-      [x,'failure'],
-      [x,'cancelled'],
+      [x, 'cleanup-failure'],
+      [x, 'success', 'skipped'],
+      [x, 'failure'],
+      [x, 'cancelled'],
     ]) {
-      const history=[writes,[base,'success']];
+      const history = [writes, [base, 'success']];
       assert.equal(check(before, history), 'needs_upsert=true');
       assert.equal(check(locked, history), 'needs_upsert=true');
-      assert.equal(check(locked, [[revert,'success'],...history]),'needs_upsert=false');
+      assert.equal(check(locked, [[revert, 'success'], ...history]), 'needs_upsert=false');
     }
-    assert.equal(check(locked,[[x,'truncated'],[base,'success']]),'needs_upsert=true');
-    assert.equal(check(locked,[[x,'skipped'],[base,'success']]),'needs_upsert=false');
+    assert.equal(
+      check(locked, [
+        [x, 'truncated'],
+        [base, 'success'],
+      ]),
+      'needs_upsert=true'
+    );
+    assert.equal(
+      check(locked, [
+        [x, 'skipped'],
+        [base, 'success'],
+      ]),
+      'needs_upsert=false'
+    );
   } finally {
     rmSync(repo, { recursive: true, force: true });
   }

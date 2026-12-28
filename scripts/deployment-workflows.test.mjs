@@ -1221,7 +1221,7 @@ test('deploy gate reads only Actions and contents before any candidate checkout 
         ...(manual ? ['Select CI-green commit'] : []),
       ]
     );
-    const checkout = steps.find(step=>step.name==='Checkout trusted deploy gate reader');
+    const checkout = steps.find(step => step.name === 'Checkout trusted deploy gate reader');
     assert.equal(checkout.uses, blacksmithCheckout);
     assert.equal(checkout.with.ref, '${{ github.sha }}');
     assert.deepEqual(steps[start].env, { CI_DEPLOY_GATE: '${{ vars.CI_DEPLOY_GATE }}' });
@@ -1488,22 +1488,26 @@ test('nested checkout replay retries only evidence errors and restores a clean r
           evaluateExpression(expression.slice(3, -2), context),
         ])
       );
-      const result = spawnSync('/bin/bash', ['-eo', 'pipefail', '-c', `sleep() { :; }\n${step.run}`], {
-        cwd,
-        encoding: 'utf8',
-        env: {
-          ...process.env,
-          ...env,
-          GITHUB_REPOSITORY: 'Kilo-Org/cloud',
-          GITHUB_REF: 'refs/heads/main',
-          GITHUB_SHA: head,
-          GITHUB_WORKSPACE: cwd,
-          GITHUB_ACTION_PATH: actionPath,
-          RECEIPT: receipt,
-          VERDICTS: verdicts,
-          ...overrides,
-        },
-      });
+      const result = spawnSync(
+        '/bin/bash',
+        ['-eo', 'pipefail', '-c', `sleep() { :; }\n${step.run}`],
+        {
+          cwd,
+          encoding: 'utf8',
+          env: {
+            ...process.env,
+            ...env,
+            GITHUB_REPOSITORY: 'Kilo-Org/cloud',
+            GITHUB_REF: 'refs/heads/main',
+            GITHUB_SHA: head,
+            GITHUB_WORKSPACE: cwd,
+            GITHUB_ACTION_PATH: actionPath,
+            RECEIPT: receipt,
+            VERDICTS: verdicts,
+            ...overrides,
+          },
+        }
+      );
       const calls = readFileSync(receipt, 'utf8')
         .split('\n')
         .filter(Boolean)
@@ -1526,34 +1530,42 @@ test('nested checkout replay retries only evidence errors and restores a clean r
     const db = production.jobs['db-gate'];
     const dbPairs = gatePairs(db);
     const tools = {};
-    for (const [index,pair] of dbPairs.entries()) {
-      const guard=db.steps[pair.checkoutIndex-1];
-      assert.equal(guard.name,'Check reader destination');
-      assert.equal(guard.if,DEPLOY_GATE_NONLEGACY_IF);
+    for (const [index, pair] of dbPairs.entries()) {
+      const guard = db.steps[pair.checkoutIndex - 1];
+      assert.equal(guard.name, 'Check reader destination');
+      assert.equal(guard.if, DEPLOY_GATE_NONLEGACY_IF);
       assert.equal(guard['continue-on-error'], undefined);
-      const check=()=>spawnSync('/bin/bash',['-eo','pipefail','-c',guard.run],{
-        cwd,encoding:'utf8',env:{...process.env,GITHUB_WORKSPACE:cwd,GITHUB_OUTPUT:receipt},
-      });
+      const check = () =>
+        spawnSync('/bin/bash', ['-eo', 'pipefail', '-c', guard.run], {
+          cwd,
+          encoding: 'utf8',
+          env: { ...process.env, GITHUB_WORKSPACE: cwd, GITHUB_OUTPUT: receipt },
+        });
       mkdirSync(root);
-      assert.equal(check().status,1);
-      rmSync(root,{recursive:true});
-      symlinkSync(join(cwd,'missing'),root);
-      assert.equal(check().status,1);
+      assert.equal(check().status, 1);
+      rmSync(root, { recursive: true });
+      symlinkSync(join(cwd, 'missing'), root);
+      assert.equal(check().status, 1);
       rmSync(root);
-      writeFileSync(receipt,'');
-      assert.equal(check().status,0);
-      if(index===0){
-        assert.equal(guard.id,'reader_tools');
-        for(const row of readFileSync(receipt,'utf8').trim().split('\n')) {
-          const [name,path]=row.split('=');
+      writeFileSync(receipt, '');
+      assert.equal(check().status, 0);
+      if (index === 0) {
+        assert.equal(guard.id, 'reader_tools');
+        for (const row of readFileSync(receipt, 'utf8').trim().split('\n')) {
+          const [name, path] = row.split('=');
           assert.ok(path.startsWith('/'));
-          tools[name]=path;
+          tools[name] = path;
         }
       }
-      const pinned=Object.fromEntries(Object.entries(pair.require.env).map(([name,value])=>[name,evaluateExpression(value.slice(3,-2),{steps:{reader_tools:{outputs:tools}}})]));
-      const isolated=execute('0',{...pinned,PATH:'/nonexistent'});
-      assert.equal(isolated.result.status,0,isolated.result.stderr);
-      verifyRuntimeSourceCheckout(source,cwd);
+      const pinned = Object.fromEntries(
+        Object.entries(pair.require.env).map(([name, value]) => [
+          name,
+          evaluateExpression(value.slice(3, -2), { steps: { reader_tools: { outputs: tools } } }),
+        ])
+      );
+      const isolated = execute('0', { ...pinned, PATH: '/nonexistent' });
+      assert.equal(isolated.result.status, 0, isolated.result.stderr);
+      verifyRuntimeSourceCheckout(source, cwd);
     }
     const runnerPath = `${cwd}/./.deploy-gate-trusted/.github/actions/require-deploy-gate`;
     const replay = execute('0', { GITHUB_ACTION_PATH: runnerPath });
@@ -1961,7 +1973,7 @@ test('every privileged workflow job admits its source or has a current exemption
             assert.ok(
               [
                 'Classify deploy gate mode',
-                ...(key==='deploy-production/db-gate'?['Check reader destination']:[]),
+                ...(key === 'deploy-production/db-gate' ? ['Check reader destination'] : []),
                 'Verify main branch',
                 'Authorize pinned deployment operator',
                 'Authorize manual deployment operator',
@@ -2299,7 +2311,7 @@ test('promotion re-admits the staged source at promotion time (red-after-staging
   for (const mode of ['', 'off', 'shadow', 'hold', 'enforce']) {
     assert.equal(
       evaluateJobCondition(sync, {
-        cancelled:false,
+        cancelled: false,
         github: { repository: 'Kilo-Org/cloud', ref: 'refs/heads/main' },
         needs: { 'verify-main': { result: 'failure' } },
         vars: { CI_DEPLOY_GATE: mode, ENV_SYNC_VERCEL_OIDC_POLICY_ID: 'configured' },
@@ -2389,9 +2401,12 @@ test('app release re-admits before submission; privileged plans require entry ad
 // even if its direct dependency explicitly ran and succeeded.
 function evaluateJobCondition(condition, context, ancestorResults = []) {
   const explicit = /\b(?:success|failure|cancelled|always)\s*\(/.test(condition);
-  const results = [...ancestorResults,...Object.values(context.needs??{}).map(job=>job.result)];
-  if(!explicit && results.some(result=>result!=='success')) return false;
-  return evaluateExpression(condition,context);
+  const results = [
+    ...ancestorResults,
+    ...Object.values(context.needs ?? {}).map(job => job.result),
+  ];
+  if (!explicit && results.some(result => result !== 'success')) return false;
+  return evaluateExpression(condition, context);
 }
 
 test('catalog admission waits only on pending evidence before the push-only writer', () => {
@@ -2431,10 +2446,10 @@ test('catalog admission waits only on pending evidence before the push-only writ
       assert.equal(evaluateJobCondition(writer.if, ctx, ['skipped']), true);
     }
   }
-  const failed=context('enforce','skipped','');
-  failed.needs['catalog-merge'].result='failure';
-  assert.equal(evaluateJobCondition(wait.if,failed),false);
-  assert.equal(evaluateJobCondition(writer.if,failed),false);
+  const failed = context('enforce', 'skipped', '');
+  failed.needs['catalog-merge'].result = 'failure';
+  assert.equal(evaluateJobCondition(wait.if, failed), false);
+  assert.equal(evaluateJobCondition(writer.if, failed), false);
   for (const upsert of ['true', 'false']) {
     assert.equal(
       evaluateExpression(poll.if, { steps: { index_gate: { outputs: { needs_upsert: upsert } } } }),
@@ -3656,12 +3671,19 @@ test('one direct database gate: production holds the credential only', () => {
   assert.equal(trustedGateCheckout.with.path, '.deploy-gate-trusted');
   assert.equal(trustedGateCheckout.with['fetch-depth'], 0);
   assert.equal(trustedGateCheckout.with['persist-credentials'], false);
-  const installs=productionSteps.filter(step=>step.run?.startsWith('pnpm install'));
-  assert.equal(installs.length,2);
-  for(const gate of ['legacy','on']) {
-    const active=installs.filter(step=>evaluateExpression(step.if.slice(3,-2),{steps:{deploy_gate_mode:{outputs:{gate}}}}));
-    assert.deepEqual(active.map(step=>step.run),[gate==='legacy'?dbGateInstall:dbGateInstall+' --ignore-scripts --ignore-pnpmfile']);
-    assert.ok(productionSteps.indexOf(active[0])<gatePairs(productionGate)[1].checkoutIndex);
+  const installs = productionSteps.filter(step => step.run?.startsWith('pnpm install'));
+  assert.equal(installs.length, 2);
+  for (const gate of ['legacy', 'on']) {
+    const active = installs.filter(step =>
+      evaluateExpression(step.if.slice(3, -2), {
+        steps: { deploy_gate_mode: { outputs: { gate } } },
+      })
+    );
+    assert.deepEqual(
+      active.map(step => step.run),
+      [gate === 'legacy' ? dbGateInstall : dbGateInstall + ' --ignore-scripts --ignore-pnpmfile']
+    );
+    assert.ok(productionSteps.indexOf(active[0]) < gatePairs(productionGate)[1].checkoutIndex);
   }
   assert.equal(productionCheckout.with.ref, '${{ needs.check-changes.outputs.target_sha }}');
   assert.equal(productionCheckout.with.lfs, undefined, 'production db-gate checkout skips LFS');

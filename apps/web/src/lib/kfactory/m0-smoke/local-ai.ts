@@ -962,6 +962,13 @@ export async function verifyLocalAi(options: {
 }): Promise<void> {
   const { config, runner, plan } = options;
   const client = localAiClient(config, options.fetchImpl);
+  try {
+    await registerLocalAiCleanups(runner, client, plan);
+  } catch (error) {
+    runner.addOperatorAction(
+      `local-ai cleanup inventory refresh failed before verification: ${error instanceof Error ? error.name : 'unknown'}`
+    );
+  }
   const quick = await runner.runCase<QuickValidation>(
     {
       id: 'local-ai.verify-quick',

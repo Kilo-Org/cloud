@@ -70,6 +70,23 @@ type MessagesResponse = {
   }>;
 };
 
+type DocumentListResponse = {
+  documents: Array<{
+    id: string;
+    name: string;
+    scope: 'task' | 'milestone' | 'unit';
+    unitId: string | null;
+    milestoneId?: string;
+    version: number;
+    currentRevision: {
+      id: string;
+      version: number;
+      role: string | null;
+      mediaType: string;
+    };
+  }>;
+};
+
 function journalEntries(entries: JournalResponse['entries']) {
   return entries.map(entry => ({
     action: entry.action,
@@ -172,6 +189,47 @@ async function buildManifest(
   bodyById.set(scenario.openQuestion.id, viewerText.openQuestionBody);
   const reply = messages.messages.find(message => message.kind === 'reply');
   if (reply) bodyById.set(reply.id, viewerText.replyBody);
+
+  const documentsResponse = await apiCall<DocumentListResponse>(
+    api,
+    'GET',
+    `/api/kfactory/tasks/${scenario.featureTaskV1.id}/documents?status=all&limit=100`
+  );
+  const scopedDocuments: SmokeTaskManifest['documents'] = [];
+  for (const document of documentsResponse.documents) {
+    if (document.scope === 'task') continue;
+    if (
+      !(
+        (document.scope === 'unit' && document.unitId === 'D') ||
+        (document.scope === 'milestone' && document.milestoneId === 'foundation')
+      )
+    ) {
+      continue;
+    }
+    const detail = await apiCall<{ content: string }>(
+      api,
+      'GET',
+      `/api/kfactory/tasks/${scenario.featureTaskV1.id}/documents/${document.id}`
+    );
+    scopedDocuments.push({
+      id: document.id,
+      name: document.name,
+      scope: document.scope,
+      scopeId: document.scope === 'unit' ? document.unitId : (document.milestoneId ?? null),
+      role: document.currentRevision.role,
+      mediaType: document.currentRevision.mediaType,
+      version: document.version,
+      retiredAt: null,
+      current: {
+        revisionId: document.currentRevision.id,
+        version: document.currentRevision.version,
+        content: detail.content,
+        role: document.currentRevision.role,
+        mediaType: document.currentRevision.mediaType,
+      },
+      historical: [],
+    });
+  }
 
   const quickTask: SmokeTaskManifest = {
     id: scenario.quickTaskV1.id,
@@ -303,6 +361,7 @@ async function buildManifest(
           },
         ],
       },
+      ...scopedDocuments,
     ],
     handoffs: [
       {

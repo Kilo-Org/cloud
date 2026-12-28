@@ -331,7 +331,7 @@ describe('memoizeSsoAuthority', () => {
     expect(inner).toHaveBeenCalledTimes(2);
   });
 
-  it('returns retry to waiters when a restricted owner times out without duplicate calls', async () => {
+  it('rejects waiters with TimeoutError when a restricted owner times out without duplicate calls', async () => {
     const pending: PromiseWithResolvers<UtsSsoResolveResponse>[] = [];
     const inner = vi.fn(
       (_request: UtsSsoResolveRequest, options?: { signal?: AbortSignal; timeoutMs?: number }) => {
@@ -348,16 +348,17 @@ describe('memoizeSsoAuthority', () => {
     const owner = sso(request, { signal: controller.signal, timeoutMs: 500 });
     const waiter = sso(request, { timeoutMs: 500 });
     expect(inner).toHaveBeenCalledTimes(1);
+    const waiterRejection = expect(waiter).rejects.toMatchObject({ name: 'TimeoutError' });
     const timeout = new Error('timed out');
     timeout.name = 'TimeoutError';
     controller.abort(timeout);
     await expect(owner).rejects.toBe(timeout);
     await vi.advanceTimersByTimeAsync(20);
-    expect(await waiter).toEqual(retry);
+    await waiterRejection;
     expect(inner).toHaveBeenCalledTimes(1);
   });
 
-  it('returns retry to waiters when a timeout-bounded owner fails with TimeoutError', async () => {
+  it('rejects waiters with TimeoutError when a timeout-bounded owner fails with TimeoutError', async () => {
     const pending: PromiseWithResolvers<UtsSsoResolveResponse>[] = [];
     const inner = vi.fn(() => {
       const deferred = Promise.withResolvers<UtsSsoResolveResponse>();
@@ -368,12 +369,13 @@ describe('memoizeSsoAuthority', () => {
     const owner = sso(request, { timeoutMs: 500 });
     const waiter = sso(request, { timeoutMs: 1_000 });
     expect(inner).toHaveBeenCalledTimes(1);
+    const waiterRejection = expect(waiter).rejects.toMatchObject({ name: 'TimeoutError' });
     const timeout = new Error('timed out');
     timeout.name = 'TimeoutError';
     pending[0]?.reject(timeout);
     await expect(owner).rejects.toBe(timeout);
     await vi.advanceTimersByTimeAsync(20);
-    expect(await waiter).toEqual(retry);
+    await waiterRejection;
     expect(inner).toHaveBeenCalledTimes(1);
   });
 
@@ -395,7 +397,7 @@ describe('memoizeSsoAuthority', () => {
     expect(await owner).toEqual(ok);
   });
 
-  it('evicts a stalled restricted slot after the maximum in-flight TTL so later reads recover', async () => {
+  it('evicts an abandoned restricted slot once the owner heartbeat stops so later reads recover', async () => {
     const pending: PromiseWithResolvers<UtsSsoResolveResponse>[] = [];
     const inner = vi.fn(() => {
       const deferred = Promise.withResolvers<UtsSsoResolveResponse>();
@@ -410,13 +412,69 @@ describe('memoizeSsoAuthority', () => {
     expect(await earlyWaiter).toEqual(retry);
     expect(inner).toHaveBeenCalledTimes(1);
 
-    await vi.advanceTimersByTimeAsync(AUTHORITY_CALL_DEADLINE_MS);
+    // Advance past the abandonment threshold (the last heartbeat was at 400ms), well before
+    // the maximum in-flight TTL.
+    await vi.advanceTimersByTimeAsync(1_001);
     const recovery = sso(request, { timeoutMs: 500 });
     expect(inner).toHaveBeenCalledTimes(2);
     pending[1]?.resolve(ok);
     expect(await recovery).toEqual(ok);
     pending[0]?.resolve(ok);
     expect(await stalled).toEqual(ok);
+  });
+
+  it('lets a restricted caller take over an abandoned short-budget owner slot', async () => {
+    const pending: PromiseWithResolvers<UtsSsoResolveResponse>[] = [];
+    const inner = vi.fn(() => {
+      const deferred = Promise.withResolvers<UtsSsoResolveResponse>();
+      pending.push(deferred);
+      return deferred.promise;
+    });
+    const intervalSpy = vi.spyOn(globalThis, 'setInterval');
+    const sso = memoizeSsoAuthority(inner);
+    const owner = sso(request, { timeoutMs: 500 });
+    expect(intervalSpy).toHaveBeenCalledTimes(1);
+    const heartbeat = intervalSpy.mock.results[0]!.value;
+    // Simulate workerd cancelling the short-budget owner: its heartbeat timer stops without
+    // running `finally`/`onAbort`, leaving the restricted slot unsettled past its own TTL.
+    clearInterval(heartbeat);
+    intervalSpy.mockRestore();
+    await vi.advanceTimersByTimeAsync(1_000);
+    const first = sso(request, { timeoutMs: 500 });
+    const second = sso(request, { timeoutMs: 500 });
+    expect(inner).toHaveBeenCalledTimes(2);
+    pending[1]?.resolve(ok);
+    expect(await first).toEqual(ok);
+    await vi.advanceTimersByTimeAsync(10);
+    expect(await second).toEqual(ok);
+    pending[0]?.resolve(ok);
+    expect(await owner).toEqual(ok);
+    expect(inner).toHaveBeenCalledTimes(2);
+  });
+
+  it('passes immediate restricted options through unchanged even when the clock ticks', async () => {
+    const optionsSeen: Array<{ signal?: AbortSignal; timeoutMs?: number } | undefined> = [];
+    const inner = vi.fn(
+      async (
+        _request: UtsSsoResolveRequest,
+        options?: { signal?: AbortSignal; timeoutMs?: number }
+      ) => {
+        optionsSeen.push(options);
+        return ok;
+      }
+    );
+    const sso = memoizeSsoAuthority(inner);
+    const options = { timeoutMs: 500 };
+    const nowSpy = vi.spyOn(Date, 'now');
+    nowSpy.mockReturnValueOnce(1_000);
+    nowSpy.mockReturnValue(1_001);
+    try {
+      expect(await sso(request, options)).toEqual(ok);
+    } finally {
+      nowSpy.mockRestore();
+    }
+    expect(optionsSeen).toHaveLength(1);
+    expect(optionsSeen[0]).toBe(options);
   });
 
   it('lets one restricted waiter take over after a non-timeout abort and clamps its budget', async () => {

@@ -47,6 +47,12 @@ type InflightSlot<Result> = {
 
 const POLL_ABORTED = Symbol('poll-aborted');
 
+function coalescedTimeoutError(): Error {
+  const error = new Error('Coalesced SSO authority read timed out');
+  error.name = 'TimeoutError';
+  return error;
+}
+
 function sleepUnlessAborted(ms: number, signal: AbortSignal | undefined): Promise<boolean> {
   if (signal === undefined) {
     return new Promise(resolve => {
@@ -123,6 +129,7 @@ function memoizedPort<Request, Response, Options extends SsoAuthorityOptions = S
             : INFLIGHT_TTL_MS
           : INFLIGHT_TTL_MS;
         const callerDeadline = now + callerBudgetMs;
+        let waitedForSlot = false;
 
         if (coalesce) {
           // One HTTP read per key at a time: a request that misses while another read of the
@@ -159,6 +166,7 @@ function memoizedPort<Request, Response, Options extends SsoAuthorityOptions = S
             if (slot.done && !slot.failed && slot.result !== undefined) return slot.result;
             const waited = !slot.done && Date.now() - slot.startedAt < slot.ttlMs;
             if (waited) {
+              waitedForSlot = true;
               const answer = await pollSlot(slot);
               if (answer === POLL_ABORTED) return coalesceTimeout();
               if (answer !== undefined) return answer;
@@ -169,6 +177,7 @@ function memoizedPort<Request, Response, Options extends SsoAuthorityOptions = S
               const replacement = inflightReads.get(key);
               if (replacement !== undefined) {
                 if (Date.now() < callerDeadline) {
+                  waitedForSlot = true;
                   const replacedAnswer = await pollSlot(replacement);
                   if (replacedAnswer === POLL_ABORTED) return coalesceTimeout();
                   if (replacedAnswer !== undefined) return replacedAnswer;
@@ -190,15 +199,33 @@ function memoizedPort<Request, Response, Options extends SsoAuthorityOptions = S
             while (true) {
               if (isAborted()) return coalesceTimeout();
               const nowMs = Date.now();
-              if (nowMs >= callerDeadline) return coalesceTimeout();
               const existing = restrictedInflightReads.get(key);
-              if (existing === undefined) break;
-              if (existing.done && !existing.failed && existing.result !== undefined) {
-                return existing.result;
+              if (existing !== undefined) {
+                if (existing.done && !existing.failed && existing.result !== undefined) {
+                  return existing.result;
+                }
+                if (existing.done && existing.failed && existing.timedOut) {
+                  if (restrictedInflightReads.get(key) === existing) {
+                    restrictedInflightReads.delete(key);
+                  }
+                  throw coalescedTimeoutError();
+                }
               }
+              if (nowMs >= callerDeadline) return coalesceTimeout();
+              if (existing === undefined) break;
               const agedOut = nowMs - existing.startedAt >= INFLIGHT_TTL_MS;
+              const abandoned = !existing.done && nowMs - existing.aliveAt >= INFLIGHT_ABANDONED_MS;
+              if (agedOut || abandoned) {
+                // Recover a stalled or abandoned slot instead of poisoning the key until the
+                // maximum in-flight lifetime: take over below.
+                if (restrictedInflightReads.get(key) === existing) {
+                  restrictedInflightReads.delete(key);
+                }
+                continue;
+              }
               const live = !existing.done && nowMs - existing.startedAt < existing.ttlMs;
               if (live) {
+                waitedForSlot = true;
                 const answer = await pollSlot(existing);
                 if (answer === POLL_ABORTED) return coalesceTimeout();
                 if (answer !== undefined) return answer;
@@ -207,36 +234,25 @@ function memoizedPort<Request, Response, Options extends SsoAuthorityOptions = S
                   if (restrictedInflightReads.get(key) === existing) {
                     restrictedInflightReads.delete(key);
                   }
-                  return coalesceTimeout();
+                  throw coalescedTimeoutError();
                 }
-                if (Date.now() >= callerDeadline) return coalesceTimeout();
-                if (Date.now() - existing.startedAt >= INFLIGHT_TTL_MS) {
-                  // Evict a stalled slot once it exceeds the maximum in-flight lifetime so a
-                  // never-settled owner cannot poison the key indefinitely; take over below.
-                  if (restrictedInflightReads.get(key) === existing) {
-                    restrictedInflightReads.delete(key);
-                  }
-                  continue;
-                }
-                if (!existing.done && Date.now() >= existing.startedAt + existing.ttlMs) {
-                  // The owner's own budget elapsed while its upstream call is still unsettled;
-                  // only recover after it has actually failed or been abandoned, or aged out.
-                  return coalesceTimeout();
-                }
+                const afterPoll = Date.now();
+                if (afterPoll >= callerDeadline) return coalesceTimeout();
                 const stillLive =
-                  !existing.done && Date.now() - existing.aliveAt < INFLIGHT_ABANDONED_MS;
-                if (stillLive) return coalesceTimeout();
-              } else if (existing.done && existing.failed && existing.timedOut) {
-                if (restrictedInflightReads.get(key) === existing) {
-                  restrictedInflightReads.delete(key);
+                  !existing.done && afterPoll - existing.aliveAt < INFLIGHT_ABANDONED_MS;
+                if (stillLive && afterPoll - existing.startedAt < INFLIGHT_TTL_MS) {
+                  // The owner's own budget elapsed while its upstream call is still unsettled
+                  // and heartbeating; only recover after it has failed or been abandoned, or
+                  // aged out.
+                  return coalesceTimeout();
                 }
-                return coalesceTimeout();
-              } else if (agedOut) {
                 if (restrictedInflightReads.get(key) === existing) {
                   restrictedInflightReads.delete(key);
                 }
                 continue;
-              } else if (!existing.done && nowMs >= existing.startedAt + existing.ttlMs) {
+              }
+              if (!existing.done && nowMs >= existing.startedAt + existing.ttlMs) {
+                // The owner's own budget elapsed while its heartbeat is still fresh.
                 return coalesceTimeout();
               }
               if (restrictedInflightReads.get(key) === existing) {
@@ -247,7 +263,7 @@ function memoizedPort<Request, Response, Options extends SsoAuthorityOptions = S
             const startedAt = Date.now();
             const remainingMs = callerDeadline - startedAt;
             if (remainingMs <= 0) return coalesceTimeout();
-            const elapsed = startedAt - now;
+            const elapsed = waitedForSlot ? startedAt - now : 0;
             const invokeOptions: Options | undefined =
               options === undefined
                 ? undefined

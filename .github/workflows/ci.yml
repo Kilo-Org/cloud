@@ -701,6 +701,7 @@ jobs:
           scripts/ci/check-uts-migrations-needed.test.mjs
           scripts/ci/cancel-destroyed-merge-group.test.mjs
           scripts/ci/run-with-flake-telemetry.test.mjs
+          scripts/ci/execution-record.test.mjs
           scripts/ci/ci-quarantine.test.mjs
           scripts/ci/oxfmt-cache.test.mjs
           scripts/ci/trpc-program-probe.test.mjs
@@ -1791,6 +1792,7 @@ jobs:
       # 7 workers on 8-vCPU Blacksmith runners, keeping headroom for Postgres/Redis/SRH.
       JEST_MAX_WORKERS: ${{ (((github.event_name == 'merge_group' || (github.event_name == 'push' && github.ref == 'refs/heads/main')) && github.repository == 'Kilo-Org/cloud' && startsWith(vars.KWF_WARM_RUNNER_LABEL, 'kwf-')) || (github.event_name == 'pull_request' && github.repository == 'Kilo-Org/cloud' && github.event.pull_request.head.repo.full_name == 'Kilo-Org/cloud' && startsWith(vars.KWF_PR_WARM_RUNNER_LABEL, 'kwf-'))) && '8' || '7' }}
       BLACKSMITH_TEST_SELECTION: ${{ (((github.event_name == 'merge_group' || (github.event_name == 'push' && github.ref == 'refs/heads/main')) && github.repository == 'Kilo-Org/cloud' && startsWith(vars.KWF_WARM_RUNNER_LABEL, 'kwf-')) || (github.event_name == 'pull_request' && github.repository == 'Kilo-Org/cloud' && github.event.pull_request.head.repo.full_name == 'Kilo-Org/cloud' && startsWith(vars.KWF_PR_WARM_RUNNER_LABEL, 'kwf-'))) && '0' || vars.BLACKSMITH_TEST_SELECTION }}
+      CI_EXECUTION_RECORDS: ${{ vars.CI_EXECUTION_RECORDS }}
 
     steps:
       - name: Fast warm checkout
@@ -1920,6 +1922,7 @@ jobs:
     env:
       NODE_ENV: test
       TERM: xterm-256color
+      CI_EXECUTION_RECORDS: ${{ vars.CI_EXECUTION_RECORDS }}
     steps:
       - name: Fast warm checkout
         if: ${{ startsWith(runner.name, 'kwf-spot-') }}

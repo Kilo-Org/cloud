@@ -6,8 +6,9 @@ import { STS_CREDENTIAL_ISSUANCE_PUBLISH, isRegisteredStsScope } from '@kilocode
 import { describe, expect, it } from 'vitest';
 import { experimental_readRawConfig } from 'wrangler';
 import { z } from 'zod';
+import { parsePolicySources } from '../../src/policy/load';
 import { PolicySchema } from '../../src/policy/schema';
-import { repoRoot, shippedPolicyDocuments } from './repo';
+import { repoRoot, shippedPolicySources } from './repo';
 import {
   AUDIT_RELAY_DEPLOYMENTS,
   CLASSIFIED_KEYS,
@@ -40,7 +41,9 @@ const ALL_ENVIRONMENTS = ['development', 'production'];
 const PATH = 'services/consumer/wrangler.jsonc';
 
 const shippedPolicies = () =>
-  shippedPolicyDocuments().map(({ document }) => PolicySchema.parse(document));
+  Object.values(parsePolicySources(shippedPolicySources())).map(document =>
+    PolicySchema.parse(document)
+  );
 
 const repoConfigs = () => workerConfigPaths(repoRoot).map(path => readWorkerConfig(repoRoot, path));
 

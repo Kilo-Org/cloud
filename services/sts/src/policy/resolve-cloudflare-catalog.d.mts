@@ -9,3 +9,9 @@ export declare function resolveCloudflareCatalogReferences(
     productionZones: Readonly<Record<string, string>>;
   }
 ): void;
+
+/**
+ * Resolves `scriptTagsFrom` references on cloudflare-deploy dynamic grants from the named owner
+ * workload's `scriptTags`, replacing the field in place. Rejects invalid references.
+ */
+export declare function resolveCloudflareDerivedScriptTags(documents: unknown): void;

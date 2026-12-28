@@ -2,7 +2,10 @@ import { readdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { parse } from 'yaml';
-import { resolveCloudflareCatalogReferences } from '../src/policy/resolve-cloudflare-catalog.mjs';
+import {
+  resolveCloudflareCatalogReferences,
+  resolveCloudflareDerivedScriptTags,
+} from '../src/policy/resolve-cloudflare-catalog.mjs';
 
 const serviceRoot = join(dirname(fileURLToPath(import.meta.url)), '..');
 const policyDir = join(serviceRoot, 'policy');
@@ -22,6 +25,7 @@ for (const file of files) {
   resolveCloudflareCatalogReferences(document, catalog);
   documents[file] = document;
 }
+resolveCloudflareDerivedScriptTags(documents);
 
 writeFileSync(
   join(serviceRoot, 'src/policy/compiled.generated.json'),

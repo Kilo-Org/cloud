@@ -3,8 +3,9 @@ import { basename, dirname, join } from 'node:path';
 import { WORKER_SECRET_CONTRACTS } from '@kilocode/sts-contracts';
 import { describe, expect, it } from 'vitest';
 import { experimental_readRawConfig } from 'wrangler';
+import { parsePolicySources } from '../../src/policy/load';
 import { effectivePolicy, PolicySchema } from '../../src/policy/schema';
-import { repoRoot, shippedPolicyDocuments } from './repo';
+import { repoRoot, shippedPolicySources } from './repo';
 import { parseWorkerConfig, workerConfigPaths, type WorkerConfig } from './worker-configs';
 
 /**
@@ -148,8 +149,8 @@ describe('policy secrets match the reader that serves them', () => {
     if (canonical !== null) canonicalOf.set(workload, canonical);
   }
 
-  const policies = shippedPolicyDocuments()
-    .map(({ file, document }) => ({ file, policy: PolicySchema.parse(document) }))
+  const policies = Object.entries(parsePolicySources(shippedPolicySources()))
+    .map(([file, document]) => ({ file, policy: PolicySchema.parse(document) }))
     .filter(({ policy }) => policy.identity.kind === 'worker-binding');
 
   it('reads at least one reader, so a parse change cannot make the check vacuous', () => {

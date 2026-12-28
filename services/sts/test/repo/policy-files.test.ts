@@ -30,13 +30,7 @@ import {
   type VercelIdentityValidationInput,
   type VercelPolicyIdentity,
 } from '../../src/policy/vercel-identity';
-import {
-  policyFileNames,
-  repoRoot,
-  serviceRoot,
-  shippedPolicyDocuments,
-  shippedPolicySources,
-} from './repo';
+import { policyFileNames, repoRoot, serviceRoot, shippedPolicySources } from './repo';
 import { createProvider, providerFetch, signToken } from '../worker/support';
 import { CLOUD_WORKFLOW_FILES } from '../worker/cloud-workflow-files';
 
@@ -114,6 +108,9 @@ function policyWorkflowFiles(): string[] {
     });
 }
 
+const derivedPlan = (target: string) =>
+  `workload: plan\ndynamic:\n  - grant: cloudflare-deploy\n    scriptTagsFrom: ${target}\n`;
+
 describe('policy files', () => {
   it('lists every file in the policy directory and no other', () => {
     expect(policyFileNames()).toEqual([...POLICY_FILES].sort());
@@ -130,6 +127,97 @@ describe('policy files', () => {
 
   it('matches the compiled policies to the shipped YAML sources', () => {
     expect(compiledPolicies).toEqual(parsePolicySources(shippedPolicySources()));
+  });
+
+  it('derives the bouncer plan script tags from the deploy policy in place', () => {
+    const documents = parsePolicySources(shippedPolicySources());
+    const plan = documents['ci-deploy-bouncer-plan.yaml'] as {
+      dynamic: Array<Record<string, unknown>>;
+    };
+    const deploy = documents['ci-deploy-bouncer.yaml'] as {
+      dynamic: Array<Record<string, unknown>>;
+    };
+    const grant = plan.dynamic[0];
+    if (grant === undefined) throw new Error('missing bouncer plan grant');
+    expect(grant.scriptTags).toEqual(deploy.dynamic[0]?.scriptTags);
+    expect(Object.hasOwn(grant, 'scriptTagsFrom')).toBe(false);
+    expect(Object.keys(grant)).toEqual([
+      'grant',
+      'permissionSet',
+      'permissionGroups',
+      'scriptTags',
+      'allowAllScripts',
+      'ttlSeconds',
+      'maxActive',
+      'maxPerHour',
+      'maxPerRun',
+    ]);
+  });
+
+  it.each([
+    [
+      'missing owner',
+      {
+        'plan.yaml':
+          'workload: plan\ndynamic:\n  - grant: cloudflare-deploy\n    scriptTagsFrom: owner\n',
+      },
+    ],
+    [
+      'mismatched owner workload',
+      {
+        'plan.yaml': derivedPlan('owner'),
+        'owner.yaml': 'workload: other\ndynamic: []\n',
+      },
+    ],
+    [
+      'self-reference',
+      {
+        'plan.yaml': derivedPlan('plan'),
+      },
+    ],
+    [
+      'owner without a unique grant',
+      {
+        'plan.yaml': derivedPlan('owner'),
+        'owner.yaml':
+          'workload: owner\ndynamic:\n  - grant: cloudflare-deploy\n    scriptTags:\n      bouncer: a\n  - grant: cloudflare-deploy\n    scriptTags:\n      bouncer: a\n',
+      },
+    ],
+    [
+      'empty owner tags',
+      {
+        'plan.yaml': derivedPlan('owner'),
+        'owner.yaml':
+          'workload: owner\ndynamic:\n  - grant: cloudflare-deploy\n    scriptTags: {}\n',
+      },
+    ],
+    [
+      'non-string owner tag',
+      {
+        'plan.yaml': derivedPlan('owner'),
+        'owner.yaml':
+          'workload: owner\ndynamic:\n  - grant: cloudflare-deploy\n    scriptTags:\n      bouncer: 123\n',
+      },
+    ],
+    [
+      'combined scriptTags',
+      {
+        'plan.yaml': `${derivedPlan('owner')}    scriptTags:\n      bouncer: a\n`,
+        'owner.yaml':
+          'workload: owner\ndynamic:\n  - grant: cloudflare-deploy\n    scriptTags:\n      bouncer: a\n',
+      },
+    ],
+    [
+      'transitive chain',
+      {
+        'plan.yaml': derivedPlan('middle'),
+        'middle.yaml': `workload: middle\ndynamic:\n  - grant: cloudflare-deploy\n    scriptTagsFrom: owner\n`,
+        'owner.yaml':
+          'workload: owner\ndynamic:\n  - grant: cloudflare-deploy\n    scriptTags:\n      bouncer: a\n',
+      },
+    ],
+  ])('rejects invalid scriptTagsFrom: %s', (_, sources) => {
+    expect(() => parsePolicySources(sources)).toThrow();
   });
 
   it('keeps the identity digest of a policy that requires a protected ref', async () => {
@@ -164,7 +252,7 @@ describe('policy files', () => {
   });
 
   it('names each file after its workload and passes the strict schema and cross-field checks', () => {
-    for (const { file, document } of shippedPolicyDocuments()) {
+    for (const [file, document] of Object.entries(parsePolicySources(shippedPolicySources()))) {
       const parsed = PolicySchema.safeParse(document);
       if (!parsed.success) throw new Error(`${file}: ${z.prettifyError(parsed.error)}`);
       expect(file).toBe(`${parsed.data.workload}.yaml`);
@@ -563,7 +651,7 @@ describe('policy files', () => {
   );
 
   it('declares no NEXT_PUBLIC_* secret name or alias in any shipped policy', () => {
-    for (const { file, document } of shippedPolicyDocuments()) {
+    for (const [file, document] of Object.entries(parsePolicySources(shippedPolicySources()))) {
       const parsed = PolicySchema.safeParse(document);
       if (!parsed.success) throw new Error(`${file}: ${z.prettifyError(parsed.error)}`);
       const offenders = publicSecretNamesInPolicy(parsed.data);
@@ -609,23 +697,23 @@ describe('vercel target registry cross-validation', () => {
         teamId: typeof target.teamId === 'string' ? target.teamId : '',
       }));
 
-    const policies: VercelPolicyIdentity[] = shippedPolicyDocuments().flatMap(
-      ({ file, document }) => {
-        const parsed = PolicySchema.safeParse(document);
-        if (!parsed.success) throw new Error(`${file}: ${z.prettifyError(parsed.error)}`);
-        const identity = parsed.data.identity;
-        return identity.kind === 'vercel-oidc'
-          ? [
-              {
-                file,
-                teamId: identity.teamId,
-                projectId: identity.projectId,
-                projectName: identity.projectName,
-              },
-            ]
-          : [];
-      }
-    );
+    const policies: VercelPolicyIdentity[] = Object.entries(
+      parsePolicySources(shippedPolicySources())
+    ).flatMap(([file, document]) => {
+      const parsed = PolicySchema.safeParse(document);
+      if (!parsed.success) throw new Error(`${file}: ${z.prettifyError(parsed.error)}`);
+      const identity = parsed.data.identity;
+      return identity.kind === 'vercel-oidc'
+        ? [
+            {
+              file,
+              teamId: identity.teamId,
+              projectId: identity.projectId,
+              projectName: identity.projectName,
+            },
+          ]
+        : [];
+    });
 
     const githubDocument = parseYaml(
       readFileSync(join(repoRoot, 'config/env/github.yaml'), 'utf8')

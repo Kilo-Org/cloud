@@ -50,3 +50,89 @@ export function resolveCloudflareCatalogReferences(document, catalog) {
     }
   }
 }
+
+/**
+ * Resolves `scriptTagsFrom: <workload>` on cloudflare-deploy dynamic grants by copying the named
+ * owner workload's `scriptTags` map into the grant, in place. Both the Node compiler and the Worker
+ * policy parser call this so derived tags always match the owner's tags in compiled output.
+ */
+export function resolveCloudflareDerivedScriptTags(documents) {
+  if (typeof documents !== 'object' || documents === null || Array.isArray(documents)) return;
+  const workloadByFile = new Map();
+  const knownWorkloads = new Set();
+  const grantsByWorkload = new Map();
+  const grants = [];
+  for (const [file, document] of Object.entries(documents)) {
+    if (typeof document !== 'object' || document === null || Array.isArray(document)) continue;
+    const workload = Reflect.get(document, 'workload');
+    if (typeof workload !== 'string') continue;
+    workloadByFile.set(file, workload);
+    knownWorkloads.add(workload);
+    const dynamic = Reflect.get(document, 'dynamic');
+    if (!Array.isArray(dynamic)) continue;
+    for (const entry of dynamic) {
+      if (typeof entry !== 'object' || entry === null || Array.isArray(entry)) continue;
+      if (Reflect.get(entry, 'grant') !== 'cloudflare-deploy') continue;
+      grants.push({ file, workload, entry });
+      const existing = grantsByWorkload.get(workload);
+      if (existing === undefined) grantsByWorkload.set(workload, [entry]);
+      else existing.push(entry);
+    }
+  }
+  const derivedSources = new Set();
+  for (const { workload, entry } of grants) {
+    if (Object.hasOwn(entry, 'scriptTagsFrom')) derivedSources.add(workload);
+  }
+  for (const { file, workload, entry } of grants) {
+    if (!Object.hasOwn(entry, 'scriptTagsFrom')) continue;
+    const source = Reflect.get(entry, 'scriptTagsFrom');
+    if (typeof source !== 'string' || source.length === 0) {
+      throw new Error(`${file}: scriptTagsFrom must name a workload`);
+    }
+    if (source === workload) {
+      throw new Error(`${file}: scriptTagsFrom must not reference its own workload ${source}`);
+    }
+    if (Reflect.get(entry, 'scriptTags') !== undefined) {
+      throw new Error(`${file}: scriptTagsFrom cannot be combined with scriptTags`);
+    }
+    const ownerFile = `${source}.yaml`;
+    if (workloadByFile.has(ownerFile) && workloadByFile.get(ownerFile) !== source) {
+      throw new Error(
+        `${file}: scriptTagsFrom references ${source}, whose policy file declares workload ${workloadByFile.get(ownerFile)}`
+      );
+    }
+    const ownerGrants = grantsByWorkload.get(source);
+    if (ownerGrants === undefined && !knownWorkloads.has(source)) {
+      throw new Error(`${file}: scriptTagsFrom references missing owner workload ${source}`);
+    }
+    if (ownerGrants === undefined || ownerGrants.length !== 1) {
+      throw new Error(
+        `${file}: scriptTagsFrom owner ${source} must declare exactly one cloudflare-deploy grant`
+      );
+    }
+    if (derivedSources.has(source)) {
+      throw new Error(`${file}: scriptTagsFrom cannot chain through derived workload ${source}`);
+    }
+    const ownerTags = Reflect.get(ownerGrants[0], 'scriptTags');
+    if (
+      typeof ownerTags !== 'object' ||
+      ownerTags === null ||
+      Array.isArray(ownerTags) ||
+      Object.keys(ownerTags).length === 0 ||
+      !Object.entries(ownerTags).every(
+        ([script, tag]) => script.length > 0 && typeof tag === 'string' && tag.length > 0
+      )
+    ) {
+      throw new Error(`${file}: scriptTagsFrom owner ${source} has no valid scriptTags`);
+    }
+    const resolved = {};
+    for (const [script, tag] of Object.entries(ownerTags)) resolved[script] = tag;
+    const rebuilt = {};
+    for (const key of Object.keys(entry)) {
+      if (key === 'scriptTagsFrom') rebuilt.scriptTags = resolved;
+      else rebuilt[key] = entry[key];
+    }
+    for (const key of Object.keys(entry)) delete entry[key];
+    Object.assign(entry, rebuilt);
+  }
+}

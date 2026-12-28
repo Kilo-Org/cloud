@@ -1633,7 +1633,17 @@
       "defaultDescription": "Користи ги посветените пресметковни ресурси за преглед",
       "emptyTitle": "Нема достапни распределби на пресметковни ресурси",
       "emptyDescription": "Оваа организација нема достапни распределби на пресметковни ресурси за прегледи на код. Прегледите на код ги користат посветените пресметковни ресурси на Kilo за преглед.",
-      "notOffered": "Оваа распределба на пресметковни ресурси веќе не се нуди."
+      "notOffered": "Оваа распределба на пресметковни ресурси веќе не се нуди.",
+      "allocationLabels": {
+        "cloudflareContainersStandard3": "Cloudflare Контејнери · 2 виртуелни процесори / 8 GiB",
+        "cloudflareContainersStandard4": "Cloudflare Контејнери · 4 виртуелни процесори / 12 GiB",
+        "awsEc2FourGb": "AWS EC2 · 2 виртуелни процесори · 4 GiB",
+        "awsEc2EightGb": "AWS EC2 · 2 виртуелни процесори · 8 GiB",
+        "awsEc2EightGbFourVcpu": "AWS EC2 · 4 виртуелни процесори · 8 GiB",
+        "awsEc2SixteenGb": "AWS EC2 · 4 виртуелни процесори · 16 GiB",
+        "vercelSmall": "Vercel · Мала",
+        "vercelMedium": "Vercel · Средна"
+      }
     }
   },
   "securityAgent": {

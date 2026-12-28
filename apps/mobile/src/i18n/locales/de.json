@@ -1071,7 +1071,17 @@
       "defaultDescription": "Dediziertes Review-Compute verwenden",
       "emptyTitle": "Keine Compute-Zuteilungen verfügbar",
       "emptyDescription": "Diese Organisation hat keine Compute-Zuteilungen für Code-Reviews. Code-Reviews verwenden das dedizierte Kilo-Review-Compute.",
-      "notOffered": "Diese Compute-Zuteilung wird nicht mehr angeboten."
+      "notOffered": "Diese Compute-Zuteilung wird nicht mehr angeboten.",
+      "allocationLabels": {
+        "cloudflareContainersStandard3": "Cloudflare-Container mit 2 vCPU / 8 GiB",
+        "cloudflareContainersStandard4": "Cloudflare-Container mit 4 vCPU / 12 GiB",
+        "awsEc2FourGb": "AWS EC2 mit 2 vCPU und 4 GiB",
+        "awsEc2EightGb": "AWS EC2 mit 2 vCPU und 8 GiB",
+        "awsEc2EightGbFourVcpu": "AWS EC2 mit 4 vCPU und 8 GiB",
+        "awsEc2SixteenGb": "AWS EC2 mit 4 vCPU und 16 GiB",
+        "vercelSmall": "Vercel · Klein",
+        "vercelMedium": "Vercel · Mittel"
+      }
     }
   },
   "securityAgent": {

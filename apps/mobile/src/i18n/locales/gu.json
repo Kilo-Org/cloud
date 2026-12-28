@@ -1633,7 +1633,17 @@
       "defaultDescription": "સમીક્ષા માટેના સમર્પિત કમ્પ્યુટનો ઉપયોગ કરો",
       "emptyTitle": "કોઈ કમ્પ્યુટ ફાળવણી ઉપલબ્ધ નથી",
       "emptyDescription": "આ સંસ્થા પાસે કોડ સમીક્ષા માટે કોઈ કમ્પ્યુટ ફાળવણી ઉપલબ્ધ નથી. કોડ સમીક્ષા માટે સમર્પિત Kilo સમીક્ષા કમ્પ્યુટનો ઉપયોગ થાય છે.",
-      "notOffered": "આ કમ્પ્યુટ ફાળવણી હવે ઑફર કરવામાં આવતી નથી."
+      "notOffered": "આ કમ્પ્યુટ ફાળવણી હવે ઑફર કરવામાં આવતી નથી.",
+      "allocationLabels": {
+        "cloudflareContainersStandard3": "Cloudflare કન્ટેનર્સ · ૨ vCPU / ૮ GiB",
+        "cloudflareContainersStandard4": "Cloudflare કન્ટેનર્સ · ૪ vCPU / ૧૨ GiB",
+        "awsEc2FourGb": "AWS EC2 · ૨ vCPU · ૪ GiB",
+        "awsEc2EightGb": "AWS EC2 · ૨ vCPU · ૮ GiB",
+        "awsEc2EightGbFourVcpu": "AWS EC2 · ૪ vCPU · ૮ GiB",
+        "awsEc2SixteenGb": "AWS EC2 · ૪ vCPU · ૧૬ GiB",
+        "vercelSmall": "Vercel · નાનું",
+        "vercelMedium": "Vercel · મધ્યમ"
+      }
     }
   },
   "securityAgent": {

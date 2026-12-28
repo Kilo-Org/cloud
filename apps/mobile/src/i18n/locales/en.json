@@ -1393,7 +1393,17 @@
       "defaultDescription": "Use the dedicated review compute",
       "emptyTitle": "No compute allocations available",
       "emptyDescription": "This organization has no compute allocations available for code reviews. Code reviews use the dedicated Kilo review compute.",
-      "notOffered": "This compute allocation is no longer offered."
+      "notOffered": "This compute allocation is no longer offered.",
+      "allocationLabels": {
+        "cloudflareContainersStandard3": "Cloudflare Containers · 2 vCPU / 8 GiB",
+        "cloudflareContainersStandard4": "Cloudflare Containers · 4 vCPU / 12 GiB",
+        "awsEc2FourGb": "AWS EC2 · 2 vCPU · 4 GiB",
+        "awsEc2EightGb": "AWS EC2 · 2 vCPU · 8 GiB",
+        "awsEc2EightGbFourVcpu": "AWS EC2 · 4 vCPU · 8 GiB",
+        "awsEc2SixteenGb": "AWS EC2 · 4 vCPU · 16 GiB",
+        "vercelSmall": "Vercel · Small",
+        "vercelMedium": "Vercel · Medium"
+      }
     },
     "instructions": {
       "title": "Custom instructions",

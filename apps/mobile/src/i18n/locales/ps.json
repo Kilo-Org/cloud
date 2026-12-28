@@ -1633,7 +1633,17 @@
       "defaultDescription": "د بیاکتنې ځانګړی کمپیوټ وکاروئ",
       "emptyTitle": "د کمپیوټ هېڅ تخصیص شتون نلري",
       "emptyDescription": "دې سازمان د کوډ بیاکتنو لپاره د کمپیوټ هېڅ تخصیص نه لري. د کوډ بیاکتنې د Kilo ځانګړی بیاکتنې کمپیوټ کاروي.",
-      "notOffered": "دا د کمپیوټ تخصیص نور نه وړاندې کېږي."
+      "notOffered": "دا د کمپیوټ تخصیص نور نه وړاندې کېږي.",
+      "allocationLabels": {
+        "cloudflareContainersStandard3": "Cloudflare کانټېنرونه · ۲ vCPU / ۸ GiB",
+        "cloudflareContainersStandard4": "Cloudflare کانټېنرونه · ۴ vCPU / ۱۲ GiB",
+        "awsEc2FourGb": "AWS EC2 · ۲ vCPU · ۴ GiB",
+        "awsEc2EightGb": "AWS EC2 · ۲ vCPU · ۸ GiB",
+        "awsEc2EightGbFourVcpu": "AWS EC2 · ۴ vCPU · ۸ GiB",
+        "awsEc2SixteenGb": "AWS EC2 · ۴ vCPU · ۱۶ GiB",
+        "vercelSmall": "Vercel · کوچنی",
+        "vercelMedium": "Vercel · منځنی"
+      }
     }
   },
   "securityAgent": {

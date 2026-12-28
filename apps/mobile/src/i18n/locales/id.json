@@ -1067,7 +1067,17 @@
       "defaultDescription": "Gunakan komputasi tinjauan khusus",
       "emptyTitle": "Tidak ada alokasi komputasi yang tersedia",
       "emptyDescription": "Organisasi ini tidak memiliki alokasi komputasi yang tersedia untuk tinjauan kode. Tinjauan kode menggunakan komputasi tinjauan Kilo khusus.",
-      "notOffered": "Alokasi komputasi ini tidak lagi ditawarkan."
+      "notOffered": "Alokasi komputasi ini tidak lagi ditawarkan.",
+      "allocationLabels": {
+        "cloudflareContainersStandard3": "Kontainer Cloudflare dengan 2 vCPU / 8 GiB",
+        "cloudflareContainersStandard4": "Kontainer Cloudflare dengan 4 vCPU / 12 GiB",
+        "awsEc2FourGb": "AWS EC2 dengan 2 vCPU · 4 GiB",
+        "awsEc2EightGb": "AWS EC2 dengan 2 vCPU · 8 GiB",
+        "awsEc2EightGbFourVcpu": "AWS EC2 dengan 4 vCPU · 8 GiB",
+        "awsEc2SixteenGb": "AWS EC2 dengan 4 vCPU · 16 GiB",
+        "vercelSmall": "Vercel · Kecil",
+        "vercelMedium": "Vercel · Sedang"
+      }
     }
   },
   "securityAgent": {

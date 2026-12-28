@@ -1633,7 +1633,17 @@
       "defaultDescription": "സമർപ്പിത അവലോകന കംപ്യൂട്ട് ഉപയോഗിക്കുക",
       "emptyTitle": "കംപ്യൂട്ട് അലോക്കേഷനുകൾ ലഭ്യമല്ല",
       "emptyDescription": "ഈ ഓർഗനൈസേഷനിൽ കോഡ് അവലോകനങ്ങൾക്കായി കംപ്യൂട്ട് അലോക്കേഷനുകൾ ലഭ്യമല്ല. കോഡ് അവലോകനങ്ങൾ സമർപ്പിത Kilo അവലോകന കംപ്യൂട്ട് ഉപയോഗിക്കുന്നു.",
-      "notOffered": "ഈ കംപ്യൂട്ട് അലോക്കേഷൻ ഇനി വാഗ്ദാനം ചെയ്യുന്നില്ല."
+      "notOffered": "ഈ കംപ്യൂട്ട് അലോക്കേഷൻ ഇനി വാഗ്ദാനം ചെയ്യുന്നില്ല.",
+      "allocationLabels": {
+        "cloudflareContainersStandard3": "Cloudflare കണ്ടെയ്നറുകൾ · 2 വെർച്വൽ CPU / 8 GiB",
+        "cloudflareContainersStandard4": "Cloudflare കണ്ടെയ്നറുകൾ · 4 വെർച്വൽ CPU / 12 GiB",
+        "awsEc2FourGb": "AWS EC2 · 2 വെർച്വൽ CPU · 4 GiB",
+        "awsEc2EightGb": "AWS EC2 · 2 വെർച്വൽ CPU · 8 GiB",
+        "awsEc2EightGbFourVcpu": "AWS EC2 · 4 വെർച്വൽ CPU · 8 GiB",
+        "awsEc2SixteenGb": "AWS EC2 · 4 വെർച്വൽ CPU · 16 GiB",
+        "vercelSmall": "Vercel · ചെറുത്",
+        "vercelMedium": "Vercel · ഇടത്തരം"
+      }
     }
   },
   "securityAgent": {

@@ -1663,7 +1663,17 @@
       "defaultDescription": "Koristi namenske računarske resurse za pregled",
       "emptyTitle": "Nema dostupnih alokacija računarskih resursa",
       "emptyDescription": "Ova organizacija nema dostupne alokacije računarskih resursa za pregled koda. Pregledi koda koriste namenske Kilo računarske resurse za pregled.",
-      "notOffered": "Ova alokacija računarskih resursa se više ne nudi."
+      "notOffered": "Ova alokacija računarskih resursa se više ne nudi.",
+      "allocationLabels": {
+        "cloudflareContainersStandard3": "Cloudflare kontejneri · 2 vCPU / 8 GiB memorije",
+        "cloudflareContainersStandard4": "Cloudflare kontejneri · 4 vCPU / 12 GiB memorije",
+        "awsEc2FourGb": "AWS EC2 · 2 vCPU · 4 GiB memorije",
+        "awsEc2EightGb": "AWS EC2 · 2 vCPU · 8 GiB memorije",
+        "awsEc2EightGbFourVcpu": "AWS EC2 · 4 vCPU · 8 GiB memorije",
+        "awsEc2SixteenGb": "AWS EC2 · 4 vCPU · 16 GiB memorije",
+        "vercelSmall": "Vercel · Mali",
+        "vercelMedium": "Vercel · Srednji"
+      }
     }
   },
   "securityAgent": {

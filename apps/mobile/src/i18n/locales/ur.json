@@ -1633,7 +1633,17 @@
       "defaultDescription": "مخصوص جائزہ کمپیوٹ استعمال کریں",
       "emptyTitle": "کمپیوٹ کے کوئی ایلوکیشن دستیاب نہیں ہیں",
       "emptyDescription": "اس تنظیم کے پاس کوڈ جائزوں کے لیے کمپیوٹ کے کوئی ایلوکیشن دستیاب نہیں ہیں۔ کوڈ جائزے مخصوص Kilo جائزہ کمپیوٹ استعمال کرتے ہیں۔",
-      "notOffered": "یہ کمپیوٹ ایلوکیشن اب فراہم نہیں کیا جاتا۔"
+      "notOffered": "یہ کمپیوٹ ایلوکیشن اب فراہم نہیں کیا جاتا۔",
+      "allocationLabels": {
+        "cloudflareContainersStandard3": "Cloudflare کنٹینرز · 2 vCPU / 8 GiB",
+        "cloudflareContainersStandard4": "Cloudflare کنٹینرز · 4 vCPU / 12 GiB",
+        "awsEc2FourGb": "اے ڈبلیو ایس EC2 · 2 vCPU · 4 GiB",
+        "awsEc2EightGb": "اے ڈبلیو ایس EC2 · 2 vCPU · 8 GiB",
+        "awsEc2EightGbFourVcpu": "اے ڈبلیو ایس EC2 · 4 vCPU · 8 GiB",
+        "awsEc2SixteenGb": "اے ڈبلیو ایس EC2 · 4 vCPU · 16 GiB",
+        "vercelSmall": "Vercel · چھوٹا",
+        "vercelMedium": "Vercel · درمیانہ"
+      }
     }
   },
   "securityAgent": {

@@ -1079,7 +1079,17 @@
       "defaultDescription": "Использовать выделенные вычислительные ресурсы для проверок",
       "emptyTitle": "Нет доступных вычислительных ресурсов",
       "emptyDescription": "В этой организации нет доступных вычислительных ресурсов для проверок кода. Для проверок кода используются выделенные вычислительные ресурсы Kilo.",
-      "notOffered": "Эти вычислительные ресурсы больше не предлагаются."
+      "notOffered": "Эти вычислительные ресурсы больше не предлагаются.",
+      "allocationLabels": {
+        "cloudflareContainersStandard3": "Cloudflare Containers · 2 vCPU / 8 ГиБ",
+        "cloudflareContainersStandard4": "Cloudflare Containers · 4 vCPU / 12 ГиБ",
+        "awsEc2FourGb": "AWS EC2 · 2 vCPU · 4 ГиБ",
+        "awsEc2EightGb": "AWS EC2 · 2 vCPU · 8 ГиБ",
+        "awsEc2EightGbFourVcpu": "AWS EC2 · 4 vCPU · 8 ГиБ",
+        "awsEc2SixteenGb": "AWS EC2 · 4 vCPU · 16 ГиБ",
+        "vercelSmall": "Vercel · Малый",
+        "vercelMedium": "Vercel · Средний"
+      }
     }
   },
   "securityAgent": {

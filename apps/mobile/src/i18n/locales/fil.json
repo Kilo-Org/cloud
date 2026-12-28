@@ -1633,7 +1633,17 @@
       "defaultDescription": "Gamitin ang nakalaang compute para sa pagsusuri",
       "emptyTitle": "Walang magagamit na compute allocation",
       "emptyDescription": "Walang magagamit na compute allocation ang organisasyong ito para sa mga pagsusuri ng code. Gumagamit ang mga pagsusuri ng code ng nakalaang compute ng Kilo para sa pagsusuri.",
-      "notOffered": "Hindi na inaalok ang compute allocation na ito."
+      "notOffered": "Hindi na inaalok ang compute allocation na ito.",
+      "allocationLabels": {
+        "cloudflareContainersStandard3": "Mga Container ng Cloudflare · 2 vCPU / 8 GiB",
+        "cloudflareContainersStandard4": "Mga Container ng Cloudflare · 4 vCPU / 12 GiB",
+        "awsEc2FourGb": "AWS EC2 · 2 vCPU · 4 GiB na RAM",
+        "awsEc2EightGb": "AWS EC2 · 2 vCPU · 8 GiB na RAM",
+        "awsEc2EightGbFourVcpu": "AWS EC2 · 4 vCPU · 8 GiB na RAM",
+        "awsEc2SixteenGb": "AWS EC2 · 4 vCPU · 16 GiB na RAM",
+        "vercelSmall": "Vercel · Maliit",
+        "vercelMedium": "Vercel · Katamtaman"
+      }
     }
   },
   "securityAgent": {

@@ -1633,7 +1633,17 @@
       "defaultDescription": "Ampiasao ny kajy fanamarinana natokana",
       "emptyTitle": "Tsy misy fizarana kajy azo ampiasaina",
       "emptyDescription": "Tsy manana fizarana kajy azo ampiasaina amin'ny fanamarinana kaody ity fikambanana ity. Mampiasa ny kajy fanamarinana Kilo natokana ny fanamarinana kaody.",
-      "notOffered": "Tsy atolotra intsony ity fizarana kajy ity."
+      "notOffered": "Tsy atolotra intsony ity fizarana kajy ity.",
+      "allocationLabels": {
+        "cloudflareContainersStandard3": "Cloudflare Kaontenera · 2 CPU virtoaly / 8 GiB",
+        "cloudflareContainersStandard4": "Cloudflare Kaontenera · 4 CPU virtoaly / 12 GiB",
+        "awsEc2FourGb": "AWS EC2 · 2 CPU virtoaly · 4 GiB",
+        "awsEc2EightGb": "AWS EC2 · 2 CPU virtoaly · 8 GiB",
+        "awsEc2EightGbFourVcpu": "AWS EC2 · 4 CPU virtoaly · 8 GiB",
+        "awsEc2SixteenGb": "AWS EC2 · 4 CPU virtoaly · 16 GiB",
+        "vercelSmall": "Vercel · Kely",
+        "vercelMedium": "Vercel · Antonony"
+      }
     }
   },
   "securityAgent": {

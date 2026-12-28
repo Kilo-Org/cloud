@@ -8,7 +8,7 @@ import {
   ComputeAllocationScreen,
 } from '@/components/code-reviewer/compute-allocation-screen';
 
-const STATES = ['loading', 'empty', 'error', 'happy'] as const;
+const STATES = ['loading', 'empty', 'error', 'error-no-retry', 'happy'] as const;
 type FixtureState = (typeof STATES)[number];
 
 function fixtureChoices(t: TFunction): readonly ComputeAllocationChoice[] {
@@ -30,13 +30,19 @@ function ComputeAllocationFixture({ state }: Readonly<{ state?: string }>) {
   const { t } = useTranslation();
   const active = normalizeState(state);
   const happy = active === 'happy';
+  let error: { variant: 'server'; onRetry?: () => void } | null = null;
+  if (active === 'error') {
+    error = { variant: 'server', onRetry: () => undefined };
+  } else if (active === 'error-no-retry') {
+    error = { variant: 'server' };
+  }
   return (
     <ComputeAllocationScreen
       title={t('codeReviewer.compute.title')}
       choices={happy ? fixtureChoices(t) : []}
       selected={happy ? 'aws-ec2-4g' : null}
       loading={active === 'loading'}
-      error={active === 'error' ? { variant: 'server', onRetry: () => undefined } : null}
+      error={error}
       onSelect={() => Promise.resolve()}
     />
   );

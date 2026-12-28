@@ -1633,7 +1633,17 @@
       "defaultDescription": "A kódellenőrzéshez fenntartott számítási kapacitás használata",
       "emptyTitle": "Nincsenek elérhető számítási allokációk",
       "emptyDescription": "Ennek a szervezetnek nincs elérhető számítási allokációja a kódellenőrzésekhez. A kódellenőrzések a Kilo dedikált ellenőrzési számítási kapacitását használják.",
-      "notOffered": "Ez a számítási allokáció már nem érhető el."
+      "notOffered": "Ez a számítási allokáció már nem érhető el.",
+      "allocationLabels": {
+        "cloudflareContainersStandard3": "Cloudflare-konténerek · 2 db vCPU / 8 GiB",
+        "cloudflareContainersStandard4": "Cloudflare-konténerek · 4 db vCPU / 12 GiB",
+        "awsEc2FourGb": "AWS EC2 · 2 db vCPU · 4 GiB",
+        "awsEc2EightGb": "AWS EC2 · 2 db vCPU · 8 GiB",
+        "awsEc2EightGbFourVcpu": "AWS EC2 · 4 db vCPU · 8 GiB",
+        "awsEc2SixteenGb": "AWS EC2 · 4 db vCPU · 16 GiB",
+        "vercelSmall": "Vercel · Kis",
+        "vercelMedium": "Vercel · Közepes"
+      }
     }
   },
   "securityAgent": {

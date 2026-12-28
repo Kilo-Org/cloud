@@ -1071,7 +1071,17 @@
       "defaultDescription": "Özel inceleme işlem gücünü kullan",
       "emptyTitle": "Kullanılabilir işlem gücü tahsisi yok",
       "emptyDescription": "Bu kuruluşun kod incelemeleri için kullanılabilir işlem gücü tahsisi yok. Kod incelemeleri özel Kilo inceleme işlem gücünü kullanır.",
-      "notOffered": "Bu işlem gücü tahsisi artık sunulmuyor."
+      "notOffered": "Bu işlem gücü tahsisi artık sunulmuyor.",
+      "allocationLabels": {
+        "cloudflareContainersStandard3": "Cloudflare Konteynerleri · 2 vCPU / 8 GiB bellek",
+        "cloudflareContainersStandard4": "Cloudflare Konteynerleri · 4 vCPU / 12 GiB bellek",
+        "awsEc2FourGb": "AWS EC2 · 2 vCPU · 4 GiB bellek",
+        "awsEc2EightGb": "AWS EC2 · 2 vCPU · 8 GiB bellek",
+        "awsEc2EightGbFourVcpu": "AWS EC2 · 4 vCPU · 8 GiB bellek",
+        "awsEc2SixteenGb": "AWS EC2 · 4 vCPU · 16 GiB bellek",
+        "vercelSmall": "Vercel · Küçük",
+        "vercelMedium": "Vercel · Orta"
+      }
     }
   },
   "securityAgent": {

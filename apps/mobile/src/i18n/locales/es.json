@@ -1075,7 +1075,17 @@
       "defaultDescription": "Usar el cómputo de revisión dedicado",
       "emptyTitle": "No hay asignaciones de cómputo disponibles",
       "emptyDescription": "Esta organización no tiene asignaciones de cómputo disponibles para revisiones de código. Las revisiones de código usan el cómputo de revisión dedicado de Kilo.",
-      "notOffered": "Esta asignación de cómputo ya no se ofrece."
+      "notOffered": "Esta asignación de cómputo ya no se ofrece.",
+      "allocationLabels": {
+        "cloudflareContainersStandard3": "Cloudflare Containers · 2 vCPU / 8 GiB de RAM",
+        "cloudflareContainersStandard4": "Cloudflare Containers · 4 vCPU / 12 GiB de RAM",
+        "awsEc2FourGb": "AWS EC2 · 2 vCPU · 4 GiB de RAM",
+        "awsEc2EightGb": "AWS EC2 · 2 vCPU · 8 GiB de RAM",
+        "awsEc2EightGbFourVcpu": "AWS EC2 · 4 vCPU · 8 GiB de RAM",
+        "awsEc2SixteenGb": "AWS EC2 · 4 vCPU · 16 GiB de RAM",
+        "vercelSmall": "Vercel · Pequeño",
+        "vercelMedium": "Vercel · Mediano"
+      }
     }
   },
   "securityAgent": {

@@ -1633,7 +1633,17 @@
       "defaultDescription": "Зориулалтын шалгалтын тооцооллыг ашиглана",
       "emptyTitle": "Тооцооллын хуваарилалт байхгүй байна",
       "emptyDescription": "Энэ байгууллагад кодын шалгалтад зориулсан тооцооллын хуваарилалт байхгүй байна. Кодын шалгалт нь зориулалтын Kilo шалгалтын тооцоололыг ашигладаг.",
-      "notOffered": "Энэ тооцооллын хуваарилалтыг цаашид санал болгохгүй."
+      "notOffered": "Энэ тооцооллын хуваарилалтыг цаашид санал болгохгүй.",
+      "allocationLabels": {
+        "cloudflareContainersStandard3": "Cloudflare Контейнерууд · 2 vCPU / 8 GiB",
+        "cloudflareContainersStandard4": "Cloudflare Контейнерууд · 4 vCPU / 12 GiB",
+        "awsEc2FourGb": "AWS EC2 инстанс · 2 vCPU · 4 GiB",
+        "awsEc2EightGb": "AWS EC2 инстанс · 2 vCPU · 8 GiB",
+        "awsEc2EightGbFourVcpu": "AWS EC2 инстанс · 4 vCPU · 8 GiB",
+        "awsEc2SixteenGb": "AWS EC2 инстанс · 4 vCPU · 16 GiB",
+        "vercelSmall": "Vercel · Жижиг",
+        "vercelMedium": "Vercel · Дунд"
+      }
     }
   },
   "securityAgent": {

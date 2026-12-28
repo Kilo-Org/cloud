@@ -1067,7 +1067,17 @@
       "defaultDescription": "使用專用的審查運算",
       "emptyTitle": "沒有可用的運算配置",
       "emptyDescription": "此組織沒有可用於程式碼審查的運算配置。程式碼審查會使用專用的 Kilo 審查運算。",
-      "notOffered": "此運算配置已不再提供。"
+      "notOffered": "此運算配置已不再提供。",
+      "allocationLabels": {
+        "cloudflareContainersStandard3": "Cloudflare 容器 · 2 vCPU / 8 GiB 記憶體",
+        "cloudflareContainersStandard4": "Cloudflare 容器 · 4 vCPU / 12 GiB 記憶體",
+        "awsEc2FourGb": "AWS EC2 · 2 vCPU · 4 GiB 記憶體",
+        "awsEc2EightGb": "AWS EC2 · 2 vCPU · 8 GiB 記憶體",
+        "awsEc2EightGbFourVcpu": "AWS EC2 · 4 vCPU · 8 GiB 記憶體",
+        "awsEc2SixteenGb": "AWS EC2 · 4 vCPU · 16 GiB 記憶體",
+        "vercelSmall": "Vercel · 小型",
+        "vercelMedium": "Vercel · 中型"
+      }
     }
   },
   "securityAgent": {

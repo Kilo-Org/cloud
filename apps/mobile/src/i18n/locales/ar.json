@@ -1087,7 +1087,17 @@
       "defaultDescription": "استخدام موارد الحوسبة المخصصة للمراجعة",
       "emptyTitle": "لا توجد تخصيصات حوسبة متاحة",
       "emptyDescription": "لا تملك هذه المؤسسة أي تخصيصات حوسبة متاحة لمراجعات الشيفرة. تستخدم مراجعات الشيفرة موارد الحوسبة المخصصة للمراجعة من Kilo.",
-      "notOffered": "لم يعد تخصيص الحوسبة هذا متاحًا."
+      "notOffered": "لم يعد تخصيص الحوسبة هذا متاحًا.",
+      "allocationLabels": {
+        "cloudflareContainersStandard3": "حاويات Cloudflare · 2 vCPU / ذاكرة 8 GiB",
+        "cloudflareContainersStandard4": "حاويات Cloudflare · 4 vCPU / ذاكرة 12 GiB",
+        "awsEc2FourGb": "AWS EC2 · 2 vCPU · ذاكرة 4 GiB",
+        "awsEc2EightGb": "AWS EC2 · 2 vCPU · ذاكرة 8 GiB",
+        "awsEc2EightGbFourVcpu": "AWS EC2 · 4 vCPU · ذاكرة 8 GiB",
+        "awsEc2SixteenGb": "AWS EC2 · 4 vCPU · ذاكرة 16 GiB",
+        "vercelSmall": "Vercel · صغير",
+        "vercelMedium": "Vercel · متوسط"
+      }
     }
   },
   "securityAgent": {

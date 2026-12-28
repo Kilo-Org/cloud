@@ -1633,7 +1633,17 @@
       "defaultDescription": "Përdor llogaritjen e dedikuar për shqyrtimin",
       "emptyTitle": "Nuk ka alokime llogaritjeje të disponueshme",
       "emptyDescription": "Kjo organizatë nuk ka alokime llogaritjeje të disponueshme për shqyrtimet e kodit. Shqyrtimet e kodit përdorin llogaritjen e dedikuar të Kilo për shqyrtimin.",
-      "notOffered": "Ky alokim llogaritjeje nuk ofrohet më."
+      "notOffered": "Ky alokim llogaritjeje nuk ofrohet më.",
+      "allocationLabels": {
+        "cloudflareContainersStandard3": "Kontejnerët e Cloudflare · 2 vCPU / 8 GiB",
+        "cloudflareContainersStandard4": "Kontejnerët e Cloudflare · 4 vCPU / 12 GiB",
+        "awsEc2FourGb": "AWS EC2 · 2 CPU virtuale · 4 GiB",
+        "awsEc2EightGb": "AWS EC2 · 2 CPU virtuale · 8 GiB",
+        "awsEc2EightGbFourVcpu": "AWS EC2 · 4 CPU virtuale · 8 GiB",
+        "awsEc2SixteenGb": "AWS EC2 · 4 CPU virtuale · 16 GiB",
+        "vercelSmall": "Vercel · E vogël",
+        "vercelMedium": "Vercel · E mesme"
+      }
     }
   },
   "securityAgent": {

@@ -1693,7 +1693,17 @@
       "defaultDescription": "Naudoti skirtuosius peržiūros skaičiavimo išteklius",
       "emptyTitle": "Nėra galimų skaičiavimo išteklių paskirstymų",
       "emptyDescription": "Ši organizacija neturi galimų skaičiavimo išteklių paskirstymų kodo peržiūroms. Kodo peržiūros naudoja skirtuosius Kilo peržiūros skaičiavimo išteklius.",
-      "notOffered": "Šis skaičiavimo išteklių paskirstymas nebeteikiamas."
+      "notOffered": "Šis skaičiavimo išteklių paskirstymas nebeteikiamas.",
+      "allocationLabels": {
+        "cloudflareContainersStandard3": "Cloudflare konteineriai · 2 virtualūs procesoriai / 8 GiB",
+        "cloudflareContainersStandard4": "Cloudflare konteineriai · 4 virtualūs procesoriai / 12 GiB",
+        "awsEc2FourGb": "AWS EC2 · 2 virtualūs procesoriai · 4 GiB",
+        "awsEc2EightGb": "AWS EC2 · 2 virtualūs procesoriai · 8 GiB",
+        "awsEc2EightGbFourVcpu": "AWS EC2 · 4 virtualūs procesoriai · 8 GiB",
+        "awsEc2SixteenGb": "AWS EC2 · 4 virtualūs procesoriai · 16 GiB",
+        "vercelSmall": "Vercel · Mažas",
+        "vercelMedium": "Vercel · Vidutinis"
+      }
     }
   },
   "securityAgent": {

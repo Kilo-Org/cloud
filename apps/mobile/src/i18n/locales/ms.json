@@ -1607,7 +1607,17 @@
       "defaultDescription": "Gunakan pengiraan semakan khusus",
       "emptyTitle": "Tiada peruntukan pengiraan tersedia",
       "emptyDescription": "Organisasi ini tidak mempunyai peruntukan pengiraan yang tersedia untuk semakan kod. Semakan kod menggunakan pengiraan semakan Kilo khusus.",
-      "notOffered": "Peruntukan pengiraan ini tidak lagi ditawarkan."
+      "notOffered": "Peruntukan pengiraan ini tidak lagi ditawarkan.",
+      "allocationLabels": {
+        "cloudflareContainersStandard3": "Cloudflare Containers dengan 2 vCPU / 8 GiB",
+        "cloudflareContainersStandard4": "Cloudflare Containers dengan 4 vCPU / 12 GiB",
+        "awsEc2FourGb": "AWS EC2 dengan 2 vCPU dan 4 GiB",
+        "awsEc2EightGb": "AWS EC2 dengan 2 vCPU dan 8 GiB",
+        "awsEc2EightGbFourVcpu": "AWS EC2 dengan 4 vCPU dan 8 GiB",
+        "awsEc2SixteenGb": "AWS EC2 dengan 4 vCPU dan 16 GiB",
+        "vercelSmall": "Vercel · Kecil",
+        "vercelMedium": "Vercel · Sederhana"
+      }
     }
   },
   "securityAgent": {

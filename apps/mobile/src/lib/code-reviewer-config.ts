@@ -11,6 +11,7 @@ import {
 } from '@kilocode/app-shared/code-review';
 import { type inferRouterOutputs, type MobileRouter } from '@kilocode/trpc/mobile';
 
+import { i18n } from '@/i18n';
 import { parseOrganizationScope } from '@/lib/cloud-agent-scope';
 import { parseParam } from '@/lib/route-params';
 
@@ -126,68 +127,29 @@ export type ReviewerComputeOption = {
   unavailableReason?: string;
 };
 
-const REVIEWER_COMPUTE_DESTINATIONS = new Map<
-  string,
-  { allocation: ReviewerSandboxAllocation; label: string }
->([
-  [
-    'cloudflare-containers:standard-3',
-    {
-      allocation: 'cloudflare-containers-standard-3',
-      label: 'Cloudflare Containers · 2 vCPU / 8 GiB',
-    },
-  ],
-  [
-    'cloudflare-containers:standard-4',
-    {
-      allocation: 'cloudflare-containers-standard-4',
-      label: 'Cloudflare Containers · 4 vCPU / 12 GiB',
-    },
-  ],
-  [
-    'aws-ec2:c7i.large',
-    {
-      allocation: 'aws-ec2-4g',
-      label: 'AWS EC2 · 2 vCPU · 4 GiB',
-    },
-  ],
-  [
-    'aws-ec2:m7i.large',
-    {
-      allocation: 'aws-ec2-8g',
-      label: 'AWS EC2 · 2 vCPU · 8 GiB',
-    },
-  ],
-  [
-    'aws-ec2:c7i.xlarge',
-    {
-      allocation: 'aws-ec2-8g-4vcpu',
-      label: 'AWS EC2 · 4 vCPU · 8 GiB',
-    },
-  ],
-  [
-    'aws-ec2:m7i.xlarge',
-    {
-      allocation: 'aws-ec2-16g',
-      label: 'AWS EC2 · 4 vCPU · 16 GiB',
-    },
-  ],
+const REVIEWER_COMPUTE_DESTINATIONS = new Map<string, ReviewerSandboxAllocation>([
+  ['aws-ec2:c7i.large', 'aws-ec2-4g'],
+  ['aws-ec2:m7i.large', 'aws-ec2-8g'],
+  ['aws-ec2:c7i.xlarge', 'aws-ec2-8g-4vcpu'],
+  ['aws-ec2:m7i.xlarge', 'aws-ec2-16g'],
 ]);
 
-const REVIEWER_COMPUTE_LABELS = {
-  'cloudflare-containers-standard-3': 'Cloudflare Containers · 2 vCPU / 8 GiB',
-  'cloudflare-containers-standard-4': 'Cloudflare Containers · 4 vCPU / 12 GiB',
-  'aws-ec2-4g': 'AWS EC2 · 2 vCPU · 4 GiB',
-  'aws-ec2-8g': 'AWS EC2 · 2 vCPU · 8 GiB',
-  'aws-ec2-8g-4vcpu': 'AWS EC2 · 4 vCPU · 8 GiB',
-  'aws-ec2-16g': 'AWS EC2 · 4 vCPU · 16 GiB',
-  'vercel-small': 'Vercel · Small',
-  'vercel-large': 'Vercel · Medium',
+const REVIEWER_COMPUTE_LABEL_KEYS = {
+  'cloudflare-containers-standard-3':
+    'codeReviewer.compute.allocationLabels.cloudflareContainersStandard3',
+  'cloudflare-containers-standard-4':
+    'codeReviewer.compute.allocationLabels.cloudflareContainersStandard4',
+  'aws-ec2-4g': 'codeReviewer.compute.allocationLabels.awsEc2FourGb',
+  'aws-ec2-8g': 'codeReviewer.compute.allocationLabels.awsEc2EightGb',
+  'aws-ec2-8g-4vcpu': 'codeReviewer.compute.allocationLabels.awsEc2EightGbFourVcpu',
+  'aws-ec2-16g': 'codeReviewer.compute.allocationLabels.awsEc2SixteenGb',
+  'vercel-small': 'codeReviewer.compute.allocationLabels.vercelSmall',
+  'vercel-large': 'codeReviewer.compute.allocationLabels.vercelMedium',
 } as const satisfies Record<ReviewerSandboxAllocation, string>;
 
 export function reviewerComputeAllocationLabel(allocation: string): string {
-  if (Object.hasOwn(REVIEWER_COMPUTE_LABELS, allocation)) {
-    return REVIEWER_COMPUTE_LABELS[allocation as ReviewerSandboxAllocation];
+  if (Object.hasOwn(REVIEWER_COMPUTE_LABEL_KEYS, allocation)) {
+    return i18n.t(REVIEWER_COMPUTE_LABEL_KEYS[allocation as ReviewerSandboxAllocation]);
   }
   return allocation;
 }
@@ -200,6 +162,11 @@ export function normalizeReviewerComputeOptions(
   }
   return capabilities.options.flatMap(option => {
     const { provider, instanceType } = option.allocation;
+    // Kilo-hosted containers are not review choices; "Default compute" covers
+    // the dedicated review container. Saved legacy values keep their labels.
+    if (provider.id === 'cloudflare-containers') {
+      return [];
+    }
     const destination = REVIEWER_COMPUTE_DESTINATIONS.get(`${provider.id}:${instanceType}`);
     if (!destination) {
       return [];
@@ -207,8 +174,8 @@ export function normalizeReviewerComputeOptions(
     const unavailableReason = option.unavailableReason ?? option.repositoryUnavailableReason;
     return [
       {
-        allocation: destination.allocation,
-        label: destination.label,
+        allocation: destination,
+        label: reviewerComputeAllocationLabel(destination),
         ...(unavailableReason === undefined ? {} : { unavailableReason }),
       },
     ];

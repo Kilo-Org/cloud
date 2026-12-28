@@ -1075,7 +1075,17 @@
       "defaultDescription": "השתמש בחישוב הייעודי לסקירה",
       "emptyTitle": "אין הקצאות חישוב זמינות",
       "emptyDescription": "לארגון הזה אין הקצאות חישוב זמינות לסקירות קוד. סקירות קוד משתמשות בחישוב הייעודי של Kilo לסקירה.",
-      "notOffered": "הקצאת החישוב הזו כבר לא מוצעת."
+      "notOffered": "הקצאת החישוב הזו כבר לא מוצעת.",
+      "allocationLabels": {
+        "cloudflareContainersStandard3": "קונטיינרים של Cloudflare · 2 vCPU / 8 GiB",
+        "cloudflareContainersStandard4": "קונטיינרים של Cloudflare · 4 vCPU / 12 GiB",
+        "awsEc2FourGb": "מופע של AWS EC2 · 2 vCPU · 4 GiB",
+        "awsEc2EightGb": "מופע של AWS EC2 · 2 vCPU · 8 GiB",
+        "awsEc2EightGbFourVcpu": "מופע של AWS EC2 · 4 vCPU · 8 GiB",
+        "awsEc2SixteenGb": "מופע של AWS EC2 · 4 vCPU · 16 GiB",
+        "vercelSmall": "Vercel · קטן",
+        "vercelMedium": "Vercel · בינוני"
+      }
     }
   },
   "securityAgent": {

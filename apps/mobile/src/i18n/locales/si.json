@@ -1633,7 +1633,17 @@
       "defaultDescription": "කැපවුණු සමාලෝචන ගණනය භාවිත කරන්න",
       "emptyTitle": "ලබා ගත හැකි ගණනය වෙන්කිරීම් නොමැත",
       "emptyDescription": "මෙම සංවිධානයට කේත සමාලෝචන සඳහා ලබා ගත හැකි ගණනය වෙන්කිරීම් නොමැත. කේත සමාලෝචන කැපවුණු Kilo සමාලෝචන ගණනය භාවිත කරයි.",
-      "notOffered": "මෙම ගණනය වෙන්කිරීම තවදුරටත් ලබා නොදේ."
+      "notOffered": "මෙම ගණනය වෙන්කිරීම තවදුරටත් ලබා නොදේ.",
+      "allocationLabels": {
+        "cloudflareContainersStandard3": "Cloudflare බහාලුම් · 2 අතථ්‍ය vCPU / 8 GiB",
+        "cloudflareContainersStandard4": "Cloudflare බහාලුම් · 4 අතථ්‍ය vCPU / 12 GiB",
+        "awsEc2FourGb": "AWS EC2 · 2 අතථ්‍ය vCPU · 4 GiB",
+        "awsEc2EightGb": "AWS EC2 · 2 අතථ්‍ය vCPU · 8 GiB",
+        "awsEc2EightGbFourVcpu": "AWS EC2 · 4 අතථ්‍ය vCPU · 8 GiB",
+        "awsEc2SixteenGb": "AWS EC2 · 4 අතථ්‍ය vCPU · 16 GiB",
+        "vercelSmall": "Vercel · කුඩා",
+        "vercelMedium": "Vercel · මධ්‍යම"
+      }
     }
   },
   "securityAgent": {

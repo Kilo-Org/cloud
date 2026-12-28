@@ -1663,7 +1663,17 @@
       "defaultDescription": "Izmantot īpašo pārskatīšanas skaitļošanas jaudu",
       "emptyTitle": "Nav pieejamu skaitļošanas piešķīrumu",
       "emptyDescription": "Šai organizācijai nav pieejamu skaitļošanas piešķīrumu koda pārskatīšanai. Koda pārskatīšana izmanto īpašo Kilo pārskatīšanas skaitļošanas jaudu.",
-      "notOffered": "Šis skaitļošanas piešķīrums vairs netiek piedāvāts."
+      "notOffered": "Šis skaitļošanas piešķīrums vairs netiek piedāvāts.",
+      "allocationLabels": {
+        "cloudflareContainersStandard3": "Cloudflare konteineri · 2 vCPU / 8 GiB",
+        "cloudflareContainersStandard4": "Cloudflare konteineri · 4 vCPU / 12 GiB",
+        "awsEc2FourGb": "AWS EC2 · 2 vCPU / 4 GiB",
+        "awsEc2EightGb": "AWS EC2 · 2 vCPU / 8 GiB",
+        "awsEc2EightGbFourVcpu": "AWS EC2 · 4 vCPU / 8 GiB",
+        "awsEc2SixteenGb": "AWS EC2 · 4 vCPU / 16 GiB",
+        "vercelSmall": "Vercel · Mazs",
+        "vercelMedium": "Vercel · Vidējs"
+      }
     }
   },
   "securityAgent": {

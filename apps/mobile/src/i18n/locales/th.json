@@ -1606,7 +1606,17 @@
       "defaultDescription": "ใช้คอมพิวต์เฉพาะสำหรับการตรวจสอบ",
       "emptyTitle": "ไม่มีการจัดสรรคอมพิวต์ที่ใช้งานได้",
       "emptyDescription": "องค์กรนี้ไม่มีการจัดสรรคอมพิวต์ที่ใช้งานได้สำหรับการตรวจสอบโค้ด การตรวจสอบโค้ดใช้คอมพิวต์เฉพาะของ Kilo สำหรับการตรวจสอบ",
-      "notOffered": "การจัดสรรคอมพิวต์นี้ไม่เปิดให้บริการแล้ว"
+      "notOffered": "การจัดสรรคอมพิวต์นี้ไม่เปิดให้บริการแล้ว",
+      "allocationLabels": {
+        "cloudflareContainersStandard3": "Cloudflare คอนเทนเนอร์ · 2 vCPU / แรม 8 GiB",
+        "cloudflareContainersStandard4": "Cloudflare คอนเทนเนอร์ · 4 vCPU / แรม 12 GiB",
+        "awsEc2FourGb": "AWS EC2 · 2 vCPU · แรม 4 GiB",
+        "awsEc2EightGb": "AWS EC2 · 2 vCPU · แรม 8 GiB",
+        "awsEc2EightGbFourVcpu": "AWS EC2 · 4 vCPU · แรม 8 GiB",
+        "awsEc2SixteenGb": "AWS EC2 · 4 vCPU · แรม 16 GiB",
+        "vercelSmall": "Vercel · ขนาดเล็ก",
+        "vercelMedium": "Vercel · ขนาดกลาง"
+      }
     }
   },
   "securityAgent": {

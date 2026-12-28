@@ -1633,7 +1633,17 @@
       "defaultDescription": "Χρήση των αποκλειστικών υπολογιστικών πόρων ελέγχου",
       "emptyTitle": "Δεν υπάρχουν διαθέσιμες κατανομές υπολογιστικών πόρων",
       "emptyDescription": "Αυτός ο οργανισμός δεν διαθέτει κατανομές υπολογιστικών πόρων για ελέγχους κώδικα. Οι έλεγχοι κώδικα χρησιμοποιούν τους αποκλειστικούς υπολογιστικούς πόρους ελέγχου του Kilo.",
-      "notOffered": "Αυτή η κατανομή υπολογιστικών πόρων δεν προσφέρεται πλέον."
+      "notOffered": "Αυτή η κατανομή υπολογιστικών πόρων δεν προσφέρεται πλέον.",
+      "allocationLabels": {
+        "cloudflareContainersStandard3": "Cloudflare Κοντέινερ · 2 vCPU / 8 GiB",
+        "cloudflareContainersStandard4": "Cloudflare Κοντέινερ · 4 vCPU / 12 GiB",
+        "awsEc2FourGb": "AWS EC2 · 2 vCPU · 4 GiB μνήμης",
+        "awsEc2EightGb": "AWS EC2 · 2 vCPU · 8 GiB μνήμης",
+        "awsEc2EightGbFourVcpu": "AWS EC2 · 4 vCPU · 8 GiB μνήμης",
+        "awsEc2SixteenGb": "AWS EC2 · 4 vCPU · 16 GiB μνήμης",
+        "vercelSmall": "Vercel · Μικρό",
+        "vercelMedium": "Vercel · Μεσαίο"
+      }
     }
   },
   "securityAgent": {

@@ -1071,7 +1071,17 @@
       "defaultDescription": "Gebruik de speciale compute voor reviews",
       "emptyTitle": "Geen compute-toewijzingen beschikbaar",
       "emptyDescription": "Deze organisatie heeft geen compute-toewijzingen beschikbaar voor codebeoordelingen. Codebeoordelingen gebruiken de speciale Kilo-compute voor reviews.",
-      "notOffered": "Deze compute-toewijzing wordt niet meer aangeboden."
+      "notOffered": "Deze compute-toewijzing wordt niet meer aangeboden.",
+      "allocationLabels": {
+        "cloudflareContainersStandard3": "Cloudflare-containers · 2 vCPU / 8 GiB",
+        "cloudflareContainersStandard4": "Cloudflare-containers · 4 vCPU / 12 GiB",
+        "awsEc2FourGb": "AWS EC2 · 2 vCPU / 4 GiB",
+        "awsEc2EightGb": "AWS EC2 · 2 vCPU / 8 GiB",
+        "awsEc2EightGbFourVcpu": "AWS EC2 · 4 vCPU / 8 GiB",
+        "awsEc2SixteenGb": "AWS EC2 · 4 vCPU / 16 GiB",
+        "vercelSmall": "Vercel · Klein",
+        "vercelMedium": "Vercel · Middelgroot"
+      }
     }
   },
   "securityAgent": {

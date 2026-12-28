@@ -1071,7 +1071,17 @@
       "defaultDescription": "समर्पित समीक्षा कंप्यूट का उपयोग करें",
       "emptyTitle": "कोई कंप्यूट आवंटन उपलब्ध नहीं",
       "emptyDescription": "इस संगठन में कोड समीक्षाओं के लिए कोई कंप्यूट आवंटन उपलब्ध नहीं है। कोड समीक्षाएँ समर्पित Kilo समीक्षा कंप्यूट का उपयोग करती हैं।",
-      "notOffered": "यह कंप्यूट आवंटन अब प्रदान नहीं किया जाता।"
+      "notOffered": "यह कंप्यूट आवंटन अब प्रदान नहीं किया जाता।",
+      "allocationLabels": {
+        "cloudflareContainersStandard3": "Cloudflare कंटेनर्स · २ vCPU / ८ GiB",
+        "cloudflareContainersStandard4": "Cloudflare कंटेनर्स · ४ vCPU / १२ GiB",
+        "awsEc2FourGb": "AWS EC2 · २ vCPU · ४ GiB",
+        "awsEc2EightGb": "AWS EC2 · २ vCPU · ८ GiB",
+        "awsEc2EightGbFourVcpu": "AWS EC2 · ४ vCPU · ८ GiB",
+        "awsEc2SixteenGb": "AWS EC2 · ४ vCPU · १६ GiB",
+        "vercelSmall": "Vercel · छोटा",
+        "vercelMedium": "Vercel · मध्यम"
+      }
     }
   },
   "securityAgent": {

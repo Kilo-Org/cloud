@@ -1,5 +1,6 @@
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
+import { i18n } from '@/i18n';
 import {
   normalizeReviewerComputeOptions,
   reviewerComputeAllocationLabel,
@@ -56,6 +57,10 @@ beforeEach(() => {
   mockState.useQueryOptions.length = 0;
 });
 
+afterEach(() => {
+  vi.restoreAllMocks();
+});
+
 describe('normalizeReviewerComputeOptions', () => {
   it('maps offered allocations to allocation keys, labels, and server reasons', () => {
     const options: ReviewerComputeOption[] = normalizeReviewerComputeOptions(
@@ -90,12 +95,32 @@ describe('normalizeReviewerComputeOptions', () => {
         label: 'AWS EC2 · 2 vCPU · 8 GiB',
         unavailableReason: 'Repository is not enrolled',
       },
-      {
-        allocation: 'cloudflare-containers-standard-3',
-        label: 'Cloudflare Containers · 2 vCPU / 8 GiB',
-        unavailableReason: 'Kilo-hosted container sizes are not available for code reviews',
-      },
     ]);
+  });
+
+  it('filters Kilo-hosted cloudflare-containers offers while keeping their saved labels', () => {
+    const options = normalizeReviewerComputeOptions(
+      capabilities([
+        {
+          allocation: {
+            provider: { id: 'cloudflare-containers', account: 'kilo' },
+            instanceType: 'standard-3',
+          },
+          unavailableReason: 'Kilo-hosted container sizes are not available for code reviews',
+        },
+        {
+          allocation: {
+            provider: { id: 'cloudflare-containers', account: 'kilo' },
+            instanceType: 'standard-4',
+          },
+        },
+      ])
+    );
+
+    expect(options).toEqual([]);
+    expect(reviewerComputeAllocationLabel('cloudflare-containers-standard-3')).toBe(
+      'Cloudflare Containers · 2 vCPU / 8 GiB'
+    );
   });
 
   it('offers nothing when compute selection is disabled or absent', () => {
@@ -106,6 +131,14 @@ describe('normalizeReviewerComputeOptions', () => {
   it('falls back to the raw allocation for an unknown label', () => {
     expect(reviewerComputeAllocationLabel('aws-ec2-4g')).toBe('AWS EC2 · 2 vCPU · 4 GiB');
     expect(reviewerComputeAllocationLabel('retired-allocation')).toBe('retired-allocation');
+  });
+
+  it('resolves known allocation labels through the i18n catalog', () => {
+    const translate = vi.spyOn(i18n, 't');
+    const key = 'codeReviewer.compute.allocationLabels.awsEc2FourGb';
+
+    expect(reviewerComputeAllocationLabel('aws-ec2-4g')).toBe(i18n.t(key));
+    expect(translate).toHaveBeenCalledWith(key);
   });
 });
 

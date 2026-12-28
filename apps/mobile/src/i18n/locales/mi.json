@@ -1633,7 +1633,17 @@
       "defaultDescription": "Whakamahia te tatauranga arotake motuhake",
       "emptyTitle": "Kāore he toha tatauranga e wātea ana",
       "emptyDescription": "Kāore he toha tatauranga e wātea ana mō ngā arotake waehere i tēnei whakahaere. Ka whakamahi ngā arotake waehere i te tatauranga arotake motuhake a Kilo.",
-      "notOffered": "Kua kore e tukuna tēnei toha tatauranga."
+      "notOffered": "Kua kore e tukuna tēnei toha tatauranga.",
+      "allocationLabels": {
+        "cloudflareContainersStandard3": "Ngā ipu Cloudflare · 2 vCPU / 8 GiB",
+        "cloudflareContainersStandard4": "Ngā ipu Cloudflare · 4 vCPU / 12 GiB",
+        "awsEc2FourGb": "Ngā AWS EC2 · 2 vCPU · 4 GiB",
+        "awsEc2EightGb": "Ngā AWS EC2 · 2 vCPU · 8 GiB",
+        "awsEc2EightGbFourVcpu": "Ngā AWS EC2 · 4 vCPU · 8 GiB",
+        "awsEc2SixteenGb": "Ngā AWS EC2 · 4 vCPU · 16 GiB",
+        "vercelSmall": "Vercel · Ititi",
+        "vercelMedium": "Vercel · Waenga"
+      }
     }
   },
   "securityAgent": {

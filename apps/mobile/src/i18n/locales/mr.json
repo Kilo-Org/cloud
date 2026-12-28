@@ -1633,7 +1633,17 @@
       "defaultDescription": "समर्पित पुनरावलोकन कॉम्प्युट वापरा",
       "emptyTitle": "कोणतेही कॉम्प्युट वाटप उपलब्ध नाही",
       "emptyDescription": "या संस्थेकडे कोड पुनरावलोकनांसाठी कोणतेही कॉम्प्युट वाटप उपलब्ध नाही. कोड पुनरावलोकनांमध्ये समर्पित Kilo पुनरावलोकन कॉम्प्युट वापरले जाते.",
-      "notOffered": "हे कॉम्प्युट वाटप आता उपलब्ध नाही."
+      "notOffered": "हे कॉम्प्युट वाटप आता उपलब्ध नाही.",
+      "allocationLabels": {
+        "cloudflareContainersStandard3": "Cloudflare कंटेनर्स · २ vCPU / ८ GiB",
+        "cloudflareContainersStandard4": "Cloudflare कंटेनर्स · ४ vCPU / १२ GiB",
+        "awsEc2FourGb": "AWS EC2 · २ vCPU · ४ GiB",
+        "awsEc2EightGb": "AWS EC2 · २ vCPU · ८ GiB",
+        "awsEc2EightGbFourVcpu": "AWS EC2 · ४ vCPU · ८ GiB",
+        "awsEc2SixteenGb": "AWS EC2 · ४ vCPU · १६ GiB",
+        "vercelSmall": "Vercel · लहान",
+        "vercelMedium": "Vercel · मध्यम"
+      }
     }
   },
   "securityAgent": {

@@ -1633,7 +1633,17 @@
       "defaultDescription": "Tumia kompyuta maalum ya ukaguzi",
       "emptyTitle": "Hakuna mgao wa kompyuta unaopatikana",
       "emptyDescription": "Shirika hili halina mgao wa kompyuta unaopatikana kwa ukaguzi wa msimbo. Ukaguzi wa msimbo hutumia kompyuta maalum ya ukaguzi ya Kilo.",
-      "notOffered": "Mgao huu wa kompyuta hautolewi tena."
+      "notOffered": "Mgao huu wa kompyuta hautolewi tena.",
+      "allocationLabels": {
+        "cloudflareContainersStandard3": "Kontena za Cloudflare · 2 vCPU / 8 GiB",
+        "cloudflareContainersStandard4": "Kontena za Cloudflare · 4 vCPU / 12 GiB",
+        "awsEc2FourGb": "AWS EC2 yenye 2 vCPU · 4 GiB",
+        "awsEc2EightGb": "AWS EC2 yenye 2 vCPU · 8 GiB",
+        "awsEc2EightGbFourVcpu": "AWS EC2 yenye 4 vCPU · 8 GiB",
+        "awsEc2SixteenGb": "AWS EC2 yenye 4 vCPU · 16 GiB",
+        "vercelSmall": "Vercel · Ndogo",
+        "vercelMedium": "Vercel · Wastani"
+      }
     }
   },
   "securityAgent": {

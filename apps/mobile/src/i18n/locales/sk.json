@@ -1693,7 +1693,17 @@
       "defaultDescription": "Použiť vyhradený výpočtový výkon na kontrolu",
       "emptyTitle": "Nie sú dostupné žiadne alokácie výpočtového výkonu",
       "emptyDescription": "Táto organizácia nemá k dispozícii žiadne alokácie výpočtového výkonu na kontrolu kódu. Kontrola kódu používa vyhradený výpočtový výkon Kilo na kontrolu.",
-      "notOffered": "Táto alokácia výpočtového výkonu sa už neponúka."
+      "notOffered": "Táto alokácia výpočtového výkonu sa už neponúka.",
+      "allocationLabels": {
+        "cloudflareContainersStandard3": "Kontajnery Cloudflare · 2 vCPU / 8 GiB",
+        "cloudflareContainersStandard4": "Kontajnery Cloudflare · 4 vCPU / 12 GiB",
+        "awsEc2FourGb": "AWS EC2 · 2 vCPU · 4 GiB RAM",
+        "awsEc2EightGb": "AWS EC2 · 2 vCPU · 8 GiB RAM",
+        "awsEc2EightGbFourVcpu": "AWS EC2 · 4 vCPU · 8 GiB RAM",
+        "awsEc2SixteenGb": "AWS EC2 · 4 vCPU · 16 GiB RAM",
+        "vercelSmall": "Vercel · Malá",
+        "vercelMedium": "Vercel · Stredná"
+      }
     }
   },
   "securityAgent": {

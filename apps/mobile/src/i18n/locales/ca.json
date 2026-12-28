@@ -1663,7 +1663,17 @@
       "defaultDescription": "Utilitza el còmput dedicat a la revisió",
       "emptyTitle": "No hi ha assignacions de còmput disponibles",
       "emptyDescription": "Aquesta organització no té assignacions de còmput disponibles per a les revisions de codi. Les revisions de codi utilitzen el còmput de revisió dedicat de Kilo.",
-      "notOffered": "Aquesta assignació de còmput ja no s'ofereix."
+      "notOffered": "Aquesta assignació de còmput ja no s'ofereix.",
+      "allocationLabels": {
+        "cloudflareContainersStandard3": "Cloudflare Containers · 2 CPU virtuals / 8 GiB",
+        "cloudflareContainersStandard4": "Cloudflare Containers · 4 CPU virtuals / 12 GiB",
+        "awsEc2FourGb": "AWS EC2 · 2 CPU virtuals · 4 GiB",
+        "awsEc2EightGb": "AWS EC2 · 2 CPU virtuals · 8 GiB",
+        "awsEc2EightGbFourVcpu": "AWS EC2 · 4 CPU virtuals · 8 GiB",
+        "awsEc2SixteenGb": "AWS EC2 · 4 CPU virtuals · 16 GiB",
+        "vercelSmall": "Vercel · Petita",
+        "vercelMedium": "Vercel · Mitjana"
+      }
     }
   },
   "securityAgent": {

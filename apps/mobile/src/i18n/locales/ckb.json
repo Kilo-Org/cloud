@@ -1633,7 +1633,17 @@
       "defaultDescription": "ژمارەکردنی تایبەتی پێداچوونەوە بەکاربهێنە",
       "emptyTitle": "هیچ تەرخانکردنێکی ژمارەکردن بەردەست نییە",
       "emptyDescription": "ئەم ڕێکخراوە هیچ تەرخانکردنێکی ژمارەکردنی بۆ پێداچوونەوەی کۆد بەردەست نییە. پێداچوونەوەی کۆد ژمارەکردنی تایبەتی پێداچوونەوەی Kilo بەکاردەهێنێت.",
-      "notOffered": "ئەم تەرخانکردنەی ژمارەکردن چیتر پێشکەش ناکرێت."
+      "notOffered": "ئەم تەرخانکردنەی ژمارەکردن چیتر پێشکەش ناکرێت.",
+      "allocationLabels": {
+        "cloudflareContainersStandard3": "کۆنتەینەرەکانی Cloudflare · ٢ vCPU / ٨ GiB",
+        "cloudflareContainersStandard4": "کۆنتەینەرەکانی Cloudflare · ٤ vCPU / ١٢ GiB",
+        "awsEc2FourGb": "AWS EC2 · ٢ vCPU · ٤ GiB",
+        "awsEc2EightGb": "AWS EC2 · ٢ vCPU · ٨ GiB",
+        "awsEc2EightGbFourVcpu": "AWS EC2 · ٤ vCPU · ٨ GiB",
+        "awsEc2SixteenGb": "AWS EC2 · ٤ vCPU · ١٦ GiB",
+        "vercelSmall": "Vercel · بچووک",
+        "vercelMedium": "Vercel · مامناوەند"
+      }
     }
   },
   "securityAgent": {

@@ -1633,7 +1633,17 @@
       "defaultDescription": "Käytä koodikatselmoinnin omaa laskentatehoa",
       "emptyTitle": "Laskentatehoallokaatioita ei ole saatavilla",
       "emptyDescription": "Tällä organisaatiolla ei ole koodikatselmointeihin käytettävissä laskentatehoallokaatioita. Koodikatselmoinnit käyttävät Kilon omaa katselmointilaskentatehoa.",
-      "notOffered": "Tätä laskentatehoallokaatiota ei ole enää tarjolla."
+      "notOffered": "Tätä laskentatehoallokaatiota ei ole enää tarjolla.",
+      "allocationLabels": {
+        "cloudflareContainersStandard3": "Cloudflare-kontit · 2 vCPU / 8 GiB",
+        "cloudflareContainersStandard4": "Cloudflare-kontit · 4 vCPU / 12 GiB",
+        "awsEc2FourGb": "AWS EC2-instanssi · 2 vCPU · 4 GiB",
+        "awsEc2EightGb": "AWS EC2-instanssi · 2 vCPU · 8 GiB",
+        "awsEc2EightGbFourVcpu": "AWS EC2-instanssi · 4 vCPU · 8 GiB",
+        "awsEc2SixteenGb": "AWS EC2-instanssi · 4 vCPU · 16 GiB",
+        "vercelSmall": "Vercel · Pieni",
+        "vercelMedium": "Vercel · Keskikokoinen"
+      }
     }
   },
   "securityAgent": {

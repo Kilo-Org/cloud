@@ -24,6 +24,8 @@ import { SCREEN_BODY_CLASS } from '@/lib/layout';
 import { useThemeColors } from '@/lib/hooks/use-theme-colors';
 import { usePopOnce } from '@/lib/navigation/pop-once';
 import { CODE_REVIEWER_HOME_PATH } from '@/lib/profile-agent-navigation';
+import { isTrialExpiredRefusal } from '@/lib/server-error-copy';
+import { useCanManageBilling, useTrialRefusalAction } from '@/lib/trial-refusal';
 import { cn } from '@/lib/utils';
 
 export type ComputeAllocationChoice = {
@@ -47,6 +49,12 @@ type ComputeAllocationScreenProps<TSaveResult> = {
   loading?: boolean;
   error?: ComputeAllocationError | null;
   onSelect: (value: ReviewerSandboxAllocation | null) => Promise<TSaveResult>;
+  /**
+   * The organization the save is made against, or null for a personal scope.
+   * The role it resolves to decides the explanation a refused save shows: the
+   * organization trial gate's copy offers the plan step to a billing role.
+   */
+  organizationId?: string | null;
 };
 
 /**
@@ -62,11 +70,16 @@ export function ComputeAllocationScreen<TSaveResult>({
   loading = false,
   error = null,
   onSelect,
+  organizationId,
 }: Readonly<ComputeAllocationScreenProps<TSaveResult>>) {
   const popOnce = usePopOnce();
   const colors = useThemeColors();
   const { t } = useTranslation();
+  const canManageBilling = useCanManageBilling(organizationId);
   const [pending, setPending] = useState<{ value: ReviewerSandboxAllocation | null } | null>(null);
+  // The rejection is kept raw rather than as its mapped copy: the explanation
+  // and the step under it are re-derived on every render, so the role that
+  // settles after the refusal paints both from the same answer.
   const [failure, setFailure] = useState<{
     error: unknown;
     value: ReviewerSandboxAllocation | null;
@@ -75,7 +88,11 @@ export function ComputeAllocationScreen<TSaveResult>({
   const report =
     failure === null
       ? null
-      : reviewerSaveFailure(failure.error, t('codeReviewer.configSaveFailed'));
+      : reviewerSaveFailure(failure.error, t('codeReviewer.configSaveFailed'), canManageBilling);
+  const billingAction = useTrialRefusalAction(
+    failure !== null && isTrialExpiredRefusal(failure.error),
+    organizationId
+  );
 
   const handleSelect = async (value: ReviewerSandboxAllocation | null) => {
     setPending({ value });
@@ -91,13 +108,14 @@ export function ComputeAllocationScreen<TSaveResult>({
   };
 
   if (error !== null) {
+    // Keep the optional prop's value unchanged so an error without a retry
+    // stays non-retriable; the lint handler-name rule needs the local alias.
+    const handleRetry = error.onRetry;
     return (
       <ReviewerErrorScreen
         title={title}
         variant={error.variant}
-        onRetry={() => {
-          error.onRetry?.();
-        }}
+        onRetry={handleRetry}
         isRetrying={error.isRetrying}
       />
     );
@@ -192,6 +210,7 @@ export function ComputeAllocationScreen<TSaveResult>({
           <View className="gap-3 rounded-xl bg-warn-tile-bg p-4">
             <RefusalStatus
               message={report.message}
+              action={billingAction}
               className="text-sm font-medium text-foreground"
             />
             {report.retryable && (

@@ -1609,7 +1609,17 @@
       "defaultDescription": "Lo ìṣírò àtúnyẹ̀wò àkànṣe",
       "emptyTitle": "Kò sí ìpín ìṣírò tó wà",
       "emptyDescription": "Ẹgbẹ́ yìí kò ní ìpín ìṣírò kankan tó wà fún àwọn àtúnyẹ̀wò kóòdù. Àwọn àtúnyẹ̀wò kóòdù ń lo ìṣírò àtúnyẹ̀wò Kilo àkànṣe.",
-      "notOffered": "A kò tún ń pèsè ìpín ìṣírò yìí mọ́."
+      "notOffered": "A kò tún ń pèsè ìpín ìṣírò yìí mọ́.",
+      "allocationLabels": {
+        "cloudflareContainersStandard3": "Àwọn kọntẹnà Cloudflare · vCPU 2 / GiB 8",
+        "cloudflareContainersStandard4": "Àwọn kọntẹnà Cloudflare · vCPU 4 / GiB 12",
+        "awsEc2FourGb": "AWS EC2 · vCPU 2 · GiB 4",
+        "awsEc2EightGb": "AWS EC2 · vCPU 2 · GiB 8",
+        "awsEc2EightGbFourVcpu": "AWS EC2 · vCPU 4 · GiB 8",
+        "awsEc2SixteenGb": "AWS EC2 · vCPU 4 · GiB 16",
+        "vercelSmall": "Vercel · Kékeré",
+        "vercelMedium": "Vercel · Àárín"
+      }
     }
   },
   "securityAgent": {

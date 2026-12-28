@@ -1041,7 +1041,17 @@
       "defaultDescription": "Utilisez le calcul dédié aux revues",
       "emptyTitle": "Aucune allocation de calcul disponible",
       "emptyDescription": "Cette organisation ne dispose d'aucune allocation de calcul pour les revues de code. Les revues de code utilisent la capacité de calcul dédiée aux revues de Kilo.",
-      "notOffered": "Cette allocation de calcul n'est plus proposée."
+      "notOffered": "Cette allocation de calcul n'est plus proposée.",
+      "allocationLabels": {
+        "cloudflareContainersStandard3": "Cloudflare Containers · 2 vCPU / 8 Gio",
+        "cloudflareContainersStandard4": "Cloudflare Containers · 4 vCPU / 12 Gio",
+        "awsEc2FourGb": "AWS EC2 · 2 vCPU · 4 Gio",
+        "awsEc2EightGb": "AWS EC2 · 2 vCPU · 8 Gio",
+        "awsEc2EightGbFourVcpu": "AWS EC2 · 4 vCPU · 8 Gio",
+        "awsEc2SixteenGb": "AWS EC2 · 4 vCPU · 16 Gio",
+        "vercelSmall": "Vercel · Petit",
+        "vercelMedium": "Vercel · Moyen"
+      }
     }
   },
   "securityAgent": {

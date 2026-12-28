@@ -1608,7 +1608,17 @@
       "defaultDescription": "ໃຊ້ຄອມພິວສຳລັບການກວດທານໂດຍສະເພາະ",
       "emptyTitle": "ບໍ່ມີການຈັດສັນຄອມພິວທີ່ໃຊ້ໄດ້",
       "emptyDescription": "ອົງກອນນີ້ບໍ່ມີການຈັດສັນຄອມພິວສຳລັບການກວດທານໂຄ້ດ. ການກວດທານໂຄ້ດໃຊ້ຄອມພິວສຳລັບການກວດທານຂອງ Kilo ໂດຍສະເພາະ.",
-      "notOffered": "ການຈັດສັນຄອມພິວນີ້ບໍ່ໄດ້ສະໜອງໃຫ້ອີກແລ້ວ."
+      "notOffered": "ການຈັດສັນຄອມພິວນີ້ບໍ່ໄດ້ສະໜອງໃຫ້ອີກແລ້ວ.",
+      "allocationLabels": {
+        "cloudflareContainersStandard3": "Cloudflare Containers · ໒ vCPU / ໘ GiB",
+        "cloudflareContainersStandard4": "Cloudflare Containers · ໔ vCPU / ໑໒ GiB",
+        "awsEc2FourGb": "AWS EC2 · ໒ vCPU · ໔ GiB",
+        "awsEc2EightGb": "AWS EC2 · ໒ vCPU · ໘ GiB",
+        "awsEc2EightGbFourVcpu": "AWS EC2 · ໔ vCPU · ໘ GiB",
+        "awsEc2SixteenGb": "AWS EC2 · ໔ vCPU · ໑໖ GiB",
+        "vercelSmall": "Vercel · ຂະໜາດນ້ອຍ",
+        "vercelMedium": "Vercel · ຂະໜາດປານກາງ"
+      }
     }
   },
   "securityAgent": {

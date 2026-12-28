@@ -1633,7 +1633,17 @@
       "defaultDescription": "নিবেদিত পর্যালোচনা কম্পিউট ব্যবহার করুন",
       "emptyTitle": "কোনো কম্পিউট বরাদ্দ উপলব্ধ নেই",
       "emptyDescription": "এই সংস্থার কোড পর্যালোচনার জন্য কোনো কম্পিউট বরাদ্দ উপলব্ধ নেই। কোড পর্যালোচনা Kilo-এর নিবেদিত পর্যালোচনা কম্পিউট ব্যবহার করে।",
-      "notOffered": "এই কম্পিউট বরাদ্দ আর দেওয়া হয় না।"
+      "notOffered": "এই কম্পিউট বরাদ্দ আর দেওয়া হয় না।",
+      "allocationLabels": {
+        "cloudflareContainersStandard3": "Cloudflare কন্টেইনার · ২ vCPU / ৮ GiB",
+        "cloudflareContainersStandard4": "Cloudflare কন্টেইনার · ৪ vCPU / ১২ GiB",
+        "awsEc2FourGb": "AWS EC2 · ২ vCPU · ৪ GiB",
+        "awsEc2EightGb": "AWS EC2 · ২ vCPU · ৮ GiB",
+        "awsEc2EightGbFourVcpu": "AWS EC2 · ৪ vCPU · ৮ GiB",
+        "awsEc2SixteenGb": "AWS EC2 · ৪ vCPU · ১৬ GiB",
+        "vercelSmall": "Vercel · ছোট",
+        "vercelMedium": "Vercel · মাঝারি"
+      }
     }
   },
   "securityAgent": {

@@ -1079,7 +1079,17 @@
       "defaultDescription": "Використовувати виділені обчислювальні ресурси для перевірки",
       "emptyTitle": "Немає доступних виділень обчислювальних ресурсів",
       "emptyDescription": "Ця організація не має доступних виділень обчислювальних ресурсів для перевірки коду. Перевірки коду використовують виділені обчислювальні ресурси Kilo для перевірки.",
-      "notOffered": "Це виділення обчислювальних ресурсів більше не пропонується."
+      "notOffered": "Це виділення обчислювальних ресурсів більше не пропонується.",
+      "allocationLabels": {
+        "cloudflareContainersStandard3": "Cloudflare Контейнери · 2 vCPU / 8 ГіБ",
+        "cloudflareContainersStandard4": "Cloudflare Контейнери · 4 vCPU / 12 ГіБ",
+        "awsEc2FourGb": "AWS EC2 · 2 vCPU · 4 ГіБ",
+        "awsEc2EightGb": "AWS EC2 · 2 vCPU · 8 ГіБ",
+        "awsEc2EightGbFourVcpu": "AWS EC2 · 4 vCPU · 8 ГіБ",
+        "awsEc2SixteenGb": "AWS EC2 · 4 vCPU · 16 ГіБ",
+        "vercelSmall": "Vercel · Малий",
+        "vercelMedium": "Vercel · Середній"
+      }
     }
   },
   "securityAgent": {

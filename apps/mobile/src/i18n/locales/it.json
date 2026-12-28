@@ -1041,7 +1041,17 @@
       "defaultDescription": "Usa le risorse di calcolo dedicate alla revisione",
       "emptyTitle": "Nessuna allocazione di calcolo disponibile",
       "emptyDescription": "Questa organizzazione non dispone di allocazioni di calcolo per le revisioni del codice. Le revisioni del codice usano le risorse di calcolo dedicate di Kilo per la revisione.",
-      "notOffered": "Questa allocazione di calcolo non è più disponibile."
+      "notOffered": "Questa allocazione di calcolo non è più disponibile.",
+      "allocationLabels": {
+        "cloudflareContainersStandard3": "Cloudflare Containers · 2 vCPU / 8 GiB di RAM",
+        "cloudflareContainersStandard4": "Cloudflare Containers · 4 vCPU / 12 GiB di RAM",
+        "awsEc2FourGb": "AWS EC2 · 2 vCPU · 4 GiB di RAM",
+        "awsEc2EightGb": "AWS EC2 · 2 vCPU · 8 GiB di RAM",
+        "awsEc2EightGbFourVcpu": "AWS EC2 · 4 vCPU · 8 GiB di RAM",
+        "awsEc2SixteenGb": "AWS EC2 · 4 vCPU · 16 GiB di RAM",
+        "vercelSmall": "Vercel · Piccolo",
+        "vercelMedium": "Vercel · Medio"
+      }
     }
   },
   "securityAgent": {

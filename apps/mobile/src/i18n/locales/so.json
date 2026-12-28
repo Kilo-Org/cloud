@@ -1633,7 +1633,17 @@
       "defaultDescription": "Isticmaal xisaabta dib-u-eegista ee gaarka ah",
       "emptyTitle": "Ma jiraan qoondayn xisaabta oo la heli karo",
       "emptyDescription": "Ururkan ma laha qoondayn xisaabta oo la heli karo dib-u-eegista koodhka. Dib-u-eegista koodhku waxay isticmaalaan xisaabta dib-u-eegista ee Kilo ee gaarka ah.",
-      "notOffered": "Qoondayntan xisaabta lama bixinayo mar dambe."
+      "notOffered": "Qoondayntan xisaabta lama bixinayo mar dambe.",
+      "allocationLabels": {
+        "cloudflareContainersStandard3": "Cloudflare Weelasha · 2 vCPU / 8 GiB",
+        "cloudflareContainersStandard4": "Cloudflare Weelasha · 4 vCPU / 12 GiB",
+        "awsEc2FourGb": "AWS EC2-ga · 2 vCPU iyo 4 GiB",
+        "awsEc2EightGb": "AWS EC2-ga · 2 vCPU iyo 8 GiB",
+        "awsEc2EightGbFourVcpu": "AWS EC2-ga · 4 vCPU iyo 8 GiB",
+        "awsEc2SixteenGb": "AWS EC2-ga · 4 vCPU iyo 16 GiB",
+        "vercelSmall": "Vercel · Yar",
+        "vercelMedium": "Vercel · Dhexe"
+      }
     }
   },
   "securityAgent": {

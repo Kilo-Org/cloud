@@ -1067,7 +1067,17 @@
       "defaultDescription": "専用のレビューコンピュートを使用",
       "emptyTitle": "利用可能なコンピュート割り当てがありません",
       "emptyDescription": "この組織には、コードレビューに利用できるコンピュート割り当てがありません。コードレビューにはKiloの専用レビューコンピュートが使用されます。",
-      "notOffered": "このコンピュート割り当ては提供されなくなりました。"
+      "notOffered": "このコンピュート割り当ては提供されなくなりました。",
+      "allocationLabels": {
+        "cloudflareContainersStandard3": "Cloudflare コンテナ ・ 2 vCPU / 8 GiB",
+        "cloudflareContainersStandard4": "Cloudflare コンテナ ・ 4 vCPU / 12 GiB",
+        "awsEc2FourGb": "AWS EC2 ・ 2 vCPU ・ メモリ 4 GiB",
+        "awsEc2EightGb": "AWS EC2 ・ 2 vCPU ・ メモリ 8 GiB",
+        "awsEc2EightGbFourVcpu": "AWS EC2 ・ 4 vCPU ・ メモリ 8 GiB",
+        "awsEc2SixteenGb": "AWS EC2 ・ 4 vCPU ・ メモリ 16 GiB",
+        "vercelSmall": "Vercel ・ スモール",
+        "vercelMedium": "Vercel ・ ミディアム"
+      }
     }
   },
   "securityAgent": {

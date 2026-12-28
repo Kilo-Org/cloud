@@ -1605,7 +1605,17 @@
       "defaultDescription": "ប្រើធនធានគណនាពិសេសសម្រាប់ការត្រួតពិនិត្យ",
       "emptyTitle": "មិនមានការបែងចែកធនធានគណនាដែលអាចប្រើបានទេ",
       "emptyDescription": "អង្គការនេះមិនមានការបែងចែកធនធានគណនាសម្រាប់ការត្រួតពិនិត្យកូដទេ។ ការត្រួតពិនិត្យកូដប្រើធនធានគណនាពិសេសរបស់ Kilo សម្រាប់ការត្រួតពិនិត្យ។",
-      "notOffered": "ការបែងចែកធនធានគណនានេះលែងត្រូវបានផ្តល់ជូនទៀតហើយ។"
+      "notOffered": "ការបែងចែកធនធានគណនានេះលែងត្រូវបានផ្តល់ជូនទៀតហើយ។",
+      "allocationLabels": {
+        "cloudflareContainersStandard3": "Cloudflare កុងតឺន័រ · ២ vCPU / ៨ GiB",
+        "cloudflareContainersStandard4": "Cloudflare កុងតឺន័រ · ៤ vCPU / ១២ GiB",
+        "awsEc2FourGb": "AWS EC2 · ២ vCPU · ៤ GiB",
+        "awsEc2EightGb": "AWS EC2 · ២ vCPU · ៨ GiB",
+        "awsEc2EightGbFourVcpu": "AWS EC2 · ៤ vCPU · ៨ GiB",
+        "awsEc2SixteenGb": "AWS EC2 · ៤ vCPU · ១៦ GiB",
+        "vercelSmall": "Vercel · តូច",
+        "vercelMedium": "Vercel · មធ្យម"
+      }
     }
   },
   "securityAgent": {

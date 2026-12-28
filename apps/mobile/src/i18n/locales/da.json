@@ -1633,7 +1633,17 @@
       "defaultDescription": "Brug den dedikerede gennemgangsberegning",
       "emptyTitle": "Ingen beregningstildelinger tilgængelige",
       "emptyDescription": "Denne organisation har ingen beregningstildelinger tilgængelige til kodegennemgange. Kodegennemgange bruger den dedikerede Kilo-gennemgangsberegning.",
-      "notOffered": "Denne beregningstildeling tilbydes ikke længere."
+      "notOffered": "Denne beregningstildeling tilbydes ikke længere.",
+      "allocationLabels": {
+        "cloudflareContainersStandard3": "Cloudflare Containers · 2 vCPU'er / 8 GiB",
+        "cloudflareContainersStandard4": "Cloudflare Containers · 4 vCPU'er / 12 GiB",
+        "awsEc2FourGb": "AWS EC2 · 2 vCPU'er · 4 GiB",
+        "awsEc2EightGb": "AWS EC2 · 2 vCPU'er · 8 GiB",
+        "awsEc2EightGbFourVcpu": "AWS EC2 · 4 vCPU'er · 8 GiB",
+        "awsEc2SixteenGb": "AWS EC2 · 4 vCPU'er · 16 GiB",
+        "vercelSmall": "Vercel · Lille",
+        "vercelMedium": "Vercel · Mellem"
+      }
     }
   },
   "securityAgent": {

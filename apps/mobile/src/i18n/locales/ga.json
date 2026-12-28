@@ -1723,7 +1723,17 @@
       "defaultDescription": "Úsáid an ríomh tiomnaithe don athbhreithniú",
       "emptyTitle": "Níl aon leithdháiltí ríomha ar fáil",
       "emptyDescription": "Níl aon leithdháiltí ríomha ar fáil don eagraíocht seo le haghaidh athbhreithnithe cóid. Úsáideann athbhreithnithe cóid ríomh tiomnaithe athbhreithnithe Kilo.",
-      "notOffered": "Ní thairgtear an leithdháileadh ríomha seo a thuilleadh."
+      "notOffered": "Ní thairgtear an leithdháileadh ríomha seo a thuilleadh.",
+      "allocationLabels": {
+        "cloudflareContainersStandard3": "Cloudflare Coimeádáin, 2 vCPU / 8 GiB",
+        "cloudflareContainersStandard4": "Cloudflare Coimeádáin, 4 vCPU / 12 GiB",
+        "awsEc2FourGb": "AWS EC2, 2 vCPU, 4 GiB",
+        "awsEc2EightGb": "AWS EC2, 2 vCPU, 8 GiB",
+        "awsEc2EightGbFourVcpu": "AWS EC2, 4 vCPU, 8 GiB",
+        "awsEc2SixteenGb": "AWS EC2, 4 vCPU, 16 GiB",
+        "vercelSmall": "Vercel, Beag",
+        "vercelMedium": "Vercel, Meánach"
+      }
     }
   },
   "securityAgent": {

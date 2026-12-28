@@ -1633,7 +1633,17 @@
       "defaultDescription": "Nota sérstaka reikniauðlind fyrir yfirferð",
       "emptyTitle": "Engar reikniauðlindir tiltækar",
       "emptyDescription": "Þessi samtök hafa engar reikniauðlindir tiltækar fyrir kóðarýni. Kóðarýni nota sérstaka reikniauðlind Kilo fyrir yfirferð.",
-      "notOffered": "Þessi reikniauðlind er ekki lengur í boði."
+      "notOffered": "Þessi reikniauðlind er ekki lengur í boði.",
+      "allocationLabels": {
+        "cloudflareContainersStandard3": "Cloudflare-gámar · 2 vCPU / 8 GiB",
+        "cloudflareContainersStandard4": "Cloudflare-gámar · 4 vCPU / 12 GiB",
+        "awsEc2FourGb": "AWS EC2-tilvik · 2 vCPU · 4 GiB",
+        "awsEc2EightGb": "AWS EC2-tilvik · 2 vCPU · 8 GiB",
+        "awsEc2EightGbFourVcpu": "AWS EC2-tilvik · 4 vCPU · 8 GiB",
+        "awsEc2SixteenGb": "AWS EC2-tilvik · 4 vCPU · 16 GiB",
+        "vercelSmall": "Vercel · Lítið",
+        "vercelMedium": "Vercel · Miðstórt"
+      }
     }
   },
   "securityAgent": {

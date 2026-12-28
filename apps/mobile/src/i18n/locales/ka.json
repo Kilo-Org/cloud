@@ -1633,7 +1633,17 @@
       "defaultDescription": "გამოიყენე შემოწმებისთვის განკუთვნილი გამოთვლითი რესურსი",
       "emptyTitle": "გამოთვლითი გამოყოფები ხელმისაწვდომი არ არის",
       "emptyDescription": "ამ ორგანიზაციას კოდის შემოწმებისთვის ხელმისაწვდომი გამოთვლითი გამოყოფები არ აქვს. კოდის შემოწმება იყენებს Kilo-ს შემოწმებისთვის განკუთვნილ გამოთვლით რესურსს.",
-      "notOffered": "ეს გამოთვლითი გამოყოფა აღარ არის შემოთავაზებული."
+      "notOffered": "ეს გამოთვლითი გამოყოფა აღარ არის შემოთავაზებული.",
+      "allocationLabels": {
+        "cloudflareContainersStandard3": "Cloudflare კონტეინერები · 2 ვირტუალური CPU / 8 GiB",
+        "cloudflareContainersStandard4": "Cloudflare კონტეინერები · 4 ვირტუალური CPU / 12 GiB",
+        "awsEc2FourGb": "AWS EC2 · 2 ვირტუალური CPU · 4 GiB",
+        "awsEc2EightGb": "AWS EC2 · 2 ვირტუალური CPU · 8 GiB",
+        "awsEc2EightGbFourVcpu": "AWS EC2 · 4 ვირტუალური CPU · 8 GiB",
+        "awsEc2SixteenGb": "AWS EC2 · 4 ვირტუალური CPU · 16 GiB",
+        "vercelSmall": "Vercel · მცირე",
+        "vercelMedium": "Vercel · საშუალო"
+      }
     }
   },
   "securityAgent": {

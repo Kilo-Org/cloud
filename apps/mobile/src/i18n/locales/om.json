@@ -1633,7 +1633,17 @@
       "defaultDescription": "Kompiitii sakatta'aa adda ta'e fayyadami",
       "emptyTitle": "Ramaddiiwwan kompiitii hin jiran",
       "emptyDescription": "Dhaabbanni kun ramaddiiwwan kompiitii sakatta'awwan koodiif gargaaran hin qabu. Sakatta'awwan koodii kompiitii sakatta'aa Kilo adda ta'e fayyadamu.",
-      "notOffered": "Ramaddiin kompiitii kun amma hin kennamu."
+      "notOffered": "Ramaddiin kompiitii kun amma hin kennamu.",
+      "allocationLabels": {
+        "cloudflareContainersStandard3": "Cloudflare Containers · vCPU lama / GiB saddeet",
+        "cloudflareContainersStandard4": "Cloudflare Containers · vCPU afur / GiB kudha lama",
+        "awsEc2FourGb": "AWS EC2 · vCPU lama · GiB afur",
+        "awsEc2EightGb": "AWS EC2 · vCPU lama · GiB saddeet",
+        "awsEc2EightGbFourVcpu": "AWS EC2 · vCPU afur · GiB saddeet",
+        "awsEc2SixteenGb": "AWS EC2 · vCPU afur · GiB kudha jaa",
+        "vercelSmall": "Vercel · Xiqqaa",
+        "vercelMedium": "Vercel · Giddugaleessa"
+      }
     }
   },
   "securityAgent": {

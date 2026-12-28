@@ -1633,7 +1633,17 @@
       "defaultDescription": "ಮೀಸಲಾದ ಪರಿಶೀಲನಾ ಕಂಪ್ಯೂಟ್ ಬಳಸಿ",
       "emptyTitle": "ಯಾವುದೇ ಕಂಪ್ಯೂಟ್ ಹಂಚಿಕೆಗಳು ಲಭ್ಯವಿಲ್ಲ",
       "emptyDescription": "ಈ ಸಂಸ್ಥೆಯಲ್ಲಿ ಕೋಡ್ ಪರಿಶೀಲನೆಗಳಿಗಾಗಿ ಯಾವುದೇ ಕಂಪ್ಯೂಟ್ ಹಂಚಿಕೆಗಳು ಲಭ್ಯವಿಲ್ಲ. ಕೋಡ್ ಪರಿಶೀಲನೆಗಳು ಮೀಸಲಾದ Kilo ಪರಿಶೀಲನಾ ಕಂಪ್ಯೂಟ್ ಬಳಸುತ್ತವೆ.",
-      "notOffered": "ಈ ಕಂಪ್ಯೂಟ್ ಹಂಚಿಕೆಯನ್ನು ಇನ್ನು ಮುಂದೆ ನೀಡಲಾಗುವುದಿಲ್ಲ."
+      "notOffered": "ಈ ಕಂಪ್ಯೂಟ್ ಹಂಚಿಕೆಯನ್ನು ಇನ್ನು ಮುಂದೆ ನೀಡಲಾಗುವುದಿಲ್ಲ.",
+      "allocationLabels": {
+        "cloudflareContainersStandard3": "Cloudflare ಕಂಟೈನರ್‌ಗಳು · 2 ವರ್ಚುವಲ್ CPU / 8 GiB",
+        "cloudflareContainersStandard4": "Cloudflare ಕಂಟೈನರ್‌ಗಳು · 4 ವರ್ಚುವಲ್ CPU / 12 GiB",
+        "awsEc2FourGb": "AWS EC2 · 2 ವರ್ಚುವಲ್ CPU · 4 GiB",
+        "awsEc2EightGb": "AWS EC2 · 2 ವರ್ಚುವಲ್ CPU · 8 GiB",
+        "awsEc2EightGbFourVcpu": "AWS EC2 · 4 ವರ್ಚುವಲ್ CPU · 8 GiB",
+        "awsEc2SixteenGb": "AWS EC2 · 4 ವರ್ಚುವಲ್ CPU · 16 GiB",
+        "vercelSmall": "Vercel · ಸಣ್ಣ",
+        "vercelMedium": "Vercel · ಮಧ್ಯಮ"
+      }
     }
   },
   "securityAgent": {

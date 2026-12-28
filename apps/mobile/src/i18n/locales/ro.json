@@ -1663,7 +1663,17 @@
       "defaultDescription": "Folosește resursele de calcul dedicate pentru revizuire",
       "emptyTitle": "Nu există alocări de calcul disponibile",
       "emptyDescription": "Această organizație nu are alocări de calcul disponibile pentru revizuirile de cod. Revizuirile de cod folosesc resursele de calcul dedicate Kilo pentru revizuire.",
-      "notOffered": "Această alocare de calcul nu mai este oferită."
+      "notOffered": "Această alocare de calcul nu mai este oferită.",
+      "allocationLabels": {
+        "cloudflareContainersStandard3": "Containere Cloudflare · 2 vCPU / 8 GiB",
+        "cloudflareContainersStandard4": "Containere Cloudflare · 4 vCPU / 12 GiB",
+        "awsEc2FourGb": "Instanță AWS EC2 · 2 vCPU · 4 GiB",
+        "awsEc2EightGb": "Instanță AWS EC2 · 2 vCPU · 8 GiB",
+        "awsEc2EightGbFourVcpu": "Instanță AWS EC2 · 4 vCPU · 8 GiB",
+        "awsEc2SixteenGb": "Instanță AWS EC2 · 4 vCPU · 16 GiB",
+        "vercelSmall": "Vercel · Mic",
+        "vercelMedium": "Vercel · Mediu"
+      }
     }
   },
   "securityAgent": {

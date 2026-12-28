@@ -1633,7 +1633,17 @@
       "defaultDescription": "Օգտագործել ստուգման համար նախատեսված հաշվողական ռեսուրսը",
       "emptyTitle": "Հաշվողական ռեսուրսների հասանելի հատկացումներ չկան",
       "emptyDescription": "Այս կազմակերպությունը կոդի ստուգումների համար հասանելի հաշվողական ռեսուրսների հատկացումներ չունի։ Կոդի ստուգումներն օգտագործում են Kilo-ի ստուգման համար նախատեսված հաշվողական ռեսուրսը։",
-      "notOffered": "Այս հաշվողական ռեսուրսի հատկացումն այլևս չի առաջարկվում։"
+      "notOffered": "Այս հաշվողական ռեսուրսի հատկացումն այլևս չի առաջարկվում։",
+      "allocationLabels": {
+        "cloudflareContainersStandard3": "Cloudflare կոնտեյներներ · 2 վիրտուալ CPU / 8 GiB",
+        "cloudflareContainersStandard4": "Cloudflare կոնտեյներներ · 4 վիրտուալ CPU / 12 GiB",
+        "awsEc2FourGb": "AWS EC2 · 2 վիրտուալ CPU · 4 GiB",
+        "awsEc2EightGb": "AWS EC2 · 2 վիրտուալ CPU · 8 GiB",
+        "awsEc2EightGbFourVcpu": "AWS EC2 · 4 վիրտուալ CPU · 8 GiB",
+        "awsEc2SixteenGb": "AWS EC2 · 4 վիրտուալ CPU · 16 GiB",
+        "vercelSmall": "Vercel · Փոքր",
+        "vercelMedium": "Vercel · Միջին"
+      }
     }
   },
   "securityAgent": {

@@ -1633,7 +1633,17 @@
       "defaultDescription": "Yi amfani da keɓaɓɓen ƙarfin sarrafawar bita",
       "emptyTitle": "Babu rabon ƙarfin sarrafawa da ke akwai",
       "emptyDescription": "Wannan ƙungiyar ba ta da rabon ƙarfin sarrafawa da ke akwai don bitar lambar shiri. Bitar lambar shiri tana amfani da keɓaɓɓen ƙarfin sarrafawar bita na Kilo.",
-      "notOffered": "Ba a ƙara bayar da wannan rabon ƙarfin sarrafawa ba."
+      "notOffered": "Ba a ƙara bayar da wannan rabon ƙarfin sarrafawa ba.",
+      "allocationLabels": {
+        "cloudflareContainersStandard3": "Kwantenonin Cloudflare · 2 vCPU / 8 GiB",
+        "cloudflareContainersStandard4": "Kwantenonin Cloudflare · 4 vCPU / 12 GiB",
+        "awsEc2FourGb": "AWS EC2 · 2 vCPU da 4 GiB",
+        "awsEc2EightGb": "AWS EC2 · 2 vCPU da 8 GiB",
+        "awsEc2EightGbFourVcpu": "AWS EC2 · 4 vCPU da 8 GiB",
+        "awsEc2SixteenGb": "AWS EC2 · 4 vCPU da 16 GiB",
+        "vercelSmall": "Vercel · Ƙarami",
+        "vercelMedium": "Vercel · Matsakaici"
+      }
     }
   },
   "securityAgent": {

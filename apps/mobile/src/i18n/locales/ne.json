@@ -1633,7 +1633,17 @@
       "defaultDescription": "समीक्षाका लागि समर्पित कम्प्युट प्रयोग गर्नुहोस्",
       "emptyTitle": "कुनै कम्प्युट आवंटन उपलब्ध छैन",
       "emptyDescription": "यस संस्थासँग कोड समीक्षाका लागि कुनै कम्प्युट आवंटन उपलब्ध छैन। कोड समीक्षाले समर्पित Kilo समीक्षा कम्प्युट प्रयोग गर्छ।",
-      "notOffered": "यो कम्प्युट आवंटन अब प्रस्ताव गरिँदैन।"
+      "notOffered": "यो कम्प्युट आवंटन अब प्रस्ताव गरिँदैन।",
+      "allocationLabels": {
+        "cloudflareContainersStandard3": "Cloudflare कन्टेनरहरू · 2 भर्चुअल CPU / 8 GiB",
+        "cloudflareContainersStandard4": "Cloudflare कन्टेनरहरू · 4 भर्चुअल CPU / 12 GiB",
+        "awsEc2FourGb": "AWS EC2 · 2 भर्चुअल CPU · 4 GiB",
+        "awsEc2EightGb": "AWS EC2 · 2 भर्चुअल CPU · 8 GiB",
+        "awsEc2EightGbFourVcpu": "AWS EC2 · 4 भर्चुअल CPU · 8 GiB",
+        "awsEc2SixteenGb": "AWS EC2 · 4 भर्चुअल CPU · 16 GiB",
+        "vercelSmall": "Vercel · सानो",
+        "vercelMedium": "Vercel · मध्यम"
+      }
     }
   },
   "securityAgent": {

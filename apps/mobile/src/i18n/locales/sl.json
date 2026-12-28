@@ -1693,7 +1693,17 @@
       "defaultDescription": "Uporabi namenske računalniške vire za pregled",
       "emptyTitle": "Ni na voljo nobenih dodelitev računalniških virov",
       "emptyDescription": "Ta organizacija nima na voljo nobenih dodelitev računalniških virov za preglede kode. Pregledi kode uporabljajo namenske računalniške vire Kilo za pregled.",
-      "notOffered": "Ta dodelitev računalniških virov ni več na voljo."
+      "notOffered": "Ta dodelitev računalniških virov ni več na voljo.",
+      "allocationLabels": {
+        "cloudflareContainersStandard3": "Cloudflare Vsebniki · 2 vCPU / 8 GiB pomnilnika",
+        "cloudflareContainersStandard4": "Cloudflare Vsebniki · 4 vCPU / 12 GiB pomnilnika",
+        "awsEc2FourGb": "AWS EC2 · 2 vCPU · 4 GiB pomnilnika",
+        "awsEc2EightGb": "AWS EC2 · 2 vCPU · 8 GiB pomnilnika",
+        "awsEc2EightGbFourVcpu": "AWS EC2 · 4 vCPU · 8 GiB pomnilnika",
+        "awsEc2SixteenGb": "AWS EC2 · 4 vCPU · 16 GiB pomnilnika",
+        "vercelSmall": "Vercel · Majhna",
+        "vercelMedium": "Vercel · Srednja"
+      }
     }
   },
   "securityAgent": {

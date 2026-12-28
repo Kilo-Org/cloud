@@ -1633,7 +1633,17 @@
       "defaultDescription": "Usa a computación dedicada ás revisións",
       "emptyTitle": "Non hai asignacións de computación dispoñibles",
       "emptyDescription": "Esta organización non ten asignacións de computación dispoñibles para revisións de código. As revisións de código usan a computación dedicada de revisión de Kilo.",
-      "notOffered": "Esta asignación de computación xa non se ofrece."
+      "notOffered": "Esta asignación de computación xa non se ofrece.",
+      "allocationLabels": {
+        "cloudflareContainersStandard3": "Cloudflare Containers · 2 CPU virtuais / 8 GiB",
+        "cloudflareContainersStandard4": "Cloudflare Containers · 4 CPU virtuais / 12 GiB",
+        "awsEc2FourGb": "AWS EC2 · 2 CPU virtuais · 4 GiB",
+        "awsEc2EightGb": "AWS EC2 · 2 CPU virtuais · 8 GiB",
+        "awsEc2EightGbFourVcpu": "AWS EC2 · 4 CPU virtuais · 8 GiB",
+        "awsEc2SixteenGb": "AWS EC2 · 4 CPU virtuais · 16 GiB",
+        "vercelSmall": "Vercel · Pequeno",
+        "vercelMedium": "Vercel · Mediano"
+      }
     }
   },
   "securityAgent": {

@@ -1633,7 +1633,17 @@
       "defaultDescription": "استفاده از منابع محاسباتی اختصاصی بازبینی",
       "emptyTitle": "هیچ تخصیص محاسباتی در دسترس نیست",
       "emptyDescription": "این سازمان هیچ تخصیص محاسباتی برای بازبینی کد در دسترس ندارد. بازبینی کد از منابع محاسباتی اختصاصی بازبینی Kilo استفاده می‌کند.",
-      "notOffered": "این تخصیص محاسباتی دیگر ارائه نمی‌شود."
+      "notOffered": "این تخصیص محاسباتی دیگر ارائه نمی‌شود.",
+      "allocationLabels": {
+        "cloudflareContainersStandard3": "Cloudflare Containers · ۲ vCPU / ۸ GiB",
+        "cloudflareContainersStandard4": "Cloudflare Containers · ۴ vCPU / ۱۲ GiB",
+        "awsEc2FourGb": "AWS EC2 · ۲ vCPU · ۴ GiB",
+        "awsEc2EightGb": "AWS EC2 · ۲ vCPU · ۸ GiB",
+        "awsEc2EightGbFourVcpu": "AWS EC2 · ۴ vCPU · ۸ GiB",
+        "awsEc2SixteenGb": "AWS EC2 · ۴ vCPU · ۱۶ GiB",
+        "vercelSmall": "Vercel · کوچک",
+        "vercelMedium": "Vercel · متوسط"
+      }
     }
   },
   "securityAgent": {

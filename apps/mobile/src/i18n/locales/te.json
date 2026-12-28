@@ -1633,7 +1633,17 @@
       "defaultDescription": "ప్రత్యేక సమీక్ష కంప్యూట్‌ను ఉపయోగించండి",
       "emptyTitle": "కంప్యూట్ కేటాయింపులు అందుబాటులో లేవు",
       "emptyDescription": "ఈ సంస్థలో కోడ్ సమీక్షల కోసం కంప్యూట్ కేటాయింపులు అందుబాటులో లేవు. కోడ్ సమీక్షలు ప్రత్యేక Kilo సమీక్ష కంప్యూట్‌ను ఉపయోగిస్తాయి.",
-      "notOffered": "ఈ కంప్యూట్ కేటాయింపు ఇకపై అందించబడదు."
+      "notOffered": "ఈ కంప్యూట్ కేటాయింపు ఇకపై అందించబడదు.",
+      "allocationLabels": {
+        "cloudflareContainersStandard3": "Cloudflare కంటైనర్లు · 2 vCPU / 8 GiB",
+        "cloudflareContainersStandard4": "Cloudflare కంటైనర్లు · 4 vCPU / 12 GiB",
+        "awsEc2FourGb": "ఏడబ్ల్యూఎస్ EC2 · 2 vCPU · 4 GiB",
+        "awsEc2EightGb": "ఏడబ్ల్యూఎస్ EC2 · 2 vCPU · 8 GiB",
+        "awsEc2EightGbFourVcpu": "ఏడబ్ల్యూఎస్ EC2 · 4 vCPU · 8 GiB",
+        "awsEc2SixteenGb": "ఏడబ్ల్యూఎస్ EC2 · 4 vCPU · 16 GiB",
+        "vercelSmall": "Vercel · చిన్నది",
+        "vercelMedium": "Vercel · మధ్యస్థం"
+      }
     }
   },
   "securityAgent": {

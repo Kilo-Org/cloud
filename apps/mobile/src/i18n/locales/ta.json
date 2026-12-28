@@ -1633,7 +1633,17 @@
       "defaultDescription": "தனி மதிப்பாய்வு கணினி வளத்தைப் பயன்படுத்தவும்",
       "emptyTitle": "கணினி வள ஒதுக்கீடுகள் எதுவும் கிடைக்கவில்லை",
       "emptyDescription": "இந்த நிறுவனத்தில் குறியீட்டு மதிப்பாய்வுகளுக்கான கணினி வள ஒதுக்கீடுகள் எதுவும் கிடைக்கவில்லை. குறியீட்டு மதிப்பாய்வுகள் தனி Kilo மதிப்பாய்வு கணினி வளத்தைப் பயன்படுத்துகின்றன.",
-      "notOffered": "இந்தக் கணினி வள ஒதுக்கீடு இனி வழங்கப்படுவதில்லை."
+      "notOffered": "இந்தக் கணினி வள ஒதுக்கீடு இனி வழங்கப்படுவதில்லை.",
+      "allocationLabels": {
+        "cloudflareContainersStandard3": "கிளவுட்ஃப்ளேர் கொள்கலன்கள் · 2 vCPU / 8 GiB",
+        "cloudflareContainersStandard4": "கிளவுட்ஃப்ளேர் கொள்கலன்கள் · 4 vCPU / 12 GiB",
+        "awsEc2FourGb": "ஏ.டபிள்யூ.எஸ் EC2 · 2 vCPU · 4 GiB",
+        "awsEc2EightGb": "ஏ.டபிள்யூ.எஸ் EC2 · 2 vCPU · 8 GiB",
+        "awsEc2EightGbFourVcpu": "ஏ.டபிள்யூ.எஸ் EC2 · 4 vCPU · 8 GiB",
+        "awsEc2SixteenGb": "ஏ.டபிள்யூ.எஸ் EC2 · 4 vCPU · 16 GiB",
+        "vercelSmall": "வெர்செல் · சிறிய",
+        "vercelMedium": "வெர்செல் · நடுத்தர"
+      }
     }
   },
   "securityAgent": {

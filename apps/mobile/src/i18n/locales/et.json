@@ -1633,7 +1633,17 @@
       "defaultDescription": "Kasuta spetsiaalset ülevaatuse arvutusressurssi",
       "emptyTitle": "Arvutusressursside eraldisi pole saadaval",
       "emptyDescription": "Sellel organisatsioonil pole koodiülevaatusteks saadaval arvutusressursside eraldisi. Koodiülevaatused kasutavad spetsiaalset Kilo ülevaatuse arvutusressurssi.",
-      "notOffered": "Seda arvutusressursi eraldist enam ei pakuta."
+      "notOffered": "Seda arvutusressursi eraldist enam ei pakuta.",
+      "allocationLabels": {
+        "cloudflareContainersStandard3": "Cloudflare'i konteinerid · 2 vCPU / 8 GiB mälu",
+        "cloudflareContainersStandard4": "Cloudflare'i konteinerid · 4 vCPU / 12 GiB mälu",
+        "awsEc2FourGb": "AWS EC2 · 2 vCPU · 4 GiB mälu",
+        "awsEc2EightGb": "AWS EC2 · 2 vCPU · 8 GiB mälu",
+        "awsEc2EightGbFourVcpu": "AWS EC2 · 4 vCPU · 8 GiB mälu",
+        "awsEc2SixteenGb": "AWS EC2 · 4 vCPU · 16 GiB mälu",
+        "vercelSmall": "Vercel · Väike",
+        "vercelMedium": "Vercel · Keskmine"
+      }
     }
   },
   "securityAgent": {

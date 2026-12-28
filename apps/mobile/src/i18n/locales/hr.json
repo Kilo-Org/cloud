@@ -1663,7 +1663,17 @@
       "defaultDescription": "Koristi namjenske računalne resurse za pregled",
       "emptyTitle": "Nema dostupnih dodjela računalnih resursa",
       "emptyDescription": "Ova organizacija nema dostupnih dodjela računalnih resursa za preglede koda. Pregledi koda koriste namjenske Kilo računalne resurse za pregled.",
-      "notOffered": "Ova dodjela računalnih resursa više se ne nudi."
+      "notOffered": "Ova dodjela računalnih resursa više se ne nudi.",
+      "allocationLabels": {
+        "cloudflareContainersStandard3": "Cloudflare kontejneri · 2 vCPU / 8 GiB memorije",
+        "cloudflareContainersStandard4": "Cloudflare kontejneri · 4 vCPU / 12 GiB memorije",
+        "awsEc2FourGb": "AWS EC2 · 2 vCPU · 4 GiB memorije",
+        "awsEc2EightGb": "AWS EC2 · 2 vCPU · 8 GiB memorije",
+        "awsEc2EightGbFourVcpu": "AWS EC2 · 4 vCPU · 8 GiB memorije",
+        "awsEc2SixteenGb": "AWS EC2 · 4 vCPU · 16 GiB memorije",
+        "vercelSmall": "Vercel · Mala",
+        "vercelMedium": "Vercel · Srednja"
+      }
     }
   },
   "securityAgent": {

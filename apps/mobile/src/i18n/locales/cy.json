@@ -1753,7 +1753,17 @@
       "defaultDescription": "Defnyddiwch y cyfrifiad adolygu pwrpasol",
       "emptyTitle": "Nid oes unrhyw ddyraniadau cyfrifiad ar gael",
       "emptyDescription": "Nid oes gan y sefydliad hwn unrhyw ddyraniadau cyfrifiad ar gael ar gyfer adolygiadau cod. Mae adolygiadau cod yn defnyddio cyfrifiad adolygu pwrpasol Kilo.",
-      "notOffered": "Nid yw'r dyraniad cyfrifiad hwn yn cael ei gynnig mwyach."
+      "notOffered": "Nid yw'r dyraniad cyfrifiad hwn yn cael ei gynnig mwyach.",
+      "allocationLabels": {
+        "cloudflareContainersStandard3": "Cynwysyddion Cloudflare · 2 CPU rhithwir / 8 GiB",
+        "cloudflareContainersStandard4": "Cynwysyddion Cloudflare · 4 CPU rhithwir / 12 GiB",
+        "awsEc2FourGb": "AWS EC2 · 2 CPU rhithwir · 4 GiB",
+        "awsEc2EightGb": "AWS EC2 · 2 CPU rhithwir · 8 GiB",
+        "awsEc2EightGbFourVcpu": "AWS EC2 · 4 CPU rhithwir · 8 GiB",
+        "awsEc2SixteenGb": "AWS EC2 · 4 CPU rhithwir · 16 GiB",
+        "vercelSmall": "Vercel · Bach",
+        "vercelMedium": "Vercel · Canolig"
+      }
     }
   },
   "securityAgent": {

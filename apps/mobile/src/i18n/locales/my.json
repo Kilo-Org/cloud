@@ -1608,7 +1608,17 @@
       "defaultDescription": "သီးသန့် စစ်ဆေးမှု တွက်ချက်မှုကို အသုံးပြုပါ",
       "emptyTitle": "ရရှိနိုင်သော တွက်ချက်မှု ခွဲဝေမှု မရှိပါ",
       "emptyDescription": "ဤအဖွဲ့အစည်းတွင် ကုဒ်စစ်ဆေးမှုများအတွက် ရရှိနိုင်သော တွက်ချက်မှု ခွဲဝေမှု မရှိပါ။ ကုဒ်စစ်ဆေးမှုများသည် သီးသန့် Kilo စစ်ဆေးမှု တွက်ချက်မှုကို အသုံးပြုပါသည်။",
-      "notOffered": "ဤ တွက်ချက်မှု ခွဲဝေမှုကို ယခု မကမ်းလှမ်းတော့ပါ။"
+      "notOffered": "ဤ တွက်ချက်မှု ခွဲဝေမှုကို ယခု မကမ်းလှမ်းတော့ပါ။",
+      "allocationLabels": {
+        "cloudflareContainersStandard3": "Cloudflare ကွန်တိန်နာများ · 2 vCPU / 8 GiB",
+        "cloudflareContainersStandard4": "Cloudflare ကွန်တိန်နာများ · 4 vCPU / 12 GiB",
+        "awsEc2FourGb": "AWS EC2 · 2 vCPU · မှတ်ဉာဏ် 4 GiB",
+        "awsEc2EightGb": "AWS EC2 · 2 vCPU · မှတ်ဉာဏ် 8 GiB",
+        "awsEc2EightGbFourVcpu": "AWS EC2 · 4 vCPU · မှတ်ဉာဏ် 8 GiB",
+        "awsEc2SixteenGb": "AWS EC2 · 4 vCPU · မှတ်ဉာဏ် 16 GiB",
+        "vercelSmall": "Vercel · အသေးစား",
+        "vercelMedium": "Vercel · အလတ်စား"
+      }
     }
   },
   "securityAgent": {

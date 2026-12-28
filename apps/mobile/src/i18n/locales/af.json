@@ -1633,7 +1633,17 @@
       "defaultDescription": "Gebruik die toegewyde hersieningsrekenkrag",
       "emptyTitle": "Geen rekenkragtoewysings beskikbaar nie",
       "emptyDescription": "Hierdie organisasie het geen rekenkragtoewysings vir kodehersienings beskikbaar nie. Kodehersienings gebruik die toegewyde Kilo-hersieningsrekenkrag.",
-      "notOffered": "Hierdie rekenkragtoewysing word nie meer aangebied nie."
+      "notOffered": "Hierdie rekenkragtoewysing word nie meer aangebied nie.",
+      "allocationLabels": {
+        "cloudflareContainersStandard3": "Cloudflare-houers · 2 vCPU / 8 GiB",
+        "cloudflareContainersStandard4": "Cloudflare-houers · 4 vCPU / 12 GiB",
+        "awsEc2FourGb": "AWS EC2, 2 vCPU, 4 GiB",
+        "awsEc2EightGb": "AWS EC2, 2 vCPU, 8 GiB",
+        "awsEc2EightGbFourVcpu": "AWS EC2, 4 vCPU, 8 GiB",
+        "awsEc2SixteenGb": "AWS EC2, 4 vCPU, 16 GiB",
+        "vercelSmall": "Vercel · Klein",
+        "vercelMedium": "Vercel · Middelgroot"
+      }
     }
   },
   "securityAgent": {

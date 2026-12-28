@@ -1079,7 +1079,17 @@
       "defaultDescription": "Użyj dedykowanej mocy obliczeniowej do przeglądów",
       "emptyTitle": "Brak dostępnych alokacji mocy obliczeniowej",
       "emptyDescription": "Ta organizacja nie ma dostępnych alokacji mocy obliczeniowej na przeglądy kodu. Przeglądy kodu korzystają z dedykowanej mocy obliczeniowej Kilo do przeglądów.",
-      "notOffered": "Ta alokacja mocy obliczeniowej nie jest już oferowana."
+      "notOffered": "Ta alokacja mocy obliczeniowej nie jest już oferowana.",
+      "allocationLabels": {
+        "cloudflareContainersStandard3": "Kontenery Cloudflare · 2 vCPU / 8 GiB",
+        "cloudflareContainersStandard4": "Kontenery Cloudflare · 4 vCPU / 12 GiB",
+        "awsEc2FourGb": "AWS EC2 · 2 vCPU · 4 GiB pamięci",
+        "awsEc2EightGb": "AWS EC2 · 2 vCPU · 8 GiB pamięci",
+        "awsEc2EightGbFourVcpu": "AWS EC2 · 4 vCPU · 8 GiB pamięci",
+        "awsEc2SixteenGb": "AWS EC2 · 4 vCPU · 16 GiB pamięci",
+        "vercelSmall": "Vercel · Mały",
+        "vercelMedium": "Vercel · Średni"
+      }
     }
   },
   "securityAgent": {

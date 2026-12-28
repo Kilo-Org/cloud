@@ -1693,7 +1693,17 @@
       "defaultDescription": "Выкарыстоўваць выдзеленыя вылічальныя рэсурсы для праверкі",
       "emptyTitle": "Няма даступных размеркаванняў вылічальных рэсурсаў",
       "emptyDescription": "У гэтай арганізацыі няма даступных размеркаванняў вылічальных рэсурсаў для праверкі кода. Для праверкі кода выкарыстоўваюцца выдзеленыя вылічальныя рэсурсы Kilo.",
-      "notOffered": "Гэта размеркаванне вылічальных рэсурсаў больш не прапануецца."
+      "notOffered": "Гэта размеркаванне вылічальных рэсурсаў больш не прапануецца.",
+      "allocationLabels": {
+        "cloudflareContainersStandard3": "Кантэйнеры Cloudflare · 2 vCPU / 8 ГіБ",
+        "cloudflareContainersStandard4": "Кантэйнеры Cloudflare · 4 vCPU / 12 ГіБ",
+        "awsEc2FourGb": "AWS EC2 · 2 vCPU · 4 ГіБ",
+        "awsEc2EightGb": "AWS EC2 · 2 vCPU · 8 ГіБ",
+        "awsEc2EightGbFourVcpu": "AWS EC2 · 4 vCPU · 8 ГіБ",
+        "awsEc2SixteenGb": "AWS EC2 · 4 vCPU · 16 ГіБ",
+        "vercelSmall": "Vercel · Малы",
+        "vercelMedium": "Vercel · Сярэдні"
+      }
     }
   },
   "securityAgent": {

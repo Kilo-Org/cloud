@@ -1608,7 +1608,17 @@
       "defaultDescription": "Jiri mgbakọ nyocha ahaziri iche",
       "emptyTitle": "Ọnweghị oke mgbakọ dịnụ",
       "emptyDescription": "Otu a enweghị oke mgbakọ dịnụ maka nyocha koodu. Nyocha koodu na-eji mgbakọ nyocha Kilo ahaziri iche.",
-      "notOffered": "A naghịzi enye oke mgbakọ a."
+      "notOffered": "A naghịzi enye oke mgbakọ a.",
+      "allocationLabels": {
+        "cloudflareContainersStandard3": "Cloudflare Akpa · 2 vCPU / 8 GiB",
+        "cloudflareContainersStandard4": "Cloudflare Akpa · 4 vCPU / 12 GiB",
+        "awsEc2FourGb": "AWS EC2 · 2 vCPU · 4 GiB ncheta",
+        "awsEc2EightGb": "AWS EC2 · 2 vCPU · 8 GiB ncheta",
+        "awsEc2EightGbFourVcpu": "AWS EC2 · 4 vCPU · 8 GiB ncheta",
+        "awsEc2SixteenGb": "AWS EC2 · 4 vCPU · 16 GiB ncheta",
+        "vercelSmall": "Vercel · Obere",
+        "vercelMedium": "Vercel · Ọkara"
+      }
     }
   },
   "securityAgent": {

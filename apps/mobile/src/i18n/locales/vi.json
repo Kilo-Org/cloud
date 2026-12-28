@@ -1071,7 +1071,17 @@
       "defaultDescription": "Sử dụng tài nguyên tính toán rà soát chuyên dụng",
       "emptyTitle": "Không có phân bổ tài nguyên tính toán nào",
       "emptyDescription": "Tổ chức này không có phân bổ tài nguyên tính toán nào cho việc rà soát mã. Việc rà soát mã sử dụng tài nguyên tính toán rà soát chuyên dụng của Kilo.",
-      "notOffered": "Phân bổ tài nguyên tính toán này không còn được cung cấp."
+      "notOffered": "Phân bổ tài nguyên tính toán này không còn được cung cấp.",
+      "allocationLabels": {
+        "cloudflareContainersStandard3": "Cloudflare Containers · 2 vCPU / bộ nhớ 8 GiB",
+        "cloudflareContainersStandard4": "Cloudflare Containers · 4 vCPU / bộ nhớ 12 GiB",
+        "awsEc2FourGb": "AWS EC2 · 2 vCPU · bộ nhớ 4 GiB",
+        "awsEc2EightGb": "AWS EC2 · 2 vCPU · bộ nhớ 8 GiB",
+        "awsEc2EightGbFourVcpu": "AWS EC2 · 4 vCPU · bộ nhớ 8 GiB",
+        "awsEc2SixteenGb": "AWS EC2 · 4 vCPU · bộ nhớ 16 GiB",
+        "vercelSmall": "Vercel · Nhỏ",
+        "vercelMedium": "Vercel · Trung bình"
+      }
     }
   },
   "securityAgent": {

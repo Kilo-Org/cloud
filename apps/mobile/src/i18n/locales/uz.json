@@ -1633,7 +1633,17 @@
       "defaultDescription": "Ko'rib chiqish uchun maxsus hisoblash resursidan foydalaning",
       "emptyTitle": "Hisoblash ajratmalari mavjud emas",
       "emptyDescription": "Bu tashkilotda kodni ko'rib chiqish uchun hisoblash ajratmalari mavjud emas. Kodni ko'rib chiqishda Kiloning maxsus ko'rib chiqish hisoblash resursidan foydalaniladi.",
-      "notOffered": "Bu hisoblash ajratmasi endi taklif etilmaydi."
+      "notOffered": "Bu hisoblash ajratmasi endi taklif etilmaydi.",
+      "allocationLabels": {
+        "cloudflareContainersStandard3": "Cloudflare konteynerlari · 2 ta vCPU / 8 GiB",
+        "cloudflareContainersStandard4": "Cloudflare konteynerlari · 4 ta vCPU / 12 GiB",
+        "awsEc2FourGb": "AWS EC2 · 2 ta vCPU · 4 GiB",
+        "awsEc2EightGb": "AWS EC2 · 2 ta vCPU · 8 GiB",
+        "awsEc2EightGbFourVcpu": "AWS EC2 · 4 ta vCPU · 8 GiB",
+        "awsEc2SixteenGb": "AWS EC2 · 4 ta vCPU · 16 GiB",
+        "vercelSmall": "Vercel · Kichik",
+        "vercelMedium": "Vercel · O'rtacha"
+      }
     }
   },
   "securityAgent": {

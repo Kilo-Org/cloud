@@ -1633,7 +1633,17 @@
       "defaultDescription": "Използвай специализираните изчислителни ресурси за преглед",
       "emptyTitle": "Няма налични разпределения на изчислителни ресурси",
       "emptyDescription": "Тази организация няма налични разпределения на изчислителни ресурси за прегледи на код. Прегледите на код използват специализираните изчислителни ресурси на Kilo за преглед.",
-      "notOffered": "Това разпределение на изчислителни ресурси вече не се предлага."
+      "notOffered": "Това разпределение на изчислителни ресурси вече не се предлага.",
+      "allocationLabels": {
+        "cloudflareContainersStandard3": "Контейнери на Cloudflare · 2 vCPU / 8 GiB",
+        "cloudflareContainersStandard4": "Контейнери на Cloudflare · 4 vCPU / 12 GiB",
+        "awsEc2FourGb": "EC2 на AWS · 2 vCPU · 4 GiB",
+        "awsEc2EightGb": "EC2 на AWS · 2 vCPU · 8 GiB",
+        "awsEc2EightGbFourVcpu": "EC2 на AWS · 4 vCPU · 8 GiB",
+        "awsEc2SixteenGb": "EC2 на AWS · 4 vCPU · 16 GiB",
+        "vercelSmall": "Vercel · Малък",
+        "vercelMedium": "Vercel · Среден"
+      }
     }
   },
   "securityAgent": {

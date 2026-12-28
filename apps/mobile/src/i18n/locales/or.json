@@ -1633,7 +1633,17 @@
       "defaultDescription": "ନିର୍ଦ୍ଦିଷ୍ଟ ସମୀକ୍ଷା କମ୍ପ୍ୟୁଟ୍ ବ୍ୟବହାର କରନ୍ତୁ",
       "emptyTitle": "କୌଣସି କମ୍ପ୍ୟୁଟ୍ ଆବଣ୍ଟନ ଉପଲବ୍ଧ ନାହିଁ",
       "emptyDescription": "ଏହି ସଂସ୍ଥାରେ କୋଡ୍ ସମୀକ୍ଷା ପାଇଁ କୌଣସି କମ୍ପ୍ୟୁଟ୍ ଆବଣ୍ଟନ ଉପଲବ୍ଧ ନାହିଁ। କୋଡ୍ ସମୀକ୍ଷା ନିର୍ଦ୍ଦିଷ୍ଟ Kilo ସମୀକ୍ଷା କମ୍ପ୍ୟୁଟ୍ ବ୍ୟବହାର କରେ।",
-      "notOffered": "ଏହି କମ୍ପ୍ୟୁଟ୍ ଆବଣ୍ଟନ ଆଉ ପ୍ରଦାନ କରାଯାଉ ନାହିଁ।"
+      "notOffered": "ଏହି କମ୍ପ୍ୟୁଟ୍ ଆବଣ୍ଟନ ଆଉ ପ୍ରଦାନ କରାଯାଉ ନାହିଁ।",
+      "allocationLabels": {
+        "cloudflareContainersStandard3": "Cloudflare କଣ୍ଟେନର · ୨ vCPU / ୮ GiB",
+        "cloudflareContainersStandard4": "Cloudflare କଣ୍ଟେନର · ୪ vCPU / ୧୨ GiB",
+        "awsEc2FourGb": "AWS EC2 · ୨ vCPU · ୪ GiB",
+        "awsEc2EightGb": "AWS EC2 · ୨ vCPU · ୮ GiB",
+        "awsEc2EightGbFourVcpu": "AWS EC2 · ୪ vCPU · ୮ GiB",
+        "awsEc2SixteenGb": "AWS EC2 · ୪ vCPU · ୧୬ GiB",
+        "vercelSmall": "Vercel · ଛୋଟ",
+        "vercelMedium": "Vercel · ମଧ୍ୟମ"
+      }
     }
   },
   "securityAgent": {

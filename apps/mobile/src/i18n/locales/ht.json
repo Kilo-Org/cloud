@@ -1633,7 +1633,17 @@
       "defaultDescription": "Sèvi ak konput revizyon dedye a",
       "emptyTitle": "Pa gen afektasyon konput ki disponib",
       "emptyDescription": "Òganizasyon sa a pa gen afektasyon konput ki disponib pou revizyon kòd yo. Revizyon kòd yo sèvi ak konput revizyon Kilo dedye a.",
-      "notOffered": "Afektasyon konput sa a pa ofri ankò."
+      "notOffered": "Afektasyon konput sa a pa ofri ankò.",
+      "allocationLabels": {
+        "cloudflareContainersStandard3": "Cloudflare Containers · 2 CPU vityèl / 8 GiB",
+        "cloudflareContainersStandard4": "Cloudflare Containers · 4 CPU vityèl / 12 GiB",
+        "awsEc2FourGb": "AWS EC2 · 2 CPU vityèl · 4 GiB",
+        "awsEc2EightGb": "AWS EC2 · 2 CPU vityèl · 8 GiB",
+        "awsEc2EightGbFourVcpu": "AWS EC2 · 4 CPU vityèl · 8 GiB",
+        "awsEc2SixteenGb": "AWS EC2 · 4 CPU vityèl · 16 GiB",
+        "vercelSmall": "Vercel · Piti",
+        "vercelMedium": "Vercel · Mwayen"
+      }
     }
   },
   "securityAgent": {

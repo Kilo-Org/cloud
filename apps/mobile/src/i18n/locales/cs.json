@@ -1693,7 +1693,17 @@
       "defaultDescription": "Použít vyhrazenou výpočetní kapacitu pro kontrolu",
       "emptyTitle": "Nejsou k dispozici žádné alokace výpočetní kapacity",
       "emptyDescription": "Tato organizace nemá k dispozici žádné alokace výpočetní kapacity pro kontroly kódu. Kontroly kódu používají vyhrazenou výpočetní kapacitu Kilo pro kontrolu.",
-      "notOffered": "Tato alokace výpočetní kapacity již není nabízena."
+      "notOffered": "Tato alokace výpočetní kapacity již není nabízena.",
+      "allocationLabels": {
+        "cloudflareContainersStandard3": "Kontejnery Cloudflare · 2 vCPU / 8 GiB paměti",
+        "cloudflareContainersStandard4": "Kontejnery Cloudflare · 4 vCPU / 12 GiB paměti",
+        "awsEc2FourGb": "AWS EC2 · 2 vCPU · 4 GiB paměti",
+        "awsEc2EightGb": "AWS EC2 · 2 vCPU · 8 GiB paměti",
+        "awsEc2EightGbFourVcpu": "AWS EC2 · 4 vCPU · 8 GiB paměti",
+        "awsEc2SixteenGb": "AWS EC2 · 4 vCPU · 16 GiB paměti",
+        "vercelSmall": "Vercel · Malá",
+        "vercelMedium": "Vercel · Střední"
+      }
     }
   },
   "securityAgent": {

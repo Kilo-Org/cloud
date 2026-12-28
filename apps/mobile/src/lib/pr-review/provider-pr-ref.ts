@@ -14,7 +14,7 @@
 // `[owner]/[repo]/[number]` route; `providerPrRoutePath` sends a GitHub ref
 // back there so that surface is untouched.
 
-import { CODE_REVIEW_PLATFORMS } from '@kilocode/app-shared/code-review';
+import { CODE_REVIEW_PLATFORMS, codeReviewPlatformLabel } from '@kilocode/app-shared/code-review';
 import {
   type GitHubPrRef,
   PROVIDER_REVIEW_CAPABILITIES,
@@ -28,7 +28,6 @@ import { type Href } from 'expo-router';
 import { type TFunction } from 'i18next';
 import { createContext, createElement, type ReactNode, useContext, useMemo } from 'react';
 
-import { reviewerPlatformLabel } from '@/lib/code-reviewer-config';
 import {
   isBitbucketSlug,
   isGitLabPathSegment,
@@ -84,7 +83,7 @@ export function providerPrTermKey(
 export function providerViewOnLabel(t: TFunction, platform: ProviderPrPlatform): string {
   return platform === 'github'
     ? t('common.viewOnGitHub')
-    : t('prReview.terms.viewOnProvider', { provider: reviewerPlatformLabel(platform) });
+    : t('prReview.terms.viewOnProvider', { provider: codeReviewPlatformLabel(platform) });
 }
 
 /** The number a provider gives this change: a PR number, an MR iid, a PR id. */

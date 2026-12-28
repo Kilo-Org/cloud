@@ -1633,7 +1633,17 @@
       "defaultDescription": "Erabili berrikuspen-konputu dedikatua",
       "emptyTitle": "Ez dago konputu-esleipenik erabilgarri",
       "emptyDescription": "Erakunde honek ez du kode-berrikuspenetarako konputu-esleipenik erabilgarri. Kode-berrikuspenek Kiloren berrikuspen-konputu dedikatua erabiltzen dute.",
-      "notOffered": "Konputu-esleipen hau ez da jada eskaintzen."
+      "notOffered": "Konputu-esleipen hau ez da jada eskaintzen.",
+      "allocationLabels": {
+        "cloudflareContainersStandard3": "Cloudflare Edukiontziak, 2 vCPU / 8 GiB",
+        "cloudflareContainersStandard4": "Cloudflare Edukiontziak, 4 vCPU / 12 GiB",
+        "awsEc2FourGb": "AWS EC2, 2 vCPU, 4 GiB",
+        "awsEc2EightGb": "AWS EC2, 2 vCPU, 8 GiB",
+        "awsEc2EightGbFourVcpu": "AWS EC2, 4 vCPU, 8 GiB",
+        "awsEc2SixteenGb": "AWS EC2, 4 vCPU, 16 GiB",
+        "vercelSmall": "Vercel, Txikia",
+        "vercelMedium": "Vercel, Ertaina"
+      }
     }
   },
   "securityAgent": {

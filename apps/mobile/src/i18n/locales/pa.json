@@ -1633,7 +1633,17 @@
       "defaultDescription": "ਸਮਰਪਿਤ ਸਮੀਖਿਆ ਕੰਪਿਊਟ ਵਰਤੋ",
       "emptyTitle": "ਕੋਈ ਕੰਪਿਊਟ ਐਲੋਕੇਸ਼ਨ ਉਪਲਬਧ ਨਹੀਂ",
       "emptyDescription": "ਇਸ ਸੰਗਠਨ ਵਿੱਚ ਕੋਡ ਸਮੀਖਿਆਵਾਂ ਲਈ ਕੋਈ ਕੰਪਿਊਟ ਐਲੋਕੇਸ਼ਨ ਉਪਲਬਧ ਨਹੀਂ ਹੈ। ਕੋਡ ਸਮੀਖਿਆਵਾਂ ਸਮਰਪਿਤ Kilo ਸਮੀਖਿਆ ਕੰਪਿਊਟ ਵਰਤਦੀਆਂ ਹਨ।",
-      "notOffered": "ਇਹ ਕੰਪਿਊਟ ਐਲੋਕੇਸ਼ਨ ਹੁਣ ਪੇਸ਼ ਨਹੀਂ ਕੀਤੀ ਜਾਂਦੀ।"
+      "notOffered": "ਇਹ ਕੰਪਿਊਟ ਐਲੋਕੇਸ਼ਨ ਹੁਣ ਪੇਸ਼ ਨਹੀਂ ਕੀਤੀ ਜਾਂਦੀ।",
+      "allocationLabels": {
+        "cloudflareContainersStandard3": "ਕਲਾਊਡਫਲੇਅਰ ਕੰਟੇਨਰ · 2 ਵੀਪੀਯੂ / 8 ਗੀਬੀ",
+        "cloudflareContainersStandard4": "ਕਲਾਊਡਫਲੇਅਰ ਕੰਟੇਨਰ · 4 ਵੀਪੀਯੂ / 12 ਗੀਬੀ",
+        "awsEc2FourGb": "ਏਡਬਲਿਊਐਸ ਈਸੀ2 · 2 ਵੀਪੀਯੂ · 4 ਗੀਬੀ",
+        "awsEc2EightGb": "ਏਡਬਲਿਊਐਸ ਈਸੀ2 · 2 ਵੀਪੀਯੂ · 8 ਗੀਬੀ",
+        "awsEc2EightGbFourVcpu": "ਏਡਬਲਿਊਐਸ ਈਸੀ2 · 4 ਵੀਪੀਯੂ · 8 ਗੀਬੀ",
+        "awsEc2SixteenGb": "ਏਡਬਲਿਊਐਸ ਈਸੀ2 · 4 ਵੀਪੀਯੂ · 16 ਗੀਬੀ",
+        "vercelSmall": "ਵਰਸੇਲ · ਛੋਟਾ",
+        "vercelMedium": "ਵਰਸੇਲ · ਦਰਮਿਆਨਾ"
+      }
     }
   },
   "securityAgent": {

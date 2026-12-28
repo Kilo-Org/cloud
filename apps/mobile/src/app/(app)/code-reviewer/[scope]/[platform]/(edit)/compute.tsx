@@ -14,7 +14,11 @@ import {
   type ReviewerPlatform,
   reviewerSandboxAllocation,
 } from '@/lib/code-reviewer-config';
-import { useReviewConfig, useSaveReviewConfig } from '@/lib/hooks/use-code-reviewer';
+import {
+  reviewerOrganizationId,
+  useReviewConfig,
+  useSaveReviewConfig,
+} from '@/lib/hooks/use-code-reviewer';
 import { queryBodyFailure, useQueryBodyState } from '@/lib/hooks/use-query-body-state';
 import { useReviewerComputeOptions } from '@/lib/hooks/use-reviewer-compute-options';
 import { useReviewerRouteParams } from '@/lib/hooks/use-reviewer-route-params';
@@ -101,6 +105,7 @@ function ComputeAllocationRouteScreen({
           : null
       }
       onSelect={value => save.mutateAsync({ sandboxAllocation: value })}
+      organizationId={reviewerOrganizationId(scope)}
     />
   );
 }

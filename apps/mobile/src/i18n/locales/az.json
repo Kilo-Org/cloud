@@ -1633,7 +1633,17 @@
       "defaultDescription": "Xüsusi yoxlama hesablamasından istifadə et",
       "emptyTitle": "Mövcud hesablama ayrılması yoxdur",
       "emptyDescription": "Bu təşkilatın kod yoxlamaları üçün mövcud hesablama ayrılması yoxdur. Kod yoxlamaları xüsusi Kilo yoxlama hesablamasından istifadə edir.",
-      "notOffered": "Bu hesablama ayrılması artıq təklif edilmir."
+      "notOffered": "Bu hesablama ayrılması artıq təklif edilmir.",
+      "allocationLabels": {
+        "cloudflareContainersStandard3": "Cloudflare Konteynerləri · 2 vCPU / 8 GiB yaddaş",
+        "cloudflareContainersStandard4": "Cloudflare Konteynerləri · 4 vCPU / 12 GiB yaddaş",
+        "awsEc2FourGb": "AWS EC2 · 2 vCPU · 4 GiB yaddaş",
+        "awsEc2EightGb": "AWS EC2 · 2 vCPU · 8 GiB yaddaş",
+        "awsEc2EightGbFourVcpu": "AWS EC2 · 4 vCPU · 8 GiB yaddaş",
+        "awsEc2SixteenGb": "AWS EC2 · 4 vCPU · 16 GiB yaddaş",
+        "vercelSmall": "Vercel · Kiçik",
+        "vercelMedium": "Vercel · Orta"
+      }
     }
   },
   "securityAgent": {

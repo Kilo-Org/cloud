@@ -1633,7 +1633,17 @@
       "defaultDescription": "Sebenzisa ikhomphutha yokuhlola ekhethekile",
       "emptyTitle": "Akukho ukwabiwa kwekhomphutha okutholakalayo",
       "emptyDescription": "Le nhlangano ayinakho ukwabiwa kwekhomphutha okutholakalayo kokuhlola kwekhodi. Ukuhlola kwekhodi kusebenzisa ikhomphutha yokuhlola ye-Kilo ekhethekile.",
-      "notOffered": "Lokhu kwabiwa kwekhomphutha akusanikezwa."
+      "notOffered": "Lokhu kwabiwa kwekhomphutha akusanikezwa.",
+      "allocationLabels": {
+        "cloudflareContainersStandard3": "Iziqukathi ze-Cloudflare · 2 vCPU / 8 GiB",
+        "cloudflareContainersStandard4": "Iziqukathi ze-Cloudflare · 4 vCPU / 12 GiB",
+        "awsEc2FourGb": "I-AWS EC2 · 2 vCPU · 4 GiB",
+        "awsEc2EightGb": "I-AWS EC2 · 2 vCPU · 8 GiB",
+        "awsEc2EightGbFourVcpu": "I-AWS EC2 · 4 vCPU · 8 GiB",
+        "awsEc2SixteenGb": "I-AWS EC2 · 4 vCPU · 16 GiB",
+        "vercelSmall": "I-Vercel · Encane",
+        "vercelMedium": "I-Vercel · Ephakathi"
+      }
     }
   },
   "securityAgent": {

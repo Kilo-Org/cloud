@@ -1633,7 +1633,17 @@
       "defaultDescription": "የተወሰነውን የግምገማ ኮምፒውቲንግ ይጠቀሙ",
       "emptyTitle": "ምንም የኮምፒውቲንግ መመደቦች አይገኙም",
       "emptyDescription": "ይህ ድርጅት ለኮድ ግምገማዎች የሚገኙ የኮምፒውቲንግ መመደቦች የሉትም። የኮድ ግምገማዎች የተወሰነውን የKilo የግምገማ ኮምፒውቲንግ ይጠቀማሉ።",
-      "notOffered": "ይህ የኮምፒውቲንግ መመደብ ከእንግዲህ አይቀርብም።"
+      "notOffered": "ይህ የኮምፒውቲንግ መመደብ ከእንግዲህ አይቀርብም።",
+      "allocationLabels": {
+        "cloudflareContainersStandard3": "Cloudflare መያዣዎች · 2 ምናባዊ CPU / 8 GiB",
+        "cloudflareContainersStandard4": "Cloudflare መያዣዎች · 4 ምናባዊ CPU / 12 GiB",
+        "awsEc2FourGb": "AWS EC2 · 2 ምናባዊ CPU · 4 GiB",
+        "awsEc2EightGb": "AWS EC2 · 2 ምናባዊ CPU · 8 GiB",
+        "awsEc2EightGbFourVcpu": "AWS EC2 · 4 ምናባዊ CPU · 8 GiB",
+        "awsEc2SixteenGb": "AWS EC2 · 4 ምናባዊ CPU · 16 GiB",
+        "vercelSmall": "Vercel · ትንሽ",
+        "vercelMedium": "Vercel · መካከለኛ"
+      }
     }
   },
   "securityAgent": {

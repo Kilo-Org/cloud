@@ -1045,7 +1045,17 @@
       "defaultDescription": "Use a computação dedicada de revisão",
       "emptyTitle": "Nenhuma alocação de computação disponível",
       "emptyDescription": "Esta organização não tem alocações de computação disponíveis para revisões de código. As revisões de código usam a computação dedicada de revisão do Kilo.",
-      "notOffered": "Esta alocação de computação não é mais oferecida."
+      "notOffered": "Esta alocação de computação não é mais oferecida.",
+      "allocationLabels": {
+        "cloudflareContainersStandard3": "Contêineres Cloudflare · 2 vCPUs / 8 GiB de memória",
+        "cloudflareContainersStandard4": "Contêineres Cloudflare · 4 vCPUs / 12 GiB de memória",
+        "awsEc2FourGb": "AWS EC2 · 2 vCPUs · 4 GiB de memória",
+        "awsEc2EightGb": "AWS EC2 · 2 vCPUs · 8 GiB de memória",
+        "awsEc2EightGbFourVcpu": "AWS EC2 · 4 vCPUs · 8 GiB de memória",
+        "awsEc2SixteenGb": "AWS EC2 · 4 vCPUs · 16 GiB de memória",
+        "vercelSmall": "Vercel · Pequeno",
+        "vercelMedium": "Vercel · Médio"
+      }
     }
   },
   "securityAgent": {

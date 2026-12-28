@@ -266,6 +266,7 @@ export const cloudEnvironmentSetupAgentRouter = createTRPCRouter({
         sandboxAllocation: previous.sandboxAllocation,
         checks: previous.checks,
         results: input.results,
+        resultsAttested: false,
         recordedAt: new Date().toISOString(),
       };
       await db.transaction(tx =>

@@ -1,7 +1,7 @@
 import { and, eq, exists, gt, sql } from 'drizzle-orm';
 import type { UtsEnvironment } from '@kilocode/uts-contracts';
 import { auditEventJson } from '../audit/write';
-import { recentSignInInterval } from '../bff/session-queries';
+import { freshGateStepUp, recentSignInInterval } from '../bff/session-queries';
 import type { UtsDb } from '../db/client';
 import {
   auditEvents,
@@ -52,22 +52,11 @@ export async function tierBChecks(
   deviceSessionId: string | null
 ): Promise<TierBCheck[] | null> {
   if ((browserSessionId === null) === (deviceSessionId === null)) return null;
-  const step = stepUps;
-  const hasStepUp = exists(
-    tx
-      .select({ one: sql`1` })
-      .from(step)
-      .where(
-        and(
-          eq(step.accountId, accountId),
-          gt(step.completedAt, recent),
-          eq(step.purpose, 'gate'),
-          gt(step.expiresAt, now),
-          sql`${step.browserSessionId} is not distinct from ${browserSessionId}::uuid`,
-          sql`${step.deviceSessionId} is not distinct from ${deviceSessionId}::uuid`
-        )
-      )
-  );
+  const hasStepUp = sql<boolean>`exists (select 1 from ${stepUps} where ${freshGateStepUp(
+    accountId,
+    browserSessionId,
+    deviceSessionId
+  )})`;
   const b = browserSessions;
   const d = deviceSessions;
   const [row] =

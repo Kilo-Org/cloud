@@ -1,7 +1,10 @@
 import { describe, expect, it } from 'vitest';
 import { KILO_WEB_CLIENT_ID } from './client-ids';
 import { firstPartyClient } from './clients';
+import { UTS_SIGN_IN_FLOW_LIFETIME_SECONDS } from './signin';
 import {
+  UTS_SIGNUP_JA4_BIND_WINDOW_SECONDS,
+  UTS_SIGNUP_JA4_LIFETIME_SECONDS,
   UTS_SIGNUP_JA4_TRANSACTION_VALUE_RE,
   kiloWebSignupJa4Callback,
   signupJa4TransactionOf,
@@ -81,6 +84,11 @@ describe('signup JA4 contract', () => {
     const repeatedWithEmpty = params();
     repeatedWithEmpty.append(name, '');
     expect(signupJa4TransactionOf(repeatedWithEmpty, callback('production'))).toBeNull();
+  });
+
+  it('derives the signup JA4 lifetimes from the shared sign-in flow contract', () => {
+    expect(UTS_SIGNUP_JA4_LIFETIME_SECONDS).toBe(UTS_SIGN_IN_FLOW_LIFETIME_SECONDS);
+    expect(UTS_SIGNUP_JA4_BIND_WINDOW_SECONDS).toBe(60);
   });
 
   it('accepts values only at the single 43-character base64url length', () => {

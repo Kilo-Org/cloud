@@ -1,6 +1,7 @@
 import {
   KILO_WEB_CLIENT_ID,
   UTS_CREDENTIAL_CREATES_PER_HOUR,
+  UTS_CREDENTIAL_ID_FIELDS,
   UTS_CREDENTIAL_LIVE_LIMIT,
   UTS_CREDENTIAL_MAX_LIFETIME_DAYS,
   audienceOfScope,
@@ -176,12 +177,7 @@ async function recordCreate(
   const ref = byteaParameter(tokenHash).toString('base64url', 0, 6);
   const expiresAt = new Date(row.expiresAt);
   const key = credentialCreatedKey(kind, row.id);
-  const identifier =
-    key.credential === 'pat'
-      ? { patId: key.patId }
-      : key.credential === 'bot_key'
-        ? { botKeyId: key.botKeyId }
-        : { policyId: key.policyId };
+  const identifier = { [UTS_CREDENTIAL_ID_FIELDS[kind]]: row.id };
   const eventId = await writeAuditEvent(tx, {
     environment,
     type: `ai.kilo.uts.${kind}.created`,
@@ -689,7 +685,7 @@ async function recordOidcPolicyCreated(
     outcome: 'success',
     accountId: input.accountId,
     attributes: {
-      policyId: policy.id,
+      [UTS_CREDENTIAL_ID_FIELDS.oidc_policy]: policy.id,
       org: input.orgId,
       botUserId: policy.botUserId,
       name: policy.name,

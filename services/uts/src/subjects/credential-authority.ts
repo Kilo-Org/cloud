@@ -261,6 +261,25 @@ export type RequiredSso =
 export type SsoRequirement = Exclude<RequiredSso, { kind: 'unavailable' }>;
 
 /**
+ * Whether a WorkOS connection proves SSO strength for `address`: the live answer is usable, the
+ * mailbox domain is non-empty and verified by the connection, and under a required policy the
+ * connection's organization is the one requiring SSO.
+ */
+export function workosConnectionQualifies(
+  authority: WorkosAnswer | undefined,
+  address: string,
+  required: SsoRequirement
+): boolean {
+  if (authority?.kind !== 'ok') return false;
+  const domain = mailboxDomain(address);
+  return (
+    domain !== '' &&
+    authority.verifiedDomains.has(domain) &&
+    (required.kind !== 'required' || authority.appOrganizationId === required.orgId)
+  );
+}
+
+/**
  * The organization whose policy requires SSO for `email`'s domain, asked live before a
  * transaction. A failed read is `unavailable`: a caller refuses and retries rather than deciding
  * that a stricter policy does not apply. A required policy whose authority is misconfigured stays
@@ -332,15 +351,9 @@ export async function remainingMethods(
   let sawRetry = false;
   for (const candidate of workos) {
     if (candidate.connectionId === null) continue;
-    const domain = mailboxDomain(candidate.verifiedEmail ?? email);
     const authority = unmirrored.get(candidate.connectionId);
     if (authority === undefined || authority.kind === 'retry') sawRetry = true;
-    else if (
-      authority.kind === 'ok' &&
-      domain !== '' &&
-      authority.verifiedDomains.has(domain) &&
-      (required.kind !== 'required' || authority.appOrganizationId === required.orgId)
-    )
+    else if (workosConnectionQualifies(authority, candidate.verifiedEmail ?? email, required))
       sso = true;
   }
   if (sso) return { ...found, ssoRequired, sso: true, usable: true };

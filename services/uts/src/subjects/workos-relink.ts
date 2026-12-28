@@ -12,6 +12,7 @@ import {
   mailboxConflicts,
   mailboxDomain,
   remainingAuthorityUnavailable,
+  workosConnectionQualifies,
   type SsoRequirement,
   type WorkosAnswer,
 } from './credential-authority';
@@ -156,10 +157,7 @@ export async function syncWorkosRelink(
     eligible && connection.kind === 'ok' && connection.verifiedDomains.has(mailboxDomain(email));
   if (!stale && connectionServesEmail && required === null) throw remainingAuthorityUnavailable();
   const workosKept =
-    connectionServesEmail &&
-    connection.kind === 'ok' &&
-    required !== null &&
-    (required.kind !== 'required' || connection.appOrganizationId === required.orgId);
+    eligible && required !== null && workosConnectionQualifies(connection, email, required);
   const retainWorkos = workosKept && holder?.connectionId === connectionId;
   const quarantine = !settled && !workosKept;
   if (effect.kind === 'held') await restoreHeldAccount(tx, subject, effect.intentId);

@@ -1,3 +1,4 @@
+import type * as StsServiceNames from '@kilocode/sts-contracts/service-names';
 import type * as UtsContracts from '@kilocode/uts-contracts';
 import type { PgTable } from 'drizzle-orm/pg-core';
 import { PgDialect, getTableConfig } from 'drizzle-orm/pg-core';
@@ -6,6 +7,7 @@ import { z } from 'zod';
 import {
   gatePasses,
   runtimeDelegations,
+  secretCrudConfirmations,
   sessionIngestRuntimeParents,
   stepUps,
   thirdPartyConsents,
@@ -54,6 +56,11 @@ END`,
     "(scope = 'kilo-gateway:inference'::text)",
   ],
   [runtimeDelegations, 'runtime_delegations_actor_check', "(actor = 'cloud-agent-next'::text)"],
+  [
+    secretCrudConfirmations,
+    'secret_crud_confirmations_action_shape',
+    "(action = ANY (ARRAY['secret_crud_approve'::text, 'secret_crud_reject'::text]))",
+  ],
 ];
 
 describe('database CHECK constraints match persisted SQL', () => {
@@ -68,11 +75,21 @@ describe('database CHECK constraints match persisted SQL', () => {
 describe('database CHECK constraints derive from shared contracts', () => {
   afterEach(() => {
     vi.doUnmock('@kilocode/uts-contracts');
+    vi.doUnmock('@kilocode/sts-contracts/service-names');
     vi.resetModules();
   });
 
   it('reflects sentinel contract values in every derived constraint', async () => {
     vi.resetModules();
+    vi.doMock('@kilocode/sts-contracts/service-names', async () => {
+      const actual = await vi.importActual<typeof StsServiceNames>(
+        '@kilocode/sts-contracts/service-names'
+      );
+      return {
+        ...actual,
+        SECRET_CRUD_APPROVAL_ACTIONS: ['sentinel_approve', "sentinel'action"],
+      };
+    });
     vi.doMock('@kilocode/uts-contracts', async () => {
       const actual = await vi.importActual<typeof UtsContracts>('@kilocode/uts-contracts');
       return {
@@ -128,5 +145,8 @@ describe('database CHECK constraints derive from shared contracts', () => {
     expect(mockCheckSql(mockTables.runtimeDelegations, 'runtime_delegations_actor_check')).toBe(
       "(actor = 'sentinel''actor'::text)"
     );
+    expect(
+      mockCheckSql(mockTables.secretCrudConfirmations, 'secret_crud_confirmations_action_shape')
+    ).toBe("(action = ANY (ARRAY['sentinel_approve'::text, 'sentinel''action'::text]))");
   });
 });

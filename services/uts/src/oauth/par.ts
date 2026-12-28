@@ -9,7 +9,7 @@ import { jsonResponse } from '../responses';
 import { requestNetwork } from '../signin/network';
 import { base64url } from '../token/credentials';
 import { type AuthorizeDeps, validatePushedAuthorization } from './authorize';
-import { verifyDpopProof } from './dpop';
+import { DPOP_REPLAY_LIFETIME_SECONDS, verifyDpopProof } from './dpop';
 import { issueDpopNonce } from './dpop-nonce';
 import { failureResponse, invalidDpopProof, oauthError, temporarilyUnavailable } from './errors';
 import { readForm } from './params';
@@ -37,7 +37,6 @@ import {
 
 /** The client authentication parameters, which are not part of the pushed request. */
 const CLIENT_AUTH_PARAMS = ['client_assertion', 'client_assertion_type'] as const;
-const DPOP_REPLAY_LIFETIME_SECONDS = 121;
 
 const clientAuthFailed = () => oauthError('invalid_client', 400, 'client authentication failed');
 

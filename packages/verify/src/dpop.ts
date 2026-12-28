@@ -1,4 +1,11 @@
-import { DpopJktSchema, TOKEN_CLOCK_SKEW_SECONDS } from '@kilocode/sts-contracts';
+import {
+  Base64Url32Schema,
+  Base64Url48Schema,
+  DPOP_ALGORITHMS,
+  DpopJktSchema,
+  TOKEN_CLOCK_SKEW_SECONDS,
+  isPublicJwk,
+} from '@kilocode/sts-contracts';
 import { base64url } from 'jose';
 import { z } from 'zod';
 import { decodeJws, hasJwsExtension } from './jws';
@@ -11,8 +18,8 @@ import { decodeJws, hasJwsExtension } from './jws';
  * resource-server proof checks (`verifyResourceDpopProof`, RFC 9449 §7.1 with `cnf.jkt` + `ath`).
  */
 
+export { DPOP_ALGORITHMS };
 export const DPOP_HEADER_TYPE = 'dpop+jwt';
-export const DPOP_ALGORITHMS = ['EdDSA', 'ES256', 'ES384'] as const;
 export const DPOP_MAX_PROOF_LENGTH = 4096;
 
 export type DpopFailureReason =
@@ -80,28 +87,25 @@ export type DpopRequestInput = {
 };
 
 const TEXT_ENCODER = new TextEncoder();
-const Base64Url32 = z.string().regex(/^[A-Za-z0-9_-]{43}$/);
-const Base64Url48 = z.string().regex(/^[A-Za-z0-9_-]{64}$/);
-const PRIVATE_JWK_MEMBERS = ['d', 'p', 'q', 'dp', 'dq', 'qi', 'k', 'oth'] as const;
 
 const OkpJwkSchema = z.looseObject({
   kty: z.literal('OKP'),
   crv: z.literal('Ed25519'),
-  x: Base64Url32,
+  x: Base64Url32Schema,
 });
 
 const EcP256JwkSchema = z.looseObject({
   kty: z.literal('EC'),
   crv: z.literal('P-256'),
-  x: Base64Url32,
-  y: Base64Url32,
+  x: Base64Url32Schema,
+  y: Base64Url32Schema,
 });
 
 const EcP384JwkSchema = z.looseObject({
   kty: z.literal('EC'),
   crv: z.literal('P-384'),
-  x: Base64Url48,
-  y: Base64Url48,
+  x: Base64Url48Schema,
+  y: Base64Url48Schema,
 });
 
 export type DpopPublicJwk =
@@ -123,10 +127,7 @@ const DpopHeaderSchema = z
       jwk: EcP384JwkSchema,
     }),
   ])
-  .refine(
-    ({ jwk }) => PRIVATE_JWK_MEMBERS.every(member => !Object.hasOwn(jwk, member)),
-    'private key material is forbidden in DPoP header jwk'
-  );
+  .refine(({ jwk }) => isPublicJwk(jwk), 'private key material is forbidden in DPoP header jwk');
 
 const DpopClaimsSchema = z.looseObject({
   jti: z.string().regex(/^[\x21-\x7e]{16,128}$/),

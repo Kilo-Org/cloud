@@ -20,8 +20,14 @@ import {
   unavailablePage,
 } from '../../src/signin/pages';
 import { codeEntryPage, linkConfirmPage } from '../../src/signin/email/routes';
+import type * as UtsContracts from '@kilocode/uts-contracts';
 import { TURNSTILE_RESPONSE_FIELD } from '../../src/signin/email/turnstile';
 import { SIGNIN_SCRIPT_URL, signInScript } from '../../src/signin/script';
+import {
+  USER_CODE_ALPHABET,
+  USER_CODE_GROUP_SIZE,
+  USER_CODE_LENGTH,
+} from '../../src/signin/device/user-code';
 import type { PendingDevice, UserCodeSource } from '../../src/signin/store';
 
 /**
@@ -1008,6 +1014,26 @@ describe('passkey registration on the issuer host', () => {
       '/signin/passkey/verify',
     ]);
     expect(page.requests[1].body).toMatchObject({ ceremony: 'registration', name: sent });
+  });
+
+  it('derives the default passkey name from the shared contract constant', async () => {
+    vi.resetModules();
+    vi.doMock('@kilocode/uts-contracts', async importOriginal => ({
+      ...(await importOriginal<typeof UtsContracts>()),
+      DEFAULT_PASSKEY_NAME: 'x-drift-check-passkey',
+    }));
+    try {
+      const script = await import('../../src/signin/script');
+      const response = script.signInScript(
+        new Request(`https://${ISSUER_HOST}${script.SIGNIN_SCRIPT_URL}`)
+      );
+      const text = await response.text();
+      expect(text).toContain(JSON.stringify('x-drift-check-passkey'));
+      expect(text).not.toContain("typed === '' ? 'Passkey'");
+    } finally {
+      vi.doUnmock('@kilocode/uts-contracts');
+      vi.resetModules();
+    }
   });
 
   it('refuses with the notice when create() throws SecurityError, and verifies nothing', async () => {
@@ -2439,6 +2465,18 @@ describe('email link landing page', () => {
     });
     await page.changeHash(`#t=${TOKEN}`);
     expect(page.forms()).toEqual([]);
+  });
+});
+
+describe('device code format constants', () => {
+  it('serves the user-code format from the canonical constants without duplicating the alphabet', async () => {
+    const source = await signInScript(
+      new Request(`https://${ISSUER_HOST}${SIGNIN_SCRIPT_URL}`)
+    ).text();
+    expect(source).toContain(`const CODE_ALPHABET = ${JSON.stringify(USER_CODE_ALPHABET)};`);
+    expect(source).toContain(`const CODE_LENGTH = ${JSON.stringify(USER_CODE_LENGTH)};`);
+    expect(source).toContain(`const CODE_GROUP_SIZE = ${JSON.stringify(USER_CODE_GROUP_SIZE)};`);
+    expect(source.match(new RegExp(USER_CODE_ALPHABET, 'g'))).toHaveLength(1);
   });
 });
 

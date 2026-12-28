@@ -1,6 +1,8 @@
 import {
   KILO_WEB_CLIENT_ID,
   UTS_AUTHORIZE_PATH,
+  UTS_SIGNUP_JA4_BIND_WINDOW_SECONDS,
+  UTS_SIGNUP_JA4_LIFETIME_SECONDS,
   kiloWebSignupJa4Callback,
   signupJa4TransactionOf,
 } from '@kilocode/uts-contracts';
@@ -69,7 +71,7 @@ export async function registerSignupJa4(db: UtsDb, txHash: Uint8Array, ja4: stri
   // Only name the three columns the app role can insert. The database supplies created_at.
   await db.execute(sql`
     insert into ${signal} (${col(signal.txHash)}, ${col(signal.ja4)}, ${col(signal.expiresAt)})
-    values (${bytes(txHash)}, ${ja4}, now() + interval '10 minutes')
+    values (${bytes(txHash)}, ${ja4}, now() + make_interval(secs => ${UTS_SIGNUP_JA4_LIFETIME_SECONDS}))
     on conflict do nothing
   `);
 }
@@ -89,7 +91,10 @@ export async function bindSignupJa4(
         eq(signal.txHash, bytes(txHash)),
         isNull(signal.binderHash),
         gt(signal.expiresAt, now),
-        gt(signal.createdAt, sql`now() - interval '60 seconds'`)
+        gt(
+          signal.createdAt,
+          sql`now() - make_interval(secs => ${UTS_SIGNUP_JA4_BIND_WINDOW_SECONDS})`
+        )
       )
     );
   return result.rowCount === 1;
@@ -232,7 +237,7 @@ export async function bindSignupJa4Cookie(
     // Emit the cookie only after Postgres confirms the bind; an unconfirmed or timed-out attempt
     // must never emit Set-Cookie and risk overwriting a concurrent winner's binder.
     if (!(await store.bind(txHash, await sha256(binder)))) return undefined;
-    return `${cookieName}=${binder}; Path=/; Max-Age=600; Secure; HttpOnly; SameSite=None`;
+    return `${cookieName}=${binder}; Path=/; Max-Age=${UTS_SIGNUP_JA4_LIFETIME_SECONDS}; Secure; HttpOnly; SameSite=None`;
   });
 }
 

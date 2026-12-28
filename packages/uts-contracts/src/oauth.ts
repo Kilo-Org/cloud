@@ -1,5 +1,6 @@
 import {
   CLOUD_AGENT_NEXT_PRODUCTION_ORIGIN,
+  DPOP_ALGORITHMS,
   EVENT_SERVICE_PRODUCTION_ORIGIN,
   GIT_TOKEN_SERVICE_PRODUCTION_ORIGIN,
   PAGES_DEPLOYMENTS,
@@ -8,6 +9,7 @@ import {
 } from '@kilocode/sts-contracts';
 import { z } from 'zod';
 import { UTS_ENDPOINTS, type UtsEnvironment } from './environment';
+import { KILO_MCP_PUBLIC_ORIGIN } from './mcp-discovery';
 import {
   LATENCY_INGEST_AUDIENCE,
   LATENCY_INGEST_DEVELOPMENT_ORIGIN,
@@ -91,8 +93,8 @@ export const UTS_ID_JAG_JWT_TYPE = 'oauth-id-jag+jwt';
 /** RFC 10070 `typ` header required for `private_key_jwt` client authentication assertions. */
 export const UTS_CLIENT_AUTHENTICATION_JWT_TYPE = 'client-authentication+jwt';
 
-/** The DPoP proof algorithms UTS accepts (RFC 9449): asymmetric only. */
-export const UTS_DPOP_ALGORITHMS = ['EdDSA', 'ES256', 'ES384'] as const;
+/** The DPoP proof algorithms UTS accepts (RFC 9449), aliased to the canonical STS contract. */
+export const UTS_DPOP_ALGORITHMS = DPOP_ALGORITHMS;
 
 /**
  * RFC 8707 resource indicator of a Kilo service: `urn:kilo:service:<audience>`. A client names
@@ -153,7 +155,7 @@ export const UTS_RESOURCE_ORIGINS: Readonly<
     'https://user-data-export.kilosessions.ai': 'user-data-export',
     [GIT_TOKEN_SERVICE_PRODUCTION_ORIGIN]: STS_GIT_TOKEN_SERVICE_AUDIENCE,
     [CLOUD_AGENT_NEXT_PRODUCTION_ORIGIN]: 'cloud-agent-next',
-    'https://mcp.kiloapps.io/mcp': KILO_MCP_AUDIENCE,
+    [`${KILO_MCP_PUBLIC_ORIGIN}/mcp`]: KILO_MCP_AUDIENCE,
     ...Object.fromEntries(
       Object.values(PAGES_DEPLOYMENTS).map(deployment => [deployment.origin, deployment.audience])
     ),

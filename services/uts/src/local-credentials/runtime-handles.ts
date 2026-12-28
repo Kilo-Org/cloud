@@ -1,8 +1,10 @@
 import {
   RuntimeHandleIssueSchema,
   RuntimeHandleVerifySchema,
+  UTS_RUNTIME_HANDLE_ALG,
   UTS_RUNTIME_HANDLE_ISSUE_SCOPE,
   UTS_RUNTIME_HANDLE_PATH,
+  UTS_RUNTIME_HANDLE_TYP,
   UTS_RUNTIME_HANDLE_VERIFY_SCOPE,
   type RuntimeHandleClaims,
 } from '@kilocode/uts-contracts';
@@ -23,7 +25,9 @@ import { issueRuntimeHandle, verifyRuntimeHandle } from './runtime-handle-store'
 
 // The JWT-shaped projection preserves transport classification by audience; it is not a JWT
 // signature. UTS backs the opaque final component and checks the full canonical projection.
-const header = base64url.encode(JSON.stringify({ typ: 'uts-runtime-handle', alg: 'UTS-opaque' }));
+const header = base64url.encode(
+  JSON.stringify({ typ: UTS_RUNTIME_HANDLE_TYP, alg: UTS_RUNTIME_HANDLE_ALG })
+);
 function project(claims: RuntimeHandleClaims, secret: string): string {
   return `${header}.${base64url.encode(JSON.stringify(claims))}.${secret}`;
 }

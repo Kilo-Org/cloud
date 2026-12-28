@@ -1,0 +1,266 @@
+import type { ExternalSideEffectOutboxRow } from '@kilocode/db/schema';
+
+jest.mock('@kilocode/web-shared/lib/drizzle', () => ({ db: {} }));
+jest.mock('@kilocode/db/external-side-effect-outbox', () => ({
+  ...jest.requireActual('@kilocode/db/external-side-effect-outbox'),
+  claimDueKFactoryOrganizationErasures: jest.fn(),
+  deleteKFactoryOrganizationErasure: jest.fn(),
+  markInviteEmailFailed: jest.fn(),
+  markInviteEmailRetry: jest.fn(),
+  rearmFailedKFactoryOrganizationErasures: jest.fn(),
+  reclaimStaleKFactoryOrganizationErasures: jest.fn(),
+  releaseKFactoryOrganizationErasureClaim: jest.fn(),
+}));
+jest.mock('@/lib/kfactory/runtime', () => ({
+  withKFactoryDatabase: jest.fn(),
+}));
+jest.mock('@/lib/kfactory/blob', () => ({ kfactoryBlobStore: jest.fn() }));
+jest.mock('@/lib/kfactory/workspace', () => ({
+  canonicalKFactoryOrganizationId: (value: unknown) =>
+    typeof value === 'string' &&
+    /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/.test(value)
+      ? value
+      : null,
+  kfactoryOrganizationOwnerId: (organizationId: string) => `org:${organizationId}`,
+}));
+jest.mock('@/lib/kfactory/erasure', () => ({
+  listKFactoryOwnerBlobBatch: jest.fn(),
+  countKFactoryOwnerBlobRows: jest.fn(),
+  eraseKFactoryOwnerData: jest.fn(),
+  isKFactoryBlobMissingError: () => false,
+}));
+
+import {
+  claimDueKFactoryOrganizationErasures,
+  deleteKFactoryOrganizationErasure,
+  markInviteEmailFailed,
+  markInviteEmailRetry,
+  kfactoryOrganizationErasureOutboxId,
+  rearmFailedKFactoryOrganizationErasures,
+  reclaimStaleKFactoryOrganizationErasures,
+  releaseKFactoryOrganizationErasureClaim,
+} from '@kilocode/db/external-side-effect-outbox';
+import { kfactoryBlobStore } from '@/lib/kfactory/blob';
+import {
+  countKFactoryOwnerBlobRows,
+  eraseKFactoryOwnerData,
+  listKFactoryOwnerBlobBatch,
+} from '@/lib/kfactory/erasure';
+import { withKFactoryDatabase } from '@/lib/kfactory/runtime';
+import {
+  dispatchQueuedKFactoryOrganizationErasures,
+  eraseKFactoryOrganizationWorkspace,
+  isKFactoryOrganizationErasurePayload,
+} from './organization-erasure';
+
+const mockClaim = jest.mocked(claimDueKFactoryOrganizationErasures);
+const mockDelete = jest.mocked(deleteKFactoryOrganizationErasure);
+const mockMarkFailed = jest.mocked(markInviteEmailFailed);
+const mockMarkRetry = jest.mocked(markInviteEmailRetry);
+const mockRearm = jest.mocked(rearmFailedKFactoryOrganizationErasures);
+const mockReclaim = jest.mocked(reclaimStaleKFactoryOrganizationErasures);
+const mockRelease = jest.mocked(releaseKFactoryOrganizationErasureClaim);
+const mockWithKFactoryDatabase = jest.mocked(withKFactoryDatabase);
+const mockKfactoryBlobStore = jest.mocked(kfactoryBlobStore);
+const mockListBlobs = jest.mocked(listKFactoryOwnerBlobBatch);
+const mockCountBlobs = jest.mocked(countKFactoryOwnerBlobRows);
+const mockEraseOwner = jest.mocked(eraseKFactoryOwnerData);
+
+const organizationId = '11111111-1111-4111-8111-111111111111';
+
+function outboxRow(payload: unknown, overrides: Partial<ExternalSideEffectOutboxRow> = {}) {
+  return {
+    id: 'outbox-1',
+    operation: 'purge_kfactory_organization',
+    invitation_id:
+      typeof payload === 'object' &&
+      payload !== null &&
+      typeof (payload as { organizationId?: unknown }).organizationId === 'string'
+        ? kfactoryOrganizationErasureOutboxId(
+            (payload as { organizationId: string }).organizationId
+          )
+        : 'kfactory-org',
+    payload,
+    status: 'sending',
+    attempts: 0,
+    claimed_at: '2026-12-27T17:00:00.000Z',
+    next_attempt_at: null,
+    last_error: null,
+    created_at: '2026-12-27T17:00:00.000Z',
+    ...overrides,
+  } as ExternalSideEffectOutboxRow;
+}
+
+describe('KFactory organization erasure outbox drainer', () => {
+  beforeEach(() => {
+    jest.clearAllMocks();
+    mockReclaim.mockResolvedValue([]);
+    mockRearm.mockResolvedValue([]);
+    mockClaim.mockResolvedValue([]);
+    mockWithKFactoryDatabase.mockImplementation(
+      async (operation: (db: never) => Promise<unknown>) => operation({} as never)
+    );
+    mockKfactoryBlobStore.mockResolvedValue({
+      put: jest.fn(async () => undefined),
+      get: jest.fn(async () => null),
+      delete: jest.fn(async () => undefined),
+    });
+    mockListBlobs.mockResolvedValue({ rows: [] });
+    mockCountBlobs.mockResolvedValue(0);
+    mockEraseOwner.mockResolvedValue(0);
+  });
+
+  it('validates organization erasure payloads strictly', () => {
+    expect(isKFactoryOrganizationErasurePayload({ organizationId })).toBe(true);
+    expect(isKFactoryOrganizationErasurePayload({ organizationId: 'not-a-uuid' })).toBe(false);
+    expect(
+      isKFactoryOrganizationErasurePayload({
+        organizationId: 'AAAAAAAA-BBBB-4CCC-8DDD-EEEEEEEEEEEE',
+      })
+    ).toBe(false);
+    expect(isKFactoryOrganizationErasurePayload({})).toBe(false);
+    expect(isKFactoryOrganizationErasurePayload(null)).toBe(false);
+  });
+
+  it('deletes only the organization workspace rows and blobs and removes the outbox row', async () => {
+    const blobs = [
+      {
+        kind: 'content' as const,
+        id: 'row-1',
+        objectKey: 'content/a',
+        createdAt: '2026-01-01',
+      },
+    ];
+    const store = {
+      put: jest.fn(async () => undefined),
+      get: jest.fn(async () => null),
+      delete: jest.fn(async () => undefined),
+    };
+    mockClaim.mockResolvedValueOnce([outboxRow({ organizationId })]).mockResolvedValue([]);
+    mockListBlobs
+      .mockResolvedValueOnce({
+        rows: blobs,
+        lastCursor: { kind: 'content' as const, id: 'row-1', createdAt: '2026-01-01' },
+      })
+      .mockResolvedValue({ rows: [] });
+    mockKfactoryBlobStore.mockResolvedValue(store);
+
+    const summary = await dispatchQueuedKFactoryOrganizationErasures();
+
+    expect(summary).toMatchObject({ claimed: 1, delivered: 1, retried: 0, failed: 0 });
+    expect(mockListBlobs).toHaveBeenCalledWith(
+      expect.anything(),
+      `org:${organizationId}`,
+      undefined,
+      100
+    );
+    expect(store.delete).toHaveBeenCalledWith('content/a');
+    expect(mockEraseOwner).toHaveBeenCalledWith(expect.anything(), `org:${organizationId}`);
+    expect(mockDelete).toHaveBeenCalledWith(expect.anything(), organizationId);
+  });
+
+  it('fails closed when a payload does not match its deterministic outbox row id', async () => {
+    const otherOrganizationId = '22222222-2222-4222-8222-222222222222';
+    mockClaim
+      .mockResolvedValueOnce([
+        outboxRow(
+          { organizationId: otherOrganizationId },
+          { invitation_id: kfactoryOrganizationErasureOutboxId(organizationId) }
+        ),
+      ])
+      .mockResolvedValue([]);
+    mockMarkFailed.mockResolvedValue(
+      outboxRow({ organizationId: otherOrganizationId }, { id: 'outbox-1' })
+    );
+
+    const summary = await dispatchQueuedKFactoryOrganizationErasures();
+
+    expect(summary).toMatchObject({ claimed: 1, delivered: 0, failed: 1 });
+    expect(mockMarkFailed).toHaveBeenCalledWith(expect.anything(), {
+      id: 'outbox-1',
+      claimedAt: '2026-12-27T17:00:00.000Z',
+      error: 'kfactory_organization_erasure_malformed',
+    });
+    expect(mockWithKFactoryDatabase).not.toHaveBeenCalled();
+    expect(mockDelete).not.toHaveBeenCalled();
+  });
+
+  it('fails closed for malformed payloads without touching KFactory storage', async () => {
+    mockClaim
+      .mockResolvedValueOnce([outboxRow({ organizationId: 'not-a-uuid' })])
+      .mockResolvedValue([]);
+    mockMarkFailed.mockResolvedValue(outboxRow({ organizationId }));
+
+    const summary = await dispatchQueuedKFactoryOrganizationErasures();
+
+    expect(summary).toMatchObject({ claimed: 1, delivered: 0, failed: 1 });
+    expect(mockMarkFailed).toHaveBeenCalledWith(expect.anything(), {
+      id: 'outbox-1',
+      claimedAt: '2026-12-27T17:00:00.000Z',
+      error: 'kfactory_organization_erasure_malformed',
+    });
+    expect(mockWithKFactoryDatabase).not.toHaveBeenCalled();
+  });
+
+  it('keeps the outbox row retrying when workspace cleanup fails transiently', async () => {
+    mockClaim.mockResolvedValueOnce([outboxRow({ organizationId })]).mockResolvedValue([]);
+    mockListBlobs.mockRejectedValueOnce(new Error('factory unavailable'));
+    mockMarkRetry.mockResolvedValue({
+      outcome: 'retried',
+      row: outboxRow({ organizationId }, { attempts: 1, status: 'pending' }),
+    });
+    const warn = jest.spyOn(console, 'warn').mockImplementation(() => undefined);
+
+    const summary = await dispatchQueuedKFactoryOrganizationErasures();
+
+    expect(summary).toMatchObject({ claimed: 1, delivered: 0, retried: 1 });
+    expect(mockMarkRetry).toHaveBeenCalledWith(expect.anything(), {
+      id: 'outbox-1',
+      claimedAt: '2026-12-27T17:00:00.000Z',
+      error: 'kfactory_organization_erasure_failed',
+    });
+    expect(mockDelete).not.toHaveBeenCalled();
+    expect(warn).toHaveBeenCalled();
+    warn.mockRestore();
+  });
+
+  it('releases each remaining claimed row when the deadline expires mid-batch', async () => {
+    const nowValues = [0, 0, 0, 0, 1000];
+    const nowSpy = jest.spyOn(Date, 'now').mockImplementation(() => nowValues.shift() ?? 1000);
+    const second = outboxRow(
+      { organizationId: '22222222-2222-4222-8222-222222222222' },
+      { id: 'outbox-2' }
+    );
+    mockClaim.mockResolvedValueOnce([outboxRow({ organizationId }), second]).mockResolvedValue([]);
+    mockRelease.mockResolvedValue(second);
+
+    const summary = await dispatchQueuedKFactoryOrganizationErasures({ deadlineMs: 100 });
+
+    expect(summary).toMatchObject({ claimed: 2, delivered: 1, retried: 1, failed: 0 });
+    expect(mockDelete).toHaveBeenCalledWith(expect.anything(), organizationId);
+    expect(mockRelease).toHaveBeenCalledTimes(1);
+    expect(mockRelease).toHaveBeenCalledWith(expect.anything(), {
+      id: 'outbox-2',
+      claimedAt: '2026-12-27T17:00:00.000Z',
+    });
+    nowSpy.mockRestore();
+  });
+
+  it('releases a claim when the erasure deadline is reached instead of consuming an attempt', async () => {
+    mockClaim.mockResolvedValueOnce([outboxRow({ organizationId })]).mockResolvedValue([]);
+    mockListBlobs.mockResolvedValue({
+      rows: [{ kind: 'content', id: 'row-1', objectKey: 'content/a', createdAt: '2026-01-01' }],
+      lastCursor: { kind: 'content' as const, id: 'row-1', createdAt: '2026-01-01' },
+    });
+    mockRelease.mockResolvedValue(null);
+    const warn = jest.spyOn(console, 'warn').mockImplementation(() => undefined);
+
+    await expect(eraseKFactoryOrganizationWorkspace(organizationId, 0)).rejects.toThrow();
+    expect(mockEraseOwner).not.toHaveBeenCalled();
+
+    const summary = await dispatchQueuedKFactoryOrganizationErasures({ deadlineMs: 1 });
+
+    expect(summary.claimed).toBe(0);
+    warn.mockRestore();
+  });
+});

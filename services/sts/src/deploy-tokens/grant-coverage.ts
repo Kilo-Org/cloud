@@ -84,8 +84,6 @@ export function deployGrantCoverageTail(coverage: NormalizedDeployGrantCoverage)
 }
 
 type SerializedDeployGrantCoverage = {
-  /** `id:scope:name` triplets joined by `+`, as the policy snapshot key spells them. */
-  groupsKey: string;
   zonesKey: string;
   /** JSON tuples, never a delimiter join: a group name may embed `+id:scope:name` text. */
   groupsJson: string;
@@ -103,9 +101,6 @@ type SerializedDeployGrantCoverage = {
 function serializeDeployGrantCoverage(grant: CloudflareDeployGrant): SerializedDeployGrantCoverage {
   const coverage = normalizeDeployGrantCoverage(grant);
   return {
-    groupsKey: coverage.permissionGroups
-      .map(([id, scope, name]) => `${id}:${scope}:${name}`)
-      .join('+'),
     zonesKey: coverage.zones.join('+'),
     groupsJson: JSON.stringify(coverage.permissionGroups),
     zonesJson: JSON.stringify(coverage.zones),
@@ -131,5 +126,5 @@ export function deployGrantCoverageSource(grant: CloudflareDeployGrant): string 
 export function deployGrantSnapshotKey(grant: CloudflareDeployGrant): string {
   const coverage = serializeDeployGrantCoverage(grant);
   const perRun = grant.maxPerRun === undefined ? '' : `:run${grant.maxPerRun}`;
-  return `${grant.grant}:${grant.permissionSet}:${grant.ttlSeconds}:${grant.maxActive}:${grant.maxPerHour}:${coverage.groupsKey}:${coverage.zonesKey}:${coverage.scriptsJson}:${coverage.routesJson}${perRun}${coverage.tail}`;
+  return `${grant.grant}:${grant.permissionSet}:${grant.ttlSeconds}:${grant.maxActive}:${grant.maxPerHour}:${coverage.groupsJson}:${coverage.zonesKey}:${coverage.scriptsJson}:${coverage.routesJson}${perRun}${coverage.tail}`;
 }

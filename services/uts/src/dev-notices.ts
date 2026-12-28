@@ -1,4 +1,4 @@
-import { UTS_SECURITY_PATH } from '@kilocode/uts-contracts';
+import { UTS_SECURITY_PATH, UtsCredentialCreatedNoticeKindSchema } from '@kilocode/uts-contracts';
 import { z } from 'zod';
 import type { Env } from './env';
 import {
@@ -59,7 +59,7 @@ function answersOf(request: Request): FakeAnswers | Response {
 
 const DispatchSchema = z.strictObject({ noticeId: z.uuid() });
 const CredentialSchema = z.strictObject({
-  kind: z.enum(['pat_created', 'bot_key_created', 'oidc_policy_created']),
+  kind: UtsCredentialCreatedNoticeKindSchema,
   accountId: z.string().min(1),
   credentialId: z.uuid(),
 });

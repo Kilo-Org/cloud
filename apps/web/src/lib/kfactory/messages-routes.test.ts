@@ -122,9 +122,11 @@ describe('KFactory task message routes contract', () => {
     const ownerTokenOne = await createDeviceToken(owner);
     const ownerTokenTwo = await createDeviceToken(owner);
     const otherOwnerToken = await createDeviceToken(otherOwner);
+    const ownerWorkspaceId = `user:${owner.id}`;
 
     const configuration = await createKFactoryConfiguration(db, store, {
-      ownerId: owner.id,
+      ownerId: ownerWorkspaceId,
+      actorUserId: owner.id,
       idempotencyKey: 'kfactory-messages-route-config',
     });
     if (configuration.status !== 'applied') throw new Error('Expected configuration');
@@ -133,7 +135,8 @@ describe('KFactory task message routes contract', () => {
       configurationRevisionId: configuration.response.currentRevisionId,
     };
     const taskResult = await createKFactoryTask(db, store, {
-      ownerId: owner.id,
+      ownerId: ownerWorkspaceId,
+      actorUserId: owner.id,
       idempotencyKey: 'kfactory-messages-route-task',
       input: {
         ...pin,
@@ -147,7 +150,8 @@ describe('KFactory task message routes contract', () => {
     if (taskResult.status !== 'applied') throw new Error('Expected task');
     const task = taskResult.response;
     const otherTaskResult = await createKFactoryTask(db, store, {
-      ownerId: owner.id,
+      ownerId: ownerWorkspaceId,
+      actorUserId: owner.id,
       idempotencyKey: 'kfactory-messages-route-other-task',
       input: {
         ...pin,
@@ -159,7 +163,8 @@ describe('KFactory task message routes contract', () => {
     const otherTask = otherTaskResult.response;
 
     const documentResult = await createKFactoryDocument(db, store, {
-      ownerId: owner.id,
+      ownerId: ownerWorkspaceId,
+      actorUserId: owner.id,
       taskId: task.id,
       idempotencyKey: 'kfactory-messages-route-document',
       input: { name: 'notes/prd.md', content: '# PRD\n\nOriginal revision.\n' },
@@ -167,7 +172,8 @@ describe('KFactory task message routes contract', () => {
     if (documentResult.status !== 'applied') throw new Error('Expected document');
     const document = documentResult.response;
     const revisedResult = await reviseKFactoryDocument(db, store, {
-      ownerId: owner.id,
+      ownerId: ownerWorkspaceId,
+      actorUserId: owner.id,
       taskId: task.id,
       documentId: document.id,
       idempotencyKey: 'kfactory-messages-route-document-revise',
@@ -213,7 +219,7 @@ describe('KFactory task message routes contract', () => {
         params: Promise.resolve({ taskId, messageId }),
       });
 
-    const taskBefore = await getKFactoryTaskSummary(db, owner.id, task.id);
+    const taskBefore = await getKFactoryTaskSummary(db, ownerWorkspaceId, task.id);
     const warn = jest.spyOn(console, 'warn').mockImplementation(() => undefined);
 
     const questionResponse = await postMessage(ownerTokenOne, task.id, 'route-question-key', {
@@ -250,7 +256,7 @@ describe('KFactory task message routes contract', () => {
     const exactRevision = await readKFactoryDocumentRevision(
       db,
       store,
-      owner.id,
+      ownerWorkspaceId,
       task.id,
       document.id,
       question.documentRevisionId ?? ''
@@ -308,7 +314,7 @@ describe('KFactory task message routes contract', () => {
     });
     expect(resultResponse.status).toBe(201);
     const resultMessage = (await resultResponse.json()) as KFactoryMessageSummary;
-    const taskAfter = await getKFactoryTaskSummary(db, owner.id, task.id);
+    const taskAfter = await getKFactoryTaskSummary(db, ownerWorkspaceId, task.id);
     expect(taskAfter).toEqual(taskBefore);
 
     const firstPage = await listMessages(ownerTokenTwo, task.id, '?limit=2');
@@ -434,7 +440,13 @@ describe('KFactory task message routes contract', () => {
 
     jest.mocked(admitKFactoryApiRequest).mockResolvedValueOnce({
       allowed: true,
-      ownerId: owner.id,
+      ownerId: `user:${owner.id}`,
+      actorUserId: owner.id,
+      workspace: {
+        kind: 'personal',
+        ownerId: `user:${owner.id}`,
+        organizationId: null,
+      },
       credential: 'browser',
     });
     const crossOrigin = await postMessage(
@@ -449,7 +461,13 @@ describe('KFactory task message routes contract', () => {
 
     jest.mocked(admitKFactoryApiRequest).mockResolvedValueOnce({
       allowed: true,
-      ownerId: owner.id,
+      ownerId: `user:${owner.id}`,
+      actorUserId: owner.id,
+      workspace: {
+        kind: 'personal',
+        ownerId: `user:${owner.id}`,
+        organizationId: null,
+      },
       credential: 'browser',
     });
     const nonJson = await collection.POST(
@@ -469,7 +487,7 @@ describe('KFactory task message routes contract', () => {
     await expect(nonJson.json()).resolves.toEqual({ error: 'unsupported_media_type' });
 
     const journal = await readKFactoryJournalPage(db, {
-      ownerId: owner.id,
+      ownerId: ownerWorkspaceId,
       taskId: task.id,
       limit: 100,
     });

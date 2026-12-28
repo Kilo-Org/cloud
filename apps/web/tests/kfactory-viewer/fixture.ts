@@ -88,7 +88,11 @@ export function createViewerDb(): { db: ViewerDb; close: () => Promise<void> } {
   return { db, close: async () => void (await pool.end()) };
 }
 
-export async function createViewerOwner(db: ViewerDb, label: string): Promise<ViewerOwner> {
+export async function createViewerOwner(
+  db: ViewerDb,
+  label: string,
+  options: { isAdmin?: boolean } = {}
+): Promise<ViewerOwner> {
   const id = `kfactory-viewer-${label}-${randomUUID()}`;
   const email = `${id}@admin.example.com`;
   const pepper = randomUUID();
@@ -102,7 +106,7 @@ export async function createViewerOwner(db: ViewerDb, label: string): Promise<Vi
     completed_welcome_form: true,
     customer_source: 'Playwright',
     has_validation_stytch: true,
-    is_admin: true,
+    is_admin: options.isAdmin ?? true,
     can_access_factory: true,
     web_session_pepper: pepper,
   });
@@ -149,10 +153,12 @@ export async function apiCall<T = Record<string, unknown>>(
   api: APIRequestContext,
   method: 'GET' | 'POST' | 'PATCH',
   path: string,
-  body?: unknown
+  body?: unknown,
+  extraHeaders: Record<string, string> = {}
 ): Promise<T> {
   const headers: Record<string, string> = {
     Origin: kfactoryViewerPrimaryBaseUrl(),
+    ...extraHeaders,
   };
   if (method !== 'GET') {
     headers['Idempotency-Key'] = randomUUID();
@@ -515,6 +521,26 @@ export async function openAccountMenu(page: Page, email: string) {
   await expect(trigger).toBeVisible({ timeout: 30_000 });
   await trigger.click();
   await expect(page.getByRole('menu')).toBeVisible();
+}
+
+export function kfactorySidebarLink(page: Page) {
+  return page
+    .locator('[data-sidebar="sidebar"]')
+    .getByRole('link', { name: 'KFactory', exact: true });
+}
+
+export async function expectKFactorySidebarItem(page: Page, expectedHref: string) {
+  const link = kfactorySidebarLink(page);
+  await expect(link).toHaveCount(1);
+  await expect(link).toBeVisible();
+  await expect(link).toHaveAttribute('href', expectedHref);
+  const titles = await page
+    .locator('[data-sidebar="sidebar"] [data-sidebar="menu-button"]')
+    .allTextContents();
+  const cloudAgentIndex = titles.findIndex(title => title.trim() === 'Cloud Agent');
+  const kfactoryIndex = titles.findIndex(title => title.trim() === 'KFactory');
+  expect(cloudAgentIndex).toBeGreaterThanOrEqual(0);
+  expect(kfactoryIndex).toBe(cloudAgentIndex + 1);
 }
 
 export async function gotoHydratedAppPage(page: Page, url: string) {

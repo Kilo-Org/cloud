@@ -1,6 +1,6 @@
 import { BOT_LAUNCH_PURPOSES, utsScopeEntry } from '@kilocode/uts-contracts';
-import { and, eq, gt, isNull, notExists, or, sql, type SQL } from 'drizzle-orm';
-import { alias } from 'drizzle-orm/pg-core';
+import { and, eq, gt, isNull, notExists, sql, type SQL } from 'drizzle-orm';
+import { alias, type AnyPgColumn } from 'drizzle-orm/pg-core';
 import { advisoryLockSql } from '../db/advisory-locks';
 import type { UtsDb } from '../db/client';
 import {
@@ -25,10 +25,6 @@ import {
 } from '../subjects/selected-sso';
 import { effectiveSsoBinding } from '../workflow-grants/effective-sso';
 
-const liveBotRuntimeAccount = sql<boolean>`
-  (${accounts.status} = 'active' OR ${preparedHoldAccountMaskSql(accounts.status, accounts.id)})
-`;
-
 const grants = alias(workflowGrants, 'grant_row');
 const leaseRows = alias(leases, 'lease_row');
 const pepperRows = alias(peppers, 'pepper_row');
@@ -36,6 +32,50 @@ const pepperRows = alias(peppers, 'pepper_row');
 export const botRuntimeLeaseTable = leaseRows;
 export const botRuntimePepperTable = pepperRows;
 export const botRuntimeGrantTable = grants;
+
+type RuntimeLeaseColumns = Record<
+  'environment' | 'revokedAt' | 'deadline' | 'launchKid',
+  AnyPgColumn
+>;
+
+type RuntimeAccountColumns = Record<'status' | 'id' | 'revokedBefore', AnyPgColumn>;
+
+export function runtimeLeaseLivenessPredicates<Lease extends RuntimeLeaseColumns>(
+  tx: UtsDb,
+  environment: string,
+  lease: Lease
+): SQL[] {
+  return [
+    eq(lease.environment, environment),
+    isNull(lease.revokedAt),
+    gt(lease.deadline, sql`clock_timestamp()`),
+    notExists(tx.select().from(revokedKeys).where(eq(revokedKeys.kid, lease.launchKid))),
+  ];
+}
+
+export function liveRuntimeAccountPredicates<Account extends RuntimeAccountColumns>(
+  tx: UtsDb,
+  account: Account,
+  cutoff: SQL
+): SQL[] {
+  const mask = preparedHoldAccountMaskSql(account.status, account.id);
+  return [
+    sql<boolean>`(${account.status} = 'active' OR ${mask})`,
+    sql`(${account.revokedBefore} is null or ${account.revokedBefore} < ${cutoff})`,
+    notExists(
+      tx
+        .select()
+        .from(revocations)
+        .where(
+          and(
+            eq(revocations.kind, 'subject'),
+            eq(revocations.subjectId, account.id),
+            sql`${revocations.revokedBefore} >= ${cutoff}`
+          )
+        )
+    ),
+  ];
+}
 
 export type BotRuntimeSourceRow = {
   subject: string;
@@ -155,11 +195,8 @@ async function authorizeBotRuntimeSource(
 export function botRuntimeLeasePredicates(tx: UtsDb, environment: string, purpose?: string): SQL[] {
   const cutoff = sql`least(${grants.createdAt}, ${leaseRows.launchIssuedAt})`;
   return [
-    eq(leaseRows.environment, environment),
-    isNull(leaseRows.revokedAt),
-    gt(leaseRows.deadline, sql`clock_timestamp()`),
+    ...runtimeLeaseLivenessPredicates(tx, environment, leaseRows),
     isNull(leaseRows.automationSource),
-    notExists(tx.select().from(revokedKeys).where(eq(revokedKeys.kid, leaseRows.launchKid))),
     eq(grants.requestingWorkload, 'web'),
     eq(grants.status, 'active'),
     ...(purpose === undefined ? [] : [eq(grants.purpose, purpose)]),
@@ -168,20 +205,7 @@ export function botRuntimeLeasePredicates(tx: UtsDb, environment: string, purpos
     eq(workSources.kind, 'installation'),
     eq(workSources.principal, 'session'),
     isNull(workSources.parentGrantId),
-    liveBotRuntimeAccount,
-    sql`(${accounts.revokedBefore} is null or ${accounts.revokedBefore} < ${cutoff})`,
-    notExists(
-      tx
-        .select()
-        .from(revocations)
-        .where(
-          and(
-            eq(revocations.kind, 'subject'),
-            eq(revocations.subjectId, accounts.id),
-            sql`${revocations.revokedBefore} >= ${cutoff}`
-          )
-        )
-    ),
+    ...liveRuntimeAccountPredicates(tx, accounts, cutoff),
   ];
 }
 
@@ -245,20 +269,7 @@ export async function botRuntimeSource(
         eq(workSources.principal, 'session'),
         isNull(workSources.parentGrantId),
         sql`${launchScope} = any(${grants.allowedScopes})`,
-        liveBotRuntimeAccount,
-        or(isNull(accounts.revokedBefore), sql`${accounts.revokedBefore} < ${cutoff}`),
-        notExists(
-          tx
-            .select()
-            .from(revocations)
-            .where(
-              and(
-                eq(revocations.kind, 'subject'),
-                eq(revocations.subjectId, accounts.id),
-                sql`${revocations.revokedBefore} >= ${cutoff}`
-              )
-            )
-        )
+        ...liveRuntimeAccountPredicates(tx, accounts, cutoff)
       )
     )
     .for('share', { of: grants });

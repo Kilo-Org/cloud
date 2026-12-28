@@ -111,12 +111,9 @@ export async function withKFactoryDatabase<T>(
   }
 }
 
-export async function getKFactoryAccess(
-  userId: string
-): Promise<'allowed' | 'denied' | 'unavailable'> {
-  if (!kfactoryEnabled()) return 'denied';
+export async function getKFactoryStorageStatus(): Promise<'available' | 'unavailable'> {
+  if (!kfactoryEnabled()) return 'unavailable';
   try {
-    if (!(await canCurrentUserAccessKFactory(userId))) return 'denied';
     // Check runtime connectivity and read privileges without fetching any user data.
     await withKFactoryDatabase(db =>
       db.execute(sql`
@@ -152,11 +149,24 @@ export async function getKFactoryAccess(
       `)
     );
     await kfactoryBlobStore();
-    return 'allowed';
+    return 'available';
   } catch {
     console.warn('KFactory access check unavailable');
     return 'unavailable';
   }
+}
+
+export async function getKFactoryAccess(
+  userId: string
+): Promise<'allowed' | 'denied' | 'unavailable'> {
+  if (!kfactoryEnabled()) return 'denied';
+  try {
+    if (!(await canCurrentUserAccessKFactory(userId))) return 'denied';
+  } catch {
+    console.warn('KFactory access check unavailable');
+    return 'unavailable';
+  }
+  return (await getKFactoryStorageStatus()) === 'available' ? 'allowed' : 'unavailable';
 }
 
 export function downloadKFactoryInstruction(ownerId: string, versionId: string) {
@@ -192,12 +202,14 @@ export function listKFactoryConfigurationRevisionsForOwner(
 
 export function createKFactoryConfigurationForOwner(
   ownerId: string,
+  actorUserId: string,
   idempotencyKey: string,
   input: { workflow?: KFactoryWorkflowDefinition } = {}
 ) {
   return withKFactoryDatabase(async db =>
     kfactoryConfigurations.createKFactoryConfiguration(db, await kfactoryBlobStore(), {
       ownerId,
+      actorUserId,
       idempotencyKey,
       ...(input.workflow !== undefined ? { workflow: input.workflow } : {}),
     })
@@ -206,6 +218,7 @@ export function createKFactoryConfigurationForOwner(
 
 export function reviseKFactoryConfigurationForOwner(
   ownerId: string,
+  actorUserId: string,
   configurationId: string,
   input: {
     idempotencyKey: string;
@@ -218,6 +231,7 @@ export function reviseKFactoryConfigurationForOwner(
   return withKFactoryDatabase(async db =>
     kfactoryConfigurations.reviseKFactoryConfiguration(db, await kfactoryBlobStore(), {
       ownerId,
+      actorUserId,
       configurationId,
       ...input,
     })
@@ -250,27 +264,32 @@ export function readKFactoryConfigurationJournalForOwner(
   );
 }
 
-function cloudProfileStoreForOwner(ownerId: string) {
+function cloudProfileStoreForActor(actorUserId: string) {
   return createCloudProfileStore({
     db: cloudDb,
-    ownerId,
+    ownerId: actorUserId,
     encryption: agentSecretEncryption(),
   });
 }
 
 export function bindKFactoryConfigurationProfileForOwner(
   ownerId: string,
+  actorUserId: string,
   configurationId: string,
   input: {
     idempotencyKey: string;
     choice: KFactoryConfigurationProfileInput;
   }
 ) {
+  if (ownerId.startsWith('org:')) {
+    return Promise.resolve({ status: 'error', error: 'profile_personal_only' } as const);
+  }
   return withKFactoryDatabase(db =>
     bindKFactoryConfigurationProfile({
       db,
-      store: cloudProfileStoreForOwner(ownerId),
+      store: cloudProfileStoreForActor(actorUserId),
       ownerId,
+      actorUserId,
       configurationId,
       idempotencyKey: input.idempotencyKey,
       choice: input.choice,
@@ -280,15 +299,23 @@ export function bindKFactoryConfigurationProfileForOwner(
 
 export function publishKFactoryConfigurationProfileForOwner(
   ownerId: string,
+  actorUserId: string,
   configurationId: string,
   input: { idempotencyKey: string; revisionId: string }
 ) {
+  if (ownerId.startsWith('org:')) {
+    return Promise.resolve({
+      status: 'error',
+      error: { code: 'profile_personal_only' },
+    } as const);
+  }
   return withKFactoryDatabase(async db =>
     publishKFactoryConfigurationProfile({
       db,
       store: await kfactoryBlobStore(),
-      profileStore: cloudProfileStoreForOwner(ownerId),
+      profileStore: cloudProfileStoreForActor(actorUserId),
       ownerId,
+      actorUserId,
       configurationId,
       idempotencyKey: input.idempotencyKey,
       revisionId: input.revisionId,
@@ -316,12 +343,14 @@ export function getKFactoryTaskForOwner(ownerId: string, taskId: string) {
 
 export function createKFactoryTaskForOwner(
   ownerId: string,
+  actorUserId: string,
   idempotencyKey: string,
   input: kfactoryTasks.CreateKFactoryTaskInput
 ) {
   return withKFactoryDatabase(async db =>
     kfactoryTasks.createKFactoryTask(db, await kfactoryBlobStore(), {
       ownerId,
+      actorUserId,
       idempotencyKey,
       input,
     })
@@ -330,12 +359,14 @@ export function createKFactoryTaskForOwner(
 
 export function previewKFactoryTaskForOwner(
   ownerId: string,
+  actorUserId: string,
   taskId: string,
   input: kfactoryTasks.UpdateKFactoryTaskInput
 ) {
   return withKFactoryDatabase(async db =>
     kfactoryTasks.previewKFactoryTask(db, await kfactoryBlobStore(), {
       ownerId,
+      actorUserId,
       taskId,
       input,
     })
@@ -344,6 +375,7 @@ export function previewKFactoryTaskForOwner(
 
 export function reviseKFactoryTaskForOwner(
   ownerId: string,
+  actorUserId: string,
   taskId: string,
   idempotencyKey: string,
   input: kfactoryTasks.UpdateKFactoryTaskInput
@@ -351,6 +383,7 @@ export function reviseKFactoryTaskForOwner(
   return withKFactoryDatabase(async db =>
     kfactoryTasks.reviseKFactoryTask(db, await kfactoryBlobStore(), {
       ownerId,
+      actorUserId,
       taskId,
       idempotencyKey,
       input,
@@ -442,6 +475,7 @@ export function downloadKFactoryDocumentRevisionForOwner(
 
 export function createKFactoryDocumentForOwner(
   ownerId: string,
+  actorUserId: string,
   taskId: string,
   idempotencyKey: string,
   input: kfactoryDocuments.CreateKFactoryDocumentInput
@@ -449,6 +483,7 @@ export function createKFactoryDocumentForOwner(
   return withKFactoryDatabase(async db =>
     kfactoryDocuments.createKFactoryDocument(db, await kfactoryBlobStore(), {
       ownerId,
+      actorUserId,
       taskId,
       idempotencyKey,
       input,
@@ -458,6 +493,7 @@ export function createKFactoryDocumentForOwner(
 
 export function reviseKFactoryDocumentForOwner(
   ownerId: string,
+  actorUserId: string,
   taskId: string,
   documentId: string,
   idempotencyKey: string,
@@ -466,6 +502,7 @@ export function reviseKFactoryDocumentForOwner(
   return withKFactoryDatabase(async db =>
     kfactoryDocuments.reviseKFactoryDocument(db, await kfactoryBlobStore(), {
       ownerId,
+      actorUserId,
       taskId,
       documentId,
       idempotencyKey,
@@ -476,6 +513,7 @@ export function reviseKFactoryDocumentForOwner(
 
 export function retireKFactoryDocumentForOwner(
   ownerId: string,
+  actorUserId: string,
   taskId: string,
   documentId: string,
   idempotencyKey: string,
@@ -484,6 +522,7 @@ export function retireKFactoryDocumentForOwner(
   return withKFactoryDatabase(db =>
     kfactoryDocuments.retireKFactoryDocument(db, {
       ownerId,
+      actorUserId,
       taskId,
       documentId,
       idempotencyKey,
@@ -516,6 +555,7 @@ export function getKFactoryMessageForOwner(ownerId: string, taskId: string, mess
 
 export function createKFactoryMessageForOwner(
   ownerId: string,
+  actorUserId: string,
   taskId: string,
   idempotencyKey: string,
   input: kfactoryMessagesModule.CreateKFactoryMessageInput
@@ -523,6 +563,7 @@ export function createKFactoryMessageForOwner(
   return withKFactoryDatabase(async db =>
     kfactoryMessagesModule.createKFactoryMessage(db, await kfactoryBlobStore(), {
       ownerId,
+      actorUserId,
       taskId,
       idempotencyKey,
       input,
@@ -538,6 +579,7 @@ export function getKFactoryTaskTransitionsForOwner(ownerId: string, taskId: stri
 
 export function assertKFactoryConditionForOwner(
   ownerId: string,
+  actorUserId: string,
   taskId: string,
   idempotencyKey: string,
   input: kfactoryTransitions.KFactoryAssertionInput
@@ -545,6 +587,7 @@ export function assertKFactoryConditionForOwner(
   return withKFactoryDatabase(db =>
     kfactoryTransitions.assertKFactoryCondition(db, {
       ownerId,
+      actorUserId,
       taskId,
       idempotencyKey,
       input,
@@ -554,6 +597,7 @@ export function assertKFactoryConditionForOwner(
 
 export function advanceKFactoryTransitionForOwner(
   ownerId: string,
+  actorUserId: string,
   taskId: string,
   idempotencyKey: string,
   input: kfactoryTransitions.KFactoryTransitionInput
@@ -561,6 +605,7 @@ export function advanceKFactoryTransitionForOwner(
   return withKFactoryDatabase(db =>
     kfactoryTransitions.advanceKFactoryTransition(db, {
       ownerId,
+      actorUserId,
       taskId,
       idempotencyKey,
       input,

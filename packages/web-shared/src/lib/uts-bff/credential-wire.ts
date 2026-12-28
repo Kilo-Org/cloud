@@ -3,7 +3,7 @@ import {
   CreatePatRequestSchema,
   CreatedPatSchema,
   KILO_GATEWAY_INFERENCE_SCOPE,
-  SANDBOX_V1_SCOPES,
+  SANDBOX_V1_SCOPE_VALUES,
   StoredServiceAccountUserIdSchema,
 } from '@kilocode/uts-contracts';
 import { z } from 'zod';
@@ -17,9 +17,7 @@ export const CREDENTIAL_SESSION_HEADER = 'x-kilo-credential-session';
  */
 export const CREDENTIAL_SCOPE_OPTIONS = [
   KILO_GATEWAY_INFERENCE_SCOPE,
-  SANDBOX_V1_SCOPES.read,
-  SANDBOX_V1_SCOPES.use,
-  SANDBOX_V1_SCOPES.config,
+  ...SANDBOX_V1_SCOPE_VALUES,
 ] as const;
 
 export type CredentialScope = (typeof CREDENTIAL_SCOPE_OPTIONS)[number];

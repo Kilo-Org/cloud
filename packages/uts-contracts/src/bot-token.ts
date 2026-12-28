@@ -4,6 +4,8 @@ import {
 } from '@kilocode/sts-contracts/service-names';
 import { z } from 'zod';
 import {
+  BOUNCER_WATCH_SLUG,
+  DEFAULT_BENCHMARK_BOT_SLUG,
   DEFAULT_BENCHMARK_ORG_ID,
   DEFAULT_BENCHMARK_USER_ID,
   INTERNAL_BOT_PAYER_ORGANIZATION_ID,
@@ -51,8 +53,6 @@ export const UTS_BOT_TOKEN_MINT_SCOPE = UTS_BOT_TOKEN_MINT.scope;
 
 export const UTS_CI_BOT_ACCOUNT_PROVISION_SCOPE = STS_UTS_CI_BOT_ACCOUNT_PROVISION.scope;
 
-const BOUNCER_WATCH_SLUG = 'bouncer-watch';
-
 /** The Watch issuer and both receivers bind this exact bot and payer. */
 export const BOUNCER_WATCH_BOT = {
   workload: BOUNCER_WATCH_SLUG,
@@ -71,34 +71,28 @@ export const BENCHMARK_BOT = {
 
 export const KWF_INTERNAL_BOT_SLUGS = ['kwf-scanner', 'kwf-fixer', 'kwf-publisher'] as const;
 
-const fixedInternalBotSlugs = ['bouncer-watch', 'benchmark', ...KWF_INTERNAL_BOT_SLUGS] as const;
+const fixedInternalBotSlugs = [
+  BOUNCER_WATCH_SLUG,
+  DEFAULT_BENCHMARK_BOT_SLUG,
+  ...KWF_INTERNAL_BOT_SLUGS,
+] as const;
 export const FixedInternalBotInputSchema = z.strictObject({ bot: z.enum(fixedInternalBotSlugs) });
+
+const KWF_INFERENCE_GRANT_LIFETIME_SECONDS = 900;
 
 export const KWF_INFERENCE_GRANTS: readonly InternalBotGrant[] = [
   {
     workload: 'kwf-e2e-runner',
     organizationId: INTERNAL_BOT_PAYER_ORGANIZATION_ID,
-    subjects: ['bot-internal-kwf-scanner'],
-    maxLifetimeSeconds: 900,
+    subjects: [internalBotUserId(KWF_INTERNAL_BOT_SLUGS[0])],
+    maxLifetimeSeconds: KWF_INFERENCE_GRANT_LIFETIME_SECONDS,
   },
-  {
-    workload: 'kwf-scanner',
+  ...KWF_INTERNAL_BOT_SLUGS.map(slug => ({
+    workload: slug,
     organizationId: INTERNAL_BOT_PAYER_ORGANIZATION_ID,
-    subjects: ['bot-internal-kwf-scanner'],
-    maxLifetimeSeconds: 900,
-  },
-  {
-    workload: 'kwf-fixer',
-    organizationId: INTERNAL_BOT_PAYER_ORGANIZATION_ID,
-    subjects: ['bot-internal-kwf-fixer'],
-    maxLifetimeSeconds: 900,
-  },
-  {
-    workload: 'kwf-publisher',
-    organizationId: INTERNAL_BOT_PAYER_ORGANIZATION_ID,
-    subjects: ['bot-internal-kwf-publisher'],
-    maxLifetimeSeconds: 900,
-  },
+    subjects: [internalBotUserId(slug)],
+    maxLifetimeSeconds: KWF_INFERENCE_GRANT_LIFETIME_SECONDS,
+  })),
 ];
 
 export function ensurableInternalBotAccount(bot: EnsurableInternalBot) {

@@ -1,4 +1,5 @@
 import { Buffer } from 'node:buffer';
+import { Base64Url32Schema, isPublicJwk } from '@kilocode/sts-contracts';
 import {
   UTS_CLIENT_ATTESTATION_HEADERS,
   UTS_CLIENT_ATTESTATION_POP_TYP,
@@ -35,16 +36,12 @@ const CLOCK_TOLERANCE_SECONDS = 30;
 /** Extra ledger retention margin past `iat + maxTokenAge + skew` to cover Worker/DB clock drift. */
 const CLIENT_ATTESTATION_POP_REPLAY_MARGIN_SECONDS = 60;
 
-const PRIVATE_JWK_MEMBERS = ['d', 'p', 'q', 'dp', 'dq', 'qi', 'oth', 'k'] as const;
-
 const PublicJwkSchema = z
   .object({ kty: z.enum(['OKP', 'EC']), crv: z.string(), x: z.string() })
   .catchall(z.unknown())
-  .refine(jwk => PRIVATE_JWK_MEMBERS.every(member => !(member in jwk)), {
+  .refine(jwk => isPublicJwk(jwk), {
     message: 'cnf.jwk carries private key material',
   });
-
-const BASE64URL_32_BYTES = /^[A-Za-z0-9_-]{43}$/;
 
 /** One public attester key: Ed25519 for `EdDSA` or P-256 for `ES256`, with its `kid`. */
 const AttesterKeySchema = z.discriminatedUnion('kty', [
@@ -54,7 +51,7 @@ const AttesterKeySchema = z.discriminatedUnion('kty', [
     alg: z.literal('EdDSA'),
     use: z.literal('sig').optional(),
     kid: z.string().min(1).max(128),
-    x: z.string().regex(BASE64URL_32_BYTES),
+    x: Base64Url32Schema,
   }),
   z.strictObject({
     kty: z.literal('EC'),
@@ -62,8 +59,8 @@ const AttesterKeySchema = z.discriminatedUnion('kty', [
     alg: z.literal('ES256'),
     use: z.literal('sig').optional(),
     kid: z.string().min(1).max(128),
-    x: z.string().regex(BASE64URL_32_BYTES),
-    y: z.string().regex(BASE64URL_32_BYTES),
+    x: Base64Url32Schema,
+    y: Base64Url32Schema,
   }),
 ]);
 

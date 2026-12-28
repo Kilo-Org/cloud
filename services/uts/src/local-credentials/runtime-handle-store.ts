@@ -3,6 +3,7 @@ import {
   RuntimeHandleBindingSchema,
   RuntimeHandleClaimsSchema,
   UTS_RUNTIME_HANDLE_AUDIENCE,
+  UTS_SANDBOX_GRANT_MAX_TTL_SECONDS,
   type RuntimeHandleBinding,
 } from '@kilocode/uts-contracts';
 import { and, eq, gt, gte, isNull, lt, notExists, or, sql } from 'drizzle-orm';
@@ -64,7 +65,7 @@ export async function issueRuntimeHandle(
   const sandboxSession = parseSandboxSessionKey(binding.sandboxSessionKey);
   if (sandboxSession === null || sandboxSession.sessionId !== binding.sessionId) return null;
 
-  const deadline = sql`least(to_timestamp(${binding.exp}::double precision), date_trunc('second', ${sandboxGrants.expiresAt}), to_timestamp(${binding.iat}::double precision) + interval '24 hours')`;
+  const deadline = sql`least(to_timestamp(${binding.exp}::double precision), date_trunc('second', ${sandboxGrants.expiresAt}), to_timestamp(${binding.iat}::double precision) + make_interval(secs => ${UTS_SANDBOX_GRANT_MAX_TTL_SECONDS}::integer))`;
   const [grant] = await tx
     .select({
       id: sandboxGrants.id,

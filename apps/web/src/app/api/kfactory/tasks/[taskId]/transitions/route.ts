@@ -78,6 +78,7 @@ export async function POST(
   try {
     const result = await advanceKFactoryTransitionForOwner(
       admission.ownerId,
+      admission.actorUserId,
       taskId.data,
       idempotencyKey.data,
       parsed.data

@@ -327,6 +327,8 @@ export const CLOUD_AGENT_STREAM_TICKET_SCOPE = 'cloud-agent-next:stream';
 export const CLOUD_AGENT_TERMINAL_TICKET_SCOPE = 'cloud-agent-next:terminal';
 /** The control-token scope to read a Cloud Agent session. */
 export const CLOUD_AGENT_NEXT_SESSIONS_READ_SCOPE = 'cloud-agent-next:sessions.read';
+/** The control-token scope to preview a Cloud Agent session. */
+export const CLOUD_AGENT_NEXT_SESSIONS_PREVIEW_SCOPE = 'cloud-agent-next:sessions.preview';
 
 /**
  * The exact scopes of an extension grant for one selected organization's Cloud Agents. Kept in
@@ -757,8 +759,14 @@ export const SANDBOX_V1_SCOPES = {
 } as const;
 export type SandboxV1Scope = (typeof SANDBOX_V1_SCOPES)[keyof typeof SANDBOX_V1_SCOPES];
 
+/** Every Sandbox v1 capability in canonical order. */
+export const SANDBOX_V1_SCOPE_VALUES = Object.values(SANDBOX_V1_SCOPES) as unknown as readonly [
+  SandboxV1Scope,
+  ...SandboxV1Scope[],
+];
+
 export function isSandboxV1Scope(scope: string): scope is SandboxV1Scope {
-  return Object.values<string>(SANDBOX_V1_SCOPES).includes(scope);
+  return SANDBOX_V1_SCOPE_VALUES.some(value => value === scope);
 }
 
 /** Audience and staff scope for `services/internal-read-proxy` token management. */
@@ -1240,7 +1248,7 @@ export const UTS_SCOPE_REGISTRY: Readonly<Record<string, UtsScopeEntry>> = {
     requiresSession: true,
     browserSessionMint: true,
   }),
-  'cloud-agent-next:sessions.preview': firstPartyScope('cloud-agent-next', [BFF], {
+  [CLOUD_AGENT_NEXT_SESSIONS_PREVIEW_SCOPE]: firstPartyScope('cloud-agent-next', [BFF], {
     requiresSession: true,
     browserSessionMint: true,
   }),
@@ -1894,6 +1902,15 @@ export function bffAttributionResourceScopes(
 export function utsScopeEntry(scope: string): UtsScopeEntry | null {
   const entry = Object.hasOwn(UTS_SCOPE_REGISTRY, scope) ? UTS_SCOPE_REGISTRY[scope] : undefined;
   return entry !== undefined && entry.audience === audienceOfScope(scope) ? entry : null;
+}
+
+/**
+ * Whether an `org_member` scope entry admits `role`. Non-`org_member` entries and a null role are
+ * never admitted here; callers decide how to treat non-organization scopes.
+ */
+export function orgMemberRoleAllowsScope(entry: UtsScopeEntry, role: string | null): boolean {
+  if (entry.subjects.kind !== 'org_member' || role === null) return false;
+  return entry.subjects.roles === 'any' || entry.subjects.roles.some(allowed => allowed === role);
 }
 
 /**

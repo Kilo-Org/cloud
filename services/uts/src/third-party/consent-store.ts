@@ -26,7 +26,7 @@ import {
   selectedOrgSsoFromBrowser,
 } from '../subjects/selected-sso';
 import { claimDeniedAudit } from '../token/denied-audit';
-import { recentSignInInterval, subjectNotRevoked } from '../bff/session-queries';
+import { freshGateStepUp, recentSignInInterval, subjectNotRevoked } from '../bff/session-queries';
 import type {
   GrantConsentInput,
   GrantConsentResult,
@@ -183,15 +183,7 @@ export async function grantConsent(
         token_hash IS NOT NULL
           AND auth_time > now() - ${recentSignInInterval}
           AND auth_time <= now() AS recent,
-        EXISTS (
-          SELECT 1 FROM ${stepUps}
-          WHERE account_id = ${session.accountId}
-            AND browser_session_id = ${session.id}
-            AND device_session_id IS NULL
-            AND purpose = 'gate'
-            AND completed_at > now() - ${recentSignInInterval}
-            AND expires_at > now()
-        ) AS passkey
+        EXISTS (SELECT 1 FROM ${stepUps} WHERE ${freshGateStepUp(session.accountId, session.id)}) AS passkey
       FROM ${browserSessions}
       WHERE id = ${session.id}
         AND status = 'active'

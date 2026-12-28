@@ -572,6 +572,128 @@ describe('environment setup user procedures', () => {
       status: 'published',
     });
   });
+  test.each(['running', 'verifying'] as const)(
+    'owner can publish a %s run after the agent reported verification results',
+    async status => {
+      const user = await insertTestUser();
+      const run = await runFor(user);
+      const draft = await getEnvironment(db, run.draftEnvironmentId, run.owner);
+      const pendingVerification = {
+        operationKey: '11111111-1111-4111-8111-111111111111',
+        childSessionId,
+        childKiloSessionId: kiloSessionId,
+        configurationRevision: draft.configurationRevision,
+        checks,
+        startedAt: new Date().toISOString(),
+        sandboxAllocation: draft.sandboxAllocation,
+        egressAllowlist: draft.egressAllowlist,
+      };
+      await db
+        .update(runs)
+        .set({
+          status,
+          data: sql`${runs.data} || ${JSON.stringify({
+            pending_verification: pendingVerification,
+            last_verification: {
+              childSessionId,
+              childKiloSessionId: kiloSessionId,
+              configurationRevision: draft.configurationRevision,
+              preparation: 'completed',
+              preparationError: null,
+              setupDurationMs: 12,
+              egressMode: draft.egressMode,
+              egressAllowlist: draft.egressAllowlist,
+              checks,
+              results: [{ name: 'smoke', passed: true, evidence: 'reported' }],
+              resultsAttested: false,
+              recordedAt: new Date().toISOString(),
+            },
+          })}::jsonb`,
+        })
+        .where(eq(runs.id, run.runId));
+
+      await expect(caller(user).publish({ runId: run.runId })).resolves.toMatchObject({
+        status: 'published',
+      });
+      expect(await getEnvironment(db, run.draftEnvironmentId, run.owner)).toMatchObject({
+        isDraft: false,
+      });
+      expect(await getSetupRun(db, run.runId, run.owner)).toMatchObject({
+        status: 'published',
+        data: { pending_verification: null },
+      });
+      expect(mockClient.interruptSession).toHaveBeenCalledWith(setupSessionId);
+      expect(mockClient.interruptSession).toHaveBeenCalledWith(childSessionId);
+    }
+  );
+  test('owner publish that ends in a conflict stops active sessions', async () => {
+    const user = await insertTestUser();
+    const owner: EnvironmentOwner = { type: 'user', id: user.id };
+    const target = await db.transaction(tx =>
+      createEnvironment(tx, '', {
+        owner,
+        createdByUserId: user.id,
+        name: 'target',
+        repositories: [{ platform: 'github', repoFullName: 'acme/widgets' }],
+      })
+    );
+    const created = await db.transaction(tx =>
+      createSetupRunWithDraft(tx, '', {
+        owner,
+        createdByUserId: user.id,
+        targetEnvironmentId: target.id,
+        repositories: [{ platform: 'github', repoFullName: 'acme/widgets' }],
+        requirements: 'Run tests',
+        model: 'test/model',
+        launchRepoFullName: 'acme/widgets',
+        sandboxOptions: ['cloudflare-containers-standard-3'],
+      })
+    );
+    await db.transaction(tx =>
+      attachSetupSession(tx, {
+        runId: created.runId,
+        owner,
+        cloudAgentSessionId: setupSessionId,
+        kiloSessionId,
+      })
+    );
+    const draft = await getEnvironment(db, created.draftEnvironmentId, owner);
+    await db
+      .update(runs)
+      .set({
+        status: 'verifying',
+        data: sql`${runs.data} || ${JSON.stringify({
+          pending_verification: {
+            operationKey: '22222222-2222-4222-8222-222222222222',
+            childSessionId,
+            childKiloSessionId: kiloSessionId,
+            configurationRevision: draft.configurationRevision,
+            checks,
+            startedAt: new Date().toISOString(),
+            sandboxAllocation: draft.sandboxAllocation,
+            egressAllowlist: draft.egressAllowlist,
+          },
+        })}::jsonb`,
+      })
+      .where(eq(runs.id, created.runId));
+    await db.transaction(tx =>
+      updateEnvironment(tx, '', {
+        environmentId: target.id,
+        owner,
+        commands: ['echo user edit'],
+      })
+    );
+
+    await expect(caller(user).publish({ runId: created.runId })).resolves.toEqual({
+      status: 'publish_conflict',
+    });
+    expect(await getSetupRun(db, created.runId, owner)).toMatchObject({
+      status: 'publish_conflict',
+      data: { pending_verification: null },
+    });
+    expect(mockClient.interruptSession).toHaveBeenCalledWith(setupSessionId);
+    expect(mockClient.interruptSession).toHaveBeenCalledWith(childSessionId);
+  });
 });
 
 describe('environment setup agent procedures', () => {
@@ -701,7 +823,11 @@ describe('environment setup agent procedures', () => {
       childSessionId,
       results: [{ name: 'smoke', passed: true, evidence: 'ok' }],
     });
-    expect(result.gate).toEqual({ ok: true });
+    expect(result.verification.resultsAttested).toBe(false);
+    expect(result.gate).toEqual({
+      ok: false,
+      reason: expect.stringContaining('attested'),
+    });
   });
 
   test('interrupts a verification child when cancellation prevents attachment', async () => {
@@ -852,6 +978,7 @@ async function verifyRun(run: Awaited<ReturnType<typeof runFor>>) {
         egressAllowlist: [...(draft.egressAllowlist ?? []), ...draft.egressRequiredHosts],
         checks,
         results: [{ name: 'smoke', passed: true, evidence: 'ok' }],
+        resultsAttested: true,
         recordedAt: new Date().toISOString(),
       },
     })
@@ -859,7 +986,7 @@ async function verifyRun(run: Awaited<ReturnType<typeof runFor>>) {
 }
 
 describe('environment setup integration boundaries', () => {
-  test('full access publishes after full-access verification with user-set required hosts', async () => {
+  test('full access requires explicit owner publication after full-access verification with user-set required hosts', async () => {
     const user = await insertTestUser();
     const owner: EnvironmentOwner = { type: 'user', id: user.id };
     const created = await caller(user).start({
@@ -886,33 +1013,34 @@ describe('environment setup integration boundaries', () => {
       latestPreparation: { status: 'completed' },
       egress: { mode: 'unrestricted' },
     });
-    expect(
-      (
-        await api.agent.recordVerification({
-          runId: run.id,
-          childSessionId,
-          results: [{ name: 'smoke', passed: true, evidence: 'ok' }],
-        })
-      ).gate
-    ).toEqual({ ok: true });
-    expect(
-      await api.agent.complete({
+    const recorded = await api.agent.recordVerification({
+      runId: run.id,
+      childSessionId,
+      results: [{ name: 'smoke', passed: true, evidence: 'ok' }],
+    });
+    expect(recorded.verification.resultsAttested).toBe(false);
+    expect(recorded.gate).toEqual({
+      ok: false,
+      reason: expect.stringContaining('attested'),
+    });
+    await expect(
+      api.agent.complete({
         runId: run.id,
         summary: 'Full access selected; restricted access with registry.npmjs.org is recommended.',
       })
-    ).toMatchObject({ status: 'published' });
+    ).rejects.toMatchObject({ code: 'PRECONDITION_FAILED' });
     expect(
       (await getSetupRun(db, run.id, { type: 'user', id: user.id })).data.network_requests
     ).toEqual([]);
     expect(
       await getEnvironment(db, run.draft_environment_id, { type: 'user', id: user.id })
     ).toMatchObject({
-      isDraft: false,
+      isDraft: true,
       egressMode: 'unrestricted',
       egressRequiredHosts: ['registry.npmjs.org'],
     });
   });
-  test('discovers hosts, requires denied verification evidence, waits for approval, then verifies before publication', async () => {
+  test('discovers hosts, requires denied verification evidence, waits for approval, then requires explicit owner publication', async () => {
     const user = await insertTestUser();
     const run = await runFor(user);
     const api = caller(user, authority(user, run.runId, run.draftEnvironmentId));
@@ -997,20 +1125,21 @@ describe('environment setup integration boundaries', () => {
       latestPreparation: { status: 'completed' },
       egress: { mode: 'allowlist', allowlist: ['registry.npmjs.org'] },
     });
-    expect(
-      (
-        await api.agent.recordVerification({
-          runId: run.runId,
-          childSessionId,
-          results: [{ name: 'smoke', passed: true, evidence: 'ok' }],
-        })
-      ).gate
-    ).toEqual({ ok: true });
-    expect(
-      await api.agent.complete({ runId: run.runId, summary: 'Verified with approved hosts' })
-    ).toMatchObject({ status: 'published' });
+    const recorded = await api.agent.recordVerification({
+      runId: run.runId,
+      childSessionId,
+      results: [{ name: 'smoke', passed: true, evidence: 'ok' }],
+    });
+    expect(recorded.verification.resultsAttested).toBe(false);
+    expect(recorded.gate).toEqual({
+      ok: false,
+      reason: expect.stringContaining('attested'),
+    });
+    await expect(
+      api.agent.complete({ runId: run.runId, summary: 'Verified with approved hosts' })
+    ).rejects.toMatchObject({ code: 'PRECONDITION_FAILED' });
     expect(await getEnvironment(db, run.draftEnvironmentId, run.owner)).toMatchObject({
-      isDraft: false,
+      isDraft: true,
       egressMode: 'allowlist',
       egressRequiredHosts: ['registry.npmjs.org'],
     });

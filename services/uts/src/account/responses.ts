@@ -1,4 +1,4 @@
-import { UTS_PROTECTED_RESOURCE_METADATA_PATH } from '@kilocode/uts-contracts';
+import { UTS_DPOP_ALGORITHMS, UTS_PROTECTED_RESOURCE_METADATA_PATH } from '@kilocode/uts-contracts';
 import type { UtsConfig } from '../env';
 import { jsonResponse } from '../responses';
 
@@ -63,7 +63,7 @@ export function credentialInvalid(config: UtsConfig, description: string): Respo
 /** RFC 9449 section 7.1 DPoP challenge for a bound token or rejected DPoP proof. */
 export function dpopCredentialInvalid(config: UtsConfig, description: string): Response {
   return accountError('invalid_token', 401, description, {
-    'WWW-Authenticate': `DPoP error="invalid_token", algs="EdDSA ES256 ES384", ${resourceMetadata(config)}`,
+    'WWW-Authenticate': `DPoP error="invalid_token", algs="${UTS_DPOP_ALGORITHMS.join(' ')}", ${resourceMetadata(config)}`,
   });
 }
 

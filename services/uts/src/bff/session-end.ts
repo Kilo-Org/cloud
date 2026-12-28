@@ -526,9 +526,7 @@ export async function endIssuerBrowserSessionWithBackchannelLogouts(
   // Lock the subject advisory lock first, matching `endWebSession`, `endAllWebSessions`, and
   // `endBrowserSessionsOf`, so concurrent session-end paths serialize without deadlocking.
   const { rows: locked } = await tx.execute<{ account_id: string }>(sql`
-    SELECT bs.account_id, pg_advisory_xact_lock(
-      hashtextextended('uts.subject:' || bs.account_id::text, 0)
-    ) AS locked
+    SELECT bs.account_id, ${advisoryLockSql('subject', sql`bs.account_id::text`, 'exclusive')} AS locked
     FROM uts.browser_sessions AS bs
     WHERE bs.token_hash = ${tokenBytes}
   `);
@@ -1013,15 +1011,11 @@ export async function liveBrowserSessionFeedEntries(tx: UtsDb, subject: string) 
   return [...base, ...familyEntries];
 }
 
-export async function endDeviceGrantsOf(
-  tx: UtsDb,
-  subject: string,
-  reason: RevokeReason,
-  feedMode: FeedMode,
-  codeScope: 'first_party' | 'all' = 'first_party',
-  feedOut?: string[]
-) {
-  const deviceGrants = await endSubjectSessionGrants(tx, subject, reason, false, feedMode, feedOut);
+/**
+ * Denies every approved device code matching `match`, clearing the grant fields that DB check
+ * constraints and the `device_codes_guard_selected_sso` trigger keep consistent with `denied`.
+ */
+export async function denyApprovedDeviceCodes(tx: UtsDb, match: SQL | undefined) {
   const { rowCount } = await tx
     .update(deviceCodes)
     .set({
@@ -1035,13 +1029,26 @@ export async function endDeviceGrantsOf(
       selectedSsoOrganization: null,
       selectedSsoActivation: null,
     })
-    .where(
-      and(
-        eq(deviceCodes.accountId, subject),
-        eq(deviceCodes.status, 'approved'),
-        codeScope === 'first_party' ? sql`${deviceCodes.clientId} NOT LIKE 'https://%'` : undefined
-      )
-    );
+    .where(and(eq(deviceCodes.status, 'approved'), match));
+  return rowCount ?? 0;
+}
+
+export async function endDeviceGrantsOf(
+  tx: UtsDb,
+  subject: string,
+  reason: RevokeReason,
+  feedMode: FeedMode,
+  codeScope: 'first_party' | 'all' = 'first_party',
+  feedOut?: string[]
+) {
+  const deviceGrants = await endSubjectSessionGrants(tx, subject, reason, false, feedMode, feedOut);
+  const deviceCodesDenied = await denyApprovedDeviceCodes(
+    tx,
+    and(
+      eq(deviceCodes.accountId, subject),
+      codeScope === 'first_party' ? sql`${deviceCodes.clientId} NOT LIKE 'https://%'` : undefined
+    )
+  );
   // Outstanding first-party native authorization codes die with device-grant sign-out;
   // full-subject revocation (`codeScope === 'all'`) deletes all issued codes itself and
   // also runs under `uts_import`, which holds no SELECT privilege on `client_kind`/`client_id`.
@@ -1062,7 +1069,7 @@ export async function endDeviceGrantsOf(
       );
     deletedCodes = codes.rowCount ?? 0;
   }
-  return { deviceGrants, deviceCodes: rowCount ?? 0, authorizationCodes: deletedCodes };
+  return { deviceGrants, deviceCodes: deviceCodesDenied, authorizationCodes: deletedCodes };
 }
 
 async function endSubjectSessionGrants(

@@ -132,14 +132,16 @@ describe('DPoP proof verification', () => {
     });
   });
 
-  it('follows TOKEN_CLOCK_SKEW_SECONDS from @kilocode/sts-contracts for the iat window', async () => {
+  it('derives the iat window and replay lifetime from TOKEN_CLOCK_SKEW_SECONDS', async () => {
     vi.resetModules();
     vi.doMock('@kilocode/sts-contracts', async importOriginal => {
       const actual = await importOriginal<typeof StsContracts>();
       return { ...actual, TOKEN_CLOCK_SKEW_SECONDS: 42 };
     });
     try {
-      const { verifyDpopProof: verifyWithContracts } = await import('../../src/oauth/dpop');
+      const dpopModule = await import('../../src/oauth/dpop');
+      expect(dpopModule.DPOP_REPLAY_LIFETIME_SECONDS).toBe(85);
+      const verifyWithContracts = dpopModule.verifyDpopProof;
       const atEdge = await proof({ iat: NOW + 42 });
       expect(
         (await verifyWithContracts(request(atEdge.token), 'POST', TOKEN_URL, NOW)).status

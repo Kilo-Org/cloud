@@ -1,3 +1,4 @@
+import { SECRET_CRUD_APPROVAL_ACTIONS } from '@kilocode/sts-contracts/service-names';
 import {
   firstPartyClient,
   KILO_API_HOME_WIDGET_SCOPE,
@@ -21,10 +22,12 @@ import {
   UTS_OIDC_MAX_TTL_SECONDS,
   UTS_OIDC_MIN_TTL_SECONDS,
   UTS_PASSKEY_CHALLENGE_LIFETIME_SECONDS,
+  UTS_PENDING_SIGNUP_LIFETIME_SECONDS,
   UTS_RUNTIME_DELEGATION_ACTOR,
   UTS_RUNTIME_DELEGATION_SCOPES,
   UTS_SIGN_IN_FLOW_LIFETIME_SECONDS,
   UTS_SIGN_IN_PROVIDERS,
+  UTS_SIGNUP_JA4_LIFETIME_SECONDS,
   UTS_TICKET_LIFETIME_SECONDS,
   UTS_TICKET_PURPOSES,
 } from '@kilocode/uts-contracts';
@@ -71,7 +74,7 @@ import {
   EMAIL_CODE_MAX_ATTEMPTS,
   EMAIL_START_MAX_LINKS_PER_HOUR,
   EMAIL_START_MAX_SENDS_PER_HOUR,
-  EMAIL_START_PLAY_DAILY_BUDGET,
+  EMAIL_START_PLAY_DAILY_BUDGET_DB_MAX,
   NETWORK_COUNTER_DB_MAX,
   NETWORK_EMAIL_CODE_MAX_FAILURES,
   NETWORK_EMAIL_START_MAX_STARTS,
@@ -83,6 +86,7 @@ import {
   THIRD_PARTY_REFRESH_IDLE_LIFETIME_BOUND,
 } from '../third-party/grant-lifetimes';
 import { FIRST_PARTY_REFRESH_LIFETIME_BOUNDS } from '../grants/refresh-lifetimes';
+import { SIGN_IN_RETURN_PATH_MAX_LENGTH } from '../signin/return-path';
 
 function daysIntervalBound(days: number) {
   return sql`'${sql.raw(String(days))} days'::interval`;
@@ -694,7 +698,10 @@ export const secretCrudConfirmations = uts.table(
     }).onDelete('cascade'),
     check(
       'secret_crud_confirmations_action_shape',
-      sql`(action = ANY (ARRAY['secret_crud_approve'::text, 'secret_crud_reject'::text]))`
+      sql`(action = ANY (ARRAY[${sql.join(
+        SECRET_CRUD_APPROVAL_ACTIONS.map(action => textLiteral(action)),
+        sql`, `
+      )}]))`
     ),
     check(
       'secret_crud_confirmations_status_shape',
@@ -1203,7 +1210,7 @@ END`
     ),
     check(
       'email_codes_return_to_check',
-      sql`((length(return_to) <= 4096) AND (return_to ~ '^/([^/\\\\]|$)'::text))`
+      sql`((length(return_to) <= ${sql.raw(String(SIGN_IN_RETURN_PATH_MAX_LENGTH))}) AND (return_to ~ '^/([^/\\\\]|$)'::text))`
     ),
     check(
       'email_codes_purpose_shape',
@@ -2110,7 +2117,7 @@ export const signInFlows = uts.table(
     ),
     check(
       'sign_in_flows_return_to_check',
-      sql`((length(return_to) <= 4096) AND (return_to ~ '^/([^/\\\\]|$)'::text))`
+      sql`((length(return_to) <= ${sql.raw(String(SIGN_IN_RETURN_PATH_MAX_LENGTH))}) AND (return_to ~ '^/([^/\\\\]|$)'::text))`
     ),
     check(
       'sign_in_flows_lifetime',
@@ -2153,7 +2160,7 @@ export const signInSignupJa4 = uts.table(
     check('sign_in_signup_ja4_digest', sql`(ja4 ~ '^[a-z0-9_]{1,128}$'::text)`),
     check(
       'sign_in_signup_ja4_lifetime',
-      sql`((expires_at > created_at) AND (expires_at <= (created_at + '00:10:00'::interval)))`
+      sql`((expires_at > created_at) AND (expires_at <= (created_at + ${clockIntervalBound(UTS_SIGNUP_JA4_LIFETIME_SECONDS)})))`
     ),
     check('sign_in_signup_ja4_bind_shape', sql`((binder_hash IS NULL) = (bound_at IS NULL))`),
   ]
@@ -2196,11 +2203,11 @@ export const signInPendingSignups = uts.table(
     index('sign_in_pending_signups_expires_idx').using('btree', table.expiresAt),
     check(
       'sign_in_pending_signups_lifetime',
-      sql`((expires_at > created_at) AND (expires_at <= (created_at + '00:10:00'::interval)))`
+      sql`((expires_at > created_at) AND (expires_at <= (created_at + ${clockIntervalBound(UTS_PENDING_SIGNUP_LIFETIME_SECONDS)})))`
     ),
     check(
       'sign_in_pending_signups_return_to_check',
-      sql`((length(return_to) <= 4096) AND (return_to ~ '^/([^/\\\\]|$)'::text) AND (return_to !~ '[[:cntrl:]]'::text))`
+      sql`((length(return_to) <= ${sql.raw(String(SIGN_IN_RETURN_PATH_MAX_LENGTH))}) AND (return_to ~ '^/([^/\\\\]|$)'::text) AND (return_to !~ '[[:cntrl:]]'::text))`
     ),
     check(
       'sign_in_pending_signups_subject_check',
@@ -2750,7 +2757,7 @@ export const emailStartPlayDecodeBudget = uts.table(
   () => [
     check(
       'email_start_play_decode_budget_decodes_check',
-      sql`((decodes >= 1) AND (decodes <= ${sql.raw(String(EMAIL_START_PLAY_DAILY_BUDGET))}))`
+      sql`((decodes >= 1) AND (decodes <= ${sql.raw(String(EMAIL_START_PLAY_DAILY_BUDGET_DB_MAX))}))`
     ),
   ]
 );

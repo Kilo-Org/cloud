@@ -33,8 +33,9 @@ import { RETRY_AFTER_SECONDS } from '../oauth/errors';
 import { maskedAddress } from './email/address';
 import { CHEVRON_MARK, EMAIL_MARK, PASSKEY_MARK, PROVIDER_MARKS, SSO_MARK } from './icons';
 import type { LastMethod } from './last-method';
-import type { StaffStepUpPurpose } from './passkey/step-up-purpose';
+import { STAFF_STEP_UP_PURPOSE_METADATA, type StaffStepUpPurpose } from './passkey/step-up-purpose';
 import { SIGNIN_SCRIPT_URL } from './script';
+import { USER_CODE_GROUP_SIZE, USER_CODE_LENGTH } from './device/user-code';
 import type { PasskeySignal, PendingDevice, UserCodeSource } from './store';
 import { SIGNIN_NOSCRIPT_STYLE_URL, SIGNIN_STYLE_URL } from './style';
 
@@ -266,13 +267,9 @@ export function passkeyStepUpPage(
   stepUpPurpose: StaffStepUpPurpose | null = null
 ): Response {
   const prompt =
-    stepUpPurpose === 'staff:sts:secret-crud.manage'
-      ? 'Confirm with your passkey to authorize secret changes on the admin secrets page.'
-      : stepUpPurpose === 'staff:internal-read-proxy:staff.manage'
-        ? 'Confirm with your passkey to authorize internal read-proxy management on the admin read-proxy page.'
-        : stepUpPurpose === 'staff:uts:keys.revoke-kid'
-          ? 'Confirm with your passkey to authorize signing-key revocation on the admin signing-keys page.'
-          : 'Confirm with your passkey to continue to the admin page.';
+    stepUpPurpose === null
+      ? 'Confirm with your passkey to continue to the admin page.'
+      : STAFF_STEP_UP_PURPOSE_METADATA[stepUpPurpose].prompt;
   const purposeAttribute =
     stepUpPurpose === null ? '' : ` data-step-up-purpose="${escapeHtml(stepUpPurpose)}"`;
   return render(
@@ -1017,16 +1014,16 @@ export function deviceCodeEntryPage(
  * these boxes. The dash is decoration, so a screen reader reads the eight boxes in order.
  */
 function deviceCodeSlots(invalid: string): string {
-  const boxes = Array.from({ length: 8 }, (_, index) => {
+  const boxes = Array.from({ length: USER_CODE_LENGTH }, (_, index) => {
     const character = index + 1;
     // The first box accepts a code from a browser's one-time-code autofill; the script spreads
     // the whole code over the boxes.
     const autocomplete = index === 0 ? 'one-time-code' : 'off';
-    return `<input class="code-slot" id="user-code-${character}" type="text" inputmode="text" autocomplete="${autocomplete}" autocapitalize="characters" spellcheck="false" aria-label="Code character ${character} of 8"${invalid}>`;
+    return `<input class="code-slot" id="user-code-${character}" type="text" inputmode="text" autocomplete="${autocomplete}" autocapitalize="characters" spellcheck="false" aria-label="Code character ${character} of ${USER_CODE_LENGTH}"${invalid}>`;
   });
-  return `${boxes.slice(0, 4).join('\n')}
+  return `${boxes.slice(0, USER_CODE_GROUP_SIZE).join('\n')}
 <span class="code-dash" aria-hidden="true">-</span>
-${boxes.slice(4).join('\n')}`;
+${boxes.slice(USER_CODE_GROUP_SIZE).join('\n')}`;
 }
 
 /**

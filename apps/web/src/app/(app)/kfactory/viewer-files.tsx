@@ -8,19 +8,21 @@ function FilePath({
   path,
   query,
   file,
+  basePath,
 }: {
   path: string;
   query: KFactoryViewerQuery;
   file?: string;
+  basePath: string;
 }) {
   const parts = path ? path.split('/') : [];
   return (
     <nav aria-label="Document path" className="flex flex-wrap items-center gap-1 text-sm">
-      <ViewerLink href={folderHref(query, '')}>Files</ViewerLink>
+      <ViewerLink href={folderHref(query, '', basePath)}>Files</ViewerLink>
       {parts.map((part, index) => (
         <span className="flex min-w-0 items-center gap-1 break-all" key={index}>
           <ChevronRight size={14} className="shrink-0 text-muted-foreground" aria-hidden />
-          <ViewerLink href={folderHref(query, parts.slice(0, index + 1).join('/'))}>
+          <ViewerLink href={folderHref(query, parts.slice(0, index + 1).join('/'), basePath)}>
             {part}
           </ViewerLink>
         </span>
@@ -38,16 +40,18 @@ function FilePath({
 function FilePreview({
   selection,
   query,
+  basePath,
 }: {
   selection: Extract<KFactoryViewerDocumentSelection, { kind: 'ready' }>;
   query: KFactoryViewerQuery;
+  basePath: string;
 }) {
   const { document, revision } = selection;
   const path = document.name.split('/');
   const file = path.pop();
   return (
     <div className="space-y-4">
-      <FilePath path={path.join('/')} query={query} file={file} />
+      <FilePath path={path.join('/')} query={query} file={file} basePath={basePath} />
       <article aria-label="Document detail" className="overflow-clip rounded-lg border">
         <div className="flex flex-wrap items-center gap-x-3 gap-y-2 border-b bg-surface-inset px-4 py-3 text-xs text-muted-foreground">
           <FileText size={16} aria-hidden />
@@ -74,7 +78,7 @@ function FilePreview({
               {document.revisions.toReversed().map(entry => (
                 <li key={entry.id} className="flex flex-wrap items-center gap-2 py-2">
                   <ViewerLink
-                    href={documentHref(query, document.id, entry.id)}
+                    href={documentHref(query, document.id, entry.id, basePath)}
                     ariaLabel={`Inspect document version ${entry.version}`}
                   >
                     v{entry.version}
@@ -92,7 +96,9 @@ function FilePreview({
         {revision.kind === 'stale' ? (
           <Notice>
             The selected document version is not available.{' '}
-            <ViewerLink href={documentHref(query, document.id)}>Show current version</ViewerLink>
+            <ViewerLink href={documentHref(query, document.id, undefined, basePath)}>
+              Show current version
+            </ViewerLink>
           </Notice>
         ) : (
           <div className="space-y-3 p-4">
@@ -111,12 +117,16 @@ export function FileBrowser({
   documents,
   selection,
   query,
+  basePath = '/kfactory',
 }: {
   documents: KFactoryDocumentSummary[];
   selection: KFactoryViewerDocumentSelection;
   query: KFactoryViewerQuery;
+  basePath?: string;
 }) {
-  if (selection.kind === 'ready') return <FilePreview selection={selection} query={query} />;
+  if (selection.kind === 'ready') {
+    return <FilePreview selection={selection} query={query} basePath={basePath} />;
+  }
   const path = query.folder ?? '';
   const prefix = path ? `${path}/` : '';
   const folders = new Map<string, number>();
@@ -136,7 +146,7 @@ export function FileBrowser({
   const scope = query.unit ? 'unit' : query.milestone ? 'milestone' : 'task';
   return (
     <section aria-label={`${scope} files`} className="space-y-3">
-      <FilePath path={path} query={query} />
+      <FilePath path={path} query={query} basePath={basePath} />
       {selection.kind === 'stale' && (
         <Notice>The selected document is not available in this {scope}.</Notice>
       )}
@@ -150,7 +160,7 @@ export function FileBrowser({
             <li>
               <a
                 className={row}
-                href={folderHref(query, path.split('/').slice(0, -1).join('/'))}
+                href={folderHref(query, path.split('/').slice(0, -1).join('/'), basePath)}
                 aria-label="Parent folder"
               >
                 <Folder size={16} aria-hidden />
@@ -162,7 +172,7 @@ export function FileBrowser({
             <li key={directory}>
               <a
                 className={row}
-                href={folderHref(query, prefix + directory)}
+                href={folderHref(query, prefix + directory, basePath)}
                 aria-label={`Open folder ${directory}`}
               >
                 <Folder size={16} aria-hidden className="shrink-0 fill-current text-link" />
@@ -179,7 +189,7 @@ export function FileBrowser({
             <li key={`file:${document.id}`}>
               <a
                 className={row}
-                href={documentHref(query, document.id)}
+                href={documentHref(query, document.id, undefined, basePath)}
                 aria-label={`Open file ${name}`}
               >
                 <FileText size={16} aria-hidden className="shrink-0 text-muted-foreground" />

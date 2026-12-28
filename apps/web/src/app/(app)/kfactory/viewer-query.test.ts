@@ -13,8 +13,10 @@ import {
   messagesViewHref,
   parseKFactoryViewerQuery,
   promptRevisionHref,
+  clearHandoffHref,
   refreshHref,
   taskHref,
+  unitHref,
 } from './viewer-query';
 
 describe('KFactory viewer query handling', () => {
@@ -188,6 +190,31 @@ describe('KFactory viewer query handling', () => {
     );
     expect(journalCursorHref({ task }, cursor)).toBe(
       `/kfactory?task=${task}&journalCursor=${cursor}`
+    );
+  });
+
+  it('keeps refresh, history, paging and selection links inside an organization route', () => {
+    const task = randomUUID();
+    const document = randomUUID();
+    const cursor = randomUUID();
+    const basePath = '/organizations/11111111-1111-4111-8111-111111111111/kfactory';
+
+    expect(refreshHref({ task }, basePath)).toBe(`${basePath}?task=${task}`);
+    expect(buildKFactoryViewerHref({}, {}, basePath)).toBe(basePath);
+    expect(taskHref({ task }, task, 'm1', basePath)).toBe(`${basePath}?task=${task}&milestone=m1`);
+    expect(unitHref({ task }, 'unit-a', 'm1', basePath)).toBe(
+      `${basePath}?task=${task}&milestone=m1&unit=unit-a&tab=execution`
+    );
+    expect(documentHref({ task }, document, undefined, basePath)).toBe(
+      `${basePath}?task=${task}&document=${document}`
+    );
+    expect(folderHref({ task }, 'docs', basePath)).toBe(`${basePath}?task=${task}&folder=docs`);
+    expect(journalCursorHref({ task }, cursor, basePath)).toBe(
+      `${basePath}?task=${task}&journalCursor=${cursor}`
+    );
+    expect(clearHandoffHref({ task }, basePath)).toBe(`${basePath}?task=${task}`);
+    expect(messagesViewHref({ task }, 'open-questions', basePath)).toBe(
+      `${basePath}?task=${task}&messagesView=open-questions`
     );
   });
 });

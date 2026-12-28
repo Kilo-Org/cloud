@@ -153,6 +153,7 @@ export const idempotencyRecords = kfactory.table(
   'idempotency_records',
   {
     ownerId: text('owner_id').notNull(),
+    actorId: text('actor_id').notNull().default(''),
     scope: text('scope').notNull(),
     key: text('key').notNull(),
     requestHash: text('request_hash').notNull(),

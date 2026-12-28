@@ -6,6 +6,7 @@ import {
   type StsEnvironment,
 } from '@kilocode/sts-contracts';
 import {
+  DISCORD_RUN_STREAM_PATHS,
   KILO_GATEWAY_AUDIENCE,
   KILO_GATEWAY_INFERENCE_SCOPE,
   SESSION_INGEST_RUNTIME_MINT_STS_SCOPE,
@@ -183,6 +184,38 @@ describe('deployed STS callers', () => {
       expect(await serviceTokens(`Bearer ${broader}`, scope)).not.toMatchObject({
         status: 'verified',
       });
+    }
+  );
+
+  it.each(['development', 'production'] as const)(
+    'admits only the declared workload for each Discord stream scope in %s',
+    async environment => {
+      for (const [path, expected] of [
+        ['/internal/discord-stream/register', 'cloud-agent-next'],
+        ['/internal/discord-stream/issue', 'web'],
+        ['/internal/discord-stream/redeem', 'cloud-agent-next'],
+      ] as const) {
+        const scope = DISCORD_RUN_STREAM_PATHS[path];
+        const other = expected === 'web' ? 'cloud-agent-next' : 'web';
+        const token = await stsToken(expected, scope, { environment });
+        expect(await callers(environment).serviceTokens(`Bearer ${token}`, scope)).toEqual({
+          status: 'verified',
+          workload: expected,
+        });
+        resetStsCallerVerifier();
+        const wrong = await stsToken(other, scope, { environment });
+        expect(await callers(environment).serviceTokens(`Bearer ${wrong}`, scope)).toEqual({
+          status: 'workload_refused',
+          workload: other,
+        });
+        resetStsCallerVerifier();
+        const broader = await stsToken(expected, `${scope} ${UTS_ACCOUNT_CHECK_SCOPE}`, {
+          environment,
+        });
+        const broaderResult = await callers(environment).serviceTokens(`Bearer ${broader}`, scope);
+        expect(broaderResult).not.toMatchObject({ status: 'verified' });
+        resetStsCallerVerifier();
+      }
     }
   );
 

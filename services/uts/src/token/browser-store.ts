@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto';
+import type { SECRET_CRUD_APPROVAL_ACTIONS } from '@kilocode/sts-contracts/service-names';
 import {
   INTERNAL_READ_PROXY_STAFF_MANAGE_SCOPE,
   KILO_WEB_CLIENT_ID,
@@ -242,10 +243,83 @@ function decisionBindingOf(confirmation: {
   nonce: string;
 }): UtsDecisionBinding {
   return {
-    action: confirmation.action as 'secret_crud_approve' | 'secret_crud_reject',
+    action: confirmation.action as (typeof SECRET_CRUD_APPROVAL_ACTIONS)[number],
     request_id: confirmation.requestId,
     nonce: confirmation.nonce,
   };
+}
+
+/**
+ * The shared organization-role, confirmation and step-up proof resolution of a mint.
+ * `read` checks the confirmation without modifying it; `redeem` atomically consumes it.
+ */
+async function resolveMintProof(
+  tx: UtsDb,
+  input: MintInput,
+  screened: MintBase,
+  authority: OrgAuthorityAnswer | null,
+  sessionSso: OrgAuthority | null | undefined,
+  personal: PersonalGrantSso,
+  mode: 'read' | 'redeem'
+): Promise<
+  | { outcome: MintRefusalOutcome }
+  | {
+      orgRole: UtsOrgRole | null;
+      decisionBinding?: UtsDecisionBinding;
+      authTime: string;
+      amr: string[];
+    }
+> {
+  const { live, connectionLive, freshPasskey, handleAuthTime, handleAmr } = screened;
+  const effectivePersonal =
+    personal === noPersonalGrantSso && sessionSso !== undefined
+      ? { ...personal, sessionSso }
+      : personal;
+  const org = orgRoleForMint(input, live, authority, connectionLive, effectivePersonal);
+  if ('outcome' in org) return org;
+  const { orgRole } = org;
+  let decisionBinding: UtsDecisionBinding | undefined;
+  let authTime = handleAuthTime;
+  let amr = handleAmr;
+  if (input.scope === STS_SECRET_CRUD_APPROVE_SCOPE) {
+    // The binding comes exclusively from the confirmed UTS-origin confirmation record: the
+    // caller presents only the single-use code, never the binding fields. The confirmation's
+    // passkey proof is its own spent step-up challenge, which never moved the session handle, so
+    // the token's `auth_time` is that challenge's verification and its `amr` names the passkey.
+    if (input.confirmationCodeHash === undefined) return { outcome: 'step_up_required' };
+    const verified = verifiedChallenge(tx, live);
+    const predicate = and(
+      eq(secretCrudConfirmations.confirmationCodeHash, byteaParameter(input.confirmationCodeHash)),
+      eq(secretCrudConfirmations.accountId, live.accountId),
+      eq(secretCrudConfirmations.browserSessionId, live.id),
+      eq(secretCrudConfirmations.status, 'confirmed'),
+      gt(secretCrudConfirmations.expiresAt, sql`now()`),
+      exists(verified)
+    );
+    const columns = {
+      action: secretCrudConfirmations.action,
+      requestId: secretCrudConfirmations.requestId,
+      nonce: secretCrudConfirmations.nonce,
+      verifiedAt: sql<string>`(${verified})`,
+    };
+    const [confirmation] =
+      mode === 'read'
+        ? await tx.select(columns).from(secretCrudConfirmations).where(predicate).limit(1)
+        : await tx
+            .update(secretCrudConfirmations)
+            .set({ status: 'redeemed', consumedAt: sql`now()` })
+            .where(predicate)
+            .returning(columns);
+    if (!confirmation) return { outcome: 'step_up_required' };
+    decisionBinding = decisionBindingOf(confirmation);
+    authTime = confirmation.verifiedAt;
+    amr = amr.includes('passkey') ? amr : [...amr, 'passkey'];
+  } else {
+    const stepUp = stepUpForMint(input, live, freshPasskey);
+    if ('outcome' in stepUp) return stepUp;
+    decisionBinding = stepUp.decisionBinding;
+  }
+  return { orgRole, decisionBinding, authTime, amr };
 }
 
 /** The session deadline a preflight can project without touching the session row. */
@@ -284,8 +358,7 @@ export async function prepareBrowserToken(
   );
   const screened = screenMintSnapshot(input, snapshot, authority);
   if ('outcome' in screened) return screened;
-  const { live, mintTime, needsTouch, freshPasskey, fenceVersion, handleAuthTime, handleAmr } =
-    screened;
+  const { live, mintTime, needsTouch, fenceVersion } = screened;
   // Read-only equivalent of the mint's projected authority fence: a prepared hold or a newer
   // subject operation still refuses the preflight before any signer RPC, and so does a session
   // or account a revocation ended between the snapshot and the subject lock.
@@ -295,55 +368,18 @@ export async function prepareBrowserToken(
   `);
   if (rows[0]?.fenced === true) orgAuthorityUnavailable();
   if (rows[0]?.ended === true) return { outcome: 'invalid_session' };
-  const effectivePersonal =
-    personal === noPersonalGrantSso && sessionSso !== undefined
-      ? { ...personal, sessionSso }
-      : personal;
-  const org = orgRoleForMint(input, live, authority, snapshot.connectionLive, effectivePersonal);
-  if ('outcome' in org) return org;
-  const { orgRole } = org;
+  const proof = await resolveMintProof(
+    tx,
+    input,
+    screened,
+    authority,
+    sessionSso,
+    personal,
+    'read'
+  );
+  if ('outcome' in proof) return proof;
+  const { orgRole, decisionBinding, authTime, amr } = proof;
   const scopes = [input.scope];
-  let decisionBinding: UtsDecisionBinding | undefined;
-  let authTime = handleAuthTime;
-  let amr = handleAmr;
-  if (input.scope === STS_SECRET_CRUD_APPROVE_SCOPE) {
-    // The binding comes exclusively from the confirmed UTS-origin confirmation record: the
-    // caller presents only the single-use code, never the binding fields. The confirmation's
-    // passkey proof is its own spent step-up challenge, which never moved the session handle, so
-    // the token's `auth_time` is that challenge's verification and its `amr` names the passkey.
-    if (input.confirmationCodeHash === undefined) return { outcome: 'step_up_required' };
-    const verified = verifiedChallenge(tx, live);
-    const [confirmation] = await tx
-      .select({
-        action: secretCrudConfirmations.action,
-        requestId: secretCrudConfirmations.requestId,
-        nonce: secretCrudConfirmations.nonce,
-        verifiedAt: sql<string>`(${verified})`,
-      })
-      .from(secretCrudConfirmations)
-      .where(
-        and(
-          eq(
-            secretCrudConfirmations.confirmationCodeHash,
-            byteaParameter(input.confirmationCodeHash)
-          ),
-          eq(secretCrudConfirmations.accountId, live.accountId),
-          eq(secretCrudConfirmations.browserSessionId, live.id),
-          eq(secretCrudConfirmations.status, 'confirmed'),
-          gt(secretCrudConfirmations.expiresAt, sql`now()`),
-          exists(verified)
-        )
-      )
-      .limit(1);
-    if (!confirmation) return { outcome: 'step_up_required' };
-    decisionBinding = decisionBindingOf(confirmation);
-    authTime = confirmation.verifiedAt;
-    amr = amr.includes('passkey') ? amr : [...amr, 'passkey'];
-  } else {
-    const stepUp = stepUpForMint(input, live, freshPasskey);
-    if ('outcome' in stepUp) return stepUp;
-    decisionBinding = stepUp.decisionBinding;
-  }
   const sessionDeadline = projectedSessionDeadline(live, mintTime, needsTouch);
   return {
     outcome: 'prepared',
@@ -379,8 +415,7 @@ export async function mintBrowserToken(
   const snapshot = await webSessionStateWithAssertion(tx, hash, input.assertion, sessionSso, true);
   const screened = screenMintSnapshot(input, snapshot, authority);
   if ('outcome' in screened) return screened;
-  const { live, mintTime, needsTouch, freshPasskey, fenceVersion, handleAuthTime, handleAmr } =
-    screened;
+  const { live, mintTime, needsTouch, fenceVersion } = screened;
   let touch = false;
   let sessionDeadline: Date | undefined;
   if (needsTouch) {
@@ -430,56 +465,18 @@ export async function mintBrowserToken(
     if (current.ended) return { outcome: 'invalid_session' };
     sessionDeadline = new Date(current.deadline);
   }
-  const effectivePersonal =
-    personal === noPersonalGrantSso && sessionSso !== undefined
-      ? { ...personal, sessionSso }
-      : personal;
-  const org = orgRoleForMint(input, live, authority, snapshot.connectionLive, effectivePersonal);
-  if ('outcome' in org) return org;
-  const { orgRole } = org;
+  const proof = await resolveMintProof(
+    tx,
+    input,
+    screened,
+    authority,
+    sessionSso,
+    personal,
+    'redeem'
+  );
+  if ('outcome' in proof) return proof;
+  const { orgRole, decisionBinding, authTime, amr } = proof;
   const scopes = [scope];
-  let decisionBinding: UtsDecisionBinding | undefined;
-  /** The token's proof: the session handle's, or for an approval its confirmation's own. */
-  let authTime = handleAuthTime;
-  let amr = handleAmr;
-  if (scope === STS_SECRET_CRUD_APPROVE_SCOPE) {
-    // The binding comes exclusively from the consumed UTS-origin confirmation record:
-    // the caller presents only the single-use code, never the binding fields. The confirmation's
-    // passkey proof is its own spent step-up challenge, which never moved the session handle, so
-    // the token's `auth_time` is that challenge's verification and its `amr` names the passkey.
-    if (input.confirmationCodeHash === undefined) return { outcome: 'step_up_required' };
-    const verified = verifiedChallenge(tx, live);
-    const [confirmation] = await tx
-      .update(secretCrudConfirmations)
-      .set({ status: 'redeemed', consumedAt: sql`now()` })
-      .where(
-        and(
-          eq(
-            secretCrudConfirmations.confirmationCodeHash,
-            byteaParameter(input.confirmationCodeHash)
-          ),
-          eq(secretCrudConfirmations.accountId, live.accountId),
-          eq(secretCrudConfirmations.browserSessionId, live.id),
-          eq(secretCrudConfirmations.status, 'confirmed'),
-          gt(secretCrudConfirmations.expiresAt, sql`now()`),
-          exists(verified)
-        )
-      )
-      .returning({
-        action: secretCrudConfirmations.action,
-        requestId: secretCrudConfirmations.requestId,
-        nonce: secretCrudConfirmations.nonce,
-        verifiedAt: sql<string>`(${verified})`,
-      });
-    if (!confirmation) return { outcome: 'step_up_required' };
-    decisionBinding = decisionBindingOf(confirmation);
-    authTime = confirmation.verifiedAt;
-    amr = amr.includes('passkey') ? amr : [...amr, 'passkey'];
-  } else {
-    const stepUp = stepUpForMint(input, live, freshPasskey);
-    if ('outcome' in stepUp) return stepUp;
-    decisionBinding = stepUp.decisionBinding;
-  }
   if (touch) {
     const [touched] = await tx
       .update(session)

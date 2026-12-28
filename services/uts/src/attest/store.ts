@@ -7,6 +7,7 @@ import {
   type WaitUntil,
   withIdentityStore,
 } from '../db/client';
+import { bytes } from '../signin/identity-settlement';
 import { countEmailStartPlayDecode } from '../signin/rate-store';
 
 import {
@@ -130,7 +131,7 @@ export function identityStoreAttestations(store: IdentityStore): AttestationStor
       const row = await store.maybeOne(
         {
           text: 'SELECT * FROM uts.exempt_code_attestation($1, $2)',
-          values: [input.environment, input.codeHash],
+          values: [input.environment, bytes(input.codeHash)],
         },
         ExemptRowSchema
       );

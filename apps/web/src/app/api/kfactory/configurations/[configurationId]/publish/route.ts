@@ -51,6 +51,7 @@ export async function POST(
   try {
     const result = await publishKFactoryConfigurationProfileForOwner(
       admission.ownerId,
+      admission.actorUserId,
       configurationId.data,
       { idempotencyKey: idempotencyKey.data, revisionId: parsed.data.revisionId }
     );

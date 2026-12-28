@@ -68,11 +68,15 @@ import {
 } from './secret-crud';
 import { MintResultSchema } from './token';
 import {
+  Base64Url32Schema,
+  Base64Url48Schema,
   FEED_HEAD_TYPE,
   FEED_INLINE_LIST_MAX_BYTES,
   FEED_SHARD_COUNT,
   FeedHeadPayloadShape,
   FeedListHashSchema,
+  PRIVATE_JWK_MEMBERS,
+  isPublicJwk,
   parseIncompleteSignersHeader,
   RevocationListWireShape,
   signerOfTokenKid,
@@ -550,6 +554,19 @@ describe('UTS verification contract', () => {
     expect(signerOfTokenKid(`uts-token-15-${thumbprint}`)).toBe(15);
     expect(signerOfTokenKid(`uts-token-16-${thumbprint}`)).toBeNull();
     expect(signerOfTokenKid(`uts-feed-1-${thumbprint}`)).toBeNull();
+  });
+
+  it('defines private JWK members once and rejects own or inherited private key material', () => {
+    expect(PRIVATE_JWK_MEMBERS).toEqual(['d', 'p', 'q', 'dp', 'dq', 'qi', 'k', 'oth']);
+    for (const member of PRIVATE_JWK_MEMBERS) {
+      expect(isPublicJwk({ [member]: 'secret' })).toBe(false);
+      expect(isPublicJwk(Object.create({ [member]: 'secret' }) as object)).toBe(false);
+    }
+    expect(isPublicJwk({ kty: 'OKP', crv: 'Ed25519', x: 'A'.repeat(43) })).toBe(true);
+    expect(Base64Url32Schema.safeParse('A'.repeat(43)).success).toBe(true);
+    expect(Base64Url32Schema.safeParse('A'.repeat(42)).success).toBe(false);
+    expect(Base64Url48Schema.safeParse('A'.repeat(64)).success).toBe(true);
+    expect(Base64Url48Schema.safeParse('A'.repeat(63)).success).toBe(false);
   });
 
   it('parses incomplete-signers headers and refuses malformed values', () => {

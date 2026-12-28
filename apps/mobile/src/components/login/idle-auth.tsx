@@ -531,28 +531,27 @@ export function IdleAuth({
           }}
         >
           <Button
-            // Continue stays on the primary Button chrome in every state, so
-            // its action role never changes. While the field is empty it
-            // recedes onto Focus's disabled primary pair (bg-primary-disabled
-            // with primary-foreground ink), which clears 4.5:1 label contrast
-            // and 3:1 fill separation from the page in both schemes. Entering
-            // an address or starting an OTP send promotes it to the full
-            // Focus primary fill (bg-primary with primary-foreground ink).
+            // Continue keeps its primary Button role in every state. While
+            // the field is empty it recedes onto the shared muted neutral
+            // pair (bg-muted with muted-foreground ink), matching Button's
+            // built-in disabled primary treatment so active provider rows
+            // lead. Entering an address or starting an OTP send promotes it
+            // to the full Focus primary fill (bg-primary with
+            // primary-foreground ink).
             variant="default"
             size="lg"
-            className={
-              hasEmail || busy === 'otp-send' ? undefined : 'bg-primary-disabled shadow-none'
-            }
+            className={hasEmail || busy === 'otp-send' ? undefined : 'bg-muted shadow-none'}
             disabled={authBusy}
             loading={busy === 'otp-send'}
             onPress={() => void handleSendCode(emailRef.current)}
             accessibilityLabel={t('login.continueWithEmail')}
           >
             <Text
-              // The empty-field state pairs its disabled primary fill with
-              // the primary foreground ink so the label stays legible in both
-              // light and dark schemes.
-              className={hasEmail || busy === 'otp-send' ? undefined : 'text-primary-foreground'}
+              // The empty-field state pairs its muted neutral fill with the
+              // muted foreground ink so the label stays legible in both light
+              // and dark schemes without competing with the active sign-in
+              // controls.
+              className={hasEmail || busy === 'otp-send' ? undefined : 'text-muted-foreground'}
             >
               {t('common.continue')}
             </Text>
@@ -560,18 +559,18 @@ export function IdleAuth({
         </View>
         <Button
           // A secondary disclosure that opens the browser sign-in options.
-          // The transparent bordered surface and direction-aware chevron
-          // give it a tappable affordance without an underline that clips
-          // RTL diacritics, while its secondary ink keeps it quieter than
-          // the primary Continue action and distinct from the receded
-          // disabled-primary Continue fill. Button's default size carries the 44px
+          // A quiet borderless surface and direction-aware chevron give it
+          // a tappable affordance without an underline that clips RTL
+          // diacritics, while its secondary ink keeps it quieter than the
+          // muted empty-state Continue fill and visually distinct from the
+          // bordered provider rows. Button's default size carries the 44px
           // minimum touch target.
           variant="ghost"
           className={cn(
             // The extra top margin separates the secondary disclosure from
-            // the primary Continue action, so it no longer shares the tight
+            // the Continue action, so it no longer shares the tight
             // field-to-submit rhythm.
-            'border border-neutral-300 bg-transparent active:opacity-80 dark:border-neutral-700',
+            'bg-transparent active:opacity-80',
             compact ? 'mt-1' : 'mt-2'
           )}
           disabled={authBusy}

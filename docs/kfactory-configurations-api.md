@@ -1,13 +1,20 @@
 # KFactory configuration API
 
-This contract is for task-pin and profile-publishing consumers of the owner-scoped personal KFactory
+This contract is for task-pin and profile-publishing consumers of the workspace-scoped KFactory
 API. For the published local planning skill, the editable starter prompt and reproducible workflow
-examples, see [kfactory-local-planning.md](kfactory-local-planning.md). All routes share the
-`/api/kfactory` prefix and require supported personal authentication
-(browser session or personal device-session bearer token) plus current `can_access_factory`
-permission. Identity comes only from authentication; owner IDs are never accepted from request
-parameters or bodies, and object keys and provider URLs are never accepted or returned. Responses
-use `Cache-Control: private, no-store`.
+examples, see [kfactory-local-planning.md](kfactory-local-planning.md). All routes share the `/api/kfactory` prefix and require a current `can_access_factory` grant on
+an active, unblocked human account plus a browser session or device-session bearer token. One grant
+covers the signed-in user's Personal workspace and every organization where they have an active
+membership. Omit `X-KiloCode-OrganizationId` for Personal (`user:<caller id>`) or send the canonical
+lowercase organization UUID in `X-KiloCode-OrganizationId` for an organization (`org:<organization id>`)
+on every call, including list pages, cursors, downloads and idempotent retries; organization calls
+must match any signed credential binding and live membership. A missing, duplicated, malformed,
+mismatched, foreign or ambiguous scope, an ungranted account or a wrong-workspace reference returns
+the same non-disclosing `404` and never falls back to Personal. Identity and workspace ownership come
+only from authentication and the explicit scope selection; owner, actor and user IDs are never
+accepted from request parameters or bodies, and content IDs, object keys and provider URLs are never
+accepted or returned. The signed-in user remains the actor for authorship, assertions, receipts and
+journal entries. Responses use `Cache-Control: private, no-store`.
 
 Authentication failures preserve the shared auth response (status `400`, `401`, `403`, or `503`
 with its JSON body such as `{ "success": false, "error": "..." }` and any retry metadata) under
@@ -15,15 +22,17 @@ with its JSON body such as `{ "success": false, "error": "..." }` and any retry 
 `404` or `503` responses. Browser-session configuration writes additionally require the app-origin
 proof (an `Origin` matching the app origin with no `Sec-Fetch-Site` or `Sec-Fetch-Site: same-origin`,
 or no `Origin` with `Sec-Fetch-Site: same-origin`; a matching `Origin` with a conflicting
-`Sec-Fetch-Site` is refused) and `Content-Type: application/json`; personal bearer tokens are exempt
+`Sec-Fetch-Site` is refused) and `Content-Type: application/json`; device-session bearer tokens are exempt
 from that browser-only check.
 
-A configuration is a personal planning setup: one current immutable revision references an
+A configuration is a workspace-owned planning setup: one current immutable revision references an
 editable orchestrator prompt, named skills and optional declarative workflow defaults. Prompt and
 skill text is stored only in private Blob objects; KFactory PostgreSQL stores owners, version
 numbers, content references and the validated workflow definition as structured JSON metadata.
 Saving a configuration never creates, connects or publishes a Cloud Agent profile and never
-launches work.
+launches work. Cloud Agent profile binding and publication exist only in the Personal workspace;
+organization-scope configuration reads expose no binding metadata and bind/publish requests return
+`409 profile_personal_only`.
 
 ## Data shapes
 
@@ -215,6 +224,7 @@ Required header: `Idempotency-Key`. Body is exactly one of:
   this route.
 - `409 profile_already_bound`: the target profile is already bound to another configuration.
 - `409 profile_not_personal`: the target profile is organization-owned.
+- `409 profile_personal_only`: the configuration belongs to an organization workspace; profile binding is available only in Personal.
 - `409 profile_name_conflict`: the requested name already exists for the owner's profiles.
 - `409 profile_limit_reached`: the owner's Cloud profile count is at the existing cap.
 - `409 idempotency_conflict`: the same `Idempotency-Key` was reused for a different request.
@@ -253,6 +263,7 @@ versions, revisions, task pins or the bound profile's default flag, and never la
   also returns `not_found`; a malformed body `revisionId` returns `400 invalid_request`).
 - `409 profile_not_bound`: no connected profile binding exists for this configuration.
 - `409 profile_deleted`: the bound profile no longer exists or is no longer owned by the caller.
+- `409 profile_personal_only`: the configuration belongs to an organization workspace; profile publication is available only in Personal.
 - `409 reconciliation_required`: an earlier `pending`/`partial` publication targets a different
   revision; retry that reported `revisionId` to reconcile before publishing another revision. The
   body is `{ "error": "reconciliation_required", "revisionId": "<pending-or-partial-revision>" }`.
@@ -273,7 +284,7 @@ identities, publication state and unrelated profile content untouched.
 
 ### Command and conflict-recovery examples
 
-Use a personal bearer token or app-origin browser session; never paste tokens into shared logs.
+Use a device-session bearer token or app-origin browser session in the Personal workspace; never paste tokens into shared logs. Organization-scope profile bind/publish requests return `409 profile_personal_only`.
 Substitute your API base URL, configuration ID and profile/revision IDs:
 
 ```bash
@@ -319,8 +330,9 @@ curl -sS -X POST "$KILO_API_BASE/api/kfactory/configurations/$CONFIGURATION_ID/p
   the stored confirmed result without duplicate writes.
 - `503 unavailable` during `create`: repeat the same request and idempotency key; the server checks
   the preallocated profile ID in Cloud before creating again.
-- Revoked `can_access_factory` permission returns an empty `404`; unavailable storage returns an
-  empty `503`. Existing bindings and Cloud profile content are not modified.
+- A revoked `can_access_factory` grant, lost organization membership, or a mismatched, malformed or
+  foreign scope returns an empty `404`; unavailable storage returns an empty `503`. Existing bindings
+  and Cloud profile content are not modified.
 
 ### `GET /api/kfactory/configurations/{configurationId}/journal`
 
@@ -776,7 +788,7 @@ from the shared auth layer and preserve their own status and JSON body shape (fo
 | 400, 401, 403, 503 | Shared auth failure response body (preserved JSON such as `{ "success": false, "error": "..." }`; private no-store; may include retry metadata) |
 | 403 | `cross_origin_request` (browser-session write origin proof missing or mismatched) |
 | 404 | `not_found` (missing or foreign IDs, or invalid path configuration ID; malformed body IDs return `400 invalid_request`) or empty disabled/denied admission refusal |
-| 409 | `stale_version`, `idempotency_conflict`, `configuration_already_bound`, `profile_already_bound`, `profile_not_personal`, `profile_name_conflict`, `profile_limit_reached`, `profile_not_bound`, `profile_deleted`, `reconciliation_required`, `name_collision`, `outside_edit` |
+| 409 | `stale_version`, `idempotency_conflict`, `configuration_already_bound`, `profile_already_bound`, `profile_not_personal`, `profile_name_conflict`, `profile_limit_reached`, `profile_not_bound`, `profile_deleted`, `profile_personal_only`, `reconciliation_required`, `name_collision`, `outside_edit` |
 | 413 | `payload_too_large` |
 | 415 | `unsupported_media_type` (browser-session write requires JSON) |
 | 503 | `unavailable` (storage dependency unavailable; details are never disclosed) or empty access unavailable |

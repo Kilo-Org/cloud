@@ -34,6 +34,10 @@ export function isLoopbackHost(host: string): boolean {
 
 const SUPABASE_POOLER_HOST_PATTERN = /(^|\.)pooler\.supabase\.(com|co)$/i;
 
+function isSupabasePoolerHost(host: string): boolean {
+  return SUPABASE_POOLER_HOST_PATTERN.test(host.replace(/\.+$/, ''));
+}
+
 export const DbMigrationSslModeSchema = z.enum(['verify-full', 'require', 'disable']);
 
 export type DbMigrationSslMode = z.infer<typeof DbMigrationSslModeSchema>;
@@ -120,8 +124,8 @@ export const DbMigrationTargetConfigSchema = z
       const endpoint = resolveMigrationClientEndpoint(target);
       const issuerHost = target.mode === 'direct' ? target.host : null;
       return (
-        !SUPABASE_POOLER_HOST_PATTERN.test(endpoint.host) &&
-        (issuerHost === null || !SUPABASE_POOLER_HOST_PATTERN.test(issuerHost))
+        !isSupabasePoolerHost(endpoint.host) &&
+        (issuerHost === null || !isSupabasePoolerHost(issuerHost))
       );
     },
     {

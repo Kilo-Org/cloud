@@ -941,7 +941,6 @@ export const internalElevationSites: readonly InternalElevationSite[] = [
       { snippet: 'return user.is_admin&&user.can_view_sessions;', use: 'guard' },
       { snippet: 'return user.is_admin&&user.can_export_api_request_logs;', use: 'guard' },
       { snippet: 'return user.is_admin&&user.can_use_internal_read_proxy;', use: 'guard' },
-      { snippet: 'return user.is_admin&&user.can_access_factory;', use: 'guard' },
     ],
   },
   {
@@ -1130,7 +1129,7 @@ export const internalElevationSites: readonly InternalElevationSite[] = [
       { snippet: 'if(input.isAdmin)', use: 'target_metadata' },
       {
         snippet:
-          'input.isAdmin?{is_admin:true,web_session_pepper:crypto.randomUUID(),api_token_pepper:crypto.randomUUID()}:{is_admin:false,is_super_admin:false,can_view_sessions:false,can_manage_credits:false,can_export_api_request_logs:false,can_use_internal_read_proxy:false,can_access_factory:false,web_session_pepper:crypto.randomUUID(),api_token_pepper:crypto.randomUUID()}',
+          'input.isAdmin?{is_admin:true,web_session_pepper:crypto.randomUUID(),api_token_pepper:crypto.randomUUID()}:{is_admin:false,is_super_admin:false,can_view_sessions:false,can_manage_credits:false,can_export_api_request_logs:false,can_use_internal_read_proxy:false,web_session_pepper:crypto.randomUUID(),api_token_pepper:crypto.randomUUID()}',
         use: 'target_metadata',
       },
       { snippet: 'if(!input.isAdmin)', use: 'target_metadata' },
@@ -1645,6 +1644,7 @@ const DERIVED_TARGET_BY_ADMIN_PROCEDURE: Record<string, DerivedTarget> = {
   'admin.secrets.executeWrite': { kind: 'none', id: secretWriteDigest },
   'admin.users.setAdminPermissions': { kind: 'user', id: adminPermissionsDigest },
   'admin.users.setPlatformAdminAccess': { kind: 'user', id: platformAdminAccessDigest },
+  'admin.users.setKFactoryAccess': { kind: 'user', id: kfactoryAccessDigest },
   'admin.internalBotUsers.provisionCiBots': { kind: 'none', id: provisionCiBotsDigest },
 };
 
@@ -1761,6 +1761,19 @@ function platformAdminAccessDigest(input: unknown): string | null {
   if (typeof userId !== 'string' || userId.length === 0) return null;
   if (typeof targetGrant !== 'boolean') return null;
   return `${userId}/isAdmin/${payloadDigest({ [PLATFORM_ADMIN_INPUT_FIELD]: targetGrant })}`;
+}
+
+const KFACTORY_ACCESS_INPUT_FIELD = 'canAccessFactory';
+
+/** The target a KFactory grant/revoke proof names: the account and the direction. */
+function kfactoryAccessDigest(input: unknown): string | null {
+  const record = recordOf(input);
+  if (record === null) return null;
+  const userId = record.userId;
+  const targetGrant = record[KFACTORY_ACCESS_INPUT_FIELD];
+  if (typeof userId !== 'string' || userId.length === 0) return null;
+  if (typeof targetGrant !== 'boolean') return null;
+  return `${userId}/canAccessFactory/${payloadDigest({ [KFACTORY_ACCESS_INPUT_FIELD]: targetGrant })}`;
 }
 
 /**

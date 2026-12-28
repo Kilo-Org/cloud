@@ -1,6 +1,11 @@
 import type { DirectoryGroup, DirectoryUser, Event } from '@workos-inc/node';
 
-import { callApp, type AppCallContext, type AttemptOutcome } from './app-client';
+import {
+  callApp,
+  CREDENTIAL_UNAVAILABLE_CODE,
+  type AppCallContext,
+  type AttemptOutcome,
+} from './app-client';
 import {
   type DSYNC_EVENT_TAXONOMY,
   directoryIdOf,
@@ -172,6 +177,13 @@ const handlers: DispatchHandlers = {
       upsertGroup(ctx, event.data.group),
       upsertUser(ctx, event.data.user),
     ]);
+    // A credential outage is an operator problem, not a property of either
+    // prerequisite: return it ahead of any sibling conflict or transient
+    // failure so a concurrent secret read is never masked.
+    const credentialFailure = [group, user].find(
+      outcome => outcome.class === 'unavailable' && outcome.code === CREDENTIAL_UNAVAILABLE_CODE
+    );
+    if (credentialFailure !== undefined) return credentialFailure;
     if (group.class !== 'applied') return group;
     if (user.class !== 'applied') return user;
 

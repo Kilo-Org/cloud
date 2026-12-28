@@ -70,6 +70,8 @@ const MANAGER_GENERATION_KEY = 'manager-generation';
 const FILL_ID_PREFIX = 'manager-fill:';
 /** Historical workload index: one key per workload ever built or pushed a bundle for. */
 const KNOWN_WORKLOAD_PREFIX = 'manager-known-workload:';
+/** Page size for paginated KV scans over the historical workload index. */
+const KNOWN_WORKLOADS_PAGE_SIZE = 1000;
 /** Policy hash of the empty bundle last pushed for a workload, one key per workload. */
 const EMPTY_BUNDLE_PUSHED_PREFIX = 'manager-empty-bundle-pushed:';
 /** First moment the historical workload index started being written (its warm-up floor). */
@@ -413,11 +415,22 @@ export class RefresherDO extends DurableObject<Env> {
       throw new Error('sts do capability refused');
     }
     const workloads = new Set<string>();
-    for (const [key] of this.ctx.storage.kv.list({ prefix: FILL_ID_PREFIX })) {
-      workloads.add(key.slice(FILL_ID_PREFIX.length));
-    }
-    for (const [key] of this.ctx.storage.kv.list({ prefix: KNOWN_WORKLOAD_PREFIX })) {
-      workloads.add(key.slice(KNOWN_WORKLOAD_PREFIX.length));
+    for (const prefix of [FILL_ID_PREFIX, KNOWN_WORKLOAD_PREFIX]) {
+      let startAfter: string | undefined;
+      for (;;) {
+        const page = [
+          ...this.ctx.storage.kv.list<string>({
+            prefix,
+            limit: KNOWN_WORKLOADS_PAGE_SIZE,
+            ...(startAfter === undefined ? {} : { startAfter }),
+          }),
+        ];
+        for (const [key] of page) {
+          startAfter = key;
+          workloads.add(key.slice(prefix.length));
+        }
+        if (page.length < KNOWN_WORKLOADS_PAGE_SIZE) break;
+      }
     }
     return { workloads: [...workloads], indexedSinceMs: this.#knownWorkloadsSince() };
   }

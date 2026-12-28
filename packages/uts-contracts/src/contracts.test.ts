@@ -9,6 +9,7 @@ import {
 import {
   ACCESS_TOKEN_TYPE as CanonicalAccessTokenType,
   ActorSchema as CanonicalActorSchema,
+  DPOP_ALGORITHMS as CanonicalDpopAlgorithms,
   FEED_HEAD_TYPE as CanonicalFeedHeadType,
   FEED_INLINE_LIST_MAX_BYTES as CanonicalFeedInlineListMaxBytes,
   FEED_SHARD_COUNT as CanonicalFeedShardCount,
@@ -43,6 +44,8 @@ import {
 import { describe, expect, expectTypeOf, it, vi } from 'vitest';
 import { z } from 'zod';
 import { CLOUD_AGENT_NEXT_AUDIENCE } from './work-grants';
+import { KILO_MCP_PUBLIC_ORIGIN } from './mcp-discovery';
+import type * as McpDiscovery from './mcp-discovery';
 import {
   UTS_ENDPOINTS,
   UTS_JWKS_INCOMPLETE_SIGNERS_HEADER,
@@ -70,6 +73,7 @@ import {
 import {
   isDynamicThirdPartyClientId,
   isPreregisteredThirdPartyClientId,
+  KILO_WEB_CLIENT_ID,
   UTS_DYNAMIC_THIRD_PARTY_CLIENT_ID_PREFIX,
   UTS_PREREGISTERED_THIRD_PARTY_CLIENT_IDS,
 } from './clients';
@@ -97,6 +101,7 @@ import {
   BFF_RESOURCE_SCOPES,
   BROWSER_SESSION_COALESCABLE_SCOPES,
   BROWSER_SESSION_MINT_SCOPES,
+  CLOUD_AGENT_NEXT_SESSIONS_PREVIEW_SCOPE,
   CLOUD_AGENT_NEXT_SESSIONS_READ_SCOPE,
   EVENT_SERVICE_SUBSCRIBE_SCOPE,
   KILO_MCP_AUDIENCE,
@@ -105,8 +110,10 @@ import {
   KILO_MCP_ORG_PENDING_INTERACTIONS_SCOPE,
   PAGES_DEV_TOOLS_USE_SCOPE,
   PAGES_TOOLS_USE_SCOPE,
+  SANDBOX_V1_SCOPE_VALUES,
   UTS_SCOPE_REGISTRY,
   bffAttributionResourceScopes,
+  isSandboxV1Scope,
   utsGrantScopesForAudience,
 } from './scopes';
 import {
@@ -285,6 +292,7 @@ import {
   KILO_GATEWAY_PROFILE_PATH,
   OAuthErrorSchema,
   resourceOriginOf,
+  UTS_DPOP_ALGORITHMS,
   UTS_RESOURCE_ORIGINS,
   TokenResponseSchema,
 } from './oauth';
@@ -409,6 +417,20 @@ describe('BFF attribution resource scopes', () => {
   });
 });
 
+describe('Sandbox v1 scope values', () => {
+  it('derives the full capability list in canonical order and agrees with the guard', () => {
+    expect(SANDBOX_V1_SCOPE_VALUES).toEqual([
+      'cloud-agent-next:sandboxes.v1.read',
+      'cloud-agent-next:sandboxes.v1.use',
+      'cloud-agent-next:sandboxes.v1.config',
+    ]);
+    for (const scope of SANDBOX_V1_SCOPE_VALUES) {
+      expect(isSandboxV1Scope(scope)).toBe(true);
+    }
+    expect(isSandboxV1Scope('cloud-agent-next:sandboxes.v1.unknown')).toBe(false);
+  });
+});
+
 describe('event-service subscribe scope', () => {
   it('registers the shared constant with browser-session minting metadata', () => {
     expect(EVENT_SERVICE_SUBSCRIBE_SCOPE).toBe('event-service:events.subscribe');
@@ -428,6 +450,17 @@ describe('cloud-agent-next sessions.read scope', () => {
     expect(entry?.requiresSession).toBe(true);
     expect(entry?.browserSessionMint).toBe(true);
     expect(entry?.browserSessionCoalescable).toBe(true);
+  });
+});
+
+describe('cloud-agent-next sessions.preview scope', () => {
+  it('keeps the canonical wire value and registry metadata on the shared constant', () => {
+    expect(CLOUD_AGENT_NEXT_SESSIONS_PREVIEW_SCOPE).toBe('cloud-agent-next:sessions.preview');
+    const entry = UTS_SCOPE_REGISTRY[CLOUD_AGENT_NEXT_SESSIONS_PREVIEW_SCOPE];
+    expect(entry?.audience).toBe('cloud-agent-next');
+    expect(entry?.allowedClients).toEqual([KILO_WEB_CLIENT_ID]);
+    expect(entry?.requiresSession).toBe(true);
+    expect(entry?.browserSessionMint).toBe(true);
   });
 });
 
@@ -457,6 +490,28 @@ describe('Kilo MCP grant scopes', () => {
         )
         .map(([scope]) => scope)
     );
+  });
+
+  it('keys the production resource origin from KILO_MCP_PUBLIC_ORIGIN', async () => {
+    expect(UTS_RESOURCE_ORIGINS.production[`${KILO_MCP_PUBLIC_ORIGIN}/mcp`]).toBe(
+      KILO_MCP_AUDIENCE
+    );
+    expect(resourceOriginOf('production', KILO_MCP_AUDIENCE)).toBe(`${KILO_MCP_PUBLIC_ORIGIN}/mcp`);
+
+    const sentinelOrigin = 'https://sentinel-mcp.example';
+    vi.resetModules();
+    vi.doMock('./mcp-discovery', async importOriginal => ({
+      ...(await importOriginal<typeof McpDiscovery>()),
+      KILO_MCP_PUBLIC_ORIGIN: sentinelOrigin,
+    }));
+    try {
+      const { UTS_RESOURCE_ORIGINS: mockedOrigins } = await import('./oauth');
+      expect(mockedOrigins.production[`${sentinelOrigin}/mcp`]).toBe(KILO_MCP_AUDIENCE);
+      expect(mockedOrigins.production['https://mcp.kiloapps.io/mcp']).toBeUndefined();
+    } finally {
+      vi.doUnmock('./mcp-discovery');
+      vi.resetModules();
+    }
   });
 });
 
@@ -3907,6 +3962,7 @@ describe('the canonical UTS verification contract', () => {
     expect(FEED_SHARD_COUNT).toBe(CanonicalFeedShardCount);
     expect(FEED_INLINE_LIST_MAX_BYTES).toBe(CanonicalFeedInlineListMaxBytes);
     expect(signerOfTokenKid).toBe(canonicalSignerOfTokenKid);
+    expect(UTS_DPOP_ALGORITHMS).toBe(CanonicalDpopAlgorithms);
   });
 
   it('parses incomplete-signers headers and refuses malformed values', () => {

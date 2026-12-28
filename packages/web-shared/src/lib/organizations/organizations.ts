@@ -89,7 +89,10 @@ import {
 } from './trial-utils';
 import { logExceptInTest, warnExceptInTest } from '@kilocode/web-shared/lib/utils.server';
 import { APP_URL } from '@kilocode/web-shared/lib/constants';
-import { revokeInviteEmail } from '@kilocode/db/external-side-effect-outbox';
+import {
+  enqueueKFactoryOrganizationErasure,
+  revokeInviteEmail,
+} from '@kilocode/db/external-side-effect-outbox';
 import { createAuditLog } from '@kilocode/web-shared/lib/organizations/organization-audit-logs';
 import { captureOrganizationMemberJoined } from '@kilocode/web-shared/lib/organizations/organization-member-analytics';
 import { failureResult, successResult } from '@kilocode/web-shared/lib/maybe-result';
@@ -2376,6 +2379,7 @@ export async function markOrganizationAsDeleted(
       .update(organizations)
       .set({ ...auto_deleted_at, anthropic_user_profile_id: null })
       .where(eq(organizations.id, organizationId));
+    await enqueueKFactoryOrganizationErasure(tx, organizationId);
 
     return members.map(member => member.id);
   };

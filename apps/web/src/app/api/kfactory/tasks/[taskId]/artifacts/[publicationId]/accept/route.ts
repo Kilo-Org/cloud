@@ -58,6 +58,7 @@ export async function POST(
   try {
     const result = await acceptKFactoryArtifactForOwner(
       admission.ownerId,
+      admission.actorUserId,
       taskId.data,
       publicationId.data,
       idempotencyKey.data,

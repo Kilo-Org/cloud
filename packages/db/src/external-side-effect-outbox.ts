@@ -53,6 +53,7 @@ import {
   type BotIdentityLinkPurgeOutboxPayload,
   type ExternalSideEffectOutboxRow,
   type InviteEmailOutboxPayload,
+  type KFactoryOrganizationErasureOutboxPayload,
   type WebhookTriggerErasureOutboxPayload,
 } from './schema';
 
@@ -767,6 +768,147 @@ export async function rearmFailedWebhookTriggerErasures(
         eq(external_side_effect_outbox.status, 'failed'),
         eq(external_side_effect_outbox.operation, WEBHOOK_TRIGGER_ERASURE_OPERATION),
         sql`${external_side_effect_outbox.last_error} is distinct from 'webhook_trigger_erasure_malformed'`
+      )
+    )
+    .returning();
+}
+
+// ----- kfactory organization erasure -----------------------------------------
+
+const KFACTORY_ORGANIZATION_ERASURE_OPERATION = 'purge_kfactory_organization' as const;
+
+/** Deterministic UUID stored in the unique `invitation_id` column for an organization purge. */
+export function kfactoryOrganizationErasureOutboxId(organizationId: string): string {
+  const hash = createHash('sha256')
+    .update(`kfactory-organization-erasure:${organizationId}`)
+    .digest('hex');
+  return `${hash.slice(0, 8)}-${hash.slice(8, 12)}-5${hash.slice(13, 16)}-a${hash.slice(17, 20)}-${hash.slice(20, 32)}`;
+}
+
+/** Enqueues durable cleanup for a deleted organization's KFactory workspace. */
+export async function enqueueKFactoryOrganizationErasure(
+  database: SideEffectOutboxDatabase,
+  organizationId: string
+): Promise<void> {
+  await database
+    .insert(external_side_effect_outbox)
+    .values({
+      operation: KFACTORY_ORGANIZATION_ERASURE_OPERATION,
+      invitation_id: kfactoryOrganizationErasureOutboxId(organizationId),
+      payload: { organizationId } satisfies KFactoryOrganizationErasureOutboxPayload,
+    })
+    .onConflictDoNothing({ target: external_side_effect_outbox.invitation_id });
+}
+
+export async function getKFactoryOrganizationErasure(
+  database: SideEffectOutboxDatabase,
+  organizationId: string
+): Promise<ExternalSideEffectOutboxRow | null> {
+  const [row] = await database
+    .select()
+    .from(external_side_effect_outbox)
+    .where(
+      and(
+        eq(external_side_effect_outbox.operation, KFACTORY_ORGANIZATION_ERASURE_OPERATION),
+        eq(
+          external_side_effect_outbox.invitation_id,
+          kfactoryOrganizationErasureOutboxId(organizationId)
+        )
+      )
+    )
+    .limit(1);
+  return row ?? null;
+}
+
+export async function deleteKFactoryOrganizationErasure(
+  database: SideEffectOutboxDatabase,
+  organizationId: string
+): Promise<void> {
+  await database
+    .delete(external_side_effect_outbox)
+    .where(
+      and(
+        eq(external_side_effect_outbox.operation, KFACTORY_ORGANIZATION_ERASURE_OPERATION),
+        eq(
+          external_side_effect_outbox.invitation_id,
+          kfactoryOrganizationErasureOutboxId(organizationId)
+        )
+      )
+    );
+}
+
+export async function claimDueKFactoryOrganizationErasures(
+  database: SideEffectOutboxDatabase,
+  limit: number
+): Promise<ExternalSideEffectOutboxRow[]> {
+  return database
+    .update(external_side_effect_outbox)
+    .set({ status: 'sending', claimed_at: sql`now()` })
+    .where(sql`${external_side_effect_outbox.id} IN (
+      SELECT ${external_side_effect_outbox.id}
+      FROM ${external_side_effect_outbox}
+      WHERE ${external_side_effect_outbox.status} = 'pending'
+        AND ${external_side_effect_outbox.operation} = ${KFACTORY_ORGANIZATION_ERASURE_OPERATION}
+        AND coalesce(${external_side_effect_outbox.next_attempt_at}, '-infinity'::timestamptz) <= now()
+      ORDER BY ${external_side_effect_outbox.created_at} ASC, ${external_side_effect_outbox.id} ASC
+      LIMIT ${limit}
+      FOR UPDATE SKIP LOCKED
+    )`)
+    .returning();
+}
+
+export async function reclaimStaleKFactoryOrganizationErasures(
+  database: SideEffectOutboxDatabase
+): Promise<ExternalSideEffectOutboxRow[]> {
+  return database
+    .update(external_side_effect_outbox)
+    .set({ status: 'pending', claimed_at: null })
+    .where(
+      and(
+        eq(external_side_effect_outbox.status, 'sending'),
+        eq(external_side_effect_outbox.operation, KFACTORY_ORGANIZATION_ERASURE_OPERATION),
+        staleSendingClaimSql(
+          external_side_effect_outbox.claimed_at,
+          INVITE_EMAIL_OUTBOX_STALE_SENDING_WINDOW_MS
+        )
+      )
+    )
+    .returning();
+}
+
+export async function releaseKFactoryOrganizationErasureClaim(
+  database: SideEffectOutboxDatabase,
+  input: { id: string; claimedAt: string }
+): Promise<ExternalSideEffectOutboxRow | null> {
+  const [updated] = await database
+    .update(external_side_effect_outbox)
+    .set({ status: 'pending', next_attempt_at: sql`now()`, claimed_at: null })
+    .where(
+      and(
+        eq(external_side_effect_outbox.operation, KFACTORY_ORGANIZATION_ERASURE_OPERATION),
+        outboxClaimFence(external_side_effect_outbox, input)
+      )
+    )
+    .returning();
+  return updated ?? null;
+}
+
+export async function rearmFailedKFactoryOrganizationErasures(
+  database: SideEffectOutboxDatabase
+): Promise<ExternalSideEffectOutboxRow[]> {
+  return database
+    .update(external_side_effect_outbox)
+    .set({
+      status: 'pending',
+      attempts: 0,
+      next_attempt_at: sql`now() + (${INVITE_EMAIL_OUTBOX_MAX_RETRY_BACKOFF_MS} * interval '1 millisecond')`,
+      claimed_at: null,
+    })
+    .where(
+      and(
+        eq(external_side_effect_outbox.status, 'failed'),
+        eq(external_side_effect_outbox.operation, KFACTORY_ORGANIZATION_ERASURE_OPERATION),
+        sql`${external_side_effect_outbox.last_error} is distinct from 'kfactory_organization_erasure_malformed'`
       )
     )
     .returning();

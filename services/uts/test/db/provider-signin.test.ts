@@ -3588,13 +3588,13 @@ describe('email sign-in', () => {
     const countDecode = () => new IdentityStore(app).drizzle(tx => countEmailStartPlayDecode(tx));
     await owner.query(
       `INSERT INTO uts.email_start_play_decode_budget (budget_day, decodes)
-       VALUES ((now() at time zone 'America/Los_Angeles')::date, 4999)`
+       VALUES ((now() at time zone 'America/Los_Angeles')::date, 3999)`
     );
     expect(await countDecode()).toBe(true);
     expect(await countDecode()).toBe(false);
     expect(
       (await owner.query('SELECT decodes FROM uts.email_start_play_decode_budget')).rows
-    ).toEqual([{ decodes: 5000 }]);
+    ).toEqual([{ decodes: 4000 }]);
     await expect(
       app.query('UPDATE uts.email_start_play_decode_budget SET decodes = 1')
     ).rejects.toMatchObject({ code: '23514', constraint: 'email_start_play_budget' });

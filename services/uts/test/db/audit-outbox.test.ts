@@ -495,13 +495,17 @@ describe('relay batches', () => {
     const events = Array.from({ length: AUDIT_BATCH_MAX_EVENTS * 8 + 8 }, (_, index) =>
       mintEvent(index, 1 + (Math.floor(index / 8) % 4))
     );
-    await app.query(
-      `INSERT INTO uts.audit_events (event_id, event_type, event)
-       SELECT (item ->> 'id')::uuid, item ->> 'type', item
-       FROM jsonb_array_elements($1::jsonb) WITH ORDINALITY AS input(item, position)
-       ORDER BY position`,
-      [JSON.stringify(events)]
-    );
+    // Insert in AUDIT_BATCH_MAX_EVENTS chunks so each statement stays inside the app login's
+    // 5-second statement_timeout; ordering by (txid, id) across chunks matches the array order.
+    for (let offset = 0; offset < events.length; offset += AUDIT_BATCH_MAX_EVENTS) {
+      await app.query(
+        `INSERT INTO uts.audit_events (event_id, event_type, event)
+         SELECT (item ->> 'id')::uuid, item ->> 'type', item
+         FROM jsonb_array_elements($1::jsonb) WITH ORDINALITY AS input(item, position)
+         ORDER BY position`,
+        [JSON.stringify(events.slice(offset, offset + AUDIT_BATCH_MAX_EVENTS))]
+      );
+    }
     // Other test files' writes hold back the server-wide horizon, a seed insert of 100,000 rows
     // for several seconds, so the read may wait up to 30 seconds.
     const rows = await vi.waitFor(

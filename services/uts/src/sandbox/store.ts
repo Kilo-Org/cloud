@@ -1,4 +1,6 @@
 import {
+  SANDBOX_GRANT_DENIALS,
+  SANDBOX_TOKEN_DENIALS,
   audienceOfScope,
   type SandboxGrantDenial,
   type SandboxTokenDenial,
@@ -61,7 +63,7 @@ export type SandboxGrantInput = {
  */
 export type SandboxGrantResult =
   | { outcome: 'issued' | 'existing'; grantId: string; expiresAt: number }
-  | { outcome: SandboxGrantDenial | 'scope_denied' | 'sso_required' };
+  | { outcome: SandboxGrantDenial | 'scope_denied' };
 
 export type SandboxTokenInput = { grantId: string; scope: string };
 
@@ -75,7 +77,18 @@ export type SandboxTokenResult =
       issuedAt: number;
       expiresAt: number;
     }
-  | { outcome: SandboxTokenDenial | 'reset_pending' | 'sso_required' };
+  | { outcome: SandboxTokenDenial | 'reset_pending' };
+
+const grantDenials: ReadonlySet<string> = new Set<string>(SANDBOX_GRANT_DENIALS);
+const tokenDenials: ReadonlySet<string> = new Set<string>(SANDBOX_TOKEN_DENIALS);
+
+export function isSandboxGrantDenial(value: string): value is SandboxGrantDenial {
+  return grantDenials.has(value);
+}
+
+export function isSandboxTokenDenial(value: string): value is SandboxTokenDenial {
+  return tokenDenials.has(value);
+}
 
 type SandboxEndInput = Pick<SandboxGrantInput, 'sessionId' | 'authorizationId' | 'allocationId'> & {
   environment: string;
@@ -106,29 +119,15 @@ function invalidInput(): never {
   });
 }
 
-function issueAuthorityOutcome(
+function sandboxAuthorityOutcome(
   authority: OrgAuthorityAnswer | null,
   scopes: readonly string[]
-): 'allowed' | 'membership_denied' | 'sso_required' | 'scope_denied' {
-  if (!orgAuthorityIsMember(authority)) return 'membership_denied';
-  if (selectedOrgSsoRequirement(authority) === 'required') return 'sso_required';
-  if (scopes.some(scope => !sandboxDestinationScopeAllowed(scope, orgAuthorityRole(authority)))) {
-    return 'scope_denied';
-  }
-  return 'allowed';
-}
-
-function mintAuthorityOutcome(
-  authority: OrgAuthorityAnswer | null,
-  scope: string
 ): 'allowed' | 'membership_denied' | 'sso_required' | 'scope_denied' | 'fenced' {
-  if (authority === null) {
-    return sandboxDestinationScopeAllowed(scope, null) ? 'allowed' : 'scope_denied';
-  }
-  if (authority.kind === 'unavailable') return 'fenced';
+  if (authority?.kind === 'unavailable') return 'fenced';
   if (!orgAuthorityIsMember(authority)) return 'membership_denied';
   if (selectedOrgSsoRequirement(authority) === 'required') return 'sso_required';
-  if (!sandboxDestinationScopeAllowed(scope, orgAuthorityRole(authority))) return 'scope_denied';
+  const role = orgAuthorityRole(authority);
+  if (scopes.some(scope => !sandboxDestinationScopeAllowed(scope, role))) return 'scope_denied';
   return 'allowed';
 }
 
@@ -169,7 +168,7 @@ function sandboxGrantStore(
       const authority = await resolveOrgAuthorityOrNull(ports, input.accountId, input.orgId);
       if (authority !== null && authority.kind === 'unavailable') orgAuthorityUnavailable();
       const stale = authorityVersionFenceSql(input.accountId, authorityAnswerVersion(authority));
-      const authorityOutcome = issueAuthorityOutcome(authority, input.scopes);
+      const authorityOutcome = sandboxAuthorityOutcome(authority, input.scopes);
       const scopes = [...input.scopes];
       const eventId = crypto.randomUUID();
       const eventTime = new Date().toISOString();
@@ -310,7 +309,11 @@ function sandboxGrantStore(
           }
           return { outcome: row.outcome, grantId: row.grant_id, expiresAt: row.expires_at };
         }
-        return { outcome: row.outcome as unknown as SandboxGrantDenial };
+        if (row.outcome === 'scope_denied') return { outcome: row.outcome };
+        if (!isSandboxGrantDenial(row.outcome)) {
+          throw new Error('Sandbox issue returned an unexpected outcome');
+        }
+        return { outcome: row.outcome };
       });
     },
     async mint(input) {
@@ -339,7 +342,7 @@ function sandboxGrantStore(
           sql`g.account_id`,
           authorityAnswerVersion(authority)
         );
-        const authorityOutcome = mintAuthorityOutcome(authority, input.scope);
+        const authorityOutcome = sandboxAuthorityOutcome(authority, [input.scope]);
         const missingAuthority = authority === null;
         const tokenId = crypto.randomUUID();
         const eventId = crypto.randomUUID();
@@ -421,7 +424,8 @@ function sandboxGrantStore(
                 WHEN ${authorityOutcome}::text = 'scope_denied' THEN 'scope_not_granted'
                 WHEN reset_pending THEN 'reset_pending'
                 WHEN expires_at <= issued_at THEN 'grant_ended'
-                ELSE 'issued'
+                WHEN ${authorityOutcome}::text = 'allowed' THEN 'issued'
+                ELSE 'fenced'
               END AS outcome
             FROM checked
           ),
@@ -463,12 +467,11 @@ function sandboxGrantStore(
             expiresAt: grant.expires_at,
           };
         }
-        return {
-          outcome: grant.outcome as unknown as
-            | SandboxTokenDenial
-            | 'reset_pending'
-            | 'sso_required',
-        };
+        if (grant.outcome === 'reset_pending') return { outcome: grant.outcome };
+        if (!isSandboxTokenDenial(grant.outcome)) {
+          throw new Error('Sandbox mint returned an unexpected outcome');
+        }
+        return { outcome: grant.outcome };
       });
     },
     end(input) {

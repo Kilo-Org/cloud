@@ -1,10 +1,12 @@
 import {
+  UTS_CREDENTIAL_ID_FIELDS,
   UTS_NOTICE_ATTEMPT_OUTCOMES,
   UTS_NOTICE_DELIVERY_MAX_ROUNDS,
   UTS_NOTICE_DELIVERY_STATES,
   UTS_NOTICE_KINDS,
   UTS_NOTICE_OUT_OF_BAND_CHANNELS,
   UTS_NOTICE_SETTLED_ATTEMPT_OUTCOMES,
+  type UtsCredentialNoticeKind,
 } from '@kilocode/uts-contracts';
 import { sql, type SQL } from 'drizzle-orm';
 import { getTableConfig } from 'drizzle-orm/pg-core';
@@ -62,18 +64,20 @@ export type FinishResult =
  * The identity of one created credential's notice (design 5.13): the JSON `credential` field and
  * the kind-specific identifier field the create statement writes into the notice `details`.
  */
-export type CredentialCreatedKey =
-  | { credential: 'pat'; patId: string }
-  | { credential: 'bot_key'; botKeyId: string }
-  | { credential: 'oidc_policy'; policyId: string };
+export type CredentialCreatedKey = {
+  [Kind in UtsCredentialNoticeKind]: { credential: Kind } & {
+    [Field in (typeof UTS_CREDENTIAL_ID_FIELDS)[Kind]]: string;
+  };
+}[UtsCredentialNoticeKind];
 
 export function credentialCreatedKey(
-  credential: 'pat' | 'bot_key' | 'oidc_policy',
+  credential: UtsCredentialNoticeKind,
   credentialId: string
 ): CredentialCreatedKey {
-  if (credential === 'pat') return { credential: 'pat', patId: credentialId };
-  if (credential === 'bot_key') return { credential: 'bot_key', botKeyId: credentialId };
-  return { credential: 'oidc_policy', policyId: credentialId };
+  return {
+    credential,
+    [UTS_CREDENTIAL_ID_FIELDS[credential]]: credentialId,
+  } as CredentialCreatedKey;
 }
 
 /**

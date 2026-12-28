@@ -266,7 +266,7 @@ export async function countEmailStartAttestationAttempt(
 
 /**
  * Counts one Play Integrity decode of the unauthenticated native email start against the
- * project-wide daily budget; false once the day's 5000 are spent, whatever isolate asks. The
+ * project-wide daily budget; false once the day's allocation is spent, whatever isolate asks. The
  * budget day is the database's Pacific date, the day Google's quota resets on, so every isolate
  * shares one count.
  */

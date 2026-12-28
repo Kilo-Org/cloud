@@ -437,7 +437,7 @@ describe('admin.users.setPlatformAdminAccess — revoke', () => {
     expect(updated.can_manage_credits).toBe(false);
     expect(updated.can_export_api_request_logs).toBe(false);
     expect(updated.can_use_internal_read_proxy).toBe(false);
-    expect(updated.can_access_factory).toBe(false);
+    expect(updated.can_access_factory).toBe(true);
     expect(updated.internal_read_proxy_generation).toBe(2);
     const revocations = await db
       .select()
@@ -464,7 +464,7 @@ describe('admin.users.setPlatformAdminAccess — revoke', () => {
       userId: target.id,
       isAdmin: true,
     });
-    expect(restored.user.can_access_factory).toBe(false);
+    expect(restored.user.can_access_factory).toBe(true);
   });
 
   test('a grandfathered outside-domain superadmin can revoke another admin', async () => {
@@ -1160,5 +1160,158 @@ describe('admin role change audit logging', () => {
     expect((await proofRevocation(candidate.id, permissionProof.id))?.revoked_reason).toBe(
       'permission_change'
     );
+  });
+});
+
+describe('admin.users.searchKFactoryCandidates', () => {
+  test('non-superadmin callers cannot search users for KFactory access', async () => {
+    const ordinaryAdmin = await insertQualifyingAdmin({ is_super_admin: false });
+    const caller = await createSessionCallerForUser(ordinaryAdmin.id);
+    await expect(
+      caller.admin.users.searchKFactoryCandidates({ query: 'candidate' })
+    ).rejects.toMatchObject({ code: 'FORBIDDEN' });
+  });
+
+  test('finds non-admin users by email, name, or id and includes their KFactory state', async () => {
+    const operator = await insertQualifyingAdmin();
+    const unique = crypto.randomUUID();
+    const target = await insertEligibleCandidate({
+      google_user_email: `kfactory-${unique}@example.com`,
+      google_user_name: `KFactory Person ${unique}`,
+      can_access_factory: true,
+    });
+    const caller = await createSessionCallerForUser(operator.id);
+
+    for (const query of [target.google_user_email, `Person ${unique}`, target.id]) {
+      const results = await caller.admin.users.searchKFactoryCandidates({ query });
+      expect(results).toEqual(
+        expect.arrayContaining([
+          expect.objectContaining({
+            id: target.id,
+            can_access_factory: true,
+            is_admin: false,
+          }),
+        ])
+      );
+    }
+  });
+});
+
+describe('admin.users.setKFactoryAccess', () => {
+  test('requires superadmin and leaves the target unchanged for ordinary admins', async () => {
+    const ordinaryAdmin = await insertQualifyingAdmin({ is_super_admin: false });
+    const target = await insertEligibleCandidate({ can_access_factory: false });
+    const caller = await createSessionCallerForUser(ordinaryAdmin.id);
+
+    await expect(
+      caller.admin.users.setKFactoryAccess({ userId: target.id, canAccessFactory: true })
+    ).rejects.toMatchObject({ code: 'FORBIDDEN' });
+    expect((await getUser(target.id)).can_access_factory).toBe(false);
+  });
+
+  test('rejects an unknown target', async () => {
+    const operator = await insertQualifyingAdmin();
+    const caller = await createSessionCallerForUser(operator.id);
+    await expect(
+      caller.admin.users.setKFactoryAccess({
+        userId: 'missing-kfactory-target',
+        canAccessFactory: true,
+      })
+    ).rejects.toMatchObject({ code: 'NOT_FOUND' });
+  });
+
+  test('grants and revokes a non-admin without promoting them, rotating credentials and recording notes and audit', async () => {
+    const operator = await insertQualifyingAdmin();
+    const target = await insertEligibleCandidate({
+      is_admin: false,
+      can_access_factory: false,
+      web_session_pepper: 'before-kfactory-web',
+      api_token_pepper: 'before-kfactory-api',
+    });
+    const caller = await createSessionCallerForUser(operator.id);
+
+    const granted = await caller.admin.users.setKFactoryAccess({
+      userId: target.id,
+      canAccessFactory: true,
+    });
+    expect(granted).toMatchObject({
+      changed: true,
+      user: { id: target.id, is_admin: false, can_access_factory: true },
+    });
+
+    const afterGrant = await getUser(target.id);
+    expect(afterGrant.is_admin).toBe(false);
+    expect(afterGrant.is_super_admin).toBe(false);
+    expect(afterGrant.can_access_factory).toBe(true);
+    expect(afterGrant.web_session_pepper).not.toBe('before-kfactory-web');
+    expect(afterGrant.api_token_pepper).not.toBe('before-kfactory-api');
+
+    const noop = await caller.admin.users.setKFactoryAccess({
+      userId: target.id,
+      canAccessFactory: true,
+    });
+    expect(noop.changed).toBe(false);
+    expect((await getUser(target.id)).web_session_pepper).toBe(afterGrant.web_session_pepper);
+
+    const revoked = await caller.admin.users.setKFactoryAccess({
+      userId: target.id,
+      canAccessFactory: false,
+    });
+    expect(revoked).toMatchObject({
+      changed: true,
+      user: { id: target.id, is_admin: false, can_access_factory: false },
+    });
+    const afterRevoke = await getUser(target.id);
+    expect(afterRevoke.is_admin).toBe(false);
+    expect(afterRevoke.web_session_pepper).not.toBe(afterGrant.web_session_pepper);
+
+    const notes = await getUserAdminNotes(target.id);
+    expect(notes.map(note => note.note_content).sort()).toEqual([
+      'Granted KFactory access.',
+      'Revoked KFactory access.',
+    ]);
+    expect(notes.every(note => note.admin_kilo_user_id === operator.id)).toBe(true);
+
+    const audits = await db
+      .select()
+      .from(admin_action_audit_logs)
+      .where(
+        and(
+          eq(admin_action_audit_logs.target_type, 'user'),
+          eq(admin_action_audit_logs.target_id, target.id),
+          eq(admin_action_audit_logs.action, 'admin.kfactory_access.set')
+        )
+      );
+    expect(audits.find(audit => audit.message === 'Granted KFactory access')).toMatchObject({
+      actor_id: operator.id,
+      target_id: target.id,
+      metadata: {
+        canAccessFactory: true,
+        previous: { canAccessFactory: false },
+      },
+    });
+    expect(audits.find(audit => audit.message === 'Revoked KFactory access')).toMatchObject({
+      actor_id: operator.id,
+      metadata: {
+        canAccessFactory: false,
+        previous: { canAccessFactory: true },
+      },
+    });
+    expect(
+      audits.find(audit => audit.message === 'KFactory access already as requested')
+    ).toMatchObject({
+      metadata: { canAccessFactory: true, changed: false },
+    });
+  });
+
+  test('revokes step-up proofs when KFactory access changes', async () => {
+    const operator = await insertQualifyingAdmin();
+    const target = await insertEligibleCandidate();
+    const caller = await createSessionCallerForUser(operator.id);
+    const proof = await insertStepUpProof(target.id, 'kfactory-change-session');
+
+    await caller.admin.users.setKFactoryAccess({ userId: target.id, canAccessFactory: true });
+
+    expect((await proofRevocation(target.id, proof.id))?.revoked_reason).toBe('permission_change');
   });
 });

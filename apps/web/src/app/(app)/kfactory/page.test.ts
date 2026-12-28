@@ -5,7 +5,8 @@ import { SessionCheckUnavailableError } from '@kilocode/web-shared/lib/uts-bff/b
 import type { KFactoryViewerData } from './viewer-data';
 
 const mockGetUserFromAuth = jest.fn();
-const mockGetKFactoryAccess = jest.fn();
+const mockResolveWorkspaceAccess = jest.fn();
+const mockKfactoryPageSelection = jest.fn();
 const mockLoadKFactoryViewer = jest.fn();
 const mockRedirect = jest.fn((path: string) => {
   throw new Error(`Redirect to ${path}`);
@@ -20,14 +21,21 @@ jest.mock('next/navigation', () => ({
   },
   redirect: mockRedirect,
 }));
+jest.mock('next/headers', () => ({
+  headers: async () => new Headers(),
+}));
 jest.mock('@kilocode/web-shared/lib/user/server', () => ({ getUserFromAuth: mockGetUserFromAuth }));
-jest.mock('@/lib/kfactory/runtime', () => ({ getKFactoryAccess: mockGetKFactoryAccess }));
+jest.mock('@/lib/kfactory/workspace', () => ({
+  kfactoryPageSelection: mockKfactoryPageSelection,
+  resolveKFactoryWorkspaceAccess: mockResolveWorkspaceAccess,
+}));
 jest.mock('./viewer-data', () => ({ loadKFactoryViewer: mockLoadKFactoryViewer }));
 jest.mock('@/components/SetPageTitle', () => ({
   SetPageTitle: ({ title }: { title: string }) => React.createElement('h1', null, title),
 }));
 
 const user = { id: 'oauth/factory-user', is_admin: true };
+const personalOwnerId = `user:${user.id}`;
 
 const emptyViewerData: KFactoryViewerData = {
   status: 'ready',
@@ -728,7 +736,13 @@ describe('KFactoryPage', () => {
       credential: 'session',
       authFailedResponse: null,
     });
-    mockGetKFactoryAccess.mockResolvedValue('allowed');
+    mockKfactoryPageSelection.mockReturnValue({ kind: 'personal' });
+    mockResolveWorkspaceAccess.mockResolvedValue({
+      status: 'allowed',
+      actorUserId: user.id,
+      workspace: { kind: 'personal', ownerId: personalOwnerId, organizationId: null },
+      credential: 'browser',
+    });
     mockLoadKFactoryViewer.mockResolvedValue(emptyViewerData);
   });
 
@@ -747,12 +761,19 @@ describe('KFactoryPage', () => {
     expect(html).toContain('No KFactory plans yet.');
     expect(html).toContain('section=profiles');
     expect(html).toContain('Refresh');
-    expect(mockGetKFactoryAccess).toHaveBeenCalledWith(user.id);
-    expect(mockLoadKFactoryViewer).toHaveBeenCalledWith(user.id, { query: {}, invalid: new Set() });
+    expect(mockResolveWorkspaceAccess).toHaveBeenCalledWith(
+      expect.objectContaining({ user }),
+      { kind: 'personal' },
+      { browserOnly: true }
+    );
+    expect(mockLoadKFactoryViewer).toHaveBeenCalledWith(personalOwnerId, {
+      query: {},
+      invalid: new Set(),
+    });
   });
 
   it('shows a generic retry state when KFactory is unavailable', async () => {
-    mockGetKFactoryAccess.mockResolvedValue('unavailable');
+    mockResolveWorkspaceAccess.mockResolvedValue({ status: 'unavailable' });
     const taskId = randomUUID();
     const { default: KFactoryPage } = await import('./page');
 
@@ -836,7 +857,7 @@ describe('KFactoryPage', () => {
     expect(html).not.toContain('method="post"');
 
     expect(mockLoadKFactoryViewer).toHaveBeenCalledWith(
-      user.id,
+      personalOwnerId,
       expect.objectContaining({
         query: expect.objectContaining({
           task: ids.task,
@@ -961,30 +982,44 @@ describe('KFactoryPage', () => {
       searchParams: searchParamsFromQuery({ task: 'not-a-uuid', messagesView: 'other' }),
     });
 
-    expect(mockLoadKFactoryViewer).toHaveBeenCalledWith(user.id, {
+    expect(mockLoadKFactoryViewer).toHaveBeenCalledWith(personalOwnerId, {
       query: { tab: 'execution' },
       invalid: new Set(['task', 'messagesView']),
     });
   });
 
   it('does not bypass a denied KFactory permission for a Cloud admin', async () => {
-    mockGetKFactoryAccess.mockResolvedValue('denied');
+    mockResolveWorkspaceAccess.mockResolvedValue({ status: 'denied' });
     const { default: KFactoryPage } = await import('./page');
 
     await expect(KFactoryPage()).rejects.toThrow('Not found');
     expect(mockLoadKFactoryViewer).not.toHaveBeenCalled();
   });
 
-  it('does not check the permission for a non-browser credential', async () => {
+  it('requires a browser session through browser-only workspace resolution', async () => {
     mockGetUserFromAuth.mockResolvedValue({
       user,
       credential: 'human_bearer',
       authFailedResponse: null,
     });
+    mockResolveWorkspaceAccess.mockResolvedValue({ status: 'denied' });
     const { default: KFactoryPage } = await import('./page');
 
     await expect(KFactoryPage()).rejects.toThrow('Not found');
-    expect(mockGetKFactoryAccess).not.toHaveBeenCalled();
+    expect(mockResolveWorkspaceAccess).toHaveBeenCalledWith(
+      expect.objectContaining({ credential: 'human_bearer' }),
+      { kind: 'personal' },
+      { browserOnly: true }
+    );
+    expect(mockLoadKFactoryViewer).not.toHaveBeenCalled();
+  });
+
+  it('denies a page whose route conflicts with an explicit organization header selection', async () => {
+    mockKfactoryPageSelection.mockReturnValue(null);
+    const { default: KFactoryPage } = await import('./page');
+
+    await expect(KFactoryPage()).rejects.toThrow('Not found');
+    expect(mockResolveWorkspaceAccess).not.toHaveBeenCalled();
     expect(mockLoadKFactoryViewer).not.toHaveBeenCalled();
   });
 
@@ -995,7 +1030,7 @@ describe('KFactoryPage', () => {
     await expect(KFactoryPage()).rejects.toThrow(
       'Redirect to /users/sign_in?callbackPath=/kfactory'
     );
-    expect(mockGetKFactoryAccess).not.toHaveBeenCalled();
+    expect(mockResolveWorkspaceAccess).not.toHaveBeenCalled();
     expect(mockLoadKFactoryViewer).not.toHaveBeenCalled();
   });
 
@@ -1009,6 +1044,26 @@ describe('KFactoryPage', () => {
 
     await expect(KFactoryPage()).rejects.toBeInstanceOf(SessionCheckUnavailableError);
     expect(mockRedirect).not.toHaveBeenCalled();
-    expect(mockGetKFactoryAccess).not.toHaveBeenCalled();
+    expect(mockResolveWorkspaceAccess).not.toHaveBeenCalled();
+  });
+});
+
+describe('KFactoryViewer organization base path', () => {
+  it('keeps viewer links, profiles and stale notices inside the organization route', async () => {
+    const { KFactoryViewer } = await import('./viewer');
+    const { data, ids } = buildFullViewerData();
+    const basePath = '/organizations/11111111-1111-4111-8111-111111111111/kfactory';
+    const html = renderToStaticMarkup(
+      React.createElement(KFactoryViewer, {
+        data,
+        query: { task: ids.task, tab: 'execution' },
+        basePath,
+      })
+    );
+
+    expect(html).toContain(`href="${basePath}`);
+    expect(html).toContain(`href="${basePath}?section=profiles"`);
+    expect(html).not.toMatch(/href="\/kfactory(?:\?|"|#)/);
+    expect(html).toContain(`href="${basePath}?task=${ids.task}`);
   });
 });

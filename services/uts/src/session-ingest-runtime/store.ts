@@ -8,9 +8,9 @@ import { writeAuditEvent } from '../audit/write';
 import { advisoryLockSql } from '../db/advisory-locks';
 import {
   createIdentityStoreSession,
-  IdentityStoreError,
   type IdentityStore,
-  type UtsDb,
+  IdentityStoreError,
+  identityStoreForSession,
   type WaitUntil,
 } from '../db/client';
 import { accounts, revocations, sessionIngestRuntimeParents } from '../db/schema';
@@ -296,14 +296,7 @@ export function runtimeTokenStore(
 ): RuntimeTokenStore {
   return input => {
     const session = createIdentityStoreSession(connectionString, context);
-    const store = {
-      drizzle: <Result>(work: (db: UtsDb) => PromiseLike<Result>) =>
-        session.access(inner => inner.drizzle(work)),
-      transaction: <Result>(
-        work: (tx: UtsDb) => PromiseLike<Result>,
-        options?: Parameters<IdentityStore['transaction']>[1]
-      ) => session.access(inner => inner.transaction(work, options)),
-    } as unknown as IdentityStore;
+    const store = identityStoreForSession(session);
     return session.scope(() =>
       identityStoreRuntimeTokens(store, ports, () => session.release())(input)
     );

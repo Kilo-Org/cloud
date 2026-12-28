@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest';
+import { UTS_SANDBOX_GRANT_MAX_TTL_SECONDS } from '@kilocode/uts-contracts';
 import {
   issueRuntimeHandle,
   verifyRuntimeHandle,
@@ -536,5 +537,20 @@ describe('verifyRuntimeHandle organization authority handling', () => {
     ).resolves.toMatchObject({ userId: ACCOUNT_ID, orgId: ORG_ID });
     expect(expiryRun.queries).toHaveLength(1);
     expect(expiryRun.queries[0].text).not.toContain('"uts"."revocations"');
+  });
+});
+
+describe('issueRuntimeHandle deadline clamp', () => {
+  it('parameterizes the deadline clamp with the sandbox grant max TTL', async () => {
+    const { db, queries } = handleDatabase();
+
+    const result = await issueRuntimeHandle(db, 'development', HASH, null, binding, null);
+
+    expect(result).not.toBeNull();
+    const grantLock = queries.find(isGrantRowLock);
+    expect(grantLock).toBeDefined();
+    expect(normalized(grantLock!)).toContain('make_interval(secs =>');
+    expect(normalized(grantLock!)).not.toContain("interval '24 hours'");
+    expect(grantLock!.params).toContain(UTS_SANDBOX_GRANT_MAX_TTL_SECONDS);
   });
 });

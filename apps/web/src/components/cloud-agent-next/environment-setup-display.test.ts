@@ -6,6 +6,7 @@ import type { SetupRunResponse } from '@/lib/cloud-agent/environment-setup/respo
 import {
   environmentSetupStatusLabels,
   canContinueEnvironmentSetup,
+  canPublishEnvironmentSetupRun,
   formatEnvironmentSetupDiff,
   formatSetupDuration,
   setupTestChatId,
@@ -59,6 +60,20 @@ describe('environment setup display', () => {
     } as SetupRunResponse;
     expect(canContinueEnvironmentSetup(run)).toBe(expected);
     expect(canContinueEnvironmentSetup({ ...run, draftEnvironmentId: null })).toBe(false);
+  });
+
+  it.each([
+    ['running', 'draft-id', true],
+    ['verifying', 'draft-id', true],
+    ['running', null, false],
+    ['needs_input', 'draft-id', false],
+    ['publish_conflict', 'draft-id', false],
+    ['failed', 'draft-id', false],
+    ['published', 'draft-id', false],
+    ['cancelled', 'draft-id', false],
+  ] as const)('offers Publish for %s with draft %s: %s', (status, environmentId, expected) => {
+    const run = { status, draftEnvironmentId: environmentId } as SetupRunResponse;
+    expect(canPublishEnvironmentSetupRun(run)).toBe(expected);
   });
 
   it('formats configuration changes without displaying variable values', () => {

@@ -7,6 +7,7 @@ import {
   type UtsScopeEntry,
   isPersonalRuntimeControlScope,
   isPreregisteredThirdPartyClientId,
+  orgMemberRoleAllowsScope,
   utsScopeEntry,
   workflowScopeEligible,
 } from '@kilocode/uts-contracts';
@@ -35,7 +36,7 @@ export function roleAllowsScope(entry: UtsScopeEntry, role: UtsOrgRole | null): 
   return (
     subjects.kind !== 'org_member' ||
     subjects.roles === 'any' ||
-    (role !== null && subjects.roles.includes(role))
+    orgMemberRoleAllowsScope(entry, role)
   );
 }
 

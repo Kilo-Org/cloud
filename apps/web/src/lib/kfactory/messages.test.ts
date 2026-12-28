@@ -155,7 +155,7 @@ async function countOwnedRows(client: pg.Client, table: string, ownerId: string)
 
 async function countMessageIdempotencyRows(client: pg.Client, ownerId: string) {
   const result = await client.query<{ count: number }>(
-    "select count(*)::int as count from factory.idempotency_records where owner_id = $1 and scope = 'messages.create'",
+    "select count(*)::int as count from factory.idempotency_records where owner_id = $1 and scope like 'messages.create:%'",
     [ownerId]
   );
   return result.rows[0]?.count ?? 0;
@@ -205,7 +205,7 @@ describe('KFactory task messages with real PostgreSQL', () => {
 
   it('applies the additive messages migration twice with expected schema and least-privilege grant', async () => {
     const migrations = await countRows(client!, 'factory_migrations.__drizzle_migrations');
-    expect(migrations).toBe(14);
+    expect(migrations).toBe(16);
 
     const columns = await client!.query<{ column_name: string; data_type: string }>(
       `select column_name, data_type

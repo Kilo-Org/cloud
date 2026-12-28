@@ -700,7 +700,7 @@ describe('the Play decode budget of the code exchange (B3-29)', () => {
     ]);
 
     const second = await mobileCode();
-    await setDecodes('project', 'exchange', 5000);
+    await setDecodes('project', 'exchange', 4000);
     try {
       expect(
         await attestations.claimPlayAttestation({
@@ -719,7 +719,7 @@ describe('the Play decode budget of the code exchange (B3-29)', () => {
         storedKey: null,
       });
       expect(await budgetRows(second.accountId)).toEqual([
-        { scope: 'project', key: 'exchange', decodes: 5000, today: true },
+        { scope: 'project', key: 'exchange', decodes: 4000, today: true },
       ]);
     } finally {
       await owner.query(`DELETE FROM uts.play_decode_budget WHERE scope = 'project'`);
@@ -763,13 +763,13 @@ describe('the Play decode budget of the code exchange (B3-29)', () => {
     expect(row?.decodes).toBe(1);
   });
 
-  it('B3-29: rolls the account decode back when the exchange budget of 5000 is spent', async () => {
+  it('B3-29: rolls the account decode back when the exchange budget of 4000 is spent', async () => {
     const accountId = await insertAccount(owner);
-    await setDecodes('project', 'exchange', 5000);
+    await setDecodes('project', 'exchange', 4000);
     try {
       expect(await reserve(accountId)).toBe(false);
       expect(await budgetRows(accountId)).toEqual([
-        { scope: 'project', key: 'exchange', decodes: 5000, today: true },
+        { scope: 'project', key: 'exchange', decodes: 4000, today: true },
       ]);
     } finally {
       await owner.query(`DELETE FROM uts.play_decode_budget WHERE scope = 'project'`);

@@ -1,6 +1,7 @@
 import {
   UTS_BOT_KEY_FLAGGED_GRACE_DAYS,
   UTS_OAUTH_PROVIDER_DISPLAY_NAMES,
+  UtsCredentialNoticeKindSchema,
   type UtsNoticeKind,
   type UtsNoticeOutOfBandChannel,
   type UtsOAuthProvider,
@@ -69,17 +70,19 @@ const NoticeDetailsSchema = z.object({
     .catch(undefined),
   /** The city from the network's location (Cloudflare), not from the client. */
   city: z.string().min(1).max(128).optional().catch(undefined),
-  credential: z.enum(['pat', 'bot_key', 'oidc_policy']).optional().catch(undefined),
+  credential: UtsCredentialNoticeKindSchema.optional().catch(undefined),
   /** A sign-in method or passkey change: what changed and how. */
   method: z.string().max(32).optional().catch(undefined),
-  change: z.enum(['added', 'removed']).optional().catch(undefined),
+  /** Some producers store the OAuth provider name instead of `method`. */
+  provider: z.string().max(32).optional().catch(undefined),
+  change: z.enum(['added', 'removed', 'passkey_added']).optional().catch(undefined),
   /** Set when Kilo support made the change; the notice never names the staff member. */
   actor: z.enum(['user', 'support']).optional().catch(undefined),
   flaggedKeys: z.number().int().positive().optional().catch(undefined),
   /** Active OIDC trust policies that a member who left or lost its admin role created. */
   oidcPolicies: z.number().int().positive().optional().catch(undefined),
 });
-type NoticeDetails = z.infer<typeof NoticeDetailsSchema>;
+export type NoticeDetails = z.infer<typeof NoticeDetailsSchema>;
 
 /** Text that could become a link: a scheme, `www.`, a dotted host name, or an address with `@`. */
 const LINK_LIKE = /:\/\/|\bwww\.|[\p{L}\p{N}-]\.\p{L}{2,}|@|\b(?:https?|mailto|tel|sms):/iu;
@@ -129,14 +132,18 @@ function what(kind: NoticeKind, details: NoticeDetails): { title: string; line: 
         line: 'Your Kilo account was signed in to from a device and a network it has not used before.',
       };
     case 'sign_in_method_changed': {
-      let method = 'A passkey or sign-in method';
-      if (details.method !== undefined) {
-        method = methodName(details.method);
+      if (details.change === 'passkey_added') {
+        return {
+          title: 'Sign-in method changed',
+          line: `A passkey was added on your Kilo account${by}.`,
+        };
       }
+      const method = details.method ?? details.provider;
+      const name = method === undefined ? 'A passkey or sign-in method' : methodName(method);
       const change = details.change === undefined ? 'added or removed' : details.change;
       return {
         title: 'Sign-in method changed',
-        line: `${method} was ${change} on your Kilo account${by}.`,
+        line: `${name} was ${change} on your Kilo account${by}.`,
       };
     }
     case 'primary_email_changed':

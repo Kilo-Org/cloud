@@ -87,6 +87,7 @@ async function publishWithPassingVerification(
               egressMode: draft.egress_mode ?? 'unrestricted',
               checks: [{ name: 'smoke', command: 'true', expect: 'success' }],
               results: [{ name: 'smoke', passed: true, evidence: 'ok' }],
+              resultsAttested: true,
               recordedAt: new Date().toISOString(),
             },
           })}::jsonb`,
@@ -1473,6 +1474,7 @@ describe('publishing setup runs', () => {
             egressAllowlist: [],
             checks: CHECKS,
             results: CHECKS.map(check => ({ name: check.name, passed: true, evidence: 'ok' })),
+            resultsAttested: true,
             recordedAt: new Date().toISOString(),
           },
         })}::jsonb`,
@@ -1528,6 +1530,47 @@ describe('publishing setup runs', () => {
     expect(run.status).toBe('published');
     expect(run.data.previous_configuration).toBeNull();
     expect(run.published_environment_id).toBe(draftEnvironmentId);
+  });
+
+  test('owner publication skips the completion gate for a running run', async () => {
+    const user = await insertTestUser();
+    const owner = userOwner(user.id);
+    const { runId, draftEnvironmentId } = await startDraftRun(owner);
+
+    const result = await db.transaction(tx => publishSetupRun(tx, { runId, owner, mode: 'owner' }));
+
+    expect(result).toEqual({
+      status: 'published',
+      environmentId: draftEnvironmentId,
+      configurationRevision: 1,
+    });
+    expect((await getEnvironment(db, draftEnvironmentId, owner)).isDraft).toBe(false);
+  });
+
+  test('owner publication clears a pending verification', async () => {
+    const user = await insertTestUser();
+    const owner = userOwner(user.id);
+    const { runId } = await startDraftRun(owner);
+    const reserved = await db.transaction(tx =>
+      reserveVerification(tx, { runId, owner, checks: CHECKS })
+    );
+    if (reserved.status !== 'reserved') throw new Error('Expected reservation');
+    await db.transaction(tx =>
+      attachVerificationChild(tx, {
+        runId,
+        owner,
+        operationKey: reserved.operationKey,
+        childSessionId: 'child-session',
+        childKiloSessionId: 'kilo-child',
+      })
+    );
+
+    const result = await db.transaction(tx => publishSetupRun(tx, { runId, owner, mode: 'owner' }));
+
+    expect(result).toMatchObject({ status: 'published' });
+    const run = await getSetupRun(db, runId, owner);
+    expect(run.status).toBe('published');
+    expect(run.data.pending_verification).toBeNull();
   });
 
   test('publishes a draft into its target and keeps the old configuration', async () => {

@@ -4166,6 +4166,20 @@
       "when": 1798250000000,
       "tag": "0594_cli_sessions_user_created_index",
       "breakpoints": true
+    },
+    {
+      "idx": 595,
+      "version": "7",
+      "when": 1798251000000,
+      "tag": "0595_uts_web_authority_outbox_urgent_due_index",
+      "breakpoints": true
+    },
+    {
+      "idx": 596,
+      "version": "7",
+      "when": 1798410480912,
+      "tag": "0596_drop_kfactory_admin_check",
+      "breakpoints": true
     }
   ]
 }

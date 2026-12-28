@@ -5,6 +5,7 @@ import { readKFactoryConfigurationRevision } from './configurations';
 import type { KFactoryBlobStore } from './blob-store';
 import type { KFactoryDatabase, KFactoryTransaction } from './database';
 import { checkKFactoryIdempotentWrite, runKFactoryIdempotentWrite } from './idempotency';
+import { resolveKFactoryActorUserId } from './actor';
 import { appendKFactoryJournalEntry } from './journal';
 import type {
   KFactoryProfileInstructionRecord,
@@ -87,7 +88,14 @@ export type KFactoryProfilePublicationResponse = z.infer<
 export type KFactoryProfilePublicationItem = z.infer<typeof kfactoryProfilePublicationItemSchema>;
 
 export type KFactoryProfilePublicationError =
-  | { code: 'not_found' | 'idempotency_conflict' | 'profile_not_bound' | 'profile_deleted' }
+  | {
+      code:
+        | 'not_found'
+        | 'idempotency_conflict'
+        | 'profile_not_bound'
+        | 'profile_deleted'
+        | 'profile_personal_only';
+    }
   | { code: 'reconciliation_required'; revisionId: string }
   | {
       code: 'name_collision' | 'outside_edit';
@@ -474,10 +482,15 @@ export async function publishKFactoryConfigurationProfile(input: {
   store: KFactoryBlobStore;
   profileStore: KFactoryProfileStore;
   ownerId: string;
+  actorUserId?: string;
   configurationId: string;
   idempotencyKey: string;
   revisionId: string;
 }): Promise<PublishKFactoryConfigurationProfileResult> {
+  if (input.ownerId.startsWith('org:')) {
+    return { status: 'error', error: { code: 'profile_personal_only' } };
+  }
+  const actorUserId = resolveKFactoryActorUserId(input);
   const request = {
     configurationId: input.configurationId,
     revisionId: input.revisionId,
@@ -485,6 +498,7 @@ export async function publishKFactoryConfigurationProfile(input: {
   const idempotency = {
     db: input.db,
     ownerId: input.ownerId,
+    actorId: actorUserId,
     scope: 'configurations.publish_profile',
     key: input.idempotencyKey,
     request,
@@ -904,7 +918,7 @@ export async function publishKFactoryConfigurationProfile(input: {
 
     await appendKFactoryJournalEntry(tx, {
       ownerId: input.ownerId,
-      actor: { kind: 'user', userId: input.ownerId },
+      actor: { kind: 'user', userId: actorUserId },
       action: 'publish_configuration_profile',
       target: `configuration:${input.configurationId}`,
       outcome: status,

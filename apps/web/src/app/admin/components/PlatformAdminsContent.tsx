@@ -45,6 +45,11 @@ type ConfirmAction =
   | { type: 'grant'; user: PlatformAdminUser }
   | { type: 'revoke'; user: PlatformAdminUser };
 
+type KFactoryConfirmAction = {
+  user: PlatformAdminUser;
+  canAccessFactory: boolean;
+};
+
 type PermissionValues = RouterOutputs['admin']['getPermissions'];
 
 function AccountStatusBadge({ user }: { user: PlatformAdminUser }) {
@@ -59,7 +64,11 @@ export function PlatformAdminsContent() {
   const queryClient = useQueryClient();
   const permissions = useAdminPermissions();
   const [searchTerm, setSearchTerm] = useState('');
+  const [kfactorySearchTerm, setKfactorySearchTerm] = useState('');
   const [confirmAction, setConfirmAction] = useState<ConfirmAction | null>(null);
+  const [kfactoryConfirmAction, setKfactoryConfirmAction] = useState<KFactoryConfirmAction | null>(
+    null
+  );
   const [permissionTarget, setPermissionTarget] = useState<PlatformAdminUser | null>(null);
   const [permissionValues, setPermissionValues] = useState<PermissionValues | null>(null);
   const [superadminAcknowledged, setSuperadminAcknowledged] = useState(false);
@@ -82,6 +91,7 @@ export function PlatformAdminsContent() {
   const transitioningToConfirmRef = useRef(false);
 
   const trimmedSearchTerm = searchTerm.trim();
+  const trimmedKFactorySearchTerm = kfactorySearchTerm.trim();
 
   const {
     data: rosterData,
@@ -101,6 +111,18 @@ export function PlatformAdminsContent() {
     enabled: canManageAdmins && trimmedSearchTerm.length > 0,
   });
 
+  const {
+    data: kfactoryCandidates,
+    isFetching: isSearchingKFactory,
+    isError: isKFactorySearchError,
+    error: kfactorySearchError,
+  } = useQuery({
+    ...trpc.admin.users.searchKFactoryCandidates.queryOptions({
+      query: trimmedKFactorySearchTerm,
+    }),
+    enabled: canManageAdmins && trimmedKFactorySearchTerm.length > 0,
+  });
+
   function invalidateAfterChange() {
     void queryClient.invalidateQueries({
       queryKey: trpc.admin.users.listPlatformAdmins.queryKey(),
@@ -109,10 +131,38 @@ export function PlatformAdminsContent() {
       queryKey: trpc.admin.users.searchPlatformAdminCandidates.queryKey(),
     });
     void queryClient.invalidateQueries({
+      queryKey: trpc.admin.users.searchKFactoryCandidates.queryKey(),
+    });
+    void queryClient.invalidateQueries({
       queryKey: trpc.admin.getPermissions.queryKey(),
     });
     invalidateSidebarAccessQueries(queryClient);
   }
+
+  const setKFactoryAccessMutation = useMutation(
+    trpc.admin.users.setKFactoryAccess.mutationOptions({
+      onSuccess: (result, variables) => {
+        invalidateAfterChange();
+        setKfactoryConfirmAction(null);
+        if (!result.changed) {
+          toast.message(
+            variables.canAccessFactory
+              ? `${result.user.google_user_email} already has KFactory access.`
+              : `${result.user.google_user_email} already does not have KFactory access.`
+          );
+          return;
+        }
+        toast.success(
+          variables.canAccessFactory
+            ? `Granted KFactory access to ${result.user.google_user_email}.`
+            : `Revoked KFactory access from ${result.user.google_user_email}.`
+        );
+      },
+      onError: error => {
+        toast.error(error.message || 'Failed to update KFactory access');
+      },
+    })
+  );
 
   const setAccessMutation = useMutation(
     trpc.admin.users.setPlatformAdminAccess.mutationOptions({
@@ -169,11 +219,16 @@ export function PlatformAdminsContent() {
     setAccessMutation.isPending && setAccessMutation.variables
       ? setAccessMutation.variables.userId
       : null;
+  const pendingKFactoryUserId =
+    setKFactoryAccessMutation.isPending && setKFactoryAccessMutation.variables
+      ? setKFactoryAccessMutation.variables.userId
+      : null;
 
   const admins = rosterData?.admins ?? [];
   const currentUserId = rosterData?.currentUserId;
 
   const candidateRows = useMemo(() => candidates ?? [], [candidates]);
+  const kfactoryCandidateRows = useMemo(() => kfactoryCandidates ?? [], [kfactoryCandidates]);
 
   function requestGrant(user: PlatformAdminUser, event: React.MouseEvent<HTMLButtonElement>) {
     openerRef.current = event.currentTarget;
@@ -249,6 +304,14 @@ export function PlatformAdminsContent() {
     setAccessMutation.mutate({
       userId: confirmAction.user.id,
       isAdmin: confirmAction.type === 'grant',
+    });
+  }
+
+  function confirmPendingKFactoryAction() {
+    if (!kfactoryConfirmAction) return;
+    setKFactoryAccessMutation.mutate({
+      userId: kfactoryConfirmAction.user.id,
+      canAccessFactory: kfactoryConfirmAction.canAccessFactory,
     });
   }
 
@@ -447,6 +510,116 @@ export function PlatformAdminsContent() {
         )}
       </Card>
 
+      <Card>
+        <CardHeader>
+          <CardTitle>KFactory access</CardTitle>
+          <CardDescription>
+            {canManageAdmins
+              ? 'Search any user to grant or revoke KFactory access for their Personal workspace and the organizations they belong to. No platform admin access is granted.'
+              : 'Superadmin access is required to grant or revoke KFactory access.'}
+          </CardDescription>
+        </CardHeader>
+        {!isRosterLoading && !rosterError && canManageAdmins && (
+          <CardContent className="flex flex-col gap-4">
+            <div className="flex flex-col gap-1.5">
+              <Label htmlFor="kfactory-candidate-search">Search for any user</Label>
+              <UserSearchInput
+                id="kfactory-candidate-search"
+                value={kfactorySearchTerm}
+                onChange={setKfactorySearchTerm}
+                isLoading={isSearchingKFactory}
+                placeholder="Search by email, name or user id..."
+                aria-describedby="kfactory-candidate-search-hint"
+              />
+              <p id="kfactory-candidate-search-hint" className="text-muted-foreground text-xs">
+                Granting or revoking KFactory access rotates the user&apos;s credentials and signs
+                them out.
+              </p>
+            </div>
+
+            {trimmedKFactorySearchTerm.length === 0 ? (
+              <div className="text-muted-foreground py-4 text-center text-sm">
+                Enter an email, name or user id to search.
+              </div>
+            ) : isKFactorySearchError ? (
+              <div className="text-destructive py-4 text-center text-sm">
+                {kfactorySearchError instanceof Error
+                  ? kfactorySearchError.message
+                  : 'Something went wrong while searching. Try again.'}
+              </div>
+            ) : kfactoryCandidateRows.length === 0 && !isSearchingKFactory ? (
+              <div className="text-muted-foreground py-4 text-center text-sm">
+                No users matched that search.
+              </div>
+            ) : (
+              <div className="rounded-md border">
+                <Table>
+                  <TableHeader>
+                    <TableRow>
+                      <TableHead>User</TableHead>
+                      <TableHead>Hosted domain</TableHead>
+                      <TableHead>Account status</TableHead>
+                      <TableHead>Roles</TableHead>
+                      <TableHead className="text-right">Action</TableHead>
+                    </TableRow>
+                  </TableHeader>
+                  <TableBody>
+                    {kfactoryCandidateRows.map(candidate => (
+                      <TableRow key={candidate.id}>
+                        <TableCell>
+                          <UserAvatarLink
+                            user={candidate}
+                            displayFormat="email-name"
+                            className="flex"
+                          />
+                        </TableCell>
+                        <TableCell className="text-muted-foreground text-sm">
+                          {candidate.hosted_domain ?? 'None'}
+                        </TableCell>
+                        <TableCell>
+                          <AccountStatusBadge user={candidate} />
+                        </TableCell>
+                        <TableCell>
+                          <div className="flex flex-wrap gap-1.5">
+                            {candidate.is_admin && (
+                              <Badge variant="secondary">Platform admin</Badge>
+                            )}
+                            {candidate.can_access_factory && (
+                              <Badge variant="secondary">KFactory access</Badge>
+                            )}
+                            {!candidate.is_admin && !candidate.can_access_factory && (
+                              <span className="text-muted-foreground text-sm">None</span>
+                            )}
+                          </div>
+                        </TableCell>
+                        <TableCell className="text-right">
+                          <Button
+                            size="sm"
+                            variant={candidate.can_access_factory ? 'outline' : 'default'}
+                            className="h-11"
+                            disabled={pendingKFactoryUserId === candidate.id}
+                            onClick={() =>
+                              setKfactoryConfirmAction({
+                                user: candidate,
+                                canAccessFactory: !candidate.can_access_factory,
+                              })
+                            }
+                          >
+                            {candidate.can_access_factory
+                              ? 'Revoke KFactory access'
+                              : 'Grant KFactory access'}
+                          </Button>
+                        </TableCell>
+                      </TableRow>
+                    ))}
+                  </TableBody>
+                </Table>
+              </div>
+            )}
+          </CardContent>
+        )}
+      </Card>
+
       <Dialog
         open={confirmAction !== null}
         onOpenChange={open => {
@@ -524,6 +697,66 @@ export function PlatformAdminsContent() {
                 : confirmAction?.type === 'grant'
                   ? 'Grant admin access'
                   : 'Revoke admin access'}
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
+
+      <Dialog
+        open={kfactoryConfirmAction !== null}
+        onOpenChange={open => {
+          if (!open && !setKFactoryAccessMutation.isPending) {
+            setKfactoryConfirmAction(null);
+          }
+        }}
+      >
+        <DialogContent showCloseButton={!setKFactoryAccessMutation.isPending}>
+          <DialogHeader>
+            <DialogTitle>
+              {kfactoryConfirmAction?.canAccessFactory
+                ? 'Grant KFactory access'
+                : 'Revoke KFactory access'}
+            </DialogTitle>
+            <DialogDescription>
+              {kfactoryConfirmAction ? (
+                kfactoryConfirmAction.canAccessFactory ? (
+                  <>
+                    Are you sure you want to grant KFactory access to{' '}
+                    <span className="font-medium">
+                      {kfactoryConfirmAction.user.google_user_email}
+                    </span>
+                    ? They can use KFactory in their Personal workspace and the organizations they
+                    belong to. Their current credentials will be rotated.
+                  </>
+                ) : (
+                  <>
+                    Are you sure you want to revoke KFactory access from{' '}
+                    <span className="font-medium">
+                      {kfactoryConfirmAction.user.google_user_email}
+                    </span>
+                    ? They lose KFactory access in every workspace immediately. Their current
+                    credentials will be rotated.
+                  </>
+                )
+              ) : null}
+            </DialogDescription>
+          </DialogHeader>
+          <DialogFooter>
+            <DialogClose asChild>
+              <Button variant="outline" disabled={setKFactoryAccessMutation.isPending}>
+                Cancel
+              </Button>
+            </DialogClose>
+            <Button
+              variant={kfactoryConfirmAction?.canAccessFactory ? 'default' : 'destructive'}
+              onClick={confirmPendingKFactoryAction}
+              disabled={setKFactoryAccessMutation.isPending}
+            >
+              {setKFactoryAccessMutation.isPending
+                ? 'Saving...'
+                : kfactoryConfirmAction?.canAccessFactory
+                  ? 'Grant KFactory access'
+                  : 'Revoke KFactory access'}
             </Button>
           </DialogFooter>
         </DialogContent>
@@ -692,7 +925,7 @@ export function PlatformAdminsContent() {
                 <div className="flex flex-col gap-1">
                   <Label htmlFor="permission-kfactory-access">KFactory access</Label>
                   <p id="permission-kfactory-access-help" className="text-muted-foreground text-sm">
-                    Can open KFactory when enabled. Superadmins also need this permission.
+                    Can open KFactory in Personal and organization workspaces when enabled.
                   </p>
                 </div>
                 <Label

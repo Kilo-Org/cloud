@@ -24,6 +24,19 @@ export const GOOGLE_PLAY_INTEGRITY_SCOPE = 'https://www.googleapis.com/auth/play
 /** A cached access token is replaced this long before it expires. */
 export const GOOGLE_PLAY_INTEGRITY_TOKEN_REFRESH_MARGIN_MS = 5 * 60 * 1000;
 
+/** Google's default daily Play Integrity decode quota for a project. */
+export const GOOGLE_PLAY_INTEGRITY_DAILY_QUOTA = 10_000;
+
+/**
+ * Each surface's daily Play Integrity decode allocation. Their sum must never exceed
+ * `GOOGLE_PLAY_INTEGRITY_DAILY_QUOTA`, so no surface can drain the quota the others need.
+ */
+export const PLAY_INTEGRITY_DAILY_DECODE_BUDGETS = {
+  utsExchange: 4000,
+  utsEmailStart: 4000,
+  webAdmission: 2000,
+} as const;
+
 /** Google's verdict labels the verifiers distinguish by name. */
 export const GOOGLE_PLAY_INTEGRITY_VERDICT_LABELS = {
   playRecognized: 'PLAY_RECOGNIZED',

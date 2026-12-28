@@ -51,6 +51,7 @@ export async function POST(
   try {
     const result = await bindKFactoryConfigurationProfileForOwner(
       admission.ownerId,
+      admission.actorUserId,
       configurationId.data,
       { idempotencyKey: idempotencyKey.data, choice: parsed.data }
     );

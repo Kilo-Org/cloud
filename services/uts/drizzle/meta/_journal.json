@@ -1268,6 +1268,13 @@
       "when": 1800010000000,
       "tag": "0180_restrict_uts_import_sign_in_methods_rls",
       "breakpoints": true
+    },
+    {
+      "idx": 181,
+      "version": "7",
+      "when": 1800010400000,
+      "tag": "0181_allow_account_erasure_cascade_deletes",
+      "breakpoints": true
     }
   ]
 }

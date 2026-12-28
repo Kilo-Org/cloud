@@ -1,6 +1,8 @@
 import {
   BotRuntimeLinkSchema,
   DISCORD_RUN_STREAM_PATHS,
+  DISCORD_RUN_STREAM_TICKET_PREFIX,
+  DISCORD_RUN_STREAM_WORKLOADS,
   discordStreamRedemption,
   discordStreamReference,
   discordStreamRegistration,
@@ -41,8 +43,7 @@ export async function handleDiscordStream(
   if (request.method !== 'POST') return oauthError('invalid_request', 405);
   const caller = await verify(request.headers.get('Authorization'), DISCORD_RUN_STREAM_PATHS[path]);
   if (caller.status === 'unavailable') return temporarilyUnavailable();
-  const expectedCaller = path === '/internal/discord-stream/issue' ? 'web' : 'cloud-agent-next';
-  if (caller.status !== 'verified' || caller.workload !== expectedCaller)
+  if (caller.status !== 'verified' || caller.workload !== DISCORD_RUN_STREAM_WORKLOADS[path])
     return oauthError('invalid_client', 401);
   const environment = config.environment;
   const invalid = () => oauthError('invalid_grant', 403);
@@ -93,7 +94,7 @@ export async function handleDiscordStream(
           if (!link) return invalid();
           const valid = await validateLink(BotRuntimeLinkSchema.parse(link));
           if (valid !== 'valid') return valid === 'invalid' ? invalid() : temporarilyUnavailable();
-          const ticket = `ds1.${randomCredential()}`;
+          const ticket = `${DISCORD_RUN_STREAM_TICKET_PREFIX}${randomCredential()}`;
           const hash = byteaParameter(await sha256(ticket));
           const accepted = await session.access(store =>
             store.transaction(tx =>

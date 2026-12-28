@@ -1,4 +1,5 @@
 import { Buffer } from 'node:buffer';
+import { isPublicJwk } from '@kilocode/sts-contracts';
 import {
   googleEmailIsAuthoritative,
   preferredProfileDisplayName,
@@ -19,7 +20,9 @@ import {
 import { fetchWithTimeout } from '@kilocode/worker-utils';
 import { z } from 'zod';
 import {
+  clampRetryAfterSeconds,
   invalidateJwks,
+  JWKS_FORCE_REFRESH_COOLDOWN_MS,
   loadProviderJwks,
   normalizeJwksUrl,
   peekJwks,
@@ -61,7 +64,6 @@ import type { ProviderIdentity } from './store';
 const CALL_TIMEOUT_MS = 10_000;
 /** A provider's token and identity answers are small documents, never held whole beyond this. */
 const PROVIDER_RESPONSE_MAX_BYTES = 64 * 1024;
-const KEY_SET_COOLDOWN_MS = 30 * 1000;
 /** An Apple client secret or a Claude client assertion covers one request plus clock skew. */
 const CLIENT_JWT_LIFETIME_SECONDS = 300;
 const APPLE_AUDIENCE = UTS_APPLE_ISSUER;
@@ -199,9 +201,6 @@ function providerMessage(body: unknown): string | null {
 
 type CallInit = { method?: 'POST'; headers: Record<string, string>; body?: string };
 
-/** The longest delay a sign-in page asks a browser to wait. */
-const MAX_RETRY_AFTER_SECONDS = 300;
-
 /** GitHub names no delay for its secondary throttling and asks for a minute's wait. */
 const SECONDARY_RATE_LIMIT_RETRY_SECONDS = 60;
 const SECONDARY_RATE_LIMIT = /secondary rate limit/i;
@@ -224,7 +223,7 @@ function resetDelay(response: Response): number | undefined {
 /** One delay clamped to the 1..300 seconds a sign-in page may ask for. */
 function clampedDelay(seconds: number | undefined): number | undefined {
   if (seconds === undefined || !Number.isFinite(seconds)) return undefined;
-  return Math.min(Math.max(Math.ceil(seconds), 1), MAX_RETRY_AFTER_SECONDS);
+  return clampRetryAfterSeconds(seconds);
 }
 
 /**
@@ -440,7 +439,6 @@ function cacheDerivedKeySet(
   derivedKeySets.set(key, { generation, fetchedAt, keySet });
 }
 
-const PRIVATE_JWK_MEMBERS = ['d', 'p', 'q', 'dp', 'dq', 'qi', 'oth', 'k'] as const;
 const ProviderJwkSchema = z
   .looseObject({
     kty: z.string().min(1),
@@ -454,10 +452,7 @@ const ProviderJwkSchema = z
     x: z.string().min(1).optional(),
     y: z.string().min(1).optional(),
   })
-  .refine(
-    key => PRIVATE_JWK_MEMBERS.every(member => !(member in key)),
-    'JWKS must not contain private or symmetric key material'
-  );
+  .refine(key => isPublicJwk(key), 'JWKS must not contain private or symmetric key material');
 
 function signingAlgorithmOf(
   key: z.infer<typeof ProviderJwkSchema>,
@@ -796,11 +791,10 @@ export async function verifyIdToken(
       const current = peekJwks(jwksUri);
       if (current.keys === null) throw error;
       const elapsed = now - current.fetchedAt;
-      if (elapsed < KEY_SET_COOLDOWN_MS) {
+      if (elapsed < JWKS_FORCE_REFRESH_COOLDOWN_MS) {
         if (cachedBefore) {
-          const remaining = Math.min(
-            MAX_RETRY_AFTER_SECONDS,
-            Math.max(1, Math.ceil((KEY_SET_COOLDOWN_MS - elapsed) / 1000))
+          const remaining = clampRetryAfterSeconds(
+            (JWKS_FORCE_REFRESH_COOLDOWN_MS - elapsed) / 1000
           );
           throw new ProviderError('retryable', 'jwks_refresh_cooldown', remaining);
         }

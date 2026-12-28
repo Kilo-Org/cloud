@@ -19,8 +19,14 @@ export type SidebarAccessUser =
   | null
   | undefined;
 
-export function sidebarAccessQueryKey(prefix: SidebarAccessPrefix, user: SidebarAccessUser) {
-  return [prefix, 'uiAccess', user?.id, user?.google_user_email] as const;
+export function sidebarAccessQueryKey(
+  prefix: SidebarAccessPrefix,
+  user: SidebarAccessUser,
+  workspace?: string
+) {
+  return workspace === undefined
+    ? ([prefix, 'uiAccess', user?.id, user?.google_user_email] as const)
+    : ([prefix, 'uiAccess', user?.id, user?.google_user_email, workspace] as const);
 }
 
 export function sidebarAccessRootKey(prefix: SidebarAccessPrefix) {

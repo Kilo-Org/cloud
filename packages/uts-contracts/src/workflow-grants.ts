@@ -6,7 +6,12 @@ import {
 } from '@kilocode/sts-contracts/service-names';
 import { z } from 'zod';
 import type { UtsEnvironment } from './environment';
-import { UtsAudienceSchema, UtsScopeSchema } from './token';
+import {
+  UtsAccessTokenClaimsSchema,
+  UtsAudienceSchema,
+  UtsScopeSchema,
+  type UtsAccessTokenClaims,
+} from './token';
 import { KILO_WEB_CLIENT_ID } from './clients';
 import { productBotUserId } from './bot-identities';
 import {
@@ -20,7 +25,42 @@ import {
   UTS_CREDENTIAL_SCOPES,
   type UtsScopeEntry,
 } from './scopes';
-import { UtsWorkGrantTargetSchema } from './work-grants';
+import {
+  BOT_RUNTIME_PURPOSES,
+  type BotRuntimePurpose,
+  UtsWorkGrantTargetSchema,
+} from './work-grants';
+
+/** Only the direct workflow mint profile, never a child, targeted or runtime grant. */
+export const UTS_DIRECT_WORKFLOW_CLAIM_KEYS = [
+  'iss',
+  'exp',
+  'aud',
+  'sub',
+  'client_id',
+  'iat',
+  'jti',
+  'scope',
+  'org',
+  'act',
+  'req',
+  'sid',
+  'env',
+  'workflow_grant',
+] as const satisfies readonly (keyof UtsAccessTokenClaims)[];
+
+const directWorkflowClaimKeySet = new Set<string>(UTS_DIRECT_WORKFLOW_CLAIM_KEYS);
+
+/** Whether every own key of the claims object is a direct workflow mint claim key. */
+export function hasOnlyDirectWorkflowClaims(claims: object): boolean {
+  return Object.keys(claims).every(key => directWorkflowClaimKeySet.has(key));
+}
+
+/** The direct workflow mint profile: the shared access-token claims restricted to its keys. */
+export const UtsDirectWorkflowTokenClaimsSchema = UtsAccessTokenClaimsSchema.refine(
+  hasOnlyDirectWorkflowClaims,
+  'direct workflow tokens carry only direct workflow claim keys'
+);
 
 /**
  * Durable workflow grants (design 5.3): the authority behind an automation that runs after its
@@ -294,22 +334,24 @@ export function isCanonicalGitForgeGrantScopeSet(
   }
 }
 
+/** The bot automations run inside the web app today, so their workload is `web`. */
+const BOT_WORKFLOW_PURPOSES = Object.fromEntries(
+  BOT_RUNTIME_PURPOSES.map(purpose => [purpose, 'web' as const])
+) as { [P in BotRuntimePurpose]: 'web' };
+
 /**
  * Every automation the web app can create a grant for, and the STS workload that requests its
  * tokens. The purpose names the consent the user gives; UTS derives the workload from it, so a
- * browser can never create a grant another workload would hold. The bot automations run inside
- * the web app today, so their workload is `web`.
+ * browser can never create a grant another workload would hold.
  */
 export const UTS_WORKFLOW_PURPOSES = {
   'code-review': 'web',
   'security-auto-analysis': 'security-auto-analysis',
   'webhook-trigger': 'webhook-agent-ingest',
-  'slack-bot': 'web',
-  'discord-bot': 'web',
   'factory-workflow': 'factory',
   'git-forge': 'web',
-  'github-bot': 'web',
   'kiloclaw-instance': 'kiloclaw',
+  ...BOT_WORKFLOW_PURPOSES,
 } as const;
 export type UtsWorkflowPurpose = keyof typeof UTS_WORKFLOW_PURPOSES;
 

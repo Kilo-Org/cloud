@@ -59,6 +59,7 @@ export async function POST(request: Request): Promise<Response> {
   try {
     const result = await createKFactoryTaskForOwner(
       admission.ownerId,
+      admission.actorUserId,
       idempotencyKey.data,
       parsed.data
     );

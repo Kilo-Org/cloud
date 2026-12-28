@@ -1,8 +1,6 @@
 import { KILO_WEB_CLIENT_ID, UTS_BOT_KEY_FLAGGED_GRACE_HOURS } from '@kilocode/uts-contracts';
 import { and, eq, isNotNull, notExists, sql } from 'drizzle-orm';
-import { z } from 'zod';
 import type { UtsDb } from '../db/client';
-import { authMethod } from '../db/tables';
 import {
   accounts,
   browserSessions,
@@ -15,6 +13,7 @@ import {
 } from '../db/schema';
 import type { AccountSession } from './store';
 import { type OrgAuthority, proofMatches } from '../sso-authority/ports';
+import { SESSION_TARGET_PRIORITY } from '../sso-authority/prefetch';
 import {
   botKeyLivenessSql,
   browserSessionLivenessSql,
@@ -22,7 +21,6 @@ import {
 } from '../subjects/predicates';
 import { assertMembershipAuthorityFence, originalConnectionLive } from '../subjects/selected-sso';
 
-const AuthMethods = z.array(z.enum(authMethod.enumValues)).nullable();
 type AuthMethod = (typeof deviceSessions.$inferSelect)['amr'][number];
 export type CredentialHolder = {
   amr: AuthMethod[] | null;
@@ -84,28 +82,36 @@ export function tokenKidLive(db: UtsDb, kid: string) {
 export function accountSession(db: UtsDb, { accountId, grantId, kid }: AccountSession) {
   return db
     .select({
-      amr: sql`${deviceSessions.amr}`
-        .mapWith(value => AuthMethods.parse(deviceSessions.amr.mapFromDriverValue(value)))
-        .as('amr'),
-      clientId: refreshGrants.clientId,
-      deviceSessionId: sql<string | null>`${deviceSessions.id}`.as('device_session_id'),
-      browserSessionId: sql<string | null>`NULL::uuid`.as('browser_session_id'),
-      selectedSsoConnection: refreshGrants.selectedSsoConnection,
-      selectedSsoOrganization: refreshGrants.selectedSsoOrganization,
-      selectedSsoActivation: refreshGrants.selectedSsoActivation,
+      amr: browserSessions.handleAmr,
+      clientId: sql<string>`${KILO_WEB_CLIENT_ID}`.as('client_id'),
+      deviceSessionId: sql<string | null>`NULL::uuid`.as('device_session_id'),
+      browserSessionId: sql<string | null>`${browserSessions.id}`.as('browser_session_id'),
+      selectedSsoConnection: sql<string | null>`${browserSessions.ssoConnectionId}`.as(
+        'selected_sso_connection'
+      ),
+      selectedSsoOrganization: sql<string | null>`${browserSessions.ssoOrganizationId}`.as(
+        'selected_sso_organization'
+      ),
+      selectedSsoActivation: sql<string | null>`${browserSessions.selectedSsoActivation}`.as(
+        'selected_sso_activation'
+      ),
+      priority: sql<number>`${sql.raw(String(SESSION_TARGET_PRIORITY.browserSession))}`.as(
+        'priority'
+      ),
     })
-    .from(refreshGrants)
-    .innerJoin(deviceSessions, eq(deviceSessions.id, refreshGrants.deviceSessionId))
-    .innerJoin(accounts, eq(accounts.id, refreshGrants.accountId))
+    .from(browserSessions)
+    .innerJoin(accounts, eq(accounts.id, browserSessions.accountId))
     .where(
       and(
-        eq(refreshGrants.id, grantId),
-        eq(refreshGrants.accountId, accountId),
-        refreshGrantLivenessSql({
-          status: refreshGrants.status,
-          deviceStatus: deviceSessions.status,
-          expiresAt: refreshGrants.expiresAt,
-          idleExpiresAt: refreshGrants.idleExpiresAt,
+        eq(browserSessions.id, grantId),
+        eq(browserSessions.accountId, accountId),
+        isNotNull(browserSessions.handleHash),
+        browserSessionLivenessSql({
+          status: browserSessions.status,
+          idleExpiresAt: browserSessions.idleExpiresAt,
+          expiresAt: browserSessions.expiresAt,
+          accountId: browserSessions.accountId,
+          issuedAt: browserSessions.handleIssuedAt,
         }),
         eq(accounts.status, 'active'),
         ...tokenKidLive(db, kid)
@@ -114,39 +120,38 @@ export function accountSession(db: UtsDb, { accountId, grantId, kid }: AccountSe
     .unionAll(
       db
         .select({
-          amr: browserSessions.handleAmr,
-          clientId: sql<string>`${KILO_WEB_CLIENT_ID}`.as('client_id'),
-          deviceSessionId: sql<string | null>`NULL::uuid`.as('device_session_id'),
-          browserSessionId: sql<string | null>`${browserSessions.id}`.as('browser_session_id'),
-          selectedSsoConnection: sql<string | null>`${browserSessions.ssoConnectionId}`.as(
-            'selected_sso_connection'
-          ),
-          selectedSsoOrganization: sql<string | null>`${browserSessions.ssoOrganizationId}`.as(
-            'selected_sso_organization'
-          ),
-          selectedSsoActivation: sql<string | null>`${browserSessions.selectedSsoActivation}`.as(
-            'selected_sso_activation'
+          amr: sql<AuthMethod[] | null>`${deviceSessions.amr}`
+            .mapWith(value => deviceSessions.amr.mapFromDriverValue(value))
+            .as<AuthMethod[] | null>('amr'),
+          clientId: refreshGrants.clientId,
+          deviceSessionId: sql<string | null>`${deviceSessions.id}`.as('device_session_id'),
+          browserSessionId: sql<string | null>`NULL::uuid`.as('browser_session_id'),
+          selectedSsoConnection: refreshGrants.selectedSsoConnection,
+          selectedSsoOrganization: refreshGrants.selectedSsoOrganization,
+          selectedSsoActivation: refreshGrants.selectedSsoActivation,
+          priority: sql<number>`${sql.raw(String(SESSION_TARGET_PRIORITY.refreshGrant))}`.as(
+            'priority'
           ),
         })
-        .from(browserSessions)
-        .innerJoin(accounts, eq(accounts.id, browserSessions.accountId))
+        .from(refreshGrants)
+        .innerJoin(deviceSessions, eq(deviceSessions.id, refreshGrants.deviceSessionId))
+        .innerJoin(accounts, eq(accounts.id, refreshGrants.accountId))
         .where(
           and(
-            eq(browserSessions.id, grantId),
-            eq(browserSessions.accountId, accountId),
-            isNotNull(browserSessions.handleHash),
-            browserSessionLivenessSql({
-              status: browserSessions.status,
-              idleExpiresAt: browserSessions.idleExpiresAt,
-              expiresAt: browserSessions.expiresAt,
-              accountId: browserSessions.accountId,
-              issuedAt: browserSessions.handleIssuedAt,
+            eq(refreshGrants.id, grantId),
+            eq(refreshGrants.accountId, accountId),
+            refreshGrantLivenessSql({
+              status: refreshGrants.status,
+              deviceStatus: deviceSessions.status,
+              expiresAt: refreshGrants.expiresAt,
+              idleExpiresAt: refreshGrants.idleExpiresAt,
             }),
             eq(accounts.status, 'active'),
             ...tokenKidLive(db, kid)
           )
         )
-    );
+    )
+    .orderBy(sql`priority asc`);
 }
 
 /**

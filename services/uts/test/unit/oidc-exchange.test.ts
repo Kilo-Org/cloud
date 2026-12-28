@@ -1,8 +1,10 @@
+import type * as StsContracts from '@kilocode/sts-contracts';
 import {
   KILO_GATEWAY_AUDIENCE,
   KILO_GATEWAY_INFERENCE_SCOPE,
   KILO_MCP_CATALOG_READ_SCOPE,
 } from '@kilocode/uts-contracts';
+import type * as UtsContracts from '@kilocode/uts-contracts';
 import { drizzle } from 'drizzle-orm/node-postgres';
 import { PgDialect } from 'drizzle-orm/pg-core';
 import { SignJWT, exportJWK, generateKeyPair } from 'jose';
@@ -44,6 +46,23 @@ import {
   verifyExternalOidcJwt,
   verifyExternalOidcJwtDetailed,
 } from '../../src/oidc-exchange/verify-jwt';
+
+const scopeLifetimeOverrides = vi.hoisted(() => new Map<string, number>());
+
+// Distinct per-scope lifetimes prove mintForTrustPolicies reads the shared scope registry instead
+// of keeping its own hardcoded workload OIDC maximum lifetime.
+vi.mock('@kilocode/uts-contracts', async importOriginal => {
+  const actual = await importOriginal<typeof UtsContracts>();
+  return {
+    ...actual,
+    utsScopeEntry: (scope: string) => {
+      const entry = actual.utsScopeEntry(scope);
+      if (!entry) return entry;
+      const maxLifetimeSeconds = scopeLifetimeOverrides.get(scope);
+      return maxLifetimeSeconds === undefined ? entry : { ...entry, maxLifetimeSeconds };
+    },
+  };
+});
 
 function bytesToBase64Url(bytes: Uint8Array): string {
   let binary = '';
@@ -177,6 +196,48 @@ describe('SSRF-safe OIDC URL validation and JWKS fetching', () => {
     expect(isAllowedOidcHttpsUrl('https://example.com:8443')).toBeNull();
   });
 
+  it.each([
+    'https://idp.example.com?',
+    'https://idp.example.com#',
+    'https://idp.example.com?#',
+    'https://idp.example.com/issuer?',
+    'https://idp.example.com/issuer#',
+    'https://idp.example.com/issuer?#',
+  ])('rejects issuer URL with bare query or fragment marker %s', issuer => {
+    expect(isAllowedOidcHttpsUrl(issuer)).toBeNull();
+  });
+
+  it.each([
+    'https://idp.example.com#',
+    'https://idp.example.com?#',
+    'https://idp.example.com/jwks#',
+    'https://idp.example.com/jwks?v=1#',
+    'https://idp.example.com/jwks?v=1?#',
+  ])('rejects jwks_uri with a bare fragment marker %s', jwksUri => {
+    expect(isAllowedOidcJwksUrl(jwksUri)).toBeNull();
+  });
+
+  it('accepts valid issuer and jwks_uri URLs without bare delimiters', () => {
+    expect(isAllowedOidcHttpsUrl('https://idp.example.com')).not.toBeNull();
+    expect(isAllowedOidcHttpsUrl('https://idp.example.com/issuer/')).not.toBeNull();
+    expect(isAllowedOidcJwksUrl('https://idp.example.com/jwks?v=1')).not.toBeNull();
+  });
+
+  it.each(['https://idp.example.com?', 'https://idp.example.com#', 'https://idp.example.com?#'])(
+    'rejects issuer %s before fetching discovery',
+    async issuer => {
+      let calls = 0;
+      const fetcher = (async () => {
+        calls += 1;
+        return Response.json({});
+      }) as typeof fetch;
+      await expect(fetchIssuerJwksWithStatus(issuer, { fetcher })).rejects.toThrow(
+        /public HTTPS URL/
+      );
+      expect(calls).toBe(0);
+    }
+  );
+
   it('fetches discovery + JWKS and caches per issuer', async () => {
     let calls = 0;
     const fetcher = (async (url: string | URL | Request) => {
@@ -222,6 +283,8 @@ describe('SSRF-safe OIDC URL validation and JWKS fetching', () => {
     ['a non-string issuer', 42, /missing issuer/],
     ['another host', 'https://evil.example.com', /does not match/],
     ['another path', 'https://idp.example.com/other', /does not match/],
+    ['a bare query marker', 'https://idp.example.com/tenant?', /does not match/],
+    ['a bare fragment marker', 'https://idp.example.com/tenant#', /does not match/],
     ['another path case', 'https://idp.example.com/TENANT', /does not match/],
     ['another scheme', 'http://idp.example.com/tenant', /does not match/],
   ])('refuses a discovery document with %s before fetching keys', async (_name, issuer, error) => {
@@ -3479,6 +3542,38 @@ describe('touchOidcPolicyAndConsumeReplay CTE SQL', () => {
     expect(statement).toContain("interval '121 seconds'");
   });
 
+  it('derives the replay insert interval from TOKEN_CLOCK_SKEW_SECONDS', async () => {
+    vi.resetModules();
+    vi.doMock('@kilocode/sts-contracts', async importOriginal => {
+      const actual = await importOriginal<typeof StsContracts>();
+      return { ...actual, TOKEN_CLOCK_SKEW_SECONDS: 42 };
+    });
+    try {
+      const storeModule = await import('../../src/oidc-exchange/store');
+      const touchWithSkew = storeModule.touchOidcPolicyAndConsumeReplay;
+      const statements: string[] = [];
+      const result = await touchWithSkew(
+        mockStore(statements, [{ active: true, dpop_consumed: true, assertion_consumed: true }]),
+        'pol-cte-skew',
+        {
+          botUserId: 'bot-sa-22222222-2222-4222-8222-222222222222',
+          lastUsedAt: null,
+          dpopProof: {
+            jkt: new Uint8Array(32).fill(1),
+            jti: 'dpop-proof-jti-0001',
+            iat: 1_700_000_000,
+          },
+        }
+      );
+      expect(result.active).toBe(true);
+      expect(statements[2]).toContain("interval '85 seconds'");
+      expect(statements[2]).not.toContain("interval '121 seconds'");
+    } finally {
+      vi.doUnmock('@kilocode/sts-contracts');
+      vi.resetModules();
+    }
+  });
+
   it('re-checks liveness in a fresh statement when the guarded touch updates no row', async () => {
     clearOidcPolicyTouchCache();
     const statements: string[] = [];
@@ -3746,4 +3841,122 @@ describe('listOidcPoliciesForOrg SQL', () => {
     expect(statement.sql).toContain('order by "uts"."oidc_trust_policies"."created_at" desc');
     expect(statement.params).toEqual([orgId, 'active', botUserId]);
   });
+});
+
+describe('mintForTrustPolicies scope lifetime registry contract', () => {
+  const orgId = '11111111-1111-4111-8111-111111111111';
+  const botUserId = 'bot-sa-22222222-2222-4222-8222-222222222222';
+  const utsIssuer = 'https://uts.kiloapps.io';
+
+  function makePolicy(issuer: string, extraClaims: Record<string, string>): StoredOidcTrustPolicy {
+    return {
+      id: 'pol-lifetime',
+      orgId,
+      botUserId,
+      name: 'pol-lifetime',
+      issuer,
+      audience: null,
+      subjectPattern: 'repo:acme/*',
+      extraClaims,
+      maxTtlSeconds: 900,
+      status: 'active',
+      createdBy: 'u1',
+      createdAt: new Date(0).toISOString(),
+      lastUsedAt: null,
+      revokedAt: null,
+    };
+  }
+
+  function fakeMintStore() {
+    const db = {
+      execute: async () => ({
+        rows: [{ active: true, dpop_consumed: true, assertion_consumed: true }],
+      }),
+      update: () => ({
+        set: () => ({
+          where: () => ({ returning: async () => [{ id: 'ok' }] }),
+        }),
+      }),
+    };
+    return {
+      drizzle: async (fn: (db: unknown) => Promise<unknown>) => fn(db),
+      transaction: async (fn: (db: unknown) => Promise<unknown>) => fn(db),
+    } as never;
+  }
+
+  async function signedToken(issuer: string, scope: string) {
+    const keyPair = (await crypto.subtle.generateKey({ name: 'ECDSA', namedCurve: 'P-256' }, true, [
+      'sign',
+      'verify',
+    ])) as CryptoKeyPair;
+    const publicJwk = (await crypto.subtle.exportKey('jwk', keyPair.publicKey)) as JwkKey;
+    publicJwk.kid = 'k1';
+    publicJwk.use = 'sig';
+    const now = Math.floor(Date.now() / 1000);
+    const input = `${jsonToBase64Url({ alg: 'ES256', kid: 'k1', typ: 'JWT' })}.${jsonToBase64Url({
+      iss: issuer,
+      sub: 'repo:acme/app:main',
+      aud: utsIssuer,
+      iat: now,
+      exp: now + 300,
+      scope,
+    })}`;
+    const sig = await crypto.subtle.sign(
+      { name: 'ECDSA', hash: 'SHA-256' },
+      keyPair.privateKey,
+      new TextEncoder().encode(input)
+    );
+    return { token: `${input}.${bytesToBase64Url(new Uint8Array(sig))}`, publicJwk };
+  }
+
+  function fetcherForJwks(issuer: string, publicJwk: JwkKey) {
+    return (async (url: string | URL | Request) => {
+      const target = typeof url === 'string' ? url : url instanceof URL ? url.toString() : url.url;
+      if (target.endsWith('/.well-known/openid-configuration')) {
+        return Response.json({ issuer, jwks_uri: `${issuer}/jwks` });
+      }
+      return new Response(JSON.stringify({ keys: [publicJwk] }), { status: 200 });
+    }) as typeof fetch;
+  }
+
+  afterEach(() => {
+    scopeLifetimeOverrides.clear();
+    clearOidcJwksCache();
+    clearOidcPolicyTouchCache();
+  });
+
+  it.each([
+    { scope: KILO_GATEWAY_INFERENCE_SCOPE, maxLifetimeSeconds: 420 },
+    { scope: KILO_MCP_CATALOG_READ_SCOPE, maxLifetimeSeconds: 180 },
+  ] as const)(
+    'caps token TTL at $scope registry maxLifetimeSeconds ($maxLifetimeSeconds)',
+    async ({ scope, maxLifetimeSeconds }) => {
+      scopeLifetimeOverrides.set(scope, maxLifetimeSeconds);
+      const issuer = `https://oidc-ttl-${maxLifetimeSeconds}.example.com`;
+      const { token, publicJwk } = await signedToken(issuer, scope);
+      let signedExpiresInSeconds: number | undefined;
+
+      const result = await mintForTrustPolicies({
+        store: fakeMintStore(),
+        utsIssuer,
+        environment: 'production',
+        grantType: 'token_exchange',
+        token,
+        serviceAccountId: botUserId,
+        policies: [makePolicy(issuer, { scope })],
+        verify: { requireIat: true },
+        targetScope: scope,
+        expiresIn: 900,
+        signInferenceToken: async claims => {
+          signedExpiresInSeconds = claims.expiresInSeconds;
+          return { status: 'signed', token: 'minted-jwt' };
+        },
+        isServiceAccountActive: async () => 'active',
+        fetchImpl: fetcherForJwks(issuer, publicJwk),
+      });
+
+      expect(result).toMatchObject({ ok: true, expiresIn: maxLifetimeSeconds, scope });
+      expect(signedExpiresInSeconds).toBe(maxLifetimeSeconds);
+    }
+  );
 });

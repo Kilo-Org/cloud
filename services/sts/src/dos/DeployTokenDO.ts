@@ -2987,26 +2987,7 @@ export class DeployTokenDO extends DurableObject<Env> {
       .get();
     const result: DeployTokenDeletionResult =
       failure === null ? 'deleted' : failure === 'gone' ? 'gone' : 'delete_failed';
-    if (failure === null || failure === 'gone') {
-      this.#db
-        .delete(schema.deployTokenSweepRetry)
-        .where(eq(schema.deployTokenSweepRetry.tokenId, orphan.id))
-        .run();
-    } else {
-      console.error('sts: deploy token sweep deletion failed; it is tried again later', {
-        detail: failure.detail,
-      });
-      this.#noteFailure(failure);
-      const own = !failure.credentialRefused && failure.retryAfterMs === null;
-      const attempts = (retry?.attempts ?? 0) + (own ? 1 : 0);
-      const now = Date.now();
-      const retryAt = own
-        ? now +
-          Math.min(
-            DEPLOY_TOKEN_SWEEP_INTERVAL_MS,
-            DEPLOY_TOKEN_DELETE_RETRY_MS * 2 ** (attempts - 1)
-          )
-        : now;
+    const recordRetry = (attempts: number, retryAt: number) => {
       this.#db
         .insert(schema.deployTokenSweepRetry)
         .values({
@@ -3021,6 +3002,23 @@ export class DeployTokenDO extends DurableObject<Env> {
           set: { retryAt, attempts },
         })
         .run();
+    };
+    if (failure !== null && failure !== 'gone') {
+      console.error('sts: deploy token sweep deletion failed; it is tried again later', {
+        detail: failure.detail,
+      });
+      this.#noteFailure(failure);
+      const own = !failure.credentialRefused && failure.retryAfterMs === null;
+      const attempts = (retry?.attempts ?? 0) + (own ? 1 : 0);
+      const now = Date.now();
+      const retryAt = own
+        ? now +
+          Math.min(
+            DEPLOY_TOKEN_SWEEP_INTERVAL_MS,
+            DEPLOY_TOKEN_DELETE_RETRY_MS * 2 ** (attempts - 1)
+          )
+        : now;
+      recordRetry(attempts, retryAt);
       if (retry?.failureAudited === true) return result;
     }
     try {
@@ -3039,12 +3037,27 @@ export class DeployTokenDO extends DurableObject<Env> {
       );
     } catch (error) {
       console.error('sts: deploy token sweep audit append failed', { reason: errorName(error) });
+      if (result !== 'delete_failed') {
+        const attempts = (retry?.attempts ?? 0) + 1;
+        const retryAt =
+          Date.now() +
+          Math.min(
+            DEPLOY_TOKEN_SWEEP_INTERVAL_MS,
+            DEPLOY_TOKEN_DELETE_RETRY_MS * 2 ** (attempts - 1)
+          );
+        recordRetry(attempts, retryAt);
+      }
       return result;
     }
     if (result === 'delete_failed') {
       this.#db
         .update(schema.deployTokenSweepRetry)
         .set({ failureAudited: true })
+        .where(eq(schema.deployTokenSweepRetry.tokenId, orphan.id))
+        .run();
+    } else {
+      this.#db
+        .delete(schema.deployTokenSweepRetry)
         .where(eq(schema.deployTokenSweepRetry.tokenId, orphan.id))
         .run();
     }

@@ -1,4 +1,8 @@
-import { BITBUCKET_CODE_REVIEW_SCOPES, utsScopeEntry } from '@kilocode/uts-contracts';
+import {
+  BITBUCKET_CODE_REVIEW_SCOPES,
+  UTS_DIRECT_WORKFLOW_CLAIM_KEYS,
+  utsScopeEntry,
+} from '@kilocode/uts-contracts';
 import { getTableName, sql, type SQL, type SQLWrapper } from 'drizzle-orm';
 import { PgDialect } from 'drizzle-orm/pg-core';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
@@ -594,6 +598,47 @@ describe('workflow grant mint prefetch', () => {
       error_description: 'account_inactive',
     });
     expect(workflowTokenAudits()).toEqual(['ai.kilo.uts.workflow_token.denied']);
+  });
+
+  it('signs exactly the direct workflow claim keys on a successful mint', async () => {
+    state.binding = { accountId: ACCOUNT, orgId: ORG, ssoConnectionId: CONNECTION };
+    state.grant = grantRow({
+      purpose: ROUTE_PURPOSE,
+      requestingWorkload: ROUTE_WORKLOAD,
+      scopes: [ROUTE_SCOPE],
+    });
+    const grants = identityStoreWorkflowGrants(fakeStore(), ports);
+    const signed: Record<string, unknown>[] = [];
+    const deps: WorkflowTokenDeps = {
+      config: {
+        environment: 'development',
+        endpoints: { issuer: 'https://uts.test' },
+      } as unknown as WorkflowTokenDeps['config'],
+      callers: async () => ({ status: 'verified' as const, workload: ROUTE_WORKLOAD }),
+      scopes: utsScopeEntry,
+      sign: async (_grantId, claims) => {
+        signed.push(...claims.map(claim => ({ ...claim }) as unknown as Record<string, unknown>));
+        return { status: 'signed' as const, tokens: ['minted-token'] };
+      },
+      grants: work => work(grants),
+      policies: {
+        status: 'on',
+        policies: [{ workload: ROUTE_WORKLOAD, purpose: ROUTE_PURPOSE, scopes: [ROUTE_SCOPE] }],
+      },
+      nowSeconds: () => 1_700_000_000,
+      windows: newExchangeWindows(),
+    };
+    const response = await handleWorkflowTokenRequest(
+      new Request('https://uts.test/internal/workflow-tokens', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ grant_id: GRANT_ID, scope: ROUTE_SCOPE }),
+      }),
+      deps
+    );
+    expect(response.status).toBe(200);
+    expect(signed).toHaveLength(1);
+    expect(Object.keys(signed[0]).sort()).toEqual([...UTS_DIRECT_WORKFLOW_CLAIM_KEYS].sort());
   });
 
   it('names, locks and re-checks the code reviewer bot of a Bitbucket review token', async () => {

@@ -1,7 +1,13 @@
-import { ACCESS_TOKEN_TYPE, STS_ISSUERS, serviceSubject } from '@kilocode/sts-contracts';
+import {
+  ACCESS_TOKEN_TYPE,
+  DPOP_ALGORITHMS as STS_DPOP_ALGORITHMS,
+  STS_ISSUERS,
+  serviceSubject,
+} from '@kilocode/sts-contracts';
 import { SignJWT, calculateJwkThumbprint, exportJWK, generateKeyPair } from 'jose';
 import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 import {
+  DPOP_ALGORITHMS,
   clearStsCache,
   computeDpopAth,
   createDpopReplayCache,
@@ -10,6 +16,12 @@ import {
   verifyResourceDpopProof,
   type JwksSource,
 } from '../src';
+
+describe('DPoP algorithms', () => {
+  it('re-exports the canonical algorithms from sts-contracts', () => {
+    expect(DPOP_ALGORITHMS).toBe(STS_DPOP_ALGORITHMS);
+  });
+});
 
 describe('createDpopReplayCache', () => {
   afterEach(() => {
@@ -201,7 +213,9 @@ describe('RFC 9449 DPoP sender-constrained access tokens', () => {
     );
     expect(bearerAttempt).toMatchObject({ ok: false, status: 401, reason: 'dpop_required' });
     if (!bearerAttempt.ok) {
-      expect(bearerAttempt.headers['www-authenticate']).toContain('DPoP error="invalid_token"');
+      const challenge = bearerAttempt.headers['www-authenticate'];
+      expect(challenge).toContain('DPoP error="invalid_token"');
+      expect(challenge).toContain(`algs="${STS_DPOP_ALGORITHMS.join(' ')}"`);
     }
 
     // Wrong DPoP key -> dpop_jkt_mismatch (even on cache hit).

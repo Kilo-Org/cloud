@@ -2,7 +2,11 @@ import { randomUUID } from 'node:crypto';
 import { z } from 'zod';
 import { TRPCError } from '@trpc/server';
 import { captureException } from '@sentry/nextjs';
-import { createTRPCRouter, baseProcedure } from '@kilocode/web-shared/lib/trpc/init';
+import {
+  createTRPCRouter,
+  baseProcedure,
+  type TRPCContext,
+} from '@kilocode/web-shared/lib/trpc/init';
 import { assertSignedOrganizationScope } from '@kilocode/web-shared/routers/organizations/utils';
 import { db } from '@kilocode/web-shared/lib/drizzle';
 import { APP_CLIENT_HEADER, isMobileClient } from '@kilocode/web-shared/lib/app-headers';
@@ -67,6 +71,40 @@ import { cloudEnvironmentSetupAgentRouter } from './cloud-environment-setup-agen
 const ownerInput = z.object({ organizationId: z.uuid().optional() });
 const runInput = ownerInput.extend({ runId: z.uuid() });
 const keySchema = environmentKeySchema;
+
+async function interruptSetupSessions(
+  ctx: TRPCContext,
+  organizationId: string | undefined,
+  run: {
+    id: string;
+    cloud_agent_session_id: string | null;
+    data: { pending_verification: { childSessionId: string | null } | null };
+  },
+  op: 'cancel' | 'publish'
+) {
+  try {
+    const client = await userCloudAgentClient(ctx, organizationId);
+    for (const sessionId of [
+      run.cloud_agent_session_id,
+      run.data.pending_verification?.childSessionId,
+    ]) {
+      if (!sessionId) continue;
+      try {
+        await client.interruptSession(sessionId);
+      } catch (error) {
+        captureException(error, {
+          tags: { source: 'environment-setup', op },
+          extra: { runId: run.id },
+        });
+      }
+    }
+  } catch (error) {
+    captureException(error, {
+      tags: { source: 'environment-setup', op },
+      extra: { runId: run.id },
+    });
+  }
+}
 export const cloudEnvironmentSetupRouter = createTRPCRouter({
   isEnabled: baseProcedure.input(ownerInput).query(async ({ ctx, input }) => {
     assertSignedOrganizationScope(ctx, input.organizationId);
@@ -322,7 +360,8 @@ export const cloudEnvironmentSetupRouter = createTRPCRouter({
     .mutation(async ({ ctx, input }) => {
       const owner = await requireManageOwner(ctx, input.organizationId);
       const run = await getSetupRun(db, input.runId, owner);
-      if ((run.status === 'publish_conflict' || run.status === 'failed') && !input.force)
+      const needsConfirmation = run.status === 'publish_conflict' || run.status === 'failed';
+      if (needsConfirmation && !input.force)
         throw new TRPCError({
           code: 'BAD_REQUEST',
           message: 'Confirm to overwrite the changed environment.',
@@ -330,7 +369,17 @@ export const cloudEnvironmentSetupRouter = createTRPCRouter({
       if (!run.draft_environment_id)
         throw new TRPCError({ code: 'NOT_FOUND', message: 'Draft environment not found' });
       assertDraftPublishable(await getEnvironment(db, run.draft_environment_id, owner));
-      return db.transaction(tx => publishSetupRun(tx, { runId: run.id, owner, mode: 'force' }));
+      const mode = input.force || needsConfirmation ? 'force' : 'owner';
+      const result = await db.transaction(tx =>
+        publishSetupRun(tx, { runId: run.id, owner, mode })
+      );
+      if (
+        result.status === 'published' ||
+        result.status === 'publish_conflict' ||
+        (result.status === 'draft_missing' && run.status !== 'cancelled')
+      )
+        await interruptSetupSessions(ctx, input.organizationId, run, 'publish');
+      return result;
     }),
   revert: baseProcedure
     .input(runInput.extend({ force: z.boolean().default(false) }))
@@ -342,28 +391,7 @@ export const cloudEnvironmentSetupRouter = createTRPCRouter({
     const owner = await requireManageOwner(ctx, input.organizationId);
     const run = await getSetupRun(db, input.runId, owner);
     await db.transaction(tx => cancelSetupRun(tx, { runId: run.id, owner }));
-    try {
-      const client = await userCloudAgentClient(ctx, input.organizationId);
-      for (const sessionId of [
-        run.cloud_agent_session_id,
-        run.data.pending_verification?.childSessionId,
-      ]) {
-        if (!sessionId) continue;
-        try {
-          await client.interruptSession(sessionId);
-        } catch (error) {
-          captureException(error, {
-            tags: { source: 'environment-setup', op: 'cancel' },
-            extra: { runId: run.id },
-          });
-        }
-      }
-    } catch (error) {
-      captureException(error, {
-        tags: { source: 'environment-setup', op: 'cancel' },
-        extra: { runId: run.id },
-      });
-    }
+    await interruptSetupSessions(ctx, input.organizationId, run, 'cancel');
     return { success: true };
   }),
   resume: baseProcedure

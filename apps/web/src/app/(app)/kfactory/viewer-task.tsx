@@ -738,9 +738,11 @@ function RevisionPointerCell({ pointer }: { pointer: KFactoryArtifactConsumerDri
 function PublicationsBlock({
   publications,
   query,
+  basePath = '/kfactory',
 }: {
   publications: KFactoryViewerPagedList<KFactoryViewerPublicationEntry>;
   query: KFactoryViewerQuery;
+  basePath?: string;
 }) {
   return (
     <div className="space-y-3">
@@ -757,10 +759,10 @@ function PublicationsBlock({
         label="Publications"
         hasCursor={query.publicationsCursor !== undefined || publications.cursorStale}
         cursorStale={publications.cursorStale}
-        firstHref={publicationsCursorHref(query, null)}
+        firstHref={publicationsCursorHref(query, null, basePath)}
         nextHref={
           publications.nextCursor !== null
-            ? publicationsCursorHref(query, publications.nextCursor)
+            ? publicationsCursorHref(query, publications.nextCursor, basePath)
             : null
         }
       />
@@ -814,15 +816,17 @@ function HandoffRevisionFields({ revision }: { revision: KFactoryHandoffRevision
 function HandoffSelectionBlock({
   handoffSelection,
   query,
+  basePath = '/kfactory',
 }: {
   handoffSelection: KFactoryViewerHandoffSelection;
   query: KFactoryViewerQuery;
+  basePath?: string;
 }) {
   if (handoffSelection.kind === 'stale') {
     return (
       <Notice tone="stale">
         The selected handoff is not available.{' '}
-        <ViewerLink href={clearHandoffHref(query)}>Clear handoff selection</ViewerLink>
+        <ViewerLink href={clearHandoffHref(query, basePath)}>Clear handoff selection</ViewerLink>
       </Notice>
     );
   }
@@ -882,7 +886,7 @@ function HandoffSelectionBlock({
                       <Pill variant="secondary">Selected</Pill>
                     ) : null}
                     <ViewerLink
-                      href={handoffHref(query, handoff.id, entry.id)}
+                      href={handoffHref(query, handoff.id, entry.id, basePath)}
                       ariaLabel={`Inspect handoff version ${entry.version}`}
                     >
                       Inspect version
@@ -898,7 +902,9 @@ function HandoffSelectionBlock({
       {revision.kind === 'stale' ? (
         <Notice tone="stale">
           The selected handoff version is not available.{' '}
-          <ViewerLink href={clearHandoffRevisionHref(query)}>Show current handoff</ViewerLink>
+          <ViewerLink href={clearHandoffRevisionHref(query, basePath)}>
+            Show current handoff
+          </ViewerLink>
         </Notice>
       ) : (
         <div className="space-y-3">
@@ -951,15 +957,17 @@ function HandoffSelectionBlock({
 function MessageSelectionBlock({
   messageSelection,
   query,
+  basePath = '/kfactory',
 }: {
   messageSelection: KFactoryViewerMessageSelection;
   query: KFactoryViewerQuery;
+  basePath?: string;
 }) {
   if (messageSelection.kind === 'stale') {
     return (
       <Notice tone="stale">
         The selected message is not available.{' '}
-        <ViewerLink href={clearMessageHref(query)}>Clear message selection</ViewerLink>
+        <ViewerLink href={clearMessageHref(query, basePath)}>Clear message selection</ViewerLink>
       </Notice>
     );
   }
@@ -1013,7 +1021,15 @@ function MessageSelectionBlock({
 
 type SelectedTask = Extract<KFactoryViewerTaskSelection, { kind: 'ready' }>;
 
-function TaskRecord({ task, query }: { task: SelectedTask; query: KFactoryViewerQuery }) {
+function TaskRecord({
+  task,
+  query,
+  basePath = '/kfactory',
+}: {
+  task: SelectedTask;
+  query: KFactoryViewerQuery;
+  basePath?: string;
+}) {
   const { promptRevision } = task;
   const snapshot = promptRevision.kind === 'stale' ? null : promptRevision.revision;
   const selectedPromptId =
@@ -1042,7 +1058,8 @@ function TaskRecord({ task, query }: { task: SelectedTask; query: KFactoryViewer
               href={configurationHref(
                 query,
                 task.task.configurationId,
-                task.task.configurationRevisionId
+                task.task.configurationRevisionId,
+                basePath
               )}
             >
               <CodeText>{task.task.configurationId}</CodeText> @{' '}
@@ -1093,7 +1110,7 @@ function TaskRecord({ task, query }: { task: SelectedTask; query: KFactoryViewer
                       <Pill variant="secondary">Selected</Pill>
                     ) : null}
                     <ViewerLink
-                      href={promptRevisionHref(query, entry.id)}
+                      href={promptRevisionHref(query, entry.id, basePath)}
                       ariaLabel={`Inspect prompt version ${entry.version}`}
                     >
                       Inspect version
@@ -1151,12 +1168,20 @@ function TaskRecord({ task, query }: { task: SelectedTask; query: KFactoryViewer
   );
 }
 
-function TaskActivity({ task, query }: { task: KFactoryActivity; query: KFactoryViewerQuery }) {
+function TaskActivity({
+  task,
+  query,
+  basePath = '/kfactory',
+}: {
+  task: KFactoryActivity;
+  query: KFactoryViewerQuery;
+  basePath?: string;
+}) {
   return (
     <div className="divide-y border-y">
       <Disclosure title="Publications and consumer drift" open={!!query.publicationsCursor}>
         <SubSection title="Publications and consumer drift">
-          <PublicationsBlock publications={task.publications} query={query} />
+          <PublicationsBlock publications={task.publications} query={query} basePath={basePath} />
         </SubSection>
       </Disclosure>
 
@@ -1191,7 +1216,7 @@ function TaskActivity({ task, query }: { task: KFactoryActivity; query: KFactory
                         <Pill variant="secondary">Selected</Pill>
                       ) : null}
                       <ViewerLink
-                        href={handoffHref(query, handoff.id)}
+                        href={handoffHref(query, handoff.id, undefined, basePath)}
                         ariaLabel={`Inspect handoff ${handoff.id}`}
                       >
                         Inspect handoff
@@ -1206,14 +1231,18 @@ function TaskActivity({ task, query }: { task: KFactoryActivity; query: KFactory
             label="Handoffs"
             hasCursor={query.handoffsCursor !== undefined || task.handoffs.cursorStale}
             cursorStale={task.handoffs.cursorStale}
-            firstHref={handoffsCursorHref(query, null)}
+            firstHref={handoffsCursorHref(query, null, basePath)}
             nextHref={
               task.handoffs.nextCursor !== null
-                ? handoffsCursorHref(query, task.handoffs.nextCursor)
+                ? handoffsCursorHref(query, task.handoffs.nextCursor, basePath)
                 : null
             }
           />
-          <HandoffSelectionBlock handoffSelection={task.handoff} query={query} />
+          <HandoffSelectionBlock
+            handoffSelection={task.handoff}
+            query={query}
+            basePath={basePath}
+          />
         </SubSection>
       </Disclosure>
 
@@ -1228,12 +1257,14 @@ function TaskActivity({ task, query }: { task: KFactoryActivity; query: KFactory
               {task.messagesView === 'all' ? (
                 <Pill variant="secondary">All messages</Pill>
               ) : (
-                <ViewerLink href={messagesViewHref(query, 'all')}>All messages</ViewerLink>
+                <ViewerLink href={messagesViewHref(query, 'all', basePath)}>
+                  All messages
+                </ViewerLink>
               )}
               {task.messagesView === 'open-questions' ? (
                 <Pill variant="secondary">Open questions</Pill>
               ) : (
-                <ViewerLink href={messagesViewHref(query, 'open-questions')}>
+                <ViewerLink href={messagesViewHref(query, 'open-questions', basePath)}>
                   Open questions
                 </ViewerLink>
               )}
@@ -1298,7 +1329,7 @@ function TaskActivity({ task, query }: { task: KFactoryActivity; query: KFactory
                         <Pill variant="secondary">Selected</Pill>
                       ) : null}
                       <ViewerLink
-                        href={messageHref(query, message.id)}
+                        href={messageHref(query, message.id, basePath)}
                         ariaLabel={`Inspect message ${message.id}`}
                       >
                         Inspect message
@@ -1313,14 +1344,18 @@ function TaskActivity({ task, query }: { task: KFactoryActivity; query: KFactory
             label="Messages"
             hasCursor={query.messagesCursor !== undefined || task.messages.cursorStale}
             cursorStale={task.messages.cursorStale}
-            firstHref={messagesCursorHref(query, null)}
+            firstHref={messagesCursorHref(query, null, basePath)}
             nextHref={
               task.messages.nextCursor !== null
-                ? messagesCursorHref(query, task.messages.nextCursor)
+                ? messagesCursorHref(query, task.messages.nextCursor, basePath)
                 : null
             }
           />
-          <MessageSelectionBlock messageSelection={task.message} query={query} />
+          <MessageSelectionBlock
+            messageSelection={task.message}
+            query={query}
+            basePath={basePath}
+          />
         </SubSection>
       </Disclosure>
 
@@ -1330,10 +1365,10 @@ function TaskActivity({ task, query }: { task: KFactoryActivity; query: KFactory
             entries={task.journal.items}
             cursorStale={task.journal.cursorStale}
             hasCursor={query.journalCursor !== undefined || task.journal.cursorStale}
-            firstHref={journalCursorHref(query, null)}
+            firstHref={journalCursorHref(query, null, basePath)}
             nextHref={
               task.journal.nextCursor !== null
-                ? journalCursorHref(query, task.journal.nextCursor)
+                ? journalCursorHref(query, task.journal.nextCursor, basePath)
                 : null
             }
             emptyLabel="No journal entries yet."
@@ -1438,10 +1473,12 @@ function Execution({
   data,
   query,
   units,
+  basePath = '/kfactory',
 }: {
   data: SelectedTask;
   query: KFactoryViewerQuery;
   units: KFactoryTaskUnit[];
+  basePath?: string;
 }) {
   const snapshot =
     data.promptRevision.kind === 'revision' ? data.promptRevision.revision : data.task;
@@ -1451,7 +1488,7 @@ function Execution({
   );
   const href = (id: string) => {
     const milestone = units.some(unit => unit.id === id) ? query.milestone : undefined;
-    return `${unitHref(query, id, milestone)}#unit-detail`;
+    return `${unitHref(query, id, milestone, basePath)}#unit-detail`;
   };
   const toggleClass =
     'inline-flex min-h-11 items-center gap-1.5 px-3 text-sm text-muted-foreground hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring aria-[current=page]:bg-surface-raised aria-[current=page]:text-foreground md:min-h-9';
@@ -1464,7 +1501,7 @@ function Execution({
         </h3>
         <nav aria-label="Execution view" className="flex divide-x overflow-clip rounded-lg border">
           <a
-            href={buildKFactoryViewerHref(query, { view: null })}
+            href={buildKFactoryViewerHref(query, { view: null }, basePath)}
             aria-current={!query.view ? 'page' : undefined}
             className={toggleClass}
           >
@@ -1472,7 +1509,7 @@ function Execution({
             List
           </a>
           <a
-            href={buildKFactoryViewerHref(query, { view: 'diagram' })}
+            href={buildKFactoryViewerHref(query, { view: 'diagram' }, basePath)}
             aria-current={query.view ? 'page' : undefined}
             className={toggleClass}
           >
@@ -1484,7 +1521,9 @@ function Execution({
       {data.promptRevision.kind === 'revision' && (
         <Notice tone="empty">
           Viewing task version {snapshot.version}.{' '}
-          <ViewerLink href={taskHref({}, data.task.id)}>Return to current task</ViewerLink>
+          <ViewerLink href={taskHref({}, data.task.id, undefined, basePath)}>
+            Return to current task
+          </ViewerLink>
         </Notice>
       )}
       {!units.length ? (
@@ -1507,13 +1546,17 @@ function Execution({
           <div className="flex items-center justify-between gap-2">
             <h3 className="text-sm font-semibold">Unit details</h3>
             <a
-              href={buildKFactoryViewerHref({
-                task: data.task.id,
-                milestone: query.milestone,
-                revision: query.revision,
-                tab: 'execution',
-                view: query.view,
-              })}
+              href={buildKFactoryViewerHref(
+                {
+                  task: data.task.id,
+                  milestone: query.milestone,
+                  revision: query.revision,
+                  tab: 'execution',
+                  view: query.view,
+                },
+                {},
+                basePath
+              )}
               className="rounded p-2 hover:bg-surface-raised"
               aria-label="Close unit details"
             >
@@ -1533,7 +1576,12 @@ function Execution({
           ))}
           {data.promptRevision.kind === 'current' && (
             <>
-              <FileBrowser documents={data.documents} selection={data.document} query={query} />
+              <FileBrowser
+                documents={data.documents}
+                selection={data.document}
+                query={query}
+                basePath={basePath}
+              />
               {target && (
                 <Disclosure title="Transition readiness and evidence">
                   <TargetReadBlock read={target} label="Unit" />
@@ -1557,7 +1605,7 @@ function Execution({
             <GraphBlock graph={snapshot.graph} />
           </Disclosure>
         )}
-      {data.activity && <TaskActivity task={data.activity} query={query} />}
+      {data.activity && <TaskActivity task={data.activity} query={query} basePath={basePath} />}
     </>
   );
 }
@@ -1566,10 +1614,12 @@ export function TaskSection({
   task: data,
   query,
   refresh,
+  basePath = '/kfactory',
 }: {
   task: SelectedTask;
   query: KFactoryViewerQuery;
   refresh: ReactNode;
+  basePath?: string;
 }) {
   const { task } = data;
   const snapshot = data.promptRevision.kind === 'revision' ? data.promptRevision.revision : task;
@@ -1587,7 +1637,10 @@ export function TaskSection({
       <header className="flex items-start justify-between gap-3">
         <div className="min-w-0 space-y-1.5">
           <div className="flex flex-wrap items-center gap-2 text-xs text-muted-foreground">
-            <a href={taskHref(query, task.id)} className="font-mono hover:text-link">
+            <a
+              href={taskHref(query, task.id, undefined, basePath)}
+              className="font-mono hover:text-link"
+            >
               Task {task.id.slice(0, 8)}
             </a>
             {milestone && <span>/ Milestone</span>}
@@ -1611,18 +1664,23 @@ export function TaskSection({
       {data.promptRevision.kind === 'stale' && (
         <Notice tone="stale">
           The selected prompt version is not available.{' '}
-          <ViewerLink href={currentPromptHref(query)}>Show current prompt</ViewerLink>
+          <ViewerLink href={currentPromptHref(query, basePath)}>Show current prompt</ViewerLink>
         </Notice>
       )}
       <ViewerTabs
         active={query.tab ?? 'documents'}
-        documentsHref={buildKFactoryViewerHref(scope)}
-        executionHref={buildKFactoryViewerHref({ ...scope, tab: 'execution' })}
+        documentsHref={buildKFactoryViewerHref(scope, {}, basePath)}
+        executionHref={buildKFactoryViewerHref({ ...scope, tab: 'execution' }, {}, basePath)}
       >
         {query.tab === 'execution' ? (
-          <Execution data={data} units={units} query={query} />
+          <Execution data={data} units={units} query={query} basePath={basePath} />
         ) : (
-          <FileBrowser documents={data.documents} selection={data.document} query={query} />
+          <FileBrowser
+            documents={data.documents}
+            selection={data.document}
+            query={query}
+            basePath={basePath}
+          />
         )}
         {milestone ? (
           <Disclosure title="Milestone plan and exit criteria">
@@ -1639,7 +1697,7 @@ export function TaskSection({
             title="Task details and prompt history"
             open={!!query.revision || data.promptRevision.kind === 'stale'}
           >
-            <TaskRecord task={data} query={query} />
+            <TaskRecord task={data} query={query} basePath={basePath} />
           </Disclosure>
         )}
       </ViewerTabs>

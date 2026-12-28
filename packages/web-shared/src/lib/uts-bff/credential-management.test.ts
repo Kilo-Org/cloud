@@ -557,6 +557,41 @@ it('creates an org sandbox PAT for an admitted effective member with an org-boun
   }
 });
 
+it('canonicalizes an uppercase organization before checking membership, minting, and validating', async () => {
+  process.env.SANDBOX_V1_ENABLED_IDS = ORG;
+  try {
+    mockOrgMembership.mockResolvedValue([{ organizationId: ORG }]);
+    const minted = await accountBearer(PAT_SCOPE, ORG);
+    mockMint.mockResolvedValue({ kind: 'ok', value: minted });
+    jest
+      .mocked(fetch)
+      .mockResolvedValueOnce(
+        Response.json(
+          { ...summary, audience: 'cloud-agent-next', scope: SANDBOX_USE, org: ORG, token: PAT },
+          { status: 201 }
+        )
+      );
+    const created = await manage(
+      request('POST', { name: 'Sandbox', scope: SANDBOX_USE, org: ORG.toUpperCase() }),
+      pat,
+      create
+    );
+    expect(created.status).toBe(201);
+    expect(await created.json()).toEqual({ token: PAT });
+    expect(mockOrgMembership).toHaveBeenCalledWith(SUBJECT, ORG);
+    expect(mockMint).toHaveBeenCalledWith(HANDLE, { scope: PAT_SCOPE, org: ORG });
+    expect(fetch).toHaveBeenCalledWith(
+      `${UTS}/account/pats`,
+      expect.objectContaining({
+        headers: expect.objectContaining({ authorization: `Bearer ${minted}` }),
+        body: JSON.stringify({ name: 'Sandbox', org: ORG, scope: SANDBOX_USE }),
+      })
+    );
+  } finally {
+    delete process.env.SANDBOX_V1_ENABLED_IDS;
+  }
+});
+
 it('rejects nonmembers and unlisted organizations before minting', async () => {
   process.env.SANDBOX_V1_ENABLED_IDS = ORG;
   try {

@@ -1,10 +1,12 @@
 import {
+  BOT_RUNTIME_PURPOSES,
   SecurityPrincipalRequestSchema,
   UTS_GIT_FORGE_PURPOSE,
   UTS_GIT_FORGE_WORKLOAD,
   type UtsEnvironment,
   type WorkGrantExchangeRule,
   WorkGrantLinkSchema,
+  orgMemberRoleAllowsScope,
   utsScopeEntry,
   webhookBotUserId,
 } from '@kilocode/uts-contracts';
@@ -138,6 +140,27 @@ const grantRow = alias(workflowGrants, 'grant_row');
 const webhookBot = (orgId: string) => webhookBotUserId(orgId.toLowerCase());
 
 /**
+ * Whether an organization role may act for a work source: the scope registry's `org_member` role
+ * list (when `targetScope` is given), owner/admin for every principal, billing_manager for the
+ * Security actor, and any member role for an exchanging session.
+ */
+export function workSourceRoleAllowed(
+  role: string | null,
+  principal: string,
+  targetScope: string | null,
+  exchanging: boolean
+): boolean {
+  if (targetScope !== null) {
+    const entry = utsScopeEntry(targetScope);
+    if (entry?.subjects.kind === 'org_member' && !orgMemberRoleAllowsScope(entry, role))
+      return false;
+  }
+  if (role === 'owner' || role === 'admin') return true;
+  if (principal === 'security_actor' && role === 'billing_manager') return true;
+  return exchanging && principal === 'session';
+}
+
+/**
  * Whether the hoisted authority admits the grant's organization: an active membership with a role
  * the source's principal may act on, and, where the organization requires SSO, the source's stored
  * proof naming its live authority.
@@ -179,19 +202,13 @@ function authorityAdmits(
     );
   }
   if (!orgAuthorityIsMember(authority.answer)) return false;
-  const role = orgAuthorityRole(authority.answer);
-  const requirement = utsScopeEntry(rule.targetScope)?.subjects;
   if (
-    requirement?.kind === 'org_member' &&
-    requirement.roles !== 'any' &&
-    (role === null || !requirement.roles.some(allowed => allowed === role))
-  )
-    return false;
-  if (
-    role !== 'owner' &&
-    role !== 'admin' &&
-    !(current.principal === 'security_actor' && role === 'billing_manager') &&
-    !(exchanging && current.principal === 'session')
+    !workSourceRoleAllowed(
+      orgAuthorityRole(authority.answer),
+      current.principal,
+      rule.targetScope,
+      exchanging
+    )
   )
     return false;
   return selectedOrgAuthorityIsCurrent(authority.answer, proof);
@@ -575,13 +592,14 @@ export function workSources(
             (orgId !== null && (principal === 'security_actor' || source === 'root'))
           ) {
             if (orgId === null) return { outcome: 'org_denied' };
-            const role = orgAuthorityRole(authority);
-            const allowed = role === 'owner' || role === 'admin';
+            const roleRequired =
+              principal === 'webhook_bot' ||
+              principal === 'security_actor' ||
+              (source === 'root' && principal === 'session');
             if (
               !orgAuthorityIsMember(authority) ||
-              (principal === 'security_actor' && !allowed && role !== 'billing_manager') ||
-              ((principal === 'webhook_bot' || (source === 'root' && principal === 'session')) &&
-                !allowed)
+              (roleRequired &&
+                !workSourceRoleAllowed(orgAuthorityRole(authority), principal, null, false))
             ) {
               return { outcome: 'org_denied' };
             }
@@ -1061,7 +1079,7 @@ export function workSources(
                         eq(s.kind, 'installation'),
                         eq(g.requestingWorkload, 'web'),
                         isNull(s.parentGrantId),
-                        inArray(g.purpose, ['slack-bot', 'github-bot', 'discord-bot'])
+                        inArray(g.purpose, BOT_RUNTIME_PURPOSES)
                       )
                     : undefined
                 )

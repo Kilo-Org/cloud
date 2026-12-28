@@ -9,9 +9,9 @@ import { AUTHORITY_CALL_DEADLINE_MS } from './ports';
 const MAX_CACHE_ENTRIES = 1024;
 
 /**
- * How long an in-flight read may run before a waiting request stops polling it: covers both
- * `WORKER_ATTEMPT_TIMEOUT_MS` (10 s) for cold STS token minting and `postWeb`'s 8 s HTTP timeout
- * so a slow-but-healthy cold call does not trigger false `retry` answers or duplicate Web reads.
+ * How long an in-flight read may run before a waiting request stops polling it: covers both the
+ * STS attempt timeout for cold token minting and `postWeb`'s HTTP timeout so a slow-but-healthy
+ * cold call does not trigger false `retry` answers or duplicate Web reads.
  */
 const INFLIGHT_TTL_MS = AUTHORITY_CALL_DEADLINE_MS;
 /** Initial backoff between polls of an in-flight slot by a coalesced waiter. */

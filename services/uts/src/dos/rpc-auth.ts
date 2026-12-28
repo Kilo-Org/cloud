@@ -1,5 +1,9 @@
 import { timingSafeEqual } from 'node:crypto';
-import { utsRpcAuthBucket } from '@kilocode/uts-contracts';
+import {
+  UTS_RPC_AUTH_BUCKET_OFFSETS,
+  UTS_RPC_AUTH_V2_PROOF_REGEX,
+  utsRpcAuthBucket,
+} from '@kilocode/uts-contracts';
 import type { SecretsExecutionContext } from '@kilocode/secrets-client';
 import { z } from 'zod';
 import type { UtsConfig } from '../env';
@@ -74,11 +78,9 @@ export function doRpcAuthParam(mint: DoRpcMintResult): string {
   return mint.status === 'token' ? mint.token : 'unavailable';
 }
 
-const BUCKET_OFFSETS = [0, -1, 1] as const;
-
 type HmacHash = 'SHA-256' | 'SHA-384';
 
-const AuthTokenSchema = z.string().regex(/^v2\.[A-Za-z0-9_-]{64}$/);
+const AuthTokenSchema = z.string().regex(UTS_RPC_AUTH_V2_PROOF_REGEX);
 
 /** The key as the bundle holds it: 32 to 512 characters after trimming; its UTF-8 bytes are the HMAC key. */
 const HmacKeySchema = z.string().min(32).max(512);
@@ -413,7 +415,7 @@ async function matchesAny(
   bucket: number
 ): Promise<boolean> {
   for (const secret of candidates) {
-    for (const offset of BUCKET_OFFSETS) {
+    for (const offset of UTS_RPC_AUTH_BUCKET_OFFSETS) {
       const expected = await sign(secret, target, bucket + offset);
       if (timingSafeEqual(presentedBytes, expected)) return true;
     }

@@ -22,6 +22,24 @@ export type KFactoryIdempotentPreflightResult<T> =
   | { status: 'replayed'; response: T }
   | { status: 'conflict' };
 
+function parseKFactoryIdempotencyActor(ownerId: string, actorValue?: string) {
+  if (actorValue === undefined) {
+    if (ownerId.startsWith('org:')) {
+      throw new Error('KFactory organization writes require an actor user id');
+    }
+    return ownerId;
+  }
+  if (typeof actorValue !== 'string' || actorValue.length === 0) {
+    throw new Error('KFactory idempotency actor is invalid');
+  }
+  return actorValue;
+}
+
+export function kfactoryStoredIdempotencyScope(scope: string, actorId: string): string {
+  const actorSuffix = createHash('sha256').update(actorId).digest('hex').slice(0, 32);
+  return `${scope}:${actorSuffix}`;
+}
+
 function parseKFactoryIdempotentIdentity(keyValue: string, scopeValue: string) {
   const key = kfactoryIdempotencyKeySchema.safeParse(keyValue);
   if (!key.success) throw new Error('KFactory idempotency key is invalid');
@@ -53,12 +71,15 @@ export function hashKFactoryRequest(payload: unknown): string {
 export async function checkKFactoryIdempotentWrite<T>(input: {
   db: KFactoryDatabase;
   ownerId: string;
+  actorId?: string;
   scope: string;
   key: string;
   request: unknown;
   storedResponseSchema: z.ZodType<T>;
 }): Promise<KFactoryIdempotentPreflightResult<T>> {
   const { key, scope } = parseKFactoryIdempotentIdentity(input.key, input.scope);
+  const actorId = parseKFactoryIdempotencyActor(input.ownerId, input.actorId);
+  const storedScope = kfactoryStoredIdempotencyScope(scope, actorId);
   const requestHash = hashKFactoryRequest(input.request);
   const [existing] = await input.db
     .select({
@@ -69,7 +90,8 @@ export async function checkKFactoryIdempotentWrite<T>(input: {
     .where(
       and(
         eq(idempotencyRecords.ownerId, input.ownerId),
-        eq(idempotencyRecords.scope, scope),
+        eq(idempotencyRecords.actorId, actorId),
+        eq(idempotencyRecords.scope, storedScope),
         eq(idempotencyRecords.key, key)
       )
     )
@@ -82,6 +104,7 @@ export async function checkKFactoryIdempotentWrite<T>(input: {
 export async function runKFactoryIdempotentWrite<T>(input: {
   db: KFactoryDatabase;
   ownerId: string;
+  actorId?: string;
   scope: string;
   key: string;
   request: unknown;
@@ -90,10 +113,13 @@ export async function runKFactoryIdempotentWrite<T>(input: {
   write: (tx: KFactoryTransaction) => Promise<T>;
 }): Promise<KFactoryIdempotentWriteResult<T>> {
   const { key, scope } = parseKFactoryIdempotentIdentity(input.key, input.scope);
+  const actorId = parseKFactoryIdempotencyActor(input.ownerId, input.actorId);
+  const storedScope = kfactoryStoredIdempotencyScope(scope, actorId);
   const requestHash = hashKFactoryRequest(input.request);
   const recordKey = {
     ownerId: input.ownerId,
-    scope,
+    actorId,
+    scope: storedScope,
     key,
   };
 
@@ -112,6 +138,7 @@ export async function runKFactoryIdempotentWrite<T>(input: {
         .where(
           and(
             eq(idempotencyRecords.ownerId, recordKey.ownerId),
+            eq(idempotencyRecords.actorId, recordKey.actorId),
             eq(idempotencyRecords.scope, recordKey.scope),
             eq(idempotencyRecords.key, recordKey.key)
           )
@@ -130,6 +157,7 @@ export async function runKFactoryIdempotentWrite<T>(input: {
       .where(
         and(
           eq(idempotencyRecords.ownerId, recordKey.ownerId),
+          eq(idempotencyRecords.actorId, recordKey.actorId),
           eq(idempotencyRecords.scope, recordKey.scope),
           eq(idempotencyRecords.key, recordKey.key)
         )

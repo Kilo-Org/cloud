@@ -50,12 +50,14 @@ type Statement = {
 };
 type SelectResult = { match: RegExp; rows: Record<string, unknown>[] };
 type UpdateResult = { rows?: unknown[]; rowCount?: number };
+type DeleteResult = { rows?: unknown[]; rowCount?: number };
 
 const state = {
   statements: [] as Statement[],
   selects: [] as SelectResult[],
   executeSelects: [] as SelectResult[],
   updates: new Map<string, UpdateResult>(),
+  deletes: new Map<string, DeleteResult>(),
   audits: [] as AuditWrite[],
 };
 
@@ -75,6 +77,7 @@ beforeEach(() => {
   state.selects.length = 0;
   state.executeSelects.length = 0;
   state.updates.clear();
+  state.deletes.clear();
   state.audits.length = 0;
   for (const mock of Object.values(mocks)) mock.mockReset();
   mocks.revokeFirstPartyGrants.mockResolvedValue([]);
@@ -189,9 +192,12 @@ function fakeTx() {
   const remove = (table: unknown) => {
     const name = String(getTableName(table as never));
     let where = '';
+    let compiledParams: unknown[] = [];
     const builder = {
       where(condition: SQL) {
-        where = dialect.sqlToQuery(condition).sql;
+        const compiled = dialect.sqlToQuery(condition);
+        where = compiled.sql;
+        compiledParams = compiled.params;
         return builder;
       },
       returning() {
@@ -201,8 +207,13 @@ function fakeTx() {
         onFulfilled?: (value: unknown) => Result,
         onRejected?: (reason: unknown) => unknown
       ) {
-        state.statements.push({ kind: 'delete', table: name, text: where });
-        return Promise.resolve({ rowCount: 0 }).then(onFulfilled, onRejected);
+        state.statements.push({ kind: 'delete', table: name, text: where, params: compiledParams });
+        const configured = state.deletes.get(name);
+        const value =
+          configured?.rows !== undefined
+            ? configured.rows
+            : { rowCount: configured?.rowCount ?? 0 };
+        return Promise.resolve(value).then(onFulfilled, onRejected);
       },
     };
     return builder;
@@ -293,6 +304,21 @@ describe('backchannel logout session revocation', () => {
     );
     expect(firstAudit).toBeGreaterThan(-1);
     expect(authorizationDelete).toBeGreaterThan(firstAudit);
+    expect(
+      state.statements.find(
+        statement => statement.kind === 'update' && statement.table === 'device_codes'
+      )?.setColumns
+    ).toEqual([
+      'status',
+      'deniedAt',
+      'approvedAt',
+      'gatePassId',
+      'authTime',
+      'amr',
+      'selectedSsoConnection',
+      'selectedSsoOrganization',
+      'selectedSsoActivation',
+    ]);
   });
 
   it('keeps SQL statements constant as revoked grant rows grow', async () => {
@@ -365,6 +391,7 @@ describe('backchannel logout session revocation', () => {
     );
     state.updates.set('browser_sessions', { rows: [] });
     state.updates.set('session_ingest_runtime_parents', { rows: [{ id: 'parent-1' }] });
+    state.deletes.set('runtime_delegations', { rows: [{ id: 'delegation-1' }] });
     state.updates.set('sandbox_grants', { rows: [] });
     state.executeSelects.push({
       match: /AS cutoff/,
@@ -390,11 +417,31 @@ describe('backchannel logout session revocation', () => {
           statement.kind === 'update' && statement.table === 'session_ingest_runtime_parents'
       )?.setColumns
     ).toEqual(['endedAt']);
+    expect(
+      state.statements.some(
+        statement => statement.kind === 'delete' && statement.table === 'runtime_delegations'
+      )
+    ).toBe(true);
     const runtimeLeaseFeed = state.statements.find(
       statement => statement.kind === 'execute' && statement.text.includes('runtime_lease')
     );
     expect(runtimeLeaseFeed).toBeDefined();
     expect(JSON.stringify(runtimeLeaseFeed?.params)).toContain('parent-1');
+    expect(JSON.stringify(runtimeLeaseFeed?.params)).toContain('delegation-1');
+    const deniedDeviceCodes = state.statements.find(
+      statement => statement.kind === 'update' && statement.table === 'device_codes'
+    );
+    expect(deniedDeviceCodes?.setColumns).toEqual([
+      'status',
+      'deniedAt',
+      'approvedAt',
+      'gatePassId',
+      'authTime',
+      'amr',
+      'selectedSsoConnection',
+      'selectedSsoOrganization',
+      'selectedSsoActivation',
+    ]);
     expect(
       state.statements.find(
         statement => statement.kind === 'update' && statement.table === 'sandbox_grants'

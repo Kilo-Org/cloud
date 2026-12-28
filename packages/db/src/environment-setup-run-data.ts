@@ -188,6 +188,7 @@ const verificationSchema = z.object({
   egressAllowlist: z.array(z.string()).nullable().optional(),
   checks: z.array(checkSchema),
   results: z.array(z.object({ name: z.string(), passed: z.boolean(), evidence: z.string() })),
+  resultsAttested: z.boolean().optional(),
   recordedAt: z.string(),
 });
 

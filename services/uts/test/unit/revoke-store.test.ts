@@ -2,7 +2,11 @@ import { UTS_SUBJECT_OPERATIONS } from '@kilocode/uts-contracts';
 import { getTableName, sql, type SQL } from 'drizzle-orm';
 import { PgDialect } from 'drizzle-orm/pg-core';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import { writeAuditEvent, writeAuditEvents } from '../../src/audit/write';
+import {
+  writeAuditEvent,
+  writeAuditEventWithNotice,
+  writeAuditEvents,
+} from '../../src/audit/write';
 import type { UtsDb } from '../../src/db/client';
 import type * as RevocationStoreModule from '../../src/revocation/store';
 import type * as AuthorityLocksModule from '../../src/subjects/authority-locks';
@@ -316,6 +320,56 @@ describe('writeAuditEvent', () => {
       id: eventId,
       data: { outcomeDetail: 'detail', attributes: { patId: 'pat-1' } },
     });
+  });
+});
+
+describe('writeAuditEventWithNotice', () => {
+  it('builds the envelope with auditInsertRow inside the audit+notice CTE', async () => {
+    const eventId = await writeAuditEventWithNotice(
+      tx,
+      input({
+        outcomeDetail: 'detail',
+        actor: { kind: 'system', id: 'uts' },
+        attributes: { keep: 'value', dropNull: null, dropUndefined: undefined },
+      }),
+      { accountId: 'notice-account', kind: 'test_notice', details: { patId: 'pat-1' } }
+    );
+
+    expect(state.queries).toHaveLength(1);
+    const [insert] = state.queries;
+    expect(insert.text).toContain('WITH audit_event AS');
+    expect(insert.text).toContain('INSERT INTO "uts"."audit_events"');
+    expect(insert.text).toContain('INSERT INTO "uts"."notices"');
+    expect(insert.text).toContain('::uts.notice_kind');
+    expect(insert.text).not.toContain('jsonb_set(');
+    expect(insert.text).not.toContain('jsonb_strip_nulls');
+    expect(insert.text).not.toContain('jsonb_build_object');
+    expect(insert.text).not.toContain('to_char(');
+
+    const envelope = jsonParams(insert).find(object => object.specversion === '1.0');
+    expect(envelope).toMatchObject({
+      specversion: '1.0',
+      id: eventId,
+      source: 'kilo:uts:development',
+      type: 'ai.kilo.uts.test.event',
+      time: expect.stringMatching(/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/),
+      datacontenttype: 'application/json',
+      data: {
+        classUid: 6003,
+        activityId: 7,
+        outcome: 'success',
+        actor: { kind: 'system', id: 'uts' },
+        outcomeDetail: 'detail',
+        attributes: { keep: 'value' },
+      },
+    });
+    expect(JSON.stringify(envelope)).not.toContain('dropNull');
+    expect(JSON.stringify(envelope)).not.toContain('dropUndefined');
+
+    expect(insert.params).toContain(eventId);
+    expect(insert.params).toContain('notice-account');
+    expect(insert.params).toContain('test_notice');
+    expect(jsonParams(insert)).toContainEqual({ patId: 'pat-1' });
   });
 });
 

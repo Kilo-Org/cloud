@@ -99,6 +99,7 @@ export async function POST(
   try {
     const result = await recordKFactoryArtifactConsumptionForOwner(
       admission.ownerId,
+      admission.actorUserId,
       taskId.data,
       publicationId.data,
       idempotencyKey.data,

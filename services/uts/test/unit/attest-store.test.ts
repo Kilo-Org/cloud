@@ -449,6 +449,53 @@ describe('identityStoreAttestations', () => {
     await expect(identityStoreAttestations(store).claim(claimInput())).rejects.toBe(error);
     expect(calls).toEqual(['transaction', 'statement']);
   });
+
+  function exemptStore(row: unknown) {
+    const statements: { text: string; values: unknown[] }[] = [];
+    const store = {
+      maybeOne: async (
+        statement: { text: string; values: unknown[] },
+        schema: { parse(value: unknown): unknown }
+      ) => {
+        statements.push({ text: statement.text, values: [...statement.values] });
+        return row === null ? null : schema.parse(row);
+      },
+    } as unknown as IdentityStore;
+    return { statements, store };
+  }
+
+  it('passes a plain Uint8Array codeHash to the exempt query as a Buffer of its bytes', async () => {
+    const { statements, store } = exemptStore({ outcome: 'exempt' });
+    const codeHash = new Uint8Array([1, 2, 3]);
+    await identityStoreAttestations(store).exempt({ environment: 'development', codeHash });
+    expect(statements).toHaveLength(1);
+    expect(statements[0].text).toBe('SELECT * FROM uts.exempt_code_attestation($1, $2)');
+    expect(statements[0].values[0]).toBe('development');
+    expect(Buffer.isBuffer(statements[0].values[1])).toBe(true);
+    expect(statements[0].values[1]).toEqual(Buffer.from([1, 2, 3]));
+  });
+
+  it('preserves the byteOffset and byteLength of a subarray codeHash view in the exempt query', async () => {
+    const { statements, store } = exemptStore({ outcome: 'exempt' });
+    const backing = new Uint8Array([9, 1, 2, 3, 8]);
+    const codeHash = backing.subarray(1, 4);
+    expect(codeHash.byteOffset).toBe(1);
+    await identityStoreAttestations(store).exempt({ environment: 'development', codeHash });
+    expect(statements).toHaveLength(1);
+    expect(Buffer.isBuffer(statements[0].values[1])).toBe(true);
+    expect(statements[0].values[1]).toEqual(Buffer.from([1, 2, 3]));
+  });
+
+  it('rejects when the exempt query returns no row', async () => {
+    const { statements, store } = exemptStore(null);
+    await expect(
+      identityStoreAttestations(store).exempt({
+        environment: 'development',
+        codeHash: new Uint8Array([1, 2, 3]),
+      })
+    ).rejects.toThrow('uts.exempt_code_attestation returned no row');
+    expect(statements).toHaveLength(1);
+  });
 });
 
 describe('claimPlayAttestation', () => {

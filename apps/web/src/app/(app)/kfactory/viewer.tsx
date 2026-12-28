@@ -9,7 +9,12 @@ import type { KFactoryViewerData } from './viewer-data';
 import { TaskSection } from './viewer-task';
 import { TaskNavigation } from './viewer-tabs';
 import { Notice, ViewerLink } from './viewer-ui';
-import { refreshHref, taskHref, type KFactoryViewerQuery } from './viewer-query';
+import {
+  KFACTORY_VIEWER_BASE_PATH,
+  refreshHref,
+  taskHref,
+  type KFactoryViewerQuery,
+} from './viewer-query';
 
 type ReadyData = Extract<KFactoryViewerData, { status: 'ready' }>;
 
@@ -20,10 +25,12 @@ function TaskTree({
   data,
   query,
   profiles,
+  basePath,
 }: {
   data: ReadyData;
   query: KFactoryViewerQuery;
   profiles: boolean;
+  basePath: string;
 }) {
   return (
     <nav
@@ -48,7 +55,7 @@ function TaskTree({
             const link = (
               <a
                 className={cn(treeLink, 'flex-1')}
-                href={taskHref(query, item.id)}
+                href={taskHref(query, item.id, undefined, basePath)}
                 aria-current={active && !query.milestone ? 'page' : undefined}
                 title={item.id}
               >
@@ -79,7 +86,7 @@ function TaskTree({
                         <li key={id}>
                           <a
                             className={treeLink}
-                            href={taskHref(query, item.id, id)}
+                            href={taskHref(query, item.id, id, basePath)}
                             aria-current={active && query.milestone === id ? 'page' : undefined}
                             title={id}
                           >
@@ -98,7 +105,7 @@ function TaskTree({
         <div className="mt-1 border-t pt-2">
           <Link
             prefetch={false}
-            href="/kfactory?section=profiles"
+            href={`${basePath}?section=profiles`}
             className={treeLink}
             aria-current={profiles ? 'page' : undefined}
           >
@@ -114,9 +121,11 @@ function TaskTree({
 export function KFactoryViewer({
   data,
   query: requested,
+  basePath = KFACTORY_VIEWER_BASE_PATH,
 }: {
   data: KFactoryViewerData;
   query: KFactoryViewerQuery;
+  basePath?: string;
 }) {
   const query =
     data.status === 'ready' && data.task.kind === 'ready'
@@ -125,7 +134,10 @@ export function KFactoryViewer({
   const profiles =
     query.section === 'profiles' || (data.status === 'ready' && data.configuration.kind !== 'none');
   const refresh = (
-    <a href={refreshHref(query)} className={buttonVariants({ variant: 'outline', size: 'sm' })}>
+    <a
+      href={refreshHref(query, basePath)}
+      className={buttonVariants({ variant: 'outline', size: 'sm' })}
+    >
       <RefreshCw size={14} aria-hidden />
       Refresh
     </a>
@@ -142,7 +154,7 @@ export function KFactoryViewer({
         </div>
       ) : (
         <div className="grid min-w-0 overflow-clip rounded-xl border md:min-h-[calc(100dvh-8rem)] md:grid-cols-[minmax(13rem,23%)_minmax(0,1fr)]">
-          <TaskTree data={data} query={query} profiles={profiles} />
+          <TaskTree data={data} query={query} profiles={profiles} basePath={basePath} />
           <div className="min-w-0 space-y-4 p-4 md:p-6">
             {profiles || data.task.kind !== 'ready' ? (
               <div className="flex justify-end">{refresh}</div>
@@ -153,15 +165,16 @@ export function KFactoryViewer({
                 tasks={data.tasks}
                 configuration={data.configuration}
                 query={query}
+                basePath={basePath}
               />
             ) : null}
             {data.task.kind === 'stale' ? (
               <Notice>
                 The selected plan is not available.{' '}
-                <ViewerLink href="/kfactory">Clear plan selection</ViewerLink>
+                <ViewerLink href={basePath}>Clear plan selection</ViewerLink>
               </Notice>
             ) : !profiles && data.task.kind === 'ready' ? (
-              <TaskSection task={data.task} query={query} refresh={refresh} />
+              <TaskSection task={data.task} query={query} refresh={refresh} basePath={basePath} />
             ) : !profiles ? (
               <Notice tone="empty">
                 {data.tasks.length

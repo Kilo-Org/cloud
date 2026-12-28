@@ -1,6 +1,5 @@
-import { getUserFromAuth } from '@kilocode/web-shared/lib/user/server';
 import { z } from 'zod';
-import { getKFactoryBrowserAccess } from '@/lib/kfactory/browser-access';
+import { admitKFactoryApiRequest } from '@/lib/kfactory/api-access';
 import { downloadKFactoryInstruction } from '@/lib/kfactory/runtime';
 
 const VersionId = z.uuid();
@@ -14,27 +13,14 @@ export async function GET(
   request: Request,
   { params }: { params: Promise<{ versionId: string }> }
 ): Promise<Response> {
-  const auth = await getUserFromAuth({
-    adminOnly: false,
-    requestHeaders: request.headers,
-    requestPathname: new URL(request.url).pathname,
-    requestMethod: request.method,
-  });
-  if (auth.authFailedResponse) {
-    auth.authFailedResponse.headers.set('Cache-Control', noStore['Cache-Control']);
-    return auth.authFailedResponse;
-  }
-
-  const access = await getKFactoryBrowserAccess(auth.user.id, auth.credential);
-  if (access !== 'allowed') {
-    return new Response(null, { status: access === 'denied' ? 404 : 503, headers: noStore });
-  }
+  const admission = await admitKFactoryApiRequest(request, { browserOnly: true });
+  if (!admission.allowed) return admission.response;
 
   const version = VersionId.safeParse((await params).versionId);
   if (!version.success) return new Response(null, { status: 404, headers: noStore });
 
   try {
-    const stream = await downloadKFactoryInstruction(auth.user.id, version.data);
+    const stream = await downloadKFactoryInstruction(admission.ownerId, version.data);
     if (!stream) return new Response(null, { status: 404, headers: noStore });
     return new Response(stream, {
       headers: {

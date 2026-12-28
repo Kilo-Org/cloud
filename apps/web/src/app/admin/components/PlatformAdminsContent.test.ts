@@ -40,6 +40,12 @@ const mockRoster = {
   isLoading: false,
   error: null,
 };
+const mockKFactoryCandidates = {
+  data: [] as Array<Record<string, unknown>>,
+  isFetching: false,
+  isError: false,
+  error: null,
+};
 const mockMutate = jest.fn();
 const mockInvalidateQueries = jest.fn();
 const mockCancelQueries = jest.fn();
@@ -51,7 +57,9 @@ jest.mock('@tanstack/react-query', () => ({
   useQuery: (options: { kind?: string }) =>
     options.kind === 'roster'
       ? mockRoster
-      : { data: [], isFetching: false, isError: false, error: null },
+      : options.kind === 'kfactory-candidates'
+        ? mockKFactoryCandidates
+        : { data: [], isFetching: false, isError: false, error: null },
   useQueryClient: () => ({
     invalidateQueries: mockInvalidateQueries,
     cancelQueries: mockCancelQueries,
@@ -74,7 +82,12 @@ jest.mock('@/lib/trpc/utils', () => ({
           queryOptions: () => ({ kind: 'candidates' }),
           queryKey: () => ['candidates'],
         },
+        searchKFactoryCandidates: {
+          queryOptions: () => ({ kind: 'kfactory-candidates' }),
+          queryKey: () => ['kfactory-candidates'],
+        },
         setPlatformAdminAccess: { mutationOptions: (options: unknown) => options },
+        setKFactoryAccess: { mutationOptions: (options: unknown) => options },
         setAdminPermissions: { mutationOptions: (options: unknown) => options },
       },
       getPermissions: { queryKey: () => ['permissions'] },
@@ -107,7 +120,22 @@ jest.mock('./UserAvatarLink', () => {
   };
 });
 
-jest.mock('./UserSearchInput', () => ({ UserSearchInput: () => null }));
+jest.mock('./UserSearchInput', () => {
+  const ReactActual = jest.requireActual('react') as typeof React;
+  return {
+    UserSearchInput: ({ id, onChange }: { id?: string; onChange?: (value: string) => void }) =>
+      ReactActual.createElement(
+        'button',
+        {
+          type: 'button',
+          id,
+          'data-search-input': id,
+          onClick: () => onChange?.('person'),
+        },
+        `Search ${id}`
+      ),
+  };
+});
 
 jest.mock('@/components/ui/dialog', () => {
   const ReactActual = jest.requireActual('react') as typeof React;
@@ -306,6 +334,61 @@ describe('PlatformAdminsContent permission dialog', () => {
       userId: 'admin-plain',
       permissions: { canViewSessions: true },
     });
+  });
+
+  it('searches any user and grants KFactory access without promoting them', () => {
+    const candidate = {
+      id: 'candidate-1',
+      google_user_email: 'person@example.com',
+      google_user_name: 'Person',
+      google_user_image_url: '',
+      hosted_domain: null,
+      blocked_reason: null,
+      is_admin: false,
+      is_super_admin: false,
+      can_view_sessions: false,
+      can_manage_credits: false,
+      can_export_api_request_logs: false,
+      can_use_internal_read_proxy: false,
+      can_access_factory: false,
+    };
+    mockKFactoryCandidates.data = [candidate];
+    const searchTrigger = container.querySelector(
+      '[data-search-input="kfactory-candidate-search"]'
+    ) as HTMLButtonElement;
+    act(() => searchTrigger.click());
+
+    const grantButton = Array.from(container.querySelectorAll('button')).find(
+      button => button.textContent?.trim() === 'Grant KFactory access'
+    );
+    expect(grantButton).toBeDefined();
+    act(() => grantButton?.click());
+    const confirmButton = Array.from(container.querySelectorAll('button'))
+      .filter(button => button.textContent?.trim() === 'Grant KFactory access')
+      .at(-1);
+    act(() => confirmButton?.click());
+
+    expect(mockMutate).toHaveBeenCalledWith({
+      userId: 'candidate-1',
+      canAccessFactory: true,
+    });
+    mockInvalidateQueries.mockClear();
+    mockCancelQueries.mockClear();
+    act(() => {
+      mockMutationOptions
+        .at(-1)
+        ?.onSuccess?.(
+          { changed: true, user: candidate },
+          { userId: 'candidate-1', canAccessFactory: true }
+        );
+    });
+    expect(mockInvalidateQueries).toHaveBeenCalledWith({
+      queryKey: ['kfactory', 'uiAccess'],
+    });
+    expect(mockInvalidateQueries).toHaveBeenCalledWith({
+      queryKey: ['kfactory-candidates'],
+    });
+    mockKFactoryCandidates.data = [];
   });
 
   it('invalidates cached KFactory access after a permission mutation succeeds', () => {

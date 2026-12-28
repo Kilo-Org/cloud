@@ -166,6 +166,30 @@ export async function liveHandleAuthorityTarget(db: UtsDb, handleHash: Uint8Arra
   return row ?? null;
 }
 
+/** Precedence of session-target tables: browser sessions win over refresh grants. */
+export const SESSION_TARGET_PRIORITY = { browserSession: 0, refreshGrant: 1 } as const;
+
+/** Resolves an account session id to its original WorkOS connection and organization. */
+function accountSessionTargetSql(input: { accountId: string; grantId: string }) {
+  return sql`
+    select ${browserSessions.ssoConnectionId} as connection,
+      ${browserSessions.ssoOrganizationId} as organization,
+      ${sql.raw(String(SESSION_TARGET_PRIORITY.browserSession))} as priority
+    from ${browserSessions}
+    where ${browserSessions.id} = ${input.grantId}
+      and ${browserSessions.accountId} = ${input.accountId}
+    union all
+    select ${refreshGrants.selectedSsoConnection} as connection,
+      ${refreshGrants.selectedSsoOrganization} as organization,
+      ${sql.raw(String(SESSION_TARGET_PRIORITY.refreshGrant))} as priority
+    from ${refreshGrants}
+    where ${refreshGrants.id} = ${input.grantId}
+      and ${refreshGrants.accountId} = ${input.accountId}
+    order by priority asc
+    limit 1
+  `;
+}
+
 /**
  * The original WorkOS connection an account session (a refresh grant or a browser session)
  * carries, before its transaction: the live connection authority is resolved from this, so
@@ -179,23 +203,7 @@ export async function accountSessionTarget(
     connection: string | null;
     organization: string | null;
   }>(sql`
-    select connection, organization from (
-      select ${browserSessions.ssoConnectionId} as connection,
-        ${browserSessions.ssoOrganizationId} as organization,
-        0 as priority
-      from ${browserSessions}
-      where ${browserSessions.id} = ${input.grantId}
-        and ${browserSessions.accountId} = ${input.accountId}
-      union all
-      select ${refreshGrants.selectedSsoConnection} as connection,
-        ${refreshGrants.selectedSsoOrganization} as organization,
-        1 as priority
-      from ${refreshGrants}
-      where ${refreshGrants.id} = ${input.grantId}
-        and ${refreshGrants.accountId} = ${input.accountId}
-    ) as targets
-    order by priority asc
-    limit 1
+    select connection, organization from (${accountSessionTargetSql(input)}) as targets
   `);
   const [row] = rows;
   return row === undefined
@@ -220,23 +228,7 @@ export async function accountPersonalTarget(
     primaryEmail: string | null;
   }>(sql`
     select targets.connection, targets.organization, a.primary_email as "primaryEmail"
-    from (
-      select ${browserSessions.ssoConnectionId} as connection,
-        ${browserSessions.ssoOrganizationId} as organization,
-        0 as priority
-      from ${browserSessions}
-      where ${browserSessions.id} = ${input.grantId}
-        and ${browserSessions.accountId} = ${input.accountId}
-      union all
-      select ${refreshGrants.selectedSsoConnection} as connection,
-        ${refreshGrants.selectedSsoOrganization} as organization,
-        1 as priority
-      from ${refreshGrants}
-      where ${refreshGrants.id} = ${input.grantId}
-        and ${refreshGrants.accountId} = ${input.accountId}
-      order by priority asc
-      limit 1
-    ) as targets
+    from (${accountSessionTargetSql(input)}) as targets
     inner join ${accounts} as a on a.id = ${input.accountId}
   `);
   const [row] = rows;

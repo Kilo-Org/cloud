@@ -25,6 +25,7 @@ import { isConcreteModelId } from './virtual-auto-model';
 import {
   DEFAULT_BENCHMARK_ORG_ID,
   DEFAULT_BENCHMARK_USER_ID,
+  INTERNAL_BOT_USER_ID_PATTERN,
   INTERNAL_BOT_USER_ID_PREFIX,
 } from '../../uts-contracts/src/bot-identities';
 
@@ -233,7 +234,7 @@ export class BenchmarkIdentityError extends Error {
 
 export function resolveBenchmarkIdentity(config: BenchmarkIdentityOverrides): BenchmarkIdentity {
   const benchmarkUserId = config.benchmarkUserId ?? DEFAULT_BENCHMARK_USER_ID;
-  if (!benchmarkUserId.startsWith(INTERNAL_BOT_USER_ID_PREFIX)) {
+  if (!INTERNAL_BOT_USER_ID_PATTERN.test(benchmarkUserId)) {
     throw new BenchmarkIdentityError(
       `benchmarkUserId override "${benchmarkUserId}" is not an internal bot user; ` +
         `use a ${INTERNAL_BOT_USER_ID_PREFIX}* user or clear the override`

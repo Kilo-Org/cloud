@@ -23,6 +23,8 @@ import {
   mailboxHolderPredicate,
   passkeyRef,
   pendingMailboxMovePredicate,
+  workosAnswerOf,
+  workosConnectionQualifies,
 } from './credential-authority';
 import type { OrgAuthority } from '../sso-authority/ports';
 import { recordImportReceipts } from './account-import-receipts';
@@ -367,7 +369,15 @@ async function coreImport(
   if (newer || fences.some(fence => BigInt(fence.version) > BigInt(version))) return stale;
   const sameVersion = fences.filter(fence => BigInt(fence.version) === BigInt(version));
   if (sameVersion.length !== 0) {
-    const refs = [...aliases.map(identity => identity.ref), ...keyIds.map(passkeyRef)];
+    const refs = [
+      ...aliases.flatMap(identity =>
+        identity.legacy_provider_subject === undefined ||
+        identity.legacy_provider_subject === identity.provider_subject
+          ? [identity.ref]
+          : [identity.ref, identityRef(identity.provider, identity.provider_subject)]
+      ),
+      ...keyIds.map(passkeyRef),
+    ];
     if (
       sameVersion.some(fence =>
         refs.some(
@@ -383,15 +393,16 @@ async function coreImport(
   if (absentAccountLacksReplacement(fences.length, identities.length, passkeys.length))
     return recovery;
   if (absentAccountSsoReplacementNeeded(fences, required !== undefined)) {
-    const qualified = identities.filter(identity => {
-      const domain = mailboxDomain(identity.verified_email ?? email);
-      return (
+    const qualified = identities.filter(
+      identity =>
         identity.workos_connection_id !== null &&
-        live?.kind === 'ok' &&
-        live.workosConnectionIds.includes(identity.workos_connection_id) &&
-        live.verifiedDomains.includes(domain)
-      );
-    });
+        live !== null &&
+        workosConnectionQualifies(
+          workosAnswerOf(live, identity.workos_connection_id),
+          identity.verified_email ?? email,
+          authority.required.kind === 'required' ? authority.required : { kind: 'not_required' }
+        )
+    );
     if (qualified.length === 0) return recovery;
   }
   if (state.holder || state.otherMethod) return emailTaken;

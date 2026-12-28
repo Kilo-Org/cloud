@@ -377,7 +377,10 @@ async function checkStoredSession(
     if (profile === undefined) {
       throw new UtsAuthError('issuer');
     }
-    const email = await readProfile(target, profile.token, expected);
+    const email = await readProfile(target, profile.token, expected, {
+      keys,
+      tokenType: profile.tokenType,
+    });
     const recheckAt = profile.expiresAt;
     const latest = await readCurrentStoredSession(target);
     if (!latest.ok) {
@@ -581,7 +584,10 @@ export async function signInUts(
       throw new UtsAuthError('issuer');
     }
     try {
-      const email = await readProfile(target, profile.token, account);
+      const email = await readProfile(target, profile.token, account, {
+        keys,
+        tokenType: profile.tokenType,
+      });
       const latest = await readCurrentStoredSession(target);
       if (!latest.ok) {
         return { canSignOut: false, kind: 'unavailable', storage: 'unreadable' };

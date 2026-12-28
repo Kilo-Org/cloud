@@ -15,6 +15,7 @@ import {
   runKFactoryIdempotentWrite,
   type KFactoryIdempotentWriteResult,
 } from './idempotency';
+import { resolveKFactoryActorUserId } from './actor';
 import { appendKFactoryJournalEntry } from './journal';
 import { documentRevisions, documents, taskRevisionMilestones } from './schema';
 import {
@@ -483,6 +484,7 @@ function isDocumentNameConstraint(error: unknown) {
 async function appendDocumentJournal(input: {
   tx: KFactoryTransaction;
   ownerId: string;
+  actorUserId: string;
   action: 'create_document' | 'revise_document' | 'retire_document';
   taskId: string;
   documentId: string;
@@ -491,7 +493,7 @@ async function appendDocumentJournal(input: {
 }) {
   await appendKFactoryJournalEntry(input.tx, {
     ownerId: input.ownerId,
-    actor: { kind: 'user', userId: input.ownerId },
+    actor: { kind: 'user', userId: input.actorUserId },
     action: input.action,
     target: `document:${input.documentId}`,
     outcome: 'accepted',
@@ -693,11 +695,13 @@ export async function createKFactoryDocument(
   store: KFactoryBlobStore,
   input: {
     ownerId: string;
+    actorUserId?: string;
     taskId: string;
     idempotencyKey: string;
     input: CreateKFactoryDocumentInput;
   }
 ): Promise<CreateKFactoryDocumentResult> {
+  const actorUserId = resolveKFactoryActorUserId(input);
   const unitId = input.input.unitId ?? null;
   const milestoneId = input.input.milestoneId ?? null;
   const identity = {
@@ -721,6 +725,7 @@ export async function createKFactoryDocument(
   const idempotency = {
     db,
     ownerId: input.ownerId,
+    actorId: actorUserId,
     scope: 'documents.create',
     key: input.idempotencyKey,
     request,
@@ -793,12 +798,13 @@ export async function createKFactoryDocument(
           contentId,
           role,
           mediaType,
-          createdBy: input.ownerId,
+          createdBy: actorUserId,
           createdAt: now,
         });
         await appendDocumentJournal({
           tx,
           ownerId: input.ownerId,
+          actorUserId,
           action: 'create_document',
           taskId: input.taskId,
           documentId,
@@ -816,7 +822,7 @@ export async function createKFactoryDocument(
           revisionVersion: 1,
           revisionRole: role,
           revisionMediaType: mediaType,
-          revisionCreatedBy: input.ownerId,
+          revisionCreatedBy: actorUserId,
           revisionCreatedAt: now,
         });
       },
@@ -841,12 +847,14 @@ export async function reviseKFactoryDocument(
   store: KFactoryBlobStore,
   input: {
     ownerId: string;
+    actorUserId?: string;
     taskId: string;
     documentId: string;
     idempotencyKey: string;
     input: ReviseKFactoryDocumentInput;
   }
 ): Promise<ReviseKFactoryDocumentResult> {
+  const actorUserId = resolveKFactoryActorUserId(input);
   const request = {
     taskId: input.taskId,
     documentId: input.documentId,
@@ -858,6 +866,7 @@ export async function reviseKFactoryDocument(
   const idempotency = {
     db,
     ownerId: input.ownerId,
+    actorId: actorUserId,
     scope: 'documents.revise',
     key: input.idempotencyKey,
     request,
@@ -936,12 +945,13 @@ export async function reviseKFactoryDocument(
           contentId,
           role,
           mediaType,
-          createdBy: input.ownerId,
+          createdBy: actorUserId,
           createdAt: now,
         });
         await appendDocumentJournal({
           tx,
           ownerId: input.ownerId,
+          actorUserId,
           action: 'revise_document',
           taskId: input.taskId,
           documentId: input.documentId,
@@ -954,7 +964,7 @@ export async function reviseKFactoryDocument(
           revisionVersion: nextVersion,
           revisionRole: role,
           revisionMediaType: mediaType,
-          revisionCreatedBy: input.ownerId,
+          revisionCreatedBy: actorUserId,
           revisionCreatedAt: now,
         });
       },
@@ -976,12 +986,14 @@ export async function retireKFactoryDocument(
   db: KFactoryDatabase,
   input: {
     ownerId: string;
+    actorUserId?: string;
     taskId: string;
     documentId: string;
     idempotencyKey: string;
     input: RetireKFactoryDocumentInput;
   }
 ): Promise<RetireKFactoryDocumentResult> {
+  const actorUserId = resolveKFactoryActorUserId(input);
   const request = {
     taskId: input.taskId,
     documentId: input.documentId,
@@ -990,6 +1002,7 @@ export async function retireKFactoryDocument(
   const idempotency = {
     db,
     ownerId: input.ownerId,
+    actorId: actorUserId,
     scope: 'documents.retire',
     key: input.idempotencyKey,
     request,
@@ -1038,6 +1051,7 @@ export async function retireKFactoryDocument(
         await appendDocumentJournal({
           tx,
           ownerId: input.ownerId,
+          actorUserId,
           action: 'retire_document',
           taskId: input.taskId,
           documentId: input.documentId,

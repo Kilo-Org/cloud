@@ -43,6 +43,9 @@ const countRowsMock = jest.mocked(countKFactoryOwnerBlobRows);
 const eraseOwnerMock = jest.mocked(eraseKFactoryOwnerData);
 
 const fakeDb = {} as KFactoryDatabase;
+const workspaceOwnerId = 'user:synthetic-owner';
+const legacyOwnerId = 'synthetic-owner';
+const erasedOwnerIds = [workspaceOwnerId, legacyOwnerId] as const;
 const poolEnd = jest.fn().mockResolvedValue(undefined);
 
 function testRow(
@@ -230,6 +233,7 @@ describe('handleKfactoryData', () => {
       `delete:${content.objectKey}`,
       `delete:${instruction.objectKey}`,
       'erase',
+      'erase',
     ]);
     expect(outcome).toEqual({
       kind: 'succeeded',
@@ -357,11 +361,14 @@ describe('handleKfactoryData', () => {
     expect(listBatchMock).toHaveBeenNthCalledWith(
       2,
       fakeDb,
-      'synthetic-owner',
+      erasedOwnerIds,
       decodeKFactoryErasureCursor(encodeKFactoryErasureCursor(testCursor(row))),
       USER_DELETION_RESOURCE_BATCH_SIZE
     );
-    expect(eraseOwnerMock).toHaveBeenCalledTimes(1);
+    expect(eraseOwnerMock).toHaveBeenCalledTimes(2);
+    expect(eraseOwnerMock).toHaveBeenNthCalledWith(1, fakeDb, workspaceOwnerId);
+    expect(eraseOwnerMock).toHaveBeenNthCalledWith(2, fakeDb, legacyOwnerId);
+    expect(countRowsMock).toHaveBeenCalledWith(fakeDb, erasedOwnerIds);
     expect(second).toEqual({
       kind: 'succeeded',
       progress: {
@@ -384,7 +391,103 @@ describe('handleKfactoryData', () => {
 
     expect(outcome).toEqual({ kind: 'not_applicable' });
     expect(kfactoryBlobStoreMock).not.toHaveBeenCalled();
+    expect(eraseOwnerMock).toHaveBeenCalledTimes(2);
+    expect(listBatchMock).toHaveBeenCalledWith(
+      fakeDb,
+      erasedOwnerIds,
+      undefined,
+      USER_DELETION_RESOURCE_BATCH_SIZE
+    );
+  });
+
+  it('yields between the Personal and legacy owner erasures when the time budget runs low', async () => {
+    listBatchMock.mockResolvedValue({ rows: [], lastCursor: undefined });
+    countRowsMock.mockResolvedValue(0);
+    let remaining = 60_000;
+    eraseOwnerMock.mockImplementation(async (_db, ownerId) => {
+      if (ownerId === workspaceOwnerId) remaining = 0;
+      return 1;
+    });
+
+    const outcome = await handleKfactoryData({
+      request: { user_id: 'synthetic-owner' } as UserDeletionRequest,
+      step: step({}),
+      context: handlerContext(() => remaining),
+    });
+
+    expect(outcome).toEqual({
+      kind: 'continue',
+      progress: { page_offset: 1, scanned_count: 1 },
+    });
     expect(eraseOwnerMock).toHaveBeenCalledTimes(1);
+    expect(eraseOwnerMock).toHaveBeenCalledWith(fakeDb, workspaceOwnerId);
+
+    const savedProgress = outcome.kind === 'continue' ? outcome.progress : undefined;
+    eraseOwnerMock.mockClear();
+    listBatchMock.mockClear();
+    countRowsMock.mockClear();
+
+    const resumed = await handleKfactoryData({
+      request: { user_id: 'synthetic-owner' } as UserDeletionRequest,
+      step: step(savedProgress ? { ...savedProgress } : {}),
+      context: handlerContext(),
+    });
+
+    expect(listBatchMock).not.toHaveBeenCalled();
+    expect(countRowsMock).not.toHaveBeenCalled();
+    expect(eraseOwnerMock).toHaveBeenCalledTimes(1);
+    expect(eraseOwnerMock).toHaveBeenCalledWith(fakeDb, legacyOwnerId);
+    expect(resumed).toEqual({
+      kind: 'succeeded',
+      progress: { processed_count: 2 },
+    });
+  });
+
+  it('deletes legacy bare-owner blobs and rows alongside the Personal workspace', async () => {
+    const legacyRow = testRow(
+      'content',
+      '00000000-0000-4000-8000-000000000051',
+      '2025-12-31T00:00:00.000000Z'
+    );
+    const personalRow = testRow(
+      'instructions',
+      '00000000-0000-4000-8000-000000000052',
+      '2026-01-01T00:00:00.000000Z'
+    );
+    const { store, deleteMock } = createStore();
+    kfactoryBlobStoreMock.mockResolvedValue(store);
+    listBatchMock.mockResolvedValueOnce({
+      rows: [legacyRow, personalRow],
+      lastCursor: testCursor(personalRow),
+    });
+    listBatchMock.mockResolvedValueOnce({ rows: [] });
+    countRowsMock.mockResolvedValue(2);
+    eraseOwnerMock.mockResolvedValueOnce(2).mockResolvedValueOnce(3);
+
+    const outcome = await handleKfactoryData({
+      request: { user_id: 'synthetic-owner' } as UserDeletionRequest,
+      step: step({}),
+      context: handlerContext(),
+    });
+
+    expect(listBatchMock).toHaveBeenCalledWith(
+      fakeDb,
+      erasedOwnerIds,
+      undefined,
+      USER_DELETION_RESOURCE_BATCH_SIZE
+    );
+    expect(deleteMock).toHaveBeenCalledWith(legacyRow.objectKey);
+    expect(deleteMock).toHaveBeenCalledWith(personalRow.objectKey);
+    expect(eraseOwnerMock).toHaveBeenNthCalledWith(1, fakeDb, workspaceOwnerId);
+    expect(eraseOwnerMock).toHaveBeenNthCalledWith(2, fakeDb, legacyOwnerId);
+    expect(countRowsMock).toHaveBeenCalledWith(fakeDb, erasedOwnerIds);
+    expect(outcome).toEqual({
+      kind: 'succeeded',
+      progress: {
+        processed_count: 2,
+        cursor: encodeKFactoryErasureCursor(testCursor(personalRow)),
+      },
+    });
   });
 
   it('re-scans when the final uncursored count finds an owner row missed by the cursor', async () => {

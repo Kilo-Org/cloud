@@ -34,6 +34,12 @@ import {
   STS_INTERNAL_READ_PROXY_SENTRY_READ,
   STS_WEB_INTERNAL_READ_PROXY_ELIGIBILITY_READ,
 } from '@kilocode/sts-contracts';
+import {
+  UTS_FEED_HTTPS_WORKLOADS,
+  UTS_FEED_RPC_PRODUCTION_VERIFIER_ONLY_CALLERS,
+  UTS_FEED_RPC_READERS,
+  UTS_FEED_WIDGET_REVOCATION_CALLERS,
+} from '@kilocode/uts-contracts';
 import { describe, expect, it } from 'vitest';
 import { parse as parseYaml } from 'yaml';
 import { z } from 'zod';
@@ -1914,6 +1920,12 @@ secrets: [KILOCODE_AUR_KEY]
           expect(() => loadPolicies({ 'ci-kilo-mcp-release.yaml': widened })).toThrow(REFUSED);
         }
       });
+
+      it('refuses the policy when identity.requireRefProtected is omitted', () => {
+        const unpinned = ciKiloMcpReleasePolicy.replace('  requireRefProtected: true\n', '');
+        expect(unpinned).not.toBe(ciKiloMcpReleasePolicy);
+        expect(() => loadPolicies({ 'ci-kilo-mcp-release.yaml': unpinned })).toThrow(REFUSED);
+      });
     });
 
     it('allows identity.legacySubject only for Kilo-Org/kilocode with its ids', () => {
@@ -2452,30 +2464,18 @@ secrets: [APP_TWO_SECRET]
     const audiences = policies.filter(policy => policy.audiences.includes('uts-feed'));
     const scopes = policies.filter(policy => policy.scopes.includes('uts-feed:revocation.read'));
     const callers = [
-      'ai-gateway',
-      'auto-routing',
-      'cloud-agent-next',
-      'event-service',
-      'git-token-service',
-      'internal-read-proxy',
-      'kilo-ai-attribution',
-      'kilo-chat',
-      'kilo-mcp',
-      'latency-ingest',
-      'notifications',
-      'session-ingest',
-      'session-sync',
-      'sts',
-      'user-data-export',
-      'web',
-    ];
+      ...UTS_FEED_HTTPS_WORKLOADS.production,
+      ...UTS_FEED_RPC_READERS,
+      ...UTS_FEED_RPC_PRODUCTION_VERIFIER_ONLY_CALLERS,
+    ].sort();
     expect(audiences.map(policy => policy.workload).sort()).toEqual(callers);
     expect(scopes.map(policy => policy.workload).sort()).toEqual(callers);
     expect(
       policies
         .filter(policy => policy.scopes.includes('uts-feed:widget-revocations.read'))
         .map(policy => policy.workload)
-    ).toEqual(['notifications']);
+        .sort()
+    ).toEqual([...UTS_FEED_WIDGET_REVOCATION_CALLERS].sort());
   });
 
   it('grants unified PAT lookup to Gateway and Cloud Agent, and bot key lookup only to Gateway in production', () => {

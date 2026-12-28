@@ -9,6 +9,7 @@ import {
   createViewerOwner,
   expectOrdinaryCloudPage,
   isUiAccessUrl,
+  kfactorySidebarLink,
   openAccountMenu,
   storageStateFor,
   type ViewerOwner,
@@ -56,9 +57,10 @@ test('missing stores hide navigation and deny direct links while ordinary Cloud 
   await uiAccessResponse;
   await expect(page.locator('header').first()).toContainText('Profile');
   await expect(page.locator('main')).not.toBeEmpty();
+  await expect(kfactorySidebarLink(page)).toHaveCount(0);
   await openAccountMenu(page, owner.email);
   await expect(page.getByRole('menuitem', { name: 'KFactory' })).toHaveCount(0);
-  await captureViewerScreenshot(page, join(screenshotDir, 'missing-stores-account-menu.png'));
+  await captureViewerScreenshot(page, join(screenshotDir, 'missing-stores-sidebar.png'));
   await page.keyboard.press('Escape');
 
   const direct = await page.goto(`/kfactory?task=${randomUUID()}`, {

@@ -233,6 +233,21 @@ type DecisionOutcome =
   | { kind: 'cache_hit'; classifierModel: string; classification: ClassifierOutput }
   | ClassifierOutcome;
 
+type PreparedClassification = {
+  ctx: DecisionContext;
+  sticky: StickyDecision | null;
+  speculative: ClassificationRun | null;
+  pendingCacheRead: Promise<ConversationState | undefined> | null;
+  outcome:
+    | DecisionOutcome
+    | {
+        kind: 'sticky_immediate';
+        classifierModel: string;
+        decision: AutoRoutingDecision;
+        selection: DecisionSelection | null;
+      };
+};
+
 function classifierOutcomeCost(outcome: ClassifierOutcome): number {
   switch (outcome.kind) {
     case 'model':
@@ -588,8 +603,12 @@ export async function runDecision(
     );
     return classifier ? { classifier, usageIdentity: identity } : null;
   };
+  const deferredUsageRecorded = new WeakSet<ClassifierOutcome>();
   const recordDeferredUsage = (classifierOutcome: ClassifierOutcome): Promise<void> | null => {
-    if (classifierOutcome.kind !== 'model') return null;
+    if (classifierOutcome.kind !== 'model' || deferredUsageRecorded.has(classifierOutcome)) {
+      return null;
+    }
+    deferredUsageRecorded.add(classifierOutcome);
     return recordClassifierUsage(
       c.env,
       payload,
@@ -599,21 +618,30 @@ export async function runDecision(
       classifierOutcome.classifier.inferenceProvider
     );
   };
+  // Records usage for a classifier call whose owning decision path was abandoned before its
+  // post-dispatch handler could run. In-flight speculative calls are recorded when they settle.
+  const recordAbandonedUsage = (
+    outcome: PreparedClassification['outcome'] | null,
+    speculative: ClassificationRun | null
+  ): Promise<void> => {
+    const pending: Promise<unknown>[] = [];
+    if (outcome?.kind === 'model') {
+      const deferred = recordDeferredUsage(outcome);
+      if (deferred) pending.push(deferred);
+    }
+    if (speculative) {
+      pending.push(
+        speculative.promise.then(
+          result => recordDeferredUsage(result) ?? undefined,
+          () => undefined
+        )
+      );
+    }
+    return Promise.all(pending).then(() => undefined);
+  };
 
-  const preparedClassification = (async (): Promise<{
-    ctx: DecisionContext;
-    sticky: StickyDecision | null;
-    speculative: ClassificationRun | null;
-    pendingCacheRead: Promise<ConversationState | undefined> | null;
-    outcome:
-      | DecisionOutcome
-      | {
-          kind: 'sticky_immediate';
-          classifierModel: string;
-          decision: AutoRoutingDecision;
-          selection: DecisionSelection | null;
-        };
-  }> => {
+  let speculativeForDecision: ClassificationRun | null = null;
+  const preparedClassification = (async (): Promise<PreparedClassification> => {
     const prepStartedAt = performance.now();
     const [hashes, userIdHash, classifierModel, successSampleRate] = await Promise.all([
       computeContentHashes(payload.input),
@@ -655,6 +683,7 @@ export async function runDecision(
       !getHotCachedClassification(hashes.exact, classifierModel, scope)
         ? { promise: runClassifier('speculative'), outcome: null }
         : null;
+    speculativeForDecision = speculative;
     if (speculative) {
       speculative.promise = speculative.promise.then(outcome => {
         speculative.outcome = outcome;
@@ -784,7 +813,20 @@ export async function runDecision(
     )
   );
 
-  const [routing, prepared] = await Promise.all([routingPrerequisites, preparedClassification]);
+  const [routing, prepared] = await Promise.all([
+    routingPrerequisites,
+    preparedClassification,
+  ]).catch(error => {
+    // Routing or preparation failed after a paid classifier call started. Record any deferred
+    // usage the abandoned decision can no longer persist through its normal handlers.
+    c.executionCtx.waitUntil(
+      preparedClassification.then(
+        resolved => recordAbandonedUsage(resolved.outcome, resolved.speculative),
+        () => recordAbandonedUsage(null, speculativeForDecision)
+      )
+    );
+    throw error;
+  });
   const {
     routingMode,
     routingModeSource,
@@ -977,38 +1019,45 @@ export async function runDecision(
   }
   if (outcome.kind === 'cache_hit') {
     const cached = outcome.classification;
-    const decision = computeDecision(cached, routingTable, incumbent, deniedModelIds, routingMode, {
-      ...decisionOptions,
-      confidence: cached.confidence,
-      onSelection: captureSelection,
-    });
-    if (decision) {
-      // Always send the sticky write: the DO advances its stored generation even when the
-      // value is unchanged, fencing out older requests that settle later.
-      c.executionCtx.waitUntil(
-        putStickyDecision(
-          c.env,
-          ctx.conversationKey,
-          decision.model,
-          decisionVariant(decision),
-          taxonomyRouteKey(cached),
-          generation,
-          scope
-        )
-      );
+    let decision: AutoRoutingDecision | null;
+    let shadow: ShadowDecision | null;
+    try {
+      decision = computeDecision(cached, routingTable, incumbent, deniedModelIds, routingMode, {
+        ...decisionOptions,
+        confidence: cached.confidence,
+        onSelection: captureSelection,
+      });
+      if (decision) {
+        // Always send the sticky write: the DO advances its stored generation even when the
+        // value is unchanged, fencing out older requests that settle later.
+        c.executionCtx.waitUntil(
+          putStickyDecision(
+            c.env,
+            ctx.conversationKey,
+            decision.model,
+            decisionVariant(decision),
+            taxonomyRouteKey(cached),
+            generation,
+            scope
+          )
+        );
+      }
+      shadow =
+        shadowRoutingTable === null
+          ? null
+          : computeShadowDecision(
+              decision,
+              cached,
+              shadowRoutingTable,
+              incumbent,
+              deniedModelIds,
+              routingMode,
+              { ...decisionOptions, confidence: cached.confidence }
+            );
+    } catch (error) {
+      if (speculative) c.executionCtx.waitUntil(recordAbandonedUsage(null, speculative));
+      throw error;
     }
-    const shadow =
-      shadowRoutingTable === null
-        ? null
-        : computeShadowDecision(
-            decision,
-            cached,
-            shadowRoutingTable,
-            incumbent,
-            deniedModelIds,
-            routingMode,
-            { ...decisionOptions, confidence: cached.confidence }
-          );
     const responseDurationMs = performance.now() - startedAt;
     if (speculative && !speculative.outcome) {
       c.executionCtx.waitUntil(

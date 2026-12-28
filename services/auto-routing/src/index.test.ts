@@ -3331,6 +3331,32 @@ describe('auto routing worker', () => {
     expect(mockedFetch).toHaveBeenCalledTimes(1);
   });
 
+  it('records deferred speculative classifier usage when a cache-hit decision fails', async () => {
+    const classifier = Promise.withResolvers<ClassifierRunResult>();
+    classifyNormalizedInput.mockReturnValueOnce(classifier.promise);
+    cacheReadConversationState.mockResolvedValueOnce(conversationState(mockClassification));
+    computeDecisionControl.calls = 0;
+    computeDecisionControl.throwOnCall = 1;
+    vi.spyOn(console, 'error').mockImplementation(() => {});
+    vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const response = await decideRequest(
+      mirrorPayload({
+        input: {
+          ...normalizedInput,
+          messageCount: 1,
+          userPromptPrefix: 'A fresh cache-hit turn.',
+        },
+      })
+    );
+    expect(response.status).toBe(500);
+    expect(cacheRecordClassifierUsage).not.toHaveBeenCalled();
+    classifier.resolve(mockClassifierResult as ClassifierRunResult);
+    await drainBackgroundTasks();
+    expect(cachePutConversationState).not.toHaveBeenCalled();
+    expect(cacheRecordClassifierUsage).toHaveBeenCalledTimes(1);
+    expect(mockedFetch).toHaveBeenCalledTimes(1);
+  });
+
   it.each(['sync', 'background'] as const)(
     'writes conversation state when usage construction throws on the %s path',
     async path => {

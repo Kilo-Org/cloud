@@ -3,7 +3,9 @@
   "private": true,
   "type": "module",
   "scripts": {
+    "prestorybook": "pnpm --filter web run copy:monaco-assets",
     "storybook": "storybook dev",
+    "prebuild-storybook": "pnpm --filter web run copy:monaco-assets",
     "build-storybook": "storybook build --webpack-stats-json",
     "preview": "node scripts/serve-storybook-static.mjs",
     "chromatic": "chromatic --exit-zero-on-changes",

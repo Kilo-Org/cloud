@@ -253,6 +253,7 @@ export function fixtureScopeRegistry(
       string,
       {
         allowedClients: readonly string[];
+        thirdPartySafe?: boolean;
         orgMember?: boolean;
         delegable?: boolean;
         runtimeLease?: boolean;
@@ -273,7 +274,7 @@ export function fixtureScopeRegistry(
       maxLifetimeSeconds: runtimeLease ? 300 : 600,
       allowedClients: entry.allowedClients,
       subjects: orgMember ? { kind: 'org_member', roles: 'any' } : { kind: 'any_user' },
-      thirdPartySafe: false,
+      thirdPartySafe: entry.thirdPartySafe === true,
       stepUp: false,
       patEligible,
       privileged: false,

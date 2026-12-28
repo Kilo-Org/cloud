@@ -1,12 +1,14 @@
 import { TRPCError } from '@trpc/server';
 import type { WorkerDb } from '@kilocode/db';
 import {
+  awsNetworkSecretRunParametersSql,
+  awsNetworkSecretVarParameterSql,
   cloud_agent_environment_setup_runs,
   cloud_agent_environment_vars,
   cloud_agent_environments,
 } from '@kilocode/db/schema';
 import { bindEnvelopeAad } from '@kilocode/encryption';
-import { and, eq, or, sql, type SQL } from 'drizzle-orm';
+import { and, eq, inArray, isNotNull, sql } from 'drizzle-orm';
 import { z } from 'zod';
 import {
   getSandboxAllocationProvider,
@@ -165,30 +167,47 @@ async function unreferencedParameters(
   const vars = cloud_agent_environment_vars;
   const runs = cloud_agent_environment_setup_runs;
   const environments = cloud_agent_environments;
-  const runText = sql<string>`(${runs.data}->'previous_configuration'->'vars')::text`;
-  const naming = (text: SQL | typeof vars.value) =>
-    or(...parameters.map(parameter => sql`strpos(${text}, ${parameter}) > 0`));
+  const parameterList = [...parameters];
+  const varParameter = awsNetworkSecretVarParameterSql(vars.value);
+  const runParameters = awsNetworkSecretRunParametersSql(runs.data);
+  const candidateParameters = sql`ARRAY[${sql.join(
+    parameterList.map(parameter => sql`${parameter}`),
+    sql`, `
+  )}]::text[]`;
   const [values, data] = await Promise.all([
     db
-      .select({ text: vars.value })
+      .select({ parameter: varParameter })
       .from(vars)
       .innerJoin(environments, eq(vars.environment_id, environments.id))
       .where(
-        and(buildEnvironmentOwnershipCondition(owner), eq(vars.is_secret, true), naming(vars.value))
+        and(
+          buildEnvironmentOwnershipCondition(owner),
+          eq(vars.is_secret, true),
+          eq(vars.delivery, 'network'),
+          isNotNull(varParameter),
+          inArray(varParameter, parameterList)
+        )
       ),
     db
-      .select({ text: runText })
+      .select({ parameters: runParameters })
       .from(runs)
       .where(
         and(
           setupRunOwnershipCondition(owner),
-          sql`${runs.data}->>'previous_configuration' is not null`,
-          naming(runText)
+          sql`${runs.data}->>'previous_configuration' IS NOT NULL`,
+          sql`jsonb_typeof(${runs.data}->'previous_configuration'->'vars') = 'array'`,
+          sql`${runParameters} && ${candidateParameters}`
         )
       ),
   ]);
-  const referenced = [...values, ...data].map(row => row.text);
-  return parameters.filter(parameter => !referenced.some(text => text.includes(parameter)));
+  const referenced = new Set<string>();
+  for (const row of values) {
+    if (row.parameter) referenced.add(row.parameter);
+  }
+  for (const row of data) {
+    for (const parameter of row.parameters ?? []) referenced.add(parameter);
+  }
+  return parameterList.filter(parameter => !referenced.has(parameter));
 }
 
 export function validateNetworkSecretChanges(changes: readonly NetworkSecretChange[]): void {

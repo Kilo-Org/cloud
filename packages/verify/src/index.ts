@@ -38,6 +38,7 @@ export {
   DPOP_ALGORITHMS,
   DPOP_HEADER_TYPE,
   DPOP_MAX_PROOF_LENGTH,
+  DPOP_REPLAY_LIFETIME_SECONDS,
   computeDpopAth,
   computeJwkThumbprint,
   createDpopReplayCache,

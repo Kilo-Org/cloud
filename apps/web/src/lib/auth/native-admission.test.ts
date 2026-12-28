@@ -65,6 +65,7 @@ import {
   reportAttestedKeyCollision,
   PLAY_INTEGRITY_CALLER_DECODE_CAP,
   PLAY_INTEGRITY_CALLER_DECODE_WINDOW_SECONDS,
+  PLAY_INTEGRITY_DECODE_BUDGET_CAP,
   PlayIntegrityCallerRateLimitError,
   PlayIntegrityDecodeBudgetExhaustedError,
   DEV_SENTINEL_PAYLOAD,
@@ -97,7 +98,8 @@ import { verifyAppleAttestation, verifyAppleAssertion } from './native-admission
 import { verifyPlayIntegrity } from './native-admission-google';
 import { db } from '@kilocode/web-shared/lib/drizzle';
 import { warnExceptInTest } from '@kilocode/web-shared/lib/utils.server';
-import { native_attested_keys } from '@kilocode/db/schema';
+import { native_attested_keys, play_integrity_decode_budget } from '@kilocode/db/schema';
+import { PLAY_INTEGRITY_DAILY_DECODE_BUDGETS } from '@kilocode/uts-contracts';
 import type { SQL } from 'drizzle-orm';
 import { PgDialect } from 'drizzle-orm/pg-core/dialect';
 
@@ -1685,6 +1687,45 @@ describe('play integrity decode budget', () => {
     challenge: 'ch123',
     payload: ANDROID_JWE,
   };
+
+  test('the daily decode cap is the web admission budget and is enforced by a strict SQL predicate', async () => {
+    expect(PLAY_INTEGRITY_DECODE_BUDGET_CAP).toBe(PLAY_INTEGRITY_DAILY_DECODE_BUDGETS.webAdmission);
+
+    mockChallengeConsumed();
+    const returning = jest.fn().mockResolvedValue([{ decodes: 1 }]);
+    const onConflictDoUpdate = jest.fn().mockReturnValue({ returning });
+    const values = jest.fn().mockReturnValue({ onConflictDoUpdate });
+    jest.mocked(db.insert).mockReturnValue({ values } as unknown as ReturnType<typeof db.insert>);
+    mockVerifyPlayIntegrity.mockResolvedValue({ ok: true, packageName: 'com.kilocode.app' });
+
+    await expect(verifyAdmissionAsync(androidAdmission)).resolves.toEqual({
+      ok: true,
+      platform: 'android',
+    });
+
+    expect(db.insert).toHaveBeenCalledWith(play_integrity_decode_budget);
+    expect(values).toHaveBeenCalledTimes(1);
+    const insertValues = values.mock.calls[0][0] as { budget_day: SQL; decodes: number };
+    expect(insertValues.decodes).toBe(1);
+    expect(new PgDialect().sqlToQuery(insertValues.budget_day).sql).toContain(
+      'America/Los_Angeles'
+    );
+
+    expect(onConflictDoUpdate).toHaveBeenCalledTimes(1);
+    const conflict = onConflictDoUpdate.mock.calls[0][0] as {
+      target: unknown;
+      set: { decodes: SQL };
+      setWhere: SQL;
+    };
+    expect(conflict.target).toBe(play_integrity_decode_budget.budget_day);
+    expect(new PgDialect().sqlToQuery(conflict.set.decodes).sql).toBe(
+      '"play_integrity_decode_budget"."decodes" + 1'
+    );
+
+    const predicate = new PgDialect().sqlToQuery(conflict.setWhere);
+    expect(predicate.sql).toMatch(/^"play_integrity_decode_budget"\."decodes" < \$\d+$/);
+    expect(predicate.params).toEqual([PLAY_INTEGRITY_DAILY_DECODE_BUDGETS.webAdmission]);
+  });
 
   test('a spent budget refuses before Google is called, as a typed retryable error', async () => {
     mockChallengeConsumed();

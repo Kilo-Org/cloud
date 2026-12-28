@@ -20,7 +20,6 @@ import {
   seedViewerScenario,
   setFactoryPermission,
   setupViewerStorage,
-  setupViewerUts,
   storageStateFor,
   trackKFactoryApiWrites,
   viewerText,
@@ -29,7 +28,6 @@ import {
   type ViewerScenario,
 } from './fixture';
 import type { FakeBlobServer } from './fake-blob-server';
-import type { FakeUtsServer } from './fake-uts-server';
 
 const screenshotDir =
   process.env.KFACTORY_VIEWER_SCREENSHOT_DIR ??
@@ -37,7 +35,6 @@ const screenshotDir =
 const desktopViewport = { width: 1280, height: 900 };
 
 let blobServer: FakeBlobServer;
-let utsServer: FakeUtsServer;
 let owner: ViewerOwner;
 let scenario: ViewerScenario;
 
@@ -82,7 +79,6 @@ test.describe.configure({ mode: 'serial' });
 test.beforeAll(async ({ playwright }) => {
   mkdirSync(screenshotDir, { recursive: true });
   blobServer = await setupViewerStorage();
-  utsServer = await setupViewerUts();
   const { db, close } = createViewerDb();
   try {
     owner = await createViewerOwner(db, 'desktop');
@@ -99,7 +95,6 @@ test.beforeAll(async ({ playwright }) => {
 
 test.afterAll(async () => {
   await blobServer?.close();
-  await utsServer?.close();
 });
 
 test('desktop viewer browses both task shapes, old versions, readiness and journal without writes', async ({

@@ -5,7 +5,6 @@ import { test, expect, type APIRequestContext } from '@playwright/test';
 import { organizations, organization_memberships } from '@kilocode/db/schema';
 import { kfactoryViewerPrimaryBaseUrl } from '../kfactory-viewer/env';
 import type { FakeBlobServer } from '../kfactory-viewer/fake-blob-server';
-import type { FakeUtsServer } from '../kfactory-viewer/fake-uts-server';
 import {
   apiCall,
   createViewerDb,
@@ -13,7 +12,6 @@ import {
   setFactoryPermission,
   seedViewerScenario,
   setupViewerStorage,
-  setupViewerUts,
   storageStateFor,
   trackKFactoryApiWrites,
   viewerText,
@@ -48,7 +46,6 @@ const baseUrl = kfactoryViewerPrimaryBaseUrl();
 const cases: SmokeCaseResult[] = [];
 
 let blobServer: FakeBlobServer;
-let utsServer: FakeUtsServer;
 let grantee: ViewerOwner;
 let deniedOwner: ViewerOwner;
 let scenario: ViewerScenario;
@@ -507,7 +504,6 @@ async function buildManifest(
 test.beforeAll(async ({ playwright }) => {
   mkdirSync(screenshotDir, { recursive: true });
   blobServer = await setupViewerStorage();
-  utsServer = await setupViewerUts();
   const { db, close } = createViewerDb();
   const organizationId = randomUUID();
   try {
@@ -542,7 +538,6 @@ test.beforeAll(async ({ playwright }) => {
 test.afterAll(async () => {
   writeBrowserCases(localReportDir, cases);
   await blobServer?.close();
-  await utsServer?.close();
 });
 
 test('local viewer checks pass for personal and organization manifest workspaces', async ({

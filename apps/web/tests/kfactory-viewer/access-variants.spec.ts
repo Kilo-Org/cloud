@@ -11,11 +11,9 @@ import {
   isUiAccessUrl,
   kfactorySidebarLink,
   openAccountMenu,
-  setupViewerUts,
   storageStateFor,
   type ViewerOwner,
 } from './fixture';
-import type { FakeUtsServer } from './fake-uts-server';
 
 const screenshotDir =
   process.env.KFACTORY_VIEWER_SCREENSHOT_DIR ??
@@ -34,16 +32,6 @@ async function seededOwner(label: string): Promise<ViewerOwner> {
     await close();
   }
 }
-
-let utsServer: FakeUtsServer;
-
-test.beforeAll(async () => {
-  utsServer = await setupViewerUts();
-});
-
-test.afterAll(async () => {
-  await utsServer?.close();
-});
 
 test('missing stores hide navigation and deny direct links while ordinary Cloud pages load', async ({
   browser,

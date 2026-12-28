@@ -1,14 +1,10 @@
 import { expect, type APIRequestContext, type BrowserContext, type Page } from '@playwright/test';
 import { createDrizzleClient } from '@kilocode/db/client';
-import { kilocode_users, web_browser_authorities } from '@kilocode/db/schema';
+import { kilocode_users } from '@kilocode/db/schema';
 import { hosted_domain_specials } from '@kilocode/web-shared/lib/auth/constants';
-import {
-  browserAuthorityCookiePrefixes,
-  browserSessionPepperBinding,
-} from '@kilocode/web-shared/lib/uts-bff/browser-session-config';
 import { eq } from 'drizzle-orm';
 import { mkdirSync, writeFileSync } from 'node:fs';
-import { createHash, randomBytes, randomUUID } from 'node:crypto';
+import { randomUUID } from 'node:crypto';
 import { dirname } from 'node:path';
 import pg from 'pg';
 import { migrateKFactoryDatabase } from '../../src/lib/kfactory/migrate';
@@ -20,23 +16,12 @@ import {
   requiredPostgresUrl,
 } from './env';
 import { createFakeOidcToken, startFakeBlobServer, type FakeBlobServer } from './fake-blob-server';
-import { startFakeUtsServer, type FakeUtsServer } from './fake-uts-server';
-
-type ViewerCookie = {
-  name: string;
-  value: string;
-  domain: string;
-  path: string;
-  httpOnly: boolean;
-  secure: boolean;
-  sameSite: 'Lax';
-  expires: number;
-};
+import { createUtsSessionCookies, type UtsSessionCookie } from '../uts/session';
 
 export type ViewerOwner = {
   id: string;
   email: string;
-  cookies: ViewerCookie[];
+  cookies: UtsSessionCookie[];
 };
 
 export type ViewerScenario = Awaited<ReturnType<typeof seedViewerScenario>>;
@@ -84,14 +69,6 @@ export async function setupViewerStorage(): Promise<FakeBlobServer> {
   return await startFakeBlobServer(kfactoryViewerPorts().blob, token);
 }
 
-let viewerUts: FakeUtsServer | undefined;
-
-/** Must run before `createViewerOwner`: the app checks every owner's session with this server. */
-export async function setupViewerUts(): Promise<FakeUtsServer> {
-  viewerUts = await startFakeUtsServer();
-  return viewerUts;
-}
-
 export type ViewerDb = ReturnType<typeof createDrizzleClient>['db'];
 
 export function createViewerDb(): { db: ViewerDb; close: () => Promise<void> } {
@@ -100,58 +77,6 @@ export function createViewerDb(): { db: ViewerDb; close: () => Promise<void> } {
     poolConfig: { max: 2, connectionTimeoutMillis: 10_000, statement_timeout: 10_000 },
   });
   return { db, close: async () => void (await pool.end()) };
-}
-
-const sha256Hex = (value: string) => createHash('sha256').update(value).digest('hex');
-
-/** A live UTS session and the scoped authority cookies the sign-in callback publishes for it. */
-async function createViewerSession(
-  db: ViewerDb,
-  userId: string,
-  pepper: string
-): Promise<ViewerCookie[]> {
-  if (viewerUts === undefined) throw new Error('Call setupViewerUts before createViewerOwner');
-  const issuedAt = Math.floor(Date.now() / 1000);
-  const expires = issuedAt + 86_400;
-  const handle = randomBytes(32).toString('base64url');
-  viewerUts.sessions.set(handle, {
-    session_id: randomUUID(),
-    subject: userId,
-    auth_time: issuedAt,
-    amr: ['email'],
-    issued_at: issuedAt,
-    idle_expires_at: expires,
-    expires_at: expires,
-    ended: false,
-  });
-  const credential = `${handle}.${browserSessionPepperBinding(pepper)}`;
-  const binding = randomBytes(32).toString('base64url');
-  const bindingHash = sha256Hex(binding);
-  const generation = randomUUID();
-  const expiresAt = new Date(expires * 1000).toISOString();
-  await db.insert(web_browser_authorities).values({
-    binding_hash: bindingHash,
-    generation,
-    state: 'live',
-    family: 'uts',
-    user_id: userId,
-    credential_hash: sha256Hex(credential),
-    expires_at: expiresAt,
-    binding_expires_at: expiresAt,
-  });
-  const names = browserAuthorityCookiePrefixes(false);
-  const attributes = {
-    domain: 'localhost',
-    path: '/',
-    httpOnly: true,
-    secure: false,
-    sameSite: 'Lax' as const,
-    expires,
-  };
-  return [
-    { name: `${names.binding}${bindingHash}`, value: binding, ...attributes },
-    { name: `${names.session}${generation}`, value: credential, ...attributes },
-  ];
 }
 
 export async function createViewerOwner(
@@ -176,7 +101,7 @@ export async function createViewerOwner(
     can_access_factory: true,
     web_session_pepper: pepper,
   });
-  return { id, email, cookies: await createViewerSession(db, id, pepper) };
+  return { id, email, cookies: await createUtsSessionCookies(db, id, pepper) };
 }
 
 export function storageStateFor(owner: ViewerOwner) {

@@ -2199,7 +2199,11 @@
       "costSpoken": "κόστος {{cost}}",
       "costSpokenWithTime": "κόστος {{cost}}, {{time}}",
       "pullRequest": "αίτημα ενσωμάτωσης {{number}}",
-      "spokenJoiner": ","
+      "spokenJoiner": ",",
+      "lastRunFailed": "Η τελευταία εκτέλεση απέτυχε",
+      "lastRunInterrupted": "Η τελευταία εκτέλεση διακόπηκε απροσδόκητα",
+      "lastRunFailedBadge": "Η ΕΚΤΕΛΕΣΗ ΑΠΕΤΥΧΕ",
+      "lastRunInterruptedBadge": "Η ΕΚΤΕΛΕΣΗ ΔΙΑΚΟΠΗΚΕ"
     },
     "githubInstall": {
       "couldNotOpenTitle": "Δεν ήταν δυνατό το άνοιγμα του GitHub",

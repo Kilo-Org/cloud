@@ -2346,7 +2346,11 @@
       "costSpoken": "spiża ta' {{cost}}",
       "costSpokenWithTime": "spiża {{cost}}, {{time}}",
       "pullRequest": "talba għall-għaqda {{number}}",
-      "spokenJoiner": ", u"
+      "spokenJoiner": ", u",
+      "lastRunFailed": "L-aħħar esekuzzjoni falliet",
+      "lastRunFailedBadge": "ESEKUZZJONI FALLIET",
+      "lastRunInterrupted": "L-aħħar esekuzzjoni waqfet għall-għarrieda",
+      "lastRunInterruptedBadge": "ESEKUZZJONI INTERROTTA"
     },
     "githubInstall": {
       "couldNotOpenTitle": "Ma setax jinfetaħ GitHub",

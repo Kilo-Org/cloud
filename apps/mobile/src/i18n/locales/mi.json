@@ -2199,7 +2199,11 @@
       "costSpoken": "utu {{cost}}",
       "costSpokenWithTime": "utu {{cost}}, {{time}}",
       "pullRequest": "tono kume {{number}}",
-      "spokenJoiner": ","
+      "spokenJoiner": ",",
+      "lastRunFailed": "Kua rahua te oma whakamutunga",
+      "lastRunFailedBadge": "KUA RAHUA TE OMA",
+      "lastRunInterrupted": "Kua mutu ohorere te oma whakamutunga",
+      "lastRunInterruptedBadge": "KUA HAUKOTIA TE OMA"
     },
     "githubInstall": {
       "couldNotOpenTitle": "Kāore i taea te whakatuwhera i a GitHub",

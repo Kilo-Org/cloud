@@ -2199,7 +2199,11 @@
       "costSpoken": "gharama {{cost}}",
       "costSpokenWithTime": "gharama {{cost}}, {{time}}",
       "pullRequest": "ombi la kuunganisha {{number}}",
-      "spokenJoiner": ","
+      "spokenJoiner": ",",
+      "lastRunFailed": "Utekelezaji wa mwisho umeshindikana",
+      "lastRunFailedBadge": "Utekelezaji umeshindikana",
+      "lastRunInterrupted": "Utekelezaji wa mwisho ulisimama bila kutarajiwa",
+      "lastRunInterruptedBadge": "Utekelezaji umekatizwa"
     },
     "githubInstall": {
       "couldNotOpenTitle": "Imeshindikana kufungua GitHub",

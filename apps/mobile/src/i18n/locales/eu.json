@@ -2199,7 +2199,11 @@
       "costSpoken": "kostua: {{cost}}",
       "costSpokenWithTime": "kostua: {{cost}}, {{time}}",
       "pullRequest": "{{number}}. bateratze-eskaera",
-      "spokenJoiner": ","
+      "spokenJoiner": ",",
+      "lastRunFailed": "Azken exekuzioak huts egin du",
+      "lastRunFailedBadge": "EXEKUZIOAK HUTS EGIN DU",
+      "lastRunInterrupted": "Azken exekuzioa ustekabean gelditu da",
+      "lastRunInterruptedBadge": "EXEKUZIOA ETEN DA"
     },
     "githubInstall": {
       "couldNotOpenTitle": "Ezin izan da GitHub ireki",

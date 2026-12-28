@@ -2248,7 +2248,11 @@
       "costSpoken": "cost de {{cost}}",
       "costSpokenWithTime": "costul este {{cost}}, {{time}}",
       "pullRequest": "PR {{number}}",
-      "spokenJoiner": ","
+      "spokenJoiner": ",",
+      "lastRunFailed": "Ultima execuție a eșuat",
+      "lastRunInterrupted": "Ultima execuție s-a oprit neașteptat",
+      "lastRunFailedBadge": "EXECUȚIE EȘUATĂ",
+      "lastRunInterruptedBadge": "EXECUȚIE ÎNTRERUPTĂ"
     },
     "githubInstall": {
       "couldNotOpenTitle": "Nu s-a putut deschide GitHub",

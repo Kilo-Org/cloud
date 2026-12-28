@@ -2160,7 +2160,11 @@
       "costSpoken": "iye owó {{cost}}",
       "costSpokenWithTime": "owó {{cost}}, {{time}}",
       "pullRequest": "ìbéèrè ìṣọ̀kan {{number}}",
-      "spokenJoiner": ","
+      "spokenJoiner": ",",
+      "lastRunFailed": "Ìṣiṣẹ́ tó kẹ́yìn kùnà",
+      "lastRunFailedBadge": "ÌṢIṢẸ́ KÙNÀ",
+      "lastRunInterrupted": "Ìṣiṣẹ́ tó kẹ́yìn dúró láìròtẹ́lẹ̀",
+      "lastRunInterruptedBadge": "ÌṢIṢẸ́ DÁ DÚRÓ"
     },
     "githubInstall": {
       "couldNotOpenTitle": "A kò lè ṣí GitHub",

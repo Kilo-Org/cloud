@@ -2158,7 +2158,11 @@
       "costSpoken": "ကုန်ကျစရိတ် {{cost}}",
       "costSpokenWithTime": "ကုန်ကျစရိတ် {{cost}}၊ {{time}}",
       "pullRequest": "PR အမှတ် {{number}}",
-      "spokenJoiner": "၊"
+      "spokenJoiner": "၊",
+      "lastRunFailed": "နောက်ဆုံးအကြိမ် လုပ်ဆောင်မှု မအောင်မြင်ပါ",
+      "lastRunFailedBadge": "လုပ်ဆောင်မှု မအောင်မြင်",
+      "lastRunInterrupted": "နောက်ဆုံးအကြိမ် လုပ်ဆောင်မှု မမျှော်လင့်ဘဲ ရပ်တန့်သွားသည်",
+      "lastRunInterruptedBadge": "လုပ်ဆောင်မှု ကြားဖြတ်ခံရသည်"
     },
     "githubInstall": {
       "couldNotOpenTitle": "GitHub ကို ဖွင့်၍မရပါ",

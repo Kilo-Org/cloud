@@ -2199,7 +2199,11 @@
       "costSpoken": "هزینه {{cost}}",
       "costSpokenWithTime": "هزینه {{cost}}، {{time}}",
       "pullRequest": "درخواست ادغام {{number}}",
-      "spokenJoiner": "، و"
+      "spokenJoiner": "، و",
+      "lastRunFailed": "آخرین اجرا ناموفق بود",
+      "lastRunFailedBadge": "اجرا ناموفق",
+      "lastRunInterrupted": "آخرین اجرا به‌طور غیرمنتظره متوقف شد",
+      "lastRunInterruptedBadge": "اجرا قطع شد"
     },
     "githubInstall": {
       "couldNotOpenTitle": "باز کردن GitHub ممکن نشد",

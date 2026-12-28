@@ -2199,7 +2199,11 @@
       "costSpoken": "gastos na {{cost}}",
       "costSpokenWithTime": "halagang {{cost}}, {{time}}",
       "pullRequest": "pull request na {{number}}",
-      "spokenJoiner": ", at"
+      "spokenJoiner": ", at",
+      "lastRunFailed": "Nabigo ang huling pagtakbo",
+      "lastRunInterrupted": "Hindi inaasahang tumigil ang huling pagtakbo",
+      "lastRunFailedBadge": "NABIGO ANG RUN",
+      "lastRunInterruptedBadge": "NAPUTOL ANG RUN"
     },
     "githubInstall": {
       "couldNotOpenTitle": "Hindi mabuksan ang GitHub",

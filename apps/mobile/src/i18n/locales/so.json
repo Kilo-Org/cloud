@@ -2199,7 +2199,11 @@
       "costSpoken": "kharashka {{cost}}",
       "costSpokenWithTime": "qiimaha {{cost}}, {{time}}",
       "pullRequest": "codsiga isku-darka {{number}}",
-      "spokenJoiner": ","
+      "spokenJoiner": ",",
+      "lastRunFailed": "Orodkii ugu dambeeyay wuu guuldarraysaday",
+      "lastRunFailedBadge": "Orodku wuu guuldarraysaday",
+      "lastRunInterrupted": "Orodkii ugu dambeeyay si lama filaan ah ayuu u joogsaday",
+      "lastRunInterruptedBadge": "Orod la joojiyay"
     },
     "githubInstall": {
       "couldNotOpenTitle": "Lama furi karin GitHub",

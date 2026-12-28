@@ -1615,7 +1615,11 @@
       "costSpoken": "费用 {{cost}}",
       "costSpokenWithTime": "费用 {{cost}}，{{time}}",
       "pullRequest": "拉取请求 {{number}}",
-      "spokenJoiner": "，"
+      "spokenJoiner": "，",
+      "lastRunFailed": "上次运行失败",
+      "lastRunInterrupted": "上次运行意外停止",
+      "lastRunFailedBadge": "运行失败",
+      "lastRunInterruptedBadge": "运行已中断"
     },
     "githubInstall": {
       "couldNotOpenMessage": "无法开始设置 GitHub 应用。请重试。",

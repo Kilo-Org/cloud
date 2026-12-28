@@ -2395,7 +2395,11 @@
       "costSpoken": "cost o {{cost}}",
       "costSpokenWithTime": "y gost yw {{cost}}, {{time}}",
       "pullRequest": "cais tynnu {{number}}",
-      "spokenJoiner": ", a(c)"
+      "spokenJoiner": ", a(c)",
+      "lastRunFailed": "Methodd y rhediad diwethaf",
+      "lastRunInterrupted": "Stopiodd y rhediad diwethaf yn annisgwyl",
+      "lastRunFailedBadge": "METHODD Y RHEDIAD",
+      "lastRunInterruptedBadge": "RHEDIAD WEDI'I DORRI"
     },
     "githubInstall": {
       "couldNotOpenTitle": "Ni lwyddwyd i agor GitHub",

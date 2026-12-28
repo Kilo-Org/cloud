@@ -2199,7 +2199,11 @@
       "costSpoken": "трошок {{cost}}",
       "costSpokenWithTime": "трошок {{cost}}, {{time}}",
       "pullRequest": "барање за спојување {{number}}",
-      "spokenJoiner": ","
+      "spokenJoiner": ",",
+      "lastRunFailed": "Последното извршување не успеа",
+      "lastRunFailedBadge": "НЕУСПЕШНО ИЗВРШУВАЊЕ",
+      "lastRunInterrupted": "Последното извршување се прекина неочекувано",
+      "lastRunInterruptedBadge": "ИЗВРШУВАЊЕТО Е ПРЕКИНАНО"
     },
     "githubInstall": {
       "couldNotOpenTitle": "Не можеше да се отвори GitHub",

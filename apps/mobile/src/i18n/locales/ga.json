@@ -2346,7 +2346,11 @@
       "costSpoken": "costas {{cost}}",
       "costSpokenWithTime": "costas {{cost}}, {{time}}",
       "pullRequest": "iarratas tarraingthe {{number}}",
-      "spokenJoiner": ","
+      "spokenJoiner": ",",
+      "lastRunFailed": "Theip ar an rith deireanach",
+      "lastRunInterrupted": "Stopadh an rith deireanach gan choinne",
+      "lastRunFailedBadge": "Theip ar an rith",
+      "lastRunInterruptedBadge": "Cuireadh isteach ar an rith"
     },
     "githubInstall": {
       "couldNotOpenTitle": "Níorbh fhéidir GitHub a oscailt",

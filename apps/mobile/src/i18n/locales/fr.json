@@ -2846,7 +2846,11 @@
       "costSpoken": "coût de {{cost}}",
       "costSpokenWithTime": "coût : {{cost}}, {{time}}",
       "pullRequest": "demande de fusion {{number}}",
-      "spokenJoiner": ","
+      "spokenJoiner": ",",
+      "lastRunFailed": "Dernière exécution échouée",
+      "lastRunInterrupted": "Dernière exécution interrompue de façon inattendue",
+      "lastRunFailedBadge": "EXÉCUTION ÉCHOUÉE",
+      "lastRunInterruptedBadge": "EXÉCUTION INTERROMPUE"
     },
     "githubInstall": {
       "couldNotOpenMessage": "Impossible de lancer la configuration de l'application GitHub. Réessayez.",

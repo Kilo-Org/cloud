@@ -2199,7 +2199,11 @@
       "costSpoken": "පිරිවැය {{cost}}",
       "costSpokenWithTime": "පිරිවැය {{cost}}, {{time}}",
       "pullRequest": "පුල් ඉල්ලීම {{number}}",
-      "spokenJoiner": ", සහ"
+      "spokenJoiner": ", සහ",
+      "lastRunFailed": "අවසන් ධාවනය අසාර්ථක විය",
+      "lastRunFailedBadge": "ධාවනය අසාර්ථක විය",
+      "lastRunInterrupted": "අවසන් ධාවනය අනපේක්ෂිත ලෙස නැවතුණි",
+      "lastRunInterruptedBadge": "ධාවනයට බාධා විය"
     },
     "githubInstall": {
       "couldNotOpenTitle": "GitHub විවෘත කිරීමට නොහැකි විය",

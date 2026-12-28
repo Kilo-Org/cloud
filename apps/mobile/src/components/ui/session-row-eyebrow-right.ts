@@ -6,21 +6,24 @@
  *  - a Clock glyph + `SCHEDULED` (with the wake time when one is known)
  *  - a `metaWhileLive` composition: live dot + meta text
  *  - a live dot alone (default)
+ *  - a destructive failure glyph + `FAILED` / `INTERRUPTED`
  *  - a meta text alone
  *  - nothing
  *
  * Plus an independent `showPlatformIcon` flag. The platform glyph renders
  * only when NO state glyph is drawn: needs-input suppresses it (attention
- * keeps priority), scheduled suppresses it (the Clock names the state), and
- * the live kinds draw the session's status glyph — the one mark that names
- * the state — so a platform-origin glyph beside it reads as a stray second
- * mark crowding the meta. Kinds `meta`/`none` (no status glyph) show the
- * icon iff one was provided.
+ * keeps priority), scheduled suppresses it (the Clock names the state), the
+ * failure mark owns the cluster, and the live kinds draw the session's status
+ * glyph — the one mark that names the state — so a platform-origin glyph
+ * beside it reads as a stray second mark crowding the meta. Kinds `meta`/`none`
+ * (no status glyph) show the icon iff one was provided.
  *
  * Home and the Agents list both call this, but only the Agents tray
  * opts into `metaWhileLive`. Keeping the rule here makes it testable
  * without a render tree.
  */
+import { type LatestRunFailureKind } from '@kilocode/session-ingest-contracts';
+
 import { selectSessionRowStatusKind } from '@/lib/session-row-status';
 
 export type SessionRowEyebrowRight =
@@ -28,6 +31,7 @@ export type SessionRowEyebrowRight =
   | { kind: 'scheduled'; showPlatformIcon: boolean }
   | { kind: 'live-and-meta'; showPlatformIcon: boolean }
   | { kind: 'live'; showPlatformIcon: boolean }
+  | { kind: 'failure'; showPlatformIcon: boolean }
   | { kind: 'meta'; showPlatformIcon: boolean }
   | { kind: 'none'; showPlatformIcon: boolean };
 
@@ -40,6 +44,12 @@ export function selectSessionRowEyebrowRight(inputs: {
    */
   scheduled?: boolean;
   live: boolean;
+  /**
+   * Latest-run failure kind to surface. Ranks below needs-input, scheduled, and
+   * live; when it wins it replaces the meta text and suppresses the platform
+   * origin icon so the cluster carries only the failure mark and badge.
+   */
+  failureKind?: LatestRunFailureKind | null;
   hasMeta: boolean;
   metaWhileLive: boolean;
   /** When true, a platform icon node is available to render. */
@@ -49,6 +59,7 @@ export function selectSessionRowEyebrowRight(inputs: {
     needsInput,
     scheduled = false,
     live,
+    failureKind = null,
     hasMeta,
     metaWhileLive,
     hasPlatformIcon = false,
@@ -58,6 +69,7 @@ export function selectSessionRowEyebrowRight(inputs: {
     needsInput,
     statusKind: scheduled ? 'scheduled' : null,
     live,
+    failureKind,
   });
   if (status === 'needsInput') {
     // Attention treatment keeps priority; icon is always suppressed.
@@ -75,6 +87,11 @@ export function selectSessionRowEyebrowRight(inputs: {
   }
   if (status === 'live') {
     return { kind: 'live', showPlatformIcon: false };
+  }
+  if (status === 'failure') {
+    // The failure mark and badge own the cluster; meta and platform glyph are
+    // suppressed, matching needs-input and scheduled priority.
+    return { kind: 'failure', showPlatformIcon: false };
   }
   if (hasMeta) {
     return { kind: 'meta', showPlatformIcon: hasPlatformIcon };

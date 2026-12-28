@@ -2199,7 +2199,11 @@
       "costSpoken": "xarajati {{cost}}",
       "costSpokenWithTime": "xarajat {{cost}}, {{time}}",
       "pullRequest": "{{number}}-sonli PR",
-      "spokenJoiner": ","
+      "spokenJoiner": ",",
+      "lastRunFailed": "Oxirgi ishga tushirish muvaffaqiyatsiz bo'ldi",
+      "lastRunFailedBadge": "Ishga tushirish muvaffaqiyatsiz",
+      "lastRunInterrupted": "Oxirgi ishga tushirish kutilmaganda to'xtadi",
+      "lastRunInterruptedBadge": "Ishga tushirish to'xtatildi"
     },
     "githubInstall": {
       "couldNotOpenTitle": "GitHubni ochib bo'lmadi",

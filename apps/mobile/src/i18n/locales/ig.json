@@ -2158,7 +2158,11 @@
       "costSpoken": "ọnụ ahịa {{cost}}",
       "costSpokenWithTime": "ọnụ ahịa {{cost}}, {{time}}",
       "pullRequest": "arịrịọ ijikọ koodu {{number}}",
-      "spokenJoiner": ", na"
+      "spokenJoiner": ", na",
+      "lastRunFailed": "Ọsọ ikpeazụ dara",
+      "lastRunFailedBadge": "ỌSỌ DARA",
+      "lastRunInterrupted": "Ọsọ ikpeazụ kwụsịrị na mberede",
+      "lastRunInterruptedBadge": "ỌSỌ KWỤSỊRỊ"
     },
     "githubInstall": {
       "couldNotOpenTitle": "Enweghị ike imeghe GitHub",

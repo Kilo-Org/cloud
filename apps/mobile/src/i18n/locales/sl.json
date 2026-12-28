@@ -2297,7 +2297,11 @@
       "costSpoken": "strošek {{cost}}",
       "costSpokenWithTime": "stroški {{cost}}, {{time}}",
       "pullRequest": "zahtevek za združitev {{number}}",
-      "spokenJoiner": ","
+      "spokenJoiner": ",",
+      "lastRunFailed": "Zadnji zagon ni uspel",
+      "lastRunFailedBadge": "Zagon ni uspel",
+      "lastRunInterrupted": "Zadnji zagon se je nepričakovano ustavil",
+      "lastRunInterruptedBadge": "Zagon prekinjen"
     },
     "githubInstall": {
       "couldNotOpenTitle": "GitHuba ni bilo mogoče odpreti",

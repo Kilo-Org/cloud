@@ -2199,7 +2199,11 @@
       "costSpoken": "kostnad {{cost}}",
       "costSpokenWithTime": "kostnad {{cost}}, {{time}}",
       "pullRequest": "PR {{number}}",
-      "spokenJoiner": ","
+      "spokenJoiner": ",",
+      "lastRunFailed": "Senaste körningen misslyckades",
+      "lastRunFailedBadge": "Körning misslyckades",
+      "lastRunInterrupted": "Senaste körningen avbröts oväntat",
+      "lastRunInterruptedBadge": "Körning avbruten"
     },
     "githubInstall": {
       "couldNotOpenTitle": "Kunde inte öppna GitHub",

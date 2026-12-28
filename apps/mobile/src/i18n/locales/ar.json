@@ -1729,7 +1729,11 @@
       "costSpoken": "التكلفة {{cost}}",
       "costSpokenWithTime": "التكلفة {{cost}}، {{time}}",
       "pullRequest": "طلب سحب {{number}}",
-      "spokenJoiner": "،"
+      "spokenJoiner": "،",
+      "lastRunFailed": "فشل آخر تشغيل",
+      "lastRunFailedBadge": "فشل التشغيل",
+      "lastRunInterrupted": "توقف آخر تشغيل بشكل غير متوقع",
+      "lastRunInterruptedBadge": "توقف التشغيل"
     },
     "githubInstall": {
       "couldNotOpenMessage": "تعذّر بدء إعداد تطبيق GitHub. حاول مرة أخرى.",

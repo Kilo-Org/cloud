@@ -1,4 +1,5 @@
 import { type GlanceableStatusKind } from '@kilocode/app-shared/glanceable-agents-snapshot';
+import { type LatestRunFailureKind } from '@kilocode/session-ingest-contracts';
 
 import { i18n } from '@/i18n';
 import { formatNumber } from '@/lib/format';
@@ -97,6 +98,12 @@ type SessionRowAccessibilityLabelInputs = {
    */
   statusKind?: GlanceableStatusKind | null;
   /**
+   * Latest-run failure kind to speak when the failure mark wins the eyebrow:
+   * `failed` speaks "Last run failed" and `system_interrupted` speaks "Last run
+   * stopped unexpectedly". Ranks below needs-input, scheduled, and live.
+   */
+  failureKind?: LatestRunFailureKind | null;
+  /**
    * Left-eyebrow badge text, always visible (e.g. "CLI", "VSCODE", "LIVE",
    * "CLOUD AGENT"). Pass an empty string only as a defensive fallback —
    * the row always supplies a non-empty badge today.
@@ -158,6 +165,7 @@ export function sessionRowAccessibilityLabel({
   needsInput,
   live = false,
   statusKind = null,
+  failureKind = null,
   badge,
   meta,
   subtitle,
@@ -165,7 +173,7 @@ export function sessionRowAccessibilityLabel({
   platform,
 }: SessionRowAccessibilityLabelInputs): string {
   const parts: string[] = [title];
-  const status = selectSessionRowStatusKind({ needsInput, statusKind, live });
+  const status = selectSessionRowStatusKind({ needsInput, statusKind, live, failureKind });
   if (status === 'needsInput') {
     parts.push(i18n.t('agents.sessionRow.needsInput'));
   } else if (status === 'scheduled') {
@@ -183,6 +191,14 @@ export function sessionRowAccessibilityLabel({
     } else {
       parts.push(i18n.t('agents.sessionList.live'));
     }
+  } else if (status === 'failure') {
+    parts.push(
+      i18n.t(
+        failureKind === 'system_interrupted'
+          ? 'agents.sessionRow.lastRunInterrupted'
+          : 'agents.sessionRow.lastRunFailed'
+      )
+    );
   }
   if (subtitle) {
     parts.push(subtitle);

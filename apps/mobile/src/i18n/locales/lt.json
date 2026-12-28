@@ -2297,7 +2297,11 @@
       "costSpoken": "kaina {{cost}}",
       "costSpokenWithTime": "kaina {{cost}}, {{time}}",
       "pullRequest": "pakeitimų užklausa {{number}}",
-      "spokenJoiner": ","
+      "spokenJoiner": ",",
+      "lastRunFailed": "Paskutinis paleidimas nepavyko",
+      "lastRunInterrupted": "Paskutinis paleidimas netikėtai sustojo",
+      "lastRunFailedBadge": "VYKDYMAS NEPAVYKO",
+      "lastRunInterruptedBadge": "VYKDYMAS NUTRAUKTAS"
     },
     "githubInstall": {
       "couldNotOpenTitle": "Nepavyko atidaryti GitHub",

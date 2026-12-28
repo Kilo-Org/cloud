@@ -2199,7 +2199,11 @@
       "costSpoken": "تێچوون: {{cost}}",
       "costSpokenWithTime": "تێچووی {{cost}}، {{time}}",
       "pullRequest": "داواکاری ڕاکێشانی {{number}}",
-      "spokenJoiner": "،"
+      "spokenJoiner": "،",
+      "lastRunFailed": "دوایین ڕۆن شکستی هێنا",
+      "lastRunFailedBadge": "ڕۆن شکستی هێنا",
+      "lastRunInterrupted": "دوایین ڕۆن بە شێوەیەکی چاوەڕواننەکراو وەستا",
+      "lastRunInterruptedBadge": "ڕۆن پچڕا"
     },
     "githubInstall": {
       "couldNotOpenTitle": "نەتوانرا GitHub بکرێتەوە",

@@ -1683,7 +1683,11 @@
       "costSpoken": "koszt {{cost}}",
       "costSpokenWithTime": "koszt {{cost}}, {{time}}",
       "pullRequest": "PR {{number}}",
-      "spokenJoiner": ","
+      "spokenJoiner": ",",
+      "lastRunFailed": "Ostatnie uruchomienie nie powiodło się",
+      "lastRunInterrupted": "Ostatnie uruchomienie zostało nieoczekiwanie zatrzymane",
+      "lastRunFailedBadge": "URUCHOMIENIE NIE POWIODŁO SIĘ",
+      "lastRunInterruptedBadge": "URUCHOMIENIE PRZERWANO"
     },
     "githubInstall": {
       "couldNotOpenMessage": "Nie udało się rozpocząć konfiguracji aplikacji GitHub. Spróbuj ponownie.",

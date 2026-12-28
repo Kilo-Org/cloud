@@ -1,3 +1,4 @@
+/* eslint-disable max-lines -- cohesive unit-test suite for the session-row eyebrow decision */
 import { describe, expect, it } from 'vitest';
 
 import { selectSessionRowEyebrowRight } from './session-row-eyebrow-right';
@@ -191,6 +192,76 @@ describe('selectSessionRowEyebrowRight', () => {
           metaWhileLive: true,
         })
       ).toEqual({ kind: 'live-and-meta', showPlatformIcon: false });
+    });
+  });
+
+  describe('failure kind', () => {
+    it.each(['failed', 'system_interrupted'] as const)(
+      'returns failure for %s below live and above meta',
+      failureKind => {
+        expect(
+          selectSessionRowEyebrowRight({
+            needsInput: false,
+            live: false,
+            failureKind,
+            hasMeta: true,
+            metaWhileLive: false,
+            hasPlatformIcon: true,
+          })
+        ).toEqual({ kind: 'failure', showPlatformIcon: false });
+      }
+    );
+
+    it('keeps needs-input, scheduled, and live above failure', () => {
+      expect(
+        selectSessionRowEyebrowRight({
+          needsInput: true,
+          live: false,
+          failureKind: 'failed',
+          hasMeta: true,
+          metaWhileLive: false,
+        }).kind
+      ).toBe('needs-input');
+      expect(
+        selectSessionRowEyebrowRight({
+          needsInput: false,
+          scheduled: true,
+          live: false,
+          failureKind: 'failed',
+          hasMeta: true,
+          metaWhileLive: false,
+        })
+      ).toEqual({ kind: 'scheduled', showPlatformIcon: false });
+      expect(
+        selectSessionRowEyebrowRight({
+          needsInput: false,
+          live: true,
+          failureKind: 'failed',
+          hasMeta: true,
+          metaWhileLive: true,
+        })
+      ).toEqual({ kind: 'live-and-meta', showPlatformIcon: false });
+      expect(
+        selectSessionRowEyebrowRight({
+          needsInput: false,
+          live: true,
+          failureKind: 'failed',
+          hasMeta: true,
+          metaWhileLive: false,
+        })
+      ).toEqual({ kind: 'live', showPlatformIcon: false });
+    });
+
+    it('treats an omitted failure kind as absent (existing callers unchanged)', () => {
+      expect(
+        selectSessionRowEyebrowRight({
+          needsInput: false,
+          live: false,
+          hasMeta: true,
+          metaWhileLive: false,
+          hasPlatformIcon: true,
+        })
+      ).toEqual({ kind: 'meta', showPlatformIcon: true });
     });
   });
 

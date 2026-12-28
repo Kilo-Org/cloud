@@ -260,6 +260,73 @@ describe('sessionRowAccessibilityLabel', () => {
     });
   });
 
+  describe('failure status — latest-run warning', () => {
+    it.each([
+      ['failed', 'Last run failed'],
+      ['system_interrupted', 'Last run stopped unexpectedly'],
+    ] as const)('speaks %s as "%s"', (failureKind, spoken) => {
+      expect(
+        sessionRowAccessibilityLabel({
+          title: 'Fix login bug',
+          needsInput: false,
+          live: false,
+          failureKind,
+          badge: 'CLI',
+          meta: null,
+        })
+      ).toBe(`Fix login bug, ${spoken}, and CLI`);
+    });
+
+    it('keeps the fixed order with subtitle and PR before the badge', () => {
+      expect(
+        sessionRowAccessibilityLabel({
+          title: 'Fix login bug',
+          needsInput: false,
+          live: false,
+          failureKind: 'failed',
+          badge: 'CLI',
+          subtitle: 'feature/x',
+          prNumber: 7,
+          meta: null,
+        })
+      ).toBe('Fix login bug, Last run failed, feature/x, pull request 7, and CLI');
+    });
+
+    it('ranks needs-input, scheduled, and live above the failure phrase', () => {
+      expect(
+        sessionRowAccessibilityLabel({
+          title: 'Fix login bug',
+          needsInput: true,
+          live: false,
+          failureKind: 'failed',
+          badge: 'CLI',
+          meta: null,
+        })
+      ).toBe('Fix login bug, needs input, and CLI');
+      expect(
+        sessionRowAccessibilityLabel({
+          title: 'Fix login bug',
+          needsInput: false,
+          live: false,
+          statusKind: 'scheduled',
+          failureKind: 'failed',
+          badge: 'CLI',
+          meta: null,
+        })
+      ).toBe('Fix login bug, Scheduled, and CLI');
+      expect(
+        sessionRowAccessibilityLabel({
+          title: 'Fix login bug',
+          needsInput: false,
+          live: true,
+          failureKind: 'failed',
+          badge: 'CLI',
+          meta: null,
+        })
+      ).toBe('Fix login bug, LIVE, and CLI');
+    });
+  });
+
   describe('order invariant (title → needs input → badge → meta)', () => {
     it('preserves fixed order with all parts present', () => {
       expect(

@@ -2297,7 +2297,11 @@
       "costSpoken": "náklady {{cost}}",
       "costSpokenWithTime": "náklady {{cost}}, {{time}}",
       "pullRequest": "PR {{number}}",
-      "spokenJoiner": ","
+      "spokenJoiner": ",",
+      "lastRunFailed": "Poslední spuštění se nezdařilo",
+      "lastRunInterrupted": "Poslední spuštění se neočekávaně zastavilo",
+      "lastRunFailedBadge": "Spuštění se nezdařilo",
+      "lastRunInterruptedBadge": "Spuštění přerušeno"
     },
     "githubInstall": {
       "couldNotOpenTitle": "GitHub se nepodařilo otevřít",

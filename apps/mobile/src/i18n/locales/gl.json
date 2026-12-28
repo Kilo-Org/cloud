@@ -2199,7 +2199,11 @@
       "costSpoken": "custo de {{cost}}",
       "costSpokenWithTime": "custo {{cost}}, {{time}}",
       "pullRequest": "solicitude de integración {{number}}",
-      "spokenJoiner": ","
+      "spokenJoiner": ",",
+      "lastRunFailed": "A última execución fallou",
+      "lastRunFailedBadge": "Execución fallida",
+      "lastRunInterrupted": "A última execución interrompeuse inesperadamente",
+      "lastRunInterruptedBadge": "Execución interrompida"
     },
     "githubInstall": {
       "couldNotOpenTitle": "Non se puido abrir GitHub",

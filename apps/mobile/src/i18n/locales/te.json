@@ -2201,7 +2201,11 @@
       "costSpoken": "ఖర్చు {{cost}}",
       "costSpokenWithTime": "ఖర్చు {{cost}}, {{time}}",
       "pullRequest": "పుల్ రిక్వెస్ట్ {{number}}",
-      "spokenJoiner": ","
+      "spokenJoiner": ",",
+      "lastRunFailed": "చివరి రన్ విఫలమైంది",
+      "lastRunInterrupted": "చివరి రన్ అనుకోకుండా ఆగిపోయింది",
+      "lastRunFailedBadge": "రన్ విఫలమైంది",
+      "lastRunInterruptedBadge": "రన్ అంతరాయం కలిగింది"
     },
     "githubInstall": {
       "couldNotOpenTitle": "GitHubను తెరవలేకపోయాము",

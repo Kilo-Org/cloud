@@ -1615,7 +1615,11 @@
       "costSpoken": "コスト {{cost}}",
       "costSpokenWithTime": "料金{{cost}}、{{time}}",
       "pullRequest": "プルリクエスト {{number}}",
-      "spokenJoiner": "、"
+      "spokenJoiner": "、",
+      "lastRunFailed": "前回の実行に失敗しました",
+      "lastRunInterrupted": "前回の実行が予期せず停止しました",
+      "lastRunFailedBadge": "実行失敗",
+      "lastRunInterruptedBadge": "実行中断"
     },
     "githubInstall": {
       "couldNotOpenMessage": "GitHub Appのセットアップを開始できませんでした。もう一度お試しください。",

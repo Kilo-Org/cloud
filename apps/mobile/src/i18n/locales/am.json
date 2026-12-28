@@ -2199,7 +2199,11 @@
       "costSpoken": "ወጪ {{cost}}",
       "costSpokenWithTime": "ወጪ {{cost}}፣ {{time}}",
       "pullRequest": "የማዋሃድ ጥያቄ {{number}}",
-      "spokenJoiner": "፣"
+      "spokenJoiner": "፣",
+      "lastRunFailed": "የመጨረሻው ሂደት አልተሳካም",
+      "lastRunInterrupted": "የመጨረሻው ሂደት ሳይጠበቅ ተቋርጧል",
+      "lastRunFailedBadge": "ሩጫው አልተሳካም",
+      "lastRunInterruptedBadge": "ሩጫው ተቋርጧል"
     },
     "githubInstall": {
       "couldNotOpenTitle": "GitHubን መክፈት አልተቻለም",

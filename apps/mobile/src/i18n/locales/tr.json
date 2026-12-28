@@ -1637,7 +1637,11 @@
       "costSpoken": "maliyet: {{cost}}",
       "costSpokenWithTime": "maliyet {{cost}}, {{time}}",
       "pullRequest": "{{number}} numaralı çekme isteği",
-      "spokenJoiner": ","
+      "spokenJoiner": ",",
+      "lastRunFailed": "Son çalıştırma başarısız oldu",
+      "lastRunInterrupted": "Son çalıştırma beklenmedik şekilde durdu",
+      "lastRunFailedBadge": "ÇALIŞTIRMA BAŞARISIZ",
+      "lastRunInterruptedBadge": "ÇALIŞTIRMA KESİNTİYE UĞRADI"
     },
     "githubInstall": {
       "couldNotOpenMessage": "GitHub uygulamasının kurulumu başlatılamadı. Lütfen tekrar dene.",

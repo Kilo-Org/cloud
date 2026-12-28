@@ -2199,7 +2199,11 @@
       "costSpoken": "kulu {{cost}}",
       "costSpokenWithTime": "kulu {{cost}}, {{time}}",
       "pullRequest": "tõmbetaotlus {{number}}",
-      "spokenJoiner": ","
+      "spokenJoiner": ",",
+      "lastRunFailed": "Viimane käivitus ebaõnnestus",
+      "lastRunInterrupted": "Viimane käivitus peatus ootamatult",
+      "lastRunFailedBadge": "KÄIVITUS EBAÕNNESTUS",
+      "lastRunInterruptedBadge": "KÄIVITUS KATKESTATI"
     },
     "githubInstall": {
       "couldNotOpenTitle": "GitHubi ei õnnestunud avada",

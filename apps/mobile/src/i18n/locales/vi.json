@@ -1637,7 +1637,11 @@
       "costSpoken": "chi phí {{cost}}",
       "costSpokenWithTime": "chi phí {{cost}}, {{time}}",
       "pullRequest": "PR {{number}}",
-      "spokenJoiner": ","
+      "spokenJoiner": ",",
+      "lastRunFailed": "Lần chạy trước bị lỗi",
+      "lastRunInterrupted": "Lần chạy trước đã dừng đột ngột",
+      "lastRunFailedBadge": "Lần chạy thất bại",
+      "lastRunInterruptedBadge": "Lần chạy bị gián đoạn"
     },
     "githubInstall": {
       "couldNotOpenMessage": "Chúng tôi không thể bắt đầu thiết lập ứng dụng GitHub. Vui lòng thử lại.",

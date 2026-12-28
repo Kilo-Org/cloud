@@ -2154,7 +2154,11 @@
       "costSpoken": "ចំណាយ {{cost}}",
       "costSpokenWithTime": "ចំណាយ {{cost}}, {{time}}",
       "pullRequest": "សំណើបញ្ចូលកូដ {{number}}",
-      "spokenJoiner": ","
+      "spokenJoiner": ",",
+      "lastRunFailed": "ការដំណើរការចុងក្រោយបានបរាជ័យ",
+      "lastRunFailedBadge": "ការដំណើរការបរាជ័យ",
+      "lastRunInterrupted": "ការដំណើរការចុងក្រោយបានឈប់ដោយមិនបានរំពឹងទុក",
+      "lastRunInterruptedBadge": "ការដំណើរការត្រូវបានរំខាន"
     },
     "githubInstall": {
       "couldNotOpenTitle": "មិនអាចបើក GitHub បាន",

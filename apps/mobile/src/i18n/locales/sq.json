@@ -2199,7 +2199,11 @@
       "costSpoken": "kostoja {{cost}}",
       "costSpokenWithTime": "kostoja {{cost}}, {{time}}",
       "pullRequest": "kërkesa për bashkim {{number}}",
-      "spokenJoiner": ","
+      "spokenJoiner": ",",
+      "lastRunFailed": "Ekzekutimi i fundit dështoi",
+      "lastRunFailedBadge": "EKZEKUTIMI DËSHTOI",
+      "lastRunInterrupted": "Ekzekutimi i fundit u ndal papritur",
+      "lastRunInterruptedBadge": "EKZEKUTIMI U NDAL PAPRITUR"
     },
     "githubInstall": {
       "couldNotOpenTitle": "Nuk u hap GitHub",

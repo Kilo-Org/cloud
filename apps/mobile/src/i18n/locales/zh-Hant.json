@@ -1616,7 +1616,11 @@
       "costSpoken": "費用 {{cost}}",
       "costSpokenWithTime": "費用 {{cost}}，{{time}}",
       "pullRequest": "提取請求 {{number}}",
-      "spokenJoiner": "，"
+      "spokenJoiner": "，",
+      "lastRunFailed": "上次執行失敗",
+      "lastRunInterrupted": "上次執行意外停止",
+      "lastRunFailedBadge": "執行失敗",
+      "lastRunInterruptedBadge": "執行已中斷"
     },
     "githubInstall": {
       "couldNotOpenMessage": "無法開始設定 GitHub App。請再試一次。",

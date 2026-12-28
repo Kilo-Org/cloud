@@ -1683,7 +1683,11 @@
       "costSpoken": "стоимость {{cost}}",
       "costSpokenWithTime": "стоимость {{cost}}, {{time}}",
       "pullRequest": "запрос на слияние {{number}}",
-      "spokenJoiner": ","
+      "spokenJoiner": ",",
+      "lastRunFailed": "Последний запуск не удался",
+      "lastRunInterrupted": "Последний запуск неожиданно прервался",
+      "lastRunFailedBadge": "Запуск не удался",
+      "lastRunInterruptedBadge": "Запуск прерван"
     },
     "githubInstall": {
       "couldNotOpenMessage": "Не удалось начать настройку приложения GitHub. Попробуйте снова.",

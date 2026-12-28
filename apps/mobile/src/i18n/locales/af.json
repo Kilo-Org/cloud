@@ -2199,7 +2199,11 @@
       "costSpoken": "koste {{cost}}",
       "costSpokenWithTime": "koste {{cost}}, {{time}}",
       "pullRequest": "trekversoek {{number}}",
-      "spokenJoiner": ","
+      "spokenJoiner": ",",
+      "lastRunFailed": "Laaste uitvoering het misluk",
+      "lastRunInterrupted": "Laaste uitvoering het onverwags gestop",
+      "lastRunFailedBadge": "Lopie het misluk",
+      "lastRunInterruptedBadge": "Lopie is onderbreek"
     },
     "githubInstall": {
       "couldNotOpenTitle": "Kon GitHub nie oopmaak nie",

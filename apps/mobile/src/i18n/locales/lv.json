@@ -2248,7 +2248,11 @@
       "costSpoken": "izmaksas {{cost}}",
       "costSpokenWithTime": "izmaksas {{cost}}, {{time}}",
       "pullRequest": "izmaiņu pieprasījums {{number}}",
-      "spokenJoiner": ","
+      "spokenJoiner": ",",
+      "lastRunFailed": "Pēdējā palaišana neizdevās",
+      "lastRunInterrupted": "Pēdējā palaišana negaidīti apstājās",
+      "lastRunFailedBadge": "PALAIDE NEIZDEVĀS",
+      "lastRunInterruptedBadge": "PALAIDE PĀRTRAUKTA"
     },
     "githubInstall": {
       "couldNotOpenTitle": "Neizdevās atvērt GitHub",

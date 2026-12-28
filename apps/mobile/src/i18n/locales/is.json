@@ -2199,7 +2199,11 @@
       "costSpoken": "kostnaður {{cost}}",
       "costSpokenWithTime": "kostnaður {{cost}}, {{time}}",
       "pullRequest": "sameiningarbeiðni {{number}}",
-      "spokenJoiner": ","
+      "spokenJoiner": ",",
+      "lastRunFailed": "Síðasta keyrsla mistókst",
+      "lastRunFailedBadge": "Keyrsla mistókst",
+      "lastRunInterrupted": "Síðasta keyrsla stöðvaðist óvænt",
+      "lastRunInterruptedBadge": "Keyrsla rofin"
     },
     "githubInstall": {
       "couldNotOpenTitle": "Ekki tókst að opna GitHub",

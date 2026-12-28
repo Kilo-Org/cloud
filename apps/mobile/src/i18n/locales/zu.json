@@ -2199,7 +2199,11 @@
       "costSpoken": "izindleko {{cost}}",
       "costSpokenWithTime": "izindleko {{cost}}, {{time}}",
       "pullRequest": "isicelo sokuhlanganisa {{number}}",
-      "spokenJoiner": ", ne-"
+      "spokenJoiner": ", ne-",
+      "lastRunFailed": "Ukusebenza kokugcina kuhlulekile",
+      "lastRunFailedBadge": "UKUSEBENZA KUHLULEKILE",
+      "lastRunInterrupted": "Ukusebenza kokugcina kumiswe ngokungalindelekile",
+      "lastRunInterruptedBadge": "UKUSEBENZA KUNQANYULWE"
     },
     "githubInstall": {
       "couldNotOpenTitle": "Asikwazanga ukuvula i-GitHub",

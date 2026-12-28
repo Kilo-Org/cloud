@@ -2155,7 +2155,11 @@
       "costSpoken": "ค่าใช้จ่าย {{cost}}",
       "costSpokenWithTime": "ค่าใช้จ่าย {{cost}}, {{time}}",
       "pullRequest": "PR {{number}}",
-      "spokenJoiner": ","
+      "spokenJoiner": ",",
+      "lastRunFailed": "การรันล่าสุดล้มเหลว",
+      "lastRunInterrupted": "การรันล่าสุดหยุดลงอย่างไม่คาดคิด",
+      "lastRunFailedBadge": "การรันล้มเหลว",
+      "lastRunInterruptedBadge": "การรันถูกขัดจังหวะ"
     },
     "githubInstall": {
       "couldNotOpenTitle": "ไม่สามารถเปิด GitHub ได้",

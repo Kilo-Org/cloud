@@ -61,7 +61,11 @@ vi.mock('react-native-safe-area-context', () => ({
   useSafeAreaInsets: () => ({ bottom: 0 }),
 }));
 vi.mock('@/lib/hooks/use-theme-colors', () => ({
-  useThemeColors: () => ({ mutedSoft: '#999999', mutedForeground: '#999999' }),
+  useThemeColors: () => ({
+    mutedSoft: '#999999',
+    mutedForeground: '#999999',
+    destructive: '#BE4E3F',
+  }),
 }));
 vi.mock('@/lib/persist/encrypted-kv', () => ({
   getItem: vi.fn().mockResolvedValue(null),
@@ -76,6 +80,7 @@ vi.mock('@/components/ui/icons', () => ({
   Code: 'Code',
   Terminal: 'Terminal',
   Search: 'Search',
+  TriangleAlert: 'TriangleAlert',
 }));
 vi.mock('@/components/icons/github-icon', () => ({ GitHubIcon: 'GitHubIcon' }));
 vi.mock('@/components/icons/slack-icon', () => ({ SlackIcon: 'SlackIcon' }));
@@ -529,6 +534,203 @@ describe('StoredSessionRow live speech', () => {
       row({ session: { ...session, title: 'New session plan for the login redirect' } })
     );
     expect(texts(renderer)).toContain('New session plan for the login redirect');
+  });
+});
+
+describe('StoredSessionRow failure indicator', () => {
+  const failureAt = '2026-08-28T11:30:00.000Z';
+  const statusAt = '2026-08-28T11:30:00.000Z';
+  const failureBase: StoredSession = {
+    ...session,
+    git_url: 'git@github.com:org/my-repo.git',
+    created_on_platform: 'cloud-agent',
+  };
+
+  beforeEach(async () => {
+    (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
+    await resetAttention();
+    vi.spyOn(Date, 'now').mockReturnValue(Date.parse('2026-08-28T12:00:00.000Z'));
+  });
+  afterEach(async () => {
+    act(() => {
+      for (const renderer of mounted) {
+        renderer.unmount();
+      }
+    });
+    mounted.length = 0;
+    vi.restoreAllMocks();
+    await i18n.changeLanguage('en');
+  });
+
+  it.each([
+    ['failed', 'Run failed', 'Last run failed'],
+    ['system_interrupted', 'Run interrupted', 'Last run stopped unexpectedly'],
+  ] as const)(
+    'shows the destructive %s indicator and speaks it instead of the meta and origin',
+    (kind, badge, spoken) => {
+      const renderer = mount(
+        row({
+          session: {
+            ...failureBase,
+            status: 'idle',
+            status_updated_at: statusAt,
+            latest_run_failure_kind: kind,
+            latest_run_terminal_at: failureAt,
+          },
+        })
+      );
+      expect(hosts(renderer, 'TriangleAlert').map(icon => icon.props)).toEqual([
+        { size: 12, color: '#BE4E3F' },
+      ]);
+      expect(texts(renderer)).toContain(badge);
+      expect(texts(renderer)).not.toContain('\u2066$0.12\u2069 · 5 MINUTES AGO');
+      expect(renderer.root.findAllByProps({ testID: 'platform-icon-cloud' })).toHaveLength(0);
+      expect(hosts(renderer, 'Pressable')[0]?.props.accessibilityLabel).toBe(
+        `Fix login bug, ${spoken}, feature/live, and MY-REPO`
+      );
+
+      const badgeNode = hosts(renderer, 'Text').find(node => node.props.children === badge);
+      if (!badgeNode) {
+        throw new Error('failure badge was not rendered');
+      }
+      expect(badgeNode.props.numberOfLines).toBe(1);
+      expect(badgeNode.props.ellipsizeMode).toBe('tail');
+      expect((badgeNode.props.className as string).split(' ')).toEqual(
+        expect.arrayContaining(['shrink', 'text-xs', 'text-destructive', 'uppercase'])
+      );
+      const cluster = badgeNode.parent;
+      if (!cluster) {
+        throw new Error('failure badge cluster was not rendered');
+      }
+      expect((cluster.props.className as string).split(' ')).toEqual(
+        expect.arrayContaining(['min-w-0', 'shrink', 'flex-row', 'items-center'])
+      );
+    }
+  );
+
+  it.each([
+    { latest_run_terminal_at: '2026-08-28T10:30:00.000Z' },
+    { latest_run_terminal_at: null },
+  ])('hides a failure superseded by a newer idle status ($latest_run_terminal_at)', override => {
+    const renderer = mount(
+      row({
+        session: {
+          ...failureBase,
+          status: 'idle',
+          status_updated_at: statusAt,
+          latest_run_failure_kind: 'failed',
+          ...override,
+        },
+      })
+    );
+    expect(hosts(renderer, 'TriangleAlert')).toHaveLength(0);
+    expect(texts(renderer)).not.toContain('Run failed');
+    expect(texts(renderer)).toContain('\u2066$0.12\u2069 · 5 MINUTES AGO');
+    expect(renderer.root.findAllByProps({ testID: 'platform-icon-cloud' })).toHaveLength(1);
+    expect(hosts(renderer, 'Pressable')[0]?.props.accessibilityLabel).toBe(
+      'Fix login bug, feature/live, MY-REPO, cost 12 cents, 5 minutes ago, and from CLOUD AGENT'
+    );
+  });
+
+  it('surfaces a stored failure when an idle row has no status timestamp', () => {
+    const renderer = mount(
+      row({
+        session: {
+          ...failureBase,
+          status: 'idle',
+          status_updated_at: null,
+          latest_run_failure_kind: 'failed',
+          latest_run_terminal_at: failureAt,
+        },
+      })
+    );
+    expect(hosts(renderer, 'TriangleAlert')).toHaveLength(1);
+    expect(texts(renderer)).toContain('Run failed');
+    expect(hosts(renderer, 'Pressable')[0]?.props.accessibilityLabel).toBe(
+      'Fix login bug, Last run failed, feature/live, and MY-REPO'
+    );
+  });
+
+  it.each(['busy', 'retry'] as const)(
+    'lets live %s win over a stored failure when the status timestamp is absent',
+    status => {
+      const renderer = mount(
+        row({
+          session: {
+            ...failureBase,
+            status,
+            status_updated_at: null,
+            latest_run_failure_kind: 'failed',
+            latest_run_terminal_at: failureAt,
+          },
+        })
+      );
+      expect(hosts(renderer, 'TriangleAlert')).toHaveLength(0);
+      expect(texts(renderer)).not.toContain('Run failed');
+      expect(texts(renderer)).toContain('\u2066$0.12\u2069 · 5 MINUTES AGO');
+      expect(renderer.root.findAllByProps({ testID: 'platform-icon-cloud' })).toHaveLength(1);
+    }
+  );
+
+  it.each(['question', 'permission'] as const)(
+    'keeps %s attention above a stored failure when the status timestamp is absent',
+    status => {
+      const renderer = mount(
+        row({
+          session: {
+            ...failureBase,
+            status,
+            status_updated_at: null,
+            latest_run_failure_kind: 'failed',
+            latest_run_terminal_at: failureAt,
+          },
+        })
+      );
+      expect(texts(renderer)).toContain('NEEDS INPUT');
+      expect(texts(renderer)).not.toContain('Run failed');
+      expect(hosts(renderer, 'TriangleAlert')).toHaveLength(0);
+      expect(hosts(renderer, 'Pressable')[0]?.props.accessibilityLabel).toBe(
+        'Fix login bug, needs input, feature/live, and MY-REPO'
+      );
+    }
+  );
+
+  it('keeps a live row live instead of showing the stored failure', () => {
+    const renderer = mount(
+      row({
+        session: {
+          ...failureBase,
+          status: 'idle',
+          status_updated_at: null,
+          latest_run_failure_kind: 'failed',
+          latest_run_terminal_at: failureAt,
+        },
+        live: true,
+        metaWhileLive: true,
+      })
+    );
+    expect(hosts(renderer, 'TriangleAlert')).toHaveLength(0);
+    expect(texts(renderer)).not.toContain('Run failed');
+    expect(hosts(renderer, 'SessionStatusIcon').map(glyph => glyph.props)).toEqual([
+      { kind: 'idle' },
+    ]);
+  });
+
+  it('keeps a scheduled row scheduled instead of showing the stored failure', () => {
+    const renderer = mount(
+      row({
+        session: {
+          ...failureBase,
+          status: 'scheduled',
+          status_updated_at: null,
+          latest_run_failure_kind: 'failed',
+          latest_run_terminal_at: failureAt,
+        },
+      })
+    );
+    expect(texts(renderer)).toContain('SCHEDULED');
+    expect(texts(renderer)).not.toContain('Run failed');
+    expect(hosts(renderer, 'TriangleAlert')).toHaveLength(0);
   });
 });
 

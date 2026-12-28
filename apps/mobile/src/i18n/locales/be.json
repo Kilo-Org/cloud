@@ -2297,7 +2297,11 @@
       "costSpoken": "кошт {{cost}}",
       "costSpokenWithTime": "кошт {{cost}}, {{time}}",
       "pullRequest": "запыт на зліццё {{number}}",
-      "spokenJoiner": ","
+      "spokenJoiner": ",",
+      "lastRunFailed": "Апошні запуск не ўдаўся",
+      "lastRunFailedBadge": "Памылка запуску",
+      "lastRunInterrupted": "Апошні запуск нечакана спыніўся",
+      "lastRunInterruptedBadge": "Запуск перарваны"
     },
     "githubInstall": {
       "couldNotOpenTitle": "Не атрымалася адкрыць GitHub",

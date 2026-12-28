@@ -2199,7 +2199,11 @@
       "costSpoken": "құны {{cost}}",
       "costSpokenWithTime": "құны {{cost}}, {{time}}",
       "pullRequest": "№{{number}} біріктіру сұрауы",
-      "spokenJoiner": ","
+      "spokenJoiner": ",",
+      "lastRunFailed": "Соңғы орындалу сәтсіз аяқталды",
+      "lastRunFailedBadge": "Орындалу сәтсіз",
+      "lastRunInterrupted": "Соңғы орындалу күтпеген жерден тоқтады",
+      "lastRunInterruptedBadge": "Орындалу үзілді"
     },
     "githubInstall": {
       "couldNotOpenTitle": "GitHub ашылмады",

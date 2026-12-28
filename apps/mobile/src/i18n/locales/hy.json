@@ -2199,7 +2199,11 @@
       "costSpoken": "արժեքը՝ {{cost}}",
       "costSpokenWithTime": "արժեքը՝ {{cost}}, {{time}}",
       "pullRequest": "Ձգման հարցում {{number}}",
-      "spokenJoiner": ","
+      "spokenJoiner": ",",
+      "lastRunFailed": "Վերջին գործարկումը ձախողվեց",
+      "lastRunFailedBadge": "ԳՈՐԾԱՐԿՈՒՄԸ ՁԱԽՈՂՎԵՑ",
+      "lastRunInterrupted": "Վերջին գործարկումը անսպասելիորեն դադարեց",
+      "lastRunInterruptedBadge": "ԳՈՐԾԱՐԿՈՒՄՆ ԸՆԴՀԱՏՎԵՑ"
     },
     "githubInstall": {
       "couldNotOpenTitle": "Չհաջողվեց բացել GitHub-ը",

@@ -1637,7 +1637,11 @@
       "costSpoken": "लागत {{cost}}",
       "costSpokenWithTime": "लागत {{cost}}, {{time}}",
       "pullRequest": "पुल रिक्वेस्ट {{number}}",
-      "spokenJoiner": ", और"
+      "spokenJoiner": ", और",
+      "lastRunFailed": "पिछला रन विफल रहा",
+      "lastRunInterrupted": "पिछला रन अप्रत्याशित रूप से रुक गया",
+      "lastRunFailedBadge": "रन विफल",
+      "lastRunInterruptedBadge": "रन बाधित"
     },
     "githubInstall": {
       "couldNotOpenMessage": "हम GitHub ऐप का सेटअप शुरू नहीं कर सके। कृपया फिर से कोशिश करें।",

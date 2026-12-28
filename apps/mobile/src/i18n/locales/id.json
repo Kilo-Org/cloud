@@ -1615,7 +1615,11 @@
       "costSpoken": "biaya {{cost}}",
       "costSpokenWithTime": "biaya {{cost}}, {{time}}",
       "pullRequest": "PR {{number}}",
-      "spokenJoiner": ", dan"
+      "spokenJoiner": ", dan",
+      "lastRunFailed": "Eksekusi terakhir gagal",
+      "lastRunInterrupted": "Eksekusi terakhir berhenti secara tak terduga",
+      "lastRunFailedBadge": "EKSEKUSI GAGAL",
+      "lastRunInterruptedBadge": "EKSEKUSI TERPUTUS"
     },
     "githubInstall": {
       "couldNotOpenMessage": "Kami tidak dapat memulai penyiapan aplikasi GitHub. Coba lagi.",

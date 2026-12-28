@@ -4,6 +4,7 @@ import { type AccessibilityActionEvent, Pressable, View, type ViewInstance } fro
 import { useTranslation } from 'react-i18next';
 
 import { glanceableStatusKind } from '@kilocode/app-shared/glanceable-agents-snapshot';
+import { type LatestRunFailureKind } from '@kilocode/session-ingest-contracts';
 
 import { SessionRow } from '@/components/ui/session-row';
 import { requestA11yFocus } from '@/lib/a11y/announce';
@@ -20,6 +21,7 @@ import {
 } from '@/lib/session-attention';
 import { sessionBranchLabel } from '@/lib/session-branch-label';
 import { openSessionPr } from '@/lib/session-pr-navigation';
+import { resolveLatestRunFailureKind, selectSessionRowStatusKind } from '@/lib/session-row-status';
 import { namedSessionTitle, useUserSessionTitlesRevision } from './session-detail-rename-state';
 import {
   composeStoredSessionSpokenMeta,
@@ -55,6 +57,14 @@ type StoredSessionRowProps = {
     git_branch: string | null;
     status: string | null;
     status_updated_at: string | null;
+    /**
+     * Latest cloud run failure kind, when the latest run ended abnormally.
+     * Optional so existing callers and fixtures that predate the indicator stay
+     * valid.
+     */
+    latest_run_failure_kind?: LatestRunFailureKind | null;
+    /** Terminal timestamp of the latest cloud run, paired with the failure kind. */
+    latest_run_terminal_at?: string | null;
     /**
      * ISO-8601 wake time for a `scheduled` session, when the row carries one.
      * Stored history rows have no wake time today (the column does not exist),
@@ -173,6 +183,9 @@ export function StoredSessionRow({
   }, [session.session_id, session.status, session.status_updated_at, revision]);
 
   const statusKind = session.status === null ? null : glanceableStatusKind(session.status);
+  const failureKind = resolveLatestRunFailureKind(session);
+  const showFailure =
+    selectSessionRowStatusKind({ needsInput, statusKind, live, failureKind }) === 'failure';
 
   const handleLongPress = () => {
     openSessionPreviewStore({
@@ -227,9 +240,13 @@ export function StoredSessionRow({
     timeMeta.visible
   );
   const spokenTime = timeMeta.spoken;
-  const storedSpokenMeta = needsInput
-    ? null
-    : composeStoredSessionSpokenMeta(formatSpokenCost(session.total_cost_microdollars), spokenTime);
+  const storedSpokenMeta =
+    needsInput || showFailure
+      ? null
+      : composeStoredSessionSpokenMeta(
+          formatSpokenCost(session.total_cost_microdollars),
+          spokenTime
+        );
   // A scheduled row shows `SCHEDULED · <wake>` instead of the timestamp meta,
   // so it speaks the wake (null on a stored row, which carries none).
   const spokenMeta = isScheduled ? scheduledWake : storedSpokenMeta;
@@ -258,7 +275,7 @@ export function StoredSessionRow({
       platform: session.created_on_platform,
       variant,
       needsInput,
-      statusGlyph: live || isScheduled,
+      statusGlyph: live || isScheduled || showFailure,
       gitUrl: session.git_url,
     });
   const platformIcon =
@@ -295,6 +312,7 @@ export function StoredSessionRow({
         // Only the scheduled kind is named here: other stored rows keep the
         // static LIVE word / no status word, unchanged.
         statusKind: isScheduled ? 'scheduled' : null,
+        failureKind: showFailure ? failureKind : null,
         badge: agentLabel,
         meta: spokenMeta,
         subtitle: branchLabel,
@@ -315,6 +333,7 @@ export function StoredSessionRow({
         meta={visibleMeta}
         live={live}
         statusKind={statusKind}
+        failureKind={failureKind}
         scheduledWake={scheduledWake}
         metaWhileLive={metaWhileLive}
         needsInput={needsInput}

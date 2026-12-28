@@ -2248,7 +2248,11 @@
       "costSpoken": "import de {{cost}}",
       "costSpokenWithTime": "cost de {{cost}}, {{time}}",
       "pullRequest": "sol·licitud d'integració {{number}}",
-      "spokenJoiner": ","
+      "spokenJoiner": ",",
+      "lastRunFailed": "L'última execució ha fallat",
+      "lastRunFailedBadge": "EXECUCIÓ FALLIDA",
+      "lastRunInterrupted": "L'última execució s'ha interromput inesperadament",
+      "lastRunInterruptedBadge": "EXECUCIÓ INTERROMPUDA"
     },
     "githubInstall": {
       "couldNotOpenTitle": "No s'ha pogut obrir GitHub",

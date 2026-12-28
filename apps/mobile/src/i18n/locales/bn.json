@@ -2199,7 +2199,11 @@
       "costSpoken": "খরচ {{cost}}",
       "costSpokenWithTime": "খরচ {{cost}}, {{time}}",
       "pullRequest": "পুল রিকোয়েস্ট {{number}}",
-      "spokenJoiner": ","
+      "spokenJoiner": ",",
+      "lastRunFailed": "সর্বশেষ রান ব্যর্থ হয়েছে",
+      "lastRunInterrupted": "সর্বশেষ রান অপ্রত্যাশিতভাবে বন্ধ হয়েছে",
+      "lastRunFailedBadge": "রান ব্যর্থ",
+      "lastRunInterruptedBadge": "রান বাধাগ্রস্ত"
     },
     "githubInstall": {
       "couldNotOpenTitle": "GitHub খোলা যায়নি",

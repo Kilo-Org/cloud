@@ -2155,7 +2155,11 @@
       "costSpoken": "kos {{cost}}",
       "costSpokenWithTime": "kos {{cost}}, {{time}}",
       "pullRequest": "permintaan tarik {{number}}",
-      "spokenJoiner": ","
+      "spokenJoiner": ",",
+      "lastRunFailed": "Larian terakhir gagal",
+      "lastRunInterrupted": "Larian terakhir berhenti secara tidak dijangka",
+      "lastRunFailedBadge": "Larian gagal",
+      "lastRunInterruptedBadge": "Larian terganggu"
     },
     "githubInstall": {
       "couldNotOpenTitle": "Tidak dapat membuka GitHub",

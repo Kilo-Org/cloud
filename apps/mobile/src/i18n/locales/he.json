@@ -1660,7 +1660,11 @@
       "costSpoken": "עלות {{cost}}",
       "costSpokenWithTime": "עלות {{cost}}, {{time}}",
       "pullRequest": "בקשת משיכה {{number}}",
-      "spokenJoiner": ","
+      "spokenJoiner": ",",
+      "lastRunFailed": "ההרצה האחרונה נכשלה",
+      "lastRunFailedBadge": "ההרצה נכשלה",
+      "lastRunInterrupted": "ההרצה האחרונה הופסקה באופן בלתי צפוי",
+      "lastRunInterruptedBadge": "ההרצה הופסקה"
     },
     "githubInstall": {
       "couldNotOpenMessage": "לא ניתן היה להתחיל את הגדרת אפליקציית GitHub. נסה שוב.",

@@ -3,13 +3,16 @@ import { useTranslation } from 'react-i18next';
 import { Pressable, View } from 'react-native';
 
 import { type GlanceableStatusKind } from '@kilocode/app-shared/glanceable-agents-snapshot';
+import { type LatestRunFailureKind } from '@kilocode/session-ingest-contracts';
 
 import { Eyebrow } from '@/components/ui/eyebrow';
+import { TriangleAlert } from '@/components/ui/icons';
 import { RowChevron } from '@/components/ui/row-chevron';
 import { selectSessionRowEyebrowRight } from '@/components/ui/session-row-eyebrow-right';
 import { SessionStatusIcon } from '@/components/ui/session-status-icon';
 import { Text } from '@/components/ui/text';
 import { agentColor, isQuietTint, stateTint } from '@/lib/agent-color';
+import { useThemeColors } from '@/lib/hooks/use-theme-colors';
 import { cn } from '@/lib/utils';
 
 type SessionRowProps = {
@@ -51,6 +54,12 @@ type SessionRowProps = {
    * and a `NEEDS INPUT` label. Highest priority in the eyebrow row.
    */
   needsInput?: boolean;
+  /**
+   * Latest-run failure to show in the eyebrow (`failed` / `system_interrupted`).
+   * Ranks below needs-input, scheduled, and live; when shown it replaces the
+   * meta text and suppresses the platform origin icon.
+   */
+  failureKind?: LatestRunFailureKind | null;
   /**
    * Clock time of a `scheduled` row's wake, already formatted in the active
    * language (see `formatScheduledWake`). Only read when `statusKind` is
@@ -95,6 +104,7 @@ export function SessionRow({
   live,
   statusKind = null,
   needsInput = false,
+  failureKind = null,
   scheduledWake = null,
   metaWhileLive = false,
   platformIcon,
@@ -103,6 +113,7 @@ export function SessionRow({
   subtitleVariant = 'mono',
 }: Readonly<SessionRowProps>) {
   const { t } = useTranslation();
+  const colors = useThemeColors();
   const color = agentState ? stateTint(agentState) : agentColor(agentLabel);
   // A row that is neither live nor waiting recedes behind one that is. A quiet
   // tint (the context placeholder, and idle's neutral strip) is already the
@@ -115,6 +126,7 @@ export function SessionRow({
     needsInput,
     scheduled: statusKind === 'scheduled',
     live: Boolean(live),
+    failureKind,
     hasMeta: Boolean(meta),
     metaWhileLive,
     hasPlatformIcon: platformIcon != null,
@@ -163,6 +175,24 @@ export function SessionRow({
     );
   } else if (eyebrowDecision.kind === 'live') {
     branchContent = <SessionStatusIcon kind={liveKind} />;
+  } else if (eyebrowDecision.kind === 'failure') {
+    branchContent = (
+      <View className="min-w-0 shrink flex-row items-center gap-1.5">
+        <TriangleAlert size={12} color={colors.destructive} />
+        <Text
+          variant="mono"
+          className="shrink text-xs text-destructive uppercase"
+          numberOfLines={1}
+          ellipsizeMode="tail"
+        >
+          {t(
+            failureKind === 'system_interrupted'
+              ? 'agents.sessionRow.lastRunInterruptedBadge'
+              : 'agents.sessionRow.lastRunFailedBadge'
+          )}
+        </Text>
+      </View>
+    );
   } else if (eyebrowDecision.kind === 'meta' && meta) {
     branchContent = (
       <Text

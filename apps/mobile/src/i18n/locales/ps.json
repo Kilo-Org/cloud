@@ -2199,7 +2199,11 @@
       "costSpoken": "لګښت {{cost}}",
       "costSpokenWithTime": "لګښت {{cost}}، {{time}}",
       "pullRequest": "پل ریکویسټ {{number}}",
-      "spokenJoiner": "، او"
+      "spokenJoiner": "، او",
+      "lastRunFailed": "وروستی چل ناکام شو",
+      "lastRunFailedBadge": "چل ناکام شو",
+      "lastRunInterrupted": "وروستی چل په ناڅاپي ډول ودرېد",
+      "lastRunInterruptedBadge": "چل پرې شو"
     },
     "githubInstall": {
       "couldNotOpenTitle": "GitHub پرانیستل نه شو",

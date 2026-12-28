@@ -1683,7 +1683,11 @@
       "costSpoken": "вартість {{cost}}",
       "costSpokenWithTime": "вартість {{cost}}, {{time}}",
       "pullRequest": "запит на злиття {{number}}",
-      "spokenJoiner": ","
+      "spokenJoiner": ",",
+      "lastRunFailed": "Останній запуск не вдався",
+      "lastRunFailedBadge": "ЗБІЙ ЗАПУСКУ",
+      "lastRunInterrupted": "Останній запуск несподівано зупинився",
+      "lastRunInterruptedBadge": "ЗАПУСК ПЕРЕРВАНО"
     },
     "githubInstall": {
       "couldNotOpenMessage": "Не вдалося розпочати налаштування застосунку GitHub. Спробуйте ще раз.",

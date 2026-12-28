@@ -1637,7 +1637,11 @@
       "costSpoken": "kosten {{cost}}",
       "costSpokenWithTime": "kosten {{cost}}, {{time}}",
       "pullRequest": "PR {{number}}",
-      "spokenJoiner": ","
+      "spokenJoiner": ",",
+      "lastRunFailed": "Laatste uitvoering mislukt",
+      "lastRunInterrupted": "Laatste uitvoering onverwacht gestopt",
+      "lastRunFailedBadge": "RUN MISLUKT",
+      "lastRunInterruptedBadge": "RUN ONDERBROKEN"
     },
     "githubInstall": {
       "couldNotOpenMessage": "We konden de installatie van de GitHub-app niet starten. Probeer het opnieuw.",

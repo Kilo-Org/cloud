@@ -2158,7 +2158,11 @@
       "costSpoken": "ຄ່າໃຊ້ຈ່າຍ {{cost}}",
       "costSpokenWithTime": "ຄ່າໃຊ້ຈ່າຍ {{cost}}, {{time}}",
       "pullRequest": "ຄຳຂໍລວມໂຄ້ດ {{number}}",
-      "spokenJoiner": ","
+      "spokenJoiner": ",",
+      "lastRunFailed": "ການແລ່ນຄັ້ງຫຼ້າສຸດລົ້ມເຫຼວ",
+      "lastRunFailedBadge": "ການແລ່ນລົ້ມເຫຼວ",
+      "lastRunInterrupted": "ການແລ່ນຄັ້ງຫຼ້າສຸດຢຸດລົງຢ່າງບໍ່ໄດ້ຄາດຄິດ",
+      "lastRunInterruptedBadge": "ການແລ່ນຖືກຂັດຂວາງ"
     },
     "githubInstall": {
       "couldNotOpenTitle": "ບໍ່ສາມາດເປີດ GitHub",

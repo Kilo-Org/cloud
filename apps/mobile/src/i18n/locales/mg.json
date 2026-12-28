@@ -2199,7 +2199,11 @@
       "costSpoken": "sarany {{cost}}",
       "costSpokenWithTime": "sarany {{cost}}, {{time}}",
       "pullRequest": "fangatahana fampiraisana {{number}}",
-      "spokenJoiner": ","
+      "spokenJoiner": ",",
+      "lastRunFailed": "Tsy nahomby ny fihazakazahana farany",
+      "lastRunFailedBadge": "TSY NAHOMBY NY FIHAZAKAZAHANA",
+      "lastRunInterrupted": "Nijanona tsy nampoizina ny fihazakazahana farany",
+      "lastRunInterruptedBadge": "TAPAKA NY FIHAZAKAZAHANA"
     },
     "githubInstall": {
       "couldNotOpenTitle": "Tsy afaka nanokatra ny GitHub",

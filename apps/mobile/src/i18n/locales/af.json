@@ -3750,7 +3750,8 @@
       "ownerAuthority": "Slegs 'n organisasie-eienaar kan eienaars bestuur.",
       "ownRoleChange": "Jy kan nie jou eie rol verander nie.",
       "inviteExpired": "Hierdie uitnodiging het verval.",
-      "inviteAccepted": "Hierdie uitnodiging is reeds aanvaar."
+      "inviteAccepted": "Hierdie uitnodiging is reeds aanvaar.",
+      "childTeamsSummary": "Kinderspanne: {{teams}}"
     },
     "settingsOnWeb": {
       "title": "Organisasie-instellings op die web",
@@ -3865,6 +3866,14 @@
       "processingBlocked": "Verwerking geblokkeer",
       "processingNeedsReview": "Verwerking vereis hersiening",
       "retryHint": "Probeer weer om die Kilo Pass-status te laai."
+    },
+    "memberChildOrgs": {
+      "description": "Wys hierdie ouerlid aan kinderspanne toe.",
+      "emptyDescription": "Hierdie organisasie het nog geen kinderspanne nie.",
+      "emptyTitle": "Geen kinderspanne nie",
+      "permissionDenied": "Slegs 'n organisasie-eienaar, -administrateur of -faktureringsbestuurder kan kinderspanne bestuur.",
+      "roleInChildTeam": "{{role}} in kinderspan",
+      "title": "Kinderspanne"
     }
   },
   "authErrors": {

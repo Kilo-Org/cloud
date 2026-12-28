@@ -3886,7 +3886,8 @@
       "ownerAuthority": "Iba vlastník organizácie môže spravovať vlastníkov.",
       "ownRoleChange": "Nemôžete si zmeniť vlastnú rolu.",
       "inviteExpired": "Tejto pozvánke vypršila platnosť.",
-      "inviteAccepted": "Táto pozvánka už bola prijatá."
+      "inviteAccepted": "Táto pozvánka už bola prijatá.",
+      "childTeamsSummary": "Podriadené tímy: {{teams}}"
     },
     "settingsOnWeb": {
       "title": "Nastavenia organizácie na webe",
@@ -4005,6 +4006,14 @@
       "retryHint": "Znova skúša načítať stav Kilo Pass.",
       "paidSeat_few": "{{displayCount}} platené miesta",
       "paidSeat_many": "{{displayCount}} plateného miesta"
+    },
+    "memberChildOrgs": {
+      "description": "Priraďte tohto nadradeného člena k podriadeným tímom.",
+      "emptyDescription": "Táto organizácia zatiaľ nemá žiadne podriadené tímy.",
+      "emptyTitle": "Žiadne podriadené tímy",
+      "permissionDenied": "Podriadené tímy môže spravovať iba vlastník, správca alebo správca fakturácie organizácie.",
+      "roleInChildTeam": "{{role}} v podriadenom tíme",
+      "title": "Podriadené tímy"
     }
   },
   "authErrors": {

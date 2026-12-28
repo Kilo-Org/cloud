@@ -3,6 +3,7 @@ import 'server-only';
 import { sql, type SQL } from 'drizzle-orm';
 import { KILO_AUTO_MODEL_PREFIX } from '@kilocode/app-shared/organizations/model-access';
 import { BENCHMARK_PROJECT_PREFIX } from '@kilocode/auto-routing-contracts';
+import { usageIdTimestampSql } from '@kilocode/db/manual-request-label-time';
 import {
   MANUAL_REQUEST_LABEL_STATUS_CODES,
   api_kind,
@@ -74,9 +75,7 @@ export function manualRequestLabelJoinSql(
     JOIN ${kilocode_users} usr ON usr.id = source.kilo_user_id
     JOIN ${manual_request_label_attempts} attempt
       ON attempt.usage_id = source.usage_id
-      AND attempt.created_at = to_timestamp(
-        ('x' || replace(left(source.usage_id::text, 13), '-', ''))::bit(48)::bigint / 1000.0
-      )
+      AND attempt.created_at = ${usageIdTimestampSql(sql`source.usage_id`)}
       AND attempt.user_numeric_id = usr.user_numeric_id
     JOIN ${manual_request_labels} label
       ON label.request_claim = attempt.request_claim

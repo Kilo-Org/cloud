@@ -236,6 +236,49 @@ describe('MemberRow menu', () => {
     ]);
   });
 
+  it('offers child teams when the caller may manage them and opens the sheet route', async () => {
+    const renderer = await renderRow({ canManageChildOrganizations: true });
+    await act(() => {
+      (renderer.root.findByType('Pressable').props.onPress as () => void)();
+    });
+
+    expect(actionsMenu().options.map(option => option.label)).toEqual([
+      i18n.t('organization.members.changeRole'),
+      i18n.t('organization.members.setDailyUsageLimit'),
+      i18n.t('organization.memberChildOrgs.title'),
+      i18n.t('organization.members.removeMember'),
+    ]);
+
+    await act(() => {
+      actionsMenu().onSelect(2);
+    });
+    await act(() => {
+      actionsMenu().onDismiss();
+    });
+
+    expect(mocks.push).toHaveBeenCalledExactlyOnceWith(
+      '/(app)/(tabs)/(3_profile)/organization/member-child-orgs?memberId=membership-1'
+    );
+  });
+
+  it('shows a compact child-teams summary for an assigned member', async () => {
+    const assigned = {
+      ...member,
+      childOrganizationMemberships: [
+        {
+          id: '00000000-0000-4000-8000-000000000011',
+          name: 'Northwind Lab',
+          role: 'member',
+        },
+      ],
+    } as unknown as Parameters<typeof MemberRow>[0]['member'];
+    const renderer = await renderRow({ member: assigned });
+
+    expect(textsOf(renderer)).toContain(
+      i18n.t('organization.members.childTeamsSummary', { teams: 'Northwind Lab' })
+    );
+  });
+
   it('renders no menu when the caller may run no action', async () => {
     const renderer = await renderRow({ canManage: false, canManageLimit: false });
 

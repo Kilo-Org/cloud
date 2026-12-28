@@ -3750,7 +3750,8 @@
       "ownerAuthority": "Mai ƙungiya ne kaɗai zai iya sarrafa masu ƙungiya.",
       "ownRoleChange": "Ba za ka iya canza matsayin kanka ba.",
       "inviteExpired": "Wannan gayyatar ta ƙare.",
-      "inviteAccepted": "An riga an karɓi wannan gayyatar."
+      "inviteAccepted": "An riga an karɓi wannan gayyatar.",
+      "childTeamsSummary": "Tawagogin yara: {{teams}}"
     },
     "settingsOnWeb": {
       "title": "Saitunan ƙungiya a yanar gizo",
@@ -3865,6 +3866,14 @@
       "processingBlocked": "An toshe sarrafawa",
       "processingNeedsReview": "Ana buƙatar duba yadda ake sarrafawa",
       "retryHint": "Yana sake gwada loda halin Kilo Pass."
+    },
+    "memberChildOrgs": {
+      "description": "Sanya wannan memban iyaye ga tawagogin yara.",
+      "emptyDescription": "Wannan ƙungiya ba ta da tawagogin yara tukuna.",
+      "emptyTitle": "Babu tawagogin yara",
+      "permissionDenied": "Mai ƙungiya, mai gudanarwa ko manajan biyan kuɗi ne kaɗai zai iya sarrafa tawagogin yara.",
+      "roleInChildTeam": "{{role}} a cikin tawagar yara",
+      "title": "Tawagogin yara"
     }
   },
   "authErrors": {

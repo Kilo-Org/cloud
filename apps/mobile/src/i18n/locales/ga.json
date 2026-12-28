@@ -3954,7 +3954,8 @@
       "ownerAuthority": "Ní féidir ach le húinéir eagraíochta úinéirí a bhainistiú.",
       "ownRoleChange": "Ní féidir leat do ról féin a athrú.",
       "inviteExpired": "Tá an cuireadh seo imithe in éag.",
-      "inviteAccepted": "Tá an cuireadh seo glactha cheana féin."
+      "inviteAccepted": "Tá an cuireadh seo glactha cheana féin.",
+      "childTeamsSummary": "Foirne linbh: {{teams}}"
     },
     "settingsOnWeb": {
       "title": "Socruithe eagraíochta ar an ngréasán",
@@ -4075,6 +4076,14 @@
       "paidSeat_two": "{{displayCount}} shuíochán íoctha",
       "paidSeat_few": "{{displayCount}} shuíochán íoctha",
       "paidSeat_many": "{{displayCount}} suíochán íoctha"
+    },
+    "memberChildOrgs": {
+      "description": "Sann an ball tuismitheora seo do fhoirne linbh.",
+      "emptyDescription": "Níl aon fhoirne linbh ag an eagraíocht seo fós.",
+      "emptyTitle": "Níl aon fhoirne linbh",
+      "permissionDenied": "Ní féidir ach le húinéir, riarthóir nó bainisteoir billeála eagraíochta foirne linbh a bhainistiú.",
+      "roleInChildTeam": "{{role}} i bhfoireann linbh",
+      "title": "Foirne linbh"
     }
   },
   "authErrors": {

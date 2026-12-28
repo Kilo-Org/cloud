@@ -10,7 +10,7 @@ import { MenuSheet, type MenuSheetOption } from '@/components/ui/menu-sheet';
 import { Text } from '@/components/ui/text';
 import { i18n } from '@/i18n';
 import { isolateLtrBidiText } from '@/lib/bidi';
-import { formatPrefixedMoney } from '@/lib/format';
+import { formatList, formatPrefixedMoney } from '@/lib/format';
 import { useOrganizationMutations } from '@/lib/hooks/use-organization-mutations';
 import { type ActiveOrgMember, type OrgRole } from '@/lib/hooks/use-organization-queries';
 import { organizationErrorMessage } from '@/lib/server-error-copy';
@@ -28,6 +28,8 @@ type MemberRowProps = {
   canManage: boolean;
   /** Caller may set this member's daily usage limit. */
   canManageLimit: boolean;
+  /** Caller may assign this member to child teams. */
+  canManageChildOrganizations?: boolean;
   /** Caller's own organization role; it decides which roles the menu offers. */
   callerRole: OrgRole | undefined;
   /** Whether the caller may change the plan; it picks the refusal's sentence. */
@@ -59,6 +61,7 @@ export function MemberRow({
   member,
   canManage,
   canManageLimit,
+  canManageChildOrganizations = false,
   callerRole,
   canManageBilling,
   enableUsageLimits,
@@ -129,6 +132,7 @@ export function MemberRow({
     ...(canManageLimit && enableUsageLimits
       ? [{ label: t('organization.members.setDailyUsageLimit') }]
       : []),
+    ...(canManageChildOrganizations ? [{ label: t('organization.memberChildOrgs.title') }] : []),
     ...(canManage ? [{ label: t('organization.members.removeMember'), destructive: true }] : []),
   ];
 
@@ -217,6 +221,16 @@ export function MemberRow({
   const spendLine =
     pairLine ??
     (limitText == null ? null : t('organization.members.limitPerDay', { amount: limitText }));
+  const childOrganizations = member.childOrganizationMemberships ?? [];
+  const childTeamsLine =
+    childOrganizations.length === 0
+      ? null
+      : t('organization.members.childTeamsSummary', {
+          teams: formatList(
+            childOrganizations.map(child => child.name),
+            i18n.language
+          ),
+        });
 
   function actionFor(index: number): (() => void) | null {
     const label = actionOptions[index]?.label;
@@ -229,6 +243,13 @@ export function MemberRow({
       return () => {
         router.push(
           `/(app)/(tabs)/(3_profile)/organization/member-limit?memberId=${member.id}` as Href
+        );
+      };
+    }
+    if (label === t('organization.memberChildOrgs.title')) {
+      return () => {
+        router.push(
+          `/(app)/(tabs)/(3_profile)/organization/member-child-orgs?memberId=${member.id}` as Href
         );
       };
     }
@@ -260,6 +281,11 @@ export function MemberRow({
           </Text>
         </View>
         {spendLine !== null && <Text variant="caption">{spendLine}</Text>}
+        {childTeamsLine !== null && (
+          <Text variant="caption" numberOfLines={1}>
+            {childTeamsLine}
+          </Text>
+        )}
       </View>
     </View>
   );

@@ -3750,7 +3750,8 @@
       "ownerAuthority": "ਸਿਰਫ਼ ਸੰਗਠਨ ਦਾ ਮਾਲਕ ਹੀ ਮਾਲਕਾਂ ਦਾ ਪ੍ਰਬੰਧਨ ਕਰ ਸਕਦਾ ਹੈ।",
       "ownRoleChange": "ਤੁਸੀਂ ਆਪਣੀ ਭੂਮਿਕਾ ਨਹੀਂ ਬਦਲ ਸਕਦੇ।",
       "inviteExpired": "ਇਹ ਸੱਦਾ ਮਿਆਦ ਪੁੱਗ ਗਿਆ ਹੈ।",
-      "inviteAccepted": "ਇਹ ਸੱਦਾ ਪਹਿਲਾਂ ਹੀ ਸਵੀਕਾਰ ਕੀਤਾ ਜਾ ਚੁੱਕਾ ਹੈ।"
+      "inviteAccepted": "ਇਹ ਸੱਦਾ ਪਹਿਲਾਂ ਹੀ ਸਵੀਕਾਰ ਕੀਤਾ ਜਾ ਚੁੱਕਾ ਹੈ।",
+      "childTeamsSummary": "ਚਾਈਲਡ ਟੀਮਾਂ: {{teams}}"
     },
     "settingsOnWeb": {
       "title": "ਵੈੱਬ 'ਤੇ ਸੰਸਥਾ ਦੀਆਂ ਸੈਟਿੰਗਾਂ",
@@ -3865,6 +3866,14 @@
       "processingBlocked": "ਪ੍ਰਕਿਰਿਆ ਰੁਕੀ ਹੋਈ ਹੈ",
       "processingNeedsReview": "ਪ੍ਰਕਿਰਿਆ ਦੀ ਸਮੀਖਿਆ ਦੀ ਲੋੜ ਹੈ",
       "retryHint": "Kilo Pass ਦੀ ਸਥਿਤੀ ਲੋਡ ਕਰਨ ਦੀ ਦੁਬਾਰਾ ਕੋਸ਼ਿਸ਼ ਕਰਦਾ ਹੈ।"
+    },
+    "memberChildOrgs": {
+      "description": "ਇਸ ਪੇਰੈਂਟ ਮੈਂਬਰ ਨੂੰ ਚਾਈਲਡ ਟੀਮਾਂ ਵਿੱਚ ਨਿਯੁਕਤ ਕਰੋ।",
+      "emptyDescription": "ਇਸ ਸੰਸਥਾ ਵਿੱਚ ਅਜੇ ਕੋਈ ਚਾਈਲਡ ਟੀਮ ਨਹੀਂ ਹੈ।",
+      "emptyTitle": "ਕੋਈ ਚਾਈਲਡ ਟੀਮ ਨਹੀਂ",
+      "permissionDenied": "ਸਿਰਫ਼ ਸੰਸਥਾ ਦਾ ਮਾਲਕ, ਐਡਮਿਨ ਜਾਂ ਬਿਲਿੰਗ ਮੈਨੇਜਰ ਹੀ ਚਾਈਲਡ ਟੀਮਾਂ ਦਾ ਪ੍ਰਬੰਧਨ ਕਰ ਸਕਦਾ ਹੈ।",
+      "roleInChildTeam": "ਚਾਈਲਡ ਟੀਮ ਵਿੱਚ {{role}}",
+      "title": "ਚਾਈਲਡ ਟੀਮਾਂ"
     }
   },
   "authErrors": {

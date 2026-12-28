@@ -317,6 +317,7 @@ export const MOBILE_UTS_PROCEDURE_SCOPES = {
   'organizations.members.invite': KILO_API_UTS_SCOPES.organizationsMembersWrite,
   'organizations.members.remove': KILO_API_UTS_SCOPES.organizationsMembersWrite,
   'organizations.members.resendInvite': KILO_API_UTS_SCOPES.organizationsMembersWrite,
+  'organizations.members.setChildMemberships': KILO_API_UTS_SCOPES.organizationsMembersWrite,
   'organizations.members.update': KILO_API_UTS_SCOPES.organizationsMembersWrite,
   // kilo-api:organizations.read
   'cloudAgentSettings.canManage': KILO_API_UTS_SCOPES.organizationsRead,

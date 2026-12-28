@@ -35,6 +35,7 @@ export const APP_STACK_FORM_SHEET_ROUTE_SUFFIXES = [
 
 const NESTED_LAYOUT_FORM_SHEET_ROUTE_SUFFIXES = [
   ['organization', 'invite-member'],
+  ['organization', 'member-child-orgs'],
   ['organization', 'member-limit'],
   ['dismiss', '[id]'],
   ['filter'],

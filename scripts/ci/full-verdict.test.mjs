@@ -1647,6 +1647,64 @@ test('spawned cli exits zero only for complete-green and prints the record other
   assert.match(errored.stdout, /^full-verdict \{.*"verdict":"inconclusive"/);
 });
 
+test('a green job with a final failed record and no failed step is red', () => {
+  nextJobId = 3900;
+  const web = job('web-test (1/1)');
+  const verdict = observe({
+    inventory: miniInventory({ web: ['web-shard-1'] }),
+    jobs: [web],
+    logs: {
+      [web.id]: {
+        available: true,
+        text: webLog(1, {
+          rows: [
+            {
+              ...passedFile('apps/web/src/x.test.ts'),
+              status: 'failed',
+              failureFingerprint: 'c'.repeat(64),
+            },
+          ],
+        }),
+      },
+    },
+  });
+  assert.equal(verdict.verdict, 'red');
+});
+
+test('an unavailable web log is inconclusive', () => {
+  nextJobId = 3925;
+  const web = job('web-test (1/1)');
+  const verdict = observe({
+    inventory: miniInventory({ web: ['web-shard-1'] }),
+    jobs: [web],
+    logs: { [web.id]: { available: false, reason: 'log expired' } },
+  });
+  assert.equal(verdict.verdict, 'inconclusive');
+});
+
+test('an unavailable cloud agent log is inconclusive', () => {
+  nextJobId = 3950;
+  const agent = job('cloud-agent-next (other)');
+  const verdict = observe({
+    inventory: miniInventory({ 'cloud-agent': ['other'] }, ['other']),
+    jobs: [agent],
+    logs: { [agent.id]: { available: false, reason: 'log expired' } },
+  });
+  assert.equal(verdict.verdict, 'inconclusive');
+});
+
+test('the live cli path rejects replay-only flags', async () => {
+  const chunks = [];
+  const verdict = await runFullVerdictCli({
+    argv: ['--run-id', '4242', '--tree', TREE, '--trust-tree=true'],
+    env: {},
+    stdout: { write: text => chunks.push(text) },
+  });
+  assert.equal(verdict.verdict, 'inconclusive');
+  assert.match(verdict.reasons.join(','), /require --jobs-file/);
+  assert.match(chunks.join(''), /^full-verdict \{/);
+});
+
 test('job log redirect carries no token and the byte cap holds', async () => {
   const seen = [];
   const bigBody = new ReadableStream({

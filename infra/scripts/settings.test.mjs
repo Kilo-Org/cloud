@@ -8,6 +8,15 @@ import { fileURLToPath } from 'node:url';
 
 const path = name => fileURLToPath(new URL(name, import.meta.url));
 const plan = JSON.parse(readFileSync(path('fixtures/cloudflare/d1-replication.json')));
+plan.configuration = {
+  provider_config: {
+    cloudflare: {
+      name: 'cloudflare',
+      full_name: 'registry.opentofu.org/cloudflare/cloudflare',
+      version_constraint: '~> 5.0',
+    },
+  },
+};
 const setting = 'read_replication.mode';
 const key = 'demo_pilot_db';
 const secret = 'private_sentinel';
@@ -16,6 +25,18 @@ const dir = t => {
   t.after(() => rmSync(root, { recursive: true, force: true }));
   return root;
 };
+
+test('each declared D1 database has exactly one supported replication setting', () => {
+  const file = JSON.parse(readFileSync(path('../cloudflare_settings.auto.tfvars.json')));
+  const hcl = readFileSync(path('../cloudflare_d1.tf'), 'utf8');
+  const databases = /d1_databases = \{([\s\S]*?)\n  \}/.exec(hcl)[1];
+  const keys = [...databases.matchAll(/^    (\w+) = \{/gm)].map(match => match[1]);
+  assert.ok(keys.length);
+  assert.deepEqual(Object.keys(file), ['d1_replication']);
+  assert.deepEqual(Object.keys(file.d1_replication).sort(), keys.sort());
+  for (const [name, mode] of Object.entries(file.d1_replication))
+    assert.ok(['auto', 'disabled'].includes(mode), `${name}: choose auto or disabled`);
+});
 
 function guard(t) {
   const root = dir(t);
@@ -80,6 +101,23 @@ test('every unsafe change is refused without printing private plan fields', t =>
     import: c => (c.importing = { id: secret }),
     replace: c => (c.replace_paths = [['name']]),
     scope: (_c, r) => (r.type = secret),
+    unmanaged: (_c, r) => (r.mode = 'data'),
+    provider: (_c, r) => (r.provider_name = secret),
+    providerMissing: (_c, _r, p) => delete p.configuration,
+    alternateSource: (_c, _r, p) => (p.configuration.provider_config.cloudflare.full_name = secret),
+    alternateVersion: (_c, _r, p) =>
+      (p.configuration.provider_config.cloudflare.version_constraint = '~> 6.0'),
+    alias: (_c, _r, p) => (p.configuration.provider_config.other = { name: secret }),
+    baseURL: (_c, _r, p) =>
+      (p.configuration.provider_config.cloudflare.expressions = {
+        base_url: { constant_value: secret },
+      }),
+    credentials: (_c, _r, p) =>
+      (p.configuration.provider_config.cloudflare.expressions = {
+        api_token: { references: [secret] },
+      }),
+    arrayAccount: c => (c.before.account_id = c.after.account_id = [c.before.account_id]),
+    arrayId: c => (c.before.id = c.after.id = c.before.uuid = c.after.uuid = [c.before.id]),
     substitute: (_c, r) => (r.address = r.address.replace(key, secret)),
     account: c => (c.before.account_id = c.after.account_id = secret),
     id: c => (c.before.id = c.after.id = c.before.uuid = c.after.uuid = secret),
@@ -166,6 +204,9 @@ test('pending A cannot override a newer no-op revert B, but unrelated main chang
   assert.match(refused.stdout, /main has newer infrastructure changes, start a new run/);
   for (const changed of [
     'scripts/ci/sts-deploy-token.sh',
+    'scripts/ci/deploy-candidate.mjs',
+    '.github/actions/require-deploy-gate/action.yml',
+    'services/sts/policy/ci-cloud-self-serve-create.yaml',
     '.github/workflows/infra-self-serve-apply.yml',
   ]) {
     git('checkout', '-q', 'main');

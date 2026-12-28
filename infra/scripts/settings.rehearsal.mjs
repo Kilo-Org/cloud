@@ -21,8 +21,6 @@ const read = file => readFileSync(file, 'utf8');
 const json = JSON.stringify;
 const script = 'infra/scripts/plan-self-serve.sh';
 const data = 'infra/cloudflare_settings.auto.tfvars.json';
-const fixture = JSON.parse(read('infra/scripts/fixtures/cloudflare/d1-replication.json'))
-  .resource_changes[0];
 const current = read('infra/cloudflare_d1.tf');
 const original = execFileSync(
   'git',
@@ -50,38 +48,20 @@ test('current D1 data is neutral and the actual workflow applies only a checked 
   for (const [, index, name, id, mode] of original.matchAll(
     /^    (\w+) = \{\n +name += "([^"]+)"\n +id += "([^"]+)"(?:\n +read_replication_mode = "(\w+)")?/gm
   )) {
-    const attributes = {
-      ...fixture.change.before,
-      id,
+    instances.push({ index, id, name });
+    objects.set(`/accounts/${account}/d1/database/${id}`, {
       uuid: id,
       name,
+      created_at: '2025-03-15T18:25:44.442097Z',
+      running_in_region: 'WEUR',
+      file_size: 4096,
+      num_tables: 2,
+      version: 'production',
       read_replication: { mode: mode ?? 'disabled' },
-    };
-    instances.push({ index_key: index, schema_version: 500, attributes });
-    const { id: _id, account_id: _account, fields: _fields, ...body } = attributes;
-    objects.set(`/accounts/${account}/d1/database/${id}`, body);
+    });
   }
   const settings = JSON.parse(read(data));
-  assert.deepEqual(
-    Object.keys(settings.d1_replication).sort(),
-    instances.map(i => i.index_key).sort()
-  );
-  const state = {
-    version: 4,
-    terraform_version: '1.9.1',
-    serial: 1,
-    lineage: '00000000-0000-4000-8000-000000000001',
-    resources: [
-      {
-        mode: 'managed',
-        type: fixture.type,
-        name: 'all',
-        provider: 'provider["registry.opentofu.org/cloudflare/cloudflare"]',
-        instances,
-      },
-    ],
-  };
-  writeFileSync(at('infra/terraform.tfstate'), json(state));
+  assert.deepEqual(Object.keys(settings.d1_replication).sort(), instances.map(i => i.index).sort());
   let fault = '';
   const server = createServer(async (req, res) => {
     calls.push(req.method);
@@ -104,6 +84,8 @@ test('current D1 data is neutral and the actual workflow applies only a checked 
     let result = obj;
     if (req.headers['user-agent'] === 'settings-test') {
       if (fault === 'dashboard') result = { ...obj, jurisdiction: 'private_sentinel' };
+      if (fault === 'rename') result = { ...obj, name: 'private_sentinel' };
+      if (fault === 'mode') result = { ...obj, read_replication: { mode: 'auto' } };
       if (fault === 'replacement') result = { ...obj, uuid: 'private_sentinel' };
       if (fault === 'readback' && writes.length)
         result = { ...obj, read_replication: { mode: 'private_sentinel' } };
@@ -123,10 +105,10 @@ test('current D1 data is neutral and the actual workflow applies only a checked 
     at('infra/local.tf'),
     `terraform {
  required_providers {
- cloudflare={source="cloudflare/cloudflare",version="5.30.0"}
+ cloudflare={source="cloudflare/cloudflare",version="~> 5.0"}
  }
 }
-provider "cloudflare" { base_url="${endpoint}/" }
+provider "cloudflare" {}
 variable "cloudflare_account_id" { default="${account}" }
 `
   );
@@ -143,6 +125,8 @@ globalThis.fetch=(url,options)=>{
     PATH: process.env.PATH,
     HOME: dir,
     TF_CLI_CONFIG_FILE: process.env.TF_CLI_CONFIG_FILE,
+    CLOUDFLARE_BASE_URL: `${endpoint}/`,
+    HTTPS_PROXY: 'http://127.0.0.1:1',
     NODE_OPTIONS: `--import=${at('local.mjs')}`,
     RUNNER_TEMP: dir,
     GITHUB_OUTPUT: at('output'),
@@ -158,6 +142,15 @@ globalThis.fetch=(url,options)=>{
   const configure = values => writeFileSync(at(data), json({ d1_replication: values }));
   writeFileSync(at('infra/cloudflare_d1.tf'), original);
   await tofu('init', '-lockfile=readonly');
+  for (const { index, id } of instances) {
+    await exec(
+      'tofu',
+      ['-chdir=infra', 'import', `cloudflare_d1_database.all["${index}"]`, `${account}/${id}`],
+      { cwd: dir, env: { ...env, CLOUDFLARE_API_TOKEN: 'synthetic' } }
+    );
+  }
+  assert.equal(writes.length, 0);
+  assert.ok(calls.length >= instances.length);
   await tofu('plan', '-input=false', '-detailed-exitcode');
   writeFileSync(at('infra/cloudflare_d1.tf'), current);
   configure(settings.d1_replication);
@@ -211,11 +204,34 @@ globalThis.fetch=(url,options)=>{
     if (!reason && to === 'auto') {
       const stateFile = at('infra/terraform.tfstate');
       const saved = read(stateFile);
-      const oldId = instances.find(i => i.index_key === 'factory').attributes.id;
+      const oldId = instances.find(i => i.index === 'factory').id;
       writeFileSync(stateFile, saved.replaceAll(oldId, '11111111-2222-4333-8444-555555555555'));
+      await assert.rejects(
+        tofu('plan', '-input=false', '-no-color'),
+        /D1 database ID does not match/
+      );
+      await run([script], {}, false);
+      const changed = JSON.parse(saved);
+      const db = changed.resources.flatMap(r => r.instances).find(i => i.index_key === 'factory');
+      db.attributes.created_at = '2024-01-01T00:00:00Z';
+      writeFileSync(stateFile, json(changed));
       const substituted = await run([script], { APPROVED_DIGEST: plan.digest }, false);
       assert.match(substituted.text, /list changed/);
       writeFileSync(stateFile, saved);
+      const provider = at('infra/local.tf');
+      const standard = read(provider);
+      writeFileSync(
+        provider,
+        standard.replace(
+          'provider "cloudflare" {}',
+          `provider "cloudflare" { base_url="${endpoint}/" }`
+        )
+      );
+      assert.match(
+        (await run([script], {}, false)).text,
+        /standard Cloudflare provider without overrides/
+      );
+      writeFileSync(provider, standard);
     }
     const second = await run([script], { APPROVED_DIGEST: plan.digest });
     await run([script, 'check']);
@@ -231,8 +247,11 @@ globalThis.fetch=(url,options)=>{
         ok
       );
     if (!reason && to === 'auto') {
-      for (fault of ['dashboard', 'replacement'])
-        assert.match((await doApply(false)).text, /someone changed factory outside of IaC/);
+      for (fault of ['dashboard', 'replacement', 'rename', 'mode']) {
+        const { text } = await doApply(false);
+        assert.match(text, /someone changed factory outside of IaC:/);
+        assert.match(text, /infra-apply.*root infra.*mode apply/);
+      }
       fault = '';
       const binary = join(second.plan_dir, 'tfplan');
       const bytes = readFileSync(binary);
@@ -244,12 +263,13 @@ globalThis.fetch=(url,options)=>{
     const result = await doApply(!reason);
     if (reason === 'readback') assert.match(result.text, /did not confirm factory/);
     if (reason === 'dirty') assert.match(result.text, /verification plan is not clean/);
-    const entry = instances.find(i => i.index_key === 'factory');
+    if (reason === 'lost') assert.match(result.text, /infra-apply.*root infra.*mode apply/);
+    const entry = instances.find(i => i.index === 'factory');
     assert.deepEqual(writes, [
       [
         'PUT',
-        `/accounts/${account}/d1/database/${entry.attributes.id}`,
-        { name: entry.attributes.name, read_replication: { mode: to } },
+        `/accounts/${account}/d1/database/${entry.id}`,
+        { name: entry.name, read_replication: { mode: to } },
       ],
     ]);
     if (!reason) assert.match((await run([script])).text, /No D1 settings differ/);

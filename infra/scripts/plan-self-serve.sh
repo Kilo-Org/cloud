@@ -21,26 +21,32 @@ if [[ ${ACTION:-create} == settings ]]; then
     token=${CLOUDFLARE_API_TOKEN:-}
     unset CLOUDFLARE_API_TOKEN
     if ! git fetch -q --no-tags --depth=1 origin refs/heads/main ||
-       ! git diff --quiet "$GITHUB_SHA" FETCH_HEAD -- infra/ scripts/ci/sts-deploy-token.sh .github/workflows/infra-self-serve-apply.yml .nvmrc; then
+       ! git diff --quiet "$GITHUB_SHA" FETCH_HEAD -- infra/ scripts/ci/ .nvmrc \
+         .github/actions/require-deploy-gate/ .github/workflows/infra-self-serve-apply.yml \
+         services/sts/policy/ci-cloud-self-serve-create.yaml; then
       echo '::error::main has newer infrastructure changes, start a new run'
       exit 1
     fi
     if [[ $1 == check ]]; then exit 0; fi
     : "${PLAN_DIR:?}" "${PLAN_SHA256:?}"
+    recover() {
+      echo '::error::Cancel waiting settings runs. Run infra-apply.yml with root infra and mode apply to repair state without Cloudflare writes. If state already matches the declaration but Cloudflare differs, have an operator set the declared value in Cloudflare.'
+      exit 1
+    }
     live() {
       CHECK_LIVE=$1 CLOUDFLARE_API_TOKEN=${token:?} node infra/scripts/check-plan-no-destroy.mjs "$PLAN_DIR/tfplan.json" "$guard" --root "$root"
     }
-    live before
+    live before || recover
     if ! echo "$PLAN_SHA256  $PLAN_DIR/tfplan" | sha256sum --check --status; then
       echo '::error::The checked plan changed; start a new run.'
       exit 1
     fi
     CLOUDFLARE_API_TOKEN=$token CLOUDFLARE_V5_RETRIES=0 TF_CLI_ARGS_apply=-lock-timeout=0s \
       node infra/scripts/plan-report.mjs apply --root "$root" --plan-dir "$PLAN_DIR" >/dev/null ||
-      { echo '::error::D1 apply not confirmed; check Cloudflare and state before proceeding.'; exit 1; }
-    live after
+      { echo '::error::D1 apply not confirmed.'; recover; }
+    live after || recover
     TF_CLI_ARGS_plan=-refresh=false node infra/scripts/plan-report.mjs plan --root "$root" --plan-dir "$PLAN_DIR" >/dev/null ||
-      { echo '::error::The verification plan is not clean. Reconcile state before proceeding.'; exit 1; }
+      { echo '::error::The verification plan is not clean.'; recover; }
     exit 0
   fi
 elif [[ ${ACTION:-create} != create ]]; then

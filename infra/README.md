@@ -64,7 +64,9 @@ The schedule deliberately has no deduplication: while any root is not clean or t
 4. On `main`, run `infra-self-serve-apply.yml` with **settings** (the default, **create**, still creates resources).
 5. A different reviewer checks the full list of pending changes and approves `production-infra-apply`. The list compares declarations with state; the workflow checks Cloudflare after approval.
 
-The run refuses more than three updates, other changes, newer infrastructure on `main`, retries and live settings that differ from state. For newer changes start a new run. If a write or verification fails, reconcile Cloudflare and state before proceeding.
+The run refuses more than three updates, other changes, newer infrastructure on `main`, retries and live settings that differ from state. Cancel or reject any settings run waiting for approval before starting a new one.
+
+If a write is unconfirmed or Cloudflare differs from state, run `infra-apply.yml` with root `infra` and mode `apply`. When Cloudflare already matches the declaration, this repairs state without writing to Cloudflare. If state already matches the declaration but Cloudflare differs, ask an operator to set the declared value in Cloudflare.
 
 ## Self-serve Cloudflare resources (`infra/self-serve`)
 

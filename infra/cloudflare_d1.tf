@@ -64,5 +64,9 @@ resource "cloudflare_d1_database" "all" {
 
   lifecycle {
     prevent_destroy = true
+    postcondition {
+      condition     = self.id == each.value.id
+      error_message = "D1 database ID does not match the declared inventory. Check the state binding."
+    }
   }
 }

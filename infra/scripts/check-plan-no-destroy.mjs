@@ -231,7 +231,7 @@ function differences(expected, actual) {
 }
 
 async function live(key, planned, phase) {
-  const { account_id, id, ...expected } = writable(planned);
+  const { account_id, id } = planned;
   const url = `https://api.cloudflare.com/client/v4/accounts/${account_id}/d1/database/${id}`;
   const body = await fetch(url, {
     headers: { Authorization: `Bearer ${process.env.CLOUDFLARE_API_TOKEN}` },
@@ -242,19 +242,16 @@ async function live(key, planned, phase) {
     .catch(() => null);
   if (body?.success !== true || !body.result)
     throw new SettingsError(`Cannot read ${key} read_replication.mode from Cloudflare`);
-  const actual = {
-    fields: null,
-    jurisdiction: null,
-    primary_location_hint: null,
-    ...writable(body.result),
-  };
-  const changed = differences(expected, actual);
+  const actual = { jurisdiction: null, ...body.result };
+  const changed = ['uuid', 'name', 'jurisdiction', 'read_replication'].filter(
+    field => !equal(planned[field], actual[field])
+  );
   if (changed.length) {
     const message =
       phase === 'before'
         ? `someone changed ${key} outside of IaC`
         : `Cloudflare did not confirm ${key}`;
-    throw new SettingsError(`${message}: ${changed.join(', ')}`);
+    throw new SettingsError(`${message}: ${changed.join(', ')}.`);
   }
 }
 
@@ -274,7 +271,12 @@ async function settingsOnly(plan, root, phase) {
     throw new SettingsError('Reconcile infrastructure drift first');
   if (Object.values(plan.output_changes ?? {}).some(o => !noop(o.actions)))
     throw new SettingsError('Settings cannot change outputs');
-  for (const { address, index, type, change, previous_address } of plan.resource_changes) {
+  const provider = 'registry.opentofu.org/cloudflare/cloudflare';
+  const cloudflare = { name: 'cloudflare', full_name: provider, version_constraint: '~> 5.0' };
+  if (!equal(plan.configuration?.provider_config, { cloudflare }))
+    throw new SettingsError('Settings require the standard Cloudflare provider without overrides');
+  for (const resource of plan.resource_changes) {
+    const { address, index, type, change, previous_address } = resource;
     const key =
       typeof index === 'string' && /^[a-z0-9_]+$/.test(index) && Object.hasOwn(settings, index)
         ? index
@@ -294,6 +296,8 @@ async function settingsOnly(plan, root, phase) {
     if (noop(change.actions)) continue;
     if (
       !key ||
+      resource.mode !== 'managed' ||
+      resource.provider_name !== provider ||
       type !== 'cloudflare_d1_database' ||
       address !== `${type}.all["${key}"]` ||
       !equal(change.actions, ['update'])
@@ -307,6 +311,8 @@ async function settingsOnly(plan, root, phase) {
     }
     const { before, after } = change;
     if (
+      typeof before.account_id !== 'string' ||
+      typeof before.id !== 'string' ||
       !/^[a-f0-9]{32}$/.test(before.account_id) ||
       !/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/.test(before.id) ||
       before.id !== before.uuid

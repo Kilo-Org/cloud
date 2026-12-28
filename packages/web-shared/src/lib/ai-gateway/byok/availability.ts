@@ -148,7 +148,8 @@ async function canRoutePreloadedModelToVercel(
  * user's own credentials. As routing requires, a provider key counts only when
  * the organization's allowed providers for the model admit it, and a Vercel AI
  * Gateway key only when Vercel can honor them; otherwise the request falls
- * through to a route Kilo pays for.
+ * through to a route Kilo pays for. An explicitly empty normalized allow-list
+ * admits no provider, including gateway keys.
  */
 export async function hasEnabledUserByokForModel({
   modelId,
@@ -168,6 +169,7 @@ export async function hasEnabledUserByokForModel({
     : allowedProviders
       ? normalizeAllowedVercelProviders(allowedProviders)
       : undefined;
+  if (normalizedAllowedProviders?.size === 0) return false;
   for (const providerId of modelProviders) {
     if (!enabledProviderIds.has(providerId)) continue;
     if (!isVercelUserByokProviderAllowedInNormalizedSet(providerId, normalizedAllowedProviders)) {

@@ -4,6 +4,10 @@ import {
   getModelUserByokProviders,
 } from '@kilocode/web-shared/lib/ai-gateway/byok';
 import { canRouteToVercel } from '@kilocode/web-shared/lib/ai-gateway/providers/vercel';
+import {
+  createUserByokAvailabilityContext,
+  hasEnabledUserByokForModel,
+} from '@kilocode/web-shared/lib/ai-gateway/byok/availability';
 import type { OpenRouterCatalogModel } from '@kilocode/web-shared/lib/ai-gateway/providers/openrouter/catalog-schemas';
 import {
   getVercelLanguageModelIdsFromDatabase,
@@ -31,6 +35,17 @@ jest.mock('@kilocode/web-shared/lib/ai-gateway/providers/gateway-models-cache', 
   ),
   isValidOpenRouterModelId: jest.fn(),
   resolveOpenRouterModelAlias: jest.fn(async (modelId: string) => modelId),
+}));
+
+jest.mock('@kilocode/web-shared/lib/ai-gateway/providers/vercel/mapModelIdToVercel', () => ({
+  mapModelIdToVercel: jest.fn(async (modelId: string) => modelId),
+  getVercelModelIdOverrides: jest.fn(async () => new Map()),
+  mapResolvedModelIdToVercel: jest.fn((modelId: string) => modelId),
+  mapVercelModelIdToOpenRouter: jest.fn((modelId: string) => modelId),
+  resolveVercelModelId: jest.fn(async (modelId: string) => ({
+    vercelModelId: modelId,
+    overrides: new Map(),
+  })),
 }));
 
 jest.mock('@kilocode/web-shared/lib/ai-gateway/providers/vercel', () => {
@@ -130,6 +145,89 @@ describe('addUserByokAvailability', () => {
 
     expect(model.hasUserByokAvailable).toBe(true);
     expect(getVercelModelsMetadataFromDatabase).not.toHaveBeenCalled();
+  });
+});
+
+describe('hasEnabledUserByokForModel', () => {
+  const empty = new Set<string>();
+  const virtualOnly = new Set(['virtual']);
+
+  test.each([{ providerId: 'vercel-ai-gateway' as const }, { providerId: 'openrouter' as const }])(
+    'denies empty and virtual-only allow-lists for $providerId with and without a context',
+    async ({ providerId }) => {
+      const context = await createUserByokAvailabilityContext();
+
+      for (const allowedProviders of [empty, virtualOnly]) {
+        expect(
+          await hasEnabledUserByokForModel({
+            modelId: SONNET,
+            modelProviders: [providerId],
+            enabledProviderIds: new Set([providerId]),
+            allowedProviders,
+          })
+        ).toBe(false);
+        expect(
+          await hasEnabledUserByokForModel({
+            modelId: SONNET,
+            modelProviders: [providerId],
+            enabledProviderIds: new Set([providerId]),
+            allowedProviders,
+            context,
+          })
+        ).toBe(false);
+      }
+      expect(canRouteToVercel).not.toHaveBeenCalled();
+    }
+  );
+
+  test('keeps gateway keys eligible for unrestricted and non-virtual allow-lists', async () => {
+    expect(
+      await hasEnabledUserByokForModel({
+        modelId: SONNET,
+        modelProviders: ['openrouter'],
+        enabledProviderIds: new Set(['openrouter']),
+        allowedProviders: undefined,
+      })
+    ).toBe(true);
+    expect(
+      await hasEnabledUserByokForModel({
+        modelId: SONNET,
+        modelProviders: ['openrouter'],
+        enabledProviderIds: new Set(['openrouter']),
+        allowedProviders: new Set(['groq']),
+      })
+    ).toBe(true);
+
+    jest.mocked(canRouteToVercel).mockResolvedValue(true);
+    expect(
+      await hasEnabledUserByokForModel({
+        modelId: SONNET,
+        modelProviders: ['vercel-ai-gateway'],
+        enabledProviderIds: new Set(['vercel-ai-gateway']),
+        allowedProviders: new Set(['groq', 'virtual']),
+      })
+    ).toBe(true);
+    expect(canRouteToVercel).toHaveBeenCalledWith(SONNET, { only: ['groq'] });
+
+    const context = await createUserByokAvailabilityContext();
+    expect(
+      await hasEnabledUserByokForModel({
+        modelId: SONNET,
+        modelProviders: ['vercel-ai-gateway'],
+        enabledProviderIds: new Set(['vercel-ai-gateway']),
+        allowedProviders: new Set(['groq', 'virtual']),
+        context,
+      })
+    ).toBe(false);
+    expect(
+      await hasEnabledUserByokForModel({
+        modelId: SONNET,
+        modelProviders: ['vercel-ai-gateway'],
+        enabledProviderIds: new Set(['vercel-ai-gateway']),
+        allowedProviders: new Set(['anthropic', 'virtual']),
+        context,
+      })
+    ).toBe(true);
   });
 });
 

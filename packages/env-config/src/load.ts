@@ -142,12 +142,60 @@ type ParsedFile = {
   data: ManifestFile;
 };
 
+function findRepoRoot(startDir: string): string {
+  let cursor = path.resolve(startDir);
+  for (;;) {
+    if (
+      fs.existsSync(path.join(cursor, 'pnpm-workspace.yaml')) ||
+      fs.existsSync(path.join(cursor, '.git'))
+    ) {
+      return cursor;
+    }
+    const parent = path.dirname(cursor);
+    if (parent === cursor) break;
+    cursor = parent;
+  }
+  if (path.basename(startDir) === 'env' && path.basename(path.dirname(startDir)) === 'config') {
+    return path.resolve(startDir, '../..');
+  }
+  return path.resolve(startDir);
+}
+
+function isContainedRelativePath(root: string, target: string): boolean {
+  const rel = path.relative(root, target);
+  return rel !== '' && rel !== '..' && !rel.startsWith(`..${path.sep}`) && !path.isAbsolute(rel);
+}
+
+function readProductionFile(repoRoot: string, relPath: string): string {
+  const canonicalRoot = fs.realpathSync(repoRoot);
+  const candidate = path.resolve(canonicalRoot, relPath);
+  if (!isContainedRelativePath(canonicalRoot, candidate)) {
+    throw new Error(`productionFile '${relPath}' escapes repository root`);
+  }
+  let realPath: string;
+  try {
+    realPath = fs.realpathSync(candidate);
+  } catch {
+    throw new Error(`productionFile '${relPath}' does not exist or cannot be read`);
+  }
+  if (!isContainedRelativePath(canonicalRoot, realPath)) {
+    throw new Error(`productionFile '${relPath}' resolves outside repository root`);
+  }
+  if (!fs.statSync(realPath).isFile()) {
+    throw new Error(`productionFile '${relPath}' is not a regular file`);
+  }
+  return fs.readFileSync(realPath, 'utf8').replace(/\r?\n$/, '');
+}
+
 /**
  * Loads either a single `env.yaml` file or a directory tree of `*.yaml` files (e.g. `config/env/`),
  * validates every schema, physical destination uniqueness, and cross-file collision invariant, and
  * returns per-target resolved maps.
  */
-export function loadManifest(manifestPath: string): LoadedManifest {
+export function loadManifest(
+  manifestPath: string,
+  options: { repoRoot?: string } = {}
+): LoadedManifest {
   if (!fs.existsSync(manifestPath)) {
     throw new ManifestLoadError([`Manifest path does not exist: ${manifestPath}`]);
   }
@@ -160,6 +208,8 @@ export function loadManifest(manifestPath: string): LoadedManifest {
   const baseDir = fs.statSync(manifestPath).isDirectory()
     ? manifestPath
     : path.dirname(manifestPath);
+  const repoRoot =
+    options.repoRoot !== undefined ? path.resolve(options.repoRoot) : findRepoRoot(baseDir);
 
   const issues: string[] = [];
   const parsedFiles: ParsedFile[] = [];
@@ -269,7 +319,18 @@ export function loadManifest(manifestPath: string): LoadedManifest {
       const catalogBindings: CatalogEntry['bindings'] = [];
 
       const devVal = entry.value !== undefined ? entry.value : entry.dev;
-      const prodVal = entry.value !== undefined ? entry.value : entry.production;
+      let fileProdVal: string | undefined;
+      if (entry.productionFile !== undefined) {
+        try {
+          fileProdVal = readProductionFile(repoRoot, entry.productionFile);
+        } catch (error) {
+          issues.push(
+            `${relPath}: variable '${canonicalKey}' ${error instanceof Error ? error.message : String(error)}`
+          );
+          continue;
+        }
+      }
+      const prodVal = entry.value !== undefined ? entry.value : (entry.production ?? fileProdVal);
 
       for (const binding of normalizedBindings) {
         const target = targets.get(binding.target);

@@ -190,6 +190,7 @@ export async function runCli(
   const enforcedVisibility: RepoVisibility = args.enforcedVisibility ?? 'public';
   const validation = loadAndValidateManifest({
     manifestPath,
+    repoRoot: args.repoRoot,
     stsPolicyDir,
     requireStsPolicyDir: args.stsPolicyDir !== undefined,
     enforcedVisibility,

@@ -837,7 +837,7 @@ Cloud Agent Next uses binding identity for its scoped Session Ingest proxy and h
 | `CLAUDE_OPERATOR_WORKSPACE_ID` | `vercel:kilocode-ai-gateway`, `vercel:kilocode-app` | — | `wrkspc_01Go9QJXRf6wTHaSDjyjumqa` | Production non-secret Vercel config for CLAUDE_OPERATOR_WORKSPACE_ID. |
 | `CLAUDE_SIGN_IN_ASSERTION_AUDIENCE` | `vercel:kilocode-ai-gateway`, `vercel:kilocode-app` | — | `https://auth.claude.com` | Production non-secret Vercel config for CLAUDE_SIGN_IN_ASSERTION_AUDIENCE. |
 | `CLAUDE_SIGN_IN_CLIENT_ID` | `vercel:kilocode-ai-gateway`, `vercel:kilocode-app` | — | `clid_01BXo7qdGuYMJ9nmxaJLSj7c` | Production non-secret Vercel config for CLAUDE_SIGN_IN_CLIENT_ID. |
-| `CLAWBYTE_SIGNING_PUBLIC_KEY` | `vercel:kilocode-ai-gateway`, `vercel:kilocode-app` | — | `-----BEGIN PUBLIC KEY----- MCowBQYDK2VwAyEA5JV1IiTR2JhGt8bo6U…` | Production non-secret Vercel config for CLAWBYTE_SIGNING_PUBLIC_KEY. |
+| `CLAWBYTE_SIGNING_PUBLIC_KEY` | `vercel:kilocode-ai-gateway`, `vercel:kilocode-app` | — | _multiline_ | Production non-secret Vercel config for CLAWBYTE_SIGNING_PUBLIC_KEY. |
 | `CLI_TIMEOUT_SECONDS` | `worker:cloud-agent-next`, `worker:cloud-agent-next-dev` | — | `900` | Cloudflare Worker Wrangler non-secret variable `CLI_TIMEOUT_SECONDS`. |
 | `CLOUDFLARE_ACCOUNT_ID` | `vercel:kilocode-ai-gateway`, `vercel:kilocode-app` | — | `e115e769bcdd4c3d66af59d3332cb394` | Production non-secret Vercel config for CLOUDFLARE_ACCOUNT_ID. |
 | `CLOUD_AGENT_NEXT_API_URL` | `vercel:kilocode-ai-gateway`, `vercel:kilocode-app` | — | `https://cloud-agent-next.kilosessions.ai` | Production non-secret Vercel config for CLOUD_AGENT_NEXT_API_URL. |
@@ -861,8 +861,7 @@ Cloud Agent Next uses binding identity for its scoped Session Ingest proxy and h
 | `CRUD_MANAGER_IDENTITY_ID` | `worker:sts-local` | — | _empty_ | Cloudflare Worker Wrangler non-secret variable `CRUD_MANAGER_IDENTITY_ID`. |
 | `CRUD_MANAGER_IDENTITY_ID_STS` | `worker:sts` (`CRUD_MANAGER_IDENTITY_ID`) | — | `f9b0b8c4-63ea-4ccc-90db-399108df97d5` | Cloudflare Worker Wrangler non-secret variable `CRUD_MANAGER_IDENTITY_ID`. |
 | `CUSTOMERIO_SITE_ID` | `vercel:kilocode-ai-gateway`, `vercel:kilocode-app` | — | `df4352aa36a2ec607b81` | Production non-secret Vercel config for CUSTOMERIO_SITE_ID. |
-| `DATABASE_CA` | `github:repo` | — | `-----BEGIN CERTIFICATE----- MIIDxDCCAqygAwIBAgIUbLxMod62P2ktC…` | Public Supabase PostgreSQL root CA certificate for database TLS verification. |
-| `DATABASE_CA` | `vercel:kilocode-ai-gateway`, `vercel:kilocode-app` | — | `-----BEGIN CERTIFICATE----- MIIDxDCCAqygAwIBAgIUbLxMod62P2ktC…` | Production non-secret Vercel config for DATABASE_CA. |
+| `DATABASE_CA` | `github:repo`, `vercel:kilocode-ai-gateway`, `vercel:kilocode-app` | — | _multiline_ | Public Supabase PostgreSQL root CA certificate for database TLS verification. |
 | `DB_MIGRATION_LEASE_TARGETS` | `worker:sts-local` | — | _empty_ | Cloudflare Worker Wrangler non-secret variable `DB_MIGRATION_LEASE_TARGETS`. |
 | `DB_MIGRATION_LEASE_TARGETS_STS` | `worker:sts` (`DB_MIGRATION_LEASE_TARGETS`) | — | `{"app":{"mode":"hyperdrive","binding":"DB_MIGRATION_LEASE_APP…` | Cloudflare Worker Wrangler non-secret variable `DB_MIGRATION_LEASE_TARGETS`. |
 | `DEPLOY_RECONCILER_PAUSED` | `github:repo` | — | `false` | Emergency toggle to pause the scheduled deploy reconciler. |

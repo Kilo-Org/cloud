@@ -209,6 +209,8 @@ const ManagedVarEntrySchema = z
     value: z.string().optional(),
     dev: z.string().optional(),
     production: z.string().optional(),
+    /** Repo-relative regular file whose contents (minus one trailing newline) supply `production`. */
+    productionFile: RepoRelativePathSchema.optional(),
     /** Optional per-target bindings; omitted only when the enclosing file declares `defaultTarget`. */
     targets: z.array(TargetBindingSchema).min(1).optional(),
     /**
@@ -223,16 +225,24 @@ const ManagedVarEntrySchema = z
     const hasValue = entry.value !== undefined;
     const hasDev = entry.dev !== undefined;
     const hasProd = entry.production !== undefined;
+    const hasProdFile = entry.productionFile !== undefined;
     if (hasValue && (hasDev || hasProd)) {
       ctx.addIssue({
         code: 'custom',
         message: 'Specify either `value` or `dev`/`production`, not both',
       });
     }
-    if (!hasValue && !hasDev && !hasProd) {
+    if (hasProdFile && (hasValue || hasProd)) {
       ctx.addIssue({
         code: 'custom',
-        message: 'Managed variable must set at least one of `value`, `dev`, or `production`',
+        message: 'Specify either `productionFile` or `production`/`value`, not both',
+      });
+    }
+    if (!hasValue && !hasDev && !hasProd && !hasProdFile) {
+      ctx.addIssue({
+        code: 'custom',
+        message:
+          'Managed variable must set at least one of `value`, `dev`, `production`, or `productionFile`',
       });
     }
     if (entry.json === true) {

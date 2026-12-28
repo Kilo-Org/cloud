@@ -35,8 +35,15 @@ function formatInlineCode(text: string): string {
   return needsPadding ? `${fence} ${text} ${fence}` : `${fence}${text}${fence}`;
 }
 
+function isMultilinePem(value: string): boolean {
+  return (
+    /^-{5}BEGIN [A-Z0-9 ]+-{5}\r?\n/.test(value) && /\r?\n-{5}END [A-Z0-9 ]+-{5}\s*$/.test(value)
+  );
+}
+
 function formatValueCell(value: string | undefined): string {
   if (value === undefined) return '—';
+  if (isMultilinePem(value)) return '_multiline_';
   const sanitized = escapeCodeValue(value);
   if (sanitized === '') return '_empty_';
   const trimmed = sanitized.length > 64 ? `${sanitized.slice(0, 61)}…` : sanitized;

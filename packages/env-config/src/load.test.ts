@@ -603,4 +603,145 @@ vars:
       /500-variable quota/
     );
   });
+
+  it('resolves productionFile from the repository root and strips one trailing newline', () => {
+    const pem = 'ca-bundle-line-one\nca-bundle-line-two';
+    const dir = createTempDir({
+      'ca-bundle.pem': `${pem}\n`,
+      'env.yaml': `
+targets:
+  github:repo:
+    kind: github-repo
+    repository: Kilo-Org/cloud
+vars:
+  DATABASE_CA:
+    description: CA bundle from a repo-relative file.
+    productionFile: ca-bundle.pem
+    targets: [github:repo]
+`,
+    });
+    const manifest = loadManifest(path.join(dir, 'env.yaml'), { repoRoot: dir });
+    expect(manifest.targets.get('github:repo')?.production.get('DATABASE_CA')?.value).toBe(pem);
+    expect(manifest.catalog[0]?.production).toBe(pem);
+
+    const checkedIn = loadManifest(path.join(import.meta.dirname, '../../../config/env'));
+    const expected = fs
+      .readFileSync(
+        path.join(import.meta.dirname, '../../../services/uts/scripts/ca-bundle.pem'),
+        'utf8'
+      )
+      .replace(/\r?\n$/, '');
+    for (const targetId of ['github:repo', 'vercel:kilocode-ai-gateway', 'vercel:kilocode-app']) {
+      expect(checkedIn.targets.get(targetId)?.production.get('DATABASE_CA')?.value).toBe(expected);
+    }
+  });
+
+  it('rejects mutually exclusive productionFile fields and unsafe or non-file references', () => {
+    const bothProd = createTempDir({
+      'env.yaml': `
+targets:
+  github:repo:
+    kind: github-repo
+    repository: Kilo-Org/cloud
+vars:
+  BAD:
+    description: Both production and productionFile.
+    production: inline
+    productionFile: ca.pem
+    targets: [github:repo]
+`,
+    });
+    expect(() => loadManifest(path.join(bothProd, 'env.yaml'), { repoRoot: bothProd })).toThrow(
+      ManifestLoadError
+    );
+
+    const bothValue = createTempDir({
+      'env.yaml': `
+targets:
+  github:repo:
+    kind: github-repo
+    repository: Kilo-Org/cloud
+vars:
+  BAD:
+    description: Both value and productionFile.
+    value: inline
+    productionFile: ca.pem
+    targets: [github:repo]
+`,
+    });
+    expect(() => loadManifest(path.join(bothValue, 'env.yaml'), { repoRoot: bothValue })).toThrow(
+      ManifestLoadError
+    );
+
+    const traversal = createTempDir({
+      'env.yaml': `
+targets:
+  github:repo:
+    kind: github-repo
+    repository: Kilo-Org/cloud
+vars:
+  BAD:
+    description: Traversal path.
+    productionFile: ../ca.pem
+    targets: [github:repo]
+`,
+    });
+    expect(() => loadManifest(path.join(traversal, 'env.yaml'), { repoRoot: traversal })).toThrow(
+      ManifestLoadError
+    );
+
+    const outside = createTempDir({ 'outside.pem': 'outside-content\n' });
+    const repo = createTempDir({
+      'env.yaml': `
+targets:
+  github:repo:
+    kind: github-repo
+    repository: Kilo-Org/cloud
+vars:
+  BAD:
+    description: Symlink escaping the repository.
+    productionFile: link.pem
+    targets: [github:repo]
+`,
+    });
+    fs.symlinkSync(path.join(outside, 'outside.pem'), path.join(repo, 'link.pem'));
+    expect(() => loadManifest(path.join(repo, 'env.yaml'), { repoRoot: repo })).toThrow(
+      /outside repository root/
+    );
+
+    const nonFile = createTempDir({
+      'dir/nested.pem': 'content\n',
+      'env.yaml': `
+targets:
+  github:repo:
+    kind: github-repo
+    repository: Kilo-Org/cloud
+vars:
+  BAD:
+    description: Directory reference.
+    productionFile: dir
+    targets: [github:repo]
+`,
+    });
+    expect(() => loadManifest(path.join(nonFile, 'env.yaml'), { repoRoot: nonFile })).toThrow(
+      /not a regular file/
+    );
+
+    const missing = createTempDir({
+      'env.yaml': `
+targets:
+  github:repo:
+    kind: github-repo
+    repository: Kilo-Org/cloud
+vars:
+  BAD:
+    description: Missing reference.
+    productionFile: missing.pem
+    targets: [github:repo]
+`,
+    });
+    expect(() => loadManifest(path.join(missing, 'env.yaml'), { repoRoot: missing })).toThrow(
+      /does not exist/
+    );
+  });
 });

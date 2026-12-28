@@ -137,11 +137,12 @@ export function resolveContainedRepoPath(repoRoot: string, relPath: string): str
  */
 export function loadAndValidateManifest(options: {
   manifestPath: string;
+  repoRoot?: string;
   stsPolicyDir?: string;
   requireStsPolicyDir?: boolean;
   enforcedVisibility?: RepoVisibility;
 }): ValidateResult {
-  const manifest = loadManifest(options.manifestPath);
+  const manifest = loadManifest(options.manifestPath, { repoRoot: options.repoRoot });
   const stsSecretNames =
     options.stsPolicyDir !== undefined
       ? loadStsSecretNames(options.stsPolicyDir, {

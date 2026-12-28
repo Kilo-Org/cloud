@@ -310,6 +310,7 @@ import {
   getLowerDomainFromEmail,
   normalizeEmail,
   normalizedEmailVariants,
+  sameDeliveredEmailAddress,
 } from '@kilocode/web-shared/lib/email-address';
 import { NORMALIZED_EMAIL_CODE_PURPOSES } from '@kilocode/web-shared/lib/auth/email-code-policy';
 import {
@@ -4011,7 +4012,7 @@ export async function getCrossAccountEmailConflicts(
         primaryEmailMatches.some(match =>
           match.normalizedEmail
             ? normalizeEmail(match.normalizedEmail) === normalizedEmail
-            : match.primaryEmail.toLowerCase() === lowerEmail
+            : sameDeliveredEmailAddress(match.primaryEmail, email)
         );
       return [email, hasConflict];
     })

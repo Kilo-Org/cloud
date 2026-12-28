@@ -45,6 +45,7 @@ import {
 import {
   getDeliveredEmailAddress,
   getLowerDomainFromEmail,
+  sameDeliveredEmailAddress,
 } from '@kilocode/web-shared/lib/email-address';
 import {
   ASCII_SSO_DOMAIN,
@@ -249,7 +250,7 @@ function identityFor(
       proof.providerAccountId === subject &&
       proof.subject === subject &&
       verified !== null &&
-      verified === getDeliveredEmailAddress(row.email)
+      sameDeliveredEmailAddress(verified, row.email)
     ) {
       verifiedEmail = verified;
       hostedDomain = proof.googleHostedDomain ?? null;
@@ -263,12 +264,14 @@ function identityFor(
     if (!googleEmailIsAuthoritative(verifiedEmail, hasHostedDomain)) verifiedEmail = null;
   }
   if (nonProductionProof) {
-    if (verifiedEmail === checks.primaryEmail) checks.refreshesPrimary = true;
+    if (verifiedEmail !== null && sameDeliveredEmailAddress(verifiedEmail, checks.primaryEmail))
+      checks.refreshesPrimary = true;
     verifiedEmail = null;
   }
   if (provider === 'email') {
     subject = getDeliveredEmailAddress(subject);
-    if (verifiedEmail !== subject) return 'unverified_email_method';
+    if (verifiedEmail === null || !sameDeliveredEmailAddress(verifiedEmail, subject))
+      return 'unverified_email_method';
   }
   return {
     provider,
@@ -1068,7 +1071,7 @@ function buildSnapshot(
     if (
       mirror &&
       row.provider === 'email' &&
-      getDeliveredEmailAddress(row.provider_account_id) !== primaryEmail
+      !sameDeliveredEmailAddress(row.provider_account_id, primaryEmail)
     )
       continue;
     const identity = identityFor(row, continuity, checks);
@@ -1105,7 +1108,11 @@ function buildSnapshot(
   }
   if (sso.status === 'required' && company === null)
     return { outcome: 'unsupported_snapshot', reason: 'workos_authority_unsynced' };
-  const primaryProved = identities.some(identity => identity.verified_email === primaryEmail);
+  const primaryProved = identities.some(
+    identity =>
+      identity.verified_email !== null &&
+      sameDeliveredEmailAddress(identity.verified_email, primaryEmail)
+  );
   // Ordinary imports require an independent observation of the exact current primary.
   if (!primaryProved && (!mirror || (company === null && !isBlockedAccount(user)))) {
     if (checks.refreshesPrimary)

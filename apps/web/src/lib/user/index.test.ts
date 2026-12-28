@@ -771,6 +771,22 @@ describe('User', () => {
       ).resolves.toEqual(new Map([['Legacy+tag@xn--mnchen-3ya.example', true]]));
     });
 
+    it('matches a legacy row without normalized email across domain spellings', async () => {
+      await insertTestUser({
+        google_user_email: 'legacy-null@xn--mnchen-3ya.example',
+        google_user_name: 'Legacy Null User',
+        normalized_email: null,
+      });
+      const currentUser = await insertTestUser({
+        google_user_email: 'current-null-idn@example.com',
+        google_user_name: 'Current Null IDN User',
+      });
+
+      await expect(
+        getCrossAccountEmailConflicts(['legacy-null@münchen.example'], currentUser.id)
+      ).resolves.toEqual(new Map([['legacy-null@münchen.example', true]]));
+    });
+
     it('returns null for an email that is not linked to an account', async () => {
       await expect(getAllUserProviders('no-match@example.com')).resolves.toEqual({
         kind: 'not_found',

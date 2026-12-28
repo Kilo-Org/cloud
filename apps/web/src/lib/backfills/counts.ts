@@ -5,8 +5,9 @@ import { blockedAtBackfillCandidates } from '@/lib/backfills/blocked-at';
 import { blockedUserPepperBackfillCandidates } from '@/lib/backfills/blocked-user-pepper';
 import {
   emailDomainBackfillCandidates,
-  normalizedEmailBackfillCandidates,
+  missingNormalizedEmailCandidates,
 } from '@/lib/backfills/email-candidates';
+import { countNonCanonicalNormalizedEmails } from '@/lib/backfills/normalized-email';
 import {
   BACKFILL_MANIFEST,
   MISSING_BACKFILL_JOBS,
@@ -20,7 +21,7 @@ export { MISSING_BACKFILL_JOBS, type MissingBackfillCounts, type MissingBackfill
 // Exhaustive: adding a missing-count job to the manifest fails compilation until its predicate
 // is registered here.
 const missingBackfillPredicates: Record<MissingBackfillJob, SQL | undefined> = {
-  'normalized-email': normalizedEmailBackfillCandidates,
+  'normalized-email': missingNormalizedEmailCandidates,
   'email-domain': emailDomainBackfillCandidates,
   'blocked-at': blockedAtBackfillCandidates,
   'blocked-user-pepper': blockedUserPepperBackfillCandidates,
@@ -28,8 +29,9 @@ const missingBackfillPredicates: Record<MissingBackfillJob, SQL | undefined> = {
 };
 
 export async function countMissingUserBackfills(): Promise<MissingBackfillCounts> {
-  // One round trip, but each count keeps its own WHERE predicate so the planner can use the
-  // matching sparse partial index on kilocode_users instead of scanning the whole table.
+  // Each count keeps its own WHERE predicate so the planner can use the matching sparse partial
+  // index on kilocode_users instead of scanning the whole table. Noncanonical normalized emails
+  // are evaluated separately below because their canonicalization check needs the address helper.
   const counts = MISSING_BACKFILL_JOBS.map(
     job =>
       sql`(SELECT count(*)::int FROM ${kilocode_users} WHERE ${missingBackfillPredicates[job]}) AS ${sql.raw(BACKFILL_MANIFEST[job].scheduledName)}`
@@ -41,6 +43,7 @@ export async function countMissingUserBackfills(): Promise<MissingBackfillCounts
   for (const job of MISSING_BACKFILL_JOBS) {
     result[job] = Number(row?.[BACKFILL_MANIFEST[job].scheduledName] ?? 0);
   }
+  result['normalized-email'] += await countNonCanonicalNormalizedEmails(readDb);
 
   return result;
 }

@@ -845,6 +845,12 @@ export const kilocode_users = pgTable(
       .where(
         sql`${table.normalized_email} IS NULL AND (${table.blocked_reason} IS NULL OR NOT ${goneOrDeletingBlockedReasonIndexSql(table.blocked_reason)})`
       ),
+    index('IDX_kilocode_users_noncanonical_normalized_email')
+      .on(table.id)
+      .concurrently()
+      .where(
+        sql`${table.normalized_email} IS NOT NULL AND octet_length(substring(${table.normalized_email} from '@([^@]*)$')) > length(substring(${table.normalized_email} from '@([^@]*)$')) AND substring(${table.normalized_email} from '@([^@]*)$') !~ '[[:space:][:cntrl:]/?#:@%]' AND strpos(substring(${table.normalized_email} from '@([^@]*)$'), chr(92)) = 0 AND (${table.blocked_reason} IS NULL OR NOT ${goneOrDeletingBlockedReasonIndexSql(table.blocked_reason)})`
+      ),
     index('IDX_kilocode_users_missing_email_domain')
       .on(table.id)
       .concurrently()

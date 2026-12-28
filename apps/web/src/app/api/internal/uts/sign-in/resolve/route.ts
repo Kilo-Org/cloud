@@ -70,6 +70,7 @@ import {
   getDeliveredEmailAddress,
   getLowerDomainFromEmail,
   normalizedEmailVariants,
+  sameDeliveredEmailAddress,
 } from '@kilocode/web-shared/lib/email-address';
 import {
   addSsoUserToOrganization,
@@ -146,6 +147,32 @@ function primaryMailboxIndex(email: string) {
     inArray(users.normalized_email, normalizedEmailVariants(email))
   );
 }
+type ExistingEmailMethod = { kilo_user_id: string; email: string };
+
+function existingEmailMethodsSql(email: string) {
+  return sql<ExistingEmailMethod[]>`COALESCE((
+    SELECT jsonb_agg(jsonb_build_object(
+      'kilo_user_id', ${methods.kilo_user_id},
+      'email', ${methods.email}
+    ))
+    FROM ${methods}
+    WHERE ${methods.provider} = 'email'
+      AND ${inArray(methods.provider_account_id, emailAddressVariants(email))}
+  ), '[]'::jsonb)`;
+}
+
+function emailMethodsMatchOwner(
+  existingMethods: readonly ExistingEmailMethod[],
+  ownerId: string,
+  email: string
+) {
+  return (
+    existingMethods.length > 0 &&
+    existingMethods.every(
+      method => method.kilo_user_id === ownerId && sameDeliveredEmailAddress(method.email, email)
+    )
+  );
+}
 
 function mailboxOwnerRefusal(owner: {
   id: string;
@@ -183,7 +210,7 @@ async function readMailboxEnrollState(
     correction_pending: boolean;
     handoff_hold: boolean;
     handoff_receipts: MailboxHandoffReceipt[] | null;
-    existing_method: { kilo_user_id: string; email: string } | null;
+    existing_methods: ExistingEmailMethod[];
   }>(sql`
     SELECT
       ${authorityVersionDeletedSql(accountId)} AS auth_deleted,
@@ -193,16 +220,7 @@ async function readMailboxEnrollState(
       ${mailboxProofCorrectionPendingSql(accountId)} AS correction_pending,
       ${activeImportHandoffHoldSql(accountId)} AS handoff_hold,
       ${mailboxHandoffReceiptsSql(accountId)} AS handoff_receipts,
-      (
-        SELECT jsonb_build_object(
-          'kilo_user_id', ${methods.kilo_user_id},
-          'email', ${methods.email}
-        )
-        FROM ${methods}
-        WHERE ${methods.provider} = 'email'
-          AND ${methods.provider_account_id} = ${email}
-        LIMIT 1
-      ) AS existing_method
+      ${existingEmailMethodsSql(email)} AS existing_methods
     FROM (SELECT 1) AS anchor
   `);
   return rows[0];
@@ -232,7 +250,7 @@ async function collisionOutcome(emailHint: string, stepUp: boolean, servingProdu
   const [owner] = candidates;
   if (await ssoRequiredForEmail(owner.google_user_email)) return ssoRequired;
   if (!stepUp) {
-    if (candidates.length !== 1 || getDeliveredEmailAddress(owner.google_user_email) !== email)
+    if (candidates.length !== 1 || !sameDeliveredEmailAddress(owner.google_user_email, email))
       return emailInUse;
     const [state, signInMethods] = await Promise.all([
       readMailboxEnrollState(db, owner.id, email),
@@ -259,7 +277,7 @@ async function collisionOutcome(emailHint: string, stepUp: boolean, servingProdu
       return enrollmentRefused('mailbox_quarantined');
     return emailInUse;
   }
-  if (candidates.length !== 1 || getDeliveredEmailAddress(owner.google_user_email) !== email)
+  if (candidates.length !== 1 || !sameDeliveredEmailAddress(owner.google_user_email, email))
     return enrollmentRefused('mailbox_ambiguous');
   const ownerRefusal = mailboxOwnerRefusal(owner);
   if (ownerRefusal) return enrollmentRefused(ownerRefusal);
@@ -285,9 +303,9 @@ async function collisionOutcome(emailHint: string, stepUp: boolean, servingProdu
   if (enrollState?.correction_pending) return enrollmentRefused('mailbox_quarantined');
   if (!domain || (await resolveSsoAuthorityForDomain(domain)).status !== 'not_required')
     return enrollmentRefused('sso_required');
-  const existing = enrollState?.existing_method ?? undefined;
-  if (existing)
-    return existing.kilo_user_id === owner.id && getDeliveredEmailAddress(existing.email) === email
+  const existingMethods = enrollState?.existing_methods ?? [];
+  if (existingMethods.length > 0)
+    return emailMethodsMatchOwner(existingMethods, owner.id, email)
       ? emailInUse
       : enrollmentRefused('method_conflict');
   if (enrollState?.auth_hold_required) return enrollmentRefused('mailbox_quarantined');
@@ -363,23 +381,14 @@ async function enrollMailbox(
       blocked_at: users.blocked_at,
       blocked_reason: users.blocked_reason,
       account_deletion_requested_at: users.account_deletion_requested_at,
-      existing_method: sql<{ kilo_user_id: string; email: string } | null>`(
-        SELECT jsonb_build_object(
-          'kilo_user_id', ${methods.kilo_user_id},
-          'email', ${methods.email}
-        )
-        FROM ${methods}
-        WHERE ${methods.provider} = 'email'
-          AND ${methods.provider_account_id} = ${email}
-        LIMIT 1
-      )`,
+      existing_methods: existingEmailMethodsSql(email),
     })
     .from(users)
     .where(primaryMailboxIndex(email))
     .orderBy(users.id)
     .limit(2);
   if (candidates.length === 0) return recovery ? enrollmentRefused('recovery_mismatch') : missing;
-  if (candidates.length !== 1 || getDeliveredEmailAddress(candidates[0].email) !== email)
+  if (candidates.length !== 1 || !sameDeliveredEmailAddress(candidates[0].email, email))
     return enrollmentRefused('mailbox_ambiguous');
   if (recovery && candidates[0].id !== recovery.accountId)
     return enrollmentRefused('recovery_mismatch');
@@ -387,12 +396,8 @@ async function enrollMailbox(
   // reservation, write transaction, or row lock; settleMirror still verifies and delivers
   // the copy.
   const candidate = candidates[0];
-  const existingMethod = candidate.existing_method ?? undefined;
-  if (
-    !recovery &&
-    existingMethod?.kilo_user_id === candidate.id &&
-    getDeliveredEmailAddress(existingMethod.email) === email
-  ) {
+  const existingMethods = candidate.existing_methods ?? [];
+  if (!recovery && emailMethodsMatchOwner(existingMethods, candidate.id, email)) {
     const ownerRefusal = mailboxOwnerRefusal(candidate);
     if (ownerRefusal) return enrollmentRefused(ownerRefusal);
     return { id: candidate.id };
@@ -420,7 +425,7 @@ async function enrollMailbox(
     if (
       locked.length !== 1 ||
       locked[0].id !== candidates[0].id ||
-      getDeliveredEmailAddress(locked[0].email) !== email
+      !sameDeliveredEmailAddress(locked[0].email, email)
     )
       return retry;
     const [owner] = locked;
@@ -461,18 +466,22 @@ async function enrollMailbox(
         .for('update');
       if (!method) return enrollmentRefused('recovery_mismatch');
     }
-    const existingMethod = () =>
-      tx.query.user_auth_provider.findFirst({
-        where: and(eq(methods.provider, 'email'), eq(methods.provider_account_id, email)),
+    const existingMethods = () =>
+      tx.query.user_auth_provider.findMany({
+        where: and(
+          eq(methods.provider, 'email'),
+          inArray(methods.provider_account_id, emailAddressVariants(email))
+        ),
         columns: { kilo_user_id: true, email: true },
       });
-    const matches = (method: { kilo_user_id: string; email: string } | undefined) =>
-      method?.kilo_user_id === id && getDeliveredEmailAddress(method.email) === email;
+    const matches = (rows: readonly ExistingEmailMethod[]) =>
+      emailMethodsMatchOwner(rows, id, email);
     // An already-enrolled matching method needs no write, so a hold never blocks it; only a new
     // method is a mailbox write, and the fence refuses it deterministically under a hold instead
     // of the write failing inside the transaction as a retryable 503.
-    const existing = enrollState?.existing_method ?? undefined;
-    if (existing) return matches(existing) ? { id } : enrollmentRefused('method_conflict');
+    const existing = enrollState?.existing_methods ?? [];
+    if (existing.length > 0)
+      return matches(existing) ? { id } : enrollmentRefused('method_conflict');
     if (enrollState?.auth_hold_required) return enrollmentRefused('mailbox_quarantined');
     // The mailbox-proof quarantine every sibling settlement path enforces: a
     // new email method never enrolls while an import handoff hold is live.
@@ -508,7 +517,7 @@ async function enrollMailbox(
       await advanceUserAuthorityVersion(tx, id);
       return { id };
     }
-    return matches(await existingMethod()) ? { id } : enrollmentRefused('method_conflict');
+    return matches(await existingMethods()) ? { id } : enrollmentRefused('method_conflict');
   });
 }
 
@@ -643,7 +652,7 @@ async function mailboxOwner(email: string): Promise<MailboxOwner> {
     .limit(2);
   if (found.length === 0) return { outcome: 'none' };
   const [account] = found;
-  if (found.length !== 1 || getDeliveredEmailAddress(account.google_user_email) !== email)
+  if (found.length !== 1 || !sameDeliveredEmailAddress(account.google_user_email, email))
     return { outcome: 'ambiguous' };
   return { outcome: 'owner', account };
 }
@@ -856,7 +865,7 @@ async function reconcileWorkosSignIn(
           return { outcome: 'refused', reason: 'workos_subject_moved' } as const;
         if (exactId === undefined) {
           // The mailbox still names this account, and nothing else.
-          if (getDeliveredEmailAddress(locked.google_user_email) !== deliveredEmail)
+          if (!sameDeliveredEmailAddress(locked.google_user_email, deliveredEmail))
             return { outcome: 'refused', reason: 'mailbox_changed' } as const;
           if (check.mailbox_ambiguous)
             return { outcome: 'refused', reason: 'account_ambiguous' } as const;
@@ -1066,7 +1075,7 @@ async function persistLiveMailboxProof(
     if (deletion === 'active') return 'refused';
     const fence = await mailboxWriteFence(tx, accountId);
     if (fence !== null) return fence;
-    if (getDeliveredEmailAddress(account.email) !== mailbox) return 'skipped';
+    if (!sameDeliveredEmailAddress(account.email, mailbox)) return 'skipped';
     // Use the same receipt scope and observation window as the mirror.
     const [handoff] = await tx
       .select({
@@ -1100,7 +1109,7 @@ async function persistLiveMailboxProof(
       .where(and(eq(methods.kilo_user_id, accountId), exactProviderKey(provider, subject)))
       .limit(1)
       .for('update');
-    if (!method || getDeliveredEmailAddress(method.email) !== mailbox) return 'skipped';
+    if (!method || !sameDeliveredEmailAddress(method.email, mailbox)) return 'skipped';
     // A production observation of this method is authoritative, whatever shape it has: a full
     // proof, a negative one, or a receipt-only withdrawal. Refreshing any would rewrite what
     // production saw.

@@ -9,6 +9,7 @@ import {
   user_auth_provider,
 } from '@kilocode/db/schema';
 import {
+  emailAddressVariants,
   emailDomainVariants,
   getDeliveredEmailAddress,
   normalizeEmail,
@@ -194,17 +195,23 @@ export async function resetAccountToMagicLink(
       const address = email.toLowerCase();
       if (address !== accountEmail) aliases.add(address);
     }
+    const aliasVariants = new Set<string>();
+    for (const alias of aliases) {
+      for (const variant of emailAddressVariants(alias)) aliasVariants.add(variant);
+    }
     const ownedAliases = new Set<string>();
-    if (aliases.size > 0) {
+    if (aliasVariants.size > 0) {
       const lowerUserEmail = sql<string>`lower(${kilocode_users.google_user_email})`;
       const otherUsers = await tx
         .select({ email: lowerUserEmail })
         .from(kilocode_users)
-        .where(and(ne(kilocode_users.id, kiloUserId), inArray(lowerUserEmail, [...aliases])));
-      for (const { email } of otherUsers) ownedAliases.add(email);
+        .where(and(ne(kilocode_users.id, kiloUserId), inArray(lowerUserEmail, [...aliasVariants])));
+      for (const { email } of otherUsers) {
+        for (const variant of emailAddressVariants(email)) ownedAliases.add(variant);
+      }
     }
     const retireHashes = matchingTokens
-      .filter(row => !ownedAliases.has(row.email.toLowerCase()))
+      .filter(row => !emailAddressVariants(row.email).some(variant => ownedAliases.has(variant)))
       .map(row => row.token_hash);
     if (retireHashes.length > 0) {
       await tx.delete(magic_link_tokens).where(inArray(magic_link_tokens.token_hash, retireHashes));

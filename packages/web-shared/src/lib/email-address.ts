@@ -49,6 +49,22 @@ export function getDeliveredEmailAddress(email: string): string {
 }
 
 /**
+ * The delivered address with its domain in canonical Punycode form. This keeps the
+ * local part (including `+` suffixes and Gmail dots) exactly as `getDeliveredEmailAddress`
+ * does, while treating Unicode and Punycode spellings of the same domain as equal.
+ */
+export function canonicalDeliveredEmailAddress(email: string): string {
+  const delivered = getDeliveredEmailAddress(email);
+  const split = splitAtLastAt(delivered);
+  return split === null ? delivered : `${split.local}@${canonicalizeEmailDomain(split.domain)}`;
+}
+
+/** Whether two addresses name the same delivered mailbox, ignoring only case and domain spelling. */
+export function sameDeliveredEmailAddress(first: string, second: string): boolean {
+  return canonicalDeliveredEmailAddress(first) === canonicalDeliveredEmailAddress(second);
+}
+
+/**
  * Normalizes an email address for duplicate detection. The canonical rule lives in
  * `@kilocode/uts-contracts` so Web, UTS send limits, and seed utilities agree.
  */

@@ -121,6 +121,7 @@ it('computes all five missing counts in a single query over users', async () => 
   expect(text.match(/count\(\*\)::int/gi)).toHaveLength(5);
   expect(text.match(/\bwhere\b/gi)).toHaveLength(5);
   expect(text).toMatch(/"normalized_email"\s+is\s+null/i);
+  expect(text).not.toMatch(/substring\([^)]*normalized_email/i);
   expect(text).toMatch(/"email_domain"\s+is\s+null/i);
   expect(text).toMatch(/"blocked_at"\s+is\s+null/i);
   expect(text).toMatch(/"api_token_pepper"\s+is\s+null/i);
@@ -146,4 +147,12 @@ it('computes all five missing counts in a single query over users', async () => 
   expect(await countMissingEmailDomains()).toBe(counts['email-domain']);
   expect(await countMissingBlockedUserPeppers()).toBe(counts['blocked-user-pepper']);
   expect(await countMissingSafetyIdentifiers()).toBe(counts['safety-identifiers']);
+});
+
+it('counts only normalized emails whose canonical form changes', async () => {
+  await insertTestUser({ normalized_email: 'legacy@münchen.example' });
+  await insertTestUser({ normalized_email: 'unchanged@münchen\u200c.example' });
+
+  expect((await countMissingUserBackfills())['normalized-email']).toBe(1);
+  expect(await countMissingNormalizedEmails()).toBe(1);
 });

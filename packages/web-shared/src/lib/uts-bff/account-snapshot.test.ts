@@ -924,6 +924,51 @@ it('preserves GitLab on the approval-off path with independent mailbox proof', a
   }
 });
 
+it('proves a primary mailbox from an email method using the other domain spelling', async () => {
+  const local = randomUUID();
+  const unicodeEmail = `${local}@münchen.example`;
+  const punycodeEmail = `${local}@xn--mnchen-3ya.example`;
+  const user = await insertTestUser({ google_user_email: unicodeEmail });
+  try {
+    await db.insert(user_auth_provider).values({
+      kilo_user_id: user.id,
+      provider: 'email',
+      provider_account_id: punycodeEmail,
+      email: punycodeEmail,
+      avatar_url: '',
+    });
+    expect(await loadUtsAccountSnapshot(user.id)).toMatchObject({
+      outcome: 'snapshot',
+      snapshot: {
+        primary_email: unicodeEmail,
+        verified_identities: expect.arrayContaining([
+          expect.objectContaining({
+            provider: 'email',
+            provider_subject: punycodeEmail,
+            verified_email: punycodeEmail,
+          }),
+        ]),
+      },
+    });
+    expect(await loadWebAccountMirror(user.id)).toMatchObject({
+      outcome: 'snapshot',
+      snapshot: {
+        primary_email: unicodeEmail,
+        verified_identities: expect.arrayContaining([
+          expect.objectContaining({
+            provider: 'email',
+            provider_subject: punycodeEmail,
+            verified_email: punycodeEmail,
+          }),
+        ]),
+      },
+    });
+  } finally {
+    await db.delete(user_auth_provider).where(eq(user_auth_provider.kilo_user_id, user.id));
+    await db.delete(kilocode_users).where(eq(kilocode_users.id, user.id));
+  }
+});
+
 it('requires proof of the exact primary mailbox before importing a Discord account', async () => {
   const user = await insertTestUser({ google_user_email: 'primary+alias@example.test' });
   try {

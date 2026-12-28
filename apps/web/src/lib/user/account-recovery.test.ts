@@ -471,6 +471,39 @@ it('retires a magic-link token stored under the Unicode domain spelling', async 
   ).toEqual([]);
 });
 
+it('preserves an alias token another account owns under the other domain spelling', async () => {
+  const user = await insertTestUser({ google_user_email: 'user@münchen.example' });
+  await insertTestUser({ google_user_email: 'user+promo@xn--mnchen-3ya.example' });
+  const futureDate = new Date(Date.now() + 1000 * 60 * 60).toISOString();
+  await db.insert(magic_link_tokens).values([
+    {
+      token_hash: 'owned-alias-variant-link',
+      email: 'user+promo@münchen.example',
+      expires_at: futureDate,
+      purpose: 'magic_link',
+    },
+    {
+      token_hash: 'unowned-alias-variant-link',
+      email: 'user+ghost@münchen.example',
+      expires_at: futureDate,
+      purpose: 'magic_link',
+    },
+  ]);
+
+  await expect(resetAccountToMagicLink(user.id)).resolves.not.toBeNull();
+
+  const remaining = await db
+    .select({ token_hash: magic_link_tokens.token_hash })
+    .from(magic_link_tokens)
+    .where(
+      inArray(magic_link_tokens.token_hash, [
+        'owned-alias-variant-link',
+        'unowned-alias-variant-link',
+      ])
+    );
+  expect(remaining.map(row => row.token_hash)).toEqual(['owned-alias-variant-link']);
+});
+
 it('deletes claimed pending links so a pre-reset claim cannot reattach a provider', async () => {
   const user = await insertTestUser();
   const { pendingLink } = await createPendingLink({

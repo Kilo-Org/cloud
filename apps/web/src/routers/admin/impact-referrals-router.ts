@@ -1,8 +1,11 @@
 import * as z from 'zod';
 import { TRPCError } from '@trpc/server';
-import { and, asc, desc, eq, inArray, lt, or } from 'drizzle-orm';
+import { and, asc, desc, eq, inArray, lt, or, sql } from 'drizzle-orm';
 
-import { normalizedEmailVariants } from '@kilocode/web-shared/lib/email-address';
+import {
+  emailAddressVariants,
+  normalizedEmailVariants,
+} from '@kilocode/web-shared/lib/email-address';
 import { adminProcedure, createTRPCRouter } from '@kilocode/web-shared/lib/trpc/init';
 import { db } from '@kilocode/web-shared/lib/drizzle';
 import {
@@ -281,6 +284,16 @@ async function findReferrer(search: string) {
         eq(kilocode_users.google_user_email, search),
         inArray(kilocode_users.normalized_email, normalizedEmailVariants(search))
       )
+    )
+    .orderBy(
+      sql`CASE
+        WHEN ${kilocode_users.id} = ${search} THEN 0
+        WHEN ${kilocode_users.google_user_email} = ${search} THEN 1
+        WHEN lower(${kilocode_users.google_user_email}) = lower(${search}) THEN 2
+        WHEN ${inArray(sql`lower(${kilocode_users.google_user_email})`, emailAddressVariants(search))} THEN 3
+        ELSE 4
+      END`,
+      asc(kilocode_users.id)
     )
     .limit(1);
 

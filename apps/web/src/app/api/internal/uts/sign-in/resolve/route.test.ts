@@ -663,6 +663,110 @@ it('names the colliding account providers only to a step-up caller', async () =>
   expect(await providersOf(fixture.id)).toEqual(['linkedin']);
 });
 
+it('resolves a step-up collision on a legacy Unicode primary from its Punycode spelling', async () => {
+  const id = randomUUID();
+  const storedEmail = `${id}@münchen.example`;
+  const inputEmail = `${id}@xn--mnchen-3ya.example`;
+  users.push(id);
+  await db
+    .insert(kilocode_users)
+    .values(
+      defineTestUserInsert({ id, google_user_email: storedEmail, normalized_email: storedEmail })
+    );
+  await db.insert(user_auth_provider).values({
+    provider: 'email',
+    provider_account_id: inputEmail,
+    kilo_user_id: id,
+    email: storedEmail,
+    avatar_url: '',
+  });
+  const warn = jest.spyOn(console, 'warn').mockImplementation(() => {});
+  try {
+    expect(
+      await (
+        await call(
+          { provider: 'github', subject: randomUUID(), emailHint: inputEmail },
+          stepUpHeaders()
+        )
+      ).json()
+    ).toEqual({ outcome: 'email_in_use' });
+  } finally {
+    warn.mockRestore();
+  }
+  expect(mockSend).not.toHaveBeenCalled();
+});
+
+it('refuses enrollment when variant email methods belong to different accounts', async () => {
+  const ownerId = randomUUID();
+  const otherId = randomUUID();
+  const local = randomUUID();
+  const unicodeEmail = `${local}@münchen.example`;
+  const punycodeEmail = `${local}@xn--mnchen-3ya.example`;
+  users.push(ownerId, otherId);
+  await db.insert(kilocode_users).values([
+    defineTestUserInsert({
+      id: ownerId,
+      google_user_email: unicodeEmail,
+      normalized_email: unicodeEmail,
+    }),
+    defineTestUserInsert({
+      id: otherId,
+      google_user_email: `${randomUUID()}@example.com`,
+    }),
+  ]);
+  await db.insert(user_auth_provider).values([
+    {
+      provider: 'email',
+      provider_account_id: unicodeEmail,
+      kilo_user_id: ownerId,
+      email: unicodeEmail,
+      avatar_url: '',
+    },
+    {
+      provider: 'email',
+      provider_account_id: punycodeEmail,
+      kilo_user_id: otherId,
+      email: punycodeEmail,
+      avatar_url: '',
+    },
+  ]);
+  const warn = jest.spyOn(console, 'warn').mockImplementation(() => {});
+  try {
+    expect(
+      await (
+        await call(
+          { provider: 'github', subject: randomUUID(), emailHint: punycodeEmail },
+          stepUpHeaders()
+        )
+      ).json()
+    ).toEqual({ outcome: 'refused' });
+    expect(await (await call({ provider: 'email', subject: punycodeEmail })).json()).toEqual({
+      outcome: 'refused',
+    });
+    expect(warn.mock.calls.map(([line]) => JSON.parse(String(line)))).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({
+          event: 'uts.sign_in_resolve.refused',
+          reason: 'collision_method_conflict',
+        }),
+        expect.objectContaining({
+          event: 'uts.sign_in_resolve.refused',
+          reason: 'method_conflict',
+        }),
+      ])
+    );
+  } finally {
+    warn.mockRestore();
+  }
+  expect(
+    await db
+      .select({ kilo_user_id: user_auth_provider.kilo_user_id })
+      .from(user_auth_provider)
+      .where(inArray(user_auth_provider.kilo_user_id, [ownerId, otherId]))
+  ).toHaveLength(2);
+  expect(mockSend).not.toHaveBeenCalled();
+});
+
 it('keeps the plain collision answer when the colliding account can enroll its mailbox', async () => {
   const fixture = await seed('google');
   expect(
@@ -2046,6 +2150,20 @@ it('reconciles a pre-SSO account whose stored address differs only in case', asy
   expect(await (await call(input)).json()).toEqual({ outcome: 'ready', accountId: id });
 });
 
+it('reconciles a pre-SSO account whose primary uses the legacy Unicode domain spelling', async () => {
+  const input = await seedWorkosSignup('xn--mnchen-3ya.example');
+  const unicodeEmail = input.email.replace('xn--mnchen-3ya.example', 'münchen.example');
+  const id = await seedDomainAccount({ email: unicodeEmail }, [
+    { provider: 'google', subject: randomUUID() },
+  ]);
+  expect(await (await call(input)).json()).toEqual({ outcome: 'retry' });
+  expect(await methodsOf(id)).toEqual([{ provider: 'workos', subject: input.subject }]);
+  expect(await workosProofOf(id)).toMatchObject({ provider: 'workos', subject: input.subject });
+  expect(await membershipOf(input.appOrganizationId, id)).toEqual({ role: 'member' });
+  await publishCommittedEffects(id);
+  expect(await (await call(input)).json()).toEqual({ outcome: 'ready', accountId: id });
+});
+
 it('refuses a removed pre-SSO account before replacing its sign-in methods', async () => {
   const input = await seedWorkosSignup();
   const google = randomUUID();
@@ -2274,6 +2392,26 @@ it('finds and enrolls a verified mixed-case primary with no normalized email', a
   });
   expect(mockSend).toHaveBeenCalledWith(
     expect.objectContaining({ app_user_id: fixture.id, primary_email: fixture.email })
+  );
+});
+
+it('enrolls a legacy Unicode-domain primary from its Punycode email sign-in', async () => {
+  const id = randomUUID();
+  const storedEmail = `${id}@münchen.example`;
+  const inputEmail = `${id}@xn--mnchen-3ya.example`;
+  users.push(id);
+  await db
+    .insert(kilocode_users)
+    .values(
+      defineTestUserInsert({ id, google_user_email: storedEmail, normalized_email: storedEmail })
+    );
+  expect(await (await call({ provider: 'email', subject: inputEmail })).json()).toEqual({
+    outcome: 'ready',
+    accountId: id,
+  });
+  expect(await providersOf(id)).toEqual(['email']);
+  expect(mockSend).toHaveBeenCalledWith(
+    expect.objectContaining({ app_user_id: id, primary_email: storedEmail })
   );
 });
 

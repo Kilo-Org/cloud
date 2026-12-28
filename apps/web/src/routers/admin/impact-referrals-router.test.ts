@@ -211,6 +211,57 @@ describe('admin impact referrals investigation', () => {
     ).rejects.toMatchObject({ code: 'FORBIDDEN' });
   });
 
+  it('prefers the exact primary address when a legacy normalized address also matches', async () => {
+    await insertTestUser({
+      id: 'a-legacy-normalized-referrer',
+      google_user_email: 'legacy-referrer@example.com',
+      normalized_email: 'user@example.com',
+    });
+    const exact = await insertTestUser({
+      id: 'b-exact-normalized-referrer',
+      google_user_email: 'User+promo@example.com',
+      normalized_email: 'user@example.com',
+    });
+    const caller = await createSessionCallerForUser(admin.id);
+
+    const result = await caller.admin.impactReferrals.investigateReferrer({
+      search: exact.google_user_email,
+      product: 'kiloclaw',
+    });
+
+    expect(result.referrer).toEqual(
+      expect.objectContaining({ id: exact.id, email: exact.google_user_email })
+    );
+  });
+
+  it('prefers the exact primary address when the search differs in case or domain spelling', async () => {
+    await insertTestUser({
+      id: 'a-legacy-domain-referrer',
+      google_user_email: 'legacy-referrer@example.com',
+      normalized_email: 'user@xn--mnchen-3ya.example',
+    });
+    const exact = await insertTestUser({
+      id: 'b-exact-domain-referrer',
+      google_user_email: 'User+promo@münchen.example',
+      normalized_email: 'user@xn--mnchen-3ya.example',
+    });
+    const caller = await createSessionCallerForUser(admin.id);
+
+    for (const search of [
+      'user+promo@münchen.example',
+      'user+promo@münchen.example'.toUpperCase(),
+      'user+promo@xn--mnchen-3ya.example',
+    ]) {
+      const result = await caller.admin.impactReferrals.investigateReferrer({
+        search,
+        product: 'kiloclaw',
+      });
+      expect(result.referrer).toEqual(
+        expect.objectContaining({ id: exact.id, email: exact.google_user_email })
+      );
+    }
+  });
+
   it('searches retired KiloClaw referrals by referrer email and returns referee diagnostics', async () => {
     const qualifiedReferee = await insertReferralInvestigationRow({
       refereeEmail: `qualified-referee-${Math.random()}@example.com`,

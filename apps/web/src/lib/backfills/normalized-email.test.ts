@@ -8,10 +8,33 @@ import {
   insertTestUser,
 } from '@kilocode/web-shared/tests/helpers/user.helper';
 import { softDeleteUser } from '@/lib/user';
-import { BACKFILL_BATCH_SIZE } from './batch';
-import { backfillNormalizedEmailBatch, countMissingNormalizedEmails } from './normalized-email';
+import { BACKFILL_BATCHES_PER_REQUEST, BACKFILL_BATCH_SIZE } from './batch';
+import {
+  backfillNormalizedEmailBatch,
+  countMissingNormalizedEmails,
+  NORMALIZED_EMAIL_DOMAIN_BACKFILL_CURSOR_KEY,
+} from './normalized-email';
+
+const mockRedisStore = new Map<string, string>();
+const mockRedisClient = {
+  get: jest.fn(async (key: string): Promise<string | null> => mockRedisStore.get(key) ?? null),
+  set: jest.fn(async (key: string, value: string, _options?: { ex?: number }): Promise<'OK'> => {
+    mockRedisStore.set(key, value);
+    return 'OK';
+  }),
+  del: jest.fn(async (key: string): Promise<number> => Number(mockRedisStore.delete(key))),
+};
 
 jest.mock('@/lib/bot/state', () => ({ getBotState: jest.fn(() => ({})) }));
+jest.mock('./batch', () => ({ BACKFILL_BATCH_SIZE: 2, BACKFILL_BATCHES_PER_REQUEST: 2 }));
+jest.mock('@kilocode/web-shared/lib/redis', () => ({
+  ...jest.requireActual('@kilocode/web-shared/lib/redis'),
+  getDeferredRedisClient: async () => mockRedisClient,
+}));
+
+beforeEach(() => {
+  mockRedisStore.clear();
+});
 
 afterEach(async () => {
   jest.restoreAllMocks();
@@ -57,6 +80,9 @@ it('ignores stored Unicode domains that canonicalization leaves unchanged', asyn
   const control = await insertTestUser({
     normalized_email: 'control@münchen\u0007.example',
   });
+  const parseFailure = await insertTestUser({
+    normalized_email: 'parse-failure@münchen\u200c.example',
+  });
 
   expect(await countMissingNormalizedEmails()).toBe(0);
   await expect(backfillNormalizedEmailBatch()).resolves.toEqual({
@@ -65,10 +91,14 @@ it('ignores stored Unicode domains that canonicalization leaves unchanged', asyn
   });
   expect((await selectUser(delimiter.id)).normalized_email).toBe('delimiter@münchen.example/path');
   expect((await selectUser(control.id)).normalized_email).toBe('control@münchen\u0007.example');
+  expect((await selectUser(parseFailure.id)).normalized_email).toBe(
+    'parse-failure@münchen\u200c.example'
+  );
 });
 
-it('advances past unchanged candidates instead of stopping a batch early', async () => {
-  const unchangedRows = Array.from({ length: BACKFILL_BATCH_SIZE }, (_, index) =>
+it('resumes past unchanged candidates across requests using the stored cursor', async () => {
+  const unchangedCount = BACKFILL_BATCHES_PER_REQUEST * BACKFILL_BATCH_SIZE + 1;
+  const unchangedRows = Array.from({ length: unchangedCount }, (_, index) =>
     defineTestUserInsert({
       id: `a-unchanged-${String(index).padStart(4, '0')}`,
       google_user_email: `unchanged-${index}@example.com`,
@@ -84,8 +114,14 @@ it('advances past unchanged candidates instead of stopping a batch early', async
     normalized_email: 'legacy@münchen.example',
   });
 
+  expect(await countMissingNormalizedEmails()).toBe(1);
+  await expect(backfillNormalizedEmailBatch()).resolves.toEqual({ processed: 0, remaining: true });
+  expect(mockRedisStore.get(NORMALIZED_EMAIL_DOMAIN_BACKFILL_CURSOR_KEY)).toBe('a-unchanged-0003');
+  expect((await selectUser(valid.id)).normalized_email).toBe('legacy@münchen.example');
   await expect(backfillNormalizedEmailBatch()).resolves.toEqual({ processed: 1, remaining: false });
+  expect(mockRedisStore.has(NORMALIZED_EMAIL_DOMAIN_BACKFILL_CURSOR_KEY)).toBe(false);
   expect((await selectUser(valid.id)).normalized_email).toBe('legacy@xn--mnchen-3ya.example');
+  expect(await countMissingNormalizedEmails()).toBe(0);
 });
 
 it('skips deleted and deleting accounts but still normalizes other blocked users', async () => {

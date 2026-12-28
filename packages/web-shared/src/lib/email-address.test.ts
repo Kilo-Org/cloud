@@ -1,7 +1,9 @@
 import {
+  canonicalDeliveredEmailAddress,
   getDeliveredEmailAddress,
   getLowerDomainFromEmail,
   normalizeEmail,
+  sameDeliveredEmailAddress,
 } from '@kilocode/web-shared/lib/email-address';
 
 const address = (local: string, domain: string) => `${local}@${domain}`;
@@ -45,5 +47,17 @@ describe('normalizeEmail', () => {
 
   it('keeps delivered-address identity distinct', () => {
     expect(getDeliveredEmailAddress(' A.B+1@Gmail.com ')).toBe('a.b+1@gmail.com');
+  });
+
+  it('compares delivered addresses across domain spelling variants', () => {
+    expect(canonicalDeliveredEmailAddress(' Member+tag@MÜNCHEN.example ')).toBe(
+      'member+tag@xn--mnchen-3ya.example'
+    );
+    expect(
+      sameDeliveredEmailAddress('member@münchen.example', 'member@xn--mnchen-3ya.example')
+    ).toBe(true);
+    expect(
+      sameDeliveredEmailAddress('member+tag@münchen.example', 'member@xn--mnchen-3ya.example')
+    ).toBe(false);
   });
 });

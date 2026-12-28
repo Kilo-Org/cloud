@@ -557,7 +557,10 @@ describe('UTS verification contract', () => {
   });
 
   it('defines private JWK members once and rejects own or inherited private key material', () => {
-    expect(PRIVATE_JWK_MEMBERS).toEqual(['d', 'p', 'q', 'dp', 'dq', 'qi', 'k', 'oth']);
+    const akp = { kty: 'AKP', alg: 'ML-DSA-87', pub: 'public' };
+    expect(isPublicJwk(akp)).toBe(true);
+    expect(isPublicJwk({ ...akp, priv: 'secret' })).toBe(false);
+    expect(PRIVATE_JWK_MEMBERS).toEqual(['d', 'p', 'q', 'dp', 'dq', 'qi', 'k', 'oth', 'priv']);
     for (const member of PRIVATE_JWK_MEMBERS) {
       expect(isPublicJwk({ [member]: 'secret' })).toBe(false);
       expect(isPublicJwk(Object.create({ [member]: 'secret' }) as object)).toBe(false);

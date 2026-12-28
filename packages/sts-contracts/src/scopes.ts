@@ -771,9 +771,9 @@ export const STS_SESSION_SYNC_HOSTED_LIFECYCLE_WRITE = stsScope(
 export const STS_SESSION_SYNC_SUMMARIES_READ = stsScope('session-sync', 'summaries.read');
 
 /**
- * Session Ingest reads one hosted session's transcript from Session Sync (`GET
- * /v1/sessions/:id[/entities|/blobs/:hash]`) for a public share, beside the structured claims
- * header Session Sync bounds-checks. Only the `session-ingest` workload may send it.
+ * Web and Session Ingest read one session's transcript from Session Sync (`GET
+ * /v1/sessions/:id[/entities|/blobs/:hash]`) with a structured claims header that
+ * Session Sync bounds-checks.
  */
 export const STS_SESSION_SYNC_TRANSCRIPT_READ = stsScope('session-sync', 'transcript.read');
 

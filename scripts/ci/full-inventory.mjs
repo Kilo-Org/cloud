@@ -2,6 +2,7 @@
 import { execFileSync } from 'node:child_process';
 
 import { fullSelection, selectGroups } from '../affected-workspaces.mjs';
+import { WIRING_SHARD_COUNT, wiringLegNames, wiringLegSteps } from '../ci-wiring-suites.mjs';
 import { isMainModule } from '../validate.mjs';
 import {
   CLOUD_AGENT_FULL_PARTS,
@@ -34,6 +35,11 @@ export const DB_SUITES = [
 ];
 
 export const SCRIPT_SHARDS = ['1/2', '2/2'];
+
+export const WIRING_SHARDS = Array.from(
+  { length: WIRING_SHARD_COUNT },
+  (_value, index) => `${index + 1}/${WIRING_SHARD_COUNT}`
+);
 
 export const MOBILE_SHARDS = [1, 2, 3, 4, 5, 6];
 
@@ -220,7 +226,12 @@ export const DEDICATED_RULES = [
   { check: 'repo-guards', when: () => true },
   { check: 'browser-acl', when: onFilter('browser_acl') },
   { check: 'vercel-firewall-rules', when: onFilter('vercel_firewall_rules') },
-  { check: 'ci-wiring', when: onFilter('wiring') },
+  {
+    check: 'ci-wiring',
+    legs: wiringLegNames(),
+    steps: wiringLegSteps,
+    when: onFilter('wiring'),
+  },
   { check: 'harness-sdk', when: onFilter('harness_sdk') },
   { check: 'mobile-diagram-host', when: onFilter('mobile_diagram_host') },
   { check: 'session-sync-postgres', when: onFilter('session_sync') },
@@ -242,7 +253,7 @@ export const DEDICATED_RULES = [
 
 function dedicatedChecks(selection) {
   return DEDICATED_RULES.filter(rule => rule.when(selection))
-    .map(rule => rule.check)
+    .flatMap(rule => rule.legs ?? [rule.check])
     .sort();
 }
 
@@ -271,6 +282,7 @@ export function workflowCoverageProblems({
   specialSuiteNames,
   workspaceExcludes,
   scriptShards,
+  wiringShards,
 }) {
   const problems = [];
   const dedicated = new Set(DEDICATED_RULES.map(rule => rule.check));
@@ -296,6 +308,7 @@ export function workflowCoverageProblems({
   compare('special suite', Object.keys(SPECIAL_SUITES), specialSuiteNames);
   compare('workspace exclude', WORKSPACE_EXCLUDES, workspaceExcludes);
   compare('script shard', SCRIPT_SHARDS, scriptShards);
+  compare('wiring shard', WIRING_SHARDS, wiringShards);
   return problems;
 }
 
@@ -436,7 +449,7 @@ export function missingObligations(inventory, { workspaceIdentities = null } = {
   }
   requireAll(
     'dedicated',
-    DEDICATED_RULES.map(rule => rule.check)
+    DEDICATED_RULES.flatMap(rule => rule.legs ?? [rule.check])
   );
   return missing;
 }

@@ -57,6 +57,8 @@ scopes:
   - github-egress-rest:cloud-agent-next
   - uts:runtime-handle.issue
   - uts:runtime-handle.verify
+  - uts:sandbox-grant.issue
+  - uts:sandbox-token.mint
   # Unified STS-authenticated PAT lookup (`POST /internal/pats/lookup`); UTS scopes the answer to
   # `cloud-agent-next:sandboxes.v1.*` by caller workload.
   - uts:pats.lookup

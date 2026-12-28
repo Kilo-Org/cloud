@@ -213,21 +213,18 @@ async function admitDispatchTarget(
   kiloUserId: string,
   utsJti: string
 ): Promise<'match' | 'mismatch' | 'unavailable'> {
-  let secret: string;
-  try {
-    secret = await readUserDataExportSecret(env, 'NEXTAUTH_SECRET', ctx);
-  } catch {
-    return 'unavailable';
-  }
   const dispatchSecret = await readOptionalUserDataExportSecret(
     env,
     'USER_DATA_EXPORT_DISPATCH_SECRET',
     ctx
   );
+  const legacySecret = await readOptionalUserDataExportSecret(env, 'NEXTAUTH_SECRET', ctx);
+  const secret = dispatchSecret ?? legacySecret;
+  if (!secret) return 'unavailable';
   const matched = await verifyExportDispatchTarget({
     token: request.headers.get(EXPORT_DISPATCH_TARGET_HEADER),
-    secret: dispatchSecret ?? secret,
-    ...(dispatchSecret === undefined ? {} : { fallbackSecret: secret }),
+    secret,
+    ...(dispatchSecret && legacySecret ? { fallbackSecret: legacySecret } : {}),
     kiloUserId,
     utsJti,
     exportId: message.exportId,

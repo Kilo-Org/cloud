@@ -1048,6 +1048,11 @@ describe('createExtensionAgentSessionManager', () => {
           omittedItemCount: 0,
           watermarkEventId: 42,
         });
+        expect(trpc.activeSessions.list.query).not.toHaveBeenCalled();
+        expect(trpc.cliSessionsV2.getSessionMessagesPage.query).toHaveBeenCalledTimes(1);
+        expect(trpc.cliSessionsV2.getSessionMessagesPage.query).toHaveBeenCalledWith({
+          session_id: SESSION_ID,
+        });
       } finally {
         vi.useRealTimers();
       }
@@ -1080,11 +1085,16 @@ describe('createExtensionAgentSessionManager', () => {
         omittedItemCount: 0,
         watermarkEventId: 7,
       });
+      expect(trpc.activeSessions.list.query).not.toHaveBeenCalled();
+      expect(trpc.cliSessionsV2.getSessionMessagesPage.query).toHaveBeenCalledTimes(1);
+      expect(trpc.cliSessionsV2.getSessionMessagesPage.query).toHaveBeenCalledWith({
+        session_id: SESSION_ID,
+      });
     });
 
     it('returns success page when history has messages array', async () => {
       const trpc = makeTrpcMock();
-      trpc.cliSessionsV2.getSessionMessagesPage.query = mockQuery({
+      const pageQuery = mockQuery({
         history: {
           messages: [
             {
@@ -1105,6 +1115,7 @@ describe('createExtensionAgentSessionManager', () => {
         },
         kiloSessionId: SESSION_ID,
       });
+      trpc.cliSessionsV2.getSessionMessagesPage.query = pageQuery;
       const opts = { ...makeDefaultOptions(), trpcClient: trpc as never };
       createExtensionAgentSessionManager(opts);
       const result = await capturedConfig!.fetchSnapshotPage!(SESSION_ID, { cursor: 'prev' });
@@ -1128,6 +1139,12 @@ describe('createExtensionAgentSessionManager', () => {
         nextCursor: 'cursor-1',
         omittedItemCount: 5,
       });
+      expect(pageQuery).toHaveBeenCalledTimes(1);
+      expect(pageQuery).toHaveBeenCalledWith({
+        cursor: 'prev',
+        session_id: SESSION_ID,
+      });
+      expect(trpc.activeSessions.list.query).not.toHaveBeenCalled();
     });
 
     it('normalizes a mismatched server session id to the requested id', async () => {
@@ -1755,6 +1772,17 @@ describe('createExtensionAgentSessionManager', () => {
         expect(pageQuery).toHaveBeenCalledTimes(11);
         // Gate read, probe read, and the retry liveness recheck.
         expect(listQuery).toHaveBeenCalledTimes(3);
+        // The initial read is unwaited; retries wait up to 8s server-side and
+        // End-grace reads keep the 1s window server-side.
+        expect(pageQuery).toHaveBeenNthCalledWith(1, { session_id: SESSION_ID });
+        expect(pageQuery).toHaveBeenNthCalledWith(2, {
+          session_id: SESSION_ID,
+          waitForContentMs: 8000,
+        });
+        expect(pageQuery).toHaveBeenNthCalledWith(7, {
+          session_id: SESSION_ID,
+          waitForContentMs: 1000,
+        });
       } finally {
         vi.useRealTimers();
       }
@@ -2000,7 +2028,118 @@ describe('createExtensionAgentSessionManager', () => {
       }
     });
 
-    it('backs off exponentially while polling a confirmed-running empty page', async () => {
+    it('resolves a running-session lag in one server-side waited retry', async () => {
+      vi.useFakeTimers();
+      try {
+        const trpc = makeTrpcMock();
+        const listQuery = mockQuery({
+          sessions: [{ id: SESSION_ID, status: 'busy' }],
+        });
+        trpc.activeSessions.list.query = listQuery;
+        const pageQuery = vi
+          .fn()
+          .mockResolvedValueOnce({ history: null, kiloSessionId: SESSION_ID })
+          .mockImplementationOnce(async () => {
+            // Simulate the server holding the request until persistence catches up.
+            vi.setSystemTime(Date.now() + 5000);
+            return {
+              history: {
+                messages: [
+                  {
+                    info: { role: 'user', sessionID: SESSION_ID, time: {} },
+                    parts: [],
+                  },
+                ],
+                nextCursor: null,
+                omittedItemCount: 0,
+              },
+              kiloSessionId: SESSION_ID,
+            };
+          });
+        trpc.cliSessionsV2.getSessionMessagesPage.query = pageQuery;
+        createExtensionAgentSessionManager({
+          ...makeDefaultOptions(),
+          trpcClient: trpc as never,
+        });
+
+        const resultPromise = capturedConfig!.fetchSnapshotPage!(SESSION_ID, {});
+        await vi.advanceTimersByTimeAsync(0);
+        await flushMicrotasks();
+        const result = await resultPromise;
+
+        expect(result).toMatchObject({
+          kind: 'success',
+          messages: [{ info: { sessionID: SESSION_ID } }],
+        });
+        // Initial read plus one waited retry, instead of the previous serial polls.
+        expect(pageQuery).toHaveBeenCalledTimes(2);
+        expect(pageQuery).toHaveBeenNthCalledWith(1, { session_id: SESSION_ID });
+        expect(pageQuery).toHaveBeenNthCalledWith(2, {
+          session_id: SESSION_ID,
+          waitForContentMs: 8000,
+        });
+        expect(listQuery).toHaveBeenCalledTimes(1);
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+
+    it('skips the client sleep when the server consumed the wait window', async () => {
+      vi.useFakeTimers();
+      try {
+        const trpc = makeTrpcMock();
+        const listQuery = mockQuery({
+          sessions: [{ id: SESSION_ID, status: 'busy' }],
+        });
+        trpc.activeSessions.list.query = listQuery;
+        const emptyPage = { history: null, kiloSessionId: SESSION_ID };
+        const pageQuery = vi
+          .fn()
+          .mockResolvedValueOnce(emptyPage)
+          .mockImplementationOnce(async () => {
+            vi.setSystemTime(Date.now() + 8000);
+            return emptyPage;
+          })
+          .mockResolvedValueOnce({
+            history: {
+              messages: [
+                {
+                  info: { role: 'user', sessionID: SESSION_ID, time: {} },
+                  parts: [],
+                },
+              ],
+              nextCursor: null,
+              omittedItemCount: 0,
+            },
+            kiloSessionId: SESSION_ID,
+          });
+        trpc.cliSessionsV2.getSessionMessagesPage.query = pageQuery;
+        createExtensionAgentSessionManager({
+          ...makeDefaultOptions(),
+          trpcClient: trpc as never,
+        });
+
+        const resultPromise = capturedConfig!.fetchSnapshotPage!(SESSION_ID, {});
+        await vi.advanceTimersByTimeAsync(0);
+        await flushMicrotasks();
+
+        // The empty waited response used the full window, so the next retry issues immediately.
+        expect(pageQuery).toHaveBeenCalledTimes(3);
+        const result = await resultPromise;
+        expect(result).toMatchObject({
+          kind: 'success',
+          messages: [{ info: { sessionID: SESSION_ID } }],
+        });
+        expect(pageQuery).toHaveBeenNthCalledWith(2, {
+          session_id: SESSION_ID,
+          waitForContentMs: 8000,
+        });
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+
+    it('falls back to bounded backoff when an older server ignores waitForContentMs', async () => {
       vi.useFakeTimers();
       try {
         const trpc = makeTrpcMock();
@@ -2022,14 +2161,28 @@ describe('createExtensionAgentSessionManager', () => {
           signal: controller.signal,
         });
         await vi.advanceTimersByTimeAsync(0);
-        expect(pageQuery).toHaveBeenCalledTimes(1);
+        await flushMicrotasks();
+        expect(pageQuery).toHaveBeenCalledTimes(2);
+        expect(pageQuery).toHaveBeenNthCalledWith(
+          1,
+          { session_id: SESSION_ID },
+          { signal: controller.signal }
+        );
+        expect(pageQuery.mock.calls[1]).toStrictEqual([
+          { session_id: SESSION_ID, waitForContentMs: 8000 },
+          { signal: controller.signal },
+        ]);
 
+        // The immediate empty response triggers the first bounded backoff (1s).
         await vi.advanceTimersByTimeAsync(1000);
-        expect(pageQuery).toHaveBeenCalledTimes(2);
-        await vi.advanceTimersByTimeAsync(1000);
-        expect(pageQuery).toHaveBeenCalledTimes(2);
-        await vi.advanceTimersByTimeAsync(1000);
+        await flushMicrotasks();
         expect(pageQuery).toHaveBeenCalledTimes(3);
+        await vi.advanceTimersByTimeAsync(1000);
+        await flushMicrotasks();
+        expect(pageQuery).toHaveBeenCalledTimes(3);
+        await vi.advanceTimersByTimeAsync(1000);
+        await flushMicrotasks();
+        expect(pageQuery).toHaveBeenCalledTimes(4);
 
         controller.abort(new Error('done'));
         await expect(resultPromise).rejects.toThrow('done');

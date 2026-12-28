@@ -41,6 +41,7 @@ import { TRPCError } from '@trpc/server';
 import { fetchRequestHandler } from '@trpc/server/adapters/fetch';
 import { rootRouter } from '@/routers/root-router';
 import {
+  SESSION_MESSAGES_WAIT_POLL_MS,
   cliSessionsV2Router,
   getPrLinkVerificationKey,
   parseGitHubOwnerRepo,
@@ -960,6 +961,222 @@ describe('cli-sessions-v2-router', () => {
         | undefined;
       expect(options?.budgetMs).toBeGreaterThan(0);
       expect(options?.budgetMs).toBeLessThanOrEqual(1_100);
+    });
+
+    describe('waitForContentMs', () => {
+      const persistedHistory = {
+        messages: [
+          {
+            info: {
+              id: 'msg_user_01',
+              sessionID: sessionId,
+              role: 'user' as const,
+              time: { created: 1761000000100 },
+              agent: 'build',
+              model: {
+                providerID: 'openrouter',
+                modelID: 'anthropic/claude-sonnet-4',
+              },
+            },
+            parts: [
+              {
+                id: 'prt_user_01',
+                sessionID: sessionId,
+                messageID: 'msg_user_01',
+                type: 'text' as const,
+                text: 'hello',
+              },
+            ],
+          },
+        ],
+        nextCursor: null,
+        omittedItemCount: 0,
+      };
+
+      it('keeps the immediate single-shot read when wait is omitted, zero, or a cursor page', async () => {
+        const validCursor = btoa(
+          JSON.stringify({ id: 'msg_user_01', time: 1761000000100 })
+        ).replace(/=+$/, '');
+        const cases = [
+          { session_id: sessionId, limit: 50 },
+          { session_id: sessionId, limit: 50, waitForContentMs: 0 },
+          {
+            session_id: sessionId,
+            limit: 50,
+            cursor: validCursor,
+            waitForContentMs: 8000,
+          },
+        ];
+        for (const input of cases) {
+          fetchSessionMessagesPage.mockResolvedValueOnce({
+            kiloSessionId: sessionId,
+            history: null,
+          });
+          const caller = await createCallerForUser(regularUser.id);
+          jest.useFakeTimers({ doNotFake: ['nextTick', 'setImmediate', 'queueMicrotask'] });
+          try {
+            const pending = caller.cliSessionsV2.getSessionMessagesPage(input);
+            await jest.advanceTimersByTimeAsync(8000);
+            await expect(pending).resolves.toMatchObject({ history: null });
+            expect(fetchSessionMessagesPage).toHaveBeenCalledTimes(1);
+          } finally {
+            jest.useRealTimers();
+          }
+          fetchSessionMessagesPage.mockReset();
+        }
+      });
+
+      it('does not wait when the initial page already carries persisted messages', async () => {
+        fetchSessionMessagesPage.mockResolvedValueOnce({
+          kiloSessionId: sessionId,
+          history: persistedHistory,
+        });
+        const caller = await createCallerForUser(regularUser.id);
+        jest.useFakeTimers({ doNotFake: ['nextTick', 'setImmediate', 'queueMicrotask'] });
+        try {
+          const pending = caller.cliSessionsV2.getSessionMessagesPage({
+            session_id: sessionId,
+            limit: 50,
+            waitForContentMs: 8000,
+          });
+          await jest.advanceTimersByTimeAsync(8000);
+          const result = await pending;
+          expect(result.history).toEqual(persistedHistory);
+          expect(fetchSessionMessagesPage).toHaveBeenCalledTimes(1);
+        } finally {
+          jest.useRealTimers();
+        }
+      });
+
+      it('waits server-side until persisted messages appear and stops after one extra read', async () => {
+        const initialReadStarted = Promise.withResolvers<void>();
+        fetchSessionMessagesPage
+          .mockImplementationOnce(async () => {
+            initialReadStarted.resolve();
+            return { kiloSessionId: sessionId, history: null };
+          })
+          .mockResolvedValueOnce({ kiloSessionId: sessionId, history: persistedHistory });
+        const caller = await createCallerForUser(regularUser.id);
+        jest.useFakeTimers({ doNotFake: ['nextTick', 'setImmediate', 'queueMicrotask'] });
+        try {
+          const pending = caller.cliSessionsV2.getSessionMessagesPage({
+            session_id: sessionId,
+            limit: 50,
+            waitForContentMs: 8000,
+          });
+          await initialReadStarted.promise;
+          await new Promise(resolve => setImmediate(resolve));
+          await jest.advanceTimersByTimeAsync(SESSION_MESSAGES_WAIT_POLL_MS);
+          const result = await pending;
+          expect(result.history).toEqual(persistedHistory);
+          expect(fetchSessionMessagesPage).toHaveBeenCalledTimes(2);
+        } finally {
+          jest.useRealTimers();
+        }
+      });
+
+      it('stops waiting after the requested window when no content appears', async () => {
+        const initialReadStarted = Promise.withResolvers<void>();
+        fetchSessionMessagesPage.mockImplementation(async () => {
+          initialReadStarted.resolve();
+          return { kiloSessionId: sessionId, history: null };
+        });
+        const caller = await createCallerForUser(regularUser.id);
+        jest.useFakeTimers({ doNotFake: ['nextTick', 'setImmediate', 'queueMicrotask'] });
+        try {
+          const pending = caller.cliSessionsV2.getSessionMessagesPage({
+            session_id: sessionId,
+            limit: 50,
+            waitForContentMs: 1000,
+          });
+          await initialReadStarted.promise;
+          await new Promise(resolve => setImmediate(resolve));
+          await jest.advanceTimersByTimeAsync(1000);
+          const result = await pending;
+          expect(result.history).toBeNull();
+          expect(fetchSessionMessagesPage).toHaveBeenCalledTimes(
+            1 + 1000 / SESSION_MESSAGES_WAIT_POLL_MS
+          );
+        } finally {
+          jest.useRealTimers();
+        }
+      });
+
+      it('bounds the wait by a tighter mobile caller read budget', async () => {
+        const initialReadStarted = Promise.withResolvers<void>();
+        fetchSessionMessagesPage.mockImplementation(async () => {
+          initialReadStarted.resolve();
+          return { kiloSessionId: sessionId, history: null };
+        });
+        const caller = await createCallerForUser(regularUser.id, {
+          controlPlaneStartedAt: performance.now() - 3_000,
+        });
+        jest.useFakeTimers({
+          doNotFake: ['nextTick', 'setImmediate', 'queueMicrotask', 'performance'],
+        });
+        try {
+          const pending = caller.cliSessionsV2.getSessionMessagesPage({
+            session_id: sessionId,
+            limit: 50,
+            waitForContentMs: 8000,
+          });
+          await initialReadStarted.promise;
+          await new Promise(resolve => setImmediate(resolve));
+          await jest.advanceTimersByTimeAsync(8000);
+          const result = await pending;
+          expect(result.history).toBeNull();
+          expect(fetchSessionMessagesPage.mock.calls.length).toBeGreaterThan(1);
+          expect(fetchSessionMessagesPage.mock.calls.length).toBeLessThan(25);
+        } finally {
+          jest.useRealTimers();
+        }
+      });
+
+      it('stops waiting immediately when the caller aborts', async () => {
+        const initialReadStarted = Promise.withResolvers<void>();
+        fetchSessionMessagesPage.mockImplementationOnce(async () => {
+          initialReadStarted.resolve();
+          return { kiloSessionId: sessionId, history: null };
+        });
+        const controller = new AbortController();
+        const reason = new Error('snapshot cancelled');
+        const caller = await createCallerForUser(regularUser.id, { signal: controller.signal });
+        jest.useFakeTimers({ doNotFake: ['nextTick', 'setImmediate', 'queueMicrotask'] });
+        try {
+          const pending = caller.cliSessionsV2
+            .getSessionMessagesPage({
+              session_id: sessionId,
+              limit: 50,
+              waitForContentMs: 8000,
+            })
+            .catch(error => error);
+          await initialReadStarted.promise;
+          await new Promise(resolve => setImmediate(resolve));
+          controller.abort(reason);
+          const rejection = await pending;
+          expect(rejection).toBeInstanceOf(TRPCError);
+          expect(rejection).toMatchObject({
+            code: 'CLIENT_CLOSED_REQUEST',
+            cause: reason,
+          });
+          await jest.advanceTimersByTimeAsync(8000);
+          expect(fetchSessionMessagesPage).toHaveBeenCalledTimes(1);
+        } finally {
+          jest.useRealTimers();
+        }
+      });
+
+      it('rejects a wait outside the shared maximum', async () => {
+        const caller = await createCallerForUser(regularUser.id);
+        await expect(
+          caller.cliSessionsV2.getSessionMessagesPage({
+            session_id: sessionId,
+            limit: 50,
+            waitForContentMs: 8001,
+          })
+        ).rejects.toMatchObject({ code: 'BAD_REQUEST' });
+        expect(fetchSessionMessagesPage).not.toHaveBeenCalled();
+      });
     });
 
     it('maps two exhausted connects to the retryable SERVICE_UNAVAILABLE', async () => {
@@ -2000,6 +2217,40 @@ describe('cli-sessions-v2-router', () => {
         expect(mockGetSession).not.toHaveBeenCalled();
         expect(mockGetPreparationAttempts).not.toHaveBeenCalled();
         expect(result).toMatchObject({ watermarkEventId: null, preparationAttempts: [] });
+      });
+
+      it('stops a content wait as soon as a non-null watermark appears', async () => {
+        mockGetSession
+          .mockResolvedValueOnce({ latestEventId: null })
+          .mockResolvedValue({ latestEventId: 7 });
+        const initialReadStarted = Promise.withResolvers<void>();
+        fetchSessionMessagesPage.mockImplementation(async () => {
+          initialReadStarted.resolve();
+          return {
+            kiloSessionId: watermarkSessionId,
+            history: { messages: [], nextCursor: null, omittedItemCount: 0 },
+          };
+        });
+        const caller = await createCallerForUser(regularUser.id);
+        jest.useFakeTimers({ doNotFake: ['nextTick', 'setImmediate', 'queueMicrotask'] });
+        try {
+          const pending = caller.cliSessionsV2.getSessionMessagesPage({
+            session_id: watermarkSessionId,
+            limit: 50,
+            waitForContentMs: 8000,
+          });
+          await initialReadStarted.promise;
+          await new Promise(resolve => setImmediate(resolve));
+          await jest.advanceTimersByTimeAsync(SESSION_MESSAGES_WAIT_POLL_MS);
+          const result = await pending;
+          expect(result).toMatchObject({
+            history: { messages: [], nextCursor: null, omittedItemCount: 0 },
+            watermarkEventId: 7,
+          });
+          expect(fetchSessionMessagesPage).toHaveBeenCalledTimes(2);
+        } finally {
+          jest.useRealTimers();
+        }
       });
 
       it('starts fetchSessionMessagesPage while getSession is still unresolved (concurrency proof)', async () => {

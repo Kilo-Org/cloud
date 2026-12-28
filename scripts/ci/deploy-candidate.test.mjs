@@ -397,7 +397,10 @@ function adapter(rows, respond, options = {}) {
       assert.equal(searchParams.get('event'), 'push');
       if (!searchParams.has('head_sha')) {
         assert.equal(searchParams.get('page'), '1');
-        return fakeResponse({ total_count: options.total ?? rows.length, workflow_runs: structuredClone(rows) });
+        return fakeResponse({
+          total_count: options.total ?? rows.length,
+          workflow_runs: structuredClone(rows),
+        });
       }
     }
     return fakeResponse(structuredClone(await respond(pathname, searchParams)));
@@ -579,16 +582,27 @@ test('request cap and total deadline stop unbounded evidence collection', async 
 
 test('missing identity on an otherwise matching red is indeterminate in both windows', async () => {
   const green = run(C, 'success');
-  for (const field of ['workflow_id', 'event', 'path', 'head_branch', 'repository', 'head_repository']) {
+  for (const field of [
+    'workflow_id',
+    'event',
+    'path',
+    'head_branch',
+    'repository',
+    'head_repository',
+  ]) {
     const red = run(D, 'failure');
     delete red[field];
     assert.equal(admit(C, [red, green]).kind, 'error');
     for (const truncated of [true, false]) {
-      const api = adapter(truncated ? [green] : [red, green], (path, params) => {
-        if (path.endsWith('/jobs')) return { total_count: 2, jobs: green.jobs };
-        const matches = [red, green].filter(row => row.head_sha === params.get('head_sha'));
-        return { total_count: matches.length, workflow_runs: matches };
-      }, truncated ? { total: 40_000 } : {});
+      const api = adapter(
+        truncated ? [green] : [red, green],
+        (path, params) => {
+          if (path.endsWith('/jobs')) return { total_count: 2, jobs: green.jobs };
+          const matches = [red, green].filter(row => row.head_sha === params.get('head_sha'));
+          return { total_count: matches.length, workflow_runs: matches };
+        },
+        truncated ? { total: 40_000 } : {}
+      );
       await assert.rejects(api.collect({ sha: C }), /incomplete-run-identity/);
     }
   }
@@ -601,7 +615,9 @@ test('runner assignment and active jobs count as execution, synthetic start time
     ['completed', 'cancelled', 1, null, 'held'],
     ['in_progress', null, 0, null, 'held'],
   ]) {
-    const row = run(D, 'cancelled', { jobs: [{ name: 'test', runner_id, started_at, status, conclusion, steps: [] }] });
+    const row = run(D, 'cancelled', {
+      jobs: [{ name: 'test', runner_id, started_at, status, conclusion, steps: [] }],
+    });
     assert.equal(admit(C, [row, run(C, 'success')]).kind, expected);
   }
 });
@@ -610,22 +626,29 @@ test('window refresh catches red, membership and attempt changes while jobs load
   for (const change of ['red', 'membership', 'retry', 'conclusion']) {
     for (const truncated of [true, false]) {
       for (const sha of [null, C]) {
-        const newer = change === 'conclusion' ? run(D, 'skipped') : run(D, null, { status: 'queued' });
+        const newer =
+          change === 'conclusion' ? run(D, 'skipped') : run(D, null, { status: 'queued' });
         const green = run(C, 'success');
         const rows = [newer, green];
-        const api = adapter(rows, (path, params) => {
-          if (path.endsWith('/jobs')) {
-            if (change === 'membership') rows.push(run(D, 'failure'));
-            else if (change === 'retry') newer.run_attempt = 2;
-            else Object.assign(newer, { status: 'completed', conclusion: 'failure' });
-            return { total_count: 2, jobs: green.jobs };
-          }
-          if (path.endsWith('/attempts/1')) return run(D, 'failure', { id: newer.id });
-          const matches = rows.filter(row => row.head_sha === params.get('head_sha'));
-          return { total_count: matches.length, workflow_runs: matches };
-        }, truncated ? { total: 40_000 } : {});
+        const api = adapter(
+          rows,
+          (path, params) => {
+            if (path.endsWith('/jobs')) {
+              if (change === 'membership') rows.push(run(D, 'failure'));
+              else if (change === 'retry') newer.run_attempt = 2;
+              else Object.assign(newer, { status: 'completed', conclusion: 'failure' });
+              return { total_count: 2, jobs: green.jobs };
+            }
+            if (path.endsWith('/attempts/1')) return run(D, 'failure', { id: newer.id });
+            const matches = rows.filter(row => row.head_sha === params.get('head_sha'));
+            return { total_count: matches.length, workflow_runs: matches };
+          },
+          truncated ? { total: 40_000 } : {}
+        );
         const collected = await api.collect({ sha });
-        const decision = sha ? admit(C, [], { evidence: collected }) : decideLatestAdmitted({ mode: 'enforce', evidence: collected });
+        const decision = sha
+          ? admit(C, [], { evidence: collected })
+          : decideLatestAdmitted({ mode: 'enforce', evidence: collected });
         assert.equal(decision.kind, 'held', `${change}/${truncated}/${sha}`);
       }
     }
@@ -636,14 +659,22 @@ test('inconsistent prefix and exact row restart the window; persistent drift nev
   const green = run(D, 'success');
   for (const persistent of [false, true]) {
     let count = 0;
-    const api = adapter([green], (path, params) => {
-      if (path.endsWith('/jobs')) return { total_count: 2, jobs: green.jobs };
-      if (params.get('head_sha') !== D) return { total_count: 0, workflow_runs: [] };
-      count++;
-      return { total_count: 1, workflow_runs: [persistent || count === 1 ? { ...green, id: 9999 } : green] };
-    }, { total: 40_000 });
+    const api = adapter(
+      [green],
+      (path, params) => {
+        if (path.endsWith('/jobs')) return { total_count: 2, jobs: green.jobs };
+        if (params.get('head_sha') !== D) return { total_count: 0, workflow_runs: [] };
+        count++;
+        return {
+          total_count: 1,
+          workflow_runs: [persistent || count === 1 ? { ...green, id: 9999 } : green],
+        };
+      },
+      { total: 40_000 }
+    );
     if (persistent) await assert.rejects(api.collect(), /run-window-changed/);
-    else assert.equal(decideLatestAdmitted({ mode: 'enforce', evidence: await api.collect() }).sha, D);
+    else
+      assert.equal(decideLatestAdmitted({ mode: 'enforce', evidence: await api.collect() }).sha, D);
     assert.ok(count > 1);
   }
 });
@@ -652,8 +683,14 @@ test('exact and baseline windows cannot be replayed; a second green ID is ambigu
   const green = run(D, 'success');
   const api = adapter([green], () => ({ total_count: 2, jobs: green.jobs }));
   const collected = await api.collect({ sha: D, baselineSha: C });
-  assert.equal(admit(D, [], { evidence: collected, baselineSha: B }).reason, 'wrong-evidence-window');
-  assert.equal(decideLatestAdmitted({ mode: 'enforce', evidence: collected, baselineSha: C }).reason, 'wrong-evidence-window');
+  assert.equal(
+    admit(D, [], { evidence: collected, baselineSha: B }).reason,
+    'wrong-evidence-window'
+  );
+  assert.equal(
+    decideLatestAdmitted({ mode: 'enforce', evidence: collected, baselineSha: C }).reason,
+    'wrong-evidence-window'
+  );
   assert.equal(admit(D, [green, run(D, 'success')]).reason, 'multiple-green-runs-for-one-sha');
 });
 
@@ -670,7 +707,11 @@ test('an unmarked attempt-two success cannot clear a newer failure', async () =>
 
 test('large rerun uses bounded concurrent thirty-job pages, including its last verdict', async () => {
   const green = run(D, 'success', { run_attempt: 2 });
-  const jobs = Array.from({ length: 225 }, (_, i) => ({ ...green.jobs[0], id: i + 3, name: `other-${i}` }));
+  const jobs = Array.from({ length: 225 }, (_, i) => ({
+    ...green.jobs[0],
+    id: i + 3,
+    name: `other-${i}`,
+  }));
   jobs[0] = green.jobs[0];
   jobs[224] = green.jobs[1];
   let active = 0;
@@ -695,13 +736,20 @@ test('forty newer queued commits fit the budget with bounded concurrent exact qu
   rows.push(green);
   let active = 0;
   let peak = 0;
-  const api = adapter(rows, async (path, params) => {
-    if (path.endsWith('/jobs')) return { total_count: 2, jobs: green.jobs };
-    peak = Math.max(peak, ++active);
-    await Promise.resolve();
-    active--;
-    return { total_count: 1, workflow_runs: rows.filter(row => row.head_sha === params.get('head_sha')) };
-  }, { total: 40_000 });
+  const api = adapter(
+    rows,
+    async (path, params) => {
+      if (path.endsWith('/jobs')) return { total_count: 2, jobs: green.jobs };
+      peak = Math.max(peak, ++active);
+      await Promise.resolve();
+      active--;
+      return {
+        total_count: 1,
+        workflow_runs: rows.filter(row => row.head_sha === params.get('head_sha')),
+      };
+    },
+    { total: 40_000 }
+  );
   const collected = await api.collect({ firstParentChain: chain, sha: C });
   assert.equal(admit(C, [], { evidence: collected }).kind, 'admitted');
   assert.ok(peak >= 2 && peak <= 4);
@@ -711,7 +759,10 @@ test('forty newer queued commits fit the budget with bounded concurrent exact qu
 test('baseline bounds job reads even if older positions have completed successes', async () => {
   const api = adapter([run(D, 'skipped'), run(C, 'success')], () => assert.fail('past baseline'));
   const collected = await api.collect({ baselineSha: D });
-  assert.equal(decideLatestAdmitted({ mode: 'enforce', evidence: collected, baselineSha: D }).kind, 'held');
+  assert.equal(
+    decideLatestAdmitted({ mode: 'enforce', evidence: collected, baselineSha: D }).kind,
+    'held'
+  );
 });
 
 test('a stale checkout sees a newer main red and fails closed on a moving live tip', () => {
@@ -765,9 +816,15 @@ test('a stale checkout sees a newer main red and fails closed on a moving live t
         assert.equal(result.stdout, expected === 0 ? `${pinned}\n` : '');
       }
     }
-    for (const [scenario, expected] of [['move', 0], ['limit', 1], ['detached', 2]]) {
+    for (const [scenario, expected] of [
+      ['move', 0],
+      ['limit', 1],
+      ['detached', 2],
+    ]) {
       if (scenario === 'detached') git('commit', '-qm', 'off main', '--allow-empty');
-      writeFileSync(join(cwd, 'api.mjs'), `
+      writeFileSync(
+        join(cwd, 'api.mjs'),
+        `
         let checks = 0;
         globalThis.fetch = async url => {
           const body = url.endsWith('ci.yml') ? ${JSON.stringify(WORKFLOW)}
@@ -777,8 +834,13 @@ test('a stale checkout sees a newer main red and fails closed on a moving live t
           if (checks === 1) process.stderr.write('moved\\n');
           if (checks === 2) process.stderr.write('refreshed\\n');
           return {status: 200, json: async () => body};
-        };`);
-      const result = spawnSync(process.execPath, ['--import', './api.mjs', script, 'latest'], { cwd, env, encoding: 'utf8' });
+        };`
+      );
+      const result = spawnSync(process.execPath, ['--import', './api.mjs', script, 'latest'], {
+        cwd,
+        env,
+        encoding: 'utf8',
+      });
       assert.equal(result.status, expected, result.stderr);
       if (scenario === 'move') assert.match(result.stderr, /refreshed/);
       if (scenario === 'limit') assert.match(result.stderr, /held: github-api-request-limit/);

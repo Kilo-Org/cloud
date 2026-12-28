@@ -347,7 +347,8 @@ async function completeList(get, url, key) {
     for (const payload of batch) {
       const items = pageRows(payload, key);
       if (payload.total_count !== total) throw new Error('github-api-total-count-changed');
-      if (items.length !== Math.min(size, total - rows.length)) throw new Error('github-api-list-incomplete');
+      if (items.length !== Math.min(size, total - rows.length))
+        throw new Error('github-api-list-incomplete');
       rows.push(...items);
     }
   }
@@ -396,10 +397,20 @@ class WindowChanged extends Error {}
 class RequestLimit extends Error {}
 
 function checkRows(before, after, complete) {
-  if ((complete && before.length !== after.length) || before.some(row => !after.some(other =>
-    other.id === row.id && other.run_attempt === row.run_attempt &&
-    other.status === row.status && other.conclusion === row.conclusion
-  ))) throw new WindowChanged('github-api-run-window-changed');
+  if (
+    (complete && before.length !== after.length) ||
+    before.some(
+      row =>
+        !after.some(
+          other =>
+            other.id === row.id &&
+            other.run_attempt === row.run_attempt &&
+            other.status === row.status &&
+            other.conclusion === row.conclusion
+        )
+    )
+  )
+    throw new WindowChanged('github-api-run-window-changed');
 }
 
 async function readWindow(get, workflow, chain, sha, baselineSha) {
@@ -408,7 +419,10 @@ async function readWindow(get, workflow, chain, sha, baselineSha) {
   const readPrefix = async () => {
     const page = await get(`${url}per_page=100&page=1`);
     const rows = pageRows(page, 'workflow_runs');
-    return { groups: groupRuns(workflow, positions, rows), truncated: rows.length < page.total_count };
+    return {
+      groups: groupRuns(workflow, positions, rows),
+      truncated: rows.length < page.total_count,
+    };
   };
   const { groups, truncated } = await readPrefix();
   const exact = async head => {
@@ -418,7 +432,10 @@ async function readWindow(get, workflow, chain, sha, baselineSha) {
     return bySha.get(head) ?? [];
   };
   const runs = [];
-  const stop = Math.min(positions.get(sha) ?? chain.length - 1, positions.get(baselineSha) ?? chain.length - 1);
+  const stop = Math.min(
+    positions.get(sha) ?? chain.length - 1,
+    positions.get(baselineSha) ?? chain.length - 1
+  );
   const window = new Map();
   let decision;
   for (let i = 0; i <= stop && !decision;) {
@@ -450,7 +467,8 @@ async function readWindow(get, workflow, chain, sha, baselineSha) {
       for (let i = 0; i < window.size; i += CONCURRENCY) {
         const heads = chain.slice(i, Math.min(i + CONCURRENCY, window.size));
         const batch = await Promise.all(heads.map(exact));
-        for (const [index, head] of heads.entries()) checkRows(window.get(head), batch[index], true);
+        for (const [index, head] of heads.entries())
+          checkRows(window.get(head), batch[index], true);
       }
     } else {
       const closing = await readPrefix();
@@ -497,7 +515,14 @@ export async function collectEvidence({
         if (tip.object.sha !== chain[0]) throw new WindowChanged('main-tip-changed');
       }
       remaining(deadline);
-      return { workflow, firstParentChain: chain, runs, runsComplete: true, forSha: sha, forBaseline: baselineSha };
+      return {
+        workflow,
+        firstParentChain: chain,
+        runs,
+        runsComplete: true,
+        forSha: sha,
+        forBaseline: baselineSha,
+      };
     } catch (caught) {
       if (attempt >= MAX_WINDOWS || !(caught instanceof WindowChanged)) throw caught;
     }

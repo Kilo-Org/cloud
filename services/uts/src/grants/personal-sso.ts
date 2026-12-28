@@ -146,6 +146,7 @@ export async function observePersonalDomainSso(
     const lookup = Promise.resolve()
       .then(() =>
         ssoAuthorityForDomain(ports.sso, mailboxDomain(input.primaryEmail), {
+          allowCachedDomainMiss: true,
           signal: controller.signal,
           timeoutMs,
         })

@@ -3690,7 +3690,8 @@
       "ownerAuthority": "조직 소유자만 소유자를 관리할 수 있습니다.",
       "ownRoleChange": "자신의 역할은 변경할 수 없습니다.",
       "inviteExpired": "이 초대는 만료되었습니다.",
-      "inviteAccepted": "이 초대는 이미 수락되었습니다."
+      "inviteAccepted": "이 초대는 이미 수락되었습니다.",
+      "childTeamsSummary": "하위 팀: {{teams}}"
     },
     "settingsOnWeb": {
       "title": "웹에서 조직 설정",
@@ -3792,6 +3793,14 @@
       "processingNeedsReview": "처리 검토 필요",
       "retryHint": "Kilo Pass 상태를 다시 불러옵니다.",
       "paidSeat_one": "유료 라이선스 {{displayCount}}개"
+    },
+    "memberChildOrgs": {
+      "description": "이 상위 멤버를 하위 팀에 할당합니다.",
+      "emptyDescription": "이 조직에는 아직 하위 팀이 없습니다.",
+      "emptyTitle": "하위 팀 없음",
+      "permissionDenied": "조직의 소유자, 관리자 또는 결제 관리자만 하위 팀을 관리할 수 있습니다.",
+      "roleInChildTeam": "하위 팀의 {{role}}",
+      "title": "하위 팀"
     }
   },
   "feedback": {

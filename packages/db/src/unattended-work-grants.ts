@@ -120,25 +120,19 @@ export async function fenceInstallationWorkGrants(
     affectedIds.map(id => sql`${id}`),
     sql`, `
   );
+  const grantFenceFilter = sql`jsonb_typeof(${agent_configs.runtime_state} -> ${active}) = 'object'
+      AND jsonb_typeof(${agent_configs.runtime_state} -> ${integrations}) = 'object'
+      AND EXISTS (
+      SELECT FROM jsonb_each_text(${agent_configs.runtime_state} -> ${active}) AS grants(root, grant_id)
+      WHERE ${agent_configs.runtime_state} -> ${integrations} ->> grants.root IN (${ids})
+    )`;
+  const fenceFilter = ownerFilter
+    ? sql`(${ownerFilter}) AND ${grantFenceFilter}`
+    : grantFenceFilter;
   const rows = await tx
     .select({ id: agent_configs.id, state: agent_configs.runtime_state })
     .from(agent_configs)
-    .where(
-      ownerFilter
-        ? sql`(${ownerFilter})
-      AND jsonb_typeof(${agent_configs.runtime_state} -> ${active}) = 'object'
-      AND jsonb_typeof(${agent_configs.runtime_state} -> ${integrations}) = 'object'
-      AND EXISTS (
-      SELECT FROM jsonb_each_text(${agent_configs.runtime_state} -> ${active}) AS grants(root, grant_id)
-      WHERE ${agent_configs.runtime_state} -> ${integrations} ->> grants.root IN (${ids})
-    )`
-        : sql`jsonb_typeof(${agent_configs.runtime_state} -> ${active}) = 'object'
-      AND jsonb_typeof(${agent_configs.runtime_state} -> ${integrations}) = 'object'
-      AND EXISTS (
-      SELECT FROM jsonb_each_text(${agent_configs.runtime_state} -> ${active}) AS grants(root, grant_id)
-      WHERE ${agent_configs.runtime_state} -> ${integrations} ->> grants.root IN (${ids})
-    )`
-    )
+    .where(fenceFilter)
     .orderBy(agent_configs.id)
     .for('update');
 

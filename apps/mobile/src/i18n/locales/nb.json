@@ -3750,7 +3750,8 @@
       "ownerAuthority": "Bare en organisasjonseier kan administrere eiere.",
       "ownRoleChange": "Du kan ikke endre din egen rolle.",
       "inviteExpired": "Denne invitasjonen er utløpt.",
-      "inviteAccepted": "Denne invitasjonen er allerede akseptert."
+      "inviteAccepted": "Denne invitasjonen er allerede akseptert.",
+      "childTeamsSummary": "Underteam: {{teams}}"
     },
     "settingsOnWeb": {
       "title": "Organisasjonsinnstillinger på nettet",
@@ -3865,6 +3866,14 @@
       "processingBlocked": "Behandling blokkert",
       "processingNeedsReview": "Behandlingen må kontrolleres",
       "retryHint": "Prøver å laste inn status for Kilo Pass på nytt."
+    },
+    "memberChildOrgs": {
+      "description": "Tildel dette overordnede medlemmet til underteam.",
+      "emptyDescription": "Denne organisasjonen har ingen underteam ennå.",
+      "emptyTitle": "Ingen underteam",
+      "permissionDenied": "Bare en eier, administrator eller faktureringsansvarlig i en organisasjon kan administrere underteam.",
+      "roleInChildTeam": "{{role}} i underteam",
+      "title": "Underteam"
     }
   },
   "authErrors": {

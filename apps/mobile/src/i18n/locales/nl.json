@@ -3754,7 +3754,8 @@
       "ownerAuthority": "Alleen een organisatie-eigenaar kan eigenaren beheren.",
       "ownRoleChange": "Je kunt je eigen rol niet wijzigen.",
       "inviteExpired": "Deze uitnodiging is verlopen.",
-      "inviteAccepted": "Deze uitnodiging is al geaccepteerd."
+      "inviteAccepted": "Deze uitnodiging is al geaccepteerd.",
+      "childTeamsSummary": "Subteams: {{teams}}"
     },
     "settingsOnWeb": {
       "title": "Organisatie-instellingen op het web",
@@ -3857,6 +3858,14 @@
       "processingBlocked": "Verwerking geblokkeerd",
       "processingNeedsReview": "Verwerking moet worden beoordeeld",
       "retryHint": "Probeert de Kilo Pass-status opnieuw te laden."
+    },
+    "memberChildOrgs": {
+      "description": "Wijs dit bovenliggende lid toe aan subteams.",
+      "emptyDescription": "Deze organisatie heeft nog geen subteams.",
+      "emptyTitle": "Geen subteams",
+      "permissionDenied": "Alleen een eigenaar, beheerder of factuurbeheerder van een organisatie kan subteams beheren.",
+      "roleInChildTeam": "{{role}} in subteam",
+      "title": "Subteams"
     }
   },
   "feedback": {

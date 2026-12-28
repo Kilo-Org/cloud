@@ -82,6 +82,7 @@ import {
   type AnyPgColumn,
 } from 'drizzle-orm/pg-core';
 import { isNotNull, isNull, sql, type SQL } from 'drizzle-orm';
+import { matchesUsageIdTimeSql } from './manual-request-label-time';
 import * as z from 'zod';
 import type {
   RuntimeHarness,
@@ -3573,13 +3574,6 @@ export const MANUAL_REQUEST_LABEL_STATUS_CODES = { claimed: 1, labelled: 2, fail
 
 const requestClaim = customType<{ data: Buffer }>({ dataType: () => 'bytea' });
 
-// PostgreSQL 15 has no uuid_extract_timestamp. The first 48 bits hold Unix milliseconds.
-// Each id must route to exactly one month, even if a writer supplies the wrong timestamp.
-function matchesUsageIdTime(id: AnyPgColumn, createdAt: AnyPgColumn) {
-  return sql`substr(${id}::text, 15, 1) = '7'
-    AND ${createdAt} = to_timestamp(('x' || replace(left(${id}::text, 13), '-', ''))::bit(48)::bigint / 1000.0)`;
-}
-
 const LABELLED_STATUS = sql.raw(String(MANUAL_REQUEST_LABEL_STATUS_CODES.labelled));
 
 function codeList(codes: Record<string, number>) {
@@ -3620,7 +3614,7 @@ export const manual_request_labels = pgTable(
     index('IDX_manual_request_labels_user_numeric_id').on(table.user_numeric_id),
     check(
       'manual_request_labels_time_check',
-      matchesUsageIdTime(table.first_usage_id, table.created_at)
+      matchesUsageIdTimeSql(table.first_usage_id, table.created_at)
     ),
     check('manual_request_labels_claim_check', sql`octet_length(${table.request_claim}) = 32`),
     check(
@@ -3655,7 +3649,7 @@ export const manual_request_label_attempts = pgTable(
     index('IDX_manual_request_label_attempts_user_numeric_id').on(table.user_numeric_id),
     check(
       'manual_request_label_attempts_time_check',
-      matchesUsageIdTime(table.usage_id, table.created_at)
+      matchesUsageIdTimeSql(table.usage_id, table.created_at)
     ),
     check(
       'manual_request_label_attempts_claim_check',

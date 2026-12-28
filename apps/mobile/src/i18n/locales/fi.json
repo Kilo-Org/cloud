@@ -3750,7 +3750,8 @@
       "ownerAuthority": "Vain organisaation omistaja voi hallita omistajia.",
       "ownRoleChange": "Et voi vaihtaa omaa rooliasi.",
       "inviteExpired": "Tämä kutsu on vanhentunut.",
-      "inviteAccepted": "Tämä kutsu on jo hyväksytty."
+      "inviteAccepted": "Tämä kutsu on jo hyväksytty.",
+      "childTeamsSummary": "Alatiimit: {{teams}}"
     },
     "settingsOnWeb": {
       "title": "Organisaation asetukset verkossa",
@@ -3865,6 +3866,14 @@
       "processingBlocked": "Käsittely estetty",
       "processingNeedsReview": "Käsittely vaatii tarkistusta",
       "retryHint": "Yrittää ladata Kilo Passin tilan uudelleen."
+    },
+    "memberChildOrgs": {
+      "description": "Määritä tämä ylätason jäsen alatiimeihin.",
+      "emptyDescription": "Tällä organisaatiolla ei ole vielä alatiimejä.",
+      "emptyTitle": "Ei alatiimejä",
+      "permissionDenied": "Vain organisaation omistaja, ylläpitäjä tai laskutusvastaava voi hallita alatiimejä.",
+      "roleInChildTeam": "{{role}} alatiimissä",
+      "title": "Alatiimit"
     }
   },
   "authErrors": {

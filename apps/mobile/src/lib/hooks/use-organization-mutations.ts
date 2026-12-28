@@ -105,7 +105,8 @@ type UseOrganizationMutationsOptions = {
    * a refused role change on the row and owns a refused removal through the
    * members screen's keyed store, so both member mutations stay silent for
    * that caller — hence per-hook-call rather than a blanket change to the
-   * mutations themselves.
+   * mutations themselves. member-child-orgs-sheet uses the shared mutation
+   * toast for its save.
    */
   silenceMemberToast?: boolean;
 };
@@ -354,6 +355,20 @@ export function useOrganizationMutations(
         },
         { silent: true }
       ),
+      scope: { id: `organization:${organizationId}` },
+    }),
+
+    setChildMemberships: useMutation({
+      // eslint-disable-next-line typescript-eslint/promise-function-async -- conflicting require-await rule
+      mutationFn: (input: { memberId: string; childOrganizationIds: string[] }) =>
+        trpcClient.organizations.members.setChildMemberships.mutate({
+          organizationId,
+          ...input,
+        }),
+      onError: (error: unknown) => {
+        onMutationError(error, canManageBilling, billingAction);
+      },
+      onSettled: invalidateAll,
       scope: { id: `organization:${organizationId}` },
     }),
   };

@@ -429,7 +429,7 @@ function embedRuntimeInputs() {
 }
 
 /**
- * The files listed in the Vectorize index gate's `inputs=(...)` diff.
+ * The files watched by the index decision and final write.
  */
 function indexGateInputs(workflow) {
   const step = findStep(
@@ -437,9 +437,7 @@ function indexGateInputs(workflow) {
     candidate => candidate.id === 'index_gate',
     `${stsIndexJobName} index gate`
   );
-  const match = /(?:^|\s)inputs=\(([^)]*)\)/.exec(step.run ?? '');
-  assert.ok(match, `${stsIndexJobName}: index gate declares its watched inputs`);
-  return match[1].trim().split(/\s+/);
+  return step.env.INDEX_INPUTS.split(/\s+/);
 }
 
 /**
@@ -833,7 +831,7 @@ function validate(workflow) {
     'merge skill regeneration is gated on catalog-relevant changes'
   );
   assert.ok(
-    merge.steps.every(step => step.run !== embedCommand),
+    merge.steps.every(step => !step.run?.includes(embedCommand)),
     'the merge job verifies the catalog; only the index jobs upsert it'
   );
   assert.equal(
@@ -876,7 +874,7 @@ function validate(workflow) {
   );
   const upsert = findStep(
     indexJob,
-    step => step.run === embedCommand,
+    step => step.run?.includes(embedCommand),
     `${stsIndexJobName} upserts Vectorize`
   );
   const indexGate = findStep(
@@ -889,18 +887,9 @@ function validate(workflow) {
     indexJob.steps.indexOf(indexGate) < indexJob.steps.indexOf(upsert),
     `${stsIndexJobName}: index gate runs before the Vectorize upsert`
   );
-  for (const input of [
-    'services/kilo-mcp/catalog.json',
-    'services/kilo-mcp/scripts/embed-catalog.ts',
-    'services/kilo-mcp/src/embedding.ts',
-  ]) {
-    assert.ok(
-      (indexGate.run ?? '').includes(`inputs=(${input} `) ||
-        (indexGate.run ?? '').includes(`${input})`) ||
-        (indexGate.run ?? '').includes(` ${input}`),
-      `${stsIndexJobName}: index gate diffs ${input}`
-    );
-  }
+  assert.deepEqual(indexGateInputs(workflow), ['services/kilo-mcp/catalog.json','services/kilo-mcp/scripts/embed-catalog.ts','services/kilo-mcp/src/embedding.ts']);
+  assert.equal(upsert.env.INDEX_INPUTS,indexGate.env.INDEX_INPUTS);
+  assert.equal(upsert.env.CI_DEPLOY_GATE,'${{ vars.CI_DEPLOY_GATE }}');
   assert.match(
     indexGate.run ?? '',
     /git diff --name-only "\$base" HEAD -- "\$\{inputs\[@\]\}"/,
@@ -1334,7 +1323,7 @@ for (const [name, defect] of [
   ],
   [
     'STS index upsert removed',
-    workflow => dropStep(workflow, stsIndexJobName, step => step.run === embedCommand),
+    workflow => dropStep(workflow, stsIndexJobName, step => step.run?.includes(embedCommand)),
   ],
   [
     'index upsert ahead of the merge job',
@@ -1345,7 +1334,7 @@ for (const [name, defect] of [
   [
     'STS index reading the stored token',
     workflow => {
-      const step = workflow.jobs[stsIndexJobName].steps.find(item => item.run === embedCommand);
+      const step = workflow.jobs[stsIndexJobName].steps.find(item => item.run?.includes(embedCommand));
       step.env.CLOUDFLARE_API_TOKEN = '${{ secrets.CLOUDFLARE_API_TOKEN }}';
     },
   ],
@@ -1644,7 +1633,7 @@ test('the first green unrelated push repairs a held catalog once, including a ne
     const z = commit('unrelated', 'fixed');
     const check = (step, history, mode = 'enforce', currentRun = true) => {
       const head = git('rev-parse', 'HEAD');
-      if (currentRun) history = [[head], ...history];
+      if (currentRun===true) history = [[head], ...history];
       const runs = history.map(([head_sha], id) => ({
         id,
         event: 'push',
@@ -1656,7 +1645,7 @@ test('the first green unrelated push repairs a held catalog once, including a ne
         total_count: attempts.length + (attempts.includes('truncated') ? 1 : 0),
         jobs: attempts.map((result, attempt) => {
           const outcome =
-            result === 'running'
+            ['running','abandoned'].includes(result)
               ? null
               : result === 'truncated'
                 ? 'skipped'
@@ -1667,13 +1656,15 @@ test('the first green unrelated push repairs a held catalog once, including a ne
           return {
             head_sha,
             name: 'catalog Vectorize index (main)',
+            status: result==='running'?'in_progress':'completed',
+            completed_at:result==='running'?null:at,
             conclusion: result === 'cleanup-failure' ? 'failure' : result,
             steps: [
               {
                 name: 'Upsert Vectorize index and prune removed procedures',
                 conclusion: outcome,
                 started_at: at,
-                completed_at: result === 'running' ? null : at,
+                completed_at: outcome===null ? null : at,
               },
             ],
           };
@@ -1707,7 +1698,8 @@ test('the first green unrelated push repairs a held catalog once, including a ne
             ...env,
             BASE_SHA: y,
             GITHUB_SHA: head,
-            GITHUB_RUN_ID: currentRun ? '0' : '9999',
+            INDEX_INPUTS:step.env.INDEX_INPUTS,
+            GITHUB_RUN_ID: typeof currentRun==='number'?String(currentRun):currentRun?'0':'9999',
             CI_DEPLOY_GATE: mode,
             RUNS: JSON.stringify({ workflow_runs: runs }),
             RECEIPTS: JSON.stringify(receipts),
@@ -1740,6 +1732,7 @@ test('the first green unrelated push repairs a held catalog once, including a ne
       [x, 'failure'],
       [x, 'cancelled'],
       [x, 'running'],
+      [x, 'abandoned'],
     ]) {
       const history = [writes, [base, 'success']];
       assert.equal(check(before, history), 'needs_upsert=true');
@@ -1771,7 +1764,43 @@ test('the first green unrelated push repairs a held catalog once, including a ne
       assert.equal(check(locked, [[x, 'success']]), 'needs_upsert=false', input);
       git('switch', '-q', 'main');
     }
+    const writer=jobs[stsIndexJobName].steps.find(step=>step.run?.includes(embedCommand));
+    const write = (sha,mode='enforce') => execFileSync('bash',['-c',`node(){ echo written >> "$GITHUB_OUTPUT"; }
+${writer.run}`],{
+      cwd:repo,env:{...env,GITHUB_SHA:sha,CI_DEPLOY_GATE:mode,INDEX_INPUTS:writer.env.INDEX_INPUTS},stdio:'pipe',
+    });
+    // B and C have identical input blobs but only C can supersede A's receipt.
+    const b=commit(inputs[2],'B');
+    const a=commit(inputs[2],'A');
+    const c=commit(inputs[2],'B');
+    git('switch','--detach','-q',b);
+    const between=Array.from({length:27},()=>[a,'skipped']);
+    const window=[[c],...between,[a,'success'],[b]];
+    assert.equal(check(locked,window,'enforce',29),'needs_upsert=false');
+    git('switch','-q','main');
+    assert.equal(check(locked,window,'enforce',0),'needs_upsert=true');
+    write(c);
+    assert.match(readFileSync(env.GITHUB_OUTPUT,'utf8'),/written/);
+    const d=commit(inputs[2],'A');
+    assert.equal(check(locked,[[d],[c,'success'],...between,[a,'success']],'enforce',0),'needs_upsert=true');
+    // The main ref moves between the locked decision and the actual write.
+    commit(inputs[2],'B');
+    git('switch','--detach','-q',d);
+    assert.throws(()=>write(d),/Command failed/);
+    assert.doesNotMatch(readFileSync(env.GITHUB_OUTPUT,'utf8'),/written/);
+    git('switch','-q','main');
+    for (const input of inputs) {
+      const previous=readFileSync(join(repo,input),'utf8');
+      writeFileSync(join(repo,input),'local drift');
+      assert.throws(()=>write(git('rev-parse','HEAD')),/Command failed/);
+      assert.doesNotMatch(readFileSync(env.GITHUB_OUTPUT,'utf8'),/written/);
+      writeFileSync(join(repo,input),previous);
+    }
     git('remote', 'remove', 'origin');
+    assert.throws(() => write(git('rev-parse','HEAD')),/Command failed/);
+    assert.doesNotMatch(readFileSync(env.GITHUB_OUTPUT,'utf8'),/written/);
+    write(d,'shadow');
+    assert.match(readFileSync(env.GITHUB_OUTPUT,'utf8'),/written/);
     assert.throws(() => check(locked, []), /Command failed/);
     assert.equal(readFileSync(env.GITHUB_OUTPUT, 'utf8'), '');
   } finally {

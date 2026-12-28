@@ -593,7 +593,7 @@ jobs:
       github.event_name == 'push' && github.ref == 'refs/heads/main' &&
       (vars.CI_DEPLOY_GATE == 'enforce' || vars.CI_DEPLOY_GATE == 'hold')
     runs-on: ${{ vars.RUNNER_DEFAULT_LABEL || 'blacksmith-2vcpu-ubuntu-2404' }}
-    timeout-minutes: 30
+    timeout-minutes: 40
     permissions:
       actions: read
       contents: read
@@ -615,16 +615,21 @@ jobs:
         name: Decide whether the Vectorize index needs an upsert
         id: index_gate
         env:
+          INDEX_INPUTS: &index-inputs services/kilo-mcp/catalog.json services/kilo-mcp/scripts/embed-catalog.ts services/kilo-mcp/src/embedding.ts
           CI_DEPLOY_GATE: ${{ vars.CI_DEPLOY_GATE }}
           GH_TOKEN: ${{ (vars.CI_DEPLOY_GATE == 'enforce' || vars.CI_DEPLOY_GATE == 'hold') && github.token || '' }}
           BASE_SHA: ${{ github.event.before }}
         run: |
           set -euo pipefail
-          inputs=(services/kilo-mcp/catalog.json services/kilo-mcp/scripts/embed-catalog.ts services/kilo-mcp/src/embedding.ts)
+          read -ra inputs <<< "$INDEX_INPUTS"
           emit() {
             # Every write, including a full rebuild, must still match main.
             if [[ "$2" == true && ( "$CI_DEPLOY_GATE" == enforce || "$CI_DEPLOY_GATE" == hold ) ]]; then
               git fetch --no-tags --filter=blob:none origin main || exit 1
+              tip=$(git rev-parse --verify FETCH_HEAD) || exit 1
+              if [[ "$tip" != "$GITHUB_SHA" ]]; then
+                set -- "Only the current main push can write the index." false
+              fi
               for input in "${inputs[@]}"; do
                 latest=$(git rev-parse --verify "FETCH_HEAD:$input") || exit 1
                 current=$(git rev-parse --verify "HEAD:$input") || exit 1
@@ -661,10 +666,11 @@ jobs:
                     [.[].jobs[]] as $jobs |
                     if length == 0 or any(.[]; .total_count != ($jobs | length)) then {}
                     else $jobs[] | select(.name == "catalog Vectorize index (main)") |
+                      (if .status == "completed" then .completed_at else null end) as $job_end |
                       .steps[]? |
                       select(.name == "Upsert Vectorize index and prune removed procedures" and
                         .conclusion != "skipped" and (.started_at != null or .conclusion != null)) |
-                      {sha: $sha, at: .completed_at, outcome: .conclusion}
+                      {sha: $sha, at: (.completed_at // $job_end), outcome: .conclusion}
                     end' || exit 1
               done <<< "$runs" | jq -sr '
                 if any(.[]; .at == null) then empty
@@ -738,7 +744,8 @@ jobs:
 
   # The index mints a scoped token over GitHub OIDC (policy ci-deploy-cloud-mcp-catalog: Vectorize
   # and Workers AI Read / Write); it reads no stored CLOUDFLARE_API_TOKEN. It runs after
-  # catalog-merge passed on the same commit, so the index never takes a stale catalog.
+  # catalog-merge passed on this push. Recovery indexes the committed Worker
+  # catalog even if an earlier push failed drift validation and this push skipped regeneration.
   catalog-index-sts:
     name: catalog Vectorize index (main)
     needs: [catalog-merge, catalog-index-admission]
@@ -933,8 +940,29 @@ jobs:
 
       - name: Upsert Vectorize index and prune removed procedures
         if: steps.index_gate.outputs.needs_upsert == 'true'
-        run: node services/kilo-mcp/scripts/embed-catalog.ts upsert
+        run: |
+          set -euo pipefail
+          if [[ "$CI_DEPLOY_GATE" == enforce || "$CI_DEPLOY_GATE" == hold ]]; then
+            git fetch --no-tags --filter=blob:none origin main
+            tip=$(git rev-parse --verify FETCH_HEAD)
+            if [[ "$tip" != "$GITHUB_SHA" ]]; then
+              echo '::error::Main moved during index preparation' >&2
+              exit 1
+            fi
+            read -ra inputs <<< "$INDEX_INPUTS"
+            for input in "${inputs[@]}"; do
+              latest=$(git rev-parse --verify "FETCH_HEAD:$input")
+              current=$(git hash-object --no-filters -- "$input")
+              if [[ "$latest" != "$current" ]]; then
+                echo "::error::Index input $input changed during preparation" >&2
+                exit 1
+              fi
+            done
+          fi
+          node services/kilo-mcp/scripts/embed-catalog.ts upsert
         env:
+          INDEX_INPUTS: *index-inputs
+          CI_DEPLOY_GATE: ${{ vars.CI_DEPLOY_GATE }}
           CLOUDFLARE_API_TOKEN: ${{ steps.sts.outputs.token }}
           CLOUDFLARE_ACCOUNT_ID: e115e769bcdd4c3d66af59d3332cb394
           VECTORIZE_INDEX_NAME: kilo-mcp-catalog

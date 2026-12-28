@@ -260,7 +260,6 @@ jobs:
       vars.ENV_SYNC_VERCEL_OIDC_POLICY_ID != '' &&
       (needs.decide-apps.outputs.app != 'false' || needs.decide-apps.outputs.ai_gateway != 'false')
     permissions:
-      actions: read
       contents: read
       id-token: write
     uses: ./.github/workflows/reconcile-env-vars.yml

@@ -98,7 +98,6 @@ jobs:
       github.event_name != 'pull_request' &&
       needs.detect-manifest.outputs.has_manifest == 'true'
     permissions:
-      actions: read
       contents: read
       id-token: write
     uses: ./.github/workflows/reconcile-env-vars.yml
@@ -120,7 +119,6 @@ jobs:
       github.event_name != 'pull_request' &&
       needs.detect-manifest.outputs.has_manifest == 'true'
     permissions:
-      actions: read
       contents: read
       id-token: write
     uses: ./.github/workflows/reconcile-env-vars.yml
@@ -149,7 +147,6 @@ jobs:
       needs.detect-manifest.outputs.has_manifest == 'true' &&
       vars.ENV_SYNC_VERCEL_DRIFT_OIDC_POLICY_ID != ''
     permissions:
-      actions: read
       contents: read
       id-token: write
     uses: ./.github/workflows/reconcile-env-vars.yml

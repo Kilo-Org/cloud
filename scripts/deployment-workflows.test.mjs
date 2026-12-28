@@ -1660,13 +1660,7 @@ function assertClassifier(job, label) {
   assert.match(step.run, /''\|off\|shadow\) echo ['"]gate=legacy['"]/, label);
   assert.match(step.run, /enforce\|hold\) echo ['"]gate=on['"]/, label);
   assert.match(step.run, /\*\) echo ['"]::error::[^'"]*['"] >&2; exit 1/, label);
-  assert.equal(
-    step.if,
-    label.startsWith('reconcile-env-vars')
-      ? "inputs.mode == 'apply' && inputs.kind == 'vercel'"
-      : undefined,
-    label
-  );
+  assert.equal(step.if, undefined,label);
   assert.equal(step['continue-on-error'], undefined, label);
   return (job.steps ?? []).indexOf(step);
 }
@@ -1728,20 +1722,20 @@ const exemptions = {
     'Restore the signed prior journal without promoting new bytes',
   'uts-production-migrations/migrate:ci-or-status':
     'CI migrations precede their own verdict; status only reads the ledger',
-  'reconcile-env-vars/reconcile:administrative':
-    'GitHub and EAS settings including the gate switch; non-apply modes do not write',
+  'reconcile-env-vars/reconcile':
+    'Fixed external caller ceiling; code owners review configuration and the workflow verifies manifest ancestry',
   'check-vercel-firewall-rules/verify': 'Read-only firewall comparison',
   'ci/vercel-firewall-rules': 'Read-only firewall comparison',
   'ci/uts-migrations': 'Automatic migrations are part of CI itself, before the verdict',
   'decide-vercel-apps/verify': 'Reads deployment metadata only',
-  'deploy-ai-gateway-secure-proxy/sync-vercel-env': 'Delegates admission to reconcile-env-vars.yml',
+  'deploy-ai-gateway-secure-proxy/sync-vercel-env': 'Uses the shared manifest reconciler with ancestry checks',
   'deploy-ai-gateway-secure-proxy/stage-secure-proxy':
     'Delegates admission to stage-vercel-deployment.yml',
   'deploy-ai-gateway-secure-proxy/promote-secure-proxy':
     'Delegates admission to promote-vercel-deployment.yml',
   'deploy-production/decide-apps': 'Reads deployment metadata only',
   'deploy-production/firewall-gate': 'Read-only firewall comparison',
-  'deploy-production/sync-vercel-env': 'Delegates admission to reconcile-env-vars.yml',
+  'deploy-production/sync-vercel-env': 'Uses the shared manifest reconciler with ancestry checks',
   'deploy-production/stage-app': 'Delegates admission to stage-vercel-deployment.yml',
   'deploy-production/stage-ai-gateway': 'Delegates admission to stage-vercel-deployment.yml',
   'deploy-production/promote-app': 'Delegates admission to promote-vercel-deployment.yml',
@@ -1859,6 +1853,24 @@ test('every in-repository reusable call grants every scope requested by every jo
   }
 });
 
+test('known external main callers grant every scope used by configuration reconciliation',()=>{
+  const called=workflow('reconcile-env-vars');
+  const permissions={contents:'read','id-token':'write'};
+  const callers=[
+    'Kilo-Org/kilocode/sync-vercel',
+    'Kilo-Org/kilocode/drift-vercel',
+    'Kilo-Org/kilocode-landing/sync-vercel',
+    'Kilo-Org/kilocode-landing/drift-vercel',
+    'Kilo-Org/bouncer/sync-github',
+  ];
+  for(const caller of callers) {
+    for(const [name,job] of Object.entries(called.jobs)) {
+      checkCeiling(permissions,job.permissions??called.permissions,caller+' -> reconcile-env-vars/'+name);
+      assert.equal(gatePairs(job).length,0);
+    }
+  }
+});
+
 function referencesSecret(value, key) {
   if (typeof value === 'string') {
     if (key !== 'if' && !value.includes('${{')) return false;
@@ -1970,7 +1982,6 @@ test('every privileged workflow job admits its source or has a current exemption
         const exception = {
           'byoc-proxy-release/release': 'recover',
           'uts-production-migrations/migrate': 'ci-or-status',
-          'reconcile-env-vars/reconcile': 'administrative',
         }[key];
         if (exception) {
           const entry = key + ':' + exception;
@@ -2079,13 +2090,6 @@ function admissionRows() {
       '',
     ],
     [
-      'reconcile-env-vars',
-      'reconcile',
-      '${{ inputs.source_sha || github.sha }}',
-      'Mint GitHub App token (actions_variables) via STS',
-      " && inputs.mode == 'apply' && inputs.kind == 'vercel'",
-    ],
-    [
       'cloud-agent-sentry-sourcemaps',
       'upload',
       '${{ inputs.source_sha || github.sha }}',
@@ -2128,7 +2132,7 @@ function admissionRows() {
       'build-artifacts',
       '${{ github.sha }}',
       'Read version, guard against a pending bump',
-      '',
+      " && github.ref == 'refs/heads/main'",
     ],
     ['extension-store-release', 'release', '${{ github.sha }}', 'Mint the release tag token', ''],
     [
@@ -2390,27 +2394,6 @@ test('app release re-admits before submission; privileged plans require entry ad
   assert.equal(evaluateExpression(applyExpr, ctx('on')), true);
   assert.equal(evaluateExpression(applyExpr, ctx('legacy')), false);
   assert.equal(gatePairs(workflow('infra-self-serve-apply').jobs.plan).length, 0);
-  // Env reconciliation gates only its apply writes, inside the called workflow;
-  // the engine preparation and the check/dry-run modes carry no gate pair.
-  assert.equal(gatePairs(workflow('reconcile-env-vars').jobs['prepare-engine']).length, 0);
-  const reconcileExpr = gatePairs(
-    workflow('reconcile-env-vars').jobs.reconcile
-  )[0].require.if.replace(/^\$\{\{|\}\}$/g, '');
-  const recCtx = (mode, kind = 'vercel') => ({
-    steps: {
-      deploy_gate_mode: { outputs: { gate: 'on' } },
-      targets: { outputs: { has_targets: 'true' } },
-    },
-    inputs: { mode, kind },
-  });
-  const classify = classifySteps(workflow('reconcile-env-vars').jobs.reconcile)[0];
-  for (const kind of ['github-repo', 'eas']) {
-    assert.equal(evaluateExpression(classify.if, recCtx('apply', kind)), false);
-    assert.equal(evaluateExpression(reconcileExpr, recCtx('apply', kind)), false);
-  }
-  assert.equal(evaluateExpression(classify.if, recCtx('apply')), true);
-  assert.equal(evaluateExpression(reconcileExpr, recCtx('apply')), true);
-  assert.equal(evaluateExpression(reconcileExpr, recCtx('check')), false);
 });
 
 // A skipped transitive dependency suppresses a job without a status function,
@@ -2431,7 +2414,7 @@ test('catalog admission waits only on pending evidence before the push-only writ
   const writer = jobs['catalog-index-sts'];
   assert.deepEqual(wait.permissions, { actions: 'read', contents: 'read' });
   assert.equal(wait.environment, undefined);
-  assert.equal(wait['timeout-minutes'], 30);
+  assert.equal(wait['timeout-minutes'], 40);
   assert.equal(wait.needs, 'catalog-merge');
   assert.equal(wait.outputs.upsert, '${{ steps.index_gate.outputs.needs_upsert }}');
   assert.equal(wait.steps[0].with.ref, '${{ github.sha }}');
@@ -2547,7 +2530,7 @@ test('legacy differential: execute each consumer classifier and evaluate both st
           },
           inputs: { pinned_version_id: '', mode: 'apply', kind: 'vercel' },
           needs: { build: { result: 'success' } },
-          github: { event_name: 'workflow_dispatch' },
+          github: { event_name: 'workflow_dispatch',ref:'refs/heads/main' },
         };
         for (const pair of pairs) {
           for (const step of [pair.checkout, pair.require]) {
@@ -2556,6 +2539,9 @@ test('legacy differential: execute each consumer classifier and evaluate both st
               expected === 'on',
               file + ':' + jobName + ' ' + value
             );
+            if(file==='extension-store-release' && jobName==='build-artifacts') {
+              assert.equal(evaluateExpression(step.if.slice(3,-2),{...context,github:{ref:'refs/heads/preview'}}),false);
+            }
             evaluated++;
           }
         }
@@ -2564,7 +2550,7 @@ test('legacy differential: execute each consumer classifier and evaluate both st
   } finally {
     rmSync(directory, { recursive: true, force: true });
   }
-  assert.equal(evaluated, 460);
+  assert.equal(evaluated, 450);
 });
 
 test('web promotion waits for a completed or deliberately skipped gateway rollout', () => {
@@ -6336,7 +6322,7 @@ test('only Vercel stage, promotion, decision, db-gate, Worker deploy, proxy and 
     );
     for (const id of bundles) {
       assert.deepEqual(deployment.jobs[id].permissions, {
-        actions: 'read',
+        ...(id==='sync-vercel-env'?{}:{actions: 'read'}),
         contents: 'read',
         'id-token': 'write',
       });

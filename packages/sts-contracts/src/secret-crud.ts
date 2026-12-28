@@ -86,6 +86,19 @@ export const SECRET_CRUD_PATHS = [
 ] as const;
 export type SecretCrudPath = (typeof SECRET_CRUD_PATHS)[number];
 
+/**
+ * Shared timeout budgets for the secret-CRUD routes. Callers' allowances strictly exceed the
+ * matching STS route deadlines so a mutation can finish settling before the caller aborts.
+ */
+export const SECRET_CRUD_ROUTE_TIMEOUT_MS = {
+  default: 20_000,
+  executeWrite: 25_000,
+  executeDelete: 35_000,
+  listMetadataDeadline: 15_000,
+  executeWritePreMutation: 13_000,
+  executeDeletePreMutation: 23_000,
+} as const;
+
 /** Carries the largest secret value (32 KiB UTF-8) at JSON's worst 6x escape expansion, plus fields. */
 export const SECRET_CRUD_MAX_BODY_BYTES = 256 * 1024;
 export const SECRET_VALUE_MAX_BYTES = 32 * 1024;

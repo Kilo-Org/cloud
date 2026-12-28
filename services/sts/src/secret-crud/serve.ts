@@ -2,6 +2,7 @@ import { Buffer } from 'node:buffer';
 import { timingSafeEqual } from 'node:crypto';
 import {
   SECRET_CRUD_EXECUTE_WRITE_ACTION,
+  SECRET_CRUD_ROUTE_TIMEOUT_MS,
   SECRET_CRUD_VALUE_SHA256_PATTERN,
   STS_SECRET_CRUD,
   STS_SECRET_CRUD_APPROVAL_CHALLENGE_PATH,
@@ -299,19 +300,21 @@ const SETTLEMENT_RESERVE_MS = SECRET_CRUD_LEDGER_DEADLINE_MS * 2 + SETTLE_RETRY_
  * the BFF's 25 s execute-write allowance. Pre-mutation work keeps its 13 s budget and the
  * remainder reserves settlement time.
  */
-const EXECUTE_WRITE_DEADLINE_MS = 13_000 + SETTLEMENT_RESERVE_MS;
+const EXECUTE_WRITE_DEADLINE_MS =
+  SECRET_CRUD_ROUTE_TIMEOUT_MS.executeWritePreMutation + SETTLEMENT_RESERVE_MS;
 /**
  * The whole delete gate's budget — claim, scan, Axiom, every local tail, the final DELETE
  * and settlement — inside the BFF's 35 s delete-route allowance. Pre-mutation work keeps
  * its 23 s budget and the remainder reserves settlement time.
  */
-const DELETE_GATE_DEADLINE_MS = 23_000 + SETTLEMENT_RESERVE_MS;
+const DELETE_GATE_DEADLINE_MS =
+  SECRET_CRUD_ROUTE_TIMEOUT_MS.executeDeletePreMutation + SETTLEMENT_RESERVE_MS;
 /**
  * Metadata listing's whole-route budget — login, recursive read, folder-enumeration fallback
  * and per-folder reads — inside the BFF's 20 s listing allowance, leaving headroom for ledger
  * auth and audit RPCs.
  */
-const LIST_METADATA_DEADLINE_MS = 15_000;
+const LIST_METADATA_DEADLINE_MS = SECRET_CRUD_ROUTE_TIMEOUT_MS.listMetadataDeadline;
 /** BundleDO tails are proven in bounded parallel waves, never one unbounded serial walk. */
 const DELETE_TAIL_CONCURRENCY = 8;
 /**

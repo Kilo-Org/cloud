@@ -63,6 +63,7 @@ import {
   APPROVER_STEP_UP_MAX_AGE_SECONDS as SecretCrudApproverStepUpMaxAgeSeconds,
   SECRET_CHANGE_REQUEST_ACTIVE_STATUSES,
   SECRET_CHANGE_REQUEST_STATUSES,
+  SECRET_CRUD_ROUTE_TIMEOUT_MS,
   SecretCrudResultSchema,
   isActiveSecretChangeRequestStatus,
 } from './secret-crud';
@@ -614,5 +615,25 @@ describe('secret CRUD lifecycle contract', () => {
         SECRET_CHANGE_REQUEST_ACTIVE_STATUSES.includes(status)
       );
     }
+  });
+
+  it('pins shared route timeout budgets and keeps caller allowances above STS deadlines', () => {
+    expect(SECRET_CRUD_ROUTE_TIMEOUT_MS).toEqual({
+      default: 20_000,
+      executeWrite: 25_000,
+      executeDelete: 35_000,
+      listMetadataDeadline: 15_000,
+      executeWritePreMutation: 13_000,
+      executeDeletePreMutation: 23_000,
+    });
+    expect(SECRET_CRUD_ROUTE_TIMEOUT_MS.default).toBeGreaterThan(
+      SECRET_CRUD_ROUTE_TIMEOUT_MS.listMetadataDeadline
+    );
+    expect(SECRET_CRUD_ROUTE_TIMEOUT_MS.executeWrite).toBeGreaterThan(
+      SECRET_CRUD_ROUTE_TIMEOUT_MS.executeWritePreMutation
+    );
+    expect(SECRET_CRUD_ROUTE_TIMEOUT_MS.executeDelete).toBeGreaterThan(
+      SECRET_CRUD_ROUTE_TIMEOUT_MS.executeDeletePreMutation
+    );
   });
 });

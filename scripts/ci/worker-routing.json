@@ -60,9 +60,7 @@
     },
     "services/audit-relay/wrangler.jsonc": {
       "production": {
-        "custom_domains": [
-          "audit-relay.kiloapps.io"
-        ],
+        "custom_domains": ["audit-relay.kiloapps.io"],
         "preview_urls": false,
         "routes": [],
         "worker": "audit-relay",
@@ -87,9 +85,7 @@
     },
     "services/auto-routing-benchmark/wrangler.jsonc": {
       "production": {
-        "custom_domains": [
-          "auto-routing-benchmark.kiloapps.io"
-        ],
+        "custom_domains": ["auto-routing-benchmark.kiloapps.io"],
         "preview_urls": false,
         "routes": [],
         "worker": "auto-routing-benchmark",
@@ -98,9 +94,7 @@
     },
     "services/auto-routing/wrangler.jsonc": {
       "production": {
-        "custom_domains": [
-          "auto-routing.kiloapps.io"
-        ],
+        "custom_domains": ["auto-routing.kiloapps.io"],
         "preview_urls": false,
         "routes": [],
         "worker": "auto-routing",
@@ -109,10 +103,7 @@
     },
     "services/cloud-agent-next/wrangler.jsonc": {
       "production": {
-        "custom_domains": [
-          "cloud-agent-next.kilosessions.ai",
-          "cloud-agent.kiloapps.ai"
-        ],
+        "custom_domains": ["cloud-agent-next.kilosessions.ai", "cloud-agent.kiloapps.ai"],
         "preview_urls": false,
         "routes": [
           {
@@ -133,9 +124,7 @@
     },
     "services/code-review-infra/wrangler.jsonc": {
       "production": {
-        "custom_domains": [
-          "code-review.kiloapps.io"
-        ],
+        "custom_domains": ["code-review.kiloapps.io"],
         "preview_urls": null,
         "routes": [],
         "worker": "kilo-code-review-worker",
@@ -153,9 +142,7 @@
     },
     "services/event-service/wrangler.jsonc": {
       "production": {
-        "custom_domains": [
-          "events.kiloapps.io"
-        ],
+        "custom_domains": ["events.kiloapps.io"],
         "preview_urls": null,
         "routes": [],
         "worker": "event-service",
@@ -164,9 +151,7 @@
     },
     "services/git-token-service/wrangler.jsonc": {
       "production": {
-        "custom_domains": [
-          "git-token-service.kilosessions.ai"
-        ],
+        "custom_domains": ["git-token-service.kilosessions.ai"],
         "preview_urls": false,
         "routes": [],
         "worker": "git-token-service",
@@ -182,9 +167,7 @@
     },
     "services/gmail-push/wrangler.jsonc": {
       "production": {
-        "custom_domains": [
-          "kiloclaw-gmail.kiloapps.io"
-        ],
+        "custom_domains": ["kiloclaw-gmail.kiloapps.io"],
         "preview_urls": null,
         "routes": [],
         "worker": "cloudflare-gmail-push",
@@ -193,9 +176,7 @@
     },
     "services/internal-read-proxy/wrangler.jsonc": {
       "production": {
-        "custom_domains": [
-          "internal-read-proxy.kiloapps.io"
-        ],
+        "custom_domains": ["internal-read-proxy.kiloapps.io"],
         "preview_urls": false,
         "routes": [],
         "worker": "internal-read-proxy",
@@ -204,9 +185,7 @@
     },
     "services/kilo-chat/wrangler.jsonc": {
       "production": {
-        "custom_domains": [
-          "chat.kiloapps.io"
-        ],
+        "custom_domains": ["chat.kiloapps.io"],
         "preview_urls": null,
         "routes": [],
         "worker": "kilo-chat",
@@ -222,9 +201,7 @@
     },
     "services/kilo-mcp/wrangler.jsonc": {
       "production": {
-        "custom_domains": [
-          "mcp.kiloapps.io"
-        ],
+        "custom_domains": ["mcp.kiloapps.io"],
         "preview_urls": false,
         "routes": [],
         "worker": "kilo-mcp",
@@ -258,9 +235,7 @@
     },
     "services/kiloclaw/wrangler.jsonc": {
       "production": {
-        "custom_domains": [
-          "claw.kilosessions.ai"
-        ],
+        "custom_domains": ["claw.kilosessions.ai"],
         "preview_urls": false,
         "routes": [
           {
@@ -274,9 +249,7 @@
     },
     "services/latency-ingest/wrangler.jsonc": {
       "production": {
-        "custom_domains": [
-          "latency.kiloapps.io"
-        ],
+        "custom_domains": ["latency.kiloapps.io"],
         "preview_urls": null,
         "routes": [],
         "worker": "latency-ingest",
@@ -292,9 +265,7 @@
     },
     "services/model-eval-ingest/wrangler.jsonc": {
       "production": {
-        "custom_domains": [
-          "model-eval-ingest.kiloapps.io"
-        ],
+        "custom_domains": ["model-eval-ingest.kiloapps.io"],
         "preview_urls": null,
         "routes": [],
         "worker": "model-eval-ingest",
@@ -319,9 +290,7 @@
     },
     "services/notifications/wrangler.jsonc": {
       "production": {
-        "custom_domains": [
-          "notifications.kiloapps.io"
-        ],
+        "custom_domains": ["notifications.kiloapps.io"],
         "preview_urls": null,
         "routes": [],
         "worker": "notifications",
@@ -330,9 +299,7 @@
     },
     "services/o11y/wrangler.jsonc": {
       "production": {
-        "custom_domains": [
-          "o11y.kiloapps.io"
-        ],
+        "custom_domains": ["o11y.kiloapps.io"],
         "preview_urls": false,
         "routes": [],
         "worker": "o11y",
@@ -348,9 +315,7 @@
     },
     "services/pages-output/wrangler.jsonc": {
       "production": {
-        "custom_domains": [
-          "pages.kilousercontent.com"
-        ],
+        "custom_domains": ["pages.kilousercontent.com"],
         "preview_urls": false,
         "routes": [],
         "worker": "nteract-pages-outputs",
@@ -359,9 +324,7 @@
     },
     "services/pages-prod/wrangler.jsonc": {
       "production": {
-        "custom_domains": [
-          "pages.kiloapps.io"
-        ],
+        "custom_domains": ["pages.kiloapps.io"],
         "preview_urls": false,
         "routes": [],
         "worker": "pages",
@@ -370,9 +333,7 @@
     },
     "services/pages/wrangler.jsonc": {
       "production": {
-        "custom_domains": [
-          "pages-dev.kiloapps.io"
-        ],
+        "custom_domains": ["pages-dev.kiloapps.io"],
         "preview_urls": false,
         "routes": [],
         "worker": "pages-dev",
@@ -390,9 +351,7 @@
     },
     "services/security-auto-analysis/wrangler.jsonc": {
       "production": {
-        "custom_domains": [
-          "security-auto-analysis.kilosessions.ai"
-        ],
+        "custom_domains": ["security-auto-analysis.kilosessions.ai"],
         "preview_urls": false,
         "routes": [],
         "worker": "security-auto-analysis",
@@ -408,9 +367,7 @@
     },
     "services/security-sync/wrangler.jsonc": {
       "production": {
-        "custom_domains": [
-          "security-sync.kilosessions.ai"
-        ],
+        "custom_domains": ["security-sync.kilosessions.ai"],
         "preview_urls": false,
         "routes": [],
         "worker": "cloudflare-security-sync",
@@ -426,9 +383,7 @@
     },
     "services/session-ingest/wrangler.jsonc": {
       "production": {
-        "custom_domains": [
-          "ingest.kilosessions.ai"
-        ],
+        "custom_domains": ["ingest.kilosessions.ai"],
         "preview_urls": false,
         "routes": [],
         "worker": "session-ingest",
@@ -437,9 +392,7 @@
     },
     "services/session-sync/wrangler.jsonc": {
       "production": {
-        "custom_domains": [
-          "session-sync.kiloapps.io"
-        ],
+        "custom_domains": ["session-sync.kiloapps.io"],
         "preview_urls": false,
         "routes": [],
         "worker": "session-sync",
@@ -464,9 +417,7 @@
     },
     "services/sts/wrangler.jsonc": {
       "production": {
-        "custom_domains": [
-          "sts.kilo-sts.dev"
-        ],
+        "custom_domains": ["sts.kilo-sts.dev"],
         "preview_urls": false,
         "routes": [],
         "worker": "sts",
@@ -482,9 +433,7 @@
     },
     "services/usage-ingest/wrangler.jsonc": {
       "production": {
-        "custom_domains": [
-          "usage-ingest.kiloapps.io"
-        ],
+        "custom_domains": ["usage-ingest.kiloapps.io"],
         "preview_urls": false,
         "routes": [],
         "worker": "usage-ingest",
@@ -493,9 +442,7 @@
     },
     "services/user-data-export/wrangler.jsonc": {
       "production": {
-        "custom_domains": [
-          "user-data-export.kilosessions.ai"
-        ],
+        "custom_domains": ["user-data-export.kilosessions.ai"],
         "preview_urls": false,
         "routes": [],
         "worker": "user-data-export",
@@ -513,9 +460,7 @@
     },
     "services/uts-feed/wrangler.jsonc": {
       "production": {
-        "custom_domains": [
-          "uts-feed.kiloapps.io"
-        ],
+        "custom_domains": ["uts-feed.kiloapps.io"],
         "preview_urls": false,
         "routes": [],
         "worker": "uts-feed",
@@ -531,9 +476,7 @@
     },
     "services/uts/wrangler.jsonc": {
       "production": {
-        "custom_domains": [
-          "uts.kiloapps.io"
-        ],
+        "custom_domains": ["uts.kiloapps.io"],
         "preview_urls": false,
         "routes": [],
         "worker": "uts",
@@ -551,9 +494,7 @@
     },
     "services/webhook-agent-ingest/wrangler.jsonc": {
       "production": {
-        "custom_domains": [
-          "hooks.kilosessions.ai"
-        ],
+        "custom_domains": ["hooks.kilosessions.ai"],
         "preview_urls": false,
         "routes": [],
         "worker": "cloudflare-webhook-agent-ingest",

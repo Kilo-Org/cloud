@@ -1,12 +1,5 @@
 import assert from 'node:assert/strict';
-import {
-  existsSync,
-  mkdirSync,
-  mkdtempSync,
-  readFileSync,
-  rmSync,
-  writeFileSync,
-} from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import test from 'node:test';
@@ -234,7 +227,9 @@ test('an unauthorized configuration reaches Wrangler zero times and names Worker
       'custom_domains',
       {
         ...STS_CONFIG,
-        routes: [{ pattern: 'hijack.example.test', zone_name: 'example.test', custom_domain: true }],
+        routes: [
+          { pattern: 'hijack.example.test', zone_name: 'example.test', custom_domain: true },
+        ],
       },
     ],
     [

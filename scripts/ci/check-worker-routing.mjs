@@ -106,19 +106,43 @@ function normalizeRouteEntry(entry, worker, environment) {
   if (typeof entry === 'string') {
     const pattern = entry.trim();
     if (!pattern || !routeHost(pattern)) {
-      throwRouting(worker, environment, 'routes', 'contains an empty route pattern', CONFIG_NEXT_STEP);
+      throwRouting(
+        worker,
+        environment,
+        'routes',
+        'contains an empty route pattern',
+        CONFIG_NEXT_STEP
+      );
     }
     return { custom_domain: false, route: { pattern } };
   }
   if (!isObject(entry)) {
-    throwRouting(worker, environment, 'routes', 'contains an entry that is not a string or object', CONFIG_NEXT_STEP);
+    throwRouting(
+      worker,
+      environment,
+      'routes',
+      'contains an entry that is not a string or object',
+      CONFIG_NEXT_STEP
+    );
   }
   const pattern = typeof entry.pattern === 'string' ? entry.pattern.trim() : '';
   if (!pattern || !routeHost(pattern)) {
-    throwRouting(worker, environment, 'routes', 'contains a route without a pattern', CONFIG_NEXT_STEP);
+    throwRouting(
+      worker,
+      environment,
+      'routes',
+      'contains a route without a pattern',
+      CONFIG_NEXT_STEP
+    );
   }
   if (entry.custom_domain !== undefined && typeof entry.custom_domain !== 'boolean') {
-    throwRouting(worker, environment, 'routes', `route ${pattern} has a non-boolean custom_domain`, CONFIG_NEXT_STEP);
+    throwRouting(
+      worker,
+      environment,
+      'routes',
+      `route ${pattern} has a non-boolean custom_domain`,
+      CONFIG_NEXT_STEP
+    );
   }
   if (entry.custom_domain === true) {
     return { custom_domain: true, route: { pattern } };
@@ -127,7 +151,13 @@ function normalizeRouteEntry(entry, worker, environment) {
   for (const key of ['zone_id', 'zone_name']) {
     if (entry[key] === undefined) continue;
     if (typeof entry[key] !== 'string') {
-      throwRouting(worker, environment, 'routes', `route ${pattern} has a non-string ${key}`, CONFIG_NEXT_STEP);
+      throwRouting(
+        worker,
+        environment,
+        'routes',
+        `route ${pattern} has a non-string ${key}`,
+        CONFIG_NEXT_STEP
+      );
     }
     route[key] = entry[key];
   }
@@ -143,7 +173,11 @@ function routeSortKey(route) {
  * inheritance and route precedence. `environment` is `production` for the
  * top-level document or an `env.<name>` key.
  */
-export function normalizeWorkerRouting(rawConfig, environment = 'production', configPath = 'wrangler.jsonc') {
+export function normalizeWorkerRouting(
+  rawConfig,
+  environment = 'production',
+  configPath = 'wrangler.jsonc'
+) {
   if (!isObject(rawConfig)) {
     throwRouting(configPath, environment, 'config', 'is not a JSON object', CONFIG_NEXT_STEP);
   }
@@ -160,20 +194,29 @@ export function normalizeWorkerRouting(rawConfig, environment = 'production', co
     }
     block = rawConfig.env[envName];
     if (!isObject(block)) {
-      throwRouting(configPath, envName, 'config', `env.${envName} is not an object`, CONFIG_NEXT_STEP);
+      throwRouting(
+        configPath,
+        envName,
+        'config',
+        `env.${envName} is not an object`,
+        CONFIG_NEXT_STEP
+      );
     }
     workerName =
-      block.name !== undefined
-        ? block.name
-        : topName
-          ? `${topName}-${envName}`
-          : undefined;
+      block.name !== undefined ? block.name : topName ? `${topName}-${envName}` : undefined;
   }
   if (typeof workerName !== 'string' || !WORKER_NAME.test(workerName)) {
-    throwRouting(configPath, envName, 'worker', 'has no valid Worker script name', CONFIG_NEXT_STEP);
+    throwRouting(
+      configPath,
+      envName,
+      'worker',
+      'has no valid Worker script name',
+      CONFIG_NEXT_STEP
+    );
   }
 
-  const merge = key => (envName === 'production' ? rawConfig[key] : pick(block[key], rawConfig[key]));
+  const merge = key =>
+    envName === 'production' ? rawConfig[key] : pick(block[key], rawConfig[key]);
   const routesValue = merge('routes');
   const routeValue = merge('route');
   if (routesValue !== undefined && !Array.isArray(routesValue)) {
@@ -203,7 +246,11 @@ export function normalizeWorkerRouting(rawConfig, environment = 'production', co
     custom_domains: [...new Set(customDomains)].sort(),
     preview_urls: previewUrlsValue ?? null,
     routes: [...routes.values()].sort((left, right) =>
-      routeSortKey(left) < routeSortKey(right) ? -1 : routeSortKey(left) > routeSortKey(right) ? 1 : 0
+      routeSortKey(left) < routeSortKey(right)
+        ? -1
+        : routeSortKey(left) > routeSortKey(right)
+          ? 1
+          : 0
     ),
     worker: workerName,
     workers_dev: workersDevValue ?? entries.length === 0,
@@ -235,12 +282,24 @@ function readWorkerConfig(repoRoot, configPath) {
   try {
     text = readFileSync(join(repoRoot, configPath), 'utf8');
   } catch (error) {
-    throwRouting(configPath, 'production', 'config', `could not be read (${error.code ?? error.message})`, CONFIG_NEXT_STEP);
+    throwRouting(
+      configPath,
+      'production',
+      'config',
+      `could not be read (${error.code ?? error.message})`,
+      CONFIG_NEXT_STEP
+    );
   }
   try {
     return JSON.parse(jsoncToJson(text));
   } catch (error) {
-    throwRouting(configPath, 'production', 'config', `is not valid JSONC (${error.message})`, CONFIG_NEXT_STEP);
+    throwRouting(
+      configPath,
+      'production',
+      'config',
+      `is not valid JSONC (${error.message})`,
+      CONFIG_NEXT_STEP
+    );
   }
 }
 
@@ -265,7 +324,9 @@ export function generateRoutingSnapshot({ repoRoot = REPO_ROOT, configPaths } = 
 function snapshotValidationErrors(snapshot) {
   const errors = [];
   const failure = message => {
-    errors.push(`Worker repository environment repository: ownership ${message}. ${INVENTORY_NEXT_STEP}`);
+    errors.push(
+      `Worker repository environment repository: ownership ${message}. ${INVENTORY_NEXT_STEP}`
+    );
   };
   if (!isObject(snapshot)) {
     failure('file is not a JSON object');
@@ -361,7 +422,13 @@ export function routingOverlaps(snapshot) {
     for (const environment of Object.keys(snapshot.workers[configPath] ?? {}).sort()) {
       const entry = snapshot.workers[configPath][environment];
       for (const pattern of entry.custom_domains ?? []) {
-        claims.push({ configPath, environment, field: 'custom_domains', pattern, worker: entry.worker });
+        claims.push({
+          configPath,
+          environment,
+          field: 'custom_domains',
+          pattern,
+          worker: entry.worker,
+        });
       }
       for (const route of entry.routes ?? []) {
         claims.push({
@@ -391,13 +458,25 @@ export function routingOverlaps(snapshot) {
 
 function readApprovedSnapshot(policyPath) {
   if (!existsSync(policyPath)) {
-    throwRouting('repository', 'repository', 'inventory', `is missing at ${policyPath}`, INVENTORY_NEXT_STEP);
+    throwRouting(
+      'repository',
+      'repository',
+      'inventory',
+      `is missing at ${policyPath}`,
+      INVENTORY_NEXT_STEP
+    );
   }
   let snapshot;
   try {
     snapshot = JSON.parse(readFileSync(policyPath, 'utf8'));
   } catch (error) {
-    throwRouting('repository', 'repository', 'inventory', `is not readable JSON (${error.message})`, INVENTORY_NEXT_STEP);
+    throwRouting(
+      'repository',
+      'repository',
+      'inventory',
+      `is not readable JSON (${error.message})`,
+      INVENTORY_NEXT_STEP
+    );
   }
   const shapeErrors = snapshotValidationErrors(snapshot);
   if (shapeErrors.length > 0) throw new WorkerRoutingError(shapeErrors[0]);
@@ -433,11 +512,23 @@ export function checkDeploymentRouting({
 } = {}) {
   const envName = environment || 'production';
   if (typeof worker !== 'string' || worker.trim() === '') {
-    throwRouting('(unknown)', envName, 'worker identity', 'is missing from the deploy', ROUTING_NEXT_STEP);
+    throwRouting(
+      '(unknown)',
+      envName,
+      'worker identity',
+      'is missing from the deploy',
+      ROUTING_NEXT_STEP
+    );
   }
   const workerKey = worker.replace(/\\/g, '/').replace(/^\.\//, '').replace(/\/+$/, '');
   if (workerKey.startsWith('/') || workerKey.split('/').includes('..')) {
-    throwRouting(worker, envName, 'worker identity', 'is not a repository-relative Worker path', ROUTING_NEXT_STEP);
+    throwRouting(
+      worker,
+      envName,
+      'worker identity',
+      'is not a repository-relative Worker path',
+      ROUTING_NEXT_STEP
+    );
   }
   if (typeof config !== 'string' || config.trim() === '') {
     throwRouting(workerKey, envName, 'config', 'is missing from the deploy', CONFIG_NEXT_STEP);
@@ -447,13 +538,25 @@ export function checkDeploymentRouting({
   try {
     source = readFileSync(configFile, 'utf8');
   } catch (error) {
-    throwRouting(workerKey, envName, 'config', `could not be read at ${config} (${error.code ?? error.message})`, CONFIG_NEXT_STEP);
+    throwRouting(
+      workerKey,
+      envName,
+      'config',
+      `could not be read at ${config} (${error.code ?? error.message})`,
+      CONFIG_NEXT_STEP
+    );
   }
   let rawConfig;
   try {
     rawConfig = JSON.parse(jsoncToJson(source));
   } catch (error) {
-    throwRouting(workerKey, envName, 'config', `is not valid JSONC (${error.message})`, CONFIG_NEXT_STEP);
+    throwRouting(
+      workerKey,
+      envName,
+      'config',
+      `is not valid JSONC (${error.message})`,
+      CONFIG_NEXT_STEP
+    );
   }
   const candidate = normalizeWorkerRouting(rawConfig, envName, `${workerKey}/${config}`);
   const snapshot = readApprovedSnapshot(policyPath);
@@ -498,7 +601,13 @@ function ownershipDifferenceErrors(approved, generated) {
   const generatedWorkers = generated.workers;
   for (const configPath of Object.keys(generatedWorkers).sort()) {
     if (!Object.hasOwn(approvedWorkers, configPath)) {
-      push(configPath, 'production', 'ownership', 'is missing from scripts/ci/worker-routing.json', generatedWorkers[configPath].production);
+      push(
+        configPath,
+        'production',
+        'ownership',
+        'is missing from scripts/ci/worker-routing.json',
+        generatedWorkers[configPath].production
+      );
       continue;
     }
     const approvedEnvs = approvedWorkers[configPath];
@@ -508,7 +617,13 @@ function ownershipDifferenceErrors(approved, generated) {
       const expected = generatedEnvs[environment];
       const actual = approvedEnvs[environment];
       if (!actual) {
-        push(configPath, environment, 'ownership', 'is missing from scripts/ci/worker-routing.json', expected);
+        push(
+          configPath,
+          environment,
+          'ownership',
+          'is missing from scripts/ci/worker-routing.json',
+          expected
+        );
         continue;
       }
       for (const field of ROUTING_FIELDS) {
@@ -529,13 +644,25 @@ function ownershipDifferenceErrors(approved, generated) {
     }
     for (const environment of Object.keys(approvedEnvs).sort()) {
       if (!Object.hasOwn(generatedEnvs, environment)) {
-        push(configPath, environment, 'ownership', 'is not present in wrangler.jsonc', approvedEnvs[environment]);
+        push(
+          configPath,
+          environment,
+          'ownership',
+          'is not present in wrangler.jsonc',
+          approvedEnvs[environment]
+        );
       }
     }
   }
   for (const configPath of Object.keys(approvedWorkers).sort()) {
     if (!Object.hasOwn(generatedWorkers, configPath)) {
-      push(configPath, 'production', 'ownership', 'is not a tracked wrangler.jsonc', approvedWorkers[configPath]?.production);
+      push(
+        configPath,
+        'production',
+        'ownership',
+        'is not a tracked wrangler.jsonc',
+        approvedWorkers[configPath]?.production
+      );
     }
   }
   return errors;

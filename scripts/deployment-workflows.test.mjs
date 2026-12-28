@@ -7240,7 +7240,10 @@ test('dedicated workflows load split-deploy helpers from the workflow revision',
 test('dedicated Worker deploys check routing from the workflow revision and never block a pinned rollback', () => {
   const codeowners = readFileSync(new URL('../.github/CODEOWNERS', import.meta.url), 'utf8');
   assert.match(codeowners, /^\/scripts\/ci\/worker-routing\.json\s+@Kilo-Org\/cloud-codeowners$/m);
-  assert.match(codeowners, /^\/scripts\/ci\/check-worker-routing\.mjs\s+@Kilo-Org\/cloud-codeowners$/m);
+  assert.match(
+    codeowners,
+    /^\/scripts\/ci\/check-worker-routing\.mjs\s+@Kilo-Org\/cloud-codeowners$/m
+  );
   for (const file of [
     'deploy-sts',
     'deploy-uts',
@@ -7270,7 +7273,9 @@ test('dedicated Worker deploys check routing from the workflow revision and neve
       );
     }
     assert.equal(
-      steps.some(step => (step.run ?? '').includes('$GITHUB_WORKSPACE/scripts/ci/check-worker-routing.mjs')),
+      steps.some(step =>
+        (step.run ?? '').includes('$GITHUB_WORKSPACE/scripts/ci/check-worker-routing.mjs')
+      ),
       false,
       `${file}: the guard never comes from the candidate checkout`
     );

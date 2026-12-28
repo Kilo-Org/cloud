@@ -1196,6 +1196,69 @@ describe('relation privileges', () => {
     expect(rows).toEqual([{ status: 'flagged', kept_at: null, kept_by: null, fresh: true }]);
   });
 
+  it('re-flags a long-kept bot key as uts_import and clears kept_at and kept_by', async () => {
+    const owner = await db.connectAsOwner();
+    const importer = await db.connect('uts_import');
+    const creator = await insertAccount(owner);
+    const keeper = await insertAccount(owner);
+    const key = await insertBotKey(owner, creator);
+    await owner.query(
+      `UPDATE uts.org_bot_keys
+       SET status = 'kept', created_at = now() - interval '40 days',
+           flagged_at = now() - interval '30 days',
+           kept_at = now() - interval '29 days', kept_by = $2
+       WHERE id = $1`,
+      [key, keeper]
+    );
+    const before = (
+      await owner.query<{ flagged_at: Date }>(
+        `SELECT flagged_at FROM uts.org_bot_keys WHERE id = $1`,
+        [key]
+      )
+    ).rows[0].flagged_at;
+    await importer.query('BEGIN');
+    try {
+      const eventId = randomUUID();
+      await importer.query(
+        `INSERT INTO uts.audit_events (event_id, event_type, account_id, event)
+         VALUES ($1, 'ai.kilo.uts.bot_key.flagged', $2, $3)`,
+        [
+          eventId,
+          creator,
+          auditEvent(eventId, {
+            type: 'ai.kilo.uts.bot_key.flagged',
+            data: {
+              classUid: 6003,
+              activityId: 3,
+              outcome: 'success',
+              actor: { kind: 'system', id: 'uts' },
+              attributes: { botKeyId: key },
+            },
+          }),
+        ]
+      );
+      const updated = await importer.query(
+        `UPDATE uts.org_bot_keys SET status = 'flagged', flagged_at = now() WHERE id = $1`,
+        [key]
+      );
+      expect(updated.rowCount).toBe(1);
+      await importer.query('COMMIT');
+    } catch (error) {
+      await importer.query('ROLLBACK');
+      throw error;
+    }
+    const { rows } = await owner.query(
+      `SELECT status::text AS status, kept_at, kept_by,
+              flagged_at > $2::timestamptz AS fresh,
+              flagged_at > now() - interval '1 minute' AS recent
+       FROM uts.org_bot_keys WHERE id = $1`,
+      [key, before]
+    );
+    expect(rows).toEqual([
+      { status: 'flagged', kept_at: null, kept_by: null, fresh: true, recent: true },
+    ]);
+  });
+
   it.each([
     ['an active bot key', 'active'],
     ['a kept bot key', 'kept'],

@@ -500,38 +500,46 @@ describe('redactSecretValues', () => {
     expect(redactSecretValues(input)).toBe(input);
   });
 
-  // Each case is built from near matches of a pattern at a size far above the
-  // production cap. The length argument skips the cut, so the patterns run on
-  // all of the text. These inputs are the backtracking shapes for each pattern
-  // family. Two properties are asserted per case:
-  // - Growth: the exponent of per-redaction CPU time between a quarter-size
-  //   and a full-size input. Linear patterns measure about 1 (highest healthy
-  //   case measured under full CPU load: 1.06); a pattern that rescans its
-  //   input measures about 2. The minimum of several `process.cpuUsage`
-  //   samples per size keeps runner load (which only adds CPU time) from
-  //   inflating the smaller size's sample, and an exponent is independent of
-  //   machine speed, unlike the absolute CPU ratios this replaces — those
-  //   also priced GC and cache behaviour and failed healthy patterns in CI.
-  // - Transformation: exact marker counts (below) plus a fixed point — a
-  //   second pass over already-redacted text finds nothing new, which is what
-  //   nested error reports rely on.
+  // Each case is built from near matches of a pattern at two sizes. The length
+  // argument skips the cut, so the patterns run on all of the text. Each run
+  // times three spans one after the other:
+  // - SIZE_FACTOR redactions of the small text. Linear redaction of the large
+  //   text does the same work, so the growth ratio is about 1; a pattern that
+  //   rescans its input makes it about SIZE_FACTOR.
+  // - One redaction of the large text.
+  // - One redaction of plain prose of the same length. The cost ratio limits the
+  //   work per character, so a pattern that rescans a window of a few thousand
+  //   characters or backtracks a lot on each fragment fails too, although its
+  //   growth is linear.
+  // Every span redacts 100,000 characters in total, which floors each sample
+  // far above the microsecond resolution of `process.cpuUsage` (smallest
+  // sample measured under full CPU load: about 190 µs). Each span's sample is
+  // the minimum over RUNS repetitions, with the three spans interleaved per
+  // round: load and GC only ever add CPU time to a sample, so the minimum is
+  // the cleanest span, and no span is measured in a different load window
+  // from the others. The growth exponent restates the growth ratio in
+  // size-invariant form (linear is 1, quadratic is 2) from the same samples.
+  // Transformation is asserted separately below: exact marker counts, byte
+  // identity for near misses, and a fixed point — a second pass over
+  // already-redacted text finds nothing new, which is what nested error
+  // reports rely on.
   const LARGE_SIZE = 100_000;
-  const SMALL_SIZE = LARGE_SIZE / 4;
+  const SIZE_FACTOR = 16;
+  const MAX_GROWTH_RATIO = 4;
+  const MAX_COST_RATIO = 16;
   const MAX_GROWTH_EXPONENT = 1.5;
-  const MEASURE_ROUNDS = 5;
-  /** Minimum CPU microseconds per redaction of `input`, over warmed rounds. */
-  const cpuPerRedaction = (input: string, reps: number): number => {
-    let best = Number.POSITIVE_INFINITY;
-    for (let round = 0; round < MEASURE_ROUNDS; round++) {
-      const started = process.cpuUsage();
-      for (let rep = 0; rep < reps; rep++) {
-        redactSecretValues(input, input.length);
-      }
-      const elapsed = process.cpuUsage(started);
-      best = Math.min(best, (elapsed.user + elapsed.system) / reps);
+  const RUNS = 5;
+  const redactionTime = (input: string, count: number) => {
+    const started = process.cpuUsage();
+    for (let run = 0; run < count; run++) {
+      redactSecretValues(input, input.length);
     }
-    return best;
+    const elapsed = process.cpuUsage(started);
+    return elapsed.user + elapsed.system;
   };
+  const plain = 'The quick brown fox jumps over the lazy dog. '.repeat(
+    Math.ceil(LARGE_SIZE / 'The quick brown fox jumps over the lazy dog. '.length)
+  );
   type Build = (size: number) => string;
   const nearMatches =
     (fragment: string, suffix = ''): Build =>
@@ -625,7 +633,7 @@ describe('redactSecretValues', () => {
       'header line: one unterminated quoted value after a scheme',
       longValue(' authorization: Bearer "'),
     ],
-  ])('redacts %s at scale to a fixed point', (name, build) => {
+  ])('redacts %s in linear time at scale', (name, build) => {
     const large = build(LARGE_SIZE);
     const redacted = redactSecretValues(large, large.length);
     // Completion alone does not show redaction happened: a pass that returned
@@ -640,11 +648,21 @@ describe('redactSecretValues', () => {
     }
     expect(redactSecretValues(redacted, redacted.length)).toBe(redacted);
 
-    const small = build(SMALL_SIZE);
+    const small = build(LARGE_SIZE / SIZE_FACTOR);
     redactSecretValues(small, small.length);
-    const smallCpu = cpuPerRedaction(small, LARGE_SIZE / SMALL_SIZE);
-    const largeCpu = cpuPerRedaction(large, 1);
-    const exponent = Math.log(largeCpu / Math.max(1, smallCpu)) / Math.log(LARGE_SIZE / SMALL_SIZE);
+    redactSecretValues(plain, plain.length);
+    let minSmall = Number.POSITIVE_INFINITY;
+    let minLarge = Number.POSITIVE_INFINITY;
+    let minPlain = Number.POSITIVE_INFINITY;
+    for (let run = 0; run < RUNS; run++) {
+      minSmall = Math.min(minSmall, redactionTime(small, SIZE_FACTOR));
+      minLarge = Math.min(minLarge, redactionTime(large, 1));
+      minPlain = Math.min(minPlain, redactionTime(plain, 1));
+    }
+    expect(minLarge / Math.max(1, minSmall)).toBeLessThan(MAX_GROWTH_RATIO);
+    expect(minLarge / Math.max(1, minPlain)).toBeLessThan(MAX_COST_RATIO);
+    const exponent =
+      Math.log(minLarge / Math.max(1, minSmall / SIZE_FACTOR)) / Math.log(SIZE_FACTOR);
     expect(exponent).toBeLessThan(MAX_GROWTH_EXPONENT);
   });
 });

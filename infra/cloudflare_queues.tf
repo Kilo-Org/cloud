@@ -85,12 +85,13 @@ variable "queue_settings" {
   validation {
     condition = (
       toset(keys(var.queue_settings)) == toset(keys(local.production_queues)) &&
-      alltrue([for s in values(var.queue_settings) :
+      alltrue([for name, s in var.queue_settings :
+        (!startswith(name, "kilo-audit") || s.delivery_delay == 0) &&
         s.delivery_delay == floor(s.delivery_delay) && s.delivery_delay >= 0 && s.delivery_delay <= 43200 &&
         s.message_retention_period == floor(s.message_retention_period) && s.message_retention_period >= 60 && s.message_retention_period <= 1209600
       ])
     )
-    error_message = "Set whole seconds for each queue: delay 0–43200 and retention 60–1209600."
+    error_message = "Set whole seconds for each queue: delay 0–43200 (zero for kilo-audit queues) and retention 60–1209600."
   }
 }
 
@@ -110,6 +111,8 @@ resource "cloudflare_queue" "all" {
 
   lifecycle {
     prevent_destroy = true
+    # Cloudflare can omit the pause status, and pausing delivery is an incident action.
+    ignore_changes = [settings.delivery_paused]
     postcondition {
       condition     = self.id == each.value
       error_message = "Queue ID does not match the declared inventory. Check the state binding."

@@ -347,6 +347,8 @@ async function settingsOnly(plan, root, phase) {
     )
       refuse('only in-place D1 or Queue settings updates are allowed');
     if (++updates > 3) refuse('at most three resources per run');
+    if (spec.group === 'settings' && typeof change.before?.settings?.delivery_paused !== 'boolean')
+      refuse('missing delivery_paused status in state; ask an infrastructure owner');
     for (const [field, flags] of Object.entries(change)) {
       if (!/_(unknown|sensitive)$/.test(field)) continue;
       if (!flags || typeof flags !== 'object' || marked(writable(flags, spec)))

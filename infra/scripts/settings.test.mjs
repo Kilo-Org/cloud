@@ -55,6 +55,8 @@ test('each declared queue has exactly the two supported settings in seconds', ()
     );
     const { delivery_delay: delay, message_retention_period: retention } = settings;
     assert.ok(Number.isInteger(delay) && delay >= 0 && delay <= 43200, name);
+    if (name.startsWith('kilo-audit'))
+      assert.equal(delay, 0, `${name}: audit delivery cannot be delayed`);
     assert.ok(Number.isInteger(retention) && retention >= 60 && retention <= 1209600, name);
   }
 });
@@ -160,6 +162,21 @@ test('both queue settings count as one resource alongside two databases', t => {
     assert.equal(only.status, 0, only.stderr);
     assert.equal(only.stdout.trim().split('\n').length, 1);
   }
+});
+
+test('a missing pause status blocks only an update to that queue', t => {
+  const check = guard(t);
+  const omit = c => {
+    c.before.settings.delivery_paused = null;
+    delete c.after.settings.delivery_paused;
+    c.after_unknown.settings = { delivery_paused: true };
+  };
+  const missing = check(queueChange(omit));
+  assert.equal(missing.status, 1);
+  assert.match(missing.stderr, /demo-pilot-queue.*missing.*delivery_paused/);
+  const other = check((_c, _r, data) => omit(data.resource_changes[1].change));
+  assert.equal(other.status, 0, other.stderr);
+  assert.equal(other.stdout, `${key} ${setting} disabled -> auto\n`);
 });
 
 test('queue limits, identity and sibling settings are mandatory', t => {

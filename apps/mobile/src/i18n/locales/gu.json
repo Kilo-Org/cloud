@@ -3874,6 +3874,29 @@
       "permissionDenied": "ફક્ત સંસ્થાનો માલિક, એડમિન અથવા બિલિંગ મેનેજર જ ચાઇલ્ડ ટીમોનું સંચાલન કરી શકે છે.",
       "roleInChildTeam": "ચાઇલ્ડ ટીમમાં {{role}}",
       "title": "ચાઇલ્ડ ટીમો"
+    },
+    "setup": {
+      "title": "સંસ્થા સેટઅપ",
+      "progressEyebrow": "ઓનબોર્ડિંગ પ્રગતિ",
+      "progressDescription": "તમારી સંસ્થા તૈયાર કરવા આ પગલાં પૂર્ણ કરો.",
+      "stepsComplete": "પગલાં પૂર્ણ",
+      "progressA11y": "{{total}} માંથી {{completed}} પગલાં પૂર્ણ",
+      "stepsLabel": "સેટઅપ પગલાં",
+      "sourceControlTitle": "સોર્સ કંટ્રોલ",
+      "sourceControlDescription": "માર્ગદર્શિત સેટઅપ માટે GitHub કનેક્ટ કરો.",
+      "codeReviewerDescription": "પુલ રિક્વેસ્ટ અને મર્જ રિક્વેસ્ટ માટે AI-સહાયિત રિવ્યૂ સક્ષમ કરો.",
+      "codeReviewerNeedsSourceControl": "Code Reviewer સક્ષમ કરતા પહેલાં GitHub કનેક્ટ કરો.",
+      "turnOn": "ચાલુ કરો",
+      "turnOnCodeReviewer": "Code Reviewer ચાલુ કરો",
+      "inviteTeamTitle": "તમારી ટીમને આમંત્રિત કરો",
+      "inviteTeamDescription": "સહકર્મીઓને સંસ્થામાં લાવો જેથી તેઓ Kilo માં સહયોગ કરી શકે.",
+      "completeTitle": "સેટઅપ પૂર્ણ",
+      "completeDescription": "તમારી સંસ્થા સોર્સ કંટ્રોલ, Code Reviewer અને ટીમ આમંત્રણો માટે તૈયાર છે.",
+      "backToOrganization": "સંસ્થા હબ પર પાછા જાઓ",
+      "permissionDenied": "ફક્ત સંસ્થાનો માલિક, એડમિન અથવા બિલિંગ મેનેજર જ સંસ્થા સેટઅપ મેનેજ કરી શકે છે. $t(organization.boundary.accessDeniedDescription)",
+      "loadErrorTitle": "સંસ્થા સેટઅપ લોડ કરી શકાયું નથી",
+      "emptyTitle": "કોઈ સેટઅપ પગલાં નથી",
+      "emptyDescription": "સંસ્થા સેટઅપ પગલાં અહીં દેખાશે."
     }
   },
   "authErrors": {

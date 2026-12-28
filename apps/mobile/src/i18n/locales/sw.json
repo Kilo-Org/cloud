@@ -3874,6 +3874,29 @@
       "permissionDenied": "Ni mmiliki, msimamizi, au msimamizi wa bili wa shirika pekee anayeweza kusimamia timu ndogo.",
       "roleInChildTeam": "{{role}} katika timu ndogo",
       "title": "Timu ndogo"
+    },
+    "setup": {
+      "title": "Usanidi wa shirika",
+      "progressEyebrow": "Maendeleo ya kuanzishwa",
+      "progressDescription": "Kamilisha hatua hizi ili kuandaa shirika lako.",
+      "stepsComplete": "hatua zimekamilika",
+      "progressA11y": "{{completed}} kati ya {{total}} hatua zimekamilika",
+      "stepsLabel": "Hatua za usanidi",
+      "sourceControlTitle": "Udhibiti wa chanzo",
+      "sourceControlDescription": "Unganisha GitHub kwa usanidi unaoongozwa.",
+      "codeReviewerDescription": "Wezesha ukaguzi unaosaidiwa na AI kwa maombi ya kuvuta na maombi ya kuunganisha.",
+      "codeReviewerNeedsSourceControl": "Unganisha GitHub kabla ya kuwezesha Code Reviewer.",
+      "turnOn": "Washa",
+      "turnOnCodeReviewer": "Washa Code Reviewer",
+      "inviteTeamTitle": "Alika timu yako",
+      "inviteTeamDescription": "Leta wenzako kwenye shirika ili waweze kushirikiana katika Kilo.",
+      "completeTitle": "Usanidi umekamilika",
+      "completeDescription": "Shirika lako liko tayari kwa udhibiti wa chanzo, Code Reviewer, na mialiko ya timu.",
+      "backToOrganization": "Rudi kwenye kituo cha shirika",
+      "permissionDenied": "Ni mmiliki, msimamizi au msimamizi wa bili wa shirika pekee anayeweza kusimamia usanidi wa shirika. $t(organization.boundary.accessDeniedDescription)",
+      "loadErrorTitle": "Imeshindwa kupakia usanidi wa shirika",
+      "emptyTitle": "Hakuna hatua za usanidi",
+      "emptyDescription": "Hatua za usanidi wa shirika zitaonekana hapa."
     }
   },
   "authErrors": {

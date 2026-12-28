@@ -3874,6 +3874,29 @@
       "permissionDenied": "ਸਿਰਫ਼ ਸੰਸਥਾ ਦਾ ਮਾਲਕ, ਐਡਮਿਨ ਜਾਂ ਬਿਲਿੰਗ ਮੈਨੇਜਰ ਹੀ ਚਾਈਲਡ ਟੀਮਾਂ ਦਾ ਪ੍ਰਬੰਧਨ ਕਰ ਸਕਦਾ ਹੈ।",
       "roleInChildTeam": "ਚਾਈਲਡ ਟੀਮ ਵਿੱਚ {{role}}",
       "title": "ਚਾਈਲਡ ਟੀਮਾਂ"
+    },
+    "setup": {
+      "title": "ਸੰਸਥਾ ਸੈੱਟਅੱਪ",
+      "progressEyebrow": "ਆਨਬੋਰਡਿੰਗ ਪ੍ਰਗਤੀ",
+      "progressDescription": "ਆਪਣੀ ਸੰਸਥਾ ਤਿਆਰ ਕਰਨ ਲਈ ਇਹ ਕਦਮ ਪੂਰੇ ਕਰੋ।",
+      "stepsComplete": "ਕਦਮ ਪੂਰੇ",
+      "progressA11y": "{{total}} ਵਿੱਚੋਂ {{completed}} ਕਦਮ ਪੂਰੇ",
+      "stepsLabel": "ਸੈੱਟਅੱਪ ਕਦਮ",
+      "sourceControlTitle": "ਸੋਰਸ ਕੰਟਰੋਲ",
+      "sourceControlDescription": "ਗਾਈਡਡ ਸੈੱਟਅੱਪ ਲਈ GitHub ਨੂੰ ਕਨੈਕਟ ਕਰੋ।",
+      "codeReviewerDescription": "ਪੁਲ ਰਿਕੁਏਸਟ ਅਤੇ ਮਰਜ ਰਿਕੁਏਸਟ ਲਈ AI-ਸਹਾਇਤਾ ਵਾਲੀਆਂ ਸਮੀਖਿਆਵਾਂ ਚਾਲੂ ਕਰੋ।",
+      "codeReviewerNeedsSourceControl": "Code Reviewer ਚਾਲੂ ਕਰਨ ਤੋਂ ਪਹਿਲਾਂ GitHub ਕਨੈਕਟ ਕਰੋ।",
+      "turnOn": "ਚਾਲੂ ਕਰੋ",
+      "turnOnCodeReviewer": "Code Reviewer ਚਾਲੂ ਕਰੋ",
+      "inviteTeamTitle": "ਆਪਣੀ ਟੀਮ ਨੂੰ ਸੱਦਾ ਦਿਓ",
+      "inviteTeamDescription": "ਟੀਮ ਦੇ ਸਾਥੀਆਂ ਨੂੰ ਸੰਸਥਾ ਵਿੱਚ ਲਿਆਓ ਤਾਂ ਜੋ ਉਹ Kilo ਵਿੱਚ ਮਿਲ ਕੇ ਕੰਮ ਕਰ ਸਕਣ।",
+      "completeTitle": "ਸੈੱਟਅੱਪ ਪੂਰਾ",
+      "completeDescription": "ਤੁਹਾਡੀ ਸੰਸਥਾ ਸੋਰਸ ਕੰਟਰੋਲ, Code Reviewer ਅਤੇ ਟੀਮ ਸੱਦਿਆਂ ਲਈ ਤਿਆਰ ਹੈ।",
+      "backToOrganization": "ਸੰਸਥਾ ਹੱਬ 'ਤੇ ਵਾਪਸ ਜਾਓ",
+      "permissionDenied": "ਸੰਸਥਾ ਸੈੱਟਅੱਪ ਸਿਰਫ਼ ਉਸਦਾ ਮਾਲਕ, ਐਡਮਿਨ ਜਾਂ ਬਿਲਿੰਗ ਮੈਨੇਜਰ ਹੀ ਮੈਨੇਜ ਕਰ ਸਕਦਾ ਹੈ। $t(organization.boundary.accessDeniedDescription)",
+      "loadErrorTitle": "ਸੰਸਥਾ ਸੈੱਟਅੱਪ ਲੋਡ ਨਹੀਂ ਹੋ ਸਕਿਆ",
+      "emptyTitle": "ਕੋਈ ਸੈੱਟਅੱਪ ਕਦਮ ਨਹੀਂ",
+      "emptyDescription": "ਸੰਸਥਾ ਸੈੱਟਅੱਪ ਕਦਮ ਇੱਥੇ ਦਿਖਾਈ ਦੇਣਗੇ।"
     }
   },
   "authErrors": {

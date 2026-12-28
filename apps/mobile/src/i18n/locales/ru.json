@@ -4006,6 +4006,29 @@
       "permissionDenied": "Управлять дочерними командами могут только владелец организации, администратор или ответственный за оплату.",
       "roleInChildTeam": "{{role}} в дочерней команде",
       "title": "Дочерние команды"
+    },
+    "setup": {
+      "title": "Настройка организации",
+      "progressEyebrow": "Ход настройки",
+      "progressDescription": "Выполните эти шаги, чтобы подготовить организацию.",
+      "stepsComplete": "шагов выполнено",
+      "progressA11y": "Выполнено шагов: {{completed}} из {{total}}",
+      "stepsLabel": "Шаги настройки",
+      "sourceControlTitle": "Контроль версий",
+      "sourceControlDescription": "Подключите GitHub для пошаговой настройки.",
+      "codeReviewerDescription": "Включите ИИ-ревью для пул-реквестов и мердж-реквестов.",
+      "codeReviewerNeedsSourceControl": "Подключите GitHub перед включением Code Reviewer.",
+      "turnOn": "Включить",
+      "turnOnCodeReviewer": "Включить Code Reviewer",
+      "inviteTeamTitle": "Пригласите команду",
+      "inviteTeamDescription": "Пригласите коллег в организацию, чтобы они могли совместно работать в Kilo.",
+      "completeTitle": "Настройка завершена",
+      "completeDescription": "Ваша организация готова к работе с контролем версий, Code Reviewer и приглашениями участников.",
+      "backToOrganization": "Назад в центр организации",
+      "permissionDenied": "Управлять настройкой организации может только владелец, администратор или ответственный за оплату. $t(organization.boundary.accessDeniedDescription)",
+      "loadErrorTitle": "Не удалось загрузить настройку организации",
+      "emptyTitle": "Нет шагов настройки",
+      "emptyDescription": "Здесь появятся шаги настройки организации."
     }
   },
   "feedback": {

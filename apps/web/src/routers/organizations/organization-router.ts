@@ -358,6 +358,7 @@ export const organizationsRouter = createTRPCRouter({
     }),
 
   getOnboardingChecklist: organizationBillingProcedure
+    .meta({ uts: KILO_API_UTS_SCOPES.organizationsBillingRead })
     .input(OrganizationIdInputSchema)
     .output(OrganizationOnboardingChecklistSchema)
     .query(async ({ input }) => {

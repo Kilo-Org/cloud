@@ -3874,6 +3874,29 @@
       "permissionDenied": "ഓർഗനൈസേഷന്റെ ഉടമയ്ക്കോ അഡ്മിനോ ബില്ലിംഗ് മാനേജർക്കോ മാത്രമേ ചൈൽഡ് ടീമുകൾ നിയന്ത്രിക്കാനാകൂ.",
       "roleInChildTeam": "ചൈൽഡ് ടീമിൽ {{role}}",
       "title": "ചൈൽഡ് ടീമുകൾ"
+    },
+    "setup": {
+      "title": "ഓർഗനൈസേഷൻ സെറ്റപ്പ്",
+      "progressEyebrow": "ഓൺബോർഡിംഗ് പുരോഗതി",
+      "progressDescription": "നിങ്ങളുടെ ഓർഗനൈസേഷൻ തയ്യാറാക്കാൻ ഈ ഘട്ടങ്ങൾ പൂർത്തിയാക്കുക.",
+      "stepsComplete": "ഘട്ടങ്ങൾ പൂർത്തിയായി",
+      "progressA11y": "{{total}}-ൽ {{completed}} ഘട്ടങ്ങൾ പൂർത്തിയായി",
+      "stepsLabel": "സെറ്റപ്പ് ഘട്ടങ്ങൾ",
+      "sourceControlTitle": "സോഴ്സ് കൺട്രോൾ",
+      "sourceControlDescription": "ഗൈഡഡ് സെറ്റപ്പിനായി GitHub കണക്റ്റ് ചെയ്യുക.",
+      "codeReviewerDescription": "പുൾ റിക്വസ്റ്റുകളും മെർജ് റിക്വസ്റ്റുകളും AI-സഹായത്തോടെ റിവ്യൂ ചെയ്യാൻ പ്രവർത്തനക്ഷമമാക്കുക.",
+      "codeReviewerNeedsSourceControl": "Code Reviewer പ്രവർത്തനക്ഷമമാക്കുന്നതിന് മുമ്പ് GitHub കണക്റ്റ് ചെയ്യുക.",
+      "turnOn": "ഓൺ ചെയ്യുക",
+      "turnOnCodeReviewer": "Code Reviewer ഓൺ ചെയ്യുക",
+      "inviteTeamTitle": "നിങ്ങളുടെ ടീമിനെ ക്ഷണിക്കുക",
+      "inviteTeamDescription": "Kilo-യിൽ സഹകരിക്കാൻ സഹപ്രവർത്തകരെ ഓർഗനൈസേഷനിൽ ചേർക്കുക.",
+      "completeTitle": "സെറ്റപ്പ് പൂർത്തിയായി",
+      "completeDescription": "നിങ്ങളുടെ ഓർഗനൈസേഷൻ സോഴ്സ് കൺട്രോൾ, Code Reviewer, ടീം ക്ഷണങ്ങൾ എന്നിവയ്ക്കായി തയ്യാറാണ്.",
+      "backToOrganization": "ഓർഗനൈസേഷൻ ഹബ്ബിലേക്ക് തിരികെ",
+      "permissionDenied": "ഓർഗനൈസേഷൻ ഉടമയ്ക്കോ അഡ്മിനോ ബില്ലിംഗ് മാനേജർക്കോ മാത്രമേ ഓർഗനൈസേഷൻ സെറ്റപ്പ് കൈകാര്യം ചെയ്യാനാകൂ. $t(organization.boundary.accessDeniedDescription)",
+      "loadErrorTitle": "ഓർഗനൈസേഷൻ സെറ്റപ്പ് ലോഡ് ചെയ്യാനായില്ല",
+      "emptyTitle": "സെറ്റപ്പ് ഘട്ടങ്ങളൊന്നുമില്ല",
+      "emptyDescription": "ഓർഗനൈസേഷൻ സെറ്റപ്പ് ഘട്ടങ്ങൾ ഇവിടെ കാണിക്കും."
     }
   },
   "authErrors": {

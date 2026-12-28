@@ -3874,6 +3874,29 @@
       "permissionDenied": "Alt komandaları yalnız təşkilatın sahibi, inzibatçısı və ya ödəniş meneceri idarə edə bilər.",
       "roleInChildTeam": "alt komandada {{role}}",
       "title": "Alt komandalar"
+    },
+    "setup": {
+      "title": "Təşkilat qurulumu",
+      "progressEyebrow": "Qurulum gedişatı",
+      "progressDescription": "Təşkilatınızı hazırlamaq üçün bu addımları tamamlayın.",
+      "stepsComplete": "addım tamamlandı",
+      "progressA11y": "{{total}} addımdan {{completed}} tamamlandı",
+      "stepsLabel": "Qurulum addımları",
+      "sourceControlTitle": "Mənbə nəzarəti",
+      "sourceControlDescription": "Bələdçili qurulum üçün GitHub-u qoşun.",
+      "codeReviewerDescription": "Pull request və merge request-lər üçün süni intellekt dəstəkli rəyləri aktivləşdirin.",
+      "codeReviewerNeedsSourceControl": "Code Reviewer-ı aktivləşdirməzdən əvvəl GitHub-u qoşun.",
+      "turnOn": "Aktivləşdirin",
+      "turnOnCodeReviewer": "Code Reviewer-ı aktivləşdirin",
+      "inviteTeamTitle": "Komandanızı dəvət edin",
+      "inviteTeamDescription": "Komanda yoldaşlarınızı təşkilata gətirin ki, Kilo-da birlikdə işləyə bilsinlər.",
+      "completeTitle": "Qurulum tamamlandı",
+      "completeDescription": "Təşkilatınız mənbə nəzarəti, Code Reviewer və komanda dəvətləri üçün hazırdır.",
+      "backToOrganization": "Təşkilat mərkəzinə qayıt",
+      "permissionDenied": "Təşkilat qurulumunu yalnız təşkilatın sahibi, inzibatçısı və ya ödəniş meneceri idarə edə bilər. $t(organization.boundary.accessDeniedDescription)",
+      "loadErrorTitle": "Təşkilat qurulumu yüklənə bilmədi",
+      "emptyTitle": "Qurulum addımı yoxdur",
+      "emptyDescription": "Təşkilat qurulum addımları burada görünəcək."
     }
   },
   "authErrors": {

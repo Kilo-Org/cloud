@@ -3874,6 +3874,29 @@
       "permissionDenied": "صرف تنظیم کا مالک، منتظم یا بلنگ مینیجر ہی ذیلی ٹیموں کا انتظام کر سکتا ہے۔",
       "roleInChildTeam": "ذیلی ٹیم میں {{role}}",
       "title": "ذیلی ٹیمیں"
+    },
+    "setup": {
+      "title": "تنظیم کا سیٹ اپ",
+      "progressEyebrow": "آن بورڈنگ کی پیش رفت",
+      "progressDescription": "اپنی تنظیم تیار کرنے کے لیے یہ مراحل مکمل کریں۔",
+      "stepsComplete": "مراحل مکمل",
+      "progressA11y": "{{total}} میں سے {{completed}} مراحل مکمل",
+      "stepsLabel": "سیٹ اپ کے مراحل",
+      "sourceControlTitle": "سورس کنٹرول",
+      "sourceControlDescription": "رہنمائی والے سیٹ اپ کے لیے GitHub جوڑیں۔",
+      "codeReviewerDescription": "پل ریکویسٹس اور مرج ریکویسٹس کے لیے AI کی مدد سے جائزے فعال کریں۔",
+      "codeReviewerNeedsSourceControl": "کوڈ ریویور فعال کرنے سے پہلے GitHub جوڑیں۔",
+      "turnOn": "فعال کریں",
+      "turnOnCodeReviewer": "کوڈ ریویور فعال کریں",
+      "inviteTeamTitle": "اپنی ٹیم کو مدعو کریں",
+      "inviteTeamDescription": "ٹیم کے ساتھیوں کو تنظیم میں شامل کریں تاکہ وہ Kilo میں تعاون کر سکیں۔",
+      "completeTitle": "سیٹ اپ مکمل",
+      "completeDescription": "آپ کی تنظیم سورس کنٹرول، کوڈ ریویور اور ٹیم کی دعوتوں کے لیے تیار ہے۔",
+      "backToOrganization": "تنظیم ہب پر واپس جائیں",
+      "permissionDenied": "تنظیم کا صرف مالک، منتظم یا بلنگ مینیجر ہی تنظیم کا سیٹ اپ منظم کر سکتا ہے۔ $t(organization.boundary.accessDeniedDescription)",
+      "loadErrorTitle": "تنظیم کا سیٹ اپ لوڈ نہیں ہو سکا",
+      "emptyTitle": "سیٹ اپ کے کوئی مراحل نہیں",
+      "emptyDescription": "تنظیم کے سیٹ اپ کے مراحل یہاں ظاہر ہوں گے۔"
     }
   },
   "authErrors": {

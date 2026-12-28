@@ -3874,6 +3874,29 @@
       "permissionDenied": "Ngumnikazi wenhlangano, umlawuli noma umphathi wokukhokha kuphela ongaphatha amathimba angaphansi.",
       "roleInChildTeam": "{{role}} ethimbeni elingaphansi",
       "title": "Amathimba angaphansi"
+    },
+    "setup": {
+      "title": "Ukusethwa kwenhlangano",
+      "progressEyebrow": "Inqubekela phambili yokwethulwa",
+      "progressDescription": "Qedela lezi zinyathelo ukulungiselela inhlangano yakho.",
+      "stepsComplete": "izinyathelo ziqediwe",
+      "progressA11y": "{{completed}} kwezingu-{{total}} izinyathelo ziqediwe",
+      "stepsLabel": "Izinyathelo zokusetha",
+      "sourceControlTitle": "Ukulawula umthombo",
+      "sourceControlDescription": "Xhuma i-GitHub ukuze uthole usizo lokusetha oluholayo.",
+      "codeReviewerDescription": "Nika amandla ukubuyekezwa okusizwa yi-AI kwezicelo zokudonsa nezicelo zokuhlanganisa.",
+      "codeReviewerNeedsSourceControl": "Xhuma i-GitHub ngaphambi kokunika amandla i-Code Reviewer.",
+      "turnOn": "Vula",
+      "turnOnCodeReviewer": "Vula i-Code Reviewer",
+      "inviteTeamTitle": "Mema ithimba lakho",
+      "inviteTeamDescription": "Letha ozakwenu kwinhlangano ukuze basebenze ndawonye ku-Kilo.",
+      "completeTitle": "Ukusetha kuqediwe",
+      "completeDescription": "Inhlangano yakho isilungele ukulawula umthombo, i-Code Reviewer, nezimemo zethimba.",
+      "backToOrganization": "Buyela endaweni eyinhloko yenhlangano",
+      "permissionDenied": "Umnikazi wenhlangano, umlawuli noma umphathi wokukhokha kuphela ongaphatha ukusethwa kwenhlangano. $t(organization.boundary.accessDeniedDescription)",
+      "loadErrorTitle": "Akukwazanga ukulayisha ukusethwa kwenhlangano",
+      "emptyTitle": "Azikho izinyathelo zokusetha",
+      "emptyDescription": "Izinyathelo zokusetha kwenhlangano zizovela lapha."
     }
   },
   "authErrors": {

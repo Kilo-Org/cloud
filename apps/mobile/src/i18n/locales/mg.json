@@ -3874,6 +3874,29 @@
       "permissionDenied": "Ny tompon'ny fikambanana, ny mpitantana na ny mpitantana ny faktiora ihany no afaka mitantana vondrona zana.",
       "roleInChildTeam": "{{role}} ao amin'ny vondrona zana",
       "title": "Vondrona zana"
+    },
+    "setup": {
+      "title": "Fandaminana ny fikambanana",
+      "progressEyebrow": "Fandrosoan'ny fanombohana",
+      "progressDescription": "Fenoy ireto dingana ireto hanomanana ny fikambananao.",
+      "stepsComplete": "dingana vita",
+      "progressA11y": "{{completed}} amin'ny {{total}} dingana vita",
+      "stepsLabel": "Dingana fandaminana",
+      "sourceControlTitle": "Fitantanana loharano",
+      "sourceControlDescription": "Ampifangaro amin'ny GitHub mba hahazoana fandaminana misy tari-dalana.",
+      "codeReviewerDescription": "Velomy ny fanamarinana ampian'ny AI ho an'ny pull request sy merge request.",
+      "codeReviewerNeedsSourceControl": "Ampifangaro amin'ny GitHub alohan'ny hamelomana ny Code Reviewer.",
+      "turnOn": "Velomy",
+      "turnOnCodeReviewer": "Velomy ny Code Reviewer",
+      "inviteTeamTitle": "Asao ny ekipanao",
+      "inviteTeamDescription": "Ampidiro ao amin'ny fikambanana ny mpiara-miasa mba hiara-hiasa ao amin'ny Kilo izy ireo.",
+      "completeTitle": "Vita ny fandaminana",
+      "completeDescription": "Vonona ny fikambananao ho an'ny fitantanana loharano, Code Reviewer, ary fanasana ny ekipa.",
+      "backToOrganization": "Hiverina any amin'ny ivon'ny fikambanana",
+      "permissionDenied": "Ny tompon'ny fikambanana, ny mpitantana na ny mpitantana ny faktiora ihany no afaka mitantana ny fandaminana ny fikambanana. $t(organization.boundary.accessDeniedDescription)",
+      "loadErrorTitle": "Tsy afaka naka ny fandaminana ny fikambanana",
+      "emptyTitle": "Tsy misy dingana fandaminana",
+      "emptyDescription": "Eto no hiseho ireo dingana fandaminana ny fikambanana."
     }
   },
   "authErrors": {

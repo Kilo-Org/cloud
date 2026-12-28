@@ -3874,6 +3874,29 @@
       "permissionDenied": "Erakunde baten jabeak, administratzaileak edo fakturazio-kudeatzaileak soilik kudea ditzake azpitaldeak.",
       "roleInChildTeam": "{{role}} azpitaldean",
       "title": "Azpitaldeak"
+    },
+    "setup": {
+      "title": "Erakundearen konfigurazioa",
+      "progressEyebrow": "Sarrera-prozesuaren aurrerapena",
+      "progressDescription": "Osatu urrats hauek zure erakundea prestatzeko.",
+      "stepsComplete": "urrats osatuta",
+      "progressA11y": "{{total}} urratsetatik {{completed}} osatuta",
+      "stepsLabel": "Konfigurazio-urratsak",
+      "sourceControlTitle": "Iturri-kontrola",
+      "sourceControlDescription": "Konektatu GitHub gidatutako konfiguraziorako.",
+      "codeReviewerDescription": "Gaitu IA lagundutako berrikuspenak pull request eta merge requestetarako.",
+      "codeReviewerNeedsSourceControl": "Konektatu GitHub Code Reviewer gaitzen aurretik.",
+      "turnOn": "Gaitu",
+      "turnOnCodeReviewer": "Gaitu Code Reviewer",
+      "inviteTeamTitle": "Gonbidatu zure taldea",
+      "inviteTeamDescription": "Ekarri taldekideak erakundera Kilo-n lankidetzan aritzeko.",
+      "completeTitle": "Konfigurazioa osatuta",
+      "completeDescription": "Zure erakundea prest dago iturri-kontrola, Code Reviewer eta talde-gonbidapenak erabiltzeko.",
+      "backToOrganization": "Itzuli erakundearen gunera",
+      "permissionDenied": "Erakunde baten jabeak, administratzaileak edo fakturazio-kudeatzaileak soilik kudea dezake erakundearen konfigurazioa. $t(organization.boundary.accessDeniedDescription)",
+      "loadErrorTitle": "Ezin izan da erakundearen konfigurazioa kargatu",
+      "emptyTitle": "Ez dago konfigurazio-urratsik",
+      "emptyDescription": "Erakundearen konfigurazio-urratsak hemen agertuko dira."
     }
   },
   "authErrors": {

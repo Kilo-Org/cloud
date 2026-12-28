@@ -3874,6 +3874,29 @@
       "permissionDenied": "நிறுவனத்தின் உரிமையாளர், நிர்வாகி அல்லது கட்டண மேலாளர் மட்டுமே துணைக் குழுக்களை நிர்வகிக்க முடியும்.",
       "roleInChildTeam": "துணைக் குழுவில் {{role}}",
       "title": "துணைக் குழுக்கள்"
+    },
+    "setup": {
+      "title": "நிறுவன அமைப்பு",
+      "progressEyebrow": "தொடக்க முன்னேற்றம்",
+      "progressDescription": "உங்கள் நிறுவனத்தைத் தயாராக்க இந்தப் படிகளை முடிக்கவும்.",
+      "stepsComplete": "படிகள் முடிந்தன",
+      "progressA11y": "{{total}} படிகளில் {{completed}} முடிந்தன",
+      "stepsLabel": "அமைப்புப் படிகள்",
+      "sourceControlTitle": "மூலக் கட்டுப்பாடு",
+      "sourceControlDescription": "வழிகாட்டப்பட்ட அமைப்பிற்காக GitHub-ஐ இணைக்கவும்.",
+      "codeReviewerDescription": "புல் ரிக்வெஸ்ட்கள் மற்றும் மெர்ஜ் ரிக்வெஸ்ட்களுக்கு AI உதவியுடன் கூடிய மதிப்பாய்வுகளை இயக்கவும்.",
+      "codeReviewerNeedsSourceControl": "Code Reviewer-ஐ இயக்குவதற்கு முன் GitHub-ஐ இணைக்கவும்.",
+      "turnOn": "இயக்கு",
+      "turnOnCodeReviewer": "Code Reviewer-ஐ இயக்கு",
+      "inviteTeamTitle": "உங்கள் குழுவை அழைக்கவும்",
+      "inviteTeamDescription": "குழு உறுப்பினர்கள் Kilo-வில் ஒத்துழைக்க, அவர்களை நிறுவனத்திற்குள் அழைத்து வாருங்கள்.",
+      "completeTitle": "அமைப்பு முடிந்தது",
+      "completeDescription": "உங்கள் நிறுவனம் மூலக் கட்டுப்பாடு, Code Reviewer மற்றும் குழு அழைப்புகளுக்குத் தயாராக உள்ளது.",
+      "backToOrganization": "நிறுவன மையத்திற்குத் திரும்பு",
+      "permissionDenied": "நிறுவன உரிமையாளர், நிர்வாகி அல்லது கட்டண மேலாளர் மட்டுமே நிறுவன அமைப்பை நிர்வகிக்க முடியும். $t(organization.boundary.accessDeniedDescription)",
+      "loadErrorTitle": "நிறுவன அமைப்பை ஏற்ற முடியவில்லை",
+      "emptyTitle": "அமைப்புப் படிகள் இல்லை",
+      "emptyDescription": "நிறுவன அமைப்புப் படிகள் இங்கே தோன்றும்."
     }
   },
   "authErrors": {

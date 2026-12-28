@@ -3866,6 +3866,29 @@
       "permissionDenied": "Alt ekipleri yalnızca bir kuruluş sahibi, yöneticisi veya faturalandırma yöneticisi yönetebilir.",
       "roleInChildTeam": "Alt ekipte {{role}}",
       "title": "Alt ekipler"
+    },
+    "setup": {
+      "title": "Kuruluş kurulumu",
+      "progressEyebrow": "Katılım ilerlemesi",
+      "progressDescription": "Kuruluşunuzu hazırlamak için bu adımları tamamlayın.",
+      "stepsComplete": "adım tamamlandı",
+      "progressA11y": "{{total}} adımdan {{completed}} tanesi tamamlandı",
+      "stepsLabel": "Kurulum adımları",
+      "sourceControlTitle": "Kaynak kontrolü",
+      "sourceControlDescription": "Yönlendirmeli kurulum için GitHub'ı bağlayın.",
+      "codeReviewerDescription": "Çekme istekleri ve birleştirme istekleri için yapay zeka destekli incelemeleri etkinleştirin.",
+      "codeReviewerNeedsSourceControl": "Code Reviewer'ı etkinleştirmeden önce GitHub'ı bağlayın.",
+      "turnOn": "Etkinleştir",
+      "turnOnCodeReviewer": "Code Reviewer'ı etkinleştir",
+      "inviteTeamTitle": "Ekibinizi davet edin",
+      "inviteTeamDescription": "Kilo'da iş birliği yapabilmeleri için ekip arkadaşlarınızı kuruluşa dahil edin.",
+      "completeTitle": "Kurulum tamamlandı",
+      "completeDescription": "Kuruluşunuz kaynak kontrolü, Code Reviewer ve ekip davetleri için hazır.",
+      "backToOrganization": "Kuruluş merkezine dön",
+      "permissionDenied": "Kuruluş kurulumunu yalnızca kuruluş sahibi, yöneticisi veya faturalandırma yöneticisi yönetebilir. $t(organization.boundary.accessDeniedDescription)",
+      "loadErrorTitle": "Kuruluş kurulumu yüklenemedi",
+      "emptyTitle": "Kurulum adımı yok",
+      "emptyDescription": "Kuruluş kurulum adımları burada görünecek."
     }
   },
   "feedback": {

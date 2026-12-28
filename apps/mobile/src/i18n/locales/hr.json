@@ -3944,6 +3944,29 @@
       "permissionDenied": "Samo vlasnik organizacije, administrator ili upravitelj naplate mogu upravljati podređenim timovima.",
       "roleInChildTeam": "{{role}} u podređenom timu",
       "title": "Podređeni timovi"
+    },
+    "setup": {
+      "title": "Postavljanje organizacije",
+      "progressEyebrow": "Napredak uvođenja",
+      "progressDescription": "Dovršite ove korake kako biste pripremili svoju organizaciju.",
+      "stepsComplete": "dovršenih koraka",
+      "progressA11y": "{{completed}} od {{total}} koraka dovršeno",
+      "stepsLabel": "Koraci postavljanja",
+      "sourceControlTitle": "Kontrola izvornog koda",
+      "sourceControlDescription": "Povežite GitHub za vođeno postavljanje.",
+      "codeReviewerDescription": "Omogućite AI-potpomognute recenzije za pull i merge zahtjeve.",
+      "codeReviewerNeedsSourceControl": "Povežite GitHub prije omogućavanja značajke Code Reviewer.",
+      "turnOn": "Uključi",
+      "turnOnCodeReviewer": "Uključi Code Reviewer",
+      "inviteTeamTitle": "Pozovite svoj tim",
+      "inviteTeamDescription": "Dodajte članove tima u organizaciju kako bi mogli surađivati u Kilu.",
+      "completeTitle": "Postavljanje dovršeno",
+      "completeDescription": "Vaša je organizacija spremna za kontrolu izvornog koda, Code Reviewer i pozive tima.",
+      "backToOrganization": "Natrag u središte organizacije",
+      "permissionDenied": "Samo vlasnik organizacije, administrator ili upravitelj naplate može upravljati postavljanjem organizacije. $t(organization.boundary.accessDeniedDescription)",
+      "loadErrorTitle": "Nije moguće učitati postavljanje organizacije",
+      "emptyTitle": "Nema koraka postavljanja",
+      "emptyDescription": "Koraci postavljanja organizacije prikazat će se ovdje."
     }
   },
   "authErrors": {

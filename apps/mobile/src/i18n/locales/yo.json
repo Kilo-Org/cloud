@@ -3817,6 +3817,29 @@
       "permissionDenied": "Ẹni tó ni àjọ, alákòóso tàbí olùṣàkóso ìsanwó nìkan ló lè ṣàkóso àwọn ẹgbẹ́ ọmọ.",
       "roleInChildTeam": "{{role}} nínú ẹgbẹ́ ọmọ",
       "title": "Àwọn ẹgbẹ́ ọmọ"
+    },
+    "setup": {
+      "title": "Ìṣètò àjọ",
+      "progressEyebrow": "Ìtẹ̀síwájú ìbẹ̀rẹ̀",
+      "progressDescription": "Parí àwọn ìgbésẹ̀ wọ̀nyí láti mú àjọ rẹ sílẹ̀.",
+      "stepsComplete": "àwọn ìgbésẹ̀ ti parí",
+      "progressA11y": "{{completed}} nínú {{total}} ìgbésẹ̀ ti parí",
+      "stepsLabel": "Àwọn ìgbésẹ̀ ìṣètò",
+      "sourceControlTitle": "Ìṣàkóso orísun",
+      "sourceControlDescription": "So GitHub pọ̀ fún ìṣètò amọ́nà.",
+      "codeReviewerDescription": "Mú àwọn àyẹ̀wò tí AI ṣèrànwọ́ ṣiṣẹ́ fún àwọn ìbéèrè fífà àti àwọn ìbéèrè àkópọ̀.",
+      "codeReviewerNeedsSourceControl": "So GitHub pọ̀ kí o tó mú Code Reviewer ṣiṣẹ́.",
+      "turnOn": "Mú ṣiṣẹ́",
+      "turnOnCodeReviewer": "Mú Code Reviewer ṣiṣẹ́",
+      "inviteTeamTitle": "Késíni ẹgbẹ́ rẹ",
+      "inviteTeamDescription": "Mú àwọn ẹlẹ́gbẹ́ wọ inú àjọ kí wọ́n lè ṣiṣẹ́ papọ̀ ní Kilo.",
+      "completeTitle": "Ìṣètò ti parí",
+      "completeDescription": "Àjọ rẹ ti ṣetán fún ìṣàkóso orísun, Code Reviewer, àti àwọn ìkésíni ẹgbẹ́.",
+      "backToOrganization": "Padà sí ibùdó àjọ",
+      "permissionDenied": "Ẹni tó ni àjọ, alákòóso tàbí olùṣàkóso ìsanwó nìkan ló lè ṣàkóso ìṣètò àjọ. $t(organization.boundary.accessDeniedDescription)",
+      "loadErrorTitle": "Kò lè gbé ìṣètò àjọ wọ́lé",
+      "emptyTitle": "Kò sí àwọn ìgbésẹ̀ ìṣètò",
+      "emptyDescription": "Àwọn ìgbésẹ̀ ìṣètò àjọ yóò hàn níbí."
     }
   },
   "authErrors": {

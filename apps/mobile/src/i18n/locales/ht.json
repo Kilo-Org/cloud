@@ -3874,6 +3874,29 @@
       "permissionDenied": "Sèlman yon pwopriyetè òganizasyon, yon administratè oswa yon responsab faktirasyon ki ka jere ekip pitit yo.",
       "roleInChildTeam": "{{role}} nan ekip pitit",
       "title": "Ekip pitit"
+    },
+    "setup": {
+      "title": "Konfigirasyon òganizasyon",
+      "progressEyebrow": "Pwogres nan demaraj",
+      "progressDescription": "Konplete etap sa yo pou prepare òganizasyon ou.",
+      "stepsComplete": "etap konplete",
+      "progressA11y": "{{completed}} sou {{total}} etap konplete",
+      "stepsLabel": "Etap konfigirasyon yo",
+      "sourceControlTitle": "Kontwòl sous",
+      "sourceControlDescription": "Konekte GitHub pou konfigirasyon gide.",
+      "codeReviewerDescription": "Aktive revizyon ki asisté pa AI pou pull requests ak merge requests.",
+      "codeReviewerNeedsSourceControl": "Konekte GitHub anvan ou aktive Code Reviewer.",
+      "turnOn": "Aktive",
+      "turnOnCodeReviewer": "Aktive Code Reviewer",
+      "inviteTeamTitle": "Envite ekip ou",
+      "inviteTeamDescription": "Menne koekipyè yo nan òganizasyon an pou yo ka kolabore nan Kilo.",
+      "completeTitle": "Konfigirasyon fini",
+      "completeDescription": "Òganizasyon ou pare pou kontwòl sous, Code Reviewer, ak envitasyon ekip yo.",
+      "backToOrganization": "Retounen nan katye jeneral òganizasyon an",
+      "permissionDenied": "Se sèlman yon pwopriyetè, yon administratè oswa yon responsab faktirasyon nan yon òganizasyon ki ka jere konfigirasyon òganizasyon an. $t(organization.boundary.accessDeniedDescription)",
+      "loadErrorTitle": "Pa ka chaje konfigirasyon òganizasyon an",
+      "emptyTitle": "Pa gen etap konfigirasyon",
+      "emptyDescription": "Etap konfigirasyon òganizasyon yo ap parèt la a."
     }
   },
   "authErrors": {

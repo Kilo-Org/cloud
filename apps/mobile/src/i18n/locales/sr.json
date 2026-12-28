@@ -3944,6 +3944,29 @@
       "permissionDenied": "Samo vlasnik organizacije, administrator ili menadžer za naplatu mogu da upravljaju podređenim timovima.",
       "roleInChildTeam": "{{role}} u podređenom timu",
       "title": "Podređeni timovi"
+    },
+    "setup": {
+      "title": "Podešavanje organizacije",
+      "progressEyebrow": "Napredak uvođenja",
+      "progressDescription": "Završite ove korake da biste pripremili organizaciju.",
+      "stepsComplete": "koraka završeno",
+      "progressA11y": "{{completed}} od {{total}} koraka završeno",
+      "stepsLabel": "Koraci podešavanja",
+      "sourceControlTitle": "Kontrola izvornog koda",
+      "sourceControlDescription": "Povežite GitHub za vođeno podešavanje.",
+      "codeReviewerDescription": "Omogućite recenzije uz pomoć AI za pull request-ove i merge request-ove.",
+      "codeReviewerNeedsSourceControl": "Povežite GitHub pre uključivanja Code Reviewer-a.",
+      "turnOn": "Uključite",
+      "turnOnCodeReviewer": "Uključite Code Reviewer",
+      "inviteTeamTitle": "Pozovite svoj tim",
+      "inviteTeamDescription": "Dovedite članove tima u organizaciju kako bi mogli da sarađuju u Kilo-u.",
+      "completeTitle": "Podešavanje je završeno",
+      "completeDescription": "Vaša organizacija je spremna za kontrolu izvornog koda, Code Reviewer i pozivnice timu.",
+      "backToOrganization": "Nazad na centar organizacije",
+      "permissionDenied": "Samo vlasnik organizacije, administrator ili menadžer za naplatu mogu da upravljaju podešavanjem organizacije. $t(organization.boundary.accessDeniedDescription)",
+      "loadErrorTitle": "Nije moguće učitati podešavanje organizacije",
+      "emptyTitle": "Nema koraka podešavanja",
+      "emptyDescription": "Koraci podešavanja organizacije pojaviće se ovde."
     }
   },
   "authErrors": {

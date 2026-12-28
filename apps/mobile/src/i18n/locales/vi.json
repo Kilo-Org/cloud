@@ -3866,6 +3866,29 @@
       "permissionDenied": "Chỉ chủ sở hữu tổ chức, quản trị viên hoặc người quản lý thanh toán mới có thể quản lý nhóm con.",
       "roleInChildTeam": "{{role}} trong nhóm con",
       "title": "Nhóm con"
+    },
+    "setup": {
+      "title": "Thiết lập tổ chức",
+      "progressEyebrow": "Tiến độ làm quen",
+      "progressDescription": "Hoàn thành các bước này để chuẩn bị cho tổ chức của bạn.",
+      "stepsComplete": "bước đã hoàn thành",
+      "progressA11y": "{{completed}} trên {{total}} bước đã hoàn thành",
+      "stepsLabel": "Các bước thiết lập",
+      "sourceControlTitle": "Quản lý mã nguồn",
+      "sourceControlDescription": "Kết nối GitHub để được hướng dẫn thiết lập.",
+      "codeReviewerDescription": "Bật đánh giá có AI hỗ trợ cho pull request và merge request.",
+      "codeReviewerNeedsSourceControl": "Kết nối GitHub trước khi bật Code Reviewer.",
+      "turnOn": "Bật",
+      "turnOnCodeReviewer": "Bật Code Reviewer",
+      "inviteTeamTitle": "Mời nhóm của bạn",
+      "inviteTeamDescription": "Thêm đồng đội vào tổ chức để họ có thể cộng tác trong Kilo.",
+      "completeTitle": "Thiết lập hoàn tất",
+      "completeDescription": "Tổ chức của bạn đã sẵn sàng cho quản lý mã nguồn, Code Reviewer và lời mời nhóm.",
+      "backToOrganization": "Quay lại trung tâm tổ chức",
+      "permissionDenied": "Chỉ chủ sở hữu, quản trị viên hoặc người quản lý thanh toán của tổ chức mới có thể quản lý thiết lập tổ chức. $t(organization.boundary.accessDeniedDescription)",
+      "loadErrorTitle": "Không thể tải thiết lập tổ chức",
+      "emptyTitle": "Không có bước thiết lập",
+      "emptyDescription": "Các bước thiết lập tổ chức sẽ hiển thị tại đây."
     }
   },
   "feedback": {

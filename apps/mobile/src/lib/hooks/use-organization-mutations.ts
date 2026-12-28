@@ -1,3 +1,4 @@
+/* eslint-disable max-lines -- one organization mutation hook owns every member, settings and invite write contract */
 import {
   hashKey,
   type QueryClient,
@@ -266,7 +267,12 @@ export function useOrganizationMutations(
       // eslint-disable-next-line typescript-eslint/promise-function-async -- conflicting require-await rule
       mutationFn: (input: { email: string; role: OrgRole }) =>
         trpcClient.organizations.members.invite.mutate({ organizationId, ...input }),
-      onSuccess: invalidateWithMembers,
+      onSuccess: () => {
+        void invalidateWithMembers();
+        void queryClient.invalidateQueries({
+          queryKey: trpc.organizations.getOnboardingChecklist.queryKey({ organizationId }),
+        });
+      },
       onSettled: invalidateAll,
     }),
 

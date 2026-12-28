@@ -4014,6 +4014,29 @@
       "permissionDenied": "Podřízené týmy může spravovat jen vlastník organizace, správce nebo správce fakturace.",
       "roleInChildTeam": "{{role}} v podřízeném týmu",
       "title": "Podřízené týmy"
+    },
+    "setup": {
+      "title": "Nastavení organizace",
+      "progressEyebrow": "Průběh onboardingu",
+      "progressDescription": "Dokončete tyto kroky a připravte svou organizaci.",
+      "stepsComplete": "kroků dokončeno",
+      "progressA11y": "{{completed}} z {{total}} kroků dokončeno",
+      "stepsLabel": "Kroky nastavení",
+      "sourceControlTitle": "Správa zdrojového kódu",
+      "sourceControlDescription": "Připojte GitHub pro nastavení s průvodcem.",
+      "codeReviewerDescription": "Zapněte recenze s podporou AI pro pull requesty a merge requesty.",
+      "codeReviewerNeedsSourceControl": "Před zapnutím Code Reviewer připojte GitHub.",
+      "turnOn": "Zapnout",
+      "turnOnCodeReviewer": "Zapnout Code Reviewer",
+      "inviteTeamTitle": "Pozvěte svůj tým",
+      "inviteTeamDescription": "Zapojte kolegy do organizace, aby mohli spolupracovat v Kilo.",
+      "completeTitle": "Nastavení dokončeno",
+      "completeDescription": "Vaše organizace je připravena na správu zdrojového kódu, Code Reviewer a pozvánky členů týmu.",
+      "backToOrganization": "Zpět do centra organizace",
+      "permissionDenied": "Nastavení organizace může spravovat jen její vlastník, správce nebo správce fakturace. $t(organization.boundary.accessDeniedDescription)",
+      "loadErrorTitle": "Nepodařilo se načíst nastavení organizace",
+      "emptyTitle": "Žádné kroky nastavení",
+      "emptyDescription": "Zde se zobrazí kroky nastavení organizace."
     }
   },
   "authErrors": {

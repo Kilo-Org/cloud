@@ -3874,6 +3874,29 @@
       "permissionDenied": "Еншілес топтарды тек ұйымның иесі, әкімшісі немесе төлем менеджері басқара алады.",
       "roleInChildTeam": "Еншілес топтағы {{role}}",
       "title": "Еншілес топтар"
+    },
+    "setup": {
+      "title": "Ұйымды баптау",
+      "progressEyebrow": "Бастапқы баптау барысы",
+      "progressDescription": "Ұйымыңызды дайындау үшін осы қадамдарды орындаңыз.",
+      "stepsComplete": "қадам орындалды",
+      "progressA11y": "{{total}} қадамның {{completed}} орындалды",
+      "stepsLabel": "Баптау қадамдары",
+      "sourceControlTitle": "Бастапқы кодты басқару",
+      "sourceControlDescription": "Бағытталған баптау үшін GitHub қосыңыз.",
+      "codeReviewerDescription": "Pull request және merge request сұраулары үшін AI көмегімен шолуларды қосу.",
+      "codeReviewerNeedsSourceControl": "Code Reviewer қоспас бұрын GitHub қосыңыз.",
+      "turnOn": "Қосу",
+      "turnOnCodeReviewer": "Code Reviewer қосу",
+      "inviteTeamTitle": "Командаңызды шақырыңыз",
+      "inviteTeamDescription": "Командаластарыңызды ұйымға қосыңыз, олар Kilo-да бірлесіп жұмыс істей алады.",
+      "completeTitle": "Баптау аяқталды",
+      "completeDescription": "Ұйымыңыз бастапқы кодты басқаруға, Code Reviewer-ге және команда шақыруларына дайын.",
+      "backToOrganization": "Ұйым хабына оралу",
+      "permissionDenied": "Ұйымды баптауды тек ұйымның иесі, әкімшісі немесе төлем менеджері басқара алады. $t(organization.boundary.accessDeniedDescription)",
+      "loadErrorTitle": "Ұйым баптауын жүктеу мүмкін болмады",
+      "emptyTitle": "Баптау қадамдары жоқ",
+      "emptyDescription": "Ұйымды баптау қадамдары осында көрсетіледі."
     }
   },
   "authErrors": {

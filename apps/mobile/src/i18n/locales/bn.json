@@ -3874,6 +3874,29 @@
       "permissionDenied": "শুধুমাত্র সংস্থার মালিক, অ্যাডমিন বা বিলিং ম্যানেজার চাইল্ড টিম পরিচালনা করতে পারেন।",
       "roleInChildTeam": "চাইল্ড টিমে {{role}}",
       "title": "চাইল্ড টিম"
+    },
+    "setup": {
+      "title": "সংস্থা সেটআপ",
+      "progressEyebrow": "অনবোর্ডিং অগ্রগতি",
+      "progressDescription": "আপনার সংস্থা প্রস্তুত করতে এই ধাপগুলো সম্পূর্ণ করুন।",
+      "stepsComplete": "ধাপ সম্পূর্ণ",
+      "progressA11y": "{{total}}টির মধ্যে {{completed}}টি ধাপ সম্পূর্ণ",
+      "stepsLabel": "সেটআপ ধাপ",
+      "sourceControlTitle": "সোর্স কন্ট্রোল",
+      "sourceControlDescription": "গাইডেড সেটআপের জন্য GitHub সংযুক্ত করুন।",
+      "codeReviewerDescription": "পুল রিকোয়েস্ট এবং মার্জ রিকোয়েস্টের জন্য AI-সহায়ক রিভিউ সক্রিয় করুন।",
+      "codeReviewerNeedsSourceControl": "Code Reviewer সক্রিয় করার আগে GitHub সংযুক্ত করুন।",
+      "turnOn": "চালু করুন",
+      "turnOnCodeReviewer": "Code Reviewer চালু করুন",
+      "inviteTeamTitle": "আপনার টিমকে আমন্ত্রণ জানান",
+      "inviteTeamDescription": "সহকর্মীদের সংস্থায় নিয়ে আসুন যাতে তারা Kilo-তে সহযোগিতা করতে পারে।",
+      "completeTitle": "সেটআপ সম্পূর্ণ",
+      "completeDescription": "আপনার সংস্থা সোর্স কন্ট্রোল, Code Reviewer এবং টিম আমন্ত্রণের জন্য প্রস্তুত।",
+      "backToOrganization": "সংস্থা হাব-এ ফিরে যান",
+      "permissionDenied": "শুধুমাত্র সংস্থার মালিক, অ্যাডমিন বা বিলিং ম্যানেজার সংস্থা সেটআপ পরিচালনা করতে পারেন। $t(organization.boundary.accessDeniedDescription)",
+      "loadErrorTitle": "সংস্থা সেটআপ লোড করা যায়নি",
+      "emptyTitle": "কোনো সেটআপ ধাপ নেই",
+      "emptyDescription": "সংস্থা সেটআপের ধাপগুলো এখানে দেখা যাবে।"
     }
   },
   "authErrors": {

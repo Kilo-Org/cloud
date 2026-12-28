@@ -3874,6 +3874,29 @@
       "permissionDenied": "Ang may-ari, admin o tagapamahala ng pagsingil lang ng organisasyon ang puwedeng pamahalaan ang mga child team.",
       "roleInChildTeam": "{{role}} sa child team",
       "title": "Mga child team"
+    },
+    "setup": {
+      "title": "Pag-setup ng organisasyon",
+      "progressEyebrow": "Progreso ng onboarding",
+      "progressDescription": "Kumpletuhin ang mga hakbang na ito upang ihanda ang iyong organisasyon.",
+      "stepsComplete": "hakbang ang nakumpleto",
+      "progressA11y": "{{completed}} sa {{total}} hakbang ang nakumpleto",
+      "stepsLabel": "Mga hakbang sa pag-setup",
+      "sourceControlTitle": "Kontrol ng source",
+      "sourceControlDescription": "Ikonekta ang GitHub para sa gabay na pag-setup.",
+      "codeReviewerDescription": "I-enable ang mga review na tinutulungan ng AI para sa mga pull request at merge request.",
+      "codeReviewerNeedsSourceControl": "Ikonekta ang GitHub bago i-enable ang Code Reviewer.",
+      "turnOn": "I-on",
+      "turnOnCodeReviewer": "I-on ang Code Reviewer",
+      "inviteTeamTitle": "Imbitahan ang iyong team",
+      "inviteTeamDescription": "Dalhin ang mga kasamahan sa team sa organisasyon upang makipagtulungan sila sa Kilo.",
+      "completeTitle": "Kumpleto na ang pag-setup",
+      "completeDescription": "Handa na ang iyong organisasyon para sa kontrol ng source, Code Reviewer, at mga imbitasyon sa team.",
+      "backToOrganization": "Bumalik sa hub ng organisasyon",
+      "permissionDenied": "Ang may-ari, admin o tagapamahala ng pagsingil lang ng organisasyon ang puwedeng mamahala sa pag-setup ng organisasyon. $t(organization.boundary.accessDeniedDescription)",
+      "loadErrorTitle": "Hindi ma-load ang pag-setup ng organisasyon",
+      "emptyTitle": "Walang mga hakbang sa pag-setup",
+      "emptyDescription": "Dito lalabas ang mga hakbang sa pag-setup ng organisasyon."
     }
   },
   "authErrors": {

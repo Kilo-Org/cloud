@@ -3874,6 +3874,29 @@
       "permissionDenied": "یوازې د سازمان مالک، مدیر یا د بلونو مدیر کولی شي فرعي ډلې مدیریت کړي.",
       "roleInChildTeam": "{{role}} په فرعي ډله کې",
       "title": "فرعي ډلې"
+    },
+    "setup": {
+      "title": "د سازمان تنظیم",
+      "progressEyebrow": "د آنبورډینګ پرمختګ",
+      "progressDescription": "خپل سازمان چمتو کولو لپاره دا ګامونه بشپړ کړئ.",
+      "stepsComplete": "ګامونه بشپړ",
+      "progressA11y": "له {{total}} څخه {{completed}} ګامونه بشپړ",
+      "stepsLabel": "د تنظیم ګامونه",
+      "sourceControlTitle": "د سرچینې کنټرول",
+      "sourceControlDescription": "د لارښود تنظیم لپاره GitHub وصل کړئ.",
+      "codeReviewerDescription": "د pull request او merge request لپاره د AI په مرسته بیاکتنې فعالې کړئ.",
+      "codeReviewerNeedsSourceControl": "د Code Reviewer له فعالولو مخکې GitHub وصل کړئ.",
+      "turnOn": "فعال کړئ",
+      "turnOnCodeReviewer": "Code Reviewer فعال کړئ",
+      "inviteTeamTitle": "خپل ټیم ته بلنه ورکړئ",
+      "inviteTeamDescription": "خپل ټیم ملګري سازمان ته راوړئ ترڅو دوی په Kilo کې همکاري وکړي.",
+      "completeTitle": "تنظیم بشپړ شو",
+      "completeDescription": "ستاسو سازمان د سرچینې کنټرول، Code Reviewer او د ټیم بلنو لپاره چمتو دی.",
+      "backToOrganization": "بیرته د سازمان مرکز ته",
+      "permissionDenied": "یوازې د سازمان مالک، مدیر یا د بلونو مدیر کولی شي د سازمان تنظیم مدیریت کړي. $t(organization.boundary.accessDeniedDescription)",
+      "loadErrorTitle": "د سازمان تنظیم پورته نشو",
+      "emptyTitle": "د تنظیم ګامونه نشته",
+      "emptyDescription": "د سازمان تنظیم ګامونه به دلته ښکاره شي."
     }
   },
   "authErrors": {

@@ -3874,6 +3874,29 @@
       "permissionDenied": "Vain organisaation omistaja, ylläpitäjä tai laskutusvastaava voi hallita alatiimejä.",
       "roleInChildTeam": "{{role}} alatiimissä",
       "title": "Alatiimit"
+    },
+    "setup": {
+      "title": "Organisaation käyttöönotto",
+      "progressEyebrow": "Käyttöönoton edistyminen",
+      "progressDescription": "Suorita nämä vaiheet valmistellaksesi organisaatiosi.",
+      "stepsComplete": "vaihetta suoritettu",
+      "progressA11y": "{{completed}}/{{total}} vaihetta suoritettu",
+      "stepsLabel": "Käyttöönottovaiheet",
+      "sourceControlTitle": "Lähdekoodin hallinta",
+      "sourceControlDescription": "Yhdistä GitHub opastettua käyttöönottoa varten.",
+      "codeReviewerDescription": "Ota käyttöön tekoälyavusteiset arvostelut pull-pyynnöille ja merge-pyynnöille.",
+      "codeReviewerNeedsSourceControl": "Yhdistä GitHub ennen Code Reviewerin käyttöönottoa.",
+      "turnOn": "Ota käyttöön",
+      "turnOnCodeReviewer": "Ota Code Reviewer käyttöön",
+      "inviteTeamTitle": "Kutsu tiimisi",
+      "inviteTeamDescription": "Tuo tiimikaverit organisaatioon, jotta he voivat tehdä yhteistyötä Kilossa.",
+      "completeTitle": "Käyttöönotto valmis",
+      "completeDescription": "Organisaatiosi on valmis lähdekoodin hallintaan, Code Revieweriin ja tiimikutsuihin.",
+      "backToOrganization": "Takaisin organisaation keskukseen",
+      "permissionDenied": "Vain organisaation omistaja, ylläpitäjä tai laskutusvastaava voi hallinnoida organisaation käyttöönottoa. $t(organization.boundary.accessDeniedDescription)",
+      "loadErrorTitle": "Organisaation käyttöönottoa ei voitu ladata",
+      "emptyTitle": "Ei käyttöönottovaiheita",
+      "emptyDescription": "Organisaation käyttöönottovaiheet näkyvät täällä."
     }
   },
   "authErrors": {

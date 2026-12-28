@@ -191,6 +191,24 @@ export function isInvitedOrgMember(member: OrgMember): member is InvitedOrgMembe
 }
 
 /**
+ * The organization onboarding checklist. The procedure is billing-role gated, so
+ * `enabled` must only be true once the caller has confirmed a billing role.
+ */
+export function useOrgOnboardingChecklist(organizationId: string | null, enabled = true) {
+  const trpc = useTRPC();
+  return useQuery(
+    trpc.organizations.getOnboardingChecklist.queryOptions(
+      { organizationId: organizationId ?? '' },
+      {
+        enabled: enabled && organizationId != null,
+        // A paused first read leaves the setup screen with no exit.
+        ...SETTLE_WHILE_OFFLINE,
+      }
+    )
+  );
+}
+
+/**
  * Parent organization's Kilo Pass for Orgs summary. The API is restricted to
  * the parent agreement owner (`organizationParentBillingProcedure` rejects
  * child orgs and non-billing roles), so `enabled` must only be true when the

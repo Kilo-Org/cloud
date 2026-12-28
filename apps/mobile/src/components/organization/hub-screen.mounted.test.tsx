@@ -68,7 +68,7 @@ vi.mock('@kilocode/app-shared/utils', () => ({
 }));
 
 vi.mock('@/lib/hooks/use-organization-queries', () => ({
-  isMoneyRole: (role: string) => role === 'owner' || role === 'admin',
+  isMoneyRole: (role: string) => role === 'owner' || role === 'admin' || role === 'billing_manager',
   useOrgBoundary: () => ({
     organizationId: 'org-1',
     role: boundary.role,
@@ -238,6 +238,7 @@ vi.mock('@/components/ui/icons', () => ({
   FileText: 'FileText',
   KeyRound: 'KeyRound',
   LineChart: 'LineChart',
+  ListTodo: 'ListTodo',
   Lock: 'Lock',
   Logs: 'Logs',
   Mail: 'Mail',
@@ -442,6 +443,45 @@ describe('Organization hub card', () => {
       .findAllByType('KvRow')
       .find(node => node.props.label === i18n.t('organization.hub.balance'));
     expect(balance?.props.trailing).toBeUndefined();
+    unmount();
+  });
+});
+
+describe('Organization hub setup entry', () => {
+  it.each(['owner', 'admin', 'billing_manager'])(
+    'shows the setup checklist row for the %s billing role',
+    async role => {
+      boundary.role = role;
+
+      const { renderer, unmount } = await renderHub();
+
+      const rows = renderer.root.findAllByType('ConfigureRow');
+      const row = rows.find(node => node.props.title === i18n.t('organization.setup.title'));
+      if (row === undefined) {
+        throw new Error('a billing role reaches the organization setup checklist');
+      }
+      const onPress = row.props.onPress as (() => void) | undefined;
+      if (onPress === undefined) {
+        throw new Error('the setup row opens the checklist');
+      }
+      act(() => {
+        onPress();
+      });
+      expect(routerPush).toHaveBeenCalledWith('/(app)/(tabs)/(3_profile)/organization/setup');
+      unmount();
+    }
+  );
+
+  it('hides the setup checklist row from a member', async () => {
+    boundary.role = 'member';
+
+    const { renderer, unmount } = await renderHub();
+
+    expect(
+      renderer.root
+        .findAllByType('ConfigureRow')
+        .some(node => node.props.title === i18n.t('organization.setup.title'))
+    ).toBe(false);
     unmount();
   });
 });

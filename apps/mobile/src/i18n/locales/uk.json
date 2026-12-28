@@ -4006,6 +4006,29 @@
       "permissionDenied": "Керувати дочірніми командами можуть лише власник організації, адміністратор або менеджер з оплати.",
       "roleInChildTeam": "{{role}} у дочірній команді",
       "title": "Дочірні команди"
+    },
+    "setup": {
+      "title": "Налаштування організації",
+      "progressEyebrow": "Прогрес онбордингу",
+      "progressDescription": "Виконайте ці кроки, щоб підготувати організацію.",
+      "stepsComplete": "кроків виконано",
+      "progressA11y": "Виконано {{completed}} з {{total}} кроків",
+      "stepsLabel": "Кроки налаштування",
+      "sourceControlTitle": "Контроль вихідного коду",
+      "sourceControlDescription": "Підключіть GitHub для покрокового налаштування.",
+      "codeReviewerDescription": "Увімкніть перевірки за допомогою ШІ для pull request і merge request.",
+      "codeReviewerNeedsSourceControl": "Підключіть GitHub, перш ніж увімкнути Code Reviewer.",
+      "turnOn": "Увімкнути",
+      "turnOnCodeReviewer": "Увімкнути Code Reviewer",
+      "inviteTeamTitle": "Запросіть свою команду",
+      "inviteTeamDescription": "Додайте колег до організації, щоб вони могли співпрацювати в Kilo.",
+      "completeTitle": "Налаштування завершено",
+      "completeDescription": "Ваша організація готова до роботи з контролем вихідного коду, Code Reviewer і запрошеннями команди.",
+      "backToOrganization": "Повернутися до центру організації",
+      "permissionDenied": "Керувати налаштуванням організації можуть лише її власник, адміністратор або менеджер з оплати. $t(organization.boundary.accessDeniedDescription)",
+      "loadErrorTitle": "Не вдалося завантажити налаштування організації",
+      "emptyTitle": "Немає кроків налаштування",
+      "emptyDescription": "Тут з’являтимуться кроки налаштування організації."
     }
   },
   "feedback": {

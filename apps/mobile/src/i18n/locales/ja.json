@@ -3803,6 +3803,29 @@
       "permissionDenied": "子チームを管理できるのは、組織のオーナー、管理者、または請求管理者のみです。",
       "roleInChildTeam": "子チームでの{{role}}",
       "title": "子チーム"
+    },
+    "setup": {
+      "title": "組織のセットアップ",
+      "progressEyebrow": "オンボーディングの進行状況",
+      "progressDescription": "組織を準備するために、以下のステップを完了してください。",
+      "stepsComplete": "ステップ完了",
+      "progressA11y": "{{total}} ステップ中 {{completed}} ステップ完了",
+      "stepsLabel": "セットアップステップ",
+      "sourceControlTitle": "ソース管理",
+      "sourceControlDescription": "ガイド付きセットアップのためにGitHubを接続します。",
+      "codeReviewerDescription": "プルリクエストとマージリクエストのAI支援レビューを有効にします。",
+      "codeReviewerNeedsSourceControl": "Code Reviewerを有効にする前にGitHubを接続してください。",
+      "turnOn": "有効にする",
+      "turnOnCodeReviewer": "Code Reviewerを有効にする",
+      "inviteTeamTitle": "チームを招待",
+      "inviteTeamDescription": "チームメイトを組織に招待し、Kiloで共同作業できるようにします。",
+      "completeTitle": "セットアップ完了",
+      "completeDescription": "組織はソース管理、Code Reviewer、チーム招待の準備が整いました。",
+      "backToOrganization": "組織ハブに戻る",
+      "permissionDenied": "組織のセットアップを管理できるのは、組織のオーナー、管理者、または請求管理者のみです。 $t(organization.boundary.accessDeniedDescription)",
+      "loadErrorTitle": "組織のセットアップを読み込めませんでした",
+      "emptyTitle": "セットアップステップはありません",
+      "emptyDescription": "組織のセットアップステップがここに表示されます。"
     }
   },
   "feedback": {

@@ -3944,6 +3944,29 @@
       "permissionDenied": "Doar proprietarul, un administrator sau un manager de facturare al organizației poate gestiona echipele subordonate.",
       "roleInChildTeam": "{{role}} în echipa subordonată",
       "title": "Echipe subordonate"
+    },
+    "setup": {
+      "title": "Configurare organizație",
+      "progressEyebrow": "Progres integrare",
+      "progressDescription": "Finalizează acești pași pentru a-ți pregăti organizația.",
+      "stepsComplete": "pași finalizați",
+      "progressA11y": "{{completed}} din {{total}} pași finalizați",
+      "stepsLabel": "Pași de configurare",
+      "sourceControlTitle": "Control al surselor",
+      "sourceControlDescription": "Conectează GitHub pentru configurare ghidată.",
+      "codeReviewerDescription": "Activează recenziile asistate de AI pentru pull request-uri și merge request-uri.",
+      "codeReviewerNeedsSourceControl": "Conectează GitHub înainte de a activa Code Reviewer.",
+      "turnOn": "Activează",
+      "turnOnCodeReviewer": "Activează Code Reviewer",
+      "inviteTeamTitle": "Invită-ți echipa",
+      "inviteTeamDescription": "Adu colegii în organizație astfel încât să poată colabora în Kilo.",
+      "completeTitle": "Configurare finalizată",
+      "completeDescription": "Organizația ta este pregătită pentru controlul surselor, Code Reviewer și invitațiile în echipă.",
+      "backToOrganization": "Înapoi la hub-ul organizației",
+      "permissionDenied": "Doar proprietarul, un administrator sau un manager de facturare al organizației poate gestiona configurarea organizației. $t(organization.boundary.accessDeniedDescription)",
+      "loadErrorTitle": "Nu s-a putut încărca configurarea organizației",
+      "emptyTitle": "Niciun pas de configurare",
+      "emptyDescription": "Pașii de configurare ai organizației vor apărea aici."
     }
   },
   "authErrors": {

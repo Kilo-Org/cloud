@@ -4006,6 +4006,29 @@
       "permissionDenied": "Zespołami podrzędnymi może zarządzać tylko właściciel, administrator lub osoba zarządzająca rozliczeniami organizacji.",
       "roleInChildTeam": "{{role}} w zespole podrzędnym",
       "title": "Zespoły podrzędne"
+    },
+    "setup": {
+      "title": "Konfiguracja organizacji",
+      "progressEyebrow": "Postęp wdrażania",
+      "progressDescription": "Wykonaj te kroki, aby przygotować organizację.",
+      "stepsComplete": "kroki ukończone",
+      "progressA11y": "Ukończono {{completed}} z {{total}} kroków",
+      "stepsLabel": "Kroki konfiguracji",
+      "sourceControlTitle": "Kontrola wersji",
+      "sourceControlDescription": "Połącz GitHub, aby przeprowadzić konfigurację z przewodnikiem.",
+      "codeReviewerDescription": "Włącz recenzje wspomagane przez AI dla żądań ściągnięcia i żądań scalenia.",
+      "codeReviewerNeedsSourceControl": "Połącz GitHub przed włączeniem Code Reviewer.",
+      "turnOn": "Włącz",
+      "turnOnCodeReviewer": "Włącz Code Reviewer",
+      "inviteTeamTitle": "Zaproś zespół",
+      "inviteTeamDescription": "Dodaj członków zespołu do organizacji, aby mogli współpracować w Kilo.",
+      "completeTitle": "Konfiguracja zakończona",
+      "completeDescription": "Twoja organizacja jest gotowa do korzystania z kontroli wersji, Code Reviewer i zapraszania członków zespołu.",
+      "backToOrganization": "Wróć do centrum organizacji",
+      "permissionDenied": "Tylko właściciel organizacji, administrator lub osoba zarządzająca rozliczeniami organizacji może zarządzać konfiguracją organizacji. $t(organization.boundary.accessDeniedDescription)",
+      "loadErrorTitle": "Nie udało się załadować konfiguracji organizacji",
+      "emptyTitle": "Brak kroków konfiguracji",
+      "emptyDescription": "Tutaj pojawią się kroki konfiguracji organizacji."
     }
   },
   "feedback": {

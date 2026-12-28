@@ -4014,6 +4014,29 @@
       "permissionDenied": "Dukterines komandas gali valdyti tik organizacijos savininkas, administratorius arba atsiskaitymų administratorius.",
       "roleInChildTeam": "{{role}} dukterinėje komandoje",
       "title": "Dukterinės komandos"
+    },
+    "setup": {
+      "title": "Organizacijos paruošimas",
+      "progressEyebrow": "Įvedimo eiga",
+      "progressDescription": "Atlikite šiuos veiksmus, kad paruoštumėte savo organizaciją.",
+      "stepsComplete": "veiksmų atlikta",
+      "progressA11y": "Atlikta {{completed}} iš {{total}} veiksmų",
+      "stepsLabel": "Paruošimo veiksmai",
+      "sourceControlTitle": "Šaltinio valdymas",
+      "sourceControlDescription": "Prijunkite GitHub, kad paruošimas būtų vedamas.",
+      "codeReviewerDescription": "Įjunkite DI palaikomas peržiūras pull request ir merge request užklausoms.",
+      "codeReviewerNeedsSourceControl": "Prijunkite GitHub prieš įjungdami Code Reviewer.",
+      "turnOn": "Įjungti",
+      "turnOnCodeReviewer": "Įjungti Code Reviewer",
+      "inviteTeamTitle": "Pakvieskite savo komandą",
+      "inviteTeamDescription": "Įtraukite komandos draugus į organizaciją, kad jie galėtų bendradarbiauti Kilo.",
+      "completeTitle": "Paruošimas baigtas",
+      "completeDescription": "Jūsų organizacija paruošta šaltinio valdymui, Code Reviewer ir komandos kvietimams.",
+      "backToOrganization": "Grįžti į organizacijos centrą",
+      "permissionDenied": "Tik organizacijos savininkas, administratorius arba atsiskaitymų administratorius gali tvarkyti organizacijos paruošimą. $t(organization.boundary.accessDeniedDescription)",
+      "loadErrorTitle": "Nepavyko įkelti organizacijos paruošimo",
+      "emptyTitle": "Paruošimo veiksmų nėra",
+      "emptyDescription": "Čia bus rodomi organizacijos paruošimo veiksmai."
     }
   },
   "authErrors": {

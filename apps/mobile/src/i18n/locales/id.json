@@ -3806,6 +3806,29 @@
       "permissionDenied": "Hanya pemilik, admin, atau manajer penagihan organisasi yang dapat mengelola tim anak.",
       "roleInChildTeam": "{{role}} di tim anak",
       "title": "Tim anak"
+    },
+    "setup": {
+      "title": "Penyiapan organisasi",
+      "progressEyebrow": "Kemajuan onboarding",
+      "progressDescription": "Selesaikan langkah-langkah ini untuk menyiapkan organisasi Anda.",
+      "stepsComplete": "langkah selesai",
+      "progressA11y": "{{completed}} dari {{total}} langkah selesai",
+      "stepsLabel": "Langkah penyiapan",
+      "sourceControlTitle": "Kontrol sumber",
+      "sourceControlDescription": "Hubungkan GitHub untuk penyiapan terpandu.",
+      "codeReviewerDescription": "Aktifkan tinjauan berbantuan AI untuk pull request dan merge request.",
+      "codeReviewerNeedsSourceControl": "Hubungkan GitHub sebelum mengaktifkan Code Reviewer.",
+      "turnOn": "Aktifkan",
+      "turnOnCodeReviewer": "Aktifkan Code Reviewer",
+      "inviteTeamTitle": "Undang tim Anda",
+      "inviteTeamDescription": "Ajak rekan tim bergabung ke organisasi agar mereka dapat berkolaborasi di Kilo.",
+      "completeTitle": "Penyiapan selesai",
+      "completeDescription": "Organisasi Anda siap untuk kontrol sumber, Code Reviewer, dan undangan tim.",
+      "backToOrganization": "Kembali ke hub organisasi",
+      "permissionDenied": "Hanya pemilik, admin, atau manajer penagihan organisasi yang dapat mengelola penyiapan organisasi. $t(organization.boundary.accessDeniedDescription)",
+      "loadErrorTitle": "Tidak dapat memuat penyiapan organisasi",
+      "emptyTitle": "Tidak ada langkah penyiapan",
+      "emptyDescription": "Langkah penyiapan organisasi akan muncul di sini."
     }
   },
   "feedback": {

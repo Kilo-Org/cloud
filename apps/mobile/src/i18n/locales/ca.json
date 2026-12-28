@@ -3944,6 +3944,29 @@
       "permissionDenied": "Només un propietari, administrador o gestor de facturació d'una organització pot gestionar els equips filials.",
       "roleInChildTeam": "{{role}} a l'equip filial",
       "title": "Equips filials"
+    },
+    "setup": {
+      "title": "Configuració de l'organització",
+      "progressEyebrow": "Progrés d'incorporació",
+      "progressDescription": "Completa aquests passos per preparar l'organització.",
+      "stepsComplete": "passos completats",
+      "progressA11y": "{{completed}} de {{total}} passos completats",
+      "stepsLabel": "Passos de configuració",
+      "sourceControlTitle": "Control de codi font",
+      "sourceControlDescription": "Connecta GitHub per a la configuració guiada.",
+      "codeReviewerDescription": "Activa revisions assistides per IA per a sol·licituds d'extracció i sol·licituds de fusió.",
+      "codeReviewerNeedsSourceControl": "Connecta GitHub abans d'habilitar Code Reviewer.",
+      "turnOn": "Activa",
+      "turnOnCodeReviewer": "Activa Code Reviewer",
+      "inviteTeamTitle": "Convida el teu equip",
+      "inviteTeamDescription": "Incorpora companys d'equip a l'organització perquè puguin col·laborar a Kilo.",
+      "completeTitle": "Configuració completada",
+      "completeDescription": "La teva organització està a punt per al control de codi font, Code Reviewer i les invitacions a l'equip.",
+      "backToOrganization": "Torna al centre de l'organització",
+      "permissionDenied": "Només un propietari, administrador o gestor de facturació d'una organització pot gestionar la configuració de l'organització. $t(organization.boundary.accessDeniedDescription)",
+      "loadErrorTitle": "No s'ha pogut carregar la configuració de l'organització",
+      "emptyTitle": "No hi ha passos de configuració",
+      "emptyDescription": "Els passos de configuració de l'organització apareixeran aquí."
     }
   },
   "authErrors": {

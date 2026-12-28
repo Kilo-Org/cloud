@@ -4084,6 +4084,29 @@
       "permissionDenied": "Sid tal-organizzazzjoni, amministratur jew maniġer tal-ħlasijiet biss jistgħu jamministraw timijiet sekondarji.",
       "roleInChildTeam": "{{role}} f'tim sekondarju",
       "title": "Timijiet sekondarji"
+    },
+    "setup": {
+      "title": "Setup tal-organizzazzjoni",
+      "progressEyebrow": "Progress tal-onboarding",
+      "progressDescription": "Lesti dawn il-passi biex tipprepara l-organizzazzjoni tiegħek.",
+      "stepsComplete": "passi mwettqa",
+      "progressA11y": "{{completed}} minn {{total}} passi mwettqa",
+      "stepsLabel": "Passi tas-setup",
+      "sourceControlTitle": "Kontroll tas-sors",
+      "sourceControlDescription": "Qabbad GitHub għal setup iggwidat.",
+      "codeReviewerDescription": "Ippermetti reviżjonijiet assistiti mill-AI għal pull requests u merge requests.",
+      "codeReviewerNeedsSourceControl": "Qabbad GitHub qabel ma tippermetti Code Reviewer.",
+      "turnOn": "Ixgħel",
+      "turnOnCodeReviewer": "Ixgħel Code Reviewer",
+      "inviteTeamTitle": "Stieden it-tim tiegħek",
+      "inviteTeamDescription": "Ġib membri tat-tim fl-organizzazzjoni biex ikunu jistgħu jikkollaboraw f'Kilo.",
+      "completeTitle": "Setup tlesta",
+      "completeDescription": "L-organizzazzjoni tiegħek hija lesta għall-kontroll tas-sors, Code Reviewer, u stediniet tat-tim.",
+      "backToOrganization": "Lura għall-hub tal-organizzazzjoni",
+      "permissionDenied": "Sid, amministratur jew maniġer tal-ħlasijiet tal-organizzazzjoni biss jista' jimmaniġġja s-setup tal-organizzazzjoni. $t(organization.boundary.accessDeniedDescription)",
+      "loadErrorTitle": "Ma setax jitgħabba s-setup tal-organizzazzjoni",
+      "emptyTitle": "L-ebda passi tas-setup",
+      "emptyDescription": "Il-passi tas-setup tal-organizzazzjoni jidhru hawn."
     }
   },
   "authErrors": {

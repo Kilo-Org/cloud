@@ -3874,6 +3874,29 @@
       "permissionDenied": "تەنها خاوەن، بەڕێوەبەر یان بەڕێوەبەری پارەدانی ڕێکخراوەیەک دەتوانێت تیمەکانی منداڵ بەڕێوە ببات.",
       "roleInChildTeam": "{{role}} لە تیمی منداڵدا",
       "title": "تیمەکانی منداڵ"
+    },
+    "setup": {
+      "title": "ڕێکخستنی ڕێکخراو",
+      "progressEyebrow": "بەرەوپێشچوونی دەستپێکردن",
+      "progressDescription": "ئەم هەنگاوانە تەواو بکە بۆ ئامادەکردنی ڕێکخراوەکەت.",
+      "stepsComplete": "هەنگاو تەواوبوو",
+      "progressA11y": "{{completed}} لە {{total}} هەنگاو تەواوکراوە",
+      "stepsLabel": "هەنگاوەکانی ڕێکخستن",
+      "sourceControlTitle": "کۆنترۆڵی سەرچاوە",
+      "sourceControlDescription": "GitHub ببەستە بۆ ڕێکخستنی ڕێنماییکراو.",
+      "codeReviewerDescription": "پێداچوونەوەی یارمەتیدراو بە AI بۆ داواکارییەکانی pull و merge چالاک بکە.",
+      "codeReviewerNeedsSourceControl": "پێش چالاککردنی Code Reviewer، GitHub ببەستە.",
+      "turnOn": "چالاک بکە",
+      "turnOnCodeReviewer": "Code Reviewer چالاک بکە",
+      "inviteTeamTitle": "تیمەکەت بانگهێشت بکە",
+      "inviteTeamDescription": "هاوکارانی تیمەکەت بهێنە ناو ڕێکخراوەکە تا بتوانن لە Kilo هاوکاری بکەن.",
+      "completeTitle": "ڕێکخستن تەواو بوو",
+      "completeDescription": "ڕێکخراوەکەت ئامادەیە بۆ کۆنترۆڵی سەرچاوە، Code Reviewer، و بانگهێشتکردنی تیم.",
+      "backToOrganization": "گەڕانەوە بۆ ناوەندی ڕێکخراو",
+      "permissionDenied": "تەنها خاوەن، بەڕێوەبەر یان بەڕێوەبەری پارەدانی ڕێکخراوێک دەتوانێت ڕێکخستنی ڕێکخراو بەڕێوە ببات. $t(organization.boundary.accessDeniedDescription)",
+      "loadErrorTitle": "نەتوانرا ڕێکخستنی ڕێکخراو بار بکرێت",
+      "emptyTitle": "هیچ هەنگاوێکی ڕێکخستن نییە",
+      "emptyDescription": "هەنگاوەکانی ڕێکخستنی ڕێکخراو لێرە دەردەکەون."
     }
   },
   "authErrors": {

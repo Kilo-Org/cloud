@@ -3874,6 +3874,29 @@
       "permissionDenied": "Alammeeskondi saavad hallata ainult organisatsiooni omanik, administraator või arveldushaldur.",
       "roleInChildTeam": "{{role}} alammeeskonnas",
       "title": "Alammeeskonnad"
+    },
+    "setup": {
+      "title": "Organisatsiooni seadistamine",
+      "progressEyebrow": "Kasutuselevõtu edenemine",
+      "progressDescription": "Täitke need sammud, et oma organisatsioon ette valmistada.",
+      "stepsComplete": "sammu tehtud",
+      "progressA11y": "{{completed}}/{{total}} sammu lõpetatud",
+      "stepsLabel": "Seadistamise sammud",
+      "sourceControlTitle": "Lähtekoodi haldus",
+      "sourceControlDescription": "Ühendage GitHub juhitud seadistamiseks.",
+      "codeReviewerDescription": "Lubage tehisintellekti abil tehtavad ülevaatused tõmbe- ja liitmistaotlustele.",
+      "codeReviewerNeedsSourceControl": "Enne Code Revieweri lubamist ühendage GitHub.",
+      "turnOn": "Lülita sisse",
+      "turnOnCodeReviewer": "Lülita Code Reviewer sisse",
+      "inviteTeamTitle": "Kutsuge oma meeskond",
+      "inviteTeamDescription": "Tooge meeskonnakaaslased organisatsiooni, et nad saaksid Kilos koostööd teha.",
+      "completeTitle": "Seadistamine valmis",
+      "completeDescription": "Teie organisatsioon on valmis lähtekoodi halduseks, Code Revieweri kasutamiseks ja meeskonna kutsumiseks.",
+      "backToOrganization": "Tagasi organisatsiooni keskusesse",
+      "permissionDenied": "Organisatsiooni seadistamist saavad hallata ainult organisatsiooni omanik, administraator või arveldushaldur. $t(organization.boundary.accessDeniedDescription)",
+      "loadErrorTitle": "Organisatsiooni seadistuse laadimine ebaõnnestus",
+      "emptyTitle": "Seadistamise samme pole",
+      "emptyDescription": "Siin kuvatakse organisatsiooni seadistamise sammud."
     }
   },
   "authErrors": {

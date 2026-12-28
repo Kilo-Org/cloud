@@ -3866,6 +3866,29 @@
       "permissionDenied": "Alleen een eigenaar, beheerder of factuurbeheerder van een organisatie kan subteams beheren.",
       "roleInChildTeam": "{{role}} in subteam",
       "title": "Subteams"
+    },
+    "setup": {
+      "title": "Organisatie instellen",
+      "progressEyebrow": "Onboarding-voortgang",
+      "progressDescription": "Voltooi deze stappen om je organisatie voor te bereiden.",
+      "stepsComplete": "stappen voltooid",
+      "progressA11y": "{{completed}} van {{total}} stappen voltooid",
+      "stepsLabel": "Installatiestappen",
+      "sourceControlTitle": "Broncodebeheer",
+      "sourceControlDescription": "Verbind GitHub voor begeleide installatie.",
+      "codeReviewerDescription": "Schakel AI-ondersteunde reviews in voor pull requests en merge requests.",
+      "codeReviewerNeedsSourceControl": "Verbind GitHub voordat je Code Reviewer inschakelt.",
+      "turnOn": "Inschakelen",
+      "turnOnCodeReviewer": "Code Reviewer inschakelen",
+      "inviteTeamTitle": "Nodig je team uit",
+      "inviteTeamDescription": "Haal teamgenoten in de organisatie zodat ze in Kilo kunnen samenwerken.",
+      "completeTitle": "Installatie voltooid",
+      "completeDescription": "Je organisatie is klaar voor broncodebeheer, Code Reviewer en teamuitnodigingen.",
+      "backToOrganization": "Terug naar de organisatiehub",
+      "permissionDenied": "Alleen een eigenaar, beheerder of factuurbeheerder van een organisatie kan de organisatie-instellingen beheren. $t(organization.boundary.accessDeniedDescription)",
+      "loadErrorTitle": "Kan organisatie-instellingen niet laden",
+      "emptyTitle": "Geen installatiestappen",
+      "emptyDescription": "De stappen voor het instellen van de organisatie verschijnen hier."
     }
   },
   "feedback": {

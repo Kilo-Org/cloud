@@ -3874,6 +3874,29 @@
       "permissionDenied": "فقط مالک سازمان، مدیر یا مدیر صورتحساب می‌تواند تیم‌های فرزند را مدیریت کند.",
       "roleInChildTeam": "{{role}} در تیم فرزند",
       "title": "تیم‌های فرزند"
+    },
+    "setup": {
+      "title": "راه‌اندازی سازمان",
+      "progressEyebrow": "پیشرفت شروع به کار",
+      "progressDescription": "این مراحل را کامل کنید تا سازمان خود را آماده کنید.",
+      "stepsComplete": "مرحله تکمیل شد",
+      "progressA11y": "{{completed}} از {{total}} مرحله تکمیل شد",
+      "stepsLabel": "مراحل راه‌اندازی",
+      "sourceControlTitle": "کنترل منبع",
+      "sourceControlDescription": "برای راه‌اندازی هدایت‌شده، GitHub را متصل کنید.",
+      "codeReviewerDescription": "بازبینی‌های مبتنی بر هوش مصنوعی را برای pull request و merge request فعال کنید.",
+      "codeReviewerNeedsSourceControl": "پیش از فعال‌کردن Code Reviewer، GitHub را متصل کنید.",
+      "turnOn": "فعال کردن",
+      "turnOnCodeReviewer": "فعال کردن Code Reviewer",
+      "inviteTeamTitle": "تیم خود را دعوت کنید",
+      "inviteTeamDescription": "هم‌تیمی‌ها را به سازمان بیاورید تا بتوانند در Kilo همکاری کنند.",
+      "completeTitle": "راه‌اندازی کامل شد",
+      "completeDescription": "سازمان شما برای کنترل منبع، Code Reviewer و دعوت تیم آماده است.",
+      "backToOrganization": "بازگشت به مرکز سازمان",
+      "permissionDenied": "فقط مالک، مدیر یا مدیر صورتحساب سازمان می‌تواند راه‌اندازی سازمان را مدیریت کند. $t(organization.boundary.accessDeniedDescription)",
+      "loadErrorTitle": "راه‌اندازی سازمان بارگذاری نشد",
+      "emptyTitle": "هیچ مرحله راه‌اندازی‌ای وجود ندارد",
+      "emptyDescription": "مراحل راه‌اندازی سازمان اینجا نمایش داده می‌شود."
     }
   },
   "authErrors": {

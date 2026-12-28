@@ -3874,6 +3874,29 @@
       "permissionDenied": "Slegs 'n organisasie-eienaar, -administrateur of -faktureringsbestuurder kan kinderspanne bestuur.",
       "roleInChildTeam": "{{role}} in kinderspan",
       "title": "Kinderspanne"
+    },
+    "setup": {
+      "title": "Organisasie-opstelling",
+      "progressEyebrow": "Inlyfingsvordering",
+      "progressDescription": "Voltooi hierdie stappe om jou organisasie voor te berei.",
+      "stepsComplete": "stappe voltooi",
+      "progressA11y": "{{completed}} van {{total}} stappe voltooi",
+      "stepsLabel": "Opstellingsstappe",
+      "sourceControlTitle": "Bronbeheer",
+      "sourceControlDescription": "Koppel GitHub vir begeleide opstelling.",
+      "codeReviewerDescription": "Aktiveer KI-geassisteerde resensies vir trekversoeke en samesmeltingsversoeke.",
+      "codeReviewerNeedsSourceControl": "Koppel GitHub voordat jy Code Reviewer aktiveer.",
+      "turnOn": "Skakel aan",
+      "turnOnCodeReviewer": "Skakel Code Reviewer aan",
+      "inviteTeamTitle": "Nooi jou span uit",
+      "inviteTeamDescription": "Bring spanmaats in die organisasie in sodat hulle in Kilo kan saamwerk.",
+      "completeTitle": "Opstelling voltooi",
+      "completeDescription": "Jou organisasie is gereed vir bronbeheer, Code Reviewer en spanuitnodigings.",
+      "backToOrganization": "Terug na organisasie-hub",
+      "permissionDenied": "Slegs 'n organisasie-eienaar, -administrateur of -faktureringsbestuurder kan die organisasie se opstelling bestuur. $t(organization.boundary.accessDeniedDescription)",
+      "loadErrorTitle": "Kon nie organisasie-opstelling laai nie",
+      "emptyTitle": "Geen opstellingsstappe nie",
+      "emptyDescription": "Organisasie-opstellingsstappe sal hier verskyn."
     }
   },
   "authErrors": {

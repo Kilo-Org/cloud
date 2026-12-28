@@ -3874,6 +3874,29 @@
       "permissionDenied": "Mai ƙungiya, mai gudanarwa ko manajan biyan kuɗi ne kaɗai zai iya sarrafa tawagogin yara.",
       "roleInChildTeam": "{{role}} a cikin tawagar yara",
       "title": "Tawagogin yara"
+    },
+    "setup": {
+      "title": "Saitin ƙungiya",
+      "progressEyebrow": "Ci gaban shiga",
+      "progressDescription": "Kammala waɗannan matakai don shirya ƙungiyarka.",
+      "stepsComplete": "matakai sun cika",
+      "progressA11y": "{{completed}} cikin {{total}} matakai sun cika",
+      "stepsLabel": "Matakan saiti",
+      "sourceControlTitle": "Sarrafa tushe",
+      "sourceControlDescription": "Haɗa GitHub don saitin jagora.",
+      "codeReviewerDescription": "Ba da damar bita na taimakon AI don buƙatun ja da buƙatun haɗa.",
+      "codeReviewerNeedsSourceControl": "Haɗa GitHub kafin kunna Code Reviewer.",
+      "turnOn": "Kunna",
+      "turnOnCodeReviewer": "Kunna Code Reviewer",
+      "inviteTeamTitle": "Gayyaci tawagarka",
+      "inviteTeamDescription": "Kawo abokan tawagarka cikin ƙungiyar domin su iya haɗin kai a Kilo.",
+      "completeTitle": "An kammala saiti",
+      "completeDescription": "Ƙungiyarka tana shirye don sarrafa tushe, Code Reviewer, da gayyatar tawaga.",
+      "backToOrganization": "Koma zuwa cibiyar ƙungiya",
+      "permissionDenied": "Mai ƙungiya, mai gudanarwa ko manajan biyan kuɗi ne kaɗai zai iya sarrafa saitin ƙungiya. $t(organization.boundary.accessDeniedDescription)",
+      "loadErrorTitle": "Ba a iya loda saitin ƙungiya ba",
+      "emptyTitle": "Babu matakan saiti",
+      "emptyDescription": "Matakan saitin ƙungiya za su bayyana a nan."
     }
   },
   "authErrors": {

@@ -3936,6 +3936,29 @@
       "permissionDenied": "רק בעלים, מנהל או מנהל חיובים של ארגון יכולים לנהל צוותי בת.",
       "roleInChildTeam": "{{role}} בצוות בת",
       "title": "צוותי בת"
+    },
+    "setup": {
+      "title": "הגדרת ארגון",
+      "progressEyebrow": "התקדמות ההיכרות",
+      "progressDescription": "השלם את השלבים האלה כדי להכין את הארגון שלך.",
+      "stepsComplete": "שלבים הושלמו",
+      "progressA11y": "{{completed}} מתוך {{total}} שלבים הושלמו",
+      "stepsLabel": "שלבי ההגדרה",
+      "sourceControlTitle": "בקרת גרסאות",
+      "sourceControlDescription": "חבר את GitHub להגדרה מודרכת.",
+      "codeReviewerDescription": "הפעל סקירות בעזרת AI לבקשות משיכה ובקשות מיזוג.",
+      "codeReviewerNeedsSourceControl": "חבר את GitHub לפני הפעלת Code Reviewer.",
+      "turnOn": "הפעל",
+      "turnOnCodeReviewer": "הפעל את Code Reviewer",
+      "inviteTeamTitle": "הזמן את הצוות שלך",
+      "inviteTeamDescription": "הוסף חברי צוות לארגון כדי שיוכלו לשתף פעולה ב-Kilo.",
+      "completeTitle": "ההגדרה הושלמה",
+      "completeDescription": "הארגון שלך מוכן לבקרת גרסאות, Code Reviewer והזמנות לצוות.",
+      "backToOrganization": "חזרה למרכז הארגון",
+      "permissionDenied": "רק בעלים, מנהל או מנהל חיובים של ארגון יכולים לנהל את הגדרת הארגון. $t(organization.boundary.accessDeniedDescription)",
+      "loadErrorTitle": "לא ניתן לטעון את הגדרת הארגון",
+      "emptyTitle": "אין שלבי הגדרה",
+      "emptyDescription": "שלבי הגדרת הארגון יופיעו כאן."
     }
   },
   "feedback": {

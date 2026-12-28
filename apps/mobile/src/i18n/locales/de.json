@@ -3866,6 +3866,29 @@
       "permissionDenied": "Nur Inhaber, Admins oder Abrechnungsmanager einer Organisation können Unterteams verwalten.",
       "roleInChildTeam": "{{role}} im Unterteam",
       "title": "Unterteams"
+    },
+    "setup": {
+      "title": "Organisation einrichten",
+      "progressEyebrow": "Onboarding-Fortschritt",
+      "progressDescription": "Schließe diese Schritte ab, um deine Organisation vorzubereiten.",
+      "stepsComplete": "Schritte abgeschlossen",
+      "progressA11y": "{{completed}} von {{total}} Schritten abgeschlossen",
+      "stepsLabel": "Einrichtungsschritte",
+      "sourceControlTitle": "Quellcodeverwaltung",
+      "sourceControlDescription": "Verbinde GitHub für eine geführte Einrichtung.",
+      "codeReviewerDescription": "Aktiviere KI-gestützte Reviews für Pull Requests und Merge Requests.",
+      "codeReviewerNeedsSourceControl": "Verbinde GitHub, bevor du Code Reviewer aktivierst.",
+      "turnOn": "Aktivieren",
+      "turnOnCodeReviewer": "Code Reviewer aktivieren",
+      "inviteTeamTitle": "Lade dein Team ein",
+      "inviteTeamDescription": "Hole Teammitglieder in die Organisation, damit sie in Kilo zusammenarbeiten können.",
+      "completeTitle": "Einrichtung abgeschlossen",
+      "completeDescription": "Deine Organisation ist bereit für Quellcodeverwaltung, Code Reviewer und Team-Einladungen.",
+      "backToOrganization": "Zurück zum Organisations-Hub",
+      "permissionDenied": "Nur Inhaber, Admins oder Abrechnungsmanager einer Organisation können die Einrichtung der Organisation verwalten. $t(organization.boundary.accessDeniedDescription)",
+      "loadErrorTitle": "Einrichtung der Organisation konnte nicht geladen werden",
+      "emptyTitle": "Keine Einrichtungsschritte",
+      "emptyDescription": "Einrichtungsschritte für die Organisation werden hier angezeigt."
     }
   },
   "feedback": {

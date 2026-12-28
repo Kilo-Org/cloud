@@ -3811,6 +3811,29 @@
       "permissionDenied": "មានតែម្ចាស់អង្គការ អ្នកគ្រប់គ្រង ឬអ្នកគ្រប់គ្រងការគិតប្រាក់ប៉ុណ្ណោះ ដែលអាចគ្រប់គ្រងក្រុមកូនបាន។",
       "roleInChildTeam": "{{role}} ក្នុងក្រុមកូន",
       "title": "ក្រុមកូន"
+    },
+    "setup": {
+      "title": "ការរៀបចំអង្គការ",
+      "progressEyebrow": "វឌ្ឍនភាពនៃការចាប់ផ្ដើមប្រើ",
+      "progressDescription": "បញ្ចប់ជំហានទាំងនេះ ដើម្បីរៀបចំអង្គការរបស់អ្នក។",
+      "stepsComplete": "ជំហានបានបញ្ចប់",
+      "progressA11y": "{{completed}} ក្នុងចំណោម {{total}} ជំហានបានបញ្ចប់",
+      "stepsLabel": "ជំហានរៀបចំ",
+      "sourceControlTitle": "ការគ្រប់គ្រងប្រភព",
+      "sourceControlDescription": "ភ្ជាប់ GitHub សម្រាប់ការរៀបចំដែលមានការណែនាំ។",
+      "codeReviewerDescription": "បើកការពិនិត្យដោយជំនួយ AI សម្រាប់សំណើទាញ និងសំណើបញ្ចូល។",
+      "codeReviewerNeedsSourceControl": "ភ្ជាប់ GitHub មុនពេលបើក Code Reviewer។",
+      "turnOn": "បើក",
+      "turnOnCodeReviewer": "បើក Code Reviewer",
+      "inviteTeamTitle": "អញ្ជើញក្រុមរបស់អ្នក",
+      "inviteTeamDescription": "នាំមិត្តរួមការងារចូលក្នុងអង្គការ ដើម្បីឱ្យពួកគេអាចសហការគ្នាបាននៅក្នុង Kilo។",
+      "completeTitle": "ការរៀបចំបានបញ្ចប់",
+      "completeDescription": "អង្គការរបស់អ្នករួចរាល់សម្រាប់ការគ្រប់គ្រងប្រភព, Code Reviewer និងការអញ្ជើញក្រុម។",
+      "backToOrganization": "ត្រឡប់ទៅមជ្ឈមណ្ឌលអង្គការ",
+      "permissionDenied": "មានតែម្ចាស់អង្គការ អ្នកគ្រប់គ្រង ឬអ្នកគ្រប់គ្រងការគិតប្រាក់ប៉ុណ្ណោះ ដែលអាចគ្រប់គ្រងការរៀបចំអង្គការបាន។ $t(organization.boundary.accessDeniedDescription)",
+      "loadErrorTitle": "មិនអាចផ្ទុកការរៀបចំអង្គការបានទេ",
+      "emptyTitle": "គ្មានជំហានរៀបចំ",
+      "emptyDescription": "ជំហានរៀបចំអង្គការនឹងបង្ហាញនៅទីនេះ។"
     }
   },
   "authErrors": {

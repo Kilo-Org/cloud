@@ -3874,6 +3874,29 @@
       "permissionDenied": "Ենթաթիմերը կարող է կառավարել միայն կազմակերպության սեփականատերը, ադմինիստրատորը կամ վճարումների կառավարիչը։",
       "roleInChildTeam": "{{role}}՝ ենթաթիմում",
       "title": "Ենթաթիմեր"
+    },
+    "setup": {
+      "title": "Կազմակերպության կարգավորում",
+      "progressEyebrow": "Օնբորդինգի առաջընթաց",
+      "progressDescription": "Կատարեք այս քայլերը՝ ձեր կազմակերպությունը պատրաստելու համար։",
+      "stepsComplete": "քայլերն ավարտված են",
+      "progressA11y": "Ավարտված է {{completed}}-ը {{total}}-ից",
+      "stepsLabel": "Կարգավորման քայլեր",
+      "sourceControlTitle": "Աղբյուրի կոդի կառավարում",
+      "sourceControlDescription": "Միացրեք GitHub-ը՝ ուղղորդված կարգավորման համար։",
+      "codeReviewerDescription": "Միացրեք AI-ով աջակցվող ակնարկները pull request-ների և merge request-ների համար։",
+      "codeReviewerNeedsSourceControl": "Միացրեք GitHub-ը նախքան Code Reviewer-ը միացնելը։",
+      "turnOn": "Միացնել",
+      "turnOnCodeReviewer": "Միացնել Code Reviewer-ը",
+      "inviteTeamTitle": "Հրավիրեք ձեր թիմին",
+      "inviteTeamDescription": "Միացրեք թիմակիցներին կազմակերպությանը՝ Kilo-ում համագործակցելու համար։",
+      "completeTitle": "Կարգավորումն ավարտված է",
+      "completeDescription": "Ձեր կազմակերպությունը պատրաստ է աղբյուրի կոդի կառավարմանը, Code Reviewer-ին և թիմի հրավերներին։",
+      "backToOrganization": "Վերադառնալ կազմակերպության կենտրոն",
+      "permissionDenied": "Կազմակերպության կարգավորումը կարող են կառավարել միայն կազմակերպության սեփականատերը, ադմինիստրատորը կամ վճարումների կառավարիչը։ $t(organization.boundary.accessDeniedDescription)",
+      "loadErrorTitle": "Չհաջողվեց բեռնել կազմակերպության կարգավորումը",
+      "emptyTitle": "Կարգավորման քայլեր չկան",
+      "emptyDescription": "Կազմակերպության կարգավորման քայլերը կհայտնվեն այստեղ։"
     }
   },
   "authErrors": {

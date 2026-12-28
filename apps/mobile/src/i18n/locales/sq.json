@@ -3874,6 +3874,29 @@
       "permissionDenied": "Vetëm pronari, administratori ose menaxheri i faturimit i një organizate mund të menaxhojë ekipet fëmijë.",
       "roleInChildTeam": "{{role}} në ekipin fëmijë",
       "title": "Ekipet fëmijë"
+    },
+    "setup": {
+      "title": "Konfigurimi i organizatës",
+      "progressEyebrow": "Përparimi i onboarding-ut",
+      "progressDescription": "Përfundoni këto hapa për të përgatitur organizatën tuaj.",
+      "stepsComplete": "hapa të përfunduar",
+      "progressA11y": "{{completed}} nga {{total}} hapa të përfunduar",
+      "stepsLabel": "Hapat e konfigurimit",
+      "sourceControlTitle": "Kontrolli i burimit",
+      "sourceControlDescription": "Lidhni GitHub për konfigurim të drejtuar.",
+      "codeReviewerDescription": "Aktivizoni rishikimet e ndihmuara nga AI për kërkesat e tërheqjes dhe kërkesat e bashkimit.",
+      "codeReviewerNeedsSourceControl": "Lidhni GitHub përpara se të aktivizoni Code Reviewer.",
+      "turnOn": "Aktivizo",
+      "turnOnCodeReviewer": "Aktivizo Code Reviewer",
+      "inviteTeamTitle": "Ftoni ekipin tuaj",
+      "inviteTeamDescription": "Sillni shokët e ekipit në organizatë që të mund të bashkëpunojnë në Kilo.",
+      "completeTitle": "Konfigurimi përfundoi",
+      "completeDescription": "Organizata juaj është gati për kontrollin e burimit, Code Reviewer dhe ftesat e ekipit.",
+      "backToOrganization": "Kthehu te qendra e organizatës",
+      "permissionDenied": "Vetëm pronari, administratori ose menaxheri i faturimit i një organizate mund të menaxhojë konfigurimin e organizatës. $t(organization.boundary.accessDeniedDescription)",
+      "loadErrorTitle": "Nuk mund të ngarkohej konfigurimi i organizatës",
+      "emptyTitle": "Nuk ka hapa konfigurimi",
+      "emptyDescription": "Hapat e konfigurimit të organizatës do të shfaqen këtu."
     }
   },
   "authErrors": {

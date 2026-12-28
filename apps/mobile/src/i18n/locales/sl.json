@@ -4014,6 +4014,29 @@
       "permissionDenied": "Podrejene ekipe lahko upravlja samo lastnik organizacije, skrbnik ali skrbnik obračunavanja.",
       "roleInChildTeam": "{{role}} v podrejeni ekipi",
       "title": "Podrejene ekipe"
+    },
+    "setup": {
+      "title": "Nastavitev organizacije",
+      "progressEyebrow": "Napredek uvajanja",
+      "progressDescription": "Dokončajte te korake, da pripravite svojo organizacijo.",
+      "stepsComplete": "korakov dokončanih",
+      "progressA11y": "{{completed}} od {{total}} korakov dokončanih",
+      "stepsLabel": "Koraki nastavitve",
+      "sourceControlTitle": "Nadzor izvorne kode",
+      "sourceControlDescription": "Povežite GitHub za vodenje nastavitve.",
+      "codeReviewerDescription": "Omogočite preglede s pomočjo umetne inteligence za pull requeste in merge requeste.",
+      "codeReviewerNeedsSourceControl": "Preden omogočite Code Reviewer, povežite GitHub.",
+      "turnOn": "Vklopi",
+      "turnOnCodeReviewer": "Vklopi Code Reviewer",
+      "inviteTeamTitle": "Povabite svojo ekipo",
+      "inviteTeamDescription": "Vključite sodelavce v organizacijo, da lahko sodelujejo v Kilu.",
+      "completeTitle": "Nastavitev dokončana",
+      "completeDescription": "Vaša organizacija je pripravljena na nadzor izvorne kode, Code Reviewer in povabila ekipi.",
+      "backToOrganization": "Nazaj v središče organizacije",
+      "permissionDenied": "Nastavitve organizacije lahko upravlja samo lastnik, skrbnik ali skrbnik obračunavanja organizacije. $t(organization.boundary.accessDeniedDescription)",
+      "loadErrorTitle": "Nastavitve organizacije ni bilo mogoče naložiti",
+      "emptyTitle": "Ni korakov nastavitve",
+      "emptyDescription": "Koraki nastavitve organizacije bodo prikazani tukaj."
     }
   },
   "authErrors": {

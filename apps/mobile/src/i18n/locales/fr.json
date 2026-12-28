@@ -3936,6 +3936,29 @@
       "permissionDenied": "Seuls un propriétaire, un administrateur ou un responsable de la facturation d'une organisation peuvent gérer les équipes enfants.",
       "roleInChildTeam": "{{role}} dans l'équipe enfant",
       "title": "Équipes enfants"
+    },
+    "setup": {
+      "title": "Configuration de l'organisation",
+      "progressEyebrow": "Progression de l'intégration",
+      "progressDescription": "Suivez ces étapes pour préparer votre organisation.",
+      "stepsComplete": "étapes terminées",
+      "progressA11y": "{{completed}} sur {{total}} étapes terminées",
+      "stepsLabel": "Étapes de configuration",
+      "sourceControlTitle": "Contrôle de code source",
+      "sourceControlDescription": "Connectez GitHub pour une configuration guidée.",
+      "codeReviewerDescription": "Activez les revues assistées par IA pour les pull requests et les merge requests.",
+      "codeReviewerNeedsSourceControl": "Connectez GitHub avant d'activer Code Reviewer.",
+      "turnOn": "Activer",
+      "turnOnCodeReviewer": "Activer Code Reviewer",
+      "inviteTeamTitle": "Invitez votre équipe",
+      "inviteTeamDescription": "Ajoutez des collègues à l'organisation pour qu'ils puissent collaborer dans Kilo.",
+      "completeTitle": "Configuration terminée",
+      "completeDescription": "Votre organisation est prête pour le contrôle de code source, Code Reviewer et les invitations d'équipe.",
+      "backToOrganization": "Retour au hub de l'organisation",
+      "permissionDenied": "Seuls un propriétaire, un administrateur ou un responsable de la facturation d'une organisation peuvent gérer la configuration de l'organisation. $t(organization.boundary.accessDeniedDescription)",
+      "loadErrorTitle": "Impossible de charger la configuration de l'organisation",
+      "emptyTitle": "Aucune étape de configuration",
+      "emptyDescription": "Les étapes de configuration de l'organisation s'affichent ici."
     }
   },
   "feedback": {

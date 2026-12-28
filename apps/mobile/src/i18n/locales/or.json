@@ -3874,6 +3874,29 @@
       "permissionDenied": "କେବଳ ଏକ ସଂଗଠନର ମାଲିକ, ପ୍ରଶାସକ କିମ୍ବା ବିଲିଂ ପରିଚାଳକ ଚାଇଲ୍ଡ ଟିମ୍ ପରିଚାଳନା କରିପାରିବେ।",
       "roleInChildTeam": "ଚାଇଲ୍ଡ ଟିମ୍‌ରେ {{role}}",
       "title": "ଚାଇଲ୍ଡ ଟିମ୍"
+    },
+    "setup": {
+      "title": "ସଂଗଠନ ସେଟଅପ୍",
+      "progressEyebrow": "ଅନବୋର୍ଡିଂ ପ୍ରଗତି",
+      "progressDescription": "ଆପଣଙ୍କ ସଂଗଠନ ପ୍ରସ୍ତୁତ କରିବାକୁ ଏହି ପଦକ୍ଷେପଗୁଡ଼ିକ ସମ୍ପୂର୍ଣ୍ଣ କରନ୍ତୁ।",
+      "stepsComplete": "ପଦକ୍ଷେପ ସମ୍ପୂର୍ଣ୍ଣ",
+      "progressA11y": "{{total}} ମଧ୍ୟରୁ {{completed}} ପଦକ୍ଷେପ ସମ୍ପୂର୍ଣ୍ଣ",
+      "stepsLabel": "ସେଟଅପ୍ ପଦକ୍ଷେପ",
+      "sourceControlTitle": "ସୋର୍ସ କଣ୍ଟ୍ରୋଲ୍",
+      "sourceControlDescription": "ଗାଇଡେଡ୍ ସେଟଅପ୍ ପାଇଁ GitHub ସଂଯୋଗ କରନ୍ତୁ।",
+      "codeReviewerDescription": "ପୁଲ୍ ରିକ୍ୱେଷ୍ଟ ଏବଂ ମର୍ଜ ରିକ୍ୱେଷ୍ଟ ପାଇଁ AI-ସହାୟକ ସମୀକ୍ଷା ସକ୍ଷମ କରନ୍ତୁ।",
+      "codeReviewerNeedsSourceControl": "Code Reviewer ସକ୍ଷମ କରିବା ପୂର୍ବରୁ GitHub ସଂଯୋଗ କରନ୍ତୁ।",
+      "turnOn": "ଚାଲୁ କରନ୍ତୁ",
+      "turnOnCodeReviewer": "Code Reviewer ଚାଲୁ କରନ୍ତୁ",
+      "inviteTeamTitle": "ଆପଣଙ୍କ ଦଳକୁ ଆମନ୍ତ୍ରଣ କରନ୍ତୁ",
+      "inviteTeamDescription": "ସହକର୍ମୀମାନଙ୍କୁ ସଂଗଠନରେ ଯୋଡ଼ନ୍ତୁ ଯାହାଫଳରେ ସେମାନେ Kilo ରେ ସହଯୋଗ କରିପାରିବେ।",
+      "completeTitle": "ସେଟଅପ୍ ସମ୍ପୂର୍ଣ୍ଣ",
+      "completeDescription": "ଆପଣଙ୍କ ସଂଗଠନ ସୋର୍ସ କଣ୍ଟ୍ରୋଲ୍, Code Reviewer ଏବଂ ଦଳ ଆମନ୍ତ୍ରଣ ପାଇଁ ପ୍ରସ୍ତୁତ।",
+      "backToOrganization": "ସଂଗଠନ ହବ୍ କୁ ଫେରନ୍ତୁ",
+      "permissionDenied": "କେବଳ ସଂଗଠନର ମାଲିକ, ପ୍ରଶାସକ କିମ୍ବା ବିଲିଂ ପରିଚାଳକ ସଂଗଠନ ସେଟଅପ୍ ପରିଚାଳନା କରିପାରିବେ। $t(organization.boundary.accessDeniedDescription)",
+      "loadErrorTitle": "ସଂଗଠନ ସେଟଅପ୍ ଲୋଡ୍ ହୋଇପାରିଲା ନାହିଁ",
+      "emptyTitle": "କୌଣସି ସେଟଅପ୍ ପଦକ୍ଷେପ ନାହିଁ",
+      "emptyDescription": "ସଂଗଠନ ସେଟଅପ୍ ପଦକ୍ଷେପଗୁଡ଼ିକ ଏଠାରେ ଦେଖାଯିବ।"
     }
   },
   "authErrors": {

@@ -3866,6 +3866,29 @@
       "permissionDenied": "सिर्फ़ संगठन का मालिक, एडमिन या बिलिंग प्रबंधक ही चाइल्ड टीमों को प्रबंधित कर सकता है।",
       "roleInChildTeam": "चाइल्ड टीम में {{role}}",
       "title": "चाइल्ड टीमें"
+    },
+    "setup": {
+      "title": "संगठन सेटअप",
+      "progressEyebrow": "ऑनबोर्डिंग प्रगति",
+      "progressDescription": "अपने संगठन को तैयार करने के लिए ये चरण पूरे करें।",
+      "stepsComplete": "चरण पूरे",
+      "progressA11y": "{{total}} में से {{completed}} चरण पूरे",
+      "stepsLabel": "सेटअप चरण",
+      "sourceControlTitle": "सोर्स कंट्रोल",
+      "sourceControlDescription": "गाइडेड सेटअप के लिए GitHub कनेक्ट करें।",
+      "codeReviewerDescription": "पुल रिक्वेस्ट और मर्ज रिक्वेस्ट के लिए AI-सहायित समीक्षाएँ सक्षम करें।",
+      "codeReviewerNeedsSourceControl": "Code Reviewer सक्षम करने से पहले GitHub कनेक्ट करें।",
+      "turnOn": "चालू करें",
+      "turnOnCodeReviewer": "Code Reviewer चालू करें",
+      "inviteTeamTitle": "अपनी टीम को आमंत्रित करें",
+      "inviteTeamDescription": "टीम के सदस्यों को संगठन में जोड़ें ताकि वे Kilo में सहयोग कर सकें।",
+      "completeTitle": "सेटअप पूरा हुआ",
+      "completeDescription": "आपका संगठन सोर्स कंट्रोल, Code Reviewer और टीम आमंत्रणों के लिए तैयार है।",
+      "backToOrganization": "संगठन हब पर वापस जाएँ",
+      "permissionDenied": "सिर्फ़ संगठन के मालिक, एडमिन या बिलिंग प्रबंधक ही संगठन सेटअप प्रबंधित कर सकते हैं। $t(organization.boundary.accessDeniedDescription)",
+      "loadErrorTitle": "संगठन सेटअप लोड नहीं हो सका",
+      "emptyTitle": "कोई सेटअप चरण नहीं",
+      "emptyDescription": "संगठन सेटअप चरण यहाँ दिखाई देंगे।"
     }
   },
   "feedback": {

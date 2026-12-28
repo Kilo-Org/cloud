@@ -3874,6 +3874,29 @@
       "permissionDenied": "შვილობილი გუნდების მართვა შეუძლიათ მხოლოდ ორგანიზაციის მფლობელს, ადმინისტრატორს ან ანგარიშსწორების მენეჯერს.",
       "roleInChildTeam": "{{role}} შვილობილ გუნდში",
       "title": "შვილობილი გუნდები"
+    },
+    "setup": {
+      "title": "ორგანიზაციის დაყენება",
+      "progressEyebrow": "ონბორდინგის პროგრესი",
+      "progressDescription": "შეასრულეთ ეს ნაბიჯები თქვენი ორგანიზაციის მოსამზადებლად.",
+      "stepsComplete": "ნაბიჯი შესრულებულია",
+      "progressA11y": "{{completed}} / {{total}} ნაბიჯი შესრულებულია",
+      "stepsLabel": "დაყენების ნაბიჯები",
+      "sourceControlTitle": "წყაროს კონტროლი",
+      "sourceControlDescription": "დააკავშირეთ GitHub სახელმძღვანელო დაყენებისთვის.",
+      "codeReviewerDescription": "ჩართეთ AI-ს დახმარებით pull request-ებისა და merge request-ების მიმოხილვა.",
+      "codeReviewerNeedsSourceControl": "Code Reviewer-ის ჩართვამდე დააკავშირეთ GitHub.",
+      "turnOn": "ჩართვა",
+      "turnOnCodeReviewer": "Code Reviewer-ის ჩართვა",
+      "inviteTeamTitle": "მოიწვიეთ თქვენი გუნდი",
+      "inviteTeamDescription": "შემოიყვანეთ გუნდის წევრები ორგანიზაციაში, რომ მათ შეძლონ Kilo-ში თანამშრომლობა.",
+      "completeTitle": "დაყენება დასრულდა",
+      "completeDescription": "თქვენი ორგანიზაცია მზადაა წყაროს კონტროლისთვის, Code Reviewer-ისა და გუნდის მოწვევებისთვის.",
+      "backToOrganization": "ორგანიზაციის ჰაბში დაბრუნება",
+      "permissionDenied": "ორგანიზაციის დაყენების მართვა შეუძლიათ მხოლოდ ორგანიზაციის მფლობელს, ადმინისტრატორს ან ანგარიშსწორების მენეჯერს. $t(organization.boundary.accessDeniedDescription)",
+      "loadErrorTitle": "ორგანიზაციის დაყენების ჩატვირთვა ვერ მოხერხდა",
+      "emptyTitle": "დაყენების ნაბიჯები არ არის",
+      "emptyDescription": "ორგანიზაციის დაყენების ნაბიჯები აქ გამოჩნდება."
     }
   },
   "authErrors": {

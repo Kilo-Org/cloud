@@ -3874,6 +3874,29 @@
       "permissionDenied": "Endast en ägare, administratör eller faktureringsansvarig i en organisation kan hantera barnteam.",
       "roleInChildTeam": "{{role}} i barnteam",
       "title": "Barnteam"
+    },
+    "setup": {
+      "title": "Organisationskonfiguration",
+      "progressEyebrow": "Onboardingförlopp",
+      "progressDescription": "Slutför de här stegen för att förbereda din organisation.",
+      "stepsComplete": "steg slutförda",
+      "progressA11y": "{{completed}} av {{total}} steg slutförda",
+      "stepsLabel": "Konfigurationssteg",
+      "sourceControlTitle": "Källkontroll",
+      "sourceControlDescription": "Anslut GitHub för guidad konfiguration.",
+      "codeReviewerDescription": "Aktivera AI-stödda granskningar för pull requests och merge requests.",
+      "codeReviewerNeedsSourceControl": "Anslut GitHub innan du aktiverar Code Reviewer.",
+      "turnOn": "Aktivera",
+      "turnOnCodeReviewer": "Aktivera Code Reviewer",
+      "inviteTeamTitle": "Bjud in ditt team",
+      "inviteTeamDescription": "Ta in teammedlemmar i organisationen så att de kan samarbeta i Kilo.",
+      "completeTitle": "Konfigurationen är klar",
+      "completeDescription": "Din organisation är redo för källkontroll, Code Reviewer och teaminbjudningar.",
+      "backToOrganization": "Tillbaka till organisationshubben",
+      "permissionDenied": "Endast en ägare, administratör eller faktureringsansvarig i en organisation kan hantera organisationens konfiguration. $t(organization.boundary.accessDeniedDescription)",
+      "loadErrorTitle": "Det gick inte att läsa in organisationens konfiguration",
+      "emptyTitle": "Inga konfigurationssteg",
+      "emptyDescription": "Organisationens konfigurationssteg visas här."
     }
   },
   "authErrors": {

@@ -3815,6 +3815,29 @@
       "permissionDenied": "ມີແຕ່ເຈົ້າຂອງອົງກອນ, ຜູ້ດູແລລະບົບ ຫຼື ຜູ້ຈັດການການຮຽກເກັບເງິນເທົ່ານັ້ນທີ່ສາມາດຈັດການທີມລູກໄດ້.",
       "roleInChildTeam": "{{role}} ໃນທີມລູກ",
       "title": "ທີມລູກ"
+    },
+    "setup": {
+      "title": "ການຕັ້ງຄ່າອົງກອນ",
+      "progressEyebrow": "ຄວາມຄືບໜ້າການເລີ່ມໃຊ້ງານ",
+      "progressDescription": "ສຳເລັດຂັ້ນຕອນເຫຼົ່ານີ້ເພື່ອກະກຽມອົງກອນຂອງທ່ານ.",
+      "stepsComplete": "ຂັ້ນຕອນທີ່ສຳເລັດ",
+      "progressA11y": "ສຳເລັດ {{completed}} ຈາກ {{total}} ຂັ້ນຕອນ",
+      "stepsLabel": "ຂັ້ນຕອນການຕັ້ງຄ່າ",
+      "sourceControlTitle": "ການຄວບຄຸມແຫຼ່ງໂຄດ",
+      "sourceControlDescription": "ເຊື່ອມຕໍ່ GitHub ສຳລັບການຕັ້ງຄ່າແບບມີຄຳແນະນຳ.",
+      "codeReviewerDescription": "ເປີດໃຊ້ການກວດສອບໂດຍ AI ສຳລັບ pull request ແລະ merge request.",
+      "codeReviewerNeedsSourceControl": "ເຊື່ອມຕໍ່ GitHub ກ່ອນການເປີດໃຊ້ Code Reviewer.",
+      "turnOn": "ເປີດໃຊ້",
+      "turnOnCodeReviewer": "ເປີດໃຊ້ Code Reviewer",
+      "inviteTeamTitle": "ເຊີນທີມງານຂອງທ່ານ",
+      "inviteTeamDescription": "ນຳເອົາເພື່ອນຮ່ວມທີມເຂົ້າສູ່ອົງກອນເພື່ອໃຫ້ເຂົາເຈົ້າສາມາດຮ່ວມມືໃນ Kilo.",
+      "completeTitle": "ການຕັ້ງຄ່າສຳເລັດ",
+      "completeDescription": "ອົງກອນຂອງທ່ານພ້ອມແລ້ວສຳລັບການຄວບຄຸມແຫຼ່ງໂຄດ, Code Reviewer ແລະ ການເຊີນທີມງານ.",
+      "backToOrganization": "ກັບໄປສູ່ສູນອົງກອນ",
+      "permissionDenied": "ມີແຕ່ເຈົ້າຂອງອົງກອນ, ຜູ້ດູແລລະບົບ ຫຼື ຜູ້ຈັດການການຮຽກເກັບເງິນເທົ່ານັ້ນທີ່ສາມາດຈັດການການຕັ້ງຄ່າອົງກອນໄດ້. $t(organization.boundary.accessDeniedDescription)",
+      "loadErrorTitle": "ບໍ່ສາມາດໂຫຼດການຕັ້ງຄ່າອົງກອນໄດ້",
+      "emptyTitle": "ບໍ່ມີຂັ້ນຕອນການຕັ້ງຄ່າ",
+      "emptyDescription": "ຂັ້ນຕອນການຕັ້ງຄ່າອົງກອນຈະສະແດງຢູ່ບ່ອນນີ້."
     }
   },
   "authErrors": {

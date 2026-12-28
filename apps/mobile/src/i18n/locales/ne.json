@@ -3874,6 +3874,29 @@
       "permissionDenied": "संस्थाको मालिक, प्रशासक वा बिलिङ व्यवस्थापकले मात्र बाल टिमहरू व्यवस्थापन गर्न सक्नुहुन्छ।",
       "roleInChildTeam": "बाल टिममा {{role}}",
       "title": "बाल टिमहरू"
+    },
+    "setup": {
+      "title": "संस्था सेटअप",
+      "progressEyebrow": "अनबोर्डिङ प्रगति",
+      "progressDescription": "तपाईंको संस्था तयार पार्न यी चरणहरू पूरा गर्नुहोस्।",
+      "stepsComplete": "चरणहरू पूरा",
+      "progressA11y": "{{total}} मध्ये {{completed}} चरणहरू पूरा",
+      "stepsLabel": "सेटअप चरणहरू",
+      "sourceControlTitle": "स्रोत नियन्त्रण",
+      "sourceControlDescription": "निर्देशित सेटअपका लागि GitHub जडान गर्नुहोस्।",
+      "codeReviewerDescription": "पुल रिक्वेस्ट र मर्ज रिक्वेस्टका लागि AI-सहायता प्राप्त समीक्षाहरू सक्षम गर्नुहोस्।",
+      "codeReviewerNeedsSourceControl": "Code Reviewer सक्षम गर्नुभन्दा पहिले GitHub जडान गर्नुहोस्।",
+      "turnOn": "सक्रिय गर्नुहोस्",
+      "turnOnCodeReviewer": "Code Reviewer सक्रिय गर्नुहोस्",
+      "inviteTeamTitle": "आफ्नो टोलीलाई निमन्त्रणा दिनुहोस्",
+      "inviteTeamDescription": "Kilo मा सहकार्य गर्न सकून् भनेर सहकर्मीहरूलाई संस्थामा सामेल गराउनुहोस्।",
+      "completeTitle": "सेटअप पूरा भयो",
+      "completeDescription": "तपाईंको संस्था स्रोत नियन्त्रण, Code Reviewer र टोली निमन्त्रणाहरूका लागि तयार छ।",
+      "backToOrganization": "संस्था हबमा फर्कनुहोस्",
+      "permissionDenied": "संस्थाको मालिक, प्रशासक वा बिलिङ व्यवस्थापकले मात्र संस्था सेटअप व्यवस्थापन गर्न सक्नुहुन्छ। $t(organization.boundary.accessDeniedDescription)",
+      "loadErrorTitle": "संस्था सेटअप लोड गर्न सकिएन",
+      "emptyTitle": "कुनै सेटअप चरण छैन",
+      "emptyDescription": "संस्था सेटअप चरणहरू यहाँ देखिनेछन्।"
     }
   },
   "authErrors": {

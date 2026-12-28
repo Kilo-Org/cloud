@@ -3874,6 +3874,29 @@
       "permissionDenied": "Само сопственик, администратор или одговорен за наплата на организацијата може да управува со подредени тимови.",
       "roleInChildTeam": "{{role}} во подреден тим",
       "title": "Подредени тимови"
+    },
+    "setup": {
+      "title": "Поставување на организацијата",
+      "progressEyebrow": "Напредок на воведувањето",
+      "progressDescription": "Завршете ги овие чекори за да ја подготвите вашата организација.",
+      "stepsComplete": "завршени чекори",
+      "progressA11y": "{{completed}} од {{total}} чекори завршени",
+      "stepsLabel": "Чекори за поставување",
+      "sourceControlTitle": "Контрола на извор",
+      "sourceControlDescription": "Поврзете GitHub за водено поставување.",
+      "codeReviewerDescription": "Овозможете прегледи со помош на вештачка интелигенција за барања за повлекување и барања за спојување.",
+      "codeReviewerNeedsSourceControl": "Поврзете GitHub пред да го овозможите Code Reviewer.",
+      "turnOn": "Вклучи",
+      "turnOnCodeReviewer": "Вклучете го Code Reviewer",
+      "inviteTeamTitle": "Поканете го вашиот тим",
+      "inviteTeamDescription": "Вклучете ги колегите во организацијата за да можат да соработуваат во Kilo.",
+      "completeTitle": "Поставувањето е завршено",
+      "completeDescription": "Вашата организација е подготвена за контрола на извор, Code Reviewer и покани за тимот.",
+      "backToOrganization": "Назад кон центарот на организацијата",
+      "permissionDenied": "Само сопственик, администратор или одговорен за наплата на организацијата може да го управува поставувањето на организацијата. $t(organization.boundary.accessDeniedDescription)",
+      "loadErrorTitle": "Не може да се вчита поставувањето на организацијата",
+      "emptyTitle": "Нема чекори за поставување",
+      "emptyDescription": "Чекорите за поставување на организацијата ќе се прикажат тука."
     }
   },
   "authErrors": {

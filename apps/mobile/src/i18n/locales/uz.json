@@ -3874,6 +3874,29 @@
       "permissionDenied": "Quyi jamoalarni faqat tashkilot egasi, administratori yoki to'lov menejeri boshqara oladi.",
       "roleInChildTeam": "{{role}} quyi jamoada",
       "title": "Quyi jamoalar"
+    },
+    "setup": {
+      "title": "Tashkilotni sozlash",
+      "progressEyebrow": "Boshlang'ich sozlash jarayoni",
+      "progressDescription": "Tashkilotingizni tayyorlash uchun ushbu qadamlarni bajaring.",
+      "stepsComplete": "qadam bajarildi",
+      "progressA11y": "{{total}} qadamdan {{completed}} tasi bajarildi",
+      "stepsLabel": "Sozlash qadamlari",
+      "sourceControlTitle": "Manba nazorati",
+      "sourceControlDescription": "Yo'naltirilgan sozlash uchun GitHub'ni ulang.",
+      "codeReviewerDescription": "Pull request va merge request'lar uchun AI yordamidagi ko'rib chiqishlarni yoqing.",
+      "codeReviewerNeedsSourceControl": "Code Reviewer'ni yoqishdan oldin GitHub'ni ulang.",
+      "turnOn": "Yoqish",
+      "turnOnCodeReviewer": "Code Reviewer'ni yoqish",
+      "inviteTeamTitle": "Jamoangizni taklif qiling",
+      "inviteTeamDescription": "Jamoadoshlarni tashkilotga qo'shing, shunda ular Kilo'da hamkorlik qila oladi.",
+      "completeTitle": "Sozlash yakunlandi",
+      "completeDescription": "Tashkilotingiz manba nazorati, Code Reviewer va jamoa takliflari uchun tayyor.",
+      "backToOrganization": "Tashkilot markaziga qaytish",
+      "permissionDenied": "Tashkilotni sozlashni faqat tashkilot egasi, administratori yoki to'lov menejeri boshqara oladi. $t(organization.boundary.accessDeniedDescription)",
+      "loadErrorTitle": "Tashkilotni sozlash yuklanmadi",
+      "emptyTitle": "Sozlash qadamlari yo'q",
+      "emptyDescription": "Tashkilotni sozlash qadamlari shu yerda ko'rinadi."
     }
   },
   "authErrors": {

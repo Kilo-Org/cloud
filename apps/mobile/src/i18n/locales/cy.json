@@ -4154,6 +4154,29 @@
       "permissionDenied": "Dim ond perchennog, gweinyddwr neu reolwr bilio sefydliad all reoli timau plant.",
       "roleInChildTeam": "{{role}} mewn tîm plant",
       "title": "Timau plant"
+    },
+    "setup": {
+      "title": "Sefydlu sefydliad",
+      "progressEyebrow": "Cynnydd y broses ymuno",
+      "progressDescription": "Cwblhewch y camau hyn i baratoi eich sefydliad.",
+      "stepsComplete": "camau wedi'u cwblhau",
+      "progressA11y": "{{completed}} o {{total}} cam wedi'u cwblhau",
+      "stepsLabel": "Camau sefydlu",
+      "sourceControlTitle": "Rheoli ffynonellau",
+      "sourceControlDescription": "Cysylltwch GitHub ar gyfer sefydlu dan arweiniad.",
+      "codeReviewerDescription": "Galluogwch adolygiadau â chymorth AI ar gyfer ceisiadau tynnu a cheisiadau uno.",
+      "codeReviewerNeedsSourceControl": "Cysylltwch GitHub cyn galluogi Code Reviewer.",
+      "turnOn": "Troi ymlaen",
+      "turnOnCodeReviewer": "Troi Code Reviewer ymlaen",
+      "inviteTeamTitle": "Gwahodd eich tîm",
+      "inviteTeamDescription": "Dewch â chydweithwyr i'r sefydliad fel y gallant gydweithio yn Kilo.",
+      "completeTitle": "Sefydlu wedi'i gwblhau",
+      "completeDescription": "Mae eich sefydliad yn barod ar gyfer rheoli ffynonellau, Code Reviewer, a gwahoddiadau tîm.",
+      "backToOrganization": "Yn ôl i ganolfan y sefydliad",
+      "permissionDenied": "Dim ond perchennog, gweinyddwr neu reolwr bilio sefydliad all reoli'r broses sefydlu. $t(organization.boundary.accessDeniedDescription)",
+      "loadErrorTitle": "Methu llwytho sefydlu'r sefydliad",
+      "emptyTitle": "Dim camau sefydlu",
+      "emptyDescription": "Bydd camau sefydlu'r sefydliad yn ymddangos yma."
     }
   },
   "authErrors": {

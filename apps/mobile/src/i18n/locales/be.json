@@ -4014,6 +4014,29 @@
       "permissionDenied": "Кіраваць даччынымі камандамі могуць толькі ўладальнік арганізацыі, адміністратар або кіраўнік плацяжоў.",
       "roleInChildTeam": "{{role}} у даччынай камандзе",
       "title": "Даччыныя каманды"
+    },
+    "setup": {
+      "title": "Налада арганізацыі",
+      "progressEyebrow": "Ход наладкі",
+      "progressDescription": "Выканайце гэтыя крокі, каб падрыхтаваць арганізацыю.",
+      "stepsComplete": "крокаў завершана",
+      "progressA11y": "{{completed}} з {{total}} крокаў завершана",
+      "stepsLabel": "Крокі наладкі",
+      "sourceControlTitle": "Кіраванне зыходным кодам",
+      "sourceControlDescription": "Падключыце GitHub для кіраванай наладкі.",
+      "codeReviewerDescription": "Уключыце рэцэнзіі з дапамогай AI для pull request і merge request.",
+      "codeReviewerNeedsSourceControl": "Падключыце GitHub перад уключэннем Code Reviewer.",
+      "turnOn": "Уключыць",
+      "turnOnCodeReviewer": "Уключыць Code Reviewer",
+      "inviteTeamTitle": "Запрасіце сваю каманду",
+      "inviteTeamDescription": "Далучыце калег да арганізацыі, каб яны маглі супрацоўнічаць у Kilo.",
+      "completeTitle": "Наладка завершана",
+      "completeDescription": "Ваша арганізацыя гатова для кіравання зыходным кодам, Code Reviewer і запрашэнняў каманды.",
+      "backToOrganization": "Вярнуцца да цэнтра арганізацыі",
+      "permissionDenied": "Кіраваць наладай арганізацыі могуць толькі яе ўладальнік, адміністратар або кіраўнік плацяжоў. $t(organization.boundary.accessDeniedDescription)",
+      "loadErrorTitle": "Не ўдалося загрузіць наладу арганізацыі",
+      "emptyTitle": "Няма крокаў наладкі",
+      "emptyDescription": "Тут з'явяцца крокі наладкі арганізацыі."
     }
   },
   "authErrors": {

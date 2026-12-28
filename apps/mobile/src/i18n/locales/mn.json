@@ -3874,6 +3874,29 @@
       "permissionDenied": "Охин багуудыг зөвхөн байгууллагын эзэмшигч, админ эсвэл төлбөрийн менежер удирдах боломжтой.",
       "roleInChildTeam": "Охин баг дахь {{role}}",
       "title": "Охин багууд"
+    },
+    "setup": {
+      "title": "Байгууллагыг тохируулах",
+      "progressEyebrow": "Нэвтрүүлэх явц",
+      "progressDescription": "Байгууллагаа бэлтгэхийн тулд эдгээр алхмыг гүйцэтгэнэ үү.",
+      "stepsComplete": "алхам дууссан",
+      "progressA11y": "{{total}} алхмаас {{completed}} нь дууссан",
+      "stepsLabel": "Тохиргооны алхмууд",
+      "sourceControlTitle": "Эх кодын удирдлага",
+      "sourceControlDescription": "Хөтөлбөртэй тохиргоог ашиглахын тулд GitHub-ийг холбоно уу.",
+      "codeReviewerDescription": "Pull request болон merge request-д AI-аар дэмжигдсэн хяналт шалгалтыг идэвхжүүлнэ үү.",
+      "codeReviewerNeedsSourceControl": "Code Reviewer-ийг идэвхжүүлэхийн өмнө GitHub-ийг холбоно уу.",
+      "turnOn": "Идэвхжүүлэх",
+      "turnOnCodeReviewer": "Code Reviewer-ийг идэвхжүүлэх",
+      "inviteTeamTitle": "Багийг урих",
+      "inviteTeamDescription": "Багийн гишүүдийг байгууллагад урьж, Kilo-д хамтран ажиллах боломж олгоно уу.",
+      "completeTitle": "Тохиргоо дууссан",
+      "completeDescription": "Танай байгууллага эх кодын удирдлага, Code Reviewer болон багийн урилгыг ашиглахад бэлэн боллоо.",
+      "backToOrganization": "Байгууллагын төв рүү буцах",
+      "permissionDenied": "Байгууллагын тохиргоог зөвхөн байгууллагын эзэмшигч, админ эсвэл төлбөрийн менежер удирдах боломжтой. $t(organization.boundary.accessDeniedDescription)",
+      "loadErrorTitle": "Байгууллагын тохиргоог ачаалж чадсангүй",
+      "emptyTitle": "Тохиргооны алхам алга",
+      "emptyDescription": "Байгууллагын тохиргооны алхмууд энд харагдана."
     }
   },
   "authErrors": {

@@ -3874,6 +3874,29 @@
       "permissionDenied": "Mā te rangatira, te kaiwhakahaere, te kaiwhakahaere utu rānei o tētahi rōpū anake e taea te whakahaere i ngā kapa tamariki.",
       "roleInChildTeam": "{{role}} i roto i te kapa tamariki",
       "title": "Ngā kapa tamariki"
+    },
+    "setup": {
+      "title": "Whakaritenga rōpū",
+      "progressEyebrow": "Kauneke whakaurunga",
+      "progressDescription": "Whakaotia ēnei kaupae hei whakarite i tō rōpū.",
+      "stepsComplete": "kaupae kua oti",
+      "progressA11y": "Kua oti {{completed}} o {{total}} kaupae",
+      "stepsLabel": "Ngā kaupae whakaritenga",
+      "sourceControlTitle": "Whakahaere puna",
+      "sourceControlDescription": "Tūhonoa a GitHub mō te whakaritenga arataki.",
+      "codeReviewerDescription": "Whakahohehia ngā arotake ā-AI mō ngā tono kukume me ngā tono hanumi.",
+      "codeReviewerNeedsSourceControl": "Tūhonoa a GitHub i mua i te whakahohe i a Code Reviewer.",
+      "turnOn": "Whakahohe",
+      "turnOnCodeReviewer": "Whakahohe i a Code Reviewer",
+      "inviteTeamTitle": "Pōwhiritia tō tīma",
+      "inviteTeamDescription": "Kawea mai ngā hoa tīma ki te rōpū kia taea ai e rātou te mahi tahi i Kilo.",
+      "completeTitle": "Kua oti te whakaritenga",
+      "completeDescription": "Kua reri tō rōpū mō te whakahaere puna, te Code Reviewer, me ngā pōwhiri tīma.",
+      "backToOrganization": "Hoki ki te pokapū rōpū",
+      "permissionDenied": "Mā te rangatira, te kaiwhakahaere, te kaiwhakahaere utu rānei o tētahi rōpū anake e whakahaere i te whakaritenga rōpū. $t(organization.boundary.accessDeniedDescription)",
+      "loadErrorTitle": "Kāore i taea te uta i te whakaritenga rōpū",
+      "emptyTitle": "Kāore he kaupae whakaritenga",
+      "emptyDescription": "Ka puta ki konei ngā kaupae whakaritenga rōpū."
     }
   },
   "authErrors": {

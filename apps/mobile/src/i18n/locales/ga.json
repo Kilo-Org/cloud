@@ -4084,6 +4084,29 @@
       "permissionDenied": "Ní féidir ach le húinéir, riarthóir nó bainisteoir billeála eagraíochta foirne linbh a bhainistiú.",
       "roleInChildTeam": "{{role}} i bhfoireann linbh",
       "title": "Foirne linbh"
+    },
+    "setup": {
+      "title": "Socrú eagraíochta",
+      "progressEyebrow": "Dul chun cinn an ionduchtaithe",
+      "progressDescription": "Críochnaigh na céimeanna seo chun d'eagraíocht a ullmhú.",
+      "stepsComplete": "céimeanna críochnaithe",
+      "progressA11y": "{{completed}} as {{total}} céim críochnaithe",
+      "stepsLabel": "Céimeanna socraithe",
+      "sourceControlTitle": "Rialú foinse",
+      "sourceControlDescription": "Ceangail GitHub le haghaidh socrú treoraithe.",
+      "codeReviewerDescription": "Cumasaigh athbhreithnithe le cúnamh AI le haghaidh iarratais tarraingthe agus iarratais chumaisc.",
+      "codeReviewerNeedsSourceControl": "Ceangail GitHub sula gcumasóidh tú Code Reviewer.",
+      "turnOn": "Cumasaigh",
+      "turnOnCodeReviewer": "Cumasaigh Code Reviewer",
+      "inviteTeamTitle": "Tabhair cuireadh do do fhoireann",
+      "inviteTeamDescription": "Tabhair comhghleacaithe isteach san eagraíocht ionas gur féidir leo comhoibriú in Kilo.",
+      "completeTitle": "Socrú críochnaithe",
+      "completeDescription": "Tá d'eagraíocht réidh le haghaidh rialú foinse, Code Reviewer, agus cuirí foirne.",
+      "backToOrganization": "Ar ais chuig mol na heagraíochta",
+      "permissionDenied": "Ní féidir ach le húinéir, riarthóir nó bainisteoir billeála eagraíochta socrú eagraíochta a bhainistiú. $t(organization.boundary.accessDeniedDescription)",
+      "loadErrorTitle": "Níorbh fhéidir socrú eagraíochta a lódáil",
+      "emptyTitle": "Níl aon chéimeanna socraithe",
+      "emptyDescription": "Taispeánfar céimeanna socraithe na heagraíochta anseo."
     }
   },
   "authErrors": {

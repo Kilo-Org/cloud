@@ -3874,6 +3874,29 @@
       "permissionDenied": "Aðeins eigandi, stjórnandi eða innheimtustjóri félags getur stýrt undirteymum.",
       "roleInChildTeam": "{{role}} í undirteymi",
       "title": "Undirteymi"
+    },
+    "setup": {
+      "title": "Uppsetning félags",
+      "progressEyebrow": "Framvinda innleiðingar",
+      "progressDescription": "Ljúktu við þessi skref til að undirbúa félagið þitt.",
+      "stepsComplete": "skrefum lokið",
+      "progressA11y": "{{completed}} af {{total}} skrefum lokið",
+      "stepsLabel": "Uppsetningarskref",
+      "sourceControlTitle": "Upprunastýring",
+      "sourceControlDescription": "Tengdu GitHub til að fá leiðsögn við uppsetningu.",
+      "codeReviewerDescription": "Virkjaðu yfirferð með aðstoð gervigreindar fyrir pull-beiðnir og merge-beiðnir.",
+      "codeReviewerNeedsSourceControl": "Tengdu GitHub áður en þú virkjar Code Reviewer.",
+      "turnOn": "Kveikja á",
+      "turnOnCodeReviewer": "Kveikja á Code Reviewer",
+      "inviteTeamTitle": "Bjóddu teyminu þínu",
+      "inviteTeamDescription": "Fáðu teymisfélaga inn í félagið svo þeir geti unnið saman í Kilo.",
+      "completeTitle": "Uppsetningu lokið",
+      "completeDescription": "Félagið þitt er tilbúið fyrir upprunastýringu, Code Reviewer og teymisboð.",
+      "backToOrganization": "Til baka í félagsmiðstöðina",
+      "permissionDenied": "Aðeins eigandi, stjórnandi eða innheimtustjóri félags getur stjórnað uppsetningu félagsins. $t(organization.boundary.accessDeniedDescription)",
+      "loadErrorTitle": "Ekki tókst að hlaða uppsetningu félagsins",
+      "emptyTitle": "Engin uppsetningarskref",
+      "emptyDescription": "Uppsetningarskref félagsins birtast hér."
     }
   },
   "authErrors": {

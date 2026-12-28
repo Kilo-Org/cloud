@@ -3874,6 +3874,29 @@
       "permissionDenied": "Bare en eier, administrator eller faktureringsansvarlig i en organisasjon kan administrere underteam.",
       "roleInChildTeam": "{{role}} i underteam",
       "title": "Underteam"
+    },
+    "setup": {
+      "title": "Organisasjonsoppsett",
+      "progressEyebrow": "Fremdrift for onboarding",
+      "progressDescription": "Fullfør disse trinnene for å forberede organisasjonen.",
+      "stepsComplete": "trinn fullført",
+      "progressA11y": "{{completed}} av {{total}} trinn fullført",
+      "stepsLabel": "Oppsettstrinn",
+      "sourceControlTitle": "Kildekontroll",
+      "sourceControlDescription": "Koble til GitHub for veiledet oppsett.",
+      "codeReviewerDescription": "Aktiver KI-assisterte gjennomganger av pull requests og merge requests.",
+      "codeReviewerNeedsSourceControl": "Koble til GitHub før du aktiverer Code Reviewer.",
+      "turnOn": "Slå på",
+      "turnOnCodeReviewer": "Slå på Code Reviewer",
+      "inviteTeamTitle": "Inviter teamet ditt",
+      "inviteTeamDescription": "Ta med teamkamerater inn i organisasjonen slik at de kan samarbeide i Kilo.",
+      "completeTitle": "Oppsett fullført",
+      "completeDescription": "Organisasjonen din er klar for kildekontroll, Code Reviewer og teaminvitasjoner.",
+      "backToOrganization": "Tilbake til organisasjonshubben",
+      "permissionDenied": "Bare en eier, administrator eller faktureringsansvarlig i en organisasjon kan administrere organisasjonsoppsettet. $t(organization.boundary.accessDeniedDescription)",
+      "loadErrorTitle": "Kunne ikke laste inn organisasjonsoppsettet",
+      "emptyTitle": "Ingen oppsettstrinn",
+      "emptyDescription": "Oppsettstrinn for organisasjonen vises her."
     }
   },
   "authErrors": {

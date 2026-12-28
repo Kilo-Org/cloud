@@ -12,6 +12,7 @@ import {
   Bell,
   CreditCard,
   FileText,
+  ListTodo,
   Pencil,
   Plug,
   Receipt,
@@ -431,6 +432,15 @@ export function OrganizationHubScreen({ organizationIdOverride }: OrganizationHu
         />
 
         <RowGroup leadingTile>
+          {showMoney && (
+            <ConfigureRow
+              icon={ListTodo}
+              title={t('organization.setup.title')}
+              onPress={() => {
+                router.push('/(app)/(tabs)/(3_profile)/organization/setup' as Href);
+              }}
+            />
+          )}
           <ConfigureRow
             icon={Users}
             title={t('organization.members.title')}

@@ -3874,6 +3874,29 @@
       "permissionDenied": "අනු කණ්ඩායම් කළමනාකරණය කළ හැක්කේ සංවිධානයේ හිමිකරුට, පරිපාලකට හෝ බිල්පත් කළමනාකරුට පමණි.",
       "roleInChildTeam": "අනු කණ්ඩායමේ {{role}}",
       "title": "අනු කණ්ඩායම්"
+    },
+    "setup": {
+      "title": "සංවිධාන සැකසීම",
+      "progressEyebrow": "ආරම්භක ප්‍රගතිය",
+      "progressDescription": "ඔබේ සංවිධානය සූදානම් කිරීමට මෙම පියවර සම්පූර්ණ කරන්න.",
+      "stepsComplete": "පියවර සම්පූර්ණයි",
+      "progressA11y": "{{total}} න් {{completed}} පියවර සම්පූර්ණයි",
+      "stepsLabel": "සැකසීම් පියවර",
+      "sourceControlTitle": "මූලාශ්‍ර පාලනය",
+      "sourceControlDescription": "මාර්ගෝපදේශිත සැකසීම සඳහා GitHub සම්බන්ධ කරන්න.",
+      "codeReviewerDescription": "pull requests සහ merge requests සඳහා AI සහායක සමාලෝචන සක්‍රීය කරන්න.",
+      "codeReviewerNeedsSourceControl": "Code Reviewer සක්‍රීය කිරීමට පෙර GitHub සම්බන්ධ කරන්න.",
+      "turnOn": "සක්‍රීය කරන්න",
+      "turnOnCodeReviewer": "Code Reviewer සක්‍රීය කරන්න",
+      "inviteTeamTitle": "ඔබේ කණ්ඩායමට ආරාධනා කරන්න",
+      "inviteTeamDescription": "Kilo තුළ සහයෝගයෙන් කටයුතු කිරීමට හැකි වන පරිදි කණ්ඩායම් සගයන් සංවිධානයට ගෙන එන්න.",
+      "completeTitle": "සැකසීම සම්පූර්ණයි",
+      "completeDescription": "ඔබේ සංවිධානය මූලාශ්‍ර පාලනය, Code Reviewer සහ කණ්ඩායම් ආරාධන සඳහා සූදානම්.",
+      "backToOrganization": "සංවිධාන මධ්‍යස්ථානයට ආපසු",
+      "permissionDenied": "සංවිධාන සැකසීම කළමනාකරණය කළ හැක්කේ සංවිධාන හිමිකරුට, පරිපාලකට හෝ බිල්පත් කළමනාකරුට පමණි. $t(organization.boundary.accessDeniedDescription)",
+      "loadErrorTitle": "සංවිධාන සැකසීම පූරණය කළ නොහැකි විය",
+      "emptyTitle": "සැකසීම් පියවර නැත",
+      "emptyDescription": "සංවිධාන සැකසීම් පියවර මෙහි දිස් වේ."
     }
   },
   "authErrors": {

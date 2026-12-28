@@ -3874,6 +3874,29 @@
       "permissionDenied": "Μόνο ο κάτοχος, ένας διαχειριστής ή ένας διαχειριστής χρέωσης ενός οργανισμού μπορεί να διαχειριστεί θυγατρικές ομάδες.",
       "roleInChildTeam": "{{role}} σε θυγατρική ομάδα",
       "title": "Θυγατρικές ομάδες"
+    },
+    "setup": {
+      "title": "Ρύθμιση οργανισμού",
+      "progressEyebrow": "Πρόοδος ενσωμάτωσης",
+      "progressDescription": "Ολοκληρώστε αυτά τα βήματα για να προετοιμάσετε τον οργανισμό σας.",
+      "stepsComplete": "βήματα ολοκληρωμένα",
+      "progressA11y": "{{completed}} από {{total}} βήματα ολοκληρωμένα",
+      "stepsLabel": "Βήματα ρύθμισης",
+      "sourceControlTitle": "Έλεγχος πηγαίου κώδικα",
+      "sourceControlDescription": "Συνδέστε το GitHub για καθοδηγούμενη ρύθμιση.",
+      "codeReviewerDescription": "Ενεργοποιήστε αναθεωρήσεις με υποβοήθηση AI για αιτήματα έλξης και αιτήματα συγχώνευσης.",
+      "codeReviewerNeedsSourceControl": "Συνδέστε το GitHub πριν ενεργοποιήσετε το Code Reviewer.",
+      "turnOn": "Ενεργοποίηση",
+      "turnOnCodeReviewer": "Ενεργοποίηση Code Reviewer",
+      "inviteTeamTitle": "Προσκαλέστε την ομάδα σας",
+      "inviteTeamDescription": "Φέρτε συναδέλφους στον οργανισμό ώστε να συνεργαστούν στο Kilo.",
+      "completeTitle": "Η ρύθμιση ολοκληρώθηκε",
+      "completeDescription": "Ο οργανισμός σας είναι έτοιμος για έλεγχο πηγαίου κώδικα, Code Reviewer και προσκλήσεις ομάδας.",
+      "backToOrganization": "Επιστροφή στο κέντρο οργανισμού",
+      "permissionDenied": "Μόνο ο κάτοχος, ένας διαχειριστής ή ένας διαχειριστής χρέωσης ενός οργανισμού μπορεί να διαχειριστεί τη ρύθμιση του οργανισμού. $t(organization.boundary.accessDeniedDescription)",
+      "loadErrorTitle": "Δεν ήταν δυνατή η φόρτωση της ρύθμισης του οργανισμού",
+      "emptyTitle": "Δεν υπάρχουν βήματα ρύθμισης",
+      "emptyDescription": "Τα βήματα ρύθμισης του οργανισμού θα εμφανιστούν εδώ."
     }
   },
   "authErrors": {

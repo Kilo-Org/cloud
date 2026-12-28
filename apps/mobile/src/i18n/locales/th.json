@@ -3812,6 +3812,29 @@
       "permissionDenied": "เฉพาะเจ้าขององค์กร ผู้ดูแลระบบ หรือผู้ดูแลการเรียกเก็บเงินเท่านั้นที่จัดการทีมย่อยได้",
       "roleInChildTeam": "{{role}} ในทีมย่อย",
       "title": "ทีมย่อย"
+    },
+    "setup": {
+      "title": "การตั้งค่าองค์กร",
+      "progressEyebrow": "ความคืบหน้าการเริ่มใช้งาน",
+      "progressDescription": "ทำขั้นตอนเหล่านี้ให้เสร็จเพื่อเตรียมองค์กรของคุณ",
+      "stepsComplete": "ขั้นตอนที่เสร็จสิ้น",
+      "progressA11y": "{{completed}} จาก {{total}} ขั้นตอนเสร็จสิ้น",
+      "stepsLabel": "ขั้นตอนการตั้งค่า",
+      "sourceControlTitle": "การควบคุมซอร์สโค้ด",
+      "sourceControlDescription": "เชื่อมต่อ GitHub เพื่อการตั้งค่าที่มีคำแนะนำ",
+      "codeReviewerDescription": "เปิดใช้การตรวจทานโค้ดด้วยความช่วยเหลือจากปัญญาประดิษฐ์สำหรับคำขอดึงโค้ดและคำขอรวมโค้ด",
+      "codeReviewerNeedsSourceControl": "เชื่อมต่อ GitHub ก่อนเปิดใช้ผู้ตรวจสอบโค้ด",
+      "turnOn": "เปิดใช้งาน",
+      "turnOnCodeReviewer": "เปิดใช้งานผู้ตรวจสอบโค้ด",
+      "inviteTeamTitle": "เชิญทีมของคุณ",
+      "inviteTeamDescription": "นำเพื่อนร่วมทีมเข้าสู่องค์กรเพื่อให้ทำงานร่วมกันใน Kilo ได้",
+      "completeTitle": "ตั้งค่าเสร็จสมบูรณ์",
+      "completeDescription": "องค์กรของคุณพร้อมแล้วสำหรับการควบคุมซอร์สโค้ด ผู้ตรวจสอบโค้ด และการเชิญทีม",
+      "backToOrganization": "กลับไปที่ศูนย์กลางองค์กร",
+      "permissionDenied": "เฉพาะเจ้าขององค์กร ผู้ดูแลระบบ หรือผู้ดูแลการเรียกเก็บเงินเท่านั้นที่จัดการการตั้งค่าองค์กรได้ $t(organization.boundary.accessDeniedDescription)",
+      "loadErrorTitle": "ไม่สามารถโหลดการตั้งค่าองค์กรได้",
+      "emptyTitle": "ไม่มีขั้นตอนการตั้งค่า",
+      "emptyDescription": "ขั้นตอนการตั้งค่าองค์กรจะแสดงที่นี่"
     }
   },
   "authErrors": {

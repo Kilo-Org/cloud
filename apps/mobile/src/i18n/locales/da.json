@@ -3874,6 +3874,29 @@
       "permissionDenied": "Kun en ejer, administrator eller faktureringsansvarlig i en organisation kan administrere underteams.",
       "roleInChildTeam": "{{role}} i underteam",
       "title": "Underteams"
+    },
+    "setup": {
+      "title": "Organisationsopsætning",
+      "progressEyebrow": "Onboarding-fremskridt",
+      "progressDescription": "Gennemfør disse trin for at forberede din organisation.",
+      "stepsComplete": "trin fuldført",
+      "progressA11y": "{{completed}} af {{total}} trin fuldført",
+      "stepsLabel": "Opsætningstrin",
+      "sourceControlTitle": "Kildekodekontrol",
+      "sourceControlDescription": "Forbind GitHub for vejledt opsætning.",
+      "codeReviewerDescription": "Aktivér AI-assisterede gennemgange for pull requests og merge requests.",
+      "codeReviewerNeedsSourceControl": "Forbind GitHub før aktivering af Code Reviewer.",
+      "turnOn": "Aktivér",
+      "turnOnCodeReviewer": "Aktivér Code Reviewer",
+      "inviteTeamTitle": "Inviter dit team",
+      "inviteTeamDescription": "Tag dine teammedlemmer med ind i organisationen, så de kan samarbejde i Kilo.",
+      "completeTitle": "Opsætning fuldført",
+      "completeDescription": "Din organisation er klar til kildekodekontrol, Code Reviewer og teaminvitationer.",
+      "backToOrganization": "Tilbage til organisationshub",
+      "permissionDenied": "Kun en ejer, administrator eller faktureringsansvarlig i en organisation kan administrere organisationsopsætningen. $t(organization.boundary.accessDeniedDescription)",
+      "loadErrorTitle": "Kunne ikke indlæse organisationsopsætningen",
+      "emptyTitle": "Ingen opsætningstrin",
+      "emptyDescription": "Organisationens opsætningstrin vises her."
     }
   },
   "authErrors": {

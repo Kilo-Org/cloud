@@ -3874,6 +3874,29 @@
       "permissionDenied": "Gareewwan ijoollee kan bulchuu danda'an abbaa dhaabbataa, bulchaa ykn bulchaa kaffaltii qofa.",
       "roleInChildTeam": "{{role}} garee ijoollee keessatti",
       "title": "Gareewwan ijoollee"
+    },
+    "setup": {
+      "title": "Qophii dhaabbataa",
+      "progressEyebrow": "Adeemsa makamuu",
+      "progressDescription": "Dhaabbata kee qopheessuuf tarkaanfiiwwan kana xumuri.",
+      "stepsComplete": "tarkaanfiiwwan xumuraman",
+      "progressA11y": "Tarkaanfiiwwan {{total}} keessaa {{completed}} xumuraman",
+      "stepsLabel": "Tarkaanfiiwwan qophii",
+      "sourceControlTitle": "To'annoo madda",
+      "sourceControlDescription": "Qophii qajeelfamaa argachuuf GitHub walqabsiisi.",
+      "codeReviewerDescription": "Gaaffiiwwan pull fi gaaffiiwwan makamuu irratti gamaaggama AI'n gargaarame dandeessisi.",
+      "codeReviewerNeedsSourceControl": "Code Reviewer dandeessisuu dura GitHub walqabsiisi.",
+      "turnOn": "Dandeessisi",
+      "turnOnCodeReviewer": "Code Reviewer dandeessisi",
+      "inviteTeamTitle": "Garee kee affeeri",
+      "inviteTeamDescription": "Miseensota garee kee dhaabbata keessa fidi, akka isaan Kilo keessatti waliin hojjetan.",
+      "completeTitle": "Qophiin xumurame",
+      "completeDescription": "Dhaabbanni kee to'annoo madda, Code Reviewer, fi garee affeeruuf qophaa'e.",
+      "backToOrganization": "Gara giddu-gala dhaabbataa deebi'i",
+      "permissionDenied": "Abbaa dhaabbataa, bulchaa ykn bulchaa kaffaltii qofa qophii dhaabbataa bulchuu danda'u. $t(organization.boundary.accessDeniedDescription)",
+      "loadErrorTitle": "Qophii dhaabbataa fe'uu hin dandeenye",
+      "emptyTitle": "Tarkaanfiiwwan qophii hin jiru",
+      "emptyDescription": "Tarkaanfiiwwan qophii dhaabbataa asitti mul'atu."
     }
   },
   "authErrors": {

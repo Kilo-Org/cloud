@@ -3816,6 +3816,29 @@
       "permissionDenied": "အဖွဲ့အစည်း၏ ပိုင်ရှင်၊ စီမံခန့်ခွဲသူ သို့မဟုတ် ငွေတောင်းခံမှု မန်နေဂျာသာ အဖွဲ့ခွဲများကို စီမံနိုင်သည်။",
       "roleInChildTeam": "အဖွဲ့ခွဲတွင် {{role}}",
       "title": "အဖွဲ့ခွဲများ"
+    },
+    "setup": {
+      "title": "အဖွဲ့အစည်း စတင်ပြင်ဆင်ခြင်း",
+      "progressEyebrow": "စတင်ပါဝင်မှု တိုးတက်မှု",
+      "progressDescription": "သင့်အဖွဲ့အစည်းကို ပြင်ဆင်ရန် ဤအဆင့်များကို ပြီးမြောက်အောင် လုပ်ဆောင်ပါ။",
+      "stepsComplete": "အဆင့် ပြီးစီးပါပြီ",
+      "progressA11y": "အဆင့် {{total}} ခုအနက် {{completed}} ခု ပြီးစီးပါပြီ",
+      "stepsLabel": "စတင်ပြင်ဆင်ခြင်း အဆင့်များ",
+      "sourceControlTitle": "အရင်းအမြစ် ထိန်းချုပ်မှု",
+      "sourceControlDescription": "လမ်းညွှန်ပြင်ဆင်မှုအတွက် GitHub ကို ချိတ်ဆက်ပါ။",
+      "codeReviewerDescription": "pull request များနှင့် merge request များအတွက် AI အကူအညီဖြင့် သုံးသပ်ခြင်းကို ဖွင့်ပါ။",
+      "codeReviewerNeedsSourceControl": "Code Reviewer ကို မဖွင့်မီ GitHub ကို ချိတ်ဆက်ပါ။",
+      "turnOn": "ဖွင့်ပါ",
+      "turnOnCodeReviewer": "Code Reviewer ကို ဖွင့်ပါ",
+      "inviteTeamTitle": "သင့်အဖွဲ့ကို ဖိတ်ကြားပါ",
+      "inviteTeamDescription": "အဖွဲ့ဖော်များကို အဖွဲ့အစည်းထဲသို့ ခေါ်ဆောင်ပြီး Kilo တွင် ပူးပေါင်းလုပ်ဆောင်နိုင်စေပါ။",
+      "completeTitle": "ပြင်ဆင်မှု ပြီးစီးပါပြီ",
+      "completeDescription": "သင့်အဖွဲ့အစည်းသည် အရင်းအမြစ် ထိန်းချုပ်မှု၊ Code Reviewer နှင့် အဖွဲ့ ဖိတ်ကြားခြင်းအတွက် အသင့်ဖြစ်ပါပြီ။",
+      "backToOrganization": "အဖွဲ့အစည်း ဗဟိုသို့ ပြန်သွားရန်",
+      "permissionDenied": "အဖွဲ့အစည်း၏ ပိုင်ရှင်၊ စီမံခန့်ခွဲသူ သို့မဟုတ် ငွေတောင်းခံမှု မန်နေဂျာသာ အဖွဲ့အစည်း စတင်ပြင်ဆင်ခြင်းကို စီမံနိုင်သည်။ $t(organization.boundary.accessDeniedDescription)",
+      "loadErrorTitle": "အဖွဲ့အစည်း စတင်ပြင်ဆင်ခြင်းကို တင်၍မရပါ",
+      "emptyTitle": "စတင်ပြင်ဆင်ခြင်း အဆင့်များ မရှိပါ",
+      "emptyDescription": "အဖွဲ့အစည်း စတင်ပြင်ဆင်ခြင်း အဆင့်များကို ဤနေရာတွင် ပြသပါမည်။"
     }
   },
   "authErrors": {

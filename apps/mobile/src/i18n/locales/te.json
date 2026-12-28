@@ -3876,6 +3876,29 @@
       "permissionDenied": "సంస్థ యజమాని, నిర్వాహకుడు లేదా బిల్లింగ్ మేనేజర్ మాత్రమే చైల్డ్ టీమ్‌లను నిర్వహించగలరు.",
       "roleInChildTeam": "చైల్డ్ టీమ్‌లో {{role}}",
       "title": "చైల్డ్ టీమ్‌లు"
+    },
+    "setup": {
+      "title": "సంస్థ సెటప్",
+      "progressEyebrow": "ఆన్‌బోర్డింగ్ పురోగతి",
+      "progressDescription": "మీ సంస్థను సిద్ధం చేయడానికి ఈ దశలను పూర్తి చేయండి.",
+      "stepsComplete": "దశలు పూర్తి",
+      "progressA11y": "{{total}} దశలలో {{completed}} పూర్తి",
+      "stepsLabel": "సెటప్ దశలు",
+      "sourceControlTitle": "సోర్స్ కంట్రోల్",
+      "sourceControlDescription": "గైడెడ్ సెటప్ కోసం GitHubని కనెక్ట్ చేయండి.",
+      "codeReviewerDescription": "పుల్ రిక్వెస్ట్‌లు మరియు మెర్జ్ రిక్వెస్ట్‌ల కోసం AI సహాయంతో సమీక్షలను ప్రారంభించండి.",
+      "codeReviewerNeedsSourceControl": "Code Reviewerని ప్రారంభించే ముందు GitHubని కనెక్ట్ చేయండి.",
+      "turnOn": "ఆన్ చేయండి",
+      "turnOnCodeReviewer": "Code Reviewerని ఆన్ చేయండి",
+      "inviteTeamTitle": "మీ బృందాన్ని ఆహ్వానించండి",
+      "inviteTeamDescription": "Kiloలో సహకరించడానికి సహచరులను సంస్థలోకి తీసుకురండి.",
+      "completeTitle": "సెటప్ పూర్తయింది",
+      "completeDescription": "మీ సంస్థ సోర్స్ కంట్రోల్, Code Reviewer మరియు బృంద ఆహ్వానాలకు సిద్ధంగా ఉంది.",
+      "backToOrganization": "సంస్థ హబ్‌కి తిరిగి వెళ్లండి",
+      "permissionDenied": "సంస్థ యజమాని, నిర్వాహకుడు లేదా బిల్లింగ్ మేనేజర్ మాత్రమే సంస్థ సెటప్‌ను నిర్వహించగలరు. $t(organization.boundary.accessDeniedDescription)",
+      "loadErrorTitle": "సంస్థ సెటప్‌ను లోడ్ చేయలేకపోయాము",
+      "emptyTitle": "సెటప్ దశలు లేవు",
+      "emptyDescription": "సంస్థ సెటప్ దశలు ఇక్కడ కనిపిస్తాయి."
     }
   },
   "authErrors": {

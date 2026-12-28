@@ -3815,6 +3815,29 @@
       "permissionDenied": "Naanị onye nwe òtù, onye nchịkwa ma ọ bụ onye njikwa ịgba ụgwọ nwere ike ijikwa òtù ụmụ.",
       "roleInChildTeam": "{{role}} n'òtù ụmụ",
       "title": "Òtù ụmụ"
+    },
+    "setup": {
+      "title": "Nhazi òtù",
+      "progressEyebrow": "Ọganihu mbido",
+      "progressDescription": "Mechie usoro ndị a iji kwadebe òtù gị.",
+      "stepsComplete": "usoro emechara",
+      "progressA11y": "{{completed}} n'ime {{total}} usoro emechara",
+      "stepsLabel": "Usoro nhazi",
+      "sourceControlTitle": "Njikwa isi mmalite",
+      "sourceControlDescription": "Jikọọ GitHub maka nhazi nduzi.",
+      "codeReviewerDescription": "Kwado nyocha AI na-enyere aka maka arịrịọ ndọtị na arịrịọ njikọta.",
+      "codeReviewerNeedsSourceControl": "Jikọọ GitHub tupu ị kwado Code Reviewer.",
+      "turnOn": "Gbanye",
+      "turnOnCodeReviewer": "Gbanye Code Reviewer",
+      "inviteTeamTitle": "Kpọọ ndị otu gị oku",
+      "inviteTeamDescription": "Weta ndị otu gị n'òtù ka ha wee nwee ike imekọ ihe ọnụ na Kilo.",
+      "completeTitle": "Emechara nhazi",
+      "completeDescription": "Òtù gị adịla njikere maka njikwa isi mmalite, Code Reviewer, na ịkpọ ndị otu oku.",
+      "backToOrganization": "Laghachi na hub òtù",
+      "permissionDenied": "Naanị onye nwe òtù, onye nchịkwa ma ọ bụ onye njikwa ịgba ụgwọ nwere ike ijikwa nhazi òtù. $t(organization.boundary.accessDeniedDescription)",
+      "loadErrorTitle": "Enweghị ike ibudata nhazi òtù",
+      "emptyTitle": "Enweghị usoro nhazi",
+      "emptyDescription": "Usoro nhazi òtù ga-apụta ebe a."
     }
   },
   "authErrors": {

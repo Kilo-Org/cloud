@@ -3874,6 +3874,29 @@
       "permissionDenied": "Kaliya milkiilaha ururka, maamulaha ama maareeyaha biilasha ayaa maareyn kara kooxaha hoose.",
       "roleInChildTeam": "{{role}} gudaha kooxda hoose",
       "title": "Kooxaha hoose"
+    },
+    "setup": {
+      "title": "Dejinta ururka",
+      "progressEyebrow": "Horumarka ku biirista",
+      "progressDescription": "Dhammee tallaabooyinkan si aad u diyaariso ururkaaga.",
+      "stepsComplete": "tallaabooyin dhamaystiran",
+      "progressA11y": "{{completed}} ka mid ah {{total}} tallaabooyin dhamaystiran",
+      "stepsLabel": "Tallaabooyinka dejinta",
+      "sourceControlTitle": "Kontoroolka isha",
+      "sourceControlDescription": "Ku xir GitHub si aad u hesho dejinta la hagayo.",
+      "codeReviewerDescription": "Daar dib-u-eegisyo ay AI caawiso codsiyada jiidista iyo codsiyada isku-darka.",
+      "codeReviewerNeedsSourceControl": "Ku xir GitHub ka hor intaadan daarin Code Reviewer.",
+      "turnOn": "Daar",
+      "turnOnCodeReviewer": "Daar Code Reviewer",
+      "inviteTeamTitle": "Casuum kooxdaada",
+      "inviteTeamDescription": "Soo kordhi asxaabtaada kooxda ururka si ay Kilo ugu wada shaqeeyaan.",
+      "completeTitle": "Dejintu waa dhamaystiran tahay",
+      "completeDescription": "Ururkaagu waxa uu diyaar u yahay kontoroolka isha, Code Reviewer, iyo martiqaadyada kooxda.",
+      "backToOrganization": "Ku noqo xarunta ururka",
+      "permissionDenied": "Kaliya milkiilaha ururka, maamulaha ama maareeyaha biilasha ayaa maareyn kara dejinta ururka. $t(organization.boundary.accessDeniedDescription)",
+      "loadErrorTitle": "Lama soo rari karin dejinta ururka",
+      "emptyTitle": "Ma jiraan tallaabooyin dejineed",
+      "emptyDescription": "Tallaabooyinka dejinta ururka ayaa halkan ka soo muuqan doona."
     }
   },
   "authErrors": {

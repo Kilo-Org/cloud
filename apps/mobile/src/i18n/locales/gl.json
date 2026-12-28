@@ -3874,6 +3874,29 @@
       "permissionDenied": "Só un propietario, administrador ou xestor de facturación dunha organización pode xestionar equipos fillos.",
       "roleInChildTeam": "{{role}} no equipo fillo",
       "title": "Equipos fillos"
+    },
+    "setup": {
+      "title": "Configuración da organización",
+      "progressEyebrow": "Progreso da incorporación",
+      "progressDescription": "Completa estes pasos para preparar a túa organización.",
+      "stepsComplete": "pasos completados",
+      "progressA11y": "{{completed}} de {{total}} pasos completados",
+      "stepsLabel": "Pasos de configuración",
+      "sourceControlTitle": "Control de código fonte",
+      "sourceControlDescription": "Conecta GitHub para unha configuración guiada.",
+      "codeReviewerDescription": "Activa as revisións asistidas por IA para solicitudes de extracción e solicitudes de fusión.",
+      "codeReviewerNeedsSourceControl": "Conecta GitHub antes de activar Code Reviewer.",
+      "turnOn": "Activar",
+      "turnOnCodeReviewer": "Activar Code Reviewer",
+      "inviteTeamTitle": "Convida ao teu equipo",
+      "inviteTeamDescription": "Incorpora compañeiros á organización para que poidan colaborar en Kilo.",
+      "completeTitle": "Configuración completada",
+      "completeDescription": "A túa organización está lista para o control de código fonte, Code Reviewer e os convites ao equipo.",
+      "backToOrganization": "Volver ao centro da organización",
+      "permissionDenied": "Só un propietario, administrador ou xestor de facturación dunha organización pode xestionar a configuración da organización. $t(organization.boundary.accessDeniedDescription)",
+      "loadErrorTitle": "Non se puido cargar a configuración da organización",
+      "emptyTitle": "Non hai pasos de configuración",
+      "emptyDescription": "Aquí aparecerán os pasos de configuración da organización."
     }
   },
   "authErrors": {

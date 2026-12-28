@@ -3874,6 +3874,29 @@
       "permissionDenied": "Само собственик, администратор или отговорник за плащанията на организацията може да управлява дъщерни екипи.",
       "roleInChildTeam": "{{role}} в дъщерен екип",
       "title": "Дъщерни екипи"
+    },
+    "setup": {
+      "title": "Настройка на организацията",
+      "progressEyebrow": "Напредък на въвеждането",
+      "progressDescription": "Изпълнете тези стъпки, за да подготвите организацията си.",
+      "stepsComplete": "завършени стъпки",
+      "progressA11y": "{{completed}} от {{total}} стъпки са завършени",
+      "stepsLabel": "Стъпки за настройка",
+      "sourceControlTitle": "Контрол на изходния код",
+      "sourceControlDescription": "Свържете GitHub за ръководена настройка.",
+      "codeReviewerDescription": "Активирайте прегледи с помощта на AI за pull request и merge request.",
+      "codeReviewerNeedsSourceControl": "Свържете GitHub, преди да активирате Code Reviewer.",
+      "turnOn": "Включи",
+      "turnOnCodeReviewer": "Включи Code Reviewer",
+      "inviteTeamTitle": "Поканете екипа си",
+      "inviteTeamDescription": "Добавете членове на екипа в организацията, за да могат да работят заедно в Kilo.",
+      "completeTitle": "Настройката е завършена",
+      "completeDescription": "Организацията ви е готова за контрол на изходния код, Code Reviewer и покани към екипа.",
+      "backToOrganization": "Обратно към центъра на организацията",
+      "permissionDenied": "Само собственик, администратор или отговорник за плащанията на организация може да управлява настройката на организацията. $t(organization.boundary.accessDeniedDescription)",
+      "loadErrorTitle": "Настройката на организацията не можа да се зареди",
+      "emptyTitle": "Няма стъпки за настройка",
+      "emptyDescription": "Тук ще се показват стъпките за настройка на организацията."
     }
   },
   "authErrors": {

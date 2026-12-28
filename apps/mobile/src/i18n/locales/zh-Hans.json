@@ -3802,6 +3802,29 @@
       "permissionDenied": "只有组织所有者、管理员或账单管理员才能管理子团队。",
       "roleInChildTeam": "子团队中的{{role}}",
       "title": "子团队"
+    },
+    "setup": {
+      "title": "组织设置",
+      "progressEyebrow": "引导进度",
+      "progressDescription": "完成这些步骤以准备好你的组织。",
+      "stepsComplete": "个步骤已完成",
+      "progressA11y": "已完成 {{completed}} 个步骤，共 {{total}} 个步骤",
+      "stepsLabel": "设置步骤",
+      "sourceControlTitle": "源代码管理",
+      "sourceControlDescription": "连接 GitHub 以获得引导式设置。",
+      "codeReviewerDescription": "为拉取请求和合并请求启用 AI 辅助审查。",
+      "codeReviewerNeedsSourceControl": "启用 Code Reviewer 前请先连接 GitHub。",
+      "turnOn": "开启",
+      "turnOnCodeReviewer": "开启 Code Reviewer",
+      "inviteTeamTitle": "邀请你的团队",
+      "inviteTeamDescription": "邀请队友加入组织，以便他们在 Kilo 中协作。",
+      "completeTitle": "设置完成",
+      "completeDescription": "你的组织已准备好使用源代码管理、Code Reviewer 以及团队邀请功能。",
+      "backToOrganization": "返回组织中心",
+      "permissionDenied": "只有组织所有者、管理员或账单管理员才能管理组织设置。 $t(organization.boundary.accessDeniedDescription)",
+      "loadErrorTitle": "无法加载组织设置",
+      "emptyTitle": "暂无设置步骤",
+      "emptyDescription": "组织设置步骤会显示在这里。"
     }
   },
   "feedback": {

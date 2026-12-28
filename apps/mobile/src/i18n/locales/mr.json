@@ -3874,6 +3874,29 @@
       "permissionDenied": "संस्थेचा मालक, प्रशासक किंवा बिलिंग व्यवस्थापकच चाइल्ड टीम्स व्यवस्थापित करू शकतो.",
       "roleInChildTeam": "चाइल्ड टीममधील {{role}}",
       "title": "चाइल्ड टीम्स"
+    },
+    "setup": {
+      "title": "संस्था सेटअप",
+      "progressEyebrow": "ऑनबोर्डिंग प्रगती",
+      "progressDescription": "तुमची संस्था तयार करण्यासाठी हे टप्पे पूर्ण करा.",
+      "stepsComplete": "टप्पे पूर्ण",
+      "progressA11y": "{{total}} पैकी {{completed}} टप्पे पूर्ण",
+      "stepsLabel": "सेटअप टप्पे",
+      "sourceControlTitle": "स्रोत नियंत्रण",
+      "sourceControlDescription": "मार्गदर्शित सेटअपसाठी GitHub कनेक्ट करा.",
+      "codeReviewerDescription": "पुल रिक्वेस्ट आणि मर्ज रिक्वेस्टसाठी AI-सहाय्यित पुनरावलोकने सक्षम करा.",
+      "codeReviewerNeedsSourceControl": "Code Reviewer सक्षम करण्यापूर्वी GitHub कनेक्ट करा.",
+      "turnOn": "चालू करा",
+      "turnOnCodeReviewer": "Code Reviewer चालू करा",
+      "inviteTeamTitle": "तुमच्या टीमला आमंत्रित करा",
+      "inviteTeamDescription": "सहकाऱ्यांना संस्थेत आणा जेणेकरून ते Kilo मध्ये सहयोग करू शकतील.",
+      "completeTitle": "सेटअप पूर्ण",
+      "completeDescription": "तुमची संस्था स्रोत नियंत्रण, Code Reviewer आणि टीम आमंत्रणांसाठी तयार आहे.",
+      "backToOrganization": "संस्था हबवर परत जा",
+      "permissionDenied": "केवळ संस्थेचा मालक, प्रशासक किंवा बिलिंग व्यवस्थापकच संस्था सेटअप व्यवस्थापित करू शकतो. $t(organization.boundary.accessDeniedDescription)",
+      "loadErrorTitle": "संस्था सेटअप लोड करता आला नाही",
+      "emptyTitle": "कोणतेही सेटअप टप्पे नाहीत",
+      "emptyDescription": "संस्था सेटअप टप्पे येथे दिसतील."
     }
   },
   "authErrors": {

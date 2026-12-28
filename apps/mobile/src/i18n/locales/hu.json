@@ -3874,6 +3874,29 @@
       "permissionDenied": "Az alcsapatokat csak a szervezet tulajdonosa, adminisztrátora vagy számlázási felelőse kezelheti.",
       "roleInChildTeam": "{{role}} alcsapatban",
       "title": "Alcsapatok"
+    },
+    "setup": {
+      "title": "Szervezet beállítása",
+      "progressEyebrow": "Bevezetési előrehaladás",
+      "progressDescription": "Végezze el ezeket a lépéseket a szervezet előkészítéséhez.",
+      "stepsComplete": "lépés kész",
+      "progressA11y": "{{total}} lépésből {{completed}} lépés kész",
+      "stepsLabel": "Beállítási lépések",
+      "sourceControlTitle": "Verziókezelés",
+      "sourceControlDescription": "Csatlakoztassa a GitHubot az irányított beállításhoz.",
+      "codeReviewerDescription": "Engedélyezze az AI-támogatott áttekintéseket pull requestekhez és merge requestekhez.",
+      "codeReviewerNeedsSourceControl": "A Code Reviewer engedélyezése előtt csatlakoztassa a GitHubot.",
+      "turnOn": "Bekapcsolás",
+      "turnOnCodeReviewer": "Code Reviewer bekapcsolása",
+      "inviteTeamTitle": "Hívja meg a csapatát",
+      "inviteTeamDescription": "Hozza be a csapattársakat a szervezetbe, hogy a Kilo alkalmazásban együttműködhessenek.",
+      "completeTitle": "A beállítás kész",
+      "completeDescription": "A szervezet készen áll a verziókezelésre, a Code Reviewer használatára és a csapat meghívására.",
+      "backToOrganization": "Vissza a szervezeti központba",
+      "permissionDenied": "A szervezet beállításait csak a szervezet tulajdonosa, adminisztrátora vagy számlázási felelőse kezelheti. $t(organization.boundary.accessDeniedDescription)",
+      "loadErrorTitle": "Nem sikerült betölteni a szervezet beállításait",
+      "emptyTitle": "Nincsenek beállítási lépések",
+      "emptyDescription": "A szervezet beállítási lépései itt jelennek meg."
     }
   },
   "authErrors": {

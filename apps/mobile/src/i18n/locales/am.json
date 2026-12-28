@@ -3874,6 +3874,29 @@
       "permissionDenied": "የልጅ ቡድኖችን ማስተዳደር የሚችሉት የድርጅቱ ባለቤት፣ አስተዳዳሪ ወይም የክፍያ አስተዳዳሪ ብቻ ናቸው።",
       "roleInChildTeam": "{{role}} በልጅ ቡድን ውስጥ",
       "title": "የልጅ ቡድኖች"
+    },
+    "setup": {
+      "title": "የድርጅት ማዋቀር",
+      "progressEyebrow": "የማስጀመሪያ ሂደት",
+      "progressDescription": "ድርጅትዎን ለማዘጋጀት እነዚህን ደረጃዎች ያጠናቅቁ።",
+      "stepsComplete": "ደረጃዎች ተጠናቅቀዋል",
+      "progressA11y": "{{completed}} ከ{{total}} ደረጃዎች ተጠናቅቀዋል",
+      "stepsLabel": "የማዋቀር ደረጃዎች",
+      "sourceControlTitle": "የምንጭ ቁጥጥር",
+      "sourceControlDescription": "በመመሪያ ለማዋቀር GitHubን ያገናኙ።",
+      "codeReviewerDescription": "ለመጎተት ጥያቄዎች እና ለውህደት ጥያቄዎች በAI የሚረዱ ግምገማዎችን ያንቁ።",
+      "codeReviewerNeedsSourceControl": "Code Reviewerን ከማንቃት በፊት GitHubን ያገናኙ።",
+      "turnOn": "ያንቁ",
+      "turnOnCodeReviewer": "Code Reviewerን ያንቁ",
+      "inviteTeamTitle": "ቡድንዎን ይጋብዙ",
+      "inviteTeamDescription": "በKilo ውስጥ በመተባበር እንዲችሉ የቡድን አባላትን ወደ ድርጅቱ ያምጡ።",
+      "completeTitle": "ማዋቀር ተጠናቅቋል",
+      "completeDescription": "ድርጅትዎ ለምንጭ ቁጥጥር፣ Code Reviewer እና የቡድን ግብዣዎች ተዘጋጅቷል።",
+      "backToOrganization": "ወደ ድርጅት ማዕከል ይመለሱ",
+      "permissionDenied": "የድርጅት ማዋቀርን ማስተዳደር የሚችሉት የድርጅቱ ባለቤት፣ አስተዳዳሪ ወይም የክፍያ አስተዳዳሪ ብቻ ናቸው። $t(organization.boundary.accessDeniedDescription)",
+      "loadErrorTitle": "የድርጅት ማዋቀር ሊጫን አልቻለም",
+      "emptyTitle": "ምንም የማዋቀር ደረጃዎች የሉም",
+      "emptyDescription": "የድርጅት ማዋቀር ደረጃዎች እዚህ ይታያሉ።"
     }
   },
   "authErrors": {

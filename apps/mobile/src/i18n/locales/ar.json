@@ -4146,6 +4146,29 @@
       "permissionDenied": "يمكن فقط لمالك المؤسسة أو مشرفها أو مدير الفوترة فيها إدارة الفرق التابعة.",
       "roleInChildTeam": "{{role}} في الفريق التابع",
       "title": "الفرق التابعة"
+    },
+    "setup": {
+      "title": "إعداد المؤسسة",
+      "progressEyebrow": "تقدم الإعداد",
+      "progressDescription": "أكمل هذه الخطوات لتجهيز مؤسستك.",
+      "stepsComplete": "خطوات مكتملة",
+      "progressA11y": "اكتملت {{completed}} من {{total}} خطوة",
+      "stepsLabel": "خطوات الإعداد",
+      "sourceControlTitle": "التحكم في المصدر",
+      "sourceControlDescription": "اربط GitHub لإعداد موجّه.",
+      "codeReviewerDescription": "فعّل المراجعات المدعومة بالذكاء الاصطناعي لطلبات السحب وطلبات الدمج.",
+      "codeReviewerNeedsSourceControl": "اربط GitHub قبل تفعيل Code Reviewer.",
+      "turnOn": "تشغيل",
+      "turnOnCodeReviewer": "تشغيل Code Reviewer",
+      "inviteTeamTitle": "ادعُ فريقك",
+      "inviteTeamDescription": "أضف زملاءك إلى المؤسسة ليتعاونوا في Kilo.",
+      "completeTitle": "اكتمل الإعداد",
+      "completeDescription": "مؤسستك جاهزة للتحكم في المصدر وCode Reviewer ودعوات الفريق.",
+      "backToOrganization": "العودة إلى مركز المؤسسة",
+      "permissionDenied": "يمكن فقط لمالك المؤسسة أو مشرفها أو مدير الفوترة فيها إدارة إعداد المؤسسة. $t(organization.boundary.accessDeniedDescription)",
+      "loadErrorTitle": "تعذّر تحميل إعداد المؤسسة",
+      "emptyTitle": "لا توجد خطوات إعداد",
+      "emptyDescription": "ستظهر خطوات إعداد المؤسسة هنا."
     }
   },
   "feedback": {

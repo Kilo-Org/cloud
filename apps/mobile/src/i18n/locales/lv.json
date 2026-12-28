@@ -3944,6 +3944,29 @@
       "permissionDenied": "Apakškomandas var pārvaldīt tikai organizācijas īpašnieks, administrators vai norēķinu pārvaldnieks.",
       "roleInChildTeam": "{{role}} apakškomandā",
       "title": "Apakškomandas"
+    },
+    "setup": {
+      "title": "Organizācijas iestatīšana",
+      "progressEyebrow": "Ievadīšanas progress",
+      "progressDescription": "Pabeidziet šos soļus, lai sagatavotu savu organizāciju.",
+      "stepsComplete": "soļi pabeigti",
+      "progressA11y": "pabeigti {{completed}} no {{total}} soļiem",
+      "stepsLabel": "Iestatīšanas soļi",
+      "sourceControlTitle": "Avota kontrole",
+      "sourceControlDescription": "Pievienojiet GitHub, lai veiktu vadītu iestatīšanu.",
+      "codeReviewerDescription": "Iespējojiet AI atbalstītu pull request un merge request pārskatīšanu.",
+      "codeReviewerNeedsSourceControl": "Pievienojiet GitHub pirms Code Reviewer iespējošanas.",
+      "turnOn": "Ieslēgt",
+      "turnOnCodeReviewer": "Ieslēgt Code Reviewer",
+      "inviteTeamTitle": "Uzaiciniet savu komandu",
+      "inviteTeamDescription": "Pievienojiet komandas biedrus organizācijai, lai viņi varētu sadarboties Kilo.",
+      "completeTitle": "Iestatīšana pabeigta",
+      "completeDescription": "Jūsu organizācija ir gatava avota kontrolei, Code Reviewer un komandas uzaicinājumiem.",
+      "backToOrganization": "Atpakaļ uz organizācijas centru",
+      "permissionDenied": "Organizācijas iestatīšanu var pārvaldīt tikai tās īpašnieks, administrators vai norēķinu pārvaldnieks. $t(organization.boundary.accessDeniedDescription)",
+      "loadErrorTitle": "Neizdevās ielādēt organizācijas iestatīšanu",
+      "emptyTitle": "Nav iestatīšanas soļu",
+      "emptyDescription": "Šeit parādīsies organizācijas iestatīšanas soļi."
     }
   },
   "authErrors": {

@@ -939,7 +939,7 @@ type CloudAgentNextTRPCClient = {
   prepareSession: {
     mutate: (
       input: PrepareSessionWorkerInput,
-      options?: { signal?: AbortSignal }
+      options?: { signal?: AbortSignal; context?: { organizationId: string } }
     ) => Promise<PrepareSessionOutput>;
   };
   createWorktreeChat: {
@@ -1714,10 +1714,15 @@ export class CloudAgentNextClient {
       const workerInput = input.workspaceContinuation
         ? { ...input, workspaceContinuation: true as const, autoInitiate: undefined }
         : input;
+      const mutateOptions: { signal?: AbortSignal; context?: { organizationId: string } } = {};
+      if (options?.signal !== undefined) mutateOptions.signal = options.signal;
+      if (input.kilocodeOrganizationId !== undefined) {
+        mutateOptions.context = { organizationId: input.kilocodeOrganizationId };
+      }
       const run = () =>
-        options?.signal === undefined
+        mutateOptions.signal === undefined && mutateOptions.context === undefined
           ? this.client.prepareSession.mutate(workerInput)
-          : this.client.prepareSession.mutate(workerInput, { signal: options.signal });
+          : this.client.prepareSession.mutate(workerInput, mutateOptions);
       const result = replaySafe
         ? await this.withWorkerCall('prepareSession', options, run)
         : await run();

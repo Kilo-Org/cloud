@@ -906,6 +906,68 @@ it('places the validated organization on the Worker session-read request', async
   });
 });
 
+it('places the prepare organization context on the Worker mutation and link header', async () => {
+  const organizationId = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa';
+  const mutate = jest
+    .fn<
+      (
+        input: PrepareSessionInput,
+        options?: { signal?: AbortSignal; context?: { organizationId: string } }
+      ) => Promise<{ kiloSessionId: string; cloudAgentSessionId: string }>
+    >()
+    .mockResolvedValue({
+      kiloSessionId: 'ses_12345678901234567890123456',
+      cloudAgentSessionId: `workspace_${organizationId}`,
+    });
+  mockCreateTRPCClient.mockReturnValueOnce({ prepareSession: { mutate } });
+
+  await new CloudAgentNextClient('synthetic-token').prepareSession({
+    kilocodeOrganizationId: organizationId,
+    prompt: 'Build the feature',
+    mode: 'code',
+    model: 'kilo/test-model',
+  });
+
+  expect(mutate).toHaveBeenCalledWith(expect.anything(), {
+    context: { organizationId },
+  });
+  await expect(
+    mockHttpLink.mock.lastCall?.[0].headers({
+      op: { path: 'prepareSession', context: { organizationId } },
+    })
+  ).resolves.toMatchObject({
+    'x-kilocode-organizationid': organizationId,
+  });
+});
+
+it('omits the prepare organization context and link header when no organization is named', async () => {
+  const mutate = jest
+    .fn<
+      (
+        input: PrepareSessionInput,
+        options?: { signal?: AbortSignal; context?: { organizationId: string } }
+      ) => Promise<{ kiloSessionId: string; cloudAgentSessionId: string }>
+    >()
+    .mockResolvedValue({
+      kiloSessionId: 'ses_12345678901234567890123456',
+      cloudAgentSessionId: 'workspace_personal',
+    });
+  mockCreateTRPCClient.mockReturnValueOnce({ prepareSession: { mutate } });
+
+  await new CloudAgentNextClient('synthetic-token').prepareSession({
+    prompt: 'Build the feature',
+    mode: 'code',
+    model: 'kilo/test-model',
+  });
+
+  expect(mutate).toHaveBeenCalledWith(expect.anything());
+  expect(mutate.mock.calls[0]).toHaveLength(1);
+  const headers = await mockHttpLink.mock.lastCall?.[0].headers({
+    op: { path: 'prepareSession' },
+  });
+  expect(headers).not.toHaveProperty('x-kilocode-organizationid');
+});
+
 it('sends a forwarded UTS preparation read to the canonical Worker for its organization, without an internal key', async () => {
   const organizationId = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa';
   const cloudAgentSessionId = `workspace_${organizationId}`;
@@ -1082,14 +1144,21 @@ describe('CloudAgentNextClient sandbox selection', () => {
         replayed: true,
       };
       const mutate = jest
-        .fn<CloudAgentClientModule.CloudAgentNextClient['prepareSession']>()
+        .fn<
+          (
+            input: PrepareSessionInput,
+            options?: { signal?: AbortSignal; context?: { organizationId: string } }
+          ) => Promise<typeof output>
+        >()
         .mockResolvedValue(output);
       mockCreateTRPCClient.mockReturnValueOnce({ prepareSession: { mutate } });
 
       await expect(new CloudAgentNextClient('auth-token').prepareSession(input)).resolves.toEqual(
         output
       );
-      expect(mutate).toHaveBeenCalledWith(input);
+      expect(mutate).toHaveBeenCalledWith(input, {
+        context: { organizationId: kilocodeOrganizationId },
+      });
     }
   );
   it.each([

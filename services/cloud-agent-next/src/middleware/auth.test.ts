@@ -1559,14 +1559,20 @@ describe('UTS kilo-api forwarded-grant admission', () => {
     const app = new Hono<HonoContext>();
     app.use('/trpc/*', authMiddleware);
     app.all('/trpc/*', c =>
-      c.json({
-        scoped: c.get('utsSessionReaderUserId'),
-        userId: c.get('userId'),
-        organization: c.get('utsSessionReaderOrganizationId'),
-        sessionDeleteUserId: c.get('utsSessionDeleteUserId'),
-        hostedDeleteUserId: c.get('utsHostedWorkspaceDeleteUserId'),
-        hasToken: c.get('authToken') !== undefined,
-      })
+      path === '/trpc/prepareSession'
+        ? c.json({
+            prepare: c.get('utsPrepareBearer') !== undefined,
+            write: c.get('utsWriteBearer') !== undefined,
+            organization: c.get('utsSessionReaderOrganizationId'),
+          })
+        : c.json({
+            scoped: c.get('utsSessionReaderUserId'),
+            userId: c.get('userId'),
+            organization: c.get('utsSessionReaderOrganizationId'),
+            sessionDeleteUserId: c.get('utsSessionDeleteUserId'),
+            hostedDeleteUserId: c.get('utsHostedWorkspaceDeleteUserId'),
+            hasToken: c.get('authToken') !== undefined,
+          })
     );
     const pending: Promise<unknown>[] = [];
     const response = await app.request(
@@ -1653,6 +1659,68 @@ describe('UTS kilo-api forwarded-grant admission', () => {
     });
 
     expect((await ask(await mint())).status).toBe(403);
+  });
+
+  it('binds the header organization for a personal write grant on prepareSession', async () => {
+    const organization = '22222222-2222-4222-8222-222222222222';
+    const headers = { 'x-kilocode-organizationid': organization };
+    const prepare = (token: string, headers: Record<string, string> = {}) =>
+      request(token, { path: '/trpc/prepareSession', method: 'POST', headers });
+
+    const admitted = await prepare(await mint(writeClaims), headers);
+    expect(admitted.status).toBe(200);
+    expect(await admitted.json()).toEqual({
+      prepare: true,
+      write: false,
+      organization,
+    });
+    expect(admitsInteractiveOrganizationCredential).toHaveBeenCalledWith(expect.anything(), {
+      organizationId: organization,
+      amr: undefined,
+    });
+
+    admitsInteractiveOrganizationCredential.mockResolvedValue(false);
+    const refused = await prepare(await mint(writeClaims), headers);
+    expect(refused.status).toBe(403);
+    expect(refused.headers.get('cache-control')).toBe('no-store');
+
+    admitsInteractiveOrganizationCredential.mockRejectedValue(new Error('policy read failed'));
+    const unavailable = await prepare(await mint(writeClaims), headers);
+    expect(unavailable.status).toBe(503);
+    expect(unavailable.headers.get('cache-control')).toBe('no-store');
+  });
+
+  it('refuses a read grant on prepareSession even with an organization header', async () => {
+    const organization = '22222222-2222-4222-8222-222222222222';
+    const refused = await request(await mint(), {
+      path: '/trpc/prepareSession',
+      method: 'POST',
+      headers: { 'x-kilocode-organizationid': organization },
+    });
+    expect(refused.status).toBe(403);
+  });
+
+  it('refuses an org-bound write grant whose prepare header names another organization', async () => {
+    const organization = '22222222-2222-4222-8222-222222222222';
+    const signed = await mint({ ...writeClaims, org: organization });
+    const refused = await request(signed, {
+      path: '/trpc/prepareSession',
+      method: 'POST',
+      headers: { 'x-kilocode-organizationid': '33333333-3333-4333-8333-333333333333' },
+    });
+    expect(refused.status).toBe(403);
+  });
+
+  it('leaves an organization unset for a personal prepareSession without a header', async () => {
+    const admitted = await request(await mint(writeClaims), {
+      path: '/trpc/prepareSession',
+      method: 'POST',
+    });
+    expect(admitted.status).toBe(200);
+    expect(await admitted.json()).toEqual({
+      prepare: true,
+      write: false,
+    });
   });
 
   it('lets a write grant use the model lookup but not preparation history', async () => {
